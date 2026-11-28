@@ -66258,10 +66258,11 @@ def _lens_trusted_ref(root, base):
 def _trusted_decl_ref(root, base, no_mainline_reads_base=True, why_text=None):
     """呼叫端用的那一層:回 (要讀的版本或 None, 要附的說明或 None)。
     沒有主線時:分級、推送檢查、角色鏡頭照舊讀起點(no_mainline_reads_base=True;分級只標檔、不貼規則),
-    派工鏡頭不讀(False:照讀起點會附上被審分支寫的規則,r3 COR3-1)。沒有共同祖先、git 失敗附 why_text 那份說明(預設目標架構那份)。"""
+    派工鏡頭不讀(False:照讀起點會附上被審分支寫的規則,r3 COR3-1)。沒有共同祖先、git 失敗附 why_text 那份說明(預設目標架構那份)。
+    不讀起點時,why_text 有 no-mainline 那句就附上(choice.skip_dirs 用,代碼審 r2:主線不叫 main/master 時要看得到原因);預設那份沒有,照舊不出聲。"""
     ref, why = _lens_trusted_ref(root, base)
     if why == "no-mainline":
-        return (base if no_mainline_reads_base else None), None
+        return (base, None) if no_mainline_reads_base else (None, (why_text or _TRUSTED_REF_WHY).get(why))
     return ref, (why_text or _TRUSTED_REF_WHY).get(why)
 
 
@@ -78897,9 +78898,117 @@ def _choice_is_test(rel, layout):
     return any(x in ("testing", "test-utils") for x in parts[:-1])
 
 
+# 只在除錯版的資料夾(Projects/選擇點存活處置提速_計劃〈做法〉1):.lumos/config.json 的 choice.skip_dirs,讀範圍起點與主線分叉點那一版(同目標架構宣告)
+_CHOICE_SKIP_TAIL = ";這次整個鍵不用,全部照挑"
+_CHOICE_SKIP_SHAPE = '要是清單,每項 {"dir": "<模組路徑>/src/<source set 名>", "why": "<理由至少 10 個實字>"}'
+_CHOICE_SKIP_WHY_MIN = 10
+_CHOICE_SKIP_GIT_FAIL = "讀不到主線版的 .lumos/config.json(git 失敗),choice.skip_dirs 這次不用,全部照挑"
+_CHOICE_SKIP_LABEL = "略過(只在除錯版的資料夾)"
+_TRUSTED_REF_WHY_SKIP = {
+    "no-common-ancestor": "起點跟主線沒有共同祖先,這次不讀 choice.skip_dirs,全部照挑",
+    "git-failed": "算不出起點跟主線的分叉點(git 失敗或逾時),這次不讀 choice.skip_dirs,全部照挑",
+    "no-mainline": "找不到主線(只認 main、master 與它們的 upstream),這次不讀 choice.skip_dirs、全挑",
+}
+
+
+def _choice_skip_dir_ok(d):
+    """choice.skip_dirs 一項的 dir → 段的 tuple 或 None(不合法)。樣式合法先走設定檔共用的 _config_glob_error(不能空白、不能以 ./ 或 /
+    開頭、不能有反斜線),再補本鍵特有的形狀:結尾一個 / 先去掉;不能有空段、.、..、控制字元、glob 字元(* ? [ ],比對會把它當萬用字元);
+    最後兩段是 src 加一個 source set 名,那個名字不是 main、不以 Main 結尾(KMP 的 commonMain、androidMain、jvmMain 等同正式碼)、
+    不是 _choice_is_test 認得的測試 source set;src 前面至少一段模組路徑(空字串、.、app、app/src、src/debug 這種會吃掉整個模組或整個專案的寫法都過不了)。"""
+    if _config_glob_error(d) or _path_special_chars(d) or any(ch in d for ch in "*?[]"):
+        return None
+    segs = (d[:-1] if d.endswith("/") else d).split("/")
+    if len(segs) < 3 or any(x in ("", ".", "..") for x in segs) or segs[-2] != "src":
+        return None
+    if segs[-1] == "main" or segs[-1].endswith("Main") or _choice_is_test("/".join(segs) + "/X.kt", ({}, {})):
+        return None
+    return tuple(nfc(x) for x in segs)
+
+
+def _choice_skip_dirs_config(data, unreadable=False):
+    """data=設定檔內容(dict 或 None);unreadable=檔在、原文提到 skip_dirs 但讀不懂。回 (dirs, warnings),dirs=[段的 tuple…]。
+    回傳形狀同 _arch_targets_config:任一項壞整個鍵不用;★警告只寫第幾項與固定原因,不回填專案寫的值★。"""
+    tail = _CHOICE_SKIP_TAIL
+    if unreadable:
+        return [], [".lumos/config.json 讀不懂,choice.skip_dirs" + tail]
+    ch = data.get("choice") if isinstance(data, dict) else None
+    if ch is None:
+        return [], []
+    if not isinstance(ch, dict):
+        return [], ["choice 要是物件,choice.skip_dirs" + tail]
+    v = ch.get("skip_dirs")
+    if v is None:
+        return [], []
+    if not isinstance(v, list):
+        return [], [f"choice.skip_dirs {_CHOICE_SKIP_SHAPE}" + tail]
+    dirs = []
+    for i, item in enumerate(v, 1):
+        if not isinstance(item, dict) or set(item) != {"dir", "why"}:
+            return [], [f"choice.skip_dirs 第 {i} 項形狀不對({_CHOICE_SKIP_SHAPE})" + tail]
+        segs = _choice_skip_dir_ok(item["dir"])
+        if segs is None:
+            return [], [f"choice.skip_dirs 第 {i} 項的 dir 不合法(只收 <模組路徑>/src/<source set 名>,不能是 main、以 Main 結尾或測試 source set,"
+                        "不能有空段、.、..、反斜線、* ? [ ],不能以 / 開頭)" + tail]
+        why = item["why"]
+        if not isinstance(why, str) or _real_chars(why) < _CHOICE_SKIP_WHY_MIN:
+            return [], [f"choice.skip_dirs 第 {i} 項的 why 要寫理由,至少 {_CHOICE_SKIP_WHY_MIN} 個實字(標點、空白不算)" + tail]
+        dirs.append(segs)
+    return dirs, []
+
+
+def _choice_skip_dirs_in_worktree(root):
+    """工作目錄的 .lumos/config.json 原文提到 skip_dirs → True(讀不到當沒提)。只決定「讀不到可信版本」那句提醒要不要印:
+    沒用這個功能的專案不出聲(代碼審 r1);用了的專案照樣知道這次全挑。"""
+    try:
+        return b"skip_dirs" in (Path(root) / ".lumos" / "config.json").read_bytes()
+    except OSError:
+        return False
+
+
+def _choice_skip_dirs_at(root, rng):
+    """範圍 rng 要用的 choice.skip_dirs → (dirs, warnings)。讀可信版本(_trusted_decl_ref:範圍起點與主線的分叉點;沒有主線時不讀起點);
+    起點是空樹(新分支首推)或全零、讀不到可信版本、那一版沒有設定檔 → 當沒設、全挑。git 失敗、讀不懂(原文提到 skip_dirs)才回警告;
+    讀不到可信版本(沒有共同祖先、算不出分叉點、找不到主線)那句只在工作目錄的設定原文提到 skip_dirs 時才回(_choice_skip_dirs_in_worktree)。
+    讀法同 _arch_targets_at。"""
+    base, _head = _diff_range_ends(root, rng)
+    if not base or _ZERO_SHA_RE.fullmatch(str(base)):
+        return [], []
+    ref, note = _trusted_decl_ref(root, base, no_mainline_reads_base=False, why_text=_TRUSTED_REF_WHY_SKIP)
+    if ref is None:
+        return [], [note] if note and _choice_skip_dirs_in_worktree(root) else []
+    cfg, state = _lumos_config_at_ref(root, ref, strict=True)
+    if state == "ok":
+        return _choice_skip_dirs_config(cfg)
+    if state == "git-failed":
+        return [], [_CHOICE_SKIP_GIT_FAIL]
+    if state == "missing":
+        return [], []
+    raw = _lens_git(root, "show", f"{ref}:.lumos/config.json", binary=True)
+    if raw is None:
+        return [], [_CHOICE_SKIP_GIT_FAIL]
+    if raw.returncode != 0 or b"skip_dirs" not in raw.stdout:
+        return [], []
+    return _choice_skip_dirs_config(None, unreadable=True)
+
+
+def _choice_skip_hit(rel, dirs):
+    """檔案路徑落在某個 dir 底下 → True。比對走設定檔共用的 _glob_first_match(_cochange_excluded 的語意),樣式是 <dir>/**:
+    app/src/debug/** 不吃 app/src/debugger/A.kt;dir 已由 _choice_skip_dir_ok 擋掉 glob 字元,樣式裡只有結尾那個 **。"""
+    return _glob_first_match(nfc(rel), ["/".join(d) + "/**" for d in dirs]) is not None
+
+
+def _choice_skip_text(skipped):
+    """略過的檔 → 統計行那一欄與推送前那一行共用的字樣。"""
+    head = "、".join(_kill_esc(x) for x in skipped[:5])
+    return f"{_CHOICE_SKIP_LABEL}:{len(skipped)} 支有改動的檔(前 5 支:{head})"
+
+
 def _choice_changed(repo_root, rng, at_sha, deadline=None):
-    """範圍內 .kt 正式碼的改到的行 → ({檔: {"text": 被讀版本全文, "lines": [行號…]}}, 超過讀檔上限沒掃的檔清單)。
+    """範圍內 .kt 正式碼的改到的行 → ({檔: {"text": 被讀版本全文, "lines": [行號…]}}, 超過讀檔上限沒掃的檔清單, 略過的檔清單)。
     hunk 走 _kt_sit_hunks(只 *.kt、整檔刪除不收);路徑照 _kt_sit_path_ok(帶 _vendored_skip)與 _choice_is_test(版面照 at_sha 那棵樹);
+    落在 choice.skip_dirs(_choice_skip_dirs_at 讀可信版本;跟治理帳算的跳過集合 skip 不是同一個東西)的檔不挑、收進第三個值,
+    讀設定有警告印到標準錯誤;choice-points、choice-kill、推送前那一道都經過這裡。
     只改空白的增行與 import/package 行沿用 _kt_sit_hits 的過濾;單檔超過 _KT_SIT_READ_MAX 先用 _nodehome_cat_sizes 篩掉、列出、不掃。
     git 讀不到 → raise _KtSitUnverifiable。"""
     hunks = _kt_sit_hunks(repo_root, rng)
@@ -78908,6 +79017,11 @@ def _choice_changed(repo_root, rng, at_sha, deadline=None):
     layout = _nodehome_layout(lst[1]) if lst else ({}, {})
     todo = [rel for rel in sorted(hunks) if any(adds for adds, _d in hunks[rel])
             and _kt_sit_path_ok(rel, vend) and not _choice_is_test(rel, layout)]
+    skip_dirs, warns = _choice_skip_dirs_at(repo_root, rng)
+    for w in warns:
+        print(f"提醒:{w}", file=sys.stderr)
+    skipped = [rel for rel in todo if _choice_skip_hit(rel, skip_dirs)]
+    todo = [rel for rel in todo if rel not in skipped]
     big = []
     if todo:
         sizes = _nodehome_cat_sizes(repo_root, [f"{at_sha}:{r}" for r in todo], timeout=_git_timeout(deadline, cap=_disp_git_timeout()))
@@ -78923,7 +79037,7 @@ def _choice_changed(repo_root, rng, at_sha, deadline=None):
         lines = sorted({ln for h in hunks[rel] for ln, _g in _kt_sit_hits(h, stripped, _CHOICE_ANY_RX)})
         if lines:
             out[rel] = {"text": text, "lines": lines}
-    return out, big
+    return out, big, skipped
 
 
 def _choice_sg_run(argv, cwd, out_path, timeout):
@@ -79573,14 +79687,15 @@ def _choice_compute(repo_root, rng, at_sha, tables, deadline=None, scan_timeout=
     """範圍(rng)在被讀版本(at_sha)上的選擇點 → {"lines": [改到的行…](見 _choice_file_points), "changed": 改到的行數,
     "big": 超過讀檔上限沒掃的檔, "ast_grep": 版本}。choice-points 與後面幾段(choice-kill、推送前那一道)共用這一支。
     沒有改到的 .kt 正式碼時不跑 ast-grep(判定順序:不需要 ast-grep 的條件先判,〈範圍〉4)。
+    "skipped": [檔…] 落在 choice.skip_dirs 沒挑的檔(_choice_changed)。
     "unverified": [(檔, 原因)…] 這幾支檔算不出來(掃描或挑壞法逾時、ast-grep 回錯、輸出過大),其他檔照判(代碼審 code-改動選擇點 r1 r1)。
     pick_timeout 給了:挑壞法(_choice_file_points)從掃描結束起自己計時,不跟讀檔、掃描共用 deadline(推送前那一道;代碼審 code-改動選擇點
     r2 H3:掃描用光時限時,掃完的檔被丟成「挑壞法超過時限」)。沒給就照 deadline。
     skip(跳過集合 {(檔, 行指紋): new_sha 集合},_choice_skip_read)轉給 _choice_file_points;choice-points、推送前那一道、situation-rule --point、
     放行與 choice-kill 都傳同一個定義算出的集合,挑到同一個候選(Projects/選擇點存活回指條款_計劃〈用詞〉跳過集合)。
     例外:_KtSitUnverifiable(git 讀不到)、_ChoiceNoTool(ast-grep 不在)、_ChoiceUnverifiable(設定不在,整批算不出來)。"""
-    changed, big = _choice_changed_cached(repo_root, rng, at_sha, deadline=deadline, cache=cache)
-    res = {"lines": [], "changed": sum(len(v["lines"]) for v in changed.values()), "big": big, "ast_grep": "", "unverified": []}
+    changed, big, skipped = _choice_changed_cached(repo_root, rng, at_sha, deadline=deadline, cache=cache)
+    res = {"lines": [], "changed": sum(len(v["lines"]) for v in changed.values()), "big": big, "ast_grep": "", "unverified": [], "skipped": skipped}
     if not changed:
         return res
     scan, res["ast_grep"], bad = _choice_scan(repo_root, {rel: v["text"] for rel, v in changed.items()}, scan_timeout)
@@ -79748,6 +79863,7 @@ def cmd_choice_points(env, diff=None, branch=None, repo=None):
     n_point = sum(1 for x in res["lines"] if x["status"] != "arid")
     n_mut = sum(1 for x in res["lines"] if x["mutant"] is not None)
     print(f"統計:改到的行 {res['changed']}、有選擇點的行 {n_point}、有壞法的行 {n_mut}"
+          + (f"、{_choice_skip_text(res['skipped'])}" if res["skipped"] else "")
           + (f"(ast-grep {res['ast_grep']})" if res["ast_grep"] else ""))
     return _choice_points_unverified(res["unverified"])
 
@@ -80119,7 +80235,7 @@ def _choice_test_blobs(rr, at_sha, tests, plats, deadline=None):
 
 def _choice_kill_pick(res, idx, waived, bound, tests_sha, only, cov_sha_of=None, cov_wrong=None):
     """挑哪些行跑(〈範圍〉2):→ (要跑的 [行…](沒紀錄或過期的先)、帶過去的 {(檔, 指紋): 狀態}(survived 而守的測試沒變)、
-    有效處置的行數、不唯一沒放行的行)。only 給了只看那一行,而且不受「守的測試沒變不重跑」限制。
+    有效處置的行數、不唯一沒放行的行)。only((檔, 行) 的集合)給了只看那幾行,而且不受「守的測試沒變不重跑」限制。
     no_result 一律重跑:原因多半是環境(基準不綠、逾時、編譯快取),跟守的測試變沒變無關,推送閘叫人「修好後重跑」要真的會重跑
     (代碼審 code-改動選擇點 r1 g1)。守的測試雜湊帶 _CHOICE_TESTS_UNKNOWN(所在檔查不完或找不到)→ 當成變了,survived 也重跑(只多跑不漏;r2 H1)。
     依覆蓋判的存活(最新一筆 via cov;Projects/選擇點存活回指條款_計劃 範圍 6 帶過去規則):只有這次也開覆蓋(給了 cov_sha_of)而且 cov_sha 相同才帶過去,
@@ -80127,7 +80243,7 @@ def _choice_kill_pick(res, idx, waived, bound, tests_sha, only, cov_sha_of=None,
     cov_wrong(帳上覆蓋抽查判錯過的 at_sha 集合,_choice_cov_wrong;範圍 5):那筆存活記的 head_sha 在裡面 → 不帶過去、重跑。"""
     first, again, carried, done, nu = [], [], {}, 0, []
     for x in res["lines"]:
-        if only is not None and (x["file"], x["line"]) != only:
+        if only is not None and (x["file"], x["line"]) not in only:
             continue
         key = (x["file"], x["fp"])
         if x["status"] not in ("mutant", "not_unique"):
@@ -80153,14 +80269,17 @@ def _choice_kill_pick(res, idx, waived, bound, tests_sha, only, cov_sha_of=None,
 
 
 def _choice_kill_base(env, diff, branch, only, max_mutants, max_seconds):
-    """choice-kill 跑之前的前半檢查 → (repo 根, 範圍, HEAD, --only 的 (檔, 行) 或 None) 或 rc(已印原因):參數、範圍(右端要是 HEAD)、
-    工作目錄除簿記檔外乾淨(〈範圍〉2 跑之前)。"""
+    """choice-kill 跑之前的前半檢查 → (repo 根, 範圍, HEAD, --only 的 {(檔, 行)…} 或 None) 或 rc(已印原因):參數、範圍(右端要是 HEAD)、
+    工作目錄除簿記檔外乾淨(〈範圍〉2 跑之前)。only 是 --only 收到的清單(可給多次,同 choice-layer --redo);沒給是 None,給了收成非空集合
+    (重複的去掉);寫壞的全部列出再 rc 2(Projects/選擇點存活處置提速_計劃〈做法〉2)。"""
     say = _situation_rule_say
     loc = None
     if only is not None:
-        loc = _choice_loc_parse(only)
-        if loc is None:
-            return say(f"--only {_kill_esc(str(only))[:80]} 要寫成 <檔>:<行>(行號是正整數)")
+        only = [only] if isinstance(only, str) else list(only)
+        bad = [x for x in only if _choice_loc_parse(x) is None]
+        if bad or not only:
+            return say("--only 要寫成 <檔>:<行>(行號是正整數):" + "、".join(_kill_esc(str(x))[:80] for x in bad[:8]))
+        loc = {_choice_loc_parse(x) for x in only}
     if max_mutants < 1 or max_seconds <= 0:
         return say("--max-mutants 要是正整數、--max-seconds 要大於 0")
     rr = Path(_vault_repo_root(env))
@@ -80175,6 +80294,32 @@ def _choice_kill_base(env, diff, branch, only, max_mutants, max_seconds):
     if dirty:
         return say(f"工作目錄有未提交改動(簿記檔以外):{'、'.join(_kill_esc(x) for x in dirty[:8])}——殺傷力照 HEAD 跑,先提交再跑")
     return rr, rng, at_sha, loc
+
+
+_CHOICE_ONLY_NOT_RUNNABLE = {"arid": "乾節點:這一行判乾、不產生壞法", "none": "沒有壞法", "exhausted": "候選壞法都編不過、用完了"}
+
+
+def _choice_only_problems(res, only):
+    """--only 的每一行先全驗(Projects/選擇點存活處置提速_計劃〈做法〉2)→ 要印的行(清單;空=都可以跑):那支檔落在 choice.skip_dirs、
+    那支檔算不出選擇點、不是這次範圍裡有選擇點的改到的行、有選擇點但不是可跑的壞法(乾節點、沒有壞法、候選用完;只有 mutant 與
+    not_unique 算「有」,其餘在 _choice_kill_pick 會被跳過,不先報就整次靜默 rc 0;代碼審 r1)。照 (檔, 行) 排序,全部列出。"""
+    if only is None:
+        return []
+    bad, skipped = dict(res["unverified"]), set(res.get("skipped") or ())
+    status = {(x["file"], x["line"]): x["status"] for x in res["lines"]}
+    out = []
+    for f, n in sorted(only):
+        loc = f"  {_kill_esc(f)}:{n}  "
+        st = status.get((f, n))
+        if f in skipped:
+            out.append(loc + "那支檔在 choice.skip_dirs 裡,整支不挑")
+        elif f in bad:
+            out.append(loc + f"那支檔算不出選擇點({_kill_esc(bad[f])[:160]})")
+        elif st is None:
+            out.append(loc + "不是這次範圍裡有選擇點的改到的行(lumos choice-points 看有哪些)")
+        elif st not in ("mutant", "not_unique"):
+            out.append(loc + _CHOICE_ONLY_NOT_RUNNABLE.get(st, f"不是可跑的壞法({_kill_esc(str(st))[:40]})"))
+    return out
 
 
 def _choice_kill_scan(rr, rng, at_sha, only, skip=None):
@@ -80192,11 +80337,12 @@ def _choice_kill_scan(rr, rng, at_sha, only, skip=None):
         return say(f"ast-grep 不在({_kill_esc(str(e))[:160]}),選擇點算不出來;裝 ast-grep 後重跑(brew install ast-grep 或 pip install ast-grep-cli)")
     except (_ChoiceUnverifiable, _KtSitUnverifiable, OSError, subprocess.TimeoutExpired) as e:
         return say(f"選擇點算不出來({_kill_esc(str(e))[:160] or e.__class__.__name__})")
-    bad = dict(res["unverified"])
-    if only is not None and only[0] in bad:
-        return say(f"--only {_kill_esc(only[0])}:{only[1]} 那支檔算不出選擇點({_kill_esc(bad[only[0]])[:160]})")
-    if only is not None and not any((x["file"], x["line"]) == only for x in res["lines"]):
-        return say(f"--only {_kill_esc(only[0])}:{only[1]} 不是這次範圍裡有選擇點的改到的行(lumos choice-points 看有哪些)")
+    probs = _choice_only_problems(res, only)
+    if probs:
+        rc = say(f"--only 有 {len(probs)} 行跑不了(一個壞法都沒跑;改好再跑):")
+        for line in probs:
+            print(line, file=sys.stderr)
+        return rc
     for rel, why in res["unverified"]:
         print(f"⚠ {_kill_esc(rel)} 算不出選擇點({_kill_esc(why)[:160]}),這支檔這次不跑", file=sys.stderr)
     return res
@@ -81601,7 +81747,7 @@ _CHOICE_LAYER_ANSWER = """## 作答格式
 1. 規格沒寫:條款與正文都排除不了改壞後的行為,兩種都說得通。question 必填,寫成「當…時,要 A 還是 B,現在程式是哪個」(要含「當」「要」「還是」「現在」)。
 2. 正文寫了、條款沒收:計劃正文有一句排除了改壞後的行為,但任何條款與預期值表都沒收它。basis 至少一項 where 是段名,quote 從那一段逐字引,而且這句不在任何條款或預期值表裡。
 3. 條款寫了、測試沒驗到:某條條款的字面就排除了改壞後的行為,只是綁的測試沒驗到。basis 至少一項 where 是那條條款號(要是標了「有綁測試」的條款),quote 從那條條款逐字引。
-4. 等價:改壞前後行為在規格範圍內相同。reason 至少 10 個字,寫為什麼相同(只是建議,要人確認)。
+4. 等價:改壞前後行為在規格範圍內相同。reason 至少 10 個字,寫為什麼相同(只是建議,要人確認)。第 4 層會被反證:之後會有人試著寫測試殺掉它,殺得掉就重判層。
 
 限制:before、after、question、reason 各最多 300 字;basis 最多 5 項;每項 quote 10 到 200 字,要逐字出自它標的那條條款或那一段;plan 要是上面列的計劃。
 """
@@ -82077,6 +82223,15 @@ def _choice_kill_report(kr, res, rr, at_sha, carried, nu, left, done, max_mutant
     return 2 if (nores or nu or unrun or kr.interrupted or kr.wrote_fail or res.get("unverified")) else (1 if surv else 0)
 
 
+def _choice_kill_add_todo(kr, todo, only, max_mutants):
+    """把要跑的壞法照 --max-mutants 截了交給 kr;給了 --only 而壞法數超過上限時,先在標準錯誤印截掉幾個與怎麼全跑(Projects/選擇點存活處置提速_計劃 做法 2)。"""
+    if only is not None and len(todo) > max_mutants:
+        print(f"⚠ --only 給的 {len(only)} 行共 {len(todo)} 個壞法,超過 --max-mutants,截掉 {len(todo) - max_mutants} 個;"
+              f"要全跑加 --max-mutants {len(todo)} 與夠長的 --max-seconds", file=sys.stderr)
+    for x in todo[:max_mutants]:
+        kr.add(x)
+
+
 def cmd_choice_kill(env, diff=None, branch=None, only=None, max_mutants=None, max_seconds=_CHOICE_MAX_SECONDS, no_merge=False, no_cov=False, reach_only=False,
                     no_compile_check=False, cov_audit=_CHOICE_COV_AUDIT):
     """lumos choice-kill(〈範圍〉2):對還沒有有效處置的行,把挑到的壞法批次交 cmd_guard_kill 跑碰到的進行中計劃綁的測試、逐筆記治理帳。
@@ -82129,8 +82284,7 @@ def cmd_choice_kill(env, diff=None, branch=None, only=None, max_mutants=None, ma
         return bad
     merge = not no_merge and os.environ.get("LUMOS_SKIP_CHOICE_MERGE") != "1"   # 只認 1,其他值與沒設一樣
     kr = _ChoiceKillRun(env, rr, at_sha, guard, idx, tests_sha, max_seconds, t0=t0, blobs=blobs, merge=merge)
-    for x in todo[:max_mutants]:
-        kr.add(x)
+    _choice_kill_add_todo(kr, todo, only, max_mutants)
     _choice_prep_attach(kr, rr, at_sha, cov_plats, cov_sha_of, blobs, max_seconds, t0, run_opts)
     floor = _kill_timeout_floor()
     print(f"choice-kill:{len(kr.plan_of)} 個壞法 × 最多 {len(guard['tests'])} 支測試(基準每條測試指令只跑一次、最長 {int(max(600.0, floor))} 秒;"
@@ -82203,10 +82357,10 @@ def _choice_kill_cov(rr, at_sha, guard, blobs, no_cov, deadline):
 
 
 def _choice_kill_precheck(rr, res, guard, only, waived, todo):
-    """跑之前:--only 指到已放行的行印一行;有要跑的壞法時 Android 的 run_cmd 跑得了單支(同人裁那一道),不行 → rc 2(已印),其餘 None。"""
-    hit = [x for x in res["lines"] if only is not None and (x["file"], x["line"]) == only and (x["file"], x["fp"]) in waived]
-    if hit:
-        print(f"  {_kill_esc(only[0])}:{only[1]}  這一行已放行,--only 不會重跑;要重判先撤放行(改 {_LINT_NEW_WAIVERS_REL} 拿掉那一筆)再跑")
+    """跑之前:--only 指到已放行的行每行印一行(其餘照跑);有要跑的壞法時 Android 的 run_cmd 跑得了單支(同人裁那一道),不行 → rc 2(已印),其餘 None。"""
+    hit = [x for x in res["lines"] if only is not None and (x["file"], x["line"]) in only and (x["file"], x["fp"]) in waived]
+    for x in sorted(hit, key=lambda y: (y["file"], y["line"])):
+        print(f"  {_kill_esc(x['file'])}:{x['line']}  這一行已放行,--only 不會重跑;要重判先撤放行(改 {_LINT_NEW_WAIVERS_REL} 拿掉那一筆)再跑")
     for plat in sorted({t["plat"] for t in guard["tests"]}) if todo else []:
         why = _situation_rule_android_cmd_problem(dict(guard["pdata"], default_platform=plat), os.path.join(os.path.realpath(str(rr)), todo[0]["file"]))
         if why:
@@ -82297,7 +82451,9 @@ def _choice_requirement(rr, rng, at_sha, deadline=None, cache=None):
     pdata = load_platforms(rr)
     if not any(p.get("profile_name") == "kotlin-junit" for p in pdata["platforms"].values()):
         return False, "專案沒有 kotlin-junit 平台"
-    changed, _big = _choice_changed_cached(rr, rng, at_sha, deadline=deadline, cache=cache)
+    changed, _big, skipped = _choice_changed_cached(rr, rng, at_sha, deadline=deadline, cache=cache)
+    if skipped:   # 推送前那一道看得到略過了哪些檔(〈做法〉1;判要不要求只算一次,這裡印一次)
+        print(f"[spec-gate 推送前] 選擇點{_choice_skip_text(skipped)}", file=sys.stderr)
     if not changed:
         return False, "改到的行沒有 Kotlin 正式碼"
     since = _choice_since()
@@ -85828,7 +85984,8 @@ def main():
     p = sub.add_parser("choice-kill", help="改動選擇點:還沒處置的行把挑到的壞法批次跑碰到的進行中計劃綁的測試,判殺掉、存活或跑不出結果,逐筆記治理帳")
     p.add_argument("--diff", dest="ck_diff", help="範圍 A..B(B 要是 HEAD;不給:跟推送前那一道同一套)")
     p.add_argument("--branch", dest="ck_branch", help="用哪個分支的頂端算範圍(不給:目前分支)")
-    p.add_argument("--only", dest="ck_only", help="只跑這一行 <檔>:<行>(不受「守的測試沒變不重跑」限制)")
+    p.add_argument("--only", dest="ck_only", action="append", default=None, metavar="檔:行",
+                   help="只跑這幾行 <檔>:<行>(可給多次;不受「守的測試沒變不重跑」限制)")
     p.add_argument("--max-mutants", dest="ck_max_mutants", type=int, default=None,
                    help="這次最多跑幾個壞法(不給就是 30;預設寫成 None 是為了分得出有沒有明給,--reach-only 同給時要擋)")
     p.add_argument("--max-seconds", dest="ck_max_seconds", type=float, default=_CHOICE_MAX_SECONDS, help="這次的總時限秒數(預設 1800)")
