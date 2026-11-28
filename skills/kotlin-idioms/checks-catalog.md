@@ -1665,6 +1665,9 @@
 
 第三批(C-38 起,2026-11-22,[[Projects/選擇點表第三批業務情境寫法_計劃]]):業務情境寫法——兩種寫法都合法、編得過、單元測試分得出,哪一個對取決於業務需求,每列「為什麼行為不同」欄寫要詰問作者的那句業務問題;永遠只有一邊對的寫法歸靜態告警,不收。來源是 2026-11-21 調研(本機 Kotlin 2.2.21、kotlinx-coroutines 1.10.2 用 `runTest` 對每組兩種寫法實跑)與 kotlinx.coroutines、Kotlin 標準庫、Android 官方文件。不收:`SupervisorJob()`↔`Job()`(CO-12 已判長壽元件用 `Job()` 永遠錯)、`receiveAsFlow`↔`consumeAsFlow`(FLOW-28 已靜態把關)、`first`→`firstOrNull` 與 `withTimeout`→`withTimeoutOrNull`(放寬方向,`T?` 放不進 `T`,編不過)、`tryEmit`↔`emit` 與 `stateIn`↔`shareIn`(回傳型別不同)、`BufferOverflow.SUSPEND`→`DROP_*`(容量 0 時執行就丟例外,只會被輕易殺掉)、`Mutex.withLock` 拿掉(多節點,`runTest` 單執行緒測不出)、`Channel.CONFLATED`↔`BUFFERED`(找不到點名這組互換的官方來源)、`collectLatest`→`collect`(照上面「不收」,第三批只收 `mapLatest`、`transformLatest`)。
 
+
+同一行多類可挑時照三級先後挑(1 兄弟寫法 API、2 空值處理與刪掉陳述 NUL 與 SBR、3 運算子 AOR、ROR、LCR、UOI;同一級裡照舊用行指紋打亂),等級表在 check.py 的 CHOICE_TIERS([[Projects/選擇點挑法易混淆寫法優先_計劃]]);表格不加等級欄。
+
 已撤列號:(無)
 
 | 列號 | 類別 | ast-grep 規則 | 錨點 | 候選壞法 | 型別前提 | 需補的 import | 對應決策表 | 為什麼行為不同 | 出處 |

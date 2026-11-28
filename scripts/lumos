@@ -79355,15 +79355,27 @@ def _choice_also(text, row, b, op, new, s=None, e=None):
     return None if why else also
 
 
-def _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None):
+def _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, tiers=None):
     """一行的候選壞法依挑法順序一個一個交出(〈用詞〉;論文 4.1 Listing 2):①這一行有選擇點的類別用行指紋當種子打亂;②依序取類別;③那個類別的節點照錨點由左到右、
     同欄外層優先;④節點的候選用同一種子打亂,沒被型別前提排除、產得出來的依序交出;⑤換下一個節點、下一個類別。第一個交出的就是 _choice_pick 不帶 skip 挑到的那個。
     每個交出的壞法 dict 帶身分(_choice_identity;不唯一時 identity 是 None)、列、類別、錨點行、編輯與 also。ctx 交給 _choice_identity(同一支檔共用)。
-    合批編譯檢查換候選(Projects/選擇點存活回指條款_計劃 範圍 2 ①、6)與跳過集合都從這裡依序往下取,不另寫一套挑法。"""
+    合批編譯檢查換候選(Projects/選擇點存活回指條款_計劃 範圍 2 ①、6)與跳過集合都從這裡依序往下取,不另寫一套挑法。
+    tiers(規則包的 CHOICE_TIERS,{類別: 1 到 3};Projects/選擇點挑法易混淆寫法優先_計劃):①改成每一級各自取出這一行有的類別(順序照 categories)、
+    各用同一個種子打亂,再由第 1 級往第 3 級串接(兄弟寫法先、空值與刪陳述次之、運算子最後);查不到或值不是 1 到 3 的類別當第 3 級(防呆)。
+    None 或空字典:整個當一級,就是加等級之前的挑法。上一級產不出壞法(全被排除、產不出編輯、全在跳過集合)就往下一級取。"""
     import random
     seed = int(fp, 16)
     cats = [c for c in categories if any(rows[n["rule"]]["category"] == c for n in nodes)]
-    random.Random(seed).shuffle(cats)
+    if tiers:
+        lv = {c: (tiers.get(c) if type(tiers.get(c)) is int and tiers.get(c) in (1, 2, 3) else 3) for c in cats}
+        order = []
+        for t in (1, 2, 3):
+            grp = [c for c in cats if lv[c] == t]
+            random.Random(seed).shuffle(grp)
+            order += grp
+        cats = order
+    else:
+        random.Random(seed).shuffle(cats)
     for cat in cats:
         for n in sorted((n for n in nodes if rows[n["rule"]]["category"] == cat), key=lambda n: (n["anchor"], -(n["e"] - n["s"]), n["s"])):
             row = rows[n["rule"]]
@@ -79380,12 +79392,12 @@ def _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ct
                        "also": _choice_also(text, row, b, n["op"], ident["new"], n["s"], n["e"]) if ident else None}
 
 
-def _choice_pick(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, skip=None):
+def _choice_pick(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, skip=None, tiers=None):
     """一行一個壞法(〈用詞〉;論文 4.1):_choice_pick_iter 交出的第一個、身分的 new_sha 不在 skip(跳過集合:合批編譯檢查確認編不過的候選,
     Projects/選擇點存活回指條款_計劃〈用詞〉跳過集合)裡的那個 → 壞法 dict 或 None。不唯一的候選(identity 是 None)照現在回傳、由呼叫端標 not_unique。
-    skip 不給(或空)時就是第一個候選,跟加 skip 之前挑到的相同。"""
+    skip 不給(或空)時就是第一個候選,跟加 skip 之前挑到的相同。tiers 轉給 _choice_pick_iter(等級表;None 是不分級的舊挑法)。"""
     skip = skip or ()
-    for mut in _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx):
+    for mut in _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx, tiers=tiers):
         if mut["identity"] is None or mut["identity"]["new_sha"] not in skip:
             return mut
     return None
@@ -79491,8 +79503,8 @@ def _choice_file_points(rel, text, lines_changed, scan, tables, deadline=None, s
         ent = {"file": rel, "line": ln, "fp": fp, "decl": decl, "status": "arid", "mutant": None}
         live = [n for n in nodes if not n["arid"]]
         if live:
-            _choice_line_pick(ent, functools.partial(_choice_pick, rel, text, b, line_of, ln, live, rows, tables["categories"], fp, ctx),
-                              (skip or {}).get((rel, fp)) or set())
+            pick = functools.partial(_choice_pick, rel, text, b, line_of, ln, live, rows, tables["categories"], fp, ctx, tiers=tables.get("tiers"))
+            _choice_line_pick(ent, pick, (skip or {}).get((rel, fp)) or set())
         out.append(ent)
     return out
 
@@ -79556,7 +79568,8 @@ def _choice_ledger_status(repo_root, at_sha, keys, rng=None, reach_out=None, new
             guard = None
         bound = guard["bound"] if guard else None
     out = {}
-    disp_of = {k: _choice_disposition(idx.get(k) or [], k in wk, bound if bound is not None else {str(e.get("killing_test")) for e in idx.get(k) or []})
+    disp_of = {k: _choice_disposition(idx.get(k) or [], k in wk, bound if bound is not None else {str(e.get("killing_test")) for e in idx.get(k) or []},
+                                      new_sha=(new_sha_of or {}).get(k))
                for k in keys}
     if reach_out is not None:
         _choice_reach_fill(Path(repo_root), at_sha, guard if rng else None, [k for k in keys if disp_of[k] == "survived"], evs, reach_out, new_sha_of)
@@ -79771,11 +79784,15 @@ def _choice_ledger_index(events):
     return idx
 
 
-def _choice_disposition(evs, waived, bound):
+def _choice_disposition(evs, waived, bound, new_sha=None):
     """一行(以 (檔, 行指紋) 為鍵)的帳上狀態(〈用詞〉有效處置、過期)→ "waived" 放行過、"killed" 殺掉而且殺掉它的測試在被讀版本仍被某份計劃
     (不論進行中或已完成)的條款綁著、"stale" 過期(殺掉它的測試已沒有條款綁)、"survived"、"no_result"、None(沒紀錄)。只看同鍵最新一筆。
     waived:放行檔有 choice:<檔>:<行指紋>;bound:被讀版本所有計劃條款綁的測試名集合(_choice_bound_names)。型錄改了、挑到的壞法換了,
-    行指紋沒變就照算(S24)。前兩種是有效處置。"""
+    行指紋沒變就照算(S24)。前兩種是有效處置。
+    new_sha(這次挑到的壞法內容雜湊;Projects/選擇點挑法易混淆寫法優先_計劃 S9):有傳而最新一筆是 survived、不是依覆蓋判的(via 不是 cov),
+    帳上那筆的 new_sha 跟它不同(帳上缺欄位也算不同)→ None(沒紀錄):存活不是需求證據,帳上判的是另一個壞法。殺掉、放行、過期、跑不出結果、
+    依覆蓋判的存活都不看 new_sha(覆蓋指紋本來就含壞法內容)。choice-points、choice-kill、判讀材料與判讀清單、推送前閘五個呼叫端在那行
+    status 是 mutant 時傳,四處判法一致。"""
     if waived:
         return "waived"
     if not evs:
@@ -79784,7 +79801,14 @@ def _choice_disposition(evs, waived, bound):
     v = last.get("verdict")
     if v == "killed":
         return "killed" if last.get("killing_test") in bound else "stale"
+    if v == "survived" and new_sha is not None and last.get("via") != "cov" and last.get("new_sha") != new_sha:
+        return None
     return v if v in ("survived", "no_result") else None
+
+
+def _choice_x_new_sha(x):
+    """改到的那一行 → 這次挑到的壞法 new_sha(status 是 mutant 時;其餘 None,_choice_disposition 就不比壞法)。"""
+    return x["mutant"]["identity"]["new_sha"] if x["status"] == "mutant" else None
 
 
 def _choice_bound_names(tenv, split, default):
@@ -80060,7 +80084,7 @@ def _choice_kill_pick(res, idx, waived, bound, tests_sha, only, cov_sha_of=None,
         if x["status"] not in ("mutant", "not_unique"):
             continue
         evs = idx.get(key) or []
-        disp = _choice_disposition(evs, key in waived, bound)
+        disp = _choice_disposition(evs, key in waived, bound, new_sha=_choice_x_new_sha(x))
         if disp in ("waived", "killed"):
             done += 1
             continue
@@ -81391,7 +81415,8 @@ def _choice_layer_survivors(sc):
     out = []
     for x in sc["res"]["lines"]:
         key = (x["file"], x["fp"])
-        if x["status"] == "mutant" and x["mutant"].get("identity") and _choice_disposition(sc["idx"].get(key) or [], key in sc["waived"], sc["guard"]["bound"]) == "survived":
+        if x["status"] == "mutant" and x["mutant"].get("identity") and _choice_disposition(sc["idx"].get(key) or [], key in sc["waived"], sc["guard"]["bound"],
+                                                                                          new_sha=_choice_x_new_sha(x)) == "survived":
             out.append(x)
     return out
 
@@ -82175,7 +82200,7 @@ def _choice_reach_only(env, rr, at_sha, res, guard, idx, waived, aux, tests_sha,
     want = []
     for x in res["lines"]:
         key = (x["file"], x["fp"])
-        if x["status"] != "mutant" or _choice_disposition(idx.get(key) or [], key in waived, guard["bound"]) != "survived":
+        if x["status"] != "mutant" or _choice_disposition(idx.get(key) or [], key in waived, guard["bound"], new_sha=_choice_x_new_sha(x)) != "survived":
             continue
         r = (aux.get(key) or {}).get("reach")
         if _choice_reach_valid(r, cov_sha_of(x)) and not (r["reach"] == "unknown" and r.get("reach_why") in _CHOICE_REACH_TEMP):
@@ -82383,7 +82408,7 @@ def _choice_push_judge(lines, idx, waived, bound, cap, aux=None):
         if x["status"] == "not_unique":
             by["不唯一"].append(x)
             continue
-        disp = _choice_disposition(evs, False, bound)
+        disp = _choice_disposition(evs, False, bound, new_sha=_choice_x_new_sha(x))
         if disp == "killed":
             continue
         if disp == "survived":

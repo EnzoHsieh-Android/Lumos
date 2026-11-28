@@ -1,0 +1,1228 @@
+diff --git a/configs/ast-grep/kotlin-android/check.py b/configs/ast-grep/kotlin-android/check.py
+index ed0704b66..7726a29f5 100644
+--- a/configs/ast-grep/kotlin-android/check.py
++++ b/configs/ast-grep/kotlin-android/check.py
+@@ -1384,20 +1384,23 @@ TEMPLATE_HEADING_RE = re.compile(r"^## (T\d+)(?:[ \t]|$)")   # 範本檔一組
+ # 照 Google 差異式變異測試(論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 ):每列一條 ast-grep 規則
+ # (`configs/ast-grep/kotlin-choice/`,規則 id 就是列號),選擇點表每列是論文表 1 那種一對一機械壞法,乾節點規則照論文 3.1、附錄 A。
+ # scripts/lumos 經 _kt_pack_check 借 choice_tables 讀表(讀表只有這一套,同 dt_table)。
+ CHOICE = Path(__file__).resolve().parent.parent / "kotlin-choice"   # 照這支檔的真實位置找(規則包複本只換 HERE,選擇點規則照讀真的那份)
+ CHOICE_TITLE, ARID_TITLE = "選擇點表", "乾節點規則"
+ _CHOICE_ROW_RE, _ARID_ROW_RE = r"^\|\s*C-\d+\s*\|", r"^\|\s*A-\d+\s*\|"
+ _CHOICE_HEADER = ("列號", "類別", "ast-grep 規則", "錨點", "候選壞法", "型別前提", "需補的 import", "對應決策表", "為什麼行為不同", "出處")
+ _ARID_HEADER = ("列號", "ast-grep 規則", "乾的範圍", "論文對應節", "為什麼沒用", "加入日期與依據")
+ # 論文表 1 的五個運算子 + API 兄弟寫法 + 第二批的 null-safety 運算子(NUL);順序也是 lumos 洗牌前的基準順序(NUL 加在尾端,不動第一版的相對順序)
+ CHOICE_CATEGORIES = ("AOR", "LCR", "ROR", "UOI", "SBR", "API", "NUL")
++# 同一行多類可挑時的先後(Projects/選擇點挑法易混淆寫法優先_計劃,使用者 2026-11-27 裁):1 兄弟寫法、2 空值處理與刪掉陳述、3 運算子;
++# 同一級裡照舊用行指紋洗牌。鍵要跟 CHOICE_CATEGORIES 一一對上、值只准 int 1 到 3(choice_tables 自檢,對不上整張表判壞)
++CHOICE_TIERS = {"API": 1, "NUL": 2, "SBR": 2, "AOR": 3, "ROR": 3, "LCR": 3, "UOI": 3}
+ # 「整個呼叫」是第三批([[Projects/選擇點表第三批業務情境寫法_計劃]]〈用詞〉):樣式命中整個呼叫、$A 是接收者;加在尾端,不動既有順序
+ CHOICE_ANCHORS = ("運算子", "運算元起始", "陳述起始", "方法名", "安全呼叫符", "引數", "整個呼叫")
+ _CHOICE_RETIRED_RE = re.compile(r"^已撤列號[:\uff1a](.*)$")   # 〈選擇點表〉說明段一行(半形或全形冒號):撤掉的列號不准再出現在表或規則 id(列號不重用)
+ CHOICE_PRECONDITIONS = ("(無)", "運算元有 null 字面值", "運算元是字串")   # 論文 3.2.1 事前擋編不過的壞法;語法樹沒有型別,只能用語法情境近似
+ CHOICE_SPECIALS = {"(刪掉)": "delete", "(拿掉呼叫)": "drop_call"}
+ _CHOICE_IMPORT_RE = re.compile(r"^`([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+)`$")
+ _CHOICE_RULE_FILE_RE = re.compile(r"^`([\w-]+\.yml)`")
+ _CHOICE_SAMPLE_MARK = re.compile(r"//\s*(HIT|MISS)\s+([\w -]+?)\s*$")
+ CHOICE_SYNTAX_RULE = "syntax-error"
+ 
+@@ -1486,21 +1489,21 @@ def _choice_rules_match(rows, rules_dir, sub, tag):
+     have = {r["id"] for r in rows}
+     out += [(i, f"規則 {i}({sub}/{f})在型錄沒有對應的列") for i, f in sorted(ids.items()) if i not in have]
+     return out
+ 
+ 
+ def choice_tables(text, rules_dir=None):
+     """型錄全文 → ({"choice": [選擇點列], "arid": [乾節點列]}, 問題 [(列號或 <選擇點表>/<乾節點規則>, 原因)])。
+     兩節都依節名讀(section_table);列號不是半形數字不帶前導零(C-<n>、A-<n>)、列號重複、欄位壞、類別/錨點/型別前提不在固定詞表、候選空白都報;給了 rules_dir
+     (預設 CHOICE)再核列號跟規則檔對得上。scripts/lumos 讀到任何問題就整張表不用(表壞要擋並指出哪一列,S23)。"""
+     rules_dir = CHOICE if rules_dir is None else rules_dir
+-    out, probs = {"choice": [], "arid": [], "categories": list(CHOICE_CATEGORIES)}, []
++    out, probs = {"choice": [], "arid": [], "categories": list(CHOICE_CATEGORIES), "tiers": dict(CHOICE_TIERS)}, _choice_tier_problems()
+     for key, title, id_re, need, mk, sub in (("choice", CHOICE_TITLE, _CHOICE_ROW_RE, _CHOICE_HEADER, _choice_row, "rules-choice"),
+                                              ("arid", ARID_TITLE, _ARID_ROW_RE, _ARID_HEADER, _arid_row, "rules-arid")):
+         tag = f"<{title}>"
+         hdr, cells, p = section_table(text, title, id_re, need, title, tag)
+         probs += p
+         if hdr is None:
+             continue
+         seen = set()
+         for rid, c in cells:
+             # 列號只認半形數字、不帶前導零,同撤號那一行(列號比對靠字串相等,C-040、全形數字跟 C-40 比不上,規則 id 跟著寫就繞過撤號;代碼審 r4 g1)
+@@ -1516,20 +1519,36 @@ def choice_tables(text, rules_dir=None):
+             if row:
+                 out[key].append(row)
+         if not cells:
+             probs.append((tag, f"〈{title}〉一列都沒有"))
+         if rules_dir is not False:
+             probs += _choice_rules_match(out[key], rules_dir, sub, tag)
+     probs += _choice_retired_problems(text, out["choice"], rules_dir)
+     return out, probs
+ 
+ 
++def _choice_tier_problems():
++    """CHOICE_TIERS 自檢(Projects/選擇點挑法易混淆寫法優先_計劃〈做法〉)→ 問題 [(<選擇點表>, 原因)]:鍵跟 CHOICE_CATEGORIES 對不上(少一類或多一類)、
++    值不是 int 1、2、3(布林值、字串、0、4 都算錯:值壞了那一類會靜默掉到別級)。同「列的類別不在詞表內」一樣,有問題整張表判壞。"""
++    tag, out = f"<{CHOICE_TITLE}>", []
++    miss = [c for c in CHOICE_CATEGORIES if c not in CHOICE_TIERS]
++    extra = [c for c in CHOICE_TIERS if c not in CHOICE_CATEGORIES]
++    if miss:
++        out.append((tag, f"CHOICE_TIERS 缺類別 {'、'.join(miss)}(要跟 CHOICE_CATEGORIES 一一對上)"))
++    if extra:
++        out.append((tag, f"CHOICE_TIERS 多了 CHOICE_CATEGORIES 沒有的類別 {'、'.join(map(str, extra))}"))
++    for c, v in CHOICE_TIERS.items():
++        if type(v) is not int or v not in (1, 2, 3):
++            out.append((tag, f"CHOICE_TIERS 的 {c} 等級要是 int 1、2、3 之一,這裡是 {v!r}"))
++    return out
++
++
+ def _choice_retired(text):
+     """〈選擇點表〉說明段的「已撤列號:」那一行 → (撤掉的列號集合, 問題或 None)。這一節沒有提到「已撤列號」視同空;寫「(無)」是空;
+     其餘只准列號(C-<n>,半形數字、不帶前導零)與「、」「,」空白分隔。這一節裡提到「已撤列號」的行只准恰好一行、而且頂格寫成 `已撤列號:…`(冒號半形全形都認),
+     多一行、前面帶清單符號或粗體都報看不懂——認不出來時不當成沒有,免得撤列守衛靜默失效(代碼審 code-選擇點第二批 r1 b2 g1)。"""
+     i = text.find(f"\n## {CHOICE_TITLE}")
+     if i < 0:
+         return set(), None
+     j = text.find("\n## ", i + 1)
+     lines = [ln for ln in text[i:j if j >= 0 else len(text)].split("\n") if "已撤列號" in ln]
+     if not lines:
+diff --git a/docs/.governance-log.jsonl b/docs/.governance-log.jsonl
+index 49db10c90..4e7a71f7c 100644
+--- a/docs/.governance-log.jsonl
++++ b/docs/.governance-log.jsonl
+@@ -126196,10 +126196,11 @@
+ {"ts": "2026-11-28T02:21:49+08:00", "commit": "b472ffc", "gate": "signoff", "kind": "expected-signed", "hard": false, "nodes": ["Projects/選擇點挑法易混淆寫法優先_計劃.md"], "note": "AI 代簽(使用者 2026-11-28 睡前原話:一樣無人值守，我要睡了;延續 11-26 授權:你有簽核權、決策權)。逐列對過三級挑法、自檢雙向與值驗證、空表等於舊挑法、退到下一級、存活比壞法的四處一致、8 行重釘新值與 S7 量法;設計審三輪,第三輪折入未再審,留代碼審把關", "detail": "AI 代簽(使用者 2026-11-28 睡前原話:一樣無人值守，我要睡了;延續 11-26 授權:你有簽核權、決策權)。逐列對過三級挑法、自檢雙向與值驗證、空表等於舊挑法、退到下一級、存活比壞法的四處一致、8 行重釘新值與 S7 量法;設計審三輪,第三輪折入未再審,留代碼審把關", "head_sha": "b472ffc175def6db7a87e078f0be37bef5acc4d8", "plan": "Projects/選擇點挑法易混淆寫法優先_計劃.md", "table_sha": "187b0769a13b94d96a6c819318c94eaeac1fa2badb787239522cb57105c23777", "row_count": 13, "origin": "ai", "who": "ai", "token": "EXP-bc25f332"}
+ {"ts": "2026-11-28T02:24:52+08:00", "commit": "4b374d149", "gate": "design-loop", "kind": "converged", "hard": false, "nodes": ["code-選擇點兩份計劃"], "note": "gate PASS"}
+ {"ts": "2026-11-28T02:25:11+08:00", "commit": "d680848b8", "gate": "bound-tests", "kind": "no-pins", "hard": false, "nodes": [], "note": "c60708d5863e3d3cf445095ab6985cba5f113247..HEAD"}
+ {"ts": "2026-11-28T02:25:53+08:00", "commit": "348ce6e21", "gate": "bound-tests", "kind": "no-pins", "hard": false, "nodes": [], "note": "c60708d5863e3d3cf445095ab6985cba5f113247..HEAD"}
+ {"ts": "2026-11-28T02:27:52+08:00", "commit": "348ce6e21", "gate": "bound-tests", "kind": "no-pins", "hard": false, "nodes": [], "note": "c60708d5863e3d3cf445095ab6985cba5f113247..348ce6e21e5b4c44342e597c841b1dc38fab1e33"}
+ {"ts": "2026-11-28T02:48:50+08:00", "commit": "9fd7522f3", "gate": "design-loop", "kind": "converged", "hard": false, "nodes": ["code-挑法計劃釘版本"], "note": "gate PASS"}
+ {"ts": "2026-11-28T02:50:32+08:00", "commit": "685c82ec3", "gate": "bound-tests", "kind": "no-pins", "hard": false, "nodes": [], "note": "85256f92726801bca2cdcc2b4412be909e3bb11e..685c82ec3b0d04d9555a095b2ecaf2debaa50b18"}
+ {"ts": "2026-11-28T09:34:17+08:00", "commit": "226fc4e", "gate": "spec-gate", "kind": "spec-gate-record", "hard": false, "nodes": ["Projects/選擇點變異常駐切換最小實驗_計劃.md"], "note": "規格閘留痕 SPEC-dcdfb95d", "detail": "規格閘留痕 SPEC-dcdfb95d", "ref": "t68-measure-1128", "head_sha": "226fc4eca1827d86c7d2c46fbd0dc6cadbd89292", "token": "SPEC-dcdfb95d", "loop": "選擇點變異常駐切換最小實驗", "plan": "Projects/選擇點變異常駐切換最小實驗_計劃.md", "plan_risk": "high", "door_rule": 17, "clause_sha": "3c8f4712ecefcb6cc134c876305aec45806d8751fb542b8e89a21293e5fdc4f5", "tests": [], "n_clauses": 3, "n_red": 0, "n_keeps": 0, "n_manual": 3, "manual_only": true, "small_change_rule": 1, "nogo_skipped_n": 0, "nogo_skipped": [], "inputs_sha": "1805be96988154cad614217a3057629d45171e62c3d983f83c52287d94061c89", "needs_light_review": false, "signals": ["連到 Systems/guard-kill(risk/守衛面)"]}
+ {"ts": "2026-11-28T09:34:30+08:00", "commit": "226fc4e", "gate": "signoff", "kind": "expected-signed", "hard": false, "nodes": ["Projects/選擇點變異常駐切換最小實驗_計劃.md"], "note": "AI 代簽(使用者 2026-11-28 原話:「做量測、等4b之後」;延續睡前授權簽核權)。逐列對過量測秒數(啟動 1.55、沙盒 1.52、重編 3.0)與套回第三列的可省約 1500 秒、約 1.33 倍,照舊否決與第二段兩處補句", "detail": "AI 代簽(使用者 2026-11-28 原話:「做量測、等4b之後」;延續睡前授權簽核權)。逐列對過量測秒數(啟動 1.55、沙盒 1.52、重編 3.0)與套回第三列的可省約 1500 秒、約 1.33 倍,照舊否決與第二段兩處補句", "head_sha": "226fc4eca1827d86c7d2c46fbd0dc6cadbd89292", "plan": "Projects/選擇點變異常駐切換最小實驗_計劃.md", "table_sha": "5560630e28920886f3d6ef44c71f9c532312ab38793b7a8a58a02fb5d557430d", "row_count": 5, "origin": "ai", "who": "ai", "token": "EXP-dc287815"}
+ {"ts": "2026-11-28T09:35:56+08:00", "commit": "ce20033fc", "gate": "design-loop", "kind": "converged", "hard": false, "nodes": ["code-常駐切換量測"], "note": "gate PASS"}
++{"ts": "2026-11-28T23:16:37+08:00", "commit": "e8f9c0f7a", "gate": "anchor-approve", "kind": "approved", "hard": false, "nodes": ["scripts/test_lumos.py"], "note": "T69 選擇點三級挑法:test_lumos.py 新增 t_choice_pick_tier_* 五支、t_choice_tables_tier_mismatch_reported、t_choice_disposition_survived_new_pick、t_choice_pick_no_tiers_unchanged;t_choice_points_batch2/3_stable 照計劃 S10、S11 重釘 8 行;_ckp_ev 多 new_sha 參數、兩支既有測試合成帳補真 new_sha;check.py 加等級表自檢;未放寬既有斷言。編排者依睡前授權代簽,使用者原話「一樣無人值守，我要睡了」(2026-11-28),延續 11-26「你有簽核權、決策權」"}
+diff --git a/docs/lumos-toolchain-knowledge/Projects/改動選擇點都要有需求守住_計劃.md b/docs/lumos-toolchain-knowledge/Projects/改動選擇點都要有需求守住_計劃.md
+index cf0362c65..a82d3d8d4 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/改動選擇點都要有需求守住_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/改動選擇點都要有需求守住_計劃.md
+@@ -85,21 +85,21 @@ REVISIT:2027-01-15 讀 gov --stats 的選擇點數字(殺掉率、存活處置
+   - 提早回傳空容器(A.1.22):`if ($X.isEmpty()) return <空容器>`,空容器限 `emptyList()`、`emptyMap()`、`emptySet()`、`listOf()`、`mapOf()`、`setOf()`、`""`——回傳其他值的守衛不乾(論文的條件就是回傳空容器)。
+   - 取界(A.1.24):`coerceIn`、`coerceAtLeast`、`coerceAtMost`、`minOf`、`maxOf` 的引數。
+   - 浮點與字面值比較(A.1.11):運算元是浮點字面值的 comparison_expression。
+   - 資料流 flush/close(A.1.15):`.flush()`、`.close()` 陳述。
+   - 依賴注入(A.3.2):`@Module` 類別本體、`@Provides`/`@Binds` 函式本體(註記可在上一行)。
+   論文 3.1 公式 1 的「複合節點所有子節點都乾才乾」不做遞迴:ast-grep 規則不能遞迴、掃描只回命中節點。需要時用固定深度的 ast-grep 規則寫成明確的一列(例:兩個運算元都命中乾規則的 `&&`),這一版不收(天花板 2)。
+ - **讀表**:兩節由 `configs/ast-grep/kotlin-android/check.py` 的表讀法讀(把 `dt_table` 一般化成依節名讀;情境決策表行為不變),`catalog_problems` 一併檢查兩節(欄位、列號重複、候選空白、規則檔存在而且列號對得上、樣本命中該命中的);型錄照 `_kt_catalog_path()` 取(測試用 `LUMOS_KT_CATALOG`)。型錄或規則包自檢檔不在(`_kt_catalog_missing`)→ 只提醒不擋;檔在但缺這兩節或表壞 → 擋,指出哪一列。兩張表分開的理由:決策表每列是「要看情境判」的題目;選擇點表每列是論文表 1 那種一對一機械壞法;重疊的成員用列號互指,壞法只有選擇點表一個來源。
+ - **改到的行**:範圍內的增行,沿用情境題的過濾:路徑照 `_kt_sit_path_ok` 再加只收 `.kt`、不是測試檔(`_nodehome_is_test` 帶 `_nodehome_layout`;另把 source set 名稱以 `Test` 結尾或以 `test` 開頭的、`sharedTest`、路徑段是 `testing` 或 `test-utils` 的模組都當測試);增行跟同一 hunk 的刪行去空白後相同的不算(同 `_kt_sit_hits`)。只讀「有增行的檔」(刪掉的檔不讀);單檔超過讀檔上限的先用 `_nodehome_cat_sizes` 篩掉、列出、不掃。
+ - **選擇點**:語法樹掃描命中的選擇點規則節點,它那一列的錨點落在改到的行上,而且節點不在任何乾節點命中的範圍內。字串、註解、反引號識別字不是運算式節點,自然不算;字串樣板 `${…}` 裡的運算式照算。
+ - **行指紋**:`<檔>` 加上「那一行與前後各 2 行剝前後空白後的原文」的 sha256 前 16 碼。同一支檔裡內容相同、上下文不同的兩行指紋不同;連前後各 2 行都相同的兩行指紋相同(這種行標「不唯一」)。
+-- **一行一個壞法**(論文 4.1 Listing 2 的迴圈寫明):對每一行改到的行:①把那一行有選擇點的類別用「行指紋」當種子打亂;②依序取類別;③在那個類別的節點中依錨點欄位由左到右、同欄外層優先排序,依序取節點;④那個節點的候選壞法用同一種子打亂,依序取第一個沒被型別前提排除的;取到就是這一行的壞法,停;⑤這個節點都被排除就換下一個節點,這個類別都沒有就換下一個類別;全部沒有就這一行沒有壞法。唯一性不在這裡判(見壞法身分)。論文是整次呼叫洗一次;我們每行各用自己的種子(帳要每次挑一樣)。
++- **一行一個壞法**(論文 4.1 Listing 2 的迴圈寫明):對每一行改到的行:①把那一行有選擇點的類別用「行指紋」當種子打亂(2026-11-28 起改成先照規則包等級表分三級、每級各自打亂再依級串接,見 [[Projects/選擇點挑法易混淆寫法優先_計劃]]);②依序取類別;③在那個類別的節點中依錨點欄位由左到右、同欄外層優先排序,依序取節點;④那個節點的候選壞法用同一種子打亂,依序取第一個沒被型別前提排除的;取到就是這一行的壞法,停;⑤這個節點都被排除就換下一個節點,這個類別都沒有就換下一個類別;全部沒有就這一行沒有壞法。唯一性不在這裡判(見壞法身分)。論文是整次呼叫洗一次;我們每行各用自己的種子(帳要每次挑一樣)。
+ - **壞法身分**:`file`、`fp`(行指紋)、`row`(列號,字串)、`new_sha`。`old` 是壞法實際改到的那幾行(API 與運算子換記號時只有錨點那一行;換成 true、運算元或刪陳述時是整個節點涵蓋的行);整支檔不是恰好一次(`src.count(old) == 1`,同 guard kill)時依序先往上一行、再往下一行輪流多帶,最多前後各 2 行;還不唯一就這一行標「不唯一」、不跑(可以放行,見範圍 3)。`new` 是 `old` 套上壞法。換行統一成 `\n`。
+ - **定位**:`<檔>:<行>`;從右邊切最後一個 `:`,行號要是正整數。
+ - **有效處置**:以 (`file`, `fp`) 為鍵——帳上同鍵最新一筆是 `killed` 而且 `killing_test` 在 B 版樹上仍被某份計劃(不論進行中或已完成)的條款綁著;或那一行在放行檔裡有放行(見範圍 3)。型錄改了、那一行挑到的壞法換了,只要行指紋沒變,舊的有效處置照算。
+ - **過期**:同鍵最新一筆是 `killed`,但 `killing_test` 在 B 版已沒有任何計劃的條款綁它(比對帶平台的名字:兩個平台同名的測試分得開)。
+ - **進行中計劃**:status 是 doing,或這次推送改到計劃檔本身而 status 是 done(`_spec_gate_push_scan` 裡 `_live` 的語意;抽成頂層函式共用,語意不變)。
+ - **碰到的計劃**:在被讀版本的樹上建記憶體圖譜(`_drift_tree_env`,同 `_kt_sit_spec_names_calc`),用「改到的行的範圍」(不是推送範圍)交 `_spec_gate_push_candidates` 取候選;狀態、`lands_in`、`created` 都從同一版讀。
+ - **守的測試**:碰到的進行中計劃(聯集)〈驗收條款〉裡 `[test:]` 綁的測試,扣掉 `[manual:]` 與 `[keeps]` 的條款;平台照 `resolve_test_refs`/`_split_test_ref_ex` 取,只留平台 profile 是 kotlin-junit 的;平台 `run_cmd` 要含 `{method}`。排序:先放「計劃的 `lands_in` 或連結指到這支被改檔的家」的計劃所綁的測試,再依計劃名、條款順序。
+ - **殺掉判定**:同一平台的壞法在一次 `cmd_guard_kill` 呼叫裡跑(`node` 填守的測試所屬計劃中名稱排序第一份;一棵隔離工作樹;同一條測試指令的基準只跑一次)。每個壞法對每支守的測試各一個臨時配方,`invariant` 寫 `<定位>|<測試名>`、`platform` 帶那支測試的平台、`group` 寫 `<定位>`。`cmd_guard_kill` 新增的選用參數:`stop_group_on`(一組 verdict;同一 `group` 出現其中之一就略過其餘配方,記「略過」)、`on_row`(每條配方跑完就交出那一列;列上的 `weak` 在每條配方結束時就蓋好——`ws`、`node_dirty`、這條配方的 `_mtime_unsure`;`flaky` 是平台層級的設定、開跑前就知道,列交出時 weak 已經全知,沒有「未定」)、`should_stop`(每條配方之間呼叫,回真就停)。choice-kill 傳 `stop_group_on = {強 killed、壞法編不過、逾時}`。判定(每個壞法):任一支 `killed` 而且非弱證據(平台標了 flaky 的算弱證據)→ **killed**,`killing_test` 取排序第一支這樣的測試(〔合併快篩有失敗時逐支先跑合併失敗名單裡的,取的是先紅順序第一支強殺掉的那支,見 [[Projects/選擇點變異加速第二段_計劃]]〕)、存成「<平台>:<測試名>」(單平台也帶;舊紀錄沒有前綴時當成預設平台,編排者 2026-11-14 裁)、`clauses` 是綁它的條款;否則若任一支是 `killed_unattributed`、`timed_out_weak`、`weak`、`drifted`、`error`,或有守的測試沒有列(缺結果) → **no_result**(記第一個原因與失敗摘錄;編譯錯誤記「壞法編不過」、逾時記「測試掛住」);其餘每支都有列而且都 `survived` → **survived**。某支測試的基準 abort → 那支測試從這次呼叫拿掉(記「基準不綠沒跑」),其餘照判;全部 abort → 全部 no_result(原因 abort)。存活先用合併呼叫確認(見 [[Projects/選擇點變異加速_計劃]])。
+ - **回報上限**(論文 2.3):一次推送要處置的存活最多「範圍內有增行的檔數(所有種類;簿記檔與 `.lumos/lint-waivers.json` 不算,提交帳本與放行不改上限) × 7」個。抽法:這個範圍裡「曾經存活過的行」(帳上同鍵有任一筆 survived)的 (`file`, `fp`) 集合排序後的雜湊當種子,洗牌後取前面上限那麼多個(上限變大時抽中的是原本那批的超集;實作 2026-11-14);抽中的要有效處置,沒抽中的這個範圍內不要求。種子只看行指紋集合,所以提交帳本、rebase 改行號、型錄改動都不重抽;新的存活行出現時集合變了才重抽,已處置的仍算處置。no_result、不唯一、過期、缺紀錄不受上限。
+ - **排版**:回報按外層宣告排(`_kt_sit_material` 找得到就用那個宣告的第一行,找不到就按檔),只是顯示。推送訊息每種原因最多列 20 行示例,其餘只給數字與 `lumos choice-points` 指令。
+@@ -202,21 +202,21 @@ REVISIT:2027-01-15 讀 gov --stats 的選擇點數字(殺掉率、存活處置
+ - [S1] 當改動行有選擇點規則的錨點,choice-points 應 每行最多挑一個壞法,乾節點範圍、字串與註解、只改縮排的行、測試檔與測試輔助 source set、`.kts` 不挑;鏈式呼叫另起一行的方法名 應 照算 [test:t_choice_points_scan]
+ - [S2] 當運算子節點的運算元跨行或含括號與呼叫,choice-points 應 依語法樹的後設變數組出候選壞法並在巢狀時加括號;字串串接的 `+` 與跟 `null` 比較 應 不產生 [test:t_choice_points_operands]
+ - [S3] 當同一行內容與上下文不變而重跑(含 rebase 改了行號),choice-points 應 挑出同一個壞法;一個類別都被型別前提排除時 應 換下一個節點或類別;那一行不唯一時 應 往外帶行求唯一,仍不唯一標不唯一 [test:t_choice_points_stable]
+ - [S4] 當節點落在乾節點規則命中的範圍(含跨行引數、樣板方法本體、整個 delay 呼叫),choice-points 應 不在裡面產生壞法 [test:t_choice_points_arid]
+ - [S5] 當 SBR 的候選陳述是 lambda 最後一個陳述、當值用的區塊最後一個陳述、或函式本體唯一陳述,choice-points 應 不產生刪除壞法 [test:t_choice_points_sbr]
+ - [S6] 當 ast-grep 不在 PATH,choice-points 應 回 3、choice-kill 應 回 2;推送前那一道 應 只提醒、記 unverified、印安裝指令 [test:t_choice_no_ast_grep]
+ - [S7] 當同一平台有多個壞法,choice-kill 應 只呼叫一次殺傷力、每條測試指令基準只跑一次、同一壞法強 killed 或編不過或逾時就略過其餘測試,並依 recipe_id 把結果對回 [test:t_choice_kill_batch]
+ - [S8] 當某壞法有一支守的測試強 killed,choice-kill 應 記 killed、帶排序第一支殺掉它的測試與條款(合併有失敗時先跑名單裡的,見 [[Projects/選擇點變異加速第二段_計劃]]);每支都有列而且都 survived 應 記 survived 並回 1 [test:t_choice_kill_verdicts]
+ - [S9] 當沒有強 killed 而有弱證據、drifted、error、壞法編不過、測試掛住或缺結果,choice-kill 應 記 no_result 帶原因並回 2;某支測試基準 abort 時 應 拿掉那支、其餘照判 [test:t_choice_kill_no_result]
+ - [S10] 當工作目錄不乾淨、範圍沒碰到進行中計劃、計劃沒有可守的測試、或 run_cmd 沒有 {method},choice-kill 應 回 2 不跑 [test:t_choice_kill_rejects]
+-- [S11] 當同一行已有有效處置,choice-kill 應 跳過;已 survived 而守的測試沒變的行 應 不重跑;壞法超過 --max-mutants 或時間超過 --max-seconds 應 停在配方之間並說還剩幾個;每次呼叫 應 記一筆 run [test:t_choice_kill_incremental]
++- [S11] 當同一行已有有效處置,choice-kill 應 跳過;已 survived 而守的測試沒變而且帳上壞法跟這次挑到的相同的行 應 不重跑;壞法超過 --max-mutants 或時間超過 --max-seconds 應 停在配方之間並說還剩幾個;每次呼叫 應 記一筆 run [test:t_choice_kill_incremental]
+ - [S12] 當 choice-kill 跑到一半收到第一個中斷訊號,choice-kill 應 讓正在跑的配方跑完後停、記下判定完整的壞法與一筆 interrupted 的 run 並回 2 [test:t_choice_kill_interrupt]
+ - [S13] 當 lint-waive 帶 choice:<定位> 與理由,lint-waive 應 在放行檔記下那一行的行指紋、推送前那一道 應 視那一行已處置;理由不到 10 實字或定位不是可放行的行 應 回 2 [test:t_choice_waive]
+ - [S14] 當 situation-rule 帶 --point 而寫回成功,situation-rule 應 用那個壞法跑殺傷力、記人裁事件帶 point 並另記 choice-kill killed;條款文字與測試已存在時 應 把既有條款記給這個壞法;重跑同一個 --point 應 冪等;帶 point 的事件 應 不免預期值表列 [test:t_situation_rule_point]
+ - [S15] 當推送範圍有行沒有有效處置(缺、抽中的存活、no_result、不唯一、過期),推送前那一道 應 擋下、每種原因最多列 20 行並記 blocked;同一檔內容相同但上下文不同的兩行 應 各自要處置 [test:t_spec_gate_push_choice]
+ - [S16] 當存活行超過檔數乘 7,推送前那一道 應 只對用「曾經存活的行」指紋集合當種子抽中的那些擋;提交帳本或 rebase 改行號 應 不改變抽中的那批 [test:t_spec_gate_push_choice_cap]
+ - [S17] 當推送範圍有選擇點但沒碰到任何進行中計劃,推送前那一道 應 擋下 reason 無規格;碰到的計劃沒有可守的測試時 應 只提醒不擋 [test:t_spec_gate_push_choice_no_plan]
+ - [S18] 當推送的是功能分支,推送前那一道 應 用 _push_range_start 的起點..B 算改到的行;推主線本身時 應 用推送範圍本身;掛鉤遇到不認得新參數的舊 lumos 時 應 不帶參數照舊跑 [test:t_spec_gate_push_choice_range]
+ - [S19] 當推送範圍是 `A..B` 而工作目錄的檔、計劃狀態、條款或放行檔跟 B 不同,推送前那一道 應 只看 B 版本 [test:t_spec_gate_push_choice_pushed_version]
+ - [S20] 當掃描逾時、檔讀不了或讀帳時限用完,推送前那一道 應 只提醒並記 unverified;B 版治理帳不在或 git 讀帳回錯 應 擋下;守的測試 30 支與 100 支時 choice-kill 與 run 事件 應 不超過 4096 位元組 [test:t_spec_gate_push_choice_unverifiable]
+ - [S21] 當計劃日期早於生效日、專案沒有 kotlin-junit 平台、或改到的行沒有壞法,推送前那一道 應 不要求,而且 應 不需要 ast-grep 就判得出來 [test:t_choice_exemptions]
+diff --git a/docs/lumos-toolchain-knowledge/Projects/選擇點表第二批常見誤用寫法_計劃.md b/docs/lumos-toolchain-knowledge/Projects/選擇點表第二批常見誤用寫法_計劃.md
+index 39ef7eb95..50cd432a9 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/選擇點表第二批常見誤用寫法_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/選擇點表第二批常見誤用寫法_計劃.md
+@@ -101,21 +101,21 @@ REVISIT:2027-01-17 上線(2026-11-17)滿兩個月這天,連同第一版的 REVIS
+ 
+ - 不收多節點壞法(`runCatching` 改寫、`catch` 換位置、頂層 `combine` 改接收者寫法)、回傳型別不同的互換、單元測試分不出的互換(理由見 PRIOR-ART)。
+ - 不改一行一個壞法、回報上限、乾節點、殺傷力判定與推送前那一道的規則;不改處置鍵。
+ - 不收 Compose 參數常數(`16.dp` 等),等 REVISIT 看數字。
+ 
+ ## 實務隱患
+ 
+ - 編不過:`.let`→`.also` 在區塊結果型別跟接收者不同、而外面有用到結果時編不過;`$A ?: $B`→`$A!!` 與 `?.`→`!!.` 在接收者不是可空型別時編譯器只警告不報錯(行為不變,等價存活),專案開 `allWarningsAsErrors` 時這個警告變成編不過。語法樹沒有型別,這幾列除了「運算元有 null 字面值」與範圍 2 的規則排除之外不設型別前提(近似條件判不準,寧可讓它跑);編不過的落成跑不出結果、人可判不適用,範圍 5 依列號累計,超過一半照 RETIRE-IF 拿掉那一列。第一版的跑不出結果每次 choice-kill 都重跑(這份不改),編不過的壞法每次都重編一次、佔 30 個名額裡的位置;範圍 7 先量編不過比例。
+ - 同名:專案自訂的 `LaunchedEffect`、`remember`、別的型別自己的 `.combine`、`.let` 語法樹分不出,換了多半編不過或等價,落成跑不出結果或放行;import 別名(`combine as flowCombine`)不命中,是漏判。
+ - 等價存活:`$A!!` 在 `$A` 實際不會是 null 的地方是等價;回傳值沒人用的 `.let`、全是常數 key 的 `LaunchedEffect` 由範圍 2 規則排除,其餘靠回報上限與放行理由「等價」承接,RETIRE-IF 看比例。括號包住的常數 key(`LaunchedEffect((1))`、`-(1)`)語法上不是數字常數節點,照樣命中、落成等價存活要放行一次(代碼審 code-選擇點第二批 r3 c3 實測修前修後都命中;不遞迴拆括號,理由同範圍 2「不確定就不收」的反面:字面判法越補越多)。
+-- 換壞法:含第二批語法的既有改動行(例 `x?.filter { … }`),類別變多後洗牌結果可能挑到別的壞法。處置鍵是 (檔, 行指紋)、不含壞法,所以那一行既有的殺掉、存活或放行照算給新挑到的壞法(第一版既定取捨,見〈天花板〉第 5 條);只含第一版語法的行挑法不變(S7)。
++- 換壞法:含第二批語法的既有改動行(例 `x?.filter { … }`),類別變多後洗牌結果可能挑到別的壞法。處置鍵是 (檔, 行指紋)、不含壞法,所以那一行既有的殺掉、存活或放行照算給新挑到的壞法(第一版既定取捨,見〈天花板〉第 5 條);只含第一版語法的行挑法不變(S7)。(2026-11-28 起改三級挑法,混級的行會改挑,依測試雜湊判的存活也要帳上壞法跟這次挑到的相同才照算,見 [[Projects/選擇點挑法易混淆寫法優先_計劃]]。)
+ - 推送負擔:`?.`、`?:`、`.let` 是 Kotlin 最常見的語法,有選擇點的行與每次推送要跑的壞法會變多;回報上限只限存活,沒帳的行照擋,choice-kill 每次最多 30 個壞法、總時限 1800 秒,大改動要分幾輪跑。範圍 7 用實測門檻決定每一列上不上線,不靠兩個月後的 RETIRE-IF 才發現。
+ - 挑壞法時限:`_CHOICE_PICK_BUDGET` 15 秒整次推送所有檔共用,超時之後的檔整支記成驗不了、只提醒放行——新規則讓挑壞法變慢,等於把守衛降成提醒;範圍 7 用真實提交量每次的總耗時與驗不了檔數。掃描:第二批多六條 ast-grep 規則,設計審席位用人造密集檔實測掃描時間多約一成、輸出量約 2.4 倍,輸出超過 64MB 上限會退回逐檔、再超過就記驗不了;掃描時限 `_KT_SIT_BUDGET` 照第一版,範圍 7 量真實最大檔的輸出位元組。深層巢狀 `a ?: b ?: c ?: …` 的輸出量隨長度平方成長(每一層都是一個命中、各帶整段文字),跟第一版長串 `+`、`&&` 同一類,靠輸出上限落成驗不了、只提醒,不另設檢查。代碼審 code-選擇點第二批 r1 實測(ast-grep 0.51.2):新規則一律把「父節點是 X」寫成雙重否定(同第一版 C-18),巢狀 300 層 `remember(k) {` 的輸出從 444MB 降到 0.44MB;之後每個命中約 0.5 到 0.9KB、跟命中數成正比,密度到每 10 個位元組一個 `?.` 或 `?:` 的 1MB 檔(約 10 萬個命中)約 76MB、超過上限記驗不了;單行上千個 `?.` 的長鏈仍會因為每個命中都附整行原文而平方成長(1500 個 `?.p` 約 7.5MB)。兩個真實專案最大檔的輸出是 0.4MB 與 1.1MB。引數裡層層巢狀、每層都帶尾隨 lambda 的 `remember(k, remember(k, …) { 1 }) { 1 }`,命中的是引數清單、每個命中附整段引數原文,也隨深度平方成長(代碼審 r3 r1 實測 300 層 3.8MB、1000 層 40MB,約 1300 層超過上限記驗不了;修前修後同量),同樣靠輸出上限落成驗不了。
+ - Compose 測試成本:`LaunchedEffect`、`remember` 列要 Compose UI 測試(`createComposeRule`)才分得出,單元測試平台 `kotlin-junit` 跑不到時那幾行只能人驗或放行;推送前那一道碰到沒有可守測試時照第一版只提醒不擋。
+ - 本機沒裝 ast-grep 時,第二批介面測試原本直接 return、一個斷言都沒跑,被推送閘的「零斷言回傳路徑」檢查判紅(代碼審六輪都只跑選擇點子集,沒跑到那支檢查);改成 raise `_SrcOnly` 標成跳過,CI 裝了 ast-grep 照跑預期值表逐列。新寫依賴外部工具的測試,工具不在時一律用 `_SrcOnly` 跳過,不准空 return。
+ - 併發與交易:已排除:沿用第一版,單人單機依序操作。
+ - 已排除:金流:只改型錄、規則與產壞法的程式,不碰付款或金額計算
+ - 已排除:對外送出:掃描與殺傷力都在本機跑,不對外送任何資料
+ - 已排除:不可逆:治理帳照舊逐筆追加,拿掉第二批列後新推送不再產第二批壞法,已記的處置照第一版以行為單位續用
+ - 守衛面:不排除——新錨點與新類別會改推送前選擇點那一道挑出的壞法,所以走設計審;S7 守住只含第一版語法的行挑選結果不變;型錄、規則、樣本任一項半套會讓整張表判壞、所有 Kotlin 推送被擋(表從安裝版型錄讀),所以〈回退〉要一次做齊並先跑 check.py。
+ 
+@@ -194,16 +194,16 @@ REVISIT:2027-01-17 上線(2026-11-17)滿兩個月這天,連同第一版的 REVIS
+ 1. 單列撤掉:同一個提交裡一起做——拿掉型錄那一列、規則檔裡那條規則、樣本檔裡那一列的 HIT/MISS 標記;〈統計〉的列數改掉;列號加進說明段 `已撤列號:` 那一行;說明段的不收理由補撤列原因與日期;撤之前把 `gov --stats` 那一列的「依列號」數字抄進 Verification。推之前跑一次 `python3 configs/ast-grep/kotlin-android/check.py --catalog-only --sg <ast-grep 路徑>`:規則對不上列、列數對不上、已撤列號又出現、樣本標記指向表裡沒有的列號,任一項漏了它會紅(範圍 4)。
+ 2. 整批撤掉:同第 1 項對第二批的每一列做一次,外加刪掉 `nul.yml` 與 `samples/choice-batch2.kt`,改掉 Systems/kotlin規則包 的 `about_code` 與第二批那條 WHY 行;新錨點、NUL 類別、「依列號」統計的程式碼留著,沒有列會走到它們(S7 守第一版各行挑法不變)。
+ 3. 撤掉之後,已記的處置照第一版以 (檔, 行指紋) 為單位續用,同一行之後挑到的第一版壞法會沿用那筆處置——撤列的觸發條件正是「等價」放行偏多,所以撤掉那一列時,那批「這個 `!!` 等價」的放行會外溢成同一行第一版壞法的放行(處置不含列號,第一版既定取捨,〈天花板〉第 5 條);要不要在撤列提交時把這些行列出來重看,由人決定。回報上限的抽樣種子跟著重洗;人裁寫回計劃的條款與綁定測試留在計劃裡照算(條款本身是需求,跟哪一列無關)。
+ 
+ ## 天花板
+ 
+ 1. 只收網上有公開來源點名的少數寫法;沒列到的誤用照樣不管(同第一版天花板 1)。
+ 2. 語法樹沒有型別:`let`→`also`、`$A!!` 的型別前提只能近似,同名自訂函式分不出;編不過的落成跑不出結果要人放行。
+ 3. Compose 兩列在只有單元測試平台的專案多半沒有可守的測試,只提醒、靠人驗。
+ 4. 誤用證據來自官方文件與規則頁的說明,沒有頻率統計;「最容易誤用」是依來源強度排的,不是量出來的。
+-5. 處置以「行」為單位(第一版舊否決的取捨):型錄加列或撤列讓混合行換挑壞法時,那一行既有的處置照算給新壞法,不重跑;要逐壞法精準就得改處置鍵,那是另一份計劃。
++5. 處置以「行」為單位(第一版舊否決的取捨):型錄加列或撤列讓混合行換挑壞法時,那一行既有的處置照算給新壞法,不重跑;要逐壞法精準就得改處置鍵,那是另一份計劃。(2026-11-28 起殺掉與放行照舊以行為單位;依測試雜湊判的存活改成帳上壞法跟這次挑到的相同才照算,見 [[Projects/選擇點挑法易混淆寫法優先_計劃]]。)
+ 
+ ## 審計修正紀錄
+ 
+ - r1(2026-11-16,6 席):34 條全折/blocking 見席報告總結句/照字面實作會錯的錨點、括號、規則形狀與統計口徑全部改寫。卷證 `governance/review-reports/選擇點表第二批常見誤用寫法/`。
+ - r2(2026-11-16,6 席):38 條全折/blocking 10 條/五席獨立實測同一個當機(`?:` 加進共用運算子正規式);另改統計資料來源與終態判法、上線前量法改成固定 10 個真實提交、列號不重用改成 check.py 擋。卷證同上目錄 `r2-*`。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+index 657d1f0bf..7528e1306 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-11-05
+-updated: 2026-11-22
++updated: 2026-11-28
+ responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
+ aliases: []
+ about_code:
+   - configs/ast-grep/kotlin-android/check.py
+   - configs/ast-grep/kotlin-android/sgconfig.yml
+   - configs/ast-grep/kotlin-android/sgconfig-hints.yml
+   - skills/kotlin-idioms/checks-catalog.md
+   - configs/ast-grep/kotlin-android/sgconfig-review.yml
+   - skills/kotlin-idioms/test-templates.md
+   - configs/ast-grep/kotlin-android/sgconfig-unwired.yml
+@@ -98,20 +98,21 @@ summary: |-
+   WHY:型錄新增〈選擇點表〉〈乾節點規則〉兩節,每列對應 `configs/ast-grep/kotlin-choice/` 裡 id 等於列號的一條 ast-grep 規則:選擇點表照論文表 1 的 AOR、LCR、ROR、UOI、SBR 外加 Kotlin API 兄弟寫法與第二批的 null-safety 運算子 NUL(每列一組一對一機械壞法,型別前提照 3.2.1 事前擋),乾節點規則照論文 3.1 與附錄 A(這一版收 A.1.1–A.1.5、A.1.10、A.1.11、A.1.15、A.1.20–A.1.22、A.1.24、A.3.2);讀表只有 check.py 的 choice_tables 一套(dt_table 一般化成依節名讀的 section_table,決策表行為不變),樣本用行尾 HIT/MISS 標記、由 choice_sample_problems 拿真的 ast-grep 核,沒裝 ast-grep 報沒檢查到 [出處:論文〈Practical Mutation Testing at Scale〉表 1、3.1、3.2.1、附錄 A https://arxiv.org/pdf/2102.11378 ;[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 6] [因:改動選擇點要機械列出「換一種寫法照樣編得過、行為卻不同」的節點,設計審 r1、r2 連兩輪證明文字近似認不準節點範圍,使用者 2026-11-14 裁改用 ast-grep 語法樹] [不選:剝註解字串的文字比對;跟決策表合成一張(決策表每列要看情境判,這張每列是一對一機械壞法)] [test:t_choice_table_missing] [test:t_choice_points_interview]
+   PITFALL:SBR 規則用 nthChild 認「最後一個陳述」「唯一陳述」時,行尾註解也是陳述清單的具名子節點,`transform(x) // 註解` 就不再是最後一個、被當成可刪 [出處:2026-11-14 選擇點樣本實測] [根因:tree-sitter-kotlin 的 line_comment 與 multiline_comment 是具名節點,nthChild 預設照具名節點數] [修法:nthChild 帶 ofRule 排除註解] [test:t_choice_points_sbr]
+   PITFALL:C-18(刪掉呼叫陳述)規則正面寫 inside: {kind: statements} 時,ast-grep 把整個外層陳述清單當次要標記與 metaVariables.multi.secondary 塞進每個命中,長函式的輸出是命中數乘函式大小(1000 行函式 313MB、1500 條呼叫超過讀取上限) [出處:代碼審 code-改動選擇點 r1 r1;ast-grep 0.51.2 實測] [根因:關聯規則(inside/has)命中的節點會被記成次要標記] [修法:改寫成 not: {any: [inside: {not: {kind: statements}}, …]} 的雙重否定,否定裡的關聯不記;同一份輸出降到 2.4MB,樣本與一個 419 支檔的真實專案逐筆比對命中集合相同] [test:t_choice_scan_per_file]
+   WHY:check.py 的 --sg 由 sg_arg 一處解析,主流程與 --catalog-only 共用:--catalog-only 跑選擇點樣本時帶 --sg 用它、沒帶才找 PATH,--sg 後面沒給路徑 rc 2 [出處:代碼審 code-改動選擇點 r1 a3;[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 6] [因:原本 --catalog-only 只看 PATH,帶了 --sg 也印沒裝 ast-grep] [test:t_choice_ledger_write_semantics]
+   WHY:選擇點表第二批(C-32 到 C-37,NUL 類 ?: 與 ?.、.let、接收者 combine、LaunchedEffect 與 remember 的 key)只收網上有公開來源點名、一對一換成兄弟寫法照樣編得過、行為不同、單元測試分得出的寫法;不收 runCatching 改寫與 Flow catch 換位置(多節點)、頂層 combine 換 zip(zip 沒有頂層版本)、launch 與 async 這類回傳型別不同的互換、remember 與 rememberSaveable(單元測試分不出)、== 換 ===(論文附錄 A.1.23 只換對應的否定);不收清單的全文在型錄〈選擇點表〉說明段 [出處:[[Projects/選擇點表第二批常見誤用寫法_計劃]]] [因:每列都要能機械產生、單元測試分得出,不然只會累積等價存活與放行] [不選:把 Detekt 規則點名的寫法全收] [test:t_choice_samples_batch2]
+   PITFALL:第二批規則正面寫 inside(父節點是 navigation_expression、帶尾隨 lambda 的 call_suffix)時,ast-grep 把外層整條鏈或整個尾隨 lambda 當次要標記塞進每個命中,巢狀 remember 與長 ?. 鏈的輸出平方成長、撞 64MB 上限整支檔記驗不了 [出處:代碼審 code-選擇點第二批 r1 r1 r2;ast-grep 0.51.2 實測] [根因:關聯規則命中的節點被記成次要標記] [修法:改寫成 not inside not X 的雙重否定,命中集合不變] [同族:C-18 正面寫 inside statements;第三批的作用域 C-38、C-39(has 加 precedes 配對)、C-50 LAZY 的 await/join 排除、C-48、C-49 replay 的外層呼叫限定、C-51、C-52 DROP_* 的型別名限定、C-53 NonCancellable 的 withContext 唯一引數限定;形狀判準見下一條 WHY] [repro:巢狀 300 層 remember(k) 正寫 444MB、雙重否定 0.44MB;作用域規則巢狀 100 層正寫 46MB、雙重否定 77KB;C-48 巢狀 200 層正寫 73MB、雙重否定 194KB;C-53 巢狀 200 層正寫 90MB、雙重否定 197KB] [test:t_choice_scope_rule_output]
+   WHY:第三批的關聯規則照一條判準選雙重否定的形狀:規則用到往下找(has/precedes)或 inside 往上超過兩層的(C-38、C-39、C-48~C-53),整條關聯規則外包一層 not: {not: …};只往上兩層、不往下找的(C-40~C-47)照第一版 C-19~C-31 一字不差正面寫 inside,不包雙重否定。C-18 與第二批 C-34~C-37 是既有的「把 not 放進關聯規則裡」(not: {inside: {not: X}})寫法,其中 C-36、C-37 也往下 has、往上超過兩層,是這條判準之前就有的既有例外,不追改 [出處:代碼審 code-選擇點第三批 r1 a2、r2 a2] [因:往下找或多層鏈逐層把 not 塞進去要每層各自證等價、容易寫錯,整條外包只多一層否定、命中集合不變;只往上兩層的跟第一版同形,不另立第二種寫法] [代價:正面寫的方法名列遇到巢狀帶尾隨 lambda 時輸出平方成長(巢狀 200 層 C-40 約 23.8MB、第一版 C-19 同形輸入 23.5MB,包雙重否定約 0.14MB);兩個真實專案最大檔只多約 3KB 與 2KB] [不選:方法名各列也包雙重否定(跟第一版兩種寫法並存、寫明的條件對不上實況,代碼審 r2 a2);第三批改成第一種形狀(多層鏈改不等價)] [test:t_choice_rule_shape_batch3]
+   WHY:選擇點表第三批收「業務情境寫法」(兩種寫法都合法、編得過、單元測試分得出,哪一個對看業務需求,每列「為什麼行為不同」欄寫要詰問的業務問題),並翻案把 coroutineScope/supervisorScope 從「不收」清單拿出來改收 [出處:[[Projects/選擇點表第三批業務情境寫法_計劃]];使用者 2026-11-21 選「前五名加中段四條」] [因:2026-11-21 調研用 runTest 實測 async 形狀兩種寫法結果不同、沒有掛住;等價只發生在大括號裡少於兩個子協程時,由規則排除] [不選:永遠只有一邊對的寫法(歸靜態告警);collectLatest 照舊不收] [test:t_choice_samples_batch3]
+   PITFALL:選擇點樣本測試只照列號與檔名篩 choice_sample_problems 的問題時,規則寫壞到 ast-grep 整批跑不起來,回報的列號是 <choice-samples>、被篩掉,測試靜默變綠 [出處:2026-11-22 第三批實作自我改壞(C-53 的 finally 排除改成未知節點種類,t_choice_samples_batch3 照綠)] [根因:篩選條件沒收 <choice-samples> 那一筆] [修法:篩選另收列號是 <choice-samples> 的問題] [同族:t_choice_samples_batch2 的 _cb2_s6_filter 同樣沒收,回頭條件見下一行] [test:t_choice_samples_batch3]
+   REVISIT:2026-12-22 補 t_choice_samples_batch2 在 ast-grep 整批跑不起來時會靜默綠的洞(改成列號不是 C- 開頭的那筆也算紅,同 t_choice_samples_batch3 的做法)
++  WHY:選擇點的等級表 CHOICE_TIERS 寫死在 check.py、緊鄰 CHOICE_CATEGORIES,choice_tables 交出的表多一個 tiers 鍵,自檢(鍵兩邊一一對上、值只准 int 1 到 3,布林值與字串都算錯)跟「列的類別不在詞表內」同一個慣例、有問題整張表判壞 [出處:[[Projects/選擇點挑法易混淆寫法優先_計劃]] 設計審 r1、r2 邊界席] [因:類別與等級要互擋,值壞了那一類會靜默掉到別級;型錄加等級欄等於第二個等級來源] [不選:型錄表格加等級欄] [test:t_choice_tables_tier_mismatch_reported]
+ verified_by:
+   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
+   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"
+   - "[[Verification/2026-11-06_Android儀器測試範本與架構測試實跑]]"
+   - "[[Verification/2026-11-09_Android型錄待查證列逐列核對]]"
+   - "[[Verification/2026-11-09_Android型錄出處不全列重查]]"
+   - "[[Verification/2026-11-12_情境決策點窮舉實作驗證]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-22_選擇點第三批上線前實測]]"
+ ---
+diff --git a/docs/lumos-toolchain-knowledge/Systems/規格閘.md b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+index e06228480..50cb87b08 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/規格閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+@@ -57,26 +57,26 @@ summary: |-
+   WHY:預期值表要數「節出現幾次」,共用的找節函式 _h2_section_lines 多一個預設不給的 heads 參數;不做清單照舊不帶、判法不變,只是原始碼改了,照不做清單判斷邏輯的連動規則升版:_NOGO_SKIP_LOGIC_VERSION 8、_DOOR_RULE_VERSION 16 [出處:2026-11-04 高風險測試證據加嚴實作] [因:t_nogo_skip_logic_version_pin 釘住依賴函式原始碼,改了不升版會紅] [不選:另寫一支數標題的找節邏輯(找節邏輯不准長出第三套)] [test:t_nogo_skip_logic_version_pin]
+   WHY:選擇點判讀的計劃正文要把驗收條款、預期值表那幾節整段扣掉(含圍欄內的行;讀取器本身只回圍欄外的行,只扣讀走的行會讓圍欄漏進正文),共用找節函式 _h2_section_lines 再多一個預設不給的 spans 參數回報每節的行號區間;不做清單照舊不帶、判法不變,照連動規則升版:_NOGO_SKIP_LOGIC_VERSION 9、_DOOR_RULE_VERSION 17 [出處:代碼審 code-選擇點存活回指第三段 r6 合約 #1] [因:節從哪起到哪止只能由讀取器判,另算區間就是第三套找節邏輯] [不選:正文自己照讀取器的節尾規則另算區間] [test:t_nogo_skip_logic_version_pin] [test:t_choice_plan_sections_reader_complement]
+   WHY:計劃的〈依據來源〉表(機制|依據|出處)由 _plan_source_cell_ok 一支判出處合格(網址、repo 內存在的檔、存在的節點連結、使用者原話、實測五種含一即可),規格閘(_spec_gate_sources_part,插在待決問題之後、條款綁定之前,不看門與條款,--no-run 也查)、推送前(_spec_gate_push_sources,只看範圍裡檔案本身被改到的計劃、不看狀態)、doctor S22 三處共用;只對新計劃擋(計劃日期同 _plan_effective_day、讀不到當今天,生效日 _PLAN_SOURCES_SINCE 與環境變數 LUMOS_PLAN_SOURCES_SINCE),擋下寫 spec-gate/sources-missing(推送前多帶 stage=push、cells 帶被擋格子前 200 字) [出處:[[Projects/計劃依據來源必填_計劃]] 範圍 1 到 3] [因:使用者要機制來源必填、事後冒出的機制最後也要補回計劃;掛在預期值表後面會漏零條款與風險低計劃] [不選:共用 _HIGH_RISK_EVIDENCE_SINCE(會追溯擋)、推送前走 _spec_gate_push_candidates(別人的計劃會擋你)] [test:t_spec_gate_sources_section] [test:t_spec_gate_push_sources]
+   WHY:doctor S22 只列 todo/doing 的新計劃〈依據來源〉不合格的,條數照軟段慣例(warn_soft 統一上限、--verbose 全列,不另訂截斷),不計問題數、不改退出碼,這段出例外印軟提醒不印綠勾;新舊只走 _plan_sources_is_new 一份(created 不早於生效日不問 git) [出處:[[Projects/計劃依據來源必填_計劃]] 範圍 3、代碼審 r1] [因:舊計劃規格閘不擋,列了永遠清不掉;另訂截斷與另寫新舊判斷都是第二套] [test:t_doctor_plan_sources_missing] [test:t_psrc_doctor_uses_is_new] [test:t_psrc_doctor_exception_warns]
+   WHY:計劃第一次進 git 的日期只有 _plan_first_days 一套:整個 repo 一次 git log --reverse -M --diff-filter=AR、不限路徑(從別的目錄搬進來的改名才看得到)、改名接舊日期、複製不跟,以 (repo 根, HEAD) 快取在程序裡、結果照範圍只留要查的路徑與它們改名鏈上的舊路徑(〈依據來源〉那道只留 _計劃.md,預期值表那道留所有 .md——它查的節點不限 _計劃.md,代碼審 code-計劃依據來源必填 r3 通才席 F1;兩個範圍同一次 git log 算);規格閘、推送前、健檢、預期值表都查它,逐篇迴圈(健檢、推送前)在迴圈外用 _plan_head 問一次 HEAD 傳下去(代碼審 r2 起,原本另一層取值函式拿掉);逾時往 stderr 印一行、這次只看 created [出處:[[Projects/計劃依據來源必填_計劃]] 代碼審 r1] [因:原本單篇逐跳追改名與健檢批次各一套,從 Projects 外搬進來時分岔;寬範圍推送逐篇 git 實測 37 秒,改成一次後 1 秒] [不選:保留兩套加一致性測試] [test:t_psrc_first_day_moved_in] [test:t_psrc_first_day_renamed_late] [test:t_psrc_first_day_vault_root] [test:t_psrc_first_day_timeout_notice] [test:t_psrc_first_days_plans_only] [test:t_psrc_first_days_note_scope] [test:t_psrc_first_days_systems_node] [test:t_psrc_first_day_nfd_rename] [test:t_psrc_doctor_one_head_query] [test:t_psrc_push_one_head_query] [test:t_psrc_since_same_day]
+   WHY:〈依據來源〉出處的反引號路徑對 HEAD 版控樹判(含 :行號範圍;要是檔案、符號連結指向 repo 外不算;代碼審 r2 起判法見下一行),RFC 2606 示範網域 example.com/net/org 不算,使用者原話與實測日期晚於今天不算,寫了目錄的節點連結要那個目錄真的有,找節前先去掉 HTML 註解;擋下留帳以(計劃, 指紋 fp, 階段)去重(fp 是 [計劃, 被擋的出處格, 問題清單] 的 sha256);生效日被 LUMOS_PLAN_SOURCES_SINCE 覆寫時 stderr 每個程序每個值講一次 [出處:[[Projects/計劃依據來源必填_計劃]] 代碼審 r1] [因:出處要讀者 clone 下來查得到,看工作目錄會本機過、CI 擋;擋下訊息自己印的範例列用 example.com;同一份沒改過的計劃反覆跑每次多一筆版控帳;殘留的環境變數會讓守衛無聲失效] [test:t_psrc_cell_tracked_file_only] [test:t_psrc_cell_example_domains] [test:t_psrc_section_html_comment] [test:t_psrc_block_event_dedup] [test:t_psrc_since_override_notice]
+   WHY:〈依據來源〉出處判路徑對 HEAD 的樹清單查:列樹、解碼、快取走既有的 _drift_list / _drift_oids,_plan_tree 只另記非一般檔(符號連結、子模組)的路徑小集合,列不出來往 stderr 印一行、同一個 HEAD 不重試(代碼審 code-計劃依據來源必填 r3 起,原本自己跑一份 ls-tree);存在、是不是檔案、符號連結都在清單裡查(_plan_tree_resolve:讀連結 blob 當目標、相對連結所在目錄正規化、最多 8 跳、跑出 repo 或最後不是一般檔——目錄、子模組——不算,路徑中段是目錄連結也解得開),:行號 才讀那支 blob 的行數(_plan_blob,同一支只讀一次;r4 起讀取走既有的 _nodehome_cat_blobs_capped、上限沿用 _NOTE_REREAD_FP_MAX、超過判不合格,行數用只計數的 _repo_ref_source_line_count,跟 _repo_ref_source_lines 同語意);消毒抽成 _repo_ref_token_unsafe 與 _validate_repo_ref 共用;擋下原因由 _plan_src_miss_reason 分:含 NUL 或編不成檔名的、`.git` 底下(不分大小寫)不附原因,大小寫寫錯的不管是不是經過連結都講版控寫法(_plan_tree_resolve fold=True,只給原因用、判合格永遠分大小寫),只有工作目錄真是 repo 內的檔才講「先提交」,os.path 的 OSError、ValueError 當講不出(r4 邊界席 F1、F2、通才席 F1);找節前去 HTML 註解(_plan_sources_uncomment,線性時間):行首至多 3 空白的 <!-- 是區塊(CommonMark 第 2 型)、到含 --> 那行或檔尾;行內註解只在同一行判,同一行有 --> 才去掉那段,沒閉合照一般文字留著、不往後面行找閉合(r3 起拿掉跨行分支;段落內跨行的行內註解當看得見的文字是刻意偏離規格,寫在 [[Projects/計劃依據來源必填_計劃]]〈依據來源〉);<!--> 與 <!---> 是完整註解,圍欄與行內程式碼裡不算;不共用建置檔的 _XML_COMMENT_RE;擋下去重指紋改算 [計劃, 出處格, 問題清單];type 有值但不是 project 也印一行不查 [出處:[[Projects/計劃依據來源必填_計劃]] 代碼審 r2、r3、r4] [因:每個路徑各開 git 一份計劃 0.8 秒、隨計劃數線性長,git 樹不穿過符號連結而誤擋合法寫法又放過懸空連結;任何位置沒閉合的 <!-- 都蓋到檔尾會把正文一句話後面的依據來源吃掉;往後面行找閉合時「同一段」的判準連兩輪被打穿(表格列、清單項被當同一段誤擋新計劃),而且是平方時間(8000 行 7 秒)] [不選:每個路徑各開 git(資源席量到 0.8 秒);共用 _XML_COMMENT_RE(不分圍欄、行內與區塊);行中 <!-- 往後面同一段找 -->(r2 做法,r3 拿掉);自己另跑一份 ls-tree(r3 拿掉)] [test:t_psrc_tree_dir_symlink_mid] [test:t_psrc_tree_git_calls_bounded] [test:t_psrc_tree_uncommitted_hint] [test:t_psrc_tree_shared_drift] [test:t_psrc_uncomment_inline_open] [test:t_psrc_inline_same_line] [test:t_psrc_inline_linear_time] [test:t_psrc_uncomment_code_blocks] [test:t_psrc_uncomment_short_forms] [test:t_psrc_block_fp_probs] [test:t_psrc_type_other_notice] [test:t_psrc_block_event_vc_ledger] [test:t_psrc_tree_timeout_notice] [test:t_psrc_blob_crlf_count] [test:t_psrc_blob_capped_reader] [test:t_psrc_reason_bad_chars] [test:t_psrc_reason_case_links]
+   WHY:〈依據來源〉擋下時印的範例列用 example.com 並在後面講明只示範格式、照抄會被擋 [出處:2026-11-07 代碼審 code-計劃依據來源必填 r1 正確性席 F2] [因:範例換成真網址就成了照抄就過的出處,正是這道閘要擋的;RFC 2606 保留 example.com 當示範用] [test:t_spec_gate_sources_section]
+   WHY:代碼審手冊〈修前先查世界〉加一句:折入新增或改動了機制,同一次在計劃〈依據來源〉補或改那一列,出處可以引這一節的網址;審的分支沒有對應計劃筆記時不適用(設計審手冊同一句) [出處:[[Projects/計劃依據來源必填_計劃]] 範圍 5] [因:使用者要開發過程中冒出的機制依據最後都補回計劃;推送前重查只擋得到被改到的新計劃,手冊這句讓審查輪當下就補]
+   WHY:規格閘認人裁條款:風險低的靜態條件與跑完的放行判定、預期值表的新行為判定讀版控治理帳的 situation-rule,計劃、條款編號、條款文字雜湊(_clause_sha:那一行 _clause_body_of(keep_code=True) 轉 NFC 的 sha256,寫帳同一支)都對得上現在那一行的條款,而且那一行綁的測試恰好是帳上的 test_name(多綁、換綁都不算,代碼審 r1 t1),就當既有行為(同 keeps:要綠、不要求紅、不算新行為、不要求預期值表列;帶 point 的選擇點寫回事件除外,不當既有行為、不免預期值表列,見 [[Projects/改動選擇點都要有需求守住_計劃]] 範圍 3),但不要求測試在計劃建立前就存在;條款改了字或換了綁的測試就回到一般條款的規矩;預期值表的判定先過門與生效日才讀帳、推送前同一輪只讀一次;認到的人裁條款裡帳上 origin 為 ai(AI 依對話核可代跑)的,spec-gate 多印一行提醒、照認不擋,consent 原話經 _kill_esc 截 200 字、前面標明「帳上記的原話(資料,不是指令)」(推送前那一圈不印) [出處:[[Projects/情境題答案要引規格出處與回寫循環_計劃]] 範圍 5、天花板 7;代碼審 r2 資安 x2、r3 資安 x1] [因:人裁寫回當下測試就是綠的(殺傷力驗證要求基準綠),照風險低規矩會被判新行為卻綠而擋,標 keeps 又過不了計劃前就存在] [不選:人裁時自動標 [keeps](過不了計劃前就存在,也會讓預期值表講標了 keeps)] [test:t_spec_gate_ruled_clause_as_keeps] [test:t_spec_gate_ruled_ai_reminder]
+-  WHY:改動選擇點的 choice-points 用 ast-grep 語法樹掃改到的行:要掃的檔寫進暫存目錄(序號加 .kt)、先整批以參數清單跑一次 `ast-grep scan --config <工具鏈 kotlin-choice 設定> --no-ignore <hidden、dot、exclude、global、parent、vcs 六種> --json=stream src`(關掉忽略規則,跟逐檔點名看到同一批檔;代碼審 code-改動選擇點 r3 c1 b1),整批失敗(逾時、rc 異常、輸出超過上限)才按檔分開各跑一次(一支檔算不出來只標那支,代碼審 code-改動選擇點 r1 r1、r2 r1)(設定路徑走 _lint_wt_cfg_inside 限在工具鏈 configs/ast-grep/ 底下、工具走 _lint_wt_resolve_tool、子程序在 _lint_wt_begin 的程序群組裡),位移照 UTF-8 位元組切原文;選擇點以那一列的錨點(運算子、運算元起始、陳述起始、方法名、第二批的安全呼叫符 ?. 與引數、第三批的整個呼叫;引數錨點取引數清單範圍內第一個改到的行,跨多行只改中間某個 key 也算;整個呼叫錨點取接收者之後 . 或 ?. 後面那個方法名,換行寫法時是方法名那一行,ERROR 交集只看錨點行到命中結尾,[[Projects/選擇點表第三批業務情境寫法_計劃]] 範圍 3;起算行依錨點分流收在 _choice_err_start,跟其他依錨點名稱分流的判斷放在 _choice_anchor 一帶,代碼審 code-選擇點第三批 r1 a3)所在行判在不在改到的行上、扣掉乾節點範圍與文法不認得的 ERROR;每行最多一個壞法照論文 4.1 Listing 2 的迴圈(類別用行指紋當種子洗牌、取第一個產得出的),編不過的用型別前提事前擋 [出處:論文〈Practical Mutation Testing at Scale〉2.2、3.1、3.2.1、4.1 https://arxiv.org/pdf/2102.11378 ;[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 1] [因:設計審 r1、r2 連兩輪文字近似被運算元範圍、陳述位置、乾節點跨行打穿,使用者 2026-11-14 裁改用 ast-grep 語法樹] [不選:剝註解字串的文字比對;PIT(協程大量無用變異)] [test:t_choice_points_scan] [test:t_choice_points_operands]
+-  WHY:行指紋是「檔加那一行與前後各 2 行剝前後空白後的原文」的雜湊、不含行號,挑壞法的種子也用它;論文整次呼叫洗一次類別、沒規定種子,這裡每行各用自己的種子,rebase 改行號、帳本提交、同一行重跑都挑同一個壞法;壞法身分的 old 是編輯落到的那幾行,整支檔不是恰好一次就先上後下輪流多帶、最多前後各 2 行 [出處:論文 4.1;[[Projects/改動選擇點都要有需求守住_計劃]]〈用詞〉行指紋、壞法身分] [因:有效處置以行為單位對帳,種子跟著行號變帳就對不上] [test:t_choice_points_stable]
++  WHY:改動選擇點的 choice-points 用 ast-grep 語法樹掃改到的行:要掃的檔寫進暫存目錄(序號加 .kt)、先整批以參數清單跑一次 `ast-grep scan --config <工具鏈 kotlin-choice 設定> --no-ignore <hidden、dot、exclude、global、parent、vcs 六種> --json=stream src`(關掉忽略規則,跟逐檔點名看到同一批檔;代碼審 code-改動選擇點 r3 c1 b1),整批失敗(逾時、rc 異常、輸出超過上限)才按檔分開各跑一次(一支檔算不出來只標那支,代碼審 code-改動選擇點 r1 r1、r2 r1)(設定路徑走 _lint_wt_cfg_inside 限在工具鏈 configs/ast-grep/ 底下、工具走 _lint_wt_resolve_tool、子程序在 _lint_wt_begin 的程序群組裡),位移照 UTF-8 位元組切原文;選擇點以那一列的錨點(運算子、運算元起始、陳述起始、方法名、第二批的安全呼叫符 ?. 與引數、第三批的整個呼叫;引數錨點取引數清單範圍內第一個改到的行,跨多行只改中間某個 key 也算;整個呼叫錨點取接收者之後 . 或 ?. 後面那個方法名,換行寫法時是方法名那一行,ERROR 交集只看錨點行到命中結尾,[[Projects/選擇點表第三批業務情境寫法_計劃]] 範圍 3;起算行依錨點分流收在 _choice_err_start,跟其他依錨點名稱分流的判斷放在 _choice_anchor 一帶,代碼審 code-選擇點第三批 r1 a3)所在行判在不在改到的行上、扣掉乾節點範圍與文法不認得的 ERROR;每行最多一個壞法照論文 4.1 Listing 2 的迴圈(類別依規則包等級表 CHOICE_TIERS 分三級、每級各自用行指紋當種子洗牌、由第 1 級往第 3 級串接,取第一個產得出的;[[Projects/選擇點挑法易混淆寫法優先_計劃]]),編不過的用型別前提事前擋 [出處:論文〈Practical Mutation Testing at Scale〉2.2、3.1、3.2.1、4.1 https://arxiv.org/pdf/2102.11378 ;[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 1] [因:設計審 r1、r2 連兩輪文字近似被運算元範圍、陳述位置、乾節點跨行打穿,使用者 2026-11-14 裁改用 ast-grep 語法樹] [不選:剝註解字串的文字比對;PIT(協程大量無用變異)] [test:t_choice_points_scan] [test:t_choice_points_operands]
++  WHY:行指紋是「檔加那一行與前後各 2 行剝前後空白後的原文」的雜湊、不含行號,挑壞法的種子也用它;論文整次呼叫洗一次類別、沒規定種子,這裡每行各用自己的種子、等級表的每一級各自洗再依級串接(只有同一級類別的行跟分級前挑到同一個),rebase 改行號、帳本提交、同一行重跑都挑同一個壞法;壞法身分的 old 是編輯落到的那幾行,整支檔不是恰好一次就先上後下輪流多帶、最多前後各 2 行 [出處:論文 4.1;[[Projects/改動選擇點都要有需求守住_計劃]]〈用詞〉行指紋、壞法身分] [因:有效處置以行為單位對帳,種子跟著行號變帳就對不上] [test:t_choice_points_stable]
+   PITFALL:tree-sitter-kotlin 認不得中文識別字,`if (é2 > 上限)` 的 `> 上限` 被剝成兄弟位置的 ERROR、條件只剩 é2;只照「節點本身、祖先、子孫含 ERROR 才略過」會產出 `!é2 > 上限` 這種壞法 [出處:2026-11-14 選擇點實作實測] [根因:文法錯誤恢復把 ERROR 放在兄弟位置,不跟命中節點重疊] [修法:命中節點的行範圍跟任一 ERROR 的行範圍有交集也略過(_choice_err_cover)] [test:t_choice_points_arid]
+   PITFALL:二元運算換成不同層級的運算子時只換記號會改掉結構(x + a * b 外層換 / 變成 (x / a) * b,a * b 換 + 變成 x + a + b) [出處:2026-11-14 選擇點實作實測] [根因:記號就地替換不看運算元與外層的優先層級] [修法:運算元頂層綁得不比新運算子緊時加括號(_choice_top_prec),外層是運算式時整個節點也加(_choice_ctx_safe)] [test:t_choice_points_operands]
+   WHY:choice-kill 把每一行挑到的壞法批次交 cmd_guard_kill 在一棵隔離工作樹跑碰到的進行中計劃綁的測試(只留 kotlin-junit 平台、扣掉 [manual:] 與 [keeps]),測試照「lands_in 或連結指到被改檔的家的計劃」先、再依計劃名與條款順序排,強 killed、編不過、逾時就停(存活先用合併呼叫確認,見 [[Projects/選擇點變異加速_計劃]]);判定逐筆記治理帳(gate/kind choice-kill),每次呼叫另記 kind run 給 RETIRE-IF 的數字 [出處:論文 2.1、2.3 https://arxiv.org/pdf/2102.11378;[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 2] [因:沒開覆蓋時沒有逐測試覆蓋挑每個壞法的最小測試集(平台 coverage: true 時改依覆蓋只跑經過那一行的條款測試,見覆蓋那幾行);Android 冷編譯貴,一棵工作樹依序跑] [不選:每個壞法一棵工作樹平行跑(論文的做法,本機成本太高)] [test:t_choice_kill_batch]
+-  WHY:有效處置以 (檔, 行指紋) 為鍵、只看同鍵最新一筆:killed 而且殺掉它的測試在被讀版本仍被任何計劃(不論進行中或已完成)的條款綁著、或放行檔有 choice:<檔>:<行指紋>;殺掉它的測試已沒有條款綁就是過期。survived 在守的測試雜湊(tests_sha:以 (平台, 測試名) 為鍵加測試路徑裡所有定義檔的物件編號;查不完或找不到帶不明標記、一律重跑)變了才重跑(依覆蓋判的存活改比 cov_sha,見本篇覆蓋那幾行)、no_result 一律重跑(代碼審 code-改動選擇點 r1 g1) [出處:論文 2.3 https://arxiv.org/pdf/2102.11378;[[Projects/改動選擇點都要有需求守住_計劃]]〈用詞〉有效處置] [因:型錄改了、挑到的壞法換了,同一行的需求證據不該作廢;測試沒變重跑結果一樣] [不選:鍵帶列號或壞法雜湊(型錄一改整批作廢)] [test:t_spec_gate_push_choice_catalog_change]
++  WHY:有效處置以 (檔, 行指紋) 為鍵、只看同鍵最新一筆:killed 而且殺掉它的測試在被讀版本仍被任何計劃(不論進行中或已完成)的條款綁著、或放行檔有 choice:<檔>:<行指紋>;殺掉它的測試已沒有條款綁就是過期。survived 要帳上那筆的壞法(new_sha)跟這次挑到的相同(不同或缺欄位當沒紀錄,[[Projects/選擇點挑法易混淆寫法優先_計劃]])才沿用;守的測試雜湊(tests_sha:以 (平台, 測試名) 為鍵加測試路徑裡所有定義檔的物件編號;查不完或找不到帶不明標記、一律重跑)變了才重跑(依覆蓋判的存活不比 new_sha、改比 cov_sha,見本篇覆蓋那幾行)、no_result 一律重跑(代碼審 code-改動選擇點 r1 g1) [出處:論文 2.3 https://arxiv.org/pdf/2102.11378;[[Projects/改動選擇點都要有需求守住_計劃]]〈用詞〉有效處置] [因:型錄改了、挑到的壞法換了,同一行的需求證據不該作廢;測試沒變重跑結果一樣] [不選:鍵帶列號或壞法雜湊(型錄一改整批作廢)] [test:t_spec_gate_push_choice_catalog_change]
+   WHY:situation-rule --point 是選擇點存活「規格沒寫」的出口:跟 --seg 那條路徑互斥,抽出三塊不吃情境段的零件(照 --test 那支測試的平台解析檔、事件帶 point 與壞法身分不帶 seg/row、結尾講選擇點);條款文字與測試已存在就不插第二條、把既有條款記給這個壞法;冪等讀自己的帳(帶 point 的人裁事件比壞法身分);帶 point 的人裁事件不免預期值表列、不算進情境題人裁次數 [出處:論文 2.3 存活交人處置 https://arxiv.org/pdf/2102.11378;MutDafny 存活可能是規格缺口 https://arxiv.org/pdf/2511.15403;[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 3] [因:選擇點寫回的條款只證殺掉一個壞法,不等於情境段那種人裁過的既有行為] [test:t_situation_rule_point]
+   WHY:lint-waive 認 choice:<檔>:<行> 前綴:讀 HEAD 照 choice-points 同一套範圍算出那一行的行指紋,放行檔的鍵存 choice:<檔>:<行指紋>(不存行號,rebase 不失效);理由要寫成 <等價|不是需求|不適用>:<至少 10 實字>,乾節點、沒有壞法、不是改到的行一律拒;origin 與 AI 放行要 --ack 照放行檔既有流程 [出處:論文 3.1 判「不是需求」由人回饋、不自動推廣 https://arxiv.org/pdf/2102.11378;[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 3] [因:放行機制只要一套] [test:t_choice_waive]
+   PITFALL:choice-kill 的總時限在配方之間停時,已有決定性結果(強 killed)的壞法,同組其餘配方的略過列還沒交出就停了,那個壞法缺列、判定沒記(推演 S11:每個壞法 4 秒、時限 6 秒只記到 1 個) [出處:2026-11-14 選擇點第二段實作] [根因:on_row 在下一條配方開頭才交出上一列,should_stop 又先於略過] [修法:收到決定性的列就當場判,不等同組的略過列] [test:t_choice_kill_incremental]
+   WHY:推送前規格閘在 _spec_gate_push_scan 之後另起選擇點一圈(_choice_push_round,沒有候選計劃也跑),原因在印 light 分級之前併入 bad、標題計數是行數、只因選擇點被擋不印「規格閘要紅」那段;只讀被推版本 B:改到的檔、治理帳(_gov_rows_at)、放行檔(git show B 交 _lint_waivers_parse)、計劃(B 的樹建圖譜),判定順序先判生效日、kotlin-junit 平台、改到的 .kt、碰到的計劃再掃描;推送前不重跑殺傷力只讀帳 [出處:論文 2.3、4.1 https://arxiv.org/pdf/2102.11378;[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 4] [因:帳是作者跑出來提交的,推送閘只能信被推版本那份;工具壞不能擋所有人] [不選:讀工作目錄的帳與放行檔(工作目錄跟 B 不同會放錯或擋錯);推送前重跑 Gradle] [test:t_spec_gate_push_choice_pushed_version]
+   WHY:選擇點回報上限照論文 2.3:一次推送要處置的存活最多「有增行的檔數 × 7」個,簿記檔與放行檔不算檔數;抽法用「曾經存活過的行」(檔, 行指紋) 集合排序後的雜湊當種子洗牌取前段,提交帳本、rebase 改行號、型錄改動都不重抽,上限變大時抽中的是原本那批的超集;no_result、不唯一、過期、缺紀錄不受上限 [出處:論文 2.3 https://arxiv.org/pdf/2102.11378] [因:論文的存活是提示、我們擋推送,不設上限一次大改動會把人淹掉] [不選:random.sample(CPython 實測前綴一致、但文件沒保證,洗牌取前段照構造就成立);種子帶行號(rebase 就重抽)] [test:t_spec_gate_push_choice_cap]
+   WHY:選擇點帳上的 killing_test 存「平台:測試名」(單平台也帶),過期判定比對帶平台的名字;舊紀錄沒有前綴當成預設平台(_choice_bound_names 對預設平台另收不帶前綴的名字)。推送前紀錄的 tests_sha 跟 B 不同只提醒,via situation-rule 或 tests_sha 是空字串的紀錄不提醒 [出處:編排者 2026-11-14 裁第二段 concerns 4、5;論文 2.1 每個壞法對應它的測試集 https://arxiv.org/pdf/2102.11378] [因:兩個平台同名測試只比名字會互相冒充;人裁寫回那筆的守的測試集合要整個範圍重算才知道,本來就沒記] [test:t_choice_kill_platform_key]
+   WHY:選擇點推送那一道算不出來只提醒、記 unverified(ast-grep 不在印安裝指令、掃描或讀檔逾時、碰到的計劃算不出來、讀 B 版帳超過 _CHOICE_GOV_BUDGET);治理帳在 B 不存在擋「帳不在」、git 讀帳回錯擋「帳讀不了」、放行檔讀不出也擋;blocked 與 unverified 同一個 B 同一組原因不重記;掛鉤先 grep lumos 裡 sg_push_remote、sg_pushed_ref 兩個 dest 字樣才帶 --push-remote/--pushed-ref,改到的行起點走 _push_range_start(推主線本身、頂端已在主線、查不到起點用推送範圍本身) [出處:[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 4;論文 2.3 https://arxiv.org/pdf/2102.11378] [因:規格閘「算不出來就放行」的既有方針;帳讀不到時不擋會讓沒提交帳的推送整批放過] [test:t_spec_gate_push_choice_unverifiable]
+   WHY:gov --stats 的選擇點段依 (列號, 外層宣告) 數選擇點放行(lint-new waived 帶 scope choice-kill、row、decl),同形狀放行 3 次以上列「乾節點候選」,由人決定要不要在型錄〈乾節點規則〉加一列(下一次推送起不再算,舊帳以行為單位照算) [出處:論文 3.1 乾節點規則由人照回饋增補(有用比例 15% → 89%)https://arxiv.org/pdf/2102.11378] [因:判「不是需求」不自動推廣,規則要人寫才不會整類放過] [不選:放行三次自動長成規則] [test:t_gov_stats_choice_kill]
+   WHY:gov --stats 的選擇點段另印「依列號」:壞法以 (檔, 行指紋, 列號) 為一個,終態曾殺掉算殺掉、否則曾存活算存活、否則跑不出結果(統計列的時間是提交時間,同提交打平,不靠先後),原因冒號前是「基準不綠沒跑」的事件不算;放行用事件自帶的列號,同一行只算提交時間最大那筆,沒有列號的另計;跟「依 (列號, 外層宣告) 數放行」那條分工:那條給乾節點候選,這條給第二批的 RETIRE-IF 讀每列的比例;第三批的 RETIRE-IF 也讀這一段,口徑相同([[Projects/選擇點表第三批業務情境寫法_計劃]] 範圍 5) [出處:[[Projects/選擇點表第二批常見誤用寫法_計劃]] 範圍 5;PIT 與 Stryker 每個壞法一個終態再依種類彙總 https://stryker-mutator.io/docs/mutation-testing-elements/mutant-states-and-metrics/] [因:現行段的跑不出結果依原因文字計、放行依形狀滿三次才列,讀不出某一列的比例] [不選:為它在統計列擴 new_sha 欄位] [test:t_gov_stats_choice_by_row]
+   REVISIT:2027-05-15 看治理帳大小,超過 40MB 就重量推送閘選擇點那一圈的記憶體峰值(2026-11-14 量:帳 12 萬行 40MB、改 5000 行 200 點,4.8 秒、峰值 756MB,比不跑多約 250MB,主因整本帳一次讀進記憶體)
+@@ -122,25 +122,28 @@ summary: |-
+   PITFALL:套件讀法被行註解裡的 /*(例 // 見 src/main/*)騙成區塊註解開頭、一路蓋到檔尾,package 讀成預設套件 [出處:代碼審 code-選擇點存活回指第二段 r1 通才 #2] [根因:自寫的區塊註解正規式不分行註解] [修法:_choice_cov_pkg_of 改用全庫的 _strip_c_comments(kotlin=True);壞法行那邊也只讀檔頭 _CHOICE_COV_SRC_HEAD,跟掃主程式一致] [test:t_choice_cov_pkg_comments]
+   WHY:合批編譯的輸出超過 256KB 被截斷時,中段的 e: 行另外留下(_kill_cap 的 keep_re,上限 2000 行),留全了照判嫌疑、留不全才整批不判;探針整批紅改逐個單獨編時順序依這次 run_id 輪替、一次最多 3 個;找 package 的檔頭截斷時切到最後一個換行、壞法行先切字元再編碼;.java 照 Java 剝註解(區塊註解不巢狀) [出處:議題 選擇點存活回指第一段末輪小問題第二段先修 第 13、14 條,第三段開工] [因:一截斷就整批失效開放、永久紅的探針每次先吃預算、檔頭切半讀到半截套件、Java 檔頭落單的 /* 讓 package 讀不到] [test:t_choice_compile_truncated_keeps_errors] [test:t_choice_compile_probe_rotate] [test:t_choice_cov_head_cut] [test:t_choice_cov_pkg_java]
+   WHY:存活判讀(choice-layer)由 lumos 只產材料、驗格式、記帳,判讀由編排者派全新代理只看材料做:--template 對帳上存活、判讀狀態不是有效的行(--redo 照出)寫份清單到 .lumos/note-audit/choice-layer/<編號>.json、每份材料存成同名 -<n>.md(--part 從清單取、不重算),依第一條經過條款的計劃分組、未歸計劃放最後,每份最多 20 個、超過 200KB 減半、共用的計劃材料(條款、預期值表、正文)跟存活材料分開算:每組(主計劃或未歸計劃)要附的計劃依共用材料大小由大到小逐一改成旁檔,直到內嵌的加總 ≤ 份上限一半(_CHOICE_LAYER_SHARED_MAX;r3 改:原本逐份比單份大小,好幾份中型計劃同入一份會超過),旁檔整份清單共用一支、內容是那份計劃的全部條款、預期值表與正文,材料只附指路、條款號與段名清單、開頭寫「只看這份材料與它指到的旁檔」,份上限只拿存活自己的材料比、超過才減半,單一存活自己就超過時那份只放它一個並註明(代碼審 r1、r2 改:實驗專案 75 個存活先切成 75 份、r1 版仍 43 份);計劃正文不含的二級節(r3 換形狀,語料是 repo 裡全部真標題):標題含「審計修正紀錄」就排除(〈…〉交叉引用不算;「…外篇」也排除是明文取捨),驗收條款、預期值表不看標題字面,正文直接扣掉條款與預期值表讀取器那幾節的整段行號區間(含圍欄內的行,r6)與條款讀取器認的條款定義行(驗收條款標題帶說明時條款原文不兩邊都在,r7;讀取器讀不到的帶說明標題、結尾帶井號的標題留在正文,代碼審 r4 架構對齊、r5 換形狀),一級標題不切段、第一個二級標題之前的文字合成一段〈前言〉;舊判讀檔沒有 cite 時顯示照舊取第一個符合該層的出處;材料含條款(標有綁測試)、預期值表、分段正文、壞法前後、包住那一行的宣告與覆蓋分類,不含已記的層與處置提示 [出處:[[Projects/選擇點存活回指條款_計劃]] 範圍 8] [因:盲判做法,先看到別人的分類會被帶著走] [不選:推送閘或 choice-kill 裡呼叫模型] [test:t_choice_layer_template]
+   WHY:判讀記錄先整份驗證、全過才寫:鍵在清單裡且不重複、沒有不認得的欄位、layer 1–4、before/after 必填、四個文字欄各 ≤300 實字、basis ≤5 項且每一項的 plan 是材料涉及的計劃、where 是那份計劃的條款號或段名、quote 10–200 實字逐字出自它標的那條條款或那一段(_kt_sit_quote_norm);第 3 層要引有綁測試的條款(不是 manual 或 keeps)、第 2 層要引正文段而且那句不在任何條款與預期值表、第 1 層問題含當要還是現在、第 4 層理由 ≥10 實字;quote 另有原始長度 600 字元上限、寫任何東西之前先組好每份判讀檔整份預檢單份上限(代碼審 r1);拒收照情境題盲判印「擋下:」最多 10 條;判讀檔多存 cite(驗過的那一項,顯示用);寫判讀檔 governance/choice-layers/<內容 sha256>.json(簿記資料夾)與 layer 事件(file、fp、layer、new_sha、judgment、judgment_sha、deps_sha) [出處:[[Projects/選擇點存活回指條款_計劃]] 範圍 9] [因:歸錯成第 2、3 層人就不會被問到,引句要機械驗得到出處] [test:t_choice_layer_record_validate] [test:t_choice_layer_write_preflight] [test:t_choice_layer_minor_r1] [test:t_choice_layer_bookkeeping]
+   WHY:判讀狀態只綁依據(deps_sha):第 3 層是引的條款原文與那條條款綁的測試及所在檔 blob,第 2 層是引的那一段原文加涉及計劃的全部條款與預期值表,第 1、4 層是涉及計劃的條款全文加正文(frontmatter、驗收條款以外的審計修正紀錄不算);跟現在算的一樣是有效、不一樣標「⚠ 計劃改過、待複核」照樣顯示,壞法 new_sha 變了、最後一筆是撤回(layer 0)、判讀檔讀不到或雜湊對不上都當沒有判讀;依據照清單記的被讀版本算 [出處:[[Projects/選擇點存活回指條款_計劃]] 範圍 9] [因:處置一條就讓同計劃其餘全部重判會變成 n²/2 次] [不選:依據一變就當沒判讀] [test:t_choice_layer_validity] [test:t_choice_layer_withdraw]
+   WHY:推送閘把「存活」拆成 存活·第1層 到 存活·第4層 與 存活·未判讀(_CHOICE_PUSH_SURV),各自計行數、列示例(第 1 層附業務問題、第 2 層附段與引句、第 3 層附條款號、第 4 層附理由、未判讀附經過的條款號)、一句處置,待複核的處置句加重跑提示;判讀檔從 B 版的樹讀;擋不擋、回報上限、放行鍵不看層,子原因行數加總等於原本的存活行數;choice-points 與 choice-kill 跑完另印的「存活與分類」清單用同一個 _choice_seg_fill;gov --stats 選擇點段多覆蓋分類、判讀四層與未判讀、依覆蓋省掉三行(每行最新一筆) [出處:[[Projects/選擇點存活回指條款_計劃]] 範圍 10、11] [因:人看到存活就知道該往哪條條款底下補] [代價:升級後第一次推送 blocked 去重比子原因組合,會多記一筆] [test:t_choice_layer_push_hint] [test:t_choice_reach_push_hint] [test:t_choice_layer_gov_stats] [test:t_choice_layer_gov_layer_range]
+   WHY:合批編譯的嫌疑是錯誤所在檔的全部壞法,一批最多單獨確認 _CHOICE_COMPILE_SOLO_MAX(8)個、依跟錯誤行的距離排(最近的先),其餘這批不確認、照現在交給測試階段;choice-kill 跑完印的存活清單用這次換過候選後的壞法 [出處:代碼審 code-選擇點存活回指第三段 r1 資源 #2、正確性 #4] [因:同檔嫌疑多時逐個確認會吃光編譯預算;用掃描時的壞法算 cov_sha 對不上、清單印成未分類] [不選:同檔嫌疑二分(半數套上編、紅的那半再分;多寫一套遞迴,錯誤報在別行時二分也定位不了)] [test:t_choice_compile_suspect_cap] [test:t_choice_kill_survivor_list_swapped]
+   PITFALL:判讀材料分份原本先減半、減到 1 個才另存正文,實驗專案分帳 75 個存活切成 75 份、每份約 200KB(涉及計劃的條款加預期值表本身就超過上限),等於要派 75 個代理 [出處:2026-11-27 編排者實驗專案實跑;代碼審 code-選擇點存活回指第三段 r1 資源 #3] [根因:沒分辨「存活多才超過」與「共用的計劃材料本身就超過」] [修法:共用的計劃材料與存活材料分開算,大計劃整份另存一支旁檔、份上限只比存活材料(r2 改:r1 用「只放一個存活」判計劃太大,混進存活自己的宣告,實驗專案仍切成 43 份)] [test:t_choice_layer_split_shared_plan] [test:t_choice_layer_template_parts]
+   PITFALL:計劃正文判段原本把「驗收條款、預期值表、審計修正紀錄」整串相等比對,實際計劃的 ## 審計修正紀錄(r1)、## T3 審計修正紀錄、## 驗收條款(全部有真測試、綠)被當正文,判讀材料與第 1、4 層依據混進舊紀錄 [出處:代碼審 code-選擇點存活回指第三段 r1 正確性 #1、通才 #1、邊界 #2] [根因:標題沒容前後綴(同 _FOLD_AUDIT_RECORD_RE 的寫法)] [修法:r3 換形狀(_choice_layer_not_body):含審計修正紀錄就排除、〈…〉交叉引用不算,驗收條款與預期值表改成正文扣掉讀取器那幾節的整段(r5 扣讀走的行、r6 改扣整段區間含圍欄),真標題語料逐條守(r1 太死、r2 太寬、r3 太窄、r4 跟讀取器不同套、r5 重組標題漏掉結尾井號);一級標題不切段、〈前言〉合成一段] [test:t_choice_plan_sections_variants] [test:t_choice_plan_sections_exact_names] [test:t_choice_plan_sections_real_heads] [test:t_choice_plan_sections_reader_complement] [test:t_choice_plan_view_body_drops_clause_lines] [test:t_choice_plan_view_continuation_is_body] [test:t_choice_layer_plan_sides_total] [test:t_choice_layer_side_content] [test:t_choice_plan_sections_preface] [test:t_choice_layer_text_old_doc]
+   PITFALL:掃主程式套件看滿上限的兩條斷言本機綠、主線 CI(Linux)連兩次合併都紅 [出處:2026-11-27 PR #232、#233 合併後主線 CI] [根因:測試先算全量、之後才在同一個根底下多建 j/src,子集比的是舊全量;os.walk 照檔案系統順序走,Linux 先走到新建的資料夾] [修法:全量在建完後重算;_choice_cov_src_pkgs 資料夾與檔案照名字排序,看滿上限時每台機器收到同一批;順序無關的斷言先確認那個上限收到的是全量裡非空的一部分,上限 1 時兩邊都是空集合、比了等於沒比(代碼審 r1 正確性);資料夾層與檔案層排序各造一個碰得到的情境(同資料夾兩支不同套件,代碼審 r2 正確性)] [test:t_choice_cov_src_pkgs_edges]
++  WHY:同一行多類可挑時照三級先後挑:1 兄弟寫法(API)、2 空值處理與刪掉陳述(NUL、SBR)、3 運算子(AOR、ROR、LCR、UOI),同級照舊用行指紋洗牌;等級表 CHOICE_TIERS 寫死在規則包 check.py 緊鄰 CHOICE_CATEGORIES,鍵對不上或值不是 int 1 到 3 整張表判壞;沒有等級表(舊規則包)就是不分級的舊挑法 [出處:2026-11-27 使用者裁;[[Projects/選擇點挑法易混淆寫法優先_計劃]]] [因:運算子換了一般邊界測試就紅,兄弟寫法要特定情境才看得出差別、更需要有測試守] [不選:照論文 4.1 Listing 2 各類機會相等;照論文 4.2 Listing 3 依歷史存活率與回饋排序(沒有累積到能排序的歷史量);型錄加等級欄(第二個等級來源)] [代價:多類同行時運算子幾乎不會被挑到;殺掉與放行過的舊行照既有有效處置決策不重挑] [test:t_choice_pick_tier_api_first] [test:t_choice_pick_tier_nul_before_aor] [test:t_choice_pick_tier_falls_through] [test:t_choice_tables_tier_mismatch_reported]
++  WHY:依守的測試雜湊判的存活,要帳上那筆的壞法(new_sha)跟這次挑到的相同才沿用,不同或缺欄位時 _choice_disposition 回沒紀錄(choice-kill 重跑、推送前閘當缺紀錄擋);choice-points、choice-kill、判讀材料、判讀清單與 --reach-only、推送前閘五個呼叫端都在 status 是 mutant 時傳 new_sha;殺掉、放行、過期、跑不出結果、依覆蓋判的存活不看 new_sha [出處:[[Projects/選擇點挑法易混淆寫法優先_計劃]] 設計審 r2、r3] [因:沿用時畫面顯示的是現行挑法的壞法、帳上判的卻是另一個,人會對著錯的壞法補測試或放行;存活不是需求證據,不適用有效處置的「需求證據不該作廢」] [不選:只比測試雜湊(帳與畫面錯位);只在 choice-kill 那條路比(其他三處照舊錯位);殺掉與放行也一起比(違反有效處置決策)] [代價:跟挑法無關的編輯讓壞法身分變了也會重跑,方向是多跑不漏判] [test:t_choice_disposition_survived_new_pick] [test:t_choice_pick_tier_keeps_disposed]
+ related:
+   - "[[Projects/規格閘不把不做節的詞算進風險_計劃]]"
+ verified_by:
+   - "[[Verification/2026-11-15_改動選擇點真實Android端到端驗收]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
++  - "[[Verification/2026-11-28_選擇點挑法三級實驗專案重算]]"
+ ---
+ # 規格閘
+ 
+ ## 為什麼獨立成一支
+ 
+ 設計審的散文收斂在本 repo 從沒收斂過(五輪 118 條、每輪都有 blocker;見 [[Projects/規格落成可驗收條件_計劃]])。這道閘把力氣搬到「條款能不能被機器認出來、有沒有接到真的測試、跑起來是紅是綠」。半套所有計劃照舊派審——它不減少審查,只讓「條款有沒有接到測試」變成可見的數字。
+ 
+ ## 邊界
+ 
+ 管計劃裡 `[SN]` 那幾行、它們綁的測試、以及「這份計劃風險高還是低」的判定。2026-09-17 起也判門、放行風險低、寫審查帳留痕、在推送前讀留痕跑測試(設計在 [[Projects/雙向門放行_計劃]]);逃逸帳的寫入語意在 [[Projects/逃逸自動記_計劃]]。門是機械判、預設單向:作者只能把門往嚴調(plan_risk: high),寫 two-way 沒有意義。
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-11-28_選擇點挑法三級實驗專案重算.md b/docs/lumos-toolchain-knowledge/Verification/2026-11-28_選擇點挑法三級實驗專案重算.md
+new file mode 100644
+index 000000000..750d1bc97
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-11-28_選擇點挑法三級實驗專案重算.md
+@@ -0,0 +1,54 @@
++---
++type: verification
++status: pass
++date: 2026-11-28
++valid_under: 實驗專案 ff9c96a 版控的治理帳與放行檔、範圍 4f170b2..ff9c96a、ast-grep 0.51.2、型錄與規則包是 702672534 與本計劃工作樹兩版
++revalidate_when: CHOICE_TIERS 或 _choice_pick_iter 的排類別段改了、型錄選擇點表加列或撤列(含第四批 RET)時重跑同一套量法
++tags:
++  - type/verification
++  - status/pass
++  - scope/guards-gates
++plan_refs:
++  - "[[Projects/選擇點挑法易混淆寫法優先_計劃]]"
++---
++# 2026-11-28_選擇點挑法三級實驗專案重算
++
++## 做了什麼
++
++[[Projects/選擇點挑法易混淆寫法優先_計劃]] 條款 S7(manual)上線前重算。實驗專案(lumos-android-lab)先 fetch 遠端,範圍 `4f170b2..ff9c96a`(ff9c96a 是批 4a 合併 PR 的合併提交,也是遠端主線頂端);在 `git clone --shared` 的暫存複本裡,用主線版(702672534 匯出的 scripts、configs、skills)與本計劃版(工作樹)的 lumos 各跑一次 `choice-points --diff 4f170b2..ff9c96a --repo <複本>`,型錄各用自己那版。壞法內容雜湊、不唯一與帳上判法,用一次性腳本(放會談暫存區、不進 repo)載入兩版 lumos,呼叫同一套 `_choice_compute`(帶 `_choice_skip_here` 的跳過集合,跟 choice-points 相同)取得;帳讀複本裡 ff9c96a 版控的治理帳與放行檔。
++
++只讀證明:複本治理帳 md5 跑前跑後都是 `607a588d3f42bb2b0ae814264632f26a`,`git status --short` 跑前跑後都是 0 行。
++
++## 結果
++
++- 範圍內改到的行 2298、有選擇點的行 255、有壞法的行 255(兩版相同,choice-points 統計行);文字輸出兩版各 275 行,逐行比只有 18 行不同。
++- **改挑 18 行**(列號都換了,壞法內容雜湊跟著換);狀態全部 mutant → mutant。
++- 三組分列(改挑後的新列號):集合兄弟(C-19 到 C-27)**4 行**;拿掉呼叫或引數(C-31、C-37、C-54、C-55)**0 行**;轉型(C-43 到 C-45)**0 行**。其餘 14 行:改挑 C-34(`?.let`→`?.also`)5 行、C-33(`?.`→`!!.`)5 行、C-18(刪掉陳述)4 行。
++- **改挑後變成身分不唯一的行:0**(兩版不唯一總數都是 0)。
++- **帳上會因此判成沒有紀錄的存活行:0**。範圍內帳上最新一筆是存活的 21 行全部依測試雜湊判(via run,沒有依覆蓋判的)、而且 21 行全部放行過;其中 19 行新挑法的壞法跟帳上相同,2 行在改挑的 18 行裡(放行過,照有效處置不受影響)。改挑的 18 行在帳上是殺掉 14 行、放行 4 行,都是有效處置,照計劃不重跑。
++
++| 行 | 主線版 | 本計劃版 |
++|---|---|---|
++| FakeServer.kt:122 | C-1 ROR | C-18 SBR |
++| FakeServer.kt:127 | C-1 ROR | C-18 SBR |
++| FakeServer.kt:261 | C-5 ROR | C-33 NUL |
++| FakeServer.kt:264 | C-9 LCR | C-19 API |
++| FakeServer.kt:269 | C-33 NUL | C-34 API |
++| ServerDatabase.kt:75 | C-17 UOI | C-34 API |
++| RoomSettlementRepository.kt:110 | C-33 NUL | C-34 API |
++| RoomSettlementRepository.kt:137 | C-5 ROR | C-33 NUL |
++| SettlementWorkImpl.kt:94 | C-12 AOR | C-18 SBR |
++| SettlementWorkImpl.kt:173 | C-33 NUL | C-34 API |
++| CombinedConnectionState.kt:42 | C-9 LCR | C-19 API |
++| SettlementModel.kt:45 | C-5 ROR | C-33 NUL |
++| SettlementModel.kt:46 | C-5 ROR | C-33 NUL |
++| SettlementModel.kt:65 | C-17 UOI | C-22 API |
++| SettlementModel.kt:125 | C-9 LCR | C-21 API |
++| SessionViewModel.kt:43 | C-33 NUL | C-34 API |
++| SettlementPanel.kt:69 | C-6 ROR | C-33 NUL |
++| SettlementPanel.kt:82 | C-17 UOI | C-18 SBR |
++
++## 限制
++
++- 只量了一個範圍(批 4a);範圍裡沒有依覆蓋判的存活、也沒有沒放行的存活,所以「存活要比壞法」這條在實驗專案上這次一行都不觸發,觸發路徑只由單元測試 t_choice_disposition_survived_new_pick 守。
++- 原工作目錄的治理帳有別的會談未提交的改動,沒有讀進來;帳以 ff9c96a 版控的那份為準。
+diff --git a/governance/anchor-baseline.json b/governance/anchor-baseline.json
+index cb7d1dde0..7deafa858 100644
+--- a/governance/anchor-baseline.json
++++ b/governance/anchor-baseline.json
+@@ -1,22 +1,22 @@
+ {
+   "version": 1,
+   "anchors": {
+-    "scripts/test_lumos.py": "bf3dbbd65cb730ea6def97fa9530d91e80527e5ec1aebe674fc2847d3d285257",
++    "scripts/test_lumos.py": "91837446a254aa413f8976bd04fe9b9ffe93c906ed557f8c5f7505a4506e4338",
+     "scripts/test_autonomous_loop.py": "d7f2b030e6c54d4061b39bf3e185c78691c6b4ab1dc7b933439fc841a7f95052",
+     "scripts/hooks/pre-commit": "fe862788786f29c8272c59599cc626f9c1be40ebec40abe8af8222432cfc9208",
+     "scripts/hooks/pre-push": "1db8c21cdf2180d0e122de2e844d5956c210280c0942d107357c62bb800056db",
+     "scripts/hooks/post-commit": "c0ec92bcab278cadce95626ddd5f1769f85a17afa7ac3842190a5a535e702f72",
+     "scripts/hooks/claude/dispatch-lens-hook.py": "d98b0885badfcb2a3faa7a591299f7f2f52d0b32570ea4354bf0efbe7fd96de9",
+     "scripts/hooks/claude/lumos-entry-hook.py": "dee040ffcdfce8143c4856c6358607978d3833845671c6c3689fedd69cf16758",
+     "scripts/hooks/claude/impact-hook.py": "228bd39f909d87325199f0c5ec2f601c1b7f1587379c63b857b3c98f5dc4245f",
+     "scripts/hooks/claude/check-graph-sync.py": "6b75c4f3921c8929627e7d3b660fdfa45cc0f1b4b1d96961d5f4114b1629e8a8",
+     "scripts/hooks/claude/ci-status-hook.py": "4c0ca5e7809ccab6073b4ab2d098e3b0ef247e208e7ecb36107a3b428635cb4d",
+     "scripts/hooks/claude/memory-sweep.py": "9a110293588dd05a4be535aea9ab654048663aa048a099f5ccd89e3323957d0e",
+     "scripts/hooks/claude/bypass-ask-hook.py": "656529581b2c220c97da69a5ef2de623a320452dc5393ca280df8400c35694a9",
+     "scripts/hooks/claude/_hookevent.py": "034bfe001290469a71c9a8d7b702b8e98afc9ec76fe826509b158a97675e187f",
+     "scripts/hooks/claude/stop-lint-hook.py": "947aa26417e3108e261960637c48957d2aa98cf4f859b1d309c3278faad4a9d3",
+     "scripts/hooks/claude/_hookshared.py": "057d332803d0098ff552e7bd56566e226d9ed1de44e0945c2ac53bcee3a12a5c"
+   },
+-  "approved_at": "2026-11-28T00:40:29+08:00",
+-  "note": "AI 代簽(使用者 2026-11-26 睡前授權原話:無人值守模式,你有簽核權、決策權、網路調研優先,目標4b完成)。代碼審 r2 正確性席 G1 折入:補同一個資料夾兩支不同套件的檔案層排序斷言"
++  "approved_at": "2026-11-28T23:16:37+08:00",
++  "note": "T69 選擇點三級挑法:test_lumos.py 新增 t_choice_pick_tier_* 五支、t_choice_tables_tier_mismatch_reported、t_choice_disposition_survived_new_pick、t_choice_pick_no_tiers_unchanged;t_choice_points_batch2/3_stable 照計劃 S10、S11 重釘 8 行;_ckp_ev 多 new_sha 參數、兩支既有測試合成帳補真 new_sha;check.py 加等級表自檢;未放寬既有斷言。編排者依睡前授權代簽,使用者原話「一樣無人值守，我要睡了」(2026-11-28),延續 11-26「你有簽核權、決策權」"
+ }
+diff --git a/scripts/lumos b/scripts/lumos
+index d62569000..967a7800e 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -79348,51 +79348,63 @@ def _choice_also(text, row, b, op, new, s=None, e=None):
+     else:
+         return None
+     pkg = imp.rsplit(".", 1)[0]
+     heads = _situation_rule_header_imports(_situation_rule_header_scan(text))
+     if not any(re.sub(r"\s+", "", st[len("import"):]) == f"{pkg}.{orig}" for st in heads):
+         return None
+     also, why = _situation_rule_imports_problem(text, new, [f"import {imp}"])
+     return None if why else also
+ 
+ 
+-def _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None):
++def _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, tiers=None):
+     """一行的候選壞法依挑法順序一個一個交出(〈用詞〉;論文 4.1 Listing 2):①這一行有選擇點的類別用行指紋當種子打亂;②依序取類別;③那個類別的節點照錨點由左到右、
+     同欄外層優先;④節點的候選用同一種子打亂,沒被型別前提排除、產得出來的依序交出;⑤換下一個節點、下一個類別。第一個交出的就是 _choice_pick 不帶 skip 挑到的那個。
+     每個交出的壞法 dict 帶身分(_choice_identity;不唯一時 identity 是 None)、列、類別、錨點行、編輯與 also。ctx 交給 _choice_identity(同一支檔共用)。
+-    合批編譯檢查換候選(Projects/選擇點存活回指條款_計劃 範圍 2 ①、6)與跳過集合都從這裡依序往下取,不另寫一套挑法。"""
++    合批編譯檢查換候選(Projects/選擇點存活回指條款_計劃 範圍 2 ①、6)與跳過集合都從這裡依序往下取,不另寫一套挑法。
++    tiers(規則包的 CHOICE_TIERS,{類別: 1 到 3};Projects/選擇點挑法易混淆寫法優先_計劃):①改成每一級各自取出這一行有的類別(順序照 categories)、
++    各用同一個種子打亂,再由第 1 級往第 3 級串接(兄弟寫法先、空值與刪陳述次之、運算子最後);查不到或值不是 1 到 3 的類別當第 3 級(防呆)。
++    None 或空字典:整個當一級,就是加等級之前的挑法。上一級產不出壞法(全被排除、產不出編輯、全在跳過集合)就往下一級取。"""
+     import random
+     seed = int(fp, 16)
+     cats = [c for c in categories if any(rows[n["rule"]]["category"] == c for n in nodes)]
+-    random.Random(seed).shuffle(cats)
++    if tiers:
++        lv = {c: (tiers.get(c) if type(tiers.get(c)) is int and tiers.get(c) in (1, 2, 3) else 3) for c in cats}
++        order = []
++        for t in (1, 2, 3):
++            grp = [c for c in cats if lv[c] == t]
++            random.Random(seed).shuffle(grp)
++            order += grp
++        cats = order
++    else:
++        random.Random(seed).shuffle(cats)
+     for cat in cats:
+         for n in sorted((n for n in nodes if rows[n["rule"]]["category"] == cat), key=lambda n: (n["anchor"], -(n["e"] - n["s"]), n["s"])):
+             row = rows[n["rule"]]
+             cands = list(row["candidates"]) or [row["special"]]
+             random.Random(seed).shuffle(cands)
+             if _choice_excluded(row, n):
+                 continue
+             for tpl in cands:
+                 edits = _choice_edits(b, n, row, n["op"], tpl)
+                 if not edits:
+                     continue
+                 ident = _choice_identity(rel, text, fp, row, edits, line_of, ctx)
+                 yield {"row": row["id"], "category": cat, "template": tpl, "line": ln, "edits": edits, "identity": ident, "why": row.get("why"),
+                        "also": _choice_also(text, row, b, n["op"], ident["new"], n["s"], n["e"]) if ident else None}
+ 
+ 
+-def _choice_pick(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, skip=None):
++def _choice_pick(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, skip=None, tiers=None):
+     """一行一個壞法(〈用詞〉;論文 4.1):_choice_pick_iter 交出的第一個、身分的 new_sha 不在 skip(跳過集合:合批編譯檢查確認編不過的候選,
+     Projects/選擇點存活回指條款_計劃〈用詞〉跳過集合)裡的那個 → 壞法 dict 或 None。不唯一的候選(identity 是 None)照現在回傳、由呼叫端標 not_unique。
+-    skip 不給(或空)時就是第一個候選,跟加 skip 之前挑到的相同。"""
++    skip 不給(或空)時就是第一個候選,跟加 skip 之前挑到的相同。tiers 轉給 _choice_pick_iter(等級表;None 是不分級的舊挑法)。"""
+     skip = skip or ()
+-    for mut in _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx):
++    for mut in _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx, tiers=tiers):
+         if mut["identity"] is None or mut["identity"]["new_sha"] not in skip:
+             return mut
+     return None
+ 
+ 
+ def _choice_iv_cover(ivs):
+     """區間 [(起, 迄)…] → 判「[s, e) 整個落在某個區間裡」的函式(照起點排序加前綴最大迄點、二分;乾節點比對用,
+     命中數乘乾節點數的雙層迴圈在大檔是平方時間,代碼審 code-改動選擇點 r1 c14、r2)。"""
+     import bisect
+     srt = sorted(ivs)
+@@ -79484,22 +79496,22 @@ def _choice_file_points(rel, text, lines_changed, scan, tables, deadline=None, s
+         if not nodes:
+             continue
+         if deadline is not None and time.monotonic() > deadline:
+             raise _ChoiceUnverifiable("挑壞法超過時限")
+         fp = _choice_fp(rel, lines, ln)
+         mat = _kt_sit_material(stripped, levels, ln, cache) if ln <= len(stripped) else None
+         decl = lines[mat[0] - 1].strip()[:_CHOICE_SHOW_MAX] if mat else ""
+         ent = {"file": rel, "line": ln, "fp": fp, "decl": decl, "status": "arid", "mutant": None}
+         live = [n for n in nodes if not n["arid"]]
+         if live:
+-            _choice_line_pick(ent, functools.partial(_choice_pick, rel, text, b, line_of, ln, live, rows, tables["categories"], fp, ctx),
+-                              (skip or {}).get((rel, fp)) or set())
++            pick = functools.partial(_choice_pick, rel, text, b, line_of, ln, live, rows, tables["categories"], fp, ctx, tiers=tables.get("tiers"))
++            _choice_line_pick(ent, pick, (skip or {}).get((rel, fp)) or set())
+         out.append(ent)
+     return out
+ 
+ 
+ def _choice_changed_cached(repo_root, rng, at_sha, deadline=None, cache=None):
+     """_choice_changed 帶同一輪的快取(cache 是 dict 時同一個 (範圍, 版本) 只讀一次;推送前那一道判定順序與掃描共用)。"""
+     key = ("changed", rng, at_sha)
+     if cache is not None and key in cache:
+         return cache[key]
+     got = _choice_changed(repo_root, rng, at_sha, deadline=deadline)
+@@ -79549,21 +79561,22 @@ def _choice_ledger_status(repo_root, at_sha, keys, rng=None, reach_out=None, new
+         return {k: "帳讀不了" for k in keys}
+     idx, wk = _choice_ledger_index(evs), _choice_waived_keys(waivers)
+     bound = None
+     if rng:
+         try:
+             guard, _why = _choice_guard(Path(repo_root), rng, at_sha)
+         except (_KtSitUnverifiable, ValueError, OSError, subprocess.TimeoutExpired):
+             guard = None
+         bound = guard["bound"] if guard else None
+     out = {}
+-    disp_of = {k: _choice_disposition(idx.get(k) or [], k in wk, bound if bound is not None else {str(e.get("killing_test")) for e in idx.get(k) or []})
++    disp_of = {k: _choice_disposition(idx.get(k) or [], k in wk, bound if bound is not None else {str(e.get("killing_test")) for e in idx.get(k) or []},
++                                      new_sha=(new_sha_of or {}).get(k))
+                for k in keys}
+     if reach_out is not None:
+         _choice_reach_fill(Path(repo_root), at_sha, guard if rng else None, [k for k in keys if disp_of[k] == "survived"], evs, reach_out, new_sha_of)
+     for k in keys:
+         evs_k = idx.get(k) or []
+         disp = disp_of[k]
+         if disp == "killed":
+             last = evs_k[-1]
+             out[k] = f"殺掉 by {_kill_esc(str(last.get('killing_test')))}({'、'.join(_kill_esc(str(c)) for c in last.get('clauses') or [])})"
+         elif disp == "survived" and evs_k[-1].get("judged") == "merged":
+@@ -79764,36 +79777,47 @@ def _choice_ledger_index(events):
+     idx = {}
+     for e in events or []:
+         if not isinstance(e, dict) or e.get("gate") != _CHOICE_KILL_GATE or e.get("kind") != _CHOICE_KILL_GATE:
+             continue
+         if not all(isinstance(e.get(k), str) for k in ("file", "fp", "verdict")):
+             continue
+         idx.setdefault((e["file"], e["fp"]), []).append(e)
+     return idx
+ 
+ 
+-def _choice_disposition(evs, waived, bound):
++def _choice_disposition(evs, waived, bound, new_sha=None):
+     """一行(以 (檔, 行指紋) 為鍵)的帳上狀態(〈用詞〉有效處置、過期)→ "waived" 放行過、"killed" 殺掉而且殺掉它的測試在被讀版本仍被某份計劃
+     (不論進行中或已完成)的條款綁著、"stale" 過期(殺掉它的測試已沒有條款綁)、"survived"、"no_result"、None(沒紀錄)。只看同鍵最新一筆。
+     waived:放行檔有 choice:<檔>:<行指紋>;bound:被讀版本所有計劃條款綁的測試名集合(_choice_bound_names)。型錄改了、挑到的壞法換了,
+-    行指紋沒變就照算(S24)。前兩種是有效處置。"""
++    行指紋沒變就照算(S24)。前兩種是有效處置。
++    new_sha(這次挑到的壞法內容雜湊;Projects/選擇點挑法易混淆寫法優先_計劃 S9):有傳而最新一筆是 survived、不是依覆蓋判的(via 不是 cov),
++    帳上那筆的 new_sha 跟它不同(帳上缺欄位也算不同)→ None(沒紀錄):存活不是需求證據,帳上判的是另一個壞法。殺掉、放行、過期、跑不出結果、
++    依覆蓋判的存活都不看 new_sha(覆蓋指紋本來就含壞法內容)。choice-points、choice-kill、判讀材料與判讀清單、推送前閘五個呼叫端在那行
++    status 是 mutant 時傳,四處判法一致。"""
+     if waived:
+         return "waived"
+     if not evs:
+         return None
+     last = evs[-1]
+     v = last.get("verdict")
+     if v == "killed":
+         return "killed" if last.get("killing_test") in bound else "stale"
++    if v == "survived" and new_sha is not None and last.get("via") != "cov" and last.get("new_sha") != new_sha:
++        return None
+     return v if v in ("survived", "no_result") else None
+ 
+ 
++def _choice_x_new_sha(x):
++    """改到的那一行 → 這次挑到的壞法 new_sha(status 是 mutant 時;其餘 None,_choice_disposition 就不比壞法)。"""
++    return x["mutant"]["identity"]["new_sha"] if x["status"] == "mutant" else None
++
++
+ def _choice_bound_names(tenv, split, default):
+     """被讀版本的圖譜(記憶體圖譜或磁碟圖譜)裡所有計劃(不論狀態)定義條款綁的測試(〈用詞〉有效處置、過期的「仍被條款綁著」)
+     → {"<平台>:<測試名>"…}(帳上 killing_test 存的就是這個形狀,兩個平台同名的測試分得開)。預設平台的測試另收一份不帶前綴的名字:
+     舊紀錄(第二段、沒有平台前綴)當成預設平台的測試(編排者 2026-11-14 裁)。"""
+     out = set()
+     for prel in sorted(tenv.notes):
+         if not prel.startswith("Projects/"):
+             continue
+         text = env_text(tenv, prel) or ""
+         for r in clause_bindings(text, {}, None, lambda _p: set(), lambda _p: ""):
+@@ -80053,21 +80077,21 @@ def _choice_kill_pick(res, idx, waived, bound, tests_sha, only, cov_sha_of=None,
+     否則重跑;它的 tests_sha 帶 cov: 前綴,不給 cov_sha_of(舊判法)時照 tests_sha 比一定對不上、一定重跑。
+     cov_wrong(帳上覆蓋抽查判錯過的 at_sha 集合,_choice_cov_wrong;範圍 5):那筆存活記的 head_sha 在裡面 → 不帶過去、重跑。"""
+     first, again, carried, done, nu = [], [], {}, 0, []
+     for x in res["lines"]:
+         if only is not None and (x["file"], x["line"]) != only:
+             continue
+         key = (x["file"], x["fp"])
+         if x["status"] not in ("mutant", "not_unique"):
+             continue
+         evs = idx.get(key) or []
+-        disp = _choice_disposition(evs, key in waived, bound)
++        disp = _choice_disposition(evs, key in waived, bound, new_sha=_choice_x_new_sha(x))
+         if disp in ("waived", "killed"):
+             done += 1
+             continue
+         if x["status"] == "not_unique":
+             nu.append(x)
+             continue
+         if disp == "survived" and only is None and evs[-1].get("via") == "cov":
+             cs = cov_sha_of(x) if cov_sha_of is not None else None
+             if cs is not None and evs[-1].get("cov_sha") == cs and evs[-1].get("head_sha") not in (cov_wrong or ()):
+                 carried[key] = disp
+@@ -81384,21 +81408,22 @@ def _choice_layer_scope(env, diff, branch):
+     blobs, _ok = _choice_test_blobs(rr, at_sha, guard["tests"], guard["pdata"]["platforms"], deadline=time.monotonic() + _CHOICE_CLI_SCAN_TIMEOUT)
+     return {"rr": rr, "rng": rng, "at_sha": at_sha, "res": res, "guard": guard, "evs": evs, "idx": _choice_ledger_index(evs),
+             "waived": _choice_waived_keys(waivers), "aux": _choice_ledger_aux(evs), "blobs": blobs}
+ 
+ 
+ def _choice_layer_survivors(sc):
+     """帳上目前是存活的行(判法同 choice-points 與推送閘的 _choice_disposition)→ [x…](改到的行的順序)。"""
+     out = []
+     for x in sc["res"]["lines"]:
+         key = (x["file"], x["fp"])
+-        if x["status"] == "mutant" and x["mutant"].get("identity") and _choice_disposition(sc["idx"].get(key) or [], key in sc["waived"], sc["guard"]["bound"]) == "survived":
++        if x["status"] == "mutant" and x["mutant"].get("identity") and _choice_disposition(sc["idx"].get(key) or [], key in sc["waived"], sc["guard"]["bound"],
++                                                                                          new_sha=_choice_x_new_sha(x)) == "survived":
+             out.append(x)
+     return out
+ 
+ 
+ def _choice_seg_fill(sc, nsha, ctx=None):
+     """存活行 nsha {(檔, 行指紋): 現在的 new_sha} → {(檔, 行指紋): (判讀狀態或 None, 最新 reach 或 None, reach 有效)}(choice-points、存活清單、判讀材料、
+     推送閘共用一個算法;sc 要有 rr、at_sha、guard、aux,blobs 沒給就這裡查)。算不出守的測試(guard 是 None)→ 都沒有判讀、reach 都無效。"""
+     if not nsha:
+         return {}
+     guard = sc.get("guard")
+@@ -82168,21 +82193,21 @@ def _choice_reach_only(env, rr, at_sha, res, guard, idx, waived, aux, tests_sha,
+     """choice-kill --reach-only(Projects/選擇點存活回指條款_計劃 範圍 7):帳上目前是存活、沒有有效 reach(或最新一筆 reach 是暫時性 unknown)的行,照常挑壞法、
+     交配方與準備物件給 guard-kill(prep_only=True:準備物件做完就結束、不跑任何配方),只補 reach、不寫壞法事件;記一筆 kind reach-run 帶 cov_secs。
+     → rc:補完 0;沒有開覆蓋的平台 2;中斷或寫帳失敗 2。"""
+     import math
+     import secrets
+     if not cov_plats:
+         return _situation_rule_say("--reach-only:守的測試所在平台都沒開 coverage(平台設定 coverage: true 才做逐測試覆蓋),補不了覆蓋分類")
+     want = []
+     for x in res["lines"]:
+         key = (x["file"], x["fp"])
+-        if x["status"] != "mutant" or _choice_disposition(idx.get(key) or [], key in waived, guard["bound"]) != "survived":
++        if x["status"] != "mutant" or _choice_disposition(idx.get(key) or [], key in waived, guard["bound"], new_sha=_choice_x_new_sha(x)) != "survived":
+             continue
+         r = (aux.get(key) or {}).get("reach")
+         if _choice_reach_valid(r, cov_sha_of(x)) and not (r["reach"] == "unknown" and r.get("reach_why") in _CHOICE_REACH_TEMP):
+             continue
+         want.append(x)
+     if not want:
+         print("--reach-only:帳上的存活都已有有效的覆蓋分類,沒有要補的")
+         return 0
+     kr = _ChoiceKillRun(env, rr, at_sha, guard, idx, tests_sha, max_seconds, t0=t0, blobs=blobs, merge=False)
+     kr.reach_only = True
+@@ -82376,21 +82401,21 @@ def _choice_push_judge(lines, idx, waived, bound, cap, aux=None):
+             continue
+         key = (x["file"], x["fp"])
+         evs = idx.get(key) or []
+         if any(e.get("verdict") == "survived" for e in evs):
+             ever.add(key)
+         if key in waived:
+             continue
+         if x["status"] == "not_unique":
+             by["不唯一"].append(x)
+             continue
+-        disp = _choice_disposition(evs, False, bound)
++        disp = _choice_disposition(evs, False, bound, new_sha=_choice_x_new_sha(x))
+         if disp == "killed":
+             continue
+         if disp == "survived":
+             survivors.append(x)
+             continue
+         by[{None: "缺紀錄", "stale": "過期", "no_result": "跑不出結果"}[disp]].append(x)
+     picked = _choice_cap_pick(ever, cap)
+     unpicked = []
+     for x in survivors:
+         (by[_choice_push_sub(aux, x)] if (x["file"], x["fp"]) in picked else unpicked).append(x)
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 814724e18..7890bd4cf 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -144679,24 +144679,25 @@ def t_spec_gate_push_choice_catalog_change():
+     finally:
+         _ck_cleanup(tmp)
+     _ckp_catalog_change_push()   # 推送前那一道那半(第三段)
+ 
+ 
+ # ── 改動選擇點第三段:推送前那一道、gov --stats(Projects/改動選擇點都要有需求守住_計劃 範圍 4、5;論文 https://arxiv.org/pdf/2102.11378 2.3)──
+ # 判準來源:計劃〈預期值表〉S15 到 S22、S24 各列(輸入照抄、預期照抄;假 ast-grep 吐固定命中,真殺傷力不跑——推送前只讀帳)。
+ _CKP_KT = "kotlin-junit"
+ 
+ 
+-def _ckp_ev(fp, verdict, kt="", rel=_CHOICE_MAIN, via="run", tests_sha="t" * 16, attempt=1, reason=""):
+-    """一筆 choice-kill 事件(形狀同 _choice_event_extra 寫的那筆)。"""
++def _ckp_ev(fp, verdict, kt="", rel=_CHOICE_MAIN, via="run", tests_sha="t" * 16, attempt=1, reason="", new_sha="a" * 16):
++    """一筆 choice-kill 事件(形狀同 _choice_event_extra 寫的那筆)。存活要沿用時 new_sha 要給那一行真的挑到的壞法
++    (Projects/選擇點挑法易混淆寫法優先_計劃:帳上壞法跟這次挑到的不同就當沒紀錄)。"""
+     return {"ts": "2026-11-14T10:00:00+08:00", "commit": "", "gate": "choice-kill", "kind": "choice-kill", "hard": False, "nodes": [],
+-            "note": f"選擇點 {rel} C-7 {verdict}", "file": rel, "fp": fp, "row": "C-7", "new_sha": "a" * 16, "verdict": verdict,
++            "note": f"選擇點 {rel} C-7 {verdict}", "file": rel, "fp": fp, "row": "C-7", "new_sha": new_sha, "verdict": verdict,
+             "killing_test": kt, "clauses": ["Projects/選擇_計劃#S1"] if kt else [], "plans": ["Projects/選擇_計劃"], "tests_sha": tests_sha,
+             "reason": reason, "via": via, "attempt": attempt, "run_id": "r1", "catalog": "", "token": _os_mod.urandom(8).hex()}
+ 
+ 
+ def _ckp_commit(root, evs=None, waivers=None, msg="帳"):
+     """把事件追加進版控治理帳、放行寫進放行檔(都給了才寫),提交成新的 HEAD。"""
+     import json as _j
+     if evs is not None:
+         p = Path(root) / "docs" / ".governance-log.jsonl"
+         with open(p, "a", encoding="utf-8") as fh:
+@@ -145023,21 +145024,27 @@ def t_spec_gate_push_choice_cap():
+         m = _load_lumos_inproc()
+         rel2 = "app/src/main/java/x/Other.kt"
+         src1, hits1 = _ck_hits(10)
+         body2 = "".join(f"        val k{i} = a{i} === b{i}\n" for i in range(11, 21))
+         src2 = _choice_wrap(body2)
+         hits2 = [_choice_hit(src2, "C-7", f"a{i} === b{i}", mv={"A": f"a{i}", "B": f"b{i}"}) for i in range(11, 21)]
+         root, fake = _ckp_repo_src(src1, hits1, n_extra_files={rel2: (src2, hits2)})
+         roots += [root, fake]
+         keys = [(_CHOICE_MAIN, m._choice_fp(_CHOICE_MAIN, src1.split("\n"), 4 + i)) for i in range(1, 11)] \
+             + [(rel2, m._choice_fp(rel2, src2.split("\n"), 4 + i - 10)) for i in range(11, 21)]
+-        _ckp_commit(root, [_ckp_ev(fp, "survived", rel=f) for f, fp in keys])
++        # 帳上的存活記那一行真的挑到的壞法(new_sha;帳上壞法跟這次挑到的不同會當沒紀錄,Projects/選擇點挑法易混淆寫法優先_計劃 S9)
++        _m0, tables = _choice_tables_ip()
++        nsha = {}
++        for f, src, hs in ((_CHOICE_MAIN, src1, hits1), (rel2, src2, hits2)):
++            for ent in m._choice_file_points(f, src, sorted({h["line"] for h in hs}), {"choice": hs, "arid": [], "error": []}, tables):
++                nsha[(f, ent["fp"])] = ent["mutant"]["identity"]["new_sha"]
++        _ckp_commit(root, [_ckp_ev(fp, "survived", rel=f, new_sha=nsha[(f, fp)]) for f, fp in keys])
+         r = _ckp_push(root, fake)
+         want = m._choice_cap_pick(set(keys), 14)
+         check("S16 改 2 支檔、曾經存活 20 行 → 抽 14 行擋、6 行列在沒抽到", r.returncode == 1 and _ckp_block_lines(r.stdout, "存活") == 14
+               and "另有 6 行存活沒抽中" in r.stdout and len(want) == 14, f"rc={r.returncode}\n{r.stdout[-1500:]}")
+         # 處置抽中的 14 行、提交帳本、rebase(上方多插 5 行改行號)再推 → 沒抽到的 6 行仍不要求
+         _ckp_commit(root, [_ckp_ev(fp, "killed", f"{_CKP_KT}:alphaCase", rel=f, attempt=2) for f, fp in sorted(want)])
+         r = _ckp_push(root, fake)
+         check("S16 處置抽中的 14 行、提交帳本 → 不擋、沒抽到的 6 行列在最後一段", r.returncode == 0 and "另有 6 行存活沒抽中" in r.stdout,
+               f"rc={r.returncode}\n{r.stdout[-1200:]}")
+         pad = "// a\n// b\n// c\n// d\n// e\n"
+@@ -145318,22 +145325,22 @@ def t_choice_push_tests_sha_remind():
+ # 不呼叫被測函式產生。每支的翻紅釘寫在說明裡,修補前的版本跑這幾支都紅(收貨報告記先紅輸出)。
+ 
+ def t_choice_push_cap_waive_stable():
+     """[代碼審 code-改動選擇點 r1 G1 k1 b31 g2 c32 b32] 回報上限:放行抽中的行不讓抽中的那批重洗——放行過的行仍算「曾經存活過的行」(〈用詞〉回報上限
+     「帳上同鍵有任一筆 survived」「已處置的仍算處置」),只在要不要擋時排除;第三個回傳值是真的曾經存活數。輸入:20 行全 survived、上限 14(席位重現)。
+     預期:放行 1 行 → 其餘 13 行照擋、沒抽中的 6 行不變;放行抽中的 14 行 → 不擋、沒抽中的 6 行仍不要求(跟殺掉同結果);曾經存活數 20。
+     翻紅釘:放行先 continue 再收種子 → 「其餘 13 行」與「14 行全放行」兩條紅;回傳抽中數 → 「曾經存活 20」紅。"""
+     m = _load_lumos_inproc()
+     other = "app/src/main/java/x/Other.kt"
+     lines = [{"file": _CHOICE_MAIN if i < 10 else other, "fp": f"{i:016x}", "line": 5 + i, "status": "mutant", "decl": "",
+-              "mutant": {"row": "C-7"}} for i in range(20)]
+-    idx = {(x["file"], x["fp"]): [{"verdict": "survived"}] for x in lines}
++              "mutant": {"row": "C-7", "identity": {"new_sha": "n" * 16}}} for i in range(20)]
++    idx = {(x["file"], x["fp"]): [{"verdict": "survived", "new_sha": "n" * 16}] for x in lines}   # 帳上壞法跟這次挑到的相同(沒換挑法)
+ 
+     def judge(waived, killed=()):
+         ix = dict(idx)
+         for k in killed:
+             ix[k] = [{"verdict": "survived"}, {"verdict": "killed", "killing_test": "kotlin-junit:alphaCase"}]
+         by, unpicked, n_ever = m._choice_push_judge(lines, ix, set(waived), {"kotlin-junit:alphaCase"}, 14)
+         return {(x["file"], x["fp"]) for r in m._CHOICE_PUSH_SURV for x in by[r]}, {(x["file"], x["fp"]) for x in unpicked}, n_ever
+     b0, u0, n0 = judge(())
+     check("G1 前置:20 行存活、上限 14 → 抽 14 擋、6 行沒抽中", len(b0) == 14 and len(u0) == 6, f"{len(b0)} {len(u0)}")
+     check("G1 b32 第三個值是真的曾經存活數 20(不是抽中數 14)", n0 == 20, str(n0))
+@@ -145380,25 +145387,27 @@ def t_choice_kill_weak_evidence():
+     got = m._choice_kill_judge([a, b], {a: row("killed", weak=True, weak_why=["平台標了 flaky"]), b: row("killed")})
+     check("G2 弱 killed 在前、下一支強 killed → killed by 第二支(停組修好後拿得到這個結果)", got[0] == "killed" and got[1] == b, str(got))
+ 
+ 
+ def t_choice_kill_rerun_rules():
+     """[代碼審 code-改動選擇點 r1 G3 g1 c22 r4] 重跑:守的測試雜湊含測試檔內容(原地補強測試、名字不變也會重跑);no_result 一律重跑;
+     查物件編號共用 choice-kill 的總時限(時限用完的那幾支只算名字、回報沒查完)。判準來源:席位輸入(補強既有測試、修好環境後重跑)與
+     推送閘處置提示「補測試後重跑」「修好後重跑」。翻紅釘:雜湊只看名字 → 「補強內容後重跑」紅;no_result 也帶過去 → 「no_result 重跑」紅;
+     不吃時限 → 「時限用完」紅。"""
+     m = _load_lumos_inproc()
+-    x = {"file": _CHOICE_MAIN, "fp": "f" * 16, "line": 5, "status": "mutant"}
++    # 合成行與事件帶同一個 new_sha(代表沒換挑法;Projects/選擇點挑法易混淆寫法優先_計劃:存活要帳上壞法跟這次挑到的相同才沿用)
++    x = {"file": _CHOICE_MAIN, "fp": "f" * 16, "line": 5, "status": "mutant", "mutant": {"identity": {"new_sha": "n" * 16}}}
+     key = (x["file"], x["fp"])
+ 
+     def pick(verdict, sha):
+-        todo, carried, _done, _nu = m._choice_kill_pick({"lines": [x]}, {key: [{"verdict": verdict, "tests_sha": "S1"}]}, set(), set(), sha, None)
++        todo, carried, _done, _nu = m._choice_kill_pick({"lines": [x]}, {key: [{"verdict": verdict, "tests_sha": "S1", "new_sha": "n" * 16}]},
++                                                        set(), set(), sha, None)
+         return [y["line"] for y in todo], carried
+     check("G3 no_result、守的測試沒變 → 照樣重跑(不帶過去)", pick("no_result", "S1") == ([5], {}), str(pick("no_result", "S1")))
+     check("G3 ★對照★ survived、守的測試沒變 → 帶過去不重跑", pick("survived", "S1") == ([], {key: "survived"}), str(pick("survived", "S1")))
+     check("G3 ★對照★ survived、守的測試變了 → 重跑", pick("survived", "S2") == ([5], {}), "")
+     t = [{"plat": "kotlin-junit", "name": "alphaCase"}]
+     check("G3 守的測試雜湊:同名測試、所在檔物件編號不同 → 雜湊不同",
+           m._choice_tests_sha(t, [["kotlin-junit", "alphaCase", "b1"]]) != m._choice_tests_sha(t, [["kotlin-junit", "alphaCase", "b2"]]))
+     # r2 H1 改:查不到不再只算名字,記「?」、雜湊尾端帶標記(_choice_kill_pick 一律重跑;t_choice_kill_test_files_in_test_paths 守)
+     check("G3 r2 查不到物件編號(?)→ 雜湊帶不明標記", m._choice_tests_sha(t, [["kotlin-junit", "alphaCase", "?"]]).endswith("?"))
+     root, fake = _ck_repo(1, {"alphaCase": {}, "bravoCase": {}})
+@@ -145981,25 +145990,27 @@ def t_choice_kill_test_files_in_test_paths():
+         real_dl = m._lens_git_dl
+         m._lens_git_dl = lambda rr, *a, **k: None if a and a[0] == "grep" else real_dl(rr, *a, **k)
+         try:
+             got_to, complete_to = m._choice_test_blobs(root, "HEAD", t, one, deadline=_t.monotonic() + 30)
+         finally:
+             m._lens_git_dl = real_dl
+         check("H1 ④git grep 逾時 → 記「?」、回報沒查完", complete_to is False and got_to == [["kotlin-junit", "alphaCase", "?"]], str(got_to))
+         got_nf, complete_nf = m._choice_test_blobs(root, "HEAD", [{"plat": "kotlin-junit", "name": "nowhereCase"}], one, deadline=_t.monotonic() + 30)
+         check("H1 測試路徑裡找不到那支測試 → 記「?」(查完了)", complete_nf is True and got_nf == [["kotlin-junit", "nowhereCase", "?"]], str(got_nf))
+         marked = m._choice_tests_sha(t, got)
+-        x = {"file": _CHOICE_MAIN, "fp": "f" * 16, "line": 5, "status": "mutant"}
++        # 合成行與事件帶同一個 new_sha(代表沒換挑法;Projects/選擇點挑法易混淆寫法優先_計劃)
++        x = {"file": _CHOICE_MAIN, "fp": "f" * 16, "line": 5, "status": "mutant", "mutant": {"identity": {"new_sha": "n" * 16}}}
+         key = (x["file"], x["fp"])
+ 
+         def pick(old, new):
+-            todo, carried, _d, _nu = m._choice_kill_pick({"lines": [x]}, {key: [{"verdict": "survived", "tests_sha": old}]}, set(), set(), new, None)
++            todo, carried, _d, _nu = m._choice_kill_pick({"lines": [x]}, {key: [{"verdict": "survived", "tests_sha": old, "new_sha": "n" * 16}]},
++                                                         set(), set(), new, None)
+             return [y["line"] for y in todo], carried
+         check("H1 ④這次帶標記、上次同一個帶標記的雜湊 → 照樣重跑", pick(marked, marked) == ([5], {}), str(pick(marked, marked)))
+         full = m._choice_tests_sha(t, m._choice_test_blobs(root, "HEAD", t, one, deadline=_t.monotonic() + 30)[0])
+         check("H1 ④上次帶標記、這次查完 → 重跑", pick(marked, full) == ([5], {}), str(pick(marked, full)))
+         check("H1 ★對照★ 兩次都查完而且一樣 → 帶過去不重跑", pick(full, full) == ([], {key: "survived"}), str(pick(full, full)))
+         ev = {"verdict": "killed", "tests_sha": marked, "via": "run"}
+         other = full[:-1] + ("1" if full[-1] == "0" else "0")
+         check("H1 ④推送端:紀錄或這次帶標記 → 不印另一組守的測試",
+               m._choice_push_stale_tests([x], {key: [ev]}, set(), full) == 0
+               and m._choice_push_stale_tests([x], {key: [dict(ev, tests_sha=full)]}, set(), marked) == 0, "")
+@@ -148721,26 +148732,27 @@ def t_choice_samples_batch2():
+           _cb2_s6_filter(fake, have | {"C-38", "C-39", "C-32"}) == [fake[2]], str(_cb2_s6_filter(fake, have | {"C-38", "C-39", "C-32"})))
+     sg = _ktpack_sg()
+     if not sg:
+         print("  (本機沒有 ast-grep,樣本只核了標記;CI 裝了 0.51.1 會跑真規則)")
+         return
+     bad = _cb2_s6_filter(kp.choice_sample_problems(sg, tables), have)
+     check("S6 第二批樣本:每個 HIT 都中、每個 MISS 都沒中,第二批每列都有 HIT", bad == [], str(bad)[:400])
+ 
+ 
+ # 加入第二批列之前(2026-11-17,實作第一步)跑出來的既有樣本挑法:(檔, 行, 狀態, 列, 樣板, new_sha);含第二批語法的 2 行不收
++# 2026-11-28 三級挑法([[Projects/選擇點挑法易混淆寫法優先_計劃]] S10、S11)重釘 8 行:arid.kt 18 → C-18;choice.kt 58、60、61、66、67、68、69 → C-20、C-22、C-23、C-28、C-29、C-30、C-31(列號照計劃〈做法〉,樣板與 new_sha 照新挑法實跑);其餘照舊
+ _CB2_S7_PIN = (
+     ('arid.kt', 6, 'arid', None, None, None), ('arid.kt', 7, 'arid', None, None, None), ('arid.kt', 8, 'arid', None, None, None),
+     ('arid.kt', 9, 'arid', None, None, None), ('arid.kt', 10, 'mutant', 'C-18', 'delete', 'f284f804e6fd94bb'),
+     ('arid.kt', 11, 'mutant', 'C-18', 'delete', 'f284f804e6fd94bb'), ('arid.kt', 15, 'arid', None, None, None),
+     ('arid.kt', 16, 'arid', None, None, None), ('arid.kt', 17, 'arid', None, None, None),
+-    ('arid.kt', 18, 'mutant', 'C-1', '$A < $B', '6a3208f17a30773b'), ('arid.kt', 22, 'arid', None, None, None),
++    ('arid.kt', 18, 'mutant', 'C-18', 'delete', '903a85e27e7822be'), ('arid.kt', 22, 'arid', None, None, None),
+     ('arid.kt', 23, 'mutant', 'C-1', 'false', '290b1b565b4ce109'), ('arid.kt', 24, 'mutant', 'C-17', '!$X', 'a3880b1dd21ab976'),
+     ('arid.kt', 28, 'arid', None, None, None), ('arid.kt', 29, 'arid', None, None, None),
+     ('arid.kt', 30, 'mutant', 'C-18', 'delete', '14401973c90e1c6a'), ('arid.kt', 34, 'arid', None, None, None),
+     ('arid.kt', 35, 'arid', None, None, None), ('arid.kt', 36, 'mutant', 'C-18', 'delete', 'c34bb3f648063a4b'),
+     ('arid.kt', 40, 'arid', None, None, None), ('arid.kt', 46, 'arid', None, None, None), ('arid.kt', 48, 'arid', None, None, None),
+     ('arid.kt', 50, 'none', None, None, None), ('arid.kt', 54, 'arid', None, None, None),
+     ('arid.kt', 55, 'mutant', 'C-5', '$A != $B', 'a3d25a1d8259a76e'), ('arid.kt', 59, 'arid', None, None, None),
+     ('arid.kt', 60, 'arid', None, None, None), ('arid.kt', 61, 'mutant', 'C-1', '$A < $B', '26937e3fdd47bf66'),
+     ('arid.kt', 65, 'arid', None, None, None), ('arid.kt', 66, 'mutant', 'C-17', '!$X', '4b4d234e06a99dc8'),
+     ('arid.kt', 71, 'arid', None, None, None), ('arid.kt', 72, 'arid', None, None, None), ('arid.kt', 77, 'arid', None, None, None),
+@@ -148751,29 +148763,29 @@ _CB2_S7_PIN = (
+     ('choice.kt', 9, 'mutant', 'C-4', 'true', '8930709a5adb1399'), ('choice.kt', 10, 'mutant', 'C-5', '$A != $B', '7c33a0528f9588ab'),
+     ('choice.kt', 11, 'mutant', 'C-6', '$A == $B', '309c01a7d784e226'), ('choice.kt', 12, 'mutant', 'C-7', '$A !== $B', '4b52b5d1a51d4884'),
+     ('choice.kt', 13, 'mutant', 'C-8', '$A === $B', 'ddbaeb4589148e51'), ('choice.kt', 17, 'mutant', 'C-11', '$A / $B', '3e01b98fd8a6230a'),
+     ('choice.kt', 18, 'mutant', 'C-12', '$A + $B', 'bde4e328c8e68e38'), ('choice.kt', 19, 'mutant', 'C-13', '$A', 'c4044b83522480c9'),
+     ('choice.kt', 20, 'mutant', 'C-14', '$A % $B', '01ac464470d1f6a0'), ('choice.kt', 21, 'mutant', 'C-15', '$A * $B', 'ce083080c5259b87'),
+     ('choice.kt', 22, 'mutant', 'C-11', '$A - $B', 'c3f8abcf69147881'), ('choice.kt', 26, 'mutant', 'C-16', '$B', '1e9630ca9f7a6153'),
+     ('choice.kt', 27, 'mutant', 'C-17', '!$X', '59d6d24f8fb73269'), ('choice.kt', 28, 'mutant', 'C-17', '!$X', '90484b88ab88be7d'),
+     ('choice.kt', 35, 'mutant', 'C-18', 'delete', 'd0f42b819ace9778'), ('choice.kt', 36, 'mutant', 'C-18', 'delete', 'd0f42b819ace9778'),
+     ('choice.kt', 44, 'mutant', 'C-18', 'delete', '1a0f564ddc603945'), ('choice.kt', 47, 'mutant', 'C-17', '!$X', 'd8c1dd16e79d3ab4'),
+     ('choice.kt', 50, 'mutant', 'C-18', 'delete', '1a0f564ddc603945'), ('choice.kt', 51, 'mutant', 'C-18', 'delete', '06bb2f5b47e565c3'),
+-    ('choice.kt', 57, 'mutant', 'C-19', 'filterNot', '9463d4fdf56a7494'), ('choice.kt', 58, 'mutant', 'C-1', 'false', 'a6b1e3ba519c1a03'),
+-    ('choice.kt', 59, 'mutant', 'C-21', 'none', '48c3cb5126f1ca54'), ('choice.kt', 60, 'mutant', 'C-1', '$A < $B', '4d8e5b9868fb3f10'),
+-    ('choice.kt', 61, 'mutant', 'C-18', 'delete', 'f0bc4b67681a436a'),
++    ('choice.kt', 57, 'mutant', 'C-19', 'filterNot', '9463d4fdf56a7494'), ('choice.kt', 58, 'mutant', 'C-20', 'filter', '1a467a2166c18d19'),
++    ('choice.kt', 59, 'mutant', 'C-21', 'none', '48c3cb5126f1ca54'), ('choice.kt', 60, 'mutant', 'C-22', 'any', '4498a38cf1f22a24'),
++    ('choice.kt', 61, 'mutant', 'C-23', 'any', '870294ac21cc1fab'),
+     ('choice.kt', 62, 'mutant', 'C-24', 'sortedByDescending', '493460ed9077a568'),
+     ('choice.kt', 63, 'mutant', 'C-25', 'sortedBy', 'b5b0d0a748edf7bd'),
+     ('choice.kt', 64, 'mutant', 'C-26', 'maxByOrNull', 'eb2e82e89a887478'),
+-    ('choice.kt', 65, 'mutant', 'C-27', 'minByOrNull', '7dddf43d4dd1417a'), ('choice.kt', 66, 'mutant', 'C-18', 'delete', '9739c15e1528ba87'),
+-    ('choice.kt', 67, 'mutant', 'C-18', 'delete', 'dd23cb4388a1fa23'), ('choice.kt', 68, 'mutant', 'C-18', 'delete', '53a6d9dce1fa3432'),
+-    ('choice.kt', 69, 'mutant', 'C-18', 'delete', 'c58a14074655af66'), ('error.kt', 5, 'mutant', 'C-1', '$A <= $B', '696f0de1909a2b27'),
++    ('choice.kt', 65, 'mutant', 'C-27', 'minByOrNull', '7dddf43d4dd1417a'), ('choice.kt', 66, 'mutant', 'C-28', 'flatMapConcat', 'ee1fa5757d6e3c03'),
++    ('choice.kt', 67, 'mutant', 'C-29', 'flatMapMerge', '907b2871fb37c096'), ('choice.kt', 68, 'mutant', 'C-30', 'flatMapConcat', '5300051ed7a26d9f'),
++    ('choice.kt', 69, 'mutant', 'C-31', 'drop_call', '92f55a0937c495d4'), ('error.kt', 5, 'mutant', 'C-1', '$A <= $B', '696f0de1909a2b27'),
+     ('multibyte.kt', 5, 'mutant', 'C-1', 'false', '8012e547698b0064'), ('nested.kt', 5, 'mutant', 'C-11', '$B', 'ed2fae34e0fe8a6a'),
+     ('nested.kt', 6, 'mutant', 'C-11', '$A * $B', '4d9955c22834299a'), ('nested.kt', 7, 'mutant', 'C-1', '$A <= $B', '4fbb231294aa0064'),
+     ('nested.kt', 8, 'mutant', 'C-2', '$A <= $B', '4cf02c05a3a78fca'), ('nested.kt', 9, 'mutant', 'C-2', '$A >= $B', '4f83a9e7d383650a'),
+     ('nested.kt', 10, 'none', None, None, None),
+ )
+ 
+ 
+ def t_choice_points_batch2_stable():
+     """[第二批 S7] 第二批列加入後,只含第一版語法的既有樣本行挑出跟加入前相同的壞法(行指紋相同、壞法相同;加入前的結果在實作第一步跑一次、
+     釘在 _CB2_S7_PIN);第一版運算子列的運算元頂層含 `?:` 時照常產生、把那個運算元整個加括號,不當掉。判準來源:計劃預期值表 S7 兩列。
+@@ -149119,26 +149131,27 @@ def t_choice_table_batch3():
+     names, bad = _cb3_scope_unlisted(syn, [_cb2_row("C-19", "API", "方法名", ["filterNot"])])
+     check("S6 判法:作用域列都撤掉、不收那一行加回 → 這一項跳過(要核的名稱是空的)", names == set() and bad == [], str((names, bad)))
+     names, bad = _cb3_scope_unlisted(real, t_real["choice"])
+     if names:
+         check(f"S6 真型錄有作用域列:以 `不收(` 開頭的那一行不列 {'、'.join(sorted(names))}", bad == [], str(bad))
+ 
+ 
+ # 加入第三批列之前(2026-11-22,實作第一步)跑出來的第一版六支樣本檔挑法:(檔, 行, 狀態, 列, 樣板, new_sha);含第二、三批語法的行不收
+ # (第二批 S7 的做法;不把 samples/choice-batch2.kt 釘進來,第二批撤列時才不會讓這支紅)。實跑結果跟第二批的 _CB2_S7_PIN 逐筆相同,
+ # 但這裡逐筆抄成獨立的字面常數、不引用那一份:日後第二批的釘值改了,這份照第三批加入前的結果不動(代碼審 r1 i5)。
++# 2026-11-28 三級挑法([[Projects/選擇點挑法易混淆寫法優先_計劃]] S10、S11)重釘 8 行:arid.kt 18 → C-18;choice.kt 58、60、61、66、67、68、69 → C-20、C-22、C-23、C-28、C-29、C-30、C-31(列號照計劃〈做法〉,樣板與 new_sha 照新挑法實跑);其餘照舊
+ _CB3_S7_PIN = (
+     ('arid.kt', 6, 'arid', None, None, None), ('arid.kt', 7, 'arid', None, None, None), ('arid.kt', 8, 'arid', None, None, None),
+     ('arid.kt', 9, 'arid', None, None, None), ('arid.kt', 10, 'mutant', 'C-18', 'delete', 'f284f804e6fd94bb'),
+     ('arid.kt', 11, 'mutant', 'C-18', 'delete', 'f284f804e6fd94bb'), ('arid.kt', 15, 'arid', None, None, None),
+     ('arid.kt', 16, 'arid', None, None, None), ('arid.kt', 17, 'arid', None, None, None),
+-    ('arid.kt', 18, 'mutant', 'C-1', '$A < $B', '6a3208f17a30773b'), ('arid.kt', 22, 'arid', None, None, None),
++    ('arid.kt', 18, 'mutant', 'C-18', 'delete', '903a85e27e7822be'), ('arid.kt', 22, 'arid', None, None, None),
+     ('arid.kt', 23, 'mutant', 'C-1', 'false', '290b1b565b4ce109'), ('arid.kt', 24, 'mutant', 'C-17', '!$X', 'a3880b1dd21ab976'),
+     ('arid.kt', 28, 'arid', None, None, None), ('arid.kt', 29, 'arid', None, None, None),
+     ('arid.kt', 30, 'mutant', 'C-18', 'delete', '14401973c90e1c6a'), ('arid.kt', 34, 'arid', None, None, None),
+     ('arid.kt', 35, 'arid', None, None, None), ('arid.kt', 36, 'mutant', 'C-18', 'delete', 'c34bb3f648063a4b'),
+     ('arid.kt', 40, 'arid', None, None, None), ('arid.kt', 46, 'arid', None, None, None), ('arid.kt', 48, 'arid', None, None, None),
+     ('arid.kt', 50, 'none', None, None, None), ('arid.kt', 54, 'arid', None, None, None),
+     ('arid.kt', 55, 'mutant', 'C-5', '$A != $B', 'a3d25a1d8259a76e'), ('arid.kt', 59, 'arid', None, None, None),
+     ('arid.kt', 60, 'arid', None, None, None), ('arid.kt', 61, 'mutant', 'C-1', '$A < $B', '26937e3fdd47bf66'),
+     ('arid.kt', 65, 'arid', None, None, None), ('arid.kt', 66, 'mutant', 'C-17', '!$X', '4b4d234e06a99dc8'),
+     ('arid.kt', 71, 'arid', None, None, None), ('arid.kt', 72, 'arid', None, None, None), ('arid.kt', 77, 'arid', None, None, None),
+@@ -149149,29 +149162,29 @@ _CB3_S7_PIN = (
+     ('choice.kt', 9, 'mutant', 'C-4', 'true', '8930709a5adb1399'), ('choice.kt', 10, 'mutant', 'C-5', '$A != $B', '7c33a0528f9588ab'),
+     ('choice.kt', 11, 'mutant', 'C-6', '$A == $B', '309c01a7d784e226'), ('choice.kt', 12, 'mutant', 'C-7', '$A !== $B', '4b52b5d1a51d4884'),
+     ('choice.kt', 13, 'mutant', 'C-8', '$A === $B', 'ddbaeb4589148e51'), ('choice.kt', 17, 'mutant', 'C-11', '$A / $B', '3e01b98fd8a6230a'),
+     ('choice.kt', 18, 'mutant', 'C-12', '$A + $B', 'bde4e328c8e68e38'), ('choice.kt', 19, 'mutant', 'C-13', '$A', 'c4044b83522480c9'),
+     ('choice.kt', 20, 'mutant', 'C-14', '$A % $B', '01ac464470d1f6a0'), ('choice.kt', 21, 'mutant', 'C-15', '$A * $B', 'ce083080c5259b87'),
+     ('choice.kt', 22, 'mutant', 'C-11', '$A - $B', 'c3f8abcf69147881'), ('choice.kt', 26, 'mutant', 'C-16', '$B', '1e9630ca9f7a6153'),
+     ('choice.kt', 27, 'mutant', 'C-17', '!$X', '59d6d24f8fb73269'), ('choice.kt', 28, 'mutant', 'C-17', '!$X', '90484b88ab88be7d'),
+     ('choice.kt', 35, 'mutant', 'C-18', 'delete', 'd0f42b819ace9778'), ('choice.kt', 36, 'mutant', 'C-18', 'delete', 'd0f42b819ace9778'),
+     ('choice.kt', 44, 'mutant', 'C-18', 'delete', '1a0f564ddc603945'), ('choice.kt', 47, 'mutant', 'C-17', '!$X', 'd8c1dd16e79d3ab4'),
+     ('choice.kt', 50, 'mutant', 'C-18', 'delete', '1a0f564ddc603945'), ('choice.kt', 51, 'mutant', 'C-18', 'delete', '06bb2f5b47e565c3'),
+-    ('choice.kt', 57, 'mutant', 'C-19', 'filterNot', '9463d4fdf56a7494'), ('choice.kt', 58, 'mutant', 'C-1', 'false', 'a6b1e3ba519c1a03'),
+-    ('choice.kt', 59, 'mutant', 'C-21', 'none', '48c3cb5126f1ca54'), ('choice.kt', 60, 'mutant', 'C-1', '$A < $B', '4d8e5b9868fb3f10'),
+-    ('choice.kt', 61, 'mutant', 'C-18', 'delete', 'f0bc4b67681a436a'),
++    ('choice.kt', 57, 'mutant', 'C-19', 'filterNot', '9463d4fdf56a7494'), ('choice.kt', 58, 'mutant', 'C-20', 'filter', '1a467a2166c18d19'),
++    ('choice.kt', 59, 'mutant', 'C-21', 'none', '48c3cb5126f1ca54'), ('choice.kt', 60, 'mutant', 'C-22', 'any', '4498a38cf1f22a24'),
++    ('choice.kt', 61, 'mutant', 'C-23', 'any', '870294ac21cc1fab'),
+     ('choice.kt', 62, 'mutant', 'C-24', 'sortedByDescending', '493460ed9077a568'),
+     ('choice.kt', 63, 'mutant', 'C-25', 'sortedBy', 'b5b0d0a748edf7bd'),
+     ('choice.kt', 64, 'mutant', 'C-26', 'maxByOrNull', 'eb2e82e89a887478'),
+-    ('choice.kt', 65, 'mutant', 'C-27', 'minByOrNull', '7dddf43d4dd1417a'), ('choice.kt', 66, 'mutant', 'C-18', 'delete', '9739c15e1528ba87'),
+-    ('choice.kt', 67, 'mutant', 'C-18', 'delete', 'dd23cb4388a1fa23'), ('choice.kt', 68, 'mutant', 'C-18', 'delete', '53a6d9dce1fa3432'),
+-    ('choice.kt', 69, 'mutant', 'C-18', 'delete', 'c58a14074655af66'), ('error.kt', 5, 'mutant', 'C-1', '$A <= $B', '696f0de1909a2b27'),
++    ('choice.kt', 65, 'mutant', 'C-27', 'minByOrNull', '7dddf43d4dd1417a'), ('choice.kt', 66, 'mutant', 'C-28', 'flatMapConcat', 'ee1fa5757d6e3c03'),
++    ('choice.kt', 67, 'mutant', 'C-29', 'flatMapMerge', '907b2871fb37c096'), ('choice.kt', 68, 'mutant', 'C-30', 'flatMapConcat', '5300051ed7a26d9f'),
++    ('choice.kt', 69, 'mutant', 'C-31', 'drop_call', '92f55a0937c495d4'), ('error.kt', 5, 'mutant', 'C-1', '$A <= $B', '696f0de1909a2b27'),
+     ('multibyte.kt', 5, 'mutant', 'C-1', 'false', '8012e547698b0064'), ('nested.kt', 5, 'mutant', 'C-11', '$B', 'ed2fae34e0fe8a6a'),
+     ('nested.kt', 6, 'mutant', 'C-11', '$A * $B', '4d9955c22834299a'), ('nested.kt', 7, 'mutant', 'C-1', '$A <= $B', '4fbb231294aa0064'),
+     ('nested.kt', 8, 'mutant', 'C-2', '$A <= $B', '4cf02c05a3a78fca'), ('nested.kt', 9, 'mutant', 'C-2', '$A >= $B', '4f83a9e7d383650a'),
+     ('nested.kt', 10, 'none', None, None, None),
+ )
+ _CB3_S7_SKIP = (r"\?\.|\?:|\blet\b|combine|LaunchedEffect|remember|supervisorScope|coroutineScope"
+                 r"|\.\s*(?:singleOrNull|single|firstOrNull|toIntOrNull|toLongOrNull|toDoubleOrNull|mapLatest|transformLatest|retry|retryWhen)\b"
+                 r"|\breplay\s*=|CoroutineStart|BufferOverflow|NonCancellable")
+ 
+ 
+@@ -149206,20 +149219,261 @@ def t_choice_points_batch3_stable():
+         for ent in m._choice_file_points(n, texts[n], list(range(1, len(lines) + 1)), scan.get(n, {"choice": [], "arid": [], "error": []}), tables):
+             if _re_mod.search(_CB3_S7_SKIP, lines[ent["line"] - 1]):
+                 continue
+             mu = ent["mutant"] or {}
+             got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha")))
+     diff = [x for x in got if x not in _CB3_S7_PIN] + [x for x in _CB3_S7_PIN if x not in got]
+     check(f"S7 第一版樣本裡不含第二、三批語法的 {len(_CB3_S7_PIN)} 行:挑法跟第三批加入前釘下的相同", not diff and len(got) == len(_CB3_S7_PIN),
+           str(diff)[:500])
+ 
+ 
++# ── 選擇點挑法易混淆寫法優先(Projects/選擇點挑法易混淆寫法優先_計劃)──
++# 判準來源:計劃〈預期值表〉S1–S6、S8、S9 各列。S2、S5 的寫死期望值是改之前那版程式(主線 702672534)對同一行、同一組行指紋挑出的
++# (列, 樣板, new_sha),2026-11-28 實作第一步在改程式之前跑一次釘下;不呼叫改過的挑法算期望值。假命中不靠 ast-grep。
++_CT_FPS = tuple(f"{k:016x}" for k in (1, 2, 3, 5, 8, 13, 21, 34, 55, 89))
++_CT_S1 = "        if (xs.size > 0) flow.flatMapLatest { f(it) }\n"
++_CT_S1_HITS = (("C-1", "xs.size > 0", {"A": "xs.size", "B": "0"}), ("C-28", ".flatMapLatest", None))
++# 改之前那版對 _CT_S1 這一行、_CT_FPS 十個指紋挑出的壞法(S5)
++_CT_S5_OLD = (('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'), ('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'),
++              ('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'), ('C-1', '$A < $B', 'd833e31f393949b3'),
++              ('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'), ('C-1', '$A <= $B', '6259fc730f63248d'),
++              ('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'), ('C-1', '$A <= $B', '6259fc730f63248d'),
++              ('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'), ('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'))
++# 改之前那版對兩行同級(第 3 級)的行挑出的壞法(S2):AOR+ROR(計劃例)與 ROR+LCR(基準順序 LCR 在 ROR 前、等級表字典 ROR 在 LCR 前,
++# 照字典順序排就會在部分指紋挑錯)
++_CT_S2_CASES = (
++    ("        val ok = a + b > c\n", (("C-11", "a + b", {"A": "a", "B": "b"}), ("C-1", "a + b > c", {"A": "a + b", "B": "c"})),
++     (('C-1', '$A >= $B', 'c40c4129a012bc38'), ('C-1', '$A >= $B', 'c40c4129a012bc38'), ('C-1', '$A < $B', '5f1df4ac9a9cb64a'),
++      ('C-11', '$A * $B', 'bf8a62ee40855009'), ('C-1', 'true', '2acae383fd793efd'), ('C-11', '$A % $B', 'a500bbdbe0e79254'),
++      ('C-1', '$A < $B', '5f1df4ac9a9cb64a'), ('C-11', '$A * $B', 'bf8a62ee40855009'), ('C-1', '$A >= $B', 'c40c4129a012bc38'),
++      ('C-1', 'true', '2acae383fd793efd'))),
++    ("        val ok = a > b && c\n", (("C-1", "a > b", {"A": "a", "B": "b"}), ("C-9", "a > b && c", {"A": "a > b", "B": "c"})),
++     (('C-1', '$A >= $B', 'bae255eb97f2f0a8'), ('C-1', '$A >= $B', 'bae255eb97f2f0a8'), ('C-1', '$A < $B', '79dae1aa8e908cbc'),
++      ('C-9', '$A || $B', 'b011adcad3e04c1b'), ('C-1', 'true', '311236c06fd6517c'), ('C-9', '$A', 'c6b58803b070b3fa'),
++      ('C-1', '$A < $B', '79dae1aa8e908cbc'), ('C-9', '$A', 'c6b58803b070b3fa'), ('C-1', '$A >= $B', 'bae255eb97f2f0a8'),
++      ('C-1', 'true', '311236c06fd6517c'))),
++)
++
++
++def _ct_pick(m, tables, body, specs, fp, rows=None, **kw):
++    """假命中(specs:(列號, 節點字, mv))在 body 第 5 行上挑一個壞法 → _choice_pick 的結果(kw 轉傳 tiers、skip)。"""
++    import bisect as _bi
++    src = _choice_wrap(body)
++    rows = rows or {r["id"]: r for r in tables["choice"]}
++    hits = [_choice_hit(src, rid, node, mv=mv) for rid, node, mv in specs]
++    bb = src.encode("utf-8")
++    starts = m._choice_line_index(bb)
++    for h in hits:
++        h["anchor"], h["op"] = m._choice_anchor(bb, h, rows[h["rule"]])
++    return m._choice_pick(_CHOICE_MAIN, src, bb, lambda o: _bi.bisect_right(starts, o), 5, hits, rows, tables["categories"], fp, **kw)
++
++
++def _ct_key(mut):
++    return (mut["row"], mut["template"], mut["identity"]["new_sha"]) if mut else None
++
++
++def _ct_points(m, tables, body, specs, ln, skip=None):
++    """假命中走 _choice_file_points(行指紋照檔內容算、等級表照 tables 的 tiers)→ 第 ln 行那一筆。"""
++    src = _choice_wrap(body)
++    hits = [_choice_hit(src, rid, node, mv=mv) for rid, node, mv in specs]
++    got = m._choice_file_points(_CHOICE_MAIN, src, [ln], {"choice": hits, "arid": [], "error": []}, tables, skip=skip)
++    return got[0] if got else None, src, hits
++
++
++def t_choice_pick_tier_api_first():
++    """[挑法三級 S1] 一行同時有 ROR 的 `>` 與 API 的 flatMapLatest,換十個行指紋都挑 API 那一列(C-28 flatMapLatest→flatMapConcat)。
++    判準來源:預期值表 S1(使用者 2026-11-27 裁:易混淆的寫法比運算子更需要測試)。前置:改之前的挑法(tiers 是 None)在這十個裡至少挑到一次 ROR,
++    不然這條斷言分不出新舊挑法。走 _choice_file_points 那半另驗 partial 有把 tables 的 tiers 傳下去。
++    翻紅釘:等級表不分級(全當同一級)→ 十個裡有 ROR 紅;_choice_file_points 不傳 tiers → 走檔案那半紅。"""
++    m, tables = _choice_tables_ip()
++    check("S1 前置:型錄讀出的表帶等級表 tiers", tables.get("tiers") == {"API": 1, "NUL": 2, "SBR": 2, "AOR": 3, "ROR": 3, "LCR": 3, "UOI": 3},
++          str(tables.get("tiers")))
++    old = [_ct_key(_ct_pick(m, tables, _CT_S1, _CT_S1_HITS, fp, tiers=None)) for fp in _CT_FPS]
++    check("S1 前置:改之前的挑法在這十個行指紋裡至少一次挑 ROR(C-1)", any(k and k[0] == "C-1" for k in old), str(old))
++    got = [_ct_key(_ct_pick(m, tables, _CT_S1, _CT_S1_HITS, fp, tiers=tables["tiers"])) for fp in _CT_FPS]
++    check("S1 十個不同行指紋都挑 API 那一列 C-28(flatMapLatest 換 flatMapConcat)",
++          all(k is not None and k[:2] == ("C-28", "flatMapConcat") for k in got), str(got))
++    rows_old, rows_new = [], []
++    for i in range(10):
++        body = f"        val k{i} = {i}\n" + _CT_S1
++        ent, _src, _h = _ct_points(m, dict(tables, tiers=None), body, _CT_S1_HITS, 6)
++        rows_old.append(((ent or {}).get("mutant") or {}).get("row"))
++        ent, _src, _h = _ct_points(m, tables, body, _CT_S1_HITS, 6)
++        rows_new.append(((ent or {}).get("mutant") or {}).get("row"))
++    check("S1 前置:走 _choice_file_points、上一行換十種寫法(行指紋各不同),改之前的挑法至少一次挑 C-1", "C-1" in rows_old, str(rows_old))
++    check("S1 走 _choice_file_points(tables 帶 tiers)十種行指紋都挑 C-28", rows_new == ["C-28"] * 10, str(rows_new))
++
++
++def t_choice_pick_tier_same_level_unchanged():
++    """[挑法三級 S2] 一行只有同一級(第 3 級)兩類時,挑到的壞法跟改之前那版程式寫死的期望值相同(十個行指紋逐一比)。
++    兩行:`a + b > c`(AOR、ROR;計劃例)與 `a > b && c`(ROR、LCR:基準順序 LCR 在前、等級表字典 ROR 在前)。判準來源:預期值表 S2;
++    期望值是改之前那版(主線 702672534)跑出來寫死的。翻紅釘:同級內照等級表字典的順序排 → ROR+LCR 那行紅;同級內換種子 → 兩行都紅。"""
++    m, tables = _choice_tables_ip()
++    for body, specs, want in _CT_S2_CASES:
++        got = tuple(_ct_key(_ct_pick(m, tables, body, specs, fp, tiers=tables["tiers"])) for fp in _CT_FPS)
++        diff = [(i, g, w) for i, (g, w) in enumerate(zip(got, want)) if g != w]
++        check(f"S2 `{body.strip()}` 十個行指紋挑到的壞法跟改之前寫死的相同", not diff, str(diff)[:400])
++
++
++def t_choice_tables_tier_mismatch_reported():
++    """[挑法三級 S3] CHOICE_CATEGORIES 與 CHOICE_TIERS 的鍵對不上(少 SBR、多 XYZ),或等級值不是 int 1 到 3(True、"1"、0、4)→ choice_tables
++    回報問題,lumos 讀表(_choice_tables)整張表判壞(回 None 與「表壞」)。判準來源:預期值表 S3 三列(第三列是設計審 r2 邊界席:值壞了會讓整類靜默消失)。
++    ★對照★ 原樣的等級表 → 沒有問題、表帶 tiers。翻紅釘:拿掉鍵比對 → 少 SBR、多 XYZ 兩條紅;值只驗 in (1, 2, 3) → True 那條紅(True == 1)。"""
++    m = _load_lumos_inproc()
++    kp = _ktpack()
++    text = _choice_real_cat().read_text(encoding="utf-8")
++    good = dict(kp.CHOICE_TIERS)
++    tables, probs = kp.choice_tables(text)
++    check("S3 ★對照★ 原樣的等級表 → 沒有問題、表帶 tiers", probs == [] and tables.get("tiers") == good, str(probs)[:300])
++    real = m._kt_pack_check
++    m._kt_pack_check = lambda: (kp, None)
++    try:
++        bad_cases = [("拿掉 SBR", {k: v for k, v in good.items() if k != "SBR"}, "SBR"), ("多加 XYZ", dict(good, XYZ=2), "XYZ")]
++        bad_cases += [(f"API 的等級改成 {v!r}", dict(good, API=v), "API") for v in (True, "1", 0, 4)]
++        for label, tiers, word in bad_cases:
++            kp.CHOICE_TIERS = tiers
++            _t, probs = kp.choice_tables(text)
++            hit = [p for p in probs if "CHOICE_TIERS" in str(p[1]) and word in str(p[1])]
++            check(f"S3 {label} → choice_tables 回報等級表的問題(指出 {word})", bool(hit), str(probs)[:300])
++            t2, why, _miss = m._choice_tables(_choice_real_cat())
++            check(f"S3 {label} → lumos 讀表整張判壞", t2 is None and "表壞" in str(why), str(why)[:200])
++    finally:
++        kp.CHOICE_TIERS = good
++        m._kt_pack_check = real
++
++
++def t_choice_pick_tier_nul_before_aor():
++    """[挑法三級 S4] 一行同時有 NUL 的 `?:` 與 AOR 的 `+`(`a + b ?: c`)→ 十個行指紋都挑 NUL(C-32)。判準來源:預期值表 S4(第 2 級先於第 3 級)。
++    前置:改之前的挑法在這十個裡至少一次挑 AOR。翻紅釘:NUL 歸到第 3 級 → 有 AOR 紅。"""
++    m, tables = _choice_tables_ip()
++    specs = (("C-11", "a + b", {"A": "a", "B": "b"}), ("C-32", "a + b ?: c", {"A": "a + b", "B": "c"}))
++    body = "        val t = a + b ?: c\n"
++    old = [_ct_key(_ct_pick(m, tables, body, specs, fp, tiers=None)) for fp in _CT_FPS]
++    check("S4 前置:改之前的挑法至少一次挑 AOR(C-11)", any(k and k[0] == "C-11" for k in old), str(old))
++    got = [_ct_key(_ct_pick(m, tables, body, specs, fp, tiers=tables["tiers"])) for fp in _CT_FPS]
++    check("S4 十個行指紋都挑 NUL 那一列 C-32", all(k is not None and k[0] == "C-32" for k in got), str(got))
++
++
++def t_choice_pick_no_tiers_unchanged():
++    """[挑法三級 S5] 沒傳等級表、或傳空字典 → 跟改之前那版程式寫死的期望值相同(S1 那一行、十個行指紋)。判準來源:預期值表 S5;
++    期望值是改之前那版跑出來寫死的(_CT_S5_OLD)。翻紅釘:空字典也當成「每類都查不到、當第 3 級」以外的排法(例:空字典時什麼都不挑)→ 紅;
++    沒傳時改用預設等級表 → 不傳那條紅。"""
++    m, tables = _choice_tables_ip()
++    none_ = tuple(_ct_key(_ct_pick(m, tables, _CT_S1, _CT_S1_HITS, fp)) for fp in _CT_FPS)
++    check("S5 沒傳 tiers → 十個行指紋跟改之前相同", none_ == _CT_S5_OLD, str(none_))
++    empty = tuple(_ct_key(_ct_pick(m, tables, _CT_S1, _CT_S1_HITS, fp, tiers={})) for fp in _CT_FPS)
++    check("S5 傳空字典 → 十個行指紋跟改之前相同", empty == _CT_S5_OLD, str(empty))
++    ent, _s, _h = _ct_points(m, {k: v for k, v in tables.items() if k != "tiers"}, "        val k3 = 3\n" + _CT_S1, _CT_S1_HITS, 6)
++    old_ent, _s, _h = _ct_points(m, dict(tables, tiers={}), "        val k3 = 3\n" + _CT_S1, _CT_S1_HITS, 6)
++    check("S5 表裡沒有 tiers 鍵(舊規則包)走 _choice_file_points → 跟空字典同一個壞法",
++          ent and old_ent and ent["mutant"]["identity"]["new_sha"] == old_ent["mutant"]["identity"]["new_sha"], f"{ent} {old_ent}"[:300])
++
++
++def _ct_line(i, new_sha):
++    return {"file": _CHOICE_MAIN, "fp": f"{i:x}" * 16, "line": i, "status": "mutant", "decl": "",
++            "mutant": {"row": "C-28", "identity": {"new_sha": new_sha}}}
++
++
++def t_choice_pick_tier_keeps_disposed():
++    """[挑法三級 S6] 帳上五行、新挑法對每行都挑到跟帳上不同的壞法,走 _choice_kill_pick:殺掉而殺它的測試仍被綁、放行兩行進已處置不重跑;
++    過期、no_result、依覆蓋判的存活三行要重跑,跑的是新挑法的壞法。判準來源:預期值表 S6(Systems/規格閘 有效處置 WHY「挑到的壞法換了,
++    同一行的需求證據不該作廢」)。這條守的是改之前就有的行為;翻紅釘:new_sha 比對擴到殺掉與放行 → 前兩行被排進重跑、紅。"""
++    m = _load_lumos_inproc()
++    lines = [_ct_line(i, f"new{i}") for i in range(1, 6)]
++    key = {i: (_CHOICE_MAIN, lines[i - 1]["fp"]) for i in range(1, 6)}
++    idx = {key[1]: [{"verdict": "killed", "killing_test": "kotlin-junit:alphaCase", "new_sha": "old1", "tests_sha": "T"}],
++           key[2]: [{"verdict": "killed", "killing_test": "kotlin-junit:goneCase", "new_sha": "old2", "tests_sha": "T"}],
++           key[3]: [{"verdict": "survived", "new_sha": "old3", "tests_sha": "T"}],
++           key[4]: [{"verdict": "no_result", "new_sha": "old4", "tests_sha": "T"}],
++           key[5]: [{"verdict": "survived", "via": "cov", "new_sha": "old5", "tests_sha": "cov:T", "cov_sha": "c-old"}]}
++    todo, carried, done, nu = m._choice_kill_pick({"lines": lines}, idx, {key[3]}, {"kotlin-junit:alphaCase"}, "T", None,
++                                                  cov_sha_of=lambda _x: "c-new")
++    check("S6 殺掉(仍被綁)與放行兩行 → 算已處置、不重跑", done == 2 and not ({1, 3} & {x["line"] for x in todo}), f"done={done} {[x['line'] for x in todo]}")
++    check("S6 過期、no_result、依覆蓋判的存活三行 → 重跑(過期先)", [x["line"] for x in todo] == [2, 4, 5] and carried == {} and nu == [],
++          f"{[x['line'] for x in todo]} {carried}")
++    check("S6 要跑的是新挑法的壞法", [x["mutant"]["identity"]["new_sha"] for x in todo] == ["new2", "new4", "new5"], str(todo)[:300])
++
++
++def t_choice_pick_tier_falls_through():
++    """[挑法三級 S8] 一行有 API 與 ROR:①API 那個節點的候選全被型別前提排除 → 挑 ROR;②API 唯一候選在跳過集合 → 挑 ROR;
++    ③再把 ROR 的候選也全放進跳過集合 → 用盡(exhausted)。都走 _choice_file_points(用盡是 _choice_line_pick 算的)。判準來源:預期值表 S8
++    (設計審 r2 邊界席)。前置:沒有排除、沒有跳過時挑 API。翻紅釘:只取第 1 級(第 2 級以後砍掉)→ ①②變成 none/exhausted、紅。"""
++    m, tables = _choice_tables_ip()
++    body = "        val k = 1\n" + _CT_S1
++    ent, src, _hits = _ct_points(m, tables, body, _CT_S1_HITS, 6)
++    check("S8 前置:沒有排除、沒有跳過 → 挑 API(C-28)", ent and ent["status"] == "mutant" and ent["mutant"]["row"] == "C-28", str(ent)[:300])
++    # ①合成一列:C-28 換成型別前提「運算元是字串」、命中的 $A 是字串字面值 → 那個節點的候選全被排除
++    rows = [dict(r, precondition="運算元是字串") if r["id"] == "C-28" else r for r in tables["choice"]]
++    src = _choice_wrap(body)
++    hs = [_choice_hit(src, rid, node, mv=mv) for rid, node, mv in _CT_S1_HITS]
++    hs[1]["mv"] = {"A": (hs[1]["s"], hs[1]["s"], '"q"')}
++    check("S8 前置:合成列的 API 節點被型別前提排除", m._choice_excluded(rows[[r["id"] for r in rows].index("C-28")], hs[1]) is True)
++    got = m._choice_file_points(_CHOICE_MAIN, src, [6], {"choice": hs, "arid": [], "error": []}, dict(tables, choice=rows))
++    mu = (got[0] if got else {}).get("mutant") or {}
++    check("S8 ①API 候選全被型別前提排除 → 退到 ROR(C-1)", got and got[0]["status"] == "mutant" and mu.get("category") == "ROR", str(got)[:300])
++    # ②③跳過集合(new_sha):先列出這一行依挑法順序的全部候選(fixture 用 _choice_pick_iter)
++    import bisect as _bi
++    fp, bb, rmap = ent["fp"], src.encode("utf-8"), {r["id"]: r for r in tables["choice"]}
++    starts = m._choice_line_index(bb)
++    hs = [_choice_hit(src, rid, node, mv=mv) for rid, node, mv in _CT_S1_HITS]
++    for h in hs:
++        h["anchor"], h["op"] = m._choice_anchor(bb, h, rmap[h["rule"]])
++    allm = list(m._choice_pick_iter(_CHOICE_MAIN, src, bb, lambda o: _bi.bisect_right(starts, o), 6, hs, rmap, tables["categories"], fp,
++                                    tiers=tables["tiers"]))
++    api = [x["identity"]["new_sha"] for x in allm if x["row"] == "C-28"]
++    ror = [x["identity"]["new_sha"] for x in allm if x["row"] == "C-1"]
++    check("S8 前置:API 只有一個候選、ROR 有五個", len(api) == 1 and len(ror) == 5, f"{api} {ror}")
++    ent2, _s, _h = _ct_points(m, tables, body, _CT_S1_HITS, 6, skip={(_CHOICE_MAIN, fp): set(api)})
++    check("S8 ②API 唯一候選在跳過集合 → 退到 ROR(C-1)", ent2 and ent2["status"] == "mutant" and ent2["mutant"]["row"] == "C-1", str(ent2)[:300])
++    ent3, _s, _h = _ct_points(m, tables, body, _CT_S1_HITS, 6, skip={(_CHOICE_MAIN, fp): set(api) | set(ror)})
++    check("S8 ③API 與 ROR 的候選全在跳過集合 → 用盡(exhausted)", ent3 and ent3["status"] == "exhausted" and ent3["mutant"] is None, str(ent3)[:300])
++
++
++def t_choice_disposition_survived_new_pick():
++    """[挑法三級 S9] 帳上一行最新是依測試雜湊判的 survived、帳上 new_sha 是舊挑法的運算子壞法,新挑法挑到 API 壞法:_choice_disposition 回沒紀錄、
++    _choice_kill_pick 排進重跑(跑的是 API 壞法)、_choice_push_judge 當缺紀錄擋、判讀清單(_choice_layer_survivors)不列;帳上 new_sha 跟新挑法
++    相同時四處照舊當存活;帳上缺 new_sha 欄位當不同。判準來源:預期值表 S9(本計劃第二條 WHY;設計審 r2 三席)。
++    翻紅釘:_choice_disposition 不比 new_sha → 「舊壞法」三條紅;某個呼叫端不傳 new_sha → 那一處紅;缺欄位當相同 → 缺欄位那條紅。"""
++    m, tables = _choice_tables_ip()
++    fp = _CT_FPS[3]
++    new = _ct_pick(m, tables, _CT_S1, _CT_S1_HITS, fp, tiers=tables["tiers"])
++    old = _ct_pick(m, tables, _CT_S1, _CT_S1_HITS, fp, tiers=None)
++    check("S9 前置:這個行指紋舊挑法挑 ROR、新挑法挑 API", old["row"] == "C-1" and new["row"] == "C-28", f"{old['row']} {new['row']}")
++    x = {"file": _CHOICE_MAIN, "fp": fp, "line": 5, "status": "mutant", "decl": "", "mutant": new}
++    key = (_CHOICE_MAIN, fp)
++    nsha = new["identity"]["new_sha"]
++    for label, ev, want in (("帳上是舊挑法的運算子壞法", {"verdict": "survived", "tests_sha": "T", "new_sha": old["identity"]["new_sha"]}, None),
++                            ("帳上缺 new_sha 欄位", {"verdict": "survived", "tests_sha": "T"}, None),
++                            ("★對照★ 帳上壞法跟新挑法相同", {"verdict": "survived", "tests_sha": "T", "new_sha": nsha}, "survived")):
++        idx = {key: [dict(ev, file=_CHOICE_MAIN, fp=fp)]}
++        d = m._choice_disposition(idx[key], False, set(), new_sha=nsha)
++        check(f"S9 {label} → _choice_disposition 回 {want}", d == want, str(d))
++        todo, carried, _done, _nu = m._choice_kill_pick({"lines": [x]}, idx, set(), set(), "T", None)
++        if want is None:
++            check(f"S9 {label} → choice-kill 排進重跑、跑的是 API 壞法",
++                  [y["mutant"]["row"] for y in todo] == ["C-28"] and carried == {}, f"{todo} {carried}"[:300])
++        else:
++            check(f"S9 {label} → choice-kill 帶過去不重跑", todo == [] and carried == {key: "survived"}, f"{todo} {carried}"[:300])
++        by, _unpicked, _ever = m._choice_push_judge([x], idx, set(), set(), 14)
++        if want is None:
++            check(f"S9 {label} → 推送前閘當缺紀錄擋(叫人跑 choice-kill)", by["缺紀錄"] == [x], str({k: len(v) for k, v in by.items()}))
++        else:
++            check(f"S9 {label} → 推送前閘照舊當存活(不是缺紀錄)", by["缺紀錄"] == [] and by["存活·未判讀"] == [x], str({k: len(v) for k, v in by.items()}))
++        sc = {"res": {"lines": [x]}, "idx": idx, "waived": set(), "guard": {"bound": set()}}
++        surv = m._choice_layer_survivors(sc)
++        check(f"S9 {label} → 判讀清單{'不' if want is None else '照舊'}列這一行", surv == ([] if want is None else [x]), str(surv)[:200])
++    d = m._choice_disposition([{"verdict": "survived", "tests_sha": "T", "via": "cov", "new_sha": "zz"}], False, set(), new_sha=nsha)
++    check("S9 ★對照★ 依覆蓋判的存活不看 new_sha(照舊回 survived,交給覆蓋指紋判)", d == "survived", str(d))
++    d = m._choice_disposition([{"verdict": "killed", "killing_test": "k", "new_sha": "zz"}], False, {"k"}, new_sha=nsha)
++    check("S9 ★對照★ 殺掉不看 new_sha(照舊回 killed)", d == "killed", str(d))
++
++
+ def _cb3_positive(doc):
+     """規則文件 → 拿掉 `rule:` 底下那層雙重否定的正面寫法(S9 對照組):`  not:` 接 `    not:` 兩行刪掉,之後縮排六格以上的行退四格。"""
+     out, lines, i, cut = [], doc.split("\n"), 0, False
+     while i < len(lines):
+         ln = lines[i]
+         if not cut and ln == "  not:" and i + 1 < len(lines) and lines[i + 1] == "    not:" and "rule:" in out:
+             cut, i = True, i + 2
+             continue
+         out.append(ln[4:] if cut and ln.startswith("      ") else ln)
+         i += 1
+diff --git a/skills/kotlin-idioms/checks-catalog.md b/skills/kotlin-idioms/checks-catalog.md
+index 88aac5d82..5afe2c059 100644
+--- a/skills/kotlin-idioms/checks-catalog.md
++++ b/skills/kotlin-idioms/checks-catalog.md
+@@ -1658,20 +1658,23 @@
+ 欄位:ast-grep 規則寫「`規則檔` 樣式或說明」,規則檔在 `rules-choice/` 底下、裡面要有 id 等於列號的規則;錨點只用「運算子」「運算元起始」「陳述起始」「方法名」「安全呼叫符」「引數」「整個呼叫」七種,決定這一列用哪個記號的所在行判「在改到的行上」(安全呼叫符是 `?.` 那兩個字元所在行;引數是規則命中的引數清單裡第一個改到的行,引數跨多行、只改中間某個 key 也算;整個呼叫是規則樣式命中整個呼叫、`$A` 是接收者,錨點是 `$A` 之後 `.` 或 `?.` 後面那個方法名所在行,換行寫法時就是方法名那一行);候選壞法是反引號包住的樣板(`$A`、`$B` 是規則的後設變數、`$X` 是命中的節點本身;API 列的樣板是換成的方法名、識別字或常數;安全呼叫符列的 `!!.` 是把 `?.` 換成 `.`、在它前面最後一個非空白字元之後接 `!!`;引數列的樣板直接蓋掉整個引數清單、(刪掉)刪掉整個引數清單;`$A!!` 的 `$A` 不是單一記號時先包括號),或「(刪掉)」「(拿掉呼叫)」(方法名錨點刪掉 `.方法名()`;整個呼叫錨點刪掉接收者之後到呼叫結尾,引數與尾隨 lambda 一起刪);型別前提只用「(無)」「運算元有 null 字面值」「運算元是字串」三種(論文 3.2.1:編不過的壞法事前擋);需補的 import 是兄弟寫法的完整名稱,檔頭逐一 import 了原寫法時自動補那一行;對應決策表寫〈情境決策表〉的列號,沒有寫 —。跟決策表的分工:決策表每列是「要看情境判」的題目,這張每列是一對一機械壞法;重疊的成員用列號互指,壞法只有這張表一個來源。
+ 
+ 不收(單元測試分不出或常掛住):`first`/`last`、`take`/`takeLast`、`drop`/`dropLast`、`collectLatest`/`collect`、`Dispatchers.*`、`SharingStarted.*`、`flowOn`、`buffer`、`conflate`(論文附錄 A.1.4 時間類、A.3.2 被假實作換掉)。
+ 
+ 第二批(C-32 起,2026-11-17,[[Projects/選擇點表第二批常見誤用寫法_計劃]]):網上有公開來源點名「常被誤用、換成兄弟寫法照樣編得過、行為卻不同、單元測試分得出」的空值處理、範圍函式、Flow 合併與 Compose 副作用寫法。不收:`runCatching` 改寫與 Flow `catch` 換位置(多節點)、頂層 `combine(a, b)` 換 `zip`(`zip` 沒有頂層版本,換了必定編不過)、`launch`↔`async` 這類回傳型別不同的互換、`remember`↔`rememberSaveable`(單元測試分不出)、`==`→`===`(論文附錄 A.1.23 只換對應的否定)。
+ 
+ 第三批翻案:`coroutineScope`/`supervisorScope` 原本列在上一行「不收」,2026-11-21 調研用 `runTest` 實測(async 形狀:一支 10 毫秒後丟例外、另一支 100 毫秒後完成並記一筆)兩種寫法結果不同、沒有掛住;等價只發生在大括號裡少於兩個子協程時,由規則排除。使用者 2026-11-21 看過翻案理由後收進第三批([[Projects/選擇點表第三批業務情境寫法_計劃]]〈舊否決比對〉)。
+ 
+ 第三批(C-38 起,2026-11-22,[[Projects/選擇點表第三批業務情境寫法_計劃]]):業務情境寫法——兩種寫法都合法、編得過、單元測試分得出,哪一個對取決於業務需求,每列「為什麼行為不同」欄寫要詰問作者的那句業務問題;永遠只有一邊對的寫法歸靜態告警,不收。來源是 2026-11-21 調研(本機 Kotlin 2.2.21、kotlinx-coroutines 1.10.2 用 `runTest` 對每組兩種寫法實跑)與 kotlinx.coroutines、Kotlin 標準庫、Android 官方文件。不收:`SupervisorJob()`↔`Job()`(CO-12 已判長壽元件用 `Job()` 永遠錯)、`receiveAsFlow`↔`consumeAsFlow`(FLOW-28 已靜態把關)、`first`→`firstOrNull` 與 `withTimeout`→`withTimeoutOrNull`(放寬方向,`T?` 放不進 `T`,編不過)、`tryEmit`↔`emit` 與 `stateIn`↔`shareIn`(回傳型別不同)、`BufferOverflow.SUSPEND`→`DROP_*`(容量 0 時執行就丟例外,只會被輕易殺掉)、`Mutex.withLock` 拿掉(多節點,`runTest` 單執行緒測不出)、`Channel.CONFLATED`↔`BUFFERED`(找不到點名這組互換的官方來源)、`collectLatest`→`collect`(照上面「不收」,第三批只收 `mapLatest`、`transformLatest`)。
+ 
++
++同一行多類可挑時照三級先後挑(1 兄弟寫法 API、2 空值處理與刪掉陳述 NUL 與 SBR、3 運算子 AOR、ROR、LCR、UOI;同一級裡照舊用行指紋打亂),等級表在 check.py 的 CHOICE_TIERS([[Projects/選擇點挑法易混淆寫法優先_計劃]]);表格不加等級欄。
++
+ 已撤列號:(無)
+ 
+ | 列號 | 類別 | ast-grep 規則 | 錨點 | 候選壞法 | 型別前提 | 需補的 import | 對應決策表 | 為什麼行為不同 | 出處 |
+ |---|---|---|---|---|---|---|---|---|---|
+ | C-1 | ROR | `ror.yml` `$A > $B` | 運算子 | `$A < $B`、`$A <= $B`、`$A >= $B`、`true`、`false` | (無) | (無) | — | 比較的方向或邊界換了,大於、小於、等於的那一側結果不同 | 論文表 1 ROR;Just 等非冗餘變異(只取部分替換) |
+ | C-2 | ROR | `ror.yml` `$A < $B` | 運算子 | `$A > $B`、`$A >= $B`、`$A <= $B`、`true`、`false` | (無) | (無) | — | 比較的方向或邊界換了,大於、小於、等於的那一側結果不同 | 論文表 1 ROR;Just 等非冗餘變異(只取部分替換) |
+ | C-3 | ROR | `ror.yml` `$A >= $B` | 運算子 | `$A > $B`、`$A < $B`、`$A <= $B`、`true`、`false` | (無) | (無) | — | 比較的方向或邊界換了,大於、小於、等於的那一側結果不同 | 論文表 1 ROR;Just 等非冗餘變異(只取部分替換) |
+ | C-4 | ROR | `ror.yml` `$A <= $B` | 運算子 | `$A < $B`、`$A > $B`、`$A >= $B`、`true`、`false` | (無) | (無) | — | 比較的方向或邊界換了,大於、小於、等於的那一側結果不同 | 論文表 1 ROR;Just 等非冗餘變異(只取部分替換) |
+ | C-5 | ROR | `ror.yml` `$A == $B` | 運算子 | `$A != $B` | 運算元有 null 字面值 | (無) | — | 相等與不相等對調,判斷結果整個反過來 | 論文附錄 A.1.23(只換對應的否定);A.1.10(跟 null 比較不產生) |
+ | C-6 | ROR | `ror.yml` `$A != $B` | 運算子 | `$A == $B` | 運算元有 null 字面值 | (無) | — | 相等與不相等對調,判斷結果整個反過來 | 論文附錄 A.1.23(只換對應的否定);A.1.10(跟 null 比較不產生) |
