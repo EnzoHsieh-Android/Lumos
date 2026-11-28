@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-10
-updated: 2026-11-27
+updated: 2026-11-28
 self_audit: gpt-5.6-sol/2026-10-07
 about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
 responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯三處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
@@ -77,6 +77,7 @@ summary: |-
   PITFALL:choice-kill 的合批編譯檢查只認「錯誤落在壞法改的行範圍」時,Kotlin 型別錯誤報在呼叫端或函式簽章那行(實驗專案 FakeServer.kt:184 的壞法錯誤在 186 行、:215 的在 200 行),整批對不回、0 個無效,到測試階段才記壞法編不過 [出處:2026-11-27 實驗專案用第二段版本實跑 40 個壞法] [根因:Kotlin 型別錯誤常報在呼叫端或簽章行,不在改的那一行] [修法:錯誤所在檔有壞法就把那支檔的壞法都列成嫌疑、逐個單獨確認(受編譯預算管;一批最多單獨確認 8 個、依跟錯誤行的距離排、最近的先,其餘照現在交給測試階段),錯誤落在沒有壞法的檔才算對不回] [test:t_choice_compile_suspect_same_file]
   WHY:guard-kill 寫檔與還原的兩步各只有一份:路徑圍欄 _kill_target(逃逸工作樹、落在 .git 底下含 .GIT 變體都擋)與還原 _kill_revert(等新一秒、git checkout、讀回修改時間),逐支流程、合併快篩、合批編譯三處共用;多平台換候選只清這個平台組的列 [出處:議題 選擇點存活回指第一段末輪小問題第二段先修 第 13、14 條,第三段開工] [因:三處各寫一份時合批編譯那份多擋 .git、另兩處沒擋;換候選清掉前一平台組已跑的列,那一行永遠湊不齊、落成缺結果] [test:t_kill_target_git_shared] [test:t_kill_revert_shared] [test:t_choice_compile_swap_keeps_other_plat]
   WHY:_kill_target 擋 .git 的那一道一般的 guard kill(合約配方、人裁臨時配方)也吃:配方的 file 落在工作樹的 .git 底下(含 .GIT 變體)記 error「file 落在工作樹的 .git 底下」、不寫檔;還原後讀回修改時間抽成 _kill_mtime_settle,_kill_revert 的後半與合批編譯直接寫回原文那條路共用 [出處:代碼審 code-選擇點存活回指第三段 r1 通才圖譜鏡頭、架構對齊 #1] [因:寫進版控資料會讓隔離工作樹壞掉;兩份讀回寫法會分岔] [test:t_kill_target_git_shared] [test:t_kill_mtime_settle_shared]
+  WHY:choice-kill --only 改成可給多次(同 choice-layer --redo 的 append 加 _choice_loc_parse),收成 (檔, 行) 集合;每行不受守的測試沒變不重跑限制、先全驗(壞的全部列出再 rc 2、一個壞法都不跑)、已放行的行只印那一行、壞法數超過 --max-mutants 照截但 stderr 印截掉幾個(截與提示在 _choice_kill_add_todo) [出處:[[Projects/選擇點存活處置提速_計劃]] 做法 2;實驗專案批 4b 補 66 筆測試人手驗紅約 70 分鐘] [因:補測試的代理補完一批就一次驗、殺掉直接記帳,不必人手套壞法也不必最後整批重跑] [不選:逗號串成一個參數(跟 --redo 兩種寫法);驗到壞行就停(漏報後面的壞行要來回多次)] [test:t_choice_kill_only_multi]
 related:
   - "[[Projects/guard殺傷力驗證_計劃]]"
   - "[[Systems/check-t-sentinel]]"

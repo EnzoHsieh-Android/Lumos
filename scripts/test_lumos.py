@@ -143724,7 +143724,7 @@ def t_choice_points_scan():
                      {_CHOICE_MAIN: _choice_wrap(wrapped), "shared/src/commonTest/kotlin/x/Helper.kt": "fun h() = a > b\n",
                       "app/src/testFixtures/java/x/Fake.kt": "fun f() = a > b\n", "app/build.gradle.kts": "val x = a > b\n"})
     rng, sha, _why = m._choice_range(root, "HEAD~1..HEAD", None)
-    changed, _big = m._choice_changed(root, rng, sha)
+    changed, _big, _skipped = m._choice_changed(root, rng, sha)
     check("S1 測試輔助 source set 與 .kts 不收", set(changed) == {_CHOICE_MAIN}, str(set(changed)))
     lines = changed.get(_CHOICE_MAIN, {}).get("lines", [])
     check("S1 把 10 行包進 withContext 只改縮排:那 10 行不收(只剩 withContext 那兩行)", lines == [5, 16], str(lines))
@@ -152411,6 +152411,299 @@ def t_choice_layer_side_content():
     finally:
         _ck_cleanup(*roots)
 
+
+_SKD_DEBUG = "app/src/debug/x/A.kt"
+_SKD_DEBUGGER = "app/src/debugger/A.kt"
+_SKD_FILES = (_SKD_DEBUG, "app/src/debugger/A.kt", _CHOICE_MAIN)
+_SKD_CFG0 = {"test_profile": "python", "test": {"method_regex": "(?m)^def (test_[A-Za-z0-9_]+)\\s*\\(", "run_cmd": "true"}}
+
+
+def _skd_cfg(dirs, why="除錯版資料夾不進正式版"):
+    return dict(_SKD_CFG0, choice={"skip_dirs": [{"dir": d, "why": why} for d in dirs]})
+
+
+def _skd_repo(main_cfg=None, branch_cfg=None):
+    """三支 .kt(除錯版、debugger、main)各加一行 `if (a > b) go()`;main_cfg 是主線版設定,branch_cfg 給了就在分支上改設定。"""
+    import json as _j
+    change = {f: _choice_wrap("        go()\n        if (a > b) go()\n") for f in _SKD_FILES}
+    if branch_cfg is not None:
+        change[".lumos/config.json"] = _j.dumps(branch_cfg)
+    return _sit_repo({f: _choice_wrap("        go()\n") for f in _SKD_FILES}, change, config=main_cfg or _SKD_CFG0)
+
+
+def _skd_git(root, *a):
+    return subprocess.run(["git", *a], cwd=root, capture_output=True, text=True)
+
+
+def _skd_incremental(branch_cfg):
+    """增量推送:主線沒有 skip_dirs;分支第一個提交只加設定 branch_cfg,第二個提交才改三支 .kt。範圍 HEAD~1..HEAD 的起點在分支上。"""
+    import json as _j
+    root = _sit_repo({f: _choice_wrap("        go()\n") for f in _SKD_FILES}, {".lumos/config.json": _j.dumps(branch_cfg)}, config=_SKD_CFG0)
+    for f in _SKD_FILES:
+        (Path(root) / f).write_text(_choice_wrap("        go()\n        if (a > b) go()\n"), encoding="utf-8")
+    _skd_git(root, "add", "-A")
+    _skd_git(root, "commit", "-qm", "kt")
+    return root
+
+
+def _skd_no_mainline(main_cfg):
+    """_skd_repo(main_cfg) 之後刪掉 main、把分支改名 develop:repo 沒有 main/master,也沒有它們的 upstream;範圍起點那個提交帶 main_cfg。"""
+    root = _skd_repo(main_cfg)
+    _skd_git(root, "branch", "-m", "feat/sit", "develop")
+    _skd_git(root, "branch", "-D", "main")
+    return root
+
+
+def _skd_changed(m, root, rng=None):
+    """行程內跑 _choice_changed → (改到的檔集合, 略過的檔清單, 標準錯誤)。rng 不給就用 HEAD~1..HEAD。"""
+    import contextlib
+    import io
+    r0, sha, _w = m._choice_range(root, "HEAD~1..HEAD", None)
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        changed, _big, skipped = m._choice_changed(root, rng or r0, sha)
+    return set(changed), skipped, err.getvalue()
+
+
+def t_choice_points_skip_dirs():
+    """[選擇點存活處置提速 S1] 主線版設定 choice.skip_dirs 列的 source set 資料夾不挑選擇點:app/src/debug 不吃 app/src/debugger、不吃 main;
+    結尾斜線同樣生效;設定只在被審分支或新分支首推(從空樹起)→ 全挑;dir 壞形狀(空字串、.、app、app/src、app/src/main、/abs/src/debug、
+    app/../src/debug、KMP 等同正式碼的 shared/src/commonMain 與 app/src/androidMain、帶 glob 字元的 app/src/*)或 why 只有 3 字 → 整個鍵不用、全挑、警告到標準錯誤。choice-points 統計行印「略過(只在除錯版的資料夾):1 支有改動的檔」。
+    增量推送(範圍起點在分支上、設定是分支第一個提交加的)與沒有主線(只有 develop、起點帶設定)→ 全挑、略過 0 支;
+    壞形狀另含 glob 的 app/src/de[bug]、app/src/deb?g 與根目錄單模組 src/debug。
+    判準來源:計劃預期值表 S1 列(批 4b 116 個存活 20 個在 app/src/debug);代碼審 r2(可信版本保護與形狀邊界缺測試)。
+    翻紅釘:比對改用字串前綴 → debugger 那條紅;讀範圍終點或工作目錄的設定 → 只在分支那條紅;改讀範圍起點(不算分叉點)→ 增量推送那條紅;
+    沒有主線時改成讀起點 → 沒有主線那條紅;拿掉形狀檢查 → 壞設定各案紅;glob 字元只擋 * → de[bug]、deb?g 兩案紅;段數下限改 2 → src/debug 那案紅;
+    拿掉 source set 名以 Main 結尾的判斷 → commonMain、androidMain 兩案紅。"""
+    m = _load_lumos_inproc()
+    roots = []
+    try:
+        root = _skd_repo(_skd_cfg(["app/src/debug"]))
+        roots.append(root)
+        got, skipped, err = _skd_changed(m, root)
+        check("S1 主線設 app/src/debug → debug 那支不挑、debugger 與 main 照挑", got == {_SKD_DEBUGGER, _CHOICE_MAIN}, f"{got} {err[-300:]}")
+        check("S1 略過的檔清單恰好是 debug 那支", skipped == [_SKD_DEBUG], str(skipped))
+        fake = _choice_fake_sg({})
+        roots.append(fake)
+        r = _choice_cli(root, path=fake)
+        check("S1 choice-points 統計行印「略過(只在除錯版的資料夾):1 支有改動的檔」並列出那支",
+              r.returncode == 0 and "略過(只在除錯版的資料夾):1 支有改動的檔" in r.stdout and _SKD_DEBUG in r.stdout, r.stdout[-500:] + r.stderr[-300:])
+        # choice-kill --only 指到被略過的檔:錯誤訊息講那支檔在 choice.skip_dirs 裡,整支不挑
+        def scan(mm):
+            rng, at, _w = mm._choice_range(Path(root), "HEAD~1..HEAD", None)
+            return mm._choice_kill_scan(Path(root), rng, at, {(_SKD_DEBUG, 6)})
+        got, _o, kerr = _ckm_inproc(root, fake, scan)
+        check("S1 choice-kill --only 指到被略過的檔 → rc 2、訊息寫「那支檔在 choice.skip_dirs 裡,整支不挑」", got == 2 and "那支檔在 choice.skip_dirs 裡,整支不挑" in kerr,
+              f"{got if isinstance(got, int) else type(got)} {kerr[-300:]}")
+        # 推送前那一道(判要不要求那一段)有略過時印一行到標準錯誤
+        root = _skd_repo(dict(_skd_cfg(["app/src/debug"]), test_profile="kotlin-junit", test={"run_cmd": "true {method}"}))
+        roots.append(root)
+        import contextlib as _cl
+        import io as _io
+        rng, sha, _w = m._choice_range(root, "HEAD~1..HEAD", None)
+        perr = _io.StringIO()
+        with _cl.redirect_stderr(perr), _cl.redirect_stdout(_io.StringIO()):
+            try:
+                m._choice_requirement(root, rng, sha)
+            except Exception as e:   # 後半(碰到的計劃)在這個臨時 repo 算不出來沒關係,這裡只看略過那一行
+                perr.write(f"({e.__class__.__name__})")
+        check("S1 推送前那一道:標準錯誤印「略過(只在除錯版的資料夾):1 支有改動的檔」與那支檔",
+              "略過(只在除錯版的資料夾):1 支有改動的檔" in perr.getvalue() and _SKD_DEBUG in perr.getvalue(), perr.getvalue()[-400:])
+        root = _skd_repo(_skd_cfg(["app/src/debug/"]))
+        roots.append(root)
+        got, skipped, err = _skd_changed(m, root)
+        check("S1 dir 寫成 app/src/debug/(結尾斜線)→ 同樣生效", got == {_SKD_DEBUGGER, _CHOICE_MAIN} and skipped == [_SKD_DEBUG], f"{got} {skipped} {err[-300:]}")
+        root = _skd_repo(None, branch_cfg=_skd_cfg(["app/src/debug"]))
+        roots.append(root)
+        got, skipped, err = _skd_changed(m, root)
+        check("S1 設定只在被審分支(主線版沒有)→ 全挑、不出聲", got == set(_SKD_FILES) and skipped == [] and "skip_dirs" not in err, f"{got} {skipped} {err[-300:]}")
+        root = _skd_repo(_skd_cfg(["app/src/debug"]))
+        roots.append(root)
+        _r0, sha, _w = m._choice_range(root, "HEAD~1..HEAD", None)
+        got, skipped, err = _skd_changed(m, root, rng=f"{m._EMPTY_TREE_SHA}..{sha}")
+        check("S1 新分支首推(範圍從空樹起)→ 全挑", got == set(_SKD_FILES) and skipped == [], f"{got} {skipped} {err[-300:]}")
+        root = _skd_incremental(_skd_cfg(["app/src/debug"]))
+        roots.append(root)
+        got, skipped, err = _skd_changed(m, root)
+        check("S1 增量推送(主線沒有、分支第一個提交加設定、範圍取第二個提交)→ 全挑、略過 0 支", got == set(_SKD_FILES) and skipped == [],
+              f"{got} {skipped} {err[-300:]}")
+        root = _skd_no_mainline(_skd_cfg(["app/src/debug"]))
+        roots.append(root)
+        got, skipped, err = _skd_changed(m, root)
+        check("S1 沒有主線(只有 develop、範圍起點帶設定)→ 全挑、略過 0 支", got == set(_SKD_FILES) and skipped == [], f"{got} {skipped} {err[-300:]}")
+        # 形狀檢查逐案(純函式);再拿一案走整條路,確認壞設定真的全挑、警告到標準錯誤
+        for label, cfg in [(f"dir={d!r}", _skd_cfg([d])) for d in ("", ".", "app", "app/src", "app/src/main", "/abs/src/debug", "app/../src/debug",
+                                                                              "shared/src/commonMain", "app/src/androidMain", "app/src/*",
+                                                                              "app/src/de[bug]", "app/src/deb?g", "src/debug")] \
+                + [("why 只有 3 字", _skd_cfg(["app/src/debug"], why="除錯版")), ("一項好一項壞", _skd_cfg(["app/src/debug", "app"]))]:
+            dirs, warns = m._choice_skip_dirs_config(cfg)
+            check(f"S1 壞設定 {label} → 整個鍵不用、有一句警告", dirs == [] and len(warns) == 1 and "choice.skip_dirs" in warns[0] and "不用" in warns[0],
+                  f"{dirs} {warns}")
+        dirs, warns = m._choice_skip_dirs_config(_skd_cfg(["app/src/debug", "feature/pay/src/debug/"]))
+        check("S1 好設定兩項 → 收兩項、沒有警告", dirs == [("app", "src", "debug"), ("feature", "pay", "src", "debug")] and warns == [], f"{dirs} {warns}")
+        for label, cfg in (("dir=app", _skd_cfg(["app"])), ("why 只有 3 字", _skd_cfg(["app/src/debug"], why="除錯版")),
+                           ("dir=shared/src/commonMain(KMP 正式碼)", _skd_cfg(["app/src/debug", "shared/src/commonMain"]))):
+            root = _skd_repo(cfg)
+            roots.append(root)
+            got, skipped, err = _skd_changed(m, root)
+            check(f"S1 壞設定 {label} 走整條路 → 全挑、警告到標準錯誤",
+                  got == set(_SKD_FILES) and skipped == [] and "choice.skip_dirs" in err and "不用" in err, f"{got} {skipped} {err[-300:]}")
+    finally:
+        _ck_cleanup(*roots)
+
+
+def _skd_orphan(cfg_text):
+    """_skd_repo 再開一條跟主線沒有共同祖先的分支(兩個提交):範圍 HEAD~1..HEAD 的分叉點算不出來;工作目錄的 .lumos/config.json 寫 cfg_text
+    (None=刪掉這個檔)。"""
+    root = _skd_repo(_skd_cfg(["app/src/debug"]))
+    def g(*a):
+        return subprocess.run(["git", *a], cwd=root, capture_output=True, text=True)
+    g("checkout", "-q", "--orphan", "lone")
+    cfg = Path(root) / ".lumos" / "config.json"
+    if cfg_text is None:
+        g("rm", "-q", "--cached", ".lumos/config.json")
+        cfg.unlink()
+    else:
+        cfg.write_text(cfg_text, encoding="utf-8")
+    g("add", "-A")
+    g("commit", "-qm", "lone1")
+    (Path(root) / "README.md").write_text("y\n", encoding="utf-8")
+    g("add", "-A")
+    g("commit", "-qm", "lone2")
+    return root
+
+
+def t_choice_skip_setting_silent_when_unused():
+    """[選擇點存活處置提速 S1] 讀不到可信版本(起點跟主線沒有共同祖先)的提醒只在工作目錄的 .lumos/config.json 原文提到 skip_dirs 時才印:
+    沒設定檔、或設定檔沒提 skip_dirs → 標準錯誤沒有那句;工作目錄設了 skip_dirs → 照印「沒有共同祖先……不讀 choice.skip_dirs」。
+    判準來源:代碼審 r1(沒用這個功能的專案不該出聲)。翻紅釘:拿掉工作目錄原文判斷 → 沒設定那兩案紅;永遠不印 → 有設定那案紅。"""
+    import json as _j
+    m = _load_lumos_inproc()
+    roots = []
+    try:
+        for label, text, want in (("沒有設定檔", None, False), ("設定檔沒提 skip_dirs", _j.dumps(_SKD_CFG0), False),
+                                  ("工作目錄設了 skip_dirs", _j.dumps(_skd_cfg(["app/src/debug"])), True)):
+            root = _skd_orphan(text)
+            roots.append(root)
+            _got, _skipped, err = _skd_changed(m, root)
+            said = "沒有共同祖先" in err and "choice.skip_dirs" in err
+            check(f"S1 分叉點算不出、{label} → {'印' if want else '不印'}讀不到可信版本那句", said == want, err[-300:])
+    finally:
+        _ck_cleanup(*roots)
+
+def t_choice_skip_dirs_no_mainline_note():
+    """[選擇點存活處置提速 S1] 主線不叫 main/master(分支叫 develop、沒有 main/master 與它們的 upstream):工作目錄設了 skip_dirs →
+    標準錯誤印「找不到主線(只認 main、master 與它們的 upstream),這次不讀 choice.skip_dirs、全挑」、全挑;工作目錄沒設 → 沒有那句。
+    判準來源:代碼審 r2(主線不叫 main 時完全不出聲,用了這功能的人不知道為什麼沒略過)。翻紅釘:永遠不印 → 有設定那案紅;
+    拿掉工作目錄原文判斷 → 沒設那案紅。"""
+    m = _load_lumos_inproc()
+    roots = []
+    try:
+        for label, cfg, want in (("工作目錄設了 skip_dirs", _skd_cfg(["app/src/debug"]), True), ("工作目錄沒設", _SKD_CFG0, False)):
+            root = _skd_no_mainline(cfg)
+            roots.append(root)
+            got, skipped, err = _skd_changed(m, root)
+            said = "找不到主線(只認 main、master 與它們的 upstream),這次不讀 choice.skip_dirs、全挑" in err
+            check(f"S1 主線叫 develop、{label} → {'印' if want else '不印'}找不到主線那句、全挑",
+                  said == want and got == set(_SKD_FILES) and skipped == [], f"{got} {skipped} {err[-300:]}")
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_choice_kill_only_multi():
+    """[選擇點存活處置提速 S3] choice-kill --only 可給多次:只跑這幾行的壞法、各自不受「守的測試沒變不重跑」限制;同一行給兩次只跑一次;
+    有一行不是選擇點行 → 列出那一行(壞的全部列)、rc 2、不跑任何壞法;加 --no-merge 照跑;跟 --reach-only 同給照報互斥;其中一行已放行 → 只印那一行
+    不重跑、另一行照跑;壞法數超過 --max-mutants → 標準錯誤印截掉幾個。判準來源:計劃預期值表 S3 八列。
+    翻紅釘:只收最後一個 --only → 兩行那條紅;多行時不跳過「沒變不重跑」→ 兩行那條紅;不先全驗 → 壞行那條有跑壞法而紅;截斷不印 → 截掉那條紅。"""
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-ck-"))
+    root = fake = None
+    try:
+        log = tmp / "run.log"
+
+        def ran():
+            return sorted({i for x in _ck_log(log) if x[1] != "base" for i in x[1].split(",")})
+        root, fake = _ck_repo(3, {"alphaCase": {}, "bravoCase": {}})
+        _ck_run(root, fake)   # 三行都存活、守的測試沒變:不帶 --only 再跑不會重跑
+        r = _ck_run(root, fake, runlog=log)
+        check("S3 前提:不帶 --only 再跑一次 → 一個壞法都不跑", ran() == [], f"{ran()} rc={r.returncode} {r.stdout[-300:]}")
+        log.unlink(missing_ok=True)
+        r = _ck_run(root, fake, "--only", _ck_loc(1), "--only", _ck_loc(3), runlog=log)
+        check("S3 --only 第 1 行 --only 第 3 行 → 只跑 1、3 兩個壞法(不受沒變不重跑限制)", ran() == ["1", "3"] and r.returncode == 1,
+              f"{ran()} rc={r.returncode} {r.stdout[-300:]}{r.stderr[-300:]}")
+        log.unlink(missing_ok=True)
+        r = _ck_run(root, fake, "--only", _ck_loc(2), runlog=log)
+        check("S3 只給一個 --only → 只跑那一行(同現在)", ran() == ["2"] and r.returncode == 1, f"{ran()} rc={r.returncode} {r.stderr[-300:]}")
+        n0 = len(_ck_gov(root, kind="choice-kill"))
+        r = _ck_run(root, fake, "--only", _ck_loc(2), "--only", _ck_loc(2))
+        check("S3 同一行給兩次 → 只跑一次(帳上多一筆)", len(_ck_gov(root, kind="choice-kill")) - n0 == 1 and r.returncode == 1,
+              f"{len(_ck_gov(root, kind='choice-kill')) - n0} rc={r.returncode} {r.stderr[-300:]}")
+        log.unlink(missing_ok=True)
+        r = _ck_run(root, fake, "--only", _ck_loc(1), "--only", f"{_CHOICE_MAIN}:1", "--only", f"{_CHOICE_MAIN}:2", runlog=log)
+        check("S3 有兩行不是選擇點行 → 兩行都列出、rc 2、一個壞法都不跑",
+              r.returncode == 2 and f"{_CHOICE_MAIN}:1 " in r.stderr + " " and f"{_CHOICE_MAIN}:2 " in r.stderr + " " and ran() == [],
+              f"rc={r.returncode} {ran()} {r.stderr[-400:]}")
+        log.unlink(missing_ok=True)
+        r = _ck_run(root, fake, "--only", _ck_loc(1), "--only", _ck_loc(2), "--no-merge", runlog=log)
+        check("S3 兩個 --only 加 --no-merge → 照跑不報錯", ran() == ["1", "2"] and r.returncode == 1, f"{ran()} rc={r.returncode} {r.stderr[-300:]}")
+        r = _ck_run(root, fake, "--only", _ck_loc(1), "--reach-only")
+        check("S3 --only 加 --reach-only → 照現在報互斥", r.returncode == 2 and "--reach-only 不能跟 --only" in r.stderr, f"rc={r.returncode} {r.stderr[-300:]}")
+        log.unlink(missing_ok=True)
+        r = _ck_run(root, fake, "--only", _ck_loc(1), "--only", _ck_loc(2), "--only", _ck_loc(3), "--max-mutants", "2", runlog=log)
+        check("S3 --only 三行、--max-mutants 2 → 跑 2 個、標準錯誤印「--only 給的 3 行共 3 個壞法……截掉 1 個」",
+              len(ran()) == 2 and "--only 給的 3 行共 3 個壞法" in r.stderr and "截掉 1 個" in r.stderr and "--max-mutants 3" in r.stderr,
+              f"{ran()} rc={r.returncode} {r.stderr[-400:]}")
+        subprocess.run(["git", "add", "-A"], cwd=root, capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "帳"], cwd=root, capture_output=True)
+        w = subprocess.run([sys.executable, GRAPHCTL, "lint-waive", f"choice:{_ck_loc(1)}", "--note", "不適用:型別不合換了編不過不是需求", "--repo", str(root)],
+                           cwd=root, capture_output=True, text=True, env=_ck_env(fake), stdin=subprocess.DEVNULL)
+        subprocess.run(["git", "add", "-A"], cwd=root, capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "放行"], cwd=root, capture_output=True)
+        log.unlink(missing_ok=True)
+        r = _ck_run(root, fake, "--only", _ck_loc(1), "--only", _ck_loc(2), runlog=log)
+        said = [ln for ln in r.stdout.splitlines() if "已放行" in ln]
+        check("S3 兩行裡第 1 行已放行 → 只印第 1 行不重跑、第 2 行照跑", w.returncode == 0 and len(said) == 1 and _ck_loc(1) in said[0]
+              and ran() == ["2"], f"waive rc={w.returncode} {said} {ran()} {r.stdout[-400:]}{r.stderr[-300:]}")
+    finally:
+        _ck_cleanup(root, fake, tmp)
+
+
+
+def t_choice_kill_only_not_runnable():
+    """[選擇點存活處置提速 S3] --only 指到有選擇點、但不是可跑壞法的行(乾節點、沒有壞法、候選壞法用完)→ 跟「不是選擇點行」一起先全列、
+    每行寫原因、rc 2、一個壞法都不跑(原本只比 (檔, 行) 在不在,三種行過關、之後被靜默跳過、整次 rc 0)。
+    判準來源:計劃〈做法〉2 與預期值表 S3「先全驗、壞的全部列」;三種狀態的意思照 _CHOICE_STATUS_TEXT 的用詞。
+    翻紅釘:have 改回不看 status → 乾節點走整條路那條與三種合成行那條都紅。"""
+    m = _load_lumos_inproc()
+    f = _CHOICE_MAIN
+    res = {"unverified": [], "skipped": [], "lines": [
+        {"file": f, "line": 5, "status": "mutant"}, {"file": f, "line": 6, "status": "not_unique"},
+        {"file": f, "line": 7, "status": "arid"}, {"file": f, "line": 8, "status": "none"}, {"file": f, "line": 9, "status": "exhausted"}]}
+    probs = m._choice_only_problems(res, {(f, 5), (f, 6)})
+    check("S3 --only 指到 mutant 與 not_unique 的行 → 沒有要報的(照跑)", probs == [], str(probs))
+    probs = m._choice_only_problems(res, {(f, 5), (f, 7), (f, 8), (f, 9), (f, 1)})
+    want = [f"  {f}:1  不是這次範圍裡有選擇點的改到的行(lumos choice-points 看有哪些)",
+            f"  {f}:7  乾節點:這一行判乾、不產生壞法",
+            f"  {f}:8  沒有壞法",
+            f"  {f}:9  候選壞法都編不過、用完了"]
+    check("S3 --only 指到乾節點、沒有壞法、候選用完、不是選擇點行 → 四行照 (檔, 行) 排序各寫原因、可跑的那行不列", probs == want, "\n".join(probs))
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-ck-"))
+    root = fake = None
+    try:
+        log = tmp / "run.log"
+        src, hits = _ck_hits(2)
+        arid = _choice_hit(src, "A-1", "val k2 = a2 === b2")
+        hits.append({**arid, "mv": {}})
+        root, _f = _ck_repo(2, {"alphaCase": {}})
+        _ck_cleanup(_f)
+        fake = _choice_fake_sg({src: hits})
+        r = _ck_run(root, fake, "--only", _ck_loc(1), "--only", _ck_loc(2), runlog=log)
+        ran = sorted({i for x in _ck_log(log) if x[1] != "base" for i in x[1].split(",")})
+        check("S3 --only 兩行、其中第 2 行是乾節點 → rc 2、標準錯誤列出第 2 行與「乾節點」、一個壞法都不跑",
+              r.returncode == 2 and f"{_ck_loc(2)}  乾節點" in r.stderr and _ck_loc(1) + "  " not in r.stderr and ran == [],
+              f"rc={r.returncode} {ran} {r.stderr[-400:]}")
+        check("S3 擋下標題走共用的「擋下:」開頭", "擋下:--only 有 1 行跑不了" in r.stderr, r.stderr[-400:])
+    finally:
+        _ck_cleanup(root, fake, tmp)
 
 if __name__ == "__main__":
     sys.exit(main())
