@@ -49560,7 +49560,9 @@ SKIPPED_NAMES = []   # r1 代碼審折入:跳過只記總數的話,「換掉哪�
 # 所以全域 180s 對「一般測試」有 7x 餘裕,只有 t_ci_wait 需要單獨放寬。
 TIMEOUT_OVERRIDE = {"t_ci_wait": 450,          # 132.3s → 餘裕 3.4x
                     # 本機約 105s;CI 機器慢約一倍,PR #7、#8 都在 CI 超過 180s 被砍(斷言全過),連重跑也紅
-                    "t_prepush_docs_and_light_run_subset": 360}
+                    "t_prepush_docs_and_light_run_subset": 360,
+                    # 本機約 93s;CI 機器慢約一倍,PR #238 的 CI 第 11、12 份連兩次超過 180s 被砍(斷言全過)
+                    "t_m2_cluster_gate": 360}
 
 
 class TestTimeout(Exception):
