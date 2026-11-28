@@ -146397,7 +146397,10 @@ if mode == "fail":
 mf = (beh.get("__mfail__") or {}).get(state) if merged else None   # 合併呼叫裡哪幾支紅(跟單支不同的那幾案;不在這次名字裡的另寫一筆失敗案例)
 if mf is not None:
     fails = list(mf)
-shown = [n + ("X" if mode == "misname" and k == 0 else "") for k, n in enumerate(names)]
+mfb = ((beh.get("__mfail_by__") or {}).get(",".join(names)) or {}).get(state) if merged else None   # 第五段:照這次帶的測試名(逗號接)與狀態指定哪幾支紅(移出重跑那幾案)
+if mfb is not None:
+    fails = list(mfb)
+shown =[n + ("X" if mode == "misname" and k == 0 else "") for k, n in enumerate(names)]
 cases = "".join('<testcase name="%s" classname="x.VmTest">%s</testcase>'
                 % (s, '<failure message="boom" type="java.lang.AssertionError">boom</failure>' if n in fails else "")
                 for n, s in zip(names + [f for f in fails if f not in names], shown + [f for f in fails if f not in names]))
@@ -146706,18 +146709,21 @@ def t_choice_kill_merge_baseline():
     roots = []
     try:
         one = "alphaCase,bravoCase,charlieCase"
-        cases = (("全綠", {}, None), ("aCase 只在一起跑時紅", {"__merge__": {"base": "fail"}}, "合併基準有失敗"),
-                 ("rc 1", {"__merge__": {"base": "rc1"}}, "合併基準 rc 不是 0"))
+        # 「只在一起跑時紅」那案:假 Gradle 的 base: fail 固定讓這次帶的第一支紅、每次合併基準都同一狀態 → 第五段起移出 alpha 重跑 bravo、charlie
+        # 又是第一支紅、再移就剩不到 2 支 → 照舊不合併,合併基準多一次(Projects/選擇點變異加速第五段_計劃〈落點〉)
+        cases = (("全綠", {}, None, [one]), ("aCase 只在一起跑時紅", {"__merge__": {"base": "fail"}}, "合併基準有失敗", [one, "bravoCase,charlieCase"]),
+                 ("rc 1", {"__merge__": {"base": "rc1"}}, "合併基準 rc 不是 0", [one]))
         jobs = []
-        for i, (_label, beh, _word) in enumerate(cases):
+        for i, (_label, beh, _word, _mb) in enumerate(cases):
             root, fake = _ckm_repo(2, beh)
             roots += [root, fake]
             jobs.append((root, fake, (), tmp / f"{i}.log", "3", {}))
         rs = _ckm_run_many(jobs)
-        for (label, _beh, word), job, r in zip(cases, jobs, rs):
+        for (label, _beh, word, mbase), job, r in zip(cases, jobs, rs):
             calls = _ckm_calls(job[3])
-            check(f"S6 {label}:三支單支基準各 1 次、在第一個壞法之前,接著一次合併基準", calls[:4] == [(t, "base") for t in _CKM_TESTS] + [(one, "base")]
-                  and sum(1 for c in calls if c[1] == "base") == 4, f"{calls}\n{r.stderr[-300:]}")
+            check(f"S6 {label}:三支單支基準各 1 次、在第一個壞法之前,接著合併基準 {mbase}",
+                  calls[:3 + len(mbase)] == [(t, "base") for t in _CKM_TESTS] + [(x, "base") for x in mbase]
+                  and sum(1 for c in calls if c[1] == "base") == 3 + len(mbase), f"{calls}\n{r.stderr[-300:]}")
             ph = _ckm_phase(calls)
             if word is None:
                 check(f"S6 {label} → 啟用合併", ph.get("1") == [one], str(ph))
@@ -147057,7 +147063,8 @@ def t_choice_kill_no_merge_unchanged():
     〈用詞〉逐支流程寫出(基準每條指令第一次用到才量、殺掉就停組)。翻紅釘:開關只認「有設」→ 0 那案沒合併而紅;--no-merge 仍先量齊基準 → 順序那條紅。"""
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
     roots = []
-    beh = {"bravoCase": {"kill": [1]}}
+    # 第五段 S5:合併基準若開著會移出 bravo(__mfail_by__);--no-merge 與 SKIP=1 照樣不碰合併、呼叫數與順序不變
+    beh = {"bravoCase": {"kill": [1]}, "__mfail_by__": {"alphaCase,bravoCase,charlieCase": {"base": ["bravoCase"]}}}
     now = [("alphaCase", "base"), ("alphaCase", "1"), ("bravoCase", "base"), ("bravoCase", "1"), ("alphaCase", "2"), ("bravoCase", "2"),
            ("charlieCase", "base"), ("charlieCase", "2")]
     try:
@@ -148402,6 +148409,227 @@ def t_choice_kill_merge_off_reasons():
             _rc, _o, err = _ckm_inproc(root, fake, fn, log=tmp / f"b1-{want}.log")
             check(f"r3 b1 量最後一支單支基準時{label} → mg.plats {{kotlin-junit: (False, {want})}}、不印「這次不合併」",
                   mg.plats == {"kotlin-junit": (False, want)} and "這次不合併" not in err, f"{mg.plats}\n{err[-300:]}")
+    finally:
+        _ck_cleanup(*roots, tmp)
+
+
+# ── 選擇點變異加速第五段(Projects/選擇點變異加速第五段_計劃):合併基準有失敗時移出紅的測試、剩下的再跑合併基準 ──
+# 判準來源:計劃〈預期值表〉S1–S5 各列(輸入照抄、預期照抄;S6 是 manual)。假 Gradle 同上(_CKM_GRADLE),新鍵 __mfail_by__
+# ({這次帶的測試名用逗號接起來: {狀態: [紅的名字]}})造得出「移出後通過」。
+_CKM_T4 = ("alphaCase", "bravoCase", "charlieCase", "deltaCase")
+_CKM_ABCD, _CKM_ACD, _CKM_AD = "alphaCase,bravoCase,charlieCase,deltaCase", "alphaCase,charlieCase,deltaCase", "alphaCase,deltaCase"
+
+
+def _ckm_iso_base(m, tmp, plan, spend, rem, between=None, names=("aCase", "bCase", "cCase", "dCase")):
+    """行程內直接跑 _kill_merge_base(合併道 aCase、bCase、cCase、dCase,單支基準各 10 秒已量好):假 _kill_run 照 plan[第幾次] 寫結果檔
+    (列在裡面的那幾支紅)、剩下的總時限每次扣 spend[第幾次] → (回傳值或例外, [(上限, 指令)…], mg, 標準錯誤)。"""
+    import contextlib
+    import io
+    import types
+    names = list(names)
+    sh = m._choice_merge_shape(_CKM_CMD)
+    cmd_of = {n: m._run_cmd_expand(_CKM_CMD, n, name_filter="ident") for n in names}
+    rdir = tmp / "rd"
+    calls, state = [], {"rem": float(rem)}
+
+    def fake_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None):
+        k = len(calls)
+        calls.append((timeout, cmd))
+        got = _ckm_re.findall(r"--tests '\*(\w+)'", cmd)
+        red = plan[k]
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "TEST-x.VmTest.xml").write_text('<testsuite name="x.VmTest" tests="%d">%s</testsuite>' % (len(got), "".join(
+            '<testcase name="%s" classname="x.VmTest">%s</testcase>' % (n, '<failure message="m">x</failure>' if n in red else "") for n in got)),
+            encoding="utf-8")
+        state["rem"] -= spend[k]
+        return (1 if red else 0), "", float(spend[k]), False
+    mg = m._KillMerge(_ckm_time.monotonic() + 600)
+    mg.remaining = lambda: state["rem"]
+    cx = types.SimpleNamespace(plat="kotlin", run_cmd=_CKM_CMD, baselines={cmd_of[n]: (0, "", 10.0, False, False) for n in names},
+                               hk=types.SimpleNamespace(between=between or (lambda: None), should_stop=None), floor=2.0, run_dir=str(tmp),
+                               mstate={"r": 0, "unsure": set()}, merge_need=None)
+    shx = dict(sh, rdir=str(rdir), tq=m._secev_tq(), init=None)
+    saved = m._kill_run
+    err = io.StringIO()
+    try:
+        m._kill_run = fake_run
+        with contextlib.redirect_stderr(err):
+            try:
+                got = m._kill_merge_base(mg, cx, names, "ident", shx)
+            except m._KillHalt as e:
+                got = e
+    finally:
+        m._kill_run = saved
+    return got, calls, mg, err.getvalue()
+
+
+def t_choice_kill_merge_isolate_failing():
+    """[選擇點變異加速第五段 S1、S3、S4] 合併基準有失敗 → 結果檔紅的那幾支移出合併道、剩下的再跑合併基準,通過就照剩下的合併。判準來源:計劃預期值表 S1、S3、S4。
+    S1:a、b、c、d 合併基準 b 紅、a、c、d 通過 → 照 a、c、d 合併、標準錯誤印「合併基準有 1 支只在一起跑時紅,移出合併道、逐支跑:bravoCase」、
+    run 的 merge_isolated {kotlin: {lane 4, n 1, names [bravoCase]}}、merge_off 沒有 kotlin、--json 的 stdout 整份解析得了;第一次帶腳本沒結果檔、
+    不帶後 b 紅、移出後通過 → merge_init_off 有 kotlin、之後快篩不帶腳本。
+    S3:b 紅、再 c 紅、第二次移出重跑通過 → 照 a、d、names [b, c];第二次移出重跑仍紅 → 不合併、原因照舊、沒有 merge_isolated;剩不到 2 支、紅案例(全部或部分)
+    對不到合併道 → 不重跑;移出重跑前收到停止訊號 → 不重跑。
+    S4:逾時、rc 1、編不過 → 不移出(只一次合併基準);移出重跑上限照剩下的總時限重算(單支各 10 秒共 40、剩 50、第一次花 45 → 上限 ≤ 5)。
+    翻紅釘:不移出 → S1、S3 合併那幾案不合併而紅;不看次數上限 → 第二次仍紅那案多跑而紅;回傳第一次的指令 → 「回傳通過那次」紅;
+    不看對不到 → 部分對不到那案重跑而紅;不先看停止旗標 → 停止那案多一次呼叫而紅;不帶上限重算 → 上限那條紅;
+    只在第一次那條路記不帶腳本 → 帶腳本那案 merge_init_off 空而紅。S4 前三案是對照(新程式只在「有失敗」才收得到名單),守的是不把其他類當成可移出。"""
+    import json as _j
+    m = _load_lumos_inproc()
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
+    roots = []
+    try:
+        # S4 上限、S1 回傳通過那次:第一次 b 紅花 45 秒,剩 5 秒;重跑 a、c、d 通過花 3 秒
+        got, calls, mg, err = _ckm_iso_base(m, tmp, [["bCase"], []], [45, 3], 50)
+        check("S4 第一次合併基準上限 = min(max(40 × 2, 下限), 剩 50) = 50;移出重跑上限 ≤ 5",
+              len(calls) == 2 and calls[0][0] == 50.0 and calls[1][0] <= 5.0, str([c[0] for c in calls]))
+        check("S1 回傳的合併道是 a、c、d,合併指令與耗時是通過那一次的(不含 bCase、3 秒)",
+              isinstance(got, tuple) and got[0] == ["aCase", "cCase", "dCase"] and got[1] == calls[1][1] and "bCase" not in got[1] and got[2] == 3.0, str(got))
+        check("S1 mg.isolated {kotlin: {lane 4, n 1, names [bCase]}}", mg.isolated == {"kotlin": {"lane": 4, "n": 1, "names": ["bCase"]}}, str(mg.isolated))
+        check("S1 標準錯誤印「⚠ kotlin:合併基準有 1 支只在一起跑時紅,移出合併道、逐支跑:bCase」",
+              "⚠ kotlin:合併基準有 1 支只在一起跑時紅,移出合併道、逐支跑:bCase\n" in err and "不合併" not in err, err)
+        # S3 次數上限(移出重跑最多 2 次):五支 a–e,b 紅、c 紅、d 紅、之後才會通過 → 第二次移出重跑仍紅就停、不合併(第三次不跑)
+        got, calls, mg, err = _ckm_iso_base(m, tmp, [["bCase"], ["cCase"], ["dCase"], []], [1, 1, 1, 1], 500,
+                                            names=("aCase", "bCase", "cCase", "dCase", "eCase"))
+        check("S3 移出重跑最多 2 次:第二次仍紅 → 共 3 次合併基準、不合併、不記 isolated",
+              got is None and len(calls) == 3 and mg.isolated == {} and mg.plats.get("kotlin") == (False, "合併基準:有失敗"), f"{got} {len(calls)} {mg.plats}")
+        # S3 停止訊號:第二次 between(移出重跑之前)丟 _KillHalt
+        n_between = [0]
+
+        def between():
+            n_between[0] += 1
+            if n_between[0] >= 2:
+                raise m._KillHalt()
+        got, calls, mg, err = _ckm_iso_base(m, tmp, [["bCase"], []], [1, 1], 500, between=between)
+        check("S3 移出重跑之前收到停止訊號 → 丟 _KillHalt、只跑了第一次合併基準、不記 isolated",
+              isinstance(got, m._KillHalt) and len(calls) == 1 and mg.isolated == {}, f"{got} {calls} {mg.isolated}")
+        # 真跑(假 Gradle):一個壞法、守 a、b、c、d
+        cfg = {"platforms": {"kotlin": {"profile": "kotlin-junit", "root": ".", "run_cmd": _CKM_CMD}}, "default_platform": "kotlin"}
+        cases = (("S1 移出 b 後通過", {"__mfail_by__": {_CKM_ABCD: {"base": ["bravoCase"]}}}),
+                 ("S1 帶腳本沒結果檔、不帶後 b 紅、移出後通過", {"__init_reject__": True, "__mfail_by__": {_CKM_ABCD: {"base": ["bravoCase"]}}}),
+                 ("S3 兩次移出後通過", {"__mfail_by__": {_CKM_ABCD: {"base": ["bravoCase"]}, _CKM_ACD: {"base": ["charlieCase"]}}}),
+                 ("S3 第二次移出重跑仍紅", {"__mfail_by__": {_CKM_ABCD: {"base": ["bravoCase"]}, _CKM_ACD: {"base": ["charlieCase"]},
+                                                         _CKM_AD: {"base": ["alphaCase"]}}}),
+                 ("S3 剩不到 2 支", {"__mfail_by__": {_CKM_ABCD: {"base": ["alphaCase", "bravoCase", "charlieCase"]}}}),
+                 ("S3 部分對不到", {"__mfail_by__": {_CKM_ABCD: {"base": ["bravoCase", "zuluCase"]}}}),
+                 ("S3 全部對不到", {"__mfail_by__": {_CKM_ABCD: {"base": ["zuluCase"]}}}),
+                 ("S4 逾時", {"__merge__": {"base": "hang"}}),
+                 ("S4 rc 1", {"__merge__": {"base": "rc1"}}),
+                 ("S4 編不過", {"__merge__": {"base": "compile"}}))
+        jobs = []
+        for i, (_l, beh) in enumerate(cases):
+            root, fake = _ckm_repo(1, beh, tests=_CKM_T4, config=cfg)
+            roots += [root, fake]
+            jobs.append((root, fake, (), tmp / f"c{i}.log", "3", {}))
+        rs = _ckm_run_many(jobs)
+        res = {}
+        for (label, _b), job, r in zip(cases, jobs, rs):
+            rows = _ck_log(job[3])
+            starts = [x for x in rows if len(x) > 2 and x[2] == "start"]
+            runs = _ck_gov(job[0], kind="run")
+            res[label] = (rows, [x[0] for x in starts if "," in x[0] and x[1] == "base"], _ckm_phase(_ckm_calls(job[3])), runs[-1] if runs else {}, r)
+        nomerge = "⚠ kotlin:合併基準有失敗(只在一起跑時紅),這個平台組這次不合併、照逐支跑"
+        for label, base_seq, first, iso in (("S1 移出 b 後通過", [_CKM_ABCD, _CKM_ACD], _CKM_ACD, {"lane": 4, "n": 1, "names": ["bravoCase"]}),
+                                            ("S1 帶腳本沒結果檔、不帶後 b 紅、移出後通過", [_CKM_ABCD, _CKM_ABCD, _CKM_ACD], _CKM_ACD,
+                                             {"lane": 4, "n": 1, "names": ["bravoCase"]}),
+                                            ("S3 兩次移出後通過", [_CKM_ABCD, _CKM_ACD, _CKM_AD], _CKM_AD, {"lane": 4, "n": 2, "names": ["bravoCase", "charlieCase"]})):
+            rows, bseq, ph, last, r = res[label]
+            check(f"{label}:合併基準依序 {bseq}", bseq == base_seq, f"{bseq}\n{r.stderr[-400:]}")
+            check(f"{label}:壞法的快篩照移出後的合併道({first})、被移出的逐支補跑",
+                  (ph.get("1") or [""])[0] == first and ph.get("1")[1:] == list(iso["names"]), f"{ph}\n{r.stderr[-300:]}")
+            check(f"{label}:run 的 merge_isolated {{kotlin: {iso}}}、merge_off 沒有 kotlin",
+                  last.get("merge_isolated") == {"kotlin": iso} and "kotlin" not in (last.get("merge_off") or {}), str(last)[-500:])
+            line = f"⚠ kotlin:合併基準有 {iso['n']} 支只在一起跑時紅,移出合併道、逐支跑:{'、'.join(iso['names'])}"
+            check(f"{label}:那行警示只在標準錯誤", line in r.stderr and "只在一起跑時紅" not in r.stdout and nomerge not in r.stderr, r.stderr[-400:])
+        rows, _bseq, ph, last, r = res["S1 帶腳本沒結果檔、不帶後 b 紅、移出後通過"]
+        inits = [x for x in rows if len(x) > 2 and x[2] == "init"]
+        check("S1 帶腳本那案:merge_init_off {kotlin: 找不到 JUnit 結果檔}、只有第一次合併基準帶腳本(快篩不帶)",
+              last.get("merge_init_off") == {"kotlin": "找不到 JUnit 結果檔"} and len(inits) == 1 and inits[0][0] == _CKM_ABCD, f"{inits}\n{str(last)[-300:]}")
+        check("S1 ★對照★ 不帶腳本那案 merge_init_off 空", res["S1 移出 b 後通過"][3].get("merge_init_off") == {}, str(res["S1 移出 b 後通過"][3])[-300:])
+        # gov 讀帳:新帳 run 那筆的 ck 帶 merge_isolated;拿掉這欄的舊帳讀成空字典
+        root0 = jobs[0][0]
+        last0 = res["S1 移出 b 後通過"][3]
+        with open(Path(root0) / "docs" / ".governance-log.jsonl", "a", encoding="utf-8") as fh:
+            old = dict(last0, token="3" * 16, run_id="oldrun5")
+            old.pop("merge_isolated", None)
+            fh.write(_j.dumps(old, ensure_ascii=False) + "\n")
+        rck = {(rw.get("ck") or {}).get("run_id") or rw.get("run_id"): rw.get("ck") or {} for rw in _ckm_gov_ck(m, root0) if rw.get("kind") == "run"}
+        check("S1 gov 讀帳:新帳 run 那筆 ck 帶 merge_isolated、缺欄的舊帳讀成空字典",
+              rck.get(last0.get("run_id"), {}).get("merge_isolated") == {"kotlin": {"lane": 4, "n": 1, "names": ["bravoCase"]}}
+              and rck.get("oldrun5", {}).get("merge_isolated") == {}, str({k: v.get("merge_isolated") for k, v in rck.items()}))
+        for label, base_seq, why in (("S3 第二次移出重跑仍紅", [_CKM_ABCD, _CKM_ACD, _CKM_AD], "合併基準:有失敗"),
+                                     ("S3 剩不到 2 支", [_CKM_ABCD], "合併基準:有失敗"),
+                                     ("S3 部分對不到", [_CKM_ABCD], "合併基準:有失敗"),
+                                     ("S3 全部對不到", [_CKM_ABCD], "合併基準:有失敗"),
+                                     ("S4 逾時", [_CKM_ABCD], "合併基準:逾時"),
+                                     ("S4 rc 1", [_CKM_ABCD], "合併基準:rc 不是 0"),
+                                     ("S4 編不過", [_CKM_ABCD], "合併基準:編不過")):
+            rows, bseq, ph, last, r = res[label]
+            check(f"{label}:合併基準依序 {base_seq}、不合併(壞法階段沒有合併呼叫)", bseq == base_seq and ph.get("1") == list(_CKM_T4),
+                  f"{bseq} {ph}\n{r.stderr[-400:]}")
+            check(f"{label}:merge_off {{kotlin: {why}}}、沒有 merge_isolated、不印移出那行",
+                  (last.get("merge_off") or {}).get("kotlin") == why and last.get("merge_isolated") == {} and "移出合併道" not in r.stderr, f"{str(last)[-400:]}\n{r.stderr[-300:]}")
+        check("S3 第二次移出重跑仍紅:原因照現在印「合併基準有失敗(只在一起跑時紅)」", nomerge in res["S3 第二次移出重跑仍紅"][4].stderr,
+              res["S3 第二次移出重跑仍紅"][4].stderr[-300:])
+        # S1 --json:guard-kill 帶 --json(行程內,merge 有給)→ stdout 整份解析得了,警示在標準錯誤
+        root, fake = _ckm_repo(1, {"__mfail_by__": {_CKM_ABCD: {"base": ["bravoCase"]}}}, tests=_CKM_T4)
+        roots += [root, fake]
+        mgj = m._KillMerge(_ckm_time.monotonic() + 600)
+        _rc, out, err = _ckm_inproc(root, fake, lambda mm: mm.cmd_guard_kill(
+            mm.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=_ckm_recipes([1], tests=_CKM_T4), source="choice-kill",
+            stop_group_on=mm._CHOICE_STOP_ON, on_row=lambda _r: None, should_stop=lambda: False, merge=mgj, as_json=True), log=tmp / "json.log")
+        try:
+            parsed = _j.loads(out)
+        except ValueError:
+            parsed = None
+        check("S1 --json 的 stdout 整份解析得了、警示只在標準錯誤", isinstance(parsed, dict) and "results" in parsed
+              and "合併基準有 1 支只在一起跑時紅" in err and "只在一起跑時紅" not in out, f"{out[-300:]}\n{err[-300:]}")
+    finally:
+        _ck_cleanup(*roots, tmp)
+
+
+def t_choice_kill_merge_isolate_solo():
+    """[選擇點變異加速第五段 S2] 移出了 b、壞法守 a、b、c,快篩(a、c)通過 → 只逐支補跑 b(a、c 不逐支、single_runs 1);b 紅判 killed by b、
+    b 綠判 survived;兩種 judged 都是 single;只守 b 的壞法不開快篩、直接逐支;配方蓋滿合併道的壞法快篩不含 b。判準來源:計劃預期值表 S2。
+    翻紅釘:快篩通過照舊整批交 survived → b 不補跑、壞法 1 判成存活而紅;補跑的壞法也進 mg.survived → judged merged 而紅;
+    只守 b 的照開快篩 → 那案多一次合併呼叫而紅。"""
+    m = _load_lumos_inproc()
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
+    roots = []
+    abc = "alphaCase,bravoCase,charlieCase"
+    beh = {"__mfail_by__": {abc: {"base": ["bravoCase"]}}, "bravoCase": {"kill": [1]}}
+    try:
+        log = tmp / "e2e.log"
+        root, fake = _ckm_repo(2, beh)
+        roots += [root, fake]
+        r = _ck_run(root, fake, runlog=log)
+        ph = _ckm_phase(_ckm_calls(log))
+        check("S2 兩個壞法都只快篩 a、c(不含 b)一次、再逐支補跑 b(a、c 不逐支)",
+              ph == {"1": ["alphaCase,charlieCase", "bravoCase"], "2": ["alphaCase,charlieCase", "bravoCase"]}, f"{ph}\n{r.stderr[-400:]}")
+        evs = _ck_by_file(_ck_gov(root, kind="choice-kill"))
+        e1, e2 = evs.get(_ck_fp(1, 2), {}), evs.get(_ck_fp(2, 2), {})
+        check("S2 b 紅 → 壞法 1 killed by bravoCase、judged single、single_runs 1",
+              (e1.get("verdict"), e1.get("killing_test"), e1.get("judged"), e1.get("single_runs")) == ("killed", "kotlin-junit:bravoCase", "single", 1), str(e1))
+        check("S2 b 綠 → 壞法 2 survived、judged single、single_runs 1",
+              (e2.get("verdict"), e2.get("judged"), e2.get("single_runs")) == ("survived", "single", 1), str(e2))
+        runs = _ck_gov(root, kind="run")
+        check("S2 run 那筆 merged 0、single 2", runs and (runs[-1].get("merged"), runs[-1].get("single")) == (0, 2), str(runs[-1:])[-300:])
+        # 只守 b 的壞法(行程內帶臨時配方):不開快篩、直接逐支;同一次另一個守 a、b、c 的壞法照快篩 a、c 再補跑 b
+        root, fake = _ckm_repo(2, beh)
+        roots += [root, fake]
+        rows = []
+        mg = m._KillMerge(_ckm_time.monotonic() + 600)
+        log2 = tmp / "onlyb.log"
+        _rc, _o, err = _ckm_inproc(root, fake, lambda mm: mm.cmd_guard_kill(
+            mm.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=_ckm_recipes([1], tests=("bravoCase",)) + _ckm_recipes([2]),
+            source="choice-kill", stop_group_on=mm._CHOICE_STOP_ON, on_row=rows.append, should_stop=lambda: False, merge=mg), log=log2)
+        ph = _ckm_phase(_ckm_calls(log2))
+        check("S2 只守 b 的壞法 → 不開快篩、直接逐支 b;守 a、b、c 的照快篩 a、c 再補跑 b",
+              ph == {"1": ["bravoCase"], "2": ["alphaCase,charlieCase", "bravoCase"]}, f"{ph}\n{err[-400:]}")
+        g2 = {r_["test"]: (r_["verdict"], r_["ran_solo"]) for r_ in rows if r_.get("group") == "g2"}
+        check("S2 守 a、b、c 那個:a、c 是快篩交的 survived(沒逐支)、b 逐支 survived;不進 mg.survived",
+              g2 == {"alphaCase": ("survived", False), "charlieCase": ("survived", False), "bravoCase": ("survived", True)}
+              and "g2" not in mg.survived.get("kotlin-junit", set()), f"{g2} {mg.survived}")
     finally:
         _ck_cleanup(*roots, tmp)
 
