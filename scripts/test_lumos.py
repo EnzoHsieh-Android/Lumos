@@ -144688,10 +144688,11 @@ def t_spec_gate_push_choice_catalog_change():
 _CKP_KT = "kotlin-junit"
 
 
-def _ckp_ev(fp, verdict, kt="", rel=_CHOICE_MAIN, via="run", tests_sha="t" * 16, attempt=1, reason=""):
-    """一筆 choice-kill 事件(形狀同 _choice_event_extra 寫的那筆)。"""
+def _ckp_ev(fp, verdict, kt="", rel=_CHOICE_MAIN, via="run", tests_sha="t" * 16, attempt=1, reason="", new_sha="a" * 16):
+    """一筆 choice-kill 事件(形狀同 _choice_event_extra 寫的那筆)。存活要沿用時 new_sha 要給那一行真的挑到的壞法
+    (Projects/選擇點挑法易混淆寫法優先_計劃:帳上壞法跟這次挑到的不同就當沒紀錄)。"""
     return {"ts": "2026-11-14T10:00:00+08:00", "commit": "", "gate": "choice-kill", "kind": "choice-kill", "hard": False, "nodes": [],
-            "note": f"選擇點 {rel} C-7 {verdict}", "file": rel, "fp": fp, "row": "C-7", "new_sha": "a" * 16, "verdict": verdict,
+            "note": f"選擇點 {rel} C-7 {verdict}", "file": rel, "fp": fp, "row": "C-7", "new_sha": new_sha, "verdict": verdict,
             "killing_test": kt, "clauses": ["Projects/選擇_計劃#S1"] if kt else [], "plans": ["Projects/選擇_計劃"], "tests_sha": tests_sha,
             "reason": reason, "via": via, "attempt": attempt, "run_id": "r1", "catalog": "", "token": _os_mod.urandom(8).hex()}
 
@@ -145032,7 +145033,13 @@ def t_spec_gate_push_choice_cap():
         roots += [root, fake]
         keys = [(_CHOICE_MAIN, m._choice_fp(_CHOICE_MAIN, src1.split("\n"), 4 + i)) for i in range(1, 11)] \
             + [(rel2, m._choice_fp(rel2, src2.split("\n"), 4 + i - 10)) for i in range(11, 21)]
-        _ckp_commit(root, [_ckp_ev(fp, "survived", rel=f) for f, fp in keys])
+        # 帳上的存活記那一行真的挑到的壞法(new_sha;帳上壞法跟這次挑到的不同會當沒紀錄,Projects/選擇點挑法易混淆寫法優先_計劃 S9)
+        _m0, tables = _choice_tables_ip()
+        nsha = {}
+        for f, src, hs in ((_CHOICE_MAIN, src1, hits1), (rel2, src2, hits2)):
+            for ent in m._choice_file_points(f, src, sorted({h["line"] for h in hs}), {"choice": hs, "arid": [], "error": []}, tables):
+                nsha[(f, ent["fp"])] = ent["mutant"]["identity"]["new_sha"]
+        _ckp_commit(root, [_ckp_ev(fp, "survived", rel=f, new_sha=nsha[(f, fp)]) for f, fp in keys])
         r = _ckp_push(root, fake)
         want = m._choice_cap_pick(set(keys), 14)
         check("S16 改 2 支檔、曾經存活 20 行 → 抽 14 行擋、6 行列在沒抽到", r.returncode == 1 and _ckp_block_lines(r.stdout, "存活") == 14
@@ -145327,8 +145334,8 @@ def t_choice_push_cap_waive_stable():
     m = _load_lumos_inproc()
     other = "app/src/main/java/x/Other.kt"
     lines = [{"file": _CHOICE_MAIN if i < 10 else other, "fp": f"{i:016x}", "line": 5 + i, "status": "mutant", "decl": "",
-              "mutant": {"row": "C-7"}} for i in range(20)]
-    idx = {(x["file"], x["fp"]): [{"verdict": "survived"}] for x in lines}
+              "mutant": {"row": "C-7", "identity": {"new_sha": "n" * 16}}} for i in range(20)]
+    idx = {(x["file"], x["fp"]): [{"verdict": "survived", "new_sha": "n" * 16}] for x in lines}   # 帳上壞法跟這次挑到的相同(沒換挑法)
 
     def judge(waived, killed=()):
         ix = dict(idx)
@@ -145389,11 +145396,13 @@ def t_choice_kill_rerun_rules():
     推送閘處置提示「補測試後重跑」「修好後重跑」。翻紅釘:雜湊只看名字 → 「補強內容後重跑」紅;no_result 也帶過去 → 「no_result 重跑」紅;
     不吃時限 → 「時限用完」紅。"""
     m = _load_lumos_inproc()
-    x = {"file": _CHOICE_MAIN, "fp": "f" * 16, "line": 5, "status": "mutant"}
+    # 合成行與事件帶同一個 new_sha(代表沒換挑法;Projects/選擇點挑法易混淆寫法優先_計劃:存活要帳上壞法跟這次挑到的相同才沿用)
+    x = {"file": _CHOICE_MAIN, "fp": "f" * 16, "line": 5, "status": "mutant", "mutant": {"identity": {"new_sha": "n" * 16}}}
     key = (x["file"], x["fp"])
 
     def pick(verdict, sha):
-        todo, carried, _done, _nu = m._choice_kill_pick({"lines": [x]}, {key: [{"verdict": verdict, "tests_sha": "S1"}]}, set(), set(), sha, None)
+        todo, carried, _done, _nu = m._choice_kill_pick({"lines": [x]}, {key: [{"verdict": verdict, "tests_sha": "S1", "new_sha": "n" * 16}]},
+                                                        set(), set(), sha, None)
         return [y["line"] for y in todo], carried
     check("G3 no_result、守的測試沒變 → 照樣重跑(不帶過去)", pick("no_result", "S1") == ([5], {}), str(pick("no_result", "S1")))
     check("G3 ★對照★ survived、守的測試沒變 → 帶過去不重跑", pick("survived", "S1") == ([], {key: "survived"}), str(pick("survived", "S1")))
@@ -145990,11 +145999,13 @@ def t_choice_kill_test_files_in_test_paths():
         got_nf, complete_nf = m._choice_test_blobs(root, "HEAD", [{"plat": "kotlin-junit", "name": "nowhereCase"}], one, deadline=_t.monotonic() + 30)
         check("H1 測試路徑裡找不到那支測試 → 記「?」(查完了)", complete_nf is True and got_nf == [["kotlin-junit", "nowhereCase", "?"]], str(got_nf))
         marked = m._choice_tests_sha(t, got)
-        x = {"file": _CHOICE_MAIN, "fp": "f" * 16, "line": 5, "status": "mutant"}
+        # 合成行與事件帶同一個 new_sha(代表沒換挑法;Projects/選擇點挑法易混淆寫法優先_計劃)
+        x = {"file": _CHOICE_MAIN, "fp": "f" * 16, "line": 5, "status": "mutant", "mutant": {"identity": {"new_sha": "n" * 16}}}
         key = (x["file"], x["fp"])
 
         def pick(old, new):
-            todo, carried, _d, _nu = m._choice_kill_pick({"lines": [x]}, {key: [{"verdict": "survived", "tests_sha": old}]}, set(), set(), new, None)
+            todo, carried, _d, _nu = m._choice_kill_pick({"lines": [x]}, {key: [{"verdict": "survived", "tests_sha": old, "new_sha": "n" * 16}]},
+                                                         set(), set(), new, None)
             return [y["line"] for y in todo], carried
         check("H1 ④這次帶標記、上次同一個帶標記的雜湊 → 照樣重跑", pick(marked, marked) == ([5], {}), str(pick(marked, marked)))
         full = m._choice_tests_sha(t, m._choice_test_blobs(root, "HEAD", t, one, deadline=_t.monotonic() + 30)[0])
@@ -148958,12 +148969,13 @@ def t_choice_samples_batch2():
 
 
 # 加入第二批列之前(2026-11-17,實作第一步)跑出來的既有樣本挑法:(檔, 行, 狀態, 列, 樣板, new_sha);含第二批語法的 2 行不收
+# 2026-11-28 三級挑法([[Projects/選擇點挑法易混淆寫法優先_計劃]] S10、S11)重釘 8 行:arid.kt 18 → C-18;choice.kt 58、60、61、66、67、68、69 → C-20、C-22、C-23、C-28、C-29、C-30、C-31(列號照計劃〈做法〉,樣板與 new_sha 照新挑法實跑);其餘照舊
 _CB2_S7_PIN = (
     ('arid.kt', 6, 'arid', None, None, None), ('arid.kt', 7, 'arid', None, None, None), ('arid.kt', 8, 'arid', None, None, None),
     ('arid.kt', 9, 'arid', None, None, None), ('arid.kt', 10, 'mutant', 'C-18', 'delete', 'f284f804e6fd94bb'),
     ('arid.kt', 11, 'mutant', 'C-18', 'delete', 'f284f804e6fd94bb'), ('arid.kt', 15, 'arid', None, None, None),
     ('arid.kt', 16, 'arid', None, None, None), ('arid.kt', 17, 'arid', None, None, None),
-    ('arid.kt', 18, 'mutant', 'C-1', '$A < $B', '6a3208f17a30773b'), ('arid.kt', 22, 'arid', None, None, None),
+    ('arid.kt', 18, 'mutant', 'C-18', 'delete', '903a85e27e7822be'), ('arid.kt', 22, 'arid', None, None, None),
     ('arid.kt', 23, 'mutant', 'C-1', 'false', '290b1b565b4ce109'), ('arid.kt', 24, 'mutant', 'C-17', '!$X', 'a3880b1dd21ab976'),
     ('arid.kt', 28, 'arid', None, None, None), ('arid.kt', 29, 'arid', None, None, None),
     ('arid.kt', 30, 'mutant', 'C-18', 'delete', '14401973c90e1c6a'), ('arid.kt', 34, 'arid', None, None, None),
@@ -148988,15 +149000,15 @@ _CB2_S7_PIN = (
     ('choice.kt', 35, 'mutant', 'C-18', 'delete', 'd0f42b819ace9778'), ('choice.kt', 36, 'mutant', 'C-18', 'delete', 'd0f42b819ace9778'),
     ('choice.kt', 44, 'mutant', 'C-18', 'delete', '1a0f564ddc603945'), ('choice.kt', 47, 'mutant', 'C-17', '!$X', 'd8c1dd16e79d3ab4'),
     ('choice.kt', 50, 'mutant', 'C-18', 'delete', '1a0f564ddc603945'), ('choice.kt', 51, 'mutant', 'C-18', 'delete', '06bb2f5b47e565c3'),
-    ('choice.kt', 57, 'mutant', 'C-19', 'filterNot', '9463d4fdf56a7494'), ('choice.kt', 58, 'mutant', 'C-1', 'false', 'a6b1e3ba519c1a03'),
-    ('choice.kt', 59, 'mutant', 'C-21', 'none', '48c3cb5126f1ca54'), ('choice.kt', 60, 'mutant', 'C-1', '$A < $B', '4d8e5b9868fb3f10'),
-    ('choice.kt', 61, 'mutant', 'C-18', 'delete', 'f0bc4b67681a436a'),
+    ('choice.kt', 57, 'mutant', 'C-19', 'filterNot', '9463d4fdf56a7494'), ('choice.kt', 58, 'mutant', 'C-20', 'filter', '1a467a2166c18d19'),
+    ('choice.kt', 59, 'mutant', 'C-21', 'none', '48c3cb5126f1ca54'), ('choice.kt', 60, 'mutant', 'C-22', 'any', '4498a38cf1f22a24'),
+    ('choice.kt', 61, 'mutant', 'C-23', 'any', '870294ac21cc1fab'),
     ('choice.kt', 62, 'mutant', 'C-24', 'sortedByDescending', '493460ed9077a568'),
     ('choice.kt', 63, 'mutant', 'C-25', 'sortedBy', 'b5b0d0a748edf7bd'),
     ('choice.kt', 64, 'mutant', 'C-26', 'maxByOrNull', 'eb2e82e89a887478'),
-    ('choice.kt', 65, 'mutant', 'C-27', 'minByOrNull', '7dddf43d4dd1417a'), ('choice.kt', 66, 'mutant', 'C-18', 'delete', '9739c15e1528ba87'),
-    ('choice.kt', 67, 'mutant', 'C-18', 'delete', 'dd23cb4388a1fa23'), ('choice.kt', 68, 'mutant', 'C-18', 'delete', '53a6d9dce1fa3432'),
-    ('choice.kt', 69, 'mutant', 'C-18', 'delete', 'c58a14074655af66'), ('error.kt', 5, 'mutant', 'C-1', '$A <= $B', '696f0de1909a2b27'),
+    ('choice.kt', 65, 'mutant', 'C-27', 'minByOrNull', '7dddf43d4dd1417a'), ('choice.kt', 66, 'mutant', 'C-28', 'flatMapConcat', 'ee1fa5757d6e3c03'),
+    ('choice.kt', 67, 'mutant', 'C-29', 'flatMapMerge', '907b2871fb37c096'), ('choice.kt', 68, 'mutant', 'C-30', 'flatMapConcat', '5300051ed7a26d9f'),
+    ('choice.kt', 69, 'mutant', 'C-31', 'drop_call', '92f55a0937c495d4'), ('error.kt', 5, 'mutant', 'C-1', '$A <= $B', '696f0de1909a2b27'),
     ('multibyte.kt', 5, 'mutant', 'C-1', 'false', '8012e547698b0064'), ('nested.kt', 5, 'mutant', 'C-11', '$B', 'ed2fae34e0fe8a6a'),
     ('nested.kt', 6, 'mutant', 'C-11', '$A * $B', '4d9955c22834299a'), ('nested.kt', 7, 'mutant', 'C-1', '$A <= $B', '4fbb231294aa0064'),
     ('nested.kt', 8, 'mutant', 'C-2', '$A <= $B', '4cf02c05a3a78fca'), ('nested.kt', 9, 'mutant', 'C-2', '$A >= $B', '4f83a9e7d383650a'),
@@ -149356,12 +149368,13 @@ def t_choice_table_batch3():
 # 加入第三批列之前(2026-11-22,實作第一步)跑出來的第一版六支樣本檔挑法:(檔, 行, 狀態, 列, 樣板, new_sha);含第二、三批語法的行不收
 # (第二批 S7 的做法;不把 samples/choice-batch2.kt 釘進來,第二批撤列時才不會讓這支紅)。實跑結果跟第二批的 _CB2_S7_PIN 逐筆相同,
 # 但這裡逐筆抄成獨立的字面常數、不引用那一份:日後第二批的釘值改了,這份照第三批加入前的結果不動(代碼審 r1 i5)。
+# 2026-11-28 三級挑法([[Projects/選擇點挑法易混淆寫法優先_計劃]] S10、S11)重釘 8 行:arid.kt 18 → C-18;choice.kt 58、60、61、66、67、68、69 → C-20、C-22、C-23、C-28、C-29、C-30、C-31(列號照計劃〈做法〉,樣板與 new_sha 照新挑法實跑);其餘照舊
 _CB3_S7_PIN = (
     ('arid.kt', 6, 'arid', None, None, None), ('arid.kt', 7, 'arid', None, None, None), ('arid.kt', 8, 'arid', None, None, None),
     ('arid.kt', 9, 'arid', None, None, None), ('arid.kt', 10, 'mutant', 'C-18', 'delete', 'f284f804e6fd94bb'),
     ('arid.kt', 11, 'mutant', 'C-18', 'delete', 'f284f804e6fd94bb'), ('arid.kt', 15, 'arid', None, None, None),
     ('arid.kt', 16, 'arid', None, None, None), ('arid.kt', 17, 'arid', None, None, None),
-    ('arid.kt', 18, 'mutant', 'C-1', '$A < $B', '6a3208f17a30773b'), ('arid.kt', 22, 'arid', None, None, None),
+    ('arid.kt', 18, 'mutant', 'C-18', 'delete', '903a85e27e7822be'), ('arid.kt', 22, 'arid', None, None, None),
     ('arid.kt', 23, 'mutant', 'C-1', 'false', '290b1b565b4ce109'), ('arid.kt', 24, 'mutant', 'C-17', '!$X', 'a3880b1dd21ab976'),
     ('arid.kt', 28, 'arid', None, None, None), ('arid.kt', 29, 'arid', None, None, None),
     ('arid.kt', 30, 'mutant', 'C-18', 'delete', '14401973c90e1c6a'), ('arid.kt', 34, 'arid', None, None, None),
@@ -149386,15 +149399,15 @@ _CB3_S7_PIN = (
     ('choice.kt', 35, 'mutant', 'C-18', 'delete', 'd0f42b819ace9778'), ('choice.kt', 36, 'mutant', 'C-18', 'delete', 'd0f42b819ace9778'),
     ('choice.kt', 44, 'mutant', 'C-18', 'delete', '1a0f564ddc603945'), ('choice.kt', 47, 'mutant', 'C-17', '!$X', 'd8c1dd16e79d3ab4'),
     ('choice.kt', 50, 'mutant', 'C-18', 'delete', '1a0f564ddc603945'), ('choice.kt', 51, 'mutant', 'C-18', 'delete', '06bb2f5b47e565c3'),
-    ('choice.kt', 57, 'mutant', 'C-19', 'filterNot', '9463d4fdf56a7494'), ('choice.kt', 58, 'mutant', 'C-1', 'false', 'a6b1e3ba519c1a03'),
-    ('choice.kt', 59, 'mutant', 'C-21', 'none', '48c3cb5126f1ca54'), ('choice.kt', 60, 'mutant', 'C-1', '$A < $B', '4d8e5b9868fb3f10'),
-    ('choice.kt', 61, 'mutant', 'C-18', 'delete', 'f0bc4b67681a436a'),
+    ('choice.kt', 57, 'mutant', 'C-19', 'filterNot', '9463d4fdf56a7494'), ('choice.kt', 58, 'mutant', 'C-20', 'filter', '1a467a2166c18d19'),
+    ('choice.kt', 59, 'mutant', 'C-21', 'none', '48c3cb5126f1ca54'), ('choice.kt', 60, 'mutant', 'C-22', 'any', '4498a38cf1f22a24'),
+    ('choice.kt', 61, 'mutant', 'C-23', 'any', '870294ac21cc1fab'),
     ('choice.kt', 62, 'mutant', 'C-24', 'sortedByDescending', '493460ed9077a568'),
     ('choice.kt', 63, 'mutant', 'C-25', 'sortedBy', 'b5b0d0a748edf7bd'),
     ('choice.kt', 64, 'mutant', 'C-26', 'maxByOrNull', 'eb2e82e89a887478'),
-    ('choice.kt', 65, 'mutant', 'C-27', 'minByOrNull', '7dddf43d4dd1417a'), ('choice.kt', 66, 'mutant', 'C-18', 'delete', '9739c15e1528ba87'),
-    ('choice.kt', 67, 'mutant', 'C-18', 'delete', 'dd23cb4388a1fa23'), ('choice.kt', 68, 'mutant', 'C-18', 'delete', '53a6d9dce1fa3432'),
-    ('choice.kt', 69, 'mutant', 'C-18', 'delete', 'c58a14074655af66'), ('error.kt', 5, 'mutant', 'C-1', '$A <= $B', '696f0de1909a2b27'),
+    ('choice.kt', 65, 'mutant', 'C-27', 'minByOrNull', '7dddf43d4dd1417a'), ('choice.kt', 66, 'mutant', 'C-28', 'flatMapConcat', 'ee1fa5757d6e3c03'),
+    ('choice.kt', 67, 'mutant', 'C-29', 'flatMapMerge', '907b2871fb37c096'), ('choice.kt', 68, 'mutant', 'C-30', 'flatMapConcat', '5300051ed7a26d9f'),
+    ('choice.kt', 69, 'mutant', 'C-31', 'drop_call', '92f55a0937c495d4'), ('error.kt', 5, 'mutant', 'C-1', '$A <= $B', '696f0de1909a2b27'),
     ('multibyte.kt', 5, 'mutant', 'C-1', 'false', '8012e547698b0064'), ('nested.kt', 5, 'mutant', 'C-11', '$B', 'ed2fae34e0fe8a6a'),
     ('nested.kt', 6, 'mutant', 'C-11', '$A * $B', '4d9955c22834299a'), ('nested.kt', 7, 'mutant', 'C-1', '$A <= $B', '4fbb231294aa0064'),
     ('nested.kt', 8, 'mutant', 'C-2', '$A <= $B', '4cf02c05a3a78fca'), ('nested.kt', 9, 'mutant', 'C-2', '$A >= $B', '4f83a9e7d383650a'),
@@ -149441,6 +149454,247 @@ def t_choice_points_batch3_stable():
     diff = [x for x in got if x not in _CB3_S7_PIN] + [x for x in _CB3_S7_PIN if x not in got]
     check(f"S7 第一版樣本裡不含第二、三批語法的 {len(_CB3_S7_PIN)} 行:挑法跟第三批加入前釘下的相同", not diff and len(got) == len(_CB3_S7_PIN),
           str(diff)[:500])
+
+
+# ── 選擇點挑法易混淆寫法優先(Projects/選擇點挑法易混淆寫法優先_計劃)──
+# 判準來源:計劃〈預期值表〉S1–S6、S8、S9 各列。S2、S5 的寫死期望值是改之前那版程式(主線 702672534)對同一行、同一組行指紋挑出的
+# (列, 樣板, new_sha),2026-11-28 實作第一步在改程式之前跑一次釘下;不呼叫改過的挑法算期望值。假命中不靠 ast-grep。
+_CT_FPS = tuple(f"{k:016x}" for k in (1, 2, 3, 5, 8, 13, 21, 34, 55, 89))
+_CT_S1 = "        if (xs.size > 0) flow.flatMapLatest { f(it) }\n"
+_CT_S1_HITS = (("C-1", "xs.size > 0", {"A": "xs.size", "B": "0"}), ("C-28", ".flatMapLatest", None))
+# 改之前那版對 _CT_S1 這一行、_CT_FPS 十個指紋挑出的壞法(S5)
+_CT_S5_OLD = (('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'), ('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'),
+              ('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'), ('C-1', '$A < $B', 'd833e31f393949b3'),
+              ('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'), ('C-1', '$A <= $B', '6259fc730f63248d'),
+              ('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'), ('C-1', '$A <= $B', '6259fc730f63248d'),
+              ('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'), ('C-28', 'flatMapConcat', '5ac6167d9fbf07ba'))
+# 改之前那版對兩行同級(第 3 級)的行挑出的壞法(S2):AOR+ROR(計劃例)與 ROR+LCR(基準順序 LCR 在 ROR 前、等級表字典 ROR 在 LCR 前,
+# 照字典順序排就會在部分指紋挑錯)
+_CT_S2_CASES = (
+    ("        val ok = a + b > c\n", (("C-11", "a + b", {"A": "a", "B": "b"}), ("C-1", "a + b > c", {"A": "a + b", "B": "c"})),
+     (('C-1', '$A >= $B', 'c40c4129a012bc38'), ('C-1', '$A >= $B', 'c40c4129a012bc38'), ('C-1', '$A < $B', '5f1df4ac9a9cb64a'),
+      ('C-11', '$A * $B', 'bf8a62ee40855009'), ('C-1', 'true', '2acae383fd793efd'), ('C-11', '$A % $B', 'a500bbdbe0e79254'),
+      ('C-1', '$A < $B', '5f1df4ac9a9cb64a'), ('C-11', '$A * $B', 'bf8a62ee40855009'), ('C-1', '$A >= $B', 'c40c4129a012bc38'),
+      ('C-1', 'true', '2acae383fd793efd'))),
+    ("        val ok = a > b && c\n", (("C-1", "a > b", {"A": "a", "B": "b"}), ("C-9", "a > b && c", {"A": "a > b", "B": "c"})),
+     (('C-1', '$A >= $B', 'bae255eb97f2f0a8'), ('C-1', '$A >= $B', 'bae255eb97f2f0a8'), ('C-1', '$A < $B', '79dae1aa8e908cbc'),
+      ('C-9', '$A || $B', 'b011adcad3e04c1b'), ('C-1', 'true', '311236c06fd6517c'), ('C-9', '$A', 'c6b58803b070b3fa'),
+      ('C-1', '$A < $B', '79dae1aa8e908cbc'), ('C-9', '$A', 'c6b58803b070b3fa'), ('C-1', '$A >= $B', 'bae255eb97f2f0a8'),
+      ('C-1', 'true', '311236c06fd6517c'))),
+)
+
+
+def _ct_pick(m, tables, body, specs, fp, rows=None, **kw):
+    """假命中(specs:(列號, 節點字, mv))在 body 第 5 行上挑一個壞法 → _choice_pick 的結果(kw 轉傳 tiers、skip)。"""
+    import bisect as _bi
+    src = _choice_wrap(body)
+    rows = rows or {r["id"]: r for r in tables["choice"]}
+    hits = [_choice_hit(src, rid, node, mv=mv) for rid, node, mv in specs]
+    bb = src.encode("utf-8")
+    starts = m._choice_line_index(bb)
+    for h in hits:
+        h["anchor"], h["op"] = m._choice_anchor(bb, h, rows[h["rule"]])
+    return m._choice_pick(_CHOICE_MAIN, src, bb, lambda o: _bi.bisect_right(starts, o), 5, hits, rows, tables["categories"], fp, **kw)
+
+
+def _ct_key(mut):
+    return (mut["row"], mut["template"], mut["identity"]["new_sha"]) if mut else None
+
+
+def _ct_points(m, tables, body, specs, ln, skip=None):
+    """假命中走 _choice_file_points(行指紋照檔內容算、等級表照 tables 的 tiers)→ 第 ln 行那一筆。"""
+    src = _choice_wrap(body)
+    hits = [_choice_hit(src, rid, node, mv=mv) for rid, node, mv in specs]
+    got = m._choice_file_points(_CHOICE_MAIN, src, [ln], {"choice": hits, "arid": [], "error": []}, tables, skip=skip)
+    return got[0] if got else None, src, hits
+
+
+def t_choice_pick_tier_api_first():
+    """[挑法三級 S1] 一行同時有 ROR 的 `>` 與 API 的 flatMapLatest,換十個行指紋都挑 API 那一列(C-28 flatMapLatest→flatMapConcat)。
+    判準來源:預期值表 S1(使用者 2026-11-27 裁:易混淆的寫法比運算子更需要測試)。前置:改之前的挑法(tiers 是 None)在這十個裡至少挑到一次 ROR,
+    不然這條斷言分不出新舊挑法。走 _choice_file_points 那半另驗 partial 有把 tables 的 tiers 傳下去。
+    翻紅釘:等級表不分級(全當同一級)→ 十個裡有 ROR 紅;_choice_file_points 不傳 tiers → 走檔案那半紅。"""
+    m, tables = _choice_tables_ip()
+    check("S1 前置:型錄讀出的表帶等級表 tiers", tables.get("tiers") == {"API": 1, "NUL": 2, "SBR": 2, "AOR": 3, "ROR": 3, "LCR": 3, "UOI": 3},
+          str(tables.get("tiers")))
+    old = [_ct_key(_ct_pick(m, tables, _CT_S1, _CT_S1_HITS, fp, tiers=None)) for fp in _CT_FPS]
+    check("S1 前置:改之前的挑法在這十個行指紋裡至少一次挑 ROR(C-1)", any(k and k[0] == "C-1" for k in old), str(old))
+    got = [_ct_key(_ct_pick(m, tables, _CT_S1, _CT_S1_HITS, fp, tiers=tables["tiers"])) for fp in _CT_FPS]
+    check("S1 十個不同行指紋都挑 API 那一列 C-28(flatMapLatest 換 flatMapConcat)",
+          all(k is not None and k[:2] == ("C-28", "flatMapConcat") for k in got), str(got))
+    rows_old, rows_new = [], []
+    for i in range(10):
+        body = f"        val k{i} = {i}\n" + _CT_S1
+        ent, _src, _h = _ct_points(m, dict(tables, tiers=None), body, _CT_S1_HITS, 6)
+        rows_old.append(((ent or {}).get("mutant") or {}).get("row"))
+        ent, _src, _h = _ct_points(m, tables, body, _CT_S1_HITS, 6)
+        rows_new.append(((ent or {}).get("mutant") or {}).get("row"))
+    check("S1 前置:走 _choice_file_points、上一行換十種寫法(行指紋各不同),改之前的挑法至少一次挑 C-1", "C-1" in rows_old, str(rows_old))
+    check("S1 走 _choice_file_points(tables 帶 tiers)十種行指紋都挑 C-28", rows_new == ["C-28"] * 10, str(rows_new))
+
+
+def t_choice_pick_tier_same_level_unchanged():
+    """[挑法三級 S2] 一行只有同一級(第 3 級)兩類時,挑到的壞法跟改之前那版程式寫死的期望值相同(十個行指紋逐一比)。
+    兩行:`a + b > c`(AOR、ROR;計劃例)與 `a > b && c`(ROR、LCR:基準順序 LCR 在前、等級表字典 ROR 在前)。判準來源:預期值表 S2;
+    期望值是改之前那版(主線 702672534)跑出來寫死的。翻紅釘:同級內照等級表字典的順序排 → ROR+LCR 那行紅;同級內換種子 → 兩行都紅。"""
+    m, tables = _choice_tables_ip()
+    for body, specs, want in _CT_S2_CASES:
+        got = tuple(_ct_key(_ct_pick(m, tables, body, specs, fp, tiers=tables["tiers"])) for fp in _CT_FPS)
+        diff = [(i, g, w) for i, (g, w) in enumerate(zip(got, want)) if g != w]
+        check(f"S2 `{body.strip()}` 十個行指紋挑到的壞法跟改之前寫死的相同", not diff, str(diff)[:400])
+
+
+def t_choice_tables_tier_mismatch_reported():
+    """[挑法三級 S3] CHOICE_CATEGORIES 與 CHOICE_TIERS 的鍵對不上(少 SBR、多 XYZ),或等級值不是 int 1 到 3(True、"1"、0、4)→ choice_tables
+    回報問題,lumos 讀表(_choice_tables)整張表判壞(回 None 與「表壞」)。判準來源:預期值表 S3 三列(第三列是設計審 r2 邊界席:值壞了會讓整類靜默消失)。
+    ★對照★ 原樣的等級表 → 沒有問題、表帶 tiers。翻紅釘:拿掉鍵比對 → 少 SBR、多 XYZ 兩條紅;值只驗 in (1, 2, 3) → True 那條紅(True == 1)。"""
+    m = _load_lumos_inproc()
+    kp = _ktpack()
+    text = _choice_real_cat().read_text(encoding="utf-8")
+    good = dict(kp.CHOICE_TIERS)
+    tables, probs = kp.choice_tables(text)
+    check("S3 ★對照★ 原樣的等級表 → 沒有問題、表帶 tiers", probs == [] and tables.get("tiers") == good, str(probs)[:300])
+    real = m._kt_pack_check
+    m._kt_pack_check = lambda: (kp, None)
+    try:
+        bad_cases = [("拿掉 SBR", {k: v for k, v in good.items() if k != "SBR"}, "SBR"), ("多加 XYZ", dict(good, XYZ=2), "XYZ")]
+        bad_cases += [(f"API 的等級改成 {v!r}", dict(good, API=v), "API") for v in (True, "1", 0, 4)]
+        for label, tiers, word in bad_cases:
+            kp.CHOICE_TIERS = tiers
+            _t, probs = kp.choice_tables(text)
+            hit = [p for p in probs if "CHOICE_TIERS" in str(p[1]) and word in str(p[1])]
+            check(f"S3 {label} → choice_tables 回報等級表的問題(指出 {word})", bool(hit), str(probs)[:300])
+            t2, why, _miss = m._choice_tables(_choice_real_cat())
+            check(f"S3 {label} → lumos 讀表整張判壞", t2 is None and "表壞" in str(why), str(why)[:200])
+    finally:
+        kp.CHOICE_TIERS = good
+        m._kt_pack_check = real
+
+
+def t_choice_pick_tier_nul_before_aor():
+    """[挑法三級 S4] 一行同時有 NUL 的 `?:` 與 AOR 的 `+`(`a + b ?: c`)→ 十個行指紋都挑 NUL(C-32)。判準來源:預期值表 S4(第 2 級先於第 3 級)。
+    前置:改之前的挑法在這十個裡至少一次挑 AOR。翻紅釘:NUL 歸到第 3 級 → 有 AOR 紅。"""
+    m, tables = _choice_tables_ip()
+    specs = (("C-11", "a + b", {"A": "a", "B": "b"}), ("C-32", "a + b ?: c", {"A": "a + b", "B": "c"}))
+    body = "        val t = a + b ?: c\n"
+    old = [_ct_key(_ct_pick(m, tables, body, specs, fp, tiers=None)) for fp in _CT_FPS]
+    check("S4 前置:改之前的挑法至少一次挑 AOR(C-11)", any(k and k[0] == "C-11" for k in old), str(old))
+    got = [_ct_key(_ct_pick(m, tables, body, specs, fp, tiers=tables["tiers"])) for fp in _CT_FPS]
+    check("S4 十個行指紋都挑 NUL 那一列 C-32", all(k is not None and k[0] == "C-32" for k in got), str(got))
+
+
+def t_choice_pick_no_tiers_unchanged():
+    """[挑法三級 S5] 沒傳等級表、或傳空字典 → 跟改之前那版程式寫死的期望值相同(S1 那一行、十個行指紋)。判準來源:預期值表 S5;
+    期望值是改之前那版跑出來寫死的(_CT_S5_OLD)。翻紅釘:空字典也當成「每類都查不到、當第 3 級」以外的排法(例:空字典時什麼都不挑)→ 紅;
+    沒傳時改用預設等級表 → 不傳那條紅。"""
+    m, tables = _choice_tables_ip()
+    none_ = tuple(_ct_key(_ct_pick(m, tables, _CT_S1, _CT_S1_HITS, fp)) for fp in _CT_FPS)
+    check("S5 沒傳 tiers → 十個行指紋跟改之前相同", none_ == _CT_S5_OLD, str(none_))
+    empty = tuple(_ct_key(_ct_pick(m, tables, _CT_S1, _CT_S1_HITS, fp, tiers={})) for fp in _CT_FPS)
+    check("S5 傳空字典 → 十個行指紋跟改之前相同", empty == _CT_S5_OLD, str(empty))
+    ent, _s, _h = _ct_points(m, {k: v for k, v in tables.items() if k != "tiers"}, "        val k3 = 3\n" + _CT_S1, _CT_S1_HITS, 6)
+    old_ent, _s, _h = _ct_points(m, dict(tables, tiers={}), "        val k3 = 3\n" + _CT_S1, _CT_S1_HITS, 6)
+    check("S5 表裡沒有 tiers 鍵(舊規則包)走 _choice_file_points → 跟空字典同一個壞法",
+          ent and old_ent and ent["mutant"]["identity"]["new_sha"] == old_ent["mutant"]["identity"]["new_sha"], f"{ent} {old_ent}"[:300])
+
+
+def _ctier_mut_line(i, new_sha):
+    return {"file": _CHOICE_MAIN, "fp": f"{i:x}" * 16, "line": i, "status": "mutant", "decl": "",
+            "mutant": {"row": "C-28", "identity": {"new_sha": new_sha}}}
+
+
+def t_choice_pick_tier_keeps_disposed():
+    """[挑法三級 S6] 帳上五行、新挑法對每行都挑到跟帳上不同的壞法,走 _choice_kill_pick:殺掉而殺它的測試仍被綁、放行兩行進已處置不重跑;
+    過期、no_result、依覆蓋判的存活三行要重跑,跑的是新挑法的壞法。判準來源:預期值表 S6(Systems/規格閘 有效處置 WHY「挑到的壞法換了,
+    同一行的需求證據不該作廢」)。這條守的是改之前就有的行為;翻紅釘:new_sha 比對擴到殺掉與放行 → 前兩行被排進重跑、紅。"""
+    m = _load_lumos_inproc()
+    lines = [_ctier_mut_line(i, f"new{i}") for i in range(1, 6)]
+    key = {i: (_CHOICE_MAIN, lines[i - 1]["fp"]) for i in range(1, 6)}
+    idx = {key[1]: [{"verdict": "killed", "killing_test": "kotlin-junit:alphaCase", "new_sha": "old1", "tests_sha": "T"}],
+           key[2]: [{"verdict": "killed", "killing_test": "kotlin-junit:goneCase", "new_sha": "old2", "tests_sha": "T"}],
+           key[3]: [{"verdict": "survived", "new_sha": "old3", "tests_sha": "T"}],
+           key[4]: [{"verdict": "no_result", "new_sha": "old4", "tests_sha": "T"}],
+           key[5]: [{"verdict": "survived", "via": "cov", "new_sha": "old5", "tests_sha": "cov:T", "cov_sha": "c-old"}]}
+    todo, carried, done, nu = m._choice_kill_pick({"lines": lines}, idx, {key[3]}, {"kotlin-junit:alphaCase"}, "T", None,
+                                                  cov_sha_of=lambda _x: "c-new")
+    check("S6 殺掉(仍被綁)與放行兩行 → 算已處置、不重跑", done == 2 and not ({1, 3} & {x["line"] for x in todo}), f"done={done} {[x['line'] for x in todo]}")
+    check("S6 過期、no_result、依覆蓋判的存活三行 → 重跑(過期先)", [x["line"] for x in todo] == [2, 4, 5] and carried == {} and nu == [],
+          f"{[x['line'] for x in todo]} {carried}")
+    check("S6 要跑的是新挑法的壞法", [x["mutant"]["identity"]["new_sha"] for x in todo] == ["new2", "new4", "new5"], str(todo)[:300])
+
+
+def t_choice_pick_tier_falls_through():
+    """[挑法三級 S8] 一行有 API 與 ROR:①API 那個節點的候選全被型別前提排除 → 挑 ROR;②API 唯一候選在跳過集合 → 挑 ROR;
+    ③再把 ROR 的候選也全放進跳過集合 → 用盡(exhausted)。都走 _choice_file_points(用盡是 _choice_line_pick 算的)。判準來源:預期值表 S8
+    (設計審 r2 邊界席)。前置:沒有排除、沒有跳過時挑 API。翻紅釘:只取第 1 級(第 2 級以後砍掉)→ ①②變成 none/exhausted、紅。"""
+    m, tables = _choice_tables_ip()
+    body = "        val k = 1\n" + _CT_S1
+    ent, src, _hits = _ct_points(m, tables, body, _CT_S1_HITS, 6)
+    check("S8 前置:沒有排除、沒有跳過 → 挑 API(C-28)", ent and ent["status"] == "mutant" and ent["mutant"]["row"] == "C-28", str(ent)[:300])
+    # ①合成一列:C-28 換成型別前提「運算元是字串」、命中的 $A 是字串字面值 → 那個節點的候選全被排除
+    rows = [dict(r, precondition="運算元是字串") if r["id"] == "C-28" else r for r in tables["choice"]]
+    src = _choice_wrap(body)
+    hs = [_choice_hit(src, rid, node, mv=mv) for rid, node, mv in _CT_S1_HITS]
+    hs[1]["mv"] = {"A": (hs[1]["s"], hs[1]["s"], '"q"')}
+    check("S8 前置:合成列的 API 節點被型別前提排除", m._choice_excluded(rows[[r["id"] for r in rows].index("C-28")], hs[1]) is True)
+    got = m._choice_file_points(_CHOICE_MAIN, src, [6], {"choice": hs, "arid": [], "error": []}, dict(tables, choice=rows))
+    mu = (got[0] if got else {}).get("mutant") or {}
+    check("S8 ①API 候選全被型別前提排除 → 退到 ROR(C-1)", got and got[0]["status"] == "mutant" and mu.get("category") == "ROR", str(got)[:300])
+    # ②③跳過集合(new_sha):先列出這一行依挑法順序的全部候選(fixture 用 _choice_pick_iter)
+    import bisect as _bi
+    fp, bb, rmap = ent["fp"], src.encode("utf-8"), {r["id"]: r for r in tables["choice"]}
+    starts = m._choice_line_index(bb)
+    hs = [_choice_hit(src, rid, node, mv=mv) for rid, node, mv in _CT_S1_HITS]
+    for h in hs:
+        h["anchor"], h["op"] = m._choice_anchor(bb, h, rmap[h["rule"]])
+    allm = list(m._choice_pick_iter(_CHOICE_MAIN, src, bb, lambda o: _bi.bisect_right(starts, o), 6, hs, rmap, tables["categories"], fp,
+                                    tiers=tables["tiers"]))
+    api = [x["identity"]["new_sha"] for x in allm if x["row"] == "C-28"]
+    ror = [x["identity"]["new_sha"] for x in allm if x["row"] == "C-1"]
+    check("S8 前置:API 只有一個候選、ROR 有五個", len(api) == 1 and len(ror) == 5, f"{api} {ror}")
+    ent2, _s, _h = _ct_points(m, tables, body, _CT_S1_HITS, 6, skip={(_CHOICE_MAIN, fp): set(api)})
+    check("S8 ②API 唯一候選在跳過集合 → 退到 ROR(C-1)", ent2 and ent2["status"] == "mutant" and ent2["mutant"]["row"] == "C-1", str(ent2)[:300])
+    ent3, _s, _h = _ct_points(m, tables, body, _CT_S1_HITS, 6, skip={(_CHOICE_MAIN, fp): set(api) | set(ror)})
+    check("S8 ③API 與 ROR 的候選全在跳過集合 → 用盡(exhausted)", ent3 and ent3["status"] == "exhausted" and ent3["mutant"] is None, str(ent3)[:300])
+
+
+def t_choice_disposition_survived_new_pick():
+    """[挑法三級 S9] 帳上一行最新是依測試雜湊判的 survived、帳上 new_sha 是舊挑法的運算子壞法,新挑法挑到 API 壞法:_choice_disposition 回沒紀錄、
+    _choice_kill_pick 排進重跑(跑的是 API 壞法)、_choice_push_judge 當缺紀錄擋、判讀清單(_choice_layer_survivors)不列;帳上 new_sha 跟新挑法
+    相同時四處照舊當存活;帳上缺 new_sha 欄位當不同。判準來源:預期值表 S9(本計劃第二條 WHY;設計審 r2 三席)。
+    翻紅釘:_choice_disposition 不比 new_sha → 「舊壞法」三條紅;某個呼叫端不傳 new_sha → 那一處紅;缺欄位當相同 → 缺欄位那條紅。"""
+    m, tables = _choice_tables_ip()
+    fp = _CT_FPS[3]
+    new = _ct_pick(m, tables, _CT_S1, _CT_S1_HITS, fp, tiers=tables["tiers"])
+    old = _ct_pick(m, tables, _CT_S1, _CT_S1_HITS, fp, tiers=None)
+    check("S9 前置:這個行指紋舊挑法挑 ROR、新挑法挑 API", old["row"] == "C-1" and new["row"] == "C-28", f"{old['row']} {new['row']}")
+    x = {"file": _CHOICE_MAIN, "fp": fp, "line": 5, "status": "mutant", "decl": "", "mutant": new}
+    key = (_CHOICE_MAIN, fp)
+    nsha = new["identity"]["new_sha"]
+    for label, ev, want in (("帳上是舊挑法的運算子壞法", {"verdict": "survived", "tests_sha": "T", "new_sha": old["identity"]["new_sha"]}, None),
+                            ("帳上缺 new_sha 欄位", {"verdict": "survived", "tests_sha": "T"}, None),
+                            ("★對照★ 帳上壞法跟新挑法相同", {"verdict": "survived", "tests_sha": "T", "new_sha": nsha}, "survived")):
+        idx = {key: [dict(ev, file=_CHOICE_MAIN, fp=fp)]}
+        d = m._choice_disposition(idx[key], False, set(), new_sha=nsha)
+        check(f"S9 {label} → _choice_disposition 回 {want}", d == want, str(d))
+        todo, carried, _done, _nu = m._choice_kill_pick({"lines": [x]}, idx, set(), set(), "T", None)
+        if want is None:
+            check(f"S9 {label} → choice-kill 排進重跑、跑的是 API 壞法",
+                  [y["mutant"]["row"] for y in todo] == ["C-28"] and carried == {}, f"{todo} {carried}"[:300])
+        else:
+            check(f"S9 {label} → choice-kill 帶過去不重跑", todo == [] and carried == {key: "survived"}, f"{todo} {carried}"[:300])
+        by, _unpicked, _ever = m._choice_push_judge([x], idx, set(), set(), 14)
+        if want is None:
+            check(f"S9 {label} → 推送前閘當缺紀錄擋(叫人跑 choice-kill)", by["缺紀錄"] == [x], str({k: len(v) for k, v in by.items()}))
+        else:
+            check(f"S9 {label} → 推送前閘照舊當存活(不是缺紀錄)", by["缺紀錄"] == [] and by["存活·未判讀"] == [x], str({k: len(v) for k, v in by.items()}))
+        sc = {"res": {"lines": [x]}, "idx": idx, "waived": set(), "guard": {"bound": set()}}
+        surv = m._choice_layer_survivors(sc)
+        check(f"S9 {label} → 判讀清單{'不' if want is None else '照舊'}列這一行", surv == ([] if want is None else [x]), str(surv)[:200])
+    d = m._choice_disposition([{"verdict": "survived", "tests_sha": "T", "via": "cov", "new_sha": "zz"}], False, set(), new_sha=nsha)
+    check("S9 ★對照★ 依覆蓋判的存活不看 new_sha(照舊回 survived,交給覆蓋指紋判)", d == "survived", str(d))
+    d = m._choice_disposition([{"verdict": "killed", "killing_test": "k", "new_sha": "zz"}], False, {"k"}, new_sha=nsha)
+    check("S9 ★對照★ 殺掉不看 new_sha(照舊回 killed)", d == "killed", str(d))
 
 
 def _cb3_positive(doc):

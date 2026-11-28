@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-11-05
-updated: 2026-11-22
+updated: 2026-11-28
 responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
 aliases: []
 about_code:
@@ -105,6 +105,7 @@ summary: |-
   WHY:選擇點表第三批收「業務情境寫法」(兩種寫法都合法、編得過、單元測試分得出,哪一個對看業務需求,每列「為什麼行為不同」欄寫要詰問的業務問題),並翻案把 coroutineScope/supervisorScope 從「不收」清單拿出來改收 [出處:[[Projects/選擇點表第三批業務情境寫法_計劃]];使用者 2026-11-21 選「前五名加中段四條」] [因:2026-11-21 調研用 runTest 實測 async 形狀兩種寫法結果不同、沒有掛住;等價只發生在大括號裡少於兩個子協程時,由規則排除] [不選:永遠只有一邊對的寫法(歸靜態告警);collectLatest 照舊不收] [test:t_choice_samples_batch3]
   PITFALL:選擇點樣本測試只照列號與檔名篩 choice_sample_problems 的問題時,規則寫壞到 ast-grep 整批跑不起來,回報的列號是 <choice-samples>、被篩掉,測試靜默變綠 [出處:2026-11-22 第三批實作自我改壞(C-53 的 finally 排除改成未知節點種類,t_choice_samples_batch3 照綠)] [根因:篩選條件沒收 <choice-samples> 那一筆] [修法:篩選另收列號是 <choice-samples> 的問題] [同族:t_choice_samples_batch2 的 _cb2_s6_filter 同樣沒收,回頭條件見下一行] [test:t_choice_samples_batch3]
   REVISIT:2026-12-22 補 t_choice_samples_batch2 在 ast-grep 整批跑不起來時會靜默綠的洞(改成列號不是 C- 開頭的那筆也算紅,同 t_choice_samples_batch3 的做法)
+  WHY:選擇點的等級表 CHOICE_TIERS 寫死在 check.py、緊鄰 CHOICE_CATEGORIES,choice_tables 交出的表多一個 tiers 鍵,自檢(鍵兩邊一一對上、值只准 int 1 到 3,布林值與字串都算錯)跟「列的類別不在詞表內」同一個慣例、有問題整張表判壞 [出處:[[Projects/選擇點挑法易混淆寫法優先_計劃]] 設計審 r1、r2 邊界席] [因:類別與等級要互擋,值壞了那一類會靜默掉到別級;型錄加等級欄等於第二個等級來源] [不選:型錄表格加等級欄] [test:t_choice_tables_tier_mismatch_reported]
 verified_by:
   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"
