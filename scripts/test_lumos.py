@@ -149596,7 +149596,7 @@ def t_choice_pick_no_tiers_unchanged():
           ent and old_ent and ent["mutant"]["identity"]["new_sha"] == old_ent["mutant"]["identity"]["new_sha"], f"{ent} {old_ent}"[:300])
 
 
-def _ct_line(i, new_sha):
+def _ctier_mut_line(i, new_sha):
     return {"file": _CHOICE_MAIN, "fp": f"{i:x}" * 16, "line": i, "status": "mutant", "decl": "",
             "mutant": {"row": "C-28", "identity": {"new_sha": new_sha}}}
 
@@ -149606,7 +149606,7 @@ def t_choice_pick_tier_keeps_disposed():
     過期、no_result、依覆蓋判的存活三行要重跑,跑的是新挑法的壞法。判準來源:預期值表 S6(Systems/規格閘 有效處置 WHY「挑到的壞法換了,
     同一行的需求證據不該作廢」)。這條守的是改之前就有的行為;翻紅釘:new_sha 比對擴到殺掉與放行 → 前兩行被排進重跑、紅。"""
     m = _load_lumos_inproc()
-    lines = [_ct_line(i, f"new{i}") for i in range(1, 6)]
+    lines = [_ctier_mut_line(i, f"new{i}") for i in range(1, 6)]
     key = {i: (_CHOICE_MAIN, lines[i - 1]["fp"]) for i in range(1, 6)}
     idx = {key[1]: [{"verdict": "killed", "killing_test": "kotlin-junit:alphaCase", "new_sha": "old1", "tests_sha": "T"}],
            key[2]: [{"verdict": "killed", "killing_test": "kotlin-junit:goneCase", "new_sha": "old2", "tests_sha": "T"}],
