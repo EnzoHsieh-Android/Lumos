@@ -1391,6 +1391,9 @@ _CHOICE_HEADER = ("列號", "類別", "ast-grep 規則", "錨點", "候選壞法
 _ARID_HEADER = ("列號", "ast-grep 規則", "乾的範圍", "論文對應節", "為什麼沒用", "加入日期與依據")
 # 論文表 1 的五個運算子 + API 兄弟寫法 + 第二批的 null-safety 運算子(NUL);順序也是 lumos 洗牌前的基準順序(NUL 加在尾端,不動第一版的相對順序)
 CHOICE_CATEGORIES = ("AOR", "LCR", "ROR", "UOI", "SBR", "API", "NUL")
+# 同一行多類可挑時的先後(Projects/選擇點挑法易混淆寫法優先_計劃,使用者 2026-11-27 裁):1 兄弟寫法、2 空值處理與刪掉陳述、3 運算子;
+# 同一級裡照舊用行指紋洗牌。鍵要跟 CHOICE_CATEGORIES 一一對上、值只准 int 1 到 3(choice_tables 自檢,對不上整張表判壞)
+CHOICE_TIERS = {"API": 1, "NUL": 2, "SBR": 2, "AOR": 3, "ROR": 3, "LCR": 3, "UOI": 3}
 # 「整個呼叫」是第三批([[Projects/選擇點表第三批業務情境寫法_計劃]]〈用詞〉):樣式命中整個呼叫、$A 是接收者;加在尾端,不動既有順序
 CHOICE_ANCHORS = ("運算子", "運算元起始", "陳述起始", "方法名", "安全呼叫符", "引數", "整個呼叫")
 _CHOICE_RETIRED_RE = re.compile(r"^已撤列號[:\uff1a](.*)$")   # 〈選擇點表〉說明段一行(半形或全形冒號):撤掉的列號不准再出現在表或規則 id(列號不重用)
@@ -1493,7 +1496,7 @@ def choice_tables(text, rules_dir=None):
     兩節都依節名讀(section_table);列號不是半形數字不帶前導零(C-<n>、A-<n>)、列號重複、欄位壞、類別/錨點/型別前提不在固定詞表、候選空白都報;給了 rules_dir
     (預設 CHOICE)再核列號跟規則檔對得上。scripts/lumos 讀到任何問題就整張表不用(表壞要擋並指出哪一列,S23)。"""
     rules_dir = CHOICE if rules_dir is None else rules_dir
-    out, probs = {"choice": [], "arid": [], "categories": list(CHOICE_CATEGORIES)}, []
+    out, probs = {"choice": [], "arid": [], "categories": list(CHOICE_CATEGORIES), "tiers": dict(CHOICE_TIERS)}, _choice_tier_problems()
     for key, title, id_re, need, mk, sub in (("choice", CHOICE_TITLE, _CHOICE_ROW_RE, _CHOICE_HEADER, _choice_row, "rules-choice"),
                                              ("arid", ARID_TITLE, _ARID_ROW_RE, _ARID_HEADER, _arid_row, "rules-arid")):
         tag = f"<{title}>"
@@ -1521,6 +1524,22 @@ def choice_tables(text, rules_dir=None):
             probs += _choice_rules_match(out[key], rules_dir, sub, tag)
     probs += _choice_retired_problems(text, out["choice"], rules_dir)
     return out, probs
+
+
+def _choice_tier_problems():
+    """CHOICE_TIERS 自檢(Projects/選擇點挑法易混淆寫法優先_計劃〈做法〉)→ 問題 [(<選擇點表>, 原因)]:鍵跟 CHOICE_CATEGORIES 對不上(少一類或多一類)、
+    值不是 int 1、2、3(布林值、字串、0、4 都算錯:值壞了那一類會靜默掉到別級)。同「列的類別不在詞表內」一樣,有問題整張表判壞。"""
+    tag, out = f"<{CHOICE_TITLE}>", []
+    miss = [c for c in CHOICE_CATEGORIES if c not in CHOICE_TIERS]
+    extra = [c for c in CHOICE_TIERS if c not in CHOICE_CATEGORIES]
+    if miss:
+        out.append((tag, f"CHOICE_TIERS 缺類別 {'、'.join(miss)}(要跟 CHOICE_CATEGORIES 一一對上)"))
+    if extra:
+        out.append((tag, f"CHOICE_TIERS 多了 CHOICE_CATEGORIES 沒有的類別 {'、'.join(map(str, extra))}"))
+    for c, v in CHOICE_TIERS.items():
+        if type(v) is not int or v not in (1, 2, 3):
+            out.append((tag, f"CHOICE_TIERS 的 {c} 等級要是 int 1、2、3 之一,這裡是 {v!r}"))
+    return out
 
 
 def _choice_retired(text):
