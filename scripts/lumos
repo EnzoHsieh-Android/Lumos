@@ -18589,7 +18589,7 @@ _GOV_FIELD_TYPES = {
     # 選擇點變異加速第二段(Projects/選擇點變異加速第二段_計劃 做法 1、3、4):每個壞法那筆的快篩結果與逐支次數、run 那筆的沒跑乾淨原因與不合併原因
     **dict.fromkeys(("merge_kind", "merge_unclean", "merge_off"), (dict,)),
     # 選擇點變異加速第三段(做法 2、4):每個壞法那筆的快篩沒跑乾淨原因、run 那筆的跳開與恢復次數
-    **dict.fromkeys(("merge_why", "merge_trips", "merge_reopen", "merge_init_off"), (dict,)),
+    **dict.fromkeys(("merge_why", "merge_trips", "merge_reopen", "merge_init_off", "merge_isolated"), (dict,)),
     "single_runs": (int,),
     # 選擇點存活回指條款(Projects/選擇點存活回指條款_計劃 範圍 4):reach 事件與 run、reach-run 那筆的覆蓋欄位;讀者拿來比對與加總,型別錯就跳過那一行
     **dict.fromkeys(("reach", "reach_why", "cov_sha", "cov"), (str,)),
@@ -18705,7 +18705,9 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
                         # 第三段計劃:缺 merge_why、merge_trips、merge_reopen 讀成空字典
                         **({"merge_why": d.get("merge_why") or {}} if d.get("kind") == "choice-kill" else {}),
                         **({"merge_trips": d.get("merge_trips") or {}, "merge_reopen": d.get("merge_reopen") or {},
-                            "merge_init_off": d.get("merge_init_off") or {}} if d.get("kind") == "run" else {}))}
+                            "merge_init_off": d.get("merge_init_off") or {},
+                            # 第五段計劃:缺 merge_isolated 讀成空字典
+                            "merge_isolated": d.get("merge_isolated") or {}} if d.get("kind") == "run" else {}))}
             if d.get("gate") == "choice-kill" else {}),
          **({"ck_waive": {k: d.get(k) for k in ("label", "row", "decl", "file", "fp")}}
             if (d.get("kind"), d.get("scope")) == ("waived", "choice-kill") else {}),
@@ -28897,6 +28899,7 @@ _CHOICE_MERGE_TRIPPED = "斷路器"         # 斷路器跳開時 _KillMerge.plat
 _CHOICE_MERGE_BREAKER = 5                 # 同一平台組連續幾次「沒跑乾淨」(只數沒跑到測試就逾時、讀不出或超限、沒有結果資料夾、被系統收掉;跑到測試後逾時另外數,見下面)就停用合併
 _CHOICE_MERGE_HANG_BREAKER = 15          # 跑到測試後逾時(多半是壞法讓測試掛住)另外數,連續幾次才跳開(Projects/選擇點變異加速第四段_計劃 做法 3)
 _CHOICE_MERGE_HANG_WHY = "逾時(跑到測試後掛住)"
+_CHOICE_MERGE_ISOLATE_ROUNDS = 2   # 合併基準有失敗時最多移出重跑幾次(Projects/選擇點變異加速第五段_計劃 做法 1)
 _CHOICE_MERGE_NO_RESULTS_WHY = "找不到 JUnit 結果檔"   # classify 判這個原因、帶事件腳本的合併基準靠它決定要不要不帶腳本重試(第四段計劃做法 1;共用一個常數,代碼審 r3)
 # 合併呼叫用的 Gradle 初始化腳本:打開測試事件輸出,逾時被收掉時從輸出看得出誰紅、誰開始了沒結束(第四段計劃做法 1;Groovy,Kotlin 建置腳本的專案也吃)
 _CHOICE_MERGE_INIT = ('allprojects {\n    tasks.withType(Test).configureEach {\n        testLogging {\n'
@@ -29096,13 +29099,23 @@ def _choice_merge_timeout_kind(tail):
     return "unclean", "逾時", True
 
 
-def _choice_merge_classify(rc, tail, timed_out, rdir, names, tq, failed=None):
+def _choice_merge_fail_lists(bad, names, failed, stray):
+    """_choice_merge_classify 有失敗時填兩份出參(各自 None 就不填):failed 接 names 裡對得到紅案例的(原排序),stray 接對不到 names 任何一支的紅案例完整名。"""
+    if failed is not None:
+        failed.extend(m for m in names if _choice_merge_hits(bad, m) > 0)
+    if stray is not None:
+        stray.extend(f for f in bad if not any(f == m or f.endswith("." + m) for m in names))
+
+
+def _choice_merge_classify(rc, tail, timed_out, rdir, names, tq, failed=None, stray=None):
     """一次合併呼叫(快篩或合併基準)的結果 → (類, 原因, 計不計斷路器)(〈用詞〉快篩結果四類)。類:pass(只有這類乾淨)、fail(有失敗)、
     compile(編不過)、unclean(沒跑乾淨)。結果檔先看大小再逐檔交 _secev_junit_facts(拒收、剖析錯誤、過深、超過案例數上限都算沒跑乾淨,不丟例外)。
     斷路器只數沒跑到測試就逾時、讀不出或超過大小上限、沒有結果資料夾而不是編不過、被系統收掉;逾時而輸出有 STARTED 事件行的回「逾時(跑到測試後掛住)」、
     第三欄 False,由 _kill_merge_breaker 另外數(第四段計劃做法 3)。
     failed(選用的清單):有失敗時把〈用詞〉合併失敗名單照 names 原排序接進去(Projects/選擇點變異加速第二段_計劃 做法 1;從寬:任一筆 failure 或
-    error 案例的完整名等於 m 或以「. 加 m」結尾就列,不要求恰好一筆;只拿來排逐支順序、不判任何事)。回傳形狀不變。"""
+    error 案例的完整名等於 m 或以「. 加 m」結尾就列,不要求恰好一筆;只拿來排逐支順序、不判任何事)。回傳形狀不變。
+    stray(選用的清單):有失敗時把對不到 names 任何一支的紅案例完整名接進去;空就是「失敗全都對得到」(第五段計劃做法 1:合併基準靠它判能不能移出,
+    以出參回傳、不改回傳形狀,同 failed)。"""
     if timed_out:
         return _choice_merge_timeout_kind(tail)
     if (rc is not None and (rc < 0 or rc >= 128)) or _CHOICE_MERGE_SYSKILL_RE.search(tail or ""):
@@ -29116,8 +29129,7 @@ def _choice_merge_classify(rc, tail, timed_out, rdir, names, tq, failed=None):
         return "unclean", why, True
     bad = [_choice_merge_fullname(c) for c, (st, _a) in facts.items() if st in ("failure", "error")]
     if bad:
-        if failed is not None:
-            failed.extend(m for m in names if _choice_merge_hits(bad, m) > 0)
+        _choice_merge_fail_lists(bad, names, failed, stray)
         return "fail", "有失敗", False
     fulls = [_choice_merge_fullname(c) for c in facts]
     miss = [m for m in names if _choice_merge_hits(fulls, m) != 1]
@@ -29138,6 +29150,7 @@ class _KillMerge:
     last_unclean({平台: 最後一次的原因})(做法 4,只數計斷路器的那幾種;第四段起跑到測試後逾時也記,它有自己的計數)、kinds({(平台, group): pass|fail|compile|unclean},這個壞法在這個平台組的快篩結果)。
     第三段計劃加:probe_every(試探間隔)、cool、trips、reopen、whys(見 __init__)。
     第四段計劃加:hang_breaker(跑到測試後逾時的門檻)、hang_streak(那個連續計數)、init_off(帶事件腳本的合併基準不通過、不帶重試通過的原因)。
+    第五段計劃加:isolated(合併基準有失敗時移出合併道的測試,run 的 merge_isolated 照抄)。
     interrupted:第一個訊號來過(on_signal 設);cmd_guard_kill 看到就丟掉正在跑的合併結果、停。"""
 
     def __init__(self, deadline, breaker=_CHOICE_MERGE_BREAKER, t0=None, probe_every=_CHOICE_MERGE_PROBE_EVERY, hang_breaker=_CHOICE_MERGE_HANG_BREAKER):
@@ -29151,6 +29164,8 @@ class _KillMerge:
         self.cool, self.trips, self.reopen, self.whys = {}, {}, {}, {}
         # 第四段計劃:hang_streak {平台: 連續跑到測試後逾時的次數}、init_off {平台: 帶事件腳本的合併基準不通過的原因}
         self.hang_streak, self.init_off = {}, {}
+        # 第五段計劃(做法 3):isolated {平台: {"lane": 移出前合併道支數, "n": 移出支數, "names": 前 20 支}},只在移出重跑通過、確定合併時寫入
+        self.isolated = {}
 
     def remaining(self):
         return self.deadline - time.monotonic()
@@ -29987,7 +30002,10 @@ def _kill_merge_restore(c, target, r0):
 
 def _kill_merge_base(mg, c, methods, nf, sh):
     """開跑量基準(〈做法〉2):乾淨樹上把每支單支基準量齊(存進同一份 baselines,逐支流程之後直接用),單支綠的不到 2 支 → None;
-    再跑一次合併基準,不是「通過」→ 標準錯誤印原因、None。→ (合併道, 合併指令, 合併基準耗時) 或 None。每支之前看停止旗標(hk.between)。"""
+    再跑一次合併基準,不是「通過」→ 標準錯誤印原因、None。→ (合併道, 合併指令, 合併基準耗時) 或 None。每支之前看停止旗標(hk.between)。
+    合併基準有失敗(Projects/選擇點變異加速第五段_計劃 做法 1):紅的那幾支全都對得到合併道、移掉後還剩 2 支以上 → 移出合併道、剩下的再跑一次合併基準
+    (最多 _CHOICE_MERGE_ISOLATE_ROUNDS 次;上限沿用第一次算好的再用剩下的總時限夾住;帶不帶事件腳本照第一次最後用的);通過 → 回傳移出後的合併道與
+    通過那一次的指令與耗時、mg.isolated 記名單。不帶事件腳本的記帳在出口統一判(最後通過的那次沒帶、這次流程裡曾帶腳本卻沒產生結果檔)。"""
     t0 = time.monotonic()
     try:
         cmd_of = {m: _run_cmd_expand(c.run_cmd, m, name_filter=nf) for m in methods}
@@ -30002,36 +30020,54 @@ def _kill_merge_base(mg, c, methods, nf, sh):
         c.hk.between()
         _choice_merge_init_write(mg, c, sh)
         cap = _choice_merge_base_cap(sum(c.baselines[cmd_of[m]][2] for m in lane), c.floor, max(mg.remaining(), 1.0))
-        mcmd, el, kind, why = _kill_merge_base_run(mg, c, sh, lane, nf, cap, sh.get("init"))
+        init = sh.get("init")
+        mcmd, el, kind, why, bad, stray = _kill_merge_base_run(mg, c, sh, lane, nf, cap, init)
         # 帶事件腳本卻沒產生結果檔(Gradle 拒收腳本時在跑測試之前就失敗,就是這個樣子):不帶腳本再跑一次(第四段計劃做法 1);
-        # 其他不通過(有失敗、rc 不是 0、編不過)跟腳本無關,重試是白跑,照舊不合併
-        if kind != "pass" and sh.get("init") and why == _CHOICE_MERGE_NO_RESULTS_WHY:
+        # 其他不通過(有失敗、rc 不是 0、編不過)跟腳本無關,重試是白跑
+        init_no_res = False
+        if kind != "pass" and init and why == _CHOICE_MERGE_NO_RESULTS_WHY:
             c.hk.between()
-            first = why
+            init_no_res, init = True, None
             # 重試的上限照剩下的總時限重算(第一次花掉的不再給一次;代碼審 r1)
-            mcmd, el, kind, why = _kill_merge_base_run(mg, c, sh, lane, nf, min(cap, max(mg.remaining(), 1.0)), None)
-            if kind == "pass":
-                print(f"⚠ {_kill_esc(c.plat)}:帶事件初始化腳本的合併基準不通過({first}),這次合併不帶事件", file=sys.stderr)
-                mg.init_off[c.plat] = first   # 之後快篩用回傳的 mcmd(不帶腳本那次組的)
+            mcmd, el, kind, why, bad, stray = _kill_merge_base_run(mg, c, sh, lane, nf, min(cap, max(mg.remaining(), 1.0)), None)
+        # 第五段計劃做法 1:有失敗而紅的全都對得到合併道 → 移出、剩下的再跑(紅案例有任何一支對不到就不移:移不掉,重跑注定還紅)
+        lane0, out, rounds = len(lane), [], 0
+        while kind == "fail" and bad and not stray and rounds < _CHOICE_MERGE_ISOLATE_ROUNDS:
+            rest = [m for m in lane if m not in bad]
+            if len(rest) < 2:
+                break
+            c.hk.between()   # 收到停止訊號或總時限到 → 不重跑、丟 _KillHalt(_kill_merge_iter 記中斷或時限到)
+            out += [m for m in lane if m in bad]
+            lane, rounds = rest, rounds + 1
+            mcmd, el, kind, why, bad, stray = _kill_merge_base_run(mg, c, sh, lane, nf, min(cap, max(mg.remaining(), 1.0)), init)
         if kind != "pass":
             print(f"⚠ {_kill_esc(c.plat)}:{_CHOICE_MERGE_BASE_WHY.get(why, why)},這個平台組這次不合併、照逐支跑", file=sys.stderr)
             # 記帳的原因不經 _CHOICE_MERGE_BASE_WHY 換字(那張表只管印字);「N 支對不到……」帶數字,一律記成「對不到名字」(第二段計劃 做法 3)
             return _kill_merge_off(mg, c.plat, "合併基準:" + ("對不到名字" if why.endswith("對不到結果檔裡的名字") else why), quiet=True)
+        if init_no_res:   # 出口統一判:移出後才通過也記(之後快篩依覆蓋選過的子集重組指令時才不會帶回被拒的腳本;第五段 r1)
+            print(f"⚠ {_kill_esc(c.plat)}:帶事件初始化腳本的合併基準不通過({_CHOICE_MERGE_NO_RESULTS_WHY}),這次合併不帶事件", file=sys.stderr)
+            mg.init_off[c.plat] = _CHOICE_MERGE_NO_RESULTS_WHY   # 之後快篩用回傳的 mcmd(不帶腳本那次組的)
+        if out:
+            shown = "、".join(_kill_esc(x) for x in out[:10]) + (f" 等 {len(out)} 支" if len(out) > 10 else "")
+            print(f"⚠ {_kill_esc(c.plat)}:合併基準有 {len(out)} 支只在一起跑時紅,移出合併道、逐支跑:{shown}", file=sys.stderr)
+            mg.isolated[c.plat] = {"lane": lane0, "n": len(out), "names": out[:20]}
         return lane, mcmd, el
     finally:
         mg.base_secs += time.monotonic() - t0
 
 
 def _kill_merge_base_run(mg, c, sh, lane, nf, cap, init):
-    """跑一次合併基準(帶或不帶事件初始化腳本)→ (合併指令, 耗時, 類, 原因)。被第一個訊號收掉 → 丟 _KillHalt。"""
+    """跑一次合併基準(帶或不帶事件初始化腳本)→ (合併指令, 耗時, 類, 原因, 失敗名單, 對不到的紅案例);後兩項只在有失敗時有東西
+    (_choice_merge_classify 的 failed、stray;第五段計劃做法 1)。被第一個訊號收掉 → 丟 _KillHalt。"""
     mcmd = _choice_merge_cmd(c.run_cmd, sh, lane, nf, init=init)
     _choice_merge_clear(sh["rdir"])
     rc, tail, el, to = _kill_run(mcmd, c.run_dir, cap, merge=mg)
     c.mstate["r"] = int(time.time())
     if mg.interrupted:   # 合併基準被第一個訊號收掉:這次不合併,接著停
         raise _KillHalt()
-    kind, why, _cnt = _choice_merge_classify(rc, tail, to, sh["rdir"], lane, sh["tq"])
-    return mcmd, el, kind, why
+    bad, stray = [], []
+    kind, why, _cnt = _choice_merge_classify(rc, tail, to, sh["rdir"], lane, sh["tq"], failed=bad, stray=stray)
+    return mcmd, el, kind, why, bad, stray
 
 
 def _kill_merge_halt_check(mg, c):
@@ -30174,14 +30210,21 @@ def _kill_merge_trip(mg, plat, n, why):
     print(f"⚠ {_kill_esc(plat)}:合併連續 {n} 次沒跑乾淨(最後一次:{why}),這次剩下的改逐支", file=sys.stderr)
 
 
-def _kill_merge_emit(c, chunk, restored, tail, nf):
-    """快篩通過:這個壞法每條配方交一列。單支基準不綠的照逐支那段交 abort(不交 survived);其餘交 survived,
-    還原後修改時間沒錯開(restored 為 False)照逐支那段記弱證據。"""
+def _kill_merge_emit(c, chunk, restored, tail, nf, lane):
+    """快篩通過:這個壞法每條配方交一列。單支基準不綠的照逐支那段交 abort(不交 survived);單支基準綠卻不在合併道 lane 裡的(被合併基準移出的,
+    Projects/選擇點變異加速第五段_計劃 做法 3:它們沒在這次快篩裡跑)不交列、回傳給呼叫端交逐支流程補跑;其餘交 survived,
+    還原後修改時間沒錯開(restored 為 False)照逐支那段記弱證據。→ 要逐支補跑的配方清單(照原排序)。
+    認「被移出」用「單支綠而不在合併道」而不讀 mg.isolated 的名單:那份只留前 20 支(治理帳用),名單長時會漏補跑、把沒跑的記成存活。"""
+    back, in_lane = [], set(lane)
     for r in chunk:
-        b_rc, b_tail, _b_el, b_to, _bu = c.baselines[_run_cmd_expand(c.run_cmd, _kill_method_name(r.get("test", ""), c.pdata), name_filter=nf)]
+        method = _kill_method_name(r.get("test", ""), c.pdata)
+        b_rc, b_tail, _b_el, b_to, _bu = c.baselines[_run_cmd_expand(c.run_cmd, method, name_filter=nf)]
         if b_to or b_rc != 0:
             c.results.append({**r, "platform": c.plat, "verdict": "abort", "detail": f"baseline 非綠(rc={b_rc})", "tail": b_tail[-200:],
                               "fail_excerpt": _kill_fail_excerpt(b_tail, c.wt)})
+            continue
+        if method not in in_lane:
+            back.append(r)
             continue
         res = {**r, "platform": c.plat, "verdict": "survived", "tail": b_tail[-200:]}
         if not restored:
@@ -30192,6 +30235,7 @@ def _kill_merge_emit(c, chunk, restored, tail, nf):
                       "這些結果記成弱證據", file=sys.stderr)
         _kill_res_excerpts(res, "", tail, c.wt)
         c.results.append(res)
+    return back
 
 
 def _kill_merge_screen(mg, c, chunk, lane, mcmd, m_el, nf):
@@ -30199,9 +30243,11 @@ def _kill_merge_screen(mg, c, chunk, lane, mcmd, m_el, nf):
     套壞法交 _kill_merge_apply;開快篩前看停止旗標;被第一個訊號收掉 → 丟掉、停。
     c.merge_failed、c.merge_back:這個壞法逐支排序用的兩份名單(一開頭都清空;有失敗時 merge_failed 由 classify 照結果檔填;沒跑乾淨時兩份照輸出的事件行填,
     merge_failed 是紅層、merge_back 是掛住層加通過層,第四段計劃做法 2;_kill_merge_iter 拿來排逐支順序);mg.kinds 記這個壞法在這個平台組的快篩結果
-    (Projects/選擇點變異加速第二段_計劃 做法 1)。"""
+    (Projects/選擇點變異加速第二段_計劃 做法 1)。
+    c.merge_solo:"pass" 時這個壞法要逐支補跑的配方(測試被合併基準移出合併道的那幾條;第五段計劃做法 3),_kill_merge_iter 接著交出;
+    有補跑列的壞法不加進 mg.survived(判法記 single)。"""
     r0 = chunk[0]
-    c.merge_failed, c.merge_back = [], []   # 兩份名單都先清(套不上提早回 single 時不沿用上一個壞法的;第四段計劃做法 2)
+    c.merge_failed, c.merge_back, c.merge_solo = [], [], []   # 兩份名單都先清(套不上提早回 single 時不沿用上一個壞法的;第四段計劃做法 2)
     target, why = _kill_merge_apply(c, r0, lane, nf)
     if why:
         return why
@@ -30231,8 +30277,9 @@ def _kill_merge_screen(mg, c, chunk, lane, mcmd, m_el, nf):
     _kill_merge_breaker(mg, c.plat, kind, counts, why)
     if kind != "pass":
         return "single"
-    _kill_merge_emit(c, chunk, restored, tail, nf)
-    mg.survived.setdefault(c.plat, set()).add(r0.get("group"))
+    c.merge_solo = _kill_merge_emit(c, chunk, restored, tail, nf, lane)
+    if not c.merge_solo:
+        mg.survived.setdefault(c.plat, set()).add(r0.get("group"))
     return "pass"
 
 
@@ -30288,6 +30335,8 @@ def _kill_merge_iter(mg, c):
             return
         if how == "single":
             yield from _kill_merge_failed_first(c, chunk)
+        elif how == "pass":   # 快篩通過:被合併基準移出的那幾條交逐支流程補跑(第五段計劃做法 3)
+            yield from c.merge_solo
 
 
 def _kill_merge_failed_first(c, chunk):
@@ -81965,7 +82014,9 @@ def _choice_kill_report(kr, res, rr, at_sha, carried, nu, left, done, max_mutant
               merge_trips={q: n for q, n in (getattr(mg, "trips", None) or {}).items() if n},
               merge_reopen={q: n for q, n in (getattr(mg, "reopen", None) or {}).items() if n},
               # 第四段計劃做法 1:帶事件腳本的合併基準不通過、不帶重試通過的平台與原因
-              merge_init_off=dict(getattr(mg, "init_off", None) or {}))
+              merge_init_off=dict(getattr(mg, "init_off", None) or {}),
+              # 第五段計劃做法 5:合併基準有失敗、移出紅的測試後合併的平台({平台: {lane, n, names}});沒有移出的平台不出現
+              merge_isolated={q: dict(v) for q, v in (getattr(mg, "isolated", None) or {}).items()})
     # 逐測試覆蓋(Projects/選擇點存活回指條款_計劃 範圍 4);沒有 cov_fields 的呼叫端(測試的假批次)記 off
     cf = getattr(kr, "cov_fields", None)
     rx.update(cf() if cf is not None else {"cov": "off", "cov_secs": 0, "cov_skipped": 0, "cov_selected": 0, "cov_full": 0})
