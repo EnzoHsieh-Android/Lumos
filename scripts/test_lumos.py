@@ -149290,7 +149290,7 @@ def t_choice_samples_batch3():
     tables, probs = kp.choice_tables(_choice_real_cat().read_text(encoding="utf-8"))
     check("S5 真型錄讀得懂", not probs, str(probs)[:300])
     have = {r["id"] for r in tables["choice"]} & _CB3_IDS
-    # Android 批 S12:型錄有第五批的列、choice-batch5.kt 缺它的 HIT 或標記錯 → 不算第三批的問題;第三批自己的、整份掃描失敗照算
+    # 第五批 S12:型錄有第五批的列、choice-batch5.kt 缺它的 HIT 或標記錯 → 不算第三批的問題;第三批自己的、整份掃描失敗照算
     fake = [("C-56", "樣本沒有這一列的 HIT"), ("C-60", "樣本 choice-batch5.kt 第 3 行標 HIT,規則沒有節點從這一行開始"),
             ("C-40", "樣本沒有這一列的 HIT"), ("<choice-samples>", "選擇點規則掃樣本跑不起來")]
     check("S12 第五批的樣本問題不算第三批的、第三批自己的與整份掃描失敗照算",
@@ -149320,7 +149320,7 @@ def t_choice_samples_batch3():
 
 def _cb3_s5_filter(probs, have):
     """樣本核對的問題 → 只留第三批的:出在 choice-batch3.kt 的、列號是表裡還在的 C-38 到 C-55(have 已跟 _CB3_IDS 取交集),或整份掃描跑不起來。
-    Android 批([[Projects/選擇點表Android業務寫法_計劃]] S12):第五批的列(C-56 起)缺 HIT 或標記錯不紅在這支。"""
+    第五批([[Projects/選擇點表Android業務寫法_計劃]] S12):第五批的列(C-56 起)缺 HIT 或標記錯不紅在這支。"""
     return [x for x in probs if "choice-batch3.kt" in x[1] or x[0] in have & _CB3_IDS or x[0] == "<choice-samples>"]
 
 
@@ -149836,11 +149836,11 @@ def t_choice_rule_shape_batch3():
         check("S11 判準本身:作用域列判成要包(往下 has 加 precedes)", need_any, str(mine))
 
 
-# ── 選擇點表 Android 批(第五批;[[Projects/選擇點表Android業務寫法_計劃]])──
+# ── 選擇點表第五批(Android 業務寫法;[[Projects/選擇點表Android業務寫法_計劃]])──
 # 判準來源:計劃〈預期值表〉S1–S7、S9、S10 各列(輸入照抄、預期照抄)。S1–S4 測 lumos 這一側:規則文字寫在測試裡、列是合成的(撤列不會讓它們紅);
-# 規則本身該不該命中由 S5 讀真規則與真樣本核對。這批的列從型錄出處欄標了「Android 批」的列讀,不寫死列號(計劃 S5;撤列、改號都不用改這裡)。
+# 規則本身該不該命中由 S5 讀真規則與真樣本核對。這批的列號照前幾批(_CB2_IDS、_CB3_IDS)用固定常數 _CB5_IDS;撤列時跟表取交集跳過。
 _CB5_SKIP = "本機沒有 ast-grep,真掃描那半跳過;CI 裝了 0.51.1 會跑預期值表逐列"
-_CB5_MARK = "Android 批"   # 型錄〈選擇點表〉這批每列的出處欄都帶這幾個字
+_CB5_IDS = {f"C-{i}" for i in range(56, 72)}   # 第五批上線的列號(計劃範圍 1 的順序)
 _CB5_RULES = {
     "saveable": "id: C-56\nlanguage: kotlin\nrule:\n  kind: simple_identifier\n  regex: '^rememberSaveable$'\n  nthChild: 1\n",
     "filter": "id: C-19\nlanguage: kotlin\nrule:\n  kind: navigation_suffix\n  regex: '^(\\?\\.|\\.)\\s*filter$'\n",
@@ -149859,8 +149859,8 @@ for _k, _rid, _n, _c in _CB5_NAMES:
 
 
 def _cb5_ids(rows):
-    """表裡這批的列號(出處欄標了「Android 批」的列)。"""
-    return {r["id"] for r in rows if _CB5_MARK in r["source"]}
+    """表裡還在的第五批列號(_CB5_IDS 跟表取交集)。"""
+    return {r["id"] for r in rows} & _CB5_IDS
 
 
 def _cb5_one(src, ln, row, key):
@@ -149869,7 +149869,7 @@ def _cb5_one(src, ln, row, key):
 
 
 def t_choice_points_batch5_saveable():
-    """[Android 批 S1] 不帶具名引數、帶尾隨 lambda 的 `rememberSaveable { … }`、`rememberSaveable(k1) { … }` → 識別字換成 `remember`(錨點「運算元起始」);
+    """[第五批 S1] 不帶具名引數、帶尾隨 lambda 的 `rememberSaveable { … }`、`rememberSaveable(k1) { … }` → 識別字換成 `remember`(錨點「運算元起始」);
     檔頭單獨或萬用 import `androidx.compose.runtime.saveable` 的 rememberSaveable、沒有 import remember 時補 `import androidx.compose.runtime.remember`
     (兄弟寫法與原寫法不同套件:檔頭還不能用兄弟寫法就補),已有那行或用 `androidx.compose.runtime.*` 時不補。另釘舊列行為不變:同套件的列
     (C-19 那種 Flow 列)檔頭逐一 import 原寫法時照舊補;沒有任何 import、或只有上層套件萬用 import `kotlinx.coroutines.*` 時照舊不補(集合版本)。
@@ -149907,8 +149907,29 @@ def t_choice_points_batch5_saveable():
         check(f"S1 舊列不變:{label}", bool(got) is want and (not want or "import kotlinx.coroutines.flow.filterNot" in got[0].get("new", "")), str(got)[:300])
 
 
+def t_choice_points_batch5_also_edges():
+    """[第五批 S1 邊角,代碼審 r1 F3、F4] 釘住 _choice_also 現在的兩個取捨行為(改了要有意識地改這支):
+    ①檔頭用別名 import 原寫法(`import kotlinx.coroutines.flow.filter as flowFilter`)時,比對前先剝掉別名,當成逐一 import 了原寫法 → Flow 列
+    照同套件規則補 `import kotlinx.coroutines.flow.filterNot`(剝別名之前整行含別名比不上、不補);②計劃〈天花板〉第 6 條:檔頭有無關的萬用 import
+    (`import java.util.*`)時,集合的 `xs.filter` 也被當成「原寫法從別套件 import 進來」→ 補 Flow 的 import;rememberSaveable 列同理會補。
+    對照:沒有任何 import 時照舊不補(t_choice_points_batch5_saveable)。判準來源:代碼審 r1 通才席 g1、g2 與整合席 i4 實跑的回傳值;計劃〈天花板〉第 6 條。
+    翻紅釘:拿掉剝別名 → ①紅;萬用 import 不算原寫法出處 → ②紅。"""
+    flt = _cb2_row("C-19", "API", "方法名", ["filterNot"], imp="kotlinx.coroutines.flow.filterNot")
+    sav = _cb2_row("C-56", "API", "運算元起始", ["remember"], imp="androidx.compose.runtime.remember")
+    for label, row, key, body, imps, want in (
+            ("別名 import 原寫法 `filter as flowFilter` → 剝掉別名、照同套件規則補", flt, "filter", "xs.filter { it > 0 }",
+             "import kotlinx.coroutines.flow.filter as flowFilter\n", "import kotlinx.coroutines.flow.filterNot"),
+            ("無關的萬用 import `java.util.*` → 集合的 filter 也補 Flow 的 import(天花板第 6 條)", flt, "filter", "xs.filter { it > 0 }",
+             "import java.util.*\n", "import kotlinx.coroutines.flow.filterNot"),
+            ("無關的萬用 import `java.util.*` → rememberSaveable 也補 remember", sav, "saveable", 'var a by rememberSaveable { mutableStateOf("") }',
+             "import java.util.*\n", "import androidx.compose.runtime.remember")):
+        src = _choice_wrap(f"        {body}\n", imps + "\n")
+        ln = _cb3_ln(src, f"        {body}")
+        got = _cb5_one(src, ln, row, key).get("also") or []
+        check(f"S1 邊角:{label}", len(got) == 1 and got[0].get("new") == imps + want + "\n", str(got)[:300])
+
 def t_choice_points_batch5_enums():
-    """[Android 批 S2] `OnConflictStrategy.REPLACE`、`IGNORE`、`ABORT`、`ExistingWorkPolicy.KEEP`、`REPLACE`、`APPEND_OR_REPLACE`、
+    """[第五批 S2] `OnConflictStrategy.REPLACE`、`IGNORE`、`ABORT`、`ExistingWorkPolicy.KEEP`、`REPLACE`、`APPEND_OR_REPLACE`、
     `ExistingPeriodicWorkPolicy.KEEP`、`UPDATE`、`CANCEL_AND_REENQUEUE` 照方法名錨點分別換成 `IGNORE`、`REPLACE`、`IGNORE`、`REPLACE`、`KEEP`、`KEEP`、
     `UPDATE`、`KEEP`、`UPDATE`,型別名照留、不補 import。判準來源:計劃預期值表 S2 四列與 S2 條款(Room、WorkManager 官方 API 文件)。
     翻紅釘:方法名錨點改成換整個節點 → 型別名不見、每條紅。"""
@@ -149937,7 +149958,7 @@ def t_choice_points_batch5_enums():
 
 
 def t_choice_points_batch5_bools():
-    """[Android 批 S3] `popUpTo(…) { inclusive = true }`、`popBackStack(r, inclusive = false)`、`popBackStack(r, inclusive = true)`、
+    """[第五批 S3] `popUpTo(…) { inclusive = true }`、`popBackStack(r, inclusive = false)`、`popBackStack(r, inclusive = true)`、
     `launchSingleTop = true`、`launchSingleTop = false` → 那個布林字面值換成相反值,其餘原樣(錨點「運算元起始」換整個字面值節點)。
     判準來源:計劃預期值表 S3 三列與 S3 條款(官方 Navigation back stack)。翻紅釘:運算元起始改成蓋掉整個引數或整個賦值 → `inclusive = ` 不見、紅。"""
     cases = (("incl_t", "C-60", "false", 'n.navigate("home") { popUpTo("login") { inclusive = true } }', 'n.navigate("home") { popUpTo("login") { inclusive = false } }'),
@@ -149951,7 +149972,7 @@ def t_choice_points_batch5_bools():
 
 
 def t_choice_points_batch5_result():
-    """[Android 批 S4] `doWork` 本體裡的 `return Result.retry()`、不帶引數的 `return Result.failure()` 照方法名錨點換成 `failure`、`retry`。
+    """[第五批 S4] `doWork` 本體裡的 `return Result.retry()`、不帶引數的 `return Result.failure()` 照方法名錨點換成 `failure`、`retry`。
     判準來源:計劃預期值表 S4 兩列(WorkManager ListenableWorker.Result API 文件)。翻紅釘:方法名錨點換整個節點 → `Result.` 不見、紅。"""
     src = ("package x\n\nclass W(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {\n    override suspend fun doWork(): Result {\n"
            "        if (x) return Result.retry()\n        if (y) return Result.failure()\n        return Result.success()\n    }\n}\n")
@@ -149961,7 +149982,8 @@ def t_choice_points_batch5_result():
         check(f"S4 第 {ln} 行 → `{want}`", mut.get("row") == rid and (mut.get("identity") or {}).get("new", "").strip() == want, str(mut)[:400])
 
 
-# S5 的命中與不命中(計劃 S5 條款與預期值表 S5 各列,另補 S1–S4 的命中寫法):(HIT/MISS, 列號, 樣本裡要有的片段)。只核表裡還在的列
+# S5 的命中與不命中(計劃 S5 條款與預期值表 S5 各列,另補 S1–S4 的命中寫法):(HIT/MISS, 列號, 樣本裡要有的片段)。列號寫死(同 _CB5_IDS);
+# 只核表裡還在的列,撤列時樣本標記一起拿掉、這裡跳過,改號時這張表要跟著改
 _CB5_S5_MARKS = (
     ("HIT", "C-56", 'var a by rememberSaveable { mutableStateOf("") }'), ("HIT", "C-56", "var b by rememberSaveable(k1) { mutableStateOf(0) }"),
     ("MISS", "C-56", "rememberSaveable(saver = S) {"), ("MISS", "C-56", "rememberSaveable(stateSaver = T) {"),
@@ -149994,7 +150016,7 @@ def _cb5_s5_filter(probs, have):
 
 
 def t_choice_samples_batch5():
-    """[Android 批 S5] 真規則對 Android 批樣本檔:表裡還在的每條這批規則命中該命中的、不命中不該命中的(預期值表 S5 各列:具名引數的
+    """[第五批 S5] 真規則對 第五批樣本檔:表裡還在的每條這批規則命中該命中的、不命中不該命中的(預期值表 S5 各列:具名引數的
     rememberSaveable、反方向 remember、別的型別的同名常數、popUpTo 以外的 inclusive、位置引數、`val launchSingleTop`、帶引數的 failure、
     doWork 以外與 doWork 裡區域函式的 Result、型別名不對的組合)。這批的列從出處欄讀;表裡已沒有的列號跳過、樣本檔不存在整個跳過;
     整份掃描失敗照樣算紅。判準來源:計劃 S5 條款與預期值表 S5 各列。翻紅釘:拿掉列舉列的型別名限定 → Other.REPLACE 那條紅;
@@ -150005,7 +150027,7 @@ def t_choice_samples_batch5():
     check("S5 篩法:第三批的問題不算這批的;這批自己的、整份掃描失敗照算", _cb5_s5_filter(fake, {"C-56"}) == fake[1:], str(_cb5_s5_filter(fake, {"C-56"})))
     smp = kp.CHOICE / "samples" / "choice-batch5.kt"
     if not smp.is_file():
-        raise _SrcOnly("Android 批樣本檔不在(整批撤掉了),這段跳過")
+        raise _SrcOnly("第五批樣本檔不在(整批撤掉了),這段跳過")
     tables, probs = kp.choice_tables(_choice_real_cat().read_text(encoding="utf-8"))
     check("S5 真型錄讀得懂", not probs, str(probs)[:300])
     have = _cb5_ids(tables["choice"])
@@ -150019,12 +150041,12 @@ def t_choice_samples_batch5():
     if not sg:
         raise _SrcOnly("本機沒有 ast-grep,樣本只核了標記;CI 裝了 0.51.1 會跑真規則")
     bad = _cb5_s5_filter(kp.choice_sample_problems(sg, tables), have)
-    check("S5 Android 批樣本:每個 HIT 都中、每個 MISS 都沒中,表裡還在的這批每列都有 HIT", bad == [], str(bad)[:400])
+    check("S5 第五批樣本:每個 HIT 都中、每個 MISS 都沒中,表裡還在的這批每列都有 HIT", bad == [], str(bad)[:400])
 
 
 def _cb5_saveable_listed(text, rows):
     """S6 那一項:表裡有 rememberSaveable 那一列(候選壞法是 `remember`)時 → (True, 問題清單):〈選擇點表〉說明段「第二批(C-32 起」開頭那一段的
-    「不收:」清單不准再列 rememberSaveable、要有一行以「Android 批翻案:」開頭。表裡沒有那一列 → (False, [])(撤列後這一項跳過)。"""
+    「不收:」清單不准再列 rememberSaveable、要有一行以「第五批翻案:」開頭。表裡沒有那一列 → (False, [])(撤列後這一項跳過)。"""
     if not any(r["candidates"] == ["remember"] for r in rows):
         return False, []
     text = "\n" + text
@@ -150039,30 +150061,30 @@ def _cb5_saveable_listed(text, rows):
         out.append("第二批那段沒有「不收:」清單")
     elif "rememberSaveable" in para.split("不收:", 1)[1]:
         out.append("第二批那段的「不收:」清單還列著 rememberSaveable")
-    if not any(x.startswith("Android 批翻案:") for x in sec):
-        out.append("沒有以「Android 批翻案:」開頭的一行")
+    if not any(x.startswith("第五批翻案:") for x in sec):
+        out.append("沒有以「第五批翻案:」開頭的一行")
     return True, out
 
 
 def t_choice_table_batch5():
-    """[Android 批 S6] check.py 認得 Android 批列(類別 API,錨點方法名與運算元起始;運算元起始帶 import、候選是布林字面值的都認得);〈統計〉選擇點表
+    """[第五批 S6] check.py 認得 第五批列(類別 API,錨點方法名與運算元起始;運算元起始帶 import、候選是布林字面值的都認得);〈統計〉選擇點表
     列數等於表裡實際列數;表裡還有 rememberSaveable 那一列時,「第二批(C-32 起」那段的「不收:」清單不列 remember↔rememberSaveable、有一行以
-    「Android 批翻案:」開頭(撤掉那一列後這一項跳過)。判準來源:計劃預期值表 S6 一列與 S6 條款。翻紅釘:第二批那段加回 rememberSaveable → 真型錄那條紅;
+    「第五批翻案:」開頭(撤掉那一列後這一項跳過)。判準來源:計劃預期值表 S6 一列與 S6 條款。翻紅釘:第二批那段加回 rememberSaveable → 真型錄那條紅;
     拿掉翻案那行 → 也紅。"""
     kp = _ktpack()
-    extra = ("| C-3 | API | `api.yml` rememberSaveable | 運算元起始 | `remember` | (無) | `androidx.compose.runtime.remember` | D-13 | 存不存 | 測試 Android 批 |\n"
-             "| C-4 | API | `api.yml` inclusive | 運算元起始 | `false` | (無) | (無) | D-41 | 返回 | 測試 Android 批 |\n"
-             "| C-5 | API | `api.yml` OnConflictStrategy.REPLACE | 方法名 | `IGNORE` | (無) | (無) | — | 衝突 | 測試 Android 批 |\n")
+    extra = ("| C-3 | API | `api.yml` rememberSaveable | 運算元起始 | `remember` | (無) | `androidx.compose.runtime.remember` | D-13 | 存不存 | 測試 |\n"
+             "| C-4 | API | `api.yml` inclusive | 運算元起始 | `false` | (無) | (無) | D-41 | 返回 | 測試 |\n"
+             "| C-5 | API | `api.yml` OnConflictStrategy.REPLACE | 方法名 | `IGNORE` | (無) | (無) | — | 衝突 | 測試 |\n")
     tables, probs = kp.choice_tables(_CB2_SYN_CAT.format(retired="(無)", extra=extra), rules_dir=False)
     got = [(r["id"], r["anchor"], r["candidates"], r["import"]) for r in tables["choice"]]
-    check("S6 合成型錄的 Android 批形狀(運算元起始帶 import、布林候選、方法名)→ 認得、不擋",
+    check("S6 合成型錄的 第五批形狀(運算元起始帶 import、布林候選、方法名)→ 認得、不擋",
           not probs and ("C-3", "運算元起始", ["remember"], "androidx.compose.runtime.remember") in got and ("C-4", "運算元起始", ["false"], None) in got
           and ("C-5", "方法名", ["IGNORE"], None) in got, f"{probs} {got}")
     real = _choice_real_cat().read_text(encoding="utf-8")
     t_real, probs = kp.choice_tables(real)
-    check("S6 真型錄讀得懂(含 Android 批列)", not probs, str(probs)[:300])
+    check("S6 真型錄讀得懂(含 第五批列)", not probs, str(probs)[:300])
     b5 = [r for r in t_real["choice"] if r["id"] in _cb5_ids(t_real["choice"])]
-    check("S6 表裡的 Android 批列類別都是 API、錨點是方法名或運算元起始",
+    check("S6 表裡的 第五批列類別都是 API、錨點是方法名或運算元起始",
           all(r["category"] == "API" and r["anchor"] in ("方法名", "運算元起始") for r in b5), str([(r["id"], r["category"], r["anchor"]) for r in b5]))
     mstat = _re_mod.search(r"^- 選擇點表:(\d+) 列", real, _re_mod.M)
     check("S6 〈統計〉選擇點表列數等於表裡實際列數", mstat is not None and int(mstat.group(1)) == len(t_real["choice"]),
@@ -150072,19 +150094,19 @@ def t_choice_table_batch5():
     on, bad = _cb5_saveable_listed(syn_bad, sav)
     check("S6 判法:有 rememberSaveable 列、不收清單還寫著、沒有翻案行 → 兩項都報", on and len(bad) == 2, str(bad))
     syn_ok = ("## 選擇點表\n\n第二批(C-32 起,x):說明,舊理由提到 rememberSaveable。不收:`launch`↔`async`。\n\n"
-              "Android 批翻案:`rememberSaveable` 原本列在上一段。\n\n## 乾節點規則\n")
+              "第五批翻案:`rememberSaveable` 原本列在上一段。\n\n## 乾節點規則\n")
     on, bad = _cb5_saveable_listed(syn_ok, sav)
     check("S6 判法:不收清單拿掉、有翻案行 → 不報(「不收:」之前提到不算)", on and bad == [], str(bad))
     on, bad = _cb5_saveable_listed(syn_bad, [_cb2_row("C-19", "API", "方法名", ["filterNot"])])
     check("S6 判法:rememberSaveable 列撤掉 → 這一項跳過", not on and bad == [], str(bad))
     on, bad = _cb5_saveable_listed(real, t_real["choice"])
     if on:
-        check("S6 真型錄有 rememberSaveable 列:第二批那段的不收清單沒有它、有「Android 批翻案:」那一行", bad == [], str(bad))
+        check("S6 真型錄有 rememberSaveable 列:第二批那段的不收清單沒有它、有「第五批翻案:」那一行", bad == [], str(bad))
 
 
-# 加入 Android 批列之前(2026-12-01,實作第一步)跑出來的第一版六支樣本檔挑法:(檔, 行, 狀態, 列, 樣板, new_sha, 有沒有補 import);第三批 S7 的做法,
-# 但六支檔每一行都收(第二、三批已上線,加入前的結果就含它們;六支檔沒有 Android 批的語法,_CB5_S7_SKIP 是防日後樣本改了)。逐筆抄成字面常數、
-# 不引用 _CB3_S7_PIN(第三批的釘值改了,這份照 Android 批加入前的結果不動)。
+# 加入 第五批列之前(2026-12-01,實作第一步)跑出來的第一版六支樣本檔挑法:(檔, 行, 狀態, 列, 樣板, new_sha, 有沒有補 import);第三批 S7 的做法,
+# 但六支檔每一行都收(第二、三批已上線,加入前的結果就含它們;六支檔沒有 第五批的語法,_CB5_S7_SKIP 是防日後樣本改了)。逐筆抄成字面常數、
+# 不引用 _CB3_S7_PIN(第三批的釘值改了,這份照 第五批加入前的結果不動)。
 _CB5_S7_PIN = (
     ('arid.kt', 6, 'arid', None, None, None, False), ('arid.kt', 7, 'arid', None, None, None, False), ('arid.kt', 8, 'arid', None, None, None, False),
     ('arid.kt', 9, 'arid', None, None, None, False), ('arid.kt', 10, 'mutant', 'C-18', 'delete', 'f284f804e6fd94bb', False),
@@ -150144,7 +150166,7 @@ _CB5_S7_SKIP = r"rememberSaveable|OnConflictStrategy|ExistingWorkPolicy|Existing
 
 
 def t_choice_points_batch5_stable():
-    """[Android 批 S7] Android 批列加入後,第一版六支樣本檔(choice.kt、arid.kt、chain.kt、error.kt、multibyte.kt、nested.kt)每一行挑出跟加入前相同的
+    """[第五批 S7] 第五批列加入後,第一版六支樣本檔(choice.kt、arid.kt、chain.kt、error.kt、multibyte.kt、nested.kt)每一行挑出跟加入前相同的
     壞法(狀態、列、樣板、new_sha 與有沒有補 import 都相同;加入前的結果在實作第一步跑一次、釘在 _CB5_S7_PIN)。判準來源:計劃預期值表 S7。
     翻紅釘:_choice_also 不同套件分支吃到同套件的列 → 有補 import 的那格變了、紅;新規則誤命中舊樣本 → 列或樣板變了、紅。"""
     m, tables = _choice_tables_ip()
@@ -150165,11 +150187,11 @@ def t_choice_points_batch5_stable():
             mu = ent["mutant"] or {}
             got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha"), bool(mu.get("also"))))
     diff = [x for x in got if x not in _CB5_S7_PIN] + [x for x in _CB5_S7_PIN if x not in got]
-    check(f"S7 第一版六支樣本的 {len(_CB5_S7_PIN)} 行:挑法跟 Android 批加入前釘下的相同", not diff and len(got) == len(_CB5_S7_PIN), str(diff)[:500])
+    check(f"S7 第一版六支樣本的 {len(_CB5_S7_PIN)} 行:挑法跟 第五批加入前釘下的相同", not diff and len(got) == len(_CB5_S7_PIN), str(diff)[:500])
 
 
 def t_choice_batch5_rule_output():
-    """[Android 批 S9] 往上超過兩層的 Android 批規則直接用 ast-grep 掃合成輸入(不走批次掃描):inclusive = true 那一條掃 `popUpTo` 巢狀 200 層、每層一個
+    """[第五批 S9] 往上超過兩層的 第五批規則直接用 ast-grep 掃合成輸入(不走批次掃描):inclusive = true 那一條掃 `popUpTo` 巢狀 200 層、每層一個
     `inclusive = true`;Result.retry() 那一條掃 doWork 裡 500 行 `if (c == i) return Result.retry()`。有雙重否定時輸出各不超過 1MB,命中跟同一條規則
     拿掉雙重否定時相同;正面寫的輸出至少 10 倍(不然雙重否定沒有在守東西)。表裡沒有那一列時那一列跳過、兩列都沒有整段跳過。
     判準來源:計劃預期值表 S9(Systems/kotlin規則包 正面關聯規則輸出爆量的 PITFALL)。翻紅釘:拿掉 inclusive 或 Result 那條的雙重否定 → 輸出數十 MB、紅。"""
@@ -150218,7 +150240,7 @@ def t_choice_batch5_rule_output():
 
 
 def t_choice_rule_shape_batch5():
-    """[Android 批 S10] 真 api.yml 的 Android 批每一條規則:用到往下找(has/precedes)或 inside 往上超過兩層的,`rule:` 頂層必須是 not: {not: …}、別處
+    """[第五批 S10] 真 api.yml 的 第五批每一條規則:用到往下找(has/precedes)或 inside 往上超過兩層的,`rule:` 頂層必須是 not: {not: …}、別處
     不准再有雙重否定;這批 16 條都用到 has,預期全部要包。這批的列從型錄出處欄讀;規則檔裡一條這批規則都沒有時整段跳過(撤列)。
     判準來源:計劃 S10 條款與預期值表 S10(Systems/kotlin規則包 雙重否定形狀那條 WHY)。翻紅釘:任一條拿掉雙重否定 → 那一條紅。"""
     kp = _ktpack()
@@ -150232,7 +150254,7 @@ def t_choice_rule_shape_batch5():
             docs[m.group(1)] = doc
     mine = sorted((r for r in docs if r in ids), key=lambda r: int(r[2:]))
     if not mine:
-        raise _SrcOnly("api.yml 裡沒有 Android 批規則(整批撤掉了),這段跳過")
+        raise _SrcOnly("api.yml 裡沒有 第五批規則(整批撤掉了),這段跳過")
     for rid in mine:
         need, top, other = _cb3_rule_shape(docs[rid])
         check(f"S10 {rid} 用到往下找 → 判成要包、rule 頂層包 not: {{not: …}}、別處沒有雙重否定", need and top and not other, docs[rid][-300:])
