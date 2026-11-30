@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-10
-updated: 2026-11-28
+updated: 2026-11-30
 self_audit: gpt-5.6-sol/2026-10-07
 about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
 responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯三處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
@@ -79,6 +79,7 @@ summary: |-
   WHY:_kill_target 擋 .git 的那一道一般的 guard kill(合約配方、人裁臨時配方)也吃:配方的 file 落在工作樹的 .git 底下(含 .GIT 變體)記 error「file 落在工作樹的 .git 底下」、不寫檔;還原後讀回修改時間抽成 _kill_mtime_settle,_kill_revert 的後半與合批編譯直接寫回原文那條路共用 [出處:代碼審 code-選擇點存活回指第三段 r1 通才圖譜鏡頭、架構對齊 #1] [因:寫進版控資料會讓隔離工作樹壞掉;兩份讀回寫法會分岔] [test:t_kill_target_git_shared] [test:t_kill_mtime_settle_shared]
   WHY:choice-kill --only 改成可給多次(同 choice-layer --redo 的 append 加 _choice_loc_parse),收成 (檔, 行) 集合;每行不受守的測試沒變不重跑限制、先全驗(壞的全部列出再 rc 2、一個壞法都不跑)、已放行的行只印那一行、壞法數超過 --max-mutants 照截但 stderr 印截掉幾個(截與提示在 _choice_kill_add_todo) [出處:[[Projects/選擇點存活處置提速_計劃]] 做法 2;實驗專案批 4b 補 66 筆測試人手驗紅約 70 分鐘] [因:補測試的代理補完一批就一次驗、殺掉直接記帳,不必人手套壞法也不必最後整批重跑] [不選:逗號串成一個參數(跟 --redo 兩種寫法);驗到壞行就停(漏報後面的壞行要來回多次)] [test:t_choice_kill_only_multi]
   WHY:合併基準有失敗時移出紅的測試、剩下的再跑合併基準:_kill_merge_base 在結果是「有失敗」、紅案例全都對得到合併道(_choice_merge_classify 的 stray 出參為空;failed 與 stray 兩份出參由 _choice_merge_fail_lists 填)、移掉後還剩 2 支以上時移出並重跑(最多 _CHOICE_MERGE_ISOLATE_ROUNDS 次;上限取第一次的上限與剩下總時限的小者;帶不帶事件腳本照第一次最後用的;每次之前 hk.between),通過就回傳移出後的合併道與通過那次的指令與耗時、記 mg.isolated、印一行到標準錯誤;不帶腳本的 init_off 改在出口統一判;快篩通過時 _kill_merge_emit 把「單支綠卻不在合併道」的配方回傳、_kill_merge_iter 接著交逐支流程補跑,有補跑列的壞法不進 mg.survived(judged single) [出處:[[Projects/選擇點變異加速第五段_計劃]];2026-11-28 使用者裁;實驗專案批 4b 83 個壞法整組退回逐支] [因:一起跑才紅的多半是順序相依的受害者,只拖慢它們自己,不該讓整組失去合併] [不選:整組逐支(原做法);找干擾源(要跑多種順序,比逐支慢);讀 mg.isolated 名單判誰要補跑(只留前 20 支,名單長時會漏補跑、把沒跑的記成存活)] [test:t_choice_kill_merge_isolate_failing] [test:t_choice_kill_merge_isolate_solo]
+  WHY:逐測試覆蓋續跑快取資料夾改用程式內容指紋命名(_choice_cov_key:ls-tree 的模式、編號、路徑(列樹與解析走跟 _e2e_fingerprint 共用的 _ls_tree_items,時限 120 秒),扣掉 _choice_cov_key_excluded 的 docs/、governance/ 與 repo 根 .lumos/ 非 config.json 的檔,格式與雜湊走 _tree_items_hash,同 _e2e_fingerprint),清舊資料夾搬進 _choice_cov_dir(只在開覆蓋時);快取檔超過 _CHOICE_COV_TTL_SECS(24 小時)不沿用(_choice_cov_fresh);全部命中時分析上限加一次完整編譯(_choice_cov_analyze_cap);run 那筆多 cov_cached [出處:[[Projects/選擇點覆蓋快取看內容_計劃]];實測 2026-11-29 實驗專案批 4b cov_secs 2259、只提交卷證就整份重量] [因:資料夾綁提交編號,只改卷證或筆記也讓 752 個快取檔作廢重量 38 分鐘;命中會連乾淨樹上是綠的基準一起沿用,所以要期限] [不選:沿用 _choice_tree_oids(不給模式、不給符號連結與子模組編號,一個符號連結就讓指紋算不出);直接重用簿記清單當排除(意思是不讓代碼審留痕失效,跟覆蓋不變不等價)] [test:t_choice_cov_dir_content_key]
 related:
   - "[[Projects/guard殺傷力驗證_計劃]]"
   - "[[Systems/check-t-sentinel]]"

@@ -1,0 +1,755 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/選擇點覆蓋快取看內容_計劃.md b/docs/lumos-toolchain-knowledge/Projects/選擇點覆蓋快取看內容_計劃.md
+new file mode 100644
+index 000000000..b4fcfaeb6
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/選擇點覆蓋快取看內容_計劃.md
+@@ -0,0 +1,115 @@
++---
++type: project
++status: doing
++created: 2026-11-29
++updated: 2026-11-29
++tags:
++  - type/project
++  - status/doing
++  - scope/guards-gates
++lands_in:
++  - Systems/guard-kill
++related:
++  - "[[Projects/選擇點存活回指條款_計劃]]"
++  - "[[Projects/選擇點存活處置提速_計劃]]"
++---
++# 選擇點覆蓋快取看內容_計劃
++
++## 白話
++
++choice-kill 在 Android 平台開覆蓋時,開跑前要每支守的測試單獨跑一次、記下它經過哪幾行(逐測試覆蓋),之後每個壞法只跑經過那一行的條款測試。逐測試覆蓋有續跑快取:每支測試一份 `.exec`,檔名由平台、測試名、那支測試檔的物件編號算出,本來就看內容;但整份快取放在 `choice-cov/<被讀版本的提交編號>/` 底下,提交編號一變就換一個空資料夾、全部重量。
++
++實驗專案批 4b 2026-11-29 重跑 82 個壞法花 5511 秒,其中逐測試覆蓋 `cov_secs` 2259 秒;開跑前那個提交只加了審查卷證與治理帳、一行程式都沒改,752 個快取檔(78MB)全部作廢重量。
++
++使用者 2026-11-29 先問「怎麼沒加速的感覺」,看了量測後裁「照這個方向」:**快取資料夾改用「這次所有程式相關檔案內容」的指紋命名,不用提交編號**。只改文件、卷證、治理帳時資料夾名不變、覆蓋直接沿用;正式程式、測試或建置設定一改就照舊重量。
++
++WHY:逐測試覆蓋的續跑快取資料夾改用程式內容指紋命名,不用被讀版本的提交編號 [出處:2026-11-29 使用者裁「照這個方向」;實測 2026-11-29 實驗專案批 4b choice-kill run 那筆 cov_secs 2259、base_secs 56] [因:覆蓋檔跟編出來的正式程式綁在一起,程式沒變覆蓋就不會變;只提交卷證或筆記就整份重量是白花 38 分鐘] [不選:改成只看測試檔內容(正式程式改了、舊覆蓋對不上);開跑前的單支基準先合併跑(量測顯示基準只 56 秒,不是瓶頸;合併跑還會讓逐測試覆蓋分不出是哪一支走過的)] [代價:指紋要列整棵樹算一次;排除清單漏掉的非程式路徑會讓快取多失效,不會用到錯的覆蓋] [test:t_choice_cov_dir_content_key]
++
++## 實測(來源)
++
++- 實驗專案批 4b(2026-11-29 05:51–07:23):choice-kill 82 個壞法 5511 秒;run 那筆 `cov "on"`、`cov_secs 2259`、`base_secs 56`、`cov_selected 2618`、`cov_full 30832`(有覆蓋只要跑 2618 組壞法×測試,沒有要 30832 組);開跑前提交 7ec11c6 只改 `governance/review-reports/` 與 `docs/.governance-log.jsonl`;快取資料夾 `choice-cov/7ec11c65…/` 752 個檔、78MB,上一份 `choice-cov/c7918f6f…/` 沒被沿用。
++
++## 用詞
++
++- **逐測試覆蓋續跑快取**:`_KillPrep` 的 `cache` 資料夾,裡面每支測試一份 `<雜湊>.exec`(覆蓋)與 `.base.json`(那支測試在乾淨樹上的基準 rc、尾段輸出、秒數、逾時;`_KillPrep._cache_path`:平台、測試名、測試檔物件編號、`_CHOICE_COV_INIT_VER`)。命中時兩樣都沿用:覆蓋拿來選測試,基準拿來判「乾淨樹上是綠的」與逾時預算。
++- **程式內容指紋**:`git ls-tree -r -z <被讀版本>` 列出的每個項目(含一般檔、符號連結、子模組),扣掉排除路徑後,照 `_e2e_fingerprint` 的格式(`<模式> <物件編號>\t<路徑>`,NUL 分隔、照路徑排序)串起來算 sha256 取 24 碼,最後接 `_CHOICE_COV_INIT_VER`。模式算進去(執行權限、符號連結、子模組指標變了都會變)。
++- **排除路徑**:新常數 `_CHOICE_COV_KEY_EXCLUDE`:`docs/`、`governance/` 開頭的路徑,與 repo 根 `.lumos/` 底下除了 `.lumos/config.json` 以外的檔(放行檔 `.lumos/lint-waivers.json` 每次存活處置都會改)。只認 repo 根那一層 `.lumos/`。不直接重用簿記清單:簿記清單的意思是「提交它不該讓代碼審留痕失效」,跟「覆蓋不會變」不等價;改用對照測試守兩者的關係(見〈做法〉7)。
++- **全部命中**:這次呼叫的這個平台組,要量覆蓋的測試全部從快取沿用、一支都沒有逐支單跑。
++
++## 做法
++
++1. 新函式 `_choice_cov_key(rr, at_sha)` → (程式內容指紋, None) 或 (None, 原因):at_sha 以 `-` 開頭 → (None, 「版本寫法不對」);`git ls-tree -r -z` 跑不起來、逾時或列不出 → (None, 「列不出被讀版本的樹」)。用自己一次 `ls-tree`(要模式與符號連結、子模組的編號,既有 `_choice_tree_oids` 不給);雜湊那段抽成跟 `_e2e_fingerprint` 共用的小函式,不另寫一份。
++2. `_choice_cov_dir(rr, at_sha)` 改成資料夾名用 `_choice_cov_key`;算不出 → 照現在印一行「⚠ 覆蓋的續跑快取資料夾拿不到(<原因>),這次不續跑」到標準錯誤、回 None。拿到資料夾之後、回傳之前呼叫 `_choice_cov_prune`(從 `cmd_choice_kill` 開頭搬過來):清理只在真的開覆蓋時才做,沒開覆蓋的呼叫不列樹(同 `_choice_kill_cov`「沒開覆蓋不算樹」的取捨)。
++3. `_choice_cov_prune(rr, key)` 改收指紋:保留這次指紋那一份,再依資料夾修改時間留最新的 `_CHOICE_COV_KEEP - 1` 份,其餘清掉;舊的以提交編號命名的資料夾當一般舊資料夾清(不另寫轉換舊資料夾的程式)。指紋算不出時不會走到這裡,一份都不清。
++4. 快取期限:讀快取時(`_KillCovBase.cached`),`.exec` 或 `.base.json` 修改時間超過 `_CHOICE_COV_TTL_SECS`(24 小時)的當沒有、刪掉重量。理由:命中會連同「乾淨樹上是綠的」一起沿用,依日期、時區、本機 JDK 或 Gradle 快取而變紅的測試,沿用太久會把每個壞法誤判成殺掉;舊做法資料夾綁提交,沿用多半在同一段工作內,24 小時讓沿用時間窗跟舊做法相近。不加期限的最小解為什麼不夠:沒有期限時同一份基準可以沿用數週,上面那種誤判沒有東西會擋。
++5. 全部命中時分析的逾時:分析那次 Gradle 呼叫原本的上限 `max(60, 支數 × 0.5)` 假設樹已經被逐支單跑編好;這次全部命中時改成再加一次完整編譯的上限(同單支基準的 `max(600, floor)`),讓冷編譯落在分析那次時不被砍掉。不加的最小解為什麼不夠:合批編譯檢查關掉、或它還原後留下的編譯結果不是原版時,冷編譯會讓分析逾時、整批覆蓋不明,比不命中還慢。
++6. run 那筆新欄位 `cov_cached`:這次從快取沿用覆蓋的測試支數(沒開覆蓋時不出現);型別表與讀者一起加,讀者缺欄讀成 0。RETIRE-IF 靠它算命中率。
++7. 同步改過期的說明:`_choice_cov_dir`、`_choice_cov_prune`、`_CHOICE_COV_KEEP` 的註解、`_KillCovBase.cached` 與 `_choice_cov_base_read` 說明裡「同一個 at_sha」改成「同一個程式內容指紋、24 小時內」;既有測試 `t_choice_cov_prune_keep` 與覆蓋 S6 那條檢查名稱裡的「choice-cov/<at_sha>/」跟著改。新對照測試:`_BOOKKEEPING_FILES` 與 `_BOOKKEEPING_DIRS` 的每一項都要落在 `_CHOICE_COV_KEY_EXCLUDE` 涵蓋的範圍裡;簿記清單長出排除範圍外的新項目時這支紅,提醒人決定那支檔算不算進指紋。
++8. 快取檔本身的檔名算法(`_KillPrep._cache_path`)與覆蓋指紋 `cov_sha`(`_choice_cov_sha_fn`)不改。
++9. 依賴前提寫明:指紋取的是提交的樹,實際編的是隔離工作樹;兩者一致靠 `_choice_kill_base` 要求被讀版本是 HEAD、工作目錄除簿記檔外乾淨。這道前提放寬時要改指紋的來源。
++
++## 落點
++
++- [[Systems/guard-kill]]:逐測試覆蓋續跑快取資料夾改用程式內容指紋。
++
++## 不做
++
++- 不做「只改一兩支檔時沿用其他測試的覆蓋」(依每支測試經過的檔判要不要重量):反射、依賴注入、資源與建置設定會讓沒經過的檔也改到覆蓋,判錯會用到過期覆蓋、少跑測試;先做整份沿用,量到「只改少數檔也整份重量」成為瓶頸再議。
++- 不改開跑前的單支基準(實測只 56 秒)。
++- 不把覆蓋快取放進版控或跨機器共用。
++
++## 驗收條款
++
++- [S1] 當兩個提交只差卷證資料夾底下一份 x.md、`docs/.governance-log.jsonl`、docs 底下一篇筆記 a.md 與 `.lumos/lint-waivers.json` 時,`_choice_cov_key` 應 相同;只差 `app/src/main/A.kt`、`app/src/test/ATest.kt`、`app/src/test/resources/notes.md`、`app/build.gradle.kts`、`.lumos/config.json`、`gradlew` 的執行權限、或一個符號連結的目標時 應 不同 [test:t_choice_cov_dir_content_key]
++- [S2] 當樹裡有符號連結與子模組時,`_choice_cov_key` 應 算得出指紋;被讀版本不存在時 應 回 (None, 原因),`_choice_cov_dir` 應 回 None 並在標準錯誤印「覆蓋的續跑快取資料夾拿不到」與原因;路徑裡帶換行的兩組不同樹 應 算出不同指紋 [test:t_choice_cov_dir_content_key]
++- [S3] 當 `choice-cov/` 底下有這次指紋那一份、另外兩份較新與較舊的舊資料夾(其中一份以提交編號命名)時,`_choice_cov_prune` 應 保留這次那一份加最新的一份、清掉其餘;沒開覆蓋的 choice-kill 應 不列樹、不清 [test:t_choice_cov_prune_content_key]
++- [S4] 當假 Gradle 專案跑一次 choice-kill、只提交一份 docs 筆記、再用 `--only` 重跑同一行時,第二次 應 沒有任何逐支量覆蓋的呼叫、run 那筆 `cov_cached` 應 等於守的測試支數;快取檔修改時間改到 25 小時前再重跑時 應 照舊逐支量;全部命中時分析那次呼叫的上限 應 含完整編譯上限 [test:t_choice_cov_cache_reused_across_doc_commit]
++- [S5] 簿記清單的每一項 應 落在 `_CHOICE_COV_KEY_EXCLUDE` 涵蓋的範圍裡 [test:t_choice_cov_key_exclude_covers_bookkeeping]
++- [S6] 當在實驗專案批 4b 用新版先跑一次 `--only <5 行存活>`(暖快取)、只提交審查卷證、再跑同一組 `--only` 時,第二次 run 那筆 應 是 `cov "on"`、`cov_cached` 大於 0、`cov_secs` 比第一次少一半以上,兩次 cov_secs、base_secs 與分析耗時並列寫進驗證紀錄 [manual:實驗專案批 4b 照這三步跑,讀兩筆 run 寫進驗證紀錄]
++
++## 預期值表
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | 只差卷證 x.md、治理帳、docs 筆記、lint-waivers.json;另案逐一只差 main/A.kt、test/ATest.kt、test/resources/notes.md、build.gradle.kts、.lumos/config.json、gradlew 權限、符號連結目標 | 第一案指紋相同;其餘每案指紋不同 | 本計劃第一條 WHY;設計審 r1 |
++| S2 | 樹有符號連結與子模組;另案被讀版本不存在;另案兩組樹路徑帶換行 | 算得出;回 None 印原因;指紋不同 | 本計劃〈用詞〉、〈做法〉1、2;設計審 r1 |
++| S3 | choice-cov/ 有這次指紋、較新、較舊(提交編號命名);另案沒開覆蓋 | 留這次與較新,清較舊;另案不列樹不清 | 本計劃〈做法〉2、3 |
++| S4 | 假 Gradle 跑一次、提交 docs、--only 重跑;另案快取改 25 小時前;另案全部命中 | 第二次零逐支量、cov_cached 等於支數;過期照舊量;分析上限含編譯 | 本計劃〈做法〉4、5、6;設計審 r1 |
++| S5 | 簿記清單每項 | 都在排除範圍內 | 本計劃〈做法〉7 |
++| S6 | 批 4b 暖一次、提交卷證、同組 --only 重跑 | cov on、cov_cached > 0、cov_secs 少一半以上 | 本計劃〈實測〉 |
++
++## 回退
++
++- 還原功能提交:資料夾名回到提交編號,舊的指紋資料夾被當一般舊資料夾清掉,不影響帳。
++- 先關不還原:`choice-kill --no-cov` 關掉覆蓋(整個不用快取);只想清快取就刪 `.lumos/note-audit/choice-cov/`。
++- 已記進帳的判讀不隨回退失效(cov_sha 不綁快取指紋);懷疑快取用到過期覆蓋時,對那幾行 `choice-kill --only` 重判。
++
++## 實務隱患
++
++- 排除清單漏列非程式路徑(例:根目錄 README、`.github/` 工作流程、`.lumos/config.json` 裡跟覆蓋無關的設定):只會讓快取多失效、多重量一次,不會用到錯的覆蓋;命中率從 `cov_cached` 看。
++- 排除清單多列了會影響覆蓋的路徑(例:`docs/`、`governance/` 底下被建置讀的檔):會用到過期覆蓋;排除只收這兩個前綴與 `.lumos/` 非設定檔,資源裡的 `.md` 照算;〈做法〉7 的對照測試讓簿記清單擴充時有人決定。
++- 快取的覆蓋跟這次編出來的類別對不上時分析不會報錯:JaCoCo 對不上的類別整支記成沒經過,那幾行判「沒有條款經過→存活」(多一批假存活,不會漏殺)。樹內的程式改動會讓指紋變;編譯結果隨提交變而樹不變的專案(例:`versionCode`、`BuildConfig` 由提交計數或提交編號算出、被常數內嵌)會發生在那幾個類別;樹外的 JDK、Gradle、AGP 升級也不在指紋裡。靠 24 小時期限縮短窗口、既有覆蓋抽查(`--cov-audit`)發現。
++- 快取的基準(乾淨樹上是綠的)過期:依日期或本機環境變紅的測試會讓壞法被多判殺掉;24 小時期限限制窗口(〈做法〉4)。
++- 指紋涵蓋整個 repo,不限平台根:多平台的專案改別的平台的碼也讓這個平台整份重量,效益折損、不會出錯。
++- 已排除:金流:只改本機快取資料夾命名與期限,不碰付款
++- 已排除:對外送出:不連網、不寄送
++- 已排除:不可逆:快取可刪、回退後重量一次,治理帳只多一個欄位
++- 已排除:守衛面:判讀用的 cov_sha 不改;快取過期用期限與抽查限制,推送前那道照舊判
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 快取鍵看輸入內容不看提交 | Gradle build cache 用任務輸入的內容指紋當鍵,輸入沒變就沿用輸出 | https://docs.gradle.org/current/userguide/build_cache.html |
++| 變異測試沿用前次結果 | Stryker 的 incremental 模式依檔案內容差異沿用上一次的結果 | https://stryker-mutator.io/docs/stryker-js/incremental/ |
++| 覆蓋快取是瓶頸 | 批 4b 重跑 cov_secs 2259、base_secs 56 | 實測 2026-11-29:實驗專案批 4b choice-kill run 那筆 |
++| 排除路徑另開常數、用對照測試守簿記清單 | 簿記清單是「不讓代碼審留痕失效」,跟「覆蓋不會變」不等價 | `scripts/lumos`(`_BOOKKEEPING_FILES`、`_BOOKKEEPING_DIRS`、`_NODEHOME_EXCLUDE_GLOBS`) |
++| 樹指紋格式沿用 | 模式、物件編號、路徑,NUL 分隔 | `scripts/lumos`(`_e2e_fingerprint`) |
++
++PRIOR-ART:Gradle build cache 與 Stryker incremental 都以輸入內容當快取鍵;這份的樹指紋格式與雜湊沿用 `_e2e_fingerprint`,不新增設定鍵。
++RETIRE-IF:連續一個月治理帳 choice-kill run 那筆,開覆蓋而且這次指紋跟上一筆相同的每一次 `cov_cached` 都是 0(該命中卻沒命中);或查到一次快取命中卻用到過期覆蓋或過期基準(覆蓋抽查判不一致、或命中後全部壞法殺掉而重量後不是,就算一次)。
++
++## 審計修正紀錄
++
++- r1(2026-11-29,4 席:通才、正確性、邊界、架構對齊):20 條/blocking 6/最大兩群是「快取用不上反而更慢」(符號連結與子模組讓指紋算不出、全部命中時分析要冷編譯會逾時)與「沿用的是整組基準不只秒數,沒有期限會多判殺掉」;另有排除清單另開第三份判準、S4 照字面驗不出來。席報告見 `governance/review-reports/design-選擇點覆蓋快取看內容/`。
++- r1 折入:指紋改用 ls-tree 的模式、編號、路徑(符號連結與子模組照算),格式與雜湊沿用 `_e2e_fingerprint`;排除清單開常數 `_CHOICE_COV_KEY_EXCLUDE` 並用對照測試守簿記清單;快取加 24 小時期限;全部命中時分析逾時加一次完整編譯上限;prune 搬進 `_choice_cov_dir`(沒開覆蓋不列樹);run 那筆加 `cov_cached`;驗收改成自動測試 S4 加實驗專案三步 S6;RETIRE-IF 改看 cov_cached。新增機制的最小解理由寫在〈做法〉4、5。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+index 8c73e22b2..8f2e5cf5b 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
++++ b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-07-10
+-updated: 2026-11-28
++updated: 2026-11-30
+ self_audit: gpt-5.6-sol/2026-10-07
+ about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
+ responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯三處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
+ tags:
+   - type/system
+   - status/done
+   - risk/守衛面
+   - scope/guards-gates
+ summary: |-
+   WHY:[2026-10-02 Projects/代碼審修正關卡第0步_計劃]建、收隔離工作樹那段抽成共用的 `_isolated_worktree`(with 區塊,寫法照 _vault_write_lock;修正關卡也用);guard kill 照舊在平台根下 `git -C` 建樹、測試在樹裡的平台根跑(2026-11-13 起;原本在樹的最上層)、建樹失敗記 error 繼續下一個平台、--keep-worktree 的「現場保留」由 guard kill 自己印(--json 時印到標準錯誤),行為不變 [test:t_isolated_worktree_shared]
+@@ -72,20 +72,21 @@ summary: |-
+   WHY:合併快篩對依覆蓋選過的壞法只帶子集:這個壞法的配方只剩合併道的一部分時(_kill_merge_subset),合併指令與 _choice_merge_classify 的名字都用那個子集,合併基準仍是整組那一條;配方蓋滿合併道時照原本傳進來的指令 [出處:[[Projects/選擇點存活回指條款_計劃]] 範圍 3、S23] [因:拿整組名字比會對不到結果檔裡的名字,白退回逐支] [test:t_choice_cov_subset_judge]
+   PITFALL:覆蓋基準的 Gradle 呼叫照單支基準的規則等手上那支跑完,第一個中斷訊號要等一整支 Robolectric 測試才停 [出處:[[Projects/選擇點存活回指條款_計劃]] S7] [根因:_kill_measure_singles 預設不帶當場收的標記] [修法:wrap 回傳 _KillPrep 當 _kill_run 的 merge 標記,_KillPrep.on_signal 收帶標記的程序群組,after 看到 interrupted 丟 _KillHalt;choice-kill 的第一個訊號回呼同時叫合併快篩與準備物件的 on_signal] [test:t_choice_cov_interrupt]
+   PITFALL:掛覆蓋紅的測試原本不進任何煞車、每支多跑一趟不掛的重跑,而且量基準的耗時預估只記不掛那趟,覆蓋設定讓測試跑不起來時會把總時限吃光 [出處:代碼審 code-選擇點存活回指條款第一段 r1 資源 s1、s2、邊界 b6] [根因:斷路器只數專案類別有紀錄數、紅的不算;_kill_measure_singles 只收 after 回傳那份的秒數] [修法:連續 3 支掛覆蓋紅不掛綠就斷路,一支掛覆蓋跑滿單支上限而不掛綠當場斷路(不掛也逾時不斷路);after 固定回 6 項,多「實際花的秒數」給預估用與「被剩下時限截斷」(代碼審 r2 改成固定形狀:不掛的重跑被截斷也不寫基準);不掛重跑那次帶當場收的標記、上限照剩下的總時限重算] [test:t_choice_cov_red_breaker]
+   WHY:準備物件的 ① 合批編譯檢查(_KillCompile)在 guard-kill 那棵隔離樹、覆蓋基準之前做:先編一次沒套壞法的原樹當對照組(紅或逾時 → compile env,一個都不記無效;被第一個訊號中斷則照當場收的規則丟 _KillHalt);同一支檔的好幾個壞法一次寫入(_choice_compile_apply:old 要恰好一次、依位置排、重疊的留到下一批,記每個 new 佔的行範圍),編一次,依 Kotlin 錯誤所在的檔(兩種形狀,_choice_compile_errors)找嫌疑:錯誤所在檔的壞法都算(型別錯誤常報在別行),一批最多單獨確認 8 個、依跟錯誤行的距離排、最近的先(_choice_compile_suspects),單獨也紅才算無效,其餘照現在交給測試階段;換了候選的行再一批,最多 3 批;錯誤落在沒有壞法的檔、輸出被截斷而且中段的 e: 行沒留全、單獨編也綠都不記無效;寫入後修改時間沒錯開或 mstate 有還原沒錯開的檔是「這次沒驗」(_CHOICE_COMPILE_UNVERIFIED),不記無效也不記補償;帶 also、old 或 new 有問題(_kill_old_issue、_kill_new_issue,同 _kill_merge_apply)、真實路徑落在工作樹 .git 底下的壞法不進合批;編譯指令、覆蓋資料檔位置、分析指令共用取變體與換任務的 _choice_unit_variant、_choice_task_swap;合批幾批、預算、探針都在同一棵樹 [出處:[[Projects/選擇點存活回指條款_計劃]] 範圍 2 ①、〈用詞〉合批編譯檢查] [因:原樹就紅時把所有壞法判無效會變成放行;合批時錯誤可能是別的壞法連累的,不單獨確認會冤枉] [test:t_choice_compile_env_failopen]
+   WHY:合批編譯檢查的寫檔沿用 _kill_wait_new_second 與 mstate 錯開,每次寫入都包在 try/finally 裡還原(git checkout,讀回比對內容等於原版;對不上就直接寫回原文再比一次,還不對丟 _KillPrepAbort、這組每條配方記 error 不跑);編譯呼叫帶當場收的標記(_KillPrep 當 _kill_run 的 merge),第一個訊號來就先還原再丟 _KillHalt;程式自己出錯也先還原、記 compile env、照現在交給測試階段;花的時間受編譯預算管(--max-seconds 的四分之一,含對照組、確認、換候選、探針),不夠就停在批與批之間記 budget [出處:[[Projects/選擇點存活回指條款_計劃]] 範圍 2 ①、中斷、〈用詞〉編譯預算] [因:之後的覆蓋基準與壞法都在同一棵樹跑,樹上留著壞法會讓基準與判定全錯;不設預算時合批對不回會逐個再編吃光總時限] [test:t_choice_compile_restore]
+   PITFALL:choice-kill 的合批編譯檢查只認「錯誤落在壞法改的行範圍」時,Kotlin 型別錯誤報在呼叫端或函式簽章那行(實驗專案 FakeServer.kt:184 的壞法錯誤在 186 行、:215 的在 200 行),整批對不回、0 個無效,到測試階段才記壞法編不過 [出處:2026-11-27 實驗專案用第二段版本實跑 40 個壞法] [根因:Kotlin 型別錯誤常報在呼叫端或簽章行,不在改的那一行] [修法:錯誤所在檔有壞法就把那支檔的壞法都列成嫌疑、逐個單獨確認(受編譯預算管;一批最多單獨確認 8 個、依跟錯誤行的距離排、最近的先,其餘照現在交給測試階段),錯誤落在沒有壞法的檔才算對不回] [test:t_choice_compile_suspect_same_file]
+   WHY:guard-kill 寫檔與還原的兩步各只有一份:路徑圍欄 _kill_target(逃逸工作樹、落在 .git 底下含 .GIT 變體都擋)與還原 _kill_revert(等新一秒、git checkout、讀回修改時間),逐支流程、合併快篩、合批編譯三處共用;多平台換候選只清這個平台組的列 [出處:議題 選擇點存活回指第一段末輪小問題第二段先修 第 13、14 條,第三段開工] [因:三處各寫一份時合批編譯那份多擋 .git、另兩處沒擋;換候選清掉前一平台組已跑的列,那一行永遠湊不齊、落成缺結果] [test:t_kill_target_git_shared] [test:t_kill_revert_shared] [test:t_choice_compile_swap_keeps_other_plat]
+   WHY:_kill_target 擋 .git 的那一道一般的 guard kill(合約配方、人裁臨時配方)也吃:配方的 file 落在工作樹的 .git 底下(含 .GIT 變體)記 error「file 落在工作樹的 .git 底下」、不寫檔;還原後讀回修改時間抽成 _kill_mtime_settle,_kill_revert 的後半與合批編譯直接寫回原文那條路共用 [出處:代碼審 code-選擇點存活回指第三段 r1 通才圖譜鏡頭、架構對齊 #1] [因:寫進版控資料會讓隔離工作樹壞掉;兩份讀回寫法會分岔] [test:t_kill_target_git_shared] [test:t_kill_mtime_settle_shared]
+   WHY:choice-kill --only 改成可給多次(同 choice-layer --redo 的 append 加 _choice_loc_parse),收成 (檔, 行) 集合;每行不受守的測試沒變不重跑限制、先全驗(壞的全部列出再 rc 2、一個壞法都不跑)、已放行的行只印那一行、壞法數超過 --max-mutants 照截但 stderr 印截掉幾個(截與提示在 _choice_kill_add_todo) [出處:[[Projects/選擇點存活處置提速_計劃]] 做法 2;實驗專案批 4b 補 66 筆測試人手驗紅約 70 分鐘] [因:補測試的代理補完一批就一次驗、殺掉直接記帳,不必人手套壞法也不必最後整批重跑] [不選:逗號串成一個參數(跟 --redo 兩種寫法);驗到壞行就停(漏報後面的壞行要來回多次)] [test:t_choice_kill_only_multi]
+   WHY:合併基準有失敗時移出紅的測試、剩下的再跑合併基準:_kill_merge_base 在結果是「有失敗」、紅案例全都對得到合併道(_choice_merge_classify 的 stray 出參為空;failed 與 stray 兩份出參由 _choice_merge_fail_lists 填)、移掉後還剩 2 支以上時移出並重跑(最多 _CHOICE_MERGE_ISOLATE_ROUNDS 次;上限取第一次的上限與剩下總時限的小者;帶不帶事件腳本照第一次最後用的;每次之前 hk.between),通過就回傳移出後的合併道與通過那次的指令與耗時、記 mg.isolated、印一行到標準錯誤;不帶腳本的 init_off 改在出口統一判;快篩通過時 _kill_merge_emit 把「單支綠卻不在合併道」的配方回傳、_kill_merge_iter 接著交逐支流程補跑,有補跑列的壞法不進 mg.survived(judged single) [出處:[[Projects/選擇點變異加速第五段_計劃]];2026-11-28 使用者裁;實驗專案批 4b 83 個壞法整組退回逐支] [因:一起跑才紅的多半是順序相依的受害者,只拖慢它們自己,不該讓整組失去合併] [不選:整組逐支(原做法);找干擾源(要跑多種順序,比逐支慢);讀 mg.isolated 名單判誰要補跑(只留前 20 支,名單長時會漏補跑、把沒跑的記成存活)] [test:t_choice_kill_merge_isolate_failing] [test:t_choice_kill_merge_isolate_solo]
++  WHY:逐測試覆蓋續跑快取資料夾改用程式內容指紋命名(_choice_cov_key:ls-tree 的模式、編號、路徑,扣掉 _choice_cov_key_excluded 的 docs/、governance/ 與 repo 根 .lumos/ 非 config.json 的檔,格式與雜湊走 _tree_items_hash,同 _e2e_fingerprint),清舊資料夾搬進 _choice_cov_dir(只在開覆蓋時);快取檔超過 _CHOICE_COV_TTL_SECS(24 小時)不沿用(_choice_cov_fresh);全部命中時分析上限加一次完整編譯(_choice_cov_analyze_cap);run 那筆多 cov_cached [出處:[[Projects/選擇點覆蓋快取看內容_計劃]];實測 2026-11-29 實驗專案批 4b cov_secs 2259、只提交卷證就整份重量] [因:資料夾綁提交編號,只改卷證或筆記也讓 752 個快取檔作廢重量 38 分鐘;命中會連乾淨樹上是綠的基準一起沿用,所以要期限] [不選:沿用 _choice_tree_oids(不給模式、不給符號連結與子模組編號,一個符號連結就讓指紋算不出);直接重用簿記清單當排除(意思是不讓代碼審留痕失效,跟覆蓋不變不等價)] [test:t_choice_cov_dir_content_key]
+ related:
+   - "[[Projects/guard殺傷力驗證_計劃]]"
+   - "[[Systems/check-t-sentinel]]"
+   - "[[Systems/test-profile-multiplatform]]"
+   - "[[Verification/2026-07-10_guard殺傷力驗證]]"
+   - "[[Projects/併發與效能表態要合約背書_計劃]]"
+   - "[[Projects/殺傷力配方失配提醒_計劃]]"
+ aliases:
+   - 殺傷力驗證
+ decisions:
+diff --git a/scripts/lumos b/scripts/lumos
+index 86edf78dc..eaef9bd7f 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -18588,21 +18588,21 @@ _GOV_FIELD_TYPES = {
+     "merge_tripped": (bool,),
+     # 選擇點變異加速第二段(Projects/選擇點變異加速第二段_計劃 做法 1、3、4):每個壞法那筆的快篩結果與逐支次數、run 那筆的沒跑乾淨原因與不合併原因
+     **dict.fromkeys(("merge_kind", "merge_unclean", "merge_off"), (dict,)),
+     # 選擇點變異加速第三段(做法 2、4):每個壞法那筆的快篩沒跑乾淨原因、run 那筆的跳開與恢復次數
+     **dict.fromkeys(("merge_why", "merge_trips", "merge_reopen", "merge_init_off", "merge_isolated"), (dict,)),
+     "single_runs": (int,),
+     # 選擇點存活回指條款(Projects/選擇點存活回指條款_計劃 範圍 4):reach 事件與 run、reach-run 那筆的覆蓋欄位;讀者拿來比對與加總,型別錯就跳過那一行
+     **dict.fromkeys(("reach", "reach_why", "cov_sha", "cov"), (str,)),
+     "reach_clauses": (list,),
+     "reach_clauses_truncated": (bool,),
+-    **dict.fromkeys(("reach_n", "cov_secs", "cov_skipped", "cov_selected", "cov_full", "cov_judged"), (int,)),
++    **dict.fromkeys(("reach_n", "cov_secs", "cov_skipped", "cov_selected", "cov_full", "cov_judged", "cov_cached"), (int,)),
+     # 第二段(範圍 4):invalid 事件(at_sha、blob、cleared)、cov-audit 事件(killed、wrong)、run 那筆的合批編譯欄位
+     **dict.fromkeys(("at_sha", "blob", "compile"), (str,)),
+     **dict.fromkeys(("cleared", "killed", "wrong"), (bool,)),
+     **dict.fromkeys(("compile_batches", "invalid_n", "exhausted_n"), (int,)),
+     # 第三段(範圍 9):layer 事件(層、判讀檔路徑與雜湊、依據指紋)
+     "layer": (int,),
+     **dict.fromkeys(("judgment", "judgment_sha", "deps_sha"), (str,)),
+ }
+ 
+ 
+@@ -18686,21 +18686,21 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
+          # 預期值表簽核的人簽與 AI 簽分開統計;情境題人裁一樣分 human 與帶 consent 的 ai
+          **({"origin": d.get("origin")} if (d.get("gate"), d.get("kind")) in (("signoff", "expected-signed"), ("situation-rule", "situation-rule")) else {}),
+          **({"consent": d.get("consent")} if d.get("gate") == "situation-rule" else {}),
+          # 改動選擇點(Projects/改動選擇點都要有需求守住_計劃 範圍 5):帶 point 的人裁事件分開統計;choice-kill 帶出判定欄位,鑑別子用事件自帶隨機碼
+          **({"point": d.get("point")} if d.get("gate") == "situation-rule" and d.get("point") else {}),
+          **({k: d.get(k) for k in ("verdict", "row", "attempt", "reason", "via", "run_id")} if d.get("gate") == "choice-kill" else {}),
+          # gov --stats 的選擇點段(_render_gov_choice)要的欄位:每個壞法、run、blocked 各自的數;選擇點放行(lint-new waived 帶 scope choice-kill)的理由標籤與形狀
+          **({"ck": dict({k: d.get(k) for k in ("file", "fp", "killing_test", "changed", "mutant_lines", "secs", "reasons", "site",
+                                                 "ran", "base_secs", "merged", "single", "merge_tripped",
+                                                 # 選擇點存活回指條款(範圍 4、10):reach 事件的分類、run 的覆蓋欄位
+-                                                "reach", "reach_why", "cov", "cov_secs", "cov_skipped", "cov_selected", "cov_full", "cov_judged",
++                                                "reach", "reach_why", "cov", "cov_secs", "cov_skipped", "cov_selected", "cov_full", "cov_judged", "cov_cached",
+                                                 # 第二段:invalid 與 cov-audit 事件、run 的合批編譯欄位
+                                                 "new_sha", "cleared", "killed", "wrong", "compile", "compile_batches", "invalid_n", "exhausted_n",
+                                                 # 第三段:layer 事件的層
+                                                 "layer")},
+                         **({"judged": d.get("judged") or "single"} if d.get("kind") == "choice-kill" else {}),   # 缺 judged 的舊帳讀成 single
+                         # 第二段計劃:缺 merge_kind 讀成空字典(每個平台都當 none)、缺 single_runs 讀成 0;run 那筆缺 merge_unclean、merge_off 讀成空字典
+                         **({"merge_kind": d.get("merge_kind") or {}, "single_runs": d.get("single_runs") or 0} if d.get("kind") == "choice-kill" else {}),
+                         **({"merge_unclean": d.get("merge_unclean") or {}, "merge_off": d.get("merge_off") or {}} if d.get("kind") == "run" else {}),
+                         # 第三段計劃:缺 merge_why、merge_trips、merge_reopen 讀成空字典
+                         **({"merge_why": d.get("merge_why") or {}} if d.get("kind") == "choice-kill" else {}),
+@@ -29194,21 +29194,21 @@ class _KillPrep:
+     blob_of({(平台, 測試名): 測試所在檔物件編號},續跑快取的鍵);第二段加 compile(開了合批編譯檢查的平台集合)、cbudget(編譯預算秒數)、
+     on_invalid(group, 身分, cleared) 記無效或補償、on_swap(平台, group, 這次已知編不過的 new_sha 集合) → 換好的配方清單(空清單:候選用完或下一個不唯一,
+     那一行拿掉)、recipes_of(group, 平台) → 那一行現在的配方(多平台時前一組換過的)、probes({group: [舊的無效候選身分…]},探針)。
+     帶出來:state({平台: on|tripped|off})、secs(覆蓋花的秒數)、interrupted(第一個訊號來過);cstate({平台: on|off|env|budget})、csecs、batches(合批幾批)、
+     hk_of({平台: 那一組的 _KillHooks},抽查後要略過的行由 choice-kill 加進它的 stopped)。"""
+ 
+     def __init__(self, deadline, cov, req, on_done, cache=None, blob_of=None, compile=(), cbudget=0.0, on_invalid=None, on_swap=None,
+                  recipes_of=None, probes=None):
+         self.deadline, self.cov, self.req, self.on_done = deadline, set(cov), dict(req), on_done
+         self.cache, self.blob_of = cache, dict(blob_of or {})
+-        self.state, self.secs, self.interrupted = {}, 0.0, False
++        self.state, self.secs, self.interrupted, self.cached_n = {}, 0.0, False, 0
+         self._src_pkgs = {}   # 平台根 → 主程式套件集合(_measure 每個平台組都用,只掃一次)
+         self.compile, self.cbudget, self.on_invalid, self.on_swap, self.recipes_of = set(compile), float(cbudget), on_invalid, on_swap, recipes_of
+         self.probes = {g: list(v) for g, v in (probes or {}).items()}
+         self.cstate, self.csecs, self.batches, self.swapped, self.hk_of = {}, 0.0, 0, set(), {}
+         self.seed = ""   # 探針單獨編的輪替種子(choice-kill 給這次的 run_id;議題第 14 條)
+ 
+     def remaining(self):
+         return self.deadline - time.monotonic()
+ 
+     def on_signal(self):
+@@ -29300,32 +29300,32 @@ class _KillPrep:
+         pkgs = {self.req[g]["pkg"] for g in groups} | self._pkgs_of(c.pentry["root"])   # 平台主程式全部的套件,不只這次改到的(第一段放行後實測)
+         cb = _KillCovBase.start(self, c, names, pkgs)
+         if cb is None:
+             print(f"⚠ {_kill_esc(c.plat)}:這次接不起逐測試覆蓋(run_cmd 要是帶模組的 test<變體>UnitTest 任務),壞法跑全部守的測試", file=sys.stderr)
+             return {n: "覆蓋接不起來" for n in names}, {}, set()
+         todo = cb.cached()
+         _kill_measure_singles(c, todo, cb.cmd_of(todo), self.remaining, wrap=cb.wrap, after=cb.after)
+         cand = cb.settle()
+         if not cand:
+             return cb.why, {}, set()
+-        hits, nolines, bad = self._analyze(c, cb.shape, cb.variant, cand, cb.got, groups)
++        hits, nolines, bad = self._analyze(c, cb.shape, cb.variant, cand, cb.got, groups, cold=not todo)
+         for n in cand:
+             if bad or n not in hits:   # 整次失敗,或輸出缺這支測試的序號、型別不對:那支不明,不是沒經過(代碼審 r1 F5)
+                 cb.why[n] = bad or "分析失敗"
+         return cb.why, hits, nolines
+ 
+-    def _analyze(self, c, shape, variant, cand, got, groups):
++    def _analyze(self, c, shape, variant, cand, got, groups, cold=False):
+         """④ 一次 Gradle 呼叫在 Gradle 程序裡用 JaCoCo 分析 API 讀 cand 的覆蓋資料檔 → ({名: 經過的 group 集合}(輸出缺那支或型別不對就不放), 沒有指令紀錄的 group 集合,
+-        失敗原因或空字串)。逾時 max(60, 支數 × 0.5) 秒;剩下的時間不夠「逾時加一個壞法的預估(已量基準的平均)」就不做(時間不夠;代碼審 r1 F6);
++        失敗原因或空字串)。逾時照 _choice_cov_analyze_cap(cold:這次全部命中快取、沒有逐支單跑把樹編好,再加一次完整編譯上限);剩下的時間不夠「逾時加一個壞法的預估(已量基準的平均)」就不做(時間不夠;代碼審 r1 F6);
+         樹上沒有類別(分析腳本回 noclasses)記分析失敗(暫時性;r1 F4);帶當場收的標記。"""
+         import json
+-        cap = max(60.0, len(cand) * 0.5)
++        cap = _choice_cov_analyze_cap(len(cand), cold=cold, floor=c.floor)
+         els = [b[2] for b in c.baselines.values() if isinstance(b[2], (int, float))]
+         if self.remaining() < cap + (sum(els) / len(els) if els else _CHOICE_MERGE_UNIT_SECS):
+             return {}, set(), "時間不夠"
+         idx = {g: k for k, g in enumerate(groups)}
+         out = os.path.join(c.scratch, "lumos-cov-out.json")
+         man = os.path.join(c.scratch, "lumos-cov-manifest.json")
+         ainit = _choice_merge_init_path(c, _CHOICE_COV_ANALYZE_NAME)
+         try:
+             if ainit is None or not _choice_init_file_write(ainit, _CHOICE_COV_ANALYZE):
+                 raise OSError("分析初始化腳本寫不進去")
+@@ -29735,35 +29735,37 @@ class _KillCovBase:
+         if dst is None or cnt is None:
+             self.why[n] = "覆蓋資料沒產出"
+             return None, False
+         self.got[n] = dst
+         self.any_proj = self.any_proj or cnt > 0
+         if cnt == 0 and robo:
+             self.why[n] = "覆蓋接不起來"
+         return cnt, robo
+ 
+     def cached(self):
+-        """名稱檢查(_test_name_ok、撞名,同合併道;不合的那支覆蓋算不明、基準照現在逐支流程)與續跑快取:同一個 at_sha、同一支測試與所在檔、同一版初始化腳本的
+-        覆蓋資料檔直接取用(分析每次重做);讀不出來的那份刪掉、這次重量(代碼審 r1 F10、F12)→ 還要量的測試名清單。"""
++        """名稱檢查(_test_name_ok、撞名,同合併道;不合的那支覆蓋算不明、基準照現在逐支流程)與續跑快取:同一個程式內容指紋、同一支測試與所在檔、
++        同一版初始化腳本、_CHOICE_COV_TTL_SECS 內的覆蓋資料檔與基準直接取用(分析每次重做);讀不出來或過期的那份刪掉、這次重量
++        (代碼審 r1 F10、F12;Projects/選擇點覆蓋快取看內容_計劃 做法 4)→ 還要量的測試名清單。取用的支數記在 prep.cached_n(run 那筆 cov_cached)。"""
+         todo = []
+         for n in self.names:
+             m = self.meth[n]
+             if not _test_name_ok(m) or _name_collision_reason(m, self.c.pentry, self.c.pentry["root"], self.c.coll_cache):
+                 self.why[n] = "名稱檢查沒過"
+                 continue
+             cp = self.prep._cache_path(self.c.plat, n)
+-            data = _choice_cov_read(cp) if cp and os.path.isfile(cp) else None
+-            base = _choice_cov_base_read(cp) if data is not None else None
++            data = _choice_cov_read(cp) if cp and os.path.isfile(cp) and _choice_cov_fresh(cp) else None
++            base = _choice_cov_base_read(cp) if data is not None and _choice_cov_fresh(_choice_cov_base_path(cp)) else None
+             if data is not None and base is not None and _choice_cov_exec_classes(data) is not None and not self.robo_zero(data):
+                 # 連那支的基準一起取用:不然合併快篩會把取快取的每支再逐支重量一次,快取白存(第一段放行後實測:169 支 689 秒)
+                 self.c.baselines.setdefault(_run_cmd_expand(self.c.run_cmd, self.meth[n], name_filter=self.nf), base)
+                 self.breaker(*self.take(n, data, cp))
++                self.prep.cached_n += 1
+                 continue
+             for x in (cp, _choice_cov_base_path(cp)) if cp else ():
+                 try:
+                     os.unlink(x)
+                 except OSError:
+                     pass
+             todo.append(n)
+         return todo
+ 
+     def wrap(self, n, cmd):
+@@ -47863,20 +47865,28 @@ def _e2e_owners(f, feats, index=None):
+     """改到的檔 f 屬於哪些功能(paths 包住它,或某個情境的 flows 列了它)→ 功能名清單(照對照表的順序);
+     --changed、推送前判定與涵蓋報告共用。index 給了就用 _e2e_owner_index 先建好的那份。
+     paths 包住 f = f 本身或它的某一層上層目錄就是那條路徑(同 _e2e_under 的整段比對)。"""
+     by_path, by_flow, order, maxd = index or _e2e_owner_index(feats)
+     hit = set(by_flow.get(_e2e_norm(f), ()))
+     for pre in _e2e_prefixes(f, maxd):
+         hit |= by_path.get(pre, set())
+     return [fn for fn in order if fn in hit]
+ 
+ 
++def _tree_items_hash(h, items):
++    """樹項目 {路徑位元組: (模式, 物件編號)} 照路徑位元組排序餵進雜湊 h,每項「模式 NUL 編號 NUL 路徑 換行」(路徑不會含 NUL,所以不會串出歧義)。
++    _e2e_fingerprint 與覆蓋快取指紋(_choice_cov_key)共用,兩邊的樹指紋同一種格式。"""
++    for pb in sorted(items):
++        mode, oid = items[pb]
++        h.update(mode.encode() + b"\0" + oid.encode() + b"\0" + pb + b"\n")
++
++
+ def _e2e_fingerprint(root, rev, e2e, full=None, allow_missing=False, deadline=None):
+     """對提交 rev 的檔案樹與那份 e2e 段算指紋(單源計劃〈查證紀錄〉)→ (指紋, None) / (None, 錯誤訊息)。
+     只用 git ls-tree 的 mode、物件編號與路徑(不讀檔案內容),依路徑位元組排序、NUL 分隔,最後接 e2e 段的正規化雜湊。
+     e2e 段開了記憶體(stability)時,full(那個提交的整份 macrobench.json)的 stability 段與 stability_scenarios 也接進去:
+     它們決定記憶體驗得多嚴(driver、輪數、情境),改弱了舊的通過不該照樣算數(代碼審 code-e2e-by-feature r4 正確性席)。
+     ls-tree 帶 pathspec 只列範圍內的路徑(上萬檔的 repo 不整棵列;字面比對,後面照樣用 _e2e_scope_hit 篩)。
+     allow_missing:這一端的樹沒有某個 app_dirs 項目時當成空的照算(推送前判定的分岔點那一端:分支新加的模組);
+     deadline:推送前判定的整道截止時間,git 的上限拿剩下的(用完丟 _SecevTimeout)。"""
+     import hashlib, json
+     dirs = _e2e_scope_dirs(e2e)
+@@ -47896,23 +47906,21 @@ def _e2e_fingerprint(root, rev, e2e, full=None, allow_missing=False, deadline=No
+         ps = os.fsdecode(pb)
+         app, inside = _e2e_scope_hit(ps, e2e, dirs)
+         if app is not None:   # 包住它的每一項都算看到(app_dirs 一項包住另一項時,只記第一項會把另一項判成不存在;代碼審 r2 邊界席)
+             seen_app.update(d for d in dirs[0] if _e2e_under(ps, d))
+         if inside:
+             items[pb] = (mode, oid)
+     gone = [d for d in dirs[0] if d not in seen_app]
+     if gone and not allow_missing:
+         return None, f"app_dirs 的 {'、'.join(gone)} 在 {rev[:8]} 的檔案樹裡不存在"
+     h = hashlib.sha256()
+-    for pb in sorted(items):
+-        mode, oid = items[pb]
+-        h.update(mode.encode() + b"\0" + oid.encode() + b"\0" + pb + b"\n")
++    _tree_items_hash(h, items)
+     canon = json.dumps(e2e, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+     h.update(b"e2e-config\0" + hashlib.sha256(canon.encode("utf-8")).hexdigest().encode() + b"\n")
+     if e2e.get("stability") and isinstance(full, dict):
+         mem = json.dumps({k: full.get(k) for k in ("stability", "stability_scenarios")}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+         h.update(b"memory-config\0" + hashlib.sha256(mem.encode("utf-8")).hexdigest().encode() + b"\n")
+     return h.hexdigest(), None
+ 
+ 
+ def _e2e_record_path(root, fp):
+     return Path(root) / E2E_RECORDS_DIR / f"{fp}.json"
+@@ -80460,21 +80468,23 @@ allprojects {
+ def _choice_sha(text, n):
+     """字串的 sha256 前 n 碼(覆蓋這段的指紋共用)。"""
+     import hashlib
+     return hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:n]
+ 
+ 
+ _CHOICE_COV_INIT_VER = _choice_sha(_CHOICE_COV_INIT + _CHOICE_COV_ANALYZE, 12)   # 覆蓋初始化腳本版本(續跑快取與 cov_sha 都帶)
+ _CHOICE_COV_BREAKER = 5              # 前幾支 Robolectric 測試的專案類別有紀錄數都是 0 就斷路(不足就是全部;〈範圍〉2 ③)
+ _CHOICE_COV_RED_BREAKER = 3          # 連續幾支「掛覆蓋紅、不掛綠」就斷路(代碼審 code-選擇點存活回指條款第一段 r1 F3:掛覆蓋紅原本不進任何煞車,每支多跑一趟)
+ _CHOICE_COV_OUT_MAX = 8 * 1048576    # 分析輸出 JSON 與單份覆蓋資料檔的讀取上限
+-_CHOICE_COV_KEEP = 2                 # 續跑快取 choice-cov/ 只留最近幾個 at_sha(〈範圍〉2 工作目錄)
++_CHOICE_COV_KEEP = 2                 # 續跑快取 choice-cov/ 只留最近幾個程式內容指紋(〈範圍〉2 工作目錄;Projects/選擇點覆蓋快取看內容_計劃)
++_CHOICE_COV_TTL_SECS = 24 * 3600     # 續跑快取的覆蓋與基準檔超過這麼久不沿用(命中會連「乾淨樹上是綠的」一起沿用;Projects/選擇點覆蓋快取看內容_計劃 做法 4)
++_CHOICE_COV_KEY_EXCLUDE = ("docs/", "governance/")   # 覆蓋指紋不算的前綴;另加 repo 根 .lumos/ 底下除 config.json 以外的檔(_choice_cov_key_excluded)
+ # reach_why 字串表(〈範圍〉4);前七個是暫時性的,--reach-only 會重補
+ _CHOICE_REACH_TEMP = ("沒開覆蓋", "覆蓋接不起來", "覆蓋資料沒產出", "分析失敗", "時間不夠", "基準不綠", "掛覆蓋才紅")
+ _CHOICE_REACH_WHY = (*_CHOICE_REACH_TEMP, "覆蓋例外", "這一行沒有指令紀錄", "名稱檢查沒過")
+ _CHOICE_COV_PROP_RE = re.compile(r"^\s*(?:(?:private|internal|public|protected|override|open|lateinit|const|@\w+)\s+)*va[lr]\b")
+ _JACOCO_MAGIC, _JACOCO_VERSION = 0xC0C0, 0x1007   # org.jacoco.core.data.ExecutionDataWriter 的 MAGIC_NUMBER 與 FORMAT_VERSION
+ 
+ 
+ def _choice_cov_exception(decl, line):
+     """覆蓋例外(〈用詞〉):壞法行在 inline fun 本體(外層宣告含 inline … fun)、在 const val、在頂層或 companion 的屬性初始值裡 → 「覆蓋例外」,否則空字串。
+     這幾種在 JaCoCo 的行號對不回原處(內聯到呼叫端、編譯期常數、靜態初始化),依覆蓋選測試會漏,一律記不明、跑全部守的測試。
+@@ -80693,53 +80703,105 @@ def _choice_cov_analyze_cmd(run_cmd, shape, init, manifest):
+     任務字樣在 --tests 之前找不到 → None(不做,全部算分析失敗)。"""
+     got = _choice_task_swap(run_cmd, shape, "lumosCovAnalyze")
+     if got is None:
+         return None
+     head, tail = got
+     variant = _choice_unit_variant(shape) or shape["task"][len("test"):-len("UnitTest")]
+     return (_run_cmd_expand(head).rstrip() + " --init-script " + _cmd_arg_quote(str(init)) + " "
+             + _cmd_arg_quote("-PlumosCovManifest=" + str(manifest)) + " " + _cmd_arg_quote("-PlumosCovVariant=" + variant) + _run_cmd_expand(tail))
+ 
+ 
++def _choice_cov_fresh(path):
++    """續跑快取檔還在期限內嗎(修改時間在 _CHOICE_COV_TTL_SECS 內;讀不到修改時間算過期)。"""
++    try:
++        return time.time() - os.stat(path).st_mtime <= _CHOICE_COV_TTL_SECS
++    except OSError:
++        return False
++
++
++def _choice_cov_analyze_cap(n, cold=False, floor=0.0):
++    """覆蓋分析那次 Gradle 呼叫的上限秒數:max(60, 支數 × 0.5);cold(這次全部命中快取、樹還沒被逐支單跑編過)再加一次完整編譯上限 max(600, floor)
++    (Projects/選擇點覆蓋快取看內容_計劃 做法 5:冷編譯落在分析那次時不被砍掉)。"""
++    cap = max(60.0, n * 0.5)
++    return cap + max(600.0, float(floor)) if cold else cap
++
++
++def _choice_cov_key_excluded(path):
++    """覆蓋快取指紋不算這條路徑嗎(Projects/選擇點覆蓋快取看內容_計劃〈用詞〉排除路徑):`_CHOICE_COV_KEY_EXCLUDE` 的前綴,或 repo 根 `.lumos/` 底下
++    除了 `.lumos/config.json` 以外的檔(放行檔每次存活處置都會改)。只認 repo 根那一層 .lumos/。不直接重用簿記清單:簿記清單的意思是「不讓代碼審留痕失效」,
++    跟「覆蓋不會變」不等價;兩者的關係由 t_choice_cov_key_exclude_covers_bookkeeping 守。"""
++    return path.startswith(_CHOICE_COV_KEY_EXCLUDE) or (path.startswith(".lumos/") and path != ".lumos/config.json")
++
++
++def _choice_cov_key(rr, at_sha):
++    """被讀版本的程式內容指紋 → (24 碼十六進位, None) 或 (None, 原因)(Projects/選擇點覆蓋快取看內容_計劃 做法 1):`git ls-tree -r -z` 列出的每個項目
++    (一般檔、符號連結、子模組都算,模式一起算),扣掉 _choice_cov_key_excluded 的路徑,照 _tree_items_hash 的格式算 sha256,最後接 _CHOICE_COV_INIT_VER。
++    自己列一次樹:_choice_tree_oids 不給模式、也不給符號連結與子模組的編號。"""
++    import hashlib
++    if str(at_sha).startswith("-"):
++        return None, "版本寫法不對"
++    raw = _nodehome_git(rr, "ls-tree", "-r", "-z", "--full-tree", str(at_sha))
++    if raw is None:
++        return None, "列不出被讀版本的樹"
++    items = {}
++    for ent in raw.split(b"\0"):
++        if not ent:
++            continue
++        meta, _, pb = ent.partition(b"\t")
++        try:
++            mode, _typ, oid = meta.decode().split()
++        except ValueError:
++            return None, "列不出被讀版本的樹"
++        if not _choice_cov_key_excluded(unicodedata.normalize("NFC", os.fsdecode(pb))):
++            items[pb] = (mode, oid)
++    h = hashlib.sha256()
++    _tree_items_hash(h, items)
++    h.update(f"cov-init\0{_CHOICE_COV_INIT_VER}\n".encode())
++    return h.hexdigest()[:24], None
++
++
+ def _choice_cov_dir(rr, at_sha):
+-    """續跑快取資料夾 <工作目錄>/choice-cov/<at_sha>/(〈範圍〉2 續跑快取、工作目錄):擴充 _note_audit_work_dir 那套(符號連結拒用、自帶 .gitignore)到子資料夾。
+-    拿不到 → 印一行原因到標準錯誤、回 None(這次不續跑;代碼審 r1 F13)。清舊的在 _choice_cov_prune(每次 choice-kill 開頭)。"""
++    """續跑快取資料夾 <工作目錄>/choice-cov/<程式內容指紋>/(〈範圍〉2 續跑快取、工作目錄;Projects/選擇點覆蓋快取看內容_計劃 做法 2):
++    擴充 _note_audit_work_dir 那套(符號連結拒用、自帶 .gitignore)到子資料夾。拿到資料夾之後清舊的(_choice_cov_prune;只在真的開覆蓋時走到這裡,
++    沒開覆蓋的呼叫不列樹)。指紋算不出或資料夾拿不到 → 印一行原因到標準錯誤、回 None(這次不續跑;代碼審 r1 F13)。"""
+     wd, why = _note_audit_work_dir(rr)
+-    d = None
+-    if wd is not None and re.fullmatch(r"[0-9a-fA-F]{7,64}", str(at_sha)):
+-        d, why = _note_audit_safe_dir(rr, f"{_NOTE_AUDIT_WORK_DIR}/choice-cov/{at_sha}")
+-    elif wd is not None:
+-        why = f"版本 {_kill_esc(str(at_sha))[:20]} 不是提交編號"
++    d = key = None
++    if wd is not None:
++        key, why = _choice_cov_key(rr, at_sha)
++    if key is not None:
++        d, why = _note_audit_safe_dir(rr, f"{_NOTE_AUDIT_WORK_DIR}/choice-cov/{key}")
+     if d is None:
+         print(f"⚠ 覆蓋的續跑快取資料夾拿不到({_kill_esc(str(why))[:160]}),這次不續跑", file=sys.stderr)
+         return None
+     try:
+         os.utime(d)
+     except OSError:
+         pass
++    _choice_cov_prune(rr, key)
+     return d
+ 
+ 
+-def _choice_cov_prune(rr, at_sha):
+-    """清續跑快取(〈範圍〉2 工作目錄;每次 choice-kill 開頭,不論開不開覆蓋——代碼審 r1 F14):choice-cov/ 底下只留最近 _CHOICE_COV_KEEP 個 at_sha
+-    (這次的 at_sha 一定留、其餘依修改時間留最新的幾個)。choice-cov/ 不在、或它或上層是符號連結(_repo_path_unsafe)就不動;符號連結本身不跟、不刪。"""
++def _choice_cov_prune(rr, key):
++    """清續跑快取(〈範圍〉2 工作目錄;Projects/選擇點覆蓋快取看內容_計劃 做法 3):choice-cov/ 底下保留這次指紋 key 那一份,再依修改時間留最新的
++    _CHOICE_COV_KEEP - 1 份,其餘清掉(舊的以提交編號命名的資料夾當一般舊資料夾清)。choice-cov/ 不在、或它或上層是符號連結(_repo_path_unsafe)就不動;
++    符號連結本身不跟、不刪。由 _choice_cov_dir 在拿到資料夾後呼叫(指紋算不出時不會走到這裡,一份都不清)。"""
+     import shutil
+     rel = f"{_NOTE_AUDIT_WORK_DIR}/choice-cov"
+     top = Path(rr) / rel
+     try:
+         if not top.is_dir() or _repo_path_unsafe(rr, rel, dirs=True):
+             return
+-        cur = str(at_sha)
++        cur = str(key)
+         subs = sorted((x for x in top.iterdir() if x.is_dir() and not x.is_symlink() and x.name != cur), key=lambda x: x.stat().st_mtime, reverse=True)
+     except OSError:
+         return
+-    for x in subs[_CHOICE_COV_KEEP - 1:]:   # 這次的 at_sha 算保留的一個(還沒建也先留位子),清完連這次一共 _CHOICE_COV_KEEP 個(代碼審 r2 c3/b3)
++    for x in subs[_CHOICE_COV_KEEP - 1:]:   # 這次的指紋算保留的一個,清完連這次一共 _CHOICE_COV_KEEP 個(代碼審 r2 c3/b3)
+         shutil.rmtree(x, ignore_errors=True)
+ 
+ 
+ def _choice_cov_req(rr, x, i):
+     """一個壞法行交給分析的那一筆 → {"i", "file", "pkg", "src", "first", "last", "exc"}:壞法改的行範圍(old 在檔裡的位置起、old 與 new 逐行比不同的那幾行)、
+     package 宣告(斜線分隔)、原始檔名、覆蓋例外(_choice_cov_exception)。檔讀不到或 old 對不到時範圍就是那一行。"""
+     ident = x["mutant"]["identity"]
+     try:
+         text = (Path(rr) / x["file"]).read_text(encoding="utf-8")
+     except (OSError, UnicodeDecodeError):
+@@ -81270,22 +81332,25 @@ class _ChoiceKillRun:
+         if len(fns) <= 1:
+             return fns[0] if fns else None
+         return lambda: [f() for f in fns]
+ 
+     def cov_fields(self):
+         """run 那筆的覆蓋欄位(範圍 4):cov on|off|tripped(任一平台斷路就是 tripped)、cov_secs(無條件進位)、cov_skipped、cov_selected、cov_full。"""
+         import math
+         pr = self.prep
+         st = set((pr.state or {}).values()) if pr is not None else set()
+         cov = "tripped" if "tripped" in st else ("on" if pr is not None and (pr.cov or "on" in st) else "off")
+-        return {"cov": cov, "cov_secs": math.ceil(pr.secs) if pr is not None and pr.secs > 0 else 0, "cov_skipped": self.cov_n["skipped"],
+-                "cov_selected": self.cov_n["selected"], "cov_full": self.cov_n["full"]}
++        out = {"cov": cov, "cov_secs": math.ceil(pr.secs) if pr is not None and pr.secs > 0 else 0, "cov_skipped": self.cov_n["skipped"],
++               "cov_selected": self.cov_n["selected"], "cov_full": self.cov_n["full"]}
++        if cov != "off":   # 這次從續跑快取沿用覆蓋的測試支數(Projects/選擇點覆蓋快取看內容_計劃 做法 6;沒開覆蓋不出現,讀者缺欄讀成 0)
++            out["cov_cached"] = pr.cached_n if pr is not None else 0
++        return out
+ 
+     def compile_fields(self):
+         """run 那筆的合批編譯欄位(範圍 4):compile on|off|env|budget(平台組之間取最嚴重的:env > budget > on > off)、compile_batches、invalid_n、exhausted_n。"""
+         pr = self.prep
+         st = set((pr.cstate or {}).values()) if pr is not None else set()
+         comp = next((k for k in ("env", "budget", "on") if k in st), "off")
+         return {"compile": comp, "compile_batches": int(pr.batches) if pr is not None else 0, "invalid_n": self.invalid_n, "exhausted_n": len(self.exhausted)}
+ 
+ 
+ # ── 選擇點存活判讀(Projects/選擇點存活回指條款_計劃 範圍 8 到 11,第三段):判讀材料(choice-layer --template)、判讀記錄與驗證、
+@@ -82250,21 +82315,20 @@ def cmd_choice_kill(env, diff=None, branch=None, only=None, max_mutants=None, ma
+     是依覆蓋判沒有條款經過的行每次抽幾行照跑全部守的測試(範圍 2 ⑤、5)。"""
+     bad = _choice_kill_args(reach_only, only, max_mutants, no_cov, no_merge, cov_audit)
+     if bad is not None:
+         return bad
+     if max_mutants is None:
+         max_mutants = _CHOICE_MAX_MUTANTS
+     base = _choice_kill_base(env, diff, branch, only, max_mutants, max_seconds)
+     if isinstance(base, int):
+         return base
+     rr, rng, at_sha, only = base
+-    _choice_cov_prune(rr, at_sha)   # 續跑快取只留最近幾個 at_sha:每次 choice-kill 開頭清,不論開不開覆蓋(〈範圍〉2 工作目錄)
+     _choice_layer_prune(rr)         # 判讀工作目錄留 14 天(同上;choice-layer 開頭也清)
+     gevs0, _gerr0 = _gov_vc_gate_events(rr, _CHOICE_KILL_GATE)   # 跳過集合(帳讀不了 → 空;之後 _choice_kill_ledger 照原本報錯)
+     skip, live, _oids = _choice_skip_read(rr, at_sha, [] if _gerr0 else gevs0)
+     res = _choice_kill_scan(rr, rng, at_sha, only, skip=skip)
+     if isinstance(res, int):
+         return res
+     guard = _choice_kill_guard(rr, rng, at_sha)
+     if isinstance(guard, int):
+         return guard
+     # 守的測試所在檔的物件編號:算進守的測試雜湊、也是 run 那筆的 tests;算進這次呼叫的總時限(從這裡起算,代碼審 code-改動選擇點 r1 r4)
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 861a19385..c97721012 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -150894,20 +150894,187 @@ def t_choice_cov_prune_keep():
+         r = _ck_run(root, fake)
+         left = sorted(x.name for x in top.iterdir() if not x.is_symlink())
+         cur = [x for x in left if x not in ("aaaaaaa1", "bbbbbbb2", "ccccccc3")]
+         check("r2 g2/c3 清完只剩這次的 at_sha 與最新的一個舊的(ccccccc3)", len(cur) == 1 and sorted(set(left) - set(cur)) == ["ccccccc3"],
+               f"{left}\n{r.stderr[-400:]}")
+         check("r2 g2 符號連結的資料夾不跟、不刪", (top / "ddddddd4").is_symlink() and (tmp / "outside").is_dir(), str(list(top.iterdir())))
+     finally:
+         _ck_cleanup(*roots, tmp)
+ 
+ 
++def _ccov_git(root, *a, inp=None):
++    """覆蓋快取指紋測試用的 git(在 root 跑、出錯丟例外)。"""
++    import subprocess
++    r = subprocess.run(["git", "-C", str(root), *a], capture_output=True, input=inp)
++    if r.returncode != 0:
++        raise RuntimeError(f"git {a}: {r.stderr.decode(errors='replace')[-300:]}")
++    return r.stdout.decode(errors="replace").strip()
++
++
++def _ccov_repo(tmp):
++    """一個 repo:正式程式、測試、測試資源 .md、建置檔、.lumos 設定與放行檔、可執行 gradlew、卷證、治理帳、docs 筆記、符號連結、子模組指標;回 (根, 基準提交)。"""
++    root = Path(tmp) / "r"
++    root.mkdir()
++    _ccov_git(root, "init", "-q", "-b", "main")
++    _ccov_git(root, "config", "user.email", "t@t")
++    _ccov_git(root, "config", "user.name", "t")
++    files = {"app/src/main/A.kt": "class A\n", "app/src/test/ATest.kt": "class ATest\n", "app/src/test/resources/notes.md": "n\n",
++             "app/build.gradle.kts": "plugins {}\n", ".lumos/config.json": "{}\n", ".lumos/lint-waivers.json": "[]\n",
++             "gradlew": "#!/bin/sh\n", "governance/review-reports/x.md": "x\n", "docs/.governance-log.jsonl": "", "docs/notes/a.md": "a\n",
++             "target.txt": "t\n", "other.txt": "o\n"}
++    for rel, body in files.items():
++        f = root / rel
++        f.parent.mkdir(parents=True, exist_ok=True)
++        f.write_text(body, encoding="utf-8")
++    (root / "gradlew").chmod(0o755)
++    (root / "link").symlink_to("target.txt")
++    _ccov_git(root, "add", "-A")
++    _ccov_git(root, "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",lib/sub")
++    _ccov_git(root, "commit", "-qm", "base")
++    return root, _ccov_git(root, "rev-parse", "HEAD")
++
++
++def _ccov_variant(root, base, change):
++    """從 base 開一個提交、套 change(root),回新提交編號;做完切回 base。"""
++    _ccov_git(root, "checkout", "-q", "--detach", base)
++    change(root)
++    _ccov_git(root, "add", "-A", "--", ".", ":!lib/sub")   # 子模組只有指標、沒有工作目錄:整個 add -A 會把它當成刪掉
++    _ccov_git(root, "commit", "-qm", "v", "--allow-empty")
++    sha = _ccov_git(root, "rev-parse", "HEAD")
++    _ccov_git(root, "checkout", "-q", "--detach", base)
++    return sha
++
++
++def t_choice_cov_dir_content_key():
++    """[選擇點覆蓋快取看內容 S1、S2] 程式內容指紋:只差卷證、治理帳、docs 筆記、.lumos/lint-waivers.json 時相同;
++    正式程式、測試、測試資源 .md、建置檔、.lumos/config.json、gradlew 執行權限、符號連結目標任一支變了就不同;
++    樹有符號連結與子模組也算得出;版本不存在或以 - 開頭回 (None, 原因),_choice_cov_dir 回 None 並印原因;路徑帶換行的兩組樹指紋不同。
++    判準來源:計劃預期值表 S1、S2。翻紅釘:不排除 .lumos/lint-waivers.json → 第一案不同而紅;不算模式 → gradlew 那案相同而紅;
++    沿用 _choice_tree_oids 只取一般檔 → 符號連結目標那案相同而紅。"""
++    import contextlib, io
++    m = _load_lumos_inproc()
++    tmp = Path(tempfile.mkdtemp(prefix="gctl-ccov-key-"))
++    try:
++        root, base = _ccov_repo(tmp)
++        k0, why0 = m._choice_cov_key(str(root), base)
++        check("S2 樹有符號連結與子模組也算得出指紋", isinstance(k0, str) and len(k0) == 24 and why0 is None, f"{k0} {why0}")
++
++        def touch(*rels):
++            def f(r):
++                for rel in rels:
++                    p = r / rel
++                    p.parent.mkdir(parents=True, exist_ok=True)
++                    p.write_text(p.read_text(encoding="utf-8") + "改\n" if p.exists() else "新\n", encoding="utf-8")
++            return f
++        same = _ccov_variant(root, base, touch("governance/review-reports/x.md", "docs/.governance-log.jsonl", "docs/notes/a.md", ".lumos/lint-waivers.json"))
++        check("S1 只差卷證、治理帳、docs 筆記、lint-waivers.json → 指紋相同", m._choice_cov_key(str(root), same)[0] == k0)
++        for label, ch in (("app/src/main/A.kt", touch("app/src/main/A.kt")), ("app/src/test/ATest.kt", touch("app/src/test/ATest.kt")),
++                          ("app/src/test/resources/notes.md", touch("app/src/test/resources/notes.md")), ("app/build.gradle.kts", touch("app/build.gradle.kts")),
++                          (".lumos/config.json", touch(".lumos/config.json")),
++                          ("gradlew 執行權限", lambda r: (r / "gradlew").chmod(0o644)),
++                          ("符號連結目標", lambda r: ((r / "link").unlink(), (r / "link").symlink_to("other.txt")))):
++            v = _ccov_variant(root, base, ch)
++            check(f"S1 只差 {label} → 指紋不同", m._choice_cov_key(str(root), v)[0] not in (None, k0), f"{m._choice_cov_key(str(root), v)}")
++        k_bad, why_bad = m._choice_cov_key(str(root), "f" * 40)
++        check("S2 版本不存在 → (None, 原因)", k_bad is None and bool(why_bad), f"{k_bad} {why_bad}")
++        check("S2 版本以 - 開頭 → (None, 原因)", m._choice_cov_key(str(root), "--all")[0] is None)
++        err = io.StringIO()
++        with contextlib.redirect_stderr(err):
++            d = m._choice_cov_dir(str(root), "f" * 40)
++        check("S2 _choice_cov_dir 版本不存在 → None、標準錯誤印「覆蓋的續跑快取資料夾拿不到」", d is None and "覆蓋的續跑快取資料夾拿不到" in err.getvalue(), err.getvalue())
++        n1 = _ccov_variant(root, base, lambda r: (r / "p\nq").write_text("1\n", encoding="utf-8"))
++        n2 = _ccov_variant(root, base, lambda r: ((r / "p").write_text("1\n", encoding="utf-8"), (r / "q").write_text("1\n", encoding="utf-8")))
++        check("S2 路徑帶換行的兩組不同樹 → 指紋不同", m._choice_cov_key(str(root), n1)[0] != m._choice_cov_key(str(root), n2)[0])
++    finally:
++        _ck_cleanup(tmp)
++
++
++def t_choice_cov_prune_content_key():
++    """[選擇點覆蓋快取看內容 S3] _choice_cov_prune 收指紋:保留這次指紋那一份與修改時間最新的一份,清掉其餘(含以提交編號命名的舊資料夾);
++    沒開覆蓋的 choice-kill 不清。判準來源:計劃預期值表 S3。翻紅釘:不保留這次指紋那份 → 這次那份被清而紅;沒開覆蓋也清 → 舊資料夾少了而紅。"""
++    m = _load_lumos_inproc()
++    tmp = Path(tempfile.mkdtemp(prefix="gctl-ccov-prune-"))
++    roots = []
++    try:
++        top = tmp / ".lumos" / "note-audit" / "choice-cov"
++        cur = "c" * 24
++        for k, nm in enumerate((cur, "a" * 40, "b" * 24)):
++            (top / nm).mkdir(parents=True)
++            _os_mod.utime(top / nm, (1_000_000 + k, 1_000_000 + k))
++        _os_mod.utime(top / cur, (999_000, 999_000))
++        m._choice_cov_prune(str(tmp), cur)
++        left = sorted(x.name for x in top.iterdir())
++        check("S3 留這次指紋那份與最新的一份(bbb…),清掉較舊的提交編號資料夾", left == sorted([cur, "b" * 24]), str(left))
++        root, fake = _ckc_repo(1, {"__cov__": {"pass": {"alphaCase": [1]}}}, cov=False)
++        roots += [root, fake]
++        top2 = Path(root) / ".lumos" / "note-audit" / "choice-cov"
++        for nm in ("aaaaaaa1", "bbbbbbb2", "ccccccc3"):
++            (top2 / nm).mkdir(parents=True)
++        r = _ck_run(root, fake)
++        check("S3 沒開覆蓋的 choice-kill 不清快取", sorted(x.name for x in top2.iterdir()) == ["aaaaaaa1", "bbbbbbb2", "ccccccc3"],
++              f"{sorted(x.name for x in top2.iterdir())}\n{r.stderr[-300:]}")
++    finally:
++        _ck_cleanup(*roots, tmp)
++
++
++def t_choice_cov_cache_reused_across_doc_commit():
++    """[選擇點覆蓋快取看內容 S4] 跑一次 choice-kill、只提交一份 docs 筆記、--only 重跑同一行 → 第二次沒有逐支量覆蓋、run 那筆 cov_cached 等於守的測試支數;
++    快取檔改到 25 小時前再重跑 → 照舊逐支量;全部命中時分析上限含一次完整編譯上限。判準來源:計劃預期值表 S4。
++    翻紅釘:資料夾照提交編號命名 → 第二次逐支量而紅;拿掉期限 → 過期那案沒量而紅;全部命中不加編譯上限 → 上限那條紅。"""
++    import subprocess, time as _t
++    m = _load_lumos_inproc()
++    tmp = Path(tempfile.mkdtemp(prefix="gctl-ccov-reuse-"))
++    roots = []
++    try:
++        log = tmp / "a.log"
++        root, fake = _ckc_repo(1, {"__cov__": {"pass": {"alphaCase": [1], "bravoCase": [1]}}})
++        roots += [root, fake]
++        r1 = _ck_run(root, fake, runlog=log)
++        first = [n for n, _w in _ckc_cov(log)]
++        check("S4 前置:第一次逐支量了兩支", sorted(first) == ["alphaCase", "bravoCase"], f"{first}\n{r1.stderr[-400:]}")
++        (Path(root) / "docs" / "ccov-note.md").parent.mkdir(parents=True, exist_ok=True)
++        (Path(root) / "docs" / "ccov-note.md").write_text("筆記\n", encoding="utf-8")
++        subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True)
++        subprocess.run(["git", "-C", str(root), "commit", "-qm", "docs"], check=True, capture_output=True)
++        log.unlink(missing_ok=True)
++        r2 = _ck_run(root, fake, "--only", _ck_loc(1), runlog=log)
++        second = [n for n, _w in _ckc_cov(log)]
++        runs = _ck_gov(root, kind="run")
++        last = runs[-1] if runs else {}
++        check("S4 只提交 docs 後重跑:沒有逐支量覆蓋", second == [], f"{second}\n{r2.stderr[-400:]}")
++        check("S4 run 那筆 cov_cached 等於守的測試支數 2", last.get("cov_cached") == 2, str({k: last.get(k) for k in ("cov", "cov_cached", "cov_secs")}))
++        old = _t.time() - 25 * 3600
++        for f in (Path(root) / ".lumos" / "note-audit" / "choice-cov").rglob("*"):
++            if f.is_file():
++                _os_mod.utime(f, (old, old))
++        log.unlink(missing_ok=True)
++        r3 = _ck_run(root, fake, "--only", _ck_loc(1), runlog=log)
++        third = [n for n, _w in _ckc_cov(log)]
++        check("S4 快取檔超過 24 小時 → 照舊逐支量", sorted(third) == ["alphaCase", "bravoCase"], f"{third}\n{r3.stderr[-400:]}")
++        check("S4 全部命中時分析上限含一次完整編譯上限", m._choice_cov_analyze_cap(10, cold=True, floor=3.0) == 600.0 + 60.0
++              and m._choice_cov_analyze_cap(10, cold=False, floor=3.0) == 60.0 and m._choice_cov_analyze_cap(1000, cold=False, floor=3.0) == 500.0,
++              str([m._choice_cov_analyze_cap(10, cold=True, floor=3.0), m._choice_cov_analyze_cap(10, cold=False, floor=3.0)]))
++    finally:
++        _ck_cleanup(*roots, tmp)
++
++
++def t_choice_cov_key_exclude_covers_bookkeeping():
++    """[選擇點覆蓋快取看內容 S5] 簿記清單(_BOOKKEEPING_FILES、_BOOKKEEPING_DIRS)的每一項都落在覆蓋指紋排除範圍裡;
++    簿記清單長出排除範圍外的新項目時這支紅,提醒人決定那支檔算不算進指紋。翻紅釘:排除範圍拿掉 governance/ → 卷證資料夾那幾項不在範圍而紅。"""
++    m = _load_lumos_inproc()
++    out = [x for x in (*m._BOOKKEEPING_FILES, *m._BOOKKEEPING_DIRS) if not m._choice_cov_key_excluded(x.rstrip("/") + ("/x" if x.endswith("/") else ""))]
++    check("S5 簿記清單每一項都在覆蓋指紋排除範圍內", out == [], str(out))
++    check("S5 .lumos/config.json 不排除、.lumos 其他檔排除、巢狀 .lumos 不排除",
++          not m._choice_cov_key_excluded(".lumos/config.json") and m._choice_cov_key_excluded(".lumos/lint-waivers.json")
++          and not m._choice_cov_key_excluded("app/.lumos/lint-waivers.json") and not m._choice_cov_key_excluded("docsx/A.kt"))
++
++
+ def t_choice_cov_analyze_budget():
+     """[選擇點存活回指 代碼審 r2 通才 g3] 分析前的時間門:剩下的總時限不夠「分析逾時(至少 60 秒)加一個壞法的預估」→ 不叫分析、那行 unknown(時間不夠)。
+     翻紅釘:拿掉時間門 → 叫了分析、reach clause 而紅。"""
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckc-"))
+     roots = []
+     try:
+         log = tmp / "a.log"
+         root, fake = _ckc_repo(1, {"__cov__": {"pass": {"alphaCase": [1]}}})
+         roots += [root, fake]
+         r = _ck_run(root, fake, "--no-merge", "--max-seconds", "40", runlog=log)
