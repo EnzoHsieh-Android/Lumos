@@ -137352,6 +137352,72 @@ def t_blind_judge_steps_use_missing():
         _ksp_sh.rmtree(cat.parent, ignore_errors=True)
 
 
+def t_blind_judge_steps_full_commands():
+    """[代碼審 實驗回饋小修 r2 c1/c2/c3] 盲判與仲裁的示範指令散在三處(步驟說明 _kt_bj_howto、check 缺仲裁訊息、--template 的「其餘用」提示),
+    修補只改一處時其他處照舊。要守的:
+    ①步驟①、④每一份示範都是可照抄的整條指令(前面有 `lumos code-loop blind-judge --template`,不是只寫 `--missing --part 2 > …`);
+    ②推 HEAD:別名 時(branch 給了)每一份示範都帶 `--branch 別名`,第 2 份也帶;沒給 branch 就一份都不帶;
+    ③check 只缺仲裁時的訊息跟步驟④同一套:每份各自的檔(bj-arb-1、bj-arb-2)、說先全部印出來再寫回,沒有單一 /tmp/bj-arb.json;
+    ④`--template --disagreements` 分份時,stderr 其餘用提示帶 `--disagreements --part 2`(不是光 `--part 2`,第 2 份照預設模式分份會對不上)。
+    判準來源:代碼審 r2 發現 c1、c2(a1)、c3 的字面與計劃 Projects/實驗回饋小修第一批_計劃 範圍 2;預期字串照發現要求手寫,不由被測函式產生。
+    應抓到的錯:拿掉其餘份的 `+ br`;模式旗標字典拿掉 disagreements 鍵;check 訊息退回單一檔名;其餘份示範缺指令開頭。"""
+    import json as _j
+    m = _load_lumos_inproc()
+    how = m._kt_bj_howto("pr-alias")
+    s1, s4 = how.split("②", 1)[0], how.split("④", 1)[-1]
+    want1 = ["`lumos code-loop blind-judge --template --missing --branch pr-alias > /tmp/bj-1.json`",
+             "`lumos code-loop blind-judge --template --missing --part 2 --branch pr-alias > /tmp/bj-2.json`"]
+    want4 = ["`lumos code-loop blind-judge --template --disagreements --branch pr-alias > /tmp/bj-arb-1.json`",
+             "`lumos code-loop blind-judge --template --disagreements --part 2 --branch pr-alias > /tmp/bj-arb-2.json`",
+             "`lumos code-loop blind-judge <結果.json> --arbiter --branch pr-alias`"]
+    for w in want1:
+        check(f"c1/c3 步驟①示範是整條指令、帶 --branch:{w}", w in s1, s1[-600:])
+    for w in want4:
+        check(f"c1/c3 步驟④示範是整條指令、帶 --branch:{w}", w in s4, s4[:700])
+    plain = m._kt_bj_howto()
+    check("c1 ★對照★ 沒給 branch → 示範一份都不帶 --branch,第 2 份照樣是整條指令",
+          "--branch" not in plain.replace("--branch 別名", "")
+          and "`lumos code-loop blind-judge --template --missing --part 2 > /tmp/bj-2.json`" in plain
+          and "`lumos code-loop blind-judge --template --disagreements --part 2 > /tmp/bj-arb-2.json`" in plain, plain)
+    # c2:check 只缺仲裁(作者判適用照做、第一盲判判適用沒照做、沒仲裁)
+    segs = [_bj_seg("s1", ["D-1"])]
+    ent = {"status": "satisfied", "question": "x",
+           "segments": [{"seg": "s1", "rows": {"D-1": {"applies": True, "variant": "main", "evidence": "app/A.kt:3"}}}]}
+    probs, _n = m._kt_bj_check(segs, ent, {"s1": {"D-1": _bj_cell((True, False))}}, branch="pr-alias")
+    arb = probs[0] if len(probs) == 1 else ""
+    check("c2 ★前置★ 只缺仲裁 → 一句擋、講缺仲裁、沒有缺第一盲判", "缺仲裁" in arb and "缺第一盲判" not in arb, str(probs))
+    for w in want4:
+        check(f"c2 缺仲裁訊息的示範跟步驟④同一套:{w}", w in arb, arb)
+    check("c2 缺仲裁訊息說分份時先把每一份都印出來、全部收回才寫回", "先把每一份都印出來" in arb and "全部收回" in arb, arb)
+    check("c2 缺仲裁訊息沒有單一檔名 /tmp/bj-arb.json(多份會互蓋)", "/tmp/bj-arb.json" not in arb, arb)
+    # c1:--template --disagreements 分份時的其餘用提示(35 段、作者全判不適用、第一盲判全判適用照做 → 每格都對不上)
+    cat = _sit_catalog()
+    many = "".join("    suspend fun f%d() = coroutineScope { %d }\n" % (i, i) for i in range(35))
+    root = _sit_repo({"app/B.kt": "package app\n\nclass B {\n}\n"}, {"app/B.kt": "package app\n\nclass B {\n" + many + "}\n"})
+    try:
+        t = _sit_run(["pitfalls", "--diff", "HEAD~1..HEAD", "--dispositions-template", "--repo", str(root)], cat)
+        doc = _sit_fill_others(_j.loads(t.stdout))
+        tsegs = doc["kt-situation"]["segments"]
+        rows = {s["seg"]: list(s.get("rows") or s.get("candidates") or []) for s in tsegs}
+        doc["kt-situation"] = {"status": "satisfied", "question": doc["kt-situation"]["question"],
+                               "segments": [{"seg": sg, "rows": {r: {"applies": False} for r in rs}} for sg, rs in rows.items()]}
+        f = root / "disp.json"
+        f.write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        w = _sit_run(["code-loop", "dispositions", str(f), "--branch", "feat/sit", "--repo", str(root)], cat)
+        first = {"segments": [{"seg": sg, "rows": {r: {"applies": True, "followed": True, "reason": "看段材料判的"} for r in rs}}
+                              for sg, rs in rows.items()]}
+        b = _bj_write(root, cat, first)
+        d1, t1 = _kbs_template(root, cat, "--disagreements")
+        check("c1 ★前置★ 35 段都有作者與第一盲判對不上 → --template --disagreements 分兩份",
+              w.returncode == 0 and b.returncode == 0 and len(rows) == 35 and d1.get("parts") == 2 and d1.get("role") == "arbiter",
+              w.stderr[-300:] + b.stderr[-300:] + t1.stderr[-400:])
+        check("c1 --template --disagreements 第 1 份:stderr 其餘用提示帶 --disagreements --part 2",
+              "其餘用 --disagreements --part 2 " in t1.stderr, t1.stderr[-400:])
+    finally:
+        _ksp_sh.rmtree(root, ignore_errors=True)
+        _ksp_sh.rmtree(cat.parent, ignore_errors=True)
+
+
 def t_blind_judge_range_mainline_push():
     """[代碼審 r2 丁,測試 F1] 共用範圍函式「推的不是主線才改用 merge-base」那個判斷:推主線本身 → 原樣用推送範圍
     (不能因為 merge-base(主線, 版本) 就是版本本身,誤判成「已在主線上、沒有題」);推別的分支照走 merge-base。"""
