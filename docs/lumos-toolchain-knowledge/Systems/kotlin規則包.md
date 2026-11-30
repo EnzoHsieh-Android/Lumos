@@ -117,6 +117,7 @@ verified_by:
   - "[[Verification/2026-11-12_情境決策點窮舉實作驗證]]"
   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
   - "[[Verification/2026-11-22_選擇點第三批上線前實測]]"
+  - "[[Verification/2026-12-01_選擇點第五批上線前實測]]"
 ---
 # kotlin規則包
 

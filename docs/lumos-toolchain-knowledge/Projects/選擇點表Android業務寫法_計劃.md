@@ -152,7 +152,7 @@ S5 的命中結果是 2026-12-01 用 ast-grep 0.51.2 對試做規則實跑的(�
 | S1 | 檔頭同時有 `import androidx.compose.runtime.saveable.rememberSaveable` 與 `import androidx.compose.runtime.*` | 不補 import | 範圍 3 兄弟寫法已可用 |
 | S1 | 檔頭同時有 `import androidx.compose.runtime.saveable.rememberSaveable` 與 `import androidx.compose.runtime.remember` | 不補 import | 範圍 3 已有兄弟寫法 import |
 | S1 | 檔頭沒有任何 import | 不補 import | 範圍 3 看不出原寫法從別套件 import 進來 |
-| S1 | Flow 列(`filter` → `filterNot`)檔頭只有上層套件萬用 import `kotlinx.coroutines.*` | 不補 import | 範圍 3 上層套件的萬用 import 不算;前三批行為不變 |
+| S1 | Flow 列(`filter` → `filterNot`)檔頭只有上層套件萬用 import `kotlinx.coroutines.*` | 不補 import | 範圍 3 上層套件的萬用 import 不算;前三批這一列行為不變(無關萬用 import 時會多補,見天花板第 6 條) |
 | S2 | `@Insert(onConflict = OnConflictStrategy.REPLACE)` | `OnConflictStrategy.IGNORE` | Room API 文件;試做命中 |
 | S2 | `@Update(onConflict = OnConflictStrategy.ABORT)` | `OnConflictStrategy.IGNORE` | Room API 文件;試做命中 |
 | S2 | `ExistingWorkPolicy.APPEND_OR_REPLACE` | `ExistingWorkPolicy.KEEP` | WorkManager API 文件;試做命中 |
@@ -173,6 +173,8 @@ S5 的命中結果是 2026-12-01 用 ast-grep 0.51.2 對試做規則實跑的(�
 | S5 | `doWork` 以外的 `fun r() = Result.retry()` | 不命中 | doWork 本體限定(retry 那一列) |
 | S5 | `ExistingWorkPolicy.UPDATE`(不存在的組合)、`ExistingPeriodicWorkPolicy.APPEND_OR_REPLACE` | 都不命中;`ExistingWorkPolicy.KEEP` 只命中 KEEP → REPLACE 那一列、不命中週期工作的 KEEP → UPDATE | 型別名分開寫 |
 | S5 | `val launchSingleTop = true` | 不命中 | 只收賦值右邊 |
+| S5 | 近似名稱:`rememberSaveableX { … }`、`MyOnConflictStrategy.REPLACE`、`OnConflictStrategy.REPLACE_X`、`inclusiveX = true`、`popUpToX(…)`、`launchSingleTopX = true`、`MyExistingWorkPolicy.KEEP`、`MyExistingPeriodicWorkPolicy.KEEP`、`MyResult.retry()`、`fun doWorkHelper(): Result = Result.retry()` | 都不命中 | 名稱錨定 `^…$`(代碼審 r2 樣本補行) |
+| S5 | `rememberSaveable(k1 == 0) { … }`(引數裡有 `==`) | 命中 C-56 | 具名引數只認單獨的 `=` 記號 |
 | S6 | 加入第五批後的型錄(表裡有 `rememberSaveable` 那列) | check.py 0 錯、第二批那段「不收:」清單沒有 `rememberSaveable`、有「第五批翻案:」那行 | 範圍 1 說明段同步 |
 | S7 | 第一版六支樣本檔(`choice.kt`、`arid.kt`、`chain.kt`、`error.kt`、`multibyte.kt`、`nested.kt`) | 挑出的壞法跟加入前逐行相同 | 第二、三批 S7 做法 |
 | S8 | 兩個真實 Kotlin 專案(其一是分帳本實驗專案)各最近 10 個改到 `.kt` 的提交 | 有選擇點的行比例增加不超過 10 個百分點、每提交挑壞法不超過 10 秒 | 第二批範圍 7 門檻 |
@@ -190,7 +192,7 @@ S5 的命中結果是 2026-12-01 用 ast-grep 0.51.2 對試做規則實跑的(�
 ## 天花板
 
 1. 只收調研實測過、有官方出處的 7 組;中、低級候選與沒查到的 Android 決定照樣不管。
-2. 語法樹沒有型別:同名自訂函式或型別分不出;以下寫法漏判(不產壞法、不留痕):位置引數的 `inclusive`(含型別安全導覽 `popBackStack<Login>(true)`,它的第一個位置引數其實就是 `inclusive`,REVISIT 看要不要收)、`this.inclusive = …`、`this.launchSingleTop = …`、完整套件名 `androidx.room.OnConflictStrategy.REPLACE`、import 別名、直接 import 列舉項後的裸 `KEEP`、`.` 與常數名之間夾註解(型別名與 `.` 之間夾註解照樣命中)、完整限定的 `ListenableWorker.Result.retry()`、非協程 `ListenableWorker.startWork()` 與 `RxWorker.createWork()` 裡的 `Result.retry()`、完整套件名的 `androidx.compose.runtime.saveable.rememberSaveable { … }`、`this.rememberSaveable { … }`、括號包住的字面值 `launchSingleTop = (true)`、接收者不是 `this` 的 `builder.launchSingleTop = true`。這份清單是舉例:規則認的是呼叫的「第一個識別字」或賦值「左邊整段字串」,同型的寫法(加接收者、完整套件名、包括號、改別名)一律漏判。
+2. 語法樹沒有型別:同名自訂函式或型別分不出;以下寫法漏判(不產壞法、不留痕):位置引數的 `inclusive`(含型別安全導覽 `popBackStack<Login>(true)`,它的第一個位置引數其實就是 `inclusive`,REVISIT 看要不要收)、`this.inclusive = …`、`this.launchSingleTop = …`、完整套件名 `androidx.room.OnConflictStrategy.REPLACE`、import 別名、直接 import 列舉項後的裸 `KEEP`、`.` 與常數名之間夾註解(型別名與 `.` 之間夾註解照樣命中)、完整限定的 `ListenableWorker.Result.retry()`、非協程 `ListenableWorker.startWork()` 與 `RxWorker.createWork()` 裡的 `Result.retry()`、完整套件名的 `androidx.compose.runtime.saveable.rememberSaveable { … }`、`this.rememberSaveable { … }`、括號包住的字面值 `launchSingleTop = (true)`、接收者不是 `this` 的 `builder.launchSingleTop = true`。這份清單是舉例:規則認的是呼叫的「第一個識別字」或賦值「左邊整段字串」,同型的寫法(賦值左邊或型別名前面加接收者、完整套件名、包括號、改別名、反引號識別字)一律漏判;呼叫名前面加接收者的不算(`x.popUpTo(…)`、`n?.popBackStack(…)` 照樣命中)。
 3. 「哪一邊對看需求」是調研依官方文件判的,沒有頻率統計;放行理由「不是需求」的比例由 RETIRE-IF 看。
 4. 處置以「行」為單位(第一版取捨)。
 5. 週期工作三列換出的 `UPDATE` 要 WorkManager 2.8.0-alpha03 以上;更舊的專案落成跑不出結果。
