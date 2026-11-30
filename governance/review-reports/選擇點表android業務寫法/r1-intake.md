@@ -52,3 +52,5 @@ preflight-4: ran
 - PRIOR-ART: G1 補 import——PIT、Stryker 這類變異工具在位元組碼或同語言 AST 上改,不碰 import;Kotlin 端靠專案自己的 `_situation_rule_has_import` 判已有 import。不另立對照表,照架構對齊席指出的單一來源原則。
 - PRIOR-ART: G7 版本——WorkManager 官方版本紀錄 https://developer.android.com/jetpack/androidx/releases/work(2.8.0-alpha03:「ExistingPeriodicWorkPolicy.UPDATE was added」),官方 update-work 指南 https://developer.android.com/guide/background/persistent/how-to/update-work 。
 - PRIOR-ART: G9 漏判——前三批對完整套件名一律漏判並寫進天花板(第三批〈天花板〉第 3 條),照同做法。
+
+熔斷提醒(r1 累計折入 24 條 > 20,建議拆小):不拆。16 列是同一類(Android 框架業務選擇)、共用同一套規則形狀與測試做法,拆成多份會重複審同一套形狀;折入大多是文字與條款精度,程式面只有 _choice_also 一處。實作後的代碼審照常把關。
