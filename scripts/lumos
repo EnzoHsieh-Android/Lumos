@@ -28792,8 +28792,11 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
             # id= 放在人寫的欄位前面(test 名、說明可能夾換行偽造一個 id,偽造的只會出現在真的後面)
             print(f"{icon.get(r['verdict'],'?')} {r['verdict']:<9} id={str(r.get('_rid', ''))[:12]} "
                   f"{str(r.get('invariant', ''))[:30]} [{r.get('test','')}] {r.get('detail','')}")
+    # choice-kill 判的是整個壞法有沒有被任一支測試殺掉,配方層這兩句橫幅在那邊是誤導,不印;回傳碼照舊(Projects/實驗回饋小修第一批_計劃 範圍 3)
+    banner = src_tag != _CHOICE_KILL_GATE
     if "survived" in verdicts:
-        print("✗ 有配方 SURVIVED——綁定測試接不住宣告的壞法(稻草人證據),補強測試", file=sys.stderr)
+        if banner:
+            print("✗ 有配方 SURVIVED——綁定測試接不住宣告的壞法(稻草人證據),補強測試", file=sys.stderr)
         return 1
     if any(v in ("drifted", "abort", "error") for v in verdicts):
         return 2
@@ -28801,8 +28804,9 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
     # → rc1(同 survived 級「證據不足」),不得以 rc0 讓 hook/CI 誤判通過。混有強殺則 rc0。
     if verdicts and "killed" not in verdicts and all(
             v in ("killed_unattributed", "timed_out_weak") for v in verdicts):
-        print("✗ 全部弱證據(未歸因/逾時)——無任一配方證實被綁定測試咬住,補 filter 或強化斷言",
-              file=sys.stderr)
+        if banner:
+            print("✗ 全部弱證據(未歸因/逾時)——無任一配方證實被綁定測試咬住,補 filter 或強化斷言",
+                  file=sys.stderr)
         return 1
     if not as_json:
         # [S3] 措辭收斂:「咬得住」只配全強殺;混弱證據分列(unattributed+timeout 同桶)
@@ -29880,7 +29884,7 @@ def _choice_cov_parse(raw, cand, idx):
 def _kill_merge_off(mg, plat, why, need=None, quiet=False):
     """這個平台組這次不合併(Projects/選擇點變異加速第二段_計劃 做法 3):原因記進 mg.plats[平台] = (False, 原因)(一處,run 的 merge_off 由它算;
     代碼審 r1 a1);印一行到標準錯誤,quiet 由呼叫端決定(合併基準不乾淨的那行 _kill_merge_base 照既有字樣印過、中斷與時限到接著就停,這幾處傳 quiet;r1 a2)。
-    need=(支數, 約需秒數) 給了就同一行接要帶多大的 --max-seconds:剩 = max(剩下的總時限, 0) 取整數;X = (從 t0 到現在已花的秒數 + 約需 + 60) 無條件進位到百。"""
+    need=(缺基準的支數, 約需秒數) 給了就同一行接要帶多大的 --max-seconds(缺 0 支時只說合併基準約需幾秒,不說要量基準;Projects/實驗回饋小修第一批_計劃 範圍 1):剩 = max(剩下的總時限, 0) 取整數;X = (從 t0 到現在已花的秒數 + 約需 + 60) 無條件進位到百。"""
     import math
     mg.plats[plat] = (False, why)
     if quiet:
@@ -29889,7 +29893,8 @@ def _kill_merge_off(mg, plat, why, need=None, quiet=False):
     if need is not None:
         n, est = need
         x = math.ceil((time.monotonic() - mg.t0 + est + 60) / 100) * 100
-        hint = (f";合併要先量齊 {n} 支基準,約需 {math.ceil(est)} 秒,剩 {int(max(mg.remaining(), 0))} 秒;"
+        lead = f"合併要先量齊 {n} 支基準,連同合併基準約需" if n else "合併基準約需"
+        hint = (f";{lead} {math.ceil(est)} 秒,剩 {int(max(mg.remaining(), 0))} 秒;"
                 f"要合併請帶 --max-seconds {x}")
     print(f"⚠ {_kill_esc(plat)}:這次不合併({why}),照逐支跑{hint}", file=sys.stderr)
 
@@ -29919,10 +29924,26 @@ def _kill_merge_ready(mg, c, methods):
         return _kill_merge_off(mg, c.plat, "指令過長")
     if len(uniq) < 2:   # 守的不同名字不到 2 支:合併沒有可省的,先於時限門判(不然提示調大時限、照做仍不合併;代碼審 r1 b1)
         return _kill_merge_off(mg, c.plat, "合併道不足 2 支")
-    need = len(uniq) * _CHOICE_MERGE_UNIT_SECS * _CHOICE_MERGE_BUDGET_K
+    nf = c.pentry["profile"].get("name_filter", "ident")
+    n_miss, need = _kill_merge_need(c.baselines, [_run_cmd_expand(c.run_cmd, m, name_filter=nf) for m in uniq], _CHOICE_MERGE_UNIT_SECS)
     if mg.remaining() < need:
-        return _kill_merge_off(mg, c.plat, "時限不夠", need=(len(uniq), need))
+        return _kill_merge_off(mg, c.plat, "時限不夠", need=(n_miss, need))
     return dict(shape, rdir=rdir, tq=tq, init=init)
+
+
+def _kill_merge_need(baselines, cmds, unit):
+    """合併前要的秒數(Projects/實驗回饋小修第一批_計劃 範圍 1)→ (缺基準的支數, (缺基準的支數 × unit + 已有基準那幾支的實測耗時總和) × _CHOICE_MERGE_BUDGET_K)。
+    cmds 是每支的單支指令(baselines 的鍵);覆蓋快取取用的與這次量過的基準都在 baselines;耗時欄不是數字的那支照 unit 算。
+    合併時限門用單價當 unit,量基準收手時用已量的實測平均(同一個算法,跟 _choice_merge_base_cap 用的已量耗時同源)。"""
+    miss, known = 0, 0.0
+    for cmd in cmds:
+        b = baselines.get(cmd)
+        if b is None:
+            miss += 1
+            continue
+        el = b[2]
+        known += el if isinstance(el, (int, float)) and not isinstance(el, bool) else unit
+    return miss, (miss * unit + known) * _CHOICE_MERGE_BUDGET_K
 
 
 def _choice_merge_init_path(c, name=_CHOICE_MERGE_INIT_NAME):
@@ -30093,12 +30114,15 @@ def _kill_measure_singles(c, uniq, cmd_of, remaining, wrap=None, after=None):
     已量的留在 baselines 給逐支用;被剩下時限截斷而逾時的那支不寫進 baselines(逐支照完整上限重量,不會被記成基準非綠)。開跑那道
     「支數 × 10 秒 × 1.5」只是單價估的門,實際比單價貴時靠這裡收手(代碼審 code-選擇點變異加速 r1 正確性 #1、資源 #3;
     業界 Stryker、Blinky 用不帶壞法那一輪實測的耗時估逾時)。
-    收手時把 (全部支數, 全部支數照已量實測平均估的秒數) 放在 c.merge_need(還沒有實測時用單價估),給時限提示用(第二段計劃 做法 3):
-    帶大時限重跑時是新的一次呼叫,基準要從頭全部量(代碼審 r1 g3)。
+    收手時把 _kill_merge_need(進入量基準前的 baselines, 這組的指令, 已量實測平均)放在 c.merge_need(還沒有實測時用單價估),給時限提示用(第二段計劃 做法 3):
+    支數是進入量基準前缺的、秒數另加進入前已有基準那幾支的實測耗時(Projects/實驗回饋小修第一批_計劃 範圍 1);帶大時限重跑時是新的一次呼叫,
+    這些支要從頭量(代碼審 r1 g3)。
     remaining:回剩下總時限秒數的函式。wrap(測試名, 指令) → (實際要跑的指令, 當場收的標記物件或 None):準備物件拿來加覆蓋初始化腳本、開跑前刪舊的覆蓋資料檔;
     標記物件交 _kill_run 的 merge(第一個訊號當場收,S7)。after(測試名, (rc, 輸出, 秒, 逾時), 上限) → (rc, 輸出, 秒, 逾時, 實際花的秒數, 被截斷):跑完當場處理
     (複製覆蓋資料、掛覆蓋紅就不掛重跑一次),前 4 項寫進 baselines(鍵仍是不加覆蓋的指令,壞法階段直接用);實際花的秒數(兩趟加起來)估剩下的時間用;被截斷就收手不記。兩個都不給時行為同原本的 _kill_merge_singles。"""
     measured, full = [], max(600.0, c.floor)
+    # 收手提示的支數用進入量基準之前缺的(重跑是新的一次呼叫,要從頭量這些支;Projects/實驗回饋小修第一批_計劃 範圍 1)
+    cmds0, have0 = [cmd_of[m] for m in uniq], dict(c.baselines)
     for i, m in enumerate(uniq):
         if cmd_of[m] in c.baselines:
             continue
@@ -30107,7 +30131,7 @@ def _kill_measure_singles(c, uniq, cmd_of, remaining, wrap=None, after=None):
         # 第三段計劃做法 1:這次呼叫量到的第一支含冷編譯,不拿來估;少於 2 支用單價、不判收手
         rest = measured[1:]
         avg = sum(rest) / len(rest) if rest else _CHOICE_MERGE_UNIT_SECS
-        c.merge_need = (len(uniq), avg * len(uniq) * _CHOICE_MERGE_BUDGET_K)
+        c.merge_need = _kill_merge_need(have0, cmds0, avg)
         if rest and remaining() < avg * left * _CHOICE_MERGE_BUDGET_K:
             return False
         if len(measured) == 1 and remaining() < measured[0] * _CHOICE_MERGE_BUDGET_K:   # 只量了一支:照它的速度連再量一支都不夠 → 收手,
@@ -77415,13 +77439,16 @@ def _kt_bj_vote_text(vote):
 
 
 def _kt_bj_howto(branch=None):
-    """要跑盲判的四步指令(pitfalls 與推送前擋下訊息共用)。"""
+    """要跑盲判的四步指令(pitfalls、code-loop check 與推送前擋下訊息共用)。步驟①帶 --missing、④帶 --disagreements:--template 預設連已判過的格也印,
+    分份清單跟模式有關,所以印其餘份也帶同一個模式旗標;份數照還缺的算、寫回一份後會變,所以先全部印出來再寫回(Projects/實驗回饋小修第一批_計劃 範圍 2)。"""
     br = f" --branch {branch}" if branch else ""
-    return ("要跑盲判:①`lumos code-loop blind-judge --template" + br + " > /tmp/bj.json`(段多時分份,stderr 會講,用 --part 2… 印其餘)"
+    return ("要跑盲判:①`lumos code-loop blind-judge --template --missing" + br + " > /tmp/bj.json`(只印還缺第一盲判的段;段多時分份,stderr 會說共幾份,"
+            "用 --missing --part 2… 印其餘;先把每一份都印出來,全部派完、全部收回才逐份寫回:寫回一份後份數會變)"
             "②每份派一個全新的代理,派工詞只放那份材料與作答格式,寫明不得讀表態檔與 governance/code-loop/"
             "③`lumos code-loop blind-judge <結果.json>" + br + "`"
             "④`code-loop check` 說作者與第一盲判對不上時,`lumos code-loop blind-judge --template --disagreements" + br
-            + "` 再派一個全新代理,結果用 `--arbiter` 寫入(推 HEAD:別名 時每步加 --branch 別名)")
+            + "`(分份時同樣先把每一份都印出來,用 --disagreements --part 2… 印其餘)再派全新代理,全部收回才逐份用 `--arbiter` 寫入"
+            "(推 HEAD:別名 時每步加 --branch 別名)")
 
 
 def _kt_bj_arbitrate(av, fv, rv):
@@ -77826,7 +77853,8 @@ def _cmd_codeloop_bj_template(repo_root, branch, at_sha, segs, cells, mode, part
         doc["note"] = "這次讀不到型錄的出處欄,材料沒附出處;照情境、標準寫法與不適用時判"
     print(_json_text_escaped(doc, indent=2))
     if parts > 1:
-        rest = " ".join(f"--part {k}" for k in range(1, parts + 1) if k != part)
+        flag = {"missing": "--missing ", "disagreements": "--disagreements "}.get(mode, "")   # 分份清單跟模式有關,其餘份要帶同一個模式旗標(實驗回饋小修第一批 範圍 2)
+        rest = "、".join(f"{flag}--part {k}" for k in range(1, parts + 1) if k != part)
         print(f"盲判材料共 {parts} 份(每份最多 {_KT_BJ_PART_MAX} 段),這是第 {part} 份;其餘用 {rest} 各印一份、各派一個代理", file=sys.stderr)
     if not picked:
         print("這次沒有要盲判的段" + {"missing": "(每格都有第一盲判了)", "disagreements": "(沒有作者與第一盲判對不上又缺仲裁的格)"}.get(mode, ""),
