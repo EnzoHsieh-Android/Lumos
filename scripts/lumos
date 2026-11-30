@@ -78582,15 +78582,21 @@ def _situation_rule_header_imports(rows):
     return [s.strip() for _i, _kind, code, _clean in rows for s in code.split(";") if _SR_HEAD_IMPORT.match(s.strip())]
 
 
+def _situation_rule_import_path(st):
+    """一句 import 敘述(_situation_rule_header_imports 給的,註解已去掉)→ (路徑, 別名):去掉開頭的 import、拆掉 ` as 別名`、路徑去空白;
+    沒有別名時別名是空字串。_situation_rule_has_import 與選擇點補 import(_choice_also)共用這一份拆法(代碼審 code-選擇點表第五批 r1 a3)。"""
+    got, *alias = re.split(r"\s+as\s+", st[len("import"):].strip(), maxsplit=1)
+    return re.sub(r"\s+", "", got), (alias[0].strip() if alias else "")
+
+
 def _situation_rule_has_import(head_imports, imp):
     """檔頭區已經 import 這個名稱嗎(範圍 1):同一行、同名不同套件(含 as 別名同名)、或 `<套件>.*` 都算已有。
     head_imports 是 _situation_rule_header_imports 給的 import 敘述(註解已去掉);imp 是合形狀的補 import 行。"""
     path = imp[len("import "):]
     pkg, name = path.rsplit(".", 1)
     for st in head_imports:
-        got, *alias = re.split(r"\s+as\s+", st[len("import"):].strip(), maxsplit=1)
-        got = re.sub(r"\s+", "", got)
-        if got == path or ((alias[0].strip() if alias else "") or got.rsplit(".", 1)[-1]) == name or got == pkg + ".*":
+        got, alias = _situation_rule_import_path(st)
+        if got == path or (alias or got.rsplit(".", 1)[-1]) == name or got == pkg + ".*":
             return True
     return False
 
@@ -79522,7 +79528,8 @@ def _choice_identity(rel, text, fp, row, edits, line_of, ctx=None):
 
 
 def _choice_also(text, row, b, op, new, s=None, e=None):
-    """API 列的需補 import(〈用詞〉選擇點表 API):檔頭逐一 import 了原寫法(套件.原名)時,補兄弟寫法那一行;走人裁的
+    """API 列的需補 import(〈用詞〉選擇點表 API):檔頭逐一 import 了原寫法(套件.原名)時,補兄弟寫法那一行;兄弟寫法與原寫法不同套件時
+    (第五批起,見函式內註解)改成原寫法看得出是 import 進來的、而檔頭還不能用兄弟寫法就補;走人裁的
     _situation_rule_header_scan / _situation_rule_imports_problem(插入點、已 import 不補都照它)。沒有要補的回 None。
     原寫法:方法名錨點取 op 那個識別字;第三批([[Projects/選擇點表第三批業務情境寫法_計劃]] 範圍 3)起,運算元起始錨點而且那一列的
     「需補的 import」欄不是(無)時(作用域兩列)取命中範圍 [s, e)(運算元起始的 op 一律是 None;條件看列的欄位,不看命中形狀)。"""
@@ -79537,8 +79544,16 @@ def _choice_also(text, row, b, op, new, s=None, e=None):
         return None
     pkg = imp.rsplit(".", 1)[0]
     heads = _situation_rule_header_imports(_situation_rule_header_scan(text))
-    if not any(re.sub(r"\s+", "", st[len("import"):]) == f"{pkg}.{orig}" for st in heads):
-        return None
+    paths = [_situation_rule_import_path(st)[0] for st in heads]   # 別名剝掉再比(檔頭 `import 套件.原寫法 as X` 也算逐一 import 了原寫法)
+    if f"{pkg}.{orig}" not in paths:
+        # 第五批([[Projects/選擇點表Android業務寫法_計劃]] 範圍 3):檔頭沒有 `import <兄弟套件>.<原寫法>` 就當兄弟寫法與原寫法不同套件
+        # (rememberSaveable 在 runtime.saveable、remember 在 runtime),改成「檔頭還不能用兄弟寫法就補」,不另立原寫法套件表。只在檔頭看得出
+        # 原寫法是 import 進來的時候才算:單獨 import 了別的套件的同名,或萬用 import(兄弟套件的上層套件不算——
+        # `kotlinx.coroutines.*` 帶不進 `kotlinx.coroutines.flow` 的名稱;兄弟套件本身的萬用 import 算進來也無妨,下一步判兄弟寫法已可用、不補)。都沒有就是預設 import、同套件或完整套件名寫法(前三批 Flow 列在集合上
+        # 命中的就是這種),照舊不補;已能用兄弟寫法(同一行、萬用、別名)由 _situation_rule_imports_problem 判、不補。
+        lower = [p for p in paths if p.endswith("." + orig) or (p.endswith(".*") and not pkg.startswith(p[:-1]))]
+        if not lower:
+            return None
     also, why = _situation_rule_imports_problem(text, new, [f"import {imp}"])
     return None if why else also
 
