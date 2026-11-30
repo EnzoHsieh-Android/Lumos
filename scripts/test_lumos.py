@@ -137319,12 +137319,12 @@ def t_blind_judge_part_zero_rejected():
     check("丙 ★對照★ --part 1 照印", t.returncode == 0 and t.stdout.strip().startswith("{"), t.stderr[-300:])
 
 
-def t_bj_steps_use_missing():
+def t_blind_judge_steps_use_missing():
     """[實驗回饋小修第一批 S3] 推送前(code-loop check)因缺第一盲判擋下:步驟①是 `blind-judge --template --missing`、說先把每一份都印出來再寫回;
     步驟④照舊 `--template --disagreements`。35 段都缺第一盲判(每份上限 30 段):`--template --missing` 印第 1 份、共 2 份,stderr 的其餘提示是
     「其餘用 --missing --part 2」;不帶模式旗標時是「其餘用 --part 2」、不夾 --missing。
     判準來源:計劃範圍 2 與預期值表 S3 兩列。應抓到的錯:步驟①不帶 --missing(重印已判過的格);其餘提示不帶模式旗標(第 2 份照預設模式分份、對不上);
-    沒帶旗標也硬塞一個旗標。"""
+    沒帶旗標也硬塞一個旗標;示範固定一個輸出檔名(多份互相蓋掉,代碼審 r1 c3)。"""
     cat = _sit_catalog()
     root, sha, _segs = _bj_setup(cat)
     rc, out = _bj_check(root, cat, sha)
@@ -137332,6 +137332,10 @@ def t_bj_steps_use_missing():
     check("S3 ★前置★ 缺第一盲判 → check 擋", rc == 1 and "缺第一盲判" in out and "要跑盲判" in out, out[-800:])
     check("S3 步驟①是 `lumos code-loop blind-judge --template --missing`", "code-loop blind-judge --template --missing" in step1, step1[-500:])
     check("S3 步驟①說先把每一份都印出來", "先把每一份都印出來" in step1, step1[-500:])
+    check("S3 每份輸出到各自的檔(第 1 份 /tmp/bj-1.json、第 2 份 /tmp/bj-2.json),沒有固定的 /tmp/bj.json 讓後一份蓋掉前一份(代碼審 r1 c3)",
+          "> /tmp/bj-1.json" in step1 and "> /tmp/bj-2.json" in step1 and "/tmp/bj.json" not in out, step1[-500:])
+    step4 = out.split("④", 1)[-1]
+    check("S3 步驟④仲裁材料也每份各自的檔(/tmp/bj-arb-1.json、/tmp/bj-arb-2.json)", "> /tmp/bj-arb-1.json" in step4 and "> /tmp/bj-arb-2.json" in step4, step4[:500])
     check("S3 ★對照★ 步驟④照舊用 --template --disagreements", "blind-judge --template --disagreements" in out.split("④", 1)[-1], out[-600:])
     many = "".join("    suspend fun f%d() = coroutineScope { %d }\n" % (i, i) for i in range(35))
     root2 = _sit_repo({"app/B.kt": "package app\n\nclass B {\n}\n"}, {"app/B.kt": "package app\n\nclass B {\n" + many + "}\n"})
@@ -144359,9 +144363,10 @@ def t_choice_kill_verdicts():
 def t_choice_kill_no_recipe_survived_banner():
     """[實驗回饋小修第一批 S4] choice-kill 經 cmd_guard_kill 跑配方:一個壞法先排 alphaCase(沒接住)、再排 bravoCase(殺掉)→ 壞法記 killed,
     標準錯誤沒有「有配方 SURVIVED」;alphaCase、bravoCase 都弱證據(弱證據不是停止鍵,兩支都跑)→ 標準錯誤沒有「全部弱證據」。直接跑 `lumos guard kill`、一條配方
-    survived → 照舊印「有配方 SURVIVED」、回 1;行程內同一組全弱證據配方不帶 source 呼叫 cmd_guard_kill → 照舊印「全部弱證據」。
+    survived → 照舊印「有配方 SURVIVED」、回 1;行程內同一組全弱證據配方以 situation-rule 身分呼叫 cmd_guard_kill(不帶 source 經 recipes_override 推成
+    situation-rule,與 source 明寫 _SITUATION_RULE_SOURCE 兩案)→ 照舊印「全部弱證據」。
     判準來源:計劃範圍 3 與預期值表 S4 兩列(配方順序照預期值表:殺掉後同組略過,沒接住的排前面)。應抓到的錯:choice-kill 照印配方層橫幅;
-    橫幅判斷改成一律不印(guard kill 那兩案紅)。"""
+    橫幅判斷改成一律不印(guard kill 那兩案紅);橫幅條件放寬成「有 source 就不印」(situation-rule 兩案紅;代碼審 r1 c2)。"""
     import contextlib
     import io
     import subprocess as sp
@@ -144396,16 +144401,20 @@ def t_choice_kill_no_recipe_survived_banner():
         old = "        val k1 = a1 === b1"
         rec = [{"invariant": f"g|{t}", "test": t, "file": _CHOICE_MAIN, "old": old, "new": old.replace("===", "!=="), "group": "g"}
                for t in ("alphaCase", "bravoCase")]
-        err = io.StringIO()
+        got = {}
         try:
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-                rc = m.cmd_guard_kill(m.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=rec, result_out={},
-                                      stop_group_on=frozenset({"killed_unattributed"}))
+            for label, src in (("不帶 source(帶臨時配方,src_tag 推成 situation-rule)", None), ("source 明寫 situation-rule(人裁那條路)", m._SITUATION_RULE_SOURCE)):
+                err = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                    rc = m.cmd_guard_kill(m.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=rec, result_out={}, source=src,
+                                          stop_group_on=frozenset({"killed_unattributed"}))
+                got[label] = (rc, err.getvalue())
         finally:
             _os_mod.chdir(o_cwd)
             _os_mod.environ.clear()
             _os_mod.environ.update(o_env)
-        check("S4 ★對照★ 不是 choice-kill 的同一組全弱證據 → 照舊印「全部弱證據」、回 1", rc == 1 and "全部弱證據" in err.getvalue(), f"rc={rc} {err.getvalue()[-400:]}")
+        for label, (rc, e) in got.items():
+            check(f"S4 ★對照★ {label}、同一組全弱證據 → 照舊印「全部弱證據」、回 1", rc == 1 and "全部弱證據" in e, f"rc={rc} {e[-400:]}")
         # 對照:直接跑 lumos guard kill、一條配方 survived(壞法改的是註解,測試照綠)
         kroot, v = _mk_kill_env()
         e = dict(_os_mod.environ)
@@ -148278,8 +148287,8 @@ def t_choice_kill_merge_budget_hint():
         _ck_cleanup(tmp)
 
 
-def _kmn_ready(m, tmp, have, rem):
-    """t_kill_merge_need_*:守 aCase、bCase、cCase,have={名字: 實測秒數} 是已在 baselines 的那幾支;剩下時限固定 rem 秒 → (合併形狀或 None, 標準錯誤, mg)。"""
+def _ckm_need_ready(m, tmp, have, rem):
+    """t_choice_kill_merge_need_*:守 aCase、bCase、cCase,have={名字: 實測秒數} 是已在 baselines 的那幾支;剩下時限固定 rem 秒 → (合併形狀或 None, 標準錯誤, mg)。"""
     import contextlib
     import io
     base = {m._run_cmd_expand(_CKM_CMD, n, name_filter="ident"): (0, "", el, False, False) for n, el in have.items()}
@@ -148292,7 +148301,7 @@ def _kmn_ready(m, tmp, have, rem):
     return got, err.getvalue(), mg
 
 
-def t_kill_merge_need_counts_uncached():
+def t_choice_kill_merge_need_counts_uncached():
     """[實驗回饋小修第一批 S1] 合併時限門的需要秒數 =(缺基準的支數 × 單價 10 + 已有基準那幾支的實測耗時總和)× 1.5:
     3 支、2 支已有基準(各 5 秒)→ 30 秒(剩 29 擋、剩 31 過);3 支都有 → 22.5 秒(剩 30 過、剩 23 過、剩 22 擋、剩 10 擋);
     3 支都沒有 → 45 秒(剩 40 擋);已有基準那支的耗時欄不是數字 → 照單價算(1 支這樣、其餘 2 支沒有 → 45 秒)。
@@ -148315,7 +148324,7 @@ def t_kill_merge_need_counts_uncached():
                 ("3 支都沒有、剩 40 秒(需要 45)", {}, 40.0, False, "約需 45 秒"),
                 ("1 支耗時欄不是數字、2 支沒有、剩 44 秒(需要 45)", {"aCase": None}, 44.0, False, "約需 45 秒"),
                 ("1 支耗時欄不是數字、2 支沒有、剩 46 秒(需要 45)", {"aCase": None}, 46.0, True, None)):
-            got, e, mg = _kmn_ready(m, tmp, have, rem)
+            got, e, mg = _ckm_need_ready(m, tmp, have, rem)
             if merged:
                 check(f"S1 {label} → 合併、不印", got is not None and mg.plats == {} and e == "", f"{got} {mg.plats} {e!r}")
             else:
@@ -148324,7 +148333,7 @@ def t_kill_merge_need_counts_uncached():
         _ck_cleanup(tmp)
 
 
-def t_kill_merge_need_message_missing():
+def t_choice_kill_merge_need_message_missing():
     """[實驗回饋小修第一批 S2] 合併時限門擋下的提示:3 支裡 2 支已有基準 → 「要先量齊 1 支基準」;3 支都有 → 「合併基準約需 23 秒」、不提量基準;
     3 支都沒有 → 「要先量齊 3 支基準」。量基準途中收手(守 5 支、進入量基準前已有 1 支(實測 4 秒)、單支 2 秒、剩 5.99 秒,這次量了 2 支後收手)的提示用
     進入量基準前缺的 4 支、不是全部 5 支也不是剩下沒量的 2 支:約需 (2 × 4 + 4) × 1.5 = 18 秒。
@@ -148335,11 +148344,11 @@ def t_kill_merge_need_message_missing():
     m = _load_lumos_inproc()
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
     try:
-        _got, e, _mg = _kmn_ready(m, tmp, {"aCase": 5.0, "bCase": 5.0}, 1.0)
+        _got, e, _mg = _ckm_need_ready(m, tmp, {"aCase": 5.0, "bCase": 5.0}, 1.0)
         check("S2 3 支、2 支已有基準、時限不夠 → 提示「要先量齊 1 支基準」", "要先量齊 1 支基準" in e and "量齊 3 支" not in e, e)
-        _got, e, _mg = _kmn_ready(m, tmp, {"aCase": 5.0, "bCase": 5.0, "cCase": 5.0}, 1.0)
+        _got, e, _mg = _ckm_need_ready(m, tmp, {"aCase": 5.0, "bCase": 5.0, "cCase": 5.0}, 1.0)
         check("S2 3 支都已有基準、時限不夠 → 提示「合併基準約需 23 秒」、不提量基準", "合併基準約需 23 秒" in e and "量齊" not in e and "這次不合併(時限不夠)" in e, e)
-        _got, e, _mg = _kmn_ready(m, tmp, {}, 1.0)
+        _got, e, _mg = _ckm_need_ready(m, tmp, {}, 1.0)
         check("S2 ★對照★ 3 支都沒有基準 → 「要先量齊 3 支基準」", "要先量齊 3 支基準" in e, e)
         names = ["aCase", "bCase", "cCase", "dCase", "eCase"]
         orig = m._kill_run
