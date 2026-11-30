@@ -700,3 +700,281 @@ rule:
     - pattern: $A?.retryWhen { $$$C }
 constraints:
   A: {not: {regex: '(^|\.)\s*Result$'}}
+---
+# Android 批([[Projects/選擇點表Android業務寫法_計劃]],第五批):Android 框架的業務選擇——兩種寫法都合法、編得過、Robolectric 本機測試分得出,
+# 哪一個對看需求。16 條都用到往下找(has),照第三批開頭那段的判準(Systems/kotlin規則包 雙重否定形狀那條 WHY)整條關聯規則外包 not: {not: …};
+# 其中 C-60、C-61(往上 stopBy: end 找 popUpTo)、C-70、C-71(往上找最近一層 function_declaration)另往上超過兩層。
+# C-56 rememberSaveable:命中 call_expression 第一個子節點的識別字(錨點「運算元起始」),要帶尾隨 lambda、而且引數清單裡沒有具名引數
+# (`saver =`、`stateSaver =`、`key =`、`inputs =`:remember 沒有這些參數,換了編不過;具名引數用 `=` 匿名記號認,位置引數不受影響)。
+id: C-56
+language: kotlin
+severity: hint
+message: Android 業務 rememberSaveable(換成 remember,程序被殺後狀態不再還原)
+rule:
+  kind: simple_identifier
+  regex: '^rememberSaveable$'
+  nthChild: 1
+  not:
+    not:
+      inside:
+        kind: call_expression
+        has:
+          kind: call_suffix
+          has: {kind: annotated_lambda}
+          not: {has: {kind: value_arguments, has: {kind: value_argument, has: {regex: '^=$'}}}}
+---
+# C-57~C-59 Room 衝突策略、C-64~C-69 WorkManager 同名工作政策:照 C-51 命中型別名後那一段 navigation_suffix(錨點「方法名」),
+# 外層 navigation_expression 第一個子節點是那個型別名(KEEP 兩個型別都有,型別名分開寫);完整套件名、別名、裸常數漏判(計劃〈天花板〉第 2 條)。
+id: C-57
+language: kotlin
+severity: hint
+message: Android 業務 OnConflictStrategy.REPLACE(換成 IGNORE,主鍵衝突時從蓋掉舊的變成保留舊的)
+rule:
+  kind: navigation_suffix
+  regex: '^(\?\.|\.)\s*REPLACE$'
+  not:
+    not:
+      inside:
+        kind: navigation_expression
+        has: {kind: simple_identifier, nthChild: 1, regex: '^OnConflictStrategy$'}
+---
+id: C-58
+language: kotlin
+severity: hint
+message: Android 業務 OnConflictStrategy.IGNORE(換成 REPLACE,主鍵衝突時從保留舊的變成蓋掉舊的)
+rule:
+  kind: navigation_suffix
+  regex: '^(\?\.|\.)\s*IGNORE$'
+  not:
+    not:
+      inside:
+        kind: navigation_expression
+        has: {kind: simple_identifier, nthChild: 1, regex: '^OnConflictStrategy$'}
+---
+id: C-59
+language: kotlin
+severity: hint
+message: Android 業務 OnConflictStrategy.ABORT(換成 IGNORE,主鍵衝突時從丟例外變成默默保留舊的)
+rule:
+  kind: navigation_suffix
+  regex: '^(\?\.|\.)\s*ABORT$'
+  not:
+    not:
+      inside:
+        kind: navigation_expression
+        has: {kind: simple_identifier, nthChild: 1, regex: '^OnConflictStrategy$'}
+---
+# C-60、C-61 inclusive:命中布林字面值本身(錨點「運算元起始」)。①賦值 `inclusive = 字面值` 的右邊、往上(stopBy: end)有呼叫名是 popUpTo 的呼叫
+# (`popUpTo(…) { inclusive = true }`);②具名引數 `inclusive = 字面值`、外層呼叫名是 popBackStack 或 popUpTo。其他函式裡同名的 inclusive、
+# 位置引數 `popBackStack("x", true)`、`this.inclusive = …` 不收(計劃〈天花板〉第 2 條)。
+id: C-60
+language: kotlin
+severity: hint
+message: Android 業務 inclusive = true(換成 false,目標那一頁從一起移出返回堆疊變成留著)
+rule:
+  kind: boolean_literal
+  regex: '^true$'
+  not:
+    not:
+      any:
+        - inside:
+            kind: assignment
+            has: {kind: directly_assignable_expression, regex: '^inclusive$'}
+            inside:
+              kind: call_expression
+              stopBy: end
+              any:
+                - has: {kind: simple_identifier, nthChild: 1, regex: '^popUpTo$'}
+                - has: {kind: navigation_expression, nthChild: 1, has: {kind: navigation_suffix, regex: '^(\?\.|\.)\s*popUpTo$'}}
+        - inside:
+            kind: value_argument
+            has: {kind: simple_identifier, nthChild: 1, regex: '^inclusive$'}
+            inside:
+              kind: value_arguments
+              inside:
+                kind: call_suffix
+                inside:
+                  kind: call_expression
+                  any:
+                    - has: {kind: simple_identifier, nthChild: 1, regex: '^(popBackStack|popUpTo)$'}
+                    - has: {kind: navigation_expression, nthChild: 1, has: {kind: navigation_suffix, regex: '^(\?\.|\.)\s*(popBackStack|popUpTo)$'}}
+---
+id: C-61
+language: kotlin
+severity: hint
+message: Android 業務 inclusive = false(換成 true,目標那一頁從留在返回堆疊變成一起移出)
+rule:
+  kind: boolean_literal
+  regex: '^false$'
+  not:
+    not:
+      any:
+        - inside:
+            kind: assignment
+            has: {kind: directly_assignable_expression, regex: '^inclusive$'}
+            inside:
+              kind: call_expression
+              stopBy: end
+              any:
+                - has: {kind: simple_identifier, nthChild: 1, regex: '^popUpTo$'}
+                - has: {kind: navigation_expression, nthChild: 1, has: {kind: navigation_suffix, regex: '^(\?\.|\.)\s*popUpTo$'}}
+        - inside:
+            kind: value_argument
+            has: {kind: simple_identifier, nthChild: 1, regex: '^inclusive$'}
+            inside:
+              kind: value_arguments
+              inside:
+                kind: call_suffix
+                inside:
+                  kind: call_expression
+                  any:
+                    - has: {kind: simple_identifier, nthChild: 1, regex: '^(popBackStack|popUpTo)$'}
+                    - has: {kind: navigation_expression, nthChild: 1, has: {kind: navigation_suffix, regex: '^(\?\.|\.)\s*(popBackStack|popUpTo)$'}}
+---
+# C-62、C-63 launchSingleTop:命中賦值 `launchSingleTop = 字面值` 右邊的布林字面值(錨點「運算元起始」);`val launchSingleTop = …` 不是賦值、不收。
+id: C-62
+language: kotlin
+severity: hint
+message: Android 業務 launchSingleTop = true(換成 false,已在這一頁又導過來時從沿用變成再疊一份)
+rule:
+  kind: boolean_literal
+  regex: '^true$'
+  not:
+    not:
+      inside:
+        kind: assignment
+        has: {kind: directly_assignable_expression, regex: '^launchSingleTop$'}
+---
+id: C-63
+language: kotlin
+severity: hint
+message: Android 業務 launchSingleTop = false(換成 true,已在這一頁又導過來時從再疊一份變成沿用)
+rule:
+  kind: boolean_literal
+  regex: '^false$'
+  not:
+    not:
+      inside:
+        kind: assignment
+        has: {kind: directly_assignable_expression, regex: '^launchSingleTop$'}
+---
+id: C-64
+language: kotlin
+severity: hint
+message: Android 業務 ExistingWorkPolicy.KEEP(換成 REPLACE,同名工作還在時從沿用舊的變成取消舊的重來)
+rule:
+  kind: navigation_suffix
+  regex: '^(\?\.|\.)\s*KEEP$'
+  not:
+    not:
+      inside:
+        kind: navigation_expression
+        has: {kind: simple_identifier, nthChild: 1, regex: '^ExistingWorkPolicy$'}
+---
+id: C-65
+language: kotlin
+severity: hint
+message: Android 業務 ExistingWorkPolicy.REPLACE(換成 KEEP,同名工作還在時從取消舊的重來變成沿用舊的)
+rule:
+  kind: navigation_suffix
+  regex: '^(\?\.|\.)\s*REPLACE$'
+  not:
+    not:
+      inside:
+        kind: navigation_expression
+        has: {kind: simple_identifier, nthChild: 1, regex: '^ExistingWorkPolicy$'}
+---
+id: C-66
+language: kotlin
+severity: hint
+message: Android 業務 ExistingWorkPolicy.APPEND_OR_REPLACE(換成 KEEP,同名工作還在時從排在後面變成沿用舊的)
+rule:
+  kind: navigation_suffix
+  regex: '^(\?\.|\.)\s*APPEND_OR_REPLACE$'
+  not:
+    not:
+      inside:
+        kind: navigation_expression
+        has: {kind: simple_identifier, nthChild: 1, regex: '^ExistingWorkPolicy$'}
+---
+id: C-67
+language: kotlin
+severity: hint
+message: Android 業務 ExistingPeriodicWorkPolicy.KEEP(換成 UPDATE,同名週期工作還在時從沿用舊設定變成套用新設定)
+rule:
+  kind: navigation_suffix
+  regex: '^(\?\.|\.)\s*KEEP$'
+  not:
+    not:
+      inside:
+        kind: navigation_expression
+        has: {kind: simple_identifier, nthChild: 1, regex: '^ExistingPeriodicWorkPolicy$'}
+---
+id: C-68
+language: kotlin
+severity: hint
+message: Android 業務 ExistingPeriodicWorkPolicy.UPDATE(換成 KEEP,同名週期工作還在時從套用新設定變成沿用舊設定)
+rule:
+  kind: navigation_suffix
+  regex: '^(\?\.|\.)\s*UPDATE$'
+  not:
+    not:
+      inside:
+        kind: navigation_expression
+        has: {kind: simple_identifier, nthChild: 1, regex: '^ExistingPeriodicWorkPolicy$'}
+---
+id: C-69
+language: kotlin
+severity: hint
+message: Android 業務 ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE(換成 UPDATE,同名週期工作還在時從取消重排變成就地更新)
+rule:
+  kind: navigation_suffix
+  regex: '^(\?\.|\.)\s*CANCEL_AND_REENQUEUE$'
+  not:
+    not:
+      inside:
+        kind: navigation_expression
+        has: {kind: simple_identifier, nthChild: 1, regex: '^ExistingPeriodicWorkPolicy$'}
+---
+# C-70、C-71 Worker 的 Result:命中 Result 後那一段 navigation_suffix(錨點「方法名」),接收者是 Result 這個識別字、外層是呼叫,而且往上第一個
+# function_declaration(stopBy 停在最近一層、停下那一層也算)名稱是 doWork:名稱用 has 找直接子節點 simple_identifier,不用 nthChild(override suspend
+# 這類修飾字會佔掉第一個具名子節點);doWork 裡的區域函式不算。C-71 另要求引數清單是空的(retry() 不收引數,Result.failure(data) 換了編不過)。
+# 完整限定的 ListenableWorker.Result.retry()、startWork()/createWork() 裡的不收(計劃〈天花板〉第 2 條)。
+id: C-70
+language: kotlin
+severity: hint
+message: Android 業務 Result.retry()(換成 failure,失敗時從稍後重試變成直接放棄)
+rule:
+  kind: navigation_suffix
+  regex: '^(\?\.|\.)\s*retry$'
+  not:
+    not:
+      inside:
+        kind: navigation_expression
+        has: {kind: simple_identifier, nthChild: 1, regex: '^Result$'}
+        inside:
+          kind: call_expression
+          inside:
+            kind: function_declaration
+            stopBy: {kind: function_declaration}
+            has: {kind: simple_identifier, regex: '^doWork$'}
+---
+id: C-71
+language: kotlin
+severity: hint
+message: Android 業務 Result.failure()(換成 retry,失敗時從直接放棄變成稍後重試)
+rule:
+  kind: navigation_suffix
+  regex: '^(\?\.|\.)\s*failure$'
+  not:
+    not:
+      inside:
+        kind: navigation_expression
+        has: {kind: simple_identifier, nthChild: 1, regex: '^Result$'}
+        inside:
+          kind: call_expression
+          has: {kind: call_suffix, has: {kind: value_arguments, not: {has: {kind: value_argument}}}}
+          inside:
+            kind: function_declaration
+            stopBy: {kind: function_declaration}
+            has: {kind: simple_identifier, regex: '^doWork$'}
