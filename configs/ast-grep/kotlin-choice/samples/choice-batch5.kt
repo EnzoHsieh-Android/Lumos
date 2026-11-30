@@ -18,6 +18,9 @@ fun SaveableSample(k1: Int) {
     var g by remember { mutableStateOf("") } // MISS C-56
     x.rememberSaveable { 0 } // MISS C-56
     val j = rememberSaveable({ 0 }) // MISS C-56
+    // 近似名稱(代碼審 r2 e1):名稱錨定 ^…$ 被改鬆時這幾行會中
+    var k by rememberSaveableX { mutableStateOf("") } // MISS C-56
+    var l by rememberSaveable(k1 == 0) { mutableStateOf("") } // HIT C-56
 }
 
 @Dao
@@ -35,6 +38,19 @@ interface SampleDao {
     fun other2(u: U)
     @Update(onConflict = Other.ABORT) // MISS C-59
     fun other3(u: U)
+    // 近似名稱(代碼審 r2 e1):名稱錨定 ^…$ 被改鬆時這幾行會中
+    @Insert(onConflict = MyOnConflictStrategy.REPLACE) // MISS C-57
+    fun myreplace(u: U)
+    @Insert(onConflict = OnConflictStrategy.REPLACE_X) // MISS C-57
+    fun xreplace(u: U)
+    @Insert(onConflict = MyOnConflictStrategy.IGNORE) // MISS C-58
+    fun myignore(u: U)
+    @Insert(onConflict = OnConflictStrategy.IGNORE_X) // MISS C-58
+    fun xignore(u: U)
+    @Update(onConflict = MyOnConflictStrategy.ABORT) // MISS C-59
+    fun myabort(u: U)
+    @Update(onConflict = OnConflictStrategy.ABORT_X) // MISS C-59
+    fun xabort(u: U)
 }
 
 fun nav(n: NavController, flag: Boolean) {
@@ -61,6 +77,21 @@ fun nav(n: NavController, flag: Boolean) {
     n.navigate("d") { restoreState = true } // MISS C-62
     n.navigate("d") { restoreState = false } // MISS C-63
     n.navigate("d") { launchSingleTop = flag } // MISS C-62 C-63
+    // 近似名稱(代碼審 r2 e1):名稱錨定 ^…$ 被改鬆時這幾行會中
+    n.navigate("home") { popUpTo("login") { inclusiveX = true } } // MISS C-60
+    n.navigate("home") { popUpToX("login") { inclusive = true } } // MISS C-60
+    n.navigate("home") { b.popUpToX("login") { inclusive = true } } // MISS C-60
+    n.popBackStack("login", inclusiveX = true) // MISS C-60
+    popBackStackX("login", inclusive = true) // MISS C-60
+    n.popBackStackX("login", inclusive = true) // MISS C-60
+    n.navigate("home") { popUpTo("login") { inclusiveX = false } } // MISS C-61
+    n.navigate("home") { popUpToX("login") { inclusive = false } } // MISS C-61
+    n.navigate("home") { b.popUpToX("login") { inclusive = false } } // MISS C-61
+    n.popBackStack("login", inclusiveX = false) // MISS C-61
+    popBackStackX("login", inclusive = false) // MISS C-61
+    n.popBackStackX("login", inclusive = false) // MISS C-61
+    n.navigate("d") { launchSingleTopX = true } // MISS C-62
+    n.navigate("d") { launchSingleTopX = false } // MISS C-63
 }
 
 fun work(wm: WorkManager, req: OneTimeWorkRequest, preq: PeriodicWorkRequest) {
@@ -78,6 +109,19 @@ fun work(wm: WorkManager, req: OneTimeWorkRequest, preq: PeriodicWorkRequest) {
     val ap = ExistingPeriodicWorkPolicy.APPEND_OR_REPLACE // MISS C-66
     val oc = OnConflictStrategy.KEEP // MISS C-64 C-67
     val cr = Other.CANCEL_AND_REENQUEUE // MISS C-69
+    // 近似名稱(代碼審 r2 e1):名稱錨定 ^…$ 被改鬆時這幾行會中
+    val m64 = MyExistingWorkPolicy.KEEP // MISS C-64
+    val x64 = ExistingWorkPolicy.KEEP_X // MISS C-64
+    val m65 = MyExistingWorkPolicy.REPLACE // MISS C-65
+    val x65 = ExistingWorkPolicy.REPLACE_X // MISS C-65
+    val m66 = MyExistingWorkPolicy.APPEND_OR_REPLACE // MISS C-66
+    val x66 = ExistingWorkPolicy.APPEND_OR_REPLACE_X // MISS C-66
+    val m67 = MyExistingPeriodicWorkPolicy.KEEP // MISS C-67
+    val x67 = ExistingPeriodicWorkPolicy.KEEP_X // MISS C-67
+    val m68 = MyExistingPeriodicWorkPolicy.UPDATE // MISS C-68
+    val x68 = ExistingPeriodicWorkPolicy.UPDATE_X // MISS C-68
+    val m69 = MyExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE // MISS C-69
+    val x69 = ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE_X // MISS C-69
 }
 
 class SampleWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
@@ -90,8 +134,15 @@ class SampleWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         fun helper2(): Result = Result.retry() // MISS C-70
         val o1 = other.retry() // MISS C-70
         val o2 = other.failure() // MISS C-71
+        // 近似名稱(代碼審 r2 e1)
+        val m1 = MyResult.retry() // MISS C-70
+        val m2 = MyResult.failure() // MISS C-71
+        val m3 = Result.retryX() // MISS C-70
+        val m4 = Result.failureX() // MISS C-71
         return Result.success()
     }
     fun k() = Result.failure() // MISS C-71
     fun r() = Result.retry() // MISS C-70
+    fun doWorkHelper(): Result = Result.retry() // MISS C-70
+    fun doWorkHelper2(): Result = Result.failure() // MISS C-71
 }

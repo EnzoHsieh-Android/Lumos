@@ -149873,7 +149873,7 @@ def t_choice_points_batch5_saveable():
     檔頭單獨或萬用 import `androidx.compose.runtime.saveable` 的 rememberSaveable、沒有 import remember 時補 `import androidx.compose.runtime.remember`
     (兄弟寫法與原寫法不同套件:檔頭還不能用兄弟寫法就補),已有那行或用 `androidx.compose.runtime.*` 時不補。另釘舊列行為不變:同套件的列
     (C-19 那種 Flow 列)檔頭逐一 import 原寫法時照舊補;沒有任何 import、或只有上層套件萬用 import `kotlinx.coroutines.*` 時照舊不補(集合版本)。
-    判準來源:計劃預期值表 S1 六列與範圍 3;舊列行為來自第三批 t_choice_points_batch3_api、_scope 的釘值。
+    判準來源:計劃預期值表 S1 八列與範圍 3;舊列行為來自第三批 t_choice_points_batch3_api、_scope 的釘值。
     翻紅釘:_choice_also 照舊只認「檔頭有 import 兄弟套件.原寫法」→ 補 import 那兩條紅;不同套件分支不判「兄弟寫法已可用」→ runtime.* 那條紅;
     不同套件分支不看原寫法出處(literal 照計劃「找不到就當不同套件」)→ 沒有 import、kotlinx.coroutines.* 那兩條紅。"""
     row = _cb2_row("C-56", "API", "運算元起始", ["remember"], imp="androidx.compose.runtime.remember")
@@ -150007,7 +150007,13 @@ _CB5_S5_MARKS = (
     # 自我改壞時補的不命中:括號裡的 lambda、別的型別或接收者的同名常數與方法、popUpTo 以外的 inclusive、別的布林設定
     ("MISS", "C-56", "rememberSaveable({ 0 })"), ("MISS", "C-59", "@Update(onConflict = Other.ABORT)"), ("MISS", "C-69", "Other.CANCEL_AND_REENQUEUE"),
     ("MISS", "C-60", "other(inclusive = true)"), ("MISS", "C-61", "other { inclusive = false }"), ("MISS", "C-62", "{ restoreState = true }"),
-    ("MISS", "C-63", "{ restoreState = false }"), ("MISS", "C-70", "val o1 = other.retry()"), ("MISS", "C-71", "val o2 = other.failure()"))
+    ("MISS", "C-63", "{ restoreState = false }"), ("MISS", "C-70", "val o1 = other.retry()"), ("MISS", "C-71", "val o2 = other.failure()"),
+    # 近似名稱(代碼審 r2 e1):名稱錨定 ^…$ 被改鬆時要中的那幾行,樣本裡要留著
+    ("MISS", "C-70", "fun doWorkHelper(): Result = Result.retry()"), ("MISS", "C-70", "val m1 = MyResult.retry()"),
+    ("MISS", "C-71", "val m2 = MyResult.failure()"), ("MISS", "C-57", "@Insert(onConflict = MyOnConflictStrategy.REPLACE)"),
+    ("MISS", "C-64", "MyExistingWorkPolicy.KEEP"), ("MISS", "C-67", "MyExistingPeriodicWorkPolicy.KEEP"),
+    ("MISS", "C-62", "{ launchSingleTopX = true }"), ("MISS", "C-60", "{ popUpTo(\"login\") { inclusiveX = true } }"),
+    ("MISS", "C-56", "rememberSaveableX { mutableStateOf(\"\") }"), ("HIT", "C-56", "rememberSaveable(k1 == 0) {"))
 
 
 def _cb5_s5_filter(probs, have):
@@ -150018,7 +150024,7 @@ def _cb5_s5_filter(probs, have):
 def t_choice_samples_batch5():
     """[第五批 S5] 真規則對 第五批樣本檔:表裡還在的每條這批規則命中該命中的、不命中不該命中的(預期值表 S5 各列:具名引數的
     rememberSaveable、反方向 remember、別的型別的同名常數、popUpTo 以外的 inclusive、位置引數、`val launchSingleTop`、帶引數的 failure、
-    doWork 以外與 doWork 裡區域函式的 Result、型別名不對的組合)。這批的列從出處欄讀;表裡已沒有的列號跳過、樣本檔不存在整個跳過;
+    doWork 以外與 doWork 裡區域函式的 Result、型別名不對的組合)。這批的列用固定常數 _CB5_IDS 跟表取交集;表裡已沒有的列號跳過、樣本檔不存在整個跳過;
     整份掃描失敗照樣算紅。判準來源:計劃 S5 條款與預期值表 S5 各列。翻紅釘:拿掉列舉列的型別名限定 → Other.REPLACE 那條紅;
     拿掉 doWork 限定 → `fun k()`、`fun r()` 那兩條紅;拿掉 C-71 空引數限定 → failure(data) 那條紅;拿掉 C-56 具名引數排除 → saver 那幾條紅。"""
     kp = _ktpack()
@@ -150241,7 +150247,7 @@ def t_choice_batch5_rule_output():
 
 def t_choice_rule_shape_batch5():
     """[第五批 S10] 真 api.yml 的 第五批每一條規則:用到往下找(has/precedes)或 inside 往上超過兩層的,`rule:` 頂層必須是 not: {not: …}、別處
-    不准再有雙重否定;這批 16 條都用到 has,預期全部要包。這批的列從型錄出處欄讀;規則檔裡一條這批規則都沒有時整段跳過(撤列)。
+    不准再有雙重否定;這批 16 條都用到 has,預期全部要包。這批的列用固定常數 _CB5_IDS 跟表取交集;規則檔裡一條這批規則都沒有時整段跳過(撤列)。
     判準來源:計劃 S10 條款與預期值表 S10(Systems/kotlin規則包 雙重否定形狀那條 WHY)。翻紅釘:任一條拿掉雙重否定 → 那一條紅。"""
     kp = _ktpack()
     tables, _p = kp.choice_tables(_choice_real_cat().read_text(encoding="utf-8"))

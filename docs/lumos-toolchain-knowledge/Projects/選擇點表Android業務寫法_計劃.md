@@ -63,7 +63,7 @@ REVISIT:2027-02-01 這批上線滿兩個月(上線日在合併時補進 Verifica
 
 ## 範圍
 
-1. **型錄**:`skills/kotlin-idioms/checks-catalog.md`〈選擇點表〉新增 Android 批 16 列,類別一律 API,欄位同前三批;列號照第二批規則在範圍 6 過門檻後才給(從 C-56 起依本節順序,被擋下的不給號、後面的往前補)。各列:
+1. **型錄**:`skills/kotlin-idioms/checks-catalog.md`〈選擇點表〉新增第五批 16 列,類別一律 API,欄位同前三批;列號照第二批規則在範圍 6 過門檻後才給(從 C-56 起依本節順序,被擋下的不給號、後面的往前補)。各列:
    - `rememberSaveable`:錨點「運算元起始」(命中呼叫名那個識別字)、候選 `remember`、需補的 import `androidx.compose.runtime.remember`、對應決策表 D-13。呼叫要帶尾隨 lambda、而且沒有任何具名引數(`saver =`、`stateSaver =`、`key =`、`inputs =` 都排除:`remember` 沒有這些參數,換了編不過);只帶位置引數的照收(`remember(vararg keys)` 收得下)。
    - `OnConflictStrategy.REPLACE` → `IGNORE`、`IGNORE` → `REPLACE`、`ABORT` → `IGNORE`:錨點「方法名」(命中型別名後那一段)、對應決策表 —。
    - `inclusive` 兩列(`true` → `false`、`false` → `true`):錨點「運算元起始」(命中布林字面值本身);命中位置是①`popUpTo(…) { … }` 大括號裡 `inclusive = 字面值` 的賦值右邊,或②呼叫名是 `popBackStack`、`popUpTo` 的呼叫裡具名引數 `inclusive = 字面值`;其他函式裡同名的 `inclusive` 不收;位置引數 `popBackStack("x", true)` 不收(漏判,〈天花板〉)。對應決策表 D-41(標題就是「起點畫面留不留在返回堆疊」)。
@@ -81,7 +81,7 @@ REVISIT:2027-02-01 這批上線滿兩個月(上線日在合併時補進 Verifica
    - 照前三批的判準(Systems/kotlin規則包 雙重否定形狀那條 WHY):規則用到往下找(`has`、`precedes`)或往上超過兩層就外包 `not: {not: …}`;這批 16 條都用到 `has`(列舉常數照 C-51 也是),所以全部外包。
 3. **lumos 產壞法**:列舉與方法名換識別字、運算元起始換整個節點都走既有路徑,不改程式。唯一要改的是 `_choice_also`(補 import):它現在用兄弟寫法的套件拼出「原寫法的 import」(`import androidx.compose.runtime.rememberSaveable`)去檔頭找,找不到就不補;而 `rememberSaveable` 真正的 import 在 `androidx.compose.runtime.saveable` 套件,一定找不到,壞法缺 import 編不過(前掃查證)。改法不另立第二個來源(r1 架構對齊席):`_choice_also` 的「檔頭有原寫法 import 才補」只用在兄弟寫法與原寫法同套件的列(前三批全是);檔頭找不到 `import <兄弟寫法套件>.<原寫法名>`(比對前剝掉 ` as 別名`)時,當成兩者可能不同套件,但只在檔頭看得出原寫法是從別的套件 import 進來的時候才補:單獨 import 了別的套件的同名寫法,或有萬用 import(兄弟寫法套件的上層套件不算,例 `kotlinx.coroutines.*` 帶不進 `kotlinx.coroutines.flow`);再判「檔頭還不能用兄弟寫法」——已有 `import <兄弟寫法完整名>`、`import <兄弟寫法套件>.*` 或別名指到同一個完整名時不補,其餘補一行(沿用既有的已有 import 判斷 `_situation_rule_has_import`,拆 import 敘述共用 `_situation_rule_import_path`)。檔頭看不出原寫法的出處(沒有任何 import、預設 import、同套件或寫完整套件名)時照舊不補。原本的字面判法「找不到就當不同套件、還不能用兄弟寫法就補」實作時改掉:它會讓前三批 Flow 列在集合上的 `filter`、`firstOrNull` 等沒有 import 也補 `kotlinx.coroutines.flow` 的 import,第三批「沒有 import → 不補」的測試翻紅、沒有協程依賴的專案編不過(Systems/規格閘 的 WHY);代價見〈天花板〉第 6 條。
 4. **check.py 與既有測試**:類別、錨點都用既有的,`CHOICE_TIERS` 不動(API 照舊);〈統計〉列數照實際上線改。既有 `t_choice_samples_batch3` 只看 C-38 到 C-55(實作時確認;不是的話照第三批範圍 4 的做法改成只看自己那批的列號範圍),新測試 `t_choice_samples_batch5` 只看這批的列號範圍。S7 照第三批做法只釘第一版六支樣本檔。改 `scripts/test_lumos.py` 照規定要先簽章(無人值守時依授權代簽)。
-5. **文件**:Systems/規格閘(`scripts/lumos` 的家)補一條 WHY:`_choice_also` 在兄弟寫法與原寫法不同套件時改成「還不能用就補」、不另立原寫法套件表的理由,綁 `[test:t_choice_points_batch5_saveable]`。Systems/kotlin規則包:`about_code` 加 `samples/choice-batch5.kt`;補一條 WHY(這批收 Android 框架的業務選擇、翻案 `rememberSaveable` 的理由);雙重否定形狀那條 WHY 的同族清單補這批用到往上超過兩層的列。型錄〈統計〉括號補「Android 批加 N 列」與日期。新開一篇 Verification(上線前實測與上線日),掛進 Systems/kotlin規則包 的 `verified_by`。[[Projects/選擇點表第四批常用語法_計劃]] 的「從 C-56 起」改成「接在已上線列號之後」。
+5. **文件**:Systems/規格閘(`scripts/lumos` 的家)補一條 WHY:`_choice_also` 在兄弟寫法與原寫法不同套件時改成「還不能用就補」、不另立原寫法套件表的理由,綁 `[test:t_choice_points_batch5_saveable]`。Systems/kotlin規則包:`about_code` 加 `samples/choice-batch5.kt`;補一條 WHY(這批收 Android 框架的業務選擇、翻案 `rememberSaveable` 的理由);雙重否定形狀那條 WHY 的同族清單補這批用到往上超過兩層的列。型錄〈統計〉括號補「第五批加 N 列」與日期。新開一篇 Verification(上線前實測與上線日),掛進 Systems/kotlin規則包 的 `verified_by`。[[Projects/選擇點表第四批常用語法_計劃]] 的「從 C-56 起」改成「接在已上線列號之後」。
 6. **上線前實測門檻**:照第二批範圍 7 的量法與門檻(兩個真實 Kotlin 專案,各最近 10 個改到 `.kt` 的非合併提交;改動行有選擇點的比例增加不超過 10 個百分點、每個提交挑壞法不超過 10 秒、驗不了的檔數與壞法超過 30 的提交數不增加、最大檔掃描輸出不超過 16MB),超過時依單獨增量拿掉列;其中一個專案用分帳本實驗專案(Android、Compose、Room 都有)。另做**實編**:把 `samples/choice-batch5.kt` 每一列的壞法套在調研實驗用的 Android 專案(私人實驗資料夾 android-choice-evidence-2026-12-01/,Robolectric 本機測試可跑)編一次,編不過的列不上線或補規則排除;Verification 要寫實編用的 AGP、Kotlin、Compose、Room、Navigation、WorkManager 版本(調研實驗專案在私人資料夾,記版本讓接手的人能照版本另建一個重做)。
 
 ## 不做
@@ -130,12 +130,12 @@ REVISIT:2027-02-01 這批上線滿兩個月(上線日在合併時補進 Verifica
 - [S2] 當改動行有 `OnConflictStrategy.REPLACE`、`OnConflictStrategy.IGNORE`、`OnConflictStrategy.ABORT`、`ExistingWorkPolicy.KEEP`、`ExistingWorkPolicy.REPLACE`、`ExistingWorkPolicy.APPEND_OR_REPLACE`、`ExistingPeriodicWorkPolicy.KEEP`、`ExistingPeriodicWorkPolicy.UPDATE`、`ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE`,choice-points 應 照方法名錨點分別換成 `IGNORE`、`REPLACE`、`IGNORE`、`REPLACE`、`KEEP`、`KEEP`、`UPDATE`、`KEEP`、`UPDATE` [test:t_choice_points_batch5_enums]
 - [S3] 當改動行有 `popUpTo(…) { inclusive = true }`、`popBackStack(r, inclusive = false)`、`launchSingleTop = true`,choice-points 應 把那個布林字面值換成相反值 [test:t_choice_points_batch5_bools]
 - [S4] 當改動行在 `doWork` 本體裡有 `return Result.retry()` 或不帶引數的 `return Result.failure()`,choice-points 應 照方法名錨點換成 `failure`、`retry` [test:t_choice_points_batch5_result]
-- [S5] 當 Android 批樣本檔跑過選擇點樣本核對,表裡還在的每條 Android 批規則 應 命中該命中的、不命中不該命中的(表裡已沒有的列號跳過、樣本檔不存在時整個跳過,撤列不會讓它紅;這批的列號照前幾批用固定常數(C-56 到 C-71,跟表取交集);整份樣本掃描失敗(`<choice-samples>` 那類問題)照樣算紅,不因篩列號被濾掉);命中與不命中的清單照〈預期值表〉S5 各列 [test:t_choice_samples_batch5]
-- [S6] 當型錄加入 Android 批列,check.py 應 認得(類別 API、錨點方法名與運算元起始),〈統計〉列數 應 等於表裡實際列數;表裡還有 `rememberSaveable` 那一列時,「第二批(C-32 起」開頭那一段的「不收:」清單 應 不再列 `remember`↔`rememberSaveable`,而且 應 有一行以「第五批翻案:」開頭(撤掉那一列後這一項跳過,〈回退〉第 1 項) [test:t_choice_table_batch5]
-- [S7] 當 Android 批列加入後,第一版六支樣本檔裡的行 應 挑出跟加入前相同的壞法(加入前的結果在實作第一步先跑一次、釘成測試裡的常數) [test:t_choice_points_batch5_stable]
-- [S8] 當 Android 批規則在兩個真實 Kotlin 專案最近 10 個改到 `.kt` 的提交上跑過,照第二批範圍 7 的門檻 應 全部通過,超過時依單獨增量拿掉列 [manual:照範圍 6 在兩個真實專案各量加入前後,數字、每列命中次數與拿掉的列寫進 Verification]
-- [S9] 當用到往上超過兩層的 Android 批規則掃合成輸入(`popUpTo` 巢狀 200 層每層一個 `inclusive = true`、`doWork` 裡 500 行 `if (c == i) return Result.retry()`;測試直接呼叫 ast-grep),ast-grep 輸出 應 各不超過 1MB,命中 應 跟同一條規則不包雙重否定時相同 [test:t_choice_batch5_rule_output]
-- [S10] 當 Android 批規則用到往下找(`has`、`precedes`)或往上超過兩層,`rule:` 頂層 應 是 `not: {not: …}`;規則檔裡沒有 Android 批規則時整段跳過 [test:t_choice_rule_shape_batch5]
+- [S5] 當第五批樣本檔跑過選擇點樣本核對,表裡還在的每條第五批規則 應 命中該命中的、不命中不該命中的(表裡已沒有的列號跳過、樣本檔不存在時整個跳過,撤列不會讓它紅;這批的列號照前幾批用固定常數(C-56 到 C-71,跟表取交集);整份樣本掃描失敗(`<choice-samples>` 那類問題)照樣算紅,不因篩列號被濾掉);命中與不命中的清單照〈預期值表〉S5 各列 [test:t_choice_samples_batch5]
+- [S6] 當型錄加入第五批列,check.py 應 認得(類別 API、錨點方法名與運算元起始),〈統計〉列數 應 等於表裡實際列數;表裡還有 `rememberSaveable` 那一列時,「第二批(C-32 起」開頭那一段的「不收:」清單 應 不再列 `remember`↔`rememberSaveable`,而且 應 有一行以「第五批翻案:」開頭(撤掉那一列後這一項跳過,〈回退〉第 1 項) [test:t_choice_table_batch5]
+- [S7] 當第五批列加入後,第一版六支樣本檔裡的行 應 挑出跟加入前相同的壞法(加入前的結果在實作第一步先跑一次、釘成測試裡的常數) [test:t_choice_points_batch5_stable]
+- [S8] 當第五批規則在兩個真實 Kotlin 專案最近 10 個改到 `.kt` 的提交上跑過,照第二批範圍 7 的門檻 應 全部通過,超過時依單獨增量拿掉列 [manual:照範圍 6 在兩個真實專案各量加入前後,數字、每列命中次數與拿掉的列寫進 Verification]
+- [S9] 當用到往上超過兩層的第五批規則掃合成輸入(`popUpTo` 巢狀 200 層每層一個 `inclusive = true`、`doWork` 裡 500 行 `if (c == i) return Result.retry()`;測試直接呼叫 ast-grep),ast-grep 輸出 應 各不超過 1MB,命中 應 跟同一條規則不包雙重否定時相同 [test:t_choice_batch5_rule_output]
+- [S10] 當第五批規則用到往下找(`has`、`precedes`)或往上超過兩層,`rule:` 頂層 應 是 `not: {not: …}`;規則檔裡沒有第五批規則時整段跳過 [test:t_choice_rule_shape_batch5]
 - [S12] 當第五批某列在型錄裡、`samples/choice-batch5.kt` 卻缺它的命中標記,`t_choice_samples_batch3` 應 不紅(它只看 C-38 到 C-55) [test:t_choice_samples_batch3]
 - [S11] 當 `samples/choice-batch5.kt` 每一列的壞法套在調研用的 Android 專案上編譯,每一列 應 編得過,編不過的那一列不上線或補規則排除 [manual:範圍 6 的實編,結果寫進 Verification]
 
@@ -184,16 +184,16 @@ S5 的命中結果是 2026-12-01 用 ast-grep 0.51.2 對試做規則實跑的(�
 ## 回退
 
 1. 單列撤掉:照第二批〈回退〉第 1 項(拿掉型錄列、規則、樣本標記,列號加進 `已撤列號:`,撤之前抄「依列號」數字進 Verification,推之前跑 check.py)。撤 `rememberSaveable` 那列時,第二批那段的「不收:」清單加回 `remember`↔`rememberSaveable`、翻案那一行改成撤回的理由與日期。
-2. 整批撤掉:第 1 項對每一列各做一次,刪掉 `samples/choice-batch5.kt`,把這份計劃改過的文件逐一改回或補一句「Android 批已撤」(型錄說明段與〈統計〉、Systems/kotlin規則包 的 `about_code` 與 WHY 行、第四批計劃的列號那句)。
+2. 整批撤掉:第 1 項對每一列各做一次,刪掉 `samples/choice-batch5.kt`,把這份計劃改過的文件逐一改回或補一句「第五批已撤」(型錄說明段與〈統計〉、Systems/kotlin規則包 的 `about_code` 與 WHY 行、第四批計劃的列號那句)。
 3. 已記的處置照第一版以 (檔, 行指紋) 為單位續用;撤列時從治理帳篩 `row` 等於被撤列號的放行與殺掉事件,列進撤列提交的說明(同第三批〈回退〉第 3 項)。
 
 ## 天花板
 
 1. 只收調研實測過、有官方出處的 7 組;中、低級候選與沒查到的 Android 決定照樣不管。
-2. 語法樹沒有型別:同名自訂函式或型別分不出;以下寫法漏判(不產壞法、不留痕):位置引數的 `inclusive`(含型別安全導覽 `popBackStack<Login>(true)`,它的第一個位置引數其實就是 `inclusive`,REVISIT 看要不要收)、`this.inclusive = …`、`this.launchSingleTop = …`、完整套件名 `androidx.room.OnConflictStrategy.REPLACE`、import 別名、直接 import 列舉項後的裸 `KEEP`、`.` 與常數名之間夾註解(型別名與 `.` 之間夾註解照樣命中)、完整限定的 `ListenableWorker.Result.retry()`、非協程 `ListenableWorker.startWork()` 與 `RxWorker.createWork()` 裡的 `Result.retry()`。
+2. 語法樹沒有型別:同名自訂函式或型別分不出;以下寫法漏判(不產壞法、不留痕):位置引數的 `inclusive`(含型別安全導覽 `popBackStack<Login>(true)`,它的第一個位置引數其實就是 `inclusive`,REVISIT 看要不要收)、`this.inclusive = …`、`this.launchSingleTop = …`、完整套件名 `androidx.room.OnConflictStrategy.REPLACE`、import 別名、直接 import 列舉項後的裸 `KEEP`、`.` 與常數名之間夾註解(型別名與 `.` 之間夾註解照樣命中)、完整限定的 `ListenableWorker.Result.retry()`、非協程 `ListenableWorker.startWork()` 與 `RxWorker.createWork()` 裡的 `Result.retry()`、完整套件名的 `androidx.compose.runtime.saveable.rememberSaveable { … }`、`this.rememberSaveable { … }`、括號包住的字面值 `launchSingleTop = (true)`、接收者不是 `this` 的 `builder.launchSingleTop = true`。這份清單是舉例:規則認的是呼叫的「第一個識別字」或賦值「左邊整段字串」,同型的寫法(加接收者、完整套件名、包括號、改別名)一律漏判。
 3. 「哪一邊對看需求」是調研依官方文件判的,沒有頻率統計;放行理由「不是需求」的比例由 RETIRE-IF 看。
 4. 處置以「行」為單位(第一版取捨)。
 5. 週期工作三列換出的 `UPDATE` 要 WorkManager 2.8.0-alpha03 以上;更舊的專案落成跑不出結果。
-6. `_choice_also` 判「原寫法是從別的套件 import 進來」靠檔頭:單獨 import 別套件的同名寫法,或別套件(不含兄弟寫法的套件與它的上層)的萬用 import;沒有型別資訊,檔頭有無關的萬用 import(例 `import java.util.*`)時,集合的同名寫法也會被補兄弟寫法的 import(實作時改字面判法而來的取捨,字面判法會讓前三批 Flow 列在沒用協程的專案亂補 import,見 Systems/規格閘 的 WHY)。
+6. `_choice_also` 判「原寫法是從別的套件 import 進來」靠檔頭:單獨 import 別套件的同名寫法,或萬用 import(兄弟寫法套件的上層套件不算;兄弟寫法套件本身的萬用 import 算進來,但下一步判兄弟寫法已可用、不補);沒有型別資訊,檔頭有無關的萬用 import(例 `import java.util.*`)時,集合的同名寫法也會被補兄弟寫法的 import(實作時改字面判法而來的取捨,字面判法會讓前三批 Flow 列在沒用協程的專案亂補 import,見 Systems/規格閘 的 WHY)。
 7. 兄弟寫法用別名 import(例 `import androidx.compose.runtime.remember as rem`)時,`_situation_rule_has_import` 把別名當成已有同名、不補,但 Kotlin 用別名 import 後原名 `remember` 不能用,壞法編不過、落成跑不出結果;罕見,不改共用判斷(情境題也用它;Kotlin 官方 Packages and imports https://kotlinlang.org/docs/packages.html )。
 8. 單行極長的檔(數千個命中擠在同一行,例如壓縮過或產生的程式碼)ast-grep 每筆命中都附整行原文,輸出隨行長平方成長;這是既有規則就有的問題,這批多了 `true`/`false`、`Result.` 這類常見觸發詞,遇到時落成那支檔驗不了(輸出上限照舊)。
