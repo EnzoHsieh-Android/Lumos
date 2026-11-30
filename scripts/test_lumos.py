@@ -150901,6 +150901,220 @@ def t_choice_cov_prune_keep():
         _ck_cleanup(*roots, tmp)
 
 
+def _ccov_git(root, *a):
+    """覆蓋快取指紋測試用的 git(在 root 跑、出錯丟例外)。"""
+    import subprocess
+    r = subprocess.run(["git", "-C", str(root), *a], capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"git {a}: {r.stderr.decode(errors='replace')[-300:]}")
+    return r.stdout.decode(errors="replace").strip()
+
+
+def _ccov_repo(tmp):
+    """一個 repo:正式程式、測試、測試資源 .md、建置檔、.lumos 設定與放行檔、可執行 gradlew、卷證、治理帳、docs 筆記、符號連結、子模組指標;回 (根, 基準提交)。"""
+    root = Path(tmp) / "r"
+    root.mkdir()
+    _ccov_git(root, "init", "-q", "-b", "main")
+    _ccov_git(root, "config", "user.email", "t@t")
+    _ccov_git(root, "config", "user.name", "t")
+    files = {"app/src/main/A.kt": "class A\n", "app/src/test/ATest.kt": "class ATest\n", "app/src/test/resources/notes.md": "n\n",
+             "app/build.gradle.kts": "plugins {}\n", ".lumos/config.json": "{}\n", ".lumos/lint-waivers.json": "[]\n",
+             "gradlew": "#!/bin/sh\n", "governance/review-reports/x.md": "x\n", "docs/.governance-log.jsonl": "", "docs/notes/a.md": "a\n",
+             "target.txt": "t\n", "other.txt": "o\n"}
+    for rel, body in files.items():
+        f = root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(body, encoding="utf-8")
+    (root / "gradlew").chmod(0o755)
+    (root / "link").symlink_to("target.txt")
+    _ccov_git(root, "add", "-A")
+    _ccov_git(root, "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",lib/sub")
+    _ccov_git(root, "commit", "-qm", "base")
+    return root, _ccov_git(root, "rev-parse", "HEAD")
+
+
+def _ccov_variant(root, base, change):
+    """從 base 開一個提交、套 change(root),回新提交編號;做完切回 base。"""
+    _ccov_git(root, "checkout", "-q", "--detach", base)
+    change(root)
+    _ccov_git(root, "add", "-A", "--", ".", ":!lib/sub")   # 子模組只有指標、沒有工作目錄:整個 add -A 會把它當成刪掉
+    _ccov_git(root, "commit", "-qm", "v", "--allow-empty")
+    sha = _ccov_git(root, "rev-parse", "HEAD")
+    _ccov_git(root, "checkout", "-q", "--detach", base)
+    return sha
+
+
+def t_choice_cov_dir_content_key():
+    """[選擇點覆蓋快取看內容 S1、S2] 程式內容指紋:只差卷證、治理帳、docs 筆記、.lumos/lint-waivers.json 時相同;
+    正式程式、測試、測試資源 .md、建置檔、.lumos/config.json、gradlew 執行權限、符號連結目標任一支變了就不同;
+    樹有符號連結與子模組也算得出;版本不存在或以 - 開頭回 (None, 原因),_choice_cov_dir 回 None 並印原因;路徑帶換行的兩組樹指紋不同。
+    判準來源:計劃預期值表 S1、S2。翻紅釘:不排除 .lumos/lint-waivers.json → 第一案不同而紅;不算模式 → gradlew 那案相同而紅;
+    沿用 _choice_tree_oids 只取一般檔 → 符號連結目標那案相同而紅。"""
+    import contextlib, io
+    m = _load_lumos_inproc()
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-ccov-key-"))
+    try:
+        root, base = _ccov_repo(tmp)
+        k0, why0 = m._choice_cov_key(str(root), base)
+        check("S2 樹有符號連結與子模組也算得出指紋", isinstance(k0, str) and len(k0) == 24 and why0 is None, f"{k0} {why0}")
+
+        def touch(*rels):
+            def f(r):
+                for rel in rels:
+                    p = r / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(p.read_text(encoding="utf-8") + "改\n" if p.exists() else "新\n", encoding="utf-8")
+            return f
+        same = _ccov_variant(root, base, touch("governance/review-reports/x.md", "docs/.governance-log.jsonl", "docs/notes/a.md", ".lumos/lint-waivers.json"))
+        check("S1 只差卷證、治理帳、docs 筆記、lint-waivers.json → 指紋相同", m._choice_cov_key(str(root), same)[0] == k0)
+        for label, ch in (("app/src/main/A.kt", touch("app/src/main/A.kt")), ("app/src/test/ATest.kt", touch("app/src/test/ATest.kt")),
+                          ("app/src/test/resources/notes.md", touch("app/src/test/resources/notes.md")), ("app/build.gradle.kts", touch("app/build.gradle.kts")),
+                          (".lumos/config.json", touch(".lumos/config.json")),
+                          ("gradlew 執行權限", lambda r: (r / "gradlew").chmod(0o644)),
+                          ("符號連結目標", lambda r: ((r / "link").unlink(), (r / "link").symlink_to("other.txt")))):
+            v = _ccov_variant(root, base, ch)
+            check(f"S1 只差 {label} → 指紋不同", m._choice_cov_key(str(root), v)[0] not in (None, k0), f"{m._choice_cov_key(str(root), v)}")
+        k_bad, why_bad = m._choice_cov_key(str(root), "f" * 40)
+        check("S2 版本不存在 → (None, 原因)", k_bad is None and bool(why_bad), f"{k_bad} {why_bad}")
+        check("S2 版本以 - 開頭 → (None, 原因)", m._choice_cov_key(str(root), "--all")[0] is None)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            d = m._choice_cov_dir(str(root), "f" * 40)
+        check("S2 _choice_cov_dir 版本不存在 → None、標準錯誤印「覆蓋的續跑快取資料夾拿不到」", d is None and "覆蓋的續跑快取資料夾拿不到" in err.getvalue(), err.getvalue())
+        n1 = _ccov_variant(root, base, lambda r: (r / "p\nq").write_text("1\n", encoding="utf-8"))
+        n2 = _ccov_variant(root, base, lambda r: ((r / "p").write_text("1\n", encoding="utf-8"), (r / "q").write_text("1\n", encoding="utf-8")))
+        check("S2 路徑帶換行的兩組不同樹 → 指紋不同", m._choice_cov_key(str(root), n1)[0] != m._choice_cov_key(str(root), n2)[0])
+    finally:
+        _ck_cleanup(tmp)
+
+
+def t_choice_cov_prune_content_key():
+    """[選擇點覆蓋快取看內容 S3] _choice_cov_prune 收指紋:保留這次指紋那一份與修改時間最新的一份,清掉其餘(含以提交編號命名的舊資料夾);
+    沒開覆蓋的 choice-kill 不清。判準來源:計劃預期值表 S3。翻紅釘:不保留這次指紋那份 → 這次那份被清而紅;沒開覆蓋也清 → 舊資料夾少了而紅。"""
+    m = _load_lumos_inproc()
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-ccov-prune-"))
+    roots = []
+    try:
+        top = tmp / ".lumos" / "note-audit" / "choice-cov"
+        cur = "c" * 24
+        for k, nm in enumerate((cur, "a" * 40, "b" * 24)):
+            (top / nm).mkdir(parents=True)
+            _os_mod.utime(top / nm, (1_000_000 + k, 1_000_000 + k))
+        _os_mod.utime(top / cur, (999_000, 999_000))
+        m._choice_cov_prune(str(tmp), cur)
+        left = sorted(x.name for x in top.iterdir())
+        check("S3 留這次指紋那份與最新的一份(bbb…),清掉較舊的提交編號資料夾", left == sorted([cur, "b" * 24]), str(left))
+        root, fake = _ckc_repo(1, {"__cov__": {"pass": {"alphaCase": [1]}}}, cov=False)
+        roots += [root, fake]
+        top2 = Path(root) / ".lumos" / "note-audit" / "choice-cov"
+        for nm in ("aaaaaaa1", "bbbbbbb2", "ccccccc3"):
+            (top2 / nm).mkdir(parents=True)
+        r = _ck_run(root, fake)
+        check("S3 沒開覆蓋的 choice-kill 不清快取", sorted(x.name for x in top2.iterdir()) == ["aaaaaaa1", "bbbbbbb2", "ccccccc3"],
+              f"{sorted(x.name for x in top2.iterdir())}\n{r.stderr[-300:]}")
+    finally:
+        _ck_cleanup(*roots, tmp)
+
+
+def t_choice_cov_cache_reused_across_doc_commit():
+    """[選擇點覆蓋快取看內容 S4] 跑一次 choice-kill、只提交一份 docs 筆記、--only 重跑同一行 → 第二次沒有逐支量覆蓋、run 那筆 cov_cached 等於守的測試支數;
+    快取檔改到 25 小時前再重跑 → 照舊逐支量;全部命中時分析上限含一次完整編譯上限。判準來源:計劃預期值表 S4。
+    翻紅釘:資料夾照提交編號命名 → 第二次逐支量而紅;拿掉期限 → 過期那案沒量而紅;全部命中不加編譯上限 → 上限那條紅。"""
+    import time as _t
+    m = _load_lumos_inproc()
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-ccov-reuse-"))
+    roots = []
+    try:
+        log = tmp / "a.log"
+        root, fake = _ckc_repo(1, {"__cov__": {"pass": {"alphaCase": [1], "bravoCase": [1]}}})
+        roots += [root, fake]
+        r1 = _ck_run(root, fake, runlog=log)
+        first = [n for n, _w in _ckc_cov(log)]
+        check("S4 前置:第一次逐支量了兩支", sorted(first) == ["alphaCase", "bravoCase"], f"{first}\n{r1.stderr[-400:]}")
+        (Path(root) / "docs" / "ccov-note.md").parent.mkdir(parents=True, exist_ok=True)
+        (Path(root) / "docs" / "ccov-note.md").write_text("筆記\n", encoding="utf-8")
+        _ccov_git(root, "add", "-A")
+        _ccov_git(root, "commit", "-qm", "docs")
+        log.unlink(missing_ok=True)
+        r2 = _ck_run(root, fake, "--only", _ck_loc(1), runlog=log)
+        second = [n for n, _w in _ckc_cov(log)]
+        runs = _ck_gov(root, kind="run")
+        last = runs[-1] if runs else {}
+        check("S4 只提交 docs 後重跑:沒有逐支量覆蓋", second == [], f"{second}\n{r2.stderr[-400:]}")
+        check("S4 run 那筆 cov_cached 等於守的測試支數 2", last.get("cov_cached") == 2, str({k: last.get(k) for k in ("cov", "cov_cached", "cov_secs")}))
+        old = _t.time() - 25 * 3600
+        for f in (Path(root) / ".lumos" / "note-audit" / "choice-cov").rglob("*"):
+            if f.is_file():
+                _os_mod.utime(f, (old, old))
+        log.unlink(missing_ok=True)
+        r3 = _ck_run(root, fake, "--only", _ck_loc(1), runlog=log)
+        third = [n for n, _w in _ckc_cov(log)]
+        check("S4 快取檔超過 24 小時 → 照舊逐支量", sorted(third) == ["alphaCase", "bravoCase"], f"{third}\n{r3.stderr[-400:]}")
+        bases = sorted((Path(root) / ".lumos" / "note-audit" / "choice-cov").rglob("*.base.json"))
+        check("S4 前置:重量後有基準檔", len(bases) == 2, str(bases))
+        _os_mod.utime(bases[0], (old, old))
+        log.unlink(missing_ok=True)
+        r4 = _ck_run(root, fake, "--only", _ck_loc(1), runlog=log)
+        fourth = [n for n, _w in _ckc_cov(log)]
+        check("S4 只有基準檔超過 24 小時 → 那一支照舊逐支量、另一支沿用", len(fourth) == 1, f"{fourth}\n{r4.stderr[-400:]}")
+        check("S4 全部命中時分析上限含一次完整編譯上限", m._choice_cov_analyze_cap(10, cold=True, floor=3.0) == 600.0 + 60.0
+              and m._choice_cov_analyze_cap(10, cold=False, floor=3.0) == 60.0 and m._choice_cov_analyze_cap(1000, cold=False, floor=3.0) == 500.0,
+              str([m._choice_cov_analyze_cap(10, cold=True, floor=3.0), m._choice_cov_analyze_cap(10, cold=False, floor=3.0)]))
+    finally:
+        _ck_cleanup(*roots, tmp)
+
+
+def t_choice_cov_analyze_cold_flag():
+    """[選擇點覆蓋快取看內容 S4;代碼審 r1 正確性 c1] _measure 傳給分析上限的 cold:第一次有逐支量 → False;只提交 docs 後全部命中 → True;
+    刪掉一支的快取(部分命中)→ False。在行程內跑 choice-kill、記下 _choice_cov_analyze_cap 每次收到的 cold。
+    翻紅釘:cold 永遠 False → 全部命中那案紅;cold 永遠 True → 第一次與部分命中那兩案紅。"""
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-ccov-cold-"))
+    roots = []
+    try:
+        root, fake = _ckc_repo(1, {"__cov__": {"pass": {"alphaCase": [1], "bravoCase": [1]}}})
+        roots += [root, fake]
+        seen = []
+
+        def go(mm):
+            real = mm._choice_cov_analyze_cap
+
+            def rec(n, cold=False, floor=0.0):
+                seen.append(cold)
+                return real(n, cold=cold, floor=floor)
+            mm._choice_cov_analyze_cap = rec
+            try:
+                return mm.cmd_choice_kill(mm.Env(Path(root) / _KSP_V), diff="main..HEAD", only=[_ck_loc(1)])
+            finally:
+                mm._choice_cov_analyze_cap = real
+        _rc, _o, e1 = _ckm_inproc(root, fake, go)
+        check("c1 第一次有逐支量 → cold False", seen == [False], f"{seen}\n{e1[-300:]}")
+        (Path(root) / "docs" / "ccov-cold.md").parent.mkdir(parents=True, exist_ok=True)
+        (Path(root) / "docs" / "ccov-cold.md").write_text("筆記\n", encoding="utf-8")
+        _ccov_git(root, "add", "-A")
+        _ccov_git(root, "commit", "-qm", "docs")
+        seen.clear()
+        _rc, _o, e2 = _ckm_inproc(root, fake, go)
+        check("c1 只提交 docs 後全部命中 → cold True", seen == [True], f"{seen}\n{e2[-300:]}")
+        execs = sorted((Path(root) / ".lumos" / "note-audit" / "choice-cov").rglob("*.exec"))
+        execs[0].unlink()
+        seen.clear()
+        _rc, _o, e3 = _ckm_inproc(root, fake, go)
+        check("c1 刪掉一支快取(部分命中)→ cold False", seen == [False], f"{seen}\n{e3[-300:]}")
+    finally:
+        _ck_cleanup(*roots, tmp)
+
+
+def t_choice_cov_key_exclude_covers_bookkeeping():
+    """[選擇點覆蓋快取看內容 S5] 簿記清單(_BOOKKEEPING_FILES、_BOOKKEEPING_DIRS)的每一項都落在覆蓋指紋排除範圍裡;
+    簿記清單長出排除範圍外的新項目時這支紅,提醒人決定那支檔算不算進指紋。翻紅釘:排除範圍拿掉 governance/ → 卷證資料夾那幾項不在範圍而紅。"""
+    m = _load_lumos_inproc()
+    out = [x for x in (*m._BOOKKEEPING_FILES, *m._BOOKKEEPING_DIRS) if not m._choice_cov_key_excluded(x.rstrip("/") + ("/x" if x.endswith("/") else ""))]
+    check("S5 簿記清單每一項都在覆蓋指紋排除範圍內", out == [], str(out))
+    check("S5 .lumos/config.json 不排除、.lumos 其他檔排除、巢狀 .lumos 不排除",
+          not m._choice_cov_key_excluded(".lumos/config.json") and m._choice_cov_key_excluded(".lumos/lint-waivers.json")
+          and not m._choice_cov_key_excluded("app/.lumos/lint-waivers.json") and not m._choice_cov_key_excluded("docsx/A.kt"))
+
+
 def t_choice_cov_analyze_budget():
     """[選擇點存活回指 代碼審 r2 通才 g3] 分析前的時間門:剩下的總時限不夠「分析逾時(至少 60 秒)加一個壞法的預估」→ 不叫分析、那行 unknown(時間不夠)。
     翻紅釘:拿掉時間門 → 叫了分析、reach clause 而紅。"""
