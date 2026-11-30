@@ -1,4 +1,4 @@
-// Android 批選擇點樣本([[Projects/選擇點表Android業務寫法_計劃]] 範圍 2、S5):不插進既有樣本檔(行指紋含前後各兩行,插進去會改到既有行的指紋)。
+// 第五批選擇點樣本([[Projects/選擇點表Android業務寫法_計劃]] 範圍 2、S5):不插進既有樣本檔(行指紋含前後各兩行,插進去會改到既有行的指紋)。
 // HIT 標在節點開始的那一行(樣本核對只看節點起始行):rememberSaveable 是識別字那一行,列舉常數與 Result 是 `.常數`、`.方法名` 那一行,
 // inclusive、launchSingleTop 是布林字面值那一行。
 package sample
