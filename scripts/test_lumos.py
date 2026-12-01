@@ -153446,7 +153446,7 @@ def t_choice_exhausted_status_readers():
     try:
         m._vault_repo_root = lambda env: "/nonexistent"
         m._lens_full_sha = lambda rr, ref: "a" * 40
-        m._choice_range = lambda rr, diff, branch: ("b" * 40 + ".." + "a" * 40, "a" * 40, None)
+        m._choice_range = lambda rr, diff, branch, rerun=None: ("b" * 40 + ".." + "a" * 40, "a" * 40, None)
         m._choice_kill_scan = lambda rr, rng, at, only, skip=None: {"lines": [line], "unverified": []}
         m._choice_tables = lambda path=None: ({"choice": [], "arid": [], "categories": []}, None, False)
         m._choice_compute = lambda *a, **k: {"lines": [line], "unverified": []}
