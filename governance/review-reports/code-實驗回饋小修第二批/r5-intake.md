@@ -15,3 +15,30 @@
 | 文件 | repair | `_seat_check_materials` 註解、計劃〈範圍〉1 與 2、Systems/design-loop WHY 改成新說法 | r4 G2、I1、I2 | `lumos lint` |
 
 實作者自承一處未以改壞驗證:roster 編排者那一行不加跳脫(白名單限制使跳脫無從觀察),改以前提測試守。
+
+## r5 席報告收貨(八席同輪收齊才落地,從逐字稿存)
+
+正確性席完成通知分多則,取最長、以 `severity:` 開頭的那則。七席與世界鏡頭沒有讀上一輪報告。
+
+| id | 席 | 等級 | 重現 | 歸因 |
+|---|---|---|---|---|
+| I1 | 整合 | major | HIT:讀 `skills/lumos-code-loop/SKILL.md` 步驟 5,仍寫「JSON 與帳檔用 `json.dumps` 預設的 ensure_ascii」,與 r4 修補後的 `_json_text_escaped` 相反 | 兩輪之間把跑滿回顧的 changes 寫進手冊那個提交,照 r3 做法寫,不是 r4 程式修補造成 |
+| I2 | 整合 | minor | HIT:讀計劃〈審計修正紀錄〉r3 條目,沒標 ensure_ascii 已被 r4 取代 | r4 修補沒回頭標舊紀錄 |
+| G2 | 通才 | minor | HIT:讀 `t_seat_check_lone_surrogate` docstring 與標籤仍寫「全是 ASCII」,斷言已改成中文照原樣 | r4 修補改了斷言沒改說明 |
+| G1 | 通才 | minor | HIT:讀 lint-new 工具副本跳過走 `_posix_norm`,它對檔名 `.strip()` | 原有 |
+| E1 | 邊界 | minor | HIT:讀 seat-check 讀報告檔、派工單、`--ledger`、roster 讀快照,都沒判一般檔 | 原有(r4 只修材料那一處) |
+| E2 | 邊界 | minor | HIT:讀 `_sc_changed_files` 以 `errors="replace"` 解碼 | r4 修補(改讀位元組)帶進來 |
+| E3 | 邊界 | minor | HIT:讀材料涵蓋判斷,`.` 正規化後是所有路徑的前綴 | 原有 |
+| S1 | 資安 | minor | HIT:讀 `_json_text_escaped` 只跳脫 `_PATH_SPECIAL_CATS`;`_kill_esc(hidden=True, wide=True)` 另處理 U+FE0F、私用區 | r4 修補選了既有函式,範圍較窄 |
+
+正確性、資源、架構對齊、世界四席 clean。
+
+## 處置(使用者 2026-12-01 裁「改文件就收」)
+
+- 折入:I1(手冊句子改成 `_json_text_escaped` 與 `_kill_esc(hidden=True, wide=True)`)、I2(計劃 r3 紀錄標明被 r4 取代)、G2(測試說明與標籤改成現況);只改字串,提交 c1ec096a1,`-k t_seat_check_lone_surrogate` 29 過 0 敗。
+- 放行:E1、E2、E3、G1、S1,都只在非常態輸入(FIFO、非 UTF-8 檔名、材料寫根目錄、檔名帶前後空白、少見隱形字元)出現,延後到 [[Issues/seat-check與lint-new放行的五條邊界小問題]]。
+- 不再開第六輪。
+
+## 修補因果
+
+上一輪修補造成的:E2、G2、I2、S1。I1 來自兩輪之間的手冊提交(不是程式修補)。E1、E3、G1 原有。
