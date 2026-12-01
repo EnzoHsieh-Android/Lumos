@@ -145440,6 +145440,8 @@ def t_choice_waive():
         wev = _ck_gov(root, gate="lint-new", kind="waived")
         check("S13 放行事件帶列號與外層宣告(gov --stats 依 (列號, 外層宣告) 數乾節點候選,論文 3.1)", len(wev) == 1 and wev[0].get("scope") == "choice-kill"
               and wev[0].get("row") == "C-7" and str(wev[0].get("decl", "")).startswith("fun load()") and wev[0].get("label") == "不適用", str(wev)[:400])
+        check("S13 沒帶 --diff 的放行事件不帶 diff_range 欄(實驗回饋小修第二批 S8;帶 --diff 才記,代碼審 code-主線CI兩支紅測試 r2 C1)",
+              len(wev) == 1 and "diff_range" not in wev[0], str(wev)[:400])
         subprocess.run(["git", "add", "-A"], cwd=root, capture_output=True)
         subprocess.run(["git", "commit", "-qm", "放行"], cwd=root, capture_output=True)
         log = tmp / "run.log"
@@ -145505,7 +145507,7 @@ def t_choice_range_accepts_empty_tree():
 
 
 def t_lint_waive_choice_with_diff_on_main():
-    """[實驗回饋小修第二批 S8] 主線上 lint-waive choice:<檔>:<行> --diff <空樹>..HEAD 能放行(放行事件記 diff);不帶 --diff 照舊擋並提示
+    """[實驗回饋小修第二批 S8] 主線上 lint-waive choice:<檔>:<行> --diff <空樹>..HEAD 能放行(放行事件記 diff_range);不帶 --diff 照舊擋並提示
     lint-waive 的 --diff 寫法;choice-points 在主線上的提示一字不改;--diff 只給 choice: 定位、不跟 --list/--ack/--all 併用。
     預期值照計劃〈預期值表〉S8 各列;守的錯:新專案第一次推送在主線上放行不了選擇點(實驗 T6)。"""
     import json as _j
@@ -145553,7 +145555,7 @@ def t_lint_waive_choice_with_diff_on_main():
               str(ev)[:400])
         r = waive(f"choice:{_ck_loc(2)}", "--note", note)
         ev2 = [e for e in _ck_gov(root, gate="lint-new", kind="waived")]
-        check("S8 沒帶 --diff 的放行事件不帶 diff 欄(帶 --diff 才記)", all("diff" not in e for e in ev2[1:]), str(ev2)[:400])
+        check("S8 主線上沒帶 --diff 照舊擋、不寫放行事件(負向的「不帶 diff_range 欄」在 t_choice_waive 那支驗)", r.returncode != 0 and len(ev2) == 1, f"rc={r.returncode} {str(ev2)[:400]}")
         for args, why in ((("tq/skip-added:x", "--diff", "a..b", "--note", "這條是誤報理由寫滿十個字"), "只給選擇點"),
                           (("--list", "--diff", "a..b"), "只給選擇點"), (("--all", "--ack", "--diff", "a..b"), "只給選擇點"),
                           (("--all", "--diff", "a..b"), "只給選擇點"), (("abc", "--ack", "--diff", "a..b"), "只給選擇點")):
