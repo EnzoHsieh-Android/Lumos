@@ -50769,7 +50769,7 @@ def t_s1_seat_check_surrogateescape_dispatch():
         check(f"可編碼 surrogateescape optimized={optimized} 保持合法觀測",
               result.returncode == 0 and out.get("vacuous") is False, repr(result.stderr[-180:]))
         check(f"可編碼 surrogateescape optimized={optimized} 真實材料錨定",
-              out.get("unreported") == [str(material).replace("\udc80", "\\udc80")] and out.get("out_of_scope") == [], repr(stdout[-180:]))   # 小修第二批 r2:外來字串先 _kill_esc
+              out.get("unreported") == [str(material)] and out.get("out_of_scope") == [], repr(stdout[-180:]))
 
 
 def _fx2_seat(cwd, report, dispatch, *args, as_json=True):
@@ -50951,6 +50951,19 @@ def t_roster_flat_without_auditor_skipped():
     (d2 / "r1-dispatch.json").write_text(_j.dumps({"round": "r1", "auditor": "claude", "seats": []}), encoding="utf-8")
     got = m._roster_dispatch_entries(d2, "r1")
     check("G2 頂層有 auditor、seats 是空陣列 → 照主線整份算一席", got == (["claude"], 0), got)
+    # 代碼審 r3 E4:roster 印席名的幾行(看不出哪一家、沒帶模型尾碼、命名歧義、兼任)先 _kill_esc
+    L2 = "code-fx2-esc"
+    rec(L2, "r1", "lens1-sonnet")
+    disp(L2, "r1-dispatch.json", {"round": "r1", "seats": [{"auditor": "mystery\x1b[31m"}, {"auditor": "veto\x1b[2Jgemini"}, {"auditor": "veto\x1b[2Jgemini"},
+                                                           {"auditor": "codex-claude\x1b[1m"}]})
+    r2 = run(vault, "loop", "status", L2, "--disposal", "--spec", str(spec), "--repo", str(repo), "--roster")
+    rl = r2.stdout.splitlines()
+    for key in ("看不出", "沒帶模型尾碼", "真兼任", "命名歧義"):
+        ln = next((x for x in rl if "[roster]" in x and key in x), None)
+        check(f"E4 roster「{key}」那行:有印、沒有原始 ESC、席名印成 \\u001b", ln is not None and "\x1b" not in ln and "\\u001b" in ln, repr(r2.stdout[:900]))
+    t9, dp9 = _fx2_seat_dir({"round": "r2", "auditor": "orch", "seats": {"x": 1}}, {})
+    rc9, _o9, so9, se9 = _fx2_seat(t9, _fx2_report(t9, "r2-orch.md"), dp9)
+    check("C1 同一份 {auditor, seats: 物件} 給 seat-check → rc2(seats 不是陣列,不論頂層有沒有 auditor)", rc9 == 2 and "seats" in se9, f"{rc9} {se9[-200:]}")
     for seats in (None, {"x": 1}, "s"):
         d3 = Path(tempfile.mkdtemp(prefix="gctl-fx2roster-"))
         (d3 / "r1-dispatch.json").write_text(_j.dumps({"round": "r1", "auditor": "claude", "seats": seats}), encoding="utf-8")
@@ -50997,67 +51010,125 @@ def t_seat_check_pick_error_only():
 
 
 def t_seat_check_lone_surrogate():
-    """[實驗回饋小修第二批 代碼審 r1 E2、r2 A1/C1/C2/G1/S1/E1] 席名、lens、round、材料路徑含孤立代理字元時:材料路徑照收(能由 surrogateescape 編回位元組,
-    維持 Projects/異常派工單回報輸入錯誤_計劃 的決定);外來字串在組進文字、--json、--ledger 之前就用 _kill_esc 跳脫,三條路都 rc 不是 1、沒有 traceback、
-    帳檔每行都是合法 JSON、輸出裡是跳脫後的 \\udc80。守的錯:第一輪只蓋 stdout,寫越界帳那條路 json.dumps 後寫 UTF-8 檔照崩。"""
+    """[實驗回饋小修第二批 代碼審 r1 E2、r2、r3 I1/G1/E1/S1/G2/C2/C3] seat-check 的外來字串(席名、lens、round、材料路徑、引句、例外訊息)不論是字串、
+    陣列或物件,都在三個寫出點統一編碼:--json 與 --ledger 用 json.dumps 預設 ensure_ascii(孤立代理字元、U+2028、控制字元都成 \\uXXXX,讀回來不失真),
+    文字輸出(含 stderr 擋下訊息)在 print 那一刻整行 _kill_esc。材料路徑照收(維持 Projects/異常派工單回報輸入錯誤_計劃)。
+    守的錯:逐欄位跳脫每輪被新欄位或新型別打穿(陣列裡的孤立代理字元照崩、U+2028 讓帳檔一筆拆成兩行、原始 ESC 進終端)。"""
     import json as _j
+
+    def sc(cwd, rep, dp, *args, as_json=False):
+        r = subprocess.run([sys.executable, GRAPHCTL, "seat-check", str(rep), "--dispatch", str(dp), *args] + (["--json"] if as_json else []),
+                           cwd=str(cwd), capture_output=True, timeout=60)
+        return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+
+    def ledger_rows(led):
+        text = led.read_bytes().decode("utf-8") if led.exists() else ""
+        rows = []
+        for ln in text.splitlines():
+            try:
+                rows.append(_j.loads(ln))
+            except ValueError:
+                rows.append(None)
+        return text, rows
+    oos = "看了 a.patch。\n引句:「這句話在任何材料裡都找不到來源」。\n"
+    # ① 字串欄位含孤立代理字元、帶 --seat、真的寫越界帳
     D = {"round": "\udc80r", "seats": [{"seat": "\udc80s", "lens": "\udc80L", "materials": ["a.patch"]}]}
     t, dp = _fx2_seat_dir(_j.dumps(D), {"a.patch": "甲材料的內容。\n"})
-    rep = _fx2_report(t, "r2-zz.md", "看了 a.patch。\n引句:「這句話在任何材料裡都找不到來源」。\n")
-    led = t / "oos.jsonl"
-    for as_json in (True, False):
-        r = subprocess.run([sys.executable, GRAPHCTL, "seat-check", str(rep), "--dispatch", str(dp), "--seat", "\udc80s", "--ledger", str(led)]
-                           + (["--json"] if as_json else []), cwd=str(t), capture_output=True, timeout=60)
-        so, se = r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
-        check(f"G1 席名、lens、round 含孤立代理字元、真的寫越界帳(json={as_json})→ rc0、沒有 traceback", r.returncode == 0 and "Traceback" not in se,
-              f"{r.returncode} {se[-300:]}")
-        if as_json and r.returncode == 0:
-            out = _j.loads(so)
-            check("G1 JSON 的 seat、lens、round 是跳脫後的 \\udc80", out.get("seat") == "\\udc80s" and out.get("lens") == "\\udc80L"
-                  and out.get("round") == "\\udc80r" and out.get("seat_used") == "\\udc80s", so[-300:])
-        if not as_json:
-            check("G1 文字輸出印跳脫後的席名", "\\udc80s" in so, so[-300:])
-    rows = led.read_bytes().decode("utf-8").splitlines() if led.exists() else []
-    ok = bool(rows)
-    for ln in rows:
-        try:
-            d = _j.loads(ln)
-            ok = ok and d.get("seat") == "\\udc80s" and d.get("round") == "\\udc80r"
-        except ValueError:
-            ok = False
-    check("G1 帳檔有寫、每行都是合法 JSON、seat 與 round 是跳脫後的樣子", ok and len(rows) == 2, rows)
+    led = t / "oos1.jsonl"
+    rep = _fx2_report(t, "r2-zz.md", oos)
+    rc, so, se = sc(t, rep, dp, "--seat", "\udc80s", "--ledger", str(led), as_json=True)
+    out = _j.loads(so) if rc == 0 else {}
+    check("G1 字串欄位含孤立代理字元(--json、--ledger)→ rc0、沒有 traceback、JSON 讀回來是原字串", rc == 0 and "Traceback" not in se
+          and out.get("seat") == "\udc80s" and out.get("lens") == "\udc80L" and out.get("round") == "\udc80r" and so.isascii(), f"{rc} {se[-200:]} {so[-200:]}")
+    rc, so, se = sc(t, rep, dp, "--seat", "\udc80s", "--ledger", str(led))
+    check("G1 同上文字輸出 → rc0、席名印跳脫後的 \\udc80s", rc == 0 and "Traceback" not in se and "\\udc80s" in so, f"{rc} {se[-200:]}")
+    text, rows = ledger_rows(led)
+    check("G1 帳檔兩筆、每行合法 JSON、讀回來 seat 與 round 是原字串、全是 ASCII", len(rows) == 2 and all(r and r["seat"] == "\udc80s" and r["round"] == "\udc80r"
+          for r in rows) and text.isascii(), text[:300])
+    # ② round、seat 是陣列、lens 是物件,值裡有孤立代理字元與 U+2028(扁平派工單、最外層材料)
+    D2 = {"round": ["\udc80r", "a\u2028b"], "seat": ["\udc80s"], "lens": {"k": "\udc80L\u2028"}, "materials": ["a.patch"]}
+    t2, dp2 = _fx2_seat_dir(_j.dumps(D2), {"a.patch": "甲材料的內容。\n"})
+    led2 = t2 / "oos2.jsonl"
+    rep2 = _fx2_report(t2, "r2-zz.md", oos)
+    rc, so, se = sc(t2, rep2, dp2, "--ledger", str(led2), as_json=True)
+    out = _j.loads(so) if rc == 0 else {}
+    check("G1 陣列與物件裡的孤立代理字元、U+2028(--json)→ rc0、讀回來不失真", rc == 0 and "Traceback" not in se and out.get("round") == ["\udc80r", "a\u2028b"]
+          and out.get("lens") == {"k": "\udc80L\u2028"} and out.get("seat") == ["\udc80s"], f"{rc} {se[-200:]} {so[-200:]}")
+    text, rows = ledger_rows(led2)
+    check("G1 同上帳檔:splitlines 讀也是一行一筆(U+2028 不拆行)、每行合法 JSON、讀回來不失真", len(rows) == 1 and rows[0]
+          and rows[0]["round"] == ["\udc80r", "a\u2028b"] and rows[0]["seat"] == ["\udc80s"], text[:300])
+    rc, so, se = sc(t2, rep2, dp2)
+    check("G1 同上文字輸出 → rc0、沒有 traceback", rc == 0 and "Traceback" not in se, f"{rc} {se[-200:]}")
+    # ③ vacuous:沒列材料、seat 是含孤立代理字元的陣列
+    t3, dp3 = _fx2_seat_dir(_j.dumps({"seat": ["\udc80s"], "round": "r2\u2028"}), {})
+    rc, so, se = sc(t3, _fx2_report(t3, "r2-zz.md"), dp3, as_json=True)
+    check("G1 vacuous 的 --json(seat 陣列含孤立代理字元)→ rc0、讀回來不失真", rc == 0 and "Traceback" not in se and _j.loads(so).get("seat") == ["\udc80s"]
+          and so.strip().count("\n") == 0, f"{rc} {se[-200:]} {so[-200:]}")
+    # ④ 文字輸出每一行各自有外來字串:原始 ESC 都不能出現
+    E = "\x1b[31m"
+    t4, dp4 = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "s" + E, "materials": ["m" + E + ".patch", "gone" + E + ".patch"]}]}),
+                            {"m" + E + ".patch": "甲材料的內容。\n"})
+    rep4 = _fx2_report(t4, "r2-" + E + ".md", "看了 gone" + E + ".patch。\n引句:「這句" + E + "話在任何材料裡都找不到」。\n")
+    led4 = t4 / "oos4.jsonl"
+    rc, so, se = sc(t4, rep4, dp4, "--seat", "s" + E, "--ledger", str(led4))
+    lines = so.splitlines()
+    for key, label in (("seat-check ", "摘要行(報告檔名、席名)"), ("unreported:", "unreported 行(材料路徑)"), ("讀不到的材料", "讀不到的材料那行")):
+        ln = next((x for x in lines if key in x), None)
+        check(f"G1 文字輸出的{label}:沒有原始 ESC、印成 \\u001b", ln is not None and "\x1b" not in ln and "\\u001b" in ln, repr(so[-500:]))
+    # 引句那行:材料都讀得到時才判出界
+    t5, dp5 = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "x", "materials": ["a.patch"]}]}), {"a.patch": "甲材料的內容。\n"})
+    led5 = t5 / "oos5.jsonl"
+    rep5 = _fx2_report(t5, "r2-x.md", "看了 a.patch。\n引句:「這句" + E + "話在任何材料裡都找不到」。\n")
+    rc, so, se = sc(t5, rep5, dp5, "--ledger", str(led5))
+    ln = next((x for x in so.splitlines() if "out_of_scope:" in x), None)
+    check("G1 文字輸出的 out_of_scope 行(引句):沒有原始 ESC", ln is not None and "\x1b" not in ln and "\\u001b" in ln, repr(so[-400:]))
+    rc, so, se = sc(t5, rep5, dp5, "--ledger", str(led5), as_json=True)
+    text, rows = ledger_rows(led5)
+    check("G1 引句帶 ESC:--json 與帳檔都沒有原始 ESC、讀回來不失真", "\x1b" not in so and "\x1b" not in text and rows and all(r and E in r["quote"] for r in rows),
+          repr(text[:300]))
+    rc, so, se = sc(t4, rep4, dp4, "--seat", "s" + E, as_json=True)
+    out = _j.loads(so) if rc == 0 else {}
+    check("G1 resolved 路徑帶 ESC(--json)→ 沒有原始 ESC、讀回來是原路徑", rc == 0 and "\x1b" not in so and out.get("resolved") == ["m" + E + ".patch"], repr(so[-300:]))
+    # ⑤ stderr 擋下訊息:挑不到席、讀不到(例外字串)、寫帳失敗
+    t6, dp6 = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "s" + E, "materials": ["a.patch"]}]}), {"a.patch": "甲\n"})
+    rc, so, se = sc(t6, _fx2_report(t6, "r2-zz.md"), dp6)
+    check("G1 挑不到席的擋下訊息(席名含 ESC)→ rc2、沒有原始 ESC", rc == 2 and "\x1b" not in se and "\\u001b" in se, repr(se[-300:]))
+    t7, dp7 = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "s" + E, "materials": [3]}]}), {})
+    rc, so, se = sc(t7, _fx2_report(t7, "r2-a.md"), dp7, "--seat", "s" + E)
+    check("G1 讀不到的擋下訊息(例外字串帶席名含 ESC)→ rc2、沒有原始 ESC", rc == 2 and "\x1b" not in se and "\\u001b" in se, repr(se[-300:]))
+    rc, so, se = sc(t5, rep5, dp5, "--ledger", str(t5 / ("no" + E + "dir") / "x.jsonl"))
+    check("G1 寫帳失敗的擋下訊息(帳檔路徑含 ESC)→ rc2、沒有原始 ESC", rc == 2 and "\x1b" not in se, repr(se[-300:]))
+    # OSError 的字串自己會用 repr 印路徑(ESC 已成 \x1b),分不出寫出點有沒有編碼;換一個訊息本身帶 ESC 的寫入錯誤(替身 open,只換寫帳那一次)
+    import io as _io
+    from contextlib import redirect_stderr, redirect_stdout
+    m = _load_lumos_inproc()
+
+    def bad_open(*_a, **_k):
+        raise OSError("磁碟" + E + "滿了")
+    m.open = bad_open
+    here = _os_mod.getcwd()
+    _os_mod.chdir(str(t5))      # 材料 a.patch 照目前目錄解(跟上面的 CLI 一樣在 t5 跑),才會判出界、走到寫帳
+    try:
+        with redirect_stderr(_io.StringIO()) as err, redirect_stdout(_io.StringIO()):
+            rc = m.cmd_seat_check(str(rep5), str(dp5), ledger=str(t5 / "x.jsonl"))
+    finally:
+        _os_mod.chdir(here)
+        del m.open
+    check("G1 寫帳失敗的擋下訊息(例外訊息本身帶 ESC)→ rc2、沒有原始 ESC、印成 \\u001b", rc == 2 and "\x1b" not in err.getvalue()
+          and "\\u001b" in err.getvalue(), repr(err.getvalue()[-300:]))
+    # ⑥ 材料路徑含孤立代理字元照收
     for disp in ({"round": "r2", "seats": [{"seat": "a", "materials": ["\udc80x"]}]}, {"materials": ["\udc80x"]}):
         tt, dd = _fx2_seat_dir(_j.dumps(disp), {})
-        for as_json in (True, False):
-            r = subprocess.run([sys.executable, GRAPHCTL, "seat-check", str(_fx2_report(tt, "r2-a.md")), "--dispatch", str(dd)] + (["--json"] if as_json else []),
-                               cwd=str(tt), capture_output=True, timeout=60)
-            so, se = r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
-            check(f"G1 材料 \\udc80x 照收(json={as_json},{'每席' if 'seats' in disp else '最外層'})→ rc0、沒有 traceback、輸出是跳脫後的樣子",
-                  r.returncode == 0 and "Traceback" not in se and "\\udc80x" in so, f"{r.returncode} {so[-200:]} {se[-200:]}")
-            if as_json and r.returncode == 0:
-                out = _j.loads(so)
-                check("G1 unreported 與 unreadable 是跳脫後的路徑", out.get("unreported") == ["\\udc80x"] and out.get("unreadable") == ["\\udc80x"], so[-300:])
-    tt, dd = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "\udc80s", "materials": [3]}]}), {})
-    r = subprocess.run([sys.executable, GRAPHCTL, "seat-check", str(_fx2_report(tt, "r2-a.md")), "--dispatch", str(dd), "--seat", "\udc80s"],
-                       cwd=str(tt), capture_output=True, timeout=60)
-    se = r.stderr.decode("utf-8", "replace")
-    check("G1 擋下訊息裡的例外字串含孤立代理字元 → rc2、印跳脫後的樣子、沒有 traceback", r.returncode == 2 and "Traceback" not in se and "\\udc80s" in se, se[-300:])
+        rc, so, se = sc(tt, _fx2_report(tt, "r2-a.md"), dd, as_json=True)
+        out = _j.loads(so) if rc == 0 else {}
+        check(f"G1 材料 \\udc80x 照收({'每席' if 'seats' in disp else '最外層'},--json)→ rc0、讀回來是原路徑", rc == 0 and "Traceback" not in se
+              and out.get("unreported") == ["\udc80x"] and out.get("unreadable") == ["\udc80x"], f"{rc} {so[-200:]} {se[-200:]}")
+        rc, so, se = sc(tt, _fx2_report(tt, "r2-a.md"), dd)
+        check(f"G1 同上文字輸出 → rc0、印跳脫後的 \\udc80x", rc == 0 and "Traceback" not in se and "\\udc80x" in so, f"{rc} {se[-200:]}")
     for as_json in (True, False):
-        r = subprocess.run([sys.executable, GRAPHCTL, "seat-check", str(t / "d" / "r2-\udc80.md"), "--dispatch", str(dp)] + (["--json"] if as_json else []),
-                           cwd=str(t), capture_output=True, timeout=60)
-        se = r.stderr.decode("utf-8", "replace")
-        check(f"G1 報告檔名含孤立代理字元(json={as_json})→ 讀不到 rc2、沒有 traceback、路徑印跳脫後的樣子", r.returncode == 2 and "Traceback" not in se
-              and "\\udc80" in se, f"{r.returncode} {se[-300:]}")
-    # 控制字元分得出「有沒有先跳脫」(stderr 預設 backslashreplace,孤立代理字元印出來一樣是 \udc80,分不出來)
-    te, de = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "\x1b[31m", "materials": [3]}]}), {})
-    r = subprocess.run([sys.executable, GRAPHCTL, "seat-check", str(_fx2_report(te, "r2-a.md")), "--dispatch", str(de), "--seat", "\x1b[31m"],
-                       cwd=str(te), capture_output=True, timeout=60)
-    se = r.stderr.decode("utf-8", "replace")
-    check("G1 擋下訊息裡的例外字串(席名含跳脫碼)已跳脫(沒有原始 ESC)", r.returncode == 2 and "\x1b" not in se and "\\u001b" in se, repr(se[-300:]))
-    rep_esc = _fx2_report(t, "r2-\x1b[31m.md", "看了 a.patch。\n")
-    r = subprocess.run([sys.executable, GRAPHCTL, "seat-check", str(rep_esc), "--dispatch", str(dp), "--seat", "\udc80s"], cwd=str(t), capture_output=True, timeout=60)
-    so = r.stdout.decode("utf-8", "replace")
-    check("G1 報告檔名含跳脫碼(文字輸出)→ 檔名已跳脫(沒有原始 ESC)", r.returncode == 0 and "\x1b" not in so and "\\u001b" in so, repr(so[-300:]))
+        rc, so, se = sc(t, t / "d" / "r2-\udc80.md", dp, as_json=as_json)
+        check(f"G1 報告檔名含孤立代理字元(json={as_json})→ 讀不到 rc2、沒有 traceback", rc == 2 and "Traceback" not in se, f"{rc} {se[-300:]}")
+
 
 def t_seat_check_deep_json():
     """[實驗回饋小修第二批 代碼審 r2 E2] 派工單是 20 萬層巢狀的 JSON → rc2「擋下:…讀不到」、沒有 traceback(RecursionError 併進壞損 JSON 的處置)。"""
@@ -51104,7 +51175,8 @@ def t_s1_seat_check_preflight_order():
     fn = next(n for n in tree.body if isinstance(n, _ast.FunctionDef) and n.name == "cmd_seat_check")
     # 小修第二批抽出的派工單形狀、材料驗證、挑席輔助函式一起放進受限環境(壞項在它們裡面判)
     helpers = [n for n in tree.body if isinstance(n, (_ast.FunctionDef, _ast.ClassDef))
-               and n.name in ("_dispatch_seat_elems", "_seat_check_materials", "_seat_check_names", "_seat_check_pick", "_SeatPickError")]
+               and n.name in ("_dispatch_seat_elems", "_seat_check_materials", "_seat_check_names", "_seat_check_pick", "_SeatPickError",
+                              "_seat_check_line")]
     original_read = Path.read_text
     for tail in ({}, "\ud800"):
         dispatch.write_text(_j.dumps({"materials": [str(material), tail]}), encoding="utf-8")
@@ -79606,6 +79678,18 @@ def t_small_change_skips_vendored():
     except RecursionError as e:
         bad = e
     check("E2 錨點基準線超深巢狀 → 小改動閘照判、不崩", bad == [], bad)
+    # 代碼審 r3 E2:anchors 不是物件或不能迭代 → 當成讀不到
+    for anc in ('{"anchors": 5}', '{"anchors": true}'):
+        root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo}, {"app/Foo.kt": foo2, "governance/anchor-baseline.json": anc}])
+        try:
+            bad = _fx2_sc(root, f"{a}..{b}")
+        except TypeError as e:
+            bad = e
+        check(f"E2 錨點基準線 {anc} → 小改動閘照判、不丟 TypeError", bad == [], bad)
+    # 代碼審 r3 E3:路徑含 TAB 的 hook(-z numstat 路徑不跳脫)→ 那一列不能丟,照點名裁判檔
+    root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo}, {"app/Foo.kt": foo2, "scripts/hooks/a\tb.py": "x = 1\n"}])
+    bad = _fx2_sc(root, f"{a}..{b}")
+    check("E3 新增 scripts/hooks/a<TAB>b.py → 點名裁判檔", any("裁判檔" in x and "a\tb.py" in x for x in bad), bad)
 
 
 def t_small_change_vendored_state_once():

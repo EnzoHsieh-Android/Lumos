@@ -16649,7 +16649,7 @@ def _sc_changed_files(rr, git_range, vrel):
         i += 1
         if not t.strip():
             continue
-        parts = t.split("\t")
+        parts = t.split("\t", 2)    # -z 模式路徑不跳脫、可能含 TAB:前兩欄是數字或 -,其餘整段是路徑(代碼審 r3 E3)
         if len(parts) == 3 and parts[2]:
             la, ld, path, old = parts[0], parts[1], parts[2], parts[2]
         elif len(parts) in (2, 3) and i + 1 < len(toks):   # 改名:第三欄空,下兩個欄位是舊路徑、新路徑
@@ -16713,7 +16713,7 @@ def _sc_judge(rr, files, git_range=None, states=None):
     try:   # 錨點清單走既有路徑常數與解析寫法(r1 架構席)
         import json as _j
         anchors = {nfc(str(k)) for k in (_j.loads((rr / _ANCHOR_BASELINE_REL).read_text(encoding="utf-8")).get("anchors") or {})}
-    except (OSError, ValueError, AttributeError, RecursionError):   # 超深巢狀當成讀不到(代碼審 r2 E2 同類)
+    except (OSError, ValueError, AttributeError, RecursionError, TypeError):   # 超深巢狀、anchors 不能迭代都當成讀不到(代碼審 r2 E2、r3 E2)
         pass
     # 新路徑與舊路徑都看:把 hook 或錨點檔改名、搬到別的目錄,舊路徑照舊點名(代碼審 r2 S2)
     judge = list(dict.fromkeys(p for f in files for p in (f[0], f[4]) if p in anchors or p.startswith("scripts/hooks/")))
@@ -22990,9 +22990,8 @@ def _dispatch_seat_elems(obj):
     物件帶 seats(不是 null)→ 要是陣列、每個元素一席,種類 seats(★seats 優先於頂層 auditor★:卷證有兩者並存的、頂層 auditor 是編排者名);
     頂層陣列 → 每個元素一席,種類 list;其他物件 → 整份算一席,種類 flat。只切出每席的元素,不取名(roster 取 auditor,seat-check 取三欄);
     roster 依種類另判:flat 而沒有 auditor 的(只寫 seat、materials 的舊派工單、附註檔)照舊跳過不算(代碼審 r1 C1/E1)。
-    ★只有 seats 是非空陣列才優先於頂層 auditor★:頂層有 auditor 而 seats 是空陣列、null 或不是陣列時,照主線舊判法整份算一席(代碼審 r2 G2)。"""
-    if isinstance(obj, dict) and "auditor" in obj and not (isinstance(obj.get("seats"), list) and obj["seats"]):
-        return [obj], "flat", None
+    ★只切形狀,不做哪一邊的特例★(代碼審 r3 C1):頂層有 auditor 而 seats 空或不是陣列時整份算一席,是 roster 自己的規則
+    (_roster_dispatch_entries);seat-check 那邊 seats 不是陣列照回錯誤(rc2)、空陣列照舊 vacuous。"""
     if isinstance(obj, dict) and obj.get("seats") is not None:
         if not isinstance(obj["seats"], list):
             return None, None, "seats 必須是陣列"
@@ -23017,6 +23016,9 @@ def _roster_dispatch_entries(loop_dir, rid):
             skipped += 1
             continue
         elems, kind, _err = _dispatch_seat_elems(obj)
+        # roster 自己的規則(照主線 a6074273):頂層有 auditor 而 seats 是空陣列或不是陣列 → 整份算一席(代碼審 r2 G2、r3 C1:不放進共用形狀函式)
+        if isinstance(obj, dict) and "auditor" in obj and (elems is None or (kind == "seats" and not elems)):
+            elems, kind = [obj], "flat"
         # 扁平而沒有 auditor 欄:照主線舊行為跳過(不算成無名席灌高實派數);auditor 欄在但不是字串的照算、進 unknown 桶
         if elems is None or (kind == "flat" and "auditor" not in obj):
             print(f"[roster] 提醒:派工快照 {f.name} 壞掉或格式不對,跳過不算")
@@ -23101,7 +23103,7 @@ def _roster_observe(env, loop_id, rounds, repo, only_rid=None, anomalies_only=Fa
         for a in auditors:   # 席名慣例 <鏡頭>-<模型>(收斂閘殘餘估計降級_計劃):沒帶模型尾碼的外家席只提示不改帳(調研候選 ⑥)
             if _roster_family(a, orch)[0] == "external" and "-" not in a and a not in _hinted:
                 _hinted.add(a)
-                _quiet(f"[roster] {rid}:席名 {a} 沒帶模型尾碼,建議照慣例寫成 <鏡頭>-<模型>(如 外家否決-codex),家族辨識才穩")
+                _quiet(f"[roster] {rid}:席名 {_kill_esc(a)} 沒帶模型尾碼,建議照慣例寫成 <鏡頭>-<模型>(如 外家否決-codex),家族辨識才穩")
         n_c = sum(1 for _, f, _d in fams if f == "claude")
         exts = [a for a, f, _d in fams if f == "external"]
         unks = [a for a, f, _d in fams if f == "unknown"]
@@ -23123,7 +23125,7 @@ def _roster_observe(env, loop_id, rounds, repo, only_rid=None, anomalies_only=Fa
             from collections import Counter as _Counter
             for name, cnt in _Counter(exts).items():
                 if cnt >= 2:
-                    print(f"[roster] {rid}:真兼任——外部審查員疑似一人兼任多席({cnt} 席都叫 {name})")
+                    print(f"[roster] {rid}:真兼任——外部審查員疑似一人兼任多席({cnt} 席都叫 {_kill_esc(name)})")
                     anomalies.append("真兼任")
         if nia and not exts:
             print(f"[roster] {rid}:單家族(只有同一家模型在審)——外家席本輪未派(編制={nia[0]['requirement']};"
@@ -23133,10 +23135,10 @@ def _roster_observe(env, loop_id, rounds, repo, only_rid=None, anomalies_only=Fa
             if s["requirement"] == "conditional":
                 _quiet(f"[roster] {rid}:{s['slot']} 是條件席(條件:{s.get('note', '?')}),該不該派由編排者自己對")
         for a in unks:
-            print(f"[roster] {rid}:看不出 {a} 是哪一家的審查員,列出但不判定")
+            print(f"[roster] {rid}:看不出 {_kill_esc(str(a))} 是哪一家的審查員,列出但不判定")
             anomalies.append("unknown")
         for a in duals:
-            print(f"[roster] {rid}:命名歧義——{a} 的名字同時像兩家,先當成外部審查員算")
+            print(f"[roster] {rid}:命名歧義——{_kill_esc(a)} 的名字同時像兩家,先當成外部審查員算")
             anomalies.append("命名歧義")
     return anomalies
 
@@ -39907,6 +39909,12 @@ def _seat_check_pick(elems, seat, stem, rnd):
     return hit[0][0], hit[0][1], None
 
 
+def _seat_check_line(line, stream=None):
+    """seat-check 的文字寫出點:整行 _kill_esc 再印(外來字串裡的孤立代理字元、控制字元、U+2028 都成看得見的 \\uXXXX,不崩也不改終端)。
+    cmd_seat_check 所有帶外來字串的文字 print(含 stderr 擋下訊息)都走這支(代碼審 r3)。"""
+    print(_kill_esc(line), file=stream or sys.stdout)
+
+
 def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
     """[S1 有講沒做對帳,2026-08-06](plan:Projects/驗證層自證三件_計劃;borrow evidra
     protocol_violation)。收貨第三道(前兩道=quote-check/refcheck 既有直用):
@@ -39916,8 +39924,8 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
       ★任何一份★ material(scope 三集合:materials=必查;repo 查證引用恆合法——本檢查
       只驗引句錨定,不碰 file:line 證據;引句出界才記越界)
     - materials 為空 → vacuous 豁免(不判兩類)
-    觀測 rc0(不擋,升閘須另過 loop);輸入壞損與挑不到席 rc2 fail loud。外來字串(席名、lens、round、路徑、引句、例外訊息)
-    組進文字、--json、--ledger 之前一律 _kill_esc 跳脫。--ledger 時 out_of_scope
+    觀測 rc0(不擋,升閘須另過 loop);輸入壞損與挑不到席 rc2 fail loud。外來字串在三個寫出點統一編碼:--json 與 --ledger 用
+    json.dumps 預設 ensure_ascii,文字輸出(含 stderr)走 _seat_check_line 整行 _kill_esc。--ledger 時 out_of_scope
     逐條 append {round,seat,quote,reason}(越界另記一本、不進收斂帳)。
     ★每席材料(Projects/實驗回饋小修第二批_計劃 範圍 2)★:派工單形狀走 _dispatch_seat_elems(seats 陣列優先);
     挑材料:①--seat 對上恰好一席 → 那席的(沒列退回最外層);②最外層有材料 → 用最外層,報告檔名又完全等於 <round>-<名> 恰好一席時併上那席的;
@@ -39953,25 +39961,23 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
             materials = []
     except _SeatPickError as e:
         names = [n for e2 in (elems or []) for n in _seat_check_names(e2)]
-        print(f"擋下:挑不到要對的那一席——{_kill_esc(str(e))[:200]};派工單的席:"
-              f"{'、'.join(_kill_esc(n)[:80] for n in names[:20]) or '(沒有席名)'};用 --seat <席名> 指定", file=sys.stderr)
+        _seat_check_line(f"擋下:挑不到要對的那一席——{str(e)[:200]};派工單的席:"
+                         f"{'、'.join(n[:80] for n in names[:20]) or '(沒有席名)'};用 --seat <席名> 指定", sys.stderr)
         return 2
     except (OSError, UnicodeDecodeError, ValueError, AssertionError, RecursionError) as e:   # 超深巢狀 JSON 併進壞損(代碼審 r2 E2)
-        print(f"擋下:審查報告或派工單讀不到: {_kill_esc(str(e))}", file=sys.stderr)
+        _seat_check_line(f"擋下:審查報告或派工單讀不到: {e}", sys.stderr)
         return 2
-    # ★外來字串在組進輸出(文字、--json、--ledger)之前就用 _kill_esc 跳脫★(代碼審 r2:第一輪只在 stdout 印不出時補救,寫帳那條路照崩;
-    # 照專案既有「印之前先消毒」的做法)。選 _kill_esc 不選 _esc_clean:前者無損、看得見(\udc80 照字面留下、控制字元變 \uXXXX),
-    # 後者把控制字元換成空格(有損,給一行一筆的帳顯示用)。判斷(挑席、讀材料、比對)一律用原字串,只有輸出跳脫。
-    def esc(v):
-        return _kill_esc(v) if isinstance(v, str) else v
+    # ★三個寫出點統一編碼,不逐欄位跳脫★(代碼審 r3 換形狀:r1 只包 stdout、r2 逐欄位 _kill_esc 只認字串,每輪被新欄位或陣列、物件打穿):
+    # out 裡的值保留原樣(判斷也用原字串);--json 與 --ledger 用 json.dumps 預設 ensure_ascii(巢狀容器裡的孤立代理字元、U+2028、控制字元
+    # 一律成 \uXXXX,讀回來不失真、帳檔一行一筆),文字輸出(含 stderr 擋下訊息)走 _seat_check_line 整行 _kill_esc 再印。
     lens_src = chosen if chosen is not None and "lens" in chosen else top
-    out = {"report": esc(str(report)), "round": esc(rnd), "seat": esc(seat_used if seat_used is not None else top.get("seat")),
-           "lens": esc(lens_src.get("lens")), "seat_used": esc(seat_used), "unreported": [], "out_of_scope": [], "vacuous": False,
+    out = {"report": str(report), "round": rnd, "seat": seat_used if seat_used is not None else top.get("seat"),
+           "lens": lens_src.get("lens"), "seat_used": seat_used, "unreported": [], "out_of_scope": [], "vacuous": False,
            "out_of_scope_skipped": False, "resolved": [], "unreadable": []}
     if not materials:
         out["vacuous"] = True
         if as_json:
-            print(json.dumps(out, ensure_ascii=False))
+            print(json.dumps(out))
         else:
             print("seat-check: 派工單沒列任何要查的材料,沒東西可對(vacuous 豁免,不判漏查或出界)")
         return 0
@@ -39985,15 +39991,15 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
                 mat_texts[mp] = _quote_norm(c.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError):
                 continue
-            out["resolved"].append(esc(str(c)))
+            out["resolved"].append(str(c))
             break
         if mat_texts[mp] is None:
-            out["unreadable"].append(esc(mp))   # 讀不到:不能當被觸及,也不能當錨定海;記 unreported 候選
+            out["unreadable"].append(mp)   # 讀不到:不能當被觸及,也不能當錨定海;記 unreported 候選
     # ① unreported:material 的路徑或檔名都沒出現在報告文字
     for mp in materials:
         name = Path(mp).name
         if mp not in rtext and name not in rtext:
-            out["unreported"].append(esc(mp))
+            out["unreported"].append(mp)
     # ② out_of_scope:引句錨不進任何 material(空白剝除 fallback 同 _quote_rows);★有一份讀不到就不判★(引句可能出自那份,判了就是假出界)
     if out["unreadable"]:
         out["out_of_scope_skipped"] = True
@@ -40006,29 +40012,28 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
             anchored = any(h is not None and (nq in h or nq.replace(" ", "") in h.replace(" ", ""))
                            for h in mat_texts.values())
             if not anchored:
-                out["out_of_scope"].append(esc(q["quote"]))
+                out["out_of_scope"].append(q["quote"])
     if ledger and out["out_of_scope"]:
         try:
             with open(ledger, "a", encoding="utf-8") as f:
                 for q in out["out_of_scope"]:
                     f.write(json.dumps({"round": out["round"], "seat": out["seat"],
-                                        "quote": q, "reason": "引句錨不進任何派工 material"},
-                                       ensure_ascii=False) + "\n")
+                                        "quote": q, "reason": "引句錨不進任何派工 material"}) + "\n")
         except OSError as e:
-            print(f"擋下:出界引句的記錄寫不進去: {_kill_esc(str(e))}", file=sys.stderr)
+            _seat_check_line(f"擋下:出界引句的記錄寫不進去: {e}", sys.stderr)
             return 2
     if as_json:
-        print(json.dumps(out, ensure_ascii=False))
+        print(json.dumps(out))
     else:
-        used = f";用席 {out['seat_used'][:80]} 的材料" if seat_used is not None else ""
-        print(f"seat-check {esc(Path(report).name)}: 派工要查但報告沒碰 unreported {len(out['unreported'])}"
+        used = f";用席 {seat_used[:80]} 的材料" if seat_used is not None else ""
+        _seat_check_line(f"seat-check {Path(report).name}: 派工要查但報告沒碰 unreported {len(out['unreported'])}"
               f" / 引句超出派工範圍 out_of_scope {len(out['out_of_scope'])}(派工材料 {len(materials)} 份{used};只觀測不擋)")
         for mp in out["unreported"]:
-            print(f"  ⚠ unreported: {mp}(派工單說要查這份,報告裡一個字都沒提到)")
+            _seat_check_line(f"  ⚠ unreported: {mp}(派工單說要查這份,報告裡一個字都沒提到)")
         for q in out["out_of_scope"]:
-            print(f"  ⚠ out_of_scope: 「{q[:50]}」(這句引言不在派工的任何一份材料裡{';已記進出界帳' if ledger else ''})")
+            _seat_check_line(f"  ⚠ out_of_scope: 「{q[:50]}」(這句引言不在派工的任何一份材料裡{';已記進出界帳' if ledger else ''})")
         if out["out_of_scope_skipped"]:
-            print(f"  ⚠ 讀不到的材料:{'、'.join(x[:120] for x in out['unreadable'])}(目前目錄與派工單目錄都讀不到)"
+            _seat_check_line(f"  ⚠ 讀不到的材料:{'、'.join(x[:120] for x in out['unreadable'])}(目前目錄與派工單目錄都讀不到)"
                   "——有材料讀不到,這次不判出界(引句可能出自讀不到的那份)")
         print("  (這項只觀測不擋:看的是報告有沒有照派工單走,不評審查角度;引 file:line 當證據一律算合法)")
     return 0
