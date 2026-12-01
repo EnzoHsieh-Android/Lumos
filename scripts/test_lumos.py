@@ -51028,7 +51028,7 @@ def t_seat_check_pick_error_only():
 
 def t_seat_check_lone_surrogate():
     """[實驗回饋小修第二批 代碼審 r1 E2、r2、r3 I1/G1/E1/S1/G2/C2/C3] seat-check 的外來字串(席名、lens、round、材料路徑、引句、例外訊息)不論是字串、
-    陣列或物件,都在三個寫出點統一編碼:--json 與 --ledger 用 json.dumps 預設 ensure_ascii(孤立代理字元、U+2028、控制字元都成 \\uXXXX,讀回來不失真),
+    陣列或物件,都在三個寫出點統一編碼:--json 與 --ledger 用既有的 _json_text_escaped(中文照原樣;孤立代理字元、U+2028、控制字元都成 \\uXXXX,讀回來不失真),
     文字輸出(含 stderr 擋下訊息)在 print 那一刻整行 _kill_esc。材料路徑照收(維持 Projects/異常派工單回報輸入錯誤_計劃)。
     守的錯:逐欄位跳脫每輪被新欄位或新型別打穿(陣列裡的孤立代理字元照崩、U+2028 讓帳檔一筆拆成兩行、原始 ESC 進終端)。"""
     import json as _j
@@ -51062,7 +51062,7 @@ def t_seat_check_lone_surrogate():
     rc, so, se = sc(t, rep, dp, "--seat", "\udc80s", "--ledger", str(led))
     check("G1 同上文字輸出 → rc0、席名印跳脫後的 \\udc80s", rc == 0 and "Traceback" not in se and "\\udc80s" in so, f"{rc} {se[-200:]}")
     text, rows = ledger_rows(led)
-    check("G1 帳檔兩筆、每行合法 JSON、讀回來 seat 與 round 是原字串、全是 ASCII", len(rows) == 2 and all(r and r["seat"] == "\udc80s" and r["round"] == "\udc80r"
+    check("G1 帳檔兩筆、每行合法 JSON、讀回來 seat 與 round 是原字串", len(rows) == 2 and all(r and r["seat"] == "\udc80s" and r["round"] == "\udc80r"
           for r in rows) and "這句話在任何材料裡都找不到來源" in text and "\\udc80s" in text, text[:300])
     # ② round、seat 是陣列、lens 是物件,值裡有孤立代理字元與 U+2028(扁平派工單、最外層材料)
     D2 = {"round": ["\udc80r", "a\u2028b"], "seat": ["\udc80s"], "lens": {"k": "\udc80L\u2028\x1b\x85"}, "materials": ["a.patch"]}
