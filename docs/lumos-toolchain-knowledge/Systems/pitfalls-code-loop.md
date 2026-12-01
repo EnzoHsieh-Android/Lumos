@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-04
-updated: 2026-11-07
+updated: 2026-12-01
 self_audit: gpt-5.6-sol/2026-10-03
 about_code_stamp: batch-2026-08-23/2026-08-23/a57f70871fa9
 tags:
@@ -107,6 +107,7 @@ summary: |-
   PITFALL:檔名結尾是 CR 的已追蹤檔改過時,hash-object --stdin-paths 把結尾的 CR 當行尾吃掉、整次失敗,找改動回 None,收工檢查與收工點名在那個 repo 每回合都沒作用 [出處:governance/review-reports/code-android寫法回合結束檢查/r4-正確性-sonnet.md F2] [根因:_wt_changed_nofilter 只把含換行與開頭是引號的路徑當改過,沒想到行尾的 CR] [修法:結尾 CR 的也當改過(多查)、不送去算雜湊;同批補時間等於索引檔時間、時間同大小不同、雜湊行數對不上、兩支同內容刪除檔四個邊界案例] [test:t_r4wt_cr_name] [test:t_r4wt_racy_equal_mtime] [test:t_r4wt_same_time_size_diff] [test:t_r4wt_hash_count_mismatch] [test:t_r4wt_twin_deletes]
   PITFALL:sparse-checkout 圈外的檔(索引有、磁碟沒有)被不跑 status 的找改動報成刪除,標了 skip-worktree 或 assume-unchanged 又改過的檔報成改過,git status 兩者都是空的;收工點名把圈外每支碼檔當已刪除擋一次 [出處:governance/review-reports/code-android寫法回合結束檢查/r5-正確性-sonnet.md F1] [根因:_wt_changed_nofilter 只看 ls-files -s 的模式與物件,沒看索引旗標,磁碟上缺檔就當刪除] [修法:ls-files 改帶 -v,標 S(skip-worktree)或小寫(assume-unchanged)的條目不比工作樹、Y 留空白,HEAD 對索引照比(同 git status:暫存過再標 skip-worktree 的照報 M 空白);兩份逐字複本一起改] [test:t_r5wt_sparse_checkout_no_delete] [test:t_r5wt_skip_worktree_unchanged]
   WHY:取 repo 根只有 _git_toplevel 一支(已經是根回原路徑、子目錄回 git 的根、問不出來回 None),lint-new --worktree(問不出來照原值)、影響分析 _impact_wt_nofilter(問不出來整次 None)、cmd_impact_diff 的 --worktree-nofilter 判 git 專案都呼叫它 [出處:governance/review-reports/code-android寫法回合結束檢查/r5-架構對齊-sonnet.md F1] [因:原本 _lint_wt_toplevel 與 _impact_wt_nofilter 各寫一份、失敗語意不同,改一邊另一邊不會跟] [不選:鉤子也匯入它(鉤子是獨立檔,_wt_changed_nofilter 是逐字複本自己取根)] [test:t_r5sub_impact_cli]
+  WHY:新增告警閘的要掃清單與太大檢查跳過原封不動的工具副本:_lint_new_tools 把 _vendored_skip(帶改動路徑清單,沒有工具檔名就不跑 git)傳給既有 _stack_changed_ok 的 skip;依賴宣告檔那一路照舊;lint-new --diff 的起點也走 _range_start_sha 認空樹縮寫(代碼審 r1) [出處:[[Projects/實驗回饋小修第二批_計劃]] 範圍 1] [因:新專案第一次推送,八萬多行的工具主檔被當成太大沒檢查的新檔擋推送;風險分級、派工鏡頭、選擇點早就用同一支跳過] [不選:另立工具檔判法(第二套判準會漂)] [test:t_lint_new_skips_vendored] [test:t_lint_new_diff_accepts_empty_tree]
 decisions:
   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
     id: d1

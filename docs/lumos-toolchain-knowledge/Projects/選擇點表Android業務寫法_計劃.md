@@ -40,7 +40,7 @@ related:
 PRIOR-ART: 同前三批的論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 (2.2 在語法樹上產生、表 1、3.2.1 編不過的壞法事前擋)與 MutApi 的 API 兄弟改寫表(https://sqlab-sustech.github.io/files/paper/ICSE2019-mutapi.pdf)。Android 專屬變異算子的論文(MDroid+ https://arxiv.org/abs/1801.06267 的 38 個算子)多是故障注入(拿掉權限、塞 null、改 Manifest),不是「兩邊都合法」的業務選擇,不照收。16 列對應的官方出處見〈依據來源〉。2026-12-01 調研 21 個候選,其中 14 組在 Robolectric 本機測試實測過「兩種寫法都編得過、測試分得出」(共 30 支斷言,有的組比了三種寫法)(證據存使用者私人實驗資料夾 android-choice-evidence-2026-12-01/),這批收實測過、分級是「高」的那 7 組(〈用詞〉調研分級)。
 
 RETIRE-IF: 同第二、三批:上線日起滿兩個月,讀 `gov --stats` 選擇點段的「依列號」數字:任一列放行至少 5 筆、其中理由是「等價」或「不是需求」的超過八成(「不適用」算分母不算分子),或那一列至少 5 個壞法、其中跑不出結果超過一半(「基準不綠沒跑」不算),就把那一列撤掉(〈回退〉第 1 項)。
-REVISIT:2027-02-01 這批上線滿兩個月(上線日在合併時補進 Verification,這一天先照 2026-12-01 估),讀各列殺掉率、跑不出結果比例與放行理由,決定留哪幾列;同時看調研中級的 7 組(`getStateFlow` → `MutableStateFlow`、外鍵 `CASCADE`、`unique = true`、`Lifecycle.State.STARTED`/`RESUMED`、`BackHandler(enabled = …)`、分頁 `saveState`/`restoreState`、`DisposableEffect`/`produceState` 的 key)要不要收第二批
+REVISIT:2027-02-01 這批上線滿兩個月(上線日 2026-12-01,見 Verification),讀各列殺掉率、跑不出結果比例與放行理由,決定留哪幾列;同時看調研中級的 7 組(`getStateFlow` → `MutableStateFlow`、外鍵 `CASCADE`、`unique = true`、`Lifecycle.State.STARTED`/`RESUMED`、`BackHandler(enabled = …)`、分頁 `saveState`/`restoreState`、`DisposableEffect`/`produceState` 的 key)要不要收第二批
 
 ## 舊否決比對
 

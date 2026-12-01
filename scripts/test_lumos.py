@@ -50673,7 +50673,8 @@ def t_s1_seat_check_bad_dispatch():
     material.write_text("有效材料內容。\n", encoding="utf-8")
     ledger = d / "ledger.jsonl"
     before = b'{"previous":true}\n'
-    cases = [(x, "dispatch") for x in [None, [], True, 1, "dispatch"]]
+    # 頂層空陣列 [] 現在認得(頂層陣列每個元素一席),改成 vacuous rc0(實驗回饋小修第二批 範圍 2),見下面另驗
+    cases = [(x, "dispatch") for x in [None, True, 1, "dispatch"]]
     cases += [({"materials": x}, "materials") for x in [False, 0, "", {}, {"bad": "shape"}]]
     cases += [({"materials": [x]}, "materials[0]")
               for x in [None, False, 1, [], {}, "", "nul\x00path"]]
@@ -50698,6 +50699,12 @@ def t_s1_seat_check_bad_dispatch():
                   and "擋下:" in r.stderr and field in r.stderr,
                   r.stdout[:100] + r.stderr[-180:])
             check(f"壞派工形態 {i} optimized={optimized} 不寫越界帳", ledger.read_bytes() == before)
+    dispatch = d / "dispatch.json"
+    dispatch.write_text("[]", encoding="utf-8")
+    r = subprocess.run([sys.executable, GRAPHCTL, "--vault", str(v), "seat-check", str(report), "--dispatch", str(dispatch), "--json"],
+                       capture_output=True, text=True, timeout=15)
+    check("頂層空陣列 [] → vacuous rc0(小修第二批:頂層陣列認得)", r.returncode == 0 and _j.loads(r.stdout or "{}").get("vacuous") is True,
+          r.stdout[-200:] + r.stderr[-200:])
 
 
 def t_s1_seat_check_valid_dispatch():
@@ -50765,6 +50772,430 @@ def t_s1_seat_check_surrogateescape_dispatch():
               out.get("unreported") == [str(material)] and out.get("out_of_scope") == [], repr(stdout[-180:]))
 
 
+def _fx2_seat(cwd, report, dispatch, *args, as_json=True):
+    """跑 seat-check(cwd 決定相對材料路徑先從哪解)→ (rc, JSON 或 None, stdout, stderr)。"""
+    import json as _j
+    cmd = [sys.executable, GRAPHCTL, "seat-check", str(report), "--dispatch", str(dispatch), *args] + (["--json"] if as_json else [])
+    r = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=60)
+    out = None
+    if as_json and r.returncode == 0:
+        try:
+            out = _j.loads(r.stdout)
+        except ValueError:
+            out = None
+    return r.returncode, out, r.stdout, r.stderr
+
+
+def _fx2_seat_dir(dispatch, files=None, sub="d"):
+    """臨時目錄 T:T/<sub>/r2-dispatch.json 寫 dispatch,files={相對 T 的路徑: 內容}→ (T, 派工單路徑)。"""
+    import json as _j
+    t = Path(tempfile.mkdtemp(prefix="gctl-fx2seat-"))
+    (t / sub).mkdir(parents=True, exist_ok=True)
+    for rel, body in (files or {}).items():
+        (t / rel).parent.mkdir(parents=True, exist_ok=True)
+        (t / rel).write_text(body, encoding="utf-8")
+    dp = t / sub / "r2-dispatch.json"
+    dp.write_text(dispatch if isinstance(dispatch, str) else _j.dumps(dispatch, ensure_ascii=False), encoding="utf-8")
+    return t, dp
+
+
+def _fx2_report(t, name, text="審了。\n"):
+    p = t / "d" / name
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+_FX2_PATCHES = {"d/a.patch": "甲材料:這段話只在甲材料裡出現。\n", "d/b.patch": "乙材料:這段話只在乙材料裡出現。\n"}
+
+
+def t_seat_check_reads_seats_array():
+    """[實驗回饋小修第二批 S4] 派工單有 seats 陣列(不論頂層有沒有 auditor)、報告檔名完全等於 <round>-<名> 或帶了對得上的 --seat →
+    seat-check 用那一席的材料判、不回 vacuous;seats 優先於頂層 auditor;席名 seat/auditor/id 三欄各算一次;頂層陣列與扁平派工單共用形狀;
+    那席沒材料退回最外層;材料相對路徑先目前目錄、再派工單目錄;越界帳與 lens 填挑到的席;loop status --roster 數 seats 裡的席。
+    預期值照計劃〈預期值表〉S4 各列;守的錯:實際派工單幾乎都是 seats 陣列,原本每次回 vacuous 看起來像通過(實驗 T13/T50)。"""
+    import json as _j
+    D1 = {"round": "r2", "seats": [{"seat": "sonnet", "materials": ["d/b.patch"]},
+                                   {"seat": "正確性-sonnet", "lens": "正確性", "materials": ["d/a.patch"]}]}
+    t, dp = _fx2_seat_dir(D1, _FX2_PATCHES)
+    rep = _fx2_report(t, "r2-正確性-sonnet.md")
+    rc, out, so, se = _fx2_seat(t, rep, dp)
+    check("S4 報告 r2-正確性-sonnet.md → 用 d/a.patch 判、vacuous false、seat_used 正確性-sonnet",
+          rc == 0 and out and out["resolved"] == ["d/a.patch"] and out["vacuous"] is False and out["seat_used"] == "正確性-sonnet", f"{rc} {so} {se}")
+    check("S4 輸出的 seat 與 lens 填挑到那一席", out and out["seat"] == "正確性-sonnet" and out["lens"] == "正確性", str(out))
+    rep_x = _fx2_report(t, "r2-x.md")
+    rc, out, so, se = _fx2_seat(t, rep_x, dp, "--seat", "sonnet")
+    check("S4 報告 r2-x.md、帶 --seat sonnet → 用 d/b.patch 判", rc == 0 and out and out["resolved"] == ["d/b.patch"] and out["seat_used"] == "sonnet",
+          f"{rc} {so} {se}")
+    led = t / "oos.jsonl"
+    rep_q = _fx2_report(t, "r2-正確性-sonnet.md", "審了 a.patch。\n引句:「這句話在任何材料裡都找不到來源」。\n")
+    rc, out, so, se = _fx2_seat(t, rep_q, dp, "--ledger", str(led))
+    rows = [_j.loads(x) for x in led.read_text(encoding="utf-8").splitlines() if x.strip()] if led.exists() else []
+    check("S4 帶 --ledger、引句錨不進材料 → 越界紀錄的 seat 是 正確性-sonnet", rc == 0 and len(rows) == 1 and rows[0]["seat"] == "正確性-sonnet",
+          f"{rc} {rows} {se}")
+    # 頂層 auditor 加 seats:seats 優先
+    D3 = {"round": "r2", "auditor": "claude", "materials": ["c.patch"], "seats": [{"seat": "正確性-sonnet", "materials": ["a.patch"]}]}
+    t3, dp3 = _fx2_seat_dir(D3, {"c.patch": "丙\n", "a.patch": "甲\n"})
+    rc, out, so, se = _fx2_seat(t3, _fx2_report(t3, "r2-x.md"), dp3, "--seat", "正確性-sonnet")
+    check("S4 頂層 auditor 加 seats、帶 --seat 正確性-sonnet → 用 a.patch、seat_used 正確性-sonnet",
+          rc == 0 and out and out["resolved"] == ["a.patch"] and out["seat_used"] == "正確性-sonnet", f"{rc} {so} {se}")
+    rc, out, so, se = _fx2_seat(t3, _fx2_report(t3, "r2-正確性-sonnet.md"), dp3)
+    check("S4 同上不帶 --seat、報告 r2-正確性-sonnet.md → 用 c.patch 與 a.patch 的聯集、seat_used 正確性-sonnet",
+          rc == 0 and out and sorted(out["resolved"]) == ["a.patch", "c.patch"] and out["seat_used"] == "正確性-sonnet", f"{rc} {so} {se}")
+    rc, out, so, se = _fx2_seat(t3, _fx2_report(t3, "r2-x.md"), dp3)
+    check("S4 同上不帶 --seat、報告 r2-x.md → 用 c.patch、seat_used null", rc == 0 and out and out["resolved"] == ["c.patch"] and out["seat_used"] is None,
+          f"{rc} {so} {se}")
+    # 三欄各算一次
+    D6 = {"round": "r2", "seats": [{"seat": "正確性", "auditor": "正確性r2-sonnet", "materials": ["a.patch"]}, {"seat": "資安", "materials": ["c.patch"]}]}
+    t6, dp6 = _fx2_seat_dir(D6, {"c.patch": "丙\n", "a.patch": "甲\n"})
+    rc, out, so, se = _fx2_seat(t6, _fx2_report(t6, "r2-正確性r2-sonnet.md"), dp6)
+    check("S4 auditor 欄對上報告檔名 → 挑到這席、輸出的 seat 是 正確性r2-sonnet", rc == 0 and out and out["seat"] == "正確性r2-sonnet"
+          and out["resolved"] == ["a.patch"], f"{rc} {so} {se}")
+    D6b = {"round": "r2", "seats": [{"id": "x9", "materials": ["a.patch"]}, {"seat": "資安", "materials": ["c.patch"]}]}
+    t6b, dp6b = _fx2_seat_dir(D6b, {"c.patch": "丙\n", "a.patch": "甲\n"})
+    rc, out, so, se = _fx2_seat(t6b, _fx2_report(t6b, "r2-x9.md"), dp6b)
+    check("S4 id 欄對上報告檔名 → 挑到這席", rc == 0 and out and out["seat_used"] == "x9" and out["resolved"] == ["a.patch"], f"{rc} {so} {se}")
+    # 頂層陣列、扁平派工單、那席沒材料退回最外層
+    for label, disp, want, used in (("頂層陣列", [{"seat": "x", "materials": ["a.patch"]}], ["a.patch"], "x"),
+                                    ("扁平派工單", {"seat": "x", "materials": ["a.patch"]}, ["a.patch"], "x"),
+                                    ("那席沒列材料", {"materials": ["c.patch"], "seats": [{"seat": "x"}, {"seat": "y", "materials": ["a.patch"]}]},
+                                     ["c.patch"], "x")):
+        tt, dd = _fx2_seat_dir(disp, {"c.patch": "丙\n", "a.patch": "甲\n"})
+        rc, out, so, se = _fx2_seat(tt, _fx2_report(tt, "r2-zz.md"), dd, "--seat", "x")
+        check(f"S4 {label}、帶 --seat x → 用 {want[0]}、seat_used x", rc == 0 and out and out["resolved"] == want and out["seat_used"] == used,
+              f"{rc} {so} {se}")
+    # 材料路徑:先目前目錄,再派工單目錄
+    repo = Path(GRAPHCTL).resolve().parents[1]
+    tr, dr = _fx2_seat_dir({"seat": "x", "materials": ["scripts/lumos"]})
+    rc, out, so, se = _fx2_seat(repo, _fx2_report(tr, "r2-zz.md", "看了 scripts/lumos\n"), dr)
+    check("S4 材料寫 scripts/lumos、從 repo 根跑 → 照目前目錄讀到、resolved 列 scripts/lumos", rc == 0 and out and out["resolved"] == ["scripts/lumos"]
+          and out["unreadable"] == [], f"{rc} {so[:300]} {se}")
+    ta, da = _fx2_seat_dir({"seat": "x", "materials": ["a.patch"]}, {"d/a.patch": "甲\n"})
+    elsewhere = Path(tempfile.mkdtemp(prefix="gctl-fx2else-"))
+    rc, out, so, se = _fx2_seat(elsewhere, _fx2_report(ta, "r2-zz.md"), da)
+    check("S4 材料 a.patch 只在派工單目錄、從別的目錄跑 → 照派工單目錄讀到", rc == 0 and out and out["resolved"] == [str(da.parent / "a.patch")]
+          and out["unreadable"] == [], f"{rc} {so} {se}")
+    # roster 共用形狀:頂層 auditor 加 seats → 數 seats 裡的席
+    vault, rrepo, spec, rec, disp = _mk_roster_fixture()
+    L = "rl-fx2"
+    rec(L, "r1", "sonnet"); rec(L, "r1", "opus")
+    disp(L, "r1-dispatch.json", {"round": "r1", "auditor": "claude", "seats": [{"auditor": "sonnet"}, {"auditor": "opus"}]})
+    r = run(vault, "loop", "status", L, "--disposal", "--spec", str(spec), "--repo", str(rrepo), "--roster")
+    check("S4 loop status --roster 讀頂層 auditor 加 seats → 實派 2 席", "實派 2 席" in r.stdout, r.stdout[:600])
+
+
+def t_seat_check_seats_unmatched_rc2():
+    """[實驗回饋小修第二批 S5] 有席列了材料、報告檔名對不上任何一席(含只是某席名的後綴)也沒給 --seat,或 --seat/報告檔名對上零席或不只一席,
+    或 seats 不是陣列、最外層或挑到那席的材料格式不對 → rc2 並列出消毒過的席名;沒有任何一席列材料 → 照舊 vacuous rc0。
+    預期值照計劃〈預期值表〉S5 各列;守的錯:後綴比對挑錯席、重複席名挑第一個、挑不到時默默 vacuous 看起來像通過。"""
+    mats = {"a.patch": "甲\n", "c.patch": "丙\n"}
+    for label, disp, rep, args, want_in in (
+            ("報告只是某席名的後綴", {"round": "r2", "seats": [{"seat": "sonnet", "materials": ["a.patch"]}]}, "r2-正確性-sonnet.md", (), "sonnet"),
+            ("兩席都叫 資安-sonnet", {"round": "r2", "seats": [{"seat": "資安-sonnet", "materials": ["a.patch"]},
+                                                          {"seat": "資安-sonnet", "materials": ["c.patch"]}]}, "r2-資安-sonnet.md", (), "資安-sonnet"),
+            ("--seat y 對上零席", {"round": "r2", "seats": [{"seat": "x", "materials": ["a.patch"]}]}, "r2-x.md", ("--seat", "y"), "y"),
+            ("--seat x 對上兩席", {"round": "r2", "seats": [{"seat": "x", "materials": ["a.patch"]}, {"seat": "x", "materials": ["c.patch"]}]},
+             "r2-zz.md", ("--seat", "x"), "x"),
+            ("頂層陣列沒帶 --seat", [{"seat": "x", "materials": ["a.patch"]}], "r2-x.md", (), "--seat"),
+            ("seats 是物件", {"round": "r2", "seats": {"x": 1}}, "r2-x.md", (), "seats"),
+            ("挑到的席 materials: [3]", {"round": "r2", "seats": [{"seat": "x", "materials": [3]}]}, "r2-zz.md", ("--seat", "x"), "materials[0]"),
+            ("最外層 materials: false", {"round": "r2", "materials": False}, "r2-zz.md", (), "materials")):
+        t, dp = _fx2_seat_dir(disp, mats)
+        rc, _out, so, se = _fx2_seat(t, _fx2_report(t, rep), dp, *args)
+        check(f"S5 {label} → rc2(訊息含 {want_in})", rc == 2 and want_in in se and not so.strip(), f"{rc} {so[:200]} {se[-300:]}")
+    t, dp = _fx2_seat_dir({"round": "r2", "seats": [{"seat": "a\n\x1b[31m", "materials": ["a.patch"]}]}, mats)
+    rc, _out, so, se = _fx2_seat(t, _fx2_report(t, "r2-zz.md"), dp)
+    check("S5 席名含換行與跳脫碼、報告對不上 → rc2,訊息裡的席名已消毒(不含原始控制字元)",
+          rc == 2 and "\x1b" not in se and "a\n" not in se and "--seat" in se and "\\u001b" in se, repr(se[-300:]))
+    for label, disp in (("最外層 materials: null、沒有 seats", {"materials": None}),
+                        ("seats 元素是字串、最外層沒材料", {"round": "r2", "seats": ["單reviewer-sonnet"]}),
+                        ("頂層是空陣列", [])):
+        t, dp = _fx2_seat_dir(disp, mats)
+        rc, out, so, se = _fx2_seat(t, _fx2_report(t, "r2-zz.md"), dp)
+        check(f"S5 {label} → vacuous、rc0", rc == 0 and out and out["vacuous"] is True, f"{rc} {so} {se}")
+
+
+_FX2_SIV_MATS = ['scripts/lumos', 'scripts/test_lumos.py', 'governance/review-reports/code-seat-input-validation/r1-source.patch', 'governance/review-reports/code-seat-input-validation/r1-graph.patch', 'governance/review-reports/code-seat-input-validation/r1-snapshot.patch', 'governance/review-reports/code-seat-input-validation/r1-graph-lens.txt', 'governance/review-reports/code-seat-input-validation/r1-test-layers.txt', 'governance/review-reports/code-seat-input-validation/r1-pitfalls.json']
+# 卷證 governance/review-reports/code-seat-input-validation/ 第一輪的三份派工單(內容照抄,只把 seats 裡每席的欄位縮成用得到的幾個)
+_FX2_SIV_FLAT = [{"base_commit": "fd255ce01f23460a622b17312dbdf5448d9cbf67", "materials": _FX2_SIV_MATS, "seat": "architecture"},
+                 {"base_commit": "fd255ce01f23460a622b17312dbdf5448d9cbf67", "materials": _FX2_SIV_MATS, "seat": "correctness"}]
+_FX2_SIV_MAIN = {"round": "r1", "tier": "standard", "base_commit": "fd255ce01f23460a622b17312dbdf5448d9cbf67", "materials": _FX2_SIV_MATS,
+                 "seats": [{"key": "correctness", "auditor": "通才-codex", "report": "r1-correctness.md", "materials": _FX2_SIV_MATS},
+                           {"key": "architecture", "auditor": "架構對齊-codex", "report": "r1-architecture.md", "materials": _FX2_SIV_MATS}]}
+
+
+def t_roster_flat_without_auditor_skipped():
+    """[實驗回饋小修第二批 代碼審 r1 C1/E1/G1] loop status --roster 對沒有 auditor、也沒有 seats 陣列的扁平派工單照舊印「格式不對,跳過不算」,
+    不算成無名席(主線 a6074273 的行為);頂層有 auditor 而 seats 是空陣列算 0 席。預期值:卷證 code-seat-input-validation 第一輪在主線上
+    印「實派 2 席(同門[codex] 2/外家 0/unknown 0)」與兩行跳過(代碼審邊界席實測)。守的錯:扁平派工單變成幽靈席灌高實派數、蓋掉應派不足。"""
+    import json as _j
+    m = _load_lumos_inproc()
+    vault, repo, spec, rec, disp = _mk_roster_fixture()
+    L = "code-fx2-siv"
+    with open(vault.parent / ".canary-log.jsonl", "a", encoding="utf-8") as f:   # 那個迴圈的編排者是 codex(帳上記 orchestrator)
+        for a in ("通才-codex", "架構對齊-codex"):
+            f.write(_j.dumps({"ts": "2026-08-18T10:00:00+08:00", "kind": "none", "loop": L, "round": "r1", "severity": "minor", "auditor": a,
+                              "tier": "standard", "note": "r1", "orchestrator": "codex"}, ensure_ascii=False) + "\n")
+    disp(L, "r1-dispatch.json", _FX2_SIV_MAIN)
+    disp(L, "r1-dispatch-architecture.json", _FX2_SIV_FLAT[0])
+    disp(L, "r1-dispatch-correctness.json", _FX2_SIV_FLAT[1])
+    r = run(vault, "loop", "status", L, "--disposal", "--spec", str(spec), "--repo", str(repo), "--roster")
+    check("G1 真實派工單內容:實派 2 席、unknown 0(跟主線一樣)", "r1: 實派 2 席(同門[codex] 2/外家 0/unknown 0)" in r.stdout, r.stdout[:900])
+    check("G1 兩份扁平無 auditor 的派工單印跳過", r.stdout.count("跳過不算") == 2 and "r1-dispatch-architecture.json" in r.stdout, r.stdout[:900])
+    check("G1 不印看不出 None 是哪一家", "None" not in r.stdout, r.stdout[:900])
+    d = Path(tempfile.mkdtemp(prefix="gctl-fx2roster-"))
+    (d / "r1-dispatch-note.json").write_text(_j.dumps({"round": "r1", "note": "x"}), encoding="utf-8")
+    (d / "r1-dispatch-s1.json").write_text(_j.dumps({"auditor": "a-sonnet"}), encoding="utf-8")
+    got = m._roster_dispatch_entries(d, "r1")
+    check("G1 {round, note} 附註檔跳過、扁平帶 auditor 照算一席", got == (["a-sonnet"], 1), got)
+    d2 = Path(tempfile.mkdtemp(prefix="gctl-fx2roster-"))
+    (d2 / "r1-dispatch.json").write_text(_j.dumps({"round": "r1", "auditor": "claude", "seats": []}), encoding="utf-8")
+    got = m._roster_dispatch_entries(d2, "r1")
+    check("G2 頂層有 auditor、seats 是空陣列 → 照主線整份算一席", got == (["claude"], 0), got)
+    # 代碼審 r3 E4:roster 印席名的幾行(看不出哪一家、沒帶模型尾碼、命名歧義、兼任)先 _kill_esc
+    L2 = "code-fx2-esc"
+    rec(L2, "r1", "lens1-sonnet")
+    disp(L2, "r1-dispatch.json", {"round": "r1", "seats": [{"auditor": "mystery\x1b[31m"}, {"auditor": "veto\x1b[2Jgemini"}, {"auditor": "veto\x1b[2Jgemini"},
+                                                           {"auditor": "codex-claude\x1b[1m"}]})
+    r2 = run(vault, "loop", "status", L2, "--disposal", "--spec", str(spec), "--repo", str(repo), "--roster")
+    rl = r2.stdout.splitlines()
+    for key in ("看不出", "沒帶模型尾碼", "真兼任", "命名歧義"):
+        ln = next((x for x in rl if "[roster]" in x and key in x), None)
+        check(f"E4 roster「{key}」那行:有印、沒有原始 ESC、席名印成 \\u001b", ln is not None and "\x1b" not in ln and "\\u001b" in ln, repr(r2.stdout[:900]))
+    # 代碼審 r4 S1:派工快照檔名、編排者欄位帶 ESC → 印前 _kill_esc
+    L3 = "code-fx2-esc2"
+    with open(vault.parent / ".canary-log.jsonl", "a", encoding="utf-8") as f:
+        f.write(_j.dumps({"ts": "2026-08-18T10:00:00+08:00", "kind": "none", "loop": L3, "round": "r1", "severity": "minor", "auditor": "lens1-sonnet",
+                          "tier": "standard", "note": "r1", "orchestrator": "co\x1b[31mdex"}, ensure_ascii=False) + "\n")
+    disp(L3, "r1-dispatch.json", {"round": "r1", "seats": [{"auditor": "lens1-sonnet"}]})
+    disp(L3, "r1-dispatch-\x1b[2J.json", {"round": "r1", "note": "x"})
+    (repo / "governance" / "review-reports" / L3 / "r1-dispatch-\x1b[3J.json").write_text("{壞掉", encoding="utf-8")   # 壞 JSON 那條提醒路
+    r3 = run(vault, "loop", "status", L3, "--disposal", "--spec", str(spec), "--repo", str(repo), "--roster")
+    rl3 = r3.stdout.splitlines()
+    for tag in ("[2J", "[3J"):
+        ln = next((x for x in rl3 if "[roster]" in x and "跳過不算" in x and tag in x), None)
+        check(f"S1 roster「跳過不算」那行(派工快照檔名帶 ESC{tag}):有印、沒有原始 ESC、印成 \\u001b", ln is not None and "\x1b" not in ln and "\\u001b" in ln,
+              repr(r3.stdout[:700]))
+    # 編排者欄位只認白名單(LOOP_ORCHESTRATORS),帶 ESC 的值根本不會被讀成編排者:那一行的 _kill_esc 是多一層保險,這裡釘住前提
+    ln = next((x for x in rl3 if "[roster]" in x and "編排者" in x), None)
+    check("S1 編排者欄位帶 ESC → 不被認成編排者(白名單)、那行沒有原始 ESC", ln is not None and "帳面沒記" in ln and "\x1b" not in ln, repr(r3.stdout[:700]))
+    t9, dp9 = _fx2_seat_dir({"round": "r2", "auditor": "orch", "seats": {"x": 1}}, {})
+    rc9, _o9, so9, se9 = _fx2_seat(t9, _fx2_report(t9, "r2-orch.md"), dp9)
+    check("C1 同一份 {auditor, seats: 物件} 給 seat-check → rc2(seats 不是陣列,不論頂層有沒有 auditor)", rc9 == 2 and "seats" in se9, f"{rc9} {se9[-200:]}")
+    for seats in (None, {"x": 1}, "s"):
+        d3 = Path(tempfile.mkdtemp(prefix="gctl-fx2roster-"))
+        (d3 / "r1-dispatch.json").write_text(_j.dumps({"round": "r1", "auditor": "claude", "seats": seats}), encoding="utf-8")
+        got = m._roster_dispatch_entries(d3, "r1")
+        check(f"G2 頂層有 auditor、seats 是 {seats!r} → 照主線整份算一席", got == (["claude"], 0), got)
+    d4 = Path(tempfile.mkdtemp(prefix="gctl-fx2roster-"))
+    (d4 / "r1-dispatch.json").write_text("[" * 200000 + "]" * 200000, encoding="utf-8")
+    import io as _io
+    from contextlib import redirect_stdout
+    buf = _io.StringIO()
+    with redirect_stdout(buf):
+        try:
+            got = m._roster_dispatch_entries(d4, "r1")
+        except RecursionError as e:
+            got = e
+    check("E2 20 萬層巢狀的派工快照 → 印提醒、跳過不算(不崩)", got == ([], 1) and "跳過不算" in buf.getvalue(), (got, buf.getvalue()[-200:]))
+
+
+def t_seat_check_pick_error_only():
+    """[實驗回饋小修第二批 代碼審 r1 G4/A1] 挑不到席用專屬例外,別處冒出的 LookupError(KeyError 等)不會被當成「挑不到席」吞掉。
+    守的錯:接內建 LookupError 會把程式錯誤包裝成使用者輸入錯誤。"""
+    import io as _io
+    from contextlib import redirect_stderr, redirect_stdout
+    m = _load_lumos_inproc()
+    t, dp = _fx2_seat_dir({"round": "r2", "seats": [{"seat": "x", "materials": ["a.patch"]}]}, {"a.patch": "甲\n"})
+    rep = _fx2_report(t, "r2-x.md")
+    orig = m._seat_check_materials
+
+    def boom(*_a, **_k):
+        raise KeyError("程式錯誤")
+    m._seat_check_materials = boom
+    raised = None
+    try:
+        with redirect_stderr(_io.StringIO()) as err, redirect_stdout(_io.StringIO()):
+            try:
+                m.cmd_seat_check(str(rep), str(dp), as_json=True)
+            except KeyError as e:
+                raised = e
+    finally:
+        m._seat_check_materials = orig
+    check("G4 輔助函式丟 KeyError → 往外冒,不印成「挑不到要對的那一席」", raised is not None and "挑不到" not in err.getvalue(), err.getvalue())
+    rc, _o, so, se = _fx2_seat(t, rep, dp, "--seat", "zz")
+    check("★對照★ 真的挑不到照舊 rc2、說挑不到", rc == 2 and "挑不到" in se, se[-200:])
+
+
+def t_seat_check_lone_surrogate():
+    """[實驗回饋小修第二批 代碼審 r1 E2、r2、r3 I1/G1/E1/S1/G2/C2/C3] seat-check 的外來字串(席名、lens、round、材料路徑、引句、例外訊息)不論是字串、
+    陣列或物件,都在三個寫出點統一編碼:--json 與 --ledger 用既有的 _json_text_escaped(中文照原樣;孤立代理字元、U+2028、控制字元都成 \\uXXXX,讀回來不失真),
+    文字輸出(含 stderr 擋下訊息)在 print 那一刻整行 _kill_esc。材料路徑照收(維持 Projects/異常派工單回報輸入錯誤_計劃)。
+    守的錯:逐欄位跳脫每輪被新欄位或新型別打穿(陣列裡的孤立代理字元照崩、U+2028 讓帳檔一筆拆成兩行、原始 ESC 進終端)。"""
+    import json as _j
+
+    def sc(cwd, rep, dp, *args, as_json=False):
+        r = subprocess.run([sys.executable, GRAPHCTL, "seat-check", str(rep), "--dispatch", str(dp), *args] + (["--json"] if as_json else []),
+                           cwd=str(cwd), capture_output=True, timeout=60)
+        return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+
+    def ledger_rows(led):
+        text = led.read_bytes().decode("utf-8") if led.exists() else ""
+        rows = []
+        for ln in text.splitlines():
+            try:
+                rows.append(_j.loads(ln))
+            except ValueError:
+                rows.append(None)
+        return text, rows
+    oos = "看了 a.patch。\n引句:「這句話在任何材料裡都找不到來源」。\n"
+    # ① 字串欄位含孤立代理字元、帶 --seat、真的寫越界帳
+    D = {"round": "\udc80r", "seats": [{"seat": "\udc80s", "lens": "\udc80L", "materials": ["a.patch"]}]}
+    t, dp = _fx2_seat_dir(_j.dumps(D), {"a.patch": "甲材料的內容。\n"})
+    led = t / "oos1.jsonl"
+    rep = _fx2_report(t, "r2-zz.md", oos)
+    rc, so, se = sc(t, rep, dp, "--seat", "\udc80s", "--ledger", str(led), as_json=True)
+    out = _j.loads(so) if rc == 0 else {}
+    check("G1 字串欄位含孤立代理字元(--json、--ledger)→ rc0、沒有 traceback、JSON 讀回來是原字串", rc == 0 and "Traceback" not in se
+          and out.get("seat") == "\udc80s" and out.get("lens") == "\udc80L" and out.get("round") == "\udc80r", f"{rc} {se[-200:]} {so[-200:]}")
+    check("A1 --json 中文照原樣(不用 ensure_ascii)、孤立代理字元跳脫成 \\udc80、單行", "這句話在任何材料裡都找不到來源" in so and "\\udc80s" in so
+          and so.strip().count("\n") == 0, so[-300:])
+    rc, so, se = sc(t, rep, dp, "--seat", "\udc80s", "--ledger", str(led))
+    check("G1 同上文字輸出 → rc0、席名印跳脫後的 \\udc80s", rc == 0 and "Traceback" not in se and "\\udc80s" in so, f"{rc} {se[-200:]}")
+    text, rows = ledger_rows(led)
+    check("G1 帳檔兩筆、每行合法 JSON、讀回來 seat 與 round 是原字串", len(rows) == 2 and all(r and r["seat"] == "\udc80s" and r["round"] == "\udc80r"
+          for r in rows) and "這句話在任何材料裡都找不到來源" in text and "\\udc80s" in text, text[:300])
+    # ② round、seat 是陣列、lens 是物件,值裡有孤立代理字元與 U+2028(扁平派工單、最外層材料)
+    D2 = {"round": ["\udc80r", "a\u2028b"], "seat": ["\udc80s"], "lens": {"k": "\udc80L\u2028\x1b\x85"}, "materials": ["a.patch"]}
+    t2, dp2 = _fx2_seat_dir(_j.dumps(D2), {"a.patch": "甲材料的內容。\n"})
+    led2 = t2 / "oos2.jsonl"
+    rep2 = _fx2_report(t2, "r2-zz.md", oos)
+    rc, so, se = sc(t2, rep2, dp2, "--ledger", str(led2), as_json=True)
+    out = _j.loads(so) if rc == 0 else {}
+    check("G1 陣列與物件裡的孤立代理字元、U+2028(--json)→ rc0、讀回來不失真", rc == 0 and "Traceback" not in se and out.get("round") == ["\udc80r", "a\u2028b"]
+          and out.get("lens") == {"k": "\udc80L\u2028\x1b\x85"} and out.get("seat") == ["\udc80s"], f"{rc} {se[-200:]} {so[-200:]}")
+    check("A1 巢狀值裡的 U+2028、ESC、U+0085 在 --json 原文裡都是跳脫後的樣子、中文照原樣", "\u2028" not in so and "\x1b" not in so and "\x85" not in so
+          and "\\u2028" in so and "這句話在任何材料裡都找不到來源" in so, repr(so[-300:]))
+    text, rows = ledger_rows(led2)
+    check("G1 同上帳檔:splitlines 讀也是一行一筆(U+2028 不拆行)、每行合法 JSON、讀回來不失真、中文照原樣", len(rows) == 1 and rows[0]
+          and rows[0]["round"] == ["\udc80r", "a\u2028b"] and rows[0]["seat"] == ["\udc80s"] and "這句話在任何材料裡都找不到來源" in text, text[:300])
+    rc, so, se = sc(t2, rep2, dp2)
+    check("G1 同上文字輸出 → rc0、沒有 traceback", rc == 0 and "Traceback" not in se, f"{rc} {se[-200:]}")
+    # ③ vacuous:沒列材料、seat 是含孤立代理字元的陣列
+    t3, dp3 = _fx2_seat_dir(_j.dumps({"seat": ["\udc80s"], "round": "r2\u2028中"}), {})
+    rc, so, se = sc(t3, _fx2_report(t3, "r2-zz.md"), dp3, as_json=True)
+    check("G1 vacuous 的 --json(seat 陣列含孤立代理字元)→ rc0、單行、讀回來不失真、中文照原樣", rc == 0 and "Traceback" not in se
+          and _j.loads(so).get("seat") == ["\udc80s"] and so.strip().count("\n") == 0 and "中" in so, f"{rc} {se[-200:]} {so[-200:]}")
+    # ④ 文字輸出每一行各自有外來字串:原始 ESC 都不能出現
+    E = "\x1b[31m"
+    t4, dp4 = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "s" + E, "materials": ["m" + E + ".patch", "gone" + E + ".patch"]}]}),
+                            {"m" + E + ".patch": "甲材料的內容。\n"})
+    rep4 = _fx2_report(t4, "r2-" + E + ".md", "看了 gone" + E + ".patch。\n引句:「這句" + E + "話在任何材料裡都找不到」。\n")
+    led4 = t4 / "oos4.jsonl"
+    rc, so, se = sc(t4, rep4, dp4, "--seat", "s" + E, "--ledger", str(led4))
+    lines = so.splitlines()
+    for key, label in (("seat-check ", "摘要行(報告檔名、席名)"), ("unreported:", "unreported 行(材料路徑)"), ("讀不到的材料", "讀不到的材料那行")):
+        ln = next((x for x in lines if key in x), None)
+        check(f"G1 文字輸出的{label}:沒有原始 ESC、印成 \\u001b", ln is not None and "\x1b" not in ln and "\\u001b" in ln, repr(so[-500:]))
+    # 引句那行:材料都讀得到時才判出界
+    t5, dp5 = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "x", "materials": ["a.patch"]}]}), {"a.patch": "甲材料的內容。\n"})
+    led5 = t5 / "oos5.jsonl"
+    rep5 = _fx2_report(t5, "r2-x.md", "看了 a.patch。\n引句:「這句" + E + "話在任何材料裡都找不到」。\n")
+    rc, so, se = sc(t5, rep5, dp5, "--ledger", str(led5))
+    ln = next((x for x in so.splitlines() if "out_of_scope:" in x), None)
+    check("G1 文字輸出的 out_of_scope 行(引句):沒有原始 ESC", ln is not None and "\x1b" not in ln and "\\u001b" in ln, repr(so[-400:]))
+    rc, so, se = sc(t5, rep5, dp5, "--ledger", str(led5), as_json=True)
+    text, rows = ledger_rows(led5)
+    check("G1 引句帶 ESC:--json 與帳檔都沒有原始 ESC、讀回來不失真", "\x1b" not in so and "\x1b" not in text and rows and all(r and E in r["quote"] for r in rows),
+          repr(text[:300]))
+    rc, so, se = sc(t4, rep4, dp4, "--seat", "s" + E, as_json=True)
+    out = _j.loads(so) if rc == 0 else {}
+    check("G1 resolved 路徑帶 ESC(--json)→ 沒有原始 ESC、讀回來是原路徑", rc == 0 and "\x1b" not in so and out.get("resolved") == ["m" + E + ".patch"], repr(so[-300:]))
+    # ⑤ stderr 擋下訊息:挑不到席、讀不到(例外字串)、寫帳失敗
+    t6, dp6 = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "s" + E, "materials": ["a.patch"]}]}), {"a.patch": "甲\n"})
+    rc, so, se = sc(t6, _fx2_report(t6, "r2-zz.md"), dp6)
+    check("G1 挑不到席的擋下訊息(席名含 ESC)→ rc2、沒有原始 ESC", rc == 2 and "\x1b" not in se and "\\u001b" in se, repr(se[-300:]))
+    t7, dp7 = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "s" + E, "materials": [3]}]}), {})
+    rc, so, se = sc(t7, _fx2_report(t7, "r2-a.md"), dp7, "--seat", "s" + E)
+    check("G1 讀不到的擋下訊息(例外字串帶席名含 ESC)→ rc2、沒有原始 ESC", rc == 2 and "\x1b" not in se and "\\u001b" in se, repr(se[-300:]))
+    rc, so, se = sc(t5, rep5, dp5, "--ledger", str(t5 / ("no" + E + "dir") / "x.jsonl"))
+    check("G1 寫帳失敗的擋下訊息(帳檔路徑含 ESC)→ rc2、沒有原始 ESC", rc == 2 and "\x1b" not in se, repr(se[-300:]))
+    # OSError 的字串自己會用 repr 印路徑(ESC 已成 \x1b),分不出寫出點有沒有編碼;換一個訊息本身帶 ESC 的寫入錯誤(替身 open,只換寫帳那一次)
+    import io as _io
+    from contextlib import redirect_stderr, redirect_stdout
+    m = _load_lumos_inproc()
+
+    def bad_open(*_a, **_k):
+        raise OSError("磁碟" + E + "滿了")
+    m.open = bad_open
+    here = _os_mod.getcwd()
+    _os_mod.chdir(str(t5))      # 材料 a.patch 照目前目錄解(跟上面的 CLI 一樣在 t5 跑),才會判出界、走到寫帳
+    try:
+        with redirect_stderr(_io.StringIO()) as err, redirect_stdout(_io.StringIO()):
+            rc = m.cmd_seat_check(str(rep5), str(dp5), ledger=str(t5 / "x.jsonl"))
+    finally:
+        _os_mod.chdir(here)
+        del m.open
+    check("G1 寫帳失敗的擋下訊息(例外訊息本身帶 ESC)→ rc2、沒有原始 ESC、印成 \\u001b", rc == 2 and "\x1b" not in err.getvalue()
+          and "\\u001b" in err.getvalue(), repr(err.getvalue()[-300:]))
+    # A2:文字出口帶 hidden、wide(同 _secinv_show、_lens_visible):零寬、看不見的填充字、超出 BMP 的格式字元都印成看得見的跳脫
+    for ch, want in (("\u200b", "\\u200b"), ("\u3164", "\\u3164"), ("\U000e0041", "\\U000e0041")):
+        th, dh = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "s" + ch, "materials": ["a.patch"]}]}), {"a.patch": "甲\n"})
+        rc, so, se = sc(th, _fx2_report(th, "r2-zz.md"), dh, "--seat", "s" + ch)
+        check(f"A2 席名含 {want}(文字輸出)→ 看得到 {want}、沒有原字元", rc == 0 and want in so and ch not in so, repr(so[-200:]))
+    # E1:材料是 FIFO(或裝置檔)→ 當成讀不到、不卡住
+    tf, df = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "x", "materials": ["pipe.patch"]}]}), {})
+    _os_mod.mkfifo(str(tf / "pipe.patch"))
+    try:
+        rc, so, se = sc(tf, _fx2_report(tf, "r2-x.md"), df, as_json=True)
+        out = _j.loads(so) if rc == 0 else {}
+        ok = rc == 0 and out.get("unreadable") == ["pipe.patch"]
+    except subprocess.TimeoutExpired:
+        ok, so = False, "卡住逾時"
+    check("E1 材料是 FIFO → 當成讀不到(unreadable)、不卡住", ok, so[-300:])
+    # ⑥ 材料路徑含孤立代理字元照收
+    for disp in ({"round": "r2", "seats": [{"seat": "a", "materials": ["\udc80x"]}]}, {"materials": ["\udc80x"]}):
+        tt, dd = _fx2_seat_dir(_j.dumps(disp), {})
+        rc, so, se = sc(tt, _fx2_report(tt, "r2-a.md"), dd, as_json=True)
+        out = _j.loads(so) if rc == 0 else {}
+        check(f"G1 材料 \\udc80x 照收({'每席' if 'seats' in disp else '最外層'},--json)→ rc0、讀回來是原路徑", rc == 0 and "Traceback" not in se
+              and out.get("unreported") == ["\udc80x"] and out.get("unreadable") == ["\udc80x"], f"{rc} {so[-200:]} {se[-200:]}")
+        rc, so, se = sc(tt, _fx2_report(tt, "r2-a.md"), dd)
+        check(f"G1 同上文字輸出 → rc0、印跳脫後的 \\udc80x", rc == 0 and "Traceback" not in se and "\\udc80x" in so, f"{rc} {se[-200:]}")
+    for as_json in (True, False):
+        rc, so, se = sc(t, t / "d" / "r2-\udc80.md", dp, as_json=as_json)
+        check(f"G1 報告檔名含孤立代理字元(json={as_json})→ 讀不到 rc2、沒有 traceback", rc == 2 and "Traceback" not in se, f"{rc} {se[-300:]}")
+
+
+def t_seat_check_deep_json():
+    """[實驗回饋小修第二批 代碼審 r2 E2] 派工單是 20 萬層巢狀的 JSON → rc2「擋下:…讀不到」、沒有 traceback(RecursionError 併進壞損 JSON 的處置)。"""
+    t, dp = _fx2_seat_dir("[" * 200000 + "]" * 200000, {})
+    rc, _o, so, se = _fx2_seat(t, _fx2_report(t, "r2-a.md"), dp)
+    check("E2 20 萬層巢狀派工單 → rc2、擋下、沒有 traceback", rc == 2 and "擋下" in se and "Traceback" not in se and not so.strip(), f"{rc} {se[-200:]}")
+
+
+def t_seat_check_unreadable_materials_no_oos():
+    """[實驗回饋小修第二批 S9] 有任何一份材料讀不到 → 不判出界(引句可能出自讀不到的那份)、JSON 輸出 out_of_scope_skipped 與 unreadable、
+    文字輸出說明哪幾份讀不到,帶 --ledger 也不寫越界紀錄。預期值照計劃〈預期值表〉S9 兩列;守的錯:讀不到的材料被算成出界寫進越界帳。"""
+    rep_text = "審了 a.patch 與 zz.patch。\n引句:「這句話只出現在讀不到的那份材料裡」。\n"
+    t, dp = _fx2_seat_dir({"round": "r2", "seats": [{"seat": "x", "materials": ["zz.patch"]}]})
+    led = t / "oos.jsonl"
+    rep = _fx2_report(t, "r2-x.md", rep_text)
+    rc, out, so, se = _fx2_seat(t, rep, dp, "--ledger", str(led))
+    check("S9 選到的席材料 zz.patch 兩個目錄都不存在 → out_of_scope 空、out_of_scope_skipped true、unreadable 含 zz.patch",
+          rc == 0 and out and out["out_of_scope"] == [] and out["out_of_scope_skipped"] is True and out["unreadable"] == ["zz.patch"], f"{rc} {so} {se}")
+    check("S9 帶 --ledger 也沒寫越界帳", not led.exists(), led.read_text(encoding="utf-8") if led.exists() else "")
+    rc, _o, so, se = _fx2_seat(t, rep, dp, "--ledger", str(led), as_json=False)
+    check("S9 文字輸出說明 zz.patch 讀不到、不判出界", rc == 0 and "zz.patch" in so and "讀不到" in so and not led.exists(), so[-400:])
+    t, dp = _fx2_seat_dir({"round": "r2", "seats": [{"seat": "x", "materials": ["a.patch", "zz.patch"]}]}, {"a.patch": "甲材料的內容。\n"})
+    rc, out, so, se = _fx2_seat(t, _fx2_report(t, "r2-x.md", rep_text), dp)
+    check("S9 a.patch 讀得到、zz.patch 讀不到、引句錨不進 a.patch → 不判出界、out_of_scope_skipped true",
+          rc == 0 and out and out["out_of_scope"] == [] and out["out_of_scope_skipped"] is True and out["resolved"] == ["a.patch"], f"{rc} {so} {se}")
+    t, dp = _fx2_seat_dir({"round": "r2", "seats": [{"seat": "x", "materials": ["a.patch"]}]}, {"a.patch": "甲材料的內容。\n"})
+    rc, out, so, se = _fx2_seat(t, _fx2_report(t, "r2-x.md", rep_text), dp)
+    check("對照:材料都讀得到時引句錨不進 → 照判出界、out_of_scope_skipped false",
+          rc == 0 and out and len(out["out_of_scope"]) == 1 and out["out_of_scope_skipped"] is False, f"{rc} {so} {se}")
+
+
 def t_s1_seat_check_preflight_order():
     """真 cmd_seat_check 在尾端壞項前不可讀第一份材料；用可觀測讀取取代 FIFO。"""
     print("t_s1_seat_check_preflight_order")
@@ -50778,6 +51209,10 @@ def t_s1_seat_check_preflight_order():
     dispatch.write_text(_j.dumps({"materials": [str(material), {}]}), encoding="utf-8")
     tree = _ast.parse(Path(GRAPHCTL).read_text(encoding="utf-8"))
     fn = next(n for n in tree.body if isinstance(n, _ast.FunctionDef) and n.name == "cmd_seat_check")
+    # 小修第二批抽出的派工單形狀、材料驗證、挑席輔助函式一起放進受限環境(壞項在它們裡面判)
+    helpers = [n for n in tree.body if isinstance(n, (_ast.FunctionDef, _ast.ClassDef))
+               and n.name in ("_dispatch_seat_elems", "_seat_check_materials", "_seat_check_names", "_seat_check_pick", "_SeatPickError",
+                              "_seat_check_line")]
     original_read = Path.read_text
     for tail in ({}, "\ud800"):
         dispatch.write_text(_j.dumps({"materials": [str(material), tail]}), encoding="utf-8")
@@ -50790,8 +51225,9 @@ def t_s1_seat_check_preflight_order():
                 observed_reads.append(path)
                 return original_read(path, *args, **kwargs)
             env = {"Path": Path, "sys": sys, "os": _os_mod, "_quote_norm": lambda text: text,
+                   "_kill_esc": lambda text, *_a, **_k: str(text),   # 輸出跳脫用的消毒函式(這支只驗讀材料前就擋,不驗跳脫)
                    "_quote_rows": lambda *_, **__: [], "_QUOTE_WRITE_RULE": "legacy"}
-            exec(compile(_ast.Module(body=[fn], type_ignores=[]), GRAPHCTL, "exec", optimize=optimized), env)
+            exec(compile(_ast.Module(body=[*helpers, fn], type_ignores=[]), GRAPHCTL, "exec", optimize=optimized), env)
             stderr, stdout = _io.StringIO(), _io.StringIO()
             with patch.object(Path, "read_text", observed_read), redirect_stderr(stderr), redirect_stdout(stdout):
                 try:
@@ -73887,6 +74323,63 @@ def t_lint_oversize():
     check("S8 但照樣列出來讓人知道那支沒被檢查", len(v4["oversize_waived"]) == 1, str(v4["oversize_waived"]))
 
 
+def t_lint_new_skips_vendored():
+    """[實驗回饋小修第二批 S3] 消費專案的推送範圍新增原封不動的工具主檔 scripts/lumos(指紋對得上 .lumos/vendored.json)、宣告了檢查工具 →
+    新增告警閘不把它列成太大沒檢查的檔,也不拿去掃(沒有它的新增告警);指紋對不上的照列、照掃。
+    預期值照計劃〈預期值表〉S3;守的錯:八萬多行的工具主檔被當成「太大、沒檢查的新檔」擋推送(實驗 T9)。"""
+    import json as _j
+    m = _lng_module()
+    helper = Path(tempfile.mkdtemp(prefix="gctl-lngv-"))
+    cmd = _lng_fake_linter(helper, "v.py", [["BAD", "R1", "新問題"]])
+    tool = "#!/usr/bin/env python3\n" + "BAD = 0\n" + "".join(f"x{i} = {i}\n" for i in range(400))
+
+    def build(manifest_body, max_lines):
+        root, git = _lng_repo("gctl-lngv-")
+        _lng_declare(root, [cmd])
+        (root / ".lumos" / "config.json").write_text(_j.dumps({"lint_new": {"max_file_lines": max_lines, "max_file_bytes": 10000000}}), encoding="utf-8")
+        (root / "app.py").write_text("a = 1\n", encoding="utf-8")
+        git("add", "-A"); git("commit", "-m", "base")
+        base = git("rev-parse", "HEAD").stdout.strip()
+        (root / "scripts").mkdir()
+        (root / "scripts" / "lumos").write_text(tool, encoding="utf-8")
+        (root / ".lumos" / "vendored.json").write_text(_j.dumps({"files": {"scripts/lumos": m._vendored_digest(manifest_body.encode("utf-8"))}}),
+                                                       encoding="utf-8")
+        (root / "app.py").write_text("a = 1\nBAD = 2\n", encoding="utf-8")
+        git("add", "-A"); git("commit", "-m", "install + change")
+        return m._lint_new_verdict(root, f"{base}..HEAD")
+
+    v = build(tool, 50)
+    big = [o["file"] for o in v["oversize"] + v["oversize_waived"]]
+    check("S3 原封不動的 scripts/lumos 不列進太大沒檢查", "scripts/lumos" not in big, str(v["oversize"]))
+    v = build(tool, 4000)
+    files = {c.get("file") for c in v["new"]}
+    check("★前置★ 檢查工具真的有跑:app.py 新加的 BAD 列成新增告警", "app.py" in files, str(v["new"])[:300])
+    check("S3 原封不動的 scripts/lumos 不拿去掃(沒有它的新增告警)", "scripts/lumos" not in files, str(v["new"])[:300])
+    v = build(tool + "# 手改\n", 50)
+    check("對照:指紋對不上的 scripts/lumos 照列太大", "scripts/lumos" in [o["file"] for o in v["oversize"]], str(v["oversize"]))
+    v = build(tool + "# 手改\n", 4000)
+    check("對照:指紋對不上的 scripts/lumos 照掃", "scripts/lumos" in {c.get("file") for c in v["new"]}, str(v["new"])[:300])
+
+
+def t_lint_new_diff_accepts_empty_tree():
+    """[實驗回饋小修第二批 代碼審 r1 A3] lint-new --diff 的起點也走 _range_start_sha:4b825dc..HEAD 照空樹到 HEAD 那段比(跟 test-guard、
+    choice-points 同一支)。守的錯:推送閘印的空樹縮寫起點在 lint-new 回「算不出兩個版本代號」自動放行。"""
+    m = _lng_module()
+    root, git = _lng_repo("gctl-lngE-")
+    helper = Path(tempfile.mkdtemp(prefix="gctl-lngE-"))
+    _lng_declare(root, [_lng_fake_linter(helper, "e.py", [["BAD", "R1", "新問題"]])])
+    (root / "app.py").write_text("a = 1\nBAD = 2\n", encoding="utf-8")
+    git("add", "-A"); git("commit", "-m", "first")
+    for rng in ("4b825dc..HEAD", "4B825DC..HEAD", "4b825dc642cb6eb9a060e54bf8d69288fbee4904..HEAD",
+                "4b825dc642cb6eb9a060e54bf8d69288fbee4904...HEAD", "4b825dc...HEAD"):   # 三點寫法:代碼審 r2 E3
+        start = rng
+        v = m._lint_new_verdict(root, rng)
+        check(f"A3 lint-new {start} → 照空樹比、列出 app.py 的新增告警", v["status"] == "blocked" and any(c.get("file") == "app.py" for c in v["new"]),
+              (v["status"], v["reason"], v["new"][:2]))
+    v = m._lint_new_verdict(root, "1234567..HEAD")
+    check("A3 不存在的縮寫照舊算不出兩端", v["status"] != "blocked", (v["status"], v["reason"]))
+
+
 def t_lint_undone_classes():
     """[S9] 兩類失敗分開:環境不可用自動放行+記帳;放行檔讀不了不可以當成沒有放行紀錄。"""
     m = _lng_module()
@@ -79073,6 +79566,202 @@ def t_small_change_gate_docs_files_need_no_home():
     (d / "README.md").write_text("".join(lines)); tx.write_text(tx.read_text() + "\n# 再一行\n"); _sg_commit(d, "big readme")
     r = run(kg, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(d))
     check("② README 一次改 400 行(原本 3 行)→ 改動量照算,擋", r.returncode == 1 and "相對量" in r.stdout and "README.md" in r.stdout, r.stdout[-400:])
+
+
+_FX2_E = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+_FX2_TOOL = "#!/usr/bin/env python3\n" + "".join(f"x{i} = {i}\n" for i in range(400))      # 400 行:沒濾掉就會碰到相對量
+_FX2_TOOL2 = "#!/usr/bin/env python3\n" + "".join(f"y{i} = {i}\n" for i in range(400))
+_FX2_HOOK = "#!/bin/sh\necho hook v1\n"
+_FX2_HOOK2 = "#!/bin/sh\necho hook v2\n"
+
+
+def _fx2_sc_repo(commits, home_code=("app/Foo.kt",), plan_extra=""):
+    """消費專案的小改動閘 fixture(不是工具鏈本體:沒有 skills/lumos-project-notes/SKILL.md):圖譜 docs/x-knowledge 有家 Systems/Home
+    (about_code 列 home_code)、全靠人的風險低計劃 Projects/甲_計劃 落在 Home;commits 是依序提交的 [{路徑: 內容或 None(刪)}],
+    寫 .lumos/vendored.json 的指紋清單要放在檔案表裡(_fx2_manifest 造)→ (root, [每個提交的 sha])。"""
+    import subprocess as _sp
+    root = Path(tempfile.mkdtemp(prefix="gctl-fx2sc-"))
+    kg = root / "docs" / "x-knowledge"
+    (kg / "Systems").mkdir(parents=True)
+    (kg / "Projects").mkdir()
+    (kg / "Systems" / "Home.md").write_text("---\ntype: system\nstatus: doing\nabout_code:\n" + "".join(f"  - {c}\n" for c in home_code)
+                                          + "summary: |-\n  FLOW:x\n---\n# Home\n", encoding="utf-8")
+    (kg / "Projects" / "甲_計劃.md").write_text("---\ntype: project\nstatus: doing\nlands_in:\n  - Systems/Home\n" + plan_extra
+                                             + "---\n# 甲\n\n- [S1] 按鈕應改成藍色 [manual:人工開畫面看]\n", encoding="utf-8")
+
+    def g(*a):
+        return _sp.run(["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True, text=True)
+    g("init", "-q", "-b", "main")
+    shas = []
+    for tree in commits:
+        for rel, body in tree.items():
+            f = root / rel
+            if body is None:
+                g("rm", "-q", rel)
+                continue
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(body, encoding="utf-8")
+        g("add", "-A")
+        g("commit", "-qm", "c", "--allow-empty", "--no-verify")
+        shas.append(g("rev-parse", "HEAD").stdout.strip())
+    return root, shas
+
+
+def _fx2_manifest(files):
+    """.lumos/vendored.json 的內容:{路徑: 內容} → 安裝時記的指紋(照工具的 _vendored_digest,只用來造夾具;預期值不靠它算)。"""
+    import json as _j
+    m = _load_lumos_inproc()
+    return _j.dumps({"files": {k: m._vendored_digest(v.encode("utf-8")) for k, v in files.items()}})
+
+
+def _fx2_sc(root, rng):
+    m = _load_lumos_inproc()
+    env = m.Env(root / "docs" / "x-knowledge")
+    return m._small_change_check(env, root, rng, "Projects/甲_計劃.md", env.notes["Projects/甲_計劃.md"])
+
+
+def t_small_change_skips_vendored():
+    """[實驗回饋小修第二批 S1、S2] 消費專案的小改動閘:擴散與相對量不算原封不動的工具副本(只看新路徑);裁判檔只豁免這次才新增的
+    原封不動副本(換掉、改過、刪掉、舊安裝第一次更新的 hook 與錨點檔照點名),而且裁判檔判斷在「濾完是空的」之前。
+    預期值照計劃〈預期值表〉S1、S2 各列;守的錯:新專案第一次推送被工具副本撐破擴散與相對量、點名裁判檔(實驗 T9);
+    反過來把改過或換掉的工具檔、改名成自己檔的程式也一起放掉。"""
+    V = ".lumos/vendored.json"
+    foo, foo2 = "class Foo\n", "class Foo\nval x = 1\n"
+    # S1 第一列:改了原封不動的 scripts/lumos(指紋對得上終點)與 app/Foo.kt → 擴散與相對量只看 app/Foo.kt
+    root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo, "scripts/lumos": _FX2_TOOL, V: _fx2_manifest({"scripts/lumos": _FX2_TOOL})},
+                                 {"app/Foo.kt": foo2, "scripts/lumos": _FX2_TOOL2, V: _fx2_manifest({"scripts/lumos": _FX2_TOOL2})}])
+    bad = _fx2_sc(root, f"{a}..{b}")
+    check("S1 原封不動的 scripts/lumos 不算擴散與相對量(只剩 app/Foo.kt,過)", bad == [], bad)
+    # S2 第二列:同上但 scripts/lumos 多改一行(指紋對不上)→ 擴散看到兩支檔
+    root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo, "scripts/lumos": _FX2_TOOL, V: _fx2_manifest({"scripts/lumos": _FX2_TOOL})},
+                                 {"app/Foo.kt": foo2, "scripts/lumos": _FX2_TOOL2 + "z = 1\n", V: _fx2_manifest({"scripts/lumos": _FX2_TOOL2})}])
+    bad = _fx2_sc(root, f"{a}..{b}")
+    check("S2 改過的 scripts/lumos(指紋對不上)照算:落點外與相對量都點名它", any("落點外" in x and "scripts/lumos" in x for x in bad)
+          and any("相對量" in x and "scripts/lumos" in x for x in bad), bad)
+    # S1 第二列:新專案第一次推送(起點空樹),帶原封不動的 hook、工具測試檔(在錨點基準線上)與 app/Foo.kt → 不點名裁判檔、擴散只看 app/Foo.kt
+    vend = {"scripts/hooks/pre-push": _FX2_HOOK, "scripts/test_lumos.py": "def t_a():\n    pass\n"}
+    first = {"app/Foo.kt": foo, **vend, V: _fx2_manifest(vend), "governance/anchor-baseline.json": '{"anchors": {"scripts/test_lumos.py": "x"}}'}
+    root, (h,) = _fx2_sc_repo([first])
+    bad = _fx2_sc(root, f"{_FX2_E}..{h}")
+    check("S1 第一次推送新增的原封不動 hook 與工具測試檔 → 不點名裁判檔、擴散不超(過)", bad == [], bad)
+    # 對照組(★前置★):同一份檔、hook 不是原封不動 → 這個 fixture 真的會點名裁判檔與擴散
+    root, (h,) = _fx2_sc_repo([{**first, "scripts/hooks/pre-push": _FX2_HOOK + "# 手改\n"}])
+    bad = _fx2_sc(root, f"{_FX2_E}..{h}")
+    check("★前置★ 第一次推送手改過的 hook → 點名裁判檔", any("裁判檔" in x and "scripts/hooks/pre-push" in x for x in bad), bad)
+    # S1 第三列:範圍只改了原封不動的工具副本(非 hook、非錨點檔;起點指紋清單已記新版)→ 回空清單
+    root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo, "scripts/lumos": _FX2_TOOL, V: _fx2_manifest({"scripts/lumos": _FX2_TOOL2})},
+                                 {"scripts/lumos": _FX2_TOOL2}])
+    bad = _fx2_sc(root, f"{a}..{b}")
+    check("S1 只改原封不動的工具副本 → 空清單、不擋", bad == [], bad)
+    # S1 第四列:scripts/lumos 的家掛 risk/、逃逸帳近期有它的落點 → 歷史只看 app/Foo.kt 的落點(計劃落在 Home,沒掛 risk/)
+    root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo, "scripts/lumos": _FX2_TOOL, V: _fx2_manifest({"scripts/lumos": _FX2_TOOL})},
+                                 {"app/Foo.kt": foo2, "scripts/lumos": _FX2_TOOL2, V: _fx2_manifest({"scripts/lumos": _FX2_TOOL2})}])
+    kg = root / "docs" / "x-knowledge"
+    (kg / "Systems" / "Tool.md").write_text("---\ntype: system\nstatus: doing\ntags:\n  - risk/守衛面\nabout_code:\n  - scripts/lumos\nsummary: |-\n  FLOW:x\n---\n# Tool\n",
+                                          encoding="utf-8")
+    import datetime as _dtm, json as _j
+    (kg / "Projects" / "乙_計劃.md").write_text("---\ntype: project\nstatus: doing\nlands_in:\n  - Systems/Tool\n---\n# 乙\n", encoding="utf-8")
+    recent = (_dtm.datetime.now(_dtm.timezone.utc) - _dtm.timedelta(days=3)).isoformat(timespec="seconds")
+    (kg.parent / ".escape-log.jsonl").write_text(_j.dumps({"ts": recent, "token": "ESC-x", "loop": "乙", "stage": "CI", "severity": "major",
+                                                          "desc": "x", "plan": "Projects/乙_計劃.md", "plan_risk": "low"}, ensure_ascii=False) + "\n",
+                                                encoding="utf-8")
+    bad = _fx2_sc(root, f"{a}..{b}")
+    check("S1 工具副本的家掛 risk/、逃逸帳有它的落點 → 歷史不點名(只看 app/Foo.kt 的落點)", not any("歷史" in x for x in bad), bad)
+    # S2 第一列:把原封不動的 scripts/lumos 改名成 app/Bar.kt → 擴散看到 app/Bar.kt(只看新路徑)
+    # 同一段範圍另更新一支原封不動的工具副本(起點清單已記新版),讓工具副本清單真的算出來(沒有工具檔名時不算)
+    sh1, sh2 = "#!/bin/sh\necho v1\n", "#!/bin/sh\necho v2\n"
+    root, (a,) = _fx2_sc_repo([{"app/Foo.kt": foo, "scripts/lumos": _FX2_TOOL, "scripts/fetch-notesmd.sh": sh1,
+                                V: _fx2_manifest({"scripts/lumos": _FX2_TOOL, "scripts/fetch-notesmd.sh": sh2})}])
+    import subprocess as _sp
+    (root / "app").mkdir(exist_ok=True)
+    _sp.run(["git", "-C", str(root), "mv", "scripts/lumos", "app/Bar.kt"], capture_output=True)
+    (root / "scripts" / "fetch-notesmd.sh").write_text(sh2, encoding="utf-8")
+    _sp.run(["git", "-C", str(root), "add", "-A"], capture_output=True)
+    _sp.run(["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "rename", "--no-verify"], capture_output=True)
+    b = _sp.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    ns = _sp.run(["git", "-C", str(root), "diff", "--numstat", f"{a}..{b}"], capture_output=True, text=True).stdout
+    check("★前置★ git 把它認成改名", "=>" in ns, ns)
+    bad = _fx2_sc(root, f"{a}..{b}")
+    check("S2 工具副本改名成 app/Bar.kt → 擴散看到 app/Bar.kt(落點外)", any("落點外" in x and "app/Bar.kt" in x for x in bad), bad)
+    # S2 第三列:更新 hook 與指紋清單(起點兩者都有)和 app/Foo.kt → 照舊點名裁判檔
+    root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo, "scripts/hooks/pre-push": _FX2_HOOK, V: _fx2_manifest({"scripts/hooks/pre-push": _FX2_HOOK})},
+                                 {"app/Foo.kt": foo2, "scripts/hooks/pre-push": _FX2_HOOK2, V: _fx2_manifest({"scripts/hooks/pre-push": _FX2_HOOK2})}])
+    bad = _fx2_sc(root, f"{a}..{b}")
+    check("S2 換掉原封不動的 hook(起點就有)→ 照舊點名裁判檔", any("裁判檔" in x and "scripts/hooks/pre-push" in x for x in bad), bad)
+    check("S2 換掉的 hook 雖點名裁判檔,擴散與相對量不算它", not any(("落點外" in x or "擴散" in x) and "pre-push" in x for x in bad), bad)
+    # S2 第四列:舊安裝(起點有 hook、沒有指紋清單)第一次更新:換掉 hook 並新建清單 → 照舊點名
+    root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo, "scripts/hooks/pre-push": _FX2_HOOK},
+                                 {"app/Foo.kt": foo2, "scripts/hooks/pre-push": _FX2_HOOK2, V: _fx2_manifest({"scripts/hooks/pre-push": _FX2_HOOK2})}])
+    bad = _fx2_sc(root, f"{a}..{b}")
+    check("S2 舊安裝第一次更新換掉 hook → 照舊點名裁判檔", any("裁判檔" in x and "scripts/hooks/pre-push" in x for x in bad), bad)
+    # S2 第五列:範圍只有 git rm scripts/hooks/pre-push → 照舊點名、不回空清單
+    root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo, "scripts/hooks/pre-push": _FX2_HOOK, V: _fx2_manifest({"scripts/hooks/pre-push": _FX2_HOOK})},
+                                 {"scripts/hooks/pre-push": None}])
+    bad = _fx2_sc(root, f"{a}..{b}")
+    check("S2 只刪掉工具 hook → 照舊點名裁判檔(裁判檔判斷在濾完是空的之前)", any("裁判檔" in x and "scripts/hooks/pre-push" in x for x in bad), bad)
+    # 代碼審 r2 S2:把 hook 改名搬到別的目錄 → 舊路徑是 hook,照舊點名
+    root, (a,) = _fx2_sc_repo([{"app/Foo.kt": foo, "scripts/hooks/pre-push": _FX2_HOOK, V: _fx2_manifest({"scripts/hooks/pre-push": _FX2_HOOK})}])
+    (root / "tools").mkdir()
+    _sp.run(["git", "-C", str(root), "mv", "scripts/hooks/pre-push", "tools/x"], capture_output=True)
+    _sp.run(["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "mv hook", "--no-verify"], capture_output=True)
+    b = _sp.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    bad = _fx2_sc(root, f"{a}..{b}")
+    check("S2 git mv scripts/hooks/pre-push tools/x → 照舊點名裁判檔(看舊路徑)", any("裁判檔" in x and "scripts/hooks/pre-push" in x for x in bad), bad)
+    # 代碼審 r2 E2 同類:錨點基準線是 20 萬層巢狀的 JSON → 當成讀不到(不崩)
+    root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo}, {"app/Foo.kt": foo2, "governance/anchor-baseline.json": "[" * 200000 + "]" * 200000}])
+    try:
+        bad = _fx2_sc(root, f"{a}..{b}")
+    except RecursionError as e:
+        bad = e
+    check("E2 錨點基準線超深巢狀 → 小改動閘照判、不崩", bad == [], bad)
+    # 代碼審 r3 E2:anchors 不是物件或不能迭代 → 當成讀不到
+    for anc in ('{"anchors": 5}', '{"anchors": true}'):
+        root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo}, {"app/Foo.kt": foo2, "governance/anchor-baseline.json": anc}])
+        try:
+            bad = _fx2_sc(root, f"{a}..{b}")
+        except TypeError as e:
+            bad = e
+        check(f"E2 錨點基準線 {anc} → 小改動閘照判、不丟 TypeError", bad == [], bad)
+    # 代碼審 r3 E3:路徑含 TAB 的 hook(-z numstat 路徑不跳脫)→ 那一列不能丟,照點名裁判檔
+    root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo}, {"app/Foo.kt": foo2, "scripts/hooks/a\tb.py": "x = 1\n"}])
+    bad = _fx2_sc(root, f"{a}..{b}")
+    check("E3 新增 scripts/hooks/a<TAB>b.py → 點名裁判檔", any("裁判檔" in x and "a\tb.py" in x for x in bad), bad)
+    # 代碼審 r4 E2:-z 解析不對路徑 strip、不把 \r 轉成 \n(檔名前後空白、含 \r 的檔名原樣回來)
+    root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo}, {"app/ Sp.kt ": "x\n", "app/c\rr.kt": "y\n", "app/Foo.kt": foo2}])
+    files, _w = _load_lumos_inproc()._sc_changed_files(root, f"{a}..{b}", "docs/x-knowledge")
+    got = sorted(f[0] for f in (files or []))
+    check("E2 _sc_changed_files:檔名前後空白、含 \\r 的原樣回來", got == sorted(["app/ Sp.kt ", "app/c\rr.kt", "app/Foo.kt"]), got)
+
+
+def t_small_change_vendored_state_once():
+    """[實驗回饋小修第二批 代碼審 r1 R1/G3/A2] 小改動閘同一段範圍的工具副本狀態只算一次:改動碰到 hook(要判裁判檔)時,起點、終點的
+    _vendored_state 各算一次(不是工具副本清單一遍、裁判檔又一遍);改動裡沒有工具檔名時一次都不算;_vendored_skip 帶改動路徑清單、
+    清單裡沒有工具檔名就直接回空集合。守的錯:每支工具檔各跑一次 git show 的工作重複兩遍、捷徑寫兩份正規化不一。"""
+    m = _load_lumos_inproc()
+    V = ".lumos/vendored.json"
+    foo, foo2 = "class Foo\n", "class Foo\nval x = 1\n"
+    root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo, "scripts/hooks/pre-push": _FX2_HOOK, V: _fx2_manifest({"scripts/hooks/pre-push": _FX2_HOOK})},
+                                 {"app/Foo.kt": foo2, "scripts/hooks/pre-push": _FX2_HOOK2, V: _fx2_manifest({"scripts/hooks/pre-push": _FX2_HOOK2})}])
+    calls = []
+    orig = m._vendored_state
+    m._vendored_state = lambda r, ref=None: (calls.append(ref), orig(r, ref))[1]
+    try:
+        env = m.Env(root / "docs" / "x-knowledge")
+        bad = m._small_change_check(env, root, f"{a}..{b}", "Projects/甲_計劃.md", env.notes["Projects/甲_計劃.md"])
+        check("★前置★ 碰到 hook 照點名裁判檔", any("裁判檔" in x for x in bad), bad)
+        check("R1 碰到 hook 時同一範圍只算一次起點、一次終點", sorted(calls) == sorted([a, b]), calls)
+        calls.clear()
+        root2, (a2, b2) = _fx2_sc_repo([{"app/Foo.kt": foo}, {"app/Foo.kt": foo2}])
+        env2 = m.Env(root2 / "docs" / "x-knowledge")
+        m._small_change_check(env2, root2, f"{a2}..{b2}", "Projects/甲_計劃.md", env2.notes["Projects/甲_計劃.md"])
+        check("R1 改動裡沒有工具檔名 → 一次都不算", calls == [], calls)
+        calls.clear()
+        got = m._vendored_skip(root, f"{a}..{b}", paths=["app/Foo.kt", "./app/x.kt"])
+        check("R1 _vendored_skip 帶的路徑清單沒有工具檔名 → 直接回空集合、不算狀態", got == frozenset() and calls == [], (got, calls))
+        got = m._vendored_skip(root, f"{a}..{b}", paths=["./scripts/hooks/pre-push"])
+        check("R1 路徑清單照 _posix_norm 正規化後比(./scripts/hooks/pre-push 也算工具檔名)", len(calls) == 2, calls)
+    finally:
+        m._vendored_state = orig
 
 
 def t_prepush_hook_calls_spec_gate_push_check():
@@ -123868,6 +124557,42 @@ def _tqg_kt(*bodies):
     return "package x\nimport org.junit.Test\nclass CalcTest {\n" + "\n".join(bodies) + "\n}\n"
 
 
+def t_tq_config_sdk_not_skip():
+    """[實驗回饋小修第二批 S6] Robolectric 的 @Config(sdk = …) 不是跳過候選(sdk 不支援時讓測試失敗);只寫 minSdk/maxSdk 一邊才是
+    (範圍可能算出來是空的、一個版本都不排)。判法兩步:先找 @Config( 再往後找整字 minSdk/maxSdk 接等號,單行很長也是線性時間。
+    預期值照計劃〈預期值表〉S6 各列;守的錯:sdk 被當跳過(實驗 T14/T26 誤報)、minSdk/maxSdk 漏報、巢狀括號後的 minSdk 漏報、
+    minSdkCheck 這種名字誤報、一條貪婪正則在 32000 個 @Config( 的長行上平方時間。"""
+    import time
+    T = _TQG_T
+    plain = "    @Test\n    fun a() {\n        assertEquals(1, f())\n    }\n"
+    root, base, commit = _tqg_repo({T: _tqg_kt(plain)})
+    check("★前置★ 沒改動時沒有候選", _tqg_rules(root, base, base) == [], _tqg_rules(root, base, base))
+    for line, want in (("    @Config(sdk = [34])", False), ("    @Config(minSdk = 30)", True), ("    @Config(maxSdk = 30)", True),
+                       ("    @Config(sdk = intArrayOf(33), minSdk = 33)", True), ("    @Config(sdk = [34]) fun minSdkCheck() {}", False),
+                       ("    @Ignore", True), ("    val minSdk = 30   // 沒有 @Config( 的那一行(兩步判斷的第一步)", False),
+                       ("    val minSdk = 30; @Config(sdk = [34])", False)):   # minSdk 在 @Config( 前面(代碼審 r1 C2:第二步從 @Config( 之後找)
+        h = commit({T: _tqg_kt(line + "\n" + plain)})
+        got = ("tq/skip-added", T) in _tqg_rules(root, base, h)
+        check(f"S6 新增 {line.strip()} → {'要列' if want else '不列'}", got is want, _tqg_rules(root, base, h))
+    long_line = "    " + "@Config(" * 32000
+    h = commit({T: _tqg_kt(long_line + "\n" + plain)})
+    t0 = time.monotonic()
+    rules = _tqg_rules(root, base, h)
+    dt = time.monotonic() - t0
+    check("S6 32000 個 @Config( 接成的一行 1 秒內判完", dt < 1.0, f"{dt:.2f}s")
+    check("S6 32000 個 @Config( 沒有 minSdk/maxSdk → 不列", ("tq/skip-added", T) not in rules, rules)
+    # 上面那行超過 _TG_MAX_LINE_CHARS(2 萬字)會整行抹掉、括號也配不平(整檔判 tq/unparsable),量不到判斷本身;
+    # 另造 40 行各 1900 個 `@Config() `(19000 字,在上限內、括號配平,真的逐行比;一條貪婪正則在這裡約 6 秒)
+    many = "\n".join("    " + "@Config() " * 1900 for _ in range(40))
+    h = commit({T: _tqg_kt(many + "\n" + plain)})
+    t0 = time.monotonic()
+    rules = _tqg_rules(root, base, h)
+    dt = time.monotonic() - t0
+    check("★前置★ 這支檔判得了(沒有太長的行、括號配平)", not any(r[0] in ("tq/too-large", "tq/unparsable") for r in rules), rules)
+    check("S6 40 行各 1900 個 @Config()(每行在 2 萬字上限內、真的逐行比)1 秒內判完", dt < 1.0, f"{dt:.2f}s")
+    check("S6 同上不列跳過候選", ("tq/skip-added", T) not in rules, rules)
+
+
 def t_tq_guard_skip_added():
     """[S1] 測試檔新增跳過標記要列 tq/skip-added;註解行、新寫的測試帶 expected=、整檔重新縮排、原樣搬家不列;兩個相同的 @Ignore 兩個指紋。
     守的錯:AI 為了讓紅燈消失把測試標成跳過。翻紅釘:拿掉 _TG_SKIP_ANN_RE 或 _TG_ASSUME_RE 任一種寫法、assume 身分改回只取一行、expected= 判斷改成不看改動前 → 紅。"""
@@ -123877,9 +124602,13 @@ def t_tq_guard_skip_added():
     root, base, commit = _tqg_repo({T: _tqg_kt(plain, other)})
     check("★前置★ 沒改動時沒有候選", _tqg_rules(root, base, base) == [], _tqg_rules(root, base, base))
     for label, ann in (("Ignore", "@Ignore"), ("Disabled", "@Disabled"), ("SdkSuppress", "@SdkSuppress(minSdkVersion = 30)"),
-                       ("FlakyTest", "@FlakyTest"), ("Config sdk", "@Config(sdk = [28])")):
+                       ("FlakyTest", "@FlakyTest"), ("Config minSdk", "@Config(minSdk = 30)"),
+                       ("Config maxSdk", "@Config(maxSdk = 30)")):
         h = commit({T: _tqg_kt("    " + ann + "\n" + plain, other)})
         check(f"S1 新增 {label} 要列", ("tq/skip-added", T) in _tqg_rules(root, base, h), _tqg_rules(root, base, h))
+    # 實驗回饋小修第二批 範圍 3:Robolectric 的 sdk 不支援時讓測試失敗、不會跳過 → @Config(sdk = …) 不列
+    h = commit({T: _tqg_kt("    @Config(sdk = [28])\n" + plain, other)})
+    check("S1 新增 @Config(sdk = [28]) 不列(小修第二批)", ("tq/skip-added", T) not in _tqg_rules(root, base, h), _tqg_rules(root, base, h))
     h = commit({T: _tqg_kt("    @Test\n    fun a() {\n        Assume.assumeTrue(isCi())\n        assertEquals(1, f())\n    }\n", other)})
     check("S1 新增 Assume.assumeTrue 要列", ("tq/skip-added", T) in _tqg_rules(root, base, h), _tqg_rules(root, base, h))
     h = commit({T: _tqg_kt(plain, "    @Test(expected = IllegalStateException::class)\n    fun b() { assertEquals(2, g()) }\n")})
@@ -123908,11 +124637,14 @@ def t_tq_guard_skip_added():
     # 代碼審 r1:完整類別名與 JUnit 5 條件式跳過、註記與 fun 同一行、類別層級跨檔互抵與歸檔、改本體與換跳過種類不算新增
     p0 = "    @Test\n    fun a() { assertEquals(1, f()) }\n"
     for ann in ("@org.junit.jupiter.api.Disabled", "@androidx.test.filters.FlakyTest", "@androidx.test.filters.SdkSuppress(minSdkVersion = 30)",
-                "@org.robolectric.annotation.Config(sdk = [28])", "@DisabledOnOs(OS.LINUX)", "@EnabledOnOs(OS.WINDOWS)",
+                "@org.robolectric.annotation.Config(minSdk = 28)", "@DisabledOnOs(OS.LINUX)", "@EnabledOnOs(OS.WINDOWS)",
                 "@DisabledIfEnvironmentVariable(named = \"CI\", matches = \"true\")"):
         b9 = commit({T: _tqg_kt(p0)})
         h9 = commit({T: _tqg_kt("    " + ann + "\n" + p0)})
         check(f"S1 r1 新增 {ann[:40]} 要列", ("tq/skip-added", T) in _tqg_rules(root, b9, h9), _tqg_rules(root, b9, h9))
+    b9 = commit({T: _tqg_kt(p0)})
+    h9 = commit({T: _tqg_kt("    @org.robolectric.annotation.Config(sdk = [28])\n" + p0)})
+    check("S1 r1 新增完整類別名的 Config(sdk = [28]) 不列(小修第二批)", ("tq/skip-added", T) not in _tqg_rules(root, b9, h9), _tqg_rules(root, b9, h9))
     b9 = commit({T: _tqg_kt(p0)})
     h9 = commit({T: _tqg_kt("    @Test\n    fun a() { Assumptions.assumingThat(isCi()) { }; assertEquals(1, f()) }\n")})
     check("S1 r1 新增 Assumptions.assumingThat 要列", ("tq/skip-added", T) in _tqg_rules(root, b9, h9), _tqg_rules(root, b9, h9))
@@ -144716,6 +145448,120 @@ def t_choice_waive():
               and not _ck_gov(root, kind="choice-kill"), f"rc={r.returncode} {_ck_log(log)} {r.stdout[-300:]} {r.stderr[-300:]}")
     finally:
         _ck_cleanup(root, fake, tmp)
+
+
+def _fx2_cp(root, fake, *args):
+    """choice-points 跑在臨時 repo(假 ast-grep、真型錄)。"""
+    return subprocess.run([sys.executable, GRAPHCTL, "choice-points", *args, "--repo", str(root)], cwd=root,
+                          capture_output=True, text=True, env=_ck_env(fake), stdin=subprocess.DEVNULL, timeout=300)
+
+
+def t_choice_range_accepts_empty_tree():
+    """[實驗回饋小修第二批 S7] choice-points --diff 與 test-guard --diff 的起點認空樹(完整 40 碼、至少 7 碼前綴、大小寫不拘);
+    起點解得成提交照提交算(先試提交);不存在的縮寫與解不到的終點照舊「兩端要解得到提交」。
+    預期值照計劃〈預期值表〉S7 各列;守的錯:推送閘印的空樹縮寫起點另一個指令不收(實驗 T7)、前綴當成任何字串都收、先認前綴蓋掉真提交。"""
+    m = _load_lumos_inproc()
+    E = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    root = fake = None
+    try:
+        root, fake = _ck_repo(1, {})
+        line = f"{_CHOICE_MAIN}:5"
+        for start in (E, "4b825dc", "4B825DC"):
+            r = _fx2_cp(root, fake, "--diff", f"{start}..HEAD")
+            check(f"S7 choice-points --diff {start[:12]}..HEAD → 照空樹到 HEAD 算、列出 {line}", r.returncode == 0 and line in r.stdout,
+                  f"rc={r.returncode} {r.stdout[-300:]} {r.stderr[-300:]}")
+        r = _fx2_cp(root, fake, "--diff", "4b825dc..HEAD")
+        check("S7 空樹起點:沒改的 VmTest 測試檔不算、但 main 上原有的 go() 那行也算改到(整支檔都是新增)",
+              "改到的行 1、" not in r.stdout, r.stdout[-300:])
+        for bad in ("1234567..HEAD", "4b825dc..zzzzzzz", "4b825d..HEAD", "HEAD..4b825dc"):
+            r = _fx2_cp(root, fake, "--diff", bad)
+            check(f"S7 --diff {bad} → 照舊「兩端要解得到提交」rc 2", r.returncode == 2 and "兩端要解得到提交" in r.stderr,
+                  f"rc={r.returncode} {r.stderr[-300:]}")
+        short = subprocess.run(["git", "rev-parse", "--short=7", "main"], cwd=root, capture_output=True, text=True).stdout.strip()
+        r = _fx2_cp(root, fake, "--diff", f"{short}..HEAD")
+        check("S7 起點是真提交的縮寫 → 照那個提交算(只改到 1 行)", r.returncode == 0 and line in r.stdout and "改到的行 1、" in r.stdout,
+              f"rc={r.returncode} {r.stdout[-300:]} {r.stderr[-300:]}")
+        for a in (("checkout", "-q", "main"), ("merge", "-q", "--ff-only", "feat/sit")):   # 在主線上:test-guard 不改用分岔點,起點就是給的那個
+            subprocess.run(["git", *a], cwd=root, capture_output=True)
+        tg = subprocess.run([sys.executable, GRAPHCTL, "test-guard", "--diff", "4b825dc..HEAD", "--repo", str(root), "--json"], cwd=root,
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+        check("S7 test-guard --diff 4b825dc..HEAD → 照空樹到 HEAD 比、不回「範圍有一端在本機找不到」",
+              tg.returncode in (0, 1) and "找不到" not in tg.stderr and f'"start": "{E}"' in tg.stdout, f"rc={tg.returncode} {tg.stderr[-300:]} {tg.stdout[:300]}")
+        tg = subprocess.run([sys.executable, GRAPHCTL, "test-guard", "--diff", "1234567..HEAD", "--repo", str(root)], cwd=root,
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+        check("S7 test-guard --diff 1234567..HEAD → 照舊 rc 2", tg.returncode == 2 and "找不到" in tg.stderr, f"rc={tg.returncode} {tg.stderr[-300:]}")
+        # 先試提交:真有提交以 4b825dc 開頭時照提交算(造不出那種提交,把解提交那一步換成認得 4b825dc 的替身)
+        orig = m._lens_full_sha
+        try:
+            m._lens_full_sha = lambda rr, rev: "1" * 40 if rev == "4b825dc" else orig(rr, rev)
+            check("S7 起點 4b825dc 解得成提交 → 回那個提交(不是空樹)", m._range_start_sha(root, "4b825dc") == "1" * 40,
+                  m._range_start_sha(root, "4b825dc"))
+        finally:
+            m._lens_full_sha = orig
+        check("S7 共用函式:6 碼前綴不認", m._range_start_sha(root, "4b825d") is None, m._range_start_sha(root, "4b825d"))
+        check("S7 共用函式:大寫完整 40 碼 → 空樹", m._range_start_sha(root, E.upper()) == E, m._range_start_sha(root, E.upper()))
+    finally:
+        _ck_cleanup(root, fake)
+
+
+def t_lint_waive_choice_with_diff_on_main():
+    """[實驗回饋小修第二批 S8] 主線上 lint-waive choice:<檔>:<行> --diff <空樹>..HEAD 能放行(放行事件記 diff);不帶 --diff 照舊擋並提示
+    lint-waive 的 --diff 寫法;choice-points 在主線上的提示一字不改;--diff 只給 choice: 定位、不跟 --list/--ack/--all 併用。
+    預期值照計劃〈預期值表〉S8 各列;守的錯:新專案第一次推送在主線上放行不了選擇點(實驗 T6)。"""
+    import json as _j
+    root = fake = None
+    try:
+        root, fake = _ck_repo(2, {})
+        for a in (("checkout", "-q", "main"), ("merge", "-q", "--ff-only", "feat/sit")):
+            subprocess.run(["git", *a], cwd=root, capture_output=True)
+        br = subprocess.run(["git", "symbolic-ref", "--short", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+        check("★前置★ 在主線上、改動已在主線", br == "main", br)
+
+        def waive(*args):
+            return subprocess.run([sys.executable, GRAPHCTL, "lint-waive", *args, "--repo", str(root)], cwd=root,
+                                  capture_output=True, text=True, env=_ck_env(fake), stdin=subprocess.DEVNULL, timeout=300)
+        note = "等價:這行換成另一種寫法結果一樣不是需求"
+        r = waive(f"choice:{_ck_loc(1)}", "--note", note)
+        check("S8 主線上不帶 --diff → rc 2、提示 lint-waive 帶 --diff", r.returncode == 2 and "lint-waive" in r.stderr and "--diff" in r.stderr,
+              f"rc={r.returncode} {r.stderr[-300:]}")
+        check("C3 主線那條路的完整訊息通順", "擋下:選擇點放行:目前分支 main 就是主線——帶 --diff <A..B> 指定範圍重跑:"
+              "lumos lint-waive choice:<檔>:<行> --diff <A..B> --note …\n" in r.stderr, r.stderr[-300:])
+        m = _load_lumos_inproc()
+        subprocess.run(["git", "checkout", "-q", "-b", "side"], cwd=root, capture_output=True)
+        orig_ps = m._push_range_start
+        m._push_range_start = lambda *a, **k: (None, "遠端沒有這條分支")
+        try:
+            got = m._choice_range(Path(root), None, None, rerun=m._CHOICE_WAIVE_RERUN)
+            got_cp = m._choice_range(Path(root), None, None)
+        finally:
+            m._push_range_start = orig_ps
+            subprocess.run(["git", "checkout", "-q", "main"], cwd=root, capture_output=True)
+        check("C3 算不出起點那條路(lint-waive)的完整訊息通順", got[2] == "遠端沒有這條分支;帶 --diff <A..B> 指定範圍重跑:"
+              "lumos lint-waive choice:<檔>:<行> --diff <A..B> --note …", got)
+        check("C3 算不出起點那條路(choice-points)一字不改", got_cp[2] == "遠端沒有這條分支;帶 --diff <A..B> 指定要看的範圍", got_cp)
+        wf = Path(root) / ".lumos" / "lint-waivers.json"
+        check("S8 擋下時放行檔沒寫", not wf.exists(), wf.read_text(encoding="utf-8") if wf.exists() else "")
+        r = _fx2_cp(root, fake)
+        check("S8 choice-points 在主線上的提示一字不改", r.returncode == 2
+              and "choice-points:目前分支 main 就是主線——要看哪一段改動,帶 --diff <A..B>\n" in r.stderr, f"rc={r.returncode} {r.stderr[-300:]}")
+        r = waive(f"choice:{_ck_loc(1)}", "--diff", "4b825dc..HEAD", "--note", note)
+        wv = _j.loads(wf.read_text(encoding="utf-8"))["waivers"] if wf.exists() else []
+        check("S8 主線上帶 --diff 4b825dc..HEAD → rc 0、放行檔多一筆 choice:", r.returncode == 0 and len(wv) == 1
+              and wv[0]["key"].startswith(f"choice:{_CHOICE_MAIN}:"), f"rc={r.returncode} {r.stderr[-300:]} {wv}")
+        ev = _ck_gov(root, gate="lint-new", kind="waived")
+        check("S8 放行事件記下那次用的範圍 diff", len(ev) == 1 and ev[0].get("diff") == "4b825dc..HEAD" and ev[0].get("scope") == "choice-kill",
+              str(ev)[:400])
+        r = waive(f"choice:{_ck_loc(2)}", "--note", note)
+        ev2 = [e for e in _ck_gov(root, gate="lint-new", kind="waived")]
+        check("S8 沒帶 --diff 的放行事件不帶 diff 欄(帶 --diff 才記)", all("diff" not in e for e in ev2[1:]), str(ev2)[:400])
+        for args, why in ((("tq/skip-added:x", "--diff", "a..b", "--note", "這條是誤報理由寫滿十個字"), "只給選擇點"),
+                          (("--list", "--diff", "a..b"), "只給選擇點"), (("--all", "--ack", "--diff", "a..b"), "只給選擇點"),
+                          (("--all", "--diff", "a..b"), "只給選擇點"), (("abc", "--ack", "--diff", "a..b"), "只給選擇點")):
+            r = waive(*args)
+            check(f"S8 lint-waive {' '.join(args[:2])} 帶 --diff → rc 2、說明只給選擇點放行用", r.returncode == 2 and why in r.stderr,
+                  f"rc={r.returncode} {r.stderr[-300:]}")
+    finally:
+        _ck_cleanup(root, fake)
 
 
 _CK_POINT_CLAUSE = "當使用者連續輸入,搜尋結果 應 只顯示最後一次查詢的結果"
