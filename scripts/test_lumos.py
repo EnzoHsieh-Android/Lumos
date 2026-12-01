@@ -145549,7 +145549,7 @@ def t_lint_waive_choice_with_diff_on_main():
         check("S8 主線上帶 --diff 4b825dc..HEAD → rc 0、放行檔多一筆 choice:", r.returncode == 0 and len(wv) == 1
               and wv[0]["key"].startswith(f"choice:{_CHOICE_MAIN}:"), f"rc={r.returncode} {r.stderr[-300:]} {wv}")
         ev = _ck_gov(root, gate="lint-new", kind="waived")
-        check("S8 放行事件記下那次用的範圍 diff", len(ev) == 1 and ev[0].get("diff") == "4b825dc..HEAD" and ev[0].get("scope") == "choice-kill",
+        check("S8 放行事件記下那次用的範圍 diff", len(ev) == 1 and ev[0].get("diff_range") == "4b825dc..HEAD" and ev[0].get("scope") == "choice-kill",
               str(ev)[:400])
         r = waive(f"choice:{_ck_loc(2)}", "--note", note)
         ev2 = [e for e in _ck_gov(root, gate="lint-new", kind="waived")]
