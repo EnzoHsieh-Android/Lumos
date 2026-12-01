@@ -50961,6 +50961,23 @@ def t_roster_flat_without_auditor_skipped():
     for key in ("看不出", "沒帶模型尾碼", "真兼任", "命名歧義"):
         ln = next((x for x in rl if "[roster]" in x and key in x), None)
         check(f"E4 roster「{key}」那行:有印、沒有原始 ESC、席名印成 \\u001b", ln is not None and "\x1b" not in ln and "\\u001b" in ln, repr(r2.stdout[:900]))
+    # 代碼審 r4 S1:派工快照檔名、編排者欄位帶 ESC → 印前 _kill_esc
+    L3 = "code-fx2-esc2"
+    with open(vault.parent / ".canary-log.jsonl", "a", encoding="utf-8") as f:
+        f.write(_j.dumps({"ts": "2026-08-18T10:00:00+08:00", "kind": "none", "loop": L3, "round": "r1", "severity": "minor", "auditor": "lens1-sonnet",
+                          "tier": "standard", "note": "r1", "orchestrator": "co\x1b[31mdex"}, ensure_ascii=False) + "\n")
+    disp(L3, "r1-dispatch.json", {"round": "r1", "seats": [{"auditor": "lens1-sonnet"}]})
+    disp(L3, "r1-dispatch-\x1b[2J.json", {"round": "r1", "note": "x"})
+    (repo / "governance" / "review-reports" / L3 / "r1-dispatch-\x1b[3J.json").write_text("{壞掉", encoding="utf-8")   # 壞 JSON 那條提醒路
+    r3 = run(vault, "loop", "status", L3, "--disposal", "--spec", str(spec), "--repo", str(repo), "--roster")
+    rl3 = r3.stdout.splitlines()
+    for tag in ("[2J", "[3J"):
+        ln = next((x for x in rl3 if "[roster]" in x and "跳過不算" in x and tag in x), None)
+        check(f"S1 roster「跳過不算」那行(派工快照檔名帶 ESC{tag}):有印、沒有原始 ESC、印成 \\u001b", ln is not None and "\x1b" not in ln and "\\u001b" in ln,
+              repr(r3.stdout[:700]))
+    # 編排者欄位只認白名單(LOOP_ORCHESTRATORS),帶 ESC 的值根本不會被讀成編排者:那一行的 _kill_esc 是多一層保險,這裡釘住前提
+    ln = next((x for x in rl3 if "[roster]" in x and "編排者" in x), None)
+    check("S1 編排者欄位帶 ESC → 不被認成編排者(白名單)、那行沒有原始 ESC", ln is not None and "帳面沒記" in ln and "\x1b" not in ln, repr(r3.stdout[:700]))
     t9, dp9 = _fx2_seat_dir({"round": "r2", "auditor": "orch", "seats": {"x": 1}}, {})
     rc9, _o9, so9, se9 = _fx2_seat(t9, _fx2_report(t9, "r2-orch.md"), dp9)
     check("C1 同一份 {auditor, seats: 物件} 給 seat-check → rc2(seats 不是陣列,不論頂層有沒有 auditor)", rc9 == 2 and "seats" in se9, f"{rc9} {se9[-200:]}")
@@ -51039,31 +51056,35 @@ def t_seat_check_lone_surrogate():
     rc, so, se = sc(t, rep, dp, "--seat", "\udc80s", "--ledger", str(led), as_json=True)
     out = _j.loads(so) if rc == 0 else {}
     check("G1 字串欄位含孤立代理字元(--json、--ledger)→ rc0、沒有 traceback、JSON 讀回來是原字串", rc == 0 and "Traceback" not in se
-          and out.get("seat") == "\udc80s" and out.get("lens") == "\udc80L" and out.get("round") == "\udc80r" and so.isascii(), f"{rc} {se[-200:]} {so[-200:]}")
+          and out.get("seat") == "\udc80s" and out.get("lens") == "\udc80L" and out.get("round") == "\udc80r", f"{rc} {se[-200:]} {so[-200:]}")
+    check("A1 --json 中文照原樣(不用 ensure_ascii)、孤立代理字元跳脫成 \\udc80、單行", "這句話在任何材料裡都找不到來源" in so and "\\udc80s" in so
+          and so.strip().count("\n") == 0, so[-300:])
     rc, so, se = sc(t, rep, dp, "--seat", "\udc80s", "--ledger", str(led))
     check("G1 同上文字輸出 → rc0、席名印跳脫後的 \\udc80s", rc == 0 and "Traceback" not in se and "\\udc80s" in so, f"{rc} {se[-200:]}")
     text, rows = ledger_rows(led)
     check("G1 帳檔兩筆、每行合法 JSON、讀回來 seat 與 round 是原字串、全是 ASCII", len(rows) == 2 and all(r and r["seat"] == "\udc80s" and r["round"] == "\udc80r"
-          for r in rows) and text.isascii(), text[:300])
+          for r in rows) and "這句話在任何材料裡都找不到來源" in text and "\\udc80s" in text, text[:300])
     # ② round、seat 是陣列、lens 是物件,值裡有孤立代理字元與 U+2028(扁平派工單、最外層材料)
-    D2 = {"round": ["\udc80r", "a\u2028b"], "seat": ["\udc80s"], "lens": {"k": "\udc80L\u2028"}, "materials": ["a.patch"]}
+    D2 = {"round": ["\udc80r", "a\u2028b"], "seat": ["\udc80s"], "lens": {"k": "\udc80L\u2028\x1b\x85"}, "materials": ["a.patch"]}
     t2, dp2 = _fx2_seat_dir(_j.dumps(D2), {"a.patch": "甲材料的內容。\n"})
     led2 = t2 / "oos2.jsonl"
     rep2 = _fx2_report(t2, "r2-zz.md", oos)
     rc, so, se = sc(t2, rep2, dp2, "--ledger", str(led2), as_json=True)
     out = _j.loads(so) if rc == 0 else {}
     check("G1 陣列與物件裡的孤立代理字元、U+2028(--json)→ rc0、讀回來不失真", rc == 0 and "Traceback" not in se and out.get("round") == ["\udc80r", "a\u2028b"]
-          and out.get("lens") == {"k": "\udc80L\u2028"} and out.get("seat") == ["\udc80s"], f"{rc} {se[-200:]} {so[-200:]}")
+          and out.get("lens") == {"k": "\udc80L\u2028\x1b\x85"} and out.get("seat") == ["\udc80s"], f"{rc} {se[-200:]} {so[-200:]}")
+    check("A1 巢狀值裡的 U+2028、ESC、U+0085 在 --json 原文裡都是跳脫後的樣子、中文照原樣", "\u2028" not in so and "\x1b" not in so and "\x85" not in so
+          and "\\u2028" in so and "這句話在任何材料裡都找不到來源" in so, repr(so[-300:]))
     text, rows = ledger_rows(led2)
-    check("G1 同上帳檔:splitlines 讀也是一行一筆(U+2028 不拆行)、每行合法 JSON、讀回來不失真", len(rows) == 1 and rows[0]
-          and rows[0]["round"] == ["\udc80r", "a\u2028b"] and rows[0]["seat"] == ["\udc80s"], text[:300])
+    check("G1 同上帳檔:splitlines 讀也是一行一筆(U+2028 不拆行)、每行合法 JSON、讀回來不失真、中文照原樣", len(rows) == 1 and rows[0]
+          and rows[0]["round"] == ["\udc80r", "a\u2028b"] and rows[0]["seat"] == ["\udc80s"] and "這句話在任何材料裡都找不到來源" in text, text[:300])
     rc, so, se = sc(t2, rep2, dp2)
     check("G1 同上文字輸出 → rc0、沒有 traceback", rc == 0 and "Traceback" not in se, f"{rc} {se[-200:]}")
     # ③ vacuous:沒列材料、seat 是含孤立代理字元的陣列
-    t3, dp3 = _fx2_seat_dir(_j.dumps({"seat": ["\udc80s"], "round": "r2\u2028"}), {})
+    t3, dp3 = _fx2_seat_dir(_j.dumps({"seat": ["\udc80s"], "round": "r2\u2028中"}), {})
     rc, so, se = sc(t3, _fx2_report(t3, "r2-zz.md"), dp3, as_json=True)
-    check("G1 vacuous 的 --json(seat 陣列含孤立代理字元)→ rc0、讀回來不失真", rc == 0 and "Traceback" not in se and _j.loads(so).get("seat") == ["\udc80s"]
-          and so.strip().count("\n") == 0, f"{rc} {se[-200:]} {so[-200:]}")
+    check("G1 vacuous 的 --json(seat 陣列含孤立代理字元)→ rc0、單行、讀回來不失真、中文照原樣", rc == 0 and "Traceback" not in se
+          and _j.loads(so).get("seat") == ["\udc80s"] and so.strip().count("\n") == 0 and "中" in so, f"{rc} {se[-200:]} {so[-200:]}")
     # ④ 文字輸出每一行各自有外來字串:原始 ESC 都不能出現
     E = "\x1b[31m"
     t4, dp4 = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "s" + E, "materials": ["m" + E + ".patch", "gone" + E + ".patch"]}]}),
@@ -51116,6 +51137,21 @@ def t_seat_check_lone_surrogate():
         del m.open
     check("G1 寫帳失敗的擋下訊息(例外訊息本身帶 ESC)→ rc2、沒有原始 ESC、印成 \\u001b", rc == 2 and "\x1b" not in err.getvalue()
           and "\\u001b" in err.getvalue(), repr(err.getvalue()[-300:]))
+    # A2:文字出口帶 hidden、wide(同 _secinv_show、_lens_visible):零寬、看不見的填充字、超出 BMP 的格式字元都印成看得見的跳脫
+    for ch, want in (("\u200b", "\\u200b"), ("\u3164", "\\u3164"), ("\U000e0041", "\\U000e0041")):
+        th, dh = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "s" + ch, "materials": ["a.patch"]}]}), {"a.patch": "甲\n"})
+        rc, so, se = sc(th, _fx2_report(th, "r2-zz.md"), dh, "--seat", "s" + ch)
+        check(f"A2 席名含 {want}(文字輸出)→ 看得到 {want}、沒有原字元", rc == 0 and want in so and ch not in so, repr(so[-200:]))
+    # E1:材料是 FIFO(或裝置檔)→ 當成讀不到、不卡住
+    tf, df = _fx2_seat_dir(_j.dumps({"round": "r2", "seats": [{"seat": "x", "materials": ["pipe.patch"]}]}), {})
+    _os_mod.mkfifo(str(tf / "pipe.patch"))
+    try:
+        rc, so, se = sc(tf, _fx2_report(tf, "r2-x.md"), df, as_json=True)
+        out = _j.loads(so) if rc == 0 else {}
+        ok = rc == 0 and out.get("unreadable") == ["pipe.patch"]
+    except subprocess.TimeoutExpired:
+        ok, so = False, "卡住逾時"
+    check("E1 材料是 FIFO → 當成讀不到(unreadable)、不卡住", ok, so[-300:])
     # ⑥ 材料路徑含孤立代理字元照收
     for disp in ({"round": "r2", "seats": [{"seat": "a", "materials": ["\udc80x"]}]}, {"materials": ["\udc80x"]}):
         tt, dd = _fx2_seat_dir(_j.dumps(disp), {})
@@ -79690,6 +79726,11 @@ def t_small_change_skips_vendored():
     root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo}, {"app/Foo.kt": foo2, "scripts/hooks/a\tb.py": "x = 1\n"}])
     bad = _fx2_sc(root, f"{a}..{b}")
     check("E3 新增 scripts/hooks/a<TAB>b.py → 點名裁判檔", any("裁判檔" in x and "a\tb.py" in x for x in bad), bad)
+    # 代碼審 r4 E2:-z 解析不對路徑 strip、不把 \r 轉成 \n(檔名前後空白、含 \r 的檔名原樣回來)
+    root, (a, b) = _fx2_sc_repo([{"app/Foo.kt": foo}, {"app/ Sp.kt ": "x\n", "app/c\rr.kt": "y\n", "app/Foo.kt": foo2}])
+    files, _w = _load_lumos_inproc()._sc_changed_files(root, f"{a}..{b}", "docs/x-knowledge")
+    got = sorted(f[0] for f in (files or []))
+    check("E2 _sc_changed_files:檔名前後空白、含 \\r 的原樣回來", got == sorted(["app/ Sp.kt ", "app/c\rr.kt", "app/Foo.kt"]), got)
 
 
 def t_small_change_vendored_state_once():

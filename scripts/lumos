@@ -16636,14 +16636,15 @@ def _sc_changed_files(rr, git_range, vrel):
     用 -z:改名印成 la\tld\t\0舊\0新\0 各自完整欄位(r3 架構席:repo 慣例是 -z + 欄位,不自刻正則解 {a => b};r2 通才席:純改名的大檔不算重寫)。
     帳本/卷證/筆記不算程式改動;★從程式目錄搬進卷證目錄的不豁免★(r3 通才席:路徑前綴是內容無關的過濾器,搬進去就能躲掉四維度)。"""
     try:
-        r = subprocess.run(["git", "-C", str(rr), "-c", "core.quotePath=false", "diff", "--numstat", "-z", git_range, "--"], capture_output=True, text=True, errors="replace")
+        r = subprocess.run(["git", "-C", str(rr), "-c", "core.quotePath=false", "diff", "--numstat", "-z", git_range, "--"], capture_output=True)
     except OSError as e:
         return None, f"算不出改動量({e})"
     if r.returncode != 0:
         return None, f"範圍 {git_range} 算不出來"
     def _bk(x):
         return x in _BOOKKEEPING_FILES or x.startswith(_BOOKKEEPING_DIRS) or (vrel and x.startswith(vrel + "/"))
-    files, toks, i = [], r.stdout.split("\0"), 0
+    # 讀位元組再解碼:text=True 會把檔名裡的 \r 轉成 \n(代碼審 r4 E2)
+    files, toks, i = [], r.stdout.decode("utf-8", errors="replace").split("\0"), 0
     while i < len(toks):
         t = toks[i]
         i += 1
@@ -16658,7 +16659,7 @@ def _sc_changed_files(rr, git_range, vrel):
             i += 2
         else:
             continue
-        path, old = nfc(path.strip()), nfc(old.strip())
+        path, old = nfc(path), nfc(old)      # 路徑不 strip:-z 模式路徑原樣,前後空白是檔名的一部分(代碼審 r4 E2)
         if _bk(path) and _bk(old):
             continue
         binary = not (la.isdigit() and ld.isdigit())   # numstat 對二進位檔印 -\t-:算不出量(r1 通才席:記成 0 會讓相對量恆過)
@@ -23012,7 +23013,7 @@ def _roster_dispatch_entries(loop_dir, rid):
         try:
             obj = _json.loads(f.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, ValueError, RecursionError):   # 超深巢狀併進壞損(代碼審 r2 E2)
-            print(f"[roster] 提醒:派工快照 {f.name} 壞掉或格式不對,跳過不算")
+            print(f"[roster] 提醒:派工快照 {_kill_esc(f.name)} 壞掉或格式不對,跳過不算")
             skipped += 1
             continue
         elems, kind, _err = _dispatch_seat_elems(obj)
@@ -23021,7 +23022,7 @@ def _roster_dispatch_entries(loop_dir, rid):
             elems, kind = [obj], "flat"
         # 扁平而沒有 auditor 欄:照主線舊行為跳過(不算成無名席灌高實派數);auditor 欄在但不是字串的照算、進 unknown 桶
         if elems is None or (kind == "flat" and "auditor" not in obj):
-            print(f"[roster] 提醒:派工快照 {f.name} 壞掉或格式不對,跳過不算")
+            print(f"[roster] 提醒:派工快照 {_kill_esc(f.name)} 壞掉或格式不對,跳過不算")
             skipped += 1
             continue
         for e in elems:
@@ -39872,7 +39873,7 @@ def _seat_check_materials(value, label):
         if not isinstance(mp, str) or not mp or "\x00" in mp:
             raise ValueError(f"{label}[{i}] 必須是非空且不含 NUL 的路徑字串")
         try:
-            os.fsencode(mp)     # 能由 surrogateescape 編回位元組的路徑照收(Projects/異常派工單回報輸入錯誤_計劃);組進輸出前由 cmd_seat_check 用 _kill_esc 跳脫
+            os.fsencode(mp)     # 能由 surrogateescape 編回位元組的路徑照收(Projects/異常派工單回報輸入錯誤_計劃);輸出時在寫出點統一編碼(見 cmd_seat_check)
         except UnicodeEncodeError as error:
             raise ValueError(f"{label}[{i}] 路徑無法使用目前的檔案系統編碼") from error
     return value
@@ -39910,9 +39911,9 @@ def _seat_check_pick(elems, seat, stem, rnd):
 
 
 def _seat_check_line(line, stream=None):
-    """seat-check 的文字寫出點:整行 _kill_esc 再印(外來字串裡的孤立代理字元、控制字元、U+2028 都成看得見的 \\uXXXX,不崩也不改終端)。
+    """seat-check 的文字寫出點:整行 _kill_esc(hidden、wide)再印(外來字串裡的孤立代理字元、控制字元、U+2028 都成看得見的 \\uXXXX,不崩也不改終端)。
     cmd_seat_check 所有帶外來字串的文字 print(含 stderr 擋下訊息)都走這支(代碼審 r3)。"""
-    print(_kill_esc(line), file=stream or sys.stdout)
+    print(_kill_esc(line, hidden=True, wide=True), file=stream or sys.stdout)   # 同家族 _secinv_show、_lens_visible 的出口參數(代碼審 r4 A2)
 
 
 def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
@@ -39925,7 +39926,7 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
       只驗引句錨定,不碰 file:line 證據;引句出界才記越界)
     - materials 為空 → vacuous 豁免(不判兩類)
     觀測 rc0(不擋,升閘須另過 loop);輸入壞損與挑不到席 rc2 fail loud。外來字串在三個寫出點統一編碼:--json 與 --ledger 用
-    json.dumps 預設 ensure_ascii,文字輸出(含 stderr)走 _seat_check_line 整行 _kill_esc。--ledger 時 out_of_scope
+    _json_text_escaped(單行、中文照原樣),文字輸出(含 stderr)走 _seat_check_line 整行 _kill_esc(hidden、wide)。--ledger 時 out_of_scope
     逐條 append {round,seat,quote,reason}(越界另記一本、不進收斂帳)。
     ★每席材料(Projects/實驗回饋小修第二批_計劃 範圍 2)★:派工單形狀走 _dispatch_seat_elems(seats 陣列優先);
     挑材料:①--seat 對上恰好一席 → 那席的(沒列退回最外層);②最外層有材料 → 用最外層,報告檔名又完全等於 <round>-<名> 恰好一席時併上那席的;
@@ -39968,8 +39969,9 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
         _seat_check_line(f"擋下:審查報告或派工單讀不到: {e}", sys.stderr)
         return 2
     # ★三個寫出點統一編碼,不逐欄位跳脫★(代碼審 r3 換形狀:r1 只包 stdout、r2 逐欄位 _kill_esc 只認字串,每輪被新欄位或陣列、物件打穿):
-    # out 裡的值保留原樣(判斷也用原字串);--json 與 --ledger 用 json.dumps 預設 ensure_ascii(巢狀容器裡的孤立代理字元、U+2028、控制字元
-    # 一律成 \uXXXX,讀回來不失真、帳檔一行一筆),文字輸出(含 stderr 擋下訊息)走 _seat_check_line 整行 _kill_esc 再印。
+    # out 裡的值保留原樣(判斷也用原字串);--json 與 --ledger 用專案既有的 _json_text_escaped(單行;中文照原樣,巢狀容器裡的孤立代理字元、
+    # U+2028/2029、U+0085、控制字元、雙向與零寬字元成 \uXXXX,讀回來不失真、帳檔一行一筆;代碼審 r4 A1 不用 ensure_ascii),
+    # 文字輸出(含 stderr 擋下訊息)走 _seat_check_line 整行 _kill_esc(hidden、wide)再印。
     lens_src = chosen if chosen is not None and "lens" in chosen else top
     out = {"report": str(report), "round": rnd, "seat": seat_used if seat_used is not None else top.get("seat"),
            "lens": lens_src.get("lens"), "seat_used": seat_used, "unreported": [], "out_of_scope": [], "vacuous": False,
@@ -39977,7 +39979,7 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
     if not materials:
         out["vacuous"] = True
         if as_json:
-            print(json.dumps(out))
+            print(_json_text_escaped(out, indent=None))
         else:
             print("seat-check: 派工單沒列任何要查的材料,沒東西可對(vacuous 豁免,不判漏查或出界)")
         return 0
@@ -39988,6 +39990,8 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
         mat_texts[mp] = None
         for c in cands:
             try:
+                if not c.is_file():      # FIFO、裝置檔、目錄當成讀不到,不卡住(代碼審 r4 E1)
+                    continue
                 mat_texts[mp] = _quote_norm(c.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError):
                 continue
@@ -40017,13 +40021,13 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
         try:
             with open(ledger, "a", encoding="utf-8") as f:
                 for q in out["out_of_scope"]:
-                    f.write(json.dumps({"round": out["round"], "seat": out["seat"],
-                                        "quote": q, "reason": "引句錨不進任何派工 material"}) + "\n")
+                    f.write(_json_text_escaped({"round": out["round"], "seat": out["seat"],
+                                                "quote": q, "reason": "引句錨不進任何派工 material"}, indent=None) + "\n")
         except OSError as e:
             _seat_check_line(f"擋下:出界引句的記錄寫不進去: {e}", sys.stderr)
             return 2
     if as_json:
-        print(json.dumps(out))
+        print(_json_text_escaped(out, indent=None))
     else:
         used = f";用席 {seat_used[:80]} 的材料" if seat_used is not None else ""
         _seat_check_line(f"seat-check {Path(report).name}: 派工要查但報告沒碰 unreported {len(out['unreported'])}"
