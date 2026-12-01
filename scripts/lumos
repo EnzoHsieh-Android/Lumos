@@ -16704,11 +16704,11 @@ def _sc_churn(rr, git_range, files):
     return bad
 
 
-def _sc_judge(rr, files, git_range=None):
+def _sc_judge(rr, files, git_range=None, states=None):
     """歷史維度的裁判檔(錨點清單/scripts/hooks/)→ 沒過的原因清單。吃沒濾過工具副本的清單(Projects/實驗回饋小修第二批_計劃 範圍 1):
     只豁免「這次才新增的原封不動工具副本」——終點原封不動(_vendored_state 終點的第一個集合)而且起點那一版沒有這支檔(不在起點的第二個集合;
     起點是空樹時一支都沒有)。換掉、改過、刪掉的工具 hook 與錨點檔、沒有指紋清單的舊安裝第一次更新(起點有那支檔)照舊點名;
-    工具鏈本體不豁免(那裡 scripts/hooks 是產品)。git_range 沒給就不豁免。"""
+    工具鏈本體不豁免(那裡 scripts/hooks 是產品)。git_range 沒給就不豁免。states:_vendored_range_states 已算好的就沿用(不重算)。"""
     anchors = set()
     try:   # 錨點清單走既有路徑常數與解析寫法(r1 架構席)
         import json as _j
@@ -16716,21 +16716,21 @@ def _sc_judge(rr, files, git_range=None):
     except (OSError, ValueError, AttributeError):
         pass
     judge = [f[0] for f in files if f[0] in anchors or f[0].startswith("scripts/hooks/")]
-    if judge and git_range and not _is_toolchain_repo(rr):
-        start, end = _diff_range_ends(rr, git_range)
-        new_intact = _vendored_state(rr, end)[0] - (_vendored_state(rr, start)[1] if start else frozenset())
+    if judge and git_range and not _is_toolchain_repo(rr) and _vendored_has_names(judge):
+        (_is, present_start), (intact_end, _pe) = states or _vendored_range_states(rr, git_range)
+        new_intact = intact_end - present_start
         judge = [p for p in judge if p not in new_intact]
     return ["歷史:碰到裁判檔(hook/錨點):" + "、".join(judge[:5])] if judge else []
 
 
-def _sc_history(env, rr, files, links, git_range=None, all_files=None):
+def _sc_history(env, rr, files, links, git_range=None, all_files=None, states=None):
     """歷史:落點掛 risk/ 標籤、碰到裁判檔(_sc_judge,吃 all_files=沒濾過工具副本的清單,沒給就用 files)、近 N 天逃逸帳有同落點的列。"""
     C, bad = _SMALL_CHANGE, []
     for lk in links:
         hn = env.notes.get(lk + ".md") or env.notes.get(lk)
         if hn is not None and any(str(t).startswith("risk/") for t in as_list(hn.fields.get("tags"))):
             bad.append(f"歷史:落點 {lk} 掛了風險標籤,不算小改動")
-    bad += _sc_judge(rr, files if all_files is None else all_files, git_range)
+    bad += _sc_judge(rr, files if all_files is None else all_files, git_range, states)
     import datetime as _dt
     cutoff_str = (_dt.datetime.now().astimezone() - _dt.timedelta(days=C["escape_days"])).isoformat()
     cutoff_key = _loop_ts_key(cutoff_str)
@@ -16760,14 +16760,17 @@ def _small_change_check(env, rr, git_range, prel, note):
     # 原封不動的工具副本(_vendored_skip)不算這次改動:擴散、相對量、歷史的落點兩項吃濾過的 own;只看新路徑(從工具檔改名成自己的檔,
     # 舊路徑是工具檔,看舊路徑會讓自己的程式躲過)。裁判檔吃沒濾過的 files,而且在「濾完是空的」之前判:只刪掉工具 hook 照舊點名
     # (Projects/實驗回饋小修第二批_計劃 範圍 1)。
-    skip = _vendored_skip(rr, git_range) if any(f[0] in _VENDORED_ALL for f in files) else frozenset()   # 沒有工具檔名就不跑 git show
+    # 工具副本狀態同一段範圍只算一次(改動裡有工具檔名才算),工具副本清單與裁判檔判斷共用(代碼審 r1 R1)
+    paths = [f[0] for f in files]
+    states = _vendored_range_states(rr, git_range) if _vendored_has_names(paths) and not _is_toolchain_repo(rr) else None
+    skip = _vendored_skip(rr, git_range, paths=paths, states=states)
     own = [f for f in files if f[0] not in skip]
     if not own:
-        return _sc_judge(rr, files, git_range)
+        return _sc_judge(rr, files, git_range, states)
     links = _plan_system_links(note)
     base = _range_base(rr, git_range)
     bad = (_sc_diffusion(env, rr, own, links, base) + _sc_churn(rr, git_range, own)
-           + _sc_history(env, rr, own, links, git_range, all_files=files))
+           + _sc_history(env, rr, own, links, git_range, all_files=files, states=states))
     try:
         ptxt = (env.vault / prel).read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
@@ -22982,18 +22985,19 @@ def _roster_family(auditor, orchestrator="claude"):
 
 
 def _dispatch_seat_elems(obj):
-    """派工單形狀(loop status --roster 與 seat-check 共用,Projects/實驗回饋小修第二批_計劃 範圍 2)→ (每席的元素串列, 錯誤或 None)。
-    物件帶 seats(不是 null)→ 要是陣列、每個元素一席(★seats 優先於頂層 auditor★:卷證有兩者並存的、頂層 auditor 是編排者名);
-    頂層陣列 → 每個元素一席;其他物件 → 整份算一席(扁平)。只切出每席的元素,不取名(roster 取 auditor,seat-check 取三欄)。"""
+    """派工單形狀(loop status --roster 與 seat-check 共用,Projects/實驗回饋小修第二批_計劃 範圍 2)→ (每席的元素串列, 形狀種類, 錯誤或 None)。
+    物件帶 seats(不是 null)→ 要是陣列、每個元素一席,種類 seats(★seats 優先於頂層 auditor★:卷證有兩者並存的、頂層 auditor 是編排者名);
+    頂層陣列 → 每個元素一席,種類 list;其他物件 → 整份算一席,種類 flat。只切出每席的元素,不取名(roster 取 auditor,seat-check 取三欄);
+    roster 依種類另判:flat 而沒有 auditor 的(只寫 seat、materials 的舊派工單、附註檔)照舊跳過不算(代碼審 r1 C1/E1)。"""
     if isinstance(obj, dict) and obj.get("seats") is not None:
         if not isinstance(obj["seats"], list):
-            return None, "seats 必須是陣列"
-        return obj["seats"], None
+            return None, None, "seats 必須是陣列"
+        return obj["seats"], "seats", None
     if isinstance(obj, list):
-        return obj, None
+        return obj, "list", None
     if isinstance(obj, dict):
-        return [obj], None
-    return None, "dispatch 必須是 JSON 物件或陣列"
+        return [obj], "flat", None
+    return None, None, "dispatch 必須是 JSON 物件或陣列"
 
 
 def _roster_dispatch_entries(loop_dir, rid):
@@ -23008,8 +23012,9 @@ def _roster_dispatch_entries(loop_dir, rid):
             print(f"[roster] 提醒:派工快照 {f.name} 壞掉或格式不對,跳過不算")
             skipped += 1
             continue
-        elems, _err = _dispatch_seat_elems(obj)
-        if elems is None:
+        elems, kind, _err = _dispatch_seat_elems(obj)
+        # 扁平而沒有 auditor 欄:照主線舊行為跳過(不算成無名席灌高實派數);auditor 欄在但不是字串的照算、進 unknown 桶
+        if elems is None or (kind == "flat" and "auditor" not in obj):
             print(f"[roster] 提醒:派工快照 {f.name} 壞掉或格式不對,跳過不算")
             skipped += 1
             continue
@@ -36502,14 +36507,27 @@ def _is_toolchain_repo(root):
         return False
 
 
-def _vendored_skip(root, diff_range):
+def _vendored_range_states(root, diff_range):
+    """一段範圍起點、終點兩份 _vendored_state → ((起點原封不動, 起點存在), (終點原封不動, 終點存在))。每支工具檔各跑一次 git show,
+    同一段範圍只該算一次:_vendored_skip 與小改動閘的裁判檔判斷共用這兩份(代碼審 r1 R1)。沒有起點(單一版本)時起點兩個集合都空。"""
+    start, end = _diff_range_ends(root, diff_range)
+    return (_vendored_state(root, start) if start else (frozenset(), frozenset())), _vendored_state(root, end)
+
+
+def _vendored_has_names(paths):
+    """改動路徑清單裡有沒有工具檔名(照 _posix_norm 正規化後比 _VENDORED_ALL)。沒有就不必算工具副本狀態。"""
+    return any(_posix_norm(p) in _VENDORED_ALL for p in paths)
+
+
+def _vendored_skip(root, diff_range, paths=None, states=None):
     """消費專案裡這段範圍要跳過的工具檔(工具鏈本體回空集合)。推送前分級與代碼審角色鏡頭共用這一支,見 _vendored_state:
-    終點上原封不動的工具檔;終點上已經刪掉、但起點時原封不動的(拆除工具鏈)也跳。"""
+    終點上原封不動的工具檔;終點上已經刪掉、但起點時原封不動的(拆除工具鏈)也跳。
+    paths(選填,改動的路徑清單):裡面沒有任何工具檔名就直接回空集合、不跑 git;states(選填):_vendored_range_states 已算好的兩份狀態。"""
     if _is_toolchain_repo(root):
         return frozenset()
-    _start, _end = _diff_range_ends(root, diff_range)
-    _intact_end, _present_end = _vendored_state(root, _end)
-    _intact_start = _vendored_state(root, _start)[0] if _start else frozenset()
+    if paths is not None and not _vendored_has_names(paths):
+        return frozenset()
+    (_intact_start, _present_start), (_intact_end, _present_end) = states or _vendored_range_states(root, diff_range)
     return _intact_end | (_intact_start - _present_end)
 
 
@@ -39848,7 +39866,7 @@ def _seat_check_materials(value, label):
         if not isinstance(mp, str) or not mp or "\x00" in mp:
             raise ValueError(f"{label}[{i}] 必須是非空且不含 NUL 的路徑字串")
         try:
-            os.fsencode(mp)
+            os.fsencode(mp)     # 能由 surrogateescape 編回位元組的路徑照收(Projects/異常派工單回報輸入錯誤_計劃);印出時的崩潰由 _seat_check_say 處理
         except UnicodeEncodeError as error:
             raise ValueError(f"{label}[{i}] 路徑無法使用目前的檔案系統編碼") from error
     return value
@@ -39859,6 +39877,10 @@ def _seat_check_names(elem):
     if not isinstance(elem, dict):
         return []
     return [elem[k] for k in ("seat", "auditor", "id") if isinstance(elem.get(k), str) and elem[k].strip()]
+
+
+class _SeatPickError(Exception):
+    """seat-check 挑不到要對的那一席(對上零席或不只一席)。專屬類別:別處冒出的 LookupError 不會被當成挑不到席吞掉(代碼審 r1 G4)。"""
 
 
 def _seat_check_pick(elems, seat, stem, rnd):
@@ -39881,6 +39903,15 @@ def _seat_check_pick(elems, seat, stem, rnd):
     return hit[0][0], hit[0][1], None
 
 
+def _seat_check_say(text, fallback=None):
+    """seat-check 印到 stdout:路徑、席名、引句裡的孤立代理字元在嚴格 UTF-8 的 stdout 會讓 print 丟例外(代碼審 r1 E2)。
+    印不出時改印 fallback(JSON 用 ensure_ascii 版,解回來字串不變),沒給就把印不出的字元換成 \\uXXXX。"""
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        print(fallback if fallback is not None else text.encode("utf-8", "backslashreplace").decode("utf-8"))
+
+
 def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
     """[S1 有講沒做對帳,2026-08-06](plan:Projects/驗證層自證三件_計劃;borrow evidra
     protocol_violation)。收貨第三道(前兩道=quote-check/refcheck 既有直用):
@@ -39901,7 +39932,7 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
     try:
         rtext = Path(report).read_text(encoding="utf-8")
         disp = json.loads(Path(dispatch).read_text(encoding="utf-8"))
-        elems, shape_err = _dispatch_seat_elems(disp)
+        elems, _kind, shape_err = _dispatch_seat_elems(disp)
         if shape_err:
             raise ValueError(shape_err)
         top = disp if isinstance(disp, dict) else {}
@@ -39910,7 +39941,7 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
         stem = Path(report).stem
         chosen, seat_used, why = _seat_check_pick(elems, seat, stem, rnd)
         if seat is not None and chosen is None:
-            raise LookupError(why)
+            raise _SeatPickError(why)
         if chosen is not None:
             seat_mats = _seat_check_materials(chosen.get("materials"), f"席 {seat_used} 的 materials")
         if seat is not None:
@@ -39922,9 +39953,9 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
         else:
             listed = [e for e in elems if isinstance(e, dict) and e.get("materials") not in (None, [])]
             if listed:
-                raise LookupError(why)
+                raise _SeatPickError(why)
             materials = []
-    except LookupError as e:
+    except _SeatPickError as e:
         names = [n for e2 in (elems or []) for n in _seat_check_names(e2)]
         print(f"擋下:挑不到要對的那一席——{_kill_esc(str(e))[:200]};派工單的席:"
               f"{'、'.join(_kill_esc(n)[:80] for n in names[:20]) or '(沒有席名)'};用 --seat <席名> 指定", file=sys.stderr)
@@ -39939,9 +39970,9 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
     if not materials:
         out["vacuous"] = True
         if as_json:
-            print(json.dumps(out, ensure_ascii=False))
+            _seat_check_say(json.dumps(out, ensure_ascii=False), json.dumps(out))
         else:
-            print("seat-check: 派工單沒列任何要查的材料,沒東西可對(vacuous 豁免,不判漏查或出界)")
+            _seat_check_say("seat-check: 派工單沒列任何要查的材料,沒東西可對(vacuous 豁免,不判漏查或出界)")
         return 0
     mat_texts = {}
     for mp in materials:
@@ -39986,19 +40017,19 @@ def cmd_seat_check(report, dispatch, ledger=None, as_json=False, seat=None):
             print(f"擋下:出界引句的記錄寫不進去: {e}", file=sys.stderr)
             return 2
     if as_json:
-        print(json.dumps(out, ensure_ascii=False))
+        _seat_check_say(json.dumps(out, ensure_ascii=False), json.dumps(out))
     else:
         used = f";用席 {_kill_esc(seat_used)[:80]} 的材料" if seat_used is not None else ""
-        print(f"seat-check {Path(report).name}: 派工要查但報告沒碰 unreported {len(out['unreported'])}"
+        _seat_check_say(f"seat-check {Path(report).name}: 派工要查但報告沒碰 unreported {len(out['unreported'])}"
               f" / 引句超出派工範圍 out_of_scope {len(out['out_of_scope'])}(派工材料 {len(materials)} 份{used};只觀測不擋)")
         for mp in out["unreported"]:
-            print(f"  ⚠ unreported: {mp}(派工單說要查這份,報告裡一個字都沒提到)")
+            _seat_check_say(f"  ⚠ unreported: {mp}(派工單說要查這份,報告裡一個字都沒提到)")
         for q in out["out_of_scope"]:
-            print(f"  ⚠ out_of_scope: 「{q[:50]}」(這句引言不在派工的任何一份材料裡{';已記進出界帳' if ledger else ''})")
+            _seat_check_say(f"  ⚠ out_of_scope: 「{q[:50]}」(這句引言不在派工的任何一份材料裡{';已記進出界帳' if ledger else ''})")
         if out["out_of_scope_skipped"]:
-            print(f"  ⚠ 讀不到的材料:{'、'.join(_kill_esc(x)[:120] for x in out['unreadable'])}(目前目錄與派工單目錄都讀不到)"
+            _seat_check_say(f"  ⚠ 讀不到的材料:{'、'.join(_kill_esc(x)[:120] for x in out['unreadable'])}(目前目錄與派工單目錄都讀不到)"
                   "——有材料讀不到,這次不判出界(引句可能出自讀不到的那份)")
-        print("  (這項只觀測不擋:看的是報告有沒有照派工單走,不評審查角度;引 file:line 當證據一律算合法)")
+        _seat_check_say("  (這項只觀測不擋:看的是報告有沒有照派工單走,不評審查角度;引 file:line 當證據一律算合法)")
     return 0
 
 
@@ -45808,7 +45839,9 @@ def _lint_new_verdict(repo_root, diff_range, deadline=None, worktree=False, sinc
     tip = _lens_full_sha(repo_root, head_ref) if head_ref else None
     start = None
     if base_ref:
-        start = _EMPTY_TREE_SHA if base_ref == _EMPTY_TREE_SHA else _lens_full_sha(repo_root, base_ref)
+        start = _range_start_sha(repo_root, base_ref)     # 認空樹縮寫(跟 test-guard、choice-points 同一支;代碼審 r1 A3)
+        if start == _EMPTY_TREE_SHA and base_ref != _EMPTY_TREE_SHA and head_ref:
+            base_ref, diff_range = start, f"{start}..{head_ref}"   # 縮寫 git 解不到:後面的 git diff 與取檔改用完整的空樹
     if not skip_env and tip and start:
         # 起點是空樹(新分支首推、CI 拿到全零的起點)時,「放寬前」改用跟主線的分岔點那一版
         _lint_new_relax(repo_root, start if start != _EMPTY_TREE_SHA else _tg_start(repo_root, start, tip, deadline), tip, cfg, out)
@@ -45943,8 +45976,8 @@ def _lint_new_tools(repo_root, diff_range, base_ref, head_ref, cfg, out, waivers
     # 兩路分開:程式碼檔走既有的「要不要掃」過濾;依賴宣告檔走自己的判斷
     # (那個過濾把 .json/.txt/.lock 整批當成非程式碼擋掉,依賴宣告檔大多是那幾種副檔名)
     # 原封不動的工具副本(_vendored_skip)不掃、也不進太大檢查(Projects/實驗回饋小修第二批_計劃 範圍 1;工具鏈本體回空集合)
-    # 改動裡有工具檔名才去算(_vendored_skip 每支工具檔各跑一次 git show,會吃掉檢查命令的時間預算)
-    vskip = _vendored_skip(repo_root, diff_range) if any(_posix_norm(a) in _VENDORED_ALL for a, _b in pairs_all) else frozenset()
+    # 帶改動路徑:沒有工具檔名就不跑 git show(每支工具檔一次,會吃掉檢查命令的時間預算)
+    vskip = _vendored_skip(repo_root, diff_range, paths=[a for a, _b in pairs_all])
     code_pairs = [(a, b) for (a, b) in pairs_all if _stack_changed_ok(a, skip=vskip, keep_test_ext=cfg["include_test_paths"])]
     dep_pairs = [(a, b) for (a, b) in pairs_all if _is_dep_manifest(a)]
     pairs = code_pairs + [x for x in dep_pairs if x not in code_pairs]
@@ -55859,7 +55892,9 @@ _TG_CONFIG_RANGE_RE = re.compile(r"\b(?:minSdk|maxSdk)\s*=")
 
 
 def _tg_config_range_skip(line):
-    """一行裡有 @Config( 而且它後面有整字 minSdk/maxSdk 接等號 → True(跳過候選)。"""
+    """一行裡有 @Config( 而且它後面有整字 minSdk/maxSdk 接等號 → True(跳過候選)。
+    已知邊界(逐行比,不跨行解析;Projects/實驗回饋小修第二批_計劃〈天花板〉3):跨多行寫的 `@Config(` 換行 `minSdk = 21)` 漏報;
+    同一行 `@Config(` 之後別處的 `val minSdk = 3`(例:`@Config(application = Foo::class) @Test fun d() { val minSdk = 3 }`)多報。"""
     m = _TG_CONFIG_OPEN_RE.search(line)
     return bool(m and _TG_CONFIG_RANGE_RE.search(line, m.end()))
 # 執行時才決定跳不跳的 assume:身分要帶那一行(條件改成永遠跳過也算新增)
@@ -79991,12 +80026,15 @@ def _choice_reach_cur(rr, at_sha, guard, new_sha_of, keys):
     return {k: fn(k[0], new_sha_of[k]) for k in keys if k in new_sha_of}
 
 
-def _choice_range(rr, diff, branch, rerun="帶 --diff <A..B>"):
+_CHOICE_WAIVE_RERUN = "帶 --diff <A..B> 指定範圍重跑:lumos lint-waive choice:<檔>:<行> --diff <A..B> --note …"
+
+
+def _choice_range(rr, diff, branch, rerun=None):
     """choice-points 的範圍 → (範圍字串, 被讀版本 sha, None) 或 (None, None, 原因)。給了 --diff:只收 A..B(_lens_range_ok)、兩端解得到提交,
     被讀版本是 B。沒給:跟推送前那一道同一套——頂端是 --branch 那條或目前分支,起點 _push_range_start(遠端舊值全零、遠端照
     _lens_default_remote);目前分支就是主線(_note_reread_mainline_names:main、master 或主線候選指到的那條)、頂端已在主線、
-    或算不出起點 → 原因(rc 2)。起點走 _range_start_sha(認空樹縮寫);rerun 是提示裡叫人重跑的寫法(預設 choice-points 的「帶 --diff <A..B>」,
-    lint-waive 傳自己的指令)。"""
+    或算不出起點 → 原因(rc 2)。起點走 _range_start_sha(認空樹縮寫);rerun 是提示裡叫人重跑的那半句(沒給=choice-points 原本的兩句一字不改,
+    lint-waive 傳 _CHOICE_WAIVE_RERUN,接在「就是主線——」與「<原因>;」後面都通順)。"""
     if diff is not None:
         ends = _lens_range_ok(diff)
         if ends is None:
@@ -80018,10 +80056,10 @@ def _choice_range(rr, diff, branch, rerun="帶 --diff <A..B>"):
     # 主線分支名走共用的 _note_reread_mainline_names(main、master 加主線候選實際指到的分支;遠端名可以帶斜線),不另寫一套
     # (代碼審 code-改動選擇點 r1 a1:原本自己切 symbolic-ref,遠端名 my/fork 時認不出 trunk 是主線)
     if name and name in _note_reread_mainline_names(rr, tip):
-        return None, None, f"目前分支 {_kill_esc(name)} 就是主線——要看哪一段改動,{rerun}"
+        return None, None, f"目前分支 {_kill_esc(name)} 就是主線——{rerun or '要看哪一段改動,帶 --diff <A..B>'}"
     start, why = _push_range_start(rr, "0" * len(tip), tip, remote, f"refs/heads/{name}" if name else None)
     if start is None:
-        return None, None, f"{why};{rerun} 指定要看的範圍"
+        return None, None, f"{why};{rerun or '帶 --diff <A..B> 指定要看的範圍'}"
     if start == _PUSH_START_UNKNOWN:
         return None, None, f"算不出範圍的起點({why})"
     return f"{start}..{tip}", tip, None
@@ -83150,7 +83188,7 @@ def _choice_waive_target(repo_root, loc, note, diff=None):
     if got is None:
         return _situation_rule_say(f"定位 {_kill_esc(str(loc))[:80]} 要寫成 choice:<檔>:<行>(行號是正整數)")
     rr = Path(repo_root)
-    rng, at_sha, why = _choice_range(rr, diff, None, rerun="帶 --diff <A..B> 重跑:lumos lint-waive choice:<檔>:<行> --diff <A..B> --note …")
+    rng, at_sha, why = _choice_range(rr, diff, None, rerun=_CHOICE_WAIVE_RERUN)
     if why:
         return _situation_rule_say(f"選擇點放行:{why}")
     tables, why, _missing = _choice_tables()
@@ -86724,7 +86762,7 @@ def main():
     p.add_argument("--auditor", dest="sv_auditor", required=True, metavar="席")
     p.add_argument("--repo", dest="sv_repo", default=".", help="repo root(預設 .)")
 
-    p = sub.add_parser("seat-check", help="[S1 有講沒做對帳] 席報告對 dispatch manifest:unreported/out_of_scope(vault-free;觀測恆 rc0/輸入壞損 rc2)")
+    p = sub.add_parser("seat-check", help="[S1 有講沒做對帳] 席報告對 dispatch manifest:unreported/out_of_scope(vault-free;觀測 rc0/輸入壞損與挑不到席 rc2)")
     p.add_argument("sc_report", metavar="席報告.md")
     p.add_argument("--dispatch", dest="sc_dispatch", required=True, metavar="rN-dispatch.json")
     p.add_argument("--ledger", dest="sc_ledger", default=None, metavar="out-of-scope.jsonl", help="越界帳(append;越界另記一本、不進收斂帳)")

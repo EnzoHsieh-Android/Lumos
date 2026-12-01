@@ -92,7 +92,7 @@ Agent tool、`model: sonnet`(升級條件單源見 design-loop 護欄:引句大�
 `rN-dispatch.json`(`{round,seat,lens,materials,auditor}`,與席報告同目錄同 commit))**:
 ①`lumos quote-check <席報告> --spec <該席工作副本>`(carrier 報告供 disposal gate 錨定條;其餘席 advisory)
 ②`lumos refcheck <席報告> --repo <root>`(finding 引的 file:line 機械驗存在/範圍——引了不實指涉當場現形)
-③`lumos seat-check <席報告> --dispatch <rN-dispatch.json> --ledger <out-of-scope.jsonl>`(有講沒做對帳,觀測恆 rc0)
+③`lumos seat-check <席報告> --dispatch <rN-dispatch.json> --ledger <out-of-scope.jsonl> [--seat <席名>]`(有講沒做對帳,觀測 rc0;輸入壞損與挑不到席 rc2——派工單是 `seats` 陣列而報告檔名不是 `<round>-<席名>` 時帶 `--seat`)
 > ⛔ `lumos mutate` 已退場(2026-08-26 建了沒人跑批次裁定:2026-08-08 裁死消費者後治理帳 0 次使用;指令與測試已拆,復活=有真消費者立案從 git 史撿回,詳 [[Projects/建了沒人跑批次裁定_計劃]])。
 
 ### 4 · 判讀 + 辯方
