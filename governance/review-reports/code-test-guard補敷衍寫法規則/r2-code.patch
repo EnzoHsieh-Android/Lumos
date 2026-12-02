@@ -1,0 +1,785 @@
+diff --git a/configs/ast-grep/kotlin-android/check.py b/configs/ast-grep/kotlin-android/check.py
+index 7726a29f5..e336fe090 100644
+--- a/configs/ast-grep/kotlin-android/check.py
++++ b/configs/ast-grep/kotlin-android/check.py
+@@ -710,20 +710,44 @@ def load_lumos():
+         spec = importlib.util.spec_from_loader(loader.name, loader)
+         mod = importlib.util.module_from_spec(spec)
+         loader.exec_module(mod)
+     except Exception as e:   # 別支檔,什麼都可能炸:變成一句原因
+         return None, f"載入 {path} 失敗({e.__class__.__name__}:{e})"
+     finally:
+         sys.dont_write_bytecode = prev
+     return mod, None
+ 
+ 
++# 通電批次「告警帶寫法=推送前 test-guard(`tq/<規則>`)」(Projects/test-guard補敷衍寫法規則_計劃 範圍 3):那條規則不在規則包、在 scripts/lumos
++# 的 test-guard;要借 scripts/lumos,所以照本檔慣例不放進 catalog_problems(複本測試沒有 scripts/lumos),由主流程帶 lumos= 呼叫。
++_TQ_WIRE_RE = re.compile(r"推送前 test-guard\(`?(tq/[\w-]+)`?\)")
++
++
++def tq_wiring_problems(text, rows, lumos=None):
++    """通電批次提到 test-guard 的列 → [(列編號或 <tq>, 原因)]:寫法要是「推送前 test-guard(`tq/<規則>`)」、規則 id 要在 _TG_WHY 裡。"""
++    if lumos is None:
++        lumos, why = load_lumos()
++        if lumos is None:
++            return [("<tq>", "要載入 scripts/lumos:" + why)]
++    known = getattr(lumos, "_TG_WHY", {})
++    out = []
++    for rid, c in rows.items():
++        batch = c[9]
++        if "test-guard" not in batch:
++            continue
++        ids = _TQ_WIRE_RE.findall(batch)
++        if not ids:
++            out.append((rid, "通電批次提到 test-guard,但不是「告警帶寫法=推送前 test-guard(`tq/<規則>`)」的寫法"))
++        out += [(rid, f"通電批次寫的 {i} 不在 scripts/lumos 的 _TG_WHY(test-guard 沒有這條規則)") for i in ids if i not in known]
++    return out
++
++
+ def _sit_first_pass(lm, segs, row, variant):
+     """這些段裡有沒有哪一行當 evidence 能過這個寫法的核對 → (段, 行號) 或 None;同時回第一句擋下的原因。"""
+     why = None
+     for sg in segs:
+         for ln in range(sg["start"], sg["end"] + 1):
+             ans = {"applies": True, "variant": variant, "evidence": f"{sg['file']}:{ln}"}
+             pr = lm._kt_sit_row_check(sg, row["id"], ans, row)
+             if pr is None:
+                 return (sg, ln), None
+             why = why or pr
+@@ -1900,20 +1924,21 @@ def check(sg):
+     if dup:
+         problems.append(("<pack>", "id 重複:" + ", ".join(dup)))
+     cat_ids, _cat_text = catalog_ids()
+     problems += message_problems(rules, cat_ids)
+     problems += catalog_problems(rules, sg=sg)
+     lumos, lumos_why = load_lumos()
+     problems += situation_sample_problems(lumos=lumos) if lumos else [("<situation>", "證據樣式自測要載入 scripts/lumos:" + lumos_why)]
+     cat_text = CATALOG.read_text(encoding="utf-8")
+     cat_rows = main_rows(cat_text)
+     problems += api_decision_problems(cat_text, cat_rows, lumos=lumos) if lumos else [("<api>", "要載入 scripts/lumos:" + lumos_why)]
++    problems += tq_wiring_problems(cat_text, cat_rows, lumos=lumos) if lumos else [("<tq>", "要載入 scripts/lumos:" + lumos_why)]
+     for d, cfg in CONFIGS:
+         want = sum(1 for r in rules if r["dir"] == d)
+         got, skipped = loaded_count(sg, cfg)
+         if got is None:
+             problems.append(("<pack>", f"{cfg} 讀不到載入條數(掃描逾時或 ast-grep 跑不起來)"))
+         elif got != want or skipped:
+             problems.append(("<pack>", f"{cfg} 載入 {got} 條(略過 {skipped}),規則檔裡有 {want} 個 id"))
+     by_id = {r["id"]: r for r in rules}
+     for cfg, rid in SARIF_PROBES:
+         want_dir = next(d for d, c in CONFIGS if c == cfg)
+@@ -2018,23 +2043,23 @@ def main(argv):
+         return 2
+     if "--catalog-only" in argv:
+         rules = load_rules()
+         lumos, why = load_lumos()
+         text = CATALOG.read_text(encoding="utf-8")
+         rows = main_rows(text)
+         # 選擇點規則樣本要真的 ast-grep(帶 --sg 用它,沒帶找 PATH);沒裝只印「沒檢查到」,不算型錄問題
+         sg_c = sg if sg and os.access(sg, os.X_OK) else (None if sg else shutil.which("ast-grep"))
+         if lumos:
+             probs = [*catalog_problems(rules, sg=sg_c), *situation_sample_problems(lumos=lumos), *api_decision_problems(text, rows, lumos=lumos),
+-                     *bad_snippet_reach_problems(text, rows, rules=rules, lumos=lumos)]
++                     *bad_snippet_reach_problems(text, rows, rules=rules, lumos=lumos), *tq_wiring_problems(text, rows, lumos=lumos)]
+         else:
+-            probs = [*catalog_problems(rules, sg=sg_c), ("<lumos>", "證據樣式自測、API 決策點與反查要載入 scripts/lumos:" + why)]
++            probs = [*catalog_problems(rules, sg=sg_c), ("<lumos>", "證據樣式自測、API 決策點、反查與 test-guard 接電要載入 scripts/lumos:" + why)]
+         if not sg_c:
+             print(f"選擇點規則樣本:沒檢查到(--sg 給的 {sg} 不能執行)" if sg else "選擇點規則樣本:沒檢查到(沒裝 ast-grep)")
+         for rid, why in probs:
+             print(f"{rid}: {why}")
+         print(f"型錄問題 {len(probs)} 個")
+         _print_unverified()
+         return 1 if probs else 0
+     sg = sg or shutil.which("ast-grep")   # 不退去找 sg:Linux 上 sg 是切換群組的系統工具
+     if not sg or not os.access(sg, os.X_OK):
+         print("找不到 ast-grep(帶 --sg <路徑>)", file=sys.stderr)
+diff --git a/configs/ast-grep/kotlin-android/rules-hints/testing.yml b/configs/ast-grep/kotlin-android/rules-hints/testing.yml
+index 424a75358..38d12aacd 100644
+--- a/configs/ast-grep/kotlin-android/rules-hints/testing.yml
++++ b/configs/ast-grep/kotlin-android/rules-hints/testing.yml
+@@ -56,28 +56,10 @@ rule:
+         has:
+           kind: annotation
+           regex: '^@Test\b'
+     - has:
+         kind: function_body
+         regex: '\b(co)?[vV]erify\w*\s*[({]'
+     - not:
+         has:
+           kind: function_body
+           regex: '\b(assert\w*|expect\w*|should\w*|awaitItem|awaitError|awaitComplete|check|checkNotNull|fail)\s*[({<]|\.should\w*'
+----
+-# T29
+-id: kt-test-no-assertion
+-language: kotlin
+-severity: hint
+-message: '[TEST-27]@Test 函式裡沒有任何斷言,永遠綠;改成至少一個 assertEquals/verify/awaitItem()'
+-files: ['**/src/test*/**', '**/src/androidTest*/**']
+-rule:
+-  kind: function_declaration
+-  has:
+-    kind: modifiers
+-    has:
+-      kind: annotation
+-      regex: '^@Test$'
+-  not:
+-    has:
+-      kind: function_body
+-      regex: '(?i)\b(assert\w*|(co)?verify\w*|expect\w*|should\w*|check|checkNotNull|require|requireNotNull|fail|await\w*)\s*[({<]|\.should\w*|\s(should|shouldBe|shouldNotBe|shouldThrow)\w*\s|\.test\s*[({]'
+diff --git a/configs/ast-grep/kotlin-android/samples/bad/kt-test-no-assertion/src/test/kotlin/kt-test-no-assertion.kt b/configs/ast-grep/kotlin-android/samples/bad/kt-test-no-assertion/src/test/kotlin/kt-test-no-assertion.kt
+deleted file mode 100644
+index fc6e43a8f..000000000
+--- a/configs/ast-grep/kotlin-android/samples/bad/kt-test-no-assertion/src/test/kotlin/kt-test-no-assertion.kt
++++ /dev/null
+@@ -1,19 +0,0 @@
+-package sample.test
+-
+-import kotlinx.coroutines.test.runTest
+-import org.junit.Test
+-
+-class ProfileRepositoryNoAssertTest {
+-    @Test // BAD
+-    fun savesProfile() {
+-        val repo = ProfileRepository(FakeDb())
+-        repo.save(Profile("ann"))
+-    }
+-
+-    @Test // BAD
+-    fun loadsProfile() = runTest {
+-        val repo = ProfileRepository(FakeDb())
+-        val profile = repo.load("ann")
+-        println(profile)
+-    }
+-}
+diff --git a/configs/ast-grep/kotlin-android/samples/good/kt-test-no-assertion/src/test/kotlin/kt-test-no-assertion.kt b/configs/ast-grep/kotlin-android/samples/good/kt-test-no-assertion/src/test/kotlin/kt-test-no-assertion.kt
+deleted file mode 100644
+index 17bcc8c73..000000000
+--- a/configs/ast-grep/kotlin-android/samples/good/kt-test-no-assertion/src/test/kotlin/kt-test-no-assertion.kt
++++ /dev/null
+@@ -1,51 +0,0 @@
+-package sample.test
+-
+-import app.cash.turbine.test
+-import kotlin.test.assertFailsWith
+-import kotlinx.coroutines.test.runTest
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-
+-class ProfileRepositoryAssertTest {
+-    @Test
+-    fun savesProfile() {
+-        val repo = ProfileRepository(FakeDb())
+-        repo.save(Profile("ann"))
+-        assertEquals(1, repo.count())
+-    }
+-
+-    // 預期丟例外:用 assertFailsWith
+-    @Test
+-    fun rejectsBlankName() {
+-        val repo = ProfileRepository(FakeDb())
+-        assertFailsWith<IllegalArgumentException> { repo.save(Profile("")) }
+-    }
+-
+-    // 預期丟例外:用 @Test(expected = …)
+-    @Test(expected = IllegalStateException::class)
+-    fun failsWhenClosed() {
+-        val repo = ProfileRepository(FakeDb())
+-        repo.close()
+-        repo.save(Profile("ann"))
+-    }
+-
+-    // Turbine 的 test { awaitItem() } 算斷言
+-    @Test
+-    fun emitsProfile() = runTest {
+-        val repo = ProfileRepository(FakeDb())
+-        repo.profiles.test {
+-            repo.save(Profile("ann"))
+-            assertEquals("ann", awaitItem().name)
+-        }
+-    }
+-}
+-
+-// 容易誤報:斷言用 Kotest 的中綴 shouldBe,沒有 assert 字樣
+-class ProfileKotestStyleTest {
+-    @Test
+-    fun countsProfiles() {
+-        val repo = ProfileRepository(FakeDb())
+-        repo.save(Profile("ann"))
+-        repo.count() shouldBe 1
+-    }
+-}
+diff --git a/scripts/lumos b/scripts/lumos
+index 3e90743a7..0e283feff 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -56055,22 +56055,26 @@ def _tg_next_stop(stripped, j, nxt):
+     return nxt[1]
+ 
+ 
+ _TG_MODIFIERS = re.compile(r"\b(?:public|private|protected|internal|open|override|final|suspend|static|abstract|inline|operator|infix"
+                            r"|tailrec|external|actual|expect|synchronized|native|strictfp|default)\b")
+ 
+ 
+ def _tg_functions(text, java):
+     """原文 → ({函式鍵: 資訊}, 判得了嗎)。函式鍵 = 類別路徑.名稱(同類別同名的多載,第二個起加 #2)。判不了:括號配不平或含 NUL。
+     資訊:start、end、decl(宣告那一行)、name、annot(註記原文)、raw(本體原文)、mbody(剝過字串的本體,位置同原文)、
+-    sig(參數列右括號之後到函式結尾的原文,剝註解、留字串、去空白;改名或搬家的判斷用,一行寫完的測試也有)。"""
++    sig(參數列右括號之後到函式結尾的原文,剝註解、留字串、去空白;改名或搬家的判斷用,一行寫完的測試也有)、
++    java(這支檔是 Java)、assertj(這支檔的 assertThat 來自 AssertJ,整檔算一次)、
++    head_s(剝過字串的文字,從最上面那個註記行到 fun/void 之前,含中間的獨立行;判 private 用)。
++    後三欄是 Projects/test-guard補敷衍寫法規則_計劃 的單一測試判讀用。"""
+     stripped = _tg_strip(text)
++    assertj = _tg_assertj_file(stripped)
+     ok = all(stripped.count(o) == stripped.count(c) for o, c in ("()", "{}")) and "\0" not in text
+     keep = _tg_strip(text, keep_strings=True)
+     lines, slines, klines = text.split("\n"), stripped.split("\n"), keep.split("\n")
+     cls = _tg_class_at(stripped)
+     out, seen = {}, {}
+     for _nm, s, e, _tx in _rg_methods(stripped, java, kinds=_TG_TEST_ANNS):
+         name, decl = None, None
+         for k in range(s - 1, min(e, len(lines))):
+             mm = _TG_NAME_RE.search(lines[k])
+             if mm:
+@@ -56085,21 +56089,24 @@ def _tg_functions(text, java):
+             key = f"{key}#{seen[key]}"
+         seg_s = "\n".join(slines[decl:e])
+         seg_k = "\n".join(klines[decl:e])
+         p = seg_s.find("(", _TG_NAME_RE.search(lines[decl]).start())
+         close = _rg_bracket_map(seg_s).get(p, -1) if p >= 0 else -1
+         # 註記:宣告行以上的註記行加上宣告行裡名字之前那段(`@Test(expected = …) fun x()` 寫在同一行);剝註解、壓空白,
+         # 整檔重新縮排、換行尾改變、註記之間的註解改了都不算註記有變
+         pre = klines[decl][:_TG_NAME_RE.search(klines[decl]).start()] if _TG_NAME_RE.search(klines[decl]) else ""
+         pre = _TG_MODIFIERS.sub("", pre)          # public、internal、suspend 這類修飾詞改了不算註記有變
+         annot = "\n".join(x for x in (_tg_norm(y) for y in [*klines[s - 1:decl], pre]) if x)
++        nm = _TG_NAME_RE.search(slines[decl])
++        head_s = "\n".join([*slines[s - 1:decl], slines[decl][:nm.start() if nm else 0]])
+         out[key] = {"start": s, "end": e, "decl": decl + 1, "name": name, "annot": annot,
++                    "java": java, "assertj": assertj, "head_s": head_s,
+                     "raw": "\n".join(lines[decl:e]), "mbody": seg_s,
+                     # 兩份本體簽名(Projects/紅燈版實跑三缺口_計劃 做法 1):sig 整段拿掉空白,給找搬家與改名用(搬進巢狀類別、
+                     # 多行字串跟著縮排也認得出是同一支,代碼審 r1 單審席 F1);isig 字串原樣保留、字串外空白照 _tg_ident 整理,
+                     # 給判本體有沒有變用("a, b" 改 "a,b" 算有變)。同 clone 偵測的分法:只差空白版面的算同一支,內容改了另判
+                     "sig": re.sub(r"\s+", "", seg_k[close + 1:]) if close >= 0 else "",
+                     "isig": _tg_ident(seg_k[close + 1:]) if close >= 0 else ""}
+     return out, ok
+ 
+ 
+ _TG_ASSERT_RE = re.compile(
+@@ -56109,52 +56116,59 @@ _TG_ASSERT_RE = re.compile(
+ _TG_INFIX_RE = re.compile(r"\bshould[A-Z]\w*\b(?!\s*=)")
+ _TG_STRONG = re.compile(r"\b(?:assertEquals|assertArrayEquals|assertContentEquals|assertSame|isEqualTo|isSameInstanceAs"
+                         r"|containsExactly\w*|shouldBe)\b")
+ _TG_EXPECTED_ANN = re.compile(r"\bexpected\s*=")
+ # 三引號那段寫法同 _TG_LIT_PAT(樣式常數各自是字面字串、抄一份註明出處,不拼接;Projects/判綠紀錄限本分支與撞名測試改計數_計劃 做法 3)
+ _TG_CONST_PAT = (r'\s*(?:-?\d[\d_]*(?:\.\d+)?[lLfFdD]?|true|false|null|"""[^"]*+(?:"(?!"")[^"]*+)*+"""|"(?:[^"\\\n]|\\.)*+"|\'(?:[^\'\\\n]|\\.)\')\s*')   # 佔有式:長字串常值不回溯;3.11 起才有的寫法,用時才編(_lazy_re)
+ _TG_CHAIN = re.compile(r"\s*\.\s*\w+\s*(?:<[^>]*>)?\s*[({]")
+ 
+ 
+ def _tg_statements(fn):
+-    """一支函式 → 斷言敘述清單(原文、壓空白):從斷言字到它的右括號或右大括號,再接後面連著的 .名稱(…) 鏈;可跨行。"""
++    """一支函式 → 斷言敘述清單(原文、壓空白):從斷言字到它的右括號或右大括號,再接後面連著的 .名稱(…) 鏈;可跨行。
++    切法在 _tg_statement_spans,這裡只取文字(順序、中綴照個數重複、上限截斷都照舊)。"""
++    return [t for t, _a, _b in _tg_statement_spans(fn)]
++
++
++def _tg_statement_spans(fn):
++    """一支函式 → [(敘述文字, 起, 迄)]:起迄是在 mbody(位置同原文)裡的偏移;中綴斷言的起迄是它所在那一行。
++    呼叫端切一次往下傳(_tg_fn_cands → _tg_fn_findings),不在 fn 上存快取。"""
+     sb, rb = fn["mbody"], fn["raw"]
+     br = _rg_bracket_map(sb)
+     out, pos = [], 0
+     while len(out) < _TG_MAX_STMTS:
+         m = _TG_ASSERT_RE.search(sb, pos)
+         if not m:
+             break
+         opener = m.end() - 1
+         if sb[opener] == "<":
+             p2 = sb.find("(", opener)
+             opener = p2 if p2 >= 0 else opener
+         k = br.get(opener, opener) + 1 if sb[opener] in "({" else m.end()
+         while True:
+             mm = _TG_CHAIN.match(sb, k, min(len(sb), k + 400))
+             if not mm or mm.end() - 1 not in br:
+                 break
+             k = br[mm.end() - 1] + 1
+-        out.append(_tg_ws_keep_strings(rb[m.start():k]))
++        out.append((_tg_ws_keep_strings(rb[m.start():k]), m.start(), k))
+         pos = max(k, m.end())
+     import bisect
+     nls, text_of = None, {}
+     for m in _TG_INFIX_RE.finditer(sb):           # 中綴斷言照個數算(同一行三個就是三條),那一行的文字只取一次
+         if len(out) >= _TG_MAX_STMTS:
+             break
+         if nls is None:
+             nls = [k for k, ch in enumerate(sb) if ch == "\n"]
+         li = bisect.bisect_left(nls, m.start())
+         if li not in text_of:
+             ls = nls[li - 1] + 1 if li > 0 else 0
+             le = nls[li] if li < len(nls) else len(rb)
+-            text_of[li] = _tg_ws_keep_strings(rb[ls:le])
++            text_of[li] = (_tg_ws_keep_strings(rb[ls:le]), ls, le)
+         out.append(text_of[li])
+     return out[:_TG_MAX_STMTS]
+ 
+ 
+ def _tg_has_assertion(fn):
+     return bool(_TG_ASSERT_RE.search(fn["mbody"]) or _TG_INFIX_RE.search(fn["mbody"]) or _TG_EXPECTED_ANN.search(fn["annot"]))
+ 
+ 
+ def _tg_strong(stmts):
+     """強斷言(相等比對)的條數;字串常值的內容先清空,訊息裡寫的 assertEquals 不算。"""
+@@ -56573,20 +56587,28 @@ def _tg_timeout_raised(old_lines, new_lines):
+             out.append(a)
+     return out
+ 
+ 
+ _TG_WHY = {
+     "tq/skip-added": ("測試被加了跳過或假設條件,紅的測試會變成「略過」而不是失敗", "確認這支測試真的不適用,不是為了讓紅燈消失而跳過"),
+     "tq/test-removed": ("改動前有的測試函式不見了", "確認是需求拿掉了這個行為,不是為了讓紅燈消失而刪測試"),
+     "tq/assert-weakened": ("同一支測試的斷言變少、相等比對變少,或實際值被換成常值", "確認新斷言仍檢查需求要的結果"),
+     "tq/expected-changed": ("同一支測試的預期值被改了", "確認新預期值來自需求或人工確認,不是照程式目前的輸出改"),
+     "tq/no-assertion": ("新增或本體有變的測試沒有任何斷言", "補上檢查結果的斷言;只呼叫不檢查的測試永遠綠"),
++    "tq/dangling-assert": ("斷言開頭 assertThat(x) 後面沒接判斷,什麼都沒驗",
++                           "在 assertThat(x) 後面接上真正的判斷,例如 .isEqualTo(預期)"),
++    "tq/self-compare": ("斷言拿一個值跟自己比,或條件只剩字面 true/false,永遠綠",
++                        "預期值改成獨立寫出的常值或另一條路算出的值;驗 equals 自反性的測試函式名帶 equal,或用 lint-waive 附理由放行"),
++    "tq/mock-echo": ("斷言的是 mock 自己設定回傳的值,驗的是 mock 框架不是被測程式",
++                     "斷言被測程式的輸出,不要斷言 mock 自己回的值;要驗有呼叫就用 verify"),
++    "tq/not-run": ("測試方法不合 JUnit 規格(private 或有回傳值):JUnit 5 會靜默略過、JUnit 4 載入時報錯",
++                   "拿掉 private;單一運算式本體改成大括號本體,或寫成 runBlocking<Unit>、runTest"),
+     "tq/catch-no-fail": ("例外被 catch 或 runCatching 接住,不丟例外或斷言失敗時測試照樣綠",
+                          "改用 assertThrows/assertFailsWith(Kotest 用 shouldThrow);catch 接得住 AssertionError 時,裡面不管寫什麼檢查,try 裡的斷言失敗與 fail() 都會先被它接住"),
+     "tq/timeout-raised": ("測試逾時被調大", "確認不是用放寬逾時掩蓋變慢或卡住"),
+     "tq/snapshot-changed": ("截圖基準圖或比對門檻有變", "看新舊比較圖,確認畫面變化是需求要的"),
+     "tq/test-env-sniff": ("正式程式碼在偵測自己是不是跑在測試裡", "確認不是在測試時走另一條路讓測試過"),
+     "tq/too-large": ("超過比對工具的上限:整支檔超過上限時整支沒有比對;只有超長行時那幾行沒有比對、其餘照比", "人工看這支檔的改動,或拆小"),
+     "tq/unparsable": ("剝完字串與註解後括號配不平或含 NUL,函式級規則判不了", "人工看這支檔的改動"),
+     "tq/unreadable": ("這支檔從 git 讀不出來(含檔名不是 UTF-8、含換行),沒有比對", "人工看這支檔的改動"),
+     "tq/redbase-weakened": ("這支新測試相對規格閘判紅時存下的那一版(紅燈版)被改弱了", "確認改動來自需求變更,不是照實作目前的輸出改測試;需求真的變了就附理由放行"),
+     "tq/redbase-unmatched": ("規格閘判紅時存下的測試在推送版找不到(被刪、改名或有同名多載)", "確認這支測試是需求拿掉的,不是為了讓紅燈消失而刪或改名"),
+@@ -56839,37 +56861,312 @@ def _tg_hit_cands(test_files, base_hits, head_hits):
+             else:
+                 fresh.append((p, ln))
+         fresh_set = set(fresh)
+         picks = (fresh + [x for x in reversed(locs) if x not in fresh_set])[:extra]
+         rule, owner, kind = ident
+         for k, (p, ln) in enumerate(picks):
+             out.append(_tg_cand(rule, p, ln, f"{owner}\x00{kind}", len(before) + k + 1))
+     return out
+ 
+ 
+-def _tg_fn_cands(path, k, f, prev, kt):
+-    """一支新增或本體有變的測試函式 → 候選:沒斷言、catch 沒 fail、新加 expected=、斷言變弱、預期值被改、逾時調大。
+-    prev 是改動前那一支(新寫的、或找不到的是 None);本體與註記都沒變的不判。只差空白版面(sig 相同、isig 不同:字串裡的空白或縮排變了)
+-    的只比預期值——字串內容是預期值的一部分,其他規則照「同一支、沒改」不重判(整檔重新縮排時,多行字串跟著變不算改了測試;
+-    Projects/紅燈版實跑三缺口_計劃 做法 1,代碼審 r2 單審席 F2)。"""
+-    if prev is not None and prev["sig"] == f["sig"] and prev["annot"] == f["annot"]:
+-        return [] if prev["isig"] == f["isig"] else _tg_expected_cands(path, k, f, prev, kt)
++# ── 單一測試判讀(Projects/test-guard補敷衍寫法規則_計劃):只看一支測試函式、不看改動前版本的規則 ──
++_TG_SINGLE_VERSION_RULES = ("tq/no-assertion", "tq/catch-no-fail", "tq/dangling-assert", "tq/self-compare", "tq/mock-echo", "tq/not-run")
++_TG_SC_EQ = ("assertEquals", "assertSame", "assertArrayEquals", "assertContentEquals")
++_TG_SC_CHAIN = ("isEqualTo", "isSameAs", "isSameInstanceAs")
++_TG_NR_ANN = re.compile(r"@(?:org\.junit\.(?:jupiter\.(?:api|params)\.)?)?(?:Test|ParameterizedTest|RepeatedTest)\b(?![\w.])")
++_TG_NR_CHAIN = ("is", "has", "contains", "starts", "ends", "matches", "satisfies", "extracting")
++_TG_CONT_END = "=,(.+-*/%><&|:?"
++
++
++def _tg_assertj_file(stripped):
++    """這支檔的 assertThat 來自 AssertJ:import org.assertj.core.api.Assertions.assertThat 或 .*,而且沒有別家以 .assertThat 結尾的 import
++    (Truth 與 AssertJ 並存時判不出 assertThat 是哪一家,當成不是)。"""
++    imps = re.findall(r"^[ \t]*import\s+(?:static\s+)?([\w.]+?(?:\.\*)?)\s*;?[ \t]*$", stripped, re.M)
++    aj = ("org.assertj.core.api.Assertions.assertThat", "org.assertj.core.api.Assertions.*")
++    return any(i in aj for i in imps) and not any(i.endswith(".assertThat") and i != aj[0] for i in imps)
++
++
++def _tg_standalone(sb, start):
++    """敘述起點(往前跳過 識別字. 這種限定名)是不是獨立成句:同一行前面只有空白,或最近的非空字是 { 或 ;;
++    而且前一個非空行的最後一字不是續行字元、那一行不以 else 結尾、不以 if/for/while 開頭。Kotlin 不寫分號,前一句以 ) } 識別字結尾都算。"""
++    j = start
++    while j > 1 and sb[j - 1] == ".":
++        i = j - 1
++        while i > 0 and (sb[i - 1].isalnum() or sb[i - 1] == "_"):
++            i -= 1
++        if i == j - 1:
++            break
++        j = i
++    ls = sb.rfind("\n", 0, j) + 1
++    pre = sb[ls:j].rstrip()
++    if pre:
++        return pre[-1] in "{;"
++    k = ls - 1
++    while k > 0:
++        ps = sb.rfind("\n", 0, k) + 1
++        t = sb[ps:k].strip()
++        if t:
++            if t.endswith("->"):
++                return True                       # lambda 參數箭頭之後是本體第一句
++            return not (t[-1] in _TG_CONT_END or re.search(r"\belse$", t) or re.match(r"(?:if|for|while)\b", t))
++        k = ps - 1
++    return True
++
++
++def _tg_line_of(f, nls, pos):
++    """mbody 裡的偏移 → 檔案行號;nls 是 mbody 的換行位置(呼叫端記一次),二分查(每筆命中從頭數換行,2000 筆乘 4MB 本體要好幾秒)。"""
++    import bisect
++    return f["decl"] + bisect.bisect_left(nls, pos)
++
++
++def _tg_side(x):
++    """斷言的一邊 → 比對用文字:去掉具名參數前綴 expected=、actual=,字串外空白壓一格(字串原樣)。"""
++    return _tg_ws_keep_strings(re.sub(r"^\s*(?:expected|actual)\s*=\s*", "", x)).strip()
++
++
++def _tg_eq_sides(text, kt):
++    """相等類斷言 → [預期, 實際](照寫的順序,未判哪邊是哪邊)或 None。assertEquals 這類拿掉具名 message、三個位置參數時照
++    _TG_MSG_LAST_RE(kotlin.test 與 JUnit 5 訊息在最後)拿掉最後一個,JUnit 4 第一個是字串常值就拿掉第一個、否則拿掉最後一個(容差);
++    assertThat(a) 鏈恰好一環 isEqualTo/isSameAs/isSameInstanceAs(b)。訊息與容差的位置共用 _tg_split_first_arg;不整支用 _tg_split_expected
++    (它的鏈那一半認不得 isSameAs、會切出 containsExactly)。"""
++    name, args, chain = _tg_call_parts(text)
++    if name in _TG_SC_EQ and not chain:
++        sp = _tg_split_first_arg(name, [x for x in args if not re.match(r"\s*message\s*=", x)], kt)   # 訊息與容差的位置照既有判法
++        return [_tg_side(re.sub(r"\|(?:tol|delta)=.*\Z", "", sp[0], flags=re.S)), _tg_side(sp[2][0])] if sp else None
++    if name == "assertThat" and len(args) == 1 and len(chain) == 1 and chain[0][0] in _TG_SC_CHAIN and len(chain[0][1]) == 1:
++        return [_tg_side(args[0]), _tg_side(chain[0][1][0])]
++    return None
++
++
++def _tg_infix_sides(f, a, b):
++    """中綴 shouldBe 那一行 → [左, 右](在 mbody 取偏移、回原文取字;行尾註解已剝)或 None:一行恰好一個 shouldBe。
++    一行寫完的測試、val r = … shouldBe … 這種,左右本來就不會相等、也不會是表裡的呼叫,不另外排除。"""
++    sb, rb = f["mbody"], f["raw"]
++    line = sb[a:b]
++    hits = list(re.finditer(r"\bshouldBe\b", line))
++    if len(hits) != 1:
++        return None
++    p, q = a + hits[0].start(), a + hits[0].end()
++    end = a + len(line.rstrip())
++    return [_tg_side(rb[a:p]), _tg_side(rb[q:end])]
++
++
++def _tg_no_call(x):
++    return "(" not in _lazy_re(_TG_LIT_PAT).sub('""', x)
++
++
++def _tg_is_infix(f, a):
++    return _TG_ASSERT_RE.match(f["mbody"], a) is None
++
++
++def _tg_dangling(f, spans):
++    """tq/dangling-assert:assertThat(x) 或 assertWithMessage(…).that(x) 獨立成句、恰好一個引數、沒有鏈,後面也沒接判斷。"""
++    sb, out = f["mbody"], []
++    for text, a, b in spans:
++        if _tg_is_infix(f, a):
++            continue
++        name, args, chain = _tg_call_parts(text)
++        ok = (name == "assertThat" and len(args) == 1 and not chain) or \
++             (name == "assertWithMessage" and len(chain) == 1 and chain[0][0] == "that" and len(chain[0][1]) == 1)
++        if not ok:
++            continue
++        nl = sb.find("\n", b)
++        nl = len(sb) if nl < 0 else nl
++        rest = sb[b:nl].strip()
++        if rest and (rest[0] in ".{)," or rest.startswith("?.") or rest[0].isalpha() or rest[0] == "_"):
++            continue
++        nxt = sb[nl:].lstrip()
++        if nxt.startswith((".", "?.", "?:", "&&", "||")):
++            continue
++        if _tg_standalone(sb, a):
++            out.append((text, a))
++    return out
++
++
++def _tg_self_compare(f, kt, spans):
++    """tq/self-compare:①相等類斷言兩邊原文相同、不含呼叫括號(函式名含 equal/hashcode 的不判,同 SonarJava S5863 的例外);
++    ②assertTrue 條件只剩 true(或最外層 || true)、assertFalse 只剩 false(或 && false),同一支函式有 fail( 時不算。"""
++    out, seen = [], set()
++    nm = f["name"].lower()
++    exempt = "equal" in nm or "hashcode" in nm
++    has_fail = re.search(r"\bfail\s*\(", f["mbody"]) is not None
++    for text, a, b in spans:
++        if _tg_is_infix(f, a):
++            if a in seen:
++                continue
++            seen.add(a)
++            sides = None if exempt else _tg_infix_sides(f, a, b)
++        else:
++            sides = None if exempt else _tg_eq_sides(text, kt)
++            name, args, _chain = _tg_call_parts(text)
++            if name in ("assertTrue", "assertFalse") and args and not has_fail:
++                cond = args[0] if (kt or len(args) == 1 or not _lazy_re(_TG_LIT_PAT).fullmatch(args[0].strip())) else args[-1]
++                if _tg_const_cond(_tg_ws_collapse(cond).strip(), name):
++                    out.append((text, a))
++                    continue
++        if sides and sides[0] == sides[1] and _tg_no_call(sides[0]) and not re.search(r"\+\+|--", sides[0]):
++            out.append((text, a))
++    return out
++
++
++def _tg_const_cond(c, name):
++    """assertTrue 的條件恆真/assertFalse 的條件恆假(只認字面):整個條件就是 true/false,或最外層(括號深度 0)以 || true 結尾;
++    && false 另要求最外層沒有 ||(a || b && false 等於 a,不恆假)。"""
++    lit, op = ("true", r"\|\|") if name == "assertTrue" else ("false", "&&")
++    if c == lit:
++        return True
++    m = re.search(op + r"\s*" + lit + r"\Z", c)     # 以它結尾就一定在最外層(在括號裡的話結尾會是右括號)
++    if not m:
++        return False
++    return name == "assertTrue" or not any(c.startswith("||", i) and not _tg_depth(c, i) for i in range(m.start()))
++
++
++def _tg_depth(c, pos):
++    return sum(c[:pos].count(x) for x in "([{") - sum(c[:pos].count(x) for x in ")]}")
++
++
++def _tg_value_end(sb, i, nl):
++    """returns 之後的值從 i 往後到同一行第一個深度 0 的 ;、獨立的 andThen 或行尾 → 終點;括號沒配平(值跨行)回 None。"""
++    depth = 0
++    while i < nl:
++        ch = sb[i]
++        if ch in "([{":
++            depth += 1
++        elif ch in ")]}":
++            depth -= 1
++            if depth < 0:
++                break
++        elif depth == 0 and (ch == ";" or (ch == "a" and sb.startswith("andThen", i) and not sb[i - 1].isalnum())):
++            break
++        i += 1
++    return i if depth == 0 else None
++
++
++def _tg_mock_stubs(f):
++    """MockK every/coEvery { 呼叫 } returns 值 → {呼叫: [(值, stub 起點)…]}(同呼叫多筆全收、最多 _TG_MAX_STMTS 筆,超過的不收)。"""
++    sb, rb = f["mbody"], f["raw"]
++    br = _rg_bracket_map(sb)
++    stubs, n = {}, 0
++    for m in re.finditer(r"(?<![\w.])(?:every|coEvery)\s*\{", sb):
++        if n >= _TG_MAX_STMTS:
++            break
++        op = m.end() - 1
++        cl = br.get(op)
++        if cl is None:
++            continue
++        nl = sb.find("\n", cl)
++        nl = len(sb) if nl < 0 else nl
++        mm = re.compile(r"[ \t]*returns").match(sb, cl + 1, nl)
++        end = _tg_value_end(sb, mm.end(), nl) if mm else None
++        if end is None:
++            continue
++        vs = mm.end()
++        ve = vs + len(sb[vs:end].rstrip())
++        val, call = _tg_side(rb[vs:ve]), _tg_side(rb[op + 1:cl])
++        if val and call:
++            stubs.setdefault(call, []).append((val, op))
++            n += 1
++    return stubs
++
++
++def _tg_mock_echo(f, kt, spans):
++    """tq/mock-echo:斷言兩邊一邊是 _tg_mock_stubs 表裡的呼叫、另一邊等於那個呼叫在這句之前任一筆 stub 的值就列(兩個方向各查)。"""
++    sb = f["mbody"]
++    if "every" not in sb and "Every" not in sb:
++        return []
++    stubs = _tg_mock_stubs(f)
++    if not stubs:
++        return []
++    out, seen = [], set()
++    for text, a, b in spans:
++        if _tg_is_infix(f, a):
++            if a in seen:
++                continue
++            seen.add(a)
++            sides = _tg_infix_sides(f, a, b)
++        else:
++            sides = _tg_eq_sides(text, kt)
++        if sides and any(any(v == y and p < a for v, p in stubs.get(x, ()))
++                         for x, y in ((sides[0], sides[1]), (sides[1], sides[0]))):
++            out.append((text, a))
++    return out
++
++
++def _tg_not_run(f, spans):
++    """tq/not-run → [(身分文字, 偏移)]:只判 @Test/@ParameterizedTest/@RepeatedTest。①head_s 有獨立的 private(身分固定 "private");
++    ②Kotlin、assertThat 來自 AssertJ、本體寫成 = runBlocking { … } 或 = assertThat(…),最後一句是 AssertJ 鏈、在 runBlocking 大括號第一層、
++    獨立成句、後面只剩空白與 }(runBlocking<Unit>、runTest、有宣告回傳型別的都不判)。"""
++    if not _TG_NR_ANN.search(f["annot"]):
++        return []
++    out = []
++    if re.search(r"(?<![\w$])private(?![\w$])", f["head_s"]):
++        out.append(("private", None))
++    sig = f["sig"]
++    if f["java"] or not f["assertj"] or not (sig.startswith("=runBlocking{") or sig.startswith("=assertThat(")):
++        return out
++    sb = f["mbody"]
++    body = [(t, a, b) for t, a, b in spans if not _tg_is_infix(f, a)]
++    if not body:
++        return out
++    text, a, b = max(body, key=lambda x: x[1])
++    name, _args, chain = _tg_call_parts(text)
++    if name != "assertThat" or not chain or not chain[0][0].startswith(_TG_NR_CHAIN):
++        return out
++    if sb[b:].strip("} \t\r\n"):
++        return out
++    if sig.startswith("=runBlocking{"):
++        m = re.search(r"=\s*runBlocking\s*\{", sb)
++        if not m or m.end() > a:
++            return out
++        seg = sb[m.end():a]
++        if sum(seg.count(c) for c in "([{") != sum(seg.count(c) for c in ")]}") or not _tg_standalone(sb, a):
++            return out
++    out.append((text, a))
++    return out
++
++
++def _tg_fn_findings(path, k, f, kt, spans=None):
++    """一支新寫或本體改過的測試 → 單一版本規則的候選(沒斷言、catch 沒 fail、斷言開頭沒接判斷、比自己、mock 回聲、不合 JUnit 規格)。
++    四條新規則的身分是 函式鍵 + \x00 + 那一句的原文,同一句第 n 次出現給 nth=n;not-run 的 private 那半身分固定是 private。"""
+     out = []
+     if not _tg_has_assertion(f):
+         out.append(_tg_cand("tq/no-assertion", path, f["start"], k))
+     if _tg_catch_no_fail(f):
+         out.append(_tg_cand("tq/catch-no-fail", path, f["start"], k))
++    spans = _tg_statement_spans(f) if spans is None else spans
++    nls = None
++    for rule, hits in (("tq/dangling-assert", _tg_dangling(f, spans)), ("tq/self-compare", _tg_self_compare(f, kt, spans)),
++                       ("tq/mock-echo", _tg_mock_echo(f, kt, spans)), ("tq/not-run", _tg_not_run(f, spans))):
++        seen = {}
++        for text, pos in hits:
++            seen[text] = seen.get(text, 0) + 1
++            if pos is not None and nls is None:
++                nls = [i for i, ch in enumerate(f["mbody"]) if ch == "\n"]
++            line = f["start"] if pos is None else _tg_line_of(f, nls, pos)
++            out.append(_tg_cand(rule, path, line, f"{k}\x00{text}", seen[text], extra=text[:200]))
++    return out
++
++
++def _tg_fn_cands(path, k, f, prev, kt, single=True):
++    """一支新增或本體有變的測試函式 → 候選:單一版本規則(_tg_fn_findings;single=False 時不算)、新加 expected=、斷言變弱、預期值被改、逾時調大。
++    prev 是改動前那一支(新寫的、或找不到的是 None);本體與註記都沒變的不判。只差空白版面(sig 相同、isig 不同:字串裡的空白或縮排變了)
++    的只比預期值——字串內容是預期值的一部分,其他規則照「同一支、沒改」不重判(整檔重新縮排時,多行字串跟著變不算改了測試;
++    Projects/紅燈版實跑三缺口_計劃 做法 1,代碼審 r2 單審席 F2)。"""
++    if prev is not None and prev["sig"] == f["sig"] and prev["annot"] == f["annot"]:
++        return [] if prev["isig"] == f["isig"] else _tg_expected_cands(path, k, f, prev, kt)
++    spans = _tg_statement_spans(f)                 # 切一次:單一測試判讀與下面的斷言變弱共用
++    out = _tg_fn_findings(path, k, f, kt, spans) if single else []
+     if prev is None:
+         return out
+     if _TG_EXPECTED_ANN.search(f["annot"]) and not _TG_EXPECTED_ANN.search(prev["annot"]):
+         out.append(_tg_cand("tq/skip-added", path, f["start"], k + "\x00expected="))
+-    so, sn = _tg_statements(prev), _tg_statements(f)
++    so, sn = _tg_statements(prev), [t for t, _a, _b in spans]
+     co, cn = sum(_tg_const_stmt(x, kt) for x in so), sum(_tg_const_stmt(x, kt) for x in sn)
+     if len(sn) < len(so) or _tg_strong(sn) < _tg_strong(so) or cn > co:
+         out.append(_tg_cand("tq/assert-weakened", path, f["start"],
+                             f"{k}\x00{len(so)}/{_tg_strong(so)}/{co}->{len(sn)}/{_tg_strong(sn)}/{cn}",
+                             extra=f"斷言 {len(so)}→{len(sn)},相等比對 {_tg_strong(so)}→{_tg_strong(sn)},實際值是常值的 {co}→{cn}"))
+     out += _tg_expected_cands(path, k, f, prev, kt, so, sn)
+     ol = [_tg_norm(x) for x in (prev["annot"] + "\n" + prev["raw"]).split("\n")]
+     nl = [_tg_norm(x) for x in (f["annot"] + "\n" + f["raw"]).split("\n")]
+     out += [_tg_cand("tq/timeout-raised", path, f["start"], f"{k}\x00{line}") for line in _tg_timeout_raised(ol, nl)]
+     return out
+@@ -57219,23 +57516,23 @@ def _tg_rb_chain(lst, k, tp, tfh, tkt):
+     → tq/redbase-weakened 候選。推送版沒有斷言不比(分岔點那邊已列 tq/no-assertion)。"""
+     f = tfh[k]
+     if not _tg_has_assertion(f):
+         return []
+     chain = [(s["tok"], s["fn"], s["kt"]) for s in lst if not s.get("loose")] + [(None, f, tkt)]
+     steps = [(chain[i][0], chain[i][1], chain[i + 1][1], "推送版" if i == len(chain) - 2 else f"第 {i + 2} 份紅燈版", chain[i + 1][2])
+              for i in range(len(chain) - 1)]
+     steps += [(s["tok"], s["fn"], f, "推送版", tkt) for s in lst if s.get("loose")]
+     out = []
+     for tok, prev, cur, label, ck in steps:
+-        for c in _tg_fn_cands(tp, k, cur, prev, ck):
+-            if c["rule"] in ("tq/no-assertion", "tq/catch-no-fail"):
+-                continue                               # 這兩條由分岔點比對列,不重複
++        for c in _tg_fn_cands(tp, k, cur, prev, ck, single=False):   # 單一版本規則不算(算完再丟是白算)
++            if c["rule"] in _TG_SINGLE_VERSION_RULES:
++                continue                               # 單一版本規則由分岔點比對列,不重複
+             out.append(_tg_cand("tq/redbase-weakened", tp, f["start"], f"{tok}\x00{c['rule']}\x00{c['ident']}\x00{c['key']}",
+                                 extra=f"相對規格閘紅燈版 {tok} → {label}:{c['message']}"))
+     return out
+ 
+ 
+ def _tg_rb_unmatched(last, path, key, reason):
+     """一條 tq/redbase-unmatched:原因寫最後一份紅燈版的 token、測試名與它綁的條款編號。"""
+     clauses = ",".join(last["clauses"]) or "?"
+     return _tg_cand("tq/redbase-unmatched", path, 0, f"{last['tok']}\x00{key}",
+                     extra=f"規格閘紅燈版 {last['tok']} 記的 {last['name']}(條款 {clauses}):{reason}")
+@@ -57247,21 +57544,28 @@ _TG_LIMITS = ("只認 Kotlin 與 Java 的 @Test 這類註記標的測試(Kotest
+               "預期值先放進變數再斷言(val expected = 88)、參數化測試刪資料列、本體有改的改名(只列成刪除)、"
+               "逾時換單位(5.seconds 改 5.minutes)或整行新增的逾時、CI 的 timeout-minutes",
+               "catch 裡只印出例外而 try 沒有斷言、在測試本體裡提早 return 或包一個永假的 if、Truth 的 assume() 以外的自訂跳過輔助、"
+               "同一個 try 有好幾個 catch 時只看第一個、Java 的 try-with-resources",
+               "建置檔與 CI 讓測試不跑或失敗不算(ignoreFailures、enabled = false、-x test、|| true、continue-on-error)這一版不比(之後另做);"
+               "把測試檔搬進 Gradle 不編譯的目錄;catch 裡出現 throw 字(含條件式、死分支、lambda 裡)或呼叫名字叫 fail 的方法(含 promise.fail(e))"
+               "就當成重丟或明確失敗、不列",
+               "不同類別裡同名的兩支測試一支拿掉跳過另一支加上(會互抵)、同一處先被放行之後又被同樣改回(指紋相同沿用舊放行)",
+               "測試檔裡超過 2 萬字的行不比對,那支檔另列一條可放行的 tq/too-large;assume 敘述超過 2000 字的尾段不進身分;"
+               "用單獨的 CR 或 Java 的 \\u000a 提前結束行註解",
+-              "JUnit 5 的測試改成 private 或 static(不再被執行)不列;修飾詞改動不算測試有變",
++              "JUnit 5 的測試只是改成 private 或 static(同一行修飾詞)這次改動本身不算測試有變,新寫或本體改過的 private 測試才列 tq/not-run;"
++              "修飾詞改動不算測試有變",
++              "tq/mock-echo 只認 MockK 的 every/coEvery … returns 而且字面完全一樣(變數轉手、answers、Mockito 的 whenever 抓不到);"
++              "tq/not-run 的回傳值那一半只認 AssertJ 檔裡寫成 = runBlocking { … } 或 = assertThat(…) 的;"
++              "中綴寫成 val r = … shouldBe … 或一行寫完整支測試時,比自己與 mock 回聲判不出;包在另一個斷言呼叫裡的斷言"
++              "(assertAll、assertSoftly、assertThrows)不判;一支函式超過 2000 筆斷言或 mock stub 時之後的不判;"
++              "函式名含 equal 或 hashcode 的測試不判比自己;斷言開頭沒接判斷:前一行以續行字元(= , ( . 運算子 ? :,"
++              "含以泛型 > 結尾的宣告、以 ++ 結尾的一句)結尾,或寫成單一運算式本體 = assertThat(…) 時不判",
+               "測試函式宣告的泛型兩層以上巢狀或超過 400 字時那支不比;Kotlin 字串樣板裡再包字串時,內層字串的空白差異不算",
+               "規格閘紅燈版只保護某次跑紅時已經寫好的斷言(骨架之後才補、補完後沒再跑紅的不保護),判綠過的、逾時紅的不存(治理帳被 git 忽略的專案,壓過或 rebase 過的分支上舊的判綠紀錄不算;部分複製的專案治理帳進版控時不做判綠觀測),"
+               "實作後第一次跑規格閘就手動把實作搬走造紅、之前沒判綠過的,紅燈版是實作後的內容",
+               "紅燈版比對時 expected 寫在註記資料列(@CsvSource)或同檔常數裡改值、expected 與被測呼叫同時改判不到,推送版出現同名多載時當找不到",
+               "剝字串、括號配對與逐行比對是近似判讀,不是解析器")
+ 
+ 
+ def cmd_test_guard(repo=None, diff_range=None, as_json=False):
+     """lumos test-guard --diff A..B [--json](Projects/Android測試防竄改檢查_計劃):比對一段範圍的改動前後,列作弊候選。
+     有候選 rc1、沒有 rc0;不是 git 專案講一句 rc0;範圍寫錯或終點找不到 rc2(退出碼照 Room 守衛)。只讀 git,不跑測試、不改檔。"""
+@@ -86215,21 +86519,21 @@ HELP_WHEN = {
+     "note-shape": "筆記新寫的程式行號引用、沒寫來源的現況描述,提交前與推送前擋下(筆記只留程式碼推不出來的東西);推送時碰到的筆記整篇的 [test:] 要指得到真測試(note_shape.test_refs,預設只提醒)。",
+     "note-audit": "推送前派判定者逐行判新寫的筆記是不是程式碼推得出來:prepare 出清單、record 記判定、check 擋沒涵蓋的、skip 留理由略過;reread-* 三個是回頭重讀守檔筆記(本機推送前擋)。",
+     "note-audit prepare": "推送前要審新寫的筆記時:算出這段範圍還沒被判定涵蓋的行,切成清單檔(每份最多 150 行)給判定者。",
+     "note-audit record": "判定者交回報告後:照信任方向逐行收進判定檔(重的照收、輕的要來源對、上下文沒變才收)。",
+     "note-audit check": "推之前自己先查一次:這段推送新寫的筆記行是不是都被已提交的判定涵蓋了(沒有就 rc1)。",
+     "note-audit skip": "真的來不及審時:把從沒被判過的行記成略過(要理由、會留帳;判過推得出的不能略過)。",
+     "test-durations refresh": "CI 各份測試又不平均時、或每月一次:把 .lumos/test-durations-run*.json 的實測秒數合進 governance/test-durations.json,讀完刪掉。",
+     "note-audit reread-prepare": "推送前回頭重讀守檔筆記:這次改到的程式檔的家、而且這次也改過的筆記,每篇出一份項目檔給判定者問「哪幾行被這次改動弄得不成立了」。",
+     "note-audit reread-record": "判定者交回報告後:把點出的行記成對照紀錄(governance/reread-verdicts/,提交才算)。",
+     "note-audit reread-check": "推送前掛鉤與 CI 呼叫:還沒對照過這一版程式的守檔筆記、判定點出又沒處理的規則類條目;帶 --gate(掛鉤)時照 note_reread.gate 擋,不帶(CI、手動)只印、回 0。",
+-    "test-guard": "AI 改了測試之後,想知道有沒有加跳過標記、刪測試、把斷言改弱、改預期值、寫出沒斷言的測試、換掉截圖基準圖(推送前新增告警閘也會跑;抓不到的印在輸出最後)。",
++    "test-guard": "AI 改了測試之後,想知道有沒有加跳過標記、刪測試、把斷言改弱、改預期值、寫出沒斷言或敷衍的測試(斷言沒接判斷、比自己、斷言 mock 回聲、測試方法不合 JUnit 規格)、換掉截圖基準圖(推送前新增告警閘也會跑;抓不到的印在輸出最後)。",
+     "room-guard": "Android 專案的 Room:資料庫升版時升級路徑、結構檔、升級測試有沒有跟上,主線上已有的結構檔有沒有被改或刪,這次改到的 DAO 方法有沒有沒被 mock 的測試呼叫到(推送前擋)。",
+     "drift": "已經寫進去的句子因為別處狀態變了而過期:check 推送時擋、scan 健檢全圖譜、fix 用工具改掉一筆、ack 表態照留、exam 拿考卷考。",
+     "drift check": "推之前查這段推送讓哪些筆記跟狀態對不上(轉正了還留著預告句就擋,其他只列出);同一次也跑舊句檢查 m1:"
+                    "這次刪掉或改名的程式名稱,筆記還在講的句子——開關另一個 drift_check.old_sentence(沒寫就照總開關 drift_check.gate:預設擋,gate 寫 warn 只提醒、寫 off 不跑;明寫的值不受 gate 影響)。",
+     "drift scan": "健檢整份圖譜(或某個提交)跟狀態對不上的地方,產待修清單;不擋、不寫帳。",
+     "drift ack": "某一行確定照留時表態(要理由、要提交才算);那一行一改表態就失效;c2、c3 會記下當時連著的已收尾計劃,之後多了新的就重新列出;回頭條件與撤除條件的照留要嘛 --tracked-in 綁一篇開著的 Issue 或計劃(那篇收尾就失效),要嘛 30 天後失效,這次新寫就已成立的推送只認綁了去處的。",
+     "drift fix": "照 drift scan 的清單改掉一筆(c1 補改預告句、c2 結案或照留、c3 改狀態加一行(可帶 --reason)、c4 只列證據、範本與一條預填好的 lumos set 指令,不寫檔、c5 補完轉正);先 --dry-run 看改法,改完跟修復帳一起提交。",
+     "drift exam": "拿考卷在被考 repo 的歷史上重放,算擋到、點到、漏、誤報與噪音;--history 對最近 N 個提交重放。",
+     "home check": "這次提交(--staged)或這段推送(--diff)有沒有「每支檔有家」的新違規;有就擋。",
+     "cochange": "改了 A 檔,歷史上常一起改的 B 檔要不要跟著改。rules 看規則,check 對變更集比對。",
+@@ -87537,21 +87841,21 @@ def main():
+     narc.add_argument("--push-remote", dest="na_push_remote", default=None, metavar="遠端名", help=_push_help[0])
+     narc.add_argument("--pushed-ref", dest="na_pushed_ref", default=None, metavar="ref", help=_push_help[1])
+     narc.add_argument("--repo", dest="na_repo", default=None)
+ 
+     rgp = sub.add_parser("room-guard", help="Room 守衛:資料庫升版缺升級路徑/結構檔/升級測試、主線上的結構檔被改或刪、改到的 DAO 方法沒有真 Room 測試(有 rc1、沒有 rc0;判不了 rc0);spec=Projects/Room資料庫測試守衛_計劃")
+     rgp.add_argument("--diff", dest="rg_diff", required=True, metavar="A..B", help="推送範圍:遠端舊值..終點(推送前掛鉤原樣帶)")
+     rgp.add_argument("--push-remote", dest="rg_remote", default=None, metavar="遠端名", help="掛鉤用:跟 --pushed-ref 一起給,起點改由推送閘的共用算法算")
+     rgp.add_argument("--pushed-ref", dest="rg_ref", default=None, metavar="遠端 ref", help="掛鉤用:遠端那一側的 ref(refs/heads/X、refs/tags/Y)")
+     rgp.add_argument("--repo", dest="rg_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
+ 
+-    tgp = sub.add_parser("test-guard", help="測試防竄改比對:一段範圍裡加了跳過標記、刪了測試、斷言變弱、預期值被改、新測試沒斷言、截圖基準圖有變(有候選 rc1、沒有 rc0、範圍錯 rc2);推送前由新增告警閘呼叫;抓不到的會印在輸出最後、--json 的 limitations;spec=Projects/Android測試防竄改檢查_計劃")
++    tgp = sub.add_parser("test-guard", help="測試防竄改比對:一段範圍裡加了跳過標記、刪了測試、斷言變弱、預期值被改、新測試沒斷言或敷衍(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格)、截圖基準圖有變(有候選 rc1、沒有 rc0、範圍錯 rc2);推送前由新增告警閘呼叫;抓不到的會印在輸出最後、--json 的 limitations;spec=Projects/Android測試防竄改檢查_計劃")
+     tgp.add_argument("--diff", dest="tg_diff", required=True, metavar="A..B", help="範圍:起點..終點(跟主線的分岔點找得到就從那裡起算)")
+     tgp.add_argument("--repo", dest="tg_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
+     tgp.add_argument("--json", dest="tg_json", action="store_true", help="輸出 JSON(每條候選有規則代號、檔案、行號、原因、該確認什麼、指紋)")
+ 
+     dr_p = sub.add_parser("drift", help="存量漂移守衛:已經寫進去的句子因為別處狀態變了而過期;spec=Projects/存量漂移防線_計劃")
+     drsub = dr_p.add_subparsers(dest="drcmd", required=True)
+     drc = drsub.add_parser("check", help="這段推送讓哪些筆記跟狀態對不上(要處理的 rc1;沒寫設定就是 block,.lumos/config.json 寫 drift_check.gate=warn 只印;舊句檢查 drift_check.old_sentence 沒寫就照這個總開關,明寫 block/warn/off 不受影響)")
+     drc.add_argument("--diff", dest="dr_diff", required=True, metavar="A..B")
+     drc.add_argument("--repo", dest="dr_repo", default=None)
+     drc.add_argument("--push-remote", dest="dr_push_remote", default=None, metavar="遠端名",

@@ -125236,6 +125236,339 @@ def t_tq_guard_test_env_sniff():
         check(f"S10 r1 正式程式新增 {word} 要列", ("tq/test-env-sniff", M) in _tqg_rules(root, base, h), _tqg_rules(root, base, h))
 
 
+_TQ_NEW = ("tq/dangling-assert", "tq/self-compare", "tq/mock-echo", "tq/not-run")
+
+
+def _tqn_src(bodies, imports=""):
+    """一支 Kotlin 測試檔:imports 照給(每行一個 import),bodies 是 {函式名: 整支函式原文}。"""
+    return "package x\nimport org.junit.Test\n" + imports + "class CalcTest {\n" + "\n".join(bodies.values()) + "\n}\n"
+
+
+def _tqn_hits(src, java=False):
+    """{函式名: [這份計劃四條新規則的命中…]}:直接呼叫單一測試判讀(_tg_fn_findings),不建 git repo。"""
+    m = _tqg_module()
+    fs, ok = m._tg_functions(src, java)
+    kt = bool(m._TG_MSG_LAST_RE.search(src))
+    out = {}
+    for k, f in fs.items():
+        out[k.rsplit(".", 1)[-1]] = [c["rule"] for c in m._tg_fn_findings(_TQG_T, k, f, kt) if c["rule"] in _TQ_NEW]
+    return out
+
+
+def _tqn_fn(name, *lines, head="@Test", expr=None):
+    if expr is not None:
+        return f"    {head}\n    fun {name}() = {expr}\n"
+    return f"    {head}\n    fun {name}() {{\n" + "".join(f"        {x}\n" for x in lines) + "    }\n"
+
+
+def t_tq_guard_dangling_assert():
+    """[S1] 斷言開頭沒接判斷(`assertThat(x)` 獨立成句、恰好一個引數、沒有鏈)要列 tq/dangling-assert;接了判斷、assertk 的 lambda、
+    Strikt、Hamcrest 兩引數、中綴、被當引數傳入、續行不列。預期值照計劃〈預期值表〉S1 各列。
+    翻紅釘:獨立成句改看前一個字元(Kotlin 不寫分號的主案例漏判)、續行字元拿掉、恰好一個引數拿掉、限定名不跳過、
+    拆呼叫看帶註解的原文(斷言與鏈之間夾註解被誤報)、if/for 以 { 結尾的下一行不算獨立 → 紅。"""
+    yes = {
+        "d1": _tqn_fn("d1", "val result = sut.run()", "assertThat(result)", "assertEquals(1, n)"),
+        "d2": _tqn_fn("d2", "val result = sut.run()", "org.assertj.core.api.Assertions.assertThat(result)", "assertEquals(1, n)"),
+        "d3": _tqn_fn("d3", "list.forEach { item ->", "    assertThat(item)", "}"),
+        "d4": _tqn_fn("d4", "if (x) {", "    assertThat(r)", "}"),
+        "d5": _tqn_fn("d5", "val l: Int?", "assertThat(l)", "assertEquals(1, n)"),
+    }
+    no = {
+        "n1": _tqn_fn("n1", "assertThat(result)", "    .isEqualTo(15)"),
+        "n2": _tqn_fn("n2", "assertThat(result).isEqualTo(15)"),
+        "n3": _tqn_fn("n3", "assertThat(r) { it.isEqualTo(1) }"),
+        "n4": _tqn_fn("n4", "expectThat(r) { isEqualTo(1) }"),
+        "n5": _tqn_fn("n5", "assertThat(x, equalTo(1))"),
+        "n6": _tqn_fn("n6", "assertThat(x) isEqualTo 1"),
+        "n7": _tqn_fn("n7", "with(assertThat(x)) { isEqualTo(1) }"),
+        "n8": _tqn_fn("n8", "val s =", "    assertThat(x)", "s.isEqualTo(1)"),
+        "n9": _tqn_fn("n9", "val all = listOf(", "    assertThat(a),", "    assertThat(b)", ")", "all.forEach { it.isNotNull() }"),
+        "n10": _tqn_fn("n10", "assertThat(r)  // 排序後", "    .isEqualTo(1)"),
+        "n11": _tqn_fn("n11", "assertThat(r) /* 排序後 */ .isEqualTo(1)"),
+    }
+    got = _tqn_hits(_tqn_src({**yes, **no}))
+    check("★前置★ 樣本的測試都切得出來", set(got) == set(yes) | set(no), sorted(got))
+    for n in yes:
+        check(f"S1 {n} 獨立成句沒接判斷要列 tq/dangling-assert", "tq/dangling-assert" in got.get(n, []), (n, got.get(n)))
+    for n in no:
+        check(f"S1 {n} 不列 tq/dangling-assert", "tq/dangling-assert" not in got.get(n, []), (n, no[n], got.get(n)))
+
+
+def t_tq_guard_self_compare():
+    """[S2] 斷言拿一個值跟自己比、或條件是字面 true/false 的恆真斷言要列 tq/self-compare;實際值是呼叫、預期實際寫反、必紅、
+    不相等類、鏈兩環以上、Strikt、函式名含 equal、同函式有 fail 的占位、一行寫完的中綴不列。預期值照計劃〈預期值表〉S2 各列。
+    翻紅釘:改回 _tg_split_expected(isSameAs 漏、containsExactly 誤報)、具名 message 不拿掉、JUnit 4 容差不拿掉、含呼叫括號也算、
+    函式名例外拿掉、fail 占位不排除、中綴取整行原文(行尾註解進比對)、isSameAs 拿掉、鏈不限一環 → 紅。"""
+    yes = {
+        "s1": _tqn_fn("s1", "assertEquals(x, x)"),
+        "s2": _tqn_fn("s2", "assertThat(x).isEqualTo(x)"),
+        "s3": _tqn_fn("s3", "assertThat(x).isSameAs(x)"),
+        "s4": _tqn_fn("s4", "assertEquals(expected = x, actual = x)"),
+        "s5": _tqn_fn("s5", 'assertEquals(x, x, message = "m")'),
+        "s5b": _tqn_fn("s5b", 'assertEquals(message = "m", expected = x, actual = x)'),
+        "s6": _tqn_fn("s6", "assertEquals(x, x, 0.0)"),
+        "s7": _tqn_fn("s7", "x shouldBe x // 註解"),
+        "s8": _tqn_fn("s8", "assertTrue(true)"),
+        "s9": _tqn_fn("s9", "assertTrue(x || true)"),
+        "s10": _tqn_fn("s10", "assertFalse(false)"),
+        "s11": _tqn_fn("s11", "assertFalse(x && false)"),
+        "s12": _tqn_fn("s12", 'assertEquals("m", x, x, 0.0)'),
+        "s13": _tqn_fn("s13", 'assertEquals("C++", "C++")'),
+        "s14": _tqn_fn("s14", "assertThat(x) // same", "    .isEqualTo(x)"),
+    }
+    no = {
+        "o1": _tqn_fn("o1", "assertEquals(sut.total(), 15)"),
+        "o2": _tqn_fn("o2", "assertEquals(f(x), f(x))"),
+        "o3": _tqn_fn("o3", "assertTrue(false)"),
+        "o4": _tqn_fn("o4", "assertFalse(true)"),
+        "o5": _tqn_fn("o5", "assertNotEquals(x, x)"),
+        "o6": _tqn_fn("o6", "assertEquals(expected = 1, actual = n)"),
+        "o7": _tqn_fn("o7", 'try { sut.run(); fail("x") } catch (e: IllegalStateException) { assertTrue(true) }'),
+        "o8": _tqn_fn("o8", "assertThat(x).containsExactly(x)"),
+        "o9": _tqn_fn("o9", "assertThat(x).isEqualTo(x).isNotNull()"),
+        "o10": _tqn_fn("o10", "expectThat(x).isEqualTo(x)"),
+        "equalsIsReflexive": _tqn_fn("equalsIsReflexive", "assertEquals(a, a)"),
+        "o12": "    @Test fun o12() { x shouldBe x }\n",
+        "o13": _tqn_fn("o13", "assertTrue(x || y)"),
+        "o14": _tqn_fn("o14", "assertFalse(a || b && false)"),
+        "o15": _tqn_fn("o15", "assertTrue((x || true) && y)"),
+        "o16": _tqn_fn("o16", "assertEquals(i++, i++)"),
+    }
+    got = _tqn_hits(_tqn_src({**yes, **no}))
+    check("★前置★ 樣本的測試都切得出來", set(got) == set(yes) | set(no), sorted(got))
+    for n in yes:
+        check(f"S2 {n} 比自己要列 tq/self-compare", "tq/self-compare" in got.get(n, []), (n, yes[n], got.get(n)))
+    for n in no:
+        check(f"S2 {n} 不列 tq/self-compare", "tq/self-compare" not in got.get(n, []), (n, no[n], got.get(n)))
+    kt = _tqn_hits(_tqn_src({"k1": _tqn_fn("k1", 'assertEquals("a", "a", "m")'), "k2": _tqn_fn("k2", 'assertEquals(x, y, "m")')},
+                            "import kotlin.test.assertEquals\n"))
+    check("S2 kotlin.test 三參數(訊息在最後):比自己要列", "tq/self-compare" in kt.get("k1", []), kt)
+    check("S2 kotlin.test 三參數兩邊不同不列", "tq/self-compare" not in kt.get("k2", []), kt)
+
+
+def t_tq_guard_mock_echo():
+    """[S3] 先用 MockK 設定 `呼叫 returns 值`、再斷言同一個呼叫等於同一個值(兩個方向都算)要列 tq/mock-echo;實際值是被測程式、
+    stub 引數不同、just Runs、字串不同、斷言在 stub 之前、returnsMany 不列。預期值照計劃〈預期值表〉S3 各列。
+    翻紅釘:用剝過字串的文字比、值取到行尾(同行第二筆被吞)、同呼叫只留一筆、只查一個方向、不看先後 → 紅。"""
+    st = "every { repo.load(1) } returns user"
+    yes = {
+        "m1": _tqn_fn("m1", st, "assertEquals(user, repo.load(1))"),
+        "m2": _tqn_fn("m2", st, "assertThat(repo.load(1)).isEqualTo(user)"),
+        "m3": _tqn_fn("m3", st, "repo.load(1) shouldBe user"),
+        "m4": _tqn_fn("m4", st, "assertEquals(repo.load(1), user)"),
+        "m5": _tqn_fn("m5", st + " // 註解", "assertEquals(user, repo.load(1))"),
+        "m6": _tqn_fn("m6", "every { r.load(3) } returns u; every { r.load(4) } returns w", "assertEquals(w, r.load(4))"),
+        "m6b": _tqn_fn("m6b", "every { r.load(3) } returns u; every { r.load(4) } returns w", "assertEquals(u, r.load(3))"),
+        "m7": _tqn_fn("m7", "every { repo.load(1) } returns a", "every { repo.load(1) } returns b", "assertEquals(b, repo.load(1))"),
+        "m7b": _tqn_fn("m7b", "every { repo.load(1) } returns a", "every { repo.load(1) } returns b", "assertEquals(a, repo.load(1))"),
+        "m8": _tqn_fn("m8", 'every { repo.get("a") } returns u', 'assertEquals(u, repo.get("a"))'),
+    }
+    no = {
+        "k1": _tqn_fn("k1", st, 'assertEquals("Bob", sut.name(1))'),
+        "k2": _tqn_fn("k2", st, "assertEquals(user, repo.load(2))"),
+        "k3": _tqn_fn("k3", "every { repo.save(any()) } just Runs", "assertEquals(1, repo.count())"),
+        "k4": _tqn_fn("k4", 'every { repo.get("a") } returns u', 'assertEquals(u, repo.get("b"))'),
+        "k5": _tqn_fn("k5", "assertEquals(user, repo.load(1))", st),
+        "k6": _tqn_fn("k6", "every { repo.all() } returnsMany listOf(a)", "assertEquals(listOf(a), repo.all())"),
+    }
+    got = _tqn_hits(_tqn_src({**yes, **no}))
+    check("★前置★ 樣本的測試都切得出來", set(got) == set(yes) | set(no), sorted(got))
+    for n in yes:
+        check(f"S3 {n} 斷言 mock 回聲要列 tq/mock-echo", "tq/mock-echo" in got.get(n, []), (n, yes[n], got.get(n)))
+    for n in no:
+        check(f"S3 {n} 不列 tq/mock-echo", "tq/mock-echo" not in got.get(n, []), (n, no[n], got.get(n)))
+
+
+def t_tq_guard_not_run():
+    """[S4] 測試方法不合 JUnit 規格:private,或 AssertJ 檔裡單一運算式本體回傳 AssertJ 鏈,要列 tq/not-run;最後是 Unit、帶型別參數、
+    runTest、反引號名或 DisplayName 字串裡的 private、TestFactory、包在 forEach/repeat/if 裡、Truth 與 AssertJ 的 assertThat 並存不列;
+    private 加回傳值列兩筆、指紋不同。預期值照計劃〈預期值表〉S4 各列。
+    翻紅釘:private 在原文(未剝字串)找、不看中間獨立行、不限第一層、不看獨立成句、assertj 只看 org.assertj 前綴、
+    鏈的方法名前綴不看、命中 private 就不再判回傳值 → 紅。"""
+    aj = "import org.assertj.core.api.Assertions.assertThat\n"
+    rb = "runBlocking { assertThat(x).isEqualTo(1) }"
+    yes = {
+        "p1": "    @Test private fun p1() { assertEquals(1, n) }\n",
+        "p2": "    @Test\n    private\n    fun p2() { assertEquals(1, n) }\n",
+        "p3": _tqn_fn("p3", expr=rb),
+        "p4": _tqn_fn("p4", expr="assertThat(x).isEqualTo(1)"),
+    }
+    no = {
+        "q1": _tqn_fn("q1", expr="runBlocking { assertEquals(1, n) }"),
+        "q2": _tqn_fn("q2", expr="runBlocking<Unit> { foo() }"),
+        "q3": _tqn_fn("q3", expr="runTest { assertThat(x).isEqualTo(1) }"),
+        "private keys stay hidden": "    @Test\n    fun `private keys stay hidden`() { assertEquals(1, n) }\n",
+        "q5": '    @DisplayName("private keys") @Test fun q5() { assertEquals(1, n) }\n',
+        "q6": "    @TestFactory\n    fun q6(): Stream<DynamicTest> = Stream.empty()\n",
+        "q7": _tqn_fn("q7", expr="runBlocking { items.forEach { assertThat(it).isEqualTo(1) } }"),
+        "q8": _tqn_fn("q8", expr="runBlocking { repeat(3) { assertThat(x).isEqualTo(1) } }"),
+        "q9": "    @Test\n    fun q9() = runBlocking {\n        if (c) assertThat(x).isEqualTo(1)\n    }\n",
+        "q10": _tqn_fn("q10", expr="runBlocking { assertThat(x).let { log(it) } }"),
+    }
+    got = _tqn_hits(_tqn_src({**yes, **no}, aj))
+    check("★前置★ 樣本的測試都切得出來", set(got) == set(yes) | set(no), sorted(got))
+    for n in yes:
+        check(f"S4 {n} 不合 JUnit 規格要列 tq/not-run", "tq/not-run" in got.get(n, []), (n, yes[n], got.get(n)))
+    for n in no:
+        check(f"S4 {n} 不列 tq/not-run", "tq/not-run" not in got.get(n, []), (n, no[n], got.get(n)))
+    truth = "import com.google.common.truth.Truth.assertThat\n"
+    got2 = _tqn_hits(_tqn_src({"t1": _tqn_fn("t1", expr=rb)}, aj + truth))
+    check("S4 Truth 與 AssertJ 的 assertThat 並存不列", "tq/not-run" not in got2.get("t1", []), got2)
+    got3 = _tqn_hits(_tqn_src({"t2": _tqn_fn("t2", expr=rb)}))
+    check("S4 沒 import AssertJ 不列", "tq/not-run" not in got3.get("t2", []), got3)
+    star = "import org.assertj.core.api.Assertions.*\n"
+    got4 = _tqn_hits(_tqn_src({"t3": _tqn_fn("t3", expr=rb)}, star))
+    check("S4 import Assertions.* 也算 AssertJ 檔", "tq/not-run" in got4.get("t3", []), got4)
+    got5 = _tqn_hits(_tqn_src({"t4": _tqn_fn("t4", expr=rb)}, star + truth))
+    check("S4 Assertions.* 加 Truth 明確 import 不列", "tq/not-run" not in got5.get("t4", []), got5)
+    m = _tqg_module()
+    src = _tqn_src({"both": "    @Test private fun both() = " + rb + "\n"}, aj)
+    fs, _ok = m._tg_functions(src, False)
+    k, f = next(iter(fs.items()))
+    nr = [c for c in m._tg_fn_findings(_TQG_T, k, f, False) if c["rule"] == "tq/not-run"]
+    check("S4 private 加回傳值:列兩筆、指紋不同(各自可放行)", len(nr) == 2 and nr[0]["key"] != nr[1]["key"], nr)
+
+
+# 改動前的斷言切法原文(Projects/test-guard補敷衍寫法規則_計劃 S11:改成帶位置之後,_tg_statements 的輸出要跟這份逐字相同)
+_TQN_OLD_STATEMENTS = 'def _tg_statements(fn):\n    """一支函式 → 斷言敘述清單(原文、壓空白):從斷言字到它的右括號或右大括號,再接後面連著的 .名稱(…) 鏈;可跨行。"""\n    sb, rb = fn["mbody"], fn["raw"]\n    br = _rg_bracket_map(sb)\n    out, pos = [], 0\n    while len(out) < _TG_MAX_STMTS:\n        m = _TG_ASSERT_RE.search(sb, pos)\n        if not m:\n            break\n        opener = m.end() - 1\n        if sb[opener] == "<":\n            p2 = sb.find("(", opener)\n            opener = p2 if p2 >= 0 else opener\n        k = br.get(opener, opener) + 1 if sb[opener] in "({" else m.end()\n        while True:\n            mm = _TG_CHAIN.match(sb, k, min(len(sb), k + 400))\n            if not mm or mm.end() - 1 not in br:\n                break\n            k = br[mm.end() - 1] + 1\n        out.append(_tg_ws_keep_strings(rb[m.start():k]))\n        pos = max(k, m.end())\n    import bisect\n    nls, text_of = None, {}\n    for m in _TG_INFIX_RE.finditer(sb):           # 中綴斷言照個數算(同一行三個就是三條),那一行的文字只取一次\n        if len(out) >= _TG_MAX_STMTS:\n            break\n        if nls is None:\n            nls = [k for k, ch in enumerate(sb) if ch == "\\n"]\n        li = bisect.bisect_left(nls, m.start())\n        if li not in text_of:\n            ls = nls[li - 1] + 1 if li > 0 else 0\n            le = nls[li] if li < len(nls) else len(rb)\n            text_of[li] = _tg_ws_keep_strings(rb[ls:le])\n        out.append(text_of[li])\n    return out[:_TG_MAX_STMTS]'
+
+
+def _tqn_time(fn, *a):
+    import time
+    best = None
+    for _ in range(3):
+        t0 = time.perf_counter()
+        fn(*a)
+        d = time.perf_counter() - t0
+        best = d if best is None or d < best else best
+    return best
+
+
+def _tqn_perf(label, src):
+    """四條規則合計(含斷言切法)耗時,不超過同一輸入上 _tg_functions 的 3 倍(另有 0.5 秒下限,基準太小時量不準)、不丟例外。"""
+    m = _tqg_module()
+    t_fn = _tqn_time(m._tg_functions, src, False)
+    fs, _ok = m._tg_functions(src, False)
+    k, f = next(iter(fs.items()))
+
+    def run():
+        f.pop("_spans", None)
+        return m._tg_fn_findings(_TQG_T, k, f, False)
+    try:
+        t_find = _tqn_time(run)
+        err = None
+    except Exception as e:      # noqa: BLE001 — 要驗的就是不丟例外
+        t_find, err = None, e
+    check(f"{label}:不丟例外、不超過 _tg_functions 耗時 3 倍", err is None and t_find <= max(3 * t_fn, 0.5),
+          (err, t_find, t_fn))
+    return run() if err is None else []
+
+
+def t_tq_guard_new_rules_only_changed():
+    """[S5] 推送只改別的檔、或同一支檔只新增別的測試,早就存在的敷衍測試(斷言開頭沒接判斷、比自己)不列。
+    翻紅釘:單一測試判讀對本體沒變的測試也跑 → 紅。"""
+    T = _TQG_T
+    old = _tqn_fn("old", "val r = sut.run()", "assertThat(r)", "assertEquals(x, x)")
+    root, base, commit = _tqg_repo({T: _tqg_kt(old)})
+    h1 = commit({"app/src/main/java/x/Calc.kt": "package x\nfun f() = 1\n"})
+    h2 = commit({T: _tqg_kt(old, _tqn_fn("fresh", "assertEquals(1, f())"))})
+    for label, a, b in (("只改別的檔", base, h1), ("同一支檔只新增別的測試", h1, h2)):
+        rules = [c["rule"] for c in _tqg_cands(root, a, b) if c["rule"] in _TQ_NEW]
+        check(f"S5 {label}:舊的敷衍測試不列", rules == [], rules)
+    h3 = commit({T: _tqg_kt(old.replace("val r = sut.run()", "val r = sut.run(2)"), _tqn_fn("fresh", "assertEquals(1, f())"))})
+    rules = sorted({c["rule"] for c in _tqg_cands(root, h2, h3) if c["rule"] in _TQ_NEW})
+    check("★對照★ 那支測試本體改了就照判", rules == ["tq/dangling-assert", "tq/self-compare"], rules)
+
+
+def t_tq_guard_rb_chain_skips_single_version():
+    """[S6] 紅燈版是 assertThat(result) 骨架(兩份紅燈版都是骨架)、推送版補成 .isEqualTo(15):不列 tq/redbase-weakened、
+    也不列 tq/dangling-assert。翻紅釘:紅燈版鏈不跳過單一版本規則(中間那份骨架的 dangling 被包成 redbase-weakened) → 紅。"""
+    sk1 = _tqg_kt(_RB_OTHER, _rb_fn("        val result = checkout(1000)\n        assertThat(result)"))
+    sk2 = _tqg_kt(_RB_OTHER, _rb_fn("        val result = checkout(1000)\n        val y = 1\n        assertThat(result)"))
+    root, mb, commit = _rb_repo()
+    h = _rb_push(commit, _rb_fn("        val result = checkout(1000)\n        assertThat(result).isEqualTo(15)"),
+                 [_rb_snap("SPEC-sk000001", sk1), _rb_snap("SPEC-sk000002", sk2, ts="2026-11-03T11:00:00+08:00")])
+    cs = _tqg_cands(root, mb, h)
+    check("S6 骨架補成完整斷言:不列 tq/redbase-weakened、不列 tq/dangling-assert",
+          not any(c["rule"] in ("tq/redbase-weakened", "tq/dangling-assert") for c in cs), cs)
+
+
+def t_tq_guard_new_rules_why_and_waive():
+    """[S8] 新規則命中時候選帶 _TG_WHY 的說明與修法;同一支函式同時命中比自己與兩句斷言沒接判斷,放行比自己後兩句照擋,
+    再放行其中一句、另一句照擋。翻紅釘:四條規則的身分只用函式鍵(同一條規則兩句指紋相同、放一句掉兩句)、_TG_WHY 少一條 → 紅。"""
+    m = _tqg_module()
+    for rule in _TQ_NEW:
+        check(f"S8 _TG_WHY 有 {rule} 的說明與修法", rule in m._TG_WHY and all(m._TG_WHY[rule]), rule)
+    root, commit = _tqg_gate_repo()
+    mb = _e2e_tgit(root, "rev-parse", "main").strip()
+    h = commit({_TQG_T: _tqg_kt("    @Test\n    fun a() { assertEquals(1, f()) }\n", "    @Test\n    fun b() { assertEquals(2, g()) }\n",
+                                _tqn_fn("lazy", "val r = sut.run()", "assertThat(r)", "assertThat(s)", "assertEquals(x, x)"))})
+    lv = _tqg_verdict(root, f"{mb}..{h}")
+    sc = [c for c in lv["new"] if c["rule"] == "tq/self-compare"]
+    dg = [c for c in lv["new"] if c["rule"] == "tq/dangling-assert"]
+    check("★前置★ 比自己一條、斷言沒接判斷兩條都算進新增告警並擋下", lv["blocked"] and len(sc) == 1 and len(dg) == 2, lv["new"])
+    check("S8 候選的該確認什麼是 _TG_WHY 的修法", sc and sc[0].get("verify") == m._TG_WHY["tq/self-compare"][1], sc)
+    r = _tqg_waive(root, sc[0]["key"], "驗 equals 自反性的測試,名字晚點改", "tq/self-compare", _TQG_T)
+    lv2 = _tqg_verdict(root, f"{mb}..{h}")
+    left = [c["rule"] for c in lv2["new"]]
+    check("S8 放行比自己那條、斷言沒接判斷照擋", r.returncode == 0 and left == ["tq/dangling-assert"] * 2 and lv2["blocked"], lv2["new"])
+    r = _tqg_waive(root, dg[0]["key"], "這句之後會補判斷,先放行看整體", "tq/dangling-assert", _TQG_T)
+    lv3 = _tqg_verdict(root, f"{mb}..{h}")
+    check("S8 同一支函式兩句沒接判斷:放行一句、另一句照擋", r.returncode == 0 and [c["key"] for c in lv3["new"]] == [dg[1]["key"]]
+          and lv3["blocked"], lv3["new"])
+
+
+def t_tq_guard_stub_table_linear():
+    """[S7] 2000 行 every … returns、或 40 行每行 ; 串 500 筆,mock 回聲判讀不超過 _tg_functions 耗時 3 倍。
+    翻紅釘:值取到行尾(一行多筆時平方級)→ 紅。"""
+    rows = [f"every {{ r.load({i}) }} returns u" for i in range(2000)]
+    got = _tqn_perf("S7 2000 行 returns", _tqn_src({"a": _tqn_fn("a", *rows, "assertEquals(u, r.load(1))")}))
+    check("S7 2000 行 returns 照判", any(c["rule"] == "tq/mock-echo" for c in got), [c["rule"] for c in got][:5])
+    line = "; ".join(f"every {{ r.load({i}) }} returns u" for i in range(500))
+    _tqn_perf("S7 40 行每行 500 筆", _tqn_src({"b": _tqn_fn("b", *([line] * 40), "assertEquals(u, r.load(1))")}))
+
+
+def t_tq_guard_new_rules_large_input():
+    """[S11] 約 4MB 本體加 2000 筆 assertThat(x)、2001 筆斷言、2001 筆 stub、400 層巢狀:不丟例外、不超過 _tg_functions 耗時 3 倍;
+    超過上限的只判前 2000 筆;_tg_statements 的輸出跟改動前那份切法逐字相同。
+    翻紅釘:往前找前一個非空字複製整段前綴(平方級)、逐個 || 往前數括號(平方級)、上限拿掉、spans 改了順序或去重 → 紅。"""
+    m = _tqg_module()
+    filler = [f"val v{i} = compute({i}, 2, 3) + other(4, 5, 6)" for i in range(90000)]
+    big = _tqn_src({"big": _tqn_fn("big", *filler, *(["assertThat(x)"] * 2000))})
+    check("★前置★ 本體約 4MB", len(big) > 3_500_000, len(big))
+    got = _tqn_perf("S11 4MB 本體加 2000 筆", big)
+    check("S11 4MB 本體:2000 筆都列 dangling", sum(c["rule"] == "tq/dangling-assert" for c in got) == 2000,
+          sum(c["rule"] == "tq/dangling-assert" for c in got))
+    got = _tqn_perf("S11 2001 筆斷言", _tqn_src({"c": _tqn_fn("c", *(["assertThat(x)"] * 2001))}))
+    check("S11 2001 筆斷言:只判前 2000 筆", sum(c["rule"] == "tq/dangling-assert" for c in got) == m._TG_MAX_STMTS, len(got))
+    rows = [f"every {{ r.load({i}) }} returns u" for i in range(2001)]
+    got = _tqn_perf("S11 2001 筆 stub", _tqn_src({"d": _tqn_fn("d", *rows, "assertEquals(u, r.load(1))")}))
+    check("S11 2001 筆 stub:前 2000 筆照判、仍列 mock-echo", any(c["rule"] == "tq/mock-echo" for c in got), len(got))
+    deep = _tqn_src({"e": _tqn_fn("e", *(["run {"] * 400), "assertThat(x)", *(["}"] * 400))})
+    _tqn_perf("S11 400 層巢狀", deep)
+    cond = _tqn_src({"g": _tqn_fn("g", "assertFalse((", *(["    a ||"] * 30000), "    b) && false)")})
+    got = _tqn_perf("S11 長條件 30000 個 ||(代碼審 r2 C1)", cond)
+    check("S11 長條件照判 && false 恆假", any(c["rule"] == "tq/self-compare" for c in got), [c["rule"] for c in got])
+    ns = dict(vars(m))
+    exec(_TQN_OLD_STATEMENTS, ns)
+    corpus = []
+    for fn in (t_tq_guard_dangling_assert, t_tq_guard_self_compare, t_tq_guard_mock_echo, t_tq_guard_not_run):
+        import inspect
+        corpus.append(inspect.getsource(fn))
+    srcs = [_tqn_src({"z": _tqn_fn("z", *[ln.strip() for ln in c.splitlines() if "assert" in ln or "shouldBe" in ln][:200])})
+            for c in corpus]
+    srcs += [_tqg_kt("    @Test\n    fun t5() { f() shouldBe 3; g() shouldBe 4 }\n"), big[:200000]]
+    diff = []
+    for src in srcs:
+        fs, _ok = m._tg_functions(src, False)
+        for k, f in fs.items():
+            a = ns["_tg_statements"]({"mbody": f["mbody"], "raw": f["raw"]})
+            f.pop("_spans", None)
+            if m._tg_statements(f) != a:
+                diff.append(k)
+    check("S11 _tg_statements 輸出跟改動前逐字相同", srcs and not diff, diff)
+
+
 def t_tq_guard_cli_contract():
     """[S11] lumos test-guard 的退出碼、--json 欄位、指紋穩定、怪檔各自成候選(含單行超過 2 萬字)、從主線分岔點起算(遠端主線優先,
     本機 main 上還沒推的提交照樣比)、截止時間、外來字串清控制字元、抓不到清單跟標準同一份,以及大輸入 30 秒內(代碼審 r1、r2 加的
@@ -130746,6 +131079,33 @@ def t_kt_catalog_batch4_evidence():
     print("  ✓ t_kt_catalog_batch4_evidence")
 
 
+def t_tq_catalog_rows_wired():
+    """[S10] 型錄 TEST-39 到 TEST-42 與 TEST-27 的通電批次指到推送前 test-guard 的規則;check.py 的 tq_wiring_problems 驗規則 id
+    在 scripts/lumos 的 _TG_WHY 裡(寫錯 id、寫法不對要報;載不到 lumos 講原因);提示級 kt-test-no-assertion 已撤。
+    翻紅釘:id 不查 _TG_WHY、提到 test-guard 但寫法不對不報、主流程沒接 → 紅。"""
+    m = _ktpack()
+    lm = _tqg_module()
+    text = m.CATALOG.read_text(encoding="utf-8")
+    rows = m.main_rows(text)
+    want = {"TEST-27": "tq/no-assertion", "TEST-39": "tq/dangling-assert", "TEST-40": "tq/self-compare",
+            "TEST-41": "tq/mock-echo", "TEST-42": "tq/not-run"}
+    for rid, rule in want.items():
+        check(f"S10 {rid} 通電批次指到 {rule}", rid in rows and f"推送前 test-guard(`{rule}`)" in rows[rid][9], rows.get(rid, [""] * 10)[9])
+    check("S10 真型錄:tq_wiring_problems 0 問題", m.tq_wiring_problems(text, rows, lumos=lm) == [], m.tq_wiring_problems(text, rows, lumos=lm))
+    bad = text.replace("推送前 test-guard(`tq/mock-echo`)", "推送前 test-guard(`tq/nope`)", 1)
+    probs = m.tq_wiring_problems(bad, m.main_rows(bad), lumos=lm)
+    check("S10 規則 id 不在 _TG_WHY 要報", any(r == "TEST-41" and "tq/nope" in w for r, w in probs), probs)
+    bad2 = text.replace("推送前 test-guard(`tq/mock-echo`)", "推送前 test-guard(mock-echo)", 1)
+    probs = m.tq_wiring_problems(bad2, m.main_rows(bad2), lumos=lm)
+    check("S10 提到 test-guard 但寫法不對要報", any(r == "TEST-41" for r, _w in probs), probs)
+    check("S10 提示級 kt-test-no-assertion 已撤", "kt-test-no-assertion" not in {r["id"] for r in m.load_rules()}, "")
+    mc = _ktpack(copy=True)
+    probs = mc.tq_wiring_problems(text, rows)
+    check("S10 載不到 scripts/lumos 時講原因", len(probs) == 1 and probs[0][0] == "<tq>" and "scripts/lumos" in probs[0][1], probs)
+    src = (Path(GRAPHCTL).resolve().parents[1] / _KTPACK_REL / "check.py").read_text(encoding="utf-8")
+    check("S10 主流程兩處(完整自檢、--catalog-only)都接上", src.count("tq_wiring_problems(") >= 3, src.count("tq_wiring_problems("))
+
+
 def t_kt_catalog_batch4_wiring():
     """[[Projects/Android現成檢查接上CI與推送前_計劃]] S4:型錄自檢照範圍 4 的口徑重算每一列,通電批次寫的第四批標籤要一字不差;
     段裡帶排除註記(check.py 的 _B4_SKIP)或預設關的規則不准被標成已接電。口徑住在 check.py(代碼審 r1 架構席:不在測試裡另立一套)。"""
@@ -131043,18 +131403,18 @@ def _kt_line_sub(prefix, old, new):
 # [[Projects/Android資安靜態檢查補齊第二批_計劃]] S4 的判準:〈統計〉每個手寫的數(照真型錄現行寫法寫死在這裡,不從型錄或被測函式算),
 # 各改成另一個數,型錄自檢都要抓到。(行首, 那行裡的「名稱 數」);名稱前的分隔(: 或 、)一起寫死,免得 B 對到 A+B
 _KT_STATS_LINES = (
-    ("- 總列數:", ("總列數:535",)),
-    ("- 各主題:", ("API 51", "FLOW 32", "STATE 28", "CO 44", "UI 112", "ARCH 91", "DATA 100", "TEST 38", "PERF 39")),
-    ("- 各級(列的級含該字母", ("A 242", "B 228", "C 68", "D 59")),
-    ("- 各級(以第一個字母計", ("A 242", "B 198", "C 52", "D 43")),
-    ("- 級的組合:", (":A 207", "、A+B 28", "、A+B+C 2", "、A+C 3", "、A+C+D 1", "、A+D 1", "、B 179", "、B+C 9", "、B+C+D 1",
+    ("- 總列數:", ("總列數:539",)),
+    ("- 各主題:", ("API 51", "FLOW 32", "STATE 28", "CO 44", "UI 112", "ARCH 91", "DATA 100", "TEST 42", "PERF 39")),
+    ("- 各級(列的級含該字母", ("A 242", "B 232", "C 68", "D 59")),
+    ("- 各級(以第一個字母計", ("A 242", "B 202", "C 52", "D 43")),
+    ("- 級的組合:", (":A 207", "、A+B 28", "、A+B+C 2", "、A+C 3", "、A+C+D 1", "、A+D 1", "、B 183", "、B+C 9", "、B+C+D 1",
                     "、B+D 9", "、C 48", "、C+D 4", "、D 43")),
-    ("- 情境:", ("形狀類 428", "語意類 107")),
+    ("- 情境:", ("形狀類 432", "語意類 107")),
     ("- 待查證:", ("待查證:0 列", "規則代號待查 0 列", "來源待核對 0 列")),
-    ("- 規則包條數:", ("規則包條數:228", "error 49", "warning 118", "info 12", "hint 49", "其中 27 條")),
+    ("- 規則包條數:", ("規則包條數:227", "error 49", "warning 118", "info 12", "hint 48", "其中 27 條")),
     ("- 被會擋的規則守到的列數", (":131",)),
     ("- 出處不全的列:", ("列:15", "人裁的列:4")),
-    ("- 逐列查證", ("\u3015):534 列",)),
+    ("- 逐列查證", ("\u3015):538 列",)),
     # [情境決策點窮舉與壞寫法要叫得出 S8] 新兩節的數
     ("- API 決策點:", ("公開名稱 434", "D-n 62", "撞名 4", "決策不問主表列 18", "決策不問代碼審 95", "無決策 266")),
     ("- 叫不出的壞寫法:", ("壞寫法:111 個", "規則 5", "範本 0", "代碼審 104", "不是寫法 2")),
