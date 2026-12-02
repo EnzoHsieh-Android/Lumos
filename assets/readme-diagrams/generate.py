@@ -16,9 +16,10 @@ C = dict(ink="#edf3ff", muted="#b5c4db", line="#526986", green="#75e5bd",
          blue="#8bbfff", purple="#c5adff", gold="#f3d18e", coral="#ffb4aa")
 W = 760
 
-def text(x, y, value, size=24, color="ink", anchor="start", weight=450):
+def text(x, y, value, size=24, color="ink", anchor="start", weight=450, family=None):
     color = C.get(color, color)
-    return f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" text-anchor="{anchor}" font-weight="{weight}">{escape(value)}</text>'
+    fam = f' font-family="{escape(family)}"' if family else ""
+    return f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" text-anchor="{anchor}" font-weight="{weight}"{fam}>{escape(value)}</text>'
 
 def rect(x, y, w, h, fill="url(#panel)", stroke="#304461", r=18, sw=1):
     return f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{r}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"/>'
@@ -594,6 +595,70 @@ def android_acceptance_scene(en):
           "lumos android-e2e judge 判過不過，寫一份綁在這一版的查證紀錄。通過就提交紀錄再推送：推送前檢查從被推送的提交讀紀錄，整套通過、或改到的每個功能的情境都按功能通過就放行，改到共用程式、對不到功能的檔或改了驗收設定就要整套；效能變慢只多印提醒；UI 流程或截圖沒過，就看終端指的報告與差異圖；記憶體沒過或印了變慢提醒，才接到分層查證，L0 先判有沒有異常，再往 L1、L2、L3 查；建置失敗、缺工具或跑到一半被中斷是環境的問題，修好再跑。每一次都記進本機檢測總表；從開跑到判讀工作目錄都乾淨、版本沒換時，結果也寫進這一版的查證紀錄(整套跑與按功能跑都算)。")
     return title,994,b,desc
 
+CHOICE_GAP_TITLES={"zh":"語法、用法都對，需求卻沒講清楚","en":"Valid code, unstated requirement"}
+
+def choice_gap_scene(en):
+    """選擇點補的盲點:需求沒寫細節時 AI 自己選了一邊;靜態掃描與 AI 審查都放行,選擇點把寫法換掉、測試照綠就擋下問人。"""
+    title=CHOICE_GAP_TITLES["en" if en else "zh"]
+    b=text(38,128,"Requirements state the goal; where a detail is missing, the AI quietly picks a side." if en
+           else "需求通常只講目的與粗略邊界；細節沒寫時，AI 會自己選一邊。",17 if en else 20,"muted")
+    # 上排:需求卡 → 程式卡
+    b+='<g data-kind="gap-requirement">'+rect(38,150,322,118)+rect(39,151,4,116,C["purple"],"none",2)
+    b+=text(60,184,"Requirement" if en else "需求",20 if en else 22,"purple",weight=600)
+    b+=text(60,215,"Count expenses before the cutoff" if en else "月結只算結算日之前的帳目",16 if en else 19)
+    b+=text(60,246,"Cutoff day itself? Not stated." if en else "結算當天算不算？沒寫。",16 if en else 18,"coral",weight=550)+'</g>'
+    b+=path("M366 209H390","line",2)+arrow(392,209,"right")
+    b+='<g data-kind="gap-code">'+rect(400,150,322,118)+rect(401,151,4,116,C["blue"],"none",2)
+    b+=text(422,184,"Code the AI wrote" if en else "AI 寫的程式",20 if en else 22,"blue",weight=600)
+    b+=text(422,216,"filter { it.date < cutoff }",16,family="'SF Mono', Menlo, Consolas, monospace")
+    b+=text(422,246,"Chose: cutoff day excluded" if en else "選了「不含當天」",16 if en else 18,"muted")+'</g>'
+    # 三種檢查
+    rows=[("static","gold","Static scan (lint)" if en else "靜態掃描",
+           "Syntax, types and API usage are all fine" if en else "語法、型別、用法都正確","pass"),
+          ("ai-review","blue","AI review" if en else "AI 審查",
+           "Looks reasonable; can't see the side the spec left out" if en else "看起來合理；看不到需求沒寫的那一邊","pass"),
+          ("choice-points","green","Choice points" if en else "選擇點",
+           "Swap < for <=: tests still pass → nothing guards it" if en else "把 < 換成 <=，測試照樣全綠 → 沒有需求守著","block")]
+    for i,(key,c,label,why,verdict) in enumerate(rows):
+        y=298+i*76
+        b+=f'<g data-kind="gap-check" data-check="{key}" data-verdict="{verdict}">'
+        b+=rect(38,y,684,64,"url(#panel)","#304461",14)+rect(39,y+1,4,62,C[c],"none",2)
+        b+=text(60,y+27,label,18 if en else 20,c,weight=600)
+        b+=text(60,y+52,why,15 if en else 17,"muted")
+        if verdict=="pass":
+            b+=rect(598,y+16,108,32,"#14243a",C["line"],15,.8)+text(652,y+38,"Passes" if en else "✓ 放行",15,"muted","middle",600)
+        else:
+            b+=rect(598,y+16,108,32,"#2c2630",C["coral"],15,1)+text(652,y+38,"Blocked" if en else "✗ 擋下",15,"coral","middle",650)
+        b+='</g>'
+    # 擋下之後
+    b+=path("M652 512V538","coral",2.5,"7 6",True)+arrow(652,544,"down","coral")
+    b+='<g data-kind="gap-outcome">'+rect(38,550,684,78,"#2c2630","#925e67",14)
+    b+=text(60,582,"Ask a person: “Should the cutoff day count?”" if en else "轉成業務問題問人：「結算當天要算進來嗎？」",17 if en else 20,"coral",weight=600)
+    b+=text(60,612,"→ add an acceptance clause and a test that fails on the other choice" if en else "→ 補一條驗收條款，和一支換了寫法就會失敗的測試",15 if en else 18,"muted")+'</g>'
+    b+=text(380,662,"Scans and reviews check whether code is written right;" if en else "靜態掃描、AI 審查看寫法對不對；",15 if en else 18,"muted","middle")
+    b+=text(380,686,"choice points check whether each decision is backed by a requirement." if en else "選擇點看每個決定有沒有需求撐著。",15 if en else 18,"muted","middle")
+    desc=("Choice points catch decisions the AI made where the requirement is silent. Example: the requirement says to count expenses before the cutoff but not whether the cutoff day counts; "
+          "the AI wrote filter { it.date < cutoff }. A static scan passes it (syntax and usage are fine) and AI review passes it (it looks reasonable). Choice points swap < for <=; the tests "
+          "still pass, so nothing guards the decision and the push is blocked. It becomes a business question for a person, then an acceptance clause and a test that fails on the other choice."
+          if en else
+          "選擇點抓的是需求沒寫清楚時 AI 自己下的決定。例：需求寫月結只算結算日之前的帳目，沒寫結算當天算不算；AI 寫了 filter { it.date < cutoff }。靜態掃描放行（語法、用法都對），"
+          "AI 審查放行（看起來合理）。選擇點把 < 換成 <=，測試照樣全綠，代表沒有需求守著這個決定，推送前擋下，轉成業務問題問人，再補一條驗收條款和一支換了寫法就會失敗的測試。")
+    return title,712,b,desc
+
+def validate_choice_gap(root,ns):
+    """choice-gap 圖:需求卡、程式卡、結果各一個;三種檢查依序是靜態掃描、AI 審查、選擇點,只有選擇點擋下。"""
+    if root.find("s:title",ns).text not in set(CHOICE_GAP_TITLES.values()):
+        return
+    rows=root.findall(".//*[@data-kind='gap-check']")
+    assert [(el.get("data-check"),el.get("data-verdict")) for el in rows]==[("static","pass"),("ai-review","pass"),("choice-points","block")]
+    for kind in ("gap-requirement","gap-code","gap-outcome"):
+        assert len(root.findall(f".//*[@data-kind='{kind}']"))==1, kind
+    # 畫面上的結論字也要跟標記一致:放行兩列、擋下一列(只改徽章文字、不改標記會被抓到)
+    said=["".join(t.text or "" for t in el.findall(".//s:text",ns)) for el in rows]
+    assert [("放行" in s or "Passes" in s, "擋下" in s or "Blocked" in s) for s in said]==[(True,False),(True,False),(False,True)], said
+    code=root.find(".//*[@data-kind='gap-code']")
+    assert "it.date < cutoff" in "".join(t.text or "" for t in code.findall(".//s:text",ns))
+
 SCENES={"map":("00 / THE SYSTEM",map_scene),
         "drift-guard":("NOTES / DRIFT CHECKS",drift_scene),
         "first-change":("START / NATURAL LANGUAGE",first_scene),
@@ -603,6 +668,7 @@ SCENES={"map":("00 / THE SYSTEM",map_scene),
         "risk-review":("02-03 / REVIEW BY RISK",risk_review_scene),
         "review-overview":("03 / REVIEW",review_scene),
         "swiss-cheese":("QUALITY / FIVE LAYERS",swiss_cheese_scene),
+        "choice-gap":("CHOICE POINTS / REQUIREMENT GAPS",choice_gap_scene),
         "android-e2e":("ANDROID / EVIDENCE BY LAYER",android_scene),
         "android-acceptance":("ANDROID / DEVICE ACCEPTANCE",android_acceptance_scene),
         "writeback-overview":("04 / WRITE-BACK",writeback_scene),
@@ -654,6 +720,7 @@ def validate(svg):
         assert len(root.findall(".//*[@data-kind='escape-ledger']"))==1
     validate_android(root,ns)
     validate_android_acceptance(root,ns)
+    validate_choice_gap(root,ns)
     if graph is not None:
         # Preserve the node process, not merely the same palette.
         expected={

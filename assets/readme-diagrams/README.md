@@ -1,6 +1,6 @@
 # README diagram source
 
-Thirteen bilingual scenes share one visual system without sharing one layout.
+Fourteen bilingual scenes share one visual system without sharing one layout.
 The generator uses only the Python standard library and writes the existing
 SVG filenames used by the READMEs. Logos, the recorded GIF, and the detailed
 diagrams in docs are outside its scope.
@@ -10,7 +10,7 @@ python3 assets/readme-diagrams/generate.py
 python3 assets/readme-diagrams/generate.py --check
 ```
 
-The check validates XML, reproduces all 26 assets exactly, and ensures that
+The check validates XML, reproduces all 28 assets exactly, and ensures that
 animation is confined to decorative paths or borders, except for the knowledge
 scene's explicit node-reveal timeline.
 The knowledge scene also checks its plan-to-feature-to-verification relations,
@@ -39,6 +39,11 @@ Scene roles:
 - Review: architecture context above complementary evidence sources.
 - Write-back: work records become retrievable notes.
 - Evals: review replay and retrieval evaluation inform calibration.
+- Choice gap: a requirement that leaves a detail unstated, the code the AI wrote,
+  then three checks in order — static scan and AI review pass it, choice points
+  block it — and the outcome: a business question for a person, then a clause and
+  a failing test. The check asserts the three rows, their verdicts, and one
+  requirement card, code card, and outcome.
 - Android: two inputs feed a layered check (L0 → L1 → L2 → L3), a dashed
   shortcut takes failed memory checks from L0 to L3, and every step ends in an
   evidence record. Labels follow the plain wording of the README chapter.

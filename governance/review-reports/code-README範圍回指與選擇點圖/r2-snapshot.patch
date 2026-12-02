@@ -1,0 +1,474 @@
+diff --git a/README.en.md b/README.en.md
+index 7cd480dd5..90af6a204 100644
+--- a/README.en.md
++++ b/README.en.md
+@@ -152,20 +152,22 @@ These plugins have no Codex counterpart.
+ ## Explore the checks
+ 
+ Each section below starts with its purpose. Expand it for diagrams, conditions, and commands when you need them; you do not need to read every detail on your first visit.
+ 
+ ## Connecting plans, features, and verification
+ 
+ Notes live in `docs/<project>-knowledge/` and can be read in a text editor. Plans, feature descriptions, verification results, and incidents have separate notes with links between them. The “graph” means these linked notes; a “node” means one note.
+ 
+ For the API example, the note should explain who needs the old field and what must be checked before removing it. Read the code to see how the fields are returned today. The diagram below illustrates relationships between notes; it is not a separate graphical interface you need to operate.
+ 
++**Scope and acceptance clauses must line up (scope trace)**: a plan's Scope (or Approach) section lists what this piece of work will do as top-level numbered items, and each acceptance clause marks which scope item it covers with `[scope:N]`; a scope item that needs no clause is marked `[noclause:reason]`. The spec gate (`lumos spec-gate`, the mechanical check you run after writing a design and before coding) compares the two: from 2026-12-15 on, if any scope item has no clause covering it, the plan is blocked; malformed or misplaced marks are also reported. Before pushing, the check runs again on the plans you changed. That way "a requirement was listed but nothing verifies it" shows up before implementation. `lumos spec-trace` lists which scope items each clause covers.
++
+ <details>
+ <summary>See how notes connect and how important rules are checked</summary>
+ 
+ Linked notes form a “graph”; each note is a “node” covering a plan, feature description, verification record, or incident. The fictional shop below shows how they connect:
+ 
+ - **From plan to verification**: Plan checkout and payment integration, build the features, then record results from checkout end-to-end tests and duplicate-payment stress tests.
+ - **When an incident happens**: If canceling an order fails to refund points, the incident links back to checkout, followed by a repair plan, a fix, and a regression test.
+ - **How important rules are guarded**: Record the rule as a line marked ★INVARIANT★ (a “contract line”), bind the tests that check it, and have an AI that took no part in the work audit it independently. You can also use `lumos guard` to break the code on purpose in an isolated copy and confirm the tests actually fail.
+ 
+ The gold rings are only an illustration of a note that carries rules that must hold and links to verification records; the tool has no “protected” status.
+@@ -296,56 +298,66 @@ The full practice is in [Implementation test quality](skills/lumos-project-notes
+ - **Limits**: **Finding no suspicious patterns, passing every test, or detecting an injected fault cannot alone prove the expected answer is correct.** The tool provides no sandbox and does not replace reviewing the requirement source; check the scope with `capabilities` first, then read [operation and capability limits](skills/lumos-project-notes/commands/03-寫回圖譜.md#事後掃描與執行收證已安裝-cli) (Chinese).
+ 
+ </details>
+ 
+ </details>
+ 
+ ## Kotlin: every coding choice you change must be backed by a requirement (choice points)
+ 
+ Many spots in a change can be written another way that still compiles but behaves differently, such as `<` versus `<=`, or `flatMapLatest` versus `flatMapConcat`. These are "choice points": the author made a decision there, and a requirement should stand behind it. Before a push, Lumos swaps each changed choice point for an alternative and runs the tests bound to the plan. If a test fails, a requirement is guarding that choice. If the tests still pass, a person decides whether the spec is missing, the test is too weak, or the swap is genuinely equivalent.
+ 
++Static scans and AI review look for mistakes in how the code is written; a decision that is valid in syntax and usage but does not match the real requirement usually gets past them. Which side the AI picked where the requirement was silent is exactly what choice points catch.
++
++<p align="center">
++  <a href="assets/choice-gap-en.svg">
++    <img src="assets/choice-gap-en.svg" alt="The blind spot choice points cover: the requirement says to count expenses before the cutoff but not whether the cutoff day counts, and the AI wrote it.date < cutoff. A static scan and AI review both pass it; choice points swap < for <=, the tests still pass, so nothing guards the decision and the push is blocked, turned into a business question for a person, then an acceptance clause and a test that fails" width="760">
++  </a>
++</p>
++
+ This currently supports Kotlin (Android) projects only, and it adds test-running time before a push.
+ 
+ <p align="center">
+   <a href="assets/choice-points-en.svg">
+     <img src="assets/choice-points-en.svg" alt="Choice point flow: write spec clauses and tests from requirements first; after implementation, the syntax tree finds forms on changed lines that still compile but behave differently, swaps one per line, and runs the bound tests in an isolated copy; a failing test means a requirement guards it and the push goes ahead, while passing tests block the push for a person to decide whether the spec missed it (add a clause and a failing test) or it is not a requirement (record the reason and allow it)" width="760">
+   </a>
+ </p>
+ 
+ <details>
+ <summary>Design rationale, how it works, current status and limits</summary>
+ 
+ **Why do this**
+ 
+-- **Syntax is a product of requirements**: every choice that has an alternative expresses some requirement. Once choice points line up with the spec, code review no longer has to check line by line whether the syntax is right, and people can focus on the requirements themselves.
+-- **Spec tests first, then trace back**: following TDD, tests are written from the requirements first. After implementation, alternative forms are picked from the syntax tree and traced back to those tests, to separate "this choice is not a requirement" from "the spec did not think of this". The goal is not to generate every possible mutant.
++- **Syntax is a product of requirements**: every choice that has an alternative expresses some requirement. The route goal is for every choice point to line up with the spec; at that point code review would no longer have to check line by line whether the syntax is right, and people could focus on the requirements themselves. This is not achieved yet, so human review still reads the code.
++- **Spec tests first, then trace back**: following TDD, tests are written from the requirements first. After implementation, alternative forms are picked from the syntax tree and traced back to those tests. What works today: a survivor lists the clauses that run through it and is sorted into four layers (the spec does not say, the plan text says it but no clause covers it, a clause says it but the test does not check it, suggested equivalent); deciding "not a requirement" versus "the spec did not think of this" is still up to people. The goal is not to generate every possible mutant.
+ - **It also checks whether the requirements are complete, and stops code an AI wrote just to finish the task**: forms that match no requirement are caught before the push.
+ 
+ **How it works**
+ 
+ - **Follows Google's diff-based mutation testing paper** ([Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378)): ast-grep reads the Kotlin syntax tree, only changed lines are considered, and each line gets one alternative. Spots that do not affect behavior, such as logging and assertions, are skipped.
+ - **`lumos choice-points`**: read-only; lists the choice points on changed lines, the alternative each will be swapped for, and their current status.
+-- **`lumos choice-kill`**: swaps in the alternatives in an isolated copy, runs the tests, and writes the results to the governance log.
++- **`lumos choice-kill`**: swaps in the alternatives in an isolated copy, runs the tests, and writes the results to the governance log. When the platform has coverage turned on, it first measures per-test coverage (JaCoCo), so each alternative only runs the clause tests that execute that line; a line no clause test executes is, as a rule, known to be unguarded without running anything (a few such lines are still sampled and run against all tests each time, and lines the coverage cannot map are run too).
++- **Pointing a survivor back to the requirement**: when the tests still pass, the output lists which clauses' tests run through that line. `lumos choice-layer` then produces review material for a fresh AI that has not seen the work, which sorts the survivor into one of four layers: the spec does not say (ask a person, phrased as a business question "when ..., should it be A or B"), the plan text says it but no acceptance clause covers it, a clause says it but the test does not check it, or suggested equivalent (still needs a person to approve). For plans that use scope trace, the survivor also gets a hint line: which scope item it probably belongs to, and which clauses that item has now.
+ - **Pre-push check**: if a changed choice point has not been dealt with (never run, tests still pass, no result, or the record is stale), pre-push blocks. It can be resolved in two ways: add a spec clause bound to a test that fails, or have a person record "equivalent" or "not a requirement" and let it through. The review loop also makes a quick prediction before recording a pass.
+ 
+-**Current status (2026-11)**
++**Current status (2026-12)**
+ 
+ - **Live**: the main flow has been enforced since 2026-11-16, and has gone through the full "blocked → add a test → allowed" cycle on a real Android project.
+-- **55 rows in the alternatives table**: the first batch covers comparison, logical and arithmetic operators, statement deletion, and API sibling methods. The second batch (2026-11-17) adds common misuses such as null handling, scope functions and Compose keys. The third batch (2026-11-22) adds business-scenario forms such as coroutine scopes, number parsing and `singleOrNull`.
++- **71 rows in the alternatives table**: the first batch covers comparison, logical and arithmetic operators, statement deletion, and API sibling methods. The second batch (2026-11-17) adds common misuses such as null handling, scope functions and Compose keys. The third batch (2026-11-22) adds business-scenario forms such as coroutine scopes, number parsing and `singleOrNull`. The fifth batch (2026-12-01) adds Android framework business choices: whether screen state survives process death (`rememberSaveable`), Room primary-key conflict strategy, navigation back stack, WorkManager unique-work policy, and whether a failed Worker retries.
+ - **In progress: speed**: each choice point used to take about 6 minutes, so a branch with about 200 of them took 17 to 20 hours. The first three speed-up stages screen with all tests merged into a single call, run the likely-failing tests first, and recover automatically from occasional failures. A rerun of 142 choice points on the experiment project then took about 3.9 hours, 100 seconds each on average and 3.6 times faster, though still short of the estimate. The fourth stage (2026-11-26) has Gradle report when each test starts and finishes, so when a screen cannot finish, the search starts from the tests that already failed or hung; the estimate for the same 142 is 1.5 to 2 hours, not yet measured.
+-- **Not done yet**: running several copies in parallel and choosing tests by coverage; both wait for the speed measurements.
++- **Choosing tests by coverage is live**: it shipped together with pointing survivors back to requirements; when the platform has coverage on, lines no clause test executes are not run.
++- **Not done yet**: running several copies in parallel; the current bottleneck is measuring each test's baseline one by one before starting, which is being measured now.
+ - **Review in 2027-01**: two months after launch, check how often survivors are judged "not a requirement" and how long each run takes. If more than 80% are judged "not a requirement", or the median run takes over ten minutes, the pre-push check is downgraded to a reminder.
+ 
+ **Limits**
+ 
+ - **Only forms listed in the table are checked**: numeric constants, `when` branches and whole blocks of logic are not covered yet.
+-- **One alternative per line**: other choice points on the same line are not checked if they were not picked this time.
++- **One alternative per line**: other choice points on the same line are not checked if they were not picked this time. Across five batches of changes in the experiment project, about a quarter of the lines have two or more kinds of choice point; how much the unpicked kinds miss is being measured (2026-12).
+ - **A failing test does not prove the right reason**: it only shows the swap is caught by a test, not that the failure is due to that requirement; judging "not a requirement" is entirely up to people.
+ - **Pre-push only reads the records and does not rerun**: the records come from the developer's own runs. CI does not run this check, and nothing is checked when pushing with `--no-verify` or when ast-grep is not installed.
+ 
+ </details>
+ 
+ ## Android: checking speed and memory on a real device
+ 
+ After an Android change, Lumos checks two things on a real phone or tablet: **did it get slower**, and **does it hold on to memory it never gives back**. When something is wrong, it digs down one layer at a time until it can name the function and line responsible; every step is written into an evidence record, so someone with the same raw data can rerun it and get the same result.
+ 
+ The step "read the performance recording and find where it gets stuck" follows Google's public [android-profiler skill](https://github.com/android/skills) (analysis instructions written for AI agents) as is, instead of inventing a separate method. Lumos handles the joining-up around the official skill: deciding whether it really got slower and whether to dig deeper, connecting the tools of each layer, telling which kind of screen code is to blame, catching memory a third-party library forgot to free, and writing the process down as a rerunnable record.
+diff --git a/README.md b/README.md
+index fe0c789ed..a02c9aedc 100644
+--- a/README.md
++++ b/README.md
+@@ -152,20 +152,22 @@ Lumos 不保證品質或安全，也不取代工程判斷：筆記可能過時
+ ## 深入了解各項檢查
+ 
+ 下面各節先說用途。想看圖、判定條件或操作指令時，再展開細節；第一次閱讀不必把它們全部看完。
+ 
+ ## 從計劃到驗證，讓筆記一步步連起來
+ 
+ 筆記放在專案的 `docs/<專案>-knowledge/` 裡，可以直接用文字編輯器閱讀。計劃、功能說明、驗證和事故各自成篇，再用連結串起來；README 裡說的「圖譜」就是這些互相連結的筆記，「節點」就是其中一篇。
+ 
+ 例如前面的 API 相容安排，筆記要留下的是「為誰保留舊欄位、移除前要確認什麼」。新舊欄位目前怎麼回傳，直接看程式即可。展開後的圖是筆記關係的示意，不是另一個需要操作的圖形介面。
+ 
++**範圍與驗收條款要對得上（範圍回指）**：計劃的〈範圍〉（或〈做法〉）用頂層編號條列這次要做的幾件事，每條驗收條款用 `[scope:N]` 標明它負責範圍第幾項；不需要條款的範圍項寫 `[noclause:理由]`。設計寫完、動手之前跑的規格閘（`lumos spec-gate`）會兩邊對照：2026-12-15 起，範圍裡有哪一項沒有任何條款負責，就擋下；標記寫歪或寫錯位置也會提醒。推送前會對這次改到的計劃再算一次。這樣「需求列了、卻沒有任何驗收」的那件事，在實作前就會被看到。`lumos spec-trace` 會列出每條條款對到哪幾個範圍項。
++
+ <details>
+ <summary>看筆記如何連結，以及重要規則怎麼驗證</summary>
+ 
+ 互相連結的筆記合稱「圖譜」，每篇是一個「節點」，分成計劃、功能說明、驗證紀錄和事故。下圖以虛構的線上商店為例：
+ 
+ - **從計劃到驗證**：先寫結帳與付款串接的計劃，做出功能，再留下端對端測試和重複付款壓力測試的驗證紀錄。
+ - **出事故時**：發生「取消訂單未退點」，事故連回結帳流程，接著開修復計劃、修正功能、補上回歸測試。
+ - **重要規則怎麼守**：把規則寫成標有 ★INVARIANT★ 的一行（稱為「合約行」），綁上檢查它的測試，再交給沒參與這件工作的 AI 獨立審計。也可以用 `lumos guard` 在隔離的副本裡故意弄壞程式，確認測試真的會失敗。
+ 
+ 圖上的金環只是示意，表示那篇筆記記了必須遵守的規則、也連到了驗證紀錄；工具裡沒有「受保護」這種狀態。
+@@ -296,56 +298,66 @@ assert total_price(quantity=3, unit_price=5) == 15
+ - **限制**：**沒找到可疑寫法、測試全部通過，或成功抓到刻意引入的錯誤，都不能單獨證明預期答案正確。** 工具不提供沙盒、不替代需求來源審查；先用 `capabilities` 看範圍，再讀 [操作與能力邊界](skills/lumos-project-notes/commands/03-寫回圖譜.md#事後掃描與執行收證已安裝-cli)。
+ 
+ </details>
+ 
+ </details>
+ 
+ ## Kotlin：改到的每個寫法選擇，都要有需求守著（選擇點）
+ 
+ 改程式時，很多地方換一種寫法照樣編得過、行為卻不同，例如 `<` 換成 `<=`、`flatMapLatest` 換成 `flatMapConcat`。這種地方稱為「選擇點」：寫的人在這裡做了一個決定，背後應該有一條需求。推送前，Lumos 把這次改到的選擇點逐一換成另一種寫法，再跑計劃綁定的測試。測試失敗，代表有需求守著；測試照樣通過，就交給人判斷：是規格沒寫、測試太弱，還是換了其實一樣。
+ 
++靜態掃描和 AI 審查找的是寫法本身的錯；語法、用法都對，卻跟真實需求不符的決定，它們通常看不出來。需求沒講清楚時 AI 自己選了哪一邊，正是選擇點要抓的。
++
++<p align="center">
++  <a href="assets/choice-gap-zh.svg">
++    <img src="assets/choice-gap-zh.svg" alt="選擇點補的盲點：需求只寫月結算結算日之前的帳目、沒寫當天算不算，AI 寫了 it.date < cutoff。靜態掃描與 AI 審查都放行；選擇點把 < 換成 <=，測試照樣全綠，代表沒有需求守著，推送前擋下，轉成業務問題問人，再補驗收條款與會失敗的測試" width="760">
++  </a>
++</p>
++
+ 目前只支援 Kotlin（Android）專案，而且推送前要多花跑測試的時間。
+ 
+ <p align="center">
+   <a href="assets/choice-points-zh.svg">
+     <img src="assets/choice-points-zh.svg" alt="選擇點流程：先依需求寫規格條款與測試；實作後，用語法樹在改到的行挑出換了照樣編得過、行為卻不同的寫法，一行換一種，在隔離副本跑綁定的測試；測試失敗代表有需求守著、可以推送，測試照樣通過就在推送前擋下，交人判斷是規格沒想到要補條款與會失敗的測試，還是不是需求、寫理由放行" width="760">
+   </a>
+ </p>
+ 
+ <details>
+ <summary>看設計理由、運作方式、目前進度與限制</summary>
+ 
+ **為什麼要這樣做**
+ 
+-- **語法是需求的產物**：每個有替代寫法的選擇，都在表達一個需求。選擇點都對上規格之後，code review 就不必再逐行確認語法寫得對不對，人可以專心審需求本身。
+-- **先有規格測試，再往回對照**：照 TDD 的順序，先依需求寫好測試；實作完成後，才從語法樹挑出替代寫法，往回對照這些測試，分出「這個選擇不是需求」和「規格沒想到」。目的不是把所有變異都產生出來。
++- **語法是需求的產物**：每個有替代寫法的選擇，都在表達一個需求。路線目標是讓選擇點都對上規格，到那時 code review 就不必再逐行確認語法寫得對不對，人可以專心審需求本身；目前還沒做到這一步，人工審查照樣要看。
++- **先有規格測試，再往回對照**：照 TDD 的順序，先依需求寫好測試；實作完成後，才從語法樹挑出替代寫法，往回對照這些測試。現在做到的是：存活時指出經過的條款，並把它分成規格沒寫、正文寫了條款沒收、條款寫了測試沒驗到、建議等價四層，最後「不是需求」或「規格沒想到」仍由人決定。目的不是把所有變異都產生出來。
+ - **順帶檢查需求寫得完不完整，也擋下 AI 隨手寫的程式**：對不上任何需求的寫法，會在推送前被攔下來。
+ 
+ **怎麼運作**
+ 
+ - **做法照 Google 的差異式變異測試論文**（[Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378)）：用 ast-grep 讀 Kotlin 語法樹，只看這次改到的行，一行只換一種寫法；log、斷言這類不影響行為的地方會略過。
+ - **`lumos choice-points`**：唯讀，列出改到的行有哪些選擇點、會換成什麼寫法，以及目前的狀態。
+-- **`lumos choice-kill`**：在隔離的副本裡實際換寫法、跑測試，結果寫進治理紀錄。
++- **`lumos choice-kill`**：在隔離的副本裡實際換寫法、跑測試，結果寫進治理紀錄。平台開了覆蓋時，開跑前先逐支測試量覆蓋（JaCoCo），每個壞寫法只跑經過那一行的條款測試；沒有任何條款測試經過的行，原則上不用跑就知道沒人守（每次另抽幾行照跑全部測試，覆蓋對不上的行也照跑）。
++- **存活時指回需求**：測試照樣通過時，會列出有哪幾條條款的測試經過這一行。`lumos choice-layer` 再產生判讀材料，交給沒參與這件工作的 AI 只看材料判斷，分成四層：規格沒寫（要問人，寫成「當…時要 A 還是 B」的業務問題）、計劃正文寫了但沒有驗收條款收、條款寫了但測試沒驗到、建議等價（仍要人確認才放行）。用了範圍回指的計劃，存活行還會多一行提示：它可能屬於範圍第幾項、那一項目前有哪幾條條款。
+ - **推送前檢查**：改到的選擇點還沒處置時（沒跑過、測試照樣通過、跑不出結果，或紀錄已過期），pre-push 會擋下。處置方式有兩種：補規格條款並綁一支會失敗的測試，或由人說明「換了一樣」「不是需求」後放行。審查迴圈在記錄通過前，也會先預判一次。
+ 
+-**目前進度（2026-11）**
++**目前進度（2026-12）**
+ 
+ - **已上線**：主流程 2026-11-16 起生效，並已在真實 Android 專案走完「擋下 → 補測試 → 放行」的完整流程。
+ - **寫法表共 71 列**：第一批是比較、邏輯、算術運算子、刪除陳述和 API 兄弟寫法。第二批（2026-11-17）加入空值處理、範圍函式、Compose key 這類常見誤用。第三批（2026-11-22）加入協程作用域、數字解析、`singleOrNull` 這類業務情境寫法。第五批（2026-12-01）加入 Android 框架的業務選擇：畫面狀態要不要撐過程序被殺（`rememberSaveable`）、Room 主鍵衝突策略、導覽返回堆疊、WorkManager 同名工作政策、Worker 失敗要不要重試。
+ - **正在處理速度**：原本每個選擇點約 6 分鐘，一條分支約 200 個要跑 17 到 20 小時。前三段加速做了三件事：先把所有測試合成一次呼叫做快篩、優先跑會失敗的測試、偶發失敗時自動恢復。之後在實驗專案重跑 142 個，花了約 3.9 小時，平均每個 100 秒，快了 3.6 倍，但還沒達到預估。第四段（2026-11-26）讓 Gradle 回報每支測試的開始與結束，快篩跑不完時直接從已經失敗或掛住的測試查起；預估 142 個可以降到 1.5 到 2 小時，這部分還沒實測。
+-- **還沒做**：多份副本平行跑、依覆蓋率挑測試，都等速度實測完再決定。
++- **依覆蓋挑測試已上線**：跟存活指回需求同一步上線，平台開了覆蓋時，沒有條款測試經過的行不用跑。
++- **還沒做**：多份副本平行跑；現在的瓶頸是開跑前逐支量基準，正在量測。
+ - **2027-01 檢討**：上線滿兩個月後，看被判「不是需求」的比例和每次耗時。超過八成被判不是需求，或耗時中位數超過十分鐘，推送檢查就降成只提醒。
+ 
+ **限制**
+ 
+ - **只檢查寫法表列到的寫法**：數字常數、`when` 分支、整段邏輯目前還不管。
+-- **一行只換一種寫法**：同一行的其他選擇點，這次沒挑到就不驗。
++- **一行只換一種寫法**：同一行的其他選擇點，這次沒挑到就不驗。實驗專案五批改動裡，約四分之一的行同時有兩類以上的選擇點；沒被挑到的那幾類漏了多少，正在量（2026-12）。
+ - **測試失敗不等於理由正確**：只證明換了寫法會被測試發現，不證明失敗的原因就是那條需求；判「不是需求」也全靠人。
+ - **推送前只讀紀錄、不重跑**：紀錄是開發者自己跑的。CI 不做這道檢查；用 `--no-verify` 推送或沒裝 ast-grep 時，也不會檢查。
+ 
+ </details>
+ 
+ ## Android：在實機上驗效能與記憶體
+ 
+ Android App 改完之後，Lumos 在真的手機或平板上確認兩件事：**有沒有變慢**、**有沒有吃掉記憶體不還**。發現問題就一層一層往下查，直到指出是哪個函式、哪一行造成的；每一步都寫成查證紀錄，別人拿到同一批原始資料照著重跑，會得到一樣的結果。
+ 
+ 其中「讀效能紀錄、找出卡在哪」這一步，直接照 Google 官方公開的 [android-profiler skill](https://github.com/android/skills)（寫給 AI 看的分析步驟說明）來做，不自己另編一套。Lumos 負責官方 skill 以外的串接：判斷到底有沒有變慢、要不要往下查，把各層工具接起來，分辨問題出在哪一種畫面寫法，抓出第三方套件忘了釋放的記憶體，並把過程寫成可重跑的紀錄。
+diff --git a/assets/readme-diagrams/README.md b/assets/readme-diagrams/README.md
+index 3414a943a..3ef04806e 100644
+--- a/assets/readme-diagrams/README.md
++++ b/assets/readme-diagrams/README.md
+@@ -1,23 +1,23 @@
+ # README diagram source
+ 
+-Thirteen bilingual scenes share one visual system without sharing one layout.
++Fourteen bilingual scenes share one visual system without sharing one layout.
+ The generator uses only the Python standard library and writes the existing
+ SVG filenames used by the READMEs. Logos, the recorded GIF, and the detailed
+ diagrams in docs are outside its scope.
+ 
+ ```bash
+ python3 assets/readme-diagrams/generate.py
+ python3 assets/readme-diagrams/generate.py --check
+ ```
+ 
+-The check validates XML, reproduces all 26 assets exactly, and ensures that
++The check validates XML, reproduces all 28 assets exactly, and ensures that
+ animation is confined to decorative paths or borders, except for the knowledge
+ scene's explicit node-reveal timeline.
+ The knowledge scene also checks its plan-to-feature-to-verification relations,
+ incident feedback links, and two contract rings. Decorative pictogram icons
+ are intentionally omitted; nodes, rings, contract stars, arrows, and step numbers carry meaning.
+ Its 24-second cycle reveals plans, features, verification, contract rings, an
+ incident, a points-return repair plan, and regression verification. It holds
+ the complete graph for 12.2 seconds. The repair targets the existing checkout
+ feature; this illustration assumes checkout owns the points-return behaviour.
+ Checks enforce reveal order, rings after evidence, and a complete static fallback.
+@@ -32,20 +32,25 @@ Scene roles:
+ 
+ - Map: development loop with an outer evaluation feedback path.
+ - First change: conversation beside the AI execution timeline.
+ - Knowledge: four rows separating plans, features, verification, and incidents,
+   with contract rings on features and an incident → repair plan → existing
+   feature → regression verification feedback path.
+ - Dispatch: shared materials fan out to independent review perspectives.
+ - Review: architecture context above complementary evidence sources.
+ - Write-back: work records become retrievable notes.
+ - Evals: review replay and retrieval evaluation inform calibration.
++- Choice gap: a requirement that leaves a detail unstated, the code the AI wrote,
++  then three checks in order — static scan and AI review pass it, choice points
++  block it — and the outcome: a business question for a person, then a clause and
++  a failing test. The check asserts the three rows, their verdicts, and one
++  requirement card, code card, and outcome.
+ - Android: two inputs feed a layered check (L0 → L1 → L2 → L3), a dashed
+   shortcut takes failed memory checks from L0 to L3, and every step ends in an
+   evidence record. Labels follow the plain wording of the README chapter.
+   The check also asserts the four layers L0–L3 in order and one inputs group,
+   memory shortcut, and evidence record.
+ - Android acceptance: a "how to run" row (whole app, --changed, --feature,
+   --case), a preflight, five steps in order (build and install, UI flows,
+   screenshots, memory and stability, speed), each badged with its tool, then the
+   judge and two outcomes: passed, or failed / slowdown warning, which hands off
+   to the layered Android check; the footer separates the local check log (every
+diff --git a/assets/readme-diagrams/generate.py b/assets/readme-diagrams/generate.py
+index 028c31d06..021ec3236 100644
+--- a/assets/readme-diagrams/generate.py
++++ b/assets/readme-diagrams/generate.py
+@@ -9,23 +9,24 @@ other scene text stays visible while decorative paths animate.
+ from pathlib import Path
+ from html import escape
+ import argparse
+ import xml.etree.ElementTree as ET
+ 
+ ASSETS = Path(__file__).resolve().parents[1]
+ C = dict(ink="#edf3ff", muted="#b5c4db", line="#526986", green="#75e5bd",
+          blue="#8bbfff", purple="#c5adff", gold="#f3d18e", coral="#ffb4aa")
+ W = 760
+ 
+-def text(x, y, value, size=24, color="ink", anchor="start", weight=450):
++def text(x, y, value, size=24, color="ink", anchor="start", weight=450, family=None):
+     color = C.get(color, color)
+-    return f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" text-anchor="{anchor}" font-weight="{weight}">{escape(value)}</text>'
++    fam = f' font-family="{escape(family)}"' if family else ""
++    return f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" text-anchor="{anchor}" font-weight="{weight}"{fam}>{escape(value)}</text>'
+ 
+ def rect(x, y, w, h, fill="url(#panel)", stroke="#304461", r=18, sw=1):
+     return f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{r}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"/>'
+ 
+ def circle(x,y,r,fill,stroke="none",sw=1):
+     return f'<circle cx="{x}" cy="{y}" r="{r}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}"/>'
+ 
+ def path(d, color="line", width=2, dash="", animate=False):
+     color=C.get(color,color)
+     attr=f' stroke-dasharray="{dash}"' if dash else ""
+@@ -587,29 +588,94 @@ def android_acceptance_scene(en):
+     b+=text(380,848,"Every run goes into the local check log; with uncommitted changes, only there" if en else "每一次都記進本機檢測總表；開跑時有沒提交的改動就只記總表",15 if en else 16,"muted","middle")
+     b+='</g>'
+     desc=("Android device acceptance. It runs by feature or by use case while developing (--changed picks features from the changed files, --feature, --case; --no-perf and --no-memory skip speed or memory, only together with one of those), or as a whole-app check. A preflight with adb and git checks the device and tools, and for a whole-app run that the working tree is clean; if it fails the script stops and never touches the app. "
+           "Five steps then run in order, each with its tool: Gradle and adb build and install the app and record its fingerprint; Maestro taps through the flow files, retrying once; visual-check.sh compares screenshots with approved baselines at 99.5 percent; dumpsys and Perfetto watch memory, crashes and StrictMode while a screen opens and closes; Macrobenchmark compares speed with the saved baseline and only warns. "
+           "lumos android-e2e judge decides and writes a verification record tied to this version. If it passed, commit the record and push: the push check reads the record from the pushed commit and lets it through when the whole app passed, or when every use case of each feature the changes touch passed by feature; shared code, a file that belongs to no feature, or a changed acceptance configuration needs the whole app. A slowdown only adds a warning. If UI flows or screenshots failed, read the report and diff image the terminal points to; if memory failed or a slowdown warning appeared, go to the layered check, where L0 first decides whether there is an anomaly and only then digs into L1, L2 and L3. A failed build, a missing tool or an interruption is a setup problem: fix it and run again. Every run goes into the local check log; when the working tree was clean from start to judgement and the version did not change, the results also go into the verification record for this version (whole-app runs and by-feature runs alike).") if en else (
+           "Android 實機驗收。開發中按功能或使用情境跑(--changed 從改到的檔挑功能、--feature、--case;--no-perf、--no-memory 略過效能或記憶體,只配這三種挑法),或整套跑。先用 adb 與 git 做開跑前檢查：裝置、工具，整套跑還要工作目錄乾淨；不過就停下，完全不碰 App。"
+           "接著依序五步，各自寫出工具：Gradle 與 adb 建置安裝並記下檔案指紋；Maestro 照流程檔點一遍、沒過重跑一次；visual-check.sh 拿截圖跟人看過的基準圖比、門檻 99.5%；dumpsys 與 Perfetto 在反覆開關畫面時看漏記憶體、閃退與違規；Macrobenchmark 跟存好的基準比效能，只提醒。"
+           "lumos android-e2e judge 判過不過，寫一份綁在這一版的查證紀錄。通過就提交紀錄再推送：推送前檢查從被推送的提交讀紀錄，整套通過、或改到的每個功能的情境都按功能通過就放行，改到共用程式、對不到功能的檔或改了驗收設定就要整套；效能變慢只多印提醒；UI 流程或截圖沒過，就看終端指的報告與差異圖；記憶體沒過或印了變慢提醒，才接到分層查證，L0 先判有沒有異常，再往 L1、L2、L3 查；建置失敗、缺工具或跑到一半被中斷是環境的問題，修好再跑。每一次都記進本機檢測總表；從開跑到判讀工作目錄都乾淨、版本沒換時，結果也寫進這一版的查證紀錄(整套跑與按功能跑都算)。")
+     return title,994,b,desc
+ 
++CHOICE_GAP_TITLES={"zh":"語法、用法都對，需求卻沒講清楚","en":"Valid code, unstated requirement"}
++
++def choice_gap_scene(en):
++    """選擇點補的盲點:需求沒寫細節時 AI 自己選了一邊;靜態掃描與 AI 審查都放行,選擇點把寫法換掉、測試照綠就擋下問人。"""
++    title=CHOICE_GAP_TITLES["en" if en else "zh"]
++    b=text(38,128,"Requirements state the goal; where a detail is missing, the AI quietly picks a side." if en
++           else "需求通常只講目的與粗略邊界；細節沒寫時，AI 會自己選一邊。",17 if en else 20,"muted")
++    # 上排:需求卡 → 程式卡
++    b+='<g data-kind="gap-requirement">'+rect(38,150,322,118)+rect(39,151,4,116,C["purple"],"none",2)
++    b+=text(60,184,"Requirement" if en else "需求",20 if en else 22,"purple",weight=600)
++    b+=text(60,215,"Count expenses before the cutoff" if en else "月結只算結算日之前的帳目",16 if en else 19)
++    b+=text(60,246,"Cutoff day itself? Not stated." if en else "結算當天算不算？沒寫。",16 if en else 18,"coral",weight=550)+'</g>'
++    b+=path("M366 209H390","line",2)+arrow(392,209,"right")
++    b+='<g data-kind="gap-code">'+rect(400,150,322,118)+rect(401,151,4,116,C["blue"],"none",2)
++    b+=text(422,184,"Code the AI wrote" if en else "AI 寫的程式",20 if en else 22,"blue",weight=600)
++    b+=text(422,216,"filter { it.date < cutoff }",16,family="'SF Mono', Menlo, Consolas, monospace")
++    b+=text(422,246,"Chose: cutoff day excluded" if en else "選了「不含當天」",16 if en else 18,"muted")+'</g>'
++    # 三種檢查
++    rows=[("static","gold","Static scan (lint)" if en else "靜態掃描",
++           "Syntax, types and API usage are all fine" if en else "語法、型別、用法都正確","pass"),
++          ("ai-review","blue","AI review" if en else "AI 審查",
++           "Looks reasonable; can't see the side the spec left out" if en else "看起來合理；看不到需求沒寫的那一邊","pass"),
++          ("choice-points","green","Choice points" if en else "選擇點",
++           "Swap < for <=: tests still pass → nothing guards it" if en else "把 < 換成 <=，測試照樣全綠 → 沒有需求守著","block")]
++    for i,(key,c,label,why,verdict) in enumerate(rows):
++        y=298+i*76
++        b+=f'<g data-kind="gap-check" data-check="{key}" data-verdict="{verdict}">'
++        b+=rect(38,y,684,64,"url(#panel)","#304461",14)+rect(39,y+1,4,62,C[c],"none",2)
++        b+=text(60,y+27,label,18 if en else 20,c,weight=600)
++        b+=text(60,y+52,why,15 if en else 17,"muted")
++        if verdict=="pass":
++            b+=rect(598,y+16,108,32,"#14243a",C["line"],15,.8)+text(652,y+38,"Passes" if en else "✓ 放行",15,"muted","middle",600)
++        else:
++            b+=rect(598,y+16,108,32,"#2c2630",C["coral"],15,1)+text(652,y+38,"Blocked" if en else "✗ 擋下",15,"coral","middle",650)
++        b+='</g>'
++    # 擋下之後
++    b+=path("M652 512V538","coral",2.5,"7 6",True)+arrow(652,544,"down","coral")
++    b+='<g data-kind="gap-outcome">'+rect(38,550,684,78,"#2c2630","#925e67",14)
++    b+=text(60,582,"Ask a person: “Should the cutoff day count?”" if en else "轉成業務問題問人：「結算當天要算進來嗎？」",17 if en else 20,"coral",weight=600)
++    b+=text(60,612,"→ add an acceptance clause and a test that fails on the other choice" if en else "→ 補一條驗收條款，和一支換了寫法就會失敗的測試",15 if en else 18,"muted")+'</g>'
++    b+=text(380,662,"Scans and reviews check whether code is written right;" if en else "靜態掃描、AI 審查看寫法對不對；",15 if en else 18,"muted","middle")
++    b+=text(380,686,"choice points check whether each decision is backed by a requirement." if en else "選擇點看每個決定有沒有需求撐著。",15 if en else 18,"muted","middle")
++    desc=("Choice points catch decisions the AI made where the requirement is silent. Example: the requirement says to count expenses before the cutoff but not whether the cutoff day counts; "
++          "the AI wrote filter { it.date < cutoff }. A static scan passes it (syntax and usage are fine) and AI review passes it (it looks reasonable). Choice points swap < for <=; the tests "
++          "still pass, so nothing guards the decision and the push is blocked. It becomes a business question for a person, then an acceptance clause and a test that fails on the other choice."
++          if en else
++          "選擇點抓的是需求沒寫清楚時 AI 自己下的決定。例：需求寫月結只算結算日之前的帳目，沒寫結算當天算不算；AI 寫了 filter { it.date < cutoff }。靜態掃描放行（語法、用法都對），"
++          "AI 審查放行（看起來合理）。選擇點把 < 換成 <=，測試照樣全綠，代表沒有需求守著這個決定，推送前擋下，轉成業務問題問人，再補一條驗收條款和一支換了寫法就會失敗的測試。")
++    return title,712,b,desc
++
++def validate_choice_gap(root,ns):
++    """choice-gap 圖:需求卡、程式卡、結果各一個;三種檢查依序是靜態掃描、AI 審查、選擇點,只有選擇點擋下。"""
++    if root.find("s:title",ns).text not in set(CHOICE_GAP_TITLES.values()):
++        return
++    rows=root.findall(".//*[@data-kind='gap-check']")
++    assert [(el.get("data-check"),el.get("data-verdict")) for el in rows]==[("static","pass"),("ai-review","pass"),("choice-points","block")]
++    for kind in ("gap-requirement","gap-code","gap-outcome"):
++        assert len(root.findall(f".//*[@data-kind='{kind}']"))==1, kind
++    # 畫面上的結論字也要跟標記一致:放行兩列、擋下一列(只改徽章文字、不改標記會被抓到)
++    said=["".join(t.text or "" for t in el.iter("{http://www.w3.org/2000/svg}text")) for el in rows]
++    assert [("放行" in s or "Passes" in s, "擋下" in s or "Blocked" in s) for s in said]==[(True,False),(True,False),(False,True)], said
++    code=root.find(".//*[@data-kind='gap-code']")
++    assert "it.date < cutoff" in "".join(t.text or "" for t in code.iter("{http://www.w3.org/2000/svg}text"))
++
+ SCENES={"map":("00 / THE SYSTEM",map_scene),
+         "drift-guard":("NOTES / DRIFT CHECKS",drift_scene),
+         "first-change":("START / NATURAL LANGUAGE",first_scene),
+         "graph-demo":("01 / KNOWLEDGE",graph_scene),
+         "case-review":("CASE / REAL REVIEW",case_scene),
+         "dispatch-overview":("02 / DISPATCH",dispatch_scene),
+         "risk-review":("02-03 / REVIEW BY RISK",risk_review_scene),
+         "review-overview":("03 / REVIEW",review_scene),
+         "swiss-cheese":("QUALITY / FIVE LAYERS",swiss_cheese_scene),
++        "choice-gap":("CHOICE POINTS / REQUIREMENT GAPS",choice_gap_scene),
+         "android-e2e":("ANDROID / EVIDENCE BY LAYER",android_scene),
+         "android-acceptance":("ANDROID / DEVICE ACCEPTANCE",android_acceptance_scene),
+         "writeback-overview":("04 / WRITE-BACK",writeback_scene),
+         "evals-overview":("EVALS / FEEDBACK",evals_scene)}
+ 
+ def validate_android(root,ns):
+     """android-e2e 圖:四層依序是 L0 到 L3,輸入、記憶體捷徑、查證紀錄各一個。"""
+     if root.find("s:title",ns).text not in set(ANDROID_TITLES.values()):
+         return
+     assert [el.get("data-layer") for el in root.findall(".//*[@data-kind='android-layer']")]==["L0","L1","L2","L3"]
+@@ -647,20 +713,21 @@ def validate(svg):
+             assert el.get("attributeName") in {"stroke-width","stroke-dashoffset"}
+             assert parent.tag.rsplit("}",1)[-1] in {"path","rect","circle"}
+     assert root.find("s:title",ns).text
+     assert root.find("s:desc",ns).text
+     if root.find("s:title",ns).text in {"Multiple checks, complementary coverage.","多層檢查，補足各自的盲點"}:
+         assert len(root.findall(".//*[@data-kind='defence-layer']"))==5
+         assert len(root.findall(".//*[@data-kind='aligned-escape']"))==1
+         assert len(root.findall(".//*[@data-kind='escape-ledger']"))==1
+     validate_android(root,ns)
+     validate_android_acceptance(root,ns)
++    validate_choice_gap(root,ns)
+     if graph is not None:
+         # Preserve the node process, not merely the same palette.
+         expected={
+             ("plan-checkout","feature-checkout"),
+             ("plan-payment","feature-payment"),
+             ("feature-checkout","feature-payment"),
+             ("feature-checkout","verification-checkout"),
+             ("feature-payment","verification-payment"),
+             ("incident","feature-checkout"),
+             ("incident","plan-points-fix"),
+diff --git a/docs/lumos-toolchain-knowledge/Projects/選擇點對應需求路線_計劃.md b/docs/lumos-toolchain-knowledge/Projects/選擇點對應需求路線_計劃.md
+index 5d0107af8..4ed6197c2 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/選擇點對應需求路線_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/選擇點對應需求路線_計劃.md
+@@ -81,21 +81,21 @@ WHY:第 1 步排在加速第五段之前,而且第 1 步量的「每條條款經
+ 先做的低成本兩件(各自小改動,不等第 1 步):
+ - 存活輸出多印一句業務問題:選擇點表第三批起每列的「為什麼行為不同」欄已寫成業務問題,`choice-points`、`choice-kill` 的存活那行現在只印列號、類別與壞法;多印那一欄(第 3 步的白話問題先用表裡現成的句子,實跑佐證留給第 3 步)。「經過的條款」要第 1 步的覆蓋資料,不在這件裡。(2026-11-26 做完:存活那一行底下多印一行「為什麼行為不同:…」,見 [[Systems/規格閘]];小改動、只換輸出,跳過設計審。)
+ - 把 2026-11-25 那次自己點出的兩個漏洞寫成回頭條件(之後再評估要不要升成閘):
+ REVISIT:2026-12-31 「為了殺壞法而新增的條款」要另外把關:統計 situation-rule 寫回的條款裡,有多少只是把壞法的那一行字面寫成條款(像「`>=` 時要算在內」而不是業務規則);超過三成就開計劃,寫回時要人裁或盲判確認是業務決定
+ REVISIT:2026-12-31 「AI 放行的選擇點不能只提醒」:統計 `lint-waive choice:` 由 AI 放行、還沒人看過的筆數與比例;AI 放行超過一半而且累計 20 筆以上,就開計劃把選擇點的 AI 放行升成推送前要人看過
+ - 另外兩條漏網路徑先記成回頭條件:
+ REVISIT:2026-12-31 「一行只驗一點」:每行最多一個壞法(Google 論文 4.1)時,同一行另一個選擇點的存活看不到;統計實驗專案有幾行在型錄裡對得到兩個以上類別,超過一成就評估「同一行換下一個候選壞法」
+ REVISIT:2026-12-31 「上限檔數 × 7 之外的存活靜默不擋」:超過上限沒跑到的行目前不進任何清單;至少記成待處置清單(帳上一筆),統計被截掉的行數
+ 
+ README 的「選擇點」一節(主線 PR #225)有兩句把路線目標寫成現況:「選擇點都對上規格之後,code review 就不必再逐行確認語法」與「分出『這個選擇不是需求』和『規格沒想到』」。使用者裁先保持、功能穩定後再修:
+-REVISIT:2027-02-28 第 1 步上線(存活分四層、回指條款)之後改 README 選擇點一節,把「已做到」與「路線目標」分開寫;那兩句改成路線目標的說法
++2026-12-02 使用者要求更新 README、並同意合併(原話:「readme也合進去」):第 1 步已上線,那兩句已改——code review 不必逐行審語法改寫成路線目標並註明還沒做到;往回對照那句改成寫現在做到的四層分類,最後判斷仍由人決定。
+ 
+ ## 不做
+ 
+ - 這份不寫實作,每一步的範圍、驗收條款、預期值表寫在各自的計劃。
+ - 不取代代碼審:審查縮小的範圍見〈可行性〉;沒有選擇點的行照審。
+ - 不靠模型取樣分歧找決定點(WHY 那行)。
+ - 不讓 AI 判等價或判答案:AI 只建議等價、只想輸入與措辭,結果實跑、答案由人選。AI 判層只決定提示句與要不要問人,不改擋不擋;第 2、3 層照樣要補到壞法被殺掉。
+ 
+ ## 依據來源
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/README圖產生器.md b/docs/lumos-toolchain-knowledge/Systems/README圖產生器.md
+index 033081bd8..c9cc324f5 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/README圖產生器.md
++++ b/docs/lumos-toolchain-knowledge/Systems/README圖產生器.md
+@@ -1,34 +1,36 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-09-30
+-updated: 2026-10-26
++updated: 2026-12-02
+ responsibility: 負責重產 README 中英兩版的示意圖 SVG 並檢查圖的語意與動畫限制;不負責 logo、錄影 GIF 與 docs 裡的高密度詳圖
+ self_audit: codex/2026-10-21
+ aliases: []
+ about_code:
+   - assets/readme-diagrams/generate.py
+ tags:
+   - type/system
+   - status/doing
+   - scope/ux-docs-hygiene
+ summary: |-
+   WHY:[2026-09-30 [[Projects/README面試官十分鐘_計劃]]]主圖站名改成跟 README 正文一致的白話(讀程式碼/分派審查/審查與處理/寫回筆記),箭頭標上交給下一步的東西——讀者扮面試官時一再扣「圖上的圖譜、派工、evals 看不懂」「四個方框看不出資料怎麼流」
+   WHY:[2026-09-30 同上]新增案例時間線圖 case-review,把 README〈一個真實的例子〉那段四輪審查畫成一張;數字來自 governance/review-reports/code-工具自裝檔不算消費專案/ 的四份 intake(每輪 7/4/7/5 位、12/6/17/11 條)
+   WHY:[2026-09-30 [[Projects/README面試官十分鐘_計劃]] 第四輪]新增 risk-review 合併圖(依風險決定審多重),README 用它取代派工圖與審查圖;舊的兩張仍由產生器產出,別處若還引用不會斷
+   PITFALL:[2026-09-30 本輪發現]2026-09-21 那次「說明改成程式碼為主」直接手改了 map-zh/en.svg,沒改產生器,之後 `--check` 一直是紅的;這次重畫主圖時才順手對齊。重現:`python3 assets/readme-diagrams/generate.py --check`
+   PITFALL:[2026-09-30 本輪發現]用 qlmanage 把這批 SVG 轉 PNG 會截到動畫第一格(知識圖節點全空)而且裁成正方形;目視檢查改用無頭 Chrome 加 `--virtual-time-budget` 等動畫跑完再截。重現:`qlmanage -t -s 1400 -o /tmp assets/graph-demo-zh.svg` 後打開那張 PNG,節點是空的
+   WHY:主圖採三階段摘要，具體擋下與提醒條件留在 README 展開區；通知與核可用語保留適用邊界 [出處:使用者核可 [[Projects/README文案與圖示潤飾_計劃]]] [因:首次閱讀不應先消化操作清單，也不應由圖示推論全面安全或必定通知]
+   WHY:Android 推送前整套驗收另開一張 android-acceptance 圖,不塞進 L0–L3 那張 [出處:2026-10-25 使用者要求 README 連圖一起更新] [因:整套驗收是推送前要跑的五步流程(推送前檢查讀被推送提交的查證紀錄,沒有就擋),L0–L3 是出問題才往下查的分層;畫在同一張會讓人以為每次都要跑到 L3] [不選:在舊圖上加一列(版面塞不下五步、兩種流程的方向不同)]
+   WHY:android-acceptance 圖每一步的標籤寫用的工具、判完分「通過」與「沒過或印了變慢提醒→接分層查證」兩條路,結果用白話不寫回傳碼 [出處:2026-10-26 使用者看了第一版的意見] [因:第一版標籤寫必須過/只提醒,看不出用什麼工具,也看不出有異常才往下查;回 0/1/2 讀者看不懂] [不選:沿用第一版]
+   WHY:android-acceptance 圖最上面加「怎麼叫」框(第一排按功能:整套、--changed、--feature、--case;第二排按檢測:--no-perf、--no-memory),結果與底下兩行分開講本機檢測總表(每次都記)與查證紀錄(整套跑寫 runs;按功能跑從開跑到判讀都乾淨時按情境寫 feature_runs) [出處:2026-10-26 Enzo 要檢測過程能彈性調用、自動化、有完善的檢測紀錄,README 的圖也要更新] [因:只畫整套五步會讓人以為每次都要整套跑] [不選:另開一張按功能跑的圖(兩張圖五步重複)]
++  WHY:新增 choice-gap 圖,用一個月結當天算不算的例子並排三種檢查:靜態掃描與 AI 審查放行、選擇點擋下,結果轉成業務問題與條款加會失敗的測試 [出處:使用者 2026-12-02「我還想加一張圖，說明選擇點負責查殺需求不明時AI隨意下的判斷」] [因:靜態掃描與 AI 審查抓不出語法用法都對、卻不符真實需求的決定,讀者光看選擇點流程圖看不出它補的是哪一塊] [不選:在既有 choice-points 流程圖加一列(那張講流程,這張講盲點,混在一起兩件事都講不清)]
++  WHY:text() 加選填 family 參數(等寬字也走同一支,不手寫 text 元素);choice-gap 的檢查除了 data 標記,也比對畫面上徽章的放行與擋下字樣和程式碼卡內容 [出處:governance/review-reports/code-README範圍回指與選擇點圖/r1-intake.md] [因:代碼審 r1 架構對齊席指出手寫 text 元素是第二條產生文字的路;正確性席在複本把擋下徽章改成放行、標記不改,--check 照過] [不選:只比對 data 標記]
+ verified_by:
+   - "[[Verification/2026-10-21_README文案與圖示潤飾]]"
+ ---
+ # README圖產生器
+ 
+ > 白話:這支產生器管理的 README 示意圖不要手改 SVG；獨立維護的資安圖依資產說明處理。改完跑 `--check`,再轉圖用眼睛看中英兩版有沒有字擠出框、線穿過字。
+ 
+ ## 怎麼改、怎麼驗
+ 
+ - 改 `assets/readme-diagrams/generate.py` 裡對應的 scene 函式,跑一次產生,再跑 `--check`(驗 XML、可重現、動畫只動線不動字、知識圖的揭露順序與關聯)。
