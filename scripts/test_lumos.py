@@ -118912,8 +118912,10 @@ def t_secev_s26_signatures():
 
 
 def t_secev_cli_subcommands_parse():
-    """security 族四個子命令各自進得了自己的 parser(main 裡頂層 parser 的變數名被子命令 parser 蓋掉時,全部都被當成同一支解析)。"""
+    """security 族四個子命令各自進得了自己的 parser(main 裡頂層 parser 的變數名被子命令 parser 蓋掉時,全部都被當成同一支解析)。
+    子命令跑真今天:證據日期改相對今天(use_relative_dates),否則凍結的 2026-12-01 審查到期後安全證據改印擋下、判不到解析(2026-12-02 主線 CI 紅)。"""
     r = _SgRepo()
+    r.use_relative_dates()
     r.commit()
     for args, want in ((["security", "list", "--json"], '"purpose": "inventory"'),
                        (["security", "evidence", "--json", "--repo", str(r.root)], '"purpose": "evidence"'),
