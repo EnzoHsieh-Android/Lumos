@@ -159,6 +159,8 @@ Notes live in `docs/<project>-knowledge/` and can be read in a text editor. Plan
 
 For the API example, the note should explain who needs the old field and what must be checked before removing it. Read the code to see how the fields are returned today. The diagram below illustrates relationships between notes; it is not a separate graphical interface you need to operate.
 
+**Scope and acceptance clauses must line up (scope trace)**: a plan's Scope (or Approach) section lists what this piece of work will do as top-level numbered items, and each acceptance clause marks which scope item it covers with `[scope:N]`; a scope item that needs no clause is marked `[noclause:reason]`. The spec gate (`lumos spec-gate`, the mechanical check you run after writing a design and before coding) compares the two: for plans created from 2026-12-15 on, if any scope item has no clause covering it, the plan is blocked; malformed or misplaced marks are also reported. Before pushing, the check runs again on the plans you changed. That way "a requirement was listed but nothing verifies it" shows up before implementation. `lumos spec-trace` lists which scope items each clause covers.
+
 <details>
 <summary>See how notes connect and how important rules are checked</summary>
 
@@ -303,6 +305,14 @@ The full practice is in [Implementation test quality](skills/lumos-project-notes
 
 Many spots in a change can be written another way that still compiles but behaves differently, such as `<` versus `<=`, or `flatMapLatest` versus `flatMapConcat`. These are "choice points": the author made a decision there, and a requirement should stand behind it. Before a push, Lumos swaps each changed choice point for an alternative and runs the tests bound to the plan. If a test fails, a requirement is guarding that choice. If the tests still pass, a person decides whether the spec is missing, the test is too weak, or the swap is genuinely equivalent.
 
+Static scans and AI review look for mistakes in how the code is written; a decision that is valid in syntax and usage but does not match the real requirement usually gets past them. Which side the AI picked where the requirement was silent is exactly what choice points catch.
+
+<p align="center">
+  <a href="assets/choice-gap-en.svg">
+    <img src="assets/choice-gap-en.svg" alt="The blind spot choice points cover: the requirement says to count expenses before the cutoff but not whether the cutoff day counts, and the AI wrote it.date < cutoff. A static scan and AI review both pass it; choice points swap < for <=, the tests still pass, so nothing guards the decision and the push is blocked, turned into a business question for a person, then an acceptance clause and a test that fails" width="760">
+  </a>
+</p>
+
 This currently supports Kotlin (Android) projects only, and it adds test-running time before a push.
 
 <p align="center">
@@ -316,29 +326,31 @@ This currently supports Kotlin (Android) projects only, and it adds test-running
 
 **Why do this**
 
-- **Syntax is a product of requirements**: every choice that has an alternative expresses some requirement. Once choice points line up with the spec, code review no longer has to check line by line whether the syntax is right, and people can focus on the requirements themselves.
-- **Spec tests first, then trace back**: following TDD, tests are written from the requirements first. After implementation, alternative forms are picked from the syntax tree and traced back to those tests, to separate "this choice is not a requirement" from "the spec did not think of this". The goal is not to generate every possible mutant.
+- **Syntax is a product of requirements**: every choice that has an alternative expresses some requirement. The route goal is for every choice point to line up with the spec; at that point code review would no longer have to check line by line whether the syntax is right, and people could focus on the requirements themselves. This is not achieved yet, so human review still reads the code.
+- **Spec tests first, then trace back**: following TDD, tests are written from the requirements first. After implementation, alternative forms are picked from the syntax tree and traced back to those tests. What works today: a survivor lists the clauses that run through it and is sorted into four layers (the spec does not say, the plan text says it but no clause covers it, a clause says it but the test does not check it, suggested equivalent); deciding "not a requirement" versus "the spec did not think of this" is still up to people. The goal is not to generate every possible mutant.
 - **It also checks whether the requirements are complete, and stops code an AI wrote just to finish the task**: forms that match no requirement are caught before the push.
 
 **How it works**
 
 - **Follows Google's diff-based mutation testing paper** ([Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378)): ast-grep reads the Kotlin syntax tree, only changed lines are considered, and each line gets one alternative. Spots that do not affect behavior, such as logging and assertions, are skipped.
 - **`lumos choice-points`**: read-only; lists the choice points on changed lines, the alternative each will be swapped for, and their current status.
-- **`lumos choice-kill`**: swaps in the alternatives in an isolated copy, runs the tests, and writes the results to the governance log.
+- **`lumos choice-kill`**: swaps in the alternatives in an isolated copy, runs the tests, and writes the results to the governance log. When the platform has coverage turned on, it first measures per-test coverage (JaCoCo), so each alternative only runs the clause tests that execute that line; a line no clause test executes is, as a rule, known to be unguarded without running anything (a few such lines are still sampled and run against all tests each time, and lines the coverage cannot map are run too).
+- **Pointing a survivor back to the requirement**: when the tests still pass, the output lists which clauses' tests run through that line. `lumos choice-layer` then produces review material for a fresh AI that has not seen the work, which sorts the survivor into one of four layers: the spec does not say (ask a person, phrased as a business question "when ..., should it be A or B"), the plan text says it but no acceptance clause covers it, a clause says it but the test does not check it, or suggested equivalent (still needs a person to approve). For plans that use scope trace, the survivor also gets a hint line: which scope item it probably belongs to, and which clauses that item has now.
 - **Pre-push check**: if a changed choice point has not been dealt with (never run, tests still pass, no result, or the record is stale), pre-push blocks. It can be resolved in two ways: add a spec clause bound to a test that fails, or have a person record "equivalent" or "not a requirement" and let it through. The review loop also makes a quick prediction before recording a pass.
 
-**Current status (2026-11)**
+**Current status (2026-12)**
 
 - **Live**: the main flow has been enforced since 2026-11-16, and has gone through the full "blocked → add a test → allowed" cycle on a real Android project.
-- **55 rows in the alternatives table**: the first batch covers comparison, logical and arithmetic operators, statement deletion, and API sibling methods. The second batch (2026-11-17) adds common misuses such as null handling, scope functions and Compose keys. The third batch (2026-11-22) adds business-scenario forms such as coroutine scopes, number parsing and `singleOrNull`.
+- **71 rows in the alternatives table**: the first batch covers comparison, logical and arithmetic operators, statement deletion, and API sibling methods. The second batch (2026-11-17) adds common misuses such as null handling, scope functions and Compose keys. The third batch (2026-11-22) adds business-scenario forms such as coroutine scopes, number parsing and `singleOrNull`. The fifth batch (2026-12-01) adds Android framework business choices: whether screen state survives process death (`rememberSaveable`), Room primary-key conflict strategy, navigation back stack, WorkManager unique-work policy, and whether a failed Worker retries.
 - **In progress: speed**: each choice point used to take about 6 minutes, so a branch with about 200 of them took 17 to 20 hours. The first three speed-up stages screen with all tests merged into a single call, run the likely-failing tests first, and recover automatically from occasional failures. A rerun of 142 choice points on the experiment project then took about 3.9 hours, 100 seconds each on average and 3.6 times faster, though still short of the estimate. The fourth stage (2026-11-26) has Gradle report when each test starts and finishes, so when a screen cannot finish, the search starts from the tests that already failed or hung; the estimate for the same 142 is 1.5 to 2 hours, not yet measured.
-- **Not done yet**: running several copies in parallel and choosing tests by coverage; both wait for the speed measurements.
+- **Choosing tests by coverage is live**: it shipped together with pointing survivors back to requirements; when the platform has coverage on, lines no clause test executes are not run.
+- **Not done yet**: running several copies in parallel; the current bottleneck is measuring each test's baseline one by one before starting, which is being measured now.
 - **Review in 2027-01**: two months after launch, check how often survivors are judged "not a requirement" and how long each run takes. If more than 80% are judged "not a requirement", or the median run takes over ten minutes, the pre-push check is downgraded to a reminder.
 
 **Limits**
 
 - **Only forms listed in the table are checked**: numeric constants, `when` branches and whole blocks of logic are not covered yet.
-- **One alternative per line**: other choice points on the same line are not checked if they were not picked this time.
+- **One alternative per line**: other choice points on the same line are not checked if they were not picked this time. Across five batches of changes in the experiment project, about a quarter of the lines have two or more kinds of choice point; how much the unpicked kinds miss is being measured (2026-12).
 - **A failing test does not prove the right reason**: it only shows the swap is caught by a test, not that the failure is due to that requirement; judging "not a requirement" is entirely up to people.
 - **Pre-push only reads the records and does not rerun**: the records come from the developer's own runs. CI does not run this check, and nothing is checked when pushing with `--no-verify` or when ast-grep is not installed.
 
