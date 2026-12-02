@@ -4947,29 +4947,49 @@ def slot_parse(rest):
 _SLOT_STRIP_WS = " \t\u3000"
 
 
+def _strip_spans_ws(line, spans):
+    """拿掉 line 裡 spans [(起, 迄)…](由左到右、不重疊)那幾段,空白規則是 _slot_strip_keys 與 _scope_marks_strip 共用的唯一一份(代碼審 條款回指範圍 r1 A2):
+    拿掉的那段前面有正文、後面不是緊接著字(空白、標點、行尾)→ 連前面的空白(半形、tab、全形)一起拿;前面只有縮排或什麼都沒有 → 拿掉後面緊接的空白。
+    線性時間:不在迴圈裡重組已輸出的字(Python 文件:迴圈串接不可變序列是平方時間 https://docs.python.org/3/library/stdtypes.html#common-sequence-operations 註 6),
+    改記「已輸出的字裡有沒有非空白」,往回剝空白時只動輸出尾端那幾段(每段最多被整段丟掉或修短一次)。"""
+    out, has_text, eat, pos = [], False, False, 0
+    for a, b in spans:
+        piece = line[pos:a]
+        if eat:
+            piece = piece.lstrip(_SLOT_STRIP_WS)
+            eat = not piece
+        if piece:
+            out.append(piece)
+            has_text = has_text or bool(piece.strip())
+        if has_text:
+            if b >= len(line) or not line[b].isalnum():
+                while out:
+                    r = out[-1].rstrip(_SLOT_STRIP_WS)
+                    if r:
+                        out[-1] = r
+                        break
+                    out.pop()
+        else:
+            eat = True
+        pos = b
+    tail = line[pos:]
+    if eat:
+        tail = tail.lstrip(_SLOT_STRIP_WS)
+    return "".join(out) + tail
+
+
 def _slot_strip_keys(line, keys, keep=None):
     """一行 → (拿掉指定鍵的欄位後的那一行, 拿掉的欄位 [(鍵, 值)])。邊界判法同 slot_parse(走 _slot_scan);keep(值) 回真的欄位、
     值沒收尾的欄位都原樣照留。空白:欄位前面有正文、後面不是緊接著字(空白、標點、行尾),就連前面的空白(半形、tab、全形)一起拿掉;
     欄位前面只有縮排或什麼都沒有,改拿掉後面緊接的空白(縮排照留)——「a [k:v] b」「a [k:v]。」「[k:v] b」「  [k:v] b」拿掉後跟沒寫過
     那個欄位的同一行一樣。前面有空白、後面緊接著字(英數或中文,「a [k:v]b」)時前面的空白照留,不把原本沒有的空白當成沒變
     (代碼審 r3 邊界席;標點那半是驗收審正確性席、邊界席)。其他字原樣不動。"""
-    out, removed, eat = [], [], False
+    spans, removed = [], []
     for kind, a, b, key, val, err in _slot_scan(line):
-        piece = line[a:b]
         if kind == "field" and key in keys and err is None and not (keep and keep(val)):
-            head = "".join(out)
-            if head.strip():
-                if b >= len(line) or not line[b].isalnum():
-                    out = [head.rstrip(_SLOT_STRIP_WS)]
-            else:
-                eat = True
+            spans.append((a, b))
             removed.append((key, val))
-            continue
-        if eat:
-            piece = piece.lstrip(_SLOT_STRIP_WS)
-            eat = not piece
-        out.append(piece)
-    return "".join(out), removed
+    return (_strip_spans_ws(line, spans) if spans else line), removed   # 空白規則走共用的 _strip_spans_ws(代碼審 條款回指範圍 r1 A2)
 
 
 
@@ -6040,7 +6060,9 @@ _MANUAL_MIN_CHARS = 4
 # 一筆殘留決策一個標記、可以多個;只由 lumos guard residual 寫(寫入當下驗決策、第二個代理的問答與 [audit:]),doctor 事後再驗決策還在。
 # 同家族:被 INV_TAG_RE 剝掉——不剝的話,帶殘留的合約行跟計劃預告的原句比對不相等,定位、轉正與漂移檢查會誤報。
 RESIDUAL_REF_RE = re.compile(r"\[residual:\s*([^\]]+)\]")
-INV_TAG_RE = re.compile(r"\[(?:(?:test|audit|kill|src|git|residual):\s*[^\]]+|manual:\s*[^\]]*|keeps)\]")   # keeps=風險低「維持既有行為」裸標籤(雙向門放行_計劃 S15)   # manual 允許空(要能剝掉 [manual: ]),其餘照舊至少一字
+# 要帶非空值的標記鍵:INV_TAG_RE 與範圍回指的其他欄位判法(_SCOPE_FIELD_OPEN_RE)共用這一份,不各抄一份(條款回指範圍 代碼審 r4 G1)
+_INV_TAG_KEYS = ("test", "audit", "kill", "src", "git", "residual")
+INV_TAG_RE = re.compile(r"\[(?:(?:" + "|".join(_INV_TAG_KEYS) + r"):\s*[^\]]+|manual:\s*[^\]]*|keeps)\]")   # keeps=風險低「維持既有行為」裸標籤(雙向門放行_計劃 S15)   # manual 允許空(要能剝掉 [manual: ]),其餘照舊至少一字
 KILL_REF_RE = re.compile(r"\[kill:\s*recipes\s*\]")
 # 真實可執行測試方法:xUnit 屬性([Fact]/[Theory]/[SkippableFact],含 (Skip=..) 變體)
 # + 可選後續屬性(InlineData/MemberData/Trait)→ 存取修飾 → 可選 async → 回傳型別 → 方法名。
@@ -13918,9 +13940,140 @@ _ROLLBACK_H2_RE = re.compile(r"^##\s+回退\s*(?:[(（][^)）]*[)）])?\s*$")
 _ROLLBACK_MIN_CHARS = 20
 
 
+# ── 條款回指範圍(Projects/條款回指範圍_計劃):條款定義行的 [scope:N]、範圍項行的 [noclause:理由] ──
+# ★不進 INV_TAG_RE★:合約行原文可能自帶 [scope:企業戶] 這類字樣(t_drift_code_review_r2_regressions 釘著 _guard_formal_line 不剝);
+# 另寫兩支形狀,只剝條款與範圍這幾條路(_clause_body_of、_clause_block_sha、_choice_plan_view、_choice_plan_sections)。
+# 值不跨方括號、不跨行:沒收尾的 [scope:2 [test:t_a] 不會吞掉後面的 [test:t_a],掃描也是線性時間(計劃〈用詞〉範圍回指)
+_SCOPE_TAG_RE = re.compile(r"\[scope[:：][^\[\]\n]*\]")
+_NOCLAUSE_TAG_RE = re.compile(r"\[noclause[:：][^\[\]\n]*\]")
+# 疑似變體的開頭(大小寫不同、全形方括號、冒號前有空白、用等號、沒收尾):同一位置對不上上面兩支合格形狀的才算(比照 _KEEPS_VARIANT_RE)
+# 冒號前夾反引號段(`[scope`x`:1]`)也算像標記的開頭(代碼審 r2 C1)
+# 「[scope 1]」(冒號缺、空白後接數字)也算(代碼審 r3 E4);散文「[scope of work]」不算
+_SCOPE_MARK_VARIANT_RE = re.compile(r"[\[［【]\s*(scope|noclause)(?:\s*[:：=`]|\s+(?=[0-9]))", re.I)
+# 其他標記欄位的開頭(鍵跟 INV_TAG_RE 共用 _INV_TAG_KEYS,另加 [manual：…];欄位到開頭之後第一個 ] 為止,同那兩支正則 [^\]] 的停點)
+_SCOPE_FIELD_OPEN_RE = re.compile(r"\[(?:(?:" + "|".join(_INV_TAG_KEYS) + r"):(?=[^\]])|manual[:：]|keeps(?=\]))")
+_SCOPE_VAL_RE = re.compile(r"[0-9]{1,6}")   # 只認半形 0-9(\d 會認全形與其他文字的數字)
+
+
+def _scope_marks_strip(line):
+    """[scope:…]、[noclause:…] 共用的剝除(計劃〈用詞〉標記剝除):只剝看得見的位置(_inline_hidden 的區段裡的照留,反引號優先),
+    空白規則跟 _slot_strip_keys 共用 _strip_spans_ws——標記前面有正文、後面是空白、標點或行尾,連前面的空白(半形、tab、全形)一起拿;前面只有縮排就拿掉後面緊接的空白。
+    拿掉後跟沒寫過那個標記的同一行一樣;沒有標記的行原樣回傳(既有指紋不變)。"""
+    spans = [(a, b) for a, b, _k in _scope_mark_spans(line)]
+    return _strip_spans_ws(line, spans) if spans else line
+
+
+def _scope_shown_fn(line):
+    """一行原文 → 函式 shown(起, 迄):這一段跟看不見的區段(_inline_hidden)完全不重疊才回 True。
+    隱藏區段由左到右、不重疊:用 bisect 找可能重疊的兩段,不逐段掃(代碼審 r1 G1/E3/R1/C3;https://docs.python.org/3/library/bisect.html )。"""
+    import bisect
+    hidden = _inline_hidden(line)[0]
+    starts = [a for a, _b in hidden]
+
+    def shown(s, e):
+        k = bisect.bisect_right(starts, s) - 1
+        return not ((k >= 0 and hidden[k][1] > s) or (k + 1 < len(hidden) and hidden[k + 1][0] < e))
+    return shown
+
+
+def _scope_mark_spans(line):
+    """一行原文裡看得見的合格標記 → [(起, 迄, "scope"|"noclause")] 由左到右。★剝除(_scope_marks_strip)、讀回指(_scope_marks_read)、
+    讀免條款理由(_scope_items)、疑似變體(_scope_mark_variants)、錯位提醒共用這一個判法★(代碼審 r2 C1、r3 A1/C1/G1/E1/C2):
+    [scope:N] 整段要看得見(形狀跟反引號段重疊就不是合格標記,`[scope:`x`1]`);[noclause:理由] 的頭(`[noclause:`)與收尾的 `]` 要看得見,
+    理由內部可以夾反引號段(照第一輪決定:理由只算看得見的字,`[noclause:`碼` 只改手冊措辭]` 合格)。不合格的讀端不讀、剝除端不剝、印疑似變體。"""
+    if "scope" not in line and "noclause" not in line:
+        return []
+    shown = _scope_shown_fn(line)
+    out = [(mm.start(), mm.end(), "scope") for mm in _SCOPE_TAG_RE.finditer(line) if shown(*mm.span())]
+    out += [(mm.start(), mm.end(), "noclause") for mm in _NOCLAUSE_TAG_RE.finditer(line)
+            if shown(mm.start(), mm.start() + 10) and shown(mm.end() - 1, mm.end())]
+    return sorted(out)
+
+
+def _scope_noclause_reason(line, a, b):
+    """合格免條款標記 line[a:b] 的理由:內部只算看得見的字(反引號段刪掉)、去掉 NUL 與首尾空白(代碼審 r1 E1、r2 E2)。"""
+    return _strip_inline_markup(line[a + 10:b - 1])[0].replace("\0", "").strip()
+
+
+def _scope_fields(line, manual=True):
+    """一行原文裡其他標記欄位([test:]、[audit:]…、[keeps]、manual=True 時含 [manual:…] 與全形冒號的 [manual：…])的區間 →
+    函式 covers(起, 迄):有沒有一個欄位整段包住它。欄位到開頭之後第一個 ] 為止(同 INV_TAG_RE 那個「不是 ] 的字」的停點);
+    線性時間:開頭一趟找、收尾用 bisect、包住與否用前綴最大值 bisect(代碼審 r3 E2、R1:原本逐標記掃全部欄位,不收尾的欄位開頭還會讓正則平方)。"""
+    import bisect
+    closes = [i for i, c in enumerate(line) if c == "]"]
+    spans = []
+    for mm in _SCOPE_FIELD_OPEN_RE.finditer(line):
+        if not manual and mm.group(0).startswith("[manual"):
+            continue
+        k = bisect.bisect_left(closes, mm.end())
+        if k < len(closes):
+            spans.append((mm.start(), closes[k] + 1))   # 開頭由左到右找,已排好序
+    starts, reach, top = [x for x, _y in spans], [], -1
+    for _x, y in spans:
+        top = max(top, y)
+        reach.append(top)
+
+    def covers(a, b):
+        k = bisect.bisect_right(starts, a) - 1
+        return k >= 0 and reach[k] >= b
+    return covers
+
+
+def _scope_value_ok(raw):
+    """[scope:<值>] 的值 → 範圍項編號清單或 None(寫錯):以半形 , 或全形 ， 分隔,每段去掉空白後是 1 到 6 位半形數字、不是 0。"""
+    nums = []
+    for part in re.split(r"[,，]", raw):
+        part = part.strip()
+        if not _SCOPE_VAL_RE.fullmatch(part) or int(part) == 0:
+            return None
+        nums.append(int(part))
+    return nums
+
+
+def _scope_marks_read(line):
+    """一行原文(條款定義行)裡的範圍回指 → (範圍項編號清單(排序去重、同一行兩個取聯集), 寫錯的標記原文清單)。
+    合格標記照 _scope_mark_spans(看得見、不跟反引號段重疊;代碼審 r2 C1);落在其他標記([test:] 等、[manual:…] 欄位)括號裡的不算,
+    所以 [manual:…] 裡面的字不讀(計劃〈用詞〉範圍回指)。"""
+    marks = [(a, b) for a, b, k in _scope_mark_spans(line) if k == "scope"]
+    if not marks:
+        return [], []
+    inside = _scope_fields(line)
+    vals, bad = set(), []
+    for a, b in marks:
+        if inside(a, b):
+            continue
+        got = _scope_value_ok(line[a + 7:b - 1])
+        if got is None:
+            bad.append(line[a:b])
+        else:
+            vals.update(got)
+    return sorted(vals), bad
+
+
+def _scope_mark_variants(line):
+    """一行原文裡疑似變體的位置清單 [(起, 那個詞小寫)]:開頭看得見、像標記開頭(含冒號前夾反引號段、冒號缺而接數字、詞本身夾反引號段),
+    但那個位置不是合格標記(_scope_mark_spans:形狀對不上,或形狀跟反引號段重疊;代碼審 r2 C1、r3 E4)。同一位置只報一次。線性時間。"""
+    good = {a for a, _b, _k in _scope_mark_spans(line)}
+    shown = _scope_shown_fn(line)
+    out = {mm.start(): mm.group(1).lower() for mm in _SCOPE_MARK_VARIANT_RE.finditer(line)
+           if mm.start() not in good and shown(mm.start(), mm.start() + 1)}
+    if "`" in line:   # 詞本身夾反引號段(「[sc`o`pe:1]」「[`scope` 1]」):拿掉反引號再找,對回原文位置(代碼審 r3 E4)
+        # 拿掉反引號後套用跟沒反引號的寫法★同一支★ _SCOPE_MARK_VARIANT_RE:[scope of work]、[scope] 不報,
+        # [`scope` of work]、[`scope`] 也不報;[scope:1]、[scope 1] 像標記開頭,[`scope`:1]、[`scope` 1] 照報(代碼審 r4 C2、r5 C1)
+        keep = [i for i, c in enumerate(line) if c != "`"]
+        bare = "".join(line[i] for i in keep)
+        for mm in _SCOPE_MARK_VARIANT_RE.finditer(bare):
+            a, z = keep[mm.start()], keep[mm.end() - 1]
+            if a not in good and a not in out and "`" in line[a:z] and shown(a, a + 1):
+                out[a] = mm.group(1).lower()
+    return sorted(out.items())
+
+
 def _clause_body_of(line, keep_code=False):
     """定義行去掉行首前綴與 [SN]、去掉尾端 [test:]/[manual:]/[keeps] 標記後的條款正文(給文法檢查用)。
-    keep_code=True:不剝反引號裡的字(反引號本身也留著),其餘照剝——情境題出處的引句要逐字對這份(Projects/情境題答案要引規格出處與回寫循環_計劃〈用詞〉出處本文)。"""
+    keep_code=True:不剝反引號裡的字(反引號本身也留著),其餘照剝——情境題出處的引句要逐字對這份(Projects/情境題答案要引規格出處與回寫循環_計劃〈用詞〉出處本文)。
+    看得見的 [scope:]/[noclause:] 先剝掉(_scope_marks_strip;條款回指範圍_計劃 範圍 1):補標不動條款正文與 _clause_sha,反引號裡的照留。"""
+    line = _scope_marks_strip(line)
     m = _CLAUSE_LEAD_RE.match(line)
     body = line[m.end():] if m else line
     body = INV_TAG_RE.sub("", body)
@@ -14355,7 +14508,7 @@ def _door_rule_fingerprint():
 
 def _clause_block_sha(text, rows_b, linked, exclusions=None, nogo_skipped=None):
     """條款區塊指紋(留痕綁的是它,不是整檔——r3 邊界席:整檔會被 updated: 這種維護弄成過期):
-    每條 [S] 定義行剝行內程式碼、去 [keeps]、壓空白,按編號排序;再加門判定訊號 2 的輸入(連結節點+原因)與四行已排除理由;
+    每條 [S] 定義行剝行內程式碼、去 [keeps] 與看得見的 [scope:]/[noclause:]、壓空白,按編號排序;再加門判定訊號 2 的輸入(連結節點+原因)與四行已排除理由;
     nogo_skipped(不做清單裡被跳過的危險詞,_door_judge 回的)非空才併進來——空的時候指紋跟加這個參數之前一模一樣,舊留痕照舊成立。
     ★它不是門的全部輸入★(代碼審 r1 F1 blocker:正文事後塞金流敘述、條款不動,指紋照樣相同)——推送前另外用 _door_judge 把門整個重判一次,指紋只管「條款與理由有沒有被改」。"""
     import hashlib
@@ -14363,7 +14516,7 @@ def _clause_block_sha(text, rows_b, linked, exclusions=None, nogo_skipped=None):
     parts = []
     for b in sorted((b for b in rows_b if b.get("defined")), key=lambda b: int(b["id"][1:])):
         seg = lines_all[b["line"] - 1] if 0 < b["line"] <= len(lines_all) else ""
-        parts.append(b["id"] + "|" + re.sub(r"\s+", "", _KEEPS_RE.sub("", _strip_inline_markup(seg)[0])))
+        parts.append(b["id"] + "|" + re.sub(r"\s+", "", _KEEPS_RE.sub("", _strip_inline_markup(_scope_marks_strip(seg))[0])))   # [scope:] 比照 [keeps] 剝掉(條款回指範圍_計劃 範圍 1)
     parts += [f"link|{lk}|{why}" for lk, why in linked]
     for k, v in sorted((exclusions or {}).items()):   # 壓空白算在 f-string 外面:3.12 前 f-string 運算式不准有反斜線(全套在系統 3.9 上翻紅抓到)
         parts.append("excl|" + k + "|" + re.sub(r"\s+", "", v))
@@ -14556,9 +14709,16 @@ def _expected_since():
     return v if _DAY_RE.fullmatch(v) else _HIGH_RISK_EVIDENCE_SINCE
 
 
+def _clause_rows_noindex(text, defined_only=True):
+    """不建測試索引的 clause_bindings(空索引)→ 已定義的條款列(有 id、line、refs、scope…;綁的測試在不在不影響)。defined_only=False 連未定義引用一起回。
+    全檔的空索引呼叫共用這一支,不各寫一份(條款回指範圍_計劃 範圍 1;代碼審 r2 A2)。"""
+    rows = clause_bindings(text, {}, None, lambda _p: set(), lambda _p: "")
+    return [r for r in rows if r.get("defined")] if defined_only else rows
+
+
 def _expected_clause_sets(text):
     """(新行為條款 id 集合, 標 [keeps] 的 id 集合, 定義過的全部 id 集合);不建測試索引(只要編號與 keeps,綁的測試在不在不影響)。"""
-    rows = [r for r in clause_bindings(text, {}, None, lambda _p: set(), lambda _p: "") if r.get("defined")]
+    rows = _clause_rows_noindex(text)
     keeps, _variant = _spec_gate_keeps_rows(text, rows)   # 疑似變體當沒標,同規格閘
     ids = {r["id"] for r in rows}
     return ids - keeps, keeps, ids
@@ -14588,7 +14748,7 @@ def _spec_gate_ruled_events(rr, rel, text, rows=None, events=None):
     if gerr or not evs:
         return {}, gerr
     if rows is None:
-        rows = [r for r in clause_bindings(text, {}, None, lambda _p: set(), lambda _p: "") if r.get("defined")]
+        rows = _clause_rows_noindex(text)
     lines = _note_lines(text)
     cur = {}
     for b in rows:
@@ -15026,7 +15186,8 @@ def _plan_sources_uncomment(text):
     清單項也各自成段,而「同一段」的判準連兩輪被打穿(代碼審 code-計劃依據來源必填 r2 正確性席 F1 吃掉後文;r3 正確性席 F1、
     通才席 F3 表格列與清單項被當成同一段、資源席 F1 往後找閉合是平方時間),所以整類拿掉,不再往後面行找閉合。
     圍欄裡的行原樣留著;行內程式碼裡的 `<!--` 不算(縮排 4 格是程式碼,不是區塊開頭)。
-    〈依據來源〉找節之前先過這一支:渲染後看不到的表不算(代碼審 r1 邊界席 F2)。只給這一節用,不動全檔共用的 _visible_lines
+    〈依據來源〉找節之前先過這一支:渲染後看不到的表不算(代碼審 r1 邊界席 F2);範圍覆蓋讀範圍項(_scope_items、_scope_cover_hints)也先過這一支
+    (條款回指範圍_計劃 〈用詞〉範圍項)。只給這兩個使用者,不動全檔共用的 _visible_lines
     (它刻意不偵測 HTML 註解,見 _fence_regions)。★不共用 _XML_COMMENT_RE★:那支給建置檔(XML)用,不分圍欄、行內程式碼、
     區塊與行內,而且任何位置沒閉合都吃到結尾(代碼審 r2 架構對齊席 F1)。"""
     lines = _note_lines(text)
@@ -15115,12 +15276,13 @@ def _plan_sources_prel(env, rr, rel):
         return rel
 
 
-def _plan_sources_is_new(env, rr, rel, head=None):
+def _plan_sources_is_new(env, rr, rel, head=None, since=None):
     """新計劃:計劃日期(_plan_effective_day:created 與第一次進 git 取較晚者)不早於生效日;兩個都讀不到當成今天。
     ★「是不是新計劃」只有這一份★(規格閘、推送前、健檢共用;代碼審 r1 通才席 F3)。created 已不早於生效日就不呼叫 git
-    (較晚者一定也不早於生效日,結果相同;健檢與寬範圍推送省 git)。生效日當天算新(不早於)。head:逐篇迴圈傳 _plan_head 的結果。"""
+    (較晚者一定也不早於生效日,結果相同;健檢與寬範圍推送省 git)。生效日當天算新(不早於)。head:逐篇迴圈傳 _plan_head 的結果。
+    since:生效日(YYYY-MM-DD);不傳照舊用 _plan_sources_since()(範圍覆蓋傳 _scope_cover_since();條款回指範圍_計劃〈用詞〉新計劃)。"""
     import datetime as _dt
-    since = _plan_sources_since()
+    since = _plan_sources_since() if since is None else since
     n = env.notes.get(rel)
     created = n.fields.get("created") if n is not None else None
     c = str(created or "").strip()[:10]
@@ -15147,6 +15309,16 @@ def _plan_sources_block_event(rr, rel, note, cells, probs, stage=None):
     import hashlib as _hl
     import json as _j
     fp = _hl.sha256(_j.dumps([rel, cells, probs], ensure_ascii=False).encode("utf-8")).hexdigest()
+    if _gov_vc_fp_seen(rr, "sources-missing", fp, rel, stage):
+        return None
+    extra = {"plan": rel, **({"stage": stage} if stage else {}), "cells": _plan_sources_note(cells, probs), "fp": fp}
+    return _gate_event(rr, "spec-gate", "sources-missing", note, hard=True, nodes=[rel], extra=extra)
+
+
+def _gov_vc_fp_seen(rr, kind, fp, rel, stage):
+    """版控治理帳裡已經有同 kind、同指紋、同計劃、同階段的擋下事件 → True(擋下留帳的去重;sources-missing 與 scope-missing 共用,
+    從 _plan_sources_block_event 抽出,判法不變)。帳讀不到回 False(照寫,寧可多一筆,不漏記)。"""
+    import json as _j
     path = _docs_ledger_path(Path(rr) / "docs", GOV_LOG_NAME)
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -15157,13 +15329,303 @@ def _plan_sources_block_event(rr, rel, note, cells, probs, stage=None):
                     d = _j.loads(ln)
                 except ValueError:
                     continue
-                if (isinstance(d, dict) and d.get("kind") == "sources-missing" and d.get("fp") == fp
+                if (isinstance(d, dict) and d.get("kind") == kind and d.get("fp") == fp
                         and d.get("plan") == rel and d.get("stage") == stage):
-                    return None
+                    return True
     except OSError:
         pass
-    extra = {"plan": rel, **({"stage": stage} if stage else {}), "cells": _plan_sources_note(cells, probs), "fp": fp}
-    return _gate_event(rr, "spec-gate", "sources-missing", note, hard=True, nodes=[rel], extra=extra)
+    return False
+
+
+# ── 範圍覆蓋(Projects/條款回指範圍_計劃 範圍 1 到 3):範圍每一項至少被一條條款 [scope:N] 回指或寫 [noclause:理由] ──
+_SCOPE_COVER_SINCE = "2026-12-15"      # 生效日(上線後給兩週讓手上的計劃補標;計劃〈用詞〉新計劃);LUMOS_SCOPE_COVER_SINCE 可覆寫
+_SCOPE_COVER_SINCE_TOLD = set()        # 這個程序已經講過「生效日被覆寫」的值:一個值只講一次
+_SCOPE_H2_RE = re.compile(r"^##\s+(?:範圍|做法)\s*$")   # 標題要精確:只認 ## 範圍 與 ## 做法
+_SCOPE_ITEM_RE = re.compile(r"[0-9]{1,3}\.\s")          # 頂層編號項:行首(不縮排)半形數字加半形句點加空白
+_SCOPE_HINT_MAX = 5                    # 提醒每類最多列幾行,超過印「…另 N 行」
+_SCOPE_PUSH_TAG = "[範圍覆蓋] "         # 推送前規格閘 bad 清單裡範圍覆蓋那幾條的開頭(_spec_gate_push_bad_head/_tail 認它)
+
+
+def _scope_cover_since():
+    """範圍覆蓋的生效日:常數 _SCOPE_COVER_SINCE;環境變數 LUMOS_SCOPE_COVER_SINCE 是半形 YYYY-MM-DD 的真日期就用它(寫法同 _plan_sources_since),
+    覆寫生效(值跟常數不同)時往 stderr 講一次;有設但不合格(全形數字、月日不存在)退回預設、也講一次。"""
+    import datetime as _dt
+    v = os.environ.get("LUMOS_SCOPE_COVER_SINCE", "").strip()
+    if not v:
+        return _SCOPE_COVER_SINCE
+    try:   # 只認半形 YYYY-MM-DD 而且是真的日期:解得出來、轉回去跟原字逐字相同(全形數字、別的 ISO 寫法都對不上;
+        # 不動共用的 _DAY_RE:它用 \d、不驗月日,給 _plan_sources_is_new 用;代碼審 r3 E3)
+        ok = _dt.date.fromisoformat(v).isoformat() == v
+    except ValueError:
+        ok = False
+    if not ok:
+        if v not in _SCOPE_COVER_SINCE_TOLD:
+            _SCOPE_COVER_SINCE_TOLD.add(v)
+            print(f"[lumos] LUMOS_SCOPE_COVER_SINCE 的值不是 YYYY-MM-DD 的真日期,不採用;範圍覆蓋生效日照預設 {_SCOPE_COVER_SINCE}", file=sys.stderr)
+        return _SCOPE_COVER_SINCE
+    if v != _SCOPE_COVER_SINCE and v not in _SCOPE_COVER_SINCE_TOLD:
+        _SCOPE_COVER_SINCE_TOLD.add(v)
+        print(f"[lumos] 範圍覆蓋生效日被環境變數覆寫為 {v}(LUMOS_SCOPE_COVER_SINCE;原本是 {_SCOPE_COVER_SINCE})", file=sys.stderr)
+    return v
+
+
+def _scope_noclause_ok(reason):
+    """[noclause:理由] 的理由合不合格:沿用 [manual:] 的判法,去掉首尾空白後至少 _MANUAL_MIN_CHARS 個字、含實字。"""
+    r = reason.strip()
+    return len(r) >= _MANUAL_MIN_CHARS and bool(re.search(r"[^\W_]", r))
+
+
+def _scope_is_item_line(ln):
+    """頂層編號項的那一行(本身也是條款定義行的 1. [S1] … 不算)。"""
+    return bool(_SCOPE_ITEM_RE.match(ln)) and not _CLAUSE_LEAD_RE.match(_clause_visible(ln)[0])
+
+
+def _scope_items(text):
+    """計劃的範圍項(計劃〈用詞〉範圍項)→ {"section": 選到的節標題或 None, "seen": [(節標題, 頂層編號行數, 頂層非空行數)…], "items": [每項…]}。
+    先剝 HTML 註解(_plan_sources_uncomment),再用 _h2_section_lines 的 spans 分節(### 標題行不在節的可見行裡);依出現順序看有頂層編號項的節,
+    第一個不混雜的就用它(混雜=頂層編號行少於頂層非空行的一半,剛好一半不算)。子項(縮排的行)歸它的上層,碰到頂層非編號行就收尾。
+    每項:no(編號)、line(行號)、first(第一行看得見的文字、剝掉標記與編號)、noclause(第一個合格的理由或 None)、noclause_bad(寫了但都不合格時第一個原文)、
+    text(整項看得見的文字,含子項;給選擇點範圍提示路二找 [[Systems/…]])。"""
+    out = {"section": None, "seen": [], "items": []}
+    picked = _scope_pick_section(text, out["seen"])
+    if picked is None:
+        return out
+    out["section"] = picked[0]
+    cur = None
+    for no, ln in picked[1]:
+        if ln.strip() and not ln[0].isspace():
+            cur = None
+            if not _scope_is_item_line(ln):
+                continue
+            cur = _scope_item_new(no, ln)
+            out["items"].append(cur)
+            continue
+        if cur is not None:
+            cur["text"].append(_strip_inline_markup(ln)[0])   # 收進清單最後一次接起來(代碼審 r1 E3)
+    for it in out["items"]:
+        it["text"] = "\n".join(it["text"])
+    return out
+
+
+def _scope_pick_section(text, seen):
+    """_scope_items 的選節(從它拆出,複雜度門檻):先剝 HTML 註解,用 _h2_section_lines 的 spans 分節、可見行一趟分完;每一節的
+    (標題, 頂層編號行數, 頂層非空行數) 依序附進 seen;回第一個有頂層編號項又不混雜的 (標題, [(行號, 行)…]),沒有回 None。"""
+    t = _plan_sources_uncomment(text)
+    lines = _note_lines(t)
+    spans = []
+    rows = _h2_section_lines(t, _SCOPE_H2_RE, spans=spans) or []
+    picked = None
+    secs, k = [[] for _ in spans], 0
+    for no, ln in rows:   # 可見行與節區間都由小到大、可見行一定落在某一節裡:一趟分完(代碼審 r1 R2:原本每節掃全部可見行)
+        while spans[k][1] < no:
+            k += 1
+        secs[k].append((no, ln))
+    for (a, _b), sec in zip(spans, secs):
+        top = [ln for _no, ln in sec if ln.strip() and not ln[0].isspace()]
+        num = sum(1 for ln in top if _scope_is_item_line(ln))
+        head = lines[a - 1].strip()
+        seen.append((head, num, len(top)))
+        if picked is None and num and num * 2 >= len(top):
+            picked = (head, sec)
+    return picked
+
+
+def _scope_item_new(no, ln):
+    """一個範圍項的頂層編號行 → 那一項(_scope_items 的每項欄位;text 先收成清單,_scope_items 收尾才接起來)。從 _scope_items 拆出(複雜度門檻)。"""
+    # 免條款標記照 _scope_mark_spans(頭尾看得見才算數);理由內部只算看得見的字、去掉 NUL(代碼審 r1 E1、r2 E2、r3 A1/C1/G1/E1)
+    reasons = [_scope_noclause_reason(ln, a, b) for a, b, k in _scope_mark_spans(ln) if k == "noclause"]
+    good = next((r.strip() for r in reasons if _scope_noclause_ok(r)), None)
+    # first:先切掉編號、再剝標記——整行只有標記時(「1. [scope:3]」)剝除會連編號後的空白一起拿,編號就對不上(代碼審 r4 E3);
+    # 剝的是原文(合格與否照原文的反引號判),剝完才取看得見的字——先藏反引號再剝,原文寫歪的 [scope:`x`1] 會變成 [scope:1] 被當合格剝掉(代碼審 r5 C2)
+    head = _SCOPE_ITEM_RE.match(ln)
+    vis = _strip_inline_markup(ln)[0]
+    return {"no": int(head.group(0)[:-2]), "line": no, "first": _strip_inline_markup(_scope_marks_strip(ln[head.end():]))[0].strip(),
+            "noclause": good, "noclause_bad": None if good is not None or not reasons else f"[noclause:{reasons[0]}]",
+            "text": [vis]}
+
+
+def _scope_show(s, n):
+    """範圍覆蓋與 spec-trace 印計劃文字:截到 n 字、看不見的字與控制字元印成 \\u 跳脫(鄰居慣例 _kill_esc(hidden=True, wide=True);代碼審 r1 S1)。"""
+    return _kill_esc(str(s)[:n], hidden=True, wide=True)
+
+
+def _scope_cap(lines, P):
+    """提醒每類最多 _SCOPE_HINT_MAX 行,超過接一行「…另 N 行」。"""
+    if len(lines) <= _SCOPE_HINT_MAX:
+        return lines
+    return [*lines[:_SCOPE_HINT_MAX], f"{P} ⚠ …另 {len(lines) - _SCOPE_HINT_MAX} 行"]
+
+
+def _scope_cover_hints(text, rows, items, P="[spec-gate] 範圍覆蓋:"):
+    """提醒不擋(計劃〈範圍〉2):疑似變體與錯位標記,各自最多列 _SCOPE_HINT_MAX 行。看得見的字才算(圍欄、HTML 註解、反引號裡的不算)。"""
+    defs = {r["line"] for r in rows} | {n for r in rows if r.get("state") == "duplicate" for n in r.get("dup_lines") or []}
+    item_lines = {it["line"] for it in items}
+    variants, misplaced = [], []
+    for no, ln in _visible_lines(_note_lines(_plan_sources_uncomment(text))):
+        low = ln.replace("`", "").lower()   # 詞本身夾反引號段的疑似變體也要看到(代碼審 r3 E4)
+        if "scope" not in low and "noclause" not in low:
+            continue
+        marks = _scope_mark_spans(ln)
+        for pos, kind in _scope_mark_variants(ln):   # 先收原文、最後只格式化要印的那幾行(跳脫逐字算,不為被截掉的行付錢)
+            variants.append((no, ln[pos:pos + 30], f"像{'範圍回指' if kind == 'scope' else '免條款標記'}但寫歪了,不算數"))
+        if no not in defs:
+            misplaced += [(no, ln[a:b], "不在條款定義行,不算數") for a, b, k in marks if k == "scope"]
+        else:   # 定義行上寫在 [test:…] 這類標記括號裡的 [scope:],讀回指時不算:照錯位提醒(代碼審 r1 E2;[manual:] 裡的刻意不讀,不提醒;
+            # 跟讀端同一個欄位判法 _scope_fields,r3 C2)
+            inside = _scope_fields(ln, manual=False)
+            misplaced += [(no, ln[a:b], "寫在其他標記的括號裡,不算數") for a, b, k in marks if k == "scope" and inside(a, b)]
+        if no not in item_lines:
+            misplaced += [(no, ln[a:b], "不在範圍項頂層編號行,不算數") for a, b, k in marks if k == "noclause"]
+
+    def fmt(rows):
+        return [f"{P} ⚠ 第 {no} 行:{_scope_show(txt, 30)} {why}" for no, txt, why in rows[:_SCOPE_HINT_MAX]] + rows[_SCOPE_HINT_MAX:]
+    return _scope_cap(fmt(variants), P) + _scope_cap(fmt(misplaced), P)
+
+
+def _scope_cover(text, rows=None):
+    """範圍覆蓋的判定(規格閘與推送前共用;不看新舊、不寫帳)→ dict:section、seen、items、problems(問題清單,依〈範圍〉2 的順序)、
+    orphans(沒有任何 [scope:] 的條款號)、any_scope(有沒有條款寫了 [scope:])、hints(提醒行)。
+    rows 是 _clause_rows_noindex 的結果(重複定義、被遮蔽的照第一次定義那一行讀;同編號只算一次)。"""
+    rows = _clause_rows_noindex(text) if rows is None else rows
+    sc = _scope_items(text)
+    items = sc["items"]
+    by_no = {}
+    for it in items:
+        by_no.setdefault(it["no"], []).append(it)
+    probs = []
+    for n in sorted(by_no):
+        if n and len(by_no[n]) > 1:
+            probs.append(f"範圍編號 {n} 重複(第 {'、'.join(str(it['line']) for it in by_no[n])} 行);`###` 子標題底下重新從 1 編號也算重複,改成跨節連續編號")
+    if 0 in by_no:
+        probs.append(f"範圍編號有 0(第 {'、'.join(str(it['line']) for it in by_no[0])} 行);範圍項從 1 起編")
+    first = {}
+    for r in rows:
+        first.setdefault(r["id"], r)
+    ids = sorted(first, key=lambda c: int(c[1:]))   # 條款號已由 clause_bindings 規整成 S<整數>(超過 4300 位在那裡就丟例外、由 _scope_rows 接住),轉 int 不會出錯(代碼審 r6 C1/A1)
+    cover, dangling = {}, []
+    for cid in ids:
+        r = first[cid]
+        for b in r.get("scope_bad") or []:
+            probs.append(f"條款 {cid} 的範圍回指寫錯:{_scope_show(b, 40)}(寫成 [scope:N] 或 [scope:N,M],N 是 1 起的半形數字)")
+        for n in r.get("scope") or []:
+            if n in by_no:
+                cover.setdefault(n, []).append(cid)
+            else:
+                dangling.append(f"條款 {cid} 指到範圍項 {n},範圍沒有這一項")
+    probs += dangling
+    bad_nc = []
+    for n in sorted(by_no):
+        if n == 0 or any(it["noclause"] for it in by_no[n]):
+            continue
+        nc = next((it["noclause_bad"] for it in by_no[n] if it["noclause_bad"]), None)
+        if nc:   # 寫歪的免條款理由不論那一項有沒有條款回指都列(計劃〈範圍〉2 字面;代碼審 r1 I4)
+            bad_nc.append(f"範圍項 {n} 的 [noclause:] 理由不合格(去掉空白至少 {_MANUAL_MIN_CHARS} 個字、要有實字):{_scope_show(nc, 40)}")
+        elif not cover.get(n):
+            probs.append(f"範圍項 {n} 沒有條款回指、也沒寫 [noclause:理由]:「{_scope_show(by_no[n][0]['first'], 40)}」")
+    probs += bad_nc
+    return {"section": sc["section"], "seen": sc["seen"], "items": items, "problems": probs,
+            "orphans": [c for c in ids if not first[c].get("scope") and not first[c].get("scope_bad")],
+            "any_scope": any(first[c].get("scope") or first[c].get("scope_bad") for c in ids),
+            "hints": _scope_cover_hints(text, rows, items)}
+
+
+def _scope_rows(text):
+    """範圍覆蓋讀條款列(_clause_rows_noindex)→ (列, None);條款號超過 4300 位、轉 int 丟 ValueError → ([], 例外類名)
+    (規格閘與推送前共用;代碼審 r5 E1:原本直接丟到最外層帶 traceback)。"""
+    try:
+        return _clause_rows_noindex(text), None
+    except ValueError as e:
+        return [], e.__class__.__name__
+
+
+def _scope_seen_text(seen):
+    return "、".join(f"{h} {a}/{b}" for h, a, b in seen) if seen else "沒有 ## 範圍 或 ## 做法 這一節"
+
+
+def _scope_block_event(rr, rel, note, probs, stage=None):
+    """範圍覆蓋擋下新計劃時寫一筆 scope-missing(只給 RETIRE-IF 量「擋過幾份」);以(計劃, 指紋, 階段)去重,指紋是 [計劃, 問題清單] 的 sha256
+    (比照 _plan_sources_block_event,共用 _gov_vc_fp_seen)。回 _gate_event 的回傳值,去重略過回 None。"""
+    import hashlib as _hl
+    import json as _j
+    fp = _hl.sha256(_j.dumps([rel, probs], ensure_ascii=False).encode("utf-8")).hexdigest()
+    if _gov_vc_fp_seen(rr, "scope-missing", fp, rel, stage):
+        return None
+    return _gate_event(rr, "spec-gate", "scope-missing", note, hard=True, nodes=[rel], extra={"plan": rel, **({"stage": stage} if stage else {}), "fp": fp})
+
+
+def _spec_gate_scope_part(env, rel, text):
+    """規格閘的範圍覆蓋那一道(條款回指範圍_計劃 範圍 2;插在〈依據來源〉之後、條款綁定之前,不吃平台設定、不需要測試索引):
+    印一行「範圍覆蓋: ✓/✗/⚠/—」;新計劃有問題 → 列出、寫 scope-missing、回 1(擋);其他回 None。提醒(疑似變體、錯位、孤兒條款)只印不改 rc。"""
+    P = "[spec-gate] 範圍覆蓋:"
+    if not _plan_sources_applies(rel, env.notes.get(rel)):
+        print(f"{P} —(不是計劃筆記,不適用)")
+        return None
+    rows, err = _scope_rows(text)
+    if not rows:   # 讀不了(代碼審 r5 E1):這一道判不了、照實講,條款綁定那一道照舊會擋
+        print(f"{P} ⚠ 判不了範圍覆蓋(讀條款丟 {err}),條款綁定那一道照樣檢查" if err else f"{P} —(計劃沒有條款定義行,不適用)")
+        return None
+    rr = _vault_repo_root(env)
+    cov = _scope_cover(text, rows)
+    new = _plan_sources_is_new(env, rr, rel, since=_scope_cover_since())
+    rc, out = None, []
+    if cov["section"] is None:
+        seen = _scope_seen_text(cov["seen"])
+        if new:
+            out.append(f"{P} ⚠ 新計劃有條款但範圍節不是頂層編號條列(看過:{seen}),這次判不了範圍覆蓋;範圍改用 1. 2. 編號才會檢查")
+        else:
+            out.append(f"{P} —(沒有頂層編號的範圍節;看過:{seen})")
+    elif cov["problems"] and new:
+        probs = cov["problems"]
+        out.append(f"{P} ✗ — {len(probs)} 處不合({cov['section']}):")
+        out += [f"    • {x}" for x in probs]
+        out.append("    改法:條款定義行補 [scope:N](驗的是範圍第 N 項,可寫 [scope:1,3]);不需要條款的範圍項在那一行寫 [noclause:理由]")
+        _scope_block_event(rr, rel, f"{rel}:" + ";".join(probs)[:300], probs)
+        rc = 1
+    elif cov["problems"]:
+        if not cov["any_scope"]:
+            out.append(f"{P} ⚠ 舊計劃:這份計劃的條款都還沒標範圍(不逐項列;條款定義行補 [scope:N] 才會檢查)")
+        else:
+            more = f"(另有 {len(cov['problems']) - 1} 處)" if len(cov["problems"]) > 1 else ""
+            out.append(f"{P} ⚠ 舊計劃不擋——{cov['problems'][0]}{more};改法:條款定義行補 [scope:N],不需要條款的範圍項寫 [noclause:理由]")
+    else:
+        out.append(f"{P} ✓ — {len(cov['items'])} 個範圍項都有條款回指或免條款({cov['section']})")
+    out += cov["hints"]
+    if new and cov["orphans"] and cov["section"] is not None:   # 判不了範圍覆蓋時不印孤兒條款(代碼審 r1 E4)
+        ruled = _spec_gate_ruled_ids(rr, rel, text, rows=rows)
+        out += _scope_cap([f"{P} ⚠ 條款 {c} 沒有 [scope:],驗的範圍項不明" for c in cov["orphans"] if c not in ruled], P)
+    for ln in out:
+        print(ln)
+    return rc
+
+
+def _spec_gate_push_scope(env, rr, vrel, touched):
+    """推送前重查範圍覆蓋(條款回指範圍_計劃 範圍 3):選法同 _spec_gate_push_sources(這次範圍裡檔案本身被改到的計劃、_plan_sources_applies),
+    新計劃不合格 → 原因(開頭 _SCOPE_PUSH_TAG)並寫 scope-missing(stage=push);計劃文字讀工作目錄;讀不成文字 → 擋(fail-closed,不寫帳、判不出新舊)。"""
+    bad, head = [], _plan_head(rr)
+    for prel in sorted(_spec_gate_touched_plans(vrel, touched)):
+        if not _plan_sources_applies(prel, env.notes.get(prel)):
+            continue
+        try:
+            text = (env.vault / prel).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as e:
+            bad.append(f"{_SCOPE_PUSH_TAG}{prel}:計劃讀不成文字({e.__class__.__name__}),判不了範圍覆蓋")
+            continue
+        rows, err = _scope_rows(text)
+        if err:   # 判不了 → 擋(fail-closed,同讀不成文字;代碼審 r5 E1)
+            bad.append(f"{_SCOPE_PUSH_TAG}{prel}:讀條款丟 {err},判不了範圍覆蓋")
+            continue
+        if not rows:
+            continue
+        cov = _scope_cover(text, rows)
+        probs = cov["problems"]
+        if cov["section"] is None or not probs or not _plan_sources_is_new(env, rr, prel, head, since=_scope_cover_since()):
+            continue
+        q = _sh_quote(Path(prel).stem)
+        why = (f"{prel}:新計劃的範圍覆蓋不合格——" + ";".join(probs[:5]) + (f"(另有 {len(probs) - 5} 處)" if len(probs) > 5 else "")
+               + f";補好後跑 lumos spec-gate {q} 看範圍覆蓋")
+        _scope_block_event(rr, prel, why[:400], probs, stage="push")
+        bad.append(_SCOPE_PUSH_TAG + why)
+    return bad
 
 
 def _spec_gate_sources_part(env, rel, text):
@@ -15818,8 +16280,9 @@ def clause_bindings(text, split, default, methods_for, hay_for):
       unrecognized 設定認不到(檔裡有 `def 名(` 但 test.method_regex 不收,例:class 內的 test_…)/
       mentioned 只被提到(檔裡有這個字串但不是 def)/ bad-name 平台前綴未定義(resolve 拒絕,不猜)。
     分類沿用 _classify_one(不開第二套引擎;r1 簡化席開碼確認),只在它答 fake/dangling 時多做一步分辨。
-    同一行同時有 [test:] 與 [manual:] → 以 [test:] 為準(靠人只在沒測試時成立)。回 list[dict] 依 id 排序。"""
-    defined, fallback, dup, listlike_extra = {}, {}, {}, {}
+    同一行同時有 [test:] 與 [manual:] → 以 [test:] 為準(靠人只在沒測試時成立)。回 list[dict] 依 id 排序。
+    每列都帶 scope(定義行看得見的 [scope:N] 合格值,排序去重)與 scope_bad(寫錯的標記原文);未定義引用是空陣列(條款回指範圍_計劃 範圍 1)。"""
+    defined, fallback, dup, listlike_extra, def_raw = {}, {}, {}, {}, {}
     # ★哪些字看得見=沿用全檔唯一那兩份實作★:_visible_lines(行層級:fence、跨行註解)+ _strip_inline_markup(行內:註解、反引號 span、未閉合反引號之後不信)。
     for no, raw in _visible_lines(_note_lines(text), keep_fenced=False):
         line, truncated = _clause_visible(raw)
@@ -15840,6 +16303,7 @@ def clause_bindings(text, split, default, methods_for, hay_for):
                 dup.setdefault(cid, []).append(no)   # 同編號在兩行都寫成定義 → 重複(r3 外家席:第二筆沒標會漏過)
             else:
                 defined[cid] = (no, seg)
+                def_raw[cid] = raw   # 範圍回指讀原文(看得見的判法在 _scope_mark_spans;代碼審 r2 C1)
             for m in ms[1:]:
                 fallback.setdefault(int(m.group(1)), (no, "", False))          # 定義行後面的 [SN]=引用,絕不像清單
         else:
@@ -15855,21 +16319,23 @@ def clause_bindings(text, split, default, methods_for, hay_for):
         if cid not in defined:   # 只在範例/引用/行內出現過、從沒在行首定義 → 不是條款(r1 單reviewer blocker:純示範文字曾讓閘 FAIL)
             no, seg, listlike = fallback.get(cid) or (listlike_extra[cid][0], "", True)
             out.append({"id": f"S{cid}", "line": no, "refs": [], "manual": [], "defined": False, "state": "undefined",
-                        "listlike": listlike or cid in listlike_extra, "listlike_lines": listlike_extra.get(cid, [])})
+                        "listlike": listlike or cid in listlike_extra, "listlike_lines": listlike_extra.get(cid, []), "scope": [], "scope_bad": []})
             continue
+        # 範圍回指(條款回指範圍_計劃 範圍 1):重複定義與被遮蔽的照第一次定義那一行讀(那一行本來就在),寫錯的另放 scope_bad
+        sc, sc_bad = _scope_marks_read(def_raw[cid])
         if cid in listlike_extra:   # 合法定義過,卻又出現在像清單的認不得的行(或反引號前綴的行)→ 自己的狀態,擋(-b r3 架構席:別跟真重複共用一個名)
             out.append({"id": f"S{cid}", "line": defined[cid][0], "refs": [], "manual": [], "defined": True, "state": "shadowed",
-                        "dup_lines": [defined[cid][0]] + listlike_extra[cid]})
+                        "dup_lines": [defined[cid][0]] + listlike_extra[cid], "scope": sc, "scope_bad": sc_bad})
             continue
         if cid in dup:
             out.append({"id": f"S{cid}", "line": defined[cid][0], "refs": [], "manual": [], "defined": True, "state": "duplicate",
-                        "dup_lines": [defined[cid][0]] + dup[cid]})
+                        "dup_lines": [defined[cid][0]] + dup[cid], "scope": sc, "scope_bad": sc_bad})
             continue
         no, seg = defined[cid]
         refs = invariant_test_refs(seg)
         manual = [x.strip() for x in MANUAL_REF_RE.findall(seg)
                   if len(x.strip()) >= _MANUAL_MIN_CHARS and re.search(r"[^\W_]", x)]   # ≥4 字且至少一個實字(四個標點不算「講了怎麼驗」)
-        row = {"id": f"S{cid}", "line": no, "refs": refs, "manual": manual, "defined": True}
+        row = {"id": f"S{cid}", "line": no, "refs": refs, "manual": manual, "defined": True, "scope": sc, "scope_bad": sc_bad}
         if not refs:
             row["state"] = "manual" if manual else "untagged"   # [manual: ] 空的或太短=沒講怎麼驗=未標(外家席 major 2)
             out.append(row)
@@ -16267,6 +16733,10 @@ def _spec_gate_front(env, node, no_run):
     src_rc = _spec_gate_sources_part(env, rel, text)   # 〈依據來源〉:待決問題之後、條款綁定之前,不看門與條款(計劃依據來源必填_計劃 範圍 1)
     if src_rc is not None:
         return src_rc
+    # 範圍覆蓋:條款綁定之前(那一支沒有條款時會提早返回,放後面印不出不適用與 ⚠;作者也不必先修完測試才看得到範圍缺口;條款回指範圍_計劃 範圍 2)
+    sc_rc = _spec_gate_scope_part(env, rel, text)
+    if sc_rc is not None:
+        return sc_rc
     door = judged["door"]
     rc, rows_b = _spec_gate_clause_part(env, text, rel, rr, door=door)
     if rc is not None:
@@ -17439,6 +17909,11 @@ def _spec_gate_push_bad_head(bad):
         what = f"選擇點 {n} 行沒有有效處置(改動裡的選擇要有需求守著;論文 2.3)" if n else "選擇點那一道判不了(型錄的選擇點表壞)"
         rest = [x for x in bad if not x.startswith(_CHOICE_PUSH_TAG)]
         return f"{what}:" if not rest else _spec_gate_push_bad_head(rest).rstrip(":：") + f";另有{what}:"
+    sc = sum(1 for x in bad if x.startswith(_SCOPE_PUSH_TAG))
+    if sc:   # 範圍覆蓋(條款回指範圍_計劃 範圍 3):只有它時講它;混了別的原因,先照其餘原因算原本的標題、再接在後面(不算成風險低計劃的留痕)
+        what = f"{sc} 份新計劃的範圍覆蓋不合格"
+        rest = [x for x in bad if not x.startswith(_SCOPE_PUSH_TAG)]
+        return f"{what}(範圍每一項要有條款回指或寫免條款):" if not rest else _spec_gate_push_bad_head(rest).rstrip(":：") + f";另有 {what}:"
     if any(x.startswith(_SPEC_GATE_PUSH_LEDGER_TAG) for x in bad):
         return "帳讀不到,這次推送碰到的計劃判不了:"
     src = sum(1 for x in bad if x.startswith(_SOURCES_PUSH_TAG))
@@ -17464,11 +17939,13 @@ def _spec_gate_push_bad_tail(bad):
     """推送前規格閘擋下時標題之後的逐條原因與尾段建議(依擋下的種類分開寫:條款測試、選擇點、〈依據來源〉)。"""
     for x in bad:
         print(f"    • {x}")
-    if any(not x.startswith((_SOURCES_PUSH_TAG, _CHOICE_PUSH_TAG)) for x in bad):
+    if any(not x.startswith((_SOURCES_PUSH_TAG, _CHOICE_PUSH_TAG, _SCOPE_PUSH_TAG)) for x in bad):
         print("    規格閘要紅、推送閘要綠,兩頭夾住:把條款的測試做綠再推;留痕過期就重跑 lumos spec-gate <計劃>")
     if any(x.startswith(_CHOICE_PUSH_TAG) for x in bad):
         print("    選擇點:在代碼審通過前跑 lumos choice-kill 與處置(situation-rule --point 會改計劃、放行檔不是帳本檔),治理帳與放行檔要提交;"
               "全部列表 lumos choice-points(論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378)")
+    if any(x.startswith(_SCOPE_PUSH_TAG) for x in bad):
+        print("    範圍覆蓋:補 `[scope:N]` 或在範圍項寫 `[noclause:理由]`,跑 lumos spec-gate <計劃> 看範圍覆蓋,再推")
     if any(x.startswith(_SOURCES_PUSH_TAG) for x in bad):
         print(f"    〈依據來源〉每個機制一列,出處寫網址、repo 內存在的檔、節點連結、使用者原話或實測;範例:{_PLAN_SOURCES_EXAMPLE}{_PLAN_SOURCES_EXAMPLE_NOTE}")
 
@@ -17501,6 +17978,7 @@ def _spec_gate_push_check(env, git_range, repo=None, push=None):
     touched = [nfc(ln.strip()) for ln in r.stdout.splitlines() if ln.strip()]
     _pq_push_remind(env, rr, vrel, touched, git_range)   # 只提醒、不改回傳碼(待決問題改存開頭欄位_計劃 S1)
     src_bad = _spec_gate_push_sources(env, rr, vrel, touched)   # 〈依據來源〉另開一圈:範圍裡被改到的新計劃,不看狀態(計劃依據來源必填_計劃 範圍 2)
+    src_bad += _spec_gate_push_scope(env, rr, vrel, touched)    # 範圍覆蓋同一個選法,跟〈依據來源〉一起在 light 分級之前併入(條款回指範圍_計劃 範圍 3)
     plans = _spec_gate_push_candidates(env, rr, vrel, touched)
     bad, oks = _spec_gate_push_scan(env, rr, plans, git_range, _spec_gate_touched_plans(vrel, touched)) if plans else ([], [])
     if bad is None:   # 測試跑不了、輕量審也沒擋:那一圈放行;〈依據來源〉照擋
@@ -17530,10 +18008,12 @@ def cmd_spec_trace(env, node, as_json=False):
         print(f"擋下:{ex}", file=sys.stderr)
         return 2
     ids = sorted({int(m) for m in SPEC_CLAUSE_RE.findall(text)})
+    scope_of, scope_items, scope_err = _spec_trace_scope(text)   # 範圍欄一律照條款定義行算,不吃測試索引(條款回指範圍_計劃 範圍 4)
+    scope_js = {"scope_items": scope_items, **({"scope_error": scope_err} if scope_err else {})}
     if not ids:
         if as_json:
             print(json.dumps({"plan": rel, "clauses": {}, "unclaimed": [],
-                              "opt_in": False}, ensure_ascii=False))
+                              "opt_in": False, **scope_js}, ensure_ascii=False))
         else:
             print(f"(opt-in 未啟用) {rel} 無 [SN] 條款標記——要追溯就在規格 bullet 加 [S1]/[S2]…")
         return 0
@@ -17566,9 +18046,10 @@ def cmd_spec_trace(env, node, as_json=False):
     if as_json:
         print(json.dumps({"plan": rel, "clauses": {f"S{i}": claims[i] for i in ids},
                           "unclaimed": [f"S{i}" for i in unclaimed],
-                          "bindings": {b["id"]: {k: b[k] for k in ("state", "refs", "manual", "line")} for b in binds},
+                          "bindings": {b["id"]: {**{k: b[k] for k in ("state", "refs", "manual", "line")},
+                                                 "scope": scope_of.get(b["id"], b.get("scope", []))} for b in binds},
                           "untagged": untagged, "binding_summary": summ, "binding_index_error": berr,
-                          "ruling": "binding"}, ensure_ascii=False))
+                          "ruling": "binding", **scope_js}, ensure_ascii=False))
     else:
         if berr:
             print(f"提醒:測試索引建不起來({berr}),綁定欄全印「索引不可得」;先修 .lumos/config.json 的 test 設定", file=sys.stderr)
@@ -17584,7 +18065,8 @@ def cmd_spec_trace(env, node, as_json=False):
             if (b and b["state"] == "undefined") or (not b and not berr):
                 mark = "·"
             who = ", ".join(Path(x).stem for x in claims[i]) or "無"
-            print(f"{mark} [S{i}] {st}{tail}(舊制回指:{who})")
+            sc = scope_of.get(f"S{i}") or []
+            print(f"{mark} [S{i}] {st}{tail}(舊制回指:{who})" + (f" → 範圍項 {'、'.join(map(str, sc))}" if sc else ""))
         hang = sum(summ[_st] for _st in _CLAUSE_HANG_STATES)
         n_cl = len(ids) - summ["undefined"]
         print(f"\n{n_cl} 條款 / 未標 {len(untagged)} / 靠人 {summ['manual']} / 綁了 {summ['bound']} / 懸空 {hang}"
@@ -17594,7 +18076,43 @@ def cmd_spec_trace(env, node, as_json=False):
         if untagged:
             print("為什麼在意:未標的條款沒人能機械判它做到沒,設計審處置閘會擋。")
             print("    每條要嘛在那一行綁 [test:測試名],要嘛寫 [manual:一句怎麼驗];沒有測試可掛也得講清楚靠人怎麼驗")
+        for ln in _spec_trace_scope_lines(scope_items, scope_err):
+            print(ln)
     return 1 if untagged else 0
+
+
+def _spec_trace_scope(text):
+    """spec-trace 的範圍欄(條款回指範圍_計劃 範圍 4)→ ({條款號: 範圍回指}, scope_items 或 None, 算不出的原因或 None)。
+    一律用 _clause_rows_noindex(不吃 _clause_bindings_for,測試索引建不起來照樣算得出;重複定義、被遮蔽的照第一次定義那一行);
+    讀範圍項丟例外 → ({}, None, 原因),呼叫端印「範圍欄不可得」,不把範圍項印成沒有條款。scope_items 每項:no、clauses、noclause。"""
+    try:
+        rows = _clause_rows_noindex(text)
+        sc = _scope_items(text)
+    except Exception as e:   # 範圍欄只是附帶資訊:任何例外都不讓 spec-trace 崩,原因照實帶出
+        return {}, None, f"{e.__class__.__name__}: {e}"[:200]
+    first = {}
+    for r in rows:
+        first.setdefault(r["id"], r)
+    scope_of = {cid: list(r.get("scope") or []) for cid, r in first.items()}
+    by_no = {}   # 先反向建 {範圍項號: [條款]}(條款號照數字排),每項查一次;不對每項掃全部條款的清單(代碼審 r4 R1)
+    for c in sorted(first, key=lambda c: int(c[1:])):
+        for n in scope_of[c]:
+            by_no.setdefault(n, []).append(c)
+    items = [{"no": it["no"], "clauses": list(by_no.get(it["no"], [])), "noclause": it["noclause"]} for it in sc["items"]]
+    return scope_of, items, None
+
+
+def _spec_trace_scope_lines(items, err):
+    """spec-trace 人讀版最後的「範圍覆蓋」段。"""
+    if err:
+        return [f"範圍欄不可得({_scope_show(err, 200)})"]
+    if not items:
+        return ["範圍覆蓋:—(計劃沒有頂層編號的 ## 範圍 或 ## 做法 節)"]
+    out = ["範圍覆蓋:"]
+    for it in items:
+        what = "、".join(it["clauses"]) if it["clauses"] else (f"免條款({_scope_show(it['noclause'], 80)})" if it["noclause"] else "沒有條款")
+        out.append(f"  範圍項 {it['no']}:{what}")
+    return out
 
 
 def _signoff_read_original(path):
@@ -54132,7 +54650,7 @@ def _ns_clause_rows(n, text):
     if n.fields.get("type") != "project" or "[S" not in text:
         return []
     try:
-        return clause_bindings(text, {}, None, lambda _p: set(), lambda _p: "")
+        return _clause_rows_noindex(text, defined_only=False)
     except Exception:
         return []
 
@@ -77295,8 +77813,8 @@ def _kt_sit_plan_clauses(text):
     in_sec = {no for no, _ln in sec}
     lines = _note_lines(text)
     out = {}
-    for r in clause_bindings(text, {}, None, lambda _p: set(), lambda _p: ""):
-        if (r.get("defined") and r.get("state") != "duplicate" and _KT_SIT_CID_RE.fullmatch(r["id"]) and r["line"] in in_sec
+    for r in _clause_rows_noindex(text):
+        if (r.get("state") != "duplicate" and _KT_SIT_CID_RE.fullmatch(r["id"]) and r["line"] in in_sec
                 and 0 < r["line"] <= len(lines)):
             out[r["id"]] = _clause_body_of(lines[r["line"] - 1], keep_code=True)
     return out
@@ -77918,7 +78436,7 @@ def _kt_bj_specs(repo_root, rng, at_sha, segs, cache):
     if env is not None and vrel:
         keep = {p[:-3] for p in _spec_gate_touched_plans(vrel, meta.get("touched") or [])}
         homes, _own = _impact_home_map(env)
-        systems = {h[:-3] if h.endswith(".md") else h for f in {sg["file"] for sg in segs} for h in homes.get(_nodehome_key(f), [])}
+        systems = {h for f in {sg["file"] for sg in segs} for h in _home_systems(homes, f)}   # 家節點名走共用的 _home_systems(代碼審 條款回指範圍 r2 A1)
         for prel in plans:
             n = env.notes.get(prel + ".md")
             if prel not in keep and n is not None and set(_plan_system_links(n, text=env_text(env, prel + ".md") or "", systems_only=False)) & systems:
@@ -78221,7 +78739,7 @@ def _situation_rule_same_id(rows, lines, clause, test):
 
 def _situation_rule_same_clause(text, clause, test):
     """計劃全文版的 _situation_rule_same_id(選擇點路徑:同一段條款文字與測試已存在就不插第二條,改成記給這個壞法;〈範圍〉3)。"""
-    rows = [r for r in clause_bindings(text, {}, None, lambda _p: set(), lambda _p: "") if r.get("defined")]
+    rows = _clause_rows_noindex(text)
     return _situation_rule_same_id(rows, _note_lines(text), clause, test)
 
 
@@ -78263,9 +78781,7 @@ def _situation_rule_insert(text, clause, test, ruled=None, seg=None, row=None):
     sec = _h2_section_lines(text, _KT_SIT_ACCEPT_H2_RE, heads=heads)
     if sec is None or not heads:
         return None, None, "計劃沒有〈驗收條款〉節(## 驗收條款)——先補節再跑,工具不自動建節"
-    def defined(t):
-        return [r for r in clause_bindings(t, {}, None, lambda _p: set(), lambda _p: "") if r.get("defined")]
-    rows = defined(text)
+    rows = _clause_rows_noindex(text)   # 空索引走共用的那一支(代碼審 條款回指範圍 r3 I8)
     lines = _note_lines(text)
     done = _situation_rule_already(rows, lines, clause, test, ruled, seg, row)
     if done is not None:
@@ -78279,7 +78795,7 @@ def _situation_rule_insert(text, clause, test, ruled=None, seg=None, row=None):
             after += 1
     line = f"- [{cid}] {clause} [test:{test}]"
     new = "\n".join([*lines[:after], line, *lines[after:]]) + ("\n" if text.endswith("\n") else "")
-    got = {r["id"]: r for r in defined(new)}.get(cid)
+    got = {r["id"]: r for r in _clause_rows_noindex(new)}.get(cid)
     if (got is None or got["line"] != after + 1 or got.get("state") in ("duplicate", "shadowed")
             or test not in (got.get("refs") or [])):
         return None, None, f"插進去之後 {cid} 不是一條綁到 {test} 的定義行(條款文字裡有東西讓它變成引用或吞掉了 [test:]);計劃沒動"
@@ -79979,12 +80495,13 @@ def _choice_compute(repo_root, rng, at_sha, tables, deadline=None, scan_timeout=
     return res
 
 
-def _choice_ledger_status(repo_root, at_sha, keys, rng=None, reach_out=None, new_sha_of=None):
+def _choice_ledger_status(repo_root, at_sha, keys, rng=None, reach_out=None, new_sha_of=None, scope_out=None):
     """choice-points 印的帳上狀態(〈範圍〉1):{(檔, 行指紋): 狀態字}。讀工作目錄的版控治理帳與放行檔(同 choice-kill;推送前那一道才讀被推版本),
     判法同推送前那一道(_choice_disposition);過期要被讀版本所有計劃綁的測試(_choice_guard 的 bound),算不出來時殺掉照印殺掉。
     帳或放行檔讀不了 → 每一行都印「帳讀不了」。不在字典裡的行 = 沒跑。
     reach_out(選用的字典;Projects/選擇點存活回指條款_計劃 範圍 6、10):帳上是存活的行填覆蓋分類字樣——有有效 reach(最新一筆的 cov_sha 等於現在用
-    守的測試雜湊、那支檔的 blob、new_sha_of 給的 new_sha 算出的值)印「<分類> 未判讀」,否則「未分類」(算不出守的測試時一律未分類)。"""
+    守的測試雜湊、那支檔的 blob、new_sha_of 給的 new_sha 算出的值)印「<分類> 未判讀」,否則「未分類」(算不出守的測試時一律未分類)。
+    scope_out(選用的字典,形狀同 reach_out;Projects/條款回指範圍_計劃 範圍 5):帳上是存活的行查得到範圍項就填提示字樣(_choice_scope_hint),查不到不填。"""
     if not keys:
         return {}
     evs, gerr = _gov_vc_gate_events(repo_root, _CHOICE_KILL_GATE)
@@ -80003,8 +80520,9 @@ def _choice_ledger_status(repo_root, at_sha, keys, rng=None, reach_out=None, new
     disp_of = {k: _choice_disposition(idx.get(k) or [], k in wk, bound if bound is not None else {str(e.get("killing_test")) for e in idx.get(k) or []},
                                       new_sha=(new_sha_of or {}).get(k))
                for k in keys}
-    if reach_out is not None:
-        _choice_reach_fill(Path(repo_root), at_sha, guard if rng else None, [k for k in keys if disp_of[k] == "survived"], evs, reach_out, new_sha_of)
+    if reach_out is not None or scope_out is not None:
+        _choice_reach_fill(Path(repo_root), at_sha, guard if rng else None, [k for k in keys if disp_of[k] == "survived"], evs,
+                           reach_out if reach_out is not None else {}, new_sha_of, scope_out=scope_out)
     for k in keys:
         evs_k = idx.get(k) or []
         disp = disp_of[k]
@@ -80018,13 +80536,15 @@ def _choice_ledger_status(repo_root, at_sha, keys, rng=None, reach_out=None, new
     return out
 
 
-def _choice_reach_fill(rr, at_sha, guard, surv, evs, reach_out, new_sha_of):
+def _choice_reach_fill(rr, at_sha, guard, surv, evs, reach_out, new_sha_of, scope_out=None):
     """choice-points 存活行那一段字樣填進 reach_out(〈範圍〉6、10):有判讀印層(待複核的加標),沒有判讀時最新一筆 reach 有效 → 「<分類> 未判讀」,
-    否則「未分類」(_choice_seg_fill,存活清單與推送閘同一個算法)。"""
+    否則「未分類」(_choice_seg_fill,存活清單與推送閘同一個算法)。scope_out 給了就用同一份 segs 填範圍提示(_choice_scope_fill;條款回指範圍_計劃 範圍 5)。"""
     sc = {"rr": rr, "at_sha": at_sha, "guard": guard, "aux": _choice_ledger_aux(evs) if surv else {}, "blobs": None}
     segs = _choice_seg_fill(sc, {k: new_sha_of[k] for k in surv if k in (new_sha_of or {})})
     for k in surv:
         reach_out[k] = _choice_seg_text(*segs[k]) if k in segs else "未分類"
+    if scope_out is not None:
+        scope_out.update(_choice_scope_fill(guard, sc.get("ctx"), segs, surv))
 
 
 def _choice_reach_cur(rr, at_sha, guard, new_sha_of, keys):
@@ -80077,9 +80597,11 @@ def _choice_range(rr, diff, branch, rerun=None):
     return f"{start}..{tip}", tip, None
 
 
-def _choice_points_lines(x, status, reach=None):
+def _choice_points_lines(x, status, reach=None, scope=None):
     """choice-points 一行改到的行 → 要印的行(清單):定位、列號、類別、壞法、外層宣告、帳上狀態;帳上是存活時底下多一行型錄的為什麼欄。
-    reach(選用,{(檔, 行指紋): 字樣},_choice_ledger_status 填的):給了就在存活那一行後面接覆蓋分類加「未判讀」或「未分類」(Projects/選擇點存活回指條款_計劃 範圍 10)。"""
+    reach(選用,{(檔, 行指紋): 字樣},_choice_ledger_status 填的):給了就在存活那一行後面接覆蓋分類加「未判讀」或「未分類」(Projects/選擇點存活回指條款_計劃 範圍 10)。
+    scope(選用,同形狀,_choice_ledger_status 的 scope_out):存活行查得到範圍項就在「為什麼」那一行之後另印一行 4 格縮排的「範圍項:…」(條款回指範圍_計劃 範圍 5);
+    存活行與它的下一行不變,不給就不印。"""
     loc = f"{_kill_esc(x['file'])}:{x['line']}"
     decl = f" [{_kill_esc(x['decl'])}]" if x["decl"] else ""
     mut = x["mutant"]
@@ -80092,7 +80614,8 @@ def _choice_points_lines(x, status, reach=None):
     also = "(補 import)" if mut.get("also") else ""
     wl = _choice_why_line(mut.get("why")) if st.startswith("存活") else ""
     seg = f"  {reach.get((x['file'], x['fp']), '未分類')}" if reach is not None and st.startswith("存活") else ""
-    return [f"  {loc}  {mut['row']} {mut['category']}  {shown}{also}{decl}  {st}{seg}"] + ([wl] if wl else [])
+    hint = (scope or {}).get((x["file"], x["fp"])) if st.startswith("存活") else None
+    return [f"  {loc}  {mut['row']} {mut['category']}  {shown}{also}{decl}  {st}{seg}"] + ([wl] if wl else []) + ([f"    {hint}"] if hint else [])
 
 
 def cmd_choice_points(env, diff=None, branch=None, repo=None):
@@ -80123,12 +80646,13 @@ def cmd_choice_points(env, diff=None, branch=None, repo=None):
     except (_KtSitUnverifiable, OSError, subprocess.TimeoutExpired) as e:
         print(f"choice-points:讀不到改動({_kill_esc(str(e))[:160] or e.__class__.__name__})", file=sys.stderr)
         return 2
-    reach = {}
+    reach, scope = {}, {}
     nsha = {(x["file"], x["fp"]): x["mutant"]["identity"]["new_sha"] for x in res["lines"] if x["mutant"] is not None and x["mutant"].get("identity")}
-    status = _choice_ledger_status(rr, at_sha, [(x["file"], x["fp"]) for x in res["lines"] if x["mutant"] is not None], rng=rng, reach_out=reach, new_sha_of=nsha)
+    status = _choice_ledger_status(rr, at_sha, [(x["file"], x["fp"]) for x in res["lines"] if x["mutant"] is not None], rng=rng, reach_out=reach, new_sha_of=nsha,
+                                   scope_out=scope)
     print(f"改動選擇點(範圍 {rng[:12]}..{at_sha[:12]};論文 4.1 每行最多一個壞法)")
     for x in res["lines"]:
-        print("\n".join(_choice_points_lines(x, status, reach)))
+        print("\n".join(_choice_points_lines(x, status, reach, scope)))
     for rel in res["big"]:
         print(f"  {_kill_esc(rel)}  超過讀檔上限 {_KT_SIT_READ_MAX // 1048576}MB,沒掃")
     print("".join(f"  {_kill_esc(rel)}  沒檢查到:語法樹掃描算不出來({_kill_esc(why)[:160]})\n" for rel, why in res["unverified"]), end="")
@@ -80257,9 +80781,7 @@ def _choice_bound_names(tenv, split, default):
         if not prel.startswith("Projects/"):
             continue
         text = env_text(tenv, prel) or ""
-        for r in clause_bindings(text, {}, None, lambda _p: set(), lambda _p: ""):
-            if not r.get("defined"):
-                continue
+        for r in _clause_rows_noindex(text):
             for ref in r.get("refs") or []:
                 try:
                     plat, name, _ex = _split_test_ref_ex(ref, split, default)
@@ -80357,11 +80879,16 @@ def _choice_guard(rr, rng, at_sha, deadline=None, cache=None):
             "default": default, "bound": _choice_bound_names(tenv, split, default)}, None
 
 
+def _home_systems(homes, rel):
+    """改到的檔的家節點名集合(link_target 正規化:去 .md、NFC);選擇點守的測試排序與範圍提示路二共用(代碼審 條款回指範圍 r1 A1)。"""
+    return {link_target(h) for h in homes.get(_nodehome_key(rel), [])}
+
+
 def _choice_test_order(guard, rel):
     """這支被改檔的守的測試排序(〈用詞〉守的測試排序):先放「計劃的 lands_in 或連結指到這支檔的家」的計劃所綁的,再依計劃名、條款順序。"""
     tenv = guard["tenv"]
     homes, _own = _impact_home_map(tenv)
-    systems = {s[:-3] if s.endswith(".md") else s for s in homes.get(_nodehome_key(rel), [])}
+    systems = _home_systems(homes, rel)
     near = {p for p in guard["live"] if set(_plan_system_links(tenv.notes.get(p), text=env_text(tenv, p) or "", systems_only=False)) & systems}
     return sorted(guard["tests"], key=lambda t: min((0 if p in near else 1, p, n) for p, n in t["keys"]))
 
@@ -81673,15 +82200,15 @@ def _choice_plan_sections(text, clause_lines=()):
     for no in range(start + 1, len(lines) + 1):
         m = _CHOICE_HEAD_RE.match(lines[no - 1]) if no in visible else None
         if m is None:
-            if no not in taken:
-                buf.append(lines[no - 1])
+            if no not in taken:   # 看得見的 [scope:]/[noclause:] 剝掉:補標不動正文段(條款回指範圍_計劃 範圍 1);圍欄裡的照留
+                buf.append(_scope_marks_strip(lines[no - 1]) if no in visible else lines[no - 1])
             continue
         lv = len(m.group(1))
         if lv == 1 and not stack:   # 第一個二級標題之前的文字(一級標題前後都算)合成同一段〈前言〉,一級標題不切段(r2 N2)
             continue
         flush()
         buf = []
-        stack = [] if lv == 1 else [x for x in stack if x[0] < lv] + [(lv, m.group(2).strip())]
+        stack = [] if lv == 1 else [x for x in stack if x[0] < lv] + [(lv, _scope_marks_strip(m.group(2)).strip())]   # 標題形式條款的節名也剝標記(代碼審 r1 C1)
         base = "/".join(f"〈{t}〉" for _l, t in stack) or "〈前言〉"
         seen[base] = seen.get(base, 0) + 1
         name = base if seen[base] == 1 else f"{base}#{seen[base]}"
@@ -81702,19 +82229,21 @@ def _choice_fm_end(lines):
 def _choice_plan_view(text, tidx):
     """一份計劃 → 判讀用的視圖:clauses {條款號: 定義行原文}、bound(有綁測試的條款號:綁了 [test:] 而且不是 [keeps];[manual:] 不算)、
     refs {條款號: [測試引用…]}、expected(預期值表那一節的原文)、sections(_choice_plan_sections)、block(條款原文接預期值表,第 2 層的「仍不在條款裡」)、
-    all(條款全文接正文,第 1、4 層的依據)。tidx 是 _platform_test_index 的結果(clause_bindings 認測試用)。"""
+    all(條款全文接正文,第 1、4 層的依據)、scope {條款號: 範圍回指}(選擇點範圍提示路一用,不進判讀依據)。tidx 是 _platform_test_index 的結果(clause_bindings 認測試用)。
+    條款原文剝掉看得見的 [scope:]/[noclause:](_scope_marks_strip;條款回指範圍_計劃 範圍 1):補標不讓判讀變成待複核。"""
     _pd, split, default, methods_for, hay_for, _loose = tidx
     lines = _note_lines(text)
     rows = [r for r in clause_bindings(text, split, default, methods_for, hay_for) if r.get("defined")]
     keeps, _variant = _spec_gate_keeps_rows(text, rows)
-    clauses = {r["id"]: lines[r["line"] - 1] if 0 < r["line"] <= len(lines) else "" for r in rows}
+    clauses = {r["id"]: _scope_marks_strip(lines[r["line"] - 1]) if 0 < r["line"] <= len(lines) else "" for r in rows}   # 補 [scope:] 不動判讀依據(條款回指範圍_計劃 範圍 1)
     bound = {r["id"] for r in rows if r.get("refs") and r["id"] not in keeps}
     exp = "\n".join(ln for _no, ln in _h2_section_lines(text, _EXPECTED_H2_RE) or [])
     secs = _choice_plan_sections(text, {r["line"] for r in rows})
     ids = sorted(clauses, key=lambda c: int(c[1:]))
     cl = "\n".join(f"{c}\t{clauses[c]}" for c in ids)
     return {"clauses": clauses, "bound": bound, "refs": {r["id"]: list(r.get("refs") or []) for r in rows}, "expected": exp, "sections": secs,
-            "block": cl + "\n" + exp, "all": cl + "\n" + "\n".join(f"{n}\t{t}" for n, t in secs)}
+            "block": cl + "\n" + exp, "all": cl + "\n" + "\n".join(f"{n}\t{t}" for n, t in secs),
+            "scope": {r["id"]: list(r.get("scope") or []) for r in rows}}
 
 
 class _ChoiceLayerCtx:
@@ -81724,7 +82253,14 @@ class _ChoiceLayerCtx:
 
     def __init__(self, text_of, doc_raw, tidx, blob_of=None):
         self.text_of, self.doc_raw, self.tidx, self.blob_of = text_of, doc_raw, tidx, dict(blob_of or {})
-        self._views, self._docs = {}, {}
+        self._views, self._docs, self._scope_items = {}, {}, {}
+
+    def scope_items(self, plan):
+        """計劃的範圍項(_scope_items 的 items;選擇點範圍提示路一驗項存在、路二比連結用,條款回指範圍_計劃 範圍 5);讀不到回 []。"""
+        if plan not in self._scope_items:
+            t = self.text_of(plan)
+            self._scope_items[plan] = [] if t is None else _scope_items(t)["items"]
+        return self._scope_items[plan]
 
     def view(self, plan):
         if plan not in self._views:
@@ -81945,11 +82481,87 @@ def _choice_seg_fill(sc, nsha, ctx=None):
         sc["blobs"] = _choice_test_blobs(sc["rr"], sc["at_sha"], guard["tests"], guard["pdata"]["platforms"], deadline=time.monotonic() + _CHOICE_CLI_SCAN_TIMEOUT)[0]
     fn = _choice_cov_sha_fn(sc["rr"], sc["at_sha"], guard, sc["blobs"], deadline=time.monotonic() + _CHOICE_CLI_SCAN_TIMEOUT) if guard else None
     ctx = ctx or (_choice_layer_ctx_here(sc["rr"], guard, sc["blobs"]) if guard else None)
+    sc["ctx"] = ctx   # 交給範圍提示重用,不另建一份(_choice_scope_fill;代碼審 條款回指範圍 r2 A3)
     out = {}
     for k, ns in nsha.items():
         ent = sc["aux"].get(k) or {}
         r = ent.get("reach")
         out[k] = (_choice_layer_state(ent, ns, ctx) if ctx is not None else None, r, _choice_reach_valid(r, fn(k[0], ns) if fn else None))
+    return out
+
+
+_CHOICE_SCOPE_SHOW = 3   # 範圍提示最多列幾項,超過印「…另 N 項」
+
+
+def _choice_scope_hint(x, seg, ctx, guard):
+    """選擇點存活行的範圍提示(Projects/條款回指範圍_計劃 範圍 5)→ 一行字(不含縮排,「範圍項:<計劃> 第 N 項(條款 S3、S5)」,多項以「;」分隔、最多
+    _CHOICE_SCOPE_SHOW 項)或 None。seg 是 _choice_seg_fill 那一格、ctx 是 _ChoiceLayerCtx(計劃讀被讀版本的樹);候選計劃只取 guard["live"](進行中)。
+    路一:reach 有效而且經過條款 → 照 _choice_layer_plans 的形狀取「計劃#S<n>」,那條條款在被讀版本仍存在且帶合格 [scope:]、指到範圍裡存在的項才算;一條都沒有退回路二。
+    路二:改到的檔的家節點,比對候選計劃各範圍項整項看得見的文字裡的 [[Systems/<家>]]。只是提示:不改分層、不改擋不擋、不寫帳;
+    出錯當查不到——例外由唯一的呼叫端 _choice_scope_fill 接住(代碼審 r2 A3:原本這裡與呼叫端各包一層,裡面那層拿掉也測不出)。"""
+    live = [p for p in (guard or {}).get("live") or []]
+    hits = _choice_scope_route1(seg, ctx, live) or _choice_scope_route2(x, ctx, guard, live)
+    if not hits:
+        return None
+    parts = []
+    for plan, n in hits[:_CHOICE_SCOPE_SHOW]:
+        sc = (ctx.view(plan) or {}).get("scope") or {}
+        cl = sorted((c for c, ns in sc.items() if n in ns), key=lambda c: int(c[1:]))
+        parts.append(f"{_kill_esc(_choice_plan_short(plan))} 第 {n} 項" + (f"(條款 {'、'.join(cl)})" if cl else "(還沒有條款)"))
+    more = f"…另 {len(hits) - _CHOICE_SCOPE_SHOW} 項" if len(hits) > _CHOICE_SCOPE_SHOW else ""
+    return "範圍項:" + ";".join(parts) + more
+
+
+def _choice_scope_route1(seg, ctx, live):
+    """範圍提示路一 → [(計劃, 範圍項編號)…]:reach 有效而且經過條款,條款在被讀版本仍存在且帶合格 [scope:],只取範圍裡存在的項(從 _choice_scope_hint 拆出,複雜度門檻)。"""
+    hits, have = [], {}
+    _st, r, ok = seg
+    if not (ok and (r or {}).get("reach") == "clause"):
+        return hits
+    for c in (r.get("reach_clauses") or []):
+        c = str(c)
+        if "#S" not in c:
+            continue
+        plan, cid = c.split("#S")[0] + ".md", "S" + c.split("#S", 1)[1]
+        v = ctx.view(plan) if plan in live else None
+        if not v or cid not in v["clauses"]:   # 帳上經過的條款在被讀版本已經不在 → 不算(〈範圍〉5 路一)
+            continue
+        if plan not in have:   # 只列範圍裡存在的項([scope:999] 指到沒有的項不列;代碼審 r4 E2);每份計劃只取一次(代碼審 r5 R1)
+            have[plan] = {it["no"] for it in ctx.scope_items(plan)}
+        for n in (v.get("scope") or {}).get(cid) or []:
+            if n in have[plan] and (plan, n) not in hits:
+                hits.append((plan, n))
+    return hits
+
+
+def _choice_scope_route2(x, ctx, guard, live):
+    """範圍提示路二 → [(計劃, 範圍項編號)…]:改到的檔的家節點,比對候選計劃各範圍項看得見的 [[Systems/<家>]](從 _choice_scope_hint 拆出)。"""
+    hits = []
+    homes, _own = _impact_home_map(guard["tenv"])
+    mine = _home_systems(homes, x["file"])
+    for plan in live if mine else ():
+        for it in ctx.scope_items(plan):
+            links = {link_target(lk) for lk in WIKILINK_RE.findall(it["text"])}   # 既有正規化:別名、錨點、.md、NFC(代碼審 r1 A1)
+            if links & mine and (plan, it["no"]) not in hits:
+                hits.append((plan, it["no"]))
+    return hits
+
+
+def _choice_scope_fill(guard, ctx, segs, keys):
+    """存活行 keys 的範圍提示 → {(檔, 行指紋): 字樣}(查不到的不放)。ctx 是 _choice_seg_fill 交出的那一份讀端現場(sc["ctx"],不另建;
+    代碼審 r2 A3),沒有就不提示;讀計劃、家對照、提示函式出例外都當查不到(choice-points 與 choice-kill 存活清單共用)。"""
+    out = {}
+    if ctx is None or not guard:
+        return out
+    for k in keys:
+        if k not in segs:
+            continue
+        try:
+            h = _choice_scope_hint({"file": k[0], "fp": k[1]}, segs[k], ctx, guard)
+        except Exception:
+            h = None
+        if h:
+            out[k] = h
     return out
 
 
@@ -82630,9 +83242,13 @@ def _choice_kill_survivor_list(rr, at_sha, res, guard, blobs):
     if not xs:
         return
     segs = _choice_seg_fill(sc, _choice_nsha(xs))
+    # 範圍提示(條款回指範圍_計劃 範圍 5):同一份 segs、計劃與家對照讀 guard["tenv"];出錯一律不印(rc 已在呼叫端算好,不能被蓋掉)
+    hints = _choice_scope_fill(guard, sc.get("ctx"), segs, [(x["file"], x["fp"]) for x in xs])
     print(f"存活與分類({len(xs)} 行;判讀:lumos choice-layer --template):")
     for x in xs:
         print(f"    {_kill_esc(x['file'])}:{x['line']}  {x['mutant']['row']}  {_choice_seg_text(*segs[(x['file'], x['fp'])])}")
+        if hints.get((x["file"], x["fp"])):
+            print(f"      {hints[(x['file'], x['fp'])]}")   # 6 格縮排:用「    」前綴挑存活行的不會把它當存活行
 
 
 def _choice_kill_args(reach_only, only, max_mutants, no_cov, no_merge, cov_audit):
@@ -83244,8 +83860,8 @@ def _situation_rule_point_events(rr, prel, ident):
 def _situation_rule_clause_line(text, cid):
     """計劃裡條款 cid 的定義行(沒有、重複或被遮回 None)。"""
     lines = _note_lines(text)
-    row = next((r for r in clause_bindings(text, {}, None, lambda _p: set(), lambda _p: "")
-                if r.get("defined") and r["id"] == cid and r.get("state") not in ("duplicate", "shadowed")), None)
+    row = next((r for r in _clause_rows_noindex(text)
+                if r["id"] == cid and r.get("state") not in ("duplicate", "shadowed")), None)
     return lines[row["line"] - 1] if row and 0 < row["line"] <= len(lines) else None
 
 
