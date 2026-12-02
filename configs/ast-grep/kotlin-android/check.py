@@ -717,6 +717,30 @@ def load_lumos():
     return mod, None
 
 
+# 通電批次「告警帶寫法=推送前 test-guard(`tq/<規則>`)」(Projects/test-guard補敷衍寫法規則_計劃 範圍 3):那條規則不在規則包、在 scripts/lumos
+# 的 test-guard;要借 scripts/lumos,所以照本檔慣例不放進 catalog_problems(複本測試沒有 scripts/lumos),由主流程帶 lumos= 呼叫。
+_TQ_WIRE_RE = re.compile(r"推送前 test-guard\(`?(tq/[\w-]+)`?\)")
+
+
+def tq_wiring_problems(text, rows, lumos=None):
+    """通電批次提到 test-guard 的列 → [(列編號或 <tq>, 原因)]:寫法要是「推送前 test-guard(`tq/<規則>`)」、規則 id 要在 _TG_WHY 裡。"""
+    if lumos is None:
+        lumos, why = load_lumos()
+        if lumos is None:
+            return [("<tq>", "要載入 scripts/lumos:" + why)]
+    known = getattr(lumos, "_TG_WHY", {})
+    out = []
+    for rid, c in rows.items():
+        batch = c[9]
+        if "test-guard" not in batch:
+            continue
+        ids = _TQ_WIRE_RE.findall(batch)
+        if not ids:
+            out.append((rid, "通電批次提到 test-guard,但不是「告警帶寫法=推送前 test-guard(`tq/<規則>`)」的寫法"))
+        out += [(rid, f"通電批次寫的 {i} 不在 scripts/lumos 的 _TG_WHY(test-guard 沒有這條規則)") for i in ids if i not in known]
+    return out
+
+
 def _sit_first_pass(lm, segs, row, variant):
     """這些段裡有沒有哪一行當 evidence 能過這個寫法的核對 → (段, 行號) 或 None;同時回第一句擋下的原因。"""
     why = None
@@ -1907,6 +1931,7 @@ def check(sg):
     cat_text = CATALOG.read_text(encoding="utf-8")
     cat_rows = main_rows(cat_text)
     problems += api_decision_problems(cat_text, cat_rows, lumos=lumos) if lumos else [("<api>", "要載入 scripts/lumos:" + lumos_why)]
+    problems += tq_wiring_problems(cat_text, cat_rows, lumos=lumos) if lumos else [("<tq>", "要載入 scripts/lumos:" + lumos_why)]
     for d, cfg in CONFIGS:
         want = sum(1 for r in rules if r["dir"] == d)
         got, skipped = loaded_count(sg, cfg)
@@ -2025,9 +2050,9 @@ def main(argv):
         sg_c = sg if sg and os.access(sg, os.X_OK) else (None if sg else shutil.which("ast-grep"))
         if lumos:
             probs = [*catalog_problems(rules, sg=sg_c), *situation_sample_problems(lumos=lumos), *api_decision_problems(text, rows, lumos=lumos),
-                     *bad_snippet_reach_problems(text, rows, rules=rules, lumos=lumos)]
+                     *bad_snippet_reach_problems(text, rows, rules=rules, lumos=lumos), *tq_wiring_problems(text, rows, lumos=lumos)]
         else:
-            probs = [*catalog_problems(rules, sg=sg_c), ("<lumos>", "證據樣式自測、API 決策點與反查要載入 scripts/lumos:" + why)]
+            probs = [*catalog_problems(rules, sg=sg_c), ("<lumos>", "證據樣式自測、API 決策點、反查與 test-guard 接電要載入 scripts/lumos:" + why)]
         if not sg_c:
             print(f"選擇點規則樣本:沒檢查到(--sg 給的 {sg} 不能執行)" if sg else "選擇點規則樣本:沒檢查到(沒裝 ast-grep)")
         for rid, why in probs:

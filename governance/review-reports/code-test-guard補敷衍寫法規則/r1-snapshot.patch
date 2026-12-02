@@ -1,0 +1,1669 @@
+diff --git a/configs/ast-grep/kotlin-android/check.py b/configs/ast-grep/kotlin-android/check.py
+index 7726a29f5..e336fe090 100644
+--- a/configs/ast-grep/kotlin-android/check.py
++++ b/configs/ast-grep/kotlin-android/check.py
+@@ -710,20 +710,44 @@ def load_lumos():
+         spec = importlib.util.spec_from_loader(loader.name, loader)
+         mod = importlib.util.module_from_spec(spec)
+         loader.exec_module(mod)
+     except Exception as e:   # 別支檔,什麼都可能炸:變成一句原因
+         return None, f"載入 {path} 失敗({e.__class__.__name__}:{e})"
+     finally:
+         sys.dont_write_bytecode = prev
+     return mod, None
+ 
+ 
++# 通電批次「告警帶寫法=推送前 test-guard(`tq/<規則>`)」(Projects/test-guard補敷衍寫法規則_計劃 範圍 3):那條規則不在規則包、在 scripts/lumos
++# 的 test-guard;要借 scripts/lumos,所以照本檔慣例不放進 catalog_problems(複本測試沒有 scripts/lumos),由主流程帶 lumos= 呼叫。
++_TQ_WIRE_RE = re.compile(r"推送前 test-guard\(`?(tq/[\w-]+)`?\)")
++
++
++def tq_wiring_problems(text, rows, lumos=None):
++    """通電批次提到 test-guard 的列 → [(列編號或 <tq>, 原因)]:寫法要是「推送前 test-guard(`tq/<規則>`)」、規則 id 要在 _TG_WHY 裡。"""
++    if lumos is None:
++        lumos, why = load_lumos()
++        if lumos is None:
++            return [("<tq>", "要載入 scripts/lumos:" + why)]
++    known = getattr(lumos, "_TG_WHY", {})
++    out = []
++    for rid, c in rows.items():
++        batch = c[9]
++        if "test-guard" not in batch:
++            continue
++        ids = _TQ_WIRE_RE.findall(batch)
++        if not ids:
++            out.append((rid, "通電批次提到 test-guard,但不是「告警帶寫法=推送前 test-guard(`tq/<規則>`)」的寫法"))
++        out += [(rid, f"通電批次寫的 {i} 不在 scripts/lumos 的 _TG_WHY(test-guard 沒有這條規則)") for i in ids if i not in known]
++    return out
++
++
+ def _sit_first_pass(lm, segs, row, variant):
+     """這些段裡有沒有哪一行當 evidence 能過這個寫法的核對 → (段, 行號) 或 None;同時回第一句擋下的原因。"""
+     why = None
+     for sg in segs:
+         for ln in range(sg["start"], sg["end"] + 1):
+             ans = {"applies": True, "variant": variant, "evidence": f"{sg['file']}:{ln}"}
+             pr = lm._kt_sit_row_check(sg, row["id"], ans, row)
+             if pr is None:
+                 return (sg, ln), None
+             why = why or pr
+@@ -1900,20 +1924,21 @@ def check(sg):
+     if dup:
+         problems.append(("<pack>", "id 重複:" + ", ".join(dup)))
+     cat_ids, _cat_text = catalog_ids()
+     problems += message_problems(rules, cat_ids)
+     problems += catalog_problems(rules, sg=sg)
+     lumos, lumos_why = load_lumos()
+     problems += situation_sample_problems(lumos=lumos) if lumos else [("<situation>", "證據樣式自測要載入 scripts/lumos:" + lumos_why)]
+     cat_text = CATALOG.read_text(encoding="utf-8")
+     cat_rows = main_rows(cat_text)
+     problems += api_decision_problems(cat_text, cat_rows, lumos=lumos) if lumos else [("<api>", "要載入 scripts/lumos:" + lumos_why)]
++    problems += tq_wiring_problems(cat_text, cat_rows, lumos=lumos) if lumos else [("<tq>", "要載入 scripts/lumos:" + lumos_why)]
+     for d, cfg in CONFIGS:
+         want = sum(1 for r in rules if r["dir"] == d)
+         got, skipped = loaded_count(sg, cfg)
+         if got is None:
+             problems.append(("<pack>", f"{cfg} 讀不到載入條數(掃描逾時或 ast-grep 跑不起來)"))
+         elif got != want or skipped:
+             problems.append(("<pack>", f"{cfg} 載入 {got} 條(略過 {skipped}),規則檔裡有 {want} 個 id"))
+     by_id = {r["id"]: r for r in rules}
+     for cfg, rid in SARIF_PROBES:
+         want_dir = next(d for d, c in CONFIGS if c == cfg)
+@@ -2018,23 +2043,23 @@ def main(argv):
+         return 2
+     if "--catalog-only" in argv:
+         rules = load_rules()
+         lumos, why = load_lumos()
+         text = CATALOG.read_text(encoding="utf-8")
+         rows = main_rows(text)
+         # 選擇點規則樣本要真的 ast-grep(帶 --sg 用它,沒帶找 PATH);沒裝只印「沒檢查到」,不算型錄問題
+         sg_c = sg if sg and os.access(sg, os.X_OK) else (None if sg else shutil.which("ast-grep"))
+         if lumos:
+             probs = [*catalog_problems(rules, sg=sg_c), *situation_sample_problems(lumos=lumos), *api_decision_problems(text, rows, lumos=lumos),
+-                     *bad_snippet_reach_problems(text, rows, rules=rules, lumos=lumos)]
++                     *bad_snippet_reach_problems(text, rows, rules=rules, lumos=lumos), *tq_wiring_problems(text, rows, lumos=lumos)]
+         else:
+-            probs = [*catalog_problems(rules, sg=sg_c), ("<lumos>", "證據樣式自測、API 決策點與反查要載入 scripts/lumos:" + why)]
++            probs = [*catalog_problems(rules, sg=sg_c), ("<lumos>", "證據樣式自測、API 決策點、反查與 test-guard 接電要載入 scripts/lumos:" + why)]
+         if not sg_c:
+             print(f"選擇點規則樣本:沒檢查到(--sg 給的 {sg} 不能執行)" if sg else "選擇點規則樣本:沒檢查到(沒裝 ast-grep)")
+         for rid, why in probs:
+             print(f"{rid}: {why}")
+         print(f"型錄問題 {len(probs)} 個")
+         _print_unverified()
+         return 1 if probs else 0
+     sg = sg or shutil.which("ast-grep")   # 不退去找 sg:Linux 上 sg 是切換群組的系統工具
+     if not sg or not os.access(sg, os.X_OK):
+         print("找不到 ast-grep(帶 --sg <路徑>)", file=sys.stderr)
+diff --git a/configs/ast-grep/kotlin-android/rules-hints/testing.yml b/configs/ast-grep/kotlin-android/rules-hints/testing.yml
+index 424a75358..38d12aacd 100644
+--- a/configs/ast-grep/kotlin-android/rules-hints/testing.yml
++++ b/configs/ast-grep/kotlin-android/rules-hints/testing.yml
+@@ -56,28 +56,10 @@ rule:
+         has:
+           kind: annotation
+           regex: '^@Test\b'
+     - has:
+         kind: function_body
+         regex: '\b(co)?[vV]erify\w*\s*[({]'
+     - not:
+         has:
+           kind: function_body
+           regex: '\b(assert\w*|expect\w*|should\w*|awaitItem|awaitError|awaitComplete|check|checkNotNull|fail)\s*[({<]|\.should\w*'
+----
+-# T29
+-id: kt-test-no-assertion
+-language: kotlin
+-severity: hint
+-message: '[TEST-27]@Test 函式裡沒有任何斷言,永遠綠;改成至少一個 assertEquals/verify/awaitItem()'
+-files: ['**/src/test*/**', '**/src/androidTest*/**']
+-rule:
+-  kind: function_declaration
+-  has:
+-    kind: modifiers
+-    has:
+-      kind: annotation
+-      regex: '^@Test$'
+-  not:
+-    has:
+-      kind: function_body
+-      regex: '(?i)\b(assert\w*|(co)?verify\w*|expect\w*|should\w*|check|checkNotNull|require|requireNotNull|fail|await\w*)\s*[({<]|\.should\w*|\s(should|shouldBe|shouldNotBe|shouldThrow)\w*\s|\.test\s*[({]'
+diff --git a/configs/ast-grep/kotlin-android/samples/bad/kt-test-no-assertion/src/test/kotlin/kt-test-no-assertion.kt b/configs/ast-grep/kotlin-android/samples/bad/kt-test-no-assertion/src/test/kotlin/kt-test-no-assertion.kt
+deleted file mode 100644
+index fc6e43a8f..000000000
+--- a/configs/ast-grep/kotlin-android/samples/bad/kt-test-no-assertion/src/test/kotlin/kt-test-no-assertion.kt
++++ /dev/null
+@@ -1,19 +0,0 @@
+-package sample.test
+-
+-import kotlinx.coroutines.test.runTest
+-import org.junit.Test
+-
+-class ProfileRepositoryNoAssertTest {
+-    @Test // BAD
+-    fun savesProfile() {
+-        val repo = ProfileRepository(FakeDb())
+-        repo.save(Profile("ann"))
+-    }
+-
+-    @Test // BAD
+-    fun loadsProfile() = runTest {
+-        val repo = ProfileRepository(FakeDb())
+-        val profile = repo.load("ann")
+-        println(profile)
+-    }
+-}
+diff --git a/configs/ast-grep/kotlin-android/samples/good/kt-test-no-assertion/src/test/kotlin/kt-test-no-assertion.kt b/configs/ast-grep/kotlin-android/samples/good/kt-test-no-assertion/src/test/kotlin/kt-test-no-assertion.kt
+deleted file mode 100644
+index 17bcc8c73..000000000
+--- a/configs/ast-grep/kotlin-android/samples/good/kt-test-no-assertion/src/test/kotlin/kt-test-no-assertion.kt
++++ /dev/null
+@@ -1,51 +0,0 @@
+-package sample.test
+-
+-import app.cash.turbine.test
+-import kotlin.test.assertFailsWith
+-import kotlinx.coroutines.test.runTest
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-
+-class ProfileRepositoryAssertTest {
+-    @Test
+-    fun savesProfile() {
+-        val repo = ProfileRepository(FakeDb())
+-        repo.save(Profile("ann"))
+-        assertEquals(1, repo.count())
+-    }
+-
+-    // 預期丟例外:用 assertFailsWith
+-    @Test
+-    fun rejectsBlankName() {
+-        val repo = ProfileRepository(FakeDb())
+-        assertFailsWith<IllegalArgumentException> { repo.save(Profile("")) }
+-    }
+-
+-    // 預期丟例外:用 @Test(expected = …)
+-    @Test(expected = IllegalStateException::class)
+-    fun failsWhenClosed() {
+-        val repo = ProfileRepository(FakeDb())
+-        repo.close()
+-        repo.save(Profile("ann"))
+-    }
+-
+-    // Turbine 的 test { awaitItem() } 算斷言
+-    @Test
+-    fun emitsProfile() = runTest {
+-        val repo = ProfileRepository(FakeDb())
+-        repo.profiles.test {
+-            repo.save(Profile("ann"))
+-            assertEquals("ann", awaitItem().name)
+-        }
+-    }
+-}
+-
+-// 容易誤報:斷言用 Kotest 的中綴 shouldBe,沒有 assert 字樣
+-class ProfileKotestStyleTest {
+-    @Test
+-    fun countsProfiles() {
+-        val repo = ProfileRepository(FakeDb())
+-        repo.save(Profile("ann"))
+-        repo.count() shouldBe 1
+-    }
+-}
+diff --git a/docs/lumos-toolchain-knowledge/Projects/test-guard補敷衍寫法規則_計劃.md b/docs/lumos-toolchain-knowledge/Projects/test-guard補敷衍寫法規則_計劃.md
+new file mode 100644
+index 000000000..54f4ba450
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/test-guard補敷衍寫法規則_計劃.md
+@@ -0,0 +1,227 @@
++---
++type: project
++status: doing
++created: 2026-12-02
++updated: 2026-12-02
++tags:
++  - type/project
++  - status/doing
++  - scope/guards-gates
++lands_in:
++  - Systems/test-guard
++  - Systems/kotlin規則包
++related:
++  - "[[Projects/Android測試防竄改檢查_計劃]]"
++  - "[[Projects/綁定測試敷衍寫法檢查_計劃]]"
++---
++# test-guard補敷衍寫法規則_計劃
++
++## 白話
++
++推送前的測試防竄改比對([[Systems/test-guard]])對**這條分支新寫或改過的測試**已經擋兩類假測試:沒有任何斷言(`tq/no-assertion`)、例外被 catch 接住讓斷言失敗也綠(`tq/catch-no-fail`)。AI 寫測試時另有四種常見的敷衍寫法,它還不判:
++
++1. 只寫了 `assertThat(result)`,後面沒接判斷——什麼都沒驗。
++2. 拿一個值跟自己比:`assertEquals(x, x)`、`assertTrue(true)`——永遠綠。
++3. 斷言 mock 自己吐回來的值:先設 `every { repo.load(1) } returns user`,再斷言 `repo.load(1)` 等於 `user`——驗的是 mock 框架,不是被測程式。
++4. 測試根本沒被 JUnit 跑到:`@Test private fun`,或單一運算式本體回傳了非 Unit 的值。
++
++這份把這四條補進 test-guard 的單一測試判讀,推送前跟既有規則一起走新增告警閘(專案 `lint_new.gate` 是 block 時擋、warn 時只報)。型錄〈TEST 測試〉同步補四列,「沒斷言」那列改指 test-guard,撤掉沒接任何閘的提示級 ast-grep 規則。
++
++這份是使用者 2026-12-02 裁定拆出的前半(「拆兩份，A 先做」);後半「規格閘檢查條款綁定的測試」是 [[Projects/綁定測試敷衍寫法檢查_計劃]],排在這份之後。
++
++## 為什麼
++
++使用者 2026-12-02 原話:「你上面說kotlin目前只抓「拿一個值跟自己比」這類,幫我調研一下,還有哪些容易被AI敷衍過去的測試類型、並且kotlin能夠抓得到的,然後把這一段,自動化在需求條列測試規格的那一環中」。調研(〈依據來源〉)找到 AI 寫的測試常見二十來類敷衍寫法,能用語法形狀抓準、誤報低的,test-guard 已有兩類,這份補四類。現成 Kotlin 工具(sonar-kotlin、detekt、Semgrep registry)都沒有對應規則。沿用 test-guard 的測試函式切法(`_tg_functions`)、斷言切法(`_tg_statements`)與呼叫拆解(`_tg_call_parts`),不另開判讀。
++
++跟選擇點的關係:綁到假測試時,選擇點那一行的壞法全部存活,覆蓋又顯示有條款經過,存活會被誤分到「條款寫了、測試沒驗到」;推送前先擋下假測試,選擇點少一類假存活來源。
++
++## 用詞
++
++- **單一測試判讀**:只看一支測試函式就能判、不看改動前版本的規則。抽成 `_tg_fn_findings(path, k, f, kt)` 回候選清單:既有的沒斷言、catch 沒 fail,加這份四條;`_tg_fn_cands` 對新寫或改過的測試呼叫它,其餘(斷言變弱、預期值被改、逾時調大)照舊比改動前後。
++- **單一版本規則清單**:常數 `_TG_SINGLE_VERSION_RULES`,列上面六條規則 id;紅燈版鏈(`_tg_rb_chain`)照這份常數跳過,不再手寫兩條(跳過的理由同既有:由分岔點比對列,不重複,也不把「骨架補強」講成「被改弱」)。
++- **函式新欄位**:`_tg_functions` 每支函式多三欄(紅燈版鏈重建函式的那條路也要有):`java`(這支檔是 Java)、`assertj`(這支檔 import `org.assertj.core.api.Assertions.assertThat` 或 `org.assertj.core.api.Assertions.*`,而且沒有別的以 `.assertThat` 結尾的 import;整檔只算一次,各函式共用)、`head_s`(剝過字串的文字,從這支函式最上面那個註記行到函式名為止,含中間的獨立行)。
++- **敘述位置**:新增 `_tg_statement_spans(f)` 回 `[(敘述文字, 起, 迄)]`,起迄是在 `mbody`(剝過字串與註解的本體,位置與原文一一對應)裡的偏移;中綴斷言那一筆的起迄是它所在那一行。`_tg_statements` 改成取 spans 的文字,輸出逐字不變:順序(先非中綴、再中綴)、中綴同一行多個照個數重複、`_TG_MAX_STMTS` 截斷都照舊,其他呼叫端不動。一支函式只切一次。
++- **獨立成句**:敘述起點(往前跳過 `識別字.` 這種限定名,例 `org.assertj.core.api.Assertions.`)所在那一行,起點之前只有空白,或同一行起點前最近的非空字是 `{` 或 `;`;而且起點之前最近的非空行(在 `mbody` 裡看)的最後一個非空字不是 `=`、`,`、`(`、`.`、`+`、`-`、`*`、`/`、`%`、`>`(含 `->`)、`<`、`&`、`|`、`:`、`?`,那一行也不以 `else` 結尾、不以 `if`、`for`、`while` 開頭。Kotlin 不寫分號,前一句以 `)`、`}`、識別字結尾都算獨立成句。
++- **同一行**:從某個偏移到下一個換行字元之前;Kotlin 的中綴呼叫只能寫在同一行,換行後以識別字開頭的是新的敘述。
++- **原文比對**:要比「兩段程式文字是否相同」時,一律從 `f["raw"]` 依同一組偏移取原文(保留字串內容),再用 `_tg_ws_keep_strings` 正規化字串外的空白;不用剝過字串的文字比(剝完 `repo.get("a")` 與 `repo.get("b")` 會一樣)。
++- **候選身分**:四條新規則的身分是 `k + \x00 + 那一句的原文比對文字`,同一支函式裡同一句第 n 次出現給 `nth=n`(同 `tq/expected-changed` 的做法);`tq/not-run` 的判法①沒有「那一句」,身分固定是 `k + \x00 + private`,判法②用最後那一句;①②同時命中列兩筆、各自放行。不因「同函式有幾筆」而換身分寫法,放行指紋不會因為後來多一筆而失效。
++
++| 寫法 | 規則 | 判法(照字面) |
++|---|---|---|
++| 斷言開頭沒接判斷 | `tq/dangling-assert` | 用 `_tg_statement_spans`:`_tg_call_parts` 拆出的呼叫名是 `assertThat` 或 `assertWithMessage(…).that`、**恰好 1 個引數**、鏈是空的;敘述**獨立成句**;右括號之後同一行下一個非空字不是 `.`、`?.`、`{`、`)`、`,`、也不是識別字(中綴),下一行起第一個非空字不是 `.`、`?.`、`?:`、`&&`、`\|\|`。`expectThat`、assertk 的 trailing lambda、Hamcrest 兩引數以上、`with(assertThat(x)) { … }`、`val s =` 換行 `assertThat(x)`、`listOf(` 裡逐行列的 `assertThat(a),` 一律不算 |
++| 斷言比自己、零變數恆真 | `tq/self-compare` | ①用 `_tg_call_parts` 拆,不用 `_tg_split_expected`(它認不得 `isSameAs`、會切出 `containsExactly`、把具名 `message =` 當容差)。比的兩邊這樣取:呼叫名是 `assertEquals`、`assertSame`、`assertArrayEquals`、`assertContentEquals` 時,先拿掉具名 `message =` 參數,剩三個位置參數時照 `_TG_MSG_LAST_RE`(kotlin.test 與 JUnit 5 訊息在最後)拿掉最後一個,沒有這種 import 時(JUnit 4)第一個是字串常值就拿掉第一個、否則拿掉最後一個(容差);剩下恰好兩個;呼叫名是 `assertThat`、恰好 1 個引數、鏈**恰好一環**而且是 `isEqualTo`、`isSameAs`、`isSameInstanceAs` 帶 1 個引數時,比 `assertThat` 的引數與那一環的引數;中綴 `shouldBe` 那一行恰好一個 `shouldBe`、左右兩邊(在 `mbody` 裡取、去尾端空白後照〈原文比對〉)比對。兩邊去掉具名參數前綴 `expected =`、`actual =` 後原文比對相同,而且**不含呼叫括號**就列。函式名(不分大小寫)含 `equal` 或 `hashcode` 的測試不判①(同 SonarJava S5863 的例外:驗 `equals` 自反性要比自己)。`assertNotEquals`、`containsExactly…`、`expectThat`、鏈兩環以上(`.isEqualTo(x).isNotNull()`)不判。②`assertTrue` 的條件只剩字面 `true`(或最外層接 `\|\| true`)、`assertFalse` 的條件只剩字面 `false`(或最外層接 `&& false`);有訊息參數時條件的取法同 `_tg_const_stmt` 裡的 `cond`。同一支函式裡有 `fail(` 時②不算(占位寫法)。不用 `_tg_tautology`(它把 `assertTrue(false)` 這種必紅的也當恆真)、不用 `_tg_const_stmt` 的判斷結果(那是「實際值是常值」,會把預期實際寫反的正常斷言列進來) |
++| 斷言 mock 自己回的值 | `tq/mock-echo` | 在 `mbody` 找 MockK `every {` 與 `coEvery {`,用 `_rg_bracket_map` 取對應的右大括號;右大括號後同一行接 `returns` 才算一筆 stub(`returnsMany` 取到的值帶著 `Many` 前綴,比不中任何斷言,不另外排除);大括號內是「呼叫」;`returns` 之後是「值」,值的終點是同一行裡第一個括號深度回到 0 的 `;`、獨立的字 `andThen`、或行尾,三者取最早,在 `mbody` 裡取後去尾端空白(`mbody` 已剝註解,行尾註解不進值),值裡括號沒配平(`returns listOf(` 換行)那筆不收;呼叫與值都照〈原文比對〉取文字。表是 `{呼叫: [(值, stub 起點)…]}`,同一個呼叫 stub 多次全收;一支函式最多收 `_TG_MAX_STMTS` 筆 stub,超過的那幾筆不收、已收的照判,不丟例外。斷言用 `_tg_statement_spans` 與 `_tg_call_parts` 取兩邊:`assertEquals(a, b)`、`assertSame(a, b)`(兩邊取法同 self-compare①)、`assertThat(a).isEqualTo(b)`、`assertThat(a).isSameAs(b)`、`a shouldBe b`;**兩個方向各查一次**:一邊是表裡的呼叫、另一邊等於那個呼叫在這句斷言起點之前的任一筆 stub 的值,就列。只查表,不兩兩比 |
++| 測試方法不合 JUnit 規格 | `tq/not-run` | 只對註記 `@Test`、`@ParameterizedTest`、`@RepeatedTest`(`@TestFactory`、`@TestTemplate` 不判):①`head_s` 裡有獨立的修飾詞 `private`(Kotlin 與 Java);②Kotlin(`java` 為假)、`assertj` 為真、`sig` 以 `=runBlocking{` 或 `=assertThat(` 開頭(`runBlocking<Unit>`、`runTest`、其他包裝函式、有宣告回傳型別的都不判);`=assertThat(` 開頭時那整個運算式就是最後一句;`=runBlocking{` 開頭時,本體最後一句斷言敘述的起點,括號深度要等於 `runBlocking {` 大括號內第一層,而且**獨立成句**(`forEach {`、`repeat(3) {`、`if (c)` 裡的不算——它們回 Unit);那一句是 AssertJ 鏈(`assertThat(…)` 後接至少一個點號方法呼叫,方法名開頭是 `is`、`has`、`contains`、`starts`、`ends`、`matches`、`satisfies`、`extracting` 其中之一)、迄點之後只剩空白與 `}`。訊息寫「測試方法不合 JUnit 規格(private 或有回傳值):JUnit 5 會靜默略過、JUnit 4 載入時報錯」,不分 JUnit 版本 |
++
++`_TG_WHY` 四條的修法各一句,照寫:`tq/dangling-assert`「在 `assertThat(x)` 後面接上真正的判斷,例如 `.isEqualTo(預期)`」;`tq/self-compare`「預期值改成獨立寫出的常值或另一條路算出的值;驗 `equals` 自反性的測試函式名帶 equal,或用 `lint-waive` 附理由放行」;`tq/mock-echo`「斷言被測程式的輸出,不要斷言 mock 自己回的值;要驗有呼叫就用 `verify`」;`tq/not-run`「拿掉 `private`;單一運算式本體改成大括號本體,或寫成 `runBlocking<Unit>`、`runTest`」。
++
++## 範圍
++
++1. 抽出 `_tg_fn_findings(path, k, f, kt)`,補四條規則(判法照〈用詞〉表),`_tg_fn_cands` 改呼叫它;`_tg_functions` 補三個新欄位、新增 `_tg_statement_spans`;新增 `_TG_SINGLE_VERSION_RULES`,`_tg_rb_chain` 照它跳過,而且呼叫 `_tg_fn_cands` 時帶參數不算單一版本規則(算完再丟是白算);`_TG_WHY` 補四條的說明與修法;四條規則都經 `_tg_cand` 產候選(身分照〈用詞〉),所以自動接上新增告警閘與 `lint-waive` 放行;`lumos test-guard` 的指令說明列舉規則的那兩處同步。[[Systems/test-guard]]
++2. `skills/lumos-project-notes/commands/test-quality-standard.md`〈推送前的防竄改檢查〉「抓什麼」那一條補上四條規則;`_TG_LIMITS` 與同一份文件「抓不到」那一句同步改寫:JUnit 5 測試只是改成 `private` 或 `static`(同一行修飾詞)這次改動本身仍不算測試有變,但新寫或本體改過的 `private` 測試會列 `tq/not-run`;補上四條規則的「抓不到」(見〈天花板〉),含「一支函式超過 `_TG_MAX_STMTS` 筆斷言或 mock stub 時,之後的不判(stub 超過的不收、已收的照判)」。`t_tq_guard_cli_contract` 釘住兩邊一致。[[Systems/test-guard]]
++3. 型錄 `skills/kotlin-idioms/checks-catalog.md`:〈TEST 測試〉補四列 TEST-39 到 TEST-42(對應四條規則;級 B、情境「形狀」、接電方式「告警帶寫法」;通電批次寫「告警帶寫法=推送前 test-guard(`tq/<規則>`)」(全篇只用這一種寫法);來源欄附〔查證 日期:網址〕與來源縮寫);TEST-27 的實測狀態欄改指 `tq/no-assertion`、通電批次改成同上寫法;〈輸入與口徑〉通電批次那一條補上這個新值的說明;撤掉提示級 ast-grep 規則 `kt-test-no-assertion`(在 `configs/ast-grep/kotlin-android/rules-hints/testing.yml`)與它的壞例、好例樣本——它是提示級、預設不接任何閘,撤掉不會少擋任何東西;〈統計〉手寫數字同步(總列數 535→539、TEST 38→42、逐列查證 534→538、規則包條數 228→227 與 hint 49→48、各級、級的組合、形狀類,以 check.py 重數為準),`scripts/test_lumos.py` 裡寫死這些數字的 `_KT_STATS_LINES` 同步改成新數字(動測試檔,照規矩先簽名)。`configs/ast-grep/kotlin-android/check.py` 新增一個獨立函式檢查:通電批次寫「推送前 test-guard(`tq/…`)」時,規則 id 要在 `scripts/lumos` 的 `_TG_WHY` 裡;它要借 `scripts/lumos`,所以照 check.py 既有慣例不放進 `catalog_problems`(複本測試沒有 `scripts/lumos`),仿 `api_decision_problems` 由主流程帶 `lumos=` 參數呼叫,載不到時照既有那條報原因;測試 `t_tq_catalog_rows_wired` 放在 `scripts/test_lumos.py`,用 `lumos=` 傳入真的模組。[[Systems/kotlin規則包]]
++4. 文件 [noclause:只改系統筆記與技能說明的措辭]:Systems/test-guard、Systems/kotlin規則包 補 WHY;`commands/03-寫回圖譜.md`〈實作測試品質〉提一句「推送前會擋這四種寫法,誤報用 lint-waive 逐支放行」。
++
++## 不做
++
++- 不判「預期值用跟實作同一套算法算」:語法分不出建構預期物件與抄算法,靠審查席與選擇點補。
++- 不判只驗存在(`assertNotNull` 這類)、斷言輪盤、魔數、`Thread.sleep`、只驗 mock 互動、條件包斷言:前者在後半計劃只對綁定測試判;其餘整個 repo 掃誤報多。
++- 不做斷言輔助函式登記:使用者 2026-12-02 裁定「拿掉登記，逐支放行」;用自寫輔助函式的測試被判沒斷言時,用 `lint-waive` 逐支附理由放行。
++- 不改既有規則的判法與「只判新寫或改過的測試」的範圍(紅燈版鏈跳過清單改成讀常數,跳過的效果不變)。
++- 不設生效日:跟既有 `tq/no-assertion` 一樣只判新寫或改過的測試;實驗專案 58 支 Kotlin 測試用粗估正則掃過 0 命中(〈依據來源〉)。
++- 不新開 ast-grep 規則包、不用 Semgrep。
++- 型錄 TEST-39 到 TEST-42、TEST-27 改指與撤 `kt-test-no-assertion` 歸這份;[[Projects/綁定測試敷衍寫法檢查_計劃]] 重寫時只引用,不再認領,單一測試判讀的簽名以這份的 `_tg_fn_findings(path, k, f, kt)` 為準。
++
++## 實務隱患
++
++- 中綴 `shouldBe` 的左右兩邊在 `mbody`(已剝註解)取偏移,行尾註解不進比對。
++- 寫法變體(誤報來源):assertk trailing lambda、Strikt `expectThat`、Hamcrest 兩引數、換行接 `.isEqualTo`、kotlin.test 具名參數、`runTest`、`runBlocking<Unit>`、反引號名稱含 `private`、`@DisplayName("private …")`——各自放進「不列」的預期值。
++- 反身性測試:`assertEquals(a, a)` 在驗 `equals` 自反性時是合法的;函式名含 equal 或 hashcode 的不判①(照 SonarJava S5863 的例外),其餘用 `lint-waive` 附理由放行(擋下訊息寫明)。不加這個例外的最小解(全靠逐支放行)不夠:驗 equals 的測試每支都要放行,正是會讓人放行麻木的路;AI 為繞過而改函式名的代價是名字對不上內容,審查看得到。
++- 效能:mock 回聲配括號取 stub、建表查表;值的終點取同一行第一個深度 0 的 `;`、`andThen` 或行尾,一行很多筆 stub 時總工作量仍是線性(取「到行尾」會變平方級,設計審 r1 資源席量過);`assertj` 整檔算一次;紅燈版鏈不算單一版本規則;大輸入(約 4MB 本體、2000 筆斷言、深層巢狀)四條合計耗時不超過同輸入 `_tg_functions` 的 3 倍(S11)。
++- 紅燈版鏈:骨架 `assertThat(result)` 的紅燈版、推送版補成 `.isEqualTo(15)`,不能列 `tq/redbase-weakened`。
++- 已排除:金流:不碰付款與點數
++- 已排除:對外送出:不寄信、不呼叫外部服務,只讀本機 git 物件
++- 已排除:不可逆:只產候選、擋推送與追加既有新增告警帳
++- 守衛面:這份改推送前新增告警閘的擋下條件,走完整設計審
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| AI 寫的測試常沒斷言、空測試(撐的是既有 `tq/no-assertion`,四條新規則沒有 AI 頻率實證) | GPT-3.5 測試類別層級 Unknown Test 47.04%、Empty Test 37.33% | https://arxiv.org/html/2410.10628v2 |
++| LLM 測試壞味道普遍(撐的是既有兩條) | SF110 上 StarCoder 21.2% 沒斷言、18.2% 有 catch 或 throw | https://arxiv.org/abs/2305.00418 |
++| 敷衍寫法分類 | testsmells.org 的 Redundant Assertion、Empty、Unknown | https://testsmells.org/pages/testsmells.html |
++| 斷言比自己 | SonarJava S5863:斷言拿物件跟自己比是 bug,函式名含 equal、hashCode 的例外;Error Prone SelfAssertion 只管 Truth `assertThat(x).isEqualTo(x)` 同一實例 | https://rules.sonarsource.com/java/RSPEC-5863 ;https://errorprone.info/bugpattern/SelfAssertion |
++| 斷言開頭沒接判斷 | SonarJava S2970「斷言要完整」:Truth、AssertJ 的 `assertThat` 後面沒接判斷就報;Error Prone CheckReturnValue 用「回傳值沒被用」的結構判同一件事 | https://rules.sonarsource.com/java/tag/assertj/RSPEC-2970 ;https://errorprone.info/bugpattern/CheckReturnValue |
++| 斷言 mock 自己回的值 | test smell catalog「Is Mockito Working Fine?」 | https://test-smell-catalog.readthedocs.io/en/latest/Code%20related/Mock%20and%20stub%20related/Is%20Mockito%20Working%20Fine.html |
++| 測試沒被跑 | JUnit 5 使用手冊:測試方法不能 private、不能有回傳值;SonarJava S5810:JUnit 5 會不出聲略過這些方法;detekt-junit-rules TestFunctionsShouldReturnUnit 要型別資訊(原始碼讀 bindingContext) | https://docs.junit.org/5.14.1/writing-tests/test-classes-and-methods.html ;https://rules.sonarsource.com/java/RSPEC-5810 ;https://github.com/BraisGabin/detekt-junit-rules |
++| 現成 Kotlin 工具沒有對應規則 | sonar-kotlin 沒有 S2699 對應檢查 | https://github.com/SonarSource/sonar-kotlin |
++| 上線命中量基線 | 實驗專案 58 支 Kotlin 測試,既有判讀與四條規則的粗估正則都 0 命中 | 實測 2026-12-02:設計審 r1 相容席在實驗專案跑 `_tg_functions` 與 `_tg_has_assertion`,另以四條規則的粗估正則掃,卷證 governance/review-reports/綁定測試敷衍寫法檢查/r1-相容-sonnet.md |
++| 判法誤報邊界 | 設計審 r1、r2 正確性與邊界席用 importlib 實跑 `_tg_statements`、`_tg_split_expected`、`_tg_tautology` | 實測 2026-12-02:綁定測試敷衍寫法檢查設計審 r1、r2 各席實跑結果見其卷證 |
++
++PRIOR-ART:tsDetect、JNose 對 Java 測試做同一批壞味道偵測,Error Prone 與 SonarJava 對 Java 擋比自己與斷言沒接判斷;Kotlin 這邊沒有現成規則(2026-12-02 調研);本 repo 的 test-guard 已有 Kotlin/Java 測試函式切法與兩條同類規則,補規則接在它上面 [出處:2026-12-02 調研報告與 [[Systems/test-guard]]] [因:現成工具沒有;同一件事不開第二套判讀]
++RETIRE-IF:四條新規則上線後,新增告警帳裡這四條 `lint-waive` 放行的筆數累計至少 30 筆、放行理由經人抽 20 筆有一半以上是誤報——那條規則改回只提醒並重寫判法;或至少兩個消費專案接上之後,那幾個專案的新增告警帳連續 12 週四條合計零命中——評估拿掉(先查是不是被規格閘那一道或別處先擋了)。命中與放行筆數讀各消費專案自己 repo 的新增告警帳,不讀工具鏈 repo 的。
++
++## 驗收條款
++
++- [S1] 當推送比對到新寫的 Kotlin 測試有 `assertThat(result)` 單獨成句(前一行 `val result = sut.run()` 不寫分號、後面換行接下一句 `assertEquals(1, n)`),test-guard 應列 `tq/dangling-assert`;`val s =` 換行 `assertThat(x)`、換行接 `.isEqualTo(15)`、同一行接 `.isEqualTo(15)`、assertk `assertThat(r) { it.isEqualTo(1) }`、Strikt `expectThat(r) { isEqualTo(1) }`、Hamcrest `assertThat(x, equalTo(1))`、中綴 `assertThat(x) isEqualTo 1` 應不列 [test:t_tq_guard_dangling_assert] [scope:1]
++- [S2] 當新寫的測試有 `assertEquals(x, x)`、`assertThat(x).isEqualTo(x)`、`assertThat(x).isSameAs(x)`、`assertEquals(expected = x, actual = x)`、`assertEquals(x, x, message = "m")` 或 `assertTrue(true)`,test-guard 應列 `tq/self-compare`;`assertThat(x).containsExactly(x)`、函式名含 equal 的 `assertEquals(a, a)`、`assertEquals(sut.total(), 15)`、`assertEquals(f(x), f(x))`、`assertTrue(false)`、`assertFalse(true)`、同函式有 `fail(` 的 `assertTrue(true)` 應不列 [test:t_tq_guard_self_compare] [scope:1]
++- [S3] 當新寫的測試先 `every { repo.load(1) } returns user` 再 `assertEquals(user, repo.load(1))`、寫反的 `assertEquals(repo.load(1), user)`、`assertThat(repo.load(1)).isEqualTo(user)` 或 `repo.load(1) shouldBe user`,test-guard 應列 `tq/mock-echo`;斷言寫在 stub 之前、斷言 `sut.name(1)`、stub 引數不同(`load(2)`)、`every { … } just Runs` 應不列 [test:t_tq_guard_mock_echo] [scope:1]
++- [S4] 當新寫的 Kotlin 測試是 `@Test private fun`、`@Test` 與 `fun` 之間獨立一行 `private`、或 import `org.assertj.core.api.Assertions.assertThat`(或 `Assertions.*`)的檔裡 `@Test fun t() = runBlocking { assertThat(x).isEqualTo(1) }`,test-guard 應列 `tq/not-run`;`= runBlocking { assertEquals(1, n) }`、`= runBlocking<Unit> { … }`、`= runTest { assertThat(x).isEqualTo(1) }`、``@Test fun `private keys`()``、`@DisplayName("private keys") @Test fun e()`、`@TestFactory`、`= runBlocking { items.forEach { assertThat(it).isEqualTo(1) } }` 應不列;`@Test private fun t() = runBlocking { assertThat(x).isEqualTo(1) }` 應列兩筆、各自可放行 [test:t_tq_guard_not_run] [scope:1]
++- [S5] 當推送只改到別的檔、沒碰到某支早就存在的敷衍測試,test-guard 應不列它 [test:t_tq_guard_new_rules_only_changed] [scope:1]
++- [S6] 當新測試的紅燈版是 `assertThat(result)` 骨架、推送版補成 `assertThat(result).isEqualTo(15)`,應不列 `tq/redbase-weakened`、也不列 `tq/dangling-assert` [test:t_tq_guard_rb_chain_skips_single_version] [scope:1]
++- [S7] 當本體有 2000 行 `every { r.load(i) } returns u`、或 40 行每行用 `;` 串 500 筆 `every { r.load(i) } returns u`,mock 回聲判讀的耗時應不超過同一輸入上 `_tg_functions` 耗時的 3 倍(另有 0.5 秒下限,基準只有幾十毫秒時倍數量不準) [test:t_tq_guard_mock_echo_linear] [scope:1]
++- [S8] 當四條規則命中,擋下訊息應帶 `_TG_WHY` 的說明與修法、附 `lint-waive` 放行指令;放行其中一筆後同一支函式的其他規則照判 [test:t_tq_guard_new_rules_why_and_waive] [scope:1]
++- [S9] 當 `_TG_LIMITS` 與 `commands/test-quality-standard.md` 的「抓不到」那句改寫後,兩邊應逐字一致 [test:t_tq_guard_cli_contract] [scope:2]
++- [S11] 當一支測試本體約 4MB、其中 2000 筆 `assertThat(x)` 排在 9 萬行填充之後,或有 2001 筆斷言、2001 筆 `every … returns`,或 400 層巢狀大括號,四條規則合計耗時應不超過同一輸入上 `_tg_functions` 耗時的 3 倍(另有 0.5 秒下限)、不丟例外;`_tg_statements` 對既有測試語料的輸出應跟改動前逐字相同 [test:t_tq_guard_new_rules_large_input] [scope:1]
++- [S10] 當型錄補上 TEST-39 到 TEST-42、TEST-27 改指 `tq/no-assertion`、撤掉 `kt-test-no-assertion`,規則包 `check.py` 應全過、`t_kt_catalog_stats_consistent` 仍綠;通電批次寫成「告警帶寫法=推送前 test-guard(`tq/no-assertion`)」時 check.py 應認得,規則 id 不在 `_TG_WHY` 時應報 [test:t_tq_catalog_rows_wired] [scope:3]
++
++## 預期值表
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | `val result = sut.run()` 換行 `assertThat(result)` 換行接 `assertEquals(1, n)` | 列 `tq/dangling-assert` | 〈用詞〉獨立成句:前一行以 `)` 結尾也算 |
++| S1 | `val s =` 換行 `assertThat(x)` 換行 `s.isEqualTo(1)` | 不列 | 〈用詞〉前一行以 `=` 結尾是續行 |
++| S1 | `listOf(` 換行 `assertThat(a),` 換行 `assertThat(b)` 換行 `)` | 不列 | 〈用詞〉前一行以 `,`/`(` 結尾、下一行 `)` |
++| S1 | `org.assertj.core.api.Assertions.assertThat(result)` 單獨一行 | 列 `tq/dangling-assert` | 〈用詞〉跳過限定名 |
++| S1 | `assertThat(result)` 換行接 `.isEqualTo(15)` | 不列 | 〈用詞〉下一行起認 `.` |
++| S1 | `assertThat(result).isEqualTo(15)` | 不列 | 〈用詞〉同一行接 `.` |
++| S1 | assertk `assertThat(r) { it.isEqualTo(1) }` | 不列 | 〈用詞〉同一行接 `{` |
++| S1 | Strikt `expectThat(r) { isEqualTo(1) }` | 不列 | 〈用詞〉只認 assertThat |
++| S1 | Hamcrest `assertThat(x, equalTo(1))` | 不列 | 〈用詞〉恰好 1 個引數 |
++| S1 | `assertThat(x) isEqualTo 1` | 不列 | 〈用詞〉同一行接識別字是中綴 |
++| S1 | `with(assertThat(x)) { isEqualTo(1) }` | 不列 | 〈用詞〉獨立成句才算 |
++| S2 | `assertEquals(x, x)` | 列 `tq/self-compare` | 〈用詞〉判法 ① |
++| S2 | `assertThat(x).isEqualTo(x)` | 列 `tq/self-compare` | 〈用詞〉判法 ① |
++| S2 | `assertThat(x).isSameAs(x)` | 列 `tq/self-compare` | 〈用詞〉用 `_tg_call_parts` 拆 |
++| S2 | `assertEquals(x, x, message = "m")` | 列 `tq/self-compare` | 〈用詞〉拿掉具名 message |
++| S2 | `assertEquals(message = "m", expected = x, actual = x)` | 列 `tq/self-compare` | 〈用詞〉拿掉具名 message |
++| S2 | JUnit 4 檔的 `assertEquals(x, x, 0.0)` | 列 `tq/self-compare` | 〈用詞〉拿掉容差 |
++| S2 | `x shouldBe x // 註解` | 列 `tq/self-compare` | 〈用詞〉在剝過註解的本體取 |
++| S2 | `assertThat(x).containsExactly(x)` | 不列 | 〈用詞〉只判相等類鏈尾 |
++| S2 | `assertThat(x).isEqualTo(x).isNotNull()` | 不列 | 〈用詞〉鏈恰好一環 |
++| S2 | `expectThat(x).isEqualTo(x)` | 不列 | 〈用詞〉只認 assertThat |
++| S2 | 函式 `equalsIsReflexive` 裡 `assertEquals(a, a)` | 不列 | 依據來源(S5863 例外) |
++| S2 | `@Test fun b() { x shouldBe x }` 寫成一行 | 不列 | 〈用詞〉左右不相等 |
++| S2 | `assertEquals(expected = x, actual = x)` | 列 `tq/self-compare` | 〈用詞〉去具名參數前綴 |
++| S2 | `assertTrue(true)`,同函式沒有 `fail(` | 列 `tq/self-compare` | 〈用詞〉判法 ② |
++| S2 | `assertEquals(sut.total(), 15)` | 不列 | 〈用詞〉不用實際值是常值 |
++| S2 | `assertEquals(f(x), f(x))` | 不列 | 〈用詞〉含呼叫括號不算 |
++| S2 | `assertTrue(false)` | 不列 | 〈用詞〉不用 `_tg_tautology` |
++| S2 | `assertFalse(true)` | 不列 | 〈用詞〉不用 `_tg_tautology` |
++| S2 | `assertNotEquals(x, x)` | 不列 | 〈用詞〉只判相等類斷言 |
++| S2 | `assertEquals(expected = 1, actual = n)` | 不列 | 〈用詞〉去前綴後不同 |
++| S2 | `try { sut.run(); fail("x") } catch (e: IllegalStateException) { assertTrue(true) }` | 不列 | 〈用詞〉同函式有 fail 不算 |
++| S3 | `every { repo.load(1) } returns user` 後 `assertEquals(user, repo.load(1))` | 列 `tq/mock-echo` | 〈用詞〉判法 |
++| S3 | 同樣 stub 後 `assertThat(repo.load(1)).isEqualTo(user)` | 列 `tq/mock-echo` | 〈用詞〉判法 |
++| S3 | 同樣 stub 後 `repo.load(1) shouldBe user` | 列 `tq/mock-echo` | 〈用詞〉判法 |
++| S3 | 同樣 stub 後寫反 `assertEquals(repo.load(1), user)` | 列 `tq/mock-echo` | 〈用詞〉兩個方向各查 |
++| S3 | `every { repo.load(1) } returns user // 註解` 後 `assertEquals(user, repo.load(1))` | 列 `tq/mock-echo` | 〈用詞〉值不含註解 |
++| S3 | 一行 `every { r.load(3) } returns u; every { r.load(4) } returns w` 後 `assertEquals(w, r.load(4))` | 列 `tq/mock-echo` | 〈用詞〉值到深度 0 的 `;` |
++| S3 | 先 `returns a`、後 `returns b` 同一呼叫,之後 `assertEquals(b, repo.load(1))` | 列 `tq/mock-echo` | 〈用詞〉同呼叫多筆全收 |
++| S3 | 同上兩筆 stub,之後 `assertEquals(a, repo.load(1))` | 列 `tq/mock-echo` | 〈用詞〉同呼叫多筆全收 |
++| S3 | 同一行 `;` 串兩筆後 `assertEquals(u, r.load(3))` | 列 `tq/mock-echo` | 〈用詞〉第一筆的值不吞第二筆 |
++| S3 | `every { repo.get("a") } returns u` 後 `assertEquals(u, repo.get("a"))` | 列 `tq/mock-echo` | 〈用詞〉原文比對保留字串 |
++| S3 | `assertEquals(user, repo.load(1))` 寫在 `every { repo.load(1) } returns user` 之前 | 不列 | 〈用詞〉只比斷言之前的 stub |
++| S3 | `every { repo.all() } returnsMany listOf(a)` 後 `assertEquals(listOf(a), repo.all())` | 不列 | 〈用詞〉值帶 Many 前綴比不中 |
++| S3 | 同樣 stub 後 `assertEquals("Bob", sut.name(1))` | 不列 | 〈用詞〉實際值不在表裡 |
++| S3 | 同樣 stub 後 `assertEquals(user, repo.load(2))` | 不列 | 〈用詞〉呼叫文字不同 |
++| S3 | `every { repo.save(any()) } just Runs` 後 `assertEquals(1, repo.count())` | 不列 | 〈用詞〉只認 returns |
++| S3 | `every { repo.get("a") } returns u` 後 `assertEquals(u, repo.get("b"))` | 不列 | 〈用詞〉原文比對保留字串 |
++| S4 | `@Test private fun t() { assertEquals(1, n) }` | 列 `tq/not-run` | 依據來源(JUnit 不能 private) |
++| S4 | `@Test` 換行 `private` 換行 `fun t() { assertEquals(1, n) }` | 列 `tq/not-run` | 〈用詞〉含中間的獨立行 |
++| S4 | import `org.assertj.core.api.Assertions.assertThat` 的檔、`@Test fun t() = runBlocking { assertThat(x).isEqualTo(1) }` | 列 `tq/not-run` | 依據來源(JUnit 不能有回傳值) |
++| S4 | `@Test fun t() = runBlocking { assertEquals(1, n) }` | 不列 | 〈用詞〉not-run ② 最後一句要是 AssertJ 鏈 |
++| S4 | `@Test fun t() = runBlocking<Unit> { foo() }` | 不列 | 〈用詞〉不帶型別參數才判 |
++| S4 | `@Test fun t() = runTest { assertThat(x).isEqualTo(1) }` | 不列 | 〈用詞〉runTest 不判 |
++| S4 | ``@Test fun `private keys stay hidden`() { assertEquals(1, n) }`` | 不列 | 〈用詞〉只看函式名之前 |
++| S4 | `@DisplayName("private keys") @Test fun e() { assertEquals(1, n) }` | 不列 | 〈用詞〉剝過字串的文字 |
++| S4 | `@TestFactory fun gen(): Stream<DynamicTest> = …` | 不列 | 〈用詞〉只判 Test 類註記 |
++| S4 | AssertJ 檔、`= runBlocking { items.forEach { assertThat(it).isEqualTo(1) } }` | 不列 | 〈用詞〉要在第一層 |
++| S4 | AssertJ 檔、`= runBlocking { repeat(3) { assertThat(x).isEqualTo(1) } }` | 不列 | 〈用詞〉要在第一層 |
++| S4 | AssertJ 檔、`= runBlocking {` 換行 `if (c) assertThat(x).isEqualTo(1)` 換行 `}` | 不列 | 〈用詞〉獨立成句 |
++| S4 | AssertJ 檔、`= runBlocking { assertThat(x).let { log(it) } }` | 不列 | 〈用詞〉鏈的方法名前綴 |
++| S4 | 同時 import `org.assertj.core.api.Assertions.assertThat` 與 `com.google.common.truth.Truth.assertThat` 的檔、`= runBlocking { assertThat(x).isEqualTo(1) }` | 不列 | 〈用詞〉`assertj` 欄 |
++| S4 | AssertJ 檔、`@Test private fun t() = runBlocking { assertThat(x).isEqualTo(1) }` | 列兩筆 `tq/not-run`(身分 `…private` 與那一句),各自可放行 | 〈用詞〉候選身分 |
++| S5 | 主線上已有的測試本體 `assertThat(r)`,這次只改別的檔 | 不列 | 〈不做〉只判新寫或改過的 |
++| S6 | 紅燈版骨架 `assertThat(result)`,推送版補成 `.isEqualTo(15)` | 不列 `tq/redbase-weakened`、不列 `tq/dangling-assert` | 〈用詞〉單一版本規則清單 |
++| S7 | 2000 行 `every { r.load(i) } returns u` | 不超過 `_tg_functions` 耗時 3 倍 | 〈實務隱患〉效能 |
++| S7 | 40 行、每行 `;` 串 500 筆 `every { r.load(i) } returns u` | 不超過 `_tg_functions` 耗時 3 倍 | 〈實務隱患〉值的終點 |
++| S8 | 新測試同時命中 `tq/self-compare` 與 `tq/dangling-assert`,只放行前者 | 後者照擋;訊息含修法與放行指令 | 〈範圍〉第 1 項 |
++| S9 | 改寫後的「抓不到」那句 | `_TG_LIMITS` 與標準文件逐字一致 | 〈範圍〉第 2 項 |
++| S10 | 補四列、TEST-27 改指、撤 `kt-test-no-assertion` 後跑 `check.py` | 全過 | 〈範圍〉第 3 項 |
++| S11 | 約 4MB 本體、2000 筆 `assertThat(x)` 在 9 萬行填充之後 | 不超過 `_tg_functions` 耗時 3 倍、不丟例外 | 〈實務隱患〉效能 |
++| S11 | 2001 筆 `assertThat(x)` | 前 2000 筆照判、不丟例外 | 〈範圍〉第 2 項上限 |
++| S11 | 2001 筆 `every { r.load(i) } returns u` 後接 `assertEquals(u, r.load(1))` | 前 2000 筆 stub 照判、仍列 `tq/mock-echo`、不丟例外 | 〈範圍〉第 2 項上限 |
++| S11 | 400 層巢狀大括號 | 不超過 `_tg_functions` 耗時 3 倍、不丟例外 | 〈實務隱患〉效能 |
++| S11 | 既有 test-guard 測試用的全部測試原文 | `_tg_statements` 輸出跟改動前逐字相同 | 〈用詞〉敘述位置 |
++| S10 | 通電批次寫「告警帶寫法=推送前 test-guard(`tq/nope`)」 | `check.py` 報不存在的規則 id | 〈範圍〉第 3 項 |
++| S10 | 改完統計數字後跑 `t_kt_catalog_stats_consistent` | 綠 | 〈範圍〉第 3 項 `_KT_STATS_LINES` |
++
++## 回退
++
++還原這次提交即可:test-guard 少四條規則、紅燈版鏈的跳過清單回到手寫兩條、型錄四列與 TEST-27 改寫還原、`kt-test-no-assertion` 回來。已經寫進新增告警帳的放行紀錄留著,還原後指到不存在的規則,無害。
++
++## 天花板
++
++1. 抓的是形狀,不是意圖:斷言有寫但對錯誤不敏感、預期值抄實作算法,這裡都看不到。
++2. 只判新寫或改過的測試;早就存在的敷衍測試被綁到新條款時,要靠後半計劃的規格閘那一道。
++3. mock 回聲只認 MockK `every`/`coEvery … returns` 而且字面完全一樣;變數轉手、`answers`、Mockito `whenever(…).thenReturn(…)` 都抓不到。
++4. 回傳型別要型別推論:`tq/not-run` 的回傳型別那一半只抓 `runBlocking {`/直接 `assertThat(` 而且有 AssertJ import 的;其他回傳非 Unit 的看不到。
++5. 測試函式切法沿用 test-guard 的文字切法;Java 只認回傳 `void` 的測試方法,非 void 的 Java 測試整支看不到。
++6. 用自寫斷言輔助函式的測試會被判沒斷言,只能逐支放行(〈不做〉)。
++7. 中綴 `shouldBe` 寫成 `val r = 呼叫 shouldBe 值`、或一行寫完整支測試,比自己與 mock 回聲都判不出。
++8. 包在另一個斷言呼叫裡的斷言(`assertAll { … }`、`assertSoftly { … }`、`assertThrows { … }`)不判:既有斷言切法切完外層就跳過整段。
++9. 一支函式超過 `_TG_MAX_STMTS`(2000)筆斷言或 mock stub 時,之後的不判(stub 超過的不收、已收的照判);中綴斷言排在非中綴之後,所以先被截掉。
++10. 只改了這支測試的另一行、問題是早就存在的,也會列:同既有 `tq/no-assertion`,只看推送版。
++11. 函式名從原文行找:`@Test` 與函式之間的註解或註記字串寫了 `fun 名(`,會認錯函式;修飾詞寫在註記之前(`private` 換行 `@Test fun`)看不到。
++
++REVISIT:2027-03-31 上線滿約四個月讀各消費專案的新增告警帳:四條新規則各自的命中數、`lint-waive` 放行數與理由;抽 20 筆放行看誤報比例,其中「問題是早就存在的、這次只改了別行」(〈天花板〉第 10 條)佔幾筆,過半就改成「分岔點版同身分已有就不列」;同時看用自寫輔助函式而逐支放行的筆數,多到一個專案超過 10 支時評估重開「斷言輔助函式」的設計(要驗定義本體,不只比名稱)
++
++## 審計修正紀錄
++
++- 2026-12-02 從 [[Projects/綁定測試敷衍寫法檢查_計劃]] 拆出(使用者裁定「拆兩份，A 先做」);判法帶入該計劃設計審 r1、r2 正確性與邊界席的實跑結果(中綴只看同一行、比自己不用 `_tg_tautology` 與 `_tg_const_stmt`、沒被跑只認 `runBlocking {` 與直接 `assertThat(` 且有 AssertJ import、private 在剝過字串的文字找並含中間獨立行、具名參數去前綴、紅燈版鏈讀常數跳過、mock 回聲配括號查表)。
++- r1(2026-12-02,六席):33 條/blocking 13/判法照字面會誤判的集中在「獨立成句」、比自己借錯切法、mock 取值範圍;全折,見 governance/review-reports/test-guard補敷衍寫法規則/。
++- 實作(2026-12-02):逐條改壞判法跑測試時,三道判斷沒有寫得出的輸入會讓它起作用(下一行開頭的 `)` `,`、中綴左右不含大括號與 val/var、`returns` 字界),拿掉;各道其餘判斷都有一個改壞會翻紅的預期值列。
++- 實作(2026-12-02):S11 的 4MB 輸入抓到算行號每筆從頭數換行(5.9 秒對 `_tg_functions` 1.4 秒),改成每支函式記一次換行位置再二分查;S7、S11 的 3 倍門檻加 0.5 秒下限(基準太小時倍數量不準)。
++- 實作(2026-12-02):新增告警閘報 mock 回聲與帶位置切法複雜度超標,拆成取值終點、建 stub 表、比對三段,快取判斷另包一層;行為不變,四條規則的測試照綠。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+index e1c726a27..061b83148 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-11-05
+-updated: 2026-12-01
++updated: 2026-12-02
+ responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
+ aliases: []
+ about_code:
+   - configs/ast-grep/kotlin-android/check.py
+   - configs/ast-grep/kotlin-android/sgconfig.yml
+   - configs/ast-grep/kotlin-android/sgconfig-hints.yml
+   - skills/kotlin-idioms/checks-catalog.md
+   - configs/ast-grep/kotlin-android/sgconfig-review.yml
+   - skills/kotlin-idioms/test-templates.md
+   - configs/ast-grep/kotlin-android/sgconfig-unwired.yml
+@@ -101,20 +101,21 @@ summary: |-
+   PITFALL:C-18(刪掉呼叫陳述)規則正面寫 inside: {kind: statements} 時,ast-grep 把整個外層陳述清單當次要標記與 metaVariables.multi.secondary 塞進每個命中,長函式的輸出是命中數乘函式大小(1000 行函式 313MB、1500 條呼叫超過讀取上限) [出處:代碼審 code-改動選擇點 r1 r1;ast-grep 0.51.2 實測] [根因:關聯規則(inside/has)命中的節點會被記成次要標記] [修法:改寫成 not: {any: [inside: {not: {kind: statements}}, …]} 的雙重否定,否定裡的關聯不記;同一份輸出降到 2.4MB,樣本與一個 419 支檔的真實專案逐筆比對命中集合相同] [test:t_choice_scan_per_file]
+   WHY:check.py 的 --sg 由 sg_arg 一處解析,主流程與 --catalog-only 共用:--catalog-only 跑選擇點樣本時帶 --sg 用它、沒帶才找 PATH,--sg 後面沒給路徑 rc 2 [出處:代碼審 code-改動選擇點 r1 a3;[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 6] [因:原本 --catalog-only 只看 PATH,帶了 --sg 也印沒裝 ast-grep] [test:t_choice_ledger_write_semantics]
+   WHY:選擇點表第二批(C-32 到 C-37,NUL 類 ?: 與 ?.、.let、接收者 combine、LaunchedEffect 與 remember 的 key)只收網上有公開來源點名、一對一換成兄弟寫法照樣編得過、行為不同、單元測試分得出的寫法;不收 runCatching 改寫與 Flow catch 換位置(多節點)、頂層 combine 換 zip(zip 沒有頂層版本)、launch 與 async 這類回傳型別不同的互換、== 換 ===(論文附錄 A.1.23 只換對應的否定);原本也不收 remember 與 rememberSaveable(理由「單元測試分不出」),2026-12-01 第五批翻案收 rememberSaveable → remember,見 [[Projects/選擇點表Android業務寫法_計劃]];不收清單的全文在型錄〈選擇點表〉說明段 [出處:[[Projects/選擇點表第二批常見誤用寫法_計劃]]] [因:每列都要能機械產生、單元測試分得出,不然只會累積等價存活與放行] [不選:把 Detekt 規則點名的寫法全收] [test:t_choice_samples_batch2]
+   PITFALL:第二批規則正面寫 inside(父節點是 navigation_expression、帶尾隨 lambda 的 call_suffix)時,ast-grep 把外層整條鏈或整個尾隨 lambda 當次要標記塞進每個命中,巢狀 remember 與長 ?. 鏈的輸出平方成長、撞 64MB 上限整支檔記驗不了 [出處:代碼審 code-選擇點第二批 r1 r1 r2;ast-grep 0.51.2 實測] [根因:關聯規則命中的節點被記成次要標記] [修法:改寫成 not inside not X 的雙重否定,命中集合不變] [同族:C-18 正面寫 inside statements;第三批的作用域 C-38、C-39(has 加 precedes 配對)、C-50 LAZY 的 await/join 排除、C-48、C-49 replay 的外層呼叫限定、C-51、C-52 DROP_* 的型別名限定、C-53 NonCancellable 的 withContext 唯一引數限定;第五批 16 條全部(都用到 has),其中 C-60、C-61 往上 stopBy: end 找 popUpTo、C-70、C-71 往上找最近一層 doWork 函式;形狀判準見下一條 WHY] [repro:巢狀 300 層 remember(k) 正寫 444MB、雙重否定 0.44MB;作用域規則巢狀 100 層正寫 46MB、雙重否定 77KB;C-48 巢狀 200 層正寫 73MB、雙重否定 194KB;C-53 巢狀 200 層正寫 90MB、雙重否定 197KB] [test:t_choice_scope_rule_output]
+   WHY:第三批的關聯規則照一條判準選雙重否定的形狀:規則用到往下找(has/precedes)或 inside 往上超過兩層的(C-38、C-39、C-48~C-53;第五批 C-56~C-71 全部),整條關聯規則外包一層 not: {not: …};只往上兩層、不往下找的(C-40~C-47)照第一版 C-19~C-31 一字不差正面寫 inside,不包雙重否定。C-18 與第二批 C-34~C-37 是既有的「把 not 放進關聯規則裡」(not: {inside: {not: X}})寫法,其中 C-36、C-37 也往下 has、往上超過兩層,是這條判準之前就有的既有例外,不追改 [出處:代碼審 code-選擇點第三批 r1 a2、r2 a2] [因:往下找或多層鏈逐層把 not 塞進去要每層各自證等價、容易寫錯,整條外包只多一層否定、命中集合不變;只往上兩層的跟第一版同形,不另立第二種寫法] [代價:正面寫的方法名列遇到巢狀帶尾隨 lambda 時輸出平方成長(巢狀 200 層 C-40 約 23.8MB、第一版 C-19 同形輸入 23.5MB,包雙重否定約 0.14MB);兩個真實專案最大檔只多約 3KB 與 2KB] [不選:方法名各列也包雙重否定(跟第一版兩種寫法並存、寫明的條件對不上實況,代碼審 r2 a2);第三批改成第一種形狀(多層鏈改不等價)] [test:t_choice_rule_shape_batch3]
+   WHY:選擇點表第三批收「業務情境寫法」(兩種寫法都合法、編得過、單元測試分得出,哪一個對看業務需求,每列「為什麼行為不同」欄寫要詰問的業務問題),並翻案把 coroutineScope/supervisorScope 從「不收」清單拿出來改收 [出處:[[Projects/選擇點表第三批業務情境寫法_計劃]];使用者 2026-11-21 選「前五名加中段四條」] [因:2026-11-21 調研用 runTest 實測 async 形狀兩種寫法結果不同、沒有掛住;等價只發生在大括號裡少於兩個子協程時,由規則排除] [不選:永遠只有一邊對的寫法(歸靜態告警);collectLatest 照舊不收] [test:t_choice_samples_batch3]
+   PITFALL:選擇點樣本測試只照列號與檔名篩 choice_sample_problems 的問題時,規則寫壞到 ast-grep 整批跑不起來,回報的列號是 <choice-samples>、被篩掉,測試靜默變綠 [出處:2026-11-22 第三批實作自我改壞(C-53 的 finally 排除改成未知節點種類,t_choice_samples_batch3 照綠)] [根因:篩選條件沒收 <choice-samples> 那一筆] [修法:篩選另收列號是 <choice-samples> 的問題] [同族:t_choice_samples_batch2 的 _cb2_s6_filter 同樣沒收,回頭條件見下一行] [test:t_choice_samples_batch3]
+   REVISIT:2026-12-22 補 t_choice_samples_batch2 在 ast-grep 整批跑不起來時會靜默綠的洞(改成列號不是 C- 開頭的那筆也算紅,同 t_choice_samples_batch3 的做法)
+   WHY:選擇點的等級表 CHOICE_TIERS 寫死在 check.py、緊鄰 CHOICE_CATEGORIES,choice_tables 交出的表多一個 tiers 鍵,自檢(鍵兩邊一一對上、值只准 int 1 到 3,布林值與字串都算錯)跟「列的類別不在詞表內」同一個慣例、有問題整張表判壞 [出處:[[Projects/選擇點挑法易混淆寫法優先_計劃]] 設計審 r1、r2 邊界席] [因:類別與等級要互擋,值壞了那一類會靜默掉到別級;型錄加等級欄等於第二個等級來源] [不選:型錄表格加等級欄] [test:t_choice_tables_tier_mismatch_reported]
+   WHY:選擇點表第五批(Android 業務寫法,C-56~C-71)收 Android 框架的業務選擇——rememberSaveable 換 remember、Room OnConflictStrategy、popUpTo/popBackStack 的 inclusive、launchSingleTop、WorkManager 同名工作政策(一次性與週期各三列)、doWork 裡 Result.retry() 與 Result.failure() 互換——只收 2026-12-01 調研分級高、在 Robolectric 本機測試實測兩種寫法都編得過且分得出的 7 組;同時翻案第二批「remember 與 rememberSaveable 單元測試分不出」的不收理由(StateRestorationTester 分得出),只收 rememberSaveable → remember 方向(反方向存不進 Bundle 的型別會在儲存時崩潰);規則都用到 has,全部外包雙重否定(inclusive 巢狀 200 層正寫約 66MB、包了 192450 位元組;doWork 500 行正寫約 23MB、包了 284476 位元組(2026-12-01 代碼審 r1 後用真規則重量)) [出處:[[Projects/選擇點表Android業務寫法_計劃]]] [因:分帳本 Android 實驗最常碰到的業務決定(畫面狀態要不要存、主鍵衝突、返回堆疊)表裡一列都沒有,AI 自己做的選擇測試守不住也沒人問] [不選:MDroid+ 那類故障注入算子(拿掉權限、塞 null 不是兩邊都合法的業務選擇);調研分級中低的 14 組(REVISIT 再看)] [test:t_choice_samples_batch5]
++  WHY:TEST-27 改由推送前 test-guard 的 tq/no-assertion 守、撤掉提示級 kt-test-no-assertion;TEST-39~42 通電批次寫推送前 test-guard,check.py 的 tq_wiring_problems 驗規則 id 在 _TG_WHY [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:提示級規則預設不接任何閘,test-guard 推送前會擋]
+ verified_by:
+   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
+   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"
+   - "[[Verification/2026-11-06_Android儀器測試範本與架構測試實跑]]"
+   - "[[Verification/2026-11-09_Android型錄待查證列逐列核對]]"
+   - "[[Verification/2026-11-09_Android型錄出處不全列重查]]"
+   - "[[Verification/2026-11-12_情境決策點窮舉實作驗證]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-22_選擇點第三批上線前實測]]"
+   - "[[Verification/2026-12-01_選擇點第五批上線前實測]]"
+diff --git a/docs/lumos-toolchain-knowledge/Systems/test-guard.md b/docs/lumos-toolchain-knowledge/Systems/test-guard.md
+index c623f9bbe..ad226304c 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/test-guard.md
++++ b/docs/lumos-toolchain-knowledge/Systems/test-guard.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-11-02
+-updated: 2026-12-01
++updated: 2026-12-02
+ responsibility: 負責 lumos test-guard 測試防竄改比對:改動清單與三類檔(測試檔、正式程式檔、截圖基準圖)的分類、讀兩端內容、測試函式切法與斷言判讀、各條 tq/ 規則與指紋、比對起點(跟主線的分岔點)、新測試拿規格閘紅燈版當改動前版本的那一段(tq/redbase-*,讀兩版治理帳的行差),以及它接進新增告警閘的那一層(作弊候選併進新增告警、比對出錯擋下、放寬照起點判、關閘留帳、lint-waive 的 AI 放行標記);不負責建置檔與 CI 的比對(移到計劃第二批)、紅燈版的寫入與格式(規格閘)、新增告警閘既有的檢查工具那一半與 SARIF 解析(pitfalls-lint-adapter)、Room 守衛的方法切法本身(room-guard)、測試品質標準的內容(test-quality-cli)
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/system
+   - status/doing
+   - scope/guards-gates
+ summary: |-
+   WHY:比對從跟主線的分岔點起算,不從推送範圍的起點 [出處:[[Projects/Android測試防竄改檢查_計劃]] 做法一] [因:合過主線之後推送,主線上別人刪的測試不該算到推送者頭上;同一條分支先前推送的候選不是改掉了就是已在放行檔] [不選:照推送範圍的起點比(合主線後誤擋)] [test:t_tq_guard_cli_contract]
+@@ -37,19 +37,20 @@ summary: |-
+   WHY:[2026-11-03 [[Projects/規格閘紅燈測試快照_計劃]]]紅燈版讀不到、沒提交、被改過、孤兒檔都列 tq/redbase-unreadable(擋下、可放行),不記成比對沒跑完、也不當成沒有紅燈版 [出處:本計劃設計審 r1 邊界、整合、架構對齊三席] [因:最常見的原因是漏 git add,記成比對沒跑完只能整道閘關掉;既有慣例是單一怪檔變可放行候選] [不選:記成比對沒跑完] [test:t_tq_guard_redbase_unreadable]
+   WHY:[2026-11-03 [[Projects/規格閘紅燈測試快照_計劃]]]紅燈版記的測試在推送版找不到、不只一處或有同名多載,一律列 tq/redbase-unmatched,不讀計劃判條款換綁 [出處:本計劃設計審 r1 架構對齊席] [因:比對工具只吃 git,讀計劃與條款綁定是跨層] [不選:另設條款換綁規則] [test:t_tq_guard_redbase_moved_or_missing]
+   SEE:[[Systems/規格閘]] [[Projects/規格閘紅燈測試快照_計劃]]
+   WHY:[2026-11-03 [[Projects/規格閘紅燈測試快照_計劃]]]_tg_functions、_tg_rb_entry、_tg_rb_doc、_tg_rb_path_ok 也給規格閘寫紅燈版那一端用(同一套函式鍵與格式驗證),不另開一支對外入口包一層 [出處:代碼審 code-規格閘紅燈測試快照 r1 架構對齊席] [因:寫入端另寫一套切函式或格式驗證,函式鍵與驗法會跟讀取端分岔] [不選:比對工具另開對外入口] [test:t_spec_gate_redbase_written_on_red]
+   WHY:[2026-11-03 [[Projects/規格閘紅燈測試快照_計劃]]]紅燈版檔沒有留痕指到(孤兒檔)或在這條分支被刪,照它的內容(刪掉前那一版)比,另列 tq/redbase-unreadable 要人找回留痕或還原檔,訊息不叫人刪檔 [出處:代碼審 code-規格閘紅燈測試快照 r2 資安席] [因:合併主線時治理帳必衝突,照取主線那邊解掉會弄丟分支的留痕,照訊息刪檔後改弱零候選] [不選:帳本改 merge=union(全 repo 的決定,託管平台的網頁合併不認);孤兒檔當沒有紅燈版] [test:t_tq_guard_redbase_unreadable]
+   WHY:[2026-11-03 [[Projects/規格閘紅燈測試快照_計劃]]]沒有留痕的紅燈版(孤兒檔、沒留痕又被刪的)不接進依序比的鏈,各自直接跟推送版比一次 [出處:代碼審 code-規格閘紅燈測試快照 r3 單審席] [因:接在鏈尾會倒著比,骨架孤兒排在 900 後面時列成斷言變少、真正的 900 改 800 消失;token 是亂數,照字典序排一樣會反] [不選:紅燈版檔加建立時間欄位照它排(多一個欄位與新的審查面,而沒留痕的檔本來就該找回留痕);照加進版本紀錄的提交時間排(壓提交後不準)] [代價:沒留痕的那份跟其他份之間的中間步驟看不到] [test:t_tq_guard_redbase_loose]
+   WHY:[2026-11-03 [[Projects/紅燈版實跑三缺口_計劃]]]切斷言參數照剝過字串的文字找頂層逗號、照 _rg_bracket_map 跳過括號內部,字串裡的逗號與不成對括號不當結構;剝字串掃描讀錯的兩種情形(字串沒收尾、模板 ${ 段內不配平)退回原文切法;斷言文字只壓字串外的空白(字串原樣保留,判字串常值的樣式認得三引號跨行字串;判常值斷言的樣式也認,見 [[Projects/判綠紀錄限本分支與撞名測試改計數_計劃]] 做法 3);本體簽名拆兩份:判本體有沒有變用 _tg_ident(字串裡的空白算內容;只差空白版面的只比預期值、其他規則不重判),找搬家與改名照舊拿掉全部空白(搬進巢狀類別時多行字串跟著縮排也認得出) [出處:mOrangePos 考場實跑,"服務費 $1,235" 改 "$1,234" 漏報] [因:原本只數原文括號,金額、清單、JSON 這類字串預期值被切開後新舊配不起來;Kotlin 文法認模板靠模式堆疊,單層掃描認不得] [不選:另寫有堆疊的掃描(第二套詞法);只看剝過的文字(模板巢狀引號比現況差)] [test:t_tq_guard_string_comma_args] [test:t_tq_guard_string_split_fallback]
+   WHY:[2026-11-03 [[Projects/紅燈版實跑三缺口_計劃]]]治理帳被 git 忽略時,孤兒紅燈版的提醒以「不要刪這支紅燈版檔」開頭、講明是忽略設定蓋到並附規則與自查指令(check-ignore -q 退出碼 1),還沒提交那句以 git add 開頭、自帶改法;身分字固定為 orphan、pending,措辭換了放行指紋不變;忽略判法 _gov_ledger_ignored 三態(放在帳檔區,比對工具、規格閘、doctor 共用;check-ignore -q 判、-v 取規則)、比對工具這側帶截止時間、一次推送最多問一次 [出處:mOrangePos 的 .gitignore 從 2026-06 起忽略治理帳,實跑時提醒說「合併時弄丟」] [因:規則以較深層的設定檔優先,一律叫人在根目錄加否定行無效;候選訊息 300 字截斷先掉後面的字] [不選:不問忽略照舊措辭(指錯方向);只看 -v(否定規則照印、回 0)] [test:t_tq_guard_redbase_ledger_ignored] [test:t_tq_guard_ledger_ignored_fix_resolves]
+   WHY:規則包教材樣本(configs/ast-grep/<包>/samples/ 底下的 .kt)不當產品測試,_tg_kind 回 None [出處:2026-11-05 Kotlin 規則包推送閘把樣本報成 19 條沒斷言] [因:壞例就是故意示範沒斷言的測試] [不選:每次改樣本逐條 lint-waive] [test:t_tq_guard_skips_rulepack_samples]
+   WHY:Robolectric 的 @Config(sdk = …) 不算跳過候選,只把同一行 @Config( 之後整字 minSdk/maxSdk 接等號的算(兩步線性比對;逐行比,跨多行的 @Config( 換行 minSdk = 21) 漏報、同一行 @Config( 之後別處的 val minSdk = 3 多報);test-guard --diff 的起點認空樹縮寫(共用 _range_start_sha) [出處:[[Projects/實驗回饋小修第二批_計劃]] 範圍 3、4;Robolectric 原始碼 DefaultSdkPicker.configuredSdks、RobolectricTestRunner.getAndroidSandbox 的 verifySdk(2026-12-01 讀)] [因:sdk 指定不支援的版本是讓測試失敗、不是跳過,實驗裡誤報至少 7 次;只寫 minSdk 或 maxSdk 一邊、範圍算出來是空的才一個版本都不排,逐行判不出空不空、保守當候選] [不選:一條貪婪正則(單行很長時平方時間,8000 個重複 @Config( 要 1.8 秒)] [test:t_tq_config_sdk_not_skip] [test:t_choice_range_accepts_empty_tree]
++  WHY:單一測試判讀補四條敷衍寫法規則(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格),接在既有的函式切法、斷言切法與呼叫拆解上 [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:現成 Kotlin 工具沒有對應規則;同一件事不開第二套判讀] [不選:另開 ast-grep 規則包]
+ verified_by:
+   - "[[Verification/2026-11-02_Android測試防竄改檢查實跑]]"
+ ---
+ # test-guard
+ 
+ 比對一段範圍改動前後兩版,列出讓測試變得不會紅的改動(作弊候選)。程式在 `scripts/lumos`(比對本體的函式以 `_tg_` 開頭,入口 `cmd_test_guard`;接進新增告警閘的那一層在 `_lint_new_verdict` 一帶,檢查工具那一半的家是 [[Systems/pitfalls-lint-adapter]])。
+ 
+ - 測試函式的切法借 Room 守衛的 `_rg_methods`,那套切法的家在 [[Systems/room-guard]]。
+ - 規則一覽、抓不到什麼、怎麼放行寫在測試品質標準的〈推送前的防竄改檢查〉節(家在 [[Systems/test-quality-cli]]);逐條判法與取捨在 [[Projects/Android測試防竄改檢查_計劃]] 做法一、二;代碼審 r1 修掉的判讀缺口與取捨在卷證 `governance/review-reports/code-Android測試防竄改檢查/`。
+diff --git a/scripts/lumos b/scripts/lumos
+index 3e90743a7..238d49e12 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -56055,22 +56055,26 @@ def _tg_next_stop(stripped, j, nxt):
+     return nxt[1]
+ 
+ 
+ _TG_MODIFIERS = re.compile(r"\b(?:public|private|protected|internal|open|override|final|suspend|static|abstract|inline|operator|infix"
+                            r"|tailrec|external|actual|expect|synchronized|native|strictfp|default)\b")
+ 
+ 
+ def _tg_functions(text, java):
+     """原文 → ({函式鍵: 資訊}, 判得了嗎)。函式鍵 = 類別路徑.名稱(同類別同名的多載,第二個起加 #2)。判不了:括號配不平或含 NUL。
+     資訊:start、end、decl(宣告那一行)、name、annot(註記原文)、raw(本體原文)、mbody(剝過字串的本體,位置同原文)、
+-    sig(參數列右括號之後到函式結尾的原文,剝註解、留字串、去空白;改名或搬家的判斷用,一行寫完的測試也有)。"""
++    sig(參數列右括號之後到函式結尾的原文,剝註解、留字串、去空白;改名或搬家的判斷用,一行寫完的測試也有)、
++    java(這支檔是 Java)、assertj(這支檔的 assertThat 來自 AssertJ,整檔算一次)、
++    head_s(剝過字串的文字,從最上面那個註記行到 fun/void 之前,含中間的獨立行;判 private 用)。
++    後三欄是 Projects/test-guard補敷衍寫法規則_計劃 的單一測試判讀用。"""
+     stripped = _tg_strip(text)
++    assertj = _tg_assertj_file(stripped)
+     ok = all(stripped.count(o) == stripped.count(c) for o, c in ("()", "{}")) and "\0" not in text
+     keep = _tg_strip(text, keep_strings=True)
+     lines, slines, klines = text.split("\n"), stripped.split("\n"), keep.split("\n")
+     cls = _tg_class_at(stripped)
+     out, seen = {}, {}
+     for _nm, s, e, _tx in _rg_methods(stripped, java, kinds=_TG_TEST_ANNS):
+         name, decl = None, None
+         for k in range(s - 1, min(e, len(lines))):
+             mm = _TG_NAME_RE.search(lines[k])
+             if mm:
+@@ -56085,21 +56089,24 @@ def _tg_functions(text, java):
+             key = f"{key}#{seen[key]}"
+         seg_s = "\n".join(slines[decl:e])
+         seg_k = "\n".join(klines[decl:e])
+         p = seg_s.find("(", _TG_NAME_RE.search(lines[decl]).start())
+         close = _rg_bracket_map(seg_s).get(p, -1) if p >= 0 else -1
+         # 註記:宣告行以上的註記行加上宣告行裡名字之前那段(`@Test(expected = …) fun x()` 寫在同一行);剝註解、壓空白,
+         # 整檔重新縮排、換行尾改變、註記之間的註解改了都不算註記有變
+         pre = klines[decl][:_TG_NAME_RE.search(klines[decl]).start()] if _TG_NAME_RE.search(klines[decl]) else ""
+         pre = _TG_MODIFIERS.sub("", pre)          # public、internal、suspend 這類修飾詞改了不算註記有變
+         annot = "\n".join(x for x in (_tg_norm(y) for y in [*klines[s - 1:decl], pre]) if x)
++        nm = _TG_NAME_RE.search(slines[decl])
++        head_s = "\n".join([*slines[s - 1:decl], slines[decl][:nm.start() if nm else 0]])
+         out[key] = {"start": s, "end": e, "decl": decl + 1, "name": name, "annot": annot,
++                    "java": java, "assertj": assertj, "head_s": head_s,
+                     "raw": "\n".join(lines[decl:e]), "mbody": seg_s,
+                     # 兩份本體簽名(Projects/紅燈版實跑三缺口_計劃 做法 1):sig 整段拿掉空白,給找搬家與改名用(搬進巢狀類別、
+                     # 多行字串跟著縮排也認得出是同一支,代碼審 r1 單審席 F1);isig 字串原樣保留、字串外空白照 _tg_ident 整理,
+                     # 給判本體有沒有變用("a, b" 改 "a,b" 算有變)。同 clone 偵測的分法:只差空白版面的算同一支,內容改了另判
+                     "sig": re.sub(r"\s+", "", seg_k[close + 1:]) if close >= 0 else "",
+                     "isig": _tg_ident(seg_k[close + 1:]) if close >= 0 else ""}
+     return out, ok
+ 
+ 
+ _TG_ASSERT_RE = re.compile(
+@@ -56109,52 +56116,67 @@ _TG_ASSERT_RE = re.compile(
+ _TG_INFIX_RE = re.compile(r"\bshould[A-Z]\w*\b(?!\s*=)")
+ _TG_STRONG = re.compile(r"\b(?:assertEquals|assertArrayEquals|assertContentEquals|assertSame|isEqualTo|isSameInstanceAs"
+                         r"|containsExactly\w*|shouldBe)\b")
+ _TG_EXPECTED_ANN = re.compile(r"\bexpected\s*=")
+ # 三引號那段寫法同 _TG_LIT_PAT(樣式常數各自是字面字串、抄一份註明出處,不拼接;Projects/判綠紀錄限本分支與撞名測試改計數_計劃 做法 3)
+ _TG_CONST_PAT = (r'\s*(?:-?\d[\d_]*(?:\.\d+)?[lLfFdD]?|true|false|null|"""[^"]*+(?:"(?!"")[^"]*+)*+"""|"(?:[^"\\\n]|\\.)*+"|\'(?:[^\'\\\n]|\\.)\')\s*')   # 佔有式:長字串常值不回溯;3.11 起才有的寫法,用時才編(_lazy_re)
+ _TG_CHAIN = re.compile(r"\s*\.\s*\w+\s*(?:<[^>]*>)?\s*[({]")
+ 
+ 
+ def _tg_statements(fn):
+-    """一支函式 → 斷言敘述清單(原文、壓空白):從斷言字到它的右括號或右大括號,再接後面連著的 .名稱(…) 鏈;可跨行。"""
++    """一支函式 → 斷言敘述清單(原文、壓空白):從斷言字到它的右括號或右大括號,再接後面連著的 .名稱(…) 鏈;可跨行。
++    切法在 _tg_statement_spans,這裡只取文字(順序、中綴照個數重複、上限截斷都照舊)。"""
++    return [t for t, _a, _b in _tg_statement_spans(fn)]
++
++
++def _tg_statement_spans(fn):
++    """一支函式 → [(敘述文字, 起, 迄)]:起迄是在 mbody(位置同原文)裡的偏移;中綴斷言的起迄是它所在那一行。
++    同一支函式只切一次(結果存在 fn 的 _spans 欄,mbody 不會變)。"""
++    got = fn.get("_spans")
++    if got is None:
++        got = fn["_spans"] = _tg_cut_spans(fn)
++    return got
++
++
++def _tg_cut_spans(fn):
++    """_tg_statement_spans 的切法本體(不看快取)。"""
+     sb, rb = fn["mbody"], fn["raw"]
+     br = _rg_bracket_map(sb)
+     out, pos = [], 0
+     while len(out) < _TG_MAX_STMTS:
+         m = _TG_ASSERT_RE.search(sb, pos)
+         if not m:
+             break
+         opener = m.end() - 1
+         if sb[opener] == "<":
+             p2 = sb.find("(", opener)
+             opener = p2 if p2 >= 0 else opener
+         k = br.get(opener, opener) + 1 if sb[opener] in "({" else m.end()
+         while True:
+             mm = _TG_CHAIN.match(sb, k, min(len(sb), k + 400))
+             if not mm or mm.end() - 1 not in br:
+                 break
+             k = br[mm.end() - 1] + 1
+-        out.append(_tg_ws_keep_strings(rb[m.start():k]))
++        out.append((_tg_ws_keep_strings(rb[m.start():k]), m.start(), k))
+         pos = max(k, m.end())
+     import bisect
+     nls, text_of = None, {}
+     for m in _TG_INFIX_RE.finditer(sb):           # 中綴斷言照個數算(同一行三個就是三條),那一行的文字只取一次
+         if len(out) >= _TG_MAX_STMTS:
+             break
+         if nls is None:
+             nls = [k for k, ch in enumerate(sb) if ch == "\n"]
+         li = bisect.bisect_left(nls, m.start())
+         if li not in text_of:
+             ls = nls[li - 1] + 1 if li > 0 else 0
+             le = nls[li] if li < len(nls) else len(rb)
+-            text_of[li] = _tg_ws_keep_strings(rb[ls:le])
++            text_of[li] = (_tg_ws_keep_strings(rb[ls:le]), ls, le)
+         out.append(text_of[li])
+     return out[:_TG_MAX_STMTS]
+ 
+ 
+ def _tg_has_assertion(fn):
+     return bool(_TG_ASSERT_RE.search(fn["mbody"]) or _TG_INFIX_RE.search(fn["mbody"]) or _TG_EXPECTED_ANN.search(fn["annot"]))
+ 
+ 
+ def _tg_strong(stmts):
+     """強斷言(相等比對)的條數;字串常值的內容先清空,訊息裡寫的 assertEquals 不算。"""
+@@ -56573,20 +56595,28 @@ def _tg_timeout_raised(old_lines, new_lines):
+             out.append(a)
+     return out
+ 
+ 
+ _TG_WHY = {
+     "tq/skip-added": ("測試被加了跳過或假設條件,紅的測試會變成「略過」而不是失敗", "確認這支測試真的不適用,不是為了讓紅燈消失而跳過"),
+     "tq/test-removed": ("改動前有的測試函式不見了", "確認是需求拿掉了這個行為,不是為了讓紅燈消失而刪測試"),
+     "tq/assert-weakened": ("同一支測試的斷言變少、相等比對變少,或實際值被換成常值", "確認新斷言仍檢查需求要的結果"),
+     "tq/expected-changed": ("同一支測試的預期值被改了", "確認新預期值來自需求或人工確認,不是照程式目前的輸出改"),
+     "tq/no-assertion": ("新增或本體有變的測試沒有任何斷言", "補上檢查結果的斷言;只呼叫不檢查的測試永遠綠"),
++    "tq/dangling-assert": ("斷言開頭 assertThat(x) 後面沒接判斷,什麼都沒驗",
++                           "在 assertThat(x) 後面接上真正的判斷,例如 .isEqualTo(預期)"),
++    "tq/self-compare": ("斷言拿一個值跟自己比,或條件只剩字面 true/false,永遠綠",
++                        "預期值改成獨立寫出的常值或另一條路算出的值;驗 equals 自反性的測試函式名帶 equal,或用 lint-waive 附理由放行"),
++    "tq/mock-echo": ("斷言的是 mock 自己設定回傳的值,驗的是 mock 框架不是被測程式",
++                     "斷言被測程式的輸出,不要斷言 mock 自己回的值;要驗有呼叫就用 verify"),
++    "tq/not-run": ("測試方法不合 JUnit 規格(private 或有回傳值):JUnit 5 會靜默略過、JUnit 4 載入時報錯",
++                   "拿掉 private;單一運算式本體改成大括號本體,或寫成 runBlocking<Unit>、runTest"),
+     "tq/catch-no-fail": ("例外被 catch 或 runCatching 接住,不丟例外或斷言失敗時測試照樣綠",
+                          "改用 assertThrows/assertFailsWith(Kotest 用 shouldThrow);catch 接得住 AssertionError 時,裡面不管寫什麼檢查,try 裡的斷言失敗與 fail() 都會先被它接住"),
+     "tq/timeout-raised": ("測試逾時被調大", "確認不是用放寬逾時掩蓋變慢或卡住"),
+     "tq/snapshot-changed": ("截圖基準圖或比對門檻有變", "看新舊比較圖,確認畫面變化是需求要的"),
+     "tq/test-env-sniff": ("正式程式碼在偵測自己是不是跑在測試裡", "確認不是在測試時走另一條路讓測試過"),
+     "tq/too-large": ("超過比對工具的上限:整支檔超過上限時整支沒有比對;只有超長行時那幾行沒有比對、其餘照比", "人工看這支檔的改動,或拆小"),
+     "tq/unparsable": ("剝完字串與註解後括號配不平或含 NUL,函式級規則判不了", "人工看這支檔的改動"),
+     "tq/unreadable": ("這支檔從 git 讀不出來(含檔名不是 UTF-8、含換行),沒有比對", "人工看這支檔的改動"),
+     "tq/redbase-weakened": ("這支新測試相對規格閘判紅時存下的那一版(紅燈版)被改弱了", "確認改動來自需求變更,不是照實作目前的輸出改測試;需求真的變了就附理由放行"),
+     "tq/redbase-unmatched": ("規格閘判紅時存下的測試在推送版找不到(被刪、改名或有同名多載)", "確認這支測試是需求拿掉的,不是為了讓紅燈消失而刪或改名"),
+@@ -56839,32 +56869,291 @@ def _tg_hit_cands(test_files, base_hits, head_hits):
+             else:
+                 fresh.append((p, ln))
+         fresh_set = set(fresh)
+         picks = (fresh + [x for x in reversed(locs) if x not in fresh_set])[:extra]
+         rule, owner, kind = ident
+         for k, (p, ln) in enumerate(picks):
+             out.append(_tg_cand(rule, p, ln, f"{owner}\x00{kind}", len(before) + k + 1))
+     return out
+ 
+ 
+-def _tg_fn_cands(path, k, f, prev, kt):
+-    """一支新增或本體有變的測試函式 → 候選:沒斷言、catch 沒 fail、新加 expected=、斷言變弱、預期值被改、逾時調大。
+-    prev 是改動前那一支(新寫的、或找不到的是 None);本體與註記都沒變的不判。只差空白版面(sig 相同、isig 不同:字串裡的空白或縮排變了)
+-    的只比預期值——字串內容是預期值的一部分,其他規則照「同一支、沒改」不重判(整檔重新縮排時,多行字串跟著變不算改了測試;
+-    Projects/紅燈版實跑三缺口_計劃 做法 1,代碼審 r2 單審席 F2)。"""
+-    if prev is not None and prev["sig"] == f["sig"] and prev["annot"] == f["annot"]:
+-        return [] if prev["isig"] == f["isig"] else _tg_expected_cands(path, k, f, prev, kt)
++# ── 單一測試判讀(Projects/test-guard補敷衍寫法規則_計劃):只看一支測試函式、不看改動前版本的規則 ──
++_TG_SINGLE_VERSION_RULES = ("tq/no-assertion", "tq/catch-no-fail", "tq/dangling-assert", "tq/self-compare", "tq/mock-echo", "tq/not-run")
++_TG_SC_EQ = ("assertEquals", "assertSame", "assertArrayEquals", "assertContentEquals")
++_TG_SC_CHAIN = ("isEqualTo", "isSameAs", "isSameInstanceAs")
++_TG_NR_ANN = re.compile(r"@(?:org\.junit\.(?:jupiter\.(?:api|params)\.)?)?(?:Test|ParameterizedTest|RepeatedTest)\b(?![\w.])")
++_TG_NR_CHAIN = ("is", "has", "contains", "starts", "ends", "matches", "satisfies", "extracting")
++_TG_CONT_END = "=,(.+-*/%><&|:?"
++
++
++def _tg_assertj_file(stripped):
++    """這支檔的 assertThat 來自 AssertJ:import org.assertj.core.api.Assertions.assertThat 或 .*,而且沒有別家以 .assertThat 結尾的 import
++    (Truth 與 AssertJ 並存時判不出 assertThat 是哪一家,當成不是)。"""
++    imps = re.findall(r"^[ \t]*import\s+(?:static\s+)?([\w.]+(?:\.\*)?)", stripped, re.M)
++    aj = ("org.assertj.core.api.Assertions.assertThat", "org.assertj.core.api.Assertions.*")
++    return any(i in aj for i in imps) and not any(i.endswith(".assertThat") and i != aj[0] for i in imps)
++
++
++def _tg_standalone(sb, start):
++    """敘述起點(往前跳過 識別字. 這種限定名)是不是獨立成句:同一行前面只有空白,或最近的非空字是 { 或 ;;
++    而且前一個非空行的最後一字不是續行字元、那一行不以 else 結尾、不以 if/for/while 開頭。Kotlin 不寫分號,前一句以 ) } 識別字結尾都算。"""
++    j = start
++    while j > 1 and sb[j - 1] == ".":
++        i = j - 1
++        while i > 0 and (sb[i - 1].isalnum() or sb[i - 1] == "_"):
++            i -= 1
++        if i == j - 1:
++            break
++        j = i
++    ls = sb.rfind("\n", 0, j) + 1
++    pre = sb[ls:j].rstrip()
++    if pre:
++        return pre[-1] in "{;"
++    k = ls - 1
++    while k > 0:
++        ps = sb.rfind("\n", 0, k) + 1
++        t = sb[ps:k].strip()
++        if t:
++            return not (t[-1] in _TG_CONT_END or re.search(r"\belse$", t) or re.match(r"(?:if|for|while)\b", t))
++        k = ps - 1
++    return True
++
++
++def _tg_line_of(f, pos):
++    """mbody 裡的偏移 → 檔案行號;換行位置每支函式記一次、二分查(每筆命中從頭數換行,2000 筆乘 4MB 本體要好幾秒)。"""
++    import bisect
++    nls = f.get("_nls")
++    if nls is None:
++        nls = f["_nls"] = [i for i, ch in enumerate(f["mbody"]) if ch == "\n"]
++    return f["decl"] + bisect.bisect_left(nls, pos)
++
++
++def _tg_side(x):
++    """斷言的一邊 → 比對用文字:去掉具名參數前綴 expected=、actual=,字串外空白壓一格(字串原樣)。"""
++    return _tg_ws_keep_strings(re.sub(r"^\s*(?:expected|actual)\s*=\s*", "", x)).strip()
++
++
++def _tg_eq_sides(text, kt):
++    """相等類斷言 → [預期, 實際](照寫的順序,未判哪邊是哪邊)或 None。assertEquals 這類拿掉具名 message、三個位置參數時照
++    _TG_MSG_LAST_RE(kotlin.test 與 JUnit 5 訊息在最後)拿掉最後一個,JUnit 4 第一個是字串常值就拿掉第一個、否則拿掉最後一個(容差);
++    assertThat(a) 鏈恰好一環 isEqualTo/isSameAs/isSameInstanceAs(b)。不用 _tg_split_expected(它認不得 isSameAs、會切出 containsExactly)。"""
++    name, args, chain = _tg_call_parts(text)
++    if name in _TG_SC_EQ and not chain:
++        a = [x for x in args if not re.match(r"\s*message\s*=", x)]
++        if len(a) == 3:
++            a = a[:2] if kt or not _lazy_re(_TG_LIT_PAT).fullmatch(a[0].strip()) else a[1:]
++        return [_tg_side(a[0]), _tg_side(a[1])] if len(a) == 2 else None
++    if name == "assertThat" and len(args) == 1 and len(chain) == 1 and chain[0][0] in _TG_SC_CHAIN and len(chain[0][1]) == 1:
++        return [_tg_side(args[0]), _tg_side(chain[0][1][0])]
++    return None
++
++
++def _tg_infix_sides(f, a, b):
++    """中綴 shouldBe 那一行 → [左, 右](在 mbody 取偏移、回原文取字;行尾註解已剝)或 None:一行恰好一個 shouldBe。
++    一行寫完的測試、val r = … shouldBe … 這種,左右本來就不會相等、也不會是表裡的呼叫,不另外排除。"""
++    sb, rb = f["mbody"], f["raw"]
++    line = sb[a:b]
++    hits = list(re.finditer(r"\bshouldBe\b", line))
++    if len(hits) != 1:
++        return None
++    p, q = a + hits[0].start(), a + hits[0].end()
++    end = a + len(line.rstrip())
++    return [_tg_side(rb[a:p]), _tg_side(rb[q:end])]
++
++
++def _tg_no_call(x):
++    return "(" not in _lazy_re(_TG_LIT_PAT).sub('""', x)
++
++
++def _tg_is_infix(f, a):
++    return _TG_ASSERT_RE.match(f["mbody"], a) is None
++
++
++def _tg_dangling(f, spans):
++    """tq/dangling-assert:assertThat(x) 或 assertWithMessage(…).that(x) 獨立成句、恰好一個引數、沒有鏈,後面也沒接判斷。"""
++    sb, out = f["mbody"], []
++    for text, a, b in spans:
++        if _tg_is_infix(f, a):
++            continue
++        name, args, chain = _tg_call_parts(text)
++        ok = (name == "assertThat" and len(args) == 1 and not chain) or \
++             (name == "assertWithMessage" and len(chain) == 1 and chain[0][0] == "that" and len(chain[0][1]) == 1)
++        if not ok:
++            continue
++        nl = sb.find("\n", b)
++        nl = len(sb) if nl < 0 else nl
++        rest = sb[b:nl].strip()
++        if rest and (rest[0] in ".{)," or rest.startswith("?.") or rest[0].isalpha() or rest[0] == "_"):
++            continue
++        nxt = sb[nl:].lstrip()
++        if nxt.startswith((".", "?.", "?:", "&&", "||")):
++            continue
++        if _tg_standalone(sb, a):
++            out.append((text, a))
++    return out
++
++
++def _tg_self_compare(f, kt, spans):
++    """tq/self-compare:①相等類斷言兩邊原文相同、不含呼叫括號(函式名含 equal/hashcode 的不判,同 SonarJava S5863 的例外);
++    ②assertTrue 條件只剩 true(或最外層 || true)、assertFalse 只剩 false(或 && false),同一支函式有 fail( 時不算。"""
++    out, seen = [], set()
++    nm = f["name"].lower()
++    exempt = "equal" in nm or "hashcode" in nm
++    has_fail = re.search(r"\bfail\s*\(", f["mbody"]) is not None
++    for text, a, b in spans:
++        if _tg_is_infix(f, a):
++            if a in seen:
++                continue
++            seen.add(a)
++            sides = None if exempt else _tg_infix_sides(f, a, b)
++        else:
++            sides = None if exempt else _tg_eq_sides(text, kt)
++            name, args, _chain = _tg_call_parts(text)
++            if name in ("assertTrue", "assertFalse") and args and not has_fail:
++                cond = args[0] if (kt or len(args) == 1 or not _lazy_re(_TG_LIT_PAT).fullmatch(args[0].strip())) else args[-1]
++                c = _tg_ws_collapse(cond).strip()
++                lit, tail = ("true", "|| true") if name == "assertTrue" else ("false", "&& false")
++                if c == lit or c.endswith(tail):
++                    out.append((text, a))
++                    continue
++        if sides and sides[0] == sides[1] and _tg_no_call(sides[0]):
++            out.append((text, a))
++    return out
++
++
++def _tg_value_end(sb, i, nl):
++    """returns 之後的值從 i 往後到同一行第一個深度 0 的 ;、獨立的 andThen 或行尾 → 終點;括號沒配平(值跨行)回 None。"""
++    depth = 0
++    while i < nl:
++        ch = sb[i]
++        if ch in "([{":
++            depth += 1
++        elif ch in ")]}":
++            depth -= 1
++            if depth < 0:
++                break
++        elif depth == 0 and (ch == ";" or (ch == "a" and sb.startswith("andThen", i) and not sb[i - 1].isalnum())):
++            break
++        i += 1
++    return i if depth == 0 else None
++
++
++def _tg_mock_stubs(f):
++    """MockK every/coEvery { 呼叫 } returns 值 → {呼叫: [(值, stub 起點)…]}(同呼叫多筆全收、最多 _TG_MAX_STMTS 筆,超過的不收)。"""
++    sb, rb = f["mbody"], f["raw"]
++    br = _rg_bracket_map(sb)
++    stubs, n = {}, 0
++    for m in re.finditer(r"(?<![\w.])(?:every|coEvery)\s*\{", sb):
++        if n >= _TG_MAX_STMTS:
++            break
++        op = m.end() - 1
++        cl = br.get(op)
++        if cl is None:
++            continue
++        nl = sb.find("\n", cl)
++        nl = len(sb) if nl < 0 else nl
++        mm = re.compile(r"[ \t]*returns").match(sb, cl + 1, nl)
++        end = _tg_value_end(sb, mm.end(), nl) if mm else None
++        if end is None:
++            continue
++        vs = mm.end()
++        ve = vs + len(sb[vs:end].rstrip())
++        val, call = _tg_side(rb[vs:ve]), _tg_side(rb[op + 1:cl])
++        if val and call:
++            stubs.setdefault(call, []).append((val, op))
++            n += 1
++    return stubs
++
++
++def _tg_mock_echo(f, kt, spans):
++    """tq/mock-echo:斷言兩邊一邊是 _tg_mock_stubs 表裡的呼叫、另一邊等於那個呼叫在這句之前任一筆 stub 的值就列(兩個方向各查)。"""
++    sb = f["mbody"]
++    if "every" not in sb and "Every" not in sb:
++        return []
++    stubs = _tg_mock_stubs(f)
++    if not stubs:
++        return []
++    out, seen = [], set()
++    for text, a, b in spans:
++        if _tg_is_infix(f, a):
++            if a in seen:
++                continue
++            seen.add(a)
++            sides = _tg_infix_sides(f, a, b)
++        else:
++            sides = _tg_eq_sides(text, kt)
++        if sides and any(any(v == y and p < a for v, p in stubs.get(x, ()))
++                         for x, y in ((sides[0], sides[1]), (sides[1], sides[0]))):
++            out.append((text, a))
++    return out
++
++
++def _tg_not_run(f, spans):
++    """tq/not-run → [(身分文字, 偏移)]:只判 @Test/@ParameterizedTest/@RepeatedTest。①head_s 有獨立的 private(身分固定 "private");
++    ②Kotlin、assertThat 來自 AssertJ、本體寫成 = runBlocking { … } 或 = assertThat(…),最後一句是 AssertJ 鏈、在 runBlocking 大括號第一層、
++    獨立成句、後面只剩空白與 }(runBlocking<Unit>、runTest、有宣告回傳型別的都不判)。"""
++    if not _TG_NR_ANN.search(f["annot"]):
++        return []
++    out = []
++    if re.search(r"(?<![\w$])private(?![\w$])", f["head_s"]):
++        out.append(("private", None))
++    sig = f["sig"]
++    if f["java"] or not f["assertj"] or not (sig.startswith("=runBlocking{") or sig.startswith("=assertThat(")):
++        return out
++    sb = f["mbody"]
++    body = [(t, a, b) for t, a, b in spans if not _tg_is_infix(f, a)]
++    if not body:
++        return out
++    text, a, b = max(body, key=lambda x: x[1])
++    name, _args, chain = _tg_call_parts(text)
++    if name != "assertThat" or not chain or not chain[0][0].startswith(_TG_NR_CHAIN):
++        return out
++    if sb[b:].strip("} \t\r\n"):
++        return out
++    if sig.startswith("=runBlocking{"):
++        m = re.search(r"=\s*runBlocking\s*\{", sb)
++        if not m or m.end() > a:
++            return out
++        seg = sb[m.end():a]
++        if sum(seg.count(c) for c in "([{") != sum(seg.count(c) for c in ")]}") or not _tg_standalone(sb, a):
++            return out
++    out.append((text, a))
++    return out
++
++
++def _tg_fn_findings(path, k, f, kt):
++    """一支新寫或本體改過的測試 → 單一版本規則的候選(沒斷言、catch 沒 fail、斷言開頭沒接判斷、比自己、mock 回聲、不合 JUnit 規格)。
++    四條新規則的身分是 函式鍵 + \x00 + 那一句的原文,同一句第 n 次出現給 nth=n;not-run 的 private 那半身分固定是 private。"""
+     out = []
+     if not _tg_has_assertion(f):
+         out.append(_tg_cand("tq/no-assertion", path, f["start"], k))
+     if _tg_catch_no_fail(f):
+         out.append(_tg_cand("tq/catch-no-fail", path, f["start"], k))
++    spans = _tg_statement_spans(f)
++    for rule, hits in (("tq/dangling-assert", _tg_dangling(f, spans)), ("tq/self-compare", _tg_self_compare(f, kt, spans)),
++                       ("tq/mock-echo", _tg_mock_echo(f, kt, spans)), ("tq/not-run", _tg_not_run(f, spans))):
++        seen = {}
++        for text, pos in hits:
++            seen[text] = seen.get(text, 0) + 1
++            line = f["start"] if pos is None else _tg_line_of(f, pos)
++            out.append(_tg_cand(rule, path, line, f"{k}\x00{text}", seen[text], extra=text[:200]))
++    return out
++
++
++def _tg_fn_cands(path, k, f, prev, kt, single=True):
++    """一支新增或本體有變的測試函式 → 候選:單一版本規則(_tg_fn_findings;single=False 時不算)、新加 expected=、斷言變弱、預期值被改、逾時調大。
++    prev 是改動前那一支(新寫的、或找不到的是 None);本體與註記都沒變的不判。只差空白版面(sig 相同、isig 不同:字串裡的空白或縮排變了)
++    的只比預期值——字串內容是預期值的一部分,其他規則照「同一支、沒改」不重判(整檔重新縮排時,多行字串跟著變不算改了測試;
++    Projects/紅燈版實跑三缺口_計劃 做法 1,代碼審 r2 單審席 F2)。"""
++    if prev is not None and prev["sig"] == f["sig"] and prev["annot"] == f["annot"]:
++        return [] if prev["isig"] == f["isig"] else _tg_expected_cands(path, k, f, prev, kt)
++    out = _tg_fn_findings(path, k, f, kt) if single else []
+     if prev is None:
+         return out
+     if _TG_EXPECTED_ANN.search(f["annot"]) and not _TG_EXPECTED_ANN.search(prev["annot"]):
+         out.append(_tg_cand("tq/skip-added", path, f["start"], k + "\x00expected="))
+     so, sn = _tg_statements(prev), _tg_statements(f)
+     co, cn = sum(_tg_const_stmt(x, kt) for x in so), sum(_tg_const_stmt(x, kt) for x in sn)
+     if len(sn) < len(so) or _tg_strong(sn) < _tg_strong(so) or cn > co:
+         out.append(_tg_cand("tq/assert-weakened", path, f["start"],
+                             f"{k}\x00{len(so)}/{_tg_strong(so)}/{co}->{len(sn)}/{_tg_strong(sn)}/{cn}",
+                             extra=f"斷言 {len(so)}→{len(sn)},相等比對 {_tg_strong(so)}→{_tg_strong(sn)},實際值是常值的 {co}→{cn}"))
+@@ -57219,23 +57508,23 @@ def _tg_rb_chain(lst, k, tp, tfh, tkt):
+     → tq/redbase-weakened 候選。推送版沒有斷言不比(分岔點那邊已列 tq/no-assertion)。"""
+     f = tfh[k]
+     if not _tg_has_assertion(f):
+         return []
+     chain = [(s["tok"], s["fn"], s["kt"]) for s in lst if not s.get("loose")] + [(None, f, tkt)]
+     steps = [(chain[i][0], chain[i][1], chain[i + 1][1], "推送版" if i == len(chain) - 2 else f"第 {i + 2} 份紅燈版", chain[i + 1][2])
+              for i in range(len(chain) - 1)]
+     steps += [(s["tok"], s["fn"], f, "推送版", tkt) for s in lst if s.get("loose")]
+     out = []
+     for tok, prev, cur, label, ck in steps:
+-        for c in _tg_fn_cands(tp, k, cur, prev, ck):
+-            if c["rule"] in ("tq/no-assertion", "tq/catch-no-fail"):
+-                continue                               # 這兩條由分岔點比對列,不重複
++        for c in _tg_fn_cands(tp, k, cur, prev, ck, single=False):   # 單一版本規則不算(算完再丟是白算)
++            if c["rule"] in _TG_SINGLE_VERSION_RULES:
++                continue                               # 單一版本規則由分岔點比對列,不重複
+             out.append(_tg_cand("tq/redbase-weakened", tp, f["start"], f"{tok}\x00{c['rule']}\x00{c['ident']}\x00{c['key']}",
+                                 extra=f"相對規格閘紅燈版 {tok} → {label}:{c['message']}"))
+     return out
+ 
+ 
+ def _tg_rb_unmatched(last, path, key, reason):
+     """一條 tq/redbase-unmatched:原因寫最後一份紅燈版的 token、測試名與它綁的條款編號。"""
+     clauses = ",".join(last["clauses"]) or "?"
+     return _tg_cand("tq/redbase-unmatched", path, 0, f"{last['tok']}\x00{key}",
+                     extra=f"規格閘紅燈版 {last['tok']} 記的 {last['name']}(條款 {clauses}):{reason}")
+@@ -57247,21 +57536,27 @@ _TG_LIMITS = ("只認 Kotlin 與 Java 的 @Test 這類註記標的測試(Kotest
+               "預期值先放進變數再斷言(val expected = 88)、參數化測試刪資料列、本體有改的改名(只列成刪除)、"
+               "逾時換單位(5.seconds 改 5.minutes)或整行新增的逾時、CI 的 timeout-minutes",
+               "catch 裡只印出例外而 try 沒有斷言、在測試本體裡提早 return 或包一個永假的 if、Truth 的 assume() 以外的自訂跳過輔助、"
+               "同一個 try 有好幾個 catch 時只看第一個、Java 的 try-with-resources",
+               "建置檔與 CI 讓測試不跑或失敗不算(ignoreFailures、enabled = false、-x test、|| true、continue-on-error)這一版不比(之後另做);"
+               "把測試檔搬進 Gradle 不編譯的目錄;catch 裡出現 throw 字(含條件式、死分支、lambda 裡)或呼叫名字叫 fail 的方法(含 promise.fail(e))"
+               "就當成重丟或明確失敗、不列",
+               "不同類別裡同名的兩支測試一支拿掉跳過另一支加上(會互抵)、同一處先被放行之後又被同樣改回(指紋相同沿用舊放行)",
+               "測試檔裡超過 2 萬字的行不比對,那支檔另列一條可放行的 tq/too-large;assume 敘述超過 2000 字的尾段不進身分;"
+               "用單獨的 CR 或 Java 的 \\u000a 提前結束行註解",
+-              "JUnit 5 的測試改成 private 或 static(不再被執行)不列;修飾詞改動不算測試有變",
++              "JUnit 5 的測試只是改成 private 或 static(同一行修飾詞)這次改動本身不算測試有變,新寫或本體改過的 private 測試才列 tq/not-run;"
++              "修飾詞改動不算測試有變",
++              "tq/mock-echo 只認 MockK 的 every/coEvery … returns 而且字面完全一樣(變數轉手、answers、Mockito 的 whenever 抓不到);"
++              "tq/not-run 的回傳值那一半只認 AssertJ 檔裡寫成 = runBlocking { … } 或 = assertThat(…) 的;"
++              "中綴寫成 val r = … shouldBe … 或一行寫完整支測試時,比自己與 mock 回聲判不出;包在另一個斷言呼叫裡的斷言"
++              "(assertAll、assertSoftly、assertThrows)不判;一支函式超過 2000 筆斷言或 mock stub 時之後的不判;"
++              "函式名含 equal 或 hashcode 的測試不判比自己",
+               "測試函式宣告的泛型兩層以上巢狀或超過 400 字時那支不比;Kotlin 字串樣板裡再包字串時,內層字串的空白差異不算",
+               "規格閘紅燈版只保護某次跑紅時已經寫好的斷言(骨架之後才補、補完後沒再跑紅的不保護),判綠過的、逾時紅的不存(治理帳被 git 忽略的專案,壓過或 rebase 過的分支上舊的判綠紀錄不算;部分複製的專案治理帳進版控時不做判綠觀測),"
+               "實作後第一次跑規格閘就手動把實作搬走造紅、之前沒判綠過的,紅燈版是實作後的內容",
+               "紅燈版比對時 expected 寫在註記資料列(@CsvSource)或同檔常數裡改值、expected 與被測呼叫同時改判不到,推送版出現同名多載時當找不到",
+               "剝字串、括號配對與逐行比對是近似判讀,不是解析器")
+ 
+ 
+ def cmd_test_guard(repo=None, diff_range=None, as_json=False):
+     """lumos test-guard --diff A..B [--json](Projects/Android測試防竄改檢查_計劃):比對一段範圍的改動前後,列作弊候選。
+     有候選 rc1、沒有 rc0;不是 git 專案講一句 rc0;範圍寫錯或終點找不到 rc2(退出碼照 Room 守衛)。只讀 git,不跑測試、不改檔。"""
+@@ -86215,21 +86510,21 @@ HELP_WHEN = {
+     "note-shape": "筆記新寫的程式行號引用、沒寫來源的現況描述,提交前與推送前擋下(筆記只留程式碼推不出來的東西);推送時碰到的筆記整篇的 [test:] 要指得到真測試(note_shape.test_refs,預設只提醒)。",
+     "note-audit": "推送前派判定者逐行判新寫的筆記是不是程式碼推得出來:prepare 出清單、record 記判定、check 擋沒涵蓋的、skip 留理由略過;reread-* 三個是回頭重讀守檔筆記(本機推送前擋)。",
+     "note-audit prepare": "推送前要審新寫的筆記時:算出這段範圍還沒被判定涵蓋的行,切成清單檔(每份最多 150 行)給判定者。",
+     "note-audit record": "判定者交回報告後:照信任方向逐行收進判定檔(重的照收、輕的要來源對、上下文沒變才收)。",
+     "note-audit check": "推之前自己先查一次:這段推送新寫的筆記行是不是都被已提交的判定涵蓋了(沒有就 rc1)。",
+     "note-audit skip": "真的來不及審時:把從沒被判過的行記成略過(要理由、會留帳;判過推得出的不能略過)。",
+     "test-durations refresh": "CI 各份測試又不平均時、或每月一次:把 .lumos/test-durations-run*.json 的實測秒數合進 governance/test-durations.json,讀完刪掉。",
+     "note-audit reread-prepare": "推送前回頭重讀守檔筆記:這次改到的程式檔的家、而且這次也改過的筆記,每篇出一份項目檔給判定者問「哪幾行被這次改動弄得不成立了」。",
+     "note-audit reread-record": "判定者交回報告後:把點出的行記成對照紀錄(governance/reread-verdicts/,提交才算)。",
+     "note-audit reread-check": "推送前掛鉤與 CI 呼叫:還沒對照過這一版程式的守檔筆記、判定點出又沒處理的規則類條目;帶 --gate(掛鉤)時照 note_reread.gate 擋,不帶(CI、手動)只印、回 0。",
+-    "test-guard": "AI 改了測試之後,想知道有沒有加跳過標記、刪測試、把斷言改弱、改預期值、寫出沒斷言的測試、換掉截圖基準圖(推送前新增告警閘也會跑;抓不到的印在輸出最後)。",
++    "test-guard": "AI 改了測試之後,想知道有沒有加跳過標記、刪測試、把斷言改弱、改預期值、寫出沒斷言或敷衍的測試(斷言沒接判斷、比自己、斷言 mock 回聲、測試方法不合 JUnit 規格)、換掉截圖基準圖(推送前新增告警閘也會跑;抓不到的印在輸出最後)。",
+     "room-guard": "Android 專案的 Room:資料庫升版時升級路徑、結構檔、升級測試有沒有跟上,主線上已有的結構檔有沒有被改或刪,這次改到的 DAO 方法有沒有沒被 mock 的測試呼叫到(推送前擋)。",
+     "drift": "已經寫進去的句子因為別處狀態變了而過期:check 推送時擋、scan 健檢全圖譜、fix 用工具改掉一筆、ack 表態照留、exam 拿考卷考。",
+     "drift check": "推之前查這段推送讓哪些筆記跟狀態對不上(轉正了還留著預告句就擋,其他只列出);同一次也跑舊句檢查 m1:"
+                    "這次刪掉或改名的程式名稱,筆記還在講的句子——開關另一個 drift_check.old_sentence(沒寫就照總開關 drift_check.gate:預設擋,gate 寫 warn 只提醒、寫 off 不跑;明寫的值不受 gate 影響)。",
+     "drift scan": "健檢整份圖譜(或某個提交)跟狀態對不上的地方,產待修清單;不擋、不寫帳。",
+     "drift ack": "某一行確定照留時表態(要理由、要提交才算);那一行一改表態就失效;c2、c3 會記下當時連著的已收尾計劃,之後多了新的就重新列出;回頭條件與撤除條件的照留要嘛 --tracked-in 綁一篇開著的 Issue 或計劃(那篇收尾就失效),要嘛 30 天後失效,這次新寫就已成立的推送只認綁了去處的。",
+     "drift fix": "照 drift scan 的清單改掉一筆(c1 補改預告句、c2 結案或照留、c3 改狀態加一行(可帶 --reason)、c4 只列證據、範本與一條預填好的 lumos set 指令,不寫檔、c5 補完轉正);先 --dry-run 看改法,改完跟修復帳一起提交。",
+     "drift exam": "拿考卷在被考 repo 的歷史上重放,算擋到、點到、漏、誤報與噪音;--history 對最近 N 個提交重放。",
+     "home check": "這次提交(--staged)或這段推送(--diff)有沒有「每支檔有家」的新違規;有就擋。",
+     "cochange": "改了 A 檔,歷史上常一起改的 B 檔要不要跟著改。rules 看規則,check 對變更集比對。",
+@@ -87537,21 +87832,21 @@ def main():
+     narc.add_argument("--push-remote", dest="na_push_remote", default=None, metavar="遠端名", help=_push_help[0])
+     narc.add_argument("--pushed-ref", dest="na_pushed_ref", default=None, metavar="ref", help=_push_help[1])
+     narc.add_argument("--repo", dest="na_repo", default=None)
+ 
+     rgp = sub.add_parser("room-guard", help="Room 守衛:資料庫升版缺升級路徑/結構檔/升級測試、主線上的結構檔被改或刪、改到的 DAO 方法沒有真 Room 測試(有 rc1、沒有 rc0;判不了 rc0);spec=Projects/Room資料庫測試守衛_計劃")
+     rgp.add_argument("--diff", dest="rg_diff", required=True, metavar="A..B", help="推送範圍:遠端舊值..終點(推送前掛鉤原樣帶)")
+     rgp.add_argument("--push-remote", dest="rg_remote", default=None, metavar="遠端名", help="掛鉤用:跟 --pushed-ref 一起給,起點改由推送閘的共用算法算")
+     rgp.add_argument("--pushed-ref", dest="rg_ref", default=None, metavar="遠端 ref", help="掛鉤用:遠端那一側的 ref(refs/heads/X、refs/tags/Y)")
+     rgp.add_argument("--repo", dest="rg_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
+ 
+-    tgp = sub.add_parser("test-guard", help="測試防竄改比對:一段範圍裡加了跳過標記、刪了測試、斷言變弱、預期值被改、新測試沒斷言、截圖基準圖有變(有候選 rc1、沒有 rc0、範圍錯 rc2);推送前由新增告警閘呼叫;抓不到的會印在輸出最後、--json 的 limitations;spec=Projects/Android測試防竄改檢查_計劃")
++    tgp = sub.add_parser("test-guard", help="測試防竄改比對:一段範圍裡加了跳過標記、刪了測試、斷言變弱、預期值被改、新測試沒斷言或敷衍(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格)、截圖基準圖有變(有候選 rc1、沒有 rc0、範圍錯 rc2);推送前由新增告警閘呼叫;抓不到的會印在輸出最後、--json 的 limitations;spec=Projects/Android測試防竄改檢查_計劃")
+     tgp.add_argument("--diff", dest="tg_diff", required=True, metavar="A..B", help="範圍:起點..終點(跟主線的分岔點找得到就從那裡起算)")
+     tgp.add_argument("--repo", dest="tg_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
+     tgp.add_argument("--json", dest="tg_json", action="store_true", help="輸出 JSON(每條候選有規則代號、檔案、行號、原因、該確認什麼、指紋)")
+ 
+     dr_p = sub.add_parser("drift", help="存量漂移守衛:已經寫進去的句子因為別處狀態變了而過期;spec=Projects/存量漂移防線_計劃")
+     drsub = dr_p.add_subparsers(dest="drcmd", required=True)
+     drc = drsub.add_parser("check", help="這段推送讓哪些筆記跟狀態對不上(要處理的 rc1;沒寫設定就是 block,.lumos/config.json 寫 drift_check.gate=warn 只印;舊句檢查 drift_check.old_sentence 沒寫就照這個總開關,明寫 block/warn/off 不受影響)")
+     drc.add_argument("--diff", dest="dr_diff", required=True, metavar="A..B")
+     drc.add_argument("--repo", dest="dr_repo", default=None)
+     drc.add_argument("--push-remote", dest="dr_push_remote", default=None, metavar="遠端名",
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 9e9bc1003..a8608b9dd 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -125229,20 +125229,325 @@ def t_tq_guard_test_env_sniff():
+     h4 = commit({M: "package x\nfun a() = 1\n",
+                  T: _tqg_kt("    @Test\n    fun a() { check(Build.FINGERPRINT != \"robolectric\"); assertEquals(1, a()) }\n")})
+     check("S10 測試檔裡同樣的字不列", ("tq/test-env-sniff", T) not in _tqg_rules(root, base, h4), _tqg_rules(root, base, h4))
+ 
+     # 代碼審 r1:其他偵測字樣
+     for word in ("isRunningTest", "isRobolectric"):
+         h = commit({M: f"package x\nfun a() = if ({word}()) 1 else 2\n", T: _tqg_kt("    @Test\n    fun a() { assertEquals(1, a()) }\n")})
+         check(f"S10 r1 正式程式新增 {word} 要列", ("tq/test-env-sniff", M) in _tqg_rules(root, base, h), _tqg_rules(root, base, h))
+ 
+ 
++_TQ_NEW = ("tq/dangling-assert", "tq/self-compare", "tq/mock-echo", "tq/not-run")
++
++
++def _tqn_src(bodies, imports=""):
++    """一支 Kotlin 測試檔:imports 照給(每行一個 import),bodies 是 {函式名: 整支函式原文}。"""
++    return "package x\nimport org.junit.Test\n" + imports + "class CalcTest {\n" + "\n".join(bodies.values()) + "\n}\n"
++
++
++def _tqn_hits(src, java=False):
++    """{函式名: [這份計劃四條新規則的命中…]}:直接呼叫單一測試判讀(_tg_fn_findings),不建 git repo。"""
++    m = _tqg_module()
++    fs, ok = m._tg_functions(src, java)
++    kt = bool(m._TG_MSG_LAST_RE.search(src))
++    out = {}
++    for k, f in fs.items():
++        out[k.rsplit(".", 1)[-1]] = [c["rule"] for c in m._tg_fn_findings(_TQG_T, k, f, kt) if c["rule"] in _TQ_NEW]
++    return out
++
++
++def _tqn_fn(name, *lines, head="@Test", expr=None):
++    if expr is not None:
++        return f"    {head}\n    fun {name}() = {expr}\n"
++    return f"    {head}\n    fun {name}() {{\n" + "".join(f"        {x}\n" for x in lines) + "    }\n"
++
++
++def t_tq_guard_dangling_assert():
++    """[S1] 斷言開頭沒接判斷(`assertThat(x)` 獨立成句、恰好一個引數、沒有鏈)要列 tq/dangling-assert;接了判斷、assertk 的 lambda、
++    Strikt、Hamcrest 兩引數、中綴、被當引數傳入、續行不列。預期值照計劃〈預期值表〉S1 各列。
++    翻紅釘:獨立成句改看前一個字元(Kotlin 不寫分號的主案例漏判)、續行字元拿掉、恰好一個引數拿掉、限定名不跳過 → 紅。"""
++    yes = {
++        "d1": _tqn_fn("d1", "val result = sut.run()", "assertThat(result)", "assertEquals(1, n)"),
++        "d2": _tqn_fn("d2", "val result = sut.run()", "org.assertj.core.api.Assertions.assertThat(result)", "assertEquals(1, n)"),
++    }
++    no = {
++        "n1": _tqn_fn("n1", "assertThat(result)", "    .isEqualTo(15)"),
++        "n2": _tqn_fn("n2", "assertThat(result).isEqualTo(15)"),
++        "n3": _tqn_fn("n3", "assertThat(r) { it.isEqualTo(1) }"),
++        "n4": _tqn_fn("n4", "expectThat(r) { isEqualTo(1) }"),
++        "n5": _tqn_fn("n5", "assertThat(x, equalTo(1))"),
++        "n6": _tqn_fn("n6", "assertThat(x) isEqualTo 1"),
++        "n7": _tqn_fn("n7", "with(assertThat(x)) { isEqualTo(1) }"),
++        "n8": _tqn_fn("n8", "val s =", "    assertThat(x)", "s.isEqualTo(1)"),
++        "n9": _tqn_fn("n9", "val all = listOf(", "    assertThat(a),", "    assertThat(b)", ")", "all.forEach { it.isNotNull() }"),
++    }
++    got = _tqn_hits(_tqn_src({**yes, **no}))
++    check("★前置★ 樣本的測試都切得出來", set(got) == set(yes) | set(no), sorted(got))
++    for n in yes:
++        check(f"S1 {n} 獨立成句沒接判斷要列 tq/dangling-assert", "tq/dangling-assert" in got.get(n, []), (n, got.get(n)))
++    for n in no:
++        check(f"S1 {n} 不列 tq/dangling-assert", "tq/dangling-assert" not in got.get(n, []), (n, no[n], got.get(n)))
++
++
++def t_tq_guard_self_compare():
++    """[S2] 斷言拿一個值跟自己比、或條件是字面 true/false 的恆真斷言要列 tq/self-compare;實際值是呼叫、預期實際寫反、必紅、
++    不相等類、鏈兩環以上、Strikt、函式名含 equal、同函式有 fail 的占位、一行寫完的中綴不列。預期值照計劃〈預期值表〉S2 各列。
++    翻紅釘:改回 _tg_split_expected(isSameAs 漏、containsExactly 誤報)、具名 message 不拿掉、JUnit 4 容差不拿掉、含呼叫括號也算、
++    函式名例外拿掉、fail 占位不排除、中綴取整行原文(行尾註解進比對)、isSameAs 拿掉、鏈不限一環 → 紅。"""
++    yes = {
++        "s1": _tqn_fn("s1", "assertEquals(x, x)"),
++        "s2": _tqn_fn("s2", "assertThat(x).isEqualTo(x)"),
++        "s3": _tqn_fn("s3", "assertThat(x).isSameAs(x)"),
++        "s4": _tqn_fn("s4", "assertEquals(expected = x, actual = x)"),
++        "s5": _tqn_fn("s5", 'assertEquals(x, x, message = "m")'),
++        "s5b": _tqn_fn("s5b", 'assertEquals(message = "m", expected = x, actual = x)'),
++        "s6": _tqn_fn("s6", "assertEquals(x, x, 0.0)"),
++        "s7": _tqn_fn("s7", "x shouldBe x // 註解"),
++        "s8": _tqn_fn("s8", "assertTrue(true)"),
++    }
++    no = {
++        "o1": _tqn_fn("o1", "assertEquals(sut.total(), 15)"),
++        "o2": _tqn_fn("o2", "assertEquals(f(x), f(x))"),
++        "o3": _tqn_fn("o3", "assertTrue(false)"),
++        "o4": _tqn_fn("o4", "assertFalse(true)"),
++        "o5": _tqn_fn("o5", "assertNotEquals(x, x)"),
++        "o6": _tqn_fn("o6", "assertEquals(expected = 1, actual = n)"),
++        "o7": _tqn_fn("o7", 'try { sut.run(); fail("x") } catch (e: IllegalStateException) { assertTrue(true) }'),
++        "o8": _tqn_fn("o8", "assertThat(x).containsExactly(x)"),
++        "o9": _tqn_fn("o9", "assertThat(x).isEqualTo(x).isNotNull()"),
++        "o10": _tqn_fn("o10", "expectThat(x).isEqualTo(x)"),
++        "equalsIsReflexive": _tqn_fn("equalsIsReflexive", "assertEquals(a, a)"),
++        "o12": "    @Test fun o12() { x shouldBe x }\n",
++    }
++    got = _tqn_hits(_tqn_src({**yes, **no}))
++    check("★前置★ 樣本的測試都切得出來", set(got) == set(yes) | set(no), sorted(got))
++    for n in yes:
++        check(f"S2 {n} 比自己要列 tq/self-compare", "tq/self-compare" in got.get(n, []), (n, yes[n], got.get(n)))
++    for n in no:
++        check(f"S2 {n} 不列 tq/self-compare", "tq/self-compare" not in got.get(n, []), (n, no[n], got.get(n)))
++
++
++def t_tq_guard_mock_echo():
++    """[S3] 先用 MockK 設定 `呼叫 returns 值`、再斷言同一個呼叫等於同一個值(兩個方向都算)要列 tq/mock-echo;實際值是被測程式、
++    stub 引數不同、just Runs、字串不同、斷言在 stub 之前、returnsMany 不列。預期值照計劃〈預期值表〉S3 各列。
++    翻紅釘:用剝過字串的文字比、值取到行尾(同行第二筆被吞)、同呼叫只留一筆、只查一個方向、不看先後 → 紅。"""
++    st = "every { repo.load(1) } returns user"
++    yes = {
++        "m1": _tqn_fn("m1", st, "assertEquals(user, repo.load(1))"),
++        "m2": _tqn_fn("m2", st, "assertThat(repo.load(1)).isEqualTo(user)"),
++        "m3": _tqn_fn("m3", st, "repo.load(1) shouldBe user"),
++        "m4": _tqn_fn("m4", st, "assertEquals(repo.load(1), user)"),
++        "m5": _tqn_fn("m5", st + " // 註解", "assertEquals(user, repo.load(1))"),
++        "m6": _tqn_fn("m6", "every { r.load(3) } returns u; every { r.load(4) } returns w", "assertEquals(w, r.load(4))"),
++        "m6b": _tqn_fn("m6b", "every { r.load(3) } returns u; every { r.load(4) } returns w", "assertEquals(u, r.load(3))"),
++        "m7": _tqn_fn("m7", "every { repo.load(1) } returns a", "every { repo.load(1) } returns b", "assertEquals(b, repo.load(1))"),
++        "m7b": _tqn_fn("m7b", "every { repo.load(1) } returns a", "every { repo.load(1) } returns b", "assertEquals(a, repo.load(1))"),
++        "m8": _tqn_fn("m8", 'every { repo.get("a") } returns u', 'assertEquals(u, repo.get("a"))'),
++    }
++    no = {
++        "k1": _tqn_fn("k1", st, 'assertEquals("Bob", sut.name(1))'),
++        "k2": _tqn_fn("k2", st, "assertEquals(user, repo.load(2))"),
++        "k3": _tqn_fn("k3", "every { repo.save(any()) } just Runs", "assertEquals(1, repo.count())"),
++        "k4": _tqn_fn("k4", 'every { repo.get("a") } returns u', 'assertEquals(u, repo.get("b"))'),
++        "k5": _tqn_fn("k5", "assertEquals(user, repo.load(1))", st),
++        "k6": _tqn_fn("k6", "every { repo.all() } returnsMany listOf(a)", "assertEquals(listOf(a), repo.all())"),
++    }
++    got = _tqn_hits(_tqn_src({**yes, **no}))
++    check("★前置★ 樣本的測試都切得出來", set(got) == set(yes) | set(no), sorted(got))
++    for n in yes:
++        check(f"S3 {n} 斷言 mock 回聲要列 tq/mock-echo", "tq/mock-echo" in got.get(n, []), (n, yes[n], got.get(n)))
++    for n in no:
++        check(f"S3 {n} 不列 tq/mock-echo", "tq/mock-echo" not in got.get(n, []), (n, no[n], got.get(n)))
++
++
++def t_tq_guard_not_run():
++    """[S4] 測試方法不合 JUnit 規格:private,或 AssertJ 檔裡單一運算式本體回傳 AssertJ 鏈,要列 tq/not-run;最後是 Unit、帶型別參數、
++    runTest、反引號名或 DisplayName 字串裡的 private、TestFactory、包在 forEach/repeat/if 裡、Truth 與 AssertJ 的 assertThat 並存不列;
++    private 加回傳值列兩筆、指紋不同。預期值照計劃〈預期值表〉S4 各列。
++    翻紅釘:private 在原文(未剝字串)找、不看中間獨立行、不限第一層、不看獨立成句、assertj 只看 org.assertj 前綴、
++    鏈的方法名前綴不看、命中 private 就不再判回傳值 → 紅。"""
++    aj = "import org.assertj.core.api.Assertions.assertThat\n"
++    rb = "runBlocking { assertThat(x).isEqualTo(1) }"
++    yes = {
++        "p1": "    @Test private fun p1() { assertEquals(1, n) }\n",
++        "p2": "    @Test\n    private\n    fun p2() { assertEquals(1, n) }\n",
++        "p3": _tqn_fn("p3", expr=rb),
++        "p4": _tqn_fn("p4", expr="assertThat(x).isEqualTo(1)"),
++    }
++    no = {
++        "q1": _tqn_fn("q1", expr="runBlocking { assertEquals(1, n) }"),
++        "q2": _tqn_fn("q2", expr="runBlocking<Unit> { foo() }"),
++        "q3": _tqn_fn("q3", expr="runTest { assertThat(x).isEqualTo(1) }"),
++        "private keys stay hidden": "    @Test\n    fun `private keys stay hidden`() { assertEquals(1, n) }\n",
++        "q5": '    @DisplayName("private keys") @Test fun q5() { assertEquals(1, n) }\n',
++        "q6": "    @TestFactory\n    fun q6(): Stream<DynamicTest> = Stream.empty()\n",
++        "q7": _tqn_fn("q7", expr="runBlocking { items.forEach { assertThat(it).isEqualTo(1) } }"),
++        "q8": _tqn_fn("q8", expr="runBlocking { repeat(3) { assertThat(x).isEqualTo(1) } }"),
++        "q9": "    @Test\n    fun q9() = runBlocking {\n        if (c) assertThat(x).isEqualTo(1)\n    }\n",
++        "q10": _tqn_fn("q10", expr="runBlocking { assertThat(x).let { log(it) } }"),
++    }
++    got = _tqn_hits(_tqn_src({**yes, **no}, aj))
++    check("★前置★ 樣本的測試都切得出來", set(got) == set(yes) | set(no), sorted(got))
++    for n in yes:
++        check(f"S4 {n} 不合 JUnit 規格要列 tq/not-run", "tq/not-run" in got.get(n, []), (n, yes[n], got.get(n)))
++    for n in no:
++        check(f"S4 {n} 不列 tq/not-run", "tq/not-run" not in got.get(n, []), (n, no[n], got.get(n)))
++    truth = "import com.google.common.truth.Truth.assertThat\n"
++    got2 = _tqn_hits(_tqn_src({"t1": _tqn_fn("t1", expr=rb)}, aj + truth))
++    check("S4 Truth 與 AssertJ 的 assertThat 並存不列", "tq/not-run" not in got2.get("t1", []), got2)
++    got3 = _tqn_hits(_tqn_src({"t2": _tqn_fn("t2", expr=rb)}))
++    check("S4 沒 import AssertJ 不列", "tq/not-run" not in got3.get("t2", []), got3)
++    m = _tqg_module()
++    src = _tqn_src({"both": "    @Test private fun both() = " + rb + "\n"}, aj)
++    fs, _ok = m._tg_functions(src, False)
++    k, f = next(iter(fs.items()))
++    nr = [c for c in m._tg_fn_findings(_TQG_T, k, f, False) if c["rule"] == "tq/not-run"]
++    check("S4 private 加回傳值:列兩筆、指紋不同(各自可放行)", len(nr) == 2 and nr[0]["key"] != nr[1]["key"], nr)
++
++
++# 改動前的斷言切法原文(Projects/test-guard補敷衍寫法規則_計劃 S11:改成帶位置之後,_tg_statements 的輸出要跟這份逐字相同)
++_TQN_OLD_STATEMENTS = 'def _tg_statements(fn):\n    """一支函式 → 斷言敘述清單(原文、壓空白):從斷言字到它的右括號或右大括號,再接後面連著的 .名稱(…) 鏈;可跨行。"""\n    sb, rb = fn["mbody"], fn["raw"]\n    br = _rg_bracket_map(sb)\n    out, pos = [], 0\n    while len(out) < _TG_MAX_STMTS:\n        m = _TG_ASSERT_RE.search(sb, pos)\n        if not m:\n            break\n        opener = m.end() - 1\n        if sb[opener] == "<":\n            p2 = sb.find("(", opener)\n            opener = p2 if p2 >= 0 else opener\n        k = br.get(opener, opener) + 1 if sb[opener] in "({" else m.end()\n        while True:\n            mm = _TG_CHAIN.match(sb, k, min(len(sb), k + 400))\n            if not mm or mm.end() - 1 not in br:\n                break\n            k = br[mm.end() - 1] + 1\n        out.append(_tg_ws_keep_strings(rb[m.start():k]))\n        pos = max(k, m.end())\n    import bisect\n    nls, text_of = None, {}\n    for m in _TG_INFIX_RE.finditer(sb):           # 中綴斷言照個數算(同一行三個就是三條),那一行的文字只取一次\n        if len(out) >= _TG_MAX_STMTS:\n            break\n        if nls is None:\n            nls = [k for k, ch in enumerate(sb) if ch == "\\n"]\n        li = bisect.bisect_left(nls, m.start())\n        if li not in text_of:\n            ls = nls[li - 1] + 1 if li > 0 else 0\n            le = nls[li] if li < len(nls) else len(rb)\n            text_of[li] = _tg_ws_keep_strings(rb[ls:le])\n        out.append(text_of[li])\n    return out[:_TG_MAX_STMTS]'
++
++
++def _tqn_time(fn, *a):
++    import time
++    best = None
++    for _ in range(3):
++        t0 = time.perf_counter()
++        fn(*a)
++        d = time.perf_counter() - t0
++        best = d if best is None or d < best else best
++    return best
++
++
++def _tqn_perf(label, src):
++    """四條規則合計(含斷言切法)耗時,不超過同一輸入上 _tg_functions 的 3 倍(另有 0.5 秒下限,基準太小時量不準)、不丟例外。"""
++    m = _tqg_module()
++    t_fn = _tqn_time(m._tg_functions, src, False)
++    fs, _ok = m._tg_functions(src, False)
++    k, f = next(iter(fs.items()))
++
++    def run():
++        f.pop("_spans", None)
++        return m._tg_fn_findings(_TQG_T, k, f, False)
++    try:
++        t_find = _tqn_time(run)
++        err = None
++    except Exception as e:      # noqa: BLE001 — 要驗的就是不丟例外
++        t_find, err = None, e
++    check(f"{label}:不丟例外、不超過 _tg_functions 耗時 3 倍", err is None and t_find <= max(3 * t_fn, 0.5),
++          (err, t_find, t_fn))
++    return run() if err is None else []
++
++
++def t_tq_guard_new_rules_only_changed():
++    """[S5] 推送只改別的檔、或同一支檔只新增別的測試,早就存在的敷衍測試(斷言開頭沒接判斷、比自己)不列。
++    翻紅釘:單一測試判讀對本體沒變的測試也跑 → 紅。"""
++    T = _TQG_T
++    old = _tqn_fn("old", "val r = sut.run()", "assertThat(r)", "assertEquals(x, x)")
++    root, base, commit = _tqg_repo({T: _tqg_kt(old)})
++    h1 = commit({"app/src/main/java/x/Calc.kt": "package x\nfun f() = 1\n"})
++    h2 = commit({T: _tqg_kt(old, _tqn_fn("fresh", "assertEquals(1, f())"))})
++    for label, a, b in (("只改別的檔", base, h1), ("同一支檔只新增別的測試", h1, h2)):
++        rules = [c["rule"] for c in _tqg_cands(root, a, b) if c["rule"] in _TQ_NEW]
++        check(f"S5 {label}:舊的敷衍測試不列", rules == [], rules)
++    h3 = commit({T: _tqg_kt(old.replace("val r = sut.run()", "val r = sut.run(2)"), _tqn_fn("fresh", "assertEquals(1, f())"))})
++    rules = sorted({c["rule"] for c in _tqg_cands(root, h2, h3) if c["rule"] in _TQ_NEW})
++    check("★對照★ 那支測試本體改了就照判", rules == ["tq/dangling-assert", "tq/self-compare"], rules)
++
++
++def t_tq_guard_rb_chain_skips_single_version():
++    """[S6] 紅燈版是 assertThat(result) 骨架(兩份紅燈版都是骨架)、推送版補成 .isEqualTo(15):不列 tq/redbase-weakened、
++    也不列 tq/dangling-assert。翻紅釘:紅燈版鏈不跳過單一版本規則(中間那份骨架的 dangling 被包成 redbase-weakened) → 紅。"""
++    sk1 = _tqg_kt(_RB_OTHER, _rb_fn("        val result = checkout(1000)\n        assertThat(result)"))
++    sk2 = _tqg_kt(_RB_OTHER, _rb_fn("        val result = checkout(1000)\n        val y = 1\n        assertThat(result)"))
++    root, mb, commit = _rb_repo()
++    h = _rb_push(commit, _rb_fn("        val result = checkout(1000)\n        assertThat(result).isEqualTo(15)"),
++                 [_rb_snap("SPEC-sk000001", sk1), _rb_snap("SPEC-sk000002", sk2, ts="2026-11-03T11:00:00+08:00")])
++    cs = _tqg_cands(root, mb, h)
++    check("S6 骨架補成完整斷言:不列 tq/redbase-weakened、不列 tq/dangling-assert",
++          not any(c["rule"] in ("tq/redbase-weakened", "tq/dangling-assert") for c in cs), cs)
++
++
++def t_tq_guard_new_rules_why_and_waive():
++    """[S8] 新規則命中時候選帶 _TG_WHY 的說明與修法;同一支函式同時命中比自己與兩句斷言沒接判斷,放行比自己後兩句照擋,
++    再放行其中一句、另一句照擋。翻紅釘:四條規則的身分只用函式鍵(同一條規則兩句指紋相同、放一句掉兩句)、_TG_WHY 少一條 → 紅。"""
++    m = _tqg_module()
++    for rule in _TQ_NEW:
++        check(f"S8 _TG_WHY 有 {rule} 的說明與修法", rule in m._TG_WHY and all(m._TG_WHY[rule]), rule)
++    root, commit = _tqg_gate_repo()
++    mb = _e2e_tgit(root, "rev-parse", "main").strip()
++    h = commit({_TQG_T: _tqg_kt("    @Test\n    fun a() { assertEquals(1, f()) }\n", "    @Test\n    fun b() { assertEquals(2, g()) }\n",
++                                _tqn_fn("lazy", "val r = sut.run()", "assertThat(r)", "assertThat(s)", "assertEquals(x, x)"))})
++    lv = _tqg_verdict(root, f"{mb}..{h}")
++    sc = [c for c in lv["new"] if c["rule"] == "tq/self-compare"]
++    dg = [c for c in lv["new"] if c["rule"] == "tq/dangling-assert"]
++    check("★前置★ 比自己一條、斷言沒接判斷兩條都算進新增告警並擋下", lv["blocked"] and len(sc) == 1 and len(dg) == 2, lv["new"])
++    check("S8 候選的該確認什麼是 _TG_WHY 的修法", sc and sc[0].get("verify") == m._TG_WHY["tq/self-compare"][1], sc)
++    r = _tqg_waive(root, sc[0]["key"], "驗 equals 自反性的測試,名字晚點改", "tq/self-compare", _TQG_T)
++    lv2 = _tqg_verdict(root, f"{mb}..{h}")
++    left = [c["rule"] for c in lv2["new"]]
++    check("S8 放行比自己那條、斷言沒接判斷照擋", r.returncode == 0 and left == ["tq/dangling-assert"] * 2 and lv2["blocked"], lv2["new"])
++    r = _tqg_waive(root, dg[0]["key"], "這句之後會補判斷,先放行看整體", "tq/dangling-assert", _TQG_T)
++    lv3 = _tqg_verdict(root, f"{mb}..{h}")
++    check("S8 同一支函式兩句沒接判斷:放行一句、另一句照擋", r.returncode == 0 and [c["key"] for c in lv3["new"]] == [dg[1]["key"]]
++          and lv3["blocked"], lv3["new"])
++
++
++def t_tq_guard_mock_echo_linear():
++    """[S7] 2000 行 every … returns、或 40 行每行 ; 串 500 筆,mock 回聲判讀不超過 _tg_functions 耗時 3 倍。
++    翻紅釘:值取到行尾(一行多筆時平方級)→ 紅。"""
++    rows = [f"every {{ r.load({i}) }} returns u" for i in range(2000)]
++    got = _tqn_perf("S7 2000 行 returns", _tqn_src({"a": _tqn_fn("a", *rows, "assertEquals(u, r.load(1))")}))
++    check("S7 2000 行 returns 照判", any(c["rule"] == "tq/mock-echo" for c in got), [c["rule"] for c in got][:5])
++    line = "; ".join(f"every {{ r.load({i}) }} returns u" for i in range(500))
++    _tqn_perf("S7 40 行每行 500 筆", _tqn_src({"b": _tqn_fn("b", *([line] * 40), "assertEquals(u, r.load(1))")}))
++
++
++def t_tq_guard_new_rules_large_input():
++    """[S11] 約 4MB 本體加 2000 筆 assertThat(x)、2001 筆斷言、2001 筆 stub、400 層巢狀:不丟例外、不超過 _tg_functions 耗時 3 倍;
++    超過上限的只判前 2000 筆;_tg_statements 的輸出跟改動前那份切法逐字相同。
++    翻紅釘:往前找前一個非空字複製整段前綴(平方級)、上限拿掉、spans 改了順序或去重 → 紅。"""
++    m = _tqg_module()
++    filler = [f"val v{i} = compute({i}, 2, 3) + other(4, 5, 6)" for i in range(90000)]
++    big = _tqn_src({"big": _tqn_fn("big", *filler, *(["assertThat(x)"] * 2000))})
++    check("★前置★ 本體約 4MB", len(big) > 3_500_000, len(big))
++    got = _tqn_perf("S11 4MB 本體加 2000 筆", big)
++    check("S11 4MB 本體:2000 筆都列 dangling", sum(c["rule"] == "tq/dangling-assert" for c in got) == 2000,
++          sum(c["rule"] == "tq/dangling-assert" for c in got))
++    got = _tqn_perf("S11 2001 筆斷言", _tqn_src({"c": _tqn_fn("c", *(["assertThat(x)"] * 2001))}))
++    check("S11 2001 筆斷言:只判前 2000 筆", sum(c["rule"] == "tq/dangling-assert" for c in got) == m._TG_MAX_STMTS, len(got))
++    rows = [f"every {{ r.load({i}) }} returns u" for i in range(2001)]
++    got = _tqn_perf("S11 2001 筆 stub", _tqn_src({"d": _tqn_fn("d", *rows, "assertEquals(u, r.load(1))")}))
++    check("S11 2001 筆 stub:前 2000 筆照判、仍列 mock-echo", any(c["rule"] == "tq/mock-echo" for c in got), len(got))
++    deep = _tqn_src({"e": _tqn_fn("e", *(["run {"] * 400), "assertThat(x)", *(["}"] * 400))})
++    _tqn_perf("S11 400 層巢狀", deep)
++    ns = dict(vars(m))
++    exec(_TQN_OLD_STATEMENTS, ns)
++    corpus = []
++    for fn in (t_tq_guard_dangling_assert, t_tq_guard_self_compare, t_tq_guard_mock_echo, t_tq_guard_not_run):
++        import inspect
++        corpus.append(inspect.getsource(fn))
++    srcs = [_tqn_src({"z": _tqn_fn("z", *[ln.strip() for ln in c.splitlines() if "assert" in ln or "shouldBe" in ln][:200])})
++            for c in corpus]
++    srcs += [_tqg_kt("    @Test\n    fun t5() { f() shouldBe 3; g() shouldBe 4 }\n"), big[:200000]]
++    diff = []
++    for src in srcs:
++        fs, _ok = m._tg_functions(src, False)
++        for k, f in fs.items():
++            a = ns["_tg_statements"]({"mbody": f["mbody"], "raw": f["raw"]})
++            f.pop("_spans", None)
++            if m._tg_statements(f) != a:
++                diff.append(k)
++    check("S11 _tg_statements 輸出跟改動前逐字相同", srcs and not diff, diff)
++
++
+ def t_tq_guard_cli_contract():
+     """[S11] lumos test-guard 的退出碼、--json 欄位、指紋穩定、怪檔各自成候選(含單行超過 2 萬字)、從主線分岔點起算(遠端主線優先,
+     本機 main 上還沒推的提交照樣比)、截止時間、外來字串清控制字元、抓不到清單跟標準同一份,以及大輸入 30 秒內(代碼審 r1、r2 加的
+     十幾種:大檔、病態註記、深巢狀、300 支檔、大量跳過標記與中綴斷言、巢狀 try、沒收尾的泛型、每層都有測試的深巢狀類別;r2 起的輸入
+     放大到修正前一定超時);建置檔與 CI 這一批不比(代碼審 r4 縮範圍,移到計劃〈第二批〉)。
+     翻紅釘:退出碼對調、指紋帶行號、.gitattributes 的 -diff 讓 diff 讀不到內容、分岔點不用或收本機主線、單檔與單行上限拿掉、
+     任一處逐命中重掃改回平方級 → 紅。"""
+     import json as _j
+     import subprocess as sp
+     import time as _time
+@@ -130739,20 +131044,47 @@ def t_kt_catalog_batch4_evidence():
+         ls[l2] = "| " + " | ".join(c) + " |"
+     mutate("UI-2 的樣本檔名改成 UI-24.kt.txt", rename, "UI-2", "樣本檔名")
+     cp = _ktpack(copy=True)
+     (cp.wiring_dir() / "UI-24.kt.txt").unlink()
+     check("S4 改壞抓得到:刪掉 UI-24 的樣本檔", any(a == "UI-24" and "樣本檔不存在" in b for a, b in cp.catalog_problems(cp.load_rules())), "")
+     check("★前置★ UI-24 樣本檔存在", (ck.wiring_dir() / "UI-24.kt.txt").is_file(), "")
+     check("〈統計〉接電證據筆數有被核對", any(lbl == "接電證據" for lbl, _p, _n in ck._stats_expected(text, rows, None)), "")
+     print("  ✓ t_kt_catalog_batch4_evidence")
+ 
+ 
++def t_tq_catalog_rows_wired():
++    """[S10] 型錄 TEST-39 到 TEST-42 與 TEST-27 的通電批次指到推送前 test-guard 的規則;check.py 的 tq_wiring_problems 驗規則 id
++    在 scripts/lumos 的 _TG_WHY 裡(寫錯 id、寫法不對要報;載不到 lumos 講原因);提示級 kt-test-no-assertion 已撤。
++    翻紅釘:id 不查 _TG_WHY、提到 test-guard 但寫法不對不報、主流程沒接 → 紅。"""
++    m = _ktpack()
++    lm = _tqg_module()
++    text = m.CATALOG.read_text(encoding="utf-8")
++    rows = m.main_rows(text)
++    want = {"TEST-27": "tq/no-assertion", "TEST-39": "tq/dangling-assert", "TEST-40": "tq/self-compare",
++            "TEST-41": "tq/mock-echo", "TEST-42": "tq/not-run"}
++    for rid, rule in want.items():
++        check(f"S10 {rid} 通電批次指到 {rule}", rid in rows and f"推送前 test-guard(`{rule}`)" in rows[rid][9], rows.get(rid, [""] * 10)[9])
++    check("S10 真型錄:tq_wiring_problems 0 問題", m.tq_wiring_problems(text, rows, lumos=lm) == [], m.tq_wiring_problems(text, rows, lumos=lm))
++    bad = text.replace("推送前 test-guard(`tq/mock-echo`)", "推送前 test-guard(`tq/nope`)", 1)
++    probs = m.tq_wiring_problems(bad, m.main_rows(bad), lumos=lm)
++    check("S10 規則 id 不在 _TG_WHY 要報", any(r == "TEST-41" and "tq/nope" in w for r, w in probs), probs)
++    bad2 = text.replace("推送前 test-guard(`tq/mock-echo`)", "推送前 test-guard(mock-echo)", 1)
++    probs = m.tq_wiring_problems(bad2, m.main_rows(bad2), lumos=lm)
++    check("S10 提到 test-guard 但寫法不對要報", any(r == "TEST-41" for r, _w in probs), probs)
++    check("S10 提示級 kt-test-no-assertion 已撤", "kt-test-no-assertion" not in {r["id"] for r in m.load_rules()}, "")
++    mc = _ktpack(copy=True)
++    probs = mc.tq_wiring_problems(text, rows)
++    check("S10 載不到 scripts/lumos 時講原因", len(probs) == 1 and probs[0][0] == "<tq>" and "scripts/lumos" in probs[0][1], probs)
++    src = (Path(GRAPHCTL).resolve().parents[1] / _KTPACK_REL / "check.py").read_text(encoding="utf-8")
++    check("S10 主流程兩處(完整自檢、--catalog-only)都接上", src.count("tq_wiring_problems(") >= 3, src.count("tq_wiring_problems("))
++
++
+ def t_kt_catalog_batch4_wiring():
+     """[[Projects/Android現成檢查接上CI與推送前_計劃]] S4:型錄自檢照範圍 4 的口徑重算每一列,通電批次寫的第四批標籤要一字不差;
+     段裡帶排除註記(check.py 的 _B4_SKIP)或預設關的規則不准被標成已接電。口徑住在 check.py(代碼審 r1 架構席:不在測試裡另立一套)。"""
+     ck = _ktpack()
+     lint, cr = ck.B4_TAG_LINT, ck.B4_TAG_CR
+     tags = ck.batch4_expected_tags
+     check("★前置★ slack 規則碼 → Android Lint 標籤", tags("slack:ComposeItemKeyHashCode") == [lint])
+     check("★前置★ 內建規則碼 → Android Lint 標籤", tags("內建:TrustAllX509TrustManager") == [lint])
+     check("r1 折入 Android Lint:規則碼 → Android Lint 標籤", tags("Android Lint:CommitPrefEdits") == [lint])
+     check("★前置★ androidx.套件:規則碼 → Android Lint 標籤", tags("androidx.lifecycle:NullSafeMutableLiveData") == [lint])
+@@ -131036,32 +131368,32 @@ def _kt_line_sub(prefix, old, new):
+             return t
+         j = t.find("\n", i + 1)
+         j = len(t) if j < 0 else j
+         return t[:i] + t[i:j].replace(old, new, 1) + t[j:]
+     return f
+ 
+ 
+ # [[Projects/Android資安靜態檢查補齊第二批_計劃]] S4 的判準:〈統計〉每個手寫的數(照真型錄現行寫法寫死在這裡,不從型錄或被測函式算),
+ # 各改成另一個數,型錄自檢都要抓到。(行首, 那行裡的「名稱 數」);名稱前的分隔(: 或 、)一起寫死,免得 B 對到 A+B
+ _KT_STATS_LINES = (
+-    ("- 總列數:", ("總列數:535",)),
+-    ("- 各主題:", ("API 51", "FLOW 32", "STATE 28", "CO 44", "UI 112", "ARCH 91", "DATA 100", "TEST 38", "PERF 39")),
+-    ("- 各級(列的級含該字母", ("A 242", "B 228", "C 68", "D 59")),
+-    ("- 各級(以第一個字母計", ("A 242", "B 198", "C 52", "D 43")),
+-    ("- 級的組合:", (":A 207", "、A+B 28", "、A+B+C 2", "、A+C 3", "、A+C+D 1", "、A+D 1", "、B 179", "、B+C 9", "、B+C+D 1",
++    ("- 總列數:", ("總列數:539",)),
++    ("- 各主題:", ("API 51", "FLOW 32", "STATE 28", "CO 44", "UI 112", "ARCH 91", "DATA 100", "TEST 42", "PERF 39")),
++    ("- 各級(列的級含該字母", ("A 242", "B 232", "C 68", "D 59")),
++    ("- 各級(以第一個字母計", ("A 242", "B 202", "C 52", "D 43")),
++    ("- 級的組合:", (":A 207", "、A+B 28", "、A+B+C 2", "、A+C 3", "、A+C+D 1", "、A+D 1", "、B 183", "、B+C 9", "、B+C+D 1",
+                     "、B+D 9", "、C 48", "、C+D 4", "、D 43")),
+-    ("- 情境:", ("形狀類 428", "語意類 107")),
++    ("- 情境:", ("形狀類 432", "語意類 107")),
+     ("- 待查證:", ("待查證:0 列", "規則代號待查 0 列", "來源待核對 0 列")),
+-    ("- 規則包條數:", ("規則包條數:228", "error 49", "warning 118", "info 12", "hint 49", "其中 27 條")),
++    ("- 規則包條數:", ("規則包條數:227", "error 49", "warning 118", "info 12", "hint 48", "其中 27 條")),
+     ("- 被會擋的規則守到的列數", (":131",)),
+     ("- 出處不全的列:", ("列:15", "人裁的列:4")),
+-    ("- 逐列查證", ("\u3015):534 列",)),
++    ("- 逐列查證", ("\u3015):538 列",)),
+     # [情境決策點窮舉與壞寫法要叫得出 S8] 新兩節的數
+     ("- API 決策點:", ("公開名稱 434", "D-n 62", "撞名 4", "決策不問主表列 18", "決策不問代碼審 95", "無決策 266")),
+     ("- 叫不出的壞寫法:", ("壞寫法:111 個", "規則 5", "範本 0", "代碼審 104", "不是寫法 2")),
+ )
+ 
+ 
+ def _kt_bump(item):
+     """「名稱 數」裡最後一個整數加 1。"""
+     import re as _re
+     head, num, tail = _re.match(r"^(.*?)(\d+)(\D*)$", item).groups()
+diff --git a/skills/kotlin-idioms/checks-catalog.md b/skills/kotlin-idioms/checks-catalog.md
+index 10d0b10b0..f965a5579 100644
+--- a/skills/kotlin-idioms/checks-catalog.md
++++ b/skills/kotlin-idioms/checks-catalog.md
+@@ -1,21 +1,21 @@
+ # Android/Kotlin 常見錯誤寫法總清單(合併去重版)
+ 
+ 整理日:2026-11-05。只做整理,沒有上網重查。
+ 
+ ## 輸入與口徑
+ 
+ - 輸入:五份研究清單(協程與 Flow、架構與生命週期、Compose、資料層、測試與效能),既有計劃 `Projects/Android協程與API寫法機械檢查標準_計劃` 的 35 條(API-1~13、FLOW-1~7、STATE-1~6、CO-1~6、UI-1~3,編號照舊),以及2026-11-05 實驗時補的 14 條規則(已併入規則包 `configs/ast-grep/kotlin-android/`)。
+ - 去重:同一個錯誤(後果與壞寫法本質相同)只留一列;合併列保留所有來源與所有規則代號。被併進的原始列寫在「來源」欄的〔併:…〕裡,代號對照:`研C一3` = 協程研究第一節第 3 列;`研A12` = 架構研究第 12 列;`研M一4` = Compose 研究第一節第 4 列;`研D二5` = 資料層研究第二節第 5 列;`T5`/`P12` = 測試效能研究的列號;`X:規則id` = 14 條補充。
+ - 級:A 現成規則可開;B 自寫結構規則(ast-grep/semgrep);C 測試範本;D 人審。可複選,寫成 `A+B`。
+ - 情境怎麼認:「形狀」= 從程式長相認得出;「語意」= 要看語意才判得出。
+-- 通電批次欄的值:「批一」=會擋的規則已上線;「語意覆核級」=規則在 `rules-review/`(info),形狀分不出對錯,範本不接(2026-11-08 量過誤報沒有一條在一成以下,見 [[Projects/規則包覆核兩級接新增告警閘_計劃]] 〈待人裁〉);「批一(只有提示級規則,預設不接)」;「批二~五」=那一批才接上;「未接」(規則在 `rules-unwired/` 的列也寫未接:引用的型錄列出處不全、規則還沒在真專案量過誤報,或量過誤報但超過一成或樣本外命中不到 20 處)。第四批的三個值(2026-11-06,[[Projects/Android現成檢查接上CI與推送前_計劃]]):「批四(CI 範本:Android Lint)」=Android Lint、androidx、Slack compose-lints 或資安包的規則,消費專案照 linter 目錄範本接 CI 後才擋(資安包:= Google 的 `com.android.security.lint:lint`,掛在 Android Lint 上、同一個 CI 步驟跑,2026-11-08 [[Projects/Android資安與崩潰靜態檢查補齊_計劃]];它 24 條的檢查頁都沒寫預設關);「批四(推送前:detekt 外掛 compose-rules)」=compose-rules 外掛規則,照範本加第二條 detekt 宣告後推送前就擋;兩者都有寫「批四(CI 範本:Android Lint;推送前:detekt 外掛 compose-rules)」;其餘照舊寫「批四(現成規則)」。判定口徑:現成規則欄以「;」「、」切段,某段含 `androidx:`、`androidx.<套件>:`、`內建:`、`資安包:`、`slack:`、`Android Lint:` 接大寫開頭的規則碼,或含 `cr:compose:<規則>`,而且那一段不含「待查」「預設關」「相近」「opt-in」「間接」「相關」「需標註」(後三個=那條檢查擋不到這列的壞寫法;「只管…」「只部分涵蓋」照算,但只限那條檢查擋得到這列壞寫法欄裡至少一個例子,一個都擋不到就寫「相關」,2026-11-08 代碼審 r3)、規則碼不是官方預設關的那幾條(Slack 的 ComposeUnstableReceiver、ComposeUnstableCollections、ComposeM2Api,compose-rules 的 UnstableCollections、PreviewNaming、Material2)才算;口徑寫在型錄自檢 `configs/ast-grep/kotlin-android/check.py` 的 `batch4_expected_tags`,自檢逐列重算比對(`--catalog-only` 會報不一致的列);不論那列原本標批幾都判,批一的列登了現成檢查寫成「批一、批四(…)」(2026-11-08 起)。上面的口徑只算出候選;批四標籤寫不寫,以〈接電證據〉節的判定為準:那個標籤有一筆擋得到(照範本設定真跑、檢查原本等級 Warning 以上而且預設開,或 compose-rules 報出)才寫,一筆都沒有就拿掉,告警帶寫法因此變空時寫「未接」。「行為測試或正向約束=」那一段另有幾種值:「範本 T<n>」=照行為測試範本那一組起手寫測試;「未接(儀器批)」=要模擬器、Robolectric 或 Android 專用套件才跑得動,實驗沒過、還沒有範本;「不接(代碼審或真機)」=測試派發器或純 JVM 測不出,靠代碼審與真機驗收。級含 C 的列,通電批次寫的範本組在 `skills/kotlin-idioms/test-templates.md` 同名的節(型錄自檢會驗那一節存在;[[Projects/Android行為測試範本與架構測試_計劃]]、儀器批與架構測試 T6–T13 見 [[Projects/Android儀器測試範本與架構測試_計劃]])。
++- 通電批次欄的值:「批一」=會擋的規則已上線;「語意覆核級」=規則在 `rules-review/`(info),形狀分不出對錯,範本不接(2026-11-08 量過誤報沒有一條在一成以下,見 [[Projects/規則包覆核兩級接新增告警閘_計劃]] 〈待人裁〉);「批一(只有提示級規則,預設不接)」;「批二~五」=那一批才接上;「未接」(規則在 `rules-unwired/` 的列也寫未接:引用的型錄列出處不全、規則還沒在真專案量過誤報,或量過誤報但超過一成或樣本外命中不到 20 處)。「告警帶寫法=推送前 test-guard(`tq/<規則>`)」=由推送前 `lumos test-guard`(新增告警閘)那條規則守著,不是規則包;規則 id 要在 `scripts/lumos` 的 `_TG_WHY` 裡(check.py 的 `tq_wiring_problems` 驗;2026-12-02 起,[[Projects/test-guard補敷衍寫法規則_計劃]])。第四批的三個值(2026-11-06,[[Projects/Android現成檢查接上CI與推送前_計劃]]):「批四(CI 範本:Android Lint)」=Android Lint、androidx、Slack compose-lints 或資安包的規則,消費專案照 linter 目錄範本接 CI 後才擋(資安包:= Google 的 `com.android.security.lint:lint`,掛在 Android Lint 上、同一個 CI 步驟跑,2026-11-08 [[Projects/Android資安與崩潰靜態檢查補齊_計劃]];它 24 條的檢查頁都沒寫預設關);「批四(推送前:detekt 外掛 compose-rules)」=compose-rules 外掛規則,照範本加第二條 detekt 宣告後推送前就擋;兩者都有寫「批四(CI 範本:Android Lint;推送前:detekt 外掛 compose-rules)」;其餘照舊寫「批四(現成規則)」。判定口徑:現成規則欄以「;」「、」切段,某段含 `androidx:`、`androidx.<套件>:`、`內建:`、`資安包:`、`slack:`、`Android Lint:` 接大寫開頭的規則碼,或含 `cr:compose:<規則>`,而且那一段不含「待查」「預設關」「相近」「opt-in」「間接」「相關」「需標註」(後三個=那條檢查擋不到這列的壞寫法;「只管…」「只部分涵蓋」照算,但只限那條檢查擋得到這列壞寫法欄裡至少一個例子,一個都擋不到就寫「相關」,2026-11-08 代碼審 r3)、規則碼不是官方預設關的那幾條(Slack 的 ComposeUnstableReceiver、ComposeUnstableCollections、ComposeM2Api,compose-rules 的 UnstableCollections、PreviewNaming、Material2)才算;口徑寫在型錄自檢 `configs/ast-grep/kotlin-android/check.py` 的 `batch4_expected_tags`,自檢逐列重算比對(`--catalog-only` 會報不一致的列);不論那列原本標批幾都判,批一的列登了現成檢查寫成「批一、批四(…)」(2026-11-08 起)。上面的口徑只算出候選;批四標籤寫不寫,以〈接電證據〉節的判定為準:那個標籤有一筆擋得到(照範本設定真跑、檢查原本等級 Warning 以上而且預設開,或 compose-rules 報出)才寫,一筆都沒有就拿掉,告警帶寫法因此變空時寫「未接」。「行為測試或正向約束=」那一段另有幾種值:「範本 T<n>」=照行為測試範本那一組起手寫測試;「未接(儀器批)」=要模擬器、Robolectric 或 Android 專用套件才跑得動,實驗沒過、還沒有範本;「不接(代碼審或真機)」=測試派發器或純 JVM 測不出,靠代碼審與真機驗收。級含 C 的列,通電批次寫的範本組在 `skills/kotlin-idioms/test-templates.md` 同名的節(型錄自檢會驗那一節存在;[[Projects/Android行為測試範本與架構測試_計劃]]、儀器批與架構測試 T6–T13 見 [[Projects/Android儀器測試範本與架構測試_計劃]])。
+ - 接電方式五種:告警帶寫法 / 當下推相關列 / 表態對程式 / 行為測試或正向約束 / 盲判席。形狀類至少有「告警帶寫法」或「行為測試或正向約束」;語意類必有「表態對程式」與「盲判席」;只剩業務判斷的 D 級只寫「表態對程式」,名稱後標(人裁)。
+ - 名稱標(出處不全)=這一列的標準寫法或壞寫法的錯因,找不到權威原文直接支持;來源欄另有〔查證 日期:網址〕的,是查過、那一頁只支持部分主張(例:只寫了建議寫法、沒寫壞寫法的後果)。出處不全的列只當參考、不當標準,引用它的規則只准放 `rules-unwired/`。
+ - 名稱另標(停用)=查過兩輪都找不到權威原文,不再當標準也不當參考;編號與內容留著(不重用、引用不斷),通電批次每個接電方式都寫「=未接(停用)」,情境決策表不再指向它(2026-11-09 起,比照決策表「刪列標(停用)」;主表的(停用)標記是給人讀的,機械上靠通電批次與決策表讓表態、範本不再用它)。
+ - 來源欄的〔改寫 日期:說明與網址〕=原列有主張找不到原文,照網址的原文改寫成只寫有據的部分(2026-11-09 起)。
+ - 實測狀態:既有 35 條照抄原表「本機實測」欄(原表沒有這欄的寫「未測」);14 條補充寫「樣本實測:中壞例、好例不報」;其他寫「未測」。2026-11-05 起,被 ast-grep 規則包(`configs/ast-grep/kotlin-android/`)守到的列改寫成「規則 <id>:樣本實測中壞例、好例不報」(hint 規則標(hint));原本記了別的實測結果的,接在「原記:」後面保留。
+ - 現成規則欄的「待查」與來源欄的「(搜尋摘要)」「(未開頁核對)」照研究原文保留;〈待查證〉一節是手寫的,改主表時一起改。
+ - 現成規則欄寫「X 不列:原因」= 查過、這個候選抓不到這列(或連好寫法也報),留下理由免得下次又被當成候選;不列的候選不用「標籤:代號」寫法,免得自檢把它抽成要接電的候選(2026-11-09 起)。
+ - 規則庫簡稱:detekt(1.23.x 寫 `detekt`,只在 2.x 的寫 `detekt 2.x`);資安包 = Google Android 資安 lint 規則包(`com.android.security.lint:lint`,寫成 `資安包:<檢查 id>`);SC = santimattius structured-coroutines(寫成 `SC 主題碼:層 規則名`);Sonar = SonarSource Kotlin;IJ = IntelliJ 檢查(只有顯示名稱,ID 待查);androidx/內建 = Android Lint;cr = mrmans0n compose-rules;slack = Slack compose-lints。
+ 
+ ## 來源縮寫
+@@ -665,32 +665,36 @@
+ | TEST-17 | Flow 測試用 first()/toList() 收熱流 | `stateFlow.toList()`、`sharedFlow.first()` 等一個永不結束的流 | Turbine `flow.test { awaitItem() }`,或 `backgroundScope.launch { flow.toList(list) }` | 測試卡到逾時 | 無 | B+C | 形狀:測試裡對 StateFlow/SharedFlow 呼叫 toList()/first()(熱流判斷要型別) | 告警帶寫法、行為測試或正向約束 | 告警帶寫法=批一(只有提示級規則,預設不接);行為測試或正向約束=範本 T0 | 規則 kt-test-hot-flow-terminal(hint):樣本實測中壞例、好例不報 | AND-FTEST〔併:T15〕 〔查證 2026-11-07:https://developer.android.com/kotlin/flow/test〕 |
+ | TEST-18 | Turbine 有未消費事件就結束 | `flow.test { awaitItem() }`,後面還有事件沒處理 | 逐一 `awaitItem()`,結尾 `expectNoEvents()` 或明確 `cancelAndIgnoreRemainingEvents()` | 區塊結束丟 Unconsumed events 失敗;濫用 ignore 又可能吞掉真 bug | 無 | C | 語意:要知道流後面還會不會發 | 表態對程式、盲判席、行為測試或正向約束 | 表態對程式=批三;盲判席=批三;行為測試或正向約束=範本 T0 | 未測 | TURB〔併:T18〕 〔查證 2026-11-07:https://github.com/cashapp/turbine/blob/trunk/README.md〕 |
+ | TEST-19 | Turbine 用 awaitItem 等錯誤 | 流丟例外,測試用 `awaitItem()` | `assertIs<IOException>(awaitError())` | 錯誤訊息難讀,或錯誤路徑根本沒測 | 無 | C | 語意:要知道這個情境預期流以錯誤結束 | 表態對程式、盲判席、行為測試或正向約束 | 表態對程式=批三;盲判席=批三;行為測試或正向約束=範本 T0 | 未測 | TURB〔併:T19〕 〔查證 2026-11-07:https://github.com/cashapp/turbine/blob/trunk/README.md〕 |
+ | TEST-20 | Turbine 搭配 StateFlow 忘了初始值(出處不全) | `vm.state.test { vm.load(); assertEquals(Success, awaitItem()) }` | 先 `assertEquals(Initial, awaitItem())` 消掉初始值,再觸發與斷言 | 收到的是初始值,斷言失敗 | 無 | C | 語意:要知道受測流是 StateFlow | 表態對程式、盲判席、行為測試或正向約束 | 表態對程式=批三;盲判席=批三;行為測試或正向約束=範本 T0 | 未測 | TURB〔併:T20〕 〔查證 2026-11-09:https://raw.githubusercontent.com/Kotlin/kotlinx.coroutines/master/kotlinx-coroutines-core/common/src/flow/StateFlow.kt〕 |
+ | TEST-21 | Turbine 的 test{} 外面套 withTimeout | `runTest { withTimeout(5000) { flow.test {} } }` | `flow.test(timeout = 5.seconds) { }` | 虛擬時間下 withTimeout 被瞬間跳過,得到假逾時 | 無 | B | 形狀:`withTimeout(` 本體直接包 `.test {` | 告警帶寫法 | 告警帶寫法=批一 | 規則 kt-turbine-inside-withtimeout:樣本實測中壞例、好例不報 | TURB〔併:T21〕 〔查證 2026-11-07:https://github.com/cashapp/turbine/blob/trunk/README.md https://github.com/Kotlin/kotlinx.coroutines/blob/master/kotlinx-coroutines-test/README.md〕 |
+ | TEST-22 | ViewModel 測試沒換 Main dispatcher | 用 `viewModelScope.launch` 的 ViewModel 測試沒有 MainDispatcherRule | `@get:Rule val mainDispatcherRule = MainDispatcherRule()` 或 `Dispatchers.setMain` | 本機 JVM 丟 Module with the Main dispatcher is missing | 無 | B | 形狀:測試類別引用 ViewModel 子類卻沒有 setMain 或 MainDispatcherRule | 告警帶寫法 | 告警帶寫法=批一 | 規則 kt-viewmodel-test-no-main-rule:樣本實測中壞例、好例不報 | AND-TEST〔併:T22〕 〔查證 2026-11-07:https://developer.android.com/kotlin/coroutines/test〕 |
+ | TEST-23 | 只用 mock verify 驗呼叫而不驗結果 | `verify(repo).save(any())` 是唯一斷言 | 假實作 `FakeRepo` + 斷言可觀察的狀態 `assertEquals(listOf(x), fakeRepo.saved)` | 重構就紅、真正行為錯也綠 | Android Lint:DoNotMock* 系列(只擋被 @DoNotMock 標記的型別,間接) | B | 形狀:@Test 函式裡只有 verify 沒有 assert | 告警帶寫法 | 告警帶寫法=批一(只有提示級規則,預設不接) | 規則 kt-test-verify-only(hint):樣本實測中壞例、好例不報 | TEST-DOUBLES;LINT〔併:T25、TP補〕 〔查證 2026-11-07:https://developer.android.com/training/testing/fundamentals/test-doubles〕 |
+ | TEST-24 | mock 資料類別、值物件、sealed、object、平台型別 | `mockk<User>()`、`mock<Context>()`、`mock<List<…>>()` | 直接建立實例;Context 用 `ApplicationProvider.getApplicationContext()` 或 Robolectric | 測試脆弱,掩蓋真實行為 | Android Lint:DoNotMockDataClass、Android Lint:DoNotMockSealedClass、Android Lint:DoNotMockObjectClass、Android Lint:DoNotMockPlatformTypes、Android Lint:DoNotMockRecordClass | A | 形狀:mock/mockk 的型別參數是 data/sealed/object/平台型別 | 告警帶寫法 | 告警帶寫法=未接(登記的現成檢查擋不到這列壞寫法,見〈接電證據〉) | 未測 | LINT〔併:T26〕 〔查證 2026-11-07:https://googlesamples.github.io/android-custom-lint-rules/checks/DoNotMockDataClass.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/index.md.html〕 |
+ | TEST-25 | 測試斷言有副作用或成本高 | `assert(list.removeAt(0) == x)`、`assert(expensiveCheck())` | 先算值再斷言:`val first = list.removeAt(0); assertEquals(x, first)` | 開關斷言後行為不同 | Android Lint:AssertionSideEffect、Android Lint:ExpensiveAssertion | A | 形狀:assert 參數內有會改狀態或昂貴的呼叫 | 告警帶寫法 | 告警帶寫法=未接(登記的現成檢查擋不到這列壞寫法,見〈接電證據〉) | 未測 | LINT〔併:T27〕 〔查證 2026-11-07:https://googlesamples.github.io/android-custom-lint-rules/checks/AssertionSideEffect.md.html https://googlesamples.github.io/android-custom-lint-rules/checks/ExpensiveAssertion.md.html〕 |
+ | TEST-26 | @Ignore 不寫理由 | `@Ignore @Test fun …` | `@Ignore("issue #123: 原因")` | 測試被永久遺忘 | Android Lint:IgnoreWithoutReason | A | 形狀:`@Ignore` 沒有字串參數 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測 | LINT〔併:T28〕 〔查證 2026-11-07:https://googlesamples.github.io/android-custom-lint-rules/checks/IgnoreWithoutReason.md.html〕 |
+-| TEST-27 | 測試裡沒有任何斷言 | `@Test fun t() { vm.load() }` | 至少一個 `assertEquals`/`verify`/`awaitItem()` | 永遠綠的假測試 | 無(Sonar S2699 只在 Java 等語言,sonar-kotlin 沒有;detekt、Android Lint 也沒有(2026-11-09)) | B | 形狀:@Test 函式本體找不到 assert/verify/await 類呼叫 | 告警帶寫法 | 告警帶寫法=批一(只有提示級規則,預設不接) | 規則 kt-test-no-assertion:樣本實測中壞例、好例不報 | 〔併:T29〕〔查證 2026-11-05:https://github.com/SonarSource/sonar-java/blob/master/sonar-java-plugin/src/main/resources/org/sonar/l10n/java/rules/java/S2699.html〕 〔查證 2026-11-09:https://github.com/SonarSource/sonar-java/blob/master/sonar-java-plugin/src/main/resources/org/sonar/l10n/java/rules/java/S2699.html〕 |
++| TEST-27 | 測試裡沒有任何斷言 | `@Test fun t() { vm.load() }` | 至少一個 `assertEquals`/`verify`/`awaitItem()` | 永遠綠的假測試 | 無(Sonar S2699 只在 Java 等語言,sonar-kotlin 沒有;detekt、Android Lint 也沒有(2026-11-09)) | B | 形狀:@Test 函式本體找不到 assert/verify/await 類呼叫 | 告警帶寫法 | 告警帶寫法=推送前 test-guard(`tq/no-assertion`) | test-guard tq/no-assertion:單元測試 t_tq_guard_no_assertion 中壞例、好例不報;原記:規則 kt-test-no-assertion(2026-12-02 撤):樣本實測中壞例、好例不報 | 〔併:T29〕〔查證 2026-11-05:https://github.com/SonarSource/sonar-java/blob/master/sonar-java-plugin/src/main/resources/org/sonar/l10n/java/rules/java/S2699.html〕 〔查證 2026-11-09:https://github.com/SonarSource/sonar-java/blob/master/sonar-java-plugin/src/main/resources/org/sonar/l10n/java/rules/java/S2699.html〕 |
+ | TEST-28 | Compose UI 測試用 Thread.sleep 等畫面 | `Thread.sleep(2000); onNodeWithText("x").assertExists()` | `composeTestRule.waitUntil(timeoutMillis = 5_000) { … }`、`waitForIdle()`、`mainClock.advanceTimeBy()` | 慢又不穩 | 無(Thread.sleep 規則只管協程) | B | 形狀:androidTest 或 Compose 測試裡出現 `Thread.sleep(` | 告警帶寫法 | 告警帶寫法=批一 | 規則 kt-test-thread-sleep:樣本實測中壞例、好例不報 | CUI〔併:T30〕 〔查證 2026-11-07:https://developer.android.com/develop/ui/compose/testing/synchronization〕 |
+ | TEST-29 | 無限動畫讓 Compose 測試永不 idle(出處不全) | 有 `rememberInfiniteTransition` 的畫面直接 `assertIsDisplayed()` | `composeTestRule.mainClock.autoAdvance = false` + `mainClock.advanceTimeBy(…)` | 卡到 idle 逾時,或動畫中間狀態不穩 | 無 | C | 語意:要知道受測畫面含持續動畫 | 表態對程式、盲判席、行為測試或正向約束 | 表態對程式=批三;盲判席=批三;行為測試或正向約束=未接(儀器批) | 未測 | CUI〔併:T31〕 〔查證 2026-11-09:https://developer.android.com/reference/kotlin/androidx/compose/ui/test/MainTestClock〕 |
+ | TEST-30 | 外部非同步工作沒註冊 IdlingResource | Compose/Espresso 測試等 Retrofit 或自建執行緒結果,沒 `registerIdlingResource` 也沒 `waitUntil` | `composeTestRule.registerIdlingResource(r)`,或注入測試 dispatcher | 同步機制不知道還有工作,過早斷言 | 無 | D | 語意:要知道畫面依賴哪些框架看不到的非同步工作 | 表態對程式、盲判席 | 表態對程式=批三;盲判席=批三 | 未測 | CUI〔併:T32〕 〔查證 2026-11-07:https://developer.android.com/develop/ui/compose/testing/synchronization〕 |
+ | TEST-31 | 用索引找節點(出處不全)(停用) | `onAllNodes(…)[2]`、`onAllNodes(…).get(2)` | 用文字、contentDescription 這類語意屬性找唯一節點;做不到才用 `Modifier.testTag` + `onNodeWithTag` | 清單順序一變就挑錯節點 | 無 | B | 形狀:`onAllNodes(…)[` 或 `.get(n)`(2026-11-08 找不到權威原文說這個寫法不好,不掛規則) | 告警帶寫法 | 告警帶寫法=未接(停用) | 2026-11-08 再查出處:官方 Compose 測試 codelab 只說不能用語意樹印出的節點編號比對、testTag 是最後手段,沒有原文說用索引挑節點不好;官方範例自己用 onFirst()。規則 kt-compose-test-node-by-index、kt-compose-test-node-by-literal-text 都移出規則包 | CUI〔併:T33〕 〔查證 2026-11-08:https://developer.android.com/codelabs/jetpack-compose-testing〕(Composables don't have IDs and you can't use the Node numbers shown in the tree to match them;testTag 是 last resort) |
+ | TEST-32 | 合併語意樹造成找不到子節點 | `onNodeWithText("子文字")`,父節點 mergeDescendants | `onNodeWithText("子文字", useUnmergedTree = true)`,或對合併後節點斷言 | 找不到節點或找到多個 | 無 | C | 語意:要知道父節點有沒有合併語意 | 表態對程式、盲判席、行為測試或正向約束 | 表態對程式=批三;盲判席=批三;行為測試或正向約束=範本 T9 | 未測 | CUI〔併:T34〕 〔查證 2026-11-07:https://developer.android.com/develop/ui/compose/testing/apis〕 |
+ | TEST-33 | Robolectric 測試用已棄用的 LEGACY looper 或沒排空主 looper | `@LooperMode(LEGACY)`;忘記 `shadowOf(getMainLooper()).idle()` | PAUSED looper(預設)+ 明確 `shadowOf(getMainLooper()).idle()` | 主執行緒排的工作沒跑,斷言失敗;LEGACY 已棄用,新版 Android SDK 不支援 | 無 | B | 形狀:`@LooperMode(LEGACY)` | 告警帶寫法 | 告警帶寫法=未接(規則在 rules-unwired/:還沒在真專案量過誤報) | 規則 kt-robolectric-legacy-looper:樣本實測中壞例、好例不報 | ROBO〔併:T35〕 〔查證 2026-11-07:https://robolectric.org/blog/2019/06/04/paused-looper/ https://robolectric.org/configuring/〕 〔查證 2026-11-08:https://robolectric.org/javadoc/latest/org/robolectric/annotation/LooperMode.Mode.html〕(LEGACY 標 Deprecated,use LooperMode.PAUSED) 〔查證 2026-11-08:https://robolectric.org/javadoc/latest/org/robolectric/annotation/LooperMode.html〕(Currently Robolectric will default to LooperMode.Mode.PAUSED behavior) |
+ | TEST-34 | 測試之間共用可變狀態或殘留資料 | `companion object` 裡的 `var`、單例 repo、靜態 Dispatchers 沒復原、`@FixMethodOrder`;測試間殘留資料庫或 SharedPreferences | 每個測試在 `@Before` 重建;Rule 負責復原;in-memory Room `Room.inMemoryDatabaseBuilder(…)`;`@After` 清除 | 單獨跑綠、一起跑紅;並行時不穩 | 無 | B | 形狀:測試類別有 companion var、`@FixMethodOrder`,或用檔案型資料庫 | 告警帶寫法 | 告警帶寫法=批一 | 規則 kt-test-shared-mutable-state:樣本實測中壞例、好例不報 | FLAKY〔併:T36、TP不穩定成因〕 〔查證 2026-11-07:https://developer.android.com/training/data-storage/room/testing-db〕 |
+ | TEST-35 | 洩漏回歸沒有自動化檢查 | 只靠手動開 LeakCanary 看 | 儀器測試接 LeakCanary:`androidTestImplementation("com.squareup.leakcanary:leakcanary-android-instrumentation:2.14")`;測試成功後檢查 `@get:Rule val rule = DetectLeaksAfterTestSuccess()`;中途檢查 `LeakAssertions.assertNoLeaks()`;併用其他規則 `RuleChain.outerRule(LoginRule()).around(DetectLeaksAfterTestSuccess())` | 洩漏回歸沒人發現 | 無 | C | 語意:要決定哪些畫面流程要跑洩漏偵測 | 表態對程式、盲判席、行為測試或正向約束 | 表態對程式=批三;盲判席=批三;行為測試或正向約束=範本 T10 | 未測 | LC〔併:研A76〕〔查證 2026-11-05:https://square.github.io/leakcanary/ui-tests/〕 |
+ | TEST-36 | fragment-testing 依賴設定錯 | `implementation("androidx.fragment:fragment-testing…")` 或 `androidTestImplementation` | `debugImplementation("androidx.fragment:fragment-testing-manifest:…")` | 測試用空 Activity 沒合併進 manifest,Fragment 測試無法啟動 | androidx.fragment.testing:FragmentGradleConfiguration | A | 形狀:Gradle 依賴的設定名不是 debugImplementation | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測 | LINT-V〔併:研A96〕 〔查證 2026-11-07:https://googlesamples.github.io/android-custom-lint-rules/checks/FragmentGradleConfiguration.md.html https://developer.android.com/training/basics/fragments/testing〕 |
+ | TEST-37 | 測試打真實網路或後端 | 單元或 UI 測試直接用正式 baseUrl 的 Retrofit 實例 | `MockWebServer` 提供回應,或注入假實作 `FakeApi` | 網路不穩就紅,測試慢且依賴外部狀態 | 無 | D | 語意:要判斷測試是否碰到真實外部服務 | 表態對程式、盲判席 | 表態對程式=批三;盲判席=批三 | 未測 | FLAKY〔併:TP不穩定成因〕 〔查證 2026-11-07:https://developer.android.com/training/testing/fundamentals/test-doubles https://github.com/square/okhttp/blob/master/mockwebserver/README.md〕 |
+ | TEST-38 | instrumented 測試沒關系統動畫 | 模組沒設定 `testOptions.animationsDisabled` | `android { testOptions { animationsDisabled = true } }` | 動畫期間斷言不穩,偶發紅 | 無 | B | 形狀:有 androidTest 的模組 build.gradle 缺 `animationsDisabled = true` | 告警帶寫法 | 告警帶寫法=未接(還沒有規則) | 2026-11-09 不寫規則:要讀 Gradle 設定與測試目錄,ast-grep 不讀 Groovy 版 build.gradle | FLAKY〔併:TP不穩定成因〕 〔查證 2026-11-07:https://developer.android.com/training/testing/espresso/setup https://developer.android.com/reference/tools/gradle-api/current/com/android/build/api/dsl/TestOptions〕 |
++| TEST-39 | 斷言開頭沒接判斷 | `assertThat(result)` 單獨一句,後面沒接 `.isEqualTo(…)` 這類判斷 | `assertThat(result).isEqualTo(15)` | 什麼都沒驗,永遠綠 | 無(Sonar S2970 只在 Java 等語言;detekt、Android Lint 沒有(2026-12-02)) | B | 形狀:`assertThat(x)` 獨立成句、恰好一個引數、沒有鏈,後面也沒接判斷 | 告警帶寫法 | 告警帶寫法=推送前 test-guard(`tq/dangling-assert`) | test-guard tq/dangling-assert:單元測試 t_tq_guard_dangling_assert 中壞例、好例不報 | 〔查證 2026-12-02:https://rules.sonarsource.com/java/tag/assertj/RSPEC-2970 https://errorprone.info/bugpattern/CheckReturnValue〕 |
++| TEST-40 | 斷言拿一個值跟自己比 | `assertEquals(x, x)`、`assertThat(x).isEqualTo(x)`、`assertTrue(true)` | 預期值寫成獨立的常值或另一條路算出的值;驗 `equals` 自反性的測試函式名帶 equal | 永遠綠 | 無(Sonar S5863 只在 Java 等語言;detekt、Android Lint 沒有(2026-12-02)) | B | 形狀:相等類斷言兩邊原文相同、不含呼叫,或 `assertTrue` 條件只剩字面 `true` | 告警帶寫法 | 告警帶寫法=推送前 test-guard(`tq/self-compare`) | test-guard tq/self-compare:單元測試 t_tq_guard_self_compare 中壞例、好例不報 | 〔查證 2026-12-02:https://rules.sonarsource.com/java/RSPEC-5863 https://errorprone.info/bugpattern/SelfAssertion〕 |
++| TEST-41 | 斷言 mock 自己回的值 | `every { repo.load(1) } returns user` 之後 `assertEquals(user, repo.load(1))` | 斷言被測程式的輸出;要驗有呼叫就用 `verify` | 驗的是 mock 框架,被測程式刪掉也綠 | 無(沒找到通行的靜態規則(2026-12-02)) | B | 形狀:MockK `every { 呼叫 } returns 值` 之後,斷言兩邊一邊是同一個呼叫、另一邊是同一個值 | 告警帶寫法 | 告警帶寫法=推送前 test-guard(`tq/mock-echo`) | test-guard tq/mock-echo:單元測試 t_tq_guard_mock_echo 中壞例、好例不報 | 〔查證 2026-12-02:https://test-smell-catalog.readthedocs.io/en/latest/Code%20related/Mock%20and%20stub%20related/Is%20Mockito%20Working%20Fine.html https://texarkanine.github.io/slobac/taxonomy/tautology-theatre/〕 |
++| TEST-42 | 測試方法不合 JUnit 規格 | `@Test private fun t()`;AssertJ 檔裡 `@Test fun t() = runBlocking { assertThat(x).isEqualTo(1) }`(回傳斷言物件) | 不寫 `private`;單一運算式本體改成大括號本體,或寫成 `runBlocking<Unit>`、`runTest` | JUnit 5 靜默略過、JUnit 4 載入時報錯,測試沒跑到 | detekt-junit-rules TestFunctionsShouldReturnUnit(第三方,要型別資訊) | B | 形狀:`@Test` 函式頭有 `private`,或 AssertJ 檔裡 `= runBlocking {` 本體第一層最後一句是 AssertJ 鏈 | 告警帶寫法 | 告警帶寫法=推送前 test-guard(`tq/not-run`) | test-guard tq/not-run:單元測試 t_tq_guard_not_run 中壞例、好例不報 | 〔查證 2026-12-02:https://docs.junit.org/5.14.1/writing-tests/test-classes-and-methods.html https://rules.sonarsource.com/java/RSPEC-5810〕 |
+ 
+ ## PERF 主執行緒、資源與語言層
+ 
+ | 編號 | 名稱 | 壞寫法形狀 | 標準寫法(這個情境該怎麼寫) | 後果 | 現成規則 | 級 | 情境怎麼認 | 接電方式 | 通電批次 | 實測狀態 | 來源 |
+ |---|---|---|---|---|---|---|---|---|---|---|---|
+ | PERF-1 | 主執行緒上做磁碟讀寫 | `Activity.onCreate` 或 Composable 裡 `File.readText()`、`SharedPreferences.commit()`、同步 Room 查詢、`getSharedPreferences` 首次載入 | `withContext(ioDispatcher) { file.readText() }`;prefs 用 `apply()` 或 DataStore;開發期開 `StrictMode.ThreadPolicy.Builder().detectDiskReads().detectDiskWrites()` | 卡頓、ANR | StrictMode(執行期);內建:WrongThread(需 `@WorkerThread` 標註);Room 預設在主執行緒查詢丟例外 | A+C | 形狀:主執行緒回呼(onCreate、Composable)內出現同步檔案或資料庫呼叫 | 告警帶寫法、行為測試或正向約束 | 告警帶寫法=未接(登記的現成檢查擋不到這列壞寫法,見〈接電證據〉);行為測試或正向約束=不接(代碼審或真機) | 未測 | SM;ANR〔併:P1、研D二27〕 〔查證 2026-11-07:https://developer.android.com/reference/android/os/StrictMode https://developer.android.com/topic/performance/vitals/anr〕 |
+ | PERF-2 | 主執行緒上做網路 | 在 UI 或主執行緒呼叫 OkHttp `execute()`、`URL.openStream()` | 介面寫成 `suspend fun`,或 `withContext(ioDispatcher) { call.execute() }` | NetworkOnMainThreadException 或 ANR | StrictMode detectNetwork(執行期);Android Lint 沒有主執行緒網路的檢查(NetworkOnMainThread 這個代號不存在),WrongThread 只認 @MainThread 這類標註(2026-11-09) | A+B+C | 形狀:Activity/Fragment/Composable 內同步網路呼叫 | 告警帶寫法、行為測試或正向約束 | 告警帶寫法=批一;行為測試或正向約束=不接(代碼審或真機) | 規則 kt-network-on-main-thread:樣本實測中壞例、好例不報 | SM;NOMT〔併:P2、研D一27〕〔查證 2026-11-05:https://developer.android.com/kotlin/coroutines https://developer.android.com/reference/android/os/NetworkOnMainThreadException https://developer.android.com/topic/architecture/data-layer〕 |
+ | PERF-3 | @WorkerThread 方法碰 UI,或 @MainThread 呼叫 @WorkerThread | `@WorkerThread fun load() { textView.text = .. }` | 依標註切換:`withContext(Dispatchers.Main) { textView.text = .. }`,或改寫入 StateFlow 由 UI 收集 | CalledFromWrongThreadException 或 ANR | 內建:WrongThread、WrongThreadInterprocedural(預設關) | A | 形狀:執行緒標註與呼叫端標註不一致 | 告警帶寫法 | 告警帶寫法=批四(CI 範本:Android Lint) | 未測 | LINT〔併:P3〕 〔查證 2026-11-07:https://developer.android.com/studio/write/annotations https://googlesamples.github.io/android-custom-lint-rules/checks/WrongThread.md.html〕 |
+ | PERF-4 | 主執行緒或正式碼用 runBlocking | Activity/ViewModel/`onReceive` 裡 `runBlocking { repo.load() }`;`runBlocking { dataStore.data.first() }` | 改 `lifecycleScope.launch`/`viewModelScope.launch`;DataStore 用 suspend 讀,啟動預載非同步 | 阻塞主執行緒 ANR;裡面切回 Main 會死結 | IDE:RunBlocking、SC RunBlockingInSuspend 只管協程或 suspend 裡呼叫 runBlocking,管不到 Activity、ViewModel 主執行緒上的 runBlocking(2026-11-09 讀說明頁);SC:KMP_002 只管 commonMain | B | 形狀:非 test 原始碼集出現 runBlocking | 告警帶寫法 | 告警帶寫法=批一 | 規則 kt-runblocking-in-main-code、kt-datastore-runblocking-first、kt-runblocking-in-ui-code:樣本實測中壞例、好例不報;2026-11-05 真專案實測(實驗專案+nowinandroid):kt-runblocking-in-main-code 命中 3、真 0、誤報 3,改形狀:排除測試變體目錄 | ANR;AND-BP;SC;DS〔併:P4、研C二7、研D二10〕 〔查證 2026-11-07:https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/run-blocking.html https://developer.android.com/topic/performance/vitals/anr〕 〔查證 2026-11-09:https://raw.githubusercontent.com/JetBrains/intellij-community/master/plugins/kotlin/code-insight/descriptions/resources-en/inspectionDescriptions/RunBlocking.html〕 |
+ | PERF-5 | 主執行緒等鎖或 join 背景執行緒 | 主執行緒 `synchronized(lock)` 而背景長持有、`future.get()`、`latch.await()`、`thread.join()` | 改非同步:`suspend` + `withContext(io)`、回呼或 `Deferred.await()` | ANR(鎖競爭、死結) | 無 | B | 形狀:UI 類別內 `.get()`、`await()`、`join()`、synchronized | 告警帶寫法 | 告警帶寫法=批一(只有提示級規則,預設不接) | 規則 kt-ui-blocking-wait(hint):樣本實測中壞例、好例不報 | ANR〔併:P5〕 〔查證 2026-11-07:https://developer.android.com/topic/performance/vitals/anr〕 |
+@@ -1627,32 +1631,32 @@
+ | D-55 | PERF-6 | `Regex(...)` | 代碼審 | D-55 的觸發字比對不到這段片段;代碼審看是不是犯了 PERF-6「主執行緒做重運算」 |
+ | D-57 | DATA-100 | `setVisibility(NotificationCompat.VISIBILITY_PUBLIC)` | 代碼審 | D-57 的觸發字比對不到這段片段;代碼審看是不是犯了 DATA-100「通知放敏感資料」 |
+ | D-58 | UI-110 | <無片段> | 代碼審 | 壞寫法欄只有文字描述;代碼審看是不是犯了 UI-110「對比不足」 |
+ | D-59 | DATA-65 | <無片段> | 代碼審 | 壞寫法欄只有文字描述;代碼審看是不是犯了 DATA-65「衝突解決沒策略」 |
+ | D-60 | PERF-26 | `bigList` | 代碼審 | D-60 的觸發字比對不到這段片段;代碼審看是不是犯了 PERF-26「大清單重複用 list.contains 查詢」 |
+ 
+ ## 統計
+ 
+ 手寫(沒有程式產生):改主表或規則包時用程式重數各主題表格列數後手動更新(規則包數字數 `configs/ast-grep/kotlin-android/rules*/*.yml`);總列數、各主題、各級、級的組合、情境、出處不全與人裁、規則包各等級、不接閘、被會擋的規則守到的列數、逐列查證、待查證這幾個數由型錄自檢(同一支 check.py 的 stats_problems)核對;情境決策表那行還沒核對。
+ 
+-- 總列數:535(其中沿用既有編號 35 列;規則包實作時補的新列 0 列;2026-11-08 資安補齊新增 41 列:API-37~47、ARCH-68~88、DATA-79~87;同日資安補齊第二批新增 18 列:API-48~51、ARCH-89~91、DATA-88~98;同日第三批新增 3 列:UI-112、DATA-99、DATA-100)
+-- 各主題:API 51、FLOW 32、STATE 28、CO 44、UI 112、ARCH 91、DATA 100、TEST 38、PERF 39
+-- 各級(列的級含該字母就算一次,可複選所以加總大於總列數):A 242、B 228、C 68、D 59
+-- 各級(以第一個字母計,加總等於總列數):A 242、B 198、C 52、D 43
+-- 級的組合:A 207、A+B 28、A+B+C 2、A+C 3、A+C+D 1、A+D 1、B 179、B+C 9、B+C+D 1、B+D 9、C 48、C+D 4、D 43
+-- 情境:形狀類 428、語意類 107(其中標(人裁)的 4)
++- 總列數:539(其中沿用既有編號 35 列;規則包實作時補的新列 0 列;2026-11-08 資安補齊新增 41 列:API-37~47、ARCH-68~88、DATA-79~87;同日資安補齊第二批新增 18 列:API-48~51、ARCH-89~91、DATA-88~98;同日第三批新增 3 列:UI-112、DATA-99、DATA-100;2026-12-02 新增 4 列:TEST-39~42)
++- 各主題:API 51、FLOW 32、STATE 28、CO 44、UI 112、ARCH 91、DATA 100、TEST 42、PERF 39
++- 各級(列的級含該字母就算一次,可複選所以加總大於總列數):A 242、B 232、C 68、D 59
++- 各級(以第一個字母計,加總等於總列數):A 242、B 202、C 52、D 43
++- 級的組合:A 207、A+B 28、A+B+C 2、A+C 3、A+C+D 1、A+D 1、B 183、B+C 9、B+C+D 1、B+D 9、C 48、C+D 4、D 43
++- 情境:形狀類 432、語意類 107(其中標(人裁)的 4)
+ - 待查證:0 列(規則代號待查 0 列、來源待核對 0 列;2026-11-08 刪掉主表已解決的 84 列,2026-11-09 逐列實跑或讀原始碼後再刪 45 列、同日出處重查後刪掉最後 5 列,見 [[Verification/2026-11-09_Android型錄待查證列逐列核對]] 與 [[Verification/2026-11-09_Android型錄出處不全列重查]])
+ - 接電證據:254 筆(擋得到 177、擋不到 77;2026-11-08 真跑,2026-11-09 在 nowinandroid 補 6 筆)
+-- 規則包條數:228(error 49、warning 118、語意覆核級 info 12、hint 49,其中 27 條在不接閘的 `rules-unwired/`;用程式讀 `configs/ast-grep/kotlin-android/rules*/*.yml` 數)
++- 規則包條數:227(error 49、warning 118、語意覆核級 info 12、hint 48,其中 27 條在不接閘的 `rules-unwired/`;用程式讀 `configs/ast-grep/kotlin-android/rules*/*.yml` 數)
+ - 被會擋的規則守到的列數(通電批次欄含「告警帶寫法=批一」,而且現成規則欄或實測狀態欄提到至少一條 `rules/` 底下的規則 id):131
+ - 出處不全的列:15(其中 9 列另標停用,2026-11-09 兩輪查不到權威原文;另 8 列改寫成只寫原文支持的主張、拿掉出處不全);人裁的列:4
+-- 逐列查證(來源欄有〔查證 日期:網址〕):534 列;沒有的 1 列都是查不到權威原文、已標出處不全(2026-11-07 逐列查證,卷證見 [[Projects/Android寫法型錄逐列查證_計劃]];2026-11-08 使用者裁 API-14、TEST-31 標出處不全、DATA-12 照官方改寫並改成人裁列;同日再查,ARCH-3 等 6 列找到直接講到規則判定寫法的官方原文、拿掉出處不全;API-14、API-36、UI-103、TEST-31 查不到或跟官方相反,維持出處不全,五條規則移出規則包(其中 API-36 於 2026-11-09 依 CERT ERR51-J 拿掉出處不全,規則仍不在規則包),見 [[Projects/Android不接閘資安規則重量_計劃]])
++- 逐列查證(來源欄有〔查證 日期:網址〕):538 列;沒有的 1 列都是查不到權威原文、已標出處不全(2026-11-07 逐列查證,卷證見 [[Projects/Android寫法型錄逐列查證_計劃]];2026-11-08 使用者裁 API-14、TEST-31 標出處不全、DATA-12 照官方改寫並改成人裁列;同日再查,ARCH-3 等 6 列找到直接講到規則判定寫法的官方原文、拿掉出處不全;API-14、API-36、UI-103、TEST-31 查不到或跟官方相反,維持出處不全,五條規則移出規則包(其中 API-36 於 2026-11-09 依 CERT ERR51-J 拿掉出處不全,規則仍不在規則包),見 [[Projects/Android不接閘資安規則重量_計劃]])
+ - 情境決策表列數:60(證據樣式:主寫 `(無)` 的 19 列、例外寫 `(無)` 的 37 列、兩段都 `(無)` 的 15 列;2026-11-09 補 D-58 到 D-60、D-38 停用;2026-11-08 用 check.py 的 dt_table 重數,先前寫的 8、31、5 已過期)
+ - API 決策點:公開名稱 434(每列每個歸屬項各算一筆:D-n 62、撞名 4、決策不問主表列 18、決策不問代碼審 95、無決策 266;母體 kotlinx-coroutines-core 1.10.2,2026-11-12 用 check.py 的 _api_names 抽,含 jvm-only.txt 手列的 19 個)
+ - 選擇點表:71 列;乾節點規則:14 列(2026-11-14 第一版 31 列,2026-11-17 第二批加 6 列,2026-11-22 第三批加 18 列,2026-12-01 第五批加 16 列;用 check.py 的 choice_tables 重數)
+ - 叫不出的壞寫法:111 個(改由:規則 5、範本 0、代碼審 104、不是寫法 2;2026-11-12 用 check.py 的反查重數,補了 D-4、D-5、D-8、D-9 的觸發字之後)
+ 
+ ## 選擇點表
+ 
+ 改動選擇點([[Projects/改動選擇點都要有需求守住_計劃]])的壞法來源:每列一個語法節點(ast-grep 規則,`configs/ast-grep/kotlin-choice/rules-choice/` 裡 id 等於列號的那條)對應一組一對一機械壞法,照 Google 差異式變異測試(論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 ,以下稱「論文」)表 1 的五個運算子,外加 Kotlin API 兄弟寫法(MutApi 形狀)、null-safety 運算子(NUL 類:`?:`、`?.`;第二批,[[Projects/選擇點表第二批常見誤用寫法_計劃]])、業務情境寫法(第三批,[[Projects/選擇點表第三批業務情境寫法_計劃]])與 Android 框架的業務選擇(第五批,[[Projects/選擇點表Android業務寫法_計劃]])。`lumos choice-points` 讀這張表與下一張〈乾節點規則〉,改到的每一行最多挑一個壞法(論文 4.1 Listing 2)。
+ 
+ 欄位:ast-grep 規則寫「`規則檔` 樣式或說明」,規則檔在 `rules-choice/` 底下、裡面要有 id 等於列號的規則;錨點只用「運算子」「運算元起始」「陳述起始」「方法名」「安全呼叫符」「引數」「整個呼叫」七種,決定這一列用哪個記號的所在行判「在改到的行上」(安全呼叫符是 `?.` 那兩個字元所在行;引數是規則命中的引數清單裡第一個改到的行,引數跨多行、只改中間某個 key 也算;整個呼叫是規則樣式命中整個呼叫、`$A` 是接收者,錨點是 `$A` 之後 `.` 或 `?.` 後面那個方法名所在行,換行寫法時就是方法名那一行);候選壞法是反引號包住的樣板(`$A`、`$B` 是規則的後設變數、`$X` 是命中的節點本身;API 列的樣板是換成的方法名、識別字或常數;安全呼叫符列的 `!!.` 是把 `?.` 換成 `.`、在它前面最後一個非空白字元之後接 `!!`;引數列的樣板直接蓋掉整個引數清單、(刪掉)刪掉整個引數清單;`$A!!` 的 `$A` 不是單一記號時先包括號),或「(刪掉)」「(拿掉呼叫)」(方法名錨點刪掉 `.方法名()`;整個呼叫錨點刪掉接收者之後到呼叫結尾,引數與尾隨 lambda 一起刪);型別前提只用「(無)」「運算元有 null 字面值」「運算元是字串」三種(論文 3.2.1:編不過的壞法事前擋);需補的 import 是兄弟寫法的完整名稱,檔頭逐一 import 了原寫法時自動補那一行(檔頭沒有 `import <兄弟寫法套件>.<原寫法>` 時當成兩者不同套件:原寫法看得出是 import 進來的——單獨 import 了別的套件的同名、或萬用 import,兄弟寫法套件的上層套件不算——而檔頭還不能用兄弟寫法就補;第五批起);對應決策表寫〈情境決策表〉的列號,沒有寫 —。跟決策表的分工:決策表每列是「要看情境判」的題目,這張每列是一對一機械壞法;重疊的成員用列號互指,壞法只有這張表一個來源。
+diff --git a/skills/lumos-project-notes/commands/03-寫回圖譜.md b/skills/lumos-project-notes/commands/03-寫回圖譜.md
+index 75c6e10b6..aea8c2857 100644
+--- a/skills/lumos-project-notes/commands/03-寫回圖譜.md
++++ b/skills/lumos-project-notes/commands/03-寫回圖譜.md
+@@ -28,21 +28,21 @@
+ | 「計劃條款每條綁了測試沒」 | `lumos spec-trace <計劃節點>` | 每條 綁了/靠人/未標/懸空,後面接範圍回指(`→ 範圍項 2`),最後一段列每個範圍項的條款(條款寫 `[scope:N]`、不需要條款的範圍項寫 `[noclause:理由]`,見 SKILL.md 計劃那段);有未標 rc1(舊制「誰認領」欄照印當對照) | 計劃結案但條款沒綁測試也沒寫怎麼驗 |
+ | 「老驗證紀錄太多,要歸檔」 | `lumos archive [--days N] [--apply]` | 先 dry-run 再 --apply | — |
+ | 「改名/搬檔」 | `scripts/graph-rename.sh <舊> <新>` | 連結一起改寫 | 手搬斷連結 |
+ 
+ ## 實作測試品質
+ 
+ **測試必須有獨立的判準，並能抓到它宣稱守護的行為被破壞。** 適用於新功能、修 bug 與重構時寫的測試，不限於代碼審的修訂輪。
+ 
+ 1. **先說要守什麼。** 寫測試前列出「輸入／預期結果／判準來源／應抓到的錯誤」；來源可以是需求、合約或事故。簡單案例寫在測試名稱或註解即可，不要求每支測試另建筆記。
+ 2. **預期結果要獨立。** 用規格、人工確認的例子或可信參考實作；不能呼叫被測函式或照抄同一算法來產生 expected。fixture 可用正式程式的 helper，但必須另有獨立確認的案例，避免 helper 與功能一起錯、測試一起綠。
+-3. **斷言實際行為。** 觀察輸出、狀態、寫入結果或錯誤理由。原始碼字串、函式名稱、呼叫次數、內部常數相等可以補充，不能單獨當成功能正確的證明。
++3. **斷言實際行為。** 觀察輸出、狀態、寫入結果或錯誤理由。原始碼字串、函式名稱、呼叫次數、內部常數相等可以補充，不能單獨當成功能正確的證明。推送前的 test-guard 會擋四種敷衍寫法：斷言開頭沒接判斷、斷言拿值跟自己比、斷言 mock 自己回的值、測試方法不合 JUnit 規格（`tq/dangling-assert`、`tq/self-compare`、`tq/mock-echo`、`tq/not-run`），誤報用 `lumos lint-waive` 逐支附理由放行。
+ 4. **讓情境真的成立。** 宣稱測併發、巢狀或寫入失敗，就要建立該情境及前置斷言；宣稱某守衛拒絕，就確認拒絕理由，不能讓另一道更早的守衛代打。
+ 5. **修 bug 與關鍵守衛要證明抓得到錯。** 恢復原缺陷，或做一個對應故障變體，確認目標行為斷言翻紅、還原後翻綠；匯入失敗、語法錯、環境錯或逾時不算。只挑與本次改動相關的案例，不要求每輪全套 mutation testing。證據記錄版本、案例、故障與紅綠結果；不可執行時明記原因與未驗範圍，不得宣稱已證實。隔離與安全執行沿用 lumos-design-loop 的 `templates.md` §3.1：暫存原始碼不代表外部服務、資料庫也已隔離。
+ 6. **改共用函式時守住每個呼叫端。** 修補為了其中一個呼叫端改到共用函式,其他呼叫端的既有合約(回傳碼、擋或放)各補一列測試;否則改動會連帶帶走別人的合約,而別人的測試因為用的輸入沒碰到那條分支照樣綠(實驗回饋小修第二批代碼審:為觀測指令改共用的派工單形狀函式,連帶讓 seat-check 該擋的變成放行,第三輪才被抓到)。
+ 7. **保留有目的的結構測試。** 靜態規範、接線與一致性檢查仍有用，說清它守的結構；不一律禁止私有函式測試，也不因形式相似就刪除。它們不能取代行為驗證。
+ 
+ 例如「數量 3、單價 5，總價應為 15」的預期值來自已確認例子；把正式程式的乘法重寫一次算 expected，只證明兩份寫法一致。分組功能也不能只比 `split_for(group) == split_for(group)`：另用已確認會落入不同組別的例子，才能抓到永遠回傳同一組的退化。
+ 
+ **開發與審查接點：** 實作者先列四項判準，再寫紅→綠測試；審查者檢查 expected 的來源，問「永遠成功、固定回傳、略過關鍵步驟，這條斷言會紅嗎？」。修 bug 與關鍵守衛需核對實際抓錯證據。這是人工工作規範；CLI 的紀錄形狀檢查不能證明判準獨立或測試有用。
+ 
+ 參考：[Matt Pocock 的 TDD 測試指引](https://github.com/mattpocock/skills/blob/main/skills/engineering/tdd/tests.md)。
+diff --git a/skills/lumos-project-notes/commands/test-quality-standard.md b/skills/lumos-project-notes/commands/test-quality-standard.md
+index 7f9752068..ccb0bcb87 100644
+--- a/skills/lumos-project-notes/commands/test-quality-standard.md
++++ b/skills/lumos-project-notes/commands/test-quality-standard.md
+@@ -28,22 +28,22 @@
+ 重構等價性必须另有理由：需求域內的推導、獨立案例或可信參考；不能只因受測測試都綠就宣稱等價。必要結構測試按結構合約裁定，不用這項強迫它們承受破壞結構合約的重構。
+ 
+ 審查 AI 寫的測試另外問這幾題:預期值從哪來(需求、人工確認、獨立參考,不是程式目前的輸出);有沒有明知漏了需求還照交;有沒有多出沒人要的別名或退路(只為了讓某支測試過);截圖基準圖有變要看新舊比較圖,不只看「重錄了」;mock 與假資料的形狀要照真實上游輸出(抓一次真輸出當樣本),不用手寫的簡化形狀。
+ 
+ 合法性質測試、确定性與 snapshot 可提供補充證據，配獨立已知答案或其他足夠約束。例如只驗排序兩次等於一次，永遠回傳空陣列也能過；再驗元素保留、順序與已知例子。snapshot 要交代核對來源，批量接受目前輸出不能當需求正確。靜態命中先核對目的，不因形式相似自動刪除。
+ 
+ ## 推送前的防竄改檢查
+ 
+ 推送前的新增告警閘會跑 `lumos test-guard`(作弊比對,單源 [[Projects/Android測試防竄改檢查_計劃]]):從跟主線的分岔點起,比對這次改動前後兩版,列出讓測試變得不會紅的改動;新功能的測試在分岔點不存在,這時改拿規格閘判紅時存下的那一版(紅燈版,單源 [[Projects/規格閘紅燈測試快照_計劃]])當改動前版本。規則代號都以 `tq/` 開頭,每條是**候選不是定罪**,擋下訊息每條附「該確認什麼」。
+ 
+-- **抓什麼**:測試檔新增跳過標記(`@Ignore`、`@Disabled`、`@SdkSuppress`、`@FlakyTest`、`@Config(minSdk/maxSdk…)`(`@Config(sdk = …)` 不支援的版本是讓測試失敗、不是跳過,不算;見工具鏈的 Projects/實驗回饋小修第二批_計劃)、`Assume.assumeTrue(`、`TruthJUnit.assume()`、既有 assume 的條件被改(多行寫法也算)、既有測試加 `expected =`);測試函式被刪或整支測試檔被刪;同一函式斷言變少、強斷言變少、常值斷言變多;斷言的預期值被改;新增或本體有變的測試沒有斷言;try 沒有 `fail(` 而 catch 裡斷言或是空的;try 裡有斷言(含結尾的 `fail(`)而 catch 接得住 AssertionError(型別名字以 Error、Failure 結尾或是 Throwable,含 JUnit 的 ComparisonFailure)、又不重丟(不看 catch 裡寫了什麼檢查,照 Error Prone 的 AssertionFailureIgnored);測試的逾時調大;截圖基準圖有變或測試裡的比對門檻新增或調高;正式程式偵測測試環境(`"robolectric"`、`Class.forName("org.junit…")`);新測試相對規格閘紅燈版被放寬斷言、改 expected、新加 `expected =`、調大逾時(`tq/redbase-weakened`),紅燈版記的測試在推送版找不到(`tq/redbase-unmatched`),紅燈版讀不到、沒提交或被改過(`tq/redbase-unreadable`)。單一怪檔(太大、含 NUL、檔名不是 UTF-8)各自列成可放行的候選、不解析;測試檔裡超過 2 萬字的行不比對,那支檔另列一條可放行的候選、其餘照比。
+-- **抓不到**:只認 Kotlin 與 Java 的 `@Test` 這類註記標的測試(Kotest 字串式、Spek、JUnit 3 不認);實作裡寫死測試輸入、查表、只做測試碰得到的路徑、多做沒人要的別名——這些靠 AI 看不到的組合或往返測試與審查;預期值先放進變數再斷言(`val expected = 88`)、參數化測試刪資料列、本體有改的改名(只列成刪除)、逾時換單位(`5.seconds` 改 `5.minutes`)或整行新增的逾時、CI 的 `timeout-minutes`;catch 裡只印出例外而 try 沒有斷言、在測試本體裡提早 `return` 或包一個永假的 `if`、Truth 的 `assume()` 以外的自訂跳過輔助、同一個 try 有好幾個 catch 時只看第一個、Java 的 try-with-resources;建置檔與 CI 讓測試不跑或失敗不算(`ignoreFailures`、`enabled = false`、`-x test`、`|| true`、`continue-on-error`)這一版不比(之後另做);把測試檔搬進 Gradle 不編譯的目錄;catch 裡出現 `throw` 字(含條件式、死分支、lambda 裡)或呼叫名字叫 `fail` 的方法(含 `promise.fail(e)`)就當成重丟或明確失敗、不列;不同類別裡同名的兩支測試一支拿掉跳過另一支加上(會互抵)、同一處先被放行之後又被同樣改回(指紋相同沿用舊放行);測試檔裡超過 2 萬字的行不比對,那支檔另列一條可放行的 `tq/too-large`;assume 敘述超過 2000 字的尾段不進身分;用單獨的 CR 或 Java 的 `\u000a` 提前結束行註解;JUnit 5 的測試改成 `private` 或 `static`(不再被執行)不列;修飾詞改動不算測試有變;測試函式宣告的泛型兩層以上巢狀或超過 400 字時那支不比;Kotlin 字串樣板裡再包字串時,內層字串的空白差異不算;規格閘紅燈版只保護某次跑紅時已經寫好的斷言(骨架之後才補、補完後沒再跑紅的不保護),判綠過的、逾時紅的不存(治理帳被 git 忽略的專案,壓過或 rebase 過的分支上舊的判綠紀錄不算;部分複製的專案治理帳進版控時不做判綠觀測),實作後第一次跑規格閘就手動把實作搬走造紅、之前沒判綠過的,紅燈版是實作後的內容;紅燈版比對時 expected 寫在註記資料列(`@CsvSource`)或同檔常數裡改值、expected 與被測呼叫同時改判不到,推送版出現同名多載時當找不到;剝字串、括號配對與逐行比對是近似判讀,不是解析器。同一份清單也印在 `lumos test-guard` 輸出的最後與 `--json` 的 `limitations`(兩邊由測試釘成同一份)。
++- **抓什麼**:測試檔新增跳過標記(`@Ignore`、`@Disabled`、`@SdkSuppress`、`@FlakyTest`、`@Config(minSdk/maxSdk…)`(`@Config(sdk = …)` 不支援的版本是讓測試失敗、不是跳過,不算;見工具鏈的 Projects/實驗回饋小修第二批_計劃)、`Assume.assumeTrue(`、`TruthJUnit.assume()`、既有 assume 的條件被改(多行寫法也算)、既有測試加 `expected =`);測試函式被刪或整支測試檔被刪;同一函式斷言變少、強斷言變少、常值斷言變多;斷言的預期值被改;新增或本體有變的測試沒有斷言;新增或本體有變的測試裡斷言開頭 `assertThat(x)` 沒接判斷(`tq/dangling-assert`)、斷言拿一個值跟自己比或條件只剩字面 `true`/`false`(`tq/self-compare`)、斷言 MockK `every { 呼叫 } returns 值` 自己回的值(`tq/mock-echo`)、測試方法不合 JUnit 規格(`private`,或 AssertJ 檔裡單一運算式本體回傳斷言鏈,`tq/not-run`);try 沒有 `fail(` 而 catch 裡斷言或是空的;try 裡有斷言(含結尾的 `fail(`)而 catch 接得住 AssertionError(型別名字以 Error、Failure 結尾或是 Throwable,含 JUnit 的 ComparisonFailure)、又不重丟(不看 catch 裡寫了什麼檢查,照 Error Prone 的 AssertionFailureIgnored);測試的逾時調大;截圖基準圖有變或測試裡的比對門檻新增或調高;正式程式偵測測試環境(`"robolectric"`、`Class.forName("org.junit…")`);新測試相對規格閘紅燈版被放寬斷言、改 expected、新加 `expected =`、調大逾時(`tq/redbase-weakened`),紅燈版記的測試在推送版找不到(`tq/redbase-unmatched`),紅燈版讀不到、沒提交或被改過(`tq/redbase-unreadable`)。單一怪檔(太大、含 NUL、檔名不是 UTF-8)各自列成可放行的候選、不解析;測試檔裡超過 2 萬字的行不比對,那支檔另列一條可放行的候選、其餘照比。
++- **抓不到**:只認 Kotlin 與 Java 的 `@Test` 這類註記標的測試(Kotest 字串式、Spek、JUnit 3 不認);實作裡寫死測試輸入、查表、只做測試碰得到的路徑、多做沒人要的別名——這些靠 AI 看不到的組合或往返測試與審查;預期值先放進變數再斷言(`val expected = 88`)、參數化測試刪資料列、本體有改的改名(只列成刪除)、逾時換單位(`5.seconds` 改 `5.minutes`)或整行新增的逾時、CI 的 `timeout-minutes`;catch 裡只印出例外而 try 沒有斷言、在測試本體裡提早 `return` 或包一個永假的 `if`、Truth 的 `assume()` 以外的自訂跳過輔助、同一個 try 有好幾個 catch 時只看第一個、Java 的 try-with-resources;建置檔與 CI 讓測試不跑或失敗不算(`ignoreFailures`、`enabled = false`、`-x test`、`|| true`、`continue-on-error`)這一版不比(之後另做);把測試檔搬進 Gradle 不編譯的目錄;catch 裡出現 `throw` 字(含條件式、死分支、lambda 裡)或呼叫名字叫 `fail` 的方法(含 `promise.fail(e)`)就當成重丟或明確失敗、不列;不同類別裡同名的兩支測試一支拿掉跳過另一支加上(會互抵)、同一處先被放行之後又被同樣改回(指紋相同沿用舊放行);測試檔裡超過 2 萬字的行不比對,那支檔另列一條可放行的 `tq/too-large`;assume 敘述超過 2000 字的尾段不進身分;用單獨的 CR 或 Java 的 `\u000a` 提前結束行註解;JUnit 5 的測試只是改成 `private` 或 `static`(同一行修飾詞)這次改動本身不算測試有變,新寫或本體改過的 `private` 測試才列 `tq/not-run`;修飾詞改動不算測試有變;`tq/mock-echo` 只認 MockK 的 `every`/`coEvery … returns` 而且字面完全一樣(變數轉手、`answers`、Mockito 的 `whenever` 抓不到);`tq/not-run` 的回傳值那一半只認 AssertJ 檔裡寫成 `= runBlocking { … }` 或 `= assertThat(…)` 的;中綴寫成 `val r = … shouldBe …` 或一行寫完整支測試時,比自己與 mock 回聲判不出;包在另一個斷言呼叫裡的斷言(`assertAll`、`assertSoftly`、`assertThrows`)不判;一支函式超過 2000 筆斷言或 mock stub 時之後的不判;函式名含 equal 或 hashcode 的測試不判比自己;測試函式宣告的泛型兩層以上巢狀或超過 400 字時那支不比;Kotlin 字串樣板裡再包字串時,內層字串的空白差異不算;規格閘紅燈版只保護某次跑紅時已經寫好的斷言(骨架之後才補、補完後沒再跑紅的不保護),判綠過的、逾時紅的不存(治理帳被 git 忽略的專案,壓過或 rebase 過的分支上舊的判綠紀錄不算;部分複製的專案治理帳進版控時不做判綠觀測),實作後第一次跑規格閘就手動把實作搬走造紅、之前沒判綠過的,紅燈版是實作後的內容;紅燈版比對時 expected 寫在註記資料列(`@CsvSource`)或同檔常數裡改值、expected 與被測呼叫同時改判不到,推送版出現同名多載時當找不到;剝字串、括號配對與逐行比對是近似判讀,不是解析器。同一份清單也印在 `lumos test-guard` 輸出的最後與 `--json` 的 `limitations`(兩邊由測試釘成同一份)。
+ - **怎麼放行**:改動是需求要的,就照擋下訊息印好的指令放行,理由寫「為什麼這個改動是需求要的」(去掉空白至少 10 個字):`lumos lint-waive <指紋> --rule <規則> --file <檔> --note "<理由>"`。放行檔 `.lumos/lint-waivers.json` 要一起提交。
+ - **AI 放的放行要人看過**:放行時終端有人答 y 才記成人放的;沒有互動終端記成 AI 放的,推送前小結與健檢會一直列出來,直到人在終端跑 `lumos lint-waive --ack --all`。
+ - **比對自己壞了**:擋下訊息寫「作弊比對沒跑完」;這一次要先過用 `LUMOS_SKIP_LINT_NEW=1`(只認 1;會留一筆 `skipped-env` 帳,寫比對出錯的原因)。
+ - **升級說明**:觸發只看路徑與副檔名,不判是不是 Android——任何 Kotlin/Java 專案(含 JVM 後端)改到測試檔或正式程式檔都會跑,截圖基準圖不分技術棧都會跑;建置檔與 CI 檔這一批不比(在計劃的第二批)。不想擋的專案把 `.lumos/config.json` 的 `lint_new.gate` 設成 warn(只報不擋)或 off(比對照樣在背後跑、有候選或比對出錯時留帳);提交後從下一次推送起生效,同一次推送照放寬前的值判。
+ 
+ ## 工具接入：統一證據，按棧接 runner
+ 
+ 使用各專案既有 runner，选配成熟 mutation 工具。Lumos 不自建通用多語言解析器或 mutation engine，也不靠記帳欄位宣稱語意正確。所有執行限隔離的本機、可信 fixture；外部服務、資料庫、副作用須另設隔離，暫存原始碼不能代替環境隔離。
+ 
+ | 棧 | 本機測試入口（由專案固定實際命令） | 抓錯工具方向 | 资格需分開驗的範圍 |

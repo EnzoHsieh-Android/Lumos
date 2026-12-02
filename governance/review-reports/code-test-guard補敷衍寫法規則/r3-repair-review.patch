@@ -1,0 +1,250 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/test-guard補敷衍寫法規則_計劃.md b/docs/lumos-toolchain-knowledge/Projects/test-guard補敷衍寫法規則_計劃.md
+index c4d0e24f50f1e287ae850018f757174d74127f98..a573434d932914ba2ba8f4fd894d270944ca1fb7 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/test-guard補敷衍寫法規則_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/test-guard補敷衍寫法規則_計劃.md
+@@ -43,21 +43,21 @@ related:
+ - **敘述位置**:新增 `_tg_statement_spans(f)`(不在 fn 上存快取,`_tg_fn_cands` 切一次往下傳給 `_tg_fn_findings` 與斷言變弱比對)回 `[(敘述文字, 起, 迄)]`,起迄是在 `mbody`(剝過字串與註解的本體,位置與原文一一對應)裡的偏移;中綴斷言那一筆的起迄是它所在那一行。`_tg_statements` 改成取 spans 的文字,輸出逐字不變:順序(先非中綴、再中綴)、中綴同一行多個照個數重複、`_TG_MAX_STMTS` 截斷都照舊,其他呼叫端不動。一支函式只切一次。
+ - **獨立成句**:敘述起點(往前跳過 `識別字.` 這種限定名,例 `org.assertj.core.api.Assertions.`)所在那一行,起點之前只有空白,或同一行起點前最近的非空字是 `{` 或 `;`;而且起點之前最近的非空行(在 `mbody` 裡看)的最後一個非空字不是 `=`、`,`、`(`、`.`、`+`、`-`、`*`、`/`、`%`、`>`(含 `->`)、`<`、`&`、`|`、`:`、`?`,那一行也不以 `else` 結尾、不以 `if`、`for`、`while` 開頭;前一行以 lambda 箭頭 `->` 結尾時算獨立成句(本體第一句)。Kotlin 不寫分號,前一句以 `)`、`}`、識別字結尾都算獨立成句。
+ - **同一行**:從某個偏移到下一個換行字元之前;Kotlin 的中綴呼叫只能寫在同一行,換行後以識別字開頭的是新的敘述。
+ - **原文比對**:要比「兩段程式文字是否相同」時,一律從 `f["raw"]` 依同一組偏移取原文(保留字串內容),再用 `_tg_ws_keep_strings` 正規化字串外的空白;不用剝過字串的文字比(剝完 `repo.get("a")` 與 `repo.get("b")` 會一樣)。
+ - **候選身分**:四條新規則的身分是 `k + \x00 + 那一句的原文比對文字`,同一支函式裡同一句第 n 次出現給 `nth=n`(同 `tq/expected-changed` 的做法);`tq/not-run` 的判法①沒有「那一句」,身分固定是 `k + \x00 + private`,判法②用最後那一句;①②同時命中列兩筆、各自放行。不因「同函式有幾筆」而換身分寫法,放行指紋不會因為後來多一筆而失效。
+ 
+ | 寫法 | 規則 | 判法(照字面) |
+ |---|---|---|
+ | 斷言開頭沒接判斷 | `tq/dangling-assert` | 用 `_tg_statement_spans`:`_tg_call_parts` 拆出的呼叫名是 `assertThat` 或 `assertWithMessage(…).that`、**恰好 1 個引數**、鏈是空的;敘述**獨立成句**;右括號之後同一行下一個非空字不是 `.`、`?.`、`{`、`)`、`,`、也不是識別字(中綴),下一行起第一個非空字不是 `.`、`?.`、`?:`、`&&`、`\|\|`。`expectThat`、assertk 的 trailing lambda、Hamcrest 兩引數以上、`with(assertThat(x)) { … }`、`val s =` 換行 `assertThat(x)`、`listOf(` 裡逐行列的 `assertThat(a),` 一律不算 |
+ | 斷言比自己、零變數恆真 | `tq/self-compare` | ①用 `_tg_call_parts` 拆,不用 `_tg_split_expected`(它認不得 `isSameAs`、會切出 `containsExactly`、把具名 `message =` 當容差)。比的兩邊這樣取:呼叫名是 `assertEquals`、`assertSame`、`assertArrayEquals`、`assertContentEquals` 時,先拿掉具名 `message =` 參數,剩下的位置參數交給既有的 `_tg_split_first_arg` 判訊息與容差的位置(kotlin.test 與 JUnit 5 訊息在最後、JUnit 4 第一個字串是訊息、多出的數字是容差),取它切出的預期與實際;呼叫名是 `assertThat`、恰好 1 個引數、鏈**恰好一環**而且是 `isEqualTo`、`isSameAs`、`isSameInstanceAs` 帶 1 個引數時,比 `assertThat` 的引數與那一環的引數;中綴 `shouldBe` 那一行恰好一個 `shouldBe`、左右兩邊(在 `mbody` 裡取、去尾端空白後照〈原文比對〉)比對。兩邊去掉具名參數前綴 `expected =`、`actual =` 後原文比對相同,而且**不含呼叫括號**就列。函式名(不分大小寫)含 `equal` 或 `hashcode` 的測試不判①(同 SonarJava S5863 的例外:驗 `equals` 自反性要比自己)。`assertNotEquals`、`containsExactly…`、`expectThat`、鏈兩環以上(`.isEqualTo(x).isNotNull()`)不判。兩邊含 `++`、`--` 的不判(有副作用,兩次求值不同)。②`assertTrue` 的條件只剩字面 `true`(或以 `\|\| true` 結尾)、`assertFalse` 的條件只剩字面 `false`(或以 `&& false` 結尾、而且最外層沒有 `\|\|`:`a \|\| b && false` 等於 `a`);有訊息參數時條件的取法同 `_tg_const_stmt` 裡的 `cond`。同一支函式裡有 `fail(` 時②不算(占位寫法)。不用 `_tg_tautology`(它把 `assertTrue(false)` 這種必紅的也當恆真)、不用 `_tg_const_stmt` 的判斷結果(那是「實際值是常值」,會把預期實際寫反的正常斷言列進來) |
+-| 斷言 mock 自己回的值 | `tq/mock-echo` | 在 `mbody` 找 MockK `every {` 與 `coEvery {`,用 `_rg_bracket_map` 取對應的右大括號;右大括號後同一行接 `returns` 才算一筆 stub(`returnsMany` 取到的值帶著 `Many` 前綴,比不中任何斷言,不另外排除);大括號內是「呼叫」;`returns` 之後是「值」,值的終點是同一行裡第一個括號深度回到 0 的 `;`、獨立的字 `andThen`、或行尾,三者取最早,在 `mbody` 裡取後去尾端空白(`mbody` 已剝註解,行尾註解不進值),值裡括號沒配平(`returns listOf(` 換行)那筆不收;呼叫與值都照〈原文比對〉取文字。表是 `{呼叫: [(值, stub 起點)…]}`,同一個呼叫 stub 多次全收;一支函式最多收 `_TG_MAX_STMTS` 筆 stub,超過的那幾筆不收、已收的照判,不丟例外。斷言用 `_tg_statement_spans` 與 `_tg_call_parts` 取兩邊:`assertEquals(a, b)`、`assertSame(a, b)`(兩邊取法同 self-compare①)、`assertThat(a).isEqualTo(b)`、`assertThat(a).isSameAs(b)`、`a shouldBe b`;**兩個方向各查一次**:一邊是表裡的呼叫、另一邊等於那個呼叫在這句斷言起點之前的任一筆 stub 的值,就列。只查表,不兩兩比 |
++| 斷言 mock 自己回的值 | `tq/mock-echo` | 在 `mbody` 找 MockK `every {` 與 `coEvery {`,用 `_rg_bracket_map` 取對應的右大括號;右大括號後同一行接 `returns` 才算一筆 stub(`returnsMany` 取到的值帶著 `Many` 前綴,比不中任何斷言,不另外排除);大括號內是「呼叫」;`returns` 之後是「值」,值的終點是同一行裡第一個括號深度回到 0 的 `;`、獨立的字 `andThen`、或行尾,三者取最早,在 `mbody` 裡取後去尾端空白(`mbody` 已剝註解,行尾註解不進值),值的括號用 `_rg_bracket_map` 配對跳過(跨行時照配對,正規化後本來就比不中斷言);呼叫與值都照〈原文比對〉取文字。表是 `{呼叫: [(值, stub 起點)…]}`,同一個呼叫 stub 多次全收;一支函式最多收 `_TG_MAX_STMTS` 筆 stub,超過的那幾筆不收、已收的照判,不丟例外。斷言用 `_tg_statement_spans` 與 `_tg_call_parts` 取兩邊:`assertEquals(a, b)`、`assertSame(a, b)`(兩邊取法同 self-compare①)、`assertThat(a).isEqualTo(b)`、`assertThat(a).isSameAs(b)`、`a shouldBe b`;**兩個方向各查一次**:一邊是表裡的呼叫、另一邊等於那個呼叫在這句斷言起點之前的任一筆 stub 的值,就列。只查表,不兩兩比 |
+ | 測試方法不合 JUnit 規格 | `tq/not-run` | 只對註記 `@Test`、`@ParameterizedTest`、`@RepeatedTest`(`@TestFactory`、`@TestTemplate` 不判):①`head_s` 裡有獨立的修飾詞 `private`(Kotlin 與 Java);②Kotlin(`java` 為假)、`assertj` 為真、`sig` 以 `=runBlocking{` 或 `=assertThat(` 開頭(`runBlocking<Unit>`、`runTest`、其他包裝函式、有宣告回傳型別的都不判);`=assertThat(` 開頭時那整個運算式就是最後一句;`=runBlocking{` 開頭時,本體最後一句斷言敘述的起點,括號深度要等於 `runBlocking {` 大括號內第一層,而且**獨立成句**(`forEach {`、`repeat(3) {`、`if (c)` 裡的不算——它們回 Unit);那一句是 AssertJ 鏈(`assertThat(…)` 後接至少一個點號方法呼叫,方法名開頭是 `is`、`has`、`contains`、`starts`、`ends`、`matches`、`satisfies`、`extracting` 其中之一)、迄點之後只剩空白與 `}`。訊息寫「測試方法不合 JUnit 規格(private 或有回傳值):JUnit 5 會靜默略過、JUnit 4 載入時報錯」,不分 JUnit 版本 |
+ 
+ `_TG_WHY` 四條的修法各一句,照寫:`tq/dangling-assert`「在 `assertThat(x)` 後面接上真正的判斷,例如 `.isEqualTo(預期)`」;`tq/self-compare`「預期值改成獨立寫出的常值或另一條路算出的值;驗 `equals` 自反性的測試函式名帶 equal,或用 `lint-waive` 附理由放行」;`tq/mock-echo`「斷言被測程式的輸出,不要斷言 mock 自己回的值;要驗有呼叫就用 `verify`」;`tq/not-run`「拿掉 `private`;單一運算式本體改成大括號本體,或寫成 `runBlocking<Unit>`、`runTest`」。
+ 
+ ## 範圍
+ 
+ 1. 抽出 `_tg_fn_findings(path, k, f, kt)`,補四條規則(判法照〈用詞〉表),`_tg_fn_cands` 改呼叫它;`_tg_functions` 補三個新欄位、新增 `_tg_statement_spans`;新增 `_TG_SINGLE_VERSION_RULES`,`_tg_rb_chain` 照它跳過,而且呼叫 `_tg_fn_cands` 時帶參數不算單一版本規則(算完再丟是白算);`_TG_WHY` 補四條的說明與修法;四條規則都經 `_tg_cand` 產候選(身分照〈用詞〉),所以自動接上新增告警閘與 `lint-waive` 放行;`lumos test-guard` 的指令說明列舉規則的那兩處同步。[[Systems/test-guard]]
+ 2. `skills/lumos-project-notes/commands/test-quality-standard.md`〈推送前的防竄改檢查〉「抓什麼」那一條補上四條規則;`_TG_LIMITS` 與同一份文件「抓不到」那一句同步改寫:JUnit 5 測試只是改成 `private` 或 `static`(同一行修飾詞)這次改動本身仍不算測試有變,但新寫或本體改過的 `private` 測試會列 `tq/not-run`;補上四條規則的「抓不到」(見〈天花板〉),含「一支函式超過 `_TG_MAX_STMTS` 筆斷言或 mock stub 時,之後的不判(stub 超過的不收、已收的照判)」。`t_tq_guard_cli_contract` 釘住兩邊一致。[[Systems/test-guard]]
+ 3. 型錄 `skills/kotlin-idioms/checks-catalog.md`:〈TEST 測試〉補四列 TEST-39 到 TEST-42(對應四條規則;級 B、情境「形狀」、接電方式「告警帶寫法」;通電批次寫「告警帶寫法=推送前 test-guard(`tq/<規則>`)」(全篇只用這一種寫法);來源欄附〔查證 日期:網址〕與來源縮寫);TEST-27 的實測狀態欄改指 `tq/no-assertion`、通電批次改成同上寫法;〈輸入與口徑〉通電批次那一條補上這個新值的說明;撤掉提示級 ast-grep 規則 `kt-test-no-assertion`(在 `configs/ast-grep/kotlin-android/rules-hints/testing.yml`)與它的壞例、好例樣本——它是提示級、預設不接任何閘,撤掉不會少擋任何東西;〈統計〉手寫數字同步(總列數 535→539、TEST 38→42、逐列查證 534→538、規則包條數 228→227 與 hint 49→48、各級、級的組合、形狀類,以 check.py 重數為準),`scripts/test_lumos.py` 裡寫死這些數字的 `_KT_STATS_LINES` 同步改成新數字(動測試檔,照規矩先簽名)。`configs/ast-grep/kotlin-android/check.py` 新增一個獨立函式檢查:通電批次寫「推送前 test-guard(`tq/…`)」時,規則 id 要在 `scripts/lumos` 的 `_TG_WHY` 裡;它要借 `scripts/lumos`,所以照 check.py 既有慣例不放進 `catalog_problems`(複本測試沒有 `scripts/lumos`),仿 `api_decision_problems` 由主流程帶 `lumos=` 參數呼叫,載不到時照既有那條報原因;測試 `t_tq_catalog_rows_wired` 放在 `scripts/test_lumos.py`,用 `lumos=` 傳入真的模組。[[Systems/kotlin規則包]]
+ 4. 文件 [noclause:只改系統筆記與技能說明的措辭]:Systems/test-guard、Systems/kotlin規則包 補 WHY;`commands/03-寫回圖譜.md`〈實作測試品質〉提一句「推送前會擋這四種寫法,誤報用 lint-waive 逐支放行」。
+@@ -230,10 +230,11 @@ RETIRE-IF:四條新規則上線後,新增告警帳裡這四條 `lint-waive` 放
+ 
+ REVISIT:2027-03-31 上線滿約四個月讀各消費專案的新增告警帳:四條新規則各自的命中數、`lint-waive` 放行數與理由;抽 20 筆放行看誤報比例,其中「問題是早就存在的、這次只改了別行」(〈天花板〉第 10 條)佔幾筆,過半就改成「分岔點版同身分已有就不列」;同時看用自寫輔助函式而逐支放行的筆數,多到一個專案超過 10 支時評估重開「斷言輔助函式」的設計(要驗定義本體,不只比名稱)
+ 
+ ## 審計修正紀錄
+ 
+ - 2026-12-02 從 [[Projects/綁定測試敷衍寫法檢查_計劃]] 拆出(使用者裁定「拆兩份，A 先做」);判法帶入該計劃設計審 r1、r2 正確性與邊界席的實跑結果(中綴只看同一行、比自己不用 `_tg_tautology` 與 `_tg_const_stmt`、沒被跑只認 `runBlocking {` 與直接 `assertThat(` 且有 AssertJ import、private 在剝過字串的文字找並含中間獨立行、具名參數去前綴、紅燈版鏈讀常數跳過、mock 回聲配括號查表)。
+ - r1(2026-12-02,六席):33 條/blocking 13/判法照字面會誤判的集中在「獨立成句」、比自己借錯切法、mock 取值範圍;全折,見 governance/review-reports/test-guard補敷衍寫法規則/。
+ - 實作(2026-12-02):逐條改壞判法跑測試時,三道判斷沒有寫得出的輸入會讓它起作用(下一行開頭的 `)` `,`、中綴左右不含大括號與 val/var、`returns` 字界),拿掉;各道其餘判斷都有一個改壞會翻紅的預期值列。
+ - 實作(2026-12-02):S11 的 4MB 輸入抓到算行號每筆從頭數換行(5.9 秒對 `_tg_functions` 1.4 秒),改成每支函式記一次換行位置再二分查;S7、S11 的 3 倍門檻加 0.5 秒下限(基準太小時倍數量不準)。
+ - 實作(2026-12-02):新增告警閘報 mock 回聲與帶位置切法複雜度超標,拆成取值終點、建 stub 表、比對三段,快取判斷另包一層;行為不變,四條規則的測試照綠。
++- 代碼審 r2(2026-12-02):r1 修補加的「最外層有沒有 `||`」逐個往前數括號,長條件平方級(30000 個 `||` 要 5 秒),改用 `_rg_bracket_map` 跳過括號一遍掃完;字串裡的 `++` 不算副作用;取條件與取值終點改用共用小工具與配對表。
+diff --git a/scripts/lumos b/scripts/lumos
+index 0e283feff971a77c79f806fa52a2981e52fe3e3f..6b4bd4d9f74390818a7531e3630a4aaa0431efa1 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -56294,26 +56294,31 @@ def _tg_split_first_arg(name, args, kotlin_test):
+ 
+ def _tg_const_stmt(stmt, kotlin_test=False):
+     """斷言的實際值是常值或恆真 → True:assertTrue(true)、assertEquals(88, 88)、assertThat(3).isEqualTo(3)、
+     assertThat(true).isTrue()、assertTrue(1 == 1)、assertTrue(!false)、assertTrue(x || true)、assertFalse(x && false)。"""
+     name, args, chain = _tg_call_parts(stmt)
+     if not name:
+         return False
+     if name == "assertThat" and len(args) == 1 and chain and _lazy_re(_TG_CONST_PAT).fullmatch(args[0]):
+         return True
+     if name in _TG_FLIP and args:
+-        cond = args[0] if (kotlin_test or len(args) == 1 or not _lazy_re(_TG_LIT_PAT).fullmatch(args[0].strip())) else args[-1]
++        cond = _tg_flip_cond(args, kotlin_test)
+         return bool(_lazy_re(_TG_CONST_PAT).fullmatch(cond)) or _tg_tautology(cond, name)
+     sp = _tg_split_expected(stmt, kotlin_test)
+     return bool(sp and sp[2] and all(_lazy_re(_TG_CONST_PAT).fullmatch(a) for a in sp[2]))
+ 
+ 
++def _tg_flip_cond(args, kotlin_test):
++    """assertTrue/assertFalse 這類的條件參數:kotlin.test 與 JUnit 5 訊息在最後;JUnit 4 第一個是字串常值時那是訊息、條件在最後。"""
++    return args[0] if (kotlin_test or len(args) == 1 or not _lazy_re(_TG_LIT_PAT).fullmatch(args[0].strip())) else args[-1]
++
++
+ def _tg_tautology(cond, name):
+     """條件式是不是恆真(或 assertFalse 的恆假):只剩常值與運算子(1 == 1、!false),或最外層接 || true / && false。"""
+     bare = _lazy_re(_TG_LIT_PAT).sub('""', cond)
+     bare = re.sub(r"\b0[xX][0-9a-fA-F_]+[lLuU]*\b|\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?[lLfFdDuU]*\b", "0", bare)   # 1L、1.0f、0x10
+     if not re.search(r"[A-Za-z_]", re.sub(r"\b(?:true|false|null)\b", "", bare)):
+         return True
+     tail = r"\|\|\s*true" if name == "assertTrue" else r"&&\s*false" if name == "assertFalse" else None
+     return bool(tail and re.search(tail + r"\s*$", bare))
+ 
+ 
+@@ -56992,78 +56997,83 @@ def _tg_self_compare(f, kt, spans):
+     for text, a, b in spans:
+         if _tg_is_infix(f, a):
+             if a in seen:
+                 continue
+             seen.add(a)
+             sides = None if exempt else _tg_infix_sides(f, a, b)
+         else:
+             sides = None if exempt else _tg_eq_sides(text, kt)
+             name, args, _chain = _tg_call_parts(text)
+             if name in ("assertTrue", "assertFalse") and args and not has_fail:
+-                cond = args[0] if (kt or len(args) == 1 or not _lazy_re(_TG_LIT_PAT).fullmatch(args[0].strip())) else args[-1]
+-                if _tg_const_cond(_tg_ws_collapse(cond).strip(), name):
++                if _tg_const_cond(_tg_ws_collapse(_tg_flip_cond(args, kt)).strip(), name):
+                     out.append((text, a))
+                     continue
+-        if sides and sides[0] == sides[1] and _tg_no_call(sides[0]) and not re.search(r"\+\+|--", sides[0]):
++        if sides and sides[0] == sides[1] and _tg_no_call(sides[0]) and not re.search(r"\+\+|--", _lazy_re(_TG_LIT_PAT).sub('""', sides[0])):
+             out.append((text, a))
+     return out
+ 
+ 
+ def _tg_const_cond(c, name):
+-    """assertTrue 的條件恆真/assertFalse 的條件恆假(只認字面):整個條件就是 true/false,或最外層(括號深度 0)以 || true 結尾;
+-    && false 另要求最外層沒有 ||(a || b && false 等於 a,不恆假)。"""
++    """assertTrue 的條件恆真/assertFalse 的條件恆假(只認字面):整個條件就是 true/false,或以 || true / && false 結尾
++    (以它結尾就一定在最外層:在括號裡的話結尾會是右括號);&& false 另要求最外層沒有 ||(a || b && false 等於 a,不恆假)。
++    最外層用 _rg_bracket_map 跳過括號、一遍掃完(逐個 || 往前數括號是平方級,代碼審 r2 正確性席 C1)。"""
+     lit, op = ("true", r"\|\|") if name == "assertTrue" else ("false", "&&")
+     if c == lit:
+         return True
+-    m = re.search(op + r"\s*" + lit + r"\Z", c)     # 以它結尾就一定在最外層(在括號裡的話結尾會是右括號)
+-    if not m:
+-        return False
+-    return name == "assertTrue" or not any(c.startswith("||", i) and not _tg_depth(c, i) for i in range(m.start()))
+-
+-
+-def _tg_depth(c, pos):
+-    return sum(c[:pos].count(x) for x in "([{") - sum(c[:pos].count(x) for x in ")]}")
++    m = re.search(op + r"\s*" + lit + r"\Z", c)
++    if not m or name == "assertTrue":
++        return bool(m)
++    bare = _lazy_re(_TG_LIT_PAT).sub(lambda x: '"' + " " * (len(x.group(0)) - 2) + '"', c)   # 字串裡的括號與 || 不算,長度不變
++    br, i = _rg_bracket_map(bare), 0
++    while i < m.start():
++        if bare[i] in "([{":
++            i = br.get(i, len(bare)) + 1
++        elif bare.startswith("||", i):
++            return False
++        else:
++            i += 1
++    return True
+ 
+ 
+-def _tg_value_end(sb, i, nl):
+-    """returns 之後的值從 i 往後到同一行第一個深度 0 的 ;、獨立的 andThen 或行尾 → 終點;括號沒配平(值跨行)回 None。"""
+-    depth = 0
++def _tg_value_end(sb, br, i, nl):
++    """returns 之後的值從 i 往後到第一個深度 0 的 ;、獨立的 andThen 或行尾 → 終點;用 _rg_bracket_map 的配對跳過括號
++    (值的括號跨行時照配對跳到下一行之後;正規化後是 listOf( a ) 這種,本來就比不中斷言),括號配不到回 None。"""
+     while i < nl:
+         ch = sb[i]
+         if ch in "([{":
+-            depth += 1
+-        elif ch in ")]}":
+-            depth -= 1
+-            if depth < 0:
+-                break
+-        elif depth == 0 and (ch == ";" or (ch == "a" and sb.startswith("andThen", i) and not sb[i - 1].isalnum())):
++            j = br.get(i)
++            if j is None:
++                return None
++            i = j + 1
++            continue
++        if ch in ")]}" or ch == ";" or (ch == "a" and sb.startswith("andThen", i) and not sb[i - 1].isalnum()):
+             break
+         i += 1
+-    return i if depth == 0 else None
++    return i
+ 
+ 
+ def _tg_mock_stubs(f):
+     """MockK every/coEvery { 呼叫 } returns 值 → {呼叫: [(值, stub 起點)…]}(同呼叫多筆全收、最多 _TG_MAX_STMTS 筆,超過的不收)。"""
+     sb, rb = f["mbody"], f["raw"]
+     br = _rg_bracket_map(sb)
+     stubs, n = {}, 0
+     for m in re.finditer(r"(?<![\w.])(?:every|coEvery)\s*\{", sb):
+         if n >= _TG_MAX_STMTS:
+             break
+         op = m.end() - 1
+         cl = br.get(op)
+         if cl is None:
+             continue
+         nl = sb.find("\n", cl)
+         nl = len(sb) if nl < 0 else nl
+         mm = re.compile(r"[ \t]*returns").match(sb, cl + 1, nl)
+-        end = _tg_value_end(sb, mm.end(), nl) if mm else None
++        end = _tg_value_end(sb, br, mm.end(), nl) if mm else None
+         if end is None:
+             continue
+         vs = mm.end()
+         ve = vs + len(sb[vs:end].rstrip())
+         val, call = _tg_side(rb[vs:ve]), _tg_side(rb[op + 1:cl])
+         if val and call:
+             stubs.setdefault(call, []).append((val, op))
+             n += 1
+     return stubs
+ 
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 1666282af5870c8abdbb4f945c1dac0599cdd074..494658d993751278e82730c2fb6aab23de3fbdf1 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -125301,20 +125301,21 @@ def t_tq_guard_self_compare():
+         "s4": _tqn_fn("s4", "assertEquals(expected = x, actual = x)"),
+         "s5": _tqn_fn("s5", 'assertEquals(x, x, message = "m")'),
+         "s5b": _tqn_fn("s5b", 'assertEquals(message = "m", expected = x, actual = x)'),
+         "s6": _tqn_fn("s6", "assertEquals(x, x, 0.0)"),
+         "s7": _tqn_fn("s7", "x shouldBe x // 註解"),
+         "s8": _tqn_fn("s8", "assertTrue(true)"),
+         "s9": _tqn_fn("s9", "assertTrue(x || true)"),
+         "s10": _tqn_fn("s10", "assertFalse(false)"),
+         "s11": _tqn_fn("s11", "assertFalse(x && false)"),
+         "s12": _tqn_fn("s12", 'assertEquals("m", x, x, 0.0)'),
++        "s13": _tqn_fn("s13", 'assertEquals("C++", "C++")'),
+     }
+     no = {
+         "o1": _tqn_fn("o1", "assertEquals(sut.total(), 15)"),
+         "o2": _tqn_fn("o2", "assertEquals(f(x), f(x))"),
+         "o3": _tqn_fn("o3", "assertTrue(false)"),
+         "o4": _tqn_fn("o4", "assertFalse(true)"),
+         "o5": _tqn_fn("o5", "assertNotEquals(x, x)"),
+         "o6": _tqn_fn("o6", "assertEquals(expected = 1, actual = n)"),
+         "o7": _tqn_fn("o7", 'try { sut.run(); fail("x") } catch (e: IllegalStateException) { assertTrue(true) }'),
+         "o8": _tqn_fn("o8", "assertThat(x).containsExactly(x)"),
+@@ -125517,35 +125518,38 @@ def t_tq_guard_stub_table_linear():
+     rows = [f"every {{ r.load({i}) }} returns u" for i in range(2000)]
+     got = _tqn_perf("S7 2000 行 returns", _tqn_src({"a": _tqn_fn("a", *rows, "assertEquals(u, r.load(1))")}))
+     check("S7 2000 行 returns 照判", any(c["rule"] == "tq/mock-echo" for c in got), [c["rule"] for c in got][:5])
+     line = "; ".join(f"every {{ r.load({i}) }} returns u" for i in range(500))
+     _tqn_perf("S7 40 行每行 500 筆", _tqn_src({"b": _tqn_fn("b", *([line] * 40), "assertEquals(u, r.load(1))")}))
+ 
+ 
+ def t_tq_guard_new_rules_large_input():
+     """[S11] 約 4MB 本體加 2000 筆 assertThat(x)、2001 筆斷言、2001 筆 stub、400 層巢狀:不丟例外、不超過 _tg_functions 耗時 3 倍;
+     超過上限的只判前 2000 筆;_tg_statements 的輸出跟改動前那份切法逐字相同。
+-    翻紅釘:往前找前一個非空字複製整段前綴(平方級)、上限拿掉、spans 改了順序或去重 → 紅。"""
++    翻紅釘:往前找前一個非空字複製整段前綴(平方級)、逐個 || 往前數括號(平方級)、上限拿掉、spans 改了順序或去重 → 紅。"""
+     m = _tqg_module()
+     filler = [f"val v{i} = compute({i}, 2, 3) + other(4, 5, 6)" for i in range(90000)]
+     big = _tqn_src({"big": _tqn_fn("big", *filler, *(["assertThat(x)"] * 2000))})
+     check("★前置★ 本體約 4MB", len(big) > 3_500_000, len(big))
+     got = _tqn_perf("S11 4MB 本體加 2000 筆", big)
+     check("S11 4MB 本體:2000 筆都列 dangling", sum(c["rule"] == "tq/dangling-assert" for c in got) == 2000,
+           sum(c["rule"] == "tq/dangling-assert" for c in got))
+     got = _tqn_perf("S11 2001 筆斷言", _tqn_src({"c": _tqn_fn("c", *(["assertThat(x)"] * 2001))}))
+     check("S11 2001 筆斷言:只判前 2000 筆", sum(c["rule"] == "tq/dangling-assert" for c in got) == m._TG_MAX_STMTS, len(got))
+     rows = [f"every {{ r.load({i}) }} returns u" for i in range(2001)]
+     got = _tqn_perf("S11 2001 筆 stub", _tqn_src({"d": _tqn_fn("d", *rows, "assertEquals(u, r.load(1))")}))
+     check("S11 2001 筆 stub:前 2000 筆照判、仍列 mock-echo", any(c["rule"] == "tq/mock-echo" for c in got), len(got))
+     deep = _tqn_src({"e": _tqn_fn("e", *(["run {"] * 400), "assertThat(x)", *(["}"] * 400))})
+     _tqn_perf("S11 400 層巢狀", deep)
++    cond = _tqn_src({"g": _tqn_fn("g", "assertFalse((", *(["    a ||"] * 30000), "    b) && false)")})
++    got = _tqn_perf("S11 長條件 30000 個 ||(代碼審 r2 C1)", cond)
++    check("S11 長條件照判 && false 恆假", any(c["rule"] == "tq/self-compare" for c in got), [c["rule"] for c in got])
+     ns = dict(vars(m))
+     exec(_TQN_OLD_STATEMENTS, ns)
+     corpus = []
+     for fn in (t_tq_guard_dangling_assert, t_tq_guard_self_compare, t_tq_guard_mock_echo, t_tq_guard_not_run):
+         import inspect
+         corpus.append(inspect.getsource(fn))
+     srcs = [_tqn_src({"z": _tqn_fn("z", *[ln.strip() for ln in c.splitlines() if "assert" in ln or "shouldBe" in ln][:200])})
+             for c in corpus]
+     srcs += [_tqg_kt("    @Test\n    fun t5() { f() shouldBe 3; g() shouldBe 4 }\n"), big[:200000]]
+     diff = []
