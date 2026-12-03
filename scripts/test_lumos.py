@@ -158169,6 +158169,72 @@ sys.exit(1 if bad else 0)
 '''
 
 
+_CKP_HEAL = r'''import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("_lumos_ckh", sys.argv[1])
+spec = importlib.util.spec_from_loader("_lumos_ckh", loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+open(sys.argv[3], "w").close()
+ok = m._gate_event(sys.argv[2], "choice-kill", "run", "子程序那筆", head_sha="a" * 40, extra={"who": "child"})
+sys.exit(0 if ok is True else 1)
+'''
+
+
+def t_gate_event_heal_waits_for_writer():
+    """[選擇點變異平行 S19 補] 帳尾補換行要跟寫入在同一把鎖裡判:另一個程序拿著帳檔的獨佔鎖、只寫了半行時,_gate_event 要等它寫完
+    → 帳裡兩行都能解析、沒有空行。另案:帳尾真的是半行(沒人拿鎖、上一次寫一半)→ 照舊先補一個換行,新事件自成一行。
+    判準來源:2026-12-04 PR CI 的 S19 紅(Linux 上一大行的檔長一頁頁長上去,鎖外看帳尾讀到寫到一半的行、多補換行,900 行多出 12 行空行)。
+    翻紅釘:_gate_event 不帶 heal(改回鎖外先看帳尾)→ 第一條紅(子程序沒等、多補換行);_ledger_heal_locked 不拿鎖 → 第一條紅;
+    鎖內不補換行 → 另案那條紅。Windows 沒有 fcntl,不跑。"""
+    import json as _j
+    try:
+        import fcntl as _fc
+    except ImportError:
+        check("Windows 沒有 fcntl,這支不跑", True, "")
+        return
+    root = _ckp_gate_repo()
+    proc = None
+    try:
+        led = root / "docs" / ".governance-log.jsonl"
+        led.write_bytes(b'{"seed": 0}\n')
+        fd = _os_mod.open(str(led), _os_mod.O_WRONLY | _os_mod.O_APPEND)
+        try:
+            _fc.flock(fd, _fc.LOCK_EX)
+            _os_mod.write(fd, b'{"half": ')                      # 拿著鎖、只寫了半行
+            ready = root / "ready"
+            script = root / "app.py"
+            script.write_text(_CKP_HEAL, encoding="utf-8")
+            proc = subprocess.Popen([sys.executable, str(script), GRAPHCTL, str(root), str(ready)], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            _ckp_wait(lambda: ready.exists() or proc.poll() is not None, 120)
+            _ckp_wait(lambda: proc.poll() is not None, 2)     # 沒拿鎖的寫法 2 秒內早寫完了;有鎖的會一直等
+            _os_mod.write(fd, b'1}\n')
+        finally:
+            _os_mod.close(fd)                                      # 關檔放鎖
+        rc = proc.wait(timeout=60)
+        lines = led.read_bytes().split(b"\n")
+        parsed = []
+        for ln in lines[:-1]:
+            try:
+                parsed.append(_j.loads(ln.decode("utf-8")))
+            except ValueError:
+                parsed.append(None)
+        check("★別的程序拿著鎖寫半行時,_gate_event 等它寫完:三行都能解析、沒有空行★",
+              rc == 0 and len(parsed) == 3 and None not in parsed and parsed[1] == {"half": 1} and parsed[2].get("who") == "child",
+              f"rc={rc} 行={lines!r}"[:400])
+        led.write_bytes(b'{"seed": 0}\n{"torn": ')               # 另案:上一次真的寫一半、沒人拿鎖
+        ok = _load_lumos_inproc()._gate_event(str(root), "choice-kill", "run", "另案那筆", head_sha="a" * 40, extra={"who": "solo"})
+        tail = led.read_bytes().split(b"\n")
+        check("另案:帳尾真的是半行 → 先補一個換行,新事件自成一行、能解析",
+              ok is True and len(tail) == 4 and tail[3] == b"" and _j.loads(tail[2].decode("utf-8")).get("who") == "solo",
+              repr(tail)[:300])
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        _ck_cleanup(root)
+
+
 def t_gate_event_concurrent_append():
     """[選擇點變異平行 S19] 3 個真程序同時經 _gate_event 對同一份 .governance-log.jsonl 各追加 300 行(各含 20 行約 4000 位元組、10 行約 9000 位元組)
     → 讀回恰好 900 行、每行都能解析、內容與寫入的逐行相同;另案其他四個寫入器(_append_governance_log、_codeloop_gov_log、_codeloop_gov_append、

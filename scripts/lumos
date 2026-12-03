@@ -1695,13 +1695,19 @@ def _read_fd_capped(fd, limit):
     return b"".join(chunks)
 
 
-def _ledger_write_once(path, data, flags, mode=0o666, opener=None):
+def _ledger_write_once(path, data, flags, mode=0o666, opener=None, heal=False):
     """帳檔寫入的共用一步(Projects/選擇點變異平行_計劃 範圍 9):開檔、用★一次★ os.write 寫已編好的位元組、核對寫入長度、關檔 → (ok, 原因)。
     例外(開不了、寫不進去)與短寫(磁碟滿)都回 (False, 原因),不往外丟。flags 由呼叫端給(附加寫用 O_WRONLY | O_APPEND | O_CREAT);
     mode 是新建檔的權限(再經 umask;0o666 跟 _regular_own_fd 與 open(…, "a") 建出來的一樣)。
     opener(path, flags, mode) → 檔案代號或 None(None 算開不了);不給是直接 os.open(跟隨捷徑,同舊的 open(…, "a"))。
     本機帳傳 _regular_own_fd(開檔就擋捷徑、管線、別人的檔)。多程序同時追加時,一次 write 加 O_APPEND 讓每行從當下檔尾整行寫出;
-    POSIX 不保證一般檔不交錯,Linux 與本機實測成立(計劃〈天花板〉,S19 驗)。"""
+    POSIX 不保證一般檔不交錯,Linux 與本機實測成立(計劃〈天花板〉,S19 驗)。
+    heal=True:帳尾檢查與寫入放在同一把獨佔鎖裡做(開檔改讀寫、flock 拿鎖、同一個代號讀最後一個位元組,不是換行就在 data 前補一個)——
+    Linux 上別的程序一次寫一大行時,檔長是一頁一頁長上去的,鎖外先看帳尾會讀到寫到一半的那行、多補一個換行,帳裡多出空行
+    (2026-12-04 PR CI 的 S19 紅:3×300 行多出 12 行空行;macOS 本機一次長到位所以綠)。關檔就放鎖、程序死掉核心也會放;
+    沒有 fcntl 的平台(Windows)不拿鎖,照舊。"""
+    if heal:
+        flags = (flags & ~os.O_WRONLY) | os.O_RDWR
     try:
         fd = (opener or (lambda p, f, m: os.open(str(p), f, m)))(path, flags, mode)
     except (OSError, ValueError) as e:
@@ -1709,6 +1715,8 @@ def _ledger_write_once(path, data, flags, mode=0o666, opener=None):
     if fd is None:
         return False, "開不了帳檔(捷徑、管線、不是一般檔或不是自己的檔)"
     try:
+        if heal:
+            data = _ledger_heal_locked(fd) + data
         n = os.write(fd, data)
         if n != len(data):
             return False, f"只寫進 {n}/{len(data)} 位元組(磁碟滿?)"
@@ -1719,7 +1727,30 @@ def _ledger_write_once(path, data, flags, mode=0o666, opener=None):
         os.close(fd)
 
 
-def _local_ledger_append(path, text):
+def _ledger_heal_locked(fd):
+    """_ledger_write_once(heal=True) 的鎖內帳尾檢查:拿獨佔鎖(有 fcntl 才拿)、讀最後一個位元組 → 要補的前綴(b"\n" 或 b"")。
+    不是一般檔、空檔、讀不到都不補(同 _ledger_tail_needs_newline);拿鎖失敗照舊不鎖。鎖跟著代號,呼叫端關檔就放。"""
+    import stat as _stat
+    try:
+        import fcntl as _fc
+    except ImportError:
+        _fc = None
+    if _fc is not None:
+        try:
+            _fc.flock(fd, _fc.LOCK_EX)
+        except OSError:
+            pass
+    try:
+        st = os.fstat(fd)
+        if not _stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+            return b""
+        os.lseek(fd, st.st_size - 1, os.SEEK_SET)
+        return b"\n" if os.read(fd, 1) != b"\n" else b""
+    except OSError:
+        return b""
+
+
+def _local_ledger_append(path, text, heal=False):
     """往本機帳追加一段文字 → 寫成回 True。三支寫入器共用。開檔時就擋捷徑、管線、別人的檔(不先檢查再開;
     2 r1 併發席),單次 os.write 並核對長度,短寫(磁碟滿)不算寫成(同 _ledger_append;2 r2 併發、邊界席)。
     開檔、一次寫、核長度那段在 _ledger_write_once(跟 _gate_event 的版控分支共用;Projects/選擇點變異平行_計劃 範圍 9)。"""
@@ -1727,7 +1758,7 @@ def _local_ledger_append(path, text):
         data = text.encode("utf-8")
     except UnicodeEncodeError:
         return False
-    return _ledger_write_once(path, data, os.O_WRONLY | os.O_APPEND | os.O_CREAT, opener=_regular_own_fd)[0]
+    return _ledger_write_once(path, data, os.O_WRONLY | os.O_APPEND | os.O_CREAT, opener=_regular_own_fd, heal=heal)[0]
 
 
 def _gov_ts(ts):
@@ -1867,22 +1898,21 @@ def _gate_event(repo_root, gate, kind, note, *, hard=False, head_sha=None,
     local = _gov_routes_local(ev)
     path = _docs_ledger_path(docs, GOV_LOCAL_LOG_NAME if local else GOV_LOG_NAME)
     line = _json.dumps(ev, ensure_ascii=False) + "\n"
-    if _ledger_tail_needs_newline(path):
-        line = "\n" + line
+    # 帳尾補換行在寫入那一步的鎖裡判(heal=True),不在鎖外先看:平行時鎖外會讀到別的程序寫到一半的行而多補空行
     if local:
-        return _local_ledger_append(path, line)
+        return _local_ledger_append(path, line, heal=True)
     # 版控帳:整行(含補的換行)編成位元組、一次 os.write 附加(Projects/選擇點變異平行_計劃 範圍 9:平行時多個子程序同時追加,
     # 文字模式的緩衝層可能把一行拆成幾次 write);帶不能編碼的字串(孤立代理字元)也算寫不進去,不丟堆疊(r2 併發、邊界席)
     try:
         data = line.encode("utf-8")
     except UnicodeEncodeError:
         return False
-    return _ledger_write_once(path, data, os.O_WRONLY | os.O_APPEND | os.O_CREAT)[0]
+    return _ledger_write_once(path, data, os.O_WRONLY | os.O_APPEND | os.O_CREAT, heal=True)[0]
 
 
 def _ledger_tail_needs_newline(path):
     """帳檔非空而且最後一個位元組不是換行(上一次寫一半)→ True。追加前先補一個換行,新事件才不會黏在半行後面、整行被讀側丟掉
-    (代碼審 code-審查跑滿回顧 r1 併發席)。★帳尾檢查只有這一支★:_gate_event、_append_governance_log 與 _drift_ledger_append 呼叫它(r2 架構對齊席);code-loop 的 _codeloop_gov_log(pass/skip)與 _codeloop_gov_append(表態、盲判)2026-11-07 接上(代碼審 code-android情境題盲判 r3 通才 F1);審查帳的 _jsonl_append_verified 2026-10-15 接上(記帳與迴圈工具小修 代碼審 r2 邊界 4)。
+    (代碼審 code-審查跑滿回顧 r1 併發席)。★鎖外的帳尾檢查只有這一支★(_gate_event 2026-12-04 改走 _ledger_write_once(heal=True) 在鎖裡判,見 _ledger_heal_locked):_append_governance_log 與 _drift_ledger_append 呼叫它(r2 架構對齊席);code-loop 的 _codeloop_gov_log(pass/skip)與 _codeloop_gov_append(表態、盲判)2026-11-07 接上(代碼審 code-android情境題盲判 r3 通才 F1);審查帳的 _jsonl_append_verified 2026-10-15 接上(記帳與迴圈工具小修 代碼審 r2 邊界 4)。
     開檔走 _regular_own_fd(一次開檔、管線不卡住、開檔後才判一般檔;不先 stat 再 open,r2 併發席);不是一般檔或讀不到 → False(不碰)。
     ★跟隨捷徑(follow=True)★:版控治理帳的寫入器跟隨捷徑追加,帳尾要看同一個檔,不然捷徑帳缺換行時新事件照樣黏行(r3 合約、邊界席);
     不跟隨捷徑的寫入器(_local_ledger_append 開檔就擋捷徑、_drift_ledger_append 先過 _drift_ledger_path_err)遇到捷徑本來就不寫,跟不跟隨不影響它們。
