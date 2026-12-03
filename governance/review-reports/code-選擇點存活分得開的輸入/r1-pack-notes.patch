@@ -1,0 +1,189 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/選擇點存活回指條款_計劃.md b/docs/lumos-toolchain-knowledge/Projects/選擇點存活回指條款_計劃.md
+index 8b1f974a2..77e688905 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/選擇點存活回指條款_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/選擇點存活回指條款_計劃.md
+@@ -20,22 +20,22 @@ related:
+ # 選擇點存活回指條款_計劃
+ 
+ ## 白話
+ 
+ 選擇點變異(`lumos choice-kill`)把改動的每一行換成一個壞法,跑這次碰到的進行中計劃條款綁的測試。殺掉就記哪條條款守住它;存活就擋推送、交人處置。現在存活那筆帳上**沒有任何條款資訊**,人只看到「這行存活」,不知道該往哪條條款底下補;而且每個壞法都跑全部守的測試,沒有測試經過的行也照跑,慢;壞法編不過時記成「跑不出結果」,讓人去查一個不存在的問題。
+ 
+ 這份是 [[Projects/選擇點對應需求路線_計劃]] 的第 1 步。這個功能要抓的是「AI 寫程式時自己做了決定、人也沒想到」的細邊界:需求通常只講目的與粗略的系統邊界,條款是一大塊行為,語法裡更細的規則(算不算在內、空的時候回什麼)可能改變條款的結論。存活的修法分四層,每層不同:
+ 
+ 1. **規格沒寫**:計劃的條款與正文都排除不了改壞後的行為,兩種都說得通,是 AI 自己選的。要問人;輸出直接寫成業務問題:「當…時,要 A 還是 B,現在程式是哪個」。
+ 2. **正文寫了、條款沒收**:計劃正文有一句排除了改壞後的行為,但沒有任何驗收條款或預期值表列收它。照正文補子條款與一支邊界測試,不用問人。
+-3. **條款寫了、測試沒驗到**:某條驗收條款的字面就排除了改壞後的行為,只是綁的測試沒驗到。在那條條款底下補測試。
+-4. **等價**:改壞前後行為在規格範圍內相同。判讀只標建議,人確認後放行。(編譯不過的不是壞法,不進這四層。)
++3. **條款寫了、測試沒驗到**:某條驗收條款的字面就排除了改壞後的行為,只是綁的測試沒驗到。在那條條款底下補測試。(該補新輸入還是改斷言,看感染觀測與「怎麼殺掉它」提示:[[Projects/選擇點存活分得開的輸入_計劃]]。)
++4. **等價**:改壞前後行為在規格範圍內相同。判讀只標建議,人確認後放行。(編譯不過的不是壞法,不進這四層。放行前附的觀測事實見 [[Projects/選擇點存活分得開的輸入_計劃]]。)
+ 
+ 做法:choice-kill 把一個「準備物件」交給 `cmd_guard_kill`(形狀照合併快篩交 `_KillMerge` 的做法),guard-kill 建好隔離工作樹、跑配方之前呼叫它,在同一棵樹裡做三件事;之後才進語意判讀:
+ 
+ - **合批編譯檢查**:先編一次沒套壞法的原樹當對照(原樹就紅表示環境壞了,整段跳過、一個壞法都不判無效);再把這次所有壞法同時套上、編譯一次,依錯誤的檔與行找出嫌疑壞法,每個嫌疑單獨再編一次確認才算無效;無效的換同一行的下一個候選再合批編,最多 3 批,時間不超過總時限四分之一。編不過的不是壞法,不會變成「跑不出結果」;候選用完的行比照乾節點不擋。這是 mutant schemata「全部壞法一次編譯」的輕量做法。
+ - **逐測試覆蓋(PIT 的做法)**:在原版程式上把每支守的測試各單獨跑一次、同時掛 JaCoCo(這一輪也就是合併快篩本來就要「先量齊」的單支基準);再一次 Gradle 呼叫、在 Gradle 程序裡用 JaCoCo 的分析 API 逐份分析,只輸出壞法那幾行被哪些測試經過。有了它:①每條條款經過哪幾行 = 那條條款綁的測試的經過聯集;②每個壞法只跑經過那一行的測試;③沒有任何守的測試經過的行,壞法不用跑就知道殺不掉(壞法已經編譯檢查過,不會把無效壞法誤記成存活)。
+ - **覆蓋可信檢查**:每支 Robolectric 測試跑完,當場讀它的覆蓋資料數「有執行紀錄的專案類別」;設定沒生效時這個數是 0(實測),那支測試的覆蓋就不算數、前 5 支都是 0 就當場停掉覆蓋,不會把壞掉的覆蓋當成「沒有條款經過」。
+ - **語意判讀**:拿條款原文與計劃正文對照「改壞前後兩種行為」,判條款字面能不能排除改壞後的行為、不能的話正文能不能。照盲判的做法:工具產生判讀材料,編排者派一個全新的代理只看材料判,拿不準一律歸第 1 層。每筆判讀記下它依據的東西;依據變了,判讀標「計劃改過、待複核」但照樣顯示,一批處置完再一次重判,不會處置一條就讓其餘全部消失。
+ 
+ 覆蓋只答得了「有沒有條款經過這行」:第 1 層和第 3 層都是「有經過」,分不開;第 2 層要讀計劃正文才看得到。所以覆蓋是篩子、線索與加速,不是分類本身。
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+index 26fda740f..c4d019454 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
++++ b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-07-10
+-updated: 2026-12-01
++updated: 2026-12-03
+ self_audit: gpt-5.6-sol/2026-10-07
+ about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
+ responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯三處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
+ tags:
+   - type/system
+   - status/done
+   - risk/守衛面
+   - scope/guards-gates
+ summary: |-
+   WHY:[2026-10-02 Projects/代碼審修正關卡第0步_計劃]建、收隔離工作樹那段抽成共用的 `_isolated_worktree`(with 區塊,寫法照 _vault_write_lock;修正關卡也用);guard kill 照舊在平台根下 `git -C` 建樹、測試在樹裡的平台根跑(2026-11-13 起;原本在樹的最上層)、建樹失敗記 error 繼續下一個平台、--keep-worktree 的「現場保留」由 guard kill 自己印(--json 時印到標準錯誤),行為不變 [test:t_isolated_worktree_shared]
+@@ -74,20 +74,24 @@ summary: |-
+   PITFALL:掛覆蓋紅的測試原本不進任何煞車、每支多跑一趟不掛的重跑,而且量基準的耗時預估只記不掛那趟,覆蓋設定讓測試跑不起來時會把總時限吃光 [出處:代碼審 code-選擇點存活回指條款第一段 r1 資源 s1、s2、邊界 b6] [根因:斷路器只數專案類別有紀錄數、紅的不算;_kill_measure_singles 只收 after 回傳那份的秒數] [修法:連續 3 支掛覆蓋紅不掛綠就斷路,一支掛覆蓋跑滿單支上限而不掛綠當場斷路(不掛也逾時不斷路);after 固定回 6 項,多「實際花的秒數」給預估用與「被剩下時限截斷」(代碼審 r2 改成固定形狀:不掛的重跑被截斷也不寫基準);不掛重跑那次帶當場收的標記、上限照剩下的總時限重算] [test:t_choice_cov_red_breaker]
+   WHY:準備物件的 ① 合批編譯檢查(_KillCompile)在 guard-kill 那棵隔離樹、覆蓋基準之前做:先編一次沒套壞法的原樹當對照組(紅或逾時 → compile env,一個都不記無效;被第一個訊號中斷則照當場收的規則丟 _KillHalt);同一支檔的好幾個壞法一次寫入(_choice_compile_apply:old 要恰好一次、依位置排、重疊的留到下一批,記每個 new 佔的行範圍),編一次,依 Kotlin 錯誤所在的檔(兩種形狀,_choice_compile_errors)找嫌疑:錯誤所在檔的壞法都算(型別錯誤常報在別行),一批最多單獨確認 8 個、依跟錯誤行的距離排、最近的先(_choice_compile_suspects),單獨也紅才算無效,其餘照現在交給測試階段;換了候選的行再一批,最多 3 批;錯誤落在沒有壞法的檔、輸出被截斷而且中段的 e: 行沒留全、單獨編也綠都不記無效;寫入後修改時間沒錯開或 mstate 有還原沒錯開的檔是「這次沒驗」(_CHOICE_COMPILE_UNVERIFIED),不記無效也不記補償;帶 also、old 或 new 有問題(_kill_old_issue、_kill_new_issue,同 _kill_merge_apply)、真實路徑落在工作樹 .git 底下的壞法不進合批;編譯指令、覆蓋資料檔位置、分析指令共用取變體與換任務的 _choice_unit_variant、_choice_task_swap;合批幾批、預算、探針都在同一棵樹 [出處:[[Projects/選擇點存活回指條款_計劃]] 範圍 2 ①、〈用詞〉合批編譯檢查] [因:原樹就紅時把所有壞法判無效會變成放行;合批時錯誤可能是別的壞法連累的,不單獨確認會冤枉] [test:t_choice_compile_env_failopen]
+   WHY:合批編譯檢查的寫檔沿用 _kill_wait_new_second 與 mstate 錯開,每次寫入都包在 try/finally 裡還原(git checkout,讀回比對內容等於原版;對不上就直接寫回原文再比一次,還不對丟 _KillPrepAbort、這組每條配方記 error 不跑);編譯呼叫帶當場收的標記(_KillPrep 當 _kill_run 的 merge),第一個訊號來就先還原再丟 _KillHalt;程式自己出錯也先還原、記 compile env、照現在交給測試階段;花的時間受編譯預算管(--max-seconds 的四分之一,含對照組、確認、換候選、探針),不夠就停在批與批之間記 budget [出處:[[Projects/選擇點存活回指條款_計劃]] 範圍 2 ①、中斷、〈用詞〉編譯預算] [因:之後的覆蓋基準與壞法都在同一棵樹跑,樹上留著壞法會讓基準與判定全錯;不設預算時合批對不回會逐個再編吃光總時限] [test:t_choice_compile_restore]
+   PITFALL:choice-kill 的合批編譯檢查只認「錯誤落在壞法改的行範圍」時,Kotlin 型別錯誤報在呼叫端或函式簽章那行(實驗專案 FakeServer.kt:184 的壞法錯誤在 186 行、:215 的在 200 行),整批對不回、0 個無效,到測試階段才記壞法編不過 [出處:2026-11-27 實驗專案用第二段版本實跑 40 個壞法] [根因:Kotlin 型別錯誤常報在呼叫端或簽章行,不在改的那一行] [修法:錯誤所在檔有壞法就把那支檔的壞法都列成嫌疑、逐個單獨確認(受編譯預算管;一批最多單獨確認 8 個、依跟錯誤行的距離排、最近的先,其餘照現在交給測試階段),錯誤落在沒有壞法的檔才算對不回] [test:t_choice_compile_suspect_same_file]
+   WHY:guard-kill 寫檔與還原的兩步各只有一份:路徑圍欄 _kill_target(逃逸工作樹、落在 .git 底下含 .GIT 變體都擋)與還原 _kill_revert(等新一秒、git checkout、讀回修改時間),逐支流程、合併快篩、合批編譯三處共用;多平台換候選只清這個平台組的列 [出處:議題 選擇點存活回指第一段末輪小問題第二段先修 第 13、14 條,第三段開工] [因:三處各寫一份時合批編譯那份多擋 .git、另兩處沒擋;換候選清掉前一平台組已跑的列,那一行永遠湊不齊、落成缺結果] [test:t_kill_target_git_shared] [test:t_kill_revert_shared] [test:t_choice_compile_swap_keeps_other_plat]
+   WHY:_kill_target 擋 .git 的那一道一般的 guard kill(合約配方、人裁臨時配方)也吃:配方的 file 落在工作樹的 .git 底下(含 .GIT 變體)記 error「file 落在工作樹的 .git 底下」、不寫檔;還原後讀回修改時間抽成 _kill_mtime_settle,_kill_revert 的後半與合批編譯直接寫回原文那條路共用 [出處:代碼審 code-選擇點存活回指第三段 r1 通才圖譜鏡頭、架構對齊 #1] [因:寫進版控資料會讓隔離工作樹壞掉;兩份讀回寫法會分岔] [test:t_kill_target_git_shared] [test:t_kill_mtime_settle_shared]
+   WHY:choice-kill --only 改成可給多次(同 choice-layer --redo 的 append 加 _choice_loc_parse),收成 (檔, 行) 集合;每行不受守的測試沒變不重跑限制、先全驗(壞的全部列出再 rc 2、一個壞法都不跑)、已放行的行只印那一行、壞法數超過 --max-mutants 照截但 stderr 印截掉幾個(截與提示在 _choice_kill_add_todo) [出處:[[Projects/選擇點存活處置提速_計劃]] 做法 2;實驗專案批 4b 補 66 筆測試人手驗紅約 70 分鐘] [因:補測試的代理補完一批就一次驗、殺掉直接記帳,不必人手套壞法也不必最後整批重跑] [不選:逗號串成一個參數(跟 --redo 兩種寫法);驗到壞行就停(漏報後面的壞行要來回多次)] [test:t_choice_kill_only_multi]
+   WHY:合併基準有失敗時移出紅的測試、剩下的再跑合併基準:_kill_merge_base 在結果是「有失敗」、紅案例全都對得到合併道(_choice_merge_classify 的 stray 出參為空;failed 與 stray 兩份出參由 _choice_merge_fail_lists 填)、移掉後還剩 2 支以上時移出並重跑(最多 _CHOICE_MERGE_ISOLATE_ROUNDS 次;上限取第一次的上限與剩下總時限的小者;帶不帶事件腳本照第一次最後用的;每次之前 hk.between),通過就回傳移出後的合併道與通過那次的指令與耗時、記 mg.isolated、印一行到標準錯誤;不帶腳本的 init_off 改在出口統一判;快篩通過時 _kill_merge_emit 把「單支綠卻不在合併道」的配方回傳、_kill_merge_iter 接著交逐支流程補跑,有補跑列的壞法不進 mg.survived(judged single) [出處:[[Projects/選擇點變異加速第五段_計劃]];2026-11-28 使用者裁;實驗專案批 4b 83 個壞法整組退回逐支] [因:一起跑才紅的多半是順序相依的受害者,只拖慢它們自己,不該讓整組失去合併] [不選:整組逐支(原做法);找干擾源(要跑多種順序,比逐支慢);讀 mg.isolated 名單判誰要補跑(只留前 20 支,名單長時會漏補跑、把沒跑的記成存活)] [test:t_choice_kill_merge_isolate_failing] [test:t_choice_kill_merge_isolate_solo]
+   WHY:逐測試覆蓋續跑快取資料夾改用程式內容指紋命名(_choice_cov_key:ls-tree 的模式、編號、路徑(列樹與解析走跟 _e2e_fingerprint 共用的 _ls_tree_items,時限 120 秒),扣掉 _choice_cov_key_excluded 的 docs/、governance/ 與 repo 根 .lumos/ 非 config.json 的檔,格式與雜湊走 _tree_items_hash,同 _e2e_fingerprint),清舊資料夾搬進 _choice_cov_dir(只在開覆蓋時);快取檔超過 _CHOICE_COV_TTL_SECS(24 小時)不沿用(_choice_cov_fresh);全部命中時分析上限加一次完整編譯(_choice_cov_analyze_cap);run 那筆多 cov_cached [出處:[[Projects/選擇點覆蓋快取看內容_計劃]];實測 2026-11-29 實驗專案批 4b cov_secs 2259、只提交卷證就整份重量] [因:資料夾綁提交編號,只改卷證或筆記也讓 752 個快取檔作廢重量 38 分鐘;命中會連乾淨樹上是綠的基準一起沿用,所以要期限] [不選:沿用 _choice_tree_oids(不給模式、不給符號連結與子模組編號,一個符號連結就讓指紋算不出);直接重用簿記清單當排除(意思是不讓代碼審留痕失效,跟覆蓋不變不等價)] [test:t_choice_cov_dir_content_key]
+   WHY:choice-kill 合併快篩的時限門改用「(缺基準的支數 × 單價 + 已有基準那幾支的實測耗時總和)× 1.5」估(_kill_merge_need,時限門與量基準收手的提示共用;提示的支數是缺的支數、缺 0 支只說合併基準約需幾秒),原本照全部支數 × 單價估;choice-kill 經 cmd_guard_kill 跑時不印配方層的「有配方 SURVIVED」「全部弱證據」兩句橫幅、回傳碼照舊 [出處:[[Projects/實驗回饋小修第一批_計劃]]] [因:分帳本實驗覆蓋快取 376 支全命中仍照 5640 秒估、退回逐支跑(實際合併基準 58 秒);choice-kill 判的是整個壞法有沒有被任一支測試殺掉,配方層橫幅在那邊是誤導(存活 0 卻印 SURVIVED)] [不選:全部已有基準時 need 降成 0 或固定 1 支(設計審 r1:合併基準成本隨支數成長,剩餘時限會被注定逾時的合併基準吃光)] [test:t_choice_kill_merge_need_counts_uncached] [test:t_choice_kill_merge_need_message_missing] [test:t_choice_kill_no_recipe_survived_banner]
++  WHY:感染觀測在 choice-kill 判完全部壞法之後另開一棵隔離樹,帶 _InfectPrep 再叫一次 cmd_guard_kill(prep_only、source 是 choice-kill 不寫殺傷力帳、標準輸出收起來),只對存活的運算子類壞法(ROR、AOR、LCR、UOI、NUL,運算子錨點)觀測守的測試有沒有求值到、原版與壞版有沒有算出不同的值,照原版的值往下走、不判殺掉不改擋不擋;每個判成存活的行記一筆 infect 事件(infected、same、unreached、unobserved 附原因),run 記 infect 與 infect_secs,--no-infect 或 LUMOS_SKIP_CHOICE_INFECT=1 只關那一次 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 2] [因:第 3 層「測試沒驗到」分不出缺分得開的輸入還是斷言太鬆,感染與傳播分開看判得出來,AI 讀碼判沒有準確度證據] [不選:配方迴圈中間觀測(存活還沒判完,設計審 r1);AI 讀測試原始碼判;Reneri 式完整傳播分析(要記執行軌跡)] [test:t_choice_infect_guard_call]
++  WHY:合批編譯檢查的寫檔、編譯、還原、依錯誤行列嫌疑抽成共用的 _KillCompileCore,壞法(_KillCompile:編不過換同一行下一個候選、受編譯預算管)與觀測式(_InfectCompile:兩階段後單獨也紅的拿掉、記 unobserved,上限取觀測時窗餘額、不計入編譯預算)各給處置;apply_compile 的 keep=True 編綠就留在樹上,跑完全部合併呼叫才由 release() 一起還原;_kill_merge_ready 裡跟合併快篩無關的前置檢查(測試名、讀結果檔的模組、結果資料夾、指令長度)抽成 _kill_merge_pre,觀測照用 [出處:[[Projects/選擇點存活分得開的輸入_計劃]]〈用詞〉寫檔、編譯與還原、可觀測的存活 ⑦] [因:不另寫一套寫檔與還原,兩邊同一個路徑圍欄與修改時間錯開] [test:t_choice_infect_compile_drop]
++  WHY:觀測時窗不為觀測預留總時限:取 min(--max-seconds 剩下的秒數, 600),不到 60 秒不觀測、每次編譯與合併呼叫前餘額不到 60 秒也不開跑,被時窗上限砍掉的呼叫記時間不夠(不記編不過或跑不乾淨);依觀測測試集合分批、一批一次合併呼叫、最多 6 次,讀觀測檔只算這一批的編號(一個存活的結果只來自它自己的守衛測試) [出處:[[Projects/選擇點存活分得開的輸入_計劃]]〈用詞〉觀測時窗、歸因] [因:預留會讓判殺掉少跑壞法;時間與環境類的 unobserved 不算進 RETIRE-IF] [不選:為觀測預留時間] [test:t_choice_infect_window]
++  WHY:感染觀測幾支函式照複雜度上限拆成有名字的小步驟、行為不變:_InfectPrep 的 _apply 拆出 _compile_why(一次編譯的結果對應原因)與 _solo(依錯誤行列嫌疑、逐個單獨確認),_batches 拆出 _batch_gate(unsure、呼叫次數、時窗三道)與 _present(重讀觀測字樣),_call 拆出 _call_gate(開跑前的上限、清結果資料夾、截空觀測檔);_ChoiceKillRun._infect_run 拆出 _infect_eligible、_infect_req、_infect_guard;choice-kill 收尾的觀測呼叫點拆成 _choice_kill_infect;gov 計數拆出 _gov_choice_count_killed [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 實作後 lint-new 的 C901] [因:新增告警閘不放行新的複雜度超標,用拆函式而不是放行] [test:t_choice_infect_compile_drop]
+ related:
+   - "[[Projects/guard殺傷力驗證_計劃]]"
+   - "[[Systems/check-t-sentinel]]"
+   - "[[Systems/test-profile-multiplatform]]"
+   - "[[Verification/2026-07-10_guard殺傷力驗證]]"
+   - "[[Projects/併發與效能表態要合約背書_計劃]]"
+   - "[[Projects/殺傷力配方失配提醒_計劃]]"
+ aliases:
+   - 殺傷力驗證
+ decisions:
+diff --git a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+index c659eb8e0..12dca7d2c 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-11-05
+-updated: 2026-12-02
++updated: 2026-12-03
+ responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
+ aliases: []
+ about_code:
+   - configs/ast-grep/kotlin-android/check.py
+   - configs/ast-grep/kotlin-android/sgconfig.yml
+   - configs/ast-grep/kotlin-android/sgconfig-hints.yml
+   - skills/kotlin-idioms/checks-catalog.md
+   - configs/ast-grep/kotlin-android/sgconfig-review.yml
+   - skills/kotlin-idioms/test-templates.md
+   - configs/ast-grep/kotlin-android/sgconfig-unwired.yml
+@@ -102,20 +102,21 @@ summary: |-
+   WHY:check.py 的 --sg 由 sg_arg 一處解析,主流程與 --catalog-only 共用:--catalog-only 跑選擇點樣本時帶 --sg 用它、沒帶才找 PATH,--sg 後面沒給路徑 rc 2 [出處:代碼審 code-改動選擇點 r1 a3;[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 6] [因:原本 --catalog-only 只看 PATH,帶了 --sg 也印沒裝 ast-grep] [test:t_choice_ledger_write_semantics]
+   WHY:選擇點表第二批(C-32 到 C-37,NUL 類 ?: 與 ?.、.let、接收者 combine、LaunchedEffect 與 remember 的 key)只收網上有公開來源點名、一對一換成兄弟寫法照樣編得過、行為不同、單元測試分得出的寫法;不收 runCatching 改寫與 Flow catch 換位置(多節點)、頂層 combine 換 zip(zip 沒有頂層版本)、launch 與 async 這類回傳型別不同的互換、== 換 ===(論文附錄 A.1.23 只換對應的否定);原本也不收 remember 與 rememberSaveable(理由「單元測試分不出」),2026-12-01 第五批翻案收 rememberSaveable → remember,見 [[Projects/選擇點表Android業務寫法_計劃]];不收清單的全文在型錄〈選擇點表〉說明段 [出處:[[Projects/選擇點表第二批常見誤用寫法_計劃]]] [因:每列都要能機械產生、單元測試分得出,不然只會累積等價存活與放行] [不選:把 Detekt 規則點名的寫法全收] [test:t_choice_samples_batch2]
+   PITFALL:第二批規則正面寫 inside(父節點是 navigation_expression、帶尾隨 lambda 的 call_suffix)時,ast-grep 把外層整條鏈或整個尾隨 lambda 當次要標記塞進每個命中,巢狀 remember 與長 ?. 鏈的輸出平方成長、撞 64MB 上限整支檔記驗不了 [出處:代碼審 code-選擇點第二批 r1 r1 r2;ast-grep 0.51.2 實測] [根因:關聯規則命中的節點被記成次要標記] [修法:改寫成 not inside not X 的雙重否定,命中集合不變] [同族:C-18 正面寫 inside statements;第三批的作用域 C-38、C-39(has 加 precedes 配對)、C-50 LAZY 的 await/join 排除、C-48、C-49 replay 的外層呼叫限定、C-51、C-52 DROP_* 的型別名限定、C-53 NonCancellable 的 withContext 唯一引數限定;第五批 16 條全部(都用到 has),其中 C-60、C-61 往上 stopBy: end 找 popUpTo、C-70、C-71 往上找最近一層 doWork 函式;形狀判準見下一條 WHY] [repro:巢狀 300 層 remember(k) 正寫 444MB、雙重否定 0.44MB;作用域規則巢狀 100 層正寫 46MB、雙重否定 77KB;C-48 巢狀 200 層正寫 73MB、雙重否定 194KB;C-53 巢狀 200 層正寫 90MB、雙重否定 197KB] [test:t_choice_scope_rule_output]
+   WHY:第三批的關聯規則照一條判準選雙重否定的形狀:規則用到往下找(has/precedes)或 inside 往上超過兩層的(C-38、C-39、C-48~C-53;第五批 C-56~C-71 全部),整條關聯規則外包一層 not: {not: …};只往上兩層、不往下找的(C-40~C-47)照第一版 C-19~C-31 一字不差正面寫 inside,不包雙重否定。C-18 與第二批 C-34~C-37 是既有的「把 not 放進關聯規則裡」(not: {inside: {not: X}})寫法,其中 C-36、C-37 也往下 has、往上超過兩層,是這條判準之前就有的既有例外,不追改 [出處:代碼審 code-選擇點第三批 r1 a2、r2 a2] [因:往下找或多層鏈逐層把 not 塞進去要每層各自證等價、容易寫錯,整條外包只多一層否定、命中集合不變;只往上兩層的跟第一版同形,不另立第二種寫法] [代價:正面寫的方法名列遇到巢狀帶尾隨 lambda 時輸出平方成長(巢狀 200 層 C-40 約 23.8MB、第一版 C-19 同形輸入 23.5MB,包雙重否定約 0.14MB);兩個真實專案最大檔只多約 3KB 與 2KB] [不選:方法名各列也包雙重否定(跟第一版兩種寫法並存、寫明的條件對不上實況,代碼審 r2 a2);第三批改成第一種形狀(多層鏈改不等價)] [test:t_choice_rule_shape_batch3]
+   WHY:選擇點表第三批收「業務情境寫法」(兩種寫法都合法、編得過、單元測試分得出,哪一個對看業務需求,每列「為什麼行為不同」欄寫要詰問的業務問題),並翻案把 coroutineScope/supervisorScope 從「不收」清單拿出來改收 [出處:[[Projects/選擇點表第三批業務情境寫法_計劃]];使用者 2026-11-21 選「前五名加中段四條」] [因:2026-11-21 調研用 runTest 實測 async 形狀兩種寫法結果不同、沒有掛住;等價只發生在大括號裡少於兩個子協程時,由規則排除] [不選:永遠只有一邊對的寫法(歸靜態告警);collectLatest 照舊不收] [test:t_choice_samples_batch3]
+   PITFALL:選擇點樣本測試只照列號與檔名篩 choice_sample_problems 的問題時,規則寫壞到 ast-grep 整批跑不起來,回報的列號是 <choice-samples>、被篩掉,測試靜默變綠 [出處:2026-11-22 第三批實作自我改壞(C-53 的 finally 排除改成未知節點種類,t_choice_samples_batch3 照綠)] [根因:篩選條件沒收 <choice-samples> 那一筆] [修法:篩選另收列號是 <choice-samples> 的問題] [同族:t_choice_samples_batch2 的 _cb2_s6_filter 同樣沒收,回頭條件見下一行] [test:t_choice_samples_batch3]
+   REVISIT:2026-12-22 補 t_choice_samples_batch2 在 ast-grep 整批跑不起來時會靜默綠的洞(改成列號不是 C- 開頭的那筆也算紅,同 t_choice_samples_batch3 的做法)
+   WHY:選擇點的等級表 CHOICE_TIERS 寫死在 check.py、緊鄰 CHOICE_CATEGORIES,choice_tables 交出的表多一個 tiers 鍵,自檢(鍵兩邊一一對上、值只准 int 1 到 3,布林值與字串都算錯)跟「列的類別不在詞表內」同一個慣例、有問題整張表判壞 [出處:[[Projects/選擇點挑法易混淆寫法優先_計劃]] 設計審 r1、r2 邊界席] [因:類別與等級要互擋,值壞了那一類會靜默掉到別級;型錄加等級欄等於第二個等級來源] [不選:型錄表格加等級欄] [test:t_choice_tables_tier_mismatch_reported]
+   WHY:選擇點表第五批(Android 業務寫法,C-56~C-71)收 Android 框架的業務選擇——rememberSaveable 換 remember、Room OnConflictStrategy、popUpTo/popBackStack 的 inclusive、launchSingleTop、WorkManager 同名工作政策(一次性與週期各三列)、doWork 裡 Result.retry() 與 Result.failure() 互換——只收 2026-12-01 調研分級高、在 Robolectric 本機測試實測兩種寫法都編得過且分得出的 7 組;同時翻案第二批「remember 與 rememberSaveable 單元測試分不出」的不收理由(StateRestorationTester 分得出),只收 rememberSaveable → remember 方向(反方向存不進 Bundle 的型別會在儲存時崩潰);規則都用到 has,全部外包雙重否定(inclusive 巢狀 200 層正寫約 66MB、包了 192450 位元組;doWork 500 行正寫約 23MB、包了 284476 位元組(2026-12-01 代碼審 r1 後用真規則重量)) [出處:[[Projects/選擇點表Android業務寫法_計劃]]] [因:分帳本 Android 實驗最常碰到的業務決定(畫面狀態要不要存、主鍵衝突、返回堆疊)表裡一列都沒有,AI 自己做的選擇測試守不住也沒人問] [不選:MDroid+ 那類故障注入算子(拿掉權限、塞 null 不是兩邊都合法的業務選擇);調研分級中低的 14 組(REVISIT 再看)] [test:t_choice_samples_batch5]
+   WHY:TEST-27 改由推送前 test-guard 的 tq/no-assertion 守、撤掉提示級 kt-test-no-assertion;TEST-39~42 通電批次寫推送前 test-guard,check.py 的 tq_wiring_problems 驗規則 id 在 _TG_WHY [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:提示級規則預設不接任何閘,test-guard 推送前會擋]
++  WHY:CHOICE_KILL_HINTS(存活提示「怎麼殺掉它」每類一句)跟 CHOICE_TIERS 同一種寫法:鍵跟 CHOICE_CATEGORIES 一一對上、值是非空字串,choice_tables 自檢(_choice_hint_problems)對不上就把整張選擇點表判壞、choice-points 與 choice-kill 照既有慣例擋下;choice_tables 多輸出 hints,lumos 讀表同 tiers 那條路 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 1] [因:提示表壞了不該靜默少印一類] [test:t_choice_kill_hints_table]
+ verified_by:
+   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
+   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"
+   - "[[Verification/2026-11-06_Android儀器測試範本與架構測試實跑]]"
+   - "[[Verification/2026-11-09_Android型錄待查證列逐列核對]]"
+   - "[[Verification/2026-11-09_Android型錄出處不全列重查]]"
+   - "[[Verification/2026-11-12_情境決策點窮舉實作驗證]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-22_選擇點第三批上線前實測]]"
+   - "[[Verification/2026-12-01_選擇點第五批上線前實測]]"
+diff --git a/docs/lumos-toolchain-knowledge/Systems/規格閘.md b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+index 50a67a5b8..4a99c77a4 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/規格閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-09-17
+-updated: 2026-12-02
++updated: 2026-12-03
+ responsibility: 規格閘:判門(單向/雙向,機械、預設單向)、條款句式/綁定/回退節的擋、風險高計劃的預期值表格式檢查與推送前查簽(lumos signoff --expected 的簽核寫入也在這篇)、綁的測試真跑、相依回歸、風險低放行條件與審查帳留痕、規格閘紅燈版的寫入與判綠觀測(格式的單一來源在這篇)、推送前讀留痕跑測試(--push-check)、doctor S12/S14、改動選擇點的語法樹掃描與每行挑壞法(choice-points)、choice-kill 的準備物件(逐測試覆蓋、依覆蓋選測試、reach 記帳與 --reach-only、合批編譯換候選與跳過集合、覆蓋抽查)、存活判讀(choice-layer 的判讀材料、判讀記錄與驗證、判讀狀態與撤回,choice-points、存活清單、推送閘子原因與 gov 選擇點段的層)、spec-trace(條款綁定、範圍回指與每個範圍項的條款清單)、範圍覆蓋(規格閘與推送前)與選擇點存活的範圍提示;不負責逃逸帳的寫入語意(逃逸自動記_計劃)、不負責處置閘其他步驟(design-loop)、不負責紅燈版的比對(test-guard)、不負責業務確認簽核(signoff 不帶 --expected)、不負責判讀本身(由編排者派全新代理)
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/system
+   - status/doing
+   - scope/guards-gates
+ summary: |-
+   WHY:[2026-10-02 Projects/代碼審修正關卡第0步_計劃]條款測試、相依回歸、推送前三處手寫的「跑一批 → _ran_count/_spec_gate_declared/_spec_gate_verdict 逐支判」抽成 `_spec_gate_judge_items`(修正關卡第 4 項也用);聚合、印出、跑不起來的處理留在三個呼叫端,印出字面不變
+@@ -143,20 +143,22 @@ summary: |-
+   WHY:[scope:] 不進 INV_TAG_RE,另寫 _SCOPE_TAG_RE/_NOCLAUSE_TAG_RE 與共用剝除 _scope_marks_strip,只剝條款與範圍這幾條路(_clause_body_of、_clause_block_sha、_choice_plan_view、_choice_plan_sections),只剝看得見的位置、值不跨方括號 [出處:[[Projects/條款回指範圍_計劃]] 範圍 1] [因:合約行原文可能自帶 [scope:企業戶],_guard_formal_line 不能剝;補標不准讓人裁身分、風險低留痕、存活判讀依據指紋變] [不選:進 INV_TAG_RE] [test:t_scope_marker_parsed_and_stripped]
+   WHY:範圍覆蓋的生效日 _scope_cover_since()(預設 2026-12-15,LUMOS_SCOPE_COVER_SINCE 可覆寫、覆寫時 stderr 講一次),判新舊共用 _plan_sources_is_new(多收 since);淺複製時只看 created,所以同一份計劃完整複製與淺複製可能判得不同 [出處:[[Projects/條款回指範圍_計劃]]〈用詞〉新計劃] [因:上線後給兩週讓手上的計劃補標;新舊只有一份判法] [test:t_spec_gate_scope_coverage_old_plan_hint]
+   WHY:推送前範圍覆蓋(_spec_gate_push_scope)只查這次改到的計劃檔本身(選法同〈依據來源〉),讀工作目錄;讀不成文字就擋(fail-closed,不寫帳);原因帶 _SCOPE_PUSH_TAG、跟 src_bad 一起在 light 分級之前併入,標題混了別的原因時接在後面講 [出處:[[Projects/條款回指範圍_計劃]] 範圍 3] [因:別人的計劃不該擋你;非 UTF-8 的新計劃不能繞過這道卻被〈依據來源〉擋、兩道說法相反] [test:t_spec_gate_push_scope_coverage]
+   WHY:spec-trace 每條條款印範圍回指、最後印範圍覆蓋段,JSON 綁定帶 scope、頂層帶 scope_items(讀範圍項出錯是 null 加 scope_error);範圍欄一律用 _clause_rows_noindex 算 [出處:[[Projects/條款回指範圍_計劃]] 範圍 4] [因:測試索引建不起來時範圍欄照樣算得出,不把範圍項印成沒有條款] [test:t_spec_trace_scope_column]
+   WHY:選擇點存活行多印一行範圍提示(_choice_scope_hint,choice-points 4 格縮排、choice-kill 存活清單 6 格):路一照有效的經過條款、條款在被讀版本仍存在且帶 [scope:]、只取範圍裡存在的項;路二照改到的檔的家節點比對範圍項的 [[Systems/…]];候選只取進行中計劃;出錯不印、不改 rc、不寫帳 [出處:[[Projects/條款回指範圍_計劃]] 範圍 5] [因:存活時要知道規格該補在範圍哪一項;只提示不改擋不擋,沿用選擇點存活回指條款的〈不做〉] [test:t_choice_points_scope_hint_route1]
+   WHY:範圍標記剝除與 _slot_strip_keys 共用一支空白規則 _strip_spans_ws(線性:不在迴圈裡重組已輸出的字,隱藏區段用 bisect),範圍項分節一趟走完;免條款理由只算看得見的字(_scope_noclause_reason 用 _strip_inline_markup 取字;長度與實字判法 _scope_noclause_ok 沿用 [manual:] 的門檻);選擇點路二的連結與家節點名都走 link_target(_home_systems,跟守的測試排序共用);範圍覆蓋與 spec-trace 印計劃文字改用 _kill_esc(hidden、wide) [出處:governance/review-reports/code-條款回指範圍b/r1-intake.md] [因:代碼審 r1 抓到平方時間、反引號佔位字被算進理由字數、自刻連結解析漏 .md 與 NFC、零寬字直接印出] [test:t_scope_tag_linear_time]
+   WHY:範圍回指的讀端、剝除端、疑似變體與錯位提醒共用 _scope_mark_spans 一個判法(合格形狀整段看得見才算,跟反引號段重疊就不是標記、印疑似變體);範圍提示重用 _choice_seg_fill 交出的讀端現場(sc[ctx]),例外只由 _choice_scope_fill 一層接住 [出處:governance/review-reports/code-條款回指範圍b/r2-intake.md] [因:代碼審 r2 抓到讀端拿刪掉反引號段的字找、剝除端拿原文位置判,夾反引號時一邊算一邊不剝;提示另建一份讀端現場、兩層例外防護裡面那層測不出] [test:t_spec_gate_scope_bad_marker]
+   WHY:免條款標記改走跟範圍回指同一個 _scope_mark_spans 判法——[noclause:] 的頭與收尾 ] 要看得見、理由內部的反引號段只算看得見的字,[scope:] 仍要整段看得見;其他標記欄位改用 _scope_fields 線性判(讀端與括號裡提醒共用);生效日覆寫值只認半形真日期(不動共用的 _DAY_RE);疑似變體多認冒號缺接數字與詞夾反引號 [出處:governance/review-reports/code-條款回指範圍b/r3-intake.md] [因:代碼審 r3 抓到免條款讀端與剝除端判法不一、合格理由被誤報變體、括號欄位判法平方時間、全形日期被採用;同輪改由實作者對範圍函式做差異式機械變異補齊測試] [test:t_spec_gate_scope_noclause]
+   WHY:範圍回指找「其他標記欄位」的鍵跟 INV_TAG_RE 共用常數 _INV_TAG_KEYS(兩支正則都由它組),不在 _SCOPE_FIELD_OPEN_RE 另抄一份;疑似變體拿掉反引號後不帶冒號也不帶值的 [scope]、[noclause] 不報(跟沒反引號的一致) [出處:governance/review-reports/code-條款回指範圍b/r4-intake.md] [因:代碼審 r4 抓到 r3 為線性化手抄的鍵清單改成只剩 test 測試照綠;共用常數讓兩邊不可能分岔,不必再靠逐字比對的守衛測試] [不選:另寫守衛測試比對兩份鍵集合] [test:t_spec_gate_scope_bad_marker]
+   WHY:疑似變體遇到詞夾反引號時,拿掉反引號後套用跟沒反引號同一支 _SCOPE_MARK_VARIANT_RE(不另寫寬鬆版正則);範圍項第一行先在原文剝合格標記、再取看得見的字;讀條款時丟 ValueError(條款號超過 4300 位轉不了整數)→ 規格閘的範圍覆蓋印「判不了」、交給條款綁定那一道照舊擋,推送前範圍覆蓋那一圈擋;條款號在 clause_bindings 已規整成 S<整數>,範圍這幾處照舊轉整數排序(代碼審 r6 拿掉另寫的不轉整數排序鍵:它碰不到全形與超長條款號) [出處:governance/review-reports/code-條款回指範圍b/r5-intake.md] [因:代碼審 r5 抓到寬鬆版正則讓散文 scope of work 夾反引號時誤報、先藏反引號再剝把原文寫歪的標記當合格剝掉、超長條款號讓規格閘帶 traceback(基準版只印測試索引建不起來)] [不選:寬鬆正則逐一補負向條件排除散文] [test:t_spec_gate_scope_marker_variants] [test:t_spec_gate_scope_huge_clause_no]
++  WHY:選擇點存活多兩種給處置的人看的事實:①「怎麼殺掉它」每類一句(規則包 CHOICE_KILL_HINTS),ROR 而且恰好一邊是十進位整數字面值時,照原式左右位置代入原運算子與壞版實算出第一個分得開的值當建議輸入(超出型別範圍的不給);②觀測那一行,依那一行最新一筆 infect 事件(new_sha 與 tests_sha 要等於現在算的,對不上印觀測過期,沒有事件印還沒觀測與 --only 補法);infected、unreached 時提示換句、不給建議輸入;第 4 層建議等價時觀測行另加對應那一句。印在 choice-points、choice-kill 判成存活那兩處(不帶觀測)、存活與分類清單、判讀材料(材料不帶補法與重跑指令,只放事實);推送閘存活示例維持一行一例。行的順序:存活 → 為什麼 → 怎麼殺掉它 → 觀測 → 範圍項 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 1、3] [因:第 4 層只要一句理由,AI 容易把真缺口說成等價,改附機械觀測事實給放行的人] [不選:要判讀寫「分得開的輸入」或「為什麼等價」的文字欄位(無法驗證)] [test:t_choice_infect_hint_lines]
++  PITFALL:choice-points 存活底下的觀測那一行帶「choice-kill --only <檔>:<行> 補」,測試用「行裡有檔名」挑存活行會多挑到它 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 實作時 t_choice_kill_merge_rollback_lines 翻紅] [根因:觀測行與存活行都含檔名] [修法:挑存活行用兩格縮排加檔名開頭] [test:t_choice_kill_merge_rollback_lines]
+ related:
+   - "[[Projects/規格閘不把不做節的詞算進風險_計劃]]"
+ verified_by:
+   - "[[Verification/2026-11-15_改動選擇點真實Android端到端驗收]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-28_選擇點挑法三級實驗專案重算]]"
+   - "[[Verification/2026-12-02_一行多決定第二段量測]]"
+ ---
+ # 規格閘
+ 
+diff --git a/skills/lumos-project-notes/commands/06-代碼審與推送.md b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+index 8fad58e48..1cfaaa3bc 100644
+--- a/skills/lumos-project-notes/commands/06-代碼審與推送.md
++++ b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+@@ -8,21 +8,21 @@
+ | 「我現在推得上去嗎?」 | `lumos code-loop check [--diff … --at-sha … --branch …]` | OK/BLOCKED + 原因,六個獨立判定:有資安登記時安全證據不合格(排最前、不看 tier;沒登記的專案輸出不變)→ 有 e2e 段時 Android 端到端驗收沒過或沒紀錄(不看 tier)→ 受波及合約綁的測試紅(高風險擋;低風險 pre-push 帶 `--bound-tests-advisory` 只提醒)→ 有適用效能檢核題表態不完整(不看 tier)→ 這次改動帶進新的告警(不看 tier)→ high 無審查留痕。不帶旗標是序列早退(先中的先報);帶 `--keep-going` 每一道都判完、每道擋下各印各的,最後多一行 `LUMOS-BLOCKS: <種類,…>`(`--json` 多一個 `blocks` 清單) | pre-push 對每個分支 ref 都呼叫它(2026-09-09 起無條件;2026-10-14 起認得 `--keep-going` 的版本就帶上,一次看到這個 ref 的全部原因) |
+ | 「推送被『碰到的筆記裡有指不到真測試的綁定』擋下」 | 照它印的改法修那篇筆記(改成真的測試名;測試已刪寫 `[test-gone:名稱]`;作廢的條目把綁定移走)再推;擋不擋看 `.lumos/config.json` 的 `note_shape.test_refs`(沒設是 warn 只提醒、設 block 才擋),只關這組設 warn;誤擋單次 `LUMOS_SKIP_NOTE_SHAPE=1`(留帳) | 碰到的筆記整篇都要乾淨,舊行上的也算;簽出的不是推送終點、或測試檔與設定有沒提交的改動時只提醒、交給 CI | 指不到的 `[test:]` 是假的守衛,讀的人會以為有測試守著 |
+ | 「推送被 Room 守衛擋下(Android 專案改了 Room 資料庫或 DAO)」 | 照擋下訊息每一條補:升級路徑(`Migration`/`AutoMigration`)、這一版的結構檔(重新編譯後提交 `schemas/<類別>/<版本>.json`)、升級測試(`MigrationTestHelper`)、改到的 DAO 方法用真的 Room(記憶體資料庫)寫測試;手動跑 `lumos room-guard --diff <範圍>` | 升級那半跟主線分岔點比:只存在分支上的版本怎麼改都不擋;DAO 那半只看這次改到的方法,mock 那個 DAO 的測試不算;型別轉換、判不出的升級寫法、`exportSchema = false` 只提醒。只鬆 DAO 那半設 `.lumos/config.json` 的 `room_guard.dao: warn`、整道只提醒 `room_guard.gate: warn`、純快取資料庫列進 `room_guard.allow_destructive`;確定誤擋單次 `LUMOS_SKIP_ROOM_GUARD=1`(留帳) | 升級缺路徑在使用者手機上閃退或清空資料;DAO 只用 mock 測,SQL 寫錯也照綠 |
+ | 「推送被『資安護欄的證據不合格』擋下,哪一條缺什麼?」 | `lumos security evidence [--commit <sha>] [--json]`(唯讀,跟 `code-loop check` 那一道同一支判定) | 逐條列必驗集合(active 資安護欄)的整體判定、最先要修的代碼與每份證據的判定;沒有資安登記就印「這一道不判」 | 只看到擋下不知道是哪一份證據、哪一個欄位不合格 |
+ | 「資安護欄的例外、變弱或改成只提醒,要人核可才算數」 | 產生要簽的那一筆 `lumos security approvals payload <type> <target> --signer <principal> --expires-on YYYY-MM-DD --out <檔>`(釘金鑰另帶 `--key <principal>=<公鑰檔>`;例外、人審、修訂、考量、工具清單的內容從 HEAD 那個提交算,要先提交;target:例外 `<護欄 id>#<排序後的 covers_kinds>`、人審 `<護欄 id>#<種類>`、修訂 `<護欄 id>\|<decision_ref>`;考量另帶 `--outcome risk_accepted\|not_applicable`(到期上限照它分 30／180 天)、壓制另帶 `--reason`、內容不從提交算的可用 `--content-file <JSON 檔>`、`--commit <sha>` 改用別的提交算)→ 自己用 `ssh-keygen -Y sign -n lumos-security` 簽 → **在你自己的終端機** `lumos code-loop security-approval-add <檔>` 接進核可鏈(要照抄當場的確認碼);驗整條鏈 `lumos security approvals verify` | 追加前用同一支驗證函式驗過「整條鏈加這一筆」才寫入;非互動或只有一端是終端一律擋(只管這一支指令);鏈跟主線分岔、金鑰已撤或過期、核可日早於前面的筆都不算數 | 手改例外內容(雜湊對不上)閘門照樣不認;繞過這支指令直接把自己簽的一行寫進核可檔,閘門分不出來——依信賴原則屬範圍外(計劃 d19),不要這樣做;把 payload 輸出轉存成檔會多結尾換行、簽章對不上(用 `--out`) |
+ | 「資安護欄靠故障翻紅當證據,要寫背書」 | 先照 `guard kill` 那一列跑過殺傷力配方,再 `lumos code-loop security-backing <護欄 id> [--supersede]` 把這一版的背書寫進 `docs/.security-backing.jsonl` 並一起提交 | 背書綁程式版本;背書後再改程式就失效、要重跑 | 故障證據判 `backing_missing`,推不上去 |
+ | 「送審或記通過前,先看這次改動帶進哪些新告警」 | `lumos lint-new --diff <merge-base>..HEAD`(`--all` 列全部) | 跟推送前新增告警閘同一套判定、不寫治理帳;退出碼 1 擋、0 乾淨、3 沒檢查到(不算乾淨);`code-loop pass` 記通過前也會跑這道 | 送審或記通過之後才在推送前被新增告警閘擋下,改完要重審、重記通過 |
+ | 「表態裡有 Android 情境題(kt-situation),推送前說要盲判」 | `lumos code-loop blind-judge --template --missing > /tmp/<分支>-bj-1.json`(只印還缺第一盲判的段;超過 30 段分份,其餘份用 `lumos code-loop blind-judge --template --missing --part 2 > /tmp/<分支>-bj-2.json`…、每份各自的檔,先把每一份都印出來、全部收回才逐份寫回;作者與盲判對不上時改用 `lumos code-loop blind-judge --template --disagreements > /tmp/<分支>-bj-arb-1.json` 印仲裁材料,分份同樣先全部印出來、其餘份用 `lumos code-loop blind-judge --template --disagreements --part 2 > /tmp/<分支>-bj-arb-2.json`…,全部收回才逐份用 `--arbiter` 寫入) | 印不含任何表態的段材料給沒看過表態的代理判 `{applies, followed}`,材料頂層附這次對應計劃的驗收條款(`specs`),判適用的列依它填 `spec`、引不到留空;判完記回治理帳;推送前表態那一道會核盲判紀錄,作者答不適用而盲判引到存在的條款判適用就擋(依那條重答或段放行),兩邊出處不同只提醒 | 表態說照做、程式其實沒照做,只有作者自己說了算;答不適用就不用引規格變成捷徑 |
+ | 「情境題答適用卻引不到計劃條款,推送前擋下要人裁」 | 先在對話裡把要寫回的條款講給使用者,同意後 `lumos situation-rule --seg <段> --row D-<n> --plan Projects/<計劃名> --clause "<條款>" --test <測試> --file <檔> --old "<原文>" --new "<壞法>" --consent "<使用者原話>"`(擋下訊息印好骨架;殺傷力要真跑測試,放背景跑;換成兄弟寫法要多一行 import 才編譯得過就加 `--import "import <套件>.<名稱>"`(可重複,工具不猜套件);repo 算不出主線分岔點時加 `--diff <起點>..HEAD`;Android 的 `run_cmd` 要是 `./gradlew :<模組>:test<Variant>UnitTest --tests '*{method}'`,頂層 `test` 或 `YOUR_MODULE` 佔位會在跑之前被擋) | 把這一段換成同一列另一種寫法、綁的測試必須在斷言上紅(沒有弱證據)才把條款寫回計劃〈驗收條款〉並記治理帳;之後提交計劃、重答那一列引新條款、重跑表態(`--carry`)與代碼審留痕 | 規格沒寫的需求被 AI 用常識猜掉,人的決定沒進規格、也沒有會紅的測試守住 |
+ | 「Kotlin 改動裡的選擇(換一種寫法照樣編得過、行為不同)有沒有需求守著?」 | `lumos choice-points [--diff <A..B>]`(唯讀;沒給範圍跟推送前那一道同一套) | 每一行改到的行最多挑一個壞法(論文 4.1;ast-grep 語法樹,乾節點如 log、斷言、時間不挑)與帳上狀態(沒跑、殺掉 by `<平台:測試>`、存活、存活(合併快篩判)、已放行、不唯一、跑不出結果、過期);rc 3 是 ast-grep 不在、或有檔算不出來(其他檔照列,stderr 說哪幾支沒檢查到);主線版 `.lumos/config.json` 的 `choice.skip_dirs`(`[{"dir": "<模組路徑>/src/<source set>", "why": "<理由,至少 10 實字>"}]`,只收 source set 資料夾、不收 main、以 Main 結尾的 KMP 正式 source set(commonMain、androidMain…)與測試 source set,有一項壞整個鍵不用、全挑、stderr 警告)列的只在除錯版的資料夾不挑(比對照 `<dir>/**`,`app/src/debug` 不吃 `app/src/debugger`),統計行多印「略過(只在除錯版的資料夾):N 支有改動的檔」,推送前那一道也印一行;設定讀範圍起點跟主線分叉點那一版,分支上才加的要先進主線才生效(新分支首推也是全挑) | 推送前規格閘才發現一堆行沒處置,要回頭跑 choice-kill、再提交帳 |
+-| 「跑選擇點的壞法、記帳」 | `lumos choice-kill [--diff <A..HEAD>] [--only <檔>:<行> …] [--max-mutants N] [--max-seconds S] [--no-merge] [--no-cov] [--reach-only] [--no-compile-check] [--cov-audit N]`(工作目錄除簿記檔外要乾淨;真跑測試,放背景跑) | 對還沒有有效處置的行,批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),逐筆記治理帳;`--only` 可給多次(補完一批測試就一次驗那幾行、驗出殺掉直接記帳:每行都不受「守的測試沒變不重跑」限制,同一行給兩次只跑一次;先全驗,有一行不是有選擇點的改到的行、是乾節點、沒有壞法或候選壞法用完、那支檔算不出或在 `choice.skip_dirs` 裡就全部列出並寫原因、rc 2、一個壞法都不跑;已放行的行印一行不重跑、其餘照跑;壞法數超過 `--max-mutants` 照截、stderr 印截掉幾個與要帶多大的 `--max-mutants`);平台設定 `coverage: true` 時先在同一棵隔離樹逐支掛 JaCoCo 量基準(只支援 `test<變體>UnitTest` 任務),每個壞法只跑經過那一行的條款測試、沒有條款經過的行不跑直接記存活(via cov),每行記一筆覆蓋分類(reach,choice-points 在存活後面印「<分類> 未判讀」或「未分類」);`--no-cov` 這次關掉、`--reach-only` 只對存活還沒有有效分類的行補分類(不跑壞法,不能跟 `--no-cov`、`--only`、`--max-mutants`、`--no-merge` 同給);覆蓋判「沒有條款經過」的行每次抽 `--cov-audit N` 行(預設 2,0 關;另抽 1 行經過條款的)照跑全部守的測試,抽到的被殺掉印「覆蓋判錯」、其餘照跑,那個版本之後不再依覆蓋判沒有條款經過;Android 平台(平台設定 `compile_check`,預設 Android 開)跑測試前先在同一棵樹編一次原樹與這批壞法(只花總時限四分之一),確認編不過的壞法記 invalid、換同一行下一個候選,候選用完的行印「沒有可用壞法」、不跑也不擋(檔改了從第一個候選重驗;choice-points、推送前、situation-rule --point 挑同一個候選),`--no-compile-check` 這次關掉;run_cmd 是帶模組的 Gradle 單元測試任務(`./gradlew :app:testDebugUnitTest --tests '*{method}'`)時(一個壞法、`--only` 單點也算),預設先把單支基準綠的測試合成一次呼叫當「全部存活」的快篩(只判存活;有失敗時逐支先跑合併結果裡紅的那幾支,不乾淨就照原順序逐支跑;開跑先量齊單支基準與合併基準,時限不夠量齊就不合併);某個平台組這次不合併時標準錯誤會印一行原因(時限不夠會講要帶多大的 `--max-seconds`),`--no-merge` 或 `LUMOS_SKIP_CHOICE_MERGE=1` 關掉回到逐支;**驗合併判的存活**:`lumos choice-points` 找印「存活(合併快篩判)」的行,逐行 `lumos choice-kill --no-merge --only <檔>:<行>` 重判(已放行的行要先改 .lumos/lint-waivers.json 撤放行,`--only` 碰到會提醒),新紀錄以最新一筆為準;rc 0 全處置、1 有存活、2 有跑不出結果、不唯一、沒跑完、有檔算不出選擇點(那幾支這次不跑)或跑之前的檢查不過(沒規格、沒有可守的測試、run_cmd 沒 {method});之後**提交治理帳** | 推送前規格閘擋「缺紀錄」 |
++| 「跑選擇點的壞法、記帳」 | `lumos choice-kill [--diff <A..HEAD>] [--only <檔>:<行> …] [--max-mutants N] [--max-seconds S] [--no-merge] [--no-cov] [--reach-only] [--no-compile-check] [--cov-audit N] [--no-infect]`(工作目錄除簿記檔外要乾淨;真跑測試,放背景跑) | 對還沒有有效處置的行,批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),逐筆記治理帳;`--only` 可給多次(補完一批測試就一次驗那幾行、驗出殺掉直接記帳:每行都不受「守的測試沒變不重跑」限制,同一行給兩次只跑一次;先全驗,有一行不是有選擇點的改到的行、是乾節點、沒有壞法或候選壞法用完、那支檔算不出或在 `choice.skip_dirs` 裡就全部列出並寫原因、rc 2、一個壞法都不跑;已放行的行印一行不重跑、其餘照跑;壞法數超過 `--max-mutants` 照截、stderr 印截掉幾個與要帶多大的 `--max-mutants`);平台設定 `coverage: true` 時先在同一棵隔離樹逐支掛 JaCoCo 量基準(只支援 `test<變體>UnitTest` 任務),每個壞法只跑經過那一行的條款測試、沒有條款經過的行不跑直接記存活(via cov),每行記一筆覆蓋分類(reach,choice-points 在存活後面印「<分類> 未判讀」或「未分類」);`--no-cov` 這次關掉、`--reach-only` 只對存活還沒有有效分類的行補分類(不跑壞法,不能跟 `--no-cov`、`--only`、`--max-mutants`、`--no-merge` 同給);覆蓋判「沒有條款經過」的行每次抽 `--cov-audit N` 行(預設 2,0 關;另抽 1 行經過條款的)照跑全部守的測試,抽到的被殺掉印「覆蓋判錯」、其餘照跑,那個版本之後不再依覆蓋判沒有條款經過;Android 平台(平台設定 `compile_check`,預設 Android 開)跑測試前先在同一棵樹編一次原樹與這批壞法(只花總時限四分之一),確認編不過的壞法記 invalid、換同一行下一個候選,候選用完的行印「沒有可用壞法」、不跑也不擋(檔改了從第一個候選重驗;choice-points、推送前、situation-rule --point 挑同一個候選),`--no-compile-check` 這次關掉;run_cmd 是帶模組的 Gradle 單元測試任務(`./gradlew :app:testDebugUnitTest --tests '*{method}'`)時(一個壞法、`--only` 單點也算),預設先把單支基準綠的測試合成一次呼叫當「全部存活」的快篩(只判存活;有失敗時逐支先跑合併結果裡紅的那幾支,不乾淨就照原順序逐支跑;開跑先量齊單支基準與合併基準,時限不夠量齊就不合併);某個平台組這次不合併時標準錯誤會印一行原因(時限不夠會講要帶多大的 `--max-seconds`),`--no-merge` 或 `LUMOS_SKIP_CHOICE_MERGE=1` 關掉回到逐支;**驗合併判的存活**:`lumos choice-points` 找印「存活(合併快篩判)」的行,逐行 `lumos choice-kill --no-merge --only <檔>:<行>` 重判(已放行的行要先改 .lumos/lint-waivers.json 撤放行,`--only` 碰到會提醒),新紀錄以最新一筆為準;判完全部壞法之後預設對存活的運算子類壞法做**感染觀測**(另開一棵隔離樹,在那一點同時算原版與壞版的值、照原版往下走;只觀測推得出編譯與合併指令的平台組;時窗取總時限剩下的秒數、最多 600 秒,不到 60 秒不觀測——要觀測得帶大 `--max-seconds` 或用 `--only <檔>:<行>` 補),每個存活記一筆 infect 事件(沒求值到、求值到但相同、觸發了差異、沒有觀測附原因),choice-points 與存活清單在存活底下印「怎麼殺掉它:…」與「觀測:…」,`--no-infect` 或 `LUMOS_SKIP_CHOICE_INFECT=1` 只關這一次;rc 0 全處置、1 有存活、2 有跑不出結果、不唯一、沒跑完、有檔算不出選擇點(那幾支這次不跑)或跑之前的檢查不過(沒規格、沒有可守的測試、run_cmd 沒 {method});之後**提交治理帳** | 推送前規格閘擋「缺紀錄」 |
+ | 「選擇點存活要分層:規格沒寫、正文寫了條款沒收、條款寫了測試沒驗到、還是等價」 | ①`lumos choice-layer --template [--diff <A..B>] [--redo <檔>:<行>]` 出判讀材料(stdout 第 1 份、stderr 清單編號與份數;其他份 `--part <n> --list <編號>`)②派**全新代理**,派工詞只放材料與作答格式(不放你的結論),拿不準一律歸第 1 層 ③結果存成 JSON 後 `lumos choice-layer <結果.json> --list <編號>` ④提交治理帳與 `governance/choice-layers/`;判錯撤回 `lumos choice-layer --withdraw <檔>:<行> --reason "<至少 10 實字>"` | 材料只含條款、預期值表、分段正文、壞法前後與覆蓋分類,不含已記的層與處置;記錄先整份驗(引句要逐字出自它標的條款或段,第 3 層要引有綁測試的條款、第 2 層的引句不能也在條款裡),一筆不合整份拒收;依據變了標「⚠ 計劃改過、待複核」照樣顯示,一批處置完再重跑 --template 複核 | 判讀只改提示文字:擋不擋、回報上限、放行鍵都不看層;第 4 層建議等價照樣要人放行(放行前先反證,見下一列) |
+ | 「選擇點存活判第 4 層(建議等價),放行之前」 | **先反證**:這一批第 4 層、還沒放行的存活交給**一個**代理(不逐個派)①`git worktree add ../<repo>-equiv -b equiv-<日期>` 開獨立工作樹與暫用分支(主工作目錄不動)②在那裡替每一行寫候選測試,在那棵樹的計劃為它加一條暫用條款綁測試(choice-kill 只跑計劃綁的測試),提交 ③`lumos choice-kill --only <檔>:<行> --only <檔>:<行> …` 一次驗 ④**殺掉的**:那支測試帶回主工作目錄照補測試的流程走,那一行 `lumos choice-layer --template --redo <檔>:<行>` 重判層(照規格有沒有寫、寫在哪判第 1、2 或 3 層,不固定第 3 層:殺得掉只證明行為不同,不證明條款排除它)⑤**殺不掉的**:才照等價放行,`lumos lint-waive choice:<檔>:<行> --note "等價:反證未果:<試了什麼>"` ⑥收尾把暫用分支與工作樹整個刪掉(暫用分支不推) | 只靠提示的語言模型判等價只有五成多準(Meta ACH 加反證才到九成五,https://arxiv.org/html/2501.12862v1);判讀材料的作答說明也寫了「第 4 層會被反證」 | 把其實殺得掉的存活當等價放行,需求缺口一起放過去 |
+ | 「選擇點存活:規格沒寫」 | 先在對話裡把要寫回的條款講給使用者,同意後 `lumos situation-rule --point <檔>:<行> --plan Projects/<計劃名> --clause "<條款>" --test <測試> --consent "<使用者原話>"`(壞法與要補的 import 由那一行算出來,不帶 --old/--new;跟 --seg 互斥) | 套上那個壞法、綁的測試紅了才寫回條款,記人裁事件(帶 point)與一筆 choice-kill killed;條款文字與測試已存在就把既有條款記給這一行;**會改計劃**,排在 `code-loop pass` 之前 | 沒有出處的選擇照樣推上去(論文 2.3 的存活交人處置) |
+ | 「選擇點存活:換了一樣、不是需求、壞法不適用(或不唯一、跑不出結果)」 | `lumos lint-waive choice:<檔>:<行> --note "<等價\|不是需求\|不適用>:<理由,至少 10 實字>"`;在主線上(新專案第一次推送)加 `--diff <A..B>`,起點照抄推送閘印的(空樹 `4b825dc` 縮寫也收) | 放行檔記那一行的行指紋(rebase 不失效);帶 `--diff` 的放行事件多記 `diff` 欄;`--diff` 只給 `choice:` 用、不跟 `--list`/`--ack`/`--all` 併用;推送前那一道從被推版本讀放行檔;`gov --stats` 依 (列號, 外層宣告) 列乾節點候選(同形狀放行 3 次以上,人決定要不要加〈乾節點規則〉,論文 3.1) | 判「不是需求」不會自動推廣,同形狀要一行一行放 |
+ | 「推送被『選擇點 N 行沒有有效處置』擋下」 | 照每種原因後面的指令:缺紀錄 → `choice-kill` 後提交帳;存活(回報上限抽中的,上限是有增行的檔數 × 7,論文 2.3;拆成 存活·第1層 到 存活·第4層 與 存活·未判讀,各自一句處置)→ 第 1 層問人後 situation-rule --point、第 2 層照正文補條款與邊界測試、第 3 層在那條條款補測試、第 4 層先反證(見上面「放行之前」那列)、殺不掉才 lint-waive choice: --note "等價:反證未果:…"、未判讀先跑 choice-layer --template 判讀;過期(殺掉它的測試沒有條款綁了)→ 重綁或重跑;無規格 → 計劃補 lands_in 或連結 | 推送閘只讀被推送版本(B)的治理帳、放行檔與計劃;ast-grep 不在、掃描逾時、讀檔失敗只提醒記 unverified;帳在 B 不存在或讀不出才擋;掛鉤認得時帶 `--push-remote/--pushed-ref`,功能分支的改到的行從主線分岔點算 | 帳沒提交就推,B 版看不到紀錄 = 缺紀錄 |
+ | 「新增告警閘擋下來,那條是誤報」 | `lumos lint-waive <指紋> --note "<為什麼放行>"`;看放行過什麼 `--list`(標出 AI 放的、還沒人看過的);人看過之後 `--ack --all` | 理由去掉空白至少 10 個字;放行時在終端問一句是不是本人確認,答 y 記成人放的、答 n 不放行,沒有互動終端記成 AI 放的(推送前小結與健檢會一直列,直到人在終端 `--ack --all`)。放行綁指紋不綁版本,寫進 `.lumos/lint-waivers.json`(要一起提交)並記一筆治理帳 | 不放行就推不上去;健檢會數這個專案放行了幾條 |
+ | 「新增告警閘列了作弊候選(`tq/` 開頭)」 | 照擋下訊息每條的「該確認」看那個改動是不是需求要的:是就照印好的放行指令放行、理由寫為什麼是需求要的;不是就改回去。手動看一段範圍 `lumos test-guard --diff <起點>..<終點> [--json]` | 從跟主線的分岔點起算;刪測試、加跳過標記、斷言變少變弱、預期值被改、沒斷言的新測試、try 沒 fail 或 catch 吞掉斷言、逾時調大、基準圖有變、正式程式偵測測試環境,新測試相對規格閘紅燈版被改弱(`tq/redbase-weakened`)、紅燈版的測試不見了(`tq/redbase-unmatched`)、紅燈版讀不到或沒提交(`tq/redbase-unreadable`,沒提交就 `git add` 那支 `governance/redbase/` 底下的檔),都只是候選不是定罪。比對工具自己出錯時擋下(訊息寫「作弊比對沒跑完」),單次出口 `LUMOS_SKIP_LINT_NEW=1`(留帳)。設成 warn 只報不擋、off 時比對照樣在背後跑、有候選或比對出錯時留帳;同一次推送把閘放寬照放寬前判 | 測試被改成不會紅,壞掉的程式照樣過推送 |
+ | 「把一個坑固化成每次提交都會跑的規則」 | 規則放 `.lumos/rules/`、會被它抓到的樣本放 `.lumos/rules/samples/`,登記進 `index.json`,再 `lumos rule-check` | 每條規則都要有一支真的翻紅的樣本;沒樣本或樣本不翻紅 rc1 | 沒有會翻紅的樣本的規則可能是死的,跟沒有規則一樣 |
+ | 「漏網的問題本來哪條規則該抓」 | 記逃逸帳時帶 `--rule <規則id\|none>`;看待辦 `lumos rule-gap` | 列出「標了該抓、但規則還沒寫」的,附漏過幾次 | 逃逸帳只記漏掉了,不標規則就不會長出新守衛 |
+ | 「這次改動有沒有打破哪條硬合約?」 | `lumos bound-tests --diff <範圍> [--advisory]` | green / red / 沒東西可跑。**紅了是要修測試,不是補審查留痕** | ★2026-09-07 起低風險推送也跑★,紅了印出來記帳但不擋;高風險照舊擋。預設一支一支跑;要同時跑見安裝維運的 `bound_tests.parallel` |

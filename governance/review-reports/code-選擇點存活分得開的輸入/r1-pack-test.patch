@@ -1,0 +1,1064 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index e021ff430..3c94777a0 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -145362,23 +145362,25 @@ def _ck_repo(n, beh, config=None, status="doing", clauses=_CK_CLAUSES, extra=Non
+             f"{v}/Systems/選擇.md": _KSP_HOME.format(code=_CHOICE_MAIN),
+             "tests/run.py": _CK_RUNNER, "tests/beh.json": _j.dumps(beh),
+             "app/src/test/java/x/VmTest.kt": _CK_KT_TEST.replace("@@EXTRA@@", ""),
+             _CHOICE_MAIN: _choice_wrap("        go()\n"), **(extra or {})}
+     src, hits = _ck_hits(n)
+     root = _sit_repo(base, {_CHOICE_MAIN: src}, config=config or _CK_CFG)
+     return root, _choice_fake_sg({src: hits})
+ 
+ 
+ def _ck_env(fake, runlog=None, floor="3", **kw):
++    """choice-kill 測試的環境:預設帶 LUMOS_SKIP_CHOICE_INFECT=1(感染觀測另開一棵樹再叫一次 guard kill,既有測試的 Gradle 呼叫序列與次數斷言照舊;
++    Projects/選擇點存活分得開的輸入_計劃 範圍 1);觀測的測試自己傳 LUMOS_SKIP_CHOICE_INFECT="" 拿掉。"""
+     e = dict(_os_mod.environ)
+     e.update({"PATH": str(fake) + _os_mod.pathsep + e.get("PATH", ""), "LUMOS_KT_CATALOG": str(_choice_real_cat()),
+-              "LUMOS_KILL_TIMEOUT_FLOOR": floor, "LUMOS_TTY": "/nonexistent-tty"})
++              "LUMOS_KILL_TIMEOUT_FLOOR": floor, "LUMOS_TTY": "/nonexistent-tty", "LUMOS_SKIP_CHOICE_INFECT": "1"})
+     if runlog:
+         e["CK_RUNLOG"] = str(runlog)
+     e.update(kw)
+     return e
+ 
+ 
+ def _ck_run(root, fake, *args, runlog=None, floor="3", diff="main..HEAD", **kw):
+     a = ["--diff", diff] if diff else []
+     return subprocess.run([sys.executable, GRAPHCTL, "--vault", str(Path(root) / _KSP_V), "choice-kill", *a, *args], cwd=root,
+                           capture_output=True, text=True, env=_ck_env(fake, runlog, floor, **kw), stdin=subprocess.DEVNULL, timeout=300)
+@@ -147724,37 +147726,56 @@ if any(re.fullmatch(r":?(?:[\w.-]+:)*compile[A-Z]\w*UnitTestKotlin", a) for a in
+         print(("w: 雜訊 " + "x" * 200 + "\n") * 1500, end="")
+     for e in errs:
+         print(e)
+     if cc.get("trunc") and errs:   # 第三段(議題第 13 條):截斷時中段的 e: 行另外留下;這一案讓中段的 e: 行多過留存上限(真的有錯誤看不到)
+         print("e: file:///elsewhere/Noise.kt:1:1 雜訊\n" * 2100, end="")
+         print(("w: 雜訊 " + "x" * 200 + "\n") * 1500, end="")
+     sys.exit(1 if errs else 0)
+ 
+ 
+ note("start")
++# 感染觀測(Projects/選擇點存活分得開的輸入_計劃):樹上套了觀測式時,照 beh.json 的 __infect__ {測試名: {壞法編號: R|D}} 模擬 JVM 跑到觀測式——
++# 這次帶的每支測試、每個觀測式(編號 iN、node_old 裡的 a<k>)有列就寫「R iN」(D 再寫「D iN」),同一次呼叫每個鍵只寫一次(putIfAbsent);
++# 觀測檔路徑照觀測式裡的 Kotlin 字串字面值解回來。__infect_log__ 為真時把這次看到的編號與測試名記進 CK_RUNLOG(歸因那案)。
++_inf = re.findall(r'java\.io\.File\(("(?:[^"\\]|\\.)*")\)\.appendText\(s\) \}; __lumosW\("lumos\.infect\.R (i\d+)".*?val __lumosO = try \{ \((.*?)\) \} catch', src)
++if _inf:
++    _seen = set()
++    for _lit, _iid, _old in _inf:
++        _k = (re.findall(r"a(\d+)", _old) or ["?"])[0]
++        _path = json.loads(_lit.replace("\\$", "$"))
++        for _n in names:
++            _how = ((beh.get("__infect__") or {}).get(_n) or {}).get(_k)
++            for _tag in (("R", "D") if _how == "D" else ("R",) if _how == "R" else ()):
++                if (_tag, _iid) not in _seen:
++                    _seen.add((_tag, _iid))
++                    with open(_path, "a", encoding="utf-8") as _fh:
++                        _fh.write(f"{_tag} {_iid}\n")
++    if log and beh.get("__infect_log__"):
++        with open(log, "a", encoding="utf-8") as fh:
++            fh.write(",".join(names) + "\tinfect\t" + ",".join(f"{i}:{(re.findall(r'a(\d+)', o) or ['?'])[0]}" for _l, i, o in _inf) + "\n")
+ has_init = "--init-script" in args
+ if has_init:
+     note("init")   # 帶事件初始化腳本的那幾次(選擇點變異加速第四段:逐支不帶、合併帶)
+ if merged and has_init:   # 第四段 __events__:照順序印 Gradle 測試事件行,先 flush(逾時被 SIGKILL 收掉時緩衝會丟)
+     for ev_name, ev in (beh.get("__events__") or {}).get(state, []):
+         print(f"x.VmTest > {ev_name} {ev}", flush=True)
+     if beh.get("__init_reject__"):   # 第四段:Gradle 拒收初始化腳本 → rc 1、不寫結果檔
+         print("FAILURE: Build failed with an exception (init script)", flush=True)
+         note("end")
+         sys.exit(1)
+ if mut is None and len(names) == 1:
+     time.sleep(beh.get("__base_sleep__", 0) + (beh.get("__base_sleep_by__") or {}).get(names[0], 0))   # 單支基準的耗時(量基準時限那幾案)
+ if merged:
+     time.sleep((beh.get("__msleep__") or {}).get(state, 0))   # 合併呼叫的耗時(快篩逾時上限那幾案)
+ mode = ((beh.get("__merge_by__") or {}).get(",".join(names)) or beh.get("__merge__") or {}).get(state) if merged else None   # __merge_by__:照這次帶的測試名指定(兩平台那案)
+ mark = beh.get("__mark__") or {}
+-if os.environ.get("CK_MARK") and mark.get("names") == ",".join(names) and mark.get("state") == state:
++if os.environ.get("CK_MARK") and mark.get("names") == ",".join(names) and mark.get("state") == state and (not mark.get("infect") or _inf):   # infect:只在套了觀測式的那次
+     open(os.environ["CK_MARK"], "w").close()
+     time.sleep(mark.get("sleep", 2))
+ rdir = os.path.join(os.getcwd(), "app", "build", "test-results", "testDebugUnitTest")
+ 
+ 
+ def write(body):
+     os.makedirs(rdir, exist_ok=True)
+     with open(os.path.join(rdir, "TEST-x.VmTest.xml"), "w", encoding="utf-8") as fh:
+         fh.write(body)
+ 
+@@ -148637,21 +148658,21 @@ def t_choice_kill_merge_baseline_red():
+ def t_choice_kill_merge_rollback_lines():
+     """[選擇點變異加速 S21] 帳上某行最新一筆是合併判的存活 → choice-points 在那一行印「存活(合併快篩判)」;--only 指到已放行的行 → choice-kill 印一行
+     說不會重跑、要先撤放行,而且不跑那一行。判準來源:計劃預期值表 S21。翻紅釘:choice-points 不看 judged → 第一條紅;--only 碰放行不印 → 第二條紅。"""
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
+     root = fake = None
+     try:
+         root, fake = _ckm_repo(2, {})
+         _ck_run(root, fake)
+         r = subprocess.run([sys.executable, GRAPHCTL, "--vault", str(Path(root) / _KSP_V), "choice-points", "--diff", "main..HEAD"], cwd=root,
+                            capture_output=True, text=True, env=_ck_env(fake), stdin=subprocess.DEVNULL, timeout=120)
+-        lines = [ln for ln in r.stdout.splitlines() if _CHOICE_MAIN in ln]
++        lines = [ln for ln in r.stdout.splitlines() if ln.startswith("  " + _CHOICE_MAIN)]   # 只挑存活行:觀測那一行的 --only 補法也含檔名(選擇點存活分得開的輸入_計劃)
+         check("S21 choice-points:兩行都印「存活(合併快篩判)」", len(lines) == 2 and all("存活(合併快篩判)" in ln for ln in lines), r.stdout[-600:] + r.stderr[-300:])
+         subprocess.run(["git", "add", "-A"], cwd=root, capture_output=True)
+         subprocess.run(["git", "commit", "-qm", "帳"], cwd=root, capture_output=True)
+         w = subprocess.run([sys.executable, GRAPHCTL, "lint-waive", f"choice:{_ck_loc(1)}", "--note", "不適用:型別不合換了編不過不是需求", "--repo", str(root)],
+                            cwd=root, capture_output=True, text=True, env=_ck_env(fake), stdin=subprocess.DEVNULL)
+         subprocess.run(["git", "add", "-A"], cwd=root, capture_output=True)
+         subprocess.run(["git", "commit", "-qm", "放行"], cwd=root, capture_output=True)
+         log = tmp / "run.log"
+         r = _ck_run(root, fake, "--only", _ck_loc(1), runlog=log)
+         check("S21 --only 指到已放行的行 → 印「已放行……先撤放行」、不跑 Gradle", w.returncode == 0 and "已放行" in r.stdout and "先撤放行" in r.stdout
+@@ -156571,26 +156592,29 @@ def _cks_cl(i, test, scope=None):
+ 
+ def _cks_write(root, rel, text, msg="改計劃"):
+     """在 feat/sit 上改一份圖譜檔、提交成新的 HEAD(choice-points 讀被讀版本 = HEAD 的樹)。"""
+     p = Path(root) / _KSP_V / rel
+     p.parent.mkdir(parents=True, exist_ok=True)
+     p.write_text(text, encoding="utf-8")
+     _ckp_commit(root, None, msg=msg)
+ 
+ 
+ def _cks_after(out, loc):
+-    """choice-points/choice-kill 輸出裡某個存活行之後的那幾行:(存活行, 它下一行, 範圍提示行或 None)。範圍提示行在「為什麼」那一行之後。"""
++    """choice-points/choice-kill 輸出裡某個存活行之後的那幾行:(存活行, 它下一行, 範圍提示行或 None)。範圍提示行在「為什麼」「怎麼殺掉它」「觀測」
++    那幾行之後(Projects/選擇點存活分得開的輸入_計劃 範圍 1 行的順序:三種行都略過再找範圍項)。"""
+     lines = out.splitlines()
+     i = next((k for k, ln in enumerate(lines) if ln.lstrip().startswith(loc)), None)
+     if i is None:
+         return "", "", None
+-    j = i + 1 + (1 if i + 1 < len(lines) and lines[i + 1].startswith("      為什麼行為不同") else 0)
++    j = i + 1
++    while j < len(lines) and lines[j].startswith(("      為什麼行為不同", "      怎麼殺掉它:", "      觀測:")):
++        j += 1
+     nxt = lines[i + 1] if i + 1 < len(lines) else ""
+     hint = lines[j] if j < len(lines) and "範圍項:" in lines[j] else None
+     return lines[i], nxt, hint
+ 
+ 
+ def _cks_points_inproc(root, fake, hint=None):
+     """行程內跑 choice-points;hint 給了就暫時換掉 _choice_scope_hint → (rc, 標準輸出)。"""
+     def fn(mm):
+         orig = mm._choice_scope_hint
+         if hint is not None:
+@@ -156923,22 +156947,917 @@ def t_choice_kill_survivor_list_scope_hint():
+     print("t_choice_kill_survivor_list_scope_hint")
+     roots = []
+     try:
+         plan = _cks_plan(["1. 甲事", "2. 乙事"], [_cks_cl(3, "alphaCase", 2), _cks_cl(5, "bravoCase", 1)])
+         root, fake = _ckc_repo(1, {"__cov__": {"pass": {"alphaCase": [1]}}}, ids=[3, 5], extra={f"{_KSP_V}/Projects/選擇_計劃.md": plan})
+         roots += [root, fake]
+         r = _ckc_run(root, fake)
+         lines = r.stdout.splitlines()
+         i = next((k for k, ln in enumerate(lines) if ln.startswith("    " + _ck_loc(1))), None)
+         check("S26 前置:存活清單有那一行、經過 #S3", i is not None and "經過 Projects/選擇_計劃#S3" in lines[i], f"{r.stdout[-800:]}\n{r.stderr[-300:]}")
+-        check("S26 那一行底下印 6 格縮排的範圍項", i is not None and i + 1 < len(lines) and lines[i + 1] == "      範圍項:Projects/選擇_計劃 第 2 項(條款 S3)",
+-              r.stdout[-600:])
++        # 範圍項排在怎麼殺掉它、觀測那兩行之後(Projects/選擇點存活分得開的輸入_計劃 範圍 1 行的順序;_cks_after 略過那幾種行)
++        _sv, _nx, hint = _cks_after("\n".join(lines[i:]) if i is not None else "", _ck_loc(1))
++        check("S26 那一行底下印 6 格縮排的範圍項", hint == "      範圍項:Projects/選擇_計劃 第 2 項(條款 S3)", r.stdout[-600:])
+         picked = [ln for ln in lines if ln.startswith("    " + _CHOICE_MAIN)]
+         check("S26 用「    」前綴挑存活行不會挑到範圍那一行", len(picked) == 1 and "範圍項" not in picked[0], str(picked))
+         check("S26 存活行本身照舊:定位、列號、分類段", lines[i] == f"    {_ck_loc(1)}  C-7  經過 Projects/選擇_計劃#S3 未判讀" if i is not None else False,
+               lines[i] if i is not None else "")
+     finally:
+         _ck_cleanup(*roots)
+ 
+ 
++
++# ── 選擇點存活分得開的輸入(Projects/選擇點存活分得開的輸入_計劃):類別提示與感染觀測 ──
++def t_choice_kill_hints_table():
++    """[分得開 S1] check.py 的 CHOICE_KILL_HINTS 少一類(NUL)、多一類(XYZ)、值是空字串(ROR)→ choice_tables 回報問題、lumos 讀表整張判壞;
++    七類齊全 → 表帶 hints 七個鍵、值跟 CHOICE_KILL_HINTS 相同。判準來源:預期值表 S1 四列(〈用詞〉類別提示)。
++    翻紅釘:拿掉鍵比對 → 少 NUL、多 XYZ 兩條紅;拿掉非空檢查 → 空字串那條紅;choice_tables 不輸出 hints → 對照那條紅。"""
++    m = _load_lumos_inproc()
++    kp = _ktpack()
++    text = _choice_real_cat().read_text(encoding="utf-8")
++    good = dict(kp.CHOICE_KILL_HINTS)
++    tables, probs = kp.choice_tables(text)
++    check("S1 ★對照★ 七類齊全 → 沒有問題、hints 七個鍵", probs == [] and sorted(tables.get("hints") or {}) == sorted(kp.CHOICE_CATEGORIES)
++          and len(tables["hints"]) == 7 and tables["hints"] == good, str(probs)[:300])
++    check("S1 ROR 的提示是計劃表那一句", good.get("ROR") == "用比較的邊界值附近當輸入(門檻 100 就測 100 與它兩側),不只測遠離門檻的值", str(good.get("ROR")))
++    real = m._kt_pack_check
++    m._kt_pack_check = lambda: (kp, None)
++    try:
++        for label, hints, word in (("少 NUL", {k: v for k, v in good.items() if k != "NUL"}, "NUL"), ("多一個 XYZ 類", dict(good, XYZ="測一下"), "XYZ"),
++                                   ("ROR 的值是空字串", dict(good, ROR=""), "ROR"), ("ROR 的值是空白", dict(good, ROR="   "), "ROR")):
++            kp.CHOICE_KILL_HINTS = hints
++            _t, probs = kp.choice_tables(text)
++            hit = [p for p in probs if "CHOICE_KILL_HINTS" in str(p[1]) and word in str(p[1])]
++            check(f"S1 {label} → choice_tables 回報提示表的問題(指出 {word})", bool(hit), str(probs)[:300])
++            t2, why, _miss = m._choice_tables(_choice_real_cat())
++            check(f"S1 {label} → lumos 讀表整張判壞", t2 is None and "表壞" in str(why), str(why)[:200])
++    finally:
++        kp.CHOICE_KILL_HINTS = good
++        m._kt_pack_check = real
++    t3, why, _miss = m._choice_tables(_choice_real_cat())
++    check("S1 lumos 讀表帶 hints(同讀 tiers 那條路)", t3 is not None and t3.get("hints") == good, str(why))
++
++
++
++def _cki_muts(m, tables, body, specs, ln=5, fp="0" * 16):
++    """假命中(specs:(列號, 節點字, mv))在 body 第 ln 行(_choice_wrap 包過)上,_choice_pick_iter 依序交出的全部候選壞法(真實的壞法 dict 形狀)。"""
++    import bisect as _bi
++    src = _choice_wrap(body)
++    rows = {r["id"]: r for r in tables["choice"]}
++    hits = [_choice_hit(src, rid, node, mv=mv) for rid, node, mv in specs]
++    bb = src.encode("utf-8")
++    starts = m._choice_line_index(bb)
++    for h in hits:
++        h["anchor"], h["op"] = m._choice_anchor(bb, h, rows[h["rule"]])
++    return list(m._choice_pick_iter(_CHOICE_MAIN, src, bb, lambda o: _bi.bisect_right(starts, o), ln, hits, rows, tables["categories"], fp))
++
++
++def _cki_mut(m, tables, body, specs, tpl, ln=5):
++    """同 _cki_muts,取樣板是 tpl 的那一個候選。"""
++    return next((x for x in _cki_muts(m, tables, body, specs, ln) if x["template"] == tpl), None)
++
++
++def t_choice_kill_hint_line():
++    """[分得開 S2] 存活提示:ROR 存活印「怎麼殺掉它:…」,建議輸入照原式左右位置與壞版實算、超出型別範圍的不給;為什麼欄空的時提示照印在存活行之後;
++    AOR 印自己那類的提示;choice-points 的行順序是 存活 → 為什麼 → 怎麼殺掉它 → 範圍項。判準來源:預期值表 S2 十二列(〈用詞〉建議邊界值、〈範圍〉1 行的順序)。
++    壞法用真的 _choice_pick_iter 從假命中挑(形狀同 choice-kill 交出的),不手造。
++    翻紅釘:不照左右位置代入 → `0 < count`、`100 > total` 兩條紅;不跳超出型別範圍的值 → 2147483647 那條紅;字面值不剝底線或 L → 1__000L 那條紅;
++    用 \\d 比對 → 全形數字那條紅;提示排在為什麼之前 → 順序那條紅。"""
++    m, tables = _choice_tables_ip()
++    hints = tables["hints"]
++
++    def line(body, node, mv, tpl, rid="C-1"):
++        mut = _cki_mut(m, tables, body, ((rid, node, mv),), tpl)
++        got = m._choice_hint_lines(mut, hints) if mut else None
++        return got, mut
++    cases = (("`total > 100` 壞成 `>=`", "        val ok = total > 100\n", "total > 100", {"A": "total", "B": "100"}, "$A >= $B", "C-1", "建議輸入:total = 100"),
++             ("`total > 100` 壞成 `<`", "        val ok = total > 100\n", "total > 100", {"A": "total", "B": "100"}, "$A < $B", "C-1", "建議輸入:total = 101"),
++             ("`total > 100` 壞成 `false`", "        val ok = total > 100\n", "total > 100", {"A": "total", "B": "100"}, "false", "C-1", "建議輸入:total = 101"),
++             ("`total > 100` 壞成 `true`", "        val ok = total > 100\n", "total > 100", {"A": "total", "B": "100"}, "true", "C-1", "建議輸入:total = 100"),
++             ("`0 < count` 壞成 `false`", "        val ok = 0 < count\n", "0 < count", {"A": "0", "B": "count"}, "false", "C-2", "建議輸入:count = 1"),
++             ("`100 > total` 壞成 `>=`", "        val ok = 100 > total\n", "100 > total", {"A": "100", "B": "total"}, "$A >= $B", "C-1", "建議輸入:total = 100"),
++             ("`total > 1__000L` 壞成 `>=`", "        val ok = total > 1__000L\n", "total > 1__000L", {"A": "total", "B": "1__000L"}, "$A >= $B", "C-1",
++              "建議輸入:total = 1000"),
++             ("`a.b > 5` 壞成 `>=`(另一邊不是單一識別字)", "        val ok = a.b > 5\n", "a.b > 5", {"A": "a.b", "B": "5"}, "$A >= $B", "C-1", "建議輸入:讓另一邊等於 5"))
++    for label, body, node, mv, tpl, rid, want in cases:
++        got, mut = line(body, node, mv, tpl, rid)
++        check(f"S2 {label} → 一行「怎麼殺掉它:<ROR 提示>」含「{want}」", got is not None and len(got) == 1
++              and got[0].startswith("      怎麼殺掉它:" + hints["ROR"]) and want in got[0], f"{got} {mut and mut.get('template')}")
++    for label, body, node, mv, tpl in (("`x > 2147483647` 壞成 `false`", "        val ok = x > 2147483647\n", "x > 2147483647", {"A": "x", "B": "2147483647"}, "false"),
++                                       ("`total > ７` 全形數字", "        val ok = total > ７\n", "total > ７", {"A": "total", "B": "７"}, "$A >= $B"),
++                                       ("`total > limit`", "        val ok = total > limit\n", "total > limit", {"A": "total", "B": "limit"}, "$A >= $B"),
++                                       ("`1 > 2` 兩邊都是字面值", "        val ok = 1 > 2\n", "1 > 2", {"A": "1", "B": "2"}, "$A >= $B")):
++        got, _mut = line(body, node, mv, tpl)
++        check(f"S2 {label} → 印提示、不印建議輸入", got is not None and len(got) == 1 and got[0] == "      怎麼殺掉它:" + hints["ROR"], str(got))
++    got, _mut = line("        val ok = x > 2147483646\n", "x > 2147483646", {"A": "x", "B": "2147483646"}, "false")
++    check("S2 ★對照★ `x > 2147483646` 壞成 `false` → 建議 x = 2147483647(還在 Int 範圍內)", got and "建議輸入:x = 2147483647" in got[0], str(got))
++    got, _mut = line("        val ok = x > 2147483647L\n", "x > 2147483647L", {"A": "x", "B": "2147483647L"}, "false")
++    check("S2 ★對照★ 帶 L 的同一個數當 Long → 建議 x = 2147483648", got and "建議輸入:x = 2147483648" in got[0], str(got))
++    aor = _cki_mut(m, tables, "        val t = a + b\n", (("C-11", "a + b", {"A": "a", "B": "b"}),), "$A - $B")
++    got = m._choice_hint_lines(aor, hints) if aor else None
++    check("S2 AOR 存活 → 印「別只用 0 或 1 這種單位元素…」", got == ["      怎麼殺掉它:別只用 0 或 1 這種單位元素,挑運算前後結果不同的數"], str(got))
++    check("S2 不給 hints → 不印(舊呼叫的輸出不變)", aor is not None and m._choice_hint_lines(aor, None) == [], "")
++    mut = _cki_mut(m, tables, "        val ok = total > 100\n", (("C-1", "total > 100", {"A": "total", "B": "100"}),), "$A >= $B")
++    x = {"file": _CHOICE_MAIN, "line": 5, "fp": "f" * 16, "decl": "", "status": "mutant", "mutant": mut}
++    st = {(x["file"], x["fp"]): "存活"}
++    out = m._choice_points_lines(x, st, scope={(x["file"], x["fp"]): "範圍項:甲"}, hints=hints)
++    kinds = [ln.strip().split(":")[0] for ln in out[1:]]
++    check("S2 choice-points 行順序:存活 → 為什麼 → 怎麼殺掉它 → 範圍項", kinds == ["為什麼行為不同", "怎麼殺掉它", "範圍項"], str(out))
++    out0 = m._choice_points_lines(x, st, scope={(x["file"], x["fp"]): "範圍項:甲"})
++    check("S2 不帶新參數 → 行數照舊(存活、為什麼、範圍項)", len(out0) == 3 and not any("怎麼殺掉它" in ln for ln in out0), str(out0))
++    x2 = dict(x, mutant=dict(mut, why="(無)"))
++    out2 = m._choice_points_lines(x2, st, hints=hints)
++    check("S2 為什麼欄是 (無) → 提示印在存活那行之後", len(out2) == 2 and out2[1].startswith("      怎麼殺掉它:"), str(out2))
++    out3 = m._choice_points_lines(x, {(x["file"], x["fp"]): "殺掉 by t(S1)"}, hints=hints)
++    check("S2 不是存活 → 不印提示", len(out3) == 1, str(out3))
++    roots = []
++    try:
++        root, fake = _ck_repo(1, {})
++        roots += [root, fake]
++        r = _ck_run(root, fake)
++        _sv, nxt, _h = _cks_after(r.stdout, _ck_loc(1))
++        lines = r.stdout.splitlines()
++        i = next((k for k, ln in enumerate(lines) if ln.startswith("  " + _ck_loc(1)) and "存活" in ln), None)
++        check("S2 choice-kill 判成存活那一處(一般):為什麼那行之後印怎麼殺掉它(ROR 提示)", i is not None and lines[i + 1].startswith("      為什麼行為不同")
++              and lines[i + 2] == "      怎麼殺掉它:" + hints["ROR"], r.stdout[-600:])
++        root2, fake2 = _ckc_repo(1, {"__cov__": {"pass": {}}})
++        roots += [root2, fake2]
++        r2 = _ckc_run(root2, fake2)
++        lines = r2.stdout.splitlines()
++        i = next((k for k, ln in enumerate(lines) if ln.startswith("  " + _ck_loc(1)) and "依覆蓋判" in ln), None)
++        check("S2 choice-kill 判成存活那一處(依覆蓋判):為什麼那行之後印怎麼殺掉它", i is not None and lines[i + 2] == "      怎麼殺掉它:" + hints["ROR"],
++              r2.stdout[-600:])
++    finally:
++        _ck_cleanup(*roots)
++
++
++
++def t_choice_infect_node_chars():
++    """[分得開 S13] 節點前面同一行有中文(`val 上限 = 3; if (n > 上限)`)→ 壞法帶的 node_s、node_e 是身分 old 裡的字元位移,切出來正好是 `n > 上限`,
++    node_old 等於它、node_new 是壞版那段、operands 是 $A、$B 原文、anchor 是運算子;UOI(C-17)插在開頭的 `!` 算進 node_new、operands 取節點本身;
++    C-33 插在節點前的 `!!` 落在節點外。判準來源:預期值表 S13(〈用詞〉壞法的節點資訊)。
++    翻紅釘:用位元組位移切字串 → 中文那條紅;node_new 套了節點外的編輯 → C-33 那條紅。"""
++    m, tables = _choice_tables_ip()
++    body = "        val 上限 = 3; if (n > 上限) go()\n"
++    for tpl, new in (("$A < $B", "n < 上限"), ("$A >= $B", "n >= 上限"), ("false", "false")):
++        mut = _cki_mut(m, tables, body, (("C-1", "n > 上限", {"A": "n", "B": "上限"}),), tpl)
++        old = (mut or {}).get("identity", {}).get("old", "")
++        check(f"S13 壞成 {tpl}:node_s、node_e 對到 `n > 上限` 這段字元", mut is not None and old[mut["node_s"]:mut["node_e"]] == "n > 上限",
++              f"{mut and (mut.get('node_s'), mut.get('node_e'))} {old!r}")
++        check(f"S13 壞成 {tpl}:node_old、node_new、operands、anchor", mut is not None and mut.get("node_old") == "n > 上限" and mut.get("node_new") == new
++              and mut.get("operands") == ["n", "上限"] and mut.get("anchor") == "運算子", str(mut and {k: mut.get(k) for k in ("node_old", "node_new", "operands", "anchor")}))
++        if mut is not None:
++            o = mut["identity"]["old"]
++            check(f"S13 壞成 {tpl}:old 換掉節點那段後等於身分 new(節點外沒有編輯)", o[:mut["node_s"]] + mut["node_new"] + o[mut["node_e"]:] == mut["identity"]["new"],
++                  mut["identity"]["new"])
++    uoi = _cki_mut(m, tables, "        if (上限ok) go()\n", (("C-17", "上限ok", {}),), "!$X")
++    check("S13 UOI(C-17)開頭插 `!` 算進 node_new、operands 取節點本身、anchor 運算元起始",
++          uoi is not None and uoi.get("node_old") == "上限ok" and uoi.get("node_new") == "!上限ok" and uoi.get("operands") == ["上限ok"]
++          and uoi.get("anchor") == "運算元起始", str(uoi and {k: uoi.get(k) for k in ("node_old", "node_new", "operands", "anchor")}))
++    nul = _cki_mut(m, tables, "        val k = 甲 ?.長度\n", (("C-33", "?.長度", {}),), "!!.")
++    check("S13 C-33 插在節點前(空白之前)的 `!!` 落在節點外:node_new 只套節點範圍裡的那一個編輯(?. → .)", nul is not None and nul.get("node_old") == "?.長度"
++          and nul.get("node_new") == ".長度" and nul.get("anchor") == "安全呼叫符", str(nul and {k: nul.get(k) for k in ("node_old", "node_new", "anchor")}))
++
++
++
++def _cki_ev(fp, infect, why="", commit="c1", ts="2026-12-03T10:00:00+08:00", **kw):
++    """一筆 infect 事件(形狀同 _ChoiceKillRun.infect 寫的:file、fp、new_sha、tests_sha、token、run_id、infect、infect_why、infect_tests)。"""
++    return {"ts": ts, "commit": commit, "gate": "choice-kill", "kind": "infect", "hard": False, "nodes": [], "note": "x", "file": _CHOICE_MAIN, "fp": fp,
++            "new_sha": "n" * 16, "tests_sha": "t" * 16, "token": _os_mod.urandom(8).hex(), "run_id": "r" * 12, "infect": infect, "infect_why": why,
++            "infect_tests": ["kotlin-junit:alphaCase"], **kw}
++
++
++def t_choice_infect_ledger():
++    """[分得開 S12] infect 事件的讀側:_choice_ledger_aux 收進那一行的 infect(同鍵取最後一筆);infect 值不在四種之內(maybe)、欄位型別不對
++    (infect_tests 不是字串清單、tests_sha 是數字)略過;gov --stats:同一個提交兩個存活各一筆都算到、三類原因與觀測後被殺掉照算;帳上沒有 infect 事件不印觀測那一行。
++    判準來源:預期值表 S12 三列(〈範圍〉2 帳的讀寫登記)。翻紅釘:種類白名單沒加 infect → 第一條紅;不驗四種 → maybe 那條紅;
++    gov 去重不靠 token(同提交同類)→ 兩筆變一筆紅;沒有事件也印 → 最後一條紅。"""
++    import json as _j
++    import shutil
++    m = _load_lumos_inproc()
++    a, b = _cki_ev("甲", "same"), _cki_ev("甲", "infected")
++    aux = m._choice_ledger_aux([a, b])
++    check("S12 _choice_ledger_aux 收進 infect、同鍵取最後一筆", (aux.get((_CHOICE_MAIN, "甲")) or {}).get("infect") is b, str(aux)[:300])
++    for label, ev in (("infect 值是 maybe", _cki_ev("乙", "maybe")), ("infect_tests 不是字串清單", _cki_ev("乙", "same", infect_tests=[1])),
++                      ("infect_tests 是字串", _cki_ev("乙", "same", infect_tests="t")), ("tests_sha 是數字", _cki_ev("乙", "same", tests_sha=3)),
++                      ("缺 token", {k: v for k, v in _cki_ev("乙", "same").items() if k != "token"})):
++        aux = m._choice_ledger_aux([ev])
++        check(f"S12 {label} → 略過", not (aux.get((_CHOICE_MAIN, "乙")) or {}).get("infect"), str(aux)[:200])
++    aux = m._choice_ledger_aux([_cki_ev("丙", "unobserved", "時間不夠")])
++    check("S12 ★對照★ 四種之一、型別都對 → 收", (aux.get((_CHOICE_MAIN, "丙")) or {}).get("infect", {}).get("infect_why") == "時間不夠", str(aux)[:200])
++
++    def line(ev):
++        return _j.dumps(ev, ensure_ascii=False) + "\n"
++    kill = {"ts": "2026-12-04T10:00:00+08:00", "commit": "c2", "gate": "choice-kill", "kind": "choice-kill", "hard": False, "nodes": [], "note": "x",
++            "token": _os_mod.urandom(8).hex(), "file": _CHOICE_MAIN, "fp": "甲", "row": "C-1", "attempt": 2, "via": "run", "verdict": "killed",
++            "killing_test": "kotlin-junit:alphaCase"}
++    rows = [line(_cki_ev("甲", "same")), line(_cki_ev("乙", "infected")), line(_cki_ev("丙", "unobserved", "時間不夠")),
++            line(_cki_ev("丁", "unobserved", "觀測式編不過")), line(_cki_ev("戊", "unobserved", "這類壞法不觀測")), line(kill)]
++    root, vault = _stats_fixture("gctl-cki-", rows)
++    try:
++        out = run(vault, "gov", "--since", "9999", "--stats", expect_rc=0).stdout
++        seg = next((ln for ln in out.splitlines() if "感染觀測" in ln), "")
++        check("S12 gov --stats 印觀測那一行:同一個提交五筆都算到(same 1、infected 1、unobserved 3)",
++              "same 1" in seg and "infected 1" in seg and "unobserved 3" in seg and "unreached 0" in seg, out[-900:])
++        check("S12 沒觀測原因分三類:資格 1、時間與環境 1、套不上 1", "資格 1" in seg and "時間與環境 1" in seg and "套不上 1" in seg, seg)
++        check("S12 觀測後被殺掉:same 1/1、infected 0/1、沒觀測 0/3", "same 1/1" in seg and "infected 0/1" in seg and "沒觀測 0/3" in seg, seg)
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++    root, vault = _stats_fixture("gctl-cki-", [line(kill)])
++    try:
++        out = run(vault, "gov", "--since", "9999", "--stats", expect_rc=0).stdout
++        check("S12 帳上沒有 infect 事件 → 不印觀測那一行(選擇點段照印)", "感染觀測" not in out and "改動選擇點" in out, out[-600:])
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++
++
++
++_CKI_SAME = "      觀測:這次跑的測試求值到了這個運算式,但沒有一次讓原版和壞版算出不同的值——可能缺分得開的輸入,也可能真的等價"
++_CKI_INF = "      觀測:已讓兩版算出不同的值(或其中一版丟例外),差異沒傳到斷言,或斷言沒驗到"
++_CKI_UNR = "      觀測:這次跑的測試沒有一支求值到這個運算式(可能被短路或條件擋掉)"
++_CKI_STALE = "      觀測:測試或壞法已變,觀測過期(重跑 choice-kill)"
++_CKI_L4 = {"infected": "觀測到兩版的值不同,放行前確認差異真的看不到",
++           "same": "觀測沒有反證等價,但測試也沒給過分得開的輸入;放行前要寫得出為什麼沒有輸入能分開兩版",
++           "none": "沒有觀測事實支持這個等價,只是判讀的意見"}
++
++
++def _cki_append(root, fp, infect, why="", tests_sha=None, new_sha=None):
++    """在工作目錄的治理帳補一筆 infect 事件:new_sha 預設取帳上那一行 choice-kill 事件的、tests_sha 預設取最後一筆 run 的(形狀同 infect() 寫的)。"""
++    import json as _j
++    ck = [e for e in _ck_gov(root, kind="choice-kill") if e.get("fp") == fp]
++    run_ = _ck_gov(root, kind="run")
++    ev = _cki_ev(fp, infect, why, new_sha=new_sha or ck[-1]["new_sha"], tests_sha=tests_sha if tests_sha is not None else run_[-1]["tests_sha"])
++    with open(Path(root) / "docs" / ".governance-log.jsonl", "a", encoding="utf-8") as fh:
++        fh.write(_j.dumps(ev, ensure_ascii=False) + "\n")
++
++
++def _cki_block(out, loc, pre="  "):
++    """輸出裡某個存活行與它之後縮排 6 格以上的那幾行(為什麼、怎麼殺掉它、觀測、範圍項)。"""
++    lines = out.splitlines()
++    i = next((k for k, ln in enumerate(lines) if ln.startswith(pre + loc + " ") or ln.startswith(pre + loc + "  ")), None)
++    if i is None:
++        return []
++    j = i + 1
++    while j < len(lines) and lines[j].startswith("    ") and not lines[j].startswith(pre + _CHOICE_MAIN):
++        j += 1
++    return lines[i:j]
++
++
++def t_choice_infect_hint_lines():
++    """[分得開 S7] 觀測結果的顯示:same、infected、unreached、unobserved、沒有事件、tests_sha 過期,choice-points、choice-kill 存活與分類清單、
++    判讀材料(choice-layer --template)各多印對應那一句;infected、unreached 時提示換句、不印建議輸入;第 4 層建議等價時觀測行另加對應那一句;
++    依覆蓋判的存活(choice-kill 事件 tests_sha 帶 cov: 前綴)測試沒變不印過期。判準來源:預期值表 S7 九列(〈範圍〉1、3)。
++    帳上的 infect 事件照 infect() 寫的形狀補進工作目錄的帳(new_sha、tests_sha 取那次 choice-kill 記的)。
++    翻紅釘:不比 tests_sha → 過期那條紅;提示不隨觀測換 → infected、unreached 兩條紅;第 4 層不另加 → 三條建議等價紅;拿 choice-kill 事件的
++    tests_sha(帶 cov:)比 → 依覆蓋判那條紅。"""
++    roots = []
++    try:
++        root, fake, lid, t, rec, _ans = _ckl_setup(7, {2: 4, 3: 4, 4: 4})
++        roots += [root, fake]
++        check("S7 前置:第 2 到 4 行記成第 4 層", rec is not None and rec.returncode == 0, (rec.stdout + rec.stderr)[-400:] if rec else "")
++        fp = {i: _ck_fp(i, 7) for i in range(1, 8)}
++        _cki_append(root, fp[2], "infected")
++        _cki_append(root, fp[3], "same")
++        _cki_append(root, fp[4], "unobserved", "時間不夠")
++        _cki_append(root, fp[5], "unreached")
++        _cki_append(root, fp[7], "same", tests_sha="0" * 16)
++        cp, _rows = _ckc_points(root, fake)
++        out = cp.stdout
++
++        def want(i, obs, kill_starts, l4=None):
++            loc = _ck_loc(i)
++            blk = _cki_block(out, loc)
++            obs_ln = [ln for ln in blk if ln.startswith("      觀測:")]
++            kill = [ln for ln in blk if ln.startswith("      怎麼殺掉它:")]
++            ok = len(obs_ln) == 1 and obs_ln[0].startswith(obs) and len(kill) == 1 and kill[0].startswith(kill_starts) and "建議輸入" not in kill[0]
++            if l4 is not None:
++                ok = ok and obs_ln[0].endswith(l4)
++            kinds = [ln.strip().split(":")[0] for ln in blk[1:]]
++            return ok and kinds.index("怎麼殺掉它") < kinds.index("觀測"), "\n".join(blk) or out[-900:]
++        ror = "      怎麼殺掉它:用比較的邊界值"
++        for label, i, obs, kill, l4 in (("infected、第 4 層", 2, _CKI_INF, "      怎麼殺掉它:測試已讓兩版算出不同的值,檢查斷言有沒有看這個值", _CKI_L4["infected"]),
++                                        ("same、第 4 層", 3, _CKI_SAME, ror, _CKI_L4["same"]),
++                                        ("unobserved(時間不夠)、第 4 層", 4, "      觀測:沒有觀測(時間不夠)", ror, _CKI_L4["none"]),
++                                        ("unreached", 5, _CKI_UNR, "      怎麼殺掉它:先讓測試走到這個運算式", None),
++                                        ("沒有 infect 事件", 6, f"      觀測:還沒觀測(choice-kill --only {_ck_loc(6)} 補)", ror, None),
++                                        ("tests_sha 跟現在算的不同", 7, _CKI_STALE, ror, None)):
++            ok, detail = want(i, obs, kill, l4)
++            check(f"S7 choice-points {label}:提示與觀測行照表、順序 怎麼殺掉它 → 觀測", ok, detail)
++        blk5 = _cki_block(out, _ck_loc(5))
++        check("S7 choice-points 沒有第 4 層的存活:觀測行不另加建議等價那句", blk5 and not any(any(v in ln for v in _CKI_L4.values()) for ln in blk5), "\n".join(blk5))
++        r = _ck_run(root, fake)
++        for label, i, obs in (("infected", 2, _CKI_INF), ("same", 3, _CKI_SAME), ("unreached", 5, _CKI_UNR), ("過期", 7, _CKI_STALE),
++                              ("沒有事件", 6, "      觀測:還沒觀測")):
++            blk = _cki_block(r.stdout, _ck_loc(i), pre="    ")
++            check(f"S7 存活與分類清單 {label}:多印觀測那一行", any(ln.startswith(obs) for ln in blk), "\n".join(blk) or r.stdout[-900:])
++        blk2 = _cki_block(r.stdout, _ck_loc(2), pre="    ")
++        check("S7 存活與分類清單 infected 第 4 層:另加那一句、提示換句", any(ln.endswith(_CKI_L4["infected"]) for ln in blk2)
++              and any(ln.startswith("      怎麼殺掉它:測試已讓兩版") for ln in blk2), "\n".join(blk2))
++        t2 = _ckl_cmd(root, fake, "--template", "--diff", "main..HEAD")
++        mat = t2.stdout
++        # 材料只放事實:不帶補法與重跑的指令(t_choice_layer_template 的「材料不含處置提示」;實作回報記這一處跟計劃字面的差別)
++        for label, obs in (("unreached", _CKI_UNR.strip()), ("過期", "觀測:測試或壞法已變,觀測過期\n"), ("沒有事件", "觀測:還沒觀測\n")):
++            check(f"S7 判讀材料 {label}:每個存活附觀測那一行當事實", obs in mat, mat[-1500:])
++        check("S7 判讀材料不帶 choice-kill 指令", "choice-kill" not in mat, mat[-1500:])
++        check("S7 判讀材料:每個存活多一行怎麼殺掉它(unreached 換句)", "怎麼殺掉它:先讓測試走到這個運算式" in mat and mat.count("怎麼殺掉它:") >= 3, mat[-1200:])
++        root2, fake2 = _ckc_repo(1, {"__cov__": {"pass": {}}})
++        roots += [root2, fake2]
++        _ckc_run(root2, fake2)
++        ck = _ck_gov(root2, kind="choice-kill")
++        check("S7 前置:依覆蓋判的存活(tests_sha 帶 cov: 前綴)", ck and ck[-1].get("via") == "cov" and str(ck[-1].get("tests_sha")).startswith("cov:"), str(ck)[:300])
++        _cki_append(root2, _ck_fp(1, 1), "unobserved", "沒有測試經過")
++        cp2, _r2 = _ckc_points(root2, fake2)
++        blk = _cki_block(cp2.stdout, _ck_loc(1))
++        check("S7 依覆蓋判的存活、測試沒變 → 印沒有觀測(沒有測試經過),不印過期", any(ln == "      觀測:沒有觀測(沒有測試經過)" for ln in blk), "\n".join(blk) or cp2.stdout[-600:])
++    finally:
++        _ck_cleanup(*roots)
++
++
++class _CkiClock:
++    t = 1000.0
++
++
++class _CkiFake:
++    """_InfectPrep 用的假執行器(換掉 _kill_run;形狀同它的回傳 (rc, 輸出, 秒, 逾時)):照指令分編譯(`…UnitTestKotlin`)與合併呼叫(`--tests '*名'`);
++    假時鐘照 cfg 的 compile_secs、merge_secs 前進,超過這次的上限就當逾時(時鐘只走到上限)。編譯:樹上套了觀測式(認 `"lumos.infect.R iN"` 與 node_old 的 a<k>)
++    而 k 在 cfg["bad"] 裡 → 在那一行報 Kotlin 形狀的錯誤;bad_elsewhere 的報在第 1 行(觀測式以外的行);batch_only 只在同時套兩個以上時報。
++    合併呼叫:照 cfg["infect"] {測試名: {k: R|D}} 寫觀測檔(同一次呼叫每個鍵只寫一次)、cfg["junk"] 另寫的行;on_test(self, 名, 第幾次) 可以改樹或刪檔;
++    fail_by_call {第幾次合併呼叫: [紅的測試名]}(不在這次名字裡的另寫一筆失敗案例)。結果檔照 Gradle 的位置寫。"""
++
++    def __init__(self, wt, clock, cfg):
++        self.wt, self.clock, self.cfg, self.calls, self.n_test = wt, clock, cfg, [], 0
++
++    def _insts(self, src):
++        import re as _re
++        return _re.findall(r'java\.io\.File\(("(?:[^"\\]|\\.)*")\)\.appendText\(s\) \}; __lumosW\("lumos\.infect\.R (i\d+)".*?val __lumosO = try \{ \((.*?)\) \} catch', src)
++
++    def __call__(self, cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_max=20):
++        import json as _j
++        import re as _re
++        vm = _os_mod.path.join(self.wt, _CHOICE_MAIN)
++        src = open(vm, encoding="utf-8").read()
++        insts = self._insts(src)
++        ks = {iid: _re.findall(r"a(\d+)", old)[0] for _l, iid, old in insts}
++        if "UnitTestKotlin" in cmd:
++            cost = self.cfg.get("compile_secs", 0)
++            self.calls.append(("compile", sorted(ks.values(), key=int), timeout))
++            if cost > timeout:
++                self.clock.t += timeout
++                return None, "", timeout, True
++            self.clock.t += cost
++            errs = []
++            for no, ln in enumerate(src.split("\n"), 1):
++                for iid, k in ks.items():
++                    if f'"lumos.infect.R {iid}"' not in ln:
++                        continue
++                    if k in self.cfg.get("bad", ()):
++                        errs.append(f"e: file://{vm}:{no}:9 Type mismatch: 觀測式")
++                    if k in self.cfg.get("bad_elsewhere", ()):
++                        errs.append(f"e: file://{vm}:1:1 Smart cast impossible")
++                    if k in self.cfg.get("batch_only", ()) and len(ks) >= 2:
++                        errs.append(f"e: file://{vm}:{no}:9 Type mismatch: 只在合批時")
++            return (1 if errs else 0), "\n".join(errs), cost, False
++        names = _re.findall(r"--tests '\*([^']+)'", cmd)
++        self.n_test += 1
++        cost = self.cfg.get("merge_secs", 0)
++        self.calls.append(("test", names, timeout))
++        if cost > timeout:
++            self.clock.t += timeout
++            return None, "", timeout, True
++        self.clock.t += cost
++        path = _j.loads(insts[0][0].replace("\\$", "$")) if insts else None
++        if path:
++            seen = set()
++            with open(path, "a", encoding="utf-8") as fh:
++                for _l, iid, _old in insts:
++                    for n in names:
++                        how = ((self.cfg.get("infect") or {}).get(n) or {}).get(ks[iid])
++                        for tag in (("R", "D") if how == "D" else ("R",) if how == "R" else ()):
++                            if (tag, iid) not in seen:
++                                seen.add((tag, iid))
++                                fh.write(f"{tag} {iid}\n")
++                for extra in self.cfg.get("junk", ()):
++                    fh.write(extra + "\n")
++        if self.cfg.get("on_test"):
++            self.cfg["on_test"](self, names, self.n_test)
++        fails = list((self.cfg.get("fail_by_call") or {}).get(self.n_test, []))
++        rdir = _os_mod.path.join(cwd, "app", "build", "test-results", "testDebugUnitTest")
++        _os_mod.makedirs(rdir, exist_ok=True)
++        allc = names + [f for f in fails if f not in names]
++        cases = "".join('<testcase name="%s" classname="x.VmTest">%s</testcase>' % (n, '<failure message="b" type="java.lang.AssertionError">b</failure>'
++                                                                                   if n in fails else "") for n in allc)
++        with open(_os_mod.path.join(rdir, "TEST-x.VmTest.xml"), "w", encoding="utf-8") as fh:
++            fh.write('<?xml version="1.0" encoding="UTF-8"?><testsuite name="x.VmTest" tests="%d" failures="%d" errors="0" skipped="0">%s</testsuite>'
++                     % (len(allc), len(fails), cases))
++        return (1 if fails else 0), "\n".join(n + (" FAILED" if n in fails else " PASSED") for n in names), cost, False
++
++
++def _cki_site(n):
++    """_InfectPrep 的假現場:臨時 git repo(Vm.kt 有 n 行 `val k<i> = a<i> === b<i>`,已提交)、暫存資料夾 → (SimpleNamespace 形狀同 cmd_guard_kill 交給準備物件的
++    mctx, repo 路徑, 原文)。"""
++    import types
++    tmp = Path(tempfile.mkdtemp(prefix="gctl-cki-"))
++    src = _choice_wrap(_ck_body(n))
++    (tmp / _CHOICE_MAIN).parent.mkdir(parents=True, exist_ok=True)
++    (tmp / _CHOICE_MAIN).write_text(src, encoding="utf-8")
++    for a in (("init", "-q", "-b", "main"), ("config", "user.email", "t@t.t"), ("config", "user.name", "t"), ("add", "-A"), ("commit", "-qm", "init")):
++        subprocess.run(["git", *a], cwd=tmp, capture_output=True)
++    scratch = tmp / "scratch"
++    scratch.mkdir()
++    c = types.SimpleNamespace(plat="kotlin-junit", plist=[], pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"},
++                              run_cmd=_CKM_CMD, pdata={"platforms": {}}, run_dir=str(tmp), wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)),
++                              mstate={"w": 0, "r": 0, "unsure": set()}, floor=3.0, coll_cache={}, scratch=str(scratch), hk=None, results=[])
++    return c, tmp, src
++
++
++def _cki_item(i, tests=("alphaCase",)):
++    """第 i 行(`val k<i> = a<i> === b<i>`)的觀測項(形狀同 infect() 交給 _InfectPrep 的)。"""
++    old = f"        val k{i} = a{i} === b{i}"
++    ns = old.index(f"a{i} === b{i}")
++    return {"loc": _ck_loc(i), "id": f"i{i}", "file": _CHOICE_MAIN, "old": old, "node_s": ns, "node_e": ns + len(f"a{i} === b{i}"),
++            "node_old": f"a{i} === b{i}", "node_new": f"a{i} !== b{i}", "tests": list(tests)}
++
++
++def _cki_prep(m, items, cfg, window=600.0, n=None, calls_max=None):
++    """跑一次 _InfectPrep.run(假現場、假執行器、假時鐘)→ (結果 {定位: (結果, 原因, 測試名)}, 假執行器, 現場, 還原後原文相同?, 準備物件, 花掉的假秒數)。"""
++    c, tmp, src = _cki_site(n or max(int(it["id"][1:]) for it in items))
++    clock = _CkiClock()
++    clock.t = 1000.0
++    got = {}
++    prep = m._InfectPrep({"kotlin-junit": items}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + window,
++                         **({"calls_max": calls_max} if calls_max else {}))
++    fake = _CkiFake(str(tmp), clock, cfg)
++    fake.c = c
++    prep.runner, prep.now = fake, (lambda: clock.t)
++    t0 = clock.t
++    try:
++        prep.run(c)
++        same = (tmp / _CHOICE_MAIN).read_text(encoding="utf-8") == src
++    finally:
++        _ck_cleanup(tmp)
++    return got, fake, c, same, prep, clock.t - t0
++
++
++def t_choice_infect_classify():
++    """[分得開 S4] 觀測結果:觀測檔裡甲有 D 行、乙只有 R 行、丙沒有任何行、另有一行看不懂 → infected、same、unreached,看不懂的略過;觀測檔是空的 → 全部 unreached;
++    呼叫後觀測檔不見、超過上限(9MB)、紅的對不到本批名字 → 這一批全部 unobserved 並記對應原因;一支紅、對得到本批名字 → 拿掉那支重跑一次,重跑 pass 照讀、
++    拿掉的不算進觀測測試。判準來源:預期值表 S4 九列(〈用詞〉觀測結果)。假執行器照觀測式真的寫觀測檔(認 `"lumos.infect.R iN"` 字樣與 node_old)。
++    翻紅釘:不只算本批編號 → 看不懂那條紅;觀測檔不見當成 unreached → 不見那條紅;一有失敗就整批 unobserved → 重跑那條紅;重跑不扣掉紅的 → 觀測測試那條紅。"""
++    m = _load_lumos_inproc()
++    its = [_cki_item(i, ("alphaCase", "bravoCase")) for i in (1, 2, 3)]
++    got, fake, _c, same, _p, _s = _cki_prep(m, its, {"infect": {"alphaCase": {"1": "D", "2": "R"}}, "junk": ["X junk", "R i9", "D"]})
++    check("S4 甲 D → infected、乙只有 R → same、丙沒有行 → unreached;看不懂的行與別批編號略過",
++          [got.get(_ck_loc(i), ("?",))[0] for i in (1, 2, 3)] == ["infected", "same", "unreached"], str(got))
++    check("S4 觀測測試是這一批的兩支、一次合併呼叫、樹還原成原文", got.get(_ck_loc(1), ("", "", []))[2] == ["alphaCase", "bravoCase"]
++          and [k for k, *_r in fake.calls].count("test") == 1 and same, f"{got} {fake.calls}")
++    got, *_r = _cki_prep(m, its, {})
++    check("S4 那一批全都沒求值到、檔是空的 → 全部 unreached", [got.get(_ck_loc(i), ("?",))[0] for i in (1, 2, 3)] == ["unreached"] * 3, str(got))
++
++    def rm(fk, _names, _k):
++        p = Path(fk.wt) / "scratch" / "lumos-infect.txt"
++        p.unlink()
++
++    def big(fk, _names, _k):
++        with open(Path(fk.wt) / "scratch" / "lumos-infect.txt", "a", encoding="utf-8") as fh:
++            fh.write("R i1\n" * (9 * 1048576 // 5 + 10))
++    for label, cfg, why in (("呼叫後觀測檔不見", {"infect": {"alphaCase": {"1": "R"}}, "on_test": rm}, "觀測檔不存在"),
++                            ("觀測檔 9MB", {"infect": {"alphaCase": {"1": "R"}}, "on_test": big}, "觀測檔超過上限"),
++                            ("有失敗、紅的對不到本批名字", {"infect": {"alphaCase": {"1": "R"}}, "fail_by_call": {1: ["zuluCase"]}}, "觀測那一次跑不乾淨"),
++                            ("兩次都紅(重跑也紅)", {"infect": {"alphaCase": {"1": "R"}}, "fail_by_call": {1: ["alphaCase"], 2: ["bravoCase"]}}, "觀測那一次跑不乾淨")):
++        got, fake, _c, same, *_r = _cki_prep(m, its, cfg)
++        check(f"S4 {label} → 這一批全部 unobserved({why})、樹還原", all(got.get(_ck_loc(i)) == ("unobserved", why, []) for i in (1, 2, 3)) and same,
++              f"{got} {fake.calls}")
++    got, fake, *_r = _cki_prep(m, its, {"infect": {"alphaCase": {"1": "D"}, "bravoCase": {"2": "R"}}, "fail_by_call": {1: ["alphaCase"]}})
++    tests = [x for k, x, _t in fake.calls if k == "test"]
++    check("S4 一支紅、對得到本批名字 → 拿掉那支重跑一次(第二次只帶 bravo)", tests == [["alphaCase", "bravoCase"], ["bravoCase"]], str(fake.calls))
++    check("S4 重跑 pass 照讀:甲 unreached(只有 alpha 會求值到它)、乙 same;拿掉的不算進觀測測試",
++          got.get(_ck_loc(1)) == ("unreached", "", ["bravoCase"]) and got.get(_ck_loc(2)) == ("same", "", ["bravoCase"]), str(got))
++
++
++def t_choice_infect_compile_drop():
++    """[分得開 S5] 觀測式編不過:三個觀測式一起編紅、單獨確認只有一個也紅 → 只把那一個記 unobserved(觀測式編不過)、其餘重編照跑;錯誤報在觀測式以外的行
++    (同一支檔第 1 行)、單獨確認找到兇手 → 只拿掉兇手;只在合批時紅(單獨都綠)→ 重編仍紅、整個平台組 unobserved;嫌疑超過 _CHOICE_COMPILE_SOLO_MAX → 整組。
++    判準來源:預期值表 S5 三列(〈用詞〉觀測式編不過、寫檔編譯與還原)。翻紅釘:單獨確認綠的也拿掉 → 其餘照跑那條紅;不重編直接跑 → 合批才紅那條紅。"""
++    m = _load_lumos_inproc()
++    its = [_cki_item(i) for i in (1, 2, 3)]
++    inf = {"infect": {"alphaCase": {"1": "R", "2": "R", "3": "D"}}}
++    for label, cfg in (("單獨確認只有 2 也紅", {"bad": {"2"}}), ("錯誤報在觀測式以外的行、兇手是 2", {"bad_elsewhere": {"2"}})):
++        got, fake, _c, same, *_r = _cki_prep(m, its, dict(inf, **cfg))
++        comp = [x for k, x, _t in fake.calls if k == "compile"]
++        check(f"S5 {label} → 2 記觀測式編不過、1 與 3 重編後照跑(same、infected)",
++              got.get(_ck_loc(2)) == ("unobserved", "觀測式編不過", []) and got.get(_ck_loc(1), ("",))[0] == "same" and got.get(_ck_loc(3), ("",))[0] == "infected"
++              and same, f"{got}\n{comp}")
++        check(f"S5 {label} → 編譯序列:原樹、全部、逐個單獨、其餘一起", comp[0] == [] and comp[1] == ["1", "2", "3"] and comp[-1] == ["1", "3"]
++              and all(len(x) == 1 for x in comp[2:-1]), str(comp))
++    got, fake, _c, same, *_r = _cki_prep(m, its, dict(inf, batch_only={"1", "3"}))
++    check("S5 只在合批時紅(單獨都綠)→ 重編仍編不過 → 整個平台組 unobserved(觀測式編不過)、沒有合併呼叫",
++          all(got.get(_ck_loc(i)) == ("unobserved", "觀測式編不過", []) for i in (1, 2, 3)) and not [k for k, *_r in fake.calls if k == "test"] and same,
++          f"{got} {fake.calls}")
++    many = [_cki_item(i) for i in range(1, m._CHOICE_COMPILE_SOLO_MAX + 2)]
++    got, fake, *_r = _cki_prep(m, many, {"batch_only": {"1"}})
++    check("S5 嫌疑超過 _CHOICE_COMPILE_SOLO_MAX → 整組 unobserved(觀測式編不過),不逐個單獨編", all(v == ("unobserved", "觀測式編不過", []) for v in got.values())
++          and len(got) == len(many) and len([k for k, *_r in fake.calls if k == "compile"]) == 2, f"{got} {fake.calls}")
++
++
++def t_choice_infect_window():
++    """[分得開 S6] 觀測時窗:時窗 90 秒、冷編譯(原樹對照組)被時窗砍掉 → 全記時間不夠;假執行器每次合併呼叫 400 秒 → 第二次的上限只剩時窗餘額、被砍掉記時間不夠
++    (不是跑不乾淨),花掉的秒數不超過 _CHOICE_INFECT_MAX_SECS 加寬限;7 個不同觀測測試集合 → 第 7 批記呼叫次數上限;第三批跑完時窗剩 40 秒 → 後面的批記時間不夠;
++    剩下總時限 30 秒 → choice-kill 不觀測、可觀測的存活全記時間不夠(e2e)。判準來源:預期值表 S6 五列(〈用詞〉觀測時窗、歸因)。
++    翻紅釘:上限不取時窗餘額 → 400 秒那條紅;被砍掉記成跑不乾淨 → 同條紅;呼叫次數不設上限 → 第 7 批紅;餘額不到 60 還開跑 → 40 秒那條紅。"""
++    m = _load_lumos_inproc()
++    its = [_cki_item(i, ("alphaCase",)) for i in (1, 2)]
++    got, fake, _c, same, *_r = _cki_prep(m, its, {"compile_secs": 100}, window=90.0)
++    check("S6 時窗 90 秒、冷編譯被時窗砍掉 → 全記時間不夠、上限是時窗餘額 90", all(got.get(_ck_loc(i)) == ("unobserved", "時間不夠", []) for i in (1, 2))
++          and fake.calls[0][0] == "compile" and abs(fake.calls[0][2] - 90.0) < 1e-6 and same, f"{got} {fake.calls}")
++    two = [_cki_item(1, ("alphaCase",)), _cki_item(2, ("bravoCase",))]
++    got, fake, _c, same, _p, spent = _cki_prep(m, two, {"merge_secs": 400, "infect": {"alphaCase": {"1": "R"}}})
++    tests = [(x, t) for k, x, t in fake.calls if k == "test"]
++    check("S6 每次呼叫 400 秒:第一批照讀、第二次上限只剩時窗餘額 200", len(tests) == 2 and abs(tests[0][1] - 600) < 1e-6 and abs(tests[1][1] - 200) < 1e-6
++          and got.get(_ck_loc(1), ("",))[0] == "same", f"{tests} {got}")
++    check("S6 第二次被時窗上限砍掉 → 記時間不夠(不是跑不乾淨);花掉的秒數不超過上限加寬限", got.get(_ck_loc(2)) == ("unobserved", "時間不夠", [])
++          and spent <= m._CHOICE_INFECT_MAX_SECS + m._CHOICE_INFECT_GRACE_SECS, f"{got} spent={spent}")
++    names = ("alphaCase", "bravoCase", "charlieCase", "deltaCase", "echoCase", "foxtrotCase", "golfCase")
++    seven = [_cki_item(i, (names[i - 1],)) for i in range(1, 8)]
++    got, fake, *_r = _cki_prep(m, seven, {"infect": {n: {str(i): "R"} for i, n in enumerate(names, 1)}})
++    check("S6 7 個不同觀測測試集合 → 6 次合併呼叫、第 7 批記呼叫次數上限", len([k for k, *_r in fake.calls if k == "test"]) == 6
++          and got.get(_ck_loc(7)) == ("unobserved", "呼叫次數上限", []) and all(got.get(_ck_loc(i), ("",))[0] == "same" for i in range(1, 7)), f"{got}")
++    got, fake, *_r = _cki_prep(m, seven[:5], {"merge_secs": 180, "infect": {n: {str(i): "R"} for i, n in enumerate(names, 1)}}, window=580.0)
++    check("S6 第三批跑完時窗剩 40 秒 → 前三批照讀、後面兩批記時間不夠", [got.get(_ck_loc(i), ("",))[0] for i in (1, 2, 3)] == ["same"] * 3
++          and all(got.get(_ck_loc(i)) == ("unobserved", "時間不夠", []) for i in (4, 5)) and len([k for k, *_r in fake.calls if k == "test"]) == 3, f"{got}")
++    roots = []
++    try:
++        root, fake2 = _ckm_repo(1, {})
++        roots += [root, fake2]
++        r = _ck_run(root, fake2, "--max-seconds", "40", LUMOS_SKIP_CHOICE_INFECT="")
++        ev = _ck_gov(root, kind="infect")
++        run_ = (_ck_gov(root, kind="run") or [{}])[-1]
++        check("S6 e2e 剩下總時限不到 60 秒 → 不觀測、存活記 unobserved(時間不夠)、run 記 infect on", len(ev) == 1 and ev[0].get("infect") == "unobserved"
++              and ev[0].get("infect_why") == "時間不夠" and run_.get("infect") == "on" and isinstance(run_.get("infect_secs"), int),
++              f"{ev} {run_.get('infect')}\n{r.stderr[-400:]}")
++    finally:
++        _ck_cleanup(*roots)
++
++
++def t_choice_infect_instrument_check():
++    """[分得開 S15] 合併呼叫前重讀目標檔:少了某個編號的觀測字樣 → 那個存活記 unobserved(觀測式沒套上)、不讀成 unreached;mstate["unsure"] 非空 → 那個平台組
++    全記 unobserved(修改時間沒錯開);同一行兩個觀測式重疊 → 後一個記跟其他觀測重疊。判準來源:預期值表 S15 三列(〈用詞〉寫檔編譯與還原、觀測式編不過)。
++    翻紅釘:不重讀檔確認 → 沒套上那條變 unreached 紅;不看 unsure → 修改時間那條紅。"""
++    m = _load_lumos_inproc()
++    its = [_cki_item(1, ("alphaCase",)), _cki_item(2, ("bravoCase",))]
++
++    def drop_i2(fk, _names, k):
++        if k == 1:
++            p = Path(fk.wt) / _CHOICE_MAIN
++            p.write_text(p.read_text(encoding="utf-8").replace('"lumos.infect.R i2"', '"lumos.infect.R iX"'), encoding="utf-8")
++    got, fake, _c, same, *_r = _cki_prep(m, its, {"on_test": drop_i2, "infect": {"alphaCase": {"1": "R"}, "bravoCase": {"2": "R"}}})
++    check("S15 第二批前目標檔少了 i2 的觀測字樣 → i2 記 unobserved(觀測式沒套上),不讀成 unreached;第一批照讀",
++          got.get(_ck_loc(2)) == ("unobserved", "觀測式沒套上", []) and got.get(_ck_loc(1), ("",))[0] == "same"
++          and len([k for k, *_r in fake.calls if k == "test"]) == 1 and same, f"{got} {fake.calls}")
++    def unsure(fk, _names, k):
++        if k == 1:
++            fk.c.mstate["unsure"].add(str(Path(fk.wt) / "Other.kt"))
++    got, fake, _c, same, *_r = _cki_prep(m, its, {"on_test": unsure, "infect": {"alphaCase": {"1": "R"}, "bravoCase": {"2": "R"}}})
++    check("S15 第一批跑完時 mstate[\"unsure\"] 變成非空 → 下一批不跑、記 unobserved(修改時間沒錯開);第一批照讀",
++          got.get(_ck_loc(2)) == ("unobserved", "修改時間沒錯開", []) and got.get(_ck_loc(1), ("",))[0] == "same"
++          and len([k for k, *_r in fake.calls if k == "test"]) == 1, f"{got} {fake.calls}")
++    c, tmp, _src = _cki_site(2)
++    try:
++        c.mstate["unsure"].add(str(tmp / "Other.kt"))
++        clock = _CkiClock()
++        got = {}
++        prep = m._InfectPrep({"kotlin-junit": its}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
++        prep.runner, prep.now = _CkiFake(str(tmp), clock, {}), (lambda: clock.t)
++        prep.run(c)
++        check("S15 mstate[\"unsure\"] 非空 → 那個平台組全記 unobserved(修改時間沒錯開)", all(got.get(_ck_loc(i)) == ("unobserved", "修改時間沒錯開", []) for i in (1, 2)),
++              str(got))
++    finally:
++        _ck_cleanup(tmp)
++    dup = dict(_cki_item(1, ("alphaCase",)), loc=_ck_loc(1) + "#b", id="i7")
++    got, fake, _c, same, *_r = _cki_prep(m, [_cki_item(1, ("alphaCase",)), dup], {"infect": {"alphaCase": {"1": "R"}}}, n=2)
++    check("S15 同一行兩個觀測式重疊 → 後一個記 unobserved(跟其他觀測重疊)、前一個照讀", got.get(_ck_loc(1) + "#b") == ("unobserved", "跟其他觀測重疊", [])
++          and got.get(_ck_loc(1), ("",))[0] == "same" and same, str(got))
++
++
++def _cki_p(order, cov=None, rows=None):
++    """_ChoiceKillRun.plan_of 裡一行的形狀(觀測只讀 order、cov、rows)。"""
++    return {"order": list(order), "cov": cov or {}, "rows": rows or {}, "done": True, "verdict": "survived"}
++
++
++def t_choice_infect_tests_pick():
++    """[分得開 S16] 觀測測試:覆蓋分類不明(unknown)、pass 是空集合 → 取 p["order"](不是空集合);三支守衛測試一支基準不綠(abort)→ 剩兩支;
++    條款經過而且是抽查照跑全部(keep 比 pass 多)→ 只留經過的;沒開覆蓋 → order 全部。判準來源:預期值表 S16 兩列(〈用詞〉觀測測試)。
++    翻紅釘:一律跟 pass 取交集 → 不明那條變空集合、紅;不拿掉 abort → 兩支那條紅。"""
++    m = _load_lumos_inproc()
++    q = "kotlin-junit"
++    order = [(q, "alphaCase"), (q, "bravoCase"), (q, "charlieCase")]
++    unk = _cki_p(order, {q: {"cls": "unknown", "why": "覆蓋接不起來", "keep": {"alphaCase", "bravoCase", "charlieCase"}, "pass": set()}})
++    check("S16 覆蓋不明、pass 空 → 觀測測試是 p[\"order\"]", m._choice_infect_tests(unk) == order, str(m._choice_infect_tests(unk)))
++    ab = _cki_p(order, rows={(q, "bravoCase"): {"verdict": "abort", "detail": "baseline 非綠"}, (q, "alphaCase"): {"verdict": "survived"}})
++    check("S16 三支守衛測試一支基準不綠 → 剩兩支", m._choice_infect_tests(ab) == [(q, "alphaCase"), (q, "charlieCase")], str(m._choice_infect_tests(ab)))
++    aud = _cki_p(order, {q: {"cls": "clause", "why": "", "keep": {"alphaCase", "bravoCase", "charlieCase"}, "pass": {"bravoCase"}}})
++    check("S16 條款經過、抽查照跑全部(keep 比 pass 多)→ 只留經過的", m._choice_infect_tests(aud) == [(q, "bravoCase")], str(m._choice_infect_tests(aud)))
++    cl = _cki_p([(q, "bravoCase")], {q: {"cls": "clause", "why": "", "keep": {"bravoCase"}, "pass": {"bravoCase"}}})
++    check("S16 ★對照★ 條款經過、照覆蓋選過(keep 等於 pass)→ order", m._choice_infect_tests(cl) == [(q, "bravoCase")], "")
++    check("S16 沒開覆蓋 → order 全部", m._choice_infect_tests(_cki_p(order)) == order, "")
++
++
++def t_choice_infect_eligible():
++    """[分得開 S3] 可不可觀測:ROR、錨點運算子、運算元是識別字或整數字面值、觀測測試非空、平台組推得出編譯與合併指令 → 可觀測;`f() > 1`、`flags[i] > 1`、`{` → 運算元不是
++    單純的名字或數字;SBR、API → 這類壞法不觀測;C-33 → 不在可觀測的錨點;C-32 右邊是 return → 原版會非局部離開;觀測測試空 → 沒有測試經過;跨兩個平台組 → 跨平台組;
++    推不出編譯指令 → 平台組不能合併或編譯;測試名撞名 → 測試名不能合併;合併指令超過長度上限 → 指令太長;全部存活都不可觀測(SBR)→ 不呼叫 guard kill(對照:沒有可觀測
++    存活時 cmd_guard_kill 只叫一次)。壞法照真的 _choice_pick_iter 挑。判準來源:預期值表 S3 十二列(〈用詞〉可觀測的存活、觀測怎麼跑、觀測時點)。
++    翻紅釘:拿掉任一道資格 → 那一列紅;運算元只看 _choice_atomic → `f()` 那列紅(去掉括號內容後是單純名字)。"""
++    m, tables = _choice_tables_ip()
++    q = "kotlin-junit"
++    ok_plat = lambda _q: True   # noqa: E731
++    p1 = _cki_p([(q, "alphaCase")], {q: {"cls": "clause", "why": "", "keep": {"alphaCase"}, "pass": {"alphaCase"}}})
++
++    def x_of(body, node, mv, tpl, rid):
++        mut = _cki_mut(m, tables, body, ((rid, node, mv),), tpl)
++        return {"file": _CHOICE_MAIN, "line": 5, "fp": "f" * 16, "mutant": mut}, mut
++    x, mut = x_of("        val ok = total > 100\n", "total > 100", {"A": "total", "B": "100"}, "$A >= $B", "C-1")
++    check("S3 ROR、`total > 100`、條款經過、可合併平台 → 可觀測", mut is not None and m._choice_infect_elig(x, p1, "clause", ok_plat) == "", str(mut and mut.get("anchor")))
++    for label, body, node, mv, tpl, rid, want in (
++            ("ROR、`f() > 1`", "        val ok = f() > 1\n", "f() > 1", {"A": "f()", "B": "1"}, "$A >= $B", "C-1", "運算元不是單純的名字或數字"),
++            ("ROR、`flags[i] > 1`", "        val ok = flags[i] > 1\n", "flags[i] > 1", {"A": "flags[i]", "B": "1"}, "$A >= $B", "C-1", "運算元不是單純的名字或數字"),
++            ("ROR、`-1 < n`(負號字面值)", "        val ok = -1 < n\n", "-1 < n", {"A": "-1", "B": "n"}, "$A <= $B", "C-2", "運算元不是單純的名字或數字"),
++            ("SBR 存活", "        go()\n", "go()", {}, "delete", "C-18", "這類壞法不觀測"),
++            ("API 存活", "        val ys = xs.filter { it }\n", ".filter", {}, "filterNot", "C-19", "這類壞法不觀測"),
++            ("C-33 存活", "        val k = a ?.b\n", "?.b", {}, "!!.", "C-33", "不在可觀測的錨點"),
++            ("C-32、`x ?: return`", "        val k = x ?: return\n", "x ?: return", {"A": "x", "B": "return"}, "$A!!", "C-32", "原版會非局部離開")):
++        x, mut = x_of(body, node, mv, tpl, rid)
++        got = m._choice_infect_elig(x, p1, "clause", ok_plat) if mut else "(挑不到壞法)"
++        check(f"S3 {label} → unobserved,{want}", got == want, f"{got} {mut and (mut.get('template'), mut.get('category'), mut.get('anchor'))}")
++    x, mut = x_of("        val k = x ?: d\n", "x ?: d", {"A": "x", "B": "d"}, "$A!!", "C-32")
++    check("S3 ★對照★ C-32、`x ?: d` → 可觀測", mut is not None and m._choice_infect_elig(x, p1, "clause", ok_plat) == "", "")
++    x, _mut = x_of("        val ok = total > 100\n", "total > 100", {"A": "total", "B": "100"}, "$A >= $B", "C-1")
++    check("S3 觀測測試是空集合 → 沒有測試經過", m._choice_infect_elig(x, _cki_p([]), None, ok_plat) == "沒有測試經過", "")
++    check("S3 覆蓋分類 none → 沒有測試經過", m._choice_infect_elig(x, p1, "none", ok_plat) == "沒有測試經過", "")
++    two = _cki_p([(q, "alphaCase"), ("lib", "kiloCase")])
++    check("S3 觀測測試跨兩個平台組 → 跨平台組", m._choice_infect_elig(x, two, None, ok_plat) == "跨平台組", "")
++    check("S3 平台組推不出編譯指令 → 平台組不能合併或編譯", m._choice_infect_elig(x, p1, "clause", lambda _q: False) == "平台組不能合併或編譯", "")
++    for label, run_cmd, ok in (("Gradle 單元測試任務", _CKM_CMD, True), ("非 Gradle", "{python} tests/run.py {method}", False)):
++        plat = (lambda rc: (lambda _q: m._choice_compile_cmd(rc) is not None and m._choice_merge_shape(rc) is not None))(run_cmd)
++        check(f"S3 平台組 run_cmd {label} → {'推得出' if ok else '推不出'}", (m._choice_infect_elig(x, p1, "clause", plat) == "") == ok, "")
++    # 測試名撞名、合併指令太長:要現場(結果資料夾、名稱索引)才判得出,走 _InfectPrep
++    it = _cki_item(1, ("alphaCase",))
++    c, tmp, _src = _cki_site(1)
++    try:
++        c.pentry = dict(c.pentry, profile={"name_filter": "plain"})
++        c.coll_cache[(str(tmp), "kotlin-junit")] = m._TitleIndex(["alphaCase", "my alphaCase"])
++        clock, got = _CkiClock(), {}
++        prep = m._InfectPrep({q: [it]}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
++        fake = _CkiFake(str(tmp), clock, {})
++        prep.runner, prep.now = fake, (lambda: clock.t)
++        prep.run(c)
++        check("S3 兩支觀測測試同名(名稱篩選會連帶選中)→ unobserved,測試名不能合併、不跑合併呼叫", got.get(_ck_loc(1)) == ("unobserved", "測試名不能合併", [])
++              and not [k for k, *_r in fake.calls if k == "test"], f"{got} {fake.calls}")
++    finally:
++        _ck_cleanup(tmp)
++    long_names = tuple(f"n{i:05d}" + "x" * 30 for i in range(1100))
++    got, fake, *_r = _cki_prep(m, [_cki_item(1, long_names)], {})
++    check("S3 合併指令超過 32768 位元組 → unobserved,指令太長", got.get(_ck_loc(1)) == ("unobserved", "指令太長", []), str(got))
++    # 全部存活都是 SBR → 不呼叫 guard kill(只有判殺掉那一次);對照:有可觀測的存活 → 兩次
++    roots = []
++    try:
++        for label, body, hit, want_calls in (("全部存活都是 SBR", "        go()\n", ("C-18", "go()", {}), 1),
++                                            ("★對照★ ROR 存活", "        val k1 = a1 === b1\n", ("C-7", "a1 === b1", {"A": "a1", "B": "b1"}), 2)):
++            import json as _j
++            src = _choice_wrap(body)
++            clauses = "".join(f"- [S{i}] 當使用者給第 {i} 種輸入,系統 應 顯示第 {i} 種結果 [test:{t}]\n" for i, t in enumerate(_CKM_TESTS, 1))
++            base = {f"{_KSP_V}/Projects/選擇_計劃.md": _CK_PLAN.format(status="doing", clauses=clauses), f"{_KSP_V}/Systems/選擇.md": _KSP_HOME.format(code=_CHOICE_MAIN),
++                    "tests/run.py": _CK_RUNNER, "tests/beh.json": _j.dumps({}),
++                    "app/src/test/java/x/VmTest.kt": _CK_KT_TEST.replace("@@EXTRA@@", "    @Test fun charlieCase() {}\n"), _CHOICE_MAIN: _choice_wrap("        stay()\n")}
++            root = _sit_repo(base, {_CHOICE_MAIN: src}, config={"test_profile": "kotlin-junit", "test": {"run_cmd": _CKM_CMD}})
++            fake = _choice_fake_sg({src: [_choice_hit(src, hit[0], hit[1], mv=hit[2])]})
++            (Path(fake) / "gradlew").write_text(f"#!{sys.executable}\n" + _CKM_GRADLE, encoding="utf-8")
++            (Path(fake) / "gradlew").chmod(0o755)
++            roots += [root, fake]
++            n = []
++
++            def fn(mm):
++                orig = mm.cmd_guard_kill
++
++                def counted(*a, **k):
++                    n.append(k.get("prep_only"))
++                    return orig(*a, **k)
++                mm.cmd_guard_kill = counted
++                try:
++                    return mm.cmd_choice_kill(mm.Env(Path(root) / _KSP_V), diff="main..HEAD")
++                finally:
++                    mm.cmd_guard_kill = orig
++            rc, out, err = _ckm_inproc(root, fake, fn, LUMOS_SKIP_CHOICE_INFECT="")
++            ev = _ck_gov(root, kind="infect")
++            check(f"S3 {label} → cmd_guard_kill 叫 {want_calls} 次、每個存活記一筆 infect 事件", len(n) == want_calls and len(ev) == 1
++                  and (want_calls == 2 or ev[0].get("infect_why") == "這類壞法不觀測"), f"rc={rc} {n} {ev}\n{err[-500:]}")
++    finally:
++        _ck_cleanup(*roots)
++
++
++def t_choice_infect_off():
++    """[分得開 S8] 先預設跑一次(觀測開)→ 存活記一筆 infect 事件(same)、run 記 infect on;再帶 --no-infect(或設 LUMOS_SKIP_CHOICE_INFECT=1)用 --only 重跑那一行
++    → 那次不觀測(沒有套了觀測式的 Gradle 呼叫)、不寫 infect 事件、run 記 infect off;choice-points 照印第一次的觀測。判準來源:預期值表 S8(〈範圍〉2 開關只管那一次)。
++    翻紅釘:--no-infect 沒接上 → 第二次多一筆事件紅;開關改成寫進設定(之後都不觀測)→ choice-points 那條紅。"""
++    tmp = Path(tempfile.mkdtemp(prefix="gctl-cki-"))
++    roots = []
++    try:
++        log = tmp / "run.log"
++        root, fake = _ckm_repo(1, {"__infect__": {"alphaCase": {"1": "R"}}, "__infect_log__": True})
++        roots += [root, fake]
++        r = _ck_run(root, fake, runlog=log, LUMOS_SKIP_CHOICE_INFECT="")
++        ev = _ck_gov(root, kind="infect")
++        run_ = _ck_gov(root, kind="run")
++        check("S8 前置:預設跑 → 一筆 infect 事件 same、run 記 infect on、有套了觀測式的合併呼叫", len(ev) == 1 and ev[0].get("infect") == "same"
++              and run_[-1].get("infect") == "on" and any(x[1:2] == ["infect"] for x in _ck_log(log)), f"{ev} {run_[-1:]}\n{r.stderr[-500:]}")
++        for label, args, env in (("--no-infect", ("--no-infect",), {"LUMOS_SKIP_CHOICE_INFECT": ""}), ("LUMOS_SKIP_CHOICE_INFECT=1", (), {})):
++            log.unlink(missing_ok=True)
++            r2 = _ck_run(root, fake, "--only", _ck_loc(1), *args, runlog=log, **env)
++            ev2 = _ck_gov(root, kind="infect")
++            run2 = _ck_gov(root, kind="run")
++            check(f"S8 {label} 用 --only 重跑 → 不觀測、不寫 infect 事件、run 記 infect off", len(ev2) == 1 and run2[-1].get("infect") == "off"
++                  and len(run2) >= 2 and not any(x[1:2] == ["infect"] for x in _ck_log(log))
++                  and len([e for e in _ck_gov(root, kind="choice-kill")]) >= 2, f"{ev2} {run2[-1:]}\n{r2.stderr[-400:]}")
++        cp, _rows = _ckc_points(root, fake)
++        blk = _cki_block(cp.stdout, _ck_loc(1))
++        check("S8 choice-points 照印第一次的觀測(same)", any(ln.startswith(_CKI_SAME) for ln in blk), "\n".join(blk) or cp.stdout[-500:])
++    finally:
++        _ck_cleanup(*roots, tmp)
++
++
++def t_choice_infect_halt():
++    """[分得開 S9] 判殺掉時中斷 → 沒有 infect 事件、rc 2、run 事件照寫(infect interrupted);觀測途中收到第一個訊號 → 當場收掉、這次一筆 infect 事件都不寫、rc 2、
++    run 事件照寫 infect interrupted;總時限到、已有兩行判成存活 → 那兩行 unobserved(時間不夠);infect() 內丟例外 → 記觀測程式例外、run 事件與 rc 照常;
++    choice-kill 開始後有新提交 → 全記 HEAD 已變;還原後內容對不上 → 那個平台組剩下的 unobserved(還原失敗)。判準來源:預期值表 S9 六列(〈用詞〉觀測時點、觀測怎麼跑、觀測式編不過)。
++    翻紅釘:觀測途中訊號不收程序 → 等 60 秒、秒數那條紅;中斷照寫已讀到的 → 事件那條紅;例外往外丟 → rc 與 run 事件那條紅;不比 HEAD → HEAD 那條紅。"""
++    import signal as _sig
++    if not hasattr(_sig, "SIGHUP") or _os_mod.name == "nt":
++        raise _SrcOnly("非 POSIX,這段沒驗到")
++    tmp = Path(tempfile.mkdtemp(prefix="gctl-cki-"))
++    roots = []
++    one = "alphaCase,bravoCase,charlieCase"
++
++    def go(beh, sig, *args):
++        log, mark = tmp / "run.log", tmp / "mark"
++        log.unlink(missing_ok=True)
++        mark.unlink(missing_ok=True)
++        root, fake = _ckm_repo(2, beh)
++        roots.extend([root, fake])
++        p = subprocess.Popen([sys.executable, GRAPHCTL, "--vault", str(Path(root) / _KSP_V), "choice-kill", "--diff", "main..HEAD", *args], cwd=root,
++                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
++                             env=_ck_env(fake, log, floor="60", CK_MARK=str(mark), LUMOS_SKIP_CHOICE_INFECT=""), stdin=subprocess.DEVNULL, preexec_fn=_ppc_sigint_default)
++        t0 = _ckm_time.time()
++        while not mark.exists() and p.poll() is None and _ckm_time.time() - t0 < 120:
++            _ckm_time.sleep(0.05)
++        t1 = _ckm_time.time()
++        p.send_signal(sig)
++        _out, err = p.communicate(timeout=120)
++        return root, p.returncode, _ckm_time.time() - t1, err
++    try:
++        root, rc, secs, err = go({"__mark__": {"names": one, "state": "1", "sleep": 60}}, _sig.SIGTERM)
++        runs = _ck_gov(root, kind="run")
++        check("S9 判殺掉時中斷 → 沒有 infect 事件、rc 2、run 事件照寫(infect interrupted)", rc == 2 and not _ck_gov(root, kind="infect")
++              and len(runs) == 1 and runs[0].get("infect") == "interrupted", f"rc={rc} {runs}\n{err[-300:]}")
++        root, rc, secs, err = go({"__mark__": {"names": one, "state": "1", "sleep": 60, "infect": True}}, _sig.SIGTERM)
++        runs = _ck_gov(root, kind="run")
++        check("S9 觀測途中第一個訊號 → 當場收掉(不等 60 秒)、沒有 infect 事件、rc 2", secs < 30 and rc == 2 and not _ck_gov(root, kind="infect")
++              and len(_ck_gov(root, kind="choice-kill")) == 2, f"{secs:.1f}s rc={rc}\n{err[-400:]}")
++        check("S9 觀測途中中斷 → run 事件照寫、infect interrupted、interrupted 為真", len(runs) == 1 and runs[0].get("infect") == "interrupted"
++              and runs[0].get("interrupted") is True, str(runs))
++    finally:
++        _ck_cleanup(*roots)
++        roots = []
++    try:
++        root, fake = _ckm_repo(3, {"__msleep__": {"3": 40}})
++        roots += [root, fake]
++        r = _ck_run(root, fake, "--max-seconds", "15", LUMOS_SKIP_CHOICE_INFECT="")
++        ev = _ck_gov(root, kind="infect")
++        check("S9 總時限到、已有兩行判成存活 → 那兩行 unobserved(時間不夠)、沒判完的那行不記", len(ev) == 2
++              and all(e.get("infect") == "unobserved" and e.get("infect_why") == "時間不夠" for e in ev) and _ck_fp(3, 3) not in {e.get("fp") for e in ev}
++              and "沒跑" in r.stdout + r.stderr, f"{ev}\n{r.stdout[-400:]}{r.stderr[-300:]}")
++        root, fake = _ckm_repo(1, {})
++        roots += [root, fake]
++
++        def boom(mm):
++            orig = mm._choice_infect_elig
++
++            def bad(*a, **k):
++                raise RuntimeError("模擬觀測程式出錯")
++            mm._choice_infect_elig = bad
++            try:
++                return mm.cmd_choice_kill(mm.Env(Path(root) / _KSP_V), diff="main..HEAD")
++            finally:
++                mm._choice_infect_elig = orig
++        rc, out, err = _ckm_inproc(root, fake, boom, LUMOS_SKIP_CHOICE_INFECT="")
++        ev = _ck_gov(root, kind="infect")
++        runs = _ck_gov(root, kind="run")
++        check("S9 infect() 內丟例外 → 存活記 unobserved(觀測程式例外)、run 事件照寫 infect on、rc 照常(存活 1)", rc == 1 and len(ev) == 1
++              and ev[0].get("infect_why") == "觀測程式例外" and len(runs) == 1 and runs[0].get("infect") == "on", f"rc={rc} {ev} {runs}\n{err[-400:]}")
++        root, fake = _ckm_repo(1, {"__infect__": {"alphaCase": {"1": "R"}}})
++        roots += [root, fake]
++
++        def moved(mm):
++            orig = mm.cmd_guard_kill
++
++            def wrap(*a, **k):
++                got = orig(*a, **k)
++                if not k.get("prep_only"):   # 判殺掉那一次結束後:有人提交了
++                    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "別人的提交"], cwd=root, capture_output=True)
++                return got
++            mm.cmd_guard_kill = wrap
++            try:
++                return mm.cmd_choice_kill(mm.Env(Path(root) / _KSP_V), diff="main..HEAD")
++            finally:
++                mm.cmd_guard_kill = orig
++        rc, out, err = _ckm_inproc(root, fake, moved, LUMOS_SKIP_CHOICE_INFECT="")
++        ev = _ck_gov(root, kind="infect")
++        check("S9 choice-kill 開始後有新提交 → 全記 unobserved(HEAD 已變)", len(ev) == 1 and ev[0].get("infect_why") == "HEAD 已變", f"{ev}\n{err[-400:]}")
++    finally:
++        _ck_cleanup(*roots, tmp)
++    m = _load_lumos_inproc()
++    its = [_cki_item(1, ("alphaCase",)), _cki_item(2, ("bravoCase",))]
++    orig = m._choice_file_text
++
++    def liar(path):
++        return (orig(path) or "") + "// 對不上"   # 還原之後比對內容永遠對不上(git checkout 與直接寫回原文都救不回)
++    m._choice_file_text = liar
++    try:
++        got, fake, *_r = _cki_prep(m, its, {"bad": {"2"}, "infect": {"alphaCase": {"1": "R"}, "bravoCase": {"2": "R"}}})
++    finally:
++        m._choice_file_text = orig
++    check("S9 還原後內容對不上(兩階段途中第一次還原)→ 停止這個平台組、剩下的全記 unobserved(還原失敗)、不跑合併呼叫",
++          all(got.get(_ck_loc(i)) == ("unobserved", "還原失敗", []) for i in (1, 2)) and not [k for k, *_r in fake.calls if k == "test"], f"{got} {fake.calls}")
++
++
++def t_choice_infect_attribution():
++    """[分得開 S11] 存活甲只由 T1(alphaCase)守、存活乙只由 T2(bravoCase)守(逐測試覆蓋選過),而 T2 也會求值到甲、還讓甲兩版不同 → 觀測分兩批呼叫,
++    甲的結果只看 T1 那一批(same,不是 infected)、乙看 T2 那一批。判準來源:預期值表 S11(〈用詞〉歸因)。
++    翻紅釘:全部存活一次合併呼叫 → 甲被 T2 的 D 行染成 infected、紅;讀檔不限本批編號 → 同樣紅。"""
++    tmp = Path(tempfile.mkdtemp(prefix="gctl-cki-"))
++    roots = []
++    try:
++        log = tmp / "run.log"
++        root, fake = _ckc_repo(2, {"__cov__": {"pass": {"alphaCase": [1], "bravoCase": [2]}},
++                                   "__infect__": {"alphaCase": {"1": "R"}, "bravoCase": {"1": "D", "2": "R"}}, "__infect_log__": True})
++        roots += [root, fake]
++        r = _ckc_run(root, fake, runlog=log, LUMOS_SKIP_CHOICE_INFECT="")
++        ev = {e.get("fp"): e for e in _ck_gov(root, kind="infect")}
++        a, b = ev.get(_ck_fp(1, 2), {}), ev.get(_ck_fp(2, 2), {})
++        calls = [x[0] for x in _ck_log(log) if x[1:2] == ["infect"]]
++        check("S11 兩批呼叫:一次只帶 alphaCase、一次只帶 bravoCase", sorted(calls) == ["alphaCase", "bravoCase"], f"{_ck_log(log)}\n{r.stderr[-400:]}")
++        check("S11 甲的結果只看 T1 那一批:same、觀測測試 [alphaCase]", a.get("infect") == "same" and a.get("infect_tests") == ["alphaCase"], str(ev))
++        check("S11 乙看 T2 那一批:same、觀測測試 [bravoCase]", b.get("infect") == "same" and b.get("infect_tests") == ["bravoCase"], str(ev))
++    finally:
++        _ck_cleanup(*roots, tmp)
++
++
++def t_choice_infect_guard_call():
++    """[分得開 S14] 觀測那次 guard kill:殺傷力帳一個位元組都不變、標準輸出不出現「全部 killed」(結尾那句收起來)、infect_tests 帶觀測測試名;
++    平台組的隔離樹建不起來 → 那組的存活 unobserved(平台組沒進準備)。判準來源:預期值表 S14 兩列(〈用詞〉觀測怎麼跑)。
++    翻紅釘:source 沒帶 → 殺傷力帳多一行紅;不收標準輸出 → 全部 killed 那條紅;on_row 錯誤列與沒回報的不補 → 建不起來那條變沒有事件、紅。"""
++    import contextlib
++    import types
++    roots = []
++    try:
++        root, fake = _ckm_repo(1, {"__infect__": {"alphaCase": {"1": "D"}}})
++        roots += [root, fake]
++        kl = Path(root) / "docs" / ".kill-log.jsonl"
++        kl.write_text('{"ts": "t", "verdict": "killed", "note": "原本就有的一行"}\n', encoding="utf-8")
++        subprocess.run(["git", "add", "-A"], cwd=root, capture_output=True)
++        subprocess.run(["git", "commit", "-qm", "殺傷力帳"], cwd=root, capture_output=True)
++        before = kl.read_bytes()
++        r = _ck_run(root, fake, LUMOS_SKIP_CHOICE_INFECT="")
++        ev = _ck_gov(root, kind="infect")
++        check("S14 前置:觀測跑到(infected、觀測測試三支)", len(ev) == 1 and ev[0].get("infect") == "infected"
++              and ev[0].get("infect_tests") == ["alphaCase", "bravoCase", "charlieCase"], f"{ev}\n{r.stderr[-400:]}")
++        check("S14 殺傷力帳一個位元組都不變", kl.read_bytes() == before, kl.read_text(encoding="utf-8")[-300:])
++        check("S14 標準輸出不出現「全部 killed」", "全部 killed" not in r.stdout, r.stdout[-400:])
++        root, fake = _ckm_repo(1, {})
++        roots += [root, fake]
++
++        def nowt(mm):
++            orig = mm._isolated_worktree
++            n = [0]
++
++            def fake_iw(*a, **k):
++                n[0] += 1
++                if n[0] == 1:
++                    return orig(*a, **k)
++
++                @contextlib.contextmanager
++                def bad():
++                    yield types.SimpleNamespace(path=str(Path(root) / "nowhere"), ok=False, err="模擬建不起來", scratch=None)
++                return bad()
++            mm._isolated_worktree = fake_iw
++            try:
++                return mm.cmd_choice_kill(mm.Env(Path(root) / _KSP_V), diff="main..HEAD")
++            finally:
++                mm._isolated_worktree = orig
++        rc, out, err = _ckm_inproc(root, fake, nowt, LUMOS_SKIP_CHOICE_INFECT="")
++        ev = _ck_gov(root, kind="infect")
++        check("S14 平台組的隔離樹建不起來 → 那組的存活 unobserved(平台組沒進準備)", len(ev) == 1 and ev[0].get("infect") == "unobserved"
++              and ev[0].get("infect_why") == "平台組沒進準備", f"rc={rc} {ev}\n{err[-400:]}")
++    finally:
++        _ck_cleanup(*roots)
++
++
+ if __name__ == "__main__":
+     sys.exit(main())
