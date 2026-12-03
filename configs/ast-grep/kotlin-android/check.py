@@ -1418,6 +1418,17 @@ CHOICE_CATEGORIES = ("AOR", "LCR", "ROR", "UOI", "SBR", "API", "NUL")
 # 同一行多類可挑時的先後(Projects/選擇點挑法易混淆寫法優先_計劃,使用者 2026-11-27 裁):1 兄弟寫法、2 空值處理與刪掉陳述、3 運算子;
 # 同一級裡照舊用行指紋洗牌。鍵要跟 CHOICE_CATEGORIES 一一對上、值只准 int 1 到 3(choice_tables 自檢,對不上整張表判壞)
 CHOICE_TIERS = {"API": 1, "NUL": 2, "SBR": 2, "AOR": 3, "ROR": 3, "LCR": 3, "UOI": 3}
+# 存活提示「怎麼殺掉它」每類一句(Projects/選擇點存活分得開的輸入_計劃〈用詞〉類別提示;mutant-survival-triage Step 3、MUTGEN 刪 void 呼叫最難殺)。
+# 跟 CHOICE_TIERS 同一種寫法:鍵要跟 CHOICE_CATEGORIES 一一對上、值是非空字串(choice_tables 自檢,對不上整張表判壞)
+CHOICE_KILL_HINTS = {
+    "ROR": "用比較的邊界值附近當輸入(門檻 100 就測 100 與它兩側),不只測遠離門檻的值",
+    "AOR": "別只用 0 或 1 這種單位元素,挑運算前後結果不同的數",
+    "LCR": "讓兩個條件一真一假,兩種組合各測一次",
+    "UOI": "條件為真、為假各測一次,斷言結果不同",
+    "SBR": "斷言這一句造成的副作用(寫入、呼叫了誰、狀態改變),不只斷言回傳值",
+    "NUL": "用 null 或空值當輸入,斷言預期的預設值或錯誤",
+    "API": "照型錄那一列「為什麼行為不同」寫的情境,造出兩種寫法結果不同的那個情境",
+}
 # 「整個呼叫」是第三批([[Projects/選擇點表第三批業務情境寫法_計劃]]〈用詞〉):樣式命中整個呼叫、$A 是接收者;加在尾端,不動既有順序
 CHOICE_ANCHORS = ("運算子", "運算元起始", "陳述起始", "方法名", "安全呼叫符", "引數", "整個呼叫")
 _CHOICE_RETIRED_RE = re.compile(r"^已撤列號[:\uff1a](.*)$")   # 〈選擇點表〉說明段一行(半形或全形冒號):撤掉的列號不准再出現在表或規則 id(列號不重用)
@@ -1520,7 +1531,8 @@ def choice_tables(text, rules_dir=None):
     兩節都依節名讀(section_table);列號不是半形數字不帶前導零(C-<n>、A-<n>)、列號重複、欄位壞、類別/錨點/型別前提不在固定詞表、候選空白都報;給了 rules_dir
     (預設 CHOICE)再核列號跟規則檔對得上。scripts/lumos 讀到任何問題就整張表不用(表壞要擋並指出哪一列,S23)。"""
     rules_dir = CHOICE if rules_dir is None else rules_dir
-    out, probs = {"choice": [], "arid": [], "categories": list(CHOICE_CATEGORIES), "tiers": dict(CHOICE_TIERS)}, _choice_tier_problems()
+    out = {"choice": [], "arid": [], "categories": list(CHOICE_CATEGORIES), "tiers": dict(CHOICE_TIERS), "hints": dict(CHOICE_KILL_HINTS)}
+    probs = _choice_tier_problems() + _choice_hint_problems()
     for key, title, id_re, need, mk, sub in (("choice", CHOICE_TITLE, _CHOICE_ROW_RE, _CHOICE_HEADER, _choice_row, "rules-choice"),
                                              ("arid", ARID_TITLE, _ARID_ROW_RE, _ARID_HEADER, _arid_row, "rules-arid")):
         tag = f"<{title}>"
@@ -1563,6 +1575,22 @@ def _choice_tier_problems():
     for c, v in CHOICE_TIERS.items():
         if type(v) is not int or v not in (1, 2, 3):
             out.append((tag, f"CHOICE_TIERS 的 {c} 等級要是 int 1、2、3 之一,這裡是 {v!r}"))
+    return out
+
+
+def _choice_hint_problems():
+    """CHOICE_KILL_HINTS 自檢(Projects/選擇點存活分得開的輸入_計劃〈用詞〉類別提示;同 _choice_tier_problems)→ 問題 [(<選擇點表>, 原因)]:
+    鍵跟 CHOICE_CATEGORIES 對不上(少一類或多一類)、值不是非空字串(只有空白也算空)。有問題整張表判壞。"""
+    tag, out = f"<{CHOICE_TITLE}>", []
+    miss = [c for c in CHOICE_CATEGORIES if c not in CHOICE_KILL_HINTS]
+    extra = [c for c in CHOICE_KILL_HINTS if c not in CHOICE_CATEGORIES]
+    if miss:
+        out.append((tag, f"CHOICE_KILL_HINTS 缺類別 {'、'.join(miss)}(要跟 CHOICE_CATEGORIES 一一對上)"))
+    if extra:
+        out.append((tag, f"CHOICE_KILL_HINTS 多了 CHOICE_CATEGORIES 沒有的類別 {'、'.join(map(str, extra))}"))
+    for c, v in CHOICE_KILL_HINTS.items():
+        if type(v) is not str or not v.strip():
+            out.append((tag, f"CHOICE_KILL_HINTS 的 {c} 提示要是非空字串,這裡是 {v!r}"))
     return out
 
 

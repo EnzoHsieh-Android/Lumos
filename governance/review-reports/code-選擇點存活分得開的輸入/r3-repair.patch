@@ -1,0 +1,425 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/選擇點存活分得開的輸入_計劃.md b/docs/lumos-toolchain-knowledge/Projects/選擇點存活分得開的輸入_計劃.md
+index 9635e3dc90ef9b377f74f24761d37cfadd8d0514..668579db6db55bec90a31bea276296cc175ad5b7 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/選擇點存活分得開的輸入_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/選擇點存活分得開的輸入_計劃.md
+@@ -31,37 +31,37 @@ related:
+ - 起點是 testland/qa 的 mutant-survival-triage:它用「經過的測試有沒有跑過分得開的輸入」分出「斷言太鬆」與「少一個案例」,但交給 AI 讀原始碼判。
+ - 世界調研(2026-12-03)顯示這個二分可以機械判,而且不該讓 AI 猜:變異被殺要「跑到、感染(值不同)、傳到斷言」三步;只看「有沒有測試經過」分不開,PIT 存活裡約 53% 沒有任何測試讓兩版在決策點走不同路(含沒走到與走到但結果相同,也就是這裡的「沒求值到」加「相同」)、約 47% 走了不同路卻沒被抓到(Veritas,2026 預印本;它看的是分支結果層級,跟這裡的「感染」相近不相同);Reneri(2019)對原版與壞版比對執行中的值,對 312 個沒被抓到的**極端變異**(整個方法體換掉,不是運算子壞法)全產得出建議,63% 已有感染。弱變異(Howden 1982)只看感染,成本最低。
+ - AI 判等價不可靠而且偏向放掉真缺口:允許 AI 宣告等價時,人工抽查被判等價的 122 個裡 98 個其實殺得掉(Straubinger 等 2025;10 個 Python 專案、gpt-4o-mini,設定跟這裡不同,只作方向參考)。所以第 4 層不加「寫推理」這種無法驗證的文字,改附觀測事實給人。
+ - 有效的是「實跑、看殺不殺得掉、再試」這個迴圈(Meta ACH、MuTAP、MUTGEN、Straubinger 2025 一致);Lumos 第 2、3 層「補到壞法被殺掉才算處置完」已經是這個迴圈,這份不改它。
+ 
+ ## 用詞
+ 
+ - **感染**:在壞法那一點,原版和壞版的運算式算出不同的值,或其中恰好一版丟出例外。兩版都丟例外不算。
+ - **感染觀測**(不叫「探針」:合批編譯檢查已經把「舊無效候選拿來試編」叫探針,`_KillPrep.probes`、`_CHOICE_PROBE_SOLO_MAX`,同名會混):常數與欄位一律用 `_CHOICE_INFECT_*`、`infect` 前綴。
+ - **觀測時點**:`cmd_choice_kill` 在 `_ChoiceKillRun.run()` 回來、算好 run 事件的 `secs` 之後、寫 run 事件之前,呼叫新方法 `_ChoiceKillRun.infect()`(`secs` 因此照舊只含判殺掉,觀測耗時另記 `infect_secs`)。這時全部壞法都判完。`finish` 與依覆蓋判的那條路判完時把判定存進 `p["verdict"]`;觀測只收 `p["done"]` 為真、`p["verdict"]` 是 `survived` 的行。上次就判成存活、這次帶過去沒重跑的行不在這裡:要補觀測用 `--only <檔>:<行>` 重跑那幾行(`--only` 不受「守的測試沒變不重跑」限制)。這次被中斷(`self.interrupted`)、只量覆蓋(`--reach-only`)時不觀測、不寫任何 `infect` 事件(跟 choice-kill 對沒判完的壞法「不記」同一個慣例);總時限到(`self.halted`)時,已判成存活的那幾行照樣算時窗。可觀測的存活一個都沒有時直接略過,不呼叫 guard kill、不編譯,只寫不可觀測那幾行的事件。`infect()` 開跑前比 `git rev-parse HEAD` 與 `self.head`,不同就全記 `unobserved`(HEAD 已變)。`infect()` 整段包在 try/except Exception 裡:出例外時還沒定的存活記 `unobserved`(觀測程式例外),run 事件與回傳碼照常——觀測是附帶功能,不拖垮判殺掉的結果。
+-- **觀測怎麼跑**:只觀測單一平台組:一個存活的觀測測試跨兩個以上平台組,記 `unobserved`(跨平台組)。`infect()` 用既有的 `_recipes` 組臨時配方(它把檔案換成平台根底下的相對路徑、帶 `group`、`platform`),照 `run()` 那個呼叫點的形狀再呼叫一次 `cmd_guard_kill(self.env, …, recipes_override=配方, source=_CHOICE_KILL_GATE, on_row=<收錯誤列>, prep=_InfectPrep(...), prep_only=True)`,包在 `contextlib.redirect_stdout` 裡(它結尾那句「全部 killed(0 配方)」與工作目錄警告不外露),回傳碼丟棄;`source` 讓它不寫殺傷力帳。`on_row` 收到的錯誤列(平台不在設定、隔離樹建不起來、執行目錄算不出)讓那個平台組的存活記 `unobserved`(平台組沒進準備);呼叫結束後,`_InfectPrep` 沒回報的存活一律補記同一個原因。`prep_only` 這條路在 `prep.run(mctx)` 之後就 `continue`,不跑任何配方(`--reach-only` 已在用)。中斷:外層 `_situation_rule_signals` 設 `st.defer = True`、`on_first` 交 `_InfectPrep.on_signal`(走 `_kill_signal_marked`,當場收掉帶標記的程序群組);`_InfectPrep` 帶 `interrupted`,並把自己傳給 `_kill_run(merge=self)`。觀測途中收到第一個訊號:這次一筆 `infect` 事件都不寫(已讀到的也丟),`kr.interrupted` 設真、回傳碼照中斷的 2,run 事件照寫、`infect` 記 `interrupted`。`_InfectPrep` 照 `_KillPrep` 的慣例由建構子注入資料與回呼:`req`({平台: [觀測項…]})、`on_result(定位, 平台, 結果, 原因, 測試名)`;它不碰治理帳,帳由 `_ChoiceKillRun` 寫。觀測用的編譯不計入 `_CHOICE_COMPILE_BUDGET_K`,只受下面的觀測時窗管。
+-- **寫檔、編譯與還原**:不另寫一套。把 `_KillCompile` 裡跟壞法無關的部分——原樹對照組先編、`_kill_target` 圍欄、`mstate` 與 `_kill_wait_new_second` 錯開修改時間、`_kill_revert` 還原與 `_kill_mtime_settle`、`_KillPrepAbort`、依錯誤行列嫌疑與單獨確認——抽成壞法與觀測式共用的編譯核心;編不過時的處置由呼叫端給:壞法走既有的 `on_invalid`、`on_swap`,觀測式走「拿掉、記 `unobserved`(觀測式編不過)」。生命週期:①原樹對照組先編一次(新樹是冷的,這一次也量出編譯耗時);②全部觀測式套上編一次,紅了走兩階段;③最後通過的那組觀測式**一直套在樹上**,跑完全部合併呼叫才在最後一個 finally 一起還原;④每次合併呼叫前重讀每支目標檔,確認這一批每個編號的 `lumos.infect.R i<n>` 字樣都在,缺的記 `unobserved`(觀測式沒套上),不讀成 `unreached`;⑤`mstate["unsure"]` 非空(修改時間沒錯開,可能吃到舊編譯快取)時這個平台組全記 `unobserved`(修改時間沒錯開)。
++- **觀測怎麼跑**:只觀測單一平台組:一個存活的觀測測試跨兩個以上平台組,記 `unobserved`(跨平台組)。`infect()` 用既有的 `_recipes` 組臨時配方(它把檔案換成平台根底下的相對路徑、帶 `group`、`platform`),照 `run()` 那個呼叫點的形狀再呼叫一次 `cmd_guard_kill(self.env, …, recipes_override=配方, source=_CHOICE_KILL_GATE, prep=_InfectPrep(...), prep_only=True)`(不傳 `on_row`),包在 `contextlib.redirect_stdout` 裡(它結尾那句「全部 killed(0 配方)」與工作目錄警告不外露),回傳碼丟棄;`source` 讓它不寫殺傷力帳。不收錯誤列:平台不在設定、隔離樹建不起來、執行目錄算不出這幾種錯誤都發生在 `_InfectPrep` 跑之前,呼叫結束後 `_InfectPrep` 沒回報的存活一律補記 `unobserved`(平台組沒進準備),已涵蓋。`prep_only` 這條路在 `prep.run(mctx)` 之後就 `continue`,不跑任何配方(`--reach-only` 已在用)。中斷:外層 `_situation_rule_signals` 設 `st.defer = True`、`on_first` 交 `_InfectPrep.on_signal`(走 `_kill_signal_marked`,當場收掉帶標記的程序群組);`_InfectPrep` 帶 `interrupted`,並把自己傳給 `_kill_run(merge=self)`。觀測途中收到第一個訊號:這次一筆 `infect` 事件都不寫(已讀到的也丟),`kr.interrupted` 設真、回傳碼照中斷的 2,run 事件照寫、`infect` 記 `interrupted`。`_InfectPrep` 照 `_KillPrep` 的慣例由建構子注入資料與回呼:`req`({平台: [觀測項…]})、`on_result(定位, 平台, 結果, 原因, 測試名)`;它不碰治理帳,帳由 `_ChoiceKillRun` 寫。觀測用的編譯不計入 `_CHOICE_COMPILE_BUDGET_K`,只受下面的觀測時窗管。
++- **寫檔、編譯與還原**:不另寫一套。把 `_KillCompile` 裡跟壞法無關的部分——原樹對照組先編、`_kill_target` 圍欄、`mstate` 與 `_kill_wait_new_second` 錯開修改時間、`_kill_revert` 還原與 `_kill_mtime_settle`、`_KillPrepAbort`、依錯誤行列嫌疑與單獨確認——抽成壞法與觀測式共用的編譯核心;編不過時的處置由呼叫端給:壞法走既有的 `on_invalid`、`on_swap`,觀測式走「拿掉、記 `unobserved`(觀測式編不過)」。生命週期:①原樹對照組先編一次(新樹是冷的,這一次也量出編譯耗時;紅了這組全記 `unobserved`(平台組沒進準備)、不套觀測式);觀測項的檔路徑被 `_kill_target` 圍欄擋下(逃出工作樹或落在 `.git` 底下)的那一項記 `unobserved`(觀測式沒套上);目標檔照 `_kill_merge_apply` 用文字模式讀寫(身分 `old` 由換行正規化成 `\n` 的文字算出,CRLF 檔這樣讀才對得上多行 `old`);②全部觀測式套上編一次,紅了走兩階段;③最後通過的那組觀測式**一直套在樹上**,跑完全部合併呼叫才在最後一個 finally 一起還原;④每次合併呼叫前重讀每支目標檔,確認這一批每個編號的 `lumos.infect.R i<n>` 字樣都在,缺的記 `unobserved`(觀測式沒套上),不讀成 `unreached`;⑤`mstate["unsure"]` 非空(修改時間沒錯開,可能吃到舊編譯快取)時這個平台組全記 `unobserved`(修改時間沒錯開)。
+ - **觀測時窗**:`_CHOICE_INFECT_MAX_SECS = 600`(觀測那一段的硬上限)、`_CHOICE_INFECT_MIN_SECS = 60`。時窗 = min(這次 `--max-seconds` 剩下的秒數, 600);不到 60 秒就不觀測、可觀測的存活全記 `unobserved`(時間不夠)。每次編譯與合併呼叫開跑前,時窗餘額不到 60 秒就不開跑,還沒輪到的記 `unobserved`(時間不夠);逾時上限取時窗餘額(逾時後收程序群組的寬限照 `_kill_run` 既有的收尾,`_CHOICE_INFECT_GRACE_SECS = 30` 秒內收完),**被這個上限砍掉的呼叫**(含新樹第一次冷編譯)記 `unobserved`(時間不夠),不記成編不過或跑不乾淨。不為觀測預留時間:預設總時限 1800 秒下,壞法多的專案常常整次跑不完、觀測拿不到時間,要觀測得調大 `--max-seconds` 或用 `--only` 補。
+ - **可觀測的存活**:同時符合 ①類別是 ROR、AOR、LCR、UOI、NUL;②那一列的錨點是「運算子」,或類別是 UOI 而錨點是「運算元起始」(C-17)——NUL 因此只剩 C-32(C-33 的錨點是安全呼叫符,節點 `?.名稱` 不是運算式);不符合的記「不在可觀測的錨點」;③壞法的每個編輯都落在節點範圍內或兩端邊界上(落在節點外的,例如插在節點前的 `!!`,記「節點不是運算式」;運算式跨行、身分 `old` 只含運算子那一行(`node_s` 為負或 `node_e` 超過 `old` 長度)記「節點跨行」);④運算元取自規則的後設變數 `$A`、`$B` 的原文(沒有後設變數的列,例如 C-17,取節點本身),每個運算元都不含 `(`、`{`、`[`、`"`、`'`,且 `_choice_atomic` 為真(含屬性鏈、`?.`、`!!`,不含呼叫、字串與字元字面值、負號字面值、`..` 區間);不符合的記「運算元不是單純的名字或數字」;⑤ C-32 的右邊是 `return`、`break`、`continue` 的不收(原版會非局部離開,觀測式寫不到差異);⑥覆蓋分類不是「沒有測試經過」;⑦所在平台組 `_choice_compile_cmd` 與 `_choice_merge_shape` 都推得出來(跟 `--no-merge` 無關:觀測只用合併指令的形狀,不用合併快篩),而且過得了合併前置檢查——`_kill_merge_ready` 裡跟合併快篩無關的那段(測試名檢查、`_secev_tq()`、結果資料夾 `rdir`、`_choice_merge_too_long`)抽成共用函式,觀測照用:名字不合法或撞名記「測試名不能合併」、指令太長記「指令太長」。不符合的記 `unobserved`,原因寫是哪一條;SBR、API 類記「這類壞法不觀測」。
+ - **壞法的節點資訊**:`_choice_pick_iter` 交出的壞法 dict 新增 `node_s`、`node_e`(節點在身分 `old` 那段文字裡的起訖**字元**位移,由位元組位移減去 `old` 起點的位元組、解碼後取長度換算;檔案有中文時用位元組切字串會切錯)、`node_old`(原運算式文字)、`node_new`(只套落在節點範圍內與兩端邊界上的編輯得到的壞版文字,包括 UOI 插在開頭的 `!` 與外層包的括號)、`operands`(④取的運算元原文清單)、`anchor`(錨點)。觀測讀 `plan_of[定位]["x"]["mutant"]`,不讀配方列;`on_swap` 換候選時本來就把整個壞法 dict 換成新候選的,新 dict 帶齊這幾欄。
+ - **觀測式**:把身分 `old` 裡 `[node_s, node_e)` 那段換成下面這段,再交 `_choice_compile_apply` 套(它照 `old` 對位置,不用位移):
+   `kotlin.run { val __lumosT = Any(); fun __lumosW(k: String, s: String) { if (java.lang.System.getProperties().putIfAbsent(k, "1") == null) java.io.File(<路徑>).appendText(s) }; __lumosW("lumos.infect.R <編號>", "R <編號>\n"); val __lumosM: Any? = try { (node_new) } catch (__lumosE: Throwable) { __lumosT }; val __lumosO = try { (node_old) } catch (__lumosE: Throwable) { if (__lumosM !== __lumosT) __lumosW("lumos.infect.D <編號>", "D <編號>\n"); throw __lumosE }; if (__lumosM === __lumosT) __lumosW("lumos.infect.D <編號>", "D <編號>\n") else if (__lumosO != __lumosM) __lumosW("lumos.infect.D <編號>", "D <編號>\n"); __lumosO }`
+   - 先記到達(`R`)、再算壞版、最後算原版:原版自己丟例外時已經記了到達,例外原樣丟回去;只有一版丟例外算不同(`D`)。照原版的值往下走。
+   - 每個鍵在同一個 JVM 裡只寫第一次(`System.getProperties().putIfAbsent` 是執行緒安全的全域表,不用另宣告頂層變數);鍵是字串字面值、不在執行期串接,`File` 只在第一次寫時才建;觀測檔最多「鍵數 × 2 × JVM 數」行。熱迴圈每次求值仍多一次 `Any()` 配置、兩版各算一次與一次查表(資源席用 JDK 17 量舊寫法約 50 奈秒一次),上億次的熱點加平行測試會多出秒級,見天花板。
+   - 比較用 Kotlin 的 `!=`(呼叫 `equals`;裝箱後 NaN 等於 NaN、`0.0` 不等於 `-0.0`)。
+   - `<編號>` 是這次觀測給每個存活的流水號(`i0`、`i1`…),對照表留在 Python 這邊;檔名、行指紋不寫進 Kotlin 原始碼,不用跳脫。
+   - `<路徑>` 是這棵隔離樹上層暫存資料夾(`mctx.scratch`,收尾整個刪)裡的 `lumos-infect.txt`,寫成 Kotlin 字串字面值:照架構範本填 `SCOPE_LIST` 那處的寫法,JSON 編碼後把 `$` 跳脫成 `\$`(抽成一支共用函式,兩處都用它)。
+ - **觀測測試**:每個存活以 `p["order"]`(已依覆蓋分類篩過)為基底;只有覆蓋分類是條款經過、而且這行是抽查或照跑全部(`keep` 比 `pass` 多)時,再跟 `p["cov"][平台]["pass"]` 取交集;再拿掉 `p["rows"]` 裡判成基準不綠(`abort`)的那幾支。結果是空集合就不呼叫,記 `unobserved`(沒有測試經過)。
+ - **歸因**:觀測測試集合完全相同的存活併成一批,一批跑一次合併呼叫,讀觀測檔時只算這一批存活的編號;每次呼叫前先 `_choice_merge_clear(rdir)` 清結果資料夾,再把觀測檔截成空檔(先刪再建)。一個存活的結果只來自它自己的守衛測試。最多 `_CHOICE_INFECT_CALLS_MAX = 6` 次合併呼叫,依批裡的存活數由多到少、同數照定位排,排不進的記 `unobserved`(呼叫次數上限)。
+ - **觀測結果**:每個存活得 `infected`(有 `D` 行)、`same`(有 `R` 行、沒有 `D` 行)、`unreached`(那次呼叫跑乾淨、觀測檔在,但沒有它的行)或 `unobserved`(附原因)。合併呼叫要 `_choice_merge_classify` 判 pass 才讀觀測檔;有失敗而紅、紅的全都對得到本批測試名時,照 `_kill_merge_base` 的移出做法拿掉那幾支重跑一次(最多一次;重跑前同樣清結果資料夾、截空觀測檔;重跑算進呼叫次數上限;拿掉的不算進那個存活的觀測測試);其他一律這一批 `unobserved`(觀測那一次跑不乾淨);呼叫前已建好空檔,呼叫後觀測檔不見(寫不進去或被刪)記 `unobserved`(觀測檔不存在),不當成 `unreached`;觀測檔超過 `_CHOICE_INFECT_FILE_MAX = 8 * 1048576` 位元組記這一批 `unobserved`(觀測檔超過上限);不認得的行略過。
+ - **觀測式編不過**:照合批編譯檢查的兩階段:全部觀測式一起套上編一次;紅了,`_choice_compile_errors` 對錯誤行,`_choice_compile_suspects` 依錯誤行列嫌疑(同檔全算、依距離排、最多 `_CHOICE_COMPILE_SOLO_MAX` 個),每個嫌疑單獨套上再編一次,單獨也紅的拿掉、記 `unobserved`(觀測式編不過);再把其餘一起編一次,還紅、錯誤對不回、輸出被截斷時,這個平台組可觀測的存活全記 `unobserved`(觀測式編不過);嫌疑超過上限時不逐個單獨編,整組記 `unobserved`(嫌疑太多)。寫檔與還原照〈寫檔、編譯與還原〉;還原後內容對不上就停止這個平台組,剩下的記 `unobserved`(還原失敗)。`_choice_compile_apply` 判重疊、套不上的記 `unobserved`(跟其他觀測重疊)。
+-- **`unobserved` 的原因**:固定字串表 `_CHOICE_INFECT_WHY`,每個原因標一類:「資格」(這類壞法不觀測、不在可觀測的錨點、運算元不是單純的名字或數字、節點不是運算式、節點跨行、原版會非局部離開、沒有測試經過、平台組不能合併或編譯、測試名不能合併、指令太長、跨平台組)、「時間與環境」(時間不夠、呼叫次數上限、HEAD 已變、平台組沒進準備、修改時間沒錯開、嫌疑太多)、「套不上」(觀測式編不過、觀測式沒套上、觀測那一次跑不乾淨、觀測檔不存在、觀測檔超過上限、跟其他觀測重疊、還原失敗、觀測程式例外)。RETIRE-IF 的分母只算「套不上」與觀測得到結果的。
++- **`unobserved` 的原因**:固定字串表 `_CHOICE_INFECT_WHY`,每個原因標一類:「資格」(這類壞法不觀測、不在可觀測的錨點、運算元不是單純的名字或數字、節點不是運算式、節點跨行、原版會非局部離開、沒有測試經過、平台組不能合併或編譯、測試名不能合併、指令太長、跨平台組)、「時間與環境」(時間不夠、呼叫次數上限、HEAD 已變、平台組沒進準備、修改時間沒錯開)、「套不上」(觀測式編不過、嫌疑太多、觀測式沒套上、觀測那一次跑不乾淨、觀測檔不存在、觀測檔超過上限、跟其他觀測重疊、還原失敗、觀測程式例外)。RETIRE-IF 的分母只算「套不上」與觀測得到結果的。
+ - **類別提示**:`configs/ast-grep/kotlin-android/check.py` 的 `CHOICE_KILL_HINTS`,跟 `CHOICE_TIERS` 同一種寫法(鍵與 `CHOICE_CATEGORIES` 一一對上、值非空,`choice_tables` 自檢;對不上時跟 `CHOICE_TIERS` 對不上一樣,整張選擇點表判壞、choice-points 與 choice-kill 照既有慣例擋下),`choice_tables` 輸出多一個 `hints`。
+ 
+ | 類別 | 提示(初版文字,實作照這個) |
+ |---|---|
+ | ROR | 用比較的邊界值附近當輸入(門檻 100 就測 100 與它兩側),不只測遠離門檻的值 |
+ | AOR | 別只用 0 或 1 這種單位元素,挑運算前後結果不同的數 |
+ | LCR | 讓兩個條件一真一假,兩種組合各測一次 |
+ | UOI | 條件為真、為假各測一次,斷言結果不同 |
+ | SBR | 斷言這一句造成的副作用(寫入、呼叫了誰、狀態改變),不只斷言回傳值 |
+ | NUL | 用 null 或空值當輸入,斷言預期的預設值或錯誤 |
+@@ -239,21 +239,23 @@ RETIRE-IF:上線後累計 60 個可觀測而且有給時間的存活(原因屬
+ | S11 | 甲由 T1、乙由 T2 守,T2 經過甲 | 兩批呼叫;甲只看 T1 那批 | 〈用詞〉歸因 |
+ | S12 | `infect` 值是 `maybe` | `_choice_ledger_aux` 略過 | 〈範圍〉2 帳的讀寫登記 |
+ | S12 | 同一提交兩個存活各一筆 | `gov --stats` 兩筆都算到 | 〈範圍〉2 帳的讀寫登記 |
+ | S12 | 帳上沒有 `infect` 事件 | `gov --stats` 不印觀測那一行 | 〈範圍〉2 帳的讀寫登記 |
+ | S13 | `val 上限 = 3; if (n > 上限)` | `node_old` 是 `n > 上限` | 〈用詞〉壞法的節點資訊 |
+ | S14 | 觀測呼叫 guard kill 一次 | 殺傷力帳位元組不變、輸出沒有「全部 killed」 | 〈用詞〉觀測怎麼跑 |
+ | S14 | 隔離樹建不起來 | 那組存活 `unobserved`,平台組沒進準備 | 〈用詞〉觀測怎麼跑 |
+ | S15 | 目標檔少了編號 i1 的觀測字樣 | i1 `unobserved`,觀測式沒套上 | 〈用詞〉寫檔、編譯與還原 |
+ | S15 | `mstate["unsure"]` 非空 | 全組 `unobserved`,修改時間沒錯開 | 〈用詞〉寫檔、編譯與還原 |
+ | S15 | 同一行兩個觀測式重疊 | 後一個 `unobserved`,跟其他觀測重疊 | 〈用詞〉觀測式編不過 |
+-| S15 | 目標檔是 CRLF(身分 `old` 帶 `\r`) | 觀測式套得上、不記重疊,還原後位元組不變;合批編譯也套得上 | 〈用詞〉寫檔、編譯與還原 |
++| S15 | 目標檔是 CRLF、有重複行(真實管線的身分 `old` 是多行、以 `\n` 相接) | 觀測式套得上、不記重疊,還原後位元組不變;合批編譯也套得上 | 〈用詞〉寫檔、編譯與還原 |
++| S15 | 原樹對照組編譯紅 | 全組 `unobserved`,平台組沒進準備;不套觀測式 | 〈用詞〉寫檔、編譯與還原 |
++| S15 | 觀測項的檔路徑被寫檔圍欄擋下 | 那一項 `unobserved`,觀測式沒套上;其餘照跑 | 〈用詞〉寫檔、編譯與還原 |
+ | S16 | 覆蓋不明、`pass` 空 | 觀測測試是 `p["order"]` | 〈用詞〉觀測測試 |
+ | S16 | 三支守衛測試一支基準不綠 | 觀測測試剩兩支 | 〈用詞〉觀測測試 |
+ 
+ ## 回退
+ 
+ 還原這次提交:類別提示表、觀測那一段(`infect()`、`_InfectPrep`、`p["verdict"]`、`_choice_pick_iter` 的節點欄位、`--no-infect`)、抽出來的共用編譯核心與合併前置檢查(還原成留在 `_KillCompile`、`_kill_merge_ready` 裡的原樣)、觀測結果的顯示、`infect` 事件與欄位登記一起拿掉;治理帳裡已寫的 `infect` 事件留著,`_choice_ledger_aux` 種類白名單拿掉 `infect` 後就不讀它(`_choice_ledger_index` 本來就只收 `choice-kill` 種類)。
+ 
+ ## 天花板
+ 
+ 1. 觀測只判求值到與感染,不判傳播:`infected` 的存活可能是差異在半路被吃掉,也可能是斷言太鬆,兩者要人看。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+index 665a398a80c4d15a67f6622aa0810eea30ebcfe4..b614e6121c472f682ba9bec49efc51a7358c4785 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
++++ b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+@@ -79,21 +79,21 @@ summary: |-
+   WHY:_kill_target 擋 .git 的那一道一般的 guard kill(合約配方、人裁臨時配方)也吃:配方的 file 落在工作樹的 .git 底下(含 .GIT 變體)記 error「file 落在工作樹的 .git 底下」、不寫檔;還原後讀回修改時間抽成 _kill_mtime_settle,_kill_revert 的後半與合批編譯直接寫回原文那條路共用 [出處:代碼審 code-選擇點存活回指第三段 r1 通才圖譜鏡頭、架構對齊 #1] [因:寫進版控資料會讓隔離工作樹壞掉;兩份讀回寫法會分岔] [test:t_kill_target_git_shared] [test:t_kill_mtime_settle_shared]
+   WHY:choice-kill --only 改成可給多次(同 choice-layer --redo 的 append 加 _choice_loc_parse),收成 (檔, 行) 集合;每行不受守的測試沒變不重跑限制、先全驗(壞的全部列出再 rc 2、一個壞法都不跑)、已放行的行只印那一行、壞法數超過 --max-mutants 照截但 stderr 印截掉幾個(截與提示在 _choice_kill_add_todo) [出處:[[Projects/選擇點存活處置提速_計劃]] 做法 2;實驗專案批 4b 補 66 筆測試人手驗紅約 70 分鐘] [因:補測試的代理補完一批就一次驗、殺掉直接記帳,不必人手套壞法也不必最後整批重跑] [不選:逗號串成一個參數(跟 --redo 兩種寫法);驗到壞行就停(漏報後面的壞行要來回多次)] [test:t_choice_kill_only_multi]
+   WHY:合併基準有失敗時移出紅的測試、剩下的再跑合併基準:_kill_merge_base 在結果是「有失敗」、紅案例全都對得到合併道(_choice_merge_classify 的 stray 出參為空;failed 與 stray 兩份出參由 _choice_merge_fail_lists 填)、移掉後還剩 2 支以上時移出並重跑(最多 _CHOICE_MERGE_ISOLATE_ROUNDS 次;上限取第一次的上限與剩下總時限的小者;帶不帶事件腳本照第一次最後用的;每次之前 hk.between),通過就回傳移出後的合併道與通過那次的指令與耗時、記 mg.isolated、印一行到標準錯誤;不帶腳本的 init_off 改在出口統一判;快篩通過時 _kill_merge_emit 把「單支綠卻不在合併道」的配方回傳、_kill_merge_iter 接著交逐支流程補跑,有補跑列的壞法不進 mg.survived(judged single) [出處:[[Projects/選擇點變異加速第五段_計劃]];2026-11-28 使用者裁;實驗專案批 4b 83 個壞法整組退回逐支] [因:一起跑才紅的多半是順序相依的受害者,只拖慢它們自己,不該讓整組失去合併] [不選:整組逐支(原做法);找干擾源(要跑多種順序,比逐支慢);讀 mg.isolated 名單判誰要補跑(只留前 20 支,名單長時會漏補跑、把沒跑的記成存活)] [test:t_choice_kill_merge_isolate_failing] [test:t_choice_kill_merge_isolate_solo]
+   WHY:逐測試覆蓋續跑快取資料夾改用程式內容指紋命名(_choice_cov_key:ls-tree 的模式、編號、路徑(列樹與解析走跟 _e2e_fingerprint 共用的 _ls_tree_items,時限 120 秒),扣掉 _choice_cov_key_excluded 的 docs/、governance/ 與 repo 根 .lumos/ 非 config.json 的檔,格式與雜湊走 _tree_items_hash,同 _e2e_fingerprint),清舊資料夾搬進 _choice_cov_dir(只在開覆蓋時);快取檔超過 _CHOICE_COV_TTL_SECS(24 小時)不沿用(_choice_cov_fresh);全部命中時分析上限加一次完整編譯(_choice_cov_analyze_cap);run 那筆多 cov_cached [出處:[[Projects/選擇點覆蓋快取看內容_計劃]];實測 2026-11-29 實驗專案批 4b cov_secs 2259、只提交卷證就整份重量] [因:資料夾綁提交編號,只改卷證或筆記也讓 752 個快取檔作廢重量 38 分鐘;命中會連乾淨樹上是綠的基準一起沿用,所以要期限] [不選:沿用 _choice_tree_oids(不給模式、不給符號連結與子模組編號,一個符號連結就讓指紋算不出);直接重用簿記清單當排除(意思是不讓代碼審留痕失效,跟覆蓋不變不等價)] [test:t_choice_cov_dir_content_key]
+   WHY:choice-kill 合併快篩的時限門改用「(缺基準的支數 × 單價 + 已有基準那幾支的實測耗時總和)× 1.5」估(_kill_merge_need,時限門與量基準收手的提示共用;提示的支數是缺的支數、缺 0 支只說合併基準約需幾秒),原本照全部支數 × 單價估;choice-kill 經 cmd_guard_kill 跑時不印配方層的「有配方 SURVIVED」「全部弱證據」兩句橫幅、回傳碼照舊 [出處:[[Projects/實驗回饋小修第一批_計劃]]] [因:分帳本實驗覆蓋快取 376 支全命中仍照 5640 秒估、退回逐支跑(實際合併基準 58 秒);choice-kill 判的是整個壞法有沒有被任一支測試殺掉,配方層橫幅在那邊是誤導(存活 0 卻印 SURVIVED)] [不選:全部已有基準時 need 降成 0 或固定 1 支(設計審 r1:合併基準成本隨支數成長,剩餘時限會被注定逾時的合併基準吃光)] [test:t_choice_kill_merge_need_counts_uncached] [test:t_choice_kill_merge_need_message_missing] [test:t_choice_kill_no_recipe_survived_banner]
+   WHY:感染觀測在 choice-kill 判完全部壞法之後另開一棵隔離樹,帶 _InfectPrep 再叫一次 cmd_guard_kill(prep_only、source 是 choice-kill 不寫殺傷力帳、標準輸出收起來),只對存活的運算子類壞法(ROR、AOR、LCR、UOI、NUL,運算子錨點)觀測守的測試有沒有求值到、原版與壞版有沒有算出不同的值,照原版的值往下走、不判殺掉不改擋不擋;每個判成存活的行記一筆 infect 事件(infected、same、unreached、unobserved 附原因),run 記 infect 與 infect_secs,--no-infect 或 LUMOS_SKIP_CHOICE_INFECT=1 只關那一次 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 2] [因:第 3 層「測試沒驗到」分不出缺分得開的輸入還是斷言太鬆,感染與傳播分開看判得出來,AI 讀碼判沒有準確度證據] [不選:配方迴圈中間觀測(存活還沒判完,設計審 r1);AI 讀測試原始碼判;Reneri 式完整傳播分析(要記執行軌跡)] [test:t_choice_infect_guard_call]
+   WHY:合批編譯檢查的寫檔、編譯、還原、依錯誤行列嫌疑抽成共用的 _KillCompileCore,壞法(_KillCompile:編不過換同一行下一個候選、受編譯預算管)與觀測式(_InfectCompile:兩階段後單獨也紅的拿掉、記 unobserved,上限取觀測時窗餘額、不計入編譯預算)各給處置;apply_compile 的 keep=True 編綠就留在樹上,跑完全部合併呼叫才由 release() 一起還原;_kill_merge_ready 裡跟合併快篩無關的前置檢查(測試名、讀結果檔的模組、結果資料夾、指令長度)抽成 _kill_merge_pre,觀測照用 [出處:[[Projects/選擇點存活分得開的輸入_計劃]]〈用詞〉寫檔、編譯與還原、可觀測的存活 ⑦] [因:不另寫一套寫檔與還原,兩邊同一個路徑圍欄與修改時間錯開] [test:t_choice_infect_compile_drop]
+   WHY:觀測時窗不為觀測預留總時限:取 min(--max-seconds 剩下的秒數, 600),不到 60 秒不觀測、每次編譯與合併呼叫前餘額不到 60 秒也不開跑,被時窗上限砍掉的呼叫記時間不夠(不記編不過或跑不乾淨);依觀測測試集合分批、一批一次合併呼叫、最多 6 次,讀觀測檔只算這一批的編號(一個存活的結果只來自它自己的守衛測試) [出處:[[Projects/選擇點存活分得開的輸入_計劃]]〈用詞〉觀測時窗、歸因] [因:預留會讓判殺掉少跑壞法;時間與環境類的 unobserved 不算進 RETIRE-IF] [不選:為觀測預留時間] [test:t_choice_infect_window]
+   WHY:感染觀測幾支函式照複雜度上限拆成有名字的小步驟、行為不變:_InfectPrep 的 _apply 拆出 _compile_why(一次編譯的結果對應原因)與 _solo(依錯誤行列嫌疑、逐個單獨確認),_batches 拆出 _batch_gate(unsure、呼叫次數、時窗三道)與 _present(重讀觀測字樣),_call 拆出 _call_gate(開跑前的上限、清結果資料夾、截空觀測檔);_ChoiceKillRun._infect_run 拆出 _infect_eligible、_infect_req、_infect_guard;choice-kill 收尾的觀測呼叫點拆成 _choice_kill_infect;gov 計數拆出 _gov_choice_count_killed [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 實作後 lint-new 的 C901] [因:新增告警閘不放行新的複雜度超標,用拆函式而不是放行] [test:t_choice_infect_compile_drop]
+   PITFALL:套觀測式那一次因時窗餘額不到 60 秒沒跑時,存活原本被記成「平台組沒進準備」 [出處:代碼審 code-選擇點存活分得開的輸入 r1 資源 R1、通才 G2] [根因:apply_compile 沒跑回 (None, {}, …),_apply 先看空的 ranges 就回傳、沒回報,落到 _infect_run 結尾的補記] [修法:每次 apply_compile 回來先判 None、還沒定案的記時間不夠] [test:t_choice_infect_apply_out_of_time]
+-  PITFALL:CRLF 的 Kotlin 檔上合批編譯與感染觀測都套不上,觀測項全被記成跟其他觀測重疊 [出處:代碼審 code-選擇點存活分得開的輸入 r1 邊界 B1] [根因:身分 old 帶行尾 \r,_KillCompileCore 讀目標檔用預設換行轉換把 \r 吃掉] [修法:讀寫目標檔與還原比對(_choice_file_text)都用 newline="" 保留原換行] [test:t_choice_infect_crlf_apply]
++  PITFALL:r1 曾把 CRLF 檔的觀測項被記成跟其他觀測重疊誤判成「讀檔換行轉換吃掉身分 old 的 \r」,改成保留原換行(newline="")之後 CRLF 檔上的多行 old 反而套不上(合批編譯與感染觀測都是);真實流程 _kt_sit_read_many 已把 \r\n 正規化成 \n,身分 old 從不帶 \r [出處:代碼審 code-選擇點存活分得開的輸入 r1 邊界 B1、r2 正確性 C1 與邊界 B1、B2] [根因:r1 用沒經過正規化的文字重現,前提是錯的] [修法:撤回保留原換行,_KillCompileCore 讀寫、還原與 _choice_file_text 照 _kill_merge_apply 用文字模式] [test:t_choice_infect_crlf_apply]
+ related:
+   - "[[Projects/guard殺傷力驗證_計劃]]"
+   - "[[Systems/check-t-sentinel]]"
+   - "[[Systems/test-profile-multiplatform]]"
+   - "[[Verification/2026-07-10_guard殺傷力驗證]]"
+   - "[[Projects/併發與效能表態要合約背書_計劃]]"
+   - "[[Projects/殺傷力配方失配提醒_計劃]]"
+ aliases:
+   - 殺傷力驗證
+ decisions:
+diff --git a/scripts/lumos b/scripts/lumos
+index 19cedfc6268c957c3a4d51790e13379a5ac13470..83e7bc91528b1391d3c1232ea0a30e9186c08700 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -30111,41 +30111,43 @@ class _KillCompileCore:
+         寫入後修改時間沒錯開(_kill_after_write)或 mstate 有還原沒錯開的檔 → 不編、回 _CHOICE_COMPILE_UNVERIFIED(這次沒驗:編譯快取可能吃到舊的;
+         呼叫端不記任何無效也不記任何補償,壞法照現在交給測試階段;代碼審 r1 正確性 #2:原本回 (0, "", False) 被探針當成全綠記補償)。
+         keep=True 而且編綠:不還原,留在 self.kept(release() 還原;一次只留一組,呼叫端先 release 再套下一組)。"""
+         c = self.c
+         by_file = {}
+         for g, (t, old, new, _r) in todo.items():
+             by_file.setdefault(t, []).append((g, old, new))
+         orig, texts, ranges, later = {}, {}, {}, []
+         for t, muts in by_file.items():
+             try:
+-                with open(t, encoding="utf-8", newline="") as fh:   # 保留原換行(CRLF 檔的身分 old 帶 \r;代碼審 r1 邊界 B1)
++                # 文字模式讀(跟 _kill_merge_apply 同一種):身分 old 由換行正規化成 \n 的文字算出(_kt_sit_read_many),CRLF 檔照這樣讀才對得上
++                # 多行 old(代碼審 r2 正確性 C1、邊界 B1:r1 改成保留原換行是誤判前提,撤回)
++                with open(t, encoding="utf-8") as fh:
+                     orig[t] = fh.read()
+             except (OSError, UnicodeDecodeError):
+                 later += [g for g, _o, _n in muts]
+                 continue
+             texts[t], rg, lt = _choice_compile_apply(orig[t], muts)
+             ranges.update(rg)
+             later += lt
+             if not rg:
+                 texts.pop(t)
+         if not texts:
+             return (0, "", False), {}, later
+         if self.cap() is None:
+             return None, {}, later
+         wrote, stay = [], False
+         try:
+             _kill_wait_new_second(c.mstate)
+             ok = True
+             for t, txt in texts.items():
+                 wrote.append(t)
+-                with open(t, "w", encoding="utf-8", newline="") as fh:
++                with open(t, "w", encoding="utf-8") as fh:
+                     fh.write(txt)
+                 ok = _kill_after_write(t, c.mstate) and ok
+             got = self.compile() if ok and not c.mstate["unsure"] else _CHOICE_COMPILE_UNVERIFIED
+             stay = keep and isinstance(got, tuple) and got[0] == 0 and not got[2]
+         finally:
+             if stay:
+                 self.kept = (wrote, orig)
+             else:
+                 self.restore(wrote, orig)
+         return got, ranges, later
+@@ -30160,21 +30162,21 @@ class _KillCompileCore:
+         """還原(照逐支那段:等新的一秒 → git checkout → 讀回修改時間)並比對內容等於原版;git 還原後對不上就直接寫回原文再比一次,還不對丟 _KillPrepAbort。"""
+         c = self.c
+         if not wrote:
+             return
+         _kill_wait_new_second(c.mstate)   # 多檔還原只等一次
+         for t in wrote:
+             rv = _kill_revert(c.wt, c.wt_real, t, c.mstate, wait=False)   # 共用的還原步驟(checkout 失敗也接著比內容:對不上才中止)
+             if _choice_file_text(t) != orig[t]:
+                 rv = None
+                 try:
+-                    with open(t, "w", encoding="utf-8", newline="") as fh:
++                    with open(t, "w", encoding="utf-8") as fh:
+                         fh.write(orig[t])
+                 except OSError:
+                     pass
+                 if _choice_file_text(t) != orig[t]:
+                     raise _KillPrepAbort(f"{self.what}還原 {_kill_esc(os.path.relpath(t, c.wt_real))} 後內容跟原版不同")
+             if rv is None:   # checkout 失敗或改成直接寫回原文:修改時間由這裡重讀(_kill_revert 的後半)
+                 _kill_mtime_settle(t, c.mstate)
+ 
+ 
+ class _KillCompile(_KillCompileCore):
+@@ -30313,23 +30315,23 @@ class _KillCompile(_KillCompileCore):
+         solo = sorted(ranges, key=lambda g: _choice_sha(f"{self.prep.seed}\n{g}", 16))[:_CHOICE_PROBE_SOLO_MAX] if len(ranges) > 1 else ()
+         for g in solo:
+             one, rg, _l = self.apply_compile({g: todo[g]})
+             if one is None:
+                 return
+             if one is not _CHOICE_COMPILE_UNVERIFIED and g in rg and one[0] == 0 and not one[2]:
+                 self.prep.on_invalid(g, todo[g][3], True)
+ 
+ 
+ def _choice_file_text(path):
+-    """讀一支檔的文字(UTF-8,保留原換行:跟 apply_compile 讀的原文同一種讀法才比得準;代碼審 r1 邊界 B1);讀不到 → None(比對內容時當成不同)。"""
++    """讀一支檔的文字(UTF-8,文字模式:跟 apply_compile 讀原文同一種讀法才比得準);讀不到 → None(比對內容時當成不同)。"""
+     try:
+-        with open(path, encoding="utf-8", newline="") as fh:
++        with open(path, encoding="utf-8") as fh:
+             return fh.read()
+     except (OSError, UnicodeDecodeError):
+         return None
+ 
+ 
+ # ── 感染觀測(Projects/選擇點存活分得開的輸入_計劃):choice-kill 判完全部壞法之後,對存活的運算子類壞法另開一棵隔離樹,在那一點同時算原版和壞版的值、
+ #    記下有沒有求值到、兩版有沒有不同,照原版的值往下走(弱變異 Howden 1982;感染、傳播分析 Just 2014、Reneri 2019)。寫檔編譯還原走 _KillCompileCore,
+ #    合併呼叫走既有的合併指令與結果分類;觀測不判殺掉、不改擋不擋。──
+ _CHOICE_INFECT_MAX_SECS = 600            # 觀測那一段的硬上限(〈用詞〉觀測時窗)
+ _CHOICE_INFECT_MIN_SECS = 60             # 時窗(或每次編譯與合併呼叫開跑前的餘額)不到這個數就不開跑,記時間不夠
+@@ -30489,21 +30491,22 @@ class _InfectPrep:
+         try:
+             kept = self._apply(c, comp, units)
+             if kept:
+                 self._batches(c, shape, path, {g: units[g] for g in kept})
+         finally:
+             comp.release()   # ③ 最後通過的那組觀測式跑完全部合併呼叫才一起還原
+         return None
+ 
+     def _apply(self, c, comp, units):
+         """② 全部觀測式套上編一次(編綠就一直套著);紅了依錯誤行列嫌疑、每個單獨套上編一次,單獨也紅的拿掉、記觀測式編不過,其餘一起重編;
+-        還紅、錯誤對不回、輸出被截斷、或嫌疑超過 _CHOICE_COMPILE_SOLO_MAX 時整組記觀測式編不過。→ 留在樹上的定位集合。"""
++        還紅、錯誤對不回、輸出被截斷時整組記觀測式編不過,嫌疑超過 _CHOICE_COMPILE_SOLO_MAX 時整組記嫌疑太多(兩者都歸套不上);
++        套觀測式那一次因時窗餘額不夠沒跑時,還沒定案的記時間不夠。→ 留在樹上的定位集合。"""
+         plat = c.plat
+ 
+         def fail(gs, why):
+             self.fail([units[g][3] for g in gs], plat, why)
+         got, ranges, later = comp.apply_compile(units, keep=True)
+         if got is None:   # 時窗餘額不夠、沒跑:還沒定案的都記時間不夠(先判,不讓空的 ranges 漏回報;代碼審 r1 資源 R1、通才 G2)
+             return fail(list(units), "時間不夠") or set()
+         fail(later, "跟其他觀測重疊")
+         live = [g for g in units if g in ranges]
+         if not live:
+@@ -30535,21 +30538,21 @@ class _InfectPrep:
+             return "修改時間沒錯開"
+         return None if got[0] == 0 else "觀測式編不過"
+ 
+     def _solo(self, comp, units, live, got, ranges, fail):
+         """一起編紅之後(_apply 拆出):依錯誤行列嫌疑(不截),沒有嫌疑整組記觀測式編不過、超過 _CHOICE_COMPILE_SOLO_MAX 整組記嫌疑太多;每個嫌疑單獨套上編一次,
+         單獨也紅的拿掉、記觀測式編不過;途中沒跑、被砍掉或修改時間沒錯開 → 整組記那個原因。→ 其餘要一起重編的 {group: unit}(整組記過原因時回 None)。"""
+         sus = comp.suspects(units, got, ranges, cap=None)
+         if not sus:
+             fail(live, "觀測式編不過")
+             return None
+-        if len(sus) > _CHOICE_COMPILE_SOLO_MAX:   # 嫌疑太多:不逐個單獨編,不算套不上(代碼審 r1 邊界 B3)
++        if len(sus) > _CHOICE_COMPILE_SOLO_MAX:   # 嫌疑太多:不逐個單獨編;觀測式本身把編譯弄壞,歸套不上(代碼審 r1 邊界 B3、r2 通才 G2)
+             fail(live, "嫌疑太多")
+             return None
+         drop = set()
+         for g in sus:
+             one, _rg, _lt = comp.apply_compile({g: units[g]})
+             why = self._compile_why(one)
+             if why in ("時間不夠", "修改時間沒錯開"):
+                 fail(live, why)
+                 return None
+             if why is not None:
+@@ -82538,22 +82541,22 @@ _CHOICE_REACH_TYPES = (("file", str), ("fp", str), ("new_sha", str), ("reach", s
+ 
+ _CHOICE_INVALID_TYPES = (("file", str), ("fp", str), ("new_sha", str), ("row", str), ("at_sha", str), ("blob", str))
+ _CHOICE_AUDIT_TYPES = (("file", str), ("fp", str), ("new_sha", str), ("killed", bool), ("killing_test", str))
+ # 感染觀測(Projects/選擇點存活分得開的輸入_計劃 範圍 2):infect 事件的八個字串欄位;infect_tests 另驗是字串清單、infect 另驗是四種之一
+ _CHOICE_INFECT_TYPES = (("file", str), ("fp", str), ("new_sha", str), ("tests_sha", str), ("token", str), ("run_id", str), ("infect", str), ("infect_why", str))
+ _CHOICE_INFECT_RESULTS = ("infected", "same", "unreached", "unobserved")
+ # unobserved 的原因(固定字串表,〈用詞〉unobserved 的原因):每個原因標一類;RETIRE-IF 的分母只算「套不上」與觀測得到結果的,「時間與環境」整類不算
+ _CHOICE_INFECT_WHY = {
+     **dict.fromkeys(("這類壞法不觀測", "不在可觀測的錨點", "運算元不是單純的名字或數字", "節點不是運算式", "節點跨行", "原版會非局部離開", "沒有測試經過",
+                      "平台組不能合併或編譯", "測試名不能合併", "指令太長", "跨平台組"), "資格"),
+-    **dict.fromkeys(("時間不夠", "呼叫次數上限", "HEAD 已變", "平台組沒進準備", "修改時間沒錯開", "嫌疑太多"), "時間與環境"),
+-    **dict.fromkeys(("觀測式編不過", "觀測式沒套上", "觀測那一次跑不乾淨", "觀測檔不存在", "觀測檔超過上限", "跟其他觀測重疊", "還原失敗",
++    **dict.fromkeys(("時間不夠", "呼叫次數上限", "HEAD 已變", "平台組沒進準備", "修改時間沒錯開"), "時間與環境"),
++    **dict.fromkeys(("觀測式編不過", "嫌疑太多", "觀測式沒套上", "觀測那一次跑不乾淨", "觀測檔不存在", "觀測檔超過上限", "跟其他觀測重疊", "還原失敗",
+                      "觀測程式例外"), "套不上"),
+ }
+ 
+ 
+ def _choice_ledger_aux(evs):
+     """治理帳的選擇點附帶事件 → {(檔, 行指紋): {"reach": 同鍵最後一筆型別對的 reach 事件或 None, "layer": 同鍵最後一筆型別對的 layer 事件(含撤回 layer 0)或 None,
+     "infect": 同鍵最後一筆型別對的 infect 事件或 None(Projects/選擇點存活分得開的輸入_計劃 範圍 2;infect 不在四種之內、infect_tests 不是字串清單也略過),
+     "invalid": [型別對的 invalid 事件…(檔內順序)], "audit": [型別對的 cov-audit 事件…]}}(〈範圍〉6、9)。_choice_ledger_index 照舊只收 kind choice-kill,兩邊各管各的。
+     型別不對(含 reach 不是三類之一、reach_n 不是整數、invalid 的 cleared 不是布林)略過。"""
+     out = {}
+@@ -83067,22 +83070,23 @@ class _ChoiceKillRun:
+             for loc in surv:
+                 self.infect_res.setdefault(loc, ("unobserved", "觀測程式例外", []))
+         finally:
+             self.infect_secs = _t.monotonic() - t0
+         if self.infect_state == "interrupted":
+             return
+         for loc in surv:
+             self._infect_event(loc, *self.infect_res.get(loc, ("unobserved", "觀測程式例外", [])))
+ 
+     def _infect_head_moved(self):
+-        """choice-kill 開始到觀測之間 HEAD 變了沒(_git_head 跟 self.head 比:choice-kill 的被讀版本是完整提交編號;讀不到也算變了;代碼審 r1 架構對齊 A1)。"""
+-        now = _git_head(self.rr)
++        """choice-kill 開始到觀測之間 HEAD 變了沒(_lens_full_sha(rr, "HEAD") 跟 self.head 比,同 _choice_kill_base 讀 HEAD 的寫法;choice-kill 的被讀版本是完整提交編號;
++        讀不到也算變了;代碼審 r1 架構對齊 A1、r2 架構對齊 A1)。"""
++        now = _lens_full_sha(self.rr, "HEAD")
+         return not now or now != str(self.head)
+ 
+     def _infect_run(self, surv):
+         import time as _t
+         res = self.infect_res
+         if self._infect_head_moved():
+             for loc in surv:
+                 res[loc] = ("unobserved", "HEAD 已變", [])
+             return
+         ok = self._infect_eligible(surv)
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 598317a647386bb9aaa70102466fa2e983c141f7..2e3da5704c57749d68a56d40e548d102138b763b 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -157312,21 +157312,21 @@ class _CkiFake:
+         src = open(vm, encoding="utf-8").read()
+         insts = self._insts(src)
+         ks = {iid: _re.findall(r"a(\d+)", old)[0] for _l, iid, old in insts}
+         if "UnitTestKotlin" in cmd:
+             cost = self.cfg.get("compile_secs", 0)
+             self.calls.append(("compile", sorted(ks.values(), key=int), timeout))
+             if cost > timeout:
+                 self.clock.t += timeout
+                 return None, "", timeout, True
+             self.clock.t += cost
+-            errs = []
++            errs = [f"e: file://{vm}:1:1 Unresolved reference: 環境壞了"] if self.cfg.get("base_red") else []
+             for no, ln in enumerate(src.split("\n"), 1):
+                 for iid, k in ks.items():
+                     if f'"lumos.infect.R {iid}"' not in ln:
+                         continue
+                     if k in self.cfg.get("bad", ()):
+                         errs.append(f"e: file://{vm}:{no}:9 Type mismatch: 觀測式")
+                     if k in self.cfg.get("bad_elsewhere", ()):
+                         errs.append(f"e: file://{vm}:1:1 Smart cast impossible")
+                     if k in self.cfg.get("batch_only", ()) and len(ks) >= 2:
+                         errs.append(f"e: file://{vm}:{no}:9 Type mismatch: 只在合批時")
+@@ -157960,57 +157960,87 @@ def t_choice_infect_node_multiline():
+ 
+ 
+ def t_choice_infect_too_many_suspects():
+     """[代碼審 r1 邊界 B3] 一起編紅、嫌疑超過 _CHOICE_COMPILE_SOLO_MAX → 整組記「嫌疑太多」(時間與環境類,不算進 RETIRE-IF 的套不上),不逐個單獨編。
+     判準來源:計劃〈用詞〉unobserved 的原因(嫌疑太多)。翻紅釘:照記觀測式編不過 → 紅。"""
+     m = _load_lumos_inproc()
+     many = [_cki_item(i) for i in range(1, m._CHOICE_COMPILE_SOLO_MAX + 2)]
+     got, fake, *_r = _cki_prep(m, many, {"batch_only": {"1"}})
+     check("r1 B3 嫌疑超過上限 → 整組 unobserved(嫌疑太多)、只編原樹與全部兩次", len(got) == len(many) and all(v == ("unobserved", "嫌疑太多", []) for v in got.values())
+           and len([k for k, *_r in fake.calls if k == "compile"]) == 2, f"{got} {fake.calls}")
+-    check("r1 B3 嫌疑太多歸「時間與環境」類", m._CHOICE_INFECT_WHY.get("嫌疑太多") == "時間與環境", "")
++    check("r2 G2 嫌疑太多歸「套不上」類(觀測式本身把編譯弄壞,要算進 RETIRE-IF 的分母)", m._CHOICE_INFECT_WHY.get("嫌疑太多") == "套不上", "")
+ 
+ 
+ def t_kotlin_str_lit_formfeed():
+     """[代碼審 r1 邊界 B4] _kotlin_str_lit:換頁字元寫成 \\u000c(Kotlin 不認 \\f);引號、反斜線、換行照 JSON 跳脫,$ 跳脫成 \\$。翻紅釘:不換 \\f → 紅。"""
+     m = _load_lumos_inproc()
+     check("r1 B4 換頁字元 → \\u000c", m._kotlin_str_lit("a\fb") == '"a\\u000cb"', m._kotlin_str_lit("a\fb"))
+     check("r1 B4 ★對照★ 反斜線接 f(C:\\foo)不被當成換頁", m._kotlin_str_lit("C:\\foo\\\fx") == '"C:\\\\foo\\\\\\u000cx"', m._kotlin_str_lit("C:\\foo\\\fx"))
+     check("r1 B4 ★對照★ 引號、反斜線、換行、$", m._kotlin_str_lit('q"\\\n$x') == '"q\\"\\\\\\n\\$x"', m._kotlin_str_lit('q"\\\n$x'))
+ 
+ 
+ def t_choice_infect_crlf_apply():
+-    """[代碼審 r1 邊界 B1] CRLF 的目標檔(身分 old 帶行尾 \\r):觀測式套得上、不被記成跟其他觀測重疊,還原後一個位元組都不變;合批編譯那一側(_KillCompile)
+-    在 CRLF 檔也套得上(行範圍有它)。判準來源:代碼審 r1 邊界 B1(讀寫目標檔保留原換行)。翻紅釘:讀檔照預設換行轉換 → \\r 被吃掉、套不上而紅。"""
++    """[代碼審 r2 正確性 C1、邊界 B1] CRLF 的目標檔、身分走真實管線(_choice_pick_iter 對換行正規化成 \\n 的文字取壞法,同 _kt_sit_read_many;重複行讓 old 是多行、
++    以 \\n 相接):觀測式套得上、合批編譯那一側(_KillCompile)也套得上,還原後檔案位元組等於原版。r1 曾手造帶 \\r 的 old、把讀寫改成保留原換行(newline=""),
++    真實的多行 old 反而對不上——這支撤回後轉綠。判準來源:代碼審 r2 C1、B1(跟 _kill_merge_apply 同一種文字模式)。
++    翻紅釘:讀目標檔保留原換行 → 多行 old 套不上、記成跟其他觀測重疊而紅。"""
++    import bisect as _bi
+     import types
+-    m = _load_lumos_inproc()
+-    c, tmp, _src = _cki_site(2)
++    m, tables = _choice_tables_ip()
++    body = "        val x = 1\n        if (a1 === b1) go()\n        val y = 2\n        if (a1 === b1) go()\n        val z = 3\n"
++    src = _choice_wrap(body)
++    rows = {r["id"]: r for r in tables["choice"]}
++    hit = _choice_hit(src, "C-7", "a1 === b1", occ=1, mv={"A": "a1", "B": "b1"})
++    bb = src.encode("utf-8")
++    starts = m._choice_line_index(bb)
++    hit["anchor"], hit["op"] = m._choice_anchor(bb, hit, rows["C-7"])
++    mut = next(x for x in m._choice_pick_iter(_CHOICE_MAIN, src, bb, lambda o: _bi.bisect_right(starts, o), hit["line"], [hit], rows, tables["categories"], "0" * 16))
++    ident = mut["identity"]
++    check("r2 C1 前置:真實管線的身分 old 是多行、以 \\n 相接、不帶 \\r", "\n" in ident["old"] and "\r" not in ident["old"], repr(ident["old"]))
++    c, tmp, _src = _cki_site(1)
+     try:
+         p = tmp / _CHOICE_MAIN
+-        crlf = p.read_text(encoding="utf-8").replace("\n", "\r\n")
+-        p.write_bytes(crlf.encode("utf-8"))
++        p.write_bytes(src.replace("\n", "\r\n").encode("utf-8"))
+         for a in (("add", "-A"), ("commit", "-qm", "crlf")):
+             subprocess.run(["git", "-c", "core.autocrlf=false", *a], cwd=tmp, capture_output=True)
+         before = p.read_bytes()
+-        its = [dict(_cki_item(i), old=_cki_item(i)["old"] + "\r") for i in (1, 2)]
++        it = {"loc": _ck_loc(4), "id": "i1", "file": _CHOICE_MAIN, "old": ident["old"], "node_s": mut["node_s"], "node_e": mut["node_e"],
++              "node_old": mut["node_old"], "node_new": mut["node_new"], "tests": ["alphaCase"]}
+         clock, got = _CkiClock(), {}
+-        prep = m._InfectPrep({"kotlin-junit": its}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
+-        fake = _CkiFake(str(tmp), clock, {"infect": {"alphaCase": {"1": "R", "2": "D"}}})
++        prep = m._InfectPrep({"kotlin-junit": [it]}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
++        fake = _CkiFake(str(tmp), clock, {"infect": {"alphaCase": {"1": "D"}}})
+         fake.c = c
+         prep.runner, prep.now = fake, (lambda: clock.t)
+         prep.run(c)
+-        check("r1 B1 CRLF 檔的觀測式套得上(same、infected),不記成重疊", got.get(_ck_loc(1), ("",))[0] == "same" and got.get(_ck_loc(2), ("",))[0] == "infected",
+-              f"{got} {fake.calls}")
+-        check("r1 B1 還原後 CRLF 檔一個位元組都不變", p.read_bytes() == before, "")
++        check("r2 C1 CRLF 檔、多行 old:觀測式套得上(infected),不記成重疊", got.get(_ck_loc(4), ("",))[0] == "infected", f"{got} {fake.calls}")
++        check("r2 C1 觀測還原後檔案位元組等於原版", p.read_bytes() == before, "")
+         sig = types.SimpleNamespace(cbudget=10000.0, csecs=0.0, remaining=lambda: 10000.0, interrupted=False)
+         kc = m._KillCompile(sig, c)
+         kc.runner = _CkiFake(str(tmp), clock, {})
+-        old = "        val k1 = a1 === b1\r"
+-        res, ranges, later = kc.apply_compile({"g": (str(p.resolve()), old, old.replace("===", "!=="), {})})
+-        check("r1 B1 合批編譯那一側在 CRLF 檔也套得上、還原後不變", "g" in ranges and not later and res is not None and p.read_bytes() == before,
++        res, ranges, later = kc.apply_compile({"g": (str(p.resolve()), ident["old"], ident["new"], {})})
++        check("r2 C1 合批編譯那一側在 CRLF 檔、多行 old 也套得上,還原後位元組不變", "g" in ranges and not later and res is not None and p.read_bytes() == before,
+               f"{res} {ranges} {later}")
+     finally:
+         _ck_cleanup(tmp)
+ 
+ 
++def t_choice_infect_control_red():
++    """[代碼審 r2 規格符合 X2] 原樹對照組(沒套觀測式的那一次編譯)紅 → 這組全記 unobserved(平台組沒進準備),不套觀測式、不跑合併呼叫。
++    判準來源:計劃〈用詞〉寫檔、編譯與還原(原樹對照組紅記平台組沒進準備)。翻紅釘:對照組紅照樣往下套 → 有第二次編譯而紅。"""
++    m = _load_lumos_inproc()
++    got, fake, _c, same, *_r = _cki_prep(m, [_cki_item(1), _cki_item(2)], {"base_red": True})
++    check("r2 X2 原樹對照組紅 → 全記 unobserved(平台組沒進準備)、只編了原樹一次", all(got.get(_ck_loc(i)) == ("unobserved", "平台組沒進準備", []) for i in (1, 2))
++          and [k for k, *_r in fake.calls] == ["compile"] and same, f"{got} {fake.calls}")
++
++
++def t_choice_infect_target_fence():
++    """[代碼審 r2 規格符合 X3] 觀測項的檔路徑被寫檔圍欄(_kill_target)擋下(逃出工作樹)→ 那一項記 unobserved(觀測式沒套上),其餘照跑。
++    判準來源:計劃〈用詞〉寫檔、編譯與還原(寫檔圍欄擋下記觀測式沒套上)。翻紅釘:圍欄擋下的照套 → 逃出工作樹那項有結果而紅。"""
++    m = _load_lumos_inproc()
++    out = dict(_cki_item(2), file="../outside/Vm.kt")
++    got, fake, _c, same, *_r = _cki_prep(m, [_cki_item(1), out], {"infect": {"alphaCase": {"1": "R"}}})
++    check("r2 X3 圍欄擋下那項 → unobserved(觀測式沒套上);另一項照跑(same)", got.get(_ck_loc(2)) == ("unobserved", "觀測式沒套上", [])
++          and got.get(_ck_loc(1), ("",))[0] == "same" and same, f"{got} {fake.calls}")
++
++
+ if __name__ == "__main__":
+     sys.exit(main())
