@@ -1,0 +1,240 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 7130ce9f6af82e268f05b63de141cf608e4206e6..3709c2a8f0819c9b0859c98c9e39587f1b9ee047 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -77371,21 +77371,23 @@ def _bt_run_workers(jobs, workers, one, settle):
+     return out
+ 
+ 
+ class _BtStopped(Exception):
+     """合約測試閘同時跑、已經在收尾時,工作執行緒想再開程序:不開,丟這個(主流程那時已經要往外丟別的例外)。"""
+ 
+ 
+ class _BtProcs:
+     """同時跑時經由 launch() 開子程序並登記。開程序前先數一支「正在開」,開完才登記;reap() 立「收尾中」標記後,
+     等正在開的都開完(最多 wait 秒)再收掉全部。標記立了之後不准再開(丟 _BtStopped);等到上限才開完的,開完當下就收掉。
+-    舊版只在登記後才看得到程序,收尾最多等 2 秒,開程序卡更久的那支會在程式結束後留下孤兒(高風險代碼審 r3 併發席)。"""
++    舊版只在登記後才看得到程序,收尾最多等 2 秒,開程序卡更久的那支會在程式結束後留下孤兒(高風險代碼審 r3 併發席)。
++    choice-kill 平行的各份(_choice_shard_popen)不開新 session、pid 不是群組編號:reap 對它們走 _kill_proc_group 的退回路徑、只殺直接子程序,
++    它底下的測試程序與隔離工作樹不收;那邊正常的停止靠刪 RUN 標記、各份自己停,reap 只是等待本身出錯時的最後手段(代碼審 code-選擇點變異平行 r2 C1)。"""
+ 
+     def __init__(self):
+         import threading as _threading
+         self._cond, self._procs, self._opening, self._stop = _threading.Condition(), [], 0, False
+         self._deadline = None   # 第一次 reap 才定;收尾中途再按 Ctrl-C 重叫 reap 沿用同一個期限,不重算
+ 
+     def launch(self, popen):
+         with self._cond:
+             if self._stop:
+                 raise _BtStopped()
+@@ -84525,27 +84527,28 @@ def _choice_cgroup_cpu_limit(proc_cgroup, cg_root):
+         if v is not None:
+             lim = v if lim is None else min(lim, v)
+         if d == root or d.parent == d:
+             break
+         d = d.parent
+     return lim, ""
+ 
+ 
+ def _choice_shard_cpus(proc_cgroup="/proc/self/cgroup", cg_root="/sys/fs/cgroup", count=None, osname=None, plat=None, environ=None):
+     """讀資源那支(〈範圍〉1)→ (可用核數或 None, 要印的行):可用核數 = os.process_cpu_count()(看行程親和性,也會被 PYTHON_CPU_COUNT 與 -X cpu_count 覆蓋)
+-    與 Linux cgroup v2 CPU 限額取小。PYTHON_CPU_COUNT 有設 → 多一行環境覆蓋;Windows、讀數出錯、回 None、cgroup 內容壞掉 → None 並附原因(整次 1 份)。
++    與 Linux cgroup v2 CPU 限額取小。PYTHON_CPU_COUNT 是正整數(真的覆蓋;default 等於沒覆蓋)→ 多一行環境覆蓋;Windows、讀數出錯、回 None、cgroup 內容壞掉 → None 並附原因(整次 1 份)。
+     參數只給測試換掉讀取來源;正式呼叫一律用預設。"""
+     env = os.environ if environ is None else environ
+     lines = []
+     if (os.name if osname is None else osname) == "nt":
+         return None, ["Windows 不平行(沒有 os.killpg、SIGTERM 是直接結束),這次只開一份"]
+-    if env.get("PYTHON_CPU_COUNT"):
++    pcc = str(env.get("PYTHON_CPU_COUNT") or "").strip()
++    if re.fullmatch(r"[0-9]+", pcc) and int(pcc) >= 1:   # 只有正整數才是覆蓋;default 或其他值不印(值不合法時 Python 啟動就中止,到不了這裡;代碼審 r2 E2)
+         lines.append(f"可用核數來自環境覆蓋 PYTHON_CPU_COUNT={_kill_esc(str(env['PYTHON_CPU_COUNT']))[:20]}")
+     fn = count or getattr(os, "process_cpu_count", None) or os.cpu_count
+     try:
+         n = fn()
+     except Exception as e:   # 讀數出錯不擋:照單份跑
+         return None, [*lines, f"讀不到可用核數({e.__class__.__name__}),這次只開一份"]
+     if type(n) is not int or n < 1:
+         return None, [*lines, "讀不到可用核數(process_cpu_count 回 None),這次只開一份"]
+     if not str(sys.platform if plat is None else plat).startswith("linux"):
+         return n, lines
+@@ -84593,70 +84596,78 @@ def _choice_shard_plan(rr, mutants, max_seconds):
+         info["lines"] = [f"--max-seconds {int(max_seconds)} 超過 {int(_ISOLATED_WT_STALE_SEC - 3600)} 秒(暫存資料夾超過一天會被當成殘骸清掉),這次照單份跑"]
+         return 1, info
+     share = _choice_kill_share_cpus(rr)
+     cores, notes = _choice_shard_cpus()
+     n, why = _choice_shard_count(want, mutants, cores, share)
+     info.update(cores=cores, share=share, lines=notes + ([why] if why and not (cores is None and notes) else []))
+     return n, info
+ 
+ 
+ def _choice_shard_may_spawn(environ=None):
+-    """防遞迴(〈用詞〉子程序模式):環境帶 LUMOS_CHOICE_SHARD(不論三個變數讀不讀得懂)→ False,一律不再往下開子程序。"""
++    """防遞迴(〈用詞〉子程序模式):環境帶 LUMOS_CHOICE_SHARD(不論其他變數讀不讀得懂)→ False,一律不再往下開子程序。"""
+     return "LUMOS_CHOICE_SHARD" not in (os.environ if environ is None else environ)
+ 
+ 
+-def _choice_shard_env(environ=None):
++def _choice_shard_env(environ=None, getppid=None):
+     """子程序模式(〈用詞〉子程序模式)→ None(環境沒帶 LUMOS_CHOICE_SHARD)或 dict:ok 為假時帶 why(只缺或壞其中一部分:印一行原因、走單份,不套子程序那幾項);
+-    ok 為真時帶 k、n、shard(「k/N」)、batch(12 碼十六進位才有,否則 None)、out(結果檔)、run(RUN 標記)、secs(剩下秒數)。
+-    三個都在、都讀得懂才成立:LUMOS_CHOICE_SHARD 是「正整數/正整數:批次編號」且 k ≤ N;LUMOS_CHOICE_SHARD_OUT 是存在的資料夾裡的路徑;
+-    LUMOS_CHOICE_SHARD_SECS 是正數。防遞迴只看 LUMOS_CHOICE_SHARD 在不在(在就一律不再往下開,呼叫端判)。"""
++    ok 為真時帶 k、n、shard(「k/N」)、batch(12 碼十六進位才有,否則 None)、out(結果檔)、run(RUN 標記)、secs(剩下秒數)、parent(主程序編號)。
++    四個都在、都讀得懂才成立:LUMOS_CHOICE_SHARD 是「正整數/正整數:批次編號」且 k ≤ N;LUMOS_CHOICE_SHARD_OUT 是存在的資料夾裡的路徑;
++    LUMOS_CHOICE_SHARD_SECS 是正數;LUMOS_CHOICE_SHARD_PARENT 是主程序的 pid(正整數,主程序開子程序時放進去;代碼審 r2 A1、R1)。
++    沒帶 LUMOS_CHOICE_SHARD_PARENT 的舊三個變數組合不成立:主程序與子程序是同一支 lumos,真的主程序一定會帶,沒帶的只會是殘留或手設的。
++    殘留判斷(代碼審 r2 E1):一開始 RUN 就不在、而且主程序編號不是這個程序的父程序 → 不是哪個主程序剛開的這份,是殼裡留下的 LUMOS_CHOICE_SHARD_*,不成立;
++    RUN 不在但主程序就是父程序(主程序剛喊停、這份正好剛開出來,S32)或 RUN 在而主程序已不是父程序(主程序在監看建好前就死)→ 照子程序模式,交給監看執行緒第一次看就停。
++    getppid 只給測試換。防遞迴只看 LUMOS_CHOICE_SHARD 在不在(在就一律不再往下開,呼叫端判)。"""
+     import math
+     e = os.environ if environ is None else environ
+     if "LUMOS_CHOICE_SHARD" not in e:
+         return None
+     m = re.fullmatch(r"([1-9][0-9]{0,3})/([1-9][0-9]{0,3}):(.*)", e.get("LUMOS_CHOICE_SHARD") or "", re.S)
+     out, secs, why = e.get("LUMOS_CHOICE_SHARD_OUT") or "", None, ""
++    pp = e.get("LUMOS_CHOICE_SHARD_PARENT") or ""
+     try:
+         secs = float(e.get("LUMOS_CHOICE_SHARD_SECS") or "")
+     except ValueError:
+         secs = None
+     if not m or int(m.group(1)) > int(m.group(2)):
+         why = "LUMOS_CHOICE_SHARD 要是 <k>/<N>:<批次編號>(k ≤ N)"
+     elif not out or not os.path.isdir(os.path.dirname(os.path.abspath(out))):
+         why = "LUMOS_CHOICE_SHARD_OUT 要是已存在的資料夾裡的路徑"
+     elif secs is None or not math.isfinite(secs) or secs <= 0:
+         why = "LUMOS_CHOICE_SHARD_SECS 要是正數"
++    elif not re.fullmatch(r"[1-9][0-9]{0,9}", pp):
++        why = "LUMOS_CHOICE_SHARD_PARENT 要是主程序的程序編號(正整數);沒帶的是殘留或手設的 LUMOS_CHOICE_SHARD_*"
++    elif not os.path.exists(os.path.join(os.path.dirname(os.path.abspath(out)), "RUN")) and (getppid or os.getppid)() != int(pp):
++        why = "停止標記 RUN 不在、主程序編號也不是這個程序的父程序:LUMOS_CHOICE_SHARD_* 是殘留的環境變數"
+     if why:
+         return {"ok": False, "why": f"⚠ 子程序模式不成立({why}),這次照單份跑、不再往下開子程序"}
+     k, n, b = int(m.group(1)), int(m.group(2)), m.group(3)
+     out = os.path.abspath(out)
+     return {"ok": True, "k": k, "n": n, "shard": f"{k}/{n}", "batch": b if re.fullmatch(r"[0-9a-f]{12}", b) else None, "out": out,
+-            "run": os.path.join(os.path.dirname(out), "RUN"), "secs": secs}
++            "run": os.path.join(os.path.dirname(out), "RUN"), "secs": secs, "parent": int(pp)}
+ 
+ 
+ class _ChoiceShardWatch:
+-    """子程序模式的監看執行緒(〈用詞〉監看執行緒):啟動時記下 os.getppid(),之後每 interval 秒看一次 RUN 標記在不在、getppid 有沒有變
+-    (主程序死了、被別的程序接手)。任一成立、還沒觸發過、st.got 也還是空的 → 設 seen(看過停止)、印一行、叫 attach 交進來的回呼(_ChoiceKillRun._on_first
++    """子程序模式的監看執行緒(〈用詞〉監看執行緒):每 interval 秒看一次 RUN 標記在不在、os.getppid() 是不是主程序交進來的編號 parent
++    (LUMOS_CHOICE_SHARD_PARENT;不是 → 主程序死了、被別的程序接手。不用建的當下的 getppid:主程序在這之前就死的話記到的已是接手者,永遠看不出來;代碼審 r2 A1、R1)。任一成立、還沒觸發過、st.got 也還是空的 → 設 seen(看過停止)、印一行、叫 attach 交進來的回呼(_ChoiceKillRun._on_first
+     給的那支;還沒交時只設旗標,attach 時看到旗標就立刻叫);觸發後、st.got 已有訊號(訊號直接送到這份,照單份規則)或 close() 之後執行緒就結束。
+     回呼重複叫無害(收程序與設 interrupted 都冪等)。seen 不算進強制結束的次數(強制結束照舊只看 len(st.got) >= 2)。"""
+ 
+-    def __init__(self, st, run_path, interval=_CHOICE_SHARD_WATCH_SECS, getppid=None):
++    def __init__(self, st, run_path, parent, interval=_CHOICE_SHARD_WATCH_SECS, getppid=None):
+         import threading
+-        self.st, self.run_path, self.interval = st, run_path, interval
++        self.st, self.run_path, self.parent, self.interval = st, run_path, parent, interval
+         self._getppid = getppid or os.getppid
+-        self.ppid = self._getppid()
+         self.seen, self.fn, self.closed = False, None, False
+         self._lock = threading.Lock()
+         self._th = None
+ 
+     def gone(self):
+-        return not os.path.exists(self.run_path) or self._getppid() != self.ppid
++        return not os.path.exists(self.run_path) or self._getppid() != self.parent
+ 
+     def tick(self):
+         """看一次 → True 表示這條執行緒該結束了(已觸發、st.got 已有訊號、或已關)。"""
+         if self.closed or self.st.got:
+             return True
+         if not self.gone():
+             return False
+         with self._lock:
+             if self.seen or self.st.got:
+                 return True
+@@ -84715,23 +84726,24 @@ def _choice_shard_remaining(max_seconds, entry, now=None):
+     """主程序開子程序當下給它的剩下秒數(〈範圍〉3 時限):--max-seconds - _CHOICE_SHARD_TAIL_SECS - 主程序開跑到現在的 monotonic 秒數。"""
+     return max_seconds - _CHOICE_SHARD_TAIL_SECS - ((time.monotonic() if now is None else now) - entry)
+ 
+ 
+ def _choice_shard_child_max(secs, entry, t0):
+     """子程序設 t0 時的 max_seconds(〈範圍〉3 時限):LUMOS_CHOICE_SHARD_SECS -(t0 - 一進 cmd_choice_kill 記的 monotonic 起點)。"""
+     return secs - (t0 - entry)
+ 
+ 
+ def _choice_shard_child_env(base, k, n, batch, out, secs):
+-    """第 k 份子程序的環境:base 加四個變數(〈用詞〉子程序)。"""
++    """第 k 份子程序的環境:base 加五個變數(〈用詞〉子程序):含主程序自己的 pid(LUMOS_CHOICE_SHARD_PARENT,監看執行緒拿它比 getppid;代碼審 r2 A1、R1)。"""
+     e = dict(base)
+-    e.update(LUMOS_CHOICE_SHARD=f"{k}/{n}:{batch}", LUMOS_CHOICE_SHARD_OUT=str(out), LUMOS_CHOICE_SHARD_SECS=f"{secs:.3f}", PYTHONUNBUFFERED="1")
++    e.update(LUMOS_CHOICE_SHARD=f"{k}/{n}:{batch}", LUMOS_CHOICE_SHARD_OUT=str(out), LUMOS_CHOICE_SHARD_SECS=f"{secs:.3f}", PYTHONUNBUFFERED="1",
++             LUMOS_CHOICE_SHARD_PARENT=str(os.getpid()))
+     return e
+ 
+ 
+ def _choice_shard_split(todo_c, n):
+     """截過的待跑清單輪流分給 n 份(清單第 i 個給第 (i mod n) + 1 份;〈範圍〉2)→ (各份的清單, 原因):有任一行 _choice_loc_parse(檔:行) 解析回來
+     不等於原本的 (檔, 行)(子程序會用同一支解析 --only)→ 原因非空,整次退回單份。"""
+     bad = [x for x in todo_c if _choice_loc_parse(f"{x['file']}:{x['line']}") != (x["file"], x["line"])]
+     if bad:
+         return [], f"⚠ {_kill_esc(str(bad[0]['file']))[:120]}:{bad[0]['line']} 經 --only 解析回來不是原本的檔與行,這次照單份跑"
+     return [todo_c[i::n] for i in range(n)], ""
+@@ -84788,21 +84800,23 @@ _CHOICE_SHARD_RESULT_KEYS = ("rc", "killed", "survived", "no_result", "unrun", "
+ def _choice_shard_write_result(path, rc, facts):
+     """子程序正常走完最後一步時寫結果檔(〈用詞〉結果檔;_write_bytes_atomic)。寫不進去印一行(主程序會當這份異常結束)。"""
+     d = {"rc": int(rc), **{k: facts[k] for k in _CHOICE_SHARD_RESULT_KEYS[1:]}}
+     try:
+         _write_bytes_atomic(Path(path), json.dumps(d).encode("utf-8"))
+     except Exception as e:   # 暫存資料夾被刪了之類:主程序讀不到結果檔就照異常算
+         print(f"⚠ 結果檔寫不進去({e.__class__.__name__}):主程序會把這份當成異常結束", file=sys.stderr)
+ 
+ 
+ def _choice_shard_read_result(path):
+-    """讀結果檔 → dict 或 None(沒有、讀不了、或不合「讀得懂」:恰好七個鍵、前六個 type 是 int 且 ≥ 0、interrupted 是 bool)。"""
++    """讀結果檔 → dict 或 None(沒有、讀不了、或不合「讀得懂」:恰好七個鍵、前六個 type 是 int 且 ≥ 0、interrupted 是 bool)。
++    自寫不借既有的(代碼審 r2 C2,找過):_e2e_load_json 是 e2e 紀錄專用(回 (值, 錯誤物件)、做限深與清孤立代理字元,這裡的檔是子程序自己寫的七個數);
++    _gov_event_types_ok 用 isinstance 對治理帳欄位表驗,會把 bool 當成 int 放行,這裡要擋 bool 冒充計數;其餘讀 JSON 的地方都是各自就地 json.loads。"""
+     try:
+         d = json.loads(Path(path).read_text(encoding="utf-8"))
+     except (OSError, ValueError, UnicodeDecodeError):
+         return None
+     if not isinstance(d, dict) or set(d) != set(_CHOICE_SHARD_RESULT_KEYS):
+         return None
+     if any(type(d[k]) is not int or d[k] < 0 for k in _CHOICE_SHARD_RESULT_KEYS[:-1]) or type(d["interrupted"]) is not bool:
+         return None
+     return d
+ 
+@@ -84986,34 +85000,34 @@ def cmd_choice_kill(env, diff=None, branch=None, only=None, max_mutants=None, ma
+     逐測試覆蓋(Projects/選擇點存活回指條款_計劃 範圍 1 到 3):守的測試所在平台設定 coverage: true、沒帶 no_cov(--no-cov)時建準備物件交給 guard-kill,
+     每個壞法只跑經過那一行的條款測試、沒有條款經過的行直接記存活;沒有開覆蓋的平台就不建,行為同原本。
+     reach_only(--reach-only,範圍 7):只對帳上存活、沒有有效 reach(或 reach 是暫時性 unknown)的行補 reach,不跑壞法、不寫判定,記一筆 reach-run;
+     跟 --no-cov、--only、--max-mutants、--no-merge 同給 rc 2。max_mutants 不給是 _CHOICE_MAX_MUTANTS(給了才算「同給」)。
+     合批編譯檢查(Projects/選擇點存活回指條款_計劃 範圍 1、2 ①):守的測試所在平台設定 compile_check(預設 Android 平台開)、沒帶 no_compile_check(--no-compile-check)時
+     準備物件先在同一棵樹編一次原樹與這批壞法,編不過的換同一行下一個候選(記 invalid)、候選用完的行不跑(exhausted);cov_audit(--cov-audit N,預設 2,0 關)
+     是依覆蓋判沒有條款經過的行每次抽幾行照跑全部守的測試(範圍 2 ⑤、5)。
+     感染觀測(Projects/選擇點存活分得開的輸入_計劃 範圍 2):預設開,判完全部壞法之後對存活的運算子類壞法觀測有沒有求值到、兩版有沒有不同,每個存活記一筆 infect 事件;
+     no_infect(--no-infect)或環境變數 LUMOS_SKIP_CHOICE_INFECT 恰好是 1 時那一次不觀測、不寫 infect 事件、run 記 infect off。
+     平行(Projects/選擇點變異平行_計劃):專案設定 choice_kill.parallel ≥ 2、算出的份數 ≥ 2 時,前置檢查做完由 _choice_shard_parent 開子程序(每份一次帶 --only 的
+-    choice-kill)、轉印與合計;環境帶 LUMOS_CHOICE_SHARD 的是子程序——三個環境變數都讀得懂時進子程序模式(最外層就裝延後模式的訊號處理、開監看執行緒、
++    choice-kill)、轉印與合計;環境帶 LUMOS_CHOICE_SHARD 的是子程序——四個環境變數都讀得懂(_choice_shard_env)時進子程序模式(最外層就裝延後模式的訊號處理、開監看執行緒、
+     時限照 LUMOS_CHOICE_SHARD_SECS 換算、run 那筆帶 shard 與 batch、不印合計那幾行、走完寫結果檔),讀不懂時印一行原因照單份跑;帶著它的一律不再往下開。"""
+     entry = time.monotonic()
+     sh = _choice_shard_env()
+     args = (env, diff, branch, only, max_mutants, max_seconds, no_merge, no_cov, reach_only, no_compile_check, cov_audit, no_infect, entry)
+     if sh is not None and not sh["ok"]:
+         print(sh["why"], file=sys.stderr)
+     if sh is None or not sh["ok"]:
+         return _choice_kill_main(*args, None)
+     # 子程序模式(範圍 3 ①②):最外層就裝延後模式的處理器包住整個呼叫(之前與之後收到的訊號只記下),開監看執行緒
+     with _situation_rule_signals(hint="收到中斷:正在跑的那條配方跑完就停(合併呼叫當場收掉);再按一次 Ctrl-C(或再送一次終止訊號)強制結束",
+                                  force_msg="強制結束(第二個終止訊號):測試的程序群組已收掉;沒判完的壞法沒記帳") as st:
+         st.defer = True
+-        watch = _ChoiceShardWatch(st, sh["run"])
++        watch = _ChoiceShardWatch(st, sh["run"], sh["parent"])
+         watch.start()
+         saved = sys.stdout, sys.stderr
+         sys.stdout, sys.stderr = _ChoiceShardSafeOut(sys.stdout), _ChoiceShardSafeOut(sys.stderr)
+         try:
+             with _choice_shard_hold_lint_reg():
+                 return _choice_kill_main(*args, dict(sh, st=st, watch=watch))
+         finally:
+             watch.close()
+             sys.stdout, sys.stderr = saved
+ 

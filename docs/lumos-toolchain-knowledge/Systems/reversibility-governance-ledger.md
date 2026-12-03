@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-11-15
+updated: 2026-12-03
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/c7db662e286f
 tags:
@@ -54,6 +54,7 @@ summary: |-
   WHY:預期值表簽核寫 signoff 閘 kind expected-signed(plan、table_sha、row_count、origin=human|ai、who、token),推送前沒簽寫 spec-gate 閘 kind expected-unsigned(hard);gov --stats 的「預期值表簽核:人 N 次、AI M 次」讀前者、「因為沒簽被擋」讀後者;plan、table_sha、origin 進欄位型別表 [出處:[[Projects/高風險測試證據加嚴_計劃]] 做法 4、5、d10] [因:不設金鑰、不防代簽,人抽離多少只能從統計看] [test:t_push_check_expected_ai_signed]
   WHY:post-commit 開頭先把 PATH 濾成只剩絕對項、找 python 只認絕對路徑,寫跳過帳的那支 python 不會是 repo 根的同名檔 [出處:governance/review-reports/code-android寫法回合結束檢查/r6-資安-sonnet.md F1] [因:信任邊界見 [[Systems/hook信任邊界]]] [test:t_r6sh_path_attack]
   PITFALL:新功能把欄位登記進 _GOV_FIELD_TYPES 時,另一本帳有同名但不同型的欄位,那本帳每一行都被整行跳過、gov 靜默少算 [出處:2026-11-14 主線 CI t_ci_status_and_gov 紅(改動選擇點把 run_id 登記成字串,CI 回流帳的 run_id 是整數)] [根因:七本帳共用一張型別表,新增欄位時沒對各帳逐欄核對] [修法:run_id 收字串、整數與 null(ci-wait 等不到 run 時寫 null,代碼審 code-選擇點CI紅燈 r1 c1);新增欄位前除了把各帳逐行跑過新舊兩版型別表,還要核對各帳寫端會寫的值] [test:t_ci_status_and_gov]
+  WHY:_gate_event 的版控分支改成整行(含補的換行)先編成位元組、交 _ledger_write_once(path, data, flags, mode=0o666, opener=None)用一次 os.write 以 O_WRONLY|O_APPEND|O_CREAT 附加並核對寫入長度,短寫、開檔或寫入例外都回 (False, 原因) 不往外丟;本機帳 _local_ledger_append 也走它(opener 給 _regular_own_fd,照舊擋捷徑、管線與別人的檔) [出處:[[Projects/選擇點變異平行_計劃]] 範圍 9] [因:choice-kill 平行時多個子程序同時追加同一份帳,文字模式的緩衝層可能把一行拆成幾次 write;一次 write 加 O_APPEND 讓每行從當下檔尾整行寫出(本機 3 程序各 300 行含 9000 位元組的行實測不交錯)] [不選:其他寫入器(_append_governance_log、_codeloop_gov_log、_codeloop_gov_append、_drift_ledger_append)一起改——不在平行的路徑上,另案] [代價:Windows 上新舊混寫的帳換行會混用 \r\n 與 \n(讀側兩種都認得)] [test:t_gate_event_concurrent_append] [test:t_choice_kill_parallel_ledger_short_write]
 decisions:
   - content: 可逆性走自己的平行函式 extract_reversibility,完全不碰 extract_contracts 管線
     id: d1
