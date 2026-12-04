@@ -162283,6 +162283,10 @@ def t_honest_unseen_step_edges():
     _e2e_tgit(root, "checkout", "-q", "main")
     h = commit({"Svc/Foo.cs": _HONEST_CS1})
     check("★前置★ 在主線上、HEAD 就是主線頂端", _e2e_tgit(root, "rev-parse", "main").strip() == h, "")
+    # 主線已推到遠端(遠端追蹤 ref 就是 HEAD):代碼審收尾順序 S3 起本機不帶範圍改問推送範圍起點,
+    # 遠端還沒有 main 時會從空樹算;要走到「沒有本分支自己的改動」的早退,得先有遠端主線等於 HEAD。
+    _e2e_tgit(root, "remote", "add", "origin", str(root))
+    _e2e_tgit(root, "update-ref", "refs/remotes/origin/main", h)
     v = m._codeloop_guard_verdict(root, at_sha=h, branch="main")
     say = _tqg_say(m._cl_say_ok_extras, None)
     check("★前置★ 走的是 merge-base 等於 HEAD 的放行早退", not v["blocked"] and "merge-base == HEAD" in v["reason"], v)
