@@ -68513,6 +68513,32 @@ def t_bound_tests_explains_no_pins():
         check("②訊息帶 pre-push 過濾器認得的關鍵字", "提醒" in out or "受波及合約測試" in out, (out[-160:] or "(空)"))
 
 
+def t_doctor_stack_skips_gradle_build_scripts():
+    """Gradle 建置腳本(*.gradle.kts)不算成掃不到的測試檔(Issues/doctor把gradle建置腳本算成掃不到的測試檔)。
+    輸入:①小 Android 專案:三支建置腳本(build.gradle.kts、settings.gradle.kts、app/build.gradle.kts)+ 兩支 .kt,測試設定 kotlin-junit,跑 doctor
+    ②對照:同樣設定,但三支是一般 Kotlin 腳本(scripts/*.kts,不是建置腳本)。
+    預期:①doctor 不唸 .kts;②照唸(只排建置腳本,不是整個 .kts 副檔名一起不數)。"""
+    import json as _j, subprocess as _sp
+    m = _load_lumos_inproc()
+    root = _nh_repo(cfg={"test_profile": "kotlin-junit", "symbol_profile": "kotlin"})
+    for rel in ("build.gradle.kts", "settings.gradle.kts", "app/build.gradle.kts"):
+        _nh_file(root, rel, "plugins {}\n")
+    for rel in ("app/src/main/java/a/Main.kt", "app/src/test/java/a/MainTest.kt"):
+        _nh_file(root, rel, "class X\n")
+    _nh_commit(root, "android")
+    r = _sp.run([sys.executable, GRAPHCTL, "doctor", "--verbose"], capture_output=True, text=True, cwd=str(root))
+    out = r.stdout + r.stderr
+    check("★前置★ doctor 跑完沒崩", r.returncode in (0, 1) and "Traceback" not in out, out[-600:])
+    check("★前置★ 掃描真的看到專案的 .kt(不是整段沒跑)", m._stack_ext_counts(root).get(".kt") == 2, str(m._stack_ext_counts(root)))
+    check("三支 Gradle 建置腳本:doctor 不唸 .kts 掃不到", "個 .kts 檔" not in out, out[-1200:])
+    other = _nh_repo(cfg={"test_profile": "kotlin-junit", "symbol_profile": "kotlin"})
+    for i in range(3):
+        _nh_file(other, f"scripts/tool{i}.kts", "println(1)\n")
+    _nh_file(other, "app/Main.kt", "class X\n")
+    msgs = m._profile_stack_mismatch(other)
+    check("對照:三支一般 .kts 腳本照唸", any(".kts" in x for x in msgs), str(msgs))
+
+
 def t_doctor_profile_mismatch_hint():
     """[消費專案接入靜默失效 S2]設定的技術棧跟 repo 實際程式碼不符要出聲,★不論值來自預設或設定檔★
     (寫成「跟預設不符」會被 init 產出的骨架抵銷);相符時不出聲;沒有 repo 時靜默不炸。
