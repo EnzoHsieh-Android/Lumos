@@ -118,6 +118,7 @@ summary: |-
   WHY:推送判定的沒看提醒(last_unseen)算在判定函式的單一收尾、三格共用「本分支自己的改動」一個範圍與 20 秒截止時間,例外只記文字不寫帳 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]] 設計審 r2] [因:放行早退有五條路,算在中途會漏印,重現回靜默放行;其中沒有本分支自己的改動的不算] [不選:三道各算各的範圍(判定函式拿不到遠端名、git 呼叫疊加逾時)] [test:t_honest_code_loop_ok_names_unseen]
   PITFALL:_CodeloopKg 這類常駐類別的方法裡直接寫到推送判定的函式名,公開精簡版就把推送判定整串收進去(精簡版多一萬行、t_slim_gen 報 _fin、_norm 懸空) [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]] 推送前全套] [根因:slim-gen 把每個類別的內容都當起點保留,類別方法引用到的函式一路展開] [修法:類別方法只收呼叫端組好的可呼叫物,函式名留在判定函式裡] [test:t_slim_gen]
   PITFALL:測試要走「在主線上、沒有本分支自己的改動」的放行早退時,遠端還沒有 main 會改從空樹算而不走早退 [出處:2026-12-05 合併 C# 誠實層與代碼審收尾順序後 t_honest_unseen_step_edges 紅] [根因:本機不帶範圍改問推送範圍起點,遠端沒有主線時起點是空樹] [修法:測試先加遠端並把 refs/remotes/origin/main 指到 HEAD] [test:t_honest_unseen_step_edges]
+  PITFALL:拿 code-loop check 輸出比對事先錄好 golden 的測試,golden 若在「主線上、沒有遠端」錄成早退,本機改問推送範圍起點後輸出不同 [出處:2026-12-05 PR 258 CI 第 13–14 份紅] [根因:合成 repo 沒有遠端主線,起點變空樹] [修法:合成 repo 加遠端並把 refs/remotes/origin/main 指到 HEAD] [test:t_secev_s01_no_registration_unchanged]
 decisions:
   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
     id: d1

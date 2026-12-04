@@ -122356,6 +122356,10 @@ def _sg_noreg_repo(extra):
     (root / "docs/.governance-log.jsonl").write_text("")
     _sg_git(root, "add", "-A")
     _sg_git(root, "commit", "-q", "-m", "c")
+    # golden 是在「主線本身、沒有本分支改動」的早退路徑錄的;代碼審收尾順序起,本機不帶範圍在遠端還沒有 main 時
+    # 改從空樹算,要走回同一條早退得先有遠端主線等於 HEAD(跟 t_honest_unseen_step_edges 同一種前置)。
+    _sg_git(root, "remote", "add", "origin", str(root))
+    _sg_git(root, "update-ref", "refs/remotes/origin/main", _sg_git(root, "rev-parse", "HEAD"))
     return root
 
 
