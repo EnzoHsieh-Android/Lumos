@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-04
-updated: 2026-12-01
+updated: 2026-12-04
 self_audit: gpt-5.6-sol/2026-10-03
 about_code_stamp: batch-2026-08-23/2026-08-23/a57f70871fa9
 tags:
@@ -108,6 +108,10 @@ summary: |-
   PITFALL:sparse-checkout 圈外的檔(索引有、磁碟沒有)被不跑 status 的找改動報成刪除,標了 skip-worktree 或 assume-unchanged 又改過的檔報成改過,git status 兩者都是空的;收工點名把圈外每支碼檔當已刪除擋一次 [出處:governance/review-reports/code-android寫法回合結束檢查/r5-正確性-sonnet.md F1] [根因:_wt_changed_nofilter 只看 ls-files -s 的模式與物件,沒看索引旗標,磁碟上缺檔就當刪除] [修法:ls-files 改帶 -v,標 S(skip-worktree)或小寫(assume-unchanged)的條目不比工作樹、Y 留空白,HEAD 對索引照比(同 git status:暫存過再標 skip-worktree 的照報 M 空白);兩份逐字複本一起改] [test:t_r5wt_sparse_checkout_no_delete] [test:t_r5wt_skip_worktree_unchanged]
   WHY:取 repo 根只有 _git_toplevel 一支(已經是根回原路徑、子目錄回 git 的根、問不出來回 None),lint-new --worktree(問不出來照原值)、影響分析 _impact_wt_nofilter(問不出來整次 None)、cmd_impact_diff 的 --worktree-nofilter 判 git 專案都呼叫它 [出處:governance/review-reports/code-android寫法回合結束檢查/r5-架構對齊-sonnet.md F1] [因:原本 _lint_wt_toplevel 與 _impact_wt_nofilter 各寫一份、失敗語意不同,改一邊另一邊不會跟] [不選:鉤子也匯入它(鉤子是獨立檔,_wt_changed_nofilter 是逐字複本自己取根)] [test:t_r5sub_impact_cli]
   WHY:新增告警閘的要掃清單與太大檢查跳過原封不動的工具副本:_lint_new_tools 把 _vendored_skip(帶改動路徑清單,沒有工具檔名就不跑 git)傳給既有 _stack_changed_ok 的 skip;依賴宣告檔那一路照舊;lint-new --diff 的起點也走 _range_start_sha 認空樹縮寫(代碼審 r1) [出處:[[Projects/實驗回饋小修第二批_計劃]] 範圍 1] [因:新專案第一次推送,八萬多行的工具主檔被當成太大沒檢查的新檔擋推送;風險分級、派工鏡頭、選擇點早就用同一支跳過] [不選:另立工具檔判法(第二套判準會漂)] [test:t_lint_new_skips_vendored] [test:t_lint_new_diff_accepts_empty_tree]
+  WHY:本機不帶範圍的 code-loop check、code-loop pass 的兩道與盲判樣板,版本是 HEAD 而且 HEAD 是分支時起點改問 _push_range_start(舊值取本機的遠端舊值:<分支>@{push} 解成同名遠端追蹤分支才用,否則 refs/remotes/<遠端>/<分支>,都沒有當首推;主線候選照推送閘再加本機 main/master、拿掉目前分支自己);分離 HEAD 或版本不是 HEAD 照舊 _lens_default_base [出處:Projects/代碼審收尾順序_計劃 範圍 1] [因:本機原本只算跟主線的分岔點,推過的功能分支本機看整條、推送只看沒推的;在 main 上本機 main 被當成自己的主線而印 merge-base == HEAD 放行,推送卻從空樹擋(2026-12-03 Android 小專案實驗 T26)] [不選:讀上游設定當舊值(從 origin/main 開的分支上游是主線,會拿主線頂端當起點、把主線新改動算成反向差,設計審 r1 三席實跑)] [test:t_codeloop_check_local_range_matches_push] [test:t_blind_judge_default_range_matches_check]
+  WHY:表態與留痕因之後動了非簿記檔而過期時,原因句點名最多 5 支非簿記檔(多的寫還有幾支;全是簿記檔卻因簿記資料夾裡的程式檔失效時列那幾支),不是祖先時講記錄之後壓過提交或 rebase(收尾順序第 3 步);收尾順序單源是 _FINISH_ORDER,放行、回頭重讀產項目檔與擋下、表態過期、code-loop pass 因過期擋下五處印它 [出處:Projects/代碼審收尾順序_計劃 範圍 2] [因:2026-12-03 Android 小專案實驗 T24、T25:放行檔與筆記在表態之後提交,過期訊息沒講是哪支檔害的、順序也沒人講] [不選:放行檔或純筆記改動不讓表態與留痕過期(實驗回饋小修第一批設計審 r1 否決,事後加放行或改合約行可繞過已審的判定)] [test:t_record_expired_names_files] [test:t_finish_order_hint_printers] [test:t_finish_order_docs_match]
+  WHY:合併提交認合進來那一側時,推送範圍起點是空樹或全零(遠端還沒有這個分支)而目標是兩個母的合併提交,不認的原因接一句為什麼與 --carry --branch <原分支> 的做法;_merge_side_start 回傳不改,不是合併提交照舊不講 [出處:Projects/代碼審收尾順序_計劃 範圍 7] [因:2026-12-03 實驗 T26:main 首推時合併側不適用卻沒講,人看不出要帶原分支的表態] [test:t_merge_side_first_push_says_why]
+  WHY:合約候選(還沒標成合約行,代碼審驗兌現後照 guard scaffold、bind、audit 再升):code-loop check 與 code-loop blind-judge --template 不帶範圍時共用 _codeloop_default_range;本機的遠端舊值不讀上游設定 [出處:governance/review-reports/design-代碼審收尾順序/contract-candidates.md 第 2、3 條] [因:分家就出現 check 要盲判票、樣板算不出範圍的死鎖;讀上游會在最常見的從 origin/main 開分支形狀算錯起點] [test:t_blind_judge_default_range_matches_check] [test:t_codeloop_check_local_range_matches_push]
 decisions:
   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
     id: d1
