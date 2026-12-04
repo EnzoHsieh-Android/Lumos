@@ -21568,8 +21568,8 @@ def t_android_e2e_gate_wiring():
         r = _e2e_run(root, "code-loop", "check", "--keep-going", "--at-sha", "HEAD", "--branch", "feat", "--diff", f"{mb}..HEAD", env=_e2eg_env())
         check("e2e gate S12:按功能放行→推送檢查放行", r.returncode == 0, (r.stdout + r.stderr)[-600:])
         hook = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
-        pat = re.search(r"rc=0[^\n]*\n[^\n]*grep -E '([^']+)'", hook)
-        check("現場成立:找得到 pre-push 放行路徑的過濾樣式", pat is not None)
+        pat = re.search(r"^_cl_ok_forward_re='([^']*)'$", hook, re.M)   # 樣式抽成具名變數(C#誠實層);放行轉印那一處用它
+        check("現場成立:找得到 pre-push 放行路徑的過濾樣式", pat is not None and 'grep -E "$_cl_ok_forward_re"' in hook)
         kept = [ln for ln in (r.stdout + r.stderr).splitlines() if pat and re.search(pat.group(1), ln)]
         check("e2e gate S12:按功能放行那一行經過 pre-push 放行路徑的過濾還在", any("按功能放行" in ln for ln in kept), str(kept))
         esc = next((ln for ln in hook.splitlines() if "逃生路依上面" in ln), "")
@@ -37543,8 +37543,8 @@ def t_review_role_bookkeeping_remaining_budget():
     def read_heads(*args, **kw):
         heads.append(kw); return [b'ordinary\n']
     with patch.object(_t, 'monotonic', lambda: clock[0]), \
-            patch.object(m, '_json_at_ref', lambda *a: {}), \
-            patch.object(m, '_vendored_skip', lambda *a: set()), \
+            patch.object(m, '_json_at_ref', lambda *a, **_k: {}), \
+            patch.object(m, '_vendored_skip', lambda *a, **_k: set()), \
             patch.object(m, '_lens_git', git), \
             patch.object(m, '_nodehome_cat_blobs_capped', read_heads):
         res = m._review_roles(Path('/tmp'), 'base', 'head', budget=0.1)
@@ -59759,7 +59759,7 @@ def t_spec_freeze_commit_rev_full_and_resolves():
     real = m._lens_full_sha
     codes = []
     try:
-        m._lens_full_sha = lambda repo_root, rev: rev   # 替身:縮寫原樣解回來
+        m._lens_full_sha = lambda repo_root, rev, **_k: rev   # 替身:縮寫原樣解回來
         rd = m._dispatch_lens_read_spec(root, f"{full[:12]}:{_LR_PLAN}")
         import contextlib as _cl
         import io as _io
@@ -80351,7 +80351,7 @@ def t_small_change_vendored_state_once():
                                  {"app/Foo.kt": foo2, "scripts/hooks/pre-push": _FX2_HOOK2, V: _fx2_manifest({"scripts/hooks/pre-push": _FX2_HOOK2})}])
     calls = []
     orig = m._vendored_state
-    m._vendored_state = lambda r, ref=None: (calls.append(ref), orig(r, ref))[1]
+    m._vendored_state = lambda r, ref=None, **_k: (calls.append(ref), orig(r, ref))[1]
     try:
         env = m.Env(root / "docs" / "x-knowledge")
         bad = m._small_change_check(env, root, f"{a}..{b}", "Projects/甲_計劃.md", env.notes["Projects/甲_計劃.md"])
@@ -86925,7 +86925,7 @@ def _clkg_run(root, *, keep_going, bt="green", tier="standard", disp=False, lint
              "_lint_new_config": lambda repo_root, **k: {"budget_sec": 5, "mode": "block"},
              "_codeloop_read": fk.read, "_codeloop_merge_side_pass": fk.merge,
              "_codeloop_record_valid": lambda r, a, b: (True, "中間只動簿記檔") if exempt else (False, "非純簿記增量"),
-             "_mainline_ref": lambda repo_root, remote_only=False: None, "_arch_target_check_lines": lambda r, d, g: []}
+             "_mainline_ref": lambda repo_root, remote_only=False, **_k: None, "_arch_target_check_lines": lambda r, d, g: []}
     saved = {k: getattr(m, k) for k in swaps}
     old_env = _os.environ.pop("LUMOS_SKIP_CODE_LOOP", None)
     if env_skip:
@@ -89490,7 +89490,7 @@ def t_drift_code_review_r2_regressions():
     issue = "---\ntype: issue\nstatus: open\n---\n# I\n\n第 7 行講等計劃做完\n"
     seen = []
     try:
-        g2["_lens_full_sha"] = lambda root, ref: {"x": "C", "x^": "P"}.get(ref)
+        g2["_lens_full_sha"] = lambda root, ref, **_k: {"x": "C", "x^": "P"}.get(ref)
         g2["_drift_vault_rel"] = lambda root, w: "docs/new-knowledge" if w == "C" else "docs/old-knowledge"
         g2["_drift_check_core"] = lambda *a_, **k: ([], [{"kind": "c2", "path": "Issues/I.md", "line": 3, "text": "status: open"}], [])
 
@@ -89762,7 +89762,7 @@ def t_drift_code_review_r5_regressions():
     g2 = fone.__globals__
     sv = {k: g2[k] for k in ("_lens_full_sha", "_drift_vault_rel", "_drift_check_core", "_drift_tree_env")}
     try:
-        g2["_lens_full_sha"] = lambda root, ref: {"x": "C", "x^": "P"}.get(ref)
+        g2["_lens_full_sha"] = lambda root, ref, **_k: {"x": "C", "x^": "P"}.get(ref)
         g2["_drift_vault_rel"] = lambda root, w: "docs/kg-knowledge"
         g2["_drift_check_core"] = lambda *a_, **k: ([], [], [])
         g2["_drift_tree_env"] = lambda root, w, v, override=None, **k: m.Env.from_texts(
@@ -106377,7 +106377,7 @@ def t_lens_warmer_cache_hit_releases_owned_lock():
         with _mock.patch.object(Path, "home", return_value=home), \
                 _mock.patch.object(m, "_lens_git", side_effect=git), \
                 _mock.patch.object(m, "_git_commit_exists", return_value=True), \
-                _mock.patch.object(m, "_lens_full_sha", side_effect=lambda _r, ref: {"base": base, "head": head}[ref]), \
+                _mock.patch.object(m, "_lens_full_sha", side_effect=lambda _r, ref, **_k: {"base": base, "head": head}[ref]), \
                 _mock.patch.object(m, "_mainline_ref", return_value=("main", head)), \
                 _mock.patch.object(m, "_codeloop_read_dispositions", return_value=None), \
                 _mock.patch.object(m, "_lens_cache_read", return_value={"text": "cached"}), \
@@ -106444,7 +106444,7 @@ def t_lens_warmer_ref_move_keeps_lock_identity():
         with _mock.patch.object(Path, "home", return_value=home), \
                 _mock.patch.object(m, "_lens_git", side_effect=git), \
                 _mock.patch.object(m, "_git_commit_exists", return_value=True), \
-                _mock.patch.object(m, "_lens_full_sha", side_effect=lambda _r, ref: {"main~1": base_sha, "moving-ref": head_sha}[ref]), \
+                _mock.patch.object(m, "_lens_full_sha", side_effect=lambda _r, ref, **_k: {"main~1": base_sha, "moving-ref": head_sha}[ref]), \
                 _mock.patch.object(m, "_mainline_ref", return_value=("main", head_sha)), \
                 _mock.patch.object(m, "_codeloop_read_dispositions", return_value=None), \
                 _mock.patch.object(m, "_lens_cache_read", return_value=None), \
@@ -106702,7 +106702,7 @@ def t_lens_warmer_error_exit_releases_owned_lock():
             with _mock.patch.object(Path, "home", return_value=home), \
                     _mock.patch.object(m, "_lens_git", side_effect=git), \
                     _mock.patch.object(m, "_git_commit_exists", return_value=True), \
-                    _mock.patch.object(m, "_lens_full_sha", side_effect=lambda _r, ref: {"base": base, "head": head}[ref]), \
+                    _mock.patch.object(m, "_lens_full_sha", side_effect=lambda _r, ref, **_k: {"base": base, "head": head}[ref]), \
                     _mock.patch.object(m, "_mainline_ref", return_value=("main", head)), \
                     _mock.patch.object(m, "_codeloop_read_dispositions", return_value=None), \
                     _mock.patch.object(m, "_lens_cache_read", return_value=None), \
@@ -106764,7 +106764,7 @@ def t_lens_warmer_cleanup_runs_once():
                 _mock.patch.object(Path, "unlink", new=replace_after_first_release), \
                 _mock.patch.object(m, "_lens_git", side_effect=git), \
                 _mock.patch.object(m, "_git_commit_exists", return_value=True), \
-                _mock.patch.object(m, "_lens_full_sha", side_effect=lambda _r, ref: {"base": base, "head": head}[ref]), \
+                _mock.patch.object(m, "_lens_full_sha", side_effect=lambda _r, ref, **_k: {"base": base, "head": head}[ref]), \
                 _mock.patch.object(m, "_mainline_ref", return_value=("main", head)), \
                 _mock.patch.object(m, "_codeloop_read_dispositions", return_value=None), \
                 _mock.patch.object(m, "_lens_cache_read", return_value=None), \
@@ -132710,7 +132710,7 @@ def _lcp_inproc(root, subcmd, **sc):
         setattr(verdict, k, None)
     swaps = {"_bound_tests_check": fk.bt, "_dispositions_verdict": fk.disp, "_lint_new_verdict": fk.lint,
              "_lint_new_config": lambda repo_root, **k: {"budget_sec": 5, "mode": "block"},
-             "_codeloop_read": fk.read, "_mainline_ref": lambda repo_root, remote_only=False: None,
+             "_codeloop_read": fk.read, "_mainline_ref": lambda repo_root, remote_only=False, **_k: None,
              "_arch_target_check_lines": lambda r, d, g: [],
              "_codeloop_security_step": lambda *a, **k: fk.calls.append(("security",)),
              "_codeloop_e2e_step": lambda *a, **k: fk.calls.append(("e2e",))}
@@ -139569,7 +139569,7 @@ def t_lint_new_worktree():
         old_lg, old_sha = m._lens_git, m._lens_full_sha
         try:
             m._lens_git = lambda *a, **k: _R(raw_rb)
-            m._lens_full_sha = lambda root, ref: "h" * 40
+            m._lens_full_sha = lambda root, ref, **_k: "h" * 40
             got = m._tg_rb_pending(Path("."), "h" * 40)
         finally:
             m._lens_git, m._lens_full_sha = old_lg, old_sha
@@ -146499,7 +146499,7 @@ def t_choice_range_accepts_empty_tree():
         # 先試提交:真有提交以 4b825dc 開頭時照提交算(造不出那種提交,把解提交那一步換成認得 4b825dc 的替身)
         orig = m._lens_full_sha
         try:
-            m._lens_full_sha = lambda rr, rev: "1" * 40 if rev == "4b825dc" else orig(rr, rev)
+            m._lens_full_sha = lambda rr, rev, **_k: "1" * 40 if rev == "4b825dc" else orig(rr, rev)
             check("S7 起點 4b825dc 解得成提交 → 回那個提交(不是空樹)", m._range_start_sha(root, "4b825dc") == "1" * 40,
                   m._range_start_sha(root, "4b825dc"))
         finally:
@@ -154470,7 +154470,7 @@ def t_choice_exhausted_status_readers():
     saved = {k: getattr(m, k) for k in names}
     try:
         m._vault_repo_root = lambda env: "/nonexistent"
-        m._lens_full_sha = lambda rr, ref: "a" * 40
+        m._lens_full_sha = lambda rr, ref, **_k: "a" * 40
         m._choice_range = lambda rr, diff, branch, rerun=None: ("b" * 40 + ".." + "a" * 40, "a" * 40, None)
         m._choice_kill_scan = lambda rr, rng, at, only, skip=None: {"lines": [line], "unverified": []}
         m._choice_tables = lambda path=None: ({"choice": [], "arid": [], "categories": []}, None, False)
@@ -160965,6 +160965,578 @@ def t_choice_kill_parallel_default_off():
               and got[0][1] < 10 and got[1][1] < 10, repr(got))
     finally:
         _ck_cleanup(*roots)
+
+# ── C# 誠實層:只認特定語言的檢查碰到宣告的程式語言卻沒看的檔,要講「沒看」(Projects/CSharp誠實層_沒檢查要講_計劃)──
+_HONEST_CS0 = "namespace Svc;\npublic class Foo {\n    public void Run(int a, int b) {\n        Go();\n    }\n}\n"
+_HONEST_CS1 = "namespace Svc;\npublic class Foo {\n    public void Run(int a, int b) {\n        Go();\n        if (a >= b) Go();\n    }\n}\n"
+_HONEST_T = "X.Tests/FooTests.cs"
+_HONEST_T0 = ("public class FooTests {\n    [Fact]\n    public void Adds() {\n        Assert.Equal(2, Calc.Add(1, 1));\n"
+              "        Assert.Equal(3, Calc.Add(1, 2));\n    }\n}\n")
+_HONEST_T1 = _HONEST_T0.replace("        Assert.Equal(3, Calc.Add(1, 2));\n", "")
+_HONEST_CSX = {"test_profile": "csharp-xunit"}
+
+
+def _honest_cp(root, path=None):
+    """跑 choice-points --diff HEAD~1..HEAD(標準輸出與標準錯誤合併,看得出先後)→ (rc, 輸出)。path 沒給 = 只有 git、沒有 ast-grep 的 PATH。"""
+    env = dict(_os_mod.environ, LUMOS_KT_CATALOG=str(_choice_real_cat()))
+    env["PATH"] = str(path or _lwt_nogit_path(tempfile.mkdtemp(prefix="gctl-honest-nosg-")))
+    r = subprocess.run([sys.executable, GRAPHCTL, "choice-points", "--diff", "HEAD~1..HEAD", "--repo", str(root)],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, cwd=str(root))
+    return r.returncode, r.stdout
+
+
+def _honest_line(out, key):
+    """輸出裡第一行含 key 的(去掉前後空白);沒有回空字串。"""
+    return next((ln.strip() for ln in out.splitlines() if key in ln), "")
+
+
+def t_honest_choice_points_names_unseen_cs():
+    """[C#誠實層 S1] 宣告 csharp-xunit、範圍改到 .cs 正式碼:choice-points 印「提醒:」開頭、含 .cs 與支數的沒看提醒行,rc 照舊 0
+    (測試檔不算,同一次另改一支 .cs 測試檔計數仍是 1);.kt 增行命中選擇點樣式又改 .cs、ast-grep 不在時先印這行再回 rc 3;
+    git 讀不到改動(刪掉 .cs 的內容物件)印算不出來那行、沒有 traceback;只改 .kt 的 kotlin-junit 專案不唸。
+    判準來源:計劃預期值表 S1 三列(實測 2026-12-04 複本同樣改動回「改到的行 0」、rc 0)。
+    翻紅釘:choice-points 不呼叫共用判斷 → 第一列紅;呼叫放在 ast-grep 檢查之後 → 第二列紅;git 失敗回空 → 第三列紅;宣告判斷恆成立 → 第四列不受影響(由 S5 釘)。"""
+    root = _sit_repo({"Svc/Foo.cs": _HONEST_CS0, _HONEST_T: _HONEST_T0, "X/Calc.cs": "public class Calc {}\n"},
+                     {"Svc/Foo.cs": _HONEST_CS1, _HONEST_T: _HONEST_T0 + "// more\n"}, config=_HONEST_CSX)
+    rc, out = _honest_cp(root)
+    ln = _honest_line(out, "選擇點只看")
+    check("S1 C# 專案改一支 .cs 正式碼(另改一支測試檔):沒看提醒行「提醒:」開頭、含「1 支 .cs」與「選擇點只看 Kotlin」",
+          ln.startswith("提醒:") and "1 支 .cs" in ln and "選擇點只看 Kotlin" in ln, out[-600:])
+    check("S1 rc 照舊 0、統計照舊改到的行 0", rc == 0 and "改到的行 0" in out, f"rc={rc} {out[-400:]}")
+
+    cfg2 = {"platforms": {"android": {"profile": "kotlin-junit"}, "api": {"profile": "csharp-xunit"}}, "default_platform": "android"}
+    root2 = _sit_repo({_CHOICE_MAIN: _choice_wrap("        go()\n"), "Svc/Foo.cs": _HONEST_CS0},
+                      {_CHOICE_MAIN: _choice_wrap("        if (a >= b) go()\n"), "Svc/Foo.cs": _HONEST_CS1}, config=cfg2)
+    rc2, out2 = _honest_cp(root2)
+    i_hint, i_miss = out2.find("選擇點只看 Kotlin"), out2.find("沒檢查到")
+    check("★前置★ .kt 增行命中選擇點樣式、PATH 沒有 ast-grep → rc 3 沒檢查到", rc2 == 3 and i_miss >= 0, f"rc={rc2} {out2[-400:]}")
+    check("S1 kotlin-junit 加 csharp-xunit:先印沒看提醒行(1 支 .cs)再回 rc 3",
+          0 <= i_hint < i_miss and "1 支 .cs" in _honest_line(out2, "選擇點只看"), out2[-600:])
+
+    root3 = _sit_repo({"Svc/Foo.cs": _HONEST_CS0}, {"Svc/Foo.cs": _HONEST_CS1}, config=_HONEST_CSX)
+    blob = subprocess.run(["git", "-C", str(root3), "rev-parse", "HEAD:Svc/Foo.cs"], capture_output=True, text=True).stdout.strip()
+    (root3 / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    gone = subprocess.run(["git", "-C", str(root3), "cat-file", "-e", blob], capture_output=True).returncode != 0
+    rc3, out3 = _honest_cp(root3)
+    check("★前置★ .cs 新版的內容物件真的讀不到", gone, blob)
+    check("S1 git 讀不到改動:印「提醒:沒看的檔算不出來(git 讀不到)」、沒有 traceback、rc 照舊 0",
+          "提醒:沒看的檔算不出來(git 讀不到)" in out3 and "Traceback" not in out3 and rc3 == 0, f"rc={rc3} {out3[-600:]}")
+
+    root4 = _sit_repo({_CHOICE_MAIN: _choice_wrap("        go()\n")}, {_CHOICE_MAIN: _choice_wrap("        go2()\n")},
+                      config={"test_profile": "kotlin-junit"})
+    rc4, out4 = _honest_cp(root4, path=_choice_fake_sg({}))
+    check("S1 只改 .kt 的 kotlin-junit 專案:不出現「沒看過」、rc 0", "沒看過" not in out4 and rc4 == 0, f"rc={rc4} {out4[-400:]}")
+
+
+def t_honest_test_guard_names_unseen_cs():
+    """[C#誠實層 S2] 宣告 csharp-xunit、範圍對 .cs 測試檔只刪一行斷言:test-guard 文字輸出在候選清單前印「提醒:」開頭、含「1 支 .cs 測試檔」的行
+    並逐行列檔名,--json 的 unseen.files 列出那支檔、標 test,rc 照舊 0;檔名含中文與空白照原樣列、含控制字元經跳脫(JSON 放原字串);
+    把 _TG_SRC_EXTS 換成含 .cs 時不再唸(模擬「作弊比對真的做出 C# 比對、最後才改常數」那天,提醒跟著消失;只改常數本身不會讓比對認得 .cs)。判準來源:計劃預期值表 S2 兩列(實測 2026-12-04 複本刪斷言回 0 條、rc 0)。
+    翻紅釘:test-guard 不呼叫共用判斷 → 第一、二條紅;檔名不跳脫 → 控制字元那條紅;誠實層另抄一份副檔名 → 換常數那條紅。"""
+    import json as _j
+    root = _sit_repo({_HONEST_T: _HONEST_T0, "X/Calc.cs": "public class Calc {}\n"}, {_HONEST_T: _HONEST_T1}, config=_HONEST_CSX)
+
+    def tg(r, *extra):
+        return subprocess.run([sys.executable, GRAPHCTL, "test-guard", "--repo", str(r), "--diff", "HEAD~1..HEAD", *extra],
+                              capture_output=True, text=True, cwd=str(r), stdin=subprocess.DEVNULL)
+    r = tg(root)
+    ln = _honest_line(r.stdout, "作弊比對只看")
+    lines = r.stdout.splitlines()
+    i_hint = next((i for i, x in enumerate(lines) if "作弊比對只看" in x), -1)
+    i_head = next((i for i, x in enumerate(lines) if x.startswith("作弊候選")), -1)
+    check("S2 文字輸出:「提醒:」開頭、含「1 支 .cs 測試檔」與「作弊比對只看 Kotlin/Java」", ln.startswith("提醒:") and "1 支 .cs 測試檔" in ln
+          and "作弊比對只看 Kotlin/Java" in ln, r.stdout[:600])
+    check("S2 提醒行在候選清單前、下面逐行列出那支檔", 0 <= i_hint < i_head and any(_HONEST_T in x for x in lines[i_hint + 1:i_head]),
+          r.stdout[:600])
+    check("S2 rc 照舊 0", r.returncode == 0, f"rc={r.returncode} {r.stderr[-300:]}")
+    rj = tg(root, "--json")
+    d = _j.loads(rj.stdout) if rj.stdout.strip().startswith("{") else {}
+    check("S2 --json 的 unseen.files 列出那支檔、標 test,error 是 null,rc 0",
+          (d.get("unseen") or {}).get("files") == [{"path": _HONEST_T, "kind": "test"}] and (d.get("unseen") or {}).get("error") is None
+          and rj.returncode == 0, rj.stdout[:500])
+
+    zh, ctl = "X.Tests/中文 測試Tests.cs", "X.Tests/a\x01Tests.cs"
+    root2 = _sit_repo({zh: _HONEST_T0, ctl: _HONEST_T0, "X/Calc.cs": "public class Calc {}\n"}, {zh: _HONEST_T1, ctl: _HONEST_T1},
+                      config=_HONEST_CSX)
+    r2 = tg(root2)
+    l2 = r2.stdout.splitlines()
+    check("S2 兩支怪檔名:提醒行數「2 支 .cs 測試檔」", "2 支 .cs 測試檔" in _honest_line(r2.stdout, "作弊比對只看"), r2.stdout[:600])
+    check("S2 檔名含中文與空白照原樣列出", any(zh in x for x in l2), r2.stdout[:600])
+    check("S2 檔名含控制字元經跳脫(\\u0001)、輸出沒有原始控制字元",
+          any("X.Tests/a\\u0001Tests.cs" in x for x in l2) and "\x01" not in r2.stdout, repr(r2.stdout[:600]))
+    d2 = _j.loads(tg(root2, "--json").stdout)
+    check("S2 --json 的 path 是原字串、不跳脫", sorted(f["path"] for f in d2["unseen"]["files"]) == sorted([zh, ctl]), d2.get("unseen"))
+
+    m = _load_lumos_inproc()
+    out0 = _tqg_say(m.cmd_test_guard, str(root), "HEAD~1..HEAD")
+    check("★前置★ 同一個程序裡呼叫 test-guard 也唸", "作弊比對只看" in out0, out0[-400:])
+    saved = m._TG_SRC_EXTS
+    m._TG_SRC_EXTS = (".kt", ".java", ".cs")
+    try:
+        out1 = _tqg_say(m.cmd_test_guard, str(root), "HEAD~1..HEAD")
+    finally:
+        m._TG_SRC_EXTS = saved
+    check("S2 _TG_SRC_EXTS 換成含 .cs → 不再出現沒看提醒行與逐行檔名", "提醒:這次改到" not in out1 and "作弊比對只看" not in out1
+          and f"  {_HONEST_T}(測試檔)" not in out1, out1[-400:])
+
+
+def t_honest_test_guard_unseen_list_capped():
+    """[C#誠實層 S2] 沒看的檔很多時,test-guard 文字輸出逐行列到上限(_UNSEEN_LIST_MAX)為止,再一行「另 N 支」;提醒行的支數照算全部;
+    --json 的 unseen.files 照列全部(代碼審 r1 資源席、邊界席:原本沒有上限,改動數百支 .cs 會把候選清單擠出畫面)。
+    剛好等於上限時不印「另 N 支」那行。翻紅釘:拿掉上限 → 列滿那條紅;尾行數字算錯 → 「另 N 支」那條紅;--json 也截 → 全部那條紅;
+    上限判斷寫成大於等於 → 剛好等於那條紅。"""
+    import json as _j
+    m = _load_lumos_inproc()
+    cap = m._UNSEEN_LIST_MAX
+    n = cap + 5
+    names = [f"X.Tests/T{i:03d}Tests.cs" for i in range(n)]
+    root = _sit_repo({x: _HONEST_T0 for x in names}, {x: _HONEST_T1 for x in names}, config=_HONEST_CSX)
+    r = subprocess.run([sys.executable, GRAPHCTL, "test-guard", "--repo", str(root), "--diff", "HEAD~1..HEAD"],
+                       capture_output=True, text=True, cwd=str(root), stdin=subprocess.DEVNULL)
+    listed = [x for x in r.stdout.splitlines() if x.startswith("  X.Tests/T")]
+    check("S2 提醒行照算全部支數", f"{n} 支 .cs 測試檔" in _honest_line(r.stdout, "作弊比對只看"), r.stdout[:400])
+    check("S2 文字輸出只逐行列到上限", len(listed) == cap, (len(listed), cap))
+    check("S2 上限之後一行「另 5 支」", "  另 5 支" in r.stdout.splitlines(), r.stdout[:1600])
+    rj = subprocess.run([sys.executable, GRAPHCTL, "test-guard", "--repo", str(root), "--diff", "HEAD~1..HEAD", "--json"],
+                        capture_output=True, text=True, cwd=str(root), stdin=subprocess.DEVNULL)
+    check("S2 --json 的 unseen.files 照列全部", len(_j.loads(rj.stdout)["unseen"]["files"]) == n, rj.stdout[:300])
+    names2 = [f"X.Tests/U{i:03d}Tests.cs" for i in range(cap)]
+    root2 = _sit_repo({x: _HONEST_T0 for x in names2}, {x: _HONEST_T1 for x in names2}, config=_HONEST_CSX)
+    r2 = subprocess.run([sys.executable, GRAPHCTL, "test-guard", "--repo", str(root2), "--diff", "HEAD~1..HEAD"],
+                        capture_output=True, text=True, cwd=str(root2), stdin=subprocess.DEVNULL)
+    check("S2 剛好等於上限:逐行列滿、不印「另 N 支」那行", len([x for x in r2.stdout.splitlines() if x.startswith("  X.Tests/U")]) == cap
+          and not any(x.startswith("  另 ") for x in r2.stdout.splitlines()), r2.stdout[:1600])
+    check("★前置★ 上限是計劃寫的 20 支", cap == 20, cap)
+
+
+def t_honest_tg_rb_entry_reads_src_exts():
+    """[C#誠實層 S2] 紅燈版內嵌測試路徑的副檔名檢查讀 _TG_SRC_EXTS(代碼審 r1 架構對齊席、r2 通才席):常數不含 .cs 時 .cs 路徑判不合法,
+    換成含 .cs 時不再因副檔名判不合法、判不合法的訊息也跟著列 .cs。翻紅釘:那行改回字面 (".kt", ".java") → 換常數那條紅;訊息改回寫死 → 訊息那條紅。"""
+    m = _load_lumos_inproc()
+    t = {"path": "X.Tests/FooTests.cs", "key": "k", "name": "Adds", "clauses": []}
+    r0 = m._tg_rb_entry(t, {})
+    check("★前置★ 常數不含 .cs:.cs 路徑判不合法", isinstance(r0, str) and "不合法" in r0, r0)
+    saved = m._TG_SRC_EXTS
+    m._TG_SRC_EXTS = (".kt", ".java", ".cs")
+    try:
+        r1 = m._tg_rb_entry(t, {})
+        r2 = m._tg_rb_entry(dict(t, path="x/Foo.rs"), {})
+    finally:
+        m._TG_SRC_EXTS = saved
+    check("S2 換成含 .cs:不再因副檔名判不合法", not (isinstance(r1, str) and "不合法" in r1), r1)
+    check("S2 判不合法的訊息跟著常數列副檔名(含 .cs;代碼審 r3 正確性、通才、整合席)", isinstance(r2, str) and ".cs" in r2 and ".kt" in r2, r2)
+
+
+def _honest_gate(config=_HONEST_CSX):
+    """推送判定用的 C# 暫存專案(_tqg_gate_repo:main 上有 docs/t-knowledge,切到 feat 還沒改;改名偵測明開)→ (root, commit, 主線 sha)。"""
+    root, commit = _tqg_gate_repo(config)
+    _e2e_tgit(root, "config", "diff.renames", "true")
+    return root, commit, _e2e_tgit(root, "rev-parse", "main").strip()
+
+
+def _honest_verdict(m, root, mb, h):
+    """同一個程序裡跑推送判定,再抓放行小結 → (判定, 小結輸出)。"""
+    v = m._codeloop_guard_verdict(root, diff_range=f"{mb}..{h}", at_sha=h, branch="feat")
+    return v, _tqg_say(m._cl_say_ok_extras, None)
+
+
+def _honest_ledger_n(root):
+    """docs 底下所有治理帳的行數總和。"""
+    return sum(len(p.read_text(encoding="utf-8").splitlines()) for p in (root / "docs").rglob("*governance*") if p.is_file())
+
+
+def t_honest_code_loop_ok_names_unseen():
+    """[C#誠實層 S3] C# 專案推送判定放行(沒有 .lumos/lint.json、pitfalls 失敗走放行早退)時,放行小結有一行「提醒:」開頭、含 .cs 與選擇點的沒看提醒行;
+    純改名的 .cs 只算進作弊比對、被刪的二進位 .cs 不算進選擇點與新增告警閘;共用判斷丟例外印算不出來那行、rc 仍放行、治理帳不多一筆;
+    截止時間已過印算不出來(逾時)且共用判斷一支 git 都不叫。判準來源:計劃預期值表 S3 五列。
+    翻紅釘:收尾掛勾只掛在最後一個 return → pitfalls 早退那條紅;不用終點清單認刪除 → 二進位那條紅;例外寫帳 → 帳那條紅;
+    進門不看截止時間 → 逾時那條紅。"""
+    import time as _time
+    m = _load_lumos_inproc()
+    root, commit, mb = _honest_gate()
+    h = commit({"Svc/Foo.cs": _HONEST_CS1})
+    check("★前置★ 沒有 .lumos/lint.json", not (root / ".lumos" / "lint.json").exists(), "")
+    r = subprocess.run([sys.executable, GRAPHCTL, "code-loop", "check", "--diff", f"{mb}..{h}", "--at-sha", h, "--branch", "feat",
+                        "--repo", str(root)], capture_output=True, text=True, cwd=str(root), stdin=subprocess.DEVNULL)
+    out = r.stdout + r.stderr
+    ln = _honest_line(out, "沒被看過")
+    check("S3 放行(rc 0)、放行小結有一行「提醒:」開頭、含 .cs 與選擇點的沒看提醒行",
+          r.returncode == 0 and ln.startswith("提醒:") and ".cs" in ln and "選擇點" in ln, f"rc={r.returncode} {out[-800:]}")
+    check("S3 沒有 lint.json:新增告警閘那格也有數", "新增告警閘 1 支 .cs" in ln, ln)
+
+    real_pf = m._codeloop_pitfalls_tier
+    m._codeloop_pitfalls_tier = lambda *a, **k: (None, "unknown", {"blocked": False, "reason": "pitfalls 失敗(fail-open): 測試替身", "tier": "unknown"})
+    try:
+        v, say = _honest_verdict(m, root, mb, h)
+    finally:
+        m._codeloop_pitfalls_tier = real_pf
+    check("★前置★ 走的是 pitfalls 失敗的放行早退", not v["blocked"] and "pitfalls 失敗" in v["reason"], v)
+    ln = _honest_line(say, "沒被看過")
+    check("S3 pitfalls 失敗走放行早退:照樣有沒看提醒行", ln.startswith("提醒:") and ".cs" in ln and "選擇點" in ln, say[-500:])
+
+    root2, commit2, _mb0 = _honest_gate()
+    _e2e_tgit(root2, "checkout", "-q", "main")
+    (root2 / "Gen").mkdir()
+    (root2 / "Gen" / "Blob.cs").write_bytes(b"\x00\x01binary\x00")
+    commit2({".gitattributes": "Gen/Blob.cs binary\n", "Svc/A.cs": _HONEST_CS0})
+    _e2e_tgit(root2, "checkout", "-qB", "feat")
+    mb2 = _e2e_tgit(root2, "rev-parse", "main").strip()
+    h2 = commit2({"Svc/A.cs": None, "Svc/B.cs": _HONEST_CS0, "Gen/Blob.cs": None})
+    ns = _e2e_tgit(root2, "diff", "--numstat", f"{mb2}..{h2}")
+    check("★前置★ 改名被認成改名(0/0)、Blob.cs 被刪時是二進位(-/-)", "0\t0\tSvc/{A.cs => B.cs}" in ns and "-\t-\tGen/Blob.cs" in ns, ns)
+    v2, say2 = _honest_verdict(m, root2, mb2, h2)
+    ln2 = _honest_line(say2, "沒被看過")
+    check("S3 純改名加刪二進位:作弊比對那格 2 支,選擇點與新增告警閘那格不出現",
+          not v2["blocked"] and "作弊比對 2 支 .cs" in ln2 and "選擇點" not in ln2 and "新增告警閘" not in ln2, say2[-500:])
+
+    _honest_verdict(m, root, mb, h)
+    n0 = _honest_ledger_n(root)
+    _honest_verdict(m, root, mb, h)
+    n1 = _honest_ledger_n(root)
+    real_uf = m._unseen_files
+
+    def boom(*a, **k):
+        raise RuntimeError("壞了")
+    m._unseen_files = boom
+    try:
+        v3, say3 = _honest_verdict(m, root, mb, h)
+    finally:
+        m._unseen_files = real_uf
+    n2 = _honest_ledger_n(root)
+    check("S3 共用判斷丟例外:印「提醒:沒看的檔算不出來(例外 RuntimeError)」、照樣放行",
+          "提醒:沒看的檔算不出來(例外 RuntimeError)" in say3 and not v3["blocked"], say3[-500:])
+    check("S3 共用判斷丟例外:治理帳不多一筆(跟沒出事的同一次判定寫的帳一樣多)", n2 - n1 == n1 - n0, (n0, n1, n2))
+
+    calls = []
+    real_run = m.subprocess.run
+
+    def counted(*a, **k):
+        calls.append(a[0] if a else k.get("args"))
+        return real_run(*a, **k)
+
+    def watched(*a, **k):
+        m.subprocess.run = counted
+        try:
+            return real_uf(*a, **k)
+        finally:
+            m.subprocess.run = real_run
+    saved_budget = m._UNSEEN_BUDGET
+    m._UNSEEN_BUDGET = -1.0
+    m._unseen_files = watched
+    try:
+        v4, say4 = _honest_verdict(m, root, mb, h)
+    finally:
+        m._UNSEEN_BUDGET = saved_budget
+        m._unseen_files = real_uf
+        m.subprocess.run = real_run
+    check("S3 截止時間已過:印「提醒:沒看的檔算不出來(逾時)」、共用判斷沒叫任何 git、照樣放行",
+          "提醒:沒看的檔算不出來(逾時)" in say4 and calls == [] and not v4["blocked"], (calls, say4[-400:]))
+    calls.clear()
+    m.subprocess.run = counted
+    try:
+        got = m._unseen_files(root, f"{mb}..{h}", m._KT_SIT_EXTS, "adds", _time.monotonic() - 1)
+    finally:
+        m.subprocess.run = real_run
+    check("S3 直接呼叫共用判斷、截止時間已過:回 error 逾時、git 呼叫 0 次", got.get("files") == [] and got.get("error") == "逾時" and calls == [], (got, calls))
+
+
+def t_honest_unseen_step_edges():
+    """[C#誠實層 S3] 推送判定算三格的邊界(代碼審 r1 邊界席、通才席):
+    ①推主線本身、不帶範圍、merge-base 就是 HEAD(這個分支沒有自己的改動)→ 不印任何沒看提醒行,也不印「算不出來」;
+    ②新增告警閘那道狀態是 off → 三格不含新增告警閘;不是 off(clean)→ 含;
+    ③只跑兩道(code-loop pass 前那次,mech_only)→ 不算、last_unseen 留 None。
+    ④三格共用材料只算一次;⑤分支頂端已在主線、帶明確範圍 → 不算;⑥choice.skip_dirs 底下的不算進選擇點那格。翻紅釘:沒範圍當成 git 讀不到 → ①紅;拿掉 off 判斷 → ②紅;拿掉 mech_only 判斷 → ③紅;三格各算一次 → ④紅;拿掉頂端在主線的早退 → ⑤紅;skip_dirs 不讀 → ⑥紅。"""
+    m = _load_lumos_inproc()
+    root, commit, _mb = _honest_gate()
+    _e2e_tgit(root, "checkout", "-q", "main")
+    h = commit({"Svc/Foo.cs": _HONEST_CS1})
+    check("★前置★ 在主線上、HEAD 就是主線頂端", _e2e_tgit(root, "rev-parse", "main").strip() == h, "")
+    v = m._codeloop_guard_verdict(root, at_sha=h, branch="main")
+    say = _tqg_say(m._cl_say_ok_extras, None)
+    check("★前置★ 走的是 merge-base 等於 HEAD 的放行早退", not v["blocked"] and "merge-base == HEAD" in v["reason"], v)
+    check("S3 推主線本身、沒有本分支自己的改動:不印沒看提醒行也不印算不出來",
+          "沒被看過" not in say and "算不出來" not in say and m._codeloop_guard_verdict.last_unseen is None, say[-400:])
+
+    root2, commit2, mb2 = _honest_gate()
+    h2 = commit2({"Svc/Foo.cs": _HONEST_CS1})
+    saved = getattr(m._codeloop_guard_verdict, "last_lint_new", None)
+    preps = []
+    real_prep = m._unseen_prep
+    m._unseen_prep = lambda *a, **k: preps.append(1) or real_prep(*a, **k)
+    try:
+        m._codeloop_guard_verdict.last_lint_new = {"status": "off"}
+        off = m._codeloop_unseen_step(root2, "feat", h2, f"{mb2}..{h2}")
+        preps.clear()
+        m._codeloop_guard_verdict.last_lint_new = {"status": "clean"}
+        on = m._codeloop_unseen_step(root2, "feat", h2, f"{mb2}..{h2}")
+    finally:
+        m._codeloop_guard_verdict.last_lint_new = saved
+        m._unseen_prep = real_prep
+    check("S3 三格共用的材料(改動清單、終點清單、工具副本)一次判定只算一次(代碼審 r1 資源席)", preps == [1], preps)
+    check("S3 新增告警閘 off:三格不含新增告警閘;clean:含且有那支 .cs",
+          off is not None and "lint" not in off["cells"] and on is not None and [f[0] for f in on["cells"].get("lint", [])] == ["Svc/Foo.cs"],
+          (off, on))
+
+    calls = []
+    real = m._codeloop_unseen_step
+    m._codeloop_unseen_step = lambda *a, **k: calls.append(a) or real(*a, **k)
+    try:
+        m._codeloop_guard_verdict(root2, diff_range=f"{mb2}..{h2}", at_sha=h2, branch="feat", keep_going=True, mech_only=True)
+    finally:
+        m._codeloop_unseen_step = real
+    check("S3 只跑兩道(mech_only):不算沒看的檔、last_unseen 是 None",
+          calls == [] and m._codeloop_guard_verdict.last_unseen is None, calls)
+
+    root3, commit3, mb3 = _honest_gate()
+    h3 = commit3({"Svc/Foo.cs": _HONEST_CS1})
+    _e2e_tgit(root3, "branch", "-f", "main", h3)
+    v3 = m._codeloop_guard_verdict(root3, diff_range=f"{mb3}..{h3}", at_sha=h3, branch="feat")
+    say3 = _tqg_say(m._cl_say_ok_extras, None)
+    check("★前置★ 分支頂端已在主線上(主線快轉到分支頂端)", _e2e_tgit(root3, "merge-base", "main", h3).strip() == h3 and not v3["blocked"], v3)
+    check("S3 分支頂端已在主線、帶明確範圍:不印沒看提醒行也不印算不出來(代碼審 r2 正確性席)",
+          "沒被看過" not in say3 and "算不出來" not in say3 and m._codeloop_guard_verdict.last_unseen is None, say3[-400:])
+
+    gen = dict(_HONEST_CSX, choice={"skip_dirs": [{"dir": "app/src/gen", "why": "產生出來的程式碼不用挑選擇點"}]})
+    root4, commit4, mb4 = _honest_gate(gen)
+    h4 = commit4({"app/src/gen/A.cs": _HONEST_CS1, "app/src/main/B.cs": _HONEST_CS1})
+    saved = getattr(m._codeloop_guard_verdict, "last_lint_new", None)
+    try:
+        m._codeloop_guard_verdict.last_lint_new = None
+        got4 = m._codeloop_unseen_step(root4, "feat", h4, f"{mb4}..{h4}")
+    finally:
+        m._codeloop_guard_verdict.last_lint_new = saved
+    check("S3 choice.skip_dirs 底下的 .cs 不算進選擇點那格、作弊比對那格照算(代碼審 r2 整合席)",
+          got4 is not None and [f[0] for f in got4["cells"]["choice"]] == ["app/src/main/B.cs"]
+          and sorted(f[0] for f in got4["cells"]["guard"]) == ["app/src/gen/A.cs", "app/src/main/B.cs"], got4)
+
+
+def t_honest_unseen_prep_deadline_and_trusted_skip():
+    """[C#誠實層 S3] 三格共用材料的兩個邊界(代碼審 r3 資源席、架構對齊席):
+    ①改動含工具檔名(要判工具副本)時,讀工具副本的每支 git 都吃共用截止時間:單次上限不超過剩餘預算,預算用完就不再叫、整段回「逾時」;
+    ②選擇點那格的 choice.skip_dirs 照選擇點讀可信版本(起點與主線的分叉點):分支自己加的 skip_dirs 不算,底下的 .cs 照算進選擇點那格。
+    翻紅釘:工具副本不傳截止時間 → ①上限與次數兩條紅;算完不看截止時間 → ①逾時那條紅;改動清單那支 git 不看剩餘秒數 → ①不呼叫那條紅;skip_dirs 改回讀工作目錄 → ②紅;
+    讀可信版本那條鏈任一層不傳截止時間 → ②上限那兩條紅。"""
+    import time as _time
+    m = _load_lumos_inproc()
+    root, commit, mb = _honest_gate()
+    check("★前置★ 暫存專案不是工具鏈本體、scripts/lumos 是工具檔名", not m._is_toolchain_repo(root) and "scripts/lumos" in m._VENDORED_ALL, "")
+    h = commit({"Svc/Foo.cs": _HONEST_CS1, "scripts/lumos": "# 專案自己放的同名檔\n"})
+    vend = m._VENDORED_ALL
+    seen = []
+    real = m._lens_git
+
+    def slow(rr, *a, **k):
+        if a[:1] == ("show",):   # 工具檔與指紋清單都記;只有工具檔變慢
+            seen.append(k.get("timeout", 20))
+            if len(a) > 1 and str(a[1]).split(":", 1)[-1] in vend:
+                _time.sleep(0.3)
+        return real(rr, *a, **k)
+    budget = 1.5
+    m._lens_git = slow
+    try:
+        t0 = _time.monotonic()
+        got = m._unseen_prep(root, f"{mb}..{h}", t0 + budget, m._unseen_decl(root))
+        took = _time.monotonic() - t0
+    finally:
+        m._lens_git = real
+    check("★前置★ 有讀到工具副本(慢 git 替身真的被叫到)", len(seen) >= 1, seen)
+    check("S3 讀工具副本的每支 git 單次上限都不超過剩餘預算(代碼審 r3 資源席)", all(t <= budget for t in seen), seen)
+    check("S3 預算用完就不再叫讀工具副本的 git", len(seen) <= int(budget / 0.3) + 1 and took < budget + 1.0, (len(seen), took))
+    check("S3 工具副本讀到一半預算用完 → 整段回逾時", got == {"error": "逾時"}, got)
+    import subprocess as _sp
+    runs = []
+    real_run = _sp.run
+    _sp.run = lambda *a, **k: runs.append(a) or real_run(*a, **k)
+    try:
+        nst = m._sc_numstat(root, f"{mb}..{h}", _time.monotonic() - 1)
+    finally:
+        _sp.run = real_run
+    check("S3 改動清單那支 git:截止時間已過就不呼叫、回逾時(代碼審 r3 正確性席)", nst == (None, "逾時") and runs == [], (nst, runs))
+
+    import json as _json
+    root2, commit2, mb2 = _honest_gate()
+    gen = dict(_HONEST_CSX, choice={"skip_dirs": [{"dir": "app/src/gen", "why": "產生出來的程式碼不用挑選擇點"}]})
+    h2 = commit2({".lumos/config.json": _json.dumps(gen, ensure_ascii=False), "app/src/gen/A.cs": _HONEST_CS1, "app/src/main/B.cs": _HONEST_CS1})
+    check("★前置★ 工作目錄的設定有 skip_dirs、起點版本沒有",
+          m._choice_skip_dirs_in_worktree(root2) and m._choice_skip_dirs_at(root2, f"{mb2}..{h2}")[0] == [], "")
+    outs = []
+
+    def rec(rr, *a, **k):
+        outs.append((a[:1], k.get("timeout", 20)))
+        return real(rr, *a, **k)
+    m._lens_git = rec
+    try:
+        prep2 = m._unseen_prep(root2, f"{mb2}..{h2}", _time.monotonic() + 5, m._unseen_decl(root2))
+    finally:
+        m._lens_git = real
+    check("S3 讀可信版本 skip_dirs 的每支 git(找主線、分叉點、讀設定)單次上限都不超過剩餘預算",
+          prep2.get("error") is None and len(outs) >= 3 and all(t <= 5 for _x, t in outs), (prep2.get("error"), outs))
+    outs.clear()
+    m._lens_git = rec
+    try:
+        st = m._lumos_config_at_ref(root2, mb2, strict=True, rel=".lumos/沒有這支.json", deadline=_time.monotonic() + 5)
+    finally:
+        m._lens_git = real
+    check("S3 那一版沒有設定檔時,分辨在不在的那支 git 也吃截止時間",
+          st == (None, "missing") and any(x == ("cat-file",) for x, _t in outs) and all(t <= 5 for _x, t in outs), (st, outs))
+    kws = []
+
+    def rec_kw(rr, *a, **k):
+        kws.append(k.get("timeout", "預設"))
+        return real(rr, *a, **k)
+    m._lens_git = rec_kw
+    try:
+        m._json_at_ref(root2, h2, ".lumos/config.json")
+        m._json_at_ref(root2, h2, ".lumos/config.json", deadline=_time.monotonic() + 60)
+    finally:
+        m._lens_git = real
+    check("S3 沒給截止時間的舊呼叫端照舊用 _lens_git 的預設上限,有給才換算剩餘秒數、且不超過 timeout 參數(代碼審 r4 正確性等五席:修補把 None 時的上限從 20 秒縮成 10 秒)",
+          len(kws) == 2 and kws[0] == "預設" and isinstance(kws[1], (int, float)) and 0 < kws[1] <= 10, kws)
+    saved = getattr(m._codeloop_guard_verdict, "last_lint_new", None)
+    try:
+        m._codeloop_guard_verdict.last_lint_new = None
+        got2 = m._codeloop_unseen_step(root2, "feat", h2, f"{mb2}..{h2}")
+    finally:
+        m._codeloop_guard_verdict.last_lint_new = saved
+    check("S3 分支自己加的 skip_dirs 不算:底下的 .cs 照算進選擇點那格(跟選擇點讀同一份可信版本;代碼審 r3 架構對齊席)",
+          got2 is not None and sorted(f[0] for f in got2["cells"]["choice"]) == ["app/src/gen/A.cs", "app/src/main/B.cs"], got2)
+
+
+def t_honest_unseen_new_branch_zero_start():
+    """[C#誠實層 S3] 新分支第一次推(範圍起點全零)、又找不到主線分支時,沒看提醒用判定函式換過起點之後的範圍算,照樣列出改到的 .cs。
+    翻紅釘:收尾掛勾改用換起點之前的原範圍 → 算成「git 讀不到」,這條紅(公開精簡版修正時發現的測試缺口)。"""
+    m = _load_lumos_inproc()
+    root, commit, _mb = _honest_gate()
+    h = commit({"Svc/Foo.cs": _HONEST_CS1})
+    _e2e_tgit(root, "branch", "-m", "main", "trunk")
+    check("★前置★ 找不到主線分支", m._mainline_ref(root) is None, m._mainline_ref(root))
+    v = m._codeloop_guard_verdict(root, diff_range="0" * 40 + ".." + h, at_sha=h, branch="feat")
+    lu = getattr(m._codeloop_guard_verdict, "last_unseen", None)
+    check("S3 起點全零、沒有主線:放行,沒看提醒用換過的起點算出改到的 .cs(不是算不出來)",
+          not v["blocked"] and lu is not None and lu["error"] is None
+          and [f[0] for f in lu["cells"].get("choice", [])] == ["Svc/Foo.cs"], (v, lu))
+
+
+def t_honest_prepush_filter_passes_unchecked():
+    """[C#誠實層 S4] 推送判定放行時,沒看提醒行、算不出來那行(原因是 30 字的例外類名)、新增告警閘 not-checked 與 env-unavailable(含自動放行那段)
+    那兩種行,每一行都穿得過推送前掛鉤 _cl_ok_forward_re 的樣式(從掛鉤檔讀,用 grep -E 跑);新加的兩種行不超過一百字。
+    判準來源:計劃預期值表 S4 兩列(實測 2026-12-04:not-checked 那一行被過濾吞掉)。
+    翻紅釘:新增告警閘那兩種行沒改成「提醒:」開頭 → 那兩條紅;樣式改成不含「提醒」→ 全紅;算不出來那行轉印 git 範圍 → 字數那條紅。"""
+    import re as _re
+    hook = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+    mm = _re.search(r"^_cl_ok_forward_re='([^']*)'$", hook, _re.M)
+    check("★前置★ 掛鉤檔有 _cl_ok_forward_re 變數、放行轉印那一處用它", mm is not None and 'grep -E "$_cl_ok_forward_re"' in hook, "")
+    if mm is None:
+        return
+    pat = mm.group(1)
+
+    def passes(line):
+        r = subprocess.run(["grep", "-E", pat], input=line + "\n", capture_output=True, text=True)
+        return r.stdout.rstrip("\n") == line
+
+    m = _load_lumos_inproc()
+    root, commit, mb = _honest_gate()
+    h = commit({"Svc/Foo.cs": _HONEST_CS1, _HONEST_T: _HONEST_T0})
+    _v, say = _honest_verdict(m, root, mb, h)
+    unseen = next((ln for ln in say.splitlines() if "沒被看過" in ln), "")
+    E30 = type("E" * 30, (Exception,), {})
+
+    def boom(*a, **k):
+        raise E30("x")
+    real_uf = m._unseen_files
+    m._unseen_files = boom
+    try:
+        _v, say_err = _honest_verdict(m, root, mb, h)
+    finally:
+        m._unseen_files = real_uf
+    err = next((ln for ln in say_err.splitlines() if "算不出來" in ln), "")
+    check("★前置★ 兩種新行都印出來了(算不出來那行帶 30 字類名)", unseen and err and "E" * 30 in err, (unseen, err))
+    for label, ln in (("沒看提醒行", unseen), ("算不出來那行(30 字類名)", err)):
+        check(f"S4 {label}穿得過掛鉤樣式", passes(ln), ln)
+        check(f"S4 {label}不超過一百字", len(ln) <= 100, f"{len(ln)} {ln}")
+    g = {"start": "a" * 40}
+    for st, extra in (("not-checked", {}), ("env-unavailable", {"autopass": True, "autopass_reason": "檢查命令跑不動(ktlint 沒裝)",
+                                                               "tools_ran": True, "ran": ["ktlint"]})):
+        lv = dict({"status": st, "guard": g, "blocked": False}, **extra)
+        out = _tqg_say(m._cl_say_lint_ok, lv)
+        lns = [x for x in out.splitlines() if x.strip()]
+        check(f"★前置★ 新增告警閘 {st} 印了一行", len(lns) == 1, out)
+        check(f"S4 新增告警閘 {st} 那一行穿得過掛鉤樣式", lns and passes(lns[0]), out)
+        if st == "env-unavailable":
+            check("S4 env-unavailable 那一行含自動放行那段", lns and "自動放行並記帳(檢查命令跑不動" in lns[0], out)
+
+
+def t_honest_unseen_needs_declaration():
+    """[C#誠實層 S5] 設定檔不存在、最外層不是物件、platforms 非空而 profile 名打錯、test_profile 打錯、exts 含非字串、JSON 壞掉 → 不唸、指令不出錯;
+    platforms 是空物件而 test_profile 是 csharp-xunit → 照常唸;某平台 root 不存在 → 共用判斷不多印 ⚠(之後原本讀設定的地方照印);
+    kotlin-junit 加 maestro 改 .yaml 不唸(.kt 照列,證明宣告成立);原封不動的工具副本不算、手改過的工具檔照算。
+    判準來源:計劃預期值表 S5 四列與〈用詞〉測試平台宣告、宣告的程式語言、沒看的檔。
+    翻紅釘:宣告判斷恆成立或直接看 load_platforms 回傳 → 打錯名字那幾條紅;不收 stderr → ⚠ 那條紅;沒扣 test_tool → .yaml 那條紅;不排除工具副本 → 工具那條紅。"""
+    import json as _j
+    m = _load_lumos_inproc()
+    bad = {"沒有設定檔": None, "最外層不是物件": "[1]", "platforms 的 profile 打錯": _j.dumps({"platforms": {"api": {"profile": "csharp-xunitt"}}}),
+           "test_profile 打錯": _j.dumps({"test_profile": "csharp-xunitt"}),
+           "exts 含非字串": _j.dumps({"test_profile": "csharp-xunit", "test": {"exts": [".cs", 3]}}), "JSON 壞掉": "{壞"}
+    for label, text in bad.items():
+        root = _sit_repo({"Svc/Foo.cs": _HONEST_CS0}, {"Svc/Foo.cs": _HONEST_CS1}, config=_HONEST_CSX)
+        cfgp = root / ".lumos" / "config.json"
+        if text is None:
+            cfgp.unlink()
+        else:
+            cfgp.write_text(text, encoding="utf-8")
+        rc, out = _honest_cp(root)
+        check(f"S5 {label}:不出現「沒看過」、rc 0、沒有 traceback", "沒看過" not in out and rc == 0 and "Traceback" not in out, f"rc={rc} {out[-400:]}")
+        check(f"S5 {label}:共用判斷回 None(不判)", m._unseen_files(root, "HEAD~1..HEAD", m._KT_SIT_EXTS, "adds", None) is None, label)
+
+    root = _sit_repo({"Svc/Foo.cs": _HONEST_CS0}, {"Svc/Foo.cs": _HONEST_CS1}, config={"platforms": {}, "test_profile": "csharp-xunit"})
+    rc, out = _honest_cp(root)
+    check("S5 platforms 是空物件、test_profile 是 csharp-xunit:照常唸", "沒看過" in out and "1 支 .cs" in out and rc == 0, out[-400:])
+
+    root = _sit_repo({"Svc/Foo.cs": _HONEST_CS0}, {"Svc/Foo.cs": _HONEST_CS1},
+                     config={"platforms": {"api": {"profile": "csharp-xunit", "root": "nope-dir"}}})
+    m._PLATFORM_ROOT_WARNED.clear()
+    import contextlib as _cl
+    import io as _io
+    buf = _io.StringIO()
+    with _cl.redirect_stderr(buf), _cl.redirect_stdout(buf):
+        got = m._unseen_files(root, "HEAD~1..HEAD", m._KT_SIT_EXTS, "adds", None)
+    check("S5 平台 root 不存在:宣告照樣成立(列出那支 .cs)", got is not None and [f[0] for f in got["files"]] == ["Svc/Foo.cs"], got)
+    check("S5 平台 root 不存在:共用判斷不多印 ⚠", "⚠" not in buf.getvalue(), buf.getvalue())
+    buf2 = _io.StringIO()
+    with _cl.redirect_stderr(buf2):
+        m.load_platforms(root)
+    check("S5 平台 root 不存在:之後原本讀設定的地方照印 ⚠", "⚠ 平台 'api' 的 root 不存在" in buf2.getvalue(), buf2.getvalue())
+
+    flow = "appId: x.y\nname: login\n---\n- launchApp\n"
+    root = _sit_repo({"flows/a.yaml": flow, _CHOICE_MAIN: _choice_wrap("        go()\n")},
+                     {"flows/a.yaml": flow + "- tapOn: ok\n", _CHOICE_MAIN: _choice_wrap("        go2()\n")},
+                     config={"platforms": {"android": {"profile": "kotlin-junit"}, "e2e": {"profile": "maestro"}}, "default_platform": "android"})
+    got = m._unseen_files(root, "HEAD~1..HEAD", (), "any", None)
+    paths = [f[0] for f in (got or {}).get("files") or []]
+    check("★前置★ kotlin-junit 加 maestro 的宣告成立:什麼都不認時 .kt 照列", _CHOICE_MAIN in paths, got)
+    check("S5 kotlin-junit 加 maestro 改 .yaml:不算沒看(maestro 是測試工具)", "flows/a.yaml" not in paths, got)
+    rc, out = _honest_cp(root, path=_choice_fake_sg({}))
+    check("S5 kotlin-junit 加 maestro 改 .yaml:choice-points 不出現「沒看過」", "沒看過" not in out and rc == 0, out[-400:])
+
+    vend = "tools/lumos/Helper.cs"
+    saved_all = m._VENDORED_ALL
+    m._VENDORED_ALL = frozenset(saved_all | {vend})
+    try:
+        root, _b, commit = _tqg_repo({".lumos/config.json": _j.dumps(_HONEST_CSX), vend: "class Helper {}\n", "Svc/Foo.cs": _HONEST_CS0})
+        m._vendored_manifest_write(root)
+        commit({})
+        commit({vend: "class Helper { int X; }\n", "Svc/Foo.cs": _HONEST_CS1})
+        m._vendored_manifest_write(root)
+        h1 = commit({})
+        got = m._unseen_files(root, f"{h1}~2..{h1}", m._KT_SIT_EXTS, "adds", None)
+        paths = [f[0] for f in (got or {}).get("files") or []]
+        check("S5 原封不動的工具副本(工具自己更新、指紋對得上)不算沒看,專案自己的 .cs 照算", paths == ["Svc/Foo.cs"], got)
+        h2 = commit({vend: "class Helper { int Y; }\n"})
+        got = m._unseen_files(root, f"{h2}~1..{h2}", m._KT_SIT_EXTS, "adds", None)
+        check("S5 手改過的工具檔(指紋對不上)照算沒看", [f[0] for f in (got or {}).get("files") or []] == [vend], got)
+    finally:
+        m._VENDORED_ALL = saved_all
+
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -6329,6 +6329,7 @@ TEST_PROFILES = {
         "exts": {".yaml", ".yml"}, "method_re": MAESTRO_NAME_RE, "scaffold_ext": ".yaml",
         "dir_mode": "rglob", "rglob_under": None, "file_must_match": MAESTRO_FLOW_RE,
         "attr_hint": "Maestro flow name:", "fail_hint": "assertVisible(哨兵)",
+        "test_tool": True,   # 只是測試工具、不是專案的程式語言:沒看的檔不算它的副檔名(Projects/CSharp誠實層_沒檢查要講_計劃〈用詞〉宣告的程式語言)
         "dirs": {"pure": ([], []),
                  "behavioral": ([".maestro"], []),
                  "state": ([".maestro"], [])},
@@ -6340,6 +6341,7 @@ TEST_PROFILES = {
         "exts": {".ts", ".tsx", ".js", ".jsx"}, "method_re": PLAYWRIGHT_TEST_RE,
         "scaffold_ext": ".spec.ts", "dir_mode": "rglob", "rglob_under": None,
         "name_filter": "regex_tail",
+        "test_tool": True,   # 同 maestro:沒看的檔不算它的副檔名
         "file_name_match": ["*.spec.*", "*.test.*"],
         "attr_hint": ("test('名')/test.describe('名')(標題整串比對,中文與空白都可以;不收半形逗號與方括號。"
                       "每支綁定推送前都會起一次 playwright,綁得多可以開 bound_tests.parallel)"),
@@ -17152,14 +17154,30 @@ def _is_code_file(rr, path, base=None):
     return True
 
 
-def _sc_changed_files(rr, git_range, vrel):
-    """小改動閘的改動清單 [(新路徑, 新增, 刪除, 二進位, 舊路徑)];算不出回 (None, 原因)。
-    用 -z:改名印成 la\tld\t\0舊\0新\0 各自完整欄位(r3 架構席:repo 慣例是 -z + 欄位,不自刻正則解 {a => b};r2 通才席:純改名的大檔不算重寫)。
-    帳本/卷證/筆記不算程式改動;★從程式目錄搬進卷證目錄的不豁免★(r3 通才席:路徑前綴是內容無關的過濾器,搬進去就能躲掉四維度)。"""
+def _sc_numstat(rr, git_range, deadline):
+    """_sc_changed_files 的那一支 git(--numstat -z、core.quotePath=false)→ (結果, None) 或 (None, 原因);有截止時間時只拿剩下的秒數,
+    剩下 ≤0 不呼叫、逾時都回「逾時」。剩餘秒數照 _git_timeout 算;沒有截止時間時照舊不設逾時(既有兩個呼叫端)。"""
+    left = None if deadline is None else _git_timeout(deadline)
+    if left is not None and left <= 0:
+        return None, "逾時"
     try:
-        r = subprocess.run(["git", "-C", str(rr), "-c", "core.quotePath=false", "diff", "--numstat", "-z", git_range, "--"], capture_output=True)
+        return subprocess.run(["git", "-C", str(rr), "-c", "core.quotePath=false", "diff", "--numstat", "-z", git_range, "--"],
+                              capture_output=True, timeout=left), None
+    except subprocess.TimeoutExpired:
+        return None, "逾時"
     except OSError as e:
         return None, f"算不出改動量({e})"
+
+
+def _sc_changed_files(rr, git_range, vrel, deadline=None):
+    """小改動閘的改動清單 [(新路徑, 新增, 刪除, 二進位, 舊路徑)];算不出回 (None, 原因)。
+    deadline(time.monotonic() 的截止時間;None=不設時限,既有兩個呼叫端照舊):git 只拿剩下的秒數,剩下 ≤0 不呼叫、回 (None, "逾時"),
+    逾時也回 (None, "逾時")(誠實層算沒看的檔用,Projects/CSharp誠實層_沒檢查要講_計劃〈用詞〉改動清單)。
+    用 -z:改名印成 la\tld\t\0舊\0新\0 各自完整欄位(r3 架構席:repo 慣例是 -z + 欄位,不自刻正則解 {a => b};r2 通才席:純改名的大檔不算重寫)。
+    帳本/卷證/筆記不算程式改動;★從程式目錄搬進卷證目錄的不豁免★(r3 通才席:路徑前綴是內容無關的過濾器,搬進去就能躲掉四維度)。"""
+    r, why = _sc_numstat(rr, git_range, deadline)
+    if r is None:
+        return None, why
     if r.returncode != 0:
         return None, f"範圍 {git_range} 算不出來"
     def _bk(x):
@@ -37609,12 +37627,13 @@ def _vendored_manifest_write(root):
     return files
 
 
-def _vendored_state(root, ref=None):
+def _vendored_state(root, ref=None, deadline=None):
     """回 (原封不動的工具檔, 存在的工具檔) 兩個集合;ref=None 看工作目錄,否則看那個版本。
 
     ★原封不動=檔名在精確清單上,而且內容跟安裝時記下的指紋一模一樣★(2026-09-10 代碼審 r3 併發資源席:
     只比檔名的話,專案自己改了工具裝進來的檔、或把自己的程式放成工具的檔名,風險掃描就完全看不到)。
-    指紋清單不在或讀不懂 → 原封不動的=空集合:一支都不跳,寧可多掃(舊版安裝的專案更新後就有清單)。"""
+    指紋清單不在或讀不懂 → 原封不動的=空集合:一支都不跳,寧可多掃(舊版安裝的專案更新後就有清單)。
+    deadline(選填,只用在讀版本時):每支 git 取剩餘預算(_lens_git_dl),沒時間的當讀不到、照樣掃;None 時行為不變。"""
     present, data = set(), {}
     if ref is None:
         for p in sorted(_VENDORED_ALL):
@@ -37632,14 +37651,14 @@ def _vendored_state(root, ref=None):
     else:
         # 讀那個版本的檔用專案既有的 git show 包裝(第四輪架構席:第三輪另寫了一套 cat-file --batch 解析)
         for p in sorted(_VENDORED_ALL):
-            r = _lens_git(root, "show", f"{ref}:{p}", binary=True)
-            if r is None:                 # git 跑不起來 → 不知道 → 當成在、而且沒對上(照樣掃)
+            r = _lens_git_dl(root, "show", f"{ref}:{p}", binary=True, deadline=deadline)
+            if r is None:                 # git 跑不起來、逾時或沒時間了 → 不知道 → 當成在、而且沒對上(照樣掃)
                 present.add(p)
                 data[p] = None
             elif r.returncode == 0:
                 present.add(p)
                 data[p] = r.stdout
-        man = _json_at_ref(root, ref, _VENDORED_MANIFEST)
+        man = _json_at_ref(root, ref, _VENDORED_MANIFEST, deadline=deadline)
     files = man.get("files") if isinstance(man, dict) else None
     if not isinstance(files, dict):
         return frozenset(), frozenset(present)
@@ -37677,11 +37696,12 @@ def _is_toolchain_repo(root):
         return False
 
 
-def _vendored_range_states(root, diff_range):
+def _vendored_range_states(root, diff_range, deadline=None):
     """一段範圍起點、終點兩份 _vendored_state → ((起點原封不動, 起點存在), (終點原封不動, 終點存在))。每支工具檔各跑一次 git show,
     同一段範圍只該算一次:_vendored_skip 與小改動閘的裁判檔判斷共用這兩份(代碼審 r1 R1)。沒有起點(單一版本)時起點兩個集合都空。"""
     start, end = _diff_range_ends(root, diff_range)
-    return (_vendored_state(root, start) if start else (frozenset(), frozenset())), _vendored_state(root, end)
+    return ((_vendored_state(root, start, deadline=deadline) if start else (frozenset(), frozenset())),
+            _vendored_state(root, end, deadline=deadline))
 
 
 def _vendored_has_names(paths):
@@ -37689,15 +37709,16 @@ def _vendored_has_names(paths):
     return any(_posix_norm(p) in _VENDORED_ALL for p in paths)
 
 
-def _vendored_skip(root, diff_range, paths=None, states=None):
+def _vendored_skip(root, diff_range, paths=None, states=None, deadline=None):
     """消費專案裡這段範圍要跳過的工具檔(工具鏈本體回空集合)。推送前分級與代碼審角色鏡頭共用這一支,見 _vendored_state:
     終點上原封不動的工具檔;終點上已經刪掉、但起點時原封不動的(拆除工具鏈)也跳。
-    paths(選填,改動的路徑清單):裡面沒有任何工具檔名就直接回空集合、不跑 git;states(選填):_vendored_range_states 已算好的兩份狀態。"""
+    paths(選填,改動的路徑清單):裡面沒有任何工具檔名就直接回空集合、不跑 git;states(選填):_vendored_range_states 已算好的兩份狀態;
+    deadline(選填):見 _vendored_state。"""
     if _is_toolchain_repo(root):
         return frozenset()
     if paths is not None and not _vendored_has_names(paths):
         return frozenset()
-    (_intact_start, _present_start), (_intact_end, _present_end) = states or _vendored_range_states(root, diff_range)
+    (_intact_start, _present_start), (_intact_end, _present_end) = states or _vendored_range_states(root, diff_range, deadline=deadline)
     return _intact_end | (_intact_start - _present_end)
 
 
@@ -43622,11 +43643,15 @@ def _kt_sit_material(lines, levels, ln_no, cache):
     return None
 
 
+_KT_SIT_EXTS = (".kt",)   # 選擇點與情境段「已認得」的副檔名宣告(誠實層讀同一個常數判「沒看的檔」,Projects/CSharp誠實層_沒檢查要講_計劃 範圍 1);
+# 壞法挑選是 ast-grep 的 Kotlin 規則,只改常數不會認得新語言,要先做出那語言的挑法
+
+
 def _kt_sit_hunks(repo_root, diff_range):
     """<範圍> 的 .kt 改動 → {檔: [(增行 [(新行號, 文字)…], 刪行 [文字…])…]};整檔刪除不收。diff 走筆記閘共用的 _ns_diff
     (釘 hunk 切法、a/ b/ 前綴、不上色、檔名不加引號——本機的 diff.interHunkContext、diff.noprefix、color.* 改不了形狀)
     與 _notelines_parse_hunks(照 @@ 計數解析)(代碼審 r1 D6)。git 失敗或範圍不存在、有增行的檔名讀不出來 → raise _KtSitUnverifiable。"""
-    raw = _ns_diff(repo_root, diff_range, "--", "*.kt")
+    raw = _ns_diff(repo_root, diff_range, "--", *(f"*{e}" for e in _KT_SIT_EXTS))
     if raw is None:
         raise _KtSitUnverifiable(f"git diff {diff_range} 跑不起來(範圍不存在或 git 出錯)")
     out = {}
@@ -56630,6 +56655,10 @@ _TG_IMG_DIR = re.compile(r"(?:^|/)(?:screenshots|snapshots|roborazzi|paparazzi)(
 _TG_IMG_NOT = re.compile(r"(?:^|/)(?:docs|fastlane|metadata)/|phoneScreenshots|tabletScreenshots", re.I)
 
 
+_TG_SRC_EXTS = (".kt", ".java")   # 作弊比對「已認得」的副檔名宣告(誠實層讀同一個常數判「沒看的檔」,Projects/CSharp誠實層_沒檢查要講_計劃 範圍 1)。
+# ★只改這個常數不會讓作弊比對看懂新語言★:差異取法(_rg_hunks)、切函式與斷言判讀都只認 Kotlin/Java;要認得新語言先替那道做出比對,最後才改這裡
+
+
 def _tg_kind(path):
     """一個路徑 → 'test'|'main'|'image'|None。建置檔與 CI 檔回 None(代碼審 r4 後移到計劃〈第二批〉另做:字面判讀 Gradle DSL 與 shell
     連四輪被新寫法打穿,不在這一批);buildSrc、build-logic 底下的程式也不當正式程式檔。"""
@@ -56645,7 +56674,7 @@ def _tg_kind(path):
     in_build_dir = (p.startswith(("buildSrc/", "build-logic/")) or "/buildSrc/" in p or "/build-logic/" in p) and not _rg_is_test_path(p)
     if name.endswith((".gradle", ".gradle.kts", ".kts")) or in_build_dir:
         return None
-    if name.endswith((".kt", ".java")):
+    if name.endswith(_TG_SRC_EXTS):
         if _rg_is_test_path(p) or (re.search(r"Tests?\.(?:kt|java)$", name) and "/src/main/" not in "/" + p):
             return "test"
         return "main"
@@ -58171,7 +58200,7 @@ def _tg_rb_doc(root, path, sha, size, blob):
 
 def _tg_rb_entry(t, files, cache=None):
     """紅燈版裡的一列 → (測試檔路徑, 函式鍵, 函式, 斷言訊息在後, 測試名, 條款清單);形狀不對或內嵌文字過不了病態輸入處理回原因字串。
-    內嵌文字跟 _tg_analyze 對終點測試檔一樣:有超長行、括號配不平就不比。測試檔路徑只收 repo 相對的 .kt/.java(不准 ..、反斜線、
+    內嵌文字跟 _tg_analyze 對終點測試檔一樣:有超長行、括號配不平就不比。測試檔路徑只收 repo 相對、副檔名在 _TG_SRC_EXTS 的檔(不准 ..、反斜線、
     控制字元、開頭的 /)。cache:{(路徑, 文字): 切函式的結果},同一份檔很多支測試時只切一次(代碼審 r1 正確性席 F4)。"""
     if not isinstance(t, dict):
         return "tests 裡有一列不是物件"
@@ -58179,9 +58208,9 @@ def _tg_rb_entry(t, files, cache=None):
     if not all(isinstance(x, str) and x for x in (tpath, key, name)) or not isinstance(clauses, list):
         return "tests 裡有一列缺測試名、路徑、函式鍵或條款清單"
     parts = tpath.split("/")
-    if (not tpath.endswith((".kt", ".java")) or tpath.startswith("/") or "\\" in tpath
+    if (not tpath.endswith(_TG_SRC_EXTS) or tpath.startswith("/") or "\\" in tpath
             or any(x in ("", ".", "..") for x in parts) or any(ord(ch) < 32 for ch in tpath)):
-        return f"內嵌的測試檔路徑 {_out_clean(tpath, 200)} 不合法(要 repo 相對的 .kt 或 .java)"
+        return f"內嵌的測試檔路徑 {_out_clean(tpath, 200)} 不合法(要 repo 相對的 {' 或 '.join(_TG_SRC_EXTS)})"
     text = files.get(tpath)
     if not isinstance(text, str):
         return f"files 裡沒有 {_out_clean(tpath, 200)} 的內容"
@@ -58292,7 +58321,7 @@ def _tg_rb_unmatched(last, path, key, reason):
 
 
 # 抓不到的,跟測試品質標準〈推送前的防竄改檢查〉的「抓不到」那條是同一份(去掉反引號後逐句對得上,t_tq_guard_cli_contract 釘住)
-_TG_LIMITS = ("只認 Kotlin 與 Java 的 @Test 這類註記標的測試(Kotest 字串式、Spek、JUnit 3 不認)",
+_TG_LIMITS = ("只認 Kotlin 與 Java 的 @Test 這類註記標的測試(Kotest 字串式、Spek、JUnit 3 不認);測試平台宣告的其他語言(例如 .cs)的檔會在提醒裡講沒比過",
               "實作裡寫死測試輸入、查表、只做測試碰得到的路徑、多做沒人要的別名——這些靠 AI 看不到的組合或往返測試與審查",
               "預期值先放進變數再斷言(val expected = 88)、參數化測試刪資料列、本體有改的改名(只列成刪除)、"
               "逾時換單位(5.seconds 改 5.minutes)或整行新增的逾時、CI 的 timeout-minutes",
@@ -58345,10 +58374,15 @@ def cmd_test_guard(repo=None, diff_range=None, as_json=False):
     if cands is None:
         print(f"test-guard:{err}", file=sys.stderr)
         return 2
+    # 誠實層(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 3):宣告的程式語言裡作弊比對沒比過的檔;rc 不變
+    unseen = _unseen_files(root, f"{used}..{tip}", _TG_SRC_EXTS, "any", time.monotonic() + _UNSEEN_BUDGET)
     if as_json:
-        print(_json.dumps({"range": diff_range, "start": used, "end": tip, "candidates": cands, "limitations": list(_TG_LIMITS)},
+        uj = None if unseen is None else {"files": [{"path": f[0], "kind": f[2]} for f in unseen["files"]], "error": unseen["error"]}
+        print(_json.dumps({"range": diff_range, "start": used, "end": tip, "candidates": cands, "limitations": list(_TG_LIMITS), "unseen": uj},
                           ensure_ascii=False, indent=2))
     else:
+        for ln in _unseen_guard_lines(unseen):
+            print(ln)
         note = "" if used == start else f"(從跟主線的分岔點 {used[:12]} 起算)"
         print(f"作弊候選 {len(cands)} 條{note}——候選不是定罪,改掉或附理由放行")
         for c in cands:
@@ -68008,16 +68042,16 @@ def _arch_targets_config(data, unreadable=False):
     return rules, []
 
 
-def _lumos_config_at_ref(root, ref, strict=False, rel=".lumos/config.json"):
+def _lumos_config_at_ref(root, ref, strict=False, rel=".lumos/config.json", deadline=None):
     """讀某個版本的 rel(預設 .lumos/config.json)→ (內容 dict 或 None, 狀態)。狀態:ok / missing(這版沒有這個檔)/
     unreadable(檔在但讀不懂:壞 JSON、頂層不是物件、strict 時非 UTF-8)/ git-failed(git 跑不起來或逾時)。
     角色鏡頭與目標架構共用(代碼審 r2 架構對齊席:原本兩處各自內嵌「先讀、再 cat-file 分辨」)。"""
     # 不嚴格時照舊用三個位置參數呼叫(既有呼叫形狀不變)
-    cfg = (_json_at_ref(root, ref, rel, strict=True) if strict
-           else _json_at_ref(root, ref, rel))
+    cfg = (_json_at_ref(root, ref, rel, strict=True, deadline=deadline) if strict
+           else _json_at_ref(root, ref, rel, deadline=deadline))
     if cfg is not None:
         return cfg, "ok"
-    there = _lens_git(root, "cat-file", "-e", f"{ref}:{rel}")
+    there = _lens_git_dl(root, "cat-file", "-e", f"{ref}:{rel}", deadline=deadline)
     if there is None:
         return None, "git-failed"
     return None, ("unreadable" if there.returncode == 0 else "missing")
@@ -68035,7 +68069,7 @@ _TRUSTED_REF_WHY_ROLE = {
 _EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
-def _lens_trusted_ref(root, base):
+def _lens_trusted_ref(root, base, deadline=None):
     """宣告與規則讀哪一版 → (版本或 None, 原因或 None)。讀起點與主線的分叉點(代碼審 r2 COR2-2、ARC2-5:分級、派工鏡頭、
     推送檢查、角色鏡頭共用):起點在主線上就是起點本身;修補輪的增量範圍、推分支時的遠端分支頂端都不在主線上,退到分叉點。
     原因:no-base(起點是空樹——新分支首推——那一版本來就沒有宣告,當成沒宣告、不出聲;r4 COR4-3)、
@@ -68047,10 +68081,10 @@ def _lens_trusted_ref(root, base):
     語意不同,硬併會改到推送範圍的判定。"""
     if base == _EMPTY_TREE_SHA:
         return None, "no-base"
-    ml = _mainline_ref(root)
+    ml = _mainline_ref(root, deadline=deadline)
     if ml is None:
         return None, "no-mainline"
-    r = _lens_git(root, "merge-base", base, ml[1])
+    r = _lens_git_dl(root, "merge-base", base, ml[1], deadline=deadline)
     if r is None:
         return None, "git-failed"
     if r.returncode == 0 and r.stdout.strip():
@@ -68058,12 +68092,12 @@ def _lens_trusted_ref(root, base):
     return None, ("no-common-ancestor" if r.returncode == 1 else "git-failed")
 
 
-def _trusted_decl_ref(root, base, no_mainline_reads_base=True, why_text=None):
+def _trusted_decl_ref(root, base, no_mainline_reads_base=True, why_text=None, deadline=None):
     """呼叫端用的那一層:回 (要讀的版本或 None, 要附的說明或 None)。
     沒有主線時:分級、推送檢查、角色鏡頭照舊讀起點(no_mainline_reads_base=True;分級只標檔、不貼規則),
     派工鏡頭不讀(False:照讀起點會附上被審分支寫的規則,r3 COR3-1)。沒有共同祖先、git 失敗附 why_text 那份說明(預設目標架構那份)。
     不讀起點時,why_text 有 no-mainline 那句就附上(choice.skip_dirs 用,代碼審 r2:主線不叫 main/master 時要看得到原因);預設那份沒有,照舊不出聲。"""
-    ref, why = _lens_trusted_ref(root, base)
+    ref, why = _lens_trusted_ref(root, base, deadline=deadline)
     if why == "no-mainline":
         return (base, None) if no_mainline_reads_base else (None, (why_text or _TRUSTED_REF_WHY).get(why))
     return ref, (why_text or _TRUSTED_REF_WHY).get(why)
@@ -73528,8 +73562,9 @@ def _lens_git(repo_root, *args, quote=False, binary=False, timeout=20, env=None,
         return None
 
 
-def _lens_full_sha(repo_root, rev):
-    r = _lens_git(repo_root, "rev-parse", "--verify", "-q", "--end-of-options", f"{rev}^{{commit}}")   # 以 - 開頭的輸入不會被當旗標(修正關卡第0步)
+def _lens_full_sha(repo_root, rev, deadline=None):
+    """rev → 完整 sha 或 None。deadline 見 _lens_git_dl(None 時同 _lens_git)。"""
+    r = _lens_git_dl(repo_root, "rev-parse", "--verify", "-q", "--end-of-options", f"{rev}^{{commit}}", deadline=deadline)   # 以 - 開頭的輸入不會被當旗標(修正關卡第0步)
     if r is None or r.returncode != 0:
         return None
     sha = r.stdout.strip()
@@ -73547,14 +73582,14 @@ def _range_start_sha(repo_root, rev):
     return _EMPTY_TREE_SHA if 7 <= len(low) <= len(_EMPTY_TREE_SHA) and _EMPTY_TREE_SHA.startswith(low) else None
 
 
-def _mainline_ref(repo_root, remote_only=False):
+def _mainline_ref(repo_root, remote_only=False, deadline=None):
     """主線 tip:本地 main/master 的 upstream 優先(r3:remote 未必叫 origin),沒設 upstream 才用本地分支。
     回 (ref 名, sha) 或 None。remote_only=True 只認 upstream(筆記形狀擋:推主線時本地 main 就是要推的頂端,
     拿它當「已在主線上」會把整批都排除掉)。
     存量漂移檢查的推送起點另用 _push_mainlines(遠端 HEAD、遠端 main/master 也算候選、跳過被推的那條、全部候選一起算分岔點);
     兩套並存的理由與收斂路見 _lens_push_base 的說明。手動 code-loop check 的預設起點(_codeloop_default_base)走 _push_mainlines 那套。"""
     for cand in (("main@{upstream}", "master@{upstream}") if remote_only else ("main@{upstream}", "master@{upstream}", "main", "master")):
-        sha = _lens_full_sha(repo_root, cand)
+        sha = _lens_full_sha(repo_root, cand, deadline=deadline)
         if sha:
             return cand, sha
     return None
@@ -74135,12 +74170,18 @@ _LENS_HIT_RATIO_MAX = 0.20
 _LENS_CAND_CAP = 40
 
 
-def _json_at_ref(repo_root, ref, rel_path, timeout=10, strict=False):
+def _json_at_ref(repo_root, ref, rel_path, timeout=10, strict=False, deadline=None):
     """從 git ref 讀 JSON(`git show <ref>:<path>`);沒有/壞→None。只信 base 的設定要靠它,不讀工作樹。
     容許開頭的 BOM(Windows 編輯器常見);超深巢狀丟的 RecursionError 也當壞(2026-09-29 角色鏡頭代碼審 r2 正確性席)。
-    strict=True:內容要是嚴格 UTF-8,不是就當壞——預設的寬鬆解碼會把非 UTF-8 的位元組換成替代字照樣解析(目標架構宣告用)。"""
+    strict=True:內容要是嚴格 UTF-8,不是就當壞——預設的寬鬆解碼會把非 UTF-8 的位元組換成替代字照樣解析(目標架構宣告用)。
+    timeout 只在給了 deadline 時才當單次上限(再跟剩餘秒數取小);沒給 deadline 時不生效,用 _lens_git 的預設上限。"""
     import json as _json
-    r = _lens_git(repo_root, "show", f"{ref}:{rel_path}", binary=strict)
+    kw = {}
+    if deadline is not None:   # 有截止時間才給上限:取 timeout 與剩餘預算的較小者,沒時間就不跑(同 _lens_git_dl);沒給時照舊吃 _lens_git 的預設(代碼審 r4)
+        kw["timeout"] = _git_timeout(deadline, cap=timeout)
+        if kw["timeout"] <= 0:
+            return None
+    r = _lens_git(repo_root, "show", f"{ref}:{rel_path}", binary=strict, **kw)
     if r is None or r.returncode != 0:
         return None
     try:
@@ -80967,25 +81008,25 @@ def _choice_skip_dirs_in_worktree(root):
         return False
 
 
-def _choice_skip_dirs_at(root, rng):
+def _choice_skip_dirs_at(root, rng, deadline=None):
     """範圍 rng 要用的 choice.skip_dirs → (dirs, warnings)。讀可信版本(_trusted_decl_ref:範圍起點與主線的分叉點;沒有主線時不讀起點);
     起點是空樹(新分支首推)或全零、讀不到可信版本、那一版沒有設定檔 → 當沒設、全挑。git 失敗、讀不懂(原文提到 skip_dirs)才回警告;
     讀不到可信版本(沒有共同祖先、算不出分叉點、找不到主線)那句只在工作目錄的設定原文提到 skip_dirs 時才回(_choice_skip_dirs_in_worktree)。
-    讀法同 _arch_targets_at。"""
+    讀法同 _arch_targets_at。deadline(選填)一路傳給每支 git(_lens_git_dl;None 時行為不變)。"""
     base, _head = _diff_range_ends(root, rng)
     if not base or _ZERO_SHA_RE.fullmatch(str(base)):
         return [], []
-    ref, note = _trusted_decl_ref(root, base, no_mainline_reads_base=False, why_text=_TRUSTED_REF_WHY_SKIP)
+    ref, note = _trusted_decl_ref(root, base, no_mainline_reads_base=False, why_text=_TRUSTED_REF_WHY_SKIP, deadline=deadline)
     if ref is None:
         return [], [note] if note and _choice_skip_dirs_in_worktree(root) else []
-    cfg, state = _lumos_config_at_ref(root, ref, strict=True)
+    cfg, state = _lumos_config_at_ref(root, ref, strict=True, deadline=deadline)
     if state == "ok":
         return _choice_skip_dirs_config(cfg)
     if state == "git-failed":
         return [], [_CHOICE_SKIP_GIT_FAIL]
     if state == "missing":
         return [], []
-    raw = _lens_git(root, "show", f"{ref}:.lumos/config.json", binary=True)
+    raw = _lens_git_dl(root, "show", f"{ref}:.lumos/config.json", binary=True, deadline=deadline)
     if raw is None:
         return [], [_CHOICE_SKIP_GIT_FAIL]
     if raw.returncode != 0 or b"skip_dirs" not in raw.stdout:
@@ -81885,6 +81926,9 @@ def cmd_choice_points(env, diff=None, branch=None, repo=None):
     if why:
         print(f"choice-points:{why}", file=sys.stderr)
         return 2
+    # 誠實層(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 2):宣告的程式語言裡選擇點看不懂的檔,在型錄與 ast-grep 檢查之前先講;rc 不變
+    for ln in _unseen_choice_lines(_unseen_files(rr, rng, _KT_SIT_EXTS, "adds", time.monotonic() + _UNSEEN_BUDGET)):
+        print(ln, flush=True)
     tables, why, missing = _choice_tables()
     if missing:
         print(f"提醒:{why},這次不檢查選擇點(工具鏈安裝不完整?)", file=sys.stderr)
@@ -86513,6 +86557,250 @@ def _codeloop_default_range(repo_root, tip_sha, tip_ref):
 # JSON blocks 的 summary 欄位用,沒有任何程式讀,拿掉)。
 
 
+# ── 誠實層:只認特定語言的檢查,碰到專案宣告的程式語言卻沒看的檔,要講「沒看」(Projects/CSharp誠實層_沒檢查要講_計劃)──
+# 只提醒、不改任何 rc、不寫治理帳;算不出來時印一行「算不出來」,不回空(回空就是重現要消滅的靜默)。
+_UNSEEN_BUDGET = 20.0   # 秒:算沒看的檔的時間預算(同 _DISP_BUDGET 的寫法);推送判定放行時三格與它算範圍的那支 git 共用
+_UNSEEN_LINE_MAX = 100  # 誠實層新加的兩種行每行最多幾個字(〈用詞〉沒看提醒行)
+_UNSEEN_LIST_MAX = 20   # test-guard 文字輸出逐行列沒看的檔最多幾支,其餘一行「另 N 支」(--json 照列全部;同類工具 fallow、aditi 的「and N more」)
+_UNSEEN_CELLS = (("choice", "選擇點"), ("guard", "作弊比對"), ("lint", "新增告警閘"))
+
+
+def _unseen_decl_cfg(rr):
+    """工作目錄的 .lumos/config.json 讀一次 → 測試平台宣告成立時回那份物件,否則 None(〈用詞〉測試平台宣告的兩件事)。讀不了照樣丟例外,由呼叫端接。"""
+    p = Path(rr) / ".lumos" / "config.json"
+    if not p.is_file():
+        return None
+    cfg = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(cfg, dict):
+        return None
+    plats = cfg.get("platforms")
+    if isinstance(plats, dict) and plats:
+        ok = all(isinstance(sp, dict) and sp.get("profile") in TEST_PROFILES for sp in plats.values())
+    else:
+        ok = cfg.get("test_profile") in TEST_PROFILES
+    return cfg if ok else None
+
+
+def _unseen_decl(rr):
+    """〈用詞〉測試平台宣告 → 宣告的程式語言副檔名 frozenset(小寫帶點);不成立或任何一步出錯 → None(不判、不唸)。
+    設定檔只在這裡讀一次(代碼審 r1 通才席:原本三處各讀一次)。選擇點那格的 skip_dirs 不從這裡取,見 _unseen_prep。
+    自己讀工作目錄的 .lumos/config.json 一次:最外層是物件;platforms 非空時每個平台的 profile 名都在 TEST_PROFILES,沒有或空物件時 test_profile 是
+    TEST_PROFILES 的名字。成立才交給 load_platforms(cfg=那份物件) 取 exts(含設定的 exts 覆蓋),它印到 stderr 的提醒收起來丟掉,
+    「同一次執行只講一次」的記號也還原,那些提醒照舊由原本讀設定的地方印。扣掉帶 test_tool 的 profile(maestro、playwright)。
+    不直接看 load_platforms 的回傳判有沒有宣告:沒設定、打錯 profile 名時它回 csharp-xunit 預設。"""
+    import contextlib
+    import io
+    try:
+        cfg = _unseen_decl_cfg(rr)
+        if cfg is None:
+            return None
+        warned = set(_PLATFORM_ROOT_WARNED)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                pd = load_platforms(Path(rr), cfg=cfg)
+        finally:
+            _PLATFORM_ROOT_WARNED.clear()
+            _PLATFORM_ROOT_WARNED.update(warned)
+        out = set()
+        for spec in pd["platforms"].values():
+            prof = spec["profile"]
+            if prof.get("test_tool"):
+                continue
+            for e in prof["exts"]:
+                if not isinstance(e, str):
+                    return None
+                x = _testmap_ext("_" + e)   # 最後一個點之後、轉小寫(同 _testmap_ext 的取法),再補點號
+                if x:
+                    out.add("." + x)
+        return frozenset(out)
+    except Exception:
+        return None
+
+
+def _unseen_prep(rr, rng, deadline, decl):
+    """各道共用的那一份材料,只算一次 → {"error": None, "decl", "skip_dirs", "changes", "tree", "vend", "layout"} 或 {"error": 原因}。
+    改動清單走 _sc_changed_files,終點檔案清單走既有的 _nodehome_list(單次 git 上限給剩餘預算;代碼審 r1 架構對齊席:原本自跑 ls-tree);
+    原封不動的工具副本(_vendored_skip 帶 paths)也只算一次(代碼審 r1 資源席)。原因只用自己產生的短字:「git 讀不到」「逾時」;
+    共用同一個截止時間,剩下 ≤0 不呼叫 git;工具副本與 skip_dirs 的每支 git 也吃這個截止時間(代碼審 r3 資源席),
+    算完已過截止時間就回「逾時」。skip_dirs 照選擇點同一支 _choice_skip_dirs_at 讀可信版本(代碼審 r3 架構對齊席:原本讀工作目錄,
+    兩邊設定不同時提醒的支數跟選擇點實際略過的對不上);工作目錄的設定原文沒提到 skip_dirs 就不讀(_choice_skip_dirs_in_worktree,
+    沒用這個功能的專案不多跑 git;可信版本有、工作目錄拿掉的情形會少扣、多唸,只提醒、方向安全)。"""
+    exts = decl
+    if _git_timeout(deadline) <= 0:
+        return {"error": "逾時"}
+    files, why = _sc_changed_files(rr, rng, None, deadline=deadline)
+    if files is None:
+        return {"error": "逾時" if why == "逾時" else "git 讀不到"}
+    _start, end = _diff_range_ends(rr, rng)
+    if not end:
+        return {"error": "git 讀不到"}
+    left = _git_timeout(deadline)   # 單次 git 上限取剩餘預算(既有慣例,同 _lens_git_dl)
+    if left <= 0:
+        return {"error": "逾時"}
+    got = _nodehome_list(rr, end, timeout=left)
+    if got is None:
+        return {"error": "逾時" if _git_timeout(deadline) <= 0 else "git 讀不到"}
+    tree = frozenset(got[1])
+    paths = sorted({p for f in files for p in (f[0], f[4]) if p})
+    vend = _vendored_skip(rr, rng, paths=paths, deadline=deadline)
+    dirs = _choice_skip_dirs_at(rr, rng, deadline=deadline)[0] if _choice_skip_dirs_in_worktree(rr) else []
+    if _git_timeout(deadline) <= 0:
+        return {"error": "逾時"}
+    return {"error": None, "decl": exts, "skip_dirs": dirs, "changes": files, "tree": tree,
+            "vend": vend, "layout": _nodehome_layout(sorted(set(tree) | set(paths)))}
+
+
+def _unseen_files(rr, rng, seen_exts, mode, deadline, memo=None):
+    """範圍 rng 裡,宣告的程式語言、但不在 seen_exts(那道檢查認得的副檔名)裡的檔 →
+    None(測試平台宣告不成立)或 {"files": [(路徑, 副檔名, "test"|"main")…], "error": None|原因, "skip_dirs": [...]}。
+    mode:"adds"=終點還在、有增行(新增行數大於 0 或二進位);"any"=有任何改動(新增、修改、刪除、改名)。改名一律看新路徑;
+    原封不動的工具副本不算(_vendored_skip 帶 paths,改動不含工具檔名就不讀工具檔);測試檔判法 _choice_is_test,版面取終點清單加改動清單的所有路徑。
+    哪一道還要再篩(選擇點不算測試檔與 choice.skip_dirs)由呼叫端照那道的口徑篩。截止時間進門就已過 → 不呼叫 git、回 error「逾時」;
+    任何例外 → error「例外 <類名>」,不往外丟。memo(選填 dict):推送判定算三格時同一個 dict 傳三次,宣告與共用材料只算一次;
+    可先放 "decl"(_unseen_decl 的結果)。"""
+    try:
+        memo = {} if memo is None else memo
+        if "decl" not in memo:
+            memo["decl"] = _unseen_decl(rr)
+        if memo["decl"] is None:
+            return None
+        if "prep" not in memo:
+            memo["prep"] = _unseen_prep(rr, rng, deadline, memo["decl"])
+        pr = memo["prep"]
+        if pr["error"]:
+            return {"files": [], "error": pr["error"], "skip_dirs": []}
+        decl, tree, vend = pr["decl"], pr["tree"], pr["vend"]
+        seen = {str(e).lower() for e in seen_exts}
+        out = []
+        for path, la, _ld, binary, _old in pr["changes"]:
+            e = _testmap_ext(path)
+            ext = "." + e if e else ""
+            if not ext or ext not in decl or ext in seen or _posix_norm(path) in vend:
+                continue
+            if mode == "adds" and (path not in tree or not (la > 0 or binary)):
+                continue
+            out.append((path, ext, "test" if _choice_is_test(path, pr["layout"]) else "main"))
+        return {"files": out, "error": None, "skip_dirs": pr["skip_dirs"]}
+    except Exception as e:
+        return {"files": [], "error": f"例外 {e.__class__.__name__[:30]}", "skip_dirs": []}
+
+
+def _unseen_choice_cell(res):
+    """選擇點那一格的口徑(〈用詞〉沒看的檔):測試檔不算、落在 choice.skip_dirs 的不算。skip_dirs 由 _unseen_prep 照選擇點同一支
+    _choice_skip_dirs_at 讀可信版本(讀不懂、讀不到就當沒設、警告丟掉:選擇點那道自己會印)。"""
+    dirs = res.get("skip_dirs") or []
+    return [f for f in res["files"] if f[2] == "main" and not (dirs and _choice_skip_hit(f[0], dirs))]
+
+
+def _unseen_exts_text(files):
+    """一組沒看的檔 → 副檔名字樣(經 _kill_esc;超過三種寫成「.cs 等 4 種」)。"""
+    exts = sorted({_kill_esc(f[1])[:12] for f in files})
+    return "、".join(exts) if len(exts) <= 3 else f"{exts[0]} 等 {len(exts)} 種"
+
+
+def _unseen_fit(full, bare):
+    """沒看提醒行超過字數上限就改用不帶副檔名的那一版(計數不會超過)。"""
+    return full if len(full) <= _UNSEEN_LINE_MAX else bare
+
+
+def _unseen_err_line(err, indent=""):
+    """算不出來那行(原因只會是共用判斷自己產生的短字)。"""
+    return f"{indent}提醒:沒看的檔算不出來({err})"
+
+
+def _unseen_choice_lines(res):
+    """choice-points 要印的沒看提醒行(清單,可能是空的)。"""
+    if res is None:
+        return []
+    if res["error"]:
+        return [_unseen_err_line(res["error"])]
+    files = _unseen_choice_cell(res)
+    if not files:
+        return []
+    tail = "正式碼,選擇點只看 Kotlin,沒看過它們"
+    return [_unseen_fit(f"提醒:這次改到 {len(files)} 支 {_unseen_exts_text(files)} {tail}", f"提醒:這次改到 {len(files)} 支{tail}")]
+
+
+def _unseen_guard_lines(res):
+    """test-guard 文字輸出要印的沒看提醒行與逐行檔名(清單,可能是空的)。"""
+    if res is None:
+        return []
+    if res["error"]:
+        return [_unseen_err_line(res["error"])]
+    if not res["files"]:
+        return []
+    full, bare = [], []
+    for kind, word in (("test", "測試檔"), ("main", "正式碼")):
+        fs = [f for f in res["files"] if f[2] == kind]
+        if fs:
+            full.append(f"{len(fs)} 支 {_unseen_exts_text(fs)} {word}")
+            bare.append(f"{len(fs)} 支{word}")
+    tail = ",作弊比對只看 Kotlin/Java,沒比過它們"
+    head = _unseen_fit(f"提醒:這次改到 {'、'.join(full)}{tail}", f"提醒:這次改到 {'、'.join(bare)}{tail}")
+    fs = res["files"]
+    more = [f"  另 {len(fs) - _UNSEEN_LIST_MAX} 支"] if len(fs) > _UNSEEN_LIST_MAX else []
+    return [head] + [f"  {_kill_esc(f[0])}({'測試檔' if f[2] == 'test' else '正式碼'})" for f in fs[:_UNSEEN_LIST_MAX]] + more
+
+
+def _unseen_lint_seen(rr, decl):
+    """宣告的程式語言裡,.lumos/lint.json 有檢查工具對應的副檔名(對應沿用 _lint_new_cmd_targets)。"""
+    cfg = _lint_load_config(rr)
+    cfg = cfg if isinstance(cfg, dict) else {}
+    return {e for e in decl if _lint_new_cmd_targets([("_" + e, None)], (), cfg)}
+
+
+def _codeloop_unseen_step(repo_root, marker_branch, marker_sha, diff_range):
+    """推送判定放行時算三格沒看的檔(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 4)→ None(沒宣告、沒有本分支自己的改動)或
+    {"cells": {"choice"|"guard"|"lint": [檔…]}, "error": None|原因}。範圍用表態與盲判共用的 _codeloop_disp_range(本分支自己的改動);
+    三格傳同一個 memo 給 _unseen_files:宣告、改動清單、終點檔案清單、工具副本只算一次,三格照各自的副檔名與口徑篩;整段共用 _UNSEEN_BUDGET。
+    新增告警閘那格讀收尾當下的 last_lint_new:None(那道沒跑)或 off 不算。任何例外只記成算不出來的文字(照 last_arch:不寫帳、不改 rc)。"""
+    deadline = time.monotonic() + _UNSEEN_BUDGET
+    try:
+        decl = _unseen_decl(repo_root)
+        if decl is None:
+            return None
+        if not marker_sha:
+            return {"cells": {}, "error": "取不到 HEAD"}
+        on_ml, rng = _codeloop_disp_range(repo_root, marker_branch, marker_sha, diff_range)
+        if on_ml:
+            return None
+        ends = _lens_range_ok(rng) if rng else None
+        if ends is None or _ZERO_SHA_RE.fullmatch(ends[0]):
+            return {"cells": {}, "error": "git 讀不到"}
+        lv = getattr(_codeloop_guard_verdict, "last_lint_new", None)
+        memo = {"decl": decl}
+        got = {"choice": _unseen_files(repo_root, rng, _KT_SIT_EXTS, "adds", deadline, memo=memo),
+               "guard": _unseen_files(repo_root, rng, _TG_SRC_EXTS, "any", deadline, memo=memo)}
+        if lv is not None and lv.get("status") != "off":
+            got["lint"] = _unseen_files(repo_root, rng, _unseen_lint_seen(repo_root, decl), "adds", deadline, memo=memo)
+        if any(r is None for r in got.values()):
+            return None
+        err = next((r["error"] for r in got.values() if r["error"]), None)
+        if err:
+            return {"cells": {}, "error": err}
+        cells = {k: r["files"] for k, r in got.items()}
+        cells["choice"] = _unseen_choice_cell(got["choice"])
+        return {"cells": cells, "error": None}
+    except Exception as e:
+        return {"cells": {}, "error": f"例外 {e.__class__.__name__[:30]}"}
+
+
+def _cl_say_unseen():
+    """放行小結的沒看提醒行(只讀 last_unseen):三格各寫各的數、某格 0 就不寫;算不出來印算不出來那行;沒有就不印。"""
+    lu = getattr(_codeloop_guard_verdict, "last_unseen", None)
+    if not lu:
+        return
+    if lu.get("error"):
+        print(_unseen_err_line(lu["error"], "  "))
+        return
+    cells = lu.get("cells") or {}
+    full = [f"{name} {len(cells[k])} 支 {_unseen_exts_text(cells[k])}" for k, name in _UNSEEN_CELLS if cells.get(k)]
+    bare = [f"{name} {len(cells[k])} 支" for k, name in _UNSEEN_CELLS if cells.get(k)]
+    if full:
+        head = "  提醒:這個分支改到、沒被看過的檔——"
+        print(_unseen_fit(head + "、".join(full), head + "、".join(bare)))
+
+
 class _CodeloopKg:
     """code-loop check 判定函式的收集模式分流(Projects/推送前一次列出全部擋下原因_計劃〈做法〉5):
     fin 是唯一的收尾;hit 是「這一道擋下」——不帶 keep_going 時回收尾後的結果(呼叫端直接回傳),帶的話記進清單、回 None(繼續下一道)。
@@ -86522,9 +86810,24 @@ class _CodeloopKg:
         self.keep_going = keep_going
         self.blocks = []        # 記下的擋下(每筆是原本會直接回傳的那個擋下 dict)
         self.tier = "unknown"   # keep_going 回傳時的 tier 一律是算出來的分級(pitfalls 沒算出來是 unknown)
+        self.on_ok = None       # 收尾掛勾:判定函式建好之後設上;fin 得出放行時呼叫一次,擋下時不叫(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 4)
+
+    def arm_unseen(self, step):
+        """設上算沒看的檔的收尾掛勾(step:不帶參數、放行時呼叫一次;由判定函式組好傳進來)。
+        ★類別本身不寫判定函式的名字★:公開精簡版的產生器(slim-gen)整個保留類別內容,寫了會把推送判定整串拉進精簡版(t_slim_gen)。"""
+        self.on_ok = step
+
+    def disarm_unseen(self):
+        """取消算沒看的檔(沒有本分支自己的改動時:沒有檔要講沒看)。設與取消都走這個類別。"""
+        self.on_ok = None
 
     def fin(self, v):
-        return _codeloop_kg_finish(v, self.blocks, self.keep_going, self.tier)
+        """唯一的收尾。所有放行早退都經過這裡,所以掛在這裡的事(沒看的檔)每條放行路徑都會算到。"""
+        out = _codeloop_kg_finish(v, self.blocks, self.keep_going, self.tier)
+        hook, self.on_ok = self.on_ok, None
+        if hook is not None and not out.get("blocked"):
+            hook()
+        return out
 
     def hit(self, v, reason_kind=None):
         """v 是擋下 dict 或 None(這一道過了)。reason_kind:收集模式下替它補上的種類(不帶旗標時原樣交回,輸出一字不變)。"""
@@ -86641,12 +86944,17 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
     _codeloop_guard_verdict.last_arch = None
     _codeloop_guard_verdict.last_security = None
     _codeloop_guard_verdict.last_e2e = None
+    _codeloop_guard_verdict.last_unseen = None
     marker_sha = at_sha or _codeloop_git_head(repo_root)
     marker_branch = branch or _codeloop_git_branch(repo_root)
     raw_range = diff_range        # 改寫全零起點之前的原值:合併提交認合進來那一側要拿它比第一個母
     merge_cache = {}
     kg = _CodeloopKg(keep_going or mech_only)  # 收集模式的分流(記下的擋下、算出來的分級);只跑兩道時一律收集
     _fin = kg.fin                 # 唯一的收尾:所有 return 都經過它(本體在 _codeloop_kg_finish)
+    # 放行時才算沒看的檔(誠實層);diff_range 取收尾當下的值(新分支首推換成真起點之後就用換過的);只跑兩道時不算、不印
+    if not mech_only:   # diff_range 在呼叫當下才讀(閉包),新分支首推換過起點也會用換過的
+        kg.arm_unseen(lambda: setattr(_codeloop_guard_verdict, "last_unseen",
+                                      _codeloop_unseen_step(repo_root, marker_branch, marker_sha, diff_range)))
 
     # 1.5 安全證據(Projects/安全主張驗收閘_計劃〈四〉):★排在所有放行早退之前★——取不到 HEAD、merge-base 等於 HEAD、
     # 算不出 merge-base、全零起點、pitfalls 失敗這五條直接放行的路上照樣判;不看 tier。沒登記痕跡回 None,輸出一字不變。
@@ -86669,6 +86977,7 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
         head_sha = _codeloop_git_head(repo_root)
         mb, _dr = _codeloop_default_range(repo_root, head_sha, "HEAD")
         if mb and mb == head_sha:
+            kg.disarm_unseen()   # 沒有本分支自己的改動:沒有檔要講沒看,不算(範圍是 None,算下去會被當成算不出來;代碼審 r1 邊界席)
             return _fin({"blocked": False, "reason": "merge-base == HEAD(無 branch diff)", "tier": "standard"})
         if not mb:
             _gate_failopen(repo_root, "code-loop", "算不出 merge-base")
@@ -87657,6 +87966,7 @@ def _cl_say_ok_extras(dv):
     if _lv:
         _cl_say_lint_guard_notes(_lv)
         _cl_say_lint_ok(_lv)
+    _cl_say_unseen()
 
 
 def _cl_say_lint_ok(_lv):
@@ -87665,7 +87975,7 @@ def _cl_say_lint_ok(_lv):
         _bits = [f"跑了 {len(_lv.get('ran') or [])} 條檢查命令"] if _lv.get("tools_ran") else []
         _g = _lv.get("guard") or {}
         if _g and not _g.get("error") and not _g.get("no_baseline"):
-            _bits.append(f"作弊比對看過改動(從 {str(_g.get('start') or '?')[:12]} 起算)")
+            _bits.append(f"作弊比對看過 Kotlin/Java 的改動(從 {str(_g.get('start') or '?')[:12]} 起算)")
         if _lv.get("waived"):
             _bits.append(f"{_lv['waived']} 條先前放行過")
         if _lv.get("report_only"):
@@ -87686,7 +87996,9 @@ def _cl_say_lint_ok(_lv):
             return
         _head = {"env-unavailable": "沒能完整檢查",
                  "not-checked": "★這次改動沒有被檢查★"}.get(_st, "沒有新增的告警")
-        print(f"  新增告警閘:{_head}({'、'.join(_bits)})")
+        # 沒檢查到的兩種改成「提醒:」開頭:推送前掛鉤放行時只轉印符合 _cl_ok_forward_re 的行,原本這兩種整行被吞掉(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 4)
+        _pre = "提醒:" if _st in ("env-unavailable", "not-checked") else ""
+        print(f"  {_pre}新增告警閘:{_head}({'、'.join(_bits)})")
 
 
 def _cl_say_lint_guard_notes(lv):
