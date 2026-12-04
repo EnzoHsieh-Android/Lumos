@@ -519,6 +519,10 @@ grep -q -- 'dest="pf_pushed_ref"' "$GRAPHCTL" 2>/dev/null && _PF_PR=1
 # (Projects/改動選擇點都要有需求守住_計劃 範圍 4 接線)
 _SG_PR=0
 grep -q -- 'dest="sg_push_remote"' "$GRAPHCTL" 2>/dev/null && grep -q -- 'dest="sg_pushed_ref"' "$GRAPHCTL" 2>/dev/null && _SG_PR=1
+# code-loop check 認得 --push-old 才傳(舊版 lumos 不認得會整道失敗):合併提交認合進來那一側拿推送前的遠端舊值比第一個母,
+# 不拿 _brange 的起點(合過主線的一般增量推送起點是主線分岔點;Projects/代碼審收尾順序_計劃 範圍 1、代碼審 r2 正確性 F1)
+_CL_PO=0
+grep -q -- 'dest="cl_push_old"' "$GRAPHCTL" 2>/dev/null && _CL_PO=1
 for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   read -r _lref _lsha _rref _rsha <<< "$_ppl"
   # 刪除遠端 ref(local_sha 全零)→ 無代碼推送,跳過
@@ -652,9 +656,11 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
     # pitfalls 沒吐 JSON(暫時失敗)就不帶 advisory:讓 check 自己算 tier 決定擋不擋(r1 外家 finder f4/否決 f3)
     _ba=(); [[ -n "$pf_json" && "$_tier_high" -eq 0 ]] && _ba=(--bound-tests-advisory)
     _kg=(); [[ "$_CL_KG" -eq 1 ]] && _kg=(--keep-going)
-    _cl_next="lumos code-loop check --diff $_brange --at-sha $_lsha --branch $(pp_q "$_rbranch")${_ba+ ${_ba[*]}}${_kg+ ${_kg[*]}}"
+    # 遠端舊值全零(新分支首推)或本機找不到時不傳,check 照舊拿 --diff 的起點
+    _po=(); [[ "$_CL_PO" -eq 1 && ! "$_rsha" =~ ^0+$ ]] && git cat-file -e "$_rsha" 2>/dev/null && _po=(--push-old "$_rsha")
+    _cl_next="lumos code-loop check --diff $_brange --at-sha $_lsha --branch $(pp_q "$_rbranch")${_po+ ${_po[*]}}${_ba+ ${_ba[*]}}${_kg+ ${_kg[*]}}"
     _cl_out="$("$PY" "$GRAPHCTL" code-loop check --diff "$_brange" --at-sha "$_lsha" --branch "$_rbranch" \
-      --repo "$REPO_ROOT" ${_fj+"${_fj[@]}"} ${_ba+"${_ba[@]}"} ${_kg+"${_kg[@]}"} 2>&1)" || cl_rc=$?
+      --repo "$REPO_ROOT" ${_po+"${_po[@]}"} ${_fj+"${_fj[@]}"} ${_ba+"${_ba[@]}"} ${_kg+"${_kg[@]}"} 2>&1)" || cl_rc=$?
     pp_stop_if_signaled "$cl_rc" "code-loop check"
     # 給掛鉤讀的那一行(--keep-going 才有):有多行取最後一行,從要印給人看的輸出裡濾掉
     _cl_bl="$(printf '%s\n' "$_cl_out" | grep '^LUMOS-BLOCKS:' | tail -n 1)"

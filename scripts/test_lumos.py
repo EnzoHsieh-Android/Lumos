@@ -160987,7 +160987,7 @@ def t_choice_kill_parallel_default_off():
 # 包裝腳本把每次被叫的參數記到 .git/fo-argv.log(在 .git 裡:不讓工作目錄多一支沒追蹤的檔);註解那行是新版旗標字樣——
 # 掛鉤讀檔找這些字樣決定帶不帶新旗標,包裝腳本沒有的話會被當成舊版 lumos。FO_PR_FAIL=1 時 push-range 失敗(回 1)。
 _FO_WRAP = ("#!/usr/bin/env python3\nimport sys, subprocess, os\n"
-            "# 新版字樣:\"--keep-going\" dest=\"pf_pushed_ref\" dest=\"sg_push_remote\" dest=\"sg_pushed_ref\" \"--security-only\"\n"
+            "# 新版字樣:\"--keep-going\" dest=\"pf_pushed_ref\" dest=\"sg_push_remote\" dest=\"sg_pushed_ref\" \"--security-only\" dest=\"cl_push_old\"\n"
             "_log = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.git', 'fo-argv.log')\n"
             "with open(_log, 'a', encoding='utf-8') as _fh:\n    _fh.write(' '.join(sys.argv[1:]) + '\\n')\n"
             "if len(sys.argv) > 1 and sys.argv[1] == 'push-range' and os.environ.get('FO_PR_FAIL'):\n"
@@ -161095,7 +161095,51 @@ def t_prepush_incremental_range_unchanged():
     rngs = _fo_cl_ranges(_fo_log(d))
     check("②push-range 失敗:退回 遠端舊值..頂端、講一句、不印它的錯誤文字",
           rngs == [f"{o1}..{tip}"] and "推送範圍的起點沒算出來" in out and "沒有「push-range」這個指令" not in out, f"{rngs} {out[-600:]}")
+    # ③遠端舊值本機找得到:code-loop check 另收 --push-old <遠端舊值>(合併提交認合進來那一側比第一個母用;代碼審 r2 正確性 F1)
+    _fo_hook(d, f"refs/heads/feat {tip} refs/heads/feat {o1}\n")
+    cl = [ln.split() for ln in _fo_log(d) if ln.startswith("code-loop check") and "--security-only" not in ln]
+    check("③增量推送:code-loop check 帶 --push-old <遠端舊值>", len(cl) == 1 and "--push-old" in cl[0] and cl[0][cl[0].index("--push-old") + 1] == o1,
+          str(cl)[:400])
     print("  ✓ t_prepush_incremental_range_unchanged")
+
+
+def t_codeloop_check_push_old_merge_side():
+    """[代碼審收尾順序 r2 正確性 F1] git-flow 形狀:feature 從 develop 分出、合過最新的 main,develop --no-ff 合進 feature 再推 develop。
+    推送範圍起點改問 push-range 後是主線分岔點,不是推送前的 develop(第一個母);code-loop check 帶 --push-old <遠端舊值> 時,
+    合併提交認合進來那一側改拿遠端舊值比第一個母,不再講「第一個母不是推送範圍起點」;不帶照舊(對照)。
+    判準來源:Projects/代碼審收尾順序_計劃〈做法〉6「合併提交認合進來那一側的路照舊」。翻紅釘:不收 --push-old 或照舊拿範圍起點比 → ①紅。"""
+    print("t_codeloop_check_push_old_merge_side")
+    import json as _j
+    d = Path(tempfile.mkdtemp(prefix="gctl-fo-gf-"))
+    bare = Path(tempfile.mkdtemp(prefix="gctl-fo-gf-bare-"))
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], capture_output=True)
+    def g(*a):
+        return subprocess.run(["git", "-C", str(d), *a], capture_output=True, text=True)
+    g("init", "-q", "-b", "main"); g("config", "user.email", "t@t.t"); g("config", "user.name", "t")
+    (d / "README.md").write_text("init\n"); g("add", "-A"); g("commit", "-qm", "c0")
+    g("remote", "add", "origin", str(bare)); g("push", "-q", "--no-verify", "origin", "main")
+    g("checkout", "-qb", "develop"); (d / "d.md").write_text("d\n"); g("add", "-A"); g("commit", "-qm", "d1")
+    g("push", "-q", "--no-verify", "origin", "develop")
+    g("checkout", "-qb", "feature"); (d / "app.py").write_text(_FP_HIGH); g("add", "-A"); g("commit", "-qm", "f1 high")
+    g("checkout", "-q", "main"); (d / "m.md").write_text("m\n"); g("add", "-A"); g("commit", "-qm", "m1")
+    g("push", "-q", "--no-verify", "origin", "main")
+    g("checkout", "-q", "feature"); g("merge", "-q", "--no-edit", "main")
+    g("checkout", "-q", "develop"); g("merge", "-q", "--no-ff", "--no-edit", "feature")
+    g("fetch", "-q", "origin"); g("remote", "set-head", "origin", "main")
+    old, t = _fo_rev(g, "origin/develop"), _fo_rev(g)
+    pr = subprocess.run([sys.executable, GRAPHCTL, "push-range", "--diff", f"{old}..{t}", "--push-remote", "origin",
+                         "--pushed-ref", "refs/heads/develop", "--repo", str(d)], capture_output=True, text=True).stdout.strip()
+    check("前置:push-range 起點是主線分岔點、不是遠端舊值", pr.endswith(f"..{t}") and not pr.startswith(old), pr)
+    def run(*extra):
+        r = subprocess.run([sys.executable, GRAPHCTL, "code-loop", "check", "--json", "--diff", pr, "--at-sha", t, "--branch", "develop",
+                            *extra, "--repo", str(d)], capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+    rc, out = run("--push-old", old)
+    check("①帶 --push-old:合進來那一側拿遠端舊值比第一個母,不講第一個母不是推送範圍起點", rc in (0, 1) and "不是推送範圍起點" not in out
+          and "unrecognized arguments" not in out, out[-900:])
+    rc, out = run()
+    check("②對照:不帶 --push-old 照舊拿範圍起點比(講第一個母不是推送範圍起點)", "不是推送範圍起點" in out, out[-900:])
+    print("  ✓ t_codeloop_check_push_old_merge_side")
 
 
 def t_prepush_incremental_main_merge_start():
@@ -161265,6 +161309,14 @@ def t_codeloop_check_local_range_matches_push():
     tip = _fo_rev(g)
     got = m._codeloop_default_range(d, tip, "HEAD")
     check("⑦頂端已在主線上:起點是頂端、範圍 None、說明講已在主線", got[0] == tip and got[1] is None and "已在主線" in (got[2] or ""), str(got))
+    # ⑧起點判不了(git 查詢失敗或逾時):起點 None、範圍 None,走 fail-open,不把「判不了」的標記當成提交寫進範圍(代碼審 r2 邊界 F1)
+    real = m._push_range_start
+    m._push_range_start = lambda *a, **k: (m._PUSH_START_UNKNOWN, "測試:git 失敗")
+    try:
+        got = m._codeloop_default_range(d, tip, "HEAD")
+    finally:
+        m._push_range_start = real
+    check("⑧起點判不了:回 (None, None, 原因),不寫進範圍", got[0] is None and got[1] is None and got[2] == "測試:git 失敗", str(got))
     print("  ✓ t_codeloop_check_local_range_matches_push")
 
 

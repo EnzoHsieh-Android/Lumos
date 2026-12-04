@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-04
-updated: 2026-12-04
+updated: 2026-12-05
 self_audit: gpt-5.6-sol/2026-10-03
 about_code_stamp: batch-2026-08-23/2026-08-23/a57f70871fa9
 tags:
@@ -114,6 +114,7 @@ summary: |-
   WHY:合併提交認合進來那一側時,推送範圍起點是空樹或全零(遠端還沒有這個分支)而目標是兩個母的合併提交,不認的原因接一句為什麼與 --carry --branch <原分支> 的做法;_merge_side_start 回傳不改,不是合併提交照舊不講 [出處:Projects/代碼審收尾順序_計劃 範圍 7] [因:2026-12-03 實驗 T26:main 首推時合併側不適用卻沒講,人看不出要帶原分支的表態] [test:t_merge_side_first_push_says_why]
   WHY:合約候選(還沒標成合約行,代碼審驗兌現後照 guard scaffold、bind、audit 再升):code-loop check 與 code-loop blind-judge --template 不帶範圍時共用 _codeloop_default_range;本機的遠端舊值不讀上游設定 [出處:governance/review-reports/design-代碼審收尾順序/contract-candidates.md 第 2、3 條] [因:分家就出現 check 要盲判票、樣板算不出範圍的死鎖;讀上游會在最常見的從 origin/main 開分支形狀算錯起點] [test:t_blind_judge_default_range_matches_check] [test:t_codeloop_check_local_range_matches_push]
   WHY:lint-new --diff 沒宣告檢查工具(狀態 no-config)退出碼照舊 0,但多印一句「退出碼 0 在這裡是刻意不查、沒有任何類別被機器檢查,派審時要在派工詞寫明」;代碼審手冊步驟 1 同步寫明沒宣告時比照 rc3 在派工詞寫明、不套用「類別席位不報」 [出處:[[Issues/沒宣告檢查工具時新增告警閘回成功碼]]] [因:rc0 跟檢查過且乾淨同一碼,編排者照手冊 rc0 才派差點沒在派工詞寫明沒有類別被機器檢查] [不選:沒宣告改回非零退出碼(沒宣告=刻意不查是寫完當下自動檢查計劃的既有決定,改了會讓沒接 linter 的消費專案推送行為變)] [test:t_lint_new_no_config_says_nothing_machine_checked,t_code_loop_skill_says_how_to_handle_no_config]
+  WHY:code-loop check 收選填 --push-old <遠端舊值>,只給合併提交認合進來那一側比「第一個母=推送前的現況」用;推送前掛鉤在 lumos 認得這個旗標、遠端舊值不是全零而且本機找得到時才傳,其他會擋的步驟照舊用 push-range 的範圍 [出處:governance/review-reports/code-代碼審收尾順序/r2-intake.md G5] [因:範圍起點改問 push-range 後,合過主線的一般增量推送起點是主線分岔點,git-flow 推 develop 時合併側被誤擋(代碼審 r2 正確性實跑)] [不選:從遠端追蹤 ref 猜推送前的現況(可能沒 fetch)] [test:t_codeloop_check_push_old_merge_side] [test:t_prepush_incremental_range_unchanged]
 decisions:
   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
     id: d1

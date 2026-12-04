@@ -78597,6 +78597,21 @@ def _merge_side_start(repo_root, marker_sha, raw_range):
     return start, None
 
 
+def _codeloop_merge_range(repo_root, raw_range, push_old):
+    """合併提交認合進來那一側比第一個母用的範圍 → 範圍字串。push_old(推送前掛鉤傳的遠端舊值,code-loop check --push-old)
+    不是全零、本機解得出時回 <遠端舊值>..<原範圍終點>;否則照舊回原範圍。
+    為什麼:推送範圍起點改問 push-range 之後(Projects/代碼審收尾順序_計劃 範圍 1),合過主線的一般增量推送起點是主線分岔點,
+    不是推送前的現況;「第一個母=推送前的現況」這條要拿遠端舊值比,不然 git-flow 那種 develop 合進合過 main 的 feature 會不認(代碼審 r2 正確性 F1)。
+    新分支首推(全零)與遠端舊值本機找不到時掛鉤不傳,照舊用原範圍。"""
+    if not push_old or _ZERO_SHA_RE.fullmatch(push_old):
+        return raw_range
+    rg = _lens_range_ok(raw_range) if raw_range else None
+    old = _lens_full_sha(repo_root, push_old)
+    if rg is None or old is None:
+        return raw_range
+    return f"{old}..{rg[1]}"
+
+
 def _merge_side_from_empty(raw_range):
     """原始推送範圍的起點是空樹或全零(新分支首推)嗎。"""
     rg = _lens_range_ok(raw_range) if raw_range else None
@@ -86823,7 +86838,7 @@ def _codeloop_pitfalls_tier(repo_root, diff_range):
 
 
 def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None, skip_bound=False, skip_note="", payload=None, bound_advisory=False,
-                            keep_going=False, mech_only=False):
+                            keep_going=False, mech_only=False, push_old=None):
     """判定式:tier=high(pitfalls --diff <range> --no-lint --json)
     AND 無有效 pass/skip 留痕 → blocked=True。
     keep_going(code-loop check --keep-going,Projects/推送前一次列出全部擋下原因_計劃〈做法〉5):六道判定(安全證據、Android 端到端驗收、合約測試、表態、新增告警、
@@ -86851,6 +86866,7 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
     marker_sha = at_sha or _codeloop_git_head(repo_root)
     marker_branch = branch or _codeloop_git_branch(repo_root)
     raw_range = diff_range        # 改寫全零起點之前的原值:合併提交認合進來那一側要拿它比第一個母
+    merge_range = _codeloop_merge_range(repo_root, raw_range, push_old)   # 認合進來那一側用的那一份(--push-old 給了換成遠端舊值起算)
     merge_cache = {}
     kg = _CodeloopKg(keep_going or mech_only)  # 收集模式的分流(記下的擋下、算出來的分級);只跑兩道時一律收集
     _fin = kg.fin                 # 唯一的收尾:所有 return 都經過它(本體在 _codeloop_kg_finish)
@@ -86970,7 +86986,7 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
         # at_sha 沒給(本機直接叫 check)→ 用 HEAD 當 at_sha,錨點一樣對樹驗(未提交的改動不算證據;r3 邊界席 B5)
         dv = _dispositions_verdict(repo_root, disp_data, marker_sha, marker_branch, marker_sha, tier,
                                    deadline=_time.monotonic() + _DISP_BUDGET, diff_range=disp_range,
-                                   merge_side=lambda: _codeloop_merge_side_lookup(repo_root, marker_sha, raw_range,
+                                   merge_side=lambda: _codeloop_merge_side_lookup(repo_root, marker_sha, merge_range,
                                                                                   ("dispositions",), merge_cache),
                                    merge_ledger=lambda: _merge_side_ledger_cached(merge_cache))
         dv["range"] = disp_range
@@ -87028,10 +87044,10 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
                       f"tier=high 且留痕 sha 過時(留痕={rec_sha[:8]} 目標={marker_sha[:8]};非純簿記增量)")
         else:
             reason = f"tier=high 且留痕狀態無效({rec_status!r})"
-        return _fin(_codeloop_review_block(repo_root, marker_sha, raw_range, merge_cache, tier, reason))
+        return _fin(_codeloop_review_block(repo_root, marker_sha, merge_range, merge_cache, tier, reason))
 
     # 5. 無留痕
-    return _fin(_codeloop_review_block(repo_root, marker_sha, raw_range, merge_cache, tier,
+    return _fin(_codeloop_review_block(repo_root, marker_sha, merge_range, merge_cache, tier,
                                        "tier=high 且無留痕(尚未跑 code-loop pass/skip)"))
 
 
@@ -87530,7 +87546,7 @@ def _cmd_codeloop_recall_miss(repo_root, branch, head_sha, ts, qid, note):
 
 
 def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, at_sha=None, marker_branch=None, skip_bound=False, from_json=None, disp_file=None, qid=None, bound_advisory=False,
-                  keep_going=False, loop=None, bj_file=None, bj_template=False, bj_mode=None, bj_arbiter=False, bj_part=1):
+                  keep_going=False, loop=None, push_old=None, bj_file=None, bj_template=False, bj_mode=None, bj_arbiter=False, bj_part=1):
     """code-loop 留痕讀寫。
     pass  → status=passed(綁 HEAD sha);有審查帳時要帶 --loop,寫入前驗凍結判定(_codeloop_pass_verify),沒過回 rc2;
     skip  → status=skipped(綁 HEAD sha,留逃生痕);
@@ -87612,7 +87628,7 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
                                           at_sha=at_sha, branch=marker_branch,
                                           skip_bound=skip_bound, skip_note=note or "",
                                           payload=_impact_payload_read(from_json) if from_json else None,
-                                          bound_advisory=bound_advisory, keep_going=keep_going)
+                                          bound_advisory=bound_advisory, keep_going=keep_going, push_old=push_old)
         bt = getattr(_codeloop_guard_verdict, "last_bound", None)
         if bt is not None and "bound_tests" not in verdict:
             verdict["bound_tests"] = bt
@@ -90014,6 +90030,8 @@ def main():
                               help="留痕比對綁此 sha(hook 傳被推送 ref 的 local_sha;預設讀 checkout HEAD)")
             _clp.add_argument("--branch", dest="cl_branch", default=None,
                               help="留痕比對綁此 branch(hook 傳 remote_ref 分支名;預設讀 checkout branch)")
+            _clp.add_argument("--push-old", dest="cl_push_old", default=None, metavar="sha",
+                              help="推送前的遠端舊值(推送前掛鉤在本機找得到時傳):合併提交認合進來那一側拿它比第一個母,不拿 --diff 的起點")
             _clp.add_argument("--skip-bound-tests", dest="cl_skip_bound", action="store_true",
                               help="不真跑受波及合約的測試(要配 --note 理由;進治理帳被統計;CI 用環境變數 LUMOS_SKIP_BOUND_TESTS=1)")
             _clp.add_argument("--note", default="", help="--skip-bound-tests 的理由")
@@ -90302,6 +90320,7 @@ def main():
                              from_json=getattr(args, "cl_from_json", None),
                              bound_advisory=getattr(args, "cl_bound_advisory", False),
                              keep_going=getattr(args, "cl_keep_going", False),
+                             push_old=getattr(args, "cl_push_old", None),
                              loop=getattr(args, "cl_loop", None),
                              bj_file=getattr(args, "cl_bj_file", None),
                              bj_template=getattr(args, "cl_bj_template", False),
