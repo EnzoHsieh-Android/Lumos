@@ -161186,6 +161186,15 @@ def t_codeloop_check_local_range_matches_push():
     loc, push = _fo_local(m, d), _fo_push_range(d, zero, tip, "main")
     check("③在主線上、遠端沒有主線:本機與推送都從空樹算", loc == f"{empty}..HEAD" and push == f"{empty}..{tip}", f"local={loc} push={push}")
     r = subprocess.run([sys.executable, GRAPHCTL, "code-loop", "check", "--repo", str(d)], capture_output=True, text=True)
+    # ③b SHA-256 repo 同形狀:空樹起點要是這個 repo 的空樹(不是 SHA-1 那個;編排者首輪自我變異:不換成 repo 的空樹,上面照綠)
+    d256 = Path(tempfile.mkdtemp(prefix="gctl-fo-256-"))
+    def g256(*a):
+        return subprocess.run(["git", "-C", str(d256), *a], capture_output=True, text=True)
+    g256("init", "-q", "-b", "main", "--object-format=sha256"); g256("config", "user.email", "t@t.t"); g256("config", "user.name", "t")
+    (d256 / "a.md").write_text("a\n"); g256("add", "a.md"); g256("commit", "-qm", "c1")
+    e256 = g256("hash-object", "-t", "tree", "/dev/null").stdout.strip()
+    loc256 = _fo_local(m, d256)
+    check("③b SHA-256 repo 在主線上、沒有遠端:從這個 repo 的空樹算", len(e256) == 64 and loc256 == f"{e256}..HEAD", f"local={loc256} e256={e256}")
     check("③本機 check 不再印「merge-base == HEAD」放行", "merge-base == HEAD" not in r.stdout + r.stderr, (r.stdout + r.stderr)[-400:])
     # ④上游設成 origin/main 的功能分支(沒推過),主線之後前進
     d, g = _fp_repo()
@@ -161203,6 +161212,13 @@ def t_codeloop_check_local_range_matches_push():
     check("④前置:f 的上游真的是 origin/main", up == "refs/remotes/origin/main", up)
     check("④上游是 origin/main:本機與推送起點都是分岔點,不是主線頂端", loc == f"{m0}..HEAD" and push == f"{m0}..{f1}",
           f"local={loc} push={push} m0={m0[:8]} m1={m1[:8]}")
+    # ④b 同一形狀再設 push.default=upstream:f@{push} 解成 refs/remotes/origin/main(不是同名分支)→ 不拿它當舊值,起點照舊是分岔點
+    # (〈用詞〉本機的遠端舊值「解成同名遠端追蹤分支時才用」;編排者首輪自我變異:拿掉同名比對,上面照綠)
+    g("config", "push.default", "upstream")
+    pu = g("rev-parse", "--symbolic-full-name", "f@{push}").stdout.strip()
+    loc = _fo_local(m, d)
+    check("④b前置:push.default=upstream 時 f@{push} 是 origin/main", pu == "refs/remotes/origin/main", pu)
+    check("④b @{push} 指到別的分支:不拿它當舊值,起點照舊是分岔點", loc == f"{m0}..HEAD", f"local={loc} m0={m0[:8]} m1={m1[:8]}")
     # ⑤沒設上游、遠端有同名分支
     d, g = _fp_repo()
     g("checkout", "-qb", "f")
@@ -161215,6 +161231,23 @@ def t_codeloop_check_local_range_matches_push():
     loc, push = _fo_local(m, d), _fo_push_range(d, o1, f2, "f")
     check("⑤前置:沒設上游", up.returncode != 0, up.stdout)
     check("⑤沒設上游、遠端有 origin/f:本機與推送起點都是遠端舊值", loc == f"{o1}..HEAD" and push == f"{o1}..{f2}", f"local={loc} push={push} o1={o1[:8]}")
+    # ⑤b 推送目標設成另一個遠端(branch.f.pushRemote=fork,fork 上有 f、origin 上沒有):舊值取 f@{push}(fork/f),不是預設遠端的同名分支
+    # (〈用詞〉先看 @{push};編排者首輪自我變異:不讀 @{push},上面 ①–⑥ 照綠)
+    d, g = _fp_repo()
+    m0 = _fo_rev(g)
+    fork = Path(tempfile.mkdtemp(prefix="gctl-fo-fork-"))
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(fork)], capture_output=True)
+    g("remote", "add", "fork", str(fork))
+    g("checkout", "-qb", "f")
+    (d / "notes.md").write_text("x\n"); g("add", "notes.md"); g("commit", "-qm", "f1")
+    g("push", "-q", "--no-verify", "fork", "f"); g("fetch", "-q", "fork")
+    g("config", "branch.f.pushRemote", "fork"); g("config", "push.default", "current")
+    o1 = _fo_rev(g)
+    (d / "n2.md").write_text("y\n"); g("add", "n2.md"); g("commit", "-qm", "f2")
+    pu = g("rev-parse", "--symbolic-full-name", "f@{push}").stdout.strip()
+    loc = _fo_local(m, d)
+    check("⑤b前置:f@{push} 是 fork/f", pu == "refs/remotes/fork/f", pu)
+    check("⑤b pushRemote 指 fork:本機起點是 fork/f(推送目標的舊值),不是主線分岔點", loc == f"{o1}..HEAD", f"local={loc} o1={o1[:8]} m0={m0[:8]}")
     # ⑥本機 main 比遠端多一個已合進分支的提交(本機主線領先):本機照舊以本機 main 當候選
     d, g = _fp_repo()
     g("checkout", "-q", "main")
@@ -161225,6 +161258,13 @@ def t_codeloop_check_local_range_matches_push():
     g("merge", "-q", "--no-edit", "main")
     loc = _fo_local(m, d)
     check("⑥本機 main 領先遠端:本機起點是本機 main", loc == f"{lm}..HEAD", f"local={loc} lm={lm[:8]}")
+    # ⑦功能分支頂端已在主線上(剛開、沒有自己的提交):照「頂端已在主線上」放行——起點當成頂端、附說明,不是 fail-open 的「起點 None」
+    # (計劃〈做法〉2;編排者首輪自我變異:回 None 改走 fail-open,上面 ①–⑥ 照綠)
+    d, g = _fp_repo()
+    g("checkout", "-qb", "f")
+    tip = _fo_rev(g)
+    got = m._codeloop_default_range(d, tip, "HEAD")
+    check("⑦頂端已在主線上:起點是頂端、範圍 None、說明講已在主線", got[0] == tip and got[1] is None and "已在主線" in (got[2] or ""), str(got))
     print("  ✓ t_codeloop_check_local_range_matches_push")
 
 
@@ -161369,6 +161409,11 @@ def t_finish_order_hint_printers():
     out = r.stdout + r.stderr
     check("⑥code-loop pass 因表態過期擋下:含收尾順序、你在第 6 步", r.returncode == 2 and "表態記錄過期" in out and "收尾順序" in out
           and "你在第 6 步" in out, out[-800:])
+    # ⑦對照:從沒表態(缺表態、不是過期)擋下 → 不印收尾順序(計劃範圍 2 只在過期時印;編排者首輪自我變異:過期判定恆真,上面照綠)
+    d, g = _fo_high_repo()
+    r = subprocess.run([sys.executable, GRAPHCTL, "code-loop", "check", "--diff", "main..HEAD", "--repo", str(d)], capture_output=True, text=True)
+    out = r.stdout + r.stderr
+    check("⑦從沒表態擋下:不是過期、不印收尾順序", r.returncode == 1 and "表態" in out and "表態記錄過期" not in out and "收尾順序" not in out, out[-800:])
     print("  ✓ t_finish_order_hint_printers")
 
 
@@ -161409,6 +161454,12 @@ def t_record_expired_names_files():
     g("add", "-A"); g("commit", "-qm", "py in bookkeeping dir")
     ok, why, _u = m._codeloop_record_valid_ex(d, rec, _fo_rev(g))
     check("③簿記資料夾裡的程式檔照列", not ok and "governance/review-reports/x/run.py" in why, why)
+    # ③b 檔名帶控制字元(ESC)→ 原因句跳脫成看得見的寫法、不把控制碼原樣印出(編排者首輪自我變異:拿掉 _kill_esc,上面照綠)
+    g("checkout", "-q", "-b", "esc", rec)
+    (d / "e\x1bx.py").write_text("z = 3\n")
+    g("add", "-A"); g("commit", "-qm", "esc name")
+    ok, why, _u = m._codeloop_record_valid_ex(d, rec, _fo_rev(g))
+    check("③b 檔名帶 ESC:原因句不含原始控制碼、改印 \\u001b", not ok and "\x1b" not in why and "\\u001b" in why, repr(why))
     g("checkout", "-q", "-b", "sq", rec)
     (d / "s1.md").write_text("1\n"); g("add", "-A"); g("commit", "-qm", "s1")
     rec2 = _fo_rev(g)
@@ -161548,6 +161599,11 @@ def t_kt_sit_carry_clears_unknown_where():
     check("③平移後 77 落在新段 52-72 之外:清空、note 要重填", r.get("evidence") == "" and "重填" in str(r.get("note") or ""), str(r))
     r = carry("a.kt:30-70", "a.kt:55")
     check("④對照:材料起點差 12、平移後 67 在新段內 → 平移、不加 note", r.get("evidence") == "a.kt:67" and "note" not in r, str(r))
+    seg = {"seg": "s1", "where": "a.kt:40-60", "material": "a.kt:30-70",
+           "rows": {"D-1": {"applies": True, "variant": "main", "evidence": "a.kt:55", "note": "上一輪要重填的註記"}}}
+    r = m._kt_sit_template("q", segs, {"status": "satisfied", "segments": [seg]})["segments"][0]["rows"]["D-1"]
+    check("④b 舊答案帶著上一輪的 note、這次平移成功 → 不留舊 note(編排者首輪自我變異:不清 note,上面照綠)",
+          r.get("evidence") == "a.kt:67" and "note" not in r, str(r))
     ent = m._kt_sit_template("q", segs)
     check("⑤樣板每段多寫 material(檔:起-訖)", ent["segments"][0].get("material") == "a.kt:42-82", str(ent["segments"][0]))
     print("  ✓ t_kt_sit_carry_clears_unknown_where")
@@ -161582,6 +161638,10 @@ def t_fix_check_test_only_hint():
     _fc_record(root, base, [_fc_group(cat="test-gap", at="tests/test_x.py:t_clamp_cap")])
     out = _fc_check(root, v).stdout
     check("②照提示改 at 指測試檔:不再報沒有改動", "沒有改動" not in out, out[-900:])
+    # ③對照:改到的檔裡沒有測試檔 → 不接提示(計劃範圍 5「改到的檔裡有測試檔才接」;編排者首輪自我變異:判法恆真,上面照綠)
+    m = _load_lumos_inproc()
+    check("③改到的檔沒有測試檔 → 不算;有 tests/test_x.py → 算", m._fix_changed_tests(str(root), ["prod.py", "README.md"], {}) is False
+          and m._fix_changed_tests(str(root), ["tests/test_x.py"], {}) is True, "")
     print("  ✓ t_fix_check_test_only_hint")
 
 
@@ -161681,6 +161741,11 @@ def t_blind_judge_follows_carried_branch():
     evs = [e for e in _sit_gov_events(root) if e.get("kind") == "dispositions" and e.get("branch") == "main"]
     rec = ((evs[-1].get("dispositions") or {}).get("kt-situation") or {}) if evs else {}
     check("②寫帳記下 carried_from", wr.returncode == 0 and rec.get("carried_from") == "feat/sit", f"{wr.stderr[-300:]} {rec.get('carried_from')}")
+    # ②b 在 main 上再 --carry(來源就是寫入分支):舊紀錄的 carried_from 照帶進樣板,不因再 carry 一次而消失
+    # (計劃〈做法〉6;編排者首輪自我變異:不沿用舊 carried_from,上面照綠)
+    tpl2, t2 = _fo_sit_template(root, cat, "HEAD~1..HEAD", "--carry")
+    check("②b 在 main 上再 carry:樣板照帶 carried_from: feat/sit", (tpl2.get("kt-situation") or {}).get("carried_from") == "feat/sit",
+          f"{(tpl2.get('kt-situation') or {}).get('carried_from')} {t2.stderr[-300:]}")
     c = _sit_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", mm, "--branch", "main", "--repo", str(root)], cat)
     out = c.stdout + c.stderr
     miss = out.split("缺第一盲判", 1)[-1].split("——", 1)[0] if "缺第一盲判" in out else ""
@@ -161695,6 +161760,29 @@ def t_blind_judge_follows_carried_branch():
     c = _sit_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", mm, "--branch", "main", "--repo", str(root)], cat)
     out = c.stdout + c.stderr
     check("④功能分支兩段都判了:main 不擋缺盲判", wr.returncode == 0 and "缺第一盲判" not in out and c.returncode == 0, f"{wr.stderr[-300:]} {out[-900:]}")
+    # ⑥後備只補「目標分支整段沒有票」的段(計劃範圍 4):目標分支自己有票的段不被後備分支的票蓋掉、也不混進後備的仲裁票
+    # (編排者首輪自我變異:把「整段沒有票才補」改成一律補,上面 ①–⑤ 照綠)
+    import shutil as _sh
+    m = _load_lumos_inproc()
+    sa, sb = _bjt_seg("a"), _bjt_seg("b")
+    lroot = _bjt_ledger([_bjt_line(branch="main", role="first", written_at="w1", blind_judge=_bjt_judg(sa, reason="main-own")),
+                         _bjt_line(branch="feat/sit", role="first", written_at="w2", blind_judge=_bjt_judg(sa, reason="feat-a")),
+                         _bjt_line(branch="feat/sit", role="arbiter", written_at="w3", blind_judge=_bjt_judg(sa, reason="feat-arb")),
+                         _bjt_line(branch="feat/sit", role="first", written_at="w4", blind_judge=_bjt_judg(sb, reason="feat-b"))])
+    got = m._kt_bj_read(lroot, "main", fallback="feat/sit")
+    cell_a = ((got.get(sa) or {}).get("D-1") or {})
+    cell_b = ((got.get(sb) or {}).get("D-1") or {})
+    check("⑥目標分支自己有票的段照用自己的票、不混後備的仲裁;整段沒票的段才用後備的票",
+          (cell_a.get("first") or {}).get("reason") == "main-own" and "arbiter" not in cell_a
+          and (cell_b.get("first") or {}).get("reason") == "feat-b", str(got)[:400])
+    _sh.rmtree(lroot, ignore_errors=True)
+    # ⑦carried_from 寫成寫入分支自己:照寫、紀錄裡不留這一欄(計劃範圍 4「跟寫入分支不同才記進紀錄」;編排者首輪自我變異:不拿掉,上面照綠)
+    same = _sit_fill_others(dict(tpl))
+    same["kt-situation"] = dict(same["kt-situation"], carried_from="main")
+    wr = _fo_bj_write_main(root, cat, same)
+    evs = [e for e in _sit_gov_events(root) if e.get("kind") == "dispositions" and e.get("branch") == "main"]
+    rec = ((evs[-1].get("dispositions") or {}).get("kt-situation") or {}) if evs else {}
+    check("⑦carried_from 等於寫入分支:rc0、紀錄不留 carried_from", wr.returncode == 0 and "carried_from" not in rec, f"{wr.stderr[-300:]} {rec.get('carried_from')}")
     print("  ✓ t_blind_judge_follows_carried_branch")
 
 
