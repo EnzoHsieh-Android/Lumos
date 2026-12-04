@@ -43960,10 +43960,6 @@ def _strip_string_literals(code):
     print("…open(…") 這種訊息文字不算資源風險(#7)。單行粗剝,跨行字串不處理(剝不掉就照掃,寧誤傷不漏)。"""
     return _PITFALL_STRLIT_RE.sub('""', code)
 
-# 簿記檔白名單(單一源,兩個消費者:pitfalls --diff 掃描排除 + code-loop 留痕失效豁免)。
-# 兩處分開寫過會漂移;pitfalls 這端 2026-08-11 才補上——治理帳裡記的 skip 理由本身在
-# 描述「命中 open(...)」,被當代碼掃就再次命中 → 再 skip → 再寫一行理由……自我餵食,
-# 實測誤觸發 9 次。這些檔是紀錄不是要合入的碼。
 # 代碼審收尾的順序(Projects/代碼審收尾順序_計劃 範圍 2):單一來源。放行、回頭重讀產項目檔與擋下、表態過期、code-loop pass 因過期擋下
 # 五處印它(_finish_order_hint),兩份手冊(lumos-code-loop SKILL 與 lumos-project-notes 06)的〈收尾順序〉節逐條照抄短句,
 # t_finish_order_docs_match 從這裡讀、比對兩份手冊同順序出現。過期規則本身不放寬(放行檔與筆記照舊讓表態與留痕過期)。
@@ -43987,6 +43983,10 @@ def _finish_order_hint(step):
             "第 ⑤ 步折入改了非簿記檔、或要再壓提交,回第 ③ 步;第 ⑦ 步只提交簿記檔,不讓前面重來")
 
 
+# 簿記檔白名單(單一源,兩個消費者:pitfalls --diff 掃描排除 + code-loop 留痕失效豁免)。
+# 兩處分開寫過會漂移;pitfalls 這端 2026-08-11 才補上——治理帳裡記的 skip 理由本身在
+# 描述「命中 open(...)」,被當代碼掃就再次命中 → 再 skip → 再寫一行理由……自我餵食,
+# 實測誤觸發 9 次。這些檔是紀錄不是要合入的碼。
 _TEST_DURATIONS_REL = "governance/test-durations.json"   # 分片用的測試耗時表:資料,表錯只會分得不平均、不會漏跑(推送與CI提速)
 _BOOKKEEPING_FILES = (_TEST_DURATIONS_REL, "docs/.governance-log.jsonl", "docs/.usage-log.jsonl",
                       # 本機帳(被忽略)萬一被 git add -A 提交,也只是簿記、不讓代碼審留痕失效(治理帳例行紀錄分流_計劃)
@@ -76968,7 +76968,8 @@ def _codeloop_pass_mech(repo_root, head_sha, branch):
     dv = v.get("dispositions") or getattr(_codeloop_guard_verdict, "last_dispositions", None)
     for b in blocks:
         _cl_say_block(b.get("reason_kind"), b.get("reason", ""), v, dv, branch, head_sha, None, None, None)
-    print("代碼審還不能記通過:新增告警與表態兩道要先過(跟推送前同一份判定;範圍是跟主線的分岔點到 HEAD)。", file=sys.stderr)
+    print("代碼審還不能記通過:新增告警與表態兩道要先過(跟推送前同一份判定;範圍跟推送前同一個起點——還沒推過的分支是跟主線的分岔點,"
+          "推過的是遠端那一版,合過主線是分岔點——到 HEAD)。", file=sys.stderr)
     if _disp_expired(dv):
         print(_finish_order_hint(6), file=sys.stderr)
     print("  照上面修好、放行或補表態之後,提交再重跑:", file=sys.stderr)
@@ -79861,6 +79862,12 @@ def _cmd_codeloop_blind_judge(repo_root, branch, at_sha, diff_range, res_file=No
         return 2
     cells = _kt_bj_read(repo_root, branch)
     if template:
+        # 樣板跟 check 讀同一份票:表態的情境題帶 carried_from 時,目標分支整段沒票的段讀來源分支的票(Projects/代碼審收尾順序_計劃 範圍 4;
+        # 代碼審 r1 正確性 F2:原本樣板只讀目標分支,--missing 叫人重判 check 已經認了的段)。寫入路徑照舊只看目標分支自己的格
+        _rec = _codeloop_read_dispositions(repo_root, branch)
+        _cf = (((_rec or {}).get("dispositions") or {}).get(_KT_SIT_QID) or {}).get("carried_from")
+        if isinstance(_cf, str) and _cf:
+            cells = _kt_bj_read(repo_root, branch, fallback=_cf)
         return _cmd_codeloop_bj_template(repo_root, branch, at_sha, segs, cells, mode, part, rng=rng)
     if not res_file:
         print("擋下:要給盲判結果檔,或用 --template 印材料", file=sys.stderr)
@@ -86693,7 +86700,7 @@ def _codeloop_default_range(repo_root, tip_sha, tip_ref):
     分離 HEAD、或版本不是 HEAD,照舊 _codeloop_default_base。"""
     head = _codeloop_git_head(repo_root)
     branch = _codeloop_git_branch(repo_root) if head and tip_sha == head else None
-    if not branch or branch == "HEAD" or (tip_ref != "HEAD" and tip_sha != head):
+    if not branch or branch == "HEAD":   # 版本不是 HEAD 時上面 branch 就是 None(代碼審 r1 正確性 F4:原本多一個恆假子句)
         mb = _codeloop_default_base(repo_root)
         return mb, (f"{mb}..{tip_ref}" if mb and mb != tip_sha else None), None
     old, remote = _codeloop_local_push_old(repo_root, branch, tip_sha)

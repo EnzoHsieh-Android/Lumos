@@ -161408,7 +161408,8 @@ def t_finish_order_hint_printers():
     r = subprocess.run([sys.executable, GRAPHCTL, "code-loop", "pass", "--note", "x", "--repo", str(d)], capture_output=True, text=True)
     out = r.stdout + r.stderr
     check("⑥code-loop pass 因表態過期擋下:含收尾順序、你在第 6 步", r.returncode == 2 and "表態記錄過期" in out and "收尾順序" in out
-          and "你在第 6 步" in out, out[-800:])
+          and "你在第 6 步" in out and "範圍是跟主線的分岔點到 HEAD" not in out, out[-800:])
+    # ⑥的最後一條:pass 擋下訊息不再說範圍一律是主線分岔點(推過的分支是遠端那一版起算;代碼審 r1 正確性 F1、通才 F3)
     # ⑦對照:從沒表態(缺表態、不是過期)擋下 → 不印收尾順序(計劃範圍 2 只在過期時印;編排者首輪自我變異:過期判定恆真,上面照綠)
     d, g = _fo_high_repo()
     r = subprocess.run([sys.executable, GRAPHCTL, "code-loop", "check", "--diff", "main..HEAD", "--repo", str(d)], capture_output=True, text=True)
@@ -161599,6 +161600,15 @@ def t_kt_sit_carry_clears_unknown_where():
     check("③平移後 77 落在新段 52-72 之外:清空、note 要重填", r.get("evidence") == "" and "重填" in str(r.get("note") or ""), str(r))
     r = carry("a.kt:30-70", "a.kt:55")
     check("④對照:材料起點差 12、平移後 67 在新段內 → 平移、不加 note", r.get("evidence") == "a.kt:67" and "note" not in r, str(r))
+    # ④c 邊界含端點(代碼審 r1 邊界 F1):平移後剛好落在新段第一行、最後一行照平移;evidence 剛好是舊材料第一行、最後一行也照平移
+    for ev_old, ev_new in (("a.kt:40", "a.kt:52"), ("a.kt:60", "a.kt:72")):
+        r = carry("a.kt:30-70", ev_old)
+        check(f"④c {ev_old} 平移後落在新段 52-72 的端點 → {ev_new}、不加 note", r.get("evidence") == ev_new and "note" not in r, str(r))
+    wide = [{"seg": "s1", "file": "a.kt", "start": 42, "end": 82, "rows": ["D-1"], "material": [42, 82]}]
+    for ev_old, ev_new in (("a.kt:30", "a.kt:42"), ("a.kt:70", "a.kt:82")):
+        seg = {"seg": "s1", "where": "a.kt:30-70", "material": "a.kt:30-70", "rows": {"D-1": {"applies": True, "variant": "main", "evidence": ev_old}}}
+        r = m._kt_sit_template("q", wide, {"status": "satisfied", "segments": [seg]})["segments"][0]["rows"]["D-1"]
+        check(f"④c {ev_old} 是舊材料 30-70 的端點、平移後 {ev_new} 是新段 42-82 的端點 → 照平移", r.get("evidence") == ev_new and "note" not in r, str(r))
     seg = {"seg": "s1", "where": "a.kt:40-60", "material": "a.kt:30-70",
            "rows": {"D-1": {"applies": True, "variant": "main", "evidence": "a.kt:55", "note": "上一輪要重填的註記"}}}
     r = m._kt_sit_template("q", segs, {"status": "satisfied", "segments": [seg]})["segments"][0]["rows"]["D-1"]
@@ -161750,6 +161760,13 @@ def t_blind_judge_follows_carried_branch():
     out = c.stdout + c.stderr
     miss = out.split("缺第一盲判", 1)[-1].split("——", 1)[0] if "缺第一盲判" in out else ""
     check("③功能分支只判了段一:段二照擋缺盲判、段一不擋", c.returncode == 1 and segs[1] in miss and segs[0] not in miss, out[-900:])
+    # ③b 盲判樣板 --missing 跟 check 讀同一份票(含後備):只列段二,不叫人重判功能分支已判的段一(代碼審 r1 正確性 F2、通才 F4)
+    import json as _j
+    tb = _sit_run(["code-loop", "blind-judge", "--template", "--missing", "--diff", "HEAD~1..HEAD", "--at-sha", mm, "--branch", "main",
+                   "--repo", str(root)], cat)
+    tsegs = [s_.get("seg") for s_ in (_j.loads(tb.stdout).get("segments") or [])] if tb.stdout.strip().startswith("{") else []
+    check("③b 盲判樣板 --missing 也讀後備票:只列段二、不列功能分支已判的段一", segs[1] in tsegs and segs[0] not in tsegs,
+          f"{tsegs} {tb.stderr[-400:]}")
     bad = _sit_fill_others(dict(tpl))
     bad["kt-situation"] = dict(bad["kt-situation"], carried_from="ghost")
     wr = _fo_bj_write_main(root, cat, bad)
