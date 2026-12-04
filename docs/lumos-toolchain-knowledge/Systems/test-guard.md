@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-11-02
-updated: 2026-12-02
+updated: 2026-12-04
 responsibility: 負責 lumos test-guard 測試防竄改比對:改動清單與三類檔(測試檔、正式程式檔、截圖基準圖)的分類、讀兩端內容、測試函式切法與斷言判讀、各條 tq/ 規則與指紋、比對起點(跟主線的分岔點)、新測試拿規格閘紅燈版當改動前版本的那一段(tq/redbase-*,讀兩版治理帳的行差),以及它接進新增告警閘的那一層(作弊候選併進新增告警、比對出錯擋下、放寬照起點判、關閘留帳、lint-waive 的 AI 放行標記);不負責建置檔與 CI 的比對(移到計劃第二批)、紅燈版的寫入與格式(規格閘)、新增告警閘既有的檢查工具那一半與 SARIF 解析(pitfalls-lint-adapter)、Room 守衛的方法切法本身(room-guard)、測試品質標準的內容(test-quality-cli)
 aliases: []
 about_code:
@@ -46,6 +46,7 @@ summary: |-
   WHY:Robolectric 的 @Config(sdk = …) 不算跳過候選,只把同一行 @Config( 之後整字 minSdk/maxSdk 接等號的算(兩步線性比對;逐行比,跨多行的 @Config( 換行 minSdk = 21) 漏報、同一行 @Config( 之後別處的 val minSdk = 3 多報);test-guard --diff 的起點認空樹縮寫(共用 _range_start_sha) [出處:[[Projects/實驗回饋小修第二批_計劃]] 範圍 3、4;Robolectric 原始碼 DefaultSdkPicker.configuredSdks、RobolectricTestRunner.getAndroidSandbox 的 verifySdk(2026-12-01 讀)] [因:sdk 指定不支援的版本是讓測試失敗、不是跳過,實驗裡誤報至少 7 次;只寫 minSdk 或 maxSdk 一邊、範圍算出來是空的才一個版本都不排,逐行判不出空不空、保守當候選] [不選:一條貪婪正則(單行很長時平方時間,8000 個重複 @Config( 要 1.8 秒)] [test:t_tq_config_sdk_not_skip] [test:t_choice_range_accepts_empty_tree]
   WHY:單一測試判讀補四條敷衍寫法規則(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格),接在既有的函式切法、斷言切法與呼叫拆解上 [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:現成 Kotlin 工具沒有對應規則;同一件事不開第二套判讀] [不選:另開 ast-grep 規則包]
   PITFALL:斷言與鏈之間夾註解(assertThat(r) // 註 換行 .isEqualTo(1))被誤報成斷言沒接判斷 [出處:代碼審 code-test-guard補敷衍寫法規則 r3] [根因:找鏈看剝過註解的 mbody、拆呼叫看帶註解的原文,兩邊不是同一份文字] [修法:單一測試判讀的四條規則一律看 _tg_strip(raw, keep_strings=True)] [test:t_tq_guard_dangling_assert]
+  WHY:test-guard 對宣告的程式語言裡不認得的檔(作弊比對只認 _TG_SRC_EXTS)印沒看提醒,--json 多 unseen 欄位 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:C# 測試加跳過、刪斷言時原本回 0 條,使用者以為比過了] [test:t_honest_test_guard_names_unseen_cs]
 verified_by:
   - "[[Verification/2026-11-02_Android測試防竄改檢查實跑]]"
 ---
