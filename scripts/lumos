@@ -36567,10 +36567,13 @@ def _install_project_hint(cwd=None):
                              text=True, errors="strict", timeout=10)
     except Exception:
         return None
-    if top.returncode != 0 or not top.stdout.strip():
+    if top.returncode != 0 or not top.stdout.rstrip("\n"):
         return None
-    root = Path(top.stdout.strip())
-    cmd, why = _project_wire_cmd(root)
+    root = Path(top.stdout.rstrip("\n"))   # 只去結尾換行:目錄名本身可以以空白結尾
+    try:
+        cmd, why = _project_wire_cmd(root)
+    except OSError:                          # 例:docs/ 讀不了——只是提示,不能讓裝好的 install 回非零
+        return None
     if cmd is None:
         return None
     return (f"⚠ 這個專案還沒接上({_kill_esc(str(root), hidden=True, wide=True)},{why}):"
@@ -39248,16 +39251,19 @@ def _bootstrap_url(lumos_url=None, script=None):
 
 def cmd_bootstrap(lumos_url=None, lumos_home=None, pull=False, init=False, allow_stale=False):
     """一鍵在專案內裝好一切:自動 clone Lumos(若缺)→ user-scope skills → 全域 lumos → 專案層自動接線。
-    專案層四分流(設計:Projects/bootstrap一鍵對稱_計劃):有 vault+vendored→接 hooks｜有 vault 無
-    vendored(中間態)→提示跑 init 補齊｜無 vault→_confirm_tty 確認(y 才 auto-init;--init 免確認)｜
-    非 git→跳過只做機器層。--pull:既有 Lumos clone 也 git pull 拉最新。
+    專案層分流(設計:Projects/bootstrap一鍵對稱_計劃):接上與否跟 install 結尾、enforcement 同一判準(_project_wire_cmd)——
+    已接上→接 hooks｜根目錄本身就是圖譜(獨立圖譜 repo)→不裝專案層｜有 vault 但沒接上(中間態)→提示判準給的那一句
+    (有圖譜時是 lumos init --force)、不自動動｜無 vault→_confirm_tty 確認(y 才 auto-init;--init 免確認)｜
+    非 git→跳過只做機器層。專案路徑與圖譜目錄名都是 repo 可控的字,印出前過 _kill_esc。--pull:既有 Lumos clone 也 git pull 拉最新。
     冪等:auto-init 只在無 vault 時觸發;cmd_init 一律 force=False+no_pull=True(pull 政策歸 step1)。
     失敗傳播(std F8):各步查 returncode,任一失敗最終 rc=1,不吞錯照印成功。"""
     import os, subprocess
     if _refuse_if_probe("bootstrap"):
         return 2
+    # 轉成絕對路徑:第 2 步的 install 子行程在來源目錄跑,相對路徑(--lumos-home ../x、LUMOS_HOME=x)會改以它為基準而找不到。
+    # 用 resolve 不用 abspath:「..」要照作業系統的實體路徑解(目前目錄經過捷徑時,字面推算會算到別處)
     home = Path(lumos_home or os.environ.get("LUMOS_HOME")
-                or (Path.home() / "harness" / "lumos-toolchain")).expanduser()
+                or (Path.home() / "harness" / "lumos-toolchain")).expanduser().resolve()
     url = _bootstrap_url(lumos_url)   # 解析鏈:旗標>env>本 clone origin(鏡像自足+身分探針)>硬編碼
     # 1) 確保 Lumos 來源在(缺則自動 clone;--pull 則既有 clone 也拉最新)
     # 存在性判定=scripts/lumos(真正要執行的檔;code-loop r1 F3:與 get.sh 同判準,免部分 clone 下兩端不一致)
@@ -39300,7 +39306,7 @@ def cmd_bootstrap(lumos_url=None, lumos_home=None, pull=False, init=False, allow
     try:
         # 嚴格解碼:這個路徑要拿去裝東西,解不了就當成不在專案裡(跳過專案層),不猜路徑
         root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
-                                            text=True, errors="strict", stderr=subprocess.DEVNULL).strip())
+                                            text=True, errors="strict", stderr=subprocess.DEVNULL).rstrip("\n"))
     except Exception:
         root = None
     if root is None:
@@ -39308,9 +39314,10 @@ def cmd_bootstrap(lumos_url=None, lumos_home=None, pull=False, init=False, allow
     else:
         os.environ["LUMOS_HOME"] = str(home)      # std F6:cmd_init 內 _lumos_src 讀此傳導自訂 home
         vault = _vault_in(root)
-        vendored = (root / "scripts" / "merge-claude-settings.py").exists()
-        if vault is not None and vendored:        # ① 已是專案 → 接 hooks(git config 每機器要重接)
-            print(f"[3/3] 裝 repo hooks（{root}）…")
+        shown = _kill_esc(str(root), hidden=True, wide=True)   # repo 可控的字(目錄名),印到終端前跳脫控制碼
+        wire_cmd = _project_wire_cmd(root)[0] if vault is not None else None
+        if vault is not None and wire_cmd is None and vault != root:   # ① 已是專案 → 接 hooks(git config 每機器要重接)
+            print(f"[3/3] 裝 repo hooks（{shown}）…")
             try:
                 # ★只設路徑,不從這裡同步全域★(2026-09-06 代碼審 r1 外家席):步驟 2 才剛用
                 # 最新的來源裝好全域 hooks,這裡若再從「可能很舊」的消費專案同步一次,會把它倒退。
@@ -39320,21 +39327,20 @@ def cmd_bootstrap(lumos_url=None, lumos_home=None, pull=False, init=False, allow
                 print(f"  ⚠ hooks 安裝失敗:{e}", file=sys.stderr)
                 failures.append("hooks")
         elif vault == root:                       # 根目錄本身就是圖譜(獨立圖譜 repo):本來就不裝專案層
-            print(f"[3/3] {_kill_esc(str(root), hidden=True, wide=True)} 本身就是圖譜 repo,不裝專案層")
+            print(f"[3/3] {shown} 本身就是圖譜 repo,不裝專案層")
         elif vault is not None:                   # ② 中間態(F5:_vault_in 只看名稱,別疊自動動作)
-            # 該跑哪一句跟 install 結尾、enforcement 同一判準(_project_wire_cmd):有圖譜要帶 --force,不然 init 只刷紀律區塊
-            _cmd = _project_wire_cmd(root)[0] or "lumos init --force"
-            print(f"[3/3] ⚠ {_kill_esc(str(root), hidden=True, wide=True)} 有 vault({vault.name})但無 vendored 工具——"
-                  f"跑 `{_cmd}` 補齊(不自動動)", file=sys.stderr)
+            # 判準與該跑哪一句都跟 install 結尾、enforcement 同一支(_project_wire_cmd):有圖譜要帶 --force,不然 init 只刷紀律區塊
+            print(f"[3/3] ⚠ {shown} 有 vault({_kill_esc(vault.name, hidden=True, wide=True)})但還沒接上——"
+                  f"跑 `{wire_cmd}` 補齊(不自動動)", file=sys.stderr)
         else:                                     # ③ 無 vault → 確認後 auto-init
             go = init
             if not go:
-                ans = _confirm_tty(f"[3/3] 要把 {root} 建成 lumos 專案(建圖譜+工具+hooks)嗎? [y/N] ")
+                ans = _confirm_tty(f"[3/3] 要把 {shown} 建成 lumos 專案(建圖譜+工具+hooks)嗎? [y/N] ")
                 if ans is None:
                     print("[3/3] 非互動環境,跳過建專案(要建:互動跑或加 --init)")
                 go = (ans is True)
             if go:
-                print(f"[3/3] 初始化 lumos 專案（{root}）…")
+                print(f"[3/3] 初始化 lumos 專案（{shown}）…")
                 try:
                     rc3 = cmd_init(force=False, no_pull=True)   # F7:pull 政策歸 step1;永不 force
                 except Exception as e:                           # code-loop r1 F2:init 內部炸(權限/磁碟)別裸 traceback
@@ -39343,8 +39349,7 @@ def cmd_bootstrap(lumos_url=None, lumos_home=None, pull=False, init=False, allow
                 else:
                     # code-loop r1 F2:cmd_init 對 vendor 失敗只印警告仍回 0(rc 判定是死碼)
                     # → 後驗實體:vault 與 vendored 工具都真的在才算成功,半成品要反映在最終 rc
-                    if rc3 or _vault_in(root) is None \
-                            or not (root / "scripts" / "merge-claude-settings.py").exists():
+                    if rc3 or _vault_in(root) is None or _project_wire_cmd(root)[0] is not None:
                         print("  ⚠ init 未完整(vault 或 vendored 工具缺,詳見上方訊息)", file=sys.stderr)
                         failures.append("init")
     if failures:

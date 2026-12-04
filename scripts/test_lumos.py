@@ -11976,7 +11976,8 @@ def t_entry_hook_enforcement_alert():
     check("提醒指路 lumos enforcement", line and "lumos enforcement" in line, str(line))
     check("提醒不列 active 的層", line and "git-pre-push" not in line, str(line))
     check("提醒不再一律叫人 install --force(還沒接上的專案照做接不上;Issues/新專案跑install不會提示要init)",
-          line and "install --force" not in line and "lumos init" in line, str(line))
+          line and "install --force" not in line.replace("init --force", "") and "lumos init" in line, str(line))
+    check("提醒也講有圖譜但缺工具檔的是 lumos init --force(跟 enforcement 判準一致)", line and "lumos init --force" in line, str(line))
 
 
 def t_entry_hook_enforcement_failopen():
@@ -13731,6 +13732,46 @@ def t_bootstrap_autoinit():
     check("bootstrap 中間態: 不裝 hooks", subprocess.run(
         ["git", "-C", str(r4root), "config", "core.hooksPath"],
         capture_output=True, text=True).stdout.strip() == "", "")
+
+
+def t_bootstrap_relative_home_wired_judgment_and_odd_names():
+    """bootstrap 的三個邊界(代碼審 r3)。
+    輸入:①來源位置用相對路徑(--lumos-home 相對於目前目錄)②有圖譜、scripts/lumos、CLAUDE.md,但沒有 merge-claude-settings.py
+    ③中間態專案的圖譜目錄名帶 ESC 與 CR。
+    預期:①第 2 步 install 照樣成功、bootstrap rc0(install 子行程改在來源目錄跑,相對路徑要先轉絕對)
+    ②照 install、enforcement 同一判準算已接上 → 接 hooks,不說沒接上(不再另用 merge-claude-settings.py 判)
+    ③印出的圖譜目錄名跳脫成看得見的字,stderr 沒有原樣的 ESC 與 CR。判準來源:Issue〈修法〉與 _kill_esc 的出口消毒慣例。"""
+    import subprocess, os
+    if not hasattr(os, "setsid"):
+        raise _SrcOnly("非 POSIX(要 os.setsid 跑 bootstrap),這段沒驗到")
+    repo = Path(GRAPHCTL).resolve().parent.parent
+    b1 = Path(tempfile.mkdtemp(prefix="gctl-bsr1-")).resolve()
+    (b1 / "src").symlink_to(repo)                  # 來源放在專案旁邊:../../src 這種短相對路徑(不爬到根目錄)
+    p1 = b1 / "a" / "b"
+    p1.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(p1), "init"], capture_output=True)
+    rel = "../../src"
+    check("★前置★ 相對路徑從專案解得到來源", (p1 / rel / "scripts" / "lumos").is_file(), str(p1 / rel))
+    r1 = _bootstrap_run(p1, "--lumos-home", rel)
+    check("相對的 --lumos-home:install 沒失敗、bootstrap rc0",
+          r1.returncode == 0 and "install --force)失敗" not in r1.stderr, f"rc={r1.returncode} {r1.stderr[-500:]}")
+    p2 = Path(tempfile.mkdtemp(prefix="gctl-bsr2-"))
+    subprocess.run(["git", "-C", str(p2), "init"], capture_output=True)
+    (p2 / "docs" / "w-knowledge" / "Systems").mkdir(parents=True)
+    (p2 / "scripts" / "hooks").mkdir(parents=True)
+    (p2 / "scripts" / "lumos").write_text("# vendored\n", encoding="utf-8")
+    (p2 / "CLAUDE.md").write_text("# x\n", encoding="utf-8")
+    r2 = _bootstrap_run(p2)
+    hp = subprocess.run(["git", "-C", str(p2), "config", "core.hooksPath"], capture_output=True, text=True).stdout.strip()
+    check("已接上(沒有 merge-claude-settings.py):走接 hooks、不說沒接上",
+          "裝 repo hooks" in r2.stdout and "還沒接上" not in (r2.stdout + r2.stderr) and hp == "scripts/hooks",
+          f"hooksPath={hp!r} {(r2.stdout + r2.stderr)[-500:]}")
+    p3 = Path(tempfile.mkdtemp(prefix="gctl-bsr3-"))
+    subprocess.run(["git", "-C", str(p3), "init"], capture_output=True)
+    (p3 / "docs" / "x\x1b[2K\r    fake-knowledge" / "MOC").mkdir(parents=True)
+    r3 = _bootstrap_run(p3)
+    check("★前置★ 怪名圖譜走中間態", "補齊" in r3.stderr, r3.stderr[-400:])
+    check("中間態印出的圖譜目錄名沒有原樣的 ESC 與 CR", "\x1b" not in r3.stderr and "\r" not in r3.stderr, repr(r3.stderr[-400:]))
 
 
 def t_bootstrap_pull_failure_aborts():
@@ -49944,8 +49985,25 @@ def t_wire_cmd_edges_standalone_vault_and_odd_paths():
     check("★前置★ 怪名 repo 沒接上 → 有提示", h is not None, str(h))
     check("提示裡沒有原樣的 ESC", h is not None and "\x1b" not in h, repr(h))
     check("路徑裡的換行不撐出第三行(提示恰好兩行)", h is not None and len(h.split("\n")) == 2, repr(h))
+    tw = base / "wired "
+    (tw / "docs" / "t-knowledge" / "Systems").mkdir(parents=True)
+    (tw / "scripts").mkdir()
+    (tw / "scripts" / "lumos").write_text("# vendored\n", encoding="utf-8")
+    (tw / "CLAUDE.md").write_text("# x\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tw), "init", "-q"], capture_output=True)
+    check("目錄名以空白結尾的已接上專案:不誤報沒接上(取 git 根只去結尾換行)", m._install_project_hint(tw) is None,
+          str(m._install_project_hint(tw)))
     if sys.platform == "win32":
         return
+    lk = base / "locked"
+    (lk / "docs").mkdir(parents=True)
+    subprocess.run(["git", "-C", str(lk), "init", "-q"], capture_output=True)
+    os.chmod(lk / "docs", 0)
+    try:
+        if not os.access(lk / "docs", os.R_OK):    # root 身分讀得到就驗不到,不算數
+            check("docs/ 讀不了:提示函式不丟例外、回 None", m._install_project_hint(lk) is None, "")
+    finally:
+        os.chmod(lk / "docs", 0o755)
     home = Path(os.path.expanduser("~"))
     check("★前置★ 跑在拋棄式家目錄裡(install 會寫家目錄)", "gctl-run-" in str(home), str(home))
     gone = Path(tempfile.mkdtemp(prefix="gctl-wire-gone-"))
