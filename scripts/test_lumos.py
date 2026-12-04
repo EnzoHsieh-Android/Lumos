@@ -50162,7 +50162,7 @@ def t_git_toplevel_keeps_dir_name_trailing_newline():
     w = _wire_half(base / "w\n")
     check("★前置★ git 印的根是 'w\\n' 加一個換行",
           subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(w), capture_output=True, text=True).stdout
-          == str(w) + "\n", "")
+          == os.path.realpath(w) + "\n", "")   # git 印解開捷徑後的路徑(macOS 暫存目錄 /var 是 /private/var 的捷徑)
     check("目錄名以換行結尾的已接上專案:install 提示不誤報沒接上", m._install_project_hint(w) is None, str(m._install_project_hint(w)))
     i = base / "i\n"
     i.mkdir()
