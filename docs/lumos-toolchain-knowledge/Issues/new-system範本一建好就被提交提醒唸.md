@@ -1,0 +1,34 @@
+---
+type: issue
+status: open
+created: 2026-12-04
+updated: 2026-12-04
+aliases: []
+about_code:
+  - scripts/lumos
+tags:
+  - type/issue
+  - status/open
+  - scope/node-content
+summary: |-
+  FLAG:TECHNICAL
+  PITFALL:照擋下訊息用 lumos new system 建的節點,提交時立刻被唸 RULE 缺 since/retire 與「多管了某檔但正文沒提到」 [出處:2026-12-03 新 Android 小專案全流程實驗,工具毛病紀錄 T5] [根因:提交時的 _ns_tag_hints_collect 與 _ns_rule_hints 少了 lint 那條路有的「冒號後空的就不查」;cmd_new 帶 --code 時不把檔名寫進正文,_nodehome 對剛建的節點不豁免] [repro:新專案 lumos new system X --code gradlew --responsibility …,git add 後 git commit]
+---
+# new-system範本一建好就被提交提醒唸
+
+## 症狀
+
+新建兩篇 Systems 後提交,提醒「RULE: 缺 [since:…]、[retire:…]」與「多管了 gradlew 但正文沒提到」。範本留空的 `RULE:` 行用 `lumos lint` 查不會唸,提交時才唸。
+
+## 根因
+
+- `lumos lint` 走 `context_marker_warnings`,會跳過冒號後是空的佔位行;提交時走 `_ns_tag_hints_collect`/`_ns_rule_hints`,沒跳過,兩條路判法不一致。
+- `cmd_new` 帶 `--code` 只寫 `about_code`,正文只有標題;「每支檔有家」對 status 是 doing 的節點要求正文提到檔名。
+
+## 現在怎麼繞
+
+建完先把正文補上檔名、把空的 RULE 行刪掉或填齊再提交。
+
+## 什麼條件算修好
+
+範本產出、還沒填的佔位行在提交時不唸;`new system --code` 產出的正文已提到管的檔,或剛建的節點不唸「正文沒提到」。兩項各一支測試從 new system 跑到提交提醒。
