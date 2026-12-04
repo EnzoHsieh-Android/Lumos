@@ -11,9 +11,9 @@ description: Android 在實機上驗收與查效能。①改了畫面或功能:�
 
 | 工具 | 釘的版本 | 取法 |
 |---|---|---|
-| 官方 android-profiler skill | `95ea931a1ad8f9b2be132ae0cfb2aad964d71118` | `git clone https://github.com/android/skills` 後 checkout 這個 commit;`SKILL_ROOT=<clone>/profilers/android-profiler` |
-| trace_processor | Perfetto v57.2 | `$SKILL_ROOT/references/perfetto/bin/trace_processor`(包裝腳本,第一次會下載並驗雜湊;不要另找別的版本) |
-| 錄製腳本 | Perfetto v57.2 | `https://raw.githubusercontent.com/google/perfetto/v57.2/tools/` 底下的 `cpu_profile`、`heap_profile`、`java_heap_dump`,不要抓 `main` |
+| 官方 android-profiler skill | `7f7b21730a605d112ca9f79b6e40105ce7b670ee` | `git clone https://github.com/android/skills` 後 checkout 這個 commit;`SKILL_ROOT=<clone>/profilers/android-profiler` |
+| trace_processor | Perfetto v58.3 | `$SKILL_ROOT/references/perfetto/bin/trace_processor`(包裝腳本,第一次會下載並驗雜湊;不要另找別的版本) |
+| 錄製腳本 | Perfetto v57.2 | `https://raw.githubusercontent.com/google/perfetto/v57.2/tools/` 底下的 `cpu_profile`、`heap_profile`、`java_heap_dump`,不要抓 `main`(官方 skill 寫的是 `main`,我們照舊釘版號;錄製端還沒在實機上換新版重驗,所以跟分析端不同版,見 [[Projects/AndroidCLI效能錄製接入_計劃]]) |
 | simpleperf | NDK 28.2.13676358 | `$ANDROID_HOME/ndk/28.2.13676358/simpleperf`;`annotate.py` 要 `texttable`、`protobuf`,裝在獨立 venv,不動系統 Python |
 
 換版要重驗,並在收據 `tooling` 記新版本。

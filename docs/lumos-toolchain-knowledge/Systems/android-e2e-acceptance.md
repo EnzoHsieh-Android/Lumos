@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-10-25
-updated: 2026-11-01
+updated: 2026-12-04
 responsibility: 負責 Android 端到端驗收:範本腳本在主機端依序建 APK、裝上、跑 Maestro flow、截圖比對、記憶體與穩定性、效能並寫 steps.json,lumos android-e2e judge 判四塊、算內容指紋、寫 .lumos/e2e-records/ 的查證紀錄,macrobench.json 的 e2e 段格式,以及 code-loop check 的 Android E2E 那一道(推送前判定、按功能放行)、android-e2e waive 放行與 AI 放行待看的通知。不負責記憶體收集本身(Systems/android-stability-collector)、效能判定與 --results-dir 以外的 macrobench 行為(Systems/macrobenchmark-adapter)、截圖比對的實作(使用者的 maestro-visual-toolkit)、pre-push 的擋下原因表(Systems/bound-tests-gate)
 aliases: []
 about_code:
@@ -88,6 +88,7 @@ summary: |-
   WHY:新流程零檢查、新情境沒寫驗收句或沒對到、單向門沒人點頭,只在整套通過那一刻判、排在放行之後;放行(人或 AI)蓋得過,舊情境與舊流程只列出不擋 [出處:[[Projects/UI流程驗收句與檢查對照_計劃]] 決策 d1、d3] [因:不溯及既往;放行規則只留一套,AI 放行照舊持續列出] [test:t_android_e2e_gate_new_rules_order_and_waiver] [test:t_android_e2e_gate_legacy_listed_not_blocked]
   WHY:讀不到執行紀錄的每個成因代碼各配一個處方(E2E_CHECKS_FIX),工具類附放行指令,同一次有內容類擋下就不附 [出處:[[Projects/UI流程驗收句與檢查對照_計劃]] 設計審 r4] [因:成因與處方對不上的問題連續四輪各冒一支,一張表一次對齊] [test:t_android_e2e_gate_new_flow_checks] [test:t_android_e2e_gate_new_rules_next_step]
   WHY:寫驗收句、單向門宣告、另派代理審與 label 寫法的程序寫在 `skills/lumos-android-evidence/SKILL.md` 的「新增功能或使用情境時一起補」,是程序不是機械擋;機械地板只在推送檢查 [出處:[[Projects/UI流程驗收句與檢查對照_計劃]] 做法 2] [因:預期結果照需求寫、不照程式抄這類判斷擋不了,只能寫進代理照做的流程]
+  SEE:[[Projects/AndroidCLI效能錄製接入_計劃]]
 verified_by:
   - "[[Verification/2026-10-25_端到端驗收實機初跑]]"
   - "[[Verification/2026-10-25_端到端驗收四塊實跑與情境實驗]]"
@@ -95,6 +96,8 @@ verified_by:
   - "[[Verification/端到端情境對照筆記_實驗室實測]]"
   - "[[Verification/2026-10-31_無檢查流程實機放行]]"
   - "[[Verification/2026-11-01_UI流程驗收句對照實作驗證]]"
+  - "[[Verification/2026-12-04_Perfetto分析端v58.3離線重驗]]"
+  - "[[Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對]]"
 ---
 # android-e2e-acceptance
 

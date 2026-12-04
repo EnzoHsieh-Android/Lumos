@@ -22,8 +22,8 @@
                "instrument_args": {"<鍵>": "<值>"}, "baseline_instrument_args": {}, "steps": ["沒有 Macrobenchmark 時寫 adb shell input 步驟"],
                "valid_iterations": {"frame_count_runs": [1033, 1014], "confirmed_in_trace": [0, 1, 2, 3, 4]},
                "started_utc": "…", "ended_utc": "…", "baseline_run_id": "…"},
-  "tooling": {"android_profiler_skill_commit": "95ea931a1ad8f9b2be132ae0cfb2aad964d71118",
-              "trace_processor_version": "Perfetto v57.2-…", "trace_processor_sha256": "<平台二進位雜湊>",
+  "tooling": {"android_profiler_skill_commit": "7f7b21730a605d112ca9f79b6e40105ce7b670ee",
+              "trace_processor_version": "Perfetto v58.3-…", "trace_processor_sha256": "<平台二進位雜湊>",
               "perfetto_tools_ref": "v57.2", "simpleperf_ndk": "28.2.13676358",
               "trace_processor_platform": "mac-arm64", "trace_processor_sha256_note": "平台二進位的雜湊,不是 skill 裡那支包裝腳本", "simpleperf_version": "<simpleperf --version 輸出>",
               "python_deps": ["texttable", "protobuf"],
@@ -87,7 +87,7 @@ cp scripts/templates/android-receipt-rerun.sh .lumos/receipts/<run-id>/rerun.sh
 
 跑前把 `$SKILL_ROOT/references/perfetto/bin` 放進 PATH(或用 `TP=<trace_processor 路徑> ./rerun.sh` 指定)。需要 python3.7 以上(標準庫;腳本用 UTF-8 模式跑,收據裡有中文也不受系統語系影響,檔頭帶 BOM 也讀得到)。回傳碼:0 全部相符、1 有比對不符、2 收據本身寫錯或環境沒準備好(標頭沒被解析到、一條 expect 都沒有、manifest 列的查詢不在檔裡、查詢指到 manifest 沒有的 artifact、requires 指到不存在的查詢、分析工具執行不了),回 2 時在 stderr 印「擋下:」開頭的原因。
 
-- 每條查詢只重放它 `requires` 鏈上的語句,不重放同 session 其他查詢:trace_processor v57.2 的 `-q` 一個檔裡有兩條回傳列的語句會直接報錯(2026-10-23 實測)。所以 `requires` 只能指 INCLUDE / CREATE 這類不回傳列的語句。
+- 每條查詢只重放它 `requires` 鏈上的語句,不重放同 session 其他查詢:trace_processor v57.2 的 `-q` 一個檔裡有兩條回傳列的語句會直接報錯(2026-10-23 實測);v58.3 不報錯了,但會把兩條的結果直接接在一起印、中間沒有分隔,分不出哪列屬於哪條(2026-12-04 實測)。所以 `requires` 只能指 INCLUDE / CREATE 這類不回傳列的語句。
 - 不靠常駐 session 的狀態,別人重跑得出一樣的結果;查詢多時會慢。
 - 停在 L0 的收據也要有幾條 Trace 查詢(每輪 App 畫格數、超時格數),驗 `valid_iterations.confirmed_in_trace`;L0 本身的重跑指令寫在 report.md(見 SKILL.md L0 第 5 步)。
 
