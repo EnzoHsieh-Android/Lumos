@@ -36529,10 +36529,43 @@ def cmd_install(force=False):
         print(f"⚠ {bindir} 不在當前 PATH —\n{hint}", file=sys.stderr)
     else:
         print(f"  {bindir} 已在 PATH — 任何專案打 `lumos doctor` 即可")
+    _hint = _install_project_hint(Path.cwd())
+    if _hint:
+        print(_hint)
     if any(v == "merge-failed" for v in _states.values()):   # hook 註冊沒寫進去,自動化不能當成功(r1 外家 #4)
         print("✗ install 未完成:hook 註冊寫不進去(見上面的 ⚠),修好設定檔再跑一次", file=sys.stderr)
         return 2
     return 0
+
+
+def _project_unwired(root):
+    """root 是不是「還沒接上 lumos 的專案」:沒有圖譜,或沒有 vendored 的 scripts/lumos。
+    install 結尾提示與 enforcement 的修法建議共用這一個判準(Issues/新專案跑install不會提示要init)。"""
+    root = Path(root)
+    return _vault_in(root) is None or not (root / "scripts" / "lumos").is_file()
+
+
+def _install_project_hint(cwd):
+    """install 只裝機器層;目前目錄若在一個還沒接上的 git 專案裡,回一句指到 lumos init 的提示,否則 None。
+    非 git 目錄、來源 repo 本身、已接上的專案都不提示(不是專案就不猜)。"""
+    import subprocess
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(cwd), capture_output=True,
+                             text=True, errors="strict", timeout=10)
+    except Exception:
+        return None
+    if top.returncode != 0 or not top.stdout.strip():
+        return None
+    root = Path(top.stdout.strip())
+    try:
+        if root.resolve() == Path(__file__).resolve().parent.parent:
+            return None
+    except OSError:
+        return None
+    if not _project_unwired(root):
+        return None
+    return (f"⚠ 這個專案還沒接上({root}):install 只裝機器層,專案的圖譜、CLAUDE.md 與 git 掛鉤要在專案根跑\n"
+            "    lumos init")
 
 
 def cmd_uninstall(source=None):
@@ -41344,6 +41377,16 @@ def _events_cmd_list(root, main_root, base, as_json):
     return 0
 
 
+def _enforcement_root(root=None):
+    """enforcement 看哪個 repo:有給就用;沒給就從 cwd 逐層向上找 .git(同 _anchor_repo_root 慣例),找不到用 cwd。"""
+    if root:
+        return Path(root)
+    for cand in (Path.cwd(), *Path.cwd().parents):
+        if (cand / ".git").exists():
+            return cand
+    return Path.cwd()
+
+
 def enforcement_status(root=None, home=None):
     """回各層防護「現在有沒有生效」的清單 [{layer, status, detail}](Projects/enforcement儀表板_計劃)。
     純唯讀、每層各自 try 包住(一層測不出來不拖垮整份;fail-open 本身要能被觀測)。
@@ -41351,15 +41394,7 @@ def enforcement_status(root=None, home=None):
     已註冊、檔在,但要人在互動 codex 審過才跑、本機讀不到——不進 summary 分母)。root=repo 根、home=~/(測試可注入)。"""
     import filecmp
     import json as _json
-    if root:
-        root = Path(root)
-    else:
-        for cand in (Path.cwd(), *Path.cwd().parents):   # cwd 逐層向上找 .git(同 _anchor_repo_root 慣例)
-            if (cand / ".git").exists():
-                root = cand
-                break
-        else:
-            root = Path.cwd()
+    root = _enforcement_root(root)
     home = Path(home) if home else Path.home()
     rows = []
 
@@ -41695,7 +41730,15 @@ def cmd_enforcement(repo=None, as_json=False):
     print(f"\n有效防護:{active}/{total} 層生效" + (f"(另 {unknown - trust} 層本機測不到或不適用,列 unknown)" if unknown - trust else "")
           + (f"(另 {trust} 層 Codex hook 已註冊;有沒有按過信任本機測不到,沒按過就不會跑)" if trust else ""))
     if active < total:
-        print("有沒生效的層 → 在專案根跑一次\n    lumos install --force\n  (仍 inactive 的看 detail;遠端檢查那項要去 GitHub 設 branch protection)")
+        _st = {r["layer"]: r["status"] for r in rows}
+        _root = _enforcement_root(repo)
+        if (_project_unwired(_root) or not (_root / "CLAUDE.md").is_file()) and \
+                _st.get("git-pre-commit") == "inactive" and _st.get("git-pre-push") == "inactive":
+            # 專案層整個沒接上:install --force 只補機器層,照做仍接不上(Issues/新專案跑install不會提示要init)
+            print("這個專案還沒接上 lumos(沒有圖譜或 CLAUDE.md,專案掛鉤也沒裝)→ 在專案根跑一次\n    lumos init\n"
+                  "  (接上後還有 inactive 的層再看 detail)")
+        else:
+            print("有沒生效的層 → 在專案根跑一次\n    lumos install --force\n  (仍 inactive 的看 detail;遠端檢查那項要去 GitHub 設 branch protection)")
     return 0
 
 

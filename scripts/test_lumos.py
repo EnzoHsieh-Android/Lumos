@@ -49790,6 +49790,65 @@ def t_enforcement_all_inactive():
     check("enforcement: 缺 CI inactive", by.get("ci-workflow") == "inactive", str(by))
 
 
+def t_install_hints_init_in_uninit_repo():
+    """新專案根跑 install 要指到 lumos init(Issues/新專案跑install不會提示要init)。
+    輸入:①沒接上的 git repo(無圖譜、無 vendored 工具)②已接上的(有 docs/x-knowledge 與 scripts/lumos)③非 git 目錄。
+    預期:只有①印「還沒接上…lumos init」。判準來源:Issue〈什麼條件算修好〉。
+    應抓到:install 不看目前目錄(原缺陷)、或不分接上與否一律印(退化成噪音)。"""
+    if sys.platform == "win32":
+        raise _SrcOnly("Windows 不跑 symlink 安裝")
+    import subprocess, os
+    home = Path(os.path.expanduser("~"))
+    check("★前置★ 跑在拋棄式家目錄裡(install 會寫家目錄)", "gctl-run-" in str(home), str(home))
+    raw = Path(tempfile.mkdtemp(prefix="gctl-inst-raw-"))
+    subprocess.run(["git", "-C", str(raw), "init", "-q"], capture_output=True)
+    wired = Path(tempfile.mkdtemp(prefix="gctl-inst-wired-"))
+    subprocess.run(["git", "-C", str(wired), "init", "-q"], capture_output=True)
+    (wired / "docs" / "w-knowledge" / "Systems").mkdir(parents=True)
+    (wired / "scripts").mkdir()
+    (wired / "scripts" / "lumos").write_text("# vendored\n", encoding="utf-8")
+    plain = Path(tempfile.mkdtemp(prefix="gctl-inst-plain-"))
+    half = Path(tempfile.mkdtemp(prefix="gctl-inst-half-"))   # 只有圖譜、沒有 vendored 工具(中間態)
+    subprocess.run(["git", "-C", str(half), "init", "-q"], capture_output=True)
+    (half / "docs" / "h-knowledge" / "Systems").mkdir(parents=True)
+    outs = {}
+    for tag, d in (("raw", raw), ("wired", wired), ("plain", plain), ("half", half)):
+        r = subprocess.run([sys.executable, GRAPHCTL, "install", "--force"], cwd=str(d),
+                           capture_output=True, text=True, env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(d.parent)))
+        outs[tag] = r.stdout + r.stderr
+    check("沒接上的 repo:install 結尾提示要在專案根跑 lumos init",
+          "還沒接上" in outs["raw"] and "lumos init" in outs["raw"], outs["raw"][-400:])
+    check("已接上的 repo:不印還沒接上", "還沒接上" not in outs["wired"], outs["wired"][-400:])
+    check("只有圖譜、沒有 vendored 工具:也算還沒接上", "還沒接上" in outs["half"], outs["half"][-400:])
+    check("非 git 目錄:不印還沒接上(不是專案就不猜)", "還沒接上" not in outs["plain"], outs["plain"][-400:])
+
+
+def t_enforcement_suggests_init_when_project_unwired():
+    """enforcement 的修法建議要分「專案沒接上」與「機器層沒裝」(Issues/新專案跑install不會提示要init)。
+    輸入:①沒 CLAUDE.md、沒圖譜、專案掛鉤 inactive ②有 CLAUDE.md 與圖譜、專案掛鉤 active 但全域層缺。
+    預期:①建議 lumos init 且不再叫人 install --force;②照舊 install --force、不提 init。"""
+    import subprocess, os
+    root, home = _enforcement_fixture(all_active=False)
+    r = subprocess.run([sys.executable, GRAPHCTL, "enforcement", "--repo", str(root)],
+                       capture_output=True, text=True, env=dict(os.environ, HOME=str(home), USERPROFILE=str(home)))
+    check("★前置★ 現場是沒接上的專案:pre-commit 那層 inactive", "git-pre-commit" in r.stdout and "inactive" in r.stdout, r.stdout[-600:])
+    tail = r.stdout.split("有效防護:", 1)[-1]
+    check("沒接上的專案:建議 lumos init", "lumos init" in tail, tail)
+    check("沒接上的專案:不再叫人 install --force(照做也接不上)", "install --force" not in tail, tail)
+    root2, home2 = _enforcement_fixture(all_active=True)
+    (root2 / "CLAUDE.md").write_text("# x\n", encoding="utf-8")
+    (root2 / "docs" / "r-knowledge" / "Systems").mkdir(parents=True)
+    os.unlink(home2 / ".claude" / "settings.json")   # 機器層缺、專案層在
+    r2 = subprocess.run([sys.executable, GRAPHCTL, "enforcement", "--repo", str(root2)],
+                        capture_output=True, text=True, env=dict(os.environ, HOME=str(home2), USERPROFILE=str(home2)))
+    tail2 = r2.stdout.split("有效防護:", 1)[-1]
+    check("★前置★ 對照組:專案掛鉤 active、全域入口 hook inactive",
+          any("git-pre-commit" in ln and " active" in ln for ln in r2.stdout.splitlines())
+          and any("session-entry-hook" in ln and "inactive" in ln for ln in r2.stdout.splitlines()), r2.stdout[-800:])
+    check("已接上、只缺機器層:照舊建議 install --force", "install --force" in tail2, tail2)
+    check("已接上、只缺機器層:不叫人 init", "lumos init" not in tail2, tail2)
+
+
 def t_enforcement_summary_excludes_unknown():
     m = _load_lumos_inproc()
     root, home = _enforcement_fixture(all_active=True)
