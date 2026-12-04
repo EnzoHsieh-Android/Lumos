@@ -34,4 +34,4 @@ Gradle 建置腳本(`*.gradle.kts`)不計入;有一支測試用含 3 支建置�
 
 ## 修法(2026-12-04)
 
-`_stack_ext_counts` 跳過檔名以 `.gradle.kts` 結尾的檔;一般 `.kts` 腳本照算。改在共用的計數函式,init 骨架推測與筆記內容審派工詞的技術棧也一起不被建置腳本灌水。測試:`t_doctor_stack_skips_gradle_build_scripts`(含三支建置腳本跑 doctor 不唸;三支一般 .kts 照唸)。
+`_stack_ext_counts` 跳過檔名以 `.gradle.kts` 結尾的檔;一般 `.kts` 腳本照算。改在共用的計數函式,init 骨架推測與筆記內容審派工詞的技術棧也一起不被建置腳本灌水。連帶的行為:專案裡只有 Gradle 建置腳本、還沒有任何 .kt 原始碼時,init 骨架推測從「猜 Android / Kotlin」變成「偵測不到已知的技術棧」(建置腳本不再當成程式碼),骨架照舊提示手填;有 .kt 原始碼的專案照常猜得出來。測試:`t_doctor_stack_skips_gradle_build_scripts`(含三支建置腳本跑 doctor 不唸;三支一般 .kts 照唸)。

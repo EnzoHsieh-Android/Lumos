@@ -36531,18 +36531,24 @@ def cmd_install(force=False):
         print(f"  {bindir} 已在 PATH — 任何專案打 `lumos doctor` 即可")
     _hint = _install_project_hint(Path.cwd())
     if _hint:
-        print(_hint)
+        print(_hint, file=sys.stderr)   # ⚠ 開頭的提醒一律走 stderr,跟上面的 PATH 提醒同一管道(代碼審 r1 架構對齊席)
     if any(v == "merge-failed" for v in _states.values()):   # hook 註冊沒寫進去,自動化不能當成功(r1 外家 #4)
         print("✗ install 未完成:hook 註冊寫不進去(見上面的 ⚠),修好設定檔再跑一次", file=sys.stderr)
         return 2
     return 0
 
 
-def _project_unwired(root):
-    """root 是不是「還沒接上 lumos 的專案」:沒有圖譜,或沒有 vendored 的 scripts/lumos。
-    install 結尾提示與 enforcement 的修法建議共用這一個判準(Issues/新專案跑install不會提示要init)。"""
+def _project_wire_cmd(root):
+    """root 這個專案要跑哪一句才接得上 lumos → (指令, 缺了什麼);已接上回 (None, "")。
+    install 結尾提示與 enforcement 的修法建議共用這一個判準(Issues/新專案跑install不會提示要init)。
+    ★有圖譜就給 lumos init --force★:不帶 --force 的 init 在既有圖譜上只刷紀律區塊就結束,
+    不裝工具檔也不裝掛鉤——「只建圖譜」的 init --no-hooks 專案照提示跑會原地打轉(代碼審 r1)。"""
     root = Path(root)
-    return _vault_in(root) is None or not (root / "scripts" / "lumos").is_file()
+    if _vault_in(root) is None:
+        return "lumos init", "沒有圖譜"
+    lack = [n for n, ok in (("沒有工具檔 scripts/lumos", (root / "scripts" / "lumos").is_file()),
+                            ("沒有 CLAUDE.md", (root / "CLAUDE.md").is_file())) if not ok]
+    return ("lumos init --force", "、".join(lack)) if lack else (None, "")
 
 
 def _install_project_hint(cwd):
@@ -36562,10 +36568,11 @@ def _install_project_hint(cwd):
             return None
     except OSError:
         return None
-    if not _project_unwired(root):
+    cmd, why = _project_wire_cmd(root)
+    if cmd is None:
         return None
-    return (f"⚠ 這個專案還沒接上({root}):install 只裝機器層,專案的圖譜、CLAUDE.md 與 git 掛鉤要在專案根跑\n"
-            "    lumos init")
+    return (f"⚠ 這個專案還沒接上({root},{why}):install 只裝機器層,專案的圖譜、CLAUDE.md 與 git 掛鉤要在專案根跑\n"
+            f"    {cmd}")
 
 
 def cmd_uninstall(source=None):
@@ -41761,11 +41768,10 @@ def cmd_enforcement(repo=None, as_json=False):
           + (f"(另 {trust} 層 Codex hook 已註冊;有沒有按過信任本機測不到,沒按過就不會跑)" if trust else ""))
     if active < total:
         _st = {r["layer"]: r["status"] for r in rows}
-        _root = _enforcement_root(repo)
-        if (_project_unwired(_root) or not (_root / "CLAUDE.md").is_file()) and \
-                _st.get("git-pre-commit") == "inactive" and _st.get("git-pre-push") == "inactive":
+        _cmd, _why = _project_wire_cmd(_enforcement_root(repo))
+        if _cmd and _st.get("git-pre-commit") == "inactive" and _st.get("git-pre-push") == "inactive":
             # 專案層整個沒接上:install --force 只補機器層,照做仍接不上(Issues/新專案跑install不會提示要init)
-            print("這個專案還沒接上 lumos(沒有圖譜或 CLAUDE.md,專案掛鉤也沒裝)→ 在專案根跑一次\n    lumos init\n"
+            print(f"這個專案還沒接上 lumos({_why},專案掛鉤也沒裝)→ 在專案根跑一次\n    {_cmd}\n"
                   "  (接上後還有 inactive 的層再看 detail)")
         else:
             print("有沒生效的層 → 在專案根跑一次\n    lumos install --force\n  (仍 inactive 的看 detail;遠端檢查那項要去 GitHub 設 branch protection)")

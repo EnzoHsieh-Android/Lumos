@@ -35,4 +35,4 @@ summary: |-
 
 ## 修法(2026-12-04)
 
-`cmd_install` 結尾呼叫 `_install_project_hint`:目前目錄在還沒接上的 git 專案裡(沒圖譜或沒 vendored `scripts/lumos`)就印「這個專案還沒接上…lumos init」;`cmd_enforcement` 在 `_project_unwired` 或沒 CLAUDE.md、且兩道 git 掛鉤 inactive 時改建議 `lumos init`。測試:`t_install_hints_init_in_uninit_repo`、`t_enforcement_suggests_init_when_project_unwired`。脈絡寫在 [[Systems/lumos-cli-lifecycle]]。
+`cmd_install` 結尾呼叫 `_install_project_hint`,`cmd_enforcement` 在兩道 git 掛鉤都 inactive 時,兩處共用 `_project_wire_cmd` 判「還要跑哪一句才接得上」:沒有圖譜給 `lumos init`;有圖譜、但缺 vendored `scripts/lumos` 或 CLAUDE.md 給 `lumos init --force`(不帶 --force 的 init 在既有圖譜上只刷紀律區塊就結束,`init --no-hooks` 只建圖譜的專案照 `lumos init` 做會原地打轉——代碼審 r1 抓到);都齊了不提示,enforcement 照舊建議 install --force。install 這句是 ⚠ 提醒,跟同一指令的 PATH 提醒一樣走 stderr。測試:`t_install_hints_init_in_uninit_repo`、`t_enforcement_suggests_init_when_project_unwired`、`t_enforcement_suggestion_follows_each_condition`(每個條件單獨決定結果)、`t_wire_suggestion_actually_wires_half_project`(照建議的那句真跑一次,要真的接上)。脈絡寫在 [[Systems/lumos-cli-lifecycle]]。

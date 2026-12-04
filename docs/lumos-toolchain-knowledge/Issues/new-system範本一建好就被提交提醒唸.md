@@ -36,4 +36,4 @@ summary: |-
 ## 修法(2026-12-04)
 
 - `_ns_tag_hints_collect` 跳過冒號後空的 `RULE:` 行(跟 lint 那條路同一判法);填了內容但缺鍵的照唸。測試:`t_newsys_template_placeholder_rule_not_hinted_at_commit`。
-- `_nodehome_evaluate` 的 [S15] 提醒跳過這次才新建、而且還是範本空殼的節點(起點那一側沒有它,且 `_nodehome_is_skeleton`:正文只有標題、摘要只有空前綴);新節點寫了正文就照查,舊節點多掛一支沒提到照唸,健檢舊帳段照列。選這條、不選讓 `new system --code` 把檔名寫進正文:自動寫出的路徑會讓那篇直接變成「確認過的家」,繞過 [S2] 的設計。測試:`t_newsys_code_not_hinted_unmentioned_at_commit`。
+- `_nodehome_evaluate` 的 [S15] 提醒跳過這次才新建、而且還是範本空殼的節點(起點那一側沒有它,且 `_nodehome_is_skeleton`:正文只有標題、摘要只有空前綴);新節點寫了正文就照查,舊節點多掛一支沒提到照唸,健檢舊帳段照列。選這條、不選讓 `new system --code` 把檔名寫進正文:自動寫出的路徑會讓那篇直接變成「確認過的家」,繞過 [S2] 的設計。測試:`t_newsys_code_not_hinted_unmentioned_at_commit`;豁免的兩個條件各自由 `t_newsys_skeleton_exemption_only_new_and_empty` 守(舊的空殼節點多掛檔照唸、新節點摘要有字照唸)。
