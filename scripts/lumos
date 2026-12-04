@@ -36529,9 +36529,9 @@ def cmd_install(force=False):
         print(f"⚠ {bindir} 不在當前 PATH —\n{hint}", file=sys.stderr)
     else:
         print(f"  {bindir} 已在 PATH — 任何專案打 `lumos doctor` 即可")
-    _hint = _install_project_hint(Path.cwd())
+    _hint = _install_project_hint()
     if _hint:
-        print(_hint, file=sys.stderr)   # ⚠ 開頭的提醒一律走 stderr,跟上面的 PATH 提醒同一管道(代碼審 r1 架構對齊席)
+        print(_hint, file=sys.stderr)   # ⚠ 開頭的提醒一律走 stderr,跟上面的 PATH 提醒同一管道
     if any(v == "merge-failed" for v in _states.values()):   # hook 註冊沒寫進去,自動化不能當成功(r1 外家 #4)
         print("✗ install 未完成:hook 註冊寫不進去(見上面的 ⚠),修好設定檔再跑一次", file=sys.stderr)
         return 2
@@ -36542,20 +36542,27 @@ def _project_wire_cmd(root):
     """root 這個專案要跑哪一句才接得上 lumos → (指令, 缺了什麼);已接上回 (None, "")。
     install 結尾提示與 enforcement 的修法建議共用這一個判準(Issues/新專案跑install不會提示要init)。
     ★有圖譜就給 lumos init --force★:不帶 --force 的 init 在既有圖譜上只刷紀律區塊就結束,
-    不裝工具檔也不裝掛鉤——「只建圖譜」的 init --no-hooks 專案照提示跑會原地打轉(代碼審 r1)。"""
+    不裝工具檔也不裝掛鉤——「只建圖譜」的 init --no-hooks 專案照提示跑會原地打轉。
+    ★根目錄本身就是圖譜(獨立圖譜 repo,例如核心規則 repo)不算沒接上★:它本來就不裝工具檔,
+    叫它 init --force 會在裡面再長出一個 docs/<名>-knowledge。"""
     root = Path(root)
-    if _vault_in(root) is None:
+    vault = _vault_in(root)
+    if vault is None:
         return "lumos init", "沒有圖譜"
+    if vault == root:
+        return None, ""
     lack = [n for n, ok in (("沒有工具檔 scripts/lumos", (root / "scripts" / "lumos").is_file()),
                             ("沒有 CLAUDE.md", (root / "CLAUDE.md").is_file())) if not ok]
     return ("lumos init --force", "、".join(lack)) if lack else (None, "")
 
 
-def _install_project_hint(cwd):
-    """install 只裝機器層;目前目錄若在一個還沒接上的 git 專案裡,回一句指到 lumos init 的提示,否則 None。
-    非 git 目錄、來源 repo 本身、已接上的專案都不提示(不是專案就不猜)。"""
+def _install_project_hint(cwd=None):
+    """install 只裝機器層;目前目錄若在一個還沒接上的 git 專案裡,回一句指到該跑哪一句的提示,否則 None。
+    非 git 目錄、已接上的專案(含工具來源 repo 本身,它三樣都齊)、目前目錄已被刪掉都不提示(不是專案就不猜;提示不能讓裝好的 install 回非零)。
+    印出的專案路徑過 _kill_esc:目錄名可以帶換行或終端控制碼,不能讓它在「照這句跑」的提示旁偽造出一行假指令。"""
     import subprocess
     try:
+        cwd = Path(cwd) if cwd is not None else Path.cwd()
         top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(cwd), capture_output=True,
                              text=True, errors="strict", timeout=10)
     except Exception:
@@ -36563,15 +36570,11 @@ def _install_project_hint(cwd):
     if top.returncode != 0 or not top.stdout.strip():
         return None
     root = Path(top.stdout.strip())
-    try:
-        if root.resolve() == Path(__file__).resolve().parent.parent:
-            return None
-    except OSError:
-        return None
     cmd, why = _project_wire_cmd(root)
     if cmd is None:
         return None
-    return (f"⚠ 這個專案還沒接上({root},{why}):install 只裝機器層,專案的圖譜、CLAUDE.md 與 git 掛鉤要在專案根跑\n"
+    return (f"⚠ 這個專案還沒接上({_kill_esc(str(root), hidden=True, wide=True)},{why}):"
+            "install 只裝機器層,專案的圖譜、CLAUDE.md 與 git 掛鉤要在專案根跑\n"
             f"    {cmd}")
 
 
@@ -37805,10 +37808,12 @@ def _update_preview(src, root, slug, source_repo=False):
 
 
 def _print_vendored_copy(fresh, healed, added, replaced):
-    """_vendor_toolchain 複製完工具檔後的那一行說明,分三種講:第一次裝、補缺或換新、都一致
+    """_vendor_toolchain 複製完工具檔後的說明,分三種講:第一次裝(撞到專案自己的同路徑檔另講蓋掉了哪幾支)、補缺或換新、都一致
     (Issues/init印installer漏檔讓人以為安裝出錯;從 _vendor_toolchain 抽出,免得它的分支數過新增告警閘)。"""
     if fresh and healed:
         print(f"  ✓ 裝入工具檔 {len(healed)} 支")
+        if replaced:   # 第一次裝也可能撞到專案自己的同路徑檔,蓋掉了要講出來
+            print(f"  其中 {len(replaced)} 支蓋掉了專案原本的同名檔 → {', '.join(replaced)}")
     elif healed:
         if added:
             print(f"  補齊缺的 {len(added)} 支工具檔 → {', '.join(added)}")
@@ -37842,7 +37847,9 @@ def _vendor_toolchain(src, root, slug, no_pull=False, allow_stale=False):
     # 這一圈就是唯一的工具檔複製步驟(_scaffold_project 不複製工具檔),所以訊息分三種講,
     # 不再沿用 bash 安裝器時代「補齊 installer 漏的檔」的說法——第一次 init 的人會以為安裝壞了一半
     # (Issues/init印installer漏檔讓人以為安裝出錯)。
-    fresh = not any((root / rel).exists() for rel in _VENDORED_ALL)   # 專案裡一支工具檔都沒有=第一次裝
+    # 第一次裝=專案裡還沒有 scripts/lumos(工具本體);不看「任一工具檔路徑在不在」——
+    # 專案自己剛好有一支同路徑的檔(例 scripts/hooks/pre-commit)時,第一次裝會被說成「補齊缺的」
+    fresh = not (root / "scripts" / "lumos").exists()
     healed, added, replaced = [], [], []
     for rel in _vendored_pending(src, root):
         s, t = src / rel, root / rel
@@ -39284,7 +39291,8 @@ def cmd_bootstrap(lumos_url=None, lumos_home=None, pull=False, init=False, allow
     failures = []
     rc2 = subprocess.run([sys.executable, str(home / "scripts" / "lumos"),
                           "install", "--force"],      # 子行程的 _lumos_src() 要指到這次的來源(Projects/Lumos事件帳_計劃)
-                         env=dict(os.environ, LUMOS_HOME=str(home))).returncode
+                         env=dict(os.environ, LUMOS_HOME=str(home)),
+                         cwd=str(home)).returncode    # 在來源目錄跑:專案層歸下面第 3 步,install 結尾不再對同一個專案另提示一次
     if rc2 != 0:                                  # std F8:不吞錯
         print(f"  提醒:重新安裝(install --force)失敗,回傳碼 {rc2}", file=sys.stderr)
         failures.append("install")
@@ -39311,9 +39319,13 @@ def cmd_bootstrap(lumos_url=None, lumos_home=None, pull=False, init=False, allow
             except Exception as e:
                 print(f"  ⚠ hooks 安裝失敗:{e}", file=sys.stderr)
                 failures.append("hooks")
+        elif vault == root:                       # 根目錄本身就是圖譜(獨立圖譜 repo):本來就不裝專案層
+            print(f"[3/3] {_kill_esc(str(root), hidden=True, wide=True)} 本身就是圖譜 repo,不裝專案層")
         elif vault is not None:                   # ② 中間態(F5:_vault_in 只看名稱,別疊自動動作)
-            print(f"[3/3] ⚠ {root} 有 vault({vault.name})但無 vendored 工具——"
-                  "跑 `lumos init` 補齊(不自動動)", file=sys.stderr)
+            # 該跑哪一句跟 install 結尾、enforcement 同一判準(_project_wire_cmd):有圖譜要帶 --force,不然 init 只刷紀律區塊
+            _cmd = _project_wire_cmd(root)[0] or "lumos init --force"
+            print(f"[3/3] ⚠ {_kill_esc(str(root), hidden=True, wide=True)} 有 vault({vault.name})但無 vendored 工具——"
+                  f"跑 `{_cmd}` 補齊(不自動動)", file=sys.stderr)
         else:                                     # ③ 無 vault → 確認後 auto-init
             go = init
             if not go:
@@ -52569,7 +52581,9 @@ def _nodehome_evaluate(repo_root, B, N, changes, cfg, vendored_skip, vault_rel, 
 
 
 def _nodehome_is_skeleton(text):
-    """這篇是不是 lumos new 剛產出、還沒填的空殼:摘要每行都是冒號後空的前綴(WHY:、RULE:…),正文除了 # 標題沒有別的字。"""
+    """這篇是不是 lumos new 剛產出、還沒填的空殼:摘要每行都是冒號後空的已知前綴(WHY:、RULE:…),正文除了 # 標題沒有別的字。
+    「冒號後空的前綴」跟 lint 那條路(context_marker_warnings)同一判法:SYMBOL_RE 認得的前綴、冒號後 strip 為空;
+    不認得的前綴(例 TODO:)不算佔位行。"""
     fm, body = split_frontmatter(text)
     summ = ""
     if fm is not None:
@@ -52580,7 +52594,10 @@ def _nodehome_is_skeleton(text):
             return False
     for ln in summ.splitlines():
         t = ln.strip()
-        if t and not re.fullmatch(r"[A-Z][A-Z-]*:", t):
+        if not t:
+            continue
+        m = SYMBOL_RE.match(t)
+        if not m or t[len(m.group(1)) + 1:].strip():
             return False
     return all(not ln.strip() or ln.lstrip().startswith("# ") for ln in (body or "").splitlines())
 

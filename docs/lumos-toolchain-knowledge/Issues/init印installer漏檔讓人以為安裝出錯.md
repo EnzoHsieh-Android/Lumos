@@ -35,4 +35,4 @@ summary: |-
 
 ## 修法(2026-12-04)
 
-`_vendor_toolchain` 結尾的複製迴圈先看專案裡有沒有任何一支工具檔:一支都沒有就印「裝入工具檔 N 支」;既有專案分開印「補齊缺的 N 支工具檔 → …」與「換新 N 支工具檔 → …」;都一致時印「工具檔都跟來源一致」。`t_update_dry_run_lists_vendored_changes` 改成收這兩行比對預覽清單。測試:`t_vendor_message_first_init_vs_refill`。印這三種說明的那段在 `_print_vendored_copy`(從 `_vendor_toolchain` 抽出,免得主流程的分支數過新增告警閘的上限)。
+`_vendor_toolchain` 結尾的複製迴圈先看專案裡有沒有任何一支工具檔:一支都沒有就印「裝入工具檔 N 支」;既有專案分開印「補齊缺的 N 支工具檔 → …」與「換新 N 支工具檔 → …」;都一致時印「工具檔都跟來源一致」。`t_update_dry_run_lists_vendored_changes` 改成收這兩行比對預覽清單。測試:`t_vendor_message_first_init_vs_refill`。「第一次裝」看專案裡有沒有 `scripts/lumos`(工具本體),不看任一工具檔路徑在不在——專案自己剛好有一支同路徑的檔(例 `scripts/hooks/pre-commit`)時照樣說裝入,另一行講蓋掉了哪幾支。印這三種說明的那段在 `_print_vendored_copy`(從 `_vendor_toolchain` 抽出,免得主流程的分支數過新增告警閘的上限)。
