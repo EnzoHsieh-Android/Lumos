@@ -84696,9 +84696,53 @@ def _choice_layer_withdraw(env, loc, reason, diff, branch):
     return 0
 
 
+# choice-layer 四種模式(先後照現行:撤回、取份、出材料、記判讀;排最前的是主模式)與每個模式讀哪些選項(Projects/選擇點變異回報修補_計劃〈做法〉1)。
+# 取份可帶出材料那次的 --template/--diff/--branch/--redo(選擇點存活回指條款計劃範圍 8 的文法 `--template [--diff] [--part] [--redo]`,照手冊照抄下法會帶著)。
+_CHOICE_LAYER_MODES = (("withdraw", "撤回"), ("part", "取份"), ("template", "出材料"), ("result", "記判讀"))
+_CHOICE_LAYER_READS = {"withdraw": {"reason", "diff", "branch"}, "part": {"list", "template", "diff", "branch", "redo"},
+                       "template": {"diff", "branch", "redo"}, "result": {"list"}}
+_CHOICE_LAYER_OPT = {"result": "結果檔", "template": "--template", "diff": "--diff", "branch": "--branch", "part": "--part", "list": "--list",
+                     "redo": "--redo", "withdraw": "--withdraw", "reason": "--reason"}
+
+
+def _choice_layer_mode_conflict(given):
+    """choice-layer 這次給了的選項鍵(given)→ 擋下的訊息或 None。主模式照 _CHOICE_LAYER_MODES 先後取排最前的;其餘模式開關與主模式不讀的選項
+    (_CHOICE_LAYER_READS)都點名;給了結果檔又給別的模式開關時兩條路都給(要記判讀拿掉開關、要主模式拿掉結果檔),帶 --part 時明講它是印材料用。
+    「給了」照呼叫端 is not None 判(--part 0、空字串都算)。一個模式都沒給回 None(交給原本的用法提示)。"""
+    main = next((k for k, _n in _CHOICE_LAYER_MODES if k in given), None)
+    if main is None:
+        return None
+    name = dict(_CHOICE_LAYER_MODES)
+    extra = [k for k in _CHOICE_LAYER_OPT if k in given and k != main and k not in _CHOICE_LAYER_READS[main]]
+    if not extra:
+        return None
+    say = []
+    rest = extra
+    if "result" in extra:
+        sw = [_CHOICE_LAYER_OPT[k] for k, _n in _CHOICE_LAYER_MODES if k in given and k != "result"]
+        if "part" in given:
+            say.append(f"--part 是印材料用;記判讀把 {' 與 '.join(sw)} 拿掉重下(要{name[main]}就拿掉結果檔)")
+        else:
+            say.append(f"{name[main]}不用結果檔:要記判讀就拿掉 {' 與 '.join(sw)};要{name[main]}就拿掉結果檔")
+        # 記判讀那條路要用的(--list)與已在上一句點名的模式開關不再列
+        rest = [k for k in extra if k != "result" and k not in _CHOICE_LAYER_READS["result"] and k not in dict(_CHOICE_LAYER_MODES)]
+    if rest:
+        say.append(f"{name[main]}不用 {'、'.join(_CHOICE_LAYER_OPT[k] for k in rest)},拿掉重下")
+    return ";".join(say)
+
+
 def cmd_choice_layer(env, result=None, template=False, diff=None, branch=None, part=None, list_id=None, redo=None, withdraw=None, reason=None):
     """lumos choice-layer(Projects/選擇點存活回指條款_計劃 範圍 8、9):--template 出判讀材料(--part n --list <編號> 取第 n 份)、
-    <結果.json> --list <編號> 記判讀、--withdraw <檔>:<行> --reason 撤回。不呼叫模型:判讀由編排者派全新代理只看材料做。"""
+    <結果.json> --list <編號> 記判讀、--withdraw <檔>:<行> --reason 撤回。不呼叫模型:判讀由編排者派全新代理只看材料做。
+    四種模式互斥(Projects/選擇點變異回報修補_計劃〈做法〉1):給了主模式不讀的選項一律擋下點名(_choice_layer_mode_conflict),
+    取份帶出材料那次的 --diff/--branch/--redo 照清單取份、在標準錯誤明講不看。"""
+    given = {k for k, v in (("result", result), ("template", True if template else None), ("diff", diff), ("branch", branch), ("part", part),
+                            ("list", list_id), ("redo", redo), ("withdraw", withdraw), ("reason", reason)) if v is not None}
+    why = _choice_layer_mode_conflict(given)
+    if why:
+        return _situation_rule_say(why)
+    if part is not None and given & {"diff", "branch", "redo"}:
+        print(f"取份照清單 {_kill_esc(str(list_id or ''))},這次的 --diff/--branch/--redo 不看", file=sys.stderr)
     if withdraw is not None:
         return _choice_layer_withdraw(env, withdraw, reason, diff, branch)
     if part is not None:

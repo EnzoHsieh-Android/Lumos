@@ -155377,6 +155377,86 @@ def t_choice_layer_template_parts():
         _ck_cleanup(*roots)
 
 
+def _ckl_fresh_template(root, fake, part_max):
+    """另載一份 lumos 模組(不沾別支測試在共用模組上留下的替身)、每份最多 part_max 個存活,行程內跑 choice-layer --template → (rc, 標準錯誤)。"""
+    import contextlib
+    import importlib.machinery
+    import importlib.util
+    import io
+    loader = importlib.machinery.SourceFileLoader("_lumos_cl_fresh", GRAPHCTL)
+    spec = importlib.util.spec_from_loader("_lumos_cl_fresh", loader)
+    mm = importlib.util.module_from_spec(spec)
+    loader.exec_module(mm)
+    mm._CHOICE_LAYER_PART_MAX = part_max
+    o_env, o_cwd = dict(_os_mod.environ), _os_mod.getcwd()
+    _os_mod.environ.update(_ck_env(fake))
+    _os_mod.chdir(root)
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = mm.cmd_choice_layer(mm.Env(Path(root) / _KSP_V), template=True, diff="main..HEAD")
+    finally:
+        _os_mod.chdir(o_cwd)
+        _os_mod.environ.clear()
+        _os_mod.environ.update(o_env)
+    return rc, err.getvalue()
+
+
+def t_choice_layer_mode_conflict():
+    """[選擇點變異回報修補 S1、S2] choice-layer 四種模式(撤回、取份、出材料、記判讀)互斥:主模式照先後取排最前的,其餘模式開關與主模式不讀的選項
+    一律 rc 2、點名、治理帳不多一筆、不印材料;結果檔加 --part 那句明講「--part 是印材料用」;結果檔加 --template 兩條路都給。
+    取份照手冊帶著出材料那次的 --template 照印;另帶 --diff/--branch/--redo 照清單取份、標準錯誤明講不看。
+    判準來源:計劃預期值表 S1、S2 各列(Issue choice-layer給結果檔又帶part時不記帳也不說;選擇點存活回指條款計劃範圍 8 文法)。
+    應抓到的錯:先命中的模式直接走、後面給的選項靜默忽略(現行)——S1 那案會印材料 rc 0;取份把出材料選項也擋掉 → 照抄手冊下法那兩案紅。"""
+    import hashlib
+    import json as _j
+    roots = []
+    try:
+        root, fake = _ck_repo(4, {"alphaCase": {"kill": [1]}}, clauses=_CKL_CLAUSES)
+        roots += [root, fake]
+        _ck_run(root, fake)
+        rc, err = _ckl_fresh_template(root, fake, 2)
+        lid = _ckl_lid(types_ns(stderr=err))
+        wd = Path(root) / ".lumos" / "note-audit" / "choice-layer"
+        lst = _j.loads((wd / f"{lid}.json").read_text(encoding="utf-8")) if lid else {}
+        check("S2 前置:3 個存活、每份最多 2 → 清單 2 份", rc == 0 and len(lst.get("parts") or []) == 2, f"{rc} {err[-400:]}")
+        ans = _ckl_write(root, _ckl_ans(4, {2: 1}))
+        gov = Path(root) / "docs" / ".governance-log.jsonl"
+
+        def n_gov():
+            return len(gov.read_text(encoding="utf-8").splitlines()) if gov.is_file() else 0
+        loc = _ck_loc(2)
+        before = n_gov()
+        r1 = _ckl_cmd(root, fake, str(ans), "--list", lid, "--part", "1")
+        check("S1 結果檔加 --list --part 1 → rc 2、標準錯誤講 --part 是印材料用、標準輸出空、帳不多一筆",
+              r1.returncode == 2 and "--part 是印材料用" in r1.stderr and r1.stdout == "" and n_gov() == before,
+              f"rc={r1.returncode}\n{r1.stdout[:300]}\n{r1.stderr[-400:]}")
+        bad = (("結果檔加 --template", (str(ans), "--list", lid, "--template"), ("--template",)),
+               ("結果檔加 --withdraw", (str(ans), "--list", lid, "--withdraw", loc), ("--withdraw",)),
+               ("--withdraw 加 --part", ("--withdraw", loc, "--part", "1", "--list", lid), ("--part",)),
+               ("結果檔加 --redo", (str(ans), "--list", lid, "--redo", loc), ("--redo",)),
+               ("--template 加 --reason", ("--template", "--reason", "理由寫了十個字以上的說明"), ("--reason",)),
+               ("結果檔加 --part 0", (str(ans), "--list", lid, "--part", "0"), ("--part",)))
+        for label, args, words in bad:
+            before = n_gov()
+            r = _ckl_cmd(root, fake, *args)
+            check(f"S2 {label} → rc 2、點名 {'、'.join(words)}、帳不多一筆、不印材料",
+                  r.returncode == 2 and all(w in r.stderr for w in words) and r.stderr.startswith("擋下:") and n_gov() == before
+                  and "## 作答格式" not in r.stdout, f"rc={r.returncode}\n{r.stdout[:200]}\n{r.stderr[-400:]}")
+            if label == "結果檔加 --template":
+                check("S2 結果檔加 --template → 兩條路都給(拿掉 --template、拿掉結果檔)", "拿掉 --template" in r.stderr and "拿掉結果檔" in r.stderr, r.stderr[-400:])
+        want2 = lst["parts"][1]["sha"] if len(lst.get("parts") or []) == 2 else "?"
+        g = _ckl_cmd(root, fake, "--template", "--part", "2", "--list", lid)
+        check("S2 --template --part 2 --list → rc 0、照印第 2 份(內容雜湊同清單記的)、不講不看", g.returncode == 0
+              and hashlib.sha256(g.stdout.encode("utf-8")).hexdigest()[:32] == want2 and "不看" not in g.stderr, f"rc={g.returncode} {g.stderr[-300:]}")
+        h = _ckl_cmd(root, fake, "--template", "--diff", "A..B", "--redo", loc, "--part", "2", "--list", lid)
+        check("S2 --template --diff --redo --part 2 --list → rc 0、照印第 2 份、標準錯誤講這次的 --diff/--branch/--redo 不看", h.returncode == 0
+              and hashlib.sha256(h.stdout.encode("utf-8")).hexdigest()[:32] == want2 and "這次的 --diff/--branch/--redo 不看" in h.stderr,
+              f"rc={h.returncode} {h.stderr[-300:]}")
+    finally:
+        _ck_cleanup(*roots)
+
+
 def types_ns(**kw):
     import types
     return types.SimpleNamespace(**kw)
