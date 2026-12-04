@@ -65,6 +65,7 @@ summary: |-
   WHY:平行旋鈕的解析與同時跑的等待各抽一支共用:_parallel_knob(repo_root, block) 收區塊名(bound_tests 與 choice_kill 同一個 2–16 規則、提醒字面照區塊名組、去重鍵帶區塊名),_bound_tests_parallel(repo_root) 單參數入口照留;_bt_run_workers(工作清單, 工作者數, 做一件事, 出錯收尾) 是原本 _run_bound_tests 裡那段 daemon 工作執行緒取工作、逐條等 0.1 秒、出錯不再派新的,合約測試閘傳原本的 _settle_and_reap、choice-kill 平行傳刪 RUN 加等各份結束 [出處:[[Projects/選擇點變異平行_計劃]] 範圍 1、4] [因:計劃要求旋鈕與等待照合約測試閘那一套、不另寫第二份] [不選:choice-kill 另寫一套等待與解析] [代價:開執行緒那段也包進 try,開到一半出錯同樣先收尾再往外丟(合約測試閘多這一點保護)] [test:t_bound_tests_parallel_matches_sequential] [test:t_bound_tests_parallel_error_stops_fast] [test:t_choice_kill_parallel_config_values]
   WHY:推送前掛鉤在跑讀工作目錄的那幾道(裁判簽名、全套測試)之前,推 refs/heads/* 的 ref 本地頂端不等於目前簽出的 HEAD 時印一句提醒(推標籤、刪除 ref 不比);只提醒不擋 [出處:Projects/代碼審收尾順序_計劃 範圍 8] [因:2026-12-03 實驗 T26 症狀 4:簽出 f 推 main,簽名與測試驗的是 f 不是被推的 main] [不選:直接擋(先量誤報,REVISIT 再判)] [test:t_prepush_warns_checkout_mismatch]
   REVISIT:2027-01-15 看推送紀錄:簽出與被推版本不同的提醒出現幾次、幾次真的推錯版本;真推錯一次就改成擋下,零次而誤報多就撤掉這句提醒
+  WHY:推送前掛鉤放行轉印的過濾樣式抽成具名變數 _cl_ok_forward_re,由測試從掛鉤檔讀出來驗沒看提醒各種行都穿得過 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:新增告警閘「沒被檢查」那行曾被過濾吞掉,使用者推 C# 什麼都看不到] [test:t_honest_prepush_filter_passes_unchecked]
 verified_by:
   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
