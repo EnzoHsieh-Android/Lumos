@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-02
-updated: 2026-10-12
+updated: 2026-12-04
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/be1575ecbbcb
 tags:
@@ -25,6 +25,7 @@ summary: |-
   DEP:[[lumos-refcheck]](vault-free 同型)｜_append_governance_log(寫者宣稱已改:doctor --ci + anchor approve)
   TEST:t_anchor 14 checks(無 baseline 警示/approve 建檔+留痕/gov 顯示 note/改檔+缺檔 rc1/--json/重簽容缺/repo 解析 rc2)
   VERIFY:[[2026-07-02_anchor-integrity]]
+  WHY:anchor approve 的錨點清單分兩種:工具鏈 repo(有 skills/lumos-project-notes/SKILL.md)用整份 ANCHOR_FILES,消費專案只留會裝進去的檔(跟 _VENDORED_ALL 取交集),工具鏈專用驗證器不再被提醒不存在 [出處:[[Issues/消費專案的錨點清單含工具鏈專用檔]]] [因:消費專案第一次 approve 就被提醒 scripts/test_autonomous_loop.py 不存在,那支本來就不會裝進去,提醒變噪音] [不選:只拿掉提醒、清單照舊(消費專案若剛好有同名自家檔會被當錨點)] [test:t_anchor_consumer_skips_toolchain_only_files]
 decisions:
   - content: 方案 A baseline hash+顯式 approve;否決 RHB 環境硬化(方案 B)與純 diff 標記送審(方案 C)
     id: d1

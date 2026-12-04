@@ -14487,14 +14487,42 @@ def t_refcheck():
 
 
 def _mk_anchor_repo():
-    """_mk_git_vault(git repo + docs/kg vault + initial commit)疊 5 個假錨點檔。"""
+    """_mk_git_vault(git repo + docs/kg vault + initial commit)疊 5 個假錨點檔。
+    現場標成工具鏈 repo(放 skills/lumos-project-notes/SKILL.md):5 支裡的 test_autonomous_loop.py 只在工具鏈 repo 才算錨點,
+    消費專案的錨點清單只含會裝進去的檔(見 t_anchor_consumer_skips_toolchain_only_files)。"""
     root, vault = _mk_git_vault()
+    (root / "skills" / "lumos-project-notes").mkdir(parents=True)
+    (root / "skills" / "lumos-project-notes" / "SKILL.md").write_text("# s\n", encoding="utf-8")
     (root / "scripts" / "hooks").mkdir(parents=True)
     for rel in ("scripts/test_lumos.py", "scripts/test_autonomous_loop.py",
                 "scripts/hooks/pre-commit", "scripts/hooks/pre-push",
                 "scripts/hooks/post-commit"):
         (root / rel).write_text(f"# fake {rel}\n", encoding="utf-8")
     return root, vault
+
+
+def t_anchor_consumer_skips_toolchain_only_files():
+    """消費專案的錨點清單只含會裝進去的檔(Issues/消費專案的錨點清單含工具鏈專用檔)。
+    輸入:①消費專案(沒有 skills/lumos-project-notes),只放了 pre-commit 一支錨點檔 ②工具鏈 repo(有那份 SKILL.md),同樣只放 pre-commit。
+    預期:①approve 不提 scripts/test_autonomous_loop.py(那支只在工具鏈 repo),但會裝進去的 scripts/test_lumos.py 缺了照樣提醒;
+    ②工具鏈 repo 照舊連 test_autonomous_loop.py 缺了也提醒。判準來源:Issue〈什麼條件算修好〉。"""
+    outs = {}
+    for tag in ("consumer", "toolchain"):
+        root, vault = _mk_git_vault()
+        (root / "scripts" / "hooks").mkdir(parents=True)
+        (root / "scripts" / "hooks" / "pre-commit").write_text("# fake\n", encoding="utf-8")
+        if tag == "toolchain":
+            (root / "skills" / "lumos-project-notes").mkdir(parents=True)
+            (root / "skills" / "lumos-project-notes" / "SKILL.md").write_text("# s\n", encoding="utf-8")
+        r = run(vault, "anchor", "approve", "--repo", str(root), "--note", "t")
+        check(f"★前置★ [{tag}] approve rc0", r.returncode == 0, r.stdout + r.stderr)
+        outs[tag] = r.stdout
+    reminder = lambda o: next((ln for ln in o.splitlines() if "不存在" in ln), "")
+    check("消費專案:不提醒工具鏈專用的 test_autonomous_loop.py 不存在",
+          "test_autonomous_loop.py" not in outs["consumer"], outs["consumer"])
+    check("消費專案:會裝進去的 test_lumos.py 缺了照樣提醒", "scripts/test_lumos.py" in reminder(outs["consumer"]), outs["consumer"])
+    check("工具鏈 repo:照舊提醒 test_autonomous_loop.py 不存在",
+          "scripts/test_autonomous_loop.py" in reminder(outs["toolchain"]), outs["toolchain"])
 
 
 def t_anchor():
