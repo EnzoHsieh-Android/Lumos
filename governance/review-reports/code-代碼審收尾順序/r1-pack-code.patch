@@ -1,0 +1,1223 @@
+diff --git a/scripts/hooks/pre-push b/scripts/hooks/pre-push
+index e726ba68c..21f0a2408 100755
+--- a/scripts/hooks/pre-push
++++ b/scripts/hooks/pre-push
+@@ -43,57 +43,59 @@ while IFS= read -r _line; do
+   [[ -n "$_line" ]] && _PP_LINES+=("$_line")
+ done
+ 
+ _ZERO="0000000000000000000000000000000000000000"
+ _sec_done=""     # 這次推送已判過安全證據的提交:「 sha=回傳碼」一串(bash 3.2 沒有關聯陣列;多個 tag 指同一個提交只判一次)
+ _EMPTY_TREE="$(git hash-object -t tree /dev/null 2>/dev/null || true)"
+ 
+ # 一個 ref 的檢查範圍:$1=remote_sha $2=local_sha。
+ # 新 ref、或本地沒有那個 remote 物件(shallow / force-push 分岔沒 fetch)→ 保守掃全部引入內容
+ # (不是 fail-open:放行會讓「推個新分支」變成穩定繞法)。其餘走增量。
+-# ★只提醒的幾道用這支★;會擋或決定擋不擋的用下面的 pp_block_range_for(新分支首推時換成真起點)。
++# ★只提醒的幾道用這支★;會擋或決定擋不擋的用下面的 pp_block_range_for(推分支時換成跟主線的分岔點)。
+ pp_range_for() {
+   if [[ "$1" == "$_ZERO" ]] || ! git cat-file -e "$1" 2>/dev/null; then
+     printf '%s..%s' "$_EMPTY_TREE" "$2"
+   else
+     printf '%s..%s' "$1" "$2"
+   fi
+ }
+ 
+ # 會擋或決定擋不擋的那幾步用的範圍(Projects/新分支首推會擋的閘改用真起點_計劃):$1=remote_sha $2=local_sha $3=remote_ref
+ # [$4=quiet 不印退回的說明]。結果放 _PP_BR——不用 $(...) 回傳:裡面的 lumos 被訊號殺掉時要能照 pp_stop_if_signaled 停下整支掛鉤。
+-# 推分支(refs/heads/*)而且遠端舊值全零(新分支首推)時,改問 lumos push-range(_push_range_start:跟主線的分岔點,
+-# 存量漂移檢查用的同一支);其他形狀(一般增量、舊值本機找不到、推標籤)照 pp_range_for。
+-# push-range 不存在(舊版 lumos)、失敗、印出怪東西 → 照舊空樹(寧可多擋),講一句;錯誤文字丟掉(舊版會印「沒有這個指令」)。
++# 推分支(refs/heads/*)而且遠端舊值全零(新分支首推)或本機找得到時,改問 lumos push-range(_push_range_start:跟主線的分岔點,
++# 存量漂移檢查用的同一支;一般增量推送它回遠端舊值,合過主線時回分岔點——Projects/代碼審收尾順序_計劃 範圍 1);
++# 遠端舊值本機找不到(force-push 後沒 fetch)照舊 pp_range_for 從空樹算(改問 push-range 會只查最後一個提交、變鬆,舊計劃設計審否決);推標籤照 pp_range_for。
++# push-range 不存在(舊版 lumos)、失敗、印出怪東西 → 照舊 pp_range_for 的範圍(首推空樹、增量遠端舊值..頂端),講一句;錯誤文字丟掉(舊版會印「沒有這個指令」)。
+ pp_block_range_for() {
+   _PP_BR="$(pp_range_for "$1" "$2")"
+-  [[ "$1" =~ ^0{40}(0{24})?$ && "$3" == refs/heads/* ]] || return 0
++  [[ "$3" == refs/heads/* ]] || return 0
++  [[ "$1" =~ ^0{40}(0{24})?$ ]] || git cat-file -e "$1" 2>/dev/null || return 0
+   local _out pr_rc=0
+   _out="$("$PY" "$GRAPHCTL" push-range --diff "$1..$2" --push-remote "$_PP_REMOTE" --pushed-ref "$3" \
+     --repo "$REPO_ROOT" 2>/dev/null)" || pr_rc=$?
+-  pp_stop_if_signaled "$pr_rc" "新分支首推起點(push-range)"
++  pp_stop_if_signaled "$pr_rc" "推送範圍起點(push-range)"
+   if [[ "$pr_rc" -eq 0 && "$_out" =~ ^[0-9a-f]{40}([0-9a-f]{24})?\.\.[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+     _PP_BR="$_out"
+   elif [[ "${4:-}" != quiet ]]; then
+-    echo "新分支首推的起點沒算出來,照舊從空樹比(會擋的閘這次看整個 repo;更新 lumos 之後再推就會用真起點)。" >&2
++    echo "推送範圍的起點沒算出來,照舊用原本的範圍比(新分支首推從空樹、一般增量從遠端舊值;會擋的閘這次可能多看主線帶進來的改動;更新 lumos 之後再推就會用真起點)。" >&2
+   fi
+ }
+ 
+ # 回傳碼 128 以上是被訊號殺掉(多半是 Ctrl-C)——那不是工具錯誤,不能當成放行或擋下往下跑:整支掛鉤以那個回傳碼停下
+ # (推送閘接漂移檢查代碼審 r2 架構對齊席:原本只有漂移那道會停)。$1=回傳碼 $2=閘名。
+ # ── 判斷點之前要接 pp_stop_if_signaled 的呼叫(列舉,不逐行;t_prepush_interrupt_stops_every_gate 照這份逐支驗)──
+ # 格式:中斷就停:<假 lumos 認的子命令>|<被中斷時印的閘名>|<哪一支呼叫>。10 道閘裡的 9 支 lumos 呼叫(簽名檔沒提交那道是 git)、
+-# 新分支首推起點兩處。(代碼審判定的版本探測是讀檔找字樣,不執行 lumos,不在清單上。)
++# 推送範圍起點兩處。(代碼審判定的版本探測是讀檔找字樣,不執行 lumos,不在清單上。)
+ # 中斷就停:anchor|裁判簽名檢查(anchor verify)|裁判簽名 anchor verify
+-# 中斷就停:push-range|新分支首推起點(push-range)|這次推送改到哪些檔(pp_touched_file 裡的 push-range)
++# 中斷就停:push-range|推送範圍起點(push-range)|這次推送改到哪些檔(pp_touched_file 裡的 push-range)
+ # 中斷就停:doctor|圖譜健檢(doctor)|圖譜健檢 doctor --ci
+-# 中斷就停:push-range|新分支首推起點(push-range)|逐 ref 會擋的範圍(pp_block_range_for 裡的 push-range)
++# 中斷就停:push-range|推送範圍起點(push-range)|逐 ref 會擋的範圍(pp_block_range_for 裡的 push-range)
+ # 中斷就停:home|每支檔有家檢查|每支檔有家 home check
+ # 中斷就停:note-shape|筆記形狀擋|筆記形狀擋 note-shape
+ # 中斷就停:spec-gate|雙向門放行檢查(spec-gate)|雙向門放行 spec-gate --push-check
+ # 中斷就停:code-loop|code-loop check|代碼審判定 code-loop check
+ # 中斷就停:code-loop|安全證據判定(--security-only)|推 tag 時的安全證據判定 code-loop check --security-only
+ # 中斷就停:drift|存量漂移檢查|存量漂移 drift check
+ # 中斷就停:room-guard|Room 守衛|Room 守衛 room-guard
+ # 中斷就停:note-audit|回頭重讀檢查|回頭重讀(帶 --gate 的那一支)
+ # 刻意不接的(被中斷時它們本來就走放行,不會把擋下變成放行;中斷照樣由下一支清單上的呼叫或下面 INT/TERM 的陷阱接住):
+ # 中斷不停:loop escape --auto(逃逸自動記帳)|盡力而為、後面接 || true,記帳失敗不能變成擋推送的理由
+@@ -385,20 +387,29 @@ else
+   _lumos_block_no_py314
+   exit 1
+ fi
+ 
+ # ★同一次推送的事件要串得起來★(#19 S6):這支是逐 ref 迴圈,而錨點與健檢跑在迴圈外面
+ # ——「當下的 commit」對整支層級的閘沒有唯一答案(同次推多個 ref、推的不是目前 checkout 的 ref、
+ # detached HEAD 或推 tag,盲取 HEAD 都會歸錯)。所以整支層級的事件改用這個一次性識別碼,
+ # 逐 ref 的事件另外帶那一行真正的 sha。lumos 端讀這個環境變數,hook 只負責產生它。
+ export LUMOS_PUSH_ATTEMPT="$(date -u '+%Y%m%dT%H%M%SZ')-$$"
+ 
++# 簽出與被推版本不同要提醒(Projects/代碼審收尾順序_計劃 範圍 8):下面的裁判簽名與全套測試讀工作目錄,推的 ref 不是目前簽出的版本時,
++# 它們驗的不是被推的那一版。只比推 refs/heads/* 而且不是刪除的(推標籤、刪除 ref 不比);只提醒不擋,回頭條件見計劃的 REVISIT。
++_PP_HEAD="$(git rev-parse -q --verify HEAD 2>/dev/null || true)"
++for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
++  read -r _ _lsha _rref _ <<< "$_ppl"
++  [[ -n "$_PP_HEAD" && "$_rref" == refs/heads/* && ! "$_lsha" =~ ^0+$ && "$_lsha" != "$_PP_HEAD" ]] || continue
++  echo "提醒:目前簽出 ${_PP_HEAD:0:8},被推的 $_rref 是 ${_lsha:0:8};簽名與測試讀工作目錄,驗的不是被推的版本。" >&2
++done
++
+ # 錨點完整性:驗證器(runner/hooks)沒被動過,後面的「doctor 過/測試綠」才可信(repo 層,vault 無關)
+ # ★也收集、不再立刻停★(計劃〈做法〉1):它管的是測試檔與掛鉤,不管 scripts/lumos;這次推送已經因它被擋,不會變成放行。
+ # 維持「非零就擋」(回 2 的工具錯誤也擋),只有 128 以上照中斷停下。
+ av_rc=0
+ "$PY" "$GRAPHCTL" anchor verify || av_rc=$?
+ pp_stop_if_signaled "$av_rc" "裁判簽名檢查(anchor verify)"
+ if [[ "$av_rc" -ne 0 ]]; then
+   {
+     echo ""
+     echo "擋下:負責把關的檔案(測試程式、hook 腳本)跟登記過的版本不一樣。"
+@@ -443,21 +454,21 @@ fi
+ 
+ # 圖譜健康(只在 vault 存在時跑)
+ # ★2026-09-06 重排:原本這段在最後面,而且「沒有 vault 就 exit 0」會直接結束整支 hook。
+ #   現在它排在全套測試之前,那個 exit 0 會把後面的測試閘一起跳掉——所以改成只跳過這一段。
+ have_vault=0
+ for d in docs/*-knowledge docs/knowledge; do
+   [[ -d "$d" ]] && have_vault=1 && break
+ done
+ tf_rc=0
+ _TOUCHED_F="$(pp_touched_file)" || tf_rc=$?
+-pp_stop_if_signaled "$tf_rc" "新分支首推起點(push-range)"
++pp_stop_if_signaled "$tf_rc" "推送範圍起點(push-range)"
+ _DOCTOR_ARGS=(doctor --ci)
+ [[ -n "$_TOUCHED_F" ]] && _DOCTOR_ARGS+=(--touched-from "$_TOUCHED_F")
+ dc_rc=0
+ if [[ $have_vault -eq 1 ]]; then
+   "$PY" "$GRAPHCTL" "${_DOCTOR_ARGS[@]}" || dc_rc=$?
+   pp_stop_if_signaled "$dc_rc" "圖譜健檢(doctor)"
+ fi
+ if [[ "$dc_rc" -ne 0 ]]; then
+   {
+     echo ""
+@@ -473,21 +484,22 @@ if [[ "$dc_rc" -ne 0 ]]; then
+   pp_record_block doctor "" "知識庫健康檢查發現問題" "lumos doctor --ci"
+ fi
+ 
+ 
+ # 代碼偏科 + code-loop 必用守衛(tier=high):push 前把 diff 的代碼形態風險攤在眼前。
+ # prepush範圍修法(2026-07-21):改讀 stdin 推送範圍逐 ref 判,取代 merge-base——分支與
+ # main-direct 同軌;無基準(新 ref/缺物件)倒向保守掃 empty-tree..local_sha(非 fail-open,
+ # 否則守衛升格成穩定繞法);留痕綁 remote_ref 目的地(非 checkout);逐 ref 獨立判,某 ref
+ # high 未過即擋。fail-open 僅剩:pitfalls 本身出錯 / empty-tree 都跑不動。
+ # ★2026-10-06 起★推分支的新分支首推不再一律空樹:會擋的那幾步改用 pp_block_range_for(lumos push-range 算跟主線的分岔點,
+-# 算不出來才空樹);只提醒的照舊空樹(Projects/新分支首推會擋的閘改用真起點_計劃)。
++# 算不出來才空樹);只提醒的照舊空樹(Projects/新分支首推會擋的閘改用真起點_計劃)。★2026-12-04 起★遠端舊值本機找得到的一般推送
++# 也問 push-range:合過主線再推時從分岔點算,不把主線帶進來的別人改動算成這次的(Projects/代碼審收尾順序_計劃 範圍 1)。
+ # 推送前要跑哪個測試範圍(2026-09-18 Enzo 裁:純文件改動、或判成 light 的小改動,不用等全套):
+ # 每個 ref 各判一次,任何一個 ref 要全套就全套。docs=只改到 README/docs/assets 這類文件(pitfalls --json 的 suite);
+ # light=改到程式檔但 spec-gate --push-check 判成 light(風險低計劃、全靠人驗、小改動閘過)。
+ _SUITE_SEEN=0; _SUITE_FULL=0; _SUITE_LIGHT=0; _SUITE_KEYS=""; _SUITE_GRAPH=0; _AUTOLOOP_FULL=0
+ # 推功能分支本機不跑全套(Projects/推送只跑受影響測試_計劃):有任一個 ref 因「功能分支」從全套降成 light 就記 1,迴圈後印一次說明
+ _SUITE_BRANCH_DOWN=0
+ # 非刪除的推送行數(彙總的 ref 欄在大於 1 時印)
+ _PP_NREFS=0
+ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
+   read -r _ _lsha _ _ <<< "$_ppl"
+@@ -508,22 +520,22 @@ grep -q -- 'dest="pf_pushed_ref"' "$GRAPHCTL" 2>/dev/null && _PF_PR=1
+ _SG_PR=0
+ grep -q -- 'dest="sg_push_remote"' "$GRAPHCTL" 2>/dev/null && grep -q -- 'dest="sg_pushed_ref"' "$GRAPHCTL" 2>/dev/null && _SG_PR=1
+ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
+   read -r _lref _lsha _rref _rsha <<< "$_ppl"
+   # 刪除遠端 ref(local_sha 全零)→ 無代碼推送,跳過
+   [[ "$_lsha" == "$_ZERO" ]] && continue
+   # 推導檢查範圍(同一套推導另一個使用者是上面的圖譜健康那一段,所以抽成函式——
+   # 兩處各寫一份的話,哪天保守兜底改了只改一邊,擋的範圍就會兩邊不一致)
+   _range="$(pp_range_for "$_rsha" "$_lsha")"
+   [[ -z "$_EMPTY_TREE" ]] && continue   # 連空樹都算不出=git 環境壞,advisory 放行
+-  # 會擋或決定擋不擋的那幾步(波及計算、分級、雙向門放行、code-loop check、逃逸記帳)用 _brange:新分支首推時是跟主線的分岔點,
+-  # 其他形狀跟 _range 一樣;只提醒的(標籤路徑的風險提醒、受波及合約測試提醒、測試分層建議)照舊 _range,寧可多掃
++  # 會擋或決定擋不擋的那幾步(波及計算、分級、雙向門放行、code-loop check、逃逸記帳)用 _brange:推分支時是 push-range 算的起點
++  # (新分支首推與合過主線是分岔點、一般增量是遠端舊值),遠端舊值找不到與推標籤跟 _range 一樣;只提醒的(標籤路徑的風險提醒、受波及合約測試提醒、測試分層建議)照舊 _range,寧可多掃
+   pp_block_range_for "$_rsha" "$_lsha" "$_rref"
+   _brange="$_PP_BR"
+ 
+   # 每支檔有家(2026-09-11,Projects/每支檔有家_計劃 [S26]):把這次要推的範圍整段查一次,接住跳過提交前檢查的。
+   # ★新分支不沿用上面的空樹兜底★(那會把整段歷史當新改動,本工具鏈有 1900 多個提交):起點改用
+   # 「不在任何遠端分支上的提交」裡最早那一個的上一個提交;全部已在遠端就不查;最早那個沒有上一個提交(真的全新)才從空樹比。
+   # 起點早於這道檢查上線的那個提交時,lumos 會自己改從上線點算(上線前進來的是舊帳)。rc1=擋;其他非零=放行。
+   # ★跟上面 _range 是刻意不同的兩套★(代碼審 r1 架構席問過):_range 給只提醒的幾道用、寧可掃多;
+   # 這道會擋,把整段歷史當新改動就是誤擋。別把兩套合併成一套。另有第三種 _brange(pp_block_range_for)給其他會擋的步驟,
+   # 三者的收斂路在 Issues/推送前其他閘的範圍在合過主線時會多算。
+diff --git a/scripts/lumos b/scripts/lumos
+index 34321393d..81f0b49ba 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -24090,21 +24090,22 @@ def _el_related_nodes(env, source, top=5):
+                       "near_name": _el_near_name(stem, src_norm),
+                       "gist": _gist(env, rel)})
+     return {"query": query, "queried": True, "nodes": nodes}
+ 
+ 
+ # ── 代碼審修正關卡(Projects/代碼審修正關卡第0步_計劃)────────────────────────────────
+ # 代碼審一輪修完、派下一輪之前,機械驗編排者的修正紀錄:紀錄完整、同類連兩輪要寫為什麼、測試存在、
+ # 紀錄裡的測試在修正後是綠的、受波及合約測試全綠。只提醒不擋(不改 loop next 狀態、不改處置閘)。
+ # 「修之前會紅」不在這一步(完整設計 Projects/代碼審修正關卡_計劃 設計審到頂,Enzo 2026-10-02 裁拆小)。
+ _FIX_CHECK_CATEGORIES = ("escaping", "path", "nesting", "output-path", "name-collision",
+-                         "concurrency", "perf-memory", "boundary", "other")
++                         "concurrency", "perf-memory", "boundary", "test-gap", "other")   # test-gap:修補只補測試(Projects/代碼審收尾順序_計劃 範圍 5)
++_FIX_TEST_ONLY_HINT = "只改測試時 at 寫測試檔:測試函式、category 填 test-gap"
+ _FIX_CHECK_PREFIX = "lumos-fixcheck-"
+ _FIX_CHECK_MAX_BYTES = 1024 * 1024
+ _FIX_CHECK_MAX_GROUPS = 100
+ _FIX_CHECK_MAX_TESTS = 200
+ _FIX_ID_BAD_RE = re.compile(r"[/\\\x00-\x1f\x7f]|\.\.")
+ _FIX_SEV_RANK = {"clean": 0, "minor": 1, "major": 2, "blocker": 3}
+ 
+ 
+ def _fix_check_config(repo_root):
+     """讀 .lumos/config.json 的 fix_check 區塊(同 _lint_new_config 的寫法:沒設定用預設,單一欄位讀不懂用預設並警告)。
+@@ -24282,27 +24283,41 @@ def _fix_check_template(env, rr, loop_id, round_id):
+     if why:
+         print(f"[fix-check] base 留空:{why}", file=sys.stderr)
+     if exempt:
+         print(f"[fix-check] 這幾條記成 spec/process,不用修正紀錄:{', '.join(exempt)}", file=sys.stderr)
+     if not has_kinds:
+         print("[fix-check] 記帳時帶 --finding-kind 可讓文件、流程類發現免填", file=sys.stderr)
+     groups = [{"id": f"G{i}", "category": "", "findings": [f],
+                "paths": [{"at": "<檔案:函式>", "status": "fixed", "tests": ["<測試名>"]}]}
+               for i, f in enumerate(need, 1)]
+     print(json.dumps({"base": base, "groups": groups}, ensure_ascii=False, indent=2))
+-    print(f"[fix-check] 寫到 {_fix_record_path(rr, loop_id, round_id)};category 從 {', '.join(_FIX_CHECK_CATEGORIES)} 挑", file=sys.stderr)
++    print(f"[fix-check] 寫到 {_fix_record_path(rr, loop_id, round_id)};category 從 {', '.join(_FIX_CHECK_CATEGORIES)} 挑;{_FIX_TEST_ONLY_HINT}", file=sys.stderr)
+     return 0
+ 
+ 
++def _fix_changed_tests(tree, changed, cache):
++    """base..修正後改到的檔裡有沒有專案測試檔(用 _walk_test_files 那套判法:測試設定的副檔名、檔名錨、內容標記;不做測試名對檔)。
++    只在「標了已修但沒有改動」時才算,同一次核對算一次(cache)。判不了(設定讀不懂)當沒有,不接提示。"""
++    if "tests" not in cache:
++        try:
++            root = Path(tree)
++            prof = load_test_profile(root)
++            cache["tests"] = {Path(p).resolve().relative_to(root.resolve()).as_posix() for p, _t in _walk_test_files(root, prof, with_path=True)}
++        except Exception:
++            cache["tests"] = set()
++    return bool(cache["tests"] & set(changed))
++
++
+ def _fix_item_record(rec, need, round_findings, changed, head, tree):
+     """第 1 項 紀錄完整。回問題清單。"""
+     probs = []
++    cache = {}
+     placed = set()
+     for g in rec["groups"]:
+         gid = str(g.get("id") or "?")
+         cat = g.get("category")
+         if cat not in _FIX_CHECK_CATEGORIES:
+             probs.append(f"組 {gid}:category {cat!r} 不在固定清單({', '.join(_FIX_CHECK_CATEGORIES)})")
+         elif cat == "other" and not _escape_reason_ok(g.get("note")):
+             probs.append(f"組 {gid}:category 是 other 要寫 note")
+         fs = [str(x) for x in (g.get("findings") or [])] if isinstance(g.get("findings"), list) else []
+         for f in fs:
+@@ -24333,21 +24348,22 @@ def _fix_item_record(rec, need, round_findings, changed, head, tree):
+             deleted = kind is None and fpath in changed
+             if st == "fixed":
+                 tests = x.get("tests") or []
+                 if not tests:
+                     probs.append(f"{where}:fixed 至少要列一支測試")
+                 for t in tests:
+                     bad = _fix_test_name_bad(t)
+                     if bad:
+                         probs.append(f"{where}:{bad}")
+                 if fpath not in changed:
+-                    probs.append(f"{where}:標了已修,但 {fpath} 在 base..修正後 沒有改動")
++                    hint = f";{_FIX_TEST_ONLY_HINT}" if _fix_changed_tests(tree, changed, cache) else ""
++                    probs.append(f"{where}:標了已修,但 {fpath} 在 base..修正後 沒有改動{hint}")
+                     continue
+             else:
+                 if not _escape_reason_ok(x.get("reason")):
+                     probs.append(f"{where}:unaffected 要寫理由(去空白後至少 {_MANUAL_MIN_CHARS} 個字、要有實字)")
+             if deleted and st == "fixed":
+                 continue   # 修正後已刪掉的檔不驗函式段
+             if kind not in ("blob100644", "blob100755"):
+                 probs.append(f"{where}:{fpath} 在修正後的提交裡不是一般檔({kind or '不存在'})")
+                 continue
+             try:
+@@ -43941,20 +43957,43 @@ _PITFALL_STRLIT_RE = re.compile(r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^
+ 
+ def _strip_string_literals(code):
+     """把一行代碼裡的字串字面挖空(保留引號),讓 pitfalls 的 open(/UPDATE 正則只看真代碼——
+     print("…open(…") 這種訊息文字不算資源風險(#7)。單行粗剝,跨行字串不處理(剝不掉就照掃,寧誤傷不漏)。"""
+     return _PITFALL_STRLIT_RE.sub('""', code)
+ 
+ # 簿記檔白名單(單一源,兩個消費者:pitfalls --diff 掃描排除 + code-loop 留痕失效豁免)。
+ # 兩處分開寫過會漂移;pitfalls 這端 2026-08-11 才補上——治理帳裡記的 skip 理由本身在
+ # 描述「命中 open(...)」,被當代碼掃就再次命中 → 再 skip → 再寫一行理由……自我餵食,
+ # 實測誤觸發 9 次。這些檔是紀錄不是要合入的碼。
++# 代碼審收尾的順序(Projects/代碼審收尾順序_計劃 範圍 2):單一來源。放行、回頭重讀產項目檔與擋下、表態過期、code-loop pass 因過期擋下
++# 五處印它(_finish_order_hint),兩份手冊(lumos-code-loop SKILL 與 lumos-project-notes 06)的〈收尾順序〉節逐條照抄短句,
++# t_finish_order_docs_match 從這裡讀、比對兩份手冊同順序出現。過期規則本身不放寬(放行檔與筆記照舊讓表態與留痕過期)。
++_FINISH_ORDER = (
++    "改碼、選擇點處置與放行",
++    "回頭重讀、筆記內容審與改筆記",
++    "壓提交或 rebase",
++    "表態(含情境題盲判;派審查前做)",
++    "審查迴圈與折入",
++    "凍結判定與 code-loop pass",
++    "只提交帳本",
++    "推送",
++)
++_FINISH_ORDER_MARKS = "①②③④⑤⑥⑦⑧"
++
++
++def _finish_order_hint(step):
++    """收尾順序加「你在第幾步」的一段話(step 是 1 到 8)。只回字串,印在哪個串流由呼叫端決定。"""
++    seq = ";".join(f"{_FINISH_ORDER_MARKS[i]}{x}" for i, x in enumerate(_FINISH_ORDER))
++    return (f"收尾順序:{seq}。你在第 {step} 步;第 ④ 步之後又改了非簿記檔(第 ①–③ 步的那種改動),第 ④–⑥ 步要重來;"
++            "第 ⑤ 步折入改了非簿記檔、或要再壓提交,回第 ③ 步;第 ⑦ 步只提交簿記檔,不讓前面重來")
++
++
+ _TEST_DURATIONS_REL = "governance/test-durations.json"   # 分片用的測試耗時表:資料,表錯只會分得不平均、不會漏跑(推送與CI提速)
+ _BOOKKEEPING_FILES = (_TEST_DURATIONS_REL, "docs/.governance-log.jsonl", "docs/.usage-log.jsonl",
+                       # 本機帳(被忽略)萬一被 git add -A 提交,也只是簿記、不讓代碼審留痕失效(治理帳例行紀錄分流_計劃)
+                       "docs/" + GOV_LOCAL_LOG_NAME, "docs/" + USAGE_LOCAL_LOG_NAME,
+                       "docs/.ci-log.jsonl", "docs/.canary-log.jsonl",
+                       "docs/.bypass-log.jsonl", "docs/.escape-log.jsonl",
+                       "docs/.kill-log.jsonl", "docs/.signoff-log.jsonl",
+                       # 資安護欄的 guard kill 背書帳:寫完背書再提交的那個提交不會讓背書自己變 stale(安全主張驗收閘〈證據從哪來〉)
+                       "docs/.security-backing.jsonl",
+                       "governance/anchor-baseline.json",
+@@ -45857,20 +45896,25 @@ def cmd_lint_waive(key=None, note=None, repo=None, as_json=False, show=False, ru
+     if origin == "ai":
+         part = "選擇點" if choice else "情境題" if _sit else "新增告警閘"
+         print(f"  這筆是 AI 放的(沒有互動終端):推送前小結({part}那一行)與 lumos doctor 會一直列出來,直到人用 lumos lint-waive --ack --all 看過。")
+     if not (rule or "").strip():
+         print("  提醒:這筆沒帶規則代號(--rule),健檢按規則統計放行時會算不到它;擋下訊息印的放行指令已經填好,照抄那行就好",
+               file=sys.stderr)
+     print(f"  紀錄寫進 {_LINT_NEW_WAIVERS_REL}(這個檔要一起提交,只留在本機的話換台機器會整批復活擋人)")
+     # 放行檔不在帳本檔清單(_BOOKKEEPING_FILES):代碼審通過後才提交它,留痕會失效(代碼審 code-改動選擇點 r1 k2)
+     print("  選擇點放行要在 lumos code-loop pass 之前提交:放行檔不是帳本檔,代碼審通過後才提交它會讓留痕失效" if choice else "", end="\n" if choice else "")
+     print("  放行是合法的,但健檢會數這個專案放行了幾條。")
++    # 收尾順序(Projects/代碼審收尾順序_計劃 範圍 2):放行檔不是簿記檔,所有放行種類都算第 ① 步的改動
++    print(f"  {_finish_order_hint(1)}")
++    if _sit:
++        print("  情境段放行多半在第 ④ 步表態時才遇到:放行檔不是簿記檔,放行並提交之後要重表態(樣板加 --carry 帶舊答案)、"
++              "已記的代碼審留痕也要重記")
+     return 0
+ 
+ 
+ def _rules_index_path(repo_root):
+     return Path(repo_root) / ".lumos" / "rules" / "index.json"
+ 
+ 
+ def _rules_load(repo_root):
+     """讀自寫規則的索引。回 (dict, 錯誤訊息 or None);沒有索引回 ({}, None)。
+     形狀:{"cmd": "<含兩個佔位的命令>", "rules": {"<規則id>": "<樣本檔相對路徑>"}}。"""
+@@ -61186,32 +61230,40 @@ def cmd_note_audit_reread_prepare(repo=None, diff_range=None, orchestrator=None,
+             print(f"  {_note_reread_show(rel)}:{why}", file=sys.stderr)
+             continue
+         content, mfp, _cfp, n = got
+         f = wd / f"reread-{mfp}-{orchestrator}.md"
+         _write_lf(f, content)
+         outs.append((rel, f, mfp))
+         chars += n
+     print(f"這次要回頭重讀 {len(outs)} 篇守檔筆記(這次改到的程式檔的家、而且這次也被改過);每篇一份項目檔,"
+           f"各派一席 {model}(跟編排者同一家,可平行):")
+     for rel, f, _mfp in outs:
+-        print(f"  {_note_reread_show(rel)}\n    項目檔:{f}")
++        print(f"  {_note_reread_show(rel)}\n    項目檔:{f}\n    報告存到:{_note_reread_default_report(f)}")
+     if len(todo) > _NOTE_REREAD_COST_NOTES:
+         print(f"成本估計:{len(outs)} 份派工詞合計約 {max(1, round(chars / 10000))} 萬字元")
+     # Codex 從標準輸入讀項目檔(不把內容夾進 shell 引號:diff 或筆記裡的 $(…) 會被 shell 執行;代碼審 r1 資安席)
+-    how = ("Claude 編排:Agent、model sonnet,叫它讀項目檔、照「---本文---」之後的派工詞做、把報告存檔"
++    how = ("Claude 編排:Agent、model sonnet,叫它讀項目檔、照「---本文---」之後的派工詞做、把報告存到上面列的報告路徑"
+            if orchestrator == "claude" else
+-           f"Codex 編排:codex exec -m {model} --sandbox read-only -o <報告檔> - < <項目檔>(從 repo 目錄裡跑)")
+-    print(f"派法:{how}。判定者交回報告後,每份各記一次:\n"
++           f"Codex 編排:codex exec -m {model} --sandbox read-only -o <報告檔> - < <項目檔>(從 repo 目錄裡跑;報告檔用上面列的報告路徑)")
++    print(f"派法:{how}。判定者交回報告後,每份各記一次(報告存在上面列的路徑時不用帶 --report):\n"
+           "    lumos note-audit reread-record --prepared <項目檔> --report <報告>")
++    print(_finish_order_hint(2))
+     return 0
+ 
+ 
++def _note_reread_default_report(item):
++    """項目檔的預設報告路徑:同資料夾(回頭重讀的工作目錄,不進版控、14 天自動清),檔名把 .md 換成 -report.md
++    (Projects/代碼審收尾順序_計劃 範圍 6)。"""
++    item = Path(item)
++    return item.with_name(item.name.removesuffix(".md") + "-report.md")
++
++
+ def _note_reread_too_big_hint(rows):
+     """紀錄超過讀端上限時接在原因後面的那句:講點出幾行、原文合計多少字、最長的是哪一行——紀錄每一行記全文加引句與理由,
+     大小約是「點出的行數 × 每行長度」,只點最長那行會誤導(代碼審發現:100 行 × 3300 字時提示只怪單行;把一行拆成三行,
+     判定者可能三行都點出,總量不變)。給的兩條處置都真的會降:長行寫短(原文變少)、筆記拆成幾篇(每篇各一份紀錄)。"""
+     if not rows:
+         return ""
+     longest = max(rows, key=lambda r: len(r["text"]))
+     return (f"(點出 {len(rows)} 行,原文合計 {sum(len(r['text']) for r in rows)} 字,最長的是第 {longest['line']} 行 "
+             f"{len(longest['text'])} 字;紀錄每一行都記全文,大小約是行數乘行長)——把那些長行寫短(拆成好幾行不會變小:"
+             "判定者可能照樣全點出),或把筆記拆成幾篇各自對照,再重新 reread-prepare 派判定者")
+@@ -61232,20 +61284,25 @@ def cmd_note_audit_reread_record(repo=None, prepared=None, report=None):
+     except (OSError, UnicodeDecodeError) as e:
+         print(f"擋下:讀不了項目檔 {prepared}(不存在或不是 UTF-8):{e.__class__.__name__}", file=sys.stderr)
+         return 2
+     if meta is None:
+         print(f"擋下:{prepared} 不是回頭重讀的項目檔(檔頭缺欄位)", file=sys.stderr)
+         return 2
+     if meta["範本版本"] != str(_NOTE_REREAD_PROMPT_VERSION):
+         print(f"擋下:項目檔的範本版本是 {_esc_clean(meta['範本版本'], 20)},程式現在是 {_NOTE_REREAD_PROMPT_VERSION}——"
+               "範本改過了,重新 reread-prepare 再派一次", file=sys.stderr)
+         return 2
++    if not report:      # 沒帶 --report:讀 reread-prepare 印的預設路徑(Projects/代碼審收尾順序_計劃 範圍 6)
++        report = str(_note_reread_default_report(prepared))
++        if not Path(report).is_file():
++            print(f"擋下:沒帶 --report,預設報告 {report} 不在——判定者的報告存到這個路徑,或用 --report 指定", file=sys.stderr)
++            return 2
+     try:
+         text = Path(report).read_bytes().decode("utf-8")
+     except (OSError, UnicodeDecodeError) as e:
+         print(f"擋下:讀不了報告 {report}(不存在或不是 UTF-8,請存成 UTF-8):{e.__class__.__name__}", file=sys.stderr)
+         return 2
+     block, bad = _note_reread_json_block(text), object()
+     try:
+         items = _note_reread_json(block) if block is not None else bad
+     except ValueError:
+         items = bad
+@@ -61567,20 +61624,22 @@ def _note_reread_print_judged(res, hard):
+         print(f"回頭重讀提醒:判定點出 {l2['general']} 行一般行(不是規則類條目,不擋;要不要改自己看)")
+     if not res["left"] and not l2["must"]:
+         print(f"回頭重讀提醒:這次要對照的 {len(res['fps'])} 篇守檔筆記都對照過這一版程式了")
+         return
+     blocking = _note_reread_blocking(res, hard)
+     stream = sys.stderr if blocking else sys.stdout
+     if res["left"]:
+         _note_reread_print_layer1(res, blocking, stream)
+     if l2["must"]:
+         _note_reread_print_layer2(res, blocking, stream)
++    if blocking:
++        print(_finish_order_hint(2), file=stream)
+     if not blocking:
+         print(_NOTE_REREAD_TAIL)
+ 
+ 
+ def _note_reread_print_layer1(res, hard, stream):
+     """第一層:沒對照的篇分「沒有紀錄」與「有紀錄但來源核對沒過」列;講程式改了就要重判;印 prepare 指令(工具印每一層的改法,
+     掛鉤印通用逃生段——照存量漂移的分工)。hard 是這次真的擋(_note_reread_blocking);因逾時沒算出新版指紋的篇那一行講明照舊版判,
+     擋下時另給單次跳過的寫法(只講事實,不跟標頭的「擋下」矛盾:代碼審 r3 通才 1)。"""
+     fps, left = res["fps"], res["left"]
+     pre = res["scan"]["vault_rel"] + "/"
+@@ -69975,21 +70034,22 @@ def cmd_pitfalls(md=None, diff=None, repo=None, check=False, as_json=False, sect
+             if cfg["mode"] == "high-only" and data.get("tier") != "high" and data.get("stack_questions_applicable"):
+                 print("{}")
+                 print(f"這個專案把 stack_questions.gate 設成 high-only,這次改動 tier={data.get('tier')},check 不會要求表態(要答也可以,把 gate 改 all)", file=sys.stderr)
+                 return 0
+             if cfg["mode"] == "off" or not data.get("stack_questions_applicable"):
+                 print("{}")
+                 print("這次改動沒有要答的效能檢核題(沒命中任何觸發,或 stack_questions.gate=off)" if cfg["mode"] != "off"
+                       else "這個專案把 stack_questions.gate 設成 off,不要求表態", file=sys.stderr)
+                 return 0
+             _cb = (branch or _codeloop_git_branch(repo_root)) if carry else None
+-            tpl = _dispositions_template(data, repo_root, branch=_cb, carry=carry, diff_range=diff)
++            tpl = _dispositions_template(data, repo_root, branch=_cb, carry=carry, diff_range=diff,
++                                         cur_branch=_codeloop_git_branch(repo_root) if carry else None)
+             print(json.dumps(tpl, ensure_ascii=False, indent=2))
+             n_app = sum(len(v) for v in data["stack_questions_applicable"].values())
+             print(f"要答的題 {n_app} 題(status 留空的那些);其餘已自動記未觸發。填完:lumos code-loop dispositions <這個檔>", file=sys.stderr)
+             return 0
+         return _pitfall_diff_mode(diff, repo_root, as_json, no_lint, pushed_ref=pushed_ref)
+     if md is None:
+         print("擋下:pitfalls 要給一個 .md 檔,或用 --diff <起點..終點> 指定改動範圍", file=sys.stderr)
+         return 2
+     mp = Path(md)
+     if not mp.is_file():
+@@ -73109,49 +73169,54 @@ def _push_mainlines(repo_root, remote, pushed_ref, deadline=None):
+         if target is not None:
+             full, failed = _push_mainline_full(repo_root, cand, deadline=deadline)
+             if failed:
+                 return [], f"解主線候選 {cand} 指到哪條分支時 git 失敗或逾時"
+             if full == target:
+                 continue
+         out.append((cand, sha))
+     return out, ""
+ 
+ 
+-def _push_range_start(repo_root, old, tip, remote, pushed_ref):
++def _push_range_start(repo_root, old, tip, remote, pushed_ref, extra_mainlines=None):
+     """推送前掛鉤與 CI 的範圍起點 → (起點 sha、None 或 _PUSH_START_UNKNOWN, 說明)。None=頂端已在主線上、沒有新東西;
+     _PUSH_START_UNKNOWN=git 查詢本身失敗,呼叫端照「判不了」處理(算要處理)。
+     old 是遠端舊值(40/64 個 0=新分支首推;本機可能找不到=force push 蓋掉的舊頂端),remote 是推送的遠端名,
+     pushed_ref 是遠端那一側的 ref(refs/heads/X、refs/tags/Y)。
+     ★起點只在這裡算一處★(推送閘接漂移檢查代碼審 r2:掛鉤的 bash、CI 的 shell 補法、工具端各算一份,三份各有洞)。
+     跟 _lens_push_base(不帶 --push-remote/--pushed-ref 的共用起點判法,每支檔有家、筆記形狀擋、筆記內容審在用)並存:
+     那三道還沒驗證合過主線時會不會多算,收斂路(驗過就改用這支)記在 Issues/推送前其他閘的範圍在合過主線時會多算。
+     - 主線候選照 _push_mainlines 全部取;頂端在任一候選上(是它的祖先或相等)→ None。
+     - 分岔點:`git merge-base --all <頂端> <候選一> <候選二>…`——頂端跟「所有候選合起來」的最佳共同祖先,
+       也就是不是別的共同祖先的祖先、離頂端最近的那幾個;不靠候選順序(r3:git-flow 的 develop 比過期的 main 新、
+       fork 的正本 main 比 fork 自己的 main 新,固定順序兩頭顧不到)。
+     - 找不到主線(或跟主線沒有共同祖先):舊值找得到用舊值;全 0 從空樹算;舊值找不到退到頂端的第一個父提交
+       (沒有父提交從空樹),只查最後一個提交——說明照實講。
+     - 舊值找得到而且每一個分岔點都是舊值的祖先 → 用舊值(一般增量);否則在不是舊值祖先的分岔點裡取歷史最長的那個
+       (合過主線、重定基底、交叉合併)。舊值不在時同樣取歷史最長的分岔點。
+     - 舊值、主線候選、合併基底、父提交的 git 查詢本身失敗(跑不起來、逾時)→ _PUSH_START_UNKNOWN,不退成少查
+-      (r3 併發回滾席:原本逾時被當成「找不到」,縮成只查最後一個提交)。"""
++      (r3 併發回滾席:原本逾時被當成「找不到」,縮成只查最後一個提交)。
++    extra_mainlines:另加的主線候選 [(名, sha)](本機不帶範圍的 code-loop check 與盲判樣板傳本機 main/master 裡不是目前分支的那幾支,
++    Projects/代碼審收尾順序_計劃 範圍 1);推送閘與 CI 不傳,行為不變。"""
+     if old == _EMPTY_TREE_SHA:
+         return old, "起點是空樹,從空樹比"
+     zero = bool(_ZERO_SHA_RE.fullmatch(old or ""))
+     old_sha = None
+     if not zero:
+         old_sha, failed = _push_rev(repo_root, old)
+         if failed:
+             return _PUSH_START_UNKNOWN, "查遠端舊值時 git 失敗或逾時"
+     mls, err = _push_mainlines(repo_root, remote, pushed_ref)
+     if err:
+         return _PUSH_START_UNKNOWN, err
++    for name, sha in extra_mainlines or ():
++        if sha not in {s_ for _n, s_ in mls}:
++            mls.append((name, sha))
+     for name, sha in mls:
+         anc = _lens_git(repo_root, "merge-base", "--is-ancestor", tip, sha)
+         if anc is not None and anc.returncode == 0:
+             return None, f"頂端已在主線({name})上——沒有新東西"
+     names = "、".join(n for n, _s in mls)
+     bases = []
+     if mls:
+         mb = _lens_git(repo_root, "merge-base", "--all", tip, *[s for _n, s in mls])
+         if mb is None:
+             return _PUSH_START_UNKNOWN, f"算頂端跟主線({names})的分岔點時 git 失敗或逾時"
+@@ -73467,43 +73532,72 @@ def _lens_default_remote(repo_root, tip, deadline):
+     else:
+         heads = [x[len("refs/heads/"):] for x in git("for-each-ref", "--points-at", tip, "--format=%(refname)", "refs/heads/")
+                  .splitlines() if x.startswith("refs/heads/")]
+         branch = heads[0] if len(heads) == 1 else ""
+     name = git("config", "--get", f"branch.{branch}.remote").strip() if branch else ""
+     if name in remotes:          # 上游是本機分支時 remote 是「.」,不算(r2 單審席:拿 @{upstream} 切斜線會把 feature/base 切成 feature)
+         return name
+     return "origin" if "origin" in remotes else (remotes[0] if len(remotes) == 1 else None)
+ 
+ 
++def _local_mainline_extras(repo_root, exclude_branch=None):
++    """本機 main/master 當主線候選 → [(名, sha)]。exclude_branch 給了就拿掉目前簽出的那一支(它被當成自己的主線時會印
++    「merge-base == HEAD」放行,Projects/代碼審收尾順序_計劃 範圍 1)。_lens_default_base(include_local=True)與本機預設範圍共用。"""
++    out = []
++    for name in ("main", "master"):
++        if name == exclude_branch:
++            continue
++        sha = _lens_full_sha(repo_root, f"refs/heads/{name}")
++        if sha:
++            out.append((f"本機 {name}", sha))
++    return out
++
++
++def _codeloop_local_push_old(repo_root, branch, tip):
++    """本機不帶範圍時代替推送給的「遠端舊值」→ (提交或全零, 遠端名或 None)(Projects/代碼審收尾順序_計劃〈用詞〉本機的遠端舊值)。
++    <分支>@{push} 解得出、而且解成 refs/remotes/<遠端>/<同名分支> 時用它;否則用 refs/remotes/<遠端>/<分支>(遠端照 _lens_default_remote);
++    都沒有當全零(新分支首推)。★不讀上游設定★:從 origin/main 開的分支上游是主線,拿它當舊值會把主線新改動算成反向差(設計審 r1 三席實跑)。"""
++    remote = _lens_default_remote(repo_root, None, None)
++    r = _lens_git(repo_root, "rev-parse", "--symbolic-full-name", f"{branch}@{{push}}")
++    full = r.stdout.strip() if r is not None and r.returncode == 0 else ""
++    tail = "/" + branch
++    if full.startswith("refs/remotes/") and full.endswith(tail) and len(full) > len("refs/remotes/") + len(tail):
++        sha = _lens_full_sha(repo_root, full)
++        if sha:
++            return sha, full[len("refs/remotes/"):-len(tail)]
++    if remote:
++        sha = _lens_full_sha(repo_root, f"refs/remotes/{remote}/{branch}")
++        if sha:
++            return sha, remote
++    return "0" * len(tip), remote
++
++
+ def _lens_default_base(repo_root, tip=None, include_local=True, deadline=None):
+     """「這條分支從主線哪裡分出來」的共用算法 → sha 或 None(找不到主線、沒有共同祖先、git 失敗或逾時)。
+     手動 code-loop check 的預設起點(_codeloop_default_base,tip=None、include_local=True)與回頭重讀 v2 指紋的分岔點
+     (_note_reread_fp_base,tip=解析好的提交編號、include_local=False)共用這一支(Projects/回頭重讀指紋不因主線前進失效_計劃〈做法〉3)。
+     主線候選沿用推送閘的 _push_mainlines(遠端 HEAD、main/master 的 upstream、遠端 main/master);include_local=True 才多加
+     本機 main/master——手動檢查在推送之前跑,本機主線可能有還沒推上去的提交;回頭重讀不加:本機 main 上還沒推出去的提交
+     沒有任何一次推送替它重讀過,把它算進主線,那段改動就沒人對照(設計審 r2 正確性席)。
+     遠端:tip=None 時取目前簽出的分支在 git 設定登記的上游遠端;tip 給了改看「指向這個提交的本機分支」——恰好一條就用它登記的
+     上游遠端,零條或多條當沒有分支——結果只取決於 refs 與頂端,跟在哪個工作樹、簽出什麼無關。上游要真的存在(上游是本機分支
+     不算),沒有就用 origin,再沒有而只有一個遠端就用它(不掃全部遠端:過期的 fork 遠端若剛好含頂端,整條分支會被當成沒有改動
+     而少擋,代碼審 r1 單審席)。找得到的候選一起交給 `git merge-base --all <頂端> <候選…>`,多個時照 _push_pick_base 取歷史最長的。
+     ★不照固定順序取第一個★:原本先試本機 main,本機 main 落後遠端時會把別人已合併的改動算進範圍、印錯分級(2026-10-13 落後
+     52 個提交、誤判 tier=high);推送閘的起點早就因同一個理由改成全部候選一起算(_push_range_start 的說明)。
+     deadline 見 _lens_git_dl(回頭重讀傳整體預算減保留的那一刻)。"""
+     mls, err = _push_mainlines(repo_root, _lens_default_remote(repo_root, tip, deadline), None, deadline=deadline)
+     if err:
+         return None
+     shas = [sha for _n, sha in mls]
+     if include_local:
+-        for local in ("refs/heads/main", "refs/heads/master"):
+-            sha = _lens_full_sha(repo_root, local)
+-            if sha:
+-                shas.append(sha)
++        shas += [sha for _n, sha in _local_mainline_extras(repo_root)]
+     shas = list(dict.fromkeys(shas))
+     if not shas:
+         return None
+     r = _lens_git_dl(repo_root, "merge-base", "--all", tip or "HEAD", *shas, deadline=deadline)
+     bases = [x for x in (r.stdout.split() if r is not None and r.returncode == 0 else []) if _LENS_SHA_RE.match(x)]
+     if not bases:
+         return None
+     return _push_pick_base(repo_root, bases, None, "主線", "", deadline=deadline)[0]
+ 
+ 
+@@ -76868,20 +76962,22 @@ def _codeloop_pass_mech(repo_root, head_sha, branch):
+     擋下:每道印推送前同一段擋下訊息,再印 pass 自己的出口;治理帳記一筆 code-loop-pass 擋下(撤除條件數這個)。
+     分岔點等於 HEAD、算不出分岔點、工具沒裝的放行與記帳都由判定函式照推送檢查的規則處理,這裡不另判。"""
+     v = _codeloop_guard_verdict(repo_root, keep_going=True, mech_only=True)
+     if not v.get("blocked"):
+         return True
+     blocks = v.get("blocks") or []     # 收集模式擋下時一定帶 blocks(_codeloop_kg_finish)
+     dv = v.get("dispositions") or getattr(_codeloop_guard_verdict, "last_dispositions", None)
+     for b in blocks:
+         _cl_say_block(b.get("reason_kind"), b.get("reason", ""), v, dv, branch, head_sha, None, None, None)
+     print("代碼審還不能記通過:新增告警與表態兩道要先過(跟推送前同一份判定;範圍是跟主線的分岔點到 HEAD)。", file=sys.stderr)
++    if _disp_expired(dv):
++        print(_finish_order_hint(6), file=sys.stderr)
+     print("  照上面修好、放行或補表態之後,提交再重跑:", file=sys.stderr)
+     print('    lumos code-loop pass --loop <編號> --note "<審了什麼>"', file=sys.stderr)
+     kinds = [b.get("reason_kind") or "?" for b in blocks]
+     _gate_event_or_warn(repo_root, "code-loop-pass", "blocked", "；".join(str(b.get("reason", ""))[:120] for b in blocks)[:300],
+                         hard=True, head_sha=head_sha, ref=branch, extra={"blocks": kinds})
+     return False
+ 
+ 
+ def _codeloop_pass_choice(repo_root, head_sha, branch):
+     """code-loop pass 記通過之前的選擇點預判(Projects/代碼審通過前自動跑選擇點_計劃)→ 放不放行。不跑測試:照推送前掛鉤會給的輸入
+@@ -78493,20 +78589,26 @@ def _merge_side_start(repo_root, marker_sha, raw_range):
+         return None, None
+     a, b = rg
+     if a == _EMPTY_TREE_SHA or _ZERO_SHA_RE.fullmatch(a):
+         return None, None
+     start, end = _lens_full_sha(repo_root, a), _lens_full_sha(repo_root, b)
+     if start is None or end != marker_sha:
+         return None, "推送範圍起點找不到、或終點不是這次的目標版本,不認合進來那一側"
+     return start, None
+ 
+ 
++def _merge_side_from_empty(raw_range):
++    """原始推送範圍的起點是空樹或全零(新分支首推)嗎。"""
++    rg = _lens_range_ok(raw_range) if raw_range else None
++    return bool(rg) and (rg[0] == _EMPTY_TREE_SHA or bool(_ZERO_SHA_RE.fullmatch(rg[0])))
++
++
+ def _merge_side_parents(repo_root, marker_sha, deadline):
+     """目標版本的母 → ([母…], None) 或 (None, 為什麼)。"""
+     left = _merge_side_left(deadline)
+     r = _lens_git(repo_root, "rev-list", "--parents", "-n", "1", marker_sha, timeout=left) if left else None
+     if r is None or r.returncode != 0:
+         return None, "讀不到目標版本的母(git 出錯或時間不夠判不完)"
+     return r.stdout.split()[1:], None
+ 
+ 
+ def _merge_side_caught_up(repo_root, p1, p2, deadline):
+@@ -78520,20 +78622,26 @@ def _merge_side_caught_up(repo_root, p1, p2, deadline):
+     return None
+ 
+ 
+ def _codeloop_merge_side(repo_root, marker_sha, raw_range, deadline):
+     """目標版本是「可以認合進來那一側」的合併提交 → ((第一個母, 第二個母), None);否則 (None, 為什麼不認)。
+     為什麼是 None 代表不適用(不是兩個母的合併提交、沒有範圍、新分支首推)——一般推送被擋時不多一句雜訊(代碼審 r1 整合、正確性席)。
+     raw_range:呼叫端原樣傳進來的範圍(改寫全零起點之前);推送前掛鉤對新分支首推已先改寫過,這條路上起點條件形同
+     認了分岔點,安全性靠後面的祖先、只差簿記檔與紀錄要包含第一個母三條,不靠起點。"""
+     start, why = _merge_side_start(repo_root, marker_sha, raw_range)
+     if start is None:
++        if why is None and _merge_side_from_empty(raw_range):
++            # 範圍從空樹算(遠端還沒有這個分支)而目標是兩個母的合併提交:講為什麼不認、怎麼做(Projects/代碼審收尾順序_計劃 範圍 7)
++            parents, _pw = _merge_side_parents(repo_root, marker_sha, deadline)
++            if parents is not None and len(parents) == 2:
++                return None, ("推送範圍從空樹算(遠端還沒有這個分支),認不了合進來那一側;在這個分支用 "
++                              "`--carry --branch <原分支>` 帶表態、重記留痕")
+         return None, why
+     parents, why = _merge_side_parents(repo_root, marker_sha, deadline)
+     if parents is None:
+         return None, why
+     if len(parents) != 2:
+         return None, None
+     p1, p2 = parents
+     if p1 != start:
+         return None, f"合併提交的第一個母 {p1[:8]} 不是推送範圍起點 {start[:8]}(主線那側不是推送前的現況),不認合進來那一側"
+     if _git_is_shallow(repo_root, timeout=_merge_side_left(deadline) or 0.01):
+@@ -78659,44 +78767,51 @@ def _codeloop_record_valid_ex(repo_root, rec_sha, marker_sha, timeout=None):
+         anc = _sp.run(["git", "merge-base", "--is-ancestor", rec_sha, marker_sha],
+                       capture_output=True, text=True, errors="replace", cwd=str(repo_root), timeout=_to)
+         if anc.returncode not in (0, 1):
+             # ★git 回 1 才是「不是祖先」;其他非零是那個提交在這份 repo 裡根本找不到★(代碼審 r1 通才席):
+             # 寫錯的 sha、淺 clone、或物件被清掉。第一版把這種也講成「多半是壓過提交」,給了文不對題的重來指令。
+             return _codeloop_missing_commit(repo_root, rec_sha, _to)
+         if anc.returncode != 0:
+             # ★講出最常見的原因與怎麼重來★(2026-09-22 rtb-production-agent-demo 回報):
+             # 把本機提交壓成一個、或 rebase 之後,內容可以一模一樣,原本記的那個提交卻不再是祖先。
+             # 只丟兩個 sha 的話,人看不出是自己剛做的壓提交造成的,也不知道要重跑哪兩個指令。
+-            return (False, (f"記錄 sha {rec_sha[:8]} 不是目標 {marker_sha[:8]} 的祖先——多半是壓過提交或 rebase 改寫過歷史"
++            return (False, (f"記錄 sha {rec_sha[:8]} 不是目標 {marker_sha[:8]} 的祖先——多半是記錄之後壓過提交或 rebase(收尾順序第 ③ 步)改寫過歷史"
+                            "(內容沒變也一樣失效)。重來:表態 `lumos pitfalls --diff <範圍> --dispositions-template --carry`"
+                            " 再 `lumos code-loop dispositions <檔>`;審查留痕重跑 `lumos code-loop pass --loop <編號> --note \"…\"`"), False)
+         # ★--no-renames★:改名偵測只列新路徑,把程式檔改名搬進簿記資料夾(還能順便換副檔名)就看不到「程式檔被刪」;
+         # ★-z★:預設會把中文等檔名加引號印出(core.quotepath),簿記資料夾裡的中文檔名就比不到前綴(回頭重讀代碼審 r1 資安席 F4)
+         # ★--raw★(回頭重讀代碼審 r3 資安席 F2):連兩邊的檔案模式一起拿,簿記資料夾裡可執行的檔要認得出來;路徑清單跟 --name-only 同一份
+         df = _sp.run(["git", "diff", "--no-ext-diff", "--raw", "--no-renames", "-z", rec_sha, marker_sha],
+                      capture_output=True, cwd=str(repo_root), timeout=_to)
+     except _sp.TimeoutExpired:
+         return (False, f"git 超過 {_to:.0f} 秒沒回(merge-base/diff),判不了有效性", True)
+     modes = _codeloop_raw_modes(df.stdout) if df.returncode == 0 else None
+     if modes is None:
+         return (False, f"讀不懂 git diff {rec_sha[:8]}..{marker_sha[:8]} 的輸出,判不了是不是純簿記增量", True)
+     files = list(modes)
+     # 簿記資料夾底下的程式檔不算簿記(只改這一個消費者;小改動閘、風險掃描、推送前測試範圍、來源髒檔合併照舊只看前綴)
+-    if all(f in _BOOKKEEPING_FILES or f.startswith(_BOOKKEEPING_DIRS) for f in files):
+-        _code = _codeloop_bookkeeping_code(repo_root, rec_sha, marker_sha,
+-                                           {f: m_ for f, m_ in modes.items() if f not in _BOOKKEEPING_FILES},
+-                                           timeout=_to, unknown=None)
++    blame = [f for f in files if not (f in _BOOKKEEPING_FILES or f.startswith(_BOOKKEEPING_DIRS))]
++    if not blame:
++        _code = _codeloop_bookkeeping_code_files(repo_root, rec_sha, marker_sha,
++                                                 {f: m_ for f, m_ in modes.items() if f not in _BOOKKEEPING_FILES}, timeout=_to)
+         if _code is None:
+             return (False, f"讀不到簿記資料夾裡檔案的內容,判不了 {rec_sha[:8]} 之後是不是純簿記增量", True)
+         if not _code:
+             return (True, f"祖先 {rec_sha[:8]}+簿記豁免(其後 {len(files)} 檔皆簿記)", False)
+-    return (False, f"記錄 sha {rec_sha[:8]} 之後動了代碼(非純簿記增量)", False)
++        blame = _code
++    # 點名是哪幾支害的(Projects/代碼審收尾順序_計劃 範圍 2):過濾掉簿記檔之後最多列 _RECORD_BLAME_MAX 支,檔名被審分支可控、跳脫
++    shown = "、".join(_kill_esc(f) for f in blame[:_RECORD_BLAME_MAX])
++    more = f";還有 {len(blame) - _RECORD_BLAME_MAX} 支" if len(blame) > _RECORD_BLAME_MAX else ""
++    return (False, f"記錄 sha {rec_sha[:8]} 之後動了代碼(非純簿記增量):{shown}{more}", False)
++
++
++_RECORD_BLAME_MAX = 5   # 表態與留痕過期時原因句最多點名幾支非簿記檔
+ 
+ 
+ def _codeloop_raw_changes(out):
+     """git diff --raw -z(不偵測改名)的輸出 → {路徑: (舊模式, 新模式, 舊物件, 新物件)};模式是 "100644" 這種字串,
+     那一版沒有這支檔是 "000000"。格式對不上回 None(呼叫端當判不了)。路徑用無損解碼。"""
+     parts = out.split(b"\0")
+     res, i = {}, 0
+     while i < len(parts) and parts[i]:
+         meta = parts[i]
+         if i + 1 >= len(parts) or not meta.startswith(b":"):
+@@ -78715,50 +78830,62 @@ def _codeloop_raw_modes(out):
+     return None if changes is None else {f: row[:2] for f, row in changes.items()}
+ 
+ 
+ # 留痕有效性讀簿記資料夾裡沒副檔名那幾支的首行時,單支的大小上限(回頭重讀代碼審 r3 架構對齊席 F2:走帶上限的批次讀取)。
+ # 超過上限讀不到 → 判不了 → 保守當程式檔(留痕失效)。2026-10-01 本 repo 簿記資料夾裡沒副檔名的只有 .weekly-stamp(9 位元組)
+ # 與 .rotation-cursor(約 5.6 KB、每輪加一行),離上限很遠。
+ _CODELOOP_BOOKKEEPING_HEAD_CAP = 1024 * 1024
+ 
+ 
+ def _codeloop_bookkeeping_code(repo_root, rec_sha, marker_sha, files, timeout=None, unknown=True):
++    """簿記資料夾底下這幾支裡有沒有程式檔(有就不算簿記)→ 布林;判不了回 unknown。判法在 _codeloop_bookkeeping_code_files。"""
++    got = _codeloop_bookkeeping_code_files(repo_root, rec_sha, marker_sha, files, timeout=timeout)
++    return unknown if got is None else bool(got)
++
++
++def _codeloop_bookkeeping_code_files(repo_root, rec_sha, marker_sha, files, timeout=None):
+     """簿記資料夾底下這幾支裡有沒有程式檔(有就不算簿記)。files={路徑: (記錄那版模式, 目標那版模式)}(_codeloop_raw_modes)。
+     判的是目標提交 marker_sha 裡那一版;那一版刪掉了(模式 000000)就判記錄 rec_sha 那一版。任一條成立就算程式檔:
+     ①那一版的模式是可執行(100755),有沒有副檔名、有沒有寫 #! 都算(回頭重讀代碼審 r3 資安席 F2:沒有可用 #! 的
+       可執行檔,bash 會改用 sh 直接跑它的內容);
+     ②副檔名在清單裡(_nodehome_code_kind,跟每支檔有家同一套);
+     ③沒副檔名、首行是 #!——首行從 git 讀那一版(不讀磁碟,磁碟上可以是別的),判之前先去掉 UTF-8 BOM 與行首空白
+       (_head_is_shebang lenient;#! 在第二行不算,跟每支檔有家同口徑);
+     ④沒副檔名、首行判不了:路徑帶控制字元(_path_special_chars,不算替身字元)——git 的批次讀取會吃掉行尾的 \r,查「run\r」
+       拿回的是同目錄另一支「run」(回頭重讀代碼審 r3 資安席 F1,major);超過 _CODELOOP_BOOKKEEPING_HEAD_CAP 或讀不到
+       (子模組、批次讀取失敗)——都保守當程式檔(同 _is_code_file)。
+-    代碼審 r2 架構對齊席 F1:第一版只接副檔名那一半,沒副檔名的 #! 腳本搬進簿記資料夾照樣豁免。"""
+-    ask = []
++    代碼審 r2 架構對齊席 F1:第一版只接副檔名那一半,沒副檔名的 #! 腳本搬進簿記資料夾照樣豁免。
++    回程式檔的路徑清單(空清單=沒有);首行判不了(批次讀取失敗)回 None,呼叫端決定保守當程式檔或判不了。
++    回清單是給過期原因句點名用(Projects/代碼審收尾順序_計劃 範圍 2);布林版 _codeloop_bookkeeping_code 叫這一支。"""
++    code, ask, ask_path = [], [], []
+     for f, (old_mode, new_mode) in files.items():
+         deleted = new_mode == "000000"
+         if (old_mode if deleted else new_mode) == "100755":
+-            return True
++            code.append(f)
++            continue
+         kind = _nodehome_code_kind(f)
+         if kind == "ext":
+-            return True
++            code.append(f)
++            continue
+         if kind == "shebang?":
+             if _path_special_chars(f, surrogate=False):
+-                return True
++                code.append(f)
++                continue
+             ask.append(f"{rec_sha if deleted else marker_sha}:{f}")
++            ask_path.append(f)
+     if not ask:
+-        return False
++        return code
+     blobs = _nodehome_cat_blobs_capped(repo_root, ask, _CODELOOP_BOOKKEEPING_HEAD_CAP,
+                                        timeout=timeout if timeout is not None else _disp_git_timeout())
+     if blobs is None:
+-        return unknown   # 預設保守當程式檔;算破壞測試背書時傳 None,讓呼叫端判「判不了」
+-    return any(head is None or _head_is_shebang(head, lenient=True) for head in blobs)
++        return None   # 布林版預設保守當程式檔;算破壞測試背書時讓呼叫端判「判不了」
++    return code + [f for f, head in zip(ask_path, blobs) if head is None or _head_is_shebang(head, lenient=True)]
+ 
+ 
+ def _disp_git_timeout():
+     """單次 git 子程序上限(秒;r1 併發席 f2:20 秒預算只在每題迴圈頂端查,單次 git 卡住預算攔不住)。
+     超時往上拋 subprocess.TimeoutExpired,由每題的例外接手判「無法驗證」(擋,不放行)。"""
+     try:
+         return max(0.1, float(os.environ.get("LUMOS_DISP_GIT_TIMEOUT", "8")))
+     except ValueError:
+         return 8.0
+ 
+@@ -79028,21 +79155,22 @@ def _kt_sit_verdict_one(repo_root, diff_range, at_sha, ent, cache, deadline=None
+             specs = names
+     try:
+         probs = _kt_sit_check(ent, segs, waived=waived, deadline=deadline, reminders=reminders, spec_rules=spec_rules, specs=specs)
+     except _KtSitOverBudget as e:
+         cache["over_budget"] = True
+         probs = e.probs                     # 逾時前已查出的缺段缺列照擋(代碼審 r3 通才 F1)
+     if spec_err:
+         probs = [spec_err, *probs]
+     bj, bj_spec = [], []
+     if branch and not cache.get("over_budget") and not (probs and "只收 satisfied" in probs[0]):
+-        cells = _kt_bj_read(repo_root, branch, bj_raw)
++        _cf = ent.get("carried_from")
++        cells = _kt_bj_read(repo_root, branch, bj_raw, fallback=_cf if isinstance(_cf, str) else None)
+         # 盲判看規格(範圍 6):新制而且有判適用、填了出處的盲判票才需要名單(作者全答不適用時上面不會算);算不出來同樣擋(〈用詞〉名單失敗一律擋)
+         bj_specs = None
+         if spec_rules and ent.get("status") == "satisfied" and _kt_bj_has_spec(cells, segs, waived):
+             names = _kt_sit_spec_names(repo_root, diff_range, at_sha, cache, deadline=deadline)
+             if names["err"]:
+                 if not spec_err:
+                     spec_err = f"算不出對應計劃({names['err']}),盲判填的出處沒辦法核——擋下不放行,排除原因後重跑"
+                     probs = [spec_err, *probs]
+             else:
+                 bj_specs = names
+@@ -79214,30 +79342,38 @@ def _kt_bj_cells_add(cells, judgments, role):
+ 
+ def _kt_bj_fold(events):
+     """依行序的 blind-judge 事件 → cells;形狀不對的那筆整筆跳過。核對、寫入前的重複檢查與 gov --stats 共用這一支。"""
+     cells = {}
+     for ev in events:
+         if isinstance(ev, dict) and _kt_bj_event_ok(ev):
+             _kt_bj_cells_add(cells, ev["blind_judge"], ev["role"])
+     return cells
+ 
+ 
+-def _kt_bj_read(repo_root, branch, raw=None):
++def _kt_bj_read(repo_root, branch, raw=None, fallback=None):
+     """這個分支的盲判紀錄 → {段身分: {列: {"first": 票, "arbiter": 票}}},只從治理帳折出。raw=要讀的帳全文
+-    (合併提交認合進來那一側時傳那一側的帳,跟表態同一份);沒給就讀工作目錄的 docs/.governance-log.jsonl。"""
++    (合併提交認合進來那一側時傳那一側的帳,跟表態同一份);沒給就讀工作目錄的 docs/.governance-log.jsonl。
++    fallback=後備分支(表態的 carried_from,Projects/代碼審收尾順序_計劃 範圍 4):目標分支某段整段沒有任何票時,改用後備分支同一段身分的票
++    (第一盲判與仲裁一起取,不跟目標分支的票混);只跟一層,不往後備分支自己的 carried_from 再追。"""
+     if raw is None:
+         lp = Path(repo_root) / "docs" / ".governance-log.jsonl"
+         try:
+             raw = lp.read_bytes() if lp.is_file() else b""
+         except OSError:
+             raw = b""
+-    return _kt_bj_fold(ev for ev in _codeloop_ledger_events(raw, (_KT_BJ_KIND,)) if ev.get("branch") == branch)
++    cells = _kt_bj_fold(ev for ev in _codeloop_ledger_events(raw, (_KT_BJ_KIND,)) if ev.get("branch") == branch)
++    if fallback and fallback != branch:
++        fb = _kt_bj_fold(ev for ev in _codeloop_ledger_events(raw, (_KT_BJ_KIND,)) if ev.get("branch") == fallback)
++        for seg, rows in fb.items():
++            if not cells.get(seg):
++                cells[seg] = rows
++    return cells
+ 
+ 
+ def _kt_bj_author_vote(ans):
+     """作者一段一列的答案 → 票:適用就是宣稱照做。"""
+     return ("applies", True) if ans.get("applies") else ("na",)
+ 
+ 
+ def _kt_bj_blind_vote(v):
+     return ("applies", bool(v.get("followed"))) if v.get("applies") else ("na",)
+ 
+@@ -79681,21 +79817,21 @@ def _cmd_codeloop_bj_template(repo_root, branch, at_sha, segs, cells, mode, part
+         print("這次沒有要盲判的段" + {"missing": "(每格都有第一盲判了)", "disagreements": "(沒有作者與第一盲判對不上又缺仲裁的格)"}.get(mode, ""),
+               file=sys.stderr)
+     return 0
+ 
+ 
+ def _kt_bj_segments(repo_root, branch, at_sha, diff_range):
+     """盲判要判的情境段 → (段清單, 範圍),或 (None, None)(已印擋下原因)。範圍給材料的 specs 算對應計劃名單用(同 check 那一個)。範圍照 code-loop check 算表態適用題的同一支 _codeloop_disp_range
+     (--diff 是推送範圍,沒給用手動 check 的預設起點);分支頂端已在主線上 → 沒有段(check 也不出題)。"""
+     import time as _time
+     if not diff_range:
+-        _mb, diff_range = _codeloop_default_range(repo_root, at_sha, at_sha)
++        _mb, diff_range, _dnote = _codeloop_default_range(repo_root, at_sha, at_sha)
+     tip_on_ml, rng = _codeloop_disp_range(repo_root, branch, at_sha, diff_range)
+     if tip_on_ml:
+         print(f"分支 {branch} 的版本 {at_sha[:8]} 已在主線上、沒有自己的改動,code-loop check 也不出題", file=sys.stderr)
+         return [], None
+     if not rng:
+         print("擋下:算不出改動範圍(找不到主線分岔點);用 --diff <A..B> 指定,跟 code-loop check 用同一個範圍", file=sys.stderr)
+         return None, None
+     _kt_sit_say_catalog()
+     try:
+         return _kt_situation_segments(repo_root, rng, at_sha, skip=_vendored_skip(repo_root, rng), deadline=_time.monotonic() + _KT_SIT_BUDGET), rng
+@@ -86407,80 +86543,127 @@ def _dispositions_verdict(repo_root, pf_data, marker_sha, marker_branch, at_sha,
+     if any(p.endswith(" 缺表態") for p in out["problems"]):
+         _stale = sorted(q for q, e in disp.items() if isinstance(e, dict) and not e.get("auto")
+                         and (_stack_spec_by_id(q)[0] or None) not in meta)
+         if _stale:
+             out["problems"].append(f"(帳上有 {len(_stale)} 題舊表態屬於這次沒有出題的棧,例如 {_stale[0]}——題組換過了,舊題號不會帶過來;"
+                                    "用 lumos pitfalls --diff <範圍> --dispositions-template 產新樣板重答)")
+     out["blocked"] = bool(out["problems"])
+     return out
+ 
+ 
++_KT_SIT_SHIFT_NOTE = ("evidence 行號這次沒辦法跟著段材料平移(舊答案沒記材料起點、證據不在舊材料範圍內、或平移後出了這段的範圍),"
++                      "已清空,照這段的 where 重填")
++
++
++def _kt_sit_shift_evidence(old_material, new_seg, evidence):
++    """情境題 --carry 帶舊答案時,把舊 evidence 照「新材料起點 − 舊材料起點」平移 → (新 evidence 或空字串, 要不要加重填註記)。
++    old_material 是舊答案那段的 material 欄(檔:起-訖);同段身分必同檔、材料原文一字不差,所以材料內的相對位置不變
++    (Projects/代碼審收尾順序_計劃 範圍 3;不用 where 段首差:命中窗隨範圍變,同一份材料會平移到錯行)。
++    估不到的三種都清空:舊答案沒有 material(本案之前寫的)、evidence 不在舊材料內、平移後不在新段的 where 內。"""
++    pth, line = _dispositions_split_path_line(evidence)
++    if pth is None or "-" in str(line) or not str(line).isdigit():
++        return "", True
++    if not isinstance(old_material, str) or ":" not in old_material:
++        return "", True
++    m_file, _sep, span = old_material.rpartition(":")
++    lo, _dash, hi = span.partition("-")
++    mat = new_seg.get("material")
++    if not (lo.isdigit() and hi.isdigit()) or not (isinstance(mat, (list, tuple)) and len(mat) == 2):
++        return "", True
++    ln, lo, hi = int(line), int(lo), int(hi)
++    if m_file != _kill_esc(new_seg["file"]) or pth != new_seg["file"] or not lo <= ln <= hi:
++        return "", True
++    new = ln + (int(mat[0]) - lo)
++    if not new_seg["start"] <= new <= new_seg["end"]:
++        return "", True
++    return f"{pth}:{new}", False
++
++
+ def _kt_sit_template(question, segs, prev=None, error=None, specs=None):
+     """情境題的樣板:status 已填 satisfied(這題只收這個);每段列身分、檔:行範圍與候選列,每列 applies 留 null 待答。
+     --carry 時段身分相同的段把舊答案帶過來(段身分綁段材料內容,內容沒變才對得上)。error=pitfalls 這次段算不出來的原因:
+     segments 留空並寫一句 note 講要重跑(空樣板答不了這題,代碼審 r1 通才 F5)。
+     specs=對應計劃名單(_kt_sit_spec_names 的結果;生效日後才給):每列多 spec、quote 兩欄(留空),開頭 spec_help 講怎麼引、
+     spec_plans 列這次可引的計劃與條款編號;名單空的講寫計劃、人裁、段放行三條路。--carry 帶來的舊答案沒有兩欄的補空字串、不自動填。"""
+-    old = {a.get("seg"): a.get("rows") for a in ((prev or {}).get("segments") or []) if isinstance(a, dict)} if isinstance(prev, dict) else {}
++    old = {a.get("seg"): a for a in ((prev or {}).get("segments") or []) if isinstance(a, dict)} if isinstance(prev, dict) else {}
+     blank = {"applies": None, "variant": "", "evidence": ""} if specs is None else {"applies": None, "variant": "", "evidence": "", "spec": "", "quote": ""}
+     out = []
+     for sg in segs:
+-        rows_old = old.get(sg["seg"]) if isinstance(old.get(sg["seg"]), dict) else {}
++        seg_old = old.get(sg["seg"]) if isinstance(old.get(sg["seg"]), dict) else {}
++        rows_old = seg_old.get("rows") if isinstance(seg_old.get("rows"), dict) else {}
+         rows = {}
+         for rid in sg["rows"]:
+             r = dict(rows_old[rid]) if isinstance(rows_old.get(rid), dict) else dict(blank)
++            r.pop("note", None)       # 上一輪「要重填」的註記不跟著答案走
++            if isinstance(rows_old.get(rid), dict) and isinstance(r.get("evidence"), str) and r["evidence"]:
++                # 證據行號照段材料起點的位移平移(Projects/代碼審收尾順序_計劃 範圍 3);估不到就清空要人重填
++                r["evidence"], redo = _kt_sit_shift_evidence(seg_old.get("material"), sg, r["evidence"])
++                if redo:
++                    r["note"] = _KT_SIT_SHIFT_NOTE
+             if specs is not None:
+                 r.setdefault("spec", "")
+                 r.setdefault("quote", "")
+             rows[rid] = r
+-        out.append({"seg": sg["seg"], "where": f"{_kill_esc(sg['file'])}:{sg['start']}-{sg['end']}", "rows": rows})   # 檔名跳脫(代碼審 r2 資安 F2)
++        seg_out = {"seg": sg["seg"], "where": f"{_kill_esc(sg['file'])}:{sg['start']}-{sg['end']}", "rows": rows}   # 檔名跳脫(代碼審 r2 資安 F2)
++        if isinstance(sg.get("material"), (list, tuple)) and len(sg["material"]) == 2:
++            seg_out["material"] = f"{_kill_esc(sg['file'])}:{sg['material'][0]}-{sg['material'][1]}"
++        out.append(seg_out)
+     ent = {"status": "satisfied", "question": question}
+     if specs is not None:
+         if specs.get("err"):
+             ent["spec_help"] = (f"對應計劃名單這次算不出來({specs['err']});答適用的列推送時會擋——排除原因後重跑樣板,"
+                                 "或走人裁(lumos situation-rule)、段放行(lumos lint-waive kt-situation:<段身分>)")
+         elif not specs.get("plans"):
+             ent["spec_help"] = _kt_sit_spec_listing(specs) + ";答適用的列推送會擋"
+         else:
+             ent["spec_help"] = ("答適用的列要引出處:spec 填 Projects/<計劃名>#S<n>(這次可引的計劃與條款編號列在 spec_plans),"
+                                 f"quote 從那條條款逐字引一段(至少 {_KT_SIT_QUOTE_MIN} 個實字);答不適用的兩欄可留空。"
+                                 "規格沒寫就走人裁(lumos situation-rule)或段放行(lumos lint-waive kt-situation:<段身分>)")
+             ent["spec_plans"] = {p: sorted(c, key=lambda x: int(x[1:])) for p, c in sorted(specs["plans"].items())}
+     ent["segments"] = out
+     if error:
+         ent["note"] = f"情境段這次算不出來({error}),這份樣板答不了這題;排除原因後重跑 lumos pitfalls --diff <範圍> --dispositions-template"
+     return ent
+ 
+ 
+-def _dispositions_template(pf_data, repo_root, branch=None, carry=False, diff_range=None):
++def _dispositions_template(pf_data, repo_root, branch=None, carry=False, diff_range=None, cur_branch=None):
+     """S1:適用題 status 留空、未觸發題自動 na(auto:true+觸發清單);--carry 從該分支最後一筆表態帶「id 相同且仍適用」的舊答案。
+-    diff_range=樣板對應的範圍:情境題有段、今天已過出處生效日時,用它在範圍終點的樹上算對應計劃名單給樣板(_kt_sit_template 的 specs)。"""
++    diff_range=樣板對應的範圍:情境題有段、今天已過出處生效日時,用它在範圍終點的樹上算對應計劃名單給樣板(_kt_sit_template 的 specs)。
++    cur_branch=目前簽出的分支:--carry 的來源(branch)跟它不同時,情境題那一項寫 carried_from: <來源>,盲判跟著讀來源分支的票;
++    來源就是它時,舊紀錄裡已有的 carried_from 照帶(Projects/代碼審收尾順序_計劃 範圍 4)。讀不到來源分支任何表態時 stderr 提示加 --branch(範圍 7)。"""
+     meta = pf_data.get("stack_questions_meta") or {}
+     tpl = {}
+     old = {}
+     if carry and branch:
+         rec = _codeloop_read_dispositions(repo_root, branch)
+         old = (rec or {}).get("dispositions") or {}
++        if rec is None:
++            print(f"這個分支({_esc_clean(branch, 80)})沒有表態;要帶別的分支的答案加 --branch <分支>", file=sys.stderr)
+     # 可能撞的候選(pitfalls 算的,按題目 id 收):有候選的適用題帶一句 hint,提醒人這題可以用 tension 表態
+     cands = {}
+     for c in ((pf_data.get("arch_alignment") or {}).get("tension_candidates") or []):
+         cands.setdefault(c.get("question"), []).append(c)
+     for _stk, rows in meta.items():
+         for row in rows:
+             qid = row["id"]
+             if row.get("applicable") and qid == _KT_SIT_QID:
+                 _segs = pf_data.get("situation_segments") or []
+                 _specs = None
+                 if _segs and _kt_sit_spec_today():
+                     _specs = _kt_sit_spec_names(repo_root, diff_range, (_diff_range_ends(repo_root, diff_range)[1] or "HEAD") if diff_range else "HEAD", {})
+                 ent = _kt_sit_template(row["question"], _segs, old.get(qid) if carry else None,
+                                        error=row.get("situation_error"), specs=_specs)
++                _prev = old.get(qid) if carry else None
++                if isinstance(_prev, dict) and not _prev.get("auto"):
++                    _cf = branch if (cur_branch and branch != cur_branch) else _prev.get("carried_from")
++                    if isinstance(_cf, str) and _cf:
++                        ent["carried_from"] = _cf
+             elif row.get("applicable"):
+                 prev = old.get(qid)
+                 if carry and isinstance(prev, dict) and not prev.get("auto") and prev.get("status") in _DISP_STATUSES:
+                     ent = dict(prev); ent["question"] = row["question"]; ent["carried"] = True
+                     ent.pop("hint", None)   # 舊 hint 是上一輪的候選,不跟著答案走(r1 通才 G6:dict(prev) 整包淺拷貝會帶過來)
+                 else:
+                     ent = {"status": "", "question": row["question"], "evidence": "", "reason": "", "issue": ""}
+                     if qid in cands:
+                         c = cands[qid][0]
+                         more = f"(另有 {len(cands[qid]) - 1} 個改動檔也命中這題)" if len(cands[qid]) > 1 else ""
+@@ -86494,25 +86677,42 @@ def _dispositions_template(pf_data, repo_root, branch=None, carry=False, diff_ra
+ 
+ 
+ def _codeloop_default_base(repo_root):
+     """手動 code-loop check 不帶範圍時的起點 → sha 或 None。算法搬到推送起點那一區的共用函式 _lens_default_base
+     (看 HEAD 與目前簽出的分支、主線候選多加本機 main/master);這支留成薄包裝,行為不變
+     (Projects/回頭重讀指紋不因主線前進失效_計劃〈做法〉3:回頭重讀的分岔點是第二個消費者)。"""
+     return _lens_default_base(repo_root)
+ 
+ 
+ def _codeloop_default_range(repo_root, tip_sha, tip_ref):
+-    """沒給範圍時的「預設起點..版本」→ (起點或 None, 範圍或 None)。起點算不出來、或起點就是版本本身(沒有分支自己的改動)時範圍是 None,
+-    呼叫端各自決定怎麼講(check 放行或 fail-open、盲判擋下)。tip_ref 是寫進範圍的那一端(check 寫 HEAD、盲判寫版本 sha)。
+-    code-loop check 與盲判共用這一支(代碼審 code-android情境題盲判 r2 戊,架構對齊 F1:原本兩邊各寫一份)。"""
+-    mb = _codeloop_default_base(repo_root)
+-    return mb, (f"{mb}..{tip_ref}" if mb and mb != tip_sha else None)
++    """沒給範圍時的「預設起點..版本」→ (起點或 None, 範圍或 None, 放行時講的話或 None)。起點算不出來、或起點就是版本本身(沒有分支自己的改動)
++    時範圍是 None,呼叫端各自決定怎麼講(check 放行或 fail-open、盲判擋下)。tip_ref 是寫進範圍的那一端(check 寫 HEAD、盲判寫版本 sha)。
++    code-loop check、code-loop pass 的兩道與盲判樣板共用這一支(代碼審 code-android情境題盲判 r2 戊,架構對齊 F1:原本兩邊各寫一份)。
++    ★版本就是 HEAD、HEAD 是分支時起點問推送閘那一支 _push_range_start★(Projects/代碼審收尾順序_計劃 範圍 1):舊值取本機的遠端舊值
++    (_codeloop_local_push_old)、主線候選照推送閘再加本機 main/master(拿掉目前分支自己)——本機主線沒有未推提交時跟推送算出同一個起點。
++    頂端已在主線上 → 起點當成版本本身(放行);判不了 → 起點 None(fail-open);空樹 → 這個 repo 的空樹(SHA-256 也對)。
++    分離 HEAD、或版本不是 HEAD,照舊 _codeloop_default_base。"""
++    head = _codeloop_git_head(repo_root)
++    branch = _codeloop_git_branch(repo_root) if head and tip_sha == head else None
++    if not branch or branch == "HEAD" or (tip_ref != "HEAD" and tip_sha != head):
++        mb = _codeloop_default_base(repo_root)
++        return mb, (f"{mb}..{tip_ref}" if mb and mb != tip_sha else None), None
++    old, remote = _codeloop_local_push_old(repo_root, branch, tip_sha)
++    start, why = _push_range_start(repo_root, old, tip_sha, remote, f"refs/heads/{branch}",
++                                   extra_mainlines=_local_mainline_extras(repo_root, branch))
++    if start is None:
++        return tip_sha, None, why
++    if start == _PUSH_START_UNKNOWN:
++        return None, None, why
++    if start == _EMPTY_TREE_SHA:
++        start = _drift_empty_tree(repo_root)
++    return start, (f"{start}..{tip_ref}" if start != tip_sha else None), None
+ 
+ 
+ # 每種擋下的一句話原因只有推送前掛鉤 pp_cl_reason 那一份(掛鉤要能配舊版 lumos 跑,不向這裡要);這裡產生的 reason_kind
+ # 一律寫字面字串,t_prepush_cl_reason_table_matches_lumos 拿它跟掛鉤的對照表比種類(代碼審 r2:原本這裡另存一份句子表給
+ # JSON blocks 的 summary 欄位用,沒有任何程式讀,拿掉)。
+ 
+ 
+ class _CodeloopKg:
+     """code-loop check 判定函式的收集模式分流(Projects/推送前一次列出全部擋下原因_計劃〈做法〉5):
+     fin 是唯一的收尾;hit 是「這一道擋下」——不帶 keep_going 時回收尾後的結果(呼叫端直接回傳),帶的話記進清單、回 None(繼續下一道)。
+@@ -86660,23 +86860,23 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
+     if _e2e_stop:
+         return _e2e_stop
+ 
+     if not marker_sha:
+         _gate_failopen(repo_root, "code-loop", "無法取得 HEAD sha")
+         return _fin({"blocked": False, "reason": "無法取得 HEAD sha(fail-open)", "tier": "unknown"})
+ 
+     if diff_range is None:
+         # 現行為:merge-base..HEAD 推導(向後相容)
+         head_sha = _codeloop_git_head(repo_root)
+-        mb, _dr = _codeloop_default_range(repo_root, head_sha, "HEAD")
++        mb, _dr, _dnote = _codeloop_default_range(repo_root, head_sha, "HEAD")
+         if mb and mb == head_sha:
+-            return _fin({"blocked": False, "reason": "merge-base == HEAD(無 branch diff)", "tier": "standard"})
++            return _fin({"blocked": False, "reason": _dnote or "merge-base == HEAD(無 branch diff)", "tier": "standard"})
+         if not mb:
+             _gate_failopen(repo_root, "code-loop", "算不出 merge-base")
+             return _fin({"blocked": False, "reason": "無 merge-base(fail-open)", "tier": "unknown"})
+         diff_range = _dr
+     else:
+         # 起點是 40 個 0(新分支首推)或本機找不到(force-push 後)時,照筆記形狀擋與每支檔有家共用的判法換成真的起點;
+         # 原本原樣交給 pitfalls、它回 rc2、這裡走 fail-open(2026-09-28 全零修正的代碼審通才席)
+         rg = _lens_range_ok(diff_range)
+         if rg is not None:
+             a, b = rg
+@@ -87227,20 +87427,38 @@ def _contract_backing_apply(repo_root, head_sha, data, pdata):
+         rows = _backing_kill_rows(repo_root)
+         cache, deadline = {}, _time.monotonic() + _BACKING_BUDGET
+         for qid in sat:
+             data[qid]["backing"] = _contract_backing_one(repo_root, head_sha, qid, data[qid], pdata, rows, cache, deadline)
+     except Exception as e:
+         print(f"  提醒:算破壞測試背書時出錯({e.__class__.__name__}:{str(e)[:80]}),這幾題先記成沒有背書,表態照常寫", file=sys.stderr)
+         for qid in sat:
+             data[qid]["backing"] = {"status": "none", "reason": f"讀取失敗:{e.__class__.__name__}"}
+ 
+ 
++def _disp_carried_from_apply(repo_root, branch, data):
++    """情境題那一項的 carried_from(盲判跟著表態來源分支,Projects/代碼審收尾順序_計劃 範圍 4)→ 擋下原因或 None。
++    跟寫入分支相同就拿掉(不進紀錄);不同就要那個分支在治理帳有表態紀錄(人手改樣板寫的也走同一條)。原地改 data。"""
++    sit = data.get(_KT_SIT_QID) if isinstance(data, dict) else None
++    if not isinstance(sit, dict) or "carried_from" not in sit:
++        return None
++    cf = sit["carried_from"]
++    if not isinstance(cf, str) or not cf.strip():
++        return "情境題的 carried_from 要是分支名(字串),不要就整欄拿掉"
++    if cf == branch:
++        sit.pop("carried_from")
++        return None
++    if _codeloop_read_dispositions(repo_root, cf) is None:
++        return (f"情境題的 carried_from 指的分支 {_esc_clean(cf, 80)} 在治理帳沒有表態紀錄(盲判要跟著那個分支的票)——"
++                "照 --carry --branch <那個分支> 重產樣板,或拿掉這一欄")
++    return None
++
++
+ def _cmd_codeloop_dispositions(repo_root, branch, head_sha, ts, disp_file):
+     """`code-loop dispositions <檔.json>`(表態閘 S4):驗形狀 → 寫治理帳(唯一一份紀錄,讀側只讀它;代碼審 code-android情境題盲判 r2 乙
+     起不再寫本機標記檔)。壞就 rc2 不寫並講原因。"""
+     import json
+     if not disp_file:
+         print("擋下:要給表態檔路徑——先 lumos pitfalls --diff <範圍> --dispositions-template > 檔,填完再帶進來", file=sys.stderr)
+         return 2
+     p = Path(disp_file)
+     if not p.is_file():
+         print(f"擋下:找不到表態檔 {disp_file}", file=sys.stderr)
+@@ -87260,20 +87478,24 @@ def _cmd_codeloop_dispositions(repo_root, branch, head_sha, ts, disp_file):
+     errs = _dispositions_validate(data, pdata["platforms"] if pdata["multiplatform"] else {}, pdata["default_platform"], kt_spec_rules=_spec_rules)
+     if errs:
+         print(f"擋下:表態檔有 {len(errs)} 處形狀不對,一個都沒寫:", file=sys.stderr)
+         for e in errs[:10]:
+             print(f"  - {e}", file=sys.stderr)
+         if len(errs) > 10:
+             print(f"  …另有 {len(errs) - 10} 處", file=sys.stderr)
+         print("  規則:status 只認小寫 satisfied/na/todo/tension;satisfied 附 evidence(path:line 或 test:<名>);na/todo 附理由(去空白標點後 CJK ≥10 字或總長 ≥25 字);todo 附 issue(Issues/<名>);"
+               f"tension 附 chosen(existing|suggested)、existing(既有寫法 path:line 清單,1–{_DISP_EXISTING_MAX} 項)、hazard、suggestion(同理由門檻,各 ≤{_DISP_TEXT_MAX} 字),選 suggested 再附 evidence", file=sys.stderr)
+         return 2
++    why_cf = _disp_carried_from_apply(repo_root, branch, data)
++    if why_cf:
++        print(f"擋下:{why_cf}——表態沒寫", file=sys.stderr)
++        return 2
+     # 被標 needs_backing 的題:在本機算破壞測試背書存進記錄(kill-log 不進消費專案版控,推送前與 CI 讀不到,只能在這裡算)
+     _contract_backing_apply(repo_root, head_sha, data, pdata)
+     ok, why = _codeloop_dispositions_gov_log(repo_root, branch, head_sha, ts, data)
+     if not ok:
+         print(f"擋下:{why}——表態沒寫(紀錄只有治理帳一份,寫不進治理帳就等於沒表態)", file=sys.stderr)
+         return 2
+     n_auto = sum(1 for v in data.values() if isinstance(v, dict) and v.get("auto"))
+     print(f"✅ code-loop dispositions:{len(data)} 題表態記下來了(人答 {len(data) - n_auto}、未觸發自動 na {n_auto};分支 {branch},版本 {head_sha[:8]})")
+     print("  紀錄只寫在治理帳 docs/.governance-log.jsonl(本機、推送前與 CI 都讀它),那個檔要跟著提交。"
+           "之後改了程式碼要重表態:樣板加 --carry 會把還適用的舊答案帶過來。")
+@@ -87545,32 +87767,39 @@ def _cl_say_e2e_notes():
+         print(f"  提醒:按功能放行:驗了 {'、'.join(rep.get('cases') or []) or '(沒有要驗的情境)'};這一版沒有整套驗過")
+         if rep.get("perf_only"):
+             print(f"  提醒:沒驗:{'、'.join(rep['perf_only'])}(只列效能)")
+     elif st == "pass":
+         for n in rep.get("accept_notes") or []:   # 整套通過:舊項目清單與檢查數變少(都以「提醒」開頭;放行時不算不印)
+             print(f"  {n}")
+     if rep.get("pending_ai"):
+         print(f"  提醒:有 {rep['pending_ai']} 筆 AI 放行還沒人看過;看:lumos android-e2e waive --list;看過標記:lumos android-e2e waive --ack {rep.get('fp')}")
+ 
+ 
++def _disp_expired(dv):
++    """表態那一道是不是因為表態記錄過期而擋(收尾順序提示用;Projects/代碼審收尾順序_計劃 範圍 2)。"""
++    return any(str(x).startswith("表態記錄過期") for x in (dv or {}).get("problems") or [])
++
++
+ def _cl_say_disp_block(dv, branch, head_sha, diff_range, marker_branch, at_sha):
+     """表態不完整那一道的擋下訊息。"""
+     # 三段式:發生什麼 → 為何在意 → 指令獨立一行;最多列 10 問,其餘一句(r2 邊界席 B12)
+     _pr = (dv or {}).get("problems") or []
+     print(f"擋下:這次改動有 {(dv or {}).get('applicable', 0)} 題效能檢核適用,但表態不完整({len(_pr)} 處)——分支 {branch},版本 {head_sha[:8]}。", file=sys.stderr)
+     for _x in _pr[:10]:
+         print(f"  - {_x}", file=sys.stderr)
+     _rng = (dv or {}).get("range") or diff_range or "<範圍>"
+     if len(_pr) > 10:
+         print(f"  …另有 {len(_pr) - 10} 問,全量看:", file=sys.stderr)
+         print(f"    lumos code-loop check --diff {diff_range or '<範圍>'} --json", file=sys.stderr)
+     print("在意的原因:題目推到眼前不等於有人回答;推送前每一題要有機器讀得懂的交代(做到了附證據/不適用附理由/待辦連 Issue),這不是審查,跟 tier 無關。", file=sys.stderr)
++    if _disp_expired(dv):
++        print(_finish_order_hint(4), file=sys.stderr)
+     print(f"接下來(適用題算在 {_rng},樣板用同一個範圍):", file=sys.stderr)
+     print(f"    lumos pitfalls --diff {_rng} --dispositions-template --carry > /tmp/disp.json   # 填完:", file=sys.stderr)
+     _bflag = f" --branch {marker_branch}" if marker_branch and marker_branch != branch else ""
+     if at_sha and at_sha != head_sha:
+         _bflag += f" --at-sha {at_sha}"   # 推的不是 checkout 的版本:表態要綁被推的 sha(r1 外家 finder f5)
+     print(f"    lumos code-loop dispositions /tmp/disp.json{_bflag}", file=sys.stderr)
+ 
+ 
+ _LINT_MSG_SHOW = 120     # 擋下訊息每條告警印幾個字;跟 _lint_run_and_parse 截 SARIF 訊息的 120 同數
+ 
+@@ -89637,21 +89866,22 @@ def main():
+     narp.add_argument("--diff", dest="na_diff", required=True, metavar="A..B")
+     narp.add_argument("--orchestrator", dest="na_orch", required=True, choices=("claude", "codex"),
+                       help="這次是哪一家在編排(判定者跟它同一家:claude → sonnet)")
+     narp.add_argument("--push-remote", dest="na_push_remote", default=None, metavar="遠端名", help=_push_help[0])
+     narp.add_argument("--pushed-ref", dest="na_pushed_ref", default=None, metavar="ref", help=_push_help[1])
+     narp.add_argument("--all", dest="na_all", action="store_true",
+                       help="已提交的紀錄對得上這一版程式的也照產(預設略過,跟推送前提醒列的篇數一致)")
+     narp.add_argument("--repo", dest="na_repo", default=None)
+     narr = nasub.add_parser("reread-record", help="把判定者的報告記成對照紀錄(governance/reread-verdicts/,要提交)")
+     narr.add_argument("--prepared", dest="na_prepared", required=True, metavar="項目檔")
+-    narr.add_argument("--report", dest="na_report", required=True, metavar="報告")
++    narr.add_argument("--report", dest="na_report", default=None, metavar="報告",
++                      help="判定者的報告;不帶就讀 reread-prepare 印的預設路徑(項目檔同資料夾,.md 換成 -report.md)")
+     narr.add_argument("--repo", dest="na_repo", default=None)
+     narc = nasub.add_parser("reread-check", help="推送前檢查:還沒對照過這一版程式的守檔筆記、判定點出又沒處理的規則類條目;"
+                                                   "帶 --gate 而且 note_reread.gate 是 block 才擋(只有推送前掛鉤帶),不帶恆回 0")
+     narc.add_argument("--diff", dest="na_diff", required=True, metavar="A..B")
+     narc.add_argument("--gate", dest="na_gate", action="store_true",
+                       help="照設定擋:block 時沒對照、規則類條目沒處理、判不了回 1,參數錯回 2(推送前掛鉤帶;CI 不帶)")
+     narc.add_argument("--push-remote", dest="na_push_remote", default=None, metavar="遠端名", help=_push_help[0])
+     narc.add_argument("--pushed-ref", dest="na_pushed_ref", default=None, metavar="ref", help=_push_help[1])
+     narc.add_argument("--repo", dest="na_repo", default=None)
+ 

@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-04
-updated: 2026-12-04
+updated: 2026-12-05
 self_audit: gpt-5.6-sol/2026-10-03
 about_code_stamp: batch-2026-08-23/2026-08-23/a57f70871fa9
 tags:
@@ -33,9 +33,10 @@ verified_by:
   - "[[Verification/2026-10-06_異常派工單輸入驗證]]"
   - "[[Verification/2026-10-06_派工單輸入修復主線CI]]"
   - "[[Verification/2026-11-02_留痕驗過審查實作驗證]]"
+  - "[[Verification/代碼審收尾順序首輪自我變異]]"
 summary: |-
   WHY:高風險代碼審的鏡頭5 通才照 Claude Code 官方 `/code-review` 的八角度審法看(範本 §7.9),仍用 Lumos 子代理跑 [出處:[[Projects/原生代碼審當通才席_計劃]];使用者 2026-10-14 裁] [因:要官方的審法,又要保住子代理的唯讀隔離、自寫引句與嚴重度規則] [不選:無頭跑官方工具再轉格式(設計審 r1 四席指出隔離變弱、第二套引句與等級規則、注入假等級行)] [代價:官方更新不會自動跟上,靠回頭條件定期比對] [test:t_templates_generalist_lens_section]
-  WHY:[2026-10-07 [[Projects/合併進主線認合進來那側的留痕_計劃]]]推送檢查遇到合併提交時,審查留痕與表態在目標分支沒有或過期時,改認「合進來那一側」的紀錄:第一個母是推送範圍原始起點、第一個母是第二個母的祖先、合併結果只差簿記檔、紀錄從第二個母那棵樹的帳本讀、紀錄那個提交包含第一個母且之後只動簿記檔(不看分支名);判不了一律不認 [出處:PR #28 合進主線後 CI 紅燈;設計審三輪,每條都是審查席實測打穿過的洞] [因:主線檢查只讀 branch=main 的紀錄,高風險合併請求一合進主線就紅] [不選:合併後在主線補記一筆(沒審過任何東西的紀錄)] [test:t_codeloop_check_merge_side_pass] [test:t_codeloop_check_merge_side_dispositions]
+  WHY:[2026-10-07 [[Projects/合併進主線認合進來那側的留痕_計劃]]]推送檢查遇到合併提交時,審查留痕與表態在目標分支沒有或過期時,改認「合進來那一側」的紀錄:第一個母是推送範圍原始起點(2026-12-04 起推送前掛鉤另傳 --push-old 時改比推送前的遠端舊值)、第一個母是第二個母的祖先、合併結果只差簿記檔、紀錄從第二個母那棵樹的帳本讀、紀錄那個提交包含第一個母且之後只動簿記檔(不看分支名);判不了一律不認 [出處:PR #28 合進主線後 CI 紅燈;設計審三輪,每條都是審查席實測打穿過的洞] [因:主線檢查只讀 branch=main 的紀錄,高風險合併請求一合進主線就紅] [不選:合併後在主線補記一筆(沒審過任何東西的紀錄)] [test:t_codeloop_check_merge_side_pass] [test:t_codeloop_check_merge_side_dispositions]
   PITFALL:[2026-09-28 筆記形狀擋全零修正的代碼審通才席]code-loop check --diff 的起點是 40 個 0(新分支首推)或本機找不到(force-push 後)時,原本原樣交給 pitfalls、它回 rc2、這裡走 fail-open 不擋;現在先照筆記形狀擋與每支檔有家共用的判法換成真的起點(頂端落後或等於主線頂端就沒有新東西;找不到主線時照它原本拿到空樹的做法、不截上線點);工具鏈 CI 的代碼審那步也改成原樣交前一版 [test:t_push_base_zero_or_missing]
   PITFALL:[2026-09-22 rtb-production-agent-demo 回報]★代碼審記帳漏帶凍結快照,原本要到問處置閘才爆★:既有規則只在「這條迴圈已經有一筆帶發現清單」之後才強制留痕,而代碼審的慣例是先記非載體席、再記載體席,第一席記帳時還沒定錨,漏帶 --snapshot 會安靜通過,之後以「資安席留痕對不上」這種看不出原因的訊息擋下,帳本又不能撤銷,只能整輪換編號重記。現在代碼審從第一筆起就寫側當場擋,訊息直接講缺哪個;設計審照舊用定錨規則。★「code 開頭卻不是 code-」這種看不出是哪一種審查的,照最嚴的當代碼審★——代碼審 r1 說這會誤擋 codestage 這類真的設計審,r2 說同檔三處既有呼叫點對這個灰色地帶一律從嚴、就是為了擋「取個 codeX 的編號就繞過」;兩輪方向相反,照既有慣例裁從嚴,而 r1 真正的傷(訊息硬說它是代碼審、誤導人去找不存在的凍結 patch)改用既有那幾處的說法老實講來解。從嚴的代價:走新處置閘的設計審本來也要帶這兩個所以沒差;★舊的 panel 型設計審從沒要求過★(codestage 那九筆就是),目前打不到只是因為更早那條「審查席一定要附 --report」先擋了,以後動那條規則或開補記舊帳的旁路時要重新想 [test:t_code_loop_record_requires_provenance_from_first_row]
   PITFALL:[2026-09-22 同上]★把本機提交壓成一個或 rebase 之後,表態與審查留痕都會失效,內容沒變也一樣★:兩者都只認「同一個提交、或是它的祖先且中間只動簿記檔」,壓過之後原本記的提交不再是祖先。原本擋下訊息只丟兩個 sha,看不出是自己剛壓的提交造成的;現在訊息會點出這個原因並給重來的兩條指令。順序上要先壓、再表態與留痕 [test:t_codeloop_record_invalid_after_squash_says_why]
@@ -85,7 +86,7 @@ summary: |-
   WHY:規則包樣本目錄 `configs/ast-grep/<包>/samples/` 跟審計證物同理,風險分級、棧別題、新增告警閘(含測試防竄改比對)與 Room 守衛都不當產品碼掃 [出處:2026-11-05 [[Systems/kotlin規則包]]] [因:樣本故意埋壞寫法,改一條規則的樣本會讓分級把教材當新 bug] [不選:每支樣本登記有家] [test:t_rulepack_sample_dir_skips_risk_scan]
   WHY:pitfalls 加 --pushed-ref(只判主線、不改 --diff 範圍、不需要遠端名所以單獨收),--json 多 pushed_mainline(標籤、空字串、main/master、遠端 HEAD 指的分支 → true,沿用 _note_reread_mainline_names 不看遠端名)與 suite_computed(_test_suite_for_range 回傳 computed,改動清單算不出為 false) [出處:[[Projects/推送只跑受影響測試_計劃]]] [因:推送前掛鉤要知道推的是不是功能分支、範圍算不算得出來,才能決定能不能不跑全套] [不選:掛鉤自己比對分支名(設計審 r2–r3:第三套主線判法、綁遠端名是已淘汰的舊形狀)] [test:t_pitfalls_pushed_mainline]
   WHY:新增告警閘對逗號佔位符({LINT_FILES_CSV})的命令:路徑含逗號或分號的檔從那條命令拿掉、列進「檔太大沒檢查」同一組(擋,可逐檔放行,指紋跟大檔同形),一條命令的檔全被拿掉時判沒被檢查;換完超過 100,000 位元組對半切分批跑、合併結果;開程序丟參數太長記成那條沒跑到並擋 [出處:2026-11-06 [[Projects/Android的detekt推送前真的擋_計劃]] 範圍 2、3] [因:detekt 拿逗號與分號分 --input,那種路徑整條拒跑;Linux 單一參數上限 128 KB,改動檔多時命令會撐爆;參數太長原本是例外、整道閘例外放行] [不選:分隔字元路徑自動放行(改檔名就能繞過的可重現繞道);舊 {LINT_FILES} 也分批(不改既有行為)] [test:t_lint_new_csv_separator_path] [test:t_lint_new_csv_batches] [test:t_lint_new_detekt_csv_blocks_new] [test:t_lint_new_detekt_real_two_files]
-  WHY:`lumos code-loop pass` 記通過之前先跑新增告警與表態兩道:用推送檢查那支判定函式的收集模式加「只跑兩道」(mech_only,安全證據、端到端驗收、合約測試與代碼審留痕不跑),範圍是分岔點..HEAD;排在留痕驗證那兩條提早返回(沒有審查帳、light)之前;擋下不留痕、rc2、治理帳記一筆 code-loop-pass blocked [出處:[[Projects/Android寫法寫完當下自動檢查_計劃]] 範圍 2] [因:使用者要審查迴圈裡就檢查乾淨,不等到推送] [不選:另寫一支共用判定(兩套判法會漂開)] [test:t_codeloop_pass_requires_clean_mechanical]
+  WHY:`lumos code-loop pass` 記通過之前先跑新增告警與表態兩道:用推送檢查那支判定函式的收集模式加「只跑兩道」(mech_only,安全證據、端到端驗收、合約測試與代碼審留痕不跑),範圍跟推送前同一個起點到 HEAD(_codeloop_default_range:沒推過是分岔點、推過是遠端那一版、合過主線是分岔點);排在留痕驗證那兩條提早返回(沒有審查帳、light)之前;擋下不留痕、rc2、治理帳記一筆 code-loop-pass blocked [出處:[[Projects/Android寫法寫完當下自動檢查_計劃]] 範圍 2] [因:使用者要審查迴圈裡就檢查乾淨,不等到推送] [不選:另寫一支共用判定(兩套判法會漂開)] [test:t_codeloop_pass_requires_clean_mechanical]
   WHY:`lumos lint-new --diff <範圍>` 呼叫推送前同一支新增告警判定、不寫治理帳(只有收工鉤子用的 --record-stop-block 會記一筆 stop-lint 擋停);八種狀態分三類:擋 rc1、乾淨或刻意不查 rc0、沒檢查到 rc3(這支指令的 rc3 不是其他指令的找不到知識圖譜) [出處:[[Projects/Android寫法寫完當下自動檢查_計劃]] 範圍 1] [因:派審查席前自己先查,又不讓放行帳多出推送以外的筆數] [test:t_lint_new_cli_status_codes]
   PITFALL:新增頂層指令自己寫了 description 時不會被灌入「什麼時候用」,又漏列 commands 索引,本機推功能分支只跑文件子集看不到、PR 的 CI 全套才紅 [出處:2026-11-06 PR #165 CI(lint-new)] [根因:_fill_help_when 只灌沒有 description 的子指令;兩支守衛測試不在功能分支推送的文件子集] [修法:自訂 description 開頭自己接 "什麼時候用:" + HELP_WHEN[名]] [test:t_command_index_complete]
   WHY:code-loop check 的表態那一道多核情境題(kt-situation):用算適用題的同一個範圍,在被推版本上重算情境段、逐段逐列核對表態與證據樣式(缺段缺列與段算不出來擋,超過時間預算照 over_budget 規則:已查出的照擋、沒有就放行並記帳;證據樣式對不上只提醒並記帳、附段放行指令,見 [[Systems/棧別提問表態閘]]);pitfalls --diff 的 JSON 多 situation_segments、人讀輸出每段一行;沒超時而且表態形狀對時,同一道也核盲判紀錄(_kt_bj_check) [出處:2026-11-06 [[Projects/Android寫法語意情境表態與盲判_計劃]] 範圍 3] [因:表態對程式要在推送前那一道就擋,不靠審查席] [test:t_dispositions_situation_evidence_pattern]
@@ -108,9 +109,16 @@ summary: |-
   PITFALL:sparse-checkout 圈外的檔(索引有、磁碟沒有)被不跑 status 的找改動報成刪除,標了 skip-worktree 或 assume-unchanged 又改過的檔報成改過,git status 兩者都是空的;收工點名把圈外每支碼檔當已刪除擋一次 [出處:governance/review-reports/code-android寫法回合結束檢查/r5-正確性-sonnet.md F1] [根因:_wt_changed_nofilter 只看 ls-files -s 的模式與物件,沒看索引旗標,磁碟上缺檔就當刪除] [修法:ls-files 改帶 -v,標 S(skip-worktree)或小寫(assume-unchanged)的條目不比工作樹、Y 留空白,HEAD 對索引照比(同 git status:暫存過再標 skip-worktree 的照報 M 空白);兩份逐字複本一起改] [test:t_r5wt_sparse_checkout_no_delete] [test:t_r5wt_skip_worktree_unchanged]
   WHY:取 repo 根只有 _git_toplevel 一支(已經是根回原路徑、子目錄回 git 的根、問不出來回 None),lint-new --worktree(問不出來照原值)、影響分析 _impact_wt_nofilter(問不出來整次 None)、cmd_impact_diff 的 --worktree-nofilter 判 git 專案都呼叫它 [出處:governance/review-reports/code-android寫法回合結束檢查/r5-架構對齊-sonnet.md F1] [因:原本 _lint_wt_toplevel 與 _impact_wt_nofilter 各寫一份、失敗語意不同,改一邊另一邊不會跟] [不選:鉤子也匯入它(鉤子是獨立檔,_wt_changed_nofilter 是逐字複本自己取根)] [test:t_r5sub_impact_cli]
   WHY:新增告警閘的要掃清單與太大檢查跳過原封不動的工具副本:_lint_new_tools 把 _vendored_skip(帶改動路徑清單,沒有工具檔名就不跑 git)傳給既有 _stack_changed_ok 的 skip;依賴宣告檔那一路照舊;lint-new --diff 的起點也走 _range_start_sha 認空樹縮寫(代碼審 r1) [出處:[[Projects/實驗回饋小修第二批_計劃]] 範圍 1] [因:新專案第一次推送,八萬多行的工具主檔被當成太大沒檢查的新檔擋推送;風險分級、派工鏡頭、選擇點早就用同一支跳過] [不選:另立工具檔判法(第二套判準會漂)] [test:t_lint_new_skips_vendored] [test:t_lint_new_diff_accepts_empty_tree]
+  WHY:本機不帶範圍的 code-loop check、code-loop pass 的兩道與盲判樣板,版本是 HEAD 而且 HEAD 是分支時起點改問 _push_range_start(舊值取本機的遠端舊值:<分支>@{push} 解成同名遠端追蹤分支才用,否則 refs/remotes/<遠端>/<分支>,都沒有當首推;主線候選照推送閘再加本機 main/master、拿掉目前分支自己);分離 HEAD 或版本不是 HEAD 照舊 _lens_default_base [出處:Projects/代碼審收尾順序_計劃 範圍 1] [因:本機原本只算跟主線的分岔點,推過的功能分支本機看整條、推送只看沒推的;在 main 上本機 main 被當成自己的主線而印 merge-base == HEAD 放行,推送卻從空樹擋(2026-12-03 Android 小專案實驗 T26)] [不選:讀上游設定當舊值(從 origin/main 開的分支上游是主線,會拿主線頂端當起點、把主線新改動算成反向差,設計審 r1 三席實跑)] [test:t_codeloop_check_local_range_matches_push] [test:t_blind_judge_default_range_matches_check]
+  WHY:表態與留痕因之後動了非簿記檔而過期時,原因句點名最多 5 支非簿記檔(多的寫還有幾支;全是簿記檔卻因簿記資料夾裡的程式檔失效時列那幾支),不是祖先時講記錄之後壓過提交或 rebase(收尾順序第 3 步);收尾順序單源是 _FINISH_ORDER,放行、回頭重讀產項目檔與擋下、表態過期、code-loop pass 因過期擋下五處印它 [出處:Projects/代碼審收尾順序_計劃 範圍 2] [因:2026-12-03 Android 小專案實驗 T24、T25:放行檔與筆記在表態之後提交,過期訊息沒講是哪支檔害的、順序也沒人講] [不選:放行檔或純筆記改動不讓表態與留痕過期(實驗回饋小修第一批設計審 r1 否決,事後加放行或改合約行可繞過已審的判定)] [test:t_record_expired_names_files] [test:t_finish_order_hint_printers] [test:t_finish_order_docs_match]
+  WHY:合併提交認合進來那一側時,推送範圍起點是空樹或全零(遠端還沒有這個分支)而目標是兩個母的合併提交,不認的原因接一句為什麼與 --carry --branch <原分支> 的做法;_merge_side_start 回傳不改,不是合併提交照舊不講 [出處:Projects/代碼審收尾順序_計劃 範圍 7] [因:2026-12-03 實驗 T26:main 首推時合併側不適用卻沒講,人看不出要帶原分支的表態] [test:t_merge_side_first_push_says_why]
+  WHY:合約候選(還沒標成合約行,代碼審驗兌現後照 guard scaffold、bind、audit 再升):code-loop check 與 code-loop blind-judge --template 不帶範圍時共用 _codeloop_default_range;本機的遠端舊值不讀上游設定 [出處:governance/review-reports/design-代碼審收尾順序/contract-candidates.md 第 2、3 條] [因:分家就出現 check 要盲判票、樣板算不出範圍的死鎖;讀上游會在最常見的從 origin/main 開分支形狀算錯起點] [test:t_blind_judge_default_range_matches_check] [test:t_codeloop_check_local_range_matches_push]
   WHY:lint-new --diff 沒宣告檢查工具(狀態 no-config)退出碼照舊 0,但多印一句「退出碼 0 在這裡是刻意不查、沒有任何類別被機器檢查,派審時要在派工詞寫明」;代碼審手冊步驟 1 同步寫明沒宣告時比照 rc3 在派工詞寫明、不套用「類別席位不報」 [出處:[[Issues/沒宣告檢查工具時新增告警閘回成功碼]]] [因:rc0 跟檢查過且乾淨同一碼,編排者照手冊 rc0 才派差點沒在派工詞寫明沒有類別被機器檢查] [不選:沒宣告改回非零退出碼(沒宣告=刻意不查是寫完當下自動檢查計劃的既有決定,改了會讓沒接 linter 的消費專案推送行為變)] [test:t_lint_new_no_config_says_nothing_machine_checked,t_code_loop_skill_says_how_to_handle_no_config]
+  WHY:code-loop check 收選填 --push-old <遠端舊值>,只給合併提交認合進來那一側比「第一個母=推送前的現況」用;推送前掛鉤在 lumos 認得這個旗標、遠端舊值不是全零而且本機找得到時才傳,其他會擋的步驟照舊用 push-range 的範圍 [出處:governance/review-reports/code-代碼審收尾順序/r2-intake.md G5] [因:範圍起點改問 push-range 後,合過主線的一般增量推送起點是主線分岔點,git-flow 推 develop 時合併側被誤擋(代碼審 r2 正確性實跑)] [不選:從遠端追蹤 ref 猜推送前的現況(可能沒 fetch)] [test:t_codeloop_check_push_old_merge_side] [test:t_prepush_incremental_range_unchanged]
   WHY:推送判定的沒看提醒(last_unseen)算在判定函式的單一收尾、三格共用「本分支自己的改動」一個範圍與 20 秒截止時間,例外只記文字不寫帳 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]] 設計審 r2] [因:放行早退有五條路,算在中途會漏印,重現回靜默放行;其中沒有本分支自己的改動的不算] [不選:三道各算各的範圍(判定函式拿不到遠端名、git 呼叫疊加逾時)] [test:t_honest_code_loop_ok_names_unseen]
   PITFALL:_CodeloopKg 這類常駐類別的方法裡直接寫到推送判定的函式名,公開精簡版就把推送判定整串收進去(精簡版多一萬行、t_slim_gen 報 _fin、_norm 懸空) [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]] 推送前全套] [根因:slim-gen 把每個類別的內容都當起點保留,類別方法引用到的函式一路展開] [修法:類別方法只收呼叫端組好的可呼叫物,函式名留在判定函式裡] [test:t_slim_gen]
+  PITFALL:測試要走「在主線上、沒有本分支自己的改動」的放行早退時,遠端還沒有 main 會改從空樹算而不走早退 [出處:2026-12-05 合併 C# 誠實層與代碼審收尾順序後 t_honest_unseen_step_edges 紅] [根因:本機不帶範圍改問推送範圍起點,遠端沒有主線時起點是空樹] [修法:測試先加遠端並把 refs/remotes/origin/main 指到 HEAD] [test:t_honest_unseen_step_edges]
+  PITFALL:拿 code-loop check 輸出比對事先錄好 golden 的測試,golden 若在「主線上、沒有遠端」錄成早退,本機改問推送範圍起點後輸出不同 [出處:2026-12-05 PR 258 CI 第 13–14 份紅] [根因:合成 repo 沒有遠端主線,起點變空樹] [修法:合成 repo 加遠端並把 refs/remotes/origin/main 指到 HEAD] [test:t_secev_s01_no_registration_unchanged]
 decisions:
   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
     id: d1
@@ -215,9 +223,9 @@ REVISIT:2026-11-03 依試行計劃檢查樣本與成本，決定停止、縮減�
 
 ## 合併提交認合進來那一側的留痕(2026-10-07)
 
-主線的推送檢查原本只讀記在主線名下的紀錄,合併請求的留痕記在它自己的分支,高風險合併請求一合進主線就判「留痕過時」(PR #28 是第一次)。現在目標分支沒有有效紀錄時(沒有、或過期兩條路都接,審查與表態兩關都接),`_codeloop_merge_side_lookup` 判目標是不是「可以認合進來那一側」的合併提交,條件全部成立才認:第一個母等於推送範圍原始起點(判定函式改寫全零起點之前存下的值);第一個母是第二個母的祖先(分支合併前跟上主線);合併結果對第二個母只差簿記檔(沿用 `_codeloop_record_valid_ex`,含改名偵測關閉、簿記資料夾裡的程式照算程式);紀錄從第二個母那棵樹的帳本讀,head_sha 落在第二個母往回第一母鏈 20 個提交內,紀錄那個提交包含第一個母而且之後只動簿記檔。整段一個期限(`_DISP_BUDGET`),判不了或超時一律不認——這是放寬,跟表態閘超時放行相反。三輪設計審每輪都有找繞法的席實測打穿前一版:只驗第二個母(未審分支擺第一個母的假合併)、逐檔等於其中一個母(挑分支舊版檔退掉主線修補、改名藏刪檔)、紀錄只要對頂端有效(還原提交把內容退回主線舊版、借主線舊紀錄)。
+主線的推送檢查原本只讀記在主線名下的紀錄,合併請求的留痕記在它自己的分支,高風險合併請求一合進主線就判「留痕過時」(PR #28 是第一次)。現在目標分支沒有有效紀錄時(沒有、或過期兩條路都接,審查與表態兩關都接),`_codeloop_merge_side_lookup` 判目標是不是「可以認合進來那一側」的合併提交,條件全部成立才認:第一個母等於推送範圍原始起點(判定函式改寫全零起點之前存下的值;2026-12-04 起 code-loop check 帶 --push-old 時改比推送前的遠端舊值,見 `_codeloop_merge_range`——合過主線的一般增量推送起點是主線分岔點,不是推送前的現況);第一個母是第二個母的祖先(分支合併前跟上主線);合併結果對第二個母只差簿記檔(沿用 `_codeloop_record_valid_ex`,含改名偵測關閉、簿記資料夾裡的程式照算程式);紀錄從第二個母那棵樹的帳本讀,head_sha 落在第二個母往回第一母鏈 20 個提交內,紀錄那個提交包含第一個母而且之後只動簿記檔。整段一個期限(`_DISP_BUDGET`),判不了或超時一律不認——這是放寬,跟表態閘超時放行相反。三輪設計審每輪都有找繞法的席實測打穿前一版:只驗第二個母(未審分支擺第一個母的假合併)、逐檔等於其中一個母(挑分支舊版檔退掉主線修補、改名藏刪檔)、紀錄只要對頂端有效(還原提交把內容退回主線舊版、借主線舊紀錄)。
 
-不認(照舊擋)的形狀:起點全零或空樹(新分支首推)、沒給推送範圍(本機直接叫 check)、不是兩個母的提交(壓成單一提交的合併、章魚合併)——這幾種不適用,擋下原因不多接一句;其餘條件不成立時原因後面接「為什麼沒認」。放行訊息裡帳本來的分支名先清控制字元再印。帳本沒有簽章:在分支上手寫一筆指向自己頂端的 pass 一樣能過——直推主線本來就能手寫帳本,不是本案新增。
+不認(照舊擋)的形狀:起點全零或空樹(新分支首推)、沒給推送範圍(本機直接叫 check)、不是兩個母的提交(壓成單一提交的合併、章魚合併)——這幾種不適用;其中起點全零或空樹而目標是兩個母的合併提交時,原因後面接一句遠端還沒有這個分支、在這個分支用 --carry --branch <原分支>(2026-12-04,[[Projects/代碼審收尾順序_計劃]] 範圍 7),其餘不多接一句;其餘條件不成立時原因後面接「為什麼沒認」。放行訊息裡帳本來的分支名先清控制字元再印。帳本沒有簽章:在分支上手寫一筆指向自己頂端的 pass 一樣能過——直推主線本來就能手寫帳本,不是本案新增。
 
 既有行為(本案沒改,測試時發現):目標分支自己名下的舊紀錄,只要之後只動簿記檔就有效——內容被還原成那個審過的舊版本也算(留痕證明的是「內容被審過」)。
 
@@ -272,7 +280,7 @@ REVISIT:2027-01-31 `--stage` 目前不列待決問題:開頭欄位版上線後�
 
 ## 手動 code-loop check 的預設起點取最近的主線(2026-10-13)
 
-WHY:手動 `code-loop check` 不帶範圍時,起點改成「主線候選合起來跟 HEAD 的最近共同祖先」:候選沿用推送閘的 `_push_mainlines`(遠端取這條分支上游所在的遠端,沒有就用 origin),只多加本機 main/master(手動檢查在推送前跑,本機主線可能有還沒推的提交);不再照「先本機 main、再 master」的固定順序取第一個 [出處:2026-10-13 本會談實測:本機 main 落後遠端 52 個提交,範圍把別人已合併的高風險改動算進來、印出 tier=high] [因:推送閘的起點早就因同一個理由改成全部候選一起算,候選清單與挑法(`_push_pick_base`)都重用,不另立第三套主線判法(代碼審 r1 架構對齊席)] [不選:掃全部遠端(過期 fork 的 main 若含 HEAD,整條分支會被當成沒有改動而少擋,r1 單審席)、改成優先遠端 main(遠端可能落後本機未推的主線提交,一樣是固定順序)] [test:t_codeloop_default_base_prefers_newest_mainline]
+WHY:手動 `code-loop check` 不帶範圍時,起點改成「主線候選合起來跟 HEAD 的最近共同祖先」(2026-12-04 起只剩分離 HEAD 或版本不是 HEAD 時這樣算;版本是 HEAD 而且 HEAD 是分支時改問 `_push_range_start`,見 [[Projects/代碼審收尾順序_計劃]] 範圍 1):候選沿用推送閘的 `_push_mainlines`(遠端取這條分支上游所在的遠端,沒有就用 origin),只多加本機 main/master(手動檢查在推送前跑,本機主線可能有還沒推的提交);不再照「先本機 main、再 master」的固定順序取第一個 [出處:2026-10-13 本會談實測:本機 main 落後遠端 52 個提交,範圍把別人已合併的高風險改動算進來、印出 tier=high] [因:推送閘的起點早就因同一個理由改成全部候選一起算,候選清單與挑法(`_push_pick_base`)都重用,不另立第三套主線判法(代碼審 r1 架構對齊席)] [不選:掃全部遠端(過期 fork 的 main 若含 HEAD,整條分支會被當成沒有改動而少擋,r1 單審席)、改成優先遠端 main(遠端可能落後本機未推的主線提交,一樣是固定順序)] [test:t_codeloop_default_base_prefers_newest_mainline]
 
 2026-10-14 起算法本體搬到推送起點那一區成為共用的 `_lens_default_base(repo_root, tip=None, include_local=True, deadline=None)`,`_codeloop_default_base` 留成呼叫它的薄包裝(行為不變);第二個消費者是回頭重讀 v2 指紋在沒有遠端舊值時的分岔點(傳解析好的頂端、不加本機 main/master;推主線時推送前掛鉤給了遠端舊值,分岔點直接取頂端與遠端舊值的 merge-base,不經它),理由見 [[Projects/回頭重讀指紋不因主線前進失效_計劃]]〈做法〉3。改這支的候選或挑法時兩邊一起跑 `-k codeloop_default_base` 與 `-k reread_fp`。
 
@@ -341,7 +349,7 @@ WHY:`pitfalls` 的人可讀輸出在 `tier:` 那行下面多印「這級仍要�
 
 白話:以前機械檢查要等推送才跑,審查迴圈可以先記「通過」、推送時才發現有新增告警;現在 `code-loop pass` 寫留痕之前先跑推送前那兩道,不乾淨就不准記。另給 `lumos lint-new --diff` 讓派審查席之前自己先查。
 
-- 判定沿用推送檢查同一支判定函式:收集模式(每道都判完)加「只跑兩道」選項,所以兩道的判法、分岔點等於 HEAD 直接放行、算不出分岔點記放行帳、工具沒裝自動放行記帳、pitfalls 失敗時新增告警照跑,都跟推送前同一條路。不帶這個選項時判定一字不變。
+- 判定沿用推送檢查同一支判定函式:收集模式(每道都判完)加「只跑兩道」選項,所以兩道的判法、起點等於 HEAD(或頂端已在主線上)直接放行、算不出起點記放行帳、工具沒裝自動放行記帳、pitfalls 失敗時新增告警照跑,都跟推送前同一條路。不帶這個選項時判定一字不變。
 - 擋下時每道印推送前同一段擋下訊息(含放行指令與補表態指令),再多印一段「代碼審還不能記通過」與重跑 pass 的指令;治理帳的閘名是 `code-loop-pass`、種類 `blocked`(`extra.blocks` 帶這次擋下的種類),撤除條件數的是這一種。`code-loop skip` 不跑這兩道。
 - 用法上要知道:pass 之後又提交程式、再 pass 一次時,舊表態綁的是舊提交,會被表態那道擋下;照擋下訊息重答表態再 pass(推送前閘本來就會在這裡擋)。
 - `lint-new` 的輸出:擋下逐條印「檔:行、規則訊息」與填好指紋的放行指令,最多 20 條,其餘提示加 `--all` 全部列出(不指去會寫治理帳、真跑合約測試的 `code-loop check`,代碼審 r1 正確性席);沒檢查到時印哪條命令沒跑,命令第一個詞找不到執行檔就寫「沒裝 <工具>」,結尾一句「這次沒有被檢查,不算乾淨」;只給一個版本時提醒要給兩端。--diff 與 --worktree 這兩條檢查路徑不記帳(--record-stop-block 例外,只記收工擋停),所以環境不可用時不沿用判定函式「已自動放行並記帳」那句話。

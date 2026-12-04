@@ -54,7 +54,7 @@ _EMPTY_TREE="$(git hash-object -t tree /dev/null 2>/dev/null || true)"
 # 一個 ref 的檢查範圍:$1=remote_sha $2=local_sha。
 # 新 ref、或本地沒有那個 remote 物件(shallow / force-push 分岔沒 fetch)→ 保守掃全部引入內容
 # (不是 fail-open:放行會讓「推個新分支」變成穩定繞法)。其餘走增量。
-# ★只提醒的幾道用這支★;會擋或決定擋不擋的用下面的 pp_block_range_for(新分支首推時換成真起點)。
+# ★只提醒的幾道用這支★;會擋或決定擋不擋的用下面的 pp_block_range_for(推分支時換成跟主線的分岔點)。
 pp_range_for() {
   if [[ "$1" == "$_ZERO" ]] || ! git cat-file -e "$1" 2>/dev/null; then
     printf '%s..%s' "$_EMPTY_TREE" "$2"
@@ -65,20 +65,22 @@ pp_range_for() {
 
 # 會擋或決定擋不擋的那幾步用的範圍(Projects/新分支首推會擋的閘改用真起點_計劃):$1=remote_sha $2=local_sha $3=remote_ref
 # [$4=quiet 不印退回的說明]。結果放 _PP_BR——不用 $(...) 回傳:裡面的 lumos 被訊號殺掉時要能照 pp_stop_if_signaled 停下整支掛鉤。
-# 推分支(refs/heads/*)而且遠端舊值全零(新分支首推)時,改問 lumos push-range(_push_range_start:跟主線的分岔點,
-# 存量漂移檢查用的同一支);其他形狀(一般增量、舊值本機找不到、推標籤)照 pp_range_for。
-# push-range 不存在(舊版 lumos)、失敗、印出怪東西 → 照舊空樹(寧可多擋),講一句;錯誤文字丟掉(舊版會印「沒有這個指令」)。
+# 推分支(refs/heads/*)而且遠端舊值全零(新分支首推)或本機找得到時,改問 lumos push-range(_push_range_start:跟主線的分岔點,
+# 存量漂移檢查用的同一支;一般增量推送它回遠端舊值,合過主線時回分岔點——Projects/代碼審收尾順序_計劃 範圍 1);
+# 遠端舊值本機找不到(force-push 後沒 fetch)照舊 pp_range_for 從空樹算(改問 push-range 會只查最後一個提交、變鬆,舊計劃設計審否決);推標籤照 pp_range_for。
+# push-range 不存在(舊版 lumos)、失敗、印出怪東西 → 照舊 pp_range_for 的範圍(首推空樹、增量遠端舊值..頂端),講一句;錯誤文字丟掉(舊版會印「沒有這個指令」)。
 pp_block_range_for() {
   _PP_BR="$(pp_range_for "$1" "$2")"
-  [[ "$1" =~ ^0{40}(0{24})?$ && "$3" == refs/heads/* ]] || return 0
+  [[ "$3" == refs/heads/* ]] || return 0
+  [[ "$1" =~ ^0{40}(0{24})?$ ]] || git cat-file -e "$1" 2>/dev/null || return 0
   local _out pr_rc=0
   _out="$("$PY" "$GRAPHCTL" push-range --diff "$1..$2" --push-remote "$_PP_REMOTE" --pushed-ref "$3" \
     --repo "$REPO_ROOT" 2>/dev/null)" || pr_rc=$?
-  pp_stop_if_signaled "$pr_rc" "新分支首推起點(push-range)"
+  pp_stop_if_signaled "$pr_rc" "推送範圍起點(push-range)"
   if [[ "$pr_rc" -eq 0 && "$_out" =~ ^[0-9a-f]{40}([0-9a-f]{24})?\.\.[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
     _PP_BR="$_out"
   elif [[ "${4:-}" != quiet ]]; then
-    echo "新分支首推的起點沒算出來,照舊從空樹比(會擋的閘這次看整個 repo;更新 lumos 之後再推就會用真起點)。" >&2
+    echo "推送範圍的起點沒算出來,照舊用原本的範圍比(新分支首推從空樹、一般增量從遠端舊值;會擋的閘這次可能多看主線帶進來的改動;更新 lumos 之後再推就會用真起點)。" >&2
   fi
 }
 
@@ -86,11 +88,11 @@ pp_block_range_for() {
 # (推送閘接漂移檢查代碼審 r2 架構對齊席:原本只有漂移那道會停)。$1=回傳碼 $2=閘名。
 # ── 判斷點之前要接 pp_stop_if_signaled 的呼叫(列舉,不逐行;t_prepush_interrupt_stops_every_gate 照這份逐支驗)──
 # 格式:中斷就停:<假 lumos 認的子命令>|<被中斷時印的閘名>|<哪一支呼叫>。10 道閘裡的 9 支 lumos 呼叫(簽名檔沒提交那道是 git)、
-# 新分支首推起點兩處。(代碼審判定的版本探測是讀檔找字樣,不執行 lumos,不在清單上。)
+# 推送範圍起點兩處。(代碼審判定的版本探測是讀檔找字樣,不執行 lumos,不在清單上。)
 # 中斷就停:anchor|裁判簽名檢查(anchor verify)|裁判簽名 anchor verify
-# 中斷就停:push-range|新分支首推起點(push-range)|這次推送改到哪些檔(pp_touched_file 裡的 push-range)
+# 中斷就停:push-range|推送範圍起點(push-range)|這次推送改到哪些檔(pp_touched_file 裡的 push-range)
 # 中斷就停:doctor|圖譜健檢(doctor)|圖譜健檢 doctor --ci
-# 中斷就停:push-range|新分支首推起點(push-range)|逐 ref 會擋的範圍(pp_block_range_for 裡的 push-range)
+# 中斷就停:push-range|推送範圍起點(push-range)|逐 ref 會擋的範圍(pp_block_range_for 裡的 push-range)
 # 中斷就停:home|每支檔有家檢查|每支檔有家 home check
 # 中斷就停:note-shape|筆記形狀擋|筆記形狀擋 note-shape
 # 中斷就停:spec-gate|雙向門放行檢查(spec-gate)|雙向門放行 spec-gate --push-check
@@ -396,6 +398,15 @@ fi
 # 逐 ref 的事件另外帶那一行真正的 sha。lumos 端讀這個環境變數,hook 只負責產生它。
 export LUMOS_PUSH_ATTEMPT="$(date -u '+%Y%m%dT%H%M%SZ')-$$"
 
+# 簽出與被推版本不同要提醒(Projects/代碼審收尾順序_計劃 範圍 8):下面的裁判簽名與全套測試讀工作目錄,推的 ref 不是目前簽出的版本時,
+# 它們驗的不是被推的那一版。只比推 refs/heads/* 而且不是刪除的(推標籤、刪除 ref 不比);只提醒不擋,回頭條件見計劃的 REVISIT。
+_PP_HEAD="$(git rev-parse -q --verify HEAD 2>/dev/null || true)"
+for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
+  read -r _ _lsha _rref _ <<< "$_ppl"
+  [[ -n "$_PP_HEAD" && "$_rref" == refs/heads/* && ! "$_lsha" =~ ^0+$ && "$_lsha" != "$_PP_HEAD" ]] || continue
+  echo "提醒:目前簽出 ${_PP_HEAD:0:8},被推的 $_rref 是 ${_lsha:0:8};簽名與測試讀工作目錄,驗的不是被推的版本。" >&2
+done
+
 # 錨點完整性:驗證器(runner/hooks)沒被動過,後面的「doctor 過/測試綠」才可信(repo 層,vault 無關)
 # ★也收集、不再立刻停★(計劃〈做法〉1):它管的是測試檔與掛鉤,不管 scripts/lumos;這次推送已經因它被擋,不會變成放行。
 # 維持「非零就擋」(回 2 的工具錯誤也擋),只有 128 以上照中斷停下。
@@ -454,7 +465,7 @@ for d in docs/*-knowledge docs/knowledge; do
 done
 tf_rc=0
 _TOUCHED_F="$(pp_touched_file)" || tf_rc=$?
-pp_stop_if_signaled "$tf_rc" "新分支首推起點(push-range)"
+pp_stop_if_signaled "$tf_rc" "推送範圍起點(push-range)"
 _DOCTOR_ARGS=(doctor --ci)
 [[ -n "$_TOUCHED_F" ]] && _DOCTOR_ARGS+=(--touched-from "$_TOUCHED_F")
 dc_rc=0
@@ -484,7 +495,8 @@ fi
 # 否則守衛升格成穩定繞法);留痕綁 remote_ref 目的地(非 checkout);逐 ref 獨立判,某 ref
 # high 未過即擋。fail-open 僅剩:pitfalls 本身出錯 / empty-tree 都跑不動。
 # ★2026-10-06 起★推分支的新分支首推不再一律空樹:會擋的那幾步改用 pp_block_range_for(lumos push-range 算跟主線的分岔點,
-# 算不出來才空樹);只提醒的照舊空樹(Projects/新分支首推會擋的閘改用真起點_計劃)。
+# 算不出來才空樹);只提醒的照舊空樹(Projects/新分支首推會擋的閘改用真起點_計劃)。★2026-12-04 起★遠端舊值本機找得到的一般推送
+# 也問 push-range:合過主線再推時從分岔點算,不把主線帶進來的別人改動算成這次的(Projects/代碼審收尾順序_計劃 範圍 1)。
 # 推送前要跑哪個測試範圍(2026-09-18 Enzo 裁:純文件改動、或判成 light 的小改動,不用等全套):
 # 每個 ref 各判一次,任何一個 ref 要全套就全套。docs=只改到 README/docs/assets 這類文件(pitfalls --json 的 suite);
 # light=改到程式檔但 spec-gate --push-check 判成 light(風險低計劃、全靠人驗、小改動閘過)。
@@ -511,6 +523,10 @@ grep -q -- 'dest="pf_pushed_ref"' "$GRAPHCTL" 2>/dev/null && _PF_PR=1
 # (Projects/改動選擇點都要有需求守住_計劃 範圍 4 接線)
 _SG_PR=0
 grep -q -- 'dest="sg_push_remote"' "$GRAPHCTL" 2>/dev/null && grep -q -- 'dest="sg_pushed_ref"' "$GRAPHCTL" 2>/dev/null && _SG_PR=1
+# code-loop check 認得 --push-old 才傳(舊版 lumos 不認得會整道失敗):合併提交認合進來那一側拿推送前的遠端舊值比第一個母,
+# 不拿 _brange 的起點(合過主線的一般增量推送起點是主線分岔點;Projects/代碼審收尾順序_計劃 範圍 1、代碼審 r2 正確性 F1)
+_CL_PO=0
+grep -q -- 'dest="cl_push_old"' "$GRAPHCTL" 2>/dev/null && _CL_PO=1
 for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   read -r _lref _lsha _rref _rsha <<< "$_ppl"
   # 刪除遠端 ref(local_sha 全零)→ 無代碼推送,跳過
@@ -519,8 +535,8 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
   # 兩處各寫一份的話,哪天保守兜底改了只改一邊,擋的範圍就會兩邊不一致)
   _range="$(pp_range_for "$_rsha" "$_lsha")"
   [[ -z "$_EMPTY_TREE" ]] && continue   # 連空樹都算不出=git 環境壞,advisory 放行
-  # 會擋或決定擋不擋的那幾步(波及計算、分級、雙向門放行、code-loop check、逃逸記帳)用 _brange:新分支首推時是跟主線的分岔點,
-  # 其他形狀跟 _range 一樣;只提醒的(標籤路徑的風險提醒、受波及合約測試提醒、測試分層建議)照舊 _range,寧可多掃
+  # 會擋或決定擋不擋的那幾步(波及計算、分級、雙向門放行、code-loop check、逃逸記帳)用 _brange:推分支時是 push-range 算的起點
+  # (新分支首推與合過主線是分岔點、一般增量是遠端舊值),遠端舊值找不到與推標籤跟 _range 一樣;只提醒的(標籤路徑的風險提醒、受波及合約測試提醒、測試分層建議)照舊 _range,寧可多掃
   pp_block_range_for "$_rsha" "$_lsha" "$_rref"
   _brange="$_PP_BR"
 
@@ -644,9 +660,11 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
     # pitfalls 沒吐 JSON(暫時失敗)就不帶 advisory:讓 check 自己算 tier 決定擋不擋(r1 外家 finder f4/否決 f3)
     _ba=(); [[ -n "$pf_json" && "$_tier_high" -eq 0 ]] && _ba=(--bound-tests-advisory)
     _kg=(); [[ "$_CL_KG" -eq 1 ]] && _kg=(--keep-going)
-    _cl_next="lumos code-loop check --diff $_brange --at-sha $_lsha --branch $(pp_q "$_rbranch")${_ba+ ${_ba[*]}}${_kg+ ${_kg[*]}}"
+    # 遠端舊值全零(新分支首推)或本機找不到時不傳,check 照舊拿 --diff 的起點
+    _po=(); [[ "$_CL_PO" -eq 1 && ! "$_rsha" =~ ^0+$ ]] && git cat-file -e "$_rsha" 2>/dev/null && _po=(--push-old "$_rsha")
+    _cl_next="lumos code-loop check --diff $_brange --at-sha $_lsha --branch $(pp_q "$_rbranch")${_po+ ${_po[*]}}${_ba+ ${_ba[*]}}${_kg+ ${_kg[*]}}"
     _cl_out="$("$PY" "$GRAPHCTL" code-loop check --diff "$_brange" --at-sha "$_lsha" --branch "$_rbranch" \
-      --repo "$REPO_ROOT" ${_fj+"${_fj[@]}"} ${_ba+"${_ba[@]}"} ${_kg+"${_kg[@]}"} 2>&1)" || cl_rc=$?
+      --repo "$REPO_ROOT" ${_po+"${_po[@]}"} ${_fj+"${_fj[@]}"} ${_ba+"${_ba[@]}"} ${_kg+"${_kg[@]}"} 2>&1)" || cl_rc=$?
     pp_stop_if_signaled "$cl_rc" "code-loop check"
     # 給掛鉤讀的那一行(--keep-going 才有):有多行取最後一行,從要印給人看的輸出裡濾掉
     _cl_bl="$(printf '%s\n' "$_cl_out" | grep '^LUMOS-BLOCKS:' | tail -n 1)"
