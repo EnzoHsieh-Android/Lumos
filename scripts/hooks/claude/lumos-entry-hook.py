@@ -188,7 +188,7 @@ def _enforcement_alert(rows):
         return None
     names = ", ".join(f"{r['layer']}({r['status']})" for r in down)
     return (f"⚠ 防護有 {len(down)} 層沒生效:{names}\n"
-            f"    細節與修法:lumos enforcement(多半是在專案根跑 lumos install --force)")
+            f"    細節與修法:在專案根跑 lumos enforcement,它會照專案狀態說該跑哪一句(還沒接上的專案是 lumos init,有圖譜但缺工具檔的是 lumos init --force)")
 
 
 # ── ★只執行「可信來源」的 lumos,絕不執行被打開那個資料夾裡的碼★ ──────────────
