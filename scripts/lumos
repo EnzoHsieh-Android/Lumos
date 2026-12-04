@@ -52528,6 +52528,11 @@ def _nodehome_evaluate(repo_root, B, N, changes, cfg, vendored_skip, vault_rel, 
         # 只對「能當家」的節點唸:計劃筆記、還在規劃中的節點本來就不會被推出來,對它講「會被推到眼前」是假的
         if note is None or note["type"] != "system" or note["status"] not in _NODEHOME_HOME_STATUSES:
             continue
+        # 這次才新建、而且還是範本空殼(正文只有標題、摘要只有空前綴)的節點不唸:about_code 是出生時照 new system --code
+        # 宣告的,不是「隨手塞一支檔進舊篇」,提交當下唸它只是噪音。新節點只要寫了內容就照查;長期沒寫正文的,
+        # 健檢的 [S15] 舊帳那段照樣列(Issues/new-system範本一建好就被提交提醒唸)
+        if route_src.get(rel, rel) not in B.notes and _nodehome_is_skeleton(note["text"]):
+            continue
         gained = ownN[rel] - ownB.get(route_src.get(rel, rel), set())
         if not gained:
             continue
@@ -52538,6 +52543,23 @@ def _nodehome_evaluate(repo_root, B, N, changes, cfg, vendored_skip, vault_rel, 
     for f in sorted(bad_names & changed_new):
         reminders.append(("bad-name", f))
     return {"blocks": blocks, "reminders": reminders, "pairs": pairs}
+
+
+def _nodehome_is_skeleton(text):
+    """這篇是不是 lumos new 剛產出、還沒填的空殼:摘要每行都是冒號後空的前綴(WHY:、RULE:…),正文除了 # 標題沒有別的字。"""
+    fm, body = split_frontmatter(text)
+    summ = ""
+    if fm is not None:
+        try:
+            v = parse_frontmatter(fm)[0].get("summary")
+            summ = v if isinstance(v, str) else ""
+        except Exception:
+            return False
+    for ln in summ.splitlines():
+        t = ln.strip()
+        if t and not re.fullmatch(r"[A-Z][A-Z-]*:", t):
+            return False
+    return all(not ln.strip() or ln.lstrip().startswith("# ") for ln in (body or "").splitlines())
 
 
 def _nodehome_candidates(f, homes, side):
@@ -54070,7 +54092,9 @@ def _ns_tag_hints_collect(tags, p, text, rows):
                 continue
             tags["seen"] = tags.get("seen", 0) + 1
             line = ln.strip()
-            if line.startswith("RULE:"):
+            # 冒號後什麼都沒寫的骨架行(lumos new 範本留的空 RULE:)不唸——跟 lint 那條路 context_marker_warnings 同一判法
+            # (Issues/new-system範本一建好就被提交提醒唸)
+            if line.startswith("RULE:") and line[len("RULE:"):].strip():
                 tags["items"].extend((p, i, "W4", w) for w in _ns_rule_hints(line[len("RULE:"):]))
     except Exception as e:
         tags["items"] = []

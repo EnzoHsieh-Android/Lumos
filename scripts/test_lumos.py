@@ -70971,6 +70971,62 @@ def t_nodehome_new_home_unmentioned_reminds():
           "負責" in out and "改掛" in out, out[-700:])
 
 
+def _newsys_then_stage(root, name, code):
+    """照擋下訊息教的指令建一篇 Systems(lumos new system --code --responsibility),不手改,直接 git add。"""
+    import subprocess as sp
+    r = sp.run([sys.executable, GRAPHCTL, "--vault", str(root / "docs" / "kg-knowledge"), "new", "system", name,
+                "--code", code, "--responsibility", "負責建置腳本怎麼跑,不負責程式本身的行為"],
+               capture_output=True, text=True, cwd=str(root))
+    _nh_git(root, "add", "-A")
+    return r
+
+
+def t_newsys_template_placeholder_rule_not_hinted_at_commit():
+    """new system 範本留空的 RULE: 佔位行,提交時不唸(Issues/new-system範本一建好就被提交提醒唸)。
+    輸入:①new system 建好直接提交 ②對照:同一篇把 RULE 行填了內容但缺 since/retire。
+    預期:①提交前那道(note-shape --staged)不唸 RULE 缺鍵;②照唸——空的才跳過,有寫的照查。判準:lint 那條路的「冒號後空的不查」。"""
+    root = _ns_repo()
+    _nh_file(root, "gradlew", "#!/bin/sh\n")
+    r = _newsys_then_stage(root, "建置腳本", "gradlew")
+    check("★前置★ new system 建好", r.returncode == 0, r.stdout + r.stderr)
+    note = root / "docs" / "kg-knowledge" / "Systems" / "建置腳本.md"
+    check("★前置★ 範本真的留了空的 RULE: 佔位行", "\n  RULE:\n" in note.read_text(encoding="utf-8"), note.read_text(encoding="utf-8"))
+    rc, out = _ns(root)
+    check("範本的空 RULE: 行:提交時不唸缺 since/retire", "RULE" not in out, out[-800:])
+    txt = note.read_text(encoding="utf-8").replace("\n  RULE:\n", "\n  RULE:建置一律走 wrapper [依據:人]\n")
+    note.write_text(txt, encoding="utf-8")
+    _nh_git(root, "add", "-A")
+    rc2, out2 = _ns(root)
+    check("對照:填了內容但缺鍵的 RULE 行照唸", "RULE" in out2 and "since" in out2, out2[-800:])
+
+
+def t_newsys_code_not_hinted_unmentioned_at_commit():
+    """new system --code 建的節點,提交時不唸「多管了某檔但正文沒提到」(Issues/new-system範本一建好就被提交提醒唸)。
+    輸入:①new system --code gradlew 建好直接提交 ②對照:既有節點 A 這次多掛一支 src/z.py、正文沒提。
+    預期:①不唸 gradlew;②照唸 src/z.py(隨手塞檔進舊篇的提醒不能一起被拿掉)。"""
+    root = _ns_repo()
+    _nh_file(root, "gradlew", "#!/bin/sh\n")
+    r = _newsys_then_stage(root, "建置腳本", "gradlew")
+    check("★前置★ new system 建好", r.returncode == 0, r.stdout + r.stderr)
+    rc, out = _nh_check(root)
+    check("剛建的節點:不唸多管了 gradlew 卻沒提到", "沒提到" not in out, out[-800:])
+    _nh_git(root, "commit", "-qm", "c", "--no-verify")
+    _nh_file(root, "src/z.py")
+    _nh_node(root, "A", about=["src/a.py", "src/z.py"], body="實作在 `src/a.py`。")
+    _nh_git(root, "add", "-A")
+    rc2, out2 = _nh_check(root)
+    check("對照:舊節點多掛一支、正文沒提 → 照唸", "src/z.py" in out2 and "沒提到" in out2, out2[-800:])
+    _nh_git(root, "commit", "-qm", "c2", "--no-verify")
+    _nh_file(root, "tools/gen.sh", "#!/bin/sh\n")
+    r3 = _newsys_then_stage(root, "產生器", "tools/gen.sh")
+    note3 = root / "docs" / "kg-knowledge" / "Systems" / "產生器.md"
+    note3.write_text(note3.read_text(encoding="utf-8") + "\n這篇講別的流程,沒寫出它管的檔。\n", encoding="utf-8")
+    _nh_git(root, "add", "-A")
+    rc3, out3 = _nh_check(root)
+    check("對照:新節點寫了正文卻沒提到它管的檔 → 照唸(只豁免範本空殼)",
+          r3.returncode == 0 and "tools/gen.sh" in out3 and "沒提到" in out3, out3[-800:])
+
+
 def _nh_regen(root, name, about=(), resp=None, regen="from-scratch/2026-09-12", body="從程式重建。"):
     """蓋了「從程式重建」章的 Systems 節點(regen 欄)。"""
     return _nh_node(root, name, about=about, resp=resp, body=body,
