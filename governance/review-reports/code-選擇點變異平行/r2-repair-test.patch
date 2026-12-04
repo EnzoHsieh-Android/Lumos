@@ -1,0 +1,280 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index a5d23d332fb38d4aba89362cd0d69b11c3d2ed82..1c439516271c803b2c055a2d562a89b0e1d70247 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -158359,20 +158359,21 @@ def t_choice_kill_shares_cap():
+         got = cpus("a", {"a": None}, environ={"PYTHON_CPU_COUNT": "6"}, count=6)
+         check("S2 PYTHON_CPU_COUNT=6 → 多一行「可用核數來自環境覆蓋 PYTHON_CPU_COUNT=6」", got[0] == 6
+               and "可用核數來自環境覆蓋 PYTHON_CPU_COUNT=6" in got[1], repr(got))
+         got = m._choice_shard_cpus(proc_cgroup=tmp / "沒有", cg_root=tmp / "沒有", count=lambda: 10, osname="posix", plat="darwin", environ={})
+         check("S2 非 Linux(macOS)→ 只看 process_cpu_count", got == (10, []), repr(got))
+         ln = m._choice_shard_mem_line(2, phys=8 * 1024 ** 3)
+         check("S2 2 份、實體記憶體 8GB → 記憶體提醒「可能不夠」", "可能不夠" in ln and "8" in ln, ln)
+         ln = m._choice_shard_mem_line(2, phys=32 * 1024 ** 3)
+         check("S2 2 份、32GB → 一行提醒、不說可能不夠", "可能不夠" not in ln and "5GB" in ln and "32" in ln, ln)
+         check("S2 讀不到實體記憶體 → 寫讀不到", "讀不到" in m._choice_shard_mem_line(2, phys=-1))
++        check("S2 記憶體提醒寫明容器內以 cgroup 記憶體限額為準、這裡沒讀(代碼審 r1 R1)", "cgroup 記憶體限額為準" in m._choice_shard_mem_line(2, phys=8 * 1024 ** 3))
+     finally:
+         _ck_cleanup(tmp)
+ 
+ 
+ def t_choice_kill_parallel_shares_inputs():
+     """[選擇點變異平行 S25] 壞法 7、--max-mutants 2、設定 4、可用核數充足 → 開 2 份(run 兩筆 shard 1/2、2/2);設定 1 → _choice_shard_cpus 一次都沒被呼叫。
+     判準來源:計劃預期值表 S25 列(〈範圍〉1 份數用截斷後的壞法數)。翻紅釘:份數用截斷前的壞法數 → 4 份那條紅;設定 1 也讀資源 → 呼叫次數那條紅。"""
+     m = _load_lumos_inproc()
+     roots = []
+     try:
+@@ -158473,20 +158474,34 @@ def t_choice_kill_parallel_net_secs_line():
+     seg = _ckp_stats(rows)
+     check("S33 印「平行批每壞法淨秒數中位數 30 秒(10 批)vs 單份最近 10 筆 50 秒(合格樣本 10 筆)」",
+           "平行批每壞法淨秒數中位數 30 秒(10 批)vs 單份最近 10 筆 50 秒(合格樣本 10 筆)" in seg, seg[:900])
+     seg = _ckp_stats([single(i) for i in range(9)] + [x for i in range(10) for x in batch(i, interrupted=False)] + junk)
+     check("S33 合格單份 9 筆 → 單份紀錄不足 10 筆,不判", "單份紀錄不足 10 筆,不判(合格樣本 9 筆)" in seg and "平行批每壞法淨秒數中位數 30 秒(10 批)" in seg, seg[:900])
+     base = [single(i) for i in range(3)] + junk
+     seg = _ckp_stats(base)
+     check("S33 帳上沒有 batch 列 → 整行不印", seg and "平行批" not in seg and "單份紀錄" not in seg, seg[:600])
+     seg = _ckp_stats(base + batch(50, interrupted=True))
+     check("S33 有 batch 列但合格 0 批 → 中位數印 —", "平行批每壞法淨秒數中位數 —(0 批)" in seg, seg[:900])
++    # 份數不齊的批不算合格(代碼審 r1 A1):一批 4 份各 secs 110、base_secs 10、cov_secs 0、ran 10 → 齊全 100 ÷ 40 = 2.5;只剩 2 份(另兩份被 SIGKILL 沒寫 run)→ None
++    m = _load_lumos_inproc()
++
++    def part(k, n=4, b="c" * 12, **kw):
++        return {"gate": "choice-kill", "kind": "run", "ts": f"2026-12-03T10:00:0{k}", "ck": dict({"batch": b, "shard": f"{k}/{n}", "secs": 110, "base_secs": 10,
++                                                                                               "cov_secs": 0, "ran": 10, "interrupted": False}, **kw)}
++    got = m._gov_choice_merge_batches([part(k) for k in (1, 2, 3, 4)])
++    check("S33 一批 4 份齊全 → 淨秒數 2.5", len(got) == 1 and got[0].get("_net") == 2.5, repr(got))
++    got = m._gov_choice_merge_batches([part(1), part(3)])
++    check("S33 一批 4 份只剩 2 份的 run → 淨秒數 None(份數不齊不算合格)", len(got) == 1 and got[0].get("_net") is None and got[0].get("_batch_n") == 2, repr(got))
++    for lab, rows_ in (("同一份號出現兩次", [part(1), part(1), part(3), part(4)]), ("份號寫壞(x/4)", [part(1), part(2), part(3), part(4, shard="x/4")]),
++                       ("各份的 N 不一致", [part(1), part(2), part(3), part(4, shard="4/5")]), ("缺 shard 欄", [part(1), part(2), part(3), part(4, shard=None)])):
++        got = m._gov_choice_merge_batches(rows_)
++        check(f"S33 份號{lab} → 淨秒數 None", got and got[0].get("_net") is None, repr(got))
+ 
+ 
+ # 平行測試共用的假 runner:在 _CK_RUNNER 的紀錄行後面多記開跑時間、LUMOS_CHOICE_SHARD_SECS(子程序環境經 Gradle/runner 繼承)與 pid(查測試程序有沒有留下)
+ _CKP_LOG_OLD = r'''fh.write(f"{m}\t{'base' if not muts else ','.join(map(str, muts))}\t{os.getcwd()}\n")'''
+ _CKP_LOG_NEW = r'''fh.write(f"{m}\t{'base' if not muts else ','.join(map(str, muts))}\t{os.getcwd()}\t{time.time():.3f}\t{os.environ.get('LUMOS_CHOICE_SHARD_SECS', '')}\t{os.getpid()}\n")'''
+ assert _CKP_LOG_OLD in _CK_RUNNER
+ _CKP_RUNNER = _CK_RUNNER.replace(_CKP_LOG_OLD, _CKP_LOG_NEW)
+ 
+ 
+ def _ckp_repo(n, beh, par=2, **kw):
+@@ -158675,38 +158690,51 @@ def _ckp_parent(m, spec, nlines=4, n=2, patch=None, max_mutants=None, carried=No
+         for k, v in saved.items():
+             setattr(m, k, v)
+         _os_mod.environ.clear()
+         _os_mod.environ.update(o_env)
+     rows = [ln.split("\t", 1) for ln in flog.read_text(encoding="utf-8").splitlines()] if flog.is_file() else []
+     return rc, out.getvalue(), err.getvalue(), [(int(a), b) for a, b in rows], rr
+ 
+ 
+ def t_choice_kill_shard_slices():
+     """[選擇點變異平行 S3] 7 行分給 3 份 → 照挑出順序輪流([1,4,7]、[2,5]、[3,6]),每行恰好一次;三份子程序指令都帶 --cov-audit 2、每行一個 --only=<檔>:<行>、
+-    --max-mutants 是那份的行數、沿用 --diff 與 --no-merge(沒給的 --no-cov 不出現);使用者原給的 --only 不出現(真跑:使用者 --only 5 行、--max-mutants 3,
++    --max-mutants 是那份的行數、沿用 --diff 與 --no-merge;沿用旗標(--no-merge、--no-cov、--no-compile-check、--no-infect)與 --branch 給了就各出現一次、沒給就不出現
++    (代碼審 r1 T1:轉傳只留 --no-merge 時要紅);使用者原給的 --only 不出現(真跑:使用者 --only 5 行、--max-mutants 3,
+     只跑 3 個壞法);另案一行經 _choice_loc_parse 解析回來不等於原本的 (檔, 行) → 整次退回單份、印原因。判準來源:計劃預期值表 S3 列(〈範圍〉2;〈用詞〉子程序)。
+     翻紅釘:切成連續段 → 分配那條紅;不驗解析回原樣 → 退回單份那條紅。"""
+     import types
+     m = _load_lumos_inproc()
+     todo = [{"file": _CHOICE_MAIN, "line": 10 + i, "fp": f"f{i}"} for i in range(7)]
+     sl, why = m._choice_shard_split(todo, 3)
+     check("S3 7 行 3 份 → [1,4,7]、[2,5]、[3,6](挑出順序輪流)", [[x["line"] - 9 for x in s] for s in sl] == [[1, 4, 7], [2, 5], [3, 6]] and why == "", repr(sl))
+     check("S3 每行恰好一次", sorted(x["line"] for s in sl for x in s) == [x["line"] for x in todo])
+     ok = True
+     for s in sl:
+         a = m._choice_shard_cmd("/v", {"diff": "main..HEAD", "no_merge": True, "cov_audit": 2}, s, 100.0)
+         only = [x for x in a if x.startswith("--only")]
+         ok = ok and only == [f"--only={_CHOICE_MAIN}:{x['line']}" for x in s] and a[a.index("--cov-audit") + 1] == "2" \
+             and a[a.index("--max-mutants") + 1] == str(len(s)) and "--diff=main..HEAD" in a and "--no-merge" in a and "--no-cov" not in a \
+             and a[1].endswith("lumos") and a[a.index("--vault") + 1] == "/v" and "choice-kill" in a
+     check("S3 三份指令都帶 --cov-audit 2、每行一個 --only=、--max-mutants 是那份行數、沿用 --diff 與 --no-merge", ok,
+           repr(m._choice_shard_cmd("/v", {"diff": "main..HEAD", "no_merge": True, "cov_audit": 2}, sl[0], 100.0)))
++    # 沿用的旗標逐個驗(〈用詞〉子程序的沿用清單加〈實作紀錄〉4 的 --no-infect;代碼審 r1 T1):給了就出現恰好一次,沒給就不出現
++    flags = {"no_merge": "--no-merge", "no_cov": "--no-cov", "no_compile_check": "--no-compile-check", "no_infect": "--no-infect"}
++    full = m._choice_shard_cmd("/v", {"branch": "main", **{k: True for k in flags}, "cov_audit": 3}, sl[0], 100.0)
++    for k, f in flags.items():
++        check(f"S3 給了 {k} → 子程序指令帶 {f} 恰好一次", full.count(f) == 1, repr(full))
++        one = m._choice_shard_cmd("/v", {"diff": "main..HEAD", k: True, "cov_audit": 2}, sl[0], 100.0)
++        check(f"S3 只給 {k} → 只多 {f}、其他沿用旗標都不出現", one.count(f) == 1 and not any(g in one for g in flags.values() if g != f), repr(one))
++    check("S3 範圍參數 --branch 照轉(--branch=main)、沒給 --diff 時不出現 --diff", "--branch=main" in full and not any(x.startswith("--diff") for x in full)
++          and full[full.index("--cov-audit") + 1] == "3", repr(full))
++    none = m._choice_shard_cmd("/v", {"diff": "main..HEAD", "cov_audit": 2}, sl[0], 100.0)
++    check("S3 沒給任何沿用旗標 → 四個都不出現、也不出現 --branch", not any(g in none for g in flags.values()) and not any(x.startswith("--branch") for x in none),
++          repr(none))
+     bad = todo[:3] + [{"file": " sp.kt", "line": 3, "fp": "z"}]
+     sl, why = m._choice_shard_split(bad, 2)
+     check("S3 一行解析回來不等於原本的 (檔, 行) → 原因非空", sl == [] and "照單份跑" in why, why)
+     import contextlib, io
+     o = io.StringIO()
+     ck = {"n": 2, "todo": bad, "max_mutants": 4, "max_seconds": 600.0, "entry": 0.0}
+     with contextlib.redirect_stdout(o):
+         got = m._choice_shard_parent(types.SimpleNamespace(vault="/v"), Path("/nonexistent"), ck)
+     check("S3 解析不回原樣 → _choice_shard_parent 回 None(呼叫端照單份跑)、印原因", got is None and "照單份跑" in o.getvalue(), o.getvalue())
+     roots = []
+@@ -159202,56 +159230,70 @@ def t_choice_kill_shard_early_signal():
+         env.update(_ckp_run_path(fake, sg))
+         p = subprocess.Popen([sys.executable, GRAPHCTL, "--vault", str(Path(root) / _KSP_V), "choice-kill", "--diff", "main..HEAD"], cwd=root,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, stdin=subprocess.DEVNULL, preexec_fn=_ppc_sigint_default)
+         _ckp_wait(lambda: mark.exists() or p.poll() is not None, 60)
+         p.send_signal(_sig.SIGTERM)
+         _out, err = p.communicate(timeout=120)
+         runs = _ck_gov(root, kind="run")
+         res = _j.loads((tmp / "o" / "out.json").read_text(encoding="utf-8")) if (tmp / "o" / "out.json").is_file() else {}
+         check("S16 掃描中收到 SIGTERM → 不跑任何配方、一筆 interrupted 的 run、rc 2、結果檔 interrupted 真", not _ckp_muts(tmp / "run.log") and len(runs) == 1
+               and runs[0].get("interrupted") is True and p.returncode == 2 and res.get("interrupted") is True, f"rc={p.returncode} {runs} {res}\n{err[-400:]}")
+-        # 寫 run 那筆前收到:行程內跑子程序模式,寫 run 那筆的前一刻對自己送 SIGTERM
++        # 寫 run 那筆前收到:另開一個 Python 載入 lumos 跑子程序模式,寫 run 那筆的前一刻對自己送 SIGTERM。放在子程序裡跑(代碼審 r1 T5):
++        # 護欄失效時死的是那個子程序(回傳碼 -15)、這裡變成一條紅斷言,不會連測試程序自己(與切片裡同一片的其他測試)一起被殺
+         root2, fake2 = _ckp_repo(2, {"alphaCase": {"kill": [1, 2]}}, par=None)
+         roots += [root2, fake2]
+-        m = _load_lumos_inproc()
+-        real = m._choice_gate_event
+-
+-        def gate(rr, kind, *a, **kw):
+-            if kind == "run":
+-                _os_mod.kill(_os_mod.getpid(), _sig.SIGTERM)
+-            return real(rr, kind, *a, **kw)
+-        m._choice_gate_event = gate
+-        try:
+-            rc, out, err = _ckm_inproc(root2, fake2, lambda mm: mm.cmd_choice_kill(mm.Env(Path(root2) / _KSP_V), diff="main..HEAD"),
+-                                       **_ckp_child_env(tmp / "p"))
+-        finally:
+-            m._choice_gate_event = real
++        rc_file = tmp / "rc.txt"
++        drv = ("import importlib.machinery, importlib.util, os, signal, sys\nfrom pathlib import Path\n"
++               "ld = importlib.machinery.SourceFileLoader('_lumos_s16', sys.argv[1])\nsp = importlib.util.spec_from_loader('_lumos_s16', ld)\n"
++               "m = importlib.util.module_from_spec(sp)\nld.exec_module(m)\nreal = m._choice_gate_event\n"
++               "def gate(rr, kind, *a, **kw):\n    if kind == 'run':\n        os.kill(os.getpid(), signal.SIGTERM)\n    return real(rr, kind, *a, **kw)\n"
++               "m._choice_gate_event = gate\nrc = m.cmd_choice_kill(m.Env(Path(sys.argv[2])), diff='main..HEAD')\n"
++               "Path(sys.argv[3]).write_text(str(rc), encoding='utf-8')\n")
++        p2 = subprocess.run([sys.executable, "-c", drv, GRAPHCTL, str(Path(root2) / _KSP_V), str(rc_file)], cwd=root2, capture_output=True, text=True,
++                            env=_ck_env(fake2, None, **_ckp_child_env(tmp / "p")), stdin=subprocess.DEVNULL, timeout=150, preexec_fn=_ppc_sigint_default)
+         runs = _ck_gov(root2, kind="run")
+-        check("S16 寫 run 那筆前收到 SIGTERM → run 照記、正常結束(rc 0)、寫出結果檔", len(runs) == 1 and rc == 0 and (tmp / "p" / "out.json").is_file(),
+-              f"rc={rc} {runs}\n{err[-300:]}")
++        rc = rc_file.read_text(encoding="utf-8").strip() if rc_file.is_file() else None
++        check("S16 寫 run 那筆前收到 SIGTERM → 程序沒被訊號殺掉、run 照記、正常結束(rc 0)、寫出結果檔", p2.returncode == 0 and rc == "0" and len(runs) == 1
++              and (tmp / "p" / "out.json").is_file(), f"程序回傳碼={p2.returncode} rc={rc} {runs}\n{p2.stderr[-300:]}")
+     finally:
+         _ck_cleanup(*roots)
+ 
+ 
+ def t_choice_kill_parallel_no_time_left():
+     """[選擇點變異平行 S17] 主程序做完前置檢查時剩下秒數(--max-seconds 31 扣 30 秒與已花的)不到 1 秒 → 不開任何子程序、印「還有 M 個沒跑」、rc 2;子程序拿到的
+     LUMOS_CHOICE_SHARD_SECS 比它自己前置花掉的少 → 不跑任何配方(連基準都不跑)、run 那筆 ran 0、結果檔 unrun 是全部。判準來源:計劃預期值表 S17 列(〈範圍〉3 時限)。
+     翻紅釘:不扣收尾的 30 秒 → 開了子程序而紅;子程序不換算時限 → 跑了配方而紅。"""
+     import json as _j
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckp-"))
+     roots = [tmp]
+     try:
+         root, fake = _ckp_repo(3, {"alphaCase": {"kill": [1, 2, 3]}})
+         roots += [root, fake]
+         r = _ck_run(root, fake, "--max-seconds", "31", runlog=tmp / "a.log", PYTHON_CPU_COUNT="10")
+         check("S17 剩不到 1 秒 → 不開子程序(沒有 run、沒有壞法)、印還有 3 個沒跑、rc 2", not _ck_gov(root, kind="run") and not _ckp_muts(tmp / "a.log")
+               and "還有 3 個沒跑" in r.stdout and r.returncode == 2, f"rc={r.returncode}\n{r.stdout[-400:]}{r.stderr[-300:]}")
++        # 提示要講清楚是平行的 30 秒收尾預留吃掉時限、同一組旗標再跑也一樣;給兩條出路(代碼審 r1 A2/E1)
++        check("S17 剩不到 1 秒的提示寫明 30 秒預留、--max-seconds 要大於 31、或把 choice_kill.parallel 設 1,不叫人照原樣再跑一次",
++              "30 秒" in r.stdout and "大於 31" in r.stdout and "choice_kill.parallel 設 1" in r.stdout and "再跑一次" not in r.stdout
++              and "--max-seconds 31" in r.stdout, r.stdout[-500:])
++        # --max-seconds 是 inf、nan 時參數檢查就擋(單份與平行共用 _choice_kill_base;代碼審 r1 E2)
++        import contextlib
++        import io
++        m = _load_lumos_inproc()
++        for bad in ("inf", "nan", "-inf"):
++            e = io.StringIO()
++            with contextlib.redirect_stderr(e):
++                got = m._choice_kill_base(None, "main..HEAD", None, None, 30, float(bad))
++            check(f"S17 --max-seconds {bad} → 參數檢查擋下(rc 2、說明要有限的正數)", got == 2 and "--max-seconds" in e.getvalue(), f"{got!r} {e.getvalue()}")
++        r = _ck_run(root, fake, "--max-seconds", "inf", runlog=tmp / "c.log", PYTHON_CPU_COUNT="10")
++        check("S17 真跑 --max-seconds inf → rc 2、擋下、沒有 Traceback、沒開任何子程序", r.returncode == 2 and "擋下" in r.stderr and "Traceback" not in r.stderr
++              and not _ckp_muts(tmp / "c.log"), f"rc={r.returncode}\n{r.stderr[-400:]}")
+         root, fake = _ckp_repo(3, {"alphaCase": {"kill": [1, 2, 3]}}, par=None)
+         sg = _ckp_slow_sg(fake, tmp / "mk", 1.5)
+         roots += [root, fake, sg]
+         r = _ck_run(root, fake, runlog=tmp / "b.log", **_ckp_child_env(tmp / "o", secs="0.5"), **_ckp_run_path(fake, sg))
+         runs = _ck_gov(root, kind="run")
+         res = _j.loads((tmp / "o" / "out.json").read_text(encoding="utf-8")) if (tmp / "o" / "out.json").is_file() else {}
+         check("S17 子程序拿到 0.5 秒、自己前置就花了 1.5 秒 → 不跑任何配方、ran 0、結果檔 unrun 3", not _ck_log(tmp / "b.log") and len(runs) == 1
+               and runs[0].get("ran") == 0 and res.get("unrun") == 3 and r.returncode == 2, f"rc={r.returncode} {runs} {res}\n{r.stderr[-300:]}")
+     finally:
+         _ck_cleanup(*roots)
+@@ -159358,24 +159400,29 @@ def t_choice_kill_parallel_deadline_env():
+     check("S30 子程序前置 10 秒 → max_seconds 555", abs(got - 555) <= 1, repr(got))
+     e = m._choice_shard_child_env({"A": "1"}, 2, 3, "0123456789ab", "/x/out.json", 565.0)
+     check("S30 子程序環境:四個變數、SECS 565", e.get("LUMOS_CHOICE_SHARD") == "2/3:0123456789ab" and e.get("LUMOS_CHOICE_SHARD_OUT") == "/x/out.json"
+           and abs(float(e.get("LUMOS_CHOICE_SHARD_SECS", "0")) - 565) <= 1 and e.get("PYTHONUNBUFFERED") == "1" and e.get("A") == "1", repr(e))
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckp-"))
+     roots = [tmp]
+     try:
+         root, fake = _ckp_repo(2, {"alphaCase": {"kill": [1, 2]}})
+         roots += [root, fake]
+         r = _ck_run(root, fake, "--max-seconds", "600", runlog=tmp / "a.log", PYTHON_CPU_COUNT="10")
+-        secs = {float(x[4]) for x in _ck_log(tmp / "a.log") if len(x) >= 6 and x[4]}
++        # 照各份的工作目錄分組收(兩份可能在同一毫秒開出、SECS 字面相同,用值的集合數份數會偶發少一份)
++        by_wt = {}
++        for x in _ck_log(tmp / "a.log"):
++            if len(x) >= 6 and x[4]:
++                by_wt.setdefault(x[2], set()).add(float(x[4]))
++        secs = [v for vs in by_wt.values() for v in vs]
+         tl = [int(x) for x in _re.findall(r"總時限 (\d+) 秒", r.stdout)]
+-        check("S30 真跑:兩份的 SECS 都在 (540, 570]、子程序印的總時限 ≤ SECS", len(secs) == 2 and all(540 < s <= 570 for s in secs) and len(tl) == 2
+-              and all(t <= max(secs) for t in tl), f"{secs} {tl}")
++        check("S30 真跑:兩份(兩棵工作樹)各一個 SECS、都在 (540, 570]、子程序印的總時限 ≤ SECS", len(by_wt) == 2 and len(secs) == 2
++              and all(540 < s <= 570 for s in secs) and len(tl) == 2 and all(t <= max(secs) for t in tl), f"{by_wt} {tl}")
+     finally:
+         _ck_cleanup(*roots)
+ 
+ 
+ def t_choice_kill_parallel_no_spawn_after_signal():
+     """[選擇點變異平行 S32] 主程序開第 2 份之前已收到一個只送給它的 SIGTERM → 不開第 2 份、它的行算進「沒跑」、rc 2;另案 RUN 刪掉時第 2 份正好剛開出來(真的子程序、
+     結果檔旁沒有 RUN)→ 一條配方都不跑、記一筆 interrupted 的 run、結果檔 interrupted 真。判準來源:計劃預期值表 S32 列(〈範圍〉3、5)。
+     翻紅釘:開每份前不看停止 → 第 2 份開了而紅;run 進來不看旗標 → 跑了配方而紅。"""
+     import json as _j
+     import signal as _sig
+@@ -159428,21 +159475,21 @@ def t_choice_kill_parallel_abnormal_after_interrupt():
+         rc, out, err, rows, rr = _ckp_parent(m, {"1": {"wait_stop": True, "result": _ckp_res(interrupted=True)}, "2": {"wait_stop": True, "rc": 1}},
+                                              patch={"_choice_shard_popen": popen})
+     finally:
+         _sig.signal(_sig.SIGINT, old)
+     _ck_cleanup(rr)
+     check("S34 收過 SIGINT 後第 2 份沒有結果檔就結束 → 算中斷、不印異常那句、印中斷:、rc 2", "異常結束" not in out and "中斷:判定完整" in err and rc == 2
+           and (2, "stop seen") in rows, f"rc={rc} {rows}\n{out[-400:]}{err[-300:]}")
+ 
+ 
+ def t_choice_kill_parallel_stop_file_only_parent():
+-    """[選擇點變異平行 S35] 只對主程序送一個 SIGTERM(兩份都在合併基準那次 Gradle 呼叫裡睡 60 秒)→ 每份沒收到任何訊號、由監看執行緒在 2 秒內看到 RUN 不在、走 _on_first
++    """[選擇點變異平行 S35] 只對主程序送一個 SIGTERM(兩份都在合併基準那次 Gradle 呼叫裡睡 60 秒)→ 每份沒收到任何訊號、由監看執行緒看到 RUN 不在(判準:主程序 30 秒內結束,遠早於合併呼叫的 60 秒)、走 _on_first
+     當場收掉合併呼叫(合併的停止原因記「中斷」)、停在配方之間、run interrupted 真,主程序等各份結束 rc 2(遠早於 60 秒);只對主程序送兩個 SIGTERM(間隔 3 秒)→ 主程序強制離開、
+     印 git worktree list 那句,每份不強制結束、跑完手上那條配方後停(各記 interrupted 的 run)。判準來源:計劃預期值表 S35 列(〈範圍〉5 表格;設計審 r4 B1、C1)。
+     翻紅釘:監看執行緒只設旗標不叫 _on_first → 合併呼叫睡滿 60 秒而紅;主程序轉送 → 子程序印中斷提示而紅。"""
+     import signal as _sig
+     import time as _time
+     if _os_mod.name == "nt":
+         raise _SrcOnly("非 POSIX,這段沒驗到")
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckp-"))
+     try:
+         mark, log = tmp / "mark", tmp / "run.log"
+@@ -159554,21 +159601,21 @@ def t_choice_kill_parallel_unrun_count():
+     rc, out, _err, _rows, rr = _ckp_parent(m, {"1": {"result": _ckp_res(killed=5)}, "2": {"ledger": evs, "rc": 1}}, nlines=10, pre_ledger=pre)
+     _ck_cleanup(rr)
+     check("S37 異常那份沒跑 = 5 − 2 = 3(同一行兩筆只算一次、run 與 invalid 不算、別份的不算)", "第 2 份異常結束" in out and "沒跑 3、" in out and rc == 2,
+           out[-500:])
+     rc, out, _err, _rows, rr = _ckp_parent(m, {"1": {"result": _ckp_res(killed=5)}, "2": {"truncate": True, "rc": 1}}, nlines=10, pre_ledger=pre)
+     _ck_cleanup(rr)
+     check("S37 帳被截短(偏移大於帳長)→ 那份 5 個全當沒跑、印原因", "沒跑 5、" in out and "治理帳比開跑時短" in out, out[-500:])
+ 
+ 
+ def t_choice_kill_parallel_stop_during_prep():
+-    """[選擇點變異平行 S38] 子程序還在準備階段(覆蓋基準那次 Gradle 呼叫在跑、睡 60 秒)時 RUN 被刪 → 那支帶合併標記的程序在 2 秒內被收掉(整份遠早於 60 秒結束)、
++    """[選擇點變異平行 S38] 子程序還在準備階段(覆蓋基準那次 Gradle 呼叫在跑、睡 60 秒)時 RUN 被刪 → 那支帶合併標記的程序當場被收掉(判準:整份 20 秒內結束,遠早於它自己的 60 秒)、
+     一條配方都不跑、記一筆 interrupted 為真的 run。判準來源:計劃預期值表 S38 列(設計審 r4 C2、R1)。翻紅釘:停止只在配方之間看 → 睡滿 60 秒而紅。"""
+     import time as _time
+     if _os_mod.name == "nt":
+         raise _SrcOnly("非 POSIX,這段沒驗到")
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckp-"))
+     roots = [tmp]
+     try:
+         log, mark = tmp / "a.log", tmp / "mark"
+         root, fake = _ckc_repo(1, {"__cov__": {"mark": "bravoCase"}})
+         roots += [root, fake]

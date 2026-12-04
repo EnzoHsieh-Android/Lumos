@@ -1,0 +1,535 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/選擇點變異平行_計劃.md b/docs/lumos-toolchain-knowledge/Projects/選擇點變異平行_計劃.md
+index ad3f1a2ce..fcb79a65d 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/選擇點變異平行_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/選擇點變異平行_計劃.md
+@@ -1,65 +1,377 @@
+ ---
+ type: project
+-status: todo
++status: doing
+ created: 2026-11-23
+-updated: 2026-11-23
++updated: 2026-12-03
+ tags:
+   - type/project
+-  - status/todo
++  - status/doing
+   - scope/guards-gates
+ related:
+   - "[[Projects/選擇點變異加速_計劃]]"
+   - "[[Projects/合約測試閘並行執行_計劃]]"
++  - "[[Verification/2026-12-03_選擇點平行前置量測]]"
+ lands_in:
+   - Systems/規格閘
++  - Systems/bound-tests-gate
++  - Systems/guard-kill
++  - Systems/reversibility-governance-ledger
+ ---
+ # 選擇點變異平行_計劃
+ 
+-## 目的
++## 白話
+ 
+-讓 `lumos choice-kill` 同時開幾份隔離工作樹,各跑不同的壞法,把牆上時間再除以份數。原本寫在 [[Projects/選擇點變異加速_計劃]] 的〈做法〉2,使用者 2026-11-23 裁定拆出來另開。
++`lumos choice-kill` 在 Android 專案上一次跑 99 個壞法要 76 分鐘,幾乎全花在「一個壞法接一個壞法」上。這份計劃讓它可以同時開幾份:主程序先照現在的規則挑好要跑的壞法,輪流分成幾疊,每一疊交給一個**子程序**——子程序就是「帶 `--only` 的一次普通 choice-kill」,自己建隔離工作樹、自己量基準、自己記帳。好比原本一個廚師炒 99 盤菜,現在開兩個爐子、兩個廚師各炒一半,各用各的鍋,不共用半成品。
+ 
+-## 狀態
++要停的時候,主程序不對子程序送任何訊號。開跑前它在共用的暫存資料夾掛一塊「營業中」牌子(`RUN` 標記),要停就把牌子拿掉。每份子程序有一個小幫手每秒看一眼:牌子不見了、或老闆(主程序)不在了,就跟有人按了 Ctrl-C 一樣收工——走的是單份收到第一個中斷訊號時那同一支收尾。在終端按 Ctrl-C 時,子程序本來就會直接收到,照單份現行的規則停。
+ 
+-等合併呼叫([[Projects/選擇點變異加速_計劃]])上線、並在 Android 實驗專案實測每個壞法的秒數與記憶體用量之後再設計;這份目前只是待辦草稿,不是可以實作的設計。
++預設關(跟合約測試閘的同時跑一樣,專案在 `.lumos/config.json` 寫 `choice_kill.parallel` 才開);工具再依這台機器可用的 CPU 算出最多能開幾份。10 核的機器算出來是 2 份,預期把 76 分鐘壓到 39 分鐘上下。
+ 
+-## 第一輪設計審針對平行的發現(待重新設計時逐條處理)
++WHY:同時跑的每一份是一個子程序,跑的就是帶 `--only` 的現行 choice-kill;主程序挑壞法、分疊、開子程序、轉印輸出,並補上子程序看不到的三種行(不唯一、帶過去、被 `--max-mutants` 截掉),用跟單份同一支 `_choice_kill_rc` 合成整次回傳碼 [出處:2026-12-03 本計劃重寫;[[Verification/2026-12-03_選擇點平行前置量測]];上一版 19 條平行發現;首輪前掃 ④-2;設計審 r4 A3] [因:上一版在同一個程序裡開多條執行緒,19 條發現有 12 條出在「多份共用狀態」;改成子程序後每份走的是已上線、已測過的單份路徑,共用的只剩治理帳的追加與覆蓋續跑快取——覆蓋快取是原子寫入;治理帳 `_gate_event` 改成每筆整行編碼後一次 `os.write` 附加寫出(〈範圍〉9),多程序同時追加不交錯在 POSIX 上沒有正式保證、Linux 上實務上常成立(見〈天花板〉),由 S19 用真程序在本機驗] [不選:同一程序多執行緒(見〈不做〉);共用基準表(量測顯示基準加合併基準只 59 秒,同時量只多花 CPU、不加牆上時間);通用動態排程器] [代價:前置檢查與基準每份各做一次;治理帳每份各記一筆 run,讀者要照批次編號合併] [test:t_choice_kill_parallel_matches_single]
+ 
+-卷證在 `governance/review-reports/選擇點變異加速/`,審的是拆開前的合併版快照。
++WHY:停止用「執行中」標記,主程序完全不轉送訊號——主程序開第一份之前在暫存資料夾建 `RUN`、要停就刪掉它;每份子程序開一條 daemon 監看執行緒,每 1 秒看 `RUN` 在不在、`os.getppid()` 有沒有變,任一成立就叫跟第一個訊號完全相同的那支 `_ChoiceKillRun._on_first()`(當場收掉合併快篩與準備物件的程序)並設「看過停止」旗標,`interrupted = bool(st.got) or 看過停止`;訊號經終端或整個群組直接送到子程序時,子程序照單份現行規則 [出處:設計審 r3 停止流程那組 21 條、r4 停止檔接線那組 10 條;協調者 2026-12-03 裁定,見 `governance/review-reports/選擇點變異平行/r3-intake.md`、`r4-intake.md`] [因:前三種形狀(r1 主程序多段停止、r2 照次數轉送、r3 照次數轉送加遮罩)共同的毛病是主程序想靠訊號次數控制子程序,但它分不出訊號是群組一起送的、還是只送給它;r4 審出停止檔只接在配方之間,準備階段看不到、`interrupted` 沒設、主程序被 SIGKILL 時沒人建檔、建檔失敗被吞——改成監看執行緒走同一支 `_on_first`,一條規則收掉;極性反過來是因為刪檔不需要磁碟空間、資料夾整個被刪也算停;`getppid` 變了是 POSIX 通用的「父程序死了」判法] [不選:照次數轉送、多段停止(設計審 r1、r2、r3 連三輪被審出 major);停止檔只在 `stop()` 看(r4 審出準備階段與中斷旗標接不上)] [代價:每份多一條每秒醒一次的執行緒;喊停到子程序察覺最多晚 1 秒] [test:t_choice_kill_parallel_interrupt]
+ 
+-- rs1:主程序的判定迴圈出例外時,沒有收掉各份的測試程序群組與工作樹。
+-- rs2:「工作樹建不起來」在程式裡是交出 error 列、不是例外,照原寫法那一份的壞法會被記成跑不出結果。
+-- rs3:第一份失敗、或在量基準時收到中斷,其餘份怎麼啟動沒有定義。
+-- rs6:清殘骸跳過登記中路徑的比對,在 macOS 上會因 `/var` 與 `/private/var` 不同而永遠對不上。
+-- rs7:主程序迴圈的結束判斷順序沒寫,執行緒結束前最後交出的列可能漏收。
+-- rs8:記憶體上限只看實體記憶體,沒有看可用記憶體與磁碟空間(每份一棵工作樹加建置資料夾)。
+-- i6:逐支模式下第二份以後的第一個壞法要冷編譯,共用的單支基準只有幾秒,逾時上限蓋不過。
+-- i8:否決 `_BtProcs` 的理由寫錯(`_kill_run` 本來就收 started 參數),剛開還沒登記的程序在強制結束時會成孤兒。
+-- i9:平行條款要真開三份,預設記憶體估計在 16GB 的機器只開一份,條款會紅;估計值給非數字或負數沒定義。
+-- i12:共用基準表在第一份提早結束時,後面幾份會同時各量一次;共用的基準輸出遮的是第一份的工作樹路徑。
+-- a3:平行份數的旋鈕(`--jobs`、1–8、不合法 rc 2)跟既有的 `bound_tests.parallel`(2–16、不合法當 1)命名與處理不同。
+-- a4:程序登記用 `_KILL_RUN_LIVE`、輪流預先分配、某份出錯不停其他份,三點跟合約測試閘的平行形狀不同。
+-- b1:記憶體上限可能算出 0 份(8GB 機器),連預設一份都不跑;沒有壞法時也沒有第一份可等;Windows 沒有 `os.sysconf`。
+-- b2:共用基準表的鍵不含平台,「表已填」只有整張一個粒度,合併基準分出的幾組測試集合沒地方放。
+-- b8:〈實務隱患〉說逾時照各份自己的基準算,〈做法〉卻是各份共用第一份的基準,兩處矛盾。
+-- b10:某一份分到的壞法全都沒有配方時,`cmd_guard_kill` 會印擋下並回 2,算不算那份當掉沒寫。
+-- c8:某份當掉時「已交出部分列的壞法不記帳」跟 `on_row` 遇到決定性的列就當場記帳衝突。
+-- rb6:同 c8,要寫明已判定的照記、只有補記「缺結果」才跳過。
+-- rb7:第一份在立起「基準量好了」之前就結束,其餘份的基準與逾時沒定義。
++WHY:份數 = min(設定值, 截斷後的壞法數, CPU 上限),至少 1;CPU 上限 = 行程可用核數(親和性與 cgroup `cpu.max` 取小)÷ 每份峰值核數 [出處:[[Verification/2026-12-03_選擇點平行前置量測]] 單份 CPU 峰值 458%;設計審 r2 G5、B2,r3 B5,r4 W3、W4] [因:每份開頭都會同時冷編譯,峰值會疊在一起;設定檔進版控、同一個專案會在不同機器跑,份數上限要看當下這台;記憶體與磁碟的每份用量沒有單獨量過,用沒量過的數字當門檻比它擋掉的錯還貴] [不選:只看平均 CPU(105%,會算出 9 份,開頭同時編譯時整機卡住);記憶體與磁碟先進公式(每份估計沒量過,先印提醒、量到再加回)] [代價:公式沒扣背景負載——2 份在開頭同時編譯時峰值約 9.2 核,加上其他工作約 2.4 核,會略超過整機 10 核;只在開頭與編譯時發生] [test:t_choice_kill_shares_cap]
+ 
+-## 重新設計前要先有的數字
++PRIOR-ART: Stryker 用 `--concurrency` 開多個工作者「程序」(不是執行緒)、每個工作者帶一個編號環境變數;cosmic-ray 的工作者每個「各有一份受測程式碼」、因為壞法改的是磁碟上的檔;PIT 的 `threads` 建議值介於 1 與 CPU 數之間。停止:AMD Infera 先排空已接的工作再停;NVIDIA Dynamo 的關機架構是寬限期、排空、回呼之後才設 `shutdown_event` 旗標發起取消——兩者都是合作式停止在前、強制在後;GNU `timeout` 到期時先送被監看的程序、再送整個群組(主程序會收到兩次,所以主程序要去抖);GitHub Actions 取消時只送進入程序、約 10 秒後殺整棵樹;子程序用 `getppid()` 變了判父程序死了是 POSIX 通用做法;parallel_tests 記下「同一個 SIGINT 送兩次會妨礙子程序收尾」的坑(它的修法是拆掉終端直送、留父程序轉送,跟本案方向相反)。本 repo 自己的先例:合約測試閘的 `bound_tests.parallel`(設定旋鈕、daemon 工作執行緒、`_BtProcs` 登記與例外收尾)、全套測試 `--shard` 切片同時跑、合併快篩與準備物件在第一個訊號時由 `_on_first` 設 `interrupted` 並當場收程序。本案照 Stryker 與 cosmic-ray 用程序隔離、每份一份程式碼(隔離工作樹);旋鈕、等待、登記照合約測試閘那一套;停止走合作式旗標(`RUN` 標記加 `getppid`),觸發後走既有的 `_on_first`。
++RETIRE-IF: `gov --stats` 選擇點段的「平行批每壞法淨秒數 vs 單份」那一行(〈範圍〉8),在合格的平行批累計 10 批以上、合格的單份對照有 10 筆以上時,平行批的中位數沒有比單份最近 10 筆的中位數低三成以上——這一行只是**粗篩**(兩組是不同壞法、不同時間的樣本,噪音可能比三成大),觸發後先照 S14 的逐筆比對在同一批壞法上單份重跑量一次,確認平行沒有省到時間才把專案設定改回 1、回頭檢討這份設計。打開平行前要先備齊 10 筆合格的單份紀錄;不足時那一行印「單份紀錄不足 10 筆,不判」,這條不觸發。
+ 
+-- 合併上線後,實驗專案每個壞法的牆上秒數、CPU 使用率、單份的記憶體峰值(Gradle 背景程序、Kotlin 編譯背景程序、測試行程)。
+-- 單份時 CPU 有沒有吃滿;沒吃滿才有平行的空間。
++## 為什麼
+ 
+-## 依據來源
++數字全部來自 [[Verification/2026-12-03_選擇點平行前置量測]](10 核 32GB 機器、實驗專案批 4b)。
++
++- **瓶頸在壞法本身**:整批 99 個壞法 4574 秒,其中量基準加合併基準 59 秒、覆蓋 34 秒,前置合計 93 秒;其餘約 4481 秒(98%)是逐個壞法跑,平均每個約 45 秒。前置只佔 2%,所以「基準共用」最多省 59 秒,不值得為它做共用狀態;要快只能讓壞法同時跑。
++- **CPU 有空**:單份平均只用 1.05 核、整機閒置平均 65%(約 3.5 核在忙,扣掉 choice-kill 後其他工作約 2.4 核)。但單份峰值 4.58 核,而每份開頭都要冷編譯,兩份峰值疊起來約 9.2 核、三份約 13.7 核。
++- **記憶體看起來夠兩到三份**:量到的 4874MB 是整機所有 Java 程序的合計(含同時開著的別的 Gradle 或 IDE),每份用量沒有單獨量過;照它當每份上界,兩份約 9.7GB、三份約 14.6GB,對 32GB 都放得下。因為沒量過,先不進份數公式,只在份數 ≥ 2 時印一行提醒(〈範圍〉1)。
++- **可開份數(這台)**:CPU 上限 = 10 ÷ 每份 5 核 = **2 份**。
++- **預期加速**(壞法段平均分給各份,前置各份同時做、不省也不加;「×1.15」是沒有依據的暫定值,只用來標一個區間,S14 不拿它當通過線):
++
++| 份數 | 理想牆上時間 | 加上暫定 ×1.15(無依據) | 省下 |
++|---|---|---|---|
++| 1(現在) | 4574 秒(76 分) | — | — |
++| 2 | 93 + 4481 ÷ 2 ≈ 2334 秒(39 分) | 約 2680 秒(45 分) | 41–49% |
++| 3 | 93 + 4481 ÷ 3 ≈ 1587 秒(26 分) | 約 1830 秒(31 分) | 60–65% |
++| 4 | 93 + 4481 ÷ 4 ≈ 1213 秒(20 分) | 約 1400 秒(23 分) | 69–73% |
++
++  2 份就拿到 4 份能省的時間的大約三分之二;但要講實話:2 份在開頭同時冷編譯時,峰值(約 9.2 核)加背景負載(約 2.4 核)會略超過整機 10 核,只是這段很短、超出的部分讓編譯變慢而不是出錯。所以設計不做通用排程器,份數只是一個整數,超過 2 的價值要等手動驗收量過再談。分配不均會發生:本 repo CI 全套照名字輪流分片時各台 6.1–14.3 分不等([[Systems/bound-tests-gate]] 那條 WHY),那個落差比 1.15 大,所以 1.15 不能當估計用。
++
++## 用詞
++
++- **沿用的詞**:壞法(一行程式挑一個壞寫法)、配方(一個壞法配一支守它的測試的臨時配方)、跑不出結果(判定 `no_result`)見 [[Projects/改動選擇點都要有需求守住_計劃]];合併基準(乾淨樹上把守的測試合成一次呼叫量的基準)、快篩(每個壞法先跑一次合併呼叫,全部通過才記存活)見 [[Projects/選擇點變異加速_計劃]]。
++- **前置**:跑壞法之前、在隔離工作樹裡做的量基準、量合併基準、量覆蓋;量測裡合計 93 秒(59 + 34)。
++- **份**:同時跑的一個子程序。第 k 份寫成「k/N」(k 從 1 起)。
++- **主程序**:使用者敲的那次 `lumos choice-kill`。設定打開而且算出份數 ≥ 2 時,它只挑壞法、分疊、開子程序、轉印、管 `RUN` 標記、印合計,本身不建工作樹、不跑測試、不記判定,也不對子程序送任何訊號。
++- **子程序**:`<同一個 Python> <同一支 lumos> --vault <同一個圖譜> choice-kill <範圍參數> --only=<檔>:<行> …(這份的每一行各一個,一律連寫) --max-mutants <這份的壞法數> --max-seconds <剩下秒數> --cov-audit <使用者給的 a>`。**沿用**主程序收到的:範圍參數(`--diff` 或 `--branch`)、`--no-merge`、`--no-cov`、`--no-compile-check`。**替換**:使用者原給的 `--only` 不沿用(主程序挑行時已經用過),換成這份的;`--max-mutants`、`--max-seconds`、`--cov-audit` 由主程序重給。`--only` 連寫成一個 argv 項,檔名以 `-` 開頭也不會被當成選項。`--max-seconds` 只當備援(過參數檢查用);實際時限以環境變數 `LUMOS_CHOICE_SHARD_SECS` 為準。環境多四個變數:`LUMOS_CHOICE_SHARD=<k>/<N>:<批次編號>`、`LUMOS_CHOICE_SHARD_OUT=<結果檔路徑>`、`LUMOS_CHOICE_SHARD_SECS=<剩下秒數>`、`PYTHONUNBUFFERED=1`。子程序不開新 session,留在主程序的程序群組。
++- **子程序模式**:`LUMOS_CHOICE_SHARD`、`LUMOS_CHOICE_SHARD_OUT`、`LUMOS_CHOICE_SHARD_SECS` 三個都在、都讀得懂(第一個是「正整數/正整數:批次編號」且 k ≤ N;第二個是存在的資料夾裡的路徑;第三個是正數)才成立。只缺或壞其中一部分時,印一行原因、走單份,不套子程序那幾項;防遞迴只看 `LUMOS_CHOICE_SHARD` 在不在(在就一律不再往下開)。
++- **批次編號**:主程序產生的 12 碼十六進位亂數;同一次平行呼叫的每份 run 那筆都帶同一個。子程序拿到的不是 12 碼十六進位時,run 那筆不寫 `batch`。
++- **結果檔**:子程序正常走完 `cmd_choice_kill` 最後一步時,用 `_write_bytes_atomic` 寫的一份 JSON 物件。**讀得懂**的定義:恰好有 `rc`、`killed`、`survived`、`no_result`、`unrun`(這份沒跑的壞法數)、`wrote_fail`(寫帳失敗筆數)、`interrupted` 七個鍵;前六個 `type(v) is int` 且 ≥ 0;`interrupted` 是 bool。沒有這份檔、讀不了、或不合這個定義 → 這份**異常結束**。Python 未處理的例外也是 rc 1,跟「有存活」的 rc 1 分不開,所以只認結果檔。
++- **`RUN` 標記**:結果檔所在暫存資料夾裡的空檔 `RUN`(`<暫存資料夾>/RUN`)。主程序在開第一份之前用 `os.open(…, O_CREAT | O_WRONLY)` 建好;**刪掉它 = 喊停**(刪檔不需要磁碟空間,重複刪時「不在」當成功)。子程序從 `LUMOS_CHOICE_SHARD_OUT` 所在資料夾推出它的路徑,只看在不在;整個資料夾不在也算「不在」。
++- **監看執行緒**:子程序模式下開的一條 daemon 執行緒,啟動時記下 `os.getppid()`,之後每 1 秒看一次:`RUN` 不在、或 `os.getppid()` 跟啟動時記的不同(主程序死了、被 init 或別的程序接手)。任一成立而且還沒觸發過、`st.got` 也還是空的,就設「看過停止」旗標、印一行「主程序要求停止(或主程序已不在):正在跑的那條配方跑完就停」,再呼叫 `_ChoiceKillRun._on_first()`(`_ChoiceKillRun` 還沒建時只設旗標,`run` 進來時看到旗標就立刻叫);觸發後這條執行緒就結束。重複叫 `_on_first` 無害(收程序與設 `interrupted` 都是冪等的)。
++- **看過停止**:監看執行緒設的旗標。`_ChoiceKillRun.stop()` 看它跟看 `st.got` 一樣;`self.interrupted = bool(st.got) or 看過停止`。它**不算進**強制結束的次數:強制結束照舊只看 `len(st.got) >= 2`。
++- **收過中斷訊號**:主程序收過 SIGINT、SIGHUP 或 SIGTERM 任一個(`st.got` 不是空的)。
++
++## 範圍
++
++1. **旋鈕與份數上限**([[Systems/規格閘]];解析那支在 [[Systems/bound-tests-gate]]):
++   - `.lumos/config.json` 新區塊 `choice_kill`,鍵 `parallel` 照 `bound_tests.parallel` 同一個規則:2–16 的整數才算數;沒寫、1、布林、小數、字串、超出範圍一律當 1;有寫但不合法、或區塊不是物件時印一句提醒、同一個值一個程序只印一次。做法是新增收區塊名的共用函式,**保留** `_bound_tests_parallel(repo_root)` 單參數入口、內部轉呼叫它,合約測試閘與既有測試照舊用單參數、輸出逐字不變;提醒去重表 `_BT_PARALLEL_WARNED` 的鍵加上區塊名(現在是(專案根, 設定值)),兩個區塊寫了同一個錯值時各提醒一次、不互相吞掉;提醒字面裡寫死的 `bound_tests.parallel` 與 `bound_tests` 改成照區塊名組。
++   - 同一區塊一個每份估計 `share_cpus`(預設 5,量到峰值 4.58 核);只收正整數,不合法照用預設並提醒一行。
++   - **`parallel` 解析成 1 時,不讀任何資源、不印任何資源相關的行**(不合法值的提醒句仍照第一點印;也不看 `share_cpus` 合不合法),直接走單份路徑。
++   - 份數 = min(設定值, 截斷後的壞法數 `len(todo[:max_mutants])`, CPU 上限),至少 1。CPU 上限 = 可用核數 ÷ `share_cpus` 取整。可用核數 = `os.process_cpu_count()` 與 cgroup v2 CPU 限額取小。`process_cpu_count` 看行程親和性,也會被環境變數 `PYTHON_CPU_COUNT` 與 `-X cpu_count` 覆蓋;讀到 `PYTHON_CPU_COUNT` 有設時多印一行「可用核數來自環境覆蓋 PYTHON_CPU_COUNT=<值>」。cgroup 限額:在 Linux 從 `/proc/self/cgroup` 找到自己那一層(`0::/<路徑>`)。**先看自己那一層的目錄在不在**:不在(路徑與掛載對不上,容器裡會發生)就退到掛載點本身 `/sys/fs/cgroup/cpu.max`,那裡也讀不到就整次 1 份並印原因。目錄在的話,從那一層沿路徑往上到根,讀每一層的 `cpu.max`,取各層換算值的最小——兩個正整數「配額 週期」換算成 ceil(配額 ÷ 週期);配額是 `max` 算不限;某一層**目錄在、檔不在**算不限(那一層沒開 CPU 控制器);**內容壞掉**(不是兩個欄位、不是數字、配額或週期是 0 或負數,例:`abc`、`0 100000`、`100000 0`)→ 整次 1 份並印一行原因。`process_cpu_count` 回 None、讀數出錯或在 Windows 上 → 1 份並印一行原因。實際份數小於設定值時印一行「要求 N 份,CPU 只夠 M 份(每份估 X 核,可在 choice_kill.share_cpus 調)」。
++   - **記憶體提醒**:份數 ≥ 2 時印一行「同時 N 份,每份估約 5GB 記憶體(量到的是整機 Java 合計,沒單獨量過),這台實體記憶體 X GB」;只讀實體記憶體(`os.sysconf` 頁大小 × 頁數),讀不到就寫「讀不到」;N × 5GB 大於實體記憶體時改成「同時 N 份可能不夠」。不讀 cgroup 的記憶體限額(容器裡的情形見〈實務隱患〉)。不進公式;S14 量到每份用量後再決定要不要加回(REVISIT)。
++   - **時限太長不開平行**:`--max-seconds` 超過 `_ISOLATED_WT_STALE_SEC − 3600`(留一小時餘量)時,照單份跑並印一行原因(暫存資料夾的清舊以那個時限判定,跑得比它久的批次會被別次呼叫當成殘骸清掉)。
++   - 讀資源那支 `_choice_shard_cpus()` 回可用核數;算份數是純函式(輸入:設定值、壞法數、可用核數、`share_cpus`;輸出:份數與原因),測試直接給數字或換掉讀資源那支。
++   - 份數是 1 時走現在的單份路徑,一行都不改(含訊號處理器裝上的時機);主程序也不把任何狀態物件交給 `_ChoiceKillRun.run`;環境已帶 `LUMOS_CHOICE_SHARD` 時份數一律 1。
++2. **分配與抽查**([[Systems/規格閘]]):主程序照現行 `cmd_choice_kill` 走到 `_choice_kill_precheck` 為止(參數、範圍、乾淨、掃描、守的測試、帳、挑行、`--only` 指到已放行的提醒),再照 `_choice_kill_add_todo` 同一段字面補印「`--only` 超過 `--max-mutants`、截掉幾個」的警告(抽成小函式共用),把截過的待跑清單依挑出來的順序**輪流**分給各份(清單第 i 個,i 從 0 起,給第 (i mod N) + 1 份);每一行恰好在一份裡。分完對每一行驗 `_choice_loc_parse(f"{file}:{line}") == (file, line)`(子程序會用同一支解析 `--only`),有任一行不相等就整次退回單份並印原因。**抽查每份各自照單份規則帶使用者給的 `--cov-audit a`**:每份在自己那疊裡抽 a 行「沒有條款經過」的行與 1 行「有條款經過」的行,各自保留「抽查判錯時這個版本改跑全部」的保護;整批抽查數最多變成 N 倍(代價與判錯不互傳見〈天花板〉)。子程序拿 `--only` 讀同一份帳挑同一批行;各份的行不重疊,彼此寫的帳(以檔與行指紋為鍵)不會改到別份的挑法。
++3. **開子程序**([[Systems/規格閘]]):
++   - **進平行的順序**:前置檢查與份數計算期間主程序不裝任何新的訊號處理(跟現在一樣)。確定份數 ≥ 2 之後:①進 `_situation_rule_signals`(延後模式還沒打開,`debounce=2.0`,見〈範圍〉5);②`tempfile.mkdtemp(prefix="lumos-ckshard-")` 建暫存資料夾;③建 `RUN`——建不起來就離開這個區塊、刪暫存資料夾、印一行原因、照單份跑;④設 `st.defer = True`、`on_first` = 刪 `RUN`、`force_msg` 加一句「子程序留下的工作樹可用 `git worktree list` 找 `lumos-kill-*`」;⑤才開始開子程序。①到④之間收到的第一個訊號照非延後模式轉成 KeyboardInterrupt,finally 刪暫存資料夾,跟單份在前置階段被中斷一樣。
++   - 主程序開每份之前看一次「收過中斷訊號或 `RUN` 不在」,有就不開(已開的照常等),沒開的那幾份照「沒跑」算。開子程序的迴圈(`th.start()` 那一段)放在 try 裡,開到一半出錯也走〈範圍〉6 的主程序出錯收尾。
++   - 每份一個子程序,**不開新 session**(`start_new_session=False`),留在主程序的程序群組;標準輸出與標準錯誤合成一條管線——**這是刻意的行為差異**:平行時原本印到標準錯誤的警告與中斷訊息,全部由主程序轉印到標準輸出(查過沒有程式或 skill 解析 choice-kill 的輸出,也沒有 `--json`)。結果檔與 `RUN` 放在那個暫存資料夾,主程序正常收尾與出錯收尾(finally)時刪掉;強制結束時不刪,留給之後的平行呼叫清。主程序開跑時直接呼叫 `_isolated_worktree_sweep(<repo>, "lumos-ckshard-")` 清超過一天的,不另寫掃描。
++   - **時限**:主程序算 `剩下 = --max-seconds − _CHOICE_SHARD_TAIL_SECS(新常數 30 秒,留給印合計)− 主程序開跑到現在的 monotonic 秒數`;剩不到 1 秒就不開子程序,照單份「時限到」的說法印「還有 M 個沒跑」、rc 2。開每份的當下把那時算出的剩下秒數放進 `LUMOS_CHOICE_SHARD_SECS`;子程序在 `cmd_choice_kill` 一進來就記自己的 monotonic 起點,設 t0 時把 `max_seconds` 換成 `LUMOS_CHOICE_SHARD_SECS −(t0 − 起點)`。全程用 monotonic,系統睡眠的時間不計,跟單份一致。
++   - **子程序在子程序模式下多做的事**,其餘照舊:
++     - ①一進 `cmd_choice_kill` 就在最外層進 `_situation_rule_signals`(延後模式)包住整個呼叫——現行要到 `_ChoiceKillRun.run` 才裝,之前(掃描、讀帳、建準備物件)與之後(`_choice_kill_report` 寫 run 那筆)收到訊號會照預設直接結束;提早裝之後只剩 Python 載入那一小段沒保護,那段還沒建樹也還沒開測試,被預設動作結束也沒有東西要收。`_ChoiceKillRun.run` 多一個選用參數 `st`,給了就沿用這個狀態物件:重設 `hint`、`force_msg`、`force_rc` 與 `on_first` 為單份 `run` 自己會設的值;設 `on_first` 的當下 `st.got` 已經有訊號或「看過停止」已設,就立刻叫一次 `on_first`;不另裝處理器。進 run 之前已收到訊號或看過停止 → 停止判斷第一次就停,一條配方都不跑、記 interrupted 的 run、rc 2;寫 run 那筆時收到 → 只記下,那筆照寫。
++     - ②**開監看執行緒**(〈用詞〉):停止的觸發一律走它,`stop()` 只多看「看過停止」旗標。準備階段(合批編譯、覆蓋基準與分析、合併基準)與合併快篩那幾支帶合併標記的程序,因為 `_on_first` 的 `_kill_signal_marked` 當場就收,不用等配方之間。
++     - ③時限照上一點換算。
++     - ④run 那筆多帶 `shard`(「k/N」)與 `batch`(批次編號)。
++     - ⑤不印「下一步」、「還有 N 個沒跑」、「中斷:…」、「有存活:…」處置提示、「統計」行,也不印「算不出選擇點」與「守的測試沒查完所在檔」兩種警告(主程序依整批結果各印一次;它們對 rc 的影響照算進結果檔)。「存活與分類」**縮到 `--only` 的行**:`_choice_kill_survivor_list` 多一個選用的行集合參數,子程序模式下只列這份分到的行(經轉印帶份前綴)。
++     - ⑥走完最後一步時寫結果檔。
++     - 不在子程序模式的單份呼叫以上都不做,行為不變。
++4. **同時跑與等待**([[Systems/bound-tests-gate]]):把合約測試閘 `_run_bound_tests` 裡那段「daemon 工作執行緒自己取工作、主流程逐條等每次最多 0.1 秒、出錯不再派新的」抽成一支共用函式,收「工作清單、工作者數、做一件事的函式、出錯時的收尾函式」,形狀照合約測試閘原本那一套、不加別的參數;合約測試閘傳原本的 `_settle_and_reap`,行為逐字不變。choice-kill 的工作清單是 N 份、工作者數 N:
++   - **做一件事的函式**:經由 `_BtProcs.launch(popen)`(單參數,照合約測試閘既有用法)開子程序並登記 → 以位元組逐行讀管線、`decode("utf-8", "replace")`(同 `_kill_run`)、加上「[k/N] 」前綴印到主程序的標準輸出(印字共用一把鎖,一行一次寫出)→ 讀到檔尾後等子程序結束、收它的回傳碼與結果檔。**印字出錯時**(例:主程序的標準輸出管線斷了):這條轉印執行緒記下錯誤、當場刪 `RUN`、改成丟棄式繼續讀到 EOF(不讓子程序寫滿管線卡住),等子程序結束後才把錯誤往外丟。每一條轉印執行緒都照這個規則,不只處理先出錯的那一條。
++   - **出錯時的收尾函式**:刪 `RUN`、不設期限等所有還活著的子程序結束(轉印執行緒照讀,印不出去的照上一點改丟棄式)、刪暫存資料夾;等待本身又出錯時才退回 `_BtProcs.reap()` 直接收子程序。
++   - `_BtProcs` 不加任何東西。
++5. **中斷**([[Systems/guard-kill]] 的訊號處理、[[Systems/規格閘]] 的接法):
++   - **主程序**:照〈範圍〉3 進平行的順序,確定份數 ≥ 2、建好暫存資料夾與 `RUN` 之後才設 `st.defer = True`;`on_first` 只做一件事:刪 `RUN`(不在當成功;刪不掉時印一行原因,子程序仍會在主程序離開後靠 `getppid` 停下)。之後的訊號照現行處理:第二個訊號走 `_situation_rule_force_exit` 直接離開,`force_msg` 帶那句 `git worktree list`。主程序不轉送任何訊號,不新增 `on_each`、`on_force`。
++   - **去抖**:`_situation_rule_signals` 多一個選用參數 `debounce`(秒;不給是 0,行為不變)。給了時,跟上一個記下的訊號同號、而且在 `debounce` 秒內(monotonic)到的,不記進 `st.got`、不叫任何回呼。主程序給 2.0 秒:GNU `timeout` 到期時先送被監看的程序、再送整個群組,主程序幾毫秒內會收到兩個同號 SIGTERM,不該被當成「使用者再按一次」。子程序與單份不給。
++   - **子程序**:收到的訊號照單份現行規則——第一次停在配方之間、判完的照記、收工作樹、記 interrupted 的 run;第二次走現行強制結束(收自己的測試程序群組、印留下的工作樹、立刻結束)。監看執行緒在 `st.got` 已有訊號時不再觸發,所以「收到一個訊號」加「`RUN` 被刪」仍只算第一次中斷,不會因此變成強制結束。
++   - 各種情況:
++
++     | 情況 | 主程序記下幾個訊號 | 子程序收到幾個訊號 | 子程序怎麼停 | 主程序 |
++     |---|---|---|---|---|
++     | 終端 Ctrl-C 一次(SIGINT 到整個前景群組;SIGHUP 同) | 1 | 1 | 停在配方之間(合併快篩、準備階段當場收) | 刪 `RUN`、等各份結束、rc 2 |
++     | 終端 Ctrl-C 兩次(間隔超過 2 秒) | 2 | 2 | 強制結束 | 第二次強制離開、印 `git worktree list` 那句 |
++     | 對整個群組送 SIGTERM 一次 | 1 | 1 | 停在配方之間,不會強制結束 | 同 Ctrl-C 一次 |
++     | `timeout N lumos choice-kill` 到期(主程序直接一次、群組再一次,幾毫秒內) | 1(第二個被去抖) | 1 | 停在配方之間,不會強制結束 | 同 Ctrl-C 一次 |
++     | 只對主程序送 SIGTERM 一次(例:`kill <主程序>`) | 1 | 0 | 監看執行緒最多 1 秒後看到 `RUN` 不在,走 `_on_first`,停在配方之間(合併快篩、準備階段當場收) | 同 Ctrl-C 一次 |
++     | 只對主程序送 SIGTERM 兩次(間隔超過 2 秒) | 2 | 0 | 不會強制結束:第一次就已在停,跑完手上那條配方才停 | 第二次強制離開、印那句 |
++     | Ctrl-C 一次,再只對主程序送 SIGTERM 一次 | 2 | 1 | 停在配方之間,不會強制結束 | 第二個訊號強制離開、印那句 |
++     | 主程序被 SIGKILL | — | 0 | 監看執行緒最多 1 秒後看到 `getppid` 變了,走 `_on_first`,停在配方之間 | 不在了 |
++     | `RUN` 或整個暫存資料夾被刪 | 0 | 0 | 同「只對主程序送 SIGTERM 一次」 | 照常等各份結束 |
++     | `RUN` 刪掉之後才開出來的份 | — | 0 | 監看執行緒第一次看就看到;`run` 進來時旗標已設,一條配方都不跑、記 interrupted 的 run | 主程序這時已不再開新的;已在開的那一份照這列 |
++
++6. **出錯**([[Systems/規格閘]]):
++   - **某份異常結束**(結果檔不在或讀不懂、或被訊號結束):主程序印一行「第 k 份異常結束(rc=…):這份判完的已記帳、沒判完的下次照挑」,**其他份照常跑完**,整次 rc 2。主程序已收過中斷訊號後才異常結束的那幾份,算中斷、不印異常那句。異常那份留下的測試程序與工作樹跟單份被 SIGKILL 時一樣,沒有人收(見〈不做〉〈天花板〉)。
++   - **異常那份的「沒跑」數**:沒有結果檔的份,`unrun` = 主程序分給它的行數 − 它那幾行這批新增的判定數,結果夾到 0 以上。判定數只數 choice-kill 的判定事件(不數 run、invalid、reach 等其他種類),依(檔, 行指紋)去重。主程序開跑前記下治理帳的長度(位元組),結束後只讀那之後新增的部分;那個偏移超過現在的檔長(帳被改寫或截短)時,這份退回「分到的全部當沒跑」並印一行原因。
++   - **主程序出錯**(開子程序就丟例外、轉印出錯、或主程序其他程式丟例外):走〈範圍〉4 的出錯收尾——刪 `RUN`、等各份結束、刪暫存資料夾;共用等待函式之後往外丟的例外由 choice-kill 接住,印一行「平行跑時主程序出錯:<例外類別與訊息前 160 字>」,整次 rc 2。等待本身又出錯時才退回 `_BtProcs.reap()`(子程序不是群組首,`_kill_proc_group` 的 killpg 找不到群組時退回直接收子程序本身)。
++   - **某份的工作樹建不起來**:那份就是一次現行 choice-kill,照現行把那幾個壞法記「跑不出結果:worktree add 失敗」、rc 2;不算異常結束,其餘各份照跑。
++   - **各條結束路徑的最壞等待**(主程序從觸發到自己結束;「正在跑的那條配方」最長 = 那份基準 × 5、至少 20 秒;合併快篩與準備階段帶合併標記的程序在 `_on_first` 時當場收):
++
++     | 路徑 | 主程序最壞等多久 | 跟 `--max-seconds` 的關係 |
++     |---|---|---|
++     | Ctrl-C 一次、群組 SIGTERM 一次、`timeout` 到期 | 最慢那份正在跑的那條逐支配方跑完 | 可能超過 `--max-seconds`,跟單份相同 |
++     | 只對主程序 SIGTERM 一次、主程序出錯 | 監看最多 1 秒,加最慢那份正在跑的那條逐支配方跑完 | 同上,多 1 秒 |
++     | 任何兩個(去抖後)訊號 | 不等,立刻離開 | 不受影響 |
++     | 某份異常結束 | 其餘各份照自己的時限跑完 | 子程序時限已扣 30 秒留給收尾 |
++     | 等待本身又出錯 | `reap` 等「還在開」的最多 30 秒 | 不受影響 |
++     | 正常跑完 | 各份時限到時正在跑的那條配方跑完 | 同上 |
++
++7. **輸出與合計**([[Systems/規格閘]]):開跑前印一行「choice-kill:M 個壞法,同時 N 份(設定 P;CPU 上限 c),每份一棵隔離工作樹」與記憶體提醒;各份的逐行輸出(含各份自己那疊的「存活與分類」)加前綴轉印;全部結束後主程序:
++   - **補印子程序看不到的行**:子程序帶 `--only`,`_choice_kill_pick` 只看那幾行,所以「不唯一」(nu)、「上次存活且守的測試沒變、這次帶過去」(carried)兩種行不在任何一份;被 `--max-mutants` 截掉的(left)也不在。主程序用自己挑行時拿到的這三樣,照 `_choice_kill_report` 同樣的字面印出——把那兩段印字抽成小函式,單份與主程序共用,不另寫一份字面。不另做結尾重掃。
++   - **補印存活清單**:主程序再叫一次 `_choice_kill_survivor_list`,行集合給「範圍裡不在任何一份的行」(帶過去的、截掉的、以前存活而這次沒挑到的),不帶前綴。各份那段加上主程序這段,就等於單份會印的那張清單,每個存活行恰好出現一次。
++   - **合成回傳碼**:把 `_choice_kill_report` 末行的規則抽成純函式 `_choice_kill_rc(nores, nu, unrun, interrupted, wrote_fail, unverified, surv)`,單份與主程序都呼叫它。主程序給的值:`nores` = 各份結果檔 `no_result` 加總 + 帶過去的跑不出結果;`nu` = 主程序的不唯一清單;`unrun` = 各份 `unrun` 加總 + left + 沒開的份分到的行數;`interrupted` = 任一份結果檔 `interrupted`,或主程序收過中斷訊號、有份異常結束、主程序出錯;`wrote_fail` = 各份加總;`unverified` = 主程序掃描的;`surv` = 各份 `survived` 加總 + 帶過去的存活。每個壞法的判法不變,改的只是整次 rc 由誰合成。
++   - **提示與說明各印一次**:把 `_choice_kill_report` 裡「中斷:判定完整的壞法已記帳,還有 N 個沒跑(rc 2)」/「還有 N 個沒跑(--max-mutants…、--max-seconds…),再跑一次」二選一那段,與「有存活:規格沒寫 → …」那段處置提示,各抽成小函式;主程序依合成結果各印一次(`--max-mutants` 與 `--max-seconds` 帶使用者原給的值)。另印「統計(N 份合計):殺掉 x、存活 y、跑不出結果 z、沒跑 w、已有有效處置 d 行、整批牆上 s 秒;各份 rc」與「下一步:提交治理帳」各一次。最後印一行提示「每份留一個 Gradle 背景程序、閒置約 3 小時佔記憶體;要立刻釋放跑 ./gradlew --stop(會停掉同一版 Gradle 的全部背景程序,含 IDE 開的)」,工具不自動停。
++8. **帳與統計**([[Systems/規格閘]]):run 那筆新欄位 `shard`(字串)與 `batch`(字串)照既有欄位登記慣例進型別表;`shard`、`batch`、`interrupted` 進 `_gov_row` 的 `ck` 白名單(`interrupted` 本來就在型別表、但不在白名單,統計列讀不到)。壞型別的整筆事件在讀入層(`_gov_event_types_ok`)就會被丟掉;下面合成函式的型別守衛是第二道。`gov --stats` 選擇點段在交給 `_gov_choice_count_run` 之前,先由新函式 `_gov_choice_merge_batches(rows)` 把同一個批次的多筆 run 合成一筆:
++   - 只對 `type(batch) is str` 而且非空的分組;`batch` 不是字串或空字串的列照單筆算。
++   - `secs` 取最大;`changed`、`mutant_lines`(整個範圍的值,各份相同)只取一次;`exhausted_n`、`ran`、`base_secs`、`cov_secs`、`cov_skipped`、`cov_full`、`cov_selected` 加總;`interrupted` 取任一份為真;其餘欄位取第一筆。要加總或取最大的欄位,某一列的值不是 int(`secs` 另收 float)時,那一列不併進批次、照單筆算。
++   - 同一支另外算**淨秒數**,只取**合格**的:單份列或批次裡每一份都要 `secs`、`base_secs`、`cov_secs`、`ran` 是數字、`ran > 0`、`interrupted` 不是真、`ran` 不低於 5;批次的淨秒數 = 各份 `secs − base_secs − cov_secs` 取最大 ÷ 各份 `ran` 加總,單份列 = `(secs − base_secs − cov_secs) ÷ ran`。舊帳缺這些欄位、`ran` 是 0 的列直接不合格、不參與,不會當掉。
++   - 合成後「choice-kill 呼叫 N 次」那句的 N、各中位數、「沒有可用壞法 N 行(最新一次 run)」都照現行讀法算;沒有 `batch` 的舊帳每筆各算一次。**帳上有 `batch` 列時**才多印一行「平行批每壞法淨秒數中位數 X 秒(B 批)vs 單份最近 10 筆 Y 秒(合格樣本 S 筆)」;合格平行批 0 批時中位數印 `—`(沿用 `med` 的寫法);合格單份不足 10 筆時印「單份紀錄不足 10 筆,不判(合格樣本 S 筆)」。**帳上沒有任何 `batch` 列時整行不印**,沒開平行的專案輸出跟改動前一樣。RETIRE-IF 讀這一行。
++9. **治理帳單次寫出**([[Systems/reversibility-governance-ledger]]):從 `_local_ledger_append` 抽出「用一次 `os.write` 寫到已開好的檔、核對寫入長度」那段成共用函式 `_ledger_write_once(path, data, flags, mode=0o666)`:收**已編好的位元組**與開檔旗標,開檔、一次寫、核長度、關檔,例外與短寫都回報,回 `(ok, 原因)`;本機帳 `_local_ledger_append` 照用它、對外回傳照舊。**平行只走 `_gate_event`**,所以這次只改 `_gate_event` 的版控分支:先把整行(含補的換行)編碼成位元組,用 `O_WRONLY | O_APPEND | O_CREAT` 交給這支,`ok` 為假時照現行回 False。新建檔的權限 `0o666`(再經 umask,跟 `_regular_own_fd` 與原本 `open(…, "a")` 建出來的一樣);判斷帳尾有沒有換行的 `_ledger_tail_needs_newline` 照舊。其他寫入器(`_append_governance_log`、`_codeloop_gov_log`、`_codeloop_gov_append`、`_drift_ledger_append`)不動,見〈不做〉。
++
++## 不做
++
++- 不在同一個程序裡開多條執行緒各跑一份:同一個程序內有好幾樣全程序共用的狀態——`contextlib.redirect_stdout` 換的是整個程序共用的標準輸出;訊號處理器只能裝在主執行緒;`_KILL_RUN_LIVE`、`_KILL_WT_LIVE` 是全程序一張表,第一個訊號的回呼照這張表收帶合併標記的程序;另外 `_ChoiceKillRun` 一次呼叫只有一份判定狀態與嘗試次數,各份要共用就得加鎖——上一版 19 條發現多半出在這裡。
++- **不選「照次數轉送訊號」與「主程序多段停止」**:設計審 r1、r2、r3 連三輪被審出 major(主程序分不出訊號是群組送的還是只送給它;遮罩擋不住主執行緒的 Python 訊號處理器;混合訊號與開子程序空窗會漏送或多送)。改用 `RUN` 標記加監看執行緒。
++- **不做比單份更強的收尾保證**:子程序被 SIGKILL 或當掉時,它開的測試程序沒有上界(逾時由子程序自己計時,子程序死了就沒人計),工作樹等一天後的清殘骸——跟單份 lumos 被 SIGKILL 時相同。主程序不另外追蹤或收。不選「主程序編排多段停止」的理由同上一條;不選「在 `_kill_run` 外面包獨立看門狗(例:`timeout -k`)」,因為那會改到單份路徑,另案。
++- **其他治理帳寫入器另案**:`_append_governance_log`、`_codeloop_gov_log`、`_codeloop_gov_append` 的版控分支仍是文字模式追加,`_drift_ledger_append` 走已經是位元組單寫加讀回自驗的 `_jsonl_append_line_verified`;平行只經 `_gate_event` 寫帳,這幾支不在平行的路徑上,等有事故再補。
++- 不做結尾重掃:各份自己印那疊的「存活與分類」,主程序補不在任何一份的行。
++- 不共用基準:各份各量(前置量測 59 秒,同時量)。
++- 不做動態工作佇列、不做跑到一半依剩餘資源增減份數:`cmd_guard_kill` 一開始就定好配方清單,邊跑邊拿要改它的主迴圈;每個壞法開一棵新樹又踩到既有否決(見〈舊否決比對〉)。
++- 不把異常結束那份沒判完的壞法改分給別份:下次呼叫會照常挑到。
++- 記憶體與磁碟先不進份數公式(每份用量沒單獨量過),只印記憶體提醒(只讀實體記憶體);S14 量到再加回。
++- 不往消費專案的 run_cmd 注入 `org.gradle.workers.max` 或 `--no-daemon`:改的是專案自己的建置設定;`--no-daemon` 每個壞法都多付一次 Gradle 啟動。要限每份的工作者數,專案自己寫進 `gradle.properties`。
++- 不自動 `./gradlew --stop`(會停到 IDE 的背景程序)。
++- `--reach-only` 不平行(只量覆蓋、不跑壞法,另案)。
++- Windows 不平行(沒有 `os.killpg`,SIGTERM 是直接結束,`getppid` 語意不同)。
++- 不跨機器分散(cosmic-ray 那種 HTTP 工作者)。
++- 不在帳上自動配對「平行判定」與「單份重跑」:要做就得每批自動多跑單份,另案;假判定由 S14 與 REVISIT 的逐筆比對守(見〈天花板〉)。
++- 本 repo(沒有 kotlin-junit 平台)不打開這個設定;要不要開由消費專案自己決定。
++
++## 舊否決比對
++
++跑過 `lumos rejections`,跟選擇點、平行、合併、基準、程序有關的逐條按概念比:
++
++- [[Systems/規格閘]] choice-kill 那行的 `[不選:每個壞法一棵工作樹平行跑(論文的做法,本機成本太高)]`:那條否決的是「每個壞法付一次冷編譯」。本案是固定 N 份(這台 2 份),每份一棵樹、依序跑分到的幾十個壞法,冷編譯付 N 次而且同時付;否決理由(冷編譯貴)照樣成立,所以份數設上限、預設關。
++- [[Systems/guard-kill]] 的 `[不選:另抽一支共用的殺傷力函式]`:本案不改 `cmd_guard_kill`、`_kill_run`、`_isolated_worktree`;每份走現行的 choice-kill 到 guard kill 那條路,停止的觸發走既有的 `_on_first`,`stop()` 只多看一個旗標。
++- 上一版的 `[不選:每個壞法一棵工作樹(既有否決,冷編譯成本太高,見舊否決比對);開多個 lumos 程序各跑一片(各自寫帳要跨程序鎖、各自量基準、中斷要逐一送訊號);動態工作佇列(cmd_guard_kill 一開始就把配方清單與平台分組定下來,改成邊跑邊拿要動它的主迴圈)]`(出處:合併版快照 `governance/review-reports/選擇點變異加速/r1-snapshot.md` 那條 WHY,不在現行圖譜)——第一項同上一條規格閘那行的處理;第二項**翻案**,逐條對:①帳:沒有跨程序的鎖,多個會談同時追加本來就是日常;本案把 `_gate_event` 改成整行一次 `os.write` 附加(〈範圍〉9),並用 S19 的真程序同時追加驗;各份寫的行以檔與行指紋為鍵、互不重疊。②基準:量測後才知道基準加合併基準只 59 秒,各份同時量不加牆上時間。③訊號:不送——終端的 Ctrl-C 直接到每一份,只對主程序喊停時刪 `RUN`,子程序的監看執行緒看到就停(〈範圍〉5)。第三項(動態工作佇列)照舊成立。
++- [[Systems/guard-kill]] 的 `[不選:另開一張程序登記表;第一個訊號就收所有測試程序(逐支流程照現在只等一支)]`:子程序登記沿用合約測試閘既有的 `_BtProcs`,不另開表;每份裡的測試程序照舊在那份自己的 `_KILL_RUN_LIVE`,監看執行緒觸發時走同一支 `_on_first`、照舊只當場收帶合併標記的那幾支。
++- [[Systems/bound-tests-gate]] 的 `[不選:預設就同時跑——消費專案的測試工具可能互搶建置目錄;縮小綁定範圍或因後面跑全套而跳過這道閘——改的是該守什麼或判定語意;ThreadPoolExecutor——工作者不是 daemon,程式結束與 Ctrl-C 都要等已開跑的測試跑完,map 依提交順序取結果讓排在後面的例外晚浮上來;主流程只 join 第一條執行緒——它先收工後變滿速空轉]` 與 `[不選:開程序與登記整段包在同一把鎖——同時跑的開頭會退化成一支一支開]`:除了跟本案無關的「縮小綁定範圍」那句,全部沿用——預設關、自建 daemon 工作執行緒、逐條等、`_BtProcs.launch` 只在計數時拿鎖。
++- [[Systems/bound-tests-gate]] 分片的 `[不選:讀表失敗各份自行退回輪流分(各份可能混用兩種分法、聯集出錯)]`:本案由主程序一次分好、用 `--only` 交給各份,各份不自己分。
++- [[Projects/選擇點覆蓋快取看內容_計劃]] 的 `[不選:改成只看測試檔內容(正式程式改了、舊覆蓋對不上);開跑前的單支基準先合併跑(量測顯示基準只 56 秒,不是瓶頸;合併跑還會讓逐測試覆蓋分不出是哪一支走過的)]`:同一個「不是瓶頸」的理由,本案不共用基準。
++- [[Systems/android-e2e-acceptance]] 的 `[不選:直接 KILL(裝置上的錄製一直錄、驅動變孤兒)]`:本案停止時不 KILL 子程序,讓它照單份現行收自己的測試與工作樹;只有等待本身又出錯時用 `_BtProcs.reap` 直接收(跟合約測試閘相同)。
++- [[Projects/選擇點變異加速第二段_計劃]] 的 `[不選:把預設 --max-seconds 調大(對話裡跑會被工具逾時砍掉)]`:不改總時限;子程序拿主程序剩下的秒數,主程序另外留 30 秒給收尾。
++- [[Projects/選擇點變異常駐切換最小實驗_計劃]] 的 mutant schemata 加常駐否決:本案不碰套壞法的方式。
++
++## 實務隱患
+ 
+-這份是待辦草稿,還沒有定案的機制;下表只列拆出來另開與待處理發現的出處,重新設計時每個新機制補一列。
++- **開頭同時冷編譯**:兩份開頭同時編譯,CPU 峰值相加約 9.2 核、加背景負載會略超過 10 核,基準量得比單份慢;壞法的逾時上限是「那份自己的基準 × 5、至少 20 秒」,基準變慢上限跟著變寬,不會因此誤判逾時。後面某份編譯時另一份的壞法變慢,仍在 5 倍內。
++- **分配不均**:最慢那份決定牆上時間。輪流分讓各份拿到相近數量、挑選順序前段後段都有;合併快篩走得通的壞法快、退回逐支的慢,哪份分到較多慢的事先不知道。手動驗收 S14 記下各份秒數差;差超過三成就回頭考慮依「上次判法」加權分。
++- **Gradle 背景程序**:每份一個 Gradle 背景程序(忙的背景程序不能接第二個建置,官方:沒有閒置又相容的就開新的),跑完閒置 3 小時才自己停;收尾印提示(〈範圍〉7)。
++- **Gradle 使用者家目錄共用**:官方說依賴快取用檔案鎖,同一台機器上多個 Gradle 程序可以同時用;放在網路磁碟或容器裡的家目錄會鎖逾時——這種環境不要打開平行。各份是不同的專案資料夾,專案層的 `.gradle/` 各一份。
++- **容器與限額**:CPU 看行程親和性與 cgroup v2 各層的 `cpu.max`;路徑對不上時退到掛載點、再不行算 1 份;cgroup v1 或其他限額機制讀不到,會照宿主值算多。記憶體提醒只看實體記憶體,不看容器限額;容器裡記憶體較緊時請把 `share_cpus` 設大(少開份數)或不打開平行。
++- **Kotlin 編譯背景程序**:JVM 參數相同時各份共用一個(官方:可被不同 Gradle 背景程序與多個同時的編譯共用);量到的 4874MB 是整機 Java 合計,每份實際用量沒有單獨量過。
++- **建置快取**:專案開了 `org.gradle.caching` 時,兩份的乾淨基準輸入相同,後一份可能直接取回前一份的測試結果;結果跟重跑相同,單份時同一份基準也會被後面的呼叫取回,不是新風險。
++- **覆蓋續跑快取資料夾共用**:同一個程式內容指紋就是同一個資料夾;每支測試的覆蓋檔用 `_write_bytes_atomic` 原子寫入,兩份同時量同一支只是多量一次,內容相同、後寫的蓋前寫的。
++- **治理帳同時追加**:`_gate_event` 改成整行一次 `os.write` 附加之後,`O_APPEND` 保證每次寫都從當下的檔尾開始,但 POSIX 不保證兩個程序的位元組不交錯(PIPE_BUF 的保證只管管線、不管一般檔);Linux 上實務上常成立,FreeBSD 郵件串則明講 O_APPEND 擋不住交錯(見〈天花板〉),S19 用真程序在本機驗。帳尾換行檢查與寫入之間別份可能插入一行,但每份寫的都是完整的一行(結尾有換行),不會讓檢查看到半行。各份寫的行不重疊。
++- **git 工作樹同時建**:各份的工作樹資料夾都叫 `wt`;git 取登記名時用 mkdir 迴圈、撞名就加編號,建立期間在登記資料夾寫 `locked`(內容 initializing)擋同時的 prune。清殘骸:choice-kill 帶臨時配方呼叫 `cmd_guard_kill`,開樹時現行就會清超過一天的 `lumos-kill-*`(`sweep_repo` 在 `recipes_override` 有給時打開);同時開的兄弟份那時只建了幾秒,不會被清。走筆記配方的 guard kill 不清。平行不新增工作樹清掃,只多清自己的 `lumos-ckshard-*`。
++- **主程序被強制離開**(第二個訊號)或被 SIGKILL:子程序的監看執行緒在 1 秒內看到 `RUN` 不在或 `getppid` 變了,停在配方之間;`_choice_kill_report` 先寫 run 那筆、再印字,所以 interrupted 那筆 run 寫得進帳;之後印字時管線已斷,Python 丟 BrokenPipeError,結果檔可能來不及寫(反正主程序已不在、沒人讀)。`lumos-ckshard-` 暫存資料夾留下,一天後由下一次平行呼叫開跑時清。
++- **子程序被 SIGKILL 或當掉**:它自己的收尾不會跑,它開的測試程序沒有上界、工作樹等一天後的清殘骸——跟單份被 SIGKILL 時一樣(〈不做〉)。
++- **磁碟**:每份一棵工作樹加建置資料夾,磁碟不進份數公式;跑到一半磁碟滿,編譯任務失敗會判「壞法編不過」(跑不出結果),不會判殺掉;測試行程寫檔失敗而紅的,`_kill_attribute` 要在輸出裡對到那支測試的失敗才算殺掉,仍可能誤判——這是單份也有的風險,多份只是放大機率。S14 記下一份的磁碟用量。建 `RUN` 本身不吃空間;建不起來時照單份跑。
++- **共用的外部資源**:同一台機器上兩份的測試若都去開同一個本機埠或寫同一個家目錄檔,會互相干擾(Stryker 文件明講沙盒不隔離這種資源、要用工作者編號分開)。子程序的環境帶 `LUMOS_CHOICE_SHARD`,但經 Gradle 背景程序開的測試行程拿不拿得到,看專案的測試設定;本案不保證。專案的測試有這類共用資源時不要打開平行。
++- **輸出交錯**:各份的行交錯出現,每行有「[k/N] 」前綴、一行一次寫出,不會半行混在一起;同一份內的順序不變。平行時標準錯誤併進標準輸出,用 `2>` 分流的呼叫端看不到分開的警告。子程序輸出有不合法的 UTF-8 位元組時換成替代字元,不讓轉印出錯。「存活與分類」由各份與主程序各印一段,不合成一張,但每個存活行恰好出現一次。
++- 已排除:金流:只在本機跑測試,不碰任何付款或扣款
++- 已排除:對外送出:不連網、不寄送,子程序只在本機開
++- 已排除:不可逆:只多開子程序與隔離工作樹,各自收尾刪掉;設定改回 1 就回到單份
++- **守衛面(碰到)**:choice-kill 的判定是推送前那一道讀的紀錄。每個壞法的判法不變(每份就是現行單份路徑),改的是誰去跑、何時跑,以及整次回傳碼改由主程序用同一支 `_choice_kill_rc` 合成(〈範圍〉7);最壞情況是同時跑造成的干擾讓測試紅、壞法被誤判殺掉,讓一個沒守住的選擇點通過推送閘——帳上讀不出這種錯,只靠 S4 的平行對單份比對(假執行器)、S14 與 REVISIT 的逐筆比對守。
++- **併發**:多個程序、各寫不重疊的帳;不支援兩個主程序同時對同一個 repo 跑平行(兩邊會挑到同一批行、各記一筆,下次以最新一筆為準,不壞帳但白跑;單份時也是如此)。
++
++## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+-| 平行從合併呼叫拆出來另開、等實測數字再設計 | 使用者 2026-11-23 裁定兩個都做、平行拆開另開 | 使用者原話(記在 [[Projects/選擇點變異加速_計劃]] 〈做法〉2 的拆出說明) |
+-| 待處理的第一輪發現 | 設計審第一輪各席報告與收貨紀錄 | `governance/review-reports/選擇點變異加速/r1-intake.md` |
+-| 平行形狀要跟既有的合約測試平行一致(旋鈕命名、程序登記、出錯處理) | 架構對齊席 a3、a4 | [[Projects/合約測試閘並行執行_計劃]] |
++| 份數用整數旋鈕、建議值介於 1 與 CPU 數之間 | PIT FAQ:多開執行緒加速,最佳值通常介於 1 與 CPU 數 | https://pitest.org/faq/ |
++| 每份是一個程序、不是執行緒;沙盒不隔離共用外部資源、工作者帶編號環境變數 | Stryker 平行工作者文件:用 `--concurrency` 開工作者程序;沙盒不隔離測試執行器;`STRYKER_MUTATOR_WORKER` | https://stryker-mutator.io/docs/stryker-js/parallel-workers/ |
++| 每份要有自己一份程式碼(隔離工作樹) | cosmic-ray 分散式教學:每個工作者有自己一份受測程式碼,共用一份會讓壞法互相干擾 | https://cosmic-ray.readthedocs.io/en/stable/tutorials/distributed/index.html |
++| 隔離沒有 fork 的平台另作處理 | mutmut:fork 隔離只在 POSIX,Windows 每個壞法開新 Python 程序 | https://github.com/boxed/mutmut |
++| 合作式停止在前、強制在後 | NVIDIA Dynamo 關機架構:寬限期、排空、回呼之後才設 `shutdown_event` 旗標發起取消(先合作式排空,最後才用旗標取消) | https://docs.nvidia.com/dynamo/latest/knowledge-base/concepts/fault-tolerance/graceful-shutdown-architecture |
++| 先讓已接的工作做完再停 | AMD Infera 優雅關機:先排空、等已接的請求做完,到逾時才切斷 | https://rocm.docs.amd.com/projects/infera/en/latest/features/graceful_shutdown.html |
++| 主程序要對同號訊號去抖 | GNU coreutils `timeout.c`:到期時先 `send_sig(monitored_pid, sig)`、再(沒帶 `--foreground` 時)`send_sig(0, sig)` 送給自己的整個程序群組,被監看的程序會收到兩次 | https://raw.githubusercontent.com/coreutils/coreutils/master/src/timeout.c |
++| 外部常只對進入程序喊停、之後才殺整棵樹,子程序要自己察覺 | GitHub Actions 工作流程取消:先送進入程序,約 10 秒後殺整棵程序樹 | https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation |
++| 同一個 SIGINT 不能讓子程序收兩次 | parallel_tests 那次修正:Ctrl-C 時子程序一次從 shell、一次從父程序的處理器收到兩個 SIGINT,會妨礙收尾;它的修法是讓 shell 不再直接送到子程序、只留父程序轉送——本案的解法與它相反(不拆終端直送、主程序不轉送),這一列只證明雙重送達是坑 | https://github.com/grosser/parallel_tests/pull/889 |
++| 終端的 Ctrl-C 送給整個前景程序群組 | 哈佛 CS61 shell 中斷講義:Control-C 送給目前前景程序群組的所有成員;Bash 手冊〈Signals〉:限定條件——沒開 job control 時(例:腳本裡),shell 與它跑的指令在同一個程序群組,鍵盤產生的訊號一起收到;開了 job control 時前景工作自成一組 | https://cs61.seas.harvard.edu/site/2024/ShellInt/ 、https://www.gnu.org/software/bash/manual/html_node/Signals.html |
++| 子程序與父程序都收到 SIGINT 時各自怎麼處理 | Martin Cracauer〈Proper handling of SIGINT/SIGQUIT〉 | https://people.freebsd.org/~cracauer/homepage-mirror/sigint.html |
++| 每份一個 Gradle 背景程序、閒置 3 小時、`--stop` 停同版全部 | Gradle Daemon 文件:沒有閒置相容的就開新的;閒置 3 小時停;`--stop` 停同一版的全部背景程序 | https://docs.gradle.org/current/userguide/gradle_daemon.html |
++| 共用 Gradle 使用者家目錄可同時建置(網路磁碟、容器除外) | Gradle 依賴快取文件:檔案鎖讓多個 Gradle 程序可同時使用,前提是程序間能溝通 | https://docs.gradle.org/current/userguide/dependency_caching.html |
++| 不注入 `org.gradle.workers.max` | Gradle 建置環境文件:預設等於 CPU 數,寫在專案的 gradle.properties | https://docs.gradle.org/8.2/userguide/build_environment.html |
++| Kotlin 編譯背景程序跨建置共用 | Kotlin 編譯與快取文件:預設策略可被不同 Gradle 背景程序與多個同時的編譯共用,JVM 參數不同才另開 | https://kotlinlang.org/docs/gradle-compilation-and-caches.html |
++| git 工作樹同時建不撞 | git worktree 文件與 `--lock` 那次改動:add 建立期間持有鎖、寫 initializing 擋 prune | https://git-scm.com/docs/git-worktree 、https://code.googlesource.com/git/+/e31159746e30a24d7064bf30491ccd73444eb00a%5E1..e31159746e30a24d7064bf30491ccd73444eb00a/ |
++| 同時寫帳:整行一次 write 附加,POSIX 不保證不交錯 | nullprogram〈Appending to a File from Multiple Processes〉:O_APPEND 讓每次寫從檔尾開始,但兩個程序的位元組「不一定連續」,PIPE_BUF 不適用一般檔、只是在 Linux 上常常成立;FreeBSD 郵件串:O_APPEND 擋不住兩個寫者交錯 | https://nullprogram.com/blog/2016/08/03/ 、https://lists.freebsd.org/pipermail/freebsd-questions/2021-June/294206.html |
++| 可用核數只看親和性與環境覆蓋,要另讀 cgroup 限額 | Python 文件 `os.process_cpu_count()`:回傳目前行程可用的邏輯 CPU 數,可能因 CPU 親和性而小於 `cpu_count()`,也會被 `PYTHON_CPU_COUNT` 與 `-X cpu_count` 覆蓋;文件沒提 cgroup 的 CPU 配額;本機 macOS 實查 `help(os.process_cpu_count)` 就是 `cpu_count` | https://docs.python.org/3/library/os.html#os.process_cpu_count |
++| CPU 限額讀 cgroup v2,限額可設在祖先、缺檔不等於路徑錯 | Linux 核心 cgroup v2 文件:`cpu.max` 是「配額 週期」兩個數、配額為 `max` 表示不限,只在父層開了 cpu 控制器的非根 cgroup 才有;控制器階層由上往下套用,限額可以設在祖先那層 | https://docs.kernel.org/admin-guide/cgroup-v2.html |
++| 容器裡 `/proc/self/cgroup` 的路徑可能對不上掛載點 | OpenJDK serviceability-dev 郵件串:容器裡 `/proc/self/cgroup` 與 `/proc/self/mountinfo` 的路徑可能互不相干,組出來的路徑不存在 | https://mail-archive.com/serviceability-dev@openjdk.java.net/msg41308.html |
++| 份數上限、每份估計、預期加速 | 單份 CPU 平均 105%、峰值 458%、整機 Java 合計記憶體峰值 4874MB、整批 4574 秒中前置 93 秒 | [[Verification/2026-12-03_選擇點平行前置量測]] |
++| 旋鈕、等待、程序登記形狀 | 合約測試閘同時跑:`bound_tests.parallel`、daemon 工作執行緒、`_BtProcs` | [[Projects/合約測試閘並行執行_計劃]]、[[Systems/bound-tests-gate]] |
++| 分配不均是真的會發生 | 本 repo CI 照名字輪流分片,各台 6.1–14.3 分不等 | [[Systems/bound-tests-gate]] |
++| 平行要等量測、拆出另開 | 使用者 2026-11-23 裁定兩個都做、平行拆開另開;「先量現況再設計」 | 使用者 2026-12-03:「先量現況再設計」 |
++| 上一版的 19 條發現 | 第一輪設計審各席報告與收貨紀錄 | `governance/review-reports/選擇點變異加速/r1-intake.md` |
++
++## 驗收條款
++
++- [S1] 當 `.lumos/config.json` 的 `choice_kill.parallel` 沒寫、為 1、0、負數、布林、小數、字串或大於 16 時,choice-kill 應 只開一份(走現行單份路徑);當它是不合法的值時 應 在標準錯誤印一行提醒、同一個值同一個程序只印一次;`share_cpus` 不是正整數而 `parallel` ≥ 2 時 應 照預設算並提醒一行;合約測試閘的 `bound_tests.parallel` 在同一組值下的份數與提醒 應 跟改動前逐字相同,`_bound_tests_parallel(repo_root)` 單參數呼叫 應 照舊可用;兩個區塊寫了同一個錯值時 應 各提醒一次、各自點名自己的區塊 [test:t_choice_kill_parallel_config_values] [scope:1]
++- [S2] 當份數純函式收到設定 3、壞法 7、可用 10 核、每份 5 核時,它 應 回 2 份並說明 CPU 是瓶頸;可用 16 核時 應 回 3;壞法 1 個時 應 回 1;可用核數讀不到或在 Windows 時 應 回 1 並給出原因;讀資源那支在 `process_cpu_count` 是 10、自己那層 `cpu.max` 是 `400000 100000` 時 應 回 4,是 `max 100000` 時 應 回 10;自己那層目錄在但缺 `cpu.max`、父層是 `200000 100000` 時 應 回 2,每一層都缺檔時 應 回 10;自己那層的目錄不存在而掛載點 `cpu.max` 是 `300000 100000` 時 應 回 3,掛載點也讀不到時 應 讓份數變 1 並印原因;`cpu.max` 是 `0 100000`、`abc` 或 `100000 0` 時 應 讓份數變 1 並印原因;`PYTHON_CPU_COUNT` 有設時 應 多印一行「可用核數來自環境覆蓋」;份數 ≥ 2 時 應 印一行記憶體提醒,實體記憶體 8GB 而 2 份時 應 印「可能不夠」 [test:t_choice_kill_shares_cap] [scope:1]
++- [S3] 當 7 行要分給 3 份、使用者給 `--cov-audit 2` 時,分配 應 照挑出順序輪流(第 1、4、7 行給第 1 份,第 2、5 行給第 2 份,第 3、6 行給第 3 份),每行恰好一次,三份子程序指令 應 都帶 `--cov-audit 2`、每行一個 `--only=<檔>:<行>`,其餘旗標照〈用詞〉的沿用與替換;使用者原給的 `--only` 行 應 不出現在子程序指令裡;另案有一行經 `_choice_loc_parse` 解析回來不等於原本的(檔, 行)時,整次 應 退回單份並印原因 [test:t_choice_kill_shard_slices] [scope:2]
++- [S4] 當讀資源那支被換成固定回 10 核,同一組 6 個壞法分別以 `parallel` 1 與 2 跑時,兩次每個壞法的判定與殺掉它的測試 應 相同;平行那次治理帳 應 恰好有 6 筆 choice-kill 判定(行指紋不重複)與 2 筆 run(`shard` 是 1/2 與 2/2、`batch` 相同),執行紀錄 應 有兩個不同的隔離工作樹路徑且時間重疊,結束後 應 沒有留下工作樹、測試程序與 `lumos-ckshard-` 資料夾;另案帳上這個版本有一筆覆蓋抽查判錯時,兩次 應 都改跑全部守的測試、判定相同 [test:t_choice_kill_parallel_matches_single] [scope:3]
++- [S5] 當子程序的環境已帶 `LUMOS_CHOICE_SHARD`、而設定 `parallel` 是 4 時,它 應 走單份路徑、不再開任何子程序;另案只帶 `LUMOS_CHOICE_SHARD` 而缺 `LUMOS_CHOICE_SHARD_OUT`(另案 `LUMOS_CHOICE_SHARD_SECS` 是 `abc`)時,它 應 印一行原因、走單份、run 那筆不帶 `shard`、不寫結果檔、不開監看執行緒、也不開子程序;另案批次編號不是 12 碼十六進位時,run 那筆 應 不帶 `batch` [test:t_choice_kill_shard_no_recursion] [scope:3]
++- [S6] 當平行跑完時,每份的每一行輸出 應 帶「[k/N] 」前綴出現在主程序的標準輸出,含子程序結束前印的最後一行;範圍裡每個帳上存活的行(含帶過去的、被截掉的) 應 在整次輸出的「存活與分類」裡恰好出現一次——各份那段只列自己那疊、主程序那段列不在任何一份的;「有存活:…」處置提示、「下一步」與「統計」行 應 各只出現一次而且不帶前綴;統計行的殺掉、存活、跑不出結果數 應 等於各份結果檔相加,而且帶整批牆上秒數;範圍裡有一支算不出選擇點的檔時,那句警告 應 只出現一次(主程序印)、整次 rc 應 是 2;守的測試有一支查不到所在檔時,「守的測試…在測試路徑裡找不到所在檔」那句 應 只出現一次;另案被中斷時 應 印「中斷:…還有 N 個沒跑(rc 2)」那種而不印「再跑一次」那種;另案子程序輸出帶不合法的 UTF-8 位元組時,那一行 應 以替代字元轉印、其餘照常 [test:t_choice_kill_parallel_output_relay] [scope:7]
++- [S7] 當兩份同在主程序的程序群組、跑到一半對整個群組送一個 SIGINT(模擬終端 Ctrl-C;另案改送 SIGHUP、另案改送 SIGTERM)時,每份 應 恰好收到一個那個訊號、主程序 應 不送任何訊號給子程序、`RUN` 應 已被刪;每份 應 不再開始新的壞法、判完的照記、各記一筆 interrupted 的 run、不走強制結束;主程序 應 rc 2,結束後 應 沒有留下工作樹與測試程序 [test:t_choice_kill_parallel_interrupt] [scope:5]
++- [S8] 當對整個群組送兩個 SIGINT(間隔 3 秒)時,每份 應 走強制結束、收掉自己的測試程序群組並印留下的工作樹路徑,主程序 應 在 15 秒內強制離開、印出含 `git worktree list` 那句的訊息、不留測試程序;當先對整個群組送一個 SIGINT、3 秒後再只對主程序送一個 SIGTERM 時,每份 應 只收到一個訊號、不走強制結束、停在配方之間並記 interrupted 的 run,主程序 應 強制離開並印那句;當對主程序直接送一個 SIGTERM、幾毫秒內再對整個群組送一個 SIGTERM(模擬 `timeout` 到期)時,主程序 應 只記下一個、不強制離開,每份 應 只收到一個、停在配方之間 [test:t_choice_kill_parallel_interrupt] [scope:5]
++- [S9] 當第 2 份子程序跑到一半被 SIGKILL(另一案在記完一個壞法後丟未處理的例外)時,主程序 應 印「第 2 份異常結束」、第 1 份 應 沒收到任何訊號而且照常跑完全部分到的壞法、判完的有帳、它的工作樹與測試程序 應 已收掉,第 2 份已記的帳 應 留著、沒判完的 應 沒有任何紀錄(不補缺結果),整次 rc 2 [test:t_choice_kill_parallel_shard_crash] [scope:6]
++- [S10] 當開第 2 份子程序就丟例外(另案第 1 份的轉印執行緒寫輸出時出錯)時,`RUN` 應 已被刪、已開的各份 應 沒收到任何訊號而由監看執行緒停下、記 interrupted 的 run 並正常結束,主程序 應 刪暫存資料夾、印「平行跑時主程序出錯」、整次 rc 2;另案兩條轉印執行緒都寫輸出出錯時,兩條 應 都改丟棄式讀到 EOF、子程序 應 不卡在寫管線上;當某份的工作樹建不起來時,那份的壞法 應 照現行記跑不出結果、其他份 應 照跑完 [test:t_choice_kill_parallel_launch_error] [scope:6]
++- [S11] 當合約測試閘的同時跑改用抽出的共用等待函式後,原有的同時跑條款(結果與循序相同、出錯馬上停、中斷不再派新的、等待不空轉、中斷收程序、開得慢的也收掉、設定值、收尾期限不重算、本 repo 設定合法) 應 照綠 [test:t_bound_tests_parallel_matches_sequential] [test:t_bound_tests_parallel_error_stops_fast] [test:t_bound_tests_parallel_interrupt_stops_dispatch] [test:t_bound_tests_parallel_wait_is_quiet] [test:t_bound_tests_parallel_interrupt_reaps] [test:t_bound_tests_parallel_slow_spawn_reaped] [test:t_bound_tests_parallel_config_values] [test:t_bound_tests_reap_deadline_not_reset] [test:t_bound_tests_parallel_repo_config_valid] [scope:4]
++- [S12] 當 `_gov_choice_merge_batches` 收到同一個 `batch` 的兩筆 run(secs 300 與 420、`exhausted_n` 1 與 2、`changed` 都是 40、`cov_skipped` 5 與 7、`ran` 3 與 4、`interrupted` false 與 true)和一筆沒有 `batch` 的 run(secs 900、`changed` 20)時,它 應 回兩筆:合成那筆 secs 420、`exhausted_n` 3、`changed` 40、`cov_skipped` 12、`ran` 7、`interrupted` true,另一筆原樣;`gov --stats` 應 印「choice-kill 呼叫 2 次」、耗時中位數 660、改動行中位數 30;直接把同批一筆 `ran` 是字串 `"4"`(另案 `batch` 是整數 7)的列交給這支函式時,那一筆 應 照單筆算、不併進批次 [test:t_gov_choice_stats_batch] [scope:8]
++- [S13] 當專案設定沒有 `choice_kill` 區塊、或 `parallel` 是 1 而另帶不合法的 `share_cpus` 時,choice-kill 的輸出(不多任何一行)、治理帳欄位(run 那筆不出現 `shard`、`batch`)、訊號處理器裝上的時機與子程序數 應 跟改動前相同;當 `parallel` 是不合法的 `"4"` 時 應 只多那一句提醒、其餘同上;當設定是 4 而 CPU 只夠 1 份時,除了「CPU 只夠 1 份」那一行之外 應 同上,前置檢查期間收到的第一個 SIGINT 應 照現行當場中斷 [test:t_choice_kill_parallel_default_off] [scope:1]
++- [S14] 當在實驗專案設 `choice_kill.parallel: 2` 重跑一批已有單份紀錄的壞法時,整批牆上秒數 應 不超過同一批單份牆上秒數的 70%;整批每一筆判定 應 逐筆對既有單份帳的判定(殺掉它的測試與判法)相同;並記下各份秒數、整機記憶體峰值與有沒有換頁、一份工作樹加建置資料夾的磁碟用量 [manual:在 Android 實驗專案跑 lumos choice-kill(設定 parallel 2),期間每 5 秒記 ps 的 Java 記憶體與 vm_stat 換頁,收尾 du 一份工作樹;讀治理帳同批 run 的 secs、ran,每一筆判定對同一行、同一壞法、同一守的測試雜湊的單份那筆逐筆比對;沒有單份基準的專案才退回抽 10 個 --only 單份重跑(只抓得到高比例的干擾),寫成 Verification] [scope:1]
++- [S15] 當平行跑的範圍裡有 1 行不唯一、1 行上次存活而守的測試沒變、`--max-mutants` 截掉 1 個,兩份都 rc 0 時,主程序 應 照單份的字面各印一行、整次 rc 2;只有帶過去的存活、其餘乾淨時 應 rc 1;兩份都 rc 0 而且沒有這三種行時 應 rc 0;`_choice_kill_rc` 對同一組輸入,單份 `_choice_kill_report` 與主程序合成 應 回同一個 rc [test:t_choice_kill_parallel_rc_merge] [scope:7]
++- [S16] 當子程序在掃描中(還沒進 `_ChoiceKillRun.run`)收到 SIGTERM 時,它 應 不跑任何配方、記一筆 interrupted 的 run、rc 2;當它在 `_choice_kill_report` 寫 run 那筆前收到 SIGTERM 時,run 那筆 應 照記、程序正常結束並寫出結果檔 [test:t_choice_kill_shard_early_signal] [scope:3]
++- [S17] 當主程序做完前置檢查時剩下秒數(`--max-seconds` 扣掉 30 秒與已花的秒數)不到 1 秒,它 應 不開任何子程序、印「還有 M 個沒跑」、rc 2;當子程序拿到的 `LUMOS_CHOICE_SHARD_SECS` 比它自己前置花掉的秒數少時,它 應 不跑任何配方 [test:t_choice_kill_parallel_no_time_left] [scope:3]
++- [S19] 當 3 個真程序同時經 `_gate_event` 對同一份 `.governance-log.jsonl` 各追加 300 行(其中每程序各 20 行長 4000 位元組、各 10 行長 9000 位元組)時,讀回的帳 應 恰好有 900 行、每行都能解析成 JSON、內容與寫入的逐行相同;另案 `_append_governance_log`、`_codeloop_gov_log`、`_codeloop_gov_append`、`_drift_ledger_append` 寫出的位元組與回傳值 應 跟改動前相同 [test:t_gate_event_concurrent_append] [scope:9]
++- [S20] 當兩份裡只有第 2 份的抽查判錯時,只有第 2 份 應 在這個版本改跑全部守的測試,第 1 份 應 照依覆蓋選的子集跑 [test:t_choice_kill_parallel_audit_per_shard] [scope:2]
++- [S22] 當系統暫存資料夾裡有一個修改時間 25 小時前的 `lumos-ckshard-` 資料夾與一個 1 小時前的時,平行開跑後 應 只剩 1 小時前那個(加上這次自己建的);當 `--max-seconds` 大於 `_ISOLATED_WT_STALE_SEC − 3600` 時,choice-kill 應 照單份跑並印一行原因 [test:t_choice_kill_parallel_sweep_stale] [scope:3]
++- [S25] 當壞法 7、`--max-mutants 2`、設定 4、可用核數充足時,開的份數 應 是 2;當設定是 1 時,`_choice_shard_cpus` 應 一次都沒被呼叫 [test:t_choice_kill_parallel_shares_inputs] [scope:1]
++- [S26] 當某份的結果檔少了 `unrun`(另案 `killed` 是 -1、另案 `interrupted` 是 0)時,主程序 應 把那份當異常結束、印「第 k 份異常結束」、整次 rc 2 [test:t_choice_kill_parallel_result_file_validity] [scope:6]
++- [S27] 當使用者給的 `--only` 有 5 行、`--max-mutants 3`、平行 2 份時,主程序 應 照單份的字面在標準錯誤印「截掉 2 個」那行警告一次,子程序 應 不再各印一次 [test:t_choice_kill_parallel_truncation_warning] [scope:2]
++- [S28] 當 `_gate_event` 那次 `os.write` 只寫出一部分(寫入長度小於整行長度)時,它 應 回寫不進去(False),呼叫端 應 照現行印寫不進去的提醒;另案 `_local_ledger_append` 遇到短寫時 應 照現行回寫不進去;另案 `_ledger_write_once` 開檔丟例外時 應 回 `(False, 原因)` 而不往外丟;另案帳檔不存在時,`_gate_event` 新建出來的檔 應 跟舊寫法(`open(…, "a")`)在同一個 umask 下權限相同 [test:t_choice_kill_parallel_ledger_short_write] [scope:9]
++- [S30] 當主程序開跑後已花 5 秒、`--max-seconds 600` 時開子程序,傳給子程序的 `LUMOS_CHOICE_SHARD_SECS` 應 是 600 − 30 − 5 = 565(容許 1 秒誤差);子程序前置花了 10 秒時,它的 `max_seconds` 應 是 555(容許 1 秒) [test:t_choice_kill_parallel_deadline_env] [scope:3]
++- [S32] 當主程序在開第 2 份之前已收到一個只送給它的 SIGTERM 時,它 應 不開第 2 份,第 2 份分到的行 應 算進「沒跑」、整次 rc 2;另案 `RUN` 刪掉時第 2 份正好剛開出來,它 應 一條配方都不跑、記一筆 interrupted 的 run,run 那筆與結果檔的 `interrupted` 應 為真 [test:t_choice_kill_parallel_no_spawn_after_signal] [scope:3]
++- [S33] 當治理帳有 10 筆合格的單份 run(淨秒數各 50)與 10 批合格的平行(每批兩份,淨秒數取大後除以合計 ran 各 30)時,`gov --stats` 應 印「平行批每壞法淨秒數中位數 30 秒(10 批)vs 單份最近 10 筆 50 秒(合格樣本 …)」;合格單份只有 9 筆時 應 印「單份紀錄不足 10 筆,不判」;`ran` 是 0、`ran` 是 3(低於 5)、缺 `base_secs` 的舊帳列 應 都不算進去而且不讓指令當掉;一筆真寫進帳的 `interrupted: true` 平行 run 經讀入層與 `_gov_row` 讀回時 應 被排除;帳上沒有任何 `batch` 列時 應 整行不印、輸出跟改動前一致;有 `batch` 列但合格平行批 0 批時中位數 應 印 `—` [test:t_choice_kill_parallel_net_secs_line] [scope:8]
++- [S34] 當主程序已收到一個 SIGINT(各份也已直接收到)之後,第 2 份才沒有結果檔就結束時,主程序 應 把它算中斷、不印「第 2 份異常結束」,整次 rc 2 [test:t_choice_kill_parallel_abnormal_after_interrupt] [scope:6]
++- [S35] 當只對主程序送一個 SIGTERM 時,每份 應 沒收到任何訊號、在 2 秒內由監看執行緒看到 `RUN` 不在、走 `_on_first`(正在跑的合併快篩當場被收)、停在配方之間,run 那筆與結果檔的 `interrupted` 應 為真、合併快篩的停止原因 應 是「中斷」,主程序 應 等各份結束後 rc 2;只對主程序送兩個 SIGTERM(間隔 3 秒)時,主程序 應 強制離開並印 `git worktree list` 那句,每份 應 不走強制結束、跑完手上那條配方後停 [test:t_choice_kill_parallel_stop_file_only_parent] [scope:5]
++- [S36] 當某份先直接收到一個 SIGINT、之後 `RUN` 也被刪時,監看執行緒 應 不再叫 `_on_first`、那份 應 只當成第一次中斷(記 interrupted 的 run),`len(st.got)` 應 是 1、不走強制結束;主程序刪 `RUN` 兩次 應 都成功、不丟例外;另案建 `RUN` 失敗(暫存資料夾換成唯讀)時,主程序 應 印一行原因、照單份跑 [test:t_choice_kill_parallel_stop_file_idempotent] [scope:5]
++- [S37] 當某份異常結束、而主程序沒收過中斷訊號時,異常那份的「沒跑」數 應 等於分給它的行數減去它那幾行這批新增的判定事件數(同一行兩筆判定只算一次、run 與 invalid 事件不算、結果不低於 0);主程序開跑時記的偏移大於結束時帳的長度時,那份 應 退回分到的全部當沒跑並印原因 [test:t_choice_kill_parallel_unrun_count] [scope:6]
++- [S38] 當子程序還在準備階段(覆蓋基準或合批編譯的那次 Gradle 呼叫在跑)時 `RUN` 被刪,那支帶合併標記的程序 應 在 2 秒內被收掉,那份 應 一條配方都不跑、記一筆 `interrupted` 為真的 run [test:t_choice_kill_parallel_stop_during_prep] [scope:3]
++- [S39] 當主程序跑到一半被 SIGKILL 時,每份 應 在 2 秒內由監看執行緒看到 `getppid` 變了、走 `_on_first`、停在配方之間,治理帳上每份 應 各有一筆 `interrupted` 為真的 run,結束後 應 沒有留下工作樹 [test:t_choice_kill_parallel_parent_killed] [scope:5]
++- [S40] 當平行跑到一半有人刪掉 `RUN`(另案整個 `lumos-ckshard-` 暫存資料夾被刪)而主程序沒收到任何訊號時,每份 應 在 2 秒內停在配方之間、記 `interrupted` 為真的 run,主程序 應 照常等各份結束、整次 rc 2 [test:t_choice_kill_parallel_run_marker_gone] [scope:5]
++
++## 預期值表
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | parallel 沒寫、1、0、-2、true、2.0、"2"、17;另案 parallel 2 而 share_cpus 0;另案同組值給 bound_tests.parallel;另案兩個區塊都寫 "4" | 一份;不合法值各印一行提醒、同值只一次;每份估計照預設並提醒;合約測試閘份數與提醒逐字不變、`_bound_tests_parallel(root)` 單參數可呼叫;兩區塊各提醒一次;choice_kill 那句含 `choice_kill.parallel`、bound_tests 那句含 `bound_tests.parallel` | [[Projects/合約測試閘並行執行_計劃]] S2 的同一組值 |
++| S2 | (3, 7, 10, 5);16 核;壞法 1;核數 None;os.name nt;cpu.max 400000 100000;max 100000;自己那層缺檔、父層 200000 100000;每層都缺檔;自己那層目錄不存在、掛載點 300000 100000;掛載點也讀不到;0 100000;abc;100000 0;PYTHON_CPU_COUNT=6;實體記憶體 8GB、2 份 | 2(CPU);3;1;1 附原因;1 附原因;可用 4;可用 10;可用 2;可用 10;可用 3;1 份附原因;1 份附原因(三案);多印環境覆蓋那行;記憶體提醒「可能不夠」 | 量測:峰值 458%;Linux cgroup v2 文件;OpenJDK 郵件串;Python 文件 |
++| S3 | 7 行、3 份、--cov-audit 2、使用者另給 --only;另案一行解析不回原樣 | [1,4,7]、[2,5]、[3,6];三份都帶 --cov-audit 2;每行一個 --only=;使用者原 --only 不出現;另案退回單份、印原因 | 本計劃〈範圍〉2;〈用詞〉子程序 |
++| S4 | 讀資源固定 10 核;6 個壞法、假執行器,parallel 1 對 2;另案帳上有覆蓋抽查判錯 | 判定與殺掉的測試逐筆相同;判定 6 筆;run 2 筆 shard 1/2、2/2 同 batch;兩個工作樹時間重疊;無殘留含 lumos-ckshard-;另案兩次都跑全部、判定相同 | 本計劃第一條 WHY |
++| S5 | LUMOS_CHOICE_SHARD=1/2:abc、parallel 4;另案缺 OUT;另案 SECS=abc;另案批次編號 xyz | 單份路徑,子程序數 0;另兩案印原因、走單份、無 shard 欄、無結果檔、無監看執行緒;另案 run 無 batch 欄 | 本計劃〈用詞〉子程序模式 |
++| S6 | 2 份,子程序最後一行印完立刻結束;範圍含帶過去與截掉的存活行;另案範圍有一支算不出選擇點;另案一支守的測試查不到所在檔;另案中斷;另案輸出含位元組 0xff | 每行帶 [k/N];最後一行在;每個存活行恰好一次;有存活提示、下一步、統計各一次無前綴;統計等於結果檔相加且帶整批秒數;算不出那句只一次、rc 2;找不到所在檔那句只一次;中斷時印「中斷:…」那種;0xff 換成替代字元 | 本計劃〈範圍〉3、4、7 |
++| S7 | 對整個群組送 1 個 SIGINT;另案 SIGHUP;另案 SIGTERM | 每份收 1 個;主程序送 0 個;RUN 已刪;判完的有帳;各一筆 interrupted run、沒有強制結束;rc 2;無殘留 | Bash 手冊〈Signals〉;本計劃〈範圍〉5 表格 |
++| S8 | 群組 2 個 SIGINT 間隔 3 秒;另案群組 1 個 SIGINT、3 秒後只對主程序 1 個 SIGTERM;另案主程序 1 個 SIGTERM、幾毫秒後群組 1 個 SIGTERM | 每份強制結束、印工作樹路徑、主程序 15 秒內離開並印 git worktree list 那句;另案每份只收 1 個、不強制結束、記 interrupted run,主程序強制離開並印那句;另案主程序只記 1 個、不離開,每份收 1 個、停在配方之間 | 本計劃〈範圍〉5 表格與去抖;GNU timeout.c |
++| S9 | 第 2 份被 SIGKILL;另案記完一個壞法後丟例外 | 印第 2 份異常結束;第 1 份沒收到訊號、照常跑完、有帳、無殘留;第 2 份已記留著、沒判完無紀錄;rc 2 | 本計劃〈範圍〉6;協調者 r3 裁定其他份照常跑完 |
++| S10 | 開第 2 份時 Popen 丟例外;另案第 1 份轉印出錯;另案兩條轉印都出錯;另案第 2 份 worktree add 失敗 | RUN 已刪;已開的沒收到訊號、由監看停下、記 interrupted;暫存資料夾刪掉;印主程序出錯;rc 2;兩條都改丟棄式、子程序不卡;另案第 2 份記跑不出結果、第 1 份照跑完 | 本計劃〈範圍〉4、6 |
++| S11 | 合約測試閘既有九支同時跑相關測試 | 照綠 | [[Projects/合約測試閘並行執行_計劃]] S1–S7 |
++| S12 | 同 batch 兩筆:secs 300、420,exhausted_n 1、2,changed 40、40,cov_skipped 5、7,ran 3、4,interrupted false、true;無 batch 一筆 secs 900、changed 20;另案直接給函式 ran "4";另案 batch 7 | 合成一筆 secs 420、exhausted_n 3、changed 40、cov_skipped 12、ran 7、interrupted true;呼叫 2 次;耗時中位數 660;改動行中位數 30;壞型別那筆照單筆算 | 本計劃〈範圍〉8 合成規則;`_gov_event_types_ok` 是第一道 |
++| S13 | 設定沒有 choice_kill 區塊;另案 parallel 1、share_cpus "x";另案 parallel "4";另案設定 4、CPU 只夠 1 份、前置期間送 SIGINT | 輸出不多一行、帳欄位、處理器裝上時機、子程序數與改動前相同;"4" 只多一句提醒;設定 4 算出 1 份只多「CPU 只夠 1 份」那行、SIGINT 照現行當場中斷 | 使用者 2026-11-23 裁「預設不改現行為」;設計審 r4 G1、B3、K4 |
++| S14 | 實驗專案一批已有單份紀錄的壞法、parallel 2 | 整批秒數 ≤ 單份 × 0.7;每筆判定與單份帳相同;記下記憶體、換頁、磁碟 | [[Verification/2026-12-03_選擇點平行前置量測]];設計審 r2 G1、G4 |
++| S15 | 1 行不唯一、1 行帶過去存活、截掉 1 個、兩份 rc 0;另案只有帶過去存活;另案都沒有;另案同一組輸入分別給單份與主程序 | 三種行各印一行、rc 2;rc 1;rc 0;兩邊 rc 相同 | `_choice_kill_report` 的 rc 規則抽成 `_choice_kill_rc` |
++| S16 | 子程序掃描中收到 SIGTERM;另案寫 run 那筆前收到 | 不跑配方、interrupted 的 run、rc 2;另案 run 照記、有結果檔 | 本計劃〈範圍〉3 |
++| S17 | 前置檢查後剩下不到 1 秒;另案子程序拿到的秒數比自己前置花的少 | 不開子程序;印還有 M 個沒跑;rc 2;另案不跑配方 | 本計劃〈範圍〉3 時限 |
++| S19 | 3 個程序經 _gate_event 各追加 300 行,各含 20 行 4000 位元組、10 行 9000 位元組;另案其他四個寫入器各寫一筆 | 900 行全在、每行可解析、內容逐行相同;另案位元組與回傳值跟改動前相同 | 本計劃〈範圍〉9;nullprogram 附加寫入文 |
++| S20 | 兩份,只有第 2 份抽查判錯 | 第 2 份改跑全部;第 1 份照子集 | 本計劃〈範圍〉2 每份各自抽 |
++| S22 | lumos-ckshard- 資料夾 25 小時前一個、1 小時前一個;另案 --max-seconds 大於 `_ISOLATED_WT_STALE_SEC − 3600` | 只刪 25 小時前那個;另案照單份跑、印原因 | `_isolated_worktree_sweep`、`_ISOLATED_WT_STALE_SEC` |
++| S25 | 壞法 7、--max-mutants 2、設定 4;另案設定 1 | 2 份;讀資源呼叫 0 次 | 本計劃〈範圍〉1 |
++| S26 | 結果檔缺 unrun;另案 killed -1;另案 interrupted 0 | 三案都當異常結束、rc 2 | 本計劃〈用詞〉結果檔讀得懂 |
++| S27 | 使用者 --only 5 行、--max-mutants 3、2 份 | 標準錯誤印「截掉 2 個」一次;子程序不印 | `_choice_kill_add_todo` 字面;本計劃〈範圍〉2 |
++| S28 | _gate_event 的 os.write 寫出長度小於整行;另案 _local_ledger_append 短寫;另案 _ledger_write_once 開檔丟例外;另案帳檔不存在 | 回 False、印寫不進去;另案照現行回寫不進去;另案回 (False, 原因) 不丟例外;另案新檔權限與舊寫法相同 | `_local_ledger_append` 核長度判法;`_regular_own_fd` 的 0o666 |
++| S30 | 已花 5 秒、--max-seconds 600;子程序前置 10 秒 | SECS = 565(±1);子程序 max_seconds = 555(±1) | 本計劃〈範圍〉3 時限 |
++| S32 | 開第 2 份之前主程序已收到 1 個只送給它的 SIGTERM;另案 RUN 刪掉時第 2 份剛開出來 | 第 2 份不開、它的行算沒跑、rc 2;另案不跑配方、記 interrupted run、帳與結果檔 interrupted 為真 | 本計劃〈範圍〉3、5 |
++| S33 | 10 筆合格單份淨秒數 50、10 批合格平行淨秒數 30;另案合格單份 9 筆;另案 ran 0、ran 3、缺 base_secs 的列;另案真帳一筆 interrupted true 的平行 run;另案帳上沒有 batch 列;另案有 batch 列但合格 0 批 | 印 30 對 50 那行並附合格樣本數;不足 10 筆不判;那幾列不算、指令不當掉;interrupted 那筆被排除;整行不印;中位數印 — | 本計劃〈範圍〉8;RETIRE-IF;設計審 r4 A2、K2、K6 |
++| S34 | 主程序先收 1 個 SIGINT,之後第 2 份沒有結果檔就結束 | 算中斷;不印異常那句;rc 2 | 本計劃〈範圍〉6 |
++| S35 | 只對主程序送 1 個 SIGTERM;另案送 2 個間隔 3 秒 | 各份收 0 個、2 秒內由監看停下、合併快篩當場收、帳與結果檔 interrupted 為真、合併停止原因「中斷」、rc 2;另案主程序強制離開印那句、各份跑完手上那條配方才停、不強制結束 | 本計劃〈範圍〉5 表格;設計審 r4 B1、C1 |
++| S36 | 某份先收 1 個 SIGINT 再被刪 RUN;主程序刪 RUN 兩次;另案暫存資料夾唯讀建不出 RUN | 不再叫 `_on_first`、只算第一次、`len(st.got)` 是 1、不強制結束;兩次刪都成功;另案印原因、照單份跑 | 本計劃〈用詞〉監看執行緒、看過停止;設計審 r4 B2 |
++| S37 | 第 2 份異常、分到 5 行、帳上新增那幾行判定 3 筆(其中一行兩筆)與 1 筆 invalid;另案偏移大於帳長 | 沒跑數 = 5 − 2 = 3;另案 5、印原因 | 本計劃〈範圍〉6 |
++| S38 | 子程序準備階段的 Gradle 呼叫在跑時刪 RUN | 2 秒內那支程序被收、不跑配方、interrupted 為真的 run | 設計審 r4 C2、R1 |
++| S39 | 主程序被 SIGKILL | 每份 2 秒內由 getppid 停下、各一筆 interrupted 為真的 run、無殘留工作樹 | 設計審 r4 C3、W2、R3;GitHub Actions 取消文件 |
++| S40 | 刪 RUN;另案刪整個暫存資料夾;主程序沒收到訊號 | 每份 2 秒內停在配方之間、interrupted 為真的 run;主程序照常等、rc 2 | 本計劃〈用詞〉RUN 標記 |
++
++## 回退
++
++- 先關不還原:專案設定拿掉 `choice_kill` 區塊或把 `parallel` 改成 1,行為回到單份(S13 守)。這個設定在消費專案、不在本 repo,改它不動本 repo 的代碼審留痕。
++- 還原程式:功能壓成一個提交,單一提交還原即可。`shard`、`batch` 是新欄位,還原後的讀者不認得就忽略;`gov --stats` 的批次合成跟著還原,已寫進帳的平行 run 會逐筆各算:呼叫次數偏多,同批的耗時、`exhausted_n`(只剩最後一份的值)、`changed` 中位數(重複計)、`cov_*` 也各算各的——統計會失真,但帳本身不會壞、不會讓任何指令出錯。
++- 合約測試閘那段抽出共用等待函式若出問題,可以單獨還原那一段(S11 是它的守衛),choice-kill 的平行要跟著關。
++- `_gate_event` 單次寫出(〈範圍〉9)可以單獨還原回文字模式寫;帳的格式不變。差別只在 Windows:原本文字模式會把 `\n` 寫成 `\r\n`,改成位元組寫之後是 `\n`;Windows 上新舊混寫的帳會混用兩種換行(讀側逐行讀、兩種都認得),`_jsonl_append_line_verified` 本來就是位元組寫。
++
++## 天花板
++
++- 加速上限受最慢那一份與前置 93 秒限制;份數上限受每份 CPU 峰值限制,這台是 2;2 份開頭同時編譯時會略超過整機核數。
++- 每份估計(5 核)與預期表都來自一個專案、12 個壞法的單份量測,沒有實跑過平行;4874MB 是整機所有 Java 程序的合計,每份用量沒有單獨量過,記憶體與磁碟都沒進份數公式。S14 是第一次實量。
++- **不做比單份更強的收尾保證**:子程序被 SIGKILL 或當掉時,它開的測試程序沒有上界(逾時由子程序自己計時,子程序死了就沒人計)、工作樹等一天後的清殘骸;跟單份 lumos 被 SIGKILL 時相同,只是同時開 N 份時殘留最多是 N 倍。
++- **主程序被強制離開時**(第二個訊號),子程序那時印的留下工作樹路徑可能來不及被轉印;主程序離開前印一行「子程序留下的工作樹可用 `git worktree list` 找 `lumos-kill-*`」代替。
++- **只對主程序送了兩次訊號時**,子程序沒收到任何訊號,不會強制結束:第一次時監看執行緒已讓它開始停,它跑完手上那條配方(最多一條逐支配方的逾時上限)才停;主程序那時已經離開,子程序之後印字會因管線斷掉丟例外,結果檔可能來不及寫(run 那筆在印字之前寫,寫得進帳)。
++- **喊停到子程序察覺最多晚 1 秒**(監看執行緒的間隔)。
++- 同時跑能不能保證判定跟單份相同,取決於專案測試會不會共用外部資源;工具不檢查這件事。**假判定在帳上讀不出來**(帳上沒有欄位把平行判定跟單份重跑配對),最危險的方向——干擾讓測試紅、壞法被誤判殺掉——也不會被任何機制自動重跑;只靠 S14 與 REVISIT 的逐筆比對守,所以不放進 RETIRE-IF。沒有單份基準的專案只能抽 10 個,只抓得到高比例的干擾。
++- **RETIRE-IF 那一行只是粗篩**:比的是不同壞法、不同時間的兩組中位數;打開平行後新的單份紀錄只會來自份數退回 1 的情況,「單份最近 10 筆」可能停在打開前的舊紀錄。觸發後要先照 S14 在同一批壞法上逐筆比對,才決定撤不撤。
++- 多份同時寫治理帳不交錯:POSIX 對一般檔的附加寫沒有正式的原子保證,PIPE_BUF 的保證只適用管線;Linux 上實務上常成立(nullprogram);FreeBSD 郵件串說 O_APPEND 只保證從檔尾寫、擋不住兩個寫者交錯;macOS 沒查到文件。所以這是實測撐的、不是規格撐的:S19 在本機驗,換平台或換檔案系統(網路磁碟)要重驗。
++- 抽查每份各抽 a 行加 1 行條款行,整批最多抽 N 倍;每支抽到的行要跑全部守的測試,N 份時抽查的額外耗時也最多 N 倍。**抽查判錯只影響當份**:同批別份照依覆蓋選的子集跑,判錯的消息要到下一次呼叫才全面生效;方向是多報存活(少跑測試的那份可能把該殺掉的判成存活),不會多報殺掉。
++
++REVISIT:2027-02-28 照 S14 在實驗專案量到的數字改 `share_cpus` 的預設值,依量到的每份記憶體與磁碟用量決定要不要把它們加回份數公式,並把〈為什麼〉的預期表改成實測值;各份秒數差超過三成就評估依上次判法加權分配;把那一批平行判定逐筆對同一批的單份帳(殺掉它的測試與判法),有任何一筆不同就把專案設定改回 1
++
++## 前一版發現的處置
++
++上一版是拆開前的合併版快照(同一程序多執行緒、共用基準表、`--jobs`);卷證在 `governance/review-reports/選擇點變異加速/`。代號是第一輪各席的發現編號:rs=資源席、i=整合席、a=架構對齊席、b=邊界席、c=正確性席、rb=回滾席,原文在同資料夾的 `r1-<席>-sonnet.md`,收貨分組在 `r1-intake.md`。
++
++- rs1:主程序沒有判定迴圈,只轉印與等待;主程序出錯時刪 `RUN`、等各份由監看執行緒停在配方之間再往外丟,每份的測試程序群組與工作樹由那份自己的現行收尾收;等待本身又出錯才用 `_BtProcs.reap`(S10)。
++- rs2:不再適用——工作樹建不起來時那份照現行記「跑不出結果」、rc 2,本來就不是「那份當掉」;其他份照跑(S10)。
++- rs3:不再適用——沒有「先等第一份量好基準」;各份同時開跑、各量各的,中斷時各份照自己收到的訊號或監看執行緒處理。
++- rs6:不再適用——不再比對登記中的路徑;choice-kill 開樹時現行的清殘骸只清超過一天的,同時開的兄弟份那時只建了幾秒。
++- rs7:主程序不判定;每份的讀取執行緒讀到檔尾才結束、主程序等全部讀取執行緒結束才印合計,最後一行不會漏(S6)。
++- rs8:記憶體與磁碟先不進份數公式(每份用量沒單獨量過),份數只看 CPU;份數 ≥ 2 時印記憶體提醒,S14 量到再決定加回(REVISIT)。
++- i6:不再適用——每份自己量基準,基準含那份的冷編譯,逾時照現行「基準 × 5、至少 20 秒」。
++- i8:改用 `_BtProcs` 開子程序並在等待出錯時收;每份裡的測試程序照舊登記在那份自己的 `_KILL_RUN_LIVE`,中斷時由那份自己收。
++- i9:份數上限寫成純函式,測試直接給核數(S2);整合測試換掉讀資源那支、固定回 10 核,真開 2 份(S4);每份估計只收正整數,其他照預設並提醒(S1)。
++- i12:不再適用——沒有共用基準表;各份的基準輸出遮的是各份自己的工作樹路徑。
++- a3:旋鈕改成 `.lumos/config.json` 的 `choice_kill.parallel`,跟 `bound_tests.parallel` 同一支解析、同一個範圍(2–16)、同一個不合法處理(當 1、提醒一行);不再有 `--jobs` 與環境變數旋鈕(S1)。
++- a4:子程序登記用 `_BtProcs`;等待用從合約測試閘抽出的同一支(daemon 工作執行緒、主流程逐條等 0.1 秒、出錯不再派新的);主程序自己出錯時刪 `RUN`、各份停在配方之間,等於「不再派新的壞法」(S10、S11)。跟它不同的兩點:①分配是一次切好、不是邊跑邊取——`cmd_guard_kill` 的配方清單開跑就定,邊跑邊取等於每取一個開一棵新樹(既有否決),理由寫在〈不做〉;②某份異常結束時其他份照常跑完(各份的帳互不相依,某份異常不影響別份的判定;協調者 r3 裁定)。
++- b1:份數至少 1(1 就是現行單份路徑),壞法 1 個也只開 1 份;Windows 與讀不到核數一律 1 份並印原因(S2)。
++- b2:不再適用——沒有共用基準表;合併基準在每份自己的 `_KillMerge` 裡照現行以平台為鍵。
++- b8:不再適用——每份的逾時都照自己的基準,只剩一種說法。
++- b10:不再適用——每份就是現行 choice-kill;全部沒有配方的壞法在 `_ChoiceKillRun.run` 直接判、不呼叫 `cmd_guard_kill`,不會印擋下回 2。
++- c8:每份照現行:決定性的列當場記帳;那份正常結束時照現行補記缺結果;那份異常結束時已記的留著、沒判完的不補(跟現在單份被殺一樣,S9)。
++- rb6:同 c8 的處置,S9 兩案都驗。
++- rb7:不再適用——沒有「基準量好了」的旗號,各份不互等。
++- 主程序只刪 `RUN`、不送訊號也不收群組,第二輪 C5「被主程序自己收掉、沒收到 TERM 的份被當成異常」這類情形自然消失。
++
++## 實作紀錄
++
++實作時發現計劃跟程式實際行為對不上的地方與處理(2026-12-03;條款與預期值表未改):
++
++1. 選擇點掃描自己會把 SIGTERM 換成「直接結束、rc 3」的處理器,掃完再設回預設;子程序在掃描中或掃描後收到 SIGTERM 會不記 run 就結束。處理:子程序模式先佔住那份登記(`_choice_shard_hold_lint_reg`),掃描不換處理器;單份路徑不變。[test:t_choice_kill_shard_early_signal]
++2. 主程序先死(強制離開或 SIGKILL)後,子程序收尾時任何印字都會因管線斷掉丟例外,run 那筆來不及寫。處理:子程序模式把標準輸出與錯誤包成「管線斷了就靜默」(`_ChoiceShardSafeOut`)。[test:t_choice_kill_parallel_parent_killed]
++3. `_ledger_write_once` 多一個選用參數 `opener`:本機帳傳 `_regular_own_fd` 保住擋捷徑、管線與別人的檔的既有檢查;版控帳照舊。
++4. 子程序也沿用 `--no-infect`(計劃寫的時候感染觀測還沒合進主線,沿用清單沒列)。
++5. 合約測試閘的共用等待把「開執行緒」也包進 try,開到一半出錯先收尾再往外丟;正常路徑不變。
++6. 暫存資料夾改在主程序最外層 finally 刪(合計前還要讀結果檔);正常結束與出錯都刪,強制結束不刪,跟計劃一致。
++7. S34 的 SIGINT 在行程內測試前先把處理器設回預設再送;S6「範圍含被截掉的存活行」造不出同時成立的情境,只驗帶過去的存活行恰好出現一次。
++8. 新增告警:說明文字的數學減號改一般連字號、清單串接改展開寫法;七個函式複雜度超過門檻,照 repo 慣例逐條附理由放行。
++
++## 審計修正紀錄
+ 
+-REVISIT:2027-02-28 看 [[Projects/選擇點變異加速_計劃]] 是否已上線;合併上線並量到上面的數字後,決定要不要做平行;要做就照第一輪發現重寫這份,不做就改 status 並寫理由
++- r1(2026-12-03):設計審第一輪 6 席共 30 條、blocking 11;改了抽查(每份各帶原本的 `--cov-audit`)、結尾重掃(`only=None`、靜音、整數回傳不改 rc)、停止流程(段數冪等、就緒標記、停止中旗標、第二段等 EOF 與結束、現場清單收孤兒)、暫存資料夾收尾、治理帳統計先合成同批、治理帳整行一次 `os.write`、RETIRE-IF 拿掉讀不到的假判定條件、份數讀數(截斷後壞法數、`process_cpu_count`、cgroup)、結果檔讀得懂的定義、相容與輸出、絕對截止時間與子程序旗標;卷證 `governance/review-reports/選擇點變異平行/`。
++- r2(2026-12-03):設計審第二輪 6 席共 28 條、blocking 8;**停止流程換形狀**——連兩輪 major(本輪 C1、C2、C3、R1、A3)後,子程序改成不開新 session、留在主程序的程序群組,終端 Ctrl-C 直接到每一份、照單份現行處理,主程序只照次數轉送外部 SIGTERM;整塊拿掉就緒標記、`.live` 現場清單、已送段數與 `send(份, 段)`、`_BtProcs` 停止中旗標、第二段等 EOF、第三段收樹、`on_force`、`_CHOICE_SHARD_TERM_WAIT`、`_CHOICE_SHARD_FORCE_WAIT`。因換形狀而撤的條款:S23(現場清單)、S24(第二段等 EOF)、S29(就緒標記)、S31(popen 中補送);照新形狀改寫的條款:S7、S8、S9、S10(另新增 S32 收過訊號不開、S33 淨秒數那行)。其餘:五個版控帳寫入器共用單次寫出並照舊權限、清舊直接呼叫 `_isolated_worktree_sweep`、時限太長不開平行、S14 改逐筆比對與 70% 通過線、1.15 標無依據、記憶體與磁碟拿出公式(撤 S25 的磁碟案與 `_CHOICE_SHARD_DISK_MB`)、CPU 另讀 cgroup `cpu.max`、分疊後驗 `--only` 解析回原樣、子程序模式三個環境變數都要讀得懂、時限改用 monotonic 剩下秒數、各結束路徑的最壞等待表、異常那份的沒跑數、子程序不重印兩種警告、重掃靜音蓋到「擋下:」、轉印以位元組解碼、同批合成函式點名並處理壞型別。
++- r3(2026-12-03):設計審第三輪 6 席共 32 條、blocking 19;**再換停止形狀:冪等停止檔**——停止流程連三輪 major(本輪 21 條,含三席實跑確認 `pthread_sigmask` 擋不住主執行緒的 Python 訊號處理器),主程序最外層就設延後模式、收到任何中斷訊號只建停止檔、完全不轉送訊號,子程序在每個配方之間(含第一個之前)看停止檔;拿掉轉送計數 e、a、d 與目標段、`on_each`、`pthread_sigmask`、某份異常代送(其他份照常跑完)、每圈檢查;主程序出錯改成建停止檔、所有轉印執行緒印字出錯都改丟棄式讀到 EOF;強制離開時印 `git worktree list` 那句。因換形狀而撤的:結尾重掃連帶 `quiet` 參數與 S18、S21;照新形狀改寫的:S7、S8、S9、S10、S32、S34;新增 S35(只對主程序喊停)、S36(停止檔冪等)、S37(異常那份的沒跑數)。其餘:寫帳清單拿掉 `_drift_ledger_append`、共用函式從 `_local_ledger_append` 抽出、S19 改配對 `_gate_event` 與 `_codeloop_gov_append`;淨秒數只取合格列並附樣本數;讀入層先丟壞型別;`unrun` 只數判定事件、依行去重、夾 0、偏移失效退回全部;cgroup 缺檔往上找祖先、內容壞掉算 1 份;記憶體提醒讀 `memory.max`;平行門檻改一天減一小時;CS61 連結換 2022 版、Bash 手冊寫明限定條件。編排者依使用者 2026-12-03「無人值守,你接手吧」破例開 r4(加世界鏡頭席)。卷證 `governance/review-reports/選擇點變異平行/r3-intake.md`。
++- r4(2026-12-03):設計審第四輪 7 席(含世界鏡頭席)共 31 條、blocking 15;停止檔形狀不變,**接線統一走 `_on_first`**——極性反過來改成 `RUN` 執行中標記(刪掉=喊停,建不起來就照單份),子程序模式開監看執行緒每秒看 `RUN` 與 `getppid`,任一成立就叫跟第一個訊號相同的 `_on_first`(準備階段與合併快篩當場收)並設看過停止旗標,`interrupted = bool(st.got) or 看過停止`、不算進強制結束次數;主程序 2 秒同號去抖(`timeout` 會直接加群組各送一次)、確定份數 ≥ 2 並建好 `RUN` 之後才進延後模式、份數 1 完全走現行路徑、平行時才改 `force_msg`;**寫帳縮範圍**到只改 `_gate_event` 的版控分支(其他寫入器另案),共用函式 `_ledger_write_once` 收已編好的位元組、回 `(ok, 原因)`,〈回退〉補 Windows 換行差異。其餘:子程序存活清單縮到 `--only` 的行、主程序補不在任何一份的行、每個存活行恰好一次;有存活提示與中斷說明抽共用、主程序印一次;回傳碼抽成 `_choice_kill_rc` 純函式;`interrupted` 進 `_gov_row` 白名單、批次取任一為真、沒有 `batch` 列整行不印、RETIRE-IF 寫明只是粗篩;解析成 1 時只不印資源相關的行;cgroup 自己那層目錄不在退到掛載點;註明 `PYTHON_CPU_COUNT` 覆蓋;記憶體提醒只讀實體記憶體;孤兒測試程序照實寫成無上界;依據來源改寫 parallel_tests、Dynamo(換架構頁)、Infera、CS61(換回 2024 版)並補 `timeout.c`、GitHub Actions 取消、OpenJDK 郵件串。新增 S38(準備階段被喊停)、S39(主程序被 SIGKILL)、S40(`RUN` 或資料夾被刪)。卷證 `governance/review-reports/選擇點變異平行/r4-intake.md`。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+index b9605303c..5f83f68fd 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
++++ b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+@@ -2,7 +2,7 @@
+ type: system
+ status: done
+ created: 2026-08-22
+-updated: 2026-11-16
++updated: 2026-12-03
+ about_code_stamp: batch-2026-08-23/2026-08-23/5461ed371d06
+ self_audit: sonnet/2026-08-30
+ responsibility: 負責推送前與 CI 跑哪些測試:合約測試閘(綁了 [test:] 的測試當場跑)、推送前掛鉤的閘順序與一次列出全部擋下原因、CI 的範圍判定與測試要的外部工具安裝;不負責各道閘自己的判定(歸各閘的家)
+@@ -62,6 +62,7 @@ summary: |-
+   REVISIT:2026-12-15 依各份實測耗時重新平衡全套分片(目前第 2 份約 28 分、第 15 份約 15 分),平衡後把 shards 的 timeout-minutes 調回 30
+   WHY:推送前掛鉤先 grep lumos 裡 spec-gate 專屬的 sg_push_remote、sg_pushed_ref 兩個 dest 字樣,認得才給 spec-gate --push-check 帶 --push-remote/--pushed-ref(同 pitfalls 那行的 pf_pushed_ref 探針);舊版 lumos 不帶,免得 argparse 拒絕讓整道規格閘沒跑。選擇點那一道擋下的原因在 push-check 印 light 分級之前併入,有選擇點沒處置就不會印 light、掛鉤不會誤降測試範圍 [出處:[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 4 接線;論文〈Practical Mutation Testing at Scale〉2.3 https://arxiv.org/pdf/2102.11378] [因:掛鉤與 scripts/lumos 分開複製,版本會錯開] [test:t_spec_gate_push_choice_range]
+   REVISIT:2026-12-15 文件子集現在挑進 t_slim_gate 這類重測試(上面 KEY 寫「不含 t_ci_wait/t_slim_gate」,2026-11-15 主線 CI 實際跑到),查子集挑法是不是放寬了、要不要收回
++  WHY:平行旋鈕的解析與同時跑的等待各抽一支共用:_parallel_knob(repo_root, block) 收區塊名(bound_tests 與 choice_kill 同一個 2–16 規則、提醒字面照區塊名組、去重鍵帶區塊名),_bound_tests_parallel(repo_root) 單參數入口照留;_bt_run_workers(工作清單, 工作者數, 做一件事, 出錯收尾) 是原本 _run_bound_tests 裡那段 daemon 工作執行緒取工作、逐條等 0.1 秒、出錯不再派新的,合約測試閘傳原本的 _settle_and_reap、choice-kill 平行傳刪 RUN 加等各份結束 [出處:[[Projects/選擇點變異平行_計劃]] 範圍 1、4] [因:計劃要求旋鈕與等待照合約測試閘那一套、不另寫第二份] [不選:choice-kill 另寫一套等待與解析] [代價:開執行緒那段也包進 try,開到一半出錯同樣先收尾再往外丟(合約測試閘多這一點保護)] [test:t_bound_tests_parallel_matches_sequential] [test:t_bound_tests_parallel_error_stops_fast] [test:t_choice_kill_parallel_config_values]
+ verified_by:
+   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
+   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
+diff --git a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+index be6f15045..b6730700f 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
++++ b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+@@ -87,6 +87,7 @@ summary: |-
+   WHY:感染觀測幾支函式照複雜度上限拆成有名字的小步驟、行為不變:_InfectPrep 的 _apply 拆出 _compile_why(一次編譯的結果對應原因)與 _solo(依錯誤行列嫌疑、逐個單獨確認),_batches 拆出 _batch_gate(unsure、呼叫次數、時窗三道)與 _present(重讀觀測字樣),_call 拆出 _call_gate(開跑前的上限、清結果資料夾、截空觀測檔);_ChoiceKillRun._infect_run 拆出 _infect_eligible、_infect_req、_infect_guard;choice-kill 收尾的觀測呼叫點拆成 _choice_kill_infect;gov 計數拆出 _gov_choice_count_killed [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 實作後 lint-new 的 C901] [因:新增告警閘不放行新的複雜度超標,用拆函式而不是放行] [test:t_choice_infect_compile_drop]
+   PITFALL:套觀測式那一次因時窗餘額不到 60 秒沒跑時,存活原本被記成「平台組沒進準備」 [出處:代碼審 code-選擇點存活分得開的輸入 r1 資源 R1、通才 G2] [根因:apply_compile 沒跑回 (None, {}, …),_apply 先看空的 ranges 就回傳、沒回報,落到 _infect_run 結尾的補記] [修法:每次 apply_compile 回來先判 None、還沒定案的記時間不夠] [test:t_choice_infect_apply_out_of_time]
+   PITFALL:感染觀測與合批編譯讀寫目標檔時若保留原換行(newline=""),CRLF 檔上以 \n 相接的多行身分 old 會對不上、被記成跟其他觀測重疊;單獨 \r(舊 Mac 換行)的檔照文字模式讀會被轉成 \n、而身分 old 仍帶 \r,屬已知不支援、記套不上 [出處:代碼審 code-選擇點存活分得開的輸入 r1 邊界 B1(誤判)、r2 正確性 C1 與邊界 B1、B2、r3 測試合約 T1 T5] [根因:_kt_sit_read_many 只把 \r\n 正規化成 \n 再算身分,目標檔要用同樣的文字模式讀才對得上] [修法:_KillCompileCore 讀寫、還原與 _choice_file_text 照 _kill_merge_apply 用文字模式] [test:t_choice_infect_crlf_apply]
++  WHY:_situation_rule_signals 多一個選用參數 debounce(秒,預設 0 行為不變):給了時跟上一個記下的訊號同號、在 debounce 秒內(monotonic)到的不記進 st.got、不叫回呼;choice-kill 平行的主程序給 2.0 [出處:[[Projects/選擇點變異平行_計劃]] 範圍 5;GNU coreutils timeout.c] [因:timeout 到期先送被監看的程序再送整個群組,主程序幾毫秒內收到兩個同號 SIGTERM,不該當成使用者再按一次而強制離開] [不選:主程序一律忽略第二個訊號(使用者真的再按一次時要能強制離開)] [代價:2 秒內真的連按兩次同一個訊號只算一次] [test:t_choice_kill_parallel_interrupt]
+ related:
+   - "[[Projects/guard殺傷力驗證_計劃]]"
+   - "[[Systems/check-t-sentinel]]"
+@@ -120,6 +121,7 @@ verified_by:
+   - "[[Verification/2026-11-15_改動選擇點真實Android端到端驗收]]"
+   - "[[Verification/2026-11-26_選擇點變異加速第四段實驗專案實測]]"
+   - "[[Verification/選擇點感染觀測式Kotlin實跑_2026-12-03]]"
++  - "[[Verification/2026-12-03_選擇點平行前置量測]]"
+ about_code:
+   - scripts/lumos
+ ---
+diff --git a/docs/lumos-toolchain-knowledge/Systems/reversibility-governance-ledger.md b/docs/lumos-toolchain-knowledge/Systems/reversibility-governance-ledger.md
+index 29cd900a1..2d7079690 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/reversibility-governance-ledger.md
++++ b/docs/lumos-toolchain-knowledge/Systems/reversibility-governance-ledger.md
+@@ -2,7 +2,7 @@
+ type: system
+ status: done
+ created: 2026-06-26
+-updated: 2026-11-15
++updated: 2026-12-03
+ self_audit: sonnet/2026-08-21
+ about_code_stamp: batch-2026-08-23/2026-08-23/c7db662e286f
+ tags:
+@@ -54,6 +54,7 @@ summary: |-
+   WHY:預期值表簽核寫 signoff 閘 kind expected-signed(plan、table_sha、row_count、origin=human|ai、who、token),推送前沒簽寫 spec-gate 閘 kind expected-unsigned(hard);gov --stats 的「預期值表簽核:人 N 次、AI M 次」讀前者、「因為沒簽被擋」讀後者;plan、table_sha、origin 進欄位型別表 [出處:[[Projects/高風險測試證據加嚴_計劃]] 做法 4、5、d10] [因:不設金鑰、不防代簽,人抽離多少只能從統計看] [test:t_push_check_expected_ai_signed]
+   WHY:post-commit 開頭先把 PATH 濾成只剩絕對項、找 python 只認絕對路徑,寫跳過帳的那支 python 不會是 repo 根的同名檔 [出處:governance/review-reports/code-android寫法回合結束檢查/r6-資安-sonnet.md F1] [因:信任邊界見 [[Systems/hook信任邊界]]] [test:t_r6sh_path_attack]
+   PITFALL:新功能把欄位登記進 _GOV_FIELD_TYPES 時,另一本帳有同名但不同型的欄位,那本帳每一行都被整行跳過、gov 靜默少算 [出處:2026-11-14 主線 CI t_ci_status_and_gov 紅(改動選擇點把 run_id 登記成字串,CI 回流帳的 run_id 是整數)] [根因:七本帳共用一張型別表,新增欄位時沒對各帳逐欄核對] [修法:run_id 收字串、整數與 null(ci-wait 等不到 run 時寫 null,代碼審 code-選擇點CI紅燈 r1 c1);新增欄位前除了把各帳逐行跑過新舊兩版型別表,還要核對各帳寫端會寫的值] [test:t_ci_status_and_gov]
++  WHY:_gate_event 的版控分支改成整行(含補的換行)先編成位元組、交 _ledger_write_once(path, data, flags, mode=0o666, opener=None)用一次 os.write 以 O_WRONLY|O_APPEND|O_CREAT 附加並核對寫入長度,短寫、開檔或寫入例外都回 (False, 原因) 不往外丟;本機帳 _local_ledger_append 也走它(opener 給 _regular_own_fd,照舊擋捷徑、管線與別人的檔) [出處:[[Projects/選擇點變異平行_計劃]] 範圍 9] [因:choice-kill 平行時多個子程序同時追加同一份帳,文字模式的緩衝層可能把一行拆成幾次 write;一次 write 加 O_APPEND 讓每行從當下檔尾整行寫出(本機 3 程序各 300 行含 9000 位元組的行實測不交錯)] [不選:其他寫入器(_append_governance_log、_codeloop_gov_log、_codeloop_gov_append、_drift_ledger_append)一起改——不在平行的路徑上,另案] [代價:Windows 上新舊混寫的帳換行會混用 \r\n 與 \n(讀側兩種都認得)] [test:t_gate_event_concurrent_append] [test:t_choice_kill_parallel_ledger_short_write]
+ decisions:
+   - content: 可逆性走自己的平行函式 extract_reversibility,完全不碰 extract_contracts 管線
+     id: d1
+diff --git a/docs/lumos-toolchain-knowledge/Systems/規格閘.md b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+index 1a69bc927..64f7ab132 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/規格閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+@@ -153,6 +153,8 @@ summary: |-
+   WHY:選擇點存活多兩種給處置的人看的事實:①「怎麼殺掉它」每類一句(規則包 CHOICE_KILL_HINTS),ROR 而且恰好一邊是十進位整數字面值時,照原式左右位置代入原運算子與壞版實算出第一個分得開的值當建議輸入(超出型別範圍的不給);②觀測那一行,依那一行最新一筆 infect 事件(new_sha 與 tests_sha 要等於現在算的,對不上印觀測過期,沒有事件印還沒觀測與 --only 補法);infected、unreached 時提示換句、不給建議輸入;第 4 層建議等價時觀測行另加對應那一句。印在 choice-points、choice-kill 判成存活那兩處(不帶觀測)、存活與分類清單、判讀材料(材料不帶補法與重跑指令,只放事實);推送閘存活示例維持一行一例。行的順序:存活 → 為什麼 → 怎麼殺掉它 → 觀測 → 範圍項 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 1、3] [因:第 4 層只要一句理由,AI 容易把真缺口說成等價,改附機械觀測事實給放行的人] [不選:要判讀寫「分得開的輸入」或「為什麼等價」的文字欄位(無法驗證)] [test:t_choice_infect_hint_lines]
+   PITFALL:choice-points 存活底下的觀測那一行帶「choice-kill --only <檔>:<行> 補」,測試用「行裡有檔名」挑存活行會多挑到它 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 實作時 t_choice_kill_merge_rollback_lines 翻紅] [根因:觀測行與存活行都含檔名] [修法:挑存活行用兩格縮排加檔名開頭] [test:t_choice_kill_merge_rollback_lines]
+   PITFALL:判讀材料(choice-layer --template --redo 或待複核的行)把第 4 層建議等價旁那句放行提示一起給了盲判代理 [出處:代碼審 code-選擇點存活分得開的輸入 r1 正確性 C1、通才 G1] [根因:材料路徑也把已記的判讀狀態傳給 _choice_infect_line] [修法:cmd=False 一律不接第 4 層那句;觀測過期另認不明標記(_CHOICE_TESTS_UNKNOWN)] [test:t_choice_infect_layer_redo_no_l4]
++  WHY:choice-kill 平行時每一份是一個子程序,跑的就是帶 --only 的現行 choice-kill(_choice_shard_parent 挑行、輪流分疊、開子程序、加 [k/N] 前綴轉印、補印子程序看不到的不唯一、帶過去、截掉三種行,用同一支 _choice_kill_rc 合成整次回傳碼);預設關,專案 .lumos/config.json 寫 choice_kill.parallel(2–16)才開,份數再受截斷後的壞法數與可用核數 ÷ choice_kill.share_cpus(預設 5)限制,環境帶 LUMOS_CHOICE_SHARD 的一律不再往下開 [出處:[[Projects/選擇點變異平行_計劃]] 設計審 r1–r4;[[Verification/2026-12-03_選擇點平行前置量測]]] [因:同一程序多執行緒的上一版 19 條發現有 12 條出在共用狀態;子程序走已上線的單份路徑,共用的只剩治理帳追加與覆蓋續跑快取] [不選:同一程序多執行緒;共用基準表(基準加合併基準只 59 秒);動態工作佇列] [代價:前置檢查與基準每份各做一次;同批多筆 run 由 gov --stats 的 _gov_choice_merge_batches 依 batch 合成] [test:t_choice_kill_parallel_matches_single] [test:t_choice_kill_parallel_default_off]
++  WHY:choice-kill 平行的停止用 RUN 標記:主程序開子程序前在 lumos-ckshard- 暫存資料夾建 RUN、收到第一個訊號只刪它(不轉送任何訊號,同號訊號 2 秒內去抖),子程序模式的監看執行緒每秒看 RUN 在不在與 getppid 有沒有變,任一成立就叫跟第一個訊號相同的 _ChoiceKillRun._on_first(準備階段與合併快篩當場收)並設看過停止;終端 Ctrl-C 直接到每一份、照單份規則 [出處:[[Projects/選擇點變異平行_計劃]] 設計審 r3、r4 停止流程兩組] [因:照次數轉送與主程序多段停止連三輪被審出 major——主程序分不出訊號是群組送的還是只送它;刪檔不需要磁碟空間、資料夾整個被刪也算停,getppid 變了是 POSIX 通用的父程序死了判法] [不選:照次數轉送;停止檔只在配方之間看] [代價:每份多一條每秒醒一次的執行緒,喊停到察覺最多晚 1 秒] [test:t_choice_kill_parallel_stop_file_only_parent] [test:t_choice_kill_parallel_interrupt] [test:t_choice_kill_parallel_parent_killed]
+ related:
+   - "[[Projects/規格閘不把不做節的詞算進風險_計劃]]"
+ verified_by:
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-03_選擇點平行前置量測.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-03_選擇點平行前置量測.md
+new file mode 100644
+index 000000000..1a9ec7d08
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-03_選擇點平行前置量測.md
+@@ -0,0 +1,35 @@
++---
++type: verification
++status: pass
++date: 2026-12-03
++valid_under: 實驗專案批 4b、單份 choice-kill、10 核 32GB 機器
++revalidate_when: Gradle、測試設定或機器規格改變,或平行設計要定預設份數之前
++tags:
++  - type/verification
++  - status/pass
++  - scope/guards-gates
++plan_refs:
++  - "[[Projects/選擇點變異平行_計劃]]"
++---
++# 2026-12-03_選擇點平行前置量測
++
++## 結果
++
++量的是 [[Projects/選擇點變異平行_計劃]]〈重新設計前要先有的數字〉那兩項,外加順手量的整次分段耗時。
++
++- 機器:10 核、32GB 記憶體(`sysctl hw.ncpu hw.memsize`)。
++- 單份 choice-kill(實驗專案批 4b、12 個壞法、全部殺掉,485 秒;一個壞法約 40 秒):
++  - Java 行程(Gradle 背景程序、Kotlin 編譯程序、測試行程)合計記憶體峰值 4874 MB;CPU 平均 105%(約 1 核)、峰值 458%。
++  - 整機 CPU 閒置平均 65%、最低 31%(`top -l 1` 每 5 秒一次,87 筆)。
++- 同日整批量測(批 4b、99 個壞法,4574 秒):量基準加合併基準 59 秒、覆蓋 34 秒,其餘約 74 分鐘在壞法本身;13 個走合併快篩、86 個走逐支流程(殺掉的壞法多半退回逐支)。
++
++## 怎麼量的
++
++量測腳本放在對話暫存區:在實驗專案的共用物件複本切到批 4b 終點、清掉選擇點處置並提交,用最新主線版 lumos 跑 `choice-kill --diff ff9c96a..HEAD --max-mutants 12`;期間每 5 秒用 `ps -axo rss,%cpu,command` 加總所有命令列含 java 的行程,另取 `top -l 1` 的整機閒置率。
++
++## 天花板
++
++- Java 行程合計含整台機器上所有 Java(同時開著的別的 Gradle 或 IDE 也算進去),記憶體峰值可能偏高;整機閒置率也受同時在跑的別的工作影響。
++- 只量一個專案、12 個壞法;單份 CPU 平均約 1 核,推算開 3 到 4 份平行可行,但沒有實跑平行驗證。
++
++REVISIT:2027-02-28 跟平行計劃那條回頭條件同一天:平行重新設計時用這份數字定預設份數與記憶體上限;到時若改了 Gradle 或測試設定,重量一次

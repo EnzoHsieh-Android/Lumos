@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-11-15
+updated: 2026-12-03
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/c7db662e286f
 tags:
@@ -22,7 +22,7 @@ verified_by:
   - "[[Verification/2026-10-06_修正關卡前置檢查主線CI]]"
   - "[[Verification/測試品質分支第二輪修復驗證]]"
 summary: |-
-  PITFALL:治理帳檔尾缺換行(磁碟滿寫一半、編輯器刪掉檔尾換行)時,下一筆追加會黏在半行後面,讀側把黏壞的整行當壞行丟掉——寫的一方回成功、事件卻等於沒記 [出處:2026-10-06 代碼審 code-審查跑滿回顧 r1 併發席實跑:人裁紀錄黏行後三個擋點全部失效] [根因:追加前不看檔尾] [修法:`_gate_event`、`_append_governance_log` 與 `_drift_ledger_append` 追加前都呼叫同一支 `_ledger_tail_needs_newline`(安全開檔讀檔尾),檔非空且最後不是換行就先補一個;帳尾檢查跟隨捷徑(版控帳寫入器跟隨捷徑追加,要看同一個檔;r3 合約、邊界席),讀最後一個位元組用 os.lseek + os.read(os.pread 只有 Unix 有,r3 邊界席);`_append_governance_log` 遇到不能編碼的字串不丟堆疊(r3 正確性、邊界席),而且逐筆組、只略過不能編碼的那筆,同一批其他事件照寫,略過與寫不進去都在 stderr 講一句(r4 邊界席:原本整批組成一個字串,一筆壞就整批靜默丟光);code-loop 的 `_codeloop_gov_log`、`_codeloop_dispositions_gov_log` 沒接帳尾檢查與編碼例外;審查帳寫入器 `_jsonl_append_verified` 2026-10-15 起接了帳尾檢查(編碼例外還沒接),見 [[Issues/治理帳與審查帳其他讀寫函式的硬化缺口]]] [test:t_cap_retro_gov_tail_newline] [test:t_cap_retro_r3_writers_portable] [test:t_cap_retro_r3_gov_ledger_rule] [test:t_cap_retro_r4_gov_batch_skips_bad]
+  PITFALL:治理帳檔尾缺換行(磁碟滿寫一半、編輯器刪掉檔尾換行)時,下一筆追加會黏在半行後面,讀側把黏壞的整行當壞行丟掉——寫的一方回成功、事件卻等於沒記 [出處:2026-10-06 代碼審 code-審查跑滿回顧 r1 併發席實跑:人裁紀錄黏行後三個擋點全部失效] [根因:追加前不看檔尾] [修法:`_append_governance_log` 與 `_drift_ledger_append` 追加前呼叫同一支 `_ledger_tail_needs_newline`(安全開檔讀檔尾),檔非空且最後不是換行就先補一個;`_gate_event` 2026-12-04 起改在寫入那把 flock 獨佔鎖裡判帳尾(`_ledger_write_once(heal=True)` → `_ledger_heal_locked`,判法相同,見下面平行追加那條 PITFALL);帳尾檢查跟隨捷徑(版控帳寫入器跟隨捷徑追加,要看同一個檔;r3 合約、邊界席),讀最後一個位元組用 os.lseek + os.read(os.pread 只有 Unix 有,r3 邊界席);`_append_governance_log` 遇到不能編碼的字串不丟堆疊(r3 正確性、邊界席),而且逐筆組、只略過不能編碼的那筆,同一批其他事件照寫,略過與寫不進去都在 stderr 講一句(r4 邊界席:原本整批組成一個字串,一筆壞就整批靜默丟光);code-loop 的 `_codeloop_gov_log`、`_codeloop_dispositions_gov_log` 沒接帳尾檢查與編碼例外;審查帳寫入器 `_jsonl_append_verified` 2026-10-15 起接了帳尾檢查(編碼例外還沒接),見 [[Issues/治理帳與審查帳其他讀寫函式的硬化缺口]]] [test:t_cap_retro_gov_tail_newline] [test:t_cap_retro_r3_writers_portable] [test:t_cap_retro_r3_gov_ledger_rule] [test:t_cap_retro_r4_gov_batch_skips_bad]
   PITFALL:鎖的「是不是我那一把」原本只比裝置與 inode 編號,Linux(ext4、tmpfs)刪檔後馬上建同名檔幾乎必拿到同一個 inode,別人剛換入的新鎖被認成自己的而刪掉;macOS 的 APFS 不馬上重用,所以本機綠、GitHub CI 與雲端必紅 [出處:2026-10-05 合併主線後 t_lens_spawn_failure_preserves_replacement_lock 在 CI 與雲端每次都紅] [根因:inode 編號不是唯一身份,會被重用] [修法:鎖檔第三行寫隨機識別碼,身份改成(裝置,inode,寫入內容),由 _excl_lock_is_mine 判(讀不到要回報清鎖失敗,不當成乾淨);寫到一半出錯的清理(_excl_lock_cleanup_failed)改成趁 fd 還開著比 inode 再刪、最後才關檔(開著時 inode 不會被重用,關檔後才比會把別人換入的空鎖當成自己的);釋放端在別的程序、手上沒有識別碼,照舊比第一行 PID] [test:t_lens_spawn_failure_preserves_replacement_lock] [test:t_excl_lock_creation_failure_cleans_own_file] [test:t_lens_spawn_failure_unreadable_lock_reports_cleanup_error] [同族:[[Issues/過期鎖接手可能雙持]]]
   PITFALL:度量式撤除條件在本機帳不在(新 clone、CI、被刪)時把走本機帳的閘數成零筆、誤報該撤 [出處:2026-10-04 代碼審 code-gov-ledger-split r1 正確性席實跑] [根因:暖機護欄只看版控帳最舊一筆] [修法:走本機帳的組合看本機帳的暖機起點(第二早的時間),本機帳不在就不判] [test:t_gov_split_review_r1_fixes]
   WHY:自動檢查跑出的例行觀察(通過、只提醒的 check-*、doctor-run 等,名單是 _GOV_LOCAL_PAIRS)改寫不進版控的 docs/.governance-local.jsonl,主動決定與硬擋留在版控帳 [出處:Projects/治理帳例行紀錄分流_計劃] [因:例行紀錄每次提交推送都弄髒工作目錄,CI 拿全新副本本來就讀不到] [不選:放 .git/ 底下(另一套路徑規則);整本帳不進版控(CI 要讀代碼審留痕)] [test:t_gov_split_routine_goes_local]
@@ -54,6 +54,8 @@ summary: |-
   WHY:預期值表簽核寫 signoff 閘 kind expected-signed(plan、table_sha、row_count、origin=human|ai、who、token),推送前沒簽寫 spec-gate 閘 kind expected-unsigned(hard);gov --stats 的「預期值表簽核:人 N 次、AI M 次」讀前者、「因為沒簽被擋」讀後者;plan、table_sha、origin 進欄位型別表 [出處:[[Projects/高風險測試證據加嚴_計劃]] 做法 4、5、d10] [因:不設金鑰、不防代簽,人抽離多少只能從統計看] [test:t_push_check_expected_ai_signed]
   WHY:post-commit 開頭先把 PATH 濾成只剩絕對項、找 python 只認絕對路徑,寫跳過帳的那支 python 不會是 repo 根的同名檔 [出處:governance/review-reports/code-android寫法回合結束檢查/r6-資安-sonnet.md F1] [因:信任邊界見 [[Systems/hook信任邊界]]] [test:t_r6sh_path_attack]
   PITFALL:新功能把欄位登記進 _GOV_FIELD_TYPES 時,另一本帳有同名但不同型的欄位,那本帳每一行都被整行跳過、gov 靜默少算 [出處:2026-11-14 主線 CI t_ci_status_and_gov 紅(改動選擇點把 run_id 登記成字串,CI 回流帳的 run_id 是整數)] [根因:七本帳共用一張型別表,新增欄位時沒對各帳逐欄核對] [修法:run_id 收字串、整數與 null(ci-wait 等不到 run 時寫 null,代碼審 code-選擇點CI紅燈 r1 c1);新增欄位前除了把各帳逐行跑過新舊兩版型別表,還要核對各帳寫端會寫的值] [test:t_ci_status_and_gov]
+  WHY:_gate_event 的版控分支改成整行先編成位元組、交 _ledger_write_once(heal=True)用一次 os.write 附加並核對寫入長度(heal 時開檔改讀寫、先拿 flock 獨佔鎖,鎖內判帳尾、要補的換行加在位元組前面),短寫、開檔或寫入例外都回 (False, 原因) 不往外丟;本機帳 _local_ledger_append 也走它(opener 給 _regular_own_fd,照舊擋捷徑、管線與別人的檔) [出處:[[Projects/選擇點變異平行_計劃]] 範圍 9] [因:choice-kill 平行時多個子程序同時追加同一份帳,文字模式的緩衝層可能把一行拆成幾次 write;一次 write 加 O_APPEND 讓每行從當下檔尾整行寫出(本機 3 程序各 300 行含 9000 位元組的行實測不交錯)] [不選:其他寫入器(_append_governance_log、_codeloop_gov_log、_codeloop_gov_append、_drift_ledger_append)一起改——不在平行的路徑上,另案] [代價:Windows 上新舊混寫的帳換行會混用 \r\n 與 \n(讀側兩種都認得)] [test:t_gate_event_concurrent_append] [test:t_choice_kill_parallel_ledger_short_write]
+  PITFALL:平行追加治理帳時,Linux 上帳裡多出空行(3 程序各 300 行多出 12 行空行);macOS 本機不會 [出處:2026-12-04 PR #253 CI 全套第 15–16 份 t_gate_event_concurrent_append 紅] [根因:帳尾補換行在鎖外先讀最後一個位元組,Linux 上別的程序一次寫一大行時檔長一頁頁長上去,讀到寫到一半的行就多補一個換行] [修法:_gate_event 改走 _ledger_write_once(heal=True),開檔讀寫、flock 獨佔鎖、同一個代號判帳尾再一次寫出,關檔放鎖;沒有 fcntl 的平台不拿鎖] [同族:其他鎖外判帳尾的寫入器(_append_governance_log、_codeloop_gov_log、_codeloop_gov_append、_drift_ledger_append)不在平行路徑上,沒改] [test:t_gate_event_heal_waits_for_writer]
 decisions:
   - content: 可逆性走自己的平行函式 extract_reversibility,完全不碰 extract_contracts 管線
     id: d1
