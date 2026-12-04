@@ -132124,6 +132124,31 @@ def _lnc_gov(root, gate=None):
     return [e for e in evs if gate is None or e.get("gate") == gate]
 
 
+def t_lint_new_no_config_says_nothing_machine_checked():
+    """沒宣告檢查工具時 lint-new 照舊 rc0(刻意不查,Projects/Android寫法寫完當下自動檢查_計劃 的既有決定),
+    但輸出要明講「沒有任何類別被機器檢查,派審時要在派工詞寫明」;代碼審手冊步驟 1 也要寫這種情況怎麼處理
+    (Issues/沒宣告檢查工具時新增告警閘回成功碼)。對照:檢查過且乾淨的不印這句(不能每種 rc0 都印,變成噪音)。"""
+    import re as _re
+    helper = Path(tempfile.mkdtemp(prefix="gctl-lnnc-"))
+    bad_cmd = _lng_fake_linter(helper, "fake.py", [["BAD", "R1", "不准用 BAD"]])
+    nroot, nsha, _g = _lnc_repo(helper, None, {"app.py": "a = 1\nBAD = 2\n"})
+    r = _lnc_run(nroot, "--diff", f"{nsha}..HEAD")
+    o = r.stdout + r.stderr
+    check("沒宣告:退出碼照舊 0(不改推送行為)", r.returncode == 0, f"rc={r.returncode} {o[-400:]}")
+    check("★前置★ 走的是沒宣告那條(狀態 no-config)", "狀態 no-config" in o, o[-400:])
+    check("沒宣告:明講沒有任何類別被機器檢查、派審時要在派工詞寫明",
+          "沒有任何類別被機器檢查" in o and "派工詞寫明" in o, o[-400:])
+    croot, csha, _g2 = _lnc_repo(helper, [bad_cmd], {"app.py": "a = 2\n"})
+    rc_ = _lnc_run(croot, "--diff", f"{csha}..HEAD")
+    oc = rc_.stdout + rc_.stderr
+    check("★前置★ 對照組是檢查過且乾淨(狀態 clean)", rc_.returncode == 0 and "狀態 clean" in oc, oc[-400:])
+    check("對照:檢查過且乾淨的不印「沒有任何類別被機器檢查」", "沒有任何類別被機器檢查" not in oc, oc[-400:])
+    skill = (Path(GRAPHCTL).resolve().parent.parent / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
+    step = next((ln for ln in skill.splitlines() if "派審查員前先機械查" in ln), "")
+    check("手冊步驟 1 寫了沒宣告檢查工具時怎麼處理(派工詞寫明沒有類別被機器檢查)",
+          "沒宣告" in step and _re.search(r"沒宣告[^。]*派工詞", step) is not None, step[:600])
+
+
 def t_lint_new_cli_status_codes():
     """[S1] `lumos lint-new --diff <範圍>`:狀態跟推送前閘同一支判定;擋 rc1、乾淨或刻意不查 rc0、沒檢查到 rc3;
     沒給 --diff rc2;只給一個版本 rc3 並提醒給兩端;沒裝工具 rc3 並印「沒裝 <工具>」;--repo 指到另一個 repo 判那個 repo;
