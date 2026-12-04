@@ -64142,10 +64142,38 @@ def t_update_dry_run_lists_vendored_changes():
     r = _upd_run(proj, env, "--dry-run", "--source", str(src))
     listed = set(_re.findall(r"^\s+(?:會換新|會新增):\s*(\S+)$", r.stdout, _re.M))
     r2 = _upd_run(proj, env, "--source", str(src), "--no-pull")
-    m = _re.search(r"結尾自癒:補齊 installer 漏的 \d+ 檔 → (.+)$", r2.stdout, _re.M)
-    healed = set(x.strip() for x in m.group(1).split(",")) if m else set()
+    healed = set()   # 真跑時「補齊缺的」與「換新」兩行合起來就是這次換掉的檔
+    for m in _re.finditer(r"(?:補齊缺的|換新) \d+ 支工具檔 → (.+)$", r2.stdout, _re.M):
+        healed |= set(x.strip() for x in m.group(1).split(","))
     check("③前置:預覽列出至少一支工具檔", bool(listed), r.stdout[:600])
     check("③★預覽清單 == 真跑自癒清單★", listed == healed, f"listed={sorted(listed)} healed={sorted(healed)}")
+
+
+def t_vendor_message_first_init_vs_refill():
+    """init 的工具檔訊息不能讓第一次跑的人以為安裝器壞了(Issues/init印installer漏檔讓人以為安裝出錯)。
+    輸入:①全新 git repo 跑 init(專案裡一支工具檔都沒有)②既有專案:缺一支、一支內容舊,跑 update。
+    預期:①說「裝入工具檔 N 支」,N = 來源有的工具檔數(fixture 來源裡在工具清單上的 3 支:lumos、一支 hook、紀律範本;安裝薄殼不在清單),不說漏、不說補齊;
+    ②分開說「補齊缺的 1 支」(缺的那支)與「換新 1 支」(舊的那支),不說「裝入」。判準來源:Issue〈什麼條件算修好〉。"""
+    import re as _re, subprocess as _sp
+    src, proj, home, env, _m = _upd_dry_fixture()
+    fresh = proj.parent / "fresh"
+    fresh.mkdir()
+    _sp.run(["git", "init", "-q", "."], cwd=str(fresh))
+    r = _sp.run([sys.executable, str(src / "scripts" / "lumos"), "init", "--name", "fr", "--no-pull"], cwd=str(fresh),
+                env=dict(env, LUMOS_HOME=str(src)), capture_output=True, text=True)
+    check("★前置★ 全新 repo init rc0", r.returncode == 0, (r.stdout + r.stderr)[-600:])
+    check("★前置★ 三支工具檔真的裝進去了", all((fresh / rel).is_file() for rel in
+          ("scripts/lumos", "scripts/templates/graph-discipline.md", "scripts/hooks/claude/check-graph-sync.py")), str(fresh))
+    check("第一次 init:說裝入工具檔 3 支", _re.search(r"裝入工具檔 3 支", r.stdout) is not None, r.stdout[-600:])
+    check("第一次 init:不提 installer 漏、不說補齊", "installer 漏" not in r.stdout and "補齊" not in r.stdout, r.stdout[-600:])
+    # 既有專案:proj 已有 scripts/lumos(相同)與舊 hook;缺紀律範本
+    r2 = _upd_run(proj, env, "--source", str(src), "--no-pull")
+    check("★前置★ 既有專案 update rc0", r2.returncode == 0, (r2.stdout + r2.stderr)[-600:])
+    check("既有專案:缺的那支說補齊", _re.search(r"補齊缺的 1 支工具檔 → scripts/templates/graph-discipline\.md$", r2.stdout, _re.M) is not None,
+          r2.stdout[-800:])
+    check("既有專案:舊的那支說換新", _re.search(r"換新 1 支工具檔 → scripts/hooks/claude/check-graph-sync\.py$", r2.stdout, _re.M) is not None,
+          r2.stdout[-800:])
+    check("既有專案:不說裝入、不提 installer 漏", "裝入工具檔" not in r2.stdout and "installer 漏" not in r2.stdout, r2.stdout[-800:])
 
 
 def t_update_dry_run_no_rule_change():

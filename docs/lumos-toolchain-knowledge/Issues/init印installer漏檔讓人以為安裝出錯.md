@@ -1,6 +1,6 @@
 ---
 type: issue
-status: open
+status: done
 created: 2026-12-04
 updated: 2026-12-04
 aliases: []
@@ -8,11 +8,11 @@ about_code:
   - scripts/lumos
 tags:
   - type/issue
-  - status/open
+  - status/done
   - scope/platform
 summary: |-
   FLAG:TECHNICAL
-  PITFALL:第一次 lumos init 結尾一定印「結尾自癒:補齊 installer 漏的 34 檔」,看起來像安裝器有漏 [出處:2026-12-03 新 Android 小專案全流程實驗,工具毛病紀錄 T3] [根因:_vendor_toolchain 的結尾自癒迴圈其實是唯一的複製步驟,_scaffold_project 不複製工具檔;訊息沿用 bash 安裝器還在時的舊說法] [repro:新 git repo 跑 lumos init,看最後幾行]
+  PITFALL:第一次 lumos init 結尾一定印「結尾自癒:補齊 installer 漏的 34 檔」,看起來像安裝器有漏 [出處:2026-12-03 新 Android 小專案全流程實驗,工具毛病紀錄 T3] [根因:_vendor_toolchain 的結尾自癒迴圈其實是唯一的複製步驟,_scaffold_project 不複製工具檔;訊息沿用 bash 安裝器還在時的舊說法] [repro:新 git repo 跑 lumos init,看最後幾行] [修法:2026-12-04 第一次裝說裝入工具檔 N 支、既有專案分補齊缺的與換新,見 Systems/lumos-cli-lifecycle] [test:t_vendor_message_first_init_vs_refill]
 ---
 # init印installer漏檔讓人以為安裝出錯
 
@@ -32,3 +32,7 @@ summary: |-
 ## 什麼條件算修好
 
 第一次 init 的那一行改說「裝入工具檔 N 支」;只有既有專案補檔時才說「補齊缺的檔」。
+
+## 修法(2026-12-04)
+
+`_vendor_toolchain` 結尾的複製迴圈先看專案裡有沒有任何一支工具檔:一支都沒有就印「裝入工具檔 N 支」;既有專案分開印「補齊缺的 N 支工具檔 → …」與「換新 N 支工具檔 → …」;都一致時印「工具檔都跟來源一致」。`t_update_dry_run_lists_vendored_changes` 改成收這兩行比對預覽清單。測試:`t_vendor_message_first_init_vs_refill`。
