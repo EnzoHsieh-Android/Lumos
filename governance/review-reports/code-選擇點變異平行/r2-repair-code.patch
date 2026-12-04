@@ -1,0 +1,342 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index cfb67e30058263fdbb9713177d0f5bfa0dc91b73..7130ce9f6af82e268f05b63de141cf608e4206e6 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -18555,25 +18555,39 @@ def _gov_choice_net(cks):
+     """一筆單份 run 或一批的各份 ck → 每壞法淨秒數或 None(不合格):每份都要 secs、base_secs、cov_secs、ran 是數字、ran 不低於 5、interrupted 不是真;
+     淨秒數 = 各份 (secs - base_secs - cov_secs) 取最大 ÷ 各份 ran 加總(單份就是自己那一份;Projects/選擇點變異平行_計劃 範圍 8)。"""
+     def num(v):
+         return type(v) in (int, float)
+     for ck in cks:
+         if not all(num(ck.get(k)) for k in ("secs", "base_secs", "cov_secs", "ran")) or ck["ran"] < 5 or ck.get("interrupted") is True:
+             return None
+     return max(ck["secs"] - ck["base_secs"] - ck["cov_secs"] for ck in cks) / sum(ck["ran"] for ck in cks)
+ 
+ 
++def _gov_choice_shards_complete(cks):
++    """一批各份的 shard(「k/N」)湊不湊得齊:每份都要讀得懂、N 全部相同、份號恰好是 1..N 各一次、份數等於 N。缺份(某份被 SIGKILL 或當掉、run 沒寫進帳)、
++    重複、寫壞或缺欄 → False,這批的淨秒數不合格(只剩部分份時「取最大 ÷ 加總」會把淨秒數高估;代碼審 r1 A1)。"""
++    got, ns = set(), set()
++    for ck in cks:
++        m = re.fullmatch(r"([1-9][0-9]{0,3})/([1-9][0-9]{0,3})", ck.get("shard") or "") if type(ck.get("shard")) is str else None
++        if not m:
++            return False
++        got.add(int(m.group(1)))
++        ns.add(int(m.group(2)))
++    return len(ns) == 1 and len(cks) == next(iter(ns)) and got == set(range(1, len(cks) + 1))
++
++
+ def _gov_choice_merge_batches(rows):
+     """gov --stats 選擇點段:同一個批次(run 那筆的 batch 是非空字串)的多筆 run 合成一筆(Projects/選擇點變異平行_計劃 範圍 8)→ 新的列清單
+     (合成那筆放在同批第一筆的位置、其餘列照原順序;不動傳進來的列)。secs 取最大;changed、mutant_lines 只取一次(各份相同);_GOV_CHOICE_BATCH_SUM 加總;
+     interrupted 任一份為真就真;其餘欄位取第一筆。要加總或取最大的欄位某一列的值有給但不是 int(secs 另收 float)→ 那一列不併進批次、照單筆算
+-    (讀入層 _gov_event_types_ok 已先丟掉壞型別的整筆,這裡是第二道)。每一列另帶 _net(_gov_choice_net;不合格是 None),合成那筆帶 _batch_n(幾份)。"""
++    (讀入層 _gov_event_types_ok 已先丟掉壞型別的整筆,這裡是第二道)。每一列另帶 _net(_gov_choice_net;不合格是 None),合成那筆帶 _batch_n(幾份);
++    批次的各份 shard 湊不齊 1..N(_gov_choice_shards_complete)時那批的 _net 是 None。"""
+     def ok(ck):
+         for k in ("secs", *_GOV_CHOICE_BATCH_SUM):
+             v = ck.get(k)
+             if v is not None and not (type(v) is int or (k == "secs" and type(v) is float)):
+                 return False
+         return True
+     groups, order = {}, []
+     for r in rows:
+         ck = r.get("ck") or {}
+         b = ck.get("batch")
+@@ -18595,21 +18609,21 @@ def _gov_choice_merge_batches(rows):
+         cks = [p.get("ck") or {} for p in parts]
+         ck = dict(cks[0])
+         secs = [v["secs"] for v in cks if v.get("secs") is not None]
+         if secs:
+             ck["secs"] = max(secs)
+         for k in _GOV_CHOICE_BATCH_SUM:
+             vs = [v[k] for v in cks if v.get(k) is not None]
+             if vs:
+                 ck[k] = sum(vs)
+         ck["interrupted"] = any(v.get("interrupted") is True for v in cks)
+-        out.append(dict(parts[0], ck=ck, _batch_n=len(parts), _net=_gov_choice_net(cks)))
++        out.append(dict(parts[0], ck=ck, _batch_n=len(parts), _net=_gov_choice_net(cks) if _gov_choice_shards_complete(cks) else None))
+     return out
+ 
+ 
+ def _gov_choice_count_run(c, r, ck):
+     """run 那筆:改到的行、有壞法的行、秒數;exhausted_n 取最後一筆;平行批合成過的列(_gov_choice_merge_batches)另收淨秒數。"""
+     if r.get("_batch_n") or (type(ck.get("batch")) is str and ck.get("batch")):
+         c["has_batch"] = True
+     if r.get("_net") is not None:
+         c["net_batch" if r.get("_batch_n") else "net_single"].append(r["_net"])
+     for k in ("changed", "mutant_lines", "secs"):
+@@ -29013,21 +29027,23 @@ def _isolated_worktree_sweep(repo, prefix):
+             subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+         shutil.rmtree(d, ignore_errors=True)
+         hit = True
+     if hit:
+         subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True)
+ 
+ 
+ def _kill_proc_group(proc):
+     """收掉一支用 start_new_session=True 開出的子程序的整個程序群組。新 session 的群組編號就是 leader 的 pid,
+     直接拿它砍,不先 getpgid 再查一次(高風險代碼審 r3 資安席:查完到砍之間 pid 可能已被收走重用)。
+-    leader 還沒被 wait 收掉前 pid 不會被重用;Windows 沒有 killpg(AttributeError)就退回殺直接子程序。盡力而為。"""
++    leader 還沒被 wait 收掉前 pid 不會被重用;Windows 沒有 killpg(AttributeError)就退回殺直接子程序。盡力而為。
++    ★沒開新 session 的子程序★(choice-kill 平行的各份,_choice_shard_popen 刻意留在主程序的程序群組):pid 不是群組編號,killpg 找不到群組
++    (ProcessLookupError)走退回路徑、只殺直接子程序;它底下另開 session 的測試程序與隔離工作樹不在這裡收(代碼審 r1 資源 R2、架構對齊 B2)。"""
+     import signal
+     try:
+         os.killpg(proc.pid, signal.SIGKILL)
+     except (ProcessLookupError, OSError, AttributeError):
+         try:
+             proc.kill()
+         except OSError:
+             pass
+ 
+ 
+@@ -45050,28 +45066,31 @@ def _lint_wt_argv(cmd, files, cmd_dir=None):
+     while i < len(words):
+         w = words[i]
+         if w == ">" and i + 1 < len(words) and words[i + 1] == "{LINT_SARIF_OUT}":
+             i += 2
+             continue
+         out += by_token.get(w, [w])
+         i += 1
+     return out
+ 
+ 
+-def _lint_wt_begin(pgid_file=None):
++def _lint_wt_begin(pgid_file=None, handler=True):
+     """進工作樹模式:先裝 SIGTERM 處理器,再做任何開程序或建快照的事(範圍 1 第 7 條;主程式原本沒有訊號處理器,這是新慣例,
+-    記在 [[Systems/hook逾時預算]])。pgid_file:鉤子指定的工具群組登記檔(一行一個群組編號),lint-new 沒機會收尾時鉤子照它去打。"""
++    記在 [[Systems/hook逾時預算]])。pgid_file:鉤子指定的工具群組登記檔(一行一個群組編號),lint-new 沒機會收尾時鉤子照它去打。
++    handler=False:只建登記、不裝處理器(choice-kill 子程序模式佔住登記用,外層已裝好延後模式的處理器、不能被蓋掉;_choice_shard_hold_lint_reg)。
++    登記表的字典只在這裡建。"""
+     import signal
+     global _LINT_WT_REG
+     _LINT_WT_REG = {"procs": {}, "pgid_file": str(pgid_file) if pgid_file else None, "work": None, "temps": set()}
+     _lint_wt_write_pgids()
+-    signal.signal(signal.SIGTERM, _lint_wt_on_term)
++    if handler:
++        signal.signal(signal.SIGTERM, _lint_wt_on_term)
+ 
+ 
+ def _lint_wt_reap(reg):
+     """收掉登記還在的工具群組、刪掉登記的暫存 SARIF 與快照目錄(SIGTERM 處理器與 _lint_wt_end 共用)。"""
+     import shutil
+     for proc in list(reg["procs"].values()):
+         _kill_proc_group(proc)
+     reg["procs"].clear()
+     for t in list(reg.get("temps") or ()):
+         try:
+@@ -77406,31 +77425,42 @@ def _bt_parallel_warn(repo_root, shown, msg, block="bound_tests"):
+     key = (block, str(Path(repo_root).resolve()), shown)
+     if key not in _BT_PARALLEL_WARNED:
+         _BT_PARALLEL_WARNED.add(key)
+         print(msg, file=sys.stderr)
+ 
+ 
+ # 各區塊「當成 1」時那半句(合約測試閘的字面逐字照舊;Projects/選擇點變異平行_計劃 範圍 1)
+ _PARALLEL_KNOB_TAIL = {"bound_tests": "這次一支一支跑", "choice_kill": "這次只開一份"}
+ 
+ 
++_CONFIG_UNREADABLE = object()   # _config_block:設定檔讀不了(不在、不是 JSON、讀檔出錯)
++
++
++def _config_block(repo_root, block):
++    """`.lumos/config.json` 最上層 <block> 那一格的原值(沒寫是 None);設定檔讀不了回 _CONFIG_UNREADABLE。合約測試閘與 choice-kill 的旋鈕共用這一支讀,
++    「讀不了」一律不出聲、各自照自己的預設(同一次呼叫裡 load_platforms 會先講;代碼審 r1 通才 A1)。"""
++    try:
++        cfg = json.loads((Path(repo_root) / ".lumos" / "config.json").read_text(encoding="utf-8"))
++    except Exception:
++        return _CONFIG_UNREADABLE
++    return cfg.get(block) if isinstance(cfg, dict) else None
++
++
+ def _parallel_knob(repo_root, block):
+     """`.lumos/config.json` 的 <block>.parallel(合約測試閘 bound_tests 與 choice-kill 的 choice_kill 共用;Projects/選擇點變異平行_計劃 範圍 1):
+     2 到 16 的整數才算數,其他(沒寫、1、布林、小數、字串、超出範圍、設定讀不了)一律 1。
+     有寫但不合法時講一句用了 1,免得寫成 "4" 以為已經同時跑;直接印到 stderr 跟 load_platforms 讀不了設定時同一種做法
+     (note_lint、note_shape 是收進 warnings 交給呼叫端印,這裡沒有可交的呼叫端)。設定檔讀不了不在這裡出聲,
+     同一次呼叫裡 load_platforms 會先講。提醒字面照區塊名組;去重鍵帶區塊名。"""
+     tail = _PARALLEL_KNOB_TAIL.get(block, "這次當成 1")
+-    try:
+-        cfg = json.loads((Path(repo_root) / ".lumos" / "config.json").read_text(encoding="utf-8"))
+-        bt = cfg.get(block) if isinstance(cfg, dict) else None
+-    except Exception:
++    bt = _config_block(repo_root, block)
++    if bt is _CONFIG_UNREADABLE:
+         return 1
+     if bt is not None and not isinstance(bt, dict):
+         _bt_parallel_warn(repo_root, "block:" + repr(bt),
+                           f"提醒:.lumos/config.json 的 {block} 要是一個物件(例如 {{\"parallel\": 4}}),現在是 {bt!r},{tail}", block)
+         return 1
+     if not isinstance(bt, dict) or "parallel" not in bt or bt["parallel"] is None:
+         return 1
+     v = bt["parallel"]
+     if isinstance(v, int) and not isinstance(v, bool) and 2 <= v <= 16:
+         return v
+@@ -82117,22 +82147,23 @@ def _choice_kill_base(env, diff, branch, only, max_mutants, max_seconds):
+     工作目錄除簿記檔外乾淨(〈範圍〉2 跑之前)。only 是 --only 收到的清單(可給多次,同 choice-layer --redo);沒給是 None,給了收成非空集合
+     (重複的去掉);寫壞的全部列出再 rc 2(Projects/選擇點存活處置提速_計劃〈做法〉2)。"""
+     say = _situation_rule_say
+     loc = None
+     if only is not None:
+         only = [only] if isinstance(only, str) else list(only)
+         bad = [x for x in only if _choice_loc_parse(x) is None]
+         if bad or not only:
+             return say("--only 要寫成 <檔>:<行>(行號是正整數):" + "、".join(_kill_esc(str(x))[:80] for x in bad[:8]))
+         loc = {_choice_loc_parse(x) for x in only}
+-    if max_mutants < 1 or max_seconds <= 0:
+-        return say("--max-mutants 要是正整數、--max-seconds 要大於 0")
++    import math
++    if max_mutants < 1 or not math.isfinite(max_seconds) or max_seconds <= 0:   # argparse 的 float 收 inf、nan(代碼審 r1 E2)
++        return say("--max-mutants 要是正整數、--max-seconds 要是大於 0 的有限數")
+     rr = Path(_vault_repo_root(env))
+     rng, at_sha, why = _choice_range(rr, diff, branch)
+     if why:
+         return say(f"choice-kill:{why}")
+     if at_sha != _lens_full_sha(rr, "HEAD"):
+         return say("範圍的右端要是 HEAD(殺傷力在 HEAD 建隔離工作樹,兩邊要同一版)")
+     dirty = _dirty_non_bookkeeping(rr)
+     if dirty is None:
+         return say("查不到工作目錄有沒有未提交改動(git 跑不起來)")
+     if dirty:
+@@ -84428,26 +84459,23 @@ _CHOICE_SHARE_MEM_GB = 5        # 記憶體提醒用的每份估計(量到的是
+ _CHOICE_SHARD_TAIL_SECS = 30    # 主程序留給印合計的秒數(子程序拿 --max-seconds 扣掉它與已花的秒數)
+ _CHOICE_SHARD_WATCH_SECS = 1.0  # 監看執行緒多久看一次 RUN 與 getppid
+ 
+ 
+ def _choice_kill_parallel(repo_root):
+     """.lumos/config.json 的 choice_kill.parallel(規則同 bound_tests.parallel,共用 _parallel_knob;〈範圍〉1)。"""
+     return _parallel_knob(repo_root, "choice_kill")
+ 
+ 
+ def _choice_kill_share_cpus(repo_root):
+-    """choice_kill.share_cpus(每份估幾核):只收正整數;沒寫是 _CHOICE_SHARE_CPUS,不合法照預設並提醒一行(同一個值同一個程序只印一次)。"""
+-    try:
+-        cfg = json.loads((Path(repo_root) / ".lumos" / "config.json").read_text(encoding="utf-8"))
+-        ck = cfg.get("choice_kill") if isinstance(cfg, dict) else None
+-    except Exception:
+-        return _CHOICE_SHARE_CPUS
++    """choice_kill.share_cpus(每份估幾核):只收正整數;沒寫是 _CHOICE_SHARE_CPUS,不合法照預設並提醒一行(同一個值同一個程序只印一次)。
++    設定讀取與「讀不了」的處理跟 _parallel_knob 共用 _config_block(讀不了不出聲、照預設)。"""
++    ck = _config_block(repo_root, "choice_kill")
+     if not isinstance(ck, dict) or ck.get("share_cpus") is None:
+         return _CHOICE_SHARE_CPUS
+     v = ck["share_cpus"]
+     if type(v) is int and v >= 1:
+         return v
+     _bt_parallel_warn(repo_root, "share:" + repr(v), f"提醒:.lumos/config.json 的 choice_kill.share_cpus 是 {v!r},只認正整數,這次照預設每份 {_CHOICE_SHARE_CPUS} 核算",
+                       "choice_kill.share_cpus")
+     return _CHOICE_SHARE_CPUS
+ 
+ 
+@@ -84532,30 +84560,32 @@ def _choice_shard_count(want, mutants, cores, share):
+     CPU 是瓶頸(CPU 上限小於設定值與壞法數)時原因是「要求 N 份,CPU 只夠 M 份(…)」,其餘空字串。"""
+     if cores is None:
+         return 1, "可用核數讀不到,這次只開一份"
+     cap = cores // max(1, share)
+     n = max(1, min(want, mutants, cap))
+     why = f"要求 {want} 份,CPU 只夠 {max(1, cap)} 份(每份估 {share} 核,可在 choice_kill.share_cpus 調)" if cap < min(want, mutants) else ""
+     return n, why
+ 
+ 
+ def _choice_shard_mem_line(n, phys=None):
+-    """份數 ≥ 2 時印的記憶體提醒(〈範圍〉1):只讀實體記憶體(頁大小 × 頁數,讀不到寫「讀不到」);N × 5GB 大於實體記憶體時改說「可能不夠」。不讀 cgroup 記憶體限額。"""
++    """份數 ≥ 2 時印的記憶體提醒(〈範圍〉1):只讀實體記憶體(頁大小 × 頁數,讀不到寫「讀不到」);N × 5GB 大於實體記憶體時改說「可能不夠」。
++    不讀 cgroup 記憶體限額,提醒句照實寫「容器內以 cgroup 記憶體限額為準,這裡沒讀」(代碼審 r1 資源 R1)。"""
+     if phys is None:
+         try:
+             phys = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+         except (ValueError, OSError, AttributeError, TypeError):
+             phys = -1
+     gb = phys / 1024 ** 3 if isinstance(phys, (int, float)) and phys > 0 else None
+     have = f"{gb:.1f} GB" if gb else "讀不到"
+     head = f"同時 {n} 份可能不夠" if gb and n * _CHOICE_SHARE_MEM_GB > gb else f"同時 {n} 份"
+-    return f"{head}:每份估約 {_CHOICE_SHARE_MEM_GB}GB 記憶體(量到的是整機 Java 合計,沒單獨量過),這台實體記憶體 {have}"
++    return (f"{head}:每份估約 {_CHOICE_SHARE_MEM_GB}GB 記憶體(量到的是整機 Java 合計,沒單獨量過),這台實體記憶體 {have}"
++            "(容器內以 cgroup 記憶體限額為準,這裡沒讀)")
+ 
+ 
+ def _choice_shard_plan(rr, mutants, max_seconds):
+     """主程序決定開幾份(〈範圍〉1)→ (份數, {"want", "cores", "share", "lines"}):設定解析成 1 時不讀任何資源、不印資源相關的行;
+     --max-seconds 超過 _ISOLATED_WT_STALE_SEC - 3600 → 1 份附原因(跑得比清舊時限久的暫存資料夾會被別次呼叫清掉);其餘照 _choice_shard_count。
+     lines 由呼叫端印(標準輸出)。環境已帶 LUMOS_CHOICE_SHARD 時呼叫端不叫這支(份數一律 1)。"""
+     want = _choice_kill_parallel(rr)
+     info = {"want": want, "cores": None, "share": None, "lines": []}
+     if want <= 1:
+         return 1, info
+@@ -84717,21 +84747,23 @@ def _choice_shard_cmd(vault, opts, lines, secs):
+     if opts.get("branch"):
+         a.append(f"--branch={opts['branch']}")
+     a += [f"--only={x['file']}:{x['line']}" for x in lines]
+     a += ["--max-mutants", str(len(lines)), "--max-seconds", f"{max(1.0, secs):.3f}", "--cov-audit", str(opts.get("cov_audit", _CHOICE_COV_AUDIT))]
+     a += [f for f, on in (("--no-merge", opts.get("no_merge")), ("--no-cov", opts.get("no_cov")), ("--no-compile-check", opts.get("no_compile_check")),
+                           ("--no-infect", opts.get("no_infect"))) if on]
+     return a
+ 
+ 
+ def _choice_shard_popen(cmd, env):
+-    """開一份子程序:不開新 session(留在主程序的程序群組,終端 Ctrl-C 直接到每一份);標準輸出與標準錯誤合成一條管線(由主程序轉印)。"""
++    """開一份子程序:不開新 session(留在主程序的程序群組,終端 Ctrl-C 直接到每一份);標準輸出與標準錯誤合成一條管線(由主程序轉印)。
++    收尾前提跟其他用 _kill_proc_group 收的子程序不同:這種子程序的 pid 不是群組編號,_BtProcs.reap / launch 的 _kill_proc_group 走退回路徑、
++    只殺直接子程序(它開的測試程序與工作樹不收)。正常的停止不靠它——主程序刪 RUN、各份自己停;只有等待本身又出錯時才退回 reap(〈範圍〉4、6)。"""
+     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, start_new_session=False)
+ 
+ 
+ def _choice_shard_emit(lock, k, n, raw):
+     """轉印子程序的一行(位元組):decode("utf-8", "replace")(同 _kill_run),加「[k/N] 」前綴、補結尾換行,印字共用一把鎖、一行一次寫出。"""
+     s = raw.decode("utf-8", "replace")
+     if not s.endswith("\n"):
+         s += "\n"
+     with lock:
+         sys.stdout.write(f"[{k}/{n}] {s}")
+@@ -84814,22 +84846,25 @@ def _choice_shard_parent(env, rr, ck):
+     import threading
+     from collections import Counter
+     n, todo, mm, ms = ck["n"], ck["todo"], ck["max_mutants"], ck["max_seconds"]
+     todo_c = todo[:mm]
+     left = len(todo) - len(todo_c)
+     slices, why = _choice_shard_split(todo_c, n)
+     if why:
+         print(why)
+         return None
+     _isolated_worktree_sweep(rr, "lumos-ckshard-")   # 清超過一天的平行暫存資料夾(不另寫掃描)
+-    if _choice_shard_remaining(ms, ck["entry"]) < 1:   # 剩不到 1 秒:不開子程序,照單份「時限到」的說法
+-        _choice_kill_unrun_hint(False, len(todo), mm, ms)
++    if _choice_shard_remaining(ms, ck["entry"]) < 1:   # 剩不到 1 秒:不開子程序(S17);講明是平行的收尾預留吃掉時限,同樣旗標再跑也一樣(代碼審 r1 A2/E1)
++        spent = time.monotonic() - ck["entry"]
++        print(f"還有 {len(todo)} 個沒跑:平行模式要先預留 {_CHOICE_SHARD_TAIL_SECS} 秒給主程序收尾,--max-seconds {ms:g} 扣掉預留與前置已花的 {spent:.0f} 秒後"
++              f"不到 1 秒,一份子程序都沒開;同樣的旗標重跑結果相同——把 --max-seconds 加大到大於 {_CHOICE_SHARD_TAIL_SECS + 1} 秒(再加上前置要花的秒數),"
++              "或把 .lumos/config.json 的 choice_kill.parallel 設 1 改走單份")
+         return 2
+     off = _choice_shard_ledger_size(rr)
+     batch, tmp = secrets.token_hex(6), None
+     hint = "收到中斷:已通知各份停下(正在跑的那條配方跑完就停);再按一次 Ctrl-C(或再送一次終止訊號)強制結束"
+     force = "強制結束(第二個終止訊號):主程序先離開,各份會在一秒內看到停止標記不見、停在配方之間"
+     # ①進 _situation_rule_signals(延後模式還沒開,2 秒同號去抖)→ ②暫存資料夾 → ③RUN → ④延後模式、on_first 刪 RUN → ⑤開子程序;
+     # ①到④之間收到的第一個訊號照非延後模式轉成 KeyboardInterrupt,finally 刪暫存資料夾(跟單份在前置階段被中斷一樣)
+     with _situation_rule_signals(hint=hint, force_msg=force, debounce=2.0) as st:
+         try:
+             tmp = tempfile.mkdtemp(prefix="lumos-ckshard-")
+@@ -85016,21 +85051,21 @@ def _choice_shard_hold_lint_reg():
+     掃描完之後收到 SIGTERM 被預設動作殺掉;Projects/選擇點變異平行_計劃 範圍 3 ①、S16)。佔住期間開的工具程序照登記,離開時一起收(_lint_wt_reap)。
+     已經有登記(外層已在工作樹模式)就不動。"""
+     import contextlib
+ 
+     @contextlib.contextmanager
+     def _cm():
+         global _LINT_WT_REG
+         if _LINT_WT_REG is not None:
+             yield
+             return
+-        _LINT_WT_REG = {"procs": {}, "pgid_file": None, "work": None, "temps": set()}
++        _lint_wt_begin(handler=False)   # 只建登記、不換 SIGTERM 處理器(登記表字典只在 _lint_wt_begin 建;代碼審 r1 B1)
+         try:
+             yield
+         finally:
+             reg, _LINT_WT_REG = _LINT_WT_REG, None
+             if reg is not None:
+                 _lint_wt_reap(reg)
+     return _cm()
+ 
+ 
+ def _choice_kill_main(env, diff, branch, only, max_mutants, max_seconds, no_merge, no_cov, reach_only, no_compile_check, cov_audit, no_infect, entry, shard):
