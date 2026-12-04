@@ -1,6 +1,6 @@
 ---
 type: issue
-status: open
+status: done
 created: 2026-12-04
 updated: 2026-12-04
 aliases: []
@@ -9,7 +9,7 @@ about_code:
   - skills/lumos-project-notes/commands/06-代碼審與推送.md
 tags:
   - type/issue
-  - status/open
+  - status/done
   - scope/ux-docs-hygiene
 summary: |-
   FLAG:TECHNICAL
@@ -33,3 +33,8 @@ summary: |-
 ## 什麼條件算修好
 
 兩份手冊把「會談開在別的 repo 時怎麼辦」拉成獨立一條,放在派工步驟開頭。
+
+
+## 修法(2026-12-04,[[Projects/代碼審收尾順序_計劃]] 範圍 9)
+
+兩份手冊的派工步驟第一條拉成「會談開在別的 repo 時」:SKILL 放第 2 步的第一個子條目,06 另起〈派審查員〉一節開頭。測試 `t_dispatch_cross_repo_doc_first`。
