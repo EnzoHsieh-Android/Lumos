@@ -158941,16 +158941,16 @@ def t_choice_kill_shard_slices():
     check("S3 每行恰好一次", sorted(x["line"] for s in sl for x in s) == [x["line"] for x in todo])
     ok = True
     for s in sl:
-        a = m._choice_shard_cmd("/v", {"diff": "main..HEAD", "no_merge": True, "cov_audit": 2}, s, 100.0)
+        a = m._choice_shard_cmd("/v", {"diff_range": "main..HEAD", "no_merge": True, "cov_audit": 2}, s, 100.0)
         only = [x for x in a if x.startswith("--only")]
         ok = ok and only == [f"--only={_CHOICE_MAIN}:{x['line']}" for x in s] and a[a.index("--cov-audit") + 1] == "2" \
             and a[a.index("--max-mutants") + 1] == str(len(s)) and "--diff=main..HEAD" in a and "--no-merge" in a and "--no-cov" not in a \
             and a[1].endswith("lumos") and a[a.index("--vault") + 1] == "/v" and "choice-kill" in a
     check("S3 三份指令都帶 --cov-audit 2、每行一個 --only=、--max-mutants 是那份行數、沿用 --diff 與 --no-merge", ok,
-          repr(m._choice_shard_cmd("/v", {"diff": "main..HEAD", "no_merge": True, "cov_audit": 2}, sl[0], 100.0)))
+          repr(m._choice_shard_cmd("/v", {"diff_range": "main..HEAD", "no_merge": True, "cov_audit": 2}, sl[0], 100.0)))
     # --max-seconds 是剩下秒數、三位小數,不到 1 秒時給 1(代碼審 r2 T3)
-    a = m._choice_shard_cmd("/v", {"diff": "main..HEAD", "cov_audit": 2}, sl[0], 123.4567)
-    b = m._choice_shard_cmd("/v", {"diff": "main..HEAD", "cov_audit": 2}, sl[0], 0.25)
+    a = m._choice_shard_cmd("/v", {"diff_range": "main..HEAD", "cov_audit": 2}, sl[0], 123.4567)
+    b = m._choice_shard_cmd("/v", {"diff_range": "main..HEAD", "cov_audit": 2}, sl[0], 0.25)
     check("S3 剩下 123.4567 秒 → --max-seconds 123.457;剩 0.25 秒 → 1.000", a[a.index("--max-seconds") + 1] == "123.457"
           and b[b.index("--max-seconds") + 1] == "1.000", f"{a} {b}")
     # 沿用的旗標逐個驗(〈用詞〉子程序的沿用清單加〈實作紀錄〉4 的 --no-infect;代碼審 r1 T1):給了就出現恰好一次,沒給就不出現
@@ -158958,11 +158958,11 @@ def t_choice_kill_shard_slices():
     full = m._choice_shard_cmd("/v", {"branch": "main", **{k: True for k in flags}, "cov_audit": 3}, sl[0], 100.0)
     for k, f in flags.items():
         check(f"S3 給了 {k} → 子程序指令帶 {f} 恰好一次", full.count(f) == 1, repr(full))
-        one = m._choice_shard_cmd("/v", {"diff": "main..HEAD", k: True, "cov_audit": 2}, sl[0], 100.0)
+        one = m._choice_shard_cmd("/v", {"diff_range": "main..HEAD", k: True, "cov_audit": 2}, sl[0], 100.0)
         check(f"S3 只給 {k} → 只多 {f}、其他沿用旗標都不出現", one.count(f) == 1 and not any(g in one for g in flags.values() if g != f), repr(one))
     check("S3 範圍參數 --branch 照轉(--branch=main)、沒給 --diff 時不出現 --diff", "--branch=main" in full and not any(x.startswith("--diff") for x in full)
           and full[full.index("--cov-audit") + 1] == "3", repr(full))
-    none = m._choice_shard_cmd("/v", {"diff": "main..HEAD", "cov_audit": 2}, sl[0], 100.0)
+    none = m._choice_shard_cmd("/v", {"diff_range": "main..HEAD", "cov_audit": 2}, sl[0], 100.0)
     check("S3 沒給任何沿用旗標 → 四個都不出現、也不出現 --branch", not any(g in none for g in flags.values()) and not any(x.startswith("--branch") for x in none),
           repr(none))
     bad = todo[:3] + [{"file": " sp.kt", "line": 3, "fp": "z"}]
@@ -159460,6 +159460,9 @@ def t_choice_kill_parallel_launch_error():
                     raise OSError("寫不出去(測試)")
                 return real_emit(lock, k, n, raw)
             before = _ckp_shard_dirs()
+            # PYTHON_CPU_COUNT 只在直譯器啟動時讀,同程序中途設沒用:讀核數那支直接換成 10 核,CI 機器核數少也照樣切兩份
+            real_cpus = m._choice_shard_cpus
+            m._choice_shard_cpus = lambda *a, **k: (10, [])
             if case == "popen":
                 m._choice_shard_popen = popen
             else:
@@ -159468,7 +159471,7 @@ def t_choice_kill_parallel_launch_error():
                 rc, out, err = _ckm_inproc(root, fake, lambda mm: mm.cmd_choice_kill(mm.Env(Path(root) / _KSP_V), diff="main..HEAD"), floor="10",
                                            PYTHON_CPU_COUNT="10")
             finally:
-                m._choice_shard_popen, m._choice_shard_emit = real_popen, real_emit
+                m._choice_shard_popen, m._choice_shard_emit, m._choice_shard_cpus = real_popen, real_emit, real_cpus
             runs = _ck_gov(root, kind="run")
             check(f"S10 {case}:印「平行跑時主程序出錯」、rc 2、暫存資料夾刪掉", "平行跑時主程序出錯" in err and rc == 2 and not (_ckp_shard_dirs() - before),
                   f"rc={rc}\n{err[-400:]}\n{out[-400:]}")
