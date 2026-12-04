@@ -27703,7 +27703,7 @@ def _kill_plat_top(ctx, proot):
             # 找 repo 頂一律嚴格解碼(t_every_text_mode_git_call_tolerates_undecodable_output):解不了就判找不到,不猜路徑
             r = subprocess.run(["git", "-C", key, "rev-parse", "--show-toplevel"],
                                capture_output=True, text=True, errors="strict", timeout=_KILL_GIT_TIMEOUT)
-            top = r.stdout.strip()
+            top = _git_line(r.stdout)
             if r.returncode != 0 or not top:
                 res = (None, "不在 git repo 裡")
             elif subprocess.run(["git", "-C", top, "rev-parse", "--verify", "-q", "HEAD"],
@@ -36678,13 +36678,24 @@ def cmd_install(force=False):
     return 0
 
 
+def _git_line(out):
+    """git 印一個值(rev-parse --show-toplevel、--git-common-dir、--show-prefix 這類路徑)→ 只去 git 自己加的那一個結尾換行。
+    ★不用 strip()/rstrip("\\n")★:目錄名本身可以以空白或換行結尾,多吃一個字就變成另一個(通常不存在的)路徑,
+    同一個目錄在不同指令算出不同的根(Issues/接上判準與取git根的剩餘小毛病)。字串與位元組都收。
+    全檔取 git 根一律過這支;t_git_toplevel_keeps_dir_name_trailing_newline 掃每個 --show-toplevel 取用點守著。"""
+    nl = b"\n" if isinstance(out, bytes) else "\n"
+    return out[:-1] if out.endswith(nl) else out
+
+
 def _project_wire_cmd(root):
     """root 這個專案要跑哪一句才接得上 lumos → (指令, 缺了什麼);已接上回 (None, "")。
     install 結尾提示與 enforcement 的修法建議共用這一個判準(Issues/新專案跑install不會提示要init)。
     ★有圖譜就給 lumos init --force★:不帶 --force 的 init 在既有圖譜上只刷紀律區塊就結束,
     不裝工具檔也不裝掛鉤——「只建圖譜」的 init --no-hooks 專案照提示跑會原地打轉。
     ★根目錄本身就是圖譜(獨立圖譜 repo,例如核心規則 repo)不算沒接上★:它本來就不裝工具檔,
-    叫它 init --force 會在裡面再長出一個 docs/<名>-knowledge。"""
+    叫它 init --force 會在裡面再長出一個 docs/<名>-knowledge。
+    ★缺 scripts/hooks 也算沒接上★:bootstrap 拿這支判斷要不要把 core.hooksPath 設成 scripts/hooks,
+    掛鉤目錄不在還判已接上,就會設到不存在的目錄又印成功(Issues/接上判準與取git根的剩餘小毛病)。"""
     root = Path(root)
     vault = _vault_in(root)
     if vault is None:
@@ -36692,6 +36703,7 @@ def _project_wire_cmd(root):
     if vault == root:
         return None, ""
     lack = [n for n, ok in (("沒有工具檔 scripts/lumos", (root / "scripts" / "lumos").is_file()),
+                            ("沒有掛鉤目錄 scripts/hooks", (root / "scripts" / "hooks").is_dir()),
                             ("沒有 CLAUDE.md", (root / "CLAUDE.md").is_file())) if not ok]
     return ("lumos init --force", "、".join(lack)) if lack else (None, "")
 
@@ -36707,9 +36719,9 @@ def _install_project_hint(cwd=None):
                              text=True, errors="strict", timeout=10)
     except Exception:
         return None
-    if top.returncode != 0 or not top.stdout.rstrip("\n"):
+    if top.returncode != 0 or not _git_line(top.stdout):
         return None
-    root = Path(top.stdout.rstrip("\n"))   # 只去結尾換行:目錄名本身可以以空白結尾
+    root = Path(_git_line(top.stdout))   # 只去 git 加的那一個換行:目錄名本身可以以空白或換行結尾
     try:
         cmd, why = _project_wire_cmd(root)
     except OSError:                          # 例:docs/ 讀不了——只是提示,不能讓裝好的 install 回非零
@@ -36806,9 +36818,9 @@ def cmd_teardown(yes=False, source=None):
     import subprocess
     try:                                       # repo root(對稱 deinit,非 git 中止)
         # ★嚴格解碼★:這個路徑要拿去拆東西,換成替代字元等於猜路徑(見 cmd_deinit 同一段的說明)
-        root = Path(subprocess.check_output(
+        root = Path(_git_line(subprocess.check_output(
             ["git", "rev-parse", "--show-toplevel"], text=True, errors="strict",
-            stderr=subprocess.DEVNULL).strip())
+            stderr=subprocess.DEVNULL)))
     except UnicodeDecodeError:
         print("擋下:專案路徑裡有不是 UTF-8 的字元,為了不拆錯地方,不動手", file=sys.stderr)
         return 2
@@ -36873,9 +36885,9 @@ def cmd_deinit(keep_graph=False, dry_run=False, yes=False, source=None):
     # ★嚴格解碼,不換字元★(2026-09-11 代碼審第三輪外家席):路徑的位元組不是 UTF-8 時,
     # 換成替代字元的路徑可能剛好是旁邊另一個已安裝的專案,後面就會刪掉★它的★圖譜。解不了就擋。
     try:
-        root = Path(subprocess.check_output(
+        root = Path(_git_line(subprocess.check_output(
             ["git", "rev-parse", "--show-toplevel"], text=True, errors="strict",
-            stderr=subprocess.DEVNULL).strip())
+            stderr=subprocess.DEVNULL)))
     except UnicodeDecodeError:
         print("擋下:專案路徑裡有不是 UTF-8 的字元,為了不刪錯地方,不動手", file=sys.stderr)
         return 2
@@ -37065,7 +37077,7 @@ def _hooks_path_sibling_worktree(root: Path, val: str) -> "Path | None":
 
     def _rev(p, *flags):
         r = _lens_git(p, "rev-parse", "--path-format=absolute", *flags, timeout=3)
-        out = r.stdout.strip() if r is not None and r.returncode == 0 else ""
+        out = _git_line(r.stdout) if r is not None and r.returncode == 0 else ""
         return Path(out).resolve() if out else None
 
     other = vp.parent.parent
@@ -39445,8 +39457,8 @@ def cmd_bootstrap(lumos_url=None, lumos_home=None, pull=False, init=False, allow
     # 3) 專案層自動接線(四分流;git toplevel 才算專案)
     try:
         # 嚴格解碼:這個路徑要拿去裝東西,解不了就當成不在專案裡(跳過專案層),不猜路徑
-        root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
-                                            text=True, errors="strict", stderr=subprocess.DEVNULL).rstrip("\n"))
+        root = Path(_git_line(subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
+                                                      text=True, errors="strict", stderr=subprocess.DEVNULL)))
     except Exception:
         root = None
     if root is None:
@@ -39519,8 +39531,8 @@ def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale
     import subprocess
     try:
         # 嚴格解碼:這個路徑要拿去寫檔,換成替代字元會在不存在的路徑上建出一整棵資料夾;解不了就照原本的退路用目前目錄
-        root = Path(subprocess.check_output(
-            ["git", "rev-parse", "--show-toplevel"], text=True, errors="strict", stderr=subprocess.DEVNULL).strip())
+        root = Path(_git_line(subprocess.check_output(
+            ["git", "rev-parse", "--show-toplevel"], text=True, errors="strict", stderr=subprocess.DEVNULL)))
     except Exception:
         root = Path.cwd()
     existing = _vault_in(root)
@@ -41925,7 +41937,10 @@ def cmd_enforcement(repo=None, as_json=False):
           + (f"(另 {trust} 層 Codex hook 已註冊;有沒有按過信任本機測不到,沒按過就不會跑)" if trust else ""))
     if active < total:
         _st = {r["layer"]: r["status"] for r in rows}
-        _cmd, _why = _project_wire_cmd(_enforcement_root(repo))
+        try:
+            _cmd, _why = _project_wire_cmd(_enforcement_root(repo))
+        except OSError:                      # 例:docs/ 讀不了——跟 install 提示同一個包法,唯讀查詢不 traceback,退回一般建議
+            _cmd, _why = None, ""
         if _cmd and _st.get("git-pre-commit") == "inactive" and _st.get("git-pre-push") == "inactive":
             # 專案層整個沒接上:install --force 只補機器層,照做仍接不上(Issues/新專案跑install不會提示要init)
             print(f"這個專案還沒接上 lumos({_why},專案掛鉤也沒裝)→ 在專案根跑一次\n    {_cmd}\n"
@@ -44888,8 +44903,8 @@ def _wt_changed_nofilter(repo_root, run, paths=()):
     t, pfx = ok("rev-parse", "--show-toplevel", here=True), ok("rev-parse", "--show-prefix", here=True)
     if not t or pfx is None:
         return None
-    top = _os.fsdecode(t[:-1] if t.endswith(b"\n") else t)
-    pfx = _os.fsdecode(pfx[:-1] if pfx.endswith(b"\n") else pfx)
+    top = _os.fsdecode(_git_line(t))
+    pfx = _os.fsdecode(_git_line(pfx))
     lit = ("--", *(pfx + p for p in paths)) if paths else ()
 
     def in_top(*a, data=None):            # 呼叫端給的 run(-C 是 repo_root)前面再補 -C <根>;不重綁 run 這個名字(代碼審 r5 架構對齊席 F2)
@@ -45020,11 +45035,11 @@ def _git_toplevel(repo_root):
     不在這次修補範圍。"""
     pfx = _lint_wt_git(repo_root, "rev-parse", "--show-prefix")
     top = _lint_wt_git(repo_root, "rev-parse", "--show-toplevel")
-    if pfx is None or top is None or pfx.returncode != 0 or top.returncode != 0 or not top.stdout.strip():
+    if pfx is None or top is None or pfx.returncode != 0 or top.returncode != 0 or not _git_line(top.stdout):
         return None
-    if not pfx.stdout.strip():
+    if not _git_line(pfx.stdout):
         return Path(repo_root)
-    return Path(os.fsdecode(top.stdout[:-1] if top.stdout.endswith(b"\n") else top.stdout))
+    return Path(os.fsdecode(_git_line(top.stdout)))
 
 
 def _lint_wt_changed(repo_root, paths=()):
@@ -52998,7 +53013,7 @@ def cmd_home_check(repo=None, staged=False, diff_range=None):
         if r is None or r.returncode != 0:
             print("擋下:這裡不是 git 專案,用 --repo 指定", file=sys.stderr)
             return 2
-        root = Path(r.stdout.strip())
+        root = Path(_git_line(r.stdout))
     if staged:
         mh = _lens_git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD")
         if mh is not None and mh.returncode == 0:
@@ -58360,7 +58375,7 @@ def cmd_note_shape(repo=None, staged=False, diff_range=None, slots_flag=False):
         if r is None or r.returncode != 0:
             print("筆記形狀擋:這裡不是 git 專案,跳過", file=sys.stderr)
             return 0
-        root = Path(r.stdout.strip())
+        root = Path(_git_line(r.stdout))
     # 共用 _is_git_worktree(代碼審 r3 G6);判不了(None,git 跑不起來)照這道原本的語意:當成不是 git、fail-open 跳過
     # (提交前檢查不能因為工具壞而擋所有人,推送前與 CI 會再跑)
     if not _is_git_worktree(root):
@@ -59204,7 +59219,7 @@ def _note_audit_root(repo):
     if repo:
         return Path(repo).resolve()
     r = _lens_git(".", "rev-parse", "--show-toplevel")
-    return Path(r.stdout.strip()) if (r is not None and r.returncode == 0) else None
+    return Path(_git_line(r.stdout)) if (r is not None and r.returncode == 0) else None
 
 
 _NOTE_TEMPLATE_SLOT_RE = re.compile(r"\{\{([A-Z_]+)\}\}")
@@ -67043,9 +67058,9 @@ def cmd_decision_amend(env, rel, did, field, text):
         raise ValueError("決策編號要寫成 d1、d2 這種形狀")
     path = env.vault / rel
     top = _lens_git(env.vault, "rev-parse", "--show-toplevel")
-    if top is None or top.returncode != 0 or not top.stdout.strip():
+    if top is None or top.returncode != 0 or not _git_line(top.stdout):
         raise ValueError("這篇筆記不在 git 專案裡")
-    root = Path(top.stdout.strip())
+    root = Path(_git_line(top.stdout))
     rels = path.resolve().relative_to(root.resolve()).as_posix()
     # 改名偵測的路徑篩選給整個圖譜夾:只給新路徑的話舊路徑不在篩選裡,git 認不出改名
     vrel = env.vault.resolve().relative_to(root.resolve()).as_posix()
@@ -70339,7 +70354,7 @@ def _testmap_build_inner(repo, as_json):
     r = _testmap_git(root, ["rev-parse", "--show-toplevel"])
     if r.returncode != 0:
         return die("非 git repo")
-    if Path(r.stdout.strip()).resolve() != Path(root).resolve():
+    if Path(_git_line(r.stdout)).resolve() != Path(root).resolve():
         return die(f"--repo 必須指向 repo 根(子目錄下 ls-files 與 git log 路徑空間不相交"
                    f"會靜默零邊): {root}")
     r = _testmap_git(root, ["rev-parse", "HEAD"])
@@ -70415,7 +70430,7 @@ def _testmap_affected_inner(diff, repo, as_json):
     if root is None:
         return bail("找不到 repo root")
     r = _testmap_git(root, ["rev-parse", "--show-toplevel"])
-    if r.returncode != 0 or Path(r.stdout.strip()).resolve() != Path(root).resolve():
+    if r.returncode != 0 or Path(_git_line(r.stdout)).resolve() != Path(root).resolve():
         return bail("--repo 非 repo 根(fail-open;確認 --repo 指向 repo 根)")   # ② 軟版根檢查
     root = Path(root)
 
@@ -74428,9 +74443,9 @@ def _lens_repo_key(root):
 def _lens_repo_root(repo):
     start = Path(repo) if repo else Path.cwd()
     r = _lens_git(start, "rev-parse", "--show-toplevel")
-    if r is None or r.returncode != 0 or not r.stdout.strip():
+    if r is None or r.returncode != 0 or not _git_line(r.stdout):
         return None
-    return Path(r.stdout.strip())
+    return Path(_git_line(r.stdout))
 
 
 def _trusted_private_dir(d, *rel_segments):
@@ -75168,9 +75183,9 @@ def _dispatch_lens_arch_text(diff_range, repo):
     ★出錯附一行固定說明★(r1 COR-7):只寫錯誤輸出會被掛鉤丟掉,審查席不知道少了目標段、會改回比鄰居。"""
     parts = _lens_range_ok(diff_range)
     r = _lens_git(Path(repo) if repo else Path.cwd(), "rev-parse", "--show-toplevel") if parts else None
-    if r is None or r.returncode != 0 or not r.stdout.strip():
+    if r is None or r.returncode != 0 or not _git_line(r.stdout):
         return ""
-    root = Path(r.stdout.strip())
+    root = Path(_git_line(r.stdout))
     b, h = _lens_full_sha(root, parts[0]), _lens_full_sha(root, parts[1])
     if not (b and h):
         return ""
@@ -75198,9 +75213,9 @@ def _dispatch_lens_role_text(diff_range, repo, deadline):
     """派工鏡頭的角色段文字;範圍或 repo 解析不到回空字串(讓圖譜那段照常回它自己的錯誤碼)。"""
     parts = _lens_range_ok(diff_range)
     r = _lens_git(Path(repo) if repo else Path.cwd(), "rev-parse", "--show-toplevel") if parts else None
-    if r is None or r.returncode != 0 or not r.stdout.strip():
+    if r is None or r.returncode != 0 or not _git_line(r.stdout):
         return ""
-    root = Path(r.stdout.strip())
+    root = Path(_git_line(r.stdout))
     b, h = _lens_full_sha(root, parts[0]), _lens_full_sha(root, parts[1])
     if not (b and h):
         return ""
@@ -75247,10 +75262,10 @@ def _dispatch_lens_graph(diff_range, repo=None, as_json=False, no_cache=False, c
     base_ref, head_ref = parts
     start = Path(repo) if repo else Path.cwd()
     r = _lens_git(start, "rev-parse", "--show-toplevel")
-    if r is None or r.returncode != 0 or not r.stdout.strip():
+    if r is None or r.returncode != 0 or not _git_line(r.stdout):
         print(f"擋下:{start} 不在 git 專案裡", file=sys.stderr)
         return _dispatch_lens_fail(as_json, "not_git", 2)
-    root = Path(r.stdout.strip())
+    root = Path(_git_line(r.stdout))
     if not _git_commit_exists(root, base_ref) or not _git_commit_exists(root, head_ref):
         print(f"擋下:範圍 {diff_range} 有一端不是本地存在的 commit", file=sys.stderr)
         return _dispatch_lens_fail(as_json, "commit_missing", 2)
@@ -75567,9 +75582,9 @@ def _dispatch_lens_read_spec(start, spec_value):
     def fail(code, rc, msg=None):
         return {"fail": code, "rc": rc, "spec_source": src, "msg": msg or f"dispatch-lens:計劃讀不到({code})"}
     r = _lens_git(start, "rev-parse", "--show-toplevel")
-    if r is None or r.returncode != 0 or not r.stdout.strip():
+    if r is None or r.returncode != 0 or not _git_line(r.stdout):
         return fail("not_git", 2, f"擋下:{start} 不在 git 專案裡")
-    root = Path(r.stdout.strip())
+    root = Path(_git_line(r.stdout))
     if src == "worktree":
         return _dispatch_lens_read_spec_worktree(root, spec_value, fail)
     low = _spec_commit_rev_ok(root, head)
@@ -76425,7 +76440,7 @@ def cmd_spec_freeze(plan, out, as_json=False):
     def g(*a):
         r = _lens_git(cwd, *pre, *a)
         return r.stdout if r is not None and r.returncode == 0 else None
-    top = (g("rev-parse", "--show-toplevel") or "").strip()
+    top = _git_line(g("rev-parse", "--show-toplevel") or "")
     if not top:
         return fail("not_git", "目前目錄不在 git 專案裡")
     root = Path(top)
@@ -88076,10 +88091,10 @@ def cmd_handoff(env, node, as_json=False, transcript=None, turns=1):
         return 2
     root = _repo_root_from_env(env)
     r = _lens_git(root, "rev-parse", "--show-toplevel")
-    if r is None or r.returncode != 0 or not r.stdout.strip():
+    if r is None or r.returncode != 0 or not _git_line(r.stdout):
         print(f"擋下:{root} 不在 git 專案裡,接手視圖的檔案狀態全靠 git", file=sys.stderr)
         return 2
-    toplevel = Path(r.stdout.strip())
+    toplevel = Path(_git_line(r.stdout))
     if turns != 1:
         print("提醒:--turns 目前只讀最後一輪(v1 範圍刀),給了別的值也照最後一輪算。", file=sys.stderr)
     try:

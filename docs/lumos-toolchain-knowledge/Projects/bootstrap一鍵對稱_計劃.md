@@ -2,7 +2,7 @@
 type: project
 status: done
 created: 2026-07-25
-updated: 2026-07-25
+updated: 2026-12-04
 tags:
   - type/project
   - status/done
@@ -13,7 +13,7 @@ related:
 summary: |-
   FLAG:DECISION
   KEY:問題=拆側已有一鍵 teardown,裝側 bootstrap 卻不對稱——它只「接上已是 lumos 的專案」(step3 找不到 vendored 工具就跳過),不會把新 repo 建成 lumos 專案(那要另跑 init);get.sh(curl 一鍵)也只做機器層、尾行叫人手動 init。使用者要「一鍵建立↔一鍵解除,冪等都處理好」
-  KEY:方案=bootstrap step3 升級成「專案層自動接線」四分流:①有 vault+有 vendored(已是專案)→照舊 _install_hooks_py(hooks 是 git config=每機器要重接)②有 vault 無 vendored(中間態,stdF5:_vault_in 只看名稱可能假陽性)→不自動動、印提示跑 init 補齊③無 vault(git repo)→★問一句(印完整路徑+預設N)才 auto-init★(cmd_init 完整路徑)④非 git→跳過只做機器層。get.sh 尾端改委派 bootstrap(clone 後全交它,消 install --force 雙寫)。cmd_init 呼叫契約(stdF6/F7):force=False+no_pull=True 必傳(pull 政策歸 step1)、呼叫前設 LUMOS_HOME env 傳導 --lumos-home 自訂 home(_lumos_src 既有通道)。失敗傳播(stdF8):各步查 returncode、尾端彙報、失敗最終 rc 非 0,不吞錯
+  KEY:方案=bootstrap step3 升級成「專案層自動接線」四分流:①已接上(現行判準與 install 結尾、enforcement 共用 _project_wire_cmd:有 vault 且 scripts/lumos、scripts/hooks、CLAUDE.md 都在;原本看 merge-claude-settings.py)→只設 core.hooksPath(_set_hooks_path;hooks 是 git config=每機器要重接)①'根目錄本身就是圖譜(獨立圖譜 repo)→不裝專案層②有 vault 但缺上面任一樣(中間態,stdF5:_vault_in 只看名稱可能假陽性)→不自動動、印提示跑 lumos init --force 補齊(不帶 --force 的 init 在既有圖譜上只刷紀律區塊)③無 vault(git repo)→★問一句(印完整路徑+預設N)才 auto-init★(cmd_init 完整路徑)④非 git→跳過只做機器層。get.sh 尾端改委派 bootstrap(clone 後全交它,消 install --force 雙寫)。cmd_init 呼叫契約(stdF6/F7):force=False+no_pull=True 必傳(pull 政策歸 step1)、呼叫前設 LUMOS_HOME env 傳導 --lumos-home 自訂 home(_lumos_src 既有通道)。失敗傳播(stdF8):各步查 returncode、尾端彙報、失敗最終 rc 非 0,不吞錯
   KEY:★樞紐坑:curl|bash 下 stdin=管線★——input() 綁死讀 sys.stdin,光 open('/dev/tty') 再 input() 是裝反(r1F1)。_confirm_tty 三階 v2(stdF1/F2/F3):①stdin.isatty→input(),EOFError 落入②非當 False(isatty 撒謊時別誤判拒絕)②os.open('/dev/tty',O_RDWR) 低階 fd(★r+ 開法 Darwin/Py3.14 實測炸 not seekable★)+os.write prompt+select 30s timeout+os.read(有控制終端≠有人回答,timeout 防永久掛)③皆不可→None=跳過+提示(除非 --init)。答案只認 y/yes 精確比對+預設 N(緩解 PTY 餵腳本殘文,F2-B 無完美解誠實記)。原生 Windows 靠①,console wrapper isatty=false 時用 --init 逃生
   KEY:誤建守衛=auto-init 絕不默默做——站在 dotfiles 等個人 repo 跑安裝不能被偷偷變成 lumos 專案:確認 y 才建(prompt 印完整 repo 路徑+預設 N)/--init 顯式(CI)/非互動→跳過(r1F5 誠實:get.sh 委派後職責邊界真實擴大,靠確認把關非純增益)。slug 沿 cmd_init 預設(repo basename;既有 vault slug 權威優先,init 已處理)
   KEY:冪等=①clone:已在則沿用(--pull 才拉)②install --force 本冪等③auto-init 只在無 vault 時觸發,已有 vault 走接 hooks 分支不進 cmd_init 完整路徑;--init 永不映射 force=True(r1F7:force 重跑 vendor+git pull 違背冪等),只是免確認、cmd_init 一律 force=False
@@ -40,8 +40,9 @@ verified_by:
 ### bootstrap step3 升級：專案層自動接線
 | 站在哪 | 行為 |
 |---|---|
-| 有 vault ＋ 有 vendored 工具（已是 lumos 專案） | 照舊接 hooks（`core.hooksPath` 是 git config＝每台機器要重接） |
-| 有 vault ＋ **無** vendored 工具（中間態，std F5 補列） | **不自動動**，印提示「跑 `lumos init` 補齊工具」——`_vault_in` 只看資料夾名，可能是同名非 lumos 目錄，別在誤判上疊自動動作 |
+| 已接上（現行判準：有 vault，且 `scripts/lumos`、`scripts/hooks`、`CLAUDE.md` 都在；跟 install 結尾、enforcement 共用 `_project_wire_cmd`。原設計看 `merge-claude-settings.py`，2026-12 改） | 照舊接 hooks（`core.hooksPath` 是 git config＝每台機器要重接） |
+| 根目錄本身就是圖譜（獨立圖譜 repo） | 不裝專案層（叫它 init 會在裡面再長一個圖譜） |
+| 有 vault 但缺上一列任一樣（中間態，std F5 補列） | **不自動動**，印提示「跑 `lumos init --force` 補齊」（不帶 `--force` 的 init 在既有圖譜上只刷紀律區塊）——`_vault_in` 只看資料夾名，可能是同名非 lumos 目錄，別在誤判上疊自動動作 |
 | 無 vault（git repo） | **問一句「要把 <完整路徑> 建成 lumos 專案嗎？[y/N]」→ y 才跑 `cmd_init`**（建圖譜＋vendor＋hooks＋CLAUDE 注入） |
 | 非 git repo（如家目錄） | 跳過專案層，只做機器層（同現況） |
 
@@ -87,7 +88,7 @@ bash 從 stdin 讀腳本 → python 繼承同一條管線 → 直接 `input()` �
 1. `t_confirm_tty_unit`：單元測全三階——①假 tty stdin 餵 y/n；②**isatty=True 但 input() 拋 EOFError → 落入第 2 階（非 False）**；③monkeypatch `os.open` 假 /dev/tty fd 成功、餵 "y" → **第 2 階成功路徑**（std F11 主訴：curl|bash 唯一互動路徑必須被測到）＋斷言**過程中 sys.stdin 從未被讀**（假 stdin 物件 read 即 raise）；④os.open 失敗→None；⑤select timeout→None（monkeypatch select 回空）。
 2. `t_bootstrap_autoinit_flag`：假 repo（git、無 vault）＋ `--init` → vault 建成＋hooks 接上＋CLAUDE 注入（subprocess＋假 HOME＋`LUMOS_HOME` 指真來源）。
 3. `t_bootstrap_autoinit_skip_noninteractive`：無 `--init`、`stdin=DEVNULL`＋`start_new_session=True` → **不建 vault**、印提示（誤建守衛；限 POSIX，Windows skip 此案）。
-4. `t_bootstrap_existing_project`：有 vault＋vendored 的 repo → 不重建 vault、hooks 接上、無提問；**中間態**（有 vault 無 vendored）→ 不動＋提示。
+4. `t_bootstrap_existing_project`：有 vault＋vendored 的 repo → 不重建 vault、hooks 接上、無提問；**中間態**（有 vault 無 vendored）→ 不動＋提示。（現行測試名見 [[Systems/lumos-cli-lifecycle]]：`t_bootstrap_autoinit`、`t_wire_judgment_counts_missing_hooks_dir`、`t_bootstrap_vendored_project_missing_only_claude_md`）
 5. `t_bootstrap_idempotent`：`--init` 跑兩次 → 同結果不報錯、第二次不觸發 vendor/pull（驗 force=False＋no_pull=True 映射）。
 6. `t_getsh_forwards_args`（std F12：grep 不夠）：**真跑 bash**——假 `LUMOS_HOME` 植入假 `scripts/lumos`（shim：把 argv 寫進檔案）→ `bash get.sh --pull --init` → 斷言 shim 收到兩旗標、未知旗標印 warn、shim 非零時 get.sh exit 非零。
 （機器層 clone 需網路的部分：測試以已存在來源跳過 step1。）

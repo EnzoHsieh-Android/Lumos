@@ -12011,6 +12011,9 @@ def t_entry_hook_enforcement_alert():
     check("提醒不再一律叫人 install --force(還沒接上的專案照做接不上;Issues/新專案跑install不會提示要init)",
           line and "install --force" not in line.replace("init --force", "") and "lumos init" in line, str(line))
     check("提醒也講有圖譜但缺工具檔的是 lumos init --force(跟 enforcement 判準一致)", line and "lumos init --force" in line, str(line))
+    # Issues/接上判準與取git根的剩餘小毛病 第 5 項:接上判準(_project_wire_cmd)缺工具檔、掛鉤目錄、CLAUDE.md 都給 init --force,提醒要講齊
+    check("提醒講齊 init --force 的三種缺法(工具檔、掛鉤、CLAUDE.md)",
+          line and all(k in line for k in ("工具檔", "掛鉤", "CLAUDE.md")), str(line))
 
 
 def t_entry_hook_enforcement_failopen():
@@ -49920,7 +49923,7 @@ def t_install_hints_init_in_uninit_repo():
     wired = Path(tempfile.mkdtemp(prefix="gctl-inst-wired-"))
     subprocess.run(["git", "-C", str(wired), "init", "-q"], capture_output=True)
     (wired / "docs" / "w-knowledge" / "Systems").mkdir(parents=True)
-    (wired / "scripts").mkdir()
+    (wired / "scripts" / "hooks").mkdir(parents=True)   # 掛鉤目錄也算接上判準的一部分(缺它也算沒接上)
     (wired / "scripts" / "lumos").write_text("# vendored\n", encoding="utf-8")
     (wired / "CLAUDE.md").write_text("# CLAUDE.md\n", encoding="utf-8")   # init 過的專案一定有(缺它也算沒接上)
     plain = Path(tempfile.mkdtemp(prefix="gctl-inst-plain-"))
@@ -49954,7 +49957,7 @@ def _enf_suggestion(root, home):
 def t_enforcement_suggestion_follows_each_condition():
     """enforcement 的「專案沒接上」建議,每個條件各自決定結果(代碼審 r1:條件同時成立的現場分不出拿掉哪一個)。
     輸入:①有圖譜與工具檔、沒 CLAUDE.md、兩道掛鉤 inactive ②沒圖譜、只有 pre-commit inactive(pre-push active)
-    ③有圖譜、工具檔、CLAUDE.md,兩道掛鉤 inactive ④有圖譜與 CLAUDE.md、沒工具檔,兩道掛鉤 inactive。
+    ③有圖譜、工具檔、掛鉤目錄、CLAUDE.md,兩道掛鉤 inactive ④有圖譜與 CLAUDE.md、沒工具檔,兩道掛鉤 inactive。
     預期:①lumos init --force(缺 CLAUDE.md 單獨就算沒接上,有圖譜要帶 --force)②install --force(兩道都 inactive 才改建議)
     ③install --force(專案層齊了)④lumos init --force(缺工具檔單獨就算沒接上)⑤只有 pre-push inactive:install --force(反向那一半)。判準來源:Issue〈修法〉「兩道 git 掛鉤 inactive 時改建議」。"""
     import os
@@ -49974,7 +49977,7 @@ def t_enforcement_suggestion_follows_each_condition():
     check("只有一道掛鉤沒裝:照舊 install --force,不改建議 init", cmd2 == "lumos install --force", out2[-500:])
     root3, home3 = _enforcement_fixture(all_active=False)
     (root3 / "docs" / "c-knowledge" / "Systems").mkdir(parents=True)
-    (root3 / "scripts").mkdir(exist_ok=True)
+    (root3 / "scripts" / "hooks").mkdir(parents=True, exist_ok=True)   # 專案層齊了=工具檔、掛鉤目錄、CLAUDE.md 都在
     (root3 / "scripts" / "lumos").write_text("# vendored\n", encoding="utf-8")
     (root3 / "CLAUDE.md").write_text("# x\n", encoding="utf-8")
     cmd3, out3 = _enf_suggestion(root3, home3)
@@ -50018,7 +50021,7 @@ def t_wire_cmd_edges_standalone_vault_and_odd_paths():
     check("路徑裡的換行不撐出第三行(提示恰好兩行)", h is not None and len(h.split("\n")) == 2, repr(h))
     tw = base / "wired "
     (tw / "docs" / "t-knowledge" / "Systems").mkdir(parents=True)
-    (tw / "scripts").mkdir()
+    (tw / "scripts" / "hooks").mkdir(parents=True)
     (tw / "scripts" / "lumos").write_text("# vendored\n", encoding="utf-8")
     (tw / "CLAUDE.md").write_text("# x\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(tw), "init", "-q"], capture_output=True)
@@ -50068,6 +50071,146 @@ def t_wire_suggestion_actually_wires_half_project():
     check("照建議跑完:工具檔真的裝進來了", (half / "scripts" / "lumos").is_file(), (r2.stdout + r2.stderr)[-600:])
     cmd2, out2 = _enf_suggestion(half, home)
     check("照建議跑完:enforcement 不再說還沒接上", "還沒接上" not in out2, out2[-600:])
+
+
+def _wire_half(d, hooks=True, claude=True, merge=False):
+    """在 d 建 git repo + 圖譜 + scripts/lumos,依參數補 scripts/hooks、CLAUDE.md、舊判準用的 merge-claude-settings.py。"""
+    import subprocess
+    d.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "-C", str(d), "init", "-q"], capture_output=True)
+    (d / "docs" / "w-knowledge" / "Systems").mkdir(parents=True)
+    (d / "scripts").mkdir(exist_ok=True)
+    (d / "scripts" / "lumos").write_text("# vendored\n", encoding="utf-8")
+    if hooks:
+        (d / "scripts" / "hooks").mkdir()
+        (d / "scripts" / "hooks" / "pre-commit").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    if claude:
+        (d / "CLAUDE.md").write_text("# x\n", encoding="utf-8")
+    if merge:
+        (d / "scripts" / "merge-claude-settings.py").write_text("# vendored\n", encoding="utf-8")
+    return d
+
+
+def t_wire_judgment_counts_missing_hooks_dir():
+    """接上判準要把 scripts/hooks 算進缺什麼(Issues/接上判準與取git根的剩餘小毛病 第 1 項)。
+    輸入:①有圖譜、scripts/lumos、CLAUDE.md,沒有 scripts/hooks 的半裝專案 ②同上但有 scripts/hooks(對照組)。
+    預期:①判準回 lumos init --force、理由點名 scripts/hooks;bootstrap 教補齊、不設 core.hooksPath(修前會設到不存在的目錄並印成功)
+    ②判準回已接上、bootstrap 接 hooks。判準來源:Issue〈什麼條件算修好〉。應抓到:判準不看掛鉤目錄。"""
+    import subprocess, os
+    m = _load_lumos()
+    base = Path(tempfile.mkdtemp(prefix="gctl-wire-hk-"))
+    half = _wire_half(base / "half", hooks=False)
+    full = _wire_half(base / "full")
+    cmd, why = m._project_wire_cmd(half)
+    check("缺 scripts/hooks:判準給 lumos init --force", cmd == "lumos init --force", f"{cmd!r} {why!r}")
+    check("缺 scripts/hooks:理由點名掛鉤目錄", "scripts/hooks" in why, why)
+    check("對照組(掛鉤目錄在):判準算已接上", m._project_wire_cmd(full) == (None, ""), str(m._project_wire_cmd(full)))
+    if not hasattr(os, "setsid"):
+        raise _SrcOnly("非 POSIX(要 os.setsid 跑 bootstrap),bootstrap 那半沒驗到")
+    r = _bootstrap_run(half)
+    hp = subprocess.run(["git", "-C", str(half), "config", "core.hooksPath"], capture_output=True, text=True).stdout.strip()
+    check("缺 scripts/hooks 的 bootstrap:不把 core.hooksPath 設到不存在的目錄", hp == "", f"hooksPath={hp!r}")
+    check("缺 scripts/hooks 的 bootstrap:教 `lumos init --force` 補齊、不印裝 repo hooks",
+          "`lumos init --force`" in r.stderr and "補齊" in r.stderr and "裝 repo hooks" not in r.stdout,
+          (r.stdout + r.stderr)[-500:])
+
+
+def t_bootstrap_vendored_project_missing_only_claude_md():
+    """已 vendor 的舊專案只缺 CLAUDE.md(例:被 .gitignore):bootstrap 教 init --force 補齊、不接 hooks
+    (Issues/接上判準與取git根的剩餘小毛病 第 4 項;刻意的判準改變——缺 CLAUDE.md 算沒接上,修前用 merge-claude-settings.py 判會直接接 hooks)。
+    輸入:圖譜、scripts/lumos、scripts/hooks、merge-claude-settings.py 都在,沒有 CLAUDE.md。
+    預期:stderr 教 `lumos init --force` 補齊;core.hooksPath 沒設。應抓到:判準漏看 CLAUDE.md、或 bootstrap 改回看 merge-claude-settings.py。"""
+    import subprocess, os
+    if not hasattr(os, "setsid"):
+        raise _SrcOnly("非 POSIX(要 os.setsid 跑 bootstrap),這段沒驗到")
+    p = _wire_half(Path(tempfile.mkdtemp(prefix="gctl-bs-noclaude-")) / "p", claude=False, merge=True)
+    r = _bootstrap_run(p)
+    hp = subprocess.run(["git", "-C", str(p), "config", "core.hooksPath"], capture_output=True, text=True).stdout.strip()
+    check("只缺 CLAUDE.md:教 `lumos init --force` 補齊", "`lumos init --force`" in r.stderr and "補齊" in r.stderr,
+          (r.stdout + r.stderr)[-500:])
+    check("只缺 CLAUDE.md:不接 hooks", hp == "" and "裝 repo hooks" not in r.stdout, f"hooksPath={hp!r} {r.stdout[-300:]}")
+
+
+def t_git_toplevel_keeps_dir_name_trailing_newline():
+    """取 git 根全檔只去 git 自己加的那一個換行(Issues/接上判準與取git根的剩餘小毛病 第 2 項)。
+    輸入:①_git_line 的已知例子 ②目錄名以換行結尾的 repo 上跑 install 提示、bootstrap、init、deinit --dry-run、teardown。
+    預期:①"/a/b\\n\\n"→"/a/b\\n"、"/a/b \\n"→"/a/b "、"/a\\n"→"/a"、沒換行原樣、位元組同規則
+    ②各指令拿到的根就是那個目錄(已接上的不提示、bootstrap 接 hooks、init 把圖譜建在目錄裡不在旁邊另長一棵、deinit 認得已裝、
+    teardown 在來源 repo 裡擋下)③scripts/lumos 每個 --show-toplevel 取用點後面不再用 strip/rstrip 處理輸出。
+    判準來源:git rev-parse 印路徑原樣加一個換行(本機實測目錄 p\\n 印出 'p\\n\\n')。應抓到:strip()/rstrip("\\n") 把目錄名的換行一起吃掉。"""
+    import subprocess, os, re as _re
+    m = _load_lumos()
+    check("_git_line:只去一個結尾換行", m._git_line("/a/b\n\n") == "/a/b\n", repr(m._git_line("/a/b\n\n")))
+    check("_git_line:結尾空白保留", m._git_line("/a/b \n") == "/a/b ", repr(m._git_line("/a/b \n")))
+    check("_git_line:一般路徑", m._git_line("/a\n") == "/a" and m._git_line("/a") == "/a", "")
+    check("_git_line:位元組同規則", m._git_line(b"/a\n\n") == b"/a\n" and m._git_line(b"") == b"", "")
+    # ③ 結構守衛:新的取根點照抄 strip() 會把這條統一規則拆掉(規則見 _git_line 說明)
+    src = Path(GRAPHCTL).read_text(encoding="utf-8").splitlines()
+    bad = []
+    for i, ln in enumerate(src):
+        if '"--show-toplevel"' not in ln or ln.lstrip().startswith("#"):
+            continue
+        for j in range(i, min(i + 8, len(src))):
+            if j > i and '"rev-parse"' in src[j]:    # 後面另一個 git 查詢(例:查 HEAD)的輸出不是路徑,不歸這條管
+                continue
+            if _re.search(r"\.r?strip\(", src[j]):
+                bad.append(f"{i + 1}->{j + 1}: {src[j].strip()[:90]}")
+    check("每個 --show-toplevel 取用點後面都改走 _git_line,不用 strip/rstrip", not bad, "\n".join(bad))
+    if sys.platform == "win32":
+        raise _SrcOnly("Windows 目錄名不能帶換行,行為那半沒驗到")
+    base = Path(tempfile.mkdtemp(prefix="gctl-gitnl-"))
+    w = _wire_half(base / "w\n")
+    check("★前置★ git 印的根是 'w\\n' 加一個換行",
+          subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(w), capture_output=True, text=True).stdout
+          == str(w) + "\n", "")
+    check("目錄名以換行結尾的已接上專案:install 提示不誤報沒接上", m._install_project_hint(w) is None, str(m._install_project_hint(w)))
+    i = base / "i\n"
+    i.mkdir()
+    subprocess.run(["git", "-C", str(i), "init", "-q"], capture_output=True)
+    ri = subprocess.run([sys.executable, GRAPHCTL, "init", "--name", "nl", "--no-hooks", "--no-pull"], cwd=str(i),
+                        capture_output=True, text=True, env=dict(os.environ, LUMOS_HOME=str(Path(GRAPHCTL).resolve().parent.parent)))
+    check("init:圖譜建在目錄名帶換行的 repo 裡", (i / "docs" / "nl-knowledge").is_dir(), (ri.stdout + ri.stderr)[-400:])
+    check("init:不在旁邊另長一棵(去掉換行的同名目錄)", not (base / "i").exists(), str(list(base.iterdir())))
+    d = _wire_half(base / "d\n")
+    rd = subprocess.run([sys.executable, GRAPHCTL, "deinit", "--dry-run"], cwd=str(d), capture_output=True, text=True)
+    check("deinit --dry-run:認得這個 repo 有圖譜(不說未安裝)", "未安裝" not in rd.stdout and "w-knowledge" in rd.stdout,
+          (rd.stdout + rd.stderr)[-400:])
+    t = base / "t\n"
+    t.mkdir()
+    subprocess.run(["git", "-C", str(t), "init", "-q"], capture_output=True)
+    fake = tempfile.mkdtemp(prefix="gctl-gitnl-home-")
+    rt = subprocess.run([sys.executable, GRAPHCTL, "teardown", "--yes", "--source", str(t)], cwd=str(t), capture_output=True,
+                        text=True, stdin=subprocess.DEVNULL, env=dict(os.environ, HOME=fake, USERPROFILE=fake))
+    check("teardown:在來源 repo 裡擋下(根算對才比得出相等)", rt.returncode == 2 and "來源 repo" in rt.stderr,
+          f"rc={rt.returncode} {(rt.stdout + rt.stderr)[-400:]}")
+    if not hasattr(os, "setsid"):
+        raise _SrcOnly("非 POSIX(要 os.setsid 跑 bootstrap),bootstrap 那段沒驗到")
+    b = _wire_half(base / "b\n")
+    rb = _bootstrap_run(b)
+    hp = subprocess.run(["git", "-C", str(b), "config", "core.hooksPath"], capture_output=True, text=True).stdout.strip()
+    check("bootstrap:目錄名以換行結尾的已接上專案照接 hooks", "裝 repo hooks" in rb.stdout and hp == "scripts/hooks",
+          f"hooksPath={hp!r} {(rb.stdout + rb.stderr)[-400:]}")
+
+
+def t_enforcement_survives_unreadable_docs():
+    """enforcement 在 docs/ 讀不了時不丟 traceback(Issues/接上判準與取git根的剩餘小毛病 第 3 項;install 提示已有同樣的包法)。
+    輸入:沒接上的 repo,docs/ 權限 0。預期:rc0、沒有 Traceback、照樣印有效防護那行。應抓到:接上判準呼叫沒包 OSError。"""
+    import subprocess, os
+    if sys.platform == "win32":
+        raise _SrcOnly("Windows 沒有 chmod 0 讀不了的現場")
+    root, home = _enforcement_fixture(all_active=False)
+    (root / "docs").mkdir()
+    os.chmod(root / "docs", 0)
+    try:
+        if os.access(root / "docs", os.R_OK):
+            raise _SrcOnly("root 身分讀得到 docs/,現場不成立")
+        r = subprocess.run([sys.executable, GRAPHCTL, "enforcement", "--repo", str(root)], capture_output=True, text=True,
+                           env=dict(os.environ, HOME=str(home), USERPROFILE=str(home)))
+    finally:
+        os.chmod(root / "docs", 0o755)
+    check("docs/ 讀不了:enforcement rc0、沒有 Traceback", r.returncode == 0 and "Traceback" not in r.stderr,
+          f"rc={r.returncode} {r.stderr[-500:]}")
+    check("docs/ 讀不了:照樣印有效防護總結", "有效防護:" in r.stdout, r.stdout[-300:])
 
 
 def t_enforcement_suggests_init_when_project_unwired():
