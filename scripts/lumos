@@ -18575,6 +18575,7 @@ def _gov_choice_counts(rows):
     return c
 
 
+_CHOICE_TIMEOUT_WHY = "壞版測試跑超過時限"   # 壞法逾時的跑不出結果原因冒號前段(治理帳「跑不出結果原因」統計的鍵;秒數放冒號後,Projects/選擇點變異回報修補_計劃〈做法〉2)
 _CHOICE_BASE_RED = "基準不綠沒跑"   # 跑不出結果原因的冒號前那段等於它時,不是壞法的錯(choice-kill 判定處的字面字串;依列號統計不算)
 
 
@@ -28189,6 +28190,13 @@ def _kill_excerpt_show(ex):
     return [_kill_esc(ln) for ln in (ex or "").split("\n")[:_KILL_EXCERPT_SHOW]]
 
 
+def _kill_timeout_field(res):
+    """逾時那一列的 timeout_s(壞法那一次的逾時上限,整數秒;Projects/選擇點變異回報修補_計劃〈做法〉2)→ 要接進列的欄位:on_row、result_out、
+    殺傷力帳本三處白名單共用;沒逾時(或值不是正整數)回空字典,舊讀法看不到這一欄。"""
+    v = res.get("timeout_s")
+    return {"timeout_s": v} if type(v) is int and v > 0 else {}
+
+
 def _kill_detail_str(res):
     """結果的 detail 接字之前:配方被手改多寫一個不是字串的 detail 欄時({**r, …} 帶進結果)不當掉(另開一輪通才席)。"""
     d = res.get("detail", "")
@@ -29279,7 +29287,7 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
     stop_group_on:一組停止鍵(killed=沒有弱證據的 killed、compile_error=壞法編不過、timed_out_weak=逾時);配方的 group 欄同一組
     出現其中之一,同組其餘配方記 skipped(略過)、不跑;skipped 不算進這支的 rc。
     on_row:每條配方跑完就交出那一列(recipe_id、group、invariant、test、platform、verdict、weak、weak_why、detail、fail_excerpt、
-    compile_error、ran_solo——壞法階段真的逐支跑了這一支,choice-kill 拿來數 single_runs);weak 在那條配方結束時就蓋好(整套一起跑、平台標 flaky、筆記有未提交改動、這條的修改時間沒錯開,四個來源在那時都已知)。
+    compile_error、ran_solo——壞法階段真的逐支跑了這一支,choice-kill 拿來數 single_runs;壞法那一次逾時的列另帶 timeout_s,逾時上限的整數秒);weak 在那條配方結束時就蓋好(整套一起跑、平台標 flaky、筆記有未提交改動、這條的修改時間沒錯開,四個來源在那時都已知)。
     should_stop:每條配方之間呼叫,回真就停(後面的配方沒有列)。
     merge:choice-kill 的合併快篩(_KillMerge;Projects/選擇點變異加速_計劃):給了就每個平台組先判能不能合併,能就開跑量齊單支基準與合併基準、
     每個壞法先跑一次合併呼叫,乾淨而且沒有失敗才整批記存活,其餘照下面原封不動的逐支流程(_kill_merge_iter);不給(None)時行為與輸出不變。
@@ -29290,6 +29298,7 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
     import os
     import subprocess
     import datetime
+    import math
     import types
     rel = env.find(node)
     if rel is None:
@@ -29502,6 +29511,10 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
                 else:
                     verdict = "survived"
                 res = {**r, "platform": plat, "verdict": verdict}
+                if m_to:
+                    # 逾時上限是這次呼叫自己算的事實(Projects/選擇點變異回報修補_計劃〈做法〉2):無條件進位成整數秒,detail 講時限;仍是弱證據
+                    res["timeout_s"] = math.ceil(m_timeout)
+                    res["detail"] = f"逾時:壞版測試跑超過時限 {res['timeout_s']} 秒"
                 if hk.on:   # choice-kill 數每個壞法逐支呼叫了幾次(single_runs;Projects/選擇點變異加速第二段_計劃 做法 1);不傳選用參數時列不變
                     res["_ran_solo"] = True
                 hk.note(res, m_rc, m_to, m_tail)
@@ -29543,7 +29556,8 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
         result_out["rows"] = [{"recipe_id": str(r.get("_rid", "")), "short": str(r.get("_rid", ""))[:12],
                                "verdict": r["verdict"], "weak": bool(r.get("weak")), "detail": _kill_detail_str(r),
                                "weak_why": list(r.get("_weak_why") or []), "log_recipe_id": str(r.get("recipe_id", "")),
-                               "fail_excerpt": str(r.get("fail_excerpt") or "") if r["verdict"] in _KILL_EXCERPT_VERDICTS else ""} for r in results]
+                               "fail_excerpt": str(r.get("fail_excerpt") or "") if r["verdict"] in _KILL_EXCERPT_VERDICTS else "",
+                               **_kill_timeout_field(r)} for r in results]
     # 留痕(docs/.kill-log.jsonl,gov 第 5 支 load 撈)——迴圈外:add 失敗 continue 的 error 也要進帳
     src_tag = source or (_SITUATION_RULE_SOURCE if recipes_override is not None else None)
     if src_tag != _CHOICE_KILL_GATE:   # choice-kill 的判定記在治理帳,不寫殺傷力帳本(範圍 2)
@@ -29616,6 +29630,7 @@ def _kill_log_rows(fh, results, ts, rel, commit, src_tag):
                              "covers": res.get("covers", []), "recipe_id": res.get("recipe_id", ""),
                              "head_sha": res.get("head_sha", ""), "weak": res.get("weak", False),
                              **({"fail_excerpt": str(res.get("fail_excerpt") or "")} if res["verdict"] in _KILL_EXCERPT_VERDICTS else {}),
+                             **_kill_timeout_field(res),
                              **({"source": src_tag} if src_tag else {})},
                             ensure_ascii=False) + "\n")
 
@@ -29652,7 +29667,8 @@ class _KillHooks:
                 self.on_row({"recipe_id": str(res.get("_rid", "")), "group": res.get("group"), "invariant": res.get("invariant"),
                              "test": res.get("test"), "platform": res.get("platform"), "verdict": res["verdict"], "weak": bool(why),
                              "weak_why": why, "detail": _kill_detail_str(res), "compile_error": comp,
-                             "fail_excerpt": str(res.get("fail_excerpt") or ""), "ran_solo": bool(res.get("_ran_solo"))})
+                             "fail_excerpt": str(res.get("fail_excerpt") or ""), "ran_solo": bool(res.get("_ran_solo")),
+                             **_kill_timeout_field(res)})
 
     def between(self, r=None, plat=None):
         """配方之間(平台迴圈開頭不帶 r):交出上一條的列;should_stop 回真丟 _KillHalt;r 的 group 已有決定性結果 → 記略過列、回 True。"""
@@ -81727,14 +81743,17 @@ def _choice_also(text, row, b, op, new, s=None, e=None):
     return None if why else also
 
 
-def _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, tiers=None):
+def _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, tiers=None, first=None):
     """一行的候選壞法依挑法順序一個一個交出(〈用詞〉;論文 4.1 Listing 2):①這一行有選擇點的類別用行指紋當種子打亂;②依序取類別;③那個類別的節點照錨點由左到右、
     同欄外層優先;④節點的候選用同一種子打亂,沒被型別前提排除、產得出來的依序交出;⑤換下一個節點、下一個類別。第一個交出的就是 _choice_pick 不帶 skip 挑到的那個。
     每個交出的壞法 dict 帶身分(_choice_identity;不唯一時 identity 是 None)、列、類別、錨點行、編輯與 also。ctx 交給 _choice_identity(同一支檔共用)。
     合批編譯檢查換候選(Projects/選擇點存活回指條款_計劃 範圍 2 ①、6)與跳過集合都從這裡依序往下取,不另寫一套挑法。
     tiers(規則包的 CHOICE_TIERS,{類別: 1 到 3};Projects/選擇點挑法易混淆寫法優先_計劃):①改成每一級各自取出這一行有的類別(順序照 categories)、
     各用同一個種子打亂,再由第 1 級往第 3 級串接(兄弟寫法先、空值與刪陳述次之、運算子最後);查不到或值不是 1 到 3 的類別當第 3 級(防呆)。
-    None 或空字典:整個當一級,就是加等級之前的挑法。上一級產不出壞法(全被排除、產不出編輯、全在跳過集合)就往下一級取。"""
+    None 或空字典:整個當一級,就是加等級之前的挑法。上一級產不出壞法(全被排除、產不出編輯、全在跳過集合)就往下一級取。
+    first(規則包的 CHOICE_FIRST_CAND 經 choice_tables 篩過的 {列號: 樣板};Projects/選擇點變異回報修補_計劃〈做法〉4):④那一列有優先候選、類別是 ROR、
+    而且它換上去帶得出唯一的一段(_choice_identity 不是 None)時排第一、其餘照舊打亂接在後面;帶不出唯一就整列照舊打亂(邊界候選只換運算子、old 窗窄,
+    不能讓原本有壞法的行變成不唯一)。None 或空字典:跟加優先候選之前逐項相同。"""
     import random
     seed = int(fp, 16)
     cats = [c for c in categories if any(rows[n["rule"]]["category"] == c for n in nodes)]
@@ -81755,6 +81774,11 @@ def _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ct
             random.Random(seed).shuffle(cands)
             if _choice_excluded(row, n):
                 continue
+            pref = (first or {}).get(row["id"]) if row["category"] == "ROR" else None
+            if pref in cands and pref != cands[0]:
+                pe = _choice_edits(b, n, row, n["op"], pref)
+                if pe and _choice_identity(rel, text, fp, row, pe, line_of, ctx) is not None:
+                    cands = [pref] + [c for c in cands if c != pref]
             for tpl in cands:
                 edits = _choice_edits(b, n, row, n["op"], tpl)
                 if not edits:
@@ -81786,12 +81810,13 @@ def _choice_node_info(b, n, row, edits, ident):
     return {"node_s": ns, "node_e": ne, "node_old": old_text, "node_new": seg.decode("utf-8"), "operands": ops, "anchor": row["anchor"]}
 
 
-def _choice_pick(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, skip=None, tiers=None):
+def _choice_pick(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, skip=None, tiers=None, first=None):
     """一行一個壞法(〈用詞〉;論文 4.1):_choice_pick_iter 交出的第一個、身分的 new_sha 不在 skip(跳過集合:合批編譯檢查確認編不過的候選,
     Projects/選擇點存活回指條款_計劃〈用詞〉跳過集合)裡的那個 → 壞法 dict 或 None。不唯一的候選(identity 是 None)照現在回傳、由呼叫端標 not_unique。
-    skip 不給(或空)時就是第一個候選,跟加 skip 之前挑到的相同。tiers 轉給 _choice_pick_iter(等級表;None 是不分級的舊挑法)。"""
+    skip 不給(或空)時就是第一個候選,跟加 skip 之前挑到的相同。tiers 轉給 _choice_pick_iter(等級表;None 是不分級的舊挑法);first 也轉過去
+    (優先候選表;None 是加優先候選之前的挑法)。"""
     skip = skip or ()
-    for mut in _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx, tiers=tiers):
+    for mut in _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx, tiers=tiers, first=first):
         if mut["identity"] is None or mut["identity"]["new_sha"] not in skip:
             return mut
     return None
@@ -81897,7 +81922,8 @@ def _choice_file_points(rel, text, lines_changed, scan, tables, deadline=None, s
         ent = {"file": rel, "line": ln, "fp": fp, "decl": decl, "status": "arid", "mutant": None}
         live = [n for n in nodes if not n["arid"]]
         if live:
-            pick = functools.partial(_choice_pick, rel, text, b, line_of, ln, live, rows, tables["categories"], fp, ctx, tiers=tables.get("tiers"))
+            pick = functools.partial(_choice_pick, rel, text, b, line_of, ln, live, rows, tables["categories"], fp, ctx, tiers=tables.get("tiers"),
+                                     first=tables.get("first"))
             _choice_line_pick(ent, pick, (skip or {}).get((rel, fp)) or set())
         out.append(ent)
     return out
@@ -82355,32 +82381,58 @@ def _choice_test_order(guard, rel):
 
 def _choice_kill_judge(order, rows):
     """一個壞法的判定(〈用詞〉殺掉判定)。order:這個壞法的測試鍵(排序後);rows:{測試鍵: cmd_guard_kill 的 on_row 列}。
-    → (verdict, 殺掉它的測試鍵或 None, 原因, 失敗摘錄, 基準不綠拿掉的測試鍵)。
+    → (verdict, 殺掉它的測試鍵或 None, 原因, 失敗摘錄, 基準不綠拿掉的測試鍵, 判成逾時的那一列或 None)。
     基準 abort 的測試拿掉、其餘照判;全部 abort → no_result。任一支沒有弱證據、不是編不過的 killed → killed(取排序第一支);
-    否則編不過 → no_result「壞法編不過」、逾時 → 「測試掛住」、弱證據(含帶弱證據的 survived)或 drifted 或 error → 那一種、
+    否則編不過 → no_result「壞法編不過」、逾時 → _CHOICE_TIMEOUT_WHY(摘錄只用列的 fail_excerpt、不退回 detail,detail 已帶「逾時:…」字樣;
+    逾時那一列交回給呼叫端讀 timeout_s 與 platform)、弱證據(含帶弱證據的 survived)或 drifted 或 error → 那一種、
     有測試沒有列 → 「缺結果」;每支都有列而且都是沒有弱證據的 survived → survived。"""
     aborted = [t for t in order if (rows.get(t) or {}).get("verdict") == "abort"]
     live = [t for t in order if t not in aborted]
     if not live:
         ex = next((rows[t].get("fail_excerpt") or rows[t].get("detail") or "" for t in aborted if rows.get(t)), "")
-        return "no_result", None, _CHOICE_BASE_RED, ex, aborted
+        return "no_result", None, _CHOICE_BASE_RED, ex, aborted, None
     for t in live:
         r = rows.get(t)
         if r and r["verdict"] == "killed" and not r.get("weak") and not r.get("compile_error"):
-            return "killed", t, "", "", aborted
+            return "killed", t, "", "", aborted, None
     # 帶弱證據的 survived 也算弱證據(計劃 S9「沒有強 killed 而有弱證據記 no_result」;例:修改時間沒錯開,壞法可能沒被編進去,
     # 綠不代表沒有測試守著;代碼審 code-改動選擇點 r1 c21)
-    checks = (("壞法編不過", lambda r: r.get("compile_error")), ("測試掛住", lambda r: r["verdict"] == "timed_out_weak"),
+    checks = (("壞法編不過", lambda r: r.get("compile_error")), (_CHOICE_TIMEOUT_WHY, lambda r: r["verdict"] == "timed_out_weak"),
               ("弱證據或結果不明", lambda r: r["verdict"] in _CHOICE_JUDGE_WEAK or (r["verdict"] == "survived" and r.get("weak"))))
     for label, hit in checks:
         for t in live:
             r = rows.get(t)
             if r and hit(r):
                 why = label if label != "弱證據或結果不明" else f"{r['verdict']}{('(' + ';'.join(r.get('weak_why') or []) + ')') if r.get('weak_why') else ''}"
-                return "no_result", None, why, r.get("fail_excerpt") or r.get("detail") or "", aborted
+                if label == _CHOICE_TIMEOUT_WHY:
+                    return "no_result", None, why, r.get("fail_excerpt") or "", aborted, r
+                return "no_result", None, why, r.get("fail_excerpt") or r.get("detail") or "", aborted, None
     if any(t not in rows or rows[t]["verdict"] != "survived" for t in live):
-        return "no_result", None, "缺結果", "", aborted
-    return "survived", None, "", "", aborted
+        return "no_result", None, "缺結果", "", aborted, None
+    return "survived", None, "", "", aborted, None
+
+
+def _choice_kill_reason(why, excerpt, trow):
+    """跑不出結果那筆的 reason(帳上與印出的同一句)。逾時(trow 是判成逾時的那一列):「_CHOICE_TIMEOUT_WHY:上限 N 秒:輸出摘錄:<摘錄>」——
+    冒號前段固定(統計鍵不因秒數拆開)、列沒帶 timeout_s 時不寫秒數、摘錄空的寫「(沒有輸出)」;其他原因照舊「原因:摘錄」(摘錄空就只有原因)。
+    (Projects/選擇點變異回報修補_計劃〈做法〉2)"""
+    if trow is not None:
+        secs = trow.get("timeout_s")
+        head = why + (f":上限 {secs} 秒" if type(secs) is int and secs > 0 else "")
+        return f"{head}:輸出摘錄:{' '.join((excerpt or '').split()) or '(沒有輸出)'}"
+    return why + ((":" + " ".join(excerpt.split())) if excerpt else "")
+
+
+_CHOICE_GRADLE_TIMEOUT_HINT = ("    如果是 Android 的 Compose 或 Espresso 測試:畫面不閒置時會等到 Espresso 的閒置上限才丟錯,可在測試 @Before 用 "
+                               "IdlingPolicies.setMasterPolicyTimeout 縮短,或調大 LUMOS_KILL_TIMEOUT_FLOOR")
+
+
+def _choice_timeout_gradle(platforms, plat):
+    """逾時那一列的平台 run_cmd 拆段後至少一段是 Gradle(_gradle_task_list;`cd app && ./gradlew test` 也算)→ True。平台不在設定或沒有 run_cmd 回 False。
+    只有 choice-kill 的逾時提示用(是不是 Gradle 不進 guard-kill 的共用列;Projects/選擇點變異回報修補_計劃〈做法〉2)。"""
+    pe = platforms.get(plat) if isinstance(platforms, dict) else None
+    cmd = pe.get("run_cmd") if isinstance(pe, dict) else None
+    return bool(isinstance(cmd, str) and cmd and _gradle_task_list(cmd))
 
 
 def _choice_event_extra(ident, verdict, killing, clauses, plans, tests_sha, reason, via, attempt, run_id, aborted=None, judged=None,
@@ -83351,7 +83403,7 @@ class _ChoiceKillRun:
             return
         p["done"] = True
         x = p["x"]
-        verdict, kt, why, excerpt, aborted = _choice_kill_judge(p["order"], p["rows"])
+        verdict, kt, why, excerpt, aborted, trow = _choice_kill_judge(p["order"], p["rows"])
         p["verdict"] = verdict   # 感染觀測只收判成存活的行(Projects/選擇點存活分得開的輸入_計劃〈用詞〉觀測時點)
         self.stats[verdict] += 1
         # 判法(〈用詞〉):每個有配方的平台組都由合併快篩判全部存活 → merged,其他 single
@@ -83366,16 +83418,21 @@ class _ChoiceKillRun:
         key = (x["file"], x["fp"])
         self.attempts[key] = self.attempts.get(key, 0) + 1
         k = p["tests"].get(kt) if kt else None
-        reason = (why + ((":" + " ".join(excerpt.split())) if excerpt else "")) if verdict == "no_result" else ""
+        reason = _choice_kill_reason(why, excerpt, trow) if verdict == "no_result" else ""
         extra = _choice_event_extra(x["mutant"]["identity"], verdict, _choice_test_key(k["plat"], k["name"]) if k else "", k["clauses"] if k else [],
                                     [q[:-3] for q in self.guard["live"]], self.tests_sha, reason, "run", self.attempts[key], self.run_id,
                                     aborted=[n for _p, n in aborted], judged=judged, merge_kind=merge_kind, single_runs=p.get("single_runs", 0),
                                     merge_why=merge_why)
         self.wrote_fail += 0 if _choice_record(self.rr, self.head, extra) else 1
+        # 真跑過的存活講跑了幾支(p["order"] 扣掉基準不綠拿掉的;開覆蓋時 order 已縮成經過那一行的子集),跟依覆蓋判的「沒有條款綁的測試經過這一行」
+        # 分得開(PIT 的 SURVIVED 與 NO_COVERAGE;Projects/選擇點變異回報修補_計劃〈做法〉3);帳上 verdict 不變
         shown = {"killed": f"殺掉 by {k['name']}({'、'.join(k['clauses'])})" if k else "殺掉",
-                 "survived": "存活:沒有測試守著這個選擇", "no_result": f"跑不出結果:{_kill_esc(reason)[:160]}"}[verdict]
+                 "survived": f"存活:跑了 {len(p['order']) - len(aborted)} 支守的測試都沒抓到這個壞法",
+                 "no_result": f"跑不出結果:{_kill_esc(reason)[:160]}"}[verdict]
         ab = f"(基準不綠沒跑:{'、'.join(n for _p, n in aborted)})" if aborted else ""
         print(f"  {_kill_esc(loc)}  {x['mutant']['row']}  {shown}{ab}", file=self.out)
+        if trow is not None and _choice_timeout_gradle(self.guard["pdata"]["platforms"], trow.get("platform")):
+            print(_CHOICE_GRADLE_TIMEOUT_HINT, file=self.out)
         wl = _choice_why_line(x["mutant"].get("why")) if verdict == "survived" else ""
         if wl:
             print(wl, file=self.out)
@@ -84696,9 +84753,53 @@ def _choice_layer_withdraw(env, loc, reason, diff, branch):
     return 0
 
 
+# choice-layer 四種模式(先後照現行:撤回、取份、出材料、記判讀;排最前的是主模式)與每個模式讀哪些選項(Projects/選擇點變異回報修補_計劃〈做法〉1)。
+# 取份可帶出材料那次的 --template/--diff/--branch/--redo(選擇點存活回指條款計劃範圍 8 的文法 `--template [--diff] [--part] [--redo]`,照手冊照抄下法會帶著)。
+_CHOICE_LAYER_MODES = (("withdraw", "撤回"), ("part", "取份"), ("template", "出材料"), ("result", "記判讀"))
+_CHOICE_LAYER_READS = {"withdraw": {"reason", "diff_range", "branch"}, "part": {"list", "template", "diff_range", "branch", "redo"},
+                       "template": {"diff_range", "branch", "redo"}, "result": {"list"}}
+_CHOICE_LAYER_OPT = {"result": "結果檔", "template": "--template", "diff_range": "--diff", "branch": "--branch", "part": "--part", "list": "--list",
+                     "redo": "--redo", "withdraw": "--withdraw", "reason": "--reason"}
+
+
+def _choice_layer_mode_conflict(given):
+    """choice-layer 這次給了的選項鍵(given)→ 擋下的訊息或 None。主模式照 _CHOICE_LAYER_MODES 先後取排最前的;其餘模式開關與主模式不讀的選項
+    (_CHOICE_LAYER_READS)都點名;給了結果檔又給別的模式開關時兩條路都給(要記判讀拿掉開關、要主模式拿掉結果檔),帶 --part 時明講它是印材料用。
+    「給了」照呼叫端 is not None 判(--part 0、空字串都算)。一個模式都沒給回 None(交給原本的用法提示)。"""
+    main = next((k for k, _n in _CHOICE_LAYER_MODES if k in given), None)
+    if main is None:
+        return None
+    name = dict(_CHOICE_LAYER_MODES)
+    extra = [k for k in _CHOICE_LAYER_OPT if k in given and k != main and k not in _CHOICE_LAYER_READS[main]]
+    if not extra:
+        return None
+    say = []
+    rest = extra
+    if "result" in extra:
+        sw = [_CHOICE_LAYER_OPT[k] for k, _n in _CHOICE_LAYER_MODES if k in given and k != "result"]
+        if "part" in given:
+            say.append(f"--part 是印材料用;記判讀把 {' 與 '.join(sw)} 拿掉重下(要{name[main]}就拿掉結果檔)")
+        else:
+            say.append(f"{name[main]}不用結果檔:要記判讀就拿掉 {' 與 '.join(sw)};要{name[main]}就拿掉結果檔")
+        # 記判讀那條路要用的(--list)與已在上一句點名的模式開關不再列
+        rest = [k for k in extra if k != "result" and k not in _CHOICE_LAYER_READS["result"] and k not in dict(_CHOICE_LAYER_MODES)]
+    if rest:
+        say.append(f"{name[main]}不用 {'、'.join(_CHOICE_LAYER_OPT[k] for k in rest)},拿掉重下")
+    return ";".join(say)
+
+
 def cmd_choice_layer(env, result=None, template=False, diff=None, branch=None, part=None, list_id=None, redo=None, withdraw=None, reason=None):
     """lumos choice-layer(Projects/選擇點存活回指條款_計劃 範圍 8、9):--template 出判讀材料(--part n --list <編號> 取第 n 份)、
-    <結果.json> --list <編號> 記判讀、--withdraw <檔>:<行> --reason 撤回。不呼叫模型:判讀由編排者派全新代理只看材料做。"""
+    <結果.json> --list <編號> 記判讀、--withdraw <檔>:<行> --reason 撤回。不呼叫模型:判讀由編排者派全新代理只看材料做。
+    四種模式互斥(Projects/選擇點變異回報修補_計劃〈做法〉1):給了主模式不讀的選項一律擋下點名(_choice_layer_mode_conflict),
+    取份帶出材料那次的 --diff/--branch/--redo 照清單取份、在標準錯誤明講不看。"""
+    given = {k for k, v in (("result", result), ("template", True if template else None), ("diff_range", diff), ("branch", branch), ("part", part),
+                            ("list", list_id), ("redo", redo), ("withdraw", withdraw), ("reason", reason)) if v is not None}
+    why = _choice_layer_mode_conflict(given)
+    if why:
+        return _situation_rule_say(why)
+    if part is not None and given & {"diff_range", "branch", "redo"}:
+        print(f"取份照清單 {_kill_esc(str(list_id or ''))},這次的 --diff/--branch/--redo 不看", file=sys.stderr)
     if withdraw is not None:
         return _choice_layer_withdraw(env, withdraw, reason, diff, branch)
     if part is not None:

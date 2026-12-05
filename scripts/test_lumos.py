@@ -146261,7 +146261,7 @@ def t_choice_kill_no_result():
         root, fake = _ck_repo(1, {"alphaCase": {"hang": [1]}, "bravoCase": {"kill": [1]}})
         r = _ck_run(root, fake)
         ev = (_ck_gov(root, kind="choice-kill") or [{}])[0]
-        check("S9 壞法逾時 → no_result、reason 測試掛住、rc 2", ev.get("verdict") == "no_result" and str(ev.get("reason", "")).startswith("測試掛住")
+        check("S9 壞法逾時 → no_result、reason 壞版測試跑超過時限、rc 2", ev.get("verdict") == "no_result" and str(ev.get("reason", "")).startswith("壞版測試跑超過時限")
               and r.returncode == 2, f"rc={r.returncode} {ev}\n{r.stderr[-300:]}")
         _ck_cleanup(root, fake)
         root, fake = _ck_repo(1, {"alphaCase": {"base_red": True}, "bravoCase": {"kill": [1]}})
@@ -146310,6 +146310,177 @@ def t_choice_kill_no_result():
               rc == 2 and ev.get("verdict") == "no_result" and str(ev.get("reason", "")).startswith("缺結果"), f"rc={rc} {ev}")
     finally:
         _ck_cleanup(root, fake)
+
+
+# ── 選擇點變異回報修補(Projects/選擇點變異回報修補_計劃):逾時講秒數、存活分兩句 ──
+_CKT_SLOW_RUNNER = ("import sys, time\nsrc = open('prod.py', encoding='utf-8').read()\n"
+                    "if 'LIMIT = 99' in src:\n    time.sleep(30)\nprint('ok')\n")
+
+
+def _ckt_guard(m, v, recipes, floor="5"):
+    """行程內跑 cmd_guard_kill(臨時配方、帶 on_row)→ (rc, on_row 交出的列, result_out, 標準輸出, 標準錯誤)。"""
+    import contextlib
+    import io
+    rows, out = [], {}
+    o_env = dict(_os_mod.environ)
+    _os_mod.environ["LUMOS_KILL_TIMEOUT_FLOOR"] = floor
+    so, se = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
+            rc = m.cmd_guard_kill(m.Env(v), "Systems/Limit", recipes_override=recipes, result_out=out, on_row=rows.append)
+    finally:
+        _os_mod.environ.clear()
+        _os_mod.environ.update(o_env)
+    return rc, rows, out, so.getvalue(), se.getvalue()
+
+
+def t_guard_kill_timeout_detail_secs():
+    """[選擇點變異回報修補 S3] 壞法那一次逾時:cmd_guard_kill 的結果列帶 timeout_s(逾時上限無條件進位的整數秒)、detail 以「逾時:壞版測試跑超過時限 N 秒」
+    開頭;三處都帶(on_row 交的列、result_out 的列、殺傷力帳本那筆);verdict 照舊 timed_out_weak(弱證據,不算殺掉)。
+    輸入:假測試命令被改的檔含壞法字樣時才睡 30 秒、否則立刻成功(基準約 0.1 秒);LUMOS_KILL_TIMEOUT_FLOOR=5 → 上限 5 秒(基準 1 秒內都是下限)。
+    判準來源:計劃預期值表 S3 列(Issue 壞版測試逾時被報成測試掛住加Gradle輸出)。應抓到的錯:只在某一處白名單加欄 → 另兩處紅;detail 沒接字樣 → 紅。"""
+    m = _load_lumos_inproc()
+    root, v = _mk_kill_env()
+    try:
+        (root / "slow_run.py").write_text(_CKT_SLOW_RUNNER, encoding="utf-8")
+        (root / ".lumos" / "config.json").write_text('{"test": {"run_cmd": "python3 slow_run.py"}}', encoding="utf-8")
+        _kr_commit(root, "runner")
+        ov = [{"invariant": "臨時", "test": "TestLimitFive", "file": "prod.py", "old": "LIMIT = 5", "new": "LIMIT = 99", "note": ""}]
+        _rc, rows, out, _so, se = _ckt_guard(m, v, ov)
+        row = rows[0] if len(rows) == 1 else {}
+        res = (out.get("rows") or [{}])[0]
+        k = (_kill_log_rows_of(v) or [{}])[-1]
+        check("S3 壞法逾時 → verdict 照舊 timed_out_weak(三處)", row.get("verdict") == res.get("verdict") == k.get("verdict") == "timed_out_weak",
+              f"{row}\n{res}\n{k}\n{se[-300:]}")
+        check("S3 on_row 的列帶 timeout_s 5(int)", row.get("timeout_s") == 5 and type(row.get("timeout_s")) is int, str(row))
+        check("S3 result_out 的列帶 timeout_s 5", res.get("timeout_s") == 5, str(res))
+        check("S3 殺傷力帳本那筆帶 timeout_s 5", k.get("timeout_s") == 5, str(k)[:400])
+        check("S3 detail 以「逾時:壞版測試跑超過時限 5 秒」開頭(on_row 與 result_out)",
+              str(row.get("detail", "")).startswith("逾時:壞版測試跑超過時限 5 秒") and str(res.get("detail", "")).startswith("逾時:壞版測試跑超過時限 5 秒"),
+              f"{row.get('detail')!r} {res.get('detail')!r}")
+        ov2 = [dict(ov[0], new="LIMIT = 6")]
+        _rc, rows2, out2, _so, _se = _ckt_guard(m, v, ov2)
+        r2 = rows2[0] if rows2 else {}
+        check("S3 ★對照★ 沒逾時(壞法存活)的列沒有 timeout_s、detail 不帶逾時字樣", r2.get("verdict") == "survived"
+              and "timeout_s" not in r2 and "逾時" not in str(r2.get("detail", "")) and "timeout_s" not in (out2.get("rows") or [{}])[0], str(r2))
+        # 上限帶小數時無條件進位(S3「無條件進位的整數秒」;編排者首輪自己變異:ceil 換 floor 在整數下限 5 時照綠)
+        _rc, rows3, _out3, _so, _se = _ckt_guard(m, v, ov, floor="4.2")
+        r3 = rows3[0] if len(rows3) == 1 else {}
+        check("S3 下限 4.2 秒 → timeout_s 無條件進位成 5、detail 講 5 秒", r3.get("verdict") == "timed_out_weak" and r3.get("timeout_s") == 5
+              and str(r3.get("detail", "")).startswith("逾時:壞版測試跑超過時限 5 秒"), str(r3))
+    finally:
+        _ksp_sh.rmtree(root, ignore_errors=True)
+
+
+def t_choice_kill_timeout_reason_secs():
+    """[選擇點變異回報修補 S4] choice-kill 的壞法逾時:那一行印「跑不出結果:壞版測試跑超過時限:上限 N 秒」、接「輸出摘錄:」,沒有輸出印「(沒有輸出)」,
+    整行「壞版測試跑超過時限」只出現一次(摘錄不退回 detail);帳上 reason 以「壞版測試跑超過時限:上限 N 秒」開頭、冒號前段等於 _CHOICE_TIMEOUT_WHY;
+    verdict 照舊 no_result、rc 2(逾時是弱證據);結果列沒有 timeout_s 時印不帶秒數的字樣。非 Gradle 平台不印 Android 那行提示。
+    判準來源:計劃預期值表 S4 兩列、S5 非 Gradle 那列。應抓到的錯:秒數放進冒號前段 → 統計鍵拆開而紅;摘錄空時退回 detail → 字樣出現兩次而紅。"""
+    m = _load_lumos_inproc()
+    root = fake = None
+    try:
+        root, fake = _ck_repo(1, {"alphaCase": {"hang": [1]}, "bravoCase": {}})
+        r = _ck_run(root, fake, floor="5")
+        ev = (_ck_gov(root, kind="choice-kill") or [{}])[0]
+        line = next((ln for ln in r.stdout.splitlines() if "跑不出結果" in ln and _ck_loc(1) in ln), "")
+        check("S4 那一行印「跑不出結果:壞版測試跑超過時限:上限 5 秒」、摘錄前有「輸出摘錄:」、沒有輸出印「(沒有輸出)」",
+              "跑不出結果:壞版測試跑超過時限:上限 5 秒" in line and "輸出摘錄:(沒有輸出)" in line, f"{line!r}\n{r.stdout[-600:]}\n{r.stderr[-300:]}")
+        check("S4 整行「壞版測試跑超過時限」只出現一次", line.count("壞版測試跑超過時限") == 1, repr(line))
+        reason = str(ev.get("reason", ""))
+        check("S4 帳上 verdict no_result、reason 以「壞版測試跑超過時限:上限 5 秒」開頭、冒號前段等於 _CHOICE_TIMEOUT_WHY、rc 2",
+              ev.get("verdict") == "no_result" and reason.startswith("壞版測試跑超過時限:上限 5 秒") and reason.split(":")[0] == m._CHOICE_TIMEOUT_WHY
+              == "壞版測試跑超過時限" and r.returncode == 2, f"rc={r.returncode} {ev}")
+        check("S5 非 Gradle 平台(python 假 runner)逾時 → 不印 Android 那行提示", "如果是 Android" not in r.stdout, r.stdout[-600:])
+    finally:
+        _ck_cleanup(root, fake)
+    a, b = ("app", "alphaCase"), ("app", "bravoCase")
+    base = {"verdict": "timed_out_weak", "weak": False, "compile_error": False, "weak_why": [], "detail": "逾時:壞版測試跑超過時限 5 秒", "fail_excerpt": ""}
+    got = m._choice_kill_judge([a, b], {a: dict(base), b: {"verdict": "skipped"}})
+    check("S4 判定:逾時那一列 → no_result、原因 _CHOICE_TIMEOUT_WHY、摘錄只用 fail_excerpt(空的不退回 detail)、交回逾時那一列",
+          got[0] == "no_result" and got[2] == m._CHOICE_TIMEOUT_WHY and got[3] == "" and got[5] is not None and got[5].get("detail") == base["detail"], str(got))
+    check("S4 列沒有 timeout_s → 不帶秒數「壞版測試跑超過時限:輸出摘錄:(沒有輸出)」",
+          m._choice_kill_reason(got[2], got[3], got[5]) == "壞版測試跑超過時限:輸出摘錄:(沒有輸出)", m._choice_kill_reason(got[2], got[3], got[5]))
+    check("S4 列有 timeout_s 7、摘錄 e: boom → 「壞版測試跑超過時限:上限 7 秒:輸出摘錄:e: boom」",
+          m._choice_kill_reason(got[2], "e: boom", dict(base, timeout_s=7)) == "壞版測試跑超過時限:上限 7 秒:輸出摘錄:e: boom", "")
+    check("S4 ★對照★ 不是逾時的原因照舊「原因:摘錄」", m._choice_kill_reason("壞法編不過", "e: x", None) == "壞法編不過:e: x"
+          and m._choice_kill_reason("缺結果", "", None) == "缺結果", m._choice_kill_reason("壞法編不過", "e: x", None))
+
+
+def t_choice_kill_timeout_gradle_hint():
+    """[選擇點變異回報修補 S5] 逾時那一列的平台 run_cmd 是 Gradle(`./gradlew test`、`cd app && ./gradlew test`,拆段後至少一段是 Gradle)→ choice-kill 多印一行
+    以「如果是 Android」開頭、提到 IdlingPolicies 與 LUMOS_KILL_TIMEOUT_FLOOR 的提示;run_cmd 是 `python3 -m pytest` 不印(端到端的非 Gradle 那半在
+    t_choice_kill_timeout_reason_secs);guard-kill 的結果列沒有 gradle 欄(是不是 Gradle 只有 choice-kill 自己判)。
+    判準來源:計劃預期值表 S5 兩列(Android 官方 ComposeNotIdleException 與 IdlingPolicies 說明)。應抓到的錯:只認開頭是 gradlew → cd 那案紅;
+    一律印 → pytest 那案紅;把 gradle 放進共用層的列 → 沒有 gradle 欄那條紅。"""
+    m = _load_lumos_inproc()
+    for cmd, want in (("./gradlew test", True), ("cd app && ./gradlew test", True), ("python3 -m pytest", False)):
+        plats = {"app": {"run_cmd": cmd}}
+        check(f"S5 run_cmd `{cmd}` → {'是' if want else '不是'} Gradle", m._choice_timeout_gradle(plats, "app") is want, cmd)
+    check("S5 平台不在設定裡 → 不是 Gradle(不丟例外)", m._choice_timeout_gradle({}, "nope") is False, "")
+    roots = []
+    try:
+        root, fake = _ckm_repo(1, {"alphaCase": {"hang": [1]}})
+        roots += [root, fake]
+        r = _ck_run(root, fake, "--no-merge", "--no-cov", "--no-compile-check", floor="5")
+        lines = r.stdout.splitlines()
+        i = next((j for j, ln in enumerate(lines) if "壞版測試跑超過時限" in ln), None)
+        hint = lines[i + 1].strip() if i is not None and i + 1 < len(lines) else ""
+        check("S5 Gradle 平台逾時 → 下一行以「如果是 Android」開頭、含 IdlingPolicies 與 LUMOS_KILL_TIMEOUT_FLOOR",
+              hint.startswith("如果是 Android") and "IdlingPolicies" in hint and "LUMOS_KILL_TIMEOUT_FLOOR" in hint, f"{r.stdout[-800:]}\n{r.stderr[-400:]}")
+    finally:
+        _ck_cleanup(*roots)
+    root, v = _mk_kill_env()
+    try:
+        gw = root / "gradlew"
+        gw.write_text(f"#!{sys.executable}\n" + _CKT_SLOW_RUNNER, encoding="utf-8")
+        gw.chmod(0o755)
+        (root / ".lumos" / "config.json").write_text('{"test": {"run_cmd": "./gradlew test"}}', encoding="utf-8")
+        _kr_commit(root, "gradlew")
+        ov = [{"invariant": "臨時", "test": "TestLimitFive", "file": "prod.py", "old": "LIMIT = 5", "new": "LIMIT = 99", "note": ""}]
+        _rc, rows, out, _so, se = _ckt_guard(m, v, ov)
+        row, res = (rows or [{}])[0], (out.get("rows") or [{}])[0]
+        check("S5 guard-kill 跑 Gradle run_cmd 逾時 → on_row 與 result_out 的列都沒有 gradle 欄", row.get("verdict") == "timed_out_weak"
+              and not any("gradle" in str(k).lower() for k in list(row) + list(res)), f"{row}\n{res}\n{se[-300:]}")
+    finally:
+        _ksp_sh.rmtree(root, ignore_errors=True)
+
+
+def t_choice_kill_survived_ran_n_tests():
+    """[選擇點變異回報修補 S6] 一個壞法跑了 3 支守的測試(alpha 基準不綠拿掉)、bravo 與 charlie 都綠 → choice-kill 印「存活:跑了 2 支守的測試都沒抓到這個壞法」,
+    整個輸出不含「沒有測試守著」;依覆蓋判的存活(cov_judge)照舊印「沒有條款綁的測試經過這一行」。帳上 verdict 照舊 survived。
+    判準來源:計劃預期值表 S6 列(PIT SURVIVED 與 NO_COVERAGE 分開)。應抓到的錯:N 用 p["order"] 全數(沒扣基準不綠)→ 印 3 而紅;照舊固定字串 → 紅。"""
+    clauses = "".join(f"- [S{i}] 當使用者給第 {i} 種輸入,系統 應 顯示第 {i} 種結果 [test:{t}]\n" for i, t in enumerate(("alphaCase", "bravoCase", "charlieCase"), 1))
+    extra = {"app/src/test/java/x/MoreTest.kt": "package x\n\nimport org.junit.Test\n\nclass MoreTest {\n    @Test fun charlieCase() {}\n}\n"}
+    root = fake = None
+    try:
+        root, fake = _ck_repo(1, {"alphaCase": {"base_red": True}, "bravoCase": {}, "charlieCase": {}}, clauses=clauses, extra=extra)
+        r = _ck_run(root, fake)
+        ev = (_ck_gov(root, kind="choice-kill") or [{}])[0]
+        check("S6 前置:帳上 survived、基準不綠拿掉 alphaCase", ev.get("verdict") == "survived" and ev.get("aborted") == ["alphaCase"], f"{ev}\n{r.stderr[-300:]}")
+        check("S6 印「存活:跑了 2 支守的測試都沒抓到這個壞法」、不含「沒有測試守著」",
+              "存活:跑了 2 支守的測試都沒抓到這個壞法" in r.stdout and "沒有測試守著" not in r.stdout, r.stdout[-800:])
+    finally:
+        _ck_cleanup(root, fake)
+    # 依覆蓋判的存活:cov_judge 直接叫(不跑壞法),那句字面照舊
+    import contextlib
+    import io
+    import types
+    m = _load_lumos_inproc()
+    buf = io.StringIO()
+    ident = {"file": _CHOICE_MAIN, "fp": "f" * 16, "row": "C-7", "new_sha": "n" * 16}
+    me = types.SimpleNamespace(cov_sha_of=None, cov_n={"skipped": 0}, judged={}, attempts={}, stats={"survived": 0}, guard={"live": []}, tests_sha="T",
+                               run_id="r" * 12, rr=None, head="h", out=buf, hints=None, wrote_fail=0)
+    p = {"x": {"file": _CHOICE_MAIN, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident, "category": "ROR"}}}
+    saved = m._choice_record
+    m._choice_record = lambda *a, **k: True
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            m._ChoiceKillRun.cov_judge(me, _ck_loc(1), p)
+    finally:
+        m._choice_record = saved
+    check("S6 ★對照★ 依覆蓋判的存活照舊印「沒有條款綁的測試經過這一行」", "存活:沒有條款綁的測試經過這一行" in buf.getvalue()
+          and "跑了" not in buf.getvalue(), buf.getvalue())
 
 
 def t_choice_kill_rejects():
@@ -149688,8 +149859,8 @@ def t_choice_kill_merge_failed_first():
             check(f"S1 案 {i}:判定 {verdicts[i]}、不是 survived", (e.get("verdict"), e.get("killing_test")) == verdicts[i], str(e))
             if single.get(i):
                 check(f"S1 案 {i}:--no-merge 判定 {single[i]}", (e2.get("verdict"), e2.get("killing_test")) == single[i], str(e2))
-        check("S1 案 4:--no-merge 跑不出結果的原因是測試掛住、合併版不是", str(evs2.get(_ck_fp(4, 5), {}).get("reason", "")).startswith("測試掛住"))
-        check("S1 案 5:合併版跑不出結果的原因是測試掛住", str(evs.get(_ck_fp(5, 5), {}).get("reason", "")).startswith("測試掛住"))
+        check("S1 案 4:--no-merge 跑不出結果的原因是壞版測試跑超過時限、合併版不是", str(evs2.get(_ck_fp(4, 5), {}).get("reason", "")).startswith("壞版測試跑超過時限"))
+        check("S1 案 5:合併版跑不出結果的原因是壞版測試跑超過時限", str(evs.get(_ck_fp(5, 5), {}).get("reason", "")).startswith("壞版測試跑超過時限"))
         # S2:壞法 1 的名單是 c(之後三個壞法都要照原順序;名單沒清就會沿用 c 先跑)
         beh = {c: {"kill": [1, 2, 3, 4]}, "__merge__": {"2": "compile", "3": "hang"}, "__mfail__": {"4": ["zuluCase"]}}
         got, rts = _ckm_pair(4, beh, tmp=tmp, tag="s2")
@@ -151190,16 +151361,21 @@ def t_choice_points_batch2_stable():
     texts = {n: (smp / n).read_text(encoding="utf-8") for n in names}
     scan, _v, bad = m._choice_scan(Path(GRAPHCTL).resolve().parents[1], texts, 120)
     check("S7 既有樣本掃得完", not bad, str(bad))
-    got = []
-    for n in names:
-        lines = texts[n].split("\n")
-        for ent in m._choice_file_points(n, texts[n], list(range(1, len(lines) + 1)), scan.get(n, {"choice": [], "arid": [], "error": []}), tables):
-            if _re.search(r"\?\.|\?:|\blet\b|combine|LaunchedEffect|remember", lines[ent["line"] - 1]):
-                continue
-            mu = ent["mutant"] or {}
-            got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha")))
+    def collect(tb):
+        got = []
+        for n in names:
+            lines = texts[n].split("\n")
+            for ent in m._choice_file_points(n, texts[n], list(range(1, len(lines) + 1)), scan.get(n, {"choice": [], "arid": [], "error": []}), tb):
+                if _re.search(r"\?\.|\?:|\blet\b|combine|LaunchedEffect|remember", lines[ent["line"] - 1]):
+                    continue
+                mu = ent["mutant"] or {}
+                got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha")))
+        return got
+    # 釘值是加入那一批之前的挑法、沒有比較運算邊界優先;優先候選(選擇點變異回報修補計劃)另驗:只准 C-1 到 C-4 的行換成邊界候選
+    got, got_now = collect(dict(tables, first=None)), collect(tables)
     diff = [x for x in got if x not in _CB2_S7_PIN] + [x for x in _CB2_S7_PIN if x not in got]
     check(f"S7 只含第一版語法的既有樣本行 {len(_CB2_S7_PIN)} 行:挑法跟加入前釘下的相同", not diff and len(got) == len(_CB2_S7_PIN), str(diff)[:500])
+    _crb_pin_first_check(got_now, _CB2_S7_PIN, tables.get("first") or {})
 
 
 # ── 選擇點表第三批(Projects/選擇點表第三批業務情境寫法_計劃)──
@@ -151600,17 +151776,22 @@ def t_choice_points_batch3_stable():
     texts = {n: (smp / n).read_text(encoding="utf-8") for n in names}
     scan, _v, bad = m._choice_scan(Path(GRAPHCTL).resolve().parents[1], texts, 120)
     check("S7 第一版樣本掃得完", not bad, str(bad))
-    got = []
-    for n in names:
-        lines = texts[n].split("\n")
-        for ent in m._choice_file_points(n, texts[n], list(range(1, len(lines) + 1)), scan.get(n, {"choice": [], "arid": [], "error": []}), tables):
-            if _re_mod.search(_CB3_S7_SKIP, lines[ent["line"] - 1]):
-                continue
-            mu = ent["mutant"] or {}
-            got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha")))
+    def collect(tb):
+        got = []
+        for n in names:
+            lines = texts[n].split("\n")
+            for ent in m._choice_file_points(n, texts[n], list(range(1, len(lines) + 1)), scan.get(n, {"choice": [], "arid": [], "error": []}), tb):
+                if _re_mod.search(_CB3_S7_SKIP, lines[ent["line"] - 1]):
+                    continue
+                mu = ent["mutant"] or {}
+                got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha")))
+        return got
+    # 釘值是加入那一批之前的挑法、沒有比較運算邊界優先;優先候選(選擇點變異回報修補計劃)另驗:只准 C-1 到 C-4 的行換成邊界候選
+    got, got_now = collect(dict(tables, first=None)), collect(tables)
     diff = [x for x in got if x not in _CB3_S7_PIN] + [x for x in _CB3_S7_PIN if x not in got]
     check(f"S7 第一版樣本裡不含第二、三批語法的 {len(_CB3_S7_PIN)} 行:挑法跟第三批加入前釘下的相同", not diff and len(got) == len(_CB3_S7_PIN),
           str(diff)[:500])
+    _crb_pin_first_check(got_now, _CB3_S7_PIN, tables.get("first") or {})
 
 
 # ── 選擇點挑法易混淆寫法優先(Projects/選擇點挑法易混淆寫法優先_計劃)──
@@ -151852,6 +152033,160 @@ def t_choice_disposition_survived_new_pick():
     check("S9 ★對照★ 依覆蓋判的存活不看 new_sha(照舊回 survived,交給覆蓋指紋判)", d == "survived", str(d))
     d = m._choice_disposition([{"verdict": "killed", "killing_test": "k", "new_sha": "zz"}], False, {"k"}, new_sha=nsha)
     check("S9 ★對照★ 殺掉不看 new_sha(照舊回 killed)", d == "killed", str(d))
+
+
+def _crb_pin_first_check(got_now, pin, first):
+    """既有釘值測試(第二、三、五批 S7)的補驗(選擇點變異回報修補 S7):帶優先候選的挑法跟釘值比,不是 C-1 到 C-4 的行要逐項相同;
+    C-1 到 C-4 的行要嘛換成那一列的邊界候選、要嘛(邊界候選帶不出唯一時)跟釘值相同;而且至少一行真的換成邊界候選(不然沒驗到優先)。"""
+    by = {(x[0], x[1]): x for x in pin}
+    bad, switched = [], 0
+    for x in got_now:
+        old = by.get((x[0], x[1]))
+        if old is not None and old[3] in first:
+            if x == old:
+                continue
+            if x[3] == old[3] and x[4] == first[old[3]] and x[2] == "mutant":
+                switched += 1
+                continue
+        if x != old:
+            bad.append((old, x))
+    check("選擇點變異回報修補 S7 帶優先候選的挑法:只有 C-1 到 C-4 的行換成邊界候選,其餘跟釘值相同", not bad and len(got_now) == len(pin) and switched > 0,
+          f"switched={switched} {str(bad)[:500]}")
+
+
+# ── 選擇點變異回報修補 第 4 篇:比較運算邊界互換優先(Projects/選擇點變異回報修補_計劃〈做法〉4)──
+# 四列各一行(只有那一列的節點)、PIT CONDITIONALS_BOUNDARY 的對映:> → >=、< → <=、>= → >、<= → <
+_CRB_CASES = (("C-1", "        if (daySum > CAP) save()\n", "daySum > CAP", {"A": "daySum", "B": "CAP"}, "$A >= $B", "daySum >= CAP"),
+              ("C-2", "        if (a < b) save()\n", "a < b", {"A": "a", "B": "b"}, "$A <= $B", "a <= b"),
+              ("C-3", "        if (a >= b) save()\n", "a >= b", {"A": "a", "B": "b"}, "$A > $B", "a > b"),
+              ("C-4", "        if (a <= b) save()\n", "a <= b", {"A": "a", "B": "b"}, "$A < $B", "a < b"))
+# 改之前那版程式(75d1e57ec)對 `if (daySum > CAP) save()` 十個行指紋(_CT_FPS)挑到的壞法,寫死(S8)
+_CRB_C1_OLD = (('C-1', '$A >= $B', 'da729a9b14354c3f'), ('C-1', '$A >= $B', 'da729a9b14354c3f'), ('C-1', '$A < $B', '2b57b0c2badf548b'),
+               ('C-1', '$A < $B', '2b57b0c2badf548b'), ('C-1', 'true', '4c3470ff2b674334'), ('C-1', '$A <= $B', 'd62575d3b84a4091'),
+               ('C-1', '$A < $B', '2b57b0c2badf548b'), ('C-1', '$A <= $B', 'd62575d3b84a4091'), ('C-1', '$A >= $B', 'da729a9b14354c3f'),
+               ('C-1', 'true', '4c3470ff2b674334'))
+# C-1 節點跨兩行、運算子那一行前後各 2 行在同檔另一處原樣重複:只換運算子的邊界候選帶不出唯一的一段,換掉整個節點的 true/false 帶得出
+# (改之前那版這一行挑到 true,行狀態 mutant)
+_CRB_NU_BODY = ("        val k2 = 2\n"
+                "        go()\n        if (a2\n            > b) save()\n        go()\n        go()\n"
+                "        stop()\n"
+                "        go()\n        if (a2\n            > b) save()\n        go()\n        go()\n")
+_CRB_NU_HIT = (("C-1", "a2\n            > b", {"A": "a2", "B": "b"}),)
+
+
+def t_choice_pick_ror_boundary_first():
+    """[選擇點變異回報修補 S7、S8] 比較運算四列(C-1 到 C-4)挑到時,邊界互換(PIT CONDITIONALS_BOUNDARY)排第一:`if (daySum > CAP)` 十個行指紋都挑
+    `daySum >= CAP`,C-2、C-3、C-4 分別 `<=`、`>`、`<`;走 _choice_file_points(partial 帶 first)十種行指紋也一樣;換下一個候選依序交出其餘四個各一次;
+    邊界候選帶不出唯一的一段時不排第一、這行照舊是改之前挑到的 true(狀態 mutant,不變成不唯一)。S8:first 不傳、傳空字典、傳不含 C-1 的表時,
+    C-1 行十個行指紋跟改之前寫死的期望值逐項相同。
+    判準來源:計劃預期值表 S7 三列、S8 列(Issue 比較運算的選擇點常抽不到邊界互換;PIT 對映表)。
+    應抓到的錯:不排第一 → 十個裡有 `<`、true 而紅;不看唯一就排第一 → 跨行那案變不唯一而紅;partial 不帶 first → 走檔案那半紅;
+    沒表也動挑法 → S8 紅。"""
+    m, tables = _choice_tables_ip()
+    check("S7 前置:型錄讀出的表帶 first(四列邊界候選)", tables.get("first") == {"C-1": "$A >= $B", "C-2": "$A <= $B", "C-3": "$A > $B", "C-4": "$A < $B"},
+          str(tables.get("first")))
+    first = tables.get("first") or {}
+    for rid, body, node, mv, tpl, new in _CRB_CASES:
+        old = [_ct_key(_ct_pick(m, tables, body, ((rid, node, mv),), fp, tiers=tables["tiers"])) for fp in _CT_FPS]
+        check(f"S7 前置:{rid} 改之前的挑法在十個行指紋裡不全是 {tpl}", any(k is None or k[1] != tpl for k in old), str(old))
+        got = [_ct_pick(m, tables, body, ((rid, node, mv),), fp, tiers=tables["tiers"], first=first) for fp in _CT_FPS]
+        check(f"S7 {rid} 十個不同行指紋都挑 `{new}`", all(x is not None and x["template"] == tpl and x["identity"] is not None
+                                                      and new in x["identity"]["new"] for x in got), str([_ct_key(x) for x in got]))
+    rid, body, node, mv, tpl, new = _CRB_CASES[0]
+    rows_new = []
+    for i in range(10):
+        ent, _src, _h = _ct_points(m, tables, f"        val k{i} = {i}\n" + body, ((rid, node, mv),), 6)
+        rows_new.append((((ent or {}).get("mutant") or {}).get("identity") or {}).get("new", ""))
+    check("S7 走 _choice_file_points(tables 帶 first)十種行指紋都挑 `daySum >= CAP`", all("daySum >= CAP" in x for x in rows_new), str(rows_new))
+    import bisect as _bi
+    src = _choice_wrap(body)
+    bb = src.encode("utf-8")
+    starts = m._choice_line_index(bb)
+    rmap = {r["id"]: r for r in tables["choice"]}
+    h = _choice_hit(src, rid, node, mv=mv)
+    h["anchor"], h["op"] = m._choice_anchor(bb, h, rmap[rid])
+    for fp in _CT_FPS[:3]:
+        allm = [x["template"] for x in m._choice_pick_iter(_CHOICE_MAIN, src, bb, lambda o: _bi.bisect_right(starts, o), 5, [h], rmap, tables["categories"], fp,
+                                                             tiers=tables["tiers"], first=first)]
+        check(f"S7 換下一個候選(行指紋 {fp[-2:]}):第一個是 `$A >= $B`、其餘四個各一次", allm[:1] == ["$A >= $B"]
+              and sorted(allm[1:]) == sorted(["$A < $B", "$A <= $B", "true", "false"]), str(allm))
+    ent, _src, _h = _ct_points(m, tables, _CRB_NU_BODY, _CRB_NU_HIT, 8)
+    mu = (ent or {}).get("mutant") or {}
+    check("S7 邊界候選帶不出唯一 → 不排第一、這行照舊挑到 true(狀態 mutant,不是不唯一)", ent is not None and ent["status"] == "mutant"
+          and mu.get("template") == "true" and mu.get("identity") is not None, str(ent)[:400])
+    for label, kw in (("不傳 first", {}), ("first 是空字典", {"first": {}}), ("first 只有 C-2", {"first": {"C-2": "$A <= $B"}})):
+        got = tuple(_ct_key(_ct_pick(m, tables, body, ((rid, node, mv),), fp, tiers=tables["tiers"], **kw)) for fp in _CT_FPS)
+        check(f"S8 {label} → C-1 行十個行指紋跟改之前寫死的相同", got == _CRB_C1_OLD, str(got))
+
+
+def t_choice_tables_first_cand_problems():
+    """[選擇點變異回報修補 S9] CHOICE_FIRST_CAND 自檢:鍵對應的列在表裡、類別是 ROR、值卻不在那一列候選裡(C-1 寫成 `$A == $B`)→ choice_tables 回報、
+    lumos 讀表整張判壞;鍵對應的列不在表裡(C-99)或不是 ROR(C-28 是 API)→ 不回報、那個鍵不進 first(不起作用);合成型錄只有 C-1 NUL、C-2 API
+    → 不回報、first 是空的。★對照★ 原樣 → 沒問題、first 四列。
+    判準來源:計劃預期值表 S9 三列(同 CHOICE_TIERS 整表判壞慣例;撤列與合成型錄不連帶判壞)。
+    應抓到的錯:不驗值 → `$A == $B` 那條紅;不看列在不在表、類別是不是 ROR 就驗 → C-99、C-28 與合成型錄整表判壞而紅。"""
+    m = _load_lumos_inproc()
+    kp = _ktpack()
+    text = _choice_real_cat().read_text(encoding="utf-8")
+    good = dict(kp.CHOICE_FIRST_CAND)
+    tables, probs = kp.choice_tables(text)
+    check("S9 ★對照★ 原樣 → 沒有問題、first 四列", probs == [] and tables.get("first") == good and len(good) == 4, str(probs)[:300])
+    real = m._kt_pack_check
+    m._kt_pack_check = lambda: (kp, None)
+    try:
+        kp.CHOICE_FIRST_CAND = dict(good, **{"C-1": "$A == $B"})
+        _t, probs = kp.choice_tables(text)
+        hit = [p for p in probs if "CHOICE_FIRST_CAND" in str(p[1]) and "C-1" in str(p)]
+        check("S9 C-1 的值不在那一列候選裡 → choice_tables 回報", bool(hit), str(probs)[:300])
+        t2, why, _miss = m._choice_tables(_choice_real_cat())
+        check("S9 C-1 的值不在候選裡 → lumos 讀表整張判壞", t2 is None and "表壞" in str(why), str(why)[:200])
+        for label, extra in (("表裡沒有的 C-99", {"C-99": "$A >= $B"}), ("不是 ROR 的 C-28", {"C-28": "flatMapConcat"})):
+            kp.CHOICE_FIRST_CAND = dict(good, **extra)
+            t3, probs = kp.choice_tables(text)
+            k = next(iter(extra))
+            check(f"S9 {label} → 不回報、那個鍵不進 first", probs == [] and k not in (t3.get("first") or {}) and t3.get("first") == good, f"{probs} {t3.get('first')}"[:300])
+            t4, why, _miss = m._choice_tables(_choice_real_cat())
+            check(f"S9 {label} → lumos 讀表照用", t4 is not None and t4.get("first") == good, str(why)[:200])
+        kp.CHOICE_FIRST_CAND = good
+        t5, probs = kp.choice_tables(_CB2_SYN_CAT.format(retired="(無)", extra=""), rules_dir=False)
+        check("S9 合成型錄只有 C-1 NUL、C-2 API → 不回報、first 是空的", probs == [] and t5.get("first") == {}, f"{probs} {t5.get('first')}")
+    finally:
+        kp.CHOICE_FIRST_CAND = good
+        m._kt_pack_check = real
+
+
+def t_choice_pick_boundary_first_keeps_disposed():
+    """[選擇點變異回報修補 S10] 帳上四行 C-1,新挑法(邊界優先)對每行都挑 `$A >= $B`:殺掉而且殺它的測試仍被綁、放行兩行照舊不重跑;依測試雜湊判的存活
+    (帳上壞法是改之前的 true)判沒紀錄、排進重跑、推送閘當缺紀錄;依覆蓋判的存活(帳上壞法是 false、覆蓋指紋含舊壞法)推送閘照舊算存活、choice-kill
+    排進重跑;重跑的都是 `>=` 壞法。判準來源:計劃預期值表 S10 列(選擇點挑法易混淆寫法優先計劃 S9 與有效處置 WHY;覆蓋指紋含 new_sha)。
+    應抓到的錯:new_sha 比對擴到殺掉與放行 → 前兩行被排進重跑而紅;依覆蓋判的存活也比 new_sha → 推送閘那條紅。"""
+    m, tables = _choice_tables_ip()
+    rid, body, node, mv, tpl, _new = _CRB_CASES[0]
+    fps = _CT_FPS[:4]
+    old_true = _ct_pick(m, tables, body, ((rid, node, mv),), _CT_FPS[4], tiers=tables["tiers"])
+    check("S10 前置:改之前的挑法在行指紋 8 挑 true", old_true["template"] == "true", str(_ct_key(old_true)))
+    lines, key = [], {}
+    for i, fp in enumerate(fps, 1):
+        mut = _ct_pick(m, tables, body, ((rid, node, mv),), fp, tiers=tables["tiers"], first=tables.get("first"))
+        lines.append({"file": _CHOICE_MAIN, "fp": fp, "line": i, "status": "mutant", "decl": "", "mutant": mut})
+        key[i] = (_CHOICE_MAIN, fp)
+    check("S10 前置:四行的新壞法都是 `$A >= $B`", all(x["mutant"]["template"] == tpl for x in lines), str([_ct_key(x["mutant"]) for x in lines]))
+    idx = {key[1]: [{"verdict": "killed", "killing_test": "kotlin-junit:alphaCase", "new_sha": "old-true", "tests_sha": "T"}],
+           key[2]: [{"verdict": "survived", "new_sha": "old-true", "tests_sha": "T"}],
+           key[3]: [{"verdict": "survived", "new_sha": old_true["identity"]["new_sha"], "tests_sha": "T"}],
+           key[4]: [{"verdict": "survived", "via": "cov", "new_sha": "old-false", "tests_sha": "cov:T", "cov_sha": "c-old"}]}
+    todo, carried, done, nu = m._choice_kill_pick({"lines": lines}, idx, {key[2]}, {"kotlin-junit:alphaCase"}, "T", None, cov_sha_of=lambda _x: "c-new")
+    check("S10 殺掉(仍被綁)與放行兩行 → 已處置、不重跑", done == 2 and not ({1, 2} & {x["line"] for x in todo}), f"done={done} {[x['line'] for x in todo]}")
+    check("S10 依測試雜湊判的存活與依覆蓋判的存活兩行 → 重跑、跑的是 `>=` 壞法", [x["line"] for x in todo] == [3, 4] and carried == {} and nu == []
+          and all(x["mutant"]["template"] == tpl for x in todo), f"{[(x['line'], x['mutant']['template']) for x in todo]} {carried}")
+    by, _unpicked, _ever = m._choice_push_judge([lines[2]], idx, set(), set(), 14)
+    check("S10 依測試雜湊判的存活、壞法換了 → 推送閘當缺紀錄", by["缺紀錄"] == [lines[2]], str({k: len(v) for k, v in by.items()}))
+    by, _unpicked, _ever = m._choice_push_judge([lines[3]], idx, set(), set(), 14)
+    check("S10 依覆蓋判的存活 → 推送閘照舊算存活(不是缺紀錄)", by["缺紀錄"] == [] and any(lines[3] in v for k, v in by.items() if k.startswith("存活")),
+          str({k: len(v) for k, v in by.items()}))
+    by, _unpicked, _ever = m._choice_push_judge(lines[:2], idx, {key[2]}, {"kotlin-junit:alphaCase"}, 14)
+    check("S10 殺掉與放行兩行 → 推送閘不判缺紀錄、不算存活", by["缺紀錄"] == [] and not any(v for k, v in by.items() if k.startswith("存活")),
+          str({k: len(v) for k, v in by.items()}))
 
 
 def _cb3_positive(doc):
@@ -152330,16 +152665,21 @@ def t_choice_points_batch5_stable():
     texts = {n: (smp / n).read_text(encoding="utf-8") for n in names}
     scan, _v, bad = m._choice_scan(Path(GRAPHCTL).resolve().parents[1], texts, 120)
     check("S7 第一版樣本掃得完", not bad, str(bad))
-    got = []
-    for n in names:
-        lines = texts[n].split("\n")
-        for ent in m._choice_file_points(n, texts[n], list(range(1, len(lines) + 1)), scan.get(n, {"choice": [], "arid": [], "error": []}), tables):
-            if _re_mod.search(_CB5_S7_SKIP, lines[ent["line"] - 1]):
-                continue
-            mu = ent["mutant"] or {}
-            got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha"), bool(mu.get("also"))))
+    def collect(tb):
+        got = []
+        for n in names:
+            lines = texts[n].split("\n")
+            for ent in m._choice_file_points(n, texts[n], list(range(1, len(lines) + 1)), scan.get(n, {"choice": [], "arid": [], "error": []}), tb):
+                if _re_mod.search(_CB5_S7_SKIP, lines[ent["line"] - 1]):
+                    continue
+                mu = ent["mutant"] or {}
+                got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha"), bool(mu.get("also"))))
+        return got
+    # 釘值是加入那一批之前的挑法、沒有比較運算邊界優先;優先候選(選擇點變異回報修補計劃)另驗:只准 C-1 到 C-4 的行換成邊界候選
+    got, got_now = collect(dict(tables, first=None)), collect(tables)
     diff = [x for x in got if x not in _CB5_S7_PIN] + [x for x in _CB5_S7_PIN if x not in got]
     check(f"S7 第一版六支樣本的 {len(_CB5_S7_PIN)} 行:挑法跟 第五批加入前釘下的相同", not diff and len(got) == len(_CB5_S7_PIN), str(diff)[:500])
+    _crb_pin_first_check(got_now, _CB5_S7_PIN, tables.get("first") or {})
 
 
 def t_choice_batch5_rule_output():
@@ -155375,6 +155715,92 @@ def t_choice_layer_template_parts():
         check("正確性 #5 讀回第 1 份失敗 → rc2、印原因、不印 None", rc2 == 2 and "None" not in out2 and "內容跟清單記的不同" in err2, f"{rc2} {out2[-200:]} {err2[-300:]}")
     finally:
         _ck_cleanup(*roots)
+
+
+def _ckl_fresh_template(root, fake, part_max):
+    """另載一份 lumos 模組(不沾別支測試在共用模組上留下的替身)、每份最多 part_max 個存活,行程內跑 choice-layer --template → (rc, 標準錯誤)。"""
+    import contextlib
+    import importlib.machinery
+    import importlib.util
+    import io
+    loader = importlib.machinery.SourceFileLoader("_lumos_cl_fresh", GRAPHCTL)
+    spec = importlib.util.spec_from_loader("_lumos_cl_fresh", loader)
+    mm = importlib.util.module_from_spec(spec)
+    loader.exec_module(mm)
+    mm._CHOICE_LAYER_PART_MAX = part_max
+    o_env, o_cwd = dict(_os_mod.environ), _os_mod.getcwd()
+    _os_mod.environ.update(_ck_env(fake))
+    _os_mod.chdir(root)
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = mm.cmd_choice_layer(mm.Env(Path(root) / _KSP_V), template=True, diff="main..HEAD")
+    finally:
+        _os_mod.chdir(o_cwd)
+        _os_mod.environ.clear()
+        _os_mod.environ.update(o_env)
+    return rc, err.getvalue()
+
+
+def t_choice_layer_mode_conflict():
+    """[選擇點變異回報修補 S1、S2] choice-layer 四種模式(撤回、取份、出材料、記判讀)互斥:主模式照先後取排最前的,其餘模式開關與主模式不讀的選項
+    一律 rc 2、點名、治理帳不多一筆、不印材料;結果檔加 --part 那句明講「--part 是印材料用」;結果檔加 --template 兩條路都給。
+    取份照手冊帶著出材料那次的 --template 照印;另帶 --diff/--branch/--redo 照清單取份、標準錯誤明講不看。
+    判準來源:計劃預期值表 S1、S2 各列(Issue choice-layer給結果檔又帶part時不記帳也不說;選擇點存活回指條款計劃範圍 8 文法)。
+    應抓到的錯:先命中的模式直接走、後面給的選項靜默忽略(現行)——S1 那案會印材料 rc 0;取份把出材料選項也擋掉 → 照抄手冊下法那兩案紅。"""
+    import hashlib
+    import json as _j
+    roots = []
+    try:
+        root, fake = _ck_repo(4, {"alphaCase": {"kill": [1]}}, clauses=_CKL_CLAUSES)
+        roots += [root, fake]
+        _ck_run(root, fake)
+        rc, err = _ckl_fresh_template(root, fake, 2)
+        lid = _ckl_lid(types_ns(stderr=err))
+        wd = Path(root) / ".lumos" / "note-audit" / "choice-layer"
+        lst = _j.loads((wd / f"{lid}.json").read_text(encoding="utf-8")) if lid else {}
+        check("S2 前置:3 個存活、每份最多 2 → 清單 2 份", rc == 0 and len(lst.get("parts") or []) == 2, f"{rc} {err[-400:]}")
+        ans = _ckl_write(root, _ckl_ans(4, {2: 1}))
+        gov = Path(root) / "docs" / ".governance-log.jsonl"
+
+        def n_gov():
+            return len(gov.read_text(encoding="utf-8").splitlines()) if gov.is_file() else 0
+        loc = _ck_loc(2)
+        before = n_gov()
+        r1 = _ckl_cmd(root, fake, str(ans), "--list", lid, "--part", "1")
+        check("S1 結果檔加 --list --part 1 → rc 2、標準錯誤講 --part 是印材料用、標準輸出空、帳不多一筆",
+              r1.returncode == 2 and "--part 是印材料用" in r1.stderr and r1.stdout == "" and n_gov() == before,
+              f"rc={r1.returncode}\n{r1.stdout[:300]}\n{r1.stderr[-400:]}")
+        bad = (("結果檔加 --template", (str(ans), "--list", lid, "--template"), ("--template",)),
+               ("結果檔加 --withdraw", (str(ans), "--list", lid, "--withdraw", loc), ("--withdraw",)),
+               ("--withdraw 加 --part", ("--withdraw", loc, "--part", "1", "--list", lid), ("--part",)),
+               ("結果檔加 --redo", (str(ans), "--list", lid, "--redo", loc), ("--redo",)),
+               ("--template 加 --reason", ("--template", "--reason", "理由寫了十個字以上的說明"), ("--reason",)),
+               ("結果檔加 --part 0", (str(ans), "--list", lid, "--part", "0"), ("--part",)))
+        for label, args, words in bad:
+            before = n_gov()
+            r = _ckl_cmd(root, fake, *args)
+            check(f"S2 {label} → rc 2、點名 {'、'.join(words)}、帳不多一筆、不印材料",
+                  r.returncode == 2 and all(w in r.stderr for w in words) and r.stderr.startswith("擋下:") and n_gov() == before
+                  and "## 作答格式" not in r.stdout, f"rc={r.returncode}\n{r.stdout[:200]}\n{r.stderr[-400:]}")
+            if label == "結果檔加 --template":
+                check("S2 結果檔加 --template → 兩條路都給(拿掉 --template、拿掉結果檔)", "拿掉 --template" in r.stderr and "拿掉結果檔" in r.stderr, r.stderr[-400:])
+        want2 = lst["parts"][1]["sha"] if len(lst.get("parts") or []) == 2 else "?"
+        g = _ckl_cmd(root, fake, "--template", "--part", "2", "--list", lid)
+        check("S2 --template --part 2 --list → rc 0、照印第 2 份(內容雜湊同清單記的)、不講不看", g.returncode == 0
+              and hashlib.sha256(g.stdout.encode("utf-8")).hexdigest()[:32] == want2 and "不看" not in g.stderr, f"rc={g.returncode} {g.stderr[-300:]}")
+        h = _ckl_cmd(root, fake, "--template", "--diff", "A..B", "--redo", loc, "--part", "2", "--list", lid)
+        check("S2 --template --diff --redo --part 2 --list → rc 0、照印第 2 份、標準錯誤講這次的 --diff/--branch/--redo 不看", h.returncode == 0
+              and hashlib.sha256(h.stdout.encode("utf-8")).hexdigest()[:32] == want2 and "這次的 --diff/--branch/--redo 不看" in h.stderr,
+              f"rc={h.returncode} {h.stderr[-300:]}")
+    finally:
+        _ck_cleanup(*roots)
+    # 每個模式帶齊計劃〈做法〉1 表上它讀的選項(含 --branch)都不擋(編排者首輪自己變異:讀表拿掉 --branch 端到端照綠)
+    m = _load_lumos_inproc()
+    for mode, reads in (("withdraw", {"reason", "diff_range", "branch"}), ("part", {"list", "template", "diff_range", "branch", "redo"}),
+                        ("template", {"diff_range", "branch", "redo"}), ("result", {"list"})):
+        got = m._choice_layer_mode_conflict({mode} | reads)
+        check(f"S2 {mode} 帶齊它讀的選項({'、'.join(sorted(reads))})→ 不擋", got is None, str(got))
 
 
 def types_ns(**kw):
