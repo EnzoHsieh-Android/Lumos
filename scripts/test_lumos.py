@@ -162607,7 +162607,13 @@ def t_sgfix_new_code_missing_teaches_order():
     check("① 不存在的檔 → rc 2、沒建 Systems/X.md", r.returncode == 2 and not (v / "Systems" / "X.md").exists(), err[-600:])
     check("② 擋下訊息含先規格後登記的整句", _SGFIX_SPEC_FIRST in err, err[-600:])
     redo = [ln.strip() for ln in err.splitlines() if ln.strip().startswith("lumos new system X")]
-    check("③ 印重下指令:lumos new system X、不帶找不到的那支", redo and "Fee.kt" not in redo[0] and "--code" not in redo[0], err[-600:])
+    check("③ 印重下指令:lumos new system X、不帶找不到的那支,沒給 --responsibility 就不帶", redo and "Fee.kt" not in redo[0] and "--code" not in redo[0]
+          and "--responsibility" not in redo[0], err[-600:])
+    r = run(v, "new", "system", "X", "--code", "app/src/Fee.kt", "--code", "app/src/Bar.kt")
+    err = r.stdout + r.stderr
+    redo = [ln.strip() for ln in err.splitlines() if ln.strip().startswith("lumos new system X")]
+    check("③b 兩支都找不到 → 兩支的理由都印、重下指令兩支都拿掉(一次講完)",
+          r.returncode == 2 and "Fee.kt" in err and "Bar.kt" in err and redo and "--code" not in redo[0], err[-600:])
     r = run(v, "new", "system", "X", "--code", "src/a.py", "--code", "app/src/Fee.kt", "--responsibility", _SGFIX_RESP)
     err = r.stdout + r.stderr
     redo = [ln.strip() for ln in err.splitlines() if ln.strip().startswith("lumos new system X")]
@@ -162620,6 +162626,10 @@ def t_sgfix_new_code_missing_teaches_order():
     r = run(v, "new", "system", "X", "--code", "src")
     err = r.stdout + r.stderr
     check("⑥ 理由是目錄 → rc 2、不印這句", r.returncode == 2 and "目錄" in err and _SGFIX_SPEC_FIRST not in err, err[-600:])
+    for arg, word, label in ((str(root / "nope.py"), "絕對路徑", "絕對路徑"), ("../nope.py", "跑出這個 repo", "跑出 repo")):
+        r = run(v, "new", "system", "X", "--code", arg)
+        err = r.stdout + r.stderr
+        check(f"⑥b 理由是{label} → rc 2、不印這句", r.returncode == 2 and word in err and _SGFIX_SPEC_FIRST not in err, err[-600:])
     _nl_note(v, "Systems", "某篇", _NL_OK_SYS)
     r = run(v, "new", "system", "X", "--code", "kg/Systems/某篇.md")
     err = r.stdout + r.stderr
