@@ -127777,6 +127777,8 @@ def t_spec_gate_record_keeps_platform():
     # 代碼審 r4 單審席 F1:實作已綠時單純重跑規格閘不會寫新留痕,訊息要講實際可行的兩條路
     check("S3 改回單平台的擋下訊息講實作已綠時的補法(換回空殼補跑)與改走設計審",
           "空殼" in r.stdout and "plan_risk: high" in r.stdout, r.stdout[-700:])
+    # 規格閘四個卡點修補_計劃 範圍 4:推送前那份空殼補法跟規格閘本地那份同一句(空殼回值要避開預期值)
+    check("S3 改回單平台的擋下訊息講空殼的回傳值要避開每一條的預期值", "空殼的回傳值要避開每一條的預期值" in r.stdout, r.stdout[-700:])
     # 代碼審 r4 單審席 F5:已完成的計劃降成提醒、不擋、不跑
     p2 = kg2 / "Projects" / "甲_計劃.md"
     p2.write_text(p2.read_text(encoding="utf-8").replace("status: doing", "status: done"), encoding="utf-8")
@@ -162681,6 +162683,71 @@ def t_sgfix_empty_node_hint_mentions_spec_first():
     r = run(v, "new", "system", "有檔篇", "--code", "src/a.py", "--responsibility", _SGFIX_RESP)
     out = r.stdout + r.stderr
     check("④ 帶存在的檔建成 → 不印空節點提醒、也不印這行", r.returncode == 0 and "about_code 是空的" not in out and _SGFIX_EMPTY_HINT not in out, out[-800:])
+
+
+# ── 規格閘四個卡點修補_計劃 範圍 4:先紅證據補跑說明與實作停點 ──
+# 判準來源:計劃〈做法〉範圍 4 與預期值表 S16、S17 列(字樣逐字抄計劃)。
+_SGFIX_STUB_VALUE = "空殼的回傳值要避開每一條的預期值"
+_SGFIX_STUB_CHECK = "先查是不是空殼值剛好等於那條的預期"
+
+
+def t_sgfix_low_not_red_stub_value_hint():
+    """[S16] 風險低計劃實作後才跑規格閘、沒過的全是已綠、沒有相符留痕 → rc 1,補法第 3 步後有「空殼的回傳值要避開每一條的預期值」,
+    第 4 步之後有「先查是不是空殼值剛好等於那條的預期」,治理帳多一筆 gate=spec-gate、kind=low-after-impl、hard 為真、nodes 是這份計劃。
+    對照:弱證據擋下(其他原因)不記;已有相符留痕提早回 0 也不記。應抓到的錯:沒加兩句、加錯位置、事件記在每一種擋下或沒記。"""
+    print("t_sgfix_low_not_red_stub_value_hint")
+    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "sgfix16")
+    (d / "tests" / "flip.ok").write_text("")
+    _sg_plan2(kg, "甲", ["- [S1] 系統應回 200 [test:t_flip]"])
+    r = run(kg, "spec-gate", "Projects/甲_計劃")
+    out = r.stdout + r.stderr
+    check("① 實作後才跑、全綠、沒留痕 → rc 1、印補法", r.returncode == 1 and "實作後才跑" in out, out[-900:])
+    lines = out.splitlines()
+    i3 = next((k for k, ln in enumerate(lines) if ln.strip().startswith("3. ")), -1)
+    i4 = next((k for k, ln in enumerate(lines) if ln.strip().startswith("4. ")), -1)
+    iv = next((k for k, ln in enumerate(lines) if _SGFIX_STUB_VALUE in ln), -1)
+    ic = next((k for k, ln in enumerate(lines) if _SGFIX_STUB_CHECK in ln), -1)
+    check("② 第 3 步之後、第 4 步之前有「空殼的回傳值要避開每一條的預期值」", -1 < i3 < iv < i4, (i3, iv, i4, out[-900:]))
+    check("③ 第 4 步之後有「先查是不是空殼值剛好等於那條的預期」", -1 < i4 < ic, (i4, ic, out[-900:]))
+    ev = _hre_gov(d, "spec-gate", "low-after-impl")
+    check("④ 治理帳多一筆 low-after-impl、hard 為真、nodes 是這份計劃",
+          len(ev) == 1 and ev[0].get("hard") is True and ev[0].get("nodes") == ["Projects/甲_計劃.md"], ev)
+    run(kg, "spec-gate", "Projects/甲_計劃")
+    check("⑤ 再擋一次再記一筆(回頭條件數不同計劃份數,不靠去重)", len(_hre_gov(d, "spec-gate", "low-after-impl")) == 2, _hre_gov(d, "spec-gate", "low-after-impl"))
+    d2, kg2 = _mk_spec_gate_repo(mkvault().parent.parent / "sgfix16b")
+    _sg_plan2(kg2, "乙", ["- [S1] 系統應回 200 [test:t_zero]"])
+    r = run(kg2, "spec-gate", "Projects/乙_計劃")
+    check("⑥ 弱證據擋下(其他原因)→ rc 1、不記 low-after-impl", r.returncode == 1 and _hre_gov(d2, "spec-gate", "low-after-impl") == [], (r.stdout + r.stderr)[-500:])
+    d3, kg3 = _mk_spec_gate_repo(mkvault().parent.parent / "sgfix16c")
+    _sg_plan2(kg3, "丙", ["- [S1] 系統應回 200 [test:t_flip]"])
+    r = run(kg3, "spec-gate", "Projects/丙_計劃")
+    check("★前置★ 實作前跑是紅、放行留痕", r.returncode == 0 and len(_sg_records(kg3)) == 1, (r.stdout + r.stderr)[-500:])
+    (d3 / "tests" / "flip.ok").write_text("")
+    r = run(kg3, "spec-gate", "Projects/丙_計劃")
+    check("⑦ 已有相符留痕的重跑 → rc 0、不記 low-after-impl", r.returncode == 0 and _hre_gov(d3, "spec-gate", "low-after-impl") == [], (r.stdout + r.stderr)[-500:])
+
+
+def t_sgfix_impl_template_has_spec_gate_stop():
+    """[S17] templates.md §5 實作派工範本第 1 點有「lumos spec-gate」且排在「實作」之前(「測試品質先讀」那句保留);
+    SKILL.md 先判門段提到範本 §5 含這個停點,「新檔換成空殼」那句後面補空殼回值要避開預期值。
+    應抓到的錯:停點沒加、加在實作之後、SKILL.md 沒指到範本。"""
+    print("t_sgfix_impl_template_has_spec_gate_stop")
+    _need_src("skills/lumos-design-loop/templates.md", "skills/lumos-design-loop/SKILL.md")
+    repo = Path(GRAPHCTL).resolve().parent.parent
+    L = (repo / "skills" / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8").split("\n")
+    i = next((k for k, ln in enumerate(L) if ln.startswith("## 5. SDD implementer")), -1)
+    j = next((k for k in range(i + 1, len(L)) if L[k].startswith("## ")), len(L)) if i >= 0 else -1
+    p1 = next((ln for ln in L[i:j] if ln.startswith("1. ")), "") if i >= 0 else ""
+    check("★前置★ 找得到 §5 第 1 點,「測試品質先讀」那句保留", "測試品質先讀" in p1, p1[:300])
+    a, b = p1.find("lumos spec-gate"), p1.find("→ 實作")
+    check("① 第 1 點有「lumos spec-gate」且排在「→ 實作」之前", -1 < a < b, p1[:400])
+    check("② 舊的「先寫測試跑紅 → 實作」整句換掉了", "先寫測試跑紅 → 實作" not in p1, p1[:400])
+    sk = (repo / "skills" / "lumos-design-loop" / "SKILL.md").read_text(encoding="utf-8")
+    gate = next((ln for ln in sk.split("\n") if ln.startswith("- **先判門**")), "")
+    check("③ SKILL.md 先判門段提到範本 §5 含這個停點", "§5" in gate and "停點" in gate, gate[-600:])
+    k = gate.find("新檔換成空殼")
+    check("④ 先判門段「新檔換成空殼」後面補空殼回值要避開預期值", k >= 0 and _SGFIX_STUB_VALUE in gate[k:], gate[-600:])
+
 
 if __name__ == "__main__":
     sys.exit(main())
