@@ -90,6 +90,7 @@ summary: |-
   WHY:_situation_rule_signals 多一個選用參數 debounce(秒,預設 0 行為不變):給了時跟上一個記下的訊號同號、在 debounce 秒內(monotonic)到的不記進 st.got、不叫回呼;choice-kill 平行的主程序給 2.0 [出處:[[Projects/選擇點變異平行_計劃]] 範圍 5;GNU coreutils timeout.c] [因:timeout 到期先送被監看的程序再送整個群組,主程序幾毫秒內收到兩個同號 SIGTERM,不該當成使用者再按一次而強制離開] [不選:主程序一律忽略第二個訊號(使用者真的再按一次時要能強制離開)] [代價:2 秒內真的連按兩次同一個訊號只算一次] [test:t_choice_kill_parallel_interrupt]
   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]壞法那一次逾時的結果列多帶 timeout_s(逾時上限 max(基準秒數×5, LUMOS_KILL_TIMEOUT_FLOOR) 無條件進位的整數秒,下限帶小數如 4.2 也進位成 5)、detail 以「逾時:壞版測試跑超過時限 N 秒」開頭;這一欄進三處白名單(on_row 交的列、result_out 的列、殺傷力帳本那筆,共用 _kill_timeout_field,沒逾時不帶);是不是 Gradle 不進這層的列(只有 choice-kill 的提示用得到,由它自己判)。還沒標成合約行的不變式:逾時仍是弱證據——verdict 照舊 timed_out_weak、choice-kill 記 no_result 不算殺掉、rc 2,訊息與 reason 字樣怎麼改都不動 verdict 與 rc [出處:2026-12-03 新 Android 小專案實驗 T14;設計審 design-選擇點變異回報修補 r1 架構對齊席] [因:原本只記 timed_out_weak,看不出是逾時、上限幾秒] [不選:把 gradle 欄放進共用層(只有一個讀者);逾時算殺掉(PIT、Stryker 算偵測到,但整條命令逾時可能是環境,選擇點變異加速第四段計劃也否決過)] [test:t_guard_kill_timeout_detail_secs]
   PITFALL:程式裡把選項名寫成帶引號的 diff 字樣(例如選項表的鍵)會被「取差異內容要帶防護旗標」的掃描測試當成 git 差異呼叫 [出處:2026-12-05 PR 260 CI 第 15–16 份紅;同型 2026-12-04 PR 253] [根因:掃描只看該行與後 3 行有沒有帶引號的 diff 字樣] [修法:選項鍵改名 diff_range] [test:t_lumos_content_diffs_all_disable_external_drivers]
+  WHY:共用的隔離工作樹在建樹途中被打斷時多補一次強制移除與 prune(新增告警閘的整專案命令也用這個工作樹,靠原本就有的目錄前綴與清掃對象參數分開自己的殘骸) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:git 建樹到一半被砍會留下登記但不完整的工作樹,下一次同名建樹會失敗] [test:t_cs_gate_project_interrupt_cleanup]
 related:
   - "[[Projects/guard殺傷力驗證_計劃]]"
   - "[[Systems/check-t-sentinel]]"

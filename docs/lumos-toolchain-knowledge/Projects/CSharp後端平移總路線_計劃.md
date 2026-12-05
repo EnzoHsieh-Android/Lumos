@@ -54,11 +54,16 @@ RETIRE-IF: 使用者不再以 C# 為主要工作語言,或六層裡某層連續�
 | 層 | 內容 | 為什麼排這裡 |
 |---|---|---|
 | 0 誠實層 | Kotlin 專屬的機制碰到 `.cs` 時明說「沒檢查」;推送判定把「沒被檢查」轉給人看 | 最小、跨全部機制,先止住靜默放行 |
-| 1 C# 檢查閘真的擋 | 宣告涵蓋整個方案、缺佔位要報、SARIF v1 讀對規則代號、風險分級認 C# 測試路徑、檢查跑在範圍終點 | 每天推送都會碰到 |
+| 1 C# 檢查閘真的擋(實作完成 2026-12-05,[[Projects/CSharp檢查閘真的擋_計劃]]) | 要整個專案一起編的工具另寫一支整專案宣告檔,閘把改動前、現在兩版各整棵取出來各跑一次再比;改到的檔沒被報告涵蓋要講、被程式內註記關掉的新告警要提醒、連帶編譯錯誤也算 | 每天推送都會碰到 |
 | 2 型錄與選擇點回指 | csharp-idioms 擴成有查證的型錄,含後端業務寫法(冪等、補償、對帳捨入、訊息重送、快取一致、JWT 驗證);C# 選擇點表、ast-grep C# 規則、dotnet 編譯檢查與 TRX/coverlet | 選擇點要的「易錯寫法清單」就是型錄,一起寫一次 |
-| 3 測試防竄改與範本 | test-guard 認 `[Fact]`/`[Theory]`/`Skip=`/`Assert.*`;測試品質收證吃 TRX;測試範本(WebApplicationFactory + Testcontainers 帶真 Redis/RabbitMQ/SQL Server) | 第 2 層之後才有 C# 測試的判讀基礎 |
+| 3 測試防竄改與範本 | 認 C# 測試專案(看專案檔內容有沒有參照測試框架,不看資料夾名;從第 1 層移來);test-guard 認 `[Fact]`/`[Theory]`/`Skip=`/`Assert.*`;測試品質收證吃 TRX;測試範本(WebApplicationFactory + Testcontainers 帶真 Redis/RabbitMQ/SQL Server) | 第 2 層之後才有 C# 測試的判讀基礎 |
 | 4 資安、架構、回合結束檢查 | OAuth2/JWT 等資安靜態檢查、ArchUnitNET 目標架構範本(DDD/Clean Architecture)、C# ast-grep 規則包接回合結束掛鉤 | 依賴第 2 層的規則包 |
 | 5 效能與可觀測性 | BenchmarkDotNet 或 k6 基準取代 Macrobenchmark;OpenTelemetry/Prometheus 指標當驗收證據 | 後端對應物差最多,放最後 |
+
+**第 1 層設計時校正的兩件事(2026-12-05)**:
+
+- 原本排的「SARIF v1 讀錯規則代號」重現不出來:在 LandmarkMember 複本真跑 dotnet 產的 v1 報告,規則代號讀得對,所以第 1 層沒有這一項。
+- 「風險分級認 C# 測試路徑」移到第 3 層:設計審指出只看資料夾名會把 `Shop.ABTests/` 這類正式模組當測試,而且那個樣式有十多個消費端會一起變窄;第 3 層本來就要認 C# 測試專案,到時看專案檔內容判。在那之前 `Foo.Tests/` 底下的檔照舊當正式碼掃(偏嚴、不漏)。
 
 ## 不做
 

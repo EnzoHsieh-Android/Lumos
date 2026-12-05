@@ -1,0 +1,1211 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 9a42d750a..85bd5676b 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -140134,21 +140134,21 @@ def _slh_block(r):
+             return d
+     return None
+ 
+ 
+ def _slh_lint_json(batch, new, status="blocked"):
+     """假 lumos 回的 lint-new JSON:欄位照真 lint-new --worktree --json 的最後一行(t_stop_lint_hook 開頭先真跑一次核對過鍵)。
+     not-checked 時 unchecked_kind 給 deliberate(刻意不查),其他狀態給 null(代碼審 r2 乙組)。"""
+     import json as _j
+     return _j.dumps({"status": status, "rc_class": "blocked" if status == "blocked" else "clean", "batch": batch, "total": len(new),
+                      "new": new, "undone": [], "skipped": [], "reason": f"{len(new)} 條新增告警",
+-                     "unchecked_kind": "deliberate" if status == "not-checked" else None}, ensure_ascii=False) + "\n"
++                     "unchecked_kind": "deliberate" if status == "not-checked" else None, "uncovered": [], "suppressed_new": []}, ensure_ascii=False) + "\n"
+ 
+ 
+ def _slh_item(file="app/A.kt", line=5, fp="0123456789abcdef"):
+     return {"file": file, "line": line, "rule": _LWT_RULE, "message": _LWT_MSG, "fp": fp,
+             "waive_cmd": f"lumos lint-waive {fp} --note '<為什麼是誤報>' --rule {_LWT_RULE} --file {file}"}
+ 
+ 
+ def t_stop_lint_turn_start():
+     """[S5] 新鉤子收到 UserPromptSubmit:把 prompt_id 與時刻原子寫進 stop-turn/<會談>、stdout 不輸出、rc0;
+     repo 根沒有 .lumos/lint.json 照樣寫;會談編號空或目錄不可信 → 不寫也不出錯。預期值:預期值表 S5(換成沒 lint.json 的 repo 則不建檔
+@@ -162571,12 +162571,1183 @@ def t_honest_unseen_needs_declaration():
+         got = m._unseen_files(root, f"{h1}~2..{h1}", m._KT_SIT_EXTS, "adds", None)
+         paths = [f[0] for f in (got or {}).get("files") or []]
+         check("S5 原封不動的工具副本(工具自己更新、指紋對得上)不算沒看,專案自己的 .cs 照算", paths == ["Svc/Foo.cs"], got)
+         h2 = commit({vend: "class Helper { int Y; }\n"})
+         got = m._unseen_files(root, f"{h2}~1..{h2}", m._KT_SIT_EXTS, "adds", None)
+         check("S5 手改過的工具檔(指紋對不上)照算沒看", [f[0] for f in (got or {}).get("files") or []] == [vend], got)
+     finally:
+         m._VENDORED_ALL = saved_all
+ 
+ 
++
++# ── C# 檢查閘真的擋(Projects/CSharp檢查閘真的擋_計劃,2026-12-05)──────────────────────────
++# 白話:要整個專案一起編的檢查(C# 的編譯器告警)另寫在 .lumos/lint-project.json;閘把改動前、現在兩版各整棵取出來各跑一次再比。
++# 假建置工具(_CSG_FAKE)照真的 dotnet 建置的輸出形狀造:每個專案各一份報告、各一份涵蓋清單(檔頭 BOM、絕對路徑)。
++import os as _csg_os   # 測試總檔頂層沒有匯入 os(照第 157 行的先例另取名)
++
++_CSG_FAKE = r'''
++import hashlib, json, os, re, subprocess, sys, time, urllib.parse
++ctl = json.load(open(sys.argv[1], encoding="utf-8"))
++outdir = sys.argv[2]
++root = os.getcwd()
++sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
++side = "base" if sha == ctl.get("base_sha") else "head"
++b = dict(ctl.get("both") or {})
++b.update(ctl.get(side) or {})
++with open(ctl["log"], "a", encoding="utf-8") as fh:
++    fh.write(side + "\n")
++if b.get("pidfile"):
++    with open(b["pidfile"], "w", encoding="utf-8") as fh:
++        fh.write(str(os.getpid()))
++if b.get("stderr"):
++    sys.stderr.write(b["stderr"] + "\n")
++    sys.stderr.flush()
++if b.get("sleep"):
++    time.sleep(b["sleep"])
++if b.get("stdin_probe"):
++    with open(b["stdin_probe"], "a", encoding="utf-8") as fh:
++        fh.write(("null" if os.path.samestat(os.fstat(0), os.stat(os.devnull)) else "other") + "\n")
++if b.get("no_reports"):
++    sys.exit(1)
++
++
++def cs_under(d):
++    got = []
++    for dp, dns, fns in os.walk(os.path.join(root, d)):
++        dns[:] = [x for x in dns if x != ".git"]
++        got += [os.path.relpath(os.path.join(dp, f), root) for f in sorted(fns) if f.endswith(".cs")]
++    return sorted(got)
++
++
++projects = b.get("projects") or ctl.get("projects")
++if projects is None:
++    projects = sorted(d for d in os.listdir(root) if not d.startswith(".") and os.path.isdir(os.path.join(root, d)) and cs_under(d))
++LEVEL = {"WARN": "warning", "ERR": "error", "NOTE": "note", "NOLEVEL": None, "SUPP": "warning", "REJ": "warning", "REV": "warning"}
++wrote = 0
++for proj in projects:
++    if proj in (b.get("skip_projects") or []):
++        continue
++    files = cs_under(proj) + [f for f in (ctl.get("links") or {}).get(proj, []) if os.path.isfile(os.path.join(root, f))]
++    res = []
++    for rel in files:
++        ab = os.path.join(root, rel)
++        for i, ln in enumerate(open(ab, encoding="utf-8").read().splitlines(), 1):
++            for kind, rule in re.findall(r"\b(WARN|ERR|NOTE|NOLEVEL|SUPP|REJ|REV):(\w+)", ln):
++                res.append((ab, i, rule, LEVEL[kind], "msg " + rule, kind))
++    for x in b.get("extra") or []:
++        if x["file"] in files or x["file"].startswith(proj + "/"):
++            res.append((os.path.join(root, x["file"]), x.get("line", 1), x["rule"], x.get("level"), x.get("message", "m").replace("{ROOT}", root),
++                        "NOLOC" if x.get("noloc") else "SUPP" if x.get("supp") else "X"))
++    stem = os.path.join(outdir, os.path.basename(proj) + "__" + hashlib.md5(proj.encode()).hexdigest()[:8])
++    if b.get("v1"):
++        out = []
++        for ab, i, rule, lvl, msg, kind in res:
++            r = {"ruleId": rule, "message": msg, "locations": [{"resultFile": {"uri": "file://" + urllib.parse.quote(ab), "region": {"startLine": i, "endLine": i}}}]}
++            if kind == "NOLOC":
++                del r["locations"]
++            if lvl:
++                r["level"] = lvl
++            if kind == "SUPP":
++                r["suppressionStates"] = ["suppressedInSource"]
++            out.append(r)
++        doc = {"version": "1.0.0", "runs": [{"tool": {"name": "Fake"}, "results": out}]}
++    else:
++        out = []
++        for ab, i, rule, lvl, msg, kind in res:
++            r = {"ruleId": rule, "message": {"text": msg},
++                 "locations": [{"physicalLocation": {"artifactLocation": {"uri": "file://" + urllib.parse.quote(ab)}, "region": {"startLine": i, "endLine": i}}}]}
++            if kind == "NOLOC":
++                del r["locations"]
++            if lvl:
++                r["level"] = lvl
++            if kind == "SUPP":
++                r["suppressions"] = [{"kind": "inSource"}]
++            if kind == "REJ":
++                r["suppressions"] = [{"kind": "external", "status": "rejected"}]
++            if kind == "REV":
++                r["suppressions"] = [{"kind": "external", "status": "underReview"}]
++            out.append(r)
++        doc = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "Fake"}}, "results": out}]}
++    with open(stem + ".sarif", "w", encoding="utf-8-sig" if b.get("bom") else "utf-8") as fh:
++        fh.write("{oops" if b.get("bad_json") and not wrote else "[]" if b.get("list_json") and not wrote else json.dumps(doc))
++    wrote += 1
++    if not b.get("no_covered"):
++        cov = [os.path.join(root, f) for f in files if f not in (b.get("uncover") or [])]
++        with open(stem + ".covered", "w", encoding="utf-8-sig") as fh:
++            fh.write("\n".join(cov) + "\n")
++if b.get("orphan_covered"):
++    with open(os.path.join(outdir, "orphan.covered"), "w", encoding="utf-8") as fh:
++        fh.write("\n".join(os.path.join(root, f) for f in b["orphan_covered"]) + "\n")
++'''
++
++
++def _csg_cmd(base_sha, **ctl):
++    """寫假建置工具與它的控制檔 → (整專案命令, 執行紀錄檔)。控制檔的 base/head/both 各放那一邊的行為。"""
++    import json as _j
++    helper = Path(tempfile.mkdtemp(prefix="gctl-csg-"))
++    (helper / "fakebuild.py").write_text(_CSG_FAKE, encoding="utf-8")
++    log = helper / "calls.log"
++    (helper / "ctl.json").write_text(_j.dumps(dict(ctl, base_sha=base_sha, log=str(log))), encoding="utf-8")
++    return f"{sys.executable} {helper / 'fakebuild.py'} {helper / 'ctl.json'} {{LINT_SARIF_DIR}}", log
++
++
++def _csg_declare(root, cmds, ext="cs"):
++    import json as _j
++    (Path(root) / ".lumos").mkdir(parents=True, exist_ok=True)
++    (Path(root) / ".lumos" / "lint-project.json").write_text(_j.dumps({ext: cmds}), encoding="utf-8")
++
++
++def _csg_runs(log):
++    return [ln for ln in log.read_text(encoding="utf-8").splitlines() if ln] if log.exists() else []
++
++
++def _csg_case(base_files, head_files, **ctl):
++    """暫存版本庫(兩個提交)加一條假建置的整專案宣告 → (root, 起點, 終點, 命令, 執行紀錄檔)。"""
++    root, base, commit = _tqg_repo(base_files)
++    head = commit(head_files)
++    cmd, log = _csg_cmd(base, **ctl)
++    _csg_declare(root, [cmd])
++    return root, base, head, cmd, log
++
++
++def _csg_verdict(m, root, rng, tmp_prefix="gctl-csg-tmp-"):
++    """在自己的暫存區跑新增告警閘 → (判定, 殘留清單:沒收掉的工作樹登記與 lumos-lintproj- 資料夾)。tmp_prefix:暫存區資料夾名字的開頭(測路徑含空白)。"""
++    priv = tempfile.mkdtemp(prefix=tmp_prefix)
++    saved = tempfile.tempdir
++    tempfile.tempdir = priv
++    try:
++        lv = m._lint_new_verdict(root, rng)
++    finally:
++        tempfile.tempdir = saved
++    wl = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True).stdout
++    left = [ln for ln in wl.splitlines() if ln.startswith("worktree ")][1:] + sorted(_csg_os.listdir(priv))
++    return lv, left
++
++
++def _csg_cfg(root, **lint_new):
++    import json as _j
++    (Path(root) / ".lumos").mkdir(parents=True, exist_ok=True)
++    (Path(root) / ".lumos" / "config.json").write_text(_j.dumps({"lint_new": lint_new}), encoding="utf-8")
++
++
++def _csg_cli(root, *args):
++    return subprocess.run([sys.executable, GRAPHCTL, *args, "--repo", str(root)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
++
++
++_CSG_OLD = "class Foo {\n    int a; // WARN:CS0168 old\n}\n"
++
++
++def t_cs_gate_project_decl_validate():
++    """[C#檢查閘 S1] 整專案宣告檔的格式驗證、lint.json 多擋一種寫法、共用執行入口不跑整專案命令、冒煙不跑、標頭寫對檔名。判準:計劃預期值表 S1 九列。
++    翻紅釘:驗證少任一條、執行入口沒擋、冒煙照跑、標頭寫死 lint.json → 各自紅。"""
++    import json as _j
++    m = _lng_module()
++    v = m._lintproject_validate
++    check("S1 只有報告資料夾佔位:問題 0 個", v({"cs": ["build -o {LINT_SARIF_DIR}"]}) == [], v({"cs": ["build -o {LINT_SARIF_DIR}"]}))
++    got = v({"cs": ["build {LINT_FILES} -o {LINT_SARIF_DIR}"]})
++    check("S1 帶檔案佔位:問題 1 個、stack 是 project:cs", len(got) == 1 and got[0]["stack"] == "project:cs", got)
++    check("S1 帶逗號檔案佔位:問題 1 個", len(v({"cs": ["build {LINT_FILES_CSV} -o {LINT_SARIF_DIR}"]})) == 1, "")
++    check("S1 報告資料夾佔位單獨包單引號:問題 1 個", len(v({"cs": ["build -o '{LINT_SARIF_DIR}'"]})) == 1, v({"cs": ["build -o '{LINT_SARIF_DIR}'"]}))
++    check("S1 報告資料夾佔位單獨包雙引號:問題 1 個", len(v({"cs": ['build -o "{LINT_SARIF_DIR}"']})) == 1, "")
++    check("S1 工具佔位單獨包引號:問題 1 個", len(v({"cs": ["'{LUMOS}' x --out-dir {LINT_SARIF_DIR}"]})) == 1, "")
++    check("S1 整段包在 sh -c 引號裡不算單獨包:問題 0 個", v({"cs": ["sh -c '{LUMOS} x --out-dir {LINT_SARIF_DIR}'"]}) == [], "")
++    check("S1 缺報告資料夾佔位:問題 1 個", len(v({"cs": ["build"]})) == 1, v({"cs": ["build"]}))
++    check("S1 帶單檔輸出佔位:問題 1 個", len(v({"cs": ["build -o {LINT_SARIF_DIR} > {LINT_SARIF_OUT}"]})) == 1, "")
++    check("S1 頂層不是物件、值不是清單、空清單、空命令:各 1 個問題",
++          [len(v(x)) for x in ([1], {"cs": "x"}, {"cs": []}, {"cs": [""]})] == [1, 1, 1, 1], [v(x) for x in ([1], {"cs": "x"}, {"cs": []}, {"cs": [""]})])
++    got = m._lintcheck_validate({"cs": ["build -o {LINT_SARIF_DIR} > {LINT_SARIF_OUT}"]})
++    check("S1 lint.json 的命令含報告資料夾佔位:問題 1 個、訊息指向 lint-project.json", len(got) == 1 and "lint-project.json" in got[0]["issue"], got)
++    check("★前置★ lint.json 的一般命令照舊 0 個問題", m._lintcheck_validate({"py": ["ruff {LINT_FILES} > {LINT_SARIF_OUT}"]}) == [], "")
++
++    root = Path(tempfile.mkdtemp(prefix="gctl-csg-s1-"))
++    (root / ".git").mkdir()
++    check("S1 沒有宣告檔:讀到空、沒有錯誤", m._lint_project_load(root) == ({}, None), m._lint_project_load(root))
++    spawned = []
++    real_spawn = m._lint_spawn
++    m._lint_spawn = lambda *a, **k: spawned.append(a) or None
++    try:
++        got = m._lint_run_and_parse("tool {LINT_SARIF_DIR} > {LINT_SARIF_OUT}", root)
++        pre = m._lint_run_and_parse("tool > {LINT_SARIF_OUT}", root)
++    finally:
++        m._lint_spawn = real_spawn
++    check("S1 共用執行入口收到整專案命令:回沒跑、開程序 0 次(對照:一般命令有去開)", got == ([], False) and len(spawned) == 1 and pre == ([], False), (got, spawned))
++
++    cmd, log = _csg_cmd("x")
++    _csg_declare(root, [cmd])
++    check("S1 合法宣告讀得到命令", m._lint_project_load(root) == ({"cs": [cmd]}, None), m._lint_project_load(root))
++    r = _csg_cli(root, "lint-check")
++    check("S1 只有整專案宣告檔:格式健康、綠勾那句寫 lint-project.json", r.returncode == 0 and "✓" in r.stdout and ".lumos/lint-project.json" in r.stdout
++          and ".lumos/lint.json" not in r.stdout, r.stdout + r.stderr)
++    rj = _j.loads(_csg_cli(root, "lint-check", "--json").stdout)
++    check("S1 只有整專案宣告檔也算有宣告(--json declared 為真)", rj.get("declared") is True and rj.get("problems") == [], rj)
++    r = _csg_cli(root, "lint-check", "--smoke")
++    check("S1 冒煙不跑整專案命令:印「冒煙不跑」、假建置工具執行 0 次、收尾句是格式通過", r.returncode == 0 and "整專案命令 1 條冒煙不跑" in r.stdout
++          and _csg_runs(log) == [] and "格式通過" in r.stdout and "冒煙通過" not in r.stdout, r.stdout + r.stderr)
++    _csg_declare(root, ["build"])
++    r = _csg_cli(root, "lint-check")
++    head = [ln for ln in r.stdout.splitlines() if "個問題" in ln]
++    check("S1 整專案宣告檔有問題:退出碼 1、標頭寫 .lumos/lint-project.json", r.returncode == 1 and len(head) == 1 and ".lumos/lint-project.json" in head[0]
++          and ".lumos/lint.json" not in head[0] and "[project:cs]" in r.stdout, r.stdout + r.stderr)
++    got = m._lint_project_load(root)
++    check("S1 宣告檔有格式問題:閘那邊當讀不了(回錯誤、不回命令)", got[0] == {} and got[1] and "lint-project.json" in got[1], got)
++    (root / ".lumos" / "lint-project.json").write_text('{"cs": [', encoding="utf-8")
++    r = _csg_cli(root, "lint-check")
++    check("S1 整專案宣告檔不是合法 JSON:退出碼 2、點名那支檔", r.returncode == 2 and ".lumos/lint-project.json" in r.stderr, r.stdout + r.stderr)
++    got = m._lint_project_load(root)
++    check("S1 壞 JSON:讀取回錯誤", got[0] == {} and got[1], got)
++
++
++def t_cs_gate_project_mode_blocks_new():
++    """[C#檢查閘 S2] 整專案命令兩版各跑一次、只擋新增;工作目錄沒提交的內容不影響;改名不算新增;空樹起點全算新增;跑完不留工作樹;
++    檔案命令照舊走快照、不建工作樹。判準:計劃預期值表 S2 六列。
++    翻紅釘:只跑現在那邊、在工作目錄跑、改名不對回舊路徑、空樹照跑改動前、收尾不刪樹、檔案命令也建樹 → 各自紅。"""
++    m = _lng_module()
++    base_files = {"A/Foo.cs": _CSG_OLD, "B/Bar.cs": "class Bar {\n}\n"}
++    head_files = {"A/Foo.cs": "// moved down\n" + _CSG_OLD, "B/Bar.cs": "class Bar {\n    int b; // WARN:CS0219 new\n}\n"}
++    root, base, head, cmd, log = _csg_case(base_files, head_files)
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S2 擋下、新增 1 條、檔是 B/Bar.cs(舊告警上方插一行不算新增)", lv["status"] == "blocked" and [c["file"] for c in lv["new"]] == ["B/Bar.cs"]
++          and lv["new"][0]["rule"] == "CS0219", (lv["status"], lv["new"], lv["undone"]))
++    check("S2 那條命令記在跑過的清單、兩邊各跑一次", lv["ran"] == [cmd] and _csg_runs(log) == ["base", "head"], (lv["ran"], _csg_runs(log)))
++    check("S2 跑完沒有殘留的工作樹登記與暫存資料夾", left == [], left)
++    (root / "A" / "Foo.cs").write_text(head_files["A/Foo.cs"] + "// WARN:CS9999 dirty\n", encoding="utf-8")
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S2 工作目錄另有沒提交的告警:結果不變(新增 1 條)", [c["file"] for c in lv["new"]] == ["B/Bar.cs"] and left == [], (lv["new"], left))
++
++    body = "class Old {\n    int a; // WARN:CS0168 x\n    int b;\n    int c;\n}\n"
++    root, base, head, cmd, log = _csg_case({"A/Old.cs": body}, {"A/Old.cs": None, "A/New.cs": body})
++    pairs, _e = m._lint_new_changed_files(root, f"{base}..{head}")
++    check("★前置★ 被認成改名", pairs == [("A/New.cs", "A/Old.cs")], pairs)
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S2 改名而告警沒變:新增 0 條、狀態乾淨", lv["new"] == [] and lv["status"] == "clean" and lv["ran"] == [cmd], (lv["status"], lv["new"], lv["undone"]))
++
++    root, base, head, cmd, log = _csg_case({"A/Foo.cs": _CSG_OLD}, {"B/Bar.cs": "class Bar {\n    int b; // WARN:CS0219 new\n}\n"})
++    lv, left = _csg_verdict(m, root, f"{m._EMPTY_TREE_SHA}..{head}")
++    check("S2 起點是空樹:兩支檔的告警全算新增、改動前那一邊不跑", sorted(c["file"] for c in lv["new"]) == ["A/Foo.cs", "B/Bar.cs"]
++          and _csg_runs(log) == ["head"] and lv["ran"] == [cmd] and left == [], (lv["new"], _csg_runs(log), lv["undone"], left))
++
++    root, base, commit = _tqg_repo(base_files)
++    head = commit(head_files)
++    helper = Path(tempfile.mkdtemp(prefix="gctl-csg-fc-"))
++    _lng_declare(root, [_lng_fake_linter(helper, "f.py", [["WARN:CS0168", "CS0168", "old"], ["WARN:CS0219", "CS0219", "new"]])], ext="cs")
++    made = []
++    real_wt = m._isolated_worktree
++    m._isolated_worktree = lambda *a, **k: made.append(a) or real_wt(*a, **k)
++    try:
++        lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    finally:
++        m._isolated_worktree = real_wt
++    check("S2 同一個版本庫改用檔案命令:照舊新增 1 條、沒有建任何工作樹", [c["file"] for c in lv["new"]] == ["B/Bar.cs"] and made == [] and left == [],
++          (lv["new"], made, left))
++
++
++def t_cs_gate_project_coverage():
++    """[C#檢查閘 S3] 涵蓋核對:改到的檔不在現在那邊或改動前那邊的清單 → 沒檢查到、告警不算新增;連結進來的檔算有涵蓋;同名專案不混;
++    多條命令取聯集;改名用舊路徑查;沒有任何清單不核對;另有新增時照擋且理由帶「另有 N 支檔沒被檢查」;放行小結與文字輸出列得出來。
++    判準:計劃預期值表 S3 十一列。翻紅釘:各列對應的判斷拿掉或換邊 → 各自紅。"""
++    import json as _j
++    m = _lng_module()
++    three = {"A/Foo.cs": "class Foo {\n}\n", "B/Bar.cs": "class Bar {\n}\n", "C/Baz.cs": "class Baz {\n}\n"}
++    root, base, head, cmd, log = _csg_case(three, {"C/Baz.cs": "class Baz {\n    int z;\n}\n"}, both={"skip_projects": ["C"]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    unc = lv.get("uncovered") or []
++    check("S3 改到的檔不在現在那邊的清單:狀態 not-checked、uncovered 點名它、原因講現在那一版", lv["status"] == "not-checked" and len(unc) == 1
++          and unc[0]["file"] == "C/Baz.cs" and "現在那一版" in unc[0]["why"] and lv.get("unchecked_kind") == m._LINT_WT_DELIBERATE and left == [], (lv["status"], unc, lv["undone"]))
++    check("S3 理由句寫出幾支檔沒被報告涵蓋", "1 支改到的檔沒有被報告涵蓋" in lv["reason"], lv["reason"])
++
++    old3 = "class Bar {\n    int a; // WARN:CS0168 a\n    int b; // WARN:CS0168 b\n    int c; // WARN:CS0168 c\n}\n"
++    root, base, head, cmd, log = _csg_case({"A/Foo.cs": "class Foo {\n}\n", "B/Bar.cs": old3}, {"B/Bar.cs": "\n" + old3}, base={"skip_projects": ["B"]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    unc = lv.get("uncovered") or []
++    check("S3 改動前那邊沒有報告涵蓋它:三條舊告警不算新增、uncovered 點名它、原因講改動前那一版", lv["new"] == [] and len(unc) == 1 and unc[0]["file"] == "B/Bar.cs"
++          and "改動前那一版" in unc[0]["why"] and lv["status"] == "not-checked", (lv["status"], lv["new"], unc))
++
++    root, base, head, cmd, log = _csg_case({"A/Foo.cs": "class Foo {\n}\n", "Shared/X.cs": "class X {\n}\n"}, {"Shared/X.cs": "class X {\n    int x;\n}\n"},
++                                           projects=["A"], links={"A": ["Shared/X.cs"]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S3 用連結編進別的專案的檔在清單裡:算有涵蓋、狀態乾淨", (lv.get("uncovered") or []) == [] and lv["status"] == "clean", (lv["status"], lv.get("uncovered")))
++
++    root, base, head, cmd, log = _csg_case({"a/Core/K.cs": "class K {\n}\n", "b/Core/K.cs": "class K {\n}\n"}, {"a/Core/K.cs": "class K {\n    int k;\n}\n"},
++                                           projects=["a/Core", "b/Core"], both={"skip_projects": ["a/Core"]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S3 兩個同名專案只有另一個有報告:改到的那支照樣判沒檢查到", [u["file"] for u in lv.get("uncovered") or []] == ["a/Core/K.cs"], lv.get("uncovered"))
++
++    root, base, commit = _tqg_repo({"Backend/A.cs": "class A {\n}\n", "Other/O.cs": "class O {\n}\n"})
++    head = commit({"Backend/A.cs": "class A {\n    int a; // WARN:CS0168 n\n}\n"})
++    cmd1, log1 = _csg_cmd(base, projects=["Backend"])
++    cmd2, log2 = _csg_cmd(base, projects=["Other"])
++    _csg_declare(root, [cmd1, cmd2])
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S3 兩條命令、只被其中一條的清單列到:算有涵蓋、新告警照擋", lv["status"] == "blocked" and [c["file"] for c in lv["new"]] == ["Backend/A.cs"]
++          and (lv.get("uncovered") or []) == [] and lv["ran"] == [cmd1, cmd2] and _csg_runs(log1) == ["base", "head"] and _csg_runs(log2) == ["base", "head"],
++          (lv["status"], lv["new"], lv.get("uncovered"), lv["ran"]))
++    _csg_declare(root, [cmd2, cmd1])
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S3 改到的檔只在排第二的那條命令的清單裡:照樣算有涵蓋(聯集,不是只看第一條)、新告警照擋", lv["status"] == "blocked"
++          and [c["file"] for c in lv["new"]] == ["Backend/A.cs"] and (lv.get("uncovered") or []) == [], (lv["status"], lv["new"], lv.get("uncovered")))
++
++    body = "class Old {\n    int a;\n    int b;\n    int c;\n}\n"
++    root, base, head, cmd, log = _csg_case({"A/Old.cs": body}, {"A/Old.cs": None, "A/New.cs": body})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S3 改名的檔用舊路徑查改動前那邊的清單:uncovered 空、狀態乾淨", (lv.get("uncovered") or []) == [] and lv["status"] == "clean", (lv["status"], lv.get("uncovered")))
++
++    root, base, head, cmd, log = _csg_case({"A/a%20b.cs": "class P {\n}\n"}, {"A/a%20b.cs": "class P {\n    int p;\n}\n"})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S3 檔名字面帶百分號:涵蓋清單是一般路徑、不解百分號,那支檔算有涵蓋", (lv.get("uncovered") or []) == [] and lv["status"] == "clean",
++          (lv["status"], lv.get("uncovered")))
++    odd = {"A/a%20b.cs": "class P {\n}\n", "A/sp ace.cs": "class Q {\n}\n"}
++    root, base, head, cmd, log = _csg_case(odd, {"A/a%20b.cs": "class P {\n    int p; // WARN:CS0168 n\n}\n", "A/sp ace.cs": "class Q {\n    int q; // WARN:CS0168 n\n}\n"})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S3 檔名帶百分號或空白、報告的位置照真的編譯器做了百分號編碼:解回來對得上涵蓋清單,兩條新告警都擋", lv["status"] == "blocked"
++          and sorted(c["file"] for c in lv["new"]) == ["A/a%20b.cs", "A/sp ace.cs"] and (lv.get("uncovered") or []) == [], (lv["status"], lv["new"], lv.get("uncovered")))
++    root, base, head, cmd, log = _csg_case(three, {"C/Baz.cs": "class Baz {\n    int z;\n}\n"}, both={"skip_projects": ["C"], "orphan_covered": ["C/Baz.cs"]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S3 涵蓋清單沒有同名報告:不算數,改到的檔照樣判沒檢查到", [u["file"] for u in lv.get("uncovered") or []] == ["C/Baz.cs"], (lv["status"], lv.get("uncovered")))
++    root, base, head, cmd, log = _csg_case(three, {"A/Foo.cs": "class Foo {\n    int f; // WARN:CS0168 n\n}\n"}, both={"bom": True})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S3 報告檔頭帶 BOM(dotnet 會寫):照樣讀得懂、新告警照擋", lv["status"] == "blocked" and [c["file"] for c in lv["new"]] == ["A/Foo.cs"] and lv["undone"] == [],
++          (lv["status"], lv["new"], lv["undone"]))
++
++    root, base, head, cmd, log = _csg_case(three, {"C/Baz.cs": "class Baz {\n    int z;\n}\n"}, both={"skip_projects": ["C"], "no_covered": True})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S3 兩邊都沒有任何涵蓋清單:不做核對、狀態乾淨", (lv.get("uncovered") or []) == [] and lv["status"] == "clean", (lv["status"], lv.get("uncovered")))
++
++    root, base, head, cmd, log = _csg_case(three, {"C/Baz.cs": "class Baz {\n    int z; // WARN:CS0168 hidden\n}\n",
++                                                   "A/Foo.cs": "class Foo {\n    int f; // WARN:CS0168 n\n}\n"}, both={"skip_projects": ["C"]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S3 另有新增告警:照擋、只列 A/Foo.cs 那條、uncovered 照樣點名 C/Baz.cs、擋下理由含「另有 1 支檔沒被檢查」", lv["status"] == "blocked"
++          and [c["file"] for c in lv["new"]] == ["A/Foo.cs"] and [u["file"] for u in lv.get("uncovered") or []] == ["C/Baz.cs"]
++          and "另有 1 支檔沒被檢查" in lv["reason"], (lv["status"], lv["new"], lv.get("uncovered"), lv["reason"]))
++    say = _tqg_say(m._cl_say_lint_block, lv["reason"], {"lint_new": lv}, "feat", "abcdef123456")
++    check("S3 推送判定的擋下訊息:理由帶「另有 1 支檔沒被檢查」並點名那支檔", "另有 1 支檔沒被檢查" in say and "C/Baz.cs" in say, say)
++
++    many = {f"C/F{i:02d}.cs": "class F {\n}\n" for i in range(23)}
++    root, base, head, cmd, log = _csg_case(dict(many, **{"A/Foo.cs": "class Foo {\n}\n"}), {k: "class F {\n    int z;\n}\n" for k in many},
++                                           both={"skip_projects": ["C"]})
++    r = _csg_cli(root, "lint-new", "--diff", f"{base}..{head}")
++    out = r.stdout + r.stderr
++    rows = [ln for ln in out.splitlines() if ln.startswith("  - 沒檢查:")]
++    check("S3 沒檢查到 23 支:退出碼 3、文字輸出逐行列 20 支再一行「另 3 支」", r.returncode == 3 and len(rows) == 20 and "另 3 支" in out, out[-1500:])
++    rj = _j.loads(_csg_cli(root, "lint-new", "--diff", f"{base}..{head}", "--json").stdout.strip().splitlines()[-1])
++    check("S3 --json 的 uncovered 是全部 23 支", len(rj.get("uncovered") or []) == 23 and rj.get("suppressed_new") == [], str(rj)[:400])
++
++    mm = _load_lumos_inproc()
++    groot, gcommit, mb = _honest_gate()
++    gcmd, glog = _csg_cmd(mb, both={"skip_projects": ["C"]})
++    h = gcommit(dict(three, **{".lumos/lint-project.json": _j.dumps({"cs": [gcmd]})}))
++    v, say = _honest_verdict(mm, groot, mb, h)
++    glv = getattr(mm._codeloop_guard_verdict, "last_lint_new", None) or {}
++    ln = _honest_line(say, "新增告警閘:")
++    check("S3 走推送判定:放行、小結那行以「提醒:」開頭並寫出「1 支檔沒被報告涵蓋」", glv.get("status") == "not-checked" and ln.startswith("提醒:")
++          and "1 支檔沒被報告涵蓋" in ln, (glv.get("status"), glv.get("undone"), say[-600:]))
++
++
++def t_cs_gate_project_budget_and_failures():
++    """[C#檢查閘 S4] 時間預算與失敗分類:開跑前不足保底 → budget(擋);跑到一半逾時 → env(放行)而且另一邊不再跑;宣告檔壞掉只記一筆 env、檔案命令照跑;
++    沒報告、報告壞掉 → env 並帶輸出最後一行;改動前沒報告要看現在那邊有沒有清單。判準:計劃預期值表 S4 八列。
++    翻紅釘:兩處預算檢查各拿掉、逾時記成 budget、逾時後另一邊照跑、壞宣告整道早退、改動前沒報告當場記 env → 各自紅。"""
++    import json as _j
++    m = _lng_module()
++    two = {"A/Foo.cs": "class Foo {\n}\n"}
++    chg = {"A/Foo.cs": "class Foo {\n    int f;\n}\n"}
++
++    root, base, head, cmd, log = _csg_case(two, chg)
++    _csg_cfg(root, budget_sec=1, per_cmd_floor_sec=30)
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    und = lv["undone"]
++    check("S4 總預算不足保底:一筆 budget、detail 提到 lint_new.budget_sec、擋下、假建置工具執行 0 次", len(und) == 1 and und[0]["kind"] == "budget"
++          and "lint_new.budget_sec" in und[0]["detail"] and lv["status"] == "blocked" and _csg_runs(log) == [] and left == [], (lv["status"], und, _csg_runs(log), left))
++    say = _tqg_say(m._cl_say_lint_block, lv["reason"], {"lint_new": lv}, "feat", "abcdef123456")
++    check("S4 擋下後的下一步指引提到 lint_new.budget_sec", "接下來" in say and say.split("在意的原因")[-1].count("lint_new.budget_sec") >= 1, say)
++
++    root, base, head, cmd, log = _csg_case(two, chg, base={"sleep": 7})
++    _csg_cfg(root, budget_sec=12, per_cmd_floor_sec=6)
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    und = lv["undone"]
++    check("S4 第一邊跑完後剩餘時間不足保底:一筆 budget、假建置工具只執行 1 次、擋下", [u["kind"] for u in und] == ["budget"] and _csg_runs(log) == ["base"]
++          and lv["status"] == "blocked" and lv["ran"] == [] and left == [], (lv["status"], und, _csg_runs(log), left))
++
++    root, base, head, cmd, log = _csg_case(two, chg, base={"sleep": 40})
++    _csg_cfg(root, budget_sec=3, per_cmd_floor_sec=1)
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    und = lv["undone"]
++    check("S4 開跑後逾時:只有一筆 env(沒有 budget)、detail 以「整專案命令」開頭並提到 lint_new.budget_sec、只執行 1 次、不擋",
++          [u["kind"] for u in und] == ["env"] and und[0]["detail"].startswith("整專案命令") and "lint_new.budget_sec" in und[0]["detail"]
++          and _csg_runs(log) == ["base"] and lv["status"] == "env-unavailable" and not lv["blocked"] and left == [], (lv["status"], und, _csg_runs(log), left))
++    check("S4 自動放行的理由句點出整專案命令", lv["autopass"] and "整專案命令 1 條" in lv["autopass_reason"], lv["autopass_reason"])
++
++    root, base, commit = _tqg_repo({"a.py": "x = 1\n"})
++    head = commit({"a.py": "x = 1\ny = 2  # MARK\n"})
++    helper = Path(tempfile.mkdtemp(prefix="gctl-csg-py-"))
++    _lng_declare(root, [_lng_fake_linter(helper, "f.py", [["MARK", "R1", "marked"]])])
++    (root / ".lumos" / "lint-project.json").write_text('{"cs": [', encoding="utf-8")
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    env = [u for u in lv["undone"] if u["kind"] == "env"]
++    check("S4 整專案宣告檔是壞 JSON:檔案命令照跑、照擋那 1 條,另記一筆整專案的 env", lv["status"] == "blocked" and [c["file"] for c in lv["new"]] == ["a.py"]
++          and len(env) == 1 and env[0]["detail"].startswith("整專案命令") and "lint-project.json" in env[0]["detail"], (lv["status"], lv["new"], lv["undone"]))
++
++    root, base, head, cmd, log = _csg_case(two, chg, both={"stderr": "RESTORE-FAILED-XYZ", "no_reports": True})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    und = lv["undone"]
++    check("S4 兩邊都不寫報告:env、detail 帶命令輸出的最後一行、假建置工具執行 2 次(改動前沒報告不當場判)", [u["kind"] for u in und] == ["env"]
++          and "RESTORE-FAILED-XYZ" in und[0]["detail"] and und[0]["detail"].startswith("整專案命令") and _csg_runs(log) == ["base", "head"]
++          and lv["status"] == "env-unavailable" and lv["ran"] == [], (lv["status"], und, _csg_runs(log)))
++
++    root, base, head, cmd, log = _csg_case(two, chg, head={"bad_json": True})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    und = lv["undone"]
++    check("S4 現在那邊有一份報告不是合法 JSON:env、detail 以「整專案命令」開頭", [u["kind"] for u in und] == ["env"] and und[0]["detail"].startswith("整專案命令")
++          and lv["ran"] == [], (lv["status"], und))
++    root, base, head, cmd, log = _csg_case(two, chg, base={"bad_json": True})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S4 改動前那邊有一份報告壞掉:當場記 env、現在那邊不再跑", [u["kind"] for u in lv["undone"]] == ["env"] and _csg_runs(log) == ["base"], (lv["undone"], _csg_runs(log)))
++
++    root, base, head, cmd, log = _csg_case(two, chg, base={"no_reports": True}, head={"no_covered": True})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S4 改動前沒報告、現在有報告但沒清單:env", [u["kind"] for u in lv["undone"]] == ["env"] and lv["ran"] == [], (lv["status"], lv["undone"]))
++
++    root, base, head, cmd, log = _csg_case(two, chg, base={"no_reports": True})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    unc = lv.get("uncovered") or []
++    check("S4 改動前沒報告、現在有報告與清單:沒有 env、那支改動前就存在的檔判沒檢查到(原因講改動前那一版)", lv["undone"] == [] and len(unc) == 1
++          and unc[0]["file"] == "A/Foo.cs" and "改動前那一版" in unc[0]["why"] and lv["ran"] == [cmd], (lv["status"], lv["undone"], unc))
++
++    root, base, head, cmd, log = _csg_case(two, chg, head={"no_reports": True, "stderr": "HEAD-ONLY-FAIL"})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    und = lv["undone"]
++    check("S4 只有現在那邊不寫報告(改動前正常):env、detail 講現在那一版並帶輸出最後一行、不算跑過", [u["kind"] for u in und] == ["env"]
++          and "現在那一版沒有產出任何報告" in und[0]["detail"] and "HEAD-ONLY-FAIL" in und[0]["detail"] and lv["ran"] == []
++          and lv["status"] == "env-unavailable", (lv["status"], und, lv["ran"]))
++    root, base, head, cmd, log = _csg_case(two, chg, head={"list_json": True})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S4 報告是合法 JSON 但頂層不是物件:當成解析不了(env),不當成沒有告警", [u["kind"] for u in lv["undone"]] == ["env"]
++          and "解析不了" in lv["undone"][0]["detail"] and lv["ran"] == [], (lv["status"], lv["undone"]))
++    probe = Path(tempfile.mkdtemp(prefix="gctl-csg-in-")) / "stdin.txt"
++    root, base, head, cmd, log = _csg_case(two, chg, both={"stdin_probe": str(probe)})
++    rfd, wfd = _csg_os.pipe()
++    keep = _csg_os.dup(0)
++    _csg_os.dup2(rfd, 0)
++    try:
++        lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    finally:
++        _csg_os.dup2(keep, 0)
++        for fd in (keep, rfd, wfd):
++            _csg_os.close(fd)
++    seen = probe.read_text(encoding="utf-8").split() if probe.exists() else []
++    check("S4 整專案命令的標準輸入接空裝置(呼叫端的標準輸入是管線時也一樣,建置工具不會卡在等輸入)", seen == ["null", "null"], seen)
++
++
++_CSG_DRIVER = r'''
++import os, signal, sys, time
++from importlib.machinery import SourceFileLoader
++import importlib.util as U
++signal.signal(signal.SIGINT, signal.default_int_handler)
++spec = U.spec_from_file_location("lumos_drv", sys.argv[1], loader=SourceFileLoader("lumos_drv", sys.argv[1]))
++m = U.module_from_spec(spec)
++spec.loader.exec_module(m)
++hang = os.environ.get("CSG_HANG")
++if hang:
++    real = m.subprocess.run
++
++    def run(a, *k, **kw):
++        if isinstance(a, list) and "worktree" in a and "remove" in a:
++            with open(hang, "w") as fh:
++                fh.write("x")
++            time.sleep(120)
++        return real(a, *k, **kw)
++    m.subprocess.run = run
++m._codeloop_lint_new_step(sys.argv[2], sys.argv[3], "standard")
++sys.exit(0)
++'''
++
++
++def _csg_wait(cond, secs):
++    import time as _t
++    end = _t.monotonic() + secs
++    while _t.monotonic() < end:
++        if cond():
++            return True
++        _t.sleep(0.05)
++    return bool(cond())
++
++
++def _csg_alive(pid):
++    try:
++        _csg_os.kill(pid, 0)
++        return True
++    except ProcessLookupError:
++        return False
++    except PermissionError:
++        return True
++
++
++def _csg_interrupt(sig, twice_fast=False, hang=False, cli=False):
++    """子程序跑推送判定的新增告警那一步,假建置工具睡著時送訊號 → 觀察結果的 dict。"""
++    import json as _j
++    import signal as _sig
++    import time as _t
++    root, commit, mb = _honest_gate()
++    scratch = Path(tempfile.mkdtemp(prefix="gctl-csg-int-"))
++    pidfile, hangfile, priv = scratch / "fake.pid", scratch / "hang", scratch / "tmp"
++    priv.mkdir()
++    cmd, log = _csg_cmd(mb, both={"sleep": 120, "pidfile": str(pidfile)})
++    h = commit({"A/Foo.cs": "class Foo {\n}\n", ".lumos/lint-project.json": _j.dumps({"cs": [cmd]})})
++    drv = scratch / "drv.py"
++    drv.write_text(_CSG_DRIVER, encoding="utf-8")
++    env = dict(_csg_os.environ, TMPDIR=str(priv))
++    if hang:
++        env["CSG_HANG"] = str(hangfile)
++    argv = ([sys.executable, GRAPHCTL, "lint-new", "--diff", f"{mb}..{h}", "--repo", str(root)] if cli
++            else [sys.executable, str(drv), GRAPHCTL, str(root), f"{mb}..{h}"])
++    p = subprocess.Popen(argv, cwd=str(root), env=env,
++                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
++    res = {"started": _csg_wait(pidfile.exists, 60)}
++    try:
++        _t.sleep(0.3)
++        fake_pid = int(pidfile.read_text(encoding="utf-8")) if res["started"] else -1
++        _csg_os.kill(p.pid, sig)
++        if twice_fast:
++            _t.sleep(0.05)
++            _csg_os.kill(p.pid, sig)
++        res["fake_dead_2s"] = _csg_wait(lambda: not _csg_alive(fake_pid), 2.0)
++        if hang:
++            res["hung"] = _csg_wait(hangfile.exists, 20)
++            _t.sleep(2.5)
++            _csg_os.kill(p.pid, sig)
++        try:
++            out, err = p.communicate(timeout=60)
++        except subprocess.TimeoutExpired:
++            p.kill()
++            out, err = p.communicate()
++            res["stuck"] = True
++        res.update(rc=p.returncode, err=err[-3000:], fake_dead=not _csg_alive(fake_pid))
++    finally:
++        if p.poll() is None:
++            p.kill()
++    wl = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True).stdout
++    res["trees"] = len([ln for ln in wl.splitlines() if ln.startswith("worktree ")])
++    res["tmp_left"] = sorted(_csg_os.listdir(priv))
++    res["ledger"] = "".join(q.read_text(encoding="utf-8") for q in (root / "docs").rglob("*governance*") if q.is_file())
++    if hang:   # 強制結束刻意不收樹(留給一天後的清掃);測試自己收掉
++        subprocess.run(["git", "-C", str(root), "worktree", "prune"], capture_output=True)
++    return res
++
++
++def t_cs_gate_project_interrupt_cleanup():
++    """[C#檢查閘 S5] 整專案命令跑到一半被中斷:程序群組收掉、工作樹與暫存資料夾不殘留、非零離開、治理帳沒有「出例外放行」;
++    幾毫秒內連到的同號訊號算一個;隔超過兩秒的第二個訊號以 130 強制結束;建樹被打斷不留鎖住的登記。判準:計劃預期值表 S5 四列。
++    翻紅釘:沒包訊號處理、去抖拿掉、強制結束離開碼不是 130、建樹被打斷只刪資料夾 → 各自紅。"""
++    import signal as _sig
++    m = _lng_module()
++    for name, sig in (("SIGTERM", _sig.SIGTERM), ("SIGINT", _sig.SIGINT)):
++        res = _csg_interrupt(sig, twice_fast=(name == "SIGTERM"))
++        check(f"★前置★ {name}:假建置工具有跑起來", res.get("started"), res)
++        check(f"S5 {name}(幾毫秒內連送兩個也算一個):2 秒內假建置工具的程序不存在", res.get("fake_dead_2s"), res)
++        check(f"S5 {name}:工作樹登記只剩一筆、暫存資料夾不在", res.get("trees") == 1 and res.get("tmp_left") == [], res)
++        check(f"S5 {name}:程序以非零離開、治理帳沒有「出例外放行」的事件", res.get("rc") not in (0, None) and "出例外" not in res.get("ledger", "x出例外")
++              and not res.get("stuck"), res)
++        check(f"S5 {name}:離開碼 130、畫面只有一行說明、沒有 Python 的錯誤堆疊", res.get("rc") == 130 and "Traceback" not in res.get("err", "Traceback")
++              and "沒跑完" in res.get("err", ""), res)
++    res = _csg_interrupt(_sig.SIGTERM, cli=True)
++    check("S5 直接敲 lint-new 被中斷:離開碼 130、只有一行說明、沒有錯誤堆疊、樹與暫存不殘留", res.get("started") and res.get("rc") == 130
++          and "Traceback" not in res.get("err", "Traceback") and "沒跑完" in res.get("err", "") and res.get("trees") == 1 and res.get("tmp_left") == [], res)
++    res = _csg_interrupt(_sig.SIGTERM, hang=True)
++    check("★前置★ 收尾有被替身卡住", res.get("started") and res.get("hung"), res)
++    check("S5 間隔超過兩秒的第二個訊號:程序以 130 離開、假建置工具的程序不存在", res.get("rc") == 130 and res.get("fake_dead") and not res.get("stuck"), res)
++
++    root, base, commit = _tqg_repo({"a.txt": "x\n"})
++    real_run = m.subprocess.run
++
++    def cut(a, *k, **kw):
++        if isinstance(a, list) and "worktree" in a and "add" in a:
++            real_run(a, *k, **kw)
++            name = Path(a[a.index("--detach") + 1]).name
++            (root / ".git" / "worktrees" / name / "locked").write_text("initializing\n", encoding="utf-8")
++            raise KeyboardInterrupt
++        return real_run(a, *k, **kw)
++    m.subprocess.run = cut
++    raised = False
++    try:
++        with m._isolated_worktree(root, base, prefix="lumos-lintproj-"):
++            pass
++    except KeyboardInterrupt:
++        raised = True
++    finally:
++        m.subprocess.run = real_run
++    wl = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True).stdout
++    reg = root / ".git" / "worktrees"
++    check("S5 建樹那一步被打斷:例外照樣往外丟、之後工作樹登記只有一筆、.git/worktrees 沒有殘留",
++          raised and len([ln for ln in wl.splitlines() if ln.startswith("worktree ")]) == 1 and (not reg.exists() or not list(reg.iterdir())),
++          (raised, wl, list(reg.iterdir()) if reg.exists() else None))
++
++
++def _csg_file_fake(helper):
++    """檔案命令用的假檢查工具:SUPP: 標記出帶 suppressions 的結果、NOTE: 出 note 級 → 一條含兩個佔位的命令。"""
++    script = Path(helper) / "ffake.py"
++    script.write_text(
++        "import sys, json, re\n"
++        "res = []\n"
++        "for t in sys.argv[2:]:\n"
++        "    for i, ln in enumerate(open(t, encoding='utf-8').read().splitlines(), 1):\n"
++        "        for kind, rule in re.findall(r'\\b(SUPP|NOTE):(\\w+)', ln):\n"
++        "            r = {'ruleId': rule, 'message': {'text': 'm'}, 'level': 'note' if kind == 'NOTE' else 'warning', 'locations': [\n"
++        "                {'physicalLocation': {'artifactLocation': {'uri': t}, 'region': {'startLine': i, 'endLine': i}}}]}\n"
++        "            if kind == 'SUPP':\n"
++        "                r['suppressions'] = [{'kind': 'inSource'}]\n"
++        "            res.append(r)\n"
++        "json.dump({'version': '2.1.0', 'runs': [{'tool': {'driver': {'name': 'FF'}}, 'results': res}]}, open(sys.argv[1], 'w'))\n",
++        encoding="utf-8")
++    return f"{sys.executable} {script} {{LINT_SARIF_OUT}} {{LINT_FILES}}"
++
++
++def t_cs_gate_suppressed_and_levels():
++    """[C#檢查閘 S6] 整專案命令的報告:已抑制的不算新增、另列 suppressed_new 只提醒;狀態是被駁回的照算;1.0 版同義欄位照認;note 級不算、沒寫 level 當 warning;
++    檔案命令的報告完全不看這些欄位(照舊算)。判準:計劃預期值表 S6 八列。
++    翻紅釘:抑制判斷拿掉、被駁回也當抑制、1.0 欄位不認、note 照算、沒 level 當 note、檔案命令也套 → 各自紅。"""
++    import json as _j
++    m = _lng_module()
++    base_f = {"A/Foo.cs": "class Foo {\n}\n"}
++
++    def one(marker, **ctl):
++        root, base, head, cmd, log = _csg_case(base_f, {"A/Foo.cs": f"class Foo {{\n    int a; // {marker}\n}}\n"}, **ctl)
++        lv, _left = _csg_verdict(m, root, f"{base}..{head}")
++        return root, base, head, lv
++
++    root, base, head, lv = one("SUPP:CS0168")
++    sn = lv.get("suppressed_new") or []
++    check("S6 現在多一條帶 suppressions 的結果:新增 0 條、suppressed_new 1 筆、不擋", lv["new"] == [] and len(sn) == 1 and sn[0]["file"] == "A/Foo.cs"
++          and sn[0]["rule"] == "CS0168" and sn[0]["line"] == 2 and lv["status"] == "clean", (lv["status"], lv["new"], sn, lv["undone"]))
++    r = _csg_cli(root, "lint-new", "--diff", f"{base}..{head}", "--json")
++    check("S6 文字輸出有一行提醒新增 1 條被程式內註記關掉的告警、退出碼 0", r.returncode == 0 and "提醒:這次新增 1 條被程式內註記關掉的告警" in r.stdout + r.stderr,
++          r.stdout + r.stderr)
++    rj = _j.loads(r.stdout.strip().splitlines()[-1])
++    check("S6 --json 帶 suppressed_new 1 筆、uncovered 是空清單", len(rj.get("suppressed_new") or []) == 1 and rj.get("uncovered") == [], rj)
++
++    root, base, head, lv = one("REJ:CS0168")
++    check("S6 抑制狀態是 rejected:照一般告警算(新增 1 條)、suppressed_new 空", len(lv["new"]) == 1 and (lv.get("suppressed_new") or []) == [], (lv["new"], lv.get("suppressed_new")))
++    root, base, head, lv = one("REV:CS0168")
++    check("S6 抑制狀態是 underReview(審核中):照一般告警算(新增 1 條)、suppressed_new 空", len(lv["new"]) == 1 and (lv.get("suppressed_new") or []) == [],
++          (lv["new"], lv.get("suppressed_new")))
++    root, base, head, lv = one("SUPP:CS0168", both={"v1": True})
++    check("S6 1.0 版報告帶 suppressionStates:新增 0 條、suppressed_new 1 筆", lv["new"] == [] and len(lv.get("suppressed_new") or []) == 1, (lv["new"], lv.get("suppressed_new")))
++    root, base, head, lv = one("WARN:CS0168", both={"v1": True})
++    check("★前置★ 1.0 版報告的一般告警照算", len(lv["new"]) == 1, lv["new"])
++    root, base, head, lv = one("NOLEVEL:CS0168")
++    check("S6 沒寫 level 的結果:當 warning(新增 1 條)", len(lv["new"]) == 1 and lv["status"] == "blocked", (lv["status"], lv["new"]))
++    root, base, head, lv = one("NOTE:CA1822")
++    check("S6 整專案命令的 note 級新結果:不算新增、狀態乾淨", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
++    root, base, head, lv = one("ERR:CS1002")
++    check("S6 error 級照算", len(lv["new"]) == 1, lv["new"])
++
++    for marker, what in (("SUPP:CS0168", "帶 suppressions"), ("NOTE:CA1822", "note 級")):
++        root, base, commit = _tqg_repo(base_f)
++        head = commit({"A/Foo.cs": f"class Foo {{\n    int a; // {marker}\n}}\n"})
++        helper = Path(tempfile.mkdtemp(prefix="gctl-csg-ff-"))
++        _lng_declare(root, [_csg_file_fake(helper)], ext="cs")
++        lv, _left = _csg_verdict(m, root, f"{base}..{head}")
++        check(f"S6 檔案命令的報告{what}:照舊算成告警(新增 1 條)、suppressed_new 空", len(lv["new"]) == 1 and (lv.get("suppressed_new") or []) == []
++              and lv["status"] == "blocked", (lv["status"], lv["new"], lv.get("suppressed_new")))
++
++
++def t_cs_gate_dotnet_sarif_bridge():
++    """[C#檢查閘 S7] 轉接指令:寫注入檔、照固定參數呼叫 dotnet build;資料夾路徑含逗號、分號、百分號不跑;沒報告回 2、有報告回 0;
++    --project 必填;{LUMOS} 換成能執行這支工具的命令。判準:計劃預期值表 S7 八列。
++    翻紅釘:少任一個固定參數、三個字元少擋一個、沒報告回 0、注入檔少消毒那段、{LUMOS} 沒換 → 各自紅。"""
++    import json as _j
++    work = Path(tempfile.mkdtemp(prefix="gctl-csg-ds-"))
++    bindir = work / "bin"
++    bindir.mkdir()
++    rec = work / "argv.json"
++    fake = bindir / "dotnet"
++    fake.write_text(
++        f"#!{sys.executable}\n"
++        "import json, os, sys\n"
++        f"json.dump(sys.argv[1:], open({str(rec)!r}, 'w'))\n"
++        "print('BUILD-STDOUT-LINE')\n"
++        "d = [a.split('=', 1)[1] for a in sys.argv if a.startswith('-p:LumosSarifDir=')][0]\n"
++        "if os.environ.get('FAKE_DOTNET_WRITE'):\n"
++        "    open(os.path.join(d, 'P__net9.0__1.sarif'), 'w').write('{}')\n"
++        "sys.exit(1)\n", encoding="utf-8")
++    fake.chmod(0o755)
++
++    def run(*args, write=False, path=None):
++        if rec.exists():
++            rec.unlink()
++        env = dict(_csg_os.environ, PATH=(path if path is not None else f"{bindir}{_csg_os.pathsep}{_csg_os.environ.get('PATH', '')}"))
++        env.pop("FAKE_DOTNET_WRITE", None)
++        if write:
++            env["FAKE_DOTNET_WRITE"] = "1"
++        r = subprocess.run([sys.executable, GRAPHCTL, "dotnet-sarif", *args], capture_output=True, text=True, env=env, cwd=str(work), stdin=subprocess.DEVNULL)
++        return r, (_j.loads(rec.read_text(encoding="utf-8")) if rec.exists() else None)
++
++    out = work / "out1"
++    r, argv = run("--project", "App.sln", "--out-dir", str(out), "--", "-c", "Release", write=True)
++    want = ["--no-incremental", "-nodeReuse:false", "-p:UseSharedCompilation=false", "--nologo", "-c", "Release"]
++    inj = [a for a in (argv or []) if a.startswith("-p:CustomAfterMicrosoftCommonTargets=")]
++    check("S7 有報告:回 0、假 dotnet 收到 build App.sln 與固定參數、額外參數接在後面", r.returncode == 0 and argv and argv[:2] == ["build", "App.sln"]
++          and all(w in argv for w in want) and len(inj) == 1 and f"-p:LumosSarifDir={out.resolve()}" in [a.replace(str(out), str(out.resolve())) for a in argv]
++          and argv[-2:] == ["-c", "Release"], (r.returncode, argv, r.stderr[-300:]))
++    check("S7 dotnet 的輸出轉到標準錯誤、標準輸出是空的", "BUILD-STDOUT-LINE" in r.stderr and r.stdout.strip() == "", (r.stdout, r.stderr[-300:]))
++    tfile = Path(inj[0].split("=", 1)[1]) if inj else None
++    ttxt = tfile.read_text(encoding="utf-8") if tfile and tfile.is_file() else ""
++    check("S7 注入檔寫在指定資料夾、含 ErrorLog、StableStringHash、.covered 步驟與 version=2.1", tfile is not None and tfile.parent.resolve() == out.resolve()
++          and all(s in ttxt for s in ("ErrorLog", "StableStringHash", ".covered", "version=2.1", "WriteLinesToFile", "LumosSarifDir")), ttxt[:600])
++    check("S7 注入檔裡的專案名經過正則消毒", "Regex" in ttxt and "Replace" in ttxt and "MSBuildProjectName" in ttxt, ttxt[:600])
++    import re as _re
++    mcls = _re.search(r"Replace\('\$\(MSBuildProjectName\)', '([^']*)', '([^']*)'\)", ttxt)
++    check("S7 消毒的字元類照字面寫死、拿它實際換一個帶逗號分號百分號空白的專案名只剩安全字元", mcls is not None and mcls.group(1) == "[^A-Za-z0-9_.-]"
++          and mcls.group(2) == "_" and _re.sub(mcls.group(1), mcls.group(2), "A,B;C%D E") == "A_B_C_D_E", mcls.groups() if mcls else ttxt[:600])
++    iv = argv.index("-v") if argv and "-v" in argv else -1
++    check("S7 固定參數含安靜模式(-v q 連在一起)、而且都排在額外參數之前", iv >= 0 and argv[iv + 1] == "q" and iv < len(argv) - 2
++          and all(argv.index(w) < len(argv) - 2 for w in want[:4]), argv)
++    r, argv = run("--project", "App.sln", "--out-dir", str(work / "out2"))
++    check("S7 跑完沒有任何報告:回 2、標準錯誤有一行以「擋下:」開頭", r.returncode == 2 and argv is not None
++          and any(ln.startswith("擋下:") for ln in r.stderr.splitlines()), (r.returncode, r.stderr[-300:]))
++    for bad in ("a;b", "a,b", "p%20q"):
++        r, argv = run("--project", "App.sln", "--out-dir", str(work / bad), write=True)
++        check(f"S7 資料夾路徑是 {bad}:回 2、假 dotnet 執行 0 次", r.returncode == 2 and argv is None and any(ln.startswith("擋下:") for ln in r.stderr.splitlines()),
++              (r.returncode, argv, r.stderr[-300:]))
++    r, argv = run("--out-dir", str(work / "out3"), write=True)
++    check("S7 不帶 --project:參數檢查拒絕、離開碼 2、假 dotnet 執行 0 次", r.returncode == 2 and argv is None, (r.returncode, r.stderr[-300:]))
++    empty = work / "nobin"
++    empty.mkdir()
++    r, argv = run("--project", "App.sln", "--out-dir", str(work / "out4"), write=True, path=str(empty))
++    check("S7 找不到 dotnet:回 2、以「擋下:」開頭", r.returncode == 2 and any(ln.startswith("擋下:") for ln in r.stderr.splitlines()), (r.returncode, r.stderr[-300:]))
++
++    m = _lng_module()
++    root, base, commit = _tqg_repo({"A/Foo.cs": "class Foo {\n}\n"})
++    head = commit({"A/Foo.cs": "class Foo {\n    int f;\n}\n"})
++    cmd, log = _csg_cmd(base)
++    vfile = work / "v.txt"
++    full = f"{{LUMOS}} --version >> {vfile}; {cmd}"
++    _csg_declare(root, [full])
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    lines = [ln for ln in (vfile.read_text(encoding="utf-8").splitlines() if vfile.exists() else []) if ln.startswith("lumos v")]
++    check("S7 整專案命令裡的 {LUMOS}:兩邊都真的執行到這支工具", len(lines) == 2 and lv["ran"] == [full] and lv["status"] == "clean", (lines, lv["status"], lv["undone"]))
++
++
++def t_cs_gate_advisory_and_messages():
++    """[C#檢查閘 S8] lint.json 裡的 dotnet 建置命令沒進整專案宣告 → N2 提醒(lint-check 文字、--json、健檢三個出口),不改退出碼;整專案宣告有那個副檔名就不提;
++    內附工具是舊版 → N3;沒檢查到的理由與只報不擋那句提到 lint-project.json。判準:計劃預期值表 S8 六列。
++    翻紅釘:N2 條件少看整專案宣告、N3 不看內附工具內容、三個出口少接一個、兩句文字沒補 → 各自紅。"""
++    import json as _j
++    import shutil as _sh
++    m = _lng_module()
++    dn = "cd src && dotnet build App.sln -p:ErrorLog={LINT_SARIF_OUT}"
++    root = Path(tempfile.mkdtemp(prefix="gctl-csg-s8-"))
++    (root / ".git").mkdir()
++    _lng_declare(root, [dn], ext="cs")
++    r = _csg_cli(root, "lint-check")
++    check("S8 lint.json 有 dotnet build、沒有整專案宣告:印出點名那一條的 N2、退出碼 0", r.returncode == 0 and "[cs 第 1 條] N2" in r.stdout
++          and "lint-project.json" in r.stdout, r.stdout + r.stderr)
++    rj = _j.loads(_csg_cli(root, "lint-check", "--json").stdout)
++    check("S8 --json 的 advisories 含同一句", any(a.startswith("[cs 第 1 條] N2") for a in rj.get("advisories") or []), rj)
++    for cmd2, hit in (("sh -c \"dotnet.exe msbuild x.sln\" > {LINT_SARIF_OUT}", True), ("dotnet format --report {LINT_SARIF_OUT}", False),
++                      ("mydotnet build > {LINT_SARIF_OUT}", False)):
++        got = m._lint_shape_advisories({"cs": [cmd2]}, root)
++        check(f"S8 N2 字面判斷:{cmd2[:28]} → {'中' if hit else '不中'}", bool(got) == hit, got)
++    _csg_declare(root, ["x --out {LINT_SARIF_DIR}"], ext="vb")
++    check("S8 整專案宣告只有別的副檔名:N2 照印", "N2" in _csg_cli(root, "lint-check").stdout, "")
++    _csg_declare(root, ["x --out {LINT_SARIF_DIR}"])
++    r = _csg_cli(root, "lint-check")
++    check("S8 整專案宣告有那個副檔名:不印 N2", r.returncode == 0 and "N2" not in r.stdout, r.stdout + r.stderr)
++    check("★前置★ 專案沒有內附工具:不印 N3", "N3" not in r.stdout, r.stdout)
++    (root / "scripts").mkdir()
++    (root / "scripts" / "lumos").write_text("# old\n", encoding="utf-8")
++    r = _csg_cli(root, "lint-check")
++    check("S8 內附工具的內容沒有 lint-project.json 字樣:印 N3、退出碼照舊 0", r.returncode == 0 and "[專案] N3" in r.stdout, r.stdout + r.stderr)
++    (root / "scripts" / "lumos").unlink()
++    (root / "scripts" / "old-tool").write_text("# old\n", encoding="utf-8")
++    (root / "scripts" / "lumos").symlink_to("old-tool")
++    check("S8 scripts/lumos 是連結(不是內附副本):不印 N3", "N3" not in _csg_cli(root, "lint-check").stdout, "")
++    (root / "scripts" / "lumos").unlink()
++    (root / "scripts" / "lumos").write_text("# new: reads .lumos/lint-project.json\n", encoding="utf-8")
++    check("S8 內附工具看得懂:不印 N3", "N3" not in _csg_cli(root, "lint-check").stdout, "")
++    (root / ".lumos" / "lint-project.json").unlink()
++    (root / "scripts" / "lumos").write_text("# old\n", encoding="utf-8")
++    check("S8 沒有整專案宣告:內附工具再舊也不印 N3", "N3" not in _csg_cli(root, "lint-check").stdout, "")
++
++    src = mkvault()
++    repo_root = Path(tempfile.mkdtemp(prefix="gctl-csg-doc-")) / "repo"
++    vault = repo_root / "docs" / "proj-knowledge"
++    vault.parent.mkdir(parents=True)
++    _sh.copytree(src, vault)
++    (repo_root / ".git").mkdir()
++    _lng_declare(repo_root, ["ruff check {LINT_FILES} --output-format sarif > {LINT_SARIF_OUT}"])
++    r0 = run(vault, "doctor", "--ci")
++    _lng_declare(repo_root, [dn], ext="cs")
++    r1 = run(vault, "doctor", "--ci")
++    check("S8 健檢:★前置★ 沒有 dotnet 命令時沒有 N2;有時多一則含 N2;退出碼不變", "N2" not in r0.stdout and "[cs 第 1 條] N2" in r1.stdout
++          and r1.returncode == r0.returncode, r1.stdout[-900:])
++    check("S8 健檢「宣告檔格式健康」那句提到 lint-project.json", "lint-project.json" in r0.stdout, r0.stdout[-900:])
++    (repo_root / ".lumos" / "lint.json").unlink()
++    _csg_declare(repo_root, ["build"])
++    r2 = run(vault, "doctor", "--ci")
++    check("S8 健檢:只有整專案宣告檔而且有問題時,問題那段點名 .lumos/lint-project.json", "[project:cs]" in r2.stdout and ".lumos/lint-project.json 有 1 個宣告問題" in r2.stdout,
++          r2.stdout[-900:])
++
++    root, base, commit = _tqg_repo({"A/Foo.cs": "class Foo {\n}\n"})
++    head = commit({"A/Foo.cs": "class Foo {\n    int f;\n}\n"})
++    _lng_declare(root, ["dotnet build -p:ErrorLog={LINT_SARIF_OUT}"], ext="cs")
++    lv, _left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S8 宣告只有沒帶檔案佔位的命令:沒檢查到的理由提到 .lumos/lint-project.json", lv["status"] == "not-checked" and ".lumos/lint-project.json" in lv["reason"],
++          (lv["status"], lv["reason"]))
++    r = _csg_cli(root, "lint-new", "--diff", f"{base}..{head}")
++    check("S8 lint-new 的沒跑原因也提到 .lumos/lint-project.json", r.returncode == 3 and r.stdout.count(".lumos/lint-project.json") >= 2, r.stdout + r.stderr)
++    say = _tqg_say(m._cl_say_lint_ok, {"status": "clean", "tools_ran": True, "ran": ["y"], "report_only": ["x"]})
++    check("S8 放行小結只報不擋那句提到 .lumos/lint-project.json", "只報不擋" in say and ".lumos/lint-project.json" in say, say)
++
++
++def t_cs_gate_threading_pattern():
++    """[C#檢查閘 S9] 併發型樣:System.Threading.Tasks 與 global using 不再出「共享狀態有沒有鎖保護」;Python 的 threading.、global 變數照出。
++    判準:計劃預期值表 S9 五列。翻紅釘:兩段各自改回原樣 → 各自紅。"""
++    m = _lng_module()
++    pats = [p for p, _lens, q, _sql in m._PITFALL_DIFF_PATTERNS if "共享狀態有沒有鎖保護" in q]
++    check("★前置★ 併發那一列只有一條", len(pats) == 1, len(pats))
++    pat = pats[0]
++    for line, hit in (("using System.Threading.Tasks;", False), ("global using System.Threading.Tasks;", False), ("    global counter", True),
++                      ("    global using_count", True), ("t = threading.Thread(target=f)", True), ("    await Task.Delay(1); var x = Threading.Timeout.Infinite;", True),
++                      ("import threading; threading.Lock()", True), ("lock = Lock()", True), ("global  using  Foo;", False)):
++        check(f"S9 型樣:{line.strip()[:40]} → {'中' if hit else '不中'}", bool(pat.search(line)) == hit, line)
++    root, base, commit = _tqg_repo({"Svc/A.cs": "namespace Svc;\n", "b.py": "x = 1\n"})
++    h1 = commit({"Svc/A.cs": "global using System.Threading.Tasks;\nusing System.Threading.Tasks;\nnamespace Svc;\n"})
++    r = _csg_cli(root, "pitfalls", "--diff", f"{base}..{h1}", "--no-lint", "--json")
++    check("S9 風險掃描:C# 的兩種 using 不出那一題", r.returncode == 0 and "共享狀態有沒有鎖保護" not in r.stdout, r.stdout[-600:] + r.stderr[-300:])
++    h2 = commit({"b.py": "x = 1\n\n\ndef f():\n    global counter\n    counter = 1\n"})
++    r = _csg_cli(root, "pitfalls", "--diff", f"{h1}..{h2}", "--no-lint", "--json")
++    check("S9 風險掃描:Python 的 global 變數照出那一題", "共享狀態有沒有鎖保護" in r.stdout, r.stdout[-600:] + r.stderr[-300:])
++
++
++def t_cs_gate_unseen_counts_project_decl():
++    """[C#檢查閘 S10] 只在整專案宣告檔宣告了 cs 的專案,第 0 層「沒看的檔」的新增告警閘那一格不把 .cs 算成沒看。判準:計劃預期值表 S10。
++    翻紅釘:那一格只讀 lint.json → 紅。"""
++    import json as _j
++    m = _load_lumos_inproc()
++    root, commit, mb = _honest_gate()
++    h = commit({"Svc/Foo.cs": _HONEST_CS1})
++    _v, say = _honest_verdict(m, root, mb, h)
++    check("★前置★ 沒有任何宣告:新增告警閘那格把 .cs 算成沒看", "新增告警閘 1 支 .cs" in _honest_line(say, "沒被看過"), say[-500:])
++    check("★前置★ 直接問:沒宣告時 .cs 不在看得懂的集合", m._unseen_lint_seen(root, {".cs"}) == set(), m._unseen_lint_seen(root, {".cs"}))
++    root, commit, mb = _honest_gate()
++    cmd, _log = _csg_cmd(mb)
++    h = commit({"Svc/Foo.cs": _HONEST_CS1, ".lumos/lint-project.json": _j.dumps({"cs": [cmd]})})
++    _v, say = _honest_verdict(m, root, mb, h)
++    ln = _honest_line(say, "沒被看過")
++    check("S10 只有整專案宣告:沒看提醒行不含新增告警閘那一格(其他格照在)", "新增告警閘" not in ln and "選擇點" in ln, say[-600:])
++    check("S10 直接問:整專案宣告的副檔名算看得懂", m._unseen_lint_seen(root, {".cs", ".kt"}) == {".cs"}, m._unseen_lint_seen(root, {".cs", ".kt"}))
++
++
++def t_cs_gate_project_locless_errors():
++    """[C#檢查閘 S13] 沒有檔案位置的編譯錯誤(真的編譯器對「找不到原始檔」「沒有進入點」不給位置):現在那邊多出來 → 擋;兩邊都有不算;
++    訊息裡的工作樹路徑不影響比對;warning 級不收;檔案命令照舊不收;1.0 版報告同判。另:宣告鍵寫成 .cs 或大寫 lint-check 要指出來、
++    擋下訊息與文字輸出裡的檔名與規則代號先消毒、整專案命令的沒跑到紀錄帶結構欄位。
++    翻紅釘:沒位置的結果照舊丟掉、訊息沒去掉工作樹路徑、level 過濾拿掉、鍵形狀不驗、少消毒一行、分類改回比字首 → 各自紅。"""
++    m = _lng_module()
++    lib = {"Lib/Foo.cs": "class Foo {\n}\n", "Lib/Bar.cs": "class Bar {\n}\n"}
++    chg = {"Lib/Foo.cs": "class Foo {\n    int f;\n}\n"}
++    nl = {"file": "Lib/x", "rule": "CS5001", "level": "error", "message": "Program does not contain a static 'Main' method", "noloc": True}
++    for v1 in (False, True):
++        tag = "1.0 版" if v1 else "2.1 版"
++        root, base, head, cmd, log = _csg_case(lib, chg, head={"extra": [nl]}, both={"v1": v1})
++        lv, left = _csg_verdict(m, root, f"{base}..{head}")
++        check(f"S13 {tag}:現在那邊多一條沒有位置的 error → 擋下、新增 1 條、規則是 CS5001、檔名欄寫明是專案層級", lv["status"] == "blocked"
++              and [c["rule"] for c in lv["new"]] == ["CS5001"] and "專案層級" in str(lv["new"][0].get("file")) and left == [], (lv["status"], lv["new"], lv["undone"]))
++    src = dict(nl, rule="CS2001", message="Source file '{ROOT}/Lib/Gone.cs' could not be found")
++    root, base, head, cmd, log = _csg_case(lib, chg, both={"extra": [src]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 沒有位置的 error 兩邊都有、訊息裡帶各自工作樹的絕對路徑:不算新增、狀態乾淨", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
++    root, base, head, cmd, log = _csg_case(lib, chg, head={"extra": [src]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 那條只有現在那邊有:擋下、訊息裡不帶暫存工作樹的路徑", lv["status"] == "blocked" and len(lv["new"]) == 1
++          and "lumos-lintproj-" not in lv["new"][0]["message"] and "Lib/Gone.cs" in lv["new"][0]["message"], (lv["status"], lv["new"]))
++    root, base, head, cmd, log = _csg_case(lib, chg, head={"extra": [dict(nl, level="warning")]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 沒有位置的 warning:不收(新增 0 條、狀態乾淨)", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
++    root, base, head, cmd, log = _csg_case(lib, chg, head={"extra": [dict(nl, supp=False)]}, both={"no_covered": True})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 沒有涵蓋清單時:沒有位置的 error 照樣擋", lv["status"] == "blocked" and [c["rule"] for c in lv["new"]] == ["CS5001"], (lv["status"], lv["new"]))
++    root, base, head, cmd, log = _csg_case(lib, chg, head={"extra": [nl]}, base={"no_reports": True})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S15 改動前那邊完全沒有報告(現在那邊有涵蓋清單):證明不了那條改動前就在,沒有位置的 error 算新增、擋下", lv["status"] == "blocked"
++          and [c["rule"] for c in lv["new"]] == ["CS5001"], (lv["status"], lv["new"], lv["undone"]))
++    doc = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "F"}}, "results": [{"ruleId": "CS5001", "level": "error", "message": {"text": "m"}}]}]}
++    check("檔案命令的解析照舊:不帶新參數時沒有位置的結果不收", m._lint_sarif_claims(doc, "/r") == [], m._lint_sarif_claims(doc, "/r"))
++    got = m._lint_sarif_claims(doc, "/r", locless=True)
++    check("整專案路徑的解析:沒有位置的 error 收成一條、帶 nofile 標記", len(got) == 1 and got[0].get("nofile") is True and got[0]["rule"] == "CS5001", got)
++
++    for key in (".cs", "CS", "c s", ""):
++        probs = m._lintproject_validate({key: ["x {LINT_SARIF_DIR}"]})
++        check(f"S1 整專案宣告的鍵寫成 {key!r}:驗證指出鍵要是小寫、不帶點的副檔名", any("副檔名" in q["issue"] and "小寫" in q["issue"] for q in probs), probs)
++    check("S1 鍵是 cs:沒有鍵的問題", m._lintproject_validate({"cs": ["x {LINT_SARIF_DIR}"]}) == [], m._lintproject_validate({"cs": ["x {LINT_SARIF_DIR}"]}))
++
++    bad = "A/\x1b[31mX\x07.cs"
++    lvx = {"uncovered": [{"file": bad, "why": "w\x1b[0m"}], "suppressed_new": [{"file": bad, "line": 3, "rule": "R\x1b[1m"}]}
++    say = _tqg_say(m._cl_say_lint_block_project, lvx)
++    import io as _io
++    buf = _io.StringIO()
++    m._lint_new_cli_extra(lvx, buf)
++    check("擋下訊息裡沒被檢查的檔名:控制字元不原樣印出", "\x1b" not in say and "\x07" not in say and "X" in say, repr(say))
++    check("文字輸出裡沒檢查的檔名與已抑制告警的規則代號:控制字元不原樣印出", "\x1b" not in buf.getvalue() and "\x07" not in buf.getvalue() and ".cs" in buf.getvalue(),
++          repr(buf.getvalue()))
++
++    root, base, head, cmd, log = _csg_case(lib, chg, both={"no_reports": True})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    und = [u for u in lv["undone"] if u.get("kind") == "env"]
++    check("整專案命令沒跑出結果:那筆沒跑到紀錄帶 project 欄位", len(und) == 1 and und[0].get("project") is True, lv["undone"])
++    out = {"undone": [{"kind": "env", "cmd": "c1", "detail": "隨便一句", "project": True}, {"kind": "env", "cmd": "c3", "detail": "另一句", "project": True},
++                      {"kind": "env", "cmd": "c2", "detail": "整專案命令:字首像但不是"}],
++           "autopass": False, "autopass_reason": None, "new": [], "oversize": [], "status": None, "blocked": False, "reason": None, "weak": 0}
++    try:
++        m._lint_new_classify(out, {"mode": "block"})
++    except Exception as e:      # 形狀不齊時只看理由句有沒有先算好
++        out["exc"] = repr(e)
++    check("自動放行的理由句數整專案命令:照結構欄位數(2 條),不照說明文字的字首(那樣會數成 1 條)", "其中整專案命令 2 條" in str(out.get("autopass_reason")), out)
++    sdoc = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "F"}}, "results": [
++        {"ruleId": "CS5001", "level": "error", "message": {"text": "m"}, "suppressions": [{"kind": "inSource"}]}]}]}
++    sc = m._lint_sarif_claims(sdoc, "/r", split_suppressed=True, locless=True)
++    kept = {"claims": [], "supp": [], "cross": []}
++    m._lint_project_keep({"scan": set(), "ext": "cs"}, "head", sc, {}, kept)
++    check("沒有位置、但已抑制的 error:認成已抑制、不進連帶的編譯錯誤", len(sc) == 1 and sc[0].get("suppressed") is True and kept["cross"] == [], (sc, kept))
++    tnew = "tests/Lib.Tests/NewTests.cs"
++    root, base, head, cmd, log = _csg_case(lib, dict(chg, **{tnew: "class NewTests {\n}\n"}), projects=["Lib", "tests/Lib.Tests"],
++                                           head={"extra": [{"file": tnew, "rule": "CS1501", "level": "error", "message": "x"}]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S15 這次才新增、又不掃的檔上的 error:改動前不可能有,算新增、擋下", lv["status"] == "blocked" and [c["file"] for c in lv["new"]] == [tnew], (lv["status"], lv["new"]))
++
++
++
++def t_cs_gate_project_cross_file_errors():
++    """[C#檢查閘 S13] 連帶的編譯錯誤:只改甲檔、沒改的乙檔在現在那邊多一條 error → 擋;改動前就有不算;乙檔不在改動前的清單不比;warning 級不比;
++    測試資料夾底下照算;只刪一支檔也會跑整專案命令;有沒檢查到的檔與新增抑制時 events 各多一筆。判準:計劃預期值表 S13 七列。
++    翻紅釘:error 過濾拿掉或放寬、清單條件拿掉、測試路徑濾掉、刪檔不觸發、events 沒加 → 各自紅。"""
++    m = _lng_module()
++    lib = {"Lib/Foo.cs": "class Foo {\n}\n", "Lib/Bar.cs": "class Bar {\n}\n"}
++    chg = {"Lib/Foo.cs": "class Foo {\n    int f;\n}\n"}
++    err = {"file": "Lib/Bar.cs", "rule": "CS1501", "level": "error", "message": "no overload takes 2 arguments"}
++
++    root, base, head, cmd, log = _csg_case(lib, chg, head={"extra": [err]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 沒改的乙檔在現在那邊多一條 error:擋下、新增 1 條、檔是 Lib/Bar.cs", lv["status"] == "blocked" and [(c["file"], c["rule"]) for c in lv["new"]] == [("Lib/Bar.cs", "CS1501")]
++          and left == [], (lv["status"], lv["new"], lv["undone"]))
++    check("S13 那一條帶放行用的指紋", bool(lv["new"]) and len(str(lv["new"][0].get("key") or "")) == 16, lv["new"])
++    root, base, head, cmd, log = _csg_case(lib, chg, both={"extra": [err]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 乙檔那條改動前就有:新增 0 條、狀態乾淨", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
++    root, base, head, cmd, log = _csg_case(lib, chg, head={"extra": [err]}, base={"uncover": ["Lib/Bar.cs"]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S15 乙檔不在改動前那邊的涵蓋清單:改動前的報告沒有那條 error,算新增(新增 1 條)", [c["file"] for c in lv["new"]] == ["Lib/Bar.cs"] and lv["blocked"], (lv["status"], lv["new"]))
++    root, base, head, cmd, log = _csg_case(lib, chg, head={"extra": [err], "uncover": ["Lib/Bar.cs"]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S15 乙檔不在現在那邊的涵蓋清單:報告既然報了它的 error 就照算(新增 1 條)", [c["file"] for c in lv["new"]] == ["Lib/Bar.cs"] and lv["blocked"], (lv["status"], lv["new"]))
++    root, base, head, cmd, log = _csg_case(lib, chg, head={"extra": [dict(err, level="warning")]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 乙檔多的是 warning 級:不算新增", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
++    root, base, head, cmd, log = _csg_case(lib, chg, head={"extra": [err]}, both={"no_covered": True})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 兩邊都沒有涵蓋清單但都有報告:照比(新增 1 條)", [c["file"] for c in lv["new"]] == ["Lib/Bar.cs"], (lv["status"], lv["new"]))
++
++    root, base, head, cmd, log = _csg_case(lib, chg, head={"extra": [dict(err, supp=True)]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 乙檔多的那條 error 是已抑制的:不算新增", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
++    root, base, head, cmd, log = _csg_case(dict(lib, **{"Lib/notes.txt": "n\n"}), chg, both={"no_covered": True},
++                                           head={"extra": [dict(err, file="Lib/notes.txt")]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S15 多出的 error 落在別的副檔名的檔(沒有涵蓋清單):照樣算新增、擋下", lv["status"] == "blocked" and [c["file"] for c in lv["new"]] == ["Lib/notes.txt"], (lv["status"], lv["new"]))
++    root, base, head, cmd, log = _csg_case(lib, chg, base={"no_reports": True}, head={"extra": [err]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S15 改動前那邊完全沒有報告(現在那邊有涵蓋清單):乙檔的 error 算新增、擋下", lv["status"] == "blocked" and [c["file"] for c in lv["new"]] == ["Lib/Bar.cs"],
++          (lv["status"], lv["new"], lv["undone"]))
++
++    tfile = "tests/Lib.Tests/BarTests.cs"
++    check("★前置★ 那個路徑被當成測試檔(預設不掃)", not m._stack_changed_ok(tfile), tfile)
++    tnew = "tests/Lib.Tests/BazTests.cs"
++    tbody = "class BarTests {\n    int a;\n    int b;\n    int c;\n}\n"
++    root, base, head, cmd, log = _csg_case(dict(lib, **{tfile: tbody}), dict(chg, **{tfile: None, tnew: tbody}), projects=["Lib", "tests/Lib.Tests"],
++                                           base={"extra": [dict(err, file=tfile)]}, head={"extra": [dict(err, file=tnew)]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 沒掃的檔改了名、那條 error 改動前就有:照改名對回舊路徑來比,不算新增", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
++    for nocov in (False, True):
++        root, base, head, cmd, log = _csg_case(dict(lib, **{tfile: tbody}), dict(chg, **{tfile: None, tnew: tbody}), projects=["Lib", "tests/Lib.Tests"],
++                                               base={"extra": [dict(err, file=tfile)]}, head={"extra": [dict(err, file=tnew)]}, both={"no_covered": nocov})
++        lv, left = _csg_verdict(m, root, f"{base}..{head}")
++        check(f"S13 沒掃的檔改了名、舊 error 還在(涵蓋清單{'沒有' if nocov else '有'}):不算新增", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
++        root, base, head, cmd, log = _csg_case(dict(lib, **{tfile: tbody}), dict(chg, **{tfile: None, tnew: tbody}), projects=["Lib", "tests/Lib.Tests"],
++                                               head={"extra": [dict(err, file=tnew)]}, both={"no_covered": nocov})
++        lv, left = _csg_verdict(m, root, f"{base}..{head}")
++        check(f"S13 沒掃的檔改了名、error 是這次才有的(涵蓋清單{'沒有' if nocov else '有'}):擋下、檔名是新路徑", lv["status"] == "blocked"
++              and [c["file"] for c in lv["new"]] == [tnew], (lv["status"], lv["new"]))
++    got = {"claims": [], "supp": [], "cross": []}
++    m._lint_project_keep({"scan": set(), "ext": "cs"}, "base", [{"file": "T/Old.cs", "level": "error", "rule": "CS1", "message": "x"}], {"T/Old.cs": "T/New.cs"}, got)
++    check("S13 改動前那邊、沒掃的檔上的 error:檔名照改名對照換成現在的路徑(換成舊路徑就會被當成新增)", [c["file"] for c in got["cross"]] == ["T/New.cs"], got)
++    root, base, head, cmd, log = _csg_case(dict(lib, **{tfile: "class BarTests {\n}\n"}), {tfile: "class BarTests {\n    int t;\n}\n"}, projects=["Lib", "tests/Lib.Tests"],
++                                           head={"extra": [dict(err, file=tfile)]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 只改了測試路徑底下的檔:整專案命令照樣兩邊各跑一次、那支測試檔多出的 error 擋下", _csg_runs(log) == ["base", "head"] and lv["status"] == "blocked"
++          and [c["file"] for c in lv["new"]] == [tfile], (lv["status"], lv["new"], _csg_runs(log), lv.get("reason")))
++    root, base, head, cmd, log = _csg_case(dict(lib, **{tfile: "class BarTests {\n}\n"}), {tfile: "class BarTests {\n    int t; // WARN:CS0168 t\n}\n"}, projects=["Lib", "tests/Lib.Tests"])
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 只改了測試路徑底下的檔、只多 warning:有跑、狀態乾淨(測試檔的告警不算新增)", _csg_runs(log) == ["base", "head"] and lv["status"] == "clean" and lv["new"] == [],
++          (lv["status"], lv["new"], _csg_runs(log)))
++    root, base, head, cmd, log = _csg_case(dict(lib, **{tfile: "class BarTests {\n}\n"}), chg, projects=["Lib", "tests/Lib.Tests"],
++                                           head={"extra": [dict(err, file=tfile)]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 乙檔在測試資料夾底下:照樣算(擋下、新增 1 條)", lv["status"] == "blocked" and [c["file"] for c in lv["new"]] == [tfile], (lv["status"], lv["new"]))
++
++    app = {"Lib/Helper.cs": "class Helper {\n}\n", "Lib/Keep.cs": "class Keep {\n}\n", "App/Program.cs": "class Program {\n}\n"}
++    root, base, head, cmd, log = _csg_case(app, {"Lib/Helper.cs": None},
++                                           head={"extra": [{"file": "App/Program.cs", "rule": "CS0246", "level": "error", "message": "Helper not found"}]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 只刪一支檔:整專案命令兩邊各跑一次、乙檔因此多出的 error 擋下", _csg_runs(log) == ["base", "head"] and lv["status"] == "blocked"
++          and [c["file"] for c in lv["new"]] == ["App/Program.cs"] and left == [], (lv["status"], lv["new"], _csg_runs(log), lv["reason"]))
++    root, base, head, cmd, log = _csg_case(dict(app, **{"notes.txt": "a\n"}), {"notes.txt": None})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 刪的不是那個副檔名的檔:整專案命令不跑", _csg_runs(log) == [] and lv["status"] == "no-files", (lv["status"], _csg_runs(log)))
++
++    three = {"A/Foo.cs": "class Foo {\n}\n", "C/X.cs": "class X {\n}\n", "C/Y.cs": "class Y {\n}\n"}
++    root, base, head, cmd, log = _csg_case(three, {"A/Foo.cs": "class Foo {\n    int a; // SUPP:CS0168\n}\n", "C/X.cs": "class X {\n    int x;\n}\n",
++                                                   "C/Y.cs": "class Y {\n    int y;\n}\n"}, both={"skip_projects": ["C"]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S13 同時有 2 支沒檢查到的檔與 1 條新增抑制:events 各多一筆", ("uncovered", "2 支") in lv["events"] and ("suppressed-new", "1 條") in lv["events"],
++          (lv["events"], lv.get("uncovered"), lv.get("suppressed_new")))
++    check("S13 這兩種事件不算進「放行了幾次」的統計種類", "uncovered" not in m._LINT_NEW_COUNTED_KINDS and "suppressed-new" not in m._LINT_NEW_COUNTED_KINDS, "")
++
++
++def t_cs_gate_project_error_unified():
++    """[C#檢查閘 S15] 統一規則:現在那一版的 error 級結果,除非改動前的報告裡同一條也在,否則算這次新增——不分落在哪種副檔名的檔、
++    有沒有檔案位置、涵蓋清單列了沒、起點是不是空樹。另:.cs 改名成別的副檔名也會跑整專案命令;整專案宣告檔壞掉時只刪檔、只改測試檔也記環境類;
++    新增清單印出來的檔名、規則、訊息先消毒;暫存資料夾路徑含空白照樣跑得出結果。判準:計劃預期值表 S15 各列(代碼審 r2 三席各自重現的漏查)。
++    翻紅釘:副檔名過濾加回去、起點空樹不比連帶錯誤、改動前沒報告就不比、改名舊路徑不觸發、壞宣告早退、少消毒一行、報告資料夾路徑不加引號 → 各自紅。"""
++    import io as _io
++    m = _lng_module()
++    lib = {"Lib/Foo.cs": "class Foo {\n}\n", "Lib/Bar.cs": "class Bar {\n}\n", "Lib/Pages/Index.cshtml": "@page\n<h1>x</h1>\n"}
++    chg = {"Lib/Foo.cs": "class Foo {\n    int f;\n}\n"}
++    page = {"file": "Lib/Pages/Index.cshtml", "rule": "CS0103", "level": "error", "message": "The name 'Nope' does not exist in the current context"}
++    nl = {"file": "Lib/x", "rule": "CS5001", "level": "error", "message": "Program does not contain a static 'Main' method", "noloc": True}
++
++    for nocov in (False, True):
++        tag = "沒有" if nocov else "有"
++        root, base, head, cmd, log = _csg_case(lib, chg, head={"extra": [page]}, both={"no_covered": nocov})
++        lv, left = _csg_verdict(m, root, f"{base}..{head}")
++        check(f"S15 只改 .cs、現在那邊在沒改的 .cshtml 多一條 error(涵蓋清單{tag}):擋下、新增 1 條、檔是那支 .cshtml", lv["status"] == "blocked"
++              and [(c["file"], c["rule"]) for c in lv["new"]] == [("Lib/Pages/Index.cshtml", "CS0103")] and left == [], (lv["status"], lv["new"], lv["undone"]))
++        root, base, head, cmd, log = _csg_case(lib, chg, both={"extra": [page], "no_covered": nocov})
++        lv, left = _csg_verdict(m, root, f"{base}..{head}")
++        check(f"S15 .cshtml 那條 error 改動前就有(涵蓋清單{tag}):新增 0 條、狀態乾淨", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
++    root, base, head, cmd, log = _csg_case(lib, chg, head={"extra": [dict(page, level="warning")]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S15 .cshtml 多的是 warning 級:不算新增", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
++    cmderr = dict(page, rule="MSB3073", message="The command '{ROOT}/tools/gen.sh' exited with code 1")
++    root, base, head, cmd, log = _csg_case(lib, chg, both={"extra": [cmderr]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S15 有位置的 error 兩邊都有、訊息裡帶各自取出樹的絕對路徑:不算新增、狀態乾淨", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
++    ldoc = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "F"}}, "results": [{"ruleId": "R1", "level": "error", "message": {"text": "bad /r/a.sh here"},
++            "locations": [{"physicalLocation": {"artifactLocation": {"uri": "file:///r/A.cs"}, "region": {"startLine": 1}}}]}]}]}
++    check("檔案命令的解析照舊:訊息原樣(不去路徑);整專案路徑的解析:訊息裡的取出樹路徑拿掉",
++          [c["message"] for c in m._lint_sarif_claims(ldoc, "/r")] == ["bad /r/a.sh here"]
++          and [c["message"] for c in m._lint_sarif_claims(ldoc, "/r", locless=True)] == ["bad a.sh here"],
++          (m._lint_sarif_claims(ldoc, "/r"), m._lint_sarif_claims(ldoc, "/r", locless=True)))
++    v1doc = {"version": "1.0.0", "runs": [{"tool": {"name": "F"}, "results": [{"ruleId": "R1", "message": "plain v1 text",
++             "locations": [{"resultFile": {"uri": "file:///r/A.cs", "region": {"startLine": 2}}}]}]}]}
++    check("1.0 版的訊息是字串:照樣取得到", [c["message"] for c in m._lint_sarif_claims(v1doc, "/r")] == ["plain v1 text"], m._lint_sarif_claims(v1doc, "/r"))
++    longdoc = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "F"}}, "results": [{"ruleId": "R1", "level": "error", "message": {"text": "x" * 119 + "YZ" + "w" * 50},
++               "locations": [{"physicalLocation": {"artifactLocation": {"uri": "file:///r/A.cs"}, "region": {"startLine": 1}}}]},
++              {"ruleId": "R2", "level": "error", "message": {"text": "/r/" + "x" * 119 + "YZ"}}]}]}
++    check("訊息截在 120 字(檔案命令與整專案路徑同判;整專案路徑先去路徑再截)",
++          [c["message"] for c in m._lint_sarif_claims(longdoc, "/r")] == ["x" * 119 + "Y"]
++          and [c["message"] for c in m._lint_sarif_claims(longdoc, "/r", locless=True)] == ["x" * 119 + "Y"] * 2,
++          [len(c["message"]) for c in m._lint_sarif_claims(longdoc, "/r", locless=True)])
++    big = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "F"}}, "results": [
++        {"ruleId": "R1", "level": "error", "message": {"text": f"bad /big-tree/a{i}.sh"},
++         "locations": [{"physicalLocation": {"artifactLocation": {"uri": "file:///big-tree/A.cs"}, "region": {"startLine": i + 1}}}]} for i in range(300)]}]}
++    calls, real = [], _csg_os.path.realpath
++    _csg_os.path.realpath = lambda q, *a, **k: (calls.append(q), real(q, *a, **k))[1]
++    try:
++        got = m._lint_sarif_claims(big, "/big-tree", locless=True)
++    finally:
++        _csg_os.path.realpath = real
++    check("大報告(300 條結果)去路徑:取出樹的實體路徑只解一次,不逐條解", len(got) == 300 and got[7]["message"] == "bad a7.sh"
++          and sum(1 for q in calls if str(q) == "/big-tree") <= 1, (len(got), len(calls)))
++
++    tfile = "tests/Lib.Tests/BarTests.cs"
++    one = dict(lib, **{tfile: "class BarTests {\n}\n"})
++    terr = {"file": tfile, "rule": "CS1501", "level": "error", "message": "no overload takes 2 arguments"}
++    for extra, want, tag in (([nl], [("CS5001", True)], "沒有位置的 error"), ([terr], [("CS1501", False)], "不掃的測試檔上的 error"),
++                             ([page], [("CS0103", False)], ".cshtml 上的 error")):
++        root, base, head, cmd, log = _csg_case(one, chg, projects=["Lib", "tests/Lib.Tests"], head={"extra": extra})
++        lv, left = _csg_verdict(m, root, f"{m._EMPTY_TREE_SHA}..{head}")
++        got = [(c["rule"], "專案層級" in str(c.get("file"))) for c in lv["new"] if c["rule"].startswith("CS") and c["rule"] != "CS0168"]
++        check(f"S15 起點是空樹、現在那邊有一條{tag}:擋下並列出那一條(改動前那邊沒跑)", lv["status"] == "blocked" and got == want and _csg_runs(log) == ["head"]
++              and left == [], (lv["status"], lv["new"], _csg_runs(log), lv["undone"]))
++    root, base, head, cmd, log = _csg_case(lib, chg, base={"no_reports": True}, head={"extra": [page]}, both={"no_covered": True})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S15 改動前沒有任何報告、現在那邊也沒有涵蓋清單:整條命令記成環境類(沒檢查到),不算新增也不算乾淨", lv["new"] == [] and lv["status"] != "clean"
++          and any(u.get("kind") == "env" and u.get("project") for u in lv["undone"]), (lv["status"], lv["new"], lv["undone"]))
++
++    body = "class Old {\n    int a;\n    int b;\n    int c;\n    int d;\n}\n"
++    ren = dict(lib, **{"Lib/Old.cs": body})
++    root, base, head, cmd, log = _csg_case(ren, {"Lib/Old.cs": None, "Lib/Old.txt": body},
++                                           head={"extra": [{"file": "Lib/Bar.cs", "rule": "CS0246", "level": "error", "message": "Old not found"}]})
++    pa, _e = m._lint_new_changed_files(root, f"{base}..{head}")
++    check("★前置★ 那次改動被 git 認成改名(新路徑 .txt、舊路徑 .cs)", ("Lib/Old.txt", "Lib/Old.cs") in pa, pa)
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S15 只把一支 .cs 改名成 .txt:整專案命令兩邊各跑一次、沒改的檔因此多出的 error 擋下", _csg_runs(log) == ["base", "head"] and lv["status"] == "blocked"
++          and [c["file"] for c in lv["new"]] == ["Lib/Bar.cs"], (lv["status"], lv["new"], _csg_runs(log), lv.get("reason")))
++
++    for tree, tag in (({"Lib/Bar.cs": None}, "只刪一支 .cs"), ({tfile: "class BarTests {\n    int t;\n}\n"}, "只改測試路徑底下的檔")):
++        root, base, commit = _tqg_repo(one)
++        (root / ".lumos").mkdir(parents=True, exist_ok=True)
++        (root / ".lumos" / "lint-project.json").write_text("{oops", encoding="utf-8")
++        base = commit({})
++        head = commit(tree)
++        lv, left = _csg_verdict(m, root, f"{base}..{head}")
++        check(f"S15 整專案宣告檔壞掉、這次{tag}:不回「沒有要掃的檔」,記一筆整專案的環境類", lv["status"] != "no-files" and not lv["blocked"]
++              and [bool(u.get("project")) for u in lv["undone"] if u.get("kind") == "env"] == [True], (lv["status"], lv["undone"], lv.get("reason")))
++
++    bad = {"file": "A/\x1b[31mX\x07.cs", "line": 3, "rule": "R\x1b[1m1", "message": "m\x1b[0m‮gnp", "key": "0123456789abcdef"}
++    buf = _io.StringIO()
++    m._lint_new_cli_items({"new": [bad], "range": "a..b"}, buf)
++    txt = buf.getvalue()
++    check("文字輸出的新增清單:檔名、規則、訊息裡的控制字元與方向覆寫不原樣印出", all(ch not in txt for ch in ("\x1b", "\x07", "‮")) and "X" in txt and "R" in txt, repr(txt))
++    for fld in ("file", "rule", "message"):
++        buf = _io.StringIO()
++        m._lint_new_cli_items({"new": [dict({"file": "A.cs", "line": 1, "rule": "R1", "message": "m", "key": "0123456789abcdef"}, **{fld: "q\x1bz"})], "range": "a..b"}, buf)
++        first = buf.getvalue().splitlines()[0]
++        check(f"文字輸出的新增清單第一行:只有 {fld} 帶控制字元時也換成看得見的寫法", "\x1b" not in first and "\\u001b" in first.lower(), repr(first))
++        say = _tqg_say(m._cl_say_lint_block, "r", {"lint_new": {"new": [dict({"file": "A.cs", "line": 1, "rule": "R1", "message": "m", "key": "0123456789abcdef"},
++                                                                    **{fld: "q\x1bz"})]}}, "br", "f" * 40)
++        first = next(ln for ln in say.splitlines() if ln.startswith("  - "))
++        check(f"擋下訊息的新增清單:只有 {fld} 帶控制字元時也換成看得見的寫法", "\x1b" not in first and "\\u001b" in first.lower(), repr(first))
++    item = {"file": "A.cs", "line": 1, "rule": "R1", "message": "m" * (m._LINT_MSG_SHOW + 40), "key": "0123456789abcdef", "weak": True}
++    buf = _io.StringIO()
++    m._lint_new_cli_items({"new": [item], "range": "a..b"}, buf)
++    say = _tqg_say(m._cl_say_lint_block, "r", {"lint_new": {"new": [item]}}, "br", "f" * 40)
++    line2 = next(ln for ln in say.splitlines() if ln.startswith("  - "))
++    for tag, ln in (("文字輸出", buf.getvalue().splitlines()[0]), ("擋下訊息", line2)):
++        check(f"{tag}的新增清單:訊息截在顯示上限", "m" * m._LINT_MSG_SHOW in ln and "m" * (m._LINT_MSG_SHOW + 1) not in ln, ln)
++    check("擋下訊息的新增清單:弱比對的那條照舊標出來", "弱比對" in line2, line2)
++    rootmsg = dict(nl, rule="MSB4018", message="{ROOT} is not a usable project directory")
++    root, base, head, cmd, log = _csg_case(lib, chg, both={"extra": [rootmsg]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S15 訊息裡的取出樹路徑後面沒有斜線(整個路徑當一個詞):兩邊都有時照樣不算新增", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
++    lnk = Path(tempfile.mkdtemp(prefix="gctl-csg-lnk-"))
++    (lnk / "wt-real").mkdir()
++    _csg_os.symlink(str(lnk / "wt-real"), str(lnk / "wt"))
++    realp = _csg_os.path.realpath(str(lnk / "wt"))
++    txt = m._lint_sarif_text({"message": f"{realp}/a.cs and {lnk}/wt/b.cs and {realp}"}, str(lnk / "wt"))
++    check("去路徑:取出樹是符號連結時,字面路徑與實體路徑都拿掉,而且先拿長的(實體路徑以字面路徑開頭時不會只拿掉一半)", txt == "a.cs and b.cs and ", txt)
++    tq = {"file": "t/\x1bA.cs", "line": 2, "rule": "tq/x\x1b", "message": "m\x1b", "verify": "v\x1b", "key": "0123456789abcdef"}
++    say = _tqg_say(m._cl_say_lint_block, "r", {"lint_new": {"new": [tq], "oversize": [
++        {"file": "big\x1b.cs", "lines": 1, "bytes": 2, "over": "行數", "key": "k"}, {"file": "a,\x1bb.cs", "kind": "separator", "key": "k2"}]}}, "br", "f" * 40)
++    head_lines = [ln for ln in say.splitlines() if ln.startswith("  - ") or ln.startswith("    該確認")]
++    check("擋下訊息的作弊候選、太大的檔、路徑含逗號的檔:控制字元不原樣印出", len(head_lines) == 4 and all("\x1b" not in ln for ln in head_lines), repr(head_lines))
++    buf = _io.StringIO()
++    m._lint_new_cli_items({"new": [], "oversize": [{"file": "big\x1b.cs", "over": "行數", "key": "k"}], "range": "a..b"}, buf)
++    check("文字輸出裡太大而沒檢查的檔名:控制字元不原樣印出", "\x1b" not in buf.getvalue().splitlines()[0] and "big" in buf.getvalue(), repr(buf.getvalue()))
++
++    root, base, head, cmd, log = _csg_case({"Lib/Foo.cs": _CSG_OLD}, {"Lib/Foo.cs": _CSG_OLD.replace("}\n", "    int b; // WARN:CS0219 new\n}\n")})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}", tmp_prefix="gctl csg tmp-")
++    check("暫存資料夾路徑含空白:整專案命令照樣拿得到報告資料夾(擋下、新增那 1 條、沒有殘留)", lv["status"] == "blocked" and [c["rule"] for c in lv["new"]] == ["CS0219"]
++          and left == [], (lv["status"], lv["new"], lv["undone"]))
++
++
+ if __name__ == "__main__":
+     sys.exit(main())
