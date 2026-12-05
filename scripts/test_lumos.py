@@ -162581,7 +162581,7 @@ def t_honest_unseen_needs_declaration():
 
 
 # ── 規格閘四個卡點修補_計劃 範圍 1:先寫規格時建不了管將新增檔的系統節點(只改訊息) ──
-# 判準來源:計劃〈做法〉範圍 1 寫死的整句(逐字抄在這裡,不從程式讀,免得程式改了字測試跟著改)與預期值表 S1–S3 列。
+# 判準來源:計劃〈做法〉範圍 1 寫死的整句(逐字抄在這裡,不從程式讀,免得程式改了字測試跟著改)與預期值表 S1 到 S3 列。
 _SGFIX_SPEC_FIRST = "檔還沒寫出來(先寫規格)時,先別登記這支檔,檔寫出來後再 lumos append <節點> about_code <檔>"
 _SGFIX_EMPTY_HINT = "先寫規格、檔還沒寫出來的話,這樣建就對了;檔寫出來後照上一行補"
 _SGFIX_RESP = "負責這一塊的程式規則,不管畫面長怎樣"
@@ -162595,7 +162595,9 @@ def _sgfix_case_insensitive(root):
 def t_sgfix_new_code_missing_teaches_order():
     """[S1] new system --code <不存在的檔> → rc 2、不建檔,擋下訊息含整句與重下指令(只拿掉找不到的 --code,存在的與 --responsibility 照留);
     理由是目錄、在圖譜資料夾裡、大小寫不符時不印這句;事故節點(new issue)不接這句。
-    應抓到的錯:分支判法用錯(所有理由都印、或都不印)、重下指令把存在的 --code 也拿掉或沒拿掉找不到的那個。"""
+    重下指令要照貼就跑得起來(存在的 --code 與 --responsibility 都帶到;值開頭是 - 也不被當成旗標;--plan/--systems 只收 verification,system 帶不進來);
+    找不到混其他理由時兩種都講;說明與重下指令印在 stderr(預期值表 S1 列)。
+    應抓到的錯:分支判法用錯(所有理由都印、或都不印)、重下指令把存在的 --code 也拿掉或沒拿掉找不到的那個、漏帶旗標、照貼跑不起來。"""
     print("t_sgfix_new_code_missing_teaches_order")
     import shlex as _shl
     v = _nl_vault("on")
@@ -162605,9 +162607,9 @@ def t_sgfix_new_code_missing_teaches_order():
     r = run(v, "new", "system", "X", "--code", "app/src/Fee.kt")
     err = r.stdout + r.stderr
     check("① 不存在的檔 → rc 2、沒建 Systems/X.md", r.returncode == 2 and not (v / "Systems" / "X.md").exists(), err[-600:])
-    check("② 擋下訊息含先規格後登記的整句", _SGFIX_SPEC_FIRST in err, err[-600:])
-    redo = [ln.strip() for ln in err.splitlines() if ln.strip().startswith("lumos new system X")]
-    check("③ 印重下指令:lumos new system X、不帶找不到的那支,沒給 --responsibility 就不帶", redo and "Fee.kt" not in redo[0] and "--code" not in redo[0]
+    check("② 擋下訊息含先規格後登記的整句,而且印在 stderr", _SGFIX_SPEC_FIRST in r.stderr, err[-600:])
+    redo = [ln.strip() for ln in r.stderr.splitlines() if ln.strip().startswith("lumos new system X")]
+    check("③ 印重下指令(stderr):lumos new system X、不帶找不到的那支,沒給 --responsibility 就不帶", redo and "Fee.kt" not in redo[0] and "--code" not in redo[0]
           and "--responsibility" not in redo[0], err[-600:])
     r = run(v, "new", "system", "X", "--code", "app/src/Fee.kt", "--code", "app/src/Bar.kt")
     err = r.stdout + r.stderr
@@ -162619,10 +162621,33 @@ def t_sgfix_new_code_missing_teaches_order():
     redo = [ln.strip() for ln in err.splitlines() if ln.strip().startswith("lumos new system X")]
     check("④ 一存在一不存在 → rc 2、沒建檔", r.returncode == 2 and not (v / "Systems" / "X.md").exists(), err[-600:])
     toks = _shl.split(redo[0]) if redo else []
-    check("⑤ 重下指令保留存在的 --code 與 --responsibility、拿掉找不到的",
-          toks[:4] == ["lumos", "new", "system", "X"] and "src/a.py" in toks and toks[toks.index("src/a.py") - 1] == "--code"
-          and "app/src/Fee.kt" not in toks and "--responsibility" in toks and toks[toks.index("--responsibility") + 1] == _SGFIX_RESP,
-          repr(toks))
+    check("⑤ 重下指令拿掉找不到的、留下存在的那支", toks[:4] == ["lumos", "new", "system", "X"] and "app/src/Fee.kt" not in " ".join(toks)
+          and any(t.endswith("src/a.py") for t in toks), repr(toks))
+    r2 = run(v, *toks[1:]) if toks else None
+    xt = (v / "Systems" / "X.md").read_text(encoding="utf-8") if (v / "Systems" / "X.md").exists() else ""
+    check("⑤b 照貼重下指令 → rc 0、建成,about_code 有 src/a.py、responsibility 照留",
+          r2 is not None and r2.returncode == 0 and "src/a.py" in xt and _SGFIX_RESP in xt, (repr(toks), (r2.stdout + r2.stderr)[-400:] if r2 else ""))
+    dash_resp = "-" + _SGFIX_RESP
+    r = run(v, "new", "system", "Z", "--code", "src/a.py", "--code", "app/src/Fee.kt", f"--responsibility={dash_resp}")
+    redo = [ln.strip() for ln in r.stderr.splitlines() if ln.strip().startswith("lumos new system Z")]
+    toks = _shl.split(redo[0]) if redo else []
+    r2 = run(v, *toks[1:]) if toks else None
+    zt = (v / "Systems" / "Z.md").read_text(encoding="utf-8") if (v / "Systems" / "Z.md").exists() else ""
+    check("⑤c 開頭是 - 的 --responsibility:照貼重下指令 → rc 0,值原樣帶到(不被當成另一個旗標)",
+          r.returncode == 2 and r2 is not None and r2.returncode == 0 and dash_resp in zt and "src/a.py" in zt,
+          (repr(toks), (r2.stdout + r2.stderr)[-400:] if r2 else r.stderr[-400:]))
+    (root / "-dash.py").write_text("x = 1\n", encoding="utf-8")
+    r = run(v, "new", "system", "V", "--code=-dash.py", "--code", "app/src/Fee.kt")
+    redo = [ln.strip() for ln in r.stderr.splitlines() if ln.strip().startswith("lumos new system V")]
+    toks = _shl.split(redo[0]) if redo else []
+    r2 = run(v, *toks[1:]) if toks else None
+    check("⑤e 存在的檔名開頭是 -:照貼重下指令 → rc 0、about_code 有它",
+          r2 is not None and r2.returncode == 0 and "-dash.py" in ((v / "Systems" / "V.md").read_text(encoding="utf-8") if (v / "Systems" / "V.md").exists() else ""),
+          (repr(toks), (r2.stdout + r2.stderr)[-400:] if r2 else r.stderr[-400:]))
+    r = run(v, "new", "system", "W", "--code", "app/src/Fee.kt", "--code", "src")
+    check("⑤d 找不到混目錄 → rc 2、兩種理由都講、照樣印先規格那句",
+          r.returncode == 2 and "Fee.kt" in r.stderr and "目錄" in r.stderr and _SGFIX_SPEC_FIRST in r.stderr
+          and not (v / "Systems" / "W.md").exists(), r.stderr[-600:])
     r = run(v, "new", "system", "X", "--code", "src")
     err = r.stdout + r.stderr
     check("⑥ 理由是目錄 → rc 2、不印這句", r.returncode == 2 and "目錄" in err and _SGFIX_SPEC_FIRST not in err, err[-600:])
@@ -162660,7 +162685,7 @@ def t_sgfix_append_code_missing_teaches_order():
     r = run(v, "append", "Systems/X", "about_code", "app/src/Fee.kt")
     err = r.stdout + r.stderr
     check("① 不存在的檔 → 擋下、檔案位元組不變", r.returncode == 2 and f.read_bytes() == before, err[-600:])
-    check("② 訊息含跟 new 同一句", _SGFIX_SPEC_FIRST in err, err[-600:])
+    check("② 訊息含跟 new 同一句,而且印在 stderr", _SGFIX_SPEC_FIRST in r.stderr, err[-600:])
     r = run(v, "append", "Systems/X", "about_code", "src")
     err = r.stdout + r.stderr
     check("③ 理由是目錄 → 擋下、不印這句", r.returncode == 2 and f.read_bytes() == before and "目錄" in err and _SGFIX_SPEC_FIRST not in err, err[-600:])

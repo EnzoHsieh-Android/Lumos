@@ -36368,6 +36368,21 @@ NEW_HINT = {
 }
 
 
+def _cmd_new_code_blocked(ntype, name, code, responsibility, bad):
+    """new 的 --code 有擋下理由時一次印完;系統節點有「找不到」的,另接先規格後登記的說明與重下指令(規格閘四個卡點修補_計劃 範圍 1)。
+    重下指令只拿掉找不到的那幾支(其他理由的照留,讓人看得到還要改哪支),值一律寫成 --旗標=值:開頭是 - 的值分開寫會被 argparse 當成另一個旗標(代碼審 r1)。"""
+    for _c, err, _k in bad:
+        print(f"擋下:--code {err},沒建檔", file=sys.stderr)
+    gone = {c for c, _e, k in bad if k == "missing"}
+    if not gone or ntype != "system":   # 事故節點不接:事故的 about_code 是出事的檔,一定已存在
+        return
+    redo = ["lumos", "new", ntype, name] + [f"--code={c}" for c in code if c not in gone]
+    if responsibility is not None:
+        redo.append(f"--responsibility={responsibility}")
+    print(f"  {_ABOUT_CODE_SPEC_FIRST_HINT};先建節點:", file=sys.stderr)
+    print("    " + " ".join(_sh_quote(str(x)) for x in redo), file=sys.stderr)
+
+
 def cmd_new(env, ntype, name, today, plan=None, systems=None, code=None, responsibility=None):
     if ntype not in TEMPLATES:
         print(f"擋下:這個筆記類型工具不認得,沒建檔。可用的類型:{sorted(TEMPLATES)}", file=sys.stderr)
@@ -36395,28 +36410,15 @@ def cmd_new(env, ntype, name, today, plan=None, systems=None, code=None, respons
     if responsibility is not None and not _nodehome_resp_ok(responsibility):
         print(f"擋下:--responsibility 要至少 {_NODEHOME_RESP_MIN_CHARS} 個字、要有實字——一句話講這篇負責什麼、不負責什麼", file=sys.stderr)
         return 2
-    code_rels, missing = [], []
+    code_rels, bad = [], []
     for c in code:
         relp, err, kind = _about_code_path(env, c, with_kind=True)
-        if err and kind == "missing":   # 找不到的先收齊,一次講完、印一行拿掉它們的重下指令(規格閘四個卡點修補_計劃 範圍 1)
-            missing.append((c, err))
-            continue
-        if err:
-            print(f"擋下:--code {err},沒建檔", file=sys.stderr)
-            return 2
-        if relp not in code_rels:
+        if err:   # 每一支的理由都先收齊、一次講完(規格閘四個卡點修補_計劃 範圍 1;代碼審 r1:找不到混目錄時原本只講到先擋的那種)
+            bad.append((c, err, kind))
+        elif relp not in code_rels:
             code_rels.append(relp)
-    if missing:
-        for _c, err in missing:
-            print(f"擋下:--code {err},沒建檔", file=sys.stderr)
-        if ntype == "system":   # 事故節點不接:事故的 about_code 是出事的檔,一定已存在
-            import shlex as _shlex
-            gone = {_c for _c, _e in missing}
-            redo = ["lumos", "new", ntype, name] + [x for c in code if c not in gone for x in ("--code", c)]
-            if responsibility is not None:
-                redo += ["--responsibility", responsibility]
-            print(f"  {_ABOUT_CODE_SPEC_FIRST_HINT};先建節點:", file=sys.stderr)
-            print("    " + " ".join(_shlex.quote(str(x)) for x in redo), file=sys.stderr)
+    if bad:
+        _cmd_new_code_blocked(ntype, name, code, responsibility, bad)
         return 2
     sys_rels = [_norm_rel(x) for x in (systems.split(",") if systems else []) if x.strip()]
     plan_rels = [_norm_rel(x) for x in (plan.split(",") if plan else []) if x.strip()]
