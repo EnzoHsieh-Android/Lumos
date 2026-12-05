@@ -77438,7 +77438,7 @@ def t_signoff_expected_table():
 
 @_hre_since("2000-01-01")
 def t_signoff_expected_refuse():
-    """[S6] 表格檢查不過、計劃不需要簽、同時帶 --by 或 --ref、治理帳寫不進去 → 回 2、不寫事件。"""
+    """[S6] 表格檢查不過、同時帶 --by 或 --ref、治理帳寫不進去 → 回 2、不寫事件;風險低的計劃沒有預期值表 → 回 2 講缺表,有表 → 收自願簽(規格閘四個卡點修補_計劃 範圍 3 翻案)。"""
     d, kg, p = _hre_repo("hre6")
     good = p.read_text(encoding="utf-8")
     p.write_text("---\ntype: project\nstatus: doing\n---\n" + _hre_text(_HRE_TABLE[:6]) + _SG_ROLLBACK, encoding="utf-8")
@@ -77447,7 +77447,19 @@ def t_signoff_expected_refuse():
     p.unlink()
     _sg_plan2(kg, "甲", _HRE_CLAUSES)
     r = _hre_signoff(kg)
-    check("S6 風險低的計劃不需要簽 → 回 2、不寫", r.returncode == 2 and "不需要預期值表簽核" in r.stderr and not _hre_gov(d, "signoff"), r.stderr[-300:])
+    # 規格閘四個卡點修補_計劃 範圍 3 翻案:風險低計劃改成收自願簽(只翻這一個子斷言;沒表回 2 講缺表、有表收自願簽)
+    check("S6 風險低的計劃沒有預期值表 → 回 2、不寫、訊息講缺表", r.returncode == 2 and "沒有預期值表" in r.stderr and not _hre_gov(d, "signoff"), r.stderr[-300:])
+    gp0 = Path(d) / "docs" / ".governance-log.jsonl"
+    before = gp0.read_bytes() if gp0.exists() else None
+    _sg_plan2(kg, "甲", _HRE_CLAUSES + _HRE_TABLE)
+    r = _hre_signoff(kg)
+    ev = _hre_gov(d, "signoff", "expected-signed")
+    check("S6 風險低、有預期值表的計劃收自願簽 → 回 0、事件帶 voluntary", r.returncode == 0 and len(ev) == 1 and ev[0].get("voluntary") is True,
+          r.stdout[-300:] + r.stderr[-300:])
+    if before is None:
+        gp0.unlink(missing_ok=True)
+    else:
+        gp0.write_bytes(before)   # 還原帳:後面的子斷言照舊要「沒有任何簽核事件」
     p.write_text(good, encoding="utf-8")
     for flag in (("--by", "某人"), ("--ref", "x")):
         r = _hre_signoff(kg, extra=flag)
@@ -163744,6 +163756,265 @@ def t_sgfix_impl_template_has_spec_gate_stop():
     check("③ SKILL.md 先判門段提到範本 §5 含這個停點", "§5" in gate and "停點" in gate, gate[-600:])
     k = gate.find("新檔換成空殼")
     check("④ 先判門段「新檔換成空殼」後面補空殼回值要避開預期值", k >= 0 and _SGFIX_STUB_VALUE in gate[k:], gate[-600:])
+
+
+# ── 規格閘四個卡點修補_計劃 範圍 3:風險低計劃收自願的預期值表簽核 ──
+# 判準來源:計劃〈做法〉範圍 3 與預期值表 S11 到 S14、S20 列(逐字抄在這裡,不從程式讀)。
+_SGFIX_VOL_PUSH_FREE = "推送閘不要求"
+_SGFIX_VOL_NO_TABLE = "沒有預期值表"
+_SGFIX_VOL_NO_NEW = "沒有新行為條款"
+_SGFIX_VOL_NOTE = "對過需求文件,折扣與畫面都對"   # _hre_signoff 帶的 --note 原文
+_SGFIX_VOL_PLAIN_CMD = "lumos signoff 甲_計劃 --note"   # 計劃名照 shell 規矩可能加單引號,比對時拿掉引號(見 _sgfix_vol_plain)
+
+
+def _sgfix_vol_plain(err):
+    """訊息裡有沒有一般簽核指令(lumos signoff <計劃> --note,不帶 --expected);計劃名的 shell 單引號拿掉再比。"""
+    return _SGFIX_VOL_PLAIN_CMD in err.replace("'甲_計劃'", "甲_計劃")
+_SGFIX_VOL_MATCH = "預期值表簽核(自願,不擋):對得上"
+_SGFIX_VOL_CHANGED = "表改過、跟簽的那一版不同"
+_SGFIX_VOL_BAD_TABLE = "表格式不過,算不出指紋(看 lumos signoff --expected 的擋下原因)"
+_SGFIX_VOL_ROWS = [["S1", "單筆消費 1000 元", "折扣 100 元", "需求文件〈滿額折扣〉第 2 點"],
+                   ["S1", "單筆消費 999 元", "不折扣", "需求文件〈滿額折扣〉第 2 點"],
+                   ["S3", "打開結帳畫面", "看到折扣列", "需求文件〈畫面〉第 1 點"],
+                   ["S3", "沒有折扣時打開結帳畫面", "不顯示折扣列", "需求文件〈畫面〉第 2 點"]]
+
+
+def _sgfix_vol_table(rows):
+    return ["", "## 預期值表", "", "| 條款 | 輸入 | 預期 | 來源 |", "|---|---|---|---|"] + ["| " + " | ".join(r) + " |" for r in rows]
+
+
+def _sgfix_vol_sha(rows):
+    """整表指紋照計劃寫的算法另算一次(資料列四格清單 json.dumps(ensure_ascii=False) 後 sha256),不叫程式。"""
+    import hashlib, json
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _sgfix_vol_low(kg, rows=None, clauses=None, body=""):
+    """風險低計劃(四行已排除)+ 預期值表;rows=[] 表示不寫「## 預期值表」節。"""
+    rows = _SGFIX_VOL_ROWS if rows is None else rows
+    return _sg_plan2(kg, "甲", (clauses if clauses is not None else _HRE_CLAUSES) + (_sgfix_vol_table(rows) if rows else []), body=body)
+
+
+@_hre_since("2000-01-01")
+def t_sgfix_signoff_expected_voluntary_low():
+    """[S11] 風險低計劃有條款與格式正確的預期值表,signoff --expected --note → 印表、確認後寫一筆 expected-signed,
+    帶 table_sha(整表指紋)與 voluntary 為真,訊息講推送閘不要求;origin 照舊分人簽 AI 簽(跟 voluntary 正交)。
+    對照:要必簽的風險高計劃簽的那筆 voluntary 不為真。應抓到的錯:風險低照舊擋、voluntary 沒寫、寫在必簽上、指紋不是整張表。"""
+    print("t_sgfix_signoff_expected_voluntary_low")
+    if not hasattr(_os_mod, "openpty"):
+        raise _SrcOnly("非 POSIX(要 os.openpty 模擬終端機),這段沒驗到")
+    d, kg, p = _hre_repo("sgfix11")
+    p.unlink()
+    _sgfix_vol_low(kg)
+    r = run(kg, "spec-gate", "Projects/甲_計劃", "--no-run")
+    check("★前置★ 這份計劃門判風險低", "計劃風險: 低" in r.stdout, r.stdout[-600:])
+    r = _hre_signoff(kg, b"y\n")
+    ev = _hre_gov(d, "signoff", "expected-signed")
+    check("① 終端答 y → rc 0、治理帳多一筆 expected-signed", r.returncode == 0 and len(ev) == 1, r.stdout[-500:] + r.stderr[-500:])
+    e = ev[0] if ev else {}
+    check("② 事件 voluntary 為真、table_sha 是整表指紋、row_count 4、origin human",
+          e.get("voluntary") is True and e.get("table_sha") == _sgfix_vol_sha(_SGFIX_VOL_ROWS) and e.get("row_count") == 4
+          and e.get("origin") == "human" and e.get("plan") == "Projects/甲_計劃.md", repr(e))
+    check("③ 訊息講推送閘不要求", _SGFIX_VOL_PUSH_FREE in r.stdout, r.stdout[-500:])
+    i_tbl, i_ask = r.stdout.find("| S1 | 單筆消費 999 元"), r.stdout.find("確認上面這張預期值表")
+    check("④ 先印整張表再問", -1 < i_tbl and "| S3 | 沒有折扣時打開結帳畫面" in r.stdout and (i_ask < 0 or i_tbl < i_ask), r.stdout[-800:])
+    r = _hre_signoff(kg)
+    ev = _hre_gov(d, "signoff", "expected-signed")
+    check("⑤ 沒有終端 → 記 AI 簽,照樣 voluntary 為真(origin 與 voluntary 正交)",
+          r.returncode == 0 and len(ev) == 2 and ev[-1].get("origin") == "ai" and ev[-1].get("voluntary") is True, repr(ev[-1:]) + r.stderr[-300:])
+    r = _hre_signoff(kg, b"n\n")
+    check("⑥ 答 n → 回 1、不寫", r.returncode == 1 and len(_hre_gov(d, "signoff", "expected-signed")) == 2, r.stderr[-300:])
+    d2, kg2, p2 = _hre_repo("sgfix11b")
+    r = _hre_signoff(kg2)
+    ev = _hre_gov(d2, "signoff", "expected-signed")
+    check("⑦ 對照:風險高要必簽的計劃簽的那筆 voluntary 不為真、訊息不講推送閘不要求",
+          r.returncode == 0 and len(ev) == 1 and ev[0].get("voluntary") is not True and _SGFIX_VOL_PUSH_FREE not in r.stdout, repr(ev) + r.stdout[-300:])
+    # 代碼審 r2:附註接在同名變數上蓋掉使用者的 --note,必簽記成空字串、自願簽記成提示句,上面每一條照綠
+    vol = _hre_gov(d, "signoff", "expected-signed")
+    check("⑧ 簽核事件的 note 是使用者給的 --note(自願簽每一筆、必簽那一筆都是)",
+          len(vol) == 2 and all(x.get("note") == _SGFIX_VOL_NOTE for x in vol) and ev and ev[0].get("note") == _SGFIX_VOL_NOTE,
+          repr([x.get("note") for x in vol]) + repr([x.get("note") for x in ev]))
+
+
+def t_sgfix_signoff_expected_low_no_table():
+    """[S12] 不需要必簽的計劃沒有新行為條款(含全標 keeps)、沒有預期值表、或表沒覆蓋全部新行為條款 → signoff --expected 回 2、不寫事件,
+    訊息講缺什麼並給一般簽核指令(lumos signoff <計劃> --note …)。應抓到的錯:照收、訊息只講不需要、沒教一般簽核、部分簽過關。"""
+    print("t_sgfix_signoff_expected_low_no_table")
+    d, kg, p = _hre_repo("sgfix12")
+    p.unlink()
+    _sgfix_vol_low(kg, rows=[])
+    r = _hre_signoff(kg)
+    check("① 沒有「## 預期值表」節 → rc 2、不寫、講沒有預期值表、給一般簽核指令",
+          r.returncode == 2 and not _hre_gov(d, "signoff") and _SGFIX_VOL_NO_TABLE in r.stderr and _sgfix_vol_plain(r.stderr),
+          r.stdout[-300:] + r.stderr[-500:])
+    keeps2 = ["## 驗收條款", "", "- [S1] 當顧客查詢訂單,系統應照舊顯示 [keeps] [test:t_green]",
+              "- [S2] 當顧客查詢收件地址,系統應照舊顯示 [keeps] [test:t_green]"]
+    _sgfix_vol_low(kg, rows=[["S1", "查詢訂單", "照舊顯示", "既有行為不變"], ["S2", "查詢收件地址", "照舊顯示", "既有行為不變"]], clauses=keeps2)
+    r = _hre_signoff(kg)
+    check("② 兩條條款都標 [keeps]、有預期值表 → rc 2、不寫、講沒有新行為條款、給一般簽核指令",
+          r.returncode == 2 and not _hre_gov(d, "signoff") and _SGFIX_VOL_NO_NEW in r.stderr and _sgfix_vol_plain(r.stderr),
+          r.stdout[-300:] + r.stderr[-500:])
+    _sgfix_vol_low(kg, rows=[["S1", "單筆消費 1000 元", "折扣 100 元", "需求文件〈滿額折扣〉第 2 點"]])
+    r = _hre_signoff(kg)
+    check("③ 表沒覆蓋 S3 → rc 2、不寫、列出缺 S3、給一般簽核指令(不做部分簽)",
+          r.returncode == 2 and not _hre_gov(d, "signoff") and "S3" in r.stderr and _sgfix_vol_plain(r.stderr),
+          r.stdout[-300:] + r.stderr[-500:])
+    # 代碼審 r1:一般簽核提示原本混進問題清單,「N 處」多算一處;只缺 S3 這一處,提示另印、不帶條列記號
+    check("③b 問題數只算真問題(1 處),一般簽核提示不算進去、不是條列的一項",
+          "沒有簽(1 處)" in r.stderr and not any(ln.lstrip().startswith("•") and "自願簽也簽整張表" in ln for ln in r.stderr.splitlines()),
+          r.stderr[-600:])
+    _sgfix_vol_low(kg, rows=[], clauses=[])
+    r = _hre_signoff(kg)
+    check("④ 一條條款都沒有 → rc 2、不寫、講沒有新行為條款",
+          r.returncode == 2 and not _hre_gov(d, "signoff") and _SGFIX_VOL_NO_NEW in r.stderr and _sgfix_vol_plain(r.stderr),
+          r.stdout[-300:] + r.stderr[-500:])
+
+
+@_hre_since("2000-01-01")
+def t_sgfix_spec_gate_voluntary_sign_line():
+    """[S13] 風險低計劃有自願簽、表沒改 → 規格閘印「對得上」;改一格 → 印「表改過」;簽兩版、表改回第一版 → 印「對得上」(任一筆相符就算);
+    退出碼都跟沒簽時一樣。另:沒簽不印;表格式不過印算不出指紋;緊接門那一行、在跑測試前印(實作後被擋那條路也印);風險高的計劃不印這行。
+    應抓到的錯:條件反過來、只看最後一筆、印在測試之後、風險高也印。"""
+    print("t_sgfix_spec_gate_voluntary_sign_line")
+    d, kg, p = _hre_repo("sgfix13")
+    p.unlink()
+    _sgfix_vol_low(kg)
+    _sg_commit(d, "low")   # keeps 條款要驗「測試在計劃建立前就存在」,計劃要先進 git 歷史
+    r0 = run(kg, "spec-gate", "Projects/甲_計劃")
+    check("★前置★ 沒簽:風險低 PASS、不印自願簽那一行", r0.returncode == 0 and "PASS(風險低)" in r0.stdout and "預期值表簽核(自願" not in r0.stdout,
+          r0.stdout[-800:])
+    _hre_signoff(kg)
+    r = run(kg, "spec-gate", "Projects/甲_計劃")
+    lines = r.stdout.splitlines()
+    i_door = next((k for k, ln in enumerate(lines) if "計劃風險: 低" in ln), -1)
+    i_vol = next((k for k, ln in enumerate(lines) if _SGFIX_VOL_MATCH in ln), -1)
+    i_sum = next((k for k, ln in enumerate(lines) if "匯總:" in ln), -1)
+    check("① 自願簽過、表沒改 → 印「對得上」、rc 跟沒簽時一樣", i_vol >= 0 and r.returncode == r0.returncode, r.stdout[-900:])
+    check("② 那一行在門那一行之後、匯總(跑完測試)之前", -1 < i_door < i_vol < i_sum, (i_door, i_vol, i_sum))
+    p.write_text(p.read_text(encoding="utf-8").replace("折扣 100 元", "折扣 80 元"), encoding="utf-8")
+    r = run(kg, "spec-gate", "Projects/甲_計劃")
+    check("③ 改了一格 → 印「表改過、跟簽的那一版不同」、不印對得上、rc 跟沒簽時一樣",
+          _SGFIX_VOL_CHANGED in r.stdout and _SGFIX_VOL_MATCH not in r.stdout and r.returncode == r0.returncode, r.stdout[-900:])
+    _hre_signoff(kg)   # 簽 B 版
+    p.write_text(p.read_text(encoding="utf-8").replace("折扣 80 元", "折扣 100 元"), encoding="utf-8")   # 改回 A 版
+    r = run(kg, "spec-gate", "Projects/甲_計劃")
+    check("④ 簽過 A、B 兩版,表改回 A → 印「對得上」(任一筆相符就算,不是只看最後一筆)",
+          _SGFIX_VOL_MATCH in r.stdout and _SGFIX_VOL_CHANGED not in r.stdout, r.stdout[-900:])
+    p.write_text(p.read_text(encoding="utf-8").replace("| S3 | 打開結帳畫面 | 看到折扣列 | 需求文件〈畫面〉第 1 點 |\n", "")
+                 .replace("| S3 | 沒有折扣時打開結帳畫面 | 不顯示折扣列 | 需求文件〈畫面〉第 2 點 |\n", ""), encoding="utf-8")
+    r = run(kg, "spec-gate", "Projects/甲_計劃")
+    check("⑤ 表格式不過(S3 沒有列)→ 印算不出指紋那一行、rc 跟沒簽時一樣",
+          _SGFIX_VOL_BAD_TABLE in r.stdout and _SGFIX_VOL_MATCH not in r.stdout and r.returncode == r0.returncode, r.stdout[-900:])
+    _sgfix_vol_low(kg)
+    (d / "tests" / "flip.ok").write_text("")   # t_flip 現在綠=實作後才跑
+    p.write_text(p.read_text(encoding="utf-8").replace("[test:t_red]", "[test:t_flip]"), encoding="utf-8")
+    r = run(kg, "spec-gate", "Projects/甲_計劃")
+    check("⑥ 實作後才跑被擋那條路(rc 1)也印「對得上」", r.returncode == 1 and "實作後才跑" in r.stdout and _SGFIX_VOL_MATCH in r.stdout, r.stdout[-900:])
+    # 代碼審 r1、r2:規格閘那一行先篩出「這份計劃的」簽(沒簽不印);帳裡只有別份計劃的簽時,拿掉這道篩選測試原本照綠
+    _sg_plan2(kg, "乙", _HRE_CLAUSES + _sgfix_vol_table(_SGFIX_VOL_ROWS))
+    r = run(kg, "spec-gate", "Projects/乙_計劃", "--no-run")
+    check("⑧ 帳裡只有甲的簽、乙沒簽 → 乙的規格閘不印自願簽那一行", "計劃風險: 低" in r.stdout and "預期值表簽核(自願" not in r.stdout, r.stdout[-600:])
+    # 計劃路徑比對要先 NFC:帳在別台機器寫成 NFD、這台檔名是 NFC 時照認(拿掉任一處 nfc 這條就紅)
+    import json as _j, unicodedata as _ud
+    pc = _sg_plan2(kg, "café", _HRE_CLAUSES + _sgfix_vol_table(_SGFIX_VOL_ROWS))
+    rc_ = subprocess.run([sys.executable, GRAPHCTL, "--vault", str(kg), "signoff", "Projects/café_計劃", "--expected", "--note", _SGFIX_VOL_NOTE],
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120,
+                         env=dict(_os_mod.environ, LUMOS_TTY="/nonexistent-tty", LUMOS_TTY_TIMEOUT="2"))
+    gl = d / "docs" / ".governance-log.jsonl"
+    nfc_rel, nfd_rel = _ud.normalize("NFC", "Projects/café_計劃.md"), _ud.normalize("NFD", "Projects/café_計劃.md")
+    out_lines, swapped = [], 0
+    for ln in gl.read_text(encoding="utf-8").splitlines():
+        try:
+            o = _j.loads(ln)
+        except ValueError:
+            out_lines.append(ln)
+            continue
+        if isinstance(o, dict) and o.get("kind") == "expected-signed" and o.get("plan") == nfc_rel:
+            o["plan"] = nfd_rel
+            swapped += 1
+            ln = _j.dumps(o, ensure_ascii=False)
+        out_lines.append(ln)
+    gl.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    check("★前置★ café 簽成、帳上那一筆的 plan 已換成 NFD(跟檔名的 NFC 字面不同)",
+          rc_.returncode == 0 and swapped == 1 and nfc_rel != nfd_rel and pc.name == _ud.normalize("NFC", pc.name), rc_.stderr[-400:] + repr(swapped))
+    r = run(kg, "spec-gate", "Projects/café_計劃", "--no-run")
+    check("⑨ 帳上 plan 是 NFD、檔名是 NFC → 照樣印「對得上」", _SGFIX_VOL_MATCH in r.stdout and _SGFIX_VOL_CHANGED not in r.stdout, r.stdout[-600:])
+    d2, kg2, p2 = _hre_repo("sgfix13b")
+    _hre_signoff(kg2)
+    r = run(kg2, "spec-gate", "Projects/甲_計劃", "--no-run")
+    check("⑦ 對照:風險高(必簽)的計劃簽過也不印自願簽那一行", "計劃風險: 高" in r.stdout and "預期值表簽核(自願" not in r.stdout, r.stdout[-600:])
+
+
+@_hre_since("2000-01-01")
+def t_sgfix_voluntary_sign_counts_when_high():
+    """[S14] 自願簽過的計劃之後加一個金流詞被判成風險高、表沒改 → 推送前的預期值表簽核那一道認這筆簽、不擋。
+    對照:同樣的計劃沒簽 → 照擋(證明這一道真的有在查)。應抓到的錯:推送前只認非自願的簽。"""
+    print("t_sgfix_voluntary_sign_counts_when_high")
+
+    def mk(name, sign):
+        d, kg, p = _hre_repo(name)
+        p.unlink()
+        _sgfix_vol_low(kg)
+        _sg_commit(d, "low")
+        if sign:
+            r = _hre_signoff(kg)
+            ev = _hre_gov(d, "signoff", "expected-signed")
+            check("★前置★ 風險低時簽成自願簽", r.returncode == 0 and len(ev) == 1 and ev[0].get("voluntary") is True, r.stderr[-300:])
+        _sgfix_vol_low(kg, body="這次也處理退款。")
+        _sg_commit(d, "high")
+        r = run(kg, "spec-gate", "Projects/甲_計劃", "--no-run")
+        check("★前置★ 加了金流詞後門判風險高", "計劃風險: 高" in r.stdout and "金流" in r.stdout, r.stdout[-600:])
+        return d, kg
+    d0, kg0 = mk("sgfix14b", False)
+    r = _hre_push(d0, kg0, "HEAD~1..HEAD")
+    check("① 對照:沒簽 → 推送前照擋、講還沒簽", r.returncode == 1 and "還沒簽" in r.stdout, r.stdout[-600:])
+    d, kg = mk("sgfix14", True)
+    r = _hre_push(d, kg, "HEAD~1..HEAD")
+    check("② 自願簽過、表沒改 → 預期值表簽核那一道不擋", r.returncode == 0 and "還沒簽" not in r.stdout and "預期值表" in r.stdout
+          and not _hre_gov(d, "spec-gate", "expected-unsigned"), r.stdout[-600:])
+
+
+def t_sgfix_gov_stats_voluntary_separate():
+    """[S20] 治理帳有 1 筆必簽(origin ai)與 2 筆 voluntary 為真(origin human)→ gov --stats 預期值表簽核那行人 0 次、AI 1 次,
+    另一行自願簽 2 次;gov 的統計列帶 voluntary 欄位。另:只有自願簽時也印自願簽那一行;voluntary 不是布林的整行跳過。
+    應抓到的錯:自願簽混進人簽/AI 簽、自願簽不另列、統計列沒帶 voluntary。"""
+    print("t_sgfix_gov_stats_voluntary_separate")
+    import datetime, json as _j
+    d, kg, p = _hre_repo("sgfix20")
+    gp = Path(d) / "docs" / ".governance-log.jsonl"
+    ts = datetime.datetime.now().isoformat(timespec="seconds")
+
+    def ev(i, origin, vol):
+        e = {"ts": ts, "commit": "abc", "gate": "signoff", "kind": "expected-signed", "hard": False, "nodes": ["Projects/甲_計劃.md"],
+             "note": "核過", "plan": "Projects/甲_計劃.md", "table_sha": "f" * 64, "row_count": 2, "origin": origin, "who": origin,
+             "token": f"EXP-{i:08x}"}
+        if vol is not None:
+            e["voluntary"] = vol
+        return _j.dumps(e, ensure_ascii=False)
+    gp.write_text("\n".join([ev(1, "human", True), ev(2, "human", True)]) + "\n", encoding="utf-8")
+    s = run(kg, "gov", "--stats")
+    check("① 只有自願簽:必簽那行人 0 次、AI 0 次,另印自願簽 2 次", "預期值表簽核:人 0 次、AI 0 次" in s.stdout and "自願簽 2 次" in s.stdout,
+          s.stdout[-1500:])
+    gp.write_text("\n".join([ev(0, "ai", None), ev(1, "human", True), ev(2, "human", True), ev(3, "human", "yes")]) + "\n", encoding="utf-8")
+    s = run(kg, "gov", "--stats")
+    line = next((ln for ln in s.stdout.splitlines() if "預期值表簽核:人" in ln), "")
+    vline = next((ln for ln in s.stdout.splitlines() if "自願簽 2 次" in ln), "")
+    check("② 必簽那行只數必簽:人 0 次、AI 1 次", "預期值表簽核:人 0 次、AI 1 次" in line, s.stdout[-1500:])
+    check("③ 另一行印自願簽 2 次(voluntary 不是布林那筆不算)", vline != "" and vline != line, s.stdout[-1500:])
+    m = _load_lumos()
+    seen = []
+    real = m._render_gov_stats
+    m._render_gov_stats = lambda rows, ded, *a, **k: (seen.append(list(ded)), 0)[1]
+    try:
+        import io, contextlib
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            m.cmd_gov(m.Env(kg), stats=True)
+    finally:
+        m._render_gov_stats = real
+    exp = [r for r in (seen[0] if seen else []) if (r.get("gate"), r.get("kind")) == ("signoff", "expected-signed")]
+    check("④ gov 統計列帶 voluntary 欄位:兩筆為真、必簽那筆不為真", sorted(r.get("voluntary") is True for r in exp) == [False, True, True]
+          and all("voluntary" in r for r in exp), repr(exp)[:800])
+
 
 # ── C# 檢查閘真的擋(Projects/CSharp檢查閘真的擋_計劃,2026-12-05)──────────────────────────
 # 白話:要整個專案一起編的檢查(C# 的編譯器告警)另寫在 .lumos/lint-project.json;閘把改動前、現在兩版各整棵取出來各跑一次再比。
