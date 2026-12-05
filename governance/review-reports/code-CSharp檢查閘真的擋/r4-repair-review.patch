@@ -1,0 +1,942 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/CSharp檢查閘真的擋_計劃.md b/docs/lumos-toolchain-knowledge/Projects/CSharp檢查閘真的擋_計劃.md
+index 210fb1e9d..4c8c16b9d 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/CSharp檢查閘真的擋_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/CSharp檢查閘真的擋_計劃.md
+@@ -90,64 +90,68 @@ RETIRE-IF: 治理帳裡新增告警閘的自動放行事件、原因含「整專
+ 2. **新增告警閘跑整專案命令**(只在 `_lint_new_tools`,即 `lint-new --diff` 與推送判定;回合結束檢查那條路不讀整專案宣告檔):
+    - `_lint_new_tools` 在檔案命令跑完之後,呼叫新函式 `_lint_new_run_projects(repo_root, proj, ctx, cfg, out, budget_end)`。`proj` 是整專案宣告;`ctx` 帶 `base_ref`、`head_ref`、改名對照 `pairs`、`base_files`、`head_files`(都是 `_lint_new_tools` 手上已有的),另加 `deleted`(這次刪掉的檔的舊路徑)。`_lint_new_run_cmds` 的簽名與回合結束檢查那個呼叫端都不動。
+    - 觸發:某個副檔名的整專案命令,在「要掃的檔」或「這次刪掉的檔」裡有那個副檔名時才跑(刪掉一支檔害沒改的檔編不過,跟改簽章是同一種事)。哪支檔屬於哪個副檔名用既有的 `_lint_new_cmd_targets` 判(把整專案宣告餵給它,跟檔案命令同一套),不另寫比副檔名的程式;刪掉的檔在現在那一版讀不到內容,只照檔名的副檔名判。`_lint_new_changed_files` 現在遇到刪除直接跳過,改成另外回傳刪除清單(它的既有回傳值不變,多一個選填的收集參數)。「沒有要掃的檔」與「這次改動的副檔名沒有對應的檢查工具宣告」兩個早退,在有整專案命令要跑時都不早退。
+    - 順序:先改動前、再現在;一次只取出一棵樹,用完收掉再取下一棵(磁碟峰值一棵樹加一份建置輸出,位置是系統暫存資料夾)。起點是空樹時不跑改動前那一邊。同一個副檔名有多條命令時,同一棵樹裡照宣告順序逐條跑,每條命令各有自己的空報告資料夾。
+    - 時間(判法跟檔案命令相同,不另立一套):每條命令在每一邊開跑前(取出之後)看一次剩餘預算,取出之前也看一次;不足 `per_cmd_floor_sec` 就不跑、那條記 `budget`(擋)。開跑後逾時記 `env`(自動放行)。兩種的 `detail` 都寫「可調 lint_new.budget_sec」。`_cl_say_lint_next`(擋下後印下一步的那支)對 `budget` 多印一行同樣的指引。
+    - **一條命令在任一邊記了 `env`,它就到此為止**:另一邊不再跑它、不再替它記別的(跟檔案命令「一邊失敗就整條記環境類」相同)。否則第一邊逾時用光預算、第二邊會被判成 `budget` 而擋下,跟「逾時是自動放行」矛盾。
+    - 取出:`_isolated_worktree(repo_root, <那一版>, prefix="lumos-lintproj-", sweep_repo=repo_root)`;命令的執行目錄是那棵樹的根。`_isolated_worktree` 本身補一處:建樹那一步被例外打斷時(現在只刪暫存資料夾),多跑一次 `git worktree remove -f -f <樹>` 與 `git worktree prune`——建到一半被殺的樹,登記會留著「初始化中」的鎖,單一個 `--force` 與 `prune` 都收不掉(實測;資料夾先刪掉再跑 `remove -f -f` 也收得掉)。這個補強對它既有的使用者也生效(只在例外路徑多兩個 git 呼叫),說明寫進那支函式的家 [[Systems/guard-kill]]。
+    - 開程序:用既有的 `_kill_run(命令, 樹的根, 逾時)`,不用 `_lint_spawn`、不替它加參數。`_kill_run` 已經做到這一層要的每一件事:開在自己的程序群組、登記進 `_KILL_RUN_LIVE`(第二個終止訊號強制結束前會照這張表收程序群組)、逾時與 `KeyboardInterrupt` 時整組強殺、回傳輸出尾段與有沒有逾時。命令字串包成 `( <命令> ) </dev/null`(標準輸入接空裝置,建置工具不會卡在等輸入)。
+    - 中斷:整段 `_lint_new_run_projects` 包在既有的 `_situation_rule_signals(force_rc=130, debounce=2.0)` 裡(不另寫處理器):第一個 SIGTERM、SIGHUP、Ctrl-C 轉成 `KeyboardInterrupt`——它不是 `Exception`,推送判定外層那個「出例外就放行」的 `except Exception`(`_codeloop_lint_new_step`)接不到,所以被中斷不會變成放行;第二個訊號強制結束,離開碼 130(預設的 2 會被推送前掛鉤當成「工具出錯、放行」);兩秒內連到的同號訊號算同一個(對話工具逾時常在幾毫秒內送兩個)。
+    - 佔位:`{LINT_SARIF_DIR}` 換成那條命令那一邊專屬的空資料夾,`{LUMOS}` 照〈用詞〉,都加 shell 引號;辨認與替換照檔案命令換 `{LINT_SARIF_OUT}` 的同一種做法(字面替換加 shell 引號),不另寫解析器。
+-   - 讀報告:一條命令跑完就讀它的資料夾:`*.sarif` 照檔名順序一份一份讀,每份解析完立刻過濾、丟掉其餘再讀下一份。解析抽成共用函式 `_lint_sarif_claims(data, root, skip_levels=(), split_suppressed=False)`(`_lint_run_and_parse` 原本的解析段搬過去;它不帶新參數呼叫,行為不變)。每條結果多帶一個 `level`:讀 SARIF 結果的 `level`,沒寫就當 `warning`(2.1 與 1.0 的預設都是它)。整專案命令傳 `skip_levels=("note", "none")`(範圍 5)與 `split_suppressed=True`(範圍 4)。過濾後留兩種:①落在要掃的檔的結果;②`error` 級、落在不是這次改到的檔的結果(測試路徑也留:編不過不分是不是測試;不分副檔名:Razor 頁面的錯誤報在 `.cshtml`、`.razor`,套件與專案檔的錯誤報在 `.csproj`);③`error` 級、沒有檔案位置的結果(真的編譯器對「找不到原始檔」「沒有進入點」不給位置;檔名欄寫「(專案層級,沒有檔案位置)」、訊息裡取出樹的路徑先拿掉,當連帶的編譯錯誤比)。整專案命令這條路解析出來的訊息,不論有沒有位置,取出樹的路徑都先拿掉再截字。解析函式多一個只有整專案命令會給的參數 `locless=True`,檔案命令照舊不收沒有位置的結果。
++   - 讀報告:一條命令跑完就讀它的資料夾:`*.sarif` 照檔名順序一份一份讀,每份解析完立刻過濾、丟掉其餘再讀下一份。解析抽成共用函式 `_lint_sarif_claims(data, root, skip_levels=(), split_suppressed=False)`(`_lint_run_and_parse` 原本的解析段搬過去;它不帶新參數呼叫,行為不變)。每條結果多帶一個 `level`:讀 SARIF 結果的 `level`,沒寫就當 `warning`(2.1 與 1.0 的預設都是它)。整專案命令傳 `skip_levels=("note", "none")`(範圍 5)與 `split_suppressed=True`(範圍 4)。過濾後留三種:①落在要掃的檔的結果;②`error` 級、落在不是這次改到的檔的結果(測試路徑也留:編不過不分是不是測試;不分副檔名:Razor 頁面的錯誤報在 `.cshtml`、`.razor`,套件與專案檔的錯誤報在 `.csproj`);③`error` 級、沒有檔案位置的結果(真的編譯器對「找不到原始檔」「沒有進入點」不給位置;檔名欄寫「(專案層級,沒有檔案位置)」、訊息裡取出樹的路徑先拿掉,當連帶的編譯錯誤比)。整專案命令這條路解析出來的訊息,不論有沒有位置,取出樹的路徑都先拿掉再截字。解析函式多一個只有整專案命令會給的參數 `locless=True`,檔案命令照舊不收沒有位置的結果。
+    - 對檔:現在那一邊照現在路徑;改動前那一邊照舊路徑對回現在路徑(用 `pairs`)。指紋照舊用兩份快照內容算。同一副檔名多條命令的結果併在一起比(同一條結果被兩條命令各報一次時,兩邊都各多一次,差集不變)。
+    - **連帶的編譯錯誤**(②那一種):改了或刪了一支檔,沒改到的另一支檔編不過——錯誤落在沒改的檔上。這一組另外比:身分用(規則代號、檔路徑、訊息文字)算(那些檔不在快照裡,不讀內容),現在比改動前多出來的算新增告警(照擋、照樣能逐筆放行)。**統一規則(代碼審第二輪改)**:現在那一版的 `error` 一律進比對,只有改動前的報告裡同一條也在才抵掉——不看涵蓋清單列了沒、不看落在哪種副檔名的檔、不看有沒有位置;起點是空樹(改動前那邊沒跑)或改動前那邊一份報告都沒有時,全算新增。原本逐情況判「比不比得出來」(兩邊清單都列到才比、兩邊都有報告才比、這次才新增又不掃的檔不比),連兩輪代碼審各從一種沒列到的情況把編不過的提交判成乾淨,所以改成證明不了改動前就在的一律算新增。代價:上游專案在改動前編不過、下游專案因此沒被編到,這次修好上游後下游原有的錯誤會被算成新增(要逐筆放行或一起修)。例外只有一種:改動前沒有任何報告、現在那邊也沒有涵蓋清單時,整條命令照舊記成環境類(沒檢查到)。`warning` 級的連帶告警不比(〈不做〉)。改動前那一邊的路徑照改名對照換成現在的路徑,對照表收這次所有改到的檔(含不掃的測試檔)。**觸發**:這次改到、刪掉的檔、改名前的舊路徑裡有那個副檔名就跑整專案命令(`.cs` 改名成別的副檔名等於專案少一支原始檔),不掃的檔(測試路徑底下的)也算——只改測試檔也可能讓測試專案編不過。整專案宣告檔讀不了時,這次有任何改動就記一筆環境類,不回「沒有要掃的檔」。
+    - 記錄:兩邊都跑完(起點是空樹時只有一邊)的命令記進判定結果的 `ran`(混合宣告時不會被誤判成「一條都沒跑」)。
+-   - 記 `env` 的情況(`detail` 以「整專案命令」開頭,帶原因與 `_kill_run` 回傳的輸出尾段最後一行非空白文字,經 `_kill_esc`、截到 200 字):整專案宣告檔讀不了、建不出工作樹(帶 `wt.err`)、開不了程序、開跑後逾時、現在那一邊沒有任何 `*.sarif`、任一邊有一份報告解析不了。命令的離開碼不看。自動放行的理由句在有這種 `env` 時加一段「其中整專案命令 N 條」。報告不套大小上限(`_LINT_SARIF_MAX_BYTES` 只管回合結束檢查;推送前閘套上限會讓大型專案超限就自動放行)。
++   - 記 `env` 的情況(`detail` 以「整專案命令」開頭,帶原因與 `_kill_run` 回傳的輸出尾段最後一行非空白文字,經 `_kill_esc`、截到 200 字):整專案宣告檔讀不了、建不出工作樹(帶 `wt.err`)、開不了程序、開跑後逾時、現在那一邊沒有任何 `*.sarif`、任一邊有一份報告解析不了。命令的離開碼閘不看(建置成敗由轉接指令自己看、寫進報告,見範圍 6)。自動放行的理由句在有這種 `env` 時加一段「其中整專案命令 N 條」。報告不套大小上限(`_LINT_SARIF_MAX_BYTES` 只管回合結束檢查;推送前閘套上限會讓大型專案超限就自動放行)。
+    - 改動前那一邊沒有任何 `*.sarif`:不當場記、照樣去跑現在那一邊,跑完才判(「任一邊記了 `env` 就到此為止」指的是逾時、開不了程序、報告解析不了這幾種當場就知道的失敗)。現在那一邊有涵蓋清單 → 不記 `env`,交給範圍 3(改動前就存在的檔都判成沒檢查到;這次才新增的檔照樣比);現在那一邊沒有涵蓋清單 → 記 `env`。
+    - 留帳:判定結果的 `events`(推送判定會把它寫進治理帳的那一欄,每筆是種類加說明)在 `uncovered` 不空時加一筆 `("uncovered", "N 支")`、`suppressed_new` 不空時加一筆 `("suppressed-new", "N 條")`;兩種都不加進 `_LINT_NEW_COUNTED_KINDS`(那張表數的是「放行了幾次」,這兩種是提醒不是放行)。
+ 3. **涵蓋核對**(現在那一邊有至少一份涵蓋清單時才做):
+    - 每一邊的「看過的檔」= 那一邊、這個副檔名**所有整專案命令**的涵蓋清單聯集(一支檔被任一條命令看過就算看過;記了 `env` 的命令不算在內),絕對路徑以那棵樹的根換成專案相對路徑(符號連結照 `_lint_sarif_claims` 既有的真實路徑退回處理)。
+    - 對每一支要掃的檔(只看這個副檔名的):現在那一邊沒看過它 → 記進 `uncovered`,原因「現在那一版沒有報告涵蓋它」;它在改動前就存在(有舊路徑)、起點不是空樹、而改動前那一邊沒看過它的舊路徑(改名的檔用 `pairs` 換回舊路徑再查) → 記進 `uncovered`,原因「改動前那一版沒有報告涵蓋它,比不出新增」。記進 `uncovered` 的檔,兩邊的告警都不進比對。
+    - 判定結果骨架 `_lint_new_out` 多兩個鍵 `uncovered`(每筆 `{file, why}`)與 `suppressed_new`(範圍 4)。`_lint_new_classify`:沒有要擋的東西、也沒有環境類、而 `uncovered` 不空 → 狀態 `not-checked`,`unchecked_kind` 寫「刻意不查」那一種(`_LINT_WT_DELIBERATE`,同 `sep_emptied` 那一格),理由「N 支改到的檔沒有被報告涵蓋——這次改動有檔沒被檢查」。
+    - 輸出(逐支點名要改的函式):`lint-new` 文字輸出不論擋不擋都逐行列 `uncovered`(最多 20 支,其餘一行「另 N 支」)——擋下與只報不擋走 `_lint_new_cli_items`、沒檢查到走 `_lint_new_cli_unchecked`,兩支都要印;`--json` 的欄位是 `_lint_new_wt_json` 裡寫死的清單,在那裡加 `uncovered` 與 `suppressed_new` 兩欄(回合結束檢查共用這支,它那條路兩欄恆為空清單),並同步改測試裡假工具輸出 `_slh_lint_json` 的鍵(`t_stop_lint_hook` 會比對鍵集合);推送判定擋下時在既有擋下理由後面加一句「另有 N 支檔沒被檢查」(`_lint_new_block_bits`、`_cl_say_lint_block`);放行時印的是 `_cl_say_lint_ok` 的沒檢查到那一行,在它的括號說明裡加「N 支檔沒被報告涵蓋」(現在只會印「跑了幾條檢查命令」,看不出原因)。
+ 4. **已抑制的結果(只限整專案命令的報告)**:
+    - `_lint_sarif_claims` 在 `split_suppressed=True` 時認出已抑制:2.1 版結果帶非空的 `suppressions`、而且其中沒有任何一筆的 `status` 是 `underReview` 或 `rejected`;1.0 版結果帶非空的 `suppressionStates`。認出的結果照樣回傳,多一個欄位 `suppressed: True`。不帶這個參數時(檔案命令、冒煙、規則檢查、風險掃描、回合結束檢查)完全不看這兩個欄位,行為跟現在一樣。
+    - 為什麼只限整專案命令:這個處理是為編譯器「已抑制的照樣寫進報告」而加的;對所有工具一律生效的話,沒有整專案宣告的專案也會變,本機新版與 CI 舊版對同一個提交會得出相反結論,而且沒有任何訊號(N3 只在有整專案宣告檔時才響)。
+    - `_lint_new_run_projects` 裡:已抑制的不進新增告警的比對;另外把兩邊已抑制的用同一套指紋比一次,現在多出來的記進 `suppressed_new`(每筆 `{file, line, rule}`)。只提醒、不擋、不用放行。輸出(逐支點名):`lint-new` 文字輸出在 `_lint_new_cli_items` 與 `_lint_new_cli_unchecked` 印一行「提醒:這次新增 N 條被程式內註記關掉的告警」再逐行列(最多 20 條);推送判定放行時 `_cl_say_lint_ok` 印同一行提醒(只有條數;以「提醒:」開頭,過得了推送前掛鉤的轉印樣式),擋下時 `_cl_say_lint_block` 列在擋下訊息後面。
+ 5. **`note` 級不擋(只限整專案命令)**:理由與做法見範圍 2 的讀報告那一條;要讓某條建議級規則進閘,在專案的 `.editorconfig` 把它的嚴重度調成 warning(.NET 的標準做法)。
+ 6. **轉接指令 `lumos dotnet-sarif`**(照 `cmd_dart_sarif` 的擺法,不載知識圖譜):
+    - 參數與它跑的命令照〈用詞〉。`dotnet` 的輸出原樣轉到標準錯誤。
+-   - 離開碼照 `cmd_dart_sarif` 的慣例(失敗一律回 2、標準錯誤以「擋下:」開頭):`--out-dir` 的絕對路徑含逗號、分號或百分號 → 不跑,回 2(百分號加兩位十六進位會被 MSBuild 解成別的字元,報告寫到別的資料夾);找不到 `dotnet` 執行檔 → 回 2;跑完資料夾裡一份 `*.sarif` 都沒有 → 回 2;至少有一份 → 回 0(不管 `dotnet` 的離開碼,有編譯錯誤照樣有報告)。
++   - 離開碼照 `cmd_dart_sarif` 的慣例(失敗一律回 2、標準錯誤以「擋下:」開頭):`--out-dir` 的絕對路徑含逗號、分號或百分號 → 不跑,回 2(百分號加兩位十六進位會被 MSBuild 解成別的字元,報告寫到別的資料夾);找不到 `dotnet` 執行檔 → 回 2;這次建置沒有寫出任何編譯器報告 → 回 2(資料夾裡上次留下的舊報告不算);至少寫出一份 → 回 0。
++   - 建置工具自己的錯誤(編譯器還沒跑就失敗:建置前的自訂步驟報錯、外部命令失敗、SDK 的步驟報錯)不會寫進編譯器的報告。轉接指令另外叫建置工具寫一份只記錯誤的紀錄檔(`-flp9:LogFile=…;ErrorsOnly`),把編譯器報告裡還沒有的錯誤(比代號、檔、行;只跟 `error` 級的比)合成一份報告 `lumos-build-errors.sarif` 放進同一個資料夾:來源檔在專案樹裡的帶檔案位置,不是檔案或在樹外的(SDK 的步驟檔)收成沒有位置的專案層級錯誤、訊息前面補專案檔與來源檔名。建置離開碼不是 0、而編譯器報告與紀錄檔裡都沒有 `error` 時補一條通用的 `LUMOS-BUILD-FAILED`。閘照一般的 `error` 比對(改動前同一條也在才抵掉),不用改。
++   - 這次一份編譯器報告都沒有時(被所有專案依賴的底層專案在編譯前失敗,整個方案沒有任何專案編得到;或還原套件失敗):離開碼照舊回 2,但建置工具有回報錯誤或離開碼不是 0 時合成檔照寫,旁邊另交一份同名的空涵蓋清單 `lumos-build-errors.covered`(意思是這次什麼檔都沒被編到)。閘不看離開碼、只讀資料夾:現在那一版才有的建置錯誤會擋下;兩邊都有同一條時抵掉,改到的檔因為那份空清單列成沒檢查到(不會說成乾淨)。建置離開碼是 0 而沒有任何報告時什麼都不寫,閘照舊記環境類。開跑前先清掉資料夾裡上次留下的紀錄檔、合成檔與空清單(只刪這三個固定檔名)。
+ 7. **宣告提醒與既有文字**:
+    - 新函式 `_lint_shape_advisories(config, repo_root)`(簽名照鄰居 `_lint_detekt_advisories`;整專案宣告它自己用 `_lint_project_load(repo_root)` 讀;提醒文字照鄰居放在一張代號對文字的表、印法走既有印提醒的那一段):`.lumos/lint.json` 的某條命令字面符合 `dotnet` 或 `dotnet.exe` 後面接 `build` 或 `msbuild`(正則,`cd x && dotnet build`、`sh -c "dotnet build …"` 都中),而整專案宣告檔沒有那個副檔名的命令 → 一則「[副檔名 第 N 條] N2:dotnet 建置要整個專案一起編,推送前這條不是不跑就是只編到改動檔;把它寫進 .lumos/lint-project.json(範本見 csharp-idioms 的〈檢查閘接法〉)」。只提醒:不進問題清單、不改退出碼;`lint-check` 文字輸出多一段、`--json` 的 `advisories` 併進去;健檢多一則。
+    - 同一支函式再出一種「N3」:整專案宣告檔有命令、專案裡有內附的工具(`scripts/lumos` 是一般檔)、而那支檔的內容找不到 `lint-project.json` 這個字串 → 一則「[專案] N3:專案內附的工具看不懂 .lumos/lint-project.json(舊版),CI 或用內附版本跑的人不會跑整專案命令;先更新內附的工具」。新版工具在本機看得到內附副本,這個訊號不必靠舊版配合。
+    - 既有四處提到「加檔案佔位」的文字補上另一條路「要整個專案一起編的工具改寫進 .lumos/lint-project.json」:`_lint_new_classify` 的沒檢查到理由、`_lint_new_cli_unchecked` 的沒跑原因、`_cl_say_lint_ok` 的只報不擋那句、健檢「宣告檔格式健康」那句。
+ 8. **併發型樣**:`_PITFALL_DIFF_PATTERNS` 併發那一列有三段,改兩段:`\bthreading\.` 改成前面不是點也不是識別字元才算(`System.Threading.Tasks` 不中,Python 的 `threading.Thread` 照中);`global\s+\w+` 改成後面接的不是 `using` 這個完整的字才算(樣式 `global\s+(?!using\b)\w+`;Python 的 `global using_count` 照中;C# 的 `global using System.Threading.Tasks;` 不中,Python 的 `global counter` 照中)。`Lock(` 那一段不動。
+ 9. **第 0 層「沒看的檔」那一格**:`_unseen_lint_seen` 把整專案宣告檔有命令的副檔名也算成新增告警閘看得懂的(否則宣告了 C# 範本的專案,每次推送都被唸「新增告警閘沒看 .cs」)。
+ 10. **文件同步**:
+    - csharp-idioms 慣例文件:新增〈檢查閘接法〉(C# 範本宣告、每個參數為什麼要、建議級不擋與怎麼調嚴重度、測試檔預設不掃與 `include_test_paths`、時間預算怎麼調、專案自己設了 `CustomAfterMicrosoftCommonTargets` 會被蓋掉、工具要先更新再加宣告);把原本教人在 `.lumos/lint.json` 宣告 `dotnet build -p:ErrorLog=...` 的那一行改掉。
+    - linter 目錄([[Systems/linter精選目錄]])C# 那列與下方「沒東西可編」那段改成現況;技能參考文件裡 Roslyn「直接接」那列改成指向新接法;指令速查的 `lint-check` 那列、代碼審與推送手冊提到新增告警閘的那段補整專案宣告檔、`uncovered`、`suppressed_new`。
+    - 新頂層指令要補的索引(漏了 `t_command_index_complete` 會紅):指令手冊安裝維運那一頁列轉接指令的那一列、技能參考文件的頂層指令清單與總數、主程式的 `HELP_WHEN`;另改 `lint-new` 與 `lint-check` 的說明字串(`--json` 多兩欄、兩支宣告檔)、代碼審手冊寫「rc3 是沒檢查到——先裝好工具」那一句(沒被報告涵蓋也是 rc3,原因不是沒裝工具)(這句在代碼審手冊入口頁,不在指令速查那一頁)、`docs/指令參考.md` 與英文版 `docs/command-reference.md` 提到 `lint_new` 設定的那一列(兩份成對維護)。
+    - lands_in 三篇:[[Systems/pitfalls-lint-adapter]](它的負責範圍那一句補上第三支宣告檔與第四支轉接指令;整專案宣告檔、報告資料夾與涵蓋清單的約定、轉接指令、已抑制與 `note` 的處理、怎麼跑)、[[Systems/pitfalls-code-loop]](`uncovered` 與 `suppressed_new` 怎麼進判定與輸出、併發型樣的兩段改法、第 0 層「沒看的檔」那一格怎麼算整專案宣告)、[[Systems/lint-declaration-health]](兩支宣告檔的驗證與 N2)。
+    - 總路線計劃:第 1 層標完成;記下「1.0 讀錯規則代號重現不出來」;把「認 C# 測試路徑」移到第 3 層,改成看專案檔內容(有沒有參照測試框架)來認測試專案,不看資料夾名。
+ 
+ ## 不做
+ 
+ - C# 測試路徑的認法(`Foo.Tests/` 當測試):移到總路線第 3 層。設計審第一輪指出只看資料夾名會把 `Shop.ABTests/` 這類正式模組當測試、而且那個樣式有十多個消費端會一起變窄;第 3 層本來就要認 C# 測試專案,到時用專案檔內容判。在那之前 `Foo.Tests/` 底下的檔照舊當正式碼掃(偏嚴、不漏)。
+ - 改動前那棵樹不換成現在版的規則設定:這次推送調嚴規則時,改到的檔裡的既有違規會算成新增,走放行。換設定會讓改動前那一版在新規則下編不過、連帶下游專案沒有報告。
+ - 回合結束檢查(`lint-new --worktree`)與風險掃描(`pitfalls --diff` 不帶 `--no-lint`)不跑整專案命令:前者預算約 19 秒,後者在工作目錄跑、不取出兩版。專案原本寫在 `.lumos/lint.json` 的 `dotnet build` 命令可以留著給風險掃描用(會多一則 N2 提醒直到整專案宣告檔也有那個副檔名)。
+-- 只改專案檔、`Directory.Build.props` 或規則設定檔、沒改也沒刪任何 `.cs` 的推送:閘照舊不跑建置、放行(印的理由是「這次改動的副檔名沒有對應的檢查工具宣告」)。
++- 只改專案檔、`Directory.Build.props`、規則設定檔或 Razor 頁面(`.cshtml`、`.razor`)、沒改也沒刪任何 `.cs` 的推送:閘照舊不跑建置、放行(印的理由是「這次改動的副檔名沒有對應的檢查工具宣告」)。
+ - 改動前那一版本身有語法錯誤(編譯器遇到語法錯誤時不跑分析器,那個專案改動前的告警整批不在報告裡):現在那一版修好後,同專案改到的檔的既有告警會算成新增,走放行。範圍起點通常是主線、通常編得過。
+ - 連帶編譯錯誤的身分含訊息文字:本機與 CI 的編譯器訊息語言不同時,在一邊做的放行在另一邊對不上(沒有實測過訊息會不會隨語言變)。
+ - 收尾(刪樹)進行中又收到第一個終止訊號:刪到一半的樹與登記留給一天後的清掃。
+ - 多目標框架的專案同一條告警每個框架各報一次:兩邊對稱,不影響差集;只有這次新增目標框架時會多報,走放行。
+-- 沒有位置的結果(整個專案層級的診斷)照舊不收。
++- 沒有位置的結果只收 `error` 級(範圍 2 第③種、S14);`warning` 以下的不收,檔案命令照舊整類不收。
++- 機器環境壞掉(沒網路、還原套件失敗)只發生在現在那一版的那一次建置時,建置錯誤會被當成這次新增而擋下(訊息裡看得到是還原失敗,重跑即可);不另外猜是不是環境。兩邊都壞時抵掉、列成沒檢查到。
++- 改動前那一版的樹也會被建置,所以舊提交裡的建置腳本(專案檔裡的自訂步驟)會在推送的人的機器上執行;跟直接在那個提交上跑 `dotnet build` 相同,寫進慣例文件、不另外隔離。
+ - 專案自己用 `CustomAfterMicrosoftCommonTargets` 掛了額外步驟的:轉接指令會蓋掉它(實測),那些步驟在閘的建置裡不跑;寫進慣例文件,不處理。
+ - 舊版工具(本機、專案內附、CI 任一處)遇到整專案宣告檔會整支忽略、不報錯也不跑:要先更新工具再加宣告;沒有機械檢查版本是否夠新。
+ - 不改 LandmarkMember 本身(那個資料夾有別人未提交的改動);它內附的工具版本停在 2026-08-17,要更新工具並加上 C# 範本宣告,這道閘才會在那裡生效——收尾回報給使用者決定。
+ - `warning` 級的連帶告警(改了甲檔、沒改的乙檔多一條告警,例:把方法標成過時)不比:乙檔不在快照裡、要比就得把兩邊所有檔的告警都留在記憶體;只比 `error` 級。
+ - 專案檔寫的路徑大小寫跟版控裡的不同(例:專案檔寫 `src/FOO.cs`、版控是 `Src/Foo.cs`,macOS 編得過):報告與涵蓋清單照專案檔的寫法,對不上版控路徑,那支檔每次都判沒檢查到。不處理;把專案檔的大小寫改對即可。
+ - 檔名含百分號加兩位十六進位(例 `a%41.cs`):MSBuild 會把它解成別的字元,報告裡的路徑對不到檔,落到沒檢查到。不處理。
+ - `git worktree add` 本身不設逾時:版本庫卡住時推送會等(工具裡其他 git 呼叫也都不設);取出花掉的時間由取出後那一次預算檢查接住。
+ - 整棵取出只有進版控的檔:子模組、LFS、沒進版控但建置需要的檔不處理,建不起來就落到環境不可用或沒檢查到。
+ 
+ ## 實務隱患
+@@ -162,21 +166,23 @@ RETIRE-IF: 治理帳裡新增告警閘的自動放行事件、原因含「整專
+ - 安全:宣告命令本來就由專案自己寫、閘照跑(既有信任邊界);新佔位換進去的值是閘自己建的暫存路徑與工具自己的路徑,加 shell 引號。暫存路徑含逗號、分號或百分號時轉接指令回 2,閘記 `env`、`detail` 帶它印的原因。涵蓋清單裡的路徑只拿來跟要掃的檔比對,不拿來讀寫檔案。
+ - 相容:整專案宣告檔是新檔,舊版工具忽略它;`.lumos/lint.json` 的驗證只多擋一種新寫法(含 `{LINT_SARIF_DIR}`),既有宣告不受影響。
+ - 已排除:金流:只改檢查工具怎麼跑與怎麼讀報告,不碰付款或金額
+ - 已排除:對外送出:不呼叫外部服務;建置還原套件走專案自己的 NuGet 設定,跟平常建置相同
+ - 已排除:不可逆:只在暫存區建工作樹、結束時收掉;不寫專案的檔,不改帳
+ 
+ REVISIT:2027-01-15 在治理帳搜新增告警閘自動放行事件裡含「整專案命令」的筆數與 `uncovered` 事件的筆數,並在有 C# 範本宣告的專案手跑一次 `lumos lint-new --diff`;自動放行占多數就照 RETIRE-IF 改到 CI。
+ 
+ REVISIT:2027-01-15 在治理帳數 `suppressed-new` 事件的筆數、抽看有沒有被拿來繞過新告警;有就升成擋下加放行,或交給總路線第 3 層的作弊比對。
+ 
+-REVISIT:2027-01-15 只改專案檔或規則設定檔、沒改 `.cs` 的推送目前不跑建置;看這段期間有沒有因此漏掉的新告警(在有 C# 範本宣告的專案翻這類提交、手跑整個建置比對),有就讓這類檔也觸發整專案命令。
++REVISIT:2027-01-15 只改專案檔、規則設定檔或 Razor 頁面(`.cshtml`、`.razor`)、沒改 `.cs` 的推送目前不跑建置(代碼審第三輪資安席再點一次 Razor 頁面);看這段期間有沒有因此漏掉的新告警或編譯錯誤(在有 C# 範本宣告的專案翻這類提交、手跑整個建置比對),有就讓整專案宣告可以另外列「也會觸發」的副檔名。
++
++REVISIT:2027-01-15 收尾刪樹的那一小段時間收到第一個終止訊號時,樹與登記留到一天後的清掃(代碼審第三輪資源席提的、這次放行);在治理帳與暫存資料夾看有沒有累積的 `lumos-lintproj-` 殘骸,有就把收尾也包進忽略訊號的區段。
+ 
+ REVISIT:2027-01-15 檔案命令的宣告檔(`.lumos/lint.json`)的鍵形狀要不要跟整專案宣告檔一樣驗(代碼審第二輪架構對齊席提的、這次放行);看這段期間有沒有人把鍵寫成 `.cs` 或大寫而整條不跑,有就補驗。
+ 
+ REVISIT:2027-01-15 在治理帳翻新增告警閘擋下後被放行的紀錄,看有沒有「上游修好後下游原有的編譯錯誤被算成新增」這種誤擋;一個月超過三次就把連帶錯誤的比對改成先看改動前那個專案有沒有被編到。
+ 
+ REVISIT:[when-status:Projects/CSharp後端平移總路線_計劃=done][by:2027-03-01] 第 3 層有沒有把 C# 測試專案的認法做掉(看專案檔內容);沒有就在這裡補。
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+@@ -202,37 +208,39 @@ REVISIT:[when-status:Projects/CSharp後端平移總路線_計劃=done][by:2027-0
+ | 一條命令任一邊跑不出結果就整條算環境類、另一邊不跑 | 檔案命令既有的判法(`_lint_new_run_one` 一邊失敗就回環境類) | `scripts/lumos` 的 `_lint_new_run_one` |
+ | 轉接指令關掉常駐程序;收程序靠整組強殺 | 實測 | 實測 2026-12-05:建置後 `pgrep` 看到 MSBuild 節點與 VBCSCompiler 留在背景;設計審 r1 資源席實測整組強殺後無殘留 |
+ | 中斷時先收程序再收樹、第二次訊號不吞 | 代碼審迴圈手冊〈中斷處理照兩段式〉 | `skills/lumos-code-loop/SKILL.md` |
+ | 暫存路徑含逗號、分號或百分號就不跑 | MSBuild 屬性值含分號被拒、`ErrorLog` 路徑的逗號被當選項分隔、百分號加兩位十六進位被解成別的字元(設計審 r3 邊界席實測) | 設計審 r1 邊界席實測(卷證 `governance/review-reports/CSharp檢查閘真的擋/r1-邊界-sonnet.md` Finding 3) |
+ | 中斷照既有兩段式、不另寫處理器 | 業界做法:第一個訊號溫和收尾、第二個強制結束(Pressly 的 Go CLI 函式庫、Lodestar);本工具已有 `_situation_rule_signals` | https://pressly.github.io/cli/graceful/ 、https://cdn.jsdelivr.net/npm/@chainsafe/lodestar@1.42.0/src/util/process.ts |
+ | 建到一半被殺的樹要 `remove -f -f` | 實測 | 實測 2026-12-05:設計審 r2 資源席對 `git worktree add` 送 SIGKILL 後登記鎖在「初始化中」,`prune` 與單一 `--force` 都收不掉 |
+ | 報告檔名裡的專案名要消毒 | 實測 | 實測 2026-12-05:專案名 `A,B 專` 不消毒時編譯器報 CS2046;用屬性函式正則取代後報告與清單正常寫出 |
+ | 連帶的編譯錯誤也要比 | 整專案建置看得到改動檔造成別檔編不過,只留改動檔會漏 | 設計審 r2 正確性席 Finding 1(卷證 `governance/review-reports/CSharp檢查閘真的擋/r2-正確性-sonnet.md`) |
+ | 內附工具是舊版要點名(N3) | pre-commit 用設定裡的最低版本欄位讓舊版明講要更新;舊版 lumos 讀不到新檔、做不到,改由新版去看內附副本 | https://pre-commit.com/ 、https://redirect.github.com/espressif/esp-idf/commit/09ba070b7e7a6ec9a7e7fcfcf5f3ef0d95752149 |
+ | 推送前跑整個建置、同一道也在 CI 跑 | 業界多數建議掛鉤要快、重的檢查放 CI;本工具同一支判定兩處都跑,慢的專案靠時間預算與 RETIRE-IF 收 | https://dev.to/jameson/pre-push-hooks-42g5 、https://blog.codacy.com/pre-commit-vs-ci-quality-gates-when-fast-shipping-moves-the-checks-upstream |
++| 建置工具自己的錯誤另讀只記錯誤的紀錄檔、建置離開碼不是 0 不能判乾淨 | MSBuild 命令列參考:檔案紀錄器參數 `LogFile`、`ErrorsOnly`(官方例子 `-flp1:logfile=errors.txt;errorsonly`);編譯器的 ErrorLog 只收編譯器與分析器的診斷。同類工具:CodeQL 文件寫明建置沒成功時掃到的行數會少、要查。本機 .NET 9 實測紀錄檔格式 | https://learn.microsoft.com/en-us/visualstudio/msbuild/msbuild-command-line-reference 、https://github.com/dotnet/msbuild/blob/main/src/Build/Logging/FileLogger.cs 、https://docs.github.com/en/enterprise-cloud@latest/code-security/reference/code-scanning/troubleshoot-analysis-errors ;卷證 `governance/review-reports/code-CSharp檢查閘真的擋/r3-intake.md` |
+ | dotnet 命令沒進整專案宣告要點名 | 既有 detekt 宣告提醒的做法(只看字面、只提醒) | [[Projects/Android的detekt規則說實話_計劃]] |
+ 
+ ## 驗收條款
+ 
+ - [S1] [scope:1] 當整專案宣告檔的命令只有 `{LINT_SARIF_DIR}`,`lint-check` 應 判格式健康;缺 `{LINT_SARIF_DIR}`、帶檔案佔位、帶 `{LINT_SARIF_OUT}`、`{LINT_SARIF_DIR}` 單獨包引號時 應 各列一個問題;`.lumos/lint.json` 的命令含 `{LINT_SARIF_DIR}` 時 應 列一個問題;把含 `{LINT_SARIF_DIR}` 的命令交給共用執行入口時 應 回沒跑、不開程序;`--smoke` 遇到整專案命令 應 不執行並印「冒煙不跑」;整專案宣告檔有問題時 `lint-check` 的標頭 應 寫 `.lumos/lint-project.json` [test:t_cs_gate_project_decl_validate]
+ - [S2] [scope:2] 當專案宣告整專案命令、範圍在一支檔加一條新告警並在另一支檔的舊告警上方插一行,新增告警閘 應 擋下且只列那一條新告警,那條命令 應 記在跑過的清單裡;工作目錄內容跟終點不同時結果 應 不變;改名而告警沒變的檔 應 不算新增;起點是空樹時現在那一邊的告警 應 全算新增;跑完 應 沒有殘留的工作樹登記與暫存資料夾;同一個專案改用檔案命令宣告時 應 照舊走快照路徑、不建工作樹 [test:t_cs_gate_project_mode_blocks_new]
+ - [S3] [scope:3] 當現在那一邊有涵蓋清單,而改到的檔不在現在那一邊的清單裡、或它改動前就存在卻不在改動前那一邊的清單裡,新增告警閘 應 判沒檢查到、在 `uncovered` 列出那支檔與原因,而且它的告警 應 不算新增;用連結編進別的專案的檔出現在清單裡時 應 算有涵蓋;同時另有新增告警時 應 照擋且照列、擋下理由 應 含「另有 N 支檔沒被檢查」;兩邊都沒有任何涵蓋清單時 應 不做核對;同一個副檔名有兩條整專案命令、一支檔只被其中一條的清單列到時 應 算有涵蓋而且它的新告警 應 照擋;改名的檔 應 用舊路徑查改動前那一邊的清單;放行小結 應 寫出幾支檔沒被報告涵蓋;沒檢查到的檔超過 20 支時 `lint-new` 文字輸出 應 只列 20 支再一行「另 N 支」 [test:t_cs_gate_project_coverage]
+ - [S4] [scope:2] 當總預算在第一邊開跑前就不足保底秒數,整專案命令 應 記 `budget` 並擋下、`detail` 與擋下後的下一步指引 應 提到 `lint_new.budget_sec`;第一邊跑完後剩餘時間不足保底秒數時 應 同樣記 `budget`;命令開跑後逾時 應 記 `env` 且 `detail` 以「整專案命令」開頭並提到 `lint_new.budget_sec`,而且另一邊 應 不再跑那條命令、也不多記 `budget`;整專案宣告檔不是合法 JSON 時 應 只記一筆整專案的 `env`、檔案命令 應 照跑;現在那一邊沒有任何報告、或有一份報告不是合法 JSON 時 應 記 `env`,`detail` 帶命令輸出的最後一行;改動前那一邊沒有報告而現在那一邊也沒有涵蓋清單時 應 記 `env` [test:t_cs_gate_project_budget_and_failures]
+ - [S5] [scope:2] 當整專案命令還在跑、走推送判定那條路的程序收到 SIGTERM 或 SIGINT,命令的整個程序群組 應 被收掉、工作樹登記與暫存資料夾 應 不殘留、程序 應 以 130 離開、只印一行說明不吐錯誤堆疊,而且治理帳 應 沒有「出例外放行」的事件;間隔超過兩秒再送第二個訊號時 程序 應 以 130 離開而且命令的程序群組 應 已被收掉;隔離工作樹在建樹那一步被例外打斷時 應 不留下鎖住的登記 [test:t_cs_gate_project_interrupt_cleanup]
+ - [S6] [scope:4,5] 當整專案命令的報告的結果帶非空 `suppressions`(沒有任何一筆狀態是審核中或被駁回)或 1.0 版的非空 `suppressionStates`,新增告警閘 應 不把它算成新增告警,而這次才出現的那幾條 應 列在 `suppressed_new` 並印一行提醒、不擋;其中一筆狀態是 `rejected` 時 應 照一般告警算;檔案命令的報告帶 `suppressions` 的結果 應 照舊算成告警;整專案命令的報告裡 `note` 級的新結果 應 不算新增、沒寫 `level` 的結果 應 當成 `warning`,檔案命令的 `note` 級 應 照舊算;`lint-new --json` 應 帶 `suppressed_new` 與 `uncovered` 兩欄的內容 [test:t_cs_gate_suppressed_and_levels]
+ - [S7] [scope:6] 當執行轉接指令,它 應 在指定資料夾寫出含 `ErrorLog` 與 `.covered` 步驟的注入檔,並用〈用詞〉列的參數呼叫 `dotnet build`;注入檔裡報告檔名用的專案名 應 經過消毒;資料夾路徑含逗號、分號或百分號時 應 不呼叫 `dotnet` 並回 2;跑完沒有任何報告時 應 回 2、有報告時 應 回 0;沒給 `--project` 時 應 被參數檢查拒絕;整專案命令裡的 `{LUMOS}` 應 換成能執行這支工具的命令 [test:t_cs_gate_dotnet_sarif_bridge]
+ - [S8] [scope:7] 當 `.lumos/lint.json` 有一條 `dotnet build` 命令而整專案宣告檔沒有那個副檔名,`lint-check` 應 印出點名那一條的 N2 提醒且退出碼照舊,`--json` 的 `advisories` 應 含同一句,健檢 應 多一則;整專案宣告檔有那個副檔名時 應 不印;整專案宣告檔有命令而專案內附的工具內容沒有 `lint-project.json` 字樣時 應 印 N3;沒檢查到的理由與只報不擋那句 應 提到 `.lumos/lint-project.json` [test:t_cs_gate_advisory_and_messages]
+ - [S9] [scope:8] 當改動行是 `using System.Threading.Tasks;`,風險掃描 應 不出「共享狀態有沒有鎖保護」那一題;改動行是 `global using System.Threading.Tasks;` 時 應 同樣不出;改動行是 `threading.Thread(target=f)`、`global counter` 或 `global using_count` 時 應 照出 [test:t_cs_gate_threading_pattern]
+ - [S10] [scope:9] 當專案只在整專案宣告檔宣告了 `cs`,第 0 層「沒看的檔」的新增告警閘那一格 應 不把 `.cs` 算成沒看 [test:t_cs_gate_unseen_counts_project_decl]
+ - [S13] [scope:2] 當這次只改甲檔、現在那一邊的報告在沒改到的乙檔多一條 `error` 級結果,新增告警閘 應 擋下並列出乙檔那一條;乙檔那條在改動前就有時 應 不算新增;乙檔多的是 `warning` 級時 應 不算新增;乙檔在測試資料夾底下時 應 照樣算;這次只刪一支檔、沒改別的檔時整專案命令 應 照跑而且乙檔因此多出的 `error` 應 擋下;推送判定在有沒檢查到的檔或新增抑制時,判定結果的 `events` 應 各多一筆;這次只改了測試路徑底下的檔時整專案命令 應 照跑而且那支檔多出的 `error` 應 擋下;不掃的檔改了名、舊的 `error` 還在時 應 不算新增,改名後才多出的 `error` 應 擋下 [test:t_cs_gate_project_cross_file_errors]
+ - [S14] [scope:2] 當現在那一邊的報告多一條沒有檔案位置的 `error` 級結果,新增告警閘 應 擋下並列出那一條;那一條改動前就有(訊息只差在取出樹的路徑)時 應 不算新增;沒有位置的 `warning` 級結果 應 不收;檔案命令的解析 應 照舊不收沒有位置的結果;整專案宣告檔的鍵不是小寫、不帶點的副檔名時 `lint-check` 應 列一個問題 [test:t_cs_gate_project_locless_errors]
+ - [S15] [scope:2] 當現在那一邊的報告多一條 `error` 級結果而改動前的報告裡沒有同一條,新增告警閘 應 擋下並列出那一條,不論它落在別的副檔名的檔、涵蓋清單沒列到的檔、這次才新增又不掃的檔,也不論起點是空樹或改動前那邊沒有任何報告;兩邊都有同一條(訊息只差在取出樹的路徑)時 應 不算新增;只把一支該副檔名的檔改名成別的副檔名時整專案命令 應 照跑;整專案宣告檔讀不了而這次只刪檔或只改測試檔時判定 應 記一筆環境類而不是「沒有要掃的檔」;新增清單印出的檔名、規則代號、訊息 應 先把控制字元換成看得見的寫法;暫存資料夾路徑含空白時整專案命令 應 照樣拿得到報告資料夾 [test:t_cs_gate_project_error_unified]
++- [S16] [scope:6] 當建置工具回報一條編譯器報告裡沒有的錯誤(建置前的自訂步驟、外部命令、SDK 的步驟),轉接指令 應 把它合成進報告資料夾的 `lumos-build-errors.sarif`,來源檔在專案樹裡的 應 帶檔案位置、其餘 應 收成沒有位置的錯誤;編譯器報告裡已經有同代號、同檔、同行的 `error` 時 應 不重複;建置離開碼不是 0 而哪裡都沒有 `error` 時 應 補一條 `LUMOS-BUILD-FAILED`;這次沒有寫出任何編譯器報告時 應 回 2,而建置工具有回報錯誤或離開碼不是 0 時合成檔 應 照寫並另交一份空的涵蓋清單;上次留下的舊報告、舊紀錄檔、舊合成檔 應 不算這次的;合成檔寫不進去時 應 回 2;接上新增告警閘後,現在那一版才有的建置錯誤 應 擋下(一份編譯器報告都沒有時也一樣)、兩邊都有的 應 不算新增,兩邊都沒有編譯器報告時改到的檔 應 列成沒檢查到而不是乾淨 [test:t_cs_gate_dotnet_build_errors]
+ - [S11] [scope:10] 當這次提交合併,csharp-idioms 慣例文件、linter 目錄、代碼審與推送手冊 應 提到整專案宣告檔,csharp-idioms 應 不再教人在 `.lumos/lint.json` 宣告 `-p:ErrorLog` [manual:推送前跑六個 grep(第六個:docs/command-reference.md 含 lint-project.json,改動前 0 筆);前五個:skills/csharp-idioms/SKILL.md 含 lint-project.json、linter精選目錄 含 lint-project.json、代碼審與推送手冊含 uncovered、skills/lumos-code-loop/SKILL.md 含「沒被報告涵蓋」,四者改動前都是 0 筆;skills/csharp-idioms/SKILL.md 的 dotnet build -p:ErrorLog 從 1 筆變 0 筆;另跑 -k t_command_index_complete 是綠的]
+ - [S12] [scope:2,3,6] 當 LandmarkMember 複本加上 C# 範本宣告、分支在共用專案加一條沒用到變數的告警,`lint-new --diff` 應 擋下並列出那一條,而主線上既有的告警 應 不列 [manual:在 --shared 複本上真跑 dotnet,結果寫成驗證紀錄連回這篇]
+ 
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+ | S1 | 整專案宣告檔 `{"cs": ["build -o {LINT_SARIF_DIR}"]}` | 問題 0 個 | 本計劃範圍 1 |
+ | S1 | `{"cs": ["build {LINT_FILES} -o {LINT_SARIF_DIR}"]}` | 問題 1 個,`stack` 是 `project:cs` | 本計劃範圍 1 |
+ | S1 | `{"cs": ["build -o '{LINT_SARIF_DIR}'"]}` | 問題 1 個 | 設計審 r1 邊界席 Finding 3 |
+@@ -317,20 +325,32 @@ REVISIT:[when-status:Projects/CSharp後端平移總路線_計劃=done][by:2027-0
+ | S15 | 同上,但兩邊都有那一條 | 新增 0 條;狀態 clean | 同上 |
+ | S15 | 起點是空樹;現在那一邊的報告有一條沒有位置的 `error`、或不掃的測試檔上的 `error`、或 `.cshtml` 上的 `error`,各一次 | 三次都擋下並列出那一條;假建置工具只在現在那一邊執行 1 次 | 代碼審 r2 邊界席 b1 |
+ | S15 | 改動前那一邊沒有任何報告、現在那一邊有涵蓋清單;現在那一邊多一條沒有位置的 `error`、或沒改的檔上的 `error` | 擋下;新增 1 條 | 代碼審 r2 邊界席 b1 |
+ | S15 | 改動前那一邊沒有任何報告、現在那一邊也沒有涵蓋清單 | 新增 0 條;狀態不是 clean;有一筆整專案的環境類 | 本計劃範圍 2(整條命令比不出來) |
+ | S15 | 這次新增 `tests/Lib.Tests/NewTests.cs`(不掃),現在那一邊在它上面有一條 `error` | 擋下;新增 1 條 | 代碼審 r2 統一規則 |
+ | S15 | 兩邊在 `.cshtml` 上都有同一條 `error`,訊息含各自取出樹的絕對路徑 | 新增 0 條;狀態 clean | 代碼審 r2 修補(訊息去路徑不分有沒有位置) |
+ | S15 | 範圍只把 `Lib/Old.cs` 改名成 `Lib/Old.txt`(內容不變);現在那一邊在 `Lib/Bar.cs` 多一條 `error` | 假建置工具兩邊各執行 1 次;擋下;新增 1 條 | 代碼審 r2 正確性席 c1 |
+ | S15 | `.lumos/lint-project.json` 內容是 `{oops`;範圍只刪 `Lib/Bar.cs`、或只改 `tests/Lib.Tests/BarTests.cs` | 狀態不是 no-files、沒有擋下;環境類紀錄恰一筆且帶 `project` 欄位 | 代碼審 r2 邊界席 b2 |
+ | S15 | 新增清單的一條結果,檔名、規則代號、訊息各自含 ESC 字元 | 文字輸出與擋下訊息那一行不含 ESC、含 `\u001b` | 代碼審 r2 資安席 s2、邊界席 b3 |
+ | S15 | 暫存資料夾名字含空白;範圍在一支檔加一條 CS0219 | 擋下;新增 1 條;沒有殘留 | 代碼審 r2 通才席 g1 |
++| S16 | 假 `dotnet`:離開碼 1、編譯器報告是空的、紀錄檔一行 `   3:6><樹>/B/B.csproj(2,51): error : prebuild failed`(檔頭 BOM) | 回 0;合成報告 1 條:代號 `MSBUILD`、檔 `B/B.csproj`、行 2、訊息 `prebuild failed`;假 `dotnet` 收到 `-flp9:LogFile=<資料夾>/lumos-build-errors.log;ErrorsOnly;Encoding=UTF-8` | 代碼審 r3 邊界席 b1(.NET 9 重現);本機 .NET 9 實測的紀錄檔格式 |
++| S16 | 紀錄檔一行 `<樹>/A/C.cs(1,56): error CS0029: … [<樹>/A/A.csproj]`;編譯器報告裡有同代號、同檔、同行的 `error` / 只有 `warning` 級的同一條 / 行號、檔、代號不同的另一條 | 不寫合成檔 / 合成 1 條 / 合成 1 條(訊息不含結尾的專案檔) | 本計劃範圍 6(去重只跟 `error` 級比:寧可重複,不讓失敗的建置只剩警告) |
++| S16 | 紀錄檔 `MSBUILD : error MSB1011: …` 與 `CSC : error CS5001: … [<樹>/A/A.csproj]`;另一次來源檔是 SDK 的 targets(在樹外) | 都收成沒有位置的錯誤;訊息分別是 `MSBUILD: …`、`[A/A.csproj] CSC: …`、`[B/B.csproj] Microsoft.Common.CurrentVersion.targets: …` | 本計劃範圍 6(樹外的路徑兩邊對不齊) |
++| S16 | 離開碼 1、紀錄檔是空的或沒寫;編譯器報告沒有 `error` / 有一條 `error` / 只有 `warning` | 補 1 條 `LUMOS-BUILD-FAILED` / 不補 / 補 1 條 | 代碼審 r3 邊界席 b1 的建議(建置失敗不能判乾淨) |
++| S16 | 同一條錯誤在紀錄檔出現三次;一行看不懂格式但含 `Error` 字樣、一行不含 | 合成 1 條;看不懂的那行收成 `LUMOS-BUILD-ERROR`、不含的不收 | 本計劃範圍 6 |
++| S16 | 這次沒寫任何編譯器報告、紀錄檔有一條建置錯誤 | 回 2、標準錯誤有「擋下:」;合成檔有那一條;另有一份空的 `lumos-build-errors.covered` | 2026-12-05 在 LandmarkMember 複本重現:底層專案編譯前失敗時整個方案沒有報告、被歸成環境問題 |
++| S16 | 資料夾裡只有上次留下的舊報告(裡面有 `error`)、這次沒寫報告、離開碼 1;另一次離開碼 0、沒有報告也沒有錯誤紀錄;另一次合成檔的檔名被資料夾佔住 | 回 2、合成檔是通用那一條 / 回 2、資料夾裡沒有任何報告 / 回 2、標準錯誤有「擋下:」 | 代碼審 r3 資源席 r2;本計劃範圍 6 |
++| S16 | 這次有編譯器報告、資料夾裡有上次留下的空涵蓋清單 | 回 0;那份空清單被清掉 | 本計劃範圍 6(不然有編到的檔會被說成沒檢查到) |
++| S16 | 紀錄檔兩行:`LINK : fatal error LNK1104: …`、`CSC : command line error CS2001: …` | 代號分別是 `LNK1104`、`CS2001`,不落到 `LUMOS-BUILD-ERROR` | MSBuild 訊息格式(error 前面可以有子類別字樣) |
++| S16 | 資料夾裡有上次留下的合成檔與紀錄檔,這次建置成功 | 回 0;沒有合成檔 | 代碼審 r3 資源席 r2(舊檔不算這次的) |
++| S16 | 暫存版本庫宣告 `{LUMOS} dotnet-sarif …`、PATH 上是假 `dotnet`:只有現在那一版建置前失敗 / 兩邊都失敗 / 現在那一版離開碼 1 而沒有任何錯誤紀錄 | 擋下、新增 1 條落在 `B/B.csproj` / 新增 0 條、狀態 clean / 擋下、新增的是 `LUMOS-BUILD-FAILED` | 代碼審 r3 邊界席 b1 |
++| S16 | 同上,但現在那一版一份編譯器報告都沒有、紀錄檔有那條建置錯誤;另一次兩邊都沒有編譯器報告、錯誤相同 | 擋下、新增 1 條落在 `B/B.csproj` / 新增 0 條、狀態不是 clean、`uncovered` 列出改到的那支檔 | 2026-12-05 LandmarkMember 複本實測;本計劃範圍 6 |
+ | S13 | 一次判定同時有 2 支沒檢查到的檔與 1 條新增抑制 | `events` 含 `("uncovered", "2 支")` 與 `("suppressed-new", "1 條")` | 設計審 r2 整合席 Finding 6 |
+ | S11 | 合併後跑四個 grep | 前三個至少 1 筆、第四個 0 筆 | 本計劃範圍 10;設計審 r1 整合席 F7 |
+ | S12 | LandmarkMember 複本、加 C# 範本宣告;分支在共用專案的一支檔加 `int unusedProbe;` | `lint-new --diff` 退出碼 1,列出 CS0168 與那支檔;主線既有的告警一條都不列 | 實測 2026-12-05:原宣告下同樣改動回沒檢查到或乾淨 |
+ 
+ ## 回退
+ 
+ 還原這次提交。整專案宣告檔對舊版工具是不認得的檔,整支忽略——不報格式問題、不在工作目錄亂跑、推送前健檢不受影響。**還原等於 C# 告警回到這一層之前的狀態:沒有進閘**(舊做法在 `.lumos/lint.json` 寫 `dotnet build` 本來就不是不跑、就是只編到一個專案,把那一行補回去並不會恢復檢查),而且舊版不會出任何訊息。所以還原當下要做兩步:①通知有整專案宣告的消費專案「C# 告警暫時沒有進閘」;②被強殺留下的殘骸舊版不會清,手動刪系統暫存資料夾裡 `lumos-lintproj-` 開頭的資料夾,並在有跑過的版本庫各跑一次 `git worktree prune`(還有殘留登記的,對那一筆跑 `git worktree remove -f -f <路徑>`)。不用宣告就生效的只有併發型樣與幾處文字,隨同一個提交還原。放行紀錄與治理帳的格式這一層沒改(只多兩種事件名,舊版讀帳不看種類名單),新舊版互讀無礙。後面幾層若已建在這一層的函式上(`_lint_sarif_claims`、整專案宣告檔),要先還原後面那幾層再還原這一層。測試總檔是錨點檔,實作與還原都要 `lumos anchor approve`。
+ 
+ ## 審計修正紀錄
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+index 2d0ce964a..e47afe57b 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
++++ b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+@@ -114,21 +114,21 @@ summary: |-
+   WHY:合併提交認合進來那一側時,推送範圍起點是空樹或全零(遠端還沒有這個分支)而目標是兩個母的合併提交,不認的原因接一句為什麼與 --carry --branch <原分支> 的做法;_merge_side_start 回傳不改,不是合併提交照舊不講 [出處:Projects/代碼審收尾順序_計劃 範圍 7] [因:2026-12-03 實驗 T26:main 首推時合併側不適用卻沒講,人看不出要帶原分支的表態] [test:t_merge_side_first_push_says_why]
+   WHY:合約候選(還沒標成合約行,代碼審驗兌現後照 guard scaffold、bind、audit 再升):code-loop check 與 code-loop blind-judge --template 不帶範圍時共用 _codeloop_default_range;本機的遠端舊值不讀上游設定 [出處:governance/review-reports/design-代碼審收尾順序/contract-candidates.md 第 2、3 條] [因:分家就出現 check 要盲判票、樣板算不出範圍的死鎖;讀上游會在最常見的從 origin/main 開分支形狀算錯起點] [test:t_blind_judge_default_range_matches_check] [test:t_codeloop_check_local_range_matches_push]
+   WHY:lint-new --diff 沒宣告檢查工具(狀態 no-config)退出碼照舊 0,但多印一句「退出碼 0 在這裡是刻意不查、沒有任何類別被機器檢查,派審時要在派工詞寫明」;代碼審手冊步驟 1 同步寫明沒宣告時比照 rc3 在派工詞寫明、不套用「類別席位不報」 [出處:[[Issues/沒宣告檢查工具時新增告警閘回成功碼]]] [因:rc0 跟檢查過且乾淨同一碼,編排者照手冊 rc0 才派差點沒在派工詞寫明沒有類別被機器檢查] [不選:沒宣告改回非零退出碼(沒宣告=刻意不查是寫完當下自動檢查計劃的既有決定,改了會讓沒接 linter 的消費專案推送行為變)] [test:t_lint_new_no_config_says_nothing_machine_checked,t_code_loop_skill_says_how_to_handle_no_config]
+   WHY:code-loop check 收選填 --push-old <遠端舊值>,只給合併提交認合進來那一側比「第一個母=推送前的現況」用;推送前掛鉤在 lumos 認得這個旗標、遠端舊值不是全零而且本機找得到時才傳,其他會擋的步驟照舊用 push-range 的範圍 [出處:governance/review-reports/code-代碼審收尾順序/r2-intake.md G5] [因:範圍起點改問 push-range 後,合過主線的一般增量推送起點是主線分岔點,git-flow 推 develop 時合併側被誤擋(代碼審 r2 正確性實跑)] [不選:從遠端追蹤 ref 猜推送前的現況(可能沒 fetch)] [test:t_codeloop_check_push_old_merge_side] [test:t_prepush_incremental_range_unchanged]
+   WHY:推送判定的沒看提醒(last_unseen)算在判定函式的單一收尾、三格共用「本分支自己的改動」一個範圍與 20 秒截止時間,例外只記文字不寫帳 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]] 設計審 r2] [因:放行早退有五條路,算在中途會漏印,重現回靜默放行;其中沒有本分支自己的改動的不算] [不選:三道各算各的範圍(判定函式拿不到遠端名、git 呼叫疊加逾時)] [test:t_honest_code_loop_ok_names_unseen]
+   PITFALL:_CodeloopKg 這類常駐類別的方法裡直接寫到推送判定的函式名,公開精簡版就把推送判定整串收進去(精簡版多一萬行、t_slim_gen 報 _fin、_norm 懸空) [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]] 推送前全套] [根因:slim-gen 把每個類別的內容都當起點保留,類別方法引用到的函式一路展開] [修法:類別方法只收呼叫端組好的可呼叫物,函式名留在判定函式裡] [test:t_slim_gen]
+   PITFALL:測試要走「在主線上、沒有本分支自己的改動」的放行早退時,遠端還沒有 main 會改從空樹算而不走早退 [出處:2026-12-05 合併 C# 誠實層與代碼審收尾順序後 t_honest_unseen_step_edges 紅] [根因:本機不帶範圍改問推送範圍起點,遠端沒有主線時起點是空樹] [修法:測試先加遠端並把 refs/remotes/origin/main 指到 HEAD] [test:t_honest_unseen_step_edges]
+   PITFALL:拿 code-loop check 輸出比對事先錄好 golden 的測試,golden 若在「主線上、沒有遠端」錄成早退,本機改問推送範圍起點後輸出不同 [出處:2026-12-05 PR 258 CI 第 13–14 份紅] [根因:合成 repo 沒有遠端主線,起點變空樹] [修法:合成 repo 加遠端並把 refs/remotes/origin/main 指到 HEAD] [test:t_secev_s01_no_registration_unchanged]
+   WHY:新增告警那道的輸出多兩欄:uncovered(改到但沒被整專案報告涵蓋的檔,算沒檢查到、回 3)與 suppressed_new(這次新增的已抑制告警,只提醒) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:沒涵蓋不是乾淨,要讓推送判定與擋下訊息講得出是哪幾支檔] [test:t_cs_gate_project_coverage]
+   WHY:風險掃描的併發型樣改窄:threading 只認帶點的模組用法、global 後面接 using 不算 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:C# 的 System.Threading 命名空間與 global using 每支檔都有,原型樣讓 C# 改動一律被判成碰併發] [test:t_cs_gate_threading_pattern]
+-  WHY:誠實層「這次改動有哪些檔沒被看」那一格把整專案宣告算成有宣告(宣告檔讀不了也算) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:不算的話接好整專案宣告的 C# 專案每次推送都被說成沒檢查] [test:t_cs_gate_unseen_counts_project_decl]
++  WHY:誠實層「這次改動有哪些檔沒被看」那一格把整專案宣告算成有宣告(宣告檔讀不了時不算,那些檔照舊列成沒看) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:不算的話接好整專案宣告的 C# 專案每次推送都被說成沒檢查] [test:t_cs_gate_unseen_counts_project_decl]
+ decisions:
+   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
+     id: d1
+     context: 效能/併發主戰場在業務專案、治理面在 loop,擇一都缺半;純 prompt 違反 mechanical-not-motivational;全分支跑 code-loop 日常太貴
+     why_chosen: 每軸都選機械可驗+分級控總量;bug canary 驗審查層醒著、mutation 驗測試層守著,兩者正交
+     decided: 2026-07-04
+     valid: true
+   - content: 代碼 canary 用三道防污染(真代碼永不含+低耦合植入+溯源排除),不採純 mutation
+     id: d2
+     context: 使用者質疑代碼 canary 污染風險比 spec 嚴重(假 hunk 改變語意、reviewer 推導衍生幻影 findings)
+diff --git a/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md b/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
+index 6b872a2a5..7539eb4dc 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
++++ b/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
+@@ -30,25 +30,26 @@ summary: |-
+   DEP:[[lumos-refcheck]]
+   TEST:12+ 案 test_lumos.py(t_lint_aligned/t_lint_config/t_lint_sarif/t_lint_sarif_malformed_run/t_lint_sarif_relative_uri/t_pitfalls_lint_integration);全套件 412 passed
+   VERIFY:[[Verification/2026-07-04_pitfalls-lint-adapter]]
+   DECISION:[2026-07-04]吃社群 linter(SARIF 整合)不自建規則庫(valid);[2026-07-04]無宣告 regex-only byte-for-byte 不變(valid)
+   WHY:宣告多一種逗號佔位符 {LINT_FILES_CSV}(檔名逗號串成一個值、整串 shlex.quote,給了命令執行目錄就換成相對路徑),跟舊 {LINT_FILES} 由同一支替換函式一次掃完;辨認兩種佔位符全走 _lint_gate_covers;執行入口接住開程序時的參數太長、回沒跑 [出處:2026-11-06 [[Projects/Android的detekt推送前真的擋_計劃]] 範圍 1、3] [因:detekt 的 --input 只收逗號分隔,空白串兩支以上檔就拒跑,閘當環境問題放行,detekt 推送前從沒擋過;參數太長原本是例外,漏到閘外層變整道例外放行] [不選:替換函式依工具名自動改串法(一條命令可能串兩個工具,猜錯壞另一個)] [test:t_lint_files_csv_substitution] [test:t_lint_files_csv_recognized_everywhere] [test:t_lint_files_substitution_has_one_implementation]
+   WHY:要整個專案一起編的檢查工具(dotnet 這類)另寫在 .lumos/lint-project.json,閘把改動前與現在兩版各整棵取出來各跑一次、只比改到的檔 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:檔案命令的快照只有改動檔,編譯起不來;改快照形狀會動到所有既有棧] [不選:把整棵樹放進快照(成本落在每個棧)、只跑現在這一版(分不出新舊告警)] [代價:每次推送多兩次完整建置;規則設定兩邊各用自己那版,這次調嚴規則時改到的檔裡的既有違規會算成新增] [test:t_cs_gate_project_mode_blocks_new]
+   WHY:整專案命令要另寫一份涵蓋清單(報告資料夾裡的 .covered,一行一支編到的檔),改到的檔不在清單裡就算沒被檢查、不算乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:報告只列有告警的檔,光看報告分不出「編了沒事」跟「根本沒編到」;第 0 層實測宣告只建一個專案時改別的專案照樣回乾淨] [test:t_cs_gate_project_coverage]
+   WHY:整專案宣告檔只要有一處格式問題就整支當讀不了、一條命令都不跑(比計劃寫的逐條跳過嚴) [出處:Projects/CSharp檢查閘真的擋_計劃 實作時裁] [因:只跑格式對的那幾條會讓寫壞的那個副檔名靜默沒檢查,正是這層要止住的事] [代價:一條寫壞會連累同檔其他副檔名都回沒檢查] [test:t_cs_gate_project_decl_validate]
+   WHY:沒被整專案命令掃到的檔上出現新的編譯錯誤也算新增告警(連帶錯誤),而且不限沒改的檔——改到但宣告排除的檔(例如測試專案)上的 error 也比(比計劃寫的寬) [出處:Projects/CSharp檢查閘真的擋_計劃 實作時裁] [因:改甲檔的簽名會讓乙檔編不過,只比改到的檔就漏掉;error 級在兩版之間新增幾乎一定是這次改動造成] [test:t_cs_gate_project_cross_file_errors]
+   WHY:被程式內註記關掉的告警(SARIF 的 suppressions)與 note 級只在整專案命令這條路分出來:新增的已抑制告警只提醒不擋,note 級不算 [出處:Projects/CSharp檢查閘真的擋_計劃;使用者 2026-12-05 裁「只提醒」] [因:dotnet 的報告會把 pragma 關掉的也列出來,當成告警會誤擋,完全不看又讓人用註記繞過閘] [test:t_cs_gate_suppressed_and_levels]
+-  WHY:dotnet 接法由 lumos dotnet-sarif 轉接:它替每個專案指定各自的報告檔並寫涵蓋清單,宣告裡不准自己寫 -p:ErrorLog [出處:Projects/CSharp檢查閘真的擋_計劃] [因:多個專案寫同一個報告檔會互相蓋掉,實測 5 個專案的方案只留最後一個的結果] [test:t_cs_gate_dotnet_sarif_bridge]
++  WHY:dotnet 接法由 lumos dotnet-sarif 轉接:它替每個專案指定各自的報告檔並寫涵蓋清單,宣告裡不要自己寫 -p:ErrorLog(工具不擋;寫了會蓋掉轉接指令替每個專案指定的報告檔) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:多個專案寫同一個報告檔會互相蓋掉,實測 5 個專案的方案只留最後一個的結果] [test:t_cs_gate_dotnet_sarif_bridge]
+   PITFALL:整專案命令跑到一半被 Ctrl-C 或關掉終端,取出的兩棵工作樹與建置子程序要收乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 設計審] [根因:建置工具會留常駐程序,工作樹沒登記移除下次建樹會撞名] [修法:第一個訊號溫和收尾並提示再按一次強制結束,建樹被打斷時補跑移除與 prune] [test:t_cs_gate_project_interrupt_cleanup]
+   PITFALL:編譯器對找不到原始檔、沒有進入點這類錯誤不給檔案位置,整專案命令的解析原本把它整條丟掉,編不過的提交被判成乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第一輪兩席各自用本機 dotnet 9 重現] [根因:解析共用檔案命令那一套,取不到位置就略過;假建置工具每條結果都帶位置,測試沒走到] [修法:整專案路徑把沒有位置的 error 收成專案層級的一條,訊息裡取出樹的路徑先拿掉再比] [test:t_cs_gate_project_locless_errors]
+   PITFALL:整專案命令的連帶編譯錯誤原本逐情況判「比不比得出來」,錯誤落在 .cshtml 這類別的副檔名、起點是空樹、改動前沒有報告時都被丟掉,編不過的提交判成乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第二輪三席各自重現,其中一席用 .NET 9 Razor Pages] [根因:每加一種「不比」的條件就多一種漏掉的情況,上一輪補了沒位置的錯誤、這一輪又從另外三種情況漏] [修法:現在那一版的 error 一律進比對,改動前的報告有同一條才抵掉] [test:t_cs_gate_project_error_unified]
+   WHY:連帶的編譯錯誤不看涵蓋清單、副檔名、起點,證明不了改動前就在的一律算新增 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第二輪] [因:error 級代表現在編不過,判錯的代價從「漏擋」換成「多擋一次、可逐筆放行」] [不選:繼續逐情況列出哪些能比——同一類問題連兩輪被打穿] [代價:上游專案改動前編不過時,修好後下游原有的錯誤會被算成新增] [test:t_cs_gate_project_error_unified]
++  PITFALL:方案裡某個專案在編譯器跑之前就失敗(建置前的自訂步驟報錯、外部命令失敗),只要別的專案有交報告,轉接指令就回成功、閘判乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第三輪邊界席用 .NET 9 重現] [根因:建置工具自己的錯誤不寫進編譯器的報告,而轉接指令只數報告份數、不看建置的離開碼] [修法:另叫建置工具寫一份只記錯誤的紀錄檔,把編譯器報告裡沒有的錯誤合成一份報告;離開碼不是 0 而沒有任何 error 時補一條通用的;只算這次寫出的報告] [test:t_cs_gate_dotnet_build_errors]
+   WHY:整專案命令的觸發看這次所有改到與刪掉的檔,連不掃的測試檔也算 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第一輪] [因:連帶的編譯錯誤連測試路徑都算,只改測試檔卻不跑建置的話,測試專案編不過會被判成沒有要檢查的檔] [不選:只看要掃的檔——省一次建置,但文件說照算的錯誤實際上沒人看] [代價:只改測試檔的推送也要等兩次建置] [test:t_cs_gate_project_cross_file_errors]
+ verified_by:
+   - "[[Verification/2026-07-04_pitfalls-lint-adapter]]"
+   - "[[Verification/2026-07-05_csharp-landmark-verify]]"
+   - "[[Verification/2026-09-13_社群規則庫可行性實測]]"
+   - "[[Verification/2026-12-05_CSharp檢查閘實機驗收]]"
+ about_code:
+   - scripts/lumos
+ ---
+ # pitfalls-lint-adapter
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-05_CSharp檢查閘實機驗收.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-05_CSharp檢查閘實機驗收.md
+index 8a0f3d43e..b0cbbd891 100644
+--- a/docs/lumos-toolchain-knowledge/Verification/2026-12-05_CSharp檢查閘實機驗收.md
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-05_CSharp檢查閘實機驗收.md
+@@ -1,42 +1,47 @@
+ ---
+ type: verification
+ status: pass
+ date: 2026-12-05
+-valid_under: LandmarkMember 開發主線 0f728d9d 的共用物件複本、.NET 9.0.117、五個專案的方案;工具是工具鏈分支 csharp-l1-2026-12 代碼審第二輪修補後的 scripts/lumos(內容的 sha256 開頭 236bf0d8f639c3ab)
++valid_under: LandmarkMember 開發主線 0f728d9d 的共用物件複本、.NET 9.0.117、五個專案的方案;工具是工具鏈分支 csharp-l1-2026-12 代碼審第三輪修補後的 scripts/lumos(內容的 sha256 開頭 38ea3bb8d4bbd0c5)
+ revalidate_when: dotnet 或 MSBuild 大版本更新、轉接指令的注入檔改寫、或整專案命令的比對邏輯改動
+ tags:
+   - type/verification
+   - status/pass
+   - scope/stack-knowledge
+ plan_refs:
+   - "[[Projects/CSharp檢查閘真的擋_計劃]]"
+ ---
+ # 2026-12-05_CSharp檢查閘實機驗收
+ 
+ ## 結果
+ 
+-驗的是 [[Projects/CSharp檢查閘真的擋_計劃]] 的 S12:在真的 C# 專案上、真跑 dotnet,新增告警閘擋得下新加的告警、不把舊告警算進去。四次都跑 `lumos lint-new --diff <基準>..<分支>`,宣告是 csharp-idioms〈檢查閘接法〉的範本(方案檔換成 `LandmarkMember.sln`)。
++驗的是 [[Projects/CSharp檢查閘真的擋_計劃]] 的 S12:在真的 C# 專案上、真跑 dotnet,新增告警閘擋得下新加的告警、不把舊告警算進去。五次都跑 `lumos lint-new --diff <基準>..<分支>`,宣告是 csharp-idioms〈檢查閘接法〉的範本(方案檔換成 `LandmarkMember.sln`)。
+ 
+ | 分支做了什麼 | 預期 | 實際 |
+ |---|---|---|
+ | 在共用專案的姓名遮蔽工具裡加一個沒用到的區域變數 | 擋下、只列那一條 | 擋下(結束碼 1),只列一條 CS0168,行號與檔名都對;整次約 29 秒(兩版各建置一次) |
+ | 在伺服器專案的啟動檔尾端加一行註解 | 乾淨 | 乾淨(結束碼 0),沒檢查到的檔 0 支、新增的已抑制告警 0 條 |
+ | 在一支本來就有 10 條舊告警的控制器檔開頭加一行註解(舊告警行號全部下移一行) | 乾淨,舊告警不算新增 | 乾淨(結束碼 0) |
+ | 把共用專案姓名遮蔽工具的一個公開方法改名(只改這一支檔),另外兩個專案裡呼叫它的檔因此編不過 | 擋下,列出沒改的檔上的編譯錯誤 | 擋下(結束碼 1),列出 9 條 CS0117,分在收銀專案與伺服器專案的 6 支沒改的檔;約 30 秒 |
++| 在共用專案(其他專案都依賴它)的專案檔加一個會失敗的建置前步驟(執行 `exit 7`),另在一支檔尾端加註解 | 擋下,列出那條建置錯誤 | 擋下(結束碼 1),列出共用專案檔上的一條 MSB3073;改到的那支檔另列成「沒檢查」(整個方案這次沒有任何專案編得到) |
+ 
+-背景數字:這個方案在基準版本上本來就有 41 條沒被抑制的 warning 或 error(用轉接指令單獨跑一次、數報告得出),四次都沒有任何一條被列成新增。
++背景數字:這個方案在基準版本上本來就有 41 條沒被抑制的 warning 或 error(用轉接指令單獨跑一次、數報告得出),五次都沒有任何一條被列成新增。
+ 
+-重驗紀錄:前三次最早在代碼審第一輪修補前跑過;第一輪、第二輪修補改了比對邏輯(重驗條件成立),2026-12-05 在第二輪修補後的工具上四次全部重跑,前三次結果不變,第四次是這次新加的。
++重驗紀錄(第三輪):轉接指令在第三輪修補改寫(多讀建置工具的錯誤清單與離開碼;重驗條件成立),2026-12-05 在第三輪修補後的工具上前四次全部重跑、結果不變,第五次是這次新加的。第五次在修補做到一半時第一次跑的結果是「沒檢查到」(整個方案沒有編譯器報告、被歸成環境問題),當輪補修後才是上表的結果。另外,第二列(啟動檔加註解)這一輪第一次跑時回「改動前那一版有一份報告解析不了」(結束碼 3,沒檢查到),當時機器同時在跑別的測試;緊接著重跑就正常。原因沒查出來。
++
++重驗紀錄(第二輪):前三次最早在代碼審第一輪修補前跑過;第一輪、第二輪修補改了比對邏輯(重驗條件成立),2026-12-05 在第二輪修補後的工具上四次全部重跑,前三次結果不變,第四次是這次新加的。
+ 
+ ## 怎麼驗的
+ 
+-場地是 LandmarkMember 的 `git clone --shared` 暫存複本(原 repo 有別人沒提交的改動,沒有在裡面動任何東西)。在複本上從開發主線開基準分支、提交整專案宣告檔,再各開一個分支做上表的改動;用工具鏈工作樹裡那支 lumos 跑。四次的輸出摘要(前十幾行與結束碼)留在對話暫存區,沒有進卷證。
++場地是 LandmarkMember 的 `git clone --shared` 暫存複本(原 repo 有別人沒提交的改動,沒有在裡面動任何東西)。在複本上從開發主線開基準分支、提交整專案宣告檔,再各開一個分支做上表的改動;用工具鏈工作樹裡那支 lumos 跑。五次的輸出摘要(前十幾行與結束碼)留在對話暫存區,沒有進卷證。
+ 
+ ## 天花板
+ 
++- 那次「有一份報告解析不了」只出現一次、沒有重現,不知道是機器忙時編譯器把報告寫到一半、還是別的原因;閘的反應是說沒檢查到(不會當成乾淨)。
++- 建置工具自己的錯誤只驗了「外部命令失敗」一種(小方案另驗了自訂步驟直接報錯);還原套件失敗、SDK 步驟報錯在真 dotnet 上沒驗。
+ - 只驗了一個專案、一種告警(編譯器的 CS0168)。分析器套件的規則、多目標框架的專案、方案篩選檔都沒驗。
+ - 連帶的編譯錯誤只驗了「改名公開方法」這一種;錯誤落在 Razor 頁面(這個專案沒有 `.cshtml`、`.razor`)、沒有檔案位置的錯誤、起點是空樹,在真 dotnet 上都沒驗(Razor 那一種由代碼審第二輪資安席另外用 .NET 9 的小專案重現過)。
+ - 沒驗已抑制告警、沒被涵蓋的檔在真 dotnet 上的行為;這兩項只有假建置工具的測試在守。
+ - 專案內附的工具是舊版,推送掛鉤讀的是那一份;這次是直接叫新版工具跑,不代表那個專案的推送現在就會被這道閘擋。
+ 
+ REVISIT:2027-01-15 第 2 層接上分析器規則包之後,用一條分析器規則(不是編譯器告警)在真專案上重驗一次
+diff --git a/scripts/lumos b/scripts/lumos
+index 59c96c3b6..2af7984e2 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -70306,40 +70306,46 @@ def _pitfalls_pushed_mainline(repo_root, diff_range, pushed_ref):
+     """推送前掛鉤判「這次推的是不是主線」(Projects/推送只跑受影響測試_計劃 做法 1):true=照全套。
+     不是 refs/heads/ 底下(標籤、空字串)→ true(跟 _note_reread_push_old 對標籤回「不算推主線」方向相反,這裡刻意保守);
+     分支短名在 _note_reread_mainline_names 的集合裡(永遠含 main、master,再加主線候選指到的分支名,不看遠端名)→ true;其他 → false。"""
+     if not (pushed_ref or "").startswith("refs/heads/") or pushed_ref == "refs/heads/":
+         return True
+     _a, tip = _diff_range_ends(repo_root, diff_range)
+     names = _note_reread_mainline_names(repo_root, tip or "HEAD", deadline=time.monotonic() + 10)
+     return pushed_ref[len("refs/heads/"):] in names
+ 
+ 
++def _pitfall_diff_print_claims(claims):
++    """風險掃描文字輸出的逐條行。檔名是被審分支可控的、告警訊息來自檢查工具的報告:整行在印的那一刻消毒
++    (跟新增告警閘的清單同一支 _lint_show;原本只跳脫檔名,訊息原樣印——2026-12-05 代碼審 r3 兩席點到)。"""
++    for c in claims:
++        src = c.get("source", "")
++        if src.startswith("lint:"):
++            print(_lint_show(f"  {c['file']}:{c['line']} [{src}] {c.get('message', '')}"))
++        else:
++            print(_lint_show(f"  {c['file']}:{c['line']} [{c.get('class', '')}] {c.get('question', '')}"))
++
++
+ def _pitfall_diff_mode(diff_range, repo_root, as_json, no_lint=False, pushed_ref=None):
+     """掃 git diff <range> 新增行找代碼形態風險位置。過濾繼承 Check H 全套;line 由 @@ 標頭推導。
+     rc 恆 0(提示器非閘)。class 用形態類軸(併發/效能/資源)。
+     no_lint=True:只跑快的 regex 層、不跑專案宣告的 lint 指令(給 pre-push advisory 用,免每次 push 跑慢 linter)。"""
+     data = _pitfall_diff_collect(diff_range, repo_root, no_lint)
+     if data is None:
+         return 2
+     if pushed_ref is not None:
+         data["pushed_mainline"] = _pitfalls_pushed_mainline(repo_root, diff_range, pushed_ref)
+     if as_json:
+         # ★行與段分隔字元(U+2028/2029 等)無損跳脫★(代碼審 code-架構對齊可宣告目標架構 r2):檔名是被審分支可控的,
+         # 原樣輸出時 code-loop check 與 pre-push 用 splitlines 找 JSON 那一行會被切壞、走 fail-open 放行
+         print(_json_text_escaped(data, indent=None))
+     else:
+-        for c in data["claims"]:
+-            src = c.get("source", "")
+-            if src.startswith("lint:"):   # 檔名被審分支可控,人讀輸出一律跳脫(r4 COR4-4)
+-                print(f"  {_kill_esc(c['file'])}:{c['line']} [{src}] {c.get('message','')}")
+-            else:
+-                print(f"  {_kill_esc(c['file'])}:{c['line']} [{c.get('class','')}] {c.get('question','')}")
++        _pitfall_diff_print_claims(data["claims"])
+         for stk, qs in data.get("stack_questions", {}).items():
+             print(f"  [{stk} 效能檢核]")
+             for q in qs:
+                 print(f"    - {q}")
+         _kt_sit_print_segments(data.get("situation_segments"))
+         _sqc = _stack_questions_config(repo_root)["mode"] if data.get("situation_segments") else "off"
+         if _sqc == "all" or (_sqc == "high-only" and data.get("tier") == "high"):
+             # 盲判在推送前表態那一道裡核、跟 tier 無關(只受 stack_questions.gate 管),所以這裡就講(計劃範圍 6)
+             print(f"  [kt 情境段] {_kt_bj_howto()}")
+         arch = data.get("arch_alignment") or {}
+@@ -70560,63 +70566,207 @@ _DOTNET_SARIF_TARGETS = """<Project>
+   </PropertyGroup>
+   <Target Name="LumosCovered" BeforeTargets="CoreCompile" Condition="'$(LumosSarifDir)' != ''">
+     <WriteLinesToFile File="$(_LumosStem).covered" Lines="@(Compile->'%(FullPath)')" Overwrite="true" Encoding="UTF-8" />
+   </Target>
+ </Project>
+ """
+ _DOTNET_SARIF_TARGETS_NAME = "lumos-sarif.targets"
+ _DOTNET_SARIF_BAD_CHARS = (",", ";", "%")
+ 
+ 
++# 建置工具自己的錯誤(MSBuild 層:建置前的自訂步驟丟 <Error>、Exec 的外部命令失敗、SDK 的 targets 報錯)不經過編譯器,
++# 不會寫進編譯器的報告(ErrorLog)。轉接指令另外叫 MSBuild 的檔案紀錄器寫一份「只記錯誤」的紀錄檔(官方命令列參考的
++# -fileLoggerParameters:LogFile=…;ErrorsOnly),把編譯器報告裡沒有的錯誤合成一份報告交給閘(2026-12-05 代碼審 r3 邊界席用 .NET 9 重現:
++# 方案裡一個專案在編譯前失敗、別的專案有報告時,整條被判乾淨)。用第 9 號紀錄器,不佔使用者自己可能在額外參數裡用的 -flp。
++_DOTNET_BUILD_LOG_NAME = "lumos-build-errors.log"
++_DOTNET_BUILD_SARIF_NAME = "lumos-build-errors.sarif"
++_DOTNET_BUILD_COVERED_NAME = "lumos-build-errors.covered"   # 這次一份編譯器報告都沒有時,跟合成報告同名的空涵蓋清單(=什麼檔都沒看到)
++_DOTNET_BUILD_FAILED_MSG = "建置失敗(離開碼不是零),但編譯器報告與建置錯誤清單裡都沒有 error"
++# MSBuild 的標準訊息格式「來源(行,欄): [子類別] error [代號]: 訊息 [專案檔]」(子類別可以是好幾個詞:fatal、command line);多節點建置時行首多一段「節點:專案>」
++_DOTNET_BUILD_LINE_RE = re.compile(r"^(?:\d+(?::\d+)?>)?(?P<origin>.*?)\s*:\s*(?:[A-Za-z][\w ]*\s)?error\s*(?P<code>[A-Za-z_][\w.]*)?\s*:\s*(?P<msg>.*)$")
++_DOTNET_BUILD_ORIGIN_RE = re.compile(r"^(?P<file>.*?)(?:\((?P<line>\d+)(?:[,-]\d+)*\))?$")
++_DOTNET_BUILD_PROJ_RE = re.compile(r"^(?P<text>.*?)(?:\s+\[(?P<proj>[^\[\]]+)\])?$")
++
++
++def _dotnet_build_log_line(ln, cwd):
++    """建置紀錄檔的一行 → {rule, file, rel, line, message} 或 None(空行、看不懂又不含 error 字樣的行)。
++    來源檔在 cwd 底下:帶檔案位置(file 是絕對路徑、rel 是相對 cwd)。來源不是檔案(MSBUILD、CSC)或在 cwd 外面(SDK 的 targets):
++    不帶位置(file、rel 是 None)——樹外的路徑兩邊對不齊;訊息前面補專案檔與來源檔名,同一條錯誤落在不同專案時分得開
++    (專案檔的絕對路徑由閘那邊去掉取出樹的字首)。看不懂格式但含 error 字樣:整行收成一條 LUMOS-BUILD-ERROR(寧可多報)。"""
++    ln = ln.strip()
++    if not ln:
++        return None
++    m = _DOTNET_BUILD_LINE_RE.match(ln)
++    if m is None:
++        return {"rule": "LUMOS-BUILD-ERROR", "file": None, "rel": None, "line": 0, "message": ln} if re.search(r"\berror\b", ln, re.I) else None
++    tail = _DOTNET_BUILD_PROJ_RE.match(m.group("msg"))
++    org = _DOTNET_BUILD_ORIGIN_RE.match(m.group("origin").strip())
++    path, rule = org.group("file"), m.group("code") or "MSBUILD"
++    rel = _lint_rel_to_root(path, cwd, uri=False) if os.path.isabs(path) else None
++    if rel is None or rel.startswith(".."):
++        head = (f"[{tail.group('proj')}] " if tail.group("proj") else "") + (os.path.basename(path) + ": " if path else "")
++        return {"rule": rule, "file": None, "rel": None, "line": 0, "message": head + tail.group("text")}
++    return {"rule": rule, "file": path, "rel": rel, "line": int(org.group("line") or 0), "message": tail.group("text")}
++
++
++def _dotnet_build_log_items(text, cwd):
++    """整份建置紀錄 → 錯誤清單(同一條只留一次:多目標框架、多節點會把同一條印好幾遍)。"""
++    items, seen = [], set()
++    for ln in text.splitlines():
++        it = _dotnet_build_log_line(ln, cwd)
++        key = (it["rule"], it["rel"], it["line"], it["message"]) if it else None
++        if it and key not in seen:
++            seen.add(key)
++            items.append(it)
++    return items
++
++
++def _dotnet_build_sarif_doc(items):
++    """錯誤清單 → 一份 2.1 版報告(全部 error 級;有位置的寫成跳脫過的 file:// 位置,閘讀的時候會解回來)。"""
++    import urllib.parse
++    results = []
++    for it in items:
++        r = {"ruleId": it["rule"], "level": "error", "message": {"text": it["message"]}}
++        if it["file"]:
++            phys = {"artifactLocation": {"uri": "file://" + urllib.parse.quote(it["file"])}}
++            if it["line"]:
++                phys["region"] = {"startLine": it["line"]}
++            r["locations"] = [{"physicalLocation": phys}]
++        results.append(r)
++    return {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "dotnet-build"}}, "results": results}]}
++
++
++def _dotnet_sarif_listing(out_abs):
++    """報告資料夾裡每份 .sarif 的(修改時間, 大小);資料夾讀不了回空。"""
++    got = {}
++    try:
++        names = os.listdir(out_abs)
++    except OSError:
++        return got
++    for name in names:
++        if name.endswith(".sarif"):
++            try:
++                st = os.stat(os.path.join(out_abs, name))
++            except OSError:
++                continue
++            got[name] = (st.st_mtime_ns, st.st_size)
++    return got
++
++
++def _dotnet_sarif_known(out_abs, names, cwd):
++    """這次寫出的編譯器報告裡已經有的 error 級結果 → 身分集合 {(代號, 相對路徑或 None, 行)}。讀不懂的報告略過(閘那邊會記環境類)。
++    ★只收 error 級★:報告裡同一條只記成 warning、建置紀錄卻說它是 error 時,照建置紀錄合成一條 error(寧可重複,不讓失敗的建置只剩警告)。"""
++    import json
++    keys = set()
++    for name in names:
++        try:
++            with open(os.path.join(out_abs, name), encoding="utf-8-sig") as fh:
++                claims = _lint_sarif_claims(json.load(fh), cwd, locless=True)
++        except (OSError, ValueError):
++            claims = None
++        for c in claims or []:
++            if c.get("level") == "error":
++                keys.add((c.get("rule"), None, 0) if c.get("nofile") else (c.get("rule"), c.get("file"), c.get("line")))
++    return keys
++
++
++def _dotnet_build_synth(out_abs, fresh, rc, cwd):
++    """讀建置紀錄檔,把這次的編譯器報告裡沒有的錯誤合成一份報告寫進資料夾 → 寫不進去回 False,其餘 True。
++    建置離開碼不是 0、卻哪裡都沒有 error(紀錄檔沒寫出來、格式整份看不懂)→ 補一條通用的,不讓失敗的建置被當成乾淨。"""
++    import json
++    try:
++        with open(os.path.join(out_abs, _DOTNET_BUILD_LOG_NAME), encoding="utf-8-sig", errors="replace") as fh:
++            text = fh.read()
++    except OSError:
++        text = ""
++    keys = _dotnet_sarif_known(out_abs, fresh, cwd)
++    items = [it for it in _dotnet_build_log_items(text, cwd) if (it["rule"], it["rel"], it["line"]) not in keys]
++    if rc != 0 and not items and not keys:
++        items = [{"rule": "LUMOS-BUILD-FAILED", "file": None, "rel": None, "line": 0, "message": _DOTNET_BUILD_FAILED_MSG}]
++    if not items:
++        return True
++    try:
++        with open(os.path.join(out_abs, _DOTNET_BUILD_SARIF_NAME), "w", encoding="utf-8") as fh:
++            json.dump(_dotnet_build_sarif_doc(items), fh)
++        if not fresh:
++            # 一份編譯器報告都沒有=沒有任何檔被編到。交一份空的涵蓋清單,閘才會把改到的檔列成沒檢查到;
++            # 不交的話,兩邊都編不起來、錯誤又相同(機器沒網路)時差集是空的,會被說成乾淨
++            with open(os.path.join(out_abs, _DOTNET_BUILD_COVERED_NAME), "w", encoding="utf-8"):
++                pass
++    except OSError:
++        return False
++    return True
++
++
++def _dotnet_sarif_prepare(out_abs):
++    """建資料夾、寫注入檔、清掉上次留下的建置紀錄、合成報告與它的空涵蓋清單(只刪這三個固定檔名)→ 注入檔路徑;做不到印「擋下:」回 None。"""
++    targets = os.path.join(out_abs, _DOTNET_SARIF_TARGETS_NAME)
++    try:
++        os.makedirs(out_abs, exist_ok=True)
++        with open(targets, "w", encoding="utf-8") as fh:
++            fh.write(_DOTNET_SARIF_TARGETS)
++        for name in (_DOTNET_BUILD_LOG_NAME, _DOTNET_BUILD_SARIF_NAME, _DOTNET_BUILD_COVERED_NAME):
++            if os.path.lexists(os.path.join(out_abs, name)):
++                os.remove(os.path.join(out_abs, name))
++    except OSError as e:
++        print(f"擋下:報告資料夾準備不了({e.__class__.__name__}):{targets}", file=sys.stderr)
++        return None
++    return targets
++
++
+ def cmd_dotnet_sarif(project=None, out_dir=None, extra=None):
+     """`lumos dotnet-sarif --project <方案檔或專案檔> --out-dir <資料夾> [-- <額外的 dotnet build 參數>]`
+     橋接:整個方案建置一次,每個專案各在 <資料夾> 交一份 SARIF 報告與一份涵蓋清單(.covered),給新增告警閘的整專案命令讀
+     (Projects/CSharp檢查閘真的擋_計劃 範圍 6;擺法照 cmd_dart_sarif,不載知識圖譜)。
+     用法(專案 .lumos/lint-project.json 的 cs 棧):
+       {LUMOS} dotnet-sarif --project App.sln --out-dir {LINT_SARIF_DIR}
+     做法:在 <資料夾> 寫一支注入檔(_DOTNET_SARIF_TARGETS),用 MSBuild 的 CustomAfterMicrosoftCommonTargets 掛進每個專案——不改專案檔。
+-    固定參數:--no-incremental(沒重編的專案不寫報告)、-nodeReuse:false 與 -p:UseSharedCompilation=false(不留常駐的建置節點與編譯伺服器)。
++    固定參數:--no-incremental(沒重編的專案不寫報告)、-nodeReuse:false 與 -p:UseSharedCompilation=false(不留常駐的建置節點與編譯伺服器)、
++    -flp9(只記錯誤的建置紀錄檔,見 _DOTNET_BUILD_LOG_NAME 上面的說明)。
+     dotnet 的輸出原樣轉到標準錯誤。離開碼照 cmd_dart_sarif 的慣例,失敗一律回 2、標準錯誤以「擋下:」開頭:
+     資料夾的絕對路徑含逗號、分號或百分號(MSBuild 把分號當屬性分隔、編譯器把逗號後面當選項、百分號加兩位十六進位會被解成別的字元)→ 不跑;
+-    找不到 dotnet;跑完一份報告都沒有。至少有一份報告回 0——不看 dotnet 的離開碼(有編譯錯誤照樣有報告,錯誤就在報告裡)。"""
++    找不到 dotnet;跑完這次一份編譯器報告都沒有(資料夾裡上次留下的舊報告不算;合成的那份也不算)。這次至少有一份編譯器報告回 0。
++    編譯錯誤在編譯器報告裡;建置工具自己的錯誤、與「離開碼不是 0 卻沒有任何 error」合成進 _DOTNET_BUILD_SARIF_NAME 那一份,
++    閘照一般的 error 比對(改動前同一條也在才抵掉)。★一份編譯器報告都沒有時合成檔照寫★(離開碼仍回 2):被所有專案依賴的底層專案
++    在編譯前失敗時,整個方案沒有任何專案編得到——不寫的話閘只看到「沒有報告」、當成環境問題放行(2026-12-05 在真專案複本上重現)。
++    閘不看這支指令的離開碼、只讀資料夾:現在那一版才有的建置錯誤會擋下;兩邊都有同一條(機器沒網路、還原失敗)時抵掉,
++    改到的檔因為合成報告旁那份空的涵蓋清單(_DOTNET_BUILD_COVERED_NAME)而列成沒檢查到。建置成功(離開碼 0)而沒有任何報告時不寫任何東西。"""
+     import shutil
+     import subprocess
+     out_abs = os.path.abspath(out_dir)
+     if any(ch in out_abs for ch in _DOTNET_SARIF_BAD_CHARS):
+         print(f"擋下:--out-dir 的路徑含逗號、分號或百分號,MSBuild 與編譯器會把它切開或解成別的字元,不跑:{out_abs}", file=sys.stderr)
+         return 2
+     exe = shutil.which("dotnet")
+     if exe is None:
+         print("擋下:找不到 dotnet 執行檔——不產出報告,免得一條沒跑的檢查被當成乾淨。", file=sys.stderr)
+         return 2
+-    targets = os.path.join(out_abs, _DOTNET_SARIF_TARGETS_NAME)
+-    try:
+-        os.makedirs(out_abs, exist_ok=True)
+-        with open(targets, "w", encoding="utf-8") as fh:
+-            fh.write(_DOTNET_SARIF_TARGETS)
+-    except OSError as e:
+-        print(f"擋下:注入檔寫不進去({e.__class__.__name__}):{targets}", file=sys.stderr)
++    targets = _dotnet_sarif_prepare(out_abs)
++    if targets is None:
+         return 2
++    before = _dotnet_sarif_listing(out_abs)
+     argv = [exe, "build", project, f"-p:CustomAfterMicrosoftCommonTargets={targets}", f"-p:LumosSarifDir={out_abs}",
+-            "--no-incremental", "-nodeReuse:false", "-p:UseSharedCompilation=false", "--nologo", "-v", "q", *(extra or [])]
++            "--no-incremental", "-nodeReuse:false", "-p:UseSharedCompilation=false", "--nologo", "-v", "q",
++            f"-flp9:LogFile={os.path.join(out_abs, _DOTNET_BUILD_LOG_NAME)};ErrorsOnly;Encoding=UTF-8", *(extra or [])]
+     sys.stderr.flush()
+     try:
+-        subprocess.run(argv, stdout=sys.stderr, stderr=sys.stderr, stdin=subprocess.DEVNULL)
++        rc = subprocess.run(argv, stdout=sys.stderr, stderr=sys.stderr, stdin=subprocess.DEVNULL).returncode
+     except OSError as e:
+         print(f"擋下:dotnet 跑不起來({e.__class__.__name__})", file=sys.stderr)
+         return 2
+-    try:
+-        n = sum(1 for name in os.listdir(out_abs) if name.endswith(".sarif"))
+-    except OSError:
+-        n = 0
+-    if not n:
+-        print("擋下:dotnet build 跑完沒有任何報告(還原套件失敗?方案檔路徑不對?)——看上面 dotnet 的輸出。", file=sys.stderr)
++    fresh = sorted(name for name, sig in _dotnet_sarif_listing(out_abs).items() if before.get(name) != sig)
++    if not _dotnet_build_synth(out_abs, fresh, rc, os.getcwd()):
++        print(f"擋下:建置錯誤的合成報告寫不進去:{os.path.join(out_abs, _DOTNET_BUILD_SARIF_NAME)}", file=sys.stderr)
++        return 2
++    if not fresh:
++        print("擋下:dotnet build 跑完沒有任何編譯器報告(還原套件失敗?方案檔路徑不對?底層專案在編譯前就失敗?)——看上面 dotnet 的輸出;"
++              "建置工具有回報錯誤或離開碼不是 0 時,錯誤已寫進報告資料夾的合成報告。", file=sys.stderr)
+         return 2
+     return 0
+ 
+ 
+ def cmd_dart_sarif(out=None):
+     """dart analyze --format=json(stdin)→ SARIF v2.1(--out 或 stdout)。
+     橋接:Dart/Flutter 的分析器沒有原生 SARIF → 轉成 lint-adapter 吃的 SARIF。
+     用法(專案 .lumos/lint.json 的 dart 棧):
+       dart analyze --format=json {LINT_FILES} 2>/dev/null | python3 scripts/lumos dart-sarif --out {LINT_SARIF_OUT}
+ 
+@@ -88926,32 +89076,33 @@ def _cl_say_lint_ok(_lv):
+             return
+         _head = {"env-unavailable": "沒能完整檢查",
+                  "not-checked": "★這次改動沒有被檢查★"}.get(_st, "沒有新增的告警")
+         # 沒檢查到的兩種改成「提醒:」開頭:推送前掛鉤放行時只轉印符合 _cl_ok_forward_re 的行,原本這兩種整行被吞掉(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 4)
+         _pre = "提醒:" if _st in ("env-unavailable", "not-checked") else ""
+         print(f"  {_pre}新增告警閘:{_head}({'、'.join(_bits)})")
+ 
+ 
+ def _cl_say_lint_guard_notes(lv):
+     """新增告警閘只報不擋的那幾種逐條印(每行以「提醒:」開頭——pre-push 在放行路徑只轉印含「提醒」等字的行):
+-    warn 模式的新增告警、起點是空樹又找不到主線時的作弊候選。"""
++    warn 模式的新增告警、起點是空樹又找不到主線時的作弊候選。檔名、規則、訊息、原因來自檢查工具的報告與 git 路徑,整行在印的那一刻消毒
++    (前綴「  提醒:」是固定字,消毒不動它)。"""
+     if lv.get("status") == "warn":
+         for _c in lv.get("new") or []:
+-            print(f"  提醒:{_c.get('file')}:{_c.get('line')} [{_c.get('rule')}] {_c.get('message', '')}")
++            print(_lint_show(f"  提醒:{_c.get('file')}:{_c.get('line')} [{_c.get('rule')}] {_c.get('message', '')}"))
+         for _u in lv.get("undone") or []:
+             if _u.get("kind") == "guard":
+-                print(f"  提醒:作弊比對沒跑完:{_u.get('detail')}")
++                print(_lint_show(f"  提醒:作弊比對沒跑完:{_u.get('detail')}"))
+     _g = lv.get("guard") or {}
+     if _g.get("no_baseline") and _g.get("cands"):
+         print(f"  提醒:作弊比對找不到主線分岔點(起點是空樹),{len(_g['cands'])} 條候選只列不擋:")
+         for _c in _g["cands"][:_LINT_NEW_TQ_SHOW]:
+-            print(f"  提醒:{_c.get('file')}:{_c.get('line')} [{_c.get('rule')}] {_c.get('message', '')}")
++            print(_lint_show(f"  提醒:{_c.get('file')}:{_c.get('line')} [{_c.get('rule')}] {_c.get('message', '')}"))
+         if len(_g["cands"]) > _LINT_NEW_TQ_SHOW:
+             print(f"  提醒:另有 {len(_g['cands']) - _LINT_NEW_TQ_SHOW} 條,全部列出:lumos test-guard --diff {lv.get('range') or '<範圍>'}")
+ 
+ 
+ def _cl_say_lint_waive_notes():
+     """新增告警閘還沒人看過的 AI 放行(擋下與放行都印;只提醒、不擋,照 Android 端到端驗收的同類提醒)。"""
+     _lv = getattr(_codeloop_guard_verdict, "last_lint_new", None)
+     if _lv and _lv.get("ai_pending"):
+         print(f"  提醒:新增告警閘有 {_lv['ai_pending']} 筆 AI 放行還沒人看過;看:lumos lint-waive --list;看過標記:lumos lint-waive --ack --all")
+     if _lv and _lv.get("ai_pending_situation"):
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 85bd5676b..65756f7c1 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -163742,12 +163742,267 @@ def t_cs_gate_project_error_unified():
+     buf = _io.StringIO()
+     m._lint_new_cli_items({"new": [], "oversize": [{"file": "big\x1b.cs", "over": "行數", "key": "k"}], "range": "a..b"}, buf)
+     check("文字輸出裡太大而沒檢查的檔名:控制字元不原樣印出", "\x1b" not in buf.getvalue().splitlines()[0] and "big" in buf.getvalue(), repr(buf.getvalue()))
+ 
+     root, base, head, cmd, log = _csg_case({"Lib/Foo.cs": _CSG_OLD}, {"Lib/Foo.cs": _CSG_OLD.replace("}\n", "    int b; // WARN:CS0219 new\n}\n")})
+     lv, left = _csg_verdict(m, root, f"{base}..{head}", tmp_prefix="gctl csg tmp-")
+     check("暫存資料夾路徑含空白:整專案命令照樣拿得到報告資料夾(擋下、新增那 1 條、沒有殘留)", lv["status"] == "blocked" and [c["rule"] for c in lv["new"]] == ["CS0219"]
+           and left == [], (lv["status"], lv["new"], lv["undone"]))
+ 
+ 
++def _csg_fake_dotnet(work):
++    """假的 dotnet(放進 PATH 用):照環境變數寫報告、寫「只記錯誤」的建置紀錄檔(檔頭 BOM,照真的 dotnet 9 的形狀)、決定離開碼。
++    FAKE_SARIF=報告內容(沒給就不寫報告);FAKE_LOG=紀錄檔內容({CWD} 換成目前資料夾);FAKE_RC=離開碼(預設 0);
++    FAKE_MARK=目前資料夾有這支檔才套用 FAKE_LOG 與 FAKE_RC(整專案命令兩邊各跑一次時分得出哪一邊);
++    FAKE_NOSARIF_MARK=目前資料夾有這支檔就不寫報告;FAKE_LOG_BADBYTES=紀錄檔結尾多寫一行不是 UTF-8 的位元組;FAKE_MKDIR=在報告資料夾裡建一個這個名字的資料夾。"""
++    bindir = Path(work) / "bin"
++    bindir.mkdir()
++    rec = Path(work) / "argv.json"
++    fake = bindir / "dotnet"
++    fake.write_text(
++        f"#!{sys.executable}\n"
++        "import json, os, sys\n"
++        f"json.dump(sys.argv[1:], open({str(rec)!r}, 'w'))\n"
++        "d = [a.split('=', 1)[1] for a in sys.argv if a.startswith('-p:LumosSarifDir=')][0]\n"
++        "flp = [a for a in sys.argv if a.startswith('-flp9:')]\n"
++        "logp = dict(kv.split('=', 1) for kv in flp[0].split(':', 1)[1].split(';') if '=' in kv).get('LogFile') if flp else None\n"
++        "on = not os.environ.get('FAKE_MARK') or os.path.exists(os.environ['FAKE_MARK'])\n"
++        "if os.environ.get('FAKE_SARIF') and not (os.environ.get('FAKE_NOSARIF_MARK') and os.path.exists(os.environ['FAKE_NOSARIF_MARK'])):\n"
++        "    open(os.path.join(d, 'P__net9.0__1.sarif'), 'w', encoding='utf-8').write(os.environ['FAKE_SARIF'].replace('{CWD}', os.getcwd()))\n"
++        "if logp and on and os.environ.get('FAKE_LOG') is not None:\n"
++        "    open(logp, 'w', encoding='utf-8-sig').write(os.environ['FAKE_LOG'].replace('{CWD}', os.getcwd()))\n"
++        "    if os.environ.get('FAKE_LOG_BADBYTES'):\n"
++        "        open(logp, 'ab').write(b'\\xff\\xfe not utf8\\n')\n"
++        "if os.environ.get('FAKE_MKDIR'):\n"
++        "    os.mkdir(os.path.join(d, os.environ['FAKE_MKDIR']))\n"
++        "sys.exit(int(os.environ.get('FAKE_RC', '0')) if on else 0)\n", encoding="utf-8")
++    fake.chmod(0o755)
++    return bindir, rec
++
++
++def t_cs_gate_dotnet_build_errors():
++    """[C#檢查閘 S16] 建置工具自己的錯誤(編譯器還沒跑就失敗:建置前的自訂步驟、外部命令失敗)不會寫進編譯器報告。轉接指令另外叫建置工具
++    寫一份只記錯誤的紀錄檔,把編譯器報告裡沒有的錯誤合成一份報告;建置離開碼不是 0 卻哪裡都沒有 error 時補一條通用的。
++    上次留下的舊報告不算這次的報告。判準:計劃預期值表 S16 各列(代碼審 r3 邊界席用 .NET 9 重現:某個專案在編譯前失敗、別的專案有報告時整條判乾淨)。
++    翻紅釘:不帶紀錄檔參數、不讀紀錄檔、不看離開碼、不跟編譯器報告去重、樹外的來源檔照寫位置、舊報告算數、沒有編譯器報告時照寫合成檔 → 各自紅。"""
++    import json as _j
++    m = _lng_module()
++    work = Path(tempfile.mkdtemp(prefix="gctl-csg-be-"))
++    bindir, rec = _csg_fake_dotnet(work)
++    tree = work / "tree"
++    (tree / "B").mkdir(parents=True)
++    empty = _j.dumps({"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "csc"}}, "results": []}]})
++
++    def sarif(*res):
++        out = []
++        for rule, rel, line, lvl in res:
++            r = {"ruleId": rule, "level": lvl, "message": {"text": "m " + rule}}
++            if rel:
++                r["locations"] = [{"physicalLocation": {"artifactLocation": {"uri": "file://{CWD}/" + rel}, "region": {"startLine": line}}}]
++            out.append(r)
++        return _j.dumps({"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "csc"}}, "results": out}]})
++
++    seq = [0]
++
++    def run(log=None, rc=0, doc=empty, pre=None, **more):
++        seq[0] += 1
++        out = work / f"out{seq[0]}"
++        out.mkdir()
++        for name, text in (pre or {}).items():
++            (out / name).write_text(text, encoding="utf-8")
++        env = dict(_csg_os.environ, PATH=f"{bindir}{_csg_os.pathsep}{_csg_os.environ.get('PATH', '')}", FAKE_RC=str(rc))
++        for k in ("FAKE_SARIF", "FAKE_LOG", "FAKE_MARK", "FAKE_LOG_BADBYTES", "FAKE_MKDIR"):
++            env.pop(k, None)
++        env.update(more)
++        if doc is not None:
++            env["FAKE_SARIF"] = doc
++        if log is not None:
++            env["FAKE_LOG"] = log
++        r = subprocess.run([sys.executable, GRAPHCTL, "dotnet-sarif", "--project", "App.sln", "--out-dir", str(out), "--", "-c", "Release"],
++                           capture_output=True, text=True, env=env, cwd=str(tree), stdin=subprocess.DEVNULL)
++        sp = out / m._DOTNET_BUILD_SARIF_NAME
++        res = None
++        if sp.is_file():
++            res = [(c["rule"], c["file"], c["line"], c["message"]) for c in m._lint_sarif_claims(_j.loads(sp.read_text(encoding="utf-8")), str(tree), locless=True)]
++        return r, res, _j.loads(rec.read_text(encoding="utf-8")), out
++
++    pre_err = "   3:6>{CWD}/B/B.csproj(2,51): error : prebuild failed\n"
++    r, res, argv, out = run(log=pre_err, rc=1)
++    flp = [a for a in argv if a.startswith("-flp9:")]
++    check("S16 假 dotnet 收到只記錯誤的紀錄檔參數(一個、寫在報告資料夾、排在額外參數之前)", len(flp) == 1
++          and flp[0] == f"-flp9:LogFile={_csg_os.path.join(_csg_os.path.abspath(str(out)), m._DOTNET_BUILD_LOG_NAME)};ErrorsOnly;Encoding=UTF-8"
++          and argv.index(flp[0]) < len(argv) - 2 and argv[-2:] == ["-c", "Release"], argv)
++    check("S16 建置前的自訂步驟失敗(沒有錯誤代號、紀錄檔第一行前面有 BOM 與節點編號):回 0、合成報告有那一條、檔是那支專案檔、行號 2、代號 MSBUILD",
++          r.returncode == 0 and res == [("MSBUILD", "B/B.csproj", 2, "prebuild failed")], (r.returncode, res, r.stderr[-300:]))
++    cs = "{CWD}/A/C.cs(1,56): error CS0029: Cannot convert 'string' to 'int' [{CWD}/A/A.csproj]\n"
++    r, res, argv, out = run(log=cs, rc=1, doc=sarif(("CS0029", "A/C.cs", 1, "error")))
++    check("S16 紀錄檔那條編譯錯誤在編譯器報告裡已經有(同代號、同檔、同行):不重複合成、不寫合成檔", r.returncode == 0 and res is None, (r.returncode, res))
++    r, res, argv, out = run(log=cs, rc=1, doc=sarif(("CS0029", "A/C.cs", 1, "warning")))
++    check("S16 編譯器報告裡那一條只記成 warning 級(同代號、同檔、同行):不算已經報過,照建置紀錄合成一條 error", r.returncode == 0
++          and res == [("CS0029", "A/C.cs", 1, "Cannot convert 'string' to 'int'")], (r.returncode, res))
++    for tag, doc in (("行號不同", sarif(("CS0029", "A/C.cs", 9, "error"))), ("檔不同", sarif(("CS0029", "A/D.cs", 1, "error"))),
++                     ("代號不同", sarif(("CS0030", "A/C.cs", 1, "error")))):
++        r, res, argv, out = run(log=cs, rc=1, doc=doc)
++        check(f"S16 編譯器報告裡只有{tag}的另一條:紀錄檔那條照樣合成,訊息去掉結尾的專案檔路徑", r.returncode == 0
++              and res == [("CS0029", "A/C.cs", 1, "Cannot convert 'string' to 'int'")], (r.returncode, res))
++    r, res, argv, out = run(log="MSBUILD : error MSB1011: more than one project file\nCSC : error CS5001: no Main [{CWD}/A/A.csproj]\n", rc=1)
++    check("S16 來源不是檔案(MSBUILD、CSC):收成沒有位置的專案層級錯誤、訊息帶來源與專案檔(取出樹路徑去掉)", r.returncode == 0
++          and [(x[0], x[3]) for x in res or []] == [("MSB1011", "MSBUILD: more than one project file"), ("CS5001", "[A/A.csproj] CSC: no Main")]
++          and all("專案層級" in str(x[1]) for x in res), (r.returncode, res))
++    r, res, argv, out = run(log="CSC : error CS5001: no Main [{CWD}/A/A.csproj]\n", rc=1, doc=sarif(("CS5001", None, 0, "error")))
++    check("S16 沒有位置的編譯錯誤在編譯器報告裡已經有同代號的:不重複合成", r.returncode == 0 and res is None, (r.returncode, res))
++    r, res, argv, out = run(log="LINK : fatal error LNK1104: cannot open file\nCSC : command line error CS2001: Source file missing\n", rc=1)
++    check("S16 error 前面帶子類別字樣(一個詞、兩個詞):照樣認得出代號與訊息,不落到「看不懂的行」", r.returncode == 0
++          and [(x[0], x[3]) for x in res or []] == [("LNK1104", "LINK: cannot open file"), ("CS2001", "CSC: Source file missing")], (r.returncode, res))
++    sdk = "/usr/local/share/dotnet/sdk/9.0.1/Microsoft.Common.CurrentVersion.targets(5,3): error MSB3073: The command \"gen.sh\" exited with code 1. [{CWD}/B/B.csproj]\n"
++    r, res, argv, out = run(log=sdk, rc=1)
++    check("S16 來源檔在取出樹外面(SDK 的 targets):不寫檔案位置、收成專案層級,訊息帶專案檔與來源檔名", r.returncode == 0
++          and [(x[0], x[3]) for x in res or []] == [("MSB3073", "[B/B.csproj] Microsoft.Common.CurrentVersion.targets: The command \"gen.sh\" exited with code 1.")]
++          and "專案層級" in str(res[0][1]), (r.returncode, res))
++    r, res, argv, out = run(log=pre_err + pre_err.replace("3:6>", "") + "   5>" + pre_err.strip().split(">", 1)[1] + "\n", rc=1)
++    check("S16 同一條錯誤在紀錄檔出現三次(節點編號寫法不同):只合成一條", r.returncode == 0 and res == [("MSBUILD", "B/B.csproj", 2, "prebuild failed")], res)
++    r, res, argv, out = run(log="   something broke with an Error while packing\n   plain continuation line\n", rc=1)
++    check("S16 看不懂格式、但含 error 字樣的行:收成一條 LUMOS-BUILD-ERROR;不含的行不收", r.returncode == 0
++          and [(x[0], x[3]) for x in res or []] == [("LUMOS-BUILD-ERROR", "something broke with an Error while packing")], res)
++    for tag, lg in (("紀錄檔是空的", ""), ("沒有紀錄檔", None)):
++        r, res, argv, out = run(log=lg, rc=1)
++        check(f"S16 建置離開碼不是 0、{tag}、編譯器報告也沒有 error:補一條通用的 LUMOS-BUILD-FAILED(沒有位置、訊息不含數字與路徑)", r.returncode == 0
++              and [x[0] for x in res or []] == ["LUMOS-BUILD-FAILED"] and "專案層級" in str(res[0][1]) and not any(ch.isdigit() or ch == "/" for ch in res[0][3]),
++              (r.returncode, res))
++    r, res, argv, out = run(log="", rc=1, doc=sarif(("CS0029", "A/C.cs", 1, "error")))
++    check("S16 建置離開碼不是 0、編譯器報告裡已經有 error:不補通用的那一條", r.returncode == 0 and res is None, (r.returncode, res))
++    r, res, argv, out = run(log="", rc=1, doc=sarif(("CS0168", "A/C.cs", 1, "warning")))
++    check("S16 建置離開碼不是 0、編譯器報告裡只有 warning:照樣補通用的那一條", r.returncode == 0 and [x[0] for x in res or []] == ["LUMOS-BUILD-FAILED"], (r.returncode, res))
++    r, res, argv, out = run(log="", rc=0, pre={m._DOTNET_BUILD_SARIF_NAME: "{}", m._DOTNET_BUILD_LOG_NAME: pre_err.replace("{CWD}", str(tree))})
++    check("S16 建置成功、紀錄檔是空的:不寫合成檔;資料夾裡上次留下的合成檔與紀錄檔先清掉(不會被當成這次的錯誤)", r.returncode == 0 and res is None
++          and not (out / m._DOTNET_BUILD_SARIF_NAME).exists(), (r.returncode, res, sorted(p.name for p in out.iterdir())))
++    r, res, argv, out = run(log=None, rc=0, pre={m._DOTNET_BUILD_LOG_NAME: pre_err.replace("{CWD}", str(tree))})
++    check("S16 資料夾裡有上次留下的建置紀錄檔、這次建置成功而且沒寫紀錄檔:舊紀錄不會被讀成這次的錯誤", r.returncode == 0 and res is None, (r.returncode, res))
++    r, res, argv, out = run(log=pre_err, rc=1, FAKE_LOG_BADBYTES="1")
++    check("S16 紀錄檔裡夾了不是 UTF-8 的位元組:不當掉,看得懂的那一行照樣合成", r.returncode == 0 and res == [("MSBUILD", "B/B.csproj", 2, "prebuild failed")],
++          (r.returncode, res, r.stderr[-300:]))
++    r, res, argv, out = run(log=pre_err, rc=1, FAKE_MKDIR=m._DOTNET_BUILD_SARIF_NAME)
++    check("S16 合成報告寫不進去(那個檔名被一個資料夾佔住):回 2、以「擋下:」開頭(不能悄悄少一份)", r.returncode == 2
++          and any(ln.startswith("擋下:") for ln in r.stderr.splitlines()), (r.returncode, r.stderr[-300:]))
++    r, res, argv, out = run(log=pre_err, rc=1, doc=None)
++    check("S16 這次沒有任何編譯器報告、建置工具回報了錯誤(底層專案在編譯前失敗):離開碼照舊回 2,但合成檔照寫、裡面是那一條", r.returncode == 2
++          and res == [("MSBUILD", "B/B.csproj", 2, "prebuild failed")] and any(ln.startswith("擋下:") for ln in r.stderr.splitlines()), (r.returncode, res, r.stderr[-300:]))
++    cv = out / m._DOTNET_BUILD_COVERED_NAME
++    check("S16 同上:合成報告旁另交一份空的涵蓋清單(這次什麼檔都沒被編到)", cv.is_file() and cv.read_text(encoding="utf-8") == "", sorted(p.name for p in out.iterdir()))
++    r, res, argv, out = run(log=pre_err, rc=1, pre={m._DOTNET_BUILD_COVERED_NAME: ""})
++    check("S16 這次有編譯器報告:不交那份空的涵蓋清單,上次留下的也清掉(不然有編到的檔會被說成沒檢查到)", r.returncode == 0
++          and not (out / m._DOTNET_BUILD_COVERED_NAME).exists(), sorted(p.name for p in out.iterdir()))
++    r, res, argv, out = run(log="", rc=1, doc=None, pre={"Old__net9.0__7.sarif": sarif(("CS0029", "A/C.cs", 1, "error")).replace("{CWD}", str(tree))})
++    check("S16 資料夾裡只有上次留下的舊報告(裡面有 error)、這次一份都沒寫、離開碼不是 0:回 2(舊報告不算這次的),合成檔是通用那一條", r.returncode == 2
++          and [x[0] for x in res or []] == ["LUMOS-BUILD-FAILED"] and any(ln.startswith("擋下:") for ln in r.stderr.splitlines()), (r.returncode, res, r.stderr[-300:]))
++    r, res, argv, out = run(log="", rc=0, doc=None)
++    check("S16 建置離開碼是 0、卻沒有任何編譯器報告也沒有錯誤紀錄:回 2、不寫合成檔(閘那邊照舊當成沒有報告)", r.returncode == 2 and res is None
++          and not any(p.name.endswith(".sarif") for p in out.iterdir()), (r.returncode, res, sorted(p.name for p in out.iterdir())))
++    r, res, argv, out = run(log=cs, rc=1, pre={"Old__net9.0__7.sarif": sarif(("CS0029", "A/C.cs", 1, "error")).replace("{CWD}", str(tree))})
++    check("S16 舊報告裡有同一條、這次的報告裡沒有:照樣合成(去重只看這次寫出的報告)", r.returncode == 0
++          and res == [("CS0029", "A/C.cs", 1, "Cannot convert 'string' to 'int'")], (r.returncode, res))
++    r, res, argv, out = run(log=pre_err, rc=1, doc="{oops")
++    check("S16 這次的編譯器報告讀不懂:合成照做、不當掉(讀不懂由閘那邊記環境類)", r.returncode == 0 and res == [("MSBUILD", "B/B.csproj", 2, "prebuild failed")], (r.returncode, res, r.stderr[-300:]))
++    sp_tree = work / "tree sp%41"
++    (sp_tree / "B").mkdir(parents=True)
++    it = m._dotnet_build_log_items(f"{sp_tree}/B/B.csproj(7): error X1: boom\n", str(sp_tree))
++    got = m._lint_sarif_claims(m._dotnet_build_sarif_doc(it), str(sp_tree), locless=True)
++    check("S16 來源檔路徑含空白與百分號:合成報告寫成跳脫過的位置,讀回來還是同一支檔、行號照舊(座標只有行沒有欄也認)",
++          [(c["rule"], c["file"], c["line"]) for c in got] == [("X1", "B/B.csproj", 7)], got)
++
++    lib = {"Lib/Foo.cs": "class Foo {\n}\n", "B/B.csproj": "<Project/>\n", "B/X.cs": "class X {\n}\n"}
++    root, base, commit = _tqg_repo(lib)
++    head = commit({"Lib/Foo.cs": "class Foo {\n    int f;\n}\n", "B/fail.marker": "x\n"})
++    saved = {k: _csg_os.environ.get(k) for k in ("FAKE_SARIF", "FAKE_LOG", "FAKE_RC", "FAKE_MARK", "FAKE_NOSARIF_MARK", "PATH")}
++    _csg_os.environ.update(FAKE_SARIF=empty, FAKE_LOG=pre_err, FAKE_RC="1", FAKE_MARK="B/fail.marker",
++                           PATH=f"{bindir}{_csg_os.pathsep}{_csg_os.environ.get('PATH', '')}")
++    try:
++        _csg_declare(root, ["{LUMOS} dotnet-sarif --project App.sln --out-dir {LINT_SARIF_DIR}"])
++        lv, left = _csg_verdict(m, root, f"{base}..{head}")
++        check("S16 整條接起來(假 dotnet):現在那一版有個專案在編譯前失敗、編譯器報告是空的 → 擋下,新增的那條落在那支專案檔",
++              lv["status"] == "blocked" and [(c["file"], c["rule"], c["message"]) for c in lv["new"]] == [("B/B.csproj", "MSBUILD", "prebuild failed")]
++              and left == [], (lv["status"], lv["new"], lv["undone"]))
++        _csg_os.environ.pop("FAKE_MARK")
++        lv, left = _csg_verdict(m, root, f"{base}..{head}")
++        check("S16 整條接起來:那個建置錯誤改動前就有(兩邊都失敗)→ 不算新增、狀態乾淨", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"], lv["undone"]))
++        _csg_os.environ.update(FAKE_LOG="", FAKE_MARK="B/fail.marker")
++        lv, left = _csg_verdict(m, root, f"{base}..{head}")
++        check("S16 整條接起來:現在那一版建置離開碼不是 0、沒有任何錯誤紀錄 → 擋下,新增的是通用那一條", lv["status"] == "blocked"
++              and [c["rule"] for c in lv["new"]] == ["LUMOS-BUILD-FAILED"], (lv["status"], lv["new"], lv["undone"]))
++        _csg_os.environ.update(FAKE_LOG=pre_err, FAKE_NOSARIF_MARK="B/fail.marker")
++        lv, left = _csg_verdict(m, root, f"{base}..{head}")
++        check("S16 整條接起來:現在那一版一份編譯器報告都沒有(底層專案在編譯前失敗)→ 不當成環境問題,擋下並列出那條建置錯誤", lv["status"] == "blocked"
++              and [(c["file"], c["rule"]) for c in lv["new"]] == [("B/B.csproj", "MSBUILD")], (lv["status"], lv["new"], lv["undone"]))
++        _csg_os.environ.pop("FAKE_MARK")
++        _csg_os.environ.pop("FAKE_SARIF")
++        lv, left = _csg_verdict(m, root, f"{base}..{head}")
++        check("S16 整條接起來:兩邊都一份編譯器報告都沒有、建置錯誤相同(像機器沒網路)→ 新增 0 條,但狀態不是乾淨、改到的檔列成沒檢查到",
++              lv["new"] == [] and lv["status"] != "clean" and not lv["blocked"] and [u.get("file") for u in lv.get("uncovered") or []] == ["Lib/Foo.cs"],
++              (lv["status"], lv["new"], lv.get("uncovered"), lv["undone"]))
++    finally:
++        for k, v in saved.items():
++            if v is None:
++                _csg_os.environ.pop(k, None)
++            else:
++                _csg_os.environ[k] = v
++
++
++def t_cs_gate_r3_output_and_counts():
++    """[C#檢查閘 S3][S4][S15] 代碼審 r3 補的釘子:整專案命令多出來的幾種輸出(沒被檢查的檔、已抑制的新增、只報不擋的提醒、風險掃描的告警行)
++    印之前都消毒;已抑制的告警落在改名過的檔時用現在的路徑;同一條 error 改動前 1 條、現在 2 條算新增 1 條。
++    翻紅釘:任何一處拿掉消毒、已抑制的那類不換成現在路徑、比對不看條數 → 各自紅。"""
++    import contextlib as _cl
++    import io as _io
++    m = _lng_module()
++    E = "q\x1bz"
++    for fld in ("file", "why"):
++        lv = {"uncovered": [dict({"file": "A.cs", "why": "w"}, **{fld: E})]}
++        buf = _io.StringIO()
++        m._lint_new_cli_extra(lv, buf)
++        check(f"文字輸出「沒檢查」那一行:{fld} 帶控制字元時換成看得見的寫法", "\x1b" not in buf.getvalue() and "\\u001b" in buf.getvalue().lower(), repr(buf.getvalue()))
++        say = _tqg_say(m._cl_say_lint_block_project, lv)
++        check(f"擋下訊息「沒被檢查」那一行:{fld} 帶控制字元時換成看得見的寫法", "\x1b" not in say and "\\u001b" in say.lower(), repr(say))
++    for fld in ("file", "rule"):
++        buf = _io.StringIO()
++        m._lint_new_cli_extra({"suppressed_new": [dict({"file": "A.cs", "line": 1, "rule": "R1"}, **{fld: E})]}, buf)
++        check(f"文字輸出「已抑制的新增」那一行:{fld} 帶控制字元時換成看得見的寫法", "\x1b" not in buf.getvalue() and "\\u001b" in buf.getvalue().lower(), repr(buf.getvalue()))
++    for fld in ("file", "rule", "message"):
++        c = dict({"file": "A.cs", "line": 1, "rule": "R1", "message": "m"}, **{fld: E})
++        for tag, lv in (("只報不擋的新增", {"status": "warn", "new": [c]}), ("找不到主線時的作弊候選", {"status": "clean", "guard": {"no_baseline": True, "cands": [c]}})):
++            say = _tqg_say(m._cl_say_lint_guard_notes, lv)
++            ln = [x for x in say.splitlines() if "A.cs" in x or "R1" in x or "q" in x]
++            check(f"推送提醒「{tag}」那一行:{fld} 帶控制字元時換成看得見的寫法,而且每行照舊以「  提醒:」開頭", "\x1b" not in say and "\\u001b" in say.lower()
++                  and ln and all(x.startswith("  提醒:") for x in say.splitlines() if x), repr(say))
++    say = _tqg_say(m._cl_say_lint_guard_notes, {"status": "warn", "new": [], "undone": [{"kind": "guard", "detail": E}]})
++    check("推送提醒「作弊比對沒跑完」那一行:原因帶控制字元時換成看得見的寫法", "\x1b" not in say and "\\u001b" in say.lower() and say.startswith("  提醒:"), repr(say))
++    buf = _io.StringIO()
++    with _cl.redirect_stdout(buf):
++        m._pitfall_diff_print_claims([{"file": "A.cs", "line": 3, "source": "lint:Fake", "message": "m" + E},
++                                      {"file": "B.cs", "line": 4, "source": "", "class": "c" + E, "question": "q" + E}])
++    lines = [x for x in buf.getvalue().splitlines() if "A.cs" in x or "B.cs" in x]
++    check("風險掃描的文字輸出:告警行與提問行裡的控制字元換成看得見的寫法", len(lines) == 2 and all("\x1b" not in x and "\\u001b" in x.lower() for x in lines), repr(buf.getvalue()[:400]))
++
++    job = {"scan": {"Lib/New.cs"}}
++    got = {"claims": [], "supp": [], "cross": []}
++    m._lint_project_keep(job, "base", [{"file": "Lib/Old.cs", "line": 2, "rule": "CS0168", "level": "warning", "suppressed": True, "message": "m"}],
++                         {"Lib/Old.cs": "Lib/New.cs"}, got)
++    check("改動前那邊已抑制的告警落在改名前的舊路徑:收進已抑制那一類、檔名換成現在的路徑", [c["file"] for c in got["supp"]] == ["Lib/New.cs"]
++          and got["claims"] == [] and got["cross"] == [], got)
++    body = "class Old {\n    int a; // SUPP:CS0168\n    int b;\n    int c;\n    int d;\n}\n"
++    root, base, head, cmd, log = _csg_case({"Lib/Old.cs": body, "Lib/Foo.cs": "class Foo {\n}\n"}, {"Lib/Old.cs": None, "Lib/New.cs": body})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("整條接起來:檔改名、裡面那條已抑制的告警兩邊都有 → 不列進「這次新增的已抑制告警」", lv["status"] == "clean" and not lv.get("suppressed_new"),
++          (lv["status"], lv.get("suppressed_new"), lv["new"]))
++
++    lib = {"Lib/Foo.cs": "class Foo {\n}\n", "Lib/Bar.cs": "class Bar {\n}\n"}
++    err = {"file": "Lib/Bar.cs", "rule": "CS0246", "level": "error", "message": "Old not found", "line": 1}
++    root, base, head, cmd, log = _csg_case(lib, {"Lib/Foo.cs": "class Foo {\n    int f;\n}\n"}, base={"extra": [err]}, head={"extra": [err, dict(err, line=2)]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S15 沒改的檔上同一條 error 改動前 1 條、現在 2 條:擋下、新增恰好 1 條", lv["status"] == "blocked" and [(c["file"], c["rule"]) for c in lv["new"]] == [("Lib/Bar.cs", "CS0246")],
++          (lv["status"], lv["new"]))
++    root, base, head, cmd, log = _csg_case(lib, {"Lib/Foo.cs": "class Foo {\n    int f;\n}\n"}, base={"extra": [err, dict(err, line=2)]}, head={"extra": [err]})
++    lv, left = _csg_verdict(m, root, f"{base}..{head}")
++    check("S15 同一條 error 改動前 2 條、現在 1 條:不算新增、狀態乾淨", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
++
++
+ if __name__ == "__main__":
+     sys.exit(main())
+diff --git a/skills/csharp-idioms/SKILL.md b/skills/csharp-idioms/SKILL.md
+index 572baf63f..eddd64ae7 100644
+--- a/skills/csharp-idioms/SKILL.md
++++ b/skills/csharp-idioms/SKILL.md
+@@ -135,24 +135,26 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一
+ - 要多帶 `dotnet build` 的參數,接在 `--` 後面(例:`… --out-dir {LINT_SARIF_DIR} -- -c Release`)。
+ 
+ 接的時候要知道的事:
+ 
+ - **先更新工具再加宣告**:舊版工具(本機、專案內附的 `scripts/lumos`、CI 任一處)不認得這支檔,會整支忽略、不報錯也不跑。內附的是舊版時 `lumos lint-check` 會印一則 N3 提醒。
+ - **建議級(`suggestion`,報告裡是 note)不擋**:`dotnet build` 的輸出本來也不印這些。要讓某條規則進閘,照上面的 `.editorconfig` 把嚴重度調成 `warning` 以上。
+ - **測試檔預設不掃**:測試路徑底下的檔,告警不算新增;編譯錯誤照算,只改測試檔的推送也會跑建置。要掃就在 `.lumos/config.json` 寫 `{"lint_new": {"include_test_paths": ["cs"]}}`。
+ - **「測試路徑」目前只認資料夾名 `tests/`、`test/`、`__tests__/` 與 `test_` 開頭、`_test.`、`.test.`、`.spec.` 這幾種檔名**:C# 慣用的 `Shop.Tests/` 資料夾與 `FooTests.cs` 檔名不在內,會當正式碼掃(偏嚴、不漏)。
+ - **沒有檔案位置的編譯錯誤也擋**:找不到原始檔(CS2001)、沒有進入點(CS5001)這類,檔名欄會寫「(專案層級,沒有檔案位置)」。
+ - **編譯錯誤不分落在哪支檔都擋**:Razor 頁面(`.cshtml`、`.razor`)、專案檔、這次沒改的檔、測試檔上的 `error`,只要改動前的建置報告裡沒有同一條,就算這次帶進來的。第一次推整個新專案(沒有改動前可比)時,現有的編譯錯誤全部算新增。
++- **建置工具自己的錯誤也擋**:編譯器還沒跑就失敗的(專案檔裡建置前的自訂步驟報錯、外部命令失敗),轉接指令會從建置工具的錯誤清單補進報告;建置失敗卻找不到任何錯誤紀錄時補一條 `LUMOS-BUILD-FAILED`。同樣是改動前就有的不算。被大家依賴的底層專案在編譯前失敗、整個方案沒有任何專案編得到時也一樣擋;這時改到的檔會另外列成「沒檢查」。機器沒網路、還原套件失敗只發生在其中一次建置時也會被擋(訊息看得出是還原失敗),重跑即可。
++- **改動前那一版也會被建置**:閘會把改動前的版本整棵取出來跑一次 `dotnet build`,那個版本的專案檔裡的自訂步驟會在你的機器上執行(跟你自己切到那個提交去建置一樣)。
+ - **時間預算**:兩個版本各完整建置一次。預設總預算 300 秒;建置慢的專案把 `.lumos/config.json` 的 `lint_new.budget_sec` 調到單邊建置時間的三倍以上,不然會時擋時放。
+ - **改到的檔不在任何專案裡**(沒被編進去):閘會說「沒檢查到」並點名那支檔,不會說乾淨。
+ - **用 `#pragma warning disable` 關掉的告警不擋**,但「這次新關掉幾條」會印成提醒。
+-- **只改專案檔、`Directory.Build.props`、`.editorconfig`,沒改也沒刪任何 `.cs`**:這次推送不跑建置。
++- **只改專案檔、`Directory.Build.props`、`.editorconfig` 或 Razor 頁面(`.cshtml`、`.razor`),沒改也沒刪任何 `.cs`**:這次推送不跑建置。
+ - **專案自己用了 `CustomAfterMicrosoftCommonTargets`**:轉接指令會蓋掉它,那些額外步驟在閘的建置裡不跑。
+ - 原本寫在 `.lumos/lint.json` 的 `dotnet build` 命令可以留著給風險掃描用;整專案宣告還沒有 `cs` 時 `lumos lint-check` 會印一則 N2 提醒。
+ - 驗接好沒:`lumos lint-check`(看格式),再開一個分支加一條沒用到的變數,跑 `lumos lint-new --diff main..HEAD` 應該擋下那一條。
+ 
+ ## 審查鏡頭（code-loop 用）
+ 
+ 「對照 csharp-idioms R1–R12 逐條掃 diff；finding 必須引用條號（如『違反 R1：`GetActivitiesAsync` 三個各自建連線的查詢串聯等待』），並確認 R1 的共享資源前提；引用不出條號的風格意見不要標。」
+ 
+ ## 誠實邊界
+ 
+diff --git a/skills/lumos-code-loop/SKILL.md b/skills/lumos-code-loop/SKILL.md
+index 43d9ac697..2f82e4db0 100644
+--- a/skills/lumos-code-loop/SKILL.md
++++ b/skills/lumos-code-loop/SKILL.md
+@@ -25,20 +25,21 @@ description: '分支要推之前的代碼審查迴圈——先 lumos pitfalls --
+ 6. 凍結判定與 code-loop pass
+ 7. 只提交帳本——帳本與卷證是簿記檔,不讓前面重來
+ 8. 推送
+ 過期規則不放寬:第 4 步之後又改了非簿記檔(第 1–3 步那種改動),第 4–6 步要重來;過期訊息會點名是哪幾支非簿記檔害的([[Projects/代碼審收尾順序_計劃]])。
+ 
+ **合回主線再推**(功能分支合進 main 之後推 main,或把主線合進功能分支再推):推送前會擋的範圍、本機不帶範圍的 `code-loop check` 與 `code-loop blind-judge --template` 都用同一支起點算法(推送前掛鉤問 `lumos push-range`;本機 check 與盲判樣板在 lumos 裡直接叫同一支,遠端舊值改用本機的遠端舊值 `<分支>@{push}`、主線候選多加本機 main/master,所以手跑 `lumos push-range` 不一定重現本機的範圍):合過主線就從跟主線的分岔點算,主線帶進來的別人改動不算這次的;一般增量推送照舊從遠端舊值算;遠端舊值本機找不到(force-push 後沒 fetch)照舊從空樹算。推 main 而遠端還沒有這個分支時範圍從空樹算、認不了合進來那一側,在 main 上用 `lumos pitfalls --diff <範圍> --dispositions-template --carry --branch <原分支>` 帶表態——情境題那一項會寫 `carried_from: <原分支>`,main 某段整段沒有盲判票時沿用原分支同一段身分的票(段材料改了一字就不沿用)。合主線會帶進非簿記檔,表態與留痕必定失效:照上面的順序重表態、重跑 `code-loop pass`。本機跟推送算出的範圍有兩種不同:本機主線有還沒推的提交時本機 check 比推送窄(推送前掛鉤照算,不會漏擋);功能分支推過之後本機 check 只看還沒推的提交——想看整條分支對主線的風險,帶 `--diff <分岔點>..HEAD`。沒有主線也沒有遠端時(含只在本機的 main),本機 check 跟第一次推送一樣從空樹算。
+ 
+ ## 一輪怎麼跑
+ 1. **凍結材料**:`git -c core.quotePath=false diff <merge-base>..HEAD -U10 > governance/review-reports/<編號>/rN-snapshot.patch`(旗標讓中文檔名不被 git 跳脫成引號,同本 repo 各處 git 呼叫的慣例;處置閘資安席一步會讀這份檔的檔名與改動);超過 1800 行拆開審或分給多席。`sha256sum` 留指紋。凍結前先把手上的改動提交(之後修正關卡拿這個提交當「修正前」)。
+    **首輪派審前先自己變異**:新功能第一次凍結材料之前,編排者對這次新寫的判斷函式逐條分支在複本上改壞一處(條件反過來、邊界差一、回傳值換掉)跑相關測試,沒翻紅的那條補斷言;介面測試的假輸入照真實輸出的形狀造(抓一次真輸出當樣本),不要用手寫的簡化形狀——這兩類漏洞留到審查席才抓,每條都多花一輪(週評通知代碼審跑滿回顧,卷證 `governance/review-reports/code-週評通知/cap-retro.json`)。
++   **靠別的工具的報告判成敗的閘,首輪前先問「報告看不到什麼」**:新功能是「讀外部工具交的報告來判乾淨或擋下」(編譯器的 SARIF、測試報告、掃描結果)時,第一次凍結材料之前,編排者先列出那個工具有哪些失敗不會寫進那份報告(工具自己起不來、上游步驟先失敗、整批都沒跑到),每一種用真工具實跑一次,確認閘不會判成乾淨;判成敗的依據優先用工具自己的離開碼與錯誤清單,報告只拿來列細節——只憑「有交報告」推斷「有跑成功」,每輪都會從另一種看不到的失敗被打穿(C# 檢查閘代碼審三輪的重大問題都是這一類,第三輪才把依據換成建置工具的錯誤清單與離開碼;跑滿回顧在卷證 `governance/review-reports/code-CSharp檢查閘真的擋/cap-retro.json`)。
+    **連兩輪測試缺口就機械式改壞一遍**:同一個迴圈連兩輪都有「改壞了測試照綠」的 major 時,下一次修補由實作者對這次新增的判斷函式有系統地逐行改壞(比較運算子換鄰居、常數加減一、條件反轉、刪一行陳述、正則改寬改窄;另加三類:`and`/`or` 拿掉其中一個運算元、`if` 條件的子句逐個拿掉;命令的離開碼與擋放行決定對調或多加一個條件;正則字元類拿掉一個字元、拿掉看得見過濾——這三類是本專案自訂的;最接近的現成運算子是 Stryker ConditionalExpression(整個條件換成常數)、LogicalOperator(且或對調)與 PIT RemoveConditionals(整個比較條件換掉),都不拿掉單邊運算元),每個擋或放行的分支都要有正向與反向案例;存活落在碰不到的分支(輸入在上游已規整或已丟例外)時刪掉那段程式,不補測試也不只寫等價理由——修補新寫輔助函式處理全形、超長這類怪輸入前,先查上游是否已處理(範圍回指代碼審 r6:新寫的排序鍵換半形那步碰不到,被報成測試缺口),每處跑相關測試,交出殺掉與存活的統計表並補齊存活、等價的寫理由,不再只補席位點名的那幾處——席位手挑每輪挑到新的,不會收斂(Google 差異式變異、cargo-mutants `--in-diff` 同此做法;範圍回指代碼審跑滿回顧,卷證 `governance/review-reports/code-條款回指範圍b/cap-retro.json`)。變異補測試的修補只要又刪改了程式(刪掉「多餘寫法」、拆函式、改判法),交回前要對這些行的修補前後差異再跑一次變異,統計表以最後一次程式改動之後那次為準——在修補前的程式上量的數字不算(同一迴圈 r4 的 3 條 major 有 2 條落在修補後刪改的行)。
+    **先表態**(收尾順序第 4 步,見〈收尾順序〉;`skip` 也要先表態):`lumos pitfalls --diff <merge-base>..HEAD --dispositions-template --carry > /tmp/disp.json`,把 status 留空的題填成:
+    - `satisfied`(附 `evidence`:`path:line` 或 `test:<名>`)
+    - `na`(附 `reason`,≥10 個中文字)
+    - `todo`(附 `issue: Issues/<名>` 與 `reason`)
+    - `tension`:這題的做法跟鄰居不同(刻意沿用既有寫法、或刻意改用建議做法),不要塞進 `na`;附 `chosen`(existing|suggested)、`existing`(既有寫法的 `path:line` 清單,1–20 項)、`hazard`(隱患)、`suggestion`(建議改法),選 suggested 再附 `evidence`。pitfalls 印了「可能撞」、或樣板那題帶 `hint`,就是在提醒你考慮這個值。合法的 tension 不擋,`check` 印成 ⚠ 讓人裁([[Projects/兩席相反時端出張力_計劃]])。
+    再 `lumos code-loop dispositions /tmp/disp.json`(推 `HEAD:別名` 時加 `--branch 別名`)。未觸發的題工具已自動記「未觸發」,不用碰。派工鏡頭會把這份表態附進派工單——審查席反駁的就是這些答案;席位若抓到「對得上某未觸發題」的問題,`lumos code-loop recall-miss <題目id> --note "<一句>"` 記一筆(累積 3 次列「觸發太窄候選」)。工具只驗證據存在(檔案/行號在被推送的樹裡、測試名在樹裡整字找得到、Issue 存在且 open/doing),不驗答案對不對。(例外:`java-concurrency`、`swift-concurrency`、`sql-transaction`、`sql-nplus1`、`cs-data`、`node-data`、`java-data` 這七題的 satisfied,寫表態時工具另在本機算「破壞測試背書」存進記錄,沒有背書就在推送前印一行提醒、不擋;補法見 lumos-project-notes 寫合約那節,[[Projects/併發與效能表態要合約背書_計劃]])
+    **Android 情境題要盲判**(表態裡有 `kt-situation` 時;跟 tier 無關,推送前那一道會核):①`lumos code-loop blind-judge --template --missing > /tmp/<分支>-bj-1.json`(只印還缺第一盲判的段;不帶 `--missing` 會連已判過的格也印。超過 30 段會分份,stderr 會說共幾份,用 `lumos code-loop blind-judge --template --missing --part 2 > /tmp/<分支>-bj-2.json`… 各印一份、每份寫到各自的檔(同一個檔名會讓後一份蓋掉前一份)——印其餘份要帶同一個模式旗標,不然分份對不上;份數照還缺的算、寫回一份後會變,所以先把每一份都印出來,全部派完、全部收回才逐份寫回)②每份派一個全新的 sonnet 代理,派工詞只放那份材料與它自帶的作答格式,寫明不得讀表態檔與 `governance/code-loop/`、不准附你自己的答案(材料已附型錄那列的出處給它當依據)③`lumos code-loop blind-judge <結果.json>`④`code-loop check` 說作者與第一盲判對不上時,`lumos code-loop blind-judge --template --disagreements > /tmp/<分支>-bj-arb-1.json`(分份時同樣先把每一份都印出來,其餘每份各自的檔:`lumos code-loop blind-judge --template --disagreements --part 2 > /tmp/<分支>-bj-arb-2.json`…)再派全新代理,全部收回才逐份用 `lumos code-loop blind-judge <結果.json> --arbiter` 寫入。缺盲判、缺仲裁會擋;兩位盲判一致判沒照做(多數判作者沒照做)與三方各異(沒有多數,要人裁)只提醒並記帳(升擋前要人抽樣,見 [[Projects/Android寫法語意情境表態與盲判_計劃]] 的 REVISIT);盲判紀錄只在治理帳,寫錯撤不掉,同一格重跑不算數(整份都是已有的格會回 2),票面要重判只能等段材料變,確定寫對就用提醒後面附的 `lint-waive kt-situation:<段身分>` 關掉那段提醒。推 `HEAD:別名` 時每步加 `--branch 別名`。**情境題要引規格**(表態寫於生效日之後):作者答適用的列 `spec` 填 `Projects/<計劃>#S<n>`、`quote` 從那條逐字引至少 10 個實字,沒出處、計劃不在對應名單、引句對不上都擋;盲判材料頂層附 `specs`(派工詞照舊只放材料),盲判判適用時依它填 `spec`、引不到留空。作者答不適用而盲判引到存在的條款判適用會擋(捷徑擋:依那條重答或段放行),兩邊出處不同只提醒。規格沒寫就交人裁:在對話裡把要寫回的條款講給使用者,使用者同意後跑擋下訊息印的 `lumos situation-rule --seg … --row … --plan Projects/<計劃名> --clause "<條款>" --test <測試> --file <檔> --old "<原文>" --new "<壞法>" --consent "<使用者原話>"`(殺傷力驗證要真跑測試,放背景跑;兄弟寫法要多一行 import 才編譯得過就加 `--import "import <套件>.<名稱>"`,算不出主線分岔點加 `--diff <起點>..HEAD`,Android 的 run_cmd 要是 `:<模組>:test<Variant>UnitTest` 變體任務);寫回後提交計劃、重答那一列引新條款、重跑表態(`--carry`)與代碼審留痕。沒有測試平台或沒有計劃的專案,出口是段放行。
+    **修訂輪先準備修補鏡頭**：上一輪有修補時，按共用派工範本 §3.1 固定兩端版本、產生 `rN-repair.patch` 與 `rN-repair-binding.json`；完整改動與上下文仍在審材內。先核對上一輪派工單與 fix-check 的起點，缺漏或不同就記材料不可得、釐清後再比較。材料不可得不等於沒有回歸；不改現有閘結果與輪數。
+    **派審查員前先機械查**:`lumos lint-new --diff <merge-base>..HEAD`(跟推送前的新增告警那道同判),rc0 才派;rc1 先修或放行;rc3 是「沒檢查到」不是乾淨——先裝好工具(輸出寫「沒被報告涵蓋」的是另一種:改到的檔沒被編進任何專案,不是沒裝工具,要把它加進專案或確認它本來就不用編),或在派工詞寫明哪些類別、哪些檔沒被機械檢查;專案沒宣告檢查工具時(狀態 no-config)也回 rc0,但那是刻意不查、不是乾淨,比照 rc3 在派工詞寫明「沒有任何類別被機器檢查」,不套用下一句的「類別席位不報」。派工材料附這次的結果,寫明「機械已查(rc0 且狀態 clean)的類別席位不報」。這步是建議,機器擋的是 `code-loop pass`(記通過前先跑新增告警與表態兩道,不乾淨回 rc2)與推送前閘([[Projects/Android寫法寫完當下自動檢查_計劃]])。

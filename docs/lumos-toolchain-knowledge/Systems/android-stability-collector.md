@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-10-24
-updated: 2026-10-29
+updated: 2026-12-05
 responsibility: 負責在主機端排順序、用 adb 與 trace_processor 收記憶體與穩定性資料寫成 stability.json(收集腳本、三支查詢範本、兩份錄製設定;設定替情境打開 native_retained 時另跑一段只錄 heapprofd、取原生配置排行);不負責判過不過與印排行(在 lumos macrobench --stability),也不負責驅動 App(驅動指令由消費專案提供)
 aliases: []
 about_code:
@@ -35,7 +35,7 @@ summary: |-
   WHY:收集腳本開跑前叫 lumos macrobench --check-config 驗設定,只用公開子命令與它的回傳碼;另外只從門檻檔讀 check 是 instances 的條目的 class(而且是 lumos 驗過格式之後) [出處:2026-10-24 代碼審 code-android-mem-stability r1 架構對齊席] [因:設定與門檻檔的格式規則只該有 lumos 那一份,範本自己再驗一次就是第二份;收集腳本留在消費專案的 scripts/templates/ 原地跑,跟 scripts/lumos 的相對位置是安裝固定的] [不選:像收據重跑腳本那樣完全不碰 lumos(收據重跑腳本要在沒裝 Lumos 的機器上跑,收集腳本跑完本來就要接 lumos macrobench --stability)] [代價:驗過之後收集腳本自己再讀一次 macrobench.json 取值,讀的是 lumos 驗過的那份;範本層第一次依賴 lumos 本體(收據重跑腳本完全不依賴);消費專案的 scripts/lumos 不在時收集腳本跑不了]
   WHY:專案根取目前目錄,不像收據重跑腳本那樣從腳本位置往上數 [出處:2026-10-24 代碼審 r1 架構對齊席] [因:收據重跑腳本被複製進收據目錄、位置固定在專案根下三層;收集腳本的使用方式是「在專案根目錄跑」,測試也從別處的副本對假專案跑;不在專案根跑時讀不到 .lumos/macrobench.json,回 2 擋下、不碰裝置] [不選:從腳本位置往上兩層推專案根(測試與手動拿副本跑時會推到錯的目錄)]
   PITFALL:日誌串流與錄製先從待收清單拿掉才開始停,停的那幾秒(等日誌跟上、等第一次 ps)被中斷時,cleanup 找不到它們:日誌串流變孤兒、錄製沒收到 TERM [出處:2026-10-24 代碼審 r2 正確性席、資源席] [根因:交接時先 pop 再停] [修法:停完才從待收清單刪] [test:t_android_memstab_collect_interrupt_windows]
-  PITFALL:原始日誌 logcat.raw 只在正常路徑刪,串流斷了或被中斷時整份留在 run 目錄,而且 7 天清理只認快照檔 [出處:2026-10-24 代碼審 r2 正確性、資源、整合、兩席資安] [根因:刪檔寫在函式最後,提早回傳與中斷都跳過它] [修法:strictmode_result 用 finally 刪,cleanup 也刪] [test:t_android_memstab_collect_logcat_scope]
+  PITFALL:原始日誌 logcat.raw 只在正常路徑刪,串流斷了或被中斷時整份留在 run 目錄,而且 7 天清理只認快照檔與量測錄製檔 [出處:2026-10-24 代碼審 r2 正確性、資源、整合、兩席資安] [根因:刪檔寫在函式最後,提早回傳與中斷都跳過它] [修法:strictmode_result 用 finally 刪,cleanup 也刪] [test:t_android_memstab_collect_logcat_scope]
   PITFALL:只有驅動自成程序群組時,java_heap_dump、trace_processor 這類工具逾時只殺得到最外層,底下的程序握著輸出管線,收集腳本要等到它們自己結束(實測一份快照多卡 25 秒),逾時上限等於沒有 [出處:2026-10-24 代碼審 r2 資源席,r1 修補自己帶進來的] [根因:r1 改成自己 Popen 加 communicate,逾時後那次 communicate 沒有上限] [修法:每個子程序都自成程序群組、逾時整組殺,殺完再等管線也有上限] [test:t_android_memstab_collect_heap_timeout]
   WHY:同一個 run-id 已經有結果檔時回 2,不沿用舊目錄 [出處:2026-10-24 代碼審 r2 正確性席] [因:沿用時這次被中斷,舊的 stability.json 還在,看起來像這次的結果] [不選:開跑時刪舊結果檔(刪掉的是使用者之前那次的結果,不可逆)] [test:t_android_memstab_collect_edges]
   WHY:找工具有兩道:開跑前用 shutil.which 擋 ADB、TP(與宣告了測試資料時的快照工具),碰裝置前就回 2;執行時 run 再接 OSError [出處:2026-10-24 代碼審 r2 架構對齊席] [因:前一道讓工具沒裝時不會先動到裝置(停 App、推設定),後一道接驅動指令裡呼叫的其他程式] [不選:只靠執行時的 OSError(會在停過 App、開過錄製之後才發現)]
@@ -53,9 +53,14 @@ summary: |-
   PITFALL:trace_processor 的 csv 輸出不跳脫字串裡的引號與換行,函式名含逗號或引號時照逗號切會切錯格 [出處:[[Projects/原生記憶體增長提示_計劃]] 設計審 r4 本機實測] [根因:輸出只在字串外加引號] [修法:原生配置排行的文字欄在 SQL 裡 hex(),Python 端解回;三支查詢共用 tp_rows 一套切法] [test:t_android_native_collect_ok] [test:t_android_native_shared_tp]
   PITFALL:.so 沒解壓、直接從 APK 載入時 mapping 名是 …/base.apk!libfoo.so,取路徑最後一段會變成 base.apk!libc++_shared.so,配置器比對落空 [出處:[[Projects/原生記憶體增長提示_計劃]] 設計審 r4 上網查證(libunwindstack GetFullName)] [根因:APK 內嵌的 .so 名稱接在 ! 後面] [修法:有 ! 時取最後一個 ! 之後] [test:t_android_native_query_apk_soname]
   PITFALL:原生配置排行的呼叫者印成 art_jni_trampoline,沒指到 App 的函式 [出處:2026-10-28 SM-X710 實機驗收(macrobench-lab-native-growth,代碼審四輪與測試都沒抓到)] [根因:JNI 跳板放在 dalvik-cache 的 boot.oat、不在 libart.so,只跳過 libart.so 的框架擋不到它;同一台裝置鎖定畫面那次的呼叫鏈沒有這一框(什麼情況下才出現沒查),假資料只造了 libart.so 那種形狀] [修法:選呼叫者時另外跳過名字是 art_jni_trampoline 的框架] [test:t_android_native_query_caller_jni_trampoline]
+  WHY:量測錄製改成邊錄邊寫檔並多錄叫醒與時脈,錄製檔掉了資料就判 cycle_trace 不採用 [出處:2026-12-04 實機 60 秒重現] [因:只放 64MB 循環緩衝區時錄超過約 20 秒前段被蓋掉、最長卡頓從 12ms 算成 5ms 且沒有提示] [不選:加大緩衝區] [test:t_android_memstab_cycle_data_loss] 細節 [[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]]
+  WHY:量測與原生配置排行兩段判「錄製掉了資料」用同一條 stats 條件、同一種 stat 列格式(hex 統計名)與同一支 loss_reason;stop_record 依段傳拉檔逾時與提早結束的說法(量測 T_LONG、原生 T_SHORT) [出處:[[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]] 代碼審 r1] [因:兩套判定並存時一邊加名單另一邊沒跟上就一邊判掉資料、一邊照採;原生那段的時間預算 NATIVE_TAIL 只留 T_SHORT] [test:t_android_memstab_loss_rule_shared]
+  WHY:開錄回非 0 才拿掉 compact_sched 與 sys_stats_config 降級重開,逾時不重開;核心溢位看 ftrace_cpu_overrun_delta 不看 _end [出處:[[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]] 代碼審 r2] [因:逾時多半是無線斷線,換設定解不了、只會讓失敗晚一輪 T_SHORT 才回報;_end 是核心累計值,開錄前別人留下的溢位也算進去] [test:t_android_memstab_record_old_perfetto]
+  PITFALL:讀收據先用 isfile 判有沒有 manifest,沒有權限時它也回 False,讀不到的收據被當成沒有收據、舊錄製檔被刪 [出處:2026-12-05 代碼審 r4 邊界席] [根因:isfile 遇到 stat 失敗一律回 False;例外又是逐種列舉,漏了列目錄與深層巢狀] [修法:只把不存在、不是目錄當成沒有,其他一律判不出、這次不刪] [test:t_android_memstab_cycle_trace_prune]
 verified_by:
   - "[[Verification/2026-10-24_Android記憶體與穩定性實驗室驗收]]"
   - "[[Verification/2026-10-29_原生配置排行實機驗收]]"
+  - "[[Verification/2026-12-04_穩定性錄製截斷實機重現與新設定]]"
 ---
 # android-stability-collector
 

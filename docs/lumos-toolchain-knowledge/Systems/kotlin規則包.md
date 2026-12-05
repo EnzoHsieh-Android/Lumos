@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-11-05
-updated: 2026-12-03
+updated: 2026-12-05
 responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
 aliases: []
 about_code:
@@ -110,6 +110,7 @@ summary: |-
   WHY:選擇點表第五批(Android 業務寫法,C-56~C-71)收 Android 框架的業務選擇——rememberSaveable 換 remember、Room OnConflictStrategy、popUpTo/popBackStack 的 inclusive、launchSingleTop、WorkManager 同名工作政策(一次性與週期各三列)、doWork 裡 Result.retry() 與 Result.failure() 互換——只收 2026-12-01 調研分級高、在 Robolectric 本機測試實測兩種寫法都編得過且分得出的 7 組;同時翻案第二批「remember 與 rememberSaveable 單元測試分不出」的不收理由(StateRestorationTester 分得出),只收 rememberSaveable → remember 方向(反方向存不進 Bundle 的型別會在儲存時崩潰);規則都用到 has,全部外包雙重否定(inclusive 巢狀 200 層正寫約 66MB、包了 192450 位元組;doWork 500 行正寫約 23MB、包了 284476 位元組(2026-12-01 代碼審 r1 後用真規則重量)) [出處:[[Projects/選擇點表Android業務寫法_計劃]]] [因:分帳本 Android 實驗最常碰到的業務決定(畫面狀態要不要存、主鍵衝突、返回堆疊)表裡一列都沒有,AI 自己做的選擇測試守不住也沒人問] [不選:MDroid+ 那類故障注入算子(拿掉權限、塞 null 不是兩邊都合法的業務選擇);調研分級中低的 14 組(REVISIT 再看)] [test:t_choice_samples_batch5]
   WHY:TEST-27 改由推送前 test-guard 的 tq/no-assertion 守、撤掉提示級 kt-test-no-assertion;TEST-39~42 通電批次寫推送前 test-guard,check.py 的 tq_wiring_problems 驗規則 id 在 _TG_WHY [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:提示級規則預設不接任何閘,test-guard 推送前會擋]
   WHY:CHOICE_KILL_HINTS(存活提示「怎麼殺掉它」每類一句)跟 CHOICE_TIERS 同一種寫法:鍵跟 CHOICE_CATEGORIES 一一對上、值是非空字串,choice_tables 自檢(_choice_hint_problems)對不上就把整張選擇點表判壞、choice-points 與 choice-kill 照既有慣例擋下;choice_tables 多輸出 hints,lumos 讀表同 tiers 那條路 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 1] [因:提示表壞了不該靜默少印一類] [test:t_choice_kill_hints_table]
+  WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]check.py 的 CHOICE_FIRST_CAND({列號: 那一列某個候選樣板},現在是 C-1 到 C-4 的邊界互換)經 choice_tables 交出 first;自檢(_choice_first_cand)放在讀完列之後,只對「表裡有、類別是 ROR」的鍵驗值要是那一列候選之一,不是就整張表判壞(同 CHOICE_TIERS);表裡沒有(撤列、合成型錄)或不是 ROR 的鍵不起作用、不回報;型錄〈選擇點表〉說明段補一句指到常數 [出處:設計審 design-選擇點變異回報修補 r1 邊界、通才席] [因:只看常數本身的自檢會讓撤列或只帶別類的合成型錄整張表判壞] [不選:型錄表格加一欄(要動全部列與 section_table 欄位)] [test:t_choice_tables_first_cand_problems]
 verified_by:
   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"

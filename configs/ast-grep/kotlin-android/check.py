@@ -1418,6 +1418,10 @@ CHOICE_CATEGORIES = ("AOR", "LCR", "ROR", "UOI", "SBR", "API", "NUL")
 # 同一行多類可挑時的先後(Projects/選擇點挑法易混淆寫法優先_計劃,使用者 2026-11-27 裁):1 兄弟寫法、2 空值處理與刪掉陳述、3 運算子;
 # 同一級裡照舊用行指紋洗牌。鍵要跟 CHOICE_CATEGORIES 一一對上、值只准 int 1 到 3(choice_tables 自檢,對不上整張表判壞)
 CHOICE_TIERS = {"API": 1, "NUL": 2, "SBR": 2, "AOR": 3, "ROR": 3, "LCR": 3, "UOI": 3}
+# 比較運算四列挑到時排第一的候選(Projects/選擇點變異回報修補_計劃〈用詞〉優先候選;照 PIT CONDITIONALS_BOUNDARY 的邊界互換):列號 → 那一列候選裡的某個樣板。
+# 只對「表裡有這個列號、而且那一列類別是 ROR」的鍵起作用並自檢(值要是那一列候選之一,不是就整張表判壞);表裡沒有(撤列、合成型錄)或不是 ROR 的鍵不起作用、不回報。
+# 其餘候選照舊用行指紋打亂;一行仍只挑一個壞法(邊界候選帶不出唯一的一段時這一列照舊打亂,由 lumos 的 _choice_pick_iter 判)
+CHOICE_FIRST_CAND = {"C-1": "$A >= $B", "C-2": "$A <= $B", "C-3": "$A > $B", "C-4": "$A < $B"}
 # 存活提示「怎麼殺掉它」每類一句(Projects/選擇點存活分得開的輸入_計劃〈用詞〉類別提示;mutant-survival-triage Step 3、MUTGEN 刪 void 呼叫最難殺)。
 # 跟 CHOICE_TIERS 同一種寫法:鍵要跟 CHOICE_CATEGORIES 一一對上、值是非空字串(choice_tables 自檢,對不上整張表判壞)
 CHOICE_KILL_HINTS = {
@@ -1559,6 +1563,26 @@ def choice_tables(text, rules_dir=None):
         if rules_dir is not False:
             probs += _choice_rules_match(out[key], rules_dir, sub, tag)
     probs += _choice_retired_problems(text, out["choice"], rules_dir)
+    first, fp = _choice_first_cand(out["choice"])
+    out["first"] = first
+    probs += fp
+    return out, probs
+
+
+def _choice_first_cand(rows):
+    """CHOICE_FIRST_CAND 對讀好的列 → (起作用的 {列號: 樣板}, 問題 [(<選擇點表>, 原因)])(Projects/選擇點變異回報修補_計劃〈做法〉4)。
+    只看表裡有、類別是 ROR 的列號:值不在那一列候選裡報問題(整張表判壞,同 CHOICE_TIERS);表裡沒有或不是 ROR 的鍵不起作用、不回報
+    (撤列與只帶別類的合成型錄不連帶判壞)。要看解析後的列,所以放在讀完列之後。"""
+    tag, out, probs = f"<{CHOICE_TITLE}>", {}, []
+    by = {r["id"]: r for r in rows}
+    for rid, tpl in CHOICE_FIRST_CAND.items():
+        row = by.get(rid)
+        if row is None or row["category"] != "ROR":
+            continue
+        if tpl not in row["candidates"]:
+            probs.append((tag, f"CHOICE_FIRST_CAND 的 {rid} 是 {tpl!r},不在那一列的候選裡({'、'.join(row['candidates'])})"))
+            continue
+        out[rid] = tpl
     return out, probs
 
 

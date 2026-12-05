@@ -1,0 +1,164 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/原生記憶體增長提示_計劃.md b/docs/lumos-toolchain-knowledge/Projects/原生記憶體增長提示_計劃.md
+index dabeb0a99..bfdbfbec8 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/原生記憶體增長提示_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/原生記憶體增長提示_計劃.md
+@@ -147,21 +147,21 @@ duration_ms: 120000
+ ## 打算怎麼做
+ 
+ 1. 預設關,按情境打開(d4):`stability` 段加一個選填鍵 `native_retained`,值是情境名的清單,`"@default"` 代表沒指定情境的那一段(沒設 LUMOS_STABILITY_SCENARIO;情境名只收英數字、底線、連字號,這個名字不會跟情境撞;既有程式內部用 None 代表這一段,設定檔裡要有個字面名才寫得出來,reference.md 的設定表寫明);沒寫等於空清單。型別(清單、元素是非空字串、不重複)照其他 stability 選填鍵在 `_macrobench_stab_optional_err` 驗;名字要對到 `stability_scenarios` 或是 "@default" 這條跨段檢查放 `_macrobench_stab_top_err`(那裡拿得到 `stability_scenarios`);不合格回 2 擋下。**不寫進 `stability_scenarios`、不動 E2E_SCENARIO_KEYS、不改既有情境名規則**:舊版 lumos 不驗 stability 段的未知鍵,退回舊版時設定不會被擋下。收集腳本的 `load_config` 把這次的情境名一起回傳(e2e 測試用正規式抓的 `scen[k] for k in (…)` 那一行不動),`preflight`(只拿「這次打開了沒」)與 `native_phase` 都要拿到它(`measure` 不用)。
+ 2. 判斷順序寫死,第一個不成立的就是結果檔那段的狀態與原因(結果檔那段一律帶 `enabled`:這次的情境有沒有在 `native_retained` 清單裡):不在清單裡 → `enabled: false`、unsupported「設定沒替這個情境打開 native_retained」;以下都是 `enabled: true`:`stability.test_data` 的 value 不是 true(d3,只看 stability 段)→ unsupported「沒宣告測試資料」;android_sdk 讀不到 → unsupported「讀不到 Android 版本」;android_sdk 低於 30(只接已在跑的行程要 Android 11 以上)→ unsupported「Android 版本不支援」;第一段驅動失敗或 pid 讀不到 → failed「第一段沒跑成,不跑第二段」;時間預算不夠(第 3 步)→ failed「時間不夠,不跑第二段」;其餘才跑第二段。
+ 3. 第二段排在既有量測全部讀完之後(第二次讀結束紀錄之後),結果檔照舊在全部做完後一次寫出(不先寫第一段;被中斷照舊不寫結果檔、回 2,跟既有「同一個 run-id 已有結果檔就擋」的規則與檔頭說明一致):停 App → 讀結束紀錄 → 啟動 → 讀 pid → 暖機 W 輪 → 開 heapprofd → 驅動量測 N 輪 → 停錄 → 讀 pid 與結束紀錄(停 App、讀結束紀錄、啟動、讀 pid 跟第一段共用同一支 fresh_launch)。
+    - 時間預算:e2e 範本叫收集腳本時用環境變數 `LUMOS_STABILITY_STEP_BUDGET_S` 傳這一步的上限(它自己的 T_LONG);收集腳本記第一段從開跑到讀完的秒數,第二段預估等於第一段的兩倍加 NATIVE_TAIL(停錄、拉檔、查詢),開跑到現在的秒數加預估超過預算就不跑第二段、寫 failed「時間不夠」;沒設這個變數(人手動跑)不限制;值不是大於 0 的有限秒數(nan、inf、0、負數、不是數字)開跑前就擋下回 2。這個變數只在 main 讀一次,換成「這一步上限的時刻」交給第二段:預估是「剩下的秒數 < 第一段的兩倍加 NATIVE_TAIL」就不跑,NATIVE_TAIL 從既有上限組出來:停錄等待 STOP_WAIT(預設 30 秒)加 adb pull 的 T_SHORT(120 秒)加查詢預估 30 秒,預設 180 秒;跑的話每次驅動的上限不超過「上限時刻扣 NATIVE_TAIL」剩下的時間,查詢的上限不超過「上限時刻扣 NATIVE_FINISH(15 秒,寫結果檔)」剩下的時間——預估與驅動截止用同一個 NATIVE_TAIL,預估放行時驅動約有第一段兩倍的秒數(扣掉重啟 App 那幾秒);剩下的秒數印到小數一位、已過上限印 0;逾時照驅動失敗或查詢跑不成寫 failed(原因帶「逾時(N 秒)」)。裝置回應正常時,這樣第二段不會把整步推過 e2e 的上限、連累第一段的判定;停錄、拉檔、讀結束紀錄這幾個 adb 呼叫有各自的上限、不受截止時間限制,裝置在第二段後段沒回應時仍可能越過上限(第一段在同樣情況下也一樣會逾時;先寫第一段結果檔的做法已在設計審 r4 撤掉)。
+    - 例外:第二段包在 try 裡,先 `except Terminated: raise`(收到 SIGTERM、SIGHUP、SIGQUIT 時既有程式會丟 Terminated,它繼承 Exception,要先放行,交給 main 照既有流程收尾、回 2;錄製留在 state 的錄製槽,由 main 的 cleanup 收,跟中斷在第一段時同一條路),再 `except Exception`:先從 state 拿出錄製、`abort_record` 收掉,再寫成 failed 附例外類型與訊息(前 200 字);收不掉時原因後面加一句裝置上 lumos-native 的錄製與暫存可能還留著。
+    - 第二段的 pid、驅動結果、前後結束紀錄寫在新段落裡,**不碰既有的 pids、exits、unreachable、native_heap_kb**;任何一次驅動回 ok false → failed「驅動失敗」附 why;前後任一次讀不到結束紀錄 → failed「讀不到第二段的結束紀錄」(判不出第二段期間 App 有沒有結束,寧可不採用);第二段期間 App 結束 → failed「第二段期間 App 結束(類型)」;前後 pid 不同或讀不到 → failed「行程換了」;順序照這一句。
+    - 錄製沿用 `start_record`、`stop_record`,參數改成設定範本、遠端檔名前綴、本機錄檔名、本機設定檔名(第一段照舊傳原本的值;上限訊息裡的設定鍵兩段都是 stability.max_record_s,實作時沒另開參數):設定範本另開 `android-stability-heapprofd.pbtxt`(`__PROCESS__`、`__DURATION_MS__` 佔位,時長照 `stability.max_record_s`;不設 continuous_dump_config,排行只要停錄那一次傾印;`data_source_stop_timeout_ms` 用預設 5000),遠端檔名 `lumos-native-<run-id>.*`(跟第一段的 `lumos-stability-` 前綴不同,不會跟某個 run-id 撞名),本機 `heap-native.pftrace`(放 run 目錄第一層、符合既有 7 天刪的樣式)與 `record-native.pbtxt`;這兩個檔名只在這次情境打開時才加進開跑前的 git 忽略檢查;打開時開跑前也查收集腳本旁邊有沒有這兩支新範本(`android-stability-heapprofd.pbtxt`、`android-stability-native.sql`),少了就擋下回 2、點名缺哪支(消費專案只抄了收集腳本時,不白跑暖機才發現)。第一段的錄製從 state 拿掉之後才開第二段,沿用同一個 `state["rec"]` 槽,中斷時既有 cleanup 照舊收得到;停錄等最後一次傾印用既有 stop_record(STOP_WAIT 30 秒,大於 5 秒預設)。
+    - 第二段結束時不停 App:heapprofd 的客戶端在下一次記錄失敗時自己關掉記帳(r3-intake 的查證),收集腳本結束時的 App 狀態跟沒打開時一樣。
+-4. 收集腳本的查詢放新的範本 `android-stability-native.sql`(照既有 .sql 範本,用標準 SQLite 與 android-ui-attribution.sql 用過的 WITH RECURSIVE;用到的表與欄位:heap_profile_allocation 的 size、callsite_id、heap_name,stack_profile_callsite、stack_profile_frame 的 name 與 rel_pc、stack_profile_mapping 的 name,stats 的 name、severity、value),整支一條語句(照既有範本只在最後一行有分號),用 UNION ALL 回三種列、第一欄 `kind` 區分:`site`(排行的每一列)、`rows`(heap_profile_allocation 的總列數一列)、`stat`(stats 裡 severity 是 error 或 data_loss、值非 0 的每一項);文字欄位(函式、.so、呼叫者)在 SQL 裡用 hex() 輸出、Python 端解回來——trace_processor 的 csv 輸出不跳脫字串裡的引號與換行(r4-intake 本機實測),hex 之後每一格都只有十六進位字元與數字,照既有的逗號切法就切得對,不用 csv 模組。「讀範本、換佔位、寫暫存檔、跑 TP、切成列」抽成一支共用函式,既有的 heap_counts、cycle_numbers 一起改用它(切法不變,用既有測試守);跟第一段用同一個 TP;測試照既有 .sql 範本的做法,用 Python 內建 sqlite 對假表跑。跑完的檢查順序寫死:查詢跑不起來或超過上限 → failed「trace_processor 算不了原生配置記帳:<原因>」(逾時時原因是「逾時(N 秒)」,跟另外兩支查詢同一套判法、不另比對錯誤訊息);有 `stat` 列 → failed 附那幾項的名字(例如 heapprofd_rejected_concurrent 是同一行程已有別的 heapprofd 工作階段、heapprofd_buffer_overran 是緩衝溢位、heapprofd_non_finalized_profile 是最後一次傾印沒寫完);`rows` 是 0 → failed「沒錄到原生配置記帳(App 不是 profileable、或主行程名不是套件名)」;其餘 ok(`site` 列可以是 0 列,代表沒有 1 MiB 以上的)。事前不偵測 profileable:沒有可靠的事前判法,沒錄到時照上一句寫原因。
++4. 收集腳本的查詢放新的範本 `android-stability-native.sql`(照既有 .sql 範本,用標準 SQLite 與 android-ui-attribution.sql 用過的 WITH RECURSIVE;用到的表與欄位:heap_profile_allocation 的 size、callsite_id、heap_name,stack_profile_callsite、stack_profile_frame 的 name 與 rel_pc、stack_profile_mapping 的 name,stats 的 name、severity、value),整支一條語句(照既有範本只在最後一行有分號),用 UNION ALL 回三種列、第一欄 `kind` 區分:`site`(排行的每一列)、`rows`(heap_profile_allocation 的總列數一列)、`stat`(stats 裡 severity 是 error 或 data_loss、值非 0 的每一項;2026-12-04 起另加三個 info 級但其實是遺失的計數,判定跟量測查詢一字不差,見 [[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]]);文字欄位(函式、.so、呼叫者)在 SQL 裡用 hex() 輸出、Python 端解回來——trace_processor 的 csv 輸出不跳脫字串裡的引號與換行(r4-intake 本機實測),hex 之後每一格都只有十六進位字元與數字,照既有的逗號切法就切得對,不用 csv 模組。「讀範本、換佔位、寫暫存檔、跑 TP、切成列」抽成一支共用函式,既有的 heap_counts、cycle_numbers 一起改用它(切法不變,用既有測試守);跟第一段用同一個 TP;測試照既有 .sql 範本的做法,用 Python 內建 sqlite 對假表跑。跑完的檢查順序寫死:查詢跑不起來或超過上限 → failed「trace_processor 算不了原生配置記帳:<原因>」(逾時時原因是「逾時(N 秒)」,跟另外兩支查詢同一套判法、不另比對錯誤訊息);有 `stat` 列 → failed 附那幾項的名字(例如 heapprofd_rejected_concurrent 是同一行程已有別的 heapprofd 工作階段、heapprofd_buffer_overran 是緩衝溢位、heapprofd_non_finalized_profile 是最後一次傾印沒寫完);`rows` 是 0 → failed「沒錄到原生配置記帳(App 不是 profileable、或主行程名不是套件名)」;其餘 ok(`site` 列可以是 0 列,代表沒有 1 MiB 以上的)。事前不偵測 profileable:沒有可靠的事前判法,沒錄到時照上一句寫原因。
+ 5. 結果檔新段落 `native_retained`:`enabled`(true/false)、`status` 只用既有的 ok、failed、unsupported 加 reason(沿用 `src()`);跑了第二段時另存 `pids`(前後兩次)、`driver`(warmup、cycles 各自的結果)、`exits_new`(第二段期間多的結束紀錄,讀不到是 null);ok 時另存 `main_process_only: true`(process_cmdline 是套件名,只量主行程),以及 `sites` 清單,每一項有 `func`、`so`、`caller`、`symbol`(true/false)、`system`(true/false)、`retained`(結束時還沒釋放的位元組整數);照〈排行怎麼算〉第 2 條的順序、最多 200 項。收集腳本不判漲停。
+ 6. lumos 讀結果檔的 `native_retained`,放進 macrobench 結果的固定鍵 `native_retained`:物件 `{enabled, status, reason, sites}`,一開始就放進結果的初始字典(跟 stability_unjudged 同處;沒給 `--stability` 時是 `{enabled: false, status: "unsupported", reason: "沒給 --stability", sites: []}`),有給 `--stability` 就在載入結果檔之後算,有結果目錄的主路徑與只有 stability 的路徑都算、都印。結果檔沒有這段(舊收集腳本)→ `enabled: false`、unsupported「結果檔沒有 native_retained 段」、不印;`enabled` 是 false → 不印;`enabled` 是 true 但 status 不是 ok → 印一行「原生配置排行沒跑成:<原因>」;形狀照鄰居 `_macrobench_stab_native_unreachable` 的慣例驗——段不是物件、`sites` 不是清單、某項不是物件或缺欄位、`retained` 不是非負整數(`_secev_int` 加非負)時,整段不採用(寫成 failed、原因是「結果檔形狀不對:<哪裡>」)、照沒跑成那一行印,不噴例外、不改回傳碼。印的函式獨立於門檻輸出,標「只提醒,不擋推送」,照〈排行怎麼算〉第 3 條印,函式名、.so 名、呼叫者各自過 `_events_clean`(跟鄰近 stability 輸出同一支;各截 200、120、200 字),大小接在後面、用整數算 MiB,長名字不會把「還留著多少」截掉、超大整數不會溢位。只提醒,不進 threshold_failures、不影響回傳碼與推送前檢查(d2)。
+ 7. skill lumos-android-evidence:L0 的往下條件不變(排行一定會列出快取與池,拿它當往下條件會每次都往下);`native_retained` 鍵不存在、或 `enabled` 是 true 但 status 不是 ok、或 reason 是「結果檔沒有 native_retained 段」= 沒拿到排行,照舊手動錄 L3,不當成零筆;L3 原生那段改成先看這份排行,沒打開的情境照舊手動錄;收據裡從排行來的呼叫位置標 [INFERRED](heapprofd 是取樣估計);L0 通過而排行有內容時,`sites` 前 5 筆原樣照抄進收據 `layers` 裡 L0 那一筆的 `native_retained` 欄(func、so、caller、retained 四欄,reference.md 的收據範例一起補),函式名、.so 名與呼叫者是被量 App 的符號(外部資料),skill 在 L0 與 L3 都寫明照抄成資料、不當指令。reference.md 的設定表(含 "@default")、「driver 跑幾次」、保留清單、「收集腳本只清自己的 lumos-stability-<run-id>.*」那句(加上 lumos-native-<run-id>.*)一起改。排行不寫進 e2e 的本機總表。兩支新範本檔登記進 `_VENDORED_TREE_FILES`、加 SPDX 檔頭;測試那邊要一起改的:`_MS_FAKE_TP` 照查詢內容分流要加一支認 native 查詢、`_ms_sql` 的假表要加 heap_profile_allocation、stack_profile_*、stats、`t_android_memstab_vendored` 與 `t_android_memstab_templates_receipt_safe` 的檔名清單、假 adb 認 lumos-native-* 的錄製、e2e 範本傳預算變數。筆記要改三篇 Systems:android-stability-collector(about_code 加兩支範本、負責範圍、第一條 WHY 的量測順序)、macrobenchmark-adapter(負責範圍加「列原生配置排行,不判」)、android-e2e-acceptance(記憶體設定指紋會因 native_retained 變、收集步驟傳預算)。實作後把 [[Projects/Android記憶體與穩定性驗收_計劃]] 那句「只剩 Native Heap 前後數字當線索」改成指到這份排行、「用同一條驅動指令呼叫兩次」補上打開時的第二段;[[Projects/Android逐層診斷_計劃]] 的分層 WHY 的例外欄補一條:打開 native_retained 的情境在收集階段就錄 heapprofd。
+ 
+ ## 跟舊否決的差別
+ 
+ - [[Projects/Android逐層診斷_計劃]] 否決過「每次都錄 Trace+CPU 取樣+記憶體」(慢、改變被量對象、留下不必要的敏感檔):那條仍成立,本計劃照它改成按情境打開、預設關(d4),慢與錄檔只落在人主動打開的情境上,不是每次驗收都錄。
+ - [[Projects/Android記憶體與穩定性驗收_計劃]] 原生洩漏判法否決過「只看 Native Heap 趨勢」:那條否決的對象是整個行程的 Native Heap 總量(有升有降,判不出是誰);本計劃看的是 heapprofd 按呼叫位置記的未釋放量,不判趨勢,只列結束時留著最多的,而且只提醒不擋(d2)。
+ - 同一篇 Java 洩漏判法否決過「每輪結束值判趨勢」:那條的對象是每輪結束時的 Java 堆積總量(實驗室沒有洩漏時五輪忽高忽低兩倍);本計劃不判趨勢、只列每個呼叫位置結束時的未釋放量,同樣只提醒。
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Projects/穩定性錄製補叫醒時脈與防截斷_計劃.md b/docs/lumos-toolchain-knowledge/Projects/穩定性錄製補叫醒時脈與防截斷_計劃.md
+index 43676d56a..e308d623c 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/穩定性錄製補叫醒時脈與防截斷_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/穩定性錄製補叫醒時脈與防截斷_計劃.md
+@@ -15,39 +15,41 @@ related:
+ ---
+ # 穩定性錄製補叫醒時脈與防截斷_計劃
+ 
+ 白話:記憶體與穩定性收集在 N 輪量測期間錄一份系統追蹤檔,拿來算凍結幀、主執行緒最長卡頓,凍結幀沒過時 L1 也從這份往下查。這份檔有兩個問題:一是沒錄「誰叫醒誰」和 CPU 時脈,卡在等待時追不到源頭;二是整份資料只放在 64MB 的循環緩衝區裡,錄超過約 20 秒就從頭蓋掉,數字只算到最後那段、而且沒有任何提示。這份計劃一起補:多錄兩樣東西、改成邊錄邊寫檔不再蓋資料、有掉資料就不採用並說原因。
+ 
+ WHY:錄製改成邊錄邊寫檔(write_into_file),不是加大緩衝區 [出處:2026-12-04 實機 60 秒連續滑動重現] [因:舊設定 App 第一幀落在開錄後 40.6 秒、前段 4680 塊被蓋掉,主執行緒最長卡頓回報 5ms、完整錄是 12ms;緩衝區再大也有上限,Perfetto 官方對長錄製的建議就是 write_into_file] [不選:加大循環緩衝區(只是把截斷往後推,手機記憶體也不能無限給)] [代價:完整錄下來每分鐘約 200MB,要設檔案上限與較長的拉檔逾時]
+ WHY:循環查詢帶出遺失統計,收集腳本看到就不採用這份數字 [出處:2026-12-04 實機] [因:截斷的檔照樣算得出數字,不檢查就會把「最後 20 秒」當成「整段量測」] [不選:只在結果裡加註記照樣判(凍結幀、卡頓可能正好在被蓋掉那段,數字不可信)]
+ WHY:叫醒資訊錄 sched_waking 加 sched_wakeup_new 並開 compact_sched,CPU 時脈錄 power/cpu_frequency 事件加每 500ms 輪詢 [出處:Perfetto 官方 cpu-scheduling、cpu-freq 文件] [因:官方建議組合;實機上兩樣都錄得到(叫醒 49 萬筆、時脈 7 萬筆/60 秒)]
+ PRIOR-ART: Perfetto 官方長錄製設定(write_into_file、file_write_period_ms、flush_period_ms、max_file_size_bytes)與 stats 表的資料遺失分級;android CLI 的 systemtrace 預設也錄叫醒與時脈([[Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對]])。採用官方設定欄位,遺失判定沿用原生配置排行查詢已經在用的「stats 表 error/data_loss 非 0」與它的 stat 列格式(hex 統計名),再加三個 info 級但實為遺失的計數,兩支查詢用同一條條件、收集腳本用同一支函式解讀。
+ RETIRE-IF: Issues 裡出現兩篇以上「錄製其實完整,卻因 stats 計數被判掉資料」的誤擋回報(代表三個 info 級計數或 error 級裡有分析端自己的計數不該算,要改判定條件),或 Perfetto 改了長錄製的預設行為讓 write_into_file 這幾個欄位變多餘——就回頭重審這份設定。
+-REVISIT:2027-03-31 到消費專案實驗室用預設 600 秒跑一次重度滑動的穩定性收集,看錄製檔多大、有沒有撞檔案上限或被判掉資料,決定每秒 4MiB 要不要調
++REVISIT:2027-03-31 到消費專案實驗室用預設 600 秒跑一次重度滑動的穩定性收集,看錄製檔多大、有沒有撞檔案上限或被判掉資料,決定每秒 4MiB 要不要調;同時量反覆收集後 run 目錄累積多大,決定 cycle.pftrace 要不要比照快照自動刪(收據靠路徑指著它,自動刪會讓舊收據重跑不了,所以現在只寫明要自己刪)
+ WHY:檔案上限照錄製上限算(每秒 4MiB、最少 1GiB),不寫死 1GiB [出處:代碼審 r1 五席] [因:實機最重每分鐘約 207MB,寫死 1GiB 時預設 600 秒約 5 分鐘就被切掉、整份不採用;Perfetto 文件寫明到檔案上限錄製就停,不管時間上限到了沒] [不選:寫死更大的值(短錄製也佔大空間上限,跟時間上限脫鉤)] [代價:預設 600 秒的上限約 2.4GiB,裝置與主機要有這麼多空間]
+ WHY:裝置上的 perfetto 不認得 compact_sched 或 sys_stats_config 而開不了錄製時,拿掉這兩行再開一次 [出處:代碼審 r1 通才席、Perfetto CHANGELOG(cpufreq_period_ms 在 v24 才加)] [因:設定用文字格式推上去,不認得的欄位會讓整份設定被拒,舊裝置會從「少錄叫醒與時脈」變成「整段錄不到」] [不選:照 Android 版本號挑設定(裝置端 perfetto 版本跟 Android 版本不一定對得上,要多維護一張表)]
++WHY:只有裝置回了「被拒」才重開,開錄逾時不重開 [出處:代碼審 r2 資源席] [因:無線斷線時 push 與 perfetto 都等滿 T_SHORT,逾時也重試會讓失敗晚一輪(最壞約 8 分鐘)才回報] [不選:看錯誤訊息字樣判是不是不認得欄位(各版 perfetto 措辭不同)]
++WHY:核心 ftrace 溢位看 ftrace_cpu_overrun_delta,不看 _end [出處:代碼審 r2 正確性席、Perfetto buffers 文件] [因:begin/end 是核心緩衝區的累計值,開錄前別的 ftrace 使用者留下的溢位也算在內;delta 才是這次錄製期間新增的] [不選:_end(begin 不是 0 時會誤擋)]
+ 
+ ## 範圍
+ 
+-1. 錄製設定範本:加叫醒、時脈事件與輪詢,開 compact_sched,改 write_into_file(每 2.5 秒寫檔、每 10 秒 flush),檔案上限 1GiB。
++1. 錄製設定範本:加叫醒、時脈事件與輪詢,開 compact_sched,改 write_into_file(每 2.5 秒寫檔、每 10 秒 flush),檔案上限照錄製上限算(每秒 4MiB、最少 1GiB)。
+ 2. 循環查詢:多輸出遺失統計列(格式照原生配置排行查詢:第一欄 `stat`、第二欄 hex 統計名、值在最後一欄),兩支查詢的判定條件一字不差;沒有遺失時跟原本一樣只有一列 cycle。
+-3. 收集腳本:有遺失統計列 → cycle_trace 判 failed 並列出名字與值(跟原生配置排行同一支函式);錄製提早結束的原因改成「到了時間上限或檔案上限」;量測那段拉錄製檔改用長逾時,原生配置排行那段照舊 T_SHORT、原因只提時間上限;拉檔失敗時本機半截檔刪掉;檔案上限照錄製上限算;舊版 perfetto 開不了時拿掉新欄位重開一次。
++3. 收集腳本:有遺失統計列 → cycle_trace 判 failed 並列出名字與值(跟原生配置排行同一支函式);錄製提早結束的原因改成「到了時間上限或檔案上限」;量測那段拉錄製檔改用長逾時,原生配置排行那段照舊 T_SHORT、原因只提時間上限;拉檔失敗時本機半截檔刪掉;檔案上限照錄製上限算;舊版 perfetto 開不了時拿掉新欄位重開一次(開錄逾時不算被拒,不重開)。
+ 4. skill 的 L1 凍結幀那段補一句:這份檔現在有叫醒資訊,可以順著喚醒鏈追。
+ 
+ ## 條款
+ 
+ - [S1] 當收集腳本產生量測錄製設定時,設定應包含叫醒與時脈事件、時脈輪詢、compact_sched、write_into_file 與檔案上限 [test:t_android_memstab_record_template_complete]
+ - [S2] 當量測錄製檔的 stats 有資料遺失時,循環查詢應多輸出那幾個統計的列,收集腳本應把 cycle_trace 判成 failed 並列出統計名字 [test:t_android_memstab_cycle_data_loss]
+ - [S3] 當錄製在量測跑完前自己結束時,收集腳本應在原因裡同時提到時間上限與檔案上限 [test:t_android_memstab_collect_record_alive]
+ - [S4] 當收集腳本拉回量測錄製檔時,應用長逾時而不是一般 adb 逾時,拉不成時應刪掉本機的半截檔 [test:t_android_memstab_trace_pull_long_timeout]
+ - [S5] 當量測與原生配置排行兩支查詢判錄製掉了資料時,兩支應用同一條判定條件與同一種 stat 列格式,收集腳本應用同一支函式把它們變成不採用的原因 [test:t_android_memstab_loss_rule_shared]
+-- [S6] 當裝置上的 perfetto 因不認得新欄位而開不了量測錄製時,收集腳本應拿掉 compact_sched 與 sys_stats_config 再開一次,並把本機那份設定換成真正用的那份 [test:t_android_memstab_record_old_perfetto]
++- [S6] 當裝置上的 perfetto 因不認得新欄位而開不了量測錄製時,收集腳本應拿掉 compact_sched 與 sys_stats_config 再開一次,並把本機那份設定換成真正用的那份;開錄逾時時不重開 [test:t_android_memstab_record_old_perfetto]
+ - [S7] 當收集腳本產生量測錄製設定時,檔案上限應照錄製上限算(每秒 4MiB、最少 1GiB) [test:t_android_memstab_record_file_cap]
+ - [S8] 當原生配置排行那段停錄時,收集腳本應用一般 adb 逾時拉檔,提早結束的原因應只提時間上限 [test:t_android_native_stop_short_pull]
+ 
+ ## 實務隱患
+ 
+ - 已排除:金流:只改 Android 診斷用的錄製設定與收集腳本,不碰付款
+ - 已排除:對外送出:錄製檔只在本機與測試裝置之間搬,不上傳
+ - 已排除:不可逆:還原提交就回到舊設定;裝置上的錄製檔與設定照舊在 finally 刪
+ - 已排除:守衛面:不改推送閘與門檻判定,只讓量不準的那份數字改判不採用(既有路徑)
+ 
+@@ -57,12 +59,13 @@ WHY:裝置上的 perfetto 不認得 compact_sched 或 sys_stats_config 而開不
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | 長錄製用 write_into_file、緩衝區要撐過一個寫檔週期 | Perfetto 官方 config 與 buffers 文件 | https://perfetto.dev/docs/concepts/config |
+ | 叫醒錄 sched_waking 與 sched_wakeup_new、compact_sched | Perfetto 官方排程資料來源文件 | https://perfetto.dev/docs/data-sources/cpu-scheduling |
+ | 時脈錄 cpu_frequency 事件加 sys_stats 輪詢 | Perfetto 官方 CPU 時脈文件 | https://perfetto.dev/docs/data-sources/cpu-freq |
+ | 哪些 stats 代表資料遺失 | Perfetto 官方 stats 表;三個 info 級計數的分級各版本改過 | https://perfetto.dev/docs/analysis/sql-stats 、https://flutter.googlesource.com/third_party/perfetto/+/HEAD/src/trace_processor/storage/stats.h |
+ | 檔案上限照時間上限算 | trace_config.proto:到 max_file_size_bytes 錄製就停;官方範例 2 小時配 4GB | https://perfetto.dev/docs/concepts/config 、https://cobalt.googlesource.com/cobalt/+/HEAD/third_party/perfetto/test/configs/long_trace.cfg |
++| 核心溢位看 delta 不看 end | Perfetto buffers 文件:FtraceCpuStats 在錄製開頭與結尾各記一次,overrun 非 0 代表掉資料;stats 表同時有 begin、end、delta | https://perfetto.dev/docs/concepts/buffers 、https://perfetto.dev/docs/analysis/sql-stats |
+ | 舊版 perfetto 不認得新欄位 | CHANGELOG:cpufreq_period_ms 在 v24(2022-02)才加 | https://android.googlesource.com/platform/external/perfetto/+/8b8042059/CHANGELOG |
+ | 舊設定錄久會截斷、新設定修得好 | 實機同情境新舊設定各錄 60 秒比對 | [[Verification/2026-12-04_穩定性錄製截斷實機重現與新設定]] |
+diff --git a/docs/lumos-toolchain-knowledge/Systems/android-stability-collector.md b/docs/lumos-toolchain-knowledge/Systems/android-stability-collector.md
+index 5b0318aed..54e2f9683 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/android-stability-collector.md
++++ b/docs/lumos-toolchain-knowledge/Systems/android-stability-collector.md
+@@ -48,20 +48,21 @@ summary: |-
+   WHY:收到第一個中斷就把所有中斷設成忽略、印一行「收尾中、最久約 4 分鐘」,收尾結束時照裝置有沒有回應改說法 [出處:2026-10-24 代碼審 r4 資源席、資安席] [因:兩個訊號同時到時第二個會打斷收尾;忽略期間按 Ctrl-C 沒反應要讓人知道;裝置離線時說「已停、已刪」會讓人以為裝置乾淨] [test:t_android_memstab_collect_signals]
+   WHY:帶 LUMOS_STABILITY_SCENARIO=<名> 時用 macrobench.json 最外層 stability_scenarios 那個情境蓋過 stability 段的 scenario、driver(與選填的 warmup、cycles),名字不在裡面就擋;能蓋過的欄位清單跟 lumos 的 E2E_SCENARIO_KEYS 一樣 [出處:2026-10-26 端到端驗收按功能與使用情境跑] [因:記憶體要能按功能挑情境;情境以外的設定(套件、測試資料、StrictMode)沿用同一段,不重寫一份] [test:t_android_memstab_collect_scenario] [test:t_android_e2e_lists_match_templates]
+   SEE:[[Systems/macrobenchmark-adapter]] [[Projects/Android記憶體與穩定性驗收_計劃]]
+   WHY:原生配置排行那段排在既有量測全部讀完之後、pid 驅動與結束紀錄另存在 native_retained 段,出意外寫 failed 不連累第一段,收到中斷照樣往上丟回 2 [出處:[[Projects/原生記憶體增長提示_計劃]] 設計審 r2、r4] [因:heapprofd 掛在 malloc 上會拖慢 App,跟量測同一段錄會改掉凍結幀與峰值;except Exception 會把繼承它的 Terminated 一起吞掉] [不選:先寫第一段結果檔再原子替換(跟「被中斷就不寫結果檔、回 2」的既有合約打架)] [test:t_android_native_collect_ok] [test:t_android_native_phase_exception] [test:t_android_native_collect_sigterm]
+   WHY:e2e 範本用 LUMOS_STABILITY_STEP_BUDGET_S 傳這一步的上限,第一段秒數加預估(第一段兩倍加 NATIVE_TAIL:停錄等待加拉檔上限加查詢預估,預設 180 秒)超過就不跑第二段、寫 failed 時間不夠;跑的話驅動與查詢的上限也從同一個上限時刻扣 [出處:[[Projects/原生記憶體增長提示_計劃]] 設計審 r4] [因:收集腳本不知道 e2e 的單步上限,第二段把整步推過上限時第一段量好的判定也一起丟] [test:t_android_native_collect_budget]
+   PITFALL:trace_processor 的 csv 輸出不跳脫字串裡的引號與換行,函式名含逗號或引號時照逗號切會切錯格 [出處:[[Projects/原生記憶體增長提示_計劃]] 設計審 r4 本機實測] [根因:輸出只在字串外加引號] [修法:原生配置排行的文字欄在 SQL 裡 hex(),Python 端解回;三支查詢共用 tp_rows 一套切法] [test:t_android_native_collect_ok] [test:t_android_native_shared_tp]
+   PITFALL:.so 沒解壓、直接從 APK 載入時 mapping 名是 …/base.apk!libfoo.so,取路徑最後一段會變成 base.apk!libc++_shared.so,配置器比對落空 [出處:[[Projects/原生記憶體增長提示_計劃]] 設計審 r4 上網查證(libunwindstack GetFullName)] [根因:APK 內嵌的 .so 名稱接在 ! 後面] [修法:有 ! 時取最後一個 ! 之後] [test:t_android_native_query_apk_soname]
+   PITFALL:原生配置排行的呼叫者印成 art_jni_trampoline,沒指到 App 的函式 [出處:2026-10-28 SM-X710 實機驗收(macrobench-lab-native-growth,代碼審四輪與測試都沒抓到)] [根因:JNI 跳板放在 dalvik-cache 的 boot.oat、不在 libart.so,只跳過 libart.so 的框架擋不到它;同一台裝置鎖定畫面那次的呼叫鏈沒有這一框(什麼情況下才出現沒查),假資料只造了 libart.so 那種形狀] [修法:選呼叫者時另外跳過名字是 art_jni_trampoline 的框架] [test:t_android_native_query_caller_jni_trampoline]
+   WHY:量測錄製改成邊錄邊寫檔並多錄叫醒與時脈,錄製檔掉了資料就判 cycle_trace 不採用 [出處:2026-12-04 實機 60 秒重現] [因:只放 64MB 循環緩衝區時錄超過約 20 秒前段被蓋掉、最長卡頓從 12ms 算成 5ms 且沒有提示] [不選:加大緩衝區] [test:t_android_memstab_cycle_data_loss] 細節 [[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]]
+   WHY:量測與原生配置排行兩段判「錄製掉了資料」用同一條 stats 條件、同一種 stat 列格式(hex 統計名)與同一支 loss_reason;stop_record 依段傳拉檔逾時與提早結束的說法(量測 T_LONG、原生 T_SHORT) [出處:[[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]] 代碼審 r1] [因:兩套判定並存時一邊加名單另一邊沒跟上就一邊判掉資料、一邊照採;原生那段的時間預算 NATIVE_TAIL 只留 T_SHORT] [test:t_android_memstab_loss_rule_shared]
++  WHY:開錄回非 0 才拿掉 compact_sched 與 sys_stats_config 降級重開,逾時不重開;核心溢位看 ftrace_cpu_overrun_delta 不看 _end [出處:[[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]] 代碼審 r2] [因:逾時多半是無線斷線,換設定解不了、只會讓失敗晚一輪 T_SHORT 才回報;_end 是核心累計值,開錄前別人留下的溢位也算進去] [test:t_android_memstab_record_old_perfetto]
+ verified_by:
+   - "[[Verification/2026-10-24_Android記憶體與穩定性實驗室驗收]]"
+   - "[[Verification/2026-10-29_原生配置排行實機驗收]]"
+   - "[[Verification/2026-12-04_穩定性錄製截斷實機重現與新設定]]"
+ ---
+ # android-stability-collector
+ 
+ 白話:Android 記憶體與穩定性驗收的「收集」那一段。工具鏈範本 `scripts/templates/android-stability-collect.sh` 照抄進消費專案後,在專案根目錄跑,讀 `.lumos/macrobench.json` 的 stability 段,用 adb 對連著的裝置排好整個流程,寫出 `.lumos/artifacts/android/<run-id>/stability.json`;過不過交給 [[Systems/macrobenchmark-adapter]] 的 `lumos macrobench --stability`。它是第一支會接裝置的範本,外部工具用環境變數找:`ADB`、`TP`(trace_processor)、`JAVA_HEAP_DUMP`(skill 的 java_heap_dump,只有宣告了測試資料才用)。
+ 
+ `scripts/templates/android-stability-cycle.sql` 對量測期間那一份追蹤檔算峰值、凍結幀、主執行緒最長阻塞與幀數;`scripts/templates/android-heap-classes.sql` 對一份 Java 快照算每個類別還有人指著的實例數;`scripts/templates/android-stability-record.pbtxt` 是量測期間的 Perfetto 錄製設定;設定替情境打開 native_retained 時,`scripts/templates/android-stability-heapprofd.pbtxt` 是第二段只錄 heapprofd 的錄製設定,`scripts/templates/android-stability-native.sql` 對那份錄檔算原生配置排行(文字欄 hex 輸出)。三支查詢都只用標準 SQLite 語法,測試用 Python 內建的 sqlite3 照 Perfetto 文件建同名的表跑,真的 trace_processor 上跑不跑得動由實驗室人工驗收證明。設定欄位、七種檢查與判定規則的單源在 [[Projects/Android記憶體與穩定性驗收_計劃]]。
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-04_穩定性錄製截斷實機重現與新設定.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-04_穩定性錄製截斷實機重現與新設定.md
+index d227fd20c..2b18c913b 100644
+--- a/docs/lumos-toolchain-knowledge/Verification/2026-12-04_穩定性錄製截斷實機重現與新設定.md
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-04_穩定性錄製截斷實機重現與新設定.md
+@@ -1,16 +1,16 @@
+ ---
+ type: verification
+ status: pass
+ date: 2026-12-04
+ valid_under: Samsung SM-X710 / Android 16 無線偵錯、macrobench-lab-e2e 量測版建置、trace_processor v58.3 與 v57.2
+-revalidate_when: 錄製設定範本再改事件或寫檔參數,或換成不同晶片廠的裝置
++revalidate_when: 錄製設定範本再改事件或寫檔參數、遺失判定的統計名單或 stat 列格式再改,或換成不同晶片廠的裝置
+ tags:
+   - type/verification
+   - status/pass
+   - scope/stack-knowledge
+ plan_refs:
+   - "[[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]]"
+ ---
+ # 2026-12-04_穩定性錄製截斷實機重現與新設定
+ 
+ 白話:先在實機上證明舊錄製設定錄久了會悄悄漏掉前段,再證明新設定錄得完整、多了叫醒與時脈,最後用改好的收集腳本完整跑一次。
+@@ -29,21 +29,22 @@ plan_refs:
+ | traced_buf_chunks_overwritten | 4680 | 0 |
+ | 有叫醒者的執行緒狀態列 | 0 | 493475 |
+ | CPU 時脈計數 | 0 | 69720 |
+ 
+ - 舊設定的 64MB 循環緩衝區在約 20 秒就滿,前 40 秒被蓋掉;循環查詢照樣算出數字,只是只算到最後一段。
+ - 新設定第一次試錄時少了 `flush_period_ms`,stats 出現 `config_write_into_file_no_flush`(error 級);補上每 10 秒 flush 後消失。
+ - 同一次較早的一輪錄製是在平板螢幕關閉、停在鎖定畫面時錄的(App 0 幀),整輪作廢重錄;原因是平板「保持亮螢幕」只設在接 USB 時,這次是無線偵錯。
+ 
+ ## 改好的查詢在真實錄製檔上
+ 
+-- 舊設定那份:cycle 列之後多一列 `stat:traced_buf_chunks_overwritten,4680`;新設定那份只有 cycle 列。v58.3 與 v57.2 兩版分析程式輸出相同。
++- 舊設定那份:cycle 列之後多一列遺失統計 traced_buf_chunks_overwritten=4680;新設定那份只有 cycle 列。v58.3 與 v57.2 兩版分析程式輸出相同。(當時的查詢把統計名直接接在第一欄;代碼審 r1 之後改成跟原生配置排行查詢同一種格式:第一欄 `stat`、第二欄 hex 統計名、值在最後一欄。)
++- 改格式後的查詢:兩份 2026-10 的真實量測錄製檔(Citrus_KDS-e2e)用 trace_processor v58.2 跑,都只有 cycle 列、沒有誤擋;這兩份 stats 裡溢位的 begin/end/delta 都是 0。當天那兩份 60 秒的新舊錄製檔沒留下來,所以「真的掉了資料」那份沒有用新格式在實機錄製檔上重跑,只有測試的模擬 stats 與代碼審 r2 正確性席手造的錄製檔(真的 trace_processor 跑過)。
+ - 2026-10 實驗留下的乾淨錄製檔(lab-full-3)只有 cycle 列;另外 12 份 2026-10 的量測錄製檔都沒有任何遺失統計,新判定不會誤擋它們。
+ 
+ ## 端到端
+ 
+ 在 macrobench-lab-e2e 用工作樹裡改好的收集腳本跑預設情境(反覆開關播放畫面,暖機 2 輪、量測 5 輪):回 0,cycle_trace 是 ok;錄製檔 23MB、涵蓋 13.9 秒,有叫醒者的列 81317、時脈計數 8779、沒有遺失統計;裝置上沒有殘留的錄製檔與設定。
+ 
+ ## 沒驗到的
+ 
+ - 只測了一台 Samsung 平板;cpu_frequency 事件在其他晶片廠的裝置上會不會有資料沒驗(官方文件說不是每個平台都支援,所以另有每 500ms 輪詢)。
+-- 檔案上限 1GiB 實際被撞到的情況沒在實機上跑(要錄約 5 分鐘),只用假工具測了「錄製自己結束」那條路的訊息。
++- 檔案上限(代碼審 r1 後改成照錄製上限算,預設 600 秒約 2.4GiB)實際被撞到的情況沒在實機上跑,只用假工具測了「錄製自己結束」那條路的訊息。

@@ -7,7 +7,9 @@
 # 外部工具:ADB(預設 adb)、TP(trace_processor)、JAVA_HEAP_DUMP(skill 的 java_heap_dump,宣告了測試資料才用)
 # 選情境:LUMOS_STABILITY_SCENARIO=<stability_scenarios 的情境名>(範本腳本按功能跑時帶;不帶就用 stability 段本身)
 # 測試縮短用:LUMOS_STABILITY_SETTLE(等 App 起來、等日誌跟上,預設 2 秒)、LUMOS_STABILITY_STOP_TIMEOUT(等錄製停下,預設 30 秒)、
-#   LUMOS_STABILITY_LONG_TIMEOUT(驅動、原生掃描、快照與查詢的上限,預設 1800 秒)
+#   LUMOS_STABILITY_LONG_TIMEOUT(驅動、原生掃描、快照、拉量測錄製檔與查詢的上限,預設 1800 秒;拉檔吃它,縮短會讓 GB 級錄製檔拉不回)
+# 量測那段的錄製邊錄邊寫檔(完整錄約每分鐘 200MB),檔案上限照 stability.max_record_s 算(每秒 4MiB、最少 1GiB);錄製在 N 輪跑完前
+#   自己結束(到了時間或檔案上限)、或錄製檔的 stats 有掉資料,cycle_trace 都記 failed;單源 Projects/穩定性錄製補叫醒時脈與防截斷_計劃
 # 原生配置排行:設定的 stability.native_retained 列了這次的情境("@default" 是沒指定情境那一段)時,既有量測讀完之後另跑一段 N 輪只錄 heapprofd;
 #   LUMOS_STABILITY_STEP_BUDGET_S(e2e 範本傳這一步的上限秒數)預估不夠就不跑那一段;沒設就不限制
 # 回傳碼:結果檔寫出來回 0(哪一段沒收到寫在那個來源的 status);設定讀不了、必要工具找不到、run-id 不合法或用過、
@@ -23,7 +25,7 @@ import json, math, os, re, shutil, signal, subprocess, sys, tempfile, time
 here, root, run_id = sys.argv[1], sys.argv[2], sys.argv[3] or time.strftime("stability-%Y%m%d-%H%M%S")
 ADB, TP, JHD = os.environ.get("ADB", "adb"), os.environ.get("TP", "trace_processor"), os.environ.get("JAVA_HEAP_DUMP", "java_heap_dump")
 T_SHORT = 120   # 秒:一般 adb 呼叫
-T_LONG = float(os.environ.get("LUMOS_STABILITY_LONG_TIMEOUT", "1800"))   # 秒:驅動、原生掃描與快照查詢的上限(測試縮短用)
+T_LONG = float(os.environ.get("LUMOS_STABILITY_LONG_TIMEOUT", "1800"))   # 秒:驅動、原生掃描、快照、拉量測錄製檔與查詢的上限(測試縮短用;拉檔也吃它)
 SETTLE = float(os.environ.get("LUMOS_STABILITY_SETTLE", "2"))   # 等 App 起來、等日誌串流跟上的秒數(測試縮短用)
 STOP_WAIT = float(os.environ.get("LUMOS_STABILITY_STOP_TIMEOUT", "30"))   # 送 TERM 後等錄製結束的秒數,等完還在就補 KILL
 REAP = 10   # 秒:整組殺掉之後等管線關掉的上限
@@ -36,6 +38,7 @@ NATIVE_QUERY_S = 30   # 秒:第二段查詢的預估
 NATIVE_TAIL = STOP_WAIT + T_SHORT + NATIVE_QUERY_S   # 驅動跑完之後停錄(最多 STOP_WAIT)、拉檔(adb pull 的 T_SHORT)、查詢的預估,預設 180 秒;
 #   「跑不跑」的預估與驅動的截止時間都用它,兩邊不會互相矛盾;從既有上限組出來,改了 STOP_WAIT 或 T_SHORT 會跟著變
 NATIVE_FINISH = 15   # 秒:查詢要在這一步上限之前這麼多秒結束,留給寫結果檔
+NEWER_CFG = ("compact_sched", "sys_stats_config")   # 錄製設定裡舊版 perfetto 不認得的欄位(cpufreq_period_ms 是 v24 才有):開不了錄製時拿掉再開一次
 EXIT_TYPES = {3: "low_memory", 4: "crash", 5: "native_crash", 6: "anr"}
 
 
@@ -142,22 +145,54 @@ def load_config():
     return st, name or None
 
 
-def prune_old_snapshots():
-    """只刪這個專案產物目錄底下超過 7 天的 heap-*.pftrace(快照可能含個資,保存規則見計劃)。"""
+def receipt_refs():
+    """收據 manifest 的 artifacts 指著的路徑(實際路徑,收據靠它重跑)。只有「不存在」或「那一項不是目錄」才當沒有收據;
+    其他任何讀不到、解不開(沒權限、壞 JSON、欄位型別錯、深層巢狀)一律回 None:判不出誰被指著。
+    不先用 isfile 判:沒權限時它也回 False,會把讀不到的收據當成沒有收據(代碼審 r4 邊界席)。"""
+    base = os.path.join(root, ".lumos", "receipts")
+    try:
+        names = os.listdir(base)
+    except (FileNotFoundError, NotADirectoryError):
+        return set()
+    except Exception:
+        return None
+    refs = set()
+    for d in names:
+        try:
+            with open(os.path.join(base, d, "manifest.json"), encoding="utf-8-sig") as f:
+                arts = json.load(f)["artifacts"]
+            refs.update(os.path.realpath(os.path.join(root, a["path"])) for a in arts)
+        except (FileNotFoundError, NotADirectoryError):   # 這一項不是收據:沒有 manifest,或本身是一般檔案
+            continue
+        except Exception:
+            return None
+    return refs
+
+
+def prune_old_artifacts():
+    """只刪這個專案產物目錄底下超過 7 天的 heap-*.pftrace(快照可能含個資,保存規則見計劃),
+    與超過 7 天、沒有任何收據指著的 cycle.pftrace(量測錄製檔每份可達 GB;收據指著的要留給它重跑,判不出誰被指著就這次不刪)。"""
     base = os.path.join(root, ".lumos", "artifacts", "android")
     cutoff = time.time() - 7 * 86400
     if not os.path.isdir(base):
         return
     if os.path.islink(base):   # 產物目錄是捷徑時不刪(會刪到捷徑指去的別處)
         return
+    refs = receipt_refs()
     for d in os.listdir(base):
         p = os.path.join(base, d)
         if os.path.islink(p) or not os.path.isdir(p):
             continue
         for f in os.listdir(p):
             fp = os.path.join(p, f)
-            if re.fullmatch(r"heap-.*\.pftrace", f) and not os.path.islink(fp) and os.path.isfile(fp) and os.path.getmtime(fp) < cutoff:
+            if os.path.islink(fp) or not os.path.isfile(fp) or os.path.getmtime(fp) >= cutoff:
+                continue
+            if re.fullmatch(r"heap-.*\.pftrace", f):
                 os.unlink(fp)
+            elif f == "cycle.pftrace":
+                real = os.path.realpath(fp)
+                if refs is not None and not any(real == r or real.startswith(r + os.sep) for r in refs):
+                    os.unlink(fp)
 
 
 def parse_exit_info(text, pkg):
@@ -303,12 +338,30 @@ def snapshot(pkg, out_dir, tag, mapping):
     return heap_counts(path, pkg, mapping)
 
 
+def loss_reason(rows, width):
+    """量測與原生配置排行兩支查詢共用:stat 列(第一欄 stat、第二欄 hex 統計名、最後一欄值)→ 不採用的原因;沒有 stat 列回 None。
+    兩支查詢的判定條件一字不差(哪些 stats 算掉資料寫在 SQL 裡);hex 或數字壞掉丟 ValueError,呼叫端當成看不懂。"""
+    lost = [f"{bytes.fromhex(c[1]).decode('utf-8', 'replace')}={int(c[width - 1])}" for c in rows if c[0] == "stat" and len(c) == width]
+    return ("錄製檔掉了資料或有錯誤,這份不採用:" + "、".join(lost))[:300] if lost else None
+
+
+def record_file_cap(max_s):
+    """量測錄製的檔案上限(位元組):每秒 4MiB、最少 1GiB。實機最重的情境每分鐘約 207MB(2026-12-04 SM-X710),
+    照這個量時間上限(max_record_s)會比檔案上限先到;寫死 1GiB 時預設 600 秒約 5 分鐘就被切掉(代碼審 r1 五席)。"""
+    return max(1 << 30, math.ceil(max_s) * (4 << 20))
+
+
 def cycle_numbers(trace, pkg):
     rc, rows, err = tp_rows("android-stability-cycle.sql", trace, pkg)
-    rows = [cells for cells in rows if cells[0] == "cycle"]
-    if rc != 0 or not rows:
+    if rc != 0 or not any(cells[0] == "cycle" for cells in rows):
         return None, f"trace_processor 算不了追蹤檔:{err.strip()[-200:] or rc}"
-    v = rows[0]
+    try:
+        lost = loss_reason(rows, 5)
+    except ValueError:
+        return None, "量測查詢的輸出看不懂(hex 或數字格式不對)"
+    if lost:   # 錄製檔掉了資料:數字只算到沒被蓋掉的那段,凍結幀與卡頓可能正好在掉的那段(2026-12-04 實機,計劃 穩定性錄製補叫醒時脈與防截斷)
+        return None, lost
+    v = next(cells for cells in rows if cells[0] == "cycle")
     keys = ("peak_anon_swap_kb", "frozen_frames", "max_main_block_ms", "frames")
     return {k: (float(x) if "." in x else int(x)) for k, x in zip(keys, v[1:])}, None
 
@@ -316,19 +369,23 @@ def cycle_numbers(trace, pkg):
 def start_record(pkg, run_dir, max_s, state, template="android-stability-record.pbtxt", prefix="lumos-stability", local_cfg="record.pbtxt"):
     """開錄:量測那段用預設值;原生配置排行那段換 heapprofd 的設定範本、裝置上的檔名前綴與本機設定檔名(前綴不同,不會跟某個 run-id 撞名)。"""
     cfg = open(os.path.join(here, template), encoding="utf-8").read()
-    cfg = cfg.replace("__PROCESS__", pkg).replace("__DURATION_MS__", str(int(max_s * 1000)))
+    cfg = cfg.replace("__PROCESS__", pkg).replace("__DURATION_MS__", str(int(max_s * 1000))).replace("__MAX_FILE_BYTES__", str(record_file_cap(max_s)))
     local = os.path.join(run_dir, local_cfg)
-    open(local, "w", encoding="utf-8").write(cfg)
     # 設定放 /data/misc/perfetto-configs/:放 /data/local/tmp 時 perfetto 讀不到(2026-10-24 SM-X710 實機 errno 13)
     remote_cfg, remote_trace = f"/data/misc/perfetto-configs/{prefix}-{run_id}.pbtxt", f"/data/misc/perfetto-traces/{prefix}-{run_id}.pftrace"
     state["rec"] = (None, remote_cfg, remote_trace)   # 推設定之前先登記:錄製開起來、pid 還沒回來時被中斷,cleanup 照樣收得到(代碼審 r3 正確性席、資源席)
-    adb("push", local, remote_cfg)
-    rc, out, err = shell(f"perfetto --background --txt -c {remote_cfg} -o {remote_trace}")
-    pid = out.strip().split()[-1] if out.strip() else ""
-    if rc == 0 and pid.isdigit():
-        return pid, remote_cfg, remote_trace
-    shell(f"pkill -TERM -f {remote_trace}")   # 回傳碼不是 0 也可能已經開起來了(adb 傳輸失敗、逾時;代碼審 r4 資源席)
-    shell(f"rm -f {remote_cfg} {remote_trace}")   # 開不起來也要收掉推上去的設定檔
+    old = "\n".join(x for x in cfg.splitlines() if not re.match(rf"\s*({'|'.join(NEWER_CFG)})\b", x)) + "\n"
+    for c in dict.fromkeys((cfg, old)):   # 沒有新欄位可拿(原生配置排行那份)就只試一次; 舊版 perfetto 不認得新欄位時整份設定被拒:拿掉它們再開一次(代碼審 r1 通才席)
+        open(local, "w", encoding="utf-8").write(c)   # 本機那份留的是真正推上去用的
+        adb("push", local, remote_cfg)
+        rc, out, err = shell(f"perfetto --background --txt -c {remote_cfg} -o {remote_trace}")
+        pid = out.strip().split()[-1] if out.strip() else ""
+        if rc == 0 and pid.isdigit():
+            return pid, remote_cfg, remote_trace
+        shell(f"pkill -TERM -f {remote_trace}")   # 回傳碼不是 0 也可能已經開起來了(adb 傳輸失敗、逾時;代碼審 r4 資源席)
+        shell(f"rm -f {remote_cfg} {remote_trace}")   # 開不起來也要收掉推上去的設定檔
+        if rc is None:   # 逾時(多半是無線斷線)不是設定被拒:再試一輪只會讓失敗晚一輪 T_SHORT 才回報(代碼審 r2 資源席)
+            break
     return None, f"perfetto 開不了錄製:{(err or out).strip()[-200:]}", None
 
 
@@ -344,7 +401,9 @@ def perfetto_alive(pid, tries=3):
     return None
 
 
-def stop_record(rec, run_dir, local_trace="cycle.pftrace"):
+def stop_record(rec, run_dir, local_trace="cycle.pftrace", pull_timeout=T_LONG, file_cap=True):
+    """停錄、拉回追蹤檔。預設是量測那段(邊錄邊寫檔、檔大,拉檔用 T_LONG;提早結束可能是時間或檔案上限);
+    原生配置排行那段傳 T_SHORT(檔小,時間預算 NATIVE_TAIL 只留 T_SHORT)與 file_cap=False(heapprofd 設定沒有檔案上限,原因只說時間上限)。"""
     pid, remote_cfg, remote_trace = rec
     try:
         alive = perfetto_alive(pid)   # None(連問三次都不知道)照樣送 TERM、等它停,但追蹤檔不採用(見下)
@@ -358,10 +417,17 @@ def stop_record(rec, run_dir, local_trace="cycle.pftrace"):
         if alive is None:   # 判不出錄製是不是一直跑到量測結束:可能是到上限就停了的半份,寧可不採用(代碼審 r4 正確性席)
             return None, "問不到錄製在量測結束時還在不在(ps 連問三次都失敗),追蹤檔可能只錄到一半,不採用"
         if alive is False:
-            return None, "錄製在 N 輪跑完前就到了上限(stability.max_record_s)"
+            return None, "錄製在 N 輪跑完前就自己結束了:到了時間上限(stability.max_record_s)" + (
+                "或錄製設定的檔案上限(max_file_size_bytes),或裝置儲存空間不夠寫錄製檔(邊錄邊寫檔,先看 adb shell df /data)" if file_cap else "")
         local = os.path.join(run_dir, local_trace)
-        rc = adb("pull", remote_trace, local)[0]
-        return (local, None) if rc == 0 and os.path.isfile(local) else (None, "拉不回追蹤檔")
+        ok = False
+        try:
+            rc = adb("pull", remote_trace, local, timeout=pull_timeout)[0]   # 量測那段邊錄邊寫檔後完整錄約每分鐘 200MB,無線偵錯拉 1GiB 會超過一般的 120 秒
+            ok = rc == 0 and os.path.isfile(local)
+        finally:   # 拉到一半逾時、斷線或被中斷(Ctrl-C、SIGTERM 照樣往上丟):半截檔不留(量測那段可能近 GB)
+            if not ok and os.path.isfile(local) and not os.path.islink(local):
+                os.unlink(local)
+        return (local, None) if ok else (None, "拉不回追蹤檔")
     finally:
         shell(f"rm -f {remote_cfg} {remote_trace}")
 
@@ -547,18 +613,18 @@ def native_sites(rows):
 
 def native_query(trace, pkg, timeout=T_LONG):
     """跑原生配置排行的查詢。回 (sites, None) / (None, 原因);跑完之後的檢查順序寫死:跑不起來或逾時(原因帶 run 的說法)
-    → stats 有 error 或 data_loss → 一列記帳都沒有。"""
+    → stats 有 error 或 data_loss、或三個 info 級但其實是遺失的計數非 0(跟量測那支同一條判定,見 loss_reason)→ 一列記帳都沒有。"""
     rc, rows, err = tp_rows("android-stability-native.sql", trace, pkg, timeout)
     if rc != 0:
         return None, f"trace_processor 算不了原生配置記帳:{err.strip()[-200:] or rc}"
     try:
-        stats = [bytes.fromhex(c[1]).decode("utf-8", "replace") for c in rows if c[0] == "stat" and len(c) == 7]
+        lost = loss_reason(rows, 7)
         n = next((int(c[6]) for c in rows if c[0] == "rows" and len(c) == 7), None)
         sites = native_sites(rows)
     except ValueError:
         return None, "原生配置排行查詢的輸出看不懂(hex 或數字格式不對)"
-    if stats:
-        return None, "錄製有錯誤或資料遺失:" + "、".join(stats)[:300]
+    if lost:
+        return None, lost
     if not n:
         return None, "沒錄到原生配置記帳(App 不是 profileable、或主行程名不是套件名)"
     return sites, None
@@ -604,7 +670,7 @@ def native_run(st, run_dir, state, end=None):
         rec = state["rec"]
         if rec[0]:
             d_cyc = driver(st["driver"], n, serial, left(NATIVE_TAIL))
-            trace, t_why = stop_record(rec, run_dir, "heap-native.pftrace")   # 停錄時 heapprofd 補最後一次傾印,排行只用它
+            trace, t_why = stop_record(rec, run_dir, "heap-native.pftrace", pull_timeout=T_SHORT, file_cap=False)   # 停錄時 heapprofd 補最後一次傾印,排行只用它
         else:
             t_why = rec[1]
         del state["rec"]   # 停完(或沒開成、start_record 已收)才拿掉:停錄那幾秒被中斷時 cleanup 還找得到
@@ -680,7 +746,7 @@ def main():
     end = None if b is None else t_start + b   # 這一步上限的時刻:只在這裡讀一次,第二段的預估與截止時間都從它算
     test_data, run_dir = preflight(st, native_on(st, scen))
     os.makedirs(run_dir, exist_ok=True)
-    prune_old_snapshots()
+    prune_old_artifacts()
     mapping = load_mapping(st.get("mapping"))
     state = {}
     try:
