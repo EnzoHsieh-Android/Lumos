@@ -24,7 +24,7 @@ WHY:Journeys 不取代 Maestro 流程 [出處:2026-12-04 讀官方 android-cli s
 PRIOR-ART: Google Android CLI 1.0(`android profiler systemtrace` 可加 `--enable compose.recomposition` 直接錄 Compose 重組;`android profiler heapdump capture --type=perfetto` 錄 Java 快照;`session terminate` 會還原裝置);官方 android/skills 的 android-profiler skill 與 performance/anr-audit-and-fix。採用:分析端照官方升版;錄製端拿 CLI 跟現有腳本實機比對後再決定。不採:Journeys、`android studio` 系列(要開著 Android Studio,不適合無人看顧)。
 RETIRE-IF: 實機比對時 CLI 錄的檔跑不出跟現有腳本同一組查詢結果(XML/Compose 歸因四類或快照類別計數差超過一成),或 CLI 在兩台以上裝置錄製失敗——就放棄第二段,錄製端維持 Perfetto 腳本,這份計劃改 done 只留第一段。
 WHY:錄製預設照舊用 Perfetto 釘版腳本,不換成 android CLI [出處:2026-12-04 實機比對 [[Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對]]] [因:兩種錄法查出來的答案等價,換了沒有多抓到東西;CLI 經 Homebrew 更新、版本釘不住,收據的 tooling 對不回一個固定版本;CLI 錄 Compose 重組要專案先升 runtime-tracing 1.13 以上,省不掉加套件那一步] [不選:預設改 CLI] [代價:Perfetto 錄製腳本要自己釘版與升版]
-REVISIT:2027-01-31 現有系統追蹤錄製設定(android-stability-record.pbtxt)沒錄叫醒資訊與 CPU 時脈,記憶體與穩定性收集的凍結幀走 L1 時追不了喚醒鏈;評估加 sched_wakeup 與 cpufreq 事件,要改範本就照常開計劃、跑測試
+SEE:[[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]]
 REVISIT:2027-01-15 問使用者要不要接 `android signals`(Firebase Crashlytics 的正式環境崩潰、ANR 與記憶體不足快照);快照含真實使用者資料,沒有人裁的保存規則不接
 
 ## 第一段:分析端升版(2026-12-04 完成,不用裝置)
@@ -36,7 +36,7 @@ REVISIT:2027-01-15 問使用者要不要接 `android signals`(Firebase Crashlyti
 
 ## 條款
 
-- [S1] 當 skill 指定分析端版本時,skill 的工具表應釘 trace_processor v58.3 與官方 skill 提交 7f7b2173,錄製腳本維持 v57.2 標籤 [manual:讀 lumos-android-evidence 的 SKILL.md 工具表與 reference.md 的 tooling 範例]
+- [S1] 當 skill 指定分析端版本時,skill 的工具表應釘 trace_processor v58.3 與官方 skill 提交 7f7b2173,錄製腳本維持 v57.2 標籤 [test:t_android_evidence_tooling_pins]
 - [S2] 當分析端升版後重跑舊收據時,每份收據的 rerun.sh 應回 0 且輸出跟舊版逐字相同 [manual:對 macrobench-lab 五份收據各用新舊兩個 TP 跑 rerun.sh 並 diff,結果見驗證紀錄]
 
 ## 第二段:CLI 錄製替換實驗(要實機)
@@ -64,7 +64,7 @@ REVISIT:2027-01-15 問使用者要不要接 `android signals`(Firebase Crashlyti
 - 已排除:金流:只改工具釘版與分析程式版本,不碰任何付款流程
 - 已排除:對外送出:第一段不呼叫外部服務;第二段 CLI 預設會回傳使用資料,實驗一律帶 `--no-metrics`,錄製檔照 skill 規定不上傳
 - 已排除:不可逆:改的是 skill 文字與釘版,還原提交就回到 v57.2;裝置端設定由 CLI 的 session terminate 還原、第二段另記
-- 已排除:守衛面:沒有改任何推送閘、測試或檢查程式,只改診斷流程用的工具版本
+- 已排除:守衛面:沒有改任何推送閘或檢查程式,只改診斷流程用的工具版本;測試只新增一支只讀 skill 文字、核對釘版的測試(第 1 條)
 
 ## 依據來源
 

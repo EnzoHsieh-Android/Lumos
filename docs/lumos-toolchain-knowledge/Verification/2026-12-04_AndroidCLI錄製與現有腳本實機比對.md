@@ -3,7 +3,7 @@ type: verification
 status: pass
 date: 2026-12-04
 valid_under: Samsung SM-X710 / Android 16(BP4A.251205.006)無線偵錯、android CLI 1.1.16919734、Perfetto v57.2 錄製腳本、trace_processor v58.3、macrobench-lab-e2e 量測版建置的 Compose 清單畫面
-revalidate_when: android CLI 升大版、或專案改用 runtime-tracing 1.13 以上要錄 Compose 重組
+revalidate_when: android CLI 升大版、或專案改用 runtime-tracing 1.13 以上要錄 Compose 重組、或量測錄製範本 android-stability-record.pbtxt 改了錄的事件
 tags:
   - type/verification
   - status/pass
@@ -36,7 +36,7 @@ A 是工具鏈範本 android-stability-record.pbtxt 換上套件名與 12 秒;B 
 - 四類比例 A、B 之間的差跟同一錄法兩次之間的差同一個量級。
 - B1 幀數少:CLI 第一次執行先下載錄製套件(紀錄第一行 Downloading profiler pack),開錄晚,錄製有一段落在滑動結束之後;B2 正常。
 - `--enable compose` 被 CLI 自己拿掉,紀錄原文:Dropped options compose.composition, compose.recomposition: 'com.example.mblab' uses the legacy Compose tracing (androidx.tracing:tracing-perfetto), which isn't supported. Update to androidx.compose.runtime:runtime-tracing 1.13 or newer.;四份的 top_compose_fn 都是空的。
-- 資料種類(A2 對 B2):叫醒資訊(thread_state 有 waker 的列)0 對 105706;CPU 時脈計數 0 對 18115;sched 181915 對 193662;slice 427807 對 609755。
+- 資料種類(A2 對 B2,A 用的是 2026-12-04 改版前的錄製範本;改版後範本也錄叫醒與時脈,見 [[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]]):叫醒資訊(thread_state 有 waker 的列)0 對 105706;CPU 時脈計數 0 對 18115;sched 181915 對 193662;slice 427807 對 609755。
 - CLI 錄完 `android profiler session list` 顯示沒有進行中的錄製,紀錄有 Restoring the device 一步。
 
 ## Java 快照(L3)

@@ -9,10 +9,15 @@
 --   max_main_block_ms  主執行緒最上層區段裡最長的那個(毫秒),只回報
 --   frames             算凍結幀時用的那一種來源一共幾幀;是 0 表示沒錄到畫面,判定會列成跳過
 -- 量不到的欄位輸出 -1(重跑腳本比對 expect 時寫得出來,trace_processor 的空值會印成 [NULL])
+-- 錄製檔掉了資料時,cycle 那列之後多輸出幾列 stat(第二欄是 hex 過的統計名、最後一欄是值、其餘欄 0),收集腳本看到就判這份數字不採用,
+--   判定條件(哪些 stats 算掉資料)跟原生配置排行查詢(android-stability-native.sql)的 stat 列相同、欄位位置不同,條件兩支改一起(測試拿同一組 stats 比兩支的判定):
+--   stats 等級是 error 或 data_loss 的,加上三個等級是 info 但其實是遺失的計數(循環緩衝區被蓋 traced_buf_chunks_overwritten、
+--   被丟 traced_buf_chunks_discarded、核心 ftrace 緩衝溢位 ftrace_cpu_overrun_delta,這次錄製期間的增量;begin/end 是核心累計值,開錄前別人留下的也算在內);同名跨 idx 加總、值是 0 的不輸出
+--   (2026-12-04 實機:舊設定錄 60 秒前 40 秒被蓋掉、最長卡頓從 12ms 算成 5ms,單源 Projects/穩定性錄製補叫醒時脈與防截斷_計劃)
 -- 用法:把 __PROCESS__ 換成 App 的行程名(套件名,只收英數字、底線與點),交給 trace_processor 跑,
 --   複製進收據的 queries.sql 時上面加一行 -- [Qn] session=<名> trace=<artifact id> requires=- expect=cycle:frozen_frames=<值>
 --   第一欄是字串 cycle:重跑腳本拿第一欄當鍵
--- 只用標準 SQLite 語法與 process、thread、thread_track、slice、process_counter_track、counter、actual_frame_timeline_slice 七張表
+-- 只用標準 SQLite 語法與 process、thread、thread_track、slice、process_counter_track、counter、actual_frame_timeline_slice、stats 八張表
 --   (測試用 Python 內建的 sqlite3 照 Perfetto 文件建同名的表跑同一支檔)
 -- 規則單源 Projects/Android記憶體與穩定性驗收_計劃
 -- 註解一律不以分號結尾:收據的重跑腳本拿第一個以分號結尾的行當查詢結尾
@@ -47,4 +52,10 @@ SELECT
   COALESCE((SELECT CAST(v / 1024 AS INT) FROM peak), -1) AS peak_anon_swap_kb,
   (SELECT COUNT(*) FROM frames WHERE dur > 700000000) AS frozen_frames,
   COALESCE((SELECT MAX(dur) / 1000000 FROM slice WHERE track_id IN (SELECT track_id FROM main_track) AND depth = 0), -1) AS max_main_block_ms,
-  (SELECT COUNT(*) FROM frames) AS frames;
+  (SELECT COUNT(*) FROM frames) AS frames
+UNION ALL
+SELECT 'stat', hex(name), 0, 0, SUM(value) FROM stats
+WHERE value != 0 AND (severity IN ('error', 'data_loss')
+  OR name IN ('traced_buf_chunks_overwritten', 'traced_buf_chunks_discarded', 'ftrace_cpu_overrun_delta'))
+GROUP BY name
+ORDER BY 1;

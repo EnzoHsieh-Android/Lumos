@@ -18341,6 +18341,36 @@ def t_macrobench_duplicate_scenario():
         check("重複情境 → 一般比對不說讀不了", "讀不了" not in r.stdout, r.stdout)
 
 
+def t_android_evidence_tooling_pins():
+    """AndroidCLI效能錄製接入_計劃 S1:skill 工具表釘分析端 trace_processor v58.3 與官方 android-profiler skill 提交 7f7b2173,
+    錄製腳本維持 v57.2 標籤(不抓 main);reference.md 的收據 tooling 範例跟工具表同一組版本。
+    任一處改版沒同步(例:只升工具表忘了範例、錄製網址改成 main)就紅。"""
+    import re
+    root = Path(GRAPHCTL).resolve().parent.parent / "skills" / "lumos-android-evidence"
+    skill = (root / "SKILL.md").read_text(encoding="utf-8")
+    ref = (root / "reference.md").read_text(encoding="utf-8")
+    rows = {}
+    for line in skill.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if line.lstrip().startswith("|") and len(cells) >= 3:
+            rows[cells[0]] = cells
+    prof = rows.get("官方 android-profiler skill", [])
+    tp = rows.get("trace_processor", [])
+    rec = rows.get("錄製腳本", [])
+    commit = "7f7b21730a605d112ca9f79b6e40105ce7b670ee"
+    check("工具表:官方 skill 釘 7f7b2173 完整提交", len(prof) >= 2 and prof[1] == f"`{commit}`", str(prof))
+    check("工具表:分析端是 Perfetto v58.3", len(tp) >= 2 and tp[1] == "Perfetto v58.3", str(tp))
+    check("工具表:錄製腳本是 Perfetto v57.2", len(rec) >= 2 and rec[1] == "Perfetto v57.2", str(rec))
+    check("工具表:錄製腳本網址釘 v57.2 標籤", len(rec) >= 3 and "perfetto/v57.2/tools/" in rec[2], str(rec))
+    check("工具表:錄製腳本不抓 main 網址", len(rec) >= 3 and "perfetto/main/" not in rec[2], str(rec))
+    m = re.search(r'"android_profiler_skill_commit":\s*"([0-9a-f]+)"', ref)
+    check("收據範例:官方 skill 提交跟工具表同一個", bool(m) and m.group(1) == commit, m.group(0) if m else "沒找到")
+    m = re.search(r'"trace_processor_version":\s*"([^"]+)"', ref)
+    check("收據範例:分析端版本是 v58.3", bool(m) and m.group(1).startswith("Perfetto v58.3"), m.group(0) if m else "沒找到")
+    m = re.search(r'"perfetto_tools_ref":\s*"([^"]+)"', ref)
+    check("收據範例:錄製端標籤是 v57.2", bool(m) and m.group(1) == "v57.2", m.group(0) if m else "沒找到")
+
+
 def t_android_evidence_rerun_refuses_empty():
     """逐層診斷收據的重跑腳本(scripts/templates/android-receipt-rerun.sh):收據本身寫錯時回 2 並說原因,不能空轉回 0。
     每個案例只踩一道檢查(其他條件都合格、查詢都帶 expect),拿掉任一道檢查,那個案例就會跑去叫分析工具、回 1 而不是 2。
@@ -19031,6 +19061,486 @@ def t_android_memstab_cycle_query():
     check("什麼都沒有 → 峰值 -1、阻塞 -1、幀數 0", rows == [("cycle", -1, 0, -1, 0)], str(rows))
 
 
+def _ms_stat_names(rows, width):
+    """查詢輸出裡的 stat 列 → {統計名: 值}(第一欄 stat、第二欄 hex 統計名、最後一欄值,兩支查詢同一格式)。"""
+    return {bytes.fromhex(r[1]).decode("utf-8"): r[width - 1] for r in rows if r[0] == "stat" and len(r) == width}
+
+
+_MS_LOSS_STATS = (("traced_buf_chunks_overwritten", "info"), ("traced_buf_chunks_discarded", "info"), ("ftrace_cpu_overrun_delta", "info"),
+                  ("long_trace_mode_bytes_overwritten", "data_loss"), ("config_write_into_file_no_flush", "error"))
+
+
+def t_android_memstab_cycle_data_loss():
+    """S2:量測錄製檔掉了資料(stats 的 error/data_loss 非 0,或循環緩衝區被蓋、被丟、核心 ftrace 溢位這三個 info 級計數非 0)時,
+    循環查詢在 cycle 那列之後多輸出 stat 列(格式跟原生配置排行查詢一樣:第一欄 stat、第二欄 hex 統計名、值在最後一欄);
+    每一個遺失計數各自非 0 都要輸出;沒有遺失、或 info 級的其他計數、或值是 0 時不輸出;同名跨 idx 加總;
+    收集腳本看到 stat 列就把 cycle_trace 判 failed 並列出名字與值(2026-12-04 實機:舊設定錄 60 秒前 40 秒被蓋掉,最長卡頓從 12ms 變 5ms)。"""
+    import tempfile
+    for name, sev in _MS_LOSS_STATS:   # 每個名字單獨非 0:清單少一個就紅(代碼審 r1 整合席:原本只給 0,拿掉一個名字測試照綠)
+        rows = _ms_sql("android-stability-cycle.sql",
+                       f"insert into stats(name, idx, severity, source, value) values ('{name}', 0, '{sev}', 'trace', 3), ('{name}', 1, '{sev}', 'trace', 4),"
+                       " ('traced_buf_bytes_written', 0, 'info', 'trace', 123456), ('traced_buf_chunks_read', NULL, 'info', 'trace', 0);")
+        check("前置:範本在", rows is not None)
+        if rows is None:
+            return
+        check(f"{name} 非 0 → 第一列照舊是 cycle", rows and rows[0][0] == "cycle", str(rows))
+        check(f"{name}({sev})非 0 → 只輸出它一列 stat、跨 idx 加總成 7", _ms_stat_names(rows, 5) == {name: 7} and len(rows) == 2, str(rows))
+    rows = _ms_sql("android-stability-cycle.sql", "insert into stats(name, idx, severity, source, value) values"
+                   " ('traced_buf_chunks_overwritten', 0, 'info', 'trace', 0), ('config_write_into_file_no_flush', NULL, 'error', 'trace', 0),"
+                   " ('traced_buf_bytes_written', 0, 'info', 'trace', 123456);")
+    check("值都是 0、其他 info 級計數 → 只有 cycle 一列", rows and len(rows) == 1 and rows[0][0] == "cycle", str(rows))
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        fake = Path(td) / "fake"
+        fake.mkdir()
+        (fake / "tp_cycle_loss").write_text(f'"stat","{"traced_buf_chunks_overwritten".encode().hex().upper()}",0,0,4680\n', encoding="utf-8")
+        r, d, _ = _ms_collect(td, exit_before=_MS_EXIT_HEAD, exit_after=_MS_EXIT_HEAD)
+        ct = d.get("cycle_trace", {})
+        check("錄製檔掉了資料 → cycle_trace failed", ct.get("status") == "failed", str(ct) + r.stderr)
+        check("原因列出掉資料的統計名字與值(hex 解回來)", "traced_buf_chunks_overwritten=4680" in ct.get("reason", ""), str(ct))
+    for bad in ('"stat","ZZ",0,0,5\n', f'"stat","{"traced_buf_chunks_overwritten".encode().hex().upper()}",0,0,2.500000\n'):
+        with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:   # stat 列的 hex 或數字壞掉:判 failed,不讓整支收集崩潰、結果檔照寫(代碼審 r2 邊界席、正確性席、通才席)
+            fake = Path(td) / "fake"
+            fake.mkdir()
+            (fake / "tp_cycle_loss").write_text(bad, encoding="utf-8")
+            r, d, _ = _ms_collect(td, exit_before=_MS_EXIT_HEAD, exit_after=_MS_EXIT_HEAD)
+            ct = d.get("cycle_trace", {})
+            check(f"stat 列壞掉({bad.strip()})→ 結果檔照寫、cycle_trace failed 說看不懂", ct.get("status") == "failed" and "看不懂" in ct.get("reason", ""), str(ct) + r.stderr[-300:])
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:   # 分析程式回非 0、或輸出沒有 cycle 列:各自都判算不了(代碼審 r2 逐行改壞)
+        ns = _ms_collector_ns(td)
+        for rc_, rows_ in ((1, [["cycle", "1", "0", "1", "1"]]), (0, [["stat", "00", "0", "0", "1"]]), (0, [])):
+            ns["tp_rows"] = lambda *a, rc_=rc_, rows_=rows_, **kw: (rc_, rows_, "boom")
+            got = ns["cycle_numbers"]("/x/cycle.pftrace", "com.lab")
+            check(f"分析程式回 {rc_}、列 {rows_} → 算不了", got[0] is None and "算不了" in (got[1] or ""), str(got))
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        r, d, _ = _ms_collect(td, exit_before=_MS_EXIT_HEAD, exit_after=_MS_EXIT_HEAD)
+        check("沒有遺失列 → cycle_trace 照舊 ok", d.get("cycle_trace", {}).get("status") == "ok", str(d.get("cycle_trace")) + r.stderr)
+
+
+def t_android_memstab_loss_rule_shared():
+    """S5:量測與原生配置排行兩支查詢判「錄製掉了資料」用同一條規則、同一種列格式;收集腳本兩段用同一支函式把 stat 列變成原因
+    (代碼審 r1 架構對齊席:原本兩套規則與格式並存,一邊加名單另一邊沒跟上就一邊判掉資料、一邊照採)。"""
+    import tempfile
+    quiet = (("traced_buf_bytes_written", "info"), ("heapprofd_unwind_samples", "info"),
+             ("ftrace_cpu_overrun_begin", "info"), ("ftrace_cpu_overrun_end", "info"))   # 溢位的 begin/end 是核心累計值,開錄前別人留下的也算進去;只看這次錄製期間的 delta(代碼審 r2 正確性席)
+    for name, sev in [*_MS_LOSS_STATS, *quiet]:
+        cyc = _ms_sql("android-stability-cycle.sql", f"insert into stats(name, idx, severity, source, value) values ('{name}', 0, '{sev}', 'trace', 5);")
+        nat = _ms_native([], stats=[(name, sev, 5)])
+        check("前置:兩支範本都在", cyc is not None and nat is not None)
+        if cyc is None or nat is None:
+            return
+        check(f"{name}({sev})=5:兩支查詢判得一樣", set(_ms_stat_names(cyc, 5)) == set(nat["stats"]), f"{cyc} {nat}")
+        want = {name} if (name, sev) in _MS_LOSS_STATS else set()
+        check(f"{name}({sev})=5:{'算' if want else '不算'}掉資料", set(_ms_stat_names(cyc, 5)) == want and set(nat["stats"]) == want, f"{cyc} {nat}")
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        ns = _ms_collector_ns(td)
+        hx = "traced_buf_chunks_discarded".encode().hex().upper()
+        rows7 = [["site", "00", "00", "00", "1", "0", "5"], ["stat", hx, "", "", "0", "0", "9"]]
+        rows5 = [["cycle", "1", "0", "1", "1"], ["stat", hx, "0", "0", "9"]]
+        check("同一支函式解兩種寬度的 stat 列", ns["loss_reason"](rows7, 7) == ns["loss_reason"](rows5, 5) and "traced_buf_chunks_discarded=9" in ns["loss_reason"](rows5, 5),
+              f"{ns['loss_reason'](rows7, 7)} | {ns['loss_reason'](rows5, 5)}")
+        check("沒有 stat 列 → None", ns["loss_reason"]([["cycle", "1", "0", "1", "1"]], 5) is None)
+        check("原因截在 300 字內", len(ns["loss_reason"]([["stat", ("x" * 40).encode().hex(), "0", "0", "1"]] * 20, 5)) <= 300)
+        # 逐行改壞補的邊界(代碼審 r2:連兩輪測試缺口,對新判斷逐行改壞;下面每條各殺一個存活)
+        other = [["stat", hx, "", "", "0", "0", "9"]]   # 寬度不對的 stat 列(另一支查詢的格式)不算
+        check("寬度對不上的 stat 列不認", ns["loss_reason"](other, 5) is None, str(ns["loss_reason"](other, 5)))
+        two = [["stat", "a".encode().hex(), "0", "0", "1"], ["stat", "名稱".encode().hex(), "0", "0", "2"]]
+        check("多個名字用頓號隔開、非 ASCII 名字照 UTF-8 解回", "a=1、名稱=2" in (ns["loss_reason"](two, 5) or ""), str(ns["loss_reason"](two, 5)))
+    for q, w in (("android-stability-cycle.sql", 5), ("android-stability-native.sql", 7)):   # 值是 1 也算;同名跨列加總(兩支都要)
+        rows = _ms_sql(q, "insert into stats(name, idx, severity, source, value) values ('traced_buf_chunks_discarded', 0, 'info', 'trace', 1),"
+                          " ('traced_buf_chunks_overwritten', 0, 'info', 'trace', 3), ('traced_buf_chunks_overwritten', 1, 'info', 'trace', 4);")
+        check(f"{q}:值 1 也輸出、同名跨列加總成 7", _ms_stat_names(rows or [], w) == {"traced_buf_chunks_discarded": 1, "traced_buf_chunks_overwritten": 7}, str(rows))
+
+
+def t_android_memstab_record_template_complete():
+    """S1:收集腳本推上裝置的量測錄製設定要錄叫醒(sched_waking、sched_wakeup_new)與時脈(cpu_frequency 事件、sys_stats 每 500ms 輪詢),
+    開 compact_sched,並用 write_into_file 邊錄邊寫檔(每 2.5 秒寫、每 10 秒 flush)、檔案上限照錄製上限算(S7,短錄製取下限 1GiB);佔位都換掉。
+    (2026-12-04 實機:舊設定只放 64MB 循環緩衝區,錄久了前段被蓋掉;Perfetto 官方長錄製建議 write_into_file)"""
+    import re, tempfile
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        r, _, _ = _ms_collect(td, exit_before=_MS_EXIT_HEAD, exit_after=_MS_EXIT_HEAD, stability={"max_record_s": 7})
+        cfg_file = Path(td) / "proj" / ".lumos" / "artifacts" / "android" / "run1" / "record.pbtxt"
+        check("前置:收集腳本留下了本機那份錄製設定", cfg_file.is_file(), r.stderr[-300:])
+        if not cfg_file.is_file():
+            return
+        cfg = cfg_file.read_text(encoding="utf-8")
+        body = "\n".join(x for x in cfg.splitlines() if not x.lstrip().startswith("#"))
+        for ev in ("sched/sched_switch", "sched/sched_waking", "sched/sched_wakeup_new", "power/cpu_frequency"):
+            check(f"錄 {ev} 事件", body.count(f'ftrace_events: "{ev}"') == 1, body)
+        check("開 compact_sched", re.search(r"compact_sched\s*\{\s*enabled:\s*true\s*\}", body) is not None, body)
+        check("sys_stats 每 500ms 輪詢時脈", re.search(r'name:\s*"linux\.sys_stats"', body) is not None and "cpufreq_period_ms: 500" in body, body)
+        check("邊錄邊寫檔", re.search(r"^write_into_file:\s*true\s*$", body, re.M) is not None, body)
+        check("每 2.5 秒寫檔", re.search(r"^file_write_period_ms:\s*2500\s*$", body, re.M) is not None, body)
+        check("每 10 秒 flush(沒設時 stats 會報 config_write_into_file_no_flush)", re.search(r"^flush_period_ms:\s*10000\s*$", body, re.M) is not None, body)
+        check("錄 7 秒 → 檔案上限取下限 1GiB", re.search(r"^max_file_size_bytes:\s*1073741824\s*$", body, re.M) is not None, body)
+        check("錄製上限照 max_record_s(7 秒 → 7000 毫秒)", re.search(r"^duration_ms:\s*7000\s*$", body, re.M) is not None, body)
+        check("佔位都換掉、套件名換進去", "__" not in body and 'atrace_apps: "com.lab"' in body, body)
+
+
+def _ms_pull_interrupted_cases(ns, stop, calls, rec, run_dir, target):
+    """S4 的中斷那半:拉到一半按 Ctrl-C 或收到 SIGTERM 時,例外照樣往上丟,本機半截檔也要刪、裝置端照刪、捷徑不刪(代碼審 r3 邊界席)。"""
+    for exc in (KeyboardInterrupt, ns["Terminated"]):   # 拉到一半按 Ctrl-C 或收到 SIGTERM:例外照樣往上丟,半截檔也要刪(代碼審 r3 邊界席)
+        def adb_interrupted(*args, timeout=None, exc=exc):
+            calls.append((args, timeout))
+            if args and args[0] == "pull":
+                Path(args[2]).write_text("half", encoding="utf-8")
+                raise exc()
+            return 0, "", ""
+        ns["adb"] = adb_interrupted
+        raised = None
+        try:
+            stop([True, False, False, False])
+        except BaseException as e:
+            raised = e
+        check(f"拉檔途中被中斷({exc.__name__})→ 例外照樣往上丟", isinstance(raised, exc), repr(raised))
+        check(f"拉檔途中被中斷({exc.__name__})→ 本機半截檔刪掉", not (run_dir / "cycle.pftrace").exists(), str(list(run_dir.iterdir())))
+        shells = []
+        ns["shell"] = lambda cmd, timeout=None, shells=shells: shells.append(cmd) or (0, "", "")
+        try:
+            stop([True, False, False, False])
+        except BaseException:
+            pass
+        check(f"拉檔途中被中斷({exc.__name__})→ 裝置上的設定與錄製檔照刪", any(c.startswith("rm -f ") and rec[2] in c for c in shells), str(shells))
+        ns["shell"] = lambda cmd, timeout=None: (0, "", "")
+    (run_dir / "cycle.pftrace").symlink_to(target)
+    ns["adb"] = adb_interrupted
+    try:
+        stop([True, False, False, False])
+    except BaseException:
+        pass
+    check("拉檔途中被中斷、本機那個名字是捷徑 → 不刪捷徑、也不動它指的檔", (run_dir / "cycle.pftrace").is_symlink() and target.read_text(encoding="utf-8") == "half",
+          str(list(run_dir.iterdir())))
+
+
+def t_android_memstab_trace_pull_long_timeout():
+    """S4:量測那段拉回錄製檔用長逾時(T_LONG,完整錄下來每分鐘約 200MB);拉檔失敗時本機留下的半截檔刪掉(代碼審 r1 資源席)。"""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        ns = _ms_collector_ns(td)
+        ns["shell"] = lambda cmd, timeout=None: (0, "", "")
+        calls, pull_rc = [], [0]
+        def fake_adb(*args, timeout=ns["T_SHORT"]):
+            calls.append((args, timeout))
+            if args and args[0] == "pull":
+                Path(args[2]).write_text("x", encoding="utf-8")
+                return pull_rc[0], "", ""
+            return 0, "", ""
+        ns["adb"] = fake_adb
+        run_dir = Path(td) / "run"
+        run_dir.mkdir()
+        rec = ("4321", "/data/misc/perfetto-configs/c.pbtxt", "/data/misc/perfetto-traces/t.pftrace")
+        def stop(seq, *a, **kw):
+            alive = iter(seq)
+            ns["perfetto_alive"] = lambda pid, tries=3: next(alive)
+            calls.clear()
+            return ns["stop_record"](rec, str(run_dir), *a, **kw)
+        got, why = stop([True, False, False, False])
+        pulls = [t for a, t in calls if a and a[0] == "pull"]
+        check("前置:拉回了錄製檔", got is not None and len(pulls) == 1, f"{got} {why} {calls}")
+        check("拉檔成功 → 回傳的本機檔留著(不被半截檔清理刪掉)", got is not None and Path(got).is_file(), f"{got} {list(run_dir.iterdir())}")
+        Path(got).unlink()
+        check("量測那段拉錄製檔用長逾時 T_LONG,不是一般的 T_SHORT", pulls == [ns["T_LONG"]] and ns["T_LONG"] > ns["T_SHORT"], str(calls))
+        pull_rc[0] = 1
+        got, why = stop([True, False, False, False])
+        check("拉檔失敗 → 不採用、本機半截檔刪掉", got is None and "拉不回" in why and not (run_dir / "cycle.pftrace").exists(), f"{got} {why} {list(run_dir.iterdir())}")
+        def adb_nofile(*args, timeout=None):   # 拉檔回 0 卻沒有檔案、或失敗時根本沒寫出檔案(代碼審 r2 逐行改壞)
+            calls.append((args, timeout))
+            return (pull_rc[0], "", "")
+        ns["adb"] = adb_nofile
+        for rc_ in (0, 1):
+            pull_rc[0] = rc_
+            try:
+                got, why = stop([True, False, False, False])
+                check(f"拉檔回 {rc_} 但沒有檔案 → 不採用、不崩潰", got is None and "拉不回" in why, f"{got} {why}")
+            except OSError as e:
+                check(f"拉檔回 {rc_} 但沒有檔案 → 不採用、不崩潰", False, repr(e))
+        target = Path(td) / "keep.pftrace"
+        target.write_text("keep", encoding="utf-8")
+        (run_dir / "cycle.pftrace").symlink_to(target)
+        pull_rc[0] = 1
+        got, why = stop([True, False, False, False])
+        check("拉檔失敗時本機那個名字是捷徑 → 不刪捷徑、也不動它指的檔", got is None and (run_dir / "cycle.pftrace").is_symlink() and target.read_text(encoding="utf-8") == "keep",
+              f"{got} {why} {list(run_dir.iterdir())}")
+        (run_dir / "cycle.pftrace").unlink()
+        _ms_pull_interrupted_cases(ns, stop, calls, rec, run_dir, target)
+
+
+_MS_PRUNE_OLD = 8 * 86400   # 秒:比 7 天多一天,算「舊的」
+
+
+def _ms_prune_setup(td, runs, receipts=None):
+    """在 td 造產物目錄底下的 run 目錄(各放一份 cycle.pftrace,old 的改成 8 天前)與收據目錄(body 是 None 就不放 manifest)。"""
+    import json as _json, os, time
+    old_ts = time.time() - _MS_PRUNE_OLD
+    base = Path(td) / ".lumos" / "artifacts" / "android"
+    for run, age in runs.items():
+        (base / run).mkdir(parents=True, exist_ok=True)
+        p = base / run / "cycle.pftrace"
+        p.write_text("x", encoding="utf-8")
+        if age == "old":
+            os.utime(p, (old_ts, old_ts))
+    for name, body in (receipts or {}).items():
+        d = Path(td) / ".lumos" / "receipts" / name
+        d.mkdir(parents=True, exist_ok=True)
+        if body is not None:
+            (d / "manifest.json").write_text(body if isinstance(body, str) else _json.dumps(body), encoding="utf-8")
+    return base
+
+
+def _ms_prune(td):
+    _ms_collector_ns(td)["prune_old_artifacts"]()
+
+
+def _ms_prune_man(*paths):
+    return {"artifacts": [{"id": f"a{i}", "path": p} for i, p in enumerate(paths)]}
+
+
+def _ms_prune_cases_age_and_refs():
+    """S9:年紀、收據指到檔或目錄、名字開頭相同的 run 不受保護。"""
+    import os, tempfile, time
+    old_ts = time.time() - _MS_PRUNE_OLD
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        base = _ms_prune_setup(td, {"old": "old", "new": "new"})
+        _ms_prune(td)
+        check("沒有收據:超過 7 天的 cycle.pftrace 刪了", not (base / "old" / "cycle.pftrace").exists())
+        check("今天的 cycle.pftrace 沒刪", (base / "new" / "cycle.pftrace").exists())
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        base = _ms_prune_setup(td, {"six": "new"})
+        six = base / "six" / "cycle.pftrace"
+        os.utime(six, (time.time() - 6 * 86400,) * 2)
+        (base / "dirrun" / "cycle.pftrace").mkdir(parents=True)   # 同名的是目錄:不刪、不崩潰
+        os.utime(base / "dirrun" / "cycle.pftrace", (old_ts, old_ts))
+        try:
+            _ms_prune(td)
+            check("6 天前的(還不到 7 天)沒刪", six.exists())
+            check("名字是 cycle.pftrace 的目錄沒刪", (base / "dirrun" / "cycle.pftrace").is_dir())
+        except Exception as e:
+            check("名字是 cycle.pftrace 的目錄 → 不崩潰", False, repr(e))
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        base = _ms_prune_setup(td, {"kept": "old", "dir": "old", "abs": "old", "run": "old", "run2": "old", "gone": "old"},
+                     {"r1": _ms_prune_man(".lumos/artifacts/android/kept/cycle.pftrace"),
+                      "r2": _ms_prune_man(".lumos/artifacts/android/dir"),
+                      "r3": _ms_prune_man(str(Path(td).resolve() / ".lumos" / "artifacts" / "android" / "abs" / "cycle.pftrace")),
+                      "r4": _ms_prune_man(".lumos/artifacts/android/run/"),
+                      "nomanifest": None})
+        _ms_prune(td)
+        check("收據指著的(相對路徑)沒刪", (base / "kept" / "cycle.pftrace").exists())
+        check("收據指著它所在的 run 目錄 → 沒刪", (base / "dir" / "cycle.pftrace").exists())
+        check("收據用絕對路徑指著的沒刪", (base / "abs" / "cycle.pftrace").exists())
+        check("收據指著 run 目錄(結尾帶斜線)→ 沒刪", (base / "run" / "cycle.pftrace").exists())
+        check("收據指著 run,不保護名字開頭一樣的 run2", not (base / "run2" / "cycle.pftrace").exists())
+        check("沒被指著的照刪(沒有 manifest 的收據目錄不影響)", not (base / "gone" / "cycle.pftrace").exists())
+
+
+def _ms_prune_cases_bad_manifest():
+    """S9:收據 manifest 壞掉的各種形狀:這次不刪錄製檔,快照照刪。"""
+    import json as _json, os, tempfile, time
+    old_ts = time.time() - _MS_PRUNE_OLD
+    for label, body in (("JSON 壞了", "{"), ("沒有 artifacts", {"x": 1}), ("artifacts 項目沒有 path", {"artifacts": [{"id": "a"}]}),
+                        ("path 不是字串", {"artifacts": [{"id": "a", "path": 3}]}), ("artifacts 不是清單", {"artifacts": 3}),
+                        ("頂層不是物件", [1]), ("不是 UTF-8", "\udcff")):
+        with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+            base = _ms_prune_setup(td, {"old": "old"}, {"good": _ms_prune_man(".lumos/artifacts/android/x/cycle.pftrace")})
+            d = Path(td) / ".lumos" / "receipts" / "bad"
+            d.mkdir(parents=True)
+            if body == "\udcff":
+                (d / "manifest.json").write_bytes(b'{"artifacts": [{"id": "a", "path": "\xff"}]}')
+            else:
+                (d / "manifest.json").write_text(body if isinstance(body, str) else _json.dumps(body), encoding="utf-8")
+            heap = base / "old" / "heap-before.pftrace"
+            heap.write_text("x", encoding="utf-8")
+            os.utime(heap, (old_ts, old_ts))
+            try:
+                _ms_prune(td)
+                check(f"有一份收據 manifest {label} → 判不出誰被指著,這次不刪錄製檔", (base / "old" / "cycle.pftrace").exists())
+                check(f"manifest {label} 時快照的 7 天規則照舊", not heap.exists())
+            except Exception as e:
+                check(f"有一份收據 manifest {label} → 不崩潰", False, repr(e))
+
+
+def _ms_prune_cases_odd_files():
+    """S9:沒有讀取權限、捷徑、receipts 不是目錄。"""
+    import os, tempfile, time
+    old_ts = time.time() - _MS_PRUNE_OLD
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        base = _ms_prune_setup(td, {"old": "old"}, {"locked": _ms_prune_man(".lumos/artifacts/android/old/cycle.pftrace")})
+        m = Path(td) / ".lumos" / "receipts" / "locked" / "manifest.json"
+        m.chmod(0)   # 讀不了(沒有權限):判不出它指著誰,這次不刪
+        try:
+            _ms_prune(td)
+            check("有一份收據 manifest 沒有讀取權限 → 不崩潰、這次不刪錄製檔", os.geteuid() == 0 or (base / "old" / "cycle.pftrace").exists())
+        except Exception as e:
+            check("有一份收據 manifest 沒有讀取權限 → 不崩潰", False, repr(e))
+        finally:
+            m.chmod(0o644)
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        base = _ms_prune_setup(td, {"lnk": "new"})
+        target = Path(td) / "elsewhere.pftrace"
+        target.write_text("keep", encoding="utf-8")
+        os.utime(target, (old_ts, old_ts))
+        (base / "lnk" / "cycle.pftrace").unlink()
+        (base / "lnk" / "cycle.pftrace").symlink_to(target)
+        os.utime(base / "lnk" / "cycle.pftrace", (old_ts, old_ts), follow_symlinks=False)
+        _ms_prune(td)
+        check("cycle.pftrace 是捷徑 → 不刪捷徑、也不動它指的檔", (base / "lnk" / "cycle.pftrace").is_symlink() and target.exists())
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        base = _ms_prune_setup(td, {"old": "old"})
+        rdir = Path(td) / ".lumos" / "receipts"
+        rdir.parent.mkdir(parents=True, exist_ok=True)
+        rdir.write_text("x", encoding="utf-8")   # receipts 是檔不是目錄:等於沒有收據
+        _ms_prune(td)
+        check("receipts 不是目錄 → 當沒有收據,舊錄製檔照刪、不崩潰", not (base / "old" / "cycle.pftrace").exists())
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        base = _ms_prune_setup(td, {"old": "old"}, {"r1": _ms_prune_man(".lumos/artifacts/android/x/cycle.pftrace")})
+        (Path(td) / ".lumos" / "receipts" / "README.md").write_text("x", encoding="utf-8")   # 收據目錄底下的一般檔案不是收據
+        _ms_prune(td)
+        check("收據目錄底下有一般檔案 → 不算讀不到,沒被指著的舊錄製檔照刪", not (base / "old" / "cycle.pftrace").exists())
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:   # 收據重跑腳本用 utf-8-sig 讀:檔頭帶 BOM 的 manifest 是合法收據
+        base = _ms_prune_setup(td, {"old": "old", "kept": "old"})
+        d = Path(td) / ".lumos" / "receipts" / "bom"
+        d.mkdir(parents=True)
+        (d / "manifest.json").write_bytes(b"\xef\xbb\xbf" + b'{"artifacts": [{"id": "a", "path": ".lumos/artifacts/android/kept/cycle.pftrace"}]}')
+        _ms_prune(td)
+        check("manifest 檔頭帶 BOM → 照樣認得:被指著的留、沒被指著的舊錄製檔照刪",
+              (base / "kept" / "cycle.pftrace").exists() and not (base / "old" / "cycle.pftrace").exists())
+
+
+def _ms_prune_cases_unreadable_receipts():
+    """S9:收據讀不到的各種位置——某個收據目錄進不去、整個 receipts 目錄列不出來、manifest 深層巢狀——一律判不出誰被指著:
+    這次不刪錄製檔、也不崩潰(快照的 7 天規則照舊);只有「這個收據目錄裡本來就沒有 manifest」才當成沒有收據(代碼審 r4 邊界、資源、整合、通才席)。"""
+    import os, tempfile, time
+    old_ts = time.time() - _MS_PRUNE_OLD
+    for label in ("收據目錄進不去", "receipts 目錄列不出來", "manifest 深層巢狀"):
+        with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+            base = _ms_prune_setup(td, {"old": "old"}, {"r1": _ms_prune_man(".lumos/artifacts/android/old/cycle.pftrace"), "empty": None})
+            heap = base / "old" / "heap-before.pftrace"
+            heap.write_text("x", encoding="utf-8")
+            os.utime(heap, (old_ts, old_ts))
+            rdir = Path(td) / ".lumos" / "receipts"
+            locked = {"收據目錄進不去": rdir / "r1", "receipts 目錄列不出來": rdir}.get(label)
+            if label == "manifest 深層巢狀":
+                (rdir / "r1" / "manifest.json").write_text("[" * 200000 + "]" * 200000, encoding="utf-8")
+            if locked:
+                locked.chmod(0)
+            try:
+                _ms_prune(td)
+                check(f"{label} → 這次不刪錄製檔", os.geteuid() == 0 or (base / "old" / "cycle.pftrace").exists())
+                check(f"{label} → 快照的 7 天規則照舊", not heap.exists())
+            except BaseException as e:
+                check(f"{label} → 不崩潰", False, repr(e))
+            finally:
+                if locked:
+                    locked.chmod(0o755)
+
+
+def t_android_memstab_cycle_trace_prune():
+    """S9:開跑時刪產物目錄底下超過 7 天、而且沒有任何收據 manifest 指著的 cycle.pftrace(每份可達 GB,原本永遠不刪);
+    收據靠 artifacts 的路徑重跑,被指著(指到檔、或指到它所在的目錄)的不刪;有一份 manifest 讀不了就判不出誰被指著,這次一份都不刪;
+    捷徑不刪;快照的 7 天規則照舊(代碼審 r3 資源席)。"""
+    _ms_prune_cases_age_and_refs()
+    _ms_prune_cases_bad_manifest()
+    _ms_prune_cases_odd_files()
+    _ms_prune_cases_unreadable_receipts()
+
+
+def t_android_native_stop_short_pull():
+    """S8:原生配置排行那段共用 stop_record,但檔案小、時間預算 NATIVE_TAIL 只留一般 adb 的 T_SHORT,所以那段照舊用 T_SHORT,
+    提早結束的原因也不提它沒設的檔案上限(代碼審 r1 資源席、通才席、架構對齊席)。"""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        ns = _ms_collector_ns(td)
+        rec = ("4321", "/data/misc/perfetto-configs/c.pbtxt", "/data/misc/perfetto-traces/t.pftrace")
+        run_dir = Path(td) / "run"
+        run_dir.mkdir()
+        seen = []
+        ns["stop_record"] = lambda rec, run_dir, local, **kw: seen.append(kw) or ("/x/heap-native.pftrace", None)
+        ns["read_exits"] = lambda pkg: ("ok", [])
+        ns["pidof"] = lambda pkg: 100
+        ns["SETTLE"] = 0
+        ns["driver"] = lambda cmd, n, serial, timeout=None: {"rc": 0, "ok": True}
+        ns["start_record"] = lambda *a: ("4321", "c", "t")
+        ns["native_query"] = lambda trace, pkg, timeout=None: ([], None)
+        ns["native_run"]({"package": "com.lab", "cycles": 5, "warmup": 2, "driver": "d {{CYCLES}}"}, td, {}, None)
+        check("原生配置排行那段停錄時拉檔用 T_SHORT(跟 NATIVE_TAIL 的預算一致)", len(seen) == 1 and seen[0].get("pull_timeout") == ns["T_SHORT"], str(seen))
+        check("前置:NATIVE_TAIL 的拉檔預算是 T_SHORT", ns["NATIVE_TAIL"] == ns["STOP_WAIT"] + ns["T_SHORT"] + ns["NATIVE_QUERY_S"])
+        ns2 = _ms_collector_ns(td)
+        ns2["shell"] = lambda cmd, timeout=None: (0, "", "")
+        ns2["perfetto_alive"] = lambda pid, tries=3: False
+        _, why = ns2["stop_record"](rec, str(run_dir), "heap-native.pftrace", **seen[0])
+        check("原生配置排行那段提早結束 → 原因說時間上限、不提它沒設的檔案上限與裝置空間(heapprofd 那段不邊錄邊寫檔)", "max_record_s" in why and "檔案上限" not in why and "空間" not in why, why)
+
+
+def t_android_memstab_record_file_cap():
+    """S7:量測錄製的檔案上限照錄製上限(max_record_s)算,每秒 4MiB、最少 1GiB:實機最重的情境每分鐘約 207MB,
+    照這個量時間上限會先到,預設 600 秒不會被 1GiB 提早切掉(代碼審 r1 資源席、正確性席、通才席、邊界席、整合席)。"""
+    import tempfile, math
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        ns = _ms_collector_ns(td)
+        for s_ in (1, 7, 255, 256, 257, 600, 3600, 86400):
+            cap = ns["record_file_cap"](s_)
+            check(f"錄 {s_} 秒 → 上限至少 1GiB 且至少每秒 4MiB", cap >= 1 << 30 and cap >= s_ * (4 << 20), f"{s_} {cap}")
+            check(f"錄 {s_} 秒 → 實測最重的量(每分鐘 207MB)錄滿時間上限也不會先撞檔案上限", cap >= math.ceil(s_ * 207e6 / 60), f"{s_} {cap}")
+            check(f"錄 {s_} 秒 → 上限不超過需要的兩倍與 1GiB 較大者(不無故放大)", cap <= max(1 << 30, 2 * s_ * (4 << 20)), f"{s_} {cap}")
+        check("600 秒 → 2400MiB", ns["record_file_cap"](600) == 600 * (4 << 20), str(ns["record_file_cap"](600)))
+        check("小數秒無條件進位", ns["record_file_cap"](300.5) == 301 * (4 << 20), str(ns["record_file_cap"](300.5)))
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        r, _, _ = _ms_collect(td, exit_before=_MS_EXIT_HEAD, exit_after=_MS_EXIT_HEAD, stability={"max_record_s": 600})
+        cfg = Path(td) / "proj" / ".lumos" / "artifacts" / "android" / "run1" / "record.pbtxt"
+        body = cfg.read_text(encoding="utf-8") if cfg.is_file() else ""
+        check("收集腳本把 600 秒的上限 2516582400 換進設定", "\nmax_file_size_bytes: 2516582400\n" in body and "__" not in body, body[-400:] + r.stderr[-300:])
+
+
+def t_android_memstab_record_old_perfetto():
+    """S6:裝置上的 perfetto 太舊、不認得 compact_sched 或 sys_stats 的 cpufreq_period_ms(v24 才有)而開不了錄製時,
+    拿掉這兩個欄位再開一次;本機那份錄製設定改成真正用的那份;拿掉之後還開不了才判失敗(代碼審 r1 通才席)。"""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        fake = Path(td) / "fake"
+        fake.mkdir()
+        (fake / "perfetto_old").write_text("1", encoding="utf-8")
+        r, d, fake = _ms_collect(td, exit_before=_MS_EXIT_HEAD, exit_after=_MS_EXIT_HEAD)
+        starts = _ms_log(fake).count("perfetto --background")
+        check("前置:第一次開錄被舊版 perfetto 拒絕、又開了一次", starts == 2, _ms_log(fake)[-600:])
+        check("拿掉兩個新欄位後 cycle_trace ok", d.get("cycle_trace", {}).get("status") == "ok", str(d.get("cycle_trace")) + r.stderr[-300:])
+        cfg = (Path(td) / "proj" / ".lumos" / "artifacts" / "android" / "run1" / "record.pbtxt").read_text(encoding="utf-8")
+        body = "\n".join(x for x in cfg.splitlines() if not x.lstrip().startswith("#"))
+        check("本機那份設定是真正用的:沒有 compact_sched、沒有 cpufreq_period_ms,其餘照留", "compact_sched" not in body and "cpufreq_period_ms" not in body
+              and 'ftrace_events: "sched/sched_waking"' in body and "write_into_file: true" in body and 'name: "linux.sys_stats"' in body, body)
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        _, _, fake = _ms_collect(td, exit_before=_MS_EXIT_HEAD, exit_after=_MS_EXIT_HEAD)
+        check("新版 perfetto → 只開一次錄製", _ms_log(fake).count("perfetto --background") == 1, _ms_log(fake)[-600:])
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+        fake = Path(td) / "fake"
+        fake.mkdir()
+        (fake / "perfetto_fails").write_text("1", encoding="utf-8")
+        r, d, fake = _ms_collect(td, exit_before=_MS_EXIT_HEAD, exit_after=_MS_EXIT_HEAD)
+        ct = d.get("cycle_trace", {})
+        check("拿掉之後還開不了 → failed、原因是開不了錄製", ct.get("status") == "failed" and "開不了錄製" in ct.get("reason", ""), str(ct))
+        check("拿掉之後還開不了 → 量測那段只開了兩次", _ms_log(fake).count("perfetto --background") == 2, _ms_log(fake)[-600:])
+    with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:   # 原生配置排行那份沒有新欄位:開不了就不重試同一份
+        ns = _ms_collector_ns(td)
+        cmds = []
+        ns["adb"] = lambda *a, timeout=None: (0, "", "")
+        ns["shell"] = lambda cmd, timeout=None: cmds.append(cmd) or ((1, "", "errno: 13") if cmd.startswith("perfetto") else (0, "", ""))
+        got = ns["start_record"]("com.lab", td, 60, {}, "android-stability-heapprofd.pbtxt", "lumos-native", "record-native.pbtxt")
+        check("沒有新欄位可拿的設定開不了 → 只試一次、回開不了", got[0] is None and "開不了錄製" in got[1] and sum(c.startswith("perfetto") for c in cmds) == 1, f"{got} {cmds}")
+    for rc_ in (None, 1):   # 逾時(rc None,多半是無線斷線)不是設定被拒:不再拿掉欄位重試,免得失敗回報再晚一輪 T_SHORT(代碼審 r2 資源席)
+        with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+            ns = _ms_collector_ns(td)
+            cmds = []
+            ns["adb"] = lambda *a, timeout=None: (0, "", "")
+            ns["shell"] = lambda cmd, timeout=None, rc_=rc_, cmds=cmds: cmds.append(cmd) or ((rc_, "", "逾時(120 秒)" if rc_ is None else "No field named compact_sched") if cmd.startswith("perfetto") else (0, "", ""))
+            got = ns["start_record"]("com.lab", td, 60, {})
+            n = sum(c.startswith("perfetto") for c in cmds)
+            check(f"量測那份開錄回 {rc_} → {'逾時不重試(只開一次)' if rc_ is None else '被拒才拿掉新欄位重開(開兩次)'}", got[0] is None and n == (1 if rc_ is None else 2), f"{got} {cmds}")
+    for rc_, out_ in ((0, "Started"), (1, "4321")):   # 回傳碼 0 但沒有 pid、或有 pid 但回傳碼不是 0:都不算開起來(代碼審 r2 逐行改壞)
+        with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
+            ns = _ms_collector_ns(td)
+            ns["adb"] = lambda *a, timeout=None: (0, "", "")
+            ns["shell"] = lambda cmd, timeout=None, rc_=rc_, out_=out_: (rc_, out_, "") if cmd.startswith("perfetto") else (0, "", "")
+            got = ns["start_record"]("com.lab", td, 60, {})
+            check(f"開錄回 {rc_}、輸出 {out_!r} → 不算開起來", got[0] is None and "開不了錄製" in (got[1] or ""), str(got))
+
+
 def t_android_memstab_heap_query():
     """S10:快照查詢每個類別一列、第一欄是類別名、只算還有人指著的物件、同名類別加總成一列、只算這個 App。"""
     setup = ("insert into heap_graph_class values (1, 'com.sdk.Player'), (2, 'com.sdk.Player'), (3, 'java.lang.String');"
@@ -19643,7 +20153,7 @@ def t_android_native_budget_rule():
         ns["SETTLE"] = 0
         ns["driver"] = lambda cmd, n, serial, timeout=None: seen.append(("driver", timeout)) or {"rc": 0, "ok": True}
         ns["start_record"] = lambda *a: ("4321", "c", "t")
-        ns["stop_record"] = lambda rec, run_dir, local: ("/x/heap-native.pftrace", None)
+        ns["stop_record"] = lambda rec, run_dir, local, **kw: ("/x/heap-native.pftrace", None)
         ns["native_query"] = lambda trace, pkg, timeout=None: seen.append(("query", timeout)) or ([], None)
         stc = {"package": "com.lab", "cycles": 5, "warmup": 2, "driver": "d {{CYCLES}}"}
         out = ns["native_run"](stc, td, {}, time.time() + tail + 200)
@@ -24444,6 +24954,7 @@ def nxt(name):
 a = sys.argv[1:]
 open(os.path.join(d, "adb.log"), "a").write(" ".join(a) + "\n")
 if a[0] == "push":
+    open(os.path.join(d, "pushed.pbtxt"), "w").write(open(a[1]).read())   # 最近推上去的錄製設定:舊版 perfetto 那一案看它
     sys.exit(0)
 if a[0] == "pull":
     open(a[2], "w").write("trace")
@@ -24473,6 +24984,10 @@ elif c.startswith("dumpsys meminfo"): print(" Native Heap:     4816             
 elif c.startswith("date"): print("10-24 03:00:00.000")
 elif c.startswith("perfetto"):
     if os.path.exists(os.path.join(d, "perfetto_fails")): print("errno: 13, Permission denied"); sys.exit(1)
+    pushed = open(os.path.join(d, "pushed.pbtxt")).read() if os.path.exists(os.path.join(d, "pushed.pbtxt")) else ""
+    pushed = "\n".join(x for x in pushed.splitlines() if not x.lstrip().startswith("#"))   # 跟真的 perfetto 一樣不看 # 註解行
+    if os.path.exists(os.path.join(d, "perfetto_old")) and ("compact_sched" in pushed or "cpufreq_period_ms" in pushed):
+        print("Error parsing config: No field named compact_sched"); sys.exit(1)   # 舊版 perfetto 不認得新欄位,整份設定被拒
     if os.path.exists(os.path.join(d, "termed")):
         os.unlink(os.path.join(d, "termed"))   # 原生配置排行那段再開一次錄製:上一段停錄留下的標記不算這一份
     if os.path.exists(os.path.join(d, "perfetto_slow")):
@@ -24527,6 +25042,8 @@ elif "heap_graph_object" in q:
 else:
     print('"key","peak_anon_swap_kb","frozen_frames","max_main_block_ms","frames"')
     print('"cycle",200000,0,40,600')
+    if os.path.exists(os.path.join(d, "tp_cycle_loss")):
+        sys.stdout.write(open(os.path.join(d, "tp_cycle_loss")).read())
 """
 _MS_FAKE_JHD = r"""#!/usr/bin/env python3
 import os, subprocess, sys, time
@@ -24637,7 +25154,7 @@ def t_android_memstab_exit_info_diff():
 
 
 def t_android_memstab_collect_test_data_gate():
-    """S15:沒宣告測試資料 → 不錄快照、heap 是 unsupported;開跑先刪產物目錄底下超過 7 天的 heap-*.pftrace,不刪別的檔;
+    """S15:沒宣告測試資料 → 不錄快照、heap 是 unsupported;開跑先刪產物目錄底下超過 7 天的 heap-*.pftrace(與沒有收據指著的 cycle.pftrace,S9),不刪別的檔;
     宣告了才錄快照,且結果檔只存有增減的類別與門檻檔宣告的類別。"""
     import os, tempfile, time
     with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
@@ -24653,7 +25170,8 @@ def t_android_memstab_collect_test_data_gate():
         check("沒宣告 → heap 是 unsupported", d.get("heap", {}).get("status") == "unsupported", str(d.get("heap")))
         check("沒宣告 → 沒有呼叫 java_heap_dump", not (fake / "jhd.log").exists())
         check("超過 7 天的 heap-*.pftrace 刪了", not (art / "heap-before.pftrace").exists())
-        check("超過 7 天但不是快照樣式的檔沒刪", (art / "cycle.pftrace").exists() and (art / "heap-notes.txt").exists())
+        check("超過 7 天但不是快照樣式的檔沒刪", (art / "heap-notes.txt").exists())
+        check("超過 7 天、沒有收據指著的量測錄製檔開跑時也刪了(S9)", not (art / "cycle.pftrace").exists())
         check("今天的快照沒刪", (art / "heap-after.pftrace").exists())
     with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
         elsewhere = Path(td) / "elsewhere"
@@ -24709,6 +25227,8 @@ def t_android_memstab_collect_record_alive():
         r, d, _ = _ms_collect(td, exit_before=_MS_EXIT_HEAD, exit_after=_MS_EXIT_HEAD)
         ct = d.get("cycle_trace", {})
         check("錄製提早結束 → cycle_trace failed 並說到了上限", ct.get("status") == "failed" and "上限" in ct.get("reason", ""), str(ct) + r.stderr)
+        check("原因同時提到時間上限與檔案上限(改成邊錄邊寫檔後,到檔案上限也會讓錄製自己結束)", "max_record_s" in ct.get("reason", "") and "檔案上限" in ct.get("reason", ""), str(ct))
+        check("原因也提到裝置儲存空間不夠(邊錄邊寫檔時寫不下錄製也會自己結束,只講上限會讓人去調大上限,代碼審 r3 資源席)", "空間" in ct.get("reason", ""), str(ct))
     with tempfile.TemporaryDirectory(prefix="gctl-ms-") as td:
         fake = Path(td) / "fake"
         fake.mkdir()

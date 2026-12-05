@@ -118,9 +118,9 @@ cp scripts/templates/android-receipt-rerun.sh .lumos/receipts/<run-id>/rerun.sh
 - 主機的 `python3` 要 3.11 以上(腳本用 `python3 -P`;工具鏈本身要求 3.14)。
 - run-id 只收英數字、點、底線與連字號,也不能只有點(它會用在裝置上的路徑);不給就用 `stability-<日期時間>`。
 - 專案是 git repo 時,`.lumos/artifacts/` 要先在 `.gitignore` 裡,不然腳本回 2、不碰裝置。
-- 保留:每次開跑時只自動刪超過 7 天的 `heap-*.pftrace`(含原生配置排行那段的 `heap-native.pftrace`;不再跑就不會刪);`cycle.pftrace`(量測那段的追蹤檔)、`record.pbtxt` 與 `record-native.pbtxt`(錄製設定)、`logcat.txt`(只有違規行)、`stability.json` 不自動刪;原始日誌 `logcat.raw` 不管成不成都在收集結束前刪掉。整個 run 目錄不進版控,用完自己刪。
+- 保留:每次開跑時自動刪超過 7 天的 `heap-*.pftrace`(含原生配置排行那段的 `heap-native.pftrace`),與超過 7 天、沒有任何收據 `manifest.json` 的 `artifacts` 路徑指著的 `cycle.pftrace`(量測那段的追蹤檔;2026-12-04 起邊錄邊寫檔,重度滑動約每分鐘 200MB,上限照 `max_record_s` 算、最少 1GiB;收據指到檔或它所在的 run 目錄就留著給重跑,有一份 manifest 讀不了時這次一份都不刪);不再跑就不會刪。`record.pbtxt` 與 `record-native.pbtxt`(錄製設定)、`logcat.txt`(只有違規行)、`stability.json` 不自動刪,用完的 run 目錄自己刪;拉追蹤檔失敗時本機的半截檔當場刪;原始日誌 `logcat.raw` 不管成不成都在收集結束前刪掉。整個 run 目錄不進版控,用完自己刪。
 - `java_heap_dump` 逾時或被中斷時,它在裝置 `/data/misc/perfetto-traces/` 底下的暫存快照(`java-profile-*`)可能留著;收集腳本只清自己的 `lumos-stability-<run-id>.*` 與 `lumos-native-<run-id>.*`,那份要自己 `adb shell ls` 看過再刪;主機當掉或 adb 斷線時這兩種也可能留著,先 `adb shell ls /data/misc/perfetto-traces/ /data/misc/perfetto-configs/` 列出來,只挑 `lumos-stability-<這次的 run-id>.` 與 `lumos-native-<這次的 run-id>.` 開頭的,對每一個寫完整路徑刪(同目錄別的檔可能是別人正在錄的)。
-- 測試縮短用的環境變數:`LUMOS_STABILITY_SETTLE`(預設 2 秒)、`LUMOS_STABILITY_STOP_TIMEOUT`(30 秒)、`LUMOS_STABILITY_LONG_TIMEOUT`(1800 秒),平常不用設。`LUMOS_STABILITY_STEP_BUDGET_S` 由端到端範本傳(這一步的上限秒數),預估原生配置排行那段跑不完就不跑、寫 failed「時間不夠」;手動跑不用設。
+- 測試縮短用的環境變數:`LUMOS_STABILITY_SETTLE`(預設 2 秒)、`LUMOS_STABILITY_STOP_TIMEOUT`(30 秒)、`LUMOS_STABILITY_LONG_TIMEOUT`(1800 秒;驅動、原生掃描、快照、拉量測錄製檔與查詢共用,縮短會讓 GB 級的 `cycle.pftrace` 拉不回),平常不用設。`LUMOS_STABILITY_STEP_BUDGET_S` 由端到端範本傳(這一步的上限秒數),預估原生配置排行那段跑不完就不跑、寫 failed「時間不夠」;手動跑不用設。
 
 門檻檔 `.lumos/macrobench-thresholds.json` 的寫了 `check` 的條目(`scenario` 要等於 stability 段的 scenario;另加 `contract`、`decided_by`、`decided_at`):
 

@@ -74,7 +74,7 @@ description: Android 在實機上驗收與查效能。①改了畫面或功能:�
 
 照官方 `$SKILL_ROOT/analysis/workflows/perfetto-trace-analysis/perfetto_trace_analysis.md` 的 Step 1–4 做,含 Step 2 triage 與 Step 3 每個候選的 per_candidate_analysis(skill 要你派子代理的地方就派)。
 
-- 從記憶體與穩定性收集過來的(`frozen` 沒過):主要對象是 run 目錄的 `cycle.pftrace`(N 輪合在一份、沒有逐輪 Trace 也沒有基準 Trace),直接從凍結幀與主執行緒最長阻塞那段往下 triage,不做基準 A/B,收據 gaps 記「沒有基準 Trace」;下面這幾條照 Macrobenchmark 結果檔挑輪次的做法不適用。
+- 從記憶體與穩定性收集過來的(`frozen` 沒過):主要對象是 run 目錄的 `cycle.pftrace`(N 輪合在一份、沒有逐輪 Trace 也沒有基準 Trace),直接從凍結幀與主執行緒最長阻塞那段往下 triage,不做基準 A/B,收據 gaps 記「沒有基準 Trace」;這份檔有叫醒資訊與 CPU 時脈(2026-12-04 起的錄製設定;更早錄的沒有;裝置上的 perfetto 太舊時收集腳本會拿掉 compact_sched 與時脈輪詢重錄,run 目錄的 `record.pbtxt` 就是實際用的設定,沒有 `compact_sched` 就是降級錄的,時脈只剩事件、可能是空的),主嫌是等待時照下面「留在 L1」順著喚醒鏈追;下面這幾條照 Macrobenchmark 結果檔挑輪次的做法不適用。
 - 用 L0 那次執行留下的 Trace,不另錄。主要對象挑「有效輪裡超時格最多」的那一輪:超時格數用結果檔 `sampledMetrics.frameOverrunMs.runs[i]` 裡大於 0 的個數(不要用 Trace 的 jank_type,Samsung 上幾乎每格都標 Buffer Stuffing);基準取同一輪次。
 - triage(Step 2)的派工也附基準 Trace 路徑,要求每個候選附基準同名 slice 的次數與耗時;基準也有同樣量的(例如每格都在的無障礙 binder 呼叫),是本來就有的成本,不算這次的退步。
 - 官方流程要你寫的 `perfetto_analysis_report.md` 不另寫檔,內容併進收據的 report.md(子代理只在回報裡給結果)。
@@ -142,7 +142,7 @@ description: Android 在實機上驗收與查效能。①改了畫面或功能:�
 
 只有專案有人裁的保存規則(`stability.test_data` 帶署名與日期的宣告,見開頭的限制)才做;收據 `[DECISION]` 記是誰、哪天裁的。從記憶體與穩定性收集過來的,run 目錄裡已經有暖機後與 N 輪後兩份快照(`heap-before.pftrace`、`heap-after.pftrace`),Java 那側直接用第二份做第 2 步,不用重錄。HPROF 類檔案不進版控、不外傳。重現情境照 L2 第 2 步的順序(背景重現、等 `pidof` 有值再開錄)。
 
-1. 誰在配置(Java):`heap_profile -n <套件> --heaps com.android.art -d 10000 -o .lumos/artifacts/android/<run-id>/heap-profile-<名>/`(放在產物目錄底下才會被 git 忽略;7 天自動刪只認 `heap-*.pftrace`,這個目錄要自己刪;heap_profile 另外會在系統暫存目錄留一份 `heap_profile-*` 轉檔、中途斷線時裝置上留 `/data/misc/perfetto-traces/profile-*`,跑完都要自己看過再刪)。`-o` 的目錄要先建好,不存在時它只印一行就結束、什麼都沒錄。原生配置把 `--heaps` 換成 `libc.malloc`。
+1. 誰在配置(Java):`heap_profile -n <套件> --heaps com.android.art -d 10000 -o .lumos/artifacts/android/<run-id>/heap-profile-<名>/`(放在產物目錄底下才會被 git 忽略;收集腳本的 7 天自動刪只認檔名 `heap-*.pftrace` 的快照與沒有收據指著的 `cycle.pftrace`,這個目錄要自己刪;heap_profile 另外會在系統暫存目錄留一份 `heap_profile-*` 轉檔、中途斷線時裝置上留 `/data/misc/perfetto-traces/profile-*`,跑完都要自己看過再刪)。`-o` 的目錄要先建好,不存在時它只印一行就結束、什麼都沒錄。原生配置把 `--heaps` 換成 `libc.malloc`。
    查 App 自己的函式各經手多少配置(對 `raw-trace`):
    ```
    with recursive anc(alloc_id, callsite_id) as (
