@@ -76,7 +76,7 @@ PRIOR-ART: 借社群 curated list(awesome-analyzers / awesome-android-lint)+ 202
 | Vue | eslint + `eslint-plugin-vue` flat/recommended | 新加的清單少了 key，抓到 `vue/require-v-for-key` |
 | SQL | sqlfluff（`--dialect tsql`）+ 既有的格式轉接器 | 新加的查詢 6 條全抓到 |
 | Dart | `dart analyze --format=json` + `lumos dart-sarif` | 抓到新函式的沒用到的變數；**轉接器 2026-09-14 已進工具鏈**，讀不懂就失敗、不吐空結果；**編譯期錯誤不收**（快照只有改動檔、import 解析不到會誤報）——**所以這道閘對 Dart 抓不到編譯錯誤**（參數錯、型別不符也算在內），要靠建置與 CI，見 [[Systems/pitfalls-lint-adapter]] |
-| C# / .NET | `dotnet build -p:ErrorLog=…` | **今天沒被覆蓋，但不是因為貴**：實測 347 支檔的專案完整建置 8.5 秒、第二次 3.6 秒，格式也讀得懂；真正卡住的是快照裡只有改動檔，編譯起不來 |
+| C# / .NET | `.lumos/lint-project.json` 寫 `{LUMOS} dotnet-sarif --project <方案檔> --out-dir {LINT_SARIF_DIR}` | **2026-12-05 起有覆蓋**：閘把改動前、現在兩版各整棵取出來各建置一次再比（[[Projects/CSharp檢查閘真的擋_計劃]]）；實測 5 個專案的方案兩版共約 18 秒。接法與注意事項在 csharp-idioms 的〈檢查閘接法〉 |
 | Python | ruff | 見工具鏈自己那次：當天擋下一次真推送 |
 
 **中文專案要放行全形標點（2026-09-14 決定）**：ruff 的 `RUF001`／`RUF002`／`RUF003` 把全形逗號、分號、括號當成「可能打錯的英文標點」。這個 repo 的註解與訊息通篇中文，**一天之內為它繞路三次**（改掉自己寫的標點才推得動）。改法是在宣告裡列白名單（`lint.allowed-confusables`），把我們實際會用的全形標點放進去——**保留它擋真正同形字攻擊那一半價值**（像西里爾字母的 а 冒充拉丁字母 a），只關掉中文標點那一類誤報。實測同一支檔從 11 條降到 0 條。
@@ -102,6 +102,8 @@ PRIOR-ART: 借社群 curated list(awesome-analyzers / awesome-android-lint)+ 202
 - 能跨檔解析的工具在完整的樹裡報出來的東西可能不一樣。兩側待遇相同、差集理論上仍成立，但**沒有實測**。
 
 **Enzo 2026-09-13 裁：先不做。** 這一格由代碼審那條路徑覆蓋。
+
+**2026-12-05 補上了，但不是改快照的形狀**：檔案命令照舊用只有改動檔的快照（上面三點顧慮都還成立）；要整個專案一起編的工具另寫在 `.lumos/lint-project.json`，閘替它把兩版各整棵取出來跑。規則設定兩邊各用自己那一版（不強制從新版覆蓋——換了會讓改動前那一版在新規則下編不過），代價是這次推送調嚴規則時、改到的檔裡的既有違規會算成新增，走放行。細節與量測在 [[Projects/CSharp檢查閘真的擋_計劃]]、[[Systems/pitfalls-lint-adapter]]。
 REVISIT:2026-12-13 若那時有 .NET 專案真的需要這道閘，把「攤開整棵樹」寫成設計稿走設計審。
 
 ## C#/.NET（registry: `nuget:<id>`）
