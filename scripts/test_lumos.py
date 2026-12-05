@@ -155797,8 +155797,8 @@ def t_choice_layer_mode_conflict():
         _ck_cleanup(*roots)
     # 每個模式帶齊計劃〈做法〉1 表上它讀的選項(含 --branch)都不擋(編排者首輪自己變異:讀表拿掉 --branch 端到端照綠)
     m = _load_lumos_inproc()
-    for mode, reads in (("withdraw", {"reason", "diff", "branch"}), ("part", {"list", "template", "diff", "branch", "redo"}),
-                        ("template", {"diff", "branch", "redo"}), ("result", {"list"})):
+    for mode, reads in (("withdraw", {"reason", "diff_range", "branch"}), ("part", {"list", "template", "diff_range", "branch", "redo"}),
+                        ("template", {"diff_range", "branch", "redo"}), ("result", {"list"})):
         got = m._choice_layer_mode_conflict({mode} | reads)
         check(f"S2 {mode} 帶齊它讀的選項({'、'.join(sorted(reads))})→ 不擋", got is None, str(got))
 
