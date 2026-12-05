@@ -1,0 +1,210 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/防護掃描把字典鍵diff當成git取差異呼叫.md b/docs/lumos-toolchain-knowledge/Issues/防護掃描把字典鍵diff當成git取差異呼叫.md
+index 5d3e867822bb89819e7d7b49d5e36d2077bcbaba..45bfa8ca9821846a82d0808180e74509ccc63487 100644
+--- a/docs/lumos-toolchain-knowledge/Issues/防護掃描把字典鍵diff當成git取差異呼叫.md
++++ b/docs/lumos-toolchain-knowledge/Issues/防護掃描把字典鍵diff當成git取差異呼叫.md
+@@ -38,18 +38,18 @@ summary: |-
+ 新程式別用 `"diff"` 當字典鍵或選項名。
+ 
+ ## 什麼條件算修好
+ 
+ 改成看語法結構:只把出現在參數清單(串列或元組的元素)、函式呼叫的位置參數或關鍵字參數值、指定給一般變數的 `"diff"` 當成可能的 git 呼叫(照舊要求同一個敘述裡有防護旗標或只取檔名的旗標);字典鍵、下標、取值類方法(get、pop、setdefault 這類)的參數不算。召回不能比字面掃描少:原本抓得到的每一處真正呼叫照抓,並各有一個改壞的案例翻紅。
+ 
+ ## 進度
+ 
+ 2026-12-05 修好,分兩件:
+ 
+-1. **判法改看語法結構**:`_content_diff_unguarded`(測試總檔裡)用 Python 語法樹找 `"diff"`(含 `b"diff"`),預設每一處都算,只排除確定不是組指令的位置:字典的鍵、下標、get/pop/setdefault 的第一個參數、比較式(含 `in` 右邊那份清單)。範圍往外找,先碰到清單、元組或集合就只看那一份(同一個呼叫裡別份清單的旗標不替它背書),先碰到呼叫就看那次呼叫的位置參數(關鍵字參數的值不算),都沒有就看所在敘述(複合敘述只看標頭)。
+-2. **拿掉「只取檔名就豁免」**:每一處 git diff 都要帶 `--no-ext-diff`,而且要是完整的一個參數、在 `--` 與 `--end-of-options` 之前(git 在 `--end-of-options` 之後拒收選項,實測 2.39 回 fatal)、後面沒有 `--ext-diff`;順序照原始碼位置排,巢狀呼叫裡的字串也照位置算。`scripts/lumos` 原本靠豁免沒帶旗標的 39 處(只取檔名、統計、狀態的呼叫)一次補上,旗標對它們沒有副作用。
++1. **判法改看語法結構**:`_content_diff_unguarded`(測試總檔裡)用 Python 語法樹找 `"diff"`(含 `b"diff"`),預設每一處都算,只排除確定不是組指令的位置:字典的鍵、下標、get/pop/setdefault 的第一個參數、比較式(含 `in` 右邊那份清單)。範圍往外找,先碰到清單、元組或集合就只看那一份(同一個呼叫裡別份清單的旗標不替它背書),先碰到呼叫就看那次呼叫的位置參數(關鍵字參數的值不算);一路到敘述邊界都只有別種節點(`sub = "diff"`、`return "diff"`、match 的 case)一律算沒防護。
++2. **拿掉「只取檔名就豁免」**:每一處 git diff 都要帶 `--no-ext-diff`,而且要是完整的一個參數、直接寫在 diff 所在那份清單或那次呼叫的位置參數上(包在條件式、`*` 展開、運算裡的不算,不一定會送出去)、排在 diff 之後(git 把子命令前的選項當全域選項,實測回 unknown option)、在 `--` 與 `--end-of-options` 之前(git 在 `--end-of-options` 之後拒收選項,實測 2.39 回 fatal)、後面沒有 `--ext-diff`;順序照原始碼位置排,巢狀呼叫裡的字串也照位置算。`scripts/lumos` 原本靠豁免沒帶旗標的 39 處(只取檔名、統計、狀態的呼叫)一次補上,旗標對它們沒有副作用。
+ 
+ - 為什麼拿掉豁免:豁免是「列舉哪些旗標會輸出完整差異」的形狀。審查第二輪實測 `--stat -p`、`--numstat --patch` 會跑外部驅動器,補了清單;第三輪又實測 `--unified=3`、`--binary`、`-pw` 照樣會跑。同一類連兩輪被打穿,照代碼審規則換形狀,不再補清單。這些組合在舊的字面掃描也一樣漏,是舊就有的洞。
+ - 判法第一版只認列舉的幾種位置,審查席實跑找出三元式、return、預設參數、f-string、bytes 等漏網寫法,改成預設全算、只列排除。
+ - 刻意多抓(判不出是不是組指令就算,寧可多報):一般呼叫的位置參數,例如 `add_parser("diff")`、`s.startswith("diff")`、`print("diff")`。要分得出來得靠函式名字表,那正是字面判讀連輪被打穿的形狀;撞到時改寫成字典鍵或比較式。
+ - 刻意少抓(寧可這幾處少報,以免再一次靠改鍵名繞):字典鍵拿去迭代後組成指令、比較式裡的 diff。兩邊都抓不到的照舊:`"di" + "ff"` 執行期拼接、`shell=True` 的整串指令、執行期才加進清單的 `--ext-diff`、自家 git 包裝器的方法剛好叫 get/pop/setdefault。
+ - 驗證:補旗標前,真實程式拿掉所有旗標時新舊判法抓到的位置相同(20 處);測試內建形狀樣本、行號樣本與真實程式拿掉頭、中、尾各一處旗標的翻紅案例;改到旗標的 29 個函式,原始碼提到它們的測試子集 339 條斷言全過。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+index a833296964b3253fdb3f6f35c81a56922f4a6571..bb954893832b37480f1346419bdb16c1c1103cdc 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
++++ b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+@@ -84,21 +84,21 @@ summary: |-
+   WHY:感染觀測在 choice-kill 判完全部壞法之後另開一棵隔離樹,帶 _InfectPrep 再叫一次 cmd_guard_kill(prep_only、source 是 choice-kill 不寫殺傷力帳、標準輸出收起來),只對存活的運算子類壞法(ROR、AOR、LCR、UOI、NUL;錨點是運算子,UOI 另收運算元起始)觀測守的測試有沒有求值到、原版與壞版有沒有算出不同的值,照原版的值往下走、不判殺掉不改擋不擋;每個判成存活的行記一筆 infect 事件(infected、same、unreached、unobserved 附原因),run 記 infect 與 infect_secs,--no-infect 或 LUMOS_SKIP_CHOICE_INFECT=1 只關那一次 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 2] [因:第 3 層「測試沒驗到」分不出缺分得開的輸入還是斷言太鬆,感染與傳播分開看判得出來,AI 讀碼判沒有準確度證據] [不選:配方迴圈中間觀測(存活還沒判完,設計審 r1);AI 讀測試原始碼判;Reneri 式完整傳播分析(要記執行軌跡)] [test:t_choice_infect_guard_call]
+   WHY:合批編譯檢查的寫檔、編譯、還原、依錯誤行列嫌疑抽成共用的 _KillCompileCore,壞法(_KillCompile:編不過換同一行下一個候選、受編譯預算管)與觀測式(_InfectCompile:兩階段後單獨也紅的拿掉、記 unobserved,上限取觀測時窗餘額、不計入編譯預算)各給處置;apply_compile 的 keep=True 編綠就留在樹上,跑完全部合併呼叫才由 release() 一起還原;_kill_merge_ready 裡跟合併快篩無關的前置檢查(測試名、讀結果檔的模組、結果資料夾、指令長度)抽成 _kill_merge_pre,觀測照用 [出處:[[Projects/選擇點存活分得開的輸入_計劃]]〈用詞〉寫檔、編譯與還原、可觀測的存活 ⑦] [因:不另寫一套寫檔與還原,兩邊同一個路徑圍欄與修改時間錯開] [test:t_choice_infect_compile_drop]
+   WHY:觀測時窗不為觀測預留總時限:取 min(--max-seconds 剩下的秒數, 600),不到 60 秒不觀測、每次編譯與合併呼叫前餘額不到 60 秒也不開跑,被時窗上限砍掉的呼叫記時間不夠(不記編不過或跑不乾淨);依觀測測試集合分批、一批一次合併呼叫、最多 6 次,讀觀測檔只算這一批的編號(一個存活的結果只來自它自己的守衛測試) [出處:[[Projects/選擇點存活分得開的輸入_計劃]]〈用詞〉觀測時窗、歸因] [因:預留會讓判殺掉少跑壞法;時間與環境類的 unobserved 不算進 RETIRE-IF] [不選:為觀測預留時間] [test:t_choice_infect_window]
+   WHY:感染觀測幾支函式照複雜度上限拆成有名字的小步驟、行為不變:_InfectPrep 的 _apply 拆出 _compile_why(一次編譯的結果對應原因)與 _solo(依錯誤行列嫌疑、逐個單獨確認),_batches 拆出 _batch_gate(unsure、呼叫次數、時窗三道)與 _present(重讀觀測字樣),_call 拆出 _call_gate(開跑前的上限、清結果資料夾、截空觀測檔);_ChoiceKillRun._infect_run 拆出 _infect_eligible、_infect_req、_infect_guard;choice-kill 收尾的觀測呼叫點拆成 _choice_kill_infect;gov 計數拆出 _gov_choice_count_killed [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 實作後 lint-new 的 C901] [因:新增告警閘不放行新的複雜度超標,用拆函式而不是放行] [test:t_choice_infect_compile_drop]
+   PITFALL:套觀測式那一次因時窗餘額不到 60 秒沒跑時,存活原本被記成「平台組沒進準備」 [出處:代碼審 code-選擇點存活分得開的輸入 r1 資源 R1、通才 G2] [根因:apply_compile 沒跑回 (None, {}, …),_apply 先看空的 ranges 就回傳、沒回報,落到 _infect_run 結尾的補記] [修法:每次 apply_compile 回來先判 None、還沒定案的記時間不夠] [test:t_choice_infect_apply_out_of_time]
+   PITFALL:感染觀測與合批編譯讀寫目標檔時若保留原換行(newline=""),CRLF 檔上以 \n 相接的多行身分 old 會對不上、被記成跟其他觀測重疊;單獨 \r(舊 Mac 換行)的檔照文字模式讀會被轉成 \n、而身分 old 仍帶 \r,屬已知不支援、記套不上 [出處:代碼審 code-選擇點存活分得開的輸入 r1 邊界 B1(誤判)、r2 正確性 C1 與邊界 B1、B2、r3 測試合約 T1 T5] [根因:_kt_sit_read_many 只把 \r\n 正規化成 \n 再算身分,目標檔要用同樣的文字模式讀才對得上] [修法:_KillCompileCore 讀寫、還原與 _choice_file_text 照 _kill_merge_apply 用文字模式] [test:t_choice_infect_crlf_apply]
+   WHY:_situation_rule_signals 多一個選用參數 debounce(秒,預設 0 行為不變):給了時跟上一個記下的訊號同號、在 debounce 秒內(monotonic)到的不記進 st.got、不叫回呼;choice-kill 平行的主程序給 2.0 [出處:[[Projects/選擇點變異平行_計劃]] 範圍 5;GNU coreutils timeout.c] [因:timeout 到期先送被監看的程序再送整個群組,主程序幾毫秒內收到兩個同號 SIGTERM,不該當成使用者再按一次而強制離開] [不選:主程序一律忽略第二個訊號(使用者真的再按一次時要能強制離開)] [代價:2 秒內真的連按兩次同一個訊號只算一次] [test:t_choice_kill_parallel_interrupt]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]壞法那一次逾時的結果列多帶 timeout_s(逾時上限 max(基準秒數×5, LUMOS_KILL_TIMEOUT_FLOOR) 無條件進位的整數秒,下限帶小數如 4.2 也進位成 5)、detail 以「逾時:壞版測試跑超過時限 N 秒」開頭;這一欄進三處白名單(on_row 交的列、result_out 的列、殺傷力帳本那筆,共用 _kill_timeout_field,沒逾時不帶);是不是 Gradle 不進這層的列(只有 choice-kill 的提示用得到,由它自己判)。還沒標成合約行的不變式:逾時仍是弱證據——verdict 照舊 timed_out_weak、choice-kill 記 no_result 不算殺掉、rc 2,訊息與 reason 字樣怎麼改都不動 verdict 與 rc [出處:2026-12-03 新 Android 小專案實驗 T14;設計審 design-選擇點變異回報修補 r1 架構對齊席] [因:原本只記 timed_out_weak,看不出是逾時、上限幾秒] [不選:把 gradle 欄放進共用層(只有一個讀者);逾時算殺掉(PIT、Stryker 算偵測到,但整條命令逾時可能是環境,選擇點變異加速第四段計劃也否決過)] [test:t_guard_kill_timeout_detail_secs]
+   PITFALL:程式裡把選項名寫成帶引號的 diff 字樣(例如選項表的鍵)會被「取差異內容要帶防護旗標」的掃描測試當成 git 差異呼叫 [出處:2026-12-05 PR 260 CI 第 15–16 份紅;同型 2026-12-04 PR 253] [根因:掃描只看該行與後 3 行有沒有帶引號的 diff 字樣] [修法:選項鍵改名 diff_range] [防回歸:無 已作廢] [status:superseded] [被取代:[[Issues/防護掃描把字典鍵diff當成git取差異呼叫]]]
+   WHY:共用的隔離工作樹在建樹途中被打斷時多補一次強制移除與 prune(新增告警閘的整專案命令也用這個工作樹,靠原本就有的目錄前綴與清掃對象參數分開自己的殘骸) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:git 建樹到一半被砍會留下登記但不完整的工作樹,下一次同名建樹會失敗] [test:t_cs_gate_project_interrupt_cleanup]
+-  WHY:scripts/lumos 每一處 git diff 都帶 --no-ext-diff(完整一個參數、在 -- 與 --end-of-options 之前、後面沒有 --ext-diff),只取檔名/統計的也不例外;掃描測試用語法樹找 diff,只排除字典鍵、下標、get/pop/setdefault 參數、比較式(含 in 右邊的清單),範圍取最內層那份清單或那次呼叫的位置參數 [出處:[[Issues/防護掃描把字典鍵diff當成git取差異呼叫]] 2026-12-05 三輪審查] [因:只取檔名的豁免靠列舉會輸出完整差異的旗標,實測 --stat -p、--unified=3、--binary、-pw 都會跑外部驅動器,連兩輪被繞;旗標對只取檔名的呼叫沒有副作用] [不選:補完整的危險旗標清單(同類第二次被打穿)] [代價:39 處呼叫多一個參數] [test:t_lumos_content_diffs_all_disable_external_drivers]
++  WHY:scripts/lumos 每一處 git diff 都帶 --no-ext-diff(完整一個參數、直接寫在同一份清單或呼叫的位置參數、排在 diff 之後、在 -- 與 --end-of-options 之前、後面沒有 --ext-diff),只取檔名/統計的也不例外;掃描測試用語法樹找 diff,只排除字典鍵、下標、get/pop/setdefault 參數、比較式(含 in 右邊的清單),範圍取最內層那份清單或那次呼叫的位置參數 [出處:[[Issues/防護掃描把字典鍵diff當成git取差異呼叫]] 2026-12-05 三輪審查] [因:只取檔名的豁免靠列舉會輸出完整差異的旗標,實測 --stat -p、--unified=3、--binary、-pw 都會跑外部驅動器,連兩輪被繞;旗標對只取檔名的呼叫沒有副作用] [不選:補完整的危險旗標清單(同類第二次被打穿)] [代價:39 處呼叫多一個參數] [test:t_lumos_content_diffs_all_disable_external_drivers]
+ related:
+   - "[[Projects/guard殺傷力驗證_計劃]]"
+   - "[[Systems/check-t-sentinel]]"
+   - "[[Systems/test-profile-multiplatform]]"
+   - "[[Verification/2026-07-10_guard殺傷力驗證]]"
+   - "[[Projects/併發與效能表態要合約背書_計劃]]"
+   - "[[Projects/殺傷力配方失配提醒_計劃]]"
+ aliases:
+   - 殺傷力驗證
+ decisions:
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index afe2cf5a2a919bb8af1142458d5b34a934817bdd..4110aec0bda386e6851c05b84e479fbd060b461e 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -83775,107 +83775,92 @@ def t_sync_nudge_blocks_every_listed_unsafe_git_config():
+ 
+ _CDIFF_GETTERS = {"get", "pop", "setdefault"}
+ _CDIFF_SEQ_ENDS = ("--", "--end-of-options")
+ 
+ 
+ def _content_diff_unguarded(src):
+     """回 [(行號, 該行摘要)]:原始碼裡可能是 git diff 呼叫、卻沒有有效關掉外部驅動器的 "diff"(含 b"diff")。
+     預設每一處都算(寧可多報),只排除確定不是組指令的位置:字典的鍵、下標、get/pop/setdefault 的第一個參數、
+     比較式的一邊(含 in 右邊那份清單,清單再包幾層都算)。一般呼叫的位置參數(add_parser、startswith、print)照樣算。
+     範圍:往外找,先碰到清單、元組或集合就只看那一份(同一個呼叫裡別份清單的旗標不替它背書);先碰到呼叫就看那次呼叫的
+-    位置參數(關鍵字參數的值不算);都沒有就看所在敘述(for/if/while/with/match 只看標頭,def 與 class 不看本體)。
+-    範圍裡照原始碼順序要有一個完整等於 --no-ext-diff 的字串,在第一個 "--" 或 "--end-of-options" 之前
+-    (git 在 --end-of-options 之後拒收選項),而且後面沒有 --ext-diff 蓋掉它。沒有「只取檔名就豁免」:那條豁免靠列舉危險旗標,
++    位置參數(關鍵字參數的值不算);一路到敘述邊界都只有別種節點(例如 sub = "diff"、return "diff"、match 的 case)一律算沒防護。
++    範圍裡照原始碼順序要有一個完整等於 --no-ext-diff 的字串,排在這個 diff 之後(git 把子命令前的選項當全域選項、拒收)、
++    在第一個 "--" 或 "--end-of-options" 之前(git 在 --end-of-options 之後拒收選項),後面沒有 --ext-diff 蓋掉它;
++    而且直接寫在 diff 所在那份清單或那次呼叫的位置參數上(包在條件式、展開、運算裡的不算,不一定會送出去)。沒有「只取檔名就豁免」:那條豁免靠列舉危險旗標,
+     兩輪審查各被 -p、--unified=、--binary、-pw 這類組合繞過(實測都會跑外部驅動器),改成一律要帶。"""
+     import ast as _ast
+     tree = _ast.parse(src)
+     lines = src.split("\n")
+     parents = {}
+     for n in _ast.walk(tree):
+         for c in _ast.iter_child_nodes(n):
+             parents[c] = n
+ 
+     def not_command(n, p):
+         if isinstance(p, _ast.Dict):
+             return any(k is n for k in p.keys)
+         if isinstance(p, _ast.Subscript):
+             return p.slice is n
+-        if isinstance(p, _ast.Compare):
+-            return True
+         a = p
+         while isinstance(a, (_ast.List, _ast.Tuple, _ast.Set)):
+             a = parents.get(a)
+         if isinstance(a, _ast.Compare):
+             return True
+         if isinstance(p, _ast.Call) and p.args and p.args[0] is n and isinstance(p.func, _ast.Attribute):
+             return p.func.attr in _CDIFF_GETTERS
+         return False
+ 
+-    def header(st):
+-        if isinstance(st, (_ast.For, _ast.AsyncFor)):
+-            return [st.target, st.iter]
+-        if isinstance(st, (_ast.If, _ast.While)):
+-            return [st.test]
+-        if isinstance(st, (_ast.With, _ast.AsyncWith)):
+-            return list(st.items)
+-        if isinstance(st, _ast.Match):
+-            return [st.subject]
+-        if isinstance(st, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef, _ast.Try)):
+-            return []
+-        return [st]
+-
+-    def guarded(scope):
++    def guarded(owner, n):
++        scope = list(owner.args) if isinstance(owner, _ast.Call) else [owner]
+         cs = sorted((c for e in scope for c in _ast.walk(e) if isinstance(c, _ast.Constant) and isinstance(c.value, (str, bytes))),
+                     key=lambda c: (c.lineno, c.col_offset))
+         vs = [c.value.decode("utf-8", "replace") if isinstance(c.value, bytes) else c.value for c in cs]
+-        if "--no-ext-diff" not in vs:
++        k = next((i for i, c in enumerate(cs) if c is n), None)
++        if k is None:                  # diff 不在範圍裡(在關鍵字參數的值、或是方法的接收者)
++            return False
++        # 防護旗標只認直接寫在 diff 所在那份清單或那次呼叫的位置參數上的;包在條件式、展開、運算裡的不一定會送出去
++        g = next((i for i in range(k + 1, len(cs)) if vs[i] == "--no-ext-diff" and parents.get(cs[i]) is owner), None)
++        if g is None:
+             return False
+-        g = vs.index("--no-ext-diff")
+         return not any(e in vs[:g] for e in _CDIFF_SEQ_ENDS) and "--ext-diff" not in vs[g:]
+ 
+     out = []
+     for n in _ast.walk(tree):
+         if not (isinstance(n, _ast.Constant) and n.value in ("diff", b"diff")):
+             continue
+         p = parents.get(n)
+         if not_command(n, p):
+             continue
+-        scope, a = None, p
+-        while scope is None and not isinstance(a, _ast.stmt):
+-            if isinstance(a, (_ast.List, _ast.Tuple, _ast.Set)):
+-                scope = [a]
+-            elif isinstance(a, _ast.Call):
+-                scope = list(a.args)
+-            else:
+-                a = parents[a]
+-        if scope is None:
+-            scope = header(a)
+-        if not guarded(scope):
++        a = p
++        while not isinstance(a, (_ast.stmt, _ast.List, _ast.Tuple, _ast.Set, _ast.Call)):
++            a = parents[a]
++        if isinstance(a, _ast.stmt) or not guarded(a, n):
+             out.append((n.lineno, lines[n.lineno - 1].strip()[:90]))
+     return out
+ 
+ 
+ def t_lumos_content_diffs_all_disable_external_drivers():
+     """[代碼審 r3 資安終審] 每一處「取差異內容」的版本控制呼叫都要關掉外部驅動器。
+ 
+     出身:被打開的資料夾可以放一份★未提交、未追蹤★的屬性檔,把某支檔指到一個
+     ★攻擊者自己命名★的差異驅動器,再用那個名字設定要執行的指令。
+     ★鍵名是他取的,所以列舉清單原理上擋不住★——這條打破的不是某個實作細節,
+     是「列舉危險設定」這個形狀本身。三輪三種修法都被打穿:
+       逐點加參數 → 漏呼叫點;注入環境變數 → 漏設定項;列舉清單 → 鍵名由攻擊者決定。
+ 
+     正解是關掉整類機制:那兩個旗標不管設定裡寫什麼名字都生效(實測驗過)。
+ 
+     ★範圍(2026-12-05 改,議題 Issues/防護掃描把字典鍵diff當成git取差異呼叫)★:每一處 git diff 都要帶,
+     只取檔名/統計的也不例外。原本靠實測豁免只取檔名的呼叫,但豁免是「列舉危險旗標」的形狀,審查席連兩輪
+     用 --stat -p、--unified=3、--binary、-pw 這類組合繞過(實測都會跑外部驅動器);旗標對只取檔名的呼叫沒有副作用,
+-    所以拿掉豁免。旗標要是完整的一個參數、在 "--" 與 "--end-of-options" 之前、後面沒有 --ext-diff。
++    所以拿掉豁免。旗標要是完整的一個參數、直接寫在同一份清單或呼叫的位置參數、排在 diff 之後、
++    在 "--" 與 "--end-of-options" 之前、後面沒有 --ext-diff。
+ 
+     判法看語法結構:原本逐行找帶引號的 diff 字樣,把字典鍵、選項名當成呼叫,撞了四次都靠改鍵名繞。
+     現在每個 "diff" 預設都算,只排除字典鍵、下標、get/pop/setdefault 的參數、比較式(含 in 右邊的清單;細節見 _content_diff_unguarded)。
+ 
+     翻紅釘:真實程式拿掉頭、中、尾各一處旗標 → 這條翻紅;另有形狀樣本逐種釘住判法。
+     """
+     src = Path(GRAPHCTL).read_text(encoding="utf-8")
+     bad = _content_diff_unguarded(src)
+     shapes = [
+         ('_lens_git(r, "diff", "HEAD")', 1, "呼叫參數"),
+@@ -83944,20 +83929,27 @@ def t_lumos_content_diffs_all_disable_external_drivers():
+         ('x = {"git", "diff"}, {"--no-ext-diff"}', 1, "旗標在同一敘述的另一份集合"),
+         ('if sub in ("diff", "show"):\n    pass', 0, "成員測試右邊的清單"),
+         ('if cmd not in [["git", "diff"]]:\n    pass', 0, "成員測試右邊的巢狀清單"),
+         ('p.add_parser("diff")', 1, "一般呼叫的位置參數照樣算(刻意多報)"),
+         ('run(["git", "diff", "--end-of-options", "--no-ext-diff"])', 1, "旗標在 --end-of-options 之後"),
+         ('run(["git", "diff", "--no-ext-diff", "--end-of-options", "HEAD"])', 0, "旗標在 --end-of-options 之前"),
+         ('run(["git", "diff", g("--"), "--no-ext-diff"])', 1, "巢狀呼叫裡的 -- 在旗標前(照原始碼順序)"),
+         ('run(["git", "diff", g("--ext-diff"), "--no-ext-diff"])', 0, "巢狀呼叫裡的 --ext-diff 在旗標前(照原始碼順序)"),
+         ('runall(["git", "diff", "HEAD"], ["git", "diff", "--no-ext-diff"])', 1, "同一呼叫兩份清單只有一份帶旗標"),
+         ('run(["git", "diff"], "--no-ext-diff")', 1, "旗標在清單外的另一個位置參數"),
++        ('f("--no-ext-diff", sub="diff")', 1, "diff 在關鍵字參數的值、旗標在位置參數"),
++        ('f("--no-ext-diff", "diff".strip())', 1, "diff 是方法的接收者、旗標在外層位置參數"),
++        ('x = f(_git(r, "diff", "HEAD"), "--no-ext-diff")', 1, "旗標在外層呼叫、diff 在內層呼叫"),
++        ('a = _git(r, "diff", "HEAD") or _git(r, "diff", "--no-ext-diff")', 1, "同一敘述兩次呼叫只有一次帶旗標"),
++        ('run(["git", "--no-ext-diff", "diff", "HEAD"])', 1, "旗標在 diff 之前(git 當成全域選項拒收)"),
++        ('run(["git", "diff", "--no-ext-diff" if s else "-p"])', 1, "旗標只在條件式的一邊"),
++        ('run(["git", "diff", *(["--no-ext-diff"] if s else [])])', 1, "旗標在條件展開裡"),
+         ('\n\nrun(["git", "diff", "HEAD"])', 1, "行號樣本(第 3 行)"),
+     ]
+     for code, want, label in shapes:
+         got = _content_diff_unguarded(code)
+         check(f"形狀樣本:{label} → 抓到 {want} 處", len(got) == want, (code, got))
+     check("行號指到 diff 所在那一行", [ln for ln, _ in _content_diff_unguarded('\n\nrun(["git", "diff", "HEAD"])')] == [3])
+     pat = '"diff", "--no-ext-diff", '
+     ks = [i for i in range(len(src)) if src.startswith(pat, i)] if pat in src else []
+     check("★前置★ 這支檔裡真的找得到取差異內容的呼叫(找不到=判準寫壞了,下一條會假綠)", len(ks) >= 3, f"帶旗標的 diff 呼叫不到 3 處:{len(ks)}")
+     for k in (ks[:1] + ks[len(ks) // 2:len(ks) // 2 + 1] + ks[-1:]) if ks else []:

@@ -1,0 +1,59 @@
+# r2 修補的重現與改壞驗證原始輸出(code-git-diff一律關外部驅動器)
+
+## 修前(1b4373d58 的判法,抽出來 exec;每行開頭是抓到幾處)
+1 x = f(_git(r, "diff", "HEAD"), "--no-ext-diff")
+1 a = _git(r, "diff", "HEAD") or _git(r, "diff", "--no-ext-diff")
+0 run(["git", "--no-ext-diff", "diff", "HEAD"])
+0 run(["git", "diff", "--no-ext-diff" if s else "-p"])
+0 run(["git", "diff", *(["--no-ext-diff"] if s else [])])
+0 f("--no-ext-diff", sub="diff")
+
+## 修後(工作樹)
+1 x = f(_git(r, "diff", "HEAD"), "--no-ext-diff")
+1 a = _git(r, "diff", "HEAD") or _git(r, "diff", "--no-ext-diff")
+1 run(["git", "--no-ext-diff", "diff", "HEAD"])
+1 run(["git", "diff", "--no-ext-diff" if s else "-p"])
+1 run(["git", "diff", *(["--no-ext-diff"] if s else [])])
+1 f("--no-ext-diff", sub="diff")
+
+## c1 席位宣稱的改壞:1b4373d58 的測試檔副本拿掉呼叫範圍分支
+綠(存活) 拿掉呼叫範圍分支 0 [] —— 修補前編排者重現,測試照綠
+
+## git 2.39.2 實測
+$ git -C <臨時 repo> --no-ext-diff diff HEAD~1 HEAD
+unknown option: --no-ext-diff (rc=129)
+$ GIT_EXTERNAL_DIFF=<寫標記檔的腳本> git -C <臨時 repo> diff -p HEAD~1 HEAD
+標記檔出現(條件式 "--no-ext-diff" if s else "-p" 條件為假時就是這條)
+
+## 大輸入耗時(修後)
+真實 scripts/lumos 6.53 秒 0 處;80 層巢狀 x200 + 2 萬行 0.71 秒;20 個各 5 萬參數的呼叫 4.08 秒;一份清單 3000 個 diff:修前(30d1d41a6)6.66 秒、修後 6.82 秒(平方級是原有寫法,沒變)
+
+## 有系統的改壞(修後最後一版判法,test_lumos.py 副本,-k t_lumos_content_diffs_all_disable_external_drivers)
+紅 字典鍵排除拿掉 1 ['  ✗ 形狀樣本:字典鍵 → 抓到 0 處  (\'x = {"diff": rng}\', [(1, \'x = {"diff": rng}\')])']
+紅 下標排除拿掉 1 ['  ✗ 形狀樣本:下標 → 抓到 0 處  (\'y = opts["diff"]\', [(1, \'y = opts["diff"]\')])']
+紅 比較式排除拿掉 4 ['  ✗ 形狀樣本:成員測試 → 抓到 0 處  (\'if "diff" in opts:\\n    pass\', [(1, \'if "diff" in opts:\')])', '  ✗ 形狀樣本:比較 → 抓到 0 處  (\'if sub == "diff":\\n    pass\', [(1, 
+紅 比較式往外爬只爬一層 1 ['  ✗ 形狀樣本:成員測試右邊的巢狀清單 → 抓到 0 處  (\'if cmd not in [["git", "diff"]]:\\n    pass\', [(1, \'if cmd not in [["git", "diff"]]:\')])']
+紅 取值方法不看方法名 3 ['  ✗ 形狀樣本:append 進參數清單 → 抓到 1 處  (\'cmd.append("diff")\', [])', '  ✗ 形狀樣本:名字像取值的非取值方法 → 抓到 1 處  (\'run_git.count("diff")\', [])']
+紅 取值方法不看是不是第一個參數 1 ['  ✗ 形狀樣本:取值方法的第二個參數 → 抓到 1 處  (\'v = opts.get(k, "diff")\', [])']
+紅 取值方法清單清空 3 ['  ✗ 形狀樣本:取值方法 → 抓到 0 處  (\'z = opts.get("diff")\', [(1, \'z = opts.get("diff")\')])', '  ✗ 形狀樣本:pop 取值 → 抓到 0 處  (\'w = opts.pop("diff", None)\', [(1, \'w 
+紅 取值方法拿掉 pop 1 ['  ✗ 形狀樣本:pop 取值 → 抓到 0 處  (\'w = opts.pop("diff", None)\', [(1, \'w = opts.pop("diff", None)\')])']
+紅 取值方法拿掉 setdefault 1 ['  ✗ 形狀樣本:setdefault 取值 → 抓到 0 處  (\'w = opts.setdefault("diff", 1)\', [(1, \'w = opts.setdefault("diff", 1)\')])']
+紅 往外找不停在清單 12 ['  ✗ 形狀樣本:同一個標頭兩份清單只有一份帶旗標 → 抓到 1 處  (\'for c in (["git", "diff", "--staged"], ["git", "diff", "--no-ext-diff", "HEAD"]):\\n    pass\', [(1, \'for c in (["
+紅 往外找不停在元組集合 1 ['  ✗ ★每一處取差異內容的呼叫都要帶防護旗標★(列舉設定擋不住自訂名字的驅動器)  沒帶旗標的:[(73592, \'args = ("diff", "--no-ext-diff", "--no-textconv", "--raw", "--no-renames", "--no-abbrev", \''
+紅 往外找不停在呼叫 4 ['  ✗ 形狀樣本:跨行帶旗標 → 抓到 0 處  (\'_lens_git(r, "diff",\\n          "--no-ext-diff", base)\', [(1, \'_lens_git(r, "diff",\')])', '  ✗ 形狀樣本:同一敘述兩次呼叫只有一次帶旗標 → 抓到 1 
+紅 敘述邊界不算沒防護 16 ['  ✗ 形狀樣本:指定給一般變數 → 抓到 1 處  (\'sub = "diff"\\n_git(r, sub, "HEAD")\', [])', '  ✗ 形狀樣本:return → 抓到 1 處  (\'def f():\\n    return "diff"\', [])']
+綠(存活) 呼叫範圍含關鍵字參數 0 []
+紅 拿掉排序 2 ['  ✗ 形狀樣本:巢狀呼叫裡的 -- 在旗標前(照原始碼順序) → 抓到 1 處  (\'run(["git", "diff", g("--"), "--no-ext-diff"])\', [])', '  ✗ 形狀樣本:巢狀呼叫裡的 --ext-diff 在旗標前(照原始碼順序) → 抓到 0 處  (\'run(
+紅 diff 不在範圍裡也從頭找 1 ['  ✗ 形狀樣本:diff 在關鍵字參數的值、旗標在位置參數 → 抓到 1 處  (\'f("--no-ext-diff", sub="diff")\', [])']
+紅 旗標不必在 diff 之後 1 ['  ✗ 形狀樣本:旗標在 diff 之前(git 當成全域選項拒收) → 抓到 1 處  (\'run(["git", "--no-ext-diff", "diff", "HEAD"])\', [])']
+紅 旗標不必直接在同一份 2 ['  ✗ 形狀樣本:旗標只在條件式的一邊 → 抓到 1 處  (\'run(["git", "diff", "--no-ext-diff" if s else "-p"])\', [])', '  ✗ 形狀樣本:旗標在條件展開裡 → 抓到 1 處  (\'run(["git", "diff", *(["--
+紅 旗標比對改成開頭相同 1 ['  ✗ 形狀樣本:像旗標的別的字串 → 抓到 1 處  (\'run(["git", "diff", "--no-ext-diff-x"])\', [])']
+紅 沒旗標也算有防護 44 ['  ✗ 形狀樣本:呼叫參數 → 抓到 1 處  (\'_lens_git(r, "diff", "HEAD")\', [])', '  ✗ 形狀樣本:串列元素 → 抓到 1 處  (\'subprocess.run(["git", "diff", "HEAD"])\', [])']
+紅 結束標記拿掉 --end-of-options 1 ['  ✗ 形狀樣本:旗標在 --end-of-options 之後 → 抓到 1 處  (\'run(["git", "diff", "--end-of-options", "--no-ext-diff"])\', [])']
+紅 結束標記拿掉 -- 2 ['  ✗ 形狀樣本:旗標在 -- 之後是路徑 → 抓到 1 處  (\'run(["git", "diff", "HEAD", "--", "--no-ext-diff"])\', [])', '  ✗ 形狀樣本:巢狀呼叫裡的 -- 在旗標前(照原始碼順序) → 抓到 1 處  (\'run(["git", 
+紅 結束標記只看旗標之後 8 ['  ✗ 形狀樣本:旗標在 -- 之後是路徑 → 抓到 1 處  (\'run(["git", "diff", "HEAD", "--", "--no-ext-diff"])\', [])', '  ✗ 形狀樣本:旗標在 -- 之前 → 抓到 0 處  (\'run(["git", "diff", "--n
+紅 拿掉 --ext-diff 蓋掉 1 ['  ✗ 形狀樣本:後面的 --ext-diff 蓋掉防護 → 抓到 1 處  (\'run(["git", "diff", "--no-ext-diff", "--ext-diff", "-p"])\', [])']
+紅 bytes 不解碼 1 ['  ✗ 形狀樣本:bytes 帶旗標 → 抓到 0 處  (\'run([b"git", b"diff", b"--no-ext-diff"])\', [(1, \'run([b"git", b"diff", b"--no-ext-diff"])\')])']
+紅 不找 bytes 的 diff 1 ['  ✗ 形狀樣本:bytes → 抓到 1 處  (\'run([b"git", b"diff", b"HEAD"])\', [])']
+紅 整個判法回空 68 ['  ✗ 形狀樣本:呼叫參數 → 抓到 1 處  (\'_lens_git(r, "diff", "HEAD")\', [])', '  ✗ 形狀樣本:串列元素 → 抓到 1 處  (\'subprocess.run(["git", "diff", "HEAD"])\', [])']
+
