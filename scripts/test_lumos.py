@@ -146261,7 +146261,7 @@ def t_choice_kill_no_result():
         root, fake = _ck_repo(1, {"alphaCase": {"hang": [1]}, "bravoCase": {"kill": [1]}})
         r = _ck_run(root, fake)
         ev = (_ck_gov(root, kind="choice-kill") or [{}])[0]
-        check("S9 壞法逾時 → no_result、reason 測試掛住、rc 2", ev.get("verdict") == "no_result" and str(ev.get("reason", "")).startswith("測試掛住")
+        check("S9 壞法逾時 → no_result、reason 壞版測試跑超過時限、rc 2", ev.get("verdict") == "no_result" and str(ev.get("reason", "")).startswith("壞版測試跑超過時限")
               and r.returncode == 2, f"rc={r.returncode} {ev}\n{r.stderr[-300:]}")
         _ck_cleanup(root, fake)
         root, fake = _ck_repo(1, {"alphaCase": {"base_red": True}, "bravoCase": {"kill": [1]}})
@@ -146310,6 +146310,135 @@ def t_choice_kill_no_result():
               rc == 2 and ev.get("verdict") == "no_result" and str(ev.get("reason", "")).startswith("缺結果"), f"rc={rc} {ev}")
     finally:
         _ck_cleanup(root, fake)
+
+
+# ── 選擇點變異回報修補(Projects/選擇點變異回報修補_計劃):逾時講秒數、存活分兩句 ──
+_CKT_SLOW_RUNNER = ("import sys, time\nsrc = open('prod.py', encoding='utf-8').read()\n"
+                    "if 'LIMIT = 99' in src:\n    time.sleep(30)\nprint('ok')\n")
+
+
+def _ckt_guard(m, v, recipes, floor="5"):
+    """行程內跑 cmd_guard_kill(臨時配方、帶 on_row)→ (rc, on_row 交出的列, result_out, 標準輸出, 標準錯誤)。"""
+    import contextlib
+    import io
+    rows, out = [], {}
+    o_env = dict(_os_mod.environ)
+    _os_mod.environ["LUMOS_KILL_TIMEOUT_FLOOR"] = floor
+    so, se = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
+            rc = m.cmd_guard_kill(m.Env(v), "Systems/Limit", recipes_override=recipes, result_out=out, on_row=rows.append)
+    finally:
+        _os_mod.environ.clear()
+        _os_mod.environ.update(o_env)
+    return rc, rows, out, so.getvalue(), se.getvalue()
+
+
+def t_guard_kill_timeout_detail_secs():
+    """[選擇點變異回報修補 S3] 壞法那一次逾時:cmd_guard_kill 的結果列帶 timeout_s(逾時上限無條件進位的整數秒)、detail 以「逾時:壞版測試跑超過時限 N 秒」
+    開頭;三處都帶(on_row 交的列、result_out 的列、殺傷力帳本那筆);verdict 照舊 timed_out_weak(弱證據,不算殺掉)。
+    輸入:假測試命令被改的檔含壞法字樣時才睡 30 秒、否則立刻成功(基準約 0.1 秒);LUMOS_KILL_TIMEOUT_FLOOR=5 → 上限 5 秒(基準 1 秒內都是下限)。
+    判準來源:計劃預期值表 S3 列(Issue 壞版測試逾時被報成測試掛住加Gradle輸出)。應抓到的錯:只在某一處白名單加欄 → 另兩處紅;detail 沒接字樣 → 紅。"""
+    m = _load_lumos_inproc()
+    root, v = _mk_kill_env()
+    try:
+        (root / "slow_run.py").write_text(_CKT_SLOW_RUNNER, encoding="utf-8")
+        (root / ".lumos" / "config.json").write_text('{"test": {"run_cmd": "python3 slow_run.py"}}', encoding="utf-8")
+        _kr_commit(root, "runner")
+        ov = [{"invariant": "臨時", "test": "TestLimitFive", "file": "prod.py", "old": "LIMIT = 5", "new": "LIMIT = 99", "note": ""}]
+        _rc, rows, out, _so, se = _ckt_guard(m, v, ov)
+        row = rows[0] if len(rows) == 1 else {}
+        res = (out.get("rows") or [{}])[0]
+        k = (_kill_log_rows_of(v) or [{}])[-1]
+        check("S3 壞法逾時 → verdict 照舊 timed_out_weak(三處)", row.get("verdict") == res.get("verdict") == k.get("verdict") == "timed_out_weak",
+              f"{row}\n{res}\n{k}\n{se[-300:]}")
+        check("S3 on_row 的列帶 timeout_s 5(int)", row.get("timeout_s") == 5 and type(row.get("timeout_s")) is int, str(row))
+        check("S3 result_out 的列帶 timeout_s 5", res.get("timeout_s") == 5, str(res))
+        check("S3 殺傷力帳本那筆帶 timeout_s 5", k.get("timeout_s") == 5, str(k)[:400])
+        check("S3 detail 以「逾時:壞版測試跑超過時限 5 秒」開頭(on_row 與 result_out)",
+              str(row.get("detail", "")).startswith("逾時:壞版測試跑超過時限 5 秒") and str(res.get("detail", "")).startswith("逾時:壞版測試跑超過時限 5 秒"),
+              f"{row.get('detail')!r} {res.get('detail')!r}")
+        ov2 = [dict(ov[0], new="LIMIT = 6")]
+        _rc, rows2, out2, _so, _se = _ckt_guard(m, v, ov2)
+        r2 = rows2[0] if rows2 else {}
+        check("S3 ★對照★ 沒逾時(壞法存活)的列沒有 timeout_s、detail 不帶逾時字樣", r2.get("verdict") == "survived"
+              and "timeout_s" not in r2 and "逾時" not in str(r2.get("detail", "")) and "timeout_s" not in (out2.get("rows") or [{}])[0], str(r2))
+    finally:
+        _ksp_sh.rmtree(root, ignore_errors=True)
+
+
+def t_choice_kill_timeout_reason_secs():
+    """[選擇點變異回報修補 S4] choice-kill 的壞法逾時:那一行印「跑不出結果:壞版測試跑超過時限:上限 N 秒」、接「輸出摘錄:」,沒有輸出印「(沒有輸出)」,
+    整行「壞版測試跑超過時限」只出現一次(摘錄不退回 detail);帳上 reason 以「壞版測試跑超過時限:上限 N 秒」開頭、冒號前段等於 _CHOICE_TIMEOUT_WHY;
+    verdict 照舊 no_result、rc 2(逾時是弱證據);結果列沒有 timeout_s 時印不帶秒數的字樣。非 Gradle 平台不印 Android 那行提示。
+    判準來源:計劃預期值表 S4 兩列、S5 非 Gradle 那列。應抓到的錯:秒數放進冒號前段 → 統計鍵拆開而紅;摘錄空時退回 detail → 字樣出現兩次而紅。"""
+    m = _load_lumos_inproc()
+    root = fake = None
+    try:
+        root, fake = _ck_repo(1, {"alphaCase": {"hang": [1]}, "bravoCase": {}})
+        r = _ck_run(root, fake, floor="5")
+        ev = (_ck_gov(root, kind="choice-kill") or [{}])[0]
+        line = next((ln for ln in r.stdout.splitlines() if "跑不出結果" in ln and _ck_loc(1) in ln), "")
+        check("S4 那一行印「跑不出結果:壞版測試跑超過時限:上限 5 秒」、摘錄前有「輸出摘錄:」、沒有輸出印「(沒有輸出)」",
+              "跑不出結果:壞版測試跑超過時限:上限 5 秒" in line and "輸出摘錄:(沒有輸出)" in line, f"{line!r}\n{r.stdout[-600:]}\n{r.stderr[-300:]}")
+        check("S4 整行「壞版測試跑超過時限」只出現一次", line.count("壞版測試跑超過時限") == 1, repr(line))
+        reason = str(ev.get("reason", ""))
+        check("S4 帳上 verdict no_result、reason 以「壞版測試跑超過時限:上限 5 秒」開頭、冒號前段等於 _CHOICE_TIMEOUT_WHY、rc 2",
+              ev.get("verdict") == "no_result" and reason.startswith("壞版測試跑超過時限:上限 5 秒") and reason.split(":")[0] == m._CHOICE_TIMEOUT_WHY
+              == "壞版測試跑超過時限" and r.returncode == 2, f"rc={r.returncode} {ev}")
+        check("S5 非 Gradle 平台(python 假 runner)逾時 → 不印 Android 那行提示", "如果是 Android" not in r.stdout, r.stdout[-600:])
+    finally:
+        _ck_cleanup(root, fake)
+    a, b = ("app", "alphaCase"), ("app", "bravoCase")
+    base = {"verdict": "timed_out_weak", "weak": False, "compile_error": False, "weak_why": [], "detail": "逾時:壞版測試跑超過時限 5 秒", "fail_excerpt": ""}
+    got = m._choice_kill_judge([a, b], {a: dict(base), b: {"verdict": "skipped"}})
+    check("S4 判定:逾時那一列 → no_result、原因 _CHOICE_TIMEOUT_WHY、摘錄只用 fail_excerpt(空的不退回 detail)、交回逾時那一列",
+          got[0] == "no_result" and got[2] == m._CHOICE_TIMEOUT_WHY and got[3] == "" and got[5] is not None and got[5].get("detail") == base["detail"], str(got))
+    check("S4 列沒有 timeout_s → 不帶秒數「壞版測試跑超過時限:輸出摘錄:(沒有輸出)」",
+          m._choice_kill_reason(got[2], got[3], got[5]) == "壞版測試跑超過時限:輸出摘錄:(沒有輸出)", m._choice_kill_reason(got[2], got[3], got[5]))
+    check("S4 列有 timeout_s 7、摘錄 e: boom → 「壞版測試跑超過時限:上限 7 秒:輸出摘錄:e: boom」",
+          m._choice_kill_reason(got[2], "e: boom", dict(base, timeout_s=7)) == "壞版測試跑超過時限:上限 7 秒:輸出摘錄:e: boom", "")
+    check("S4 ★對照★ 不是逾時的原因照舊「原因:摘錄」", m._choice_kill_reason("壞法編不過", "e: x", None) == "壞法編不過:e: x"
+          and m._choice_kill_reason("缺結果", "", None) == "缺結果", m._choice_kill_reason("壞法編不過", "e: x", None))
+
+
+def t_choice_kill_timeout_gradle_hint():
+    """[選擇點變異回報修補 S5] 逾時那一列的平台 run_cmd 是 Gradle(`./gradlew test`、`cd app && ./gradlew test`,拆段後至少一段是 Gradle)→ choice-kill 多印一行
+    以「如果是 Android」開頭、提到 IdlingPolicies 與 LUMOS_KILL_TIMEOUT_FLOOR 的提示;run_cmd 是 `python3 -m pytest` 不印(端到端的非 Gradle 那半在
+    t_choice_kill_timeout_reason_secs);guard-kill 的結果列沒有 gradle 欄(是不是 Gradle 只有 choice-kill 自己判)。
+    判準來源:計劃預期值表 S5 兩列(Android 官方 ComposeNotIdleException 與 IdlingPolicies 說明)。應抓到的錯:只認開頭是 gradlew → cd 那案紅;
+    一律印 → pytest 那案紅;把 gradle 放進共用層的列 → 沒有 gradle 欄那條紅。"""
+    m = _load_lumos_inproc()
+    for cmd, want in (("./gradlew test", True), ("cd app && ./gradlew test", True), ("python3 -m pytest", False)):
+        plats = {"app": {"run_cmd": cmd}}
+        check(f"S5 run_cmd `{cmd}` → {'是' if want else '不是'} Gradle", m._choice_timeout_gradle(plats, "app") is want, cmd)
+    check("S5 平台不在設定裡 → 不是 Gradle(不丟例外)", m._choice_timeout_gradle({}, "nope") is False, "")
+    roots = []
+    try:
+        root, fake = _ckm_repo(1, {"alphaCase": {"hang": [1]}})
+        roots += [root, fake]
+        r = _ck_run(root, fake, "--no-merge", "--no-cov", "--no-compile-check", floor="5")
+        lines = r.stdout.splitlines()
+        i = next((j for j, ln in enumerate(lines) if "壞版測試跑超過時限" in ln), None)
+        hint = lines[i + 1].strip() if i is not None and i + 1 < len(lines) else ""
+        check("S5 Gradle 平台逾時 → 下一行以「如果是 Android」開頭、含 IdlingPolicies 與 LUMOS_KILL_TIMEOUT_FLOOR",
+              hint.startswith("如果是 Android") and "IdlingPolicies" in hint and "LUMOS_KILL_TIMEOUT_FLOOR" in hint, f"{r.stdout[-800:]}\n{r.stderr[-400:]}")
+    finally:
+        _ck_cleanup(*roots)
+    root, v = _mk_kill_env()
+    try:
+        gw = root / "gradlew"
+        gw.write_text(f"#!{sys.executable}\n" + _CKT_SLOW_RUNNER, encoding="utf-8")
+        gw.chmod(0o755)
+        (root / ".lumos" / "config.json").write_text('{"test": {"run_cmd": "./gradlew test"}}', encoding="utf-8")
+        _kr_commit(root, "gradlew")
+        ov = [{"invariant": "臨時", "test": "TestLimitFive", "file": "prod.py", "old": "LIMIT = 5", "new": "LIMIT = 99", "note": ""}]
+        _rc, rows, out, _so, se = _ckt_guard(m, v, ov)
+        row, res = (rows or [{}])[0], (out.get("rows") or [{}])[0]
+        check("S5 guard-kill 跑 Gradle run_cmd 逾時 → on_row 與 result_out 的列都沒有 gradle 欄", row.get("verdict") == "timed_out_weak"
+              and not any("gradle" in str(k).lower() for k in list(row) + list(res)), f"{row}\n{res}\n{se[-300:]}")
+    finally:
+        _ksp_sh.rmtree(root, ignore_errors=True)
 
 
 def t_choice_kill_rejects():
@@ -149688,8 +149817,8 @@ def t_choice_kill_merge_failed_first():
             check(f"S1 案 {i}:判定 {verdicts[i]}、不是 survived", (e.get("verdict"), e.get("killing_test")) == verdicts[i], str(e))
             if single.get(i):
                 check(f"S1 案 {i}:--no-merge 判定 {single[i]}", (e2.get("verdict"), e2.get("killing_test")) == single[i], str(e2))
-        check("S1 案 4:--no-merge 跑不出結果的原因是測試掛住、合併版不是", str(evs2.get(_ck_fp(4, 5), {}).get("reason", "")).startswith("測試掛住"))
-        check("S1 案 5:合併版跑不出結果的原因是測試掛住", str(evs.get(_ck_fp(5, 5), {}).get("reason", "")).startswith("測試掛住"))
+        check("S1 案 4:--no-merge 跑不出結果的原因是壞版測試跑超過時限、合併版不是", str(evs2.get(_ck_fp(4, 5), {}).get("reason", "")).startswith("壞版測試跑超過時限"))
+        check("S1 案 5:合併版跑不出結果的原因是壞版測試跑超過時限", str(evs.get(_ck_fp(5, 5), {}).get("reason", "")).startswith("壞版測試跑超過時限"))
         # S2:壞法 1 的名單是 c(之後三個壞法都要照原順序;名單沒清就會沿用 c 先跑)
         beh = {c: {"kill": [1, 2, 3, 4]}, "__merge__": {"2": "compile", "3": "hang"}, "__mfail__": {"4": ["zuluCase"]}}
         got, rts = _ckm_pair(4, beh, tmp=tmp, tag="s2")
