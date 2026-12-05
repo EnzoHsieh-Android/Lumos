@@ -146441,6 +146441,43 @@ def t_choice_kill_timeout_gradle_hint():
         _ksp_sh.rmtree(root, ignore_errors=True)
 
 
+def t_choice_kill_survived_ran_n_tests():
+    """[選擇點變異回報修補 S6] 一個壞法跑了 3 支守的測試(alpha 基準不綠拿掉)、bravo 與 charlie 都綠 → choice-kill 印「存活:跑了 2 支守的測試都沒抓到這個壞法」,
+    整個輸出不含「沒有測試守著」;依覆蓋判的存活(cov_judge)照舊印「沒有條款綁的測試經過這一行」。帳上 verdict 照舊 survived。
+    判準來源:計劃預期值表 S6 列(PIT SURVIVED 與 NO_COVERAGE 分開)。應抓到的錯:N 用 p["order"] 全數(沒扣基準不綠)→ 印 3 而紅;照舊固定字串 → 紅。"""
+    clauses = "".join(f"- [S{i}] 當使用者給第 {i} 種輸入,系統 應 顯示第 {i} 種結果 [test:{t}]\n" for i, t in enumerate(("alphaCase", "bravoCase", "charlieCase"), 1))
+    extra = {"app/src/test/java/x/MoreTest.kt": "package x\n\nimport org.junit.Test\n\nclass MoreTest {\n    @Test fun charlieCase() {}\n}\n"}
+    root = fake = None
+    try:
+        root, fake = _ck_repo(1, {"alphaCase": {"base_red": True}, "bravoCase": {}, "charlieCase": {}}, clauses=clauses, extra=extra)
+        r = _ck_run(root, fake)
+        ev = (_ck_gov(root, kind="choice-kill") or [{}])[0]
+        check("S6 前置:帳上 survived、基準不綠拿掉 alphaCase", ev.get("verdict") == "survived" and ev.get("aborted") == ["alphaCase"], f"{ev}\n{r.stderr[-300:]}")
+        check("S6 印「存活:跑了 2 支守的測試都沒抓到這個壞法」、不含「沒有測試守著」",
+              "存活:跑了 2 支守的測試都沒抓到這個壞法" in r.stdout and "沒有測試守著" not in r.stdout, r.stdout[-800:])
+    finally:
+        _ck_cleanup(root, fake)
+    # 依覆蓋判的存活:cov_judge 直接叫(不跑壞法),那句字面照舊
+    import contextlib
+    import io
+    import types
+    m = _load_lumos_inproc()
+    buf = io.StringIO()
+    ident = {"file": _CHOICE_MAIN, "fp": "f" * 16, "row": "C-7", "new_sha": "n" * 16}
+    me = types.SimpleNamespace(cov_sha_of=None, cov_n={"skipped": 0}, judged={}, attempts={}, stats={"survived": 0}, guard={"live": []}, tests_sha="T",
+                               run_id="r" * 12, rr=None, head="h", out=buf, hints=None, wrote_fail=0)
+    p = {"x": {"file": _CHOICE_MAIN, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident, "category": "ROR"}}}
+    saved = m._choice_record
+    m._choice_record = lambda *a, **k: True
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            m._ChoiceKillRun.cov_judge(me, _ck_loc(1), p)
+    finally:
+        m._choice_record = saved
+    check("S6 ★對照★ 依覆蓋判的存活照舊印「沒有條款綁的測試經過這一行」", "存活:沒有條款綁的測試經過這一行" in buf.getvalue()
+          and "跑了" not in buf.getvalue(), buf.getvalue())
+
+
 def t_choice_kill_rejects():
     """[改動選擇點 S10] 工作目錄不乾淨、範圍沒碰到進行中計劃、計劃沒有可守的測試、或 run_cmd 沒有 {method} → choice-kill rc 2 不跑(沒有執行紀錄、
     治理帳沒有判定)。判準來源:計劃預期值表 S10 三列與〈範圍〉2 跑之前的檢查。翻紅釘:拿掉任一檢查 → 那一條的「沒跑」紅。"""
