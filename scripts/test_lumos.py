@@ -83773,6 +83773,71 @@ def t_sync_nudge_blocks_every_listed_unsafe_git_config():
     print("  ✓ t_sync_nudge_blocks_every_listed_unsafe_git_config")
 
 
+_CDIFF_GETTERS = {"get", "pop", "setdefault"}
+_CDIFF_SEQ_ENDS = ("--", "--end-of-options")
+
+
+def _content_diff_unguarded(src):
+    """回 [(行號, 該行摘要)]:原始碼裡可能是 git diff 呼叫、卻沒有有效關掉外部驅動器的 "diff"(含 b"diff")。
+    預設每一處都算(寧可多報),只排除確定不是組指令的位置:字典的鍵、下標、get/pop/setdefault 的第一個參數、
+    比較式的一邊(含 in 右邊那份清單,清單再包幾層都算)。一般呼叫的位置參數(add_parser、startswith、print)照樣算。
+    範圍:往外找,先碰到清單、元組或集合就只看那一份(同一個呼叫裡別份清單的旗標不替它背書);先碰到呼叫就看那次呼叫的
+    位置參數(關鍵字參數的值不算);一路到敘述邊界都只有別種節點(例如 sub = "diff"、return "diff"、match 的 case)一律算沒防護。
+    範圍裡照原始碼順序要有一個完整等於 --no-ext-diff 的字串,排在這個 diff 之後(git 把子命令前的選項當全域選項、拒收)、
+    在第一個 "--" 或 "--end-of-options" 之前(git 在 --end-of-options 之後拒收選項),後面沒有 --ext-diff 蓋掉它;
+    而且直接寫在 diff 所在那份清單或那次呼叫的位置參數上(包在條件式、展開、運算裡的不算,不一定會送出去)。沒有「只取檔名就豁免」:那條豁免靠列舉危險旗標,
+    兩輪審查各被 -p、--unified=、--binary、-pw 這類組合繞過(實測都會跑外部驅動器),改成一律要帶。"""
+    import ast as _ast
+    tree = _ast.parse(src)
+    lines = src.split("\n")
+    parents = {}
+    for n in _ast.walk(tree):
+        for c in _ast.iter_child_nodes(n):
+            parents[c] = n
+
+    def not_command(n, p):
+        if isinstance(p, _ast.Dict):
+            return any(k is n for k in p.keys)
+        if isinstance(p, _ast.Subscript):
+            return p.slice is n
+        a = p
+        while isinstance(a, (_ast.List, _ast.Tuple, _ast.Set)):
+            a = parents.get(a)
+        if isinstance(a, _ast.Compare):
+            return True
+        if isinstance(p, _ast.Call) and p.args and p.args[0] is n and isinstance(p.func, _ast.Attribute):
+            return p.func.attr in _CDIFF_GETTERS
+        return False
+
+    def guarded(owner, n):
+        scope = list(owner.args) if isinstance(owner, _ast.Call) else [owner]
+        cs = sorted((c for e in scope for c in _ast.walk(e) if isinstance(c, _ast.Constant) and isinstance(c.value, (str, bytes))),
+                    key=lambda c: (c.lineno, c.col_offset))
+        vs = [c.value.decode("utf-8", "replace") if isinstance(c.value, bytes) else c.value for c in cs]
+        k = next((i for i, c in enumerate(cs) if c is n), None)
+        if k is None:                  # diff 不在範圍裡(在關鍵字參數的值、或是方法的接收者)
+            return False
+        # 防護旗標只認直接寫在 diff 所在那份清單或那次呼叫的位置參數上的;包在條件式、展開、運算裡的不一定會送出去
+        g = next((i for i in range(k + 1, len(cs)) if vs[i] == "--no-ext-diff" and parents.get(cs[i]) is owner), None)
+        if g is None:
+            return False
+        return not any(e in vs[:g] for e in _CDIFF_SEQ_ENDS) and "--ext-diff" not in vs[g:]
+
+    out = []
+    for n in _ast.walk(tree):
+        if not (isinstance(n, _ast.Constant) and n.value in ("diff", b"diff")):
+            continue
+        p = parents.get(n)
+        if not_command(n, p):
+            continue
+        a = p
+        while not isinstance(a, (_ast.stmt, _ast.List, _ast.Tuple, _ast.Set, _ast.Call)):
+            a = parents[a]
+        if isinstance(a, _ast.stmt) or not guarded(a, n):
+            out.append((n.lineno, lines[n.lineno - 1].strip()[:90]))
+    return out
+
+
 def t_lumos_content_diffs_all_disable_external_drivers():
     """[代碼審 r3 資安終審] 每一處「取差異內容」的版本控制呼叫都要關掉外部驅動器。
 
@@ -83784,29 +83849,113 @@ def t_lumos_content_diffs_all_disable_external_drivers():
 
     正解是關掉整類機制:那兩個旗標不管設定裡寫什麼名字都生效(實測驗過)。
 
-    ★範圍靠實測畫的★:只取檔名/統計/狀態的呼叫不觸發(實測),所以不強制它們帶旗標;
-    取內容的才要。這支測試釘的是★性質★不是行號——新增一處取內容卻沒帶旗標的,它會自己翻紅。
+    ★範圍(2026-12-05 改,議題 Issues/防護掃描把字典鍵diff當成git取差異呼叫)★:每一處 git diff 都要帶,
+    只取檔名/統計的也不例外。原本靠實測豁免只取檔名的呼叫,但豁免是「列舉危險旗標」的形狀,審查席連兩輪
+    用 --stat -p、--unified=3、--binary、-pw 這類組合繞過(實測都會跑外部驅動器);旗標對只取檔名的呼叫沒有副作用,
+    所以拿掉豁免。旗標要是完整的一個參數、直接寫在同一份清單或呼叫的位置參數、排在 diff 之後、
+    在 "--" 與 "--end-of-options" 之前、後面沒有 --ext-diff。
 
-    翻紅釘:任一處取內容的呼叫拿掉旗標 → 這條翻紅。"""
-    import re as _re
+    判法看語法結構:原本逐行找帶引號的 diff 字樣,把字典鍵、選項名當成呼叫,撞了四次都靠改鍵名繞。
+    現在每個 "diff" 預設都算,只排除字典鍵、下標、get/pop/setdefault 的參數、比較式(含 in 右邊的清單;細節見 _content_diff_unguarded)。
+
+    翻紅釘:真實程式拿掉頭、中、尾各一處旗標 → 這條翻紅;另有形狀樣本逐種釘住判法。
+    """
     src = Path(GRAPHCTL).read_text(encoding="utf-8")
-    lines = src.split("\n")
-    safe_shape = ("--name-only", "--numstat", "--name-status", "--shortstat", "--stat")
-    guard = "--no-ext-diff"
-    bad = []
-    for i, l in enumerate(lines):
-        if '"diff"' not in l and "diff --" not in l:
-            continue
-        ctx = " ".join(lines[i:i + 3])
-        if not _re.search(r'["\']diff["\']', ctx):
-            continue
-        if any(s in ctx for s in safe_shape):      # 只取檔名/統計,實測不觸發
-            continue
-        if guard in ctx:
-            continue
-        bad.append((i + 1, l.strip()[:90]))
-    check("★前置★ 這支檔裡真的找得到取差異內容的呼叫(找不到=判準寫壞了,下一條會假綠)",
-          any(guard in l for l in lines), "整份都沒有 %s,判準可能沒套上" % guard)
+    bad = _content_diff_unguarded(src)
+    shapes = [
+        ('_lens_git(r, "diff", "HEAD")', 1, "呼叫參數"),
+        ('subprocess.run(["git", "diff", "HEAD"])', 1, "串列元素"),
+        ('reads = [("diff", "-U0", base)]', 1, "元組元素"),
+        ('sub = "diff"\n_git(r, sub, "HEAD")', 1, "指定給一般變數"),
+        ('run_git(r, sub="diff")', 1, "關鍵字參數值"),
+        ('for c in (["git", "diff", "HEAD"],):\n    x = "--no-ext-diff"', 1, "for 標頭沒旗標、旗標只在本體"),
+        ('for c in (["git", "diff", "--staged"], ["git", "diff", "--no-ext-diff", "HEAD"]):\n    pass', 1, "同一個標頭兩份清單只有一份帶旗標"),
+        ('cmd.append("diff")', 1, "append 進參數清單"),
+        ('subprocess.run(["git", "diff", "--no-ext-diff", "HEAD"])', 0, "帶防護旗標"),
+        ('_lens_git(r, "diff",\n          "--no-ext-diff", base)', 0, "跨行帶旗標"),
+        ('_lens_git(r, "diff",\n          "--name-only", base)', 1, "只取檔名也要帶"),
+        ('for c in (["git", "diff", "--no-ext-diff"],):\n    pass', 0, "for 標頭帶旗標"),
+        ('x = {"diff": rng}', 0, "字典鍵"),
+        ('y = opts["diff"]', 0, "下標"),
+        ('z = opts.get("diff")', 0, "取值方法"),
+        ('w = opts.pop("diff", None)', 0, "pop 取值"),
+        ('f(diff=rng)', 0, "關鍵字參數名"),
+        ('_git(r, "diff" if x else "show", "HEAD")', 1, "三元運算式"),
+        ('def f():\n    return "diff"', 1, "return"),
+        ('def g(sub="diff"):\n    return _git(r, sub)', 1, "預設參數"),
+        ('g = lambda sub="diff": _git(r, sub)', 1, "lambda 預設參數"),
+        ('run(["git", f"diff", "HEAD"])', 1, "f-string"),
+        ('a[1] = "diff"', 1, "下標賦值的值"),
+        ('if (s := "diff"):\n    _git(r, s)', 1, "海象運算子"),
+        ('x = *"diff",', 1, "星號展開"),
+        ('c = {"mode": "diff"}', 1, "字典的值"),
+        ('run([b"git", b"diff", b"HEAD"])', 1, "bytes"),
+        ('run([b"git", b"diff", b"--no-ext-diff"])', 0, "bytes 帶旗標"),
+        ('_git(r, "diff".strip())', 1, "字串方法的接收者"),
+        ('run_git.count("diff")', 1, "名字像取值的非取值方法"),
+        ('match v:\n    case "diff":\n        pass', 1, "match 的 case"),
+        ('v = opts.get(k, "diff")', 1, "取值方法的第二個參數"),
+        ('for s in ("diff" if a else "show",):\n    x = "--no-ext-diff"', 1, "for 標頭的三元式、旗標只在本體"),
+        ('if (s := "diff"):\n    y = "--no-ext-diff"', 1, "if 標頭、旗標只在本體"),
+        ('def g(sub="diff"):\n    return "--no-ext-diff"', 1, "def 預設參數、旗標只在本體"),
+        ('run(["git", "diff", "HEAD"], note="--no-ext-diff")', 1, "旗標只在關鍵字參數的值"),
+        ('run(["git", "diff", "--stat", "-p", "HEAD"])', 1, "--stat 疊 -p"),
+        ('run(["git", "diff", "--numstat", "--patch"])', 1, "--numstat 疊 --patch"),
+        ('run(["git", "diff", "--shortstat", "-U3"])', 1, "--shortstat 疊 -U"),
+        ('run(["git", "diff", "--stat", "HEAD"])', 1, "--stat 單獨也要帶"),
+        ('run(["git", "diff", "--stat", "-pw"])', 1, "合併短旗標"),
+        ('run(["git", "diff", "--stat", "--unified=3"])', 1, "--unified="),
+        ('run(["git", "diff", "--no-ext-diff", "--ext-diff", "-p"])', 1, "後面的 --ext-diff 蓋掉防護"),
+        ('run(["git", "diff", "HEAD", "--", "--no-ext-diff"])', 1, "旗標在 -- 之後是路徑"),
+        ('run(["git", "diff", "--no-ext-diff-x"])', 1, "像旗標的別的字串"),
+        ('run(["git", "diff", "--no-ext-diff", "--", "a"])', 0, "旗標在 -- 之前"),
+        ('run(["git", "diff", "--stat"] + extra)', 1, "清單相加"),
+        ('_git(r, "diff", "--stat", *opts)', 1, "星號展開參數"),
+        ('if "diff" in opts:\n    pass', 0, "成員測試"),
+        ('if sub == "diff":\n    pass', 0, "比較"),
+        ('w = opts.setdefault("diff", 1)', 0, "setdefault 取值"),
+        ('x = {"diff", "show"}', 1, "集合元素"),
+        ('with ctx("diff"):\n    y = "--no-ext-diff"', 1, "with 標頭、旗標只在本體"),
+        ('with (s := "diff"):\n    y = "--no-ext-diff"', 1, "with 標頭不在呼叫裡、旗標只在本體"),
+        ('while run(["git", "diff"]):\n    y = "--no-ext-diff"', 1, "while 標頭、旗標只在本體"),
+        ('while (s := "diff"):\n    y = "--no-ext-diff"', 1, "while 標頭不在呼叫裡、旗標只在本體"),
+        ('async def h():\n    async for c in ("diff",):\n        y = "--no-ext-diff"', 1, "async for 標頭、旗標只在本體"),
+        ('async def h():\n    async with ctx(s := "diff"):\n        y = "--no-ext-diff"', 1, "async with 標頭、旗標只在本體"),
+        ('match (s := "diff"):\n    case _:\n        y = "--no-ext-diff"', 1, "match 主體、旗標只在 case 本體"),
+        ('async def h(sub="diff"):\n    return "--no-ext-diff"', 1, "async def 預設參數、旗標只在本體"),
+        ('class C(base := "diff"):\n    y = "--no-ext-diff"', 1, "class 標頭、旗標只在本體"),
+        ('try:\n    s = "diff"\nexcept E:\n    y = "--no-ext-diff"', 1, "try 本體的指定、旗標在 except"),
+        ('x = ("git", "diff"), ("--no-ext-diff",)', 1, "旗標在同一敘述的另一份元組"),
+        ('x = {"git", "diff"}, {"--no-ext-diff"}', 1, "旗標在同一敘述的另一份集合"),
+        ('if sub in ("diff", "show"):\n    pass', 0, "成員測試右邊的清單"),
+        ('if cmd not in [["git", "diff"]]:\n    pass', 0, "成員測試右邊的巢狀清單"),
+        ('p.add_parser("diff")', 1, "一般呼叫的位置參數照樣算(刻意多報)"),
+        ('run(["git", "diff", "--end-of-options", "--no-ext-diff"])', 1, "旗標在 --end-of-options 之後"),
+        ('run(["git", "diff", "--no-ext-diff", "--end-of-options", "HEAD"])', 0, "旗標在 --end-of-options 之前"),
+        ('run(["git", "diff", g("--"), "--no-ext-diff"])', 1, "巢狀呼叫裡的 -- 在旗標前(照原始碼順序)"),
+        ('run(["git", "diff", g("--ext-diff"), "--no-ext-diff"])', 0, "巢狀呼叫裡的 --ext-diff 在旗標前(照原始碼順序)"),
+        ('runall(["git", "diff", "HEAD"], ["git", "diff", "--no-ext-diff"])', 1, "同一呼叫兩份清單只有一份帶旗標"),
+        ('run(["git", "diff"], "--no-ext-diff")', 1, "旗標在清單外的另一個位置參數"),
+        ('f("--no-ext-diff", sub="diff")', 1, "diff 在關鍵字參數的值、旗標在位置參數"),
+        ('f("--no-ext-diff", "diff".strip())', 1, "diff 是方法的接收者、旗標在外層位置參數"),
+        ('x = f(_git(r, "diff", "HEAD"), "--no-ext-diff")', 1, "旗標在外層呼叫、diff 在內層呼叫"),
+        ('a = _git(r, "diff", "HEAD") or _git(r, "diff", "--no-ext-diff")', 1, "同一敘述兩次呼叫只有一次帶旗標"),
+        ('run(["git", "--no-ext-diff", "diff", "HEAD"])', 1, "旗標在 diff 之前(git 當成全域選項拒收)"),
+        ('run(["git", "diff", "--no-ext-diff" if s else "-p"])', 1, "旗標只在條件式的一邊"),
+        ('run(["git", "diff", *(["--no-ext-diff"] if s else [])])', 1, "旗標在條件展開裡"),
+        ('\n\nrun(["git", "diff", "HEAD"])', 1, "行號樣本(第 3 行)"),
+    ]
+    for code, want, label in shapes:
+        got = _content_diff_unguarded(code)
+        check(f"形狀樣本:{label} → 抓到 {want} 處", len(got) == want, (code, got))
+    check("行號指到 diff 所在那一行", [ln for ln, _ in _content_diff_unguarded('\n\nrun(["git", "diff", "HEAD"])')] == [3])
+    pat = '"diff", "--no-ext-diff", '
+    ks = [i for i in range(len(src)) if src.startswith(pat, i)] if pat in src else []
+    check("★前置★ 這支檔裡真的找得到取差異內容的呼叫(找不到=判準寫壞了,下一條會假綠)", len(ks) >= 3, f"帶旗標的 diff 呼叫不到 3 處:{len(ks)}")
+    for k in (ks[:1] + ks[len(ks) // 2:len(ks) // 2 + 1] + ks[-1:]) if ks else []:
+        mutated = src[:k] + '"diff", ' + src[k + len(pat):]
+        check(f"★翻紅釘★ 真實程式拿掉一處防護旗標(第 {src.count(chr(10), 0, k) + 1} 行),判法要抓到恰好多一處",
+              len(_content_diff_unguarded(mutated)) == len(bad) + 1, (len(bad), src[max(0, k - 80):k + 40]))
     check("★每一處取差異內容的呼叫都要帶防護旗標★(列舉設定擋不住自訂名字的驅動器)",
           not bad, "沒帶旗標的:%s" % bad)
     print("  ✓ t_lumos_content_diffs_all_disable_external_drivers")
