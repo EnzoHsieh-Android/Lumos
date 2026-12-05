@@ -1,0 +1,244 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 9a42d750a..cbb31dbd4 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -127770,20 +127770,22 @@ def t_spec_gate_record_keeps_platform():
+     _mp_ran(d2)
+     esc = d2 / "docs" / ".escape-log.jsonl"
+     r = _mp_push(d2, kg2)
+     ran = _mp_ran(d2)
+     # 代碼審 r3 人裁換形狀:身分格式換了(多平台改回單平台)不猜是哪一支——照擋、講明設定改了、不跑、不記逃逸
+     check("S3 改回單平台:jvm:fee_jvm 照擋、講明是設定改了、一支都不跑、不記逃逸",
+           r.returncode == 1 and ran == [] and not esc.exists() and "多平台" in r.stdout, (r.returncode, ran, esc.exists(), r.stdout[-500:]))
+     # 代碼審 r4 單審席 F1:實作已綠時單純重跑規格閘不會寫新留痕,訊息要講實際可行的兩條路
+     check("S3 改回單平台的擋下訊息講實作已綠時的補法(換回空殼補跑)與改走設計審",
+           "空殼" in r.stdout and "plan_risk: high" in r.stdout, r.stdout[-700:])
++    # 規格閘四個卡點修補_計劃 範圍 4:推送前那份空殼補法跟規格閘本地那份同一句(空殼回值要避開預期值)
++    check("S3 改回單平台的擋下訊息講空殼的回傳值要避開每一條的預期值", "空殼的回傳值要避開每一條的預期值" in r.stdout, r.stdout[-700:])
+     # 代碼審 r4 單審席 F5:已完成的計劃降成提醒、不擋、不跑
+     p2 = kg2 / "Projects" / "甲_計劃.md"
+     p2.write_text(p2.read_text(encoding="utf-8").replace("status: doing", "status: done"), encoding="utf-8")
+     _sg_commit(d2, "done")
+     done_at = _mp_head(d2)
+     (d2 / "README.md").write_text("x\n", encoding="utf-8")
+     p2.write_text(p2.read_text(encoding="utf-8") + "\n補一句說明。\n", encoding="utf-8")
+     _sg_commit(d2, "touch plan after done")
+     _mp_ran(d2)
+     r = _mp_push(d2, kg2, base=done_at)
+@@ -162571,12 +162573,216 @@ def t_honest_unseen_needs_declaration():
+         got = m._unseen_files(root, f"{h1}~2..{h1}", m._KT_SIT_EXTS, "adds", None)
+         paths = [f[0] for f in (got or {}).get("files") or []]
+         check("S5 原封不動的工具副本(工具自己更新、指紋對得上)不算沒看,專案自己的 .cs 照算", paths == ["Svc/Foo.cs"], got)
+         h2 = commit({vend: "class Helper { int Y; }\n"})
+         got = m._unseen_files(root, f"{h2}~1..{h2}", m._KT_SIT_EXTS, "adds", None)
+         check("S5 手改過的工具檔(指紋對不上)照算沒看", [f[0] for f in (got or {}).get("files") or []] == [vend], got)
+     finally:
+         m._VENDORED_ALL = saved_all
+ 
+ 
++# ── 規格閘四個卡點修補_計劃 範圍 1:先寫規格時建不了管將新增檔的系統節點(只改訊息) ──
++# 判準來源:計劃〈做法〉範圍 1 寫死的整句(逐字抄在這裡,不從程式讀,免得程式改了字測試跟著改)與預期值表 S1 到 S3 列。
++_SGFIX_SPEC_FIRST = "檔還沒寫出來(先寫規格)時,先別登記這支檔,檔寫出來後再 lumos append <節點> about_code <檔>"
++_SGFIX_EMPTY_HINT = "先寫規格、檔還沒寫出來的話,這樣建就對了;檔寫出來後照上一行補"
++_SGFIX_RESP = "負責這一塊的程式規則,不管畫面長怎樣"
++
++
++def _sgfix_case_insensitive(root):
++    """這個檔案系統大小寫分不分(src/a.py 已存在時看 SRC/A.PY 找不找得到)。"""
++    return (root / "SRC" / "A.PY").exists()
++
++
++def t_sgfix_new_code_missing_teaches_order():
++    """[S1] new system --code <不存在的檔> → rc 2、不建檔,擋下訊息含整句與重下指令(只拿掉找不到的 --code,存在的與 --responsibility 照留);
++    理由是目錄、在圖譜資料夾裡、大小寫不符時不印這句;事故節點(new issue)不接這句。
++    重下指令要照貼就跑得起來(存在的 --code 與 --responsibility 都帶到;值開頭是 - 也不被當成旗標;--plan/--systems 只收 verification,system 帶不進來);
++    找不到混其他理由時兩種都講;說明與重下指令印在 stderr(預期值表 S1 列)。
++    應抓到的錯:分支判法用錯(所有理由都印、或都不印)、重下指令把存在的 --code 也拿掉或沒拿掉找不到的那個、漏帶旗標、照貼跑不起來。"""
++    print("t_sgfix_new_code_missing_teaches_order")
++    import shlex as _shl
++    v = _nl_vault("on")
++    root = v.parent
++    (root / "src").mkdir()
++    (root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
++    r = run(v, "new", "system", "X", "--code", "app/src/Fee.kt")
++    err = r.stdout + r.stderr
++    check("① 不存在的檔 → rc 2、沒建 Systems/X.md", r.returncode == 2 and not (v / "Systems" / "X.md").exists(), err[-600:])
++    check("② 擋下訊息含先規格後登記的整句,而且印在 stderr", _SGFIX_SPEC_FIRST in r.stderr, err[-600:])
++    redo = [ln.strip() for ln in r.stderr.splitlines() if ln.strip().startswith("lumos new system X")]
++    check("③ 印重下指令(stderr):lumos new system X、不帶找不到的那支,沒給 --responsibility 就不帶", redo and "Fee.kt" not in redo[0] and "--code" not in redo[0]
++          and "--responsibility" not in redo[0], err[-600:])
++    r = run(v, "new", "system", "X", "--code", "app/src/Fee.kt", "--code", "app/src/Bar.kt")
++    err = r.stdout + r.stderr
++    redo = [ln.strip() for ln in err.splitlines() if ln.strip().startswith("lumos new system X")]
++    check("③b 兩支都找不到 → 兩支的理由都印、重下指令兩支都拿掉(一次講完)",
++          r.returncode == 2 and "Fee.kt" in err and "Bar.kt" in err and redo and "--code" not in redo[0], err[-600:])
++    r = run(v, "new", "system", "X", "--code", "src/a.py", "--code", "app/src/Fee.kt", "--responsibility", _SGFIX_RESP)
++    err = r.stdout + r.stderr
++    redo = [ln.strip() for ln in err.splitlines() if ln.strip().startswith("lumos new system X")]
++    check("④ 一存在一不存在 → rc 2、沒建檔", r.returncode == 2 and not (v / "Systems" / "X.md").exists(), err[-600:])
++    toks = _shl.split(redo[0]) if redo else []
++    check("⑤ 重下指令拿掉找不到的、留下存在的那支", toks[:4] == ["lumos", "new", "system", "X"] and "app/src/Fee.kt" not in " ".join(toks)
++          and any(t.endswith("src/a.py") for t in toks), repr(toks))
++    r2 = run(v, *toks[1:]) if toks else None
++    xt = (v / "Systems" / "X.md").read_text(encoding="utf-8") if (v / "Systems" / "X.md").exists() else ""
++    check("⑤b 照貼重下指令 → rc 0、建成,about_code 有 src/a.py、responsibility 照留",
++          r2 is not None and r2.returncode == 0 and "src/a.py" in xt and _SGFIX_RESP in xt, (repr(toks), (r2.stdout + r2.stderr)[-400:] if r2 else ""))
++    dash_resp = "-" + _SGFIX_RESP
++    r = run(v, "new", "system", "Z", "--code", "src/a.py", "--code", "app/src/Fee.kt", f"--responsibility={dash_resp}")
++    redo = [ln.strip() for ln in r.stderr.splitlines() if ln.strip().startswith("lumos new system Z")]
++    toks = _shl.split(redo[0]) if redo else []
++    r2 = run(v, *toks[1:]) if toks else None
++    zt = (v / "Systems" / "Z.md").read_text(encoding="utf-8") if (v / "Systems" / "Z.md").exists() else ""
++    check("⑤c 開頭是 - 的 --responsibility:照貼重下指令 → rc 0,值原樣帶到(不被當成另一個旗標)",
++          r.returncode == 2 and r2 is not None and r2.returncode == 0 and dash_resp in zt and "src/a.py" in zt,
++          (repr(toks), (r2.stdout + r2.stderr)[-400:] if r2 else r.stderr[-400:]))
++    (root / "-dash.py").write_text("x = 1\n", encoding="utf-8")
++    r = run(v, "new", "system", "V", "--code=-dash.py", "--code", "app/src/Fee.kt")
++    redo = [ln.strip() for ln in r.stderr.splitlines() if ln.strip().startswith("lumos new system V")]
++    toks = _shl.split(redo[0]) if redo else []
++    r2 = run(v, *toks[1:]) if toks else None
++    check("⑤e 存在的檔名開頭是 -:照貼重下指令 → rc 0、about_code 有它",
++          r2 is not None and r2.returncode == 0 and "-dash.py" in ((v / "Systems" / "V.md").read_text(encoding="utf-8") if (v / "Systems" / "V.md").exists() else ""),
++          (repr(toks), (r2.stdout + r2.stderr)[-400:] if r2 else r.stderr[-400:]))
++    r = run(v, "new", "system", "W", "--code", "app/src/Fee.kt", "--code", "src")
++    check("⑤d 找不到混目錄 → rc 2、兩種理由都講、照樣印先規格那句",
++          r.returncode == 2 and "Fee.kt" in r.stderr and "目錄" in r.stderr and _SGFIX_SPEC_FIRST in r.stderr
++          and not (v / "Systems" / "W.md").exists(), r.stderr[-600:])
++    r = run(v, "new", "system", "X", "--code", "src")
++    err = r.stdout + r.stderr
++    check("⑥ 理由是目錄 → rc 2、不印這句", r.returncode == 2 and "目錄" in err and _SGFIX_SPEC_FIRST not in err, err[-600:])
++    for arg, word, label in ((str(root / "nope.py"), "絕對路徑", "絕對路徑"), ("../nope.py", "跑出這個 repo", "跑出 repo")):
++        r = run(v, "new", "system", "X", "--code", arg)
++        err = r.stdout + r.stderr
++        check(f"⑥b 理由是{label} → rc 2、不印這句", r.returncode == 2 and word in err and _SGFIX_SPEC_FIRST not in err, err[-600:])
++    _nl_note(v, "Systems", "某篇", _NL_OK_SYS)
++    r = run(v, "new", "system", "X", "--code", "kg/Systems/某篇.md")
++    err = r.stdout + r.stderr
++    check("⑦ 理由是在圖譜資料夾裡 → rc 2、不印這句", r.returncode == 2 and "圖譜資料夾" in err and _SGFIX_SPEC_FIRST not in err, err[-600:])
++    r = run(v, "new", "system", "X", "--code", "SRC/A.PY")
++    err = r.stdout + r.stderr
++    if _sgfix_case_insensitive(root):
++        check("⑧ 大小寫不符(大小寫不分的檔案系統)→ rc 2、不印這句", r.returncode == 2 and "大小寫" in err and _SGFIX_SPEC_FIRST not in err, err[-600:])
++    else:
++        check("⑧ 大小寫敏感的檔案系統上打錯大小寫=找不到 → 照印這句", r.returncode == 2 and _SGFIX_SPEC_FIRST in err, err[-600:])
++    (v / "Issues").mkdir(exist_ok=True)
++    r = run(v, "new", "issue", "Y", "--code", "app/src/Fee.kt")
++    err = r.stdout + r.stderr
++    check("⑨ 事故節點 --code 不存在的檔 → 照擋、不印這句", r.returncode == 2 and _SGFIX_SPEC_FIRST not in err, err[-600:])
++
++
++def t_sgfix_append_code_missing_teaches_order():
++    """[S2] append <系統節點> about_code <不存在的檔> → 擋下、檔案位元組不變,訊息含跟 S1 同一句;
++    type 不是 system 的節點不印;理由是目錄時不印。應抓到的錯:append 沒接這句、或不分節點類型一律接。"""
++    print("t_sgfix_append_code_missing_teaches_order")
++    v = _nl_vault("on")
++    root = v.parent
++    (root / "src").mkdir()
++    (root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
++    _nl_note(v, "Systems", "X", _NL_OK_SYS)
++    f = v / "Systems" / "X.md"
++    before = f.read_bytes()
++    r = run(v, "append", "Systems/X", "about_code", "app/src/Fee.kt")
++    err = r.stdout + r.stderr
++    check("① 不存在的檔 → 擋下、檔案位元組不變", r.returncode == 2 and f.read_bytes() == before, err[-600:])
++    check("② 訊息含跟 new 同一句,而且印在 stderr", _SGFIX_SPEC_FIRST in r.stderr, err[-600:])
++    r = run(v, "append", "Systems/X", "about_code", "src")
++    err = r.stdout + r.stderr
++    check("③ 理由是目錄 → 擋下、不印這句", r.returncode == 2 and f.read_bytes() == before and "目錄" in err and _SGFIX_SPEC_FIRST not in err, err[-600:])
++    (v / "Issues").mkdir(exist_ok=True)
++    _nl_note(v, "Issues", "Y", "type: issue\nstatus: open\ncreated: 2026-09-26\nupdated: 2026-09-26\ntags:\n  - type/issue\n")
++    g = v / "Issues" / "Y.md"
++    gb = g.read_bytes()
++    r = run(v, "append", "Issues/Y", "about_code", "app/src/Fee.kt")
++    err = r.stdout + r.stderr
++    check("④ type 不是 system 的節點 → 照擋、不印這句", r.returncode == 2 and g.read_bytes() == gb and _SGFIX_SPEC_FIRST not in err, err[-600:])
++    r = run(v, "append", "Systems/X", "about_code", "src/a.py")
++    check("⑤ 對照:存在的檔照常寫入", r.returncode == 0 and "src/a.py" in f.read_text(encoding="utf-8"), (r.stdout + r.stderr)[-400:])
++
++
++def t_sgfix_empty_node_hint_mentions_spec_first():
++    """[S3] new system 不帶 --code 建成 → 空節點提醒多一行「先寫規格就這樣建、檔寫出來再補」;帶存在的檔建成時不印這行。
++    應抓到的錯:這行沒加、或不管有沒有 --code 都印。"""
++    print("t_sgfix_empty_node_hint_mentions_spec_first")
++    v = _nl_vault("on")
++    root = v.parent
++    (root / "src").mkdir()
++    (root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
++    r = run(v, "new", "system", "空篇")
++    out = r.stdout + r.stderr
++    check("① 不帶 --code 建成、印 about_code 空的提醒", r.returncode == 0 and (v / "Systems" / "空篇.md").exists() and "about_code 是空的" in out, out[-800:])
++    check("② 多一行先寫規格的說明", _SGFIX_EMPTY_HINT in out, out[-800:])
++    lines = [ln.strip() for ln in out.splitlines()]
++    i = next((k for k, ln in enumerate(lines) if _SGFIX_EMPTY_HINT in ln), -1)
++    check("③「照上一行補」的上一行就是 append 指令", i > 0 and lines[i - 1] == "lumos append <節點> about_code <檔>", repr(lines[max(0, i - 2):i + 1]))
++    r = run(v, "new", "system", "有檔篇", "--code", "src/a.py", "--responsibility", _SGFIX_RESP)
++    out = r.stdout + r.stderr
++    check("④ 帶存在的檔建成 → 不印空節點提醒、也不印這行", r.returncode == 0 and "about_code 是空的" not in out and _SGFIX_EMPTY_HINT not in out, out[-800:])
++
++
++# ── 規格閘四個卡點修補_計劃 範圍 4:先紅證據補跑說明與實作停點 ──
++# 判準來源:計劃〈做法〉範圍 4 與預期值表 S16、S17 列(字樣逐字抄計劃)。
++_SGFIX_STUB_VALUE = "空殼的回傳值要避開每一條的預期值"
++_SGFIX_STUB_CHECK = "先查是不是空殼值剛好等於那條的預期"
++
++
++def t_sgfix_low_not_red_stub_value_hint():
++    """[S16] 風險低計劃實作後才跑規格閘、沒過的全是已綠、沒有相符留痕 → rc 1,補法第 3 步後有「空殼的回傳值要避開每一條的預期值」,
++    第 4 步之後有「先查是不是空殼值剛好等於那條的預期」,治理帳多一筆 gate=spec-gate、kind=low-after-impl、hard 為真、nodes 是這份計劃。
++    對照:弱證據擋下(其他原因)不記;已有相符留痕提早回 0 也不記。應抓到的錯:沒加兩句、加錯位置、事件記在每一種擋下或沒記。"""
++    print("t_sgfix_low_not_red_stub_value_hint")
++    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "sgfix16")
++    (d / "tests" / "flip.ok").write_text("")
++    _sg_plan2(kg, "甲", ["- [S1] 系統應回 200 [test:t_flip]"])
++    r = run(kg, "spec-gate", "Projects/甲_計劃")
++    out = r.stdout + r.stderr
++    check("① 實作後才跑、全綠、沒留痕 → rc 1、印補法", r.returncode == 1 and "實作後才跑" in out, out[-900:])
++    lines = out.splitlines()
++    i3 = next((k for k, ln in enumerate(lines) if ln.strip().startswith("3. ")), -1)
++    i4 = next((k for k, ln in enumerate(lines) if ln.strip().startswith("4. ")), -1)
++    iv = next((k for k, ln in enumerate(lines) if _SGFIX_STUB_VALUE in ln), -1)
++    ic = next((k for k, ln in enumerate(lines) if _SGFIX_STUB_CHECK in ln), -1)
++    check("② 第 3 步之後、第 4 步之前有「空殼的回傳值要避開每一條的預期值」", -1 < i3 < iv < i4, (i3, iv, i4, out[-900:]))
++    check("③ 第 4 步之後有「先查是不是空殼值剛好等於那條的預期」", -1 < i4 < ic, (i4, ic, out[-900:]))
++    ev = _hre_gov(d, "spec-gate", "low-after-impl")
++    check("④ 治理帳多一筆 low-after-impl、hard 為真、nodes 是這份計劃",
++          len(ev) == 1 and ev[0].get("hard") is True and ev[0].get("nodes") == ["Projects/甲_計劃.md"], ev)
++    run(kg, "spec-gate", "Projects/甲_計劃")
++    check("⑤ 再擋一次再記一筆(回頭條件數不同計劃份數,不靠去重)", len(_hre_gov(d, "spec-gate", "low-after-impl")) == 2, _hre_gov(d, "spec-gate", "low-after-impl"))
++    d2, kg2 = _mk_spec_gate_repo(mkvault().parent.parent / "sgfix16b")
++    _sg_plan2(kg2, "乙", ["- [S1] 系統應回 200 [test:t_zero]"])
++    r = run(kg2, "spec-gate", "Projects/乙_計劃")
++    check("⑥ 弱證據擋下(其他原因)→ rc 1、不記 low-after-impl", r.returncode == 1 and _hre_gov(d2, "spec-gate", "low-after-impl") == [], (r.stdout + r.stderr)[-500:])
++    d3, kg3 = _mk_spec_gate_repo(mkvault().parent.parent / "sgfix16c")
++    _sg_plan2(kg3, "丙", ["- [S1] 系統應回 200 [test:t_flip]"])
++    r = run(kg3, "spec-gate", "Projects/丙_計劃")
++    check("★前置★ 實作前跑是紅、放行留痕", r.returncode == 0 and len(_sg_records(kg3)) == 1, (r.stdout + r.stderr)[-500:])
++    (d3 / "tests" / "flip.ok").write_text("")
++    r = run(kg3, "spec-gate", "Projects/丙_計劃")
++    check("⑦ 已有相符留痕的重跑 → rc 0、不記 low-after-impl", r.returncode == 0 and _hre_gov(d3, "spec-gate", "low-after-impl") == [], (r.stdout + r.stderr)[-500:])
++
++
++def t_sgfix_impl_template_has_spec_gate_stop():
++    """[S17] templates.md §5 實作派工範本第 1 點有「lumos spec-gate」且排在「實作」之前(「測試品質先讀」那句保留);
++    SKILL.md 先判門段提到範本 §5 含這個停點,「新檔換成空殼」那句後面補空殼回值要避開預期值。
++    應抓到的錯:停點沒加、加在實作之後、SKILL.md 沒指到範本。"""
++    print("t_sgfix_impl_template_has_spec_gate_stop")
++    _need_src("skills/lumos-design-loop/templates.md", "skills/lumos-design-loop/SKILL.md")
++    repo = Path(GRAPHCTL).resolve().parent.parent
++    L = (repo / "skills" / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8").split("\n")
++    i = next((k for k, ln in enumerate(L) if ln.startswith("## 5. SDD implementer")), -1)
++    j = next((k for k in range(i + 1, len(L)) if L[k].startswith("## ")), len(L)) if i >= 0 else -1
++    p1 = next((ln for ln in L[i:j] if ln.startswith("1. ")), "") if i >= 0 else ""
++    check("★前置★ 找得到 §5 第 1 點,「測試品質先讀」那句保留", "測試品質先讀" in p1, p1[:300])
++    a, b = p1.find("lumos spec-gate"), p1.find("→ 實作")
++    check("① 第 1 點有「lumos spec-gate」且排在「→ 實作」之前", -1 < a < b, p1[:400])
++    check("② 舊的「先寫測試跑紅 → 實作」整句換掉了", "先寫測試跑紅 → 實作" not in p1, p1[:400])
++    sk = (repo / "skills" / "lumos-design-loop" / "SKILL.md").read_text(encoding="utf-8")
++    gate = next((ln for ln in sk.split("\n") if ln.startswith("- **先判門**")), "")
++    check("③ SKILL.md 先判門段提到範本 §5 含這個停點", "§5" in gate and "停點" in gate, gate[-600:])
++    k = gate.find("新檔換成空殼")
++    check("④ 先判門段「新檔換成空殼」後面補空殼回值要避開預期值", k >= 0 and _SGFIX_STUB_VALUE in gate[k:], gate[-600:])
++
++
+ if __name__ == "__main__":
+     sys.exit(main())

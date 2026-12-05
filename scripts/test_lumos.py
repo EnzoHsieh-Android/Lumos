@@ -162616,6 +162616,8 @@ def t_sgfix_new_code_missing_teaches_order():
     redo = [ln.strip() for ln in err.splitlines() if ln.strip().startswith("lumos new system X")]
     check("③b 兩支都找不到 → 兩支的理由都印、重下指令兩支都拿掉(一次講完)",
           r.returncode == 2 and "Fee.kt" in err and "Bar.kt" in err and redo and "--code" not in redo[0], err[-600:])
+    r = run(v, "new", "system", "X", "--code", "app/src/Fee.kt", "--code", "app/src/Fee.kt")
+    check("③c 同一支找不到給兩次 → 照講「先建節點」,不說還有別的要改", r.returncode == 2 and "先建節點" in r.stderr and "改好" not in r.stderr, r.stderr[-600:])
     r = run(v, "new", "system", "X", "--code", "src/a.py", "--code", "app/src/Fee.kt", "--responsibility", _SGFIX_RESP)
     err = r.stdout + r.stderr
     redo = [ln.strip() for ln in err.splitlines() if ln.strip().startswith("lumos new system X")]
@@ -162648,6 +162650,20 @@ def t_sgfix_new_code_missing_teaches_order():
     check("⑤d 找不到混目錄 → rc 2、兩種理由都講、照樣印先規格那句",
           r.returncode == 2 and "Fee.kt" in r.stderr and "目錄" in r.stderr and _SGFIX_SPEC_FIRST in r.stderr
           and not (v / "Systems" / "W.md").exists(), r.stderr[-600:])
+    redo = [ln.strip() for ln in r.stderr.splitlines() if ln.strip().startswith("lumos new system W")]
+    toks = _shl.split(redo[0]) if redo else []
+    check("⑤d2 混其他理由時重下指令只拿掉找不到的、目錄那支照留,並講明要先改好其他被擋的 --code",
+          "--code=src" in toks and not any("Fee.kt" in t for t in toks) and "改好" in r.stderr, (repr(toks), r.stderr[-600:]))
+    (root / "src" / "sp ace.py").write_text("x = 1\n", encoding="utf-8")
+    sp_resp = 'owns fee rules, not UI "layout" $HOME `x`'
+    r = run(v, "new", "system", "S B", "--code", "src/sp ace.py", "--code", "app/src/Fee.kt", "--responsibility", sp_resp)
+    redo = [ln.strip() for ln in r.stderr.splitlines() if ln.strip().startswith("lumos new system")]
+    toks = _shl.split(redo[0]) if redo else []
+    r2 = run(v, *toks[1:]) if toks else None
+    sbt = (v / "Systems" / "S B.md").read_text(encoding="utf-8") if (v / "Systems" / "S B.md").exists() else ""
+    check("⑤f 節點名、路徑、--responsibility 含空白與引號、$、反引號:照 shell 規則切開重下指令重跑 → rc 0、三者原樣",
+          r.returncode == 2 and toks[:4] == ["lumos", "new", "system", "S B"] and r2 is not None and r2.returncode == 0
+          and "src/sp ace.py" in sbt and sp_resp in sbt, (repr(toks), (r2.stdout + r2.stderr)[-400:] if r2 else r.stderr[-400:]))
     r = run(v, "new", "system", "X", "--code", "src")
     err = r.stdout + r.stderr
     check("⑥ 理由是目錄 → rc 2、不印這句", r.returncode == 2 and "目錄" in err and _SGFIX_SPEC_FIRST not in err, err[-600:])
