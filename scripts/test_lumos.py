@@ -162578,5 +162578,109 @@ def t_honest_unseen_needs_declaration():
         m._VENDORED_ALL = saved_all
 
 
+# ── 規格閘四個卡點修補_計劃 範圍 1:先寫規格時建不了管將新增檔的系統節點(只改訊息) ──
+# 判準來源:計劃〈做法〉範圍 1 寫死的整句(逐字抄在這裡,不從程式讀,免得程式改了字測試跟著改)與預期值表 S1–S3 列。
+_SGFIX_SPEC_FIRST = "檔還沒寫出來(先寫規格)時,先別登記這支檔,檔寫出來後再 lumos append <節點> about_code <檔>"
+_SGFIX_EMPTY_HINT = "先寫規格、檔還沒寫出來的話,這樣建就對了;檔寫出來後照上一行補"
+_SGFIX_RESP = "負責這一塊的程式規則,不管畫面長怎樣"
+
+
+def _sgfix_case_insensitive(root):
+    """這個檔案系統大小寫分不分(src/a.py 已存在時看 SRC/A.PY 找不找得到)。"""
+    return (root / "SRC" / "A.PY").exists()
+
+
+def t_sgfix_new_code_missing_teaches_order():
+    """[S1] new system --code <不存在的檔> → rc 2、不建檔,擋下訊息含整句與重下指令(只拿掉找不到的 --code,存在的與 --responsibility 照留);
+    理由是目錄、在圖譜資料夾裡、大小寫不符時不印這句;事故節點(new issue)不接這句。
+    應抓到的錯:分支判法用錯(所有理由都印、或都不印)、重下指令把存在的 --code 也拿掉或沒拿掉找不到的那個。"""
+    print("t_sgfix_new_code_missing_teaches_order")
+    import shlex as _shl
+    v = _nl_vault("on")
+    root = v.parent
+    (root / "src").mkdir()
+    (root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    r = run(v, "new", "system", "X", "--code", "app/src/Fee.kt")
+    err = r.stdout + r.stderr
+    check("① 不存在的檔 → rc 2、沒建 Systems/X.md", r.returncode == 2 and not (v / "Systems" / "X.md").exists(), err[-600:])
+    check("② 擋下訊息含先規格後登記的整句", _SGFIX_SPEC_FIRST in err, err[-600:])
+    redo = [ln.strip() for ln in err.splitlines() if ln.strip().startswith("lumos new system X")]
+    check("③ 印重下指令:lumos new system X、不帶找不到的那支", redo and "Fee.kt" not in redo[0] and "--code" not in redo[0], err[-600:])
+    r = run(v, "new", "system", "X", "--code", "src/a.py", "--code", "app/src/Fee.kt", "--responsibility", _SGFIX_RESP)
+    err = r.stdout + r.stderr
+    redo = [ln.strip() for ln in err.splitlines() if ln.strip().startswith("lumos new system X")]
+    check("④ 一存在一不存在 → rc 2、沒建檔", r.returncode == 2 and not (v / "Systems" / "X.md").exists(), err[-600:])
+    toks = _shl.split(redo[0]) if redo else []
+    check("⑤ 重下指令保留存在的 --code 與 --responsibility、拿掉找不到的",
+          toks[:4] == ["lumos", "new", "system", "X"] and "src/a.py" in toks and toks[toks.index("src/a.py") - 1] == "--code"
+          and "app/src/Fee.kt" not in toks and "--responsibility" in toks and toks[toks.index("--responsibility") + 1] == _SGFIX_RESP,
+          repr(toks))
+    r = run(v, "new", "system", "X", "--code", "src")
+    err = r.stdout + r.stderr
+    check("⑥ 理由是目錄 → rc 2、不印這句", r.returncode == 2 and "目錄" in err and _SGFIX_SPEC_FIRST not in err, err[-600:])
+    _nl_note(v, "Systems", "某篇", _NL_OK_SYS)
+    r = run(v, "new", "system", "X", "--code", "kg/Systems/某篇.md")
+    err = r.stdout + r.stderr
+    check("⑦ 理由是在圖譜資料夾裡 → rc 2、不印這句", r.returncode == 2 and "圖譜資料夾" in err and _SGFIX_SPEC_FIRST not in err, err[-600:])
+    r = run(v, "new", "system", "X", "--code", "SRC/A.PY")
+    err = r.stdout + r.stderr
+    if _sgfix_case_insensitive(root):
+        check("⑧ 大小寫不符(大小寫不分的檔案系統)→ rc 2、不印這句", r.returncode == 2 and "大小寫" in err and _SGFIX_SPEC_FIRST not in err, err[-600:])
+    else:
+        check("⑧ 大小寫敏感的檔案系統上打錯大小寫=找不到 → 照印這句", r.returncode == 2 and _SGFIX_SPEC_FIRST in err, err[-600:])
+    (v / "Issues").mkdir(exist_ok=True)
+    r = run(v, "new", "issue", "Y", "--code", "app/src/Fee.kt")
+    err = r.stdout + r.stderr
+    check("⑨ 事故節點 --code 不存在的檔 → 照擋、不印這句", r.returncode == 2 and _SGFIX_SPEC_FIRST not in err, err[-600:])
+
+
+def t_sgfix_append_code_missing_teaches_order():
+    """[S2] append <系統節點> about_code <不存在的檔> → 擋下、檔案位元組不變,訊息含跟 S1 同一句;
+    type 不是 system 的節點不印;理由是目錄時不印。應抓到的錯:append 沒接這句、或不分節點類型一律接。"""
+    print("t_sgfix_append_code_missing_teaches_order")
+    v = _nl_vault("on")
+    root = v.parent
+    (root / "src").mkdir()
+    (root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    _nl_note(v, "Systems", "X", _NL_OK_SYS)
+    f = v / "Systems" / "X.md"
+    before = f.read_bytes()
+    r = run(v, "append", "Systems/X", "about_code", "app/src/Fee.kt")
+    err = r.stdout + r.stderr
+    check("① 不存在的檔 → 擋下、檔案位元組不變", r.returncode == 2 and f.read_bytes() == before, err[-600:])
+    check("② 訊息含跟 new 同一句", _SGFIX_SPEC_FIRST in err, err[-600:])
+    r = run(v, "append", "Systems/X", "about_code", "src")
+    err = r.stdout + r.stderr
+    check("③ 理由是目錄 → 擋下、不印這句", r.returncode == 2 and f.read_bytes() == before and "目錄" in err and _SGFIX_SPEC_FIRST not in err, err[-600:])
+    (v / "Issues").mkdir(exist_ok=True)
+    _nl_note(v, "Issues", "Y", "type: issue\nstatus: open\ncreated: 2026-09-26\nupdated: 2026-09-26\ntags:\n  - type/issue\n")
+    g = v / "Issues" / "Y.md"
+    gb = g.read_bytes()
+    r = run(v, "append", "Issues/Y", "about_code", "app/src/Fee.kt")
+    err = r.stdout + r.stderr
+    check("④ type 不是 system 的節點 → 照擋、不印這句", r.returncode == 2 and g.read_bytes() == gb and _SGFIX_SPEC_FIRST not in err, err[-600:])
+    r = run(v, "append", "Systems/X", "about_code", "src/a.py")
+    check("⑤ 對照:存在的檔照常寫入", r.returncode == 0 and "src/a.py" in f.read_text(encoding="utf-8"), (r.stdout + r.stderr)[-400:])
+
+
+def t_sgfix_empty_node_hint_mentions_spec_first():
+    """[S3] new system 不帶 --code 建成 → 空節點提醒多一行「先寫規格就這樣建、檔寫出來再補」;帶存在的檔建成時不印這行。
+    應抓到的錯:這行沒加、或不管有沒有 --code 都印。"""
+    print("t_sgfix_empty_node_hint_mentions_spec_first")
+    v = _nl_vault("on")
+    root = v.parent
+    (root / "src").mkdir()
+    (root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    r = run(v, "new", "system", "空篇")
+    out = r.stdout + r.stderr
+    check("① 不帶 --code 建成、印 about_code 空的提醒", r.returncode == 0 and (v / "Systems" / "空篇.md").exists() and "about_code 是空的" in out, out[-800:])
+    check("② 多一行先寫規格的說明", _SGFIX_EMPTY_HINT in out, out[-800:])
+    lines = [ln.strip() for ln in out.splitlines()]
+    i = next((k for k, ln in enumerate(lines) if _SGFIX_EMPTY_HINT in ln), -1)
+    check("③「照上一行補」的上一行就是 append 指令", i > 0 and lines[i - 1] == "lumos append <節點> about_code <檔>", repr(lines[max(0, i - 2):i + 1]))
+    r = run(v, "new", "system", "有檔篇", "--code", "src/a.py", "--responsibility", _SGFIX_RESP)
+    out = r.stdout + r.stderr
+    check("④ 帶存在的檔建成 → 不印空節點提醒、也不印這行", r.returncode == 0 and "about_code 是空的" not in out and _SGFIX_EMPTY_HINT not in out, out[-800:])
+
 if __name__ == "__main__":
     sys.exit(main())
