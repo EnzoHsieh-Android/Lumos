@@ -2,9 +2,9 @@
 type: system
 status: doing
 created: 2026-07-04
-updated: 2026-11-06
+updated: 2026-12-05
 self_audit: sonnet/2026-07-24
-responsibility: 負責新增告警閘的檢查工具那一半:讀 .lumos/lint.json 與 lint-deps.json 的宣告、改動前後兩份快照各跑一次、SARIF 解析合併、指紋與差集、放行檔與 lint-waive、自寫規則的出口閘(rule-check、rule-gap)與三支 SARIF 橋接;不負責作弊比對的規則與它接進閘的那一層(test-guard)、閘在代碼審檢查裡的順序與擋下訊息的組法(pitfalls-code-loop)
+responsibility: 負責新增告警閘的檢查工具那一半:讀 .lumos/lint.json、lint-project.json 與 lint-deps.json 的宣告、檔案命令在改動前後兩份快照各跑一次、整專案命令在兩版各整棵取出的工作樹各跑一次、SARIF 解析合併、指紋與差集、放行檔與 lint-waive、自寫規則的出口閘(rule-check、rule-gap)與四支 SARIF 轉接(含 dotnet-sarif);不負責作弊比對的規則與它接進閘的那一層(test-guard)、閘在代碼審檢查裡的順序與擋下訊息的組法(pitfalls-code-loop)
 tags:
   - type/system
   - status/doing
@@ -32,10 +32,25 @@ summary: |-
   VERIFY:[[Verification/2026-07-04_pitfalls-lint-adapter]]
   DECISION:[2026-07-04]吃社群 linter(SARIF 整合)不自建規則庫(valid);[2026-07-04]無宣告 regex-only byte-for-byte 不變(valid)
   WHY:宣告多一種逗號佔位符 {LINT_FILES_CSV}(檔名逗號串成一個值、整串 shlex.quote,給了命令執行目錄就換成相對路徑),跟舊 {LINT_FILES} 由同一支替換函式一次掃完;辨認兩種佔位符全走 _lint_gate_covers;執行入口接住開程序時的參數太長、回沒跑 [出處:2026-11-06 [[Projects/Android的detekt推送前真的擋_計劃]] 範圍 1、3] [因:detekt 的 --input 只收逗號分隔,空白串兩支以上檔就拒跑,閘當環境問題放行,detekt 推送前從沒擋過;參數太長原本是例外,漏到閘外層變整道例外放行] [不選:替換函式依工具名自動改串法(一條命令可能串兩個工具,猜錯壞另一個)] [test:t_lint_files_csv_substitution] [test:t_lint_files_csv_recognized_everywhere] [test:t_lint_files_substitution_has_one_implementation]
+  WHY:要整個專案一起編的檢查工具(dotnet 這類)另寫在 .lumos/lint-project.json,閘把改動前與現在兩版各整棵取出來各跑一次、只比改到的檔 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:檔案命令的快照只有改動檔,編譯起不來;改快照形狀會動到所有既有棧] [不選:把整棵樹放進快照(成本落在每個棧)、只跑現在這一版(分不出新舊告警)] [代價:每次推送多兩次完整建置;規則設定兩邊各用自己那版,這次調嚴規則時改到的檔裡的既有違規會算成新增] [test:t_cs_gate_project_mode_blocks_new]
+  WHY:整專案命令要另寫一份涵蓋清單(報告資料夾裡的 .covered,一行一支編到的檔),改到的檔不在清單裡就算沒被檢查、不算乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:報告只列有告警的檔,光看報告分不出「編了沒事」跟「根本沒編到」;第 0 層實測宣告只建一個專案時改別的專案照樣回乾淨] [test:t_cs_gate_project_coverage]
+  WHY:整專案宣告檔只要有一處格式問題就整支當讀不了、一條命令都不跑(比計劃寫的逐條跳過嚴) [出處:Projects/CSharp檢查閘真的擋_計劃 實作時裁] [因:只跑格式對的那幾條會讓寫壞的那個副檔名靜默沒檢查,正是這層要止住的事] [代價:一條寫壞會連累同檔其他副檔名都回沒檢查] [test:t_cs_gate_project_decl_validate]
+  WHY:沒被整專案命令掃到的檔上出現新的編譯錯誤也算新增告警(連帶錯誤),而且不限沒改的檔——改到但宣告排除的檔(例如測試專案)上的 error 也比(比計劃寫的寬) [出處:Projects/CSharp檢查閘真的擋_計劃 實作時裁] [因:改甲檔的簽名會讓乙檔編不過,只比改到的檔就漏掉;error 級在兩版之間新增幾乎一定是這次改動造成] [test:t_cs_gate_project_cross_file_errors]
+  WHY:被程式內註記關掉的告警(SARIF 的 suppressions)與 note 級只在整專案命令這條路分出來:新增的已抑制告警只提醒不擋,note 級不算 [出處:Projects/CSharp檢查閘真的擋_計劃;使用者 2026-12-05 裁「只提醒」] [因:dotnet 的報告會把 pragma 關掉的也列出來,當成告警會誤擋,完全不看又讓人用註記繞過閘] [test:t_cs_gate_suppressed_and_levels]
+  WHY:dotnet 接法由 lumos dotnet-sarif 轉接:它替每個專案指定各自的報告檔並寫涵蓋清單,宣告裡不要自己寫 -p:ErrorLog(工具不擋;寫了會蓋掉轉接指令替每個專案指定的報告檔) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:多個專案寫同一個報告檔會互相蓋掉,實測 5 個專案的方案只留最後一個的結果] [test:t_cs_gate_dotnet_sarif_bridge]
+  PITFALL:整專案命令跑到一半被 Ctrl-C 或關掉終端,取出的兩棵工作樹與建置子程序要收乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 設計審] [根因:建置工具會留常駐程序,工作樹沒登記移除下次建樹會撞名] [修法:第一個訊號溫和收尾並提示再按一次強制結束,建樹被打斷時補跑移除與 prune] [test:t_cs_gate_project_interrupt_cleanup]
+  PITFALL:編譯器對找不到原始檔、沒有進入點這類錯誤不給檔案位置,整專案命令的解析原本把它整條丟掉,編不過的提交被判成乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第一輪兩席各自用本機 dotnet 9 重現] [根因:解析共用檔案命令那一套,取不到位置就略過;假建置工具每條結果都帶位置,測試沒走到] [修法:整專案路徑把沒有位置的 error 收成專案層級的一條,訊息裡取出樹的路徑先拿掉再比] [test:t_cs_gate_project_locless_errors]
+  PITFALL:整專案命令的連帶編譯錯誤原本逐情況判「比不比得出來」,錯誤落在 .cshtml 這類別的副檔名、起點是空樹、改動前沒有報告時都被丟掉,編不過的提交判成乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第二輪三席各自重現,其中一席用 .NET 9 Razor Pages] [根因:每加一種「不比」的條件就多一種漏掉的情況,上一輪補了沒位置的錯誤、這一輪又從另外三種情況漏] [修法:現在那一版的 error 一律進比對,改動前的報告有同一條才抵掉] [test:t_cs_gate_project_error_unified]
+  WHY:連帶的編譯錯誤不看涵蓋清單、副檔名、起點,證明不了改動前就在的一律算新增 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第二輪] [因:error 級代表現在編不過,判錯的代價從「漏擋」換成「多擋一次、可逐筆放行」] [不選:繼續逐情況列出哪些能比——同一類問題連兩輪被打穿] [代價:上游專案改動前編不過時,修好後下游原有的錯誤會被算成新增] [test:t_cs_gate_project_error_unified]
+  PITFALL:方案裡某個專案在編譯器跑之前就失敗(建置前的自訂步驟報錯、外部命令失敗),只要別的專案有交報告,轉接指令就回成功、閘判乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第三輪邊界席用 .NET 9 重現] [根因:建置工具自己的錯誤不寫進編譯器的報告,而轉接指令只數報告份數、不看建置的離開碼] [修法:另叫建置工具寫一份只記錯誤的紀錄檔,把編譯器報告裡沒有的錯誤合成一份報告;離開碼不是 0 而沒有任何 error 時補一條通用的;只算這次寫出的報告] [test:t_cs_gate_dotnet_build_errors]
+  PITFALL:建置紀錄裡看不懂格式的錯誤行留著行首的節點編號,同一條建置錯誤兩次建置編號不同、被當成這次新增,放行的指紋也每次不同 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第四輪整合席、邊界席用 .NET 9 重現] [根因:節點編號只在認得標準格式的那條正則裡去掉,認不得的行整行原樣收進訊息] [修法:解析前一律先去掉行首的節點編號] [test:t_cs_gate_dotnet_build_errors]
+  PITFALL:改到的檔沒被任何報告涵蓋時,落在它上面的 error 跟著整批丟掉,只回沒檢查到而放行 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第四輪資安席用 .NET 9 重現] [根因:涵蓋核對把沒被涵蓋的檔兩邊的結果不分等級全部略過,建置前步驟把錯誤報在改到的檔上、專案沒編到時剛好落進去] [修法:沒被涵蓋的檔上 error 級的結果改進連帶錯誤的比對,warning 級照舊略過] [test:t_cs_gate_project_cross_file_errors]
+  WHY:整專案命令的觸發看這次所有改到與刪掉的檔,連不掃的測試檔也算 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第一輪] [因:連帶的編譯錯誤連測試路徑都算,只改測試檔卻不跑建置的話,測試專案編不過會被判成沒有要檢查的檔] [不選:只看要掃的檔——省一次建置,但文件說照算的錯誤實際上沒人看] [代價:只改測試檔的推送也要等兩次建置] [test:t_cs_gate_project_cross_file_errors]
 verified_by:
   - "[[Verification/2026-07-04_pitfalls-lint-adapter]]"
   - "[[Verification/2026-07-05_csharp-landmark-verify]]"
   - "[[Verification/2026-09-13_社群規則庫可行性實測]]"
+  - "[[Verification/2026-12-05_CSharp檢查閘實機驗收]]"
 about_code:
   - scripts/lumos
 ---
@@ -54,7 +69,7 @@ about_code:
 
 **改成怎樣**：全部降級、一條都沒跑時，判定狀態是「沒有被檢查」，收尾行寫「提醒:新增告警閘:★這次改動沒有被檢查★(…)」(開頭的「提醒:」讓推送前掛鉤在放行時照樣轉印,見 [[Projects/CSharp誠實層_沒檢查要講_計劃]])並講出有幾條宣告沒帶佔位。**不改擋不擋**——宣告寫法不對是設定問題，不是這次改動帶進了新問題，擋了會讓那個專案立刻推不動。[test:t_lint_not_checked]
 
-**.NET 這一類天生接不上這道閘**：Roslyn 的分析器要靠編譯整個專案才會產出結果，命令沒辦法只吃幾支檔，所以必然落在「只報不擋」那一類。要在 .NET 專案用這道閘，得換成能單獨吃檔案的工具，或者接受這一格由代碼審那條路徑覆蓋。
+**.NET 這一類接不上「吃檔案清單」的宣告**：Roslyn 的分析器要靠編譯整個專案才會產出結果，命令沒辦法只吃幾支檔，寫在 lint.json 裡只會落在「只報不擋」那一類。要在 .NET 專案讓這道閘真的擋，改寫進整專案宣告檔（兩版各整棵取出、各建置一次，配轉接指令 `lumos dotnet-sarif`），見 [[Projects/CSharp檢查閘真的擋_計劃]]。
 
 
 ## 組件(spec 逐行權威 `docs/design/2026-07-04-pitfalls-lint-adapter.md`)
@@ -86,7 +101,7 @@ about_code:
 - **指紋算次數不算有無**：規則代號＋專案相對檔名＋正規化後的片段；基準版一次、現在版三次就是新增兩條。正規化去行尾空白、內部連續空白壓一個、丟空行，**但保留前導縮排**——抹掉縮排的話，「同一段程式碼被搬進另一個會執行的區塊」會比不出來，那是行為改變卻無聲放行。
 - **片段取不到就弱比對**：工具沒附片段的（實測：主流 Python 檢查器完全不附）由核心自己讀那幾行補上；行號缺失、小於一、超出檔案長度就是取不到，退到「規則＋檔名＋訊息」比對並標明是弱比對。
 - **快照裡要補「工具跑得起來需要的東西」**（2026-09-13 六個真專案實跑撞到）：祖先目錄的設定檔（一律取**現在版**，因為兩次掃描要用同一份規則）＋依賴目錄的連結（不進版控，連回真的專案）。沒有這一步，需要專案脈絡的工具會整個跑不起來——實測 eslint 對落在它設定檔那棵樹之外的檔案直接拒跑。
-  - **工具分兩類，線是實測畫的**：自帶規則的獨立執行檔（ruff／社群規則庫／SwiftLint／detekt／依賴掃描器）本來就跑得起來（detekt 例外兩件:要型別資訊的規則沒給 classpath 就安靜不跑;它的 `--input` 只收逗號分隔,所以宣告要用逗號佔位符 `{LINT_FILES_CSV}`,見下面〈逗號佔位符〉一節）；要專案依賴才能啟動的（eslint）補上之後才行。**第三類「要先建置才能檢查」的（.NET analyzer、Gradle）還沒驗過，不要宣稱它可以。**
+  - **工具分兩類，線是實測畫的**：自帶規則的獨立執行檔（ruff／社群規則庫／SwiftLint／detekt／依賴掃描器）本來就跑得起來（detekt 例外兩件:要型別資訊的規則沒給 classpath 就安靜不跑;它的 `--input` 只收逗號分隔,所以宣告要用逗號佔位符 `{LINT_FILES_CSV}`,見下面〈逗號佔位符〉一節）；要專案依賴才能啟動的（eslint）補上之後才行。**第三類「要先建置才能檢查」的：.NET analyzer 走整專案宣告檔，在 .NET 9 實機驗過（[[Verification/2026-12-05_CSharp檢查閘實機驗收]]）；Gradle 還沒驗過，不要宣稱它可以。**
 - **沒有副檔名的檔看第一行認語言**：宣告按副檔名對，但這個專案的主程式沒有副檔名（python3 卻叫 `lumos`）——不看 shebang 的話它對整道閘是隱形的。2026-09-13 真的裝了檢查工具實跑才撞到，不是想出來的。
 - **改名另開一支查詢**：既有那支差異查詢同時餵給風險掃描、棧別提問、架構對照，在上面加改名偵測會悄悄改掉它們的輸出。
 

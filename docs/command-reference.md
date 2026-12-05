@@ -172,7 +172,7 @@ These live in the project's `.lumos/config.json`. This table collects the switch
 | `note_shape.test_refs` | tests bound in touched notes must point to real tests | block / warn / off | warn |
 | `note_shape.slots` | required slots on summary-line prefixes (checked only after the project enables `--slots` in its pre-commit hook, see [07 install and maintenance](../skills/lumos-project-notes/commands/07-安裝維運.md); also governed by `note_shape.gate`) | block / warn / off | block (once enabled) |
 | `node_home.gate` | every code file needs a note that owns it (file ownership) | on / warn / off | on |
-| `lint_new.gate` | new linter warnings, including test-tampering candidates (`tq/` rules; with off the comparison still runs in the background and records candidates or its own errors) | block / warn / off | block |
+| `lint_new.gate` | new linter warnings (file commands in `.lumos/lint.json`, plus whole-project commands in `.lumos/lint-project.json` — e.g. a C# build, run once on a full checkout of each of the two versions; raise `lint_new.budget_sec` if it runs out of time), including test-tampering candidates (`tq/` rules; with off the comparison still runs in the background and records candidates or its own errors) | block / warn / off | block |
 | `stack_questions.gate` | answering stack performance questions before a push | all / high-only / off | all |
 | `note_shape.negation` | commit-time reminder to turn new negated status sentences into revisit conditions (also governed by `note_shape.gate`; off there turns it off too) | warn / off | warn |
 | `note_shape.tag_hints` | commit-time reminder about summary-line prefixes (also governed by `note_shape.gate`) | warn / off | warn |

@@ -1,0 +1,1760 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index ded946a62..e4568e231 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -4183,65 +4183,74 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
+                       "重跑 lumos install(會用目前這支 3.14 重寫兩家的設定);Codex 的掛鉤命令列變了,要再開一次互動 codex 審過才會跑")
+             print()
+ 
+     # Check F: linter 宣告檔健康(lint接線收口 [S1]:SARIF 橋最後一哩——宣告了跑不動的
+     # 東西,審查就漏那些告警;有宣告才驗,無宣告一行跳過不擋。路徑解析走本函式既有的
+     # _vault_repo_root(git 感知;沿革:env.vault 直拼→假綠、doctor 區域 repo_root→standalone
+     # 消失、_repo_root_from_env→standalone 回 parent 與既有定義互斥——三坑都踩過,本行是
+     # 三次修正的終點。與 cmd_lint_check 的 _anchor_repo_root(cwd 錨)是兩入口語境刻意分工;
+     # lint-check 找不到 root 已改 rc2 響亮(code-batch2 r2 d-f2)。
+     if True:
+-        _lf = _lint_load_and_validate(_vault_repo_root(env))   # git 感知解析(ext-f1:_repo_root_from_env 對 standalone 回 parent,與 .git 在 vault 內的既有定義互斥)
++        _lf = _lint_load_and_validate(_vault_repo_root(env))
++        _lfv = _lint_decl_view(_lf)   # 兩支宣告檔併著看(Projects/CSharp檢查閘真的擋_計劃 範圍 1)
++        # git 感知解析(ext-f1:_repo_root_from_env 對 standalone 回 parent,與 .git 在 vault 內的既有定義互斥)
+         section("F", "linter 宣告檔還健康嗎(.lumos/lint.json;沒宣告就跳過)")
+-        _lint_hits = _linter_config_hits(_vault_repo_root(env)) if not _lf["declared"] else []
++        _lint_hits = _linter_config_hits(_vault_repo_root(env)) if not _lfv["declared"] else []
+         if _lint_hits:
+             # 專案根目錄已經有 linter 設定、只是 lumos 沒接上(2026-10-15 [[Projects/前端框架從vue分出_計劃]] W7):
+             # 不再說「沒有接 linter」,改說看到了哪個、印可貼的宣告範本。仍是提醒、不計 issues。
+             for _tool, _names, _tpl in _lint_hits:
+                 warn([],   # 空清單:算一段提醒、不計 issues(同「沒接 linter」那句),健檢 --ci 的退出碼不因此變紅
+                      f"專案裡有 {_tool} 設定({'、'.join(_names)}),但 lumos 還沒接上它(.lumos/lint.json 不存在)——代碼審看不到它的告警:",
+                      "接法三步:①裝 @microsoft/eslint-formatter-sarif(eslint 輸出 SARIF 用)②把下面這份存成 .lumos/lint.json "
+                      "③跑 lumos lint-check --smoke 驗它真的跑得動。範本:\n" + _tpl)
+-        elif not _lf["declared"]:
++        elif not _lfv["declared"]:
+             # ★2026-08-29 誠實化★:原本這裡印綠勾「未宣告跳過」——等於恭喜你沒接 linter。
+             # 沒接的後果是實的:代碼審完全看不到任何 linter 告警,那些本來最便宜就能抓到的
+             # 問題只能靠審查員肉眼。空轉要說出來,而且要說得出下一步,別的 repo 才知道去裝。
+             warn([], "這個 repo 沒有接 linter(.lumos/lint.json 不存在)——代碼審看不到任何 linter 告警,"
+                      "那類最便宜就能抓的問題目前全靠審查員肉眼:",
+                  "要接的話三步:①先在這個專案裝一個 linter(如 eslint / detekt / ruff / stylelint,"
+                  "看技術棧)②建 .lumos/lint.json 宣告它怎麼跑、輸出 SARIF 到哪 "
+                  "③跑 lumos lint-check --smoke 驗它真的跑得動;接好之後 pitfalls 就會把它的告警"
+                  "帶進審查鏡頭。不打算接也可以,但這是選擇不是預設健康")
+-        elif _lf["parse_error"]:
+-            warn([f".lumos/lint.json:{_lf['parse_error']}"],
+-                 ".lumos/lint.json 不是合法 JSON——宣告壞掉=橋整條斷,審查吃不到 lint 告警:",
++        elif _lfv["bad"]:
++            warn([f"{_lfv['bad'][0]}:{_lfv['bad'][1]}"],
++                 f"{_lfv['bad'][0]} 不是合法 JSON——宣告壞掉=橋整條斷,審查吃不到 lint 告警:",
+                  "修好 JSON;格式規範與真跑驗證:lumos lint-check --smoke")
+             gov_events.append({"gate": "check-lint-decl", "kind": "warned", "hard": False,
+                                "nodes": [], "note": "lint.json parse error"})
+-        elif _lf["problems"]:
+-            _fl = [f"[{pr['stack']}] {pr['issue']}" for pr in _lf["problems"]]
+-            warn(_fl, f".lumos/lint.json 有 {len(_fl)} 個宣告問題(宣告了跑不動的東西,審查會漏這些告警):",
++        elif _lfv["problems"]:
++            _fl = [f"[{pr['stack']}] {pr['issue']}" for pr in _lfv["problems"]]
++            warn(_fl, f"{'、'.join(_lfv['problem_files'])} 有 {len(_fl)} 個宣告問題(宣告了跑不動的東西,審查會漏這些告警):",
+                  "逐條修宣告;工具是否真的跑得動用 lumos lint-check --smoke 驗")
+             gov_events.append({"gate": "check-lint-decl", "kind": "warned", "hard": False,
+                                "nodes": [], "note": f"problems={len(_fl)}"})
+         else:
+             # ★2026-08-29 誠實化★:原訊息只說「格式健康」,讀起來像 linter 有在保護這個
+             # 專案——實際上所有自動路徑(pre-push 三處、tier 判定)都帶 --no-lint,CI 也不跑
+             # pitfalls,真正會執行 linter 的 _lint_run_and_parse 只有兩個手動呼叫者。也就是
+             # 「宣告的形狀」天天有人驗,「宣告的東西跑不跑得動」從來沒有自動驗過一次。
+             ok("linter 宣告檔格式健康——★這只證明宣告寫得對,不證明 linter 真的跑得動★:"
+                "宣告的東西跑不跑得動要手動 lumos lint-check --smoke 驗;"
+                "含檔案佔位符({LINT_FILES} 或 detekt 用的 {LINT_FILES_CSV})的命令,推送前的新增告警閘會真的執行;不含的只記錄、不擋"
+-               "(2026-09-13 起,見 [[Projects/新增告警閘_計劃]])")
++               "(2026-09-13 起,見 [[Projects/新增告警閘_計劃]]);要整個專案一起編的工具(例:dotnet build)改寫進 .lumos/lint-project.json,"
++               "推送前會整棵取出兩版各跑一次([[Projects/CSharp檢查閘真的擋_計劃]])")
+         # detekt 宣告實際會怎樣([[Projects/Android的detekt規則說實話_計劃]]):宣告讀得出來就判,不管格式有沒有問題;
+         # 合成一段、空清單提醒(不計問題、不改 --ci/--strict 退出碼),最多列 20 條
+-        if _lf["declared"] and not _lf["parse_error"]:
++        if _lfv["declared"] and not _lfv["bad"]:
++            # 宣告形狀的提醒(N2、N3;Projects/CSharp檢查閘真的擋_計劃 範圍 7):另起一則,同樣空清單提醒、不計問題
++            _sadv = _lint_shape_advisories(_lf.get("config"), _vault_repo_root(env))
++            if _sadv:
++                _sshow = [*_sadv[:20], *([f"… 另 {len(_sadv) - 20} 條(lumos lint-check 看全部)"] if len(_sadv) > 20 else [])]
++                warn([], "宣告的形狀跟工具的跑法對不上(只看字面判的):以為推送前有在檢查的告警,其實沒有進閘",
++                     "\n        ".join(["逐條:", *_sshow]))
+             _dadv = _lint_detekt_advisories(_lf.get("config"), _vault_repo_root(env))
+             if _dadv:
+                 _dshow = [*_dadv[:20], *([f"… 另 {len(_dadv) - 20} 條(lumos lint-check 看全部)"] if len(_dadv) > 20 else [])]
+                 warn([], "detekt 宣告實際會怎樣(只看指令字面判的):以為有在檢查的規則,其實沒在跑、或推送時沒在擋",
+                      "\n        ".join(["逐條:", *_dshow, "細節與能做什麼:看 kotlin-idioms 慣例文件的「型別資訊」一節"]))
+             # Android 現成檢查有沒有接上([[Projects/Android現成檢查接上CI與推送前_計劃]] 範圍 3):另起一則,不混進 detekt 那則
+             _aadv = _lint_android_ci_advisories(_lf.get("config"), _vault_repo_root(env))
+             if _aadv:
+                 _ashow = [*_aadv[:20], *([f"… 另 {len(_aadv) - 20} 條(lumos lint-check 看全部)"] if len(_aadv) > 20 else [])]
+                 warn([], "Android 現成檢查有沒有接上(只看字面判的:A1 看 CI 設定檔、A2 看建置檔、A3 看宣告):型錄裡只靠 Android Lint 與 Compose 規則擋的列,沒接上就沒有機器在擋",
+@@ -29039,21 +29048,26 @@ def _isolated_worktree(where, commit="", prefix="lumos-wt-", keep=False, on_keep
+         wt = types.SimpleNamespace(path=os.path.join(parent, "wt"), ok=False, err="", scratch=parent)
+         try:
+             try:
+                 r = subprocess.run(["git", "-C", str(where), "worktree", "add", "--detach", wt.path]
+                                    + ([commit] if commit else []),
+                                    capture_output=True, text=True, errors="replace")
+                 wt.ok = r.returncode == 0
+                 wt.err = "" if wt.ok else r.stderr.strip()[:120]
+                 _KILL_WT_LIVE.update({wt.path: str(where)} if wt.ok else {})
+             except BaseException:
++                # 建樹那一步被例外打斷(Ctrl-C、終止訊號轉成的 KeyboardInterrupt):git 被殺在半路時,登記會留著「初始化中」的鎖,
++                # 單一個 --force 與 prune 都收不掉(2026-12-05 實測;Projects/CSharp檢查閘真的擋_計劃 範圍 2),要兩個 -f。
++                # 只在例外路徑多這兩個 git 呼叫;git 本身叫不起來就照舊只刪資料夾
++                _isolated_worktree_git_quiet(where, "remove", "-f", "-f", wt.path)
+                 shutil.rmtree(parent, ignore_errors=True)
++                _isolated_worktree_git_quiet(where, "prune")
+                 raise
+             yield wt
+         finally:
+             _KILL_WT_LIVE.pop(wt.path, None)
+             if keep and wt.ok:   # 樹沒建起來就沒有現場可留:照一般收掉,不寫標記(只剩標記的空資料夾清殘骸永遠跳過;代碼審 r2 資源 z2)
+                 try:   # 刻意保留的現場留一個標記:清殘骸(_isolated_worktree_sweep)看到就跳過(代碼審 r1 通才 t7)
+                     with open(os.path.join(parent, _ISOLATED_WT_KEEP_MARK), "w", encoding="utf-8") as fh:
+                         fh.write("--keep-worktree 保留的現場;清殘骸不刪,看完自己刪這個資料夾\n")
+                 except OSError:
+                     pass
+@@ -29063,20 +29077,29 @@ def _isolated_worktree(where, commit="", prefix="lumos-wt-", keep=False, on_keep
+                 if wt.ok:
+                     subprocess.run(["git", "-C", str(where), "worktree", "remove", "--force", wt.path], capture_output=True)
+                 shutil.rmtree(parent, ignore_errors=True)   # 建樹失敗也清
+                 if wt.ok:
+                     subprocess.run(["git", "-C", str(where), "worktree", "prune"], capture_output=True)   # 資料夾沒了才修登記
+                 elif keep and on_keep is not None:
+                     on_keep(None)   # 建樹失敗:給 None(沒有現場可留),呼叫端照舊印一行、講沒建成(代碼審 r3 b2、t2:原本印一個從沒建出來的路徑)
+     return _cm()
+ 
+ 
++def _isolated_worktree_git_quiet(where, *args):
++    """跑一次 git worktree <args>,不看結果;git 叫不起來也不丟例外(收殘局用,失敗就留給事後清理)。"""
++    import subprocess
++    try:
++        subprocess.run(["git", "-C", str(where), "worktree", *args], capture_output=True)
++    except OSError:
++        pass
++
++
+ def _isolated_worktree_sweep(repo, prefix):
+     """清系統暫存資料夾裡同前綴、修改時間超過 _ISOLATED_WT_STALE_SEC 的殘骸(被強殺時收尾不會執行;規則借 _lint_new_clean_stale)。
+     底下是工作樹的先 `worktree remove --force`;remove 失敗(多半是別的 repo 留下的)就直接刪資料夾,那個 repo 下次 prune 會清掉登記。
+     有保留標記(_ISOLATED_WT_KEEP_MARK,keep=True 時寫的,例:guard kill --keep-worktree)的資料夾不動:那是人刻意留著看的現場。"""
+     import shutil
+     import subprocess
+     import tempfile
+     base = Path(os.path.realpath(tempfile.gettempdir()))
+     now = time.time()
+     hit = False
+@@ -43963,21 +43986,23 @@ def _stack_spec_by_id(qid):
+     return None, None
+ # diff 模式:代碼形態 pattern:(regex, 形態類軸, 提問)——類軸限 併發/效能/資源(非四業務類)
+ # 第四欄 in_strings:SQL 本來就寫在字串裡,要看字串;其餘只看真代碼(字串字面先剝掉,#7)。
+ # SQL 三條收緊成真的 SQL 形狀——「UPDATE 失敗」這種訊息文字不算。
+ _PITFALL_DIFF_PATTERNS = [
+     (re.compile(r"requests\.\w+\(|httpx\.\w+\(", re.I), "資源", "HTTP 呼叫有沒有 timeout?", False),
+     (re.compile(r"\bopen\s*\(", re.I), "資源", "檔案 handle 有沒有 with/確定 close?", False),
+     # SELECT … FROM(欄位任意:COUNT(*)、u.id、別名都算)或 SELECT 常數;表名限 ASCII 識別字起頭,「UPDATE 失敗」這種訊息文字不算
+     (re.compile(r"\bSELECT\b.*\bFROM\b|\bSELECT\s+\d", re.I), "效能", "是否在迴圈內、造成 N+1?", True),
+     (re.compile(r"\btime\.sleep\s*\(", re.I), "效能", "sleep 在迴圈裡會不會累積延遲?", False),
+-    (re.compile(r"\bthreading\.|\bLock\s*\(|global\s+\w+", re.I), "併發", "共享狀態有沒有鎖保護?", False),
++    # threading. 前面是點或識別字元不算(C# 的 System.Threading.Tasks 不是 Python 的 threading);global 後面接 using 這個完整的字不算
++    # (C# 的 global using 是匯入語法;Python 的 global using_count 照中)。Projects/CSharp檢查閘真的擋_計劃 範圍 8
++    (re.compile(r"(?<![\w.])threading\.|\bLock\s*\(|global\s+(?!using\b)\w+", re.I), "併發", "共享狀態有沒有鎖保護?", False),
+     (re.compile(r"\bINSERT\s+INTO\b|\bUPDATE\s+[A-Za-z_`\"\[][\w.`\"\]]*\s*$|\bUPDATE\s+[A-Za-z_`\"\[][\w.`\"\]]*\s+(?:SET|AS\b|\w+\s+SET)|\bDELETE\s+FROM\b", re.I), "併發", "寫入有沒有交易包裹?", True),
+ ]
+ _PITFALL_DIFF_SKIP_EXT = {".md", ".txt", ".rst",
+                           # 資料/紀錄檔不是代碼(工具鏈補強十件 #7,2026-08-22):探針結果 JSON、
+                           # 治理帳、log 裡記的指令字串被當代碼掃,三批推送連判 high。
+                           ".json", ".jsonl", ".csv", ".log", ".lock", ".svg", ".html", ".patch", ".diff"}
+ _PITFALL_STRLIT_RE = re.compile(r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
+ 
+ 
+ def _strip_string_literals(code):
+@@ -44188,20 +44213,23 @@ def _lintcheck_validate(config):
+             continue
+         if not cmds:
+             problems.append({"stack": stack, "issue": "命令列表為空"})
+             continue
+         for idx, cmd in enumerate(cmds):
+             if not isinstance(cmd, str) or not cmd.strip():
+                 problems.append({"stack": stack, "issue": f"第 {idx} 條命令為空或非字串"})
+                 continue
+             if "{LINT_SARIF_OUT}" not in cmd:
+                 problems.append({"stack": stack, "issue": f"第 {idx} 條命令缺 {{LINT_SARIF_OUT}} 佔位符(SARIF 無處輸出=不會被消費)"})
++            if _lint_is_project_cmd(cmd):
++                # 整專案命令誤寫進這支檔(Projects/CSharp檢查閘真的擋_計劃 範圍 1):這裡的命令在工作目錄或改動檔快照上跑,整個建置跑不起來
++                problems.append({"stack": stack, "issue": f"第 {idx} 條命令含 {_LINT_PROJECT_DIR_TOKEN}:要整個專案一起編的命令寫進 {_LINT_PROJECT_REL},不是這支檔"})
+             if _lint_csv_quoted_alone(cmd):
+                 problems.append({"stack": stack, "issue": f"第 {idx} 條命令把 {{LINT_FILES_CSV}} 單獨包在引號裡:換進去的值已經加過 shell 引號,"
+                                                           "再包一層會讓含空白的路徑多出字面引號、工具找不到檔;拿掉那對引號"})
+     return problems
+ 
+ 
+ # ── detekt 宣告實際會怎樣(只看指令字面)──────────────────────────────────────
+ # 判定表的單一來源是 [[Projects/Android的detekt規則說實話_計劃]]〈判定表〉;依據是 detekt 1.23.8 的 `--help`
+ # 參數表、Gradle 命令列說明與 2026-11-04 實測。lint-check 與健檢 F 段都只從這裡取文字,不各寫一份。
+ # T4 是 [[Projects/Android的detekt推送前真的擋_計劃]] 範圍 5 新增的那則(計劃字面叫 T3,但 T3 已是「等號寫法」,改用 T4);
+@@ -44668,23 +44696,24 @@ def _lint_detekt_advisories(config, repo_root=None):
+             any_detekt = any_detekt or (isinstance(cmd, str) and _detekt_command_codes(cmd)[0])
+             out.extend(f"[{label} 第 {idx} 條] {c}:{_DETEKT_ADVICE_TEXT[c]}" for c in _DETEKT_ADVICE_ORDER if c in codes)
+     if repo_root is not None and any_detekt and not _detekt_ci_has_typed_task(repo_root):
+         out.append(f"[CI] T4:{_DETEKT_ADVICE_TEXT['T4']}")
+     return out
+ 
+ 
+ def _lint_load_and_validate(repo_root):
+     """讀 <repo_root>/.lumos/lint.json 並跑靜態格式驗證——cmd_lint_check 與 doctor [F] 檢
+     共用的單一實作(lint接線收口 [S1]②:I/O+parse+驗證不留兩份會漂移的複本)。
+-    回 {"declared": bool, "parse_error": str|None, "problems": list}。"""
++    回 {"declared": bool, "parse_error": str|None, "problems": list, "project": 整專案宣告檔的同形狀結果(_lint_project_read)};
++    前三個鍵只講 .lumos/lint.json,兩支併起來看用 _lint_decl_view。"""
+     import json
+-    out = {"declared": False, "parse_error": None, "problems": []}
++    out = {"declared": False, "parse_error": None, "problems": [], "project": _lint_project_read(repo_root)}
+     if repo_root is None:
+         return out
+     p = Path(repo_root) / ".lumos" / "lint.json"
+     if not p.exists():
+         return out
+     out["declared"] = True
+     try:
+         with open(p, encoding="utf-8") as f:
+             config = json.load(f)
+     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:   # 編碼損壞也走受控紅,不 traceback(ext-f2)
+@@ -44800,20 +44829,21 @@ def cmd_lint_new(diff_range=None, repo=None, show_all=False, worktree=False, sin
+         print(f"擋下:{diff_range} 帶進了新的問題({lv.get('reason')})(狀態 blocked)", file=sys.stderr)
+         _lint_new_cli_items(lv, sys.stderr, show_all)
+         print("確認是誤報就照上面的放行指令補理由放行(會留紀錄、被統計);不是就修掉再跑一次。", file=sys.stderr)
+     elif rc == 3:
+         _lint_new_cli_unchecked(lv, diff_range, head_ref)
+     elif st == "warn":
+         print(f"新增告警閘設定成只報告(.lumos/config.json 的 lint_new.gate=warn),這次不擋(狀態 warn):{lv.get('reason')}")
+         _lint_new_cli_items(lv, sys.stdout, show_all)
+     elif st == "clean":
+         print(f"✓ {diff_range} 沒有新增的告警(狀態 clean)")
++        _lint_new_cli_extra(lv, sys.stdout)     # 乾淨時也要印「這次新增幾條被關掉的告警」那行提醒
+     else:
+         print(f"這次沒有檢查,是刻意的:{lv.get('reason')}(狀態 {st})")
+         if st == "no-config":
+             # 退出碼照舊 0(沒宣告=刻意不查,Projects/Android寫法寫完當下自動檢查_計劃 範圍 1),
+             # 但 0 跟「檢查過且乾淨」同一碼,派審的人容易當成機器查過——這裡明講(Issues/沒宣告檢查工具時新增告警閘回成功碼)
+             print(_LINT_NEW_CLI_NO_CONFIG)
+     if as_json:
+         print(json.dumps(_lint_new_wt_json(lv, rc), ensure_ascii=False))
+     return rc
+ 
+@@ -44868,20 +44898,38 @@ def _lint_new_cli_items(lv, stream, show_all=False, more=None):
+         print(f"  - {c.get('file')}:{c.get('line')} [{c.get('rule')}] {str(c.get('message', ''))[:_LINT_MSG_SHOW]}", file=stream)
+         print(f"      放行:{_lint_waive_cmd(c)}", file=stream)
+     if not show_all and len(new) > _LINT_NEW_CLI_SHOW:
+         # 不指去 code-loop check:那支會寫治理帳、真跑合約測試(代碼審 r1 正確性席);同一支指令加 --all 照樣唯讀
+         print(f"  …其餘 {len(new) - _LINT_NEW_CLI_SHOW} 條沒列(全部看:{more or 'lumos lint-new --diff ' + str(lv.get('range')) + ' --all'})", file=stream)
+     for o in lv.get("oversize") or []:
+         print(f"  - {o.get('file')}:超過{o.get('over')}上限或路徑收不了,沒被檢查;放行:{_lint_waive_cmd(o)}", file=stream)
+     for u in lv.get("undone") or []:
+         if u.get("kind") != "env":
+             print(f"  - 沒跑到:{u.get('detail')}｜{u.get('cmd')}", file=stream)
++    _lint_new_cli_extra(lv, stream)
++
++
++def _lint_new_cli_extra(lv, stream):
++    """整專案命令多出來的兩種輸出(擋下、只報不擋、沒檢查到、乾淨都印;Projects/CSharp檢查閘真的擋_計劃 範圍 3、4):
++    沒被報告涵蓋的檔逐行列(最多 _LINT_PROJECT_SHOW 支,其餘一行「另 N 支」);這次新增、被程式內註記關掉的告警印一行提醒再逐行列。"""
++    unc = lv.get("uncovered") or []
++    for u in unc[:_LINT_PROJECT_SHOW]:
++        print(f"  - 沒檢查:{u.get('file')}——{u.get('why')}", file=stream)
++    if len(unc) > _LINT_PROJECT_SHOW:
++        print(f"  …另 {len(unc) - _LINT_PROJECT_SHOW} 支沒被報告涵蓋(全部看:加 --json)", file=stream)
++    sn = lv.get("suppressed_new") or []
++    if sn:
++        print(f"提醒:這次新增 {len(sn)} 條被程式內註記關掉的告警(不擋;確認不是為了過閘才關的)", file=stream)
++        for c in sn[:_LINT_PROJECT_SHOW]:
++            print(f"  - {c.get('file')}:{c.get('line')} [{c.get('rule')}]", file=stream)
++        if len(sn) > _LINT_PROJECT_SHOW:
++            print(f"  …另 {len(sn) - _LINT_PROJECT_SHOW} 條(全部看:加 --json)", file=stream)
+ 
+ 
+ def _lint_new_cli_missing(cmd):
+     """命令的第一個詞(跳過 KEY=VAL 這種環境變數設定)找不到執行檔 → 那個詞;找得到或切不出來 → None。"""
+     import shlex
+     import shutil
+     try:
+         words = shlex.split(cmd)
+     except ValueError:      # 截斷過的命令引號可能配不平,退回照空白切
+         words = cmd.split()
+@@ -44890,26 +44938,29 @@ def _lint_new_cli_missing(cmd):
+ 
+ 
+ def _lint_new_cli_unchecked(lv, diff_range, head_ref):
+     """沒檢查到(not-checked、env-unavailable):印哪條命令沒跑、為什麼,結尾一句不算乾淨。"""
+     # 環境不可用時 reason 是推送前閘的說法(「已自動放行並記帳」),這支指令不記帳,改印自動放行的原因本身
+     print(f"沒檢查到:{lv.get('autopass_reason') or lv.get('reason')}(狀態 {lv.get('status')})")
+     if head_ref is None:
+         print(f"  --diff {diff_range} 只有一個版本:要給兩端,例 --diff main..HEAD(終點不給時是工作目錄,算不出「現在」那一版)")
+     for u in lv.get("undone") or []:
+         if u.get("kind") == "env":
+-            miss = _lint_new_cli_missing(str(u.get("cmd") or ""))
++            # 整專案命令的 detail 自己帶原因(逾時、沒報告、輸出最後一行);它的第一個詞常是 {LUMOS} 佔位,不拿去猜「沒裝哪個執行檔」
++            is_proj = str(u.get("detail") or "").startswith(_LINT_PROJECT_ENV_HEAD)
++            miss = None if is_proj else _lint_new_cli_missing(str(u.get("cmd") or ""))
+             print(f"  - 沒跑:{u.get('cmd')}——" + (f"沒裝 {miss}(找不到這個執行檔)" if miss else str(u.get("detail") or "原因不明")))
+     for cmd in lv.get("report_only") or []:
+-        print(f"  - 沒跑:{cmd}——沒有檔案清單佔位({{LINT_FILES}} 或 {{LINT_FILES_CSV}})")
++        print(f"  - 沒跑:{cmd}——沒有檔案清單佔位({{LINT_FILES}} 或 {{LINT_FILES_CSV}});要整個專案一起編的工具改寫進 .lumos/lint-project.json")
+     for cmd in lv.get("sep_emptied") or []:
+         print(f"  - 沒跑:{cmd}——要檢查的檔路徑都含逗號或分號,全被拿掉")
++    _lint_new_cli_extra(lv, sys.stdout)
+     print(_LINT_NEW_CLI_RC3)
+ 
+ 
+ # ── lint-new 工作樹模式(Projects/Android寫法回合結束檢查與改檔前推列_計劃 範圍 1)──────────────────────────
+ # 白話:收工鉤子每回合結束時呼叫,對「這一回合碰過、還沒提交」的檔跑白名單裡的檢查命令,基準是 HEAD 那一版。
+ # ★會自動執行被打開專案宣告的命令★,所以只准寫死在這裡的白名單形狀(不讀專案設定)、宣告檔不乾淨就不跑、
+ # 所有 git 呼叫都不改寫索引(--no-optional-locks;實驗 E4:一般 status 與 diff 都會改寫)。
+ _LINT_NEW_WORKTREE_FLOOR_SEC = 1          # 工作樹模式單條命令保底(鉤子給的預算約 19 秒,用設定檔的 30 秒會每條都不跑、永遠 rc3)
+ _LINT_WT_MAX_FILES = 50                   # 一回合碰過超過這麼多支就不檢查,留給推送前閘
+ _LINT_WT_GIT_STATES = (("MERGE_HEAD", "合併"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"),
+@@ -45617,101 +45668,159 @@ def _lint_new_wt_verdict(repo_root, since=None, deadline=None):
+     _lint_new_classify(out, cfg)
+     if late:
+         out["undone"] += late
+         if out["status"] in ("clean", "not-checked"):
+             out["status"], out["unchecked_kind"] = "not-checked", _LINT_WT_TIMEOUT
+             out["reason"] = f"{len(late)} 條命令因為時間預算或參數太長沒跑到,這回合沒檢查完"
+     return out
+ 
+ 
+ def _lint_new_wt_json(lv, rc):
+-    """工作樹模式 --json 的最後一行(鉤子只讀這一行):{status, rc_class, batch, total, new, undone, skipped, reason, unchecked_kind}。
++    """--json 的最後一行(工作樹模式的鉤子只讀這一行;--diff 也用同一支):
++    {status, rc_class, batch, total, new, undone, skipped, reason, unchecked_kind, uncovered, suppressed_new}。
+     new 是全部新增告警。unchecked_kind 只在 rc3 時有值(代碼審 r2 通才席 F1;鉤子照它記事件,不再從 undone 推測):
+     deliberate=刻意不查(合併中、宣告檔不乾淨、超過上限、不在白名單)、timeout=時間預算或參數長度不夠沒跑到、
+     failed=沒能檢查(git 跑不起來或出錯、讀不出、工具跑不出結果);判定裡沒寫明的 rc3 一律 failed,寧可記失敗、不記成綠。"""
+     new = lv.get("new") or []
+     kind = None
+     if rc == 3:
+         kind = lv.get("unchecked_kind") if lv.get("status") == "not-checked" else None
+         kind = kind if kind in (_LINT_WT_DELIBERATE, _LINT_WT_TIMEOUT, _LINT_WT_FAILED) else _LINT_WT_FAILED
+     return {"status": lv.get("status"), "rc_class": {1: "blocked", 0: "pass"}.get(rc, "unchecked"),
+             "batch": _lint_new_batch(new) if new else "", "total": len(new),
+             "new": [{"file": c.get("file"), "line": c.get("line"), "rule": c.get("rule"), "message": str(c.get("message") or "")[:_LINT_MSG_SHOW],
+                      "fp": c.get("key"), "waive_cmd": _lint_waive_cmd(c)} for c in new],
+-            "undone": lv.get("undone") or [], "skipped": lv.get("skipped") or [], "reason": lv.get("reason") or "", "unchecked_kind": kind}
++            "undone": lv.get("undone") or [], "skipped": lv.get("skipped") or [], "reason": lv.get("reason") or "", "unchecked_kind": kind,
++            # 整專案命令的兩欄(只有 --diff 那條路會有內容;回合結束檢查共用這支,它那條路恆為空清單)
++            "uncovered": lv.get("uncovered") or [], "suppressed_new": lv.get("suppressed_new") or []}
+ 
+ 
+ def _lint_new_record_stop_block(repo_root, batch, count, prompt):
+     """`lint-new --record-stop-block`:收工鉤子真的擋下、輸出寫出去之後呼叫,寫一筆 stop-lint 擋下事件(「lint-new 不寫治理帳」的唯一例外,
+     範圍 1 第 9 條)。帳的格式與寫入規則在 _gate_event 一處,鉤子不能匯入主程式,所以給它這個入口而不是讓它自己寫帳檔。"""
+     _gate_event_or_warn(repo_root, "stop-lint", "blocked", f"回合結束寫法檢查擋下 {count} 條新增告警",
+                         hard=True, extra={"batch": str(batch)[:32], "count": count, "prompt_id": str(prompt)[:80]})
+     return 0
+ 
+ 
+ def cmd_lint_check(repo=None, smoke=False, as_json=False):
+-    """檢查 .lumos/lint.json 宣告健康度(收「宣告了跑不動的東西」破口)。
+-    靜態層(恆跑):格式校驗(見 _lintcheck_validate)。--smoke:真跑每條命令、驗有無產出可解析
++    """檢查 .lumos/lint.json 與 .lumos/lint-project.json(整專案命令)宣告健康度(收「宣告了跑不動的東西」破口)。
++    靜態層(恆跑):格式校驗(見 _lintcheck_validate、_lintproject_validate)。--smoke 不跑整專案命令(要整棵取出兩版才跑得起來)。--smoke:真跑每條命令、驗有無產出可解析
+     SARIF——抓「格式對但 task 不存在/plugin 沒裝」的空殼(如 KDS detektMain)。
+-    rc:0=健康(含無宣告)/1=有問題/2=lint.json 非 JSON。設計 [[Systems/lint-declaration-health]]。"""
++    rc:0=健康(含無宣告)/1=有問題/2=任一支宣告檔非 JSON。設計 [[Systems/lint-declaration-health]]。"""
+     import json
+     repo_root = _anchor_repo_root(repo)
+     if repo_root is None:
+         # rc2 響亮(r2 d-f2:原 rc0=「有真問題偽裝乾淨」——CI 腳本吃 exit code 會放行)
+         print("✗ lint-check: 從目前目錄往上找不到 git repo——帶 --repo <根> 指定,或到 repo 內執行", file=sys.stderr)
+         return 2
+     lf = _lint_load_and_validate(repo_root)
+-    if not lf["declared"]:
++    view = _lint_decl_view(lf)      # 兩支宣告檔併著看(.lumos/lint.json 與 .lumos/lint-project.json);只有後者的專案也算有宣告
++    if not view["declared"]:
+         if as_json:
+             print(json.dumps({"problems": [], "declared": False}, ensure_ascii=False))
+         return 0
+-    if lf["parse_error"]:
+-        print(f"✗ lint-check: .lumos/lint.json 不是合法 JSON: {lf['parse_error']}", file=sys.stderr)
++    if view["bad"]:
++        print(f"✗ lint-check: {view['bad'][0]} 不是合法 JSON: {view['bad'][1]}", file=sys.stderr)
+         return 2
+     config = lf.get("config")
+-    problems = lf["problems"]
++    problems = view["problems"]
++    proj_cfg = lf["project"].get("config")
++    n_proj = sum(len(v) for v in proj_cfg.values() if isinstance(v, list)) if isinstance(proj_cfg, dict) else 0
++    n_file = sum(len(v) for v in config.values() if isinstance(v, list)) if isinstance(config, dict) else 0
+     # --smoke:靜態層無格式問題才冒煙(格式壞的命令沒必要跑)
+     skipped_stacks = []            # 這個棧還沒有檔,冒煙驗不到——不是問題,但要講出來
+     if smoke and not problems and isinstance(config, dict):
+         for stack, cmds in config.items():
+             for cmd in (cmds if isinstance(cmds, list) else []):
+                 ready = _lintcheck_smoke_cmd(cmd, stack, repo_root)
+                 if ready is None:
+                     # ★沒檔可驗,不是命令壞了★:講實話,不要假警報也不要假裝驗過
+                     skipped_stacks.append(stack)
+                     continue
+                 _claims, ok = _lint_run_and_parse(ready, repo_root)
+                 if not ok:
+                     problems.append({"stack": stack, "issue": f"冒煙失敗:命令跑不出可解析 SARIF(task 不存在/工具沒裝?)｜{ready[:60]}"})
+     advisories = _lint_detekt_advisories(config, repo_root)   # 只是提醒:不進 problems、不改退出碼
+     android_adv = _lint_android_ci_advisories(config, repo_root)
++    shape_adv = _lint_shape_advisories(config, repo_root)
+     if as_json:
+-        print(json.dumps({"problems": problems, "declared": True, "advisories": [*advisories, *android_adv]},
++        print(json.dumps({"problems": problems, "declared": True, "advisories": [*advisories, *android_adv, *shape_adv]},
+                          ensure_ascii=False))
+         return 1 if problems else 0
+     if not problems:
+-        print(f"✓ lint-check: .lumos/lint.json 宣告健康({'冒煙通過' if smoke else '格式通過,--smoke 可再驗命令'})")
++        # 宣告全是整專案命令時冒煙一條都沒跑,收尾不寫「冒煙通過」
++        how = ("格式通過" if n_proj and not n_file else "冒煙通過") if smoke else "格式通過,--smoke 可再驗命令"
++        print(f"✓ lint-check: {'、'.join(view['files'])} 宣告健康({how})")
++        if smoke and n_proj:
++            print(f"  整專案命令 {n_proj} 條冒煙不跑(要整棵取出兩版才跑得起來),用 lumos lint-new --diff <起點>..HEAD 驗")
+         if skipped_stacks:
+             print(f"  提醒:這幾個棧的命令沒有真的跑過,因為專案裡還沒有它們的檔:{', '.join(sorted(set(skipped_stacks)))}")
+             print("  為什麼在意:宣告寫對了不等於命令跑得動,寫了第一支檔之後再驗一次才算數:")
+             print("    lumos lint-check --smoke")
+         _lint_detekt_print(advisories)
+         _lint_android_print(android_adv)
++        _lint_shape_print(shape_adv)
+         return 0
+-    print(f"✗ lint-check: .lumos/lint.json 有 {len(problems)} 個問題:")
++    print(f"✗ lint-check: {'、'.join(view['problem_files'])} 有 {len(problems)} 個問題:")
+     for pr in problems:
+         print(f"  [{pr['stack']}] {pr['issue']}")
+     _lint_detekt_print(advisories)
+     _lint_android_print(android_adv)
++    _lint_shape_print(shape_adv)
+     return 1
+ 
+ 
++# ── 宣告的形狀跟工具的跑法對不上(只看字面、只提醒;Projects/CSharp檢查閘真的擋_計劃 範圍 7)──
++_LINT_SHAPE_DOTNET_RE = re.compile(r"(?<![\w.-])dotnet(?:\.exe)?\s+(?:build|msbuild)\b")
++_LINT_SHAPE_ADVICE_TEXT = {
++    "N2": "dotnet 建置要整個專案一起編,推送前這條不是不跑就是只編到改動檔;把它寫進 .lumos/lint-project.json"
++          "(範本見 csharp-idioms 的〈檢查閘接法〉)",
++    "N3": "專案內附的工具看不懂 .lumos/lint-project.json(舊版),CI 或用內附版本跑的人不會跑整專案命令;先更新內附的工具",
++}
++
++
++def _lint_shape_advisories(config, repo_root):
++    """宣告形狀的提醒(字串清單;簽名與格式照鄰居 _lint_detekt_advisories,整專案宣告自己用 _lint_project_load 讀)。
++    N2:.lumos/lint.json 的命令字面是 dotnet build 或 dotnet msbuild(前面接 cd、包在 sh -c 裡都中),而整專案宣告沒有那個副檔名。
++    N3:整專案宣告有命令、專案內附了工具(scripts/lumos 是一般檔,不是連結)、而那支檔的內容找不到 lint-project.json 字樣——
++    舊版讀不到新檔、自己講不出來,由新版去看內附副本。只提醒:不進問題清單、不改退出碼。"""
++    proj = _lint_project_load(repo_root)[0] if repo_root is not None else {}
++    out = []
++    for stack, cmds in (config.items() if isinstance(config, dict) else ()):
++        if not isinstance(cmds, list) or proj.get(stack):
++            continue
++        label = stack if isinstance(stack, str) and re.fullmatch(r"[A-Za-z0-9_.+-]{1,16}", stack) else "?"
++        out.extend(f"[{label} 第 {idx} 條] N2:{_LINT_SHAPE_ADVICE_TEXT['N2']}" for idx, cmd in enumerate(cmds, 1)
++                   if isinstance(cmd, str) and _LINT_SHAPE_DOTNET_RE.search(cmd))
++    if proj:
++        tool = Path(repo_root) / "scripts" / "lumos"
++        try:
++            old = (tool.is_file() and not tool.is_symlink()
++                   and Path(_LINT_PROJECT_REL).name not in tool.read_text(encoding="utf-8", errors="replace"))
++        except OSError:
++            old = False
++        if old:
++            out.append(f"[專案] N3:{_LINT_SHAPE_ADVICE_TEXT['N3']}")
++    return out
++
++
++def _lint_shape_print(advisories):
++    """lint-check 人讀輸出的宣告形狀提醒(印法照 _lint_detekt_print)。"""
++    if not advisories:
++        return
++    print("  提醒:宣告的形狀跟工具的跑法對不上(只看字面判的,不影響這次結果):")
++    for a in advisories:
++        print(f"    • {a}")
++    print("  為什麼在意:以為推送前有在檢查的告警,其實沒有進閘。")
++
++
+ def _lint_detekt_print(advisories):
+     """lint-check 人讀輸出的 detekt 提醒(三段式:發生什麼 → 為什麼在意 → 細節去哪看)。"""
+     if not advisories:
+         return
+     print("  提醒:detekt 宣告實際會怎樣(只看指令字面判的,不影響這次結果):")
+     for a in advisories:
+         print(f"    • {a}")
+     print("  為什麼在意:以為有在檢查的規則,其實沒在跑、或推送時沒在擋。")
+     print("  細節與能做什麼:看 kotlin-idioms 慣例文件的「型別資訊」一節")
+ 
+@@ -46285,57 +46394,151 @@ def _lint_spawn(injected_cmd, repo_root, fail_info=None, out_path=None, argv=Non
+         if argv is not None and e.errno in (errno.ENOENT, errno.EACCES, errno.ENOEXEC, errno.ENOTDIR, errno.EPERM):
+             return None
+         raise
+     finally:
+         if fh is not None:
+             fh.close()
+         if masked:
+             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+ 
+ 
++def _lint_rel_to_root(loc, root, uri=True):
++    """報告或涵蓋清單裡的一個檔案位置 → 相對 root 的路徑(正斜線)。uri=True 時先剝 file:// 並解百分號跳脫(SARIF 的位置是 URI;
++    涵蓋清單是一般路徑,不解)。絕對路徑對 root 算相對;字面算不進 root 時兩邊換成真實路徑再算一次
++    (2026-09-14 代碼審 r1:macOS 暫存目錄是符號連結 /var → /private/var,工具回報真實路徑、root 是字面路徑時只比字面會算出一串 ../)。
++    相對路徑原樣。"""
++    import urllib.parse
++    if uri:
++        if loc.startswith("file://"):
++            loc = loc[7:]
++        loc = urllib.parse.unquote(loc)
++    if os.path.isabs(loc):
++        rel = os.path.relpath(loc, root)
++        if rel.startswith(".."):
++            _real = os.path.relpath(os.path.realpath(loc), os.path.realpath(root))
++            if not _real.startswith(".."):
++                rel = _real
++    else:
++        rel = loc
++    return rel.replace("\\", "/")
++
++
++def _lint_sarif_claims(data, root, skip_levels=(), split_suppressed=False):
++    """一份 SARIF(v2.1 與 v1.0——dotnet/Roslyn ErrorLog 預設吐 v1,Landmark 真機坐實)→ 告警清單;頂層不是物件回 None(讀不懂)。
++    每條 {file, line, end_line, source, rule, message, level};檔名相對 root。level 讀結果自己的 level,沒寫當 warning(兩版規格的預設值)。
++    skip_levels:level 在這個集合的結果不收。split_suppressed=True:認出已抑制的結果、多帶 suppressed: True
++    (2.1 版帶非空 suppressions、而且沒有任何一筆狀態是 underReview 或 rejected;1.0 版帶非空 suppressionStates)。
++    ★這兩個參數只有整專案命令給★(Projects/CSharp檢查閘真的擋_計劃 範圍 4、5):檔案命令、冒煙、規則檢查、風險掃描、回合結束檢查
++    都不帶、完全不看這幾個欄位——對所有工具一律生效的話,沒有整專案宣告的專案也會變,新舊版工具對同一個提交結論相反而沒有訊號。"""
++    if not isinstance(data, dict):
++        return None
++    claims = []
++    runs = data.get("runs") or []
++    sarif_v1 = str(data.get("version", "")).startswith("1")
++    for run in runs:
++        # Finding 1: guard run-level structure — malformed run skipped, not crashed
++        tool = run.get("tool", {})
++        driver_name = tool.get("name") if sarif_v1 else tool.get("driver", {}).get("name")
++        if not driver_name:
++            continue
++        base = run.get("originalUriBaseIds", {})
++        for r in (run.get("results") or []):
++            try:
++                if sarif_v1:
++                    # v1: locations[].resultFile.{uri,region};message 為字串
++                    rf = r["locations"][0]["resultFile"]
++                    uri = rf["uri"]
++                    start_line = rf.get("region", {}).get("startLine", 0)
++                    end_line = rf.get("region", {}).get("endLine", start_line)
++                    msg = r.get("message")
++                    message_text = (msg if isinstance(msg, str) else (msg or {}).get("text", ""))[:120]
++                else:
++                    # v2.1: locations[].physicalLocation.artifactLocation;message.text
++                    loc = r["locations"][0]["physicalLocation"]
++                    art_loc = loc["artifactLocation"]
++                    uri = art_loc["uri"]
++                    uri_base_id = art_loc.get("uriBaseId")
++                    if uri_base_id and uri_base_id in base:
++                        uri = base[uri_base_id]["uri"] + uri
++                    start_line = loc.get("region", {}).get("startLine", 0)
++                    end_line = loc.get("region", {}).get("endLine", start_line)
++                    msg = r.get("message") or {}
++                    message_text = (msg.get("text", "") if isinstance(msg, dict) else str(msg))[:120]
++                level = r.get("level") or "warning"
++                if level in skip_levels:
++                    continue
++                claim = {
++                    "file": _lint_rel_to_root(uri, root),
++                    "line": start_line,
++                    "end_line": end_line,
++                    "source": f"lint:{driver_name}",
++                    "rule": r.get("ruleId", ""),
++                    "message": message_text,
++                    "level": level,
++                }
++                if split_suppressed and _lint_sarif_suppressed(r, sarif_v1):
++                    claim["suppressed"] = True
++                claims.append(claim)
++            except (KeyError, IndexError):
++                continue
++    return claims
++
++
++def _lint_sarif_suppressed(result, sarif_v1):
++    """這條 SARIF 結果算不算已抑制(判法照 SARIF 2.1.0 的 suppressions 與 GitLab 報告轉換器:審核中或被駁回的抑制不算數)。"""
++    if sarif_v1:
++        return bool(result.get("suppressionStates"))
++    sup = result.get("suppressions")
++    return (isinstance(sup, list) and bool(sup)
++            and not any(isinstance(x, dict) and x.get("status") in ("underReview", "rejected") for x in sup))
++
++
+ def _lint_run_and_parse(cmd, repo_root, path_prefix=None, timeout=None, fail_info=None, argv=None):
+     """執行宣告的 lint 指令並解析 SARIF 輸出為 claims 清單。
+     cmd: 含 {LINT_SARIF_OUT} 佔位符的 shell 指令字串。
+     repo_root: git repo 根目錄(Path 或 str)——★同時是「在哪裡跑」與「路徑相對誰」★(既有語意,不動)。
+     path_prefix: 選配。新增告警閘把兩份快照解到 .lumos/lintbase-<隨機>/{base,head}/ 底下跑,
+       工具回報的檔名會帶著那層前綴;給了就從結果裡剝掉,還原成專案相對路徑。
+       ★一定要有預設值★:這支函式有兩個既有呼叫點與七處既有測試都用單一值呼叫。
+     timeout: 選配。不給就用 LINT_CMD_TIMEOUT;新增告警閘會傳「剩餘預算」進來,
+       否則整條閘的時間預算管不到一條正在跑的命令。
+     fail_info: 選配的 dict。開程序時系統回「參數太長」(E2BIG)就在這裡寫 too_long=True 再回沒跑——
+       新增告警閘拿它把那條命令記成「沒跑到」並擋;不接住的話例外一路漏到閘外層、整道閘例外放行
+       ([[Projects/Android的detekt推送前真的擋_計劃]] 範圍 3)。其他呼叫端不給也一樣回沒跑。
+     argv: 選配。給了就不開 shell,照這份參數清單跑、標準輸出接到暫存 SARIF(lint-new 工作樹模式;cmd 只拿來判佔位符)。
+     回傳 (list[claim], bool)——claim={file,line,source,rule,message};ok=成功產出可解析 SARIF。
+     rc≠0 不算失敗,detekt 等工具有問題時仍輸出有效 SARIF。"""
+     import json
+     import os
+     import shlex
+     import subprocess
+     import tempfile
+-    import urllib.parse
+ 
+     repo_root = str(repo_root)
+     # 生成獨立的臨時檔案路徑
+     fd, temp_path = tempfile.mkstemp(suffix=".sarif", prefix="lumos-lint-")
+     os.close(fd)
+     if _LINT_WT_REG is not None:
+         _LINT_WT_REG["temps"].add(temp_path)    # 工作樹模式:被 SIGTERM 時處理器照這份刪(os._exit 不跑下面的 finally)
+     try:
+         # 注入臨時檔路徑到指令
+         # ★佔位符沒被換掉就不跑★(2026-09-16):原樣送出去,linter 會把那串文字當成一個
+         # 不存在的路徑、回報「找不到檔」——而那條錯誤會被當成一條真發現,把風險分級撐高,
+         # 同時真正該檢查的檔一支都沒讀到。回 ok=False 讓呼叫端記成「這條沒跑」而不是「乾淨」。
+         # 兩種佔位符({LINT_FILES}、{LINT_FILES_CSV})都算,辨認走共用那支
+         # 參數清單(工作樹模式)是 _lint_wt_argv 照整詞展開的,檔名裡就算有佔位符字樣也只是檔名,不再判
+         if (_lint_gate_covers(cmd) if argv is None else not argv):
+             return [], False
++        # 整專案命令誤寫進 .lumos/lint.json 時不開程序、回沒跑(Projects/CSharp檢查閘真的擋_計劃 範圍 1):
++        # 原樣送出去,報告資料夾佔位會被當成字面檔名寫進執行目錄,而且整個建置在工作目錄或改動檔快照上跑沒有意義
++        if _lint_is_project_cmd(cmd):
++            return [], False
+         injected_cmd = None if argv is not None else cmd.replace("{LINT_SARIF_OUT}", shlex.quote(temp_path))
+         # 執行指令:使用 Popen 以便 TimeoutExpired 時能 killpg(開程序與輸出丟掉在 _lint_spawn)。
+         # 開不了程序是因為參數太長時回沒跑,不往外丟(否則一路漏到新增告警閘外層、整道閘例外放行)
+         proc = _lint_spawn(injected_cmd, repo_root, fail_info, out_path=temp_path, argv=argv)
+         if proc is None:
+             return ([], False)
+         try:
+             proc.communicate(timeout=(timeout if timeout else LINT_CMD_TIMEOUT))
+         except subprocess.TimeoutExpired:
+             _kill_proc_group(proc)
+@@ -46360,84 +46563,29 @@ def _lint_run_and_parse(cmd, repo_root, path_prefix=None, timeout=None, fail_inf
+             with open(temp_path, encoding="utf-8") as f:
+                 content = f.read(_LINT_SARIF_MAX_BYTES + 1) if wt else f.read()
+         except OSError:
+             return ([], False)
+         if not content.strip():
+             return ([], False)
+         try:
+             data = json.loads(content)
+         except json.JSONDecodeError:
+             return ([], False)
+-        # 解析 SARIF(支援 v2.1 與 v1.0——dotnet/Roslyn ErrorLog 預設吐 v1,Landmark 真機坐實)
+-        claims = []
+-        runs = data.get("runs") or []
+-        sarif_v1 = str(data.get("version", "")).startswith("1")
+-        for run in runs:
+-            # Finding 1: guard run-level structure — malformed run skipped, not crashed
+-            tool = run.get("tool", {})
+-            driver_name = tool.get("name") if sarif_v1 else tool.get("driver", {}).get("name")
+-            if not driver_name:
+-                continue
+-            base = run.get("originalUriBaseIds", {})
+-            for r in (run.get("results") or []):
+-                try:
+-                    if sarif_v1:
+-                        # v1: locations[].resultFile.{uri,region};message 為字串
+-                        rf = r["locations"][0]["resultFile"]
+-                        uri = rf["uri"]
+-                        start_line = rf.get("region", {}).get("startLine", 0)
+-                        end_line = rf.get("region", {}).get("endLine", start_line)
+-                        msg = r.get("message")
+-                        message_text = (msg if isinstance(msg, str) else (msg or {}).get("text", ""))[:120]
+-                    else:
+-                        # v2.1: locations[].physicalLocation.artifactLocation;message.text
+-                        loc = r["locations"][0]["physicalLocation"]
+-                        art_loc = loc["artifactLocation"]
+-                        uri = art_loc["uri"]
+-                        uri_base_id = art_loc.get("uriBaseId")
+-                        if uri_base_id and uri_base_id in base:
+-                            uri = base[uri_base_id]["uri"] + uri
+-                        start_line = loc.get("region", {}).get("startLine", 0)
+-                        end_line = loc.get("region", {}).get("endLine", start_line)
+-                        msg = r.get("message") or {}
+-                        message_text = (msg.get("text", "") if isinstance(msg, dict) else str(msg))[:120]
+-                    # 共用 uri 正規化:剝 file:// + unquote + 絕對路徑 relpath + 反斜線正規化
+-                    if uri.startswith("file://"):
+-                        uri = uri[7:]
+-                    uri = urllib.parse.unquote(uri)
+-                    if os.path.isabs(uri):
+-                        rel = os.path.relpath(uri, repo_root)
+-                        if rel.startswith(".."):
+-                            # ★字面算不進專案時,兩邊都換成真實路徑再算一次★(2026-09-14 代碼審 r1):
+-                            # macOS 暫存目錄是符號連結(/var → /private/var),工具回報真實路徑、
+-                            # 專案根是字面路徑時,只比字面會算出一串 ../,快照前綴剝不掉、告警對不上檔。
+-                            _real = os.path.relpath(os.path.realpath(uri), os.path.realpath(repo_root))
+-                            if not _real.startswith(".."):
+-                                rel = _real
+-                    else:
+-                        rel = uri
+-                    rel = rel.replace("\\", "/")
+-                    if path_prefix:
+-                        _pfx = str(path_prefix).replace("\\", "/").rstrip("/") + "/"
+-                        if rel.startswith(_pfx):
+-                            rel = rel[len(_pfx):]
+-                    rule_id = r.get("ruleId", "")
+-                    claims.append({
+-                        "file": rel,
+-                        "line": start_line,
+-                        "end_line": end_line,
+-                        "source": f"lint:{driver_name}",
+-                        "rule": rule_id,
+-                        "message": message_text,
+-                    })
+-                except (KeyError, IndexError):
+-                    continue
++        # 解析 SARIF(v2.1 與 v1.0)在共用的 _lint_sarif_claims;頂層不是物件當跑不出可解析結果
++        claims = _lint_sarif_claims(data, repo_root)
++        if claims is None:
++            return ([], False)
++        if path_prefix:
++            _pfx = str(path_prefix).replace("\\", "/").rstrip("/") + "/"
++            for _c in claims:
++                if _c["file"].startswith(_pfx):
++                    _c["file"] = _c["file"][len(_pfx):]
+         return (claims, True)
+     finally:
+         try:
+             os.unlink(temp_path)
+         except OSError:
+             pass
+         if _LINT_WT_REG is not None:
+             _LINT_WT_REG["temps"].discard(temp_path)
+ 
+ 
+@@ -46598,20 +46746,127 @@ def _lint_deps_load(repo_root):
+     try:
+         data = json.loads(p.read_text(encoding="utf-8"))
+     except Exception as e:
+         return ([], "依賴層宣告讀不了(" + e.__class__.__name__ + "):" + _LINT_DEPS_REL)
+     cmds = data.get("cmds") if isinstance(data, dict) else None
+     if not isinstance(cmds, list):
+         return ([], "依賴層宣告格式不對(要有 cmds 清單):" + _LINT_DEPS_REL)
+     return ([c for c in cmds if isinstance(c, str) and c.strip()], None)
+ 
+ 
++# ── 整專案命令(Projects/CSharp檢查閘真的擋_計劃,2026-12-05)──────────────────────────
++# 白話:有些檢查要整個專案一起編才跑得起來(C# 的編譯器與分析器告警)。這種命令另寫在 .lumos/lint-project.json,
++# 新增告警閘把改動前、現在兩版各整棵取出來、各跑一次再比差集。閘本身不認識任何語言:語言專屬的接法放轉接指令(lumos dotnet-sarif)。
++# ★另開一支宣告檔,不塞進 .lumos/lint.json★:舊版工具把 lint.json 裡不認得的寫法當格式問題(推送前健檢變紅),
++# 而且舊版風險掃描會在工作目錄直接跑整個建置;新檔對舊版是不認得的檔、整支忽略(沿用 .lumos/lint-deps.json 的先例)。
++_LINT_PROJECT_REL = ".lumos/lint-project.json"
++_LINT_PROJECT_DIR_TOKEN = "{LINT_SARIF_DIR}"      # 換成閘替這條命令、這一邊建的空報告資料夾(命令在裡面寫一份或多份 *.sarif)
++_LINT_PROJECT_LUMOS_TOKEN = "{LUMOS}"             # 換成「跑這次閘的 Python 加這支主程式」:兩邊都用同一支工具,不用那棵樹內附的舊版
++_LINT_PROJECT_WT_PREFIX = "lumos-lintproj-"       # 整棵取出的暫存資料夾前綴(殘骸清掃照這個前綴收)
++_LINT_PROJECT_SKIP_LEVELS = ("note", "none")      # 建議級不擋:dotnet build 的輸出也不印這些;要它進閘就在 .editorconfig 調成 warning
++_LINT_PROJECT_SHOW = 20                           # 沒被報告涵蓋的檔、新增的已抑制告警,文字輸出各最多列幾筆
++_LINT_PROJECT_ENV_HEAD = "整專案命令"             # 整專案命令記環境類時 detail 的開頭(自動放行的理由句與回頭條件照這個詞數)
++_LINT_PROJECT_KILL_HINT = "收到中斷:正在收掉整專案檢查命令與暫存工作樹;再送一次就強制結束(留下的工作樹一天後會被清掉)"
++_LINT_PROJECT_KILL_FORCE = "強制結束:整專案檢查沒跑完,這次不算檢查過"
++
++
++def _lint_is_project_cmd(cmd):
++    """這條宣告命令是不是整專案命令(含報告資料夾佔位就是)。★只有這一支回答★,其他地方不各自比字面。"""
++    return isinstance(cmd, str) and _LINT_PROJECT_DIR_TOKEN in cmd
++
++
++def _lintproject_validate(config):
++    """靜態校驗 .lumos/lint-project.json,回問題清單(每項 {stack, issue};stack 寫 project:<副檔名>,跟 lint.json 的問題分得開)。
++    正確格式 = {副檔名: [整專案命令…]}:命令必有報告資料夾佔位、不准有檔案佔位(用 _lint_gate_covers 判)與單檔輸出佔位、
++    兩個新佔位不准單獨包在一對引號裡(換進去的值已加過 shell 引號,同 _lint_csv_quoted_alone 的理由)。"""
++    if not isinstance(config, dict):
++        return [{"stack": "project:<root>", "issue": "lint-project.json 頂層必須是物件(副檔名→命令清單)"}]
++    problems = []
++    for stack, cmds in config.items():
++        tag = "project:" + str(stack)
++        if not isinstance(cmds, list):
++            problems.append({"stack": tag, "issue": f"值必須是命令清單(list),實得 {type(cmds).__name__}"})
++            continue
++        if not cmds:
++            problems.append({"stack": tag, "issue": "命令清單為空"})
++            continue
++        for idx, cmd in enumerate(cmds):
++            if not isinstance(cmd, str) or not cmd.strip():
++                problems.append({"stack": tag, "issue": f"第 {idx} 條命令為空或非字串"})
++                continue
++            problems += [{"stack": tag, "issue": f"第 {idx} 條命令{why}"} for why in _lintproject_cmd_issues(cmd)]
++    return problems
++
++
++def _lintproject_cmd_issues(cmd):
++    """一條整專案命令的佔位問題(每項是接在「第 N 條命令」後面的說明)。"""
++    got = []
++    if not _lint_is_project_cmd(cmd):
++        got.append(f"缺 {_LINT_PROJECT_DIR_TOKEN} 佔位(報告沒有地方寫=不會被讀到)")
++    if _lint_gate_covers(cmd):
++        got.append("帶了檔案佔位:整專案命令在整棵取出的樹裡跑、不收檔案清單;只檢查改動檔的命令寫在 .lumos/lint.json")
++    if "{LINT_SARIF_OUT}" in cmd:
++        got.append(f"帶了單檔輸出佔位:整專案命令的報告寫進 {_LINT_PROJECT_DIR_TOKEN} 資料夾,不用它")
++    if any(q + tok + q in cmd for q in ("'", '"') for tok in (_LINT_PROJECT_DIR_TOKEN, _LINT_PROJECT_LUMOS_TOKEN)):
++        got.append(f"把 {_LINT_PROJECT_DIR_TOKEN} 或 {_LINT_PROJECT_LUMOS_TOKEN} 單獨包在引號裡:"
++                   "換進去的值已經加過 shell 引號,再包一層會多出字面引號;拿掉那對引號")
++    return got
++
++
++def _lint_project_read(repo_root):
++    """讀 <repo_root>/.lumos/lint-project.json 並驗格式(工作目錄那一份,同 lint.json)→ {declared, parse_error, problems, config}。
++    lint-check 與健檢經 _lint_load_and_validate 拿這份;新增告警閘走 _lint_project_load。"""
++    import json
++    out = {"declared": False, "parse_error": None, "problems": [], "config": None}
++    if repo_root is None:
++        return out
++    p = Path(repo_root) / _LINT_PROJECT_REL
++    if not p.exists():
++        return out
++    out["declared"] = True
++    try:
++        with open(p, encoding="utf-8") as f:
++            config = json.load(f)
++    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
++        out["parse_error"] = str(e)
++        return out
++    out["problems"] = _lintproject_validate(config)
++    out["config"] = config
++    return out
++
++
++def _lint_project_load(repo_root):
++    """讀整專案宣告給新增告警閘用(寫法照 _lint_deps_load)→ ({副檔名: [命令…]}, 錯誤訊息 or None);沒有檔回 ({}, None)。
++    ★有任何格式問題就整支當讀不了★(回錯誤、不回命令):只跑「看起來合格」的那幾條等於替壞掉的宣告默默挑著跑;
++    呼叫端把它記成一筆環境類(自動放行、留帳),逐條問題由 lint-check 與健檢講。"""
++    st = _lint_project_read(repo_root)
++    if not st["declared"]:
++        return ({}, None)
++    if st["parse_error"]:
++        return ({}, f"{_LINT_PROJECT_REL} 讀不了(不是合法 JSON)")
++    if st["problems"]:
++        return ({}, f"{_LINT_PROJECT_REL} 讀不了(有 {len(st['problems'])} 個格式問題,lumos lint-check 看是哪幾條)")
++    return (dict(st["config"]), None)
++
++
++def _lint_decl_view(lf):
++    """_lint_load_and_validate 的結果併成 lint-check 與健檢共用的一份(兩支宣告檔都看):
++    {declared, bad:(檔名, 原因) or None, problems, files:[有宣告的檔…], problem_files:[有問題的檔…]}。"""
++    pj = lf.get("project") or {"declared": False, "parse_error": None, "problems": []}
++    both = ((".lumos/lint.json", lf), (_LINT_PROJECT_REL, pj))
++    bad = next(((name, d["parse_error"]) for name, d in both if d["parse_error"]), None)
++    return {"declared": any(d["declared"] for _n, d in both), "bad": bad,
++            "problems": [*lf["problems"], *pj["problems"]],
++            "files": [name for name, d in both if d["declared"]],
++            "problem_files": [name for name, d in both if d["problems"]]}
++
++
+ _SHEBANG_LANG = (("python", "py"), ("node", "js"), ("bash", "sh"), ("sh", "sh"),
+                  ("zsh", "sh"), ("ruby", "rb"), ("perl", "pl"))
+ 
+ 
+ def _lint_file_ext(path, repo_root=None, ref=None):
+     """這支檔該算哪個副檔名。★沒有副檔名的檔要看第一行★——
+     工具鏈自己的主程式就是這種檔(`scripts/lumos`,python3 但沒有 .py),
+     照副檔名對宣告的話,這個專案最重要的那支檔對整道閘是隱形的(2026-09-13 實跑撞到)。"""
+     import subprocess
+     ext = Path(path).suffix.lstrip(".").lower()
+@@ -46711,58 +46966,52 @@ def _lint_new_config(repo_root, text=None, from_snapshot=False):
+             exts = [x.strip().lstrip(".").lower() for x in v]
+             cfg["include_test_paths"] = frozenset(e for e in exts if e and "." not in e)
+             bad = [x for x, e in zip(v, exts) if not e or "." in e]
+             if bad:   # 空字串、多段副檔名(tar.gz)永遠比不到 Path.suffix,設了等於沒設,講出來(代碼審 r1 邊界席)
+                 cfg["warnings"].append(f"設定檔的 lint_new.include_test_paths 有 {len(bad)} 項不是單段副檔名({bad[:3]!r}),那幾項略過")
+         else:
+             cfg["warnings"].append(f"設定檔的 lint_new.include_test_paths={v!r} 不合法(要副檔名字串清單,例 [\"kt\"]),照沒設處理")
+     return cfg
+ 
+ 
+-def _lint_new_changed_files(repo_root, diff_range):
++def _lint_new_changed_files(repo_root, diff_range, deleted=None):
+     """算這次要掃哪些檔,並把改名對回舊路徑。
+     ★另開一支只給這道閘用的查詢★:既有那支 git diff -U3 同時餵給風險掃描、棧別提問、架構對照,
+     在上面加改名偵測會悄悄改掉它們的既有輸出。
+-    回 ([(現在路徑, 基準路徑 or None), …], 錯誤訊息 or None);刪除的檔不收(沒有「現在」可掃)。"""
++    回 ([(現在路徑, 基準路徑 or None), …], 錯誤訊息 or None);刪除的檔不收(沒有「現在」可掃)。
++    deleted 給一個清單時,把這次刪掉的檔的舊路徑收進去(整專案命令的觸發條件要用:刪掉一支檔會讓沒改的檔編不過;回傳值不變)。"""
+     import subprocess
+     try:
+         r = subprocess.run(["git", "-c", "core.quotePath=false", "diff", "--name-status",
+                             "--find-renames", "-z", diff_range],
+                            capture_output=True, text=True, errors="replace", cwd=str(repo_root))
+     except FileNotFoundError:
+         return ([], "這台機器找不到 git 指令")
+     if r.returncode != 0:
+         return ([], f"git 算不出 {diff_range} 這段差異:{r.stderr.strip()[:120]}")
+     out, parts, i = [], r.stdout.split("\0"), 0
+     while i < len(parts):
+         status = parts[i]
+         if not status:
+             i += 1
+             continue
+         code = status[0]
+-        if code in ("R", "C"):          # 改名/複製:舊路徑、新路徑各一欄
+-            if i + 2 >= len(parts):
+-                break
+-            out.append((parts[i + 2], parts[i + 1]))
+-            i += 3
+-        elif code == "D":               # 刪除:沒有「現在」的內容可掃
+-            i += 2
+-        elif code == "A":               # 新增:基準版沒有這支檔,它的告警全算新增
+-            if i + 1 >= len(parts):
+-                break
+-            out.append((parts[i + 1], None))
+-            i += 2
+-        else:                           # M/T 等:兩邊同一條路徑
+-            if i + 1 >= len(parts):
+-                break
+-            out.append((parts[i + 1], parts[i + 1]))
++        if code == "D":                 # 刪除:沒有「現在」的內容可掃
++            (deleted if deleted is not None else []).extend(parts[i + 1:i + 2])
+             i += 2
++            continue
++        width = 3 if code in ("R", "C") else 2      # 改名/複製:舊路徑、新路徑各一欄;其餘只有一欄路徑
++        if i + width - 1 >= len(parts):
++            break
++        # 新增:基準版沒有這支檔,它的告警全算新增;M/T 等:兩邊同一條路徑
++        out.append((parts[i + width - 1], None if code == "A" else parts[i + 1]))
++        i += width
+     return (out, None)
+ 
+ 
+ # 工具要跑得起來,光有被掃的檔還不夠(2026-09-13 真專案實測):
+ # ①它的設定檔:eslint 的設定在子目錄裡,快照只有改動檔的話它找不到而直接拒跑
+ # ②它的依賴:eslint 要 node_modules 才載得了外掛——那不進版控,所以用連結指回真的專案
+ # ★設定檔一律取「現在版」★:兩次掃描要用同一份規則,基準版那次用舊設定的話比出來的差集沒有意義
+ # eslint 設定檔名跟 _LINTER_CONFIG_MARKERS(init/健檢偵測用)兩邊都要認得;mts/cts 2026-10-15 補
+ _LINT_CONFIG_GLOBS = ("*.config.js", "*.config.mjs", "*.config.cjs", "*.config.ts", "*.config.mts", "*.config.cts",
+                       ".eslintrc*", "package.json", "tsconfig*.json", "pyproject.toml",
+@@ -47061,68 +47310,80 @@ def _lint_new_block_bits(out, hard_undone):
+         bits.append("%d 支檔路徑含逗號或分號,逗號佔位符收不了、沒被檢查" % len(sep))
+     budget_undone = [u for u in hard_undone if u["kind"] == "budget"]
+     if budget_undone:
+         bits.append("%d 條命令因為時間預算沒跑到" % len(budget_undone))
+     too_long = [u for u in hard_undone if u["kind"] == "too-long"]
+     if too_long:
+         bits.append("%d 條命令參數太長、開不了程序沒跑到" % len(too_long))
+     bits += ["作弊比對沒跑完:" + str(u.get("detail") or "原因不明") for u in hard_undone if u["kind"] == "guard"]
+     if out.get("waiver_err"):
+         bits.append(f"作弊比對有候選,但{out['waiver_err']},先修好它再放行")
++    if bits and out.get("uncovered"):
++        bits.append("另有 %d 支檔沒被檢查" % len(out["uncovered"]))    # 沒被報告涵蓋本身不擋;已經要擋時一併講出來
+     return bits
+ 
+ 
+ def _lint_new_classify(out, cfg):
+     """把跑完的結果判成擋或不擋(就地改 out)。★兩類失敗分開★:
+     環境不可用(工具沒裝/逾時/拉不到規則/放行檔讀不了)→自動放行並記帳;
+     真的有未放行的新增告警、檔太大沒被檢查、預算不足沒跑到的命令→擋,逃生門是人手動放行寫理由。"""
+     env_undone = [u for u in out["undone"] if u["kind"] == "env"]
+     hard_undone = [u for u in out["undone"] if u["kind"] != "env"]
+     if env_undone:
+         out["autopass"] = True
+-        out["autopass_reason"] = out["autopass_reason"] or "%d 條命令跑不出可解析的結果(工具沒裝/逾時/拉不到規則)" % len(env_undone)
++        n_proj = sum(1 for u in env_undone if str(u.get("detail") or "").startswith(_LINT_PROJECT_ENV_HEAD))
++        out["autopass_reason"] = out["autopass_reason"] or (
++            "%d 條命令跑不出可解析的結果(工具沒裝/逾時/拉不到規則)" % len(env_undone)
++            + (";其中整專案命令 %d 條" % n_proj if n_proj else ""))
+     hard = bool(out["new"]) or bool(out["oversize"]) or bool(hard_undone) or bool(out.get("waiver_err"))
+     if hard and cfg["mode"] == "block":
+         out["status"], out["blocked"], out["reason"] = "blocked", True, "、".join(_lint_new_block_bits(out, hard_undone))
+     elif hard:
+         out["status"], out["reason"] = "warn", "設定檔把這道閘設成只報告,不擋"
+     elif env_undone:
+         out["status"] = "env-unavailable"
+         out["reason"] = "有命令跑不動(已自動放行並記帳)"
+     elif not out["ran"] and out["report_only"]:
+         # ★一條都沒跑就不准說「乾淨」★:宣告沒帶檔案清單佔位的命令會被降級成只報不擋,
+         # 全部都是這種的時候等於整道閘沒作用。原本這裡回 clean,收尾行就寫成「沒有新增的告警」——
+         # 那句話會讓人以為檢查過了。真機坐實:某個 742 支檔的專案五條宣告沒有一條帶佔位。
+         out["status"], out["unchecked_kind"] = "not-checked", _LINT_WT_DELIBERATE   # 宣告形狀不讓跑,照設計判完了
+         out["reason"] = ("宣告的 %d 條檢查命令都沒有檔案佔位({LINT_FILES} 或 {LINT_FILES_CSV}),一條都沒跑"
+-                         "——這次改動其實沒有被檢查" % len(out["report_only"]))
++                         "——這次改動其實沒有被檢查(要整個專案一起編的工具改寫進 .lumos/lint-project.json)" % len(out["report_only"]))
++    elif out.get("uncovered"):
++        # 整專案命令有涵蓋清單、而改到的檔不在裡面:那幾支沒被檢查,不准說乾淨(Projects/CSharp檢查閘真的擋_計劃 範圍 3)
++        out["status"], out["unchecked_kind"] = "not-checked", _LINT_WT_DELIBERATE   # 專案的編法沒把它編進去,照設計判完了
++        out["reason"] = "%d 支改到的檔沒有被報告涵蓋——這次改動有檔沒被檢查" % len(out["uncovered"])
+     elif out.get("sep_emptied"):
+         # 一條命令要檢查的檔全因路徑含逗號或分號被拿掉(而且都放行過):那條沒跑,不准說乾淨
+         # ([[Projects/Android的detekt推送前真的擋_計劃]] 範圍 2,照上一格「一條都沒跑不准說乾淨」判)
+         out["status"], out["unchecked_kind"] = "not-checked", _LINT_WT_DELIBERATE   # 路徑形狀不讓跑,照設計判完了
+         out["reason"] = ("%d 條檢查命令要檢查的檔路徑都含逗號或分號、全被拿掉沒跑"
+                          "——這次改動有檔沒被檢查" % len(out["sep_emptied"]))
+     else:
+         out["status"] = "clean"
+         out["reason"] = "沒有新增的告警"
+ 
+ 
+ _LINT_NEW_MODE_RANK = {"off": 0, "warn": 1, "block": 2}
+ _LINT_NEW_TQ_SHOW = 50          # 擋下訊息最多印幾條作弊候選(其他告警照舊 8 條)
+ 
+ 
+ def _lint_new_out(range_):
+     """新增告警閘判定結果的骨架(兩種模式共用一份;回合結束檢查代碼審 r1 架構對齊席 F8:原本工作樹模式抄了一份,加鍵要兩邊跟)。"""
+     return {"status": "clean", "blocked": False, "mode": "block", "new": [], "waived": 0,
+             "weak": 0, "oversize": [], "oversize_waived": [], "undone": [], "autopass": False, "autopass_reason": "", "ran": [],
+             "report_only": [], "reason": "", "warnings": [], "guard": None, "events": [], "tools_ran": False,
+-            "waiver_err": None, "range": range_, "sep_emptied": []}
++            "waiver_err": None, "range": range_, "sep_emptied": [],
++            # 整專案命令(Projects/CSharp檢查閘真的擋_計劃):uncovered=改到卻沒被任何報告涵蓋的檔 [{file, why}];
++            # suppressed_new=這次新增、被程式內註記關掉的告警 [{file, line, rule}](只提醒)。回合結束檢查那條路兩個恆為空
++            "uncovered": [], "suppressed_new": []}
+ 
+ 
+ def _lint_new_verdict(repo_root, diff_range, deadline=None, worktree=False, since=None):
+     """worktree=True:終點是工作樹(lint-new --worktree),走 _lint_new_wt_verdict,不走下面「終點解不出來 → 環境不可用」那條既有路徑
+     (回合結束檢查計劃範圍 1 第 1 條);diff_range 不用。其餘照舊:
+     新增告警閘的判定——這道閘只問一件事:這次改動有沒有帶進新的告警(含作弊比對的候選,Projects/Android測試防竄改檢查_計劃〈二〉)。
+     回 dict{status, blocked, mode, new, waived, weak, oversize, undone, autopass, autopass_reason, ran, report_only, reason, warnings,
+     guard, events, tools_ran, waiver_err, range, sep_emptied}。autopass_reason 是自動放行的原因(擋下時 reason 會換成擋下理由,帳要寫這一個)。
+     status:off(關掉) / no-config(沒宣告檢查工具) / no-files(沒有要掃的檔) / not-checked(宣告都沒帶檔案清單佔位一條都沒跑,或有命令的檔全因分隔字元路徑被拿掉) / clean / blocked / warn / env-unavailable
+     ★兩類失敗分開★:環境不可用(工具沒裝、命令逾時、拉不到規則、版本代號解析不出、放行檔讀不了)
+@@ -47150,21 +47411,21 @@ def _lint_new_verdict(repo_root, diff_range, deadline=None, worktree=False, sinc
+         if start == _EMPTY_TREE_SHA and head_ref:
+             # 起點認成空樹時,不論寫成縮寫或完整 40 碼、兩點或三點,一律改寫成「完整空樹..終點」:縮寫 git 解不到,
+             # 三點要算空樹跟終點的共同祖先、git 也算不出來(代碼審 r2 E3)
+             base_ref, diff_range = start, f"{start}..{head_ref}"
+     if not skip_env and tip and start:
+         # 起點是空樹(新分支首推、CI 拿到全零的起點)時,「放寬前」改用跟主線的分岔點那一版
+         _lint_new_relax(repo_root, start if start != _EMPTY_TREE_SHA else _tg_start(repo_root, start, tip, deadline), tip, cfg, out)
+     if skip_env or cfg["mode"] == "off":
+         return _lint_new_off(repo_root, start, tip, skip_env, out, deadline)
+     if not tip or not start:
+-        if not _lint_new_declared(repo_root):
++        if not (_lint_new_declared(repo_root) or any(_lint_project_load(repo_root))):
+             out["status"], out["reason"] = "no-config", "這個專案沒有宣告任何檢查工具,範圍兩端又算不出來(作弊比對沒跑)"
+             return out
+         _lint_new_autopass(out, "這段範圍算不出「改動前」與「現在」兩個版本代號(終點可能是工作目錄),不硬猜")
+         return out
+ 
+     t_guard = _time.monotonic()
+     out["guard"] = _lint_new_guard(repo_root, start, tip, deadline)
+     # 比對花的時間不算進檢查命令的預算:調小預算的專案,檢查命令不會因為比對先跑而被判「時間預算沒跑到」
+     tools_deadline = deadline + (_time.monotonic() - t_guard) if deadline else None
+     waivers, werr = _lint_waivers_load(repo_root)
+@@ -47267,47 +47528,53 @@ def _lint_new_declared(repo_root):
+ 
+ 
+ def _lint_new_tools(repo_root, diff_range, base_ref, head_ref, cfg, out, waivers, werr, deadline=None):
+     """新增告警閘的檢查工具那一半(宣告在 .lumos/lint.json 與 lint-deps.json 的命令,改動前後各跑一次比差),就地填 out。
+     回 True=跑到比完(呼叫端接著判擋不擋);False=早退,out 的 status 與 reason 已經填好(no-config / no-files / env-unavailable)。"""
+     import shutil
+     import tempfile
+     import time as _time
+ 
+     lint_cfg = _lint_load_config(repo_root) or {}
+-    if not _lint_new_declared(repo_root):
++    # 整專案宣告(.lumos/lint-project.json;只有這條路讀它,回合結束檢查不讀):讀不了(壞 JSON、有格式問題)也算「有宣告」,
++    # 往下記成一筆環境類,不當成沒宣告靜默跳過;_lint_new_declared 本身不動(回合結束檢查也叫它)
++    proj, proj_err = _lint_project_load(repo_root)
++    if not (_lint_new_declared(repo_root) or proj or proj_err):
+         out["status"], out["reason"] = "no-config", "這個專案沒有宣告任何檢查工具(.lumos/lint.json 與 .lumos/lint-deps.json 都不在)"
+         return False
+ 
+-    pairs_all, err = _lint_new_changed_files(repo_root, diff_range)
++    deleted = []
++    pairs_all, err = _lint_new_changed_files(repo_root, diff_range, deleted=deleted)
+     if err:
+         _lint_new_autopass(out, err)
+         return False
+     # 兩路分開:程式碼檔走既有的「要不要掃」過濾;依賴宣告檔走自己的判斷
+     # (那個過濾把 .json/.txt/.lock 整批當成非程式碼擋掉,依賴宣告檔大多是那幾種副檔名)
+     # 原封不動的工具副本(_vendored_skip)不掃、也不進太大檢查(Projects/實驗回饋小修第二批_計劃 範圍 1;工具鏈本體回空集合)
+     # 帶改動路徑:沒有工具檔名就不跑 git show(每支工具檔一次,會吃掉檢查命令的時間預算)
+     vskip = _vendored_skip(repo_root, diff_range, paths=[a for a, _b in pairs_all])
+     code_pairs = [(a, b) for (a, b) in pairs_all if _stack_changed_ok(a, skip=vskip, keep_test_ext=cfg["include_test_paths"])]
+     dep_pairs = [(a, b) for (a, b) in pairs_all if _is_dep_manifest(a)]
+     pairs = code_pairs + [x for x in dep_pairs if x not in code_pairs]
+-    if not pairs:
++    # 這次要跑的整專案命令:要掃的檔或刪掉的檔裡有那個副檔名才跑;有要跑的就不走下面兩個「沒有檔」早退
++    proj_run = _lint_new_project_targets(proj, code_pairs, deleted, repo_root, head_ref)
++    if not pairs and not proj_run:
+         out["status"], out["reason"] = "no-files", "這次改動沒有要掃的程式碼檔或依賴宣告檔"
+         return False
+ 
+     dep_cmds, dep_err = _lint_deps_load(repo_root)
+     if dep_err:
+         _lint_new_autopass(out, dep_err)
+         return False
+     cmd_targets = _lint_new_cmd_targets(code_pairs, dep_pairs, lint_cfg, dep_cmds,
+                                         repo_root=repo_root, ref=head_ref)
+-    if not cmd_targets:
++    if not cmd_targets and not proj_run and not proj_err:
+         out["status"], out["reason"] = "no-files", "這次改動的副檔名沒有對應的檢查工具宣告"
+         return False
+ 
+     if werr:
+         _lint_new_autopass(out, werr)
+         return False
+ 
+     _lint_new_clean_stale(repo_root)
+     root = Path(repo_root) / ".lumos"
+     root.mkdir(parents=True, exist_ok=True)
+@@ -47325,29 +47592,290 @@ def _lint_new_tools(repo_root, diff_range, base_ref, head_ref, cfg, out, waivers
+         too_big = _lint_new_oversize(head_files, base_files, cfg)
+         # 已經登記過的大檔不再擋(但照樣列出來,讓人知道那支檔沒被檢查)
+         out["oversize"] = [t for t in too_big if t["key"] not in waivers]
+         out["oversize_waived"] = [t for t in too_big if t["key"] in waivers]
+         cmd_targets = _lint_new_sep_split(cmd_targets, head_files, base_files, waivers, out)
+ 
+         budget_end = deadline if deadline else (_time.monotonic() + cfg["budget_sec"])
+         base_claims, head_claims = _lint_new_run_cmds(repo_root, cmd_targets, (("base", base_files, base_dir), ("head", head_files, head_dir)),
+                                                       cfg, out, budget_end)
+ 
+-        new, weak = _lint_new_diff_claims(base_claims, head_claims, base_files, head_files)
++        # 整專案命令排在檔案命令之後(Projects/CSharp檢查閘真的擋_計劃 範圍 2):宣告檔讀不了只記一筆環境類,檔案命令的結果照算——
++        # 新加的選配檔壞掉,不該連帶停掉別的語言原本在跑的檢查
++        ctx = {"base_ref": base_ref, "head_ref": head_ref, "pairs": pairs, "base_files": base_files, "head_files": head_files,
++               "deleted": deleted}
++        new, weak = _lint_new_project_merge(repo_root, (proj_err, proj_run), ctx, cfg, out, budget_end, (base_claims, head_claims))
+         kept = [c for c in new if c.get("key") not in waivers]
+         out["waived"] += len(new) - len(kept)
+         out["new"], out["weak"] = kept, weak
++        _lint_new_project_events(out)
+     finally:
+         shutil.rmtree(work, ignore_errors=True)
+     return True
+ 
+ 
++_LINT_PROJECT_RESULT_KEYS = ("base", "head", "xbase", "xhead", "sbase", "shead")
++
++
++def _lint_new_project_targets(proj, code_pairs, deleted, repo_root, head_ref):
++    """這次要跑哪幾個副檔名的整專案命令 → [(副檔名, [命令…], [這個副檔名要掃的檔…])…]。
++    觸發:要掃的檔或這次刪掉的檔裡有那個副檔名(刪掉一支檔害沒改的檔編不過,跟改簽章是同一種事)。
++    哪支檔屬於哪個副檔名用既有的 _lint_new_cmd_targets 判(把整專案宣告餵給它,跟檔案命令同一套);刪掉的檔讀不到內容,只照檔名的副檔名。"""
++    got = []
++    for ext in sorted(proj):
++        one = {ext: proj[ext]}
++        hit = _lint_new_cmd_targets(code_pairs, (), one, repo_root=repo_root, ref=head_ref)
++        gone = _lint_new_cmd_targets([(d, None) for d in deleted], (), one)
++        if hit or gone:
++            got.append((ext, list(dict.fromkeys(proj[ext])), sorted(hit[0][1]) if hit else []))
++    return got
++
++
++def _lint_project_fail(job, out, kind, detail):
++    """一條整專案命令到此為止:記一筆沒跑到(env=自動放行、budget=擋),之後另一邊不再跑它、也不再替它記別的
++    (跟檔案命令「一邊失敗就整條記環境類」相同;否則第一邊逾時用光預算,第二邊會被判成 budget 而擋下)。"""
++    job["dead"] = True
++    out["undone"].append({"kind": kind, "cmd": job["cmd"][:80], "detail": f"{_LINT_PROJECT_ENV_HEAD}:{detail}"})
++
++
++def _lint_project_tail(text):
++    """命令輸出的最後一行非空白文字(消毒、截 200 字)→ 接在 detail 後面的一段;沒有輸出回空字串。"""
++    last = next((ln.strip() for ln in reversed(str(text or "").splitlines()) if ln.strip()), "")
++    return ("｜輸出最後一行:" + _kill_esc(last, wide=True, hidden=True)[:200]) if last else ""
++
++
++def _lint_project_budget_ok(jobs, cfg, out, budget_end):
++    """剩餘時間夠不夠單條保底;不夠就把這幾條都記成 budget(擋;判法跟檔案命令相同:不用必然逾時的值去跑)。"""
++    left = budget_end - time.monotonic()
++    if left >= cfg["per_cmd_floor_sec"]:
++        return True
++    for j in jobs:
++        _lint_project_fail(j, out, "budget", "時間預算剩 %.0f 秒,不足單條保底 %d 秒,沒跑到(可調 lint_new.budget_sec)"
++                           % (max(left, 0), cfg["per_cmd_floor_sec"]))
++    return False
++
++
++def _lint_project_covered(path, tree):
++    """讀一份涵蓋清單(一行一個絕對路徑;UTF-8,檔頭 BOM 可有可無)→ 專案相對路徑的集合。路徑只拿來比對,不拿來讀寫檔案。"""
++    try:
++        with open(path, encoding="utf-8-sig", errors="replace") as fh:
++            return {_lint_rel_to_root(ln.strip(), tree, uri=False) for ln in fh if ln.strip()}
++    except OSError:
++        return set()
++
++
++def _lint_project_keep(job, side, claims, old2now, got):
++    """一份報告解析完立刻過濾(其餘丟掉再讀下一份):①落在要掃的檔的結果(已抑制的另放);
++    ②error 級、落在沒掃的檔、而那支檔屬於這個副檔名(連帶的編譯錯誤;測試路徑也留——編不過不分是不是測試)。
++    改動前那一邊的路徑先照改名對照換成現在路徑。"""
++    for c in claims:
++        rel = c["file"]
++        now = old2now.get(rel, rel) if side == "base" else rel
++        if now in job["scan"]:
++            c = dict(c, file=now)
++            got["supp" if c.get("suppressed") else "claims"].append(c)
++        elif c.get("level") == "error" and not c.get("suppressed") and _lint_file_ext(rel) == job["ext"]:
++            got["cross"].append(dict(c, file=now))
++
++
++def _lint_project_run_one(job, tree, rdir, side, old2now, out, budget_end):
++    """一條整專案命令在一棵取出的樹裡跑一次、讀它的報告資料夾 → {claims, supp, cross, covered, n_sarif, tail};
++    當場就知道的失敗(開不了程序、開跑後逾時、有一份報告解析不了)記環境類、回 None。命令的離開碼不看(有編譯錯誤照樣有報告)。
++    ★開程序用既有的 _kill_run★:開在自己的程序群組、登記進 _KILL_RUN_LIVE(第二個終止訊號強制結束前照這張表收)、
++    逾時與中斷時整組強殺。標準輸入接空裝置,建置工具不會卡在等輸入。報告不套大小上限(那個上限只管回合結束檢查)。"""
++    import json
++    import shlex
++    which = "改動前" if side == "base" else "現在"
++    lumos = shlex.quote(sys.executable) + " " + shlex.quote(str(Path(__file__).resolve()))
++    cmd = job["cmd"].replace(_LINT_PROJECT_DIR_TOKEN, shlex.quote(rdir)).replace(_LINT_PROJECT_LUMOS_TOKEN, lumos)
++    try:
++        _rc, tail, _elapsed, timed_out = _kill_run("( " + cmd + " ) </dev/null", tree, max(1, int(budget_end - time.monotonic())))
++    except OSError as e:
++        _lint_project_fail(job, out, "env", f"{which}那一版開不了程序({e.__class__.__name__})")
++        return None
++    if timed_out:
++        _lint_project_fail(job, out, "env", f"{which}那一版開跑後逾時(可調 lint_new.budget_sec)" + _lint_project_tail(tail))
++        return None
++    got = {"claims": [], "supp": [], "cross": [], "covered": None, "n_sarif": 0, "tail": _lint_project_tail(tail)}
++    try:
++        names = sorted(os.listdir(rdir))
++    except OSError:
++        names = []
++    for name in names:
++        if not name.endswith(".sarif"):
++            continue
++        path = os.path.join(rdir, name)
++        try:
++            with open(path, encoding="utf-8-sig") as fh:
++                claims = _lint_sarif_claims(json.load(fh), tree, skip_levels=_LINT_PROJECT_SKIP_LEVELS, split_suppressed=True)
++        except Exception:   # 讀不了、不是合法 JSON、形狀怪到解析丟例外:都算這份報告解析不了
++            claims = None
++        if claims is None:
++            _lint_project_fail(job, out, "env", f"{which}那一版有一份報告解析不了({_kill_esc(name, wide=True, hidden=True)[:80]})" + got["tail"])
++            return None
++        got["n_sarif"] += 1
++        _lint_project_keep(job, side, claims, old2now, got)
++        cov = path[:-len(".sarif")] + ".covered"      # 涵蓋清單要有同名報告才算數
++        if os.path.isfile(cov):
++            got["covered"] = (got["covered"] or set()) | _lint_project_covered(cov, tree)
++    return got
++
++
++def _lint_project_side(repo_root, side, ref, jobs, old2now, cfg, out, budget_end):
++    """一邊:整棵取出一次,還活著的命令照宣告順序各跑一次(每條命令各有自己的空報告資料夾),用完收掉。
++    時間看兩次:取出之前、取出之後每條開跑之前;不足保底就記 budget。建不出樹記環境類。"""
++    live = [j for j in jobs if not j["dead"]]
++    if not live or not _lint_project_budget_ok(live, cfg, out, budget_end):
++        return
++    which = "改動前" if side == "base" else "現在"
++    with _isolated_worktree(repo_root, ref, prefix=_LINT_PROJECT_WT_PREFIX, sweep_repo=repo_root) as wt:
++        if not wt.ok:
++            for j in live:
++                _lint_project_fail(j, out, "env", f"建不出{which}那一版的工作樹({_kill_esc(wt.err, wide=True, hidden=True)})")
++            return
++        for n, j in enumerate(live):
++            if not _lint_project_budget_ok([j], cfg, out, budget_end):
++                continue
++            rdir = os.path.join(wt.scratch, f"sarif-{side}-{n}")
++            try:
++                os.mkdir(rdir)
++            except OSError as e:
++                _lint_project_fail(j, out, "env", f"建不出報告資料夾({e.__class__.__name__})")
++                continue
++            j["sides"][side] = _lint_project_run_one(j, wt.path, rdir, side, old2now, out, budget_end)
++
++
++def _lint_project_settle_ran(jobs, out):
++    """兩邊都跑完之後才判得出的失敗(沒有報告),其餘記成跑過的命令。"""
++    for j in jobs:
++        if j["dead"]:
++            continue
++        h, b = j["sides"]["head"], j["sides"].get("base")
++        if not h["n_sarif"]:
++            _lint_project_fail(j, out, "env", "現在那一版沒有產出任何報告" + h["tail"])
++        elif b is not None and not b["n_sarif"] and h["covered"] is None:
++            # 改動前沒有報告不當場記:現在那邊有涵蓋清單時交給涵蓋核對(改動前就存在的檔判成沒檢查到,這次才新增的檔照樣比)
++            _lint_project_fail(j, out, "env", "改動前那一版沒有產出任何報告、現在那一版也沒有涵蓋清單,比不出新增" + b["tail"])
++        else:
++            out["ran"].append(j["cmd"])
++
++
++def _lint_project_cov_union(live, side):
++    """那一邊、這個副檔名所有活著的命令的涵蓋清單聯集;沒有任何清單回 None。"""
++    sets = [j["sides"][side]["covered"] for j in live if j["sides"].get(side) and j["sides"][side]["covered"] is not None]
++    return set().union(*sets) if sets else None
++
++
++def _lint_project_uncovered(scan, now2old, cov_h, cov_b, out):
++    """涵蓋核對(現在那一邊有至少一份涵蓋清單才呼叫)→ 沒被涵蓋的檔的集合;逐支記進 out["uncovered"]。
++    改動前那一邊只查「改動前就存在」的檔(有舊路徑);起點是空樹時每支檔都沒有舊路徑,不會判成改動前沒涵蓋。"""
++    skip = set()
++    for f in sorted(scan):
++        old = now2old.get(f)
++        why = ("現在那一版沒有報告涵蓋它" if f not in cov_h else
++               "改動前那一版沒有報告涵蓋它,比不出新增" if old and old not in (cov_b or ()) else None)
++        if why:
++            out["uncovered"].append({"file": f, "why": why})
++            skip.add(f)        # 沒被涵蓋的檔,兩邊的告警都不進比對
++    return skip
++
++
++def _lint_project_collect(live, skip, res):
++    """活著的命令兩邊留下來的結果(落在要掃的檔、而且有被涵蓋)分進 res 的 base/head 與 sbase/shead。"""
++    for j in live:
++        for side in ("base", "head"):
++            got = j["sides"].get(side)
++            if got:
++                res[side] += [c for c in got["claims"] if c["file"] not in skip]
++                res["s" + side] += [c for c in got["supp"] if c["file"] not in skip]
++
++
++def _lint_project_cross(live, now2old, cov_h, cov_b, res):
++    """連帶的編譯錯誤分進 res 的 xbase/xhead:只在那支檔兩邊都被涵蓋清單列到時才比;
++    任一邊沒有涵蓋清單時,改成兩邊都至少有一份報告才比。"""
++    n_h = sum(j["sides"]["head"]["n_sarif"] for j in live)
++    n_b = sum(j["sides"]["base"]["n_sarif"] for j in live)
++
++    def _comparable(f):
++        if cov_h is None or cov_b is None:
++            return n_h > 0 and n_b > 0
++        old = now2old.get(f, f)
++        return f in cov_h and (old is None or old in cov_b)
++    res["xhead"] += [c for j in live for c in j["sides"]["head"]["cross"] if _comparable(c["file"])]
++    res["xbase"] += [c for j in live for c in j["sides"]["base"]["cross"]]
++
++
++def _lint_project_settle(proj, jobs, ctx, empty_base, out, res):
++    """兩邊都跑完之後:判「沒有報告」這種要看兩邊才知道的失敗、記跑過的命令、做涵蓋核對、把留下來的結果分進 res。"""
++    _lint_project_settle_ran(jobs, out)
++    now2old = dict(ctx["pairs"])
++    for ext, _cmds, _files in proj:
++        live = [j for j in jobs if j["ext"] == ext and not j["dead"]]
++        if not live:
++            continue
++        cov_h = _lint_project_cov_union(live, "head")
++        cov_b = None if empty_base else _lint_project_cov_union(live, "base")
++        skip = _lint_project_uncovered(live[0]["scan"], now2old, cov_h, cov_b, out) if cov_h is not None else set()
++        _lint_project_collect(live, skip, res)
++        if not empty_base:             # 起點是空樹:沒有「改動前」可比連帶的錯誤
++            _lint_project_cross(live, now2old, cov_h, cov_b, res)
++
++
++def _lint_new_run_projects(repo_root, proj, ctx, cfg, out, budget_end):
++    """新增告警閘跑整專案命令(Projects/CSharp檢查閘真的擋_計劃 範圍 2、3、4):改動前、現在兩版各整棵取出來各跑一次。
++    proj:這次要跑的 [(副檔名, [命令…], [要掃的檔…])…](_lint_new_project_targets);ctx:base_ref、head_ref、pairs、base_files、head_files、deleted。
++    回 {base, head:落在要掃的檔的告警(交給既有的指紋比對)、xbase, xhead:連帶的編譯錯誤、sbase, shead:已抑制的};
++    跑過的命令、沒跑到的、沒被涵蓋的檔記進 out。先改動前再現在、一次只取出一棵樹(磁碟峰值一棵樹加一份建置輸出);起點是空樹不跑改動前。
++    ★中斷★:整段包在既有的兩段式訊號處理裡——第一個 SIGTERM、SIGHUP、Ctrl-C 轉成 KeyboardInterrupt(不是 Exception,
++    推送判定外層那個「出例外就放行」接不到,被中斷不會變成放行),_kill_run 收程序群組、_isolated_worktree 收樹;
++    第二個訊號強制結束、離開碼 130(預設的 2 會被推送前掛鉤當成工具出錯而放行);兩秒內連到的同號訊號算同一個
++    (對話工具逾時常在幾毫秒內連送兩個)。"""
++    res = {k: [] for k in _LINT_PROJECT_RESULT_KEYS}
++    empty_base = ctx["base_ref"] == _EMPTY_TREE_SHA
++    old2now = {b: a for a, b in ctx["pairs"] if b}
++    jobs = [{"ext": ext, "cmd": cmd, "scan": {f for f in files if f in ctx["head_files"]}, "dead": False, "sides": {}}
++            for ext, cmds, files in proj for cmd in cmds]
++    with _situation_rule_signals(hint=_LINT_PROJECT_KILL_HINT, force_msg=_LINT_PROJECT_KILL_FORCE, force_rc=130, debounce=2.0):
++        for side, ref in (("base", ctx["base_ref"]), ("head", ctx["head_ref"])):
++            if not (side == "base" and empty_base):
++                _lint_project_side(repo_root, side, ref, jobs, old2now, cfg, out, budget_end)
++    _lint_project_settle(proj, jobs, ctx, empty_base, out, res)
++    return res
++
++
++def _lint_new_project_merge(repo_root, proj, ctx, cfg, out, budget_end, claims):
++    """跑整專案命令並把結果併進檔案命令的結果一起比 → (新增的告警, 弱比對條數);已抑制而新增的記進 out["suppressed_new"]。
++    proj=(宣告檔的錯誤訊息 or None, 這次要跑的整專案命令);claims=(檔案命令改動前的告警, 現在的告警)。"""
++    proj_err, proj_run = proj
++    base_claims, head_claims = claims
++    pr = {k: [] for k in _LINT_PROJECT_RESULT_KEYS}
++    if proj_err:
++        out["undone"].append({"kind": "env", "cmd": _LINT_PROJECT_REL, "detail": f"{_LINT_PROJECT_ENV_HEAD}:{proj_err}"})
++    elif proj_run:
++        pr = _lint_new_run_projects(repo_root, proj_run, ctx, cfg, out, budget_end)
++    new, weak = _lint_new_diff_claims(base_claims + pr["base"], head_claims + pr["head"], ctx["base_files"], ctx["head_files"])
++    # 連帶的編譯錯誤(落在沒掃的檔上的 error):那些檔不在快照裡,不給內容=身分退到「規則+檔+訊息」
++    xnew, xweak = _lint_new_diff_claims(pr["xbase"], pr["xhead"], {}, {})
++    # 已抑制的另外比一次:現在多出來的只提醒、不擋、不用放行
++    snew, _sweak = _lint_new_diff_claims(pr["sbase"], pr["shead"], ctx["base_files"], ctx["head_files"])
++    out["suppressed_new"] = [{"file": c.get("file"), "line": c.get("line"), "rule": c.get("rule")} for c in snew]
++    return new + xnew, weak + xweak
++
++
++def _lint_new_project_events(out):
++    """留帳(回頭條件要數這兩種的次數);都不進 _LINT_NEW_COUNTED_KINDS——那張表數的是「放行了幾次」,這兩種是提醒。"""
++    if out["uncovered"]:
++        out["events"].append(("uncovered", "%d 支" % len(out["uncovered"])))
++    if out["suppressed_new"]:
++        out["events"].append(("suppressed-new", "%d 條" % len(out["suppressed_new"])))
++
++
+ def _lint_new_run_cmds(repo_root, cmd_targets, sides, cfg, out, budget_end):
+     """宣告的檢查命令逐條在改動前、現在兩份快照上各跑一次 → (改動前的告警, 現在的告警);跑了、只報不擋、沒跑到的記進 out。"""
+     import time as _time
+     base_claims, head_claims = [], []
+     for cmd, want_files in cmd_targets:
+         if not _lint_gate_covers(cmd):
+             # 逐命令降級:只影響這一條命令,不讓整道閘降級(舊宣告不擋人,但不能拖累合格的新宣告)
+             out["report_only"].append(cmd)
+             continue
+         left = budget_end - _time.monotonic()
+@@ -69953,20 +70481,85 @@ def _dart_sarif_results(data):
+                 "region": {"startLine": line, "endLine": max(end_line, line)},
+             }}],
+         }
+         level = _DART_LEVEL.get(str(g.get("severity", "")).upper())
+         if level:
+             item["level"] = level
+         results.append(item)
+     return results
+ 
+ 
++# 轉接指令寫出的 MSBuild 注入檔(內容固定;2026-12-05 在 .NET 9 實測):屬性 LumosSarifDir 有值時,每個專案各寫一份 2.1 版報告
++# (檔名=消毒過的專案名__目標框架__專案檔完整路徑的雜湊;專案名含逗號時不消毒,編譯器會把逗號後面當成選項),
++# 並在編譯前把 Compile 項目的完整路徑寫進同名的 .covered(那份報告看過哪些檔;含用連結編進來的檔、不含被排除的檔)。
++_DOTNET_SARIF_TARGETS = """<Project>
++  <PropertyGroup Condition="'$(LumosSarifDir)' != ''">
++    <_LumosName>$([System.Text.RegularExpressions.Regex]::Replace('$(MSBuildProjectName)', '[^A-Za-z0-9_.-]', '_'))</_LumosName>
++    <_LumosStem>$(LumosSarifDir)/$(_LumosName)__$(TargetFramework)__$([MSBuild]::StableStringHash('$(MSBuildProjectFullPath)'))</_LumosStem>
++    <ErrorLog>$(_LumosStem).sarif,version=2.1</ErrorLog>
++  </PropertyGroup>
++  <Target Name="LumosCovered" BeforeTargets="CoreCompile" Condition="'$(LumosSarifDir)' != ''">
++    <WriteLinesToFile File="$(_LumosStem).covered" Lines="@(Compile->'%(FullPath)')" Overwrite="true" Encoding="UTF-8" />
++  </Target>
++</Project>
++"""
++_DOTNET_SARIF_TARGETS_NAME = "lumos-sarif.targets"
++_DOTNET_SARIF_BAD_CHARS = (",", ";", "%")
++
++
++def cmd_dotnet_sarif(project=None, out_dir=None, extra=None):
++    """`lumos dotnet-sarif --project <方案檔或專案檔> --out-dir <資料夾> [-- <額外的 dotnet build 參數>]`
++    橋接:整個方案建置一次,每個專案各在 <資料夾> 交一份 SARIF 報告與一份涵蓋清單(.covered),給新增告警閘的整專案命令讀
++    (Projects/CSharp檢查閘真的擋_計劃 範圍 6;擺法照 cmd_dart_sarif,不載知識圖譜)。
++    用法(專案 .lumos/lint-project.json 的 cs 棧):
++      {LUMOS} dotnet-sarif --project App.sln --out-dir {LINT_SARIF_DIR}
++    做法:在 <資料夾> 寫一支注入檔(_DOTNET_SARIF_TARGETS),用 MSBuild 的 CustomAfterMicrosoftCommonTargets 掛進每個專案——不改專案檔。
++    固定參數:--no-incremental(沒重編的專案不寫報告)、-nodeReuse:false 與 -p:UseSharedCompilation=false(不留常駐的建置節點與編譯伺服器)。
++    dotnet 的輸出原樣轉到標準錯誤。離開碼照 cmd_dart_sarif 的慣例,失敗一律回 2、標準錯誤以「擋下:」開頭:
++    資料夾的絕對路徑含逗號、分號或百分號(MSBuild 把分號當屬性分隔、編譯器把逗號後面當選項、百分號加兩位十六進位會被解成別的字元)→ 不跑;
++    找不到 dotnet;跑完一份報告都沒有。至少有一份報告回 0——不看 dotnet 的離開碼(有編譯錯誤照樣有報告,錯誤就在報告裡)。"""
++    import shutil
++    import subprocess
++    out_abs = os.path.abspath(out_dir)
++    if any(ch in out_abs for ch in _DOTNET_SARIF_BAD_CHARS):
++        print(f"擋下:--out-dir 的路徑含逗號、分號或百分號,MSBuild 與編譯器會把它切開或解成別的字元,不跑:{out_abs}", file=sys.stderr)
++        return 2
++    exe = shutil.which("dotnet")
++    if exe is None:
++        print("擋下:找不到 dotnet 執行檔——不產出報告,免得一條沒跑的檢查被當成乾淨。", file=sys.stderr)
++        return 2
++    targets = os.path.join(out_abs, _DOTNET_SARIF_TARGETS_NAME)
++    try:
++        os.makedirs(out_abs, exist_ok=True)
++        with open(targets, "w", encoding="utf-8") as fh:
++            fh.write(_DOTNET_SARIF_TARGETS)
++    except OSError as e:
++        print(f"擋下:注入檔寫不進去({e.__class__.__name__}):{targets}", file=sys.stderr)
++        return 2
++    argv = [exe, "build", project, f"-p:CustomAfterMicrosoftCommonTargets={targets}", f"-p:LumosSarifDir={out_abs}",
++            "--no-incremental", "-nodeReuse:false", "-p:UseSharedCompilation=false", "--nologo", "-v", "q", *(extra or [])]
++    sys.stderr.flush()
++    try:
++        subprocess.run(argv, stdout=sys.stderr, stderr=sys.stderr, stdin=subprocess.DEVNULL)
++    except OSError as e:
++        print(f"擋下:dotnet 跑不起來({e.__class__.__name__})", file=sys.stderr)
++        return 2
++    try:
++        n = sum(1 for name in os.listdir(out_abs) if name.endswith(".sarif"))
++    except OSError:
++        n = 0
++    if not n:
++        print("擋下:dotnet build 跑完沒有任何報告(還原套件失敗?方案檔路徑不對?)——看上面 dotnet 的輸出。", file=sys.stderr)
++        return 2
++    return 0
++
++
+ def cmd_dart_sarif(out=None):
+     """dart analyze --format=json(stdin)→ SARIF v2.1(--out 或 stdout)。
+     橋接:Dart/Flutter 的分析器沒有原生 SARIF → 轉成 lint-adapter 吃的 SARIF。
+     用法(專案 .lumos/lint.json 的 dart 棧):
+       dart analyze --format=json {LINT_FILES} 2>/dev/null | python3 scripts/lumos dart-sarif --out {LINT_SARIF_OUT}
+ 
+     ★跟 sqlfluff-sarif / stylelint-sarif 不一樣:讀不懂就失敗(rc2、不寫結果檔),不吐空結果★。
+     實跑量過:dart 沒裝、或命令沒跑起來時,上面那條宣告送進來的標準輸出是空的(錯誤訊息被 2>/dev/null 丟掉)。
+     這時吐一份「零條告警」的 SARIF,等於替一條根本沒跑的檢查報平安——新增告警閘 2026-09-13
+     修掉的就是這種假綠。不寫檔,閘讀到空檔會判「跑不動」。
+@@ -86958,24 +87551,25 @@ def _unseen_guard_lines(res):
+             full.append(f"{len(fs)} 支 {_unseen_exts_text(fs)} {word}")
+             bare.append(f"{len(fs)} 支{word}")
+     tail = ",作弊比對只看 Kotlin/Java,沒比過它們"
+     head = _unseen_fit(f"提醒:這次改到 {'、'.join(full)}{tail}", f"提醒:這次改到 {'、'.join(bare)}{tail}")
+     fs = res["files"]
+     more = [f"  另 {len(fs) - _UNSEEN_LIST_MAX} 支"] if len(fs) > _UNSEEN_LIST_MAX else []
+     return [head] + [f"  {_kill_esc(f[0])}({'測試檔' if f[2] == 'test' else '正式碼'})" for f in fs[:_UNSEEN_LIST_MAX]] + more
+ 
+ 
+ def _unseen_lint_seen(rr, decl):
+-    """宣告的程式語言裡,.lumos/lint.json 有檢查工具對應的副檔名(對應沿用 _lint_new_cmd_targets)。"""
++    """宣告的程式語言裡,.lumos/lint.json 或 .lumos/lint-project.json 有檢查工具對應的副檔名(對應沿用 _lint_new_cmd_targets)。"""
+     cfg = _lint_load_config(rr)
+     cfg = cfg if isinstance(cfg, dict) else {}
+-    return {e for e in decl if _lint_new_cmd_targets([("_" + e, None)], (), cfg)}
++    proj = _lint_project_load(rr)[0]     # 整專案宣告有命令的副檔名也算看得懂(讀不了時回空=照實算沒看)
++    return {e for e in decl if _lint_new_cmd_targets([("_" + e, None)], (), cfg) or _lint_new_cmd_targets([("_" + e, None)], (), proj)}
+ 
+ 
+ def _codeloop_unseen_step(repo_root, marker_branch, marker_sha, diff_range):
+     """推送判定放行時算三格沒看的檔(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 4)→ None(沒宣告、沒有本分支自己的改動)或
+     {"cells": {"choice"|"guard"|"lint": [檔…]}, "error": None|原因}。範圍用表態與盲判共用的 _codeloop_disp_range(本分支自己的改動);
+     三格傳同一個 memo 給 _unseen_files:宣告、改動清單、終點檔案清單、工具副本只算一次,三格照各自的副檔名與口徑篩;整段共用 _UNSEEN_BUDGET。
+     新增告警閘那格讀收尾當下的 last_lint_new:None(那道沒跑)或 off 不算。任何例外只記成算不出來的文字(照 last_arch:不寫帳、不改 rc)。"""
+     deadline = time.monotonic() + _UNSEEN_BUDGET
+     try:
+         decl = _unseen_decl(repo_root)
+@@ -88129,20 +88723,31 @@ def _cl_say_disp_block(dv, branch, head_sha, diff_range, marker_branch, at_sha):
+     print(f"    lumos pitfalls --diff {_rng} --dispositions-template --carry > /tmp/disp.json   # 填完:", file=sys.stderr)
+     _bflag = f" --branch {marker_branch}" if marker_branch and marker_branch != branch else ""
+     if at_sha and at_sha != head_sha:
+         _bflag += f" --at-sha {at_sha}"   # 推的不是 checkout 的版本:表態要綁被推的 sha(r1 外家 finder f5)
+     print(f"    lumos code-loop dispositions /tmp/disp.json{_bflag}", file=sys.stderr)
+ 
+ 
+ _LINT_MSG_SHOW = 120     # 擋下訊息每條告警印幾個字;跟 _lint_run_and_parse 截 SARIF 訊息的 120 同數
+ 
+ 
++def _cl_say_lint_block_project(_lv):
++    """擋下訊息裡整專案命令的兩段:沒被報告涵蓋的檔(列前 5 支)與這次新增的已抑制告警。"""
++    _unc = _lv.get("uncovered") or []
++    for _u in _unc[:5]:
++        print(f"  - 沒被檢查:{_u.get('file')}——{_u.get('why')}", file=sys.stderr)
++    if len(_unc) > 5:
++        print(f"  …另有 {len(_unc) - 5} 支檔沒被檢查(全部看:lumos lint-new --diff {_lv.get('range') or '<範圍>'} --json)", file=sys.stderr)
++    if _lv.get("suppressed_new"):
++        print(f"  提醒:這次新增 {len(_lv['suppressed_new'])} 條被程式內註記關掉的告警(不擋;確認不是為了過閘才關的)", file=sys.stderr)
++
++
+ def _cl_say_lint_block(reason, verdict, branch, head_sha):
+     """新增告警那一道的擋下訊息。"""
+     # 三段式:發生什麼 → 為何在意 → 指令獨立一行
+     _lv = verdict.get("lint_new") or {}
+     _new = _lv.get("new") or []
+     _tq = [c for c in _new if str(c.get("rule") or "").startswith("tq/")]
+     _other = [c for c in _new if not str(c.get("rule") or "").startswith("tq/")]
+     print(f"擋下:這次改動帶進了新的問題({reason})——分支 {branch},版本 {head_sha[:8]}。", file=sys.stderr)
+     for _c in _other[:8]:
+         _wk = "(弱比對:工具沒給程式碼片段,只能用訊息比)" if _c.get("weak") else ""
+@@ -88158,20 +88763,22 @@ def _cl_say_lint_block(reason, verdict, branch, head_sha):
+     # 路徑含逗號或分號:逗號佔位符的命令收不了它([[Projects/Android的detekt推送前真的擋_計劃]] 範圍 2)
+     for _o in [o for o in _lv.get("oversize") or [] if o.get("kind") == "separator"][:5]:
+         print(f"  - {_o['file']}:路徑含逗號或分號,detekt 這類用逗號串檔名的命令收不了它,沒被檢查;"
+               f"改檔名(拿掉逗號與分號)也行,確認不用檢查就放行:", file=sys.stderr)
+         print(f"      {_lint_waive_cmd(_o)}", file=sys.stderr)
+     for _u in _lv.get("undone") or []:
+         if _u.get("kind") == "guard":
+             print(f"  - 作弊比對沒跑完:{_u.get('detail')}", file=sys.stderr)
+         elif _u.get("kind") != "env":
+             print(f"  - 沒跑到:{_u.get('detail')}｜{_u.get('cmd')}", file=sys.stderr)
++    # 整專案命令:沒被報告涵蓋的檔與這次新增的已抑制告警列在擋下訊息後面(Projects/CSharp檢查閘真的擋_計劃 範圍 3、4)
++    _cl_say_lint_block_project(_lv)
+     print("在意的原因:這道閘只擋你這次帶進來的問題,舊的一概不管;放著不處理,下一個人就分不出哪些是新欠的。", file=sys.stderr)
+     _cl_say_lint_next(_lv, _new, _other, _tq)
+ 
+ 
+ def _cl_say_lint_tq(lv, tq):
+     """擋下訊息的作弊候選段:最多印 _LINT_NEW_TQ_SHOW 條,每條附該確認什麼;超過時印列出全部的指令。"""
+     if tq:
+         print(f"  作弊比對(從 {str((lv.get('guard') or {}).get('start') or '?')[:12]} 起算):", file=sys.stderr)
+     for _c in tq[:_LINT_NEW_TQ_SHOW]:
+         print(f"  - {_c.get('file')}:{_c.get('line')} [{_c.get('rule')}] {_c.get('message', '')}", file=sys.stderr)
+@@ -88188,20 +88795,23 @@ def _cl_say_lint_next(_lv, _new, _other, _tq):
+     if _lv.get("waiver_err"):
+         print(f"接下來:{_lv['waiver_err']}——先修好它(現在放行一定失敗),再重推。看壞在哪一行:", file=sys.stderr)
+         print(f"    python3 -m json.tool {_LINT_NEW_WAIVERS_REL}", file=sys.stderr)
+         return
+     if _new or _lv.get("oversize"):
+         print("接下來(確認是誤報就放行,會留下紀錄並被統計;指紋、規則、檔名都填好了,補上理由照抄):", file=sys.stderr)
+     for _c in _other[:8] + _tq[:_LINT_NEW_TQ_SHOW]:
+         print(f"    {_lint_waive_cmd(_c)}", file=sys.stderr)
+     if not _new and _lv.get("oversize"):
+         print("    lumos lint-waive <指紋> --note \"<為什麼放行>\"", file=sys.stderr)
++    if any(_u.get("kind") == "budget" for _u in _lv.get("undone") or []):
++        print("接下來(時間預算不夠跑完的命令):把 .lumos/config.json 的 lint_new.budget_sec 調大再推;"
++              "整專案命令兩版各建置一次,建議調到單邊建置時間的三倍以上。", file=sys.stderr)
+     if any(_u.get("kind") == "guard" for _u in _lv.get("undone") or []):
+         print("作弊比對本身壞了(不是你的改動有問題):回報這段訊息;這一次要先過就設環境變數再推(會留帳):", file=sys.stderr)
+         print("    LUMOS_SKIP_LINT_NEW=1 git push", file=sys.stderr)
+ 
+ 
+ def _cl_say_ok_extras(dv):
+     """code-loop check 放行時印的表態閘與新增告警閘小結(從 cmd_code_loop 搬出來、內容不變);有資安登記時另印安全證據一行
+     與 7 天內到期的提醒(沒登記的專案一字不多)。"""
+     _er = getattr(_codeloop_guard_verdict, "last_e2e", None)
+     if _er and _er.get("status") in ("pass", "waived", "not-required"):
+@@ -88214,42 +88824,50 @@ def _cl_say_ok_extras(dv):
+             print(f"  提醒(7 天內到期):{_secinv_show(_r)}")
+     if dv and dv.get("applicable"):
+         print(f"  表態閘:{dv['applicable']} 題適用、{dv.get('checked', 0)} 題表態核對過(gate={dv.get('gate_mode')})")
+     _lv = getattr(_codeloop_guard_verdict, "last_lint_new", None)
+     if _lv:
+         _cl_say_lint_guard_notes(_lv)
+         _cl_say_lint_ok(_lv)
+     _cl_say_unseen()
+ 
+ 
++def _cl_say_lint_ok_suppressed(_lv):
++    """放行小結裡「這次新增幾條已抑制告警」那一行(「提醒:」開頭,過得了推送前掛鉤的轉印樣式)。"""
++    if _lv.get("suppressed_new"):
++        print(f"  提醒:這次新增 {len(_lv['suppressed_new'])} 條被程式內註記關掉的告警(不擋;看是哪幾條:lumos lint-new --diff <範圍>)")
++
++
+ def _cl_say_lint_ok(_lv):
+     """放行小結的新增告警閘那一行(warn 時改成「提醒:」開頭的只報不擋小結)。"""
+     if _lv.get("status") not in ("off", "no-config", "no-files"):
+         _bits = [f"跑了 {len(_lv.get('ran') or [])} 條檢查命令"] if _lv.get("tools_ran") else []
+         _g = _lv.get("guard") or {}
+         if _g and not _g.get("error") and not _g.get("no_baseline"):
+             _bits.append(f"作弊比對看過 Kotlin/Java 的改動(從 {str(_g.get('start') or '?')[:12]} 起算)")
+         if _lv.get("waived"):
+             _bits.append(f"{_lv['waived']} 條先前放行過")
+         if _lv.get("report_only"):
+-            _bits.append(f"{len(_lv['report_only'])} 條命令沒有檔案清單佔位、只報不擋")
++            _bits.append(f"{len(_lv['report_only'])} 條命令沒有檔案清單佔位、只報不擋(要整個專案一起編的工具改寫進 .lumos/lint-project.json)")
++        _bits += [f"{len(_lv['uncovered'])} 支檔沒被報告涵蓋"] if _lv.get("uncovered") else []
+         _ow = _lv.get("oversize_waived") or []
+         _ow_sep = [o for o in _ow if o.get("kind") == "separator"]
+         if len(_ow) > len(_ow_sep):
+             _bits.append(f"{len(_ow) - len(_ow_sep)} 支檔太大沒檢查(已登記)")
+         if _ow_sep:
+             _bits.append(f"{len(_ow_sep)} 支檔路徑含逗號或分號沒檢查(已放行)")
+         if _lv.get("autopass"):
+             # ★講真正的原因,不要一律寫成「有命令跑不動」★:放行檔讀不了、版本代號解析不出
+             # 都會走自動放行,含糊帶過會讓人以為是工具的問題、不去修真正壞掉的東西
+             _bits.append(f"自動放行並記帳({_lv.get('autopass_reason') or '原因不明'})")
+         _st = _lv.get("status")
++        _cl_say_lint_ok_suppressed(_lv)
+         if _st == "warn":
+             print(f"  提醒:新增告警閘只報不擋,有 {len(_lv.get('new') or [])} 條({'、'.join(_bits)})")
+             return
+         _head = {"env-unavailable": "沒能完整檢查",
+                  "not-checked": "★這次改動沒有被檢查★"}.get(_st, "沒有新增的告警")
+         # 沒檢查到的兩種改成「提醒:」開頭:推送前掛鉤放行時只轉印符合 _cl_ok_forward_re 的行,原本這兩種整行被吞掉(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 4)
+         _pre = "提醒:" if _st in ("env-unavailable", "not-checked") else ""
+         print(f"  {_pre}新增告警閘:{_head}({'、'.join(_bits)})")
+ 
+ 
+@@ -88853,28 +89471,31 @@ HELP_WHEN = {
+     "push-range": "推送前掛鉤在新分支首推時用:印跟主線的分岔點..頂端(頂端已在主線印頂端..頂端,判不了印空樹..頂端),會擋的閘照這個範圍查。",
+     "summary-add": "摘要加一行(要有 WHY:/RULE: 這類前綴;預設接在最後,--after 片段插在那一條之後);寫前跑提交時那套筆記形狀與格子檢查,過不了就不寫。",
+     "summary-line": "改摘要裡的一行:給舊片段與新片段,換掉唯一對上的那一處(對到好幾處會列出來,用 --nth 指定);新片段給空字串就是刪掉那段。",
+     "updated-sync": "doctor 說有筆記的 updated 落後 git 最後改動時:lumos updated-sync --stale 一次改成今天(或給節點名只改那幾篇);先看加 --dry-run。",
+     "ci-status": "只看上次 CI 結果,不打網路。",
+     "events": "這幾場 Claude 會談做了什麼(回合、工具呼叫、子代理),讀 lumos-ledger 外掛寫的事件帳;唯讀。",
+     "testmap": "檔案↔測試的依賴地圖:build 挖一次,affected 依 diff 推薦該跑哪些測試。",
+     "build": "挖掘檔案↔測試的關係,存成地圖。",
+     "affected": "改了這些檔,具體該跑哪幾個測試(建議,不擋)。",
+     "test-layers": "改了這些檔,該跑哪一層測試(單元 / 整合 / UI)的提醒,不擋。",
+-    "lint-check": ".lumos/lint.json 宣告的 linter 真的跑得動嗎。--smoke 真跑。",
++    "lint-check": ".lumos/lint.json 與 .lumos/lint-project.json 宣告的 linter 寫得對嗎、真的跑得動嗎。--smoke 真跑(整專案命令不跑,用 lint-new --diff 驗)。",
+     "lint-waive": "新增告警閘擋下來的那條是誤報?帶指紋和理由放行,會留痕被統計。--list 看放行過什麼。",
+-    "lint-new": "派審查員或記通過之前自己先跑新增告警那道(跟推送前同判):lumos lint-new --diff main..HEAD;rc1 擋、rc0 乾淨或刻意不查、rc3 沒檢查到(不算乾淨)。",
++    "lint-new": "派審查員或記通過之前自己先跑新增告警那道(跟推送前同判):lumos lint-new --diff main..HEAD;rc1 擋、rc0 乾淨或刻意不查、rc3 沒檢查到(不算乾淨)。"
++                "--diff 會跑 .lumos/lint.json 的檔案命令與 .lumos/lint-project.json 的整專案命令;--json 多 uncovered(沒被報告涵蓋的檔)與 suppressed_new(這次新增、被程式內註記關掉的告警)兩欄。",
+     "rule-check": "自寫規則每條都有會翻紅的樣本嗎。沒樣本的規則可能是死的。",
+     "rule-gap": "逃逸帳標了該抓卻還沒寫的規則,列成待辦。",
+     "sqlfluff-sarif": "把 sqlfluff 的 JSON 輸出轉成 SARIF,接進 lint 適配器。",
+     "stylelint-sarif": "把 stylelint 的 JSON 輸出轉成 SARIF,接進 lint 適配器。",
+     "dart-sarif": "把 dart analyze 的 JSON 輸出轉成 SARIF,接進 lint 適配器;讀不懂就失敗、不吐空結果。",
++    "dotnet-sarif": "C# 專案接進推送前的新增告警閘:寫在 .lumos/lint-project.json 的整專案命令裡(範本 {LUMOS} dotnet-sarif --project <方案檔> --out-dir {LINT_SARIF_DIR}),"
++                    "整個方案建置一次、每個專案各交一份報告與涵蓋清單。",
+     "anchor": "測試 / hook 檔有沒有被動過:verify 比對,approve 核可並留痕。",
+     "python-path": "git 掛鉤用來挑直譯器:印一支 Python 3.14 以上的絕對路徑;有設 LUMOS_PYTHON 就只認它,不合格回 2 並說明。",
+     "enforcement": "各層防護現在到底有沒有生效(唯讀):hooks 註冊了嗎、pre-commit/pre-push 接了嗎、CI/anchor 在不在。",
+     "arch-template": "Android 專案要採用目標架構(MVVM 加 DDD)時:先照技能文件 target-arch-android-template.md 問人六個開關,再敲 `lumos arch-template android --root <根套件> --scope <目錄> --modules … --legacy … --usecase … --ddd … --interfaces … --ui-state …` 看預覽,用 `--print node|targets|legacy|test` 取單段原文存檔。只讀,不寫任何檔。",
+     "spec-freeze": "設計審派工前凍結計劃:計劃在會談目錄時敲 `lumos spec-freeze <計劃> --out governance/review-reports/<編號>/rN-snapshot.md`;計劃在別的工作樹時,先在那裡敲 `lumos spec-freeze <計劃>`(不帶 --out,只建不掛分支的提交、印那一行),再回會談目錄敲 `lumos spec-freeze <完整提交編號>:<路徑> --out governance/review-reports/<編號>/rN-snapshot.md`。印的那行 `LUMOS-SPEC: <完整提交編號>:<路徑>` 貼進派工詞(只對 Claude 編排有效)。不動分支、ref 與 index;--out 只收執行所在 repo 的 governance/review-reports/ 底下,已存在而且內容不同就拒絕。",
+     "dispatch-lens": "代碼審派工詞的固定席鏡頭:Claude 側 hook 自動叫;Codex 編排時派工前一刻敲 `--arm <base>..<head> --seats N`(子代理開場各領一席,10 分 TTL),派完 `--disarm`。手動看內容給 <base>..<head>(從 base 讀,合約行原文附上、隱藏字元轉成看得見的寫法;base 不在主線→rc4 放行)。",
+     "verify": "比對驗證器檔案指紋與基準線,不符 rc1。",
+     "approve": "刻意改了驗證器,重算指紋寫回基準線並留理由。",
+     "quote-check": "審查報告的引句是不是真的在凍結快照裡;錨不到的不採信。",
+     "link-candidates": "哪些 code 沒有任何筆記連到它,列候選;要不要補由人裁。",
+@@ -89979,34 +90600,34 @@ def main():
+     tmb.add_argument("--json", dest="tm_json", action="store_true")
+     tma = tmsub.add_parser("affected", help="diff → 建議測試(advisory)")
+     tma.add_argument("--diff", dest="tm_diff", default=None)
+     tma.add_argument("--repo", dest="tm_repo", default=None)
+     tma.add_argument("--json", dest="tm_json", action="store_true")
+     p = sub.add_parser("test-layers", help="測試層軟提醒(vault-free,恆 rc0):diff 命中 .lumos/test-layers.json 宣告棧 → 提醒該跑的測試層")
+     p.add_argument("--diff", dest="tl_diff", help="diff range(如 main..HEAD)")
+     p.add_argument("--repo", dest="tl_repo", help="repo root(預設 cwd 向上找 .git)")
+     p.add_argument("--json", dest="tl_json", action="store_true", help="JSON 輸出")
+ 
+-    p = sub.add_parser("lint-check", help="檢查 .lumos/lint.json 宣告健康度(收『宣告了跑不動的東西』破口):靜態格式校驗 + --smoke 真跑冒煙")
++    p = sub.add_parser("lint-check", help="檢查 .lumos/lint.json 與 .lumos/lint-project.json 宣告健康度(收『宣告了跑不動的東西』破口):靜態格式校驗 + --smoke 真跑冒煙(整專案命令不跑)")
+     p.add_argument("--repo", dest="lc_repo", help="repo root(預設 cwd 向上找 .git)")
+     p.add_argument("--smoke", dest="lc_smoke", action="store_true", help="真跑每條宣告命令、驗有無產出可解析 SARIF(抓 task 不存在/工具沒裝的空殼)")
+     p.add_argument("--json", dest="lc_json", action="store_true", help="JSON 輸出")
+ 
+     p = sub.add_parser("lint-new", help="跟推送前閘同判的新增告警檢查(審查前自己先跑;檢查本身不寫治理帳,只有 --record-stop-block 記一筆收工擋下)",
+                        description="什麼時候用:" + HELP_WHEN["lint-new"] + "\n退出碼:1=擋(有未放行的新增告警);0=乾淨或刻意不查(clean、warn、off、no-config、no-files);"
+-                                   "3=沒檢查到(not-checked、env-unavailable;這支指令的 3 是「沒檢查到、不算乾淨」,"
++                                   "3=沒檢查到(not-checked、env-unavailable;含改到的檔沒被整專案命令的報告涵蓋;這支指令的 3 是「沒檢查到、不算乾淨」,"
+                                    "不是其他指令的「找不到知識圖譜」);2=參數錯(--diff 與 --worktree 沒恰好給一個、旗標組合不對)。")
+     p.add_argument("--diff", dest="ln_diff", help="要判的範圍,兩端都要給(例 main..HEAD)")
+     p.add_argument("--worktree", dest="ln_worktree", action="store_true",
+                    help="工作樹對 HEAD(收工鉤子用):只跑寫死的 ast-grep 白名單命令,宣告檔不乾淨、合併中、超過 50 支不檢查")
+     p.add_argument("--since", dest="ln_since", help="配 --worktree:只看修改時間不早於這個 epoch 秒數的檔(回合起點)")
+-    p.add_argument("--json", dest="ln_json", action="store_true", help="stdout 最後一行印 JSON(status、全部新增告警、批次雜湊)")
++    p.add_argument("--json", dest="ln_json", action="store_true", help="stdout 最後一行印 JSON(status、全部新增告警、批次雜湊、uncovered 沒被報告涵蓋的檔、suppressed_new 這次新增的已抑制告警)")
+     p.add_argument("--pgid-file", dest="ln_pgid", help="配 --worktree:檢查工具的程序群組編號寫進這支檔(一行一個),給呼叫端逾時時收")
+     p.add_argument("--budget", dest="ln_budget", help="這次的總預算秒數(正數;覆寫設定檔 lint_new.budget_sec,從指令一開始起算)")
+     p.add_argument("--record-stop-block", dest="ln_record", help="只記帳:收工鉤子真的擋下後記一筆 stop-lint(配 --count、--prompt)")
+     p.add_argument("--count", dest="ln_count", help="配 --record-stop-block:擋下幾條")
+     p.add_argument("--prompt", dest="ln_prompt", help="配 --record-stop-block:回合編號(prompt_id)")
+     p.add_argument("--repo", dest="ln_repo", help="repo root(預設 cwd 向上找 .git,跟 code-loop check 同一個找法)")
+     p.add_argument("--all", dest="ln_all", action="store_true", help="新增告警全部列出(預設最多 20 條)")
+ 
+     p = sub.add_parser("lint-waive", help="把某條新增告警的指紋標成已放行(新增告警閘的逃生門;要寫理由、會被統計)")
+     p.add_argument("waive_key", nargs="?", help="擋下訊息裡印的那串指紋;改動選擇點寫 choice:<檔>:<行>(--note \"<等價|不是需求|不適用>:<理由>\")")
+@@ -90031,20 +90652,26 @@ def main():
+ 
+     p = sub.add_parser("sqlfluff-sarif", help="sqlfluff --format json(stdin)→ SARIF v2.1(橋接 SQL linter 進 lint-adapter)")
+     p.add_argument("--out", dest="sqlfluff_out", help="輸出 SARIF 檔路徑(預設 stdout)")
+ 
+     p = sub.add_parser("stylelint-sarif", help="stylelint --formatter json(stdin)→ SARIF v2.1(橋接 CSS/SCSS linter 進 lint-adapter)")
+     p.add_argument("--out", dest="stylelint_out", help="輸出 SARIF 檔路徑(預設 stdout)")
+ 
+     p = sub.add_parser("dart-sarif", help="dart analyze --format=json(stdin)→ SARIF v2.1(橋接 Dart/Flutter 分析器進 lint-adapter;讀不懂 rc2 不寫檔)")
+     p.add_argument("--out", dest="dart_out", help="輸出 SARIF 檔路徑(預設 stdout)")
+ 
++    p = sub.add_parser("dotnet-sarif", help="整個方案建置一次,每個專案各交一份 SARIF 報告與涵蓋清單(橋接 C# 編譯器與分析器告警進新增告警閘的整專案命令;失敗 rc2)",
++                       description="什麼時候用:" + HELP_WHEN["dotnet-sarif"], formatter_class=argparse.RawDescriptionHelpFormatter)
++    p.add_argument("--project", dest="dotnet_project", required=True, help="方案檔或專案檔(必填:資料夾裡有兩支時 dotnet build 會直接失敗)")
++    p.add_argument("--out-dir", dest="dotnet_out_dir", required=True, help="報告資料夾(整專案命令裡寫 {LINT_SARIF_DIR})")
++    p.add_argument("dotnet_extra", nargs=argparse.REMAINDER, help="-- 之後的參數原樣交給 dotnet build")
++
+     p = sub.add_parser("anchor", help="錨點完整性(vault-free):測試 runner/把關 hooks 的 sha256 baseline")
+     asub = p.add_subparsers(dest="anchor_cmd", required=True)
+     av = asub.add_parser("verify", help="比對錨點 sha256 vs baseline;不符 rc=1(baseline 不存在 rc=0+警示)")
+     av.add_argument("--repo", dest="anchor_repo", help="repo root(預設 cwd 逐層向上找 .git)")
+     av.add_argument("--json", dest="as_json", action="store_true", help="輸出 JSON")
+     aa = asub.add_parser("approve", help="重算錨點 hash 寫回 baseline + governance-log 留痕(改錨點的合法路徑)")
+     aa.add_argument("--repo", dest="anchor_repo", help="repo root(預設 cwd 逐層向上找 .git)")
+     aa.add_argument("--note", required=True, help="一句話理由(必填,進留痕)")
+ 
+     sub.add_parser("python-path", help="印一支 Python 3.14 以上的絕對路徑(git 掛鉤用;LUMOS_PYTHON 有設就只認它)")
+@@ -90501,20 +91128,24 @@ def main():
+                           depth=args.impact_depth, as_json=args.impact_json,
+                           ranked=args.impact_ranked, top=args.impact_top,
+                           min_score=args.impact_min, stdin_payload=args.impact_stdin,
+                           incidents_only=args.impact_inc_only)
+     if args.cmd == "sqlfluff-sarif":
+         return cmd_sqlfluff_sarif(out=args.sqlfluff_out)
+     if args.cmd == "stylelint-sarif":
+         return cmd_stylelint_sarif(out=args.stylelint_out)
+     if args.cmd == "dart-sarif":
+         return cmd_dart_sarif(out=args.dart_out)
++    if args.cmd == "dotnet-sarif":
++        _extra = list(args.dotnet_extra or [])
++        return cmd_dotnet_sarif(project=args.dotnet_project, out_dir=args.dotnet_out_dir,
++                                extra=_extra[1:] if _extra[:1] == ["--"] else _extra)
+     if args.cmd == "quote-check":
+         return cmd_quote_check(args.qc_report, args.qc_spec, as_json=args.qc_json, rule=args.qc_rule)
+     if args.cmd == "seat-check":
+         return cmd_seat_check(args.sc_report, args.sc_dispatch, ledger=args.sc_ledger, as_json=args.sc_json, seat=args.sc_seat)
+     if args.cmd == "severity-check":
+         return cmd_severity_check(args.sv_loop, args.sv_round, args.sv_auditor, repo=args.sv_repo)
+     if args.cmd == "link-candidates":
+         return cmd_link_candidates(code_file=args.lc_file, goldset=args.lc_goldset,
+                                    repo=args.lc_repo, as_json=args.lc_json)
+     if args.cmd == "anchor":
