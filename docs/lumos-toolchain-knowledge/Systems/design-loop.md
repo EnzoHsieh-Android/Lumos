@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-01
+updated: 2026-12-05
 self_audit: sonnet/2026-08-30
 about_code_stamp: claude/2026-09-03/4cd5c56bb0bd
 tags:
@@ -91,6 +91,7 @@ summary: |-
   WHY:seat-check 讀每席材料:派工單形狀與 loop status --roster 共用 _dispatch_seat_elems(seats 陣列優先於頂層 auditor、頂層陣列、扁平物件),報告檔名完全等於 <round>-<席名>(seat、auditor、id 三欄各算一次)或 --seat 挑恰好一席,挑不到而有席列了材料 rc2;材料相對路徑先目前目錄、再派工單目錄;有一份讀不到就不判出界;roster 依形狀種類對扁平而沒有 auditor 的派工單照舊跳過(不算無名席);挑不到席用專屬例外;共用形狀函式只切形狀,頂層有 auditor 而 seats 空或不是陣列照主線整份算一席是 roster 那側的規則(seat-check 照回 rc2);含孤立代理字元的路徑照收,外來字串不逐欄位跳脫、在三個寫出點統一編碼(--json 與 --ledger 用既有 _json_text_escaped 單行輸出、中文照原樣,文字整行 _kill_esc(hidden, wide));材料先判一般檔(FIFO 當讀不到);超深巢狀派工單當壞損 [出處:[[Projects/實驗回饋小修第二批_計劃]] 範圍 2;代碼審 r1] [因:卷證派工單九成是 seats 陣列,原本只讀最外層 materials、每次回 vacuous 看起來像通過;讀不到的材料判出界會寫假的越界帳] [不選:後綴比對(席名是另一席名的後綴、複審報告沿用原席名加字尾都會挑錯席);只照派工單目錄解(卷證多數寫成 repo 相對路徑)] [test:t_seat_check_reads_seats_array] [test:t_seat_check_seats_unmatched_rc2] [test:t_seat_check_unreadable_materials_no_oos]
   PITFALL:seat-check 讀材料時自己寫「絕對路徑照用、相對接目錄」的判斷,違反只准在 _under_root 寫這種判斷的共用函式守衛,主線 CI 才翻紅 [出處:2026-12-01 主線 CI(PR #245 合併後第 1、2 份)] [根因:補小工具前沒先搜既有的 _under_root] [修法:兩個候選都走 _under_root 再去重] [test:t_nogo_shared_helpers_used]
   SEE:[[Systems/規格閘]] [[Projects/條款回指範圍_計劃]]
+  WHY:[2026-12-05 [[Projects/規格閘四個卡點修補_計劃]] 範圍 4]設計審手冊先判門段「規格閘要在實作前跑」補「派實作代理時,範本 §5 已含這個停點」,「新檔換成空殼」後面補空殼的回傳值要避開每一條的預期值 [出處:議題 [[Issues/規格閘先紅證據的補跑說明太繞]]] [因:實驗裡實作代理漏了這個停點;空殼回 0 剛好等於預期而綠] [test:t_sgfix_impl_template_has_spec_gate_stop];同一次把 templates.md(家是 [[Systems/每輪修補差異派工]])§5 實作派工範本第 1 點的 TDD 改成「先寫測試 → 跑 lumos spec-gate <計劃>,風險低要看到新行為各自紅並留下留痕(擋下就照它印的改,不要先寫實作)→ 實作 → 綠」,「測試品質先讀」那句保留(實驗裡實作代理照 TDD 做卻沒停下跑規格閘,事後補跑約 3.4 分鐘、7.8 萬 token;子代理只讀派工詞)
 decisions:
   - content: 收斂判準 K=2(連 2 輪 caught 且 severity∈{clean,minor}),寫進 spec 本體與 loop_status --need 預設;漏抓(missed)仍是一筆 record、仍算進 cap,判決不採信但不消失
     id: d1

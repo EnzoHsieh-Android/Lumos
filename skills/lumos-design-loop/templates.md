@@ -282,7 +282,7 @@ nice-to-have 轉化成的 fix。
 {前面任務踩過的坑，一句話傳承：如「種子必須綁店否則 guard 測試假綠」}
 
 補充脈絡與慣例：
-1. 測試品質先讀 lumos-project-notes 的 `commands/03-寫回圖譜.md`〈實作測試品質〉，列輸入／預期結果／判準來源／應抓到的錯誤。TDD：先寫測試跑紅 → 實作 → 綠。{測試指令、環境變數、harness 模式指引}
+1. 測試品質先讀 lumos-project-notes 的 `commands/03-寫回圖譜.md`〈實作測試品質〉，列輸入／預期結果／判準來源／應抓到的錯誤。TDD:先寫測試 → 跑 `lumos spec-gate <計劃>`,風險低要看到新行為各自紅並留下留痕(擋下就照它印的改,不要先寫實作)→ 實作 → 綠。{測試指令、環境變數、harness 模式指引}
 2. {環境細節：PATH、連線字串來源}
 3. **commit 慣例（pre-commit gate 硬擋 code 無圖譜 commit）**：把計劃節點
    {路徑} 的 Task {N} checkbox 勾成 [x] 同 commit 進。message 照 brief。

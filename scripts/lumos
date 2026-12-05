@@ -16916,6 +16916,10 @@ def _spec_gate_green_only(clauses, keeps, verdicts):
     return [] if other else greens
 
 
+# 實作後補跑時換的空殼回值提醒(規格閘四個卡點修補_計劃 範圍 4):規格閘本地補法與推送前那份共用同一句
+_STUB_VALUE_HINT = "空殼的回傳值要避開每一條的預期值"
+
+
 def _spec_gate_low_not_red(env, rel, text, rows_b, judged, clauses, keeps, verdicts):
     """風險低沒過「新行為各自紅」(Projects/筆記指令健檢與規格閘小修_計劃〈做法〉10 B1,決策 d2)→ rc。
     (a)沒過的全是「已綠」、而且已有條款指紋與門規則版本都相同的風險低留痕 → 做完了,不用重跑:rc0、不寫新留痕(原留痕的紅證據保留);
@@ -16942,11 +16946,20 @@ def _spec_gate_low_not_red(env, rel, text, rows_b, judged, clauses, keeps, verdi
         print("    2. 改的是既有檔:把它暫時換回實作前的版本(測試檔留現在的):")
         print("         git restore --source=<實作前的提交> -- <那支檔>")
         print("    3. 實作是新檔:不要移走(移走後測試匯入失敗是跑不起來=弱證據,不算紅),暫時換成只留介面的空殼(函式在、不做事),讓測試在斷言上紅")
+        print(f"       {_STUB_VALUE_HINT}(看預期值表或測試裡的預期):回 0、空字串、空清單、false 常剛好等於某條預期而綠;"
+              "換成表裡與測試裡都沒出現的值(例如一個不可能的數字或字串;預期值本身有 -1 就別用 -1);"
+              "布林這類兩種值都被測到、換不出的,照最後一行改 plan_risk: high 走設計審")
         print("    4. 在同一個工作目錄跑規格閘拿到紅與留痕,再把實作換回來:")
         print(f"         lumos spec-gate {_sh_quote(Path(rel).stem)}")
         print("         git restore --source=HEAD -- <實作的檔>")
+        print("       換空殼後重跑仍有條款綠:先查是不是空殼值剛好等於那條的預期;不是,再查測試有沒有走到被換成空殼的那支檔;"
+              "都不是,代表那條測試抓不到這個錯,要改測試")
         print("    這樣補跑的測試不會有紅燈版(規格閘判綠過的 Kotlin/Java 測試,之後再跑出紅也不存;例外見 lumos test-guard 的「抓不到」清單;Projects/規格閘紅燈測試快照_計劃)")
         print("    換不出能讓測試在斷言上紅的版本,就把計劃開頭欄位改成 plan_risk: high,走設計審")
+        # 實作後才跑被擋記一筆(規格閘四個卡點修補_計劃 範圍 4):這條路不寫 spec-gate-run 也不寫留痕,不記 gov 數不到;
+        # 只記這條分支、其他原因的擋下不記;記帳失敗不改判定(_gate_event_or_warn)
+        _gate_event_or_warn(_vault_repo_root(env), "spec-gate", "low-after-impl",
+                            f"實作後才跑、沒有相符留痕:{'、'.join(greens)[:300]} 已綠", hard=True, nodes=[rel])
     return 1
 
 
@@ -17759,7 +17772,7 @@ def _spec_gate_push_one(env, rr, prel, n, rec, idx, ctx=None, done=False):
         return (f"{prel}:留痕記的測試 {'、'.join(_esc_clean(x, 60) for x in cfg_gone[:5])} 在測試索引找不到(設定從多平台改回單平台了?"
                 "名字帶冒號,多半是那時寫的「平台:名字」;身分格式換了,不猜是哪一支);實作還沒綠:照現在的設定重跑 "
                 f"lumos spec-gate {_sh_quote(Path(prel).stem)} 就會寫新留痕;實作已經綠:重跑不會寫新留痕,照規格閘「實作後才跑」的補法"
-                "(先提交實作、把實作暫時換回只留介面的空殼讓測試紅、跑規格閘、再換回),或把計劃開頭欄位改成 plan_risk: high 走設計審"), None
+                f"(先提交實作、把實作暫時換回只留介面的空殼讓測試紅({_STUB_VALUE_HINT})、跑規格閘、再換回),或把計劃開頭欄位改成 plan_risk: high 走設計審"), None
     if cfg_gone:
         notes.append(f"留痕記的測試在測試索引找不到({'、'.join(_esc_clean(x, 60) for x in cfg_gone[:5])}——設定改過?)")
         tests = [t for t in tests if t not in cfg_gone]
@@ -34758,30 +34771,44 @@ def _about_code_key(root, value):
     return nfc(real or rel)
 
 
-def _about_code_path(env, value):
+# 先寫規格、檔還沒寫出來時被 about_code 擋下的說明(Projects/規格閘四個卡點修補_計劃 範圍 1):new system --code 與 append 系統節點
+# 遇到「找不到」才接這句;這句對 new 與 append 都照做得到(append 時節點已在,不能叫人「先不帶 --code 建」)。
+_ABOUT_CODE_SPEC_FIRST_HINT = "檔還沒寫出來(先寫規格)時,先別登記這支檔,檔寫出來後再 lumos append <節點> about_code <檔>"
+
+
+def _about_code_path(env, value, with_kind=False):
     """about_code 的一項要是「這個 repo 裡真的存在的程式檔」(2026-09-10 代碼審 r1)。
 
     回 (正規化後的 repo 相對路徑, None) 或 (None, 擋下的理由)。
+    with_kind=True 時多回第三個值:理由代碼(missing、dir、abs、outside、vault、case,另有 empty、unreadable;通過是 None),
+    給 new 與 append 分出「找不到」那一種接先規格後登記的說明,不靠比對訊息字串(規格閘四個卡點修補_計劃 範圍 1);lint 不帶,回傳不變。
     ★先解析再比對 repo 根★:只看「存不存在」的話,絕對路徑與 ../ 都會繞出 repo 而且通過;
     存成正規化的樣子,排序加分用的鍵才對得上(src/../src/a.py 跟 src/a.py 要是同一個)。"""
+    relp, why, kind = _about_code_path_kind(env, value)
+    return (relp, why, kind) if with_kind else (relp, why)
+
+
+def _about_code_path_kind(env, value):
+    """_about_code_path 的本體:回 (路徑, 理由, 理由代碼)。"""
     v = str(value).strip().replace("\\", "/")   # Windows 反斜線寫法也收(r3 邊界席:原本永遠「找不到」)
     if not v:
-        return None, "about_code 不能是空的"
+        return None, "about_code 不能是空的", "empty"
     if Path(v).is_absolute():
-        return None, f"about_code 要寫 repo 相對路徑,「{v}」是絕對路徑"
+        return None, f"about_code 要寫 repo 相對路徑,「{v}」是絕對路徑", "abs"
     root = _vault_repo_root(env).resolve()
     target = (root / v).resolve()
     try:
         relp = target.relative_to(root).as_posix()
     except ValueError:
-        return None, f"「{v}」跑出這個 repo 了(repo 根是 {root})"
+        return None, f"「{v}」跑出這個 repo 了(repo 根是 {root})", "outside"
     if not target.is_file():
-        return None, (f"「{v}」不是這個 repo 裡的檔案" + ("(它是目錄;about_code 要寫到檔案)" if target.is_dir() else "(找不到)"))
+        isdir = target.is_dir()
+        return None, (f"「{v}」不是這個 repo 裡的檔案" + ("(它是目錄;about_code 要寫到檔案)" if isdir else "(找不到)")), ("dir" if isdir else "missing")
     # ★筆記不是程式檔★(筆記欄位關卡補齊_計劃 S14):有一篇 Issue 就是用 append 把一篇筆記路徑寫進 about_code;
     # 要連結別篇筆記請寫進 related,about_code 只放這篇管的程式檔。
     try:
         target.relative_to(env.vault.resolve())
-        return None, f"「{v}」在圖譜資料夾裡,是筆記不是程式檔——要連結別篇就寫進 related"
+        return None, f"「{v}」在圖譜資料夾裡,是筆記不是程式檔——要連結別篇就寫進 related", "vault"
     except ValueError:
         pass
     # ★大小寫要跟磁碟上的真實檔名一致★(r2):排序加分拿這個值去比對 git 的改動路徑(大小寫敏感);
@@ -34791,10 +34818,23 @@ def _about_code_path(env, value):
     # ★讀不到目錄的檔名清單就擋★(r3 併發資源席:原本當成「寫對了」放行,錯字大小寫照樣存進去)
     real, unreadable = _disk_spelling(root, relp)
     if unreadable:
-        return None, f"讀不到目錄 {unreadable} 的檔名清單,沒辦法確認「{v}」的大小寫有沒有寫對"
+        return None, f"讀不到目錄 {unreadable} 的檔名清單,沒辦法確認「{v}」的大小寫有沒有寫對", "unreadable"
     if nfc(real) != nfc(relp):
-        return None, f"「{v}」的大小寫跟磁碟上的檔名不一致(磁碟上是 {real})"
-    return relp, None
+        return None, f"「{v}」的大小寫跟磁碟上的檔名不一致(磁碟上是 {real})", "case"
+    return relp, None, None
+
+
+def _append_about_code_value(env, rel, value):
+    """append about_code 的寫入前檢查:回正規化後的 repo 相對路徑;擋下時印原因、回 None(呼叫端回 rc2、檔案沒動)。"""
+    value, why, kind = _about_code_path(env, value, with_kind=True)
+    if not why:
+        return value
+    print(f"擋下:{why},檔案沒動。about_code 要填這個 repo 裡真的存在的程式檔(repo 相對路徑)", file=sys.stderr)
+    # 只有「找不到」而且是系統節點才接先規格後登記的順序(規格閘四個卡點修補_計劃 範圍 1);事故節點的 about_code 是出事的檔,一定已存在
+    _n = env.notes.get(rel)
+    if kind == "missing" and _n is not None and _n.fields.get("type") == "system":
+        print(f"  {_ABOUT_CODE_SPEC_FIRST_HINT}", file=sys.stderr)
+    return None
 
 
 def cmd_append(env, rel, key, value):
@@ -34817,9 +34857,8 @@ def _cmd_append_locked(env, rel, key, value):
             print(f"提醒:lands_in 只收純字串,已把 {_esc_clean(str(value), 120)} 改成 {norm}")
             value = norm
     if key == "about_code":
-        value, why = _about_code_path(env, value)
-        if why:
-            print(f"擋下:{why},檔案沒動。about_code 要填這個 repo 裡真的存在的程式檔(repo 相對路徑)", file=sys.stderr)
+        value = _append_about_code_value(env, rel, value)
+        if value is None:
             return 2
     path = env.vault / rel
     lines, s, e = load_raw_for_edit(path)
@@ -36368,6 +36407,23 @@ NEW_HINT = {
 }
 
 
+def _cmd_new_code_blocked(ntype, name, code, responsibility, bad):
+    """new 的 --code 有擋下理由時一次印完;系統節點有「找不到」的,另接先規格後登記的說明與重下指令(規格閘四個卡點修補_計劃 範圍 1)。
+    重下指令只拿掉找不到的那幾支(其他理由的照留,讓人看得到還要改哪支),值一律寫成 --旗標=值:開頭是 - 的值分開寫會被 argparse 當成另一個旗標(代碼審 r1)。"""
+    for _c, err, _k in bad:
+        print(f"擋下:--code {err},沒建檔", file=sys.stderr)
+    gone = {c for c, _e, k in bad if k == "missing"}
+    if not gone or ntype != "system":   # 事故節點不接:事故的 about_code 是出事的檔,一定已存在
+        return
+    redo = ["lumos", "new", ntype, name] + [f"--code={c}" for c in code if c not in gone]
+    if responsibility is not None:
+        redo.append(f"--responsibility={responsibility}")
+    # 其他理由的 --code 照留在重下指令裡,照貼會再被擋——先講明要改好那幾支(代碼審 r2 邊界席)
+    lead = "上面其他被擋的 --code 改好後再建節點" if any(k != "missing" for _c, _e, k in bad) else "先建節點"
+    print(f"  {_ABOUT_CODE_SPEC_FIRST_HINT};{lead}:", file=sys.stderr)
+    print("    " + " ".join(_sh_quote(str(x)) for x in redo), file=sys.stderr)
+
+
 def cmd_new(env, ntype, name, today, plan=None, systems=None, code=None, responsibility=None):
     if ntype not in TEMPLATES:
         print(f"擋下:這個筆記類型工具不認得,沒建檔。可用的類型:{sorted(TEMPLATES)}", file=sys.stderr)
@@ -36395,14 +36451,16 @@ def cmd_new(env, ntype, name, today, plan=None, systems=None, code=None, respons
     if responsibility is not None and not _nodehome_resp_ok(responsibility):
         print(f"擋下:--responsibility 要至少 {_NODEHOME_RESP_MIN_CHARS} 個字、要有實字——一句話講這篇負責什麼、不負責什麼", file=sys.stderr)
         return 2
-    code_rels = []
+    code_rels, bad = [], []
     for c in code:
-        relp, err = _about_code_path(env, c)
-        if err:
-            print(f"擋下:--code {err},沒建檔", file=sys.stderr)
-            return 2
-        if relp not in code_rels:
+        relp, err, kind = _about_code_path(env, c, with_kind=True)
+        if err:   # 每一支的理由都先收齊、一次講完(規格閘四個卡點修補_計劃 範圍 1;代碼審 r1:找不到混目錄時原本只講到先擋的那種)
+            bad.append((c, err, kind))
+        elif relp not in code_rels:
             code_rels.append(relp)
+    if bad:
+        _cmd_new_code_blocked(ntype, name, code, responsibility, bad)
+        return 2
     sys_rels = [_norm_rel(x) for x in (systems.split(",") if systems else []) if x.strip()]
     plan_rels = [_norm_rel(x) for x in (plan.split(",") if plan else []) if x.strip()]
     for rel in sys_rels + plan_rels:
@@ -36487,6 +36545,8 @@ def cmd_new(env, ntype, name, today, plan=None, systems=None, code=None, respons
         print("  提醒:這篇沒說它管哪幾支檔(about_code 是空的)。不管任何程式檔的節點通常是「主題」不是「模組」"
               "——改那些檔的時候,工具推不出這篇。")
         print("    lumos append <節點> about_code <檔>")
+        # 先寫規格時就是要先建空節點(規格閘四個卡點修補_計劃 範圍 1);計劃裡寫將新增的檔照手冊寫法:反引號後面緊接「(新增)」(lumos refcheck 認得)
+        print("    先寫規格、檔還沒寫出來的話,這樣建就對了;檔寫出來後照上一行補(計劃裡寫將新增的檔:反引號後面緊接「(新增)」)")
         print("  真的是主題篇,就在負責範圍裡講明它為什麼不管檔:")
         print("    lumos set <節點> responsibility \"<為什麼不管檔、它負責什麼>\"")
     # [示範回饋小修 S1] 計劃筆記的慣例是 Projects/<主題>_計劃;名稱完全沒有底線後綴時(照直覺只打主題)建好再提醒,
