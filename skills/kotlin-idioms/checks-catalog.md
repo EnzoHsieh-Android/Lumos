@@ -1676,6 +1676,8 @@
 
 同一行多類可挑時照三級先後挑(1 兄弟寫法 API、2 空值處理與刪掉陳述 NUL 與 SBR、3 運算子 AOR、ROR、LCR、UOI;同一級裡照舊用行指紋打亂),等級表在 check.py 的 CHOICE_TIERS([[Projects/選擇點挑法易混淆寫法優先_計劃]]);表格不加等級欄。
 
+C-1 到 C-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=` 換 `>`、`<=` 換 `<`,照 PIT 的 conditionals boundary;換上去帶不出唯一的一段時照舊打亂),常數在 check.py 的 CHOICE_FIRST_CAND([[Projects/選擇點變異回報修補_計劃]])。
+
 已撤列號:(無)
 
 | 列號 | 類別 | ast-grep 規則 | 錨點 | 候選壞法 | 型別前提 | 需補的 import | 對應決策表 | 為什麼行為不同 | 出處 |

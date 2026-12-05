@@ -81743,14 +81743,17 @@ def _choice_also(text, row, b, op, new, s=None, e=None):
     return None if why else also
 
 
-def _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, tiers=None):
+def _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, tiers=None, first=None):
     """一行的候選壞法依挑法順序一個一個交出(〈用詞〉;論文 4.1 Listing 2):①這一行有選擇點的類別用行指紋當種子打亂;②依序取類別;③那個類別的節點照錨點由左到右、
     同欄外層優先;④節點的候選用同一種子打亂,沒被型別前提排除、產得出來的依序交出;⑤換下一個節點、下一個類別。第一個交出的就是 _choice_pick 不帶 skip 挑到的那個。
     每個交出的壞法 dict 帶身分(_choice_identity;不唯一時 identity 是 None)、列、類別、錨點行、編輯與 also。ctx 交給 _choice_identity(同一支檔共用)。
     合批編譯檢查換候選(Projects/選擇點存活回指條款_計劃 範圍 2 ①、6)與跳過集合都從這裡依序往下取,不另寫一套挑法。
     tiers(規則包的 CHOICE_TIERS,{類別: 1 到 3};Projects/選擇點挑法易混淆寫法優先_計劃):①改成每一級各自取出這一行有的類別(順序照 categories)、
     各用同一個種子打亂,再由第 1 級往第 3 級串接(兄弟寫法先、空值與刪陳述次之、運算子最後);查不到或值不是 1 到 3 的類別當第 3 級(防呆)。
-    None 或空字典:整個當一級,就是加等級之前的挑法。上一級產不出壞法(全被排除、產不出編輯、全在跳過集合)就往下一級取。"""
+    None 或空字典:整個當一級,就是加等級之前的挑法。上一級產不出壞法(全被排除、產不出編輯、全在跳過集合)就往下一級取。
+    first(規則包的 CHOICE_FIRST_CAND 經 choice_tables 篩過的 {列號: 樣板};Projects/選擇點變異回報修補_計劃〈做法〉4):④那一列有優先候選、類別是 ROR、
+    而且它換上去帶得出唯一的一段(_choice_identity 不是 None)時排第一、其餘照舊打亂接在後面;帶不出唯一就整列照舊打亂(邊界候選只換運算子、old 窗窄,
+    不能讓原本有壞法的行變成不唯一)。None 或空字典:跟加優先候選之前逐項相同。"""
     import random
     seed = int(fp, 16)
     cats = [c for c in categories if any(rows[n["rule"]]["category"] == c for n in nodes)]
@@ -81771,6 +81774,11 @@ def _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ct
             random.Random(seed).shuffle(cands)
             if _choice_excluded(row, n):
                 continue
+            pref = (first or {}).get(row["id"]) if row["category"] == "ROR" else None
+            if pref in cands and pref != cands[0]:
+                pe = _choice_edits(b, n, row, n["op"], pref)
+                if pe and _choice_identity(rel, text, fp, row, pe, line_of, ctx) is not None:
+                    cands = [pref] + [c for c in cands if c != pref]
             for tpl in cands:
                 edits = _choice_edits(b, n, row, n["op"], tpl)
                 if not edits:
@@ -81802,12 +81810,13 @@ def _choice_node_info(b, n, row, edits, ident):
     return {"node_s": ns, "node_e": ne, "node_old": old_text, "node_new": seg.decode("utf-8"), "operands": ops, "anchor": row["anchor"]}
 
 
-def _choice_pick(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, skip=None, tiers=None):
+def _choice_pick(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx=None, skip=None, tiers=None, first=None):
     """一行一個壞法(〈用詞〉;論文 4.1):_choice_pick_iter 交出的第一個、身分的 new_sha 不在 skip(跳過集合:合批編譯檢查確認編不過的候選,
     Projects/選擇點存活回指條款_計劃〈用詞〉跳過集合)裡的那個 → 壞法 dict 或 None。不唯一的候選(identity 是 None)照現在回傳、由呼叫端標 not_unique。
-    skip 不給(或空)時就是第一個候選,跟加 skip 之前挑到的相同。tiers 轉給 _choice_pick_iter(等級表;None 是不分級的舊挑法)。"""
+    skip 不給(或空)時就是第一個候選,跟加 skip 之前挑到的相同。tiers 轉給 _choice_pick_iter(等級表;None 是不分級的舊挑法);first 也轉過去
+    (優先候選表;None 是加優先候選之前的挑法)。"""
     skip = skip or ()
-    for mut in _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx, tiers=tiers):
+    for mut in _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ctx, tiers=tiers, first=first):
         if mut["identity"] is None or mut["identity"]["new_sha"] not in skip:
             return mut
     return None
@@ -81913,7 +81922,8 @@ def _choice_file_points(rel, text, lines_changed, scan, tables, deadline=None, s
         ent = {"file": rel, "line": ln, "fp": fp, "decl": decl, "status": "arid", "mutant": None}
         live = [n for n in nodes if not n["arid"]]
         if live:
-            pick = functools.partial(_choice_pick, rel, text, b, line_of, ln, live, rows, tables["categories"], fp, ctx, tiers=tables.get("tiers"))
+            pick = functools.partial(_choice_pick, rel, text, b, line_of, ln, live, rows, tables["categories"], fp, ctx, tiers=tables.get("tiers"),
+                                     first=tables.get("first"))
             _choice_line_pick(ent, pick, (skip or {}).get((rel, fp)) or set())
         out.append(ent)
     return out

@@ -151356,16 +151356,21 @@ def t_choice_points_batch2_stable():
     texts = {n: (smp / n).read_text(encoding="utf-8") for n in names}
     scan, _v, bad = m._choice_scan(Path(GRAPHCTL).resolve().parents[1], texts, 120)
     check("S7 既有樣本掃得完", not bad, str(bad))
-    got = []
-    for n in names:
-        lines = texts[n].split("\n")
-        for ent in m._choice_file_points(n, texts[n], list(range(1, len(lines) + 1)), scan.get(n, {"choice": [], "arid": [], "error": []}), tables):
-            if _re.search(r"\?\.|\?:|\blet\b|combine|LaunchedEffect|remember", lines[ent["line"] - 1]):
-                continue
-            mu = ent["mutant"] or {}
-            got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha")))
+    def collect(tb):
+        got = []
+        for n in names:
+            lines = texts[n].split("\n")
+            for ent in m._choice_file_points(n, texts[n], list(range(1, len(lines) + 1)), scan.get(n, {"choice": [], "arid": [], "error": []}), tb):
+                if _re.search(r"\?\.|\?:|\blet\b|combine|LaunchedEffect|remember", lines[ent["line"] - 1]):
+                    continue
+                mu = ent["mutant"] or {}
+                got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha")))
+        return got
+    # 釘值是加入那一批之前的挑法、沒有比較運算邊界優先;優先候選(選擇點變異回報修補計劃)另驗:只准 C-1 到 C-4 的行換成邊界候選
+    got, got_now = collect(dict(tables, first=None)), collect(tables)
     diff = [x for x in got if x not in _CB2_S7_PIN] + [x for x in _CB2_S7_PIN if x not in got]
     check(f"S7 只含第一版語法的既有樣本行 {len(_CB2_S7_PIN)} 行:挑法跟加入前釘下的相同", not diff and len(got) == len(_CB2_S7_PIN), str(diff)[:500])
+    _crb_pin_first_check(got_now, _CB2_S7_PIN, tables.get("first") or {})
 
 
 # ── 選擇點表第三批(Projects/選擇點表第三批業務情境寫法_計劃)──
@@ -151766,17 +151771,22 @@ def t_choice_points_batch3_stable():
     texts = {n: (smp / n).read_text(encoding="utf-8") for n in names}
     scan, _v, bad = m._choice_scan(Path(GRAPHCTL).resolve().parents[1], texts, 120)
     check("S7 第一版樣本掃得完", not bad, str(bad))
-    got = []
-    for n in names:
-        lines = texts[n].split("\n")
-        for ent in m._choice_file_points(n, texts[n], list(range(1, len(lines) + 1)), scan.get(n, {"choice": [], "arid": [], "error": []}), tables):
-            if _re_mod.search(_CB3_S7_SKIP, lines[ent["line"] - 1]):
-                continue
-            mu = ent["mutant"] or {}
-            got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha")))
+    def collect(tb):
+        got = []
+        for n in names:
+            lines = texts[n].split("\n")
+            for ent in m._choice_file_points(n, texts[n], list(range(1, len(lines) + 1)), scan.get(n, {"choice": [], "arid": [], "error": []}), tb):
+                if _re_mod.search(_CB3_S7_SKIP, lines[ent["line"] - 1]):
+                    continue
+                mu = ent["mutant"] or {}
+                got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha")))
+        return got
+    # 釘值是加入那一批之前的挑法、沒有比較運算邊界優先;優先候選(選擇點變異回報修補計劃)另驗:只准 C-1 到 C-4 的行換成邊界候選
+    got, got_now = collect(dict(tables, first=None)), collect(tables)
     diff = [x for x in got if x not in _CB3_S7_PIN] + [x for x in _CB3_S7_PIN if x not in got]
     check(f"S7 第一版樣本裡不含第二、三批語法的 {len(_CB3_S7_PIN)} 行:挑法跟第三批加入前釘下的相同", not diff and len(got) == len(_CB3_S7_PIN),
           str(diff)[:500])
+    _crb_pin_first_check(got_now, _CB3_S7_PIN, tables.get("first") or {})
 
 
 # ── 選擇點挑法易混淆寫法優先(Projects/選擇點挑法易混淆寫法優先_計劃)──
@@ -152018,6 +152028,160 @@ def t_choice_disposition_survived_new_pick():
     check("S9 ★對照★ 依覆蓋判的存活不看 new_sha(照舊回 survived,交給覆蓋指紋判)", d == "survived", str(d))
     d = m._choice_disposition([{"verdict": "killed", "killing_test": "k", "new_sha": "zz"}], False, {"k"}, new_sha=nsha)
     check("S9 ★對照★ 殺掉不看 new_sha(照舊回 killed)", d == "killed", str(d))
+
+
+def _crb_pin_first_check(got_now, pin, first):
+    """既有釘值測試(第二、三、五批 S7)的補驗(選擇點變異回報修補 S7):帶優先候選的挑法跟釘值比,不是 C-1 到 C-4 的行要逐項相同;
+    C-1 到 C-4 的行要嘛換成那一列的邊界候選、要嘛(邊界候選帶不出唯一時)跟釘值相同;而且至少一行真的換成邊界候選(不然沒驗到優先)。"""
+    by = {(x[0], x[1]): x for x in pin}
+    bad, switched = [], 0
+    for x in got_now:
+        old = by.get((x[0], x[1]))
+        if old is not None and old[3] in first:
+            if x == old:
+                continue
+            if x[3] == old[3] and x[4] == first[old[3]] and x[2] == "mutant":
+                switched += 1
+                continue
+        if x != old:
+            bad.append((old, x))
+    check("選擇點變異回報修補 S7 帶優先候選的挑法:只有 C-1 到 C-4 的行換成邊界候選,其餘跟釘值相同", not bad and len(got_now) == len(pin) and switched > 0,
+          f"switched={switched} {str(bad)[:500]}")
+
+
+# ── 選擇點變異回報修補 第 4 篇:比較運算邊界互換優先(Projects/選擇點變異回報修補_計劃〈做法〉4)──
+# 四列各一行(只有那一列的節點)、PIT CONDITIONALS_BOUNDARY 的對映:> → >=、< → <=、>= → >、<= → <
+_CRB_CASES = (("C-1", "        if (daySum > CAP) save()\n", "daySum > CAP", {"A": "daySum", "B": "CAP"}, "$A >= $B", "daySum >= CAP"),
+              ("C-2", "        if (a < b) save()\n", "a < b", {"A": "a", "B": "b"}, "$A <= $B", "a <= b"),
+              ("C-3", "        if (a >= b) save()\n", "a >= b", {"A": "a", "B": "b"}, "$A > $B", "a > b"),
+              ("C-4", "        if (a <= b) save()\n", "a <= b", {"A": "a", "B": "b"}, "$A < $B", "a < b"))
+# 改之前那版程式(75d1e57ec)對 `if (daySum > CAP) save()` 十個行指紋(_CT_FPS)挑到的壞法,寫死(S8)
+_CRB_C1_OLD = (('C-1', '$A >= $B', 'da729a9b14354c3f'), ('C-1', '$A >= $B', 'da729a9b14354c3f'), ('C-1', '$A < $B', '2b57b0c2badf548b'),
+               ('C-1', '$A < $B', '2b57b0c2badf548b'), ('C-1', 'true', '4c3470ff2b674334'), ('C-1', '$A <= $B', 'd62575d3b84a4091'),
+               ('C-1', '$A < $B', '2b57b0c2badf548b'), ('C-1', '$A <= $B', 'd62575d3b84a4091'), ('C-1', '$A >= $B', 'da729a9b14354c3f'),
+               ('C-1', 'true', '4c3470ff2b674334'))
+# C-1 節點跨兩行、運算子那一行前後各 2 行在同檔另一處原樣重複:只換運算子的邊界候選帶不出唯一的一段,換掉整個節點的 true/false 帶得出
+# (改之前那版這一行挑到 true,行狀態 mutant)
+_CRB_NU_BODY = ("        val k2 = 2\n"
+                "        go()\n        if (a2\n            > b) save()\n        go()\n        go()\n"
+                "        stop()\n"
+                "        go()\n        if (a2\n            > b) save()\n        go()\n        go()\n")
+_CRB_NU_HIT = (("C-1", "a2\n            > b", {"A": "a2", "B": "b"}),)
+
+
+def t_choice_pick_ror_boundary_first():
+    """[選擇點變異回報修補 S7、S8] 比較運算四列(C-1 到 C-4)挑到時,邊界互換(PIT CONDITIONALS_BOUNDARY)排第一:`if (daySum > CAP)` 十個行指紋都挑
+    `daySum >= CAP`,C-2、C-3、C-4 分別 `<=`、`>`、`<`;走 _choice_file_points(partial 帶 first)十種行指紋也一樣;換下一個候選依序交出其餘四個各一次;
+    邊界候選帶不出唯一的一段時不排第一、這行照舊是改之前挑到的 true(狀態 mutant,不變成不唯一)。S8:first 不傳、傳空字典、傳不含 C-1 的表時,
+    C-1 行十個行指紋跟改之前寫死的期望值逐項相同。
+    判準來源:計劃預期值表 S7 三列、S8 列(Issue 比較運算的選擇點常抽不到邊界互換;PIT 對映表)。
+    應抓到的錯:不排第一 → 十個裡有 `<`、true 而紅;不看唯一就排第一 → 跨行那案變不唯一而紅;partial 不帶 first → 走檔案那半紅;
+    沒表也動挑法 → S8 紅。"""
+    m, tables = _choice_tables_ip()
+    check("S7 前置:型錄讀出的表帶 first(四列邊界候選)", tables.get("first") == {"C-1": "$A >= $B", "C-2": "$A <= $B", "C-3": "$A > $B", "C-4": "$A < $B"},
+          str(tables.get("first")))
+    first = tables.get("first") or {}
+    for rid, body, node, mv, tpl, new in _CRB_CASES:
+        old = [_ct_key(_ct_pick(m, tables, body, ((rid, node, mv),), fp, tiers=tables["tiers"])) for fp in _CT_FPS]
+        check(f"S7 前置:{rid} 改之前的挑法在十個行指紋裡不全是 {tpl}", any(k is None or k[1] != tpl for k in old), str(old))
+        got = [_ct_pick(m, tables, body, ((rid, node, mv),), fp, tiers=tables["tiers"], first=first) for fp in _CT_FPS]
+        check(f"S7 {rid} 十個不同行指紋都挑 `{new}`", all(x is not None and x["template"] == tpl and x["identity"] is not None
+                                                      and new in x["identity"]["new"] for x in got), str([_ct_key(x) for x in got]))
+    rid, body, node, mv, tpl, new = _CRB_CASES[0]
+    rows_new = []
+    for i in range(10):
+        ent, _src, _h = _ct_points(m, tables, f"        val k{i} = {i}\n" + body, ((rid, node, mv),), 6)
+        rows_new.append((((ent or {}).get("mutant") or {}).get("identity") or {}).get("new", ""))
+    check("S7 走 _choice_file_points(tables 帶 first)十種行指紋都挑 `daySum >= CAP`", all("daySum >= CAP" in x for x in rows_new), str(rows_new))
+    import bisect as _bi
+    src = _choice_wrap(body)
+    bb = src.encode("utf-8")
+    starts = m._choice_line_index(bb)
+    rmap = {r["id"]: r for r in tables["choice"]}
+    h = _choice_hit(src, rid, node, mv=mv)
+    h["anchor"], h["op"] = m._choice_anchor(bb, h, rmap[rid])
+    for fp in _CT_FPS[:3]:
+        allm = [x["template"] for x in m._choice_pick_iter(_CHOICE_MAIN, src, bb, lambda o: _bi.bisect_right(starts, o), 5, [h], rmap, tables["categories"], fp,
+                                                             tiers=tables["tiers"], first=first)]
+        check(f"S7 換下一個候選(行指紋 {fp[-2:]}):第一個是 `$A >= $B`、其餘四個各一次", allm[:1] == ["$A >= $B"]
+              and sorted(allm[1:]) == sorted(["$A < $B", "$A <= $B", "true", "false"]), str(allm))
+    ent, _src, _h = _ct_points(m, tables, _CRB_NU_BODY, _CRB_NU_HIT, 8)
+    mu = (ent or {}).get("mutant") or {}
+    check("S7 邊界候選帶不出唯一 → 不排第一、這行照舊挑到 true(狀態 mutant,不是不唯一)", ent is not None and ent["status"] == "mutant"
+          and mu.get("template") == "true" and mu.get("identity") is not None, str(ent)[:400])
+    for label, kw in (("不傳 first", {}), ("first 是空字典", {"first": {}}), ("first 只有 C-2", {"first": {"C-2": "$A <= $B"}})):
+        got = tuple(_ct_key(_ct_pick(m, tables, body, ((rid, node, mv),), fp, tiers=tables["tiers"], **kw)) for fp in _CT_FPS)
+        check(f"S8 {label} → C-1 行十個行指紋跟改之前寫死的相同", got == _CRB_C1_OLD, str(got))
+
+
+def t_choice_tables_first_cand_problems():
+    """[選擇點變異回報修補 S9] CHOICE_FIRST_CAND 自檢:鍵對應的列在表裡、類別是 ROR、值卻不在那一列候選裡(C-1 寫成 `$A == $B`)→ choice_tables 回報、
+    lumos 讀表整張判壞;鍵對應的列不在表裡(C-99)或不是 ROR(C-28 是 API)→ 不回報、那個鍵不進 first(不起作用);合成型錄只有 C-1 NUL、C-2 API
+    → 不回報、first 是空的。★對照★ 原樣 → 沒問題、first 四列。
+    判準來源:計劃預期值表 S9 三列(同 CHOICE_TIERS 整表判壞慣例;撤列與合成型錄不連帶判壞)。
+    應抓到的錯:不驗值 → `$A == $B` 那條紅;不看列在不在表、類別是不是 ROR 就驗 → C-99、C-28 與合成型錄整表判壞而紅。"""
+    m = _load_lumos_inproc()
+    kp = _ktpack()
+    text = _choice_real_cat().read_text(encoding="utf-8")
+    good = dict(kp.CHOICE_FIRST_CAND)
+    tables, probs = kp.choice_tables(text)
+    check("S9 ★對照★ 原樣 → 沒有問題、first 四列", probs == [] and tables.get("first") == good and len(good) == 4, str(probs)[:300])
+    real = m._kt_pack_check
+    m._kt_pack_check = lambda: (kp, None)
+    try:
+        kp.CHOICE_FIRST_CAND = dict(good, **{"C-1": "$A == $B"})
+        _t, probs = kp.choice_tables(text)
+        hit = [p for p in probs if "CHOICE_FIRST_CAND" in str(p[1]) and "C-1" in str(p)]
+        check("S9 C-1 的值不在那一列候選裡 → choice_tables 回報", bool(hit), str(probs)[:300])
+        t2, why, _miss = m._choice_tables(_choice_real_cat())
+        check("S9 C-1 的值不在候選裡 → lumos 讀表整張判壞", t2 is None and "表壞" in str(why), str(why)[:200])
+        for label, extra in (("表裡沒有的 C-99", {"C-99": "$A >= $B"}), ("不是 ROR 的 C-28", {"C-28": "flatMapConcat"})):
+            kp.CHOICE_FIRST_CAND = dict(good, **extra)
+            t3, probs = kp.choice_tables(text)
+            k = next(iter(extra))
+            check(f"S9 {label} → 不回報、那個鍵不進 first", probs == [] and k not in (t3.get("first") or {}) and t3.get("first") == good, f"{probs} {t3.get('first')}"[:300])
+            t4, why, _miss = m._choice_tables(_choice_real_cat())
+            check(f"S9 {label} → lumos 讀表照用", t4 is not None and t4.get("first") == good, str(why)[:200])
+        kp.CHOICE_FIRST_CAND = good
+        t5, probs = kp.choice_tables(_CB2_SYN_CAT.format(retired="(無)", extra=""), rules_dir=False)
+        check("S9 合成型錄只有 C-1 NUL、C-2 API → 不回報、first 是空的", probs == [] and t5.get("first") == {}, f"{probs} {t5.get('first')}")
+    finally:
+        kp.CHOICE_FIRST_CAND = good
+        m._kt_pack_check = real
+
+
+def t_choice_pick_boundary_first_keeps_disposed():
+    """[選擇點變異回報修補 S10] 帳上四行 C-1,新挑法(邊界優先)對每行都挑 `$A >= $B`:殺掉而且殺它的測試仍被綁、放行兩行照舊不重跑;依測試雜湊判的存活
+    (帳上壞法是改之前的 true)判沒紀錄、排進重跑、推送閘當缺紀錄;依覆蓋判的存活(帳上壞法是 false、覆蓋指紋含舊壞法)推送閘照舊算存活、choice-kill
+    排進重跑;重跑的都是 `>=` 壞法。判準來源:計劃預期值表 S10 列(選擇點挑法易混淆寫法優先計劃 S9 與有效處置 WHY;覆蓋指紋含 new_sha)。
+    應抓到的錯:new_sha 比對擴到殺掉與放行 → 前兩行被排進重跑而紅;依覆蓋判的存活也比 new_sha → 推送閘那條紅。"""
+    m, tables = _choice_tables_ip()
+    rid, body, node, mv, tpl, _new = _CRB_CASES[0]
+    fps = _CT_FPS[:4]
+    old_true = _ct_pick(m, tables, body, ((rid, node, mv),), _CT_FPS[4], tiers=tables["tiers"])
+    check("S10 前置:改之前的挑法在行指紋 8 挑 true", old_true["template"] == "true", str(_ct_key(old_true)))
+    lines, key = [], {}
+    for i, fp in enumerate(fps, 1):
+        mut = _ct_pick(m, tables, body, ((rid, node, mv),), fp, tiers=tables["tiers"], first=tables.get("first"))
+        lines.append({"file": _CHOICE_MAIN, "fp": fp, "line": i, "status": "mutant", "decl": "", "mutant": mut})
+        key[i] = (_CHOICE_MAIN, fp)
+    check("S10 前置:四行的新壞法都是 `$A >= $B`", all(x["mutant"]["template"] == tpl for x in lines), str([_ct_key(x["mutant"]) for x in lines]))
+    idx = {key[1]: [{"verdict": "killed", "killing_test": "kotlin-junit:alphaCase", "new_sha": "old-true", "tests_sha": "T"}],
+           key[2]: [{"verdict": "survived", "new_sha": "old-true", "tests_sha": "T"}],
+           key[3]: [{"verdict": "survived", "new_sha": old_true["identity"]["new_sha"], "tests_sha": "T"}],
+           key[4]: [{"verdict": "survived", "via": "cov", "new_sha": "old-false", "tests_sha": "cov:T", "cov_sha": "c-old"}]}
+    todo, carried, done, nu = m._choice_kill_pick({"lines": lines}, idx, {key[2]}, {"kotlin-junit:alphaCase"}, "T", None, cov_sha_of=lambda _x: "c-new")
+    check("S10 殺掉(仍被綁)與放行兩行 → 已處置、不重跑", done == 2 and not ({1, 2} & {x["line"] for x in todo}), f"done={done} {[x['line'] for x in todo]}")
+    check("S10 依測試雜湊判的存活與依覆蓋判的存活兩行 → 重跑、跑的是 `>=` 壞法", [x["line"] for x in todo] == [3, 4] and carried == {} and nu == []
+          and all(x["mutant"]["template"] == tpl for x in todo), f"{[(x['line'], x['mutant']['template']) for x in todo]} {carried}")
+    by, _unpicked, _ever = m._choice_push_judge([lines[2]], idx, set(), set(), 14)
+    check("S10 依測試雜湊判的存活、壞法換了 → 推送閘當缺紀錄", by["缺紀錄"] == [lines[2]], str({k: len(v) for k, v in by.items()}))
+    by, _unpicked, _ever = m._choice_push_judge([lines[3]], idx, set(), set(), 14)
+    check("S10 依覆蓋判的存活 → 推送閘照舊算存活(不是缺紀錄)", by["缺紀錄"] == [] and any(lines[3] in v for k, v in by.items() if k.startswith("存活")),
+          str({k: len(v) for k, v in by.items()}))
+    by, _unpicked, _ever = m._choice_push_judge(lines[:2], idx, {key[2]}, {"kotlin-junit:alphaCase"}, 14)
+    check("S10 殺掉與放行兩行 → 推送閘不判缺紀錄、不算存活", by["缺紀錄"] == [] and not any(v for k, v in by.items() if k.startswith("存活")),
+          str({k: len(v) for k, v in by.items()}))
 
 
 def _cb3_positive(doc):
@@ -152496,16 +152660,21 @@ def t_choice_points_batch5_stable():
     texts = {n: (smp / n).read_text(encoding="utf-8") for n in names}
     scan, _v, bad = m._choice_scan(Path(GRAPHCTL).resolve().parents[1], texts, 120)
     check("S7 第一版樣本掃得完", not bad, str(bad))
-    got = []
-    for n in names:
-        lines = texts[n].split("\n")
-        for ent in m._choice_file_points(n, texts[n], list(range(1, len(lines) + 1)), scan.get(n, {"choice": [], "arid": [], "error": []}), tables):
-            if _re_mod.search(_CB5_S7_SKIP, lines[ent["line"] - 1]):
-                continue
-            mu = ent["mutant"] or {}
-            got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha"), bool(mu.get("also"))))
+    def collect(tb):
+        got = []
+        for n in names:
+            lines = texts[n].split("\n")
+            for ent in m._choice_file_points(n, texts[n], list(range(1, len(lines) + 1)), scan.get(n, {"choice": [], "arid": [], "error": []}), tb):
+                if _re_mod.search(_CB5_S7_SKIP, lines[ent["line"] - 1]):
+                    continue
+                mu = ent["mutant"] or {}
+                got.append((n, ent["line"], ent["status"], mu.get("row"), mu.get("template"), (mu.get("identity") or {}).get("new_sha"), bool(mu.get("also"))))
+        return got
+    # 釘值是加入那一批之前的挑法、沒有比較運算邊界優先;優先候選(選擇點變異回報修補計劃)另驗:只准 C-1 到 C-4 的行換成邊界候選
+    got, got_now = collect(dict(tables, first=None)), collect(tables)
     diff = [x for x in got if x not in _CB5_S7_PIN] + [x for x in _CB5_S7_PIN if x not in got]
     check(f"S7 第一版六支樣本的 {len(_CB5_S7_PIN)} 行:挑法跟 第五批加入前釘下的相同", not diff and len(got) == len(_CB5_S7_PIN), str(diff)[:500])
+    _crb_pin_first_check(got_now, _CB5_S7_PIN, tables.get("first") or {})
 
 
 def t_choice_batch5_rule_output():
