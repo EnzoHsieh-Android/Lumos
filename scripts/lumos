@@ -69745,6 +69745,21 @@ def _residual_tier_reasons_bad(res):
     return why
 
 
+def _pitfall_lint_not_in_tier_lines(data, diff_range):
+    """pitfalls 人讀輸出在 tier 那行下面講「檢查工具報的幾條沒算進分級」(Issues/pitfalls與code-loop-check分級不一致);沒有就回 []
+    (同 _pitfall_tier_review_lines,呼叫端逐行印)。
+    ★不替新增告警閘講它會不會判★:閘擋不擋看它自己的模式(block/warn/off、LUMOS_SKIP_LINT_NEW、這次推送放寬前的值)
+    與掃描範圍(測試路徑、簿記目錄、文件檔不掃),這裡重講一遍連兩輪各漏一種(代碼審 r1、r2);只指向 lumos lint-new,由它講真話。
+    對不齊(filtered=false,全收)時這個數含改到的檔裡原有的告警,照實講。"""
+    n = data.get("lint_not_in_tier")
+    if not n:
+        return []
+    line = f"  檢查工具報的 {n} 條不算進分級(跟推送前的 code-loop check 同一個算法)"
+    if data.get("filtered") is False:
+        line += ",範圍終點跟工作目錄對不齊,這個數含改到的檔裡原有的告警"
+    return [line + ";推送前擋不擋這些告警由新增告警閘判,跑 lumos lint-new --diff " + _kill_esc(diff_range) + " 看它怎麼判"]
+
+
 def _pitfall_tier_review_lines(tier):
     """pitfalls 人可讀輸出在 tier 那行下面印的「這級仍要代碼審:派誰」——席位清單從應派名冊 _TIER_ROSTER[("code", tier)] 讀,
     標示照 loop next 的 _REQUIREMENT_LABEL(沒有的就印原值),不在這裡另寫一份。名冊沒有這個分級就不印。"""
@@ -70439,10 +70454,12 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
     # ★降級只套用在推送閘接得住的那種宣告★(2026-09-16 代碼審 r1 外家席):原本一律不算,
     # 而理由是「真正擋新帶進來的告警的是推送前那道閘」——那句話只對一半,那道閘★不跑★
     # 沒有帶檔清單佔位的宣告。那種宣告如果這裡也放掉,就兩邊都漏。
-    if filtered_marker is False:
-        _tier_claims = [c for c in lint_claims if not c.get("_push_gate_covers")] + claims
-    else:
-        _tier_claims = lint_claims + claims
+    # ★推送閘接得住的宣告,命中一律不算進分級,對齊與否都一樣★(2026-12-06,Issues/pitfalls與code-loop-check分級不一致):
+    # code-loop check 算分級時刻意不跑檢查工具(d7:分級照舊快算,新帶進的告警由新增告警閘另外判),原本這裡對齊時
+    # 卻把這種命中算進去,同一段改動手跑判 high、推送閘判 standard。現在兩條路同一個算法;命中照樣列出,
+    # 沒算進去的條數放 lint_not_in_tier。沒帶檔清單佔位的宣告推送閘不跑,照舊算進分級(上面 r1 外家席那段)。
+    _tier_claims = [c for c in lint_claims if not c.get("_push_gate_covers")] + claims
+    _lint_not_in_tier = sum(1 for c in lint_claims if c.get("_push_gate_covers"))
     for c in lint_claims:          # 內部標記不外流到輸出
         c.pop("_push_gate_covers", None)
 
@@ -70452,7 +70469,7 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
     _ak = _affected_test_keys(repo_root, diff_range, _sr["code"])
     out = {"claims": all_claims, "tier": _t, "tier_reason": _why, "suite": _sr["suite"], "suite_reason": _sr["reason"],
            "affected_keys": _ak, "autoloop_full": _autoloop_full_for(repo_root, _ak), "light_ok": _sr["light_ok"], "suite_graph": _sr["graph"], "suite_computed": _sr["computed"],
-           "lint_ran": lint_ran, "lint_skipped": lint_skipped,
+           "lint_ran": lint_ran, "lint_skipped": lint_skipped, "lint_not_in_tier": _lint_not_in_tier,
            "stack_questions": stack_qs, "stack_questions_applicable": stack_app,
            "stack_questions_meta": stack_meta, "arch_alignment": arch, **({"situation_segments": sit_segs} if sit_segs else {})}
     if filtered_marker is not None:
@@ -70531,6 +70548,8 @@ def _pitfall_diff_mode(diff_range, repo_root, as_json, no_lint=False, pushed_ref
             if arch.get("candidates_truncated"):
                 print(f"    改動檔太多,候選只算了前 {_TENSION_MAX_FILES} 個檔(--json 的 candidates_truncated)")
         print(f"tier: {data['tier']}" + (f"({data['tier_reason']})" if data.get("tier_reason") else ""))
+        for _ln in _pitfall_lint_not_in_tier_lines(data, diff_range):
+            print(_ln)
         for _ln in _pitfall_tier_review_lines(data.get("tier")):   # 記帳與迴圈工具小修_計劃 第 6 節:每個分級都講要派誰(只在人可讀輸出)
             print(_ln)
         # 角色鏡頭統計(Projects/代碼審前後端角色鏡頭_計劃):只給人看、不進 JSON、不是檢核題,不改變分級
