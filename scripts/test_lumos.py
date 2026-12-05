@@ -146363,6 +146363,11 @@ def t_guard_kill_timeout_detail_secs():
         r2 = rows2[0] if rows2 else {}
         check("S3 ★對照★ 沒逾時(壞法存活)的列沒有 timeout_s、detail 不帶逾時字樣", r2.get("verdict") == "survived"
               and "timeout_s" not in r2 and "逾時" not in str(r2.get("detail", "")) and "timeout_s" not in (out2.get("rows") or [{}])[0], str(r2))
+        # 上限帶小數時無條件進位(S3「無條件進位的整數秒」;編排者首輪自己變異:ceil 換 floor 在整數下限 5 時照綠)
+        _rc, rows3, _out3, _so, _se = _ckt_guard(m, v, ov, floor="4.2")
+        r3 = rows3[0] if len(rows3) == 1 else {}
+        check("S3 下限 4.2 秒 → timeout_s 無條件進位成 5、detail 講 5 秒", r3.get("verdict") == "timed_out_weak" and r3.get("timeout_s") == 5
+              and str(r3.get("detail", "")).startswith("逾時:壞版測試跑超過時限 5 秒"), str(r3))
     finally:
         _ksp_sh.rmtree(root, ignore_errors=True)
 
@@ -155790,6 +155795,12 @@ def t_choice_layer_mode_conflict():
               f"rc={h.returncode} {h.stderr[-300:]}")
     finally:
         _ck_cleanup(*roots)
+    # 每個模式帶齊計劃〈做法〉1 表上它讀的選項(含 --branch)都不擋(編排者首輪自己變異:讀表拿掉 --branch 端到端照綠)
+    m = _load_lumos_inproc()
+    for mode, reads in (("withdraw", {"reason", "diff", "branch"}), ("part", {"list", "template", "diff", "branch", "redo"}),
+                        ("template", {"diff", "branch", "redo"}), ("result", {"list"})):
+        got = m._choice_layer_mode_conflict({mode} | reads)
+        check(f"S2 {mode} 帶齊它讀的選項({'、'.join(sorted(reads))})→ 不擋", got is None, str(got))
 
 
 def types_ns(**kw):
