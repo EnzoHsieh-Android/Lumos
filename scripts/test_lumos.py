@@ -50205,7 +50205,9 @@ TIMEOUT_OVERRIDE = {"t_ci_wait": 450,          # 132.3s → 餘裕 3.4x
                     # 本機約 105s;CI 機器慢約一倍,PR #7、#8 都在 CI 超過 180s 被砍(斷言全過),連重跑也紅
                     "t_prepush_docs_and_light_run_subset": 360,
                     # 本機約 93s;CI 機器慢約一倍,PR #238 的 CI 第 11、12 份連兩次超過 180s 被砍(斷言全過)
-                    "t_m2_cluster_gate": 360}
+                    "t_m2_cluster_gate": 360,
+                    # 本機約 107 到 110s(2026-12-05 在合併前後兩版各量一次,不是新改動拖慢的);主線 51b8c7b11 的 CI 第 13、14 份連兩次超過 180s 被砍
+                    "t_slim_gate": 360}
 
 
 class TestTimeout(Exception):
