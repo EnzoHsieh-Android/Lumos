@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { BUF_MAX, FLUSH_AT, createLedger, pickMain, sessionOk, seatOf, spawnEvent, spawnFields, toolExtra, vaultIn, type Io } from './register'
+import { BUF_MAX, FLUSH_AT, createLedger, gitLine, pickMain, sessionOk, seatOf, spawnEvent, spawnFields, toolExtra, vaultIn, type Io } from './register'
 import { RULES } from './rules-fixture'
 import { SEAT_CASES } from './seat-fixture'
 
@@ -9,6 +9,8 @@ import { SEAT_CASES } from './seat-fixture'
 const MAIN = '/repo'
 type FakeOpts = {
   git?: 'ok' | 'not-git' | 'boom' | 'worktree' | 'dubious'
+  wtName?: string // git: 'worktree' 時工作樹的根(預設 /wt/x);用來造目錄名以換行或空白結尾
+  commonBoom?: boolean // 第二次(問 --git-common-dir)逾時
   vault?: boolean
   failWrites?: number
   writeDelay?: boolean
@@ -29,15 +31,18 @@ function fakeIo(opts: FakeOpts = {}) {
   let gitCalls = 0
   const isLinkPath = (p: string) => Object.keys(opts.links ?? {}).includes(p)
   const io: Io = {
-    run: async (_argv, cwd) => {
+    run: async (argv, cwd) => {
       gitCalls += 1
       if (opts.gitGate?.wait) await opts.gitGate.wait
       const g = opts.git ?? 'ok'
       if (g === 'boom' || opts.tempCwds?.has(cwd)) throw new Error('timeout')
+      if (opts.commonBoom && argv.includes('--git-common-dir')) throw new Error('timeout')
       if (g === 'dubious') return { exitCode: 128, stdout: '', stderr: "fatal: detected dubious ownership in repository at '/repo'" }
       if (g === 'not-git') return { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository (or any of the parent directories): .git' }
-      const top = g === 'worktree' ? '/wt/x' : MAIN
-      return { exitCode: 0, stdout: `${top}\n${MAIN}/.git\n`, stderr: '' }
+      const top = g === 'worktree' ? (opts.wtName ?? '/wt/x') : MAIN
+      // 照真的 git:一個路徑旗標印「路徑原樣加一個 LF」;兩個旗標一次問就各印一行
+      const outs = [argv.includes('--show-toplevel') ? top : null, argv.includes('--git-common-dir') ? `${MAIN}/.git` : null]
+      return { exitCode: 0, stdout: outs.filter(x => x !== null).map(x => `${x}\n`).join(''), stderr: '' }
     },
     list: async path => {
       // 依已知的檔、連結推出每一層有什麼:連結本身標 isLink、不往下;其他上層當一般資料夾
@@ -227,6 +232,35 @@ describe('lumos-ledger 位置判定', () => {
     expect(c.startsWith('/repo/governance/runtime/events/S1/')).toBe(true)
     expect(events(f.files, c)[0].worktree).toBe('/wt/x')
     expect(f.files.get('/repo/governance/runtime/events/.gitignore')).toBe('*\n')
+  })
+
+  test('工作樹目錄名以換行或空白結尾:記下的 worktree 就是那個目錄,不被吃字(Issues/取git路徑去尾寫法剩餘不一致)', async () => {
+    for (const wt of ['/wt/x\n', '/wt/x\n\n', '/wt/x ', '/wt/x \n']) {
+      const f = fakeIo({ git: 'worktree', wtName: wt })
+      const l = createLedger(f.io)
+      l.add('S1', '/wt/sub', { v: 1, ev: 'tool' })
+      await l.flushSession('S1')
+      const [c] = chunks(f.files)
+      expect(c.startsWith('/repo/governance/runtime/events/S1/')).toBe(true)
+      expect(events(f.files, c)[0].worktree).toBe(wt)
+    }
+  })
+
+  test('第二次問共用 git 目錄時逾時:當暫時判不了,不寫、緩衝留著', async () => {
+    const f = fakeIo({ commonBoom: true })
+    const l = createLedger(f.io)
+    l.add('S1', '/repo', { v: 1, ev: 'tool', id: 'kept' })
+    await l.flushSession('S1')
+    expect(f.files.size).toBe(0)
+    expect(l._state.pending('S1')).toBe(1)
+  })
+
+  test('gitLine:只去 git 加的那一個 LF', () => {
+    expect(gitLine('/a\n')).toBe('/a')
+    expect(gitLine('/a\n\n')).toBe('/a\n')
+    expect(gitLine('/a \n')).toBe('/a ')
+    expect(gitLine('/a')).toBe('/a')
+    expect(gitLine('')).toBe('')
   })
 
   test('事件帳路徑任一層是符號連結:不寫(寫到 repo 外的資料夾讀取端也不讀)', async () => {

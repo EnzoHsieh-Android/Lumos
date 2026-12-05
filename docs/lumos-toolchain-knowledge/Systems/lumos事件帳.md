@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-10-05
-updated: 2026-10-06
+updated: 2026-12-06
 responsibility: 負責 Lumos 事件帳:Claude Code 的 lumos-ledger 外掛把回合、工具呼叫、子代理寫成的結構化事件帳,它的格式、寫在哪、怎麼讀(lumos events)、怎麼清(--prune)、enforcement 的 claude-event-ledger 那一列怎麼判;不負責外掛怎麼裝(lumos-cli-lifecycle)、也不負責讀它的消費端(收工檢查、接手視圖各自的節點)
 aliases: []
 about_code:
@@ -32,6 +32,8 @@ summary: |-
   RULE:[since:2026-10-05][retire:事件帳不再由可被強制提交進 repo 的檔案提供,或改成只出 JSON 不出文字][confirmed:2026-10-05]印到終端的事件帳內容一律過 _esc_clean 加 _PATH_SPECIAL_CATS(控制、格式含雙向覆寫與零寬、行段分隔、孤立代理),--json 一律 ASCII 跳脫,不另寫第三套消毒——塊檔可能被人強制提交,雙向覆寫能把工具名顯示成別的樣子,孤立代理字元印到 UTF-8 終端會直接丟編碼錯誤。讀進來時就把關:巢狀超過 32 層或單行超過 64KB 算壞行、塊檔超過 16MB 略過並計數——約 7 萬到 11 萬層的巢狀讀得進來、印的時候才爆(代碼審 r3),只擋解析端會漏掉這段;每個欄位各自清理截斷,狀態標記接在最後 [test:t_events_reader_hostile_lines] [test:t_events_r3_hostile_output]
   RULE:[since:2026-10-05][retire:清理改由寫入端自己做,或事件帳搬出 repo][confirmed:2026-10-05]lumos events --prune 只收 1 到 36500 的半形整數(下限 1 同時就是「最近 24 小時動過的會談不刪」的唯一保護,開放 --days 0 會刪到正在寫的會談);事件帳路徑從 repo 根往下每層都不能是連結(讀取也過這道,不然會讀到 repo 外);在 worktree 裡跑時那個 worktree 必須真的登記在主 checkout 的 .git/worktrees 裡(gitdir 是相對路徑時照 gitdir 檔所在目錄解讀,壞項目略過不連累別的)——.git 檔可以被改成指到別的 repo,不驗就會刪到別人的事件帳 [test:t_events_prune_hardening] [test:t_events_prune_edge_cases] [test:t_events_r3_path_trust]
   TEST:t_events_reader_merges_chunks、t_events_reader_no_ledger、t_events_reader_from_worktree、t_events_reader_edge_lines、t_events_reader_hostile_lines、t_events_session_name_and_repo_validation、t_events_prune_only_old_sessions、t_events_prune_edge_cases、t_events_prune_hardening、t_enforcement_ledger_row、t_enforcement_ledger_row_git_hang、t_runner_isolates_claude_plugin、t_install_registers_ledger_plugin、t_teardown_removes_ledger_plugin、t_ledger_plugin_bad_json_and_races、t_ledger_plugin_messages_and_bootstrap、t_ledger_plugin_teardown_scope_and_messages、t_ledger_plugin_files_valid、t_ledger_rules_match_reader、t_events_r3_hostile_output、t_events_r3_path_trust、t_events_r3_honest_messages、t_enforcement_ledger_row_symlinks(python3.14 scripts/test_lumos.py -k events / -k ledger / -k runner_isolates)
+  PITFALL:目錄名以換行或空白結尾的 repo 裡,外掛判位置算出不存在的根:原本一次問 --show-toplevel 與 --git-common-dir 再 trim 加照換行拆,目錄名的換行被當成分隔、結尾空白被吃掉,判成暫時失敗事件帳永遠不寫,或 worktree 記成不存在的路徑 [出處:2026-12-06 代碼審 code-取git路徑只去一個換行 r4 世界席 F1] [根因:git 印路徑是原樣加一個 LF,多個旗標一次問用換行分隔,路徑含換行就拆不回來] [修法:分兩次問,各用 gitLine 只去一個 LF(同 scripts/lumos 的 _git_line)] [test:t_ledger_mod_git_paths_one_newline] [防回歸:ledger.test.ts 的「工作樹目錄名以換行或空白結尾」與「gitLine」兩條(claude plugin test mods/claude/lumos-ledger,CI 跑不了)]
+  REVISIT:2027-01-31 外掛取 git 路徑在 CI 只有字面形狀守衛,換寫法就繞過;照 [[Issues/CI跑不了外掛測試外掛寫法只靠字面守衛]] 讓 CI 用 node 真跑 gitLine 與 resolve 的行為
 related:
   - "[[Projects/Lumos事件帳_計劃]]"
   - "[[Systems/lumos-cli-lifecycle]]"

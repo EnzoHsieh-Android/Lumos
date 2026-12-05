@@ -801,7 +801,9 @@ def _sibling_worktree_root(file_path: str, repo: str) -> str | None:
         def _common(d):
             r = subprocess.run(["git", "-C", str(d), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                                capture_output=True, text=True, timeout=3)
-            return Path(r.stdout.strip()).resolve() if r.returncode == 0 and r.stdout.strip() else None
+            # 同 scripts/lumos 的 _git_line(掛鉤是獨立檔、匯入不到):只去 git 加的那一個換行,目錄名本身可以以換行或空白結尾
+            out = r.stdout.removesuffix("\n")
+            return Path(out).resolve() if r.returncode == 0 and out else None
 
         mine, theirs = _common(root), _common(repo)
     except (OSError, subprocess.SubprocessError, ValueError):

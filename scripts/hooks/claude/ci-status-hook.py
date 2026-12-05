@@ -29,7 +29,9 @@ RED = ("failure", "timed_out", "startup_failure")
 def _repo_root(cwd):
     r = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
                        capture_output=True, text=True, timeout=_inner_budget(default=15))
-    return Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+    # 同 scripts/lumos 的 _git_line(掛鉤是獨立檔、匯入不到):只去 git 加的那一個換行,目錄名本身可以以換行或空白結尾
+    out = r.stdout.removesuffix("\n")
+    return Path(out) if r.returncode == 0 and out else None
 
 
 def _ci_enabled(root):

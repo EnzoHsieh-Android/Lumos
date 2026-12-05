@@ -1,0 +1,236 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/取git路徑去尾寫法剩餘不一致.md b/docs/lumos-toolchain-knowledge/Issues/取git路徑去尾寫法剩餘不一致.md
+index e25cdfcc7232e6b21d07756df540550f90e02fc6..456e06e79a0b4c5a8f097f9f6f34554af42c58df 100644
+--- a/docs/lumos-toolchain-knowledge/Issues/取git路徑去尾寫法剩餘不一致.md
++++ b/docs/lumos-toolchain-knowledge/Issues/取git路徑去尾寫法剩餘不一致.md
+@@ -38,11 +38,12 @@ summary: |-
+ 掛鉤檔取根各自改成只去一個換行(`_wt_changed_nofilter` 那對逐字複本兩份要一起改);三處路徑旗標統一寫法;結構守衛涵蓋掛鉤檔與 splitlines 這類寫法,或改成行為測試。每項各補一個會翻紅的案例。
+ 
+ ## 進度
+ 
+ 2026-12-06 修好:
+ 
+ - 掛鉤檔:開場提醒、CI 狀態提醒、觀測紀錄、收工點名四支的取根,加上改檔前推播判同 repo 工作樹的 --git-common-dir,都改成只去 git 加的那一個換行。掛鉤是獨立檔、不 import scripts/lumos(開場提醒與 CI 提醒也沒接共用模組,全程 fail-open),所以各自手寫同語意的一行並註明對照 _git_line,不另開共用函式。
+ - 收工找改動那對逐字複本(主程式與收工點名鉤子各一份)的 --git-path index 兩份一起改,逐字守衛照綠。
+ - scripts/lumos:事件帳主 checkout 判斷的 --git-common-dir、lint 工作樹判正在合併/變基的 --git-path、spec-freeze 的 --show-prefix 統一走 _git_line;掃的時候另外找到回頭重讀取 --absolute-git-dir 也用 strip,一起改。
+ - 結構守衛改用 ast 找呼叫:掃 scripts/lumos 與 scripts/hooks/claude 全部 .py,旗標單雙引號都認、結果綁到名字之後隔多少行再處理都認(中途改綁成別的查詢就不算)、strip 類之外也認 splitlines 與 split。守衛拆成 _git_path_strip_sites 加幾支 _gp_ 開頭的小函式(推送閘的複雜度上限 10);守衛本身的紅綠案例在 t_git_path_strip_guard_cases(放行案例含 strip 在路徑查詢綁定之前、巢狀函式綁同名、for 改綁同名,守住「只看使用點之前最近一次綁定、不跨函式」);掛鉤取根的行為測試在 t_hooks_git_root_keeps_dir_name_trailing_newline(目錄名以換行結尾的 repo 真跑四支取根函式)。
++- 代碼審 r1 補:改檔前推播判同 repo 工作樹的 --git-common-dir 補行為測試 t_impact_hook_sibling_worktree_common_dir_keeps_trailing_newline(兩個裸庫名字只差結尾換行,strip 會把它們當成同一個 repo);結構守衛不再把 .stderr 的整形(錯誤訊息)當成路徑。目錄名含 CR 時文字模式先把字改掉,是另一個根因,另開 [[Issues/取git路徑文字模式吃掉CR]]。
+ - 守衛看不到的:路徑旗標經變數傳進包裝函式、包裝函式自己 strip(例:危險指令確認掛鉤的 _git_out 對所有輸出 strip)。那一處只用來判斷在不在暫存根底下,去掉結尾換行不改變上層目錄關係,沒改。另外 shell 掛鉤用 $(git rev-parse --show-toplevel),命令替換會吃掉所有結尾換行,不在這篇範圍。
+diff --git a/docs/lumos-toolchain-knowledge/Issues/取git路徑文字模式吃掉CR.md b/docs/lumos-toolchain-knowledge/Issues/取git路徑文字模式吃掉CR.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..d95a8c47a2eeb0483112b95c224a37405a253c10
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Issues/取git路徑文字模式吃掉CR.md
+@@ -0,0 +1,35 @@
++---
++type: issue
++status: open
++created: 2026-12-06
++updated: 2026-12-06
++aliases: []
++about_code:
++  - scripts/lumos
++  - scripts/hooks/claude/lumos-entry-hook.py
++tags:
++  - type/issue
++  - status/open
++  - scope/platform
++summary: |-
++  FLAG:TECHNICAL
++  PITFALL:目錄名含 CR(\r)的 repo 裡,取 git 路徑仍算出不存在的路徑:子程序用文字模式(text=True)讀輸出時,Python 的萬用換行把 \r\n 與單獨的 \r 都轉成 \n,只去一個換行之後目錄名結尾的 \r 已經不見 [出處:2026-12-06 代碼審 code-取git路徑只去一個換行 r1 正確性席 F1,放行延後] [根因:取 git 路徑的子程序呼叫用文字模式,解碼層先改了字,跟去尾寫法無關] [repro:建目錄名 cr 加一個 \r 的 git repo,在子目錄載入 lumos-entry-hook.py 呼叫 _repo_root,得到少了 \r 的不存在路徑] [影響:掛鉤與 scripts/lumos 取根靜默失敗,同取git路徑去尾那族]
++  REVISIT:2027-03-31 決定要不要把取 git 路徑的子程序改成位元組讀取再 os.fsdecode(或 newline 參數),或確認目錄名含 CR 不支援並在文件寫明
++---
++# 取git路徑文字模式吃掉CR
++
++## 症狀
++
++[[Issues/取git路徑去尾寫法剩餘不一致]] 把取 git 路徑統一成只去 git 加的那一個換行之後,目錄名以換行或空白結尾的 repo 都算得對;但目錄名含 CR(`\r`)時仍算錯。實測目錄名 cr 加一個 CR:git 印出的位元組是路徑加 CR 加換行,文字模式讀進來只剩路徑加一個換行,去尾後少了那個 CR,開場提醒等掛鉤拿到不存在的根、靜默略過。
++
++## 根因
++
++子程序用文字模式(text=True)讀 git 輸出。Python 文字模式的萬用換行會把 CR LF 與單獨的 CR 都轉成 LF,字在解碼這一層就被改掉了,後面怎麼去尾都救不回。scripts/lumos 的取 git 呼叫(例如 _lens_git)也用文字模式,同一族。
++
++## 現在怎麼繞
++
++目錄名不要含 CR。一般專案不受影響。
++
++## 什麼條件算修好
++
++取 git 路徑的子程序改成位元組讀取再解碼(或關掉萬用換行),掛鉤與 scripts/lumos 兩邊一起改;補一個目錄名以 CR 結尾的行為案例,改回文字模式會翻紅。或者人裁定不支援目錄名含 CR,在文件寫明並關掉這篇。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md b/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md
+index b44fb9a1dd81fe11f51677b160514ec93217fc7c..a5255e1adb20057d52044bbed19386552f9fb49c 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md
++++ b/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md
+@@ -43,21 +43,21 @@ summary: |-
+   WHY:lumos 的 `main()` 一進來(洗完 PATH 之後)就設 `GIT_NO_REPLACE_OBJECTS=1`、`GIT_GRAFT_FILE` 指到不存在的路徑、拿掉 `GIT_DIFF_OPTS` 與 `GIT_EXTERNAL_DIFF`,所有子命令與它起的子行程都繼承;範圍外:`GIT_DIR`/`GIT_WORK_TREE` 不清——git 跑掛鉤時本來就設它們,同一設定也讓真正的推送推到假 repo,CI 在乾淨環境重算 [出處:governance/review-reports/code-派工鏡頭可指定目標repo/r1-資安-sonnet.md(替身讓提交寫法讀到假計劃)、r2-合約-sonnet.md 第七條(入口只寫在派工鏡頭節點)] [因:git replace、grafts 與差異選項環境變數會讓讀起點版本、檔名清單、差異的閘看到假歷史或少了前後文(`GIT_DIFF_OPTS` 會蓋掉明寫的 -U0)] [不選:逐個 git 呼叫各自帶 env(呼叫點上百個,天生會漏)] [代價:lumos 起的所有子行程都繼承,含 bound-tests、fix-check 跑的使用者專案測試;使用者自己設的 GIT_DIFF_OPTS/GIT_EXTERNAL_DIFF 在 lumos 底下不生效] [test:t_dispatch_lens_spec_commit_ignores_git_replace] [test:t_dispatch_lens_ignores_git_grafts] [test:t_dispatch_lens_ignores_git_diff_opts] [test:t_dispatch_lens_ignores_git_external_diff] [test:t_lumos_inproc_main_keeps_git_entry_env]
+   WHY:[2026-09-29 Projects/存量漂移改法_計劃]簿記名單多一個修復帳 governance/drift-fixes.jsonl(跟表態檔一樣是人對發現的處理紀錄,不是程式改動);舊版 lumos 的名單裡沒有它,只改帳檔的提交在舊版會被當成程式改動、推送前跑全套——修復帳本來就跟筆記一起提交,影響只是多跑測試
+   SEE:[[Systems/回合結束寫法檢查]]
+   WHY:四支安裝腳本內嵌的找 python 段(跟三支 git 掛鉤逐字相同)取到的不是絕對路徑就當找不到、印原因:安裝腳本自己不洗 PATH,PATH 有空項時 command -v 會回 ./python3.14 這種相對路徑 [出處:governance/review-reports/code-android寫法回合結束檢查/r6-資安-sonnet.md F1] [因:信任邊界見 [[Systems/hook信任邊界]]] [test:t_r6sh_launcher_relative]
+   WHY:紀律範本〈設計與排查〉的 PRIOR-ART 那句後面只接一個短子句「每個機制的依據另寫進計劃〈依據來源〉表(新計劃規格閘與推送前會擋)」,機制定義、出處五種、三處分工寫進 lumos-project-notes skill 第 2 節;消費專案照既有重新注入流程拿到 [出處:[[Projects/計劃依據來源必填_計劃]] 範圍 4] [因:範本每回合注入、已超過瘦身門檻,細節搬進 skill] [test:t_graph_discipline_sources_line]
+   WHY:init 的設定骨架判斷是 Android 專案(建置檔剝完註解後認得 Android 外掛宣告,跟 Android 現成檢查提醒同一套)時,kotlin-junit 與 java-junit 的 run_cmd 給 ./gradlew :YOUR_MODULE:testDebugUnitTest --tests '*{method}',_請先確認 多一句(YOUR_MODULE 換成測試所在模組、有 flavor 時任務名是 test<Flavor>DebugUnitTest、用 ./gradlew tasks --all 看實際名稱);單平台與多平台兩條骨架路徑都改,不是 Android 照舊;佔位用 YOUR_MODULE 不用角括號(在 shell 是轉向) [出處:[[Projects/人裁殺傷力在真實Android專案跑得起來_計劃]] 範圍 3] [因:Android 的頂層 test 不收 --tests,原本的骨架在 Android 專案跑不了單支測試、人裁殺傷力一定失敗] [不選:工具推模組與任務名(任務是每模組、每 flavor 各一條,AGP 9 起只建受測建置類型的任務,會猜錯)] [代價:佔位沒改的話人裁跑殺傷力前會擋下,要人照專案實際填] [test:t_init_android_run_cmd]
+   WHY:install 結尾看目前目錄,在還沒接上的 git 專案裡(沒圖譜,或有圖譜但缺 vendored scripts/lumos、掛鉤目錄 scripts/hooks、CLAUDE.md 任一樣;判準見同行後段)多印一句(走 stderr)叫人在專案根跑 lumos init;enforcement 在專案層沒接上且兩道 git 掛鉤都 inactive 時改建議 init,不再叫人 install --force;兩處共用 _project_wire_cmd 一個判準,有圖譜但缺工具檔、掛鉤目錄 scripts/hooks 或 CLAUDE.md 時給 lumos init --force(不帶 --force 的 init 在既有圖譜上只刷紀律區塊,只建圖譜的專案照做會原地打轉;根目錄本身就是圖譜的獨立圖譜 repo 不算沒接上;bootstrap 中間態與開場掛鉤提醒也照同一判準) [出處:[[Issues/新專案跑install不會提示要init]]] [因:install 只裝機器層、照 install --force 做專案仍接不上,新手繞一圈才知道要 init] [不選:install 自動跑 init(會在沒問的情況下動專案,bootstrap 才有確認步驟);非 git 目錄也提示(不是專案就不猜)] [test:t_install_hints_init_in_uninit_repo,t_enforcement_suggests_init_when_project_unwired,t_enforcement_suggestion_follows_each_condition,t_wire_suggestion_actually_wires_half_project,t_wire_judgment_counts_missing_hooks_dir,t_bootstrap_vendored_project_missing_only_claude_md]
+   WHY:vendor 結尾那圈逐檔複製是唯一的工具檔複製步驟,訊息分三種:專案裡還沒有工具本體 scripts/lumos 時說「裝入工具檔 N 支」(撞到專案自己的同路徑檔另講蓋掉了哪幾支)、既有專案缺檔說「補齊缺的」、內容不同說「換新」,不再說「補齊 installer 漏的檔」 [出處:[[Issues/init印installer漏檔讓人以為安裝出錯]]] [因:舊字樣是 bash 安裝器時代的說法,第一次 init 必然印、看起來像安裝器壞了一半] [不選:只改字樣不分新裝與補檔(既有專案補檔時就看不出缺了哪支)] [test:t_vendor_message_first_init_vs_refill]
+   WHY:按副檔名數技術棧時(init 骨架推測、doctor 技術棧對照、筆記內容審派工詞共用),檔名以 .gradle.kts 結尾的 Gradle 建置腳本不算;一般 .kts 腳本照算 [出處:[[Issues/doctor把gradle建置腳本算成掃不到的測試檔]]] [因:小 Android 專案只有三支建置腳本就過門檻,doctor 唸「有 3 個 .kts 掃不到測試」,那三支不是程式碼也不含測試] [不選:整個 .kts 副檔名不數(一般 Kotlin 腳本會真的漏);只在 doctor 那段排(init 推測與派工詞照樣被灌水)] [test:t_doctor_stack_skips_gradle_build_scripts]
+   PITFALL:取 git 根用 strip()/rstrip("\n") 會把目錄名自己結尾的空白或換行吃掉,同一目錄在 init、bootstrap、deinit、teardown、install 提示算出不同的根(init 會在旁邊另建一整棵、teardown 的來源 repo 守衛比不出相等) [出處:[[Issues/接上判準與取git根的剩餘小毛病]]] [根因:git rev-parse 印路徑原樣加一個換行,各取用點各自去尾] [修法:scripts/lumos 取 git 根一律過 _git_line(只去一個換行);_wt_changed_nofilter 跟收工點名鉤子是逐字複本,兩份留同語意手寫去尾;掛鉤檔另見 [[Issues/取git路徑去尾寫法剩餘不一致]]] [test:t_git_toplevel_keeps_dir_name_trailing_newline]
+-  WHY:git 印路徑的旗標(--show-toplevel、--git-common-dir、--absolute-git-dir、--git-path、--show-prefix)輸出一律只去 git 加的那一個換行,連目前結尾固定是 .git 或狀態檔名、strip 結果相同的取用點也統一走 _git_line [出處:[[Issues/取git路徑去尾寫法剩餘不一致]]] [因:兩套寫法並存時新取用點會照抄錯的那套;結構守衛用 ast 掃 scripts/lumos 與 Claude 掛鉤檔,認單雙引號、splitlines、split、不限行距] [不選:逐處判斷有沒有行為差再決定改不改(守衛分不出哪處安全)] [test:t_git_path_strip_guard_cases]
++  WHY:git 印路徑的旗標(--show-toplevel、--git-common-dir、--absolute-git-dir、--git-path、--show-prefix)輸出一律只去 git 加的那一個換行,連目前結尾固定是 .git 或狀態檔名、strip 結果相同的取用點也統一(scripts/lumos 走 _git_line、掛鉤檔匯入不到就各自 removesuffix);唯一例外是危險指令確認掛鉤的 _git_out 包裝函式對所有輸出 strip,守衛看不到包裝函式內部,那處 --git-common-dir 只拿來判在不在暫存根底下,結尾固定是 .git、沒有行為差,沒改 [出處:[[Issues/取git路徑去尾寫法剩餘不一致]]] [因:兩套寫法並存時新取用點會照抄錯的那套;結構守衛用 ast 掃 scripts/lumos 與 Claude 掛鉤檔,認單雙引號、splitlines、split、不限行距] [不選:逐處判斷有沒有行為差再決定改不改(守衛分不出哪處安全)] [test:t_git_path_strip_guard_cases]
+ decisions:
+   - content: 機器層 vs 專案層二分:install/uninstall/bootstrap 動機器共用項(~/.local/bin 全域 lumos、~/.claude skills+hooks);init/update/deinit 只動本 repo
+     id: d1
+     context: 同事 onboarding 與多 repo 使用需要分清「一輩子裝一次的機器設定」與「每個 repo 各自要做的」;deinit 反安裝若誤碰機器共用項會傷到其他 repo
+     why_chosen: bootstrap 一鍵把機器層全裝(clone Lumos+全域+skills+repo hooks);init/deinit 對稱只在本 repo 增刪,deinit 明確不碰 ~/.claude,降低反安裝爆炸半徑
+     decided: 2026-06-26
+     valid: true
+   - content: 全域 lumos 與 skills 用 symlink/junction 指向來源 clone(非 copy),graph-discipline.md 則 per-project 注入
+     id: d2
+     context: 工具更新如何傳到夥伴機器;若全 copy 則每次更新都要重裝
+diff --git a/docs/lumos-toolchain-knowledge/Systems/改檔前推播.md b/docs/lumos-toolchain-knowledge/Systems/改檔前推播.md
+index 01cae4b1567cc69a019b86f1a771ca5b7af6e9ba..27ef9f8010ef2dd128970ceb5425ec9d122bfbef 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/改檔前推播.md
++++ b/docs/lumos-toolchain-knowledge/Systems/改檔前推播.md
+@@ -16,21 +16,21 @@ summary: |-
+   PITFALL:[2026-10-02]session 切進 worktree 後,啟動目錄變數與這支 hook 行程所在的位置都還是主 repo;拿主 repo 去查 worktree 裡的檔,查詢回 0 筆、hook 靜默放行,照規矩開 worktree 做事的 session 一篇推播都收不到。[test:t_impact_hook_repo_follows_worktree]
+   FACT:[來源:生產][Claude Code 2.1.287,2026-10-02]用內建方式切進 worktree 後,對話紀錄記的目錄會跟著換,但 hook 事件帳記下的 repo 仍是啟動目錄——hook 行程不是在 worktree 裡跑的
+   TEST: t_impact_hook_repo_follows_worktree
+   WHY:[2026-10-29]圖譜專案裡推播沒跑成(找不到 lumos、逾時、啟動失敗、非零結束碼、輸出讀不懂、有圖譜卻回找不到圖譜)時附一段固定說明並記逾時或錯誤事件,同會談同原因只講一次;不是圖譜專案與零命中照舊安靜 [出處:[[Projects/改檔前推播失敗出聲_計劃]]] [因:原本六條路都靜默,AI 分不出「沒有相關筆記」與「推播壞了」,事件帳也全記成 ok] [不選:零命中也講(每次改檔都燒 token)] [不選:轉 lumos 錯誤原文(自由文字零輸出的消毒原則)] [test:t_impact_hook_six_failures_voiced]
+   WHY:目標是 .kt 時鉤子多送 delta_new(只取寫入的新內容;整份與新內容一次取段,代碼審 r1 通才席 F6;.kts 建置腳本不送,r1 合約席 F6 裁定),lumos 回 decision_rows,鉤子用 _voice_once 取前三列沒推過的印;決策列不受冷卻窗限制 [出處:[[Projects/Android寫法回合結束檢查與改檔前推列_計劃]] 範圍 3、設計審 r1 通才席 F3] [因:冷卻窗是為了省完整影響推播,決策列只是一次本機正規式] [test:t_impact_hook_kotlin_decision_rows]
+   PITFALL:測試裡讀決策表只拿到一列假表 [出處:2026-11-06 實作改檔前推列時] [根因:測試執行器把 LUMOS_KT_CATALOG 指到凍結型錄,讓既有測試停在情境題上線前的語意] [修法:要真型錄的測試用 _kt_decision_table(path=真型錄) 並在子程序環境明確指過去] [test:t_impact_hook_kotlin_decision_rows]
+   WHY:決策列挑到就落「推過」標記,不等這次編輯成功 [出處:governance/review-reports/code-android寫法回合結束檢查/r1-intake.md 戊組(通才席 F3,接受並寫明)] [因:PreToolUse 在工具執行前跑,鉤子看不到編輯後來被拒或 old_string 對不上;列文字那時已進模型脈絡,重試同一處再推一次只是重複] [代價:編輯失敗後同會談再碰同一列不再提醒,要等標記過期] [不選:輸出寫成功後才落標記(輸出成功也不代表編輯成功,一樣看不到)] [test:t_impact_hook_kotlin_decision_rows]
+   WHY:改 kt 檔時只取新內容一律走 extract_delta_texts(整份與新內容一次取),extract_delta_text 不再有 new_only 參數 [出處:governance/review-reports/code-android寫法回合結束檢查/r2-intake.md 戊組(通才席 F3)] [因:正式路徑沒有呼叫帶 new_only,留著等於兩套取段入口,改取段規則要顧三個函式] [test:t_impact_r2_no_new_only_param]
+   WHY:改檔前推播鉤子讀 stdin 遇到深層巢狀、非 UTF-8、超長整數或不是物件(null、清單、字串、數字)記一筆 error、rc0 放行(原本只接 JSONDecodeError,不是物件時 .get 丟 AttributeError) [出處:governance/review-reports/code-android寫法回合結束檢查/r3-邊界-sonnet.md F1] [因:同族三支處理不一致,這支 rc1 帶 traceback] [test:t_hook_r3_stdin_shapes]
+   WHY:入口第一句呼叫 _clean_path_env(主程式同名函式的逐字複本),PATH 只留絕對項,之後裸名呼叫 git 不會解到被打開資料夾裡的同名檔 [出處:governance/review-reports/code-android寫法回合結束檢查/r5-資安-sonnet.md F1] [因:PATH 空項等於目前目錄,信任邊界見 [[Systems/hook信任邊界]]] [test:t_r5path_hooks_verbatim]
+-  PITFALL:同 repo 工作樹判斷取 --git-common-dir 原本用 strip,共用 git 目錄名以換行或空白結尾(裸庫)時算出別的路徑 [出處:[[Issues/取git路徑去尾寫法剩餘不一致]]] [根因:掛鉤匯入不到 scripts/lumos 的 _git_line] [修法:手寫只去 git 加的那一個換行,註明對照 _git_line] [test:t_git_toplevel_keeps_dir_name_trailing_newline]
++  PITFALL:同 repo 工作樹判斷取 --git-common-dir 原本用 strip,共用 git 目錄名以換行或空白結尾(裸庫)時算出別的路徑 [出處:[[Issues/取git路徑去尾寫法剩餘不一致]]] [根因:掛鉤匯入不到 scripts/lumos 的 _git_line] [修法:手寫只去 git 加的那一個換行,註明對照 _git_line] [影響:名字只差結尾換行的兩個裸庫被當成同一個 repo,把陌生 repo 的筆記推進對話] [test:t_impact_hook_sibling_worktree_common_dir_keeps_trailing_newline,t_git_toplevel_keeps_dir_name_trailing_newline]
+ related:
+   - "[[Issues/worktree裡改檔推不出筆記]]"
+ verified_by:
+   - "[[Verification/測試品質分支第二輪修復驗證]]"
+ ---
+ # 改檔前推播
+ 
+ 管的檔:`scripts/hooks/claude/impact-hook.py`。
+ 
+ 改檔前把「這次改動牽連到哪些筆記」推到模型眼前的那支 hook。排序與查詢本身在 lumos impact,不在這裡;只執行可信來源的 lumos 見 [[Systems/hook信任邊界]],內層逾時怎麼算見 [[Systems/hook逾時預算]]。
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 220c1084d36da5ec232a502f71589910cf9c26cf..fd545456b6fac9a970118fbcc2fe306d5294c231 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -50665,22 +50665,25 @@ _GIT_PATH_STRIPLIKE = frozenset({"strip", "rstrip", "lstrip", "splitlines", "spl
+ 
+ 
+ def _gp_flag_call(n):
+     """n 是帶 git 路徑旗標(_GIT_PATH_FLAGS,單雙引號都算)的呼叫嗎。"""
+     import ast as _ast
+     return isinstance(n, _ast.Call) and any(isinstance(a, _ast.Constant) and a.value in _GIT_PATH_FLAGS
+                                             for arg in n.args for a in _ast.walk(arg))
+ 
+ 
+ def _gp_peel_step(e):
+-    """往接收者的源頭剝一層:屬性、下標、x or y 的 x、fsdecode/str 包裝、.decode();剝不動回 None。"""
++    """往接收者的源頭剝一層:屬性、下標、x or y 的 x、fsdecode/str 包裝、.decode();剝不動回 None。
++    .stderr 不往下剝:錯誤訊息不是路徑,整形它(probe.stderr.strip()[:120])不歸這條管。"""
+     import ast as _ast
++    if isinstance(e, _ast.Attribute) and e.attr == "stderr":
++        return None
+     if isinstance(e, (_ast.Attribute, _ast.Subscript)):
+         return e.value
+     if isinstance(e, _ast.BoolOp):
+         return e.values[0]
+     if isinstance(e, _ast.Call) and isinstance(e.func, _ast.Attribute) and e.func.attr == "decode":
+         return e.func.value
+     if isinstance(e, _ast.Call) and len(e.args) == 1 and (
+             getattr(e.func, "id", None) in ("str", "fsdecode") or getattr(e.func, "attr", None) == "fsdecode"):
+         return e.args[0]
+     return None
+@@ -50806,20 +50809,23 @@ def t_git_path_strip_guard_cases():
+         "非路徑查詢": "def f():\n    return (g(\"rev-parse\", \"--verify\", \"-q\", \"HEAD\") or \"\").strip()\n",
+         "別的函式同名變數": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    return _git_line(r.stdout)\n"
+                             "def h():\n    r = run([\"git\", \"log\"])\n    return r.stdout.strip()\n",
+         "strip 在前、之後才綁成路徑查詢": "def f():\n    r = run([\"git\", \"log\"])\n    x = r.stdout.strip()\n"
+                                        "    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    return x, _git_line(r.stdout)\n",
+         "巢狀函式裡綁同名路徑查詢": "def f():\n    r = run([\"git\", \"log\"])\n    def g():\n"
+                                     "        r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n        return _git_line(r.stdout)\n"
+                                     "    return g, r.stdout.strip()\n",
+         "for 改綁同名": "def f(items):\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    top = _git_line(r.stdout)\n"
+                         "    for r in items:\n        print(r.strip())\n    return top\n",
++        "stderr 整形錯誤訊息(綁名字)": "def f():\n    probe = run([\"git\", \"rev-parse\", \"--absolute-git-dir\"])\n"
++                                       "    if probe.returncode:\n        raise X(probe.stderr.strip()[:120])\n    return _git_line(probe.stdout)\n",
++        "stderr 整形錯誤訊息(直接接)": "def f():\n    return run([\"git\", \"rev-parse\", \"--show-toplevel\"]).stderr.strip()\n",
+     }
+     for k, code in red.items():
+         hits = _git_path_strip_sites(code, k)
+         check(f"取 git 路徑守衛點到:{k}", bool(hits), str(hits))
+     for k, code in green.items():
+         hits = _git_path_strip_sites(code, k)
+         check(f"取 git 路徑守衛放行:{k}", not hits, str(hits))
+     files = [p.name for p in _git_path_guard_files()]
+     check("守衛掃的檔含 scripts/lumos 與四支取根掛鉤檔",
+           "lumos" in files and
+@@ -50862,20 +50868,68 @@ def t_hooks_git_root_keeps_dir_name_trailing_newline():
+                                capture_output=True, text=True, timeout=60, check=False)
+             try:
+                 got = json.loads(r.stdout.strip().splitlines()[-1])
+             except (ValueError, IndexError):
+                 got = f"(跑不起來 rc={r.returncode} {r.stderr[-300:]})"
+             check(f"{fname} 的 {fn}:目錄名以換行結尾時拿到的根就是那個目錄", got == want, f"got={got!r} want={want!r}")
+     finally:
+         shutil.rmtree(base, ignore_errors=True)
+ 
+ 
++def t_impact_hook_sibling_worktree_common_dir_keeps_trailing_newline():
++    """改檔前推播判「同一個 repo 的另一個 worktree」時,--git-common-dir 只去 git 加的那一個換行(Issues/取git路徑去尾寫法剩餘不一致)。
++    輸入:兩個裸庫 b 與 b 加一個換行(共同目錄本身以換行結尾),前者開一個 worktree wx,後者開兩個 worktree w1、w2;
++    會談在 w1,改 w2 的檔與改 wx 的檔。預期:w2 認成同 repo 的另一個 worktree(回 w2 的根);wx 是另一個 repo,回 None。
++    判準來源:git rev-parse --git-common-dir 印路徑原樣加一個換行;目錄名不同的兩個 repo 不能被當成同一個。
++    應抓到:strip()/rstrip 把 b 加換行吃成 b,兩個不同 repo 的共同目錄相等,把陌生 repo 的筆記推進對話。"""
++    import json
++    import os
++    import shutil
++    import subprocess
++    if sys.platform == "win32":
++        raise _SrcOnly("Windows 目錄名不能帶換行")
++    hooks = Path(GRAPHCTL).resolve().parent / "hooks" / "claude"
++    base = Path(tempfile.mkdtemp(prefix="gctl-impnl-"))
++    try:
++        def g(*a):
++            return subprocess.run(["git", *a], capture_output=True, text=True, check=False)
++        src = base / "src"
++        src.mkdir()
++        g("-C", str(src), "init", "-q")
++        g("-C", str(src), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
++        for bare, wts in (("b", ("wx",)), ("b\n", ("w1", "w2"))):
++            g("clone", "-q", "--bare", str(src), str(base / bare))
++            for w in wts:
++                g("-C", str(base / bare), "worktree", "add", "-q", str(base / w), "-b", w)
++                (base / w / "f.txt").write_text("x", encoding="utf-8")
++        cd = g("-C", str(base / "w1"), "rev-parse", "--path-format=absolute", "--git-common-dir").stdout
++        check("★前置★ w1 的共同目錄以 'b\\n' 結尾(git 再加一個換行)", cd.endswith("/b\n\n"), repr(cd[-12:]))
++        check("★前置★ wx 的 worktree 真的建起來了", (base / "wx" / ".git").is_file(), "")
++        prog = ("import importlib.util, json, sys\n"
++                "sys.path.insert(0, sys.argv[1])\n"
++                "spec = importlib.util.spec_from_file_location('ih', sys.argv[2])\n"
++                "m = importlib.util.module_from_spec(spec)\n"
++                "spec.loader.exec_module(m)\n"
++                "print(json.dumps([m._sibling_worktree_root(f, sys.argv[3]) for f in sys.argv[4:]]))\n")
++        r = subprocess.run([sys.executable, "-c", prog, str(hooks), str(hooks / "impact-hook.py"), str(base / "w1"),
++                            str(base / "w2" / "f.txt"), str(base / "wx" / "f.txt")],
++                           capture_output=True, text=True, timeout=60, check=False)
++        try:
++            same, other = json.loads(r.stdout.strip().splitlines()[-1])
++        except (ValueError, IndexError):
++            same = other = f"(跑不起來 rc={r.returncode} {r.stderr[-300:]})"
++        check("同一個裸庫(名字以換行結尾)的另一個 worktree:回那個 worktree 的根", same == str(base / "w2"), f"got={same!r}")
++        check("名字只差結尾換行的另一個裸庫:不是同一個 repo,回 None", other is None, f"got={other!r}")
++    finally:
++        shutil.rmtree(base, ignore_errors=True)
++
++
+ def t_git_toplevel_keeps_dir_name_trailing_newline():
+     """取 git 根全檔只去 git 自己加的那一個換行(Issues/接上判準與取git根的剩餘小毛病 第 2 項)。
+     輸入:①_git_line 的已知例子 ②目錄名以換行結尾的 repo 上跑 install 提示、bootstrap、init、deinit --dry-run、teardown。
+     預期:①"/a/b\\n\\n"→"/a/b\\n"、"/a/b \\n"→"/a/b "、"/a\\n"→"/a"、沒換行原樣、位元組同規則
+     ②各指令拿到的根就是那個目錄(已接上的不提示、bootstrap 接 hooks、init 把圖譜建在目錄裡不在旁邊另長一棵、deinit 認得已裝、
+     teardown 在來源 repo 裡擋下)③scripts/lumos 與 Claude 掛鉤檔每個 git 路徑旗標的輸出不再用 strip 類處理(_git_path_strip_sites)。
+     判準來源:git rev-parse 印路徑原樣加一個換行(本機實測目錄 p\\n 印出 'p\\n\\n')。應抓到:strip()/rstrip("\\n") 把目錄名的換行一起吃掉。"""
+     import subprocess, os
+     m = _load_lumos()
+     check("_git_line:只去一個結尾換行", m._git_line("/a/b\n\n") == "/a/b\n", repr(m._git_line("/a/b\n\n")))

@@ -36893,7 +36893,9 @@ def _git_line(out):
     """git 印一個值(rev-parse --show-toplevel、--git-common-dir、--show-prefix 這類路徑)→ 只去 git 自己加的那一個結尾換行。
     ★不用 strip()/rstrip("\\n")★:目錄名本身可以以空白或換行結尾,多吃一個字就變成另一個(通常不存在的)路徑,
     同一個目錄在不同指令算出不同的根(Issues/接上判準與取git根的剩餘小毛病)。字串與位元組都收。
-    scripts/lumos 取 git 根一律過這支;t_git_toplevel_keeps_dir_name_trailing_newline 掃每個 --show-toplevel 取用點守著。
+    scripts/lumos 取 git 路徑一律過這支;t_git_toplevel_keeps_dir_name_trailing_newline 用 ast 掃 scripts/lumos 與 Claude 掛鉤檔每個
+    git 路徑旗標(--show-toplevel、--git-common-dir、--git-path、--show-prefix 等)的取用點守著(Issues/取git路徑去尾寫法剩餘不一致)。
+    掛鉤檔匯入不到這支,各自手寫同語意的一行並註明對照這支。
     ★例外:_wt_changed_nofilter★ 跟收工點名鉤子裡那份是逐字複本(t_lwt_r3_nofilter_verbatim 比全文),鉤子匯入不到這支,
     兩份都留同語意的手寫去尾(只去一個換行),不改走這支。"""
     nl = b"\n" if isinstance(out, bytes) else "\n"
@@ -41533,7 +41535,7 @@ def _events_root(root):
     # 3 秒:enforcement 每次開場都跑,git 卡住時只讓這一列退回原根,不能拖垮整份(代碼審 r2)
     r = _lens_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=3)   # 失敗/逾時回 None
     if r is not None and r.returncode == 0:
-        common = Path(r.stdout.strip())
+        common = Path(_git_line(r.stdout))
         if common.name == ".git" and common.parent.is_dir():
             return common.parent
     return root
@@ -45251,7 +45253,7 @@ def _wt_changed_nofilter(repo_root, run, paths=()):
         prev = rest.partition(b"\t")[2] if b"\t" in rest else None
     gp = ok("rev-parse", "--git-path", "index")
     try:
-        idx_ns = _os.stat(_os.path.join(top, _os.fsdecode(gp.rstrip(b"\n")))).st_mtime_ns if gp else None
+        idx_ns = _os.stat(_os.path.join(top, _os.fsdecode(gp.removesuffix(b"\n")))).st_mtime_ns if gp else None
     except OSError:
         idx_ns = None
     wt, ask = {}, []
@@ -45366,7 +45368,7 @@ def _lint_wt_unready(repo_root):
         g = _lint_wt_git(repo_root, "rev-parse", "--git-path", name)
         if g is None or g.returncode != 0:
             return F, f"git 算不出 {name} 的位置,查不出 repo 是不是正在{label}"
-        p = _under_root(repo_root, os.fsdecode(g.stdout).strip())
+        p = _under_root(repo_root, os.fsdecode(_git_line(g.stdout)))
         if p.exists():
             return D, f"repo 正在{label}(有 {name}),這時的工作樹不是一個完整的版本,不檢查"
     # 用 ls-tree 問:成功而且沒輸出才是「不在 HEAD」;cat-file -e 對「沒有這個路徑」與 git 出錯都回 128,分不開
@@ -60865,7 +60867,7 @@ def _note_reread_git(root, *args, deadline=None):
     key = str(root)
     if key not in _NOTE_REREAD_GITDIR:
         r = _lens_git_dl(root, "rev-parse", "--absolute-git-dir", deadline=deadline)
-        gd = r.stdout.strip() if r is not None and r.returncode == 0 else ""
+        gd = _git_line(r.stdout) if r is not None and r.returncode == 0 else ""
         if r is None:
             return None
         _NOTE_REREAD_GITDIR[key] = gd if gd and os.path.isdir(gd) else None
@@ -77565,7 +77567,7 @@ def cmd_spec_freeze(plan, out, as_json=False):
     if not _LENS_SHA_RE.match(head):
         return fail("no_head", "這個 repo 還沒有提交(HEAD 解不到)")
     prefix = g("rev-parse", "--show-prefix")
-    rel = _spec_freeze_rel(top, (prefix or "").rstrip("\n"), str(plan)) if prefix is not None else None
+    rel = _spec_freeze_rel(top, _git_line(prefix), str(plan)) if prefix is not None else None
     if rel is None or _spec_commit_path_bad(rel):
         return fail("spec_outside_repo", "計劃要在 docs/<名>-knowledge/ 底下、路徑不含空白與 . .. 段"
                     "(絕對路徑要以 repo 根開頭;macOS /tmp 對 /private/tmp 這類連結前綴對不上時改用相對路徑)")
