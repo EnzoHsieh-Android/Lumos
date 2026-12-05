@@ -5,7 +5,8 @@
 -- 每列第一欄 kind 分三種:
 --   site  排行的一列:a 函式、b 所在 .so、c 呼叫者(三格都是 hex 過的 UTF-8)、d 有沒有符號、e 是不是系統函式庫、f 結束時還留著的位元組
 --   rows  heap_profile_allocation 的總列數(f)
---   stat  stats 裡等級是 error 或 data_loss、值不是 0 的一項:a 名字(hex)、f 值
+--   stat  錄製掉了資料的一項:stats 裡等級是 error 或 data_loss,加上三個等級是 info 但其實是遺失的計數(緩衝區被蓋、被丟、核心 ftrace 溢位),
+--         值不是 0 的;a 名字(hex)、f 值。判定條件跟量測那支(android-stability-cycle.sql)的 stat 列相同(欄位位置不同),條件兩支改一起
 -- 文字欄用 hex 輸出:trace_processor 的 csv 輸出不跳脫字串裡的引號與換行,hex 之後照逗號切就切得對
 -- 呼叫位置:從 malloc 那一框往上走,跳過配置器那幾層(libc、libc++、libstdc++ 裡的全部框架,malloc 家族的函式名,
 --   operator new 與標準庫容器的 mangle 名前綴),第一個不是的框架;回溯失敗的 ERROR 偽框架與整條都是配置器時記成 ?
@@ -90,4 +91,7 @@ select 'site' as kind, hex(substr(func, 1, 500)) as a, hex(so) as b, hex(substr(
 union all
 select 'rows', '', '', '', 0, 0, count(*) from heap_profile_allocation
 union all
-select 'stat', hex(name), '', '', 0, 0, sum(value) from stats where severity in ('error', 'data_loss') and value != 0 group by name;
+select 'stat', hex(name), '', '', 0, 0, sum(value) from stats
+where value != 0 and (severity in ('error', 'data_loss')
+  or name in ('traced_buf_chunks_overwritten', 'traced_buf_chunks_discarded', 'ftrace_cpu_overrun_delta'))
+group by name;

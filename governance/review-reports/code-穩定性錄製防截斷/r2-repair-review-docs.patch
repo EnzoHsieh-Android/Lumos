@@ -1,0 +1,275 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/AndroidCLI效能錄製接入_計劃.md b/docs/lumos-toolchain-knowledge/Projects/AndroidCLI效能錄製接入_計劃.md
+index a4b72443087c906332abcab5156be33dca6d9a17..95173900e154c0b45e07c830f50950c63a5959ed 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/AndroidCLI效能錄製接入_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/AndroidCLI效能錄製接入_計劃.md
+@@ -17,21 +17,21 @@ related:
+ # AndroidCLI效能錄製接入_計劃
+ 
+ 白話:Google 出了給 AI 用的 `android` 命令列工具(1.0 在 2026-05-19 發表),裡面有錄效能與記憶體快照的指令;同時我們釘住的官方效能 skill 也更新了三次。這份計劃分三段:先把分析端升到新版(不用裝置就驗得了),再在實機上比「官方 CLI 錄」跟「我們現在的錄製腳本錄」能不能互換,最後才談要不要接正式環境的崩潰與記憶體資料(要人裁)。
+ 
+ WHY:分析端先升版、錄製端暫不動 [出處:2026-12-04 使用者「開始」] [因:分析端可以拿舊收據的錄製檔離線逐字比對,錄製端要實機才驗得了,而這天沒接裝置] [不選:兩端一起升(錄製端沒驗就換,違反 skill「換版要重驗」)] [代價:收據的 tooling 會出現分析 v58.3、錄製 v57.2 兩個版本]
+ WHY:Android CLI 只考慮接 L1 的系統追蹤錄製與 L3 的 Java 快照,不碰 L0 與 L2 [出處:2026-12-04 讀 android 1.1.16919734 的 profiler --help] [因:CLI 的 profiler 只有 systemtrace、heapdump、session 三個子指令,沒有 Macrobenchmark,也沒有 CPU 呼叫堆疊取樣(simpleperf/cpu_profile 那種)] [不選:整套改用 CLI]
+ WHY:Journeys 不取代 Maestro 流程 [出處:2026-12-04 讀官方 android-cli skill 的 Running journey tests 段] [因:Journey 是 XML 寫的自然語言步驟,由代理看畫面自己判過不過,同一流程每次判法不保證一樣,當不了推送前的檢查]
+ PRIOR-ART: Google Android CLI 1.0(`android profiler systemtrace` 可加 `--enable compose.recomposition` 直接錄 Compose 重組;`android profiler heapdump capture --type=perfetto` 錄 Java 快照;`session terminate` 會還原裝置);官方 android/skills 的 android-profiler skill 與 performance/anr-audit-and-fix。採用:分析端照官方升版;錄製端拿 CLI 跟現有腳本實機比對後再決定。不採:Journeys、`android studio` 系列(要開著 Android Studio,不適合無人看顧)。
+ RETIRE-IF: 實機比對時 CLI 錄的檔跑不出跟現有腳本同一組查詢結果(XML/Compose 歸因四類或快照類別計數差超過一成),或 CLI 在兩台以上裝置錄製失敗——就放棄第二段,錄製端維持 Perfetto 腳本,這份計劃改 done 只留第一段。
+ WHY:錄製預設照舊用 Perfetto 釘版腳本,不換成 android CLI [出處:2026-12-04 實機比對 [[Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對]]] [因:兩種錄法查出來的答案等價,換了沒有多抓到東西;CLI 經 Homebrew 更新、版本釘不住,收據的 tooling 對不回一個固定版本;CLI 錄 Compose 重組要專案先升 runtime-tracing 1.13 以上,省不掉加套件那一步] [不選:預設改 CLI] [代價:Perfetto 錄製腳本要自己釘版與升版]
+-REVISIT:2027-01-31 現有系統追蹤錄製設定(android-stability-record.pbtxt)沒錄叫醒資訊與 CPU 時脈,記憶體與穩定性收集的凍結幀走 L1 時追不了喚醒鏈;評估加 sched_wakeup 與 cpufreq 事件,要改範本就照常開計劃、跑測試
++SEE:[[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]]
+ REVISIT:2027-01-15 問使用者要不要接 `android signals`(Firebase Crashlytics 的正式環境崩潰、ANR 與記憶體不足快照);快照含真實使用者資料,沒有人裁的保存規則不接
+ 
+ ## 第一段:分析端升版(2026-12-04 完成,不用裝置)
+ 
+ - 官方 android-profiler skill 釘到 `7f7b21730a605d112ca9f79b6e40105ce7b670ee`(2026-11-23);效能相關目錄跟 11-15 那版內容相同。
+ - trace_processor 從 v57.2 升到 v58.3。
+ - 錄製腳本照舊釘 v57.2 標籤;官方新版寫的是 Perfetto `main`,我們不跟。
+ - 驗法與結果見 [[Verification/2026-12-04_Perfetto分析端v58.3離線重驗]]。
+ 
+ ## 條款
+diff --git a/docs/lumos-toolchain-knowledge/Projects/Android記憶體與穩定性驗收_計劃.md b/docs/lumos-toolchain-knowledge/Projects/Android記憶體與穩定性驗收_計劃.md
+index 91222008e8a8b7f14a62612ce85b1e68c7573e98..f7969633d11ecd7430d50fafea4cf4732b7b4bf2 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/Android記憶體與穩定性驗收_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/Android記憶體與穩定性驗收_計劃.md
+@@ -23,21 +23,21 @@ related:
+ 用到的詞:Java 快照指 Perfetto 的 java_hprof 資料來源錄下的 Java 堆積參照圖(哪個物件指著哪個;有沒有字串與陣列內容沒驗過,一律當含個資處理),由 lumos-android-evidence skill 原本就在用的 `java_heap_dump` 腳本錄;查詢時只算「還有人指著」(reachable)的物件,等於回收之後的樣子;沒人指著的原生記憶體指 Android 內建 libmemunreachable(`dumpsys meminfo --unreachable <pid>`)掃出來、程式裡已經沒有任何指標指著的 malloc 區塊,第三方 SDK 的 Java 物件被丟掉卻沒呼叫 release 時,它配的原生記憶體就落在這裡;Native Heap 指 `dumpsys meminfo <套件>` 裡獨立的那一列;支配樹是快照裡「拿掉某個物件,底下哪些物件會跟著被回收」的結構,沿著它往上找得到是哪個欄位把一整串物件留住;自己測自己的 instrumentation 指測試 APK 的 targetPackage 是測試套件本身(Macrobenchmark 模組就是這種),跑測試時不會重啟被測 App。
+ 
+ WHY:原生洩漏用「沒人指著的原生記憶體」在暖機後與 N 輪後各掃一次,差值大於門檻(預設 0 位元組)就不過;Native Heap 前後兩個數字只回報 [出處:2026-10-24 實驗室實測 spike/native-leak 分支(做完已刪);設計審 r2 指出只看 N 輪後的絕對值會被廠商驅動的基線誤判] [因:同一個行程開關畫面 5 輪,關畫面沒呼叫 release 時沒人指著的原生記憶體 10485760 位元組 5 塊(正好 5 輪 × 2 MB)、Native Heap 7036→16104 KB;有呼叫 release 時 0 位元組,Native Heap 4660、7088、7248、9448、7488 KB 有升有降;非除錯版(profileable)照樣跑得動;用差值扣掉 App 本來就有的部分] [不選:匿名常駐記憶體扣掉 Java 堆積(會把 Java 已回收沒還的頁算成原生);只看 Native Heap 趨勢;只看 N 輪後的絕對值] [代價:SDK 在原生那側自己另留一份清單、還指著那塊記憶體時不算「沒人指著」,抓不到;這種只剩 Native Heap 前後數字當線索,診斷靠 L3 的原生堆積分析] [查:2026-10-24 補測兩個對照:SDK 物件活著、用 Java 的 long 欄位握 4 MB 時掃描是 0 位元組(不誤報);關畫面沒呼叫 release 後 1 秒就掃到 4194304 位元組 1 塊,send-trim-memory 與再等 20 秒都不變(不需要另外觸發回收)]
+ WHY:Java 洩漏借 LeakCanary 3.0 堆積增長偵測的思路:暖機 W 輪後錄第一份 Java 快照、再跑 N 輪後錄第二份,比對每個類別還有人指著的實例數,增加量至少「N × 每輪門檻」(預設 1)的類別判不過並列出;預設不算 java.、javax.、kotlin.、android.、androidx.、dalvik.、libcore.、sun. 開頭的類別與基本型別陣列,門檻檔的 exclude_prefixes 可以換掉前綴清單(基本型別陣列不管怎麼設都不算) [出處:2026-10-24 調研(square.github.io/leakcanary/changelog、blog.p-y.wtf/cutting-some-slack-for-leaks-and-giggles)與實驗室實測;設計審 r2 指出 String、byte[] 這類平台型別在真實 App 幾乎必增長] [因:LeakCanary 的架構跟這裡一樣(另一個行程重複跑情境、對目標 App 錄快照、比物件增長),不看堆積總量,所以不受回收時間點影響(實驗室沒有洩漏的情境五輪結束時的堆積 15584、13084、28292、21400、12368 KB,忽高忽低兩倍);沒有釋放的 SDK 會留下它自己的類別,平台型別的增長多半是快取與字串,混進來會讓真實專案第一次就全紅] [不選:LeakCanary 本身(它靠 `am dumpheap`,在 SM-X710 Android 16 上對 profileable 的建置回 SecurityException: Process not debuggable;分析用 Shark 是 Kotlin 函式庫,不能放進零依賴的判定);每輪結束值判趨勢(上面那組數字)]
+ WHY:Java 快照沿用 skill 原本的 `java_heap_dump` 腳本錄(收集腳本用環境變數 `JAVA_HEAP_DUMP` 找它,沒設就找 PATH 上的,跟 trace_processor 用 `TP` 同一個做法),不另寫一份錄製設定 [出處:2026-10-24 設計審 r2 架構對齊席] [因:同一份快照兩種錄法,接手的人要猜哪個對;skill 已釘 Perfetto v57.2 的腳本]
+ WHY:門檻檔的 instances 條目宣告 SDK 類別的實例上限,用第二份快照數;類別在第二份快照沒有算 0 個,兩份快照都沒有就列成跳過並說「類別不在快照(拼錯或被混淆?)」 [出處:2026-10-24 設計討論;2026-10-24 Enzo 選「照調和做:N 輪後錄一次」;設計審 r2 指出拼錯或混淆時算 0 會假綠] [因:增長偵測要漏夠多輪才看得出來,宣告類別一翻兩瞪眼;快照的支配樹同時指出是誰留住,也就是該在哪裡 release。[[Projects/Android逐層診斷_計劃]] 否決過「每次都錄 Trace、CPU 取樣與記憶體」(慢、改變被量對象、留下敏感檔),那條照留;這裡是例外:快照在暖機後與 N 輪後才錄所以不改變 N 輪期間量到的數字,每次只錄兩份,java_hprof 有沒有字串與陣列內容沒驗過(trace_processor 的表有 value_string 欄),一律當含個資處理,敏感檔照保存規則] [代價:SDK 物件全在原生那一側時看不到,只剩原生那項;release 建置開了 R8 時類別名會被混淆:設定給了 `mapping`(R8 的 mapping.txt)時收集腳本先把快照裡的類別名還原再算,排除清單與宣告類別才對得上;沒給 mapping 時 androidx.、kotlin. 這類一起編進 App 的函式庫會被改名、排除清單擋不到,結果檔的 heap.class_names 記 raw、java_growth 的輸出標明「類別名未還原」;類別物件 java.lang.Class<混淆名> 尖括號裡的名字也照 mapping 還原]
+ WHY:Java 快照只在專案宣告了測試資料時才錄:`.lumos/macrobench.json` 的 `stability.test_data` 要寫成 `{"value": true, "decided_by": …, "decided_at": …}`(人寫的宣告),否則收集腳本不錄快照、java_growth 與 instances 列成跳過並說原因;快照原始檔只放專案 `.lumos/artifacts/android/<run-id>/`、檔名 `heap-*.pftrace`、不進版控、不上傳,裝置上的暫存檔錄完就刪;收集腳本每次開跑先刪掉這個專案產物目錄底下超過 7 天的 `heap-*.pftrace`;skill 的 L3 手動錄的快照也用同一個檔名樣式,一起被刪;進版控的只有查詢結果(類別名、實例數、大小、欄位名) [出處:2026-10-24 Enzo 選「只在測試資料下錄,本機留 7 天」;設計審 r1、r2 指出「確認是測試資料」沒有機械判法、7 天後刪沒有執行者、裝置端與 L3 的檔不在範圍] [因:記憶體快照可能含個資,原本 skill 寫「沒有人裁的保存規則,不錄 L3」,所以 L3 一直鎖著;用帶署名與日期的人寫宣告取代 AI 自述,無人看顧時照樣有根據;刪除綁在每次執行上,不需要背景程序] [不選:每次錄前問人(無人看顧時診斷會停在這一步);skill 自己判斷是不是測試資料(只能是 AI 自述)] [代價:專案不再跑收集腳本時舊快照不會被刪;AI 改設定檔就能打開宣告,這屬單人工具鏈的信賴範圍]
+ WHY:沒人指著的原生記憶體只留總位元組數與塊數,丟掉它附印的每塊開頭內容 [出處:2026-10-24 調研(libmemunreachable README:輸出含位址、大小與前 32 位元組)] [因:開頭內容可能是使用者資料,判定只要總量]
+ WHY:驅動要在同一個行程裡做完,不殺行程:UI Automator 驅動必須是自己測自己的 instrumentation;Maestro 驅動的 flow 不能用會停 App 的 launchApp(要寫 stopApp: false 或不啟動)、輪數用 `maestro test -e CYCLES=…` 傳、兩次呼叫都從同一個約定的起點畫面開始。收集腳本在主機端用同一條驅動指令呼叫兩次(暖機 W 輪、量測 N 輪;設定替情境打開 native_retained 時,原生配置排行那段再呼叫兩次,見 [[Projects/原生記憶體增長提示_計劃]]),指令裡的 `{{CYCLES}}` 由收集腳本換成輪數(跟 lumos 程式替換的佔位同一種寫法),並把 `ANDROID_SERIAL` 設給驅動子程序;暖機前、暖機後、量測後三次讀 pid,不一樣就把 exits 列成不過並說 pid 變了 [出處:2026-10-24 設計審 r1(冷啟動殺行程)、r2(三席都指出:instrumentation 啟動時通常會重啟目標 App,source.android.com/docs/core/tests/development/instrumentation;Maestro 的 launchApp 預設先停 App)] [因:記憶體要跨輪累積才看得出漏,行程不能被殺;快照與原生掃描都要在 App 還活著時從主機下] [不選:用 Macrobenchmark 的 measureRepeated 與 MemoryUsageMetric(冷啟動殺行程;每輪結束值會抖;記憶體指標進結果檔後還會被既有的退步比對用毫秒容差誤報)]
+ WHY:驅動本身也是一個來源:收集腳本記下兩次驅動的回傳碼與輸出;UI Automator 驅動輸出只要有任何 `INSTRUMENTATION_` 開頭的行,就要看到 `INSTRUMENTATION_CODE: -1` 且沒有 `FAILURES!!!`(`INSTRUMENTATION_FAILED` 這類啟動失敗回傳碼照樣可能是 0),Maestro 驅動要回傳碼 0;不是就把 driver 來源記成 failed;driver 是 failed 時,需要完整 N 輪的 native_unreachable、java_growth、instances、peak_vitals、frozen 列成跳過,exits 與 strictmode 照判(App 在量測輪中崩潰時驅動常跟著失敗,這時正是 exits 該判不過的時候);exits 裡有崩潰類紀錄時,就算 pid 讀不到(崩潰後 App 沒被重啟)也判沒過,pid 讀不到又沒有崩潰類紀錄時才跳過(代碼審 r1 四席) [出處:2026-10-24 設計審 r2 邊界席(UI 找不到元件時量測輪沒跑完,其他數字照樣全綠)、r3 邊界與整合席(全部跳過會讓崩潰變成沒判)] [因:`am instrument -w` 測試失敗時回傳碼照樣可能是 0]
+-WHY:收集腳本在 N 輪期間錄一份 Perfetto 追蹤檔(錄製設定是工具鏈範本:行程記憶體計數每 250ms 取樣一次、幀時間線、App 的區段,錄製上限 `stability.max_record_s` 預設 600 秒),從它算記憶體峰值、凍結幀與主執行緒最長阻塞;N 輪跑完還沒到上限就由收集腳本停止錄製,到了上限 N 輪還沒跑完就把 cycle_trace 記成 failed [出處:2026-10-24 Enzo 選「主執行緒卡住」與峰值兩層;設計審 r1 指出錄製設定不能留在 Macrobenchmark 裡;r2 指出錄製的結束沒定義] [因:峰值要連續取樣才抓得到,幀與阻塞要追蹤檔;錄製設定放範本,換驅動工具也照用] [代價:取樣間隔 250ms,比它短的尖峰會漏]
++WHY:收集腳本在 N 輪期間錄一份 Perfetto 追蹤檔(錄製設定是工具鏈範本:行程記憶體計數每 250ms 取樣一次、幀時間線、App 的區段,錄製上限 `stability.max_record_s` 預設 600 秒),從它算記憶體峰值、凍結幀與主執行緒最長阻塞;N 輪跑完還沒到上限就由收集腳本停止錄製,到了上限 N 輪還沒跑完就把 cycle_trace 記成 failed;2026-12-04 起改成邊錄邊寫檔,另有照錄製上限算的檔案上限(每秒 4MiB、最少 1GiB),到了一樣記成 failed([[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]]) [出處:2026-10-24 Enzo 選「主執行緒卡住」與峰值兩層;設計審 r1 指出錄製設定不能留在 Macrobenchmark 裡;r2 指出錄製的結束沒定義] [因:峰值要連續取樣才抓得到,幀與阻塞要追蹤檔;錄製設定放範本,換驅動工具也照用] [代價:取樣間隔 250ms,比它短的尖峰會漏]
+ WHY:記憶體峰值這個子案只做官方底線:Android vitals 依裝置可用記憶體分級的前景上限,量的是匿名常駐記憶體加 swap;區間含下界不含上界:一般 App 3200–4800 MB 為 2.00 GB、4800–6800 MB 為 2.25 GB、6800–9216 MB 為 2.25 GB、9216–14336 MB 為 3.25 GB、14336–18432 MB 為 4.25 GB;遊戲依序為 2.25、2.75、3.50、4.00、5.00 GB,設定 `stability.category` 寫 game 才用;低於 3200 或至少 18432 沒有官方數字;裝置可用記憶體用 `/proc/meminfo` 的 MemTotal 換成 MB(官方要的 ActivityManager.MemoryInfo.totalMem 就是它)。抓退步用自己的基準那層移到 [[Projects/Android效能判定統計化_計劃]] 的第 8 條 [出處:2026-10-24 Enzo 問「峰值門檻該怎麼定義?有 google 的建議值嗎」;developer.android.com/google/play/vitals 2026-10-24 讀到的表與區間(設計審 r2 邊界席另讀一次核對一致)] [因:官方數字有出處、不用人拍;基準那層要存每次的數字與記憶體單位的容差,跟統計化計劃一起做] [代價:官方底線很寬,只抓得到災難級]
+ WHY:主執行緒只用 700ms(凍結幀)當硬門檻:Android 12 以上用追蹤檔的幀時間線(actual_frame_timeline_slice),沒有幀時間線時用主執行緒名稱以 Choreographer#doFrame 開頭的區段;追蹤檔裡一幀都沒有時 frozen 列成跳過;單次阻塞取主執行緒最上層區段裡最長的那個,只回報、人可在門檻檔另設上限 [出處:2026-10-24 查 developer.android.com/google/play/vitals/render;設計審 r1 指出幀與阻塞的來源沒定;r2 指出沒有幀時會判通過] [因:官方寫明「No frames in your app should ever take longer than 700ms」;比這更細的數字官方沒給,不拍一個;暖機輪不錄追蹤檔,首次載入不算] [代價:沒有幀時間線時 doFrame 只量主執行緒那一段,比官方的整幀寬鬆] [不選:預設 200ms(沒有出處)]
+ WHY:崩潰類事件用前後比對:開跑前與跑完後各讀一次 `dumpsys activity exit-info <套件>`,後一次多出來的(用 pid 加 timestamp 比)才是測試期間的;其中崩潰(reason 4)、原生崩潰(5)、ANR(6)、低記憶體被殺(3)、記憶體上限(描述含 MemoryLimiter)五種判不過,其他原因(例:被訊號殺掉 2、使用者要求 10、系統回收背景、資源用量過多 9)一律只回報;輸出有全域標頭但沒有這個套件的區段時是零筆、status ok,連全域標頭都沒有才是 failed [出處:2026-10-24 實驗室實測(`am crash` 兩秒後就讀得到新的那筆,reason=4 APP CRASH;不存在的套件只印兩行全域標頭);調研(AppExitInfoTracker 原始碼:套件名精確比對、時間是裝置本地時間不帶時區);設計審 r2 指出系統回收與強制停止也會產生紀錄] [因:前後比對不用換時區、不受時鐘偏差影響,也不會讀到別的 App;Android vitals 的 1.09% 與 0.47% 是線上使用者比例,不適合單次測試] [代價:每個套件只留最近十幾筆,測試期間新增超過這個數會漏;單次測試很少到]
+ WHY:StrictMode 的 VM 規則(可關閉物件沒 close、註冊沒取消、Activity 被留住)要消費專案在測試用的建置自己打開,`.lumos/macrobench.json` 的 `stability.strictmode` 宣告有沒有開;沒宣告就列成跳過;收集腳本在 N 輪期間把這個 pid 的日誌持續串流到主機(`adb logcat --pid <pid> -T <量測開始時的裝置時間>`,只收量測開始之後的),不清裝置的共用緩衝;只認以 StrictMode policy violation 開頭的那一行算一筆(堆疊的後續行不算),串流中斷就把 strictmode 記成 failed;有一筆 StrictMode 違規就不過;沒宣告 strictmode 時不開日誌串流;落地的 logcat.txt 只留違規那幾行,原始串流算完就刪(日誌常含帳號、權杖、網址,代碼審 r1 資安席) [出處:2026-10-24 設計討論;設計審 r1 指出沒開時恆為零筆;r2 指出日誌緩衝會被擠掉、會讀到別的行程、清緩衝影響整台裝置] [因:平台內建、零依賴;但要改 App,沒開卻判通過就是假綠] [代價:宣告了卻沒真的開,零筆照樣判通過,只有實驗室那條人工驗收會發現;第三方 SDK 自己管的資源多半看不到;可關閉物件要等被回收才印]
+ WHY:每一種來源都要分得出「收到了、是零」和「沒收到」:快照查詢回傳碼 0 但一列都沒有時 heap 記 failed,正常時 heap 帶 classes_seen(兩份快照各讀到幾個類別),判定端沒有它就不判;結果檔每個來源帶 `status`(ok、failed、unsupported)與原因;不是 ok 的,用到它的檢查列成跳過並說原因,不得列成通過;結果檔與門檻裡的數字一律走既有的「只收有限數」檢查,門檻不是有限數回 2,結果不是有限數列成跳過 [出處:2026-10-24 設計審 r1(解析不到時空陣列會被當成沒事)、r2(NaN 讓「大於門檻」恆假,[[Systems/macrobenchmark-adapter]] 記過的 PITFALL)] [因:這類守衛最常見的失效是「讀不到所以全綠」]
+ WHY:代碼審的「成對方法」靜態提醒(專案宣告取得與釋放、改動有取得沒釋放就出題)不在這個子案做,移到後續另案 [出處:2026-10-24 Enzo 選「移到後續另案」] [因:現在的代碼審題目是寫死在 lumos 的一張表,沒有「讀專案設定出題」這條路,等於新建一套機制;它也是這份計劃動到守衛面的唯一來源] [不選:留在子案一一起做;改成只印不要表態(容易被忽略)]
+ WHY:門檻檔的每一條加一個選填的 `check` 欄位;沒寫 `check` 的照舊是 Macrobenchmark 結果檔的單值門檻、驗證與判定完全不變;寫了的不需要 metric、stat、max、min,改驗下表各自的欄位,`scenario`、`contract`、`decided_by`、`decided_at` 照舊必填,`device_model` 照舊選填並照舊篩裝置;`scenario` 要等於結果檔的 scenario,不等就列成跳過 [出處:2026-10-24 前掃與設計審 r1、r2(現行每條只收一個有限的上限或下限;`kind` 這個名字在 macrobench 已有兩種意思;各 check 的欄位沒列)] [因:這幾種檢查不是單一上下限,硬塞進 max 會寫出假數字;既有門檻檔不用改] [不選:另開一個門檻檔(兩個檔要同步合約與裝置);另開一個指令(多一種做法);沿用 `kind` 當欄位名]
+ WHY:`.lumos/macrobench.json` 有 `stability` 段時,`results_dirs` 可以不填(只做穩定性的專案);兩個都沒有才算沒接;`--stability` 吃一份結果檔的路徑,不掃目錄 [出處:2026-10-24 設計審 r2(現行要求非空的 results_dirs,只做穩定性的專案會被回 2)] [因:每次收集各自一個 run-id 目錄,掃目錄會挑到別次的結果;一個情境一份結果檔,多情境就跑多次]
+ WHY:判定照舊只提醒、不擋推送 [出處:2026-10-23 Enzo 裁「效能門檻沒達只提醒、不擋」;2026-10-24 Enzo 為 E2E 驗收選「擋合併,人可留痕放行」與「本機實機跑,CI 驗收據」] [因:擋合併要的是本機跑出綁版本的收據、CI 驗收據那一整套,這套在子案二才建] [applies:子案二上線前]
+ PRIOR-ART: LeakCanary 3.0 的堆積增長偵測(leakcanary-android-uiautomator,另一個行程重複跑情境、比對連續快照的物件增長);Android 內建 libmemunreachable(`dumpsys meminfo --unreachable`);Perfetto java_hprof(經 skill 的 java_heap_dump 腳本)與 heapprofd(L3 診斷,用法以 lumos-android-evidence skill 為準);`dumpsys activity exit-info`(ApplicationExitInfo);StrictMode VM 規則;Android vitals 的記憶體分級表與 700ms 凍結幀;Firebase Test Lab 與 Square 用測試結束標記與 RunListener 收崩潰(只參考)。借用:LeakCanary 的偵測思路、平台內建的掃描與紀錄、skill 既有的快照腳本;自建只有收集腳本、兩支查詢範本、錄製設定與判定。騰訊 Matrix、快手 KOOM 要編進 App,不適合外部驗收,不採用。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/Android逐層診斷_計劃.md b/docs/lumos-toolchain-knowledge/Projects/Android逐層診斷_計劃.md
+index 62c156b3c398d79072aa6672d38ce0745573800b..8a66ad1645f931b6d33c513821229c772f7515d3 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/Android逐層診斷_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/Android逐層診斷_計劃.md
+@@ -15,21 +15,21 @@ related:
+ ---
+ # Android逐層診斷_計劃
+ 
+ 白話:Android 效能問題不靠一次把所有工具開滿,而是一層一層往下查:先看基準結果有沒有變慢或沒達門檻,有才看 Trace 找卡在哪,Trace 指到 App 自己的程式在 CPU 上算很久、又沒有更細的打點,才錄 CPU 取樣指到檔案與行號;熱點落在記憶體配置或回收才往記憶體那層。每往下一層都寫進同一份驗證收據,並記下為什麼往下。落地成調研第一階段的轉接 skill `lumos-android-evidence`:skill 教 Agent 怎麼跑、怎麼判斷要不要往下;Lumos 核心不呼叫 adb、不跑工具。Enzo 2026-10-23 裁:「我需要能看到哪一行程式的評測結果……層遞式的,當這份 trace 實際錄出異常,或是不達驗收門檻時,就往下一個工具執行」。
+ 
+ WHY:分層往下、每層有觸發條件,不一次全錄 [出處:2026-10-23 Enzo 裁] [因:CPU 取樣要重新編譯 App 並帶除錯資訊,會改變被量的對象;記憶體快照可能含個資;沒有異常就全錄等於每次都付最貴的代價] [不選:每次都錄 Trace+CPU 取樣+記憶體(慢、改變被量對象、留下不必要的敏感檔)] [例外:記憶體與穩定性收集的 native_unreachable、java_growth、instances、peak_vitals 沒過時從 L0 直接到 L3,見 Projects/Android記憶體與穩定性驗收_計劃;設定替情境打開 native_retained 時收集階段就錄 heapprofd 列原生配置排行,見 Projects/原生記憶體增長提示_計劃]
+ WHY:指到行號用 simpleperf 加帶除錯資訊的完整編譯,先錄回程位址堆疊(`--call-graph fp`)、對不到行號再補錄 DWARF,不用 Perfetto 的 traced_perf [出處:2026-10-23 SM-X710 實測,見〈第零階段試跑〉與〈四組驗證〉] [因:traced_perf 與 simpleperf 預設的 DWARF 堆疊都在系統讀時鐘那段核心提供的程式(vdso)斷掉,1654 個樣本全部解不出上一層;改回程位址堆疊後 2215 個樣本接回 `getView`,官方 `annotate.py` 標出第 36 行佔 86.6%] [代價:熱點在配置記憶體時 fp 會斷在 ART 配置慢路徑(s05 主執行緒 651 樣本只有 16 個看得到 App 框架),要多錄一次 DWARF] [不選:traced_perf callstack_sampling(本機實測斷在 vdso);Java method tracing(只到函式、沒有行號,且開銷大);只用 DWARF(熱點在讀時鐘時斷在 vdso)]
+ WHY:量速度的那一層與指行號的那一層分開記,行號層的數字不拿來比快慢 [出處:2026-10-23 實測] [因:指行號要 `cmd package compile -f -m speed` 並開 `debug.generate-debug-info`,跟 Macrobenchmark 的 CompilationMode 不同,執行速度不可互比] [代價:要多跑一次情境]
+ WHY:執行與判斷放在 skill,不加 Lumos 指令 [出處:[[Projects/Android診斷證據接入_調研]] 第一階段、[[Projects/後端工程提問與證據擴充_計劃]] 決策 d6] [因:Lumos 零依賴、不碰裝置;要不要往下一層要讀 Trace 判斷,是 Agent 的工作] [不選:lumos android-evidence 執行器]
+ WHY:收據的重跑腳本是工具鏈 `scripts/templates/` 裡的一支範本檔,登記在工具組複製清單、跟其他範本一起進消費專案,寫收據時再複製進收據目錄;它是獨立腳本、不呼叫 lumos,錯誤照 lumos 慣例回 2 並在 stderr 印「擋下:」;skill 目錄本身只放 .md、不放可執行檔 [出處:2026-10-23 代碼審 code-android-evidence r1 架構對齊席 A3、r2 架構對齊席(原本把腳本寫在 reference.md 的程式碼區塊,測試得從 markdown 抽出來執行,是專案沒有的第二種做法)、r3 架構對齊席(範本目錄原本只放文字範本);跑滿 3 輪,Enzo 同日裁「留在範本目錄、加一輪」] [因:收據要能讓沒脈絡的人一鍵重跑([[Projects/Android診斷證據接入_調研]]〈收據格式草案〉),腳本得跟著收據進消費專案的版控;其他 skill 都沒有可執行檔,安裝器整個目錄 symlink,放執行檔要另外處理權限與更新] [不選:做成 lumos 子指令(收據要在沒裝 Lumos 的機器上也重跑得了,而且調研第二階段定了 Lumos 不執行第三方工具,重跑要叫 trace_processor);skill 目錄附一支 rerun.sh 讓消費專案直接呼叫(收據會依賴工具鏈的安裝位置,換機器就重跑不了);腳本寫在 reference.md 的程式碼區塊(測試只能從 markdown 抽出來跑,範本文字一改被測物就跟著變)] [test:t_android_evidence_rerun_refuses_empty]
+-PRIOR-ART: Google 官方 android-profiler skill(釘 95ea931a1ad8f9b2be132ae0cfb2aad964d71118)的 recording/analysis 流程與 [SQL]/[INFERRED]/[GAP] 標籤;Perfetto v57.2 的 trace_processor 與錄製腳本(`cpu_profile`、`heap_profile`、`java_heap_dump`,https://raw.githubusercontent.com/google/perfetto/v57.2/tools/);NDK 28.2.13676358 附的 simpleperf(`app_profiler.py`、`annotate.py`、`report_sample.py`,文件 android_application_profiling.md「Java 要完整編譯才標得出原始碼行」)。裁定:全借用,skill 只串流程與收據,Lumos 不加依賴。
++PRIOR-ART: Google 官方 android-profiler skill(釘 95ea931a1ad8f9b2be132ae0cfb2aad964d71118)的 recording/analysis 流程與 [SQL]/[INFERRED]/[GAP] 標籤;Perfetto v57.2 的 trace_processor 與錄製腳本(`cpu_profile`、`heap_profile`、`java_heap_dump`,https://raw.githubusercontent.com/google/perfetto/v57.2/tools/);NDK 28.2.13676358 附的 simpleperf(`app_profiler.py`、`annotate.py`、`report_sample.py`,文件 android_application_profiling.md「Java 要完整編譯才標得出原始碼行」)。裁定:全借用,skill 只串流程與收據,Lumos 不加依賴。(釘版之後有換:2026-12-04 起 skill 釘 7f7b2173、分析端 trace_processor v58.3,錄製腳本仍 v57.2,見 [[Projects/AndroidCLI效能錄製接入_計劃]])
+ RETIRE-IF: 連續兩個真實消費專案的退步案例,走完分層仍停在 [GAP]、指不到函式;或 Android Studio / 官方 skill 內建同樣的逐層與收據,就撤掉這個 skill 改指向官方。
+ REVISIT:2026-11-07 S6 新寫的「記憶體類 check 從 L0 直達 L3、沒授權就停在 L0」那一側沒人跑過:實驗室重跑時拿掉 test_data 跑一次漏法,收據要停在 L0 並記 [GAP] L3 未授權,結果寫回 S6 的 manual
+ REVISIT:2026-12-21 收據的 queries.sql 標頭多了沒有 = 的字、expect 少等號、manifest 缺 artifacts 或 queries 是 null 時,rerun.sh 噴 Traceback 回 1(只會報失敗、不會誤判通過);真實收據遇到過就改成回 2 並說原因(代碼審 code-android-evidence r4 F1 放行)
+ REVISIT:2026-12-21 KDS 或另一個真實專案跑過一次完整分層(不是注入的退步)了沒;沒有就判延後或撤案
+ 
+ ## 四層與往下的條件
+ 
+ | 層 | 工具 | 回答 | 往下一層的條件 |
+ |---|---|---|---|
+ | L0 | Macrobenchmark 結果檔 + `lumos macrobench`(或人裁的門檻檔) | 有沒有變慢、有沒有達門檻 | 報出退步,或任一指標沒達人裁的門檻;都沒有就停,收據記 L0 通過。記憶體類 check(native_unreachable、java_growth、instances、peak_vitals)沒過直接 → L3(沒有 `stability.test_data` 宣告時停在 L0,收據記 `[GAP] L3 未授權` 並列出哪條 check 沒過),frozen 沒過 → L1 |
+diff --git a/docs/lumos-toolchain-knowledge/Projects/原生記憶體增長提示_計劃.md b/docs/lumos-toolchain-knowledge/Projects/原生記憶體增長提示_計劃.md
+index 02dedfdd4df223b94301bac32f9260a4179ffdc7..dabeb0a9964f49eec0e9f75bf3c4cfd684d10ce5 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/原生記憶體增長提示_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/原生記憶體增長提示_計劃.md
+@@ -79,21 +79,21 @@ decisions:
+ ---
+ # 原生記憶體增長提示_計劃
+ 
+ 白話:記憶體與穩定性驗收現在用「沒人指著的原生記憶體」掃描抓 .so 忘了 release,但 SDK 自己留一份清單、還指著那塊記憶體時掃描是 0,抓不到;這種只剩 Native Heap 前後兩個數字(只寫在收集腳本的結果檔,lumos 判定不讀也不印)。這份計劃讓人替要查的情境(例如結帳)自己打開、預設關(d4),打開的情境在既有量測之後另跑一段 N 輪,只錄 Perfetto 的原生配置記帳(heapprofd,掛在 malloc/free 上記每個呼叫位置配了多少、還了多少;d1),按呼叫位置(從 malloc 往上跳過 libc、libc++ 這些配置器,第一個不是配置器的函式)彙總量測結束時還沒釋放的量,列成**原生配置排行**(哪支 .so 的哪個函式、App 哪個函式呼叫的、結束時還留著多少),照留著的量排序,**只提醒、不擋推送**。排行不分「在漲」還是「停住」:快取與物件池也會上榜,要人看;分漲停的判法三輪設計審都被時間對齊打穿,拆到 [[Projects/原生記憶體增長判法_計劃]] 先做實驗(d5)。2026-10-28 Enzo 要求「把能優化的效能問題抓出來優化,不是找碴」,並要求先查精準的世界解、再到實驗室實測。
+ 
+ PRIOR-ART: 最小解在既有的收集腳本裡:它已經有「暖機 W 輪 → 量測 N 輪」兩次驅動呼叫,量測期間本來就錄一份 Perfetto 追蹤檔;skill lumos-android-evidence 的 L3(逐層診斷的第四層「誰配置、誰留住」,要宣告測試資料才做)已經在用 heapprofd(`--heaps libc.malloc`)事後診斷原生漏法。世界解:①Perfetto heapprofd(Android 10 以上;user 建置只限 profileable 或 debuggable 的 App)的 HeapprofdConfig 欄位照 v57.2 的 protos/perfetto/config/profiling/heapprofd_config.proto(github.com/google/perfetto/blob/v57.2/…):`process_cmdline`、`sampling_interval_bytes`(預設 4096,不能是 0)、`shmem_size_bytes`(預設 8 MiB、2 的次方)、`no_startup`(只接已經在跑的行程,Android 11 以上)、`continuous_dump_config { dump_phase_ms dump_interval_ms }`(第一次傾印在 dump_phase_ms 毫秒後,之後每隔 dump_interval_ms 毫秒傾印一次);②trace_processor 的 `heap_profile_allocation` 每列是「這次傾印跟上一次比的差額」(配置正、釋放負;v57.2 src/trace_processor/importers/proto/profile_packet_sequence_state.cc 的 alloc_delta、free_delta),所以某個傾印時間點還沒釋放的量 = 同一呼叫位置、ts 不晚於那一刻的 size 加總,官方 stdlib 的 android.memory.heap_profile.summary_tree 也是 `sum(size)` 當沒釋放的量;③判斷「在漲還是停住」的世界解(BLeak、LeakCanary 3.0 的堆積增長偵測)隨判法搬到 [[Projects/原生記憶體增長判法_計劃]]。裁定:錄製與查詢原樣借 Perfetto,自己只寫按呼叫位置歸併與排行;不採 dump_at_max(只有峰值那一刻,不是結束時還留著的量)。
+ RETIRE-IF: 上線三個月後兩個真實專案的提示零觸發,或兩個真實專案沒有一次靠排行找到可優化的呼叫位置,就把這項排行拿掉、只留 L3 的手動診斷;每次驗收多花的時間超過量測本身的兩倍,也拿掉(d1 本來就多一段量測,一倍是預期成本)。
+ REVISIT:2027-01-31 在實驗室埋一個每輪漏幾十次、每次小於 4096 位元組的小配置,量同一情境跑三次時結束累計抖多少,照實際抖動定 1 MiB 這條列出下限
+ REVISIT:2027-01-31 拿兩個真實專案跑過之後,看排行的呼叫者欄有沒有出現 art_jni_trampoline 以外的 ART 過渡框架,有就補進〈排行怎麼算〉第 1 條的跳過名單
+ REVISIT:2027-01-31 拿兩個真實專案(帶第三方 .so 的)跑過之後,看排行前 20 名裡快取與池佔幾成,佔多數就優先做 [[Projects/原生記憶體增長判法_計劃]]
+-REVISIT:2027-01-31 收集腳本與分析工具要對到 skill 釘的 Perfetto 版本:2026-10-28 實驗用的主機 trace_processor 是 v58.2(本機與 ~/.cache/lumos/tools 兩支都是)、裝置端是 Android 16 內建的 perfetto,不是 v57.2;正式做之前用 v57.2 重跑同一組實驗或改釘版本
++REVISIT:2027-01-31 收集腳本與分析工具要對到 skill 釘的 Perfetto 版本:skill 的分析端 2026-12-04 起釘 v58.3(錄製腳本仍 v57.2,[[Projects/AndroidCLI效能錄製接入_計劃]]),2026-10-28 實驗用的主機 trace_processor 是 v58.2(本機與 ~/.cache/lumos/tools 兩支都是)、裝置端是 Android 16 內建的 perfetto;正式做之前用 v58.3 重跑同一組實驗
+ 
+ ## 實驗室實測(2026-10-28)
+ 
+ 在 macrobench-lab 另開工作目錄與分支 native-growth-lab(不推送、不合併)做:假原生 SDK 多兩種情境,SM-X710 / Android 16,benchmark 建置(profileable、非除錯版)。每種:停 App → 啟動 → 驅動暖機 2 輪 → 讀「沒人指著的原生記憶體」與 Native Heap → 開 heapprofd(只接已在跑的行程、每秒傾印一次)→ 驅動量測 8 輪 → 等 3 秒停錄 → 再讀兩個對照數字。每輪開畫面配 2 MB。
+ 
+ | 情境 | 沒人指著(前→後) | Native Heap KB(前→後) | heapprofd 判法 | 點到的呼叫位置 |
+ |---|---|---|---|---|
+ | ①沒呼叫 release、記憶體沒人指著 | 0 → 16 MB(8 塊) | 9176 → 26468 | 線性增長:結尾 16 MB,前半增 8、後半增 6 | `nativeCreate` @ libfakesdk.so |
+ | ②SDK 全域清單留著每個 handle、App 沒 release | 0 → 0(抓不到) | 11576 → 30860 | 線性增長:結尾 16 MB,前半增 8、後半增 6 | `nativeCreateTracked` @ libfakesdk.so ← `PlayerActivity.onCreate` |
+ | ③上限 4 塊的池(暖機已配 2 塊) | 0 → 0 | 11244 → 16268 | 停住:結尾 4 MB,前半增 2、後半增 0 | `nativePoolAcquire` @ libfakesdk.so |
+@@ -166,25 +166,25 @@ duration_ms: 120000
+ - 同一篇 Java 洩漏判法否決過「每輪結束值判趨勢」:那條的對象是每輪結束時的 Java 堆積總量(實驗室沒有洩漏時五輪忽高忽低兩倍);本計劃不判趨勢、只列每個呼叫位置結束時的未釋放量,同樣只提醒。
+ 
+ ## 實務隱患
+ 
+ - 量測干擾:heapprofd 掛在 malloc 上取樣,會拖慢 App;照 d1 另跑一段,而且第二段排在既有量測全部讀完之後、pid 與結束紀錄另存,既有數字與判定不受影響。
+ REVISIT:2027-01-31 在實驗室量 heapprofd 那段 N 輪比不錄時慢多少,寫回本節
+ - 排行的邊界:排行列的是結束時還留著的量,快取、物件池與一次性初始化也會上榜,不代表漏,要人看;小於取樣間隔(4096 位元組)的配置是取樣估計,小量的數字會抖;heapprofd 接上已在跑的行程要等「下一次配置之後幾百毫秒」才開始記(官方文件),量測一開始那一下的配置可能漏記;排行分不出漲停的已知形狀(池在前段填滿、一次性初始化、輪長不均、大基底加少量漏)列在 [[Projects/原生記憶體增長判法_計劃]]。
+ - 查詢的記憶體:淨留量是 0 的呼叫點不往上走呼叫鏈;結束時還活著的呼叫點照樣沿呼叫鏈展開,工作量隨「活著的葉數 × 呼叫深度」成長(代碼審 r3 資源席用 SQLite 合成資料量 10 萬葉 × 60 層約 47 秒、2.2 GB;trace_processor 實機沒量),逾時或被系統殺掉時這段寫 failed,不出錯的排行。
+ REVISIT:2027-01-31 拿兩個真實專案的 heapprofd 錄檔量這支查詢的時間與記憶體,超過 1 GB 就改成先篩呼叫位置再展開
+ - 呼叫位置:SDK 自己包一層配置器(不在〈排行怎麼算〉第 1 條名單裡)、或 SDK 自己的模板配置沒內聯時,呼叫位置會落在那層上,要人往上看呼叫者;同一呼叫位置有好幾個呼叫者時只記結束累計加總最大的那個;系統函式庫(例如 Bitmap 的原生記憶體)也可能被列出,標系統函式庫讓人分辨。
+-- 時間:打開的情境多一段暖機加量測(W+N 輪)再加停錄時最後一次傾印(最多 5 秒)、拉檔(既有 T_SHORT 120 秒,慢的 wifi adb 拉大錄檔可能逾時、留下半份錄檔,照 7 天刪)與查詢;e2e 傳這一步的上限給收集腳本,預估不夠就不跑第二段(〈打算怎麼做〉第 3 步),第一段的判定不會被連累。
++- 時間:打開的情境多一段暖機加量測(W+N 輪)再加停錄時最後一次傾印(最多 5 秒)、拉檔(既有 T_SHORT 120 秒,慢的 wifi adb 拉大錄檔可能逾時;拉不成時本機的半份錄檔當場刪,2026-12-04 起,[[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]])與查詢;e2e 傳這一步的上限給收集腳本,預估不夠就不跑第二段(〈打算怎麼做〉第 3 步),第一段的判定不會被連累。
+ - 中斷:第二段被 Ctrl-C 或 SIGTERM 打斷時跟既有一樣,收掉錄製與裝置暫存、不寫結果檔、回 2,第一段量好的也一起不算(跟中斷在第一段時一樣);這是既有收集腳本的合約,這份不改。
+ - 多行程:只量主行程;SDK 放在其他行程時這段看不到,結果檔寫明只量主行程。
+ - 個資:heapprofd 記的是呼叫鏈、大小與時間,這次查的欄位裡沒有記憶體內容;錄檔仍照 heap-*.pftrace 的保存規則當含個資處理。官方文件裡沒找到明講「不含內容」的那一句。
+-- 版本:實驗用的主機分析工具是 v58.2、裝置端是內建 perfetto,不是 skill 釘的 v57.2(見 REVISIT);收集腳本照第一段用同一個 TP。
++- 版本:實驗用的主機分析工具是 v58.2、裝置端是內建 perfetto,不是 skill 分析端釘的 v58.3(見 REVISIT);收集腳本照第一段用同一個 TP。
+ - 前提:user 建置只能錄 profileable 或 debuggable 的 App;沒錄到時列成 failed 並寫出可能原因。
+ - 金流(不排除):第二段會把情境再驅動 W+N 次;情境含下單(例如結帳)時,會在測試後端多下 W+N 次單,跟既有量測的 W+N 次同性質。前提是 `stability.test_data` 的人裁(只在測試帳號與假資料下跑)成立;替某個情境打開 `native_retained` 的人要確認那個情境重複跑沒有測試環境以外的副作用。
+ - 遷移:專案把 `native_retained` 寫進設定,等於改了記憶體設定,e2e 的記憶體設定指紋會變,推送前要重跑整套。
+ - 已排除:對外送出:錄檔先寫在測試裝置的 `/data/misc/perfetto-traces/`,停錄後拉回本機 run 目錄、刪掉裝置上那份(沿用 stop_record);中斷時沿用既有 cleanup;主機當掉或 adb 斷線時裝置上可能留著,跟第一段同一個天花板,reference.md 寫怎麼查。錄檔本體不離開測試裝置與本機;彙總後的函式名、.so 名與大小會印給 AI 看、寫進收據(收據目錄進版控),內容是符號名與位元組數、不含記憶體內容。
+ - 不可逆(不排除):檔案只寫被 git 忽略的 run 目錄、結果檔與測試裝置的暫存,本機錄檔靠下次開跑時刪 7 天前的(d3 的既有代價:專案不再跑收集腳本就不會刪);但情境在測試後端造成的副作用(同上一條金流)回退也還原不了。
+ REVISIT:2027-01-31 看兩個真實專案的 run 目錄有沒有超過 7 天還在的 heap-native.pftrace,有就把刪舊檔改到 lumos doctor 也會提醒
+ - 已排除:守衛面:只提醒,不改任何判定、回傳碼或推送前檢查;前提是第二段排在既有讀取之後、pid 與結束紀錄另存(〈打算怎麼做〉第 3 步),S4 的測試連第二段出事(App 結束、驅動失敗、意外例外)的情況一起驗,S23 驗預算不夠時不跑。
+ 
+ ## 條款(草案)
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Projects/穩定性錄製補叫醒時脈與防截斷_計劃.md b/docs/lumos-toolchain-knowledge/Projects/穩定性錄製補叫醒時脈與防截斷_計劃.md
+index ec3079bf9e0c43661afdcd76f93d41560e31f107..43676d56ab4a249fb081dbd546343b525af50d7b 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/穩定性錄製補叫醒時脈與防截斷_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/穩定性錄製補叫醒時脈與防截斷_計劃.md
+@@ -13,48 +13,56 @@ related:
+   - "[[Projects/AndroidCLI效能錄製接入_計劃]]"
+   - "[[Projects/Android記憶體與穩定性驗收_計劃]]"
+ ---
+ # 穩定性錄製補叫醒時脈與防截斷_計劃
+ 
+ 白話:記憶體與穩定性收集在 N 輪量測期間錄一份系統追蹤檔,拿來算凍結幀、主執行緒最長卡頓,凍結幀沒過時 L1 也從這份往下查。這份檔有兩個問題:一是沒錄「誰叫醒誰」和 CPU 時脈,卡在等待時追不到源頭;二是整份資料只放在 64MB 的循環緩衝區裡,錄超過約 20 秒就從頭蓋掉,數字只算到最後那段、而且沒有任何提示。這份計劃一起補:多錄兩樣東西、改成邊錄邊寫檔不再蓋資料、有掉資料就不採用並說原因。
+ 
+ WHY:錄製改成邊錄邊寫檔(write_into_file),不是加大緩衝區 [出處:2026-12-04 實機 60 秒連續滑動重現] [因:舊設定 App 第一幀落在開錄後 40.6 秒、前段 4680 塊被蓋掉,主執行緒最長卡頓回報 5ms、完整錄是 12ms;緩衝區再大也有上限,Perfetto 官方對長錄製的建議就是 write_into_file] [不選:加大循環緩衝區(只是把截斷往後推,手機記憶體也不能無限給)] [代價:完整錄下來每分鐘約 200MB,要設檔案上限與較長的拉檔逾時]
+ WHY:循環查詢帶出遺失統計,收集腳本看到就不採用這份數字 [出處:2026-12-04 實機] [因:截斷的檔照樣算得出數字,不檢查就會把「最後 20 秒」當成「整段量測」] [不選:只在結果裡加註記照樣判(凍結幀、卡頓可能正好在被蓋掉那段,數字不可信)]
+ WHY:叫醒資訊錄 sched_waking 加 sched_wakeup_new 並開 compact_sched,CPU 時脈錄 power/cpu_frequency 事件加每 500ms 輪詢 [出處:Perfetto 官方 cpu-scheduling、cpu-freq 文件] [因:官方建議組合;實機上兩樣都錄得到(叫醒 49 萬筆、時脈 7 萬筆/60 秒)]
+-PRIOR-ART: Perfetto 官方長錄製設定(write_into_file、file_write_period_ms、flush_period_ms、max_file_size_bytes)與 stats 表的資料遺失分級;android CLI 的 systemtrace 預設也錄叫醒與時脈([[Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對]])。採用官方設定欄位,遺失判定沿用原生配置排行查詢已經在用的「stats 表 error/data_loss 非 0」再加三個 info 級但實為遺失的計數。
+-RETIRE-IF: 連續兩個月的收集結果裡,cycle_trace 因「錄製檔掉了資料」被判不採用的次數超過全部的兩成(多半代表設定本身不合用,要回頭改錄法),或 Perfetto 改了長錄製的預設行為讓這幾個欄位變多餘——就回頭重審這份設定。
+-REVISIT:2027-03-31 看這段期間消費專案的收集結果:有沒有因檔案上限或掉資料被判不採用、平均錄製檔多大,決定上限要不要調
++PRIOR-ART: Perfetto 官方長錄製設定(write_into_file、file_write_period_ms、flush_period_ms、max_file_size_bytes)與 stats 表的資料遺失分級;android CLI 的 systemtrace 預設也錄叫醒與時脈([[Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對]])。採用官方設定欄位,遺失判定沿用原生配置排行查詢已經在用的「stats 表 error/data_loss 非 0」與它的 stat 列格式(hex 統計名),再加三個 info 級但實為遺失的計數,兩支查詢用同一條條件、收集腳本用同一支函式解讀。
++RETIRE-IF: Issues 裡出現兩篇以上「錄製其實完整,卻因 stats 計數被判掉資料」的誤擋回報(代表三個 info 級計數或 error 級裡有分析端自己的計數不該算,要改判定條件),或 Perfetto 改了長錄製的預設行為讓 write_into_file 這幾個欄位變多餘——就回頭重審這份設定。
++REVISIT:2027-03-31 到消費專案實驗室用預設 600 秒跑一次重度滑動的穩定性收集,看錄製檔多大、有沒有撞檔案上限或被判掉資料,決定每秒 4MiB 要不要調
++WHY:檔案上限照錄製上限算(每秒 4MiB、最少 1GiB),不寫死 1GiB [出處:代碼審 r1 五席] [因:實機最重每分鐘約 207MB,寫死 1GiB 時預設 600 秒約 5 分鐘就被切掉、整份不採用;Perfetto 文件寫明到檔案上限錄製就停,不管時間上限到了沒] [不選:寫死更大的值(短錄製也佔大空間上限,跟時間上限脫鉤)] [代價:預設 600 秒的上限約 2.4GiB,裝置與主機要有這麼多空間]
++WHY:裝置上的 perfetto 不認得 compact_sched 或 sys_stats_config 而開不了錄製時,拿掉這兩行再開一次 [出處:代碼審 r1 通才席、Perfetto CHANGELOG(cpufreq_period_ms 在 v24 才加)] [因:設定用文字格式推上去,不認得的欄位會讓整份設定被拒,舊裝置會從「少錄叫醒與時脈」變成「整段錄不到」] [不選:照 Android 版本號挑設定(裝置端 perfetto 版本跟 Android 版本不一定對得上,要多維護一張表)]
+ 
+ ## 範圍
+ 
+ 1. 錄製設定範本:加叫醒、時脈事件與輪詢,開 compact_sched,改 write_into_file(每 2.5 秒寫檔、每 10 秒 flush),檔案上限 1GiB。
+-2. 循環查詢:多輸出遺失統計列(第一欄 `stat:<名字>`);沒有遺失時跟原本一樣只有一列 cycle。
+-3. 收集腳本:有遺失統計列 → cycle_trace 判 failed 並列出名字;錄製提早結束的原因改成「到了時間上限或檔案上限」;拉錄製檔改用長逾時。
++2. 循環查詢:多輸出遺失統計列(格式照原生配置排行查詢:第一欄 `stat`、第二欄 hex 統計名、值在最後一欄),兩支查詢的判定條件一字不差;沒有遺失時跟原本一樣只有一列 cycle。
++3. 收集腳本:有遺失統計列 → cycle_trace 判 failed 並列出名字與值(跟原生配置排行同一支函式);錄製提早結束的原因改成「到了時間上限或檔案上限」;量測那段拉錄製檔改用長逾時,原生配置排行那段照舊 T_SHORT、原因只提時間上限;拉檔失敗時本機半截檔刪掉;檔案上限照錄製上限算;舊版 perfetto 開不了時拿掉新欄位重開一次。
+ 4. skill 的 L1 凍結幀那段補一句:這份檔現在有叫醒資訊,可以順著喚醒鏈追。
+ 
+ ## 條款
+ 
+ - [S1] 當收集腳本產生量測錄製設定時,設定應包含叫醒與時脈事件、時脈輪詢、compact_sched、write_into_file 與檔案上限 [test:t_android_memstab_record_template_complete]
+ - [S2] 當量測錄製檔的 stats 有資料遺失時,循環查詢應多輸出那幾個統計的列,收集腳本應把 cycle_trace 判成 failed 並列出統計名字 [test:t_android_memstab_cycle_data_loss]
+ - [S3] 當錄製在量測跑完前自己結束時,收集腳本應在原因裡同時提到時間上限與檔案上限 [test:t_android_memstab_collect_record_alive]
+-- [S4] 當收集腳本拉回量測錄製檔時,應用長逾時而不是一般 adb 逾時 [test:t_android_memstab_trace_pull_long_timeout]
++- [S4] 當收集腳本拉回量測錄製檔時,應用長逾時而不是一般 adb 逾時,拉不成時應刪掉本機的半截檔 [test:t_android_memstab_trace_pull_long_timeout]
++- [S5] 當量測與原生配置排行兩支查詢判錄製掉了資料時,兩支應用同一條判定條件與同一種 stat 列格式,收集腳本應用同一支函式把它們變成不採用的原因 [test:t_android_memstab_loss_rule_shared]
++- [S6] 當裝置上的 perfetto 因不認得新欄位而開不了量測錄製時,收集腳本應拿掉 compact_sched 與 sys_stats_config 再開一次,並把本機那份設定換成真正用的那份 [test:t_android_memstab_record_old_perfetto]
++- [S7] 當收集腳本產生量測錄製設定時,檔案上限應照錄製上限算(每秒 4MiB、最少 1GiB) [test:t_android_memstab_record_file_cap]
++- [S8] 當原生配置排行那段停錄時,收集腳本應用一般 adb 逾時拉檔,提早結束的原因應只提時間上限 [test:t_android_native_stop_short_pull]
+ 
+ ## 實務隱患
+ 
+ - 已排除:金流:只改 Android 診斷用的錄製設定與收集腳本,不碰付款
+ - 已排除:對外送出:錄製檔只在本機與測試裝置之間搬,不上傳
+ - 已排除:不可逆:還原提交就回到舊設定;裝置上的錄製檔與設定照舊在 finally 刪
+ - 已排除:守衛面:不改推送閘與門檻判定,只讓量不準的那份數字改判不採用(既有路徑)
+ 
+ ## 回退
+ 
+ 還原這個提交即回到舊錄製設定與舊判定;不用搬任何資料,舊的 stability.json 讀法不變。
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | 長錄製用 write_into_file、緩衝區要撐過一個寫檔週期 | Perfetto 官方 config 與 buffers 文件 | https://perfetto.dev/docs/concepts/config |
+ | 叫醒錄 sched_waking 與 sched_wakeup_new、compact_sched | Perfetto 官方排程資料來源文件 | https://perfetto.dev/docs/data-sources/cpu-scheduling |
+ | 時脈錄 cpu_frequency 事件加 sys_stats 輪詢 | Perfetto 官方 CPU 時脈文件 | https://perfetto.dev/docs/data-sources/cpu-freq |
+-| 哪些 stats 代表資料遺失 | Perfetto 官方 stats 表 | https://perfetto.dev/docs/analysis/sql-stats |
++| 哪些 stats 代表資料遺失 | Perfetto 官方 stats 表;三個 info 級計數的分級各版本改過 | https://perfetto.dev/docs/analysis/sql-stats 、https://flutter.googlesource.com/third_party/perfetto/+/HEAD/src/trace_processor/storage/stats.h |
++| 檔案上限照時間上限算 | trace_config.proto:到 max_file_size_bytes 錄製就停;官方範例 2 小時配 4GB | https://perfetto.dev/docs/concepts/config 、https://cobalt.googlesource.com/cobalt/+/HEAD/third_party/perfetto/test/configs/long_trace.cfg |
++| 舊版 perfetto 不認得新欄位 | CHANGELOG:cpufreq_period_ms 在 v24(2022-02)才加 | https://android.googlesource.com/platform/external/perfetto/+/8b8042059/CHANGELOG |
+ | 舊設定錄久會截斷、新設定修得好 | 實機同情境新舊設定各錄 60 秒比對 | [[Verification/2026-12-04_穩定性錄製截斷實機重現與新設定]] |
+diff --git a/docs/lumos-toolchain-knowledge/Systems/android-stability-collector.md b/docs/lumos-toolchain-knowledge/Systems/android-stability-collector.md
+index 42a7d741196a12b2aae8d0357cfd539f10d7d496..5b0318aed995fb7725da94adc307023d1514b855 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/android-stability-collector.md
++++ b/docs/lumos-toolchain-knowledge/Systems/android-stability-collector.md
+@@ -47,20 +47,21 @@ summary: |-
+   WHY:git rev-parse 回 128 而且錯誤不是「不是 git repo」時(safe.directory、權限)回 2 擋下,不當成不是 repo [出處:2026-10-24 代碼審 r4 資安席] [因:當成不是 repo 會整段跳過 git 忽略檢查,修好 git 之後一個 git add -A 快照就進版控] [test:t_android_memstab_collect_edges]
+   WHY:收到第一個中斷就把所有中斷設成忽略、印一行「收尾中、最久約 4 分鐘」,收尾結束時照裝置有沒有回應改說法 [出處:2026-10-24 代碼審 r4 資源席、資安席] [因:兩個訊號同時到時第二個會打斷收尾;忽略期間按 Ctrl-C 沒反應要讓人知道;裝置離線時說「已停、已刪」會讓人以為裝置乾淨] [test:t_android_memstab_collect_signals]
+   WHY:帶 LUMOS_STABILITY_SCENARIO=<名> 時用 macrobench.json 最外層 stability_scenarios 那個情境蓋過 stability 段的 scenario、driver(與選填的 warmup、cycles),名字不在裡面就擋;能蓋過的欄位清單跟 lumos 的 E2E_SCENARIO_KEYS 一樣 [出處:2026-10-26 端到端驗收按功能與使用情境跑] [因:記憶體要能按功能挑情境;情境以外的設定(套件、測試資料、StrictMode)沿用同一段,不重寫一份] [test:t_android_memstab_collect_scenario] [test:t_android_e2e_lists_match_templates]
+   SEE:[[Systems/macrobenchmark-adapter]] [[Projects/Android記憶體與穩定性驗收_計劃]]
+   WHY:原生配置排行那段排在既有量測全部讀完之後、pid 驅動與結束紀錄另存在 native_retained 段,出意外寫 failed 不連累第一段,收到中斷照樣往上丟回 2 [出處:[[Projects/原生記憶體增長提示_計劃]] 設計審 r2、r4] [因:heapprofd 掛在 malloc 上會拖慢 App,跟量測同一段錄會改掉凍結幀與峰值;except Exception 會把繼承它的 Terminated 一起吞掉] [不選:先寫第一段結果檔再原子替換(跟「被中斷就不寫結果檔、回 2」的既有合約打架)] [test:t_android_native_collect_ok] [test:t_android_native_phase_exception] [test:t_android_native_collect_sigterm]
+   WHY:e2e 範本用 LUMOS_STABILITY_STEP_BUDGET_S 傳這一步的上限,第一段秒數加預估(第一段兩倍加 NATIVE_TAIL:停錄等待加拉檔上限加查詢預估,預設 180 秒)超過就不跑第二段、寫 failed 時間不夠;跑的話驅動與查詢的上限也從同一個上限時刻扣 [出處:[[Projects/原生記憶體增長提示_計劃]] 設計審 r4] [因:收集腳本不知道 e2e 的單步上限,第二段把整步推過上限時第一段量好的判定也一起丟] [test:t_android_native_collect_budget]
+   PITFALL:trace_processor 的 csv 輸出不跳脫字串裡的引號與換行,函式名含逗號或引號時照逗號切會切錯格 [出處:[[Projects/原生記憶體增長提示_計劃]] 設計審 r4 本機實測] [根因:輸出只在字串外加引號] [修法:原生配置排行的文字欄在 SQL 裡 hex(),Python 端解回;三支查詢共用 tp_rows 一套切法] [test:t_android_native_collect_ok] [test:t_android_native_shared_tp]
+   PITFALL:.so 沒解壓、直接從 APK 載入時 mapping 名是 …/base.apk!libfoo.so,取路徑最後一段會變成 base.apk!libc++_shared.so,配置器比對落空 [出處:[[Projects/原生記憶體增長提示_計劃]] 設計審 r4 上網查證(libunwindstack GetFullName)] [根因:APK 內嵌的 .so 名稱接在 ! 後面] [修法:有 ! 時取最後一個 ! 之後] [test:t_android_native_query_apk_soname]
+   PITFALL:原生配置排行的呼叫者印成 art_jni_trampoline,沒指到 App 的函式 [出處:2026-10-28 SM-X710 實機驗收(macrobench-lab-native-growth,代碼審四輪與測試都沒抓到)] [根因:JNI 跳板放在 dalvik-cache 的 boot.oat、不在 libart.so,只跳過 libart.so 的框架擋不到它;同一台裝置鎖定畫面那次的呼叫鏈沒有這一框(什麼情況下才出現沒查),假資料只造了 libart.so 那種形狀] [修法:選呼叫者時另外跳過名字是 art_jni_trampoline 的框架] [test:t_android_native_query_caller_jni_trampoline]
+   WHY:量測錄製改成邊錄邊寫檔並多錄叫醒與時脈,錄製檔掉了資料就判 cycle_trace 不採用 [出處:2026-12-04 實機 60 秒重現] [因:只放 64MB 循環緩衝區時錄超過約 20 秒前段被蓋掉、最長卡頓從 12ms 算成 5ms 且沒有提示] [不選:加大緩衝區] [test:t_android_memstab_cycle_data_loss] 細節 [[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]]
++  WHY:量測與原生配置排行兩段判「錄製掉了資料」用同一條 stats 條件、同一種 stat 列格式(hex 統計名)與同一支 loss_reason;stop_record 依段傳拉檔逾時與提早結束的說法(量測 T_LONG、原生 T_SHORT) [出處:[[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]] 代碼審 r1] [因:兩套判定並存時一邊加名單另一邊沒跟上就一邊判掉資料、一邊照採;原生那段的時間預算 NATIVE_TAIL 只留 T_SHORT] [test:t_android_memstab_loss_rule_shared]
+ verified_by:
+   - "[[Verification/2026-10-24_Android記憶體與穩定性實驗室驗收]]"
+   - "[[Verification/2026-10-29_原生配置排行實機驗收]]"
+   - "[[Verification/2026-12-04_穩定性錄製截斷實機重現與新設定]]"
+ ---
+ # android-stability-collector
+ 
+ 白話:Android 記憶體與穩定性驗收的「收集」那一段。工具鏈範本 `scripts/templates/android-stability-collect.sh` 照抄進消費專案後,在專案根目錄跑,讀 `.lumos/macrobench.json` 的 stability 段,用 adb 對連著的裝置排好整個流程,寫出 `.lumos/artifacts/android/<run-id>/stability.json`;過不過交給 [[Systems/macrobenchmark-adapter]] 的 `lumos macrobench --stability`。它是第一支會接裝置的範本,外部工具用環境變數找:`ADB`、`TP`(trace_processor)、`JAVA_HEAP_DUMP`(skill 的 java_heap_dump,只有宣告了測試資料才用)。
+ 
+ `scripts/templates/android-stability-cycle.sql` 對量測期間那一份追蹤檔算峰值、凍結幀、主執行緒最長阻塞與幀數;`scripts/templates/android-heap-classes.sql` 對一份 Java 快照算每個類別還有人指著的實例數;`scripts/templates/android-stability-record.pbtxt` 是量測期間的 Perfetto 錄製設定;設定替情境打開 native_retained 時,`scripts/templates/android-stability-heapprofd.pbtxt` 是第二段只錄 heapprofd 的錄製設定,`scripts/templates/android-stability-native.sql` 對那份錄檔算原生配置排行(文字欄 hex 輸出)。三支查詢都只用標準 SQLite 語法,測試用 Python 內建的 sqlite3 照 Perfetto 文件建同名的表跑,真的 trace_processor 上跑不跑得動由實驗室人工驗收證明。設定欄位、七種檢查與判定規則的單源在 [[Projects/Android記憶體與穩定性驗收_計劃]]。
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對.md
+index fe529451c0e218e30023366514151bf1098c4ac4..eb6baf93a9591fc73d3ed728771123ddb2cc2a47 100644
+--- a/docs/lumos-toolchain-knowledge/Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對.md
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對.md
+@@ -1,16 +1,16 @@
+ ---
+ type: verification
+ status: pass
+ date: 2026-12-04
+ valid_under: Samsung SM-X710 / Android 16(BP4A.251205.006)無線偵錯、android CLI 1.1.16919734、Perfetto v57.2 錄製腳本、trace_processor v58.3、macrobench-lab-e2e 量測版建置的 Compose 清單畫面
+-revalidate_when: android CLI 升大版、或專案改用 runtime-tracing 1.13 以上要錄 Compose 重組
++revalidate_when: android CLI 升大版、或專案改用 runtime-tracing 1.13 以上要錄 Compose 重組、或量測錄製範本 android-stability-record.pbtxt 改了錄的事件
+ tags:
+   - type/verification
+   - status/pass
+   - scope/stack-knowledge
+ plan_refs:
+   - "[[Projects/AndroidCLI效能錄製接入_計劃]]"
+ ---
+ # 2026-12-04_AndroidCLI錄製與現有腳本實機比對
+ 
+ 白話:同一個畫面、同一套滑動操作,用 Google 的 android CLI 錄一次、用我們現有的錄法錄一次,交錯各兩次,再跑同一組查詢看答案一不一樣。答案一樣;CLI 還多錄了「誰叫醒誰」和 CPU 時脈。但 CLI 錄 Compose 重組要專案先升級追蹤套件,省不掉那一步。
+@@ -29,21 +29,21 @@ A 是工具鏈範本 android-stability-record.pbtxt 換上套件名與 12 秒;B
+ | 次 | 幀數 | compose | pipeline | other | xml |
+ |---|---|---|---|---|---|
+ | A1 | 1408 | 263ms(10%) | 2336ms(88%) | 55ms(2%) | 0 |
+ | B1 | 799 | 124ms(8%) | 1323ms(89%) | 31ms(2%) | 0 |
+ | A2 | 1430 | 249ms(9%) | 2382ms(89%) | 57ms(2%) | 0 |
+ | B2 | 1511 | 276ms(10%) | 2517ms(88%) | 58ms(2%) | 0 |
+ 
+ - 四類比例 A、B 之間的差跟同一錄法兩次之間的差同一個量級。
+ - B1 幀數少:CLI 第一次執行先下載錄製套件(紀錄第一行 Downloading profiler pack),開錄晚,錄製有一段落在滑動結束之後;B2 正常。
+ - `--enable compose` 被 CLI 自己拿掉,紀錄原文:Dropped options compose.composition, compose.recomposition: 'com.example.mblab' uses the legacy Compose tracing (androidx.tracing:tracing-perfetto), which isn't supported. Update to androidx.compose.runtime:runtime-tracing 1.13 or newer.;四份的 top_compose_fn 都是空的。
+-- 資料種類(A2 對 B2):叫醒資訊(thread_state 有 waker 的列)0 對 105706;CPU 時脈計數 0 對 18115;sched 181915 對 193662;slice 427807 對 609755。
++- 資料種類(A2 對 B2,A 用的是 2026-12-04 改版前的錄製範本;改版後範本也錄叫醒與時脈,見 [[Projects/穩定性錄製補叫醒時脈與防截斷_計劃]]):叫醒資訊(thread_state 有 waker 的列)0 對 105706;CPU 時脈計數 0 對 18115;sched 181915 對 193662;slice 427807 對 609755。
+ - CLI 錄完 `android profiler session list` 顯示沒有進行中的錄製,紀錄有 Restoring the device 一步。
+ 
+ ## Java 快照(L3)
+ 
+ A 是 Perfetto v57.2 的 java_heap_dump;B 是 `android profiler heapdump capture --process <套件> --type=perfetto --timeout 120 -o <檔>`。每次重開畫面、滑 10 秒、停 2 秒後拍。
+ 
+ - 四份的類別數 33808–33809、物件總數 326161–326598;App 自己的類別 25 個、物件 324 個,四份完全相同。
+ - 物件數 200 以上的 62 個類別,A1 對 B1、A2 對 B2、A1 對 A2、B1 對 B2 都沒有一個差超過一成。
+ - 支配樹前三名(PathClassLoader、int[]、EmojiCompat 的 Class)A1、B1 相同,大小差不到 0.02%。
+ 

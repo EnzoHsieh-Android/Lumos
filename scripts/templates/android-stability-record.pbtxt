@@ -4,7 +4,13 @@
 # 記憶體與穩定性收集:N 輪量測期間那一份 Perfetto 追蹤檔的錄製設定(android-stability-collect.sh 換掉佔位後推到裝置)
 #   __PROCESS__      App 的行程名(套件名)
 #   __DURATION_MS__  錄製上限(.lumos/macrobench.json 的 stability.max_record_s 換成毫秒,預設 600 秒)
+#   __MAX_FILE_BYTES__ 檔案上限(收集腳本照錄製上限算)
 # 錄的東西:App 的行程記憶體計數(每 250ms 一次)、幀時間線、App 的區段;單源 Projects/Android記憶體與穩定性驗收_計劃
+#   另錄叫醒(sched_waking、sched_wakeup_new,L1 順著喚醒鏈追等待的源頭)與 CPU 時脈(cpu_frequency 事件加每 500ms 輪詢);
+#   邊錄邊寫檔(write_into_file):只放循環緩衝區時錄超過約 20 秒前段就被蓋掉(2026-12-04 SM-X710 實機,完整錄約每分鐘 200MB),
+#   檔案上限照錄製上限算(每秒 4MiB、最少 1GiB),到上限錄製會自己結束、收集腳本判不採用;
+#   裝置上的 perfetto 太舊、不認得 compact_sched 或 sys_stats_config(cpufreq_period_ms)時,收集腳本拿掉那兩行再開一次;
+#   單源 Projects/穩定性錄製補叫醒時脈與防截斷_計劃
 buffers { size_kb: 65536 fill_policy: RING_BUFFER }
 buffers { size_kb: 8192 fill_policy: RING_BUFFER }
 data_sources {
@@ -17,9 +23,20 @@ data_sources {
 data_sources { config { name: "android.surfaceflinger.frametimeline" } }
 data_sources {
   config {
+    name: "linux.sys_stats"
+    target_buffer: 1
+    sys_stats_config { cpufreq_period_ms: 500 }
+  }
+}
+data_sources {
+  config {
     name: "linux.ftrace"
     ftrace_config {
+      compact_sched { enabled: true }
       ftrace_events: "sched/sched_switch"
+      ftrace_events: "sched/sched_waking"
+      ftrace_events: "sched/sched_wakeup_new"
+      ftrace_events: "power/cpu_frequency"
       atrace_categories: "view"
       atrace_categories: "gfx"
       atrace_apps: "__PROCESS__"
@@ -27,3 +44,7 @@ data_sources {
   }
 }
 duration_ms: __DURATION_MS__
+write_into_file: true
+file_write_period_ms: 2500
+flush_period_ms: 10000
+max_file_size_bytes: __MAX_FILE_BYTES__
