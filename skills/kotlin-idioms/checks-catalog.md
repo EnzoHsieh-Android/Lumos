@@ -1699,7 +1699,7 @@ C-1 到 C-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=` �
 | C-15 | AOR | `aor.yml` `$A % $B` | 運算子 | `$A + $B`、`$A - $B`、`$A * $B`、`$A / $B`、`$A`、`$B` | 運算元是字串 | (無) | — | 算出來的數值不同 | 論文表 1 AOR;3.2.1(字串串接換成別的運算編不過,事前擋) |
 | C-16 | UOI | `uoi.yml` `!$B` | 運算子 | `$B` | (無) | (無) | — | 拿掉否定,條件整個反過來 | 論文表 1 UOI(b → !b 的反向) |
 | C-17 | UOI | `uoi.yml` if/while/do-while 條件或 `&&`/`\|\|` 運算元裡的簡單識別字、屬性或呼叫 | 運算元起始 | `!$X` | (無) | (無) | — | 加上否定,條件整個反過來 | 論文表 1 UOI(b → !b;a++/a-- 不做,Kotlin 多半是 val) |
-| C-18 | SBR | `sbr.yml` 陳述清單的直接子節點、而且是呼叫 | 陳述起始 | (刪掉) | (無) | (無) | — | 少做一件事(呼叫的副作用不見了) | 論文表 1 SBR;附錄 A.1.12(lambda 最後一個陳述、當值用的區塊最後一個陳述、只有一個陳述的函式本體不刪) |
+| C-18 | SBR | `sbr.yml` 陳述清單的直接子節點、而且是呼叫 | 陳述起始 | (刪掉) | (無) | (無) | — | 少做一件事(呼叫的副作用不見了) | 論文表 1 SBR;附錄 A.1.12(lambda 最後一個陳述、當值用的區塊最後一個陳述、只有一個陳述的函式本體不刪);Android 框架必要呼叫不刪(直接寫在覆寫函式本體的 `super.on<大寫開頭>(…)`、直接寫在覆寫 `onCreate` 本體裡沒有接收者的 `setContent`、`setContentView`、`enableEdgeToEdge`;只停用刪除,引數與 lambda 裡面照掃;依據 Android 覆寫生命週期不呼叫 super 會丟 SuperNotCalledException、PIT 的 avoidCallsTo;[[Projects/新專案骨架首推正規路_計劃]] 範圍 2) |
 | C-19 | API | `api.yml` `$R.filter` 後接呼叫 | 方法名 | `filterNot` | (無) | `kotlinx.coroutines.flow.filterNot` | — | 留下的元素正好相反 | MutApi(API 兄弟寫法改寫表);Mutant-Kraken(Kotlin 集合 any/all/none 互換);論文2.2(在語法樹上產生) |
 | C-20 | API | `api.yml` `$R.filterNot` 後接呼叫 | 方法名 | `filter` | (無) | `kotlinx.coroutines.flow.filter` | — | 留下的元素正好相反 | MutApi(API 兄弟寫法改寫表);Mutant-Kraken(Kotlin 集合 any/all/none 互換);論文2.2(在語法樹上產生) |
 | C-21 | API | `api.yml` `$R.any` 後接呼叫 | 方法名 | `none` | (無) | (無) | — | 有一個符合對上沒有一個符合 | MutApi(API 兄弟寫法改寫表);Mutant-Kraken(Kotlin 集合 any/all/none 互換);論文2.2(在語法樹上產生) |
@@ -1757,6 +1757,8 @@ C-1 到 C-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=` �
 ## 乾節點規則
 
 論文 3.1 的乾節點(arid node):命中節點的範圍內(含跨行引數與尾隨 lambda)不產生壞法。每列對應 `configs/ast-grep/kotlin-choice/rules-arid/` 裡 id 等於列號的規則。乾節點規則由人照回饋手動增補(論文 3.1、3.2.5:有用比例從 15% 提到 89%);`lumos gov --stats` 列「乾節點候選」(同形狀放行 3 次以上)給人決定要不要加新列。論文 3.1 公式 1 的「複合節點所有子節點都乾才乾」不做遞迴(ast-grep 規則不能遞迴),乾的範圍就是規則命中的節點;這一版收附錄 A.1.1–A.1.5、A.1.10、A.1.11、A.1.15、A.1.20–A.1.22、A.1.24、A.3.2。
+
+分工(兩處各管一種乾的範圍,不是同一件事的兩種放法):靠名稱認出、而且呼叫內部(引數、lambda)也不值得變異的,放乾節點列,整個呼叫判乾(例 A-1 log、A-4 delay);靠名稱認出、但只有「刪掉這個呼叫」沒意義、內部要照掃的,放刪陳述規則 C-18 的不刪清單,只停用刪除。Android 框架必要呼叫(`super.onCreate(…)`、`setContent { }` 這類)放在 C-18 的不刪清單,不是乾節點列,因為乾節點範圍會連 lambda 內部一起判乾(整棵畫面程式都不產生壞法)。
 
 | 列號 | ast-grep 規則 | 乾的範圍 | 論文對應節 | 為什麼沒用 | 加入日期與依據 |
 |---|---|---|---|---|---|
