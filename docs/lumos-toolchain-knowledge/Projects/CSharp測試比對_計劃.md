@@ -212,7 +212,7 @@ REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-3
 
 REVISIT:[when-status:Projects/CSharp測試比對_計劃=done][by:2027-03-31] 開第 3 層另一份計劃收專案檔判定與風險分級認 C# 測試路徑,其餘兩樣(測試品質收證吃結果檔、測試範本)一起評估
 
-- **前提:** 選擇點那批([[Projects/CSharp選擇點回指_計劃]] 那批程式,目前在 csharp-l2b-design 分支)先合進主線、[[Projects/CSharp測試屬性共用清單_計劃]] 落地,這份才開工;這份的範圍是疊在那批之上寫的(代裁,見 [[Projects/CSharp測試守衛_計劃]] 的〈要人裁〉第十七項)。現在只做設計,實作等選擇點那批合進主線後才動手;開工的回頭條件見總綱〈落地順序〉的 REVISIT。
+- **前提:** 選擇點那批([[Projects/CSharp選擇點回指_計劃]] 那批程式,目前在 csharp-l2b-design 分支)先合進主線、[[Projects/CSharp測試屬性共用清單_計劃]] 落地,這份才開工;這份的範圍是疊在那批之上寫的(代裁,見 [[Projects/CSharp測試守衛_計劃]] 的〈要人裁〉第十七項)。現在只做設計,實作等選擇點那批合進主線後才動手;開工的回頭條件見 [[Projects/CSharp測試屬性共用清單_計劃]]〈落地順序〉第一行 REVISIT(這份又要等那份落地)。
 - **依賴項**(那批有、主線還沒有):
   - 語言表 `_CHOICE_LANGS` C# 那列的 `strict_utf8`;
   - 掃描器:`_choice_scan_parse`、`_choice_scan_one`、`_choice_scan_each`(連 `_choice_scan_batch`)、`_choice_pack_cfg`、`_choice_sg_run`、`_choice_sg_rss`(常駐記憶體看門 `_CHOICE_SG_RSS_MAX`);

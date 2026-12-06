@@ -55,17 +55,18 @@ RETIRE-IF: `scripts/lumos` 的 `TEST_PROFILES["csharp-xunit"]` 不再以 `TEST_M
 2. **存在性檢查也認 NUnit 與 MSTest**(代裁,見 [[Projects/CSharp測試守衛_計劃]] 的〈要人裁〉第十一項):`TEST_METHOD_RE` 在選擇點那批的版本(方法名那段已認非 ASCII)之上改(rebase),不要用主線舊版。這一項(連 S1 的測試與 `comment_strip` 改動)獨立成一個先落地的共用提交,[[Projects/CSharp測試比對_計劃]] 與 [[Projects/CSharp綁定測試讀結果檔_計劃]] 都依賴它(〈落地順序〉)。
    - 屬性清單是範圍 1 的同一份基本清單:官方屬性名整個相等(原有的 `Fact`、`Theory`、`SkippableFact`,加 `Test`、`TestCase`、`TestCaseSource`、`TestMethod`、`DataTestMethod`),加上名字以 `Fact`、`Theory` 結尾的(例 `[WindowsFact]`);可帶 `Attribute` 尾、可帶命名空間前綴(`NUnit.Framework.Test`);官方名後面接 `\b`,不吃前綴相符的別名。`TestCaseSource` 單獨出現算測試(NUnit 如此)。存在性檢查不認自訂屬性(比對那邊才認,[[Projects/CSharp測試比對_計劃]] 範圍 1)。
    - 同一對方括號裡用逗號合併的屬性也認(`[Category("Slow"), Test]`、`[Priority(1), TestMethod]`)。
-   - 屬性引數允許一層方括號(`new[] {1,2}`、`"a]b"` 這類):屬性那段與後續屬性那段從「不含 `]` 的任意字」改成能吃一層巢狀方括號與字串常值的形狀;存取修飾之後允許 `static`、`virtual`、`override`、`sealed`、`new`、`unsafe` 這類修飾(`public virtual void A()`)。其餘結構(`async`、回傳型別、方法名)照舊。
+   - 屬性引數允許一層方括號(`new[] {1,2}`、`"a]b"` 這類):屬性那段與後續屬性那段從「不含 `]` 的任意字」改成能吃一層巢狀方括號與字串常值的形狀;存取修飾之後允許 `static`、`virtual`、`override`、`sealed`、`new`、`unsafe` 這類修飾(`public virtual void A()`)。其餘結構(`async`、回傳型別、方法名)照舊。新增的括號一律用非擷取 `(?:…)`:`_test_name_of_match` 取第一個非空的擷取群組當方法名,`TEST_METHOD_RE.findall` 的既有測試也要求只有一個擷取群組;多一個擷取群組,方法名就會被屬性名蓋掉。
    - **字串裡的反例:** `TEST_PROFILES["csharp-xunit"]` 的 `comment_strip` 改成 `c-style+strings`(同 Java),反例測試走 `discover_test_methods`,不直接對正則跑。
    - **收不到假測試的反例:** 寫在註解裡的屬性、寫在字串字面值裡的屬性、名字只是包含這些字的別的屬性(例 `[TestFixture]`、`[TestClass]`、`[TestMethodExtension]`)後面接的方法,都不算測試方法;專案自設的 `test.method_regex` 照舊優先。
-   - 已知限制:直接對原文跑 `method_re`、不先剝註解的讀者(`_lens_fallback` 的受影響測試那一格),遇到屬性行後面接行尾註解再換行(`[Test] // 說明` 換行接方法)仍收不到。
-   - 同步清單:`TEST_PROFILES["csharp-xunit"]` 的 `attr_hint` 說明字樣改成含 NUnit、MSTest;`_lens_fallback` 受影響測試那一格跟著新正則跑,要一起看。
+   - 已知限制:直接對原文跑 `method_re`、不先剝註解的讀者(`_lens_fallback` 的受影響測試那一格),遇到屬性行後面接行尾註解再換行(`[Test] // 說明` 換行接方法)仍收不到。反方向也成立:註解掉的屬性(`// [Test]` 換行接方法)與整段寫在字串裡的屬性加方法簽章,在那一格仍會被收成測試(多收)。讓 `_lens_fallback` 先剝註解會動到比對那邊的範圍,這份不處理。
+   - 同步清單:`TEST_PROFILES["csharp-xunit"]` 的 `attr_hint` 說明字樣改成含 NUnit、MSTest;`_lens_fallback` 受影響測試那一格跟著新正則跑,要一起看;`_anchor_migration_hint` 用的錨點對照表與 `_platform_name_files`(殘留索引與涵蓋報告的情境對照)也讀 `comment_strip` 加 `method_re`,改 `comment_strip` 之後它們不再收字串裡的假測試,由 S1 的反例那一列守(反例改成整段在字串裡的形式)。
+3. **文件與圖譜。** `Systems/bound-tests-gate` 裡講 `TEST_METHOD_RE` 只認 xunit 那幾行改成講同一份基本清單(認 NUnit、MSTest、`Fact`/`Theory` 結尾),並寫明存在性檢查不認自訂屬性;寫回用 `lumos summary-line` 這類指令改,不手改開頭欄位。〈回退〉第 3 步退的就是這幾行。 [noclause:只改圖譜文字,沒有程式行為可測;由 lint 與推送前的筆記讀回守]
 
 ## 落地順序
 
 REVISIT:[when-file:configs/ast-grep/csharp-choice/rules-choice/api.yml][by:2027-03-31] 選擇點那批合進主線(那次推送帶進這支規則檔)後才開工這份;開工前在主線上重跑 refcheck,確認依賴都在
 
-- **前提:** 選擇點那批([[Projects/CSharp選擇點回指_計劃]] 那批程式,目前在 csharp-l2b-design 分支)先合進主線,這份才開工;在那批的 `TEST_METHOD_RE` 之上改。現在只做設計,實作等選擇點那批合進主線後才動手;開工的回頭條件見總綱〈落地順序〉的 REVISIT。
+- **前提:** 選擇點那批([[Projects/CSharp選擇點回指_計劃]] 那批程式,目前在 csharp-l2b-design 分支)先合進主線,這份才開工;在那批的 `TEST_METHOD_RE` 之上改。現在只做設計,實作等選擇點那批合進主線後才動手;開工的回頭條件見本篇〈落地順序〉第一行 REVISIT。
 - **依賴項**(那批有、主線還沒有):
   - `TEST_METHOD_RE` 方法名認非 ASCII;
 - **整體順序:** 選擇點那批合進主線 → 這份(共用清單提交)→ [[Projects/CSharp測試比對_計劃]]、[[Projects/CSharp綁定測試讀結果檔_計劃]](兩者互不相依,都依賴這份)。
@@ -84,7 +85,7 @@ REVISIT:[when-file:configs/ast-grep/csharp-choice/rules-choice/api.yml][by:2027-
 - 守衛面沒有排除:這份改綁定測試閘的存在性檢查。下面逐條寫。
 - **存在性檢查認不認得。** 綁定測試閘真跑之前會用 `TEST_METHOD_RE` 查綁的名字存不存在,它現在只認 xunit 的 `[Fact]`/`[Theory]`/`[SkippableFact]`,NUnit、MSTest 的測試照現狀會判懸空(專案可自己設 `test.method_regex`),輪不到讀結果檔;代裁後範圍 2 加認 NUnit `[Test]`/`[TestCase]`、MSTest `[TestMethod]`/`[DataTestMethod]`,收不到假測試的反例見條款 S1;見 [[Projects/CSharp測試守衛_計劃]] 的〈要人裁〉第十一項。
 - **收到假測試。** 寫在註解、字串裡的屬性,或名字只是包含這些字的別的屬性後面接的方法,被認成測試時,綁不存在的名字會被判成存在、走到真跑才判沒證據。處理:`comment_strip` 改 `c-style+strings`、官方名後接 `\b`,反例見條款 S1。
-- **漏認(行尾註解)。** 直接對原文跑 `method_re`、不先剝註解的讀者(`_lens_fallback` 的受影響測試那一格),遇到屬性行後面接行尾註解再換行仍收不到。處理:列為已知限制(範圍 2;條款 S1 的預期值)。
+- **漏認(行尾註解)。** 直接對原文跑 `method_re`、不先剝註解的讀者(`_lens_fallback` 的受影響測試那一格),遇到屬性行後面接行尾註解再換行仍收不到;反過來註解掉或寫在字串裡的屬性在那一格仍會被收成測試。處理:列為已知限制(範圍 2;條款 S1 的預期值)。
 
 ## 用詞與出處
 
@@ -113,7 +114,7 @@ REVISIT:[when-file:configs/ast-grep/csharp-choice/rules-choice/api.yml][by:2027-
 | 條款 | 輸入 | 預期 | 來源 |
 |---|---|---|---|
 | S1 | 自造:`[Test] public void A()`、`[TestCase(1)] public void B()`、`[TestMethod] public void C()`、`[DataTestMethod] public void D()` | 四個名字都認得(存在) | 設計(代裁:十一甲) |
-| S1 | 自造:`// [Test]` 註解後接 `public void E()`;字串 `"[TestMethod]"` 後接方法;`[TestFixture]`、`[TestClass]`、`[TestMethodExtension]` 後接 `public void F()` | 都不認(判懸空;走 `discover_test_methods`,`comment_strip` 是 `c-style+strings`) | 設計(代裁:十一甲;收不到假測試的反例) |
+| S1 | 自造:`// [Test]` 註解後接 `public void E()`;字串常值 `var s = "[Test] public void E2()";`(整段屬性加方法簽章都在字串裡);`[TestFixture]`、`[TestClass]`、`[TestMethodExtension]` 後接 `public void F()` | 都不認(判懸空;走 `discover_test_methods`,`comment_strip` 是 `c-style+strings`) | 設計(代裁:十一甲;收不到假測試的反例) |
 | S1 | 自造:`[TestCase(new[] {1,2})] public void G(int[] a)`;`[Test]` 後接 `[TestCase(new int[] {1})]` 再接 `public void H(int[] a)`;`[Test] public virtual void A()`;`[NUnit.Framework.TestAttribute] public void J()`;`[TestCaseSource(nameof(Cases))] public void K(int x)` | 都認得(存在) | 設計(代裁十一甲;設計審 r1 正確性、邊界、整合三席) |
 | S1 | 自造:`[Test] // 說明` 換行接 `public void L()`,由 `_lens_fallback` 受影響測試那一格直接對原文跑 | 收不到(已知限制,`discover_test_methods` 那條路先剝註解所以認得) | 設計(已知限制,列在範圍 2) |
 | S1 | 自造:`[WindowsFact] public void M()`;`[Category("Slow"), Test] public void N()`;`[Priority(1), TestMethod] public void P()` | 都認得(存在) | 設計(同一份基本清單;設計審 r2 正確性席) |
