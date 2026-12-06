@@ -4196,6 +4196,11 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
         # git 感知解析(ext-f1:_repo_root_from_env 對 standalone 回 parent,與 .git 在 vault 內的既有定義互斥)
         section("F", "linter 宣告檔還健康嗎(.lumos/lint.json;沒宣告就跳過)")
         _lint_hits = _linter_config_hits(_vault_repo_root(env)) if not _lfv["declared"] else []
+        # Kotlin 專案沒有 kt 宣告(Issues/新Android專案init不講Kotlin規則沒接):不論有沒有宣告、有沒有 eslint 設定都只判這一次、印這一則,
+        # init 收尾說「F 段會印範本」就一定接得住;壞宣告時 _kt_lint_unwired 回 False,由下面壞 JSON 那則講。仍是空清單提醒、不計 issues
+        _kt_unwired = _kt_lint_unwired(_vault_repo_root(env), _lf)
+        if _kt_unwired:
+            warn([], f"{_KT_LINT_UNWIRED}:{_KT_LINT_WHY}:", _kt_lint_advice())
         if _lint_hits:
             # 專案根目錄已經有 linter 設定、只是 lumos 沒接上(2026-10-15 [[Projects/前端框架從vue分出_計劃]] W7):
             # 不再說「沒有接 linter」,改說看到了哪個、印可貼的宣告範本。仍是提醒、不計 issues。
@@ -4204,6 +4209,8 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
                      f"專案裡有 {_tool} 設定({'、'.join(_names)}),但 lumos 還沒接上它(.lumos/lint.json 不存在)——代碼審看不到它的告警:",
                      "接法三步:①裝 @microsoft/eslint-formatter-sarif(eslint 輸出 SARIF 用)②把下面這份存成 .lumos/lint.json "
                      "③跑 lumos lint-check --smoke 驗它真的跑得動。範本:\n" + _tpl)
+        elif not _lfv["declared"] and _kt_unwired:
+            pass   # 上面 Kotlin 那則已講具體的哪兩樣沒接與範本,不再疊通用的「沒有接 linter」
         elif not _lfv["declared"]:
             # ★2026-08-29 誠實化★:原本這裡印綠勾「未宣告跳過」——等於恭喜你沒接 linter。
             # 沒接的後果是實的:代碼審完全看不到任何 linter 告警,那些本來最便宜就能抓到的
@@ -38468,6 +38475,7 @@ def _init_additive_setup(root: Path):
     _ensure_docs_gitignore(root / "docs")
     _init_config_skeleton(root)
     _init_lint_hint(root)
+    _init_kt_lint_hint(root)
 
 
 # 專案根目錄看得到的 linter 設定檔 → 可貼的 .lumos/lint.json 範本(2026-10-15 [[Projects/前端框架從vue分出_計劃]] W7)。
@@ -38513,6 +38521,59 @@ def _init_lint_hint(root):
     for tool, names, _tpl in _linter_config_hits(root):
         print(f"  ⚠ 看到 {tool} 設定 {'、'.join(names)},但 lumos 還沒接上它——代碼審看不到它的告警;接法看健檢 [F] 段的範本:")
         print("    lumos doctor")
+
+
+def _init_kt_lint_hint(root):
+    """init 收尾:Kotlin 專案沒有 kt 宣告(_kt_lint_unwired)時印一行提醒加樣板位置,指令另起一行。同樣不寫 lint.json(理由同 _init_lint_hint)。"""
+    if not _kt_lint_unwired(root):
+        return
+    print(f"  ⚠ {_KT_LINT_UNWIRED}:{_KT_LINT_WHY};init 不替你寫宣告(工具沒裝時宣告會讓健檢一直唸)。"
+          f"樣板在{_KT_LINT_TEMPLATE_HOME},健檢 [F] 段會印一份可貼的範本:")
+    print("    lumos doctor")
+
+
+# Kotlin 專案沒接 lint 宣告的提醒(Issues/新Android專案init不講Kotlin規則沒接):init 收尾與健檢 F 段共用這幾句,不寫兩份
+_KT_LINT_UNWIRED = "Kotlin 規則包與 detekt 沒接"
+_KT_LINT_WHY = "看到 Kotlin 程式碼,但 .lumos/lint.json 沒有 kt 宣告,寫 Kotlin 時沒有任何 Kotlin 規則在跑、代碼審與推送前的新增告警閘都看不到 Kotlin 告警"
+_KT_LINT_TEMPLATE_HOME = "工具鏈圖譜 Systems/linter精選目錄 的〈Kotlin 寫法規則包標準接法〉與〈detekt 標準接法〉"
+
+
+def _kt_lint_unwired(root, lf=None):
+    """這個 repo 有 .kt 檔(_stack_ext_counts 數的)、兩支宣告檔都沒有 kt 鍵 → True。.kts 不算:規則包與 detekt 範本都宣告在 kt 鍵、管的是 .kt。
+    不分 Android 與非 Android:detekt 與規則包的通用規則對純 Kotlin 專案一樣適用,提醒寧可多講。
+    不算:工具鏈本體(kt 檔是規則包的壞例樣本)、任一支宣告檔不是合法 JSON(健檢 F 段另一則會講,這裡不疊一句)。
+    lf:呼叫端已經讀過的 _lint_load_and_validate(root) 結果(健檢 F 段),不給就自己讀。"""
+    if not root or _is_toolchain_repo(root):
+        return False
+    lf = lf if lf is not None else _lint_load_and_validate(root)
+    pj = lf.get("project") or {}
+    if lf["parse_error"] or pj.get("parse_error"):
+        return False
+    if any(isinstance(c, dict) and "kt" in c for c in (lf.get("config"), pj.get("config"))):
+        return False
+    return bool(_stack_ext_counts(root).get(".kt"))
+
+
+def _kt_lint_template():
+    """健檢 F 段印的可貼 .lumos/lint.json:Kotlin 規則包(ast-grep)加 detekt 推送前那條,設定檔指這支 lumos 用的工具鏈
+    (在家目錄底下寫成 $HOME/ 開頭,同 Systems/linter精選目錄 的樣板;工作樹模式的 ast-grep 白名單也收這種寫法)。"""
+    import json as _j
+    import shlex
+    base = _kt_toolchain_root().resolve()
+    try:
+        base_s = "$HOME/" + shlex.quote(base.relative_to(Path.home().resolve()).as_posix())
+    except ValueError:
+        base_s = shlex.quote(base.as_posix())
+    cmds = [f"ast-grep scan --config {base_s}/configs/ast-grep/kotlin-android/sgconfig.yml --format sarif {{LINT_FILES}} > {{LINT_SARIF_OUT}}",
+            f"detekt --input {{LINT_FILES_CSV}} --build-upon-default-config --config {base_s}/configs/detekt/android.yml --report sarif:{{LINT_SARIF_OUT}}"]
+    return _j.dumps({"kt": cmds}, ensure_ascii=False, indent=2)
+
+
+def _kt_lint_advice():
+    """健檢 F 段 Kotlin 沒接那則的建議:三步加範本。"""
+    return ("接法三步:①裝 ast-grep 與 detekt(brew install ast-grep detekt)②把下面這份存成 .lumos/lint.json(已經有的話把 kt 這一鍵併進去)"
+            f"③跑 lumos lint-check --smoke 驗它真的跑得動。要型別資訊的 detekt 規則另接專案 CI,細節看{_KT_LINT_TEMPLATE_HOME}。範本:\n"
+            + _kt_lint_template())
 
 
 def _ensure_docs_gitignore(docs_dir):
