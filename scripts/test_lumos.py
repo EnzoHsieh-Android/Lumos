@@ -29096,13 +29096,16 @@ def t_codeloop_govlog_with_docs():
             lines = [l for l in log_path.read_text(encoding="utf-8").splitlines() if l.strip()]
             check("codeloop_govlog: log 有一行", len(lines) >= 1, f"lines={lines!r}")
             if lines:
-                # 取 code-loop 那一筆:在主線上、沒有遠端時範圍從空樹算(Projects/代碼審收尾順序_計劃 範圍 1),新增告警那道會先記一筆別的帳
+                # 取 gate=code-loop、kind=passed 那一筆:在主線上、一個遠端都沒有時兩道走放行出口、先記一筆 fail-open
+                # (Projects/代碼審收尾順序_計劃 範圍 1,2026-12-06 修訂);同一份帳要有那筆 fail-open——pass 在新出口下照記通過
                 evs = [_j.loads(x) for x in lines]
-                ev = next((x for x in evs if x.get("gate") == "code-loop"), evs[0])
+                ev = next((x for x in evs if x.get("gate") == "code-loop" and x.get("kind") == "passed"), evs[0])
                 check("codeloop_govlog: gate=code-loop",
                       ev.get("gate") == "code-loop", f"ev={ev!r}")
                 check("codeloop_govlog: kind=passed",
                       ev.get("kind") == "passed", f"ev={ev!r}")
+                check("codeloop_govlog: 同一份帳有 code-loop fail-open(沒有遠端的放行出口)",
+                      any(x.get("gate") == "code-loop" and x.get("kind") == "fail-open" for x in evs), f"evs={evs!r}")
 
 
 def t_codeloop_check_diff():
@@ -134081,7 +134084,8 @@ def t_codeloop_pass_requires_clean_mechanical():
         # ⑤ 分岔點等於 HEAD(沒有改動)→ 直接放行不記帳:用沒裝的工具當探針,只要跑了就會記一筆自動放行
         root, git = mk([missing_cmd], {"app.py": "a = 2\n"})
         # 簽出一支頂端就在本機 main 上的分支(2026-12-04 改:原本簽出 main 本身;本機預設範圍拿掉目前分支自己當主線候選後,
-        # 沒有遠端的 main 改從空樹算,不再是「分岔點等於 HEAD」——Projects/代碼審收尾順序_計劃 範圍 1)
+        # 沒有遠端的 main 不再是「分岔點等於 HEAD」——2026-12-06 起改走沒有遠端的放行出口、記一筆 fail-open,
+        # 這裡要驗的是「沒有任何帳」,所以照舊簽出分支——Projects/代碼審收尾順序_計劃 範圍 1)
         git("checkout", "-q", "-b", "same-as-main", "main")
         r = _lcp_pass(root)
         others = [x for x in _lnc_gov(root) if not (x.get("gate") == "code-loop" and x.get("kind") == "passed")]
@@ -162917,14 +162921,18 @@ def t_codeloop_check_local_range_matches_push():
     check("③在主線上、遠端沒有主線:本機與推送都從空樹算", loc == f"{empty}..HEAD" and push == f"{empty}..{tip}", f"local={loc} push={push}")
     r = subprocess.run([sys.executable, GRAPHCTL, "code-loop", "check", "--repo", str(d)], capture_output=True, text=True)
     # ③b SHA-256 repo 同形狀:空樹起點要是這個 repo 的空樹(不是 SHA-1 那個;編排者首輪自我變異:不換成 repo 的空樹,上面照綠)
+    # 2026-12-06 修訂:沒有遠端改走放行出口(S21 第 3 列驗),這裡加一個還沒有主線的遠端,照舊驗空樹起點
     d256 = Path(tempfile.mkdtemp(prefix="gctl-fo-256-"))
+    bare256 = Path(tempfile.mkdtemp(prefix="gctl-fo-bare256-"))
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", "--object-format=sha256", str(bare256)], capture_output=True)
     def g256(*a):
         return subprocess.run(["git", "-C", str(d256), *a], capture_output=True, text=True)
     g256("init", "-q", "-b", "main", "--object-format=sha256"); g256("config", "user.email", "t@t.t"); g256("config", "user.name", "t")
     (d256 / "a.md").write_text("a\n"); g256("add", "a.md"); g256("commit", "-qm", "c1")
+    g256("remote", "add", "origin", str(bare256))
     e256 = g256("hash-object", "-t", "tree", "/dev/null").stdout.strip()
     loc256 = _fo_local(m, d256)
-    check("③b SHA-256 repo 在主線上、沒有遠端:從這個 repo 的空樹算", len(e256) == 64 and loc256 == f"{e256}..HEAD", f"local={loc256} e256={e256}")
+    check("③b SHA-256 repo 在主線上、遠端沒有主線:從這個 repo 的空樹算", len(e256) == 64 and loc256 == f"{e256}..HEAD", f"local={loc256} e256={e256}")
     check("③本機 check 不再印「merge-base == HEAD」放行", "merge-base == HEAD" not in r.stdout + r.stderr, (r.stdout + r.stderr)[-400:])
     # ④上游設成 origin/main 的功能分支(沒推過),主線之後前進
     d, g = _fp_repo()
@@ -163084,6 +163092,65 @@ def t_finish_order_docs_match():
     p = _fo_order_problems(badsk, "SKILL", steps)
     check("④改壞:SKILL 第 3、4 步對調 → 點名 SKILL 與順序", any(x.startswith("SKILL") and "順序" in x for x in p), str(p))
     print("  ✓ t_finish_order_docs_match")
+
+
+_FO_BACK_OLD = "折入改了非簿記檔、或要再壓提交,回第"
+
+
+def _fo_circ_norm(s):
+    """圈號 ① 到 ⑧ 換成阿拉伯數字 1 到 8(手冊一向寫阿拉伯數字)。"""
+    return s.translate({ord(c): str(i) for i, c in enumerate("①②③④⑤⑥⑦⑧", 1)})
+
+
+def _fo_back_problems(text, label, back):
+    """一處(hint 或手冊)對常數 _FINISH_ORDER_BACK 的問題 → [問題句…]:正規化後缺全文、或還留舊句。"""
+    probs = []
+    if _fo_circ_norm(back) not in _fo_circ_norm(text):
+        probs.append(f"{label} 缺 _FINISH_ORDER_BACK 全文")
+    if _FO_BACK_OLD in text:
+        probs.append(f"{label} 還留舊句「{_FO_BACK_OLD}…」")
+    return probs
+
+
+def t_finish_order_back_to_reread():
+    """[代碼審收尾順序 S24] 「回哪一步」只剩一句:_finish_order_hint(5) 與兩份手冊〈收尾順序〉都含常數 _FINISH_ORDER_BACK 的全文
+    (手冊把圈號換成阿拉伯數字,比對前兩邊都正規化),寫回第 ② 步往下走、只壓提交才回第 ③ 步;任一處缺全文或還留舊句
+    「折入改了非簿記檔、或要再壓提交,回第」就點名那一處並紅。改壞複本的負向案例證明圈號正規化沒把錯的數字正規化成對的:
+    SKILL 複本「回第 2 步」改成「回第 3 步」、06 複本刪掉那句、hint 換成舊句、SKILL 第 5 條改回舊句、06 節尾刪掉「回第 2 步往下走」各自點名。
+    判準來源:計劃〈做法〉16 與預期值表 S24 兩列。翻紅釘:hint 照舊兩句(改之前)→ ①②紅;手冊沒同步 → ②紅;正規化把數字也換掉 → ③紅。"""
+    print("t_finish_order_back_to_reread")
+    _need_src("skills/lumos-code-loop/SKILL.md", "skills/lumos-project-notes/commands/06-代碼審與推送.md")
+    m = _load_lumos_inproc()
+    back = getattr(m, "_FINISH_ORDER_BACK", "")
+    check("①程式有 _FINISH_ORDER_BACK:寫回第 ② 步往下走、只壓提交才回第 ③ 步",
+          "回第 ② 步往下走" in back and back.endswith("回第 ③ 步") and "只要再壓提交" in back, back)
+    if not back:
+        return
+    hint = m._finish_order_hint(5)
+    src = Path(GRAPHCTL).resolve().parent.parent
+    sk = (src / "skills" / "lumos-code-loop" / "SKILL.md").read_text(encoding="utf-8")
+    c06 = (src / "skills" / "lumos-project-notes" / "commands" / "06-代碼審與推送.md").read_text(encoding="utf-8")
+    probs = _fo_back_problems(hint, "hint", back) + _fo_back_problems(sk, "SKILL", back) + _fo_back_problems(c06, "06", back)
+    check("②hint 與兩份手冊都含常數全文、都不留舊句", not probs, "\n".join(probs))
+    check("②b hint 不含舊句「…回第 ③ 步」", "折入改了非簿記檔、或要再壓提交,回第 ③ 步" not in hint, hint)
+    nb = _fo_circ_norm(back)
+    bad = sk.replace(nb, nb.replace("回第 2 步", "回第 3 步"))
+    p = _fo_back_problems(bad, "SKILL", back)
+    check("③改壞:SKILL 複本那句「回第 2 步」改成「回第 3 步」→ 點名 SKILL", bad != sk and any(x.startswith("SKILL") for x in p), str(p))
+    bad = c06.replace(nb, "")
+    p = _fo_back_problems(bad, "06", back)
+    check("④改壞:06 複本刪掉那句 → 點名 06", bad != c06 and any(x.startswith("06") for x in p), str(p))
+    bad = hint.replace(back, "第 ⑤ 步折入改了非簿記檔、或要再壓提交,回第 ③ 步")
+    p = _fo_back_problems(bad, "hint", back)
+    check("⑤改壞:hint 換成舊句 → 點名 hint", bad != hint and any(x.startswith("hint") for x in p), str(p))
+    item5 = "5. 審查迴圈與折入——折入之後回哪一步見節尾"
+    bad = sk.replace(item5, "5. 審查迴圈與折入——折入改了非簿記檔、或要再壓提交,回第 3 步")
+    p = _fo_back_problems(bad, "SKILL", back)
+    check("⑥改壞:SKILL 第 5 條改回舊句 → 點名 SKILL", bad != sk and any(x.startswith("SKILL") for x in p), str(p))
+    bad = c06.replace("回第 2 步往下走", "")
+    p = _fo_back_problems(bad, "06", back)
+    check("⑦改壞:06 節尾那句刪掉「回第 2 步往下走」→ 點名 06", bad != c06 and any(x.startswith("06") for x in p), str(p))
+    print("  ✓ t_finish_order_back_to_reread")
 
 
 def _fo_high_repo():
@@ -163453,11 +163520,13 @@ def t_disp_template_carry_empty_hint():
     print("  ✓ t_disp_template_carry_empty_hint")
 
 
-def _fo_bj_merged(cat, votes):
+def _fo_bj_merged(cat, votes, vote0=None):
     """功能分支 feat/sit 寫好作者表態與 votes 那幾段的第一盲判,再 --no-ff 合進 main → (根, git 函式, 段身分, 合併提交, 樣板)。
-    樣板是在 main 上 --carry --branch feat/sit 產的。盲判要在合併之前寫:合併之後 feat/sit 的頂端已在主線上、沒有段可判。"""
+    樣板是在 main 上 --carry --branch feat/sit 產的。盲判要在合併之前寫:合併之後 feat/sit 的頂端已在主線上、沒有段可判。
+    vote0 給了就換掉段一 D-1 那一票(預設適用照做,跟作者同)。"""
     root, sha, segs = _fo_bj_setup(cat)
-    rows = {0: ("D-1", {"applies": True, "followed": True, "reason": "看段材料判的"}), 1: ("D-3", {"applies": False, "reason": "看段材料判的"})}
+    rows = {0: ("D-1", vote0 or {"applies": True, "followed": True, "reason": "看段材料判的"}),
+            1: ("D-3", {"applies": False, "reason": "看段材料判的"})}
     w = _bj_write(root, cat, {"segments": [{"seg": segs[i], "rows": {rows[i][0]: rows[i][1]}} for i in votes]})
     assert w.returncode == 0, w.stderr[-400:]
     def g(*a):
@@ -163539,6 +163608,425 @@ def t_blind_judge_follows_carried_branch():
     rec = ((evs[-1].get("dispositions") or {}).get("kt-situation") or {}) if evs else {}
     check("⑦carried_from 等於寫入分支:rc0、紀錄不留 carried_from", wr.returncode == 0 and "carried_from" not in rec, f"{wr.stderr[-300:]} {rec.get('carried_from')}")
     print("  ✓ t_blind_judge_follows_carried_branch")
+
+
+# ── 代碼審收尾順序 2026-12-06 修訂(範圍 1 沒有遠端放行、範圍 4 盲判逐格合併)──────────────
+_FO_NR = "沒有任何遠端"
+
+
+def _fo_nr_repo(branch="main", fmt=None, n=3):
+    """沒有遠端的 repo:docs/ 在(治理帳寫得進去)、branch 上 n 個提交 → (根, git 函式)。fmt 給了就照它建(sha256)。"""
+    d = Path(tempfile.mkdtemp(prefix="gctl-fo-nr-"))
+    def g(*a):
+        return subprocess.run(["git", "-C", str(d), *a], capture_output=True, text=True)
+    g("init", "-q", "-b", branch, *(["--object-format=" + fmt] if fmt else []))
+    g("config", "user.email", "t@t.t")
+    g("config", "user.name", "t")
+    (d / "docs").mkdir()
+    for i in range(n):
+        (d / f"n{i}.md").write_text(f"{i}\n")
+        g("add", "-A")
+        g("commit", "-qm", f"c{i}")
+    return d, g
+
+
+def _fo_gov(d):
+    import json as _j
+    p = Path(d) / "docs" / ".governance-log.jsonl"
+    return [_j.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip().startswith("{")] if p.is_file() else []
+
+
+def _fo_check(d, *extra):
+    r = subprocess.run([sys.executable, GRAPHCTL, "code-loop", "check", *extra, "--repo", str(d)], capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def _fo_rm(*dirs):
+    import shutil as _sh
+    for x in dirs:
+        _sh.rmtree(x, ignore_errors=True)
+
+
+def t_codeloop_check_no_remote_releases():
+    """[代碼審收尾順序 S21] 一個遠端都沒有、不帶 --diff 跑本機 code-loop check、預設起點會算成空樹時放行:rc 0、輸出含「沒有任何遠端」與
+    --diff 帶法、治理帳多一筆 gate=code-loop kind=fail-open、不印 merge-base == HEAD。四種形狀各一次:只有 main、只有 develop、
+    SHA-256 repo、孤兒分支(本機 main 在、跟它沒有共同祖先)。判準來源:計劃預期值表 S21 四列(使用者 2026-12-06 裁定原話「直接放行」)。
+    翻紅釘:不走放行出口(改之前從空樹算)→ 四列都紅;放行不記 fail-open 帳 → 四列都紅;孤兒分支沒算成空樹 → ④紅。"""
+    print("t_codeloop_check_no_remote_releases")
+    made = []
+
+    def one(label, d):
+        made.append(d)
+        rc, out = _fo_check(d)
+        fo = [e for e in _fo_gov(d) if e.get("gate") == "code-loop" and e.get("kind") == "fail-open"]
+        check(f"{label}:rc 0、含「沒有任何遠端」與 --diff 帶法、一筆 code-loop fail-open、不印 merge-base == HEAD",
+              rc == 0 and _FO_NR in out and "--diff" in out and len(fo) == 1 and "merge-base == HEAD" not in out,
+              f"rc={rc} fail-open={len(fo)} {out[-600:]}")
+    one("①只有 main", _fo_nr_repo()[0])
+    one("②只有 develop(沒有 main/master)", _fo_nr_repo(branch="develop")[0])
+    one("③SHA-256 repo", _fo_nr_repo(fmt="sha256")[0])
+    d, g = _fo_nr_repo()
+    g("checkout", "-q", "--orphan", "o")
+    for i in (1, 2):
+        (d / f"o{i}.md").write_text(f"{i}\n")
+        g("add", "-A")
+        g("commit", "-qm", f"o{i}")
+    mb = g("merge-base", "HEAD", "main")
+    check("④前置:孤兒分支 o 跟本機 main 沒有共同祖先", mb.returncode != 0 and not mb.stdout.strip(), mb.stdout)
+    one("④孤兒分支(本機 main 在、沒有共同祖先)", d)
+    _fo_rm(*made)
+    print("  ✓ t_codeloop_check_no_remote_releases")
+
+
+def t_codeloop_check_no_remote_only_when_no_remote():
+    """[代碼審收尾順序 S22] 只有「git remote 列不出任何遠端、起點會算成空樹」兩件都成立才走放行出口:①有遠端 origin、遠端還沒有任何分支、
+    在 main 上 → 範圍 <空樹>..HEAD、check 照判、不印「沒有任何遠端」;②沒有遠端、本機 main 在 m0、功能分支 f 多兩個提交 → 範圍 m0..HEAD;
+    ③沒有遠端、在 main 上、git remote 跑失敗(假 git 包裝讓 remote 子指令 rc 1)→ 當成有遠端、照舊從空樹算。
+    預期值是 git 直接查到的提交與空樹,不經被測函式。判準來源:計劃預期值表 S22 三列。
+    翻紅釘:只看起點是空樹、不問有沒有遠端 → ①紅;git remote 失敗當成沒有遠端 → ③紅;只看沒有遠端、不看起點 → ②紅。"""
+    print("t_codeloop_check_no_remote_only_when_no_remote")
+    import os as _os
+    import shutil as _sh
+    m = _load_lumos_inproc()
+    d1, g = _fo_nr_repo()
+    bare = Path(tempfile.mkdtemp(prefix="gctl-fo-bare-"))
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], capture_output=True)
+    g("remote", "add", "origin", str(bare))
+    empty = g("hash-object", "-t", "tree", "/dev/null").stdout.strip()
+    loc = _fo_local(m, d1)
+    rc, out = _fo_check(d1)
+    check("①有遠端、遠端沒有分支:範圍從空樹算、check 照判、不印「沒有任何遠端」", loc == f"{empty}..HEAD" and _FO_NR not in out,
+          f"local={loc} rc={rc} {out[-400:]}")
+    d2, g = _fo_nr_repo()
+    m0 = _fo_rev(g)
+    g("checkout", "-qb", "f")
+    for i in (1, 2):
+        (d2 / f"f{i}.md").write_text(f"{i}\n")
+        g("add", "-A")
+        g("commit", "-qm", f"f{i}")
+    loc = _fo_local(m, d2)
+    rc, out = _fo_check(d2)
+    check("②沒有遠端、在功能分支、本機有 main:範圍 m0..HEAD,不走放行出口", loc == f"{m0}..HEAD" and _FO_NR not in out,
+          f"local={loc} m0={m0[:8]} rc={rc} {out[-400:]}")
+    d3, g = _fo_nr_repo()
+    empty = g("hash-object", "-t", "tree", "/dev/null").stdout.strip()
+    fake = Path(tempfile.mkdtemp(prefix="gctl-fo-fakegit-"))
+    real = _sh.which("git")
+    (fake / "git").write_text(f'#!/bin/sh\nif [ "$1" = "-C" ] && [ "$3" = "remote" ]; then exit 1; fi\nexec "{real}" "$@"\n', encoding="utf-8")
+    (fake / "git").chmod(0o755)
+    old = _os.environ.get("PATH", "")
+    _os.environ["PATH"] = f"{fake}{_os.pathsep}{old}"
+    try:
+        probe = subprocess.run(["git", "-C", str(d3), "remote"], capture_output=True, text=True)
+        loc = _fo_local(m, d3)
+    finally:
+        _os.environ["PATH"] = old
+    check("③前置:假 git 讓 git remote 回 1", probe.returncode == 1, f"rc={probe.returncode}")
+    check("③git remote 失敗:當成有遠端,照舊從空樹算", loc == f"{empty}..HEAD", f"local={loc}")
+    _fo_rm(d1, d2, d3, bare, fake)
+    print("  ✓ t_codeloop_check_no_remote_only_when_no_remote")
+
+
+def _fo_nr_sit_main():
+    """沒有遠端、main 上有情境段的提交(_sit_repo 的 feat/sit 快轉進 main、簽出 main)→ (根, 型錄)。"""
+    cat = _sit_catalog()
+    root = _sit_repo({"README2.md": "x\n"}, {"app/Screen.kt": _SIT_S2_KT})
+    for a in (("checkout", "-q", "main"), ("merge", "-q", "--ff-only", "feat/sit")):
+        subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True)
+    return root, cat
+
+
+def t_blind_judge_no_remote_releases():
+    """[代碼審收尾順序 S23] 一個遠端都沒有、在 main 上(有情境段的提交)不帶 --diff 跑 code-loop blind-judge --template:印同一句放行原因
+    (含「沒有任何遠端」)、rc 0、沒有段,不印「算不出改動範圍」。判準來源:計劃預期值表 S23。
+    翻紅釘:盲判樣板不走同一個出口(照舊從空樹算出段)→ ①紅。"""
+    print("t_blind_judge_no_remote_releases")
+    import json as _j
+    root, cat = _fo_nr_sit_main()
+    t = _sit_run(["code-loop", "blind-judge", "--template", "--repo", str(root)], cat)
+    segs = (_j.loads(t.stdout).get("segments") or []) if t.stdout.strip().startswith("{") else []
+    check("①沒有遠端、在 main 上:rc 0、stderr 含「沒有任何遠端」、沒有段、不印算不出改動範圍",
+          t.returncode == 0 and _FO_NR in t.stderr and not segs and "算不出改動範圍" not in t.stderr,
+          f"rc={t.returncode} segs={len(segs)} {t.stderr[-500:]}")
+    _fo_rm(root, cat.parent)
+    print("  ✓ t_blind_judge_no_remote_releases")
+
+
+def t_no_remote_exit_write_and_situation_rule():
+    """[代碼審收尾順序 S27] 一個遠端都沒有、在 main 上不帶 --diff:①給盲判結果檔寫入 → rc 2、stderr 含「沒有任何遠端」與「要帶 --diff」、
+    不含「對不上被推版本的任何一段」、帳沒寫;②跑 lumos situation-rule → rc 2、同上兩句、計劃沒動、殺傷力沒跑;
+    ③對照:有遠端、功能分支頂端已在遠端主線上、不帶 --diff 跑盲判 --template → 照舊印已在主線上、rc 0。
+    判準來源:計劃預期值表 S27 三列。翻紅釘:寫入與人裁不認出口(照舊往下比段)→ ①印「對不上任何一段」紅、②紅;
+    把「已在主線上」那條也改走出口 → ③紅。"""
+    print("t_no_remote_exit_write_and_situation_rule")
+    import json as _j
+    root, cat = _fo_nr_sit_main()
+    f = root / "bj-nr.json"
+    f.write_text(_j.dumps({"segments": [{"seg": "0123456789abcdef", "rows": {"D-1": {"applies": False, "reason": "看段材料判的"}}}]},
+                          ensure_ascii=False), encoding="utf-8")
+    before = len(_bj_events(root))
+    w = _sit_run(["code-loop", "blind-judge", str(f), "--repo", str(root)], cat)
+    check("①盲判寫入:rc 2、含「沒有任何遠端」與「要帶 --diff」、不含「對不上被推版本的任何一段」、帳沒寫",
+          w.returncode == 2 and _FO_NR in w.stderr and "要帶 --diff" in w.stderr and "對不上被推版本的任何一段" not in w.stderr
+          and len(_bj_events(root)) == before, f"rc={w.returncode} {w.stderr[-500:]}")
+    cat2 = _srl_cat()
+    root2, plan, sha = _sra_repo(_SRL_KT, runner=_SRL_RUNNER)
+    seg = _sra_seg(root2, cat2, sha, 4)
+    for a in (("checkout", "-q", "main"), ("merge", "-q", "--ff-only", "feat/sit")):
+        subprocess.run(["git", "-C", str(root2), *a], capture_output=True, text=True)
+    pbefore = plan.read_bytes()
+    r = _srl_run(root2, cat2, *_srl_args(seg or "0123456789abcdef"))
+    check("②situation-rule:rc 2、含「沒有任何遠端」與「要帶 --diff」、不含「對不上被推版本的任何一段」、計劃沒動、殺傷力沒跑",
+          r.returncode == 2 and _FO_NR in r.stderr and "要帶 --diff" in r.stderr and "對不上被推版本的任何一段" not in r.stderr
+          and plan.read_bytes() == pbefore and not _srl_kill(root2), f"seg={seg} rc={r.returncode} {r.stderr[-500:]}")
+    root3 = _sit_repo({"README2.md": "x\n"}, {"app/Screen.kt": _SIT_S2_KT})
+    bare = Path(tempfile.mkdtemp(prefix="gctl-fo-bare-"))
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], capture_output=True)
+    for a in (("remote", "add", "origin", str(bare)), ("checkout", "-q", "main"), ("merge", "-q", "--ff-only", "feat/sit"),
+              ("push", "-q", "--no-verify", "origin", "main"), ("fetch", "-q", "origin"), ("checkout", "-q", "feat/sit")):
+        subprocess.run(["git", "-C", str(root3), *a], capture_output=True, text=True)
+    t = _sit_run(["code-loop", "blind-judge", "--template", "--repo", str(root3)], cat)
+    check("③對照:有遠端、功能分支頂端已在遠端主線上 → 照舊印已在主線上、rc 0、不印沒有任何遠端",
+          t.returncode == 0 and "已在主線上" in t.stderr and _FO_NR not in t.stderr, f"rc={t.returncode} {t.stderr[-500:]}")
+    _fo_rm(root, root2, root3, bare, cat.parent, cat2.parent)
+    print("  ✓ t_no_remote_exit_write_and_situation_rule")
+
+
+def t_codeloop_pass_no_remote_exit():
+    """[代碼審收尾順序 S28] 一個遠端都沒有、只有 main、docs/ 在,跑 code-loop pass --note x:rc 0、治理帳有 gate=code-loop kind=passed 與
+    kind=fail-open 各一筆、stderr 含「沒有任何遠端」;新增告警與表態兩道不跑(治理帳沒有 code-loop 以外的閘)。
+    判準來源:計劃預期值表 S28。翻紅釘:pass 照從空樹算兩道(改之前)→ ①②紅;pass 不印原因句 → ①紅。"""
+    print("t_codeloop_pass_no_remote_exit")
+    d, _g = _fo_nr_repo()
+    r = subprocess.run([sys.executable, GRAPHCTL, "code-loop", "pass", "--note", "x", "--repo", str(d)], capture_output=True, text=True)
+    evs = _fo_gov(d)
+    kinds = [e.get("kind") for e in evs if e.get("gate") == "code-loop"]
+    others = [e.get("gate") for e in evs if e.get("gate") != "code-loop"]
+    check("①rc 0、帳有 passed 與 fail-open 各一筆、stderr 含「沒有任何遠端」",
+          r.returncode == 0 and kinds.count("passed") == 1 and kinds.count("fail-open") == 1 and _FO_NR in r.stderr,
+          f"rc={r.returncode} kinds={kinds} {r.stderr[-500:]}")
+    check("②新增告警與表態兩道不跑:治理帳沒有 code-loop 以外的閘", not others, str(others))
+    _fo_rm(d)
+    print("  ✓ t_codeloop_pass_no_remote_exit")
+
+
+_FO_DISAGREE = {"applies": True, "followed": False, "reason": "看段材料判的:沒照做"}
+
+
+def _fo_bj_main_write(root, cat, doc, *flags):
+    """在 main 寫一份盲判結果(範圍 HEAD~1..HEAD,同 S14 對 main 的 check)。"""
+    import json as _j
+    f = root / "bj-main.json"
+    f.write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return _sit_run(["code-loop", "blind-judge", str(f), *flags, "--diff", "HEAD~1..HEAD", "--branch", "main", "--repo", str(root)], cat)
+
+
+def _fo_bj_row(ev, seg, rid="D-1"):
+    return (((ev.get("blind_judge") or {}).get(seg) or {}).get("rows") or {}).get(rid) or {}
+
+
+def t_blind_judge_write_reads_fallback():
+    """[代碼審收尾順序 S25] main 的表態情境題帶 carried_from=feat/sit、feat/sit 對段一 D-1 有第一盲判(判適用沒照做,作者答照做)、
+    main 沒有任何段一的票:①在 main 對那格寫第一盲判 → rc 2、講全都已有紀錄、帳沒寫;②在 main 寫那格的仲裁 → rc 0、帳多一筆
+    role=arbiter branch=main、那列帶 first_branch=feat/sit;③接著 check 照仲裁判,不擋缺仲裁、不擋缺第一盲判。
+    判準來源:計劃預期值表 S25 兩列。翻紅釘:寫入照舊只讀 main 自己的格 → ①寫進去紅、②講仲裁沒有對象紅;不記 first_branch → ②紅;
+    check 整段替換(main 寫了仲裁就整段不取後備)→ ③紅。"""
+    print("t_blind_judge_write_reads_fallback")
+    cat = _sit_catalog()
+    root, _g, segs, mm, tpl, _t = _fo_bj_merged(cat, (0, 1), vote0=_FO_DISAGREE)
+    wr = _fo_bj_write_main(root, cat, tpl)
+    check("前置:main 的表態帶 carried_from 寫進帳", wr.returncode == 0 and (tpl.get("kt-situation") or {}).get("carried_from") == "feat/sit",
+          wr.stderr[-300:])
+    n0 = len(_bj_events(root))
+    w = _fo_bj_main_write(root, cat, {"segments": [{"seg": segs[0], "rows": {"D-1": {"applies": True, "followed": True, "reason": "main 自己判的"}}}]})
+    check("①在 main 對後備已有第一盲判的格寫第一盲判:rc 2、講全都已有紀錄、帳沒寫",
+          w.returncode == 2 and "全都已有紀錄" in w.stderr and len(_bj_events(root)) == n0, f"rc={w.returncode} {w.stderr[-400:]}")
+    w = _fo_bj_main_write(root, cat, {"segments": [{"seg": segs[0], "rows": {"D-1": {"applies": True, "followed": True, "reason": "仲裁:照做了"}}}]},
+                          "--arbiter")
+    new = _bj_events(root)[n0:]
+    row = _fo_bj_row(new[-1], segs[0]) if new else {}
+    check("②在 main 寫那格的仲裁:rc 0、帳多一筆 role=arbiter branch=main、那列帶 first_branch=feat/sit",
+          w.returncode == 0 and len(new) == 1 and new[-1].get("role") == "arbiter" and new[-1].get("branch") == "main"
+          and row.get("first_branch") == "feat/sit", f"rc={w.returncode} {w.stderr[-400:]} {new[-1:] if new else ''}")
+    c = _sit_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", mm, "--branch", "main", "--repo", str(root)], cat)
+    out = c.stdout + c.stderr
+    check("③接著 check 照仲裁判:不擋缺仲裁、不擋缺第一盲判", c.returncode == 0 and "缺仲裁" not in out and "缺第一盲判" not in out, out[-900:])
+    _fo_rm(root, cat.parent)
+    print("  ✓ t_blind_judge_write_reads_fallback")
+
+
+def _fo_bjv(reason, applies=False, followed=None, first_branch=None):
+    v = {"applies": applies, **({"followed": followed} if applies else {}), "reason": reason}
+    if first_branch:
+        v["first_branch"] = first_branch
+    return v
+
+
+def _fo_bjl(branch, role, w, seg, rows):
+    """一筆盲判帳:rows={列: 票}(票可帶 first_branch,_fo_bjv 造)。"""
+    return _bjt_line(branch=branch, role=role, written_at=w, blind_judge={seg: {"file": "app/A.kt", "rows": rows}})
+
+
+def _fo_reason(cells, seg, rid, role):
+    return (((cells.get(seg) or {}).get(rid) or {}).get(role) or {}).get("reason")
+
+
+def t_blind_judge_fallback_merges_per_cell():
+    """[代碼審收尾順序 S26] 逐格合併(_kt_bj_read 帶後備分支):①feat/sit 對段 sa 的 D-1、D-2 都有第一盲判,main 只寫了 sa D-2 的第一盲判 →
+    合併後 D-1 是 feat/sit 的、D-2 是 main 的,check 不擋缺第一盲判 D-1、盲判樣板 --missing 不再列;②main 對 sa D-1 有自己的第一盲判、
+    feat/sit 對 sa D-1 有第一盲判與仲裁 → 第一盲判是 main 的、沒有仲裁;③某格只寫了仲裁:main 對 feat/sit 的第一盲判寫的仲裁
+    (帶 first_branch=feat/sit)優先於 feat/sit 那格自己的仲裁;main 沒寫時才取 feat/sit 那格的仲裁。
+    預期值照計劃預期值表 S26 兩列與條款 S26 的仲裁順序逐格手寫。翻紅釘:整段替換(現況)→ ①紅;逐角色對稱(後備仲裁配到 main 的第一盲判)
+    → ②紅;仲裁先取後備那格的 → ③紅。"""
+    print("t_blind_judge_fallback_merges_per_cell")
+    m = _load_lumos_inproc()
+    sa, sb = _bjt_seg("a"), _bjt_seg("b")
+    f, mn = "feat/sit", "main"
+    lr1 = _bjt_ledger([_fo_bjl(f, "first", "w1", sa, {"D-1": _fo_bjv("f-d1"), "D-2": _fo_bjv("f-d2")}),
+                       _fo_bjl(mn, "first", "w2", sa, {"D-2": _fo_bjv("main-d2")})])
+    got = m._kt_bj_read(lr1, mn, fallback=f)
+    check("①第一盲判 D-1 是 feat/sit 的、D-2 是 main 的", _fo_reason(got, sa, "D-1", "first") == "f-d1"
+          and _fo_reason(got, sa, "D-2", "first") == "main-d2", str(got)[:400])
+    segs = [{"seg": sa, "file": "app/A.kt", "start": 1, "end": 9, "rows": ["D-1", "D-2"]}]
+    ent = {"segments": [{"seg": sa, "rows": {"D-1": {"applies": False}, "D-2": {"applies": False}}}]}
+    probs, _n = m._kt_bj_check(segs, ent, got)
+    check("①b check 不擋缺第一盲判", not any("缺第一盲判" in p for p in probs), str(probs)[:400])
+    check("①c 盲判樣板 --missing 不列 D-1、D-2", m._kt_bj_pick_rows(segs[0], "missing", got, {}) == [], "")
+    lr2 = _bjt_ledger([_fo_bjl(mn, "first", "w1", sa, {"D-1": _fo_bjv("main-own")}),
+                       _fo_bjl(f, "first", "w2", sa, {"D-1": _fo_bjv("f-first")}),
+                       _fo_bjl(f, "arbiter", "w3", sa, {"D-1": _fo_bjv("f-arb")})])
+    got = m._kt_bj_read(lr2, mn, fallback=f)
+    cell = (got.get(sa) or {}).get("D-1") or {}
+    check("②main 有自己的第一盲判:整格照用 main 的、不配 feat/sit 的仲裁", _fo_reason(got, sa, "D-1", "first") == "main-own"
+          and "arbiter" not in cell, str(got)[:400])
+    lr3 = _bjt_ledger([_fo_bjl(f, "first", "w1", sa, {"D-1": _fo_bjv("f-first-a")}),
+                       _fo_bjl(f, "arbiter", "w2", sa, {"D-1": _fo_bjv("f-arb-a")}),
+                       _fo_bjl(mn, "arbiter", "w3", sa, {"D-1": _fo_bjv("main-arb-a", first_branch=f)}),
+                       _fo_bjl(f, "first", "w4", sb, {"D-1": _fo_bjv("f-first-b")}),
+                       _fo_bjl(f, "arbiter", "w5", sb, {"D-1": _fo_bjv("f-arb-b")})])
+    got = m._kt_bj_read(lr3, mn, fallback=f)
+    check("③main 只寫了仲裁(first_branch=feat/sit):第一盲判取 feat/sit 的、仲裁取 main 的",
+          _fo_reason(got, sa, "D-1", "first") == "f-first-a" and _fo_reason(got, sa, "D-1", "arbiter") == "main-arb-a", str(got)[:400])
+    check("③b main 沒寫仲裁的格:仲裁取 feat/sit 那格自己的", _fo_reason(got, sb, "D-1", "first") == "f-first-b"
+          and _fo_reason(got, sb, "D-1", "arbiter") == "f-arb-b", str(got)[:400])
+    cf = m._kt_bj_carried_from
+    check("④來源分支只認非空字串(_kt_bj_carried_from)", cf({"carried_from": f}) == f and cf({"carried_from": ""}) is None
+          and cf({"carried_from": 3}) is None and cf({}) is None and cf(None) is None, "")
+    _fo_rm(lr1, lr2, lr3)
+    print("  ✓ t_blind_judge_fallback_merges_per_cell")
+
+
+def t_blind_judge_arbiter_bound_to_first_source():
+    """[代碼審收尾順序 S29] 仲裁只配它判的那張第一盲判:①(端到端)main 表態 carried_from=feat/sit,feat/sit 對段一 D-1 有第一盲判(判沒照做),
+    main 寫了那格的仲裁(帳帶 first_branch=feat/sit);之後 main 重寫表態拿掉 carried_from、main 再寫段一 D-1 自己的第一盲判且跟作者不同
+    → check 擋缺仲裁(先前那張仲裁不配);②(帳)main 還帶 carried_from 但另有自己的第一盲判 → 那張帶 first_branch 的仲裁不配;
+    ③沒有後備時帶 first_branch 的仲裁一律不用;④舊帳:main 自己的第一盲判與仲裁(沒有 first_branch)、沒有 carried_from → 照舊配在一起。
+    判準來源:計劃預期值表 S29 兩列。翻紅釘:折帳只按角色併、不看 first_branch → ①②③紅;配自己的仲裁也被當成配後備 → ④紅。"""
+    print("t_blind_judge_arbiter_bound_to_first_source")
+    cat = _sit_catalog()
+    root, _g, segs, mm, tpl, _t = _fo_bj_merged(cat, (0, 1), vote0=_FO_DISAGREE)
+    wr = _fo_bj_write_main(root, cat, tpl)
+    w = _fo_bj_main_write(root, cat, {"segments": [{"seg": segs[0], "rows": {"D-1": {"applies": True, "followed": True, "reason": "仲裁:照做了"}}}]},
+                          "--arbiter")
+    check("①前置:main 對 feat/sit 的第一盲判寫仲裁 rc 0", wr.returncode == 0 and w.returncode == 0, f"{wr.stderr[-300:]} {w.stderr[-300:]}")
+    no_cf = _sit_fill_others(dict(tpl))
+    no_cf["kt-situation"] = {k: v for k, v in no_cf["kt-situation"].items() if k != "carried_from"}
+    wr = _fo_bj_write_main(root, cat, no_cf)
+    w = _fo_bj_main_write(root, cat, {"segments": [{"seg": segs[0], "rows": {"D-1": dict(_FO_DISAGREE, reason="main 自己判的:沒照做")}},
+                                                    {"seg": segs[1], "rows": {"D-3": {"applies": False, "reason": "main 自己判的"}}}]})
+    check("①前置:main 重寫表態(沒有 carried_from)、寫自己的第一盲判 rc 0", wr.returncode == 0 and w.returncode == 0,
+          f"{wr.stderr[-300:]} {w.stderr[-300:]}")
+    c = _sit_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", mm, "--branch", "main", "--repo", str(root)], cat)
+    out = c.stdout + c.stderr
+    check("①check 擋缺仲裁段一 D-1(先前帶 first_branch 的仲裁不配到 main 自己的第一盲判)",
+          c.returncode == 1 and "缺仲裁" in out and segs[0] in out.split("缺仲裁", 1)[-1], out[-900:])
+    m = _load_lumos_inproc()
+    sa = _bjt_seg("a")
+    f, mn = "feat/sit", "main"
+    lr = _bjt_ledger([_fo_bjl(f, "first", "w1", sa, {"D-1": _fo_bjv("f-first")}),
+                      _fo_bjl(mn, "arbiter", "w2", sa, {"D-1": _fo_bjv("main-arb-for-f", first_branch=f)}),
+                      _fo_bjl(mn, "first", "w3", sa, {"D-1": _fo_bjv("main-own")})])
+    got = m._kt_bj_read(lr, mn, fallback=f)
+    check("②main 帶 carried_from 但另有自己的第一盲判:配後備的仲裁不配上來", _fo_reason(got, sa, "D-1", "first") == "main-own"
+          and _fo_reason(got, sa, "D-1", "arbiter") is None, str(got)[:400])
+    got = m._kt_bj_read(lr, mn)
+    check("③沒有後備:帶 first_branch 的仲裁一律不用", _fo_reason(got, sa, "D-1", "first") == "main-own"
+          and _fo_reason(got, sa, "D-1", "arbiter") is None, str(got)[:400])
+    lr_old = _bjt_ledger([_fo_bjl(mn, "first", "w1", sa, {"D-1": _fo_bjv("main-first")}),
+                          _fo_bjl(mn, "arbiter", "w2", sa, {"D-1": _fo_bjv("main-arb")})])
+    got = m._kt_bj_read(lr_old, mn)
+    check("④舊帳(仲裁沒有 first_branch)、沒有 carried_from:第一盲判與仲裁照舊配在一起",
+          _fo_reason(got, sa, "D-1", "first") == "main-first" and _fo_reason(got, sa, "D-1", "arbiter") == "main-arb", str(got)[:400])
+    ok = m._kt_bj_event_ok
+    judg = lambda fb: {sa: {"file": "app/A.kt", "rows": {"D-1": _fo_bjv("x", first_branch=fb)}}}   # noqa: E731
+    check("⑤帳欄 first_branch 只收在仲裁列、值要是非空字串", ok({"role": "arbiter", "blind_judge": judg(f)})
+          and not ok({"role": "first", "blind_judge": judg(f)})
+          and not ok({"role": "arbiter", "blind_judge": {sa: {"file": "app/A.kt", "rows": {"D-1": dict(_fo_bjv("x"), first_branch="")}}}})
+          and not ok({"role": "arbiter", "blind_judge": {sa: {"file": "app/A.kt", "rows": {"D-1": dict(_fo_bjv("x"), first_branch=3)}}}}), "")
+    _fo_rm(root, cat.parent, lr, lr_old)
+    print("  ✓ t_blind_judge_arbiter_bound_to_first_source")
+
+
+def t_blind_judge_arbiter_split_write_all_or_nothing():
+    """[代碼審 code-代碼審收尾順序-r2修訂 r1 正確性 F1] 一份仲裁結果檔同時有配 main 自己第一盲判的格(段二 D-3)與配 feat/sit 第一盲判的格
+    (段一 D-1,帳要拆成兩筆事件),配後備那格的理由帶孤立代理字元(寫不進 UTF-8 帳):①rc 2、帳一筆都沒多(原本配自己的那筆先寫進去、
+    撤不掉,訊息卻說盲判沒寫);②拿掉壞字元重跑同一份 → rc 0、多兩筆(配自己的沒 first_branch、配後備的每列帶 first_branch=feat/sit)。
+    判準來源:事件儲存「一次追加多筆事件要嘛全寫、要嘛全不寫」(Kurrent appending events 文件、Commanded append_to_stream)與這支寫入
+    「擋下:盲判沒寫」的訊息。翻紅釘:仲裁照兩筆各自追加 → ①帳多一筆紅。"""
+    print("t_blind_judge_arbiter_split_write_all_or_nothing")
+    import json as _j
+    cat = _sit_catalog()
+    root, _g, segs, _mm, tpl, _t = _fo_bj_merged(cat, (0,), vote0=_FO_DISAGREE)
+    wr = _fo_bj_write_main(root, cat, tpl)
+    w = _fo_bj_main_write(root, cat, {"segments": [{"seg": segs[1], "rows": {"D-3": {"applies": True, "followed": False,
+                                                                                        "reason": "main 自己判的:沒照做"}}}]})
+    check("前置:main 表態帶 carried_from、main 對段二寫自己的第一盲判 rc 0", wr.returncode == 0 and w.returncode == 0,
+          f"{wr.stderr[-300:]} {w.stderr[-300:]}")
+    def arb(bad):
+        f = root / "bj-arb.json"
+        doc = {"segments": [{"seg": segs[0], "rows": {"D-1": {"applies": True, "followed": True, "reason": "仲裁:照做了" + bad}}},
+                            {"seg": segs[1], "rows": {"D-3": {"applies": True, "followed": True, "reason": "仲裁:照做了"}}}]}
+        f.write_text(_j.dumps(doc, ensure_ascii=True), encoding="utf-8")   # \ud800 以跳脫寫進檔,讀回是孤立代理字元
+        return _sit_run(["code-loop", "blind-judge", str(f), "--arbiter", "--diff", "HEAD~1..HEAD", "--branch", "main",
+                         "--repo", str(root)], cat)
+    n0 = len(_bj_events(root))
+    r = arb("\ud800")
+    check("①配後備那格寫不進帳:rc 2、帳一筆都沒多(不留配自己的那半筆)", r.returncode == 2 and len(_bj_events(root)) == n0,
+          f"rc={r.returncode} 多了 {len(_bj_events(root)) - n0} 筆 {r.stderr[-400:]}")
+    r = arb("")
+    new = _bj_events(root)[n0:]
+    fbs = sorted(str(_fo_bj_row(e, segs[0]).get("first_branch") or _fo_bj_row(e, segs[1], "D-3").get("first_branch")) for e in new)
+    check("②修好重跑:rc 0、多兩筆仲裁(配自己的沒 first_branch、配後備的帶 first_branch=feat/sit)",
+          r.returncode == 0 and len(new) == 2 and all(e.get("role") == "arbiter" for e in new) and fbs == ["None", "feat/sit"],
+          f"rc={r.returncode} {fbs} {r.stderr[-400:]}")
+    _fo_rm(root, cat.parent)
+    print("  ✓ t_blind_judge_arbiter_split_write_all_or_nothing")
+
+
+def t_gov_situation_counts_paired_arbiter():
+    """[代碼審 code-代碼審收尾順序-r2修訂 r1 架構對齊 A1] gov --stats 的情境題統計跟推送前核對讀同一支折帳(_kt_bj_fold_paired):
+    ①feat/sit 的第一盲判、main 對它寫的仲裁(帶 first_branch=feat/sit)→ 統計把那張仲裁算成那格的仲裁(跨分支統計不分配對來源);
+    ②同一格另有 feat/sit 自己的仲裁 → 統計取 feat/sit 自己的(配自己分支的優先,同 _kt_bj_read 在 feat/sit 上讀到的);
+    ③形狀不對的仲裁(first_branch 是空字串)整筆不算。判準來源:計劃〈做法〉17 的配對規則;統計是跨分支的,所以配後備的仲裁只補
+    那格沒有自己仲裁的空位。翻紅釘:統計照舊用另一支只按角色、照行序折的函式 → ②取到 main 那張紅。"""
+    print("t_gov_situation_counts_paired_arbiter")
+    import json as _j
+    m = _load_lumos_inproc()
+    sa = _bjt_seg("a")
+    f, mn = "feat/sit", "main"
+    rows = lambda ls: [_j.loads(x) for x in ls]   # noqa: E731
+    base = [_fo_bjl(f, "first", "w1", sa, {"D-1": _fo_bjv("f-first", applies=True, followed=False)}),
+            _fo_bjl(mn, "arbiter", "w2", sa, {"D-1": _fo_bjv("main-arb", applies=True, followed=True, first_branch=f)})]
+    _a, first, arb, _s, _w, _v = m._gov_situation_collect(rows(base))
+    check("①配後備的仲裁在統計裡算那格的仲裁", first.get((sa, "D-1")) == ("applies", False) and arb.get((sa, "D-1")) == ("applies", True),
+          f"{first} {arb}")
+    own = _fo_bjl(f, "arbiter", "w3", sa, {"D-1": _fo_bjv("f-arb", applies=False)})
+    _a, first, arb, _s, _w, _v = m._gov_situation_collect(rows(base + [own]))
+    check("②同格另有 feat/sit 自己的仲裁:統計取自己的", arb.get((sa, "D-1")) == ("na",), str(arb))
+    bad = _fo_bjl(mn, "arbiter", "w2", sa, {"D-1": dict(_fo_bjv("bad", applies=True, followed=True), first_branch="")})
+    _a, first, arb, _s, _w, _v = m._gov_situation_collect(rows([base[0], bad]))
+    check("③first_branch 空字串的仲裁整筆不算", (sa, "D-1") not in arb, str(arb))
+    print("  ✓ t_gov_situation_counts_paired_arbiter")
 
 
 def t_prepush_warns_checkout_mismatch():
