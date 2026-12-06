@@ -39,6 +39,10 @@ PRIOR-ART: 同 repo 沿用五樣——選擇點那批的 `TEST_METHOD_RE`(方法
 
 RETIRE-IF: `scripts/lumos` 的 `TEST_PROFILES["csharp-xunit"]` 不再以 `TEST_METHOD_RE` 當 `method_re`(存在性檢查改用別的認法,例如改讀語法樹)時,這份的正則擴充與綁它的測試(S1、S3、S4、S6 各支)一起撤;`_CS_TEST_ATTR_NAMES`、`_cs_test_attr_pattern()` 與 S5 那支測試在比對那半還從它們組正則時留著(〈回退〉第 1 步與第 2 步兩處的同一條但書:常數與建構函式在第 1 步、S5 測試在第 2 步)。判法是機械的:讀那一列的 `method_re` 指向誰。[[Projects/CSharp測試比對_計劃]]、[[Projects/CSharp綁定測試讀結果檔_計劃]] 任一份退回時這份不撤(〈回退〉)。
 
+REVISIT:[when-symbol:scripts/lumos::_CS_TEST_ATTR_NAMES][by:2027-01-31] 實作後代碼審重新量 r3 折入的效能條款(CPU 時間判法、記憶體 64MB、上限常數範圍),量不過就回頭改設計
+
+REVISIT:[when-symbol:scripts/lumos::_CS_TEST_ATTR_NAMES][by:2027-03-31] 實作代碼審效能組再出 major,就另開計劃把屬性鏈判讀換成線性掃描器(profile 的 `method_re` 介面、專案自設 `test.method_regex` 與所有 `findall` 讀者的改動列入那份計劃);沒出就在這行加 `[closed:]`
+
 ## 現況(讀選擇點那批 cdd0f361d 的 `scripts/lumos` 得到的;主線的 `TEST_METHOD_RE` 方法名那段還只認 ASCII 開頭,主線也還沒有 C# 剝法)
 
 | 項目 | 現況 | 怎麼知道的 |
@@ -293,3 +297,4 @@ REVISIT:[when-file:configs/ast-grep/csharp-choice/rules-choice/api.yml][by:2027-
 - **組五 正則細節與已知限制(C1、C2、C5、B1、B3):** 範圍 2 下限依據改成語料口徑(非起點屬性後接最長 35–36 行;Sonarr 的 181 個 `[TestCase]` 每個都是起點);屬性名前綴認 `global::`,S1 補一列、S5 補輸入;已知限制補兩條各寫失敗方向(預處理指令行文字含 `/*` 或引號:被擋;多行 `$@"…"` 的洞裡含雙引號:放過、由真跑補上),S6 條款不宣稱涵蓋後者、預期值表 S6 加一列記已知限制;逗號合併前面項目的小括號改成「一層小括號或一層方括號」,S1 補一列。
 - **編輯性:** 範圍 3 新增的 `WHY:` 行寫齊 `[出處:]`、`[因:]`(架構對齊席 ⚠)。
 - **維持:** 架構對齊 ⚠ 兩條——Java 那列不動、只在 C# 列加 `custom_regex_strip`(維持第二輪代裁與回頭條件)。
+- **收尾(代決):** 處置閘 r3 過,照閘收、不開額外一輪;r3 折入那幾處沒有經全新設計席審,改由實作後的代碼審全新席把關(那時量的是真碼),見 RETIRE-IF 下第一行回頭條件。方向維持同形狀(換掃描器要改 profile 介面,超出這份範圍),見第二行回頭條件。
