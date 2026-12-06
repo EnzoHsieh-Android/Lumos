@@ -116265,6 +116265,124 @@ def t_init_eslint_hint_skipped_when_declared():
     check("S37:已宣告 → 不印", "eslint" not in buf.getvalue(), buf.getvalue())
 
 
+_KT_HINT = "Kotlin 規則包與 detekt 沒接"
+
+
+def _kt_skeleton(extra=None, kt=True):
+    """臨時 Kotlin/Android 骨架(git init、build.gradle.kts、一支 .kt);kt=False 換成只有一支 .py 的對照組。extra:{相對路徑: 內容}。"""
+    import subprocess as _sp
+    d = Path(tempfile.mkdtemp(prefix="gctl-ktinit-"))
+    _sp.run(["git", "init", "-q", str(d)], check=True)
+    files = {"build.gradle.kts": 'plugins { id("com.android.application") }\n',
+             "app/src/main/java/com/demo/MainActivity.kt": "package com.demo\n\nclass MainActivity\n"} if kt else {"main.py": "print(1)\n"}
+    for rel, txt in {**files, **(extra or {})}.items():
+        p = d / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(txt, encoding="utf-8")
+    return d
+
+
+def t_init_kotlin_lint_hint():
+    """[[Issues/新Android專案init不講Kotlin規則沒接]]:在 Kotlin 骨架上真跑 lumos init,結尾明講 Kotlin 規則包與 detekt 沒接、
+    給樣板位置(linter精選目錄),下一行獨立印 lumos doctor;不寫 .lumos/lint.json。對照:非 Kotlin 專案不印;
+    lint.json 或 lint-project.json 已有 kt 宣告不印;lint.json 只宣告別的棧照印;任一支宣告檔壞掉不印(健檢另一則會講)。
+    翻紅:init 不叫 _init_kt_lint_hint → 前三條與只宣告 py 那條紅;_kt_lint_unwired 不看 kt 鍵 → 已接那兩條紅、只看 lint.json → lint-project 那條紅;
+    不排壞宣告 → 對應那支壞掉的那條紅;不看有沒有 .kt → 非 Kotlin 那條紅(2026-12-06 在複本上逐一改壞驗過)。"""
+    import subprocess as _sp
+
+    def init(d):
+        r = _sp.run([sys.executable, GRAPHCTL, "init", "--name", "demo", "--no-hooks"], cwd=str(d), capture_output=True, text=True)
+        return r.stdout + r.stderr
+
+    d = _kt_skeleton()
+    out = init(d)
+    lines = out.splitlines()
+    i = next((n for n, ln in enumerate(lines) if _KT_HINT in ln), -1)
+    check("Kotlin 骨架:init 印 Kotlin 規則包與 detekt 沒接", i >= 0 and lines[i].strip().startswith("⚠"), out[-1500:])
+    check("Kotlin 骨架:給樣板位置(linter精選目錄)", i >= 0 and "linter精選目錄" in lines[i], lines[i] if i >= 0 else out[-800:])
+    check("Kotlin 骨架:下一行獨立印 lumos doctor", 0 <= i < len(lines) - 1 and lines[i + 1].strip() == "lumos doctor", str(lines[i:i + 2]))
+    check("Kotlin 骨架:不寫 .lumos/lint.json", not (d / ".lumos" / "lint.json").exists(), "")
+    check("對照:非 Kotlin 專案不印", _KT_HINT not in init(_kt_skeleton(kt=False)), "")
+    kt_decl = '{"kt": ["ast-grep scan {LINT_FILES} > {LINT_SARIF_OUT}"]}'
+    check("對照:lint.json 已有 kt 宣告不印", _KT_HINT not in init(_kt_skeleton({".lumos/lint.json": kt_decl})), "")
+    check("對照:lint-project.json 已有 kt 宣告不印",
+          _KT_HINT not in init(_kt_skeleton({".lumos/lint-project.json": '{"kt": ["./gradlew detekt --report {LINT_SARIF_DIR}"]}'})), "")
+    check("lint.json 只宣告 py:照印(沒有 Kotlin 宣告)",
+          _KT_HINT in init(_kt_skeleton({".lumos/lint.json": '{"py": ["ruff {LINT_FILES} > {LINT_SARIF_OUT}"]}'})), "")
+    check("lint.json 壞掉:不印(健檢另一則講)", _KT_HINT not in init(_kt_skeleton({".lumos/lint.json": "{not json"})), "")
+    check("lint-project.json 壞掉:不印", _KT_HINT not in init(_kt_skeleton({".lumos/lint-project.json": "{not json"})), "")
+
+
+def t_doctor_lint_kotlin_hint():
+    """[[Issues/新Android專案init不講Kotlin規則沒接]]:Kotlin 專案沒有 lint 宣告時,健檢 F 段不印通用的「沒有接 linter」,
+    改講 Kotlin 規則包與 detekt 沒接、印可貼範本(ast-grep 規則包與 detekt 兩條、kt 鍵);宣告只有 py 時另起一則同一句;
+    工具鏈本體(有 skills/lumos-project-notes/SKILL.md,kt 檔是規則包樣本)、lint-project.json 已宣告 kt、任一支宣告檔壞掉都不印。仍只提醒不擋(rc0)。
+    翻紅:doctor 不叫 Kotlin 判斷 → 前兩條紅;宣告過的那支不判 → py 那條紅;不排工具鏈本體 → 工具鏈那條紅;
+    只看 lint.json → lint-project 那條紅;不排壞宣告 → 壞掉那兩條紅。範本內容照抄能不能用由 t_doctor_lint_templates_pass_lint_check 守。"""
+    kt = {"app/src/main/java/com/demo/Main.kt": "fun main() {}\n"}
+    _root, vault = _lint_hint_repo(kt)
+    r, f = _doctor_f_section(vault)
+    check("Kotlin 無宣告:F 段講 Kotlin 規則包與 detekt 沒接", _KT_HINT in f and "沒有接 linter" not in f, f[:800])
+    check("Kotlin 無宣告:印可貼範本(kt 鍵、ast-grep 規則包、detekt)",
+          '"kt"' in f and "configs/ast-grep/kotlin-android/sgconfig.yml" in f and "{LINT_FILES_CSV}" in f and "configs/detekt/android.yml" in f, f[:1500])
+    check("Kotlin 無宣告:仍只提醒不擋(rc0)", r.returncode == 0, f"rc={r.returncode}")
+    _root2, vault2 = _lint_hint_repo({**kt, ".lumos/lint.json": '{"py": ["ruff {LINT_FILES} > {LINT_SARIF_OUT}"]}'})
+    _r2, f2 = _doctor_f_section(vault2)
+    check("Kotlin 只宣告 py:F 段照講 Kotlin 沒接", _KT_HINT in f2, f2[:800])
+    _root3, vault3 = _lint_hint_repo({**kt, ".lumos/lint.json": '{"kt": ["ast-grep scan {LINT_FILES} > {LINT_SARIF_OUT}"]}'})
+    _r3, f3 = _doctor_f_section(vault3)
+    check("對照:Kotlin 已宣告 kt 不印", _KT_HINT not in f3, f3[:800])
+    _root4, vault4 = _lint_hint_repo({**kt, "skills/lumos-project-notes/SKILL.md": "x\n",
+                                      ".lumos/lint.json": '{"py": ["ruff {LINT_FILES} > {LINT_SARIF_OUT}"]}'})
+    _r4, f4 = _doctor_f_section(vault4)
+    check("對照:工具鏈本體不印", _KT_HINT not in f4, f4[:800])
+    _root5, vault5 = _lint_hint_repo({**kt, ".lumos/lint-project.json": '{"kt": ["./gradlew detekt --report {LINT_SARIF_DIR}"]}'})
+    _r5, f5 = _doctor_f_section(vault5)
+    check("對照:lint-project.json 已宣告 kt 不印", _KT_HINT not in f5, f5[:800])
+    for bad in (".lumos/lint.json", ".lumos/lint-project.json"):
+        _rb, vb = _lint_hint_repo({**kt, bad: "{not json"})
+        _r6, f6 = _doctor_f_section(vb)
+        check(f"對照:{bad} 壞掉不印 Kotlin 那則(壞 JSON 那則講)", _KT_HINT not in f6 and "不是合法 JSON" in f6, f6[:800])
+
+
+def _printed_lint_templates(text):
+    """健檢輸出裡每一份「範本:」後面接的 JSON 範本,照印出來的字解析回物件(印壞了就丟例外,讓呼叫端的 check 紅)。"""
+    import json as _j
+    dec, out, i = _j.JSONDecoder(), [], text.find("範本:")
+    while i >= 0:
+        j = text.index("{", i)
+        out.append(dec.raw_decode(text, j)[0])
+        i = text.find("範本:", j)
+    return out
+
+
+def t_doctor_lint_templates_pass_lint_check():
+    """健檢 F 段印給人照抄的每一份 lint.json 範本(Kotlin 規則包與 detekt、eslint 新式與舊式設定),照印出來的字解析成 JSON 後
+    要過 lint-check 同一支格式校驗(_lintcheck_validate 零問題),而且每條命令都帶檔案佔位符(推送前新增告警閘才會真的跑);
+    Kotlin 加 eslint 的 repo 兩份都要印(init 收尾對兩者都說健檢會印範本)。
+    翻紅:範本拿掉 {LINT_SARIF_OUT} 或 {LINT_FILES}/{LINT_FILES_CSV} → 對應那份紅;Kotlin 那則放回 eslint 之後的 elif → 共存那條紅。"""
+    m = _load_lumos_module()
+    cases = {"Kotlin": {"app/src/main/java/com/demo/Main.kt": "fun main() {}\n"},
+             "eslint 新式": {"eslint.config.js": "export default []\n"},
+             "eslint 舊式": {".eslintrc.json": "{}\n"}}
+    for name, files in cases.items():
+        _root, vault = _lint_hint_repo(files)
+        _r, f = _doctor_f_section(vault)
+        try:
+            tpls = _printed_lint_templates(f)
+        except ValueError as e:
+            tpls, f = [], f"{f[:1200]}\n解析失敗:{e}"
+        check(f"{name}:印出恰一份範本", len(tpls) == 1, f[:1200])
+        for t in tpls:
+            check(f"{name}:範本過 lint-check 格式校驗", m._lintcheck_validate(t) == [], str(m._lintcheck_validate(t)))
+            cmds = [c for v in t.values() for c in v]
+            check(f"{name}:每條命令都帶檔案佔位符", bool(cmds) and all("{LINT_FILES}" in c or "{LINT_FILES_CSV}" in c for c in cmds), str(cmds))
+    _root, vault = _lint_hint_repo({**cases["Kotlin"], **cases["eslint 新式"]})
+    _r, f = _doctor_f_section(vault)
+    tpls = _printed_lint_templates(f)
+    check("Kotlin 加 eslint:兩份範本都印(kt 與 eslint)", _KT_HINT in f and any("kt" in t for t in tpls) and any("tsx" in t for t in tpls), f[:1500])
+
+
 # ── 前端分層目標架構範本(2026-10-15,Projects/前端框架從vue分出_計劃 F7;形狀照 DDD 範本那三支)──
 _FE_TEMPLATE = "skills/lumos-project-notes/commands/target-arch-frontend-template.md"
 
