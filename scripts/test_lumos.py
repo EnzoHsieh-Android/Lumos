@@ -166915,7 +166915,7 @@ def t_skelpush_first_push_all_waived_passes():
     """[新專案骨架首推 S1] 新專案主線首推到空遠端,兩行選擇點都逐行放行並提交放行檔、沒有任何計劃 → 推送前選擇點那一道回空清單、印「都已逐行放行」、
     不記 blocked。判準來源:計劃預期值表 S1(議題〈什麼條件算修好〉)。翻紅釘:無規格那一支不讀放行檔 → 擋無規格 2 行,這支紅。"""
     if _skp_no_sg():
-        return
+        raise _SrcOnly("本機沒有 ast-grep,這段沒驗到(CI 有裝會照跑)")
     root = _skp_repo([5, 6])
     try:
         bad, out = _skp_round(root)
@@ -166930,7 +166930,7 @@ def t_skelpush_first_push_partial_waive_counts_rest():
     """[新專案骨架首推 S2] 同 S1 但只放行 `if (a > b)` 那行 → 擋無規格、行數寫 1、blocked 的 reasons 是 [{無規格, 1}]。
     判準來源:計劃預期值表 S2([[Projects/改動選擇點都要有需求守住_計劃]] S17 沒規格照擋)。翻紅釘:行數不扣放行 → 寫成 2,這支紅;全放行判法寫成「有任一行放行」→ 不擋,這支紅。"""
     if _skp_no_sg():
-        return
+        raise _SrcOnly("本機沒有 ast-grep,這段沒驗到(CI 有裝會照跑)")
     root = _skp_repo([5])
     try:
         bad, out = _skp_round(root)
@@ -166945,7 +166945,7 @@ def t_skelpush_waiver_unreadable_before_no_plan():
     """[新專案骨架首推 S3] 範圍沒碰到計劃、被推版本的放行檔是 `{` → 擋「放行檔讀不了」、不說無規格;範圍碰到一份條款全是 [manual:] 的進行中計劃時,
     放行檔壞掉照舊印「只能人驗」放行。判準來源:計劃預期值表 S3 兩列。翻紅釘:讀不了當沒放行 → 第一條變無規格而紅;放行檔提早到計劃判定前讀 → 第二條紅。"""
     if _skp_no_sg():
-        return
+        raise _SrcOnly("本機沒有 ast-grep,這段沒驗到(CI 有裝會照跑)")
     roots = []
     try:
         root = _skp_repo([], waiver_raw="{")
@@ -166967,7 +166967,7 @@ def t_skelpush_pass_site_reads_waivers_first():
     """[新專案骨架首推 S4] code-loop pass 預判(site=pass)遇到 S1 的情境 → 同樣放行、不記 site=pass 的 blocked。
     判準來源:計劃預期值表 S4(推送與 pass 預判共用同一支判定)。翻紅釘:pass 那條路另寫一份、沒讀放行檔 → 這支紅。"""
     if _skp_no_sg():
-        return
+        raise _SrcOnly("本機沒有 ast-grep,這段沒驗到(CI 有裝會照跑)")
     root = _skp_repo([5, 6])
     try:
         tip = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
@@ -167064,7 +167064,7 @@ def t_skelpush_empty_activity_no_choice_points():
     """[新專案骨架首推 S7] 新專案只新增 Android Studio 空白 Activity 範本那支 MainActivity.kt → lumos choice-points 沒有 mutant 或 not_unique 的行。
     判準來源:計劃預期值表 S7(議題〈什麼條件算修好〉「框架樣板不產生選擇點」)。翻紅釘:C-18 不排除框架必要呼叫 → super.onCreate、enableEdgeToEdge、setContent 三行冒出來。"""
     if _skp_no_sg():
-        return
+        raise _SrcOnly("本機沒有 ast-grep,這段沒驗到(CI 有裝會照跑)")
     rel = "app/src/main/java/x/MainActivity.kt"
     res, root = _choice_real({}, {rel: _SKP_ACTIVITY})
     try:
