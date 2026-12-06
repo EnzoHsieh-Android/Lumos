@@ -63,7 +63,7 @@ RETIRE-IF: `no-trx` 裡新測試平台的專案去重後達 2 個 → 開計劃�
     - **介面怎麼改:**
       - `_RAN_EVIDENCE["csharp-xunit"]` 那一列保留(`_bound_tests_check` 靠它在不在決定跳不跳過濾冒煙測試),改成帶一個結果檔旗標;`re` 鍵保留給 `_ran_evidence_re` 當保尾巴的樣式(`_kill_run` 的 `keep_re`)用,但不再算證據;`fix_hint` 拿掉教人加尾巴那句。
       - `_ran_evidence_check` 加收方法名與結果夾兩個參數,**預設 None**(其他語言與既有測試不受影響);帶結果檔旗標的列改讀結果夾,其餘語言照舊讀輸出。
-      - `_run_bound_tests` 的 `_one` 工作者建結果夾(整套借選擇點那批的 `_ChoiceCsRun.run`),結果夾登記進既有收尾登記 `_LINT_WT_REG`,跑完(含逾時與例外)在 `finally` 刪、SIGTERM 由收尾登記刪,讀結果檔的結果用新的欄位帶回;同一個 `(root, cmd)` 去重時共用同一次跑與同一個結果夾,**結果夾只解析一次**,結果給所有共用它的綁定(不在 `results` 迴圈裡每條綁定各讀一次;S6)。強殺(SIGKILL、休眠判死)留下的結果夾殘骸由 `_lint_new_clean_stale` 收:擴充它認得結果夾前綴,並在 `code-loop check` 的綁定測試路徑呼叫一次(S6);`lumos test-guard` 那一處呼叫與比對暫存夾前綴屬 [[Projects/CSharp測試比對_計劃]] 範圍 2。
+      - `_run_bound_tests` 的 `_one` 工作者建結果夾(整套借選擇點那批的 `_ChoiceCsRun.run`),結果夾登記進既有收尾登記 `_LINT_WT_REG`,跑完(含逾時與例外)在 `finally` 刪、SIGTERM 由收尾登記刪,讀結果檔的結果用新的欄位帶回;同一個 `(root, cmd)` 去重時共用同一次跑與同一個結果夾,**結果夾只解析一次**,結果給所有共用它的綁定(不在 `results` 迴圈裡每條綁定各讀一次;S6)。強殺(SIGKILL、休眠判死)留下的結果夾殘骸由既有 `_isolated_worktree_sweep(repo, _BOUND_CS_RESULT_PREFIX)` 收(系統暫存區同前綴、超過一天、沒有保留標記的目錄;不擴 `_lint_new_clean_stale`、不開前綴元組),在 `code-loop check` 的綁定測試路徑呼叫一次(S6);結果夾前綴給具名常數 `_BOUND_CS_RESULT_PREFIX`(名字照實作定,照鄰居 `_FIX_CHECK_PREFIX` 的形狀,值不得是別的既有前綴的開頭、也不得以別的既有前綴開頭)。[[Projects/CSharp測試比對_計劃]] 範圍 2 的比對暫存夾也呼叫同一個函式、帶它自己的前綴常數,兩份各自呼叫、程式上互不相依。
       - 讀者清單(一起看):`_ran_evidence_check`、`_ran_evidence_re`、`_bound_tests_check`(決定跳不跳過濾冒煙;`cmd_bound_tests` 與 `_codeloop_guard_verdict` 經它);`_run_bound_tests` 的呼叫端只有規格閘判斷(`_spec_gate_judge_items`)與 `_bound_tests_check`;`guard kill` 走 `_kill_run`、不經 `_run_bound_tests`。
 
 2. **文件與圖譜。**
@@ -104,7 +104,7 @@ REVISIT:[when-test:scripts/test_lumos.py::t_bound_tests_cs_trx_evidence][by:2027
 - 已排除:不可逆:新增的比對與讀結果檔沒有,只讀 git 物件、寫自己的暫存夾,正常結束、例外與 SIGTERM 都刪;跑測試那步(寫 `bin/obj`、還原套件連網)照舊
 - 守衛面沒有排除:這份就是改推送前的閘。下面逐條寫。
 - **併發。** 同一台機器同時兩次推送時:綁定測試每個工作各一個結果夾(範圍 1),正常結束或丟例外後都不留殘(S6)。同一工作樹兩次 `dotnet test` 互踩 `bin/obj` 是現有行為,這份不處理。比對的暫存夾見 [[Projects/CSharp測試比對_計劃]]。
-- **資源。** 結果夾登記進既有收尾,正常結束、例外與 SIGTERM 都刪;強殺留下的殘骸由 `_lint_new_clean_stale` 收(擴充認得結果夾前綴,`code-loop check` 綁定測試路徑也呼叫;範圍 1);結果檔讀取沿用 `_choice_trx_read` 的單檔與合計上限,同一個 `(root, cmd)` 只解析一次(範圍 1)。
+- **資源。** 結果夾登記進既有收尾,正常結束、例外與 SIGTERM 都刪;強殺留下的殘骸由既有 `_isolated_worktree_sweep(repo, _BOUND_CS_RESULT_PREFIX)` 收(`code-loop check` 綁定測試路徑呼叫;範圍 1);結果檔讀取沿用 `_choice_trx_read` 的單檔與合計上限,同一個 `(root, cmd)` 只解析一次(範圍 1)。
 - **綁定測試:新測試平台一律沒證據。** 處理:說明文字點名這個原因;單一專案的出口是既有旁路 `bound-tests --skip --note`(留痕);專屬指令照 RETIRE-IF 開計劃(REVISIT)。
 - **綁定測試:讀取配套沒部署。** `_secev_tq` 的 test_quality 配套載不到時 `_choice_trx_read` 回空;處理:說明講「結果檔讀取配套沒部署」、原因記 `no-reader`(範圍 1,S7)。
 - **綁定測試:使用者指令自帶 `--results-directory`。** 結果檔寫到別處,判成沒證據(誤擋)。處理:說明文字叫人拿掉;不替人改指令。
@@ -158,7 +158,7 @@ REVISIT:[when-test:scripts/test_lumos.py::t_bound_tests_cs_trx_evidence][by:2027
 - [S3] [scope:1] 當對 xunit、NUnit、MSTest 各一個多測試專案的真方案跑綁定測試閘時,綁的那支通過 應 判綠,綁的名字存在但篩選選不到(例:被 `#if` 排除在編譯外)時 應 判沒證據。 [manual:三個框架各建一個含兩個測試專案的方案,各跑綁存在、綁存在但被 `#if` 排除兩次,把 code-loop check 的輸出與結果檔的 sha256 存進 Verification]
 - [S4] [scope:1] 當綁的那支在讀得到的結果檔裡沒有證據、而結果檔碰到 `_choice_trx_read` 的單檔或合計上限時,綁定測試閘 應 判沒證據,說明 應 含「上限」並教人收窄篩選,不得 退回看主控台文字判綠。 [test:t_bound_tests_cs_trx_over_limit]
 - [S5] [scope:1] 當 C# 綁定測試證不出跑過、`_bound_tests_check` 記 `unfilterable` 那筆時,事件 應 帶 `extra`,內容是 `{"lang": "csharp", "reasons": {…}}`,`reasons` 的鍵是 `no-trx`、`over-limit`、`not-executed`、`no-reader`,計數跟實際原因相符;不得 另造 `unproven` 事件。 [test:t_bound_tests_cs_unproven_reason]
-- [S6] [scope:1] 當綁定測試閘跑 C# 綁定測試時,每個工作 應 有自己的結果夾,跑完、逾時、丟例外或收到 SIGTERM 之後結果夾 應 被刪;同一個 `(root, cmd)` 去重的幾條綁定 應 共用同一次跑與同一個結果夾,結果夾 應 只解析一次;強殺留下、超過一天的同前綴殘骸 應 在下一次 `code-loop check` 綁定測試路徑跑完後被 `_lint_new_clean_stale` 收掉。 [test:t_bound_tests_cs_result_dir_per_run]
+- [S6] [scope:1] 當綁定測試閘跑 C# 綁定測試時,每個工作 應 有自己的結果夾,跑完、逾時、丟例外或收到 SIGTERM 之後結果夾 應 被刪;同一個 `(root, cmd)` 去重的幾條綁定 應 共用同一次跑與同一個結果夾,結果夾 應 只解析一次;強殺留下、超過一天的同前綴殘骸 應 在下一次 `code-loop check` 綁定測試路徑跑完後被 `_isolated_worktree_sweep(repo, _BOUND_CS_RESULT_PREFIX)` 收掉;不得 擴充 `_lint_new_clean_stale` 或另開前綴元組。 [test:t_bound_tests_cs_result_dir_per_run]
 - [S7] [scope:1] 當 `_secev_tq` 的 test_quality 配套載不到、`_choice_trx_read` 回空時,綁定測試閘 應 判沒證據,說明 應 含「結果檔讀取配套沒部署」,原因 應 記 `no-reader` 而不是 `no-trx`。 [test:t_bound_tests_cs_no_reader]
 - [S8] [scope:1] 當消費專案自訂的 C# 測試指令含 `TreatNoTestsAsError` 時,綁定測試閘 應 印一行提醒建議拿掉,不得 因此擋下或改寫指令;內建指令 應 不帶它。 [test:t_bound_tests_cs_treat_no_tests_hint]
 - [S9] [scope:2] 當寫完節點筆記時,`lumos lint` 與 `lumos doctor` 應 不因這幾篇多出新告警。 [manual:收工時對改到的每一篇各跑一次 lumos lint,再跑一次 lumos doctor,輸出存進 Verification]
@@ -178,7 +178,7 @@ REVISIT:[when-test:scripts/test_lumos.py::t_bound_tests_cs_trx_evidence][by:2027
 | S4 | 自造結果夾:一份 9MB 的 `.trx`(含綁的那支 Passed),超過單檔上限 `_CHOICE_MERGE_FILE_MAX`;主控台照印 Passed | 沒證據;說明含「結果檔超過上限」並教人收窄篩選;不因主控台的 Passed 判綠 | 設計(代裁十三;上限沿用選擇點那批) |
 | S5 | 自造四次:結果夾空的;結果檔超過上限;結果檔有、綁的那支只有 NotExecuted;讀取配套載不到 | 四次 `unfilterable` 事件的 `extra.reasons` 依序在 `no-trx`、`over-limit`、`not-executed`、`no-reader` 各計 1 | 設計(到期重看要數的欄位;設計審 r2 整合席:不另造事件) |
 | S6 | 自造:兩條綁定共用同一個整套跑指令;另一條綁定的工作逾時;另一條丟例外;另一次跑到一半送 SIGTERM | 共用的兩條只跑一次、同一個結果夾、結果夾只解析一次;逾時、例外、SIGTERM 那三次結果夾都被刪 | 設計(設計審 r1 資源席、整合席;設計審 r2 資源席) |
-| S6 | 自造:系統暫存區放一個超過一天、這份結果夾前綴的殘骸夾,然後跑一次 `code-loop check` 的綁定測試路徑 | 跑完殘骸夾被 `_lint_new_clean_stale` 刪掉;不碰別的前綴 | 設計(設計審 r2 資源席:強殺時收尾不跑) |
+| S6 | 自造:系統暫存區放一個超過一天、這份結果夾前綴的殘骸夾,然後跑一次 `code-loop check` 的綁定測試路徑 | 跑完殘骸夾被 `_isolated_worktree_sweep` 刪掉;不碰別的前綴、不碰一天內的同前綴夾 | 設計(設計審 r2 資源席:強殺時收尾不跑;改用既有函式照 [[Projects/CSharp測試比對_計劃]] 設計審 r3 架構對齊席) |
 | S7 | 自造:讓 `_secev_tq()` 回 None,跑一次 C# 綁定測試 | 判沒證據;說明含「結果檔讀取配套沒部署」;`extra.reasons` 的 `no-reader` 計 1、`no-trx` 是 0 | 讀碼:選擇點那批 `_choice_trx_read` 依賴 `_secev_tq`(設計審 r2 編排者重現) |
 | S8 | 消費專案設定的 C# 指令是 `dotnet test --filter FullyQualifiedName~{method} -- RunConfiguration.TreatNoTestsAsError=true` | 印一行提醒建議拿掉;判定照讀結果檔,不因提醒擋下 | 設計(設計審 r2 回滾席:原本只在回退清單提到這個提醒) |
 | S9 | 改到的節點筆記 | `lumos lint` 0 問題;`lumos doctor` 沒有新增項 | 設計(收工慣例) |
@@ -225,3 +225,5 @@ REVISIT:[when-test:scripts/test_lumos.py::t_bound_tests_cs_trx_evidence][by:2027
 ## 審計修正紀錄
 
 拆分自總綱 [[Projects/CSharp測試守衛_計劃]](2026-12-06),之前的修正紀錄見總綱。
+
+- **開審前排乾(2026-12-07):** 強殺殘骸清理從「擴充 `_lint_new_clean_stale` 認得結果夾前綴」改成呼叫既有 `_isolated_worktree_sweep(repo, _BOUND_CS_RESULT_PREFIX)`(範圍 1、〈實務隱患〉資源、S6 條款與預期值表)。依據:[[Projects/CSharp測試比對_計劃]] 設計審 r3 架構對齊席判「擴 `_lint_new_clean_stale` 是第二種做法」,兩份改成各自呼叫同一個函式。編排者依使用者「無人值守，你代簽」授權代裁(2026-12-07),待使用者複核。
