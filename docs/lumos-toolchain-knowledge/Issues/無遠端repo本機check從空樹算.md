@@ -1,6 +1,6 @@
 ---
 type: issue
-status: open
+status: done
 created: 2026-12-05
 updated: 2026-12-06
 aliases: []
@@ -8,7 +8,7 @@ about_code:
   - scripts/lumos
 tags:
   - type/issue
-  - status/open
+  - status/done
   - scope/guards-gates
 summary: |-
   FLAG:TECHNICAL
@@ -41,3 +41,7 @@ summary: |-
 ## 進度
 
 - 2026-12-06 使用者裁定,原話「直接放行」:選「改回放行」。設計寫進 [[Projects/代碼審收尾順序_計劃]] 2026-12-06 修訂(範圍 1 最後一條、做法 15、條款 S21–S23、決策 d1):「完全沒有遠端」= `git remote` 一個遠端都列不出來,而且預設起點會算成空樹才放行;有遠端但沒主線照舊從空樹算(不選的理由在計劃做法 15)。推送閘不改。共用同一支預設範圍的盲判樣板、盲判寫入、situation-rule 與 `code-loop pass` 的兩道跟著同一個出口——這是計劃對原話的解讀(原話只講 check),寫在計劃範圍 1,交使用者核(條款 S21–S23、S27、S28)。照計劃條款實作完後結案。
+
+## 修法(2026-12-06,[[Projects/代碼審收尾順序_計劃]] 範圍 1、做法 15)
+
+`_codeloop_default_range` 在推送範圍起點算成空樹時多問一次 `git remote`:跑成功而且一個遠端都列不出來,起點欄回哨兵 `_CODELOOP_NOT_JUDGED`、原因句 `_CODELOOP_NO_REMOTE_NOTE`(講為什麼不判、推送閘第一次推送照舊從空樹算、怎麼帶 `--diff`);`git remote` 跑失敗當成有遠端、照舊從空樹算。消費端一律用 `is` 認哨兵:check 放行(tier unknown、記一筆 code-loop fail-open)、`code-loop pass` 的兩道不判照記通過並印原因句、盲判樣板印同一句沒有段、盲判寫入與 `situation-rule` 回 2 要帶 `--diff`。有遠端(遠端還沒有主線)照舊從空樹算;推送閘不改。兩份手冊〈合回主線再推〉末句同步。測試 `t_codeloop_check_no_remote_releases`、`t_codeloop_check_no_remote_only_when_no_remote`、`t_blind_judge_no_remote_releases`、`t_no_remote_exit_write_and_situation_rule`、`t_codeloop_pass_no_remote_exit`。

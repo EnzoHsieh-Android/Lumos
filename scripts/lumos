@@ -18544,7 +18544,7 @@ _STATS_NODE_SEMANTICS = {"anchor-approve": "此來源記的是檔案路徑", "de
 
 def _gov_situation_collect(rows):
     """治理帳列 → 情境題三方票:作者 {(段,列): 適用?}、第一盲判與仲裁 {(段,列): 票}、段的(檔, 候選列)、提醒 [(段,列,種類)]、放行 origin 計數。
-    同一段身分只算一次:每格取最早的一筆(帳的行序)。盲判票跟推送前核對同一套驗票與折法(_kt_bj_fold,代碼審 r1 正確性 F1 連帶、
+    同一段身分只算一次:每格取最早的一筆(帳的行序)。盲判票跟推送前核對同一套驗票與折法(_kt_bj_fold_paired,代碼審 r1 正確性 F1 連帶、
     架構對齊 F5:原本這裡另寫一份「每格取第一筆」、不驗票形狀,形狀壞的那筆核對不算、統計卻算)。"""
     author, segkey, warns, waives, bj = {}, {}, [], {}, []
     for r in rows:
@@ -18572,7 +18572,11 @@ def _gov_situation_collect(rows):
                 warns.append((w.get("seg"), w.get("row"), w.get("verdict") or "evidence"))
         elif r.get("sit_waive"):
             waives[r["sit_waive"]] = waives.get(r["sit_waive"], 0) + 1
-    cells = _kt_bj_fold(bj)
+    cells, paired = _kt_bj_fold_paired(bj)
+    for pc in paired.values():   # 統計跨分支:配別的分支第一盲判的仲裁只補那格還沒有自己仲裁的空位(r1 架構對齊 A1)
+        for seg, rs in pc.items():
+            for rid, c in rs.items():
+                cells.setdefault(seg, {}).setdefault(rid, {}).setdefault("arbiter", c["arbiter"])
     first, arb = ({(seg, rid): _kt_bj_blind_vote(c[role]) for seg, rs in cells.items() for rid, c in rs.items() if role in c}
                   for role in _KT_BJ_ROLES)
     return author, first, arb, segkey, list(dict.fromkeys(warns)), waives
@@ -44178,13 +44182,18 @@ _FINISH_ORDER = (
     "推送",
 )
 _FINISH_ORDER_MARKS = "①②③④⑤⑥⑦⑧"
+# 「回哪一步」只剩這一條規則(Projects/代碼審收尾順序_計劃〈用詞〉收尾順序那句,2026-12-06 修訂,範圍 2):第 ② 步之後改了非簿記檔一律回第 ② 步
+# (回頭重讀照範圍自己判有沒有篇要對照,沒有就直接過),只壓提交才回第 ③ 步。_finish_order_hint 與兩份手冊〈收尾順序〉都照它
+# (手冊把圈號換成阿拉伯數字),t_finish_order_back_to_reread 從這裡讀、正規化後比對。破折號寫成跳脫字(ruff 的易混字元)。
+_FINISH_ORDER_BACK = ("第 ② 步之後(含第 ③ 步解衝突、第 ⑤ 步折入)又改了非簿記檔,回第 ② 步往下走"
+                      "(回頭重讀照範圍自己算有沒有要對照或要處理的,沒有就直接過;做過的第 ④\u2013⑥ 步一定要重來);"
+                      "只要再壓提交、沒改檔,回第 ③ 步")
 
 
 def _finish_order_hint(step):
-    """收尾順序加「你在第幾步」的一段話(step 是 1 到 8)。只回字串,印在哪個串流由呼叫端決定。"""
+    """收尾順序加「你在第幾步」的一段話(step 是 1 到 8)。只回字串,印在哪個串流由呼叫端決定。回哪一步只講 _FINISH_ORDER_BACK 那一句。"""
     seq = ";".join(f"{_FINISH_ORDER_MARKS[i]}{x}" for i, x in enumerate(_FINISH_ORDER))
-    return (f"收尾順序:{seq}。你在第 {step} 步;第 ④ 步之後又改了非簿記檔(第 ①–③ 步的那種改動),第 ④–⑥ 步要重來;"
-            "第 ⑤ 步折入改了非簿記檔、或要再壓提交,回第 ③ 步;第 ⑦ 步只提交簿記檔,不讓前面重來")
+    return f"收尾順序:{seq}。你在第 {step} 步;{_FINISH_ORDER_BACK};第 ⑦ 步只提交簿記檔,不讓前面重來"
 
 
 # 簿記檔白名單(單一源,兩個消費者:pitfalls --diff 掃描排除 + code-loop 留痕失效豁免)。
@@ -77980,6 +77989,10 @@ def _codeloop_pass_mech(repo_root, head_sha, branch):
     擋下:每道印推送前同一段擋下訊息,再印 pass 自己的出口;治理帳記一筆 code-loop-pass 擋下(撤除條件數這個)。
     分岔點等於 HEAD、算不出分岔點、工具沒裝的放行與記帳都由判定函式照推送檢查的規則處理,這裡不另判。"""
     v = _codeloop_guard_verdict(repo_root, keep_going=True, mech_only=True)
+    if v.get("not_judged"):
+        # 一個遠端都沒有:兩道不判、照常記通過,原因句印出來(這條在沒有遠端的 repo 每次都走到,不像「判不了」是偶發;範圍 1)
+        print(v.get("reason", ""), file=sys.stderr)
+        return True
     if not v.get("blocked"):
         return True
     blocks = v.get("blocks") or []     # 收集模式擋下時一定帶 blocks(_codeloop_kg_finish)
@@ -78013,7 +78026,7 @@ def _codeloop_pass_choice(repo_root, head_sha, branch):
         return True
     remote = _lens_default_remote(rr, None, None)
     if not remote:   # 共用取法只認分支上游、origin、或唯一一個遠端;多個遠端又都不是時要講清楚(代碼審 code-pass選擇點預判 r2 c2)
-        r = _lens_git(rr, "remote")
+        r = _lens_git(rr, "remote")   # 跑失敗當沒有遠端(留給推送前判);_codeloop_no_remote 方向相反(失敗當有遠端,放行是少查),理由寫在那支
         n = len(r.stdout.split()) if r is not None and r.returncode == 0 else 0
         if not n:
             print(f"{P} 沒有遠端,選擇點留給推送前判")
@@ -79549,13 +79562,15 @@ def _codeloop_dispositions_gov_log(repo_root, branch, head_sha, ts, dispositions
 
 
 def _codeloop_gov_append(repo_root, ev):
-    """表態與盲判紀錄共用的寫帳:一筆事件追加進版控的治理帳 → (ok, 原因)。沒有 docs/ 或寫不進去回 False(呼叫端整筆不算數)。"""
+    """表態與盲判紀錄共用的寫帳:一筆事件(或一串事件)追加進版控的治理帳 → (ok, 原因)。沒有 docs/ 或寫不進去回 False(呼叫端整筆不算數)。
+    給一串時接成一段、一次 write:文字檔先把整段編成 UTF-8 才寫,有一筆編不了(孤立代理字元)整串都不寫(仲裁拆兩筆時不留半份;
+    代碼審 code-代碼審收尾順序-r2修訂 r1 正確性 F1)。"""
     import json
     docs = Path(repo_root) / "docs"
     if not docs.is_dir():
         return False, "這個專案沒有 docs/,紀錄進不了治理帳、CI 端讀不到(跟 pass 留痕同一個限制)"
     path = docs / ".governance-log.jsonl"
-    line = json.dumps(ev, ensure_ascii=False) + "\n"
+    line = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in (ev if isinstance(ev, list) else [ev]))   # 一次 write:整串先編碼才落檔
     if _ledger_tail_needs_newline(path):   # 帳尾沒換行(上一次寫一半或別的工具截斷)先補,不然新事件黏在半行後面、整行讀不回(代碼審 code-android情境題盲判 r3 通才 F1)
         line = "\n" + line
     try:
@@ -80196,8 +80211,7 @@ def _kt_sit_verdict_one(repo_root, diff_range, at_sha, ent, cache, deadline=None
         probs = [spec_err, *probs]
     bj, bj_spec = [], []
     if branch and not cache.get("over_budget") and not (probs and "只收 satisfied" in probs[0]):
-        _cf = ent.get("carried_from")
-        cells = _kt_bj_read(repo_root, branch, bj_raw, fallback=_cf if isinstance(_cf, str) else None)
+        cells = _kt_bj_read(repo_root, branch, bj_raw, fallback=_kt_bj_carried_from(ent))
         # 盲判看規格(範圍 6):新制而且有判適用、填了出處的盲判票才需要名單(作者全答不適用時上面不會算);算不出來同樣擋(〈用詞〉名單失敗一律擋)
         bj_specs = None
         if spec_rules and ent.get("status") == "satisfied" and _kt_bj_has_spec(cells, segs, waived):
@@ -80346,16 +80360,28 @@ def _kt_bj_vote_ok(v):
     return isinstance(v.get("followed"), bool) if v["applies"] else "followed" not in v
 
 
+def _kt_bj_row_ok(role, v):
+    """帳上一列票的形狀:仲裁列可多一欄 first_branch(非空字串,工具寫入時補,記這張仲裁判的是哪個分支的第一盲判;
+    Projects/代碼審收尾順序_計劃 做法 17),其餘照 _kt_bj_vote_ok;第一盲判列不收這一欄。人交的結果檔不收(_KT_BJ_ROW_KEYS 不改)。"""
+    if isinstance(v, dict) and "first_branch" in v:
+        fb = v["first_branch"]
+        if role != "arbiter" or not isinstance(fb, str) or not fb:
+            return False
+        v = {k: x for k, x in v.items() if k != "first_branch"}
+    return _kt_bj_vote_ok(v)
+
+
 def _kt_bj_event_ok(ev):
-    """一筆 blind-judge 事件能不能折進紀錄:role 認得、blind_judge 每段 {rows: {列: 票}} 每票形狀都對(含選填的 spec 欄,_kt_bj_vote_ok)。
-    有一處不對整筆不算(不放行)。"""
+    """一筆 blind-judge 事件能不能折進紀錄:role 認得、blind_judge 每段 {rows: {列: 票}} 每票形狀都對(含選填的 spec 欄,_kt_bj_vote_ok;
+    仲裁列另認 first_branch,_kt_bj_row_ok)。有一處不對整筆不算(不放行)。"""
     bj = ev.get("blind_judge")
-    if ev.get("role") not in _KT_BJ_ROLES or not isinstance(bj, dict) or not bj:
+    role = ev.get("role")
+    if role not in _KT_BJ_ROLES or not isinstance(bj, dict) or not bj:
         return False
     for seg, ent in bj.items():
         if not isinstance(seg, str) or not isinstance(ent, dict) or not isinstance(ent.get("rows"), dict) or not ent["rows"]:
             return False
-        if not all(isinstance(rid, str) and _kt_bj_vote_ok(v) for rid, v in ent["rows"].items()):
+        if not all(isinstance(rid, str) and _kt_bj_row_ok(role, v) for rid, v in ent["rows"].items()):
             return False
     return True
 
@@ -80374,33 +80400,71 @@ def _kt_bj_cells_add(cells, judgments, role):
     return skipped
 
 
-def _kt_bj_fold(events):
-    """依行序的 blind-judge 事件 → cells;形狀不對的那筆整筆跳過。核對、寫入前的重複檢查與 gov --stats 共用這一支。"""
-    cells = {}
+def _kt_bj_split_paired(judgments):
+    """一筆判決 → (沒帶 first_branch 的列, {first_branch: 帶它的列}),形狀同判決({段: {file, rows: {列: 票}}})。"""
+    own, by = {}, {}
+    for seg, ent in judgments.items():
+        for rid, v in ent["rows"].items():
+            fb = v.get("first_branch")
+            dst = own if fb is None else by.setdefault(fb, {})
+            dst.setdefault(seg, {"file": ent.get("file"), "rows": {}})["rows"][rid] = v
+    return own, by
+
+
+def _kt_bj_fold_paired(events):
+    """依行序的 blind-judge 事件 → (cells, paired)。cells 折第一盲判與配自己分支第一盲判的仲裁(沒有 first_branch;舊帳都是這種);
+    paired={first_branch: cells} 收配別的分支第一盲判的仲裁。每格每角色、每堆照舊只認第一筆;形狀不對的那筆整筆跳過。
+    盲判的唯一折法:核對、樣板、寫入(經 _kt_bj_read)與 gov --stats(_gov_situation_collect)都讀這一支。"""
+    cells, paired = {}, {}
     for ev in events:
-        if isinstance(ev, dict) and _kt_bj_event_ok(ev):
-            _kt_bj_cells_add(cells, ev["blind_judge"], ev["role"])
-    return cells
+        if not (isinstance(ev, dict) and _kt_bj_event_ok(ev)):
+            continue
+        own, by = _kt_bj_split_paired(ev["blind_judge"])
+        _kt_bj_cells_add(cells, own, ev["role"])
+        for fb, judg in by.items():
+            _kt_bj_cells_add(paired.setdefault(fb, {}), judg, "arbiter")
+    return cells, paired
+
+
+def _kt_bj_merge_fallback(own, fb, fb_arb, fallback):
+    """逐格合併(Projects/代碼審收尾順序_計劃 做法 17 ②):目標分支那格有第一盲判 → 整格照用目標分支的(仲裁只取配自己的);
+    沒有、後備那格有 → 第一盲判取後備的,仲裁先取目標分支配後備的(fb_arb)、沒有才取後備那格自己的,格上記 first_branch=後備分支
+    (寫仲裁時據此補帳欄);兩邊都沒有 → 照目標分支原樣(沒有第一盲判)。"""
+    out = {seg: {rid: dict(c) for rid, c in rows.items()} for seg, rows in own.items()}
+    for seg, rows in fb.items():
+        for rid, c in rows.items():
+            if "first" not in c or "first" in ((out.get(seg) or {}).get(rid) or {}):
+                continue
+            arb = ((fb_arb.get(seg) or {}).get(rid) or {}).get("arbiter") or c.get("arbiter")
+            out.setdefault(seg, {})[rid] = {"first": c["first"], "first_branch": fallback, **({"arbiter": arb} if arb else {})}
+    return out
 
 
 def _kt_bj_read(repo_root, branch, raw=None, fallback=None):
     """這個分支的盲判紀錄 → {段身分: {列: {"first": 票, "arbiter": 票}}},只從治理帳折出。raw=要讀的帳全文
     (合併提交認合進來那一側時傳那一側的帳,跟表態同一份);沒給就讀工作目錄的 docs/.governance-log.jsonl。
-    fallback=後備分支(表態的 carried_from,Projects/代碼審收尾順序_計劃 範圍 4):目標分支某段整段沒有任何票時,改用後備分支同一段身分的票
-    (第一盲判與仲裁一起取,不跟目標分支的票混);只跟一層,不往後備分支自己的 carried_from 再追。"""
+    fallback=後備分支(表態的 carried_from,_kt_bj_carried_from 取;Projects/代碼審收尾順序_計劃 範圍 4):★逐格★合併(_kt_bj_merge_fallback,
+    2026-12-06 修訂取代整段替換);第一盲判取自後備的格多一個鍵 first_branch。只跟一層,不往後備分支自己的 carried_from 再追。
+    帶 first_branch 的仲裁只配那個分支的第一盲判:沒有後備、或後備換了分支時一律不用(拿掉 carried_from 後不會配到目標分支日後自己的第一盲判)。
+    check、盲判樣板與盲判寫入都讀這一支、讀同一份格。"""
     if raw is None:
         lp = Path(repo_root) / "docs" / ".governance-log.jsonl"
         try:
             raw = lp.read_bytes() if lp.is_file() else b""
         except OSError:
             raw = b""
-    cells = _kt_bj_fold(ev for ev in _codeloop_ledger_events(raw, (_KT_BJ_KIND,)) if ev.get("branch") == branch)
-    if fallback and fallback != branch:
-        fb = _kt_bj_fold(ev for ev in _codeloop_ledger_events(raw, (_KT_BJ_KIND,)) if ev.get("branch") == fallback)
-        for seg, rows in fb.items():
-            if not cells.get(seg):
-                cells[seg] = rows
-    return cells
+    evs = list(_codeloop_ledger_events(raw, (_KT_BJ_KIND,)))
+    cells, paired = _kt_bj_fold_paired(ev for ev in evs if ev.get("branch") == branch)
+    if not fallback or fallback == branch:
+        return cells
+    fb, _fb_paired = _kt_bj_fold_paired(ev for ev in evs if ev.get("branch") == fallback)
+    return _kt_bj_merge_fallback(cells, fb, paired.get(fallback) or {}, fallback)
+
+
+def _kt_bj_carried_from(ent):
+    """表態情境題那一項的 carried_from(盲判的後備分支)→ 分支名或 None(不是非空字串)。check 與 code-loop blind-judge 共用這一支。"""
+    cf = ent.get("carried_from") if isinstance(ent, dict) else None
+    return cf if isinstance(cf, str) and cf else None
 
 
 def _kt_bj_author_vote(ans):
@@ -80854,11 +80918,14 @@ def _cmd_codeloop_bj_template(repo_root, branch, at_sha, segs, cells, mode, part
 
 
 def _kt_bj_segments(repo_root, branch, at_sha, diff_range):
-    """盲判要判的情境段 → (段清單, 範圍),或 (None, None)(已印擋下原因)。範圍給材料的 specs 算對應計劃名單用(同 check 那一個)。範圍照 code-loop check 算表態適用題的同一支 _codeloop_disp_range
+    """盲判要判的情境段 → (段清單, 範圍),或 (None, None)(已印擋下原因),或 ([], _CODELOOP_NOT_JUDGED)(一個遠端都沒有、不帶 --diff:已印放行原因)。範圍給材料的 specs 算對應計劃名單用(同 check 那一個)。範圍照 code-loop check 算表態適用題的同一支 _codeloop_disp_range
     (--diff 是推送範圍,沒給用手動 check 的預設起點);分支頂端已在主線上 → 沒有段(check 也不出題)。"""
     import time as _time
     if not diff_range:
         _mb, diff_range, _dnote = _codeloop_default_range(repo_root, at_sha, at_sha)
+        if _mb == _CODELOOP_NOT_JUDGED:   # 一個遠端都沒有:跟 check 同一個放行出口,範圍欄放同一個哨兵往上傳(範圍 1)
+            print(_dnote, file=sys.stderr)
+            return [], _CODELOOP_NOT_JUDGED
     tip_on_ml, rng = _codeloop_disp_range(repo_root, branch, at_sha, diff_range)
     if tip_on_ml:
         print(f"分支 {branch} 的版本 {at_sha[:8]} 已在主線上、沒有自己的改動,code-loop check 也不出題", file=sys.stderr)
@@ -80872,6 +80939,26 @@ def _kt_bj_segments(repo_root, branch, at_sha, diff_range):
     except (_KtSitUnverifiable, OSError, subprocess.TimeoutExpired) as e:
         print(f"擋下:情境段算不出來({e if isinstance(e, _KtSitUnverifiable) else e.__class__.__name__})", file=sys.stderr)
         return None, None
+
+
+def _kt_bj_split_by_first(entries, role, cells):
+    """要寫進帳的判決 → [判決…](每份寫一筆事件)。第一盲判整份一筆;仲裁照那格第一盲判的來源拆(Projects/代碼審收尾順序_計劃 做法 17 ①):
+    配自己分支的一筆(跟舊帳同形)、配後備分支的一筆(每列補 first_branch);還原本修訂時只會丟掉配後備的那筆。cells 是 _kt_bj_read 合併後的格。"""
+    if role != "arbiter":
+        return [entries]
+    own, fb = {}, {}
+    for seg, e in entries.items():
+        for rid, v in e["rows"].items():
+            src = ((cells.get(seg) or {}).get(rid) or {}).get("first_branch")
+            dst = fb if src else own
+            dst.setdefault(seg, {"file": e["file"], "rows": {}})["rows"][rid] = dict(v, first_branch=src) if src else v
+    return [j for j in (own, fb) if j]
+
+
+def _kt_bj_need_diff():
+    """一個遠端都沒有、不帶 --diff 時,盲判寫入與人裁沒有段可寫(放行原因句 _kt_bj_segments 已印)→ 補一句怎麼做、回 None。"""
+    print("擋下:寫入盲判與人裁要帶 --diff <起點>..HEAD(沒有遠端時不帶範圍不判)", file=sys.stderr)
+    return None
 
 
 def _cmd_codeloop_blind_judge(repo_root, branch, at_sha, diff_range, res_file=None, template=False, mode=None, arbiter=False, part=1):
@@ -80893,14 +80980,17 @@ def _cmd_codeloop_blind_judge(repo_root, branch, at_sha, diff_range, res_file=No
     segs, rng = _kt_bj_segments(repo_root, branch, at_sha, diff_range)
     if segs is None:
         return 2
-    cells = _kt_bj_read(repo_root, branch)
+    if rng == _CODELOOP_NOT_JUDGED:   # 一個遠端都沒有、不帶 --diff:放行原因句已印(範圍 1)
+        if template:
+            print("這次沒有要盲判的段", file=sys.stderr)
+            return 0
+        _kt_bj_need_diff()
+        return 2
+    # 樣板、寫入驗證與 check 讀同一份格(Projects/代碼審收尾順序_計劃 範圍 4,2026-12-06 修訂):表態情境題帶 carried_from 時逐格補來源分支的票;
+    # 表態紀錄與盲判帳在這裡各讀一次,樣板與寫入都用這一份(原本寫入只讀目標分支,後備第一盲判上的仲裁寫不進去)
+    _rec = _codeloop_read_dispositions(repo_root, branch)
+    cells = _kt_bj_read(repo_root, branch, fallback=_kt_bj_carried_from(((_rec or {}).get("dispositions") or {}).get(_KT_SIT_QID)))
     if template:
-        # 樣板跟 check 讀同一份票:表態的情境題帶 carried_from 時,目標分支整段沒票的段讀來源分支的票(Projects/代碼審收尾順序_計劃 範圍 4;
-        # 代碼審 r1 正確性 F2:原本樣板只讀目標分支,--missing 叫人重判 check 已經認了的段)。寫入路徑照舊只看目標分支自己的格
-        _rec = _codeloop_read_dispositions(repo_root, branch)
-        _cf = (((_rec or {}).get("dispositions") or {}).get(_KT_SIT_QID) or {}).get("carried_from")
-        if isinstance(_cf, str) and _cf:
-            cells = _kt_bj_read(repo_root, branch, fallback=_cf)
         return _cmd_codeloop_bj_template(repo_root, branch, at_sha, segs, cells, mode, part, rng=rng)
     if not res_file:
         print("擋下:要給盲判結果檔,或用 --template 印材料", file=sys.stderr)
@@ -80937,10 +81027,11 @@ def _cmd_codeloop_blind_judge(repo_root, branch, at_sha, diff_range, res_file=No
               f"(例:段 {skipped[0][0]} 的 {skipped[0][1]})。帳只追加、撤不掉;要重判只能等段材料變了"
               "(改到那段程式,段身分換掉)再用新材料判", file=sys.stderr)
         return 2
-    ev = {"ts": _codeloop_git_ts(repo_root, at_sha) or "", "commit": at_sha[:7], "gate": "code-loop", "kind": _KT_BJ_KIND, "hard": False,
-          "nodes": [], "detail": f"盲判({role}){len(entries)} 段 {n} 格", "branch": branch, "head_sha": at_sha, "role": role,
-          "blind_judge": entries, "written_at": _dt.datetime.now().astimezone().isoformat(timespec="microseconds")}
-    ok, why = _codeloop_gov_append(repo_root, ev)
+    ts, wat = _codeloop_git_ts(repo_root, at_sha) or "", _dt.datetime.now().astimezone().isoformat(timespec="microseconds")
+    evs = [{"ts": ts, "commit": at_sha[:7], "gate": "code-loop", "kind": _KT_BJ_KIND, "hard": False, "nodes": [],
+            "detail": f"盲判({role}){len(judg)} 段 {sum(len(e['rows']) for e in judg.values())} 格", "branch": branch, "head_sha": at_sha,
+            "role": role, "blind_judge": judg, "written_at": wat} for judg in _kt_bj_split_by_first(entries, role, cells)]
+    ok, why = _codeloop_gov_append(repo_root, evs)   # 拆成兩筆時一次寫、全寫或全不寫(r1 正確性 F1)
     if not ok:
         print(f"擋下:{why}——盲判沒寫(CI 只讀得到治理帳)", file=sys.stderr)
         return 2
@@ -81710,6 +81801,8 @@ def _situation_rule_segments(rr, branch, head, diff):
             _situation_rule_say(why)
             return None
     segs, rng = _kt_bj_segments(rr, branch or _codeloop_git_branch(rr), head, diff)
+    if rng == _CODELOOP_NOT_JUDGED:
+        return _kt_bj_need_diff()
     if segs is not None and diff is not None and rng != diff:
         print(f"你給的 --diff 沒採用,改用 {rng or '(沒有範圍:分支頂端已在主線上)'}"
               "(分支找得到主線分岔點時一律照分岔點算,跟 code-loop check 同一套)")
@@ -87818,6 +87911,8 @@ def _codeloop_default_range(repo_root, tip_sha, tip_ref):
     ★版本就是 HEAD、HEAD 是分支時起點問推送閘那一支 _push_range_start★(Projects/代碼審收尾順序_計劃 範圍 1):舊值取本機的遠端舊值
     (_codeloop_local_push_old)、主線候選照推送閘再加本機 main/master(拿掉目前分支自己)——本機主線沒有未推提交時跟推送算出同一個起點。
     頂端已在主線上 → 起點當成版本本身(放行);判不了 → 起點 None(fail-open);空樹 → 這個 repo 的空樹(SHA-256 也對)。
+    ★空樹而且一個遠端都沒有(_codeloop_no_remote)→ 起點欄放哨兵 _CODELOOP_NOT_JUDGED、範圍 None、原因句 _CODELOOP_NO_REMOTE_NOTE★
+    (2026-12-06 修訂,範圍 1):check、code-loop pass 的兩道、盲判樣板與寫入、situation-rule 都用 == 認它走放行出口;只在起點算成空樹時才多問一次 git remote。
     分離 HEAD、或版本不是 HEAD,照舊 _codeloop_default_base。"""
     head = _codeloop_git_head(repo_root)
     branch = _codeloop_git_branch(repo_root) if head and tip_sha == head else None
@@ -87832,8 +87927,26 @@ def _codeloop_default_range(repo_root, tip_sha, tip_ref):
     if start == _PUSH_START_UNKNOWN:
         return None, None, why
     if start == _EMPTY_TREE_SHA:
+        if _codeloop_no_remote(repo_root):
+            return _CODELOOP_NOT_JUDGED, None, _CODELOOP_NO_REMOTE_NOTE
         start = _drift_empty_tree(repo_root)
     return start, (f"{start}..{tip_ref}" if start != tip_sha else None), None
+
+
+# 一個遠端都沒有、預設起點會算成空樹時的放行出口(Projects/代碼審收尾順序_計劃 範圍 1,2026-12-06 使用者裁定原話「直接放行」)。
+# 起點欄放字串哨兵,宣告與比對都照 _PUSH_START_UNKNOWN(消費端用 == 認、不比原因句字串;r1 架構對齊 A2);原因句只當文字印。
+_CODELOOP_NOT_JUDGED = "不判:沒有任何遠端"
+_CODELOOP_NO_REMOTE_NOTE = ("沒有任何遠端、也沒有主線分岔點可比:不帶範圍的本機檢查不判(要判就是從空樹算整段歷史)。"
+                            "推送閘第一次推送照舊從空樹算,到時表態與新增告警會整段要(收尾順序第 ④ 步);"
+                            "想先判:`lumos code-loop check --diff <起點>..HEAD`,整段歷史用 `--diff $(git hash-object -t tree /dev/null)..HEAD`")
+
+
+def _codeloop_no_remote(repo_root):
+    """〈用詞〉完全沒有遠端:`git remote` 跑成功而且一個遠端都列不出來才算。
+    ★跑失敗(_lens_git 回 None 或 rc 非 0)當成有遠端★,照舊從空樹算——這裡放行是少查,查詢失敗不能換來少查;
+    方向跟 _codeloop_pass_choice(失敗當沒有遠端、選擇點留給推送前判)相反,那邊是把判定延後、不是少查,兩處互相指。"""
+    r = _lens_git(repo_root, "remote")   # 失敗當有遠端;_codeloop_pass_choice 失敗當沒有遠端(延後判、不是少查)
+    return r is not None and r.returncode == 0 and not r.stdout.split()
 
 
 # 每種擋下的一句話原因只有推送前掛鉤 pp_cl_reason 那一份(掛鉤要能配舊版 lumos 跑,不向這裡要);這裡產生的 reason_kind
@@ -88261,6 +88374,12 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
         # 現行為:merge-base..HEAD 推導(向後相容)
         head_sha = _codeloop_git_head(repo_root)
         mb, _dr, _dnote = _codeloop_default_range(repo_root, head_sha, "HEAD")
+        if mb == _CODELOOP_NOT_JUDGED:
+            # 一個遠端都沒有、起點會是空樹:不判、記 fail-open(範圍 1,2026-12-06 修訂);排在「merge-base == HEAD」之前,
+            # 範圍是 None,不取消沒看提醒會多印一行「git 讀不到」(同那條);not_judged 給 code-loop pass 認
+            kg.disarm_unseen()
+            _gate_failopen(repo_root, "code-loop", _dnote)
+            return _fin({"blocked": False, "reason": _dnote, "tier": "unknown", "not_judged": True})
         if mb and mb == head_sha:
             kg.disarm_unseen()   # 沒有本分支自己的改動:沒有檔要講沒看,不算(範圍是 None,算下去會被當成算不出來;代碼審 r1 邊界席)
             return _fin({"blocked": False, "reason": _dnote or "merge-base == HEAD(無 branch diff)", "tier": "standard"})
