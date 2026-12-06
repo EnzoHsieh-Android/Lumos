@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-11-02
-updated: 2026-12-04
+updated: 2026-12-06
 responsibility: 負責 lumos test-guard 測試防竄改比對:改動清單與三類檔(測試檔、正式程式檔、截圖基準圖)的分類、讀兩端內容、測試函式切法與斷言判讀、各條 tq/ 規則與指紋、比對起點(跟主線的分岔點)、新測試拿規格閘紅燈版當改動前版本的那一段(tq/redbase-*,讀兩版治理帳的行差),以及它接進新增告警閘的那一層(作弊候選併進新增告警、比對出錯擋下、放寬照起點判、關閘留帳、lint-waive 的 AI 放行標記);不負責建置檔與 CI 的比對(移到計劃第二批)、紅燈版的寫入與格式(規格閘)、新增告警閘既有的檢查工具那一半與 SARIF 解析(pitfalls-lint-adapter)、Room 守衛的方法切法本身(room-guard)、測試品質標準的內容(test-quality-cli)
 aliases: []
 about_code:
@@ -47,6 +47,7 @@ summary: |-
   WHY:單一測試判讀補四條敷衍寫法規則(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格),接在既有的函式切法、斷言切法與呼叫拆解上 [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:現成 Kotlin 工具沒有對應規則;同一件事不開第二套判讀] [不選:另開 ast-grep 規則包]
   PITFALL:斷言與鏈之間夾註解(assertThat(r) // 註 換行 .isEqualTo(1))被誤報成斷言沒接判斷 [出處:代碼審 code-test-guard補敷衍寫法規則 r3] [根因:找鏈看剝過註解的 mbody、拆呼叫看帶註解的原文,兩邊不是同一份文字] [修法:單一測試判讀的四條規則一律看 _tg_strip(raw, keep_strings=True)] [test:t_tq_guard_dangling_assert]
   WHY:test-guard 對宣告的程式語言裡不認得的檔(作弊比對只認 _TG_SRC_EXTS)印沒看提醒,--json 多 unseen 欄位 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:C# 測試加跳過、刪斷言時原本回 0 條,使用者以為比過了] [test:t_honest_test_guard_names_unseen_cs]
+  WHY:C# 測試檔的額外判法(路徑每一段、檔名先去掉副檔名,再用 `.` 切開,任一分段以大寫 T 的 Test、Tests 結尾,或整段等於 Testing、TestUtilities、TestUtils、TestHelpers、TestCommon、TestSupport、TestFixtures 之一;例 `src/Shop/Testing/Fake.cs`、`MyApp.Tests.Common/X.cs` 算,`MyApp.Testimonials/X.cs` 不算)做成參數,只由選擇點的兩個呼叫端傳入;共用的測試檔判法本體不改,誠實層替沒看的檔標「測試或正式碼」與共改對照都不套用 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 2] [因:改共用本體會同時改掉共改對照、除錯版資料夾檢查與誠實層三處既有的範圍] [不選:把名字判法併進共用判法] [代價:誠實層對 OrderServiceTest.cs 這種檔的種類標籤可能標成正式碼] [test:t_cs_choice_scan_scope]
 verified_by:
   - "[[Verification/2026-11-02_Android測試防竄改檢查實跑]]"
 ---

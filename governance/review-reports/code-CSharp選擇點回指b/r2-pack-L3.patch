@@ -1,0 +1,1166 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 1ab4de92d..e49514e85 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -82859,46 +83636,47 @@ def _choice_pick_iter(rel, text, b, line_of, ln, nodes, rows, categories, fp, ct
+     同欄外層優先;④節點的候選用同一種子打亂,沒被型別前提排除、產得出來的依序交出;⑤換下一個節點、下一個類別。第一個交出的就是 _choice_pick 不帶 skip 挑到的那個。
+     每個交出的壞法 dict 帶身分(_choice_identity;不唯一時 identity 是 None)、列、類別、錨點行、編輯與 also。ctx 交給 _choice_identity(同一支檔共用)。
+     合批編譯檢查換候選(Projects/選擇點存活回指條款_計劃 範圍 2 ①、6)與跳過集合都從這裡依序往下取,不另寫一套挑法。
+     tiers(規則包的 CHOICE_TIERS,{類別: 1 到 3};Projects/選擇點挑法易混淆寫法優先_計劃):①改成每一級各自取出這一行有的類別(順序照 categories)、
+     各用同一個種子打亂,再由第 1 級往第 3 級串接(兄弟寫法先、空值與刪陳述次之、運算子最後);查不到或值不是 1 到 3 的類別當第 3 級(防呆)。
+     None 或空字典:整個當一級,就是加等級之前的挑法。上一級產不出壞法(全被排除、產不出編輯、全在跳過集合)就往下一級取。
+     first(規則包的 CHOICE_FIRST_CAND 經 choice_tables 篩過的 {列號: 樣板};Projects/選擇點變異回報修補_計劃〈做法〉4):④那一列有優先候選、類別是 ROR、
+     而且它換上去帶得出唯一的一段(_choice_identity 不是 None)時排第一、其餘照舊打亂接在後面;帶不出唯一就整列照舊打亂(邊界候選只換運算子、old 窗窄,
+     不能讓原本有壞法的行變成不唯一)。None 或空字典:跟加優先候選之前逐項相同。"""
+     import random
++    lang = _choice_lang_of(rel) or "kotlin"   # 文字編輯的語法差異照這支檔的語言(語言表;不認得的副檔名照 Kotlin,同 _choice_file_points)
+     seed = int(fp, 16)
+     cats = [c for c in categories if any(rows[n["rule"]]["category"] == c for n in nodes)]
+     if tiers:
+         lv = {c: (tiers.get(c) if type(tiers.get(c)) is int and tiers.get(c) in (1, 2, 3) else 3) for c in cats}
+         order = []
+         for t in (1, 2, 3):
+             grp = [c for c in cats if lv[c] == t]
+             random.Random(seed).shuffle(grp)
+             order += grp
+         cats = order
+     else:
+         random.Random(seed).shuffle(cats)
+     for cat in cats:
+         for n in sorted((n for n in nodes if rows[n["rule"]]["category"] == cat), key=lambda n: (n["anchor"], -(n["e"] - n["s"]), n["s"])):
+             row = rows[n["rule"]]
+             cands = list(row["candidates"]) or [row["special"]]
+             random.Random(seed).shuffle(cands)
+-            if _choice_excluded(row, n):
++            if _choice_excluded(row, n, lang):
+                 continue
+             pref = (first or {}).get(row["id"]) if row["category"] == "ROR" else None
+             if pref in cands and pref != cands[0]:
+-                pe = _choice_edits(b, n, row, n["op"], pref)
++                pe = _choice_edits(b, n, row, n["op"], pref, lang)
+                 if pe and _choice_identity(rel, text, fp, row, pe, line_of, ctx) is not None:
+                     cands = [pref] + [c for c in cands if c != pref]
+             for tpl in cands:
+-                edits = _choice_edits(b, n, row, n["op"], tpl)
++                edits = _choice_edits(b, n, row, n["op"], tpl, lang)
+                 if not edits:
+                     continue
+                 ident = _choice_identity(rel, text, fp, row, edits, line_of, ctx)
+                 yield {"row": row["id"], "category": cat, "template": tpl, "line": ln, "edits": edits, "identity": ident, "why": row.get("why"),
+                        "also": _choice_also(text, row, b, n["op"], ident["new"], n["s"], n["e"]) if ident else None,
+                        **_choice_node_info(b, n, row, edits, ident)}
+ 
+ 
+ def _choice_node_info(b, n, row, edits, ident):
+     """壞法的節點資訊(Projects/選擇點存活分得開的輸入_計劃〈用詞〉壞法的節點資訊;感染觀測用)→ {"node_s", "node_e", "node_old", "node_new", "operands", "anchor"}。
+@@ -82963,149 +83741,299 @@ def _choice_err_cover(err, line_of):
+         else:
+             merged.append([a, z])
+     keys = [a for a, _z in merged]
+ 
+     def hit(l1, l2):
+         i = bisect.bisect_right(keys, l2)
+         return i > 0 and merged[i - 1][1] >= l1
+     return hit
+ 
+ 
++def _choice_dead_cover(lang, text):
++    """C# 這類「落在字串或註解裡的命中要丟」的語言:原文 → 判「這個 UTF-8 位元組位移落在字串內容或註解裡」的函式。
++    區段照剝字串的同一支掃描(_cs_strip_spans;字串區段只含內容、不含引號),字元位移換成位元組位移(一次線性走完,不對每個區段重新編碼整份)。"""
++    import bisect
++    starts, ends, pos, bpos = [], [], 0, 0
++    for a, z, _k in _cs_strip_spans(text) if _CHOICE_LANGS[lang]["strip"] == "csharp" else ():
++        bpos += len(text[pos:a].encode("utf-8"))
++        starts.append(bpos)
++        bpos += len(text[a:z].encode("utf-8"))
++        ends.append(bpos)
++        pos = z
++
++    def dead(off):
++        i = bisect.bisect_right(starts, off)
++        return i > 0 and off < ends[i - 1]
++    return dead
++
++
+ def _choice_line_pick(ent, pick, sk):
+     """一行有活的節點:pick(skip=…) 挑壞法(_choice_pick 綁好這一行)→ 填 ent 的 mutant、status、more。
+     連前後各 2 行都相同的兩行共用指紋,old 往外帶到前後各 2 行也一定不唯一 → 身分 None,標不唯一(〈用詞〉行指紋);
+     有候選而全部在跳過集合 sk 裡 → exhausted(沒有可用壞法:不擋、不跑;檔一改 blob 不同就重驗)。"""
+     mut = pick(skip=sk)
+     ent["mutant"] = mut
+     ent["status"] = "none" if mut is None else ("mutant" if mut["identity"] else "not_unique")
+     if mut is None and sk and pick() is not None:
+         ent["status"] = "exhausted"
+     ent["more"] = pick
+ 
+ 
++_CHOICE_BRACKET_RE = re.compile(r"[{}();]")
++
++
++def _choice_enclosing_decls(stripped, levels, decl_re):
++    """剝過註解與字串的每一行 → 每行「包住它的最內層宣告」的行號清單(1 起;沒有是 0)。給宣告樣式只認型別的語言用(語言表 decl_enclosing;C#):
++    型別本體常超過 Kotlin 段材料的 120 行上限(_KT_SIT_MAT_MAX),沿用 _kt_sit_material 會拿不到宣告。整支檔只掃一次(線性),不是每一行各自
++    往上找:宣告行(頂層或型別層、符合宣告樣式)先記成待開;它的第一個 { 開出來時進堆疊,配對的 } 收回時出堆疊;還沒開大括號就碰到括號外的 ;
++    (`record Money(int Cents);`)就結束。一行的答案是:這一行自己是宣告行(或還在宣告頭裡)就是那個宣告,否則是堆疊最上面的那一個。"""
++    rx = re.compile(decl_re)
++    out, stack, depth, pending, paren = [], [], 0, 0, 0
++    for i, ln in enumerate(stripped, 1):
++        if paren == 0 and levels[i - 1] and rx.match(ln):
++            pending = i
++        out.append(pending or (stack[-1][0] if stack else 0))
++        for mt in _CHOICE_BRACKET_RE.finditer(ln):
++            ch = mt.group(0)
++            if ch == "{":
++                if pending:
++                    stack.append((pending, depth))
++                    pending = 0
++                depth += 1
++            elif ch == "}":
++                depth -= 1
++                while stack and stack[-1][1] >= depth:
++                    stack.pop()
++            elif ch == "(":
++                paren += 1
++            elif ch == ")":
++                paren = max(0, paren - 1)
++            elif pending and paren == 0:   # 括號外的 ;
++                pending = 0
++    return out
++
++
+ def _choice_file_points(rel, text, lines_changed, scan, tables, deadline=None, skip=None):
+     """一支檔 → 改到的行清單 [{"file", "line", "fp", "decl", "status", "mutant"}]:只列錨點落在這一行的選擇點節點(含乾節點);
+     status:mutant(挑到壞法)、not_unique(挑到了但身分不唯一,或行指紋跟同檔別行相同)、none(有選擇點但候選都被型別前提擋掉)、
+     arid(這一行的節點全落在乾節點範圍)、exhausted(沒有可用壞法:全部候選都在跳過集合裡;Projects/選擇點存活回指條款_計劃〈用詞〉,跟 arid 同層級的行狀態)。
+     skip({(檔, 行指紋): 跳過的 new_sha 集合},_choice_skip_read 算的)給了就跳過那些候選;每一行另帶 more(skip 集合 → 下一個不在裡面的候選或 None,
+     合批編譯檢查換候選用,跟這裡同一套挑法)。ERROR 節點重疊的節點不算(「整個呼叫」錨點只看錨點行到命中結尾,[[Projects/選擇點表第三批業務情境寫法_計劃]] 範圍 3)。
+     乾節點與 ERROR 比對只對錨點在改到的行上的命中做,用排序區間加二分(代碼審 code-改動選擇點 r1 c14、r2:原本每個命中對每個乾節點與
+     ERROR 掃一遍,大檔平方時間);字串串接鏈(_choice_str_chains)要看整支檔的 + 節點。deadline 給了,逐行之間過了就 raise
+     _ChoiceUnverifiable(推送前那一道的時限管到這裡,不是算完才發現超時;r1 r2)。"""
+     import bisect
+     import functools
+     b = text.encode("utf-8")
+     starts = _choice_line_index(b)
+ 
+     def line_of(off):
+         return bisect.bisect_right(starts, off)
+     rows = {r["id"]: r for r in tables["choice"]}
+     want = set(lines_changed)
++    lang = _choice_lang_of(rel) or "kotlin"
+     err_hit = _choice_err_cover(scan["error"], line_of)
+     arid_cover = _choice_iv_cover(scan["arid"])
+-    strcat = _choice_str_chains(b, scan["choice"], rows)
++    strcat = _choice_str_chains(b, scan["choice"], rows, lang)
++    dead = _choice_dead_cover(lang, text) if _CHOICE_LANGS[lang]["edit"]["drop_in_strings"] else None
+     by_line = {}
+     for h in scan["choice"]:
+         row = rows.get(h["rule"])
+         if row is None:
+             continue
+-        anchor, op = _choice_anchor(b, h, row, want, starts)
++        anchor, op = _choice_anchor(b, h, row, want, starts, lang=lang)
+         if anchor is None or line_of(anchor) not in want:
+             continue
++        # 錨點落在字串或註解範圍裡的命中一律丟掉(C#:語法樹會命中內插洞裡的運算子,而剝字串把洞當字串;以剝字串的結果為準,範圍 5)
++        if dead is not None and dead(anchor):
++            continue
+         # ERROR 覆蓋的起算行依錨點分流(_choice_err_start);乾節點覆蓋(位元組位移判整個命中落在同一個乾節點裡)不分流
+         if err_hit(_choice_err_start(row, h, anchor, line_of), h["end_line"]):
+             continue
+         n = dict(h, anchor=anchor, op=op, arid=arid_cover(h["s"], h["e"]), strcat=(h["s"], h["e"]) in strcat)
+         by_line.setdefault(line_of(anchor), []).append(n)
+     lines = text.split("\n")
+     ctx = {"b": b, "lines": lines, "starts": starts}
+-    stripped = _strip_c_comments(text, blank_strings=True, keep_length=True, kotlin=True).split("\n")
+-    levels = _kt_sit_levels("\n".join(stripped))
++    lrow = _CHOICE_LANGS[lang]
++    stripped = _choice_strip(lang, text).split("\n")
++    levels = _kt_sit_levels("\n".join(stripped), lrow["hdr_kw_re"], lrow["hdr_class_kws"])
+     cache, out = {}, []
++    # 外層宣告:宣告樣式只認型別的語言(C#)取包住那一行的最內層型別宣告(整支檔掃一次,_choice_enclosing_decls);其餘照舊用段材料的取法
++    encl = _choice_enclosing_decls(stripped, levels, lrow["decl_re"]) if lrow["decl_enclosing"] and by_line else None
+     for ln in lines_changed:
+         nodes = by_line.get(ln) or []
+         if not nodes:
+             continue
+         if deadline is not None and time.monotonic() > deadline:
+             raise _ChoiceUnverifiable("挑壞法超過時限")
+         fp = _choice_fp(rel, lines, ln)
+-        mat = _kt_sit_material(stripped, levels, ln, cache) if ln <= len(stripped) else None
+-        decl = lines[mat[0] - 1].strip()[:_CHOICE_SHOW_MAX] if mat else ""
++        if encl is not None:
++            k = encl[ln - 1] if 0 < ln <= len(encl) else 0
++            decl = lines[k - 1].strip()[:_CHOICE_SHOW_MAX] if k else ""
++        else:
++            mat = _kt_sit_material(stripped, levels, ln, cache, lrow["decl_re"]) if ln <= len(stripped) else None
++            decl = lines[mat[0] - 1].strip()[:_CHOICE_SHOW_MAX] if mat else ""
+         ent = {"file": rel, "line": ln, "fp": fp, "decl": decl, "status": "arid", "mutant": None}
+         live = [n for n in nodes if not n["arid"]]
+         if live:
+             pick = functools.partial(_choice_pick, rel, text, b, line_of, ln, live, rows, tables["categories"], fp, ctx, tiers=tables.get("tiers"),
+                                      first=tables.get("first"))
+             _choice_line_pick(ent, pick, (skip or {}).get((rel, fp)) or set())
+         out.append(ent)
+     return out
+ 
+ 
+-def _choice_changed_cached(repo_root, rng, at_sha, deadline=None, cache=None):
+-    """_choice_changed 帶同一輪的快取(cache 是 dict 時同一個 (範圍, 版本) 只讀一次;推送前那一道判定順序與掃描共用)。"""
+-    key = ("changed", rng, at_sha)
+-    if cache is not None and key in cache:
+-        return cache[key]
+-    got = _choice_changed(repo_root, rng, at_sha, deadline=deadline)
+-    if cache is not None:
+-        cache[key] = got
++def _choice_changed_cached(repo_root, rng, at_sha, deadline=None, cache=None, langs=("kotlin",), info=None):
++    """_choice_changed 帶同一輪的快取(cache 是 dict 時同一個 (範圍, 版本, 語言集合) 只讀一次;推送前那一道判定順序與掃描共用)。
++    快取鍵含語言集合:要求判定算的是宣告了平台的語言,掃描只算被要求的語言,兩者不同時各算各的(_choice_changed_subset 由前者濾出後者)。"""
++    key = ("changed", rng, at_sha, tuple(langs))
++    if cache is None or key not in cache:
++        inf = {}
++        got = _choice_changed(repo_root, rng, at_sha, deadline=deadline, langs=langs, info=inf)
++        if cache is None:
++            if info is not None:
++                info.update(inf)
++            return got
++        cache[key] = (got, inf)
++    got, inf = cache[key]
++    if info is not None:
++        info.update(inf)
+     return got
+ 
+ 
+-def _choice_compute(repo_root, rng, at_sha, tables, deadline=None, scan_timeout=_CHOICE_CLI_SCAN_TIMEOUT, cache=None, pick_timeout=None, skip=None):
++def _choice_changed_subset(cache, rng, at_sha, langs, sub):
++    """要求判定用語言集合 langs 算過的改到的行,濾出其中 sub 那幾個語言的,放進快取(掃描只算被要求的語言時直接命中,不再讀一次)。"""
++    src, dst = ("changed", rng, at_sha, tuple(langs)), ("changed", rng, at_sha, tuple(sub))
++    if cache is None or src not in cache or dst in cache:
++        return
++    (changed, big, skipped), inf = cache[src]
++
++    def keep(xs):
++        return [r for r in xs if _choice_lang_of(r) in sub]
++    cache[dst] = (({r: v for r, v in changed.items() if _choice_lang_of(r) in sub}, keep(big), keep(skipped)),
++                  {k: keep(v) for k, v in inf.items()})
++
++
++def _choice_compute(repo_root, rng, at_sha, tables, deadline=None, scan_timeout=_CHOICE_CLI_SCAN_TIMEOUT, cache=None, pick_timeout=None, skip=None,
++                    langs=None):
+     """範圍(rng)在被讀版本(at_sha)上的選擇點 → {"lines": [改到的行…](見 _choice_file_points), "changed": 改到的行數,
+     "big": 超過讀檔上限沒掃的檔, "ast_grep": 版本}。choice-points 與後面幾段(choice-kill、推送前那一道)共用這一支。
+     沒有改到的 .kt 正式碼時不跑 ast-grep(判定順序:不需要 ast-grep 的條件先判,〈範圍〉4)。
+     "skipped": [檔…] 落在 choice.skip_dirs 沒挑的檔(_choice_changed)。
+     "unverified": [(檔, 原因)…] 這幾支檔算不出來(掃描或挑壞法逾時、ast-grep 回錯、輸出過大),其他檔照判(代碼審 code-改動選擇點 r1 r1)。
+     pick_timeout 給了:挑壞法(_choice_file_points)從掃描結束起自己計時,不跟讀檔、掃描共用 deadline(推送前那一道;代碼審 code-改動選擇點
+     r2 H3:掃描用光時限時,掃完的檔被丟成「挑壞法超過時限」)。沒給就照 deadline。
+     skip(跳過集合 {(檔, 行指紋): new_sha 集合},_choice_skip_read)轉給 _choice_file_points;choice-points、推送前那一道、situation-rule --point、
+     放行與 choice-kill 都傳同一個定義算出的集合,挑到同一個候選(Projects/選擇點存活回指條款_計劃〈用詞〉跳過集合)。
+-    例外:_KtSitUnverifiable(git 讀不到)、_ChoiceNoTool(ast-grep 不在)、_ChoiceUnverifiable(設定不在,整批算不出來)。"""
+-    changed, big, skipped = _choice_changed_cached(repo_root, rng, at_sha, deadline=deadline, cache=cache)
+-    res = {"lines": [], "changed": sum(len(v["lines"]) for v in changed.values()), "big": big, "ast_grep": "", "unverified": [], "skipped": skipped,
+-           "hints": tables.get("hints")}   # 類別提示(Projects/選擇點存活分得開的輸入_計劃 範圍 1):呼叫端照參數傳給印提示的那幾處
+-    if not changed:
++    例外:_KtSitUnverifiable(git 讀不到)、_ChoiceNoTool(ast-grep 不在)、_ChoiceUnverifiable(設定不在,整批算不出來)。
++    langs(Projects/CSharp選擇點回指_計劃 範圍 2;六個入口共用的分流做在這裡):沒給 → 只看 Kotlin、tables 就是 Kotlin 的表(舊呼叫法)。
++    給了(實際看的語言,語言表的鍵)→ tables 不用(傳 None):改到的檔依副檔名歸語言,只讀「這次有改到正式碼」的語言的表(_choice_lang_tables;
++    只改 .kt 時不讀 C# 的表),各語言各呼叫一次語法樹工具(一次只帶一個規則包)、結果併成同一份清單。兩個語言的掃描共用同一個截止時間:
++    第一個拿 scan_timeout,之後的拿剩下的(至少 1 秒)。回傳多帶:"langs"(看的語言)、"generated"(自動產生沒挑的檔)、
++    "table_missing" 與 "table_bad"([(語言, 原因)…]:那個語言的型錄缺檔、表壞——它的檔這次算不出來,別的語言照算)、"tables_ok"(讀到表的語言)。
++    不是 UTF-8 的檔(_choice_changed 的 bad_enc)與 git 沒有逐行差異的檔(no_diff)各印一行並算進 unverified。"""
++    langs_t = ("kotlin",) if langs is None else tuple(langs)
++    info = {}
++    changed, big, skipped = _choice_changed_cached(repo_root, rng, at_sha, deadline=deadline, cache=cache, langs=langs_t, info=info)
++    by_lang = {}
++    for rel in sorted(changed):
++        by_lang.setdefault(_choice_lang_of(rel), {})[rel] = changed[rel]
++    tmap, missing, tbad = {}, [], []
++    for lang in [x for x in _CHOICE_LANGS if x in by_lang]:
++        if langs is None:
++            tmap[lang] = tables
++            continue
++        t, why, miss = _choice_lang_tables(lang)
++        if t is not None:
++            tmap[lang] = t
++        else:
++            (missing if miss else tbad).append((lang, why))
++    res = {"lines": [], "changed": sum(len(v["lines"]) for lang in tmap for v in by_lang[lang].values()), "big": big, "ast_grep": "",
++           "unverified": [(rel, why) for why, key in ((_CHOICE_BAD_ENC, "bad_enc"), (_CHOICE_NO_DIFF, "no_diff")) for rel in info.get(key) or []],
++           "skipped": skipped,
++           # 類別提示(Projects/選擇點存活分得開的輸入_計劃 範圍 1):呼叫端照參數傳給印提示的那幾處
++           "hints": tables.get("hints") if langs is None else next((t.get("hints") for t in tmap.values() if t.get("hints")), None),
++           "langs": langs_t, "generated": list(info.get("generated") or []), "table_missing": missing, "table_bad": tbad, "tables_ok": list(tmap)}
++    for rel, why in res["unverified"]:   # 這時清單裡只有編碼不對與沒有逐行差異的檔
++        print(f"{why}:{_kill_esc(rel)}", file=sys.stderr)
++    if not tmap:
+         return res
+-    scan, res["ast_grep"], bad = _choice_scan(repo_root, {rel: v["text"] for rel, v in changed.items()}, scan_timeout)
++    scan_end = time.monotonic() + scan_timeout
++    scans, bad = {}, {}
++    for i, lang in enumerate(list(tmap)):
++        texts = {rel: v["text"] for rel, v in by_lang[lang].items()}
++        left = scan_timeout if i == 0 else max(1.0, scan_end - time.monotonic())   # 後掃的語言拿剩下的時限,照現況至少 1 秒
++        try:
++            scan, ver, bad_l = _choice_scan(repo_root, texts, left, lang=lang)
++        except _ChoiceTableBroken as e:
++            tbad.append((lang, str(e)))
++            res["tables_ok"].remove(lang)
++            res["changed"] -= sum(len(v["lines"]) for v in by_lang[lang].values())
++            continue
++        except _ChoiceUnverifiable as e:
++            if len(tmap) == 1:
++                raise
++            bad.update({rel: str(e) for rel in texts})   # 這個語言整批算不出來:它的檔記沒檢查到,另一個語言照算
++            continue
++        res["ast_grep"] = res["ast_grep"] or ver
++        scans.update(scan)
++        bad.update(bad_l)
+     pick_dl = deadline if pick_timeout is None else time.monotonic() + pick_timeout
+-    for rel in sorted(changed):
++    for rel in sorted(rel for lang in res["tables_ok"] for rel in by_lang[lang]):
+         if rel in bad:
+             res["unverified"].append((rel, bad[rel]))
+             continue
+         try:
+-            res["lines"] += _choice_file_points(rel, changed[rel]["text"], changed[rel]["lines"], scan[rel], tables, deadline=pick_dl, skip=skip)
++            res["lines"] += _choice_file_points(rel, changed[rel]["text"], changed[rel]["lines"], scans[rel], tmap[_choice_lang_of(rel)], deadline=pick_dl,
++                                                skip=skip)
+         except _ChoiceUnverifiable as e:
+             res["unverified"].append((rel, str(e)))
+     return res
+ 
+ 
++def _choice_tables_state(res):
++    """_choice_compute 的讀表結果(六個入口共用的隔離規則)→ (缺檔的 [(語言, 原因)…], 表壞的 [(語言, 原因)…], 還有沒有東西可處理)。
++    第三個值 False:有語言缺檔或表壞、而且沒有任何語言讀到表——入口照它現在遇到缺檔或表壞的那條路結束;True:先把算得出來的部分照常處理。"""
++    missing, tbad = res.get("table_missing") or [], res.get("table_bad") or []
++    return missing, tbad, not (missing or tbad) or bool(res.get("tables_ok"))
++
++
++def _choice_target_table_down(res, rel):
++    """只處理一行的入口(人裁指定選擇點、撤回判讀)用:目標那一行所屬語言的表壞或型錄不在(掃描結果 res 的 table_bad、table_missing;另一個語言
++    照常算出來)→ 一句「<語言> 選擇點表壞了」或「<語言> 型錄不在」,否則 None。有這一句就講這一行算不出來,不說成「不是改到的行」。"""
++    lang = _choice_lang_of(rel)
++    for key, what in (("table_bad", "選擇點表壞了"), ("table_missing", "型錄不在")):
++        if lang and any(x == lang for x, _w in res.get(key) or []):
++            return f"{_CHOICE_LANGS[lang]['label']} {what}"
++    return None
++
++
+ def _choice_ledger_status(repo_root, at_sha, keys, rng=None, reach_out=None, new_sha_of=None, scope_out=None, infect_out=None, xs=None):
+     """choice-points 印的帳上狀態(〈範圍〉1):{(檔, 行指紋): 狀態字}。讀工作目錄的版控治理帳與放行檔(同 choice-kill;推送前那一道才讀被推版本),
+     判法同推送前那一道(_choice_disposition);過期要被讀版本所有計劃綁的測試(_choice_guard 的 bound),算不出來時殺掉照印殺掉。
+     帳或放行檔讀不了 → 每一行都印「帳讀不了」。不在字典裡的行 = 沒跑。
+     reach_out(選用的字典;Projects/選擇點存活回指條款_計劃 範圍 6、10):帳上是存活的行填覆蓋分類字樣——有有效 reach(最新一筆的 cov_sha 等於現在用
+     守的測試雜湊、那支檔的 blob、new_sha_of 給的 new_sha 算出的值)印「<分類> 未判讀」,否則「未分類」(算不出守的測試時一律未分類)。
+     scope_out(選用的字典,形狀同 reach_out;Projects/條款回指範圍_計劃 範圍 5):帳上是存活的行查得到範圍項就填提示字樣(_choice_scope_hint),查不到不填。
+     infect_out(選用的字典;Projects/選擇點存活分得開的輸入_計劃 範圍 3):帳上是存活的行填 (觀測結果或 None, 觀測那一行)(_choice_infect_obs);xs 是改到的行(算 --only 的定位)。"""
+     if not keys:
+         return {}
+     evs, gerr = _gov_vc_gate_events(repo_root, _CHOICE_KILL_GATE)
+     waivers, werr = _lint_waivers_load(repo_root)
+     if gerr or werr:
+         return {k: "帳讀不了" for k in keys}
+     idx, wk = _choice_ledger_index(evs), _choice_waived_keys(waivers)
+     bound = None
+     if rng:
+         try:
+-            guard, _why = _choice_guard(Path(repo_root), rng, at_sha)
++            # 守的測試照手動入口這次看的語言取(只有 Kotlin 的專案就是 Kotlin 那一組,跟改動前相同)
++            guard, _why = _choice_guard(Path(repo_root), rng, at_sha, langs=_choice_manual_langs(Path(repo_root)))
+         except (_KtSitUnverifiable, ValueError, OSError, subprocess.TimeoutExpired):
+             guard = None
+         bound = guard["bound"] if guard else None
+     out = {}
+     disp_of = {k: _choice_disposition(idx.get(k) or [], k in wk, bound if bound is not None else {str(e.get("killing_test")) for e in idx.get(k) or []},
+                                       new_sha=(new_sha_of or {}).get(k))
+                for k in keys}
+     if reach_out is not None or scope_out is not None or infect_out is not None:
+         _choice_reach_fill(Path(repo_root), at_sha, guard if rng else None, [k for k in keys if disp_of[k] == "survived"], evs,
+                            reach_out if reach_out is not None else {}, new_sha_of, scope_out=scope_out, infect_out=infect_out, xs=xs)
+@@ -83215,57 +84143,63 @@ def _choice_points_lines(x, status, reach=None, scope=None, hints=None, infect=N
+ def cmd_choice_points(env, diff=None, branch=None, repo=None):
+     """lumos choice-points(〈範圍〉1):唯讀,列出改到的行與每行挑中的壞法(定位、列號、類別、壞法、外層宣告)與帳上狀態,
+     最後一行統計(改到的行數、有選擇點的行數、有壞法的行數)。rc:0 列完(含型錄缺檔只提醒);2 範圍不對、在主線上沒給 --diff、
+     表壞、git 讀不到;3 ast-grep 不在或掃描算不出來(沒檢查到)。"""
+     rr = Path(repo).resolve() if repo else Path(_vault_repo_root(env))
+     rng, at_sha, why = _choice_range(rr, diff, branch)
+     if why:
+         print(f"choice-points:{why}", file=sys.stderr)
+         return 2
+     # 誠實層(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 2):宣告的程式語言裡選擇點看不懂的檔,在型錄與 ast-grep 檢查之前先講;rc 不變
+-    for ln in _unseen_choice_lines(_unseen_files(rr, rng, _KT_SIT_EXTS, "adds", time.monotonic() + _UNSEEN_BUDGET)):
++    for ln in _unseen_choice_lines(_unseen_files(rr, rng, _choice_seen_exts(rr), "adds", time.monotonic() + _UNSEEN_BUDGET), rr):
+         print(ln, flush=True)
+-    tables, why, missing = _choice_tables()
+-    if missing:
+-        print(f"提醒:{why},這次不檢查選擇點(工具鏈安裝不完整?)", file=sys.stderr)
+-        return 0
+-    if why:
+-        print(f"choice-points:Kotlin 型錄的選擇點表{why}", file=sys.stderr)
+-        return 2
+     try:
+-        res = _choice_compute(rr, rng, at_sha, tables, skip=_choice_skip_here(rr, at_sha))
++        # 手動入口實際看的語言(_choice_manual_langs);各語言的表在裡面讀(只讀這次有改到正式碼的語言)
++        res = _choice_compute(rr, rng, at_sha, None, skip=_choice_skip_here(rr, at_sha), langs=_choice_manual_langs(rr))
+     except _ChoiceNoTool as e:
+         print(f"沒檢查到:ast-grep 不在({_kill_esc(str(e))[:160]});裝 ast-grep 後重跑(brew install ast-grep 或 pip install ast-grep-cli)",
+               file=sys.stderr)
+         return 3
+     except _ChoiceUnverifiable as e:
+         print(f"沒檢查到:語法樹掃描算不出來({_kill_esc(str(e))[:160]})", file=sys.stderr)
+         return 3
+     except (_KtSitUnverifiable, OSError, subprocess.TimeoutExpired) as e:
+         print(f"choice-points:讀不到改動({_kill_esc(str(e))[:160] or e.__class__.__name__})", file=sys.stderr)
+         return 2
++    t_missing, t_bad, some = _choice_tables_state(res)
++    for _lang, why in t_missing:
++        print(f"提醒:{why},這次不檢查選擇點(工具鏈安裝不完整?)", file=sys.stderr)
++    if not some:   # 沒有任何語言讀得到表:照原本缺檔(rc 0)或表壞(rc 2)那條路結束
++        for lang, why in t_bad:
++            print(f"choice-points:{_choice_table_bad_text(lang, why)}", file=sys.stderr)
++        return 2 if t_bad else 0
+     reach, scope, infect = {}, {}, {}
+     nsha = {(x["file"], x["fp"]): x["mutant"]["identity"]["new_sha"] for x in res["lines"] if x["mutant"] is not None and x["mutant"].get("identity")}
+     status = _choice_ledger_status(rr, at_sha, [(x["file"], x["fp"]) for x in res["lines"] if x["mutant"] is not None], rng=rng, reach_out=reach, new_sha_of=nsha,
+                                    scope_out=scope, infect_out=infect, xs=[x for x in res["lines"] if x["mutant"] is not None and x["mutant"].get("identity")])
+     print(f"改動選擇點(範圍 {rng[:12]}..{at_sha[:12]};論文 4.1 每行最多一個壞法)")
+     for x in res["lines"]:
+         print("\n".join(_choice_points_lines(x, status, reach, scope, hints=res.get("hints"), infect=infect)))
+     for rel in res["big"]:
+         print(f"  {_kill_esc(rel)}  超過讀檔上限 {_KT_SIT_READ_MAX // 1048576}MB,沒掃")
+     print("".join(f"  {_kill_esc(rel)}  沒檢查到:語法樹掃描算不出來({_kill_esc(why)[:160]})\n" for rel, why in res["unverified"]), end="")
+     n_point = sum(1 for x in res["lines"] if x["status"] != "arid")
+     n_mut = sum(1 for x in res["lines"] if x["mutant"] is not None)
+     print(f"統計:改到的行 {res['changed']}、有選擇點的行 {n_point}、有壞法的行 {n_mut}"
+           + (f"、{_choice_skip_text(res['skipped'])}" if res["skipped"] else "")
+           + (f"(ast-grep {res['ast_grep']})" if res["ast_grep"] else ""))
+-    return _choice_points_unverified(res["unverified"])
++    if res.get("generated"):
++        print(_choice_gen_text(len(res["generated"])))
++    rc = _choice_points_unverified(res["unverified"])
++    for lang, why in t_bad:   # 另一個語言算得出來的部分已照列;表壞的那個語言照原本表壞的離開碼結束
++        print(f"choice-points:{_choice_table_bad_text(lang, why)}", file=sys.stderr)
++    return 2 if t_bad else rc
+ 
+ 
+ def _choice_points_unverified(bad):
+     """choice-points 收尾:有檔算不出來 → stderr 講哪幾支、rc 3(其他檔已照列);都算得出來 → rc 0。"""
+     if not bad:
+         return 0
+     print(f"沒檢查到:{len(bad)} 支檔語法樹掃描算不出來(其他檔照列):"
+           + "、".join(f"{_kill_esc(f)}({_kill_esc(w)[:80]})" for f, w in bad[:5]), file=sys.stderr)
+     return 3
+ 
+@@ -83281,40 +84215,380 @@ _CHOICE_WAIVE_PREFIX = "choice:"           # lint-waive 的定位前綴;放行
+ _CHOICE_SINCE = "2026-11-16"               # 生效日(合進主線的隔天;LUMOS_CHOICE_SINCE 供測試覆寫,〈用詞〉生效日)
+ _CHOICE_MAX_MUTANTS = 30                   # choice-kill 一次最多跑幾個壞法(〈範圍〉2)
+ _CHOICE_MAX_SECONDS = 1800.0               # choice-kill 一次的總時限(秒)
+ _CHOICE_COV_AUDIT = 2                      # 依覆蓋判沒有條款經過的行每次抽幾行照跑全部守的測試(--cov-audit;Projects/選擇點存活回指條款_計劃 範圍 2 ⑤)
+ _CHOICE_REASON_MAX = 300                   # no_result 的原因加失敗摘錄上限(字)
+ _CHOICE_STOP_ON = frozenset({"killed", "compile_error", "timed_out_weak"})   # 同一壞法出現就略過其餘測試(〈用詞〉殺掉判定)
+ _CHOICE_WAIVE_LABELS = ("等價", "不是需求", "不適用")
+ _CHOICE_WAIVE_MIN = 10                     # 放行理由至少幾個實字(〈範圍〉3)
+ _CHOICE_JUDGE_WEAK = ("killed_unattributed", "killed", "drifted", "error")    # 沒有強 killed 時記 no_result 的列(killed 這裡是帶弱證據的)
+ 
++# ── 語言表(Projects/CSharp選擇點回指_計劃 範圍 1):選擇點這條鏈唯一的語言來源 ──
++# 掃描輸出的解析、要求判定、守的測試篩選、通過代碼審前的預判、「被環境變數關掉」的提醒、表壞的訊息、型錄雜湊、治理統計的列號排序、
++# 規則包樣本的排除都查這張表。只放選擇點專用的東西;測試工具通用的讀法(骨架指令、「跑過幾支」、環境缺件)留在以 profile 為鍵的那幾張表。
++# 副檔名不在這裡另寫:由 TEST_PROFILES 那個 profile 的 exts 衍生(_choice_lang_exts)。列的順序就是掃描順序(Kotlin 先、C# 後)。
++_CHOICE_SINCE_CSHARP = "2026-12-07"        # C# 生效日(這個分支合進主線的隔天;合併前照計劃範圍 8 核對,LUMOS_CHOICE_SINCE_CSHARP 可覆寫)
++_CS_CATALOG_REL = Path("skills") / "csharp-idioms" / "checks-catalog.md"
++_CS_CHOICE_CFG_REL = Path("configs") / "ast-grep" / "csharp-choice" / "sgconfig.yml"
++# C# 不算改到的行:using 命名空間;、using static …;、global using …;、using 別名 = …;(等號前只有一個識別字)、namespace 開頭的行。
++# using var …、using (…)、using Stream s = Open();(等號前有型別與變數名兩個記號)是陳述,照算。
++_CS_SKIP_LINE_RE = r"\s*(?:global\s+using\s|using\s+static\s|using\s+[\w.]+\s*;|using\s+\w+\s*=|namespace\s)"
++# C# 判讀材料的宣告樣式只認型別宣告行,方法層不認
++_CS_DECL_RE = (r"^\s*(?:\[[^\]]*\]\s*)*(?:(?:public|private|protected|internal|static|sealed|abstract|partial|readonly|ref|unsafe|new|file)\s+)*"
++               r"(?:class|struct|record|interface|enum)\b")
++# C# 層級判斷的標頭關鍵字(`where T : class` 的 class 是泛型約束,前面是冒號加空白,不算)
++_CS_HDR_KW_RE = r"(?<![\w.:@])(?<!: )(namespace|class|struct|record|interface|enum)\b"
++_CS_HDR_CLASS_KWS = ("namespace", "class", "struct", "record", "interface", "enum")
++_CS_GENERATED = {"dirs": ("Migrations", "obj", "bin"),
++                 "tails": (".Designer.cs", ".designer.cs", ".g.cs", ".g.i.cs", ".generated.cs", "ModelSnapshot.cs"),
++                 "head_marks": ("<auto-generated", "<autogenerated")}
++# C# 壞法編不過的錯誤行:行首可以有空白,一段以 .cs 結尾的路徑(可以含空白),接 (行,欄): error 加任何錯誤代碼(CS0019、分析器的 IDE0005、CA1822 都算);
++# error MSB…、error NETSDK… 這種不帶 .cs(行,欄) 位置的不算(套件還原、檔案被鎖這類環境問題)
++# 行首只吃空格與定位字元:寫成 \s* 會跨行吃掉後面所有空白行,每個行首都重試一次,幾千行空白就是平方時間。
++# 路徑段第一個字不是空白(\S):行首空白只歸 [ \t]*,兩段不重疊,一行很長的空白不會被兩段來回分(第二次找錯 m1:原本 [^\n]+? 也吃空白,
++# 一行 3.2 萬個空白 3.65 秒、平方增長)
++_CS_COMPILE_ERR_RE = re.compile(r"(?m)^[ \t]*(\S[^\n]*?\.cs)\((\d+),\d+\): error [A-Za-z]+\d+[^\n]*")
++
++
++# C# 測試輔助專案常見的點分段(代碼審 r1 e2;.NET 沒有官方命名規範,取常見寫法:<產品>.TestUtilities、<產品>.Testing 這一類)
++_CS_TEST_HELPER_SEGS = frozenset({"Testing", "TestUtilities", "TestUtils", "TestHelpers", "TestCommon", "TestSupport", "TestFixtures"})
++
++
++def _cs_choice_test_name(rel):
++    """C# 測試檔的額外判法(語言表「測試檔的額外判法」):路徑的每一段(檔名先去掉副檔名)再用 `.` 切開,任一分段以大小寫敏感的 Test 或 Tests 結尾、
++    或是常見的測試輔助字樣(_CS_TEST_HELPER_SEGS)就算測試檔(OrderServiceTest.cs、MyApp.Tests/Orders/PricingFacts.cs、UITests.cs、
++    MyApp.Tests.Common/X.cs、MyApp.TestUtilities/X.cs 算;Latest.cs、Contest/Foo.cs、MyApp.Testimonials/X.cs 不算;代碼審 r1 e2)。"""
++    parts = rel.split("/")
++    parts[-1] = parts[-1].rsplit(".", 1)[0] if "." in parts[-1] else parts[-1]
++    return any(seg.endswith(("Test", "Tests")) or seg in _CS_TEST_HELPER_SEGS for p in parts for seg in p.split("."))
++
++
++_CHOICE_LANGS = {
++    "kotlin": {
++        "profile": "kotlin-junit", "label": "Kotlin",
++        "declared_by": "platforms",          # 宣告判法照現況:看 load_platforms 的回傳有沒有這個 profile
++        "manual_always": True,                # 手動入口無條件算(照現況,不看宣告與生效日)
++        "catalog_rel": _KT_CATALOG_REL, "catalog_env": "LUMOS_KT_CATALOG",
++        "pack_cfg": _CHOICE_CFG_REL,
++        "row_prefix": "C-", "arid_prefix": "A-",
++        "first_cand": None,                   # Kotlin 的「排第一」對照表在規則包自檢程式裡(CHOICE_FIRST_CAND),讀表時不另傳
++        "first_required": False, "import_free": False,
++        "scan_ext": ".kt",
++        "strip": "kotlin",                    # 剝註解與字串的做法(_choice_strip)
++        "strict_utf8": False,                 # 掃描讀檔:解不了的位元組換成替代字元(照現況);guard kill 讀目標檔解不了照舊往外丟
++        "legacy": True,                       # 選擇點的第一個語言:讀表走 _choice_tables、表壞與推送前的訊息逐字照改動前、不附出口句(其他語言另附)
++        "ref_last_dot": False,                # 綁定名取方法段照各處原本的做法(_test_ref_method)
++        "skip_line_re": _KT_SIT_SKIP_LINE_RE,
++        "test_extra": None, "generated": None,
++        "decl_re": _KT_SIT_DECL_RE, "hdr_kw_re": _KT_SIT_HDR_KW_RE, "hdr_class_kws": _KT_SIT_HDR_CLASS_KWS, "fence": "kotlin",
++        "decl_enclosing": False,              # 外層宣告照段材料的取法(_kt_sit_material,往上 120 行內最近的宣告;照現況)
++        "since": _CHOICE_SINCE, "since_env": "LUMOS_CHOICE_SINCE",
++        # 文字編輯的語法參數(範圍 5):空值合併的運算子字面(長的先比:coalesce_assign 先於 coalesce_op)、非空斷言、換行結不結束陳述、
++        # 方法名的列命中的是不是識別字本身(name_is_node)、字串字面值前面可以帶的前綴字元(str_prefix)、落在字串或註解裡的命中丟不丟(drop_in_strings)
++        "edit": {"coalesce_op": "?:", "coalesce_assign": None, "not_null": "!!", "safe_call": "?.", "newline_ends_stmt": True, "import_kw": "import",
++                 "name_is_node": False, "str_prefix": "", "drop_in_strings": False},
++        "hint_exit": "",
++        "run_env": {}, "read_results": False, "compile_batch": True, "warmup": False, "coverage": True,
++        "compile_err_re": _CHOICE_COMPILE_ERR_RE, "keep_re": _CHOICE_COMPILE_KEEP_RE,
++    },
++    "csharp": {
++        "profile": "csharp-xunit", "label": "C#",
++        "declared_by": "config",             # 要專案在設定檔明寫(_platform_declares;不看 load_platforms 退回的預設值)
++        "manual_always": False,
++        "catalog_rel": _CS_CATALOG_REL, "catalog_env": "LUMOS_CS_CATALOG",
++        "pack_cfg": _CS_CHOICE_CFG_REL,
++        "row_prefix": "CS-", "arid_prefix": "CA-",
++        "first_cand": {"CS-1": "$A >= $B", "CS-2": "$A <= $B", "CS-3": "$A > $B", "CS-4": "$A < $B"},
++        "first_required": True,               # 每個比較列都要在對照表裡有項目(Kotlin 那張以 Kotlin 列號為鍵,對這張表不生效)
++        "import_free": True,                  # 「需補的 import」欄不是「(無)」的列讀表時報問題(C# 的候選不補 using)
++        "scan_ext": ".cs",
++        "strip": "csharp",
++        "strict_utf8": True,                  # C# 編譯器吃得下 Big5、UTF-16;解不了的檔不挑(不換成替代字元);guard kill 讀目標檔解不了記 drifted
++        "legacy": False,
++        "ref_last_dot": True,                 # 綁定名用最後一個 `.` 切開取方法段(容許非 ASCII;範圍 3)
++        "skip_line_re": _CS_SKIP_LINE_RE,
++        "test_extra": _cs_choice_test_name, "generated": _CS_GENERATED,
++        "decl_re": _CS_DECL_RE, "hdr_kw_re": _CS_HDR_KW_RE, "hdr_class_kws": _CS_HDR_CLASS_KWS, "fence": "csharp",
++        "decl_enclosing": True,               # 宣告樣式只認型別:外層宣告取包住那一行的最內層型別宣告,不套 120 行上限(_choice_enclosing_decls)
++        "since": _CHOICE_SINCE_CSHARP, "since_env": "LUMOS_CHOICE_SINCE_CSHARP",
++        "edit": {"coalesce_op": "??", "coalesce_assign": "??=", "not_null": "!", "safe_call": "?.", "newline_ends_stmt": False, "import_kw": None,
++                 "name_is_node": True, "str_prefix": "$@", "drop_in_strings": True},
++        "hint_exit": ("型錄在工具鏈裡、專案修不了時,先把 `LUMOS_CHOICE_SINCE_CSHARP` 設成未來的日期再推,並回報工具鏈;"
++                      "用圖形介面推送、環境變數帶不進去時,改在終端機帶著這個環境變數推這一次"),
++        # 選擇點的 C# 跑法每一次跑額外帶的環境變數(VSTestResultsDirectory 的值是每次跑專用的新暫存資料夾,開跑時才填)
++        "run_env": {"MSBUILDDISABLENODEREUSE": "1", "DOTNET_CLI_USE_MSBUILD_SERVER": "0", "UseSharedCompilation": "false",
++                    "VSTestLogger": "trx", "VSTestResultsDirectory": None},
++        "read_results": True, "compile_batch": False, "warmup": True,
++        "coverage": False,                    # 逐測試覆蓋靠 Gradle 的啟動腳本與 JaCoCo:這個平台寫 coverage: true 也不做,只提醒一行
++        "compile_err_re": _CS_COMPILE_ERR_RE, "keep_re": r"\): error ",
++    },
++}
++
++
++def _choice_lang_exts(lang):
++    """語言表某一列的副檔名(由測試平台表那個 profile 的 exts 衍生,不另寫一份)→ 排序過的 tuple。"""
++    return tuple(sorted(TEST_PROFILES[_CHOICE_LANGS[lang]["profile"]]["exts"]))
++
++
++def _choice_langs_exts(langs):
++    """幾個語言的副檔名(照語言表的順序)。"""
++    return tuple(e for lang in _CHOICE_LANGS if lang in langs for e in _choice_lang_exts(lang))
++
++
++def _choice_lang_of(rel):
++    """檔案路徑 → 語言表的鍵(依副檔名,大小寫照 git 路徑樣式 *.<副檔名> 的比法)或 None。"""
++    for lang in _CHOICE_LANGS:
++        if str(rel).endswith(_choice_lang_exts(lang)):
++            return lang
++    return None
++
++
++def _choice_today():
++    """今天(本機日期 YYYY-MM-DD):選擇點比生效日用。"""
++    return time.strftime("%Y-%m-%d")
++
++
++def _choice_env_day(name):
++    """環境變數 name 是 YYYY-MM-DD 就回它,否則(沒設、空字串、off、2026/12/01 這類)回 None——當沒設,同 _choice_since。"""
++    v = os.environ.get(name, "").strip()
++    return v if _DAY_RE.fullmatch(v) else None
++
++
++def _choice_lang_since(lang):
++    """某個語言的生效日。Kotlin 照舊(_choice_since)。其他語言:自己的環境變數有設就用它;沒設而 LUMOS_CHOICE_SINCE 有設時取它與常數兩者較晚的
++    那一天(舊變數設成未來的日期仍是全部語言的總開關);兩個都沒設用常數。"""
++    row = _CHOICE_LANGS[lang]
++    if row["since_env"] == "LUMOS_CHOICE_SINCE":
++        return _choice_since()
++    own = _choice_env_day(row["since_env"])
++    if own:
++        return own
++    base = _choice_env_day("LUMOS_CHOICE_SINCE")
++    return max(base, row["since"]) if base else row["since"]
++
++
++def _choice_lang_declared(rr, lang, pdata=None):
++    """專案有沒有宣告這個語言的測試平台。declared_by 是 platforms(Kotlin,照現況)看 load_platforms 的回傳(pdata;沒給就讀,設定錯誤往外丟);
++    config(C#)用平台載入旁的共用宣告判斷,不看退回的預設值。"""
++    row = _CHOICE_LANGS[lang]
++    if row["declared_by"] == "platforms":
++        pd = load_platforms(rr) if pdata is None else pdata
++        return any(p.get("profile_name") == row["profile"] for p in pd["platforms"].values())
++    return _platform_declares(rr, row["profile"])
++
++
++def _choice_manual_langs(rr):
++    """手動入口(列出選擇點、跑壞法、存活判讀材料、放行、人裁補條款時指定選擇點)實際看的語言,五個入口同一個集合(語言表的順序)。
++    Kotlin 無條件算(照現況);其他語言要專案宣告了它的測試平台、而且生效日不晚於今天。誠實層「選擇點實際看的副檔名」也由這個集合衍生。"""
++    return tuple(lang for lang, row in _CHOICE_LANGS.items()
++                 if row["manual_always"] or (_platform_declares(rr, row["profile"]) and _choice_lang_since(lang) <= _choice_today()))
++
++
++def _choice_seen_exts(rr):
++    """誠實層:這次選擇點實際看的副檔名(Kotlin 一律算;C# 要宣告了平台而且已生效)。"""
++    return _choice_langs_exts(_choice_manual_langs(rr))
++
++
++def _choice_catalog_path(lang):
++    """→ (那個語言的型錄路徑, 一句說明或 None)。覆寫的環境變數(語言表 catalog_env)只在測試執行器裡生效,同 _kt_catalog_path。"""
++    row = _CHOICE_LANGS[lang]
++    default = _kt_toolchain_root() / row["catalog_rel"]
++    env = os.environ.get(row["catalog_env"])
++    if env and _kt_under_test_runner():
++        return Path(env), f"{row['catalog_env']} 指定的 {env}(測試執行器裡才認)"
++    if env:
++        return default, f"環境變數 {row['catalog_env']} 只在測試執行器裡生效,這次照預設型錄 {default}"
++    return default, None
++
++
++def _choice_pack_cfg(lang):
++    """那個語言的規則包設定檔 → (路徑字串, None) 或 (None, 原因):限定在工具鏈 configs/ast-grep/ 底下(_lint_wt_cfg_inside)、檔要在。"""
++    root = _kt_toolchain_root()
++    rel = _CHOICE_LANGS[lang]["pack_cfg"]
++    cfg, why = _lint_wt_cfg_inside(str(root / rel), root)
++    if cfg is None or not Path(cfg).is_file():
++        return None, why or f"選擇點規則設定不在({root / rel})"
++    return cfg, None
++
++
++def _choice_strip(lang, text):
++    """照語言表的做法剝註解與字串(等長、字串內容清空;位置跟原文一一對應)。Kotlin 照 _kt_strip_spans;C# 照 _cs_strip_spans
++    (逐字字串、原始字串、內插字串連洞整段當字串、一般字串在行尾收尾;計劃範圍 5)。"""
++    how = _CHOICE_LANGS[lang]["strip"]
++    return _strip_c_comments(text, blank_strings=True, keep_length=True, kotlin=how == "kotlin", csharp=how == "csharp")
++
++
++def _choice_decode(lang, raw):
++    """掃描階段讀檔的解碼 → 文字或 None(解不了)。strict_utf8 的語言(C#)先去掉開頭的位元組順序記號、嚴格照 UTF-8 解;其餘照現況把解不了的
++    位元組換成替代字元。換行統一成 \\n(只認 \\r\\n)。"""
++    if not _CHOICE_LANGS[lang]["strict_utf8"]:
++        return raw.decode("utf-8", "replace").replace("\r\n", "\n")
++    try:
++        return (raw[3:] if raw.startswith(b"\xef\xbb\xbf") else raw).decode("utf-8").replace("\r\n", "\n")
++    except UnicodeDecodeError:
++        return None
++
++
++_CHOICE_BAD_ENC = "編碼不是 UTF-8,沒檢查"
++_CHOICE_NO_DIFF = "git 當成二進位檔、沒有逐行差異,沒檢查"
++_CHOICE_GEN_LABEL = "略過(自動產生的檔)"
++
++
++def _choice_generated_path(rel):
++    """自動產生的檔(只看路徑與檔名):那支檔所屬語言的判法命中 → True。只有路徑的讀者(回報上限數檔、誠實層列檔)也用這一支。"""
++    lang = _choice_lang_of(rel)
++    g = _CHOICE_LANGS[lang]["generated"] if lang else None
++    if not g:
++        return False
++    parts = str(rel).split("/")
++    return any(p in g["dirs"] for p in parts[:-1]) or parts[-1].endswith(g["tails"])
++
++
++def _choice_generated_head(lang, text):
++    """自動產生的檔(看檔頭,只在掃描階段用):先去掉最開頭的 U+FEFF,再只看第一個不是註解也不是空白的行之前,註解裡有標記字樣 → True。"""
++    g = _CHOICE_LANGS[lang]["generated"]
++    if not g:
++        return False
++    t = text.lstrip("\ufeff")
++    pos, n = 0, len(t)
++    while pos < n:   # 逐段看:空白跳過;// 到行尾、/* 到 */ 是註解(裡面有字樣就算);其他任何字都是程式,到此為止——區塊註解收尾後同一行的程式也算
++        if t[pos].isspace():
++            pos += 1
++            continue
++        if t.startswith("//", pos):
++            end = t.find("\n", pos)
++            end = n if end < 0 else end
++        elif t.startswith("/*", pos):
++            end = t.find("*/", pos + 2)
++            end = n if end < 0 else end + 2
++        else:
++            return False
++        if any(k in t[pos:end] for k in g["head_marks"]):
++            return True
++        pos = end
++    return False
++
++
++def _choice_gen_text(n):
++    """略過的自動產生檔 → 列出選擇點與推送前那一道共用的字樣。"""
++    return f"{_CHOICE_GEN_LABEL}:{n} 支有改動的檔"
++
++
++def _choice_lang_tables(lang):
++    """讀表的共用函式(六個入口都走它,同一套訊息與隔離規則):給語言 → (表或 None, 原因或 None, 缺檔?),形狀同 _choice_tables。
++    Kotlin 就是 _choice_tables()(讀法與訊息不變)。其他語言讀自己的型錄,交同一支規則包自檢程式的 choice_tables,另帶那個語言的參數
++    (_choice_table_kwargs);讀表回報任何問題就整張表不用。這裡不讀別的語言的型錄:一個語言的表壞不影響另一個。"""
++    if _CHOICE_LANGS[lang]["legacy"]:
++        return _choice_tables()
++    label = _CHOICE_LANGS[lang]["label"]
++    p = _choice_catalog_path(lang)[0]
++    if not p.is_file() or not (_kt_toolchain_root() / _KT_PACK_CHECK_REL).is_file():
++        return None, f"{label} 型錄或規則包自檢程式不在({p})", True
++    mod, why = _kt_pack_check()
++    if mod is None or not callable(getattr(mod, "choice_tables", None)):
++        return None, f"讀不到選擇點表({why or '規則包自檢程式沒有 choice_tables'})", False
++    try:
++        text = p.read_text(encoding="utf-8")
++    except (OSError, UnicodeDecodeError) as e:
++        return None, f"讀不到 {p}({e.__class__.__name__})", False
++    try:
++        tables, probs = mod.choice_tables(text, **_choice_table_kwargs(lang))
++    except Exception as e:   # 別支檔的程式,炸了(含還不認得這幾個參數)要變成一句原因
++        return None, f"讀表失敗({e.__class__.__name__}:{e})", False
++    if probs:
++        more = f";另有 {len(probs) - 5} 處" if len(probs) > 5 else ""
++        return None, "表壞:" + ";".join(f"{a} {b}" for a, b in probs[:5]) + more, False
++    return tables, None, False
++
++
++def _choice_table_kwargs(lang):
++    """交給規則包自檢程式 choice_tables 的語言參數(規則包位置、兩張表的列號前綴、「排第一」對照表、比較列是不是一定要有對照、
++    准不准寫「需補的 import」);參數名跟自檢程式的簽名對齊(choice_prefix、arid_prefix、first_cand、first_required、import_free)。"""
++    row = _CHOICE_LANGS[lang]
++    return {"rules_dir": _kt_toolchain_root() / Path(row["pack_cfg"]).parent, "choice_prefix": row["row_prefix"], "arid_prefix": row["arid_prefix"],
++            "first_cand": dict(row["first_cand"] or {}), "first_required": row["first_required"], "import_free": row["import_free"]}
++
++
++def _choice_table_bad_text(lang, why, push=False):
++    """某個語言的表壞訊息(六個入口共用):帶語言名、指到那個語言的型錄與規則包。Kotlin 的逐字照舊;其他語言另附出口句(hint_exit)。
++    push=True 是推送前擋下那一句(多「修好…再推」)。"""
++    row = _CHOICE_LANGS[lang]
++    pack = Path(row["pack_cfg"]).parent.as_posix() + "/"
++    head = f"{row['label']} 型錄的選擇點表{why}"
++    if row["legacy"]:
++        return head + (f"——修好型錄或 {pack} 的規則再推" if push else "")
++    where = f"型錄 {Path(row['catalog_rel']).as_posix()}、規則包 {pack}"
++    return head + (f"——修好{where} 的規則再推" if push else f"({where})") + ";" + row["hint_exit"]
++
++
++def _choice_tsha(tests_sha, rel):
++    """守的測試雜湊依行的語言取值:tests_sha 是 _choice_tests_sha_map 的字典時取 rel 那支檔所屬語言的值(查不到用全部守的測試那一個);
++    是字串(舊呼叫法、只有一個語言)照用。"""
++    if isinstance(tests_sha, dict):
++        return tests_sha.get(_choice_lang_of(rel), tests_sha[None])
++    return tests_sha
++
++
++def _choice_lang_tests(guard, lang):
++    """守的測試裡屬於某個語言平台的那幾支(同語言平台:測試所在平台的 profile 在語言表的那一列)。"""
++    if lang not in _CHOICE_LANGS or not guard.get("pdata"):   # 查不到語言或平台設定:不篩(照改動前,全部守的測試)
++        return list(guard["tests"])
++    plats, prof = guard["pdata"]["platforms"], _CHOICE_LANGS[lang]["profile"]
++    return [t for t in guard["tests"] if (plats.get(t["plat"]) or {}).get("profile_name") == prof]
++
++
++def _choice_tests_sha_map(guard, blobs):
++    """守的測試雜湊逐語言算 → {語言: 雜湊, None: 全部守的測試的雜湊}。某一行用它所屬語言的那個值(_choice_tsha):改了 Kotlin 的測試檔不會讓 C# 的行
++    全部變成過期;只有一個語言平台的專案,那個語言的值等於全部守的測試的值(跟改動前相同)。None 那一個給 run 那筆備查。"""
++    out = {None: _choice_tests_sha(guard["tests"], blobs)}
++    for lang in _CHOICE_LANGS:
++        out[lang] = _choice_tests_sha(_choice_lang_tests(guard, lang), blobs)
++    return out
++
++
++def _gov_choice_row_key(x):
++    """治理統計依列號排序的鍵:認得語言表各列的選擇點前綴(Kotlin 的 C- 在前、C# 的 CS- 在後),前綴後面是 1 到 9 位 ASCII 數字才照數字排
++    (int() 對超過 4300 位的字串會丟例外,代碼審 code-選擇點第二批 r2 b2);其餘排最後。"""
++    for i, row in enumerate(_CHOICE_LANGS.values()):
++        pre = row["row_prefix"]
++        n = x[len(pre):]
++        if x[:len(pre)] == pre and n.isascii() and n.isdecimal() and len(n) <= 9:
++            return (i, int(n), x)
++    return (len(_CHOICE_LANGS), 10 ** 9, x)
++
++
++# 規則包的壞例好例樣本(configs/ast-grep/<包>/samples/)★故意埋著壞寫法★,跟審計證物同理不當產品碼掃——
++# 不排除的話,改一條規則的樣本就會讓風險分級與棧別題把自己的教材當成新寫的 bug(2026-11-05,[[Systems/kotlin規則包]])。
++# 副檔名:.kt、.kts 照舊,另加語言表各列衍生出的副檔名;同目錄放別種副檔名的檔照掃(代碼審 r1 資安席)。只有這一份定義(用到它的都是函式內,執行期才讀)
++_RULEPACK_SAMPLE_RE = re.compile(r"configs/ast-grep/[^/]+/samples/.*(?:"
++                                 + "|".join(sorted({r"\.kts?"} | {re.escape(e) for lang in _CHOICE_LANGS for e in _choice_lang_exts(lang)})) + r")$")
++
+ 
+ def _choice_since():
+     """生效日:常數 _CHOICE_SINCE;環境變數 LUMOS_CHOICE_SINCE 供測試覆寫(測試總檔預設 9999-12-31);不是 YYYY-MM-DD 就用常數。"""
+     v = os.environ.get("LUMOS_CHOICE_SINCE", "").strip()
+     return v if _DAY_RE.fullmatch(v) else _CHOICE_SINCE
+ 
+ 
+ def _choice_loc_parse(loc):
+     """定位 <檔>:<行> → (檔, 行) 或 None(〈用詞〉定位:從右邊切最後一個 :,行號要是正整數;檔名可以含冒號)。"""
+     f, sep, n = str(loc or "").rpartition(":")
+     if not sep or not f.strip() or not re.fullmatch(r"[1-9][0-9]{0,8}", n):
+         return None
+     return nfc(f.strip()), int(n)
+ 
+ 
+-def _choice_catalog_sha():
+-    """型錄雜湊前 12 碼(帳上記著備查,〈實務隱患〉型錄改了);讀不到回空字串。"""
++def _choice_catalog_sha(lang="kotlin"):
++    """型錄雜湊前 12 碼(帳上記著備查,〈實務隱患〉型錄改了);讀不到回空字串。lang:讀哪個語言的型錄(壞法事件依那支檔的語言傳)。"""
+     import hashlib
+     try:
+-        return hashlib.sha256(Path(_kt_catalog_path()[0]).read_bytes()).hexdigest()[:12]
++        return hashlib.sha256(Path(_choice_catalog_path(lang)[0]).read_bytes()).hexdigest()[:12]
+     except OSError:
+         return ""
+ 
+ 
+ _CHOICE_TESTS_UNKNOWN = "?"   # 守的測試所在檔查不完或在測試路徑裡找不到:那一支記這個、雜湊尾端也帶它(代碼審 code-改動選擇點 r2 H1)
+ 
+ 
+ def _choice_tests_sha(tests, blobs=None):
+     """守的測試雜湊(〈範圍〉2 挑哪些行跑:survived 只在這個值變了才重跑)。tests 是 [{"plat", "name"}…];blobs 是 _choice_test_blobs 的清單
+     [[平台, 測試名, 所在檔物件編號]…],給了就以 (平台, 測試名) 為鍵把所在檔的物件編號一起算進去:原地補強測試(名字不變、內容變了)也會重跑
+@@ -83428,51 +84702,52 @@ def _choice_spec_calc(rr, rng, at_sha, deadline=None, cache=None):
+     if cache is not None and key in cache:
+         return cache[key]
+     meta = {}
+     plans, why = _kt_sit_spec_names_calc(rr, rng, at_sha, deadline=deadline, meta=meta)
+     got = (plans, why, meta)
+     if cache is not None:
+         cache[key] = got
+     return got
+ 
+ 
+-def _choice_guard(rr, rng, at_sha, deadline=None, cache=None):
++def _choice_guard(rr, rng, at_sha, deadline=None, cache=None, langs=("kotlin",)):
+     """碰到的進行中計劃與守的測試(〈用詞〉碰到的計劃、進行中計劃、守的測試)→ (dict, None) 或 (None, 原因)。
+     碰到的計劃:在被讀版本的樹上建記憶體圖譜、用改到的行的範圍交 _spec_gate_push_candidates(同 _kt_sit_spec_names_calc,不另寫);
+     進行中照 _plan_live。守的測試:那些計劃〈驗收條款〉裡綁到真測試(clause_bindings 判 bound)的 [test:],扣掉 [manual:] 與 [keeps];
+-    平台照 _split_test_ref_ex 取,只留 profile 是 kotlin-junit 的。
++    平台照 _split_test_ref_ex 取,只留 profile 屬於 langs 那幾個語言的(語言表;預設只有 Kotlin 的 kotlin-junit)。
+     dict:tenv、vrel、live(進行中計劃,圖譜內路徑)、tests([{"plat", "name", "ref", "clauses": [計劃#S<n>…], "plans", "keys": [(計劃, 條款號)…]}])、
+     pdata、split、default、bound(所有計劃綁的測試,_choice_bound_names)。cache 見 _choice_spec_calc。"""
+     plans, why, meta = _choice_spec_calc(rr, rng, at_sha, deadline=deadline, cache=cache)
+     if why:
+         return None, why
+     tenv, vrel = meta["env"], meta["vrel"]
+     touched_plans = _spec_gate_touched_plans(vrel, meta["touched"])
+     live = sorted(p + ".md" for p in plans if _plan_live(p + ".md", tenv.notes.get(p + ".md"), touched_plans))
+     try:
+         pdata, split, default, methods_for, hay_for, _loose = _platform_test_index(rr)
+     except (ValueError, OSError) as e:
+         return None, f"平台設定讀不了({_kill_esc(str(e))[:120]})"
++    profs = {_CHOICE_LANGS[x]["profile"] for x in langs}
+     tests = {}
+     for prel in live:
+         text = env_text(tenv, prel) or ""
+-        rows = [r for r in clause_bindings(text, split, default, methods_for, hay_for) if r.get("defined")]
++        rows = [r for r in clause_bindings(text, split, default, methods_for, hay_for, profile_of=_platform_profile_of(pdata)) if r.get("defined")]
+         keeps, _variant = _spec_gate_keeps_rows(text, rows)
+         for r in rows:
+             if r.get("state") != "bound" or r["id"] in keeps:
+                 continue
+             for ref in r.get("refs") or []:
+                 try:
+                     plat, name, _ex = _split_test_ref_ex(ref, split, default)
+                 except ValueError:
+                     continue
+-                if (pdata["platforms"].get(plat) or {}).get("profile_name") != "kotlin-junit":
++                if (pdata["platforms"].get(plat) or {}).get("profile_name") not in profs:   # 只留 langs 那幾個語言的平台(預設只有 Kotlin)
+                     continue
+                 t = tests.setdefault((plat, name), {"plat": plat, "name": name, "ref": ref, "clauses": [], "plans": [], "keys": []})
+                 t["clauses"].append(f"{prel[:-3]}#{r['id']}")
+                 t["keys"].append((prel, int(r["id"][1:])))
+                 if prel not in t["plans"]:
+                     t["plans"].append(prel)
+     return {"tenv": tenv, "vrel": vrel, "live": live, "tests": list(tests.values()), "pdata": pdata, "split": split,
+             "default": default, "bound": _choice_bound_names(tenv, split, default)}, None
+ 
+ 
+@@ -83480,21 +84755,22 @@ def _home_systems(homes, rel):
+     """改到的檔的家節點名集合(link_target 正規化:去 .md、NFC);選擇點守的測試排序與範圍提示路二共用(代碼審 條款回指範圍 r1 A1)。"""
+     return {link_target(h) for h in homes.get(_nodehome_key(rel), [])}
+ 
+ 
+ def _choice_test_order(guard, rel):
+     """這支被改檔的守的測試排序(〈用詞〉守的測試排序):先放「計劃的 lands_in 或連結指到這支檔的家」的計劃所綁的,再依計劃名、條款順序。"""
+     tenv = guard["tenv"]
+     homes, _own = _impact_home_map(tenv)
+     systems = _home_systems(homes, rel)
+     near = {p for p in guard["live"] if set(_plan_system_links(tenv.notes.get(p), text=env_text(tenv, p) or "", systems_only=False)) & systems}
+-    return sorted(guard["tests"], key=lambda t: min((0 if p in near else 1, p, n) for p, n in t["keys"]))
++    # 守某一行的測試只取同語言平台的(C# 檔的壞法不拿去跑 Kotlin 平台的測試,反之亦然)
++    return sorted(_choice_lang_tests(guard, _choice_lang_of(rel) or "kotlin"), key=lambda t: min((0 if p in near else 1, p, n) for p, n in t["keys"]))
+ 
+ 
+ def _choice_kill_judge(order, rows):
+     """一個壞法的判定(〈用詞〉殺掉判定)。order:這個壞法的測試鍵(排序後);rows:{測試鍵: cmd_guard_kill 的 on_row 列}。
+     → (verdict, 殺掉它的測試鍵或 None, 原因, 失敗摘錄, 基準不綠拿掉的測試鍵, 判成逾時的那一列或 None)。
+     基準 abort 的測試拿掉、其餘照判;全部 abort → no_result。任一支沒有弱證據、不是編不過的 killed → killed(取排序第一支);
+     否則編不過 → no_result「壞法編不過」、逾時 → _CHOICE_TIMEOUT_WHY(摘錄只用列的 fail_excerpt、不退回 detail,detail 已帶「逾時:…」字樣;
+     逾時那一列交回給呼叫端讀 timeout_s 與 platform)、弱證據(含帶弱證據的 survived)或 drifted 或 error → 那一種、
+     有測試沒有列 → 「缺結果」;每支都有列而且都是沒有弱證據的 survived → survived。"""
+     aborted = [t for t in order if (rows.get(t) or {}).get("verdict") == "abort"]
+@@ -83508,37 +84784,47 @@ def _choice_kill_judge(order, rows):
+             return "killed", t, "", "", aborted, None
+     # 帶弱證據的 survived 也算弱證據(計劃 S9「沒有強 killed 而有弱證據記 no_result」;例:修改時間沒錯開,壞法可能沒被編進去,
+     # 綠不代表沒有測試守著;代碼審 code-改動選擇點 r1 c21)
+     checks = (("壞法編不過", lambda r: r.get("compile_error")), (_CHOICE_TIMEOUT_WHY, lambda r: r["verdict"] == "timed_out_weak"),
+               ("弱證據或結果不明", lambda r: r["verdict"] in _CHOICE_JUDGE_WEAK or (r["verdict"] == "survived" and r.get("weak"))))
+     for label, hit in checks:
+         for t in live:
+             r = rows.get(t)
+             if r and hit(r):
+                 why = label if label != "弱證據或結果不明" else f"{r['verdict']}{('(' + ';'.join(r.get('weak_why') or []) + ')') if r.get('weak_why') else ''}"
++                if r.get("cs_why") and r["verdict"] == "error" and label != _CHOICE_TIMEOUT_WHY:
++                    # 選擇點的 C# 跑法沒有結果:原因就是那一句(冒號前段當統計鍵),摘錄去掉開頭重複的那一句;不露出判定字 error(第二次找錯 m4)
++                    ex = str(r.get("fail_excerpt") or "")
++                    return "no_result", None, r["cs_why"], ex[len(r["cs_why"]):].lstrip("\n") if ex.startswith(r["cs_why"]) else ex, aborted, None
+                 if label == _CHOICE_TIMEOUT_WHY:
+                     return "no_result", None, why, r.get("fail_excerpt") or "", aborted, r
+                 return "no_result", None, why, r.get("fail_excerpt") or r.get("detail") or "", aborted, None
+     if any(t not in rows or rows[t]["verdict"] != "survived" for t in live):
+         return "no_result", None, "缺結果", "", aborted, None
+     return "survived", None, "", "", aborted, None
+ 
+ 
+ def _choice_kill_reason(why, excerpt, trow):
+     """跑不出結果那筆的 reason(帳上與印出的同一句)。逾時(trow 是判成逾時的那一列):「_CHOICE_TIMEOUT_WHY:上限 N 秒:輸出摘錄:<摘錄>」——
+     冒號前段固定(統計鍵不因秒數拆開)、列沒帶 timeout_s 時不寫秒數、摘錄空的寫「(沒有輸出)」;其他原因照舊「原因:摘錄」(摘錄空就只有原因)。
++    摘錄開頭已經是「原因:」時不再重複(C# 編不過的說明本身以「壞法編不過:」開頭;第二次找錯 m4)。
+     (Projects/選擇點變異回報修補_計劃〈做法〉2)"""
+     if trow is not None:
+         secs = trow.get("timeout_s")
+         head = why + (f":上限 {secs} 秒" if type(secs) is int and secs > 0 else "")
+         return f"{head}:輸出摘錄:{' '.join((excerpt or '').split()) or '(沒有輸出)'}"
+-    return why + ((":" + " ".join(excerpt.split())) if excerpt else "")
++    if not excerpt:
++        return why
++    ex = " ".join(excerpt.split())
++    if why and ex.startswith(why + ":"):
++        ex = ex[len(why) + 1:]
++    return why + ":" + ex
+ 
+ 
+ _CHOICE_GRADLE_TIMEOUT_HINT = ("    如果是 Android 的 Compose 或 Espresso 測試:畫面不閒置時會等到 Espresso 的閒置上限才丟錯,可在測試 @Before 用 "
+                                "IdlingPolicies.setMasterPolicyTimeout 縮短,或調大 LUMOS_KILL_TIMEOUT_FLOOR")
+ 
+ 
+ def _choice_timeout_gradle(platforms, plat):
+     """逾時那一列的平台 run_cmd 拆段後至少一段是 Gradle(_gradle_task_list;`cd app && ./gradlew test` 也算)→ True。平台不在設定或沒有 run_cmd 回 False。
+     只有 choice-kill 的逾時提示用(是不是 Gradle 不進 guard-kill 的共用列;Projects/選擇點變異回報修補_計劃〈做法〉2)。"""
+     pe = platforms.get(plat) if isinstance(platforms, dict) else None
+@@ -83550,21 +84836,21 @@ def _choice_event_extra(ident, verdict, killing, clauses, plans, tests_sha, reas
+                         merge_kind=None, single_runs=None, merge_why=None):
+     """choice-kill 每個壞法那筆治理帳的欄位(〈範圍〉2 記;situation-rule --point 成功後那筆共用)。只存雜湊與短欄位。
+     judged(merged 或 single;Projects/選擇點變異加速_計劃 〈用詞〉判法;依覆蓋判存活的那筆是 cov,Projects/選擇點存活回指條款_計劃 範圍 3)只有 choice-kill 那筆帶,
+     人裁那筆不帶(讀時當 single)。run 那筆的 merged、single、cov_judged 相加等於這次判定的壞法數。
+     merge_kind({平台: pass|fail|compile|unclean|none})與 single_runs(壞法階段逐支呼叫次數,開頭量基準不算)同樣只有 choice-kill 那筆帶
+     (Projects/選擇點變異加速第二段_計劃 做法 1;讀帳缺欄當 none 與 0)。"""
+     import secrets
+     ex = {"file": ident["file"], "fp": ident["fp"], "row": ident["row"], "new_sha": ident["new_sha"], "verdict": verdict,
+           "killing_test": killing or "", "clauses": list(clauses or []), "plans": list(plans or []), "tests_sha": tests_sha,
+           "reason": (reason or "")[:_CHOICE_REASON_MAX], "via": via, "attempt": int(attempt), "run_id": run_id,
+-          "catalog": _choice_catalog_sha(), "token": secrets.token_hex(8)}
++          "catalog": _choice_catalog_sha(_choice_lang_of(ident["file"]) or "kotlin"), "token": secrets.token_hex(8)}
+     if aborted:
+         ex["aborted"] = list(aborted)
+     if judged is not None:
+         ex["judged"] = judged
+     if merge_kind is not None:
+         ex["merge_kind"] = dict(merge_kind)
+     if single_runs is not None:
+         ex["single_runs"] = int(single_runs)
+     if merge_why:   # {平台: 快篩沒跑乾淨的原因},只列沒跑乾淨的平台,沒有就不帶(第三段計劃做法 4)
+         ex["merge_why"] = {q: str(w)[:_CHOICE_REASON_MAX] for q, w in merge_why.items()}
+@@ -83625,38 +84911,43 @@ def _choice_test_blobs(rr, at_sha, tests, plats, deadline=None):
+     unknown = [[p, n, _CHOICE_TESTS_UNKNOWN] for p, n in keys]
+     if not keys:
+         return [], True
+     if _git_timeout(deadline) <= 0:
+         return unknown, False
+     tree = _choice_tree_oids(rr, at_sha, deadline=deadline)
+     exts = sorted({e for p, _n in keys for e in ((plats.get(p) or {}).get("profile") or {}).get("exts") or ()})
+     if tree is None or not exts:
+         return unknown, tree is not None
+     # 找哪一段名稱照專案既有慣例:`類別.方法`(_dotted_ident)取最後一段找,句子名照整串(同 _classify_test_refs;代碼審 code-改動選擇點 r3 a1)
+-    term = {n: (n.rsplit(".", 1)[-1] if _dotted_ident(n) else n) for _p, n in keys}
++    term = {n: _test_ref_method(n, (plats.get(p) or {}).get("profile_name")) for p, n in keys}
+     args = ["grep", "-z", "-o", "-w", "-F", "-I"]
+     for n in sorted(set(term.values())):
+         args += ["-e", n]
+     r = _lens_git_dl(rr, *args, at_sha, "--", *[f"*{e}" for e in exts], deadline=deadline)
+     if r is None or r.returncode not in (0, 1):
+         return unknown, False
+     layout, oids, pre = _nodehome_layout(tree[0]), tree[1], f"{at_sha}:"
+     found = {}
+     for ln in r.stdout.splitlines():
+         head, _z, word = ln.partition("\0")
+         if head.startswith(pre):
+             found.setdefault(word, set()).add(nfc(head[len(pre):]))
+     out = []
+     for p, n in keys:
+         ent = plats.get(p) or {}
+         pfx = _choice_plat_prefix(rr, ent)
+-        files = sorted(f for f in found.get(term[n], ()) if pfx is not None and f.startswith(pfx) and _choice_is_test(f, layout))
++        extra = next((row["test_extra"] for row in _CHOICE_LANGS.values() if row["profile"] == ent.get("profile_name")), None)
++        # 副檔名只收這個平台自己的(守的測試以前只有 Kotlin 平台,全部平台的副檔名聯集就等於自己的;分語言之後兩個平台同根、測試同名時,
++        # 不篩會把另一個語言的測試檔算進來——改了 Kotlin 測試檔,C# 行的守的測試雜湊跟著變)
++        own = tuple((ent.get("profile") or {}).get("exts") or ())
++        files = sorted(f for f in found.get(term[n], ()) if pfx is not None and f.startswith(pfx) and (not own or f.endswith(own))
++                       and _choice_is_test(f, layout, extra=extra))
+         sig = "+".join(sorted(oids.get(f) or _CHOICE_TESTS_UNKNOWN for f in files)) if files else _CHOICE_TESTS_UNKNOWN
+         out.append([p, n, _CHOICE_TESTS_UNKNOWN if _CHOICE_TESTS_UNKNOWN in sig else sig])
+     return out, True
+ 
+ 
+ def _choice_kill_pick(res, idx, waived, bound, tests_sha, only, cov_sha_of=None, cov_wrong=None):
+     """挑哪些行跑(〈範圍〉2):→ (要跑的 [行…](沒紀錄或過期的先)、帶過去的 {(檔, 指紋): 狀態}(survived 而守的測試沒變)、
+     有效處置的行數、不唯一沒放行的行)。only((檔, 行) 的集合)給了只看那幾行,而且不受「守的測試沒變不重跑」限制。
+     no_result 一律重跑:原因多半是環境(基準不綠、逾時、編譯快取),跟守的測試變沒變無關,推送閘叫人「修好後重跑」要真的會重跑
+     (代碼審 code-改動選擇點 r1 g1)。守的測試雜湊帶 _CHOICE_TESTS_UNKNOWN(所在檔查不完或找不到)→ 當成變了,survived 也重跑(只多跑不漏;r2 H1)。
+@@ -83676,21 +84967,22 @@ def _choice_kill_pick(res, idx, waived, bound, tests_sha, only, cov_sha_of=None,
+             done += 1
+             continue
+         if x["status"] == "not_unique":
+             nu.append(x)
+             continue
+         if disp == "survived" and only is None and evs[-1].get("via") == "cov":
+             cs = cov_sha_of(x) if cov_sha_of is not None else None
+             if cs is not None and evs[-1].get("cov_sha") == cs and evs[-1].get("head_sha") not in (cov_wrong or ()):
+                 carried[key] = disp
+                 continue
+-        elif disp == "survived" and only is None and evs[-1].get("tests_sha") == tests_sha and _CHOICE_TESTS_UNKNOWN not in str(tests_sha):
++        elif (disp == "survived" and only is None and evs[-1].get("tests_sha") == _choice_tsha(tests_sha, x["file"])
++              and _CHOICE_TESTS_UNKNOWN not in str(_choice_tsha(tests_sha, x["file"]))):
+             carried[key] = disp
+             continue
+         (first if disp in (None, "stale") else again).append(x)
+     return first + again, carried, done, nu
+ 
+ 
+ def _choice_kill_base(env, diff, branch, only, max_mutants, max_seconds):
+     """choice-kill 跑之前的前半檢查 → (repo 根, 範圍, HEAD, --only 的 {(檔, 行)…} 或 None) 或 rc(已印原因):參數、範圍(右端要是 HEAD)、
+     工作目錄除簿記檔外乾淨(〈範圍〉2 跑之前)。only 是 --only 收到的清單(可給多次,同 choice-layer --redo);沒給是 None,給了收成非空集合
+     (重複的去掉);寫壞的全部列出再 rc 2(Projects/選擇點存活處置提速_計劃〈做法〉2)。"""
+@@ -83740,76 +85032,92 @@ def _choice_only_problems(res, only):
+             out.append(loc + f"那支檔算不出選擇點({_kill_esc(bad[f])[:160]})")
+         elif st is None:
+             out.append(loc + "不是這次範圍裡有選擇點的改到的行(lumos choice-points 看有哪些)")
+         elif st not in ("mutant", "not_unique"):
+             out.append(loc + _CHOICE_ONLY_NOT_RUNNABLE.get(st, f"不是可跑的壞法({_kill_esc(str(st))[:40]})"))
+     return out
+ 
+ 
+ def _choice_kill_scan(rr, rng, at_sha, only, skip=None, quiet=False):
+     """型錄與語法樹掃描 → 掃描結果(_choice_compute)或 rc:型錄缺檔提醒 rc 0;表壞、ast-grep 不在(S6)、算不出來、--only 不是有選擇點的行 rc 2。
+-    quiet(平行的子程序模式):不印「算不出選擇點」那句(主程序自己掃過、印一次;Projects/選擇點變異平行_計劃 範圍 3 ⑤),對 rc 的影響照算。"""
++    quiet(平行的子程序模式):不印「算不出選擇點」那句(主程序自己掃過、印一次;Projects/選擇點變異平行_計劃 範圍 3 ⑤),對 rc 的影響照算;
++    某個語言型錄不在、表壞而另一個語言照常跑的那兩種提醒同理(主程序印過,每一份不再各印一次)。"""
+     say = _situation_rule_say
+-    tables, why, missing = _choice_tables()
+-    if missing:
+-        print(f"提醒:{why},這次不檢查選擇點(工具鏈安裝不完整?)", file=sys.stderr)
+-        return 0
+-    if why:
+-        return say(f"Kotlin 型錄的選擇點表{why}")
+     try:
+-        res = _choice_compute(rr, rng, at_sha, tables, skip=_choice_skip_here(rr, at_sha) if skip is None else skip)
++        res = _choice_compute(rr, rng, at_sha, None, skip=_choice_skip_here(rr, at_sha) if skip is None else skip, langs=_choice_manual_langs(rr))
+     except _ChoiceNoTool as e:
+         return say(f"ast-grep 不在({_kill_esc(str(e))[:160]}),選擇點算不出來;裝 ast-grep 後重跑(brew install ast-grep 或 pip install ast-grep-cli)")
+     except (_ChoiceUnverifiable, _KtSitUnverifiable, OSError, subprocess.TimeoutExpired) as e:
+         return say(f"選擇點算不出來({_kill_esc(str(e))[:160] or e.__class__.__name__})")
++    t_missing, t_bad, some = _choice_tables_state(res)
++    for _lang, why in [] if quiet and some else t_missing:
++        print(f"提醒:{why},這次不檢查選擇點(工具鏈安裝不完整?)", file=sys.stderr)
++    if not some:   # 沒有任何語言讀得到表:照原本缺檔(rc 0)或表壞(rc 2)那條路結束
++        rc = 0
++        for lang, why in t_bad:
++            rc = say(_choice_table_bad_text(lang, why))
++        return rc
++    for lang, why in [] if quiet else t_bad:   # 另一個語言照常處理;表壞的那個語言的檔這次不跑(離開碼由 _choice_kill_main 收尾時補成表壞的那個)
++        print(f"⚠ {_choice_table_bad_text(lang, why)};{_CHOICE_LANGS[lang]['label']} 的檔這次不跑", file=sys.stderr)
+     probs = _choice_only_problems(res, only)
+     if probs:
+         rc = say(f"--only 有 {len(probs)} 行跑不了(一個壞法都沒跑;改好再跑):")
+         for line in probs:
+             print(line, file=sys.stderr)
+         return rc
+     for rel, why in [] if quiet else res["unverified"]:
+         print(f"⚠ {_kill_esc(rel)} 算不出選擇點({_kill_esc(why)[:160]}),這支檔這次不跑", file=sys.stderr)
+     return res
+ 
+ 
+-def _choice_kill_guard(rr, rng, at_sha):
+-    """守的測試 → _choice_guard 的 dict 或 rc 2:範圍沒碰到進行中計劃(沒規格判不了)、沒有可守的測試、run_cmd 沒有 {method}(S10)。"""
++def _choice_kill_guard(rr, rng, at_sha, res=None):
++    """守的測試 → _choice_guard 的 dict 或 rc 2:範圍沒碰到進行中計劃(沒規格判不了)、沒有可守的測試、run_cmd 沒有 {method}(S10)。
++    res(掃描結果)給了:守的測試照它看的語言取(res["langs"]);某個語言有要跑的行卻沒有同語言的測試守時,那些行跳過並說原因
++    (從 res["lines"] 拿掉;帳上不記跑不出結果),別的語言照跑。"""
+     say = _situation_rule_say
+-    guard, why = _choice_guard(rr, rng, at_sha)
++    langs = tuple((res or {}).get("langs") or ("kotlin",))
++    guard, why = _choice_guard(rr, rng, at_sha, langs=langs)
+     if why:
+         return say(f"碰到的計劃算不出來({_kill_esc(why)[:200]})")
+     if not guard["live"]:
+         return say("這次的改動沒碰到任何進行中計劃——沒規格就判不了選擇點要哪條需求守(若計劃存在但沒連到被改檔的家,補 lands_in 或連結)")
++    todo_langs = [x for x in _CHOICE_LANGS if any(_choice_lang_of(y["file"]) == x and y["status"] in ("mutant", "not_unique")
++                                                  for y in (res or {}).get("lines") or [])]
+     if not guard["tests"]:
+-        return say("碰到的計劃沒有可守的測試條款(條款都是 [manual:]、[keeps],或綁的測試不在 kotlin-junit 平台)——這次的選擇點只能人驗")
++        profs = "、".join(_CHOICE_LANGS[x]["profile"] for x in (todo_langs or [y for y in _CHOICE_LANGS if y in langs]))
++        return say(f"碰到的計劃沒有可守的測試條款(條款都是 [manual:]、[keeps],或綁的測試不在 {profs} 平台)——這次的選擇點只能人驗")
++    for lang in [x for x in todo_langs if not _choice_lang_tests(guard, x)]:
++        n = sum(1 for y in res["lines"] if _choice_lang_of(y["file"]) == lang and y["status"] in ("mutant", "not_unique"))   # 只數要處置的行(乾節點不算)
++        print(f"⚠ 跳過 {n} 行 {_CHOICE_LANGS[lang]['label']} 的選擇點:沒有測試守,只能人驗(碰到的計劃條款都是 [manual:]、[keeps],"
++              f"或綁的測試不在 {_CHOICE_LANGS[lang]['profile']} 平台)", file=sys.stderr)
++        res["lines"] = [y for y in res["lines"] if _choice_lang_of(y["file"]) != lang]
+     plats = guard["pdata"]["platforms"]
+     for plat in sorted({t["plat"] for t in guard["tests"]}):
+         cmd = plats[plat].get("run_cmd")
+         if not isinstance(cmd, str) or "{method}" not in cmd:
+             key = f"platforms.{plat}.run_cmd" if guard["pdata"].get("multiplatform") else "test.run_cmd"
+             return say(f".lumos/config.json 的 {key} 要是含 {{method}} 的字串(只跑那一支測試);整套一起跑判不出是哪支守住這一行")
+     return guard
+ 
+ 
+ def _choice_kill_ledger(rr, res, guard, only, blobs, cov_sha_of=None):
+     """讀帳(工作目錄的治理帳與放行檔)挑這次要跑的行 → (帳索引, 守的測試雜湊, _choice_kill_pick 的四個值, 放行過的 {(檔, 行指紋)}) 或 rc 2(帳讀不了)。
+     blobs:_choice_test_blobs 的清單(守的測試雜湊含測試檔內容)。cov_sha_of 轉給 _choice_kill_pick(這次有開覆蓋才給)。
+     帳索引之後多回一個 _choice_ledger_aux 的結果(--reach-only 判哪些行要補)。"""
+     gevs, gerr = _gov_vc_gate_events(rr, _CHOICE_KILL_GATE)
+     if gerr:
+         return _situation_rule_say(f"治理帳讀不了({_kill_esc(gerr)[:200]}),判不了哪些行已處置")
+     waivers, werr = _lint_waivers_load(rr)
+     if werr:
+         return _situation_rule_say(f"{werr},判不了哪些行已放行")
+     idx, aux = _choice_ledger_index(gevs), _choice_ledger_aux(gevs)
+-    tests_sha = _choice_tests_sha(guard["tests"], blobs)
++    tests_sha = _choice_tests_sha_map(guard, blobs)   # 逐語言的值(_choice_tsha 依行取);run 那筆備查用全部守的測試那一個
+     wk = _choice_waived_keys(waivers)
+     return idx, tests_sha, _choice_kill_pick(res, idx, wk, guard["bound"], tests_sha, only, cov_sha_of=cov_sha_of, cov_wrong=_choice_cov_wrong(aux)), wk, aux
+ 
+ 
+ # ── 選擇點存活回指條款第一段(Projects/選擇點存活回指條款_計劃 範圍 2 到 4、6、7):逐測試覆蓋、依覆蓋選測試、reach 事件 ──
+ # PIT 先做覆蓋階段記下每支測試跑過的行、每個壞法只跑經過的測試(https://pitest.org/quickstart/basic_concepts);Google 差異式變異只對有覆蓋的行
+ # 產生壞法(https://arxiv.org/pdf/2102.11378)。覆蓋只答「有沒有條款經過這行」,是篩子與加速,不是存活的分類本身(那是第 1 步後半的判讀)。
+ # Android 單元測試:AGP 開 enableUnitTestCoverage 後才套 jacoco 外掛,includeNoLocationClasses 要寫在 pluginManager.withPlugin('jacoco') 裡
+ # (寫在 afterEvaluate 會靜默沒生效,Robolectric 覆蓋全 0;2026-11-26 實測),exec 檔位置由 AGP 決定(destinationFile、-D、-P 都不生效),只能每支跑完複製。
+ _CHOICE_COV_INIT_NAME = "lumos-cov.init.gradle"

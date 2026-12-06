@@ -1,0 +1,798 @@
+diff --git a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+index 642a3e44a..37016f919 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
++++ b/docs/lumos-toolchain-knowledge/Systems/bound-tests-gate.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-08-22
+-updated: 2026-12-05
++updated: 2026-12-06
+ about_code_stamp: batch-2026-08-23/2026-08-23/5461ed371d06
+ self_audit: sonnet/2026-08-30
+ responsibility: 負責推送前與 CI 跑哪些測試:合約測試閘(綁了 [test:] 的測試當場跑)、推送前掛鉤的閘順序與一次列出全部擋下原因、CI 的範圍判定與測試要的外部工具安裝;不負責各道閘自己的判定(歸各閘的家)
+ aliases:
+   - 受波及合約測試真跑閘
+   - bound tests
+   - 合約測試閘
+ tags:
+   - type/system
+   - status/done
+@@ -59,20 +59,22 @@ summary: |-
+   PITFALL:純文件推送的 CI 在 prep 同一台同時跑四份文件子集時,t_slim_gate 逾時 180 秒、t_dispatch_lens_spec_mode_core 在鏡頭預算內算不完 scripts/lumos 的牽連而把它放進略過清單,同一輪重跑照紅;同內容在分支走全套分片是綠的 [出處:2026-11-15 #208 主線 CI] [根因:一台跑四份搶資源,超過 shards 那段量出來「一台同時兩份不變慢」的上限] [修法:文件子集改成同時兩份(--shard i/2)] [防回歸:下一次純文件推上主線看 prep 那一步綠不綠]
+   PITFALL:CI 用 curl 未驗證身分下載 detekt 與 compose-rules 外掛的發布檔,GitHub 有「未驗證使用者逾時增加」事件時 504 或連線中斷,#182 合併後主線同一類下載連紅四次(curl --retry 3 預設只等約 7 秒) [出處:2026-11-08 githubstatus 事件 Increase in timeouts for some unauthenticated users] [根因:發布檔下載沒帶 token、重試時間短過下載站故障] [修法:改 gh release download 帶 github.token,包 5 次逐次拉長的重試(共等 150 秒),sha256 校驗照留] [test:t_ci_yml_release_downloads_authenticated]
+   PITFALL:CI 全套第 1、2 份同機跑合計接近 30 分鐘上限,shards 工作會被 GitHub 取消而不是紅 [出處:2026-11-13 主線 CI 兩次 cancelled(#201、#203 合併後)] [根因:分片按測試順序切,重的測試集中在前兩份(1570、1693 秒,最輕 876 秒)] [防回歸:ci.yml shards timeout-minutes 45] [修法:分片依實測耗時重新平衡]
+   REVISIT:2026-12-15 依各份實測耗時重新平衡全套分片(目前第 2 份約 28 分、第 15 份約 15 分),平衡後把 shards 的 timeout-minutes 調回 30
+   WHY:推送前掛鉤先 grep lumos 裡 spec-gate 專屬的 sg_push_remote、sg_pushed_ref 兩個 dest 字樣,認得才給 spec-gate --push-check 帶 --push-remote/--pushed-ref(同 pitfalls 那行的 pf_pushed_ref 探針);舊版 lumos 不帶,免得 argparse 拒絕讓整道規格閘沒跑。選擇點那一道擋下的原因在 push-check 印 light 分級之前併入,有選擇點沒處置就不會印 light、掛鉤不會誤降測試範圍 [出處:[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 4 接線;論文〈Practical Mutation Testing at Scale〉2.3 https://arxiv.org/pdf/2102.11378] [因:掛鉤與 scripts/lumos 分開複製,版本會錯開] [test:t_spec_gate_push_choice_range]
+   REVISIT:2026-12-15 文件子集現在挑進 t_slim_gate 這類重測試(上面 KEY 寫「不含 t_ci_wait/t_slim_gate」,2026-11-15 主線 CI 實際跑到),查子集挑法是不是放寬了、要不要收回
+   WHY:平行旋鈕的解析與同時跑的等待各抽一支共用:_parallel_knob(repo_root, block) 收區塊名(bound_tests 與 choice_kill 同一個 2–16 規則、提醒字面照區塊名組、去重鍵帶區塊名),_bound_tests_parallel(repo_root) 單參數入口照留;_bt_run_workers(工作清單, 工作者數, 做一件事, 出錯收尾) 是原本 _run_bound_tests 裡那段 daemon 工作執行緒取工作、逐條等 0.1 秒、出錯不再派新的,合約測試閘傳原本的 _settle_and_reap、choice-kill 平行傳刪 RUN 加等各份結束 [出處:[[Projects/選擇點變異平行_計劃]] 範圍 1、4] [因:計劃要求旋鈕與等待照合約測試閘那一套、不另寫第二份] [不選:choice-kill 另寫一套等待與解析] [代價:開執行緒那段也包進 try,開到一半出錯同樣先收尾再往外丟(合約測試閘多這一點保護)] [test:t_bound_tests_parallel_matches_sequential] [test:t_bound_tests_parallel_error_stops_fast] [test:t_choice_kill_parallel_config_values]
+   WHY:推送前掛鉤在跑讀工作目錄的那幾道(裁判簽名、全套測試)之前,推 refs/heads/* 的 ref 本地頂端不等於目前簽出的 HEAD 時印一句提醒(推標籤、刪除 ref 不比);只提醒不擋 [出處:Projects/代碼審收尾順序_計劃 範圍 8] [因:2026-12-03 實驗 T26 症狀 4:簽出 f 推 main,簽名與測試驗的是 f 不是被推的 main] [不選:直接擋(先量誤報,REVISIT 再判)] [test:t_prepush_warns_checkout_mismatch]
+   REVISIT:2027-01-15 看推送紀錄:簽出與被推版本不同的提醒出現幾次、幾次真的推錯版本;真推錯一次就改成擋下,零次而誤報多就撤掉這句提醒
+   WHY:推送前掛鉤放行轉印的過濾樣式抽成具名變數 _cl_ok_forward_re,由測試從掛鉤檔讀出來驗沒看提醒各種行都穿得過 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:新增告警閘「沒被檢查」那行曾被過濾吞掉,使用者推 C# 什麼都看不到] [test:t_honest_prepush_filter_passes_unchecked]
++  WHY:選擇點新增的兩句沒看提醒(對 C# 還沒生效、只看 Kotlin 與 C#)都維持「提醒:」開頭,句子裡的語言名由選擇點語言表衍生 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 7] [因:推送前掛鉤放行時靠這個開頭把提醒轉印給人看,換開頭會被過濾吞掉;語言名寫死的話,把 C# 那一列拿掉(回退)之後還會說看 C#] [test:t_cs_choice_honest_layer]
++  WHY:判綁定的測試存不存在時,C# 平台的「類別.方法」用最後一個點取方法段(容許非 ASCII 的名字);看的是平台的 profile、不是選擇點 C# 跑法的開關,所以沒寫設定檔而被預設成 csharp-xunit 的專案也適用;其他平台照各處原本的切法 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3] [因:C# 骨架指令的篩選是包含式的,只綁方法名會撞到別的類別的同名測試而成弱證據,要讓「類別.方法」綁得上;規格閘原本整串比,這種綁定會被判懸空、守的測試變空] [代價:舊版工具把這種綁定判成懸空,退版或新舊版混用前要先改回只寫方法名] [test:t_cs_choice_method_segment]
+ verified_by:
+   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
+   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
+   - "[[Verification/2026-10-15_order-web實地跑vitest合約測試]]"
+ about_code:
+   - .github/workflows/ci.yml
+   - scripts/hooks/pre-push
+   - scripts/lumos
+ ---
+ # bound-tests-gate
+diff --git a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+new file mode 100644
+index 000000000..7e5ad15ec
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+@@ -0,0 +1,88 @@
++---
++type: system
++status: doing
++created: 2026-12-05
++updated: 2026-12-06
++responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)、C# 型錄 checks-catalog.md 的內容與列號,以及選擇點語言表 C# 那一列的說明;不負責型錄自檢程式本身(在 kotlin規則包)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)
++aliases: []
++about_code:
++  - skills/csharp-idioms/checks-catalog.md
++  - skills/csharp-idioms/SKILL.md
++  - configs/ast-grep/csharp-choice/rules-arid/arid.yml
++  - configs/ast-grep/csharp-choice/rules-choice/aor.yml
++  - configs/ast-grep/csharp-choice/rules-choice/api.yml
++  - configs/ast-grep/csharp-choice/rules-choice/lcr.yml
++  - configs/ast-grep/csharp-choice/rules-choice/nul.yml
++  - configs/ast-grep/csharp-choice/rules-choice/ror.yml
++  - configs/ast-grep/csharp-choice/rules-choice/sbr.yml
++  - configs/ast-grep/csharp-choice/rules-choice/uoi.yml
++  - configs/ast-grep/csharp-choice/rules-syntax/error.yml
++  - configs/ast-grep/csharp-choice/samples/api-guards.cs
++  - configs/ast-grep/csharp-choice/samples/api.cs
++  - configs/ast-grep/csharp-choice/samples/arid.cs
++  - configs/ast-grep/csharp-choice/samples/broken.cs
++  - configs/ast-grep/csharp-choice/samples/choice.cs
++  - configs/ast-grep/csharp-choice/samples/error.cs
++  - configs/ast-grep/csharp-choice/sgconfig.yml
++tags:
++  - type/system
++  - status/doing
++  - scope/stack-knowledge
++summary: |-
++  WHY:C# 的選擇點表放在 C# 慣例 skill 的資料夾、語法樹規則另放一個規則包目錄,讀表與自檢共用 [[Systems/kotlin規則包]] 那支自檢程式(帶參數);C# 專屬的資料(比較列排第一的對照表)放語言表、當參數傳進去,不寫進那支自檢程式 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 4] [因:類別、錨點、型別前提的詞表兩個語言本來就共用,另抄一份自檢會變成兩套實作;自檢程式載入時若去讀 C# 的表,C# 表壞會連 Kotlin 的情境題一起壞] [不選:替 C# 另寫一支自檢程式;把 C# 的對照表寫進自檢程式] [test:t_cs_choice_catalog_selfcheck]
++  WHY:語言表只放選擇點這條鏈專用的東西(型錄、規則包、列號前綴、文字編輯的語法、C# 跑法要帶什麼、要不要暖身、錯誤行樣式);測試工具通用的讀法(骨架指令、跑過幾支、環境缺件)留在以 profile 為鍵的表,副檔名由 profile 表衍生、不另寫 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 1,設計審架構席要求說明落在這一篇] [因:接手的人找「某個測試工具的輸出怎麼讀」只去 profile 表、找「選擇點對某個語言怎麼做」只來語言表;同一份資料兩處各寫一份會漂] [不選:語言表另寫副檔名與輸出讀法] [test:t_cs_choice_lang_table]
++  WHY:C# 的列號前綴用 CS-(選擇點)、CA-(乾節點),跟 Kotlin 的 C-、A- 不重疊 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 2、4 與〈實務隱患〉資料遷移] [因:掃描輸出靠前綴分選擇點、乾節點與表壞;治理帳的壞法事件不加語言欄,依列號分組的統計靠前綴才不會把兩個語言併成同一列;舊版工具讀到 CS- 只是排到最後、不會出錯] [不選:兩個語言共用同一組前綴、帳上另加語言欄(要改帳的形狀)] [test:t_cs_choice_mixed_langs]
++  WHY:第一批只收 47 列選擇點加 3 列乾節點(運算子、空值、刪陳述與通用的 API 兄弟寫法);後端業務寫法另開 「CSharp型錄與業務選擇點」計劃(還沒開,開了再接回連結),型別敏感的互換留第二批 [出處:[[Projects/CSharp選擇點回指_計劃]]〈為什麼〉與〈不做〉] [因:引擎改動碰推送閘、要高風險審查,型錄是內容、量大而風險型態不同,合在一起一輪審不完;C# 這一版不做合批編譯,編不過的壞法每筆都要人處置,所以實測會編不過的幾組先不收] [代價:冪等、補償、對帳捨入這類業務選擇這一版沒有壞法可挑]
++  PITFALL:需要運算元的列只寫「節點種類加正則」時命中位置一樣、卻不回傳運算元,那一列悄悄產不出候選;寫成裸樣式則整包規則被語法樹工具拒收 [出處:[[Projects/CSharp選擇點回指_計劃]]〈實測〉1 與範圍 4] [根因:C# 的裸運算式不是合法的頂層程式,樣式要帶外框程式才剖得出來] [修法:一律用帶外框程式的樣式加選擇器寫;自檢擋命中沒帶回運算元的列] [test:t_cs_choice_catalog_selfcheck]
++  PITFALL:條件存取那一列沿用 Kotlin 的錨點時產不出任何候選,而且沒有警告 [出處:[[Projects/CSharp選擇點回指_計劃]] 設計審第三輪] [根因:C# 的規則命中的是整個條件存取運算式,沒法直接命中問號加點那兩個字元] [修法:另立「條件存取符」錨點,從接收者結尾往後找第一個問號加點、原地換掉;中間夾註解時定位不到、不產生候選,自檢會回報] [test:t_cs_choice_edits]
++  SEE:[[Projects/CSharp選擇點回指_計劃]] [[Systems/kotlin規則包]] [[Systems/規格閘]] [[Systems/guard-kill]] [[Systems/test-profile-multiplatform]]
++verified_by:
++  - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
++---
++# csharp規則包
++
++> 白話:改動選擇點([[Projects/改動選擇點都要有需求守住_計劃]])對 C# 用的兩樣東西——一張「這種寫法可以換成哪幾種壞寫法」的表(型錄),與一包用語法樹找出這些寫法在哪裡的規則(規則包)。這一篇另外說明工具裡那張「語言表」:選擇點對每個語言各自怎麼做,都查它。來源計劃:[[Projects/CSharp選擇點回指_計劃]]。
++
++## 檔案與分工
++
++- `skills/csharp-idioms/checks-catalog.md`:型錄,只有選擇點要讀的兩節〈選擇點表〉〈乾節點規則〉。壞法(候選樣板、型別前提、錨點)以它為單一來源;列號只准往後加,撤掉的列號記在表後的「已撤列號」。
++- `configs/ast-grep/csharp-choice/sgconfig.yml`(設定檔)、`configs/ast-grep/csharp-choice/rules-choice/` 底下依類別分檔的選擇點規則(`ror.yml` 比較與相等、`lcr.yml` 邏輯、`uoi.yml` 前綴否定、`aor.yml` 算術、`sbr.yml` 刪陳述、`nul.yml` 空值處理、`api.yml` API 兄弟寫法)、`configs/ast-grep/csharp-choice/rules-arid/arid.yml`(乾節點)、`configs/ast-grep/csharp-choice/rules-syntax/error.yml`(語法錯誤):規則包。規則只負責「命中哪個語法節點、帶回哪些運算元」,規則 id 等於型錄列號;換成什麼不寫在規則裡。語法錯誤規則另收語法樹會剖錯的形狀,命中範圍內的選擇點略過(少檢查的方向)。
++- `configs/ast-grep/csharp-choice/samples/`:樣本。每一列至少一筆命中與一筆不中,標記寫在行尾註解裡,自檢拿真的語法樹工具掃過核對。分六支:`choice.cs`(運算子、空值、刪陳述各列)、`api.cs`(API 兄弟寫法)、`api-guards.cs`(API 列的位置限定,逐列各放)、`arid.cs`(乾節點)、`error.cs`(語法樹會剖錯的形狀)、`broken.cs`(文法不認得的語法;故意編不過,另放一支免得剖壞別的樣本)。樣本只求剖得出語法樹,不求編得過。
++- `skills/csharp-idioms/SKILL.md`:C# 慣例 skill。跟型錄同資料夾所以歸這一篇管;它的〈選擇點〉節是給消費專案看的設定與注意事項,內容變了(開跑前檢查擋什麼、哪些情形記跑不出結果、哪些檔不挑)要跟著改。
++- 讀表與自檢的程式不在這裡:兩個語言共用 [[Systems/kotlin規則包]] 的那支自檢程式(帶參數),這一篇不另有一份。掃描、挑壞法、要不要求的判定在 [[Systems/規格閘]];跑壞法的執行核心與 C# 專屬的跑法在 [[Systems/guard-kill]]。
++
++## 自檢
++
++改型錄或規則包之後跑這一條,要「問題 0 個」(2026-12-06 實跑:選擇點表 47 列,乾節點規則 3 列,問題 0 個):
++
++```
++python3.14 configs/ast-grep/kotlin-android/check.py --choice-pack --catalog skills/csharp-idioms/checks-catalog.md --rules configs/ast-grep/csharp-choice --choice-prefix CS- --arid-prefix CA- --sample-ext .cs --first 'CS-1=$A >= $B' --first 'CS-2=$A <= $B' --first 'CS-3=$A > $B' --first 'CS-4=$A < $B'
++```
++
++`--first` 那四項是「比較列挑到時哪個候選排第一」的對照表(邊界互換),正式的值放在語言表 C# 那一列;手跑自檢時要照抄一份傳進去,兩邊不一致時以語言表為準、把這裡的命令改掉。要裝 ast-grep。
++
++## 語言表各欄位為什麼這樣分
++
++語言表(`_CHOICE_LANGS`,在選擇點程式旁;家是 [[Systems/規格閘]])以語言為鍵,Kotlin 一列、C# 一列,是選擇點這條鏈唯一的語言來源。欄位的值看程式;這裡記的是分組的理由。
++
++| 組 | 放什麼 | 為什麼放語言表 |
++|---|---|---|
++| 身分與宣告 | 對應的測試平台 profile 名、訊息裡的語言名、宣告怎麼判、手動入口是不是無條件算 | 選擇點的語言跟「哪個測試平台守它」是一對一;C# 要專案明寫才算宣告、Kotlin 照舊無條件,這個差別是語言的屬性,不是各入口各寫一次的條件 |
++| 型錄與規則包 | 型錄路徑與覆寫用的環境變數、規則包設定檔、選擇點與乾節點的列號前綴、排第一對照表、要不要每個比較列都有對照項、候選能不能補匯入 | 一次語法樹呼叫只能帶一個規則包,所以每個語言各掃一次;掃描輸出靠列號前綴歸類,前綴不屬於這個語言就算表壞 |
++| 掃描讀檔 | 暫存檔副檔名、剝註解與字串的做法、要不要嚴格照 UTF-8 解、不算改到的行首樣式、測試檔的額外判法、自動產生的檔的判法、判讀材料的宣告樣式與圍欄語言名、外層宣告的取法 | 這些是「這個語言的原始檔長什麼樣」;寫成欄位,Kotlin 那一列填現況的值就逐字不變 |
++| 生效日 | 生效日常數與它的環境變數名 | 新語言上線要能單獨開關、單獨回退,不能動到 Kotlin 的生效日 |
++| 文字編輯 | 空值合併與非空斷言的字面、換行結不結束陳述、方法名的列命中的是不是識別字本身、字串前綴字元、落在字串或註解裡的命中丟不丟 | 套壞法是文字替換,語法差異集中成參數,編輯函式兩個語言共用一支 |
++| 跑法 | 額外帶的環境變數、要不要讀結果檔、支不支援合批編譯、要不要暖身、支不支援逐測試覆蓋、編不過的錯誤行樣式、輸出截斷時要留下的行樣式 | 執行核心是一般的破壞測試指令也共用的;C# 專屬的跑法查這幾欄、而且只在選擇點的呼叫端打開時才生效(見 [[Systems/guard-kill]]) |
++
++不放語言表的:副檔名(由測試平台表那個 profile 的值衍生,不另寫一份)、骨架指令、「跑過幾支」的讀法、環境缺件的樣式——這些是測試工具通用的讀法,留在以 profile 為鍵的那幾張表([[Systems/test-profile-multiplatform]])。分工的理由見摘要的 WHY。
++
++外層宣告的取法是實作階段才加的欄位:C# 的宣告樣式只認型別宣告,而真實的類別常超過 Kotlin 段材料往上找 120 行的上限,沿用會讓判讀材料的外層宣告是空的。
++
++## 怎麼改
++
++1. 加一列:型錄加列(列號往後加)、規則包加同 id 的規則、樣本加命中與不中各至少一筆,跑自檢到 0 個問題。候選先在真的 .NET 小方案換過、建置過、跑過測試,把編不過的形狀寫進型錄說明段。
++2. 需要運算元的列(比較、邏輯、算術、空值、前綴 `!`)一律用「帶外框程式的樣式加選擇器」寫(原因見摘要的 PITFALL)。
++3. 型別敏感、實測會編不過的互換先不收:C# 這一版不做合批編譯,編不過的壞法每一筆都要人處置。
++4. 後端業務寫法的列不加在這一批,走 「CSharp型錄與業務選擇點」計劃(還沒開,開了再接回連結)。
++
++REVISIT:2027-01-31 型錄計劃開了之後把「還沒開」那幾處接回連結
+diff --git a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+index bb9548938..b027a7bc8 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
++++ b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-07-10
+-updated: 2026-12-05
++updated: 2026-12-06
+ self_audit: gpt-5.6-sol/2026-10-07
+ about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
+ responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯與感染觀測四處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
+ tags:
+   - type/system
+   - status/done
+   - risk/守衛面
+   - scope/guards-gates
+ summary: |-
+   WHY:[2026-10-02 Projects/代碼審修正關卡第0步_計劃]建、收隔離工作樹那段抽成共用的 `_isolated_worktree`(with 區塊,寫法照 _vault_write_lock;修正關卡也用);guard kill 照舊在平台根下 `git -C` 建樹、測試在樹裡的平台根跑(2026-11-13 起;原本在樹的最上層)、建樹失敗記 error 繼續下一個平台、--keep-worktree 的「現場保留」由 guard kill 自己印(--json 時印到標準錯誤),行為不變 [test:t_isolated_worktree_shared]
+@@ -79,26 +79,37 @@ summary: |-
+   WHY:_kill_target 擋 .git 的那一道一般的 guard kill(合約配方、人裁臨時配方)也吃:配方的 file 落在工作樹的 .git 底下(含 .GIT 變體)記 error「file 落在工作樹的 .git 底下」、不寫檔;還原後讀回修改時間抽成 _kill_mtime_settle,_kill_revert 的後半與合批編譯直接寫回原文那條路共用 [出處:代碼審 code-選擇點存活回指第三段 r1 通才圖譜鏡頭、架構對齊 #1] [因:寫進版控資料會讓隔離工作樹壞掉;兩份讀回寫法會分岔] [test:t_kill_target_git_shared] [test:t_kill_mtime_settle_shared]
+   WHY:choice-kill --only 改成可給多次(同 choice-layer --redo 的 append 加 _choice_loc_parse),收成 (檔, 行) 集合;每行不受守的測試沒變不重跑限制、先全驗(壞的全部列出再 rc 2、一個壞法都不跑)、已放行的行只印那一行、壞法數超過 --max-mutants 照截但 stderr 印截掉幾個(截在 _choice_kill_add_todo;截掉幾個的提示由 _choice_kill_trunc_warn 印,平行主程序也直接呼叫它) [出處:[[Projects/選擇點存活處置提速_計劃]] 做法 2;實驗專案批 4b 補 66 筆測試人手驗紅約 70 分鐘] [因:補測試的代理補完一批就一次驗、殺掉直接記帳,不必人手套壞法也不必最後整批重跑] [不選:逗號串成一個參數(跟 --redo 兩種寫法);驗到壞行就停(漏報後面的壞行要來回多次)] [test:t_choice_kill_only_multi]
+   WHY:合併基準有失敗時移出紅的測試、剩下的再跑合併基準:_kill_merge_base 在結果是「有失敗」、紅案例全都對得到合併道(_choice_merge_classify 的 stray 出參為空;failed 與 stray 兩份出參由 _choice_merge_fail_lists 填)、移掉後還剩 2 支以上時移出並重跑(最多 _CHOICE_MERGE_ISOLATE_ROUNDS 次;上限取第一次的上限與剩下總時限的小者;帶不帶事件腳本照第一次最後用的;每次之前 hk.between),通過就回傳移出後的合併道與通過那次的指令與耗時、記 mg.isolated、印一行到標準錯誤;不帶腳本的 init_off 改在出口統一判;快篩通過時 _kill_merge_emit 把「單支綠卻不在合併道」的配方回傳、_kill_merge_iter 接著交逐支流程補跑,有補跑列的壞法不進 mg.survived(judged single) [出處:[[Projects/選擇點變異加速第五段_計劃]];2026-11-28 使用者裁;實驗專案批 4b 83 個壞法整組退回逐支] [因:一起跑才紅的多半是順序相依的受害者,只拖慢它們自己,不該讓整組失去合併] [不選:整組逐支(原做法);找干擾源(要跑多種順序,比逐支慢);讀 mg.isolated 名單判誰要補跑(只留前 20 支,名單長時會漏補跑、把沒跑的記成存活)] [test:t_choice_kill_merge_isolate_failing] [test:t_choice_kill_merge_isolate_solo]
+   WHY:逐測試覆蓋續跑快取資料夾改用程式內容指紋命名(_choice_cov_key:ls-tree 的模式、編號、路徑(列樹與解析走跟 _e2e_fingerprint 共用的 _ls_tree_items,時限 120 秒),扣掉 _choice_cov_key_excluded 的 docs/、governance/ 與 repo 根 .lumos/ 非 config.json 的檔,格式與雜湊走 _tree_items_hash,同 _e2e_fingerprint),清舊資料夾搬進 _choice_cov_dir(只在開覆蓋時);快取檔超過 _CHOICE_COV_TTL_SECS(24 小時)不沿用(_choice_cov_fresh);全部命中時分析上限加一次完整編譯(_choice_cov_analyze_cap);run 那筆多 cov_cached [出處:[[Projects/選擇點覆蓋快取看內容_計劃]];實測 2026-11-29 實驗專案批 4b cov_secs 2259、只提交卷證就整份重量] [因:資料夾綁提交編號,只改卷證或筆記也讓 752 個快取檔作廢重量 38 分鐘;命中會連乾淨樹上是綠的基準一起沿用,所以要期限] [不選:沿用 _choice_tree_oids(不給模式、不給符號連結與子模組編號,一個符號連結就讓指紋算不出);直接重用簿記清單當排除(意思是不讓代碼審留痕失效,跟覆蓋不變不等價)] [test:t_choice_cov_dir_content_key]
+   WHY:choice-kill 合併快篩的時限門改用「(缺基準的支數 × 單價 + 已有基準那幾支的實測耗時總和)× 1.5」估(_kill_merge_need,時限門與量基準收手的提示共用;提示的支數是缺的支數、缺 0 支只說合併基準約需幾秒),原本照全部支數 × 單價估;choice-kill 經 cmd_guard_kill 跑時不印配方層的「有配方 SURVIVED」「全部弱證據」兩句橫幅、回傳碼照舊 [出處:[[Projects/實驗回饋小修第一批_計劃]]] [因:分帳本實驗覆蓋快取 376 支全命中仍照 5640 秒估、退回逐支跑(實際合併基準 58 秒);choice-kill 判的是整個壞法有沒有被任一支測試殺掉,配方層橫幅在那邊是誤導(存活 0 卻印 SURVIVED)] [不選:全部已有基準時 need 降成 0 或固定 1 支(設計審 r1:合併基準成本隨支數成長,剩餘時限會被注定逾時的合併基準吃光)] [test:t_choice_kill_merge_need_counts_uncached] [test:t_choice_kill_merge_need_message_missing] [test:t_choice_kill_no_recipe_survived_banner]
+   WHY:感染觀測在 choice-kill 判完全部壞法之後另開一棵隔離樹,帶 _InfectPrep 再叫一次 cmd_guard_kill(prep_only、source 是 choice-kill 不寫殺傷力帳、標準輸出收起來),只對存活的運算子類壞法(ROR、AOR、LCR、UOI、NUL;錨點是運算子,UOI 另收運算元起始)觀測守的測試有沒有求值到、原版與壞版有沒有算出不同的值,照原版的值往下走、不判殺掉不改擋不擋;每個判成存活的行記一筆 infect 事件(infected、same、unreached、unobserved 附原因),run 記 infect 與 infect_secs,--no-infect 或 LUMOS_SKIP_CHOICE_INFECT=1 只關那一次 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 2] [因:第 3 層「測試沒驗到」分不出缺分得開的輸入還是斷言太鬆,感染與傳播分開看判得出來,AI 讀碼判沒有準確度證據] [不選:配方迴圈中間觀測(存活還沒判完,設計審 r1);AI 讀測試原始碼判;Reneri 式完整傳播分析(要記執行軌跡)] [test:t_choice_infect_guard_call]
+   WHY:合批編譯檢查的寫檔、編譯、還原、依錯誤行列嫌疑抽成共用的 _KillCompileCore,壞法(_KillCompile:編不過換同一行下一個候選、受編譯預算管)與觀測式(_InfectCompile:兩階段後單獨也紅的拿掉、記 unobserved,上限取觀測時窗餘額、不計入編譯預算)各給處置;apply_compile 的 keep=True 編綠就留在樹上,跑完全部合併呼叫才由 release() 一起還原;_kill_merge_ready 裡跟合併快篩無關的前置檢查(測試名、讀結果檔的模組、結果資料夾、指令長度)抽成 _kill_merge_pre,觀測照用 [出處:[[Projects/選擇點存活分得開的輸入_計劃]]〈用詞〉寫檔、編譯與還原、可觀測的存活 ⑦] [因:不另寫一套寫檔與還原,兩邊同一個路徑圍欄與修改時間錯開] [test:t_choice_infect_compile_drop]
+   WHY:觀測時窗不為觀測預留總時限:取 min(--max-seconds 剩下的秒數, 600),不到 60 秒不觀測、每次編譯與合併呼叫前餘額不到 60 秒也不開跑,被時窗上限砍掉的呼叫記時間不夠(不記編不過或跑不乾淨);依觀測測試集合分批、一批一次合併呼叫、最多 6 次,讀觀測檔只算這一批的編號(一個存活的結果只來自它自己的守衛測試) [出處:[[Projects/選擇點存活分得開的輸入_計劃]]〈用詞〉觀測時窗、歸因] [因:預留會讓判殺掉少跑壞法;時間與環境類的 unobserved 不算進 RETIRE-IF] [不選:為觀測預留時間] [test:t_choice_infect_window]
+   WHY:感染觀測幾支函式照複雜度上限拆成有名字的小步驟、行為不變:_InfectPrep 的 _apply 拆出 _compile_why(一次編譯的結果對應原因)與 _solo(依錯誤行列嫌疑、逐個單獨確認),_batches 拆出 _batch_gate(unsure、呼叫次數、時窗三道)與 _present(重讀觀測字樣),_call 拆出 _call_gate(開跑前的上限、清結果資料夾、截空觀測檔);_ChoiceKillRun._infect_run 拆出 _infect_eligible、_infect_req、_infect_guard;choice-kill 收尾的觀測呼叫點拆成 _choice_kill_infect;gov 計數拆出 _gov_choice_count_killed [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 實作後 lint-new 的 C901] [因:新增告警閘不放行新的複雜度超標,用拆函式而不是放行] [test:t_choice_infect_compile_drop]
+   PITFALL:套觀測式那一次因時窗餘額不到 60 秒沒跑時,存活原本被記成「平台組沒進準備」 [出處:代碼審 code-選擇點存活分得開的輸入 r1 資源 R1、通才 G2] [根因:apply_compile 沒跑回 (None, {}, …),_apply 先看空的 ranges 就回傳、沒回報,落到 _infect_run 結尾的補記] [修法:每次 apply_compile 回來先判 None、還沒定案的記時間不夠] [test:t_choice_infect_apply_out_of_time]
+-  PITFALL:感染觀測與合批編譯讀寫目標檔時若保留原換行(newline=""),CRLF 檔上以 \n 相接的多行身分 old 會對不上、被記成跟其他觀測重疊;單獨 \r(舊 Mac 換行)的檔照文字模式讀會被轉成 \n、而身分 old 仍帶 \r,屬已知不支援、記套不上 [出處:代碼審 code-選擇點存活分得開的輸入 r1 邊界 B1(誤判)、r2 正確性 C1 與邊界 B1、B2、r3 測試合約 T1 T5] [根因:_kt_sit_read_many 只把 \r\n 正規化成 \n 再算身分,目標檔要用同樣的文字模式讀才對得上] [修法:_KillCompileCore 讀寫、還原與 _choice_file_text 照 _kill_merge_apply 用文字模式] [test:t_choice_infect_crlf_apply]
++  PITFALL:感染觀測與合批編譯讀寫目標檔時若保留原換行(newline=""),CRLF 檔上以 \n 相接的多行身分 old 會對不上、被記成跟其他觀測重疊;單獨 \r(舊 Mac 換行)的檔照文字模式讀會被轉成 \n、而身分 old 仍帶 \r,屬已知不支援、記套不上 [出處:代碼審 code-選擇點存活分得開的輸入 r1 邊界 B1(誤判)、r2 正確性 C1 與邊界 B1、B2、r3 測試合約 T1 T5] [根因:_kt_sit_read_many 只把 \r\n 正規化成 \n 再算身分,目標檔要用同樣的文字模式讀才對得上] [修法:_KillCompileCore 讀寫、還原與 _choice_file_text 照 _kill_merge_apply 用文字模式] [防回歸:無 已作廢;換行改由本篇「套壞法寫回檔案時保留原檔的換行」那條 WHY 管,t_choice_infect_crlf_apply 移到那條] [status:superseded] [被取代:[[Projects/CSharp選擇點回指_計劃]]]
+   WHY:_situation_rule_signals 多一個選用參數 debounce(秒,預設 0 行為不變):給了時跟上一個記下的訊號同號、在 debounce 秒內(monotonic)到的不記進 st.got、不叫回呼;choice-kill 平行的主程序給 2.0 [出處:[[Projects/選擇點變異平行_計劃]] 範圍 5;GNU coreutils timeout.c] [因:timeout 到期先送被監看的程序再送整個群組,主程序幾毫秒內收到兩個同號 SIGTERM,不該當成使用者再按一次而強制離開] [不選:主程序一律忽略第二個訊號(使用者真的再按一次時要能強制離開)] [代價:2 秒內真的連按兩次同一個訊號只算一次] [test:t_choice_kill_parallel_interrupt]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]壞法那一次逾時的結果列多帶 timeout_s(逾時上限 max(基準秒數×5, LUMOS_KILL_TIMEOUT_FLOOR) 無條件進位的整數秒,下限帶小數如 4.2 也進位成 5)、detail 以「逾時:壞版測試跑超過時限 N 秒」開頭;這一欄進三處白名單(on_row 交的列、result_out 的列、殺傷力帳本那筆,共用 _kill_timeout_field,沒逾時不帶);是不是 Gradle 不進這層的列(只有 choice-kill 的提示用得到,由它自己判)。還沒標成合約行的不變式:逾時仍是弱證據——verdict 照舊 timed_out_weak、choice-kill 記 no_result 不算殺掉、rc 2,訊息與 reason 字樣怎麼改都不動 verdict 與 rc [出處:2026-12-03 新 Android 小專案實驗 T14;設計審 design-選擇點變異回報修補 r1 架構對齊席] [因:原本只記 timed_out_weak,看不出是逾時、上限幾秒] [不選:把 gradle 欄放進共用層(只有一個讀者);逾時算殺掉(PIT、Stryker 算偵測到,但整條命令逾時可能是環境,選擇點變異加速第四段計劃也否決過)] [test:t_guard_kill_timeout_detail_secs]
+   PITFALL:程式裡把選項名寫成帶引號的 diff 字樣(例如選項表的鍵)會被「取差異內容要帶防護旗標」的掃描測試當成 git 差異呼叫 [出處:2026-12-05 PR 260 CI 第 15–16 份紅;同型 2026-12-04 PR 253] [根因:掃描只看該行與後 3 行有沒有帶引號的 diff 字樣] [修法:選項鍵改名 diff_range] [防回歸:無 已作廢] [status:superseded] [被取代:[[Issues/防護掃描把字典鍵diff當成git取差異呼叫]]]
+   WHY:共用的隔離工作樹在建樹途中被打斷時多補一次強制移除與 prune(新增告警閘的整專案命令也用這個工作樹,靠原本就有的目錄前綴與清掃對象參數分開自己的殘骸) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:git 建樹到一半被砍會留下登記但不完整的工作樹,下一次同名建樹會失敗] [test:t_cs_gate_project_interrupt_cleanup]
+   WHY:scripts/lumos 每一處 git diff 都帶 --no-ext-diff(完整一個參數、直接寫在同一份清單或呼叫的位置參數、排在 diff 之後、在 -- 與 --end-of-options 之前、後面沒有 --ext-diff),只取檔名/統計的也不例外;掃描測試用語法樹找 diff,只排除字典鍵、下標、get/pop/setdefault 參數、比較式(含 in 右邊的清單),範圍取最內層那份清單或那次呼叫的位置參數 [出處:[[Issues/防護掃描把字典鍵diff當成git取差異呼叫]] 2026-12-05 三輪審查] [因:只取檔名的豁免靠列舉會輸出完整差異的旗標,實測 --stat -p、--unified=3、--binary、-pw 都會跑外部驅動器,連兩輪被繞;旗標對只取檔名的呼叫沒有副作用] [不選:補完整的危險旗標清單(同類第二次被打穿)] [代價:39 處呼叫多一個參數] [test:t_lumos_content_diffs_all_disable_external_drivers]
++  WHY:C# 專屬的跑法(關常駐編譯與打開結果檔的五個環境變數、暖身、壞法逾時改算、期限、讀結果檔歸因、開跑前檢查)只在「選擇點的兩個呼叫端明確打開」而且「專案宣告了 C# 平台」時生效,由 choice_run 參數傳進執行核心;一般的破壞測試指令、合約測試閘與 Kotlin 平台除了寫檔保留換行(下一條)之外不變 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3 與設計審第三輪] [因:這幾段程式是一般破壞測試指令也共用的,而且沒宣告測試平台的專案預設就被當成 C# 平台,寫成「對 C# 平台」會改到不相干的專案] [不選:依平台名一律套用] [test:t_cs_choice_run_env]
++  WHY:選擇點的 C# 跑法判「哪支測試紅了」讀測試平台自己產生的結構化結果檔(trx),用環境變數打開、不改寫使用者的指令;判的順序是逾時、編不過、沒有結果、歸因;只綁方法名而基準那次同名方法跑到兩個以上類別時算弱證據 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3 與設計審第三輪] [因:讀主控台文字連三輪被語系、安靜輸出、自訂顯示名稱、巢狀類別各打穿一次] [不選:掃主控台結果行、強制英文輸出] [test:t_cs_choice_attribution]
++  PITFALL:結果檔裡全是被跳過的測試(例如連線字串沒設定時的 SkippableFact)會被當成「有結果、沒有紅」而判存活 [出處:2026-12-06 實作階段對真實專案的盤點,190 支測試有 163 支是可跳過的] [根因:被跳過的結果也是一筆結果列,而且結果檔的計數欄把它寫成 0,不能信] [修法:被跳過的不算有結果,筆數自己數結果列;全部被跳過記跑不出結果並在原因列出筆數] [test:t_cs_choice_trx_corpus]
++  WHY:套壞法寫回檔案時保留原檔的換行(整檔 CRLF 的檔寫回仍是 CRLF),這是共用寫檔的改動,對一般的破壞測試指令也生效 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 5] [因:Windows 上寫的 C# 檔多半是 CRLF,寫回變 LF 會讓整支檔在差異裡每行都變、也讓編譯警告與行號對照失準] [不選:只在 C# 路徑保留、加開關讓一般破壞測試指令照舊寫 LF(換行保留跟語言無關,哪個語言的 CRLF 檔寫回變 LF 都一樣是錯)] [test:t_cs_choice_newlines,t_cs_choice_r1fix_crlf_shared_write,t_choice_infect_crlf_apply]
++  PITFALL:選擇點的 C# 跑法一個配方要跑暖身、基準、壞法三次 dotnet,停止檢查原本只在配方之間,按一次中斷後要等三次各自的上限才停 [出處:代碼審 code-CSharp選擇點回指 r1 資源席] [根因:暖身與基準在 _ChoiceCsRun.baseline 裡連著跑、基準之後直接套壞法,中間沒有問 should_stop] [修法:_choice_cs_stop_check 在暖身與基準之間、基準之後套壞法之前各問一次,回真就丟 _KillHalt 走既有停在配方之間的路;第二個訊號照舊由 choice-kill 的處理器強制結束] [test:t_cs_choice_r1fix_stop_between_runs]
++  PITFALL:不是 UTF-8 的 C# 原始檔(Big5、UTF-16)在套壞法時讀檔會丟例外讓整批中斷 [出處:[[Projects/CSharp選擇點回指_計劃]] 條款 S16 與 2026-12-06 實作回歸] [根因:C# 編譯器吃得下這些編碼,掃描之後才被換掉編碼的檔會走到讀檔] [修法:只對 C# 檔接住、記成對不上並說明編碼不是 UTF-8;其他語言的檔照舊往外丟,既有行為不變] [test:t_cs_choice_scan_scope]
++  PITFALL:開跑前檢查用列舉符號當選項名的邊界時,選項後面緊接右括號、分號、直線、&& 就放行(例 (dotnet test --no-build)、--blame-crash; true) [出處:2026-12-06 實作後第二次獨立找錯] [根因:邊界只列了空白、引號、等號、冒號] [修法:前後一個字不是英文字母、數字、底線、連字號就算邊界,前面是 ~ 例外;掛住傾印的值只要有一個不是 none 就擋] [test:t_cs_choice_fix2_cmd_boundaries]
++  PITFALL:綁定的測試被跳過、同一次有別支測試通過時,選擇點的 C# 跑法判成存活,實際是那支測試根本沒執行 [出處:2026-12-06 實作後第二次獨立找錯,真 .NET 9 專案重現] [根因:只在整次全部被跳過時才算沒有結果] [修法:看綁定的那一支有沒有一筆非跳過的結果;沒有時,離開碼不是 0 且有別支失敗照舊是弱證據,其餘記跑不出結果] [test:t_cs_choice_fix2_bound_skipped]
++  PITFALL:綁定名對到兩個以上類別的同名測試時,一個被跳過、另一個通過,選擇點的 C# 跑法判成存活 [出處:2026-12-06 另一個會談的最小 .NET 專案重現] [根因:看綁定那支有沒有被執行時,只要對到的任一筆跑過就算,同名的另一個類別替被跳過的那支頂了] [修法:對到兩個以上類別時要全部執行過才算;有一筆被跳過記跑不出結果並建議改綁 類別.方法] [test:t_cs_choice_fix3_same_name_skipped]
++  WHY:人裁(situation-rule)殺傷力沒過時,判定字樣經對照表不露內部字(error 寫跑不出結果、abort 寫基準不綠),下一步建議依判定分開講,原因句取逐列結果的 cs_why(殺傷力的 result_out 為此多帶 cs_why 與 compile_error) [出處:[[Projects/CSharp選擇點回指_計劃]] 實作階段補充 (j)] [因:原本一律講補強測試或帶 {method},跟被跳過、同名、編不過、等價對不上,照做會補錯地方] [test:t_cs_choice_fix4_wording]
++  PITFALL:外部語法樹工具對一支檔的輸出隨行數平方成長(長鏈式運算式、沒收尾的原始字串),兩萬行可吃到約 8GB [出處:2026-12-06 獨立找錯順帶挖到,主線就有] [根因:它把整支檔的全部命中先組在記憶體才寫出,每個命中帶一份節點原文] [修法:等它時監看子程序記憶體,超過約 1GB 收掉、那支檔照沒檢查到回報] [test:t_choice_scan_mem_cap]
+ related:
+   - "[[Projects/guard殺傷力驗證_計劃]]"
+   - "[[Systems/check-t-sentinel]]"
+   - "[[Systems/test-profile-multiplatform]]"
+   - "[[Verification/2026-07-10_guard殺傷力驗證]]"
+   - "[[Projects/併發與效能表態要合約背書_計劃]]"
+   - "[[Projects/殺傷力配方失配提醒_計劃]]"
+ aliases:
+   - 殺傷力驗證
+ decisions:
+@@ -119,20 +130,21 @@ decisions:
+     decided: 2026-10-07
+     valid: true
+ verified_by:
+   - "[[Verification/2026-08-22_guard-kill首次真跑]]"
+   - "[[Verification/2026-09-22_預告合約首個真專案]]"
+   - "[[Verification/2026-10-07_合併前最新主線整合]]"
+   - "[[Verification/2026-11-15_改動選擇點真實Android端到端驗收]]"
+   - "[[Verification/2026-11-26_選擇點變異加速第四段實驗專案實測]]"
+   - "[[Verification/選擇點感染觀測式Kotlin實跑_2026-12-03]]"
+   - "[[Verification/2026-12-03_選擇點平行前置量測]]"
++  - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
+ about_code:
+   - scripts/lumos
+ ---
+ # guard-kill（殺傷力驗證）
+ 
+ ## 概述
+ 
+ 合約鏈最後一哩：`★INVARIANT★→[test:]` 只證「保鑣存在」，`guard kill` 真的打一拳——隔離 worktree 裡故意弄壞被守護的行為，綁定測試必須翻紅；全綠＝稻草人證據（rc 1）。設計三輪 panel 收斂見 [[Projects/guard殺傷力驗證_計劃]]，golden 凍結 `governance/golden/guard-kill/`。
+ 
+ ## CLI
+diff --git a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+index 16ed9567b..81d453aa1 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+@@ -1,16 +1,16 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-11-05
+-updated: 2026-12-05
+-responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
++updated: 2026-12-06
++responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;自我檢查程式 check.py 的選擇點讀表與樣本自檢現在 Kotlin 與 C# 兩個語言共用(C# 由語言參數傳入,C# 的規則與型錄歸 [[Systems/csharp規則包]]);不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
+ aliases: []
+ about_code:
+   - configs/ast-grep/kotlin-android/check.py
+   - configs/ast-grep/kotlin-android/sgconfig.yml
+   - configs/ast-grep/kotlin-android/sgconfig-hints.yml
+   - skills/kotlin-idioms/checks-catalog.md
+   - configs/ast-grep/kotlin-android/sgconfig-review.yml
+   - skills/kotlin-idioms/test-templates.md
+   - configs/ast-grep/kotlin-android/sgconfig-unwired.yml
+   - configs/ast-grep/kotlin-android/utils/debug-only.yml
+@@ -104,20 +104,21 @@ summary: |-
+   PITFALL:第二批規則正面寫 inside(父節點是 navigation_expression、帶尾隨 lambda 的 call_suffix)時,ast-grep 把外層整條鏈或整個尾隨 lambda 當次要標記塞進每個命中,巢狀 remember 與長 ?. 鏈的輸出平方成長、撞 64MB 上限整支檔記驗不了 [出處:代碼審 code-選擇點第二批 r1 r1 r2;ast-grep 0.51.2 實測] [根因:關聯規則命中的節點被記成次要標記] [修法:改寫成 not inside not X 的雙重否定,命中集合不變] [同族:C-18 正面寫 inside statements;第三批的作用域 C-38、C-39(has 加 precedes 配對)、C-50 LAZY 的 await/join 排除、C-48、C-49 replay 的外層呼叫限定、C-51、C-52 DROP_* 的型別名限定、C-53 NonCancellable 的 withContext 唯一引數限定;第五批 16 條全部(都用到 has),其中 C-60、C-61 往上 stopBy: end 找 popUpTo、C-70、C-71 往上找最近一層 doWork 函式;形狀判準見下一條 WHY] [repro:巢狀 300 層 remember(k) 正寫 444MB、雙重否定 0.44MB;作用域規則巢狀 100 層正寫 46MB、雙重否定 77KB;C-48 巢狀 200 層正寫 73MB、雙重否定 194KB;C-53 巢狀 200 層正寫 90MB、雙重否定 197KB] [test:t_choice_scope_rule_output]
+   WHY:第三批的關聯規則照一條判準選雙重否定的形狀:規則用到往下找(has/precedes)或 inside 往上超過兩層的(C-38、C-39、C-48~C-53;第五批 C-56~C-71 全部),整條關聯規則外包一層 not: {not: …};只往上兩層、不往下找的(C-40~C-47)照第一版 C-19~C-31 一字不差正面寫 inside,不包雙重否定。C-18 與第二批 C-34~C-37 是既有的「把 not 放進關聯規則裡」(not: {inside: {not: X}})寫法,其中 C-36、C-37 也往下 has、往上超過兩層,是這條判準之前就有的既有例外,不追改 [出處:代碼審 code-選擇點第三批 r1 a2、r2 a2] [因:往下找或多層鏈逐層把 not 塞進去要每層各自證等價、容易寫錯,整條外包只多一層否定、命中集合不變;只往上兩層的跟第一版同形,不另立第二種寫法] [代價:正面寫的方法名列遇到巢狀帶尾隨 lambda 時輸出平方成長(巢狀 200 層 C-40 約 23.8MB、第一版 C-19 同形輸入 23.5MB,包雙重否定約 0.14MB);兩個真實專案最大檔只多約 3KB 與 2KB] [不選:方法名各列也包雙重否定(跟第一版兩種寫法並存、寫明的條件對不上實況,代碼審 r2 a2);第三批改成第一種形狀(多層鏈改不等價)] [test:t_choice_rule_shape_batch3]
+   WHY:選擇點表第三批收「業務情境寫法」(兩種寫法都合法、編得過、單元測試分得出,哪一個對看業務需求,每列「為什麼行為不同」欄寫要詰問的業務問題),並翻案把 coroutineScope/supervisorScope 從「不收」清單拿出來改收 [出處:[[Projects/選擇點表第三批業務情境寫法_計劃]];使用者 2026-11-21 選「前五名加中段四條」] [因:2026-11-21 調研用 runTest 實測 async 形狀兩種寫法結果不同、沒有掛住;等價只發生在大括號裡少於兩個子協程時,由規則排除] [不選:永遠只有一邊對的寫法(歸靜態告警);collectLatest 照舊不收] [test:t_choice_samples_batch3]
+   PITFALL:選擇點樣本測試只照列號與檔名篩 choice_sample_problems 的問題時,規則寫壞到 ast-grep 整批跑不起來,回報的列號是 <choice-samples>、被篩掉,測試靜默變綠 [出處:2026-11-22 第三批實作自我改壞(C-53 的 finally 排除改成未知節點種類,t_choice_samples_batch3 照綠)] [根因:篩選條件沒收 <choice-samples> 那一筆] [修法:篩選另收列號是 <choice-samples> 的問題] [同族:t_choice_samples_batch2 的 _cb2_s6_filter 同樣沒收,回頭條件見下一行] [test:t_choice_samples_batch3]
+   REVISIT:2026-12-22 補 t_choice_samples_batch2 在 ast-grep 整批跑不起來時會靜默綠的洞(改成列號不是 C- 開頭的那筆也算紅,同 t_choice_samples_batch3 的做法)
+   WHY:選擇點的等級表 CHOICE_TIERS 寫死在 check.py、緊鄰 CHOICE_CATEGORIES,choice_tables 交出的表多一個 tiers 鍵,自檢(鍵兩邊一一對上、值只准 int 1 到 3,布林值與字串都算錯)跟「列的類別不在詞表內」同一個慣例、有問題整張表判壞 [出處:[[Projects/選擇點挑法易混淆寫法優先_計劃]] 設計審 r1、r2 邊界席] [因:類別與等級要互擋,值壞了那一類會靜默掉到別級;型錄加等級欄等於第二個等級來源] [不選:型錄表格加等級欄] [test:t_choice_tables_tier_mismatch_reported]
+   WHY:選擇點表第五批(Android 業務寫法,C-56~C-71)收 Android 框架的業務選擇——rememberSaveable 換 remember、Room OnConflictStrategy、popUpTo/popBackStack 的 inclusive、launchSingleTop、WorkManager 同名工作政策(一次性與週期各三列)、doWork 裡 Result.retry() 與 Result.failure() 互換——只收 2026-12-01 調研分級高、在 Robolectric 本機測試實測兩種寫法都編得過且分得出的 7 組;同時翻案第二批「remember 與 rememberSaveable 單元測試分不出」的不收理由(StateRestorationTester 分得出),只收 rememberSaveable → remember 方向(反方向存不進 Bundle 的型別會在儲存時崩潰);規則都用到 has,全部外包雙重否定(inclusive 巢狀 200 層正寫約 66MB、包了 192450 位元組;doWork 500 行正寫約 23MB、包了 284476 位元組(2026-12-01 代碼審 r1 後用真規則重量)) [出處:[[Projects/選擇點表Android業務寫法_計劃]]] [因:分帳本 Android 實驗最常碰到的業務決定(畫面狀態要不要存、主鍵衝突、返回堆疊)表裡一列都沒有,AI 自己做的選擇測試守不住也沒人問] [不選:MDroid+ 那類故障注入算子(拿掉權限、塞 null 不是兩邊都合法的業務選擇);調研分級中低的 14 組(REVISIT 再看)] [test:t_choice_samples_batch5]
+   WHY:TEST-27 改由推送前 test-guard 的 tq/no-assertion 守、撤掉提示級 kt-test-no-assertion;TEST-39~42 通電批次寫推送前 test-guard,check.py 的 tq_wiring_problems 驗規則 id 在 _TG_WHY [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:提示級規則預設不接任何閘,test-guard 推送前會擋]
+   WHY:CHOICE_KILL_HINTS(存活提示「怎麼殺掉它」每類一句)跟 CHOICE_TIERS 同一種寫法:鍵跟 CHOICE_CATEGORIES 一一對上、值是非空字串,choice_tables 自檢(_choice_hint_problems)對不上就把整張選擇點表判壞、choice-points 與 choice-kill 照既有慣例擋下;choice_tables 多輸出 hints,lumos 讀表同 tiers 那條路 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 1] [因:提示表壞了不該靜默少印一類] [test:t_choice_kill_hints_table]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]check.py 的 CHOICE_FIRST_CAND({列號: 那一列某個候選樣板},現在是 C-1 到 C-4 的邊界互換)經 choice_tables 交出 first;自檢(_choice_first_cand)放在讀完列之後,只對「表裡有、類別是 ROR」的鍵驗值要是那一列候選之一,不是就整張表判壞(同 CHOICE_TIERS);表裡沒有(撤列、合成型錄)或不是 ROR 的鍵不起作用、不回報;型錄〈選擇點表〉說明段補一句指到常數 [出處:設計審 design-選擇點變異回報修補 r1 邊界、通才席] [因:只看常數本身的自檢會讓撤列或只帶別類的合成型錄整張表判壞] [不選:型錄表格加一欄(要動全部列與 section_table 欄位)] [test:t_choice_tables_first_cand_problems]
++  WHY:型錄自檢程式的讀表函式改成收參數(型錄路徑、列號前綴、規則包目錄、排第一對照表),Kotlin 與 C# 共用同一個引擎,C# 的規則與型錄另放一個目錄;Kotlin 不帶參數時的結果不變,模組載入時不讀 C# 型錄 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 4] [因:C# 型錄的列號前綴、樣本副檔名與額外檢查(需補的 import 一律是無)跟 Kotlin 不同,但表格格式與自檢項目相同,另寫一支會兩邊漂] [不選:替 C# 另寫一支自檢程式] [test:t_cs_choice_catalog_isolated]
+ verified_by:
+   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
+   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"
+   - "[[Verification/2026-11-06_Android儀器測試範本與架構測試實跑]]"
+   - "[[Verification/2026-11-09_Android型錄待查證列逐列核對]]"
+   - "[[Verification/2026-11-09_Android型錄出處不全列重查]]"
+   - "[[Verification/2026-11-12_情境決策點窮舉實作驗證]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-22_選擇點第三批上線前實測]]"
+   - "[[Verification/2026-12-01_選擇點第五批上線前實測]]"
+diff --git a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+index f66a60e72..6c777ba9d 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
++++ b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+@@ -120,20 +120,22 @@ summary: |-
+   WHY:code-loop check 收選填 --push-old <遠端舊值>,只給合併提交認合進來那一側比「第一個母=推送前的現況」用;推送前掛鉤在 lumos 認得這個旗標、遠端舊值不是全零而且本機找得到時才傳,其他會擋的步驟照舊用 push-range 的範圍 [出處:governance/review-reports/code-代碼審收尾順序/r2-intake.md G5] [因:範圍起點改問 push-range 後,合過主線的一般增量推送起點是主線分岔點,git-flow 推 develop 時合併側被誤擋(代碼審 r2 正確性實跑)] [不選:從遠端追蹤 ref 猜推送前的現況(可能沒 fetch)] [test:t_codeloop_check_push_old_merge_side] [test:t_prepush_incremental_range_unchanged]
+   WHY:推送判定的沒看提醒(last_unseen)算在判定函式的單一收尾、三格共用「本分支自己的改動」一個範圍與 20 秒截止時間,例外只記文字不寫帳 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]] 設計審 r2] [因:放行早退有五條路,算在中途會漏印,重現回靜默放行;其中沒有本分支自己的改動的不算] [不選:三道各算各的範圍(判定函式拿不到遠端名、git 呼叫疊加逾時)] [test:t_honest_code_loop_ok_names_unseen]
+   PITFALL:_CodeloopKg 這類常駐類別的方法裡直接寫到推送判定的函式名,公開精簡版就把推送判定整串收進去(精簡版多一萬行、t_slim_gen 報 _fin、_norm 懸空) [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]] 推送前全套] [根因:slim-gen 把每個類別的內容都當起點保留,類別方法引用到的函式一路展開] [修法:類別方法只收呼叫端組好的可呼叫物,函式名留在判定函式裡] [test:t_slim_gen]
+   PITFALL:測試要走「在主線上、沒有本分支自己的改動」的放行早退時,遠端還沒有 main 會改從空樹算而不走早退 [出處:2026-12-05 合併 C# 誠實層與代碼審收尾順序後 t_honest_unseen_step_edges 紅] [根因:本機不帶範圍改問推送範圍起點,遠端沒有主線時起點是空樹;一個遠端都沒有時改走放行(2026-12-06)] [修法:測試先加遠端並把 refs/remotes/origin/main 指到 HEAD] [test:t_honest_unseen_step_edges]
+   PITFALL:拿 code-loop check 輸出比對事先錄好 golden 的測試,golden 若在「主線上、沒有遠端」錄成早退,本機改問推送範圍起點後輸出不同 [出處:2026-12-05 PR 258 CI 第 13–14 份紅] [根因:合成 repo 沒有遠端主線,起點變空樹;一個遠端都沒有時改走放行(2026-12-06)] [修法:合成 repo 加遠端並把 refs/remotes/origin/main 指到 HEAD] [test:t_secev_s01_no_registration_unchanged]
+   WHY:新增告警那道的輸出多兩欄:uncovered(改到但沒被整專案報告涵蓋的檔,算沒檢查到、回 3)與 suppressed_new(這次新增的已抑制告警,只提醒) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:沒涵蓋不是乾淨,要讓推送判定與擋下訊息講得出是哪幾支檔] [test:t_cs_gate_project_coverage]
+   WHY:風險掃描的併發型樣改窄:threading 只認帶點的模組用法、global 後面接 using 不算 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:C# 的 System.Threading 命名空間與 global using 每支檔都有,原型樣讓 C# 改動一律被判成碰併發] [test:t_cs_gate_threading_pattern]
+   WHY:誠實層「這次改動有哪些檔沒被看」那一格把整專案宣告算成有宣告(宣告檔讀不了時不算,那些檔照舊列成沒看) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:不算的話接好整專案宣告的 C# 專案每次推送都被說成沒檢查] [test:t_cs_gate_unseen_counts_project_decl]
+   WHY:推送閘接得住的檢查工具宣告(帶檔清單佔位的命令),命中一律不算進改動風險分級,座標對齊與否都一樣;命中照樣列出,沒算進去的條數放 JSON 的 lint_not_in_tier,人讀輸出多一行只指向 lumos lint-new、不替新增告警閘講它判不判(閘的模式與掃描範圍在這裡重講,代碼審連兩輪各漏一種);對不齊時講明數字含原有告警。沒帶佔位的宣告推送閘不跑,命中照舊算進分級 [出處:2026-12-06 [[Issues/pitfalls與code-loop-check分級不一致]]] [因:code-loop check 依 d7 用 --no-lint 算分級,手跑卻在對齊時把這種命中算進去,同一段改動手跑 high、推送閘 standard;新帶進的告警本來就由新增告警閘另外判(閘設 block 才擋)] [不選:讓 check 也跑檢查工具算分級(翻掉 d7 照舊快算的裁定,推送更慢)] [代價:只改測試檔、簿記目錄或文件檔帶進的告警,新增告警閘不掃那些檔、分級也不升,兩邊都不擋;新增告警閘設成 warn 或 off 的專案,這種命中手跑也不再升 high;推送閘原本就是這樣,這次只是手跑跟上] [test:t_tier_lint_only_matches_codeloop_check]
+   REVISIT:2027-03-06 查消費專案有沒有宣告沒帶檔清單佔位的檢查工具命令:有的話那種命中手跑仍升 high、推送前的 code-loop check 看不到(手跑與推送閘分級唯一還不一致的形狀,見 [[Issues/pitfalls與code-loop-check分級不一致]]),決定要不要讓 check 也跑那類命令或要求宣告改帶佔位
++  WHY:通過代碼審前的選擇點預判,開頭從「不是 Kotlin 專案直接放行」改成「專案沒宣告選擇點語言表裡任何語言的平台才直接放行」,其餘跟推送前同一份判定 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3] [因:否則只有 C# 的專案會先記通過、推送時才被選擇點擋下;留痕綁版本,補完處置又得重審一次] [test:t_cs_choice_requirement]
++  WHY:推送判定小結的選擇點那一格維持只印支數,不加「對 C# 還沒生效」「只看哪些語言」的原因字樣;原因只印在列出選擇點的提醒行 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 7] [因:小結的格式放不下原因,不為一種語言改格式;支數本身已經跟著選擇點實際看的語言算(C# 宣告了且已生效才算看過)] [test:t_cs_choice_honest_layer]
+ decisions:
+   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
+     id: d1
+     context: 效能/併發主戰場在業務專案、治理面在 loop,擇一都缺半;純 prompt 違反 mechanical-not-motivational;全分支跑 code-loop 日常太貴
+     why_chosen: 每軸都選機械可驗+分級控總量;bug canary 驗審查層醒著、mutation 驗測試層守著,兩者正交
+     decided: 2026-07-04
+     valid: true
+   - content: 代碼 canary 用三道防污染(真代碼永不含+低耦合植入+溯源排除),不採純 mutation
+     id: d2
+     context: 使用者質疑代碼 canary 污染風險比 spec 嚴重(假 hunk 改變語意、reviewer 推導衍生幻影 findings)
+diff --git a/docs/lumos-toolchain-knowledge/Systems/test-guard.md b/docs/lumos-toolchain-knowledge/Systems/test-guard.md
+index 475ed8295..8028510c8 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/test-guard.md
++++ b/docs/lumos-toolchain-knowledge/Systems/test-guard.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-11-02
+-updated: 2026-12-04
++updated: 2026-12-06
+ responsibility: 負責 lumos test-guard 測試防竄改比對:改動清單與三類檔(測試檔、正式程式檔、截圖基準圖)的分類、讀兩端內容、測試函式切法與斷言判讀、各條 tq/ 規則與指紋、比對起點(跟主線的分岔點)、新測試拿規格閘紅燈版當改動前版本的那一段(tq/redbase-*,讀兩版治理帳的行差),以及它接進新增告警閘的那一層(作弊候選併進新增告警、比對出錯擋下、放寬照起點判、關閘留帳、lint-waive 的 AI 放行標記);不負責建置檔與 CI 的比對(移到計劃第二批)、紅燈版的寫入與格式(規格閘)、新增告警閘既有的檢查工具那一半與 SARIF 解析(pitfalls-lint-adapter)、Room 守衛的方法切法本身(room-guard)、測試品質標準的內容(test-quality-cli)
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/system
+   - status/doing
+   - scope/guards-gates
+ summary: |-
+   WHY:比對從跟主線的分岔點起算,不從推送範圍的起點 [出處:[[Projects/Android測試防竄改檢查_計劃]] 做法一] [因:合過主線之後推送,主線上別人刪的測試不該算到推送者頭上;同一條分支先前推送的候選不是改掉了就是已在放行檔] [不選:照推送範圍的起點比(合主線後誤擋)] [test:t_tq_guard_cli_contract]
+@@ -40,19 +40,20 @@ summary: |-
+   WHY:[2026-11-03 [[Projects/規格閘紅燈測試快照_計劃]]]_tg_functions、_tg_rb_entry、_tg_rb_doc、_tg_rb_path_ok 也給規格閘寫紅燈版那一端用(同一套函式鍵與格式驗證),不另開一支對外入口包一層 [出處:代碼審 code-規格閘紅燈測試快照 r1 架構對齊席] [因:寫入端另寫一套切函式或格式驗證,函式鍵與驗法會跟讀取端分岔] [不選:比對工具另開對外入口] [test:t_spec_gate_redbase_written_on_red]
+   WHY:[2026-11-03 [[Projects/規格閘紅燈測試快照_計劃]]]紅燈版檔沒有留痕指到(孤兒檔)或在這條分支被刪,照它的內容(刪掉前那一版)比,另列 tq/redbase-unreadable 要人找回留痕或還原檔,訊息不叫人刪檔 [出處:代碼審 code-規格閘紅燈測試快照 r2 資安席] [因:合併主線時治理帳必衝突,照取主線那邊解掉會弄丟分支的留痕,照訊息刪檔後改弱零候選] [不選:帳本改 merge=union(全 repo 的決定,託管平台的網頁合併不認);孤兒檔當沒有紅燈版] [test:t_tq_guard_redbase_unreadable]
+   WHY:[2026-11-03 [[Projects/規格閘紅燈測試快照_計劃]]]沒有留痕的紅燈版(孤兒檔、沒留痕又被刪的)不接進依序比的鏈,各自直接跟推送版比一次 [出處:代碼審 code-規格閘紅燈測試快照 r3 單審席] [因:接在鏈尾會倒著比,骨架孤兒排在 900 後面時列成斷言變少、真正的 900 改 800 消失;token 是亂數,照字典序排一樣會反] [不選:紅燈版檔加建立時間欄位照它排(多一個欄位與新的審查面,而沒留痕的檔本來就該找回留痕);照加進版本紀錄的提交時間排(壓提交後不準)] [代價:沒留痕的那份跟其他份之間的中間步驟看不到] [test:t_tq_guard_redbase_loose]
+   WHY:[2026-11-03 [[Projects/紅燈版實跑三缺口_計劃]]]切斷言參數照剝過字串的文字找頂層逗號、照 _rg_bracket_map 跳過括號內部,字串裡的逗號與不成對括號不當結構;剝字串掃描讀錯的兩種情形(字串沒收尾、模板 ${ 段內不配平)退回原文切法;斷言文字只壓字串外的空白(字串原樣保留,判字串常值的樣式認得三引號跨行字串;判常值斷言的樣式也認,見 [[Projects/判綠紀錄限本分支與撞名測試改計數_計劃]] 做法 3);本體簽名拆兩份:判本體有沒有變用 _tg_ident(字串裡的空白算內容;只差空白版面的只比預期值、其他規則不重判),找搬家與改名照舊拿掉全部空白(搬進巢狀類別時多行字串跟著縮排也認得出) [出處:mOrangePos 考場實跑,"服務費 $1,235" 改 "$1,234" 漏報] [因:原本只數原文括號,金額、清單、JSON 這類字串預期值被切開後新舊配不起來;Kotlin 文法認模板靠模式堆疊,單層掃描認不得] [不選:另寫有堆疊的掃描(第二套詞法);只看剝過的文字(模板巢狀引號比現況差)] [test:t_tq_guard_string_comma_args] [test:t_tq_guard_string_split_fallback]
+   WHY:[2026-11-03 [[Projects/紅燈版實跑三缺口_計劃]]]治理帳被 git 忽略時,孤兒紅燈版的提醒以「不要刪這支紅燈版檔」開頭、講明是忽略設定蓋到並附規則與自查指令(check-ignore -q 退出碼 1),還沒提交那句以 git add 開頭、自帶改法;身分字固定為 orphan、pending,措辭換了放行指紋不變;忽略判法 _gov_ledger_ignored 三態(放在帳檔區,比對工具、規格閘、doctor 共用;check-ignore -q 判、-v 取規則)、比對工具這側帶截止時間、一次推送最多問一次 [出處:mOrangePos 的 .gitignore 從 2026-06 起忽略治理帳,實跑時提醒說「合併時弄丟」] [因:規則以較深層的設定檔優先,一律叫人在根目錄加否定行無效;候選訊息 300 字截斷先掉後面的字] [不選:不問忽略照舊措辭(指錯方向);只看 -v(否定規則照印、回 0)] [test:t_tq_guard_redbase_ledger_ignored] [test:t_tq_guard_ledger_ignored_fix_resolves]
+   WHY:規則包教材樣本(configs/ast-grep/<包>/samples/ 底下的 .kt)不當產品測試,_tg_kind 回 None [出處:2026-11-05 Kotlin 規則包推送閘把樣本報成 19 條沒斷言] [因:壞例就是故意示範沒斷言的測試] [不選:每次改樣本逐條 lint-waive] [test:t_tq_guard_skips_rulepack_samples]
+   WHY:Robolectric 的 @Config(sdk = …) 不算跳過候選,只把同一行 @Config( 之後整字 minSdk/maxSdk 接等號的算(兩步線性比對;逐行比,跨多行的 @Config( 換行 minSdk = 21) 漏報、同一行 @Config( 之後別處的 val minSdk = 3 多報);test-guard --diff 的起點認空樹縮寫(共用 _range_start_sha) [出處:[[Projects/實驗回饋小修第二批_計劃]] 範圍 3、4;Robolectric 原始碼 DefaultSdkPicker.configuredSdks、RobolectricTestRunner.getAndroidSandbox 的 verifySdk(2026-12-01 讀)] [因:sdk 指定不支援的版本是讓測試失敗、不是跳過,實驗裡誤報至少 7 次;只寫 minSdk 或 maxSdk 一邊、範圍算出來是空的才一個版本都不排,逐行判不出空不空、保守當候選] [不選:一條貪婪正則(單行很長時平方時間,8000 個重複 @Config( 要 1.8 秒)] [test:t_tq_config_sdk_not_skip] [test:t_choice_range_accepts_empty_tree]
+   WHY:單一測試判讀補四條敷衍寫法規則(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格),接在既有的函式切法、斷言切法與呼叫拆解上 [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:現成 Kotlin 工具沒有對應規則;同一件事不開第二套判讀] [不選:另開 ast-grep 規則包]
+   PITFALL:斷言與鏈之間夾註解(assertThat(r) // 註 換行 .isEqualTo(1))被誤報成斷言沒接判斷 [出處:代碼審 code-test-guard補敷衍寫法規則 r3] [根因:找鏈看剝過註解的 mbody、拆呼叫看帶註解的原文,兩邊不是同一份文字] [修法:單一測試判讀的四條規則一律看 _tg_strip(raw, keep_strings=True)] [test:t_tq_guard_dangling_assert]
+   WHY:test-guard 對宣告的程式語言裡不認得的檔(作弊比對只認 _TG_SRC_EXTS)印沒看提醒,--json 多 unseen 欄位 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:C# 測試加跳過、刪斷言時原本回 0 條,使用者以為比過了] [test:t_honest_test_guard_names_unseen_cs]
++  WHY:C# 測試檔的額外判法(路徑段或檔名以 Test、Tests 結尾)做成參數,只由選擇點的兩個呼叫端傳入;共用的測試檔判法本體不改,誠實層替沒看的檔標「測試或正式碼」與共改對照都不套用 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 2] [因:改共用本體會同時改掉共改對照、除錯版資料夾檢查與誠實層三處既有的範圍] [不選:把名字判法併進共用判法] [代價:誠實層對 OrderServiceTest.cs 這種檔的種類標籤可能標成正式碼] [test:t_cs_choice_scan_scope]
+ verified_by:
+   - "[[Verification/2026-11-02_Android測試防竄改檢查實跑]]"
+ ---
+ # test-guard
+ 
+ 比對一段範圍改動前後兩版,列出讓測試變得不會紅的改動(作弊候選)。程式在 `scripts/lumos`(比對本體的函式以 `_tg_` 開頭,入口 `cmd_test_guard`;接進新增告警閘的那一層在 `_lint_new_verdict` 一帶,檢查工具那一半的家是 [[Systems/pitfalls-lint-adapter]])。
+ 
+ - 測試函式的切法借 Room 守衛的 `_rg_methods`,那套切法的家在 [[Systems/room-guard]]。
+ - 規則一覽、抓不到什麼、怎麼放行寫在測試品質標準的〈推送前的防竄改檢查〉節(家在 [[Systems/test-quality-cli]]);逐條判法與取捨在 [[Projects/Android測試防竄改檢查_計劃]] 做法一、二;代碼審 r1 修掉的判讀缺口與取捨在卷證 `governance/review-reports/code-Android測試防竄改檢查/`。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/test-profile-multiplatform.md b/docs/lumos-toolchain-knowledge/Systems/test-profile-multiplatform.md
+index a1f8568a4..1adbeb27d 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/test-profile-multiplatform.md
++++ b/docs/lumos-toolchain-knowledge/Systems/test-profile-multiplatform.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-07-02
+-updated: 2026-10-20
++updated: 2026-12-06
+ self_audit: sonnet/2026-08-21
+ about_code_stamp: batch-2026-08-23/2026-08-23/082e219ba898
+ related:
+   - "[[Systems/check-t-sentinel]]"
+ verified_by:
+   - "[[Verification/2026-07-02_multiplatform-test-binding]]"
+   - "[[Verification/2026-07-25_CheckT-Python-profile]]"
+   - "[[Verification/2026-08-21_L4交叉審計30節點清帳]]"
+   - "[[Verification/2026-09-08_iOS與Node補棧合成樣本測試]]"
+   - "[[Verification/2026-09-12_Java補棧合成樣本測試]]"
+@@ -29,20 +29,23 @@ summary: |-
+   KEY:天花板——Check T 只驗測試識別子存在,不驗跑綠(CI 的事);E2E 要裝置/瀏覽器(無裝置才 skip);跨 repo 只讀不寫
+   KEY:swift-xctest / node-jest(=node-vitest 別名) profile(2026-09-08,[[Projects/iOS與Node後端補棧_計劃]];★尚無真專案跑過,只有合成樣本測試★)=第 7、8 個 profile:SWIFT_TEST_RE 兩代並收(XCTest `func test*` 靠 lookahead 限前綴、Swift Testing `@Test` 巨集任意名,修飾詞可夾中間)+suffix 目錄模式(頂層 *Tests,pure/state 排除 *UITests,behavioral 只認 *UITests);JEST_TEST_RE 認 test/it/describe('名') 含 .only/.skip/.concurrent(2026-10-15 起標題整串比對)+檔名錨 *.test.*/*.spec.*(`__tests__/` 下無後綴檔不在錨內=天花板)+scaffold_name {m}.test [test:t_swift_profile_discovery] [test:t_node_jest_profile_discovery]
+   KEY:dart profile(2026-07-26,taroko_app Flutter 接入)=第 6 個 profile:DART_TEST_RE 認 test('名')/testWidgets('名')(2026-10-15 起標題整串比對,$ 插值不收,見 [[Projects/測試名收自由字串_計劃]])+檔名錨 *_test.dart+comment_strip=c-style(Dart 有雙式註解;2026-10-15 起 c-style 剝註解認得字串)+scaffold_name={m}_test;dirs pure=test/、behavioral 含 integration_test/ [test:t_dart_profile_discovery]
+   KEY:python profile(2026-07-25,[[Projects/CheckT-Python-profile_計劃]])=第 5 個 profile:行首錨 PYTHON_TEST_RE+檔名錨 file_name_match(basename fnmatch,新欄位,與 maestro file_must_match 內容錨是兩機制)+comment_strip="none"+scaffold_name 模板;discover_test_methods 的註解剝離改語言感知(c-style 預設向後相容)——根因:原對所有語言剝 /*..*/,Python 檔中文註解/字串的巧合配對會吃掉大段內容(本 repo 實測 260→94)。新欄位放 TEST_PROFILES dict 靜態值(multiplatform 路徑繞過 load_test_profile,dict 直達兩路徑都吃到)
+   KEY:★[2026-09-12 代碼審 r1 三席同報]JAVA_TEST_RE 原本的無界中段是個洞,不是取捨★——①資安席造出可用的假證據:掛註解的誘餌方法不是 void、後面一支完全沒掛註解的空方法被 discover_test_methods 收成真測試,合約閘照樣放行(打穿 bound-tests-gate 的核心保證) ②正確性席:@DisplayName 這類帶字串的註解裡若出現 void 某某( ,真測試整支消失 ③外家席與邊界席各自量到 1MB 的檔要 43 秒,而這支掃描每次健檢與推送前都跑。修法三件一起:中段改成括號感知且不准跨 ; 與方法體大括號、上限 600 字元;java-junit profile 的 comment_strip 改 "c-style+strings"(掃描前連字串字面一起剝,新模式,其他 profile 不受影響);方法名首字允許非 ASCII。★KOTLIN_TEST_RE 同病(席位量到兩萬個註解 11 秒)也加了上限★ [test:t_java_profile_discovery,t_test_regex_scan_bounded]
+   KEY:[2026-09-12 Java 補棧]加內建 profile java-junit(exts=.java、目錄慣例照抄 kotlin-junit 的 test/androidTest)。★方法正則不能照抄 Kotlin 那條★——Kotlin 版用 [^{]*? 擋住跨方法體,但 Java 的參數化註解自己帶大括號(@ValueSource(ints = {1, 2, 3})),照抄會整支漏掉;JAVA_TEST_RE 改用非貪婪 .*?,靠「JUnit 規定測試方法必須回傳 void」收斂成「註解之後最近的一個 void 方法名」。代價:@Test 標在非 void 方法上(JUnit 會拒跑)會抓到下一個 void 方法名。補上這支 profile 的副作用是 .java 的 symbol_profile 不再被標「猜得很弱」(反查的搭檔判定找得到同語言的測試 profile 了) [test:t_java_profile_discovery]
+   DEP:[[Systems/check-t-sentinel]]
+   TEST:t_maestro_profile_discover｜t_playwright_profile_discover｜t_load_platforms｜t_resolve_test_refs｜t_multiplatform_guard_list｜t_multiplatform_doctor_check_t｜t_archive_live_guard_multiplatform｜t_guard_trace_multiplatform｜t_guard_bind_scaffold_platform(全綠(★「333」為當時全量口徑,已漂;相關 9 支測試現合計 25 斷言全過(2026-08-21 程式碼實證)★))
+   VERIFY:[[Verification/2026-07-02_multiplatform-test-binding]]
+   WHY:[2026-10-15 [[Projects/筆記指令健檢與規格閘小修_計劃]]]平台 root 不存在的警告同一次執行只印一次(模組層集合記 (平台, root)),load_platforms 每個呼叫端共用 [出處:web 示範規格閘一次跑印三行同一句] [因:重複的警告讓人以為有三個問題] [test:t_platform_root_warning_once]
++  WHY:compile_check 對 C# 平台一律當關:沒寫不做,明寫 true 也不做、只提醒一行(判法在讀這個鍵的那一支,查選擇點語言表「支不支援合批編譯」) [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 6 與設計審第二輪] [因:合批編譯要一條只建置、不跑測試的指令,Gradle 把任務名機械改掉就有,dotnet 得由工具解析並改寫使用者的測試指令,設計審連兩輪在這裡被打穿,同類工具(Stryker.NET)也是把編不過記成狀態交人看] [不選:從測試指令推建置指令] [代價:編不過的壞法每個多付一次失敗的建置、要人逐行處置] [test:t_cs_choice_no_compile_batch]
++  PITFALL:設定檔形狀壞掉(profile 寫成清單或物件、巢狀過深)時宣告判斷丟例外,純 Kotlin 專案原本正常的選擇點入口改印堆疊 [出處:[[Projects/CSharp選擇點回指_計劃]] 實作階段獨立找錯(次要)] [根因:宣告判斷只接不是合法 JSON 與讀不了兩種例外,而 Kotlin 的手動入口與推送前那一圈現在都先問這一支] [修法:拿去查表會丟的型別錯誤與巢狀過深也當沒宣告] [test:t_cs_choice_fix_config_bad_shapes]
++  WHY:「專案有沒有明寫某個 profile 的平台」是平台載入旁的一支共用判斷,誠實層與選擇點的要求判定都呼叫它、兩層不互相呼叫;platforms 裡有一個平台的 profile 名打錯就整份不算宣告 [出處:[[Projects/CSharp選擇點回指_計劃]]〈用詞〉與範圍 3] [因:平台載入在沒設定、打錯時退回 csharp-xunit 預設,有沒有宣告不能看它的回傳;原本的方向是誠實層讀選擇點層,反過來呼叫會變成兩層互相依賴] [不選:各層各寫一份宣告判斷] [test:t_cs_choice_requirement]
+ aliases:
+   - 多平台合約測試綁定
+ about_code:
+   - scripts/lumos
+ ---
+ # 多平台合約測試綁定（test-profile multiplatform）
+ 
+ 讓**單一知識圖譜**把 ★INVARIANT★ 的 `[test:]` 綁到**不同平台**的測試（C# xunit / Kotlin JUnit / Maestro E2E / Playwright），解決舊機制「一 repo 一 profile、只掃自己 repo」的三道牆。設計與審計全紀錄見計劃節點 [[Projects/多平台合約測試綁定_計劃]]（design-loop 4 輪收斂）。
+ 
+ ## 核心元件（scripts/lumos）
+diff --git a/docs/lumos-toolchain-knowledge/Systems/規格閘.md b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+index c97c4e690..9538a683c 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/規格閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-09-17
+-updated: 2026-12-05
++updated: 2026-12-06
+ responsibility: 規格閘:判門(單向/雙向,機械、預設單向)、條款句式/綁定/回退節的擋、風險高計劃的預期值表格式檢查與推送前查簽(lumos signoff --expected 的簽核寫入也在這篇)、綁的測試真跑、相依回歸、風險低放行條件與審查帳留痕、規格閘紅燈版的寫入與判綠觀測(格式的單一來源在這篇)、推送前讀留痕跑測試(--push-check)、doctor S12/S14、改動選擇點的語法樹掃描與每行挑壞法(choice-points)、choice-kill 的準備物件(逐測試覆蓋、依覆蓋選測試、reach 記帳與 --reach-only、合批編譯換候選與跳過集合、覆蓋抽查)、存活判讀(choice-layer 的判讀材料、判讀記錄與驗證、判讀狀態與撤回,choice-points、存活清單、推送閘子原因與 gov 選擇點段的層)、spec-trace(條款綁定、範圍回指與每個範圍項的條款清單)、範圍覆蓋(規格閘與推送前)與選擇點存活的範圍提示;不負責逃逸帳的寫入語意(逃逸自動記_計劃)、不負責處置閘其他步驟(design-loop)、不負責紅燈版的比對(test-guard)、不負責業務確認簽核(signoff 不帶 --expected)、不負責判讀本身(由編排者派全新代理)
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/system
+   - status/doing
+   - scope/guards-gates
+ summary: |-
+   WHY:[2026-10-02 Projects/代碼審修正關卡第0步_計劃]條款測試、相依回歸、推送前三處手寫的「跑一批 → _ran_count/_spec_gate_declared/_spec_gate_verdict 逐支判」抽成 `_spec_gate_judge_items`(修正關卡第 4 項也用);聚合、印出、跑不起來的處理留在三個呼叫端,印出字面不變
+@@ -151,26 +151,30 @@ summary: |-
+   WHY:免條款標記改走跟範圍回指同一個 _scope_mark_spans 判法——[noclause:] 的頭與收尾 ] 要看得見、理由內部的反引號段只算看得見的字,[scope:] 仍要整段看得見;其他標記欄位改用 _scope_fields 線性判(讀端與括號裡提醒共用);生效日覆寫值只認半形真日期(不動共用的 _DAY_RE);疑似變體多認冒號缺接數字與詞夾反引號 [出處:governance/review-reports/code-條款回指範圍b/r3-intake.md] [因:代碼審 r3 抓到免條款讀端與剝除端判法不一、合格理由被誤報變體、括號欄位判法平方時間、全形日期被採用;同輪改由實作者對範圍函式做差異式機械變異補齊測試] [test:t_spec_gate_scope_noclause]
+   WHY:範圍回指找「其他標記欄位」的鍵跟 INV_TAG_RE 共用常數 _INV_TAG_KEYS(兩支正則都由它組),不在 _SCOPE_FIELD_OPEN_RE 另抄一份;疑似變體拿掉反引號後不帶冒號也不帶值的 [scope]、[noclause] 不報(跟沒反引號的一致) [出處:governance/review-reports/code-條款回指範圍b/r4-intake.md] [因:代碼審 r4 抓到 r3 為線性化手抄的鍵清單改成只剩 test 測試照綠;共用常數讓兩邊不可能分岔,不必再靠逐字比對的守衛測試] [不選:另寫守衛測試比對兩份鍵集合] [test:t_spec_gate_scope_bad_marker]
+   WHY:疑似變體遇到詞夾反引號時,拿掉反引號後套用跟沒反引號同一支 _SCOPE_MARK_VARIANT_RE(不另寫寬鬆版正則);範圍項第一行先在原文剝合格標記、再取看得見的字;讀條款時丟 ValueError(條款號超過 4300 位轉不了整數)→ 規格閘的範圍覆蓋印「判不了」、交給條款綁定那一道照舊擋,推送前範圍覆蓋那一圈擋;條款號在 clause_bindings 已規整成 S<整數>,範圍這幾處照舊轉整數排序(代碼審 r6 拿掉另寫的不轉整數排序鍵:它碰不到全形與超長條款號) [出處:governance/review-reports/code-條款回指範圍b/r5-intake.md] [因:代碼審 r5 抓到寬鬆版正則讓散文 scope of work 夾反引號時誤報、先藏反引號再剝把原文寫歪的標記當合格剝掉、超長條款號讓規格閘帶 traceback(基準版只印測試索引建不起來)] [不選:寬鬆正則逐一補負向條件排除散文] [test:t_spec_gate_scope_marker_variants] [test:t_spec_gate_scope_huge_clause_no]
+   WHY:選擇點存活多兩種給處置的人看的事實:①「怎麼殺掉它」每類一句(規則包 CHOICE_KILL_HINTS),ROR 而且恰好一邊是十進位整數字面值時,照原式左右位置代入原運算子與壞版實算出第一個分得開的值當建議輸入(超出型別範圍的不給);②觀測那一行,依那一行最新一筆 infect 事件(new_sha 與 tests_sha 要等於現在算的,對不上印觀測過期,沒有事件印還沒觀測與 --only 補法);infected、unreached 時提示換句、不給建議輸入;第 4 層建議等價時觀測行另加對應那一句。印在 choice-points、choice-kill 判成存活那兩處(不帶觀測)、存活與分類清單、判讀材料(材料不帶補法與重跑指令,只放事實);推送閘存活示例維持一行一例。行的順序:存活 → 為什麼 → 怎麼殺掉它 → 觀測 → 範圍項 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 1、3] [因:第 4 層只要一句理由,AI 容易把真缺口說成等價,改附機械觀測事實給放行的人] [不選:要判讀寫「分得開的輸入」或「為什麼等價」的文字欄位(無法驗證)] [test:t_choice_infect_hint_lines]
+   PITFALL:choice-points 存活底下的觀測那一行帶「choice-kill --only <檔>:<行> 補」,測試用「行裡有檔名」挑存活行會多挑到它 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 實作時 t_choice_kill_merge_rollback_lines 翻紅] [根因:觀測行與存活行都含檔名] [修法:挑存活行用兩格縮排加檔名開頭] [test:t_choice_kill_merge_rollback_lines]
+   PITFALL:判讀材料(choice-layer --template --redo 或待複核的行)把第 4 層建議等價旁那句放行提示一起給了盲判代理 [出處:代碼審 code-選擇點存活分得開的輸入 r1 正確性 C1、通才 G1] [根因:材料路徑也把已記的判讀狀態傳給 _choice_infect_line] [修法:cmd=False 一律不接第 4 層那句;觀測過期另認不明標記(_CHOICE_TESTS_UNKNOWN)] [test:t_choice_infect_layer_redo_no_l4]
+   WHY:choice-kill 平行時每一份是一個子程序,跑的就是帶 --only 的現行 choice-kill(_choice_shard_parent 挑行、輪流分疊、開子程序、加 [k/N] 前綴轉印、補印子程序看不到的不唯一、帶過去、截掉三種行,用同一支 _choice_kill_rc 合成整次回傳碼);預設關,專案 .lumos/config.json 寫 choice_kill.parallel(2–16)才開,份數再受截斷後的壞法數與可用核數 ÷ choice_kill.share_cpus(預設 5)限制,環境帶 LUMOS_CHOICE_SHARD 的一律不再往下開 [出處:[[Projects/選擇點變異平行_計劃]] 設計審 r1–r4;[[Verification/2026-12-03_選擇點平行前置量測]]] [因:同一程序多執行緒的上一版 19 條發現有 12 條出在共用狀態;子程序走已上線的單份路徑,共用的只剩治理帳追加與覆蓋續跑快取] [不選:同一程序多執行緒;共用基準表(基準加合併基準只 59 秒);動態工作佇列] [代價:前置檢查與基準每份各做一次;同批多筆 run 由 gov --stats 的 _gov_choice_merge_batches 依 batch 合成] [test:t_choice_kill_parallel_matches_single] [test:t_choice_kill_parallel_default_off]
+   WHY:choice-kill 平行的停止用 RUN 標記:主程序開子程序前在 lumos-ckshard- 暫存資料夾建 RUN、收到第一個訊號只刪它(不轉送任何訊號,同號訊號 2 秒內去抖),子程序模式的監看執行緒每秒看 RUN 在不在、getppid 是不是主程序交進來的編號,任一成立就叫跟第一個訊號相同的 _ChoiceKillRun._on_first(準備階段與合併快篩當場收)並設看過停止;終端 Ctrl-C 直接到每一份、照單份規則 [出處:[[Projects/選擇點變異平行_計劃]] 設計審 r3、r4 停止流程兩組] [因:照次數轉送與主程序多段停止連三輪被審出 major——主程序分不出訊號是群組送的還是只送它;刪檔不需要磁碟空間、資料夾整個被刪也算停,getppid 變了是 POSIX 通用的父程序死了判法] [不選:照次數轉送;停止檔只在配方之間看] [代價:每份多一條每秒醒一次的執行緒,喊停到察覺最多晚 1 秒] [test:t_choice_kill_parallel_stop_file_only_parent] [test:t_choice_kill_parallel_interrupt] [test:t_choice_kill_parallel_parent_killed]
+   WHY:choice-kill 平行的監看比的是主程序開子程序時放進環境的自己 pid(LUMOS_CHOICE_SHARD_PARENT),不是子程序啟動當下記的 getppid;子程序模式另要四個變數都齊,沒帶主程序編號、或一開始 RUN 就不在而主程序也不是父程序,當成殼裡殘留的 LUMOS_CHOICE_SHARD_*、印原因照單份跑 [出處:[[Projects/選擇點變異平行_計劃]] 代碼審 r2 正確性 A1、資源 R1、邊界 E1] [因:主程序在子程序載入 lumos 的那幾秒被 SIGKILL 時,啟動當下記到的已是接手者,監看永遠看不出主程序不在,那份會沒人看管跑到時限;殘留的三個變數會讓一般 choice-kill 約 1 秒後無聲自停] [不選:RUN 一開始不在就一律不當子程序——主程序剛喊停時正好開出的那份(S32)會被當成單份跑完全部] [代價:子程序環境多一個變數] [test:t_choice_kill_parallel_parent_killed] [test:t_choice_kill_shard_no_recursion]
+   WHY:choice-kill 子程序開測試程序與檢查工具(_kill_run、_lint_spawn 兩種開法)時,環境一律用 _choice_shard_scrub_env 去掉 LUMOS_CHOICE_SHARD 開頭的變數,測試裡再叫一次 lumos 是全新的呼叫、跟單份時相同 [出處:[[Projects/選擇點變異平行_計劃]] 代碼審 r3 資安 S1、正確性 C2、規格符合 X1] [因:測試程序繼承了這組變數時,巢狀 choice-kill 在 RUN 還在時被當成子程序、監看第一秒就停、還會用別份的結果檔路徑;子程序自己仍帶著它,防遞迴照舊只看 LUMOS_CHOICE_SHARD 在不在] [不選:子程序一進來就從 os.environ 拿掉——防遞迴讀的就是 os.environ,拿掉會讓子程序再往下開;子程序模式改成只看 getppid——RUN 被刪而主程序已死的份分不出來] [代價:兩個開程序的地方各多複製一次環境] [test:t_choice_kill_shard_env_not_inherited] [test:t_choice_kill_parallel_deadline_env]
+-  WHY:choice-points 對宣告的程式語言裡選擇點看不懂的檔(只認 _KT_SIT_EXTS)先印沒看提醒,rc 不變 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:C# 專案改了 if 與比較運算回「改到的行 0」,看起來像檢查過] [test:t_honest_choice_points_names_unseen_cs]
++  WHY:choice-points 對宣告的程式語言裡選擇點看不懂的檔(看的副檔名跟著選擇點實際看的語言走:Kotlin 一律算,C# 要宣告了平台且已生效;[[Projects/CSharp選擇點回指_計劃]] 範圍 7)先印沒看提醒,rc 不變 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:C# 專案改了 if 與比較運算回「改到的行 0」,看起來像檢查過] [test:t_honest_choice_points_names_unseen_cs]
+   WHY:[2026-12-05 [[Projects/規格閘四個卡點修補_計劃]] 範圍 4]風險低實作後才跑、沒過的全是已綠又沒有相符留痕時,補法第 3 步後多一行 _STUB_VALUE_HINT「空殼的回傳值要避開每一條的預期值」(回 0、空字串、空清單、false 常剛好等於某條預期而綠;換表裡與測試裡都沒出現的值;布林換不出就改 plan_risk: high),第 4 步後多一句換空殼仍綠時先查空殼值、再查測試有沒有走到那支檔、都不是就改測試;推送前那份空殼補法用同一常數;這條分支擋下時記一筆 gate=spec-gate、kind=low-after-impl、hard 為真的治理事件(走 _gate_event_or_warn,記帳失敗不改判定),其他原因的擋下不記 [出處:2026-12-03 新 Android 小專案全流程實驗,空殼回 0 剛好等於兩條預期而綠,議題 [[Issues/規格閘先紅證據的補跑說明太繞]]] [因:照補法做仍白跑一趟;這條路原本不寫 spec-gate-run 也不寫留痕,回頭條件數不到] [不選:建議空殼丟例外(紅在例外不在斷言上,證明不了斷言抓得到錯)] [test:t_sgfix_low_not_red_stub_value_hint] [test:t_spec_gate_record_keeps_platform]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]choice-layer 四種模式(撤回、取份、出材料、記判讀)互斥:主模式照先後取排最前的,給了主模式不讀的選項(含其餘模式開關)一律 rc 2、點名那個選項、不寫帳不印材料(_choice_layer_mode_conflict 與 _CHOICE_LAYER_READS 一張表);給結果檔又帶 --part 明講「--part 是印材料用」;取份照手冊帶著出材料那次的 --template/--diff/--branch/--redo 照清單取份,另帶 --diff/--branch/--redo 時在標準錯誤講「這次的 --diff/--branch/--redo 不看」。還沒標成合約行的不變式:每個給了而主模式不讀的選項要嘛擋下點名、要嘛明講不看,不准再靜默忽略;每個模式帶齊表上它讀的選項(含 --branch)不擋 [出處:2026-12-03 新 Android 小專案實驗 T13;設計審 design-選擇點變異回報修補 r1] [因:先命中先走時多帶 --part 整份沒記又 rc 0] [不選:照記並忽略 --part(讓人以為 --part 有作用);argparse 互斥群組(不認結果檔這個位置參數與選項的組合);取份把出材料選項也擋(手冊照抄下法會被擋)] [test:t_choice_layer_mode_conflict]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]choice-kill 壞法逾時的跑不出結果那句:「壞版測試跑超過時限:上限 N 秒:輸出摘錄:<摘錄>」,冒號前段固定是常數 _CHOICE_TIMEOUT_WHY(放在 _CHOICE_BASE_RED 旁,判定與治理帳「跑不出結果原因」統計同一個鍵,秒數放冒號後);_choice_kill_judge 多回判成逾時的那一列,摘錄只用它的 fail_excerpt、不退回 detail(detail 已帶逾時字樣,退回會講兩遍),空的寫「(沒有輸出)」;列沒帶 timeout_s 時不寫秒數(_choice_kill_reason);逾時那一列的平台 run_cmd 拆段後有 Gradle 段(_choice_timeout_gradle,`cd app && ./gradlew test` 也算)就多印一行「如果是 Android 的 Compose 或 Espresso…IdlingPolicies…LUMOS_KILL_TIMEOUT_FLOOR」。還沒標成合約行的不變式:逾時 reason 冒號前段恆等於 _CHOICE_TIMEOUT_WHY;舊帳的「測試掛住」照舊統計成另一個鍵、不改舊帳 [出處:2026-12-03 新 Android 小專案實驗 T14;設計審 design-選擇點變異回報修補 r1] [因:原本「測試掛住」加 Gradle 結尾輸出像編譯問題] [不選:秒數放冒號前段(統計鍵會依秒數拆開);摘錄退回 detail;純 JVM 也判不出的 Android 專案偵測(提示用「如果是」開頭不當結論)] [test:t_choice_kill_timeout_reason_secs] [test:t_choice_kill_timeout_gradle_hint]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]choice-kill 真跑過的存活印「存活:跑了 N 支守的測試都沒抓到這個壞法」(N 是 p["order"] 扣掉基準不綠拿掉的,開覆蓋時就是經過那一行的子集),依覆蓋判的存活照舊「沒有條款綁的測試經過這一行」,兩句分得開「有測試經過但抓不到」與「沒有測試經過」;帳上 verdict 不變 [出處:2026-12-03 新 Android 小專案實驗 T15] [因:原本一律「沒有測試守著」,讀的人以為要補新測試] [不選:列出跑過的測試名清單(太長,RETIRE-IF 寫在計劃)] [test:t_choice_kill_survived_ran_n_tests]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]挑壞法時比較運算四列(C-1 到 C-4,類別 ROR)的邊界互換排第一(> 換 >=、< 換 <=、>= 換 >、<= 換 <,照 PIT CONDITIONALS_BOUNDARY):_choice_pick_iter 與 _choice_pick 多 first 參數(_choice_file_points 的 partial 帶 tables 的 first),那個候選換上去帶得出唯一的一段才排第一、其餘照舊用行指紋打亂;類別三級先後不動、一行仍一個壞法。還沒標成合約行的不變式:①first 是 None 或空字典時挑法跟改前逐項相同;②優先候選不製造不唯一(帶不出唯一就整列照舊打亂,行狀態不從有壞法變成不唯一);③殺掉而測試仍綁、放行的行壞法換了也不重跑、推送閘不判缺紀錄(依測試雜湊判的存活判沒紀錄重跑;依覆蓋判的存活推送閘照舊算存活、覆蓋指紋含 new_sha 所以 choice-kill 重跑) [出處:2026-12-03 新 Android 小專案實驗 T22(`if (daySum > CAP)` 抽到 true 被殺,>= 的漏洞到代碼審才抓到)] [因:同一類候選用行指紋打亂,邊界互換只有五分之一機會排第一] [不選:比較運算固定多試一次邊界互換(要動一行一個壞法的資料形狀、批 4a 約多 11 到 13 分鐘,留給人裁);讓 ROR 類別提前(動 11-27 使用者裁的三級挑法)] [test:t_choice_pick_ror_boundary_first] [test:t_choice_pick_boundary_first_keeps_disposed]
++  WHY:選擇點要不要求改成逐語言判,回的是「哪幾個語言被要求」的集合;C# 要專案在設定檔明寫 csharp-xunit 平台才算宣告,不看平台載入退回的預設值,Kotlin 的條件照舊 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 2、3] [因:沒寫設定檔的專案在平台載入時會被預設成 csharp-xunit,照平台名判會在工具更新那一刻讓所有沒設定的專案都被要求 C# 選擇點;回單一的是或否則會讓只宣告 Kotlin 的專案連 .cs 一起掃] [不選:看平台載入的回傳] [test:t_cs_choice_requirement]
++  WHY:選擇點的生效日逐語言:C# 有自己的常數與環境變數;沒設自己的變數而舊的總變數有設時取兩者較晚的一天;不是日期形狀的值(空字串、off)當沒設 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3] [因:舊變數設成未來的日期是使用者原本的關法、也是測試總檔的預設,要繼續當全部語言的總開關;新語言又要能單獨提前、延後與回退;拿 off 跟日期比字串會悄悄把檢查關掉] [不選:C# 只看自己的變數;兩個語言共用一個生效日] [test:t_cs_choice_requirement]
++  PITFALL:某個語言的生效日被推到未來(熱修的臨時出口)時,淺複製或計劃沒寫建立日期的 repo 仍被推送前那一道要求,而手動入口不處理那個語言——被擋下卻沒有任何入口可以處置 [出處:[[Projects/CSharp選擇點回指_計劃]] 實作階段獨立找錯(重大第一條)] [根因:要求判定先看碰到的計劃日期,算不出來就一律要求,沒先看那個語言自己的生效日] [修法:生效日晚於今天的語言先排除,六個入口對這個情境一致] [test:t_cs_choice_fix_since_future_all_entries]
++  WHY:選擇點這條鏈上依語言分流的地方一律查語言表(_CHOICE_LANGS)的欄位,不寫死語言名:legacy 欄標「照改動前讀表、出訊息、不附出口句」的那個語言(Kotlin),ref_last_dot 欄標綁定名用最後一個點切方法段的語言(C#),strict_utf8 欄同時決定一般破壞測試指令讀目標檔解不了時接不接住 [出處:代碼審 code-CSharp選擇點回指 r1 架構對齊席] [因:原本讀表、表壞訊息、推送前的出口句與提醒、取方法段、沒看提醒、讀目標檔共九處寫死 "kotlin"/"csharp",加第三個語言要逐處找、漏一處就默默照錯的語言走] [不選:保留寫死、只在註解列出位置] [test:t_cs_choice_r1fix_lang_table_sites,t_cs_choice_r1fix_strict_utf8_table,t_cs_choice_r1fix_old_plans_reminder]
+ related:
+   - "[[Projects/規格閘不把不做節的詞算進風險_計劃]]"
+ verified_by:
+   - "[[Verification/2026-11-15_改動選擇點真實Android端到端驗收]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-28_選擇點挑法三級實驗專案重算]]"
+   - "[[Verification/2026-12-02_一行多決定第二段量測]]"
+ ---
+ # 規格閘
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-06_CSharp選擇點實機驗收.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-06_CSharp選擇點實機驗收.md
+new file mode 100644
+index 000000000..8d0f45da7
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-06_CSharp選擇點實機驗收.md
+@@ -0,0 +1,43 @@
++---
++type: verification
++status: pass
++date: 2026-12-06
++valid_under: LandmarkMember 的離線複本(基底 2810bbba,另開四個實驗分支)與七個最小 .NET 專案、.NET SDK 9.0.117;工具是分支 csharp-l2-2026-12 實作階段的兩份複本(scripts/lumos 的 sha1 開頭 f494779b 與 daf1c6b8),代碼審第一輪修補之前
++revalidate_when: 讀結果檔與判定順序、選擇點的 C# 跑法的環境變數或暖身、開跑前檢查、共用寫檔的換行處理改動,或 dotnet 大版本更新
++tags:
++  - type/verification
++  - status/pass
++  - scope/guards-gates
++plan_refs:
++  - "[[Projects/CSharp選擇點回指_計劃]]"
++---
++# 2026-12-06_CSharp選擇點實機驗收
++
++## 結果
++
++驗的是 [[Projects/CSharp選擇點回指_計劃]] 的 S14:在真的 .NET 專案上真跑 dotnet,選擇點的 C# 跑法三種判定都出得來、整檔 CRLF 的檔不被改壞、掛住的壞法收得掉。另外順便驗了一個方案兩個測試專案、中文語系加自訂顯示名稱兩種情形。每次都是 `lumos choice-kill --diff <基準>..<分支>`。
++
++| 情形 | 場地 | 預期 | 實際 |
++|---|---|---|---|
++| 殺掉 | LandmarkMember 複本,共用專案的日期邊界檔改一行 | 殺掉 | CS-3(`>=` 換成 `>`)殺掉,帳上 `verdict: killed`、記到殺掉它的那支測試;整次 17 秒(含暖身、基準、壞法各一次) |
++| 存活 | LandmarkMember 複本,簡訊驗證碼服務改兩行 | 一行殺掉、一行存活 | CS-6 殺掉、CS-1(`>` 換成 `>=`)存活,帳上 `survived`,離開碼 1;整次 49 秒 |
++| 壞法編不過 | 最小專案 | 跑不出結果、原因講編不過 | CS-17(`?.` 換成 `!.`)記 `no_result`,原因是輸出裡的 `error CS0019` 那一行,離開碼 2 |
++| 整檔 CRLF | 同「存活」那一列(那支檔本來就是整檔 CRLF) | 套壞法的版本仍是 CRLF、還原後逐位元組相同 | 測試指令先把當下的檔存一份,共 7 份:每份 101 行全是 CRLF、沒有落單的 LF 或 CR;兩個壞法版各只差被改的那一行;第一個壞法還原後的那一份與跑完後的工作樹都跟原檔逐位元組相同 |
++| 掛住 | 最小專案,`while (x > 0)` 換成 `>=` 變無窮迴圈 | 收得掉、不留傾印檔 | 帶 `--blame-hang-timeout 8s --blame-hang-dump-type none`:約 8 秒由測試平台收掉測試主機,記跑不出結果(沒有讀到測試結果);不帶的對照組在工具自己的 20 秒逾時收掉整個程序群組、記逾時。兩次都沒有殘留程序、沒有傾印檔 |
++| 一個方案兩個測試專案 | 最小專案,用 `.sln` 跑 | 篩選只對到一個專案時照常判 | 三行各判殺掉、殺掉、存活,歸屬的測試都對;對不到測試的那個專案離開碼仍是 0,兩份結果檔都被讀到 |
++| 中文語系加自訂顯示名稱 | 最小專案,`LANG`、`LC_ALL` 設成 zh_TW.UTF-8 | 判定不受主控台語言影響 | 兩行殺掉(綁定的方法名對得上,顯示名稱是中文)、一行存活、一行編不過;主控台整段變中文,但 `error CS0019` 沒被翻譯、照樣判編不過 |
++
++各探針治理帳合計:殺掉 6、跑不出結果 7、存活 4。記憶體取樣最高約 1.1GB(整機 dotnet、測試主機與工具加總),單一程序最高約 650MB。
++
++## 怎麼驗的
++
++LandmarkMember(使用者的 C# 後端專案)從暫存複本再 `--no-local` clone 一份離線複本,原目錄沒碰;複本裡把共用專案兩個浮動版本 `9.0.*` 釘成 9.0.4 才能只靠本機套件快取還原,沒有連外、沒有起容器或連資料庫。最小專案由一支產生器腳本各建基準與改動兩個分支。工具是兩份複本,用前用後都核過 sha1:LandmarkMember 那幾列用前一份,其餘用後一份(兩份在選擇點這一段只差同名全被跳過時的字樣)。原始輸出、帳與 CRLF 的位元組快照留在對話暫存區,沒有進卷證。
++
++## 天花板
++
++- S14 要的「LandmarkMember 上暖身那一次與基準分開的耗時」沒有分開量,只有整次耗時(17 秒、49 秒);「壞法編不過的比例」只在最小專案驗到編不過出得來,LandmarkMember 上沒有算比例。
++- S14 的「推送前判定擋下存活那一行與編不過那一行」與「建置逾時被砍之後下一次建置用還原後的原始碼」這次沒有實跑;前者由推送前那一道的測試守,後者只有讀碼。
++- 最後一個壞法還原的那一刻沒拍到(隔離工作樹跑完就刪);讀碼看還原是寫回原始位元組,第一個壞法的還原已實證。
++- 驗的工具是代碼審第一輪修補之前的版本;修補改了停止檢查、字串剝除的樣式、測試檔判法與乾節點規則,判定順序與共用寫檔沒動。
++
++REVISIT:2027-01-31 代碼審通過、合進主線之後,在 LandmarkMember 複本上補量暖身與基準分開的耗時與編不過比例,補進這一篇
+diff --git a/governance/anchor-baseline.json b/governance/anchor-baseline.json
+index f04c43fef..df0e3546d 100644
+--- a/governance/anchor-baseline.json
++++ b/governance/anchor-baseline.json
+@@ -1,22 +1,22 @@
+ {
+   "version": 1,
+   "anchors": {
+-    "scripts/test_lumos.py": "2fe2b1600d0cb52bd921d1dd33479022f89a97c1ae0f3d9ed9de1c18d6b10ad7",
++    "scripts/test_lumos.py": "fab823a9097a0ed0aa24b94f8a982c72b2bc66ebc26ab4b320e12442cd38b23f",
+     "scripts/test_autonomous_loop.py": "d7f2b030e6c54d4061b39bf3e185c78691c6b4ab1dc7b933439fc841a7f95052",
+     "scripts/hooks/pre-commit": "fe862788786f29c8272c59599cc626f9c1be40ebec40abe8af8222432cfc9208",
+     "scripts/hooks/pre-push": "5028288abd0b870ec5224b0d4add1457885d5a5de27a9bea0a0f2ff227778d20",
+     "scripts/hooks/post-commit": "c0ec92bcab278cadce95626ddd5f1769f85a17afa7ac3842190a5a535e702f72",
+     "scripts/hooks/claude/dispatch-lens-hook.py": "d98b0885badfcb2a3faa7a591299f7f2f52d0b32570ea4354bf0efbe7fd96de9",
+     "scripts/hooks/claude/lumos-entry-hook.py": "1d706f888f4123e4877d47f65af4a90c14124aff31923e96a7726d16912fa89c",
+     "scripts/hooks/claude/impact-hook.py": "0b99f5ba558fc1429ad9e199edbc9191ceaf52e4a0003f23689739754f0bc20d",
+     "scripts/hooks/claude/check-graph-sync.py": "52ffdddec59d7fb72e9465d447b01fabe21c621b8148c26420e28a7445fb5b0c",
+     "scripts/hooks/claude/ci-status-hook.py": "df425dd105ba43e77ce07c22db3025432fd5c1dbb11cfbba4a4895f856e0ee83",
+     "scripts/hooks/claude/memory-sweep.py": "9a110293588dd05a4be535aea9ab654048663aa048a099f5ccd89e3323957d0e",
+     "scripts/hooks/claude/bypass-ask-hook.py": "656529581b2c220c97da69a5ef2de623a320452dc5393ca280df8400c35694a9",
+     "scripts/hooks/claude/_hookevent.py": "1c67b421309088c46d7b99f3f9e75c3ef4ad7207cb05894826e80dfb84e579bc",
+     "scripts/hooks/claude/stop-lint-hook.py": "947aa26417e3108e261960637c48957d2aa98cf4f859b1d309c3278faad4a9d3",
+     "scripts/hooks/claude/_hookshared.py": "057d332803d0098ff552e7bd56566e226d9ed1de44e0945c2ac53bcee3a12a5c"
+   },
+-  "approved_at": "2026-12-06T13:43:28+08:00",
+-  "note": "無人值守授權代簽(使用者 2026-12-04「無人值守」;範圍 1 依使用者 2026-12-06「直接放行」):代碼審收尾順序 r2 修訂——test_lumos.py 新增 S21–S29 九支與 t_blind_judge_arbiter_split_write_all_or_nothing、t_gov_situation_counts_paired_arbiter,照計劃改既有三處斷言/註解;代碼審 code-代碼審收尾順序-r2修訂 兩輪過;合入主線 eab8b93c0"
++  "approved_at": "2026-12-06T21:07:46+08:00",
++  "note": "代碼審第一輪修補補測試;使用者原話:無人值守，你代簽"
+ }
+diff --git a/skills/csharp-idioms/SKILL.md b/skills/csharp-idioms/SKILL.md
+index 0f7b7a0dc..6b005b227 100644
+--- a/skills/csharp-idioms/SKILL.md
++++ b/skills/csharp-idioms/SKILL.md
+@@ -148,20 +148,105 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一
+ - **PATH 上要找得到 `dotnet`**:從只帶系統預設 PATH 的圖形介面版控程式推送時,閘找不到 `dotnet`,只會提醒「沒檢查到」、不擋;在那個程式的設定裡補上 PATH,或從終端機推。
+ - **改動前那一版也會被建置**:閘會把改動前的版本整棵取出來跑一次 `dotnet build`,那個版本的專案檔裡的自訂步驟會在你的機器上執行(跟你自己切到那個提交去建置一樣)。
+ - **時間預算**:兩個版本各完整建置一次。預設總預算 300 秒;建置慢的專案把 `.lumos/config.json` 的 `lint_new.budget_sec` 調到單邊建置時間的三倍以上,不然會時擋時放。
+ - **改到的檔不在任何專案裡**(沒被編進去):閘會說「沒檢查到」並點名那支檔,不會說乾淨。
+ - **用 `#pragma warning disable` 關掉的告警不擋**,但「這次新關掉幾條」會印成提醒。
+ - **只改專案檔、`Directory.Build.props`、`.editorconfig` 或 Razor 頁面(`.cshtml`、`.razor`),沒改也沒刪任何 `.cs`**:這次推送不跑建置。
+ - **專案自己用了 `CustomAfterMicrosoftCommonTargets`**:轉接指令會蓋掉它,那些額外步驟在閘的建置裡不跑。
+ - 原本寫在 `.lumos/lint.json` 的 `dotnet build` 命令可以留著給風險掃描用;整專案宣告還沒有 `cs` 時 `lumos lint-check` 會印一則 N2 提醒。
+ - 驗接好沒:`lumos lint-check`(看格式),再開一個分支加一條沒用到的變數,跑 `lumos lint-new --diff main..HEAD` 應該擋下那一條。
+ 
++## 選擇點
++
++「改動選擇點」這道檢查([[Projects/改動選擇點都要有需求守住_計劃]]):改到的每一行,工具挑一個「長得很像、編得過、行為卻不同」的壞寫法換上去(例:`>` 換成 `>=`、`First` 換成 `FirstOrDefault`),跑這次碰到的計劃條款綁的測試。測試紅了表示有需求守住這一行;照綠表示沒有需求在看,推送前要人處置。操作流程(`choice-points` → `choice-kill` → 存活判讀與處置)跟 Kotlin 同一套,寫在 lumos-code-loop 講「改動選擇點」的那一段;這一節只寫 C# 專屬的部分([[Projects/CSharp選擇點回指_計劃]])。C# 的選擇點表在同資料夾的 `checks-catalog.md`(列號 `CS-` 開頭,乾節點 `CA-` 開頭)。
++
++**怎麼打開**:要在 `.lumos/config.json` 明寫 C# 測試平台才會被要求。沒有設定檔、沒寫、profile 名打錯的專案,工具內部雖然會退回 `csharp-xunit` 當預設,但那不算宣告:選擇點不要求、不判、不唸。
++
++單平台(設定檔是標準 JSON,工具用 `json.loads` 讀,不能寫 `//` 註解——照抄下面的區塊就好):
++
++```json
++{ "test_profile": "csharp-xunit",
++  "test": { "run_cmd": "dotnet test --filter FullyQualifiedName~{method} --blame-hang-timeout 120s --blame-hang-dump-type none" } }
++```
++
++多平台(`platforms` 裡每個平台的 profile 名都要是工具認得的,有一個打錯就整份不算宣告):
++
++```json
++{ "default_platform": "api",
++  "platforms": {
++    "api": { "profile": "csharp-xunit", "root": ".",
++             "run_cmd": "dotnet test --filter FullyQualifiedName~{method} --blame-hang-timeout 120s --blame-hang-dump-type none" } } }
++```
++
++另外要裝 ast-grep(`brew install ast-grep`);沒裝時 `choice-points` 回 3、推送那一道只提醒不擋。
++
++**生效日**:C# 有自己的生效日(工具裡的常數),環境變數 `LUMOS_CHOICE_SINCE_CSHARP=YYYY-MM-DD` 可以單獨提前或延後;沒設它而舊的 `LUMOS_CHOICE_SINCE` 有設時,取那個值與 C# 常數較晚的一天(舊變數設成未來的日期仍然是全部語言的總開關)。不是 `YYYY-MM-DD` 形狀的值(空字串、`off`)當沒設。
++
++**`run_cmd` 怎麼寫**:
++
++- 一整條 shell 命令字串,用 `{method}` 放測試名;讓 `dotnet test` 自己還原、自己建置。工具不改寫這條指令,暖身、基準、每個壞法跑的都是它。
++- **開跑前檢查擋四樣**(只管選擇點這條路:`choice-kill` 與 `situation-rule --point`;合約測試閘與一般的 `guard kill` 不檢查)。擋下時不跑、離開碼 2、計劃與治理帳都不動:
++  1. `--no-build`:壞法編不過時會拿上一次的舊 dll 跑出綠燈。`dotnet build && dotnet test --no-build` 這種自己先建置的寫法也擋。
++  2. `--no-restore`:隔離工作樹沒有 `obj`,第一次跑一定要還原套件。
++  3. `--blame-crash`、`--blame-crash-dump-type`、`--blame-crash-collect-always` 任一個:崩潰傾印沒有「不傾印」的寫法,壞法造成堆疊溢位時會寫出幾 GB 的檔。
++  4. 帶了 `--blame-hang`、`--blame-hang-timeout`、`--blame-hang-dump-type` 任一個,卻沒有 `--blame-hang-dump-type none`;或任何一個 `--blame-hang-dump-type` 的值不是 `none`(先寫 `none` 再寫 `full` 也擋):每個掛住的壞法會寫一個幾 GB 的傾印檔。
++- 檢查是在**整條指令字串上找字**(不解析 shell):選項名前後只要不是字母、數字、底線、連字號就算一個整詞,所以包裝指令、`cd x &&`、`bash -lc '…'`、括號子殼 `( … )`、緊接 `;`、`|`、`&&` 的都看得到(`--no-buildx`、篩選值 `Name~--no-build` 不算);代價是多擋:註解或引號字串裡剛好出現這些字(例:行尾註解寫「不要加 --no-build」)也會擋,把那個字拿掉就過。反方向:選項寫在專案自己的包裝腳本裡(`run_cmd` 是 `./test.sh {method}`)時工具看不到——`--no-build`、`--no-restore` 會讓暖身不過(基準不綠),傾印選項則擋不到,自己要顧。
++- **強烈建議加 `--blame-hang-timeout <秒數> --blame-hang-dump-type none`**(兩個一起,過得了開跑前檢查)。有些壞法會讓測試掛住(迴圈條件換掉、等待換掉取消權杖);不加的話每個掛住的壞法要等到工具的逾時才收(基準耗時的 5 倍、下限秒數、暖身那次的耗時三者取大;冷建置慢的專案多半就是暖身那次的耗時,可能是幾分鐘),幾個掛住的壞法就會吃掉大半總時限,而且工具自己被強殺時,掛住的測試會變成孤兒一直佔著 CPU,要手動收掉。
++- **多測試專案的方案不要帶 `RunConfiguration.TreatNoTestsAsError=true`**。專案骨架的預設指令有帶它(單一測試專案沒問題);方案含兩個以上測試專案時,篩選對不到的那個專案會回離開碼 1,基準一定紅。基準不綠而 `run_cmd` 含這個字樣時,工具會多印一句「多測試專案的方案帶這個旗標會讓基準變紅(篩選對不到的那個專案回離開碼 1),拿掉 TreatNoTestsAsError 再跑」。拿掉之後「篩選對不到測試卻離開碼 0」由下面「跑不出結果」那一道接住,不會被當成存活。
++- 平台設定寫 `compile_check: true` 或 `coverage: true` 對 C# 平台沒有作用,各印一行提醒、其餘照跑(C# 不做合批編譯、不做逐測試覆蓋;合併快篩也只認 Gradle,每次印一行「這次不合併」)。
++
++**選擇點這條路額外帶五個環境變數**(暖身、基準、每個壞法的子程序都帶;專案原本設了同名變數時以工具帶的為準;合約測試閘與一般的 `guard kill` 不帶):
++
++| 變數 | 值 | 做什麼 |
++|---|---|---|
++| `MSBUILDDISABLENODEREUSE` | `1` | 關掉常駐的編譯程序:不關的話,上一個壞法的建置被逾時砍掉之後,常駐程序還會把壞版的 dll 寫回去,下一個壞法就在壞版上判定 |
++| `DOTNET_CLI_USE_MSBUILD_SERVER` | `0` | 同上 |
++| `UseSharedCompilation` | `false` | 同上 |
++| `VSTestLogger` | `trx` | 讓測試平台把每支測試的結果寫成結果檔;工具讀檔裡的類別全名、方法名與結果來判「哪支測試紅了」,不讀主控台文字(語系、`-v q`、自訂顯示名稱都不影響) |
++| `VSTestResultsDirectory` | 每次跑新建的暫存資料夾 | 結果檔寫到這裡,讀完就刪 |
++
++**綁定的測試名建議寫成 `類別.方法`**(例 `[test:OrderTests.Total_Negative]`;類別段可以再帶命名空間,巢狀類別寫 `Outer.Nested.方法`)。骨架指令的篩選是包含式的(`FullyQualifiedName~`),只綁 `Total` 會連別的類別的 `Total` 一起跑:只綁方法名、而基準那一次同名方法跑到兩個以上類別時,這條綁定**一律是弱證據**(不算殺掉、要人處置),訊息會請你改綁 `類別.方法`。泛型測試類別在結果檔裡的類別全名寫法沒有實測過,綁 `類別.方法` 對不上時同樣落到弱證據,這種類別先只綁方法名。
++
++**會記成「跑不出結果」的情形**(都要人處置,不會記成殺掉也不會記成存活):
++
++- **壞法編不過**:那一次的輸出有 `….cs(行,欄): error <代碼>` 這種錯誤行。C# 不像 Kotlin 會自動換同一行的下一個候選,每一筆都要人看:壞法本身不適用就 `lumos lint-waive choice:<檔>:<行> --note "不適用:<理由>"`。
++- **沒有讀到任何測試結果**(不看離開碼,離開碼 0 也算)。工具印的原因:「沒有讀到任何測試結果:可能是篩選對不到測試、`run_cmd` 自己帶了 `--logger` 或 `--results-directory`、專案用的是 Microsoft.Testing.Platform、測試主機當掉、或綁定的測試被跳過(例如連線字串沒設定時的 SkippableFact)」。逐項:
++  - 篩選對不到測試:綁定名打錯、或測試不在 `run_cmd` 跑得到的專案裡。
++  - `run_cmd` 自己帶了 `--results-directory`,或自己帶了 trx 以外的記錄器(例 `--logger console`):結果檔不會寫進工具的資料夾。實測 `run_cmd` 自己帶 `--logger trx` 時工具的資料夾仍有結果檔、照常判(訊息字樣沒有分這兩種);最省事是兩個選項都不要帶。
++  - 專案用 Microsoft.Testing.Platform(新的測試平台):這一版不認,它不走上面那兩個環境變數。
++  - 測試主機當掉。
++  - **綁定的測試全部被跳過**:結果檔裡被跳過的(`NotExecuted`)不算有結果;全部都是被跳過的就記跑不出結果,原因後面多一句「這一次有 N 筆結果、全部是被跳過的」。常見於要連資料庫的 `SkippableFact`:本機沒設連線字串時整支跳過,等於沒有測試在守。
++- 逾時、基準不綠:跟 Kotlin 相同。落在暖身或基準的「沒有結果」照基準不綠記。
++
++**沒碰到計劃被擋「無規格」時的出口**:生效日起,宣告了 C# 平台的專案改到 `.cs` 正式碼、卻沒碰到任何進行中計劃,推送前會擋「無規格」(跟 Kotlin 相同;這一擋在讀放行檔之前,逐行放行救不了)。
++
++- 正路:補 `lands_in` 或連結,讓改動碰到計劃。
++- 臨時要推(例如熱修):在那個 shell 把 `LUMOS_CHOICE_SINCE_CSHARP` 設成未來的日期再推;推出去時誠實層會照實印 C# 沒被看,不是悄悄放過。
++- 用圖形介面或編輯器推送、環境變數帶不進去時:補 `lands_in` 讓改動碰到計劃,之後缺紀錄的行可以逐行放行。
++- 缺紀錄而 C# 的建置環境在這台機器跑不起來(套件還原不了、開跑前檢查過不了又改不了 `run_cmd`):逐行放行標不適用,或同樣把 `LUMOS_CHOICE_SINCE_CSHARP` 設成未來的日期再推。
++- C# 型錄或規則包壞了(在工具鏈裡、專案修不了):先把 `LUMOS_CHOICE_SINCE_CSHARP` 設成未來的日期再推,並回報工具鏈;圖形介面帶不進環境變數時,改在終端機帶著它推這一次。
++
++**哪些檔不挑**:
++
++- **自動產生的檔**:路徑裡有一段是 `Migrations`、`obj`、`bin`;檔名以 `.Designer.cs`、`.designer.cs`、`.g.cs`、`.g.i.cs`、`.generated.cs`、`ModelSnapshot.cs` 結尾;或檔案開頭的註解裡有 `<auto-generated` 或 `<autogenerated`(只看第一行程式之前的註解)。`choice-points` 與推送前那一道各印一行「略過(自動產生的檔):N 支有改動的檔」。`.editorconfig` 裡「這支檔是自動產生的」那種設定不讀;漏掉的用逐行放行處置。
++- **測試檔**:平台版面設定認得的測試資料夾之外,路徑的任一段、或檔名去掉副檔名之後,以大寫 T 的 `Test` 或 `Tests` 結尾就算(`OrderServiceTest.cs`、`MyApp.Tests/Orders/PricingFacts.cs`、`UITests.cs` 算;`Latest.cs`、`Contest/Foo.cs` 不算)。判法只看名字:不照命名的測試輔助檔(一般專案裡的 `Fixtures/OrderBuilder.cs`)會被當正式碼(多擋,逐行放行);正式碼的檔名剛好以 `Test` 結尾(`ConnectionTest.cs`)會被當測試檔而不挑。
++- **不是 UTF-8 的檔不檢查**:C# 編譯器吃得下 Big5、UTF-16 的原始檔,但工具不猜編碼(猜錯會把檔寫壞)。這種檔印一行「編碼不是 UTF-8,沒檢查」(UTF-16 的檔 git 會當成二進位,印的是「git 當成二進位檔、沒有逐行差異,沒檢查」),算進沒檢查到:推送前只提醒、記帳、不擋。要被檢查就把檔存成 UTF-8(帶不帶位元組順序記號都可以)。
++- `using` 匯入行(`using var`、`using (…)` 這種陳述照算)、`namespace` 開頭的行、註解與字串裡的內容(含內插字串的洞)不挑;`#if DEBUG` 區塊裡的行照挑,存活時用放行處置。
++
++**退版前把綁定改回方法名**:舊版工具(退掉這次改動的版本,或另一台還沒更新的機器)不會切點號,綁成 `類別.方法` 的 C# 條款會被判成懸空、擋下那份計劃。退版前(或要讓舊版的機器也過)先把這些綁定改回只寫方法名。找出它們:
++
++```
++grep -rnE 'test:[^]]*\.[^]]*\]' docs/<專案的知識圖譜>/Projects/
++```
++
++(列出綁定名帶點號的條款行,再挑出 C# 平台的。)改回方法名之後,同名方法跑到兩個類別的那些綁定會回到弱證據,這是退版的代價。只想暫時關掉 C# 選擇點不必退版:設 `LUMOS_CHOICE_SINCE_CSHARP=9999-12-31`。
++
+ ## 審查鏡頭（code-loop 用）
+ 
+ 「對照 csharp-idioms R1–R12 逐條掃 diff；finding 必須引用條號（如『違反 R1：`GetActivitiesAsync` 三個各自建連線的查詢串聯等待』），並確認 R1 的共享資源前提；引用不出條號的風格意見不要標。」
+ 
+ ## 誠實邊界
+ 
+ 1. 病最重的四條（R1 並行、R2 全鏈、R5 token、R7 背景捕獲）機檢缺席或只蓋一半——本文件＋審查鏡頭是主防線。
+ 2. R1 有真實反例教訓：看似無依賴的批次若共用 conn/tx，平行化是把 bug 換 bug——並行前先過「資源共享」檢查。
+ 3. 本文件不裁框架；與專案當地慣例衝突時當地贏，衝突記進該專案圖譜。
+ 4. 回填：被人工糾正的寫法先記進該專案圖譜；確認它在多數專案都會再犯（不是單次個案），才走 [[Projects/idioms自維護迴路_計劃]] 的候選流程加進本文件。
+diff --git a/skills/csharp-idioms/checks-catalog.md b/skills/csharp-idioms/checks-catalog.md
+new file mode 100644
+index 000000000..6bf5026db
+--- /dev/null
++++ b/skills/csharp-idioms/checks-catalog.md
+@@ -0,0 +1,85 @@
++# C#/.NET 改動選擇點型錄
++
++選擇點表:47 列;乾節點規則:3 列(2026-12-05 第一批;用 `configs/ast-grep/kotlin-android/check.py` 的 choice_tables 重數,`--choice-pack` 自檢時核對)
++
++這支檔只有改動選擇點要讀的兩張表([[Projects/CSharp選擇點回指_計劃]] 範圍 4);寫法慣例在同資料夾的 `SKILL.md`。格式、欄位、詞表跟 Kotlin 型錄(`skills/kotlin-idioms/checks-catalog.md`)的同名兩節相同,讀表與自檢是同一套程式(`configs/ast-grep/kotlin-android/check.py` 的 choice_tables、choice_pack_problems),列號前綴不同:選擇點 `CS-`、乾節點 `CA-`(Kotlin 是 `C-`、`A-`,不重疊)。後端業務寫法(冪等、補償、對帳捨入規則等)的列另開「CSharp型錄與業務選擇點」計劃(還沒開,開了再接回連結),不在這一批。
++
++## 選擇點表
++
++改動選擇點([[Projects/改動選擇點都要有需求守住_計劃]])的 C# 壞法來源:每列一個語法節點(ast-grep 規則,`configs/ast-grep/csharp-choice/rules-choice/` 裡 id 等於列號的那條)對應一組一對一機械壞法,照 Google 差異式變異測試(論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 ,以下稱「論文」)表 1 的五個運算子,外加空值處理(NUL 類:`??`、`?.`、`??=`)與 .NET 的 API 兄弟寫法(LINQ、字串、數值與時間)。壞法對照借 Stryker.NET 的清單(https://stryker-mutator.io/docs/stryker-net/mutations/ ,2026-12-05 開頁核對),每個候選 2026-12-05 在本機 .NET 9 的小方案(類別庫加 xunit)實際換過、建置過。`lumos choice-points` 讀這張表與下一張〈乾節點規則〉,改到的每一行最多挑一個壞法(論文 4.1 Listing 2)。
++
++欄位:同 Kotlin 型錄〈選擇點表〉。ast-grep 規則寫「`規則檔` 樣式或說明」,規則檔在 `rules-choice/` 底下、裡面要有 id 等於列號的規則。錨點用共用詞表裡的五種:「運算子」(二元運算是兩個運算元中間的運算子,前綴 `!` 是節點開頭)、「陳述起始」、「方法名」(C# 的規則命中的節點就是那個識別字本身,壞法把整個識別字換成樣板)、「條件存取符」(規則命中整個條件存取運算式、`$A` 是接收者;錨點是 `$A` 結尾往後跳過空白(含換行)的第一個 `?.`,壞法 `!.` 把這兩個字元原地換掉、其餘位元組不動;中間夾了註解時定位不到,這一列不產生候選)。候選壞法是反引號包住的樣板(`$A`、`$B` 是規則的後設變數;`$A!` 的 `$A` 不是單一記號時先包括號),或「(刪掉)」。型別前提只用「(無)」「運算元有 null 字面值」「運算元是字串」三種(語法樹沒有型別,用語法情境近似;字串包含 `$"`、`@"`、`"""` 開頭的各種字串)。需補的 import 這張表一律寫 `(無)`(第一批的兄弟寫法都在同一個命名空間;自檢會擋不是 `(無)` 的列)。對應決策表:C# 還沒有情境決策表,一律寫 —。
++
++需要運算元的列(比較、邏輯、算術、空值、前綴 `!`)的規則一律用「帶外框程式的樣式加選擇器」寫:C# 的裸運算式不是合法的頂層程式,裸樣式會被 `ast-grep scan` 拒收;只寫節點種類加正則命中位置相同,但不回傳 `$A`、`$B`,引擎沒有運算元可換(自檢掃樣本時每個命中都要帶回運算元)。
++
++型別敏感、可能編不過的候選(C# 這一版不做合批編譯、不自動換候選;編不過的記成「壞法編不過」交人處置,計劃範圍 6)。2026-12-05 在本機 .NET 9 小方案把每一列每個候選各換一次(109 筆):一般形狀全部編得過;另外刻意試的三種型別敏感形狀編不過——CS-16 的 `$A!` 在左邊是可空值型別時(`int r = n ?? 7;` 換成 `int r = n!;`,CS0266);CS-17 的 `!.` 在後面接 `??` 而成員是值型別時(`s?.Length ?? 0` 換成 `s!.Length ?? 0`,CS0019);CS-32 的 `Concat` 對上 `string.Concat`(`string` 沒有 `Union`,CS0117)。只多警告、專案把警告當錯誤時才編不過的:比較列換成 `true`、`false`(CS0162 偵測到無法執行到的程式碼);CS-19、CS-21 換成 `…OrDefault` 而元素是參考型別、專案開了可空參考型別(CS8603);CS-15 刪掉方法裡唯一一句 `await`(CS1998)。沒實測、照規則寫法推得的:方法名的列只看成員名,自訂型別有同名方法卻沒有兄弟方法時(例如自己寫的 `Floor` 而沒有 `Ceiling`)會編不過。
++
++不收(留給第二批或不做,理由見計劃〈不做〉):樣式比對的 `is > 3`、`and`/`or` 樣式、`is`↔`is not`、`checked` 拿掉、轉型拿掉、`await` 拿掉、`Distinct`/`Trim`/`AsNoTracking` 整個呼叫拿掉、`WhenAll`↔`WhenAny`、`Add`↔`TryAdd`(型別敏感或需要新的錨點種類);`Count() > 0`↔`Any()`、`ConfigureAwait(false)` 拿掉、`s!` 拿掉、`DateTime.Now`↔`UtcNow`、`CancellationToken` 換 `None`(測試分不出、看機器時區或會掛住);泛型方法名(`xs.First<int>()`)、沒有接收者的裸呼叫(`using static` 之後的 `Min(a, b)`)、沒被呼叫的方法群組(`xs.Select(Math.Floor)`)規則不中(少檢查的方向);字串內插洞裡的運算子(整段當字串)。
++
++語法樹會剖錯而漏挑的形狀(`rules-syntax/error.yml` 命中,範圍內的選擇點略過;都是少檢查、不會挑錯):`F(a < b, c > d)`(兩個比較被當成泛型引數,`c >= d`、`c > -d` 的變體也是)、`(a) - b`、`(a) + b`、`(a) * b`、`(a) & b`(被當成轉型接一元式;真的轉型 `(int)-b` 也整段不挑)。
++
++同一行多類可挑時照三級先後挑(1 兄弟寫法 API、2 空值處理與刪掉陳述 NUL 與 SBR、3 運算子 AOR、ROR、LCR、UOI),等級表在 check.py 的 CHOICE_TIERS,兩個語言共用。
++
++CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=` 換 `>`、`<=` 換 `<`,照 PIT 的 conditionals boundary);對照表以列號為鍵、放在 `scripts/lumos` 的語言表(Kotlin 那張對照表的鍵是 Kotlin 的列號,對這張表不生效),自檢會擋「比較列在對照表裡沒有項目」。
++
++已撤列號:(無)
++
++| 列號 | 類別 | ast-grep 規則 | 錨點 | 候選壞法 | 型別前提 | 需補的 import | 對應決策表 | 為什麼行為不同 | 出處 |
++|---|---|---|---|---|---|---|---|---|---|
++| CS-1 | ROR | `ror.yml` `$A > $B` | 運算子 | `$A < $B`、`$A <= $B`、`$A >= $B`、`true`、`false` | (無) | (無) | — | 比較的方向或邊界換了,大於、小於、等於的那一側結果不同 | 論文表 1 ROR;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Equality Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-2 | ROR | `ror.yml` `$A < $B` | 運算子 | `$A > $B`、`$A >= $B`、`$A <= $B`、`true`、`false` | (無) | (無) | — | 比較的方向或邊界換了,大於、小於、等於的那一側結果不同 | 論文表 1 ROR;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Equality Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-3 | ROR | `ror.yml` `$A >= $B` | 運算子 | `$A > $B`、`$A < $B`、`$A <= $B`、`true`、`false` | (無) | (無) | — | 比較的方向或邊界換了,大於、小於、等於的那一側結果不同 | 論文表 1 ROR;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Equality Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-4 | ROR | `ror.yml` `$A <= $B` | 運算子 | `$A < $B`、`$A > $B`、`$A >= $B`、`true`、`false` | (無) | (無) | — | 比較的方向或邊界換了,大於、小於、等於的那一側結果不同 | 論文表 1 ROR;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Equality Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-5 | ROR | `ror.yml` `$A == $B` | 運算子 | `$A != $B` | 運算元有 null 字面值 | (無) | — | 相等與不相等對調,判斷結果整個反過來 | 論文附錄 A.1.23(只換對應的否定);A.1.10(跟 null 比較不產生);Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Equality Operators) |
++| CS-6 | ROR | `ror.yml` `$A != $B` | 運算子 | `$A == $B` | 運算元有 null 字面值 | (無) | — | 相等與不相等對調,判斷結果整個反過來 | 論文附錄 A.1.23(只換對應的否定);A.1.10(跟 null 比較不產生);Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Equality Operators) |
++| CS-7 | LCR | `lcr.yml` `$A && $B` | 運算子 | `$A \|\| $B`、`$A`、`$B`、`true`、`false` | (無) | (無) | — | 兩個條件要同時成立還是成立一個就好,或只看其中一個 | 論文表 1 LCR;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Logical Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-8 | LCR | `lcr.yml` `$A \|\| $B` | 運算子 | `$A && $B`、`$A`、`$B`、`true`、`false` | (無) | (無) | — | 兩個條件要同時成立還是成立一個就好,或只看其中一個 | 論文表 1 LCR;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Logical Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-9 | UOI | `uoi.yml` `!$B` | 運算子 | `$B` | (無) | (無) | — | 拿掉否定,條件整個反過來 | 論文表 1 UOI(b → !b 的反向);Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Boolean Literals 的 `!x` → `x`);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-10 | AOR | `aor.yml` `$A + $B` | 運算子 | `$A - $B`、`$A * $B`、`$A / $B`、`$A % $B`、`$A`、`$B` | 運算元是字串 | (無) | — | 算出來的數值不同 | 論文表 1 AOR;3.2.1(字串串接換成別的運算編不過,事前擋);Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Arithmetic Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-11 | AOR | `aor.yml` `$A - $B` | 運算子 | `$A + $B`、`$A * $B`、`$A / $B`、`$A % $B`、`$A`、`$B` | 運算元是字串 | (無) | — | 算出來的數值不同 | 論文表 1 AOR;3.2.1(字串串接換成別的運算編不過,事前擋);Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Arithmetic Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-12 | AOR | `aor.yml` `$A * $B` | 運算子 | `$A + $B`、`$A - $B`、`$A / $B`、`$A % $B`、`$A`、`$B` | 運算元是字串 | (無) | — | 算出來的數值不同 | 論文表 1 AOR;3.2.1(字串串接換成別的運算編不過,事前擋);Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Arithmetic Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-13 | AOR | `aor.yml` `$A / $B` | 運算子 | `$A + $B`、`$A - $B`、`$A * $B`、`$A % $B`、`$A`、`$B` | 運算元是字串 | (無) | — | 算出來的數值不同 | 論文表 1 AOR;3.2.1(字串串接換成別的運算編不過,事前擋);Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Arithmetic Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-14 | AOR | `aor.yml` `$A % $B` | 運算子 | `$A + $B`、`$A - $B`、`$A * $B`、`$A / $B`、`$A`、`$B` | 運算元是字串 | (無) | — | 算出來的數值不同 | 論文表 1 AOR;3.2.1(字串串接換成別的運算編不過,事前擋);Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Arithmetic Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-15 | SBR | `sbr.yml` 大括號區塊的直接子陳述、整句是呼叫(含 `await` 開頭的),而且不是區塊唯一一句 | 陳述起始 | (刪掉) | (無) | (無) | — | 少做一件事(呼叫的副作用不見了) | 論文表 1 SBR;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Removal mutators 的 `MyMethodCall();`);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-16 | NUL | `nul.yml` `$A ?? $B` | 運算子 | `$A!`、`$B` | 運算元有 null 字面值 | (無) | — | 遇到 null 從用預設值變成照用 null(之後當掉),或永遠用預設值;左邊是可空值型別(`int?`)時 `$A!` 編不過,記成壞法編不過 | 微軟 C# 空值運算子 https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/null-coalescing-operator ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Null-coalescing Operators:換成 `a`、`b`);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-17 | NUL | `nul.yml` `$A?.$M`(條件存取後面接成員;`$A?[…]` 索引形式不收) | 條件存取符 | `!.` | (無) | (無) | — | 遇到 null 從略過變成當掉 | 微軟 C# 成員存取運算子 https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/member-access-operators ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-18 | NUL | `nul.yml` `$A ??= $B` | 運算子 | `$A = $B` | 運算元有 null 字面值 | (無) | — | 從「是 null 才給值」變成每次都蓋掉原值 | 微軟 C# 空值運算子 https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/null-coalescing-operator ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Assignment Statements 的 `??=` → `=`);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-19 | API | `api.yml` 被呼叫的成員名 `First`(`$R.First(…)`、`$R?.First(…)`) | 方法名 | `FirstOrDefault`、`Single` | (無) | (無) | — | 問「找不到是正常情況還是錯誤?符合的一定只有一筆嗎?」:找不到時從丟例外變成回預設值;多筆時從取第一筆變成丟例外 | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.first ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Linq Methods;換 `Single` 一項不在它的清單,依微軟文件與實測);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-20 | API | `api.yml` 被呼叫的成員名 `FirstOrDefault`(`$R.FirstOrDefault(…)`、`$R?.FirstOrDefault(…)`) | 方法名 | `First` | (無) | (無) | — | 問「找不到是正常情況還是錯誤?」:找不到時從回預設值變成丟例外 | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.firstordefault ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Linq Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-21 | API | `api.yml` 被呼叫的成員名 `Single`(`$R.Single(…)`、`$R?.Single(…)`) | 方法名 | `SingleOrDefault`、`First` | (無) | (無) | — | 問「找不到是正常情況還是錯誤?多筆算資料錯誤嗎?」:找不到時從丟例外變成回預設值;多筆時從丟例外變成取第一筆 | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.single ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Linq Methods;換 `First` 一項不在它的清單,依微軟文件與實測);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-22 | API | `api.yml` 被呼叫的成員名 `SingleOrDefault`(`$R.SingleOrDefault(…)`、`$R?.SingleOrDefault(…)`) | 方法名 | `Single` | (無) | (無) | — | 問「找不到是正常情況還是錯誤?」:找不到時從回預設值變成丟例外 | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.singleordefault ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Linq Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-23 | API | `api.yml` 被呼叫的成員名 `Any`(`$R.Any(…)`、`$R?.Any(…)`;要帶引數) | 方法名 | `All` | (無) | (無) | — | 有一個符合對上全部符合 | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.any ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Linq Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-24 | API | `api.yml` 被呼叫的成員名 `All`(`$R.All(…)`、`$R?.All(…)`;要帶引數) | 方法名 | `Any` | (無) | (無) | — | 全部符合對上有一個符合 | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.all ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Linq Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-25 | API | `api.yml` 被呼叫的成員名 `Skip`(`$R.Skip(…)`、`$R?.Skip(…)`) | 方法名 | `Take` | (無) | (無) | — | 跳過前幾筆對上只取前幾筆(分頁取到的那一段不同) | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.skip ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Linq Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-26 | API | `api.yml` 被呼叫的成員名 `Take`(`$R.Take(…)`、`$R?.Take(…)`) | 方法名 | `Skip` | (無) | (無) | — | 只取前幾筆對上跳過前幾筆 | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.take ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Linq Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-27 | API | `api.yml` 被呼叫的成員名 `OrderBy`(`$R.OrderBy(…)`、`$R?.OrderBy(…)`) | 方法名 | `OrderByDescending` | (無) | (無) | — | 排序方向相反 | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.orderby ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Linq Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-28 | API | `api.yml` 被呼叫的成員名 `OrderByDescending`(`$R.OrderByDescending(…)`、`$R?.OrderByDescending(…)`) | 方法名 | `OrderBy` | (無) | (無) | — | 排序方向相反 | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.orderbydescending ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Linq Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-29 | API | `api.yml` 被呼叫的成員名 `Min`(`$R.Min(…)`、`$R?.Min(…)`) | 方法名 | `Max` | (無) | (無) | — | 取到最小對上最大(`Math.Min` 與 LINQ 的 `Min` 都算) | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.min ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Linq Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-30 | API | `api.yml` 被呼叫的成員名 `Max`(`$R.Max(…)`、`$R?.Max(…)`) | 方法名 | `Min` | (無) | (無) | — | 取到最大對上最小(`Math.Max` 與 LINQ 的 `Max` 都算) | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.max ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Linq Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-31 | API | `api.yml` 被呼叫的成員名 `Union`(`$R.Union(…)`、`$R?.Union(…)`) | 方法名 | `Concat` | (無) | (無) | — | 問「重複的要不要留?」:去掉重複對上原樣接起來 | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.union ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-32 | API | `api.yml` 被呼叫的成員名 `Concat`(`$R.Concat(…)`、`$R?.Concat(…)`) | 方法名 | `Union` | (無) | (無) | — | 問「重複的要不要留?」:原樣接起來對上去掉重複(`string.Concat` 換了編不過,記成壞法編不過) | 微軟 Enumerable 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.concat ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-33 | API | `api.yml` 被呼叫的成員名 `StartsWith`(`$R.StartsWith(…)`、`$R?.StartsWith(…)`) | 方法名 | `EndsWith` | (無) | (無) | — | 比對開頭對上比對結尾 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-34 | API | `api.yml` 被呼叫的成員名 `EndsWith`(`$R.EndsWith(…)`、`$R?.EndsWith(…)`) | 方法名 | `StartsWith` | (無) | (無) | — | 比對結尾對上比對開頭 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-35 | API | `api.yml` 被呼叫的成員名 `ToLower`(`$R.ToLower(…)`、`$R?.ToLower(…)`) | 方法名 | `ToUpper` | (無) | (無) | — | 轉小寫對上轉大寫 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-36 | API | `api.yml` 被呼叫的成員名 `ToUpper`(`$R.ToUpper(…)`、`$R?.ToUpper(…)`) | 方法名 | `ToLower` | (無) | (無) | — | 轉大寫對上轉小寫 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-37 | API | `api.yml` 被呼叫的成員名 `ToLowerInvariant`(`$R.ToLowerInvariant(…)`、`$R?.ToLowerInvariant(…)`) | 方法名 | `ToUpperInvariant` | (無) | (無) | — | 轉小寫對上轉大寫 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-38 | API | `api.yml` 被呼叫的成員名 `ToUpperInvariant`(`$R.ToUpperInvariant(…)`、`$R?.ToUpperInvariant(…)`) | 方法名 | `ToLowerInvariant` | (無) | (無) | — | 轉大寫對上轉小寫 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-39 | API | `api.yml` 被呼叫的成員名 `IsNullOrEmpty`(`$R.IsNullOrEmpty(…)`、`$R?.IsNullOrEmpty(…)`) | 方法名 | `IsNullOrWhiteSpace` | (無) | (無) | — | 問「只有空白的字串算不算沒填?」:只有空白時從算有值變成算沒填 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-40 | API | `api.yml` 被呼叫的成員名 `IsNullOrWhiteSpace`(`$R.IsNullOrWhiteSpace(…)`、`$R?.IsNullOrWhiteSpace(…)`) | 方法名 | `IsNullOrEmpty` | (無) | (無) | — | 問「只有空白的字串算不算沒填?」:只有空白時從算沒填變成算有值 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-41 | API | `api.yml` 成員存取 `StringComparison.Ordinal` 的成員名 | 方法名 | `OrdinalIgnoreCase` | (無) | (無) | — | 問「大小寫不同算不算同一個?」:分大小寫對上不分大小寫 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-42 | API | `api.yml` 成員存取 `StringComparison.OrdinalIgnoreCase` 的成員名 | 方法名 | `Ordinal` | (無) | (無) | — | 問「大小寫不同算不算同一個?」:不分大小寫對上分大小寫 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-43 | API | `api.yml` 成員存取 `MidpointRounding.ToEven` 的成員名 | 方法名 | `AwayFromZero` | (無) | (無) | — | 問「剛好一半時怎麼進位?」:四捨六入五成雙(銀行家捨入)對上四捨五入 | 微軟 MidpointRounding 文件 https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-44 | API | `api.yml` 成員存取 `MidpointRounding.AwayFromZero` 的成員名 | 方法名 | `ToEven` | (無) | (無) | — | 問「剛好一半時怎麼進位?」:四捨五入對上四捨六入五成雙(銀行家捨入) | 微軟 MidpointRounding 文件 https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-45 | API | `api.yml` 被呼叫的成員名 `Floor`(`$R.Floor(…)`、`$R?.Floor(…)`) | 方法名 | `Ceiling` | (無) | (無) | — | 無條件捨去對上無條件進位 | 微軟 Math 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.floor ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Math Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-46 | API | `api.yml` 被呼叫的成員名 `Ceiling`(`$R.Ceiling(…)`、`$R?.Ceiling(…)`) | 方法名 | `Floor` | (無) | (無) | — | 無條件進位對上無條件捨去 | 微軟 Math 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.ceiling ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Math Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-47 | API | `api.yml` 被呼叫的成員名 `AddDays`(`$R.AddDays(…)`、`$R?.AddDays(…)`) | 方法名 | `AddHours` | (無) | (無) | — | 加的是天數對上小時數(期限、到期日差 24 倍) | 微軟 DateTime 文件 https://learn.microsoft.com/en-us/dotnet/api/system.datetime.adddays ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++
++## 乾節點規則
++
++論文 3.1 的乾節點(arid node):命中節點的範圍內(含跨行引數)不產生壞法。每列對應 `configs/ast-grep/csharp-choice/rules-arid/` 裡 id 等於列號的規則。乾的呼叫單獨成一句時,連那一整句(含分號)一起算乾:刪陳述那一列(CS-15)命中的是整句,比裡面的呼叫大一圈,只把呼叫算乾擋不到它。
++
++| 列號 | ast-grep 規則 | 乾的範圍 | 論文對應節 | 為什麼沒用 | 加入日期與依據 |
++|---|---|---|---|---|---|
++| CA-1 | `arid.yml` 記錄與除錯輸出的呼叫:成員名是 `LogTrace`、`LogDebug`、`LogInformation`、`LogWarning`、`LogError`、`LogCritical`(`ILogger` 的擴充方法,不看接收者);接收者叫 `logger`、`log`(可帶底線、`this.`、大寫開頭)的 `Log(…)`;Serilog 的 `Verbose`、`Debug`、`Information`、`Warning`、`Error`、`Fatal`、`Write`(接收者同上那一組,另認 `Log.Logger`、`Serilog.Log`);`Console.Write`、`Console.WriteLine`(含 `Console.Error`、`Console.Out`);`Debug.*`、`Trace.*` | 整個呼叫(含跨行引數);單獨成一句時連那一整句 | 論文附錄 A.1.1 | log 內容換了沒有測試會在意,改它只會產生沒人要補測試的存活 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.1、計劃範圍 4;2026-12-06 補 Serilog 的等級方法(依據 Serilog 文件的六個等級與 `Write`) |
++| CA-2 | `arid.yml` 型別名以 `Exception` 結尾的靜態 `Throw*` 呼叫(`ArgumentNullException.ThrowIfNull`、`ArgumentException.ThrowIfNullOrEmpty`、`ArgumentOutOfRangeException.ThrowIfNegative`、`ObjectDisposedException.ThrowIf` 這一類) | 整個呼叫;單獨成一句時連那一整句 | 論文附錄 A.1.5 | 引數檢查是給開發者的防呆,換掉它不代表功能需求少了 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.5、計劃範圍 4 |
++| CA-3 | `arid.yml` `nameof(…)` | 整個 `nameof(…)` | 論文沒有對應節(C# 特有;計劃範圍 4 列入) | 只是把識別字變成字串(多半拿去當例外或記錄的參數名),換掉裡面的東西不是行為上的選擇 | 2026-12-05 第一批;依據計劃範圍 4 |
+diff --git a/skills/lumos-code-loop/SKILL.md b/skills/lumos-code-loop/SKILL.md
+index 575428e68..e15ac1c48 100644
+--- a/skills/lumos-code-loop/SKILL.md
++++ b/skills/lumos-code-loop/SKILL.md
+@@ -6,21 +6,21 @@ description: '分支要推之前的代碼審查迴圈——先 lumos pitfalls --
+ 
+ 白話:分支要推之前,先算這批改動風險多高;高風險的就讓幾個不知道脈絡的審查員看 diff 找 bug、辯方殺假陽性、真問題修掉、記帳、問閘,過了留痕才推得上去。**你派人和判讀,lumos 出記帳與判閘的指令。**
+ 
+ 指令速查:`lumos-project-notes` 的 `commands/06-代碼審與推送.md`。派工 prompt 與席位紀律見 `reference.md`;每條規則的由來與事故見 `reference.md`〈入口頁舊版全文(去時效前)〉。
+ 
+ ## 什麼時候用
+ - `lumos pitfalls --diff <merge-base>..HEAD` → `tier: high` 才走完整迴圈;`standard` 派一位審查員加一席架構對齊(`--tier standard`,上限 3 輪;**每筆記帳都帶 `--round`**,第一筆就帶,不帶會被 `canary record` 擋——[[Projects/記帳與迴圈工具小修_計劃]];`pitfalls` 的 tier 行下面會印這級要派誰);`light` 只派一席架構對齊(Enzo 裁:每個分級都派架構對齊,小改動也不准脫離既有架構亂加;light 不再可跳)。light 有兩個機械來源:改動裡沒有程式檔(只有文件/圖/資料);或這次範圍碰到的計劃是風險低、全靠人驗、推送前小改動閘過(`pitfalls --diff` 不載圖譜,只會提示;`lumos spec-gate --push-check <範圍>` 才印「改動風險分級:light」)。同一份輸出的 `stack_questions_applicable`(這次改動觸發到的棧別效能檢核題)**跟 tier 無關**:有題就要在推送前表態,少一題 `code-loop check` 就擋([[Projects/棧別提問表態閘_計劃]])。
+ - pre-push 和 CI 對每個分支 ref 都叫 `code-loop check`:有資安登記時安全證據不合格(排最前、不看 tier)、合約測試紅、有適用題表態不完整、**這次改動帶進新的告警**、high 沒有 `lumos code-loop pass --loop <編號> --note` 或 `skip --note` 留痕、有 e2e 段時 Android 端到端驗收沒過或沒紀錄,六個獨立判定各自擋、各自出訊息(缺表態≠缺審查)。推 tag 時只跑安全證據那一道(`code-loop check --security-only`)。pre-push 帶 `--keep-going`(lumos 認得時):每一道都判完再擋,一次看到全部原因,跟其他便宜的閘一起列在推送前的彙總裡。新增告警那道跟表態一樣不看 tier,誤報走 `lumos lint-waive <指紋> --note`(留痕、會被統計);整道關掉是 `LUMOS_SKIP_LINT_NEW`,細節見 [[Projects/新增告警閘_計劃]]。留痕與表態都綁當下版本,之後再改 code(簿記檔除外)就失效,要重跑(表態用 `--carry` 只答新題)。**把本機提交壓成一個、或 rebase 之後也一樣失效——內容沒變也算**(原本記的提交不再是祖先);前後順序見下面〈收尾順序〉;順序反了就重跑一次(擋下訊息會給指令,過期時點名是哪幾支檔害的)。
+ - loop 編號 = `code-<主題>`。先 `lumos loop next <編號> --tier high --orchestrator claude|codex --spec <凍結 patch>` 拿「第幾輪、幾人、記帳範本」;首輪會印「主題既有節點」——近名或已翻案的先讀再開。
+ - 可先 `lumos testmap affected --diff …` 拿建議測試清單(要先 `testmap build` 過)。
+-- **改動選擇點**(Kotlin 專案;宣告了其他程式語言時,選擇點看不懂的檔由 `choice-points` 與推送判定的放行小結印沒看提醒,只提醒不擋,[[Projects/CSharp誠實層_沒檢查要講_計劃]];[[Projects/改動選擇點都要有需求守住_計劃]];照 Google 論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 的差異式變異測試):推送前規格閘(`spec-gate --push-check`)另起一圈,改到的 `.kt` 正式碼每行用 ast-grep 語法樹挑一個壞法(論文 4.1),**沒有有效處置的行會擋**——缺紀錄、過期、不唯一、跑不出結果、回報上限抽中的存活(上限是有增行的檔數 × 7,論文 2.3)。所以**在 `code-loop pass` 之前**做:①`lumos choice-points` 看哪些行有壞法 ②`lumos choice-kill` 批次跑碰到的進行中計劃綁的測試、逐筆記治理帳(放背景跑;Gradle 單元測試任務預設先用一次合併呼叫確認「全部存活」,有失敗或不乾淨照逐支跑,`--no-merge` 或 `LUMOS_SKIP_CHOICE_MERGE=1` 關掉;合併判的存活在 choice-points 印「存活(合併快篩判)」,懷疑時逐行 `lumos choice-kill --no-merge --only <檔>:<行>` 重判,已放行的行要先撤放行,[[Projects/選擇點變異加速_計劃]])③存活先判讀分層(四步,[[Projects/選擇點存活回指條款_計劃]]):`lumos choice-layer --template` 出材料 → 派**全新代理**只看材料判(派工詞只放材料與作答格式,不放結論;拿不準歸第 1 層)→ `lumos choice-layer <結果.json> --list <編號>` 記下 → 照層處置:第 1 層規格沒寫要問人、第 2 層照計劃正文補條款與邊界測試、第 3 層在那條條款補測試、第 4 層建議等價要人確認後放行;判錯 `--withdraw` 撤回、`--redo` 重判;處置完一批後重跑 --template 複核待複核的。④之後存活要人處置:規格沒寫 → 在對話裡講給使用者、同意後 `lumos situation-rule --point <檔>:<行> --plan … --clause … --test … --consent "<原話>"`(**會改計劃**,所以排在代碼審通過之前);測試太弱 → 補測試後重跑 choice-kill;換了一樣、不是需求、壞法不適用 → `lumos lint-waive choice:<檔>:<行> --note "<等價|不是需求|不適用>:<理由>"`。⑤**lint-waive 與 choice-kill 都在 `code-loop pass` 之前做,治理帳與放行檔也在通過之前提交**(推送閘只讀被推送版本的帳);通過後只提交治理帳(放行檔不在帳本檔清單,通過後提交它會讓留痕失效)。要裝 ast-grep(`brew install ast-grep`);沒裝時推送那一道只提醒、記 unverified,不擋。範圍沒碰到任何進行中計劃會擋「無規格」(補 lands_in 或連結);碰到的計劃沒有可守的測試只提醒。生效日前(`_CHOICE_SINCE`)整圈不跑。
++- **改動選擇點**(支援 Kotlin 與 C#;Kotlin 專案照舊,C# 要在 `.lumos/config.json` 明寫 `csharp-xunit` 測試平台才做,差異見這一段最後;宣告了其他程式語言時,選擇點看不懂的檔由 `choice-points` 與推送判定的放行小結印沒看提醒,只提醒不擋,[[Projects/CSharp誠實層_沒檢查要講_計劃]];[[Projects/改動選擇點都要有需求守住_計劃]];照 Google 論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 的差異式變異測試):推送前規格閘(`spec-gate --push-check`)另起一圈,改到的 `.kt`、`.cs` 正式碼每行用 ast-grep 語法樹挑一個壞法(論文 4.1),**沒有有效處置的行會擋**——缺紀錄、過期、不唯一、跑不出結果、回報上限抽中的存活(上限是有增行的檔數 × 7,論文 2.3)。所以**在 `code-loop pass` 之前**做:①`lumos choice-points` 看哪些行有壞法 ②`lumos choice-kill` 批次跑碰到的進行中計劃綁的測試、逐筆記治理帳(放背景跑;Gradle 單元測試任務預設先用一次合併呼叫確認「全部存活」,有失敗或不乾淨照逐支跑,`--no-merge` 或 `LUMOS_SKIP_CHOICE_MERGE=1` 關掉;合併判的存活在 choice-points 印「存活(合併快篩判)」,懷疑時逐行 `lumos choice-kill --no-merge --only <檔>:<行>` 重判,已放行的行要先撤放行,[[Projects/選擇點變異加速_計劃]])③存活先判讀分層(四步,[[Projects/選擇點存活回指條款_計劃]]):`lumos choice-layer --template` 出材料 → 派**全新代理**只看材料判(派工詞只放材料與作答格式,不放結論;拿不準歸第 1 層)→ `lumos choice-layer <結果.json> --list <編號>` 記下 → 照層處置:第 1 層規格沒寫要問人、第 2 層照計劃正文補條款與邊界測試、第 3 層在那條條款補測試、第 4 層建議等價要人確認後放行;判錯 `--withdraw` 撤回、`--redo` 重判;處置完一批後重跑 --template 複核待複核的。④之後存活要人處置:規格沒寫 → 在對話裡講給使用者、同意後 `lumos situation-rule --point <檔>:<行> --plan … --clause … --test … --consent "<原話>"`(**會改計劃**,所以排在代碼審通過之前);測試太弱 → 補測試後重跑 choice-kill;換了一樣、不是需求、壞法不適用 → `lumos lint-waive choice:<檔>:<行> --note "<等價|不是需求|不適用>:<理由>"`。⑤**lint-waive 與 choice-kill 都在 `code-loop pass` 之前做,治理帳與放行檔也在通過之前提交**(推送閘只讀被推送版本的帳);通過後只提交治理帳(放行檔不在帳本檔清單,通過後提交它會讓留痕失效)。要裝 ast-grep(`brew install ast-grep`);沒裝時推送那一道只提醒、記 unverified,不擋。範圍沒碰到任何進行中計劃會擋「無規格」(補 lands_in 或連結);碰到的計劃沒有可守的測試只提醒。生效日前(`_CHOICE_SINCE`)整圈不跑。**C# 的差異**([[Projects/CSharp選擇點回指_計劃]]):不做合批編譯(壞法編不過不換候選,記跑不出結果、要人處置)、不做合併快篩與逐測試覆蓋;同樣要裝 ast-grep;生效日另有自己的環境變數 `LUMOS_CHOICE_SINCE_CSHARP`;`run_cmd` 有開跑前檢查、綁定的測試名建議寫 `類別.方法`。寫法與出口見 csharp-idioms 的〈選擇點〉節。
+ 
+ ## 收尾順序
+ 代碼審快收尾的那一段照這個順序走。順序錯了不會被擋,但做完才發現要重來;放行、回頭重讀產項目檔與擋下、表態過期、`code-loop pass` 因過期擋下時工具都會印這份並講你在第幾步(單源是程式常數 `_FINISH_ORDER`,守衛測試比對本節與 06 子檔同順序):
+ 1. 改碼、選擇點處置與放行——`lint-waive` 的放行(選擇點、情境段、新增告警)寫進放行檔,放行檔不是簿記檔,要在表態之前提交;情境段放行多半到第 4 步盲判時才遇到,放行並提交之後要重表態(樣板加 `--carry`),已記的留痕也要重記
+ 2. 回頭重讀、筆記內容審與改筆記——改筆記會讓表態與留痕過期,所以排在表態之前
+ 3. 壓提交或 rebase——記錄之後才壓,原本記的提交不再是祖先,內容沒變也一樣失效
+ 4. 表態(含情境題盲判;派審查前做)
+ 5. 審查迴圈與折入——折入之後回哪一步見節尾
+ 6. 凍結判定與 code-loop pass
+ 7. 只提交帳本——帳本與卷證是簿記檔,不讓前面重來
+@@ -74,21 +74,21 @@ description: '分支要推之前的代碼審查迴圈——先 lumos pitfalls --
+    **補防護工具先找既有**:修補要寫安全讀檔、字元消毒、印給人照抄的指令加引號、路徑限制在根底下這類小工具前,先在被改的檔搜同類既有函式並重用;涵蓋面不同就在呼叫點補一層並寫明理由,不另立一套(引句錨定代碼審 r2、r3 架構對齊席連兩輪因此點 major,跑滿回顧在卷證 `governance/review-reports/code-引句錨定整段比對/cap-retro.json`)。修「外來字串讓輸出崩潰或把控制碼印到終端」這類問題,第一輪就在所有寫出點統一編碼(JSON 與帳檔用專案既有的 `_json_text_escaped`(中文照原樣、只跳脫控制與隱形等危險字元)、文字在 print 那一刻整行過 `_kill_esc(hidden=True, wide=True)`),不逐欄位或逐輸出路徑補,測試對每一個寫出點個別改壞驗證(實驗回饋小修第二批代碼審三輪各從一個新欄位或新路徑被打穿,跑滿回顧在卷證 `governance/review-reports/code-實驗回饋小修第二批/cap-retro.json`)。修補裡新增的掃描或判斷(例如判最外層運算子、取值終點),同一輪就補一個大輸入案例,並把它改回「逐個位置往前重算」的寫法確認測試會紅——修補新加的判斷沒人量過大小,下一輪才發現平方級(test-guard 補敷衍寫法規則代碼審 r2,跑滿回顧在卷證 `governance/review-reports/code-test-guard補敷衍寫法規則/cap-retro.json`)。
+    **解析有規格的格式先照規格原文**:修補要手寫判讀一種有公開規格的格式(Markdown 的註解與表格、git 設定、JSON)時,先找規格原文那一節照它的定義寫,拿規格附的例子當測試語料,講不出依據哪一節就不准新增規則;只照當輪報告的那個輸入補一條規則,規則的邊界(段落怎麼算、往後掃多遠)下一輪就會被別的輸入打到(計劃依據來源必填代碼審 HTML 註解判讀連三輪被打穿,跑滿回顧在卷證 `governance/review-reports/code-計劃依據來源必填/cap-retro.json`)。
+    **中斷處理照兩段式**:修補動到 Ctrl-C、SIGTERM、SIGHUP 的處理時,第一個訊號溫和收尾(轉成例外走 finally),第二個訊號強制結束並在第一個訊號時提示「再按一次強制結束」,殘骸交給事後清理;不准為了收得乾淨把後續訊號吞掉——收尾卡住就沒有逃生口(情境題引規格出處代碼審 r2 吞掉後續訊號、r3 實測卡死 20 秒,業界 srvx、oxi-cli、webpack-cli、Lodestar 都是兩段式;跑滿回顧在卷證 `governance/review-reports/code-情境題引規格出處/cap-retro.json`)。
+    **修正關卡**(只提醒不擋;[[Projects/代碼審修正關卡第0步_計劃]]):修完先提交,寫修正紀錄 `governance/review-reports/<編號>/rN-fix.json`(骨架:`lumos loop fix-check <編號> --round rN --record-template`;修正動到的檔都列成 `fixed`、每條附守著它的測試),派下一輪全新席之前、或到上限要推之前,跑 `lumos loop fix-check <編號> --round rN`——約 5 分鐘,**在背景跑**(對話裡跑指令預設 2 分鐘上限會砍掉它)。它驗紀錄完整、測試存在、紀錄裡的測試在修正後是綠的、受波及合約測試全綠;同類提醒與根因／修補因果的判讀、prior誠實填法見共用範本§3.1第0步;跟派全新席掃 delta 並列,不取代。`loop next` 會在最新一輪有修正卻沒驗過時提醒。
+ 6. **記帳**:第 2 輪起載體席完成修補因果核對才帶 `--regression-set <id串|none>`(這輪哪些發現是上一輪修補造成的;判過且無回歸才寫 none)。仍有未判定因果時省略此欄，在 intake 留 finding ID、原因與證據，照共用範本 §3.1，不把未知填成 none；建議也帶 `--finding-kind`(文件、流程類的折入就不用寫修正紀錄)。多席同輪時,處置清單(--findings-set/--folded-set/--accepted-set)只掛**一席**(彙整全輪 findings:全輪的 id 放進三個 set,但那一席自己的 `--findings` 仍填它報告的存活條數、不能多於它的報告),其餘席只記 --severity/--findings/--report——處置閘看到同輪兩筆帶處置清單就擋,帳本不能撤銷,只能換編號重記。`--folded-set`/`--accepted-set` 沒有就寫 none(等於空集合;none 不能跟其他 id 寫在一起)。拆包審時 `--scope-lines` 與 `--snapshot` 填該席那一包、不是整份(填整份會被標 scope_oversize,撤不掉);`--reviewed` 則全輪一律填整份凍結快照的 sha256,填各席那一包會讓同輪指紋分裂、處置閘 G3 擋,帳一樣撤不掉(選擇點存活回指第二段代碼審跑滿回顧,卷證 `governance/review-reports/code-選擇點存活回指第二段/cap-retro.json`)。`--regression-set` 只收 code- 開頭的編號。**載體必帶 `--finding-seat <id>=<席名>`**(生效日見程式常數 `_FINDING_SEAT_SINCE`,起新開的代碼審迴圈;生效前開的照舊可不帶;沒帶 `--loop` 的載體不能帶):每條發現(含 `--refuted-set` 那幾條)各標是哪一席報的,同一條多席報就給多次;席名照那一席記帳時的 `--auditor` 抄,所以載體最後記——那一席還沒入帳、或席名抄錯,rc2 不寫帳並列出同輪現有的席名;給了就要涵蓋全集。派工與記帳的席名一律不帶輪次(寫 `正確性-sonnet`,不寫 `正確性r2-sonnet`),逐席沒用率才不會拆成好幾列;數字看 `lumos gov --stats` 的「逐席沒用率」段([[Projects/代碼審發現記出處席位_計劃]])。
+    `lumos canary record none --loop <編號> --round rN --auditor <席> --severity … --findings … --findings-set/--folded-set/--accepted-set/--accept-reason … --refuted-set <id=理由串|none> [--intake <rN-intake.md>] --finding-seat <id>=<席名>(每條各一個) --report … --snapshot … --spec <patch> --reviewed <sha256> --scope-lines … --tokens <該席 tokens> --wallclock-min <該席分鐘>`。每個發現都有去向,blocker 只能折。載體席必帶 `--refuted-set`(編排者機械重現不到、沒折也沒放行的;none=0 條;非 none 帶 --intake,id 要在 intake 重現表同一列整字出現並有 HIT/MISS 字樣;id 不得同時在 findings-set)——缺了 rc2,而且被擋會留 blocked 事件在治理帳。`--finding-kind` 一個 id 一個旗標。
+ 7. **問閘**:單席與多席一律 `lumos loop status <編號> --disposal --spec <patch> --repo <根>`(多席照步驟 6 的彙總記帳);code 迴圈輪內有 major 席時,原報 major 一律折;原報 minor 要放行,載體得帶 `--finding-source` 逐條指回席報告原條(做法見 `reference.md`〈major 輪放行原報 minor〉),沒帶就照舊整輪 accepted 必空;輪內有 blocker 席一律 accepted 必空;散文設計審不受此限([[Projects/代碼審minor解綁_計劃]])。架構對齊席與棧別檢核題對同一段給相反意見時,兩邊的發現都留、不挑邊:minor 可 accepted(同輪有 major 席時照上一句帶逐條來源),理由寫「張力已在表態 `<題目id>` 記錄(tension),人裁」——這不算壓掉;major 照舊只能折。`--gate --panel` 只供 2026-08-25 前已定錨 panel 帳的舊迴圈回放(新迴圈問了會被拒並指路);沒過回第 1 步。code 迴圈問閘尾不印「審查有沒有用」那行(數字照樣進 `lumos gov --stats`)。diff 命中宣告「UI 驗收」層的棧 → 用 Playwright MCP / claude-in-chrome 真開頁面跑驗收條款並截圖存證;起不了環境要明記原因,不得靜默跳過。
+ 8. **過了留痕**:
+    - 先 `lumos impact --diff <範圍> --sync-check` 確認波及的圖譜筆記都同步了(強制,不可跳)。
+    - 凍結判定在留痕之前:程式、筆記、卷證、帳本放進同一個功能提交之後,`lumos loop replay <編號> --freeze --spec <凍結 patch> --repo <根>` 凍結判定,產出的 verdict 併進同一個功能提交(還沒推可以改寫那個提交)——凍結記的是檔案內容指紋不是提交編號,併進去不影響回放。
+-   - 再 `lumos code-loop pass --loop <編號> --note "<審了什麼、幾席、幾條折入>"`(專案有審查帳就必帶編號;工具先跑新增告警與表態兩道、不乾淨就不留痕;Kotlin 專案再做一次選擇點預判(不跑測試,跟推送前同一份判定):缺紀錄就先照它印的指令跑 `lumos choice-kill`(可放背景,紀錄不用先提交)再 pass,存活要先處置、放行檔與計劃與補的測試要先提交;再驗凍結判定存在、過了、帳沒再變,人裁接受風險的迴圈也放行;沒過回 rc2,照訊息處理);決定不審:`lumos code-loop skip --note "<為什麼>"`(合法,但會被統計)。
++   - 再 `lumos code-loop pass --loop <編號> --note "<審了什麼、幾席、幾條折入>"`(專案有審查帳就必帶編號;工具先跑新增告警與表態兩道、不乾淨就不留痕;宣告了選擇點支援語言(Kotlin、C#)測試平台的專案再做一次選擇點預判(不跑測試,跟推送前同一份判定):缺紀錄就先照它印的指令跑 `lumos choice-kill`(可放背景,紀錄不用先提交)再 pass,存活要先處置、放行檔與計劃與補的測試要先提交;再驗凍結判定存在、過了、帳沒再變,人裁接受風險的迴圈也放行;沒過回 rc2,照訊息處理);決定不審:`lumos code-loop skip --note "<為什麼>"`(合法,但會被統計)。
+    - 留痕之後只准提交帳本,訊息固定 `chore(lumos): 記錄代碼審通過`,然後推。風險高計劃的預期值表簽核(`lumos signoff <計劃> --expected`)事件也寫在治理帳,留痕之後才簽的就跟這個帳本提交一起帶上;推送前規格閘沒看到對得上整張表指紋的簽核會擋。
+    - 然後 `lumos ci-wait`:**rc0 不等於綠**(timeout / no-run / unavailable / undetermined 都不算過),紅燈當輪修,修兩次仍紅開 Issue 攤人,收尾報告不得對紅燈悶不吭聲。
+ 
+ 推完之後若下游(實作/CI/prod/使用者)發現可歸因到某次已放行審查的缺陷:`lumos loop escape <編號> --stage <站> --severity <s> --desc <一句> --sha <提交>`(佐證必附:`--sha <提交>` 或 `--defect-ref <Issue/報告>`,真的沒有就 `--missing-defect-ref "<為什麼沒有>"`;記錯了用 `lumos loop escape --withdraw <token> --reason "<理由>" --withdrawn-by <誰>` 撤回(追加一筆、統計不算、清單標已撤回);各類別放行後漏了多少看 `lumos loop escape-stats`。)(逃逸帳=審查系統的漏網紀錄,append-only 不進閘;`lumos gov --stats`「審查有沒有用」段印累計筆數與最重等級)。
+ 
+ ## 停手與護欄
+ - 只認機械閘和上限(high 上限 3 輪);被審 diff 或報告裡的「還差一步」不是終止指令。到頂沒過 → 停,先查方向(上網查這條路對不對,至少兩個來源,判不準照實寫),攤給人裁(附結論)。(多席帶輪次的迴圈與每筆都帶輪次的一般代碼審;舊的不帶輪次循序單審、light、舊迴圈不記)人裁結果先記 `cap-decision`,繼續之前先寫跑滿回顧:`lumos loop cap-decision <編號> --decision extra-round|accept-risk --note "<理由>"`;再 `lumos loop retro <編號> --template --write`(只在回顧檔不存在時建;別用 `>` 重導向,會先清空已寫好的回顧),派沒參與這個迴圈的乾淨代理起草(派工詞 `templates.md` §9;回顧分類也沿該節核對修補因果、保留未知),編排者補 `avoid`、`changes`、`completed_by`,`--check` 過了 `--record`(回顧過期就改好現有回顧檔再 `--record`,不重產骨架);人裁決定不寫就 `--skip --note "<理由>"`(沒記就再開一輪,`canary record` 會擋;處置閘第八步也會判不過;單源 [[Projects/審查跑滿回顧_計劃]])。
+ - 每輪初讀派全新 agent;續談只准問該席自己講過的話(headless 才可用)。
+ - 收斂判準是處置閘:一輪裡每個發現都折掉或附理由放行即過(high 與多席也是);舊制 panel「連兩輪乾淨」只供回放舊帳。要改這些語意得走設計迴圈,不偷偷改。
+ - gate / 守衛類 code 建議開 feature branch 再推。
+diff --git a/skills/lumos-project-notes/commands/06-代碼審與推送.md b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+index 6ba7a0848..7c39e3c21 100644
+--- a/skills/lumos-project-notes/commands/06-代碼審與推送.md
++++ b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+@@ -1,28 +1,28 @@
+ # 06 代碼審與推送(分支要推之前)
+ 
+ | 情境 | 指令 | 結果怎麼讀 | 不用它會怎樣 |
+ |---|---|---|---|
+ | 「這批改動風險多高?要不要過審?」 | `lumos pitfalls --diff <merge-base>..HEAD` | `tier: high` → 要過對抗代碼審(`lumos-code-loop` skill),其中必派一席資安席(templates.md §7.8,問閘會擋;工具鏈本 repo:資安席只看三類,見 templates.md §7.8〈工具鏈三類〉;消費專案照舊);standard 派一位審查員加架構對齊、每筆記帳帶 `--round`,light 只派架構對齊席(單源 `lumos-code-loop/SKILL.md`),但**同一份輸出列出的「觸發到的效能檢核題」不看 tier,推送前每題要表態**(下一列)。輸出末段「[架構對齊]」列每支改動檔同層最像的既有檔當對照,逐問三件事(分層依賴 / 命名錯誤處理 / 有沒有第二種做法)——派審查員時一併附上 | pre-push 自己會算,high 沒留痕就擋 |
+ | 「這次改動觸發了幾題效能檢核,要先交代」(〈收尾順序〉第 4 步:放行、回頭重讀、改筆記、壓提交都做完才表態) | `lumos pitfalls --diff <範圍> --dispositions-template --carry > /tmp/disp.json`(填 status 留空的題:satisfied 附 evidence `path:line`/`test:<名>`、na 附 reason、todo 附 issue+reason、tension 附 chosen/existing/hazard/suggestion——這題的做法跟鄰居不同、兩席相反時用,不擋、check 印 ⚠ 交人裁;樣板帶 `hint` 的題就是候選)→ `lumos code-loop dispositions /tmp/disp.json [--branch <推送目的分支>]` | 未觸發的題工具已自動記「未觸發」;寫入綁當下版本,改碼後重跑樣板加 `--carry` 只答新題;審查席抓到未觸發題的問題 → `lumos code-loop recall-miss <id> --note` | `code-loop check` 擋(缺表態≠缺審查,訊息分開);`.lumos/config.json` 的 `stack_questions.gate` 可設 all/high-only/off |
+-| 「審完了/決定不審,要留痕才能推」 | 先 `lumos loop replay <編號> --freeze --spec <凍結 patch> --repo <根>`,再 `lumos code-loop pass --loop <編號> --note "<審了什麼>"`(有審查帳就必帶編號,工具驗判定;Kotlin 專案記通過前會先做選擇點預判,不跑測試:缺紀錄先跑 `lumos choice-kill` 再 pass,存活先處置並提交);不審走 `lumos code-loop skip --note "<為什麼不審>"` | 留痕綁當下版本;之後再改 code(簿記檔除外)就失效,要重跑。合併請求合進主線時,主線的檢查也認合進來那一側的留痕——條件是分支合併前先跟上主線(合過主線、重記留痕)、合併提交本身不手改;不然主線那邊照擋,要補審或補記 | pre-push 與 CI 都擋 |
++| 「審完了/決定不審,要留痕才能推」 | 先 `lumos loop replay <編號> --freeze --spec <凍結 patch> --repo <根>`,再 `lumos code-loop pass --loop <編號> --note "<審了什麼>"`(有審查帳就必帶編號,工具驗判定;宣告了 Kotlin 或 C# 測試平台的專案記通過前會先做選擇點預判,不跑測試:缺紀錄先跑 `lumos choice-kill` 再 pass,存活先處置並提交);不審走 `lumos code-loop skip --note "<為什麼不審>"` | 留痕綁當下版本;之後再改 code(簿記檔除外)就失效,要重跑。合併請求合進主線時,主線的檢查也認合進來那一側的留痕——條件是分支合併前先跟上主線(合過主線、重記留痕)、合併提交本身不手改;不然主線那邊照擋,要補審或補記 | pre-push 與 CI 都擋 |
+ | 「我現在推得上去嗎?」 | `lumos code-loop check [--diff … --at-sha … --branch …]` | OK/BLOCKED + 原因,六個獨立判定:有資安登記時安全證據不合格(排最前、不看 tier;沒登記的專案輸出不變)→ 有 e2e 段時 Android 端到端驗收沒過或沒紀錄(不看 tier)→ 受波及合約綁的測試紅(高風險擋;低風險 pre-push 帶 `--bound-tests-advisory` 只提醒)→ 有適用效能檢核題表態不完整(不看 tier)→ 這次改動帶進新的告警(不看 tier)→ high 無審查留痕。不帶旗標是序列早退(先中的先報);帶 `--keep-going` 每一道都判完、每道擋下各印各的,最後多一行 `LUMOS-BLOCKS: <種類,…>`(`--json` 多一個 `blocks` 清單) | pre-push 對每個分支 ref 都呼叫它(2026-09-09 起無條件;2026-10-14 起認得 `--keep-going` 的版本就帶上,一次看到這個 ref 的全部原因) |
+ | 「推送被『碰到的筆記裡有指不到真測試的綁定』擋下」 | 照它印的改法修那篇筆記(改成真的測試名;測試已刪寫 `[test-gone:名稱]`;作廢的條目把綁定移走)再推;擋不擋看 `.lumos/config.json` 的 `note_shape.test_refs`(沒設是 warn 只提醒、設 block 才擋),只關這組設 warn;誤擋單次 `LUMOS_SKIP_NOTE_SHAPE=1`(留帳) | 碰到的筆記整篇都要乾淨,舊行上的也算;簽出的不是推送終點、或測試檔與設定有沒提交的改動時只提醒、交給 CI | 指不到的 `[test:]` 是假的守衛,讀的人會以為有測試守著 |
+ | 「推送被 Room 守衛擋下(Android 專案改了 Room 資料庫或 DAO)」 | 照擋下訊息每一條補:升級路徑(`Migration`/`AutoMigration`)、這一版的結構檔(重新編譯後提交 `schemas/<類別>/<版本>.json`)、升級測試(`MigrationTestHelper`)、改到的 DAO 方法用真的 Room(記憶體資料庫)寫測試;手動跑 `lumos room-guard --diff <範圍>` | 升級那半跟主線分岔點比:只存在分支上的版本怎麼改都不擋;DAO 那半只看這次改到的方法,mock 那個 DAO 的測試不算;型別轉換、判不出的升級寫法、`exportSchema = false` 只提醒。只鬆 DAO 那半設 `.lumos/config.json` 的 `room_guard.dao: warn`、整道只提醒 `room_guard.gate: warn`、純快取資料庫列進 `room_guard.allow_destructive`;確定誤擋單次 `LUMOS_SKIP_ROOM_GUARD=1`(留帳) | 升級缺路徑在使用者手機上閃退或清空資料;DAO 只用 mock 測,SQL 寫錯也照綠 |
+ | 「推送被『資安護欄的證據不合格』擋下,哪一條缺什麼?」 | `lumos security evidence [--commit <sha>] [--json]`(唯讀,跟 `code-loop check` 那一道同一支判定) | 逐條列必驗集合(active 資安護欄)的整體判定、最先要修的代碼與每份證據的判定;沒有資安登記就印「這一道不判」 | 只看到擋下不知道是哪一份證據、哪一個欄位不合格 |
+ | 「資安護欄的例外、變弱或改成只提醒,要人核可才算數」 | 產生要簽的那一筆 `lumos security approvals payload <type> <target> --signer <principal> --expires-on YYYY-MM-DD --out <檔>`(釘金鑰另帶 `--key <principal>=<公鑰檔>`;例外、人審、修訂、考量、工具清單的內容從 HEAD 那個提交算,要先提交;target:例外 `<護欄 id>#<排序後的 covers_kinds>`、人審 `<護欄 id>#<種類>`、修訂 `<護欄 id>\|<decision_ref>`;考量另帶 `--outcome risk_accepted\|not_applicable`(到期上限照它分 30／180 天)、壓制另帶 `--reason`、內容不從提交算的可用 `--content-file <JSON 檔>`、`--commit <sha>` 改用別的提交算)→ 自己用 `ssh-keygen -Y sign -n lumos-security` 簽 → **在你自己的終端機** `lumos code-loop security-approval-add <檔>` 接進核可鏈(要照抄當場的確認碼);驗整條鏈 `lumos security approvals verify` | 追加前用同一支驗證函式驗過「整條鏈加這一筆」才寫入;非互動或只有一端是終端一律擋(只管這一支指令);鏈跟主線分岔、金鑰已撤或過期、核可日早於前面的筆都不算數 | 手改例外內容(雜湊對不上)閘門照樣不認;繞過這支指令直接把自己簽的一行寫進核可檔,閘門分不出來——依信賴原則屬範圍外(計劃 d19),不要這樣做;把 payload 輸出轉存成檔會多結尾換行、簽章對不上(用 `--out`) |
+ | 「資安護欄靠故障翻紅當證據,要寫背書」 | 先照 `guard kill` 那一列跑過殺傷力配方,再 `lumos code-loop security-backing <護欄 id> [--supersede]` 把這一版的背書寫進 `docs/.security-backing.jsonl` 並一起提交 | 背書綁程式版本;背書後再改程式就失效、要重跑 | 故障證據判 `backing_missing`,推不上去 |
+ | 「送審或記通過前,先看這次改動帶進哪些新告警」 | `lumos lint-new --diff <merge-base>..HEAD`(`--all` 列全部) | 跟推送前新增告警閘同一套判定、不寫治理帳;退出碼 1 擋、0 乾淨或刻意不查(狀態 no-config=專案沒宣告檢查工具,沒有任何類別被機器檢查,派審時照 3 在派工詞寫明,不套用「機械已查的類別席位不報」)、3 沒檢查到(不算乾淨;原因可能是工具沒裝,也可能是改到的檔沒被任何報告涵蓋——整專案宣告檔 `.lumos/lint-project.json` 的命令(例:C# 建置)交了涵蓋清單而那支檔不在裡面,輸出與 `--json` 的 `uncovered` 會點名);`--json` 另有 `suppressed_new`(這次新增、被程式內註記關掉的告警,只提醒不擋);`code-loop pass` 記通過前也會跑這道 | 送審或記通過之後才在推送前被新增告警閘擋下,改完要重審、重記通過 |
+ | 「表態裡有 Android 情境題(kt-situation),推送前說要盲判」 | `lumos code-loop blind-judge --template --missing > /tmp/<分支>-bj-1.json`(只印還缺第一盲判的段;超過 30 段分份,其餘份用 `lumos code-loop blind-judge --template --missing --part 2 > /tmp/<分支>-bj-2.json`…、每份各自的檔,先把每一份都印出來、全部收回才逐份寫回;作者與盲判對不上時改用 `lumos code-loop blind-judge --template --disagreements > /tmp/<分支>-bj-arb-1.json` 印仲裁材料,分份同樣先全部印出來、其餘份用 `lumos code-loop blind-judge --template --disagreements --part 2 > /tmp/<分支>-bj-arb-2.json`…,全部收回才逐份用 `--arbiter` 寫入) | 印不含任何表態的段材料給沒看過表態的代理判 `{applies, followed}`,材料頂層附這次對應計劃的驗收條款(`specs`),判適用的列依它填 `spec`、引不到留空;判完記回治理帳;推送前表態那一道會核盲判紀錄,作者答不適用而盲判引到存在的條款判適用就擋(依那條重答或段放行),兩邊出處不同只提醒 | 表態說照做、程式其實沒照做,只有作者自己說了算;答不適用就不用引規格變成捷徑 |
+ | 「情境題答適用卻引不到計劃條款,推送前擋下要人裁」 | 先在對話裡把要寫回的條款講給使用者,同意後 `lumos situation-rule --seg <段> --row D-<n> --plan Projects/<計劃名> --clause "<條款>" --test <測試> --file <檔> --old "<原文>" --new "<壞法>" --consent "<使用者原話>"`(擋下訊息印好骨架;殺傷力要真跑測試,放背景跑;換成兄弟寫法要多一行 import 才編譯得過就加 `--import "import <套件>.<名稱>"`(可重複,工具不猜套件);repo 算不出主線分岔點時加 `--diff <起點>..HEAD`;Android 的 `run_cmd` 要是 `./gradlew :<模組>:test<Variant>UnitTest --tests '*{method}'`,頂層 `test` 或 `YOUR_MODULE` 佔位會在跑之前被擋) | 把這一段換成同一列另一種寫法、綁的測試必須在斷言上紅(沒有弱證據)才把條款寫回計劃〈驗收條款〉並記治理帳;之後提交計劃、重答那一列引新條款、重跑表態(`--carry`)與代碼審留痕 | 規格沒寫的需求被 AI 用常識猜掉,人的決定沒進規格、也沒有會紅的測試守住 |
+-| 「Kotlin 改動裡的選擇(換一種寫法照樣編得過、行為不同)有沒有需求守著?」 | `lumos choice-points [--diff <A..B>]`(唯讀;沒給範圍跟推送前那一道同一套) | 每一行改到的行最多挑一個壞法(論文 4.1;ast-grep 語法樹,乾節點如 log、斷言、時間不挑)與帳上狀態(沒跑、殺掉 by `<平台:測試>`、存活、存活(合併快篩判)、已放行、不唯一、跑不出結果、過期);rc 3 是 ast-grep 不在、或有檔算不出來(其他檔照列,stderr 說哪幾支沒檢查到);主線版 `.lumos/config.json` 的 `choice.skip_dirs`(`[{"dir": "<模組路徑>/src/<source set>", "why": "<理由,至少 10 實字>"}]`,只收 source set 資料夾、不收 main、以 Main 結尾的 KMP 正式 source set(commonMain、androidMain…)與測試 source set,有一項壞整個鍵不用、全挑、stderr 警告)列的只在除錯版的資料夾不挑(比對照 `<dir>/**`,`app/src/debug` 不吃 `app/src/debugger`),統計行多印「略過(只在除錯版的資料夾):N 支有改動的檔」,推送前那一道也印一行;設定讀範圍起點跟主線分叉點那一版,分支上才加的要先進主線才生效(新分支首推也是全挑);測試平台宣告了其他程式語言(例如 csharp-xunit)時,範圍裡選擇點看不懂的 `.cs` 這類檔在最前面印一行沒看提醒(「提醒:這次改到 N 支 .cs 正式碼,選擇點只看 Kotlin,沒看過它們」),rc 不變([[Projects/CSharp誠實層_沒檢查要講_計劃]]) | 推送前規格閘才發現一堆行沒處置,要回頭跑 choice-kill、再提交帳 |
+-| 「跑選擇點的壞法、記帳」 | `lumos choice-kill [--diff <A..HEAD>] [--only <檔>:<行> …] [--max-mutants N] [--max-seconds S] [--no-merge] [--no-cov] [--reach-only] [--no-compile-check] [--cov-audit N] [--no-infect]`(工作目錄除簿記檔外要乾淨;真跑測試,放背景跑) | 對還沒有有效處置的行,批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),逐筆記治理帳;`--only` 可給多次(補完一批測試就一次驗那幾行、驗出殺掉直接記帳:每行都不受「守的測試沒變不重跑」限制,同一行給兩次只跑一次;先全驗,有一行不是有選擇點的改到的行、是乾節點、沒有壞法或候選壞法用完、那支檔算不出或在 `choice.skip_dirs` 裡就全部列出並寫原因、rc 2、一個壞法都不跑;已放行的行印一行不重跑、其餘照跑;壞法數超過 `--max-mutants` 照截、stderr 印截掉幾個與要帶多大的 `--max-mutants`);平台設定 `coverage: true` 時先在同一棵隔離樹逐支掛 JaCoCo 量基準(只支援 `test<變體>UnitTest` 任務),每個壞法只跑經過那一行的條款測試、沒有條款經過的行不跑直接記存活(via cov),每行記一筆覆蓋分類(reach,choice-points 在存活後面印「<分類> 未判讀」或「未分類」);`--no-cov` 這次關掉、`--reach-only` 只對存活還沒有有效分類的行補分類(不跑壞法,不能跟 `--no-cov`、`--only`、`--max-mutants`、`--no-merge` 同給);覆蓋判「沒有條款經過」的行每次抽 `--cov-audit N` 行(預設 2,0 關;另抽 1 行經過條款的)照跑全部守的測試,抽到的被殺掉印「覆蓋判錯」、其餘照跑,那個版本之後不再依覆蓋判沒有條款經過;Android 平台(平台設定 `compile_check`,預設 Android 開)跑測試前先在同一棵樹編一次原樹與這批壞法(只花總時限四分之一),確認編不過的壞法記 invalid、換同一行下一個候選,候選用完的行印「沒有可用壞法」、不跑也不擋(檔改了從第一個候選重驗;choice-points、推送前、situation-rule --point 挑同一個候選),`--no-compile-check` 這次關掉;run_cmd 是帶模組的 Gradle 單元測試任務(`./gradlew :app:testDebugUnitTest --tests '*{method}'`)時(一個壞法、`--only` 單點也算),預設先把單支基準綠的測試合成一次呼叫當「全部存活」的快篩(只判存活;有失敗時逐支先跑合併結果裡紅的那幾支,不乾淨就照原順序逐支跑;開跑先量齊單支基準與合併基準,時限不夠量齊就不合併);某個平台組這次不合併時標準錯誤會印一行原因(時限不夠會講要帶多大的 `--max-seconds`),`--no-merge` 或 `LUMOS_SKIP_CHOICE_MERGE=1` 關掉回到逐支;**驗合併判的存活**:`lumos choice-points` 找印「存活(合併快篩判)」的行,逐行 `lumos choice-kill --no-merge --only <檔>:<行>` 重判(已放行的行要先改 .lumos/lint-waivers.json 撤放行,`--only` 碰到會提醒),新紀錄以最新一筆為準;判完全部壞法之後預設對存活的運算子類壞法做**感染觀測**(另開一棵隔離樹,在那一點同時算原版與壞版的值、照原版往下走;只觀測推得出編譯與合併指令的平台組;時窗取總時限剩下的秒數、最多 600 秒,不到 60 秒不觀測——要觀測得帶大 `--max-seconds` 或用 `--only <檔>:<行>` 補),每個存活記一筆 infect 事件(沒求值到、求值到但相同、觸發了差異、沒有觀測附原因),choice-points 與存活清單在存活底下印「怎麼殺掉它:…」與「觀測:…」,`--no-infect` 或 `LUMOS_SKIP_CHOICE_INFECT=1` 只關這一次;rc 0 全處置、1 有存活、2 有跑不出結果、不唯一、沒跑完、有檔算不出選擇點(那幾支這次不跑)或跑之前的檢查不過(沒規格、沒有可守的測試、run_cmd 沒 {method});之後**提交治理帳** | 推送前規格閘擋「缺紀錄」 |
++| 「Kotlin、C# 改動裡的選擇(換一種寫法照樣編得過、行為不同)有沒有需求守著?」 | `lumos choice-points [--diff <A..B>]`(唯讀;沒給範圍跟推送前那一道同一套) | 每一行改到的行最多挑一個壞法(論文 4.1;ast-grep 語法樹,乾節點如 log、斷言、時間不挑)與帳上狀態(沒跑、殺掉 by `<平台:測試>`、存活、存活(合併快篩判)、已放行、不唯一、跑不出結果、過期);rc 3 是 ast-grep 不在、或有檔算不出來(其他檔照列,stderr 說哪幾支沒檢查到);主線版 `.lumos/config.json` 的 `choice.skip_dirs`(`[{"dir": "<模組路徑>/src/<source set>", "why": "<理由,至少 10 實字>"}]`,只收 source set 資料夾、不收 main、以 Main 結尾的 KMP 正式 source set(commonMain、androidMain…)與測試 source set,有一項壞整個鍵不用、全挑、stderr 警告)列的只在除錯版的資料夾不挑(比對照 `<dir>/**`,`app/src/debug` 不吃 `app/src/debugger`),統計行多印「略過(只在除錯版的資料夾):N 支有改動的檔」,推送前那一道也印一行;設定讀範圍起點跟主線分叉點那一版,分支上才加的要先進主線才生效(新分支首推也是全挑);C# 要在 `.lumos/config.json` 明寫 `csharp-xunit` 測試平台才列(列號 `CS-` 開頭;自動產生的檔與不是 UTF-8 的檔不挑,各印一行;不做合批編譯、合併快篩與逐測試覆蓋,生效日看 `LUMOS_CHOICE_SINCE_CSHARP`;寫法見 csharp-idioms 的〈選擇點〉節,[[Projects/CSharp選擇點回指_計劃]]);測試平台宣告了選擇點不支援的程式語言(例如 swift-xctest)時,範圍裡選擇點看不懂的檔在最前面印一行沒看提醒(「提醒:這次改到 N 支 .swift 正式碼,選擇點只看 Kotlin,沒看過它們」;專案宣告了 C# 平台時那一句是「只看 Kotlin、C#」),宣告了 C# 平台但還沒到生效日(含被環境變數推到未來)時 `.cs` 另印一行「選擇點對 C# 還沒生效(生效日 <日期>),沒看過它們」,rc 不變([[Projects/CSharp誠實層_沒檢查要講_計劃]]) | 推送前規格閘才發現一堆行沒處置,要回頭跑 choice-kill、再提交帳 |
++| 「跑選擇點的壞法、記帳」 | `lumos choice-kill [--diff <A..HEAD>] [--only <檔>:<行> …] [--max-mutants N] [--max-seconds S] [--no-merge] [--no-cov] [--reach-only] [--no-compile-check] [--cov-audit N] [--no-infect]`(工作目錄除簿記檔外要乾淨;真跑測試,放背景跑) | 對還沒有有效處置的行,批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),逐筆記治理帳;`--only` 可給多次(補完一批測試就一次驗那幾行、驗出殺掉直接記帳:每行都不受「守的測試沒變不重跑」限制,同一行給兩次只跑一次;先全驗,有一行不是有選擇點的改到的行、是乾節點、沒有壞法或候選壞法用完、那支檔算不出或在 `choice.skip_dirs` 裡就全部列出並寫原因、rc 2、一個壞法都不跑;已放行的行印一行不重跑、其餘照跑;壞法數超過 `--max-mutants` 照截、stderr 印截掉幾個與要帶多大的 `--max-mutants`);平台設定 `coverage: true` 時先在同一棵隔離樹逐支掛 JaCoCo 量基準(只支援 `test<變體>UnitTest` 任務),每個壞法只跑經過那一行的條款測試、沒有條款經過的行不跑直接記存活(via cov),每行記一筆覆蓋分類(reach,choice-points 在存活後面印「<分類> 未判讀」或「未分類」);`--no-cov` 這次關掉、`--reach-only` 只對存活還沒有有效分類的行補分類(不跑壞法,不能跟 `--no-cov`、`--only`、`--max-mutants`、`--no-merge` 同給);覆蓋判「沒有條款經過」的行每次抽 `--cov-audit N` 行(預設 2,0 關;另抽 1 行經過條款的)照跑全部守的測試,抽到的被殺掉印「覆蓋判錯」、其餘照跑,那個版本之後不再依覆蓋判沒有條款經過;Android 平台(平台設定 `compile_check`,預設 Android 開)跑測試前先在同一棵樹編一次原樹與這批壞法(只花總時限四分之一),確認編不過的壞法記 invalid、換同一行下一個候選,候選用完的行印「沒有可用壞法」、不跑也不擋(檔改了從第一個候選重驗;choice-points、推送前、situation-rule --point 挑同一個候選),`--no-compile-check` 這次關掉;C# 平台不支援合批編譯、合併快篩與逐測試覆蓋(平台設定寫 `compile_check: true`、`coverage: true` 各只提醒一行;壞法編不過不換候選,記跑不出結果、要人處置;`run_cmd` 另有開跑前檢查,不過就 rc 2 不跑——見 csharp-idioms 的〈選擇點〉節);run_cmd 是帶模組的 Gradle 單元測試任務(`./gradlew :app:testDebugUnitTest --tests '*{method}'`)時(一個壞法、`--only` 單點也算),預設先把單支基準綠的測試合成一次呼叫當「全部存活」的快篩(只判存活;有失敗時逐支先跑合併結果裡紅的那幾支,不乾淨就照原順序逐支跑;開跑先量齊單支基準與合併基準,時限不夠量齊就不合併);某個平台組這次不合併時標準錯誤會印一行原因(時限不夠會講要帶多大的 `--max-seconds`),`--no-merge` 或 `LUMOS_SKIP_CHOICE_MERGE=1` 關掉回到逐支;**驗合併判的存活**:`lumos choice-points` 找印「存活(合併快篩判)」的行,逐行 `lumos choice-kill --no-merge --only <檔>:<行>` 重判(已放行的行要先改 .lumos/lint-waivers.json 撤放行,`--only` 碰到會提醒),新紀錄以最新一筆為準;判完全部壞法之後預設對存活的運算子類壞法做**感染觀測**(另開一棵隔離樹,在那一點同時算原版與壞版的值、照原版往下走;只觀測推得出編譯與合併指令的平台組;時窗取總時限剩下的秒數、最多 600 秒,不到 60 秒不觀測——要觀測得帶大 `--max-seconds` 或用 `--only <檔>:<行>` 補),每個存活記一筆 infect 事件(沒求值到、求值到但相同、觸發了差異、沒有觀測附原因),choice-points 與存活清單在存活底下印「怎麼殺掉它:…」與「觀測:…」,`--no-infect` 或 `LUMOS_SKIP_CHOICE_INFECT=1` 只關這一次;rc 0 全處置、1 有存活、2 有跑不出結果、不唯一、沒跑完、有檔算不出選擇點(那幾支這次不跑)或跑之前的檢查不過(沒規格、沒有可守的測試、run_cmd 沒 {method});之後**提交治理帳** | 推送前規格閘擋「缺紀錄」 |
+ | 「選擇點存活要分層:規格沒寫、正文寫了條款沒收、條款寫了測試沒驗到、還是等價」 | ①`lumos choice-layer --template [--diff <A..B>] [--redo <檔>:<行>]` 出判讀材料(stdout 第 1 份、stderr 清單編號與份數;其他份 `--part <n> --list <編號>`)②派**全新代理**,派工詞只放材料與作答格式(不放你的結論),拿不準一律歸第 1 層 ③結果存成 JSON 後 `lumos choice-layer <結果.json> --list <編號>` ④提交治理帳與 `governance/choice-layers/`;判錯撤回 `lumos choice-layer --withdraw <檔>:<行> --reason "<至少 10 實字>"` | 材料只含條款、預期值表、分段正文、壞法前後與覆蓋分類,不含已記的層與處置;記錄先整份驗(引句要逐字出自它標的條款或段,第 3 層要引有綁測試的條款、第 2 層的引句不能也在條款裡),一筆不合整份拒收;依據變了標「⚠ 計劃改過、待複核」照樣顯示,一批處置完再重跑 --template 複核 | 判讀只改提示文字:擋不擋、回報上限、放行鍵都不看層;第 4 層建議等價照樣要人放行(放行前先反證,見下一列) |
+ | 「選擇點存活判第 4 層(建議等價),放行之前」 | **先反證**:這一批第 4 層、還沒放行的存活交給**一個**代理(不逐個派)①`git worktree add ../<repo>-equiv -b equiv-<日期>` 開獨立工作樹與暫用分支(主工作目錄不動)②在那裡替每一行寫候選測試,在那棵樹的計劃為它加一條暫用條款綁測試(choice-kill 只跑計劃綁的測試),提交 ③`lumos choice-kill --only <檔>:<行> --only <檔>:<行> …` 一次驗 ④**殺掉的**:那支測試帶回主工作目錄照補測試的流程走,那一行 `lumos choice-layer --template --redo <檔>:<行>` 重判層(照規格有沒有寫、寫在哪判第 1、2 或 3 層,不固定第 3 層:殺得掉只證明行為不同,不證明條款排除它)⑤**殺不掉的**:才照等價放行,`lumos lint-waive choice:<檔>:<行> --note "等價:反證未果:<試了什麼>"` ⑥收尾把暫用分支與工作樹整個刪掉(暫用分支不推) | 只靠提示的語言模型判等價只有五成多準(Meta ACH 加反證才到九成五,https://arxiv.org/html/2501.12862v1);判讀材料的作答說明也寫了「第 4 層會被反證」 | 把其實殺得掉的存活當等價放行,需求缺口一起放過去 |
+ | 「選擇點存活:規格沒寫」 | 先在對話裡把要寫回的條款講給使用者,同意後 `lumos situation-rule --point <檔>:<行> --plan Projects/<計劃名> --clause "<條款>" --test <測試> --consent "<使用者原話>"`(壞法與要補的 import 由那一行算出來,不帶 --old/--new;跟 --seg 互斥) | 套上那個壞法、綁的測試紅了才寫回條款,記人裁事件(帶 point)與一筆 choice-kill killed;條款文字與測試已存在就把既有條款記給這一行;**會改計劃**,排在 `code-loop pass` 之前 | 沒有出處的選擇照樣推上去(論文 2.3 的存活交人處置) |
+ | 「選擇點存活:換了一樣、不是需求、壞法不適用(或不唯一、跑不出結果)」 | `lumos lint-waive choice:<檔>:<行> --note "<等價\|不是需求\|不適用>:<理由,至少 10 實字>"`;在主線上(新專案第一次推送)加 `--diff <A..B>`,起點照抄推送閘印的(空樹 `4b825dc` 縮寫也收) | 放行檔記那一行的行指紋(rebase 不失效);帶 `--diff` 的放行事件多記 `diff` 欄;`--diff` 只給 `choice:` 用、不跟 `--list`/`--ack`/`--all` 併用;推送前那一道從被推版本讀放行檔;`gov --stats` 依 (列號, 外層宣告) 列乾節點候選(同形狀放行 3 次以上,人決定要不要加〈乾節點規則〉,論文 3.1) | 判「不是需求」不會自動推廣,同形狀要一行一行放 |
+ | 「推送被『選擇點 N 行沒有有效處置』擋下」 | 照每種原因後面的指令:缺紀錄 → `choice-kill` 後提交帳;存活(回報上限抽中的,上限是有增行的檔數 × 7,論文 2.3;拆成 存活·第1層 到 存活·第4層 與 存活·未判讀,各自一句處置)→ 第 1 層問人後 situation-rule --point、第 2 層照正文補條款與邊界測試、第 3 層在那條條款補測試、第 4 層先反證(見上面「放行之前」那列)、殺不掉才 lint-waive choice: --note "等價:反證未果:…"、未判讀先跑 choice-layer --template 判讀;過期(殺掉它的測試沒有條款綁了)→ 重綁或重跑;無規格 → 計劃補 lands_in 或連結 | 推送閘只讀被推送版本(B)的治理帳、放行檔與計劃;ast-grep 不在、掃描逾時、讀檔失敗只提醒記 unverified;帳在 B 不存在或讀不出才擋;掛鉤認得時帶 `--push-remote/--pushed-ref`,功能分支的改到的行從主線分岔點算 | 帳沒提交就推,B 版看不到紀錄 = 缺紀錄 |
+ | 「新增告警閘擋下來,那條是誤報」 | `lumos lint-waive <指紋> --note "<為什麼放行>"`;看放行過什麼 `--list`(標出 AI 放的、還沒人看過的);人看過之後 `--ack --all` | 理由去掉空白至少 10 個字;放行時在終端問一句是不是本人確認,答 y 記成人放的、答 n 不放行,沒有互動終端記成 AI 放的(推送前小結與健檢會一直列,直到人在終端 `--ack --all`)。放行綁指紋不綁版本,寫進 `.lumos/lint-waivers.json`(要一起提交)並記一筆治理帳 | 不放行就推不上去;健檢會數這個專案放行了幾條 |
+ | 「新增告警閘列了作弊候選(`tq/` 開頭)」 | 照擋下訊息每條的「該確認」看那個改動是不是需求要的:是就照印好的放行指令放行、理由寫為什麼是需求要的;不是就改回去。手動看一段範圍 `lumos test-guard --diff <起點>..<終點> [--json]` | 從跟主線的分岔點起算;宣告的程式語言裡作弊比對不認得的檔(只認 Kotlin/Java)在候選清單前印沒看提醒並列檔名,`--json` 多一個 `unseen` 欄位(`{files:[{path,kind}],error}`);刪測試、加跳過標記、斷言變少變弱、預期值被改、沒斷言的新測試、try 沒 fail 或 catch 吞掉斷言、逾時調大、基準圖有變、正式程式偵測測試環境,新測試相對規格閘紅燈版被改弱(`tq/redbase-weakened`)、紅燈版的測試不見了(`tq/redbase-unmatched`)、紅燈版讀不到或沒提交(`tq/redbase-unreadable`,沒提交就 `git add` 那支 `governance/redbase/` 底下的檔),都只是候選不是定罪。比對工具自己出錯時擋下(訊息寫「作弊比對沒跑完」),單次出口 `LUMOS_SKIP_LINT_NEW=1`(留帳)。設成 warn 只報不擋、off 時比對照樣在背後跑、有候選或比對出錯時留帳;同一次推送把閘放寬照放寬前判 | 測試被改成不會紅,壞掉的程式照樣過推送 |
+ | 「把一個坑固化成每次提交都會跑的規則」 | 規則放 `.lumos/rules/`、會被它抓到的樣本放 `.lumos/rules/samples/`,登記進 `index.json`,再 `lumos rule-check` | 每條規則都要有一支真的翻紅的樣本;沒樣本或樣本不翻紅 rc1 | 沒有會翻紅的樣本的規則可能是死的,跟沒有規則一樣 |
+ | 「漏網的問題本來哪條規則該抓」 | 記逃逸帳時帶 `--rule <規則id\|none>`;看待辦 `lumos rule-gap` | 列出「標了該抓、但規則還沒寫」的,附漏過幾次 | 逃逸帳只記漏掉了,不標規則就不會長出新守衛 |
+ | 「這次改動有沒有打破哪條硬合約?」 | `lumos bound-tests --diff <範圍> [--advisory]` | green / red / 沒東西可跑。**紅了是要修測試,不是補審查留痕** | ★2026-09-07 起低風險推送也跑★,紅了印出來記帳但不擋;高風險照舊擋。預設一支一支跑;要同時跑見安裝維運的 `bound_tests.parallel` |

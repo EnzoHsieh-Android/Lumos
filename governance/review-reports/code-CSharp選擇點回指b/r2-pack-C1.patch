@@ -1,0 +1,1149 @@
+diff --git a/configs/ast-grep/csharp-choice/rules-arid/arid.yml b/configs/ast-grep/csharp-choice/rules-arid/arid.yml
+new file mode 100644
+index 000000000..1aaca3fc0
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-arid/arid.yml
+@@ -0,0 +1,45 @@
++# 乾節點規則(論文 3.1、附錄 A):命中節點的範圍內不產生壞法;列號對應 C# 型錄〈乾節點規則〉。
++# 刪陳述那一列(CS-15)命中的是整個陳述(含分號),比裡面的呼叫大一圈,所以乾的呼叫單獨成一句時,連那一整句一起算乾。
++id: CA-1
++language: csharp
++severity: hint
++message: 記錄與除錯輸出(論文附錄 A.1.1)
++utils:
++  log-call:
++    kind: invocation_expression
++    any:
++      # ILogger 的擴充方法(名字夠特別,不看接收者):x.LogInformation(…)、x?.LogError(…)
++      - regex: '^[^(]*[.]\s*Log(Trace|Debug|Information|Warning|Error|Critical)\s*\('
++      # 接收者叫 logger、log(可帶底線與 this.)的 Log(…)、BeginScope 不收
++      - regex: '^(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)\s*\??\s*\.\s*Log\s*\('
++      # Serilog 的等級方法(Verbose…Fatal 與帶等級參數的 Write;靜態 Log 與 ILogger 介面同名):接收者照上一行的字表,另認 Log.Logger、Serilog.Log
++      - regex: '^(Serilog\s*\.\s*)?(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)(\s*\.\s*Logger)?\s*\??\s*\.\s*(Verbose|Debug|Information|Warning|Error|Fatal|Write)\s*\('
++      - regex: '^(System\s*\.\s*)?Console\s*\.\s*((Error|Out)\s*\.\s*)?Write(Line)?\s*\('
++      - regex: '^(System\s*\.\s*Diagnostics\s*\.\s*)?(Debug|Trace)\s*\.\s*\w+\s*\('
++rule:
++  any:
++    - matches: log-call
++    - kind: expression_statement
++      has: {matches: log-call}
++---
++id: CA-2
++language: csharp
++severity: hint
++message: 引數檢查的丟例外輔助(論文附錄 A.1.5)
++utils:
++  throw-helper:
++    kind: invocation_expression
++    regex: '^([A-Za-z_]\w*\s*\.\s*)*\w*Exception\s*\.\s*Throw\w*\s*(<[^>(]*>\s*)?\('
++rule:
++  any:
++    - matches: throw-helper
++    - kind: expression_statement
++      has: {matches: throw-helper}
++---
++id: CA-3
++language: csharp
++severity: hint
++message: nameof(只拿名字,不是行為)
++rule:
++  kind: invocation_expression
++  regex: '^nameof\s*\('
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/aor.yml b/configs/ast-grep/csharp-choice/rules-choice/aor.yml
+new file mode 100644
+index 000000000..4d708d17d
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-choice/aor.yml
+@@ -0,0 +1,45 @@
++# 算術運算子(論文表 1 AOR);寫法同 ror.yml。字串串接由型錄的型別前提「運算元是字串」事前擋
++id: CS-10
++language: csharp
++severity: hint
++message: 算術運算子 +(論文表 1 AOR)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A + $B; } }'
++    selector: binary_expression
++---
++id: CS-11
++language: csharp
++severity: hint
++message: 算術運算子 -(論文表 1 AOR)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A - $B; } }'
++    selector: binary_expression
++---
++id: CS-12
++language: csharp
++severity: hint
++message: 算術運算子 *(論文表 1 AOR)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A * $B; } }'
++    selector: binary_expression
++---
++id: CS-13
++language: csharp
++severity: hint
++message: 算術運算子 /(論文表 1 AOR)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A / $B; } }'
++    selector: binary_expression
++---
++id: CS-14
++language: csharp
++severity: hint
++message: 算術運算子 %(論文表 1 AOR)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A % $B; } }'
++    selector: binary_expression
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/api.yml b/configs/ast-grep/csharp-choice/rules-choice/api.yml
+new file mode 100644
+index 000000000..ae050f4d3
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-choice/api.yml
+@@ -0,0 +1,582 @@
++# API 兄弟寫法:方法名與列舉成員名。命中的節點就是那個識別字本身,壞法是把整個識別字換成樣板;
++# 只認「被呼叫的成員名」與「成員存取的成員名」位置,宣告處的同名識別字(public int Min { get; set; })不中
++id: CS-19
++language: csharp
++severity: hint
++message: First(兄弟寫法 FirstOrDefault、Single)
++rule:
++  kind: identifier
++  regex: '^First$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.First(…))或條件存取的成員綁定(a?.First(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(First<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(First.Run() 的 First)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-20
++language: csharp
++severity: hint
++message: FirstOrDefault(兄弟寫法 First)
++rule:
++  kind: identifier
++  regex: '^FirstOrDefault$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.FirstOrDefault(…))或條件存取的成員綁定(a?.FirstOrDefault(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(FirstOrDefault<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(FirstOrDefault.Run() 的 FirstOrDefault)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-21
++language: csharp
++severity: hint
++message: Single(兄弟寫法 SingleOrDefault、First)
++rule:
++  kind: identifier
++  regex: '^Single$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.Single(…))或條件存取的成員綁定(a?.Single(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(Single<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(Single.Run() 的 Single)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-22
++language: csharp
++severity: hint
++message: SingleOrDefault(兄弟寫法 Single)
++rule:
++  kind: identifier
++  regex: '^SingleOrDefault$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.SingleOrDefault(…))或條件存取的成員綁定(a?.SingleOrDefault(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(SingleOrDefault<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(SingleOrDefault.Run() 的 SingleOrDefault)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-23
++language: csharp
++severity: hint
++message: Any(兄弟寫法 All)
++rule:
++  kind: identifier
++  regex: '^Any$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.Any(…))或條件存取的成員綁定(a?.Any(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(Any<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression, has: {field: arguments, has: {kind: argument}}}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression, has: {field: arguments, has: {kind: argument}}}}
++      # 成員存取的接收者位置(Any.Run() 的 Any)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-24
++language: csharp
++severity: hint
++message: All(兄弟寫法 Any)
++rule:
++  kind: identifier
++  regex: '^All$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.All(…))或條件存取的成員綁定(a?.All(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(All<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression, has: {field: arguments, has: {kind: argument}}}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression, has: {field: arguments, has: {kind: argument}}}}
++      # 成員存取的接收者位置(All.Run() 的 All)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-25
++language: csharp
++severity: hint
++message: Skip(兄弟寫法 Take)
++rule:
++  kind: identifier
++  regex: '^Skip$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.Skip(…))或條件存取的成員綁定(a?.Skip(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(Skip<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(Skip.Run() 的 Skip)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-26
++language: csharp
++severity: hint
++message: Take(兄弟寫法 Skip)
++rule:
++  kind: identifier
++  regex: '^Take$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.Take(…))或條件存取的成員綁定(a?.Take(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(Take<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(Take.Run() 的 Take)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-27
++language: csharp
++severity: hint
++message: OrderBy(兄弟寫法 OrderByDescending)
++rule:
++  kind: identifier
++  regex: '^OrderBy$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.OrderBy(…))或條件存取的成員綁定(a?.OrderBy(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(OrderBy<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(OrderBy.Run() 的 OrderBy)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-28
++language: csharp
++severity: hint
++message: OrderByDescending(兄弟寫法 OrderBy)
++rule:
++  kind: identifier
++  regex: '^OrderByDescending$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.OrderByDescending(…))或條件存取的成員綁定(a?.OrderByDescending(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(OrderByDescending<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(OrderByDescending.Run() 的 OrderByDescending)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-29
++language: csharp
++severity: hint
++message: Min(兄弟寫法 Max)
++rule:
++  kind: identifier
++  regex: '^Min$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.Min(…))或條件存取的成員綁定(a?.Min(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(Min<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(Min.Run() 的 Min)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-30
++language: csharp
++severity: hint
++message: Max(兄弟寫法 Min)
++rule:
++  kind: identifier
++  regex: '^Max$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.Max(…))或條件存取的成員綁定(a?.Max(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(Max<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(Max.Run() 的 Max)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-31
++language: csharp
++severity: hint
++message: Union(兄弟寫法 Concat)
++rule:
++  kind: identifier
++  regex: '^Union$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.Union(…))或條件存取的成員綁定(a?.Union(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(Union<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(Union.Run() 的 Union)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-32
++language: csharp
++severity: hint
++message: Concat(兄弟寫法 Union)
++rule:
++  kind: identifier
++  regex: '^Concat$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.Concat(…))或條件存取的成員綁定(a?.Concat(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(Concat<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(Concat.Run() 的 Concat)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-33
++language: csharp
++severity: hint
++message: StartsWith(兄弟寫法 EndsWith)
++rule:
++  kind: identifier
++  regex: '^StartsWith$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.StartsWith(…))或條件存取的成員綁定(a?.StartsWith(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(StartsWith<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(StartsWith.Run() 的 StartsWith)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-34
++language: csharp
++severity: hint
++message: EndsWith(兄弟寫法 StartsWith)
++rule:
++  kind: identifier
++  regex: '^EndsWith$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.EndsWith(…))或條件存取的成員綁定(a?.EndsWith(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(EndsWith<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(EndsWith.Run() 的 EndsWith)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-35
++language: csharp
++severity: hint
++message: ToLower(兄弟寫法 ToUpper)
++rule:
++  kind: identifier
++  regex: '^ToLower$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.ToLower(…))或條件存取的成員綁定(a?.ToLower(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(ToLower<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(ToLower.Run() 的 ToLower)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-36
++language: csharp
++severity: hint
++message: ToUpper(兄弟寫法 ToLower)
++rule:
++  kind: identifier
++  regex: '^ToUpper$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.ToUpper(…))或條件存取的成員綁定(a?.ToUpper(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(ToUpper<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(ToUpper.Run() 的 ToUpper)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-37
++language: csharp
++severity: hint
++message: ToLowerInvariant(兄弟寫法 ToUpperInvariant)
++rule:
++  kind: identifier
++  regex: '^ToLowerInvariant$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.ToLowerInvariant(…))或條件存取的成員綁定(a?.ToLowerInvariant(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(ToLowerInvariant<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(ToLowerInvariant.Run() 的 ToLowerInvariant)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-38
++language: csharp
++severity: hint
++message: ToUpperInvariant(兄弟寫法 ToLowerInvariant)
++rule:
++  kind: identifier
++  regex: '^ToUpperInvariant$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.ToUpperInvariant(…))或條件存取的成員綁定(a?.ToUpperInvariant(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(ToUpperInvariant<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(ToUpperInvariant.Run() 的 ToUpperInvariant)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-39
++language: csharp
++severity: hint
++message: IsNullOrEmpty(兄弟寫法 IsNullOrWhiteSpace)
++rule:
++  kind: identifier
++  regex: '^IsNullOrEmpty$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.IsNullOrEmpty(…))或條件存取的成員綁定(a?.IsNullOrEmpty(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(IsNullOrEmpty<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(IsNullOrEmpty.Run() 的 IsNullOrEmpty)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-40
++language: csharp
++severity: hint
++message: IsNullOrWhiteSpace(兄弟寫法 IsNullOrEmpty)
++rule:
++  kind: identifier
++  regex: '^IsNullOrWhiteSpace$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.IsNullOrWhiteSpace(…))或條件存取的成員綁定(a?.IsNullOrWhiteSpace(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(IsNullOrWhiteSpace<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(IsNullOrWhiteSpace.Run() 的 IsNullOrWhiteSpace)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-41
++language: csharp
++severity: hint
++message: StringComparison.Ordinal(兄弟寫法 OrdinalIgnoreCase)
++rule:
++  kind: identifier
++  regex: '^Ordinal$'
++  # 只認成員存取 StringComparison.Ordinal 的成員名位置(可帶 System. 開頭);別的型別的同名成員、宣告處的同名識別字不中
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(System\s*\.\s*)?StringComparison\s*\.\s*Ordinal$'
++---
++id: CS-42
++language: csharp
++severity: hint
++message: StringComparison.OrdinalIgnoreCase(兄弟寫法 Ordinal)
++rule:
++  kind: identifier
++  regex: '^OrdinalIgnoreCase$'
++  # 只認成員存取 StringComparison.OrdinalIgnoreCase 的成員名位置(可帶 System. 開頭);別的型別的同名成員、宣告處的同名識別字不中
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(System\s*\.\s*)?StringComparison\s*\.\s*OrdinalIgnoreCase$'
++---
++id: CS-43
++language: csharp
++severity: hint
++message: MidpointRounding.ToEven(兄弟寫法 AwayFromZero)
++rule:
++  kind: identifier
++  regex: '^ToEven$'
++  # 只認成員存取 MidpointRounding.ToEven 的成員名位置(可帶 System. 開頭);別的型別的同名成員、宣告處的同名識別字不中
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(System\s*\.\s*)?MidpointRounding\s*\.\s*ToEven$'
++---
++id: CS-44
++language: csharp
++severity: hint
++message: MidpointRounding.AwayFromZero(兄弟寫法 ToEven)
++rule:
++  kind: identifier
++  regex: '^AwayFromZero$'
++  # 只認成員存取 MidpointRounding.AwayFromZero 的成員名位置(可帶 System. 開頭);別的型別的同名成員、宣告處的同名識別字不中
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(System\s*\.\s*)?MidpointRounding\s*\.\s*AwayFromZero$'
++---
++id: CS-45
++language: csharp
++severity: hint
++message: Floor(兄弟寫法 Ceiling)
++rule:
++  kind: identifier
++  regex: '^Floor$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.Floor(…))或條件存取的成員綁定(a?.Floor(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(Floor<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(Floor.Run() 的 Floor)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-46
++language: csharp
++severity: hint
++message: Ceiling(兄弟寫法 Floor)
++rule:
++  kind: identifier
++  regex: '^Ceiling$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.Ceiling(…))或條件存取的成員綁定(a?.Ceiling(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(Ceiling<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(Ceiling.Run() 的 Ceiling)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-47
++language: csharp
++severity: hint
++message: AddDays(兄弟寫法 AddHours)
++rule:
++  kind: identifier
++  regex: '^AddDays$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.AddDays(…))或條件存取的成員綁定(a?.AddDays(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(AddDays<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(AddDays.Run() 的 AddDays)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/lcr.yml b/configs/ast-grep/csharp-choice/rules-choice/lcr.yml
+new file mode 100644
+index 000000000..bc28559cd
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-choice/lcr.yml
+@@ -0,0 +1,18 @@
++# 邏輯運算子(論文表 1 LCR);寫法同 ror.yml
++id: CS-7
++language: csharp
++severity: hint
++message: 邏輯運算子 &&(論文表 1 LCR)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A && $B; } }'
++    selector: binary_expression
++---
++id: CS-8
++language: csharp
++severity: hint
++message: 邏輯運算子 ||(論文表 1 LCR)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A || $B; } }'
++    selector: binary_expression
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/nul.yml b/configs/ast-grep/csharp-choice/rules-choice/nul.yml
+new file mode 100644
+index 000000000..6dee04265
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-choice/nul.yml
+@@ -0,0 +1,29 @@
++# 空值處理(NUL 類):??、?.、??=;需要運算元,寫法同 ror.yml
++id: CS-16
++language: csharp
++severity: hint
++message: 空值合併 ??(換成 ! 從用預設值變成照用 null)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A ?? $B; } }'
++    selector: binary_expression
++---
++id: CS-17
++language: csharp
++severity: hint
++message: 條件存取 ?.(換成 !. 從略過變成當掉)
++rule:
++  # 命中整個條件存取運算式(從接收者開頭起算),$A 是接收者:? 是匿名記號,規則沒法直接命中它;
++  # 引擎從 $A 結尾往後跳過空白找第一個 ?.(中間夾註解時定位不到、不產生候選)。$A?[0] 是 element_binding_expression,這條樣式不中
++  pattern:
++    context: 'class C { void M() { var x = $A?.$M; } }'
++    selector: conditional_access_expression
++---
++id: CS-18
++language: csharp
++severity: hint
++message: 空值合併指派 ??=(換成 = 每次都蓋掉)
++rule:
++  pattern:
++    context: 'class C { void M() { $A ??= $B; } }'
++    selector: assignment_expression
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/ror.yml b/configs/ast-grep/csharp-choice/rules-choice/ror.yml
+new file mode 100644
+index 000000000..a87f014dd
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-choice/ror.yml
+@@ -0,0 +1,56 @@
++# 關係與相等運算子(論文表 1 ROR、附錄 A.1.23);列號對應 C# 型錄〈選擇點表〉(skills/csharp-idioms/checks-catalog.md)。
++# 一律用「帶外框程式的樣式加選擇器」寫:C# 的裸運算式不是合法的頂層程式,裸樣式 `$A > $B` 會被 ast-grep scan 拒收;
++# 只寫節點種類加正則命中位置一樣,但不回傳 $A、$B,引擎沒有運算元可換(check.py 的樣本自檢會擋)。
++id: CS-1
++language: csharp
++severity: hint
++message: 關係運算子 >(論文表 1 ROR)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A > $B; } }'
++    selector: binary_expression
++---
++id: CS-2
++language: csharp
++severity: hint
++message: 關係運算子 <(論文表 1 ROR)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A < $B; } }'
++    selector: binary_expression
++---
++id: CS-3
++language: csharp
++severity: hint
++message: 關係運算子 >=(論文表 1 ROR)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A >= $B; } }'
++    selector: binary_expression
++---
++id: CS-4
++language: csharp
++severity: hint
++message: 關係運算子 <=(論文表 1 ROR)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A <= $B; } }'
++    selector: binary_expression
++---
++id: CS-5
++language: csharp
++severity: hint
++message: 相等運算子 ==(論文附錄 A.1.23)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A == $B; } }'
++    selector: binary_expression
++---
++id: CS-6
++language: csharp
++severity: hint
++message: 相等運算子 !=(論文附錄 A.1.23)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A != $B; } }'
++    selector: binary_expression
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/sbr.yml b/configs/ast-grep/csharp-choice/rules-choice/sbr.yml
+new file mode 100644
+index 000000000..fc29a1bbc
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-choice/sbr.yml
+@@ -0,0 +1,29 @@
++# 刪掉呼叫陳述(論文表 1 SBR)。命中整個陳述(含結尾分號),刪掉後前後兩句原樣留著
++id: CS-15
++language: csharp
++severity: hint
++message: 刪掉呼叫陳述(論文表 1 SBR)
++utils:
++  code:
++    # 區塊裡「算一句」的兄弟節點:註解不算;follows/precedes 連匿名記號也看,所以區塊自己的 { 與 } 也要排除(空的巢狀區塊 {} 是兩個字元,照算一句)
++    not:
++      any:
++        - kind: comment
++        - regex: '^[{}]$'
++rule:
++  kind: expression_statement
++  has:
++    any:
++      - kind: invocation_expression
++      - kind: await_expression
++        has: {kind: invocation_expression}
++  not:
++    any:
++      # 父節點不是大括號區塊(= 只收區塊的直接子陳述;沒大括號的 if/for 本體、switch 分段裡的陳述不收)。寫成「不在非區塊裡」的雙重否定:
++      # 正面寫 inside: {kind: block} 時 ast-grep 會把整個外層區塊當次要標記塞進每個命中(Kotlin 規則包 sbr.yml 記過的輸出爆量)
++      - inside: {not: {kind: block}}
++      # 區塊唯一一句(刪了會留下空區塊,多半等價或只剩空方法):前面、後面都沒有別句。不用 nthChild 加 ofRule 數位置:那種寫法每一句都要把
++      # 整個區塊數一遍,一個區塊 5000 句呼叫時掃 4 秒多(2026-12-05 實測;這個寫法 0.1 秒,樣本與大檔上命中逐筆相同)
++      - all:
++          - not: {follows: {matches: code, stopBy: end}}
++          - not: {precedes: {matches: code, stopBy: end}}
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/uoi.yml b/configs/ast-grep/csharp-choice/rules-choice/uoi.yml
+new file mode 100644
+index 000000000..3ac2b8368
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-choice/uoi.yml
+@@ -0,0 +1,9 @@
++# 一元運算子(論文表 1 UOI):拿掉前綴 !;寫法同 ror.yml(s! 是後綴,不中)
++id: CS-9
++language: csharp
++severity: hint
++message: 前綴否定 !(論文表 1 UOI)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = !$B; } }'
++    selector: prefix_unary_expression
+diff --git a/configs/ast-grep/csharp-choice/rules-syntax/error.yml b/configs/ast-grep/csharp-choice/rules-syntax/error.yml
+new file mode 100644
+index 000000000..7a4d75233
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-syntax/error.yml
+@@ -0,0 +1,27 @@
++# 文法不認得的語法(tree-sitter 的 ERROR 節點),加上 C# 語法樹會剖錯的兩種形狀:選擇點節點本身、祖先或子孫跟它重疊就略過
++# ([[Projects/CSharp選擇點回指_計劃]] 範圍 4、〈實測〉1 與 7;用節點種類寫,不寫死例子)。規則 id 兩個語言同名(lumos 的 _CHOICE_SYNTAX_RULE)。
++id: syntax-error
++language: csharp
++severity: hint
++message: 文法不認得、或語法樹會剖錯的語法
++rule:
++  any:
++    - kind: ERROR
++    # ① 比較被剖成泛型:`F(a < b, c > d)` 的兩個引數被當成一個宣告運算式 `a<b, c> d`(型別是泛型名)。
++    # 真的宣告運算式只合法出現在 out 引數(`F(out List<int> x)`、具名的 `F(x: out List<int> y)`)與解構;out 引數不收,
++    # 解構的泛型型別會被多收(範圍內本來就沒有選擇點)
++    - kind: declaration_expression
++      has: {field: type, kind: generic_name}
++      not:
++        inside: {kind: argument, regex: '^(?:@?\w+\s*:\s*)?out\s'}
++    # 同一種剖錯的兩個變體:第二個比較接的是 >= 或一元式時,泛型名落在指派的左邊(`F(a < b, c >= d)`)或二元運算的運算元
++    # (`F(a < b, c > -d)`)。泛型名本身不能當指派對象或運算元(真的寫法是 List<int>.Empty 這種成員存取、Parse<int>(s) 這種呼叫),所以不會誤中
++    - kind: assignment_expression
++      has: {field: left, kind: generic_name}
++    - kind: binary_expression
++      has: {kind: generic_name}
++    # ② 括號開頭接 - + * & 被剖成轉型:`(a) - b` 變成「轉型成 a、運算元是一元式 -b」(`(a) && b` 是兩層 &,也算)。
++    # 只收這四種:它們同時也是二元運算子;! 與 ~ 接在括號後面只可能是真的轉型,-- 與 ++ 是另一個運算子。
++    # 真的轉型接一元式 `(int)-b` 也會命中(計劃〈不做〉:整段不挑,少檢查)
++    - kind: cast_expression
++      has: {field: value, kind: prefix_unary_expression, regex: '^(-[^-]|\+[^+]|\*|&)'}
+diff --git a/configs/ast-grep/csharp-choice/samples/api-guards.cs b/configs/ast-grep/csharp-choice/samples/api-guards.cs
+new file mode 100644
+index 000000000..668a1dc73
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/samples/api-guards.cs
+@@ -0,0 +1,115 @@
++// API 兄弟寫法的位置限定樣本(標記格式同 choice.cs):每一列的每道限定各一筆,規則是逐列各寫一份,所以樣本也逐列各放。
++// 每列四行:① `?.` 後面被呼叫 → 中;② 成員存取但沒被呼叫(屬性或方法群組)→ 不中;③ 同名識別字站在接收者位置 → 不中;④ 沒有接收者的裸呼叫 → 不中。
++// 「要帶引數」的兩列(Any、All)另加沒帶引數的兩行。這支檔只求剖得出語法樹,不求編得過。
++namespace Sample;
++
++public class ApiGuards
++{
++    public void Run(dynamic recv, dynamic arg)
++    {
++        var c19 = recv?.First(arg); // HIT CS-19
++        var p19 = recv.First; // MISS CS-19
++        var r19 = First.Run(arg); // MISS CS-19
++        var b19 = First(arg); // MISS CS-19
++        var c20 = recv?.FirstOrDefault(arg); // HIT CS-20
++        var p20 = recv.FirstOrDefault; // MISS CS-20
++        var r20 = FirstOrDefault.Run(arg); // MISS CS-20
++        var b20 = FirstOrDefault(arg); // MISS CS-20
++        var c21 = recv?.Single(arg); // HIT CS-21
++        var p21 = recv.Single; // MISS CS-21
++        var r21 = Single.Run(arg); // MISS CS-21
++        var b21 = Single(arg); // MISS CS-21
++        var c22 = recv?.SingleOrDefault(arg); // HIT CS-22
++        var p22 = recv.SingleOrDefault; // MISS CS-22
++        var r22 = SingleOrDefault.Run(arg); // MISS CS-22
++        var b22 = SingleOrDefault(arg); // MISS CS-22
++        var c23 = recv?.Any(arg); // HIT CS-23
++        var p23 = recv.Any; // MISS CS-23
++        var r23 = Any.Run(arg); // MISS CS-23
++        var b23 = Any(arg); // MISS CS-23
++        var n23 = recv.Any(); // MISS CS-23
++        var m23 = recv?.Any(); // MISS CS-23
++        var c24 = recv?.All(arg); // HIT CS-24
++        var p24 = recv.All; // MISS CS-24
++        var r24 = All.Run(arg); // MISS CS-24
++        var b24 = All(arg); // MISS CS-24
++        var n24 = recv.All(); // MISS CS-24
++        var m24 = recv?.All(); // MISS CS-24
++        var c25 = recv?.Skip(arg); // HIT CS-25
++        var p25 = recv.Skip; // MISS CS-25
++        var r25 = Skip.Run(arg); // MISS CS-25
++        var b25 = Skip(arg); // MISS CS-25
++        var c26 = recv?.Take(arg); // HIT CS-26
++        var p26 = recv.Take; // MISS CS-26
++        var r26 = Take.Run(arg); // MISS CS-26
++        var b26 = Take(arg); // MISS CS-26
++        var c27 = recv?.OrderBy(arg); // HIT CS-27
++        var p27 = recv.OrderBy; // MISS CS-27
++        var r27 = OrderBy.Run(arg); // MISS CS-27
++        var b27 = OrderBy(arg); // MISS CS-27
++        var c28 = recv?.OrderByDescending(arg); // HIT CS-28
++        var p28 = recv.OrderByDescending; // MISS CS-28
++        var r28 = OrderByDescending.Run(arg); // MISS CS-28
++        var b28 = OrderByDescending(arg); // MISS CS-28
++        var c29 = recv?.Min(arg); // HIT CS-29
++        var p29 = recv.Min; // MISS CS-29
++        var r29 = Min.Run(arg); // MISS CS-29
++        var b29 = Min(arg); // MISS CS-29
++        var c30 = recv?.Max(arg); // HIT CS-30
++        var p30 = recv.Max; // MISS CS-30
++        var r30 = Max.Run(arg); // MISS CS-30
++        var b30 = Max(arg); // MISS CS-30
++        var c31 = recv?.Union(arg); // HIT CS-31
++        var p31 = recv.Union; // MISS CS-31
++        var r31 = Union.Run(arg); // MISS CS-31
++        var b31 = Union(arg); // MISS CS-31
++        var c32 = recv?.Concat(arg); // HIT CS-32
++        var p32 = recv.Concat; // MISS CS-32
++        var r32 = Concat.Run(arg); // MISS CS-32
++        var b32 = Concat(arg); // MISS CS-32
++        var c33 = recv?.StartsWith(arg); // HIT CS-33
++        var p33 = recv.StartsWith; // MISS CS-33
++        var r33 = StartsWith.Run(arg); // MISS CS-33
++        var b33 = StartsWith(arg); // MISS CS-33
++        var c34 = recv?.EndsWith(arg); // HIT CS-34
++        var p34 = recv.EndsWith; // MISS CS-34
++        var r34 = EndsWith.Run(arg); // MISS CS-34
++        var b34 = EndsWith(arg); // MISS CS-34
++        var c35 = recv?.ToLower(arg); // HIT CS-35
++        var p35 = recv.ToLower; // MISS CS-35
++        var r35 = ToLower.Run(arg); // MISS CS-35
++        var b35 = ToLower(arg); // MISS CS-35
++        var c36 = recv?.ToUpper(arg); // HIT CS-36
++        var p36 = recv.ToUpper; // MISS CS-36
++        var r36 = ToUpper.Run(arg); // MISS CS-36
++        var b36 = ToUpper(arg); // MISS CS-36
++        var c37 = recv?.ToLowerInvariant(arg); // HIT CS-37
++        var p37 = recv.ToLowerInvariant; // MISS CS-37
++        var r37 = ToLowerInvariant.Run(arg); // MISS CS-37
++        var b37 = ToLowerInvariant(arg); // MISS CS-37
++        var c38 = recv?.ToUpperInvariant(arg); // HIT CS-38
++        var p38 = recv.ToUpperInvariant; // MISS CS-38
++        var r38 = ToUpperInvariant.Run(arg); // MISS CS-38
++        var b38 = ToUpperInvariant(arg); // MISS CS-38
++        var c39 = recv?.IsNullOrEmpty(arg); // HIT CS-39
++        var p39 = recv.IsNullOrEmpty; // MISS CS-39
++        var r39 = IsNullOrEmpty.Run(arg); // MISS CS-39
++        var b39 = IsNullOrEmpty(arg); // MISS CS-39
++        var c40 = recv?.IsNullOrWhiteSpace(arg); // HIT CS-40
++        var p40 = recv.IsNullOrWhiteSpace; // MISS CS-40
++        var r40 = IsNullOrWhiteSpace.Run(arg); // MISS CS-40
++        var b40 = IsNullOrWhiteSpace(arg); // MISS CS-40
++        var c45 = recv?.Floor(arg); // HIT CS-45
++        var p45 = recv.Floor; // MISS CS-45
++        var r45 = Floor.Run(arg); // MISS CS-45
++        var b45 = Floor(arg); // MISS CS-45
++        var c46 = recv?.Ceiling(arg); // HIT CS-46
++        var p46 = recv.Ceiling; // MISS CS-46
++        var r46 = Ceiling.Run(arg); // MISS CS-46
++        var b46 = Ceiling(arg); // MISS CS-46
++        var c47 = recv?.AddDays(arg); // HIT CS-47
++        var p47 = recv.AddDays; // MISS CS-47
++        var r47 = AddDays.Run(arg); // MISS CS-47
++        var b47 = AddDays(arg); // MISS CS-47
++    }
++}
+diff --git a/configs/ast-grep/csharp-choice/samples/api.cs b/configs/ast-grep/csharp-choice/samples/api.cs
+new file mode 100644
+index 000000000..f36d8f4a4
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/samples/api.cs
+@@ -0,0 +1,128 @@
++// API 兄弟寫法樣本(方法名與列舉成員名;標記格式同 choice.cs)。
++// 只認「被呼叫的成員名」與「成員存取的成員名」:宣告處的同名識別字、接收者位置、泛型方法名、沒有接收者的裸呼叫、沒被呼叫的方法群組都不中。
++using System;
++using System.Collections.Generic;
++using System.Linq;
++
++namespace Sample;
++
++public class Stats
++{
++    public int Min { get; set; } // MISS CS-29
++    public int Max { get; set; } // MISS CS-30
++    public int First; // MISS CS-19
++    public int Take(int n) => n; // MISS CS-26
++    public bool Any(Func<int, bool> f) => true; // MISS CS-23
++    public enum Mode { Ordinal, OrdinalIgnoreCase, ToEven, AwayFromZero } // MISS CS-41 CS-42 CS-43 CS-44
++}
++
++public class Linq
++{
++    public int Run(List<int> xs, List<int> ys, List<int>? maybe, Stats st)
++    {
++        var a = xs.First(); // HIT CS-19
++        var b = xs.FirstOrDefault(); // HIT CS-20
++        var c = xs.Single(); // HIT CS-21
++        var d = xs.SingleOrDefault(); // HIT CS-22
++        var e = xs.Any(x => x > 0); // HIT CS-23
++        var f = xs.All(x => x > 0); // HIT CS-24
++        var g = xs.Skip(1); // HIT CS-25
++        var h = xs.Take(2); // HIT CS-26
++        var i = xs.OrderBy(x => x); // HIT CS-27
++        var j = xs.OrderByDescending(x => x); // HIT CS-28
++        var k = xs.Min(); // HIT CS-29
++        var l = xs.Max(); // HIT CS-30
++        var m = xs.Union(ys); // HIT CS-31
++        var n = xs.Concat(ys); // HIT CS-32
++        var o = Math.Min(a, b); // HIT CS-29
++        var p = Math.Max(a, b); // HIT CS-30
++        var q = maybe?.First(); // HIT CS-19
++        var r = maybe?.Where(x => x > 0).FirstOrDefault(); // HIT CS-20
++        var s = xs.Where(x => x > 1) // MISS CS-21
++            .Single(); // HIT CS-21
++        var any = xs.Any(); // MISS CS-23
++        var w = st.Min + st.Max + st.First; // MISS CS-29 CS-30 CS-19
++        var first = xs.First<int>(); // MISS CS-19
++        var skip = Skip(xs); // MISS CS-25
++        var fd = xs.FirstOrDefault(); // MISS CS-19
++        var sd = xs.SingleOrDefault(); // MISS CS-21
++        var od = xs.OrderByDescending(x => x); // MISS CS-27
++        Func<int, int, int> pick = Math.Min; // MISS CS-29
++        var recv = Take.Run(); // MISS CS-26
++        var by = xs.MinBy(x => x); // MISS CS-29
++        Func<int> fod = xs.FirstOrDefault; // MISS CS-20
++        Func<int> sod = xs.SingleOrDefault; // MISS CS-22
++        var all = All(xs); // MISS CS-24
++        var ob = xs.OrderBy(x => x); // MISS CS-28
++        var ub = xs.UnionBy(ys, x => x); // MISS CS-31
++        var joined = Concat(xs); // MISS CS-32
++        return a + b + c + d + k + l + o + p + w + first + skip + fd + sd + pick(1, 2) + recv + by + fod() + sod() + all + joined;
++    }
++
++    private static int Skip(List<int> xs) => xs.Count;
++    private static int All(List<int> xs) => xs.Count;
++    private static int Concat(List<int> xs) => xs.Count;
++
++    private static class Take
++    {
++        public static int Run() => 0;
++    }
++}
++
++public class Strings
++{
++    public bool Run(string s, string t)
++    {
++        var a = s.StartsWith(t); // HIT CS-33
++        var b = s.EndsWith(t); // HIT CS-34
++        var c = s.ToLower(); // HIT CS-35
++        var d = s.ToUpper(); // HIT CS-36
++        var e = s.ToLowerInvariant(); // HIT CS-37
++        var f = s.ToUpperInvariant(); // HIT CS-38
++        var g = string.IsNullOrEmpty(s); // HIT CS-39
++        var h = string.IsNullOrWhiteSpace(s); // HIT CS-40
++        var i = s.Equals(t, StringComparison.Ordinal); // HIT CS-41
++        var j = s.Equals(t, StringComparison.OrdinalIgnoreCase); // HIT CS-42
++        var k = string.Equals(s, t, System.StringComparison.Ordinal); // HIT CS-41
++        var l = s.Trim().ToLower() // HIT CS-35
++            .StartsWith("a"); // HIT CS-33
++        var lowerInv = s.ToLowerInvariant(); // MISS CS-35
++        var upperInv = s.ToUpperInvariant(); // MISS CS-36
++        var ws = String.IsNullOrWhiteSpace(t); // MISS CS-39
++        var mode = Stats.Mode.Ordinal; // MISS CS-41
++        var mode2 = Stats.Mode.OrdinalIgnoreCase; // MISS CS-42
++        var cmp = StringComparer.Ordinal; // MISS CS-41
++        var cmp2 = StringComparer.OrdinalIgnoreCase; // MISS CS-42
++        var cur = StringComparison.CurrentCulture; // MISS CS-41 CS-42
++        Func<string, bool> pred = s.StartsWith; // MISS CS-33
++        Func<string, bool> pred2 = s.EndsWith; // MISS CS-34
++        Func<string> low = s.ToLower; // MISS CS-35
++        Func<string> lowInv = s.ToLowerInvariant; // MISS CS-37
++        Func<string> upInv = s.ToUpperInvariant; // MISS CS-38
++        Func<string?, bool> empty = string.IsNullOrEmpty; // MISS CS-39
++        Func<string?, bool> blank = string.IsNullOrWhiteSpace; // MISS CS-40
++        return a || b || g || h || i || j || k || l || ws || pred(c + d + e + f + lowerInv + upperInv);
++    }
++}
++
++public class Numbers
++{
++    public decimal Run(decimal x, double y, DateTime at)
++    {
++        var a = Math.Round(x, 2, MidpointRounding.ToEven); // HIT CS-43
++        var b = Math.Round(x, 2, MidpointRounding.AwayFromZero); // HIT CS-44
++        var c = Math.Floor(x); // HIT CS-45
++        var d = Math.Ceiling(x); // HIT CS-46
++        var e = decimal.Floor(x); // HIT CS-45
++        var f = Math.Ceiling(y); // HIT CS-46
++        var due = at.AddDays(7); // HIT CS-47
++        var mode = Stats.Mode.ToEven; // MISS CS-43
++        var mode2 = Stats.Mode.AwayFromZero; // MISS CS-44
++        var zero = MidpointRounding.ToZero; // MISS CS-43 CS-44
++        Func<decimal, decimal> fl = Math.Floor; // MISS CS-45
++        Func<decimal, decimal> ce = Math.Ceiling; // MISS CS-46
++        var hours = at.AddHours(1); // MISS CS-47
++        Func<double, DateTime> add = at.AddDays; // MISS CS-47
++        return a + b + c + d + e + (decimal)f + due.Day + fl(x) + ce(x) + hours.Hour + add(1).Day;
++    }
++}

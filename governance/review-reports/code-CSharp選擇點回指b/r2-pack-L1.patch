@@ -1,0 +1,1214 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 1ab4de92d..e49514e85 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -6126,21 +6126,21 @@ _INV_TAG_KEYS = ("test", "audit", "kill", "src", "git", "residual")
+ INV_TAG_RE = re.compile(r"\[(?:(?:" + "|".join(_INV_TAG_KEYS) + r"):\s*[^\]]+|manual:\s*[^\]]*|keeps)\]")   # keeps=風險低「維持既有行為」裸標籤(雙向門放行_計劃 S15)   # manual 允許空(要能剝掉 [manual: ]),其餘照舊至少一字
+ KILL_REF_RE = re.compile(r"\[kill:\s*recipes\s*\]")
+ # 真實可執行測試方法:xUnit 屬性([Fact]/[Theory]/[SkippableFact],含 (Skip=..) 變體)
+ # + 可選後續屬性(InlineData/MemberData/Trait)→ 存取修飾 → 可選 async → 回傳型別 → 方法名。
+ # B6 審計:Check T 不能只做子字串比對(會把「散文裡剛好提到的字」當證據);必須認到真方法。
+ TEST_METHOD_RE = re.compile(
+     r"\[(?:Fact|Theory|SkippableFact)\b[^\]]*\]"
+     r"(?:\s*\[[^\]]*\])*"
+     r"\s*(?:public|internal|protected|private)\s+(?:async\s+)?"
+     r"[\w.<>,\[\]\?]+\s+"
+-    r"([A-Za-z_]\w*)\s*\(",
++    r"([^\W\d]\w*)\s*\(",   # 方法名:字母或底線開頭(含非 ASCII,例 計算總額;Projects/CSharp選擇點回指_計劃 範圍 3),數字開頭不收
+     re.S)
+ # 2026-09-08 補 .swift/.dart 與 ESM/CJS 變體:Check Y 的碼庫掃描(build_code_haystack)走這張表,不走
+ # SYMBOL_PROFILES 的 code_exts——少了 .swift 時 Swift 專案每個符號都被判「查無」(t_checky_swift_and_typescript_profiles 抓到)。
+ CODE_EXTS_T = {".cs", ".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue",
+                ".sql", ".kt", ".java", ".go", ".rs", ".swift", ".dart"}
+ CODE_SKIP_DIRS = {".git", "node_modules", "bin", "obj", "dist", "build",
+                   "__pycache__", "publish", "vendor", ".vs", ".idea"}
+ 
+ # Kotlin/JUnit 測試方法:@Test/@ParameterizedTest 等註解 → (中間不跨 `{`,即不越過方法體)
+ # → fun 方法名(允許反引號帶空白的 Kotlin 測試名)。去註解後比對(同 C#)。
+@@ -6498,24 +6498,71 @@ def _platform_cov_flag(spec, where):
+ 
+ 
+ def _platform_compile_flag(spec, where, profile_name, run_cmd):
+     """平台設定的 compile_check 鍵(Projects/選擇點存活回指條款_計劃 範圍 1:false 關掉 choice-kill 的合批編譯檢查)→ bool。
+     沒設時的預設:Android 平台 true、其他 false;Android 平台 = profile 是 kotlin-junit 或 java-junit 而且 run_cmd 組得出合批編譯的指令
+     (_choice_compile_cmd,同一支判法:預設跟實際做不做得了同源,代碼審 code-選擇點存活回指第二段 r1 架構對齊 #1)。不是布林照既有欄位丟 ValueError。"""
+     if isinstance(spec, dict) and "compile_check" in spec:
+         v = spec["compile_check"]
+         if not isinstance(v, bool):
+             raise ValueError(f"設定檔 {where}.compile_check 要是 true 或 false,現在是 {type(v).__name__}")
++        if v and _choice_profile_no_compile_batch(profile_name):   # 這個平台不做合批編譯:寫 true 也當關,跑壞法的指令另印一行提醒
++            _COMPILE_CHECK_IGNORED.add(where)
++            return False
+         return v
+     return profile_name in ("kotlin-junit", "java-junit") and _choice_compile_cmd(run_cmd) is not None
+ 
+ 
++_COMPILE_CHECK_IGNORED = set()   # {設定位置(test 或 platforms['名'])}:明寫 compile_check: true 但平台不支援合批編譯(Projects/CSharp選擇點回指_計劃 範圍 6)
++
++
++def _choice_profile_no_compile_batch(profile_name):
++    """語言表(_CHOICE_LANGS)裡標「不支援合批編譯」的平台 profile → True;不在語言表的 profile 照現況(False)。"""
++    return any(row["profile"] == profile_name and not row["compile_batch"] for row in _CHOICE_LANGS.values())
++
++
++def _platform_decl_cfg(repo_root):
++    """工作目錄的 .lumos/config.json 讀一次 → 測試平台宣告成立時回那份物件,否則 None(最外層是物件;platforms 非空時每個平台的 profile 名
++    都在 TEST_PROFILES,沒有或空物件時 test_profile 是 TEST_PROFILES 的名字)。讀不了照樣丟例外,由呼叫端接。
++    load_platforms 沒設定、打錯 profile 名時會退回 csharp-xunit 預設,所以「有沒有宣告」不能看它的回傳(誠實層與選擇點的要求判定共用這一支,
++    兩層不互相呼叫;Projects/CSharp選擇點回指_計劃〈用詞〉宣告了 C# 測試平台)。"""
++    p = Path(repo_root) / ".lumos" / "config.json"
++    if not p.is_file():
++        return None
++    cfg = json.loads(p.read_text(encoding="utf-8"))
++    if not isinstance(cfg, dict):
++        return None
++    plats = cfg.get("platforms")
++    if isinstance(plats, dict) and plats:
++        ok = all(isinstance(sp, dict) and sp.get("profile") in TEST_PROFILES for sp in plats.values())
++    else:
++        ok = cfg.get("test_profile") in TEST_PROFILES
++    return cfg if ok else None
++
++
++def _platform_declares(repo_root, profile_name):
++    """專案有沒有明寫 profile 是 profile_name 的測試平台(_platform_decl_cfg 成立之後才看);沒有設定檔、沒寫、打錯、讀不了、形狀不對 → False。
++    讀這份設定會丟的例外都當沒宣告:不是合法 JSON、編碼不對(ValueError)、讀不了(OSError)之外,profile 寫成清單或物件(拿去查表丟
++    TypeError)、巢狀過深(RecursionError)也走這裡——Kotlin 的手動入口與推送前那一圈都先問這一支,它丟例外就是 Kotlin 專案原本正常的
++    指令改丟堆疊。平台那一格不是物件的情形 _platform_decl_cfg 已經回 None,不會走到取值那一步。"""
++    try:
++        cfg = _platform_decl_cfg(repo_root)
++        if cfg is None:
++            return False
++        plats = cfg.get("platforms")
++        if isinstance(plats, dict) and plats:
++            return any(sp.get("profile") == profile_name for sp in plats.values())
++        return cfg.get("test_profile") == profile_name
++    except (ValueError, OSError, TypeError, RecursionError):
++        return False
++
++
+ _PLATFORM_ROOT_WARNED = set()   # {(平台, root)}:root 不存在的警告這次執行講過了(load_platforms 一次規格閘會被叫好幾次)
+ 
+ 
+ def load_platforms(repo_root, cfg=None):
+     """讀 .lumos/config.json 的多根多 profile 設定(多平台合約測試綁定)。
+     回 {multiplatform: bool, default_platform: str, platforms: {plat: {profile: dict, root: Path}}}。
+     - 無 config / 無 `platforms` 鍵 → legacy:multiplatform False、單一條目(key=test_profile 或
+       csharp-xunit、root=repo_root、profile 走 load_test_profile 含 inline 覆蓋)。此 multiplatform
+       信號(而非「dict 是否為空」)決定 resolve_test_refs 要不要做前綴切分(審計 r4 + opus 辯方拍板)。
+     - 有 `platforms` 鍵 → multiplatform True:每平台 profile 名 → profile dict、
+@@ -6960,33 +7007,35 @@ def _strip_tok_parts(tok):
+     return tok[0], inner, tok[1 + len(inner):], tok[0]
+ 
+ 
+ def _strip_fill(x, keep_length, keep_newlines):
+     """被剝掉的那段換成什麼:keep_length 換等長空白(換行照留)、keep_newlines 換同樣多的換行,都沒有就整段拿掉。"""
+     if keep_length:
+         return "".join("\n" if ch == "\n" else " " for ch in x)
+     return "\n" * x.count("\n") if keep_newlines else ""
+ 
+ 
+-def _strip_c_comments(txt, blank_strings=False, keep_newlines=False, keep_length=False, kotlin=False):
++def _strip_c_comments(txt, blank_strings=False, keep_newlines=False, keep_length=False, kotlin=False, csharp=False):
+     """剝 C 式註解(字串裡的 // 與 /* 不算),全庫只有這一個入口(測試檔剝註解、Kotlin 建置檔剝註解、情境題切段都呼叫它;合併主線 r3 G1 與
+     測試名收自由字串的 _C_STRIP_PAT,不留兩套掃描)。掃描本體兩支:一般走 _C_STRIP_PAT;kotlin=True 走 _kt_strip_spans
+     (巢狀區塊註解與字串樣板是 _C_STRIP_PAT 的單一正規式做不到的,代碼審 code-android情境題與表態對程式 r1 架構對齊 F5)。blank_strings=True 時把字串內容清空、保留引號(java 的 c-style+strings:
+     測試方法掃描不被字串裡的假簽章騙)。keep_newlines=True 時剝掉的註解與清空的字串內容換成同樣多的換行(Room 守衛:
+     行號要對得上差異)。keep_length=True 時剝掉的部分換成等長的空白(換行照留),位置跟原文一一對應(測試防竄改比對:
+     在剝過的文字找斷言的位置、回原文取含常值的字)。掃描本體是 _C_STRIP_PAT(多行字串、反引號、佔有式量詞,見上)。
+     kotlin=True 改照 Kotlin 語法剝(Projects/Android寫法語意情境表態與盲判_計劃〈用詞〉「Kotlin 剝註解與字串」,設計時叫 _kotlin_strip;情境題切段用):
+     區塊註解可以巢狀;字串樣板 ${...} 的大括號裡是程式碼(保留,裡面的字串照剝);三引號字串裡沒有跳脫;
+-    不認 Kotlin 沒有的三個單引號與 @ 開頭字串;反引號包的是識別字(照留)。掃描本體是 _kt_strip_spans,填法同上三個旗標。"""
+-    if kotlin:
++    不認 Kotlin 沒有的三個單引號與 @ 開頭字串;反引號包的是識別字(照留)。掃描本體是 _kt_strip_spans,填法同上三個旗標。
++    csharp=True 改照 C# 語法剝(Projects/CSharp選擇點回指_計劃 範圍 5;選擇點的 C# 那一列用):逐字字串、原始字串、內插字串連洞整段當字串、
++    一般字串在行尾收尾。掃描本體是 _cs_strip_spans,填法同上三個旗標。"""
++    if kotlin or csharp:
+         out, pos = [], 0
+-        for a, b, kind in _kt_strip_spans(txt):
++        for a, b, kind in (_kt_strip_spans(txt) if kotlin else _cs_strip_spans(txt)):
+             out.append(txt[pos:a])
+             seg = txt[a:b]
+             out.append(_strip_fill(seg, keep_length, keep_newlines) if (kind == "comment" or blank_strings) else seg)
+             pos = b
+         out.append(txt[pos:])
+         return "".join(out)
+ 
+     def _one(mo):
+         tok = mo.group(0)
+         if tok[:2] in ("//", "/*"):
+@@ -7092,20 +7141,97 @@ def _kt_strip_spans(txt):
+         if stack[-1][0] == "code":
+             mo = code_re.search(txt, i)
+             if mo is None:
+                 break
+             i = _kt_strip_code_tok(txt, mo, stack, spans)
+         else:
+             i = _kt_strip_str_tok(txt, i, stack, spans)
+     return [(a, b, k) for a, b, k in spans if b > a]
+ 
+ 
++# C# 程式碼狀態下會改變狀態的記號(字串開頭連前面的 $、@ 一起比)。前綴只從「前一個字不是 $、@」的位置起頭:一長串 $、@ 後面沒有引號時,
++# 原本每個起點都重吃到串尾再失敗(平方時間,代碼審 code-CSharp選擇點回指 r1 e1);最左邊的命中跟原本相同(一串的開頭前一個字本來就不是 $、@)
++_CS_CODE_STOP = r'//|/\*|(?<![$@])[$@]*"|\''
++_CS_STR_STOP = r'\\.|"|\n'                          # 一般字串與一般內插字串:跳脫、收尾引號、換行(沒收尾就收在行尾)
++_CS_CHAR_LIT = r"(?:\\u[0-9A-Fa-f]{4}|\\U[0-9A-Fa-f]{8}|\\x[0-9A-Fa-f]{1,4}|\\.|[^'\\\n])'"   # 字元字面值開頭引號之後的部分
++
++
++def _cs_strip_str_end(txt, q, verbatim):
++    """C# 字串:q 是第一個引號的位置 → (內容起, 內容迄, 下一個掃描位置)。verbatim(前綴有 @)是逐字字串:`""` 是跳脫、反斜線不是、可以跨行;
++    三個以上引號開頭是原始字串:同數量(或更多)的引號收尾、可以跨行;其餘是一般字串(含 $ 開頭的內插字串,連洞整段當字串、不認洞的巢狀):
++    反斜線跳脫,沒在同一行收尾就收在行尾(認錯引號配對只影響那一行)。逐字與原始字串沒收尾時內容記到檔尾。"""
++    n = len(txt)
++    if verbatim:
++        i = q + 1
++        while True:
++            j = txt.find('"', i)
++            if j < 0:
++                return q + 1, n, n
++            if txt.startswith('""', j):
++                i = j + 2
++                continue
++            return q + 1, j, j + 1
++    k = q
++    while k < n and txt[k] == '"':
++        k += 1
++    cnt = k - q
++    if cnt >= 3:                       # 原始字串(兩個引號是空字串,照下面一般字串的走法:第二個引號就是收尾)
++        j = txt.find('"' * cnt, k)
++        if j < 0:
++            return k, n, n
++        e = j + cnt
++        while e < n and txt[e] == '"':   # 收尾那一串多出來的引號算內容:最後 cnt 個才是收尾
++            e += 1
++        return k, e - cnt, e
++    rx = _lazy_re(_CS_STR_STOP)
++    mo = rx.search(txt, q + 1)
++    while mo is not None and mo.group(0).startswith("\\"):
++        mo = rx.search(txt, mo.end())
++    if mo is None:
++        return q + 1, n, n
++    return q + 1, mo.start(), (mo.start() if mo.group(0) == "\n" else mo.end())   # 收在行尾時換行留給程式碼
++
++
++def _cs_strip_spans(txt):
++    """C# 原文 → 要剝的區段 [(起, 迄, "comment"|"string")](字串與字元字面值的區段只含內容、不含引號與前綴)。給 _strip_c_comments(csharp=True) 用。
++    認得 // 與 /* */(不巢狀)、一般字串、字元字面值(含 '"')、逐字字串 @"…"、原始字串(三個以上引號)、以及前面帶 $、$$、$@、@$ 的內插形式
++    (Projects/CSharp選擇點回指_計劃 範圍 5)。不遞迴;每個記號只往前掃。"""
++    spans, i, n = [], 0, len(txt)
++    code_re = _lazy_re(_CS_CODE_STOP)
++    while i < n:
++        mo = code_re.search(txt, i)
++        if mo is None:
++            break
++        tok = mo.group(0)
++        if tok == "//":
++            e = txt.find("\n", mo.start())
++            e = n if e < 0 else e
++            spans.append((mo.start(), e, "comment"))
++            i = e
++        elif tok == "/*":
++            e = txt.find("*/", mo.end())
++            e = n if e < 0 else e + 2
++            spans.append((mo.start(), e, "comment"))
++            i = e
++        elif tok == "'":
++            mc = _lazy_re(_CS_CHAR_LIT).match(txt, mo.end())   # 'x'、'\n'、'"';不成形就當普通字元
++            if mc:
++                spans.append((mo.end(), mc.end() - 1, "string"))
++                i = mc.end()
++            else:
++                i = mo.end()
++        else:
++            a, b, i = _cs_strip_str_end(txt, mo.end() - 1, "@" in tok)
++            spans.append((a, b, "string"))
++    return [(a, b, k) for a, b, k in spans if b > a]
++
++
+ def _anchor_migration_hint(pentry, name):
+     """綁定找不到時,這個名字是不是在「副檔名對、檔名不合測試檔名錨」的檔裡宣告(Playwright 2026-10-15 起只掃 *.spec.*/*.test.*,
+     自訂 testMatch 的專案舊綁定會變懸空,代碼審 code-測試名收自由字串 r1 正確性席)→ 一句提示,或空字串。只在綁定已經不是真測試時才查。
+     「名字 → 檔」對照依 (平台根, profile 名, 檔名錨) 掃一次快取(代碼審 r2:原本每條懸空重掃整個 repo);取名同 discover_test_methods。"""
+     import fnmatch
+     prof = (pentry or {}).get("profile") or {}
+     globs = prof.get("file_name_match")
+     if not globs or not name:
+         return ""
+     key = (str(pentry.get("root")), pentry.get("profile_name"), tuple(globs))
+@@ -16325,21 +16451,21 @@ def _clause_ok_lines(P, clauses, summ, hang, tail_g, lines_all):
+     if not hang:
+         return [f"{P} ✓ — {len(clauses)} 條全標(綁了 {summ['bound']}/靠人 {summ['manual']}" + tail_g + ")"]
+     head = (f"{P} ⚠ — {len(clauses)} 條全標(綁了 {summ['bound']}/靠人 {summ['manual']}),懸空 {hang} 只提醒不擋"
+             f"(綁的測試找不到,逐條見下;spec-trace 會唸" + tail_g + ")")
+     return [head, *_clause_hang_lines(clauses, lines_all)]
+ 
+ _SECURITY_SEAT_SINCE = "2026-09-12T00:00:00+08:00"   # 處置閘「資安席」一步只看首筆帳在這之後的迴圈——不回溯,理由同上一行(Projects/代碼審資安席_計劃 [S3])。
+ # 設隔日不設當日(同 _SEV_WRITESIDE_CUTOFF 的理由:合入當天白天用舊碼寫的帳,日粒度切不開先後);比對走 _loop_ts_key 換算 UTC(r1 單reviewer:字串比日期會依記帳機器時區判不同)。
+ 
+ 
+-def clause_bindings(text, split, default, methods_for, hay_for):
++def clause_bindings(text, split, default, methods_for, hay_for, profile_of=None):
+     """計劃正文的 [SN] 條款 × 同一行的 [test:]/[manual:](條款綁測試算進度 [S1];唯讀、純函式)。
+     定義行=該 id 第一次出現在行首的那一行(去 - * # > 數字. | 粗體符號),從沒在行首出現過的 id=非定義(undefined,不算條款)——
+     「見 [S2]」這種行內引用不算定義;★反引號/圍欄裡的內容不看,未閉合反引號之後不信;HTML 註解不特別處理(裡面的 [SN] 走認不得→擋)★(r2 單reviewer blocker:同一行「真條款 + `[S9] 範例`」曾讓閘 FAIL)。
+     配對範圍=同一行、定義的 [SN] 之後到行尾(一行一條;後面再出現的 [SN] 是引用,不切段)
+     (r1 通才席:SPEC_CLAUSE_RE/TEST_REF_RE 都是全文正則沒有行邊界,不同實作者會各自猜)。
+     狀態七種(r1 接手席/通才席:四態不是三態、懸空要分「寫錯」與「設定認不到」,後者不進量測分母):
+       untagged 未標 / manual 靠人 / bound 綁了(全部 ref 都是真測試)/ dangling 寫錯(方法集合與檔案都沒有)/
+       unrecognized 設定認不到(檔裡有 `def 名(` 但 test.method_regex 不收,例:class 內的 test_…)/
+       mentioned 只被提到(檔裡有這個字串但不是 def)/ bad-name 平台前綴未定義(resolve 拒絕,不猜)。
+     分類沿用 _classify_one(不開第二套引擎;r1 簡化席開碼確認),只在它答 fake/dangling 時多做一步分辨。
+@@ -16396,21 +16522,21 @@ def clause_bindings(text, split, default, methods_for, hay_for):
+             continue
+         no, seg = defined[cid]
+         refs = invariant_test_refs(seg)
+         manual = [x.strip() for x in MANUAL_REF_RE.findall(seg)
+                   if len(x.strip()) >= _MANUAL_MIN_CHARS and re.search(r"[^\W_]", x)]   # ≥4 字且至少一個實字(四個標點不算「講了怎麼驗」)
+         row = {"id": f"S{cid}", "line": no, "refs": refs, "manual": manual, "defined": True, "scope": sc, "scope_bad": sc_bad}
+         if not refs:
+             row["state"] = "manual" if manual else "untagged"   # [manual: ] 空的或太短=沒講怎麼驗=未標(外家席 major 2)
+             out.append(row)
+             continue
+-        if _classify_one(seg, split, default, methods_for, hay_for) == "real":
++        if _classify_one(seg, split, default, methods_for, hay_for, profile_of) == "real":
+             row["state"] = "bound"
+             out.append(row)
+             continue
+         # 不是全真:逐 ref 分辨(只看不真的那幾個;取最壞:壞名 > 寫錯 > 設定認不到 > 只被提到)
+         try:
+             pairs = resolve_test_refs(seg, split, default)
+         except ValueError:
+             row["state"] = "bad-name"
+             out.append(row)
+             continue
+@@ -18905,26 +19031,21 @@ def _render_gov_choice(rows):
+         print("    乾節點候選前 5(同形狀放行 3 次以上,人決定要不要寫成〈乾節點規則〉新列,論文 3.1):"
+               + "、".join(f"{row} {_kill_esc(decl)[:40]} ×{v}" for (row, decl), v in cand))
+     many = sorted((t, len(fs)) for t, fs in c["test_files"].items() if len(fs) >= 3)
+     if many:
+         print("    單一測試殺掉 3 支以上不同檔的壞法(看是不是太粗的測試在撐):" + "、".join(f"{_kill_esc(t)} {n} 檔" for t, n in many))
+     print(f"    被擋 {c['blocked']} 筆(推送 {c['blocked'] - c['pass_blocked']}、pass 預判 {c['pass_blocked']};過期 {c['stale_blocked']}/{c['blocked']});算不出來(unverified){c['unverified']} 筆")
+     by_row, norow = _gov_choice_by_row(c)
+     if by_row or norow:
+         print("    依列號(Projects/選擇點表第二批常見誤用寫法_計劃 範圍 5;壞法以 (檔, 行指紋, 列號) 計,曾殺掉算殺掉、否則曾存活算存活、"
+               "否則跑不出結果,基準不綠沒跑的不算;放行每行只算最後一筆):")
+-        # 排序鍵只認 C-<1 到 9 位 ASCII 數字>:int() 對超過 4300 位的字串會丟例外(代碼審 code-選擇點第二批 r2 b2)
+-        def _row_key(x):
+-            n = x[2:]
+-            ok = x[:2] == "C-" and n.isascii() and n.isdecimal() and len(n) <= 9
+-            return (int(n) if ok else 10 ** 9, x)
+-        for row in sorted(by_row, key=_row_key):
++        for row in sorted(by_row, key=_gov_choice_row_key):
+             d = by_row[row]
+             w = "、".join(f"{k} {v}" for k, v in sorted(d["waive"].items())) or "0"
+             print(f"      {_kill_esc(row)[:20]}:壞法 {d['mut']}、殺掉 {d['killed']}、存活 {d['survived']}、跑不出結果 {d['no_result']};放行 {_kill_esc(w)}")
+         if norow:
+             print(f"      沒有列號的放行 {norow}")
+ 
+ 
+ def _render_gov_choice_compile(c):
+     """選擇點段的合批編譯與抽查兩行(Projects/選擇點存活回指條款_計劃 範圍 10;只數帳上最新一筆,不判有效):無效壞法幾個(依型錄列號;補償過的不算)、
+     最新一次 run 沒有可用壞法幾行;覆蓋抽查幾次、判錯幾次。帳上都沒有就不印。"""
+@@ -26455,54 +26576,60 @@ def _platform_test_index(repo_root):
+         「module-global 才會被收集」的語意,那是它自己寫明的天花板)。拿那份來判撞名會漏看
+         類別裡的測試——而真正跑測試時是子字串過濾,不管縮排也不管在不在類別裡,那支會真的被選中。
+         漏看就會把「真撞名」當成「同一支測試的多組輸入」放行,比改之前更寬鬆(代碼審 r1 blocker)。
+         這裡多算沒關係:多算只是維持原本的嚴格,少算才會放過假綠。
+         """
+         if plat not in lcache:
+             pl = pdata["platforms"].get(plat)
+             lcache[plat] = _loose_declared_methods(pl["root"], pl["profile"]) if pl else None
+         return lcache[plat]
+ 
++    # 平台 → profile 名的查詢掛在 methods_for 上:讀條款綁定名的幾處(_classify_one、_classify_test_refs)從這裡拿,
++    # 所有經這支索引的呼叫端都認得 C# 的 類別.方法,不用每個呼叫端各傳一次
++    methods_for.profile_of = _platform_profile_of(pdata)
+     return pdata, split, default, methods_for, hay_for, loose_for
+ 
+ 
+-def _classify_one(x, split, default, methods_for, hay_for):
++def _classify_one(x, split, default, methods_for, hay_for, profile_of=None):
+     """單條 ★INVARIANT★ 的綁定狀態:naked/real/fake/dangling(多平台:每 ref 對其平台判、取最壞)。
+     未定義平台前綴(resolve 報 ValueError)→ dangling(guard list 不 crash;doctor Check T 另明確報)。"""
+     _, refs = strip_test_refs(x)
+     if not refs:
+         return "naked"
+     try:
+         resolved = resolve_test_refs(x, split, default)
+     except ValueError:
+         return "dangling"
+     sts = []
++    profile_of = profile_of or getattr(methods_for, "profile_of", None)
+     for plat, name in resolved:
+-        if name in methods_for(plat):
++        # C# 平台(profile_of 查得到)的 類別.方法 取方法段比(_test_ref_method);其他平台與查不到 profile 時整串比(照舊)
++        if name in methods_for(plat) or (profile_of is not None and _test_ref_method(name, profile_of(plat), dotted=False) in methods_for(plat)):
+             sts.append("real")
+         elif name in hay_for(plat):
+             sts.append("fake")
+         else:
+             sts.append("dangling")
+     return "dangling" if "dangling" in sts else ("fake" if "fake" in sts else "real")
+ 
+ 
+ def classify_invariants(env):
+     """每條 ★INVARIANT★ 的綁定狀態:real / dangling / fake / naked(多平台感知)。"""
+     repo_root = _repo_root_from_env(env)
+-    _, split, default, methods_for, hay_for, _loose = _platform_test_index(repo_root)
++    pdata, split, default, methods_for, hay_for, _loose = _platform_test_index(repo_root)
++    profile_of = _platform_profile_of(pdata)
+     rows = []
+     for rel in sorted(env.notes):
+         inv, _ = extract_contracts(env.notes[rel])
+         for x in inv:
+             clean, refs = strip_test_refs(x)
+-            status = _classify_one(x, split, default, methods_for, hay_for)
++            status = _classify_one(x, split, default, methods_for, hay_for, profile_of)
+             rows.append({"node": rel, "text": clean, "refs": refs, "status": status,
+                          "audited": bool(invariant_audit_refs(x)),
+                          "audit": invariant_audit_refs(x),
+                          "has_kill": bool(KILL_REF_RE.search(x)),   # 從原始行判(clean 已剝)
+                          "residual": invariant_residual_refs(x)})
+     return rows
+ 
+ 
+ def cmd_guard_list(env, unbound_only=False):
+     rows = classify_invariants(env)
+@@ -27713,20 +27840,38 @@ def _cmd_guard_bind_locked(env, node, invariant_substr, method, platform=None):
+ # borrow-design:pytest-mutagen(宣告式)+cargo-mutants(baseline/timeout)+Stryker command-runner
+ 
+ _DOTTED_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
+ 
+ 
+ def _dotted_ident(name):
+     """`類別.方法` 寫法(點號兩邊都是識別字)才拿最後一段比;句子名裡的點號照整串比(Projects/測試名收自由字串_計劃 做法 1)。"""
+     return bool(_DOTTED_IDENT_RE.fullmatch(str(name or "")))
+ 
+ 
++def _test_ref_method(name, profile_name=None, dotted=True):
++    """從綁定名取方法段(Projects/CSharp選擇點回指_計劃 範圍 3;處理綁定名的三處——_classify_test_refs、_choice_test_blobs、_classify_one——共用)。
++    profile 是語言表 C# 那一列的 profile:用最後一個 `.` 切開,兩邊都非空、都不含空白就取後段(容許非 ASCII 的名字,例 OrderTests.計算總額 取
++    計算總額;類別段可以再帶點);不符合就整串當方法名(句子式的測試名照舊)。其他 profile(含沒給):照各處原本的做法——dotted=True
++    (_classify_test_refs、_choice_test_blobs)是 _dotted_ident 成立才取最後一段,dotted=False(_classify_one)整串比。"""
++    name = str(name or "")
++    if profile_name is not None and any(row["profile"] == profile_name and row["ref_last_dot"] for row in _CHOICE_LANGS.values()):
++        head, sep, tail = name.rpartition(".")
++        return tail if sep and head and tail and not re.search(r"\s", name) else name
++    return name.rsplit(".", 1)[-1] if dotted and _dotted_ident(name) else name
++
++
++def _platform_profile_of(pdata):
++    """load_platforms 的結果 →「平台名 → profile 名」的查詢(給 _classify_one、_classify_test_refs 判綁定名怎麼取方法段)。"""
++    plats = (pdata or {}).get("platforms") or {}
++    return lambda plat: (plats.get(plat) or {}).get("profile_name")
++
++
+ def _kill_read_recipes(path):
+     """唯讀 kill_recipes；刻意不走編輯用讀檔，非 UTF-8 仍由 guard kill 按既約回 rc1。"""
+     import json
+     try:
+         text = path.read_text(encoding="utf-8")
+         if text.startswith("\ufeff"):
+             return None, "這個檔開頭帶 BOM 標記,先存成不帶 BOM 的 UTF-8"
+         fm, _body = split_frontmatter(text)
+         if fm is None:
+             return None, "frontmatter 解析失敗: 開頭沒有欄位區塊"
+@@ -28221,20 +28366,47 @@ def _kill_also_apply(text, also):
+     lines = text.split("\n")
+     for a in also:
+         want = a["old"][:-1]
+         hits = [i for i, ln in enumerate(lines[:-1]) if ln == want]
+         if len(hits) != 1:
+             return None, f"連帶替換的那一行在套完主替換的檔裡出現 {len(hits)} 次(要恰好一行整行相等)"
+         lines[hits[0]] = a["new"][:-1]
+     return "\n".join(lines), None
+ 
+ 
++def _kill_src_nl(raw):
++    """原檔的原始位元組 → 套壞法後寫回用的換行:整檔只有 CRLF 一種(每個 \\n 前面都是 \\r、沒有落單的 \\r)回 "\\r\\n",其餘
++    (全 LF、沒有換行、混用、有落單的 \\r)回 "\\n"——混用的檔從正規化文字推不回每一行原本的換行,照改動前寫成全 LF
++    (Projects/CSharp選擇點回指_計劃 範圍 5〈寫檔的換行〉)。"""
++    crlf = raw.count(b"\r\n")
++    return "\r\n" if crlf and crlf == raw.count(b"\n") == raw.count(b"\r") else "\n"
++
++
++def _kill_src_read(path):
++    """套壞法前讀目標檔 → (比對用的文字, 原始位元組)。文字照舊是 UTF-8 嚴格解碼、換行正規化成 \\n(跟文字模式開檔讀到的相同:\\r\\n 與落單的 \\r
++    都變 \\n),壞法的 old(多行時以 \\n 相接)與壞法身分都對這份文字算;原始位元組留給寫回時判換行(_kill_src_write)與還原。
++    讀不到丟 OSError、不是 UTF-8 丟 UnicodeDecodeError(同文字模式開檔)。逐支套壞法、合併快篩、合批編譯三處共用。"""
++    with open(path, "rb") as fh:
++        raw = fh.read()
++    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"), raw
++
++
++def _kill_src_write(path, text, raw=None):
++    """把套好壞法的文字(換行是 \\n)寫回目標檔:原檔(raw,_kill_src_read 留下的原始位元組)整檔只有 CRLF 時用 CRLF 寫回,結果跟原檔只差被改動的那幾處;
++    其餘照改動前寫成 \\n(LF 的檔位元組跟改動前的寫法相同)。所有套壞法的寫檔處走這一支(範圍 5:逐支、合併快篩、合批編譯的套用)。
++    這是共用寫檔的改動,不在「選擇點的 C# 跑法」開關後面:一般的破壞測試指令也走它。"""
++    if raw is not None and _kill_src_nl(raw) == "\r\n":
++        text = text.replace("\n", "\r\n")
++    with open(path, "wb") as fh:
++        fh.write(text.encode("utf-8"))
++
++
+ def _kill_mutated(src, r, override):
+     """套壞法要寫回的全文 → (全文, None) 或 (None, 原因)。主替換照舊(第一處 old 換成 new);override(臨時配方)才認 also,
+     筆記宣告的配方帶了也不理(範圍 2)。"""
+     out = src.replace(r["old"], r["new"], 1)
+     if not override or "also" not in r:
+         return out, None
+     why = _kill_also_issue(r)
+     if why:
+         return None, why
+     return _kill_also_apply(out, r["also"])
+@@ -29237,38 +29409,43 @@ def _kill_proc_group(proc):
+         except OSError:
+             pass
+ 
+ 
+ _KILL_RUN_LIVE = {}   # _kill_run 正在跑的測試程序(pid → Popen;開在自己的 session,群組編號就是 pid)
+ _KILL_WT_LIVE = {}    # 活著的隔離工作樹(路徑 → 建它的 repo;_isolated_worktree 登記、收掉時拿掉);人裁與 choice-kill 被強制結束時把路徑印到標準錯誤
+ # 壞法編不過(Kotlin 編譯器的錯誤行、Gradle 編譯任務失敗):choice-kill 判 no_result「壞法編不過」、同組停(論文 3.2.1 編不過的壞法不算數)
+ _KILL_COMPILE_RE = re.compile(r"(?m)^e: (?:file://)?\S+\.kts?[:(]|Compilation error|Execution failed for task '[^']*:compile\w*Kotlin\w*'")
+ 
+ 
+-def _kill_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_max=20):
++def _kill_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_max=20, extra_env=None):
+     """跑 run_cmd(shell,killpg 沿 lint 先例)。回 (rc, tail200, elapsed, timed_out)。
+ 
+     keep_re 直接轉給 _kill_cap(keep_max 一併轉):輸出超過上限而要截斷時,符合這個樣式的行不得被砍掉
+     (合約測試閘拿它保住「執行了 N 支」那一行;合批編譯拿它保住 `e:` 行;見 _kill_cap)。回傳形狀不變。
+     started 給一個 _BtProcs 就經由它開程序並登記(合約測試閘同時跑時,一支出錯要收掉同批還在跑的;
+     已經在收尾就不再開、丟 _BtStopped);不給不影響。
+     merge 給 choice-kill 的 _KillMerge 或 _KillPrep(任何帶 interrupted 屬性、on_signal 走 _kill_signal_marked 的物件):這筆登記在 _KILL_RUN_LIVE 的程序帶「合併」標記(Popen 物件上的 _lumos_merge 屬性),第一個訊號的回呼
+     (_KillMerge.on_signal)只當場收帶標記的那幾支(Projects/選擇點變異加速_計劃 做法 4);★登記之後再看一次 merge.interrupted★,訊號落在呼叫端看完
+     停止旗標之後、登記之前時回呼收不到它,這裡當場收掉(代碼審 code-選擇點變異加速 r1 正確性 #2;用 pthread_sigmask 包 Popen 不可靠,
+-    Python 文件 signal 一節與 bpo-1975)。不給不影響。"""
++    Python 文件 signal 一節與 bpo-1975)。不給不影響。
++    extra_env 給一個字典就蓋進子程序的環境(專案環境原本有同名變數時以它為準;選擇點的 C# 跑法帶五個變數,
++    Projects/CSharp選擇點回指_計劃 範圍 3);不給時環境與改動前相同。"""
+     import subprocess
+     import tempfile
+     import time
+     t0 = time.time()
++    run_env = _choice_shard_scrub_env()
++    if extra_env:
++        run_env.update(extra_env)
+     with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as buf:
+         def _popen():
+-            return subprocess.Popen(cmd, shell=True, cwd=str(cwd), start_new_session=True, env=_choice_shard_scrub_env(),
++            return subprocess.Popen(cmd, shell=True, cwd=str(cwd), start_new_session=True, env=run_env,
+                                     stdout=buf, stderr=subprocess.STDOUT)   # 測試程序不繼承 choice-kill 子程序的協調變數(_choice_shard_scrub_env)
+         proc = started.launch(_popen) if started is not None else _popen()
+         if merge is not None:
+             proc._lumos_merge = True   # 先標再登記:回呼看得到它時一定已帶標記
+         _KILL_RUN_LIVE[proc.pid] = proc   # 人裁第二個終止訊號強制結束前照這張表收測試的程序群組(_situation_rule_force_exit)
+         if merge is not None and merge.interrupted:   # 訊號在登記之前就來過:回呼沒看到這支,當場收掉
+             _kill_proc_group(proc)
+         try:
+             proc.communicate(timeout=timeout)
+         except subprocess.TimeoutExpired:
+@@ -29380,23 +29557,393 @@ def _kill_attribute(out, method):
+                 span = j - i
+                 if best is None or span < best[0]:
+                     best = (span, i, j)
+                 break
+     if best is None:
+         return False, ""
+     _, i, j = best
+     return True, "\n".join(lines[i:j + 1])[:200]
+ 
+ 
++# ── 選擇點的 C# 跑法(Projects/CSharp選擇點回指_計劃 範圍 3、6)──
++# 執行核心裡的一個開關:呼叫端傳 choice_run=True(只有 choice-kill 判壞法那一處與人裁那一處)、專案宣告了那個語言的測試平台、這條配方的平台 profile
++# 是語言表裡有跑法欄位(run_env)的那一列,三者都成立才對這個平台打開(_choice_run_row)。打開時生效的六樣:額外的環境變數、暖身、逾時改算、
++# 讀結果檔歸因與判「沒有結果」、用錯誤行判壞法編不過、開跑前檢查。沒打開時每一步都走原本的路。
++_CHOICE_NO_RESULT_HEAD = ("沒有讀到任何測試結果:可能是篩選對不到測試、`run_cmd` 自己帶了 `--logger` 或 `--results-directory`、"
++                          "專案用的是 Microsoft.Testing.Platform、測試主機當掉、")
++_CHOICE_NO_RESULT_TAIL = "或綁定的測試被跳過(例如連線字串沒設定時的 SkippableFact)"
++_CHOICE_NO_RESULT_WHY = _CHOICE_NO_RESULT_HEAD + _CHOICE_NO_RESULT_TAIL
++# 那一次的指令帶 --blame-hang-timeout 時多列的一項(掛住的測試被測試平台收掉,常常一筆結果都沒寫;第二次找錯 m4 第三句)
++_CHOICE_CS_HANG_WHY = "掛住的測試被 `--blame-hang-timeout` 收掉"
++_CHOICE_CS_AMBIG = "分不出綁定的測試有沒有被執行(同名測試有被跳過的)"   # 綁定名對到兩個以上類別、其中有被跳過的(_choice_cs_no_result)
++_CHOICE_CS_NOT_RUN = "綁定的測試沒有被執行(全部被跳過或篩選沒選到)"   # 有結果、但綁定的那支沒有一筆真的執行過(_choice_cs_no_result)
++_CHOICE_TRX_NOT_FAILED = ("Passed", "NotExecuted")   # 結果檔裡「失敗的結果」= 結果不是這兩種的(Failed、Error、Timeout、Aborted 等;〈用詞〉結果檔)
++_CHOICE_TREAT_NO_TESTS_HINT = "多測試專案的方案帶這個旗標會讓基準變紅(篩選對不到的那個專案回離開碼 1),拿掉 TreatNoTestsAsError 再跑"
++
++
++def _choice_run_row(choice_run, repo_root, pentry, cache):
++    """選擇點的 C# 跑法對這個平台開不開 → 語言表那一列或 None。cache(字典)記「專案有沒有宣告那個 profile」,一趟只判一次。"""
++    if not choice_run:
++        return None
++    for row in _CHOICE_LANGS.values():
++        if not row["run_env"] or (pentry or {}).get("profile_name") != row["profile"]:
++            continue
++        if row["profile"] not in cache:
++            cache[row["profile"]] = _platform_declares(repo_root, row["profile"])
++        return row if cache[row["profile"]] else None
++    return None
++
++
++class _TrxLimit(ValueError):
++    """讀結果檔碰到上限(巢狀深度、結果筆數):訊息是哪一種上限,_choice_trx_read 記進 limits、跑不出結果的原因帶出來。"""
++
++
++class _TrxStream:
++    """XMLParser 的 target:不建樹,只收每筆 UnitTestResult 的(測試編號, 結果)與每筆 UnitTest 底下 TestMethod 的(類別全名, 方法名)。
++    帶 DTD 宣告、巢狀超過 max_depth、結果超過 max_results 筆就丟 _TrxLimit(ValueError 的子類;呼叫端把那份檔當作沒有,上限那兩種另記進原因)。"""
++
++    def __init__(self, max_depth, max_results):
++        self.max_depth, self.max_results = max_depth, max_results
++        self.depth, self.results, self.defs, self.cur = 0, [], {}, None
++
++    def doctype(self, name, pubid, system):
++        raise ValueError("DTD 宣告不收")
++
++    def start(self, tag, attrib):
++        self.depth += 1
++        if self.depth > self.max_depth:
++            raise _TrxLimit("巢狀深度")
++        t = tag.rsplit("}", 1)[-1]
++        if t == "UnitTestResult":
++            if len(self.results) >= self.max_results:
++                raise _TrxLimit("結果筆數")
++            self.results.append((attrib.get("testId") or "", attrib.get("outcome") or ""))
++        elif t == "UnitTest":
++            self.cur = attrib.get("id") or ""
++        elif t == "TestMethod" and self.cur is not None:
++            self.defs[self.cur] = (attrib.get("className") or "", attrib.get("name") or "")
++
++    def end(self, tag):
++        self.depth -= 1
++        if tag.rsplit("}", 1)[-1] == "UnitTest":
++            self.cur = None
++
++    def data(self, text):
++        pass
++
++    def close(self):
++        return None
++
++
++def _choice_trx_read(rdir):
++    """一次跑專用的結果資料夾 → {"files": 解析得出來的份數, "rows": [(類別全名, 方法名, 結果)…], "ran": 真的執行過的筆數, "skipped": 被跳過的筆數,
++    "limits": {碰到的上限種類: 份數}}(單檔大小、合計大小、巢狀深度、結果筆數;第二次找錯 m2:超過上限的檔當作沒有時,原因要講是上限,不然人會去查篩選)。
++    讀資料夾底下所有 .trx(含子資料夾;每個測試組件一份),用標準函式庫的 XML 解析;不丟例外。防護沿用合併快篩讀 JUnit 結果檔那一組,不另訂數字:
++    單檔大小 _CHOICE_MERGE_FILE_MAX(超過的那份當作沒有)、合計大小 _CHOICE_MERGE_TOTAL_MAX(超過就全部當作沒有)、帶 DTD 宣告的拒收、
++    巢狀深度照 test_quality 的 JUNIT_MAX_DEPTH、一份的結果筆數上限 _SECEV_FACTS_MAX;解析失敗、超限的檔都當作沒有。
++    被跳過的(結果是 NotExecuted)自己數 UnitTestResult,不讀 Counters(VSTest 會把 notExecuted 寫成 0;2026-12-05 實跑的語料)。"""
++    import xml.etree.ElementTree as _ET
++    out = {"files": 0, "rows": [], "ran": 0, "skipped": 0, "limits": {}}
++    depth = getattr(_secev_tq(), "JUNIT_MAX_DEPTH", None)
++    if not isinstance(depth, int):   # 讀結果檔的配套模組不在:沒有可沿用的上限,一律當作沒有
++        return out
++    try:
++        files = sorted(q for q in Path(rdir).rglob("*.trx") if not q.is_symlink() and q.is_file())   # 符號連結不讀(代碼審 r1 s1:is_file 會跟隨)
++        sized = [(q, q.stat().st_size) for q in files]
++    except OSError:
++        return out
++    over = sum(1 for _q, n in sized if n > _CHOICE_MERGE_FILE_MAX)
++    if over:
++        out["limits"]["單檔大小"] = over
++    sized = [(q, n) for q, n in sized if n <= _CHOICE_MERGE_FILE_MAX]
++    if sum(n for _q, n in sized) > _CHOICE_MERGE_TOTAL_MAX:
++        out["limits"]["合計大小"] = len(sized)
++        return out
++    for q, _n in sized:
++        st = _TrxStream(depth, _SECEV_FACTS_MAX)
++        try:
++            parser = _ET.XMLParser(target=st)
++            parser.feed(q.read_bytes())
++            parser.close()
++        except _TrxLimit as ex:
++            out["limits"][str(ex)] = out["limits"].get(str(ex), 0) + 1
++            continue
++        except (OSError, ValueError, _ET.ParseError, RecursionError):
++            continue
++        out["files"] += 1
++        out["rows"] += [(*st.defs.get(tid, ("", "")), oc) for tid, oc in st.results]
++    out["skipped"] = sum(1 for _c, _n, oc in out["rows"] if oc == "NotExecuted")
++    out["ran"] = len(out["rows"]) - out["skipped"]
++    return out
++
++
++def _choice_cs_no_result(res, bound=None, profile=None, cmd=None):
++    """那一次跑有沒有結果 → 有就回空字串,沒有回原因(〈用詞〉沒有結果:一份可解析的結果檔都沒有,或合計 0 筆;另外,被跳過的不算有結果——
++    全部結果都是 NotExecuted 時也算沒有,原因帶被跳過的筆數。離開碼不看)。bound(綁定名;profile 是語言表那一列的 profile)給了再看綁定的那支:
++    結果檔裡算得到它的(比法同歸因,_choice_cs_bound_hit)沒有任何一筆不是 NotExecuted 時也算沒有結果,原因講綁定的測試沒有被執行並帶筆數——
++    別支測試跑了不算(計劃〈審計修正紀錄〉實作階段補充 (a);第二次找錯 M1:綁定的那支被跳過、同字首的另一支照跑時原本判成存活)。
++    cmd(那一次跑的指令)帶 `--blame-hang-timeout` 時,可能原因多列「掛住的測試被收掉」;讀結果檔碰到上限時另接一句(_choice_trx_limit_note)。"""
++    lim = _choice_trx_limit_note(res)
++    if res is None or res["ran"] <= 0:
++        n = (res or {}).get("skipped", 0)
++        hung = isinstance(cmd, str) and re.search(_CHOICE_CS_OPT_L + "--blame-hang-timeout" + _CHOICE_CS_OPT_R, cmd) is not None
++        why = _CHOICE_NO_RESULT_HEAD + (_CHOICE_CS_HANG_WHY + "、" if hung else "") + _CHOICE_NO_RESULT_TAIL
++        return why + (f";這一次有 {n} 筆結果、全部是被跳過的" if n else "") + lim
++    if bound is None:
++        return ""
++    hits = [(cls, oc) for cls, name, oc in res["rows"] if _choice_cs_bound_hit(bound, profile, cls, name)]
++    mine, ncls = [oc for _c, oc in hits], len({c for c, _oc in hits})
++    # 對到兩個以上類別(同名)時分不出哪一支是綁定的那支:對到的要全部執行過才算有被執行(對方會談工作五十四乙4:一個類別被跳過、另一個同名的通過時原本判存活)
++    if (all if ncls >= 2 else any)(oc != "NotExecuted" for oc in mine):
++        return ""
++    k = sum(1 for oc in mine if oc == "NotExecuted")
++    if ncls >= 2 and k < len(mine):   # 有跑到的、也有被跳過的才是分不出;全部被跳過就是確定沒有被執行(下面那句)
++        fix = ("改綁含命名空間的全名(`命名空間.類別.方法`)" if _test_ref_method(bound, profile) != bound
++               else "把條款的綁定改綁 `類別.方法`(兩個命名空間有同名類別時要含命名空間)")
++        return (f"{_CHOICE_CS_AMBIG}:綁定名在結果檔裡對到 {ncls} 個類別、其中 {k} 筆被跳過;{fix};"
++                f"這一次共 {len(res['rows'])} 筆結果(執行 {res['ran']} 筆、跳過 {res['skipped']} 筆)" + lim)
++    else:
++        have = f"結果檔裡綁定的那支有 {len(mine)} 筆、全部被跳過" if mine else "結果檔裡沒有綁定的那支"
++    return (f"{_CHOICE_CS_NOT_RUN}:{have};這一次共 {len(res['rows'])} 筆結果(執行 {res['ran']} 筆、跳過 {res['skipped']} 筆),"
++            "別支測試跑了不算" + lim)
++
++
++def _choice_trx_limit_note(res):
++    """讀結果檔碰到的上限(_choice_trx_read 的 limits)→ 接在跑不出結果原因後面的一句(以 ; 開頭)或空字串。"""
++    lims = (res or {}).get("limits") or {}
++    if not lims:
++        return ""
++    caps = {"單檔大小": f"{_CHOICE_MERGE_FILE_MAX // 1048576}MB", "合計大小": f"{_CHOICE_MERGE_TOTAL_MAX // 1048576}MB"}
++    parts = [f"{k}{('上限 ' + caps[k]) if k in caps else '上限'} {n} 份" for k, n in lims.items()]
++    return ";結果檔超過上限沒讀(" + "、".join(parts) + ";這幾份當作沒有)"
++
++
++def _choice_cs_seen(res):
++    """基準那一次的結果 → {方法名: 跑到它的類別全名集合}(同名:只綁方法名而這裡有兩個以上類別時,那條綁定一律是弱證據)。"""
++    seen = {}
++    for cls, name, _oc in (res or {}).get("rows") or []:
++        seen.setdefault(name, set()).add(cls)
++    return seen
++
++
++def _choice_cs_bound_hit(bound, profile, cls, name):
++    """結果檔的一筆(類別全名, 方法名)算不算綁定的那支測試。綁定名只有方法名:方法名相等。綁 `類別….方法`(_test_ref_method 切得出方法段):
++    方法名等於方法段,而且類別全名用 . 與 + 切段後,尾端幾段逐段等於綁定名類別段用 . 切出的那幾段。"""
++    meth = _test_ref_method(bound, profile)
++    if meth == bound:
++        return name == bound
++    want, have = bound[:-(len(meth) + 1)].split("."), re.split(r"[.+]", cls)
++    return name == meth and len(have) >= len(want) and have[-len(want):] == want
++
++
++def _choice_cs_judge(row, bound, rc, tail, res, seen, wt=None, cmd=None):
++    """選擇點的 C# 跑法:壞法那一次(沒逾時)的判定 → (判定, 說明, 是不是壞法編不過)。順序(範圍 3):壞法編不過(輸出有錯誤行;row 的 compile_err_re)
++    → 沒有結果(錯誤類判定 error 帶原因,不看離開碼;綁定的那支沒有被執行也算,_choice_cs_no_result 帶 bound——但那一次有結果、離開碼不是 0、
++    而且有別支失敗時不算,交給歸因成弱證據)→ 離開碼 0 是存活 → 歸因:只綁方法名而基準那次同名跑到兩個以上類別(seen)一律弱證據;
++    至少一筆失敗的結果算得到綁定測試 → killed;其餘(有失敗但都不算、或一筆失敗的結果都沒有)→ 沒有歸因的弱證據。不讀主控台文字來歸因。
++    說明裡來自外面的文字(錯誤行、類別名、方法名)先經 _kill_esc;wt 給了就把錯誤行裡的工作樹路徑遮掉;cmd(這一次的指令)交給沒有結果的原因用。
++    編不過的說明寫成「壞法編不過:輸出有編譯錯誤行:…」:冒號前那段跟 choice-kill 的原因標籤相同,_choice_kill_reason 不再重複一次。"""
++    hit = row["compile_err_re"].search(tail or "")
++    if hit:
++        line = hit.group(0).strip()
++        line = _kill_mask_paths(line, wt) if wt else line
++        return "killed_unattributed", f"壞法編不過:輸出有編譯錯誤行:{_kill_esc(line)[:200]}", True
++    why = _choice_cs_no_result(res, bound, row["profile"], cmd)
++    if why and res is not None and res["ran"] > 0 and rc not in (0, None) and any(oc not in _CHOICE_TRX_NOT_FAILED for _c, _n, oc in res["rows"]):
++        # 有結果、綁定的那支沒被執行,但這次紅了而且有別支失敗:照計劃 S15 落到歸因(沒有歸因的弱證據,訊息講失敗的是哪幾支);
++        # 離開碼 0 或一筆失敗都沒有才記跑不出結果(第二次找錯 M1 的核心:不准判存活)
++        why = ""
++    if why:
++        return "error", why, False
++    if rc == 0:
++        return "survived", "", False
++    profile = row["profile"]
++    classes = seen.get(bound) or ()
++    if _test_ref_method(bound, profile) == bound and len(classes) >= 2:
++        some = min(classes)
++        return ("killed_unattributed",
++                (f"測試名 {_kill_esc(bound)[:80]} 在基準那一次跑到 {len(classes)} 個類別({'、'.join(_kill_esc(c)[:60] for c in sorted(classes)[:3])}),"
++                f"分不出紅的是不是綁定的那一支;把條款的綁定改綁 `類別.方法`(例 `{_kill_esc(re.split(r'[.+]', some)[-1])[:60]}.{_kill_esc(bound)[:80]}`)"), False)
++    failed = [(c, n) for c, n, oc in res["rows"] if oc not in _CHOICE_TRX_NOT_FAILED]
++    if any(_choice_cs_bound_hit(bound, profile, c, n) for c, n in failed):
++        return "killed", "", False
++    if not failed:
++        return "killed_unattributed", "離開碼不是 0,但結果檔裡沒有任何一筆失敗的結果(可能是測試主機當掉或測試碼編不過)", False
++    names = "、".join(_kill_esc(f"{c}.{n}")[:80] for c, n in failed[:3]) + (f" 等 {len(failed)} 筆" if len(failed) > 3 else "")
++    return "killed_unattributed", f"結果檔裡失敗的是 {names},不是綁定的測試", False
++
++
++def _choice_cs_mut_timeout(b_elapsed, floor, warm, remaining):
++    """選擇點的 C# 跑法每個壞法的逾時 → (秒數, 是不是被期限壓小)。現有算法(基準耗時的 5 倍與下限取大)再跟暖身那次的耗時取大
++    (壞法要重新編譯、基準不用);remaining(剩下的總時限;沒有期限是 None)有給時再取小、至少 1 秒(同 _choice_merge_screen_cap 的寫法)。"""
++    t = max(b_elapsed * 5, floor, warm or 0.0)
++    if remaining is None:
++        return t, False
++    cap = max(remaining, 1.0)
++    return (cap, True) if cap < t else (t, False)
++
++
++def _choice_cs_stop_check(hk):
++    """選擇點的 C# 跑法在兩次 dotnet 之間查一次要不要停:should_stop 回真就丟 _KillHalt,走既有「停在配方之間」那條路(同 _KillHooks.between;
++    檔案這時沒有被改著,隔離工作樹照常在 finally 清)。第二個中斷訊號照舊由 choice-kill 的處理器強制結束,這裡不接。"""
++    if hk.should_stop is not None and hk.should_stop():
++        raise _KillHalt()
++
++
++def _choice_cs_halt(hk):
++    """被期限壓小的上限截斷的那一次:照現有「時限到」的處理記成沒跑——叫一次 should_stop(choice-kill 的那支會記下時限到),再丟 _KillHalt,
++    這一條與後面的配方沒有列。"""
++    if hk.should_stop is not None:
++        hk.should_stop()
++    raise _KillHalt()
++
++
++class _ChoiceCsRun:
++    """一個平台組(一棵隔離工作樹、一個平台)的選擇點 C# 跑法現場:語言表那一列、期限、放結果資料夾的上層暫存資料夾、暖身那次的耗時
++    (None=還沒暖身成功)、每條基準指令的附帶資訊 info[cmd] = {"why": 基準不綠要多講的原因, "seen": 同名用的 {方法名: 類別集合},
++    "res": 基準那一次離開碼 0 時的結果(看綁定的那支有沒有被執行用;整套一起跑時同一條指令守好幾支測試,要各看各的)}。"""
++
++    def __init__(self, row, deadline, scratch, wt):
++        self.row, self.deadline, self.scratch, self.wt = row, deadline, scratch, wt
++        self.warm, self.info = None, {}
++
++    def remaining(self):
++        return None if self.deadline is None else self.deadline - time.monotonic()
++
++    def cap(self, limit):
++        """基準或暖身的上限 → (秒數, 是不是被期限壓小)。"""
++        rem = self.remaining()
++        if rem is None or max(rem, 1.0) >= limit:
++            return limit, False
++        return max(rem, 1.0), True
++
++    def run(self, cmd, cwd, timeout):
++        """跑一次:帶語言表那一列的環境變數(值是 None 的那個填這一次專用的新結果資料夾)、截斷時保留錯誤行 → (rc, 輸出, 耗時, 逾時, 結果或 None)。
++        結果資料夾每次新建在隔離工作樹之外(工作樹上層那個暫存資料夾;沒有就系統暫存區),讀完就刪;逾時、中斷、例外的路也刪。逾時那次不讀結果。"""
++        import shutil
++        import tempfile
++        d = tempfile.mkdtemp(prefix="lumos-trx-", dir=self.scratch if self.scratch and os.path.isdir(self.scratch) else None)
++        try:
++            env = {k: (d if v is None else v) for k, v in self.row["run_env"].items()}
++            rc, tail, el, to = _kill_run(cmd, cwd, timeout, keep_re=self.row["keep_re"], extra_env=env)
++            return rc, tail, el, to, (None if to else _choice_trx_read(d))
++        finally:
++            shutil.rmtree(d, ignore_errors=True)
++
++    def baseline(self, cmd, cwd, limit, hk):
++        """量一條基準指令 → (rc, 輸出, 耗時, 逾時)(形狀同 _kill_run;基準不綠要多講的原因與同名資訊放 self.info[cmd])。
++        還沒暖身成功時先把這一條跑一次當暖身(只看「離開碼 0 而且有結果」;耗時記下來給壞法的逾時用、不算進基準耗時):沒過就只有這一條記基準不綠、
++        不再跑基準那一次,下一條基準指令再當暖身。暖身或基準被期限壓小的上限截斷 → 記成沒跑(_choice_cs_halt)。"""
++        info = self.info[cmd] = {"why": "", "seen": {}, "res": None}
++        if self.row["warmup"] and self.warm is None:
++            lim, cut = self.cap(limit)
++            rc, tail, el, to, res = self.run(cmd, cwd, lim)
++            if to and cut:
++                _choice_cs_halt(hk)
++            nores = "" if to else _choice_cs_no_result(res, cmd=cmd)
++            if to or rc != 0 or nores:
++                info["why"] = "暖身那一次就沒過、沒再量基準" + (f";{nores}" if nores and rc == 0 else "")
++                return rc, tail, el, to
++            self.warm = el
++            _choice_cs_stop_check(hk)   # 暖身與基準之間查一次要不要停(代碼審 r1 r1:C# 一個配方要跑三次 dotnet)
++        lim, cut = self.cap(limit)
++        rc, tail, el, to, res = self.run(cmd, cwd, lim)
++        if to and cut:
++            _choice_cs_halt(hk)
++        if not to and rc == 0:
++            info["why"], info["res"] = _choice_cs_no_result(res, cmd=cmd), res
++        info["seen"] = _choice_cs_seen(res)
++        return rc, tail, el, to
++
++    def base_why(self, cmd, bound):
++        """這條基準指令對綁定的這支測試算不算沒有結果 → 原因或空字串。整次沒有結果(info 的 why)優先;否則看基準那一次的結果裡綁定的那支
++        有沒有一筆真的執行過(只有離開碼 0、沒逾時那次留了結果;不綠的那次本來就記基準不綠)。暖身只看整次有沒有結果,不看綁定的那支。"""
++        info = self.info.get(cmd) or {}
++        if info.get("why"):
++            return info["why"]
++        res = info.get("res")
++        return "" if res is None else _choice_cs_no_result(res, bound, self.row["profile"], cmd)
++
++    def base_red(self, cmd, run_cmd, bound):
++        """這條基準指令不綠時要多講的幾句(清單):沒有結果的原因(含綁定的那支沒有被執行)、run_cmd 帶 TreatNoTestsAsError 時的那一句。"""
++        notes = [w for w in (self.base_why(cmd, bound),) if w]
++        if "TreatNoTestsAsError" in str(run_cmd):
++            notes.append(_CHOICE_TREAT_NO_TESTS_HINT)
++        return notes
++
++
++_CHOICE_CS_BLAME_CRASH = ("--blame-crash", "--blame-crash-dump-type", "--blame-crash-collect-always")
++_CHOICE_CS_BLAME_HANG = ("--blame-hang", "--blame-hang-timeout", "--blame-hang-dump-type")
++# 開跑前檢查認選項名整詞的前後界:前後一個字不是選項名會用的字元(ASCII 字母、數字、底線、連字號)就算邊界,不列舉哪些符號算——
++# 括號、分號、直線、&、反引號、> 緊接著都認得到(第二次找錯 M2:原本只收空白、引號、=、: 時 `(dotnet test --no-build)`、`--no-build|cat` 都放行)。
++# 前界另外不收 ~:篩選值 `Name~--no-build` 不是選項(計劃 S6 明寫不擋)。判錯的方向只會是多擋
++_CHOICE_CS_OPT_L, _CHOICE_CS_OPT_R = r"(?<![A-Za-z0-9_~-])", r"(?![A-Za-z0-9_-])"
++
++
++def _choice_cs_cmd_problem(run_cmd):
++    """選擇點的 C# 跑法開跑前檢查(範圍 3)→ 要擋下的原因清單(空清單=不擋)。不切詞、不解析 shell:直接在 run_cmd 的原始字串上({method} 展開之前)
++    找選項名的整詞——前後一個字不是選項名會用的字元(字母、數字、底線、連字號;前面另外不收 ~)就算整詞(_CHOICE_CS_OPT_L/_R),不列舉符號;所以包裝指令、
++    環境變數前綴、cd x &&、bash -lc '…'、括號子殼、`;` `|` `&` 緊接、行尾註解都照樣看得到,`選項 值`、`選項=值`、`選項:值` 都認。
++    掛住傾印:字串裡每一個 `--blame-hang-dump-type`(後接空白、= 或 :,再取值)的值都要是 none,有一個不是就擋(先寫 none 再寫 full、full 後面註解裡有 none
++    都擋);帶了掛住選項卻一個 `--blame-hang-dump-type` 都沒有也擋。判錯的方向只剩多擋(註解或引號字串裡剛好出現這些字也擋)。引號不成對不管(shell 自己會失敗)。"""
++    if not isinstance(run_cmd, str) or not run_cmd.strip():
++        what = "沒設定" if run_cmd is None or (isinstance(run_cmd, str) and not run_cmd.strip()) else f"是 {type(run_cmd).__name__}"
++        return [f"run_cmd 要是一整條 shell 命令字串(現在{what})"]
++
++    def has(opt):
++        return re.search(_CHOICE_CS_OPT_L + re.escape(opt) + _CHOICE_CS_OPT_R, run_cmd) is not None
++    whys = []
++    if has("--no-build"):
++        whys.append("帶了 `--no-build`:壞法編不過時會拿上一次的舊 dll 跑出綠燈;拿掉 `--no-build`、讓 `dotnet test` 自己建置"
++                    "(`dotnet build && dotnet test --no-build` 這種先建置的寫法也一樣)")
++    if has("--no-restore"):
++        whys.append("帶了 `--no-restore`:隔離工作樹沒有 obj,第一次跑一定要還原套件;拿掉 `--no-restore`")
++    crash = [o for o in _CHOICE_CS_BLAME_CRASH if has(o)]
++    if crash:
++        whys.append(f"帶了 `{crash[-1]}`(`--blame-crash` 這一組選項):崩潰傾印沒有「不傾印」的寫法,壞法造成堆疊溢位時會寫出幾 GB 的檔;拿掉它")
++    hang = [o for o in _CHOICE_CS_BLAME_HANG if has(o)]
++    # 每一個 --blame-hang-dump-type 的值(沒有分隔或值是空的記 None);值的字元同選項名那一組,值後面的字不算進去。
++    # 值前面緊接引號的另外記下來(引號裡寫 none 也擋——不解析引號;訊息改講拿掉引號,代碼審 r1 c1)
++    vals = [(bool(mm.group(1)), mm.group(2) or None) for mm in re.finditer(_CHOICE_CS_OPT_L + re.escape("--blame-hang-dump-type") + _CHOICE_CS_OPT_R
++                                                                            + r"(?:(?:\s+|=|:)(['\"]?)([A-Za-z0-9_-]*))?", run_cmd)]
++    bad = [(q, v) for q, v in vals if q or v != "none"]
++    if bad and bad[0][0]:
++        whys.append("`--blame-hang-dump-type` 的值帶了引號:這道檢查不解析引號、照字面比,值不要加引號,寫成 `--blame-hang-dump-type none`"
++                    "(每個掛住的壞法會寫一個幾 GB 的傾印檔,所以值一定要是 none)")
++    elif bad:
++        whys.append(f"`--blame-hang-dump-type` 設成 `{bad[0][1] or '(沒有值)'}`(不是 none):每個掛住的壞法會寫一個幾 GB 的傾印檔;"
++                    "每一個 `--blame-hang-dump-type` 都要寫成 `--blame-hang-dump-type none`")
++    elif hang and not vals:
++        whys.append(f"帶了 `{hang[0]}` 而沒有 `--blame-hang-dump-type none`:每個掛住的壞法會寫一個幾 GB 的傾印檔;加上 `--blame-hang-dump-type none`")
++    return whys
++
++
++def _choice_cs_precheck(pdata, plat, rr):
++    """依平台分流的開跑前檢查裡 C# 那一支 → 要印的多行原因或 None。條件:專案宣告了語言表裡有跑法欄位的那個語言的測試平台、這個平台的 profile 就是它。"""
++    pentry = (pdata.get("platforms") or {}).get(plat) or {}
++    row = _choice_run_row(True, rr, pentry, {})
++    if row is None:
++        return None
++    whys = _choice_cs_cmd_problem(pentry.get("run_cmd"))
++    if not whys:
++        return None
++    key = f"platforms.{plat}.run_cmd" if pdata.get("multiplatform") else "test.run_cmd"
++    return "\n".join([f"平台 {_kill_esc(plat)} 的 run_cmd 跑不了 {row['label']} 的選擇點壞法——沒跑,計劃與治理帳都沒動",
++                      *[f"  {w}" for w in whys],
++                      f"  改哪裡:.lumos/config.json 的 {key};改好、提交後再跑(這道檢查只管選擇點這條路,合約測試閘與一般的 guard kill 不檢查)"])
++
++
++
+ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+                    as_json=False, keep_worktree=False, id_prefixes=None, result_out=None, recipes_override=None,
+-                   source=None, stop_group_on=None, on_row=None, should_stop=None, merge=None, prep=None, prep_only=False):
++                   source=None, stop_group_on=None, on_row=None, should_stop=None, merge=None, prep=None, prep_only=False,
++                   choice_run=False, deadline=None):
+     """跑節點的 kill 配方:worktree 隔離→baseline 綠→套壞法→綁定測試必須翻紅。
+     rc:全 killed(含 timed_out)=0;任一 survived=1;有 drifted/abort/error 而無 survived=2;
+     零配方/缺 run_cmd/config 壞=2。
+     id_prefixes(--id):只跑短身分對到的那幾條,對整篇比對、在合約片段過濾之前(見 _guard_kill_pick)。
+     result_out:呼叫端給的字典,跑完放 rows=[{recipe_id, short, verdict, weak, detail, weak_why}](kill-add --try 用;
+     Projects/殺傷力配方當場試跑_計劃)。兩個都不給時行為不變。
+     recipes_override:一串臨時配方(形狀同筆記的 kill_recipes 每一條),給了就不從筆記讀配方、只跑這幾條;殺傷力帳本那幾筆多帶
+     source: situation-rule(doctor P2 與表態背書兩個讀者只認筆記宣告的配方,碰到就跳過),建隔離工作樹前清殘骸(sweep_repo)。
+     人裁指令 lumos situation-rule 用(Projects/情境題答案要引規格出處與回寫循環_計劃 範圍 4:不另抽共用,判法就是這一支);
+     其他呼叫端不傳,行為不變。
+@@ -29405,21 +29952,27 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+     source:殺傷力帳本那筆的 source(不給時臨時配方照舊記 situation-rule);是 choice-kill 時整個不寫殺傷力帳本(判定記在治理帳)。
+     stop_group_on:一組停止鍵(killed=沒有弱證據的 killed、compile_error=壞法編不過、timed_out_weak=逾時);配方的 group 欄同一組
+     出現其中之一,同組其餘配方記 skipped(略過)、不跑;skipped 不算進這支的 rc。
+     on_row:每條配方跑完就交出那一列(recipe_id、group、invariant、test、platform、verdict、weak、weak_why、detail、fail_excerpt、
+     compile_error、ran_solo——壞法階段真的逐支跑了這一支,choice-kill 拿來數 single_runs;壞法那一次逾時的列另帶 timeout_s,逾時上限的整數秒);weak 在那條配方結束時就蓋好(整套一起跑、平台標 flaky、筆記有未提交改動、這條的修改時間沒錯開,四個來源在那時都已知)。
+     should_stop:每條配方之間呼叫,回真就停(後面的配方沒有列)。
+     merge:choice-kill 的合併快篩(_KillMerge;Projects/選擇點變異加速_計劃):給了就每個平台組先判能不能合併,能就開跑量齊單支基準與合併基準、
+     每個壞法先跑一次合併呼叫,乾淨而且沒有失敗才整批記存活,其餘照下面原封不動的逐支流程(_kill_merge_iter);不給(None)時行為與輸出不變。
+     prep:choice-kill 的準備物件(_KillPrep;Projects/選擇點存活回指條款_計劃 範圍 2,形狀同 merge):給了就每個平台組在建好隔離工作樹、跑任何配方之前呼叫
+     prep.run(現場) 一次——跟 merge 給不給、能不能合併無關——它在同一棵樹用同一份基準快取量逐測試覆蓋,回傳這組要跑的配方(依覆蓋選過的子集);
+-    prep_only=True(choice-kill --reach-only)時準備物件做完就換下一組、不跑任何配方。不給(None)時行為與輸出不變。"""
++    prep_only=True(choice-kill --reach-only)時準備物件做完就換下一組、不跑任何配方。不給(None)時行為與輸出不變。
++    選擇點的 C# 跑法(Projects/CSharp選擇點回指_計劃 範圍 3、6)的兩個選用參數,都不傳時行為與輸出完全不變:
++    choice_run:選擇點跑法(只有 choice-kill 判壞法那一處與人裁 _situation_rule_kill 傳真)。為真、專案宣告了 C# 測試平台、這條配方的平台 profile 是語言表
++    C# 那一列的,三者都成立才對這個平台打開(_choice_run_row):每次跑多帶五個環境變數、每棵隔離工作樹第一條基準指令之前暖身一次、壞法逾時跟暖身耗時取大、
++    讀結果檔歸因與判沒有結果、輸出有編譯錯誤行判壞法編不過(_ChoiceCsRun、_choice_cs_judge)。其他平台與沒宣告的專案跟沒傳相同。
++    deadline:期限(time.monotonic() 的時間點;choice-kill 用開始時間加總時限算,人裁不傳)。有給而且開關打開時,暖身、基準、壞法的上限都跟剩餘時間取小、
++    至少 1 秒;被壓小的上限截斷的那一次照「時限到」記成沒跑(停在這裡、沒有列)。"""
+     import json
+     import os
+     import subprocess
+     import datetime
+     import math
+     import types
+     rel = env.find(node)
+     if rel is None:
+         print(f"擋下:圖譜裡找不到叫 {node} 的筆記,先確認名稱或路徑(lumos search <關鍵字> 可以找)", file=sys.stderr)
+         return 2
+@@ -29474,20 +30027,21 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+     # 後面 9 個組結果的地方 {**r, …} 自然帶上,人讀輸出印 id=,--json 前濾掉
+     recipes = [{**r, "_rid": _kill_recipe_id(str(rel), r)} if isinstance(r, dict) else r for r in recipes]
+     mt_warned = [False]   # 修改時間沒錯開的提醒整次只印一次
+     coll_cache = {}       # 撞名判定的標題索引,每個平台掃一次
+     top_ctx = {"tops": {}}   # 平台根所在 repo 的最上層(_kill_run_dir 算 run_cmd 在樹裡哪個資料夾跑)
+     # 依 platform 分組(每平台一個 worktree + baseline per test)
+     groups = {}
+     for r in recipes:
+         groups.setdefault(r.get("platform") or platform_override or default_plat, []).append(r)
+     hk = _KillHooks(stop_group_on, on_row, should_stop, results, marks, node_dirty)
++    cr_decl = {}   # 選擇點的 C# 跑法:專案有沒有宣告那個平台 profile,一趟只判一次
+     try:
+       for plat, plist in groups.items():
+         hk.between()   # choice-kill 的選用參數:交出上一條的列、要停就丟 _KillHalt(都不傳時什麼都不做)
+         marks.append({"start": len(results), "head": "", "ws": False, "flaky": False})
+         pentry = plats.get(plat)
+         if pentry is None:
+             _kill_err_all(results, plist, plat, f"平台 '{plat}' 不在 config")
+             continue
+         run_cmd = pentry.get("run_cmd")
+         if not run_cmd:
+@@ -29524,20 +30078,23 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+             wt = _iw.path
+             if not _iw.ok:
+                 _kill_err_all(results, plist, plat, f"worktree add 失敗: {_iw.err}", head_sha="")
+                 continue
+             wt_real = os.path.realpath(wt)
+             run_dir, rd_why = _kill_run_dir(wt, proot, top_ctx)
+             if run_dir is None:
+                 _kill_err_all(results, plist, plat, rd_why)
+                 continue
+             baselines = {}
++            # 選擇點的 C# 跑法對這個平台開不開(沒開是 None,下面每一步都走原本的路)
++            cr_row = _choice_run_row(choice_run, repo_root, pentry, cr_decl)
++            cr = None if cr_row is None else _ChoiceCsRun(cr_row, deadline, getattr(_iw, "scratch", None), wt)
+             # 上一次寫檔讀回的秒、上一次跑測試結束的秒;unsure=還原後修改時間沒錯開、之後也還沒成功重寫的檔(編譯快取誤判_計劃)
+             mstate = {"w": 0, "r": 0, "unsure": set()}
+             # 合併快篩(選用):能合併的平台組由 _kill_merge_iter 先量齊基準、每個壞法先跑一次合併呼叫,判全部存活的壞法不再交給下面這段;
+             # 沒過的照原順序交出來,由下面這段逐支流程一字不改地跑
+             mctx = None if merge is None and prep is None else types.SimpleNamespace(
+                 plat=plat, plist=plist, pentry=pentry, run_cmd=run_cmd, pdata=pdata, run_dir=run_dir, wt=wt, wt_real=wt_real, baselines=baselines,
+                 mstate=mstate, floor=floor, hk=hk, results=results, coll_cache=coll_cache, override=recipes_override is not None, flaky=bool(flaky),
+                 node_dirty=node_dirty, mt_warned=mt_warned, scratch=getattr(_iw, "scratch", None))
+             # 準備物件(選用):建好樹之後、跑任何配方之前,獨立於合併快篩(範圍 2;設計審 r3:原本掛在合併那條路上,--no-merge 與合併道不足 2 支時不叫)
+             if prep is not None:
+@@ -29553,106 +30110,136 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+                                     "detail": f"test 名不合法(拒注入;{_TEST_NAME_RULE_ZH}): {method!r}"})
+                     continue
+                 # 撞名跟推送前閘共用同一支判定(_name_collision_reason):篩選連帶選中別支時,壞法打紅的可能是別支,殺傷力證不出
+                 _coll = _name_collision_reason(method, pentry, pentry["root"], coll_cache) if "{method}" in run_cmd else None
+                 if _coll:
+                     results.append({**r, "platform": plat, "verdict": "error", "detail": _coll})
+                     continue
+                 cmd = _run_cmd_expand(run_cmd, method, name_filter=pentry["profile"].get("name_filter", "ident"))
+                 note_ws = "" if "{method}" in run_cmd else " whole-suite"
+                 if cmd not in baselines:
+-                    b_rc, b_tail, b_elapsed, b_to = _kill_run(cmd, run_dir, max(600.0, floor))
++                    b_rc, b_tail, b_elapsed, b_to = (_kill_run(cmd, run_dir, max(600.0, floor)) if cr is None
++                                                     else cr.baseline(cmd, run_dir, max(600.0, floor), hk))
+                     mstate["r"] = int(time.time())   # 每個測試指令的 baseline 都記(夾在配方之間)
+                     # 跑 baseline 時還有還原沒錯開的檔:這份 baseline 可能吃到舊快取,之後沿用它的配方都記弱證據(代碼審第 3 輪正確性席)
+                     baselines[cmd] = (b_rc, b_tail, b_elapsed, b_to, bool(mstate["unsure"]))
+                 b_rc, b_tail, b_elapsed, b_to, b_unsure = baselines[cmd]
+-                if b_to or b_rc != 0:
++                cr_red = [] if cr is None else cr.base_red(cmd, run_cmd, method)   # 選擇點的 C# 跑法:離開碼 0 但沒有結果(含綁定的那支沒被執行)也算基準不綠
++                if b_to or b_rc != 0 or (cr is not None and cr.base_why(cmd, method)):
+                     results.append({**r, "platform": plat, "verdict": "abort",
+-                                    "detail": f"baseline 非綠(rc={b_rc}){note_ws}", "tail": b_tail[-200:],
+-                                    "fail_excerpt": _kill_fail_excerpt(b_tail, wt)})
++                                    "detail": f"baseline 非綠(rc={b_rc}{',但沒有結果' if cr_red and b_rc == 0 and not b_to else ''}){note_ws}"
++                                              + "".join(f";{w}" for w in cr_red), "tail": b_tail[-200:],
++                                    # 選擇點的 C# 跑法:離開碼 0、只因沒有結果記不綠時,綠燈那次的輸出沒有失敗可摘,不接建置輸出的尾巴
++                                    "fail_excerpt": "\n".join([*cr_red, *(() if cr_red and b_rc == 0 and not b_to else (_kill_fail_excerpt(b_tail, wt),))])})
+                     continue
++                if cr is not None:   # 選擇點的 C# 跑法:基準之後、套壞法之前查一次要不要停(檔還沒改;代碼審 r1 r1)
++                    _choice_cs_stop_check(hk)
+                 # 套配方(路徑圍欄:雙邊 realpath、不寫進 .git;三處寫檔路徑共用 _kill_target)
+                 target, _tw = _kill_target(wt, wt_real, r.get("file", ""))
+                 if target is None:
+                     results.append({**r, "platform": plat, "verdict": "error", "detail": _tw})
+                     continue
+                 try:
+-                    with open(target, encoding="utf-8") as _tf:
+-                        src = _tf.read()
++                    src, _src_raw = _kill_src_read(target)   # 文字換行正規化成 \n(同文字模式)、另留原始位元組給寫回判換行
+                 except OSError as ex:
+                     results.append({**r, "platform": plat, "verdict": "drifted",
+                                     "detail": f"file 開不了: {ex}"})
+                     continue
++                except UnicodeDecodeError:
++                    # 只對語言表標 strict_utf8 的語言接(C#:編譯器吃得下 Big5、UTF-16 的原始檔),掃描之後才被換掉編碼的檔照讀不到檔那條路回報。
++                    # 其他語言的檔照舊往外丟(既有行為,t_kill_recipe_check_matches_guard_kill 釘著;計劃:Kotlin 檔的讀法不變;代碼審 r1 a1:查表、不寫死語言名)
++                    _lang = _choice_lang_of(r.get("file", ""))
++                    if not (_lang and _CHOICE_LANGS[_lang]["strict_utf8"]):
++                        raise
++                    results.append({**r, "platform": plat, "verdict": "drifted",
++                                    "detail": "file 開不了: 編碼不是 UTF-8"})
++                    continue
+                 # old/new 會讓下面兩步當掉:記成 error、不當掉。判法與這裡共用 _kill_old_issue/_kill_new_issue,順序照 _kill_judge_file
+                 # (殺傷力配方當場試跑代碼審 r3 起:判法在 file 不是正式寫法時停在 path,擋不到;同類連四輪 → 擋在當掉的地方、共用一支)
+                 _bad = _kill_old_issue(r)
+                 if _bad:
+                     results.append({**r, "platform": plat, "verdict": "error", "detail": _bad})
+                     continue
+                 cnt = _count_overlapping(src, r.get("old", ""))
+                 if cnt != 1:
+                     results.append({**r, "platform": plat, "verdict": "drifted",
+                                     "detail": f"old 命中 {cnt} 次(需恰 1——配方漂移,重寫)"})
+                     continue
+                 _bad = _kill_new_issue(r)
+                 # 臨時配方的連帶替換(also)在記憶體裡套,不合判 error、不寫檔、不跑壞法(Projects/人裁殺傷力在真實Android專案跑得起來_計劃 範圍 2)
+                 mutated, _bad = (None, _bad) if _bad else _kill_mutated(src, r, recipes_override is not None)
+                 if _bad:
+                     results.append({**r, "platform": plat, "verdict": "error", "detail": _bad})
+                     continue
+                 _kill_wait_new_second(mstate)
+-                with open(target, "w", encoding="utf-8") as _tf:
+-                    _tf.write(mutated)
++                _kill_src_write(target, mutated, _src_raw)   # 整檔 CRLF 的檔保留 CRLF(共用寫檔,範圍 5)
+                 # 有還原沒錯開的檔還沒被成功重寫:之後每一條測試都可能 import 到它的舊快取,一律算進來(代碼審第 1、2 輪正確性席)
+                 mt_ok = _kill_after_write(target, mstate)
+                 if mt_ok:
+                     mstate["unsure"].discard(target)
+                 mt_ok = mt_ok and not mstate["unsure"] and not b_unsure
+-                m_timeout = max(b_elapsed * 5, floor)
+-                m_rc, m_tail, _me, m_to = _kill_run(cmd, run_dir, m_timeout)
++                if cr is None:
++                    m_timeout, m_cut, m_res = max(b_elapsed * 5, floor), False, None
++                    m_rc, m_tail, _me, m_to = _kill_run(cmd, run_dir, m_timeout)
++                else:   # 選擇點的 C# 跑法:逾時跟暖身耗時取大、跟剩下的時限取小;帶環境變數、讀結果檔
++                    m_timeout, m_cut = _choice_cs_mut_timeout(b_elapsed, floor, cr.warm, cr.remaining())
++                    m_rc, m_tail, _me, m_to, m_res = cr.run(cmd, run_dir, m_timeout)
+                 mstate["r"] = int(time.time())
+                 # 還原(_kill_revert:先等新的一秒——測試跑得快時,還原寫回的檔可能跟壞法同一秒、同大小,下一條改別的檔、測試卻 import 這支時會吃到壞法的快取;
+                 # 還原解開連結後實際被改的那支檔(照字面認路徑):原本用配方寫的字串,file 是連結時只還原連結本身、
+                 # 真檔一直停在壞法,同組後面的配方被判成強證據的 killed(代碼審第 3 輪正確性、資安席;改動前就有))
+                 rv = _kill_revert(wt, wt_real, target, mstate)
+                 if rv is None:
+                     results.append({**r, "platform": plat, "verdict": "error",
+                                     "detail": "revert 失敗——後續同組配方作廢防污染"})
+                     break   # 樹已髒,本組終止(worktree 在 finally 清)
+                 if not rv:
+                     mt_ok = False   # 還原沒錯開:這支檔重寫成功之前,這一組後面每一條都記弱證據(_kill_revert 已加進 unsure)
++                if m_to and m_cut:   # 被期限壓小的逾時截斷(檔已還原):照時限到記成沒跑,不記逾時
++                    _choice_cs_halt(hk)
+                 attr_excerpt = ""
++                cr_note, cr_comp = "", False
+                 if m_to:
+                     # [S3] timeout 降弱證據(不再計 killed):掛掉可能是環境非變異
+                     verdict = "timed_out_weak"
++                elif cr is not None:   # 選擇點的 C# 跑法:編不過 → 沒有結果 → 歸因(讀結果檔),不在輸出裡找名字
++                    verdict, cr_note, cr_comp = _choice_cs_judge(cr.row, method, m_rc, m_tail, m_res, cr.info[cmd]["seen"], wt, cmd)
+                 elif m_rc != 0:
+                     ok_attr, attr_excerpt = _kill_attribute(m_tail, method)
+                     verdict = "killed" if ok_attr else "killed_unattributed"
+                 else:
+                     verdict = "survived"
+                 res = {**r, "platform": plat, "verdict": verdict}
+                 if m_to:
+                     # 逾時上限是這次呼叫自己算的事實(Projects/選擇點變異回報修補_計劃〈做法〉2):無條件進位成整數秒,detail 講時限;仍是弱證據
+                     res["timeout_s"] = math.ceil(m_timeout)
+                     res["detail"] = f"逾時:壞版測試跑超過時限 {res['timeout_s']} 秒"
+                 if hk.on:   # choice-kill 數每個壞法逐支呼叫了幾次(single_runs;Projects/選擇點變異加速第二段_計劃 做法 1);不傳選用參數時列不變
+                     res["_ran_solo"] = True
+-                hk.note(res, m_rc, m_to, m_tail)
++                if cr is None:
++                    hk.note(res, m_rc, m_to, m_tail)
++                elif cr_comp:
++                    res["_compile_err"] = True
+                 if not mt_ok:
+                     # 修改時間沒能跟上一次錯開:可能吃到舊的編譯結果——弱證據(收尾重算 weak 時算進去,迴圈裡直接設會被蓋掉)
+                     res["_mtime_unsure"] = True
+                     if not mt_warned[0]:
+                         mt_warned[0] = True
+                         print("⚠ 有配方寫檔後修改時間沒能跟上一次錯開(檔案系統時間精度太粗或時鐘異常),結果可能吃到舊的編譯快取,"
+                               "這些結果記成弱證據", file=sys.stderr)
+                 _kill_res_excerpts(res, attr_excerpt, m_tail, wt)
+-                if verdict == "killed_unattributed":
++                if cr_note:   # 選擇點的 C# 跑法的說明:編不過、沒有結果直接當 detail;弱證據接在「弱證據:」後面。摘錄的最前面也放一份(choice-kill 的原因取摘錄)
++                    res["detail"] = _kill_detail_str(res) + (cr_note if cr_comp or verdict == "error" else "弱證據:" + cr_note)
++                    res["fail_excerpt"] = "\n".join(x for x in (cr_note, res.get("fail_excerpt") or "") if x)[:_KILL_EXCERPT_MAX]
++                    if verdict == "error":   # 沒有結果的原因句:choice-kill 拿它當原因標籤,不露出內部判定字 error(on_row 的 cs_why)
++                        res["_cs_why"] = cr_note
++                elif verdict == "killed_unattributed":
+                     res["detail"] = (_kill_detail_str(res)
+                                      + "弱證據:紅燈未歸因到綁定測試(建議 run_cmd 加 filter 鎖定該測試)")
+                 if verdict == "survived":
+                     res["tail"] = b_tail[-200:]   # 展示裁回(_kill_run 現保留全文供歸因)
+                 if flaky:
+                     res["flaky_risk"] = True
+                 if note_ws:
+                     res["detail"] = (_kill_detail_str(res) + note_ws +
+                                      ("(弱證據:紅燈可能來自無關測試)" if verdict in ("killed", "killed_unattributed", "timed_out_weak") else ""))
+                 results.append(res)
+@@ -29669,37 +30256,38 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+             res["weak"] = bool(mk["ws"] or mk["flaky"] or node_dirty or res.get("_mtime_unsure"))
+             res["_weak_why"] = [w for w, on in (("run_cmd 沒有 {method}、整套一起跑", mk["ws"]), ("平台標了 flaky", mk["flaky"]),
+                                                 ("筆記有未提交改動", node_dirty), ("修改時間沒錯開(可能吃到舊的編譯快取)", res.get("_mtime_unsure")))
+                                 if on]
+     if result_out is not None:
+         # log_recipe_id:殺傷力帳本那筆的 recipe_id(_kill_recipe_key 實際算的值);人裁寫治理帳時照抄這個,兩本帳才接得起來(代碼審 r1 t5/c6)
+         result_out["rows"] = [{"recipe_id": str(r.get("_rid", "")), "short": str(r.get("_rid", ""))[:12],
+                                "verdict": r["verdict"], "weak": bool(r.get("weak")), "detail": _kill_detail_str(r),
+                                "weak_why": list(r.get("_weak_why") or []), "log_recipe_id": str(r.get("recipe_id", "")),
+                                "fail_excerpt": str(r.get("fail_excerpt") or "") if r["verdict"] in _KILL_EXCERPT_VERDICTS else "",
++                               "compile_error": bool(r.get("_compile_err")), **({"cs_why": r["_cs_why"]} if r.get("_cs_why") else {}),
+                                **_kill_timeout_field(r)} for r in results]
+     # 留痕(docs/.kill-log.jsonl,gov 第 5 支 load 撈)——迴圈外:add 失敗 continue 的 error 也要進帳
+     src_tag = source or (_SITUATION_RULE_SOURCE if recipes_override is not None else None)
+     if src_tag != _CHOICE_KILL_GATE:   # choice-kill 的判定記在治理帳,不寫殺傷力帳本(範圍 2)
+         log = env.vault.parent / ".kill-log.jsonl"
+         try:
+             _fh_ok = True
+             fh_cm = open(log, "a", encoding="utf-8")
+         except OSError as ex:
+             _fh_ok = False
+             print(f"⚠ kill-log 寫入失敗(結果只印不留痕): {ex}", file=sys.stderr)
+         if _fh_ok:
+           with fh_cm as fh:
+             _kill_log_rows(fh, results, ts, rel, commit, src_tag)
+     verdicts = [r["verdict"] for r in results if r["verdict"] != "skipped"]   # 略過的列不算進 rc(只有傳了 stop_group_on 才會有)
+     if as_json:
+-        print(json.dumps({"results": [{k: v for k, v in r.items() if k not in ("_logged", "_rid", "_mtime_unsure", "_weak_why", "_compile_err", "_ran_solo")}
++        print(json.dumps({"results": [{k: v for k, v in r.items() if k not in ("_logged", "_rid", "_mtime_unsure", "_weak_why", "_compile_err", "_ran_solo", "_cs_why")}
+                                       for r in results]}, ensure_ascii=False))
+     else:
+         # 七態(舊 timed_out 鍵已於 2026-07-29 移除:那是六態時代的殘留死鍵,
+         # 且掛 ✓ 會讓人誤以為逾時算接住——現在逾時是 timed_out_weak ⚠)
+         icon = {"killed": "✓", "killed_unattributed": "⚠",
+                 "timed_out_weak": "⚠", "survived": "✗",
+                 "drifted": "⚠", "abort": "⚠", "error": "⚠", "skipped": "·"}
+         for r in results:
+             # id= 放在人寫的欄位前面(test 名、說明可能夾換行偽造一個 id,偽造的只會出現在真的後面)
+             print(f"{icon.get(r['verdict'],'?')} {r['verdict']:<9} id={str(r.get('_rid', ''))[:12]} "
+@@ -29780,21 +30368,21 @@ class _KillHooks:
+             # 帶弱證據的 killed 不是決定性的結果:記成 killed_weak(不在 stop_group_on 裡),同組下一支測試照跑、可能拿到強 killed
+             # (代碼審 code-改動選擇點 r1 b21:原本三元式兩邊都回 killed,弱證據也停組,壞法落成 no_result)
+             key = "compile_error" if comp else ("killed_weak" if res["verdict"] == "killed" and why else res["verdict"])
+             if self.stop_on is not None and key in self.stop_on and res.get("group") is not None:
+                 self.stopped.add(res.get("group"))
+             if self.on_row is not None:
+                 self.on_row({"recipe_id": str(res.get("_rid", "")), "group": res.get("group"), "invariant": res.get("invariant"),
+                              "test": res.get("test"), "platform": res.get("platform"), "verdict": res["verdict"], "weak": bool(why),
+                              "weak_why": why, "detail": _kill_detail_str(res), "compile_error": comp,
+                              "fail_excerpt": str(res.get("fail_excerpt") or ""), "ran_solo": bool(res.get("_ran_solo")),
+-                             **_kill_timeout_field(res)})
++                             **_kill_timeout_field(res), **({"cs_why": res["_cs_why"]} if res.get("_cs_why") else {})})
+ 
+     def between(self, r=None, plat=None):
+         """配方之間(平台迴圈開頭不帶 r):交出上一條的列;should_stop 回真丟 _KillHalt;r 的 group 已有決定性結果 → 記略過列、回 True。"""
+         if not self.on:
+             return False
+         self.flush()
+         if self.should_stop is not None and self.should_stop():
+             raise _KillHalt()
+         if r is None or self.stop_on is None or r.get("group") is None or r.get("group") not in self.stopped:
+             return False
+@@ -30383,20 +30971,21 @@ class _KillCompileCore:
+     觀測式拿掉、記 unobserved。sig 是帶 interrupted 的準備物件(_KillPrep 或 _InfectPrep;_kill_run 的「合併」標記也交它)。
+     keep=True 的 apply_compile 編綠就不還原(觀測式在合併呼叫期間一直套著),由 release() 在最後一起還原。cap() 由子類別給(編譯預算或觀測時窗)。"""
+     what = "合批編譯檢查"   # 還原對不上時 _KillPrepAbort 訊息開頭
+ 
+     def __init__(self, sig, c):
+         self.sig, self.c = sig, c
+         self.cmd = _choice_compile_cmd(c.run_cmd)
+         self.full = max(600.0, c.floor)
+         self.runner = _kill_run
+         self.kept = None
++        self.raws = {}   # {目標檔: 讀進來時的原始位元組}(寫回判換行、直接寫回原文時用;範圍 5)
+         self.t0 = time.monotonic()
+ 
+     def cap(self):
+         raise NotImplementedError
+ 
+     def compile(self):
+         """編一次 → (rc, 輸出, 逾時) 或 None(預算或時窗不夠,沒跑)。被第一個訊號收掉 → 丟 _KillHalt(呼叫端的 finally 先還原)。"""
+         cap = self.cap()
+         if cap is None:
+             return None
