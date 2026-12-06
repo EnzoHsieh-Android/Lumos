@@ -427,7 +427,7 @@ def _wt_changed_nofilter(repo_root, run, paths=()):
         prev = rest.partition(b"\t")[2] if b"\t" in rest else None
     gp = ok("rev-parse", "--git-path", "index")
     try:
-        idx_ns = _os.stat(_os.path.join(top, _os.fsdecode(gp.rstrip(b"\n")))).st_mtime_ns if gp else None
+        idx_ns = _os.stat(_os.path.join(top, _os.fsdecode(gp.removesuffix(b"\n")))).st_mtime_ns if gp else None
     except OSError:
         idx_ns = None
     wt, ask = {}, []
@@ -539,7 +539,8 @@ def _repo_top(project_root: Path) -> Path:
     那幾支失敗時各有各的退法,這支失敗照回 project_root;只是命名沒對齊,不改名(改名要動既有測試與筆記的指名,換不到行為差別)。"""
     try:
         r = _git(project_root, "rev-parse", "--show-toplevel")
-        t = r.stdout.rstrip("\n") if r.returncode == 0 else ""
+        # 同 scripts/lumos 的 _git_line(掛鉤是獨立檔、匯入不到):只去 git 加的那一個換行,目錄名本身可以以換行或空白結尾
+        t = r.stdout.removesuffix("\n") if r.returncode == 0 else ""
     except Exception:
         t = ""
     return Path(t) if t else project_root

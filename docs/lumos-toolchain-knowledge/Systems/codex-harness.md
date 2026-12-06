@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-09-05
-updated: 2026-11-09
+updated: 2026-12-06
 responsibility: 負責 lumos 的防護怎麼接到 Claude 與 Codex 兩家 CLI 上:進場提醒、改檔前推波及、派審查員附鏡頭、收工點名這四個時點的 hook 腳本,以及情境探針這支量「AI 有沒有自己去查脈絡」的儀器;不負責這些 hook 推出來的內容對不對(那是各機制自己的節點),也不負責 lumos 本體的讀寫語意
 self_audit: gpt-5.6-sol/2026-10-08
 aliases: []
@@ -46,6 +46,7 @@ summary: |-
   WHY:入口第一句呼叫 _clean_path_env(主程式同名函式的逐字複本),PATH 只留絕對項,之後裸名呼叫 git 不會解到被打開資料夾裡的同名檔 [出處:governance/review-reports/code-android寫法回合結束檢查/r5-資安-sonnet.md F1] [因:PATH 空項等於目前目錄,信任邊界見 [[Systems/hook信任邊界]]] [test:t_r5path_hooks_verbatim]
   PITFALL:兩個派工器同時搶用量帳最後一個名額時,搶輸的一方被誤判成時鐘回撥、停止整批派工 [出處:2026-11-09 主線 CI 自主迴圈測試時好時壞(本機十次紅兩次)] [根因:帳本交易先讀牆上時鐘再上寫鎖,等鎖期間對方記下較晚的時間] [test:t_probe_attempt_ledger_clock] [修法:沒指定時間時建檔前先驗一次時鐘(壞了不留空帳檔)、拿到寫鎖之後才讀正式時間,依據 Lomet 等人用鎖管理器選時間戳讓時間戳跟序列化順序一致]
   REVISIT:2027-02-09 處理用量帳新建時交易在提交前失敗會留下空帳檔、之後每次都判「版本或結構不可判」的整族問題(鎖後才讀到壞時鐘、建表時磁碟滿都會):提交前失敗且帳是這次新建的就刪掉空檔,補先紅後綠測試
+  PITFALL:開場提醒掛鉤取 git 根原本用 strip,目錄名以換行或空白結尾的 repo 算出旁邊不存在的根、提醒靜默略過 [出處:[[Issues/取git路徑去尾寫法剩餘不一致]]] [根因:掛鉤是獨立檔、匯入不到 scripts/lumos 的 _git_line,各自寫了 strip] [修法:_repo_root 手寫只去 git 加的那一個換行,註明對照 _git_line] [test:t_hooks_git_root_keeps_dir_name_trailing_newline]
 verified_by:
   - "[[Verification/2026-09-08_Codex席位可指定模型_兩席分流]]"
   - "[[Verification/2026-10-03_修復穩定性試行第1案]]"
