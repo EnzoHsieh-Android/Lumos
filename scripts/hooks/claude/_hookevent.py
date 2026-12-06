@@ -148,7 +148,8 @@ def _root_from_cwd():
     try:
         r = subprocess.run(["git", "rev-parse", "--show-toplevel"],
                            capture_output=True, text=True, timeout=3)
-        return r.stdout.strip() or None
+        # 同 scripts/lumos 的 _git_line(掛鉤是獨立檔、匯入不到):只去 git 加的那一個換行,目錄名本身可以以換行或空白結尾
+        return r.stdout.removesuffix("\n") or None
     except Exception:
         return None
 

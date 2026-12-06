@@ -3804,11 +3804,12 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
         print("  (無 docs/ 佈局,略過 Check D)")
     else:
         # slug 從 vault 名取(慣例 docs/<slug>-knowledge → vault.name 去尾碼)
-        _d_vault_name = env.vault.name
-        _d_slug = (_d_vault_name[:-len("-knowledge")]
-                   if _d_vault_name.endswith("-knowledge") else _d_vault_name)
-        expected_body = _expected_claude_body(repo_root, _d_slug)
-        if expected_body is None:
+        _d_slug = _slug_of_vault(env.vault)   # 舊名 docs/knowledge 回空字串,_vault_rel 拼回原路徑;推不出回 None
+        expected_body = None if _d_slug is None else _expected_claude_body(repo_root, _d_slug)
+        if _d_slug is None:
+            warn([_VAULT_SLUG_UNKNOWN.format(vault=env.vault)], "圖譜資料夾名推不出 slug,紀律區塊沒辦法比對:",
+                 "把圖譜資料夾改名成 docs/<名>-knowledge 再重驗")
+        elif expected_body is None:
             print("  (無 scripts/templates/graph-discipline.md 範本,略過 Check D)")
         else:
             # 目標清單=CLAUDE.md + Codex 指示檔(d1;三端共用同一份清單)
@@ -36893,7 +36894,9 @@ def _git_line(out):
     """git 印一個值(rev-parse --show-toplevel、--git-common-dir、--show-prefix 這類路徑)→ 只去 git 自己加的那一個結尾換行。
     ★不用 strip()/rstrip("\\n")★:目錄名本身可以以空白或換行結尾,多吃一個字就變成另一個(通常不存在的)路徑,
     同一個目錄在不同指令算出不同的根(Issues/接上判準與取git根的剩餘小毛病)。字串與位元組都收。
-    scripts/lumos 取 git 根一律過這支;t_git_toplevel_keeps_dir_name_trailing_newline 掃每個 --show-toplevel 取用點守著。
+    scripts/lumos 取 git 路徑一律過這支;t_git_toplevel_keeps_dir_name_trailing_newline 用 ast 掃 scripts/lumos 與 Claude 掛鉤檔每個
+    git 路徑旗標(--show-toplevel、--git-common-dir、--git-path、--show-prefix 等)的取用點守著(Issues/取git路徑去尾寫法剩餘不一致)。
+    掛鉤檔匯入不到這支,各自手寫同語意的一行並註明對照這支。
     ★例外:_wt_changed_nofilter★ 跟收工點名鉤子裡那份是逐字複本(t_lwt_r3_nofilter_verbatim 比全文),鉤子匯入不到這支,
     兩份都留同語意的手寫去尾(只去一個換行),不改走這支。"""
     nl = b"\n" if isinstance(out, bytes) else "\n"
@@ -37416,7 +37419,33 @@ def _expected_claude_body(root: Path, slug: str) -> "str | None":
     tpl_path = root / "scripts" / "templates" / "graph-discipline.md"
     if not tpl_path.exists():
         return None
-    return tpl_path.read_text(encoding="utf-8").replace("{{KG}}", f"docs/{slug}-knowledge/").strip("\n")
+    return tpl_path.read_text(encoding="utf-8").replace("{{KG}}", f"{_vault_rel(slug)}/").strip("\n")
+
+
+def _vault_rel(slug: str) -> str:
+    """slug → 圖譜資料夾相對路徑。空字串代表舊名佈局 docs/knowledge(_vault_in 認的那一種),其餘一律 docs/<slug>-knowledge。
+    跟 _slug_of_vault 互為反向;init、update、doctor 的紀律區塊檢查拼圖譜路徑都走這一對(Issues/舊名圖譜佈局docs-knowledge該移除支援或修init:
+    原本各自拼 docs/<slug>-knowledge,舊名專案照提示跑 init --force 會另長一個空圖譜、update 會拼成 docs/knowledge-knowledge)。
+    空字串不會跟 lumos 自己取的 slug 撞:_slugify_vault 空的時候回 project,--name 給空字串也被當成沒給;
+    手建的 docs/-knowledge 去尾碼也是空的,_slug_of_vault 對它回 None、呼叫端擋下(代碼審 r2:原本會被拼成 docs/knowledge 另長一個空圖譜)。"""
+    return "docs/knowledge" if slug == "" else f"docs/{slug}-knowledge"
+
+
+_VAULT_SLUG_UNKNOWN = ("圖譜資料夾 {vault} 的名字推不出 slug(去掉 -knowledge 尾碼後是空的,會跟舊名 docs/knowledge 撞在一起)"
+                       "——把它改名成 docs/<名>-knowledge 再跑一次")
+
+
+def _slug_of_vault(vault: Path) -> "str | None":
+    """既有圖譜資料夾 → slug(_vault_rel 的反向):docs/knowledge 回空字串、<名>-knowledge 回 <名>、其他(獨立圖譜 repo 根)回資料夾名;
+    名字剛好是 -knowledge(去尾碼後是空的)回 None——拼不回原資料夾,呼叫端要擋下、不能當成舊名。
+    別跟 _vault_slug_of 搞混:那支吃 git 樹裡的路徑字串、回的是資料夾全名(docs/knowledge 回 knowledge),推送前判「這個檔在不在圖譜裡」用;
+    這支回的是拼路徑用的 slug,只給 _vault_rel 用。"""
+    name = Path(vault).name
+    if name == "knowledge" and Path(vault).parent.name == "docs":
+        return ""
+    if name == "-knowledge":
+        return None
+    return name[:-len("-knowledge")] if name.endswith("-knowledge") else name
 
 
 
@@ -38255,7 +38284,10 @@ def cmd_update(source=None, no_pull=False, allow_stale=False, dry_run=False):
         # ★三條路同一套說法、同一個退出碼★(2026-09-07 全 repo 審視 #9)
         return _no_vault_msg()
     root = vault.parent.parent  # docs/<slug>-knowledge → docs → 專案 root
-    slug = vault.name[:-len("-knowledge")] if vault.name.endswith("-knowledge") else vault.name
+    slug = _slug_of_vault(vault)   # 舊名 docs/knowledge 回空字串;原本回 knowledge,拼成 docs/knowledge-knowledge 另長一個圖譜
+    if slug is None:
+        print("擋下:" + _VAULT_SLUG_UNKNOWN.format(vault=vault), file=sys.stderr)
+        return 2
     if dry_run:   # 預覽一律不拉來源、不寫任何檔(Projects/update預覽規範檔變更_計劃〈做法〉1)
         if root.resolve() != src.resolve() and not _toolchain_src_ok(src):
             return 2
@@ -38267,7 +38299,7 @@ def cmd_update(source=None, no_pull=False, allow_stale=False, dry_run=False):
         ri = res["CLAUDE.md"]
         print(f"lumos update — 來源 repo 自身:只刷新紀律區塊({', '.join(f'{k}:{v.status}' for k, v in res.items())})")
         return 0 if all(v.status in ("updated", "unchanged", "created", "appended") for v in res.values()) else 2
-    print(f"lumos update — 來源 {src} → 本專案 {root}（slug={slug}）")
+    print(f"lumos update — 來源 {src} → 本專案 {root}（圖譜 {_vault_rel(slug)}/）")   # 印路徑不印 slug:舊名 docs/knowledge 的 slug 是空字串,印出來是空的 slug=
     rc = _vendor_toolchain(src, root, slug, no_pull=no_pull, allow_stale=allow_stale)
     return 2 if rc is None else rc
 
@@ -38379,14 +38411,14 @@ _INIT_SUBDIRS_FULL = ("Systems", "Verification", "Projects", "Issues", "Sessions
 
 
 def _scaffold_project(root: Path, slug: str):
-    kg = root / "docs" / f"{slug}-knowledge"
+    kg = root / _vault_rel(slug)
     if kg.exists():
         print(f"  ✓ vault 已存在,跳過 scaffold(保護資料): {kg}")
         return
     for d in _INIT_SUBDIRS_FULL:
         (kg / d).mkdir(parents=True, exist_ok=True)
     _write_lf(kg / "MOC" / "index.md",
-              f"---\ntype: moc\nstatus: doing\n---\n# {slug} 知識圖譜總索引\n")
+              f"---\ntype: moc\nstatus: doing\n---\n# {slug or kg.name} 知識圖譜總索引\n")
     # ★帳檔落在 docs/(vault.parent,見 _append_governance_log 等),.gitignore 必須寫在同一層★——
     # 2026-06-26 起一直寫在 vault 內,對上一層的帳檔一個都沒忽略到(L4 清帳 2026-08-21 抓到:
     # 本 repo 帳檔因此全被追蹤,筆記「皆 gitignore」長期為假)。改寫到 docs/.gitignore;
@@ -39756,10 +39788,16 @@ def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale
     # ②必須先於③:否則既有 vault 上跑 --force 會用 repo basename 當 slug,
     # 建錯一個空 vault + 把 CLAUDE.md {{KG}} 路徑寫錯(現場事故:basename landmarkmember
     # vs 既有 vault landmark-knowledge)。既有 vault 的資料夾名即權威 slug,不重新 slugify。
+    # 舊名 docs/knowledge 也算既有 vault:slug 取空字串,_vault_rel 拼回 docs/knowledge(Issues/舊名圖譜佈局docs-knowledge該移除支援或修init:
+    # 原本只認 -knowledge 結尾,舊名專案照提示跑 init --force 會另建 docs/<repo 目錄名>-knowledge,之後所有指令指向空圖譜)。
+    # 獨立圖譜 repo(根目錄本身就是圖譜)不在這裡取名,照舊走 repo 目錄名。
     if name:
         slug = _slugify_vault(name)
-    elif existing is not None and existing.name.endswith("-knowledge"):
-        slug = existing.name[:-len("-knowledge")]
+    elif existing is not None and existing != root:
+        slug = _slug_of_vault(existing)
+        if slug is None:
+            print("擋下:" + _VAULT_SLUG_UNKNOWN.format(vault=existing), file=sys.stderr)
+            return 2
     else:
         slug = _slugify_vault(root.name)
 
@@ -39780,7 +39818,7 @@ def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale
             _do_reinject()
         else:
             # 新 vault 或 --force:完整 vendor(pull + copy2 + hooks + reinject)
-            print(f"lumos init — 在 {root} 建圖譜 vault: docs/{slug}-knowledge/")
+            print(f"lumos init — 在 {root} 建圖譜 vault: {_vault_rel(slug)}/")
             print("\n裝 hooks:vendor 工具組 + 啟用 pre-commit/pre-push 閘…")
             rc = _vendor_toolchain(src, root, slug, no_pull=no_pull, allow_stale=allow_stale)
             # _vendor_toolchain 已呼叫 _install_hooks_py + _reinject_claude_block;不重複
@@ -39803,7 +39841,7 @@ def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale
 
     # ── Step 4: scaffold 圖譜資料(新 vault;既有 vault 內部 kg.exists() guard 保護) ──
     if not with_hooks:
-        print(f"lumos init — 在 {root} 建圖譜 vault: docs/{slug}-knowledge/")
+        print(f"lumos init — 在 {root} 建圖譜 vault: {_vault_rel(slug)}/")
     _scaffold_project(root, slug)  # 6 夾 + .gitignore + MOC/index.md;既有 vault 自動 skip 保護資料
 
     print("\n✓ init 完成。開始用:")
@@ -41533,7 +41571,7 @@ def _events_root(root):
     # 3 秒:enforcement 每次開場都跑,git 卡住時只讓這一列退回原根,不能拖垮整份(代碼審 r2)
     r = _lens_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=3)   # 失敗/逾時回 None
     if r is not None and r.returncode == 0:
-        common = Path(r.stdout.strip())
+        common = Path(_git_line(r.stdout))
         if common.name == ".git" and common.parent.is_dir():
             return common.parent
     return root
@@ -45251,7 +45289,7 @@ def _wt_changed_nofilter(repo_root, run, paths=()):
         prev = rest.partition(b"\t")[2] if b"\t" in rest else None
     gp = ok("rev-parse", "--git-path", "index")
     try:
-        idx_ns = _os.stat(_os.path.join(top, _os.fsdecode(gp.rstrip(b"\n")))).st_mtime_ns if gp else None
+        idx_ns = _os.stat(_os.path.join(top, _os.fsdecode(gp.removesuffix(b"\n")))).st_mtime_ns if gp else None
     except OSError:
         idx_ns = None
     wt, ask = {}, []
@@ -45366,7 +45404,7 @@ def _lint_wt_unready(repo_root):
         g = _lint_wt_git(repo_root, "rev-parse", "--git-path", name)
         if g is None or g.returncode != 0:
             return F, f"git 算不出 {name} 的位置,查不出 repo 是不是正在{label}"
-        p = _under_root(repo_root, os.fsdecode(g.stdout).strip())
+        p = _under_root(repo_root, os.fsdecode(_git_line(g.stdout)))
         if p.exists():
             return D, f"repo 正在{label}(有 {name}),這時的工作樹不是一個完整的版本,不檢查"
     # 用 ls-tree 問:成功而且沒輸出才是「不在 HEAD」;cat-file -e 對「沒有這個路徑」與 git 出錯都回 128,分不開
@@ -60865,7 +60903,7 @@ def _note_reread_git(root, *args, deadline=None):
     key = str(root)
     if key not in _NOTE_REREAD_GITDIR:
         r = _lens_git_dl(root, "rev-parse", "--absolute-git-dir", deadline=deadline)
-        gd = r.stdout.strip() if r is not None and r.returncode == 0 else ""
+        gd = _git_line(r.stdout) if r is not None and r.returncode == 0 else ""
         if r is None:
             return None
         _NOTE_REREAD_GITDIR[key] = gd if gd and os.path.isdir(gd) else None
@@ -77584,7 +77622,7 @@ def cmd_spec_freeze(plan, out, as_json=False):
     if not _LENS_SHA_RE.match(head):
         return fail("no_head", "這個 repo 還沒有提交(HEAD 解不到)")
     prefix = g("rev-parse", "--show-prefix")
-    rel = _spec_freeze_rel(top, (prefix or "").rstrip("\n"), str(plan)) if prefix is not None else None
+    rel = _spec_freeze_rel(top, _git_line(prefix), str(plan)) if prefix is not None else None
     if rel is None or _spec_commit_path_bad(rel):
         return fail("spec_outside_repo", "計劃要在 docs/<名>-knowledge/ 底下、路徑不含空白與 . .. 段"
                     "(絕對路徑要以 repo 根開頭;macOS /tmp 對 /private/tmp 這類連結前綴對不上時改用相對路徑)")

@@ -1,0 +1,377 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/取git路徑去尾寫法剩餘不一致.md b/docs/lumos-toolchain-knowledge/Issues/取git路徑去尾寫法剩餘不一致.md
+index df99b609044ce094ec48219e809a586be2549525..317dca2fc38096cb256ebe377cae252f6f57d329 100644
+--- a/docs/lumos-toolchain-knowledge/Issues/取git路徑去尾寫法剩餘不一致.md
++++ b/docs/lumos-toolchain-knowledge/Issues/取git路徑去尾寫法剩餘不一致.md
+@@ -39,11 +39,12 @@ summary: |-
+ 
+ ## 進度
+ 
+ 2026-12-06 修好:
+ 
+ - 掛鉤檔:開場提醒、CI 狀態提醒、觀測紀錄、收工點名四支的取根,加上改檔前推播判同 repo 工作樹的 --git-common-dir,都改成只去 git 加的那一個換行。掛鉤是獨立檔、不 import scripts/lumos(開場提醒與 CI 提醒也沒接共用模組,全程 fail-open),所以各自手寫同語意的一行並註明對照 _git_line,不另開共用函式。
+ - 收工找改動那對逐字複本(主程式與收工點名鉤子各一份)的 --git-path index 兩份一起改,逐字守衛照綠。
+ - scripts/lumos:事件帳主 checkout 判斷的 --git-common-dir、lint 工作樹判正在合併/變基的 --git-path、spec-freeze 的 --show-prefix 統一走 _git_line;掃的時候另外找到回頭重讀取 --absolute-git-dir 也用 strip,一起改。
+ - 結構守衛改用 ast 做作用域內的污染追蹤(照 Semgrep taint mode):掃 scripts/lumos 與 scripts/hooks/claude 全部 .py,旗標單雙引號都認;指派右邊整棵子樹(條件式、or/and、括號、取屬性、方法接收者、str/Path/fsdecode 包裝)有帶旗標的呼叫或受污染的名字就算,隔多少行再處理都認(中途改綁成別的查詢就不算);一般函式呼叫的回傳值不因參數受污染;strip 類之外也認 splitlines 與不帶參數或用換行、空白切的 split。代碼審 r3 抓到第一版只認「右邊整個就是帶旗標的呼叫」,條件式綁定(scripts/lumos 派工鏡頭那兩處)改回 strip 照綠,比舊的逐行正則還退步,r4 改成這個形狀。守衛拆成 _git_path_strip_sites 加幾支 _gp_ 開頭的小函式(推送閘的複雜度上限 10);守衛本身的紅綠案例在 t_git_path_strip_guard_cases(放行案例含 strip 在路徑查詢綁定之前、巢狀函式綁同名、for 改綁同名,守住「只看使用點之前最近一次綁定、不跨函式」);掛鉤取根的行為測試在 t_hooks_git_root_keeps_dir_name_trailing_newline(目錄名以換行結尾的 repo 真跑四支取根函式)。
+ - 代碼審 r1 補:改檔前推播判同 repo 工作樹的 --git-common-dir 補行為測試 t_impact_hook_sibling_worktree_common_dir_keeps_trailing_newline(兩個裸庫名字只差結尾換行,strip 會把它們當成同一個 repo);結構守衛不再把 .stderr 的整形(錯誤訊息)當成路徑。目錄名含 CR 時文字模式先把字改掉,是另一個根因,另開 [[Issues/取git路徑文字模式吃掉CR]]。
++- 代碼審 r4 補:事件帳外掛(TypeScript,mods/claude/lumos-ledger 的 register.ts)原本一次問 --show-toplevel 與 --git-common-dir 再 trim 加照換行拆,改成分兩次問、各只去一個 LF(gitLine),外掛測試補目錄名以換行或空白結尾的工作樹案例(見 [[Systems/lumos事件帳]]);全 repo 各語言(git grep 旗標字面,不限副檔名)只剩這處、已改。結構守衛的來源改成只認旗標在命令參數序列裡的呼叫,內聯 _git_line(run(...).stdout) 之後再處理不算來源(r4 正確性席抓到的誤報)。
+ - 守衛看不到的:路徑旗標經變數傳進包裝函式、包裝函式自己 strip(例:危險指令確認掛鉤的 _git_out 對所有輸出 strip)。那一處只用來判斷在不在暫存根底下,去掉結尾換行不改變上層目錄關係,沒改。守衛只掃 scripts/lumos 與 scripts/hooks/claude/*.py:情境探針 scripts/scenario_probe.py 不在範圍,裡面取 --absolute-git-dir 用 strip、一次取三個旗標用 splitlines,splitlines 讀的是工具自己建的暫存副本(名字不含換行);strip 那處取的是 --absolute-git-dir,結尾固定是 .git,strip 只吃 git 加的那個換行,目錄名以換行結尾的來源照樣算對,沒有行為差,沒改。shell 掛鉤與腳本用 $(git rev-parse --show-toplevel),命令替換會吃掉所有結尾換行,目錄名以換行結尾時取根失敗、掛鉤 cd 不進去就 exit 0 閘照樣放行(清單見該篇),另開 [[Issues/shell掛鉤取git根吃掉結尾換行]] 追蹤。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/lumos事件帳.md b/docs/lumos-toolchain-knowledge/Systems/lumos事件帳.md
+index be1d2ede5b85a71d5226ce80300ed86b01e510fd..4e69ac427c8618bd1e2589eb8cba2d50029ae9f2 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/lumos事件帳.md
++++ b/docs/lumos-toolchain-knowledge/Systems/lumos事件帳.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-10-05
+-updated: 2026-10-06
++updated: 2026-12-06
+ responsibility: 負責 Lumos 事件帳:Claude Code 的 lumos-ledger 外掛把回合、工具呼叫、子代理寫成的結構化事件帳,它的格式、寫在哪、怎麼讀(lumos events)、怎麼清(--prune)、enforcement 的 claude-event-ledger 那一列怎麼判;不負責外掛怎麼裝(lumos-cli-lifecycle)、也不負責讀它的消費端(收工檢查、接手視圖各自的節點)
+ aliases: []
+ about_code:
+   - scripts/lumos
+   - mods/claude/lumos-ledger/hooks/register.ts
+   - mods/claude/lumos-ledger/hooks/ledger.test.ts
+   - mods/claude/lumos-ledger/hooks/hooks.json
+   - mods/claude/lumos-ledger/.claude-plugin/plugin.json
+   - .claude-plugin/marketplace.json
+   - mods/claude/lumos-ledger/hooks/rules-fixture.ts
+@@ -25,20 +25,21 @@ summary: |-
+   RULE:[since:2026-10-05][retire:開場提醒改成不只點名 inactive/degraded,或 enforcement_summary 的分母規則改變][confirmed:2026-10-05]enforcement 的 claude-event-ledger 那一列只准 active/stale/unknown 三值,而且除了解主 checkout 的那一次 git rev-parse(限 3 秒,卡住就退回原根)之外不呼叫外部指令(尤其不叫 claude);事件帳上層是連結時判 unknown、連結的會談資料夾不算寫入——開場提醒只點名 inactive、degraded,用錯會讓沒裝外掛、只用 Codex 的人每次開場都被唸;叫 claude plugin list 每次約 0.9 秒(2026-10-05 設計審前掃席本機實測)並讓測試依機器而變;enforcement 每次開場都跑,git 卡住不能拖垮整份(代碼審 r2) [test:t_enforcement_ledger_row] [test:t_enforcement_ledger_row_git_hang] [test:t_enforcement_ledger_row_symlinks]
+   FACT:[來源:外部][2026-10-05 Claude Code 2.1.289 隔離設定目錄實測]claude plugin marketplace list --json 每筆是 name、source(本機資料夾為 directory)、path;claude plugin list --json 每筆有 id、enabled、readFromFolder——readFromFolder 證實資料夾型市集直接讀來源資料夾本身、不讀安裝拷貝。外掛安裝與移除照這兩個格式判斷
+   PITFALL:[2026-10-05 設計審 r2 正確性席與接手席獨立抓到]外掛移除若掛在 _teardown_global_claude,測試會綠但真的 lumos uninstall 與 lumos teardown 都不會移除——那支只是給測試用的相容包裝,沒有任何指令呼叫它;現在掛在 cmd_uninstall 開頭的探針拒絕之後,測試用子行程跑真指令 [test:t_teardown_removes_ledger_plugin]
+   PITFALL:[2026-10-05 代碼審 r1 正確性席與邊界席獨立抓到]claude 的列表指令吐 null 或物件時,迭代它會丟 TypeError,把整個 lumos install 與 uninstall 帶倒(uninstall 停在半拆)。現在 _claude_json 只收「物件組成的清單」,其他一律當失敗 [test:t_ledger_plugin_bad_json_and_races]
+   PITFALL:[2026-10-06 mod 段實作]外掛測試第一版跟程式一起寫、沒先看紅,改壞驗證時九個關鍵機制有四個拿掉照樣綠(假時鐘不動加隨機字串遞增遮住了塊名遞增、事件全在寫檔前送完測不到「寫到一半有新事件」、先寫再看緩衝看不出不累積、一行死碼);補了遞減隨機字串、可暫停的假寫檔、不寫直接看緩衝三種測法 [重現指令:claude plugin test mods/claude/lumos-ledger]
+   PITFALL:[2026-10-05 實作]enforcement 加一列會同時動到兩支釘數字的既有測試(總列數 23→24、unknown 列數 11→12);設計審只列到第一支 [test:t_enforcement_never_raises_on_missing] [test:t_enforcement_summary_excludes_unknown]
+   PITFALL:子代理再派子代理時,spawn 事件的 agent 欄記成空的 [出處:2026-10-06 審查席唯讀隔離設計審 r1 前掃] [根因:用了 e.agentId,引擎給發起方的欄位叫 parentAgentId] [repro:claude plugin test mods/claude/lumos-ledger 的 S12 測試;代碼審 r1 起交給 record 的整組參數由 spawnEvent 給齊,接線那行沒有欄位可選錯]
+   RULE:[since:2026-10-05][retire:事件帳不再由可被強制提交進 repo 的檔案提供,或改成只出 JSON 不出文字][confirmed:2026-10-05]印到終端的事件帳內容一律過 _esc_clean 加 _PATH_SPECIAL_CATS(控制、格式含雙向覆寫與零寬、行段分隔、孤立代理),--json 一律 ASCII 跳脫,不另寫第三套消毒——塊檔可能被人強制提交,雙向覆寫能把工具名顯示成別的樣子,孤立代理字元印到 UTF-8 終端會直接丟編碼錯誤。讀進來時就把關:巢狀超過 32 層或單行超過 64KB 算壞行、塊檔超過 16MB 略過並計數——約 7 萬到 11 萬層的巢狀讀得進來、印的時候才爆(代碼審 r3),只擋解析端會漏掉這段;每個欄位各自清理截斷,狀態標記接在最後 [test:t_events_reader_hostile_lines] [test:t_events_r3_hostile_output]
+   RULE:[since:2026-10-05][retire:清理改由寫入端自己做,或事件帳搬出 repo][confirmed:2026-10-05]lumos events --prune 只收 1 到 36500 的半形整數(下限 1 同時就是「最近 24 小時動過的會談不刪」的唯一保護,開放 --days 0 會刪到正在寫的會談);事件帳路徑從 repo 根往下每層都不能是連結(讀取也過這道,不然會讀到 repo 外);在 worktree 裡跑時那個 worktree 必須真的登記在主 checkout 的 .git/worktrees 裡(gitdir 是相對路徑時照 gitdir 檔所在目錄解讀,壞項目略過不連累別的)——.git 檔可以被改成指到別的 repo,不驗就會刪到別人的事件帳 [test:t_events_prune_hardening] [test:t_events_prune_edge_cases] [test:t_events_r3_path_trust]
+   TEST:t_events_reader_merges_chunks、t_events_reader_no_ledger、t_events_reader_from_worktree、t_events_reader_edge_lines、t_events_reader_hostile_lines、t_events_session_name_and_repo_validation、t_events_prune_only_old_sessions、t_events_prune_edge_cases、t_events_prune_hardening、t_enforcement_ledger_row、t_enforcement_ledger_row_git_hang、t_runner_isolates_claude_plugin、t_install_registers_ledger_plugin、t_teardown_removes_ledger_plugin、t_ledger_plugin_bad_json_and_races、t_ledger_plugin_messages_and_bootstrap、t_ledger_plugin_teardown_scope_and_messages、t_ledger_plugin_files_valid、t_ledger_rules_match_reader、t_events_r3_hostile_output、t_events_r3_path_trust、t_events_r3_honest_messages、t_enforcement_ledger_row_symlinks(python3.14 scripts/test_lumos.py -k events / -k ledger / -k runner_isolates)
++  PITFALL:目錄名以換行或空白結尾的 repo 裡,外掛判位置算出不存在的根:原本一次問 --show-toplevel 與 --git-common-dir 再 trim 加照換行拆,目錄名的換行被當成分隔、結尾空白被吃掉,判成暫時失敗事件帳永遠不寫,或 worktree 記成不存在的路徑 [出處:2026-12-06 代碼審 code-取git路徑只去一個換行 r4 世界席 F1] [根因:git 印路徑是原樣加一個 LF,多個旗標一次問用換行分隔,路徑含換行就拆不回來] [修法:分兩次問,各用 gitLine 只去一個 LF(同 scripts/lumos 的 _git_line)] [test:t_ledger_mod_git_paths_one_newline] [防回歸:ledger.test.ts 的「工作樹目錄名以換行或空白結尾」與「gitLine」兩條(claude plugin test mods/claude/lumos-ledger,CI 跑不了)]
+ related:
+   - "[[Projects/Lumos事件帳_計劃]]"
+   - "[[Systems/lumos-cli-lifecycle]]"
+   - "[[Systems/lumos-cli-read]]"
+ verified_by:
+   - "[[Verification/2026-10-05_事件帳Python段實作]]"
+   - "[[Verification/2026-10-06_事件帳mod段實作]]"
+   - "[[Verification/2026-10-07_Claude-Code-2.1.292-mod異動]]"
+   - "[[Verification/2026-10-07_審查席隔離真引擎實測]]"
+ ---
+diff --git a/mods/claude/lumos-ledger/hooks/ledger.test.ts b/mods/claude/lumos-ledger/hooks/ledger.test.ts
+index a5df021b217e7d6f472811603451bd2716eaab0d..2982e7c0089e7b39bbfff1a914b7ad80011fbd28 100644
+--- a/mods/claude/lumos-ledger/hooks/ledger.test.ts
++++ b/mods/claude/lumos-ledger/hooks/ledger.test.ts
+@@ -1,50 +1,55 @@
+ import { describe, expect, test } from 'claude-code/testing'
+-import { BUF_MAX, FLUSH_AT, createLedger, pickMain, sessionOk, seatOf, spawnEvent, spawnFields, toolExtra, vaultIn, type Io } from './register'
++import { BUF_MAX, FLUSH_AT, createLedger, gitLine, pickMain, sessionOk, seatOf, spawnEvent, spawnFields, toolExtra, vaultIn, type Io } from './register'
+ import { RULES } from './rules-fixture'
+ import { SEAT_CASES } from './seat-fixture'
+ 
+ // S13:並行、重新載入、/clear;另驗位置判定、寫入失敗與暫時失敗(Projects/Lumos事件帳_計劃 做法第 2 節)。
+ // 讀寫檔與 git 全用假的:測的是緩衝、塊名、串行佇列這些自己的邏輯,不是引擎。
+ 
+ const MAIN = '/repo'
+ type FakeOpts = {
+   git?: 'ok' | 'not-git' | 'boom' | 'worktree' | 'dubious'
++  wtName?: string // git: 'worktree' 時工作樹的根(預設 /wt/x);用來造目錄名以換行或空白結尾
++  commonBoom?: boolean // 第二次(問 --git-common-dir)逾時
+   vault?: boolean
+   failWrites?: number
+   writeDelay?: boolean
+   randDown?: boolean
+   gate?: { wait: Promise<void> | null }
+   tempCwds?: Set<string> // 這些 cwd 的 git 一律逾時(暫時失敗)
+   links?: Record<string, string> // 路徑 → 連結目標(檢查連結用)
+   dangling?: Set<string> // 懸空連結:列目錄看得到是連結,stat 跟過去卻不存在
+   gitGate?: { wait: Promise<void> | null } // 第一次 git 卡住,用來在判定期間塞事件
+ }
+ 
+ function fakeIo(opts: FakeOpts = {}) {
+   const files = new Map<string, string>()
+   const writes: string[] = []
+   let clock = 1_000_000
+   let seq = 0
+   let failLeft = opts.failWrites ?? 0
+   let gitCalls = 0
+   const isLinkPath = (p: string) => Object.keys(opts.links ?? {}).includes(p)
+   const io: Io = {
+-    run: async (_argv, cwd) => {
++    run: async (argv, cwd) => {
+       gitCalls += 1
+       if (opts.gitGate?.wait) await opts.gitGate.wait
+       const g = opts.git ?? 'ok'
+       if (g === 'boom' || opts.tempCwds?.has(cwd)) throw new Error('timeout')
++      if (opts.commonBoom && argv.includes('--git-common-dir')) throw new Error('timeout')
+       if (g === 'dubious') return { exitCode: 128, stdout: '', stderr: "fatal: detected dubious ownership in repository at '/repo'" }
+       if (g === 'not-git') return { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository (or any of the parent directories): .git' }
+-      const top = g === 'worktree' ? '/wt/x' : MAIN
+-      return { exitCode: 0, stdout: `${top}\n${MAIN}/.git\n`, stderr: '' }
++      const top = g === 'worktree' ? (opts.wtName ?? '/wt/x') : MAIN
++      // 照真的 git:一個路徑旗標印「路徑原樣加一個 LF」;兩個旗標一次問就各印一行
++      const outs = [argv.includes('--show-toplevel') ? top : null, argv.includes('--git-common-dir') ? `${MAIN}/.git` : null]
++      return { exitCode: 0, stdout: outs.filter(x => x !== null).map(x => `${x}\n`).join(''), stderr: '' }
+     },
+     list: async path => {
+       // 依已知的檔、連結推出每一層有什麼:連結本身標 isLink、不往下;其他上層當一般資料夾
+       const linkSet = new Set([...Object.keys(opts.links ?? {}), ...(opts.dangling ?? [])])
+       const known = [...files.keys(), ...linkSet, `${MAIN}/docs/x`]
+       if (path === `${MAIN}/docs`) return opts.vault === false ? [] : [{ name: 'demo-knowledge', kind: 'dir', isLink: false }]
+       const pre = `${path}/`
+       const out = new Map<string, { name: string; kind: string; isLink: boolean }>()
+       for (const k of known) {
+         if (!k.startsWith(pre)) continue
+@@ -222,20 +227,49 @@ describe('lumos-ledger 位置判定', () => {
+     const f = fakeIo({ git: 'worktree' })
+     const l = createLedger(f.io)
+     l.add('S1', '/wt/x/sub', { v: 1, ev: 'tool' })
+     await l.flushSession('S1')
+     const [c] = chunks(f.files)
+     expect(c.startsWith('/repo/governance/runtime/events/S1/')).toBe(true)
+     expect(events(f.files, c)[0].worktree).toBe('/wt/x')
+     expect(f.files.get('/repo/governance/runtime/events/.gitignore')).toBe('*\n')
+   })
+ 
++  test('工作樹目錄名以換行或空白結尾:記下的 worktree 就是那個目錄,不被吃字(Issues/取git路徑去尾寫法剩餘不一致)', async () => {
++    for (const wt of ['/wt/x\n', '/wt/x\n\n', '/wt/x ', '/wt/x \n']) {
++      const f = fakeIo({ git: 'worktree', wtName: wt })
++      const l = createLedger(f.io)
++      l.add('S1', '/wt/sub', { v: 1, ev: 'tool' })
++      await l.flushSession('S1')
++      const [c] = chunks(f.files)
++      expect(c.startsWith('/repo/governance/runtime/events/S1/')).toBe(true)
++      expect(events(f.files, c)[0].worktree).toBe(wt)
++    }
++  })
++
++  test('第二次問共用 git 目錄時逾時:當暫時判不了,不寫、緩衝留著', async () => {
++    const f = fakeIo({ commonBoom: true })
++    const l = createLedger(f.io)
++    l.add('S1', '/repo', { v: 1, ev: 'tool', id: 'kept' })
++    await l.flushSession('S1')
++    expect(f.files.size).toBe(0)
++    expect(l._state.pending('S1')).toBe(1)
++  })
++
++  test('gitLine:只去 git 加的那一個 LF', () => {
++    expect(gitLine('/a\n')).toBe('/a')
++    expect(gitLine('/a\n\n')).toBe('/a\n')
++    expect(gitLine('/a \n')).toBe('/a ')
++    expect(gitLine('/a')).toBe('/a')
++    expect(gitLine('')).toBe('')
++  })
++
+   test('事件帳路徑任一層是符號連結:不寫(寫到 repo 外的資料夾讀取端也不讀)', async () => {
+     for (const link of ['/repo/governance', '/repo/governance/runtime', '/repo/governance/runtime/events',
+                         '/repo/governance/runtime/events/S1']) {
+       const f = fakeIo({ links: { [link]: '/outside' } })
+       const l = createLedger(f.io)
+       l.add('S1', '/repo', { v: 1, ev: 'tool' })
+       await l.flushSession('S1')
+       expect(f.writes).toEqual([])
+     }
+   })
+diff --git a/mods/claude/lumos-ledger/hooks/register.ts b/mods/claude/lumos-ledger/hooks/register.ts
+index 19c62647043e1cc6d9a1ff61fc08d6c9656c6e95..b2394dc8a5c56f0a0295d1cb5e7d4b2632dfcfff 100644
+--- a/mods/claude/lumos-ledger/hooks/register.ts
++++ b/mods/claude/lumos-ledger/hooks/register.ts
+@@ -34,20 +34,26 @@ export const BUF_MAX = 500 // 判定一直失敗時最多留 500 筆,多的丟
+ const FRESH_MS = 10 * 60 * 1000 // 「寫到某處」「這裡不記」10 分鐘後重判
+ const RETRY_MS = 5 * 60 * 1000 // 「暫時失敗」同一個 cwd 5 分鐘內不重試 git
+ const VERDICT_KEEP = 20 // 位置判定只留最近 20 個 cwd
+ const SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/ // 讀取端 _EVENTS_SESSION_RE;兩邊用 rules-fixture.ts 對齊
+ 
+ export function sessionOk(session: string): boolean {
+   return SESSION_RE.test(session)
+ }
+ 
+ // 主 checkout:git-common-dir 是 .git 資料夾就取上一層,否則就是 show-toplevel(讀取端 _events_root 同一條)
++// git rev-parse 印路徑是「路徑原樣加一個 LF」:只去那一個,目錄名本身可以以換行或空白結尾(同 scripts/lumos 的 _git_line;
++// 外掛匯入不到它)。trim 會把目錄名結尾的換行、空白一起吃掉,算出不存在的根(Issues/取git路徑去尾寫法剩餘不一致)。
++export function gitLine(s: string): string {
++  return s.endsWith('\n') ? s.slice(0, -1) : s
++}
++
+ export function pickMain(top: string, common: string): string {
+   return common.endsWith('/.git') ? common.slice(0, -'/.git'.length) : top
+ }
+ 
+ // 跟 lumos 的 _vault_in 同三種:docs/*-knowledge/、docs/knowledge/、頂層就是獨立 vault;資料夾是連結時跟著連結走
+ export async function vaultIn(io: Pick<Io, 'list' | 'stat'>, main: string): Promise<boolean> {
+   const isDir = async (base: string, e: Entry) =>
+     e.kind === 'dir' || (e.isLink === true && (await io.stat(`${base}/${e.name}`))?.kind === 'dir')
+   try {
+     for (const e of await io.list(`${main}/docs`)) {
+@@ -126,31 +132,35 @@ export function createLedger(io: Io) {
+     verdicts.delete(cwd)
+     verdicts.set(cwd, v)
+     while (verdicts.size > VERDICT_KEEP) verdicts.delete(verdicts.keys().next().value as string)
+     return v
+   }
+ 
+   async function resolve(cwd: string, cachedOnly: boolean): Promise<Verdict> {
+     const known = fresh(cwd)
+     if (known) return known
+     if (cachedOnly) return { kind: 'temp', at: io.now() } // 會談結束時等不起 git
++    // 兩個值分兩次問:一次問兩個時輸出用換行分隔,目錄名本身帶換行就拆不回來
+     let r: RunResult
++    let c: RunResult
+     try {
+-      r = await io.run(['git', 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], cwd)
++      r = await io.run(['git', 'rev-parse', '--path-format=absolute', '--show-toplevel'], cwd)
++      if (r.exitCode !== 0) {
++        const not = /not a git repository/i.test(r.stderr)
++        return remember(cwd, { kind: not ? 'skip' : 'temp', at: io.now() })
++      }
++      c = await io.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], cwd)
+     } catch {
+       return remember(cwd, { kind: 'temp', at: io.now() })
+     }
+-    if (r.exitCode !== 0) {
+-      const not = /not a git repository/i.test(r.stderr)
+-      return remember(cwd, { kind: not ? 'skip' : 'temp', at: io.now() })
+-    }
+-    const [top, common] = r.stdout.trim().split('\n').map(s => s.trim())
++    const top = gitLine(r.stdout)
++    const common = gitLine(c.stdout) // 第二次失敗時 git 不印 stdout,空值落到下面的暫時判不了
+     if (!top || !common || !top.startsWith('/') || !common.startsWith('/')) {
+       return remember(cwd, { kind: 'temp', at: io.now() })
+     }
+     const main = pickMain(top, common)
+     if (!(await vaultIn(io, main))) return remember(cwd, { kind: 'skip', at: io.now() })
+     return remember(cwd, { kind: 'write', main, worktree: main === top ? null : top, at: io.now() })
+   }
+ 
+   // 事件帳路徑從主 checkout 往下每一層都不能是連結(讀取端 _events_path_safe 同一條;連結會把寫入導到 repo 外)。
+   // 用列上一層看「它自己是不是連結」,不跟連結,懸空的連結也算;一路查到要寫的 .gitignore 與會談資料夾。
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 4b223b06e4db960b9b3a8b99d5b86ec7b32d1752..b68f0d3445bd3425af3a8a67d4df70a35aed7d67 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -50658,24 +50658,34 @@ def t_bootstrap_vendored_project_missing_only_claude_md():
+ 
+ 
+ # git 印「一個路徑」的旗標:輸出是路徑原樣加一個換行,只能去那一個換行(scripts/lumos 的 _git_line)
+ _GIT_PATH_FLAGS = frozenset({"--show-toplevel", "--git-common-dir", "--git-dir", "--absolute-git-dir", "--git-path",
+                              "--show-prefix", "--show-superproject-working-tree"})
+ # 會多吃字的處理:strip 類吃掉目錄名結尾的空白與換行;splitlines()[0]、split("\n")[0] 遇到目錄名帶換行時切斷路徑
+ _GIT_PATH_STRIPLIKE = frozenset({"strip", "rstrip", "lstrip", "splitlines", "split", "rsplit"})
+ 
+ 
+ def _gp_flag_call(n):
+-    """n 是帶 git 路徑旗標(_GIT_PATH_FLAGS,單雙引號都算)的呼叫嗎。"""
++    """n 是帶 git 路徑旗標(_GIT_PATH_FLAGS,單雙引號都算)的呼叫嗎:旗標要在它自己的命令參數裡(直接參數,
++    或參數清單、元組字面裡),不算巢狀呼叫裡的——_git_line(run([... "--show-toplevel"]).stdout) 是已經只去一個換行的外層,
++    不是來源(代碼審 r4:內聯 _git_line 之後讀檔再 strip 被誤報)。"""
+     import ast as _ast
+-    return isinstance(n, _ast.Call) and any(isinstance(a, _ast.Constant) and a.value in _GIT_PATH_FLAGS
+-                                            for arg in n.args for a in _ast.walk(arg))
++    if not isinstance(n, _ast.Call):
++        return False
++    todo = list(n.args)
++    while todo:
++        a = todo.pop()
++        if isinstance(a, _ast.Constant) and a.value in _GIT_PATH_FLAGS:
++            return True
++        if isinstance(a, (_ast.List, _ast.Tuple, _ast.Starred)):
++            todo.extend(_ast.iter_child_nodes(a))
++    return False
+ 
+ 
+ def _gp_pruned(e):
+     """污染不往這個子樹追:錯誤訊息(.stderr,整形它不是取路徑)與結束碼(.returncode)。"""
+     import ast as _ast
+     return isinstance(e, _ast.Attribute) and e.attr in ("stderr", "returncode")
+ 
+ 
+ def _gp_tainted(e, taint, pos):
+     """e 這棵子樹帶 git 路徑嗎:裡面有帶路徑旗標的呼叫,或有在 pos 之前最近一次綁定受污染的名字。
+@@ -50837,20 +50847,22 @@ def t_git_path_strip_guard_cases():
+         "兩個一起解包": "def f():\n    t, pfx = ok(\"rev-parse\", \"--show-toplevel\"), ok(\"rev-parse\", \"--show-prefix\")\n    return pfx.rstrip(b\"\\n\")\n",
+         "模組層": "r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\nTOP = r.stdout.decode().strip()\n",
+         "條件式綁定": "def f(ok):\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"]) if ok else None\n    return r.stdout.strip()\n",
+         "條件式直接接": "def f(ok, x):\n    return (run([\"git\", \"rev-parse\", \"--show-toplevel\"]) if ok else x).stdout.strip()\n",
+         "and 右邊才是查詢": "def f(ok):\n    r = ok and run([\"git\", \"rev-parse\", \"--git-common-dir\"])\n    return r.stdout.strip()\n",
+         "呼叫結果取屬性再 decode": "def f():\n    return run([\"git\", \"rev-parse\", \"--git-dir\"]).stdout.decode().strip()\n",
+         "先存成別的名字": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    out = r.stdout\n    return out.strip()\n",
+         "walrus 綁": "def f():\n    if (r := run([\"git\", \"rev-parse\", \"--show-toplevel\"])):\n        return r.stdout.strip()\n",
+         "split 不帶參數": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-prefix\"])\n    return r.stdout.split()[0]\n",
+         "包 Path 再 str 再 strip": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    return str(Path(r.stdout)).strip()\n",
++        "旗標在元組參數裡": "def f():\n    return run((\"git\", \"rev-parse\", \"--git-common-dir\")).stdout.strip()\n",
++        "旗標以星號攤進參數": "def f():\n    return run([\"git\", *[\"rev-parse\", \"--show-toplevel\"]]).stdout.strip()\n",
+         "split(None)": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    return r.stdout.split(None)[0]\n",
+     }
+     green = {
+         "只去一個換行(手寫)": "def f():\n    r = run(['git', 'rev-parse', '--show-toplevel'])\n    return r.stdout[:-1] if r.stdout.endswith('\\n') else r.stdout\n",
+         "走 _git_line": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    top = _git_line(r.stdout)\n    return top.split(\"/\")\n",
+         "改綁成查 HEAD 再 strip": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    top = _git_line(r.stdout)\n"
+                                  "    r = run([\"git\", \"rev-parse\", \"HEAD\"])\n    return top, r.stdout.strip()\n",
+         "非路徑查詢": "def f():\n    return (g(\"rev-parse\", \"--verify\", \"-q\", \"HEAD\") or \"\").strip()\n",
+         "別的函式同名變數": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    return _git_line(r.stdout)\n"
+                             "def h():\n    r = run([\"git\", \"log\"])\n    return r.stdout.strip()\n",
+@@ -50864,20 +50876,23 @@ def t_git_path_strip_guard_cases():
+         "stderr 整形錯誤訊息(綁名字)": "def f():\n    probe = run([\"git\", \"rev-parse\", \"--absolute-git-dir\"])\n"
+                                        "    if probe.returncode:\n        raise X(probe.stderr.strip()[:120])\n    return _git_line(probe.stdout)\n",
+         "stderr 整形錯誤訊息(直接接)": "def f():\n    return run([\"git\", \"rev-parse\", \"--show-toplevel\"]).stderr.strip()\n",
+         "split 照路徑分隔切": "def f():\n    top = run([\"git\", \"rev-parse\", \"--show-toplevel\"]).stdout\n    return top.split(\"/\")\n",
+         "參數帶路徑的一般呼叫": "def f():\n    root = Path(_git_line(run([\"git\", \"rev-parse\", \"--show-toplevel\"]).stdout))\n"
+                                 "    lt = _lens_git(root, \"ls-tree\", \"-r\", \"HEAD\")\n    return lt.stdout.splitlines()\n",
+         "returncode 比較": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    ok = r.returncode\n    return str(ok).strip()\n",
+         "with 改綁同名": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    top = _git_line(r.stdout)\n"
+                           "    with open(top) as r:\n        return r.read().strip()\n",
+         "split(sep=\"/\")": "def f():\n    top = run([\"git\", \"rev-parse\", \"--show-toplevel\"]).stdout\n    return top.split(sep=\"/\")\n",
++        "內聯 _git_line 後讀檔再 strip": "def f():\n    root = Path(_git_line(run([\"git\", \"rev-parse\", \"--show-toplevel\"]).stdout))\n"
++                                      "    return (root / \"VERSION\").read_text().strip()\n",
++        "內聯 _git_line 後取名字再 strip": "def f():\n    return Path(_git_line(run([\"git\", \"rev-parse\", \"--show-toplevel\"]).stdout)).name.strip()\n",
+         "元組解包只污染對應那個": "def f():\n    t, h = run([\"git\", \"rev-parse\", \"--show-toplevel\"]), run([\"git\", \"rev-parse\", \"HEAD\"])\n"
+                                   "    return _git_line(t.stdout), h.stdout.strip()\n",
+     }
+     for k, code in red.items():
+         hits = _git_path_strip_sites(code, k)
+         check(f"取 git 路徑守衛點到:{k}", bool(hits), str(hits))
+     for k, code in green.items():
+         hits = _git_path_strip_sites(code, k)
+         check(f"取 git 路徑守衛放行:{k}", not hits, str(hits))
+     files = [p.name for p in _git_path_guard_files()]
+@@ -50922,20 +50937,40 @@ def t_hooks_git_root_keeps_dir_name_trailing_newline():
+                                capture_output=True, text=True, timeout=60, check=False)
+             try:
+                 got = json.loads(r.stdout.strip().splitlines()[-1])
+             except (ValueError, IndexError):
+                 got = f"(跑不起來 rc={r.returncode} {r.stderr[-300:]})"
+             check(f"{fname} 的 {fn}:目錄名以換行結尾時拿到的根就是那個目錄", got == want, f"got={got!r} want={want!r}")
+     finally:
+         shutil.rmtree(base, ignore_errors=True)
+ 
+ 
++def t_ledger_mod_git_paths_one_newline():
++    """事件帳外掛(TypeScript,mods/claude/lumos-ledger/hooks/register.ts)取 git 路徑只去一個 LF(Issues/取git路徑去尾寫法剩餘不一致)。
++    CI 沒有 Claude、跑不了外掛自己的測試(claude plugin test),這支讀原始碼守住形狀:輸入是 register.ts 原文;
++    預期:①每個帶 rev-parse 的 io.run 參數清單最多一個路徑旗標(一次問兩個時輸出用換行分隔,路徑含換行拆不回來)
++    ②git 輸出不用 trim 類處理 ③gitLine 只去結尾那一個 LF。判準來源:git rev-parse 印路徑原樣加一個 LF。
++    應抓到:改回一次問 --show-toplevel 與 --git-common-dir、或 r.stdout.trim()。行為由外掛測試的「工作樹目錄名以換行或空白結尾」守。"""
++    import re as _re
++    src = (Path(GRAPHCTL).resolve().parent.parent / "mods" / "claude" / "lumos-ledger" / "hooks" / "register.ts").read_text(encoding="utf-8")
++    calls = _re.findall(r"io\.run\(\s*\[([^\]]*)\]", src)
++    revs = [c for c in calls if "'rev-parse'" in c]
++    check("★前置★ register.ts 裡找得到帶 rev-parse 的 io.run 呼叫", bool(revs), str(calls)[:300])
++    many = [c for c in revs if sum(f"'{f}'" in c for f in _GIT_PATH_FLAGS) > 1]
++    check("每個 rev-parse 呼叫最多問一個路徑旗標", not many, str(many))
++    trims = _re.findall(r"\.stdout\s*\.\s*(?:trim|trimEnd|trimStart|split)\s*\(", src)
++    check("git 輸出不用 trim、split 處理", not trims, str(trims))
++    m = _re.search(r"export function gitLine\(s: string\): string \{\s*return (.*?)\n\s*\}", src, _re.S)
++    check("gitLine 只去結尾那一個 LF", bool(m) and m.group(1).strip() == "s.endsWith('\\n') ? s.slice(0, -1) : s",
++          m.group(1) if m else "找不到 gitLine")
++
++
+ def t_impact_hook_sibling_worktree_common_dir_keeps_trailing_newline():
+     """改檔前推播判「同一個 repo 的另一個 worktree」時,--git-common-dir 只去 git 加的那一個換行(Issues/取git路徑去尾寫法剩餘不一致)。
+     輸入:兩個裸庫 b 與 b 加一個換行(共同目錄本身以換行結尾),前者開一個 worktree wx,後者開兩個 worktree w1、w2;
+     會談在 w1,改 w2 的檔與改 wx 的檔。預期:w2 認成同 repo 的另一個 worktree(回 w2 的根);wx 是另一個 repo,回 None。
+     判準來源:git rev-parse --git-common-dir 印路徑原樣加一個換行;目錄名不同的兩個 repo 不能被當成同一個。
+     應抓到:strip()/rstrip 把 b 加換行吃成 b,兩個不同 repo 的共同目錄相等,把陌生 repo 的筆記推進對話。"""
+     import json
+     import os
+     import shutil
+     import subprocess
