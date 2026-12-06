@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-17
-updated: 2026-12-05
+updated: 2026-12-06
 self_audit: sonnet/2026-07-27
 about_code_stamp: batch-2026-08-23/2026-08-23/4921126118e5
 tags:
@@ -19,7 +19,7 @@ summary: |-
   KEY:[代碼審 r2 折入 2026-09-16]★守衛改成白名單制,而且這是同一個毛病第三次★——語法樹版我在註解裡寫了「拿變數繞也擋得住」,實測擋不住(先賦值給變數再用就看不到)。改成白名單:不看你怎麼寫,只看★哪些函式碰得到這個佔位符★,名單外的函式提到它就紅。實測擋得住「新開一支函式自己做替換」;★擋不住「名單內的函式用變數繞」與 getattr 取方法★——這次照實寫進註解,不再宣稱密不透風。前兩次分別是「唯一實作」(r1 架構席抓到)與「機械保證」(r1 架構席抓到) [test:t_lint_files_substitution_has_one_implementation]
   KEY:[代碼審 r1 折入 2026-09-16]兩件事:①★冒煙遇到「這個棧還沒有檔」要講實話★——那條路原本刻意設計成把命令原樣送出、只驗命令本身跑不跑得動,而同批加的「佔位符沒換掉就不跑」讓它變成保證失敗,還回一句錯的診斷(說工具沒裝,其實工具好好的)。現在回報「這個棧還沒有檔,沒驗到」,既不假警報也不假裝驗過。②★「只准有一處替換佔位符」的守衛改用語法樹★——原本逐行字串比對,拆成多行、多一個空白就繞過去了,「機械保證」四個字名不副實;語法樹版實測擋得住拆行寫法。★它買到什麼沒買到什麼★:擋得住換行/換縮排/改用 re.sub/拿變數繞,擋不住 getattr 取到 replace(要刻意才寫得出來),不宣稱密不透風 [test:t_smoke_says_no_files_instead_of_crying_broken,t_lint_files_substitution_has_one_implementation]
   KEY:[佔位符只剩一份實作 2026-09-16]「把要檢查的檔換進指令」這件事原本在四個地方各寫一次,★算改動風險那一條漏了★(於是那條路等於從沒檢查過東西)。現在統一走 `_lint_cmd_with_files`,冒煙、規則索引核對、新增告警閘、算風險四處都呼叫它。★並且從原始碼層釘住★:整支程式只准有一處在替換那個佔位符,再出現第二處測試就紅——第一版只在註解裡寫「唯一實作」,同族掃描當場指出另外兩處還在自己手寫,所以改成機械保證。出身見 [[Issues/風險掃描的linter那隻手沒送檔進去]] [test:t_lint_files_substitution_has_one_implementation]
-  KEY:★2026-08-26 接線收口(plan:[[Projects/lint接線收口_計劃]])★:①靜態層併入 doctor 兌現——[F] 檢共用 _lint_load_and_validate helper(cmd_lint_check 同源單一實作),有宣告才驗、無宣告一行跳過、壞=紅擋 CI;路徑解析=_repo_root_from_env(standalone 回退;env.vault 直拼與 doctor 區域 repo_root 兩個陷阱都踩過被測試抓紅,教訓入案)②smoke 維持手動+責任歸屬:分家(2026-08-20)後 KDS 自負;Landmark 條件待辦=[[Issues/Landmark宣告lint時接smoke排程]]③擋推鏈 --no-lint 兩側同跳已結構化入 [[Systems/pitfalls-code-loop]] decisions(2026-10-15 起:無宣告但根目錄有 eslint 設定時,改印「還沒接上」提醒與可貼的 lint.json 範本,只有連 eslint 設定都沒有才一行跳過)
+  KEY:★2026-08-26 接線收口(plan:[[Projects/lint接線收口_計劃]])★:①靜態層併入 doctor 兌現——[F] 檢共用 _lint_load_and_validate helper(cmd_lint_check 同源單一實作),有宣告才驗、無宣告一行跳過、壞=紅擋 CI;路徑解析=_repo_root_from_env(standalone 回退;env.vault 直拼與 doctor 區域 repo_root 兩個陷阱都踩過被測試抓紅,教訓入案)②smoke 維持手動+責任歸屬:分家(2026-08-20)後 KDS 自負;Landmark 條件待辦=[[Issues/Landmark宣告lint時接smoke排程]]③擋推鏈 --no-lint 兩側同跳已結構化入 [[Systems/pitfalls-code-loop]] decisions(2026-10-15 起:無宣告但根目錄有 eslint 設定時,改印「還沒接上」提醒與可貼的 lint.json 範本,2026-12-06 起 repo 有 .kt 檔而兩支宣告都沒有 kt 鍵時改印 Kotlin 規則包與 detekt 沒接的提醒;兩者都不是才一行跳過)
   KEY:lint-check 收「宣告了跑不動的東西」破口——同 lint-watch 空轉([[Issues/lint-watch空轉假綠]])同病根:宣告與現實脫鉤、無機制對帳。lumos lint-check <repo> 兩層:靜態格式校驗(恆跑)+ --smoke 真跑冒煙
   KEY:兩層各抓一類——靜態層抓「格式錯」(便宜、純靜態);smoke層抓「格式對但跑不動」(工具/task/檔案缺;唯一能抓 gradle task 或外部 jar 存不存在的方法,靜態永遠抓不到)
   KEY:真實案例(2026-07-17 KDS)——Citrus_KDS 的 lint.json 格式完全正確(`{"kt":["java -jar /tmp/detekt-dist/...detekt-cli.jar --report sarif:{LINT_SARIF_OUT}..."]}`),但 detekt jar 放在 /tmp 被系統清掉→靜態層正確放行、--smoke 正確抓「跑不出 SARIF」rc1。靜態抓不到、smoke 抓得到,正是兩層必要性的鐵證;[2026-07-27]同案重演(jar 又被清)→根治=改 brew 安裝+共用 config(標準接法立於[[Systems/linter精選目錄]]),KDS lint.json 換宣告後 smoke 綠
@@ -33,6 +33,7 @@ summary: |-
   WHY:A1 用證據模型——CI 設定檔都找不到 Android Lint 跡象(lint 任務名、跟 gradlew 或 gradle 寫在同一邏輯行的 check/build、Azure tasks/gradle action arguments/Bitrise gradle_task 三個欄位值裡的 check/build;CircleCI 的 command 是通用欄位、不收)才提醒,不判斷「有沒有接」;建置檔的 lint 區塊與 lint-baseline.xml 不算跡象 [出處:2026-11-06 code-android現成檢查 r2、r3、r4、r5] [因:設計審 r1、代碼審 r1、r2 三次被字面判斷打穿;OpenSSF Scorecard 官方檢查文件同樣只找已知名字、承認會漏] [不選:逐條解析 Gradle 命令(各寫特例、連輪被打穿);整檔有 gradle 字樣就認 check/build(needs: build、stage: build 讓沒接的專案靜默,r3 三席);建置檔設定當證據(範本第 1、2 步的痕跡,正是沒做第 3 步該提醒的狀態)] [代價:寫了字樣卻沒真的跑也算有跡象,少印提醒] [test:t_lint_android_ci_advice]
   WHY:lint-check 與健檢把兩支宣告檔一起驗:lint-project.json 的命令必須含 {LINT_SARIF_DIR}、lint.json 的命令不准含它;冒煙不跑整專案命令 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:兩種佔位符寫錯檔會讓命令在錯的模式下跑,結果不是沒報告就是報告沒人讀;冒煙跑完整建置太貴] [test:t_cs_gate_project_decl_validate]
   WHY:宣告形狀提醒兩則(只提醒不擋):lint.json 裡寫了 dotnet build 而整專案宣告沒有那個副檔名;專案內附的工具太舊不認得整專案宣告檔 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:第一種是舊教法留下的寫法,閘跑起來一定回沒檢查;第二種是推送掛鉤讀專案自己那份工具,宣告寫了也不會生效] [test:t_cs_gate_advisory_and_messages]
+  WHY:Kotlin 專案沒有 kt 宣告時,init 收尾印「Kotlin 規則包與 detekt 沒接」加樣板位置與 lumos doctor,健檢 F 段開頭判一次、成立就印同一句加可貼範本(ast-grep 規則包與 detekt 推送前那條,設定檔指這支 lumos 的工具鏈;沒宣告、有宣告、根目錄另有 eslint 設定都印,沒宣告時取代通用的沒有接 linter);兩邊共用 _KT_LINT_UNWIRED 一組常數與 _kt_lint_unwired 一支判斷,看兩支宣告檔有沒有 kt 鍵,工具鏈本體與壞宣告不印 [出處:[[Issues/新Android專案init不講Kotlin規則沒接]] 2026-12-03 新 Android 小專案全流程實驗] [因:原本只有 eslint 有提醒,Kotlin 專案 init 後一條 Kotlin 規則都沒跑、健檢只說通用的沒接 linter] [不選:init 自動寫 lint.json(工具沒裝時宣告會讓健檢一直唸,[[Projects/消費專案接入靜默失效_計劃]] 的既定裁決);把 Kotlin 塞進 _LINTER_CONFIG_MARKERS(那張表看根目錄的 linter 設定檔,新 Android 專案根本沒有 detekt 設定檔可看)] [test:t_init_kotlin_lint_hint] [test:t_doctor_lint_kotlin_hint] [test:t_doctor_lint_templates_pass_lint_check]
 aliases:
   - lint 宣告健康檢查
 about_code:
