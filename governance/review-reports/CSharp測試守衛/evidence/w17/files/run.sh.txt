@@ -1,0 +1,75 @@
+#!/bin/zsh
+# 用法: run.sh <情況資料夾名> <工作目錄> <對程式碼動了什麼> -- <dotnet 參數...>
+# 可選環境變數: RUN_ENV="K=V K2=V2"(額外環境變數)  KILL_AFTER=<秒>(背景跑,到點從外面殺程序樹)
+#               KILL_SIG=TERM|KILL  HARD_TIMEOUT=<秒>(背景跑,超過才殺)  NO_VSTEST_ENV=1(不帶兩個 VSTest 環境變數)
+zmodload zsh/datetime
+LIB=/private/tmp/claude-501/s/634972713162/scratchpad/w17/lib
+DOTNET=/opt/homebrew/opt/dotnet@9/bin/dotnet
+name=$1; cwd=$2; note=$3; shift 3
+[[ $1 == "--" ]] && shift
+out=$LIB/$name
+trx=$out/trx
+if [[ -d $trx && -n "$(ls -A $trx 2>/dev/null)" ]]; then echo "ABORT: $trx 不是空的" >&2; exit 97; fi
+mkdir -p $out
+ulimit -c 0
+typeset -a envs
+envs=(MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompilation=false DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1)
+[[ -z $NO_VSTEST_ENV ]] && envs+=(VSTestLogger=trx VSTestResultsDirectory=$trx)
+typeset -a extra; extra=(${=RUN_ENV})
+cd $cwd || exit 98
+cores_before=$(ls -A /cores 2>/dev/null | wc -l | tr -d ' ')
+killlog=""
+t0=$EPOCHREALTIME
+if [[ -n $KILL_AFTER || -n $HARD_TIMEOUT ]]; then
+  env $envs $extra $DOTNET "$@" > $out/console.txt 2>&1 &
+  pid=$!
+  tree() { local q=($1) all=() p c; while (( ${#q} )); do p=$q[1]; q=(${q:1}); all+=($p); for c in $(pgrep -P $p); do q+=($c); done; done; echo $all }
+  killed_from_outside=no
+  limit=${KILL_AFTER:-$HARD_TIMEOUT}
+  while kill -0 $pid 2>/dev/null; do
+    if (( EPOCHREALTIME - t0 >= limit )); then
+      pids=($(tree $pid))
+      killlog+="到點(${limit}s)時的程序樹(根 $pid):\n$(ps -o pid,ppid,command -p ${(j:,:)pids})\n"
+      targets=($pids); [[ -n $KILL_ROOT_ONLY ]] && targets=($pid)
+      for p in $targets; do kill -${KILL_SIG:-TERM} $p 2>/dev/null; killlog+="kill -${KILL_SIG:-TERM} $p\n"; done
+      killed_from_outside=yes
+      break
+    fi
+    sleep 0.5
+  done
+  wait $pid
+  rc=$?
+  t1=$EPOCHREALTIME
+  if [[ $killed_from_outside == yes ]]; then
+    sleep 3
+    left=$(ps -o pid,ppid,command -p ${(j:,:)pids} 2>/dev/null | tail -n +2)
+    killlog+="殺掉 3 秒後,原程序樹還活著的:\n${left:-(無)}\n"
+    for p in $pids; do if kill -0 $p 2>/dev/null; then kill -KILL $p; killlog+="補 kill -KILL $p\n"; fi; done
+  fi
+  killlog+="從外面殺: $killed_from_outside\n"
+else
+  env $envs $extra $DOTNET "$@" > $out/console.txt 2>&1
+  rc=$?
+  t1=$EPOCHREALTIME
+fi
+cores_after=$(ls -A /cores 2>/dev/null | wc -l | tr -d ' ')
+others=$(ps -axo pid,ppid,command | grep -F "$cwd" | grep -v grep | grep -v run.sh)
+{
+  echo "command: dotnet ${(q-)@}"
+  echo "cwd: $cwd"
+  echo "base_env: $envs"
+  echo "extra_env: ${extra:-(無)}"
+  echo "exit_code: $rc"
+  printf "elapsed_seconds: %.2f\n" $(( t1 - t0 ))
+  echo "dotnet_version: $($DOTNET --version)"
+  echo "ulimit_c: $(ulimit -c)"
+  echo "cores_dir_entries_before_after: $cores_before $cores_after"
+  echo "code_changes: $note"
+  echo "git_head: $(git rev-parse --short HEAD 2>/dev/null)"
+  echo "git_status:"; git status --short 2>/dev/null | sed 's/^/  /'
+  if [[ -n $killlog ]]; then echo "kill_log:"; print -r -- "$(print $killlog)" | sed 's/^/  /'; fi
+  echo "跑完後命令列含工作目錄的殘留程序:"; echo "${others:-  (無)}"
+  echo "trx_files:"; (cd $out && find . -type f ! -name console.txt ! -name meta.txt | sort | sed 's/^/  /')
+} > $out/meta.txt
+echo "[$name] rc=$rc $(printf '%.1f' $(( t1 - t0 )))s trx=$(find $out -name '*.trx' | wc -l | tr -d ' ')"
+tail -4 $out/console.txt

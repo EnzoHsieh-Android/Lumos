@@ -1,0 +1,158 @@
+"""w35 共用:唯讀讀 bare repo(只用 log / diff-tree / cat-file / grep / ls-tree),測試檔認定與測試方法名抽取。"""
+import os, re, subprocess, collections
+W = "/private/tmp/claude-501/s/634972713162/scratchpad/w35"
+OUT = W + "/out"
+CS = "/private/tmp/claude-501/s/634972713162/scratchpad/corpus-cs"
+REPOS = [  # (名字, git 目錄, 框架)
+    ("Sonarr", CS + "/Sonarr.git", "NUnit"),
+    ("nodatime", CS + "/nodatime.git", "NUnit"),
+    ("npgsql", CS + "/npgsql.git", "NUnit"),
+    ("stryker-net", CS + "/stryker-net.git", "MSTest"),
+    ("msal-dotnet", CS + "/msal-dotnet.git", "MSTest"),
+    ("CommunityToolkit-dotnet", CS + "/CommunityToolkit-dotnet.git", "MSTest"),
+    ("Polly", W + "/corpus/Polly.git", "xUnit"),
+    ("AutoMapper", W + "/corpus/AutoMapper.git", "xUnit"),
+    ("serilog", W + "/corpus/serilog.git", "xUnit"),
+]
+ENV = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+
+
+class Repo:
+    def __init__(self, name, gd, fw):
+        self.name, self.gd, self.fw = name, gd, fw
+        self._cat = None
+        self._names = {}
+        self._text = {}
+
+    def git(self, *a, timeout=None):
+        r = subprocess.run(["git", "--git-dir=" + self.gd, "-c", "core.quotepath=false", *a], capture_output=True, env=ENV, timeout=timeout)
+        return r.stdout.decode("utf-8", "replace")
+
+    def blob(self, sha):
+        if sha in self._text: return self._text[sha]
+        if self._cat is None:
+            self._cat = subprocess.Popen(["git", "--git-dir=" + self.gd, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=ENV)
+        self._cat.stdin.write(sha.encode() + b"\n"); self._cat.stdin.flush()
+        head = self._cat.stdout.readline().split()
+        if len(head) < 3 or head[1] != b"blob":
+            if len(head) >= 3: self._cat.stdout.read(int(head[2]) + 1)
+            return ""
+        n = int(head[2]); data = self._cat.stdout.read(n + 1)[:n]
+        t = data.decode("utf-8", "replace").lstrip("﻿")
+        if len(self._text) > 4000: self._text.clear()
+        self._text[sha] = t
+        return t
+
+    def names(self, sha):
+        """blob 裡的測試方法名集合(獨立於 ast-grep 的文字掃描)。"""
+        if sha not in self._names: self._names[sha] = frozenset(test_names(self.blob(sha)))
+        return self._names[sha]
+
+    def close(self):
+        if self._cat: self._cat.stdin.close(); self._cat.wait(); self._cat = None
+
+
+# ---- 測試檔認定 ----
+PATH_RE = re.compile(r"(?i)(test|spec|fixture|fact)")   # 路徑口徑:路徑任一段含 test/spec/fixture/fact
+def is_cs(p): return p.endswith(".cs") and "/obj/" not in p and "/bin/" not in p
+def path_is_test(p): return is_cs(p) and bool(PATH_RE.search(p))
+
+TEST_ATTR = re.compile(r"^(\w*Fact|\w*Theory|Test|TestCase|TestCaseSource|\w*TestMethod\w*|RunOn\w*|DoNotRunOn\w*)$")   # 照原型 TESTATTR,加 msal 自訂的 RunOn 系(W19 第二節)
+
+
+def blank(src):
+    """把註解、字串、字元常值的內容抹成空白(保留長度不重要,只求後面的正則不被騙)。"""
+    out = []; i = 0; n = len(src)
+    while i < n:
+        c = src[i]; d = src[i + 1] if i + 1 < n else ""
+        if c == "/" and d == "/":
+            j = src.find("\n", i); j = n if j < 0 else j; i = j; continue
+        if c == "/" and d == "*":
+            j = src.find("*/", i + 2); i = n if j < 0 else j + 2; out.append(" "); continue
+        if c == '"' or (c in "@$" and (d == '"' or (d in "@$" and src[i + 2:i + 3] == '"'))):
+            j = i; verb = False
+            while src[j] != '"': verb = verb or src[j] == "@"; j += 1
+            if src[j:j + 3] == '"""':   # 原始字串
+                q = j
+                while q < n and src[q] == '"': q += 1
+                k = src.find('"' * (q - j), q); i = n if k < 0 else k + (q - j); out.append('""'); continue
+            j += 1
+            while j < n:
+                if verb:
+                    if src[j] == '"':
+                        if src[j + 1:j + 2] == '"': j += 2; continue
+                        break
+                else:
+                    if src[j] == "\\": j += 2; continue
+                    if src[j] == '"' or src[j] == "\n": break
+                j += 1
+            i = j + 1; out.append('""'); continue
+        if c == "'":
+            m = re.match(r"'(\\.[^']{0,8}|[^'\\\n])'", src[i:i + 12])
+            if m: i += m.end(); out.append("' '"); continue
+        out.append(c); i += 1
+    return "".join(out)
+
+
+GROUP = r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]"
+METH = re.compile(
+    r"((?:" + GROUP + r"\s*)+)"
+    r"((?:(?:public|private|protected|internal|static|async|virtual|override|sealed|new|unsafe|extern|abstract)\s+)*)"
+    r"(?:[\w.]+(?:<[^;{}()=]*?>)?(?:\[\])?\??|\([^;{}()]*\))\s+"
+    r"(\w+)\s*(?:<[^<>(){};]*>)?\s*\(")
+
+
+def attr_names(groups):
+    out = []
+    for g in re.findall(GROUP, groups):
+        d = 0; cur = ""; parts = []
+        for ch in g[1:-1]:
+            if ch in "([{<": d += 1
+            if ch in ")]}>": d -= 1
+            if ch == "," and d == 0: parts.append(cur); cur = ""; continue
+            cur += ch
+        parts.append(cur)
+        for p in parts:
+            p = re.sub(r"^\s*\w+\s*:\s*", "", p.strip())
+            m = re.match(r"[\w.]+", p)
+            if m:
+                nm = m.group(0).split(".")[-1]
+                if nm.endswith("Attribute") and nm != "Attribute": nm = nm[:-9]
+                out.append(nm)
+    return out
+
+
+def test_names(src):
+    if "[" not in src: return []
+    b = blank(src); out = []
+    for m in METH.finditer(b):
+        if m.group(3) in ("class", "struct", "interface", "record", "enum", "delegate"): continue
+        if any(TEST_ATTR.match(a) for a in attr_names(m.group(1))): out.append(m.group(3))
+    return out
+
+
+def idents(src): return set(re.findall(r"[A-Za-z_]\w{3,}", blank(src)))
+
+AFFIX = re.compile(r"(?i)(_?(unit|integration|functional)?_?(tests?|fixtures?|specs?|facts?|testfixture))$")
+def stem(p): return os.path.basename(p)[:-3] if p.endswith(".cs") else os.path.basename(p)
+def tested_stem(p):
+    s = stem(p).split(".")[0]
+    s2 = AFFIX.sub("", s); s2 = re.sub(r"(?i)^tests?_?", "", s2) if s2 == s else s2
+    return s2
+
+
+def walk(repo):
+    """一次 git log 走完整段歷史(不含合併提交;每個提交對唯一的父提交比;不開改名偵測)。產生 (h, parent, ts, subj, [(st, osha, nsha, path)])。"""
+    p = subprocess.Popen(["git", "--git-dir=" + repo.gd, "-c", "core.quotepath=false", "log", "--no-merges", "--root", "--raw", "--no-abbrev", "--no-renames", "--format=%x01%H%x09%P%x09%ct%x09%s", "HEAD"], stdout=subprocess.PIPE, env=ENV)
+    cur = None
+    for raw in p.stdout:
+        l = raw.decode("utf-8", "replace").rstrip("\n")
+        if l.startswith("\x01"):
+            if cur: yield cur
+            h, par, ts, subj = (l[1:].split("\t", 3) + ["", "", ""])[:4]
+            cur = (h, par.split()[0] if par else "", int(ts), subj, [])
+        elif l.startswith(":") and cur:
+            meta, path = l.split("\t", 1); f = meta.split()
+            cur[4].append((f[4][0], f[2], f[3], path))
+    if cur: yield cur
+    p.wait()

@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""人工核對用:固定種子抽樣(out/sample.json)並替每筆印「證據卡」(out/cards/<類>.txt)。用法:sample.py [--cards-only]"""
+import sys, os, json, random, collections, re, datetime
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lib
+SEED = "20261206:w35:whole-file-delete"
+QUOTA = [("搬家或改名", "git-M", 8), ("搬家或改名", "名字集合", 7), ("搬家或改名", "鄰近提交", 7), ("合併或拆檔", None, 15), ("功能一起刪", "同名正式碼檔", 9), ("功能一起刪", "測試引用到被刪的類別", 9), ("真的刪掉沒補", None, 36), ("其他/判不出", None, 15)]
+rows = []
+for name, gd, fw in lib.REPOS:
+    rows += [json.loads(l) for l in open(f"{lib.OUT}/pop-{name}.jsonl")]
+rows.sort(key=lambda r: (r["repo"], r["commit"], r["file"]))
+
+
+def pick(cands, k, rng):
+    """先把各專案洗牌,再輪流各取一支,讓樣本跨專案。"""
+    by = collections.defaultdict(list)
+    for r in cands: by[r["repo"]].append(r)
+    for v in by.values(): rng.shuffle(v)
+    names = sorted(by); rng.shuffle(names); out = []
+    while len(out) < k and any(by.values()):
+        for n in names:
+            if by[n] and len(out) < k: out.append(by[n].pop())
+    return out
+
+
+if "--cards-only" not in sys.argv:
+    rng = random.Random(SEED); sample = []
+    for cat, sub, k in QUOTA:
+        c = [r for r in rows if r["cat"] == cat and (sub is None or r["sub"] == sub)]
+        for r in pick(c, k, rng): sample.append(dict(id=len(sample) + 1, repo=r["repo"], commit=r["commit"], file=r["file"], cat=r["cat"], sub=r["sub"]))
+    json.dump(dict(seed=SEED, quota=QUOTA, sample=sample), open(f"{lib.OUT}/sample.json", "w"), ensure_ascii=False, indent=1)
+sample = json.load(open(f"{lib.OUT}/sample.json"))["sample"]
+idx = {(r["repo"], r["commit"], r["file"]): r for r in rows}
+repos = {n: lib.Repo(n, gd, fw) for n, gd, fw in lib.REPOS}
+os.makedirs(f"{lib.OUT}/cards", exist_ok=True)
+outs = collections.defaultdict(list)
+
+
+def grep(repo, tree, pat, fixed=True):
+    a = ["grep", "-l", "-w"] + (["-F"] if fixed else ["-E"]) + ["-e", pat, tree, "--", "*.cs"]
+    return [l.split(":", 1)[1] for l in repo.git(*a).splitlines() if ":" in l]
+
+
+for s in sample:
+    r = idx[(s["repo"], s["commit"], s["file"])]; repo = repos[r["repo"]]; h, p = r["commit"], r["parent"]
+    L = [f"#{s['id']} [{r['repo']}/{r['fw']}] {h[:10]} {datetime.date.fromtimestamp(r['ts'])} 機器類={r['cat']}/{r['sub']}",
+         f"  訊息: {r['subj'][:140]}", f"  檔: {r['file']}  測試 {r['ntests']} 支: {', '.join(r['tests'][:8])}",
+         f"  提交統計: {r['commit_stats']}  證據: {json.dumps(r['ev'], ensure_ascii=False)[:420]}"]
+    big = r["cat"] in ("真的刪掉沒補", "其他/判不出")
+    for nm in r["tests"][:4 if big else 2]:
+        new = [q for q in grep(repo, h, nm)]; old = [q for q in grep(repo, p, nm) if q != r["file"]]
+        L.append(f"  名字 {nm}: 新版出現在 {len(new)} 檔 {new[:2]};舊版別處 {len(old)} 檔 {old[:1]}")
+    ts = lib.tested_stem(r["file"])
+    if ts:
+        pat = r"(class|struct|interface|record|enum)[ \t]+" + re.escape(ts)
+        new = grep(repo, h, pat, False); old = grep(repo, p, pat, False)
+        L.append(f"  被測類別猜 {ts}: 新版宣告在 {new[:2]};舊版宣告在 {old[:2]}")
+    st = [x for x in repo.git("diff-tree", "--no-commit-id", "-r", "-M", "-l0", "--name-status", p, h).splitlines()]
+    oth = [x.replace("\t", " ") for x in st if r["file"] not in x]
+    c = collections.Counter(x[0] for x in st)
+    L.append(f"  同提交(-M)狀態 {dict(c)};其他改動例: " + " | ".join(o[-90:] for o in oth[:6 if big else 3]))
+    src = repo.blob(r["osha"]); lines = [l.rstrip() for l in src.splitlines() if l.strip() and not l.strip().startswith(("using ", "//", "#region", "#endregion", "[assembly"))]
+    for l in lines[:(34 if big else 12)]: L.append("    | " + l[:120])
+    outs[r["cat"].replace("/", "_")].append("\n".join(L))
+for k, v in outs.items():
+    open(f"{lib.OUT}/cards/{k}.txt", "w").write("\n\n".join(v) + "\n")
+    print(k, len(v))

@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""第 1、2 步:母體與機器分類。用法:pop.py [專案名 ...](不給就全部)。輸出 out/pop-<專案>.jsonl、out/pop-summary.json。
+母體:git log --no-merges --root HEAD 的每個提交,對唯一父提交、不開改名偵測,狀態 D 的 .cs 檔裡「舊內容至少一支測試方法」的那些。"""
+import sys, json, collections, os, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lib
+
+NEAR = 5        # 鄰近提交:log 順序前後各 5 個
+V2 = os.environ.get("W35_RULES") == "v2"   # 第二版規則(看完抽樣後才訂):鄰近只看較晚的提交;引用比對的類別名門檻 4 個字母、去掉 Attribute 尾
+PFX = "pop2" if V2 else "pop"
+TH = 0.5        # 「大半」= 至少一半的測試方法名
+
+
+def classify_commit(repo, order, idx, commits, h):
+    par, ts, subj, ch = commits[h]
+    dels = [(o, p) for st, o, n, p in ch if st == "D" and lib.is_cs(p) and repo.names(o)]
+    if not dels: return []
+    added = [(n, p) for st, o, n, p in ch if st == "A" and lib.is_cs(p)]
+    mods = [(o, n, p) for st, o, n, p in ch if st == "M" and lib.is_cs(p)]
+    # git 的改名偵測(-M 預設 50%,不設上限)
+    ren = {}; prod_del = []
+    if par:
+        try: txt = repo.git("diff-tree", "--no-commit-id", "-r", "-M", "-l0", "--name-status", par, h, timeout=600)
+        except Exception: txt = ""
+        for l in txt.splitlines():
+            f = l.split("\t")
+            if f[0].startswith("R") and len(f) == 3: ren[f[1]] = (f[2], f[0][1:])
+            elif f[0] == "D" and lib.is_cs(f[1]): prod_del.append(f[1])
+    added_base = {os.path.basename(p).lower() for _, p in added}
+    del_sha = {p: o for o, p in dels}
+    # 「正式碼被刪」:-M 之後仍是 D、不是測試檔(路徑不像、內容也沒測試)、同提交沒有同檔名新增
+    prod_del = [p for p in prod_del if not lib.path_is_test(p) and p not in del_sha and os.path.basename(p).lower() not in added_base]
+    prod_stems = {lib.stem(p).split(".")[0].lower() for p in prod_del}
+    if V2: prod_stems |= {s[:-9] for s in prod_stems if s.endswith("attribute") and len(s) > 12}
+    add_names = {p: repo.names(n) for n, p in added}
+    mod_added = {}
+    for o, n, p in mods:
+        if lib.path_is_test(p) or repo.names(n):
+            d = repo.names(n) - repo.names(o)
+            if d: mod_added[p] = d
+    # 鄰近提交新增的測試名(整支新增的檔,加上既有檔新增的方法)
+    near = collections.Counter(); near_src = collections.defaultdict(set)
+    for j in range(max(0, idx - NEAR), idx if V2 else min(len(order), idx + NEAR + 1)):   # log 順序:索引小的較晚
+        if j == idx: continue
+        for st, o, n, p in commits[order[j]][3]:
+            if not lib.is_cs(p) or st == "D": continue
+            nm = repo.names(n) - (repo.names(o) if st == "M" else frozenset())
+            for x in nm: near[x] += 1; near_src[x].add(order[j][:10] + ":" + p)
+    rows = []
+    for o, p in dels:
+        T = repo.names(o); nT = len(T); ev = {}; cat = None; sub = ""
+        best = max(add_names.items(), key=lambda kv: len(T & kv[1]), default=(None, frozenset()))
+        best_cov = len(T & best[1]) / nT
+        union_add = set().union(*add_names.values()) if add_names else set()
+        union_mod = set().union(*mod_added.values()) if mod_added else set()
+        cov_add = len(T & union_add) / nT; cov_all = len(T & (union_add | union_mod)) / nT
+        cov_near = sum(1 for x in T if near[x]) / nT
+        ev = dict(best_added=best[0], best_cov=round(best_cov, 2), cov_added_union=round(cov_add, 2), cov_added_or_modified=round(cov_all, 2), cov_near=round(cov_near, 2))
+        ts_stem = lib.tested_stem(p).lower()
+        ids = None
+        if p in ren and ren[p][0].endswith(".cs"):
+            cat, sub = "搬家或改名", "git-M"; ev["renamed_to"] = ren[p][0]; ev["sim"] = ren[p][1]
+        elif best_cov >= TH:
+            cat, sub = "搬家或改名", "名字集合"
+        elif cov_all >= TH:
+            cat, sub = "合併或拆檔", ("拆到多支新檔" if cov_add >= TH else "併進既有檔")
+            ev["targets"] = sorted([q for q, s in list(add_names.items()) + list(mod_added.items()) if T & s], key=lambda q: -len(T & (add_names.get(q) or mod_added.get(q))))[:4]
+        elif cov_near >= TH:
+            cat, sub = "搬家或改名", "鄰近提交"; ev["near"] = sorted({s for x in T for s in near_src[x]})[:4]
+        else:
+            if ts_stem and ts_stem in prod_stems: cat, sub = "功能一起刪", "同名正式碼檔"
+            elif prod_stems:
+                ids = {x.lower() for x in lib.idents(repo.blob(o))}
+                hit = sorted(s for s in prod_stems if len(s) >= (4 if V2 else 5) and s in ids)
+                if hit: cat, sub = "功能一起刪", "測試引用到被刪的類別"; ev["refs"] = hit[:6]
+            if cat is None:
+                if os.path.basename(p).lower() in added_base: cat, sub = "其他/判不出", "同檔名新增但測試名重合不到一半"
+                else: cat = "真的刪掉沒補"
+        if cat == "功能一起刪" and sub == "同名正式碼檔": ev["refs"] = [ts_stem]
+        rows.append(dict(repo=repo.name, fw=repo.fw, commit=h, parent=par, ts=ts, subj=subj[:160], file=p, osha=o, ntests=nT, tests=sorted(T)[:40],
+                         path_rule=lib.path_is_test(p), cat=cat, sub=sub, ev=ev,
+                         commit_stats=dict(files=len(ch), cs_deleted=sum(1 for st, _, _, q in ch if st == "D" and lib.is_cs(q)), cs_added=len(added), cs_modified=len(mods), test_deleted=len(dels), prod_deleted=len(prod_del))))
+    return rows
+
+
+def run(name, gd, fw):
+    t0 = time.time(); repo = lib.Repo(name, gd, fw)
+    commits = {}; order = []
+    for h, par, ts, subj, ch in lib.walk(repo):
+        commits[h] = (par, ts, subj, ch); order.append(h)
+    head = repo.git("rev-parse", "HEAD").strip()
+    n_merge = int(repo.git("rev-list", "--count", "--merges", "HEAD").strip())
+    touch_path = 0; touch_cs = 0
+    for h in order:
+        ch = commits[h][3]
+        touch_cs += any(lib.is_cs(p) for _, _, _, p in ch)
+        touch_path += any(lib.path_is_test(p) for _, _, _, p in ch)
+    # 被刪的 .cs:路徑口徑 × 內容口徑
+    xt = collections.Counter(); rows = []
+    for i, h in enumerate(order):
+        ch = commits[h][3]
+        d = [(o, p) for st, o, n, p in ch if st == "D" and lib.is_cs(p)]
+        if not d: continue
+        for o, p in d: xt[(lib.path_is_test(p), bool(repo.names(o)))] += 1
+        rows += classify_commit(repo, order, i, commits, h)
+    with open(f"{lib.OUT}/{PFX}-{name}.jsonl", "w") as f:
+        for r in rows: f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    cc = collections.Counter(r["cat"] for r in rows); cs = collections.Counter(r["cat"] + "/" + r["sub"] for r in rows)
+    dc = {r["commit"] for r in rows}
+    s = dict(repo=name, fw=fw, head=head, commits_nonmerge=len(order), merges_skipped=n_merge, first=order[-1][:10], first_ts=commits[order[-1]][1], last_ts=commits[order[0]][1],
+             commits_touch_cs=touch_cs, commits_touch_testpath=touch_path, del_commits=len(dc), del_files=len(rows), del_tests=sum(r["ntests"] for r in rows),
+             deleted_cs_crosstab={"路徑像測試且內容有測試": xt[(True, True)], "路徑像測試但內容沒測試": xt[(True, False)], "路徑不像但內容有測試": xt[(False, True)], "都不是": xt[(False, False)]},
+             by_cat=dict(cc), by_sub=dict(cs), sec=round(time.time() - t0, 1))
+    repo.close(); print(json.dumps(s, ensure_ascii=False), flush=True)
+    return s
+
+
+if __name__ == "__main__":
+    want = set(sys.argv[1:]); allsum = {}
+    p = f"{lib.OUT}/{PFX}-summary.json"
+    if os.path.exists(p): allsum = json.load(open(p))
+    for name, gd, fw in lib.REPOS:
+        if want and name not in want: continue
+        allsum[name] = run(name, gd, fw)
+    json.dump(allsum, open(p, "w"), ensure_ascii=False, indent=1)
