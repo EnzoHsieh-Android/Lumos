@@ -166729,5 +166729,487 @@ def t_cs_gate_r3_output_and_counts():
     check("S15 同一條 error 改動前 2 條、現在 1 條:不算新增、狀態乾淨", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
 
 
+# ── 新專案骨架首推正規路(Projects/新專案骨架首推正規路_計劃):範圍 1 無規格前先扣放行、範圍 2 C-18 不刪框架必要呼叫、範圍 3 建置腳本合組 ──
+# 判準來源:計劃〈預期值表〉各列(輸入照抄、預期照抄)。範圍 1、2 的情境用真 ast-grep(CI 裝了一定跑,本機沒裝印一行跳過)。
+
+_SKP_CALC = "app/src/main/java/x/Calc.kt"
+_SKP_CALC_SRC = "package x\n\nclass Calc {\n    fun run(a: Int, b: Int) {\n        if (a > b) save(a)\n        notify()\n    }\n}\n"
+_SKP_WAIVE_NOTE = "不是需求:骨架示範用的比較與通知不代表業務規則"
+
+
+def _skp_env(**kw):
+    e = dict(_os_mod.environ)
+    e.update({"LUMOS_KT_CATALOG": str(_choice_real_cat()), "LUMOS_CHOICE_SINCE": "2000-01-01", "LUMOS_TTY": "/nonexistent-tty",
+              "LUMOS_SKIP_CHOICE_INFECT": "1"})
+    e.update(kw)
+    return e
+
+
+def _skp_repo(waive_lines, plan=None, waiver_raw=None):
+    """新專案在主線上(S1 預期值表):第一個提交 Calc.kt(第 5 行 `if (a > b) save(a)`、第 6 行 `notify()` 兩行選擇點)與它的家;
+    waive_lines 每一行照手冊 lint-waive choice:<檔>:<行> --diff 4b825dc..HEAD 放行,第二個提交只提交放行檔(waiver_raw 給了就改寫成這個內容);
+    遠端是空的 bare repo。plan 給了就是第一個提交裡多一份計劃(連到 Calc.kt 的家)。→ root(遠端在 root 旁的 remote.git)。"""
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-skp-"))
+    root = tmp / "w"
+    root.mkdir()
+    def g(*a):
+        return subprocess.run(["git", *a], cwd=root, capture_output=True, text=True)
+    for a in (("init", "-q", "-b", "main"), ("config", "user.email", "t@t.t"), ("config", "user.name", "t")):
+        g(*a)
+    subprocess.run(["git", "init", "-q", "--bare", str(tmp / "remote.git")], capture_output=True)
+    g("remote", "add", "origin", str(tmp / "remote.git"))
+    files = {".lumos/config.json": '{"test_profile": "kotlin-junit", "test": {"run_cmd": "true"}}', _SKP_CALC: _SKP_CALC_SRC,
+             f"{_KSP_V}/Systems/選擇.md": _KSP_HOME.format(code=_SKP_CALC)}
+    if plan is not None:
+        files[f"{_KSP_V}/Projects/選擇_計劃.md"] = plan
+    for rel, txt in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(txt, encoding="utf-8")
+    g("add", "-A")
+    g("commit", "-qm", "程式")
+    for ln in waive_lines:
+        r = subprocess.run([sys.executable, GRAPHCTL, "--vault", str(root / _KSP_V), "lint-waive", f"choice:{_SKP_CALC}:{ln}", "--diff", "4b825dc..HEAD",
+                            "--note", _SKP_WAIVE_NOTE], cwd=root, capture_output=True, text=True, env=_skp_env(), stdin=subprocess.DEVNULL)
+        assert r.returncode == 0, r.stdout + r.stderr
+    if waiver_raw is not None:
+        (root / ".lumos").mkdir(exist_ok=True)
+        (root / ".lumos" / "lint-waivers.json").write_text(waiver_raw, encoding="utf-8")
+    g("add", ".lumos")
+    g("commit", "-qm", "放行", "--allow-empty")
+    return root
+
+
+def _skp_round(root, site="push"):
+    """行程內跑推送前選擇點那一道(推到空遠端:範圍 空樹..頂端、被推 ref 是 main;同推送前掛鉤給的輸入)→ (擋下清單, stdout)。"""
+    tip = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+    rng = f"4b825dc642cb6eb9a060e54bf8d69288fbee4904..{tip}"
+    return _ckp_inproc(root, root, lambda m: m._choice_push_round(None, Path(root), rng, ("origin", "refs/heads/main"), site=site))
+
+
+def _skp_no_sg():
+    if _ktpack_sg():
+        return False
+    print("  (本機沒有 ast-grep,這支跳過;CI 裝了 0.51.1 會跑)")
+    return True
+
+
+def t_skelpush_first_push_all_waived_passes():
+    """[新專案骨架首推 S1] 新專案主線首推到空遠端,兩行選擇點都逐行放行並提交放行檔、沒有任何計劃 → 推送前選擇點那一道回空清單、印「都已逐行放行」、
+    不記 blocked。判準來源:計劃預期值表 S1(議題〈什麼條件算修好〉)。翻紅釘:無規格那一支不讀放行檔 → 擋無規格 2 行,這支紅。"""
+    if _skp_no_sg():
+        return
+    root = _skp_repo([5, 6])
+    try:
+        bad, out = _skp_round(root)
+        check("S1 兩行都放行、沒有計劃 → 回空的擋下清單", bad == [], f"{bad}\n{out[-800:]}")
+        check("S1 印「都已逐行放行」那一行(行數 2)", "選擇點 2 行都已逐行放行" in out, out[-800:])
+        check("S1 治理帳沒有新的 choice-kill blocked", not _ck_gov(root, kind="blocked"), str(_ck_gov(root, kind="blocked"))[:300])
+    finally:
+        _ck_cleanup(root.parent)
+
+
+def t_skelpush_first_push_partial_waive_counts_rest():
+    """[新專案骨架首推 S2] 同 S1 但只放行 `if (a > b)` 那行 → 擋無規格、行數寫 1、blocked 的 reasons 是 [{無規格, 1}]。
+    判準來源:計劃預期值表 S2([[Projects/改動選擇點都要有需求守住_計劃]] S17 沒規格照擋)。翻紅釘:行數不扣放行 → 寫成 2,這支紅;全放行判法寫成「有任一行放行」→ 不擋,這支紅。"""
+    if _skp_no_sg():
+        return
+    root = _skp_repo([5])
+    try:
+        bad, out = _skp_round(root)
+        check("S2 只放行 1 行 → 擋一條、文字含「無規格 1 行」", len(bad) == 1 and "無規格 1 行" in bad[0], f"{bad}\n{out[-800:]}")
+        bl = _ck_gov(root, kind="blocked")
+        check("S2 blocked 事件的 reasons 是 [{無規格, 1}]", len(bl) == 1 and bl[0].get("reasons") == [{"reason": "無規格", "lines": 1}], str(bl)[:300])
+    finally:
+        _ck_cleanup(root.parent)
+
+
+def t_skelpush_waiver_unreadable_before_no_plan():
+    """[新專案骨架首推 S3] 範圍沒碰到計劃、被推版本的放行檔是 `{` → 擋「放行檔讀不了」、不說無規格;範圍碰到一份條款全是 [manual:] 的進行中計劃時,
+    放行檔壞掉照舊印「只能人驗」放行。判準來源:計劃預期值表 S3 兩列。翻紅釘:讀不了當沒放行 → 第一條變無規格而紅;放行檔提早到計劃判定前讀 → 第二條紅。"""
+    if _skp_no_sg():
+        return
+    roots = []
+    try:
+        root = _skp_repo([], waiver_raw="{")
+        roots.append(root)
+        bad, out = _skp_round(root)
+        check("S3 沒碰計劃、放行檔壞掉 → 擋「放行檔讀不了」、不含無規格", len(bad) == 1 and "放行檔讀不了" in bad[0] and "無規格" not in bad[0],
+              f"{bad}\n{out[-800:]}")
+        plan = _CK_PLAN.format(status="doing", clauses="- [S1] 當使用者開啟頁面,系統 應 顯示輸入框 [manual:打開頁面看有沒有輸入框]\n")
+        r2 = _skp_repo([], plan=plan, waiver_raw="{")
+        roots.append(r2)
+        bad, out = _skp_round(r2)
+        check("S3 碰到條款全是 [manual:] 的計劃、放行檔壞掉 → 印只能人驗、回空清單、不提放行檔讀不了", bad == [] and "只能人驗" in out
+              and "放行檔讀不了" not in out, f"{bad}\n{out[-800:]}")
+    finally:
+        _ck_cleanup(*[r.parent for r in roots])
+
+
+def t_skelpush_pass_site_reads_waivers_first():
+    """[新專案骨架首推 S4] code-loop pass 預判(site=pass)遇到 S1 的情境 → 同樣放行、不記 site=pass 的 blocked。
+    判準來源:計劃預期值表 S4(推送與 pass 預判共用同一支判定)。翻紅釘:pass 那條路另寫一份、沒讀放行檔 → 這支紅。"""
+    if _skp_no_sg():
+        return
+    root = _skp_repo([5, 6])
+    try:
+        tip = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+        ok, out = _ckp_inproc(root, root, lambda m: m._codeloop_pass_choice(Path(root), tip, "main"))
+        check("S4 pass 預判放行、印「都已逐行放行」", ok is True and "都已逐行放行" in out, out[-800:])
+        check("S4 治理帳沒有 site=pass 的 choice-kill blocked", not [e for e in _ck_gov(root, kind="blocked") if e.get("site") == "pass"],
+              str(_ck_gov(root, kind="blocked"))[:300])
+    finally:
+        _ck_cleanup(root.parent)
+
+
+_SKP_SAMPLE = "android-boilerplate.kt"
+_SKP_S6_MARKS = (("MISS", "C-18", "super.onCreate(savedInstanceState)"), ("MISS", "C-18", "enableEdgeToEdge()"), ("MISS", "C-18", "setContent {"),
+                 ("HIT", "C-1", "if (count > limit) save(count)"), ("HIT", "C-18", "save(count)"), ("HIT", "C-18", "this.setContent { Foo() }"),
+                 ("MISS", "C-18", "super.onStart()"), ("HIT", "C-18", "setContent(text)"), ("HIT", "C-18", "super.onDestroy()"),
+                 ("HIT", "C-18", "super.onCreate(null)"), ("HIT", "C-18", "super.save()"), ("HIT", "C-18", "view.setContent(x)"))
+
+
+def t_skelpush_sbr_framework_calls_sample():
+    """[新專案骨架首推 S6] 真規則掃 samples/android-boilerplate.kt:每個 HIT 行有那一列的節點從那一行開始、每個 MISS 行沒有。
+    判準來源:計劃預期值表 S6 三列與〈做法〉範圍 2 的樣本清單。翻紅釘:拿掉 super 那支 → super.onCreate 的 MISS 紅;拿掉 setContent 那支 → setContent { 的 MISS 紅;
+    super 那支加 stopBy: end → 區域函式的 super.onDestroy HIT 紅;setContent 那支不限 onCreate → onStart 的 setContent(text) HIT 紅;不看有沒有接收者 → this./view. 那兩行紅。"""
+    kp = _ktpack()
+    smp = kp.CHOICE / "samples" / _SKP_SAMPLE
+    check("S6 樣本檔在", smp.is_file(), str(smp))
+    if not smp.is_file():
+        return
+    lines = smp.read_text(encoding="utf-8").split("\n")
+    for kind, rid, snip in _SKP_S6_MARKS:
+        hit = [ln for ln in lines if ln.split("//", 1)[0].strip() == snip]   # 比對整行程式(註解前那段),同一段出現兩次時每行都要標
+        check(f"S6 樣本有 {snip!r} 並標 {kind} {rid}", bool(hit) and all(_re_mod.search(rf"//\s*{kind}\b[^\n]*\b{_re_mod.escape(rid)}\b", h)
+                                                                     for h in hit), str(hit))
+    sg = _ktpack_sg()
+    if not sg:
+        print("  (本機沒有 ast-grep,樣本只核了標記;CI 裝了 0.51.1 會跑真規則)")
+        return
+    tables, probs = kp.choice_tables(_choice_real_cat().read_text(encoding="utf-8"))
+    check("S6 真型錄讀得懂", not probs, str(probs)[:300])
+    bad = [x for x in kp.choice_sample_problems(sg, tables) if _SKP_SAMPLE in x[1] or x[0] == "<choice-samples>"]
+    check("S6 樣本每個 HIT 都中、每個 MISS 都沒中", bad == [], str(bad)[:600])
+
+
+_SKP_ACTIVITY = """package x
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.tooling.preview.Preview
+import x.ui.theme.MyApplicationTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            MyApplicationTheme {
+                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+                    Greeting(
+                        name = "Android",
+                        modifier = Modifier.padding(innerPadding)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Greeting(name: String, modifier: Modifier = Modifier) {
+    Text(
+        text = "Hello $name!",
+        modifier = modifier
+    )
+}
+
+@Preview(showBackground = true)
+@Composable
+fun GreetingPreview() {
+    MyApplicationTheme {
+        Greeting("Android")
+    }
+}
+"""
+
+
+def t_skelpush_empty_activity_no_choice_points():
+    """[新專案骨架首推 S7] 新專案只新增 Android Studio 空白 Activity 範本那支 MainActivity.kt → lumos choice-points 沒有 mutant 或 not_unique 的行。
+    判準來源:計劃預期值表 S7(議題〈什麼條件算修好〉「框架樣板不產生選擇點」)。翻紅釘:C-18 不排除框架必要呼叫 → super.onCreate、enableEdgeToEdge、setContent 三行冒出來。"""
+    if _skp_no_sg():
+        return
+    rel = "app/src/main/java/x/MainActivity.kt"
+    res, root = _choice_real({}, {rel: _SKP_ACTIVITY})
+    try:
+        need = [(x["file"], x["line"], (x.get("mutant") or {}).get("row")) for x in res["lines"] if x["status"] in ("mutant", "not_unique")]
+        check("S7 空白 Activity 範本:mutant 與 not_unique 行數都是 0", need == [] and not res["unverified"], str(need) + str(res["unverified"]))
+        r = _choice_cli(root)
+        check("S7 lumos choice-points 統計「有壞法的行 0」", r.returncode == 0 and "有壞法的行 0" in r.stdout, r.stdout[-600:] + r.stderr[-300:])
+    finally:
+        _ck_cleanup(root)
+
+
+def t_skelpush_catalog_mentions_framework_calls():
+    """[新專案骨架首推 S9] 型錄〈選擇點表〉C-18 那列含「框架必要呼叫」與 `setContent`;〈乾節點規則〉說明段含「不是乾節點列」與分工句(「整個呼叫判乾」、「只停用刪除」)。
+    判準來源:計劃預期值表 S9(型錄是規則的單一來源)。翻紅釘:型錄只改規則檔沒寫說明 → 這支紅。"""
+    text = _choice_real_cat().read_text(encoding="utf-8")
+    row = next((ln for ln in text.splitlines() if ln.startswith("| C-18 |")), "")
+    check("S9 C-18 那列含「框架必要呼叫」與 setContent", "框架必要呼叫" in row and "setContent" in row, row[-300:])
+    i = text.find("\n## 乾節點規則")
+    j = text.find("\n|", i)
+    intro = text[i:j] if i >= 0 and j > i else ""
+    for w in ("不是乾節點列", "整個呼叫判乾", "只停用刪除"):
+        check(f"S9 〈乾節點規則〉說明段含「{w}」", w in intro, intro[-400:])
+
+
+_SKP_GRADLE = {"gradlew": "#!/bin/sh\nexec java -jar gradle/wrapper/gradle-wrapper.jar \"$@\"\n", "build.gradle.kts": "plugins { }\n",
+               "settings.gradle.kts": "include(\":app\")\n", "app/build.gradle.kts": "android { compileSdk = 35 }\n",
+               "app/src/main/java/x/MainActivity.kt": "package x\n\nclass MainActivity\n"}
+
+
+def _skp_new_line(out):
+    return [ln for ln in out.splitlines() if "lumos new system 建置設定" in ln]
+
+
+def t_skelpush_nodehome_build_scripts_one_command():
+    """[新專案骨架首推 S10] 提交沒有任何 Systems 節點的 Android 骨架 → 每支檔有家擋下,恰好一行 `lumos new system 建置設定`、帶齊四支建置腳本的 --code
+    與 --responsibility;MainActivity.kt 在另一個資料夾分組。判準來源:計劃預期值表 S10。翻紅釘:建置腳本不挑出來 → 照資料夾分兩組、沒有建置設定那一行而紅。"""
+    print("t_skelpush_nodehome_build_scripts_one_command")
+    root = _nh_repo()
+    try:
+        for rel, txt in _SKP_GRADLE.items():
+            _nh_file(root, rel, txt)
+        _nh_git(root, "add", "-A")
+        rc, out = _nh_check(root)
+        lines = _skp_new_line(out)
+        check("S10 擋下(rc 1)", rc == 1, out[-600:])
+        check("S10 恰好一行 lumos new system 建置設定、帶齊四支 --code 與 --responsibility", len(lines) == 1
+              and all(f"--code {x}" in lines[0] for x in ("gradlew", "build.gradle.kts", "settings.gradle.kts", "app/build.gradle.kts"))
+              and "--responsibility" in lines[0] and "MainActivity" not in lines[0], out[:1500])
+        check("S10 MainActivity.kt 在另一個資料夾分組", "app/src/main/java/x/:MainActivity.kt" in out, out[:1500])
+        check("S10 資料夾分組那幾行不再列建置腳本(建置腳本只在建置設定那一組)", not [ln for ln in out.splitlines() if "lumos new system <名>" in ln and "gradle" in ln]
+              and "(根目錄)/:" not in out, out[:1500])
+    finally:
+        _ck_cleanup(root)
+
+
+def t_skelpush_nodehome_printed_command_passes():
+    """[新專案骨架首推 S11] 照 S10 印的建置設定指令建節點、另替 MainActivity.kt 建一篇節點後重新暫存 → home check --staged rc 0。
+    判準來源:計劃預期值表 S11(印出的路要走得通)。翻紅釘:指令沒帶 --responsibility 或少帶一支 --code → 照擋而紅。"""
+    import shlex
+    print("t_skelpush_nodehome_printed_command_passes")
+    root = _nh_repo()
+    try:
+        for rel, txt in _SKP_GRADLE.items():
+            _nh_file(root, rel, txt)
+        _nh_git(root, "add", "-A")
+        _rc, out = _nh_check(root)
+        lines = _skp_new_line(out)
+        check("S11 前提:有一行建置設定指令", len(lines) == 1, out[:1200])
+        if len(lines) != 1:
+            return
+        vault = ["--vault", str(root / "docs" / "kg-knowledge")]
+        cmds = [shlex.split(lines[0].strip())[1:],
+                ["new", "system", "主畫面", "--code", "app/src/main/java/x/MainActivity.kt", "--responsibility", "負責主畫面的進入點與畫面組裝,不負責建置設定"]]
+        for c in cmds:
+            r = subprocess.run([sys.executable, GRAPHCTL, *vault, *c], cwd=root, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            check(f"S11 指令跑得起來:lumos {' '.join(c[:3])}", r.returncode == 0, (r.stdout + r.stderr)[-500:])
+        _nh_git(root, "add", "-A")
+        rc, out = _nh_check(root)
+        check("S11 照印出的指令建好節點後 home check --staged rc 0", rc == 0, out[-1200:])
+    finally:
+        _ck_cleanup(root)
+
+
+def t_skelpush_nodehome_build_script_candidate_home():
+    """[新專案骨架首推 S12] 快照裡根目錄 build.gradle.kts 的家是 Systems/建置、新增 feature/build.gradle.kts → 候選家列 建置、給 append 指令,也照印建置設定那條;
+    另有 Systems/建置2 也管一支建置腳本 → 兩篇都列、append 只用第一個候選;建置 的 about_code 只列已刪掉的 old/build.gradle.kts → 不列它。
+    候選那篇沒有負責範圍、加進後超過 max_files → 多印一行 lumos set。判準來源:計劃預期值表 S12 三列(第四項是範圍 3 那一句的分支)。
+    翻紅釘:候選不看建置腳本的家 → 第一條紅;不比對檔案樹 → 刪檔那條紅;set 那行不看負責範圍 → 對照那條紅。"""
+    print("t_skelpush_nodehome_build_script_candidate_home")
+    roots = []
+    try:
+        root = _nh_repo()
+        roots.append(root)
+        _nh_file(root, "build.gradle.kts", "plugins { }\n")
+        _nh_node(root, "建置", about=["build.gradle.kts"])
+        _nh_commit(root, "init")
+        _nh_file(root, "feature/build.gradle.kts", "android { }\n")
+        _nh_git(root, "add", "-A")
+        rc, out = _nh_check(root)
+        check("S12 候選家列 建置、給 append 指令、也照印建置設定那條", rc == 1 and "候選家:建置" in out
+              and "lumos append Systems/建置 about_code feature/build.gradle.kts" in out and "lumos new system 建置設定" in out, out[:1500])
+        check("S12 ★對照★ 候選那篇已有合格負責範圍 → 不印 lumos set", "lumos set Systems/建置 responsibility" not in out, out[:1500])
+        _nh_git(root, "rm", "-q", "--cached", "feature/build.gradle.kts")   # 上一段只暫存沒提交:拿掉,這一段重新新增
+        (root / "feature" / "build.gradle.kts").unlink()
+        _nh_file(root, "settings.gradle.kts", "include(\":app\")\n")
+        _nh_node(root, "建置2", about=["settings.gradle.kts"])
+        _nh_git(root, "add", "-A")
+        _nh_commit(root, "二")
+        _nh_file(root, "feature/build.gradle.kts", "android { }\n")
+        _nh_git(root, "add", "-A")
+        rc, out = _nh_check(root)
+        check("S12 兩篇都管建置腳本 → 候選家列 建置、建置2,append 只用第一個候選", "候選家:建置、建置2" in out
+              and "lumos append Systems/建置 about_code feature/build.gradle.kts" in out and "lumos append Systems/建置2" not in out, out[:1500])
+        r2 = _nh_repo()
+        roots.append(r2)
+        _nh_file(r2, "old/build.gradle.kts", "plugins { }\n")
+        _nh_node(r2, "建置", about=["old/build.gradle.kts"])
+        _nh_commit(r2, "init")
+        _nh_git(r2, "rm", "-q", "old/build.gradle.kts")
+        _nh_commit(r2, "刪")
+        _nh_file(r2, "feature/build.gradle.kts", "android { }\n")
+        _nh_git(r2, "add", "-A")
+        rc, out = _nh_check(r2)
+        check("S12 建置 只管已刪掉的 old/build.gradle.kts → 候選家不含 建置、照印建置設定那條", rc == 1 and "候選家" not in out
+              and "lumos new system 建置設定" in out, out[:1500])
+        r3 = _nh_repo()
+        roots.append(r3)
+        for rel in ("build.gradle.kts", "settings.gradle.kts", "app/build.gradle.kts"):
+            _nh_file(r3, rel, "x\n")
+        _nh_node(r3, "建置", about=["build.gradle.kts", "settings.gradle.kts", "app/build.gradle.kts"], resp=None)
+        _nh_commit(r3, "init")
+        _nh_file(r3, "feature/build.gradle.kts", "android { }\n")
+        _nh_git(r3, "add", "-A")
+        rc, out = _nh_check(r3)
+        check("S12 候選那篇沒有負責範圍、加進後管 4 支超過上限 3 → 多印 lumos set Systems/建置 responsibility", rc == 1
+              and "lumos set Systems/建置 responsibility" in out, out[:1500])
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_skelpush_no_plan_counts_unwaived_unit():
+    """[新專案骨架首推 S1/S2 單元] 無規格那一支(_choice_push_no_plan)只算狀態是 mutant 或 not_unique、而且 (檔, 行指紋) 沒放行的行;
+    沒有壞法、乾節點的行不算。判準來源:計劃〈做法〉範圍 1「掃描結果裡狀態為 mutant 或 not_unique、而且 (檔, 行指紋) 不在放行集合裡的行數當 N」。
+    翻紅釘:not_unique 不算 → 第一條擋 0 行而紅;none/arid 也算 → 第二條擋下而紅;放行只看檔不看指紋 → 第三條不擋而紅。"""
+    import io as _io, contextlib as _cl
+    m = _load_lumos_inproc()
+    lines = [{"file": "a.kt", "fp": "f1", "status": "mutant"}, {"file": "a.kt", "fp": "f2", "status": "not_unique"},
+             {"file": "a.kt", "fp": "f3", "status": "none"}, {"file": "a.kt", "fp": "f4", "status": "arid"}]
+    evs = []
+    saved = (m._choice_push_waivers, m._choice_push_event)
+    def run(waived):
+        m._choice_push_waivers = lambda rr, sha: (set(waived), None)
+        buf = _io.StringIO()
+        with _cl.redirect_stdout(buf):
+            bad = m._choice_push_no_plan(Path("/nonexistent-skp"), "0" * 40, lines, 2)
+        return bad, buf.getvalue()
+    try:
+        m._choice_push_event = lambda rr, sha, kind, reasons, msg, site="push": evs.append((kind, reasons))
+        bad, out = run({("a.kt", "f1")})
+        check("無規格單元:mutant 那行放行、not_unique 那行沒放行 → 擋無規格 1 行", len(bad) == 1 and "無規格 1 行" in bad[0]
+              and evs == [("blocked", [("無規格", 1)])], f"{bad} {evs}")
+        evs.clear()
+        bad, out = run({("a.kt", "f1"), ("a.kt", "f2")})
+        check("無規格單元:兩行都放行(沒有壞法、乾節點的行不算)→ 放行、印 2 行都已逐行放行、不記事件", bad == [] and "選擇點 2 行都已逐行放行" in out
+              and evs == [], f"{bad} {evs} {out}")
+        bad, out = run({("a.kt", "f9"), ("b.kt", "f2")})
+        check("無規格單元:放行集合同檔不同指紋、同指紋不同檔 → 都不算放行、擋無規格 2 行", len(bad) == 1 and "無規格 2 行" in bad[0], f"{bad}")
+    finally:
+        m._choice_push_waivers, m._choice_push_event = saved
+
+
+def t_skelpush_nodehome_build_candidate_edges():
+    """[新專案骨架首推 S12 邊界] 候選家只認建置腳本的家:同快照裡別的資料夾的一般程式檔的家不列;「加進後超過 max_files 而那篇沒有合格負責範圍」才多印 set:
+    剛好等於上限不印、有合格負責範圍也超過上限不印;建置腳本判定看檔名整段(`mygradlew` 不算)。判準來源:計劃〈做法〉範圍 3 兩句與 `_nodehome_evaluate` 的 over-limit-resp
+    (超過上限才要負責範圍)。翻紅釘:候選不看是不是建置腳本 → 第一條紅;set 那行用 >= → 第二條紅;不看負責範圍 → 第三條紅;正則不錨開頭 → 第四條紅。"""
+    print("t_skelpush_nodehome_build_candidate_edges")
+    roots = []
+    try:
+        root = _nh_repo()
+        roots.append(root)
+        _nh_file(root, "lib/Foo.kt", "class Foo\n")
+        _nh_node(root, "程式", about=["lib/Foo.kt"])
+        _nh_commit(root, "init")
+        _nh_file(root, "feature/build.gradle.kts", "android { }\n")
+        _nh_git(root, "add", "-A")
+        rc, out = _nh_check(root)
+        check("邊界:快照裡只有一般程式檔的家(別的資料夾)→ 不列候選家、照印建置設定那條", rc == 1 and "候選家" not in out
+              and "lumos new system 建置設定" in out, out[:1500])
+        r2 = _nh_repo()
+        roots.append(r2)
+        for rel in ("build.gradle.kts", "settings.gradle.kts"):
+            _nh_file(r2, rel, "x\n")
+        _nh_node(r2, "建置", about=["build.gradle.kts", "settings.gradle.kts"], resp=None)
+        _nh_commit(r2, "init")
+        _nh_file(r2, "feature/build.gradle.kts", "android { }\n")
+        _nh_git(r2, "add", "-A")
+        rc, out = _nh_check(r2)
+        check("邊界:候選那篇沒有負責範圍、加進後管 3 支剛好等於上限 3 → 列候選、不印 lumos set", "候選家:建置" in out
+              and "lumos set Systems/建置 responsibility" not in out, out[:1500])
+        r3 = _nh_repo()
+        roots.append(r3)
+        for rel in ("build.gradle.kts", "settings.gradle.kts", "app/build.gradle.kts"):
+            _nh_file(r3, rel, "x\n")
+        _nh_node(r3, "建置", about=["build.gradle.kts", "settings.gradle.kts", "app/build.gradle.kts"])
+        _nh_commit(r3, "init")
+        _nh_file(r3, "feature/build.gradle.kts", "android { }\n")
+        _nh_git(r3, "add", "-A")
+        rc, out = _nh_check(r3)
+        check("邊界:候選那篇已有合格負責範圍、加進後管 4 支超過上限 → 列候選、不印 lumos set", "候選家:建置" in out
+              and "lumos set Systems/建置 responsibility" not in out, out[:1500])
+    finally:
+        _ck_cleanup(*roots)
+    rx = _load_lumos_inproc()._NODEHOME_BUILD_SCRIPT_RE
+    got = {p: bool(rx.search(p)) for p in ("gradlew", "a/gradlew", "app/build.gradle.kts", "build.gradle.kts", "tools/mygradlew", "mygradlew",
+                                           "gradlew.bat", "build.gradle", "a/build.gradle.kts/x.kt")}
+    check("邊界:建置腳本判定看檔名整段(gradlew、*.gradle.kts 算;mygradlew、gradlew.bat、build.gradle、資料夾名不算)",
+          got == {"gradlew": True, "a/gradlew": True, "app/build.gradle.kts": True, "build.gradle.kts": True, "tools/mygradlew": False,
+                  "mygradlew": False, "gradlew.bat": False, "build.gradle": False, "a/build.gradle.kts/x.kt": False}, str(got))
+
+
+def t_skelpush_nodehome_paths_with_spaces_quoted():
+    """[新專案骨架首推 S11 邊界] 建置腳本與一般程式檔的路徑含空白 → 擋下訊息印的 new/append 指令裡每支檔是一個 shell 參數,照抄執行建得成家、home check 放行;
+    一般 ASCII 路徑照原樣印。判準來源:計劃預期值表 S11(印出的路要走得通)與代碼審 r1 正確性席 C1。翻紅釘:檔路徑不加引號 → shlex 切成兩段、建置設定那條 rc2 而紅。"""
+    import shlex
+    print("t_skelpush_nodehome_paths_with_spaces_quoted")
+    root = _nh_repo()
+    try:
+        files = {"gradlew": "#!/bin/sh\n", "my app/build.gradle.kts": "android { }\n", "my app/src/Main Screen.kt": "class A\n"}
+        for rel, txt in files.items():
+            _nh_file(root, rel, txt)
+        _nh_git(root, "add", "-A")
+        rc, out = _nh_check(root)
+        lines = _skp_new_line(out)
+        check("空白路徑:有一行建置設定指令", rc == 1 and len(lines) == 1, out[:1500])
+        if len(lines) != 1:
+            return
+        argv = shlex.split(lines[0].strip())
+        check("空白路徑:建置設定指令切開後 my app/build.gradle.kts 是一個參數、gradlew 照原樣", "my app/build.gradle.kts" in argv and "gradlew" in argv
+              and "--code gradlew" in lines[0], str(argv))
+        grp = [ln for ln in out.splitlines() if "lumos new system <名>" in ln]
+        check("空白路徑:資料夾分組的 new 指令切開後 my app/src/Main Screen.kt 是一個參數", len(grp) == 1
+              and "my app/src/Main Screen.kt" in shlex.split(grp[0].strip().replace("<名>", "名").replace("<負責什麼、不負責什麼>", "x")), out[:1500])
+        app = [ln for ln in out.splitlines() if "lumos append <節點> about_code" in ln]
+        check("空白路徑:資料夾分組的 append 指令切開後檔名是一個參數", len(app) == 1
+              and shlex.split(app[0].strip().replace("<節點>", "N"))[-1] == "my app/src/Main Screen.kt", out[:1500])
+        vault = ["--vault", str(root / "docs" / "kg-knowledge")]
+        cmds = [argv[1:], ["new", "system", "主畫面", "--code", "my app/src/Main Screen.kt", "--responsibility", "負責主畫面的進入點與畫面組裝,不負責建置設定"]]
+        for c in cmds:
+            r = subprocess.run([sys.executable, GRAPHCTL, *vault, *c], cwd=root, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            check(f"空白路徑:照抄的指令跑得起來:lumos {' '.join(c[:3])}", r.returncode == 0, (r.stdout + r.stderr)[-500:])
+        _nh_git(root, "add", "-A")
+        rc, out = _nh_check(root)
+        check("空白路徑:照印出的指令建好節點後 home check --staged rc 0", rc == 0, out[-1200:])
+    finally:
+        _ck_cleanup(root)
+
+
+def t_skelpush_manual_waive_not_no_plan():
+    """[新專案骨架首推 S14] 手冊 06-代碼審與推送.md 選擇點存活那列含「放行過的行不算無規格」。判準來源:計劃預期值表 S14。翻紅釘:手冊沒補那句 → 紅。"""
+    p = Path(GRAPHCTL).resolve().parents[1] / "skills" / "lumos-project-notes" / "commands" / "06-代碼審與推送.md"
+    row = next((ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.startswith("| 「選擇點存活:換了一樣")), "")
+    check("S14 選擇點存活那列含「放行過的行不算無規格」", "放行過的行不算無規格" in row, row[:400])
+
+
 if __name__ == "__main__":
     sys.exit(main())
