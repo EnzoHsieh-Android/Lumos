@@ -80,7 +80,7 @@ REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-3
    - **測試屬性的基本清單**照 `_CS_TEST_ATTR_NAMES` 與 `_cs_test_attr_pattern()`(定義見 [[Projects/CSharp測試屬性共用清單_計劃]] 範圍 1:官方屬性名整個相等,加上名字以 `Fact`、`Theory` 結尾的;可帶 `Attribute` 尾與命名空間前綴),第 3 步判有無測試屬性的 Python 正則呼叫 `_cs_test_attr_pattern()` 組出;第 1 步的 `git grep -E` 只當預篩,可以比清單寬、不得比清單窄。**差異:** 比對這邊另加第 1 步從被比那一版找到的自訂屬性;綁定測試的存在性檢查不認自訂屬性。
    - **自訂測試屬性從被比的那一版找**:在起點與終點各自那一版的 `.cs` 裡找「類別繼承上述屬性」的宣告,各用各的清單。不拿現在分支頭的清單去比舊版。
    - **讀檔順序**(先後固定):
-     1. **找自訂屬性宣告檔:** 在起訖兩版各跑一次 `git grep -z -l -E '<樣式>' <版本> -- '*.cs'`,樣式裡的字元類一律寫成 POSIX 字元類(不用 `\b`、`\s`,git grep 的 `-E` 不認它們、比不中也不報錯),比「繼承自測試屬性」的那一段(冒號接基底型別)。這個樣式是找「繼承測試屬性的自訂屬性宣告檔」用的基底名清單,名字那一段在執行時從 `_CS_TEST_ATTR_NAMES` 組出、不在程式裡寫死(S5 在這份落地時一併驗它,見 [[Projects/CSharp測試屬性共用清單_計劃]] S5);組出後的全文:`:[[:space:]]*([[:alnum:]_]+\.)*[[:alnum:]_]*(Fact|Theory|Test|TestCase|TestCaseSource|TestMethod|DataTestMethod)(Attribute)?([^[:alnum:]_]|$)`;`-z` 讓非 ASCII 檔名照原字輸出、不被跳脫成引號八進位。回傳碼 0、1 算掃完,≥2 當比對出錯。樣式只比冒號那一段,所以**跨行宣告**(`class X⏎ : FactAttribute`)的檔也會命中;命中檔再用 Python 正則跨行確認是類別宣告、取出屬性名。**多層繼承:** 用找到的新屬性名再找一輪,最多三層;第四層以上不追(已知限制,見下面的 REVISIT)。
+     1. **找自訂屬性宣告檔:** 在起訖兩版各跑一次 `git grep -z -l -E '<樣式>' <版本> -- '*.cs'`,樣式裡的字元類一律寫成 POSIX 字元類(不用 `\b`、`\s`,git grep 的 `-E` 不認它們、比不中也不報錯),比「繼承自測試屬性」的那一段(冒號接基底型別)。這個樣式是找「繼承測試屬性的自訂屬性宣告檔」用的基底名清單,名字那一段在執行時從 `_CS_TEST_ATTR_NAMES` 組出、不在程式裡寫死(S5 在這份落地時一併驗它,見 [[Projects/CSharp測試屬性共用清單_計劃]] S5);組出後的全文:`:[[:space:]]*([[:alnum:]_]+\.)*[[:alnum:]_]*(Fact|Theory|Test|TestCase|TestCaseSource|TestMethod|DataTestMethod)(Attribute)?([^[:alnum:]_]|$)`(這個全文是基底名的超集:前面的 `[[:alnum:]_]*` 吃掉 `Fact`、`Theory` 結尾的名字,所以 `SkippableFact` 不必列名;共用清單那份 S5 對它的斷言是「常數裡每個名字都被這個樣式比中」,不窄於常數,不逐字比全文);`-z` 讓非 ASCII 檔名照原字輸出、不被跳脫成引號八進位。回傳碼 0、1 算掃完,≥2 當比對出錯。樣式只比冒號那一段,所以**跨行宣告**(`class X⏎ : FactAttribute`)的檔也會命中;命中檔再用 Python 正則跨行確認是類別宣告、取出屬性名。**多層繼承:** 用找到的新屬性名再找一輪,最多三層;第四層以上不追(已知限制,見下面的 REVISIT)。
      2. **取兩版位元組(分類讀取逐檔串流):** 改動清單裡的 `.cs`(`_tg_changes` 已給原字檔名)用 `git cat-file --batch` 逐檔取兩版位元組,一次只拿一支檔的位元組,判完有沒有測試屬性(第 3 步),沒有的立刻丟掉;只有判成測試檔的內容才計入 `_TG_MAX_TOTAL` 的 `consumed`(併進 `_tg_analyze` 同一個)。分類用的讀取另有自己的位元組上限(與 `_TG_MAX_TOTAL` 同值),超過那個上限才把剩下的 `.cs` 列 `cs-too-large`(子類 `file`);單檔照舊受 `_TG_MAX_BYTES` 限。這樣記憶體尖峰是單檔(≤ `_TG_MAX_BYTES`),正式碼不排擠測試檔的額度(S49)。既有的批次讀取 `_nodehome_cat_blobs` 把整批輸出一次收進記憶體,做不到逐檔,要另寫逐物件先讀表頭再讀內容的串流讀法。有 BOM 以外的 UTF-16/32 特徵或含 NUL → `cs-unreadable`(子類 `encoding`)。第 1 步讀宣告檔同樣受 `_TG_MAX_BYTES` 與 `_TG_MAX_TOTAL` 限,超過的宣告檔略過,在 `--json` 的 `stats` 記數。
      3. **判有無測試屬性:** 用嚴格解碼解開後,以 Python 正則判有無測試屬性(基本清單加第 1 步找到的自訂屬性);沒有的不送去剖。
    - **自檢:** 樣本裡含 `[Fact]` 的 `.cs` 必須被第 3 步判成測試檔;自訂屬性宣告樣本(單行、跨行、兩層繼承)必須被第 1 步找到(S42)。
@@ -549,7 +549,7 @@ REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-06-3
   2. 誠實層文字改回「只講沒比過」(`_unseen_guard_lines`、`_cl_say_unseen`、`_cl_say_lint_ok`、推送放行小結那一格);
   3. `_TG_LIMITS` 與標準文件〈推送前的防竄改檢查〉的 C# 小節改回;
   4. `_tg_rb_entry` 另開的那個常數改回共用 `_TG_SRC_EXTS`,`t_honest_tg_rb_entry_reads_src_exts`、`t_honest_test_guard_names_unseen_cs` 改回(改測試檔先 `lumos anchor approve`);
-  5. 條款綁的測試(`t_tq_guard_cs_*`)一起拿掉,或本計劃改 `superseded`,不留指向已刪測試的綁定;
+  5. 條款綁的測試(`t_tq_guard_cs_*`)一起拿掉,或本計劃改 `superseded`,不留指向已刪測試的綁定;[[Projects/CSharp測試屬性共用清單_計劃]] 的 S5 測試(`t_bound_tests_cs_attr_names_single_source`)裡比對那半的斷言(比對那半的正則與 `git grep -E` 基底名樣式)一起拿掉,S5 回到只斷言存在性檢查這一邊(共用清單那份不跟著退);
   6. `Systems/test-guard` 與 `Systems/csharp規則包` 這份加的 WHY 與 KEY 行改回或標作廢,`Systems/csharp規則包` 的責任文字與 `about_code` 改回只管選擇點規則包;
   7. 決策紀錄用 `lumos decision-add` 記一筆翻回(連同那筆部分偏離);
   8. 放行檔照下面〈放行檔清理〉;
