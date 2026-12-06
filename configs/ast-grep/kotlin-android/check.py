@@ -1408,9 +1408,21 @@ TEMPLATE_HEADING_RE = re.compile(r"^## (T\d+)(?:[ \t]|$)")   # 範本檔一組�
 # 照 Google 差異式變異測試(論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 ):每列一條 ast-grep 規則
 # (`configs/ast-grep/kotlin-choice/`,規則 id 就是列號),選擇點表每列是論文表 1 那種一對一機械壞法,乾節點規則照論文 3.1、附錄 A。
 # scripts/lumos 經 _kt_pack_check 借 choice_tables 讀表(讀表只有這一套,同 dt_table)。
+# 兩個語言共用這一套讀表與核對([[Projects/CSharp選擇點回指_計劃]] 範圍 4「型錄自檢」):Kotlin 是預設值(下面的 CHOICE、列號前綴 C-/A-、樣本副檔名 .kt、
+# CHOICE_FIRST_CAND);別的語言由呼叫端把型錄路徑、規則包目錄、列號前綴、樣本副檔名、「排第一」對照表當參數傳進來(choice_tables、choice_pack_problems),
+# 那些值放在 scripts/lumos 的語言表,不放這支檔。模組載入時只定義常數與函式,不讀任何型錄(別的語言的型錄壞了不影響載入,情境決策表也經這支讀)。
 CHOICE = Path(__file__).resolve().parent.parent / "kotlin-choice"   # 照這支檔的真實位置找(規則包複本只換 HERE,選擇點規則照讀真的那份)
 CHOICE_TITLE, ARID_TITLE = "選擇點表", "乾節點規則"
-_CHOICE_ROW_RE, _ARID_ROW_RE = r"^\|\s*C-\d+\s*\|", r"^\|\s*A-\d+\s*\|"
+CHOICE_PREFIX, ARID_PREFIX, CHOICE_SAMPLE_EXT = "C-", "A-", ".kt"   # Kotlin 的列號前綴與樣本副檔名(各函式的預設值)
+
+
+def _choice_row_re(prefix):
+    """列號前綴 → 那張表資料列的正規式(行首 `| <前綴><數字> |`);`C-` 不會對到 `CS-1`(前綴後面要直接接數字)。"""
+    return r"^\|\s*" + re.escape(prefix) + r"\d+\s*\|"
+
+
+_CHOICE_ROW_RE, _ARID_ROW_RE = _choice_row_re(CHOICE_PREFIX), _choice_row_re(ARID_PREFIX)
+_CHOICE_ANY_ID_ROW_RE = re.compile(r"^\|\s*([A-Za-z]+-[0-9]+)\s*\|")   # 長得像資料列(任何前綴);前綴不是預設值的表拿它抓「列號前綴用錯」的列
 _CHOICE_HEADER = ("列號", "類別", "ast-grep 規則", "錨點", "候選壞法", "型別前提", "需補的 import", "對應決策表", "為什麼行為不同", "出處")
 _ARID_HEADER = ("列號", "ast-grep 規則", "乾的範圍", "論文對應節", "為什麼沒用", "加入日期與依據")
 # 論文表 1 的五個運算子 + API 兄弟寫法 + 第二批的 null-safety 運算子(NUL);順序也是 lumos 洗牌前的基準順序(NUL 加在尾端,不動第一版的相對順序)
@@ -1435,6 +1447,10 @@ CHOICE_KILL_HINTS = {
 }
 # 「整個呼叫」是第三批([[Projects/選擇點表第三批業務情境寫法_計劃]]〈用詞〉):樣式命中整個呼叫、$A 是接收者;加在尾端,不動既有順序
 CHOICE_ANCHORS = ("運算子", "運算元起始", "陳述起始", "方法名", "安全呼叫符", "引數", "整個呼叫")
+# 「條件存取符」([[Projects/CSharp選擇點回指_計劃]] 範圍 5):規則命中整個條件存取運算式(從接收者開頭起算)、`$A` 是接收者,錨點是 `$A` 結尾往後跳過空白
+# (含換行)的第一個 `?.`,壞法把這兩個字元原地換成 `!.`。錨點詞表兩個語言共用(_choice_row 認 CHOICE_ANCHORS 加這一組);
+# 另放一個常數、不直接接在 CHOICE_ANCHORS 尾端,是因為既有測試釘住 CHOICE_ANCHORS 恰好是上面七個值
+CHOICE_ANCHORS_MORE = ("條件存取符",)
 _CHOICE_RETIRED_RE = re.compile(r"^已撤列號[:\uff1a](.*)$")   # 〈選擇點表〉說明段一行(半形或全形冒號):撤掉的列號不准再出現在表或規則 id(列號不重用)
 CHOICE_PRECONDITIONS = ("(無)", "運算元有 null 字面值", "運算元是字串")   # 論文 3.2.1 事前擋編不過的壞法;語法樹沒有型別,只能用語法情境近似
 CHOICE_SPECIALS = {"(刪掉)": "delete", "(拿掉呼叫)": "drop_call"}
@@ -1476,8 +1492,9 @@ def _choice_row(rid, get):
     cat, anchor, pre = get("類別"), get("錨點"), get("型別前提")
     if cat not in CHOICE_CATEGORIES:
         probs.append(f"類別要是 {'、'.join(CHOICE_CATEGORIES)} 之一,這裡是「{cat}」")
-    if anchor not in CHOICE_ANCHORS:
-        probs.append(f"錨點要是 {'、'.join(CHOICE_ANCHORS)} 之一,這裡是「{anchor}」")
+    anchors = CHOICE_ANCHORS + CHOICE_ANCHORS_MORE
+    if anchor not in anchors:
+        probs.append(f"錨點要是 {'、'.join(anchors)} 之一,這裡是「{anchor}」")
     if pre not in CHOICE_PRECONDITIONS:
         probs.append(f"型別前提要是 {'、'.join(CHOICE_PRECONDITIONS)} 之一,這裡是「{pre}」")
     cands, special, why = _choice_candidates(get("候選壞法"))
@@ -1530,25 +1547,34 @@ def _choice_rules_match(rows, rules_dir, sub, tag):
     return out
 
 
-def choice_tables(text, rules_dir=None):
+def choice_tables(text, rules_dir=None, *, choice_prefix=CHOICE_PREFIX, arid_prefix=ARID_PREFIX, first_cand=None, first_required=False,
+                  import_free=False):
     """型錄全文 → ({"choice": [選擇點列], "arid": [乾節點列]}, 問題 [(列號或 <選擇點表>/<乾節點規則>, 原因)])。
     兩節都依節名讀(section_table);列號不是半形數字不帶前導零(C-<n>、A-<n>)、列號重複、欄位壞、類別/錨點/型別前提不在固定詞表、候選空白都報;給了 rules_dir
-    (預設 CHOICE)再核列號跟規則檔對得上。scripts/lumos 讀到任何問題就整張表不用(表壞要擋並指出哪一列,S23)。"""
+    (預設 CHOICE)再核列號跟規則檔對得上。scripts/lumos 讀到任何問題就整張表不用(表壞要擋並指出哪一列,S23)。
+    別的語言([[Projects/CSharp選擇點回指_計劃]] 範圍 4;不傳就是 Kotlin,結果跟加參數前相同):choice_prefix、arid_prefix 是兩張表的列號前綴(C# 是 `CS-`、`CA-`);
+    first_cand 是「排第一」對照表 {列號: 樣板}(不傳用 CHOICE_FIRST_CAND);first_required 為真時每個比較列(類別 ROR、候選不只一個)都要在對照表裡有項目;
+    import_free 為真時「需補的 import」欄不是「(無)」的列報問題。前綴不是預設值時,節裡長得像資料列、前綴卻不是這張表的列(例如 C# 表裡寫 `C-7`)也報
+    (預設前綴的表照舊不看這種行)。類別、錨點、型別前提的詞表與等級、提示兩張表兩個語言共用。"""
     rules_dir = CHOICE if rules_dir is None else rules_dir
     out = {"choice": [], "arid": [], "categories": list(CHOICE_CATEGORIES), "tiers": dict(CHOICE_TIERS), "hints": dict(CHOICE_KILL_HINTS)}
     probs = _choice_tier_problems() + _choice_hint_problems()
-    for key, title, id_re, need, mk, sub in (("choice", CHOICE_TITLE, _CHOICE_ROW_RE, _CHOICE_HEADER, _choice_row, "rules-choice"),
-                                             ("arid", ARID_TITLE, _ARID_ROW_RE, _ARID_HEADER, _arid_row, "rules-arid")):
+    foreign = (choice_prefix, arid_prefix) != (CHOICE_PREFIX, ARID_PREFIX)
+    for key, title, prefix, need, mk, sub in (("choice", CHOICE_TITLE, choice_prefix, _CHOICE_HEADER, _choice_row, "rules-choice"),
+                                             ("arid", ARID_TITLE, arid_prefix, _ARID_HEADER, _arid_row, "rules-arid")):
         tag = f"<{title}>"
+        id_re = _choice_row_re(prefix)
         hdr, cells, p = section_table(text, title, id_re, need, title, tag)
         probs += p
         if hdr is None:
             continue
+        if foreign:
+            probs += _choice_foreign_rows(text, title, id_re, prefix)
         seen = set()
         for rid, c in cells:
             # 列號只認半形數字、不帶前導零,同撤號那一行(列號比對靠字串相等,C-040、全形數字跟 C-40 比不上,規則 id 跟著寫就繞過撤號;代碼審 r4 g1)
-            if not re.fullmatch(r"[CA]-[1-9][0-9]*", rid):
-                probs.append((rid, f"列號要寫成 {rid[:2]}<n>(半形數字、不帶前導零),這裡是「{rid}」"))
+            if not re.fullmatch(re.escape(prefix) + r"[1-9][0-9]*", rid):
+                probs.append((rid, f"列號要寫成 {prefix}<n>(半形數字、不帶前導零),這裡是「{rid}」"))
                 continue
             if rid in seen:
                 probs.append((rid, "列號重複"))
@@ -1556,33 +1582,51 @@ def choice_tables(text, rules_dir=None):
             seen.add(rid)
             row, rp = mk(rid, lambda name, c=c, hdr=hdr: c[hdr[name]])
             probs += [(rid, x) for x in rp]
+            if row and import_free and row.get("import") is not None:
+                probs.append((rid, f"需補的 import 這張表一律寫「(無)」(這個語言沒有補 import 的做法),這裡是「{row['import']}」"))
             if row:
                 out[key].append(row)
         if not cells:
             probs.append((tag, f"〈{title}〉一列都沒有"))
         if rules_dir is not False:
             probs += _choice_rules_match(out[key], rules_dir, sub, tag)
-    probs += _choice_retired_problems(text, out["choice"], rules_dir)
-    first, fp = _choice_first_cand(out["choice"])
+    probs += _choice_retired_problems(text, out["choice"], rules_dir, choice_prefix)
+    first, fp = _choice_first_cand(out["choice"], first_cand, first_required)
     out["first"] = first
     probs += fp
     return out, probs
 
 
-def _choice_first_cand(rows):
+def _choice_foreign_rows(text, title, id_re, prefix):
+    """前綴不是預設值的表:節裡長得像資料列(`| <字母>-<數字> |`)、前綴卻不是這張表的列 → 問題清單(列號前綴用錯;不報的話那一列會被靜默略過)。"""
+    sec = _section(text, title) or ""
+    return [(m.group(1), f"〈{title}〉的列號前綴要是 {prefix},這裡是「{m.group(1)}」")
+            for m in (_CHOICE_ANY_ID_ROW_RE.match(ln) for ln in sec.splitlines() if not re.match(id_re, ln)) if m]
+
+
+def _choice_first_cand(rows, first_cand=None, required=False):
     """CHOICE_FIRST_CAND 對讀好的列 → (起作用的 {列號: 樣板}, 問題 [(<選擇點表>, 原因)])(Projects/選擇點變異回報修補_計劃〈做法〉4)。
     只看表裡有、類別是 ROR 的列號:值不在那一列候選裡報問題(整張表判壞,同 CHOICE_TIERS);表裡沒有或不是 ROR 的鍵不起作用、不回報
-    (撤列與只帶別類的合成型錄不連帶判壞)。要看解析後的列,所以放在讀完列之後。"""
+    (撤列與只帶別類的合成型錄不連帶判壞)。要看解析後的列,所以放在讀完列之後。
+    first_cand 有傳時改用它(別的語言的對照表,鍵是那個語言的列號;不是 {字串: 字串} 報問題、當成空的);required 為真時每個比較列
+    (類別 ROR、候選不只一個:`==`、`!=` 只有一個候選不算)都要有項目,沒有就報([[Projects/CSharp選擇點回指_計劃]] 範圍 4)。"""
     tag, out, probs = f"<{CHOICE_TITLE}>", {}, []
     by = {r["id"]: r for r in rows}
-    for rid, tpl in CHOICE_FIRST_CAND.items():
+    src, name = (CHOICE_FIRST_CAND, "CHOICE_FIRST_CAND") if first_cand is None else (first_cand, "「排第一」對照表")
+    if first_cand is not None and (not isinstance(src, dict) or any(type(k) is not str or type(v) is not str for k, v in src.items())):
+        probs.append((tag, f"{name}要是 {{列號: 樣板}}(兩邊都是字串),這裡是 {src!r}"))
+        src = {}
+    for rid, tpl in src.items():
         row = by.get(rid)
         if row is None or row["category"] != "ROR":
             continue
         if tpl not in row["candidates"]:
-            probs.append((tag, f"CHOICE_FIRST_CAND 的 {rid} 是 {tpl!r},不在那一列的候選裡({'、'.join(row['candidates'])})"))
+            probs.append((tag, f"{name} 的 {rid} 是 {tpl!r},不在那一列的候選裡({'、'.join(row['candidates'])})"))
             continue
         out[rid] = tpl
+    if required:
+        probs += [(tag, f"比較列 {r['id']} 在{name}裡沒有項目(邊界互換要排第一;對照表以列號為鍵,別的語言的對照表不生效)")
+                  for r in rows if r["category"] == "ROR" and len(r["candidates"]) > 1 and r["id"] not in src]
     return out, probs
 
 
@@ -1618,10 +1662,11 @@ def _choice_hint_problems():
     return out
 
 
-def _choice_retired(text):
+def _choice_retired(text, prefix=CHOICE_PREFIX):
     """〈選擇點表〉說明段的「已撤列號:」那一行 → (撤掉的列號集合, 問題或 None)。這一節沒有提到「已撤列號」視同空;寫「(無)」是空;
     其餘只准列號(C-<n>,半形數字、不帶前導零)與「、」「,」空白分隔。這一節裡提到「已撤列號」的行只准恰好一行、而且頂格寫成 `已撤列號:…`(冒號半形全形都認),
-    多一行、前面帶清單符號或粗體都報看不懂——認不出來時不當成沒有,免得撤列守衛靜默失效(代碼審 code-選擇點第二批 r1 b2 g1)。"""
+    多一行、前面帶清單符號或粗體都報看不懂——認不出來時不當成沒有,免得撤列守衛靜默失效(代碼審 code-選擇點第二批 r1 b2 g1)。
+    prefix 是這張表的列號前綴(預設 Kotlin 的 C-;別的語言傳自己的,例如 CS-)。"""
     i = text.find(f"\n## {CHOICE_TITLE}")
     if i < 0:
         return set(), None
@@ -1631,22 +1676,23 @@ def _choice_retired(text):
         return set(), None
     m = _CHOICE_RETIRED_RE.match(lines[0].strip()) if len(lines) == 1 and lines[0] == lines[0].lstrip() else None
     if not m:
-        return set(), ("〈選擇點表〉提到「已撤列號」的行要恰好一行、頂格寫成「已撤列號:(無)」或「已撤列號:C-<n>、C-<n>」,"
+        return set(), (f"〈選擇點表〉提到「已撤列號」的行要恰好一行、頂格寫成「已撤列號:(無)」或「已撤列號:{prefix}<n>、{prefix}<n>」,"
                        f"這裡是:{' / '.join(ln.strip()[:60] for ln in lines[:3])}")
     val = m.group(1).strip()
     if val == "(無)":
         return set(), None
     # 列號只認半形數字、不帶前導零(\d 也收全形數字,C-040 跟表裡的 C-40 字串比不上,撤號守衛會靜默漏擋;代碼審 r3 b1)
-    ids = re.findall(r"C-[1-9][0-9]*", val)
-    if not ids or re.sub(r"C-[1-9][0-9]*|[、,,\s]", "", val):
-        return set(), f"已撤列號那一行要寫「(無)」或列號(C-<n>,用「、」分隔),這裡是「{val}」"
+    one = re.escape(prefix) + r"[1-9][0-9]*"
+    ids = re.findall(one, val)
+    if not ids or re.sub(one + r"|[、,,\s]", "", val):
+        return set(), f"已撤列號那一行要寫「(無)」或列號({prefix}<n>,用「、」分隔),這裡是「{val}」"
     return set(ids), None
 
 
-def _choice_retired_problems(text, rows, rules_dir):
+def _choice_retired_problems(text, rows, rules_dir, prefix=CHOICE_PREFIX):
     """列號不重用(第二批計劃範圍 4;ESLint 停用的規則留著不另作他用 https://eslint.org/docs/v8.x/use/rule-deprecation ):
     已撤列號出現在表裡或 rules-choice/ 的規則 id → 擋並指出列號。rules_dir 是 False 時不看規則檔。"""
-    retired, why = _choice_retired(text)
+    retired, why = _choice_retired(text, prefix)
     out = [(f"<{CHOICE_TITLE}>", why)] if why else []
     out += [(r["id"], f"{r['id']} 已撤(說明段「已撤列號:」那一行),列號不准重用") for r in rows if r["id"] in retired]
     if rules_dir is not False and retired:
@@ -1655,10 +1701,10 @@ def _choice_retired_problems(text, rows, rules_dir):
     return out
 
 
-def _choice_sample_marks(samples_dir):
-    """樣本檔的行尾標記 → [(檔名, 行號, HIT/MISS, 規則 id)]。"""
+def _choice_sample_marks(samples_dir, ext=CHOICE_SAMPLE_EXT):
+    """樣本檔的行尾標記 → [(檔名, 行號, HIT/MISS, 規則 id)]。ext 是樣本副檔名(預設 Kotlin 的 .kt;C# 傳 .cs)。"""
     out = []
-    for f in sorted(Path(samples_dir).glob("*.kt")):
+    for f in sorted(Path(samples_dir).glob("*" + ext)):
         for i, ln in enumerate(f.read_text(encoding="utf-8").split("\n"), 1):
             m = _CHOICE_SAMPLE_MARK.search(ln)
             if m:
@@ -1666,36 +1712,45 @@ def _choice_sample_marks(samples_dir):
     return out
 
 
-def choice_sample_mark_problems(tables, rules_dir=None):
+def choice_sample_mark_problems(tables, rules_dir=None, ext=CHOICE_SAMPLE_EXT):
     """樣本行尾標記(HIT 或 MISS)指向表裡沒有的列號 → 問題清單(第二批計劃範圍 4)。不用 ast-grep:撤列時漏拿的 MISS 標記
     在 choice_sample_problems 裡兩邊都判「沒命中」不會報,要在這裡單獨查。"""
     rules_dir = Path(CHOICE if rules_dir is None else rules_dir)
     known = {r["id"] for r in tables.get("choice", [])} | {r["id"] for r in tables.get("arid", [])} | {CHOICE_SYNTAX_RULE}
-    return [(rid, f"樣本 {f} 第 {ln} 行標 {kind} {rid},表裡沒有這一列") for f, ln, kind, rid in _choice_sample_marks(rules_dir / "samples")
+    return [(rid, f"樣本 {f} 第 {ln} 行標 {kind} {rid},表裡沒有這一列") for f, ln, kind, rid in _choice_sample_marks(rules_dir / "samples", ext)
             if rid not in known]
 
 
-def choice_sample_problems(sg, tables, rules_dir=None):
+def choice_sample_problems(sg, tables, rules_dir=None, ext=CHOICE_SAMPLE_EXT, strict=False):
     """選擇點與乾節點規則對樣本跑一次(計劃〈範圍〉6)→ 問題清單。樣本在 <rules_dir>/samples/*.kt,行尾 `// HIT <列號…>` 要有那條規則的節點
     從這一行開始、`// MISS <列號…>` 要沒有;每個選擇點列至少一個 HIT、每個乾節點列至少一個 HIT 與一個 MISS。sg 是 None(沒裝 ast-grep)
-    回一筆「沒檢查到」。"""
+    回一筆「沒檢查到」。
+    ext 是樣本副檔名(ast-grep 靠它認語言)。strict 為真時多三項([[Projects/CSharp選擇點回指_計劃]] 範圍 4、5;C# 開,Kotlin 預設不開、結果不變):
+    每個選擇點列也要有一個 MISS;需要運算元的列每個命中都要帶回後設變數(_choice_operand_problems);「條件存取符」那一列每個標 HIT 的位置都要定位得到 `?.`。"""
     rules_dir = Path(CHOICE if rules_dir is None else rules_dir)
     if not sg:
         return [("<choice-samples>", "選擇點規則樣本沒檢查到(沒裝 ast-grep)")]
     samples = rules_dir / "samples"
-    got = _choice_scan_lines(sg, rules_dir / "sgconfig.yml", samples)
+    hits = _choice_scan_hits(sg, rules_dir / "sgconfig.yml", samples) if strict else None
+    got = _choice_scan_lines(sg, rules_dir / "sgconfig.yml", samples) if hits is None else {(Path(h["file"]).name, h["rule"], h["line"]) for h in hits}
     if got is None:
         return [("<choice-samples>", "選擇點規則掃樣本跑不起來(掃描逾時或 ast-grep 跑不起來)")]
-    marks = _choice_sample_marks(samples)
+    marks = _choice_sample_marks(samples, ext)
     out = [(rid, f"樣本 {f} 第 {ln} 行標 {kind}," + ("規則沒有節點從這一行開始" if kind == "HIT" else "規則卻有節點從這一行開始"))
            for f, ln, kind, rid in marks if (kind == "HIT") != ((f, rid, ln) in got)]
     for r in tables.get("choice", []):
-        if not any(k == "HIT" and x == r["id"] for _f, _l, k, x in marks):
-            out.append((r["id"], "樣本沒有這一列的 HIT"))
+        for k in ("HIT", "MISS") if strict else ("HIT",):
+            if not any(kk == k and x == r["id"] for _f, _l, kk, x in marks):
+                out.append((r["id"], f"樣本沒有這一列的 {k}"))
     for r in tables.get("arid", []):
         for k in ("HIT", "MISS"):
             if not any(kk == k and x == r["id"] for _f, _l, kk, x in marks):
                 out.append((r["id"], f"樣本沒有這一列的 {k}"))
+    if strict:
+        if hits is None:
+            out.append(("<choice-samples>", "選擇點規則掃樣本讀不到後設變數(運算元與條件存取符兩項沒檢查到)"))
+        else:
+            out += _choice_operand_problems(hits, tables, marks, samples)
     return out
 
 
@@ -1703,6 +1758,132 @@ def _choice_scan_lines(sg, cfg, target):
     """跑一次選擇點設定 → {(檔名, 規則 id, 節點起始行(1 起))} 或 None(跑不起來、逾時、輸出讀不懂)。"""
     got = scan_ranges(sg, None, target, config_path=cfg)
     return None if got is None else {(Path(f).name, rid, a) for rid, f, a, _b in got}
+
+
+def _choice_scan_hits(sg, cfg, target):
+    """跑一次選擇點設定、連後設變數一起讀 → [{"rule", "file", "line"(1 起), "s", "e"(UTF-8 位元組位移), "mv": {名: (起, 迄)}}] 或 None
+    (跑不起來、逾時、輸出讀不懂;同 scan_ranges 的判法)。讀法跟 scripts/lumos 的 _choice_scan_parse 看的是同一批欄位:引擎拿得到什麼,這裡就核什麼。"""
+    if _TIMED_OUT[0]:
+        return None
+    try:
+        r = subprocess.run([sg, "scan", "--config", str(cfg), "--json=stream", str(target)], capture_output=True, text=True, cwd=str(HERE),
+                           timeout=SCAN_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        _TIMED_OUT[0] = True
+        return None
+    except OSError:
+        return None
+    if r.returncode not in (0, 1):
+        return None
+    out = []
+    for ln in r.stdout.splitlines():
+        if not ln.strip():
+            continue
+        try:
+            d = json.loads(ln)
+            rg = d["range"]
+            out.append({"rule": str(d["ruleId"]), "file": str(d["file"]), "line": int(rg["start"]["line"]) + 1,
+                        "s": int(rg["byteOffset"]["start"]), "e": int(rg["byteOffset"]["end"]),
+                        "mv": {k: (int(v["range"]["byteOffset"]["start"]), int(v["range"]["byteOffset"]["end"]))
+                               for k, v in ((d.get("metaVariables") or {}).get("single") or {}).items()}})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+    return out
+
+
+CHOICE_COND_ANCHOR = "條件存取符"
+
+
+def _choice_row_needs(row):
+    """這一列的壞法要規則帶回哪幾個後設變數 → 集合。候選樣板寫到的 `$A`、`$B`;錨點是運算子的二元列(類別不是 UOI)一定要 `$A`、`$B`
+    (運算子靠兩個運算元中間那一段找);條件存取符與整個呼叫要 `$A`(接收者)。只寫節點種類加正則的規則命中位置一樣、卻不回傳運算元,引擎沒東西可換。"""
+    need = {k for k in ("A", "B") if any("$" + k in t for t in row["candidates"])}
+    if row["anchor"] == "運算子" and row["category"] != "UOI":
+        need |= {"A", "B"}
+    if row["anchor"] in (CHOICE_COND_ANCHOR, "整個呼叫"):
+        need.add("A")
+    return need
+
+
+def choice_cond_access_at(b, hit):
+    """「條件存取符」錨點的定位(計劃範圍 5):命中範圍內,從 `$A` 的結尾往後跳過空白(含換行),第一個 `?.` 的位元組位移;
+    沒有 `$A`、或跳過空白之後不是 `?.`(中間夾了註解、`a?[0]` 索引形式)回 None。b 是樣本檔的位元組、hit 是 _choice_scan_hits 的一筆。"""
+    a = hit["mv"].get("A")
+    if a is None:
+        return None
+    k = a[1]
+    while k < hit["e"] and b[k:k + 1] in (b" ", b"\t", b"\r", b"\n", b"\f", b"\v"):
+        k += 1
+    return k if b[k:k + 2] == b"?." and k + 2 <= hit["e"] else None
+
+
+def _choice_operand_problems(hits, tables, marks, samples):
+    """strict 的兩項 → 問題清單:①需要運算元的列(_choice_row_needs),樣本裡每個命中都要帶回那幾個後設變數;②錨點是條件存取符的列,
+    每個標 HIT 的那一行上,那條規則的每個命中都要定位得到 `?.`(choice_cond_access_at)。同一列同一行只報一次。"""
+    rows = {r["id"]: r for r in tables.get("choice", [])}
+    out, seen, cache = [], set(), {}
+    hit_lines = {(f, ln, rid) for f, ln, kind, rid in marks if kind == "HIT"}
+    for h in hits:
+        row = rows.get(h["rule"])
+        if row is None:
+            continue
+        name = Path(h["file"]).name
+        miss = sorted(_choice_row_needs(row) - set(h["mv"]))
+        if miss and (h["rule"], name, h["line"], "mv") not in seen:
+            seen.add((h["rule"], name, h["line"], "mv"))
+            why = (f"樣本 {name} 第 {h['line']} 行的命中沒有帶回 {'、'.join('$' + k for k in miss)}"
+                   "(需要運算元的列要用帶外框程式的樣式加選擇器寫;只寫節點種類加正則拿不到運算元)")
+            out.append((h["rule"], why))
+        if row["anchor"] == CHOICE_COND_ANCHOR and (name, h["line"], h["rule"]) in hit_lines and (h["rule"], name, h["line"], "at") not in seen:
+            if name not in cache:
+                try:
+                    cache[name] = (Path(samples) / name).read_bytes()
+                except OSError:
+                    cache[name] = b""
+            if choice_cond_access_at(cache[name], h) is None:
+                seen.add((h["rule"], name, h["line"], "at"))
+                out.append((h["rule"], f"樣本 {name} 第 {h['line']} 行標 HIT,但從 $A 結尾往後跳過空白找不到 ?.(條件存取符定位不到:中間夾了註解,或規則沒帶回 $A)"))
+    return out
+
+
+_CHOICE_HEAD_COUNT_RE = re.compile(r"^(?:[-*]\s*)?選擇點表[::](\d+) 列[;;]乾節點規則[::](\d+) 列", re.MULTILINE)
+
+
+def choice_header_problems(text, tables):
+    """型錄檔頭(第一個「## 」標題之前)那一行「選擇點表:N 列;乾節點規則:M 列」要等於表裡重數的列數 → 問題清單;找不到那一行也報
+    (Kotlin 型錄的同一行在〈統計〉節,由 stats_problems 核;這一支給只有選擇點兩節的型錄用)。"""
+    i = text.find("\n## ")
+    m = _CHOICE_HEAD_COUNT_RE.search(text[:i if i >= 0 else len(text)])
+    if not m:
+        return [("<catalog>", "檔頭(第一個 ## 之前)找不到「選擇點表:N 列;乾節點規則:M 列」那一行")]
+    want = (len(tables.get("choice", [])), len(tables.get("arid", [])))
+    got = (int(m.group(1)), int(m.group(2)))
+    return [] if got == want else [("<catalog>", f"檔頭寫選擇點表 {got[0]} 列、乾節點規則 {got[1]} 列,表裡重數是 {want[0]}、{want[1]}")]
+
+
+def choice_pack_problems(sg, catalog, rules_dir, *, choice_prefix, arid_prefix, sample_ext, first_cand=None, first_required=True, import_free=True,
+                         strict=True, header=True):
+    """Kotlin 以外的語言:一個語言的選擇點型錄加規則包的整套自檢 → (表, 問題清單)([[Projects/CSharp選擇點回指_計劃]] 範圍 4、S7、S8)。
+    讀表(choice_tables 帶這個語言的前綴與對照表)、列號跟規則檔一一對上、樣本標記指向表裡有的列、真的 ast-grep 掃樣本(sg 是 None 時這一項不做,
+    由呼叫端另講「沒檢查到」,同 catalog_problems)、檔頭列數。catalog 是型錄檔路徑、rules_dir 是規則包目錄(裡面有 sgconfig.yml、rules-choice/、
+    rules-arid/、samples/);這個語言的值(路徑、前綴、副檔名、對照表)放 scripts/lumos 的語言表,由呼叫端傳進來。
+    Kotlin 不走這一支(照舊 catalog_problems);這一支也不讀 Kotlin 的型錄,任何一邊的表壞了不影響另一邊。"""
+    try:
+        text = Path(catalog).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return {"choice": [], "arid": []}, [("<catalog>", f"讀不到型錄 {catalog}({e.__class__.__name__})")]
+    tables, probs = choice_tables(text, rules_dir=rules_dir, choice_prefix=choice_prefix, arid_prefix=arid_prefix, first_cand=first_cand,
+                                  first_required=first_required, import_free=import_free)
+    probs = list(probs)
+    if Path(rules_dir, "samples").is_dir():
+        probs += choice_sample_mark_problems(tables, rules_dir, sample_ext)
+        if sg:
+            probs += choice_sample_problems(sg, tables, rules_dir, sample_ext, strict=strict)
+    else:
+        probs.append(("<choice-samples>", f"找不到樣本目錄 {Path(rules_dir, 'samples')}"))
+    if header:
+        probs += choice_header_problems(text, tables)
+    return tables, probs
 
 
 
@@ -2088,11 +2269,64 @@ def sg_arg(argv):
     return argv[i + 1], None
 
 
+_PACK_USAGE = ("用法:check.py --choice-pack --catalog <型錄檔> --rules <規則包目錄> --choice-prefix <前綴> --arid-prefix <前綴> --sample-ext <副檔名> "
+               "[--first '<列號>=<樣板>' …] [--sg <ast-grep 路徑>] [--json]")
+
+
+def _argv_values(argv, name):
+    """命令列裡每個 `<name> <值>` 的值 → (清單, 錯誤或 None);name 後面沒有值報錯。"""
+    out = []
+    for i, a in enumerate(argv):
+        if a == name:
+            if i + 1 >= len(argv):
+                return [], f"{name} 後面要給值"
+            out.append(argv[i + 1])
+    return out, None
+
+
+def choice_pack_main(argv, sg):
+    """--choice-pack:Kotlin 以外的語言的選擇點型錄與規則包自檢(choice_pack_problems)。這個語言的值全部從命令列給,這支檔不放別的語言的資料;
+    C# 的跑法(在工具鏈根目錄):
+      check.py --choice-pack --catalog skills/csharp-idioms/checks-catalog.md --rules configs/ast-grep/csharp-choice --choice-prefix CS- --arid-prefix CA-
+        --sample-ext .cs --first 'CS-1=$A >= $B' --first 'CS-2=$A <= $B' --first 'CS-3=$A > $B' --first 'CS-4=$A < $B'
+    離開碼:0 沒問題、1 有問題、2 參數錯。樣本實掃要真的 ast-grep(帶 --sg 用它,沒帶找 PATH);沒裝只印「沒檢查到」,不算問題(同 --catalog-only)。"""
+    vals = {}
+    for name in ("--catalog", "--rules", "--choice-prefix", "--arid-prefix", "--sample-ext"):
+        got, err = _argv_values(argv, name)
+        if err or len(got) != 1:
+            print(err or f"{name} 要給恰好一次\n{_PACK_USAGE}", file=sys.stderr)
+            return 2
+        vals[name] = got[0]
+    firsts, err = _argv_values(argv, "--first")
+    if err or any("=" not in x or not x.split("=", 1)[0] or not x.split("=", 1)[1] for x in firsts):
+        print(err or f"--first 要寫成 '<列號>=<樣板>'\n{_PACK_USAGE}", file=sys.stderr)
+        return 2
+    first = dict(x.split("=", 1) for x in firsts)
+    if (vals["--choice-prefix"], vals["--arid-prefix"]) == (CHOICE_PREFIX, ARID_PREFIX):
+        print("--choice-pack 是給 Kotlin 以外的語言用的;Kotlin 的型錄用 --catalog-only 或不帶參數的整套自檢", file=sys.stderr)
+        return 2
+    sg_c = sg if sg and os.access(sg, os.X_OK) else (None if sg else shutil.which("ast-grep"))
+    tables, probs = choice_pack_problems(sg_c, Path(vals["--catalog"]), Path(vals["--rules"]).resolve(), choice_prefix=vals["--choice-prefix"],
+                                         arid_prefix=vals["--arid-prefix"], sample_ext=vals["--sample-ext"], first_cand=first)
+    if "--json" in argv:
+        print(json.dumps({"choice": len(tables["choice"]), "arid": len(tables["arid"]), "samples_checked": bool(sg_c), "problems": probs},
+                         ensure_ascii=False))
+        return 1 if probs else 0
+    if not sg_c:
+        print(f"選擇點規則樣本:沒檢查到(--sg 給的 {sg} 不能執行)" if sg else "選擇點規則樣本:沒檢查到(沒裝 ast-grep)")
+    for rid, why in probs:
+        print(f"{rid}: {why}")
+    print(f"選擇點表 {len(tables['choice'])} 列,乾節點規則 {len(tables['arid'])} 列,問題 {len(probs)} 個")
+    return 1 if probs else 0
+
+
 def main(argv):
     sg, err = sg_arg(argv)
     if err:
         print(err, file=sys.stderr)
         return 2
+    if "--choice-pack" in argv:
+        return choice_pack_main(argv, sg)
     if "--catalog-only" in argv:
         rules = load_rules()
         lumos, why = load_lumos()

@@ -1,0 +1,27 @@
+# 文法不認得的語法(tree-sitter 的 ERROR 節點),加上 C# 語法樹會剖錯的兩種形狀:選擇點節點本身、祖先或子孫跟它重疊就略過
+# ([[Projects/CSharp選擇點回指_計劃]] 範圍 4、〈實測〉1 與 7;用節點種類寫,不寫死例子)。規則 id 兩個語言同名(lumos 的 _CHOICE_SYNTAX_RULE)。
+id: syntax-error
+language: csharp
+severity: hint
+message: 文法不認得、或語法樹會剖錯的語法
+rule:
+  any:
+    - kind: ERROR
+    # ① 比較被剖成泛型:`F(a < b, c > d)` 的兩個引數被當成一個宣告運算式 `a<b, c> d`(型別是泛型名)。
+    # 真的宣告運算式只合法出現在 out 引數(`F(out List<int> x)`、具名的 `F(x: out List<int> y)`)與解構;out 引數不收,
+    # 解構的泛型型別會被多收(範圍內本來就沒有選擇點)
+    - kind: declaration_expression
+      has: {field: type, kind: generic_name}
+      not:
+        inside: {kind: argument, regex: '^(?:@?\w+\s*:\s*)?out\s'}
+    # 同一種剖錯的兩個變體:第二個比較接的是 >= 或一元式時,泛型名落在指派的左邊(`F(a < b, c >= d)`)或二元運算的運算元
+    # (`F(a < b, c > -d)`)。泛型名本身不能當指派對象或運算元(真的寫法是 List<int>.Empty 這種成員存取、Parse<int>(s) 這種呼叫),所以不會誤中
+    - kind: assignment_expression
+      has: {field: left, kind: generic_name}
+    - kind: binary_expression
+      has: {kind: generic_name}
+    # ② 括號開頭接 - + * & 被剖成轉型:`(a) - b` 變成「轉型成 a、運算元是一元式 -b」(`(a) && b` 是兩層 &,也算)。
+    # 只收這四種:它們同時也是二元運算子;! 與 ~ 接在括號後面只可能是真的轉型,-- 與 ++ 是另一個運算子。
+    # 真的轉型接一元式 `(int)-b` 也會命中(計劃〈不做〉:整段不挑,少檢查)
+    - kind: cast_expression
+      has: {field: value, kind: prefix_unary_expression, regex: '^(-[^-]|\+[^+]|\*|&)'}

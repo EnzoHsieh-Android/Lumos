@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-08-22
-updated: 2026-12-05
+updated: 2026-12-06
 about_code_stamp: batch-2026-08-23/2026-08-23/5461ed371d06
 self_audit: sonnet/2026-08-30
 responsibility: 負責推送前與 CI 跑哪些測試:合約測試閘(綁了 [test:] 的測試當場跑)、推送前掛鉤的閘順序與一次列出全部擋下原因、CI 的範圍判定與測試要的外部工具安裝;不負責各道閘自己的判定(歸各閘的家)
@@ -66,6 +66,8 @@ summary: |-
   WHY:推送前掛鉤在跑讀工作目錄的那幾道(裁判簽名、全套測試)之前,推 refs/heads/* 的 ref 本地頂端不等於目前簽出的 HEAD 時印一句提醒(推標籤、刪除 ref 不比);只提醒不擋 [出處:Projects/代碼審收尾順序_計劃 範圍 8] [因:2026-12-03 實驗 T26 症狀 4:簽出 f 推 main,簽名與測試驗的是 f 不是被推的 main] [不選:直接擋(先量誤報,REVISIT 再判)] [test:t_prepush_warns_checkout_mismatch]
   REVISIT:2027-01-15 看推送紀錄:簽出與被推版本不同的提醒出現幾次、幾次真的推錯版本;真推錯一次就改成擋下,零次而誤報多就撤掉這句提醒
   WHY:推送前掛鉤放行轉印的過濾樣式抽成具名變數 _cl_ok_forward_re,由測試從掛鉤檔讀出來驗沒看提醒各種行都穿得過 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:新增告警閘「沒被檢查」那行曾被過濾吞掉,使用者推 C# 什麼都看不到] [test:t_honest_prepush_filter_passes_unchecked]
+  WHY:選擇點新增的兩句沒看提醒(對 C# 還沒生效、只看 Kotlin 與 C#)都維持「提醒:」開頭,句子裡的語言名由選擇點語言表衍生 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 7] [因:推送前掛鉤放行時靠這個開頭把提醒轉印給人看,換開頭會被過濾吞掉;語言名寫死的話,把 C# 那一列拿掉(回退)之後還會說看 C#] [test:t_cs_choice_honest_layer]
+  WHY:判綁定的測試存不存在時,C# 平台的「類別.方法」用最後一個點取方法段(容許非 ASCII 的名字);看的是平台的 profile、不是選擇點 C# 跑法的開關,所以沒寫設定檔而被預設成 csharp-xunit 的專案也適用;其他平台照各處原本的切法 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3] [因:C# 骨架指令的篩選是包含式的,只綁方法名會撞到別的類別的同名測試而成弱證據,要讓「類別.方法」綁得上;規格閘原本整串比,這種綁定會被判懸空、守的測試變空] [代價:舊版工具把這種綁定判成懸空,退版或新舊版混用前要先改回只寫方法名] [test:t_cs_choice_method_segment]
 verified_by:
   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
@@ -174,7 +176,7 @@ WHY:推送行程的環境帶一個放了 sitecustomize 的 PYTHONPATH,就能讓�
 
 - `_run_cmd_expand` 依平台 `name_filter` 跳脫:regex(Jest/Vitest -t)跳脫正規式字元與斜線再加 shell 引號;regex_tail(Playwright -g)跳脫後錨在結尾 `\s<名字>(?:\s@\S+)*$`(容許 Playwright 接在標題後面的 tag)(-g 比專案名、檔名、describe、標題整串);plain(dart)與 ident 只加引號。Windows 上名稱含 `& | < > ^ % " !` 判不合法(cmd.exe 不認單引號)。 [test:t_run_cmd_name_filter_escape]
 - `_run_bound_tests` 對名稱篩選型平台先做靜態撞名檢查(`_name_collision_reason`,guard kill 也用):數「篩選選得到的全部標題」(含 it.skip、帶 ${ 的樣板、.each、含逗號的標題),拿實際會用的篩選式比每個標題(regex 含這個名字、不分大小寫;regex_tail 用錨定式 search、只看測試;plain 含這個名字、分大小寫;describe 加測試的拼名只在同一支檔裡配對),撞名就不跑、記證不出(不是綠)。Windows 上 {method} 改用 list2cmdline(cmd.exe 不認單引號),規格閘與推送前閘一致。跑過的證據補了 playwright 一筆實測樣式(vitest 跟 jest 共用 node-jest 那一條,見下一節)。單源 [[Projects/測試名收自由字串_計劃]]。 [test:t_name_filter_collision_not_green]
-- 推送前合約測試閘的名稱合法性改用 `_test_name_ok`;`類別.方法` 拿最後一段比,只在點號兩邊都是識別字時才用。 [test:t_test_name_ok_rules] [test:t_clause_binds_free_string]
+- 推送前合約測試閘的名稱合法性改用 `_test_name_ok`;`類別.方法` 拿最後一段比,只在點號兩邊都是識別字時才用;C# 平台例外:用最後一個點切開、兩邊不空也不含空白就取後段,容許非 ASCII 的名字(取方法段共用 `_test_ref_method`,[[Projects/CSharp選擇點回指_計劃]] 範圍 3)。 [test:t_test_name_ok_rules] [test:t_clause_binds_free_string]
 
 ## 跑過證據認得 vitest(2026-10-15,[[Projects/前端框架從vue分出_計劃]] F1)
 

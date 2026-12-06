@@ -1,0 +1,137 @@
+diff --git a/configs/ast-grep/csharp-choice/rules-arid/arid.yml b/configs/ast-grep/csharp-choice/rules-arid/arid.yml
+index 3523cb894dccbf19201e31b1e7f001e51d6120c3..1aaca3fc09e0ac4a41ab019ab2da091cc20336ea 100644
+--- a/configs/ast-grep/csharp-choice/rules-arid/arid.yml
++++ b/configs/ast-grep/csharp-choice/rules-arid/arid.yml
+@@ -5,20 +5,22 @@ language: csharp
+ severity: hint
+ message: 記錄與除錯輸出(論文附錄 A.1.1)
+ utils:
+   log-call:
+     kind: invocation_expression
+     any:
+       # ILogger 的擴充方法(名字夠特別,不看接收者):x.LogInformation(…)、x?.LogError(…)
+       - regex: '^[^(]*[.]\s*Log(Trace|Debug|Information|Warning|Error|Critical)\s*\('
+       # 接收者叫 logger、log(可帶底線與 this.)的 Log(…)、BeginScope 不收
+       - regex: '^(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)\s*\??\s*\.\s*Log\s*\('
++      # Serilog 的等級方法(Verbose…Fatal 與帶等級參數的 Write;靜態 Log 與 ILogger 介面同名):接收者照上一行的字表,另認 Log.Logger、Serilog.Log
++      - regex: '^(Serilog\s*\.\s*)?(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)(\s*\.\s*Logger)?\s*\??\s*\.\s*(Verbose|Debug|Information|Warning|Error|Fatal|Write)\s*\('
+       - regex: '^(System\s*\.\s*)?Console\s*\.\s*((Error|Out)\s*\.\s*)?Write(Line)?\s*\('
+       - regex: '^(System\s*\.\s*Diagnostics\s*\.\s*)?(Debug|Trace)\s*\.\s*\w+\s*\('
+ rule:
+   any:
+     - matches: log-call
+     - kind: expression_statement
+       has: {matches: log-call}
+ ---
+ id: CA-2
+ language: csharp
+diff --git a/configs/ast-grep/csharp-choice/rules-syntax/error.yml b/configs/ast-grep/csharp-choice/rules-syntax/error.yml
+index b1b279a229bad4c613ce5fef8fd59b568b100c67..7a4d752335ed7b6e819e1bc9fc413a593e6f098c 100644
+--- a/configs/ast-grep/csharp-choice/rules-syntax/error.yml
++++ b/configs/ast-grep/csharp-choice/rules-syntax/error.yml
+@@ -1,25 +1,26 @@
+ # 文法不認得的語法(tree-sitter 的 ERROR 節點),加上 C# 語法樹會剖錯的兩種形狀:選擇點節點本身、祖先或子孫跟它重疊就略過
+ # ([[Projects/CSharp選擇點回指_計劃]] 範圍 4、〈實測〉1 與 7;用節點種類寫,不寫死例子)。規則 id 兩個語言同名(lumos 的 _CHOICE_SYNTAX_RULE)。
+ id: syntax-error
+ language: csharp
+ severity: hint
+ message: 文法不認得、或語法樹會剖錯的語法
+ rule:
+   any:
+     - kind: ERROR
+     # ① 比較被剖成泛型:`F(a < b, c > d)` 的兩個引數被當成一個宣告運算式 `a<b, c> d`(型別是泛型名)。
+-    # 真的宣告運算式只合法出現在 out 引數(`F(out List<int> x)`)與解構;out 引數不收,解構的泛型型別會被多收(範圍內本來就沒有選擇點)
++    # 真的宣告運算式只合法出現在 out 引數(`F(out List<int> x)`、具名的 `F(x: out List<int> y)`)與解構;out 引數不收,
++    # 解構的泛型型別會被多收(範圍內本來就沒有選擇點)
+     - kind: declaration_expression
+       has: {field: type, kind: generic_name}
+       not:
+-        inside: {kind: argument, regex: '^out\s'}
++        inside: {kind: argument, regex: '^(?:@?\w+\s*:\s*)?out\s'}
+     # 同一種剖錯的兩個變體:第二個比較接的是 >= 或一元式時,泛型名落在指派的左邊(`F(a < b, c >= d)`)或二元運算的運算元
+     # (`F(a < b, c > -d)`)。泛型名本身不能當指派對象或運算元(真的寫法是 List<int>.Empty 這種成員存取、Parse<int>(s) 這種呼叫),所以不會誤中
+     - kind: assignment_expression
+       has: {field: left, kind: generic_name}
+     - kind: binary_expression
+       has: {kind: generic_name}
+     # ② 括號開頭接 - + * & 被剖成轉型:`(a) - b` 變成「轉型成 a、運算元是一元式 -b」(`(a) && b` 是兩層 &,也算)。
+     # 只收這四種:它們同時也是二元運算子;! 與 ~ 接在括號後面只可能是真的轉型,-- 與 ++ 是另一個運算子。
+     # 真的轉型接一元式 `(int)-b` 也會命中(計劃〈不做〉:整段不挑,少檢查)
+     - kind: cast_expression
+diff --git a/configs/ast-grep/csharp-choice/samples/arid.cs b/configs/ast-grep/csharp-choice/samples/arid.cs
+index 1b8a19009642e5f22c7f287a35a06d383c4ee1e1..389ed2da608176a47a0f42e8debdb56987769121 100644
+--- a/configs/ast-grep/csharp-choice/samples/arid.cs
++++ b/configs/ast-grep/csharp-choice/samples/arid.cs
+@@ -24,20 +24,29 @@ public class Arid
+         _logger.LogInformation("count {Count}", count); // HIT CA-1
+         logger.LogWarning("name {Name}", name); // HIT CA-1
+         this._logger.LogError("bad"); // HIT CA-1
+         _maybe?.LogDebug("maybe"); // HIT CA-1
+         _logger.Log(LogLevel.Information, "x"); // HIT CA-1
+         Console.WriteLine(name); // HIT CA-1
+         Console.Error.WriteLine(name); // HIT CA-1
+         System.Console.Write(name); // HIT CA-1
+         Debug.Assert(count > 0); // HIT CA-1
+         Trace.TraceInformation(name); // HIT CA-1
++        Log.Information("count {Count}", count); // HIT CA-1
++        _logger.Warning("w"); // HIT CA-1
++        Log.Logger.Error("e"); // HIT CA-1
++        Serilog.Log.Fatal("f"); // HIT CA-1
++        this.logger?.Debug("d"); // HIT CA-1
++        _logger.Verbose("v"); // HIT CA-1
++        Log.Write(LogEventLevel.Information, "x"); // HIT CA-1
++        Log.CloseAndFlush(); // MISS CA-1
++        Validator.Error(name); // MISS CA-1
+         var scope = _logger.BeginScope("s"); // MISS CA-1
+         var text = Console.ReadLine(); // MISS CA-1
+         var log = Math.Log(count); // MISS CA-1
+         var enabled = _logger.IsEnabled(LogLevel.Debug); // MISS CA-1
+         Save(name); // MISS CA-1 CA-2 CA-3
+ 
+         ArgumentNullException.ThrowIfNull(arg); // HIT CA-2
+         ArgumentException.ThrowIfNullOrEmpty(name); // HIT CA-2
+         ArgumentOutOfRangeException.ThrowIfNegative(count); // HIT CA-2
+         System.ObjectDisposedException.ThrowIf(count < 0, this); // HIT CA-2
+@@ -51,11 +60,16 @@ public class Arid
+         var s = name.ToString(); // MISS CA-3
+         return n.Length + m.Length + t.Name.Length + s.Length + (text?.Length ?? 0) + (int)log + (enabled ? 1 : 0) + (scope is null ? 0 : 1) + ex.Message.Length;
+     }
+ 
+     private static void Save(string s) { }
+ 
+     private static class Guard
+     {
+         public static void ThrowIfBad(int n) { }
+     }
++
++    private static class Validator
++    {
++        public static void Error(string s) { }
++    }
+ }
+diff --git a/configs/ast-grep/csharp-choice/samples/error.cs b/configs/ast-grep/csharp-choice/samples/error.cs
+index 9365d3f1a9b555541e327555f464c7c4d8d77a00..61e74927f2ddf9804d83d7816d63c7feca4a8594 100644
+--- a/configs/ast-grep/csharp-choice/samples/error.cs
++++ b/configs/ast-grep/csharp-choice/samples/error.cs
+@@ -18,20 +18,21 @@ public class Misparsed
+         var q = F(a < b, b > c); // HIT syntax-error
+         var r = F(a < b, c > d); // MISS CS-1 CS-2
+         var ok = F(a < b, (c > d)); // MISS syntax-error
+         var ok2 = F(a <= b, c > d); // MISS syntax-error
+         var ok3 = F(a < b, c > d + 1); // MISS syntax-error
+         var e1 = F(a < b, c >= d); // HIT syntax-error
+         var e2 = F(a < b, c > -d); // HIT syntax-error
+         var same = List<int>.Equals(a, b) == G<int>(c > d); // MISS syntax-error
+         if (Try(out List<int> xs)) return xs.Count > 0; // MISS syntax-error
+         if (Try(out var ys)) return ys.Count > 0; // MISS syntax-error
++        if (Try(xs: out List<int> zs)) return zs.Count > 0; // MISS syntax-error
+         return p && q && r && ok && ok2 && ok3 && e1 && e2 && same;
+     }
+ 
+     // ② 括號開頭接 - + * & 被剖成「轉型成 a、運算元是一元式」
+     public unsafe int Cast(int a, int b, int x, int y, D d, int[] arr)
+     {
+         var m = (a) - b; // HIT syntax-error
+         var p = (a) + b; // HIT syntax-error
+         var t = (a) * b; // HIT syntax-error
+         var n = (a) & b; // HIT syntax-error

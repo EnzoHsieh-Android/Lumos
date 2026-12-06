@@ -1,0 +1,216 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index e49514e85..bcf1815e9 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -29420,22 +29420,22 @@ def _kill_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_ma
+     """跑 run_cmd(shell,killpg 沿 lint 先例)。回 (rc, tail200, elapsed, timed_out)。
+ 
+     keep_re 直接轉給 _kill_cap(keep_max 一併轉):輸出超過上限而要截斷時,符合這個樣式的行不得被砍掉
+     (合約測試閘拿它保住「執行了 N 支」那一行;合批編譯拿它保住 `e:` 行;見 _kill_cap)。回傳形狀不變。
+     started 給一個 _BtProcs 就經由它開程序並登記(合約測試閘同時跑時,一支出錯要收掉同批還在跑的;
+     已經在收尾就不再開、丟 _BtStopped);不給不影響。
+     merge 給 choice-kill 的 _KillMerge 或 _KillPrep(任何帶 interrupted 屬性、on_signal 走 _kill_signal_marked 的物件):這筆登記在 _KILL_RUN_LIVE 的程序帶「合併」標記(Popen 物件上的 _lumos_merge 屬性),第一個訊號的回呼
+     (_KillMerge.on_signal)只當場收帶標記的那幾支(Projects/選擇點變異加速_計劃 做法 4);★登記之後再看一次 merge.interrupted★,訊號落在呼叫端看完
+     停止旗標之後、登記之前時回呼收不到它,這裡當場收掉(代碼審 code-選擇點變異加速 r1 正確性 #2;用 pthread_sigmask 包 Popen 不可靠,
+     Python 文件 signal 一節與 bpo-1975)。不給不影響。
+-    extra_env 給一個字典就蓋進子程序的環境(專案環境原本有同名變數時以它為準;選擇點的 C# 跑法帶五個變數,
+-    Projects/CSharp選擇點回指_計劃 範圍 3);不給時環境與改動前相同。"""
++    extra_env 給一個字典就蓋進子程序的環境(專案環境原本有同名變數時以它為準;選擇點的 C# 跑法最多帶六個變數,使用者已設的記憶體上限
++    由呼叫端先剔掉、不傳進來,Projects/CSharp選擇點回指_計劃 範圍 3);不給時環境與改動前相同。"""
+     import subprocess
+     import tempfile
+     import time
+     t0 = time.time()
+     run_env = _choice_shard_scrub_env()
+     if extra_env:
+         run_env.update(extra_env)
+     with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as buf:
+         def _popen():
+             return subprocess.Popen(cmd, shell=True, cwd=str(cwd), start_new_session=True, env=run_env,
+@@ -29570,20 +29570,23 @@ def _kill_attribute(out, method):
+ # 讀結果檔歸因與判「沒有結果」、用錯誤行判壞法編不過、開跑前檢查。沒打開時每一步都走原本的路。
+ _CHOICE_NO_RESULT_HEAD = ("沒有讀到任何測試結果:可能是篩選對不到測試、`run_cmd` 自己帶了 `--logger` 或 `--results-directory`、"
+                           "專案用的是 Microsoft.Testing.Platform、測試主機當掉、")
+ _CHOICE_NO_RESULT_TAIL = "或綁定的測試被跳過(例如連線字串沒設定時的 SkippableFact)"
+ _CHOICE_NO_RESULT_WHY = _CHOICE_NO_RESULT_HEAD + _CHOICE_NO_RESULT_TAIL
+ # 那一次的指令帶 --blame-hang-timeout 時多列的一項(掛住的測試被測試平台收掉,常常一筆結果都沒寫;第二次找錯 m4 第三句)
+ _CHOICE_CS_HANG_WHY = "掛住的測試被 `--blame-hang-timeout` 收掉"
+ _CHOICE_CS_AMBIG = "分不出綁定的測試有沒有被執行(同名測試有被跳過的)"   # 綁定名對到兩個以上類別、其中有被跳過的(_choice_cs_no_result)
+ _CHOICE_CS_NOT_RUN = "綁定的測試沒有被執行(全部被跳過或篩選沒選到)"   # 有結果、但綁定的那支沒有一筆真的執行過(_choice_cs_no_result)
+ _CHOICE_TRX_NOT_FAILED = ("Passed", "NotExecuted")   # 結果檔裡「失敗的結果」= 結果不是這兩種的(Failed、Error、Timeout、Aborted 等;〈用詞〉結果檔)
++# 語言表跑法環境變數(run_env)裡「使用者環境已經有就不蓋」的那幾個:其餘照 _kill_run 的規則以工具帶的為準(代碼審 code-CSharp選擇點回指b r2 m1:
++# 記憶體上限是使用者可能為了大型方案自己調大的,蓋掉會讓本來編得過的建置被砍)
++_CHOICE_RUN_ENV_USER_FIRST = frozenset({"DOTNET_GCHeapHardLimit"})
+ _CHOICE_TREAT_NO_TESTS_HINT = "多測試專案的方案帶這個旗標會讓基準變紅(篩選對不到的那個專案回離開碼 1),拿掉 TreatNoTestsAsError 再跑"
+ 
+ 
+ def _choice_run_row(choice_run, repo_root, pentry, cache):
+     """選擇點的 C# 跑法對這個平台開不開 → 語言表那一列或 None。cache(字典)記「專案有沒有宣告那個 profile」,一趟只判一次。"""
+     if not choice_run:
+         return None
+     for row in _CHOICE_LANGS.values():
+         if not row["run_env"] or (pentry or {}).get("profile_name") != row["profile"]:
+             continue
+@@ -29630,23 +29633,25 @@ class _TrxStream:
+     def data(self, text):
+         pass
+ 
+     def close(self):
+         return None
+ 
+ 
+ def _choice_trx_read(rdir):
+     """一次跑專用的結果資料夾 → {"files": 解析得出來的份數, "rows": [(類別全名, 方法名, 結果)…], "ran": 真的執行過的筆數, "skipped": 被跳過的筆數,
+     "limits": {碰到的上限種類: 份數}}(單檔大小、合計大小、巢狀深度、結果筆數;第二次找錯 m2:超過上限的檔當作沒有時,原因要講是上限,不然人會去查篩選)。
+-    讀資料夾底下所有 .trx(含子資料夾;每個測試組件一份),用標準函式庫的 XML 解析;不丟例外。防護沿用合併快篩讀 JUnit 結果檔那一組,不另訂數字:
+-    單檔大小 _CHOICE_MERGE_FILE_MAX(超過的那份當作沒有)、合計大小 _CHOICE_MERGE_TOTAL_MAX(超過就全部當作沒有)、帶 DTD 宣告的拒收、
+-    巢狀深度照 test_quality 的 JUNIT_MAX_DEPTH、一份的結果筆數上限 _SECEV_FACTS_MAX;解析失敗、超限的檔都當作沒有。
++    讀資料夾底下所有 .trx(含子資料夾;每個測試組件一份),用標準函式庫的 XML 解析;不丟例外(檔頭宣告不認得的編碼丟的 LookupError 也接,代碼審 r2 c1)。
++    數字上限沿用合併快篩讀 JUnit 結果檔的那幾個常數,不另訂:單檔大小 _CHOICE_MERGE_FILE_MAX(超過的那份當作沒有)、合計大小
++    _CHOICE_MERGE_TOTAL_MAX(超過就全部當作沒有)、帶 DTD 宣告的拒收、巢狀深度照 test_quality 的 JUNIT_MAX_DEPTH、一份的結果筆數上限
++    _SECEV_FACTS_MAX;解析失敗、超限的檔都當作沒有。另外 C# 這邊多一道、Kotlin 沒有的:符號連結不讀(代碼審 r1 s1);Kotlin 合併快篩讀結果檔
++    照舊不排除符號連結(計劃:Kotlin 行為不變),兩邊在這一點不同(代碼審 r2 a1)。
+     被跳過的(結果是 NotExecuted)自己數 UnitTestResult,不讀 Counters(VSTest 會把 notExecuted 寫成 0;2026-12-05 實跑的語料)。"""
+     import xml.etree.ElementTree as _ET
+     out = {"files": 0, "rows": [], "ran": 0, "skipped": 0, "limits": {}}
+     depth = getattr(_secev_tq(), "JUNIT_MAX_DEPTH", None)
+     if not isinstance(depth, int):   # 讀結果檔的配套模組不在:沒有可沿用的上限,一律當作沒有
+         return out
+     try:
+         files = sorted(q for q in Path(rdir).rglob("*.trx") if not q.is_symlink() and q.is_file())   # 符號連結不讀(代碼審 r1 s1:is_file 會跟隨)
+         sized = [(q, q.stat().st_size) for q in files]
+     except OSError:
+@@ -29660,21 +29665,21 @@ def _choice_trx_read(rdir):
+         return out
+     for q, _n in sized:
+         st = _TrxStream(depth, _SECEV_FACTS_MAX)
+         try:
+             parser = _ET.XMLParser(target=st)
+             parser.feed(q.read_bytes())
+             parser.close()
+         except _TrxLimit as ex:
+             out["limits"][str(ex)] = out["limits"].get(str(ex), 0) + 1
+             continue
+-        except (OSError, ValueError, _ET.ParseError, RecursionError):
++        except (OSError, ValueError, LookupError, _ET.ParseError, RecursionError):   # LookupError:檔頭宣告不認得的編碼(代碼審 r2 c1)
+             continue
+         out["files"] += 1
+         out["rows"] += [(*st.defs.get(tid, ("", "")), oc) for tid, oc in st.results]
+     out["skipped"] = sum(1 for _c, _n, oc in out["rows"] if oc == "NotExecuted")
+     out["ran"] = len(out["rows"]) - out["skipped"]
+     return out
+ 
+ 
+ def _choice_cs_no_result(res, bound=None, profile=None, cmd=None):
+     """那一次跑有沒有結果 → 有就回空字串,沒有回原因(〈用詞〉沒有結果:一份可解析的結果檔都沒有,或合計 0 筆;另外,被跳過的不算有結果——
+@@ -29816,21 +29821,21 @@ class _ChoiceCsRun:
+             return limit, False
+         return max(rem, 1.0), True
+ 
+     def run(self, cmd, cwd, timeout):
+         """跑一次:帶語言表那一列的環境變數(值是 None 的那個填這一次專用的新結果資料夾)、截斷時保留錯誤行 → (rc, 輸出, 耗時, 逾時, 結果或 None)。
+         結果資料夾每次新建在隔離工作樹之外(工作樹上層那個暫存資料夾;沒有就系統暫存區),讀完就刪;逾時、中斷、例外的路也刪。逾時那次不讀結果。"""
+         import shutil
+         import tempfile
+         d = tempfile.mkdtemp(prefix="lumos-trx-", dir=self.scratch if self.scratch and os.path.isdir(self.scratch) else None)
+         try:
+-            env = {k: (d if v is None else v) for k, v in self.row["run_env"].items()}
++            env = {k: (d if v is None else v) for k, v in self.row["run_env"].items() if not (k in _CHOICE_RUN_ENV_USER_FIRST and k in os.environ)}
+             rc, tail, el, to = _kill_run(cmd, cwd, timeout, keep_re=self.row["keep_re"], extra_env=env)
+             return rc, tail, el, to, (None if to else _choice_trx_read(d))
+         finally:
+             shutil.rmtree(d, ignore_errors=True)
+ 
+     def baseline(self, cmd, cwd, limit, hk):
+         """量一條基準指令 → (rc, 輸出, 耗時, 逾時)(形狀同 _kill_run;基準不綠要多講的原因與同名資訊放 self.info[cmd])。
+         還沒暖身成功時先把這一條跑一次當暖身(只看「離開碼 0 而且有結果」;耗時記下來給壞法的逾時用、不算進基準耗時):沒過就只有這一條記基準不綠、
+         不再跑基準那一次,下一條基準指令再當暖身。暖身或基準被期限壓小的上限截斷 → 記成沒跑(_choice_cs_halt)。"""
+         info = self.info[cmd] = {"why": "", "seen": {}, "res": None}
+@@ -29955,21 +29960,21 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+     on_row:每條配方跑完就交出那一列(recipe_id、group、invariant、test、platform、verdict、weak、weak_why、detail、fail_excerpt、
+     compile_error、ran_solo——壞法階段真的逐支跑了這一支,choice-kill 拿來數 single_runs;壞法那一次逾時的列另帶 timeout_s,逾時上限的整數秒);weak 在那條配方結束時就蓋好(整套一起跑、平台標 flaky、筆記有未提交改動、這條的修改時間沒錯開,四個來源在那時都已知)。
+     should_stop:每條配方之間呼叫,回真就停(後面的配方沒有列)。
+     merge:choice-kill 的合併快篩(_KillMerge;Projects/選擇點變異加速_計劃):給了就每個平台組先判能不能合併,能就開跑量齊單支基準與合併基準、
+     每個壞法先跑一次合併呼叫,乾淨而且沒有失敗才整批記存活,其餘照下面原封不動的逐支流程(_kill_merge_iter);不給(None)時行為與輸出不變。
+     prep:choice-kill 的準備物件(_KillPrep;Projects/選擇點存活回指條款_計劃 範圍 2,形狀同 merge):給了就每個平台組在建好隔離工作樹、跑任何配方之前呼叫
+     prep.run(現場) 一次——跟 merge 給不給、能不能合併無關——它在同一棵樹用同一份基準快取量逐測試覆蓋,回傳這組要跑的配方(依覆蓋選過的子集);
+     prep_only=True(choice-kill --reach-only)時準備物件做完就換下一組、不跑任何配方。不給(None)時行為與輸出不變。
+     選擇點的 C# 跑法(Projects/CSharp選擇點回指_計劃 範圍 3、6)的兩個選用參數,都不傳時行為與輸出完全不變:
+     choice_run:選擇點跑法(只有 choice-kill 判壞法那一處與人裁 _situation_rule_kill 傳真)。為真、專案宣告了 C# 測試平台、這條配方的平台 profile 是語言表
+-    C# 那一列的,三者都成立才對這個平台打開(_choice_run_row):每次跑多帶五個環境變數、每棵隔離工作樹第一條基準指令之前暖身一次、壞法逾時跟暖身耗時取大、
++    C# 那一列的,三者都成立才對這個平台打開(_choice_run_row):每次跑多帶六個環境變數(記憶體上限那個使用者已設就不蓋)、每棵隔離工作樹第一條基準指令之前暖身一次、壞法逾時跟暖身耗時取大、
+     讀結果檔歸因與判沒有結果、輸出有編譯錯誤行判壞法編不過(_ChoiceCsRun、_choice_cs_judge)。其他平台與沒宣告的專案跟沒傳相同。
+     deadline:期限(time.monotonic() 的時間點;choice-kill 用開始時間加總時限算,人裁不傳)。有給而且開關打開時,暖身、基準、壞法的上限都跟剩餘時間取小、
+     至少 1 秒;被壓小的上限截斷的那一次照「時限到」記成沒跑(停在這裡、沒有列)。"""
+     import json
+     import os
+     import subprocess
+     import datetime
+     import math
+     import types
+     rel = env.find(node)
+@@ -84307,23 +84312,25 @@ _CHOICE_LANGS = {
+         "ref_last_dot": True,                 # 綁定名用最後一個 `.` 切開取方法段(容許非 ASCII;範圍 3)
+         "skip_line_re": _CS_SKIP_LINE_RE,
+         "test_extra": _cs_choice_test_name, "generated": _CS_GENERATED,
+         "decl_re": _CS_DECL_RE, "hdr_kw_re": _CS_HDR_KW_RE, "hdr_class_kws": _CS_HDR_CLASS_KWS, "fence": "csharp",
+         "decl_enclosing": True,               # 宣告樣式只認型別:外層宣告取包住那一行的最內層型別宣告,不套 120 行上限(_choice_enclosing_decls)
+         "since": _CHOICE_SINCE_CSHARP, "since_env": "LUMOS_CHOICE_SINCE_CSHARP",
+         "edit": {"coalesce_op": "??", "coalesce_assign": "??=", "not_null": "!", "safe_call": "?.", "newline_ends_stmt": False, "import_kw": None,
+                  "name_is_node": True, "str_prefix": "$@", "drop_in_strings": True},
+         "hint_exit": ("型錄在工具鏈裡、專案修不了時,先把 `LUMOS_CHOICE_SINCE_CSHARP` 設成未來的日期再推,並回報工具鏈;"
+                       "用圖形介面推送、環境變數帶不進去時,改在終端機帶著這個環境變數推這一次"),
+-        # 選擇點的 C# 跑法每一次跑額外帶的環境變數(VSTestResultsDirectory 的值是每次跑專用的新暫存資料夾,開跑時才填)
++        # 選擇點的 C# 跑法每一次跑額外帶的環境變數(VSTestResultsDirectory 的值是每次跑專用的新暫存資料夾,開跑時才填)。
++        # DOTNET_GCHeapHardLimit 是 GC 堆積硬上限(十六進位,100000000 = 4GB;刪陳述類壞法會一路吃記憶體到逾時,代碼審 code-CSharp選擇點回指b r2 m1;
++        # https://learn.microsoft.com/dotnet/core/runtime-config/garbage-collector),使用者環境已經設了就不蓋(_CHOICE_RUN_ENV_USER_FIRST)
+         "run_env": {"MSBUILDDISABLENODEREUSE": "1", "DOTNET_CLI_USE_MSBUILD_SERVER": "0", "UseSharedCompilation": "false",
+-                    "VSTestLogger": "trx", "VSTestResultsDirectory": None},
++                    "VSTestLogger": "trx", "VSTestResultsDirectory": None, "DOTNET_GCHeapHardLimit": "100000000"},
+         "read_results": True, "compile_batch": False, "warmup": True,
+         "coverage": False,                    # 逐測試覆蓋靠 Gradle 的啟動腳本與 JaCoCo:這個平台寫 coverage: true 也不做,只提醒一行
+         "compile_err_re": _CS_COMPILE_ERR_RE, "keep_re": r"\): error ",
+     },
+ }
+ 
+ 
+ def _choice_lang_exts(lang):
+     """語言表某一列的副檔名(由測試平台表那個 profile 的 exts 衍生,不另寫一份)→ 排序過的 tuple。"""
+     return tuple(sorted(TEST_PROFILES[_CHOICE_LANGS[lang]["profile"]]["exts"]))
+@@ -89605,33 +89612,34 @@ def _unseen_fit(full, bare):
+ 
+ 
+ def _unseen_err_line(err, indent=""):
+     """算不出來那行(原因只會是共用判斷自己產生的短字)。"""
+     return f"{indent}提醒:沒看的檔算不出來({err})"
+ 
+ 
+ def _unseen_choice_lines(res, rr=None):
+     """choice-points 要印的沒看提醒行(清單,可能是空的)。rr 給了(Projects/CSharp選擇點回指_計劃 範圍 7):語言表裡宣告了平台、但還沒生效
+     (含被環境變數推到未來)的語言,它的檔另印一行「對 <語言> 還沒生效」;其餘語言那一句的「只看哪些語言」由語言表衍生——語言表有那一列、
+-    而且專案宣告了它的平台才多列(沒宣告 C# 平台的專案這一句逐字不變)。兩句都維持「提醒:」開頭。"""
++    專案宣告了它的平台、而且已經生效才多列(沒宣告 C# 平台、或 C# 還沒生效時這一句逐字照改動前;代碼審 r2 u1)。兩句都維持「提醒:」開頭。"""
+     if res is None:
+         return []
+     if res["error"]:
+         return [_unseen_err_line(res["error"])]
+     files = _unseen_choice_cell(res)
+     if not files:
+         return []
+     out, labels = [], [row["label"] for row in _CHOICE_LANGS.values() if row["manual_always"]]
+     for lang, row in _CHOICE_LANGS.items():
+         if rr is None or row["manual_always"] or not _platform_declares(rr, row["profile"]):
+             continue
+-        labels.append(row["label"])
++        if _choice_lang_since(lang) <= _choice_today():   # 只列這次真的生效的語言(還沒生效的另印一行,代碼審 r2 u1)
++            labels.append(row["label"])
+         exts = _choice_lang_exts(lang)
+         mine = [f for f in files if f[1] in exts]
+         files = [f for f in files if f[1] not in exts]   # 照副檔名分兩堆(原本逐支在 mine 清單裡找,幾千支檔時是平方時間)
+         if mine:
+             tail = f"正式碼,選擇點對 {row['label']} 還沒生效(生效日 {_choice_lang_since(lang)}),沒看過它們"
+             out.append(_unseen_fit(f"提醒:這次改到 {len(mine)} 支 {_unseen_exts_text(mine)} {tail}", f"提醒:這次改到 {len(mine)} 支{tail}"))
+     if files:
+         tail = f"正式碼,選擇點只看 {'、'.join(labels)},沒看過它們"
+         out.append(_unseen_fit(f"提醒:這次改到 {len(files)} 支 {_unseen_exts_text(files)} {tail}", f"提醒:這次改到 {len(files)} 支{tail}"))
+     return out
