@@ -17134,6 +17134,124 @@ def t_pitfalls_lint_gets_the_changed_files():
     print("  ✓ t_pitfalls_lint_gets_the_changed_files")
 
 
+def t_tier_lint_only_matches_codeloop_check():
+    """同一段改動,手跑 pitfalls --diff 與推送前的 code-loop check 要算出同一個分級
+    (Issues/pitfalls與code-loop-check分級不一致,2026-12-06)。
+
+    出身:改動只有一行註解帶了檢查工具會報的字元(推送閘接得住的宣告,也就是帶檔清單佔位的命令),
+    手跑 pitfalls 判 high、check 判 standard。check 算分級時刻意不跑檢查工具(d7:分級照舊快算,
+    新帶進的告警由新增告警閘另外擋),手跑卻把那條命中算進分級。
+    三種形狀都要一致:①改產品碼、空白相接佔位 {LINT_FILES}(新增告警閘會擋)②只改測試檔(新增告警閘預設不看測試路徑)
+    ③改產品碼、逗號佔位 {LINT_FILES_CSV}(兩種佔位各自一案,只認其中一種的改壞會紅;代碼審 r1 正確性席 F2)。
+    人讀提示不替新增告警閘講它判不判(閘的模式與掃描範圍連兩輪各漏一種,代碼審 r1、r2),只指向 lumos lint-new;
+    對不齊時講明數字含原有告警(r1 F3)。
+    沒帶檔清單佔位的宣告(④)推送閘不跑它,仍升分級。
+    翻紅釘:把分級改回連推送閘接得住的命中也算 → ①②③ 的「跟 check 一樣」翻紅;只認 {LINT_FILES} → ③ 翻紅。"""
+    import json as _json
+    import shutil as _sh
+    import sys as _sys
+
+    roots = []
+    try:
+        helper_dir = Path(tempfile.mkdtemp(prefix="gctl-tierlint-h-"))
+        roots.append(helper_dir)
+        helper = helper_dir / "every_line2.py"
+        # 假檢查工具:對收到的每支檔第 1、2 行各報一條(第 2 行是這次新增的,第 1 行是原有的);逗號佔位換進來的是一個逗號串
+        helper.write_text(
+            "import sys, json\n"
+            "out = sys.argv[1]\n"
+            "files = [x for a in sys.argv[2:] for x in a.split(',') if x]\n"
+            "res = [{'ruleId': 'TL001', 'message': {'text': 'line'},\n"
+            "        'locations': [{'physicalLocation': {\n"
+            "            'artifactLocation': {'uri': f}, 'region': {'startLine': ln}}}]}\n"
+            "       for f in files for ln in (1, 2)]\n"
+            "json.dump({'runs': [{'tool': {'driver': {'name': 'TierLint'}},\n"
+            "                     'originalUriBaseIds': {}, 'results': res}]}, open(out, 'w'))\n",
+            encoding="utf-8")
+
+        def mkrepo(rel, cmd, prefix="gctl-tierlint-"):
+            root = Path(tempfile.mkdtemp(prefix=prefix))
+            roots.append(root)
+
+            def git(*a):
+                subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=root, capture_output=True, check=False)
+            git("init", "-q")
+            (root / ".lumos").mkdir()
+            (root / ".lumos" / "lint.json").write_text(_json.dumps({"py": [cmd]}), encoding="utf-8")
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("def f(x):\n    return x\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "init")
+            p.write_text("def f(x):\n    # note\n    return x\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "change")
+            return root
+
+        def js(root, *args):
+            r = run(root, *args, "--repo", str(root), "--json")
+            return next((_json.loads(x) for x in reversed(r.stdout.splitlines()) if x.strip().startswith("{")),
+                        {"_raw": r.stdout[-300:] + r.stderr[-300:]})
+
+        def human(root):
+            return run(root, "pitfalls", "--diff", "HEAD~1..HEAD", "--repo", str(root)).stdout
+
+        def one(label, rel, token, with_fast=False, chk_tier=None):
+            # chk_tier:同一段改動在別的宣告形狀下 check 算出的分級(check 帶 --no-lint、看不到宣告,佔位形狀不影響它),
+            # 給了就不再為這個形狀開一次 check 子程序(r2 F4:這支測試子程序太多)
+            root = mkrepo(rel, f"{_sys.executable} {helper} {{LINT_SARIF_OUT}} {token}")
+            full = js(root, "pitfalls", "--diff", "HEAD~1..HEAD")
+            chk = {"tier": chk_tier} if chk_tier else js(root, "code-loop", "check", "--diff", "HEAD~1..HEAD")
+            check(f"{label} ★前置★ 檢查工具真的跑了、命中落在新增行、沒有內建型樣命中",
+                  bool(full.get("lint_ran")) and "filtered" not in full
+                  and [c.get("line") for c in full.get("claims", []) if c.get("source") == "lint:TierLint"] == [2]
+                  and not any(c.get("source") == "pitfalls-builtin" for c in full.get("claims", [])), str(full)[:400])
+            check(f"{label} 手跑 pitfalls 的分級跟 code-loop check 一樣",
+                  full.get("tier") is not None and full.get("tier") == chk.get("tier"),
+                  f"pitfalls={full.get('tier')} check={chk.get('tier')}")
+            if with_fast:     # 帶 --no-lint 就是 check 算分級的那條路,一種形狀驗一次就夠(省子程序,r2 F4)
+                fast = js(root, "pitfalls", "--diff", "HEAD~1..HEAD", "--no-lint")
+                check(f"{label} 帶不帶 --no-lint 分級一樣", full.get("tier") == fast.get("tier"),
+                      f"帶={fast.get('tier')} 不帶={full.get('tier')}")
+            check(f"{label} 檢查工具的命中照樣列出來,並標明幾條沒算進分級",
+                  full.get("lint_not_in_tier") == 1, str(full.get("lint_not_in_tier")))
+            out = human(root)
+            # 提示指向 lint-new(照抄得能跑的完整指令,r2 F3),不替閘講判不判:②的測試檔閘根本不掃(r2 F1)
+            check(f"{label} 人讀輸出講明命中不算進分級、指向 lumos lint-new,不替閘講判不判",
+                  "1 條不算進分級" in out and "lumos lint-new --diff HEAD~1..HEAD" in out
+                  and not any(w in out for w in ("另外判", "只提醒", "沒有人判", "原有的告警")), out[-400:])
+            return root, chk.get("tier")
+
+        r1, tier1 = one("①產品碼", "app.py", "{LINT_FILES}", with_fast=True)
+        one("②測試檔", "tests/test_a.py", "{LINT_FILES}")
+        one("③逗號佔位", "app.py", "{LINT_FILES_CSV}", chk_tier=tier1)   # 跟①同一段改動,只換佔位形狀
+
+        # ①續:對不齊(工作目錄有未提交的檔)時全收,數字含原有告警(假工具也報了原有的第 1 行),提示照實講(r1 F3)
+        (r1 / "junk.txt").write_text("x\n", encoding="utf-8")
+        out = human(r1)
+        check("①對不齊:數字含原有告警,提示講明", "2 條不算進分級" in out and "原有的告警" in out, out[-300:])
+
+        # ④ 對照組:沒帶檔清單佔位的宣告(推送閘不跑它),座標對齊時命中照舊算進分級
+        np_helper = helper_dir / "fixed_app.py"
+        np_helper.write_text(
+            "import sys, json\n"
+            "json.dump({'runs': [{'tool': {'driver': {'name': 'NoPlace'}}, 'originalUriBaseIds': {},\n"
+            "  'results': [{'ruleId': 'NP1', 'message': {'text': 'x'}, 'locations': [{'physicalLocation': {\n"
+            "    'artifactLocation': {'uri': 'app.py'}, 'region': {'startLine': 2}}}]}]}]}, open(sys.argv[1], 'w'))\n",
+            encoding="utf-8")
+        root4 = mkrepo("app.py", f"{_sys.executable} {np_helper} {{LINT_SARIF_OUT}}", prefix="gctl-tierlint-noplace-")
+        d4 = js(root4, "pitfalls", "--diff", "HEAD~1..HEAD")
+        check("④ ★前置★ 座標對齊、命中來自沒帶佔位的宣告",
+              "filtered" not in d4 and any(c.get("source") == "lint:NoPlace" for c in d4.get("claims", [])), str(d4)[:400])
+        check("④ 沒帶佔位的宣告:對齊時命中照舊把分級撐高、不算進沒計的條數",
+              d4.get("tier") == "high" and d4.get("lint_not_in_tier") == 0, f"tier={d4.get('tier')} n={d4.get('lint_not_in_tier')}")
+        out4 = human(root4)
+        check("④ 沒有沒算進去的命中:人讀輸出不印那行", "tier: high" in out4 and "不算進分級" not in out4, out4[-300:])
+    finally:
+        for r_ in roots:
+            _sh.rmtree(r_, ignore_errors=True)
+
+
 def t_never_create_dirs_under_an_untrusted_path():
     """★不可信的路徑上連一個空資料夾都不准建★(2026-09-16 收尾)。
 

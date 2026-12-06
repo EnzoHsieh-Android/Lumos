@@ -1,0 +1,330 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/pitfalls與code-loop-check分級不一致.md b/docs/lumos-toolchain-knowledge/Issues/pitfalls與code-loop-check分級不一致.md
+index 556f618ce3c424434b9f9865df8f36ce7afe78e2..4c5343b8e68818318f037ea6f7dc6cbc27c49d30 100644
+--- a/docs/lumos-toolchain-knowledge/Issues/pitfalls與code-loop-check分級不一致.md
++++ b/docs/lumos-toolchain-knowledge/Issues/pitfalls與code-loop-check分級不一致.md
+@@ -27,25 +27,25 @@ summary: |-
+ **查出來了:是檢查工具(linter)那一層。** 2026-12-06 在臨時 git repo 重現(只改一行註解,加一個 ruff 會報 RUF003 的 EN DASH,宣告用本 repo 的 `.lumos/lint.json`):
+ - `lumos pitfalls --diff HEAD~1..HEAD` → high,claims 只有那條 `lint:ruff RUF003`;同範圍帶 `--no-lint` → standard;`lumos code-loop check --diff HEAD~1..HEAD --json` → tier standard(這次因新增告警閘擋下,擋的是告警不是分級)。
+ - 原因:手跑 pitfalls 會跑專案宣告的檢查工具,座標對齊時(工作目錄乾淨、審的是 HEAD)把工具報在新增行上的命中全算進分級;check 算分級的子程序帶 `--no-lint`,這是 d7 的明文裁定(分級照舊快算,新帶進的告警由新增告警閘另外判),所以看不到這些命中。
+ 
+ 另外兩個可能差異**查過、排除**:
+ - **範圍算法**:check 帶 `--diff` 時,兩端都是本機找得到的版本就原樣交給 pitfalls;只有起點是全零或本機找不到時才換起點,而那種範圍手跑 pitfalls 會直接回 rc2,不會算出別的分級。實測兩個真提交的範圍,帶 `--no-lint` 的手跑與 check 都是 standard。
+ - **測試檔計不計入**:兩條路傳給分級的檔清單是同一份。實測只改 `tests/test_a.py`:帶 `--no-lint` 與 check 都是 light;不帶 `--no-lint` 是 high,差異一樣來自檢查工具那層(新增告警閘預設不看測試路徑,所以 check 這次也沒擋)。
+ 
+ ## 進度
+ 
+-**2026-12-06 修好**:推送閘接得住的宣告(帶 `{LINT_FILES}` 或 `{LINT_FILES_CSV}` 佔位的命令)報的命中,一律不算進分級,對齊與否都一樣;命中照樣列出,JSON 多 `lint_not_in_tier`(沒算進去的條數),人讀輸出在 tier 那行下面講明、指向 `lumos lint-new`。改在 `_pitfall_diff_collect` 決定分級用哪些命中的那段與 `_pitfall_diff_mode` 的人讀輸出。
++**2026-12-06 修好**:推送閘接得住的宣告(帶 `{LINT_FILES}` 或 `{LINT_FILES_CSV}` 佔位的命令)報的命中,一律不算進分級,對齊與否都一樣;命中照樣列出,JSON 多 `lint_not_in_tier`(沒算進去的條數),人讀輸出在 tier 那行下面講明,後半句照新增告警閘的模式講(block 指向 `lumos lint-new`、warn 說只提醒不擋、off 或 `LUMOS_SKIP_LINT_NEW=1` 說推送時沒人判;對不齊時講明數字含改到的檔裡原有的告警)。改在 `_pitfall_diff_collect` 決定分級用哪些命中的那段與 `_pitfall_diff_mode` 的人讀輸出。
+ 
+ - **選這個方向的理由**:圖譜裡沒有「新告警要升 high」的決策;反而 d7(有效)明寫推送閘的分級照舊帶 `--no-lint` 快算、新告警交給獨立的新增告警閘,兩件事分開。讓 check 也跑檢查工具會翻掉 d7、推送變慢;讓手跑跟上推送閘的算法,推送閘的行為一字不變,不會多出靜默放行。Systems/pitfalls-code-loop 那條 `KEY:[2026-09-18 Enzo 裁]` 裡「命中風險型樣/新告警 → high」是在描述當時的算法,Enzo 裁的是「單一算法、不載圖譜」與 light 那層,不是新告警要升 high。
+ - **保留的例外**:沒帶檔清單佔位的宣告,推送閘不跑它,命中照舊算進分級(2026-09-16 代碼審 r1 外家席折入:這裡再放掉就兩邊都漏)。這種宣告下手跑仍可能比 check 高,回頭條件記在 [[Systems/pitfalls-code-loop]]。
+-- **代價**:只改測試檔帶進的告警,新增告警閘預設不看測試路徑、分級也不升,兩邊都不擋;推送閘原本就是這樣,這次只是手跑跟上。
++- **代價**:只改測試檔帶進的告警,新增告警閘預設不看測試路徑、分級也不升,兩邊都不擋;新增告警閘設成 warn 或 off 的專案,這種命中手跑也不再升 high(代碼審 r1 正確性席 F1 建議改成「閘設 block 才不算」,沒採:那會讓 warn/off 的專案手跑 high、check standard,正是這篇要消掉的不一致;改成提示照實講閘的模式)。推送閘原本就是這樣,這次只是手跑跟上。
+ - PRIOR-ART:reviewdog 把「報什麼」(`-level`、`-filter-mode=added` 只報這次新增的)和「擋不擋」(`-fail-level` 決定退出碼)分成兩個旋鈕,lint 命中自己就是一道閘,不拿去改別的風險分級;這裡照同一個形狀,新告警歸新增告警閘,分級不再重複計一次。
+-- 測試:`t_tier_lint_only_matches_codeloop_check`(產品碼、只改測試檔兩種形狀,手跑、帶 `--no-lint`、check 三者分級一樣;沒帶佔位的宣告對齊時照舊升 high)。
++- 測試:`t_tier_lint_only_matches_codeloop_check`(產品碼、只改測試檔、逗號佔位三種形狀,手跑、帶 `--no-lint`、check 三者分級一樣;提示照閘的 block/warn/off/環境變數四種模式講、對不齊時講明含原有告警;沒帶佔位的宣告對齊時照舊升 high)。
+ 
+ ## 現在怎麼繞
+ 
+ 不用繞了。宣告了沒帶檔清單佔位的檢查工具命令的專案,手跑 pitfalls 判 high 時照手跑的走代碼審。
+ 
+ ## 什麼條件算修好
+ 
+-先查清兩者分級輸入差在哪:對同一範圍各跑 `lumos pitfalls --diff <範圍> --json` 與帶 `--no-lint` 的版本,比 tier 與命中的規則清單;例如逐項看新增告警放行是否改變分級、測試檔是否計入。查出來之後再決定改哪邊(讓 check 與手跑同源、或把差異寫明並讓手冊提醒)。修好的標準:同一範圍兩條路徑的 tier 一致,並補一個以上述形狀造現場、會在不一致時翻紅的案例;查不出就把這篇的〈根因〉改寫成「查過哪些、排除了什麼」。
++已達成(2026-12-06):同一範圍手跑 `lumos pitfalls --diff <範圍>`、帶 `--no-lint` 與 `lumos code-loop check --diff <範圍>` 的 tier 一致;`t_tier_lint_only_matches_codeloop_check` 用產品碼、只改測試檔、逗號佔位三種形狀造現場,分級改回連推送閘接得住的命中也算、或只認其中一種佔位,都會翻紅。唯一還會不一致的形狀(宣告沒帶檔清單佔位)回頭條件記在 [[Systems/pitfalls-code-loop]] 的 REVISIT。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+index 162d379eb039bf03a9487cf584e10d1cefa9302b..b6d039acad99f7fba2bf1a3fd87662e53e9ac809 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
++++ b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+@@ -115,21 +115,21 @@ summary: |-
+   WHY:合約候選(還沒標成合約行,代碼審驗兌現後照 guard scaffold、bind、audit 再升):code-loop check 與 code-loop blind-judge --template 不帶範圍時共用 _codeloop_default_range;本機的遠端舊值不讀上游設定 [出處:governance/review-reports/design-代碼審收尾順序/contract-candidates.md 第 2、3 條] [因:分家就出現 check 要盲判票、樣板算不出範圍的死鎖;讀上游會在最常見的從 origin/main 開分支形狀算錯起點] [test:t_blind_judge_default_range_matches_check] [test:t_codeloop_check_local_range_matches_push]
+   WHY:lint-new --diff 沒宣告檢查工具(狀態 no-config)退出碼照舊 0,但多印一句「退出碼 0 在這裡是刻意不查、沒有任何類別被機器檢查,派審時要在派工詞寫明」;代碼審手冊步驟 1 同步寫明沒宣告時比照 rc3 在派工詞寫明、不套用「類別席位不報」 [出處:[[Issues/沒宣告檢查工具時新增告警閘回成功碼]]] [因:rc0 跟檢查過且乾淨同一碼,編排者照手冊 rc0 才派差點沒在派工詞寫明沒有類別被機器檢查] [不選:沒宣告改回非零退出碼(沒宣告=刻意不查是寫完當下自動檢查計劃的既有決定,改了會讓沒接 linter 的消費專案推送行為變)] [test:t_lint_new_no_config_says_nothing_machine_checked,t_code_loop_skill_says_how_to_handle_no_config]
+   WHY:code-loop check 收選填 --push-old <遠端舊值>,只給合併提交認合進來那一側比「第一個母=推送前的現況」用;推送前掛鉤在 lumos 認得這個旗標、遠端舊值不是全零而且本機找得到時才傳,其他會擋的步驟照舊用 push-range 的範圍 [出處:governance/review-reports/code-代碼審收尾順序/r2-intake.md G5] [因:範圍起點改問 push-range 後,合過主線的一般增量推送起點是主線分岔點,git-flow 推 develop 時合併側被誤擋(代碼審 r2 正確性實跑)] [不選:從遠端追蹤 ref 猜推送前的現況(可能沒 fetch)] [test:t_codeloop_check_push_old_merge_side] [test:t_prepush_incremental_range_unchanged]
+   WHY:推送判定的沒看提醒(last_unseen)算在判定函式的單一收尾、三格共用「本分支自己的改動」一個範圍與 20 秒截止時間,例外只記文字不寫帳 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]] 設計審 r2] [因:放行早退有五條路,算在中途會漏印,重現回靜默放行;其中沒有本分支自己的改動的不算] [不選:三道各算各的範圍(判定函式拿不到遠端名、git 呼叫疊加逾時)] [test:t_honest_code_loop_ok_names_unseen]
+   PITFALL:_CodeloopKg 這類常駐類別的方法裡直接寫到推送判定的函式名,公開精簡版就把推送判定整串收進去(精簡版多一萬行、t_slim_gen 報 _fin、_norm 懸空) [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]] 推送前全套] [根因:slim-gen 把每個類別的內容都當起點保留,類別方法引用到的函式一路展開] [修法:類別方法只收呼叫端組好的可呼叫物,函式名留在判定函式裡] [test:t_slim_gen]
+   PITFALL:測試要走「在主線上、沒有本分支自己的改動」的放行早退時,遠端還沒有 main 會改從空樹算而不走早退 [出處:2026-12-05 合併 C# 誠實層與代碼審收尾順序後 t_honest_unseen_step_edges 紅] [根因:本機不帶範圍改問推送範圍起點,遠端沒有主線時起點是空樹] [修法:測試先加遠端並把 refs/remotes/origin/main 指到 HEAD] [test:t_honest_unseen_step_edges]
+   PITFALL:拿 code-loop check 輸出比對事先錄好 golden 的測試,golden 若在「主線上、沒有遠端」錄成早退,本機改問推送範圍起點後輸出不同 [出處:2026-12-05 PR 258 CI 第 13–14 份紅] [根因:合成 repo 沒有遠端主線,起點變空樹] [修法:合成 repo 加遠端並把 refs/remotes/origin/main 指到 HEAD] [test:t_secev_s01_no_registration_unchanged]
+   WHY:新增告警那道的輸出多兩欄:uncovered(改到但沒被整專案報告涵蓋的檔,算沒檢查到、回 3)與 suppressed_new(這次新增的已抑制告警,只提醒) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:沒涵蓋不是乾淨,要讓推送判定與擋下訊息講得出是哪幾支檔] [test:t_cs_gate_project_coverage]
+   WHY:風險掃描的併發型樣改窄:threading 只認帶點的模組用法、global 後面接 using 不算 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:C# 的 System.Threading 命名空間與 global using 每支檔都有,原型樣讓 C# 改動一律被判成碰併發] [test:t_cs_gate_threading_pattern]
+   WHY:誠實層「這次改動有哪些檔沒被看」那一格把整專案宣告算成有宣告(宣告檔讀不了時不算,那些檔照舊列成沒看) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:不算的話接好整專案宣告的 C# 專案每次推送都被說成沒檢查] [test:t_cs_gate_unseen_counts_project_decl]
+-  WHY:推送閘接得住的檢查工具宣告(帶檔清單佔位的命令),命中一律不算進改動風險分級,座標對齊與否都一樣;命中照樣列出,沒算進去的條數放 JSON 的 lint_not_in_tier,人讀輸出多一行指向 lumos lint-new。沒帶佔位的宣告推送閘不跑,命中照舊算進分級 [出處:2026-12-06 [[Issues/pitfalls與code-loop-check分級不一致]]] [因:code-loop check 依 d7 用 --no-lint 算分級,手跑卻在對齊時把這種命中算進去,同一段改動手跑 high、推送閘 standard;新帶進的告警本來就由新增告警閘另外擋] [不選:讓 check 也跑檢查工具算分級(翻掉 d7 照舊快算的裁定,推送更慢)] [代價:只改測試檔帶進的告警,新增告警閘預設不看測試路徑、分級也不升,兩邊都不擋;推送閘原本就是這樣,這次只是手跑跟上] [test:t_tier_lint_only_matches_codeloop_check]
++  WHY:推送閘接得住的檢查工具宣告(帶檔清單佔位的命令),命中一律不算進改動風險分級,座標對齊與否都一樣;命中照樣列出,沒算進去的條數放 JSON 的 lint_not_in_tier,人讀輸出多一行照新增告警閘的模式講誰另外判(block 指向 lumos lint-new、warn 只提醒不擋、off 或 LUMOS_SKIP_LINT_NEW=1 推送時沒人判;對不齊時講明數字含原有告警)。沒帶佔位的宣告推送閘不跑,命中照舊算進分級 [出處:2026-12-06 [[Issues/pitfalls與code-loop-check分級不一致]]] [因:code-loop check 依 d7 用 --no-lint 算分級,手跑卻在對齊時把這種命中算進去,同一段改動手跑 high、推送閘 standard;新帶進的告警本來就由新增告警閘另外判(閘設 block 才擋)] [不選:讓 check 也跑檢查工具算分級(翻掉 d7 照舊快算的裁定,推送更慢)] [代價:只改測試檔帶進的告警,新增告警閘預設不看測試路徑、分級也不升,兩邊都不擋;新增告警閘設成 warn 或 off 的專案,這種命中手跑也不再升 high;推送閘原本就是這樣,這次只是手跑跟上] [test:t_tier_lint_only_matches_codeloop_check]
+   REVISIT:2027-03-06 查消費專案有沒有宣告沒帶檔清單佔位的檢查工具命令:有的話那種命中手跑仍升 high、推送前的 code-loop check 看不到(手跑與推送閘分級唯一還不一致的形狀,見 [[Issues/pitfalls與code-loop-check分級不一致]]),決定要不要讓 check 也跑那類命令或要求宣告改帶佔位
+ decisions:
+   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
+     id: d1
+     context: 效能/併發主戰場在業務專案、治理面在 loop,擇一都缺半;純 prompt 違反 mechanical-not-motivational;全分支跑 code-loop 日常太貴
+     why_chosen: 每軸都選機械可驗+分級控總量;bug canary 驗審查層醒著、mutation 驗測試層守著,兩者正交
+     decided: 2026-07-04
+     valid: true
+   - content: 代碼 canary 用三道防污染(真代碼永不含+低耦合植入+溯源排除),不採純 mutation
+     id: d2
+diff --git a/scripts/lumos b/scripts/lumos
+index 38b7a4354d5a0d34605529f14cdcd8bf1773c0de..4ec5e91d7f6d975dbb838fd6dd6d7c0ebd62171e 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -69738,20 +69738,43 @@ def _residual_tier_reasons_bad(res):
+         why.append("列不出這次改了哪些檔(git diff --name-only 失敗)、索引裡有殘留(看不出有沒有改到它守的程式,當成改到)")
+     if res.get("asks_dropped"):
+         why.append(f"推送範圍刪掉或改掉治理帳裡 residual-ask 的列 {res['asks_dropped']} 筆"
+                    "(刪掉判過 testable 的問答就能重問到想要的答案;第二個代理的問答只准增不准減)")
+     if res.get("asks_unknown"):
+         why.append(f"{res['asks_unknown']}版本的治理帳讀不出(git 讀不出,或工作目錄那份是捷徑、不是一般檔;"
+                    "看不出這次有沒有改動 residual-ask 的問答,當成有)")
+     return why
+ 
+ 
++def _pitfall_lint_not_in_tier_line(data, repo_root, diff_range):
++    """pitfalls 人讀輸出在 tier 那行下面講「檢查工具報的幾條沒算進分級、誰另外判」(Issues/pitfalls與code-loop-check分級不一致)。
++    沒有沒算進去的命中回 None。後半句照新增告警閘的實際模式講(讀法同 _lint_new_verdict:_lint_new_config 與 LUMOS_SKIP_LINT_NEW=1):
++    block 才說推送前會擋;warn 說只提醒不擋;off 或環境變數關掉說推送時沒人判——不讓提示對關掉的閘說「另外判」。
++    對不齊(filtered=false,全收)時這個數含改到的檔裡原有的告警,照實講。"""
++    import os
++    n = data.get("lint_not_in_tier")
++    if not n:
++        return None
++    head = f"  檢查工具報的 {n} 條不算進分級(跟推送前的 code-loop check 同一個算法)"
++    if data.get("filtered") is False:
++        head += ",範圍終點跟工作目錄對不齊,這個數含改到的檔裡原有的告警"
++    mode = _lint_new_config(repo_root)["mode"]
++    rng = _kill_esc(diff_range)
++    if os.environ.get("LUMOS_SKIP_LINT_NEW") == "1" or mode == "off":
++        tail = ";新增告警閘已關掉(設定 off 或 LUMOS_SKIP_LINT_NEW=1),這些告警推送時沒有人判"
++    elif mode == "warn":
++        tail = f";新增告警閘設成 warn,推送時只提醒不擋,先跑 lumos lint-new --diff {rng} 看"
++    else:
++        tail = f";這次新帶進的告警由推送前的新增告警閘另外判,先跑 lumos lint-new --diff {rng} 看"
++    return head + tail
++
++
+ def _pitfall_tier_review_lines(tier):
+     """pitfalls 人可讀輸出在 tier 那行下面印的「這級仍要代碼審:派誰」——席位清單從應派名冊 _TIER_ROSTER[("code", tier)] 讀,
+     標示照 loop next 的 _REQUIREMENT_LABEL(沒有的就印原值),不在這裡另寫一份。名冊沒有這個分級就不印。"""
+     ros = _TIER_ROSTER.get(("code", tier)) if tier else None
+     if not ros:
+         return []
+     seats = "、".join(f"{s['slot']}({_REQUIREMENT_LABEL.get(s['requirement'], s['requirement'])})" for s in ros["seats"])
+     return [f"  這級仍要代碼審:{seats}",
+             f"  開審:lumos loop next code-<編號> --tier {tier} --orchestrator claude"]
+ 
+@@ -70526,23 +70549,23 @@ def _pitfall_diff_mode(diff_range, repo_root, as_json, no_lint=False, pushed_ref
+                 print(f"    慣例 skill:{', '.join(arch['idiom_skills'])}(審查員派工時一併附上)")
+             _cands = arch.get("tension_candidates") or []
+             for c in _cands[:6]:   # 比照上面對照檔清單的 [:6](r1 通才 G7)
+                 print(f"    可能撞:{_kill_esc(c['file'])} 新增的 {'/'.join(c['patterns'])} 在對照的 {len(c['siblings'])} 個檔裡都沒出現(這是 {c['question']} 那題的做法)"
+                       "——沿用既有或改用新做法都用 tension 表態,審查席會查兩邊")
+             if len(_cands) > 6:
+                 print(f"    …另有 {len(_cands) - 6} 條可能撞,--json 看全量(arch_alignment.tension_candidates)")
+             if arch.get("candidates_truncated"):
+                 print(f"    改動檔太多,候選只算了前 {_TENSION_MAX_FILES} 個檔(--json 的 candidates_truncated)")
+         print(f"tier: {data['tier']}" + (f"({data['tier_reason']})" if data.get("tier_reason") else ""))
+-        if data.get("lint_not_in_tier"):
+-            print(f"  檢查工具報的 {data['lint_not_in_tier']} 條不算進分級(跟推送前的 code-loop check 同一個算法);"
+-                  "這次新帶進的告警由推送前的新增告警閘另外判,先跑 lumos lint-new --diff " + _kill_esc(diff_range) + " 看")
++        _lnt = _pitfall_lint_not_in_tier_line(data, repo_root, diff_range)
++        if _lnt:
++            print(_lnt)
+         for _ln in _pitfall_tier_review_lines(data.get("tier")):   # 記帳與迴圈工具小修_計劃 第 6 節:每個分級都講要派誰(只在人可讀輸出)
+             print(_ln)
+         # 角色鏡頭統計(Projects/代碼審前後端角色鏡頭_計劃):只給人看、不進 JSON、不是檢核題,不改變分級
+         _rs, _re_ = _diff_range_ends(repo_root, diff_range)
+         try:   # 同派工那邊:角色是附加提示(寬接是刻意的),出錯就不印這行,不拖垮分級輸出
+             _rr = _review_roles(repo_root, _rs, _re_) if (_rs and _re_) else None
+         except Exception as e:
+             _rr = None
+             print(f"提醒:角色統計算不出來({e.__class__.__name__}),這次不印角色行", file=sys.stderr)
+         if _rr:
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 1532a091411de480f0bed28620eeb6c6a6b8214e..cd4a8f12dd80dc23182274ae62a164a05c62f76f 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -17134,118 +17134,138 @@ def t_pitfalls_lint_gets_the_changed_files():
+     print("  ✓ t_pitfalls_lint_gets_the_changed_files")
+ 
+ 
+ def t_tier_lint_only_matches_codeloop_check():
+     """同一段改動,手跑 pitfalls --diff 與推送前的 code-loop check 要算出同一個分級
+     (Issues/pitfalls與code-loop-check分級不一致,2026-12-06)。
+ 
+     出身:改動只有一行註解帶了檢查工具會報的字元(推送閘接得住的宣告,也就是帶檔清單佔位的命令),
+     手跑 pitfalls 判 high、check 判 standard。check 算分級時刻意不跑檢查工具(d7:分級照舊快算,
+     新帶進的告警由新增告警閘另外擋),手跑卻把那條命中算進分級。
+-    兩種形狀都要一致:①改產品碼(新增告警閘會擋)②只改測試檔(新增告警閘預設不看測試路徑)。
+-    沒帶檔清單佔位的宣告不在這支(推送閘不跑它,仍升分級,見 t_pitfalls_lint_gets_the_changed_files 最後一段)。
+-    翻紅釘:把分級改回連推送閘接得住的命中也算 → ①② 的「跟 check 一樣」翻紅。"""
++    三種形狀都要一致:①改產品碼、空白相接佔位 {LINT_FILES}(新增告警閘會擋)②只改測試檔(新增告警閘預設不看測試路徑)
++    ③改產品碼、逗號佔位 {LINT_FILES_CSV}(兩種佔位各自一案,只認其中一種的改壞會紅;代碼審 r1 正確性席 F2)。
++    人讀提示照新增告警閘的模式講(block 另外判、warn 只提醒、off 沒人判;r1 F1),對不齊時講明數字含原有告警(r1 F3)。
++    沒帶檔清單佔位的宣告(④)推送閘不跑它,仍升分級。
++    翻紅釘:把分級改回連推送閘接得住的命中也算 → ①②③ 的「跟 check 一樣」翻紅;只認 {LINT_FILES} → ③ 翻紅。"""
+     import json as _json
++    import os as _os
+     import shutil as _sh
+-    import subprocess as sp
+     import sys as _sys
+ 
+     roots = []
+     try:
+         helper_dir = Path(tempfile.mkdtemp(prefix="gctl-tierlint-h-"))
+         roots.append(helper_dir)
+         helper = helper_dir / "every_line2.py"
+-        # 假檢查工具:對收到的每支檔第 2 行報一條(那行就是這次新增的)
++        # 假檢查工具:對收到的每支檔第 1、2 行各報一條(第 2 行是這次新增的,第 1 行是原有的);逗號佔位換進來的是一個逗號串
+         helper.write_text(
+             "import sys, json\n"
+-            "out, files = sys.argv[1], sys.argv[2:]\n"
+-            "res = [{'ruleId': 'TL001', 'message': {'text': 'line two'},\n"
++            "out = sys.argv[1]\n"
++            "files = [x for a in sys.argv[2:] for x in a.split(',') if x]\n"
++            "res = [{'ruleId': 'TL001', 'message': {'text': 'line'},\n"
+             "        'locations': [{'physicalLocation': {\n"
+-            "            'artifactLocation': {'uri': f}, 'region': {'startLine': 2}}}]}\n"
+-            "       for f in files]\n"
++            "            'artifactLocation': {'uri': f}, 'region': {'startLine': ln}}}]}\n"
++            "       for f in files for ln in (1, 2)]\n"
+             "json.dump({'runs': [{'tool': {'driver': {'name': 'TierLint'}},\n"
+             "                     'originalUriBaseIds': {}, 'results': res}]}, open(out, 'w'))\n",
+             encoding="utf-8")
+-        cmd = f"{_sys.executable} {helper} {{LINT_SARIF_OUT}} {{LINT_FILES}}"
+ 
+-        def one(label, rel):
+-            root = Path(tempfile.mkdtemp(prefix="gctl-tierlint-"))
++        def mkrepo(rel, cmd, prefix="gctl-tierlint-"):
++            root = Path(tempfile.mkdtemp(prefix=prefix))
+             roots.append(root)
+ 
+             def git(*a):
+-                sp.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=root, capture_output=True, check=False)
++                subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=root, capture_output=True, check=False)
+             git("init", "-q")
+             (root / ".lumos").mkdir()
+             (root / ".lumos" / "lint.json").write_text(_json.dumps({"py": [cmd]}), encoding="utf-8")
+             p = root / rel
+             p.parent.mkdir(parents=True, exist_ok=True)
+             p.write_text("def f(x):\n    return x\n", encoding="utf-8")
+             git("add", "-A")
+             git("commit", "-qm", "init")
+             p.write_text("def f(x):\n    # note\n    return x\n", encoding="utf-8")
+             git("add", "-A")
+             git("commit", "-qm", "change")
++            return root
++
++        def js(root, *args):
++            r = run(root, *args, "--repo", str(root), "--json")
++            return next((_json.loads(x) for x in reversed(r.stdout.splitlines()) if x.strip().startswith("{")),
++                        {"_raw": r.stdout[-300:] + r.stderr[-300:]})
++
++        def human(root):
++            return run(root, "pitfalls", "--diff", "HEAD~1..HEAD", "--repo", str(root)).stdout
+ 
+-            def js(args):
+-                r = sp.run([_sys.executable, GRAPHCTL, *args, "--repo", str(root)], capture_output=True, text=True, check=False)
+-                ln = [x for x in r.stdout.splitlines() if x.strip().startswith("{")]
+-                return _json.loads(ln[-1]) if ln else {"_raw": r.stdout[-300:] + r.stderr[-300:]}
+-            full = js(["pitfalls", "--diff", "HEAD~1..HEAD", "--json"])
+-            fast = js(["pitfalls", "--diff", "HEAD~1..HEAD", "--no-lint", "--json"])
+-            chk = js(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--json"])
++        def one(label, rel, token):
++            root = mkrepo(rel, f"{_sys.executable} {helper} {{LINT_SARIF_OUT}} {token}")
++            full = js(root, "pitfalls", "--diff", "HEAD~1..HEAD")
++            fast = js(root, "pitfalls", "--diff", "HEAD~1..HEAD", "--no-lint")
++            chk = js(root, "code-loop", "check", "--diff", "HEAD~1..HEAD")
+             check(f"{label} ★前置★ 檢查工具真的跑了、命中落在新增行、沒有內建型樣命中",
+-                  bool(full.get("lint_ran")) and any(c.get("source") == "lint:TierLint" for c in full.get("claims", []))
++                  bool(full.get("lint_ran")) and "filtered" not in full
++                  and [c.get("line") for c in full.get("claims", []) if c.get("source") == "lint:TierLint"] == [2]
+                   and not any(c.get("source") == "pitfalls-builtin" for c in full.get("claims", [])), str(full)[:400])
+             check(f"{label} 手跑 pitfalls 的分級跟 code-loop check 一樣",
+                   full.get("tier") is not None and full.get("tier") == chk.get("tier"),
+                   f"pitfalls={full.get('tier')} check={chk.get('tier')}")
+             check(f"{label} 帶不帶 --no-lint 分級一樣", full.get("tier") == fast.get("tier"),
+                   f"帶={fast.get('tier')} 不帶={full.get('tier')}")
+             check(f"{label} 檢查工具的命中照樣列出來,並標明幾條沒算進分級",
+                   full.get("lint_not_in_tier") == 1, str(full.get("lint_not_in_tier")))
+-            r = sp.run([_sys.executable, GRAPHCTL, "pitfalls", "--diff", "HEAD~1..HEAD", "--repo", str(root)],
+-                       capture_output=True, text=True, check=False)
+-            check(f"{label} 人讀輸出講明檢查工具的命中不算進分級", "不算進分級" in r.stdout, r.stdout[-400:])
+-
+-        one("①產品碼", "app.py")
+-        one("②測試檔", "tests/test_a.py")
+-
+-        # ③ 對照組:沒帶檔清單佔位的宣告(推送閘不跑它),座標對齊時命中照舊算進分級
+-        root3 = Path(tempfile.mkdtemp(prefix="gctl-tierlint-noplace-"))
+-        roots.append(root3)
++            out = human(root)
++            check(f"{label} 人讀輸出講明檢查工具的命中不算進分級、閘預設會另外判",
++                  "1 條不算進分級" in out and "另外判" in out and "原有的告警" not in out, out[-400:])
++            return root
++
++        r1 = one("①產品碼", "app.py", "{LINT_FILES}")
++        one("②測試檔", "tests/test_a.py", "{LINT_FILES}")
++        one("③逗號佔位", "app.py", "{LINT_FILES_CSV}")
++
++        # ①續:提示照新增告警閘的模式講,不對關掉或只提醒的閘說「另外判」(r1 F1)
++        cfgp = r1 / ".lumos" / "config.json"
++        for mode, want in (("warn", "只提醒不擋"), ("off", "沒有人判")):
++            cfgp.write_text(_json.dumps({"lint_new": {"gate": mode}}), encoding="utf-8")
++            out = human(r1)
++            check(f"①閘設 {mode}:提示照實講({want}),不說另外判", want in out and "另外判" not in out, out[-400:])
++        cfgp.unlink()
++        _old = _os.environ.get("LUMOS_SKIP_LINT_NEW")
++        _os.environ["LUMOS_SKIP_LINT_NEW"] = "1"
++        try:
++            out = human(r1)
++        finally:
++            if _old is None:
++                _os.environ.pop("LUMOS_SKIP_LINT_NEW", None)
++            else:
++                _os.environ["LUMOS_SKIP_LINT_NEW"] = _old
++        check("①環境變數關掉閘:提示說沒有人判", "沒有人判" in out and "另外判" not in out, out[-400:])
++        # ①續:對不齊(工作目錄有未提交的檔)時全收,數字含原有告警,提示照實講(r1 F3)
++        (r1 / "junk.txt").write_text("x\n", encoding="utf-8")
++        d = js(r1, "pitfalls", "--diff", "HEAD~1..HEAD")
++        out = human(r1)
++        check("①對不齊:數字含原有告警,提示講明", d.get("filtered") is False and d.get("lint_not_in_tier") == 2
++              and "2 條不算進分級" in out and "原有的告警" in out, f"{d.get('filtered')} {d.get('lint_not_in_tier')} {out[-300:]}")
++
++        # ④ 對照組:沒帶檔清單佔位的宣告(推送閘不跑它),座標對齊時命中照舊算進分級
+         np_helper = helper_dir / "fixed_app.py"
+         np_helper.write_text(
+             "import sys, json\n"
+             "json.dump({'runs': [{'tool': {'driver': {'name': 'NoPlace'}}, 'originalUriBaseIds': {},\n"
+             "  'results': [{'ruleId': 'NP1', 'message': {'text': 'x'}, 'locations': [{'physicalLocation': {\n"
+             "    'artifactLocation': {'uri': 'app.py'}, 'region': {'startLine': 2}}}]}]}]}, open(sys.argv[1], 'w'))\n",
+             encoding="utf-8")
+-
+-        def git3(*a):
+-            sp.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=root3, capture_output=True, check=False)
+-        git3("init", "-q")
+-        (root3 / ".lumos").mkdir()
+-        (root3 / ".lumos" / "lint.json").write_text(
+-            _json.dumps({"py": [f"{_sys.executable} {np_helper} {{LINT_SARIF_OUT}}"]}), encoding="utf-8")
+-        (root3 / "app.py").write_text("def f(x):\n    return x\n", encoding="utf-8")
+-        git3("add", "-A")
+-        git3("commit", "-qm", "init")
+-        (root3 / "app.py").write_text("def f(x):\n    # note\n    return x\n", encoding="utf-8")
+-        git3("add", "-A")
+-        git3("commit", "-qm", "change")
+-        r3 = sp.run([_sys.executable, GRAPHCTL, "pitfalls", "--diff", "HEAD~1..HEAD", "--json", "--repo", str(root3)],
+-                    capture_output=True, text=True, check=False)
+-        d3 = _json.loads([x for x in r3.stdout.splitlines() if x.strip().startswith("{")][-1])
+-        check("③ ★前置★ 座標對齊、命中來自沒帶佔位的宣告",
+-              "filtered" not in d3 and any(c.get("source") == "lint:NoPlace" for c in d3.get("claims", [])), str(d3)[:400])
+-        check("③ 沒帶佔位的宣告:對齊時命中照舊把分級撐高、不算進沒計的條數",
+-              d3.get("tier") == "high" and d3.get("lint_not_in_tier") == 0, f"tier={d3.get('tier')} n={d3.get('lint_not_in_tier')}")
++        root4 = mkrepo("app.py", f"{_sys.executable} {np_helper} {{LINT_SARIF_OUT}}", prefix="gctl-tierlint-noplace-")
++        d4 = js(root4, "pitfalls", "--diff", "HEAD~1..HEAD")
++        check("④ ★前置★ 座標對齊、命中來自沒帶佔位的宣告",
++              "filtered" not in d4 and any(c.get("source") == "lint:NoPlace" for c in d4.get("claims", [])), str(d4)[:400])
++        check("④ 沒帶佔位的宣告:對齊時命中照舊把分級撐高、不算進沒計的條數",
++              d4.get("tier") == "high" and d4.get("lint_not_in_tier") == 0, f"tier={d4.get('tier')} n={d4.get('lint_not_in_tier')}")
+     finally:
+         for r_ in roots:
+             _sh.rmtree(r_, ignore_errors=True)
+ 
+ 
+ def t_never_create_dirs_under_an_untrusted_path():
+     """★不可信的路徑上連一個空資料夾都不准建★(2026-09-16 收尾)。
+ 
+     出身:家目錄底下那幾個寫入點(派工鏡頭快取、武裝目錄、綁定測試快取、筆記庫寫入鎖)
+     都是「先 mkdir 出整條路徑,再檢查這條路徑可不可信」。★順序反了★:檢查不過的時候,
