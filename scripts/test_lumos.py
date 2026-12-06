@@ -50599,6 +50599,112 @@ def t_wire_suggestion_actually_wires_half_project():
     check("照建議跑完:enforcement 不再說還沒接上", "還沒接上" not in out2, out2[-600:])
 
 
+def t_wire_suggestion_keeps_legacy_docs_knowledge_vault():
+    """舊名圖譜佈局照提示跑,不准長出第二個圖譜(Issues/舊名圖譜佈局docs-knowledge該移除支援或修init)。
+    輸入:git repo 只有 docs/knowledge/(舊名,含一篇 Systems/a.md)、沒有工具檔;取 install 結尾提示與 enforcement 建議的那一句照跑(加 --no-pull 走臨時來源),
+    再照跑一次 update --no-pull(同一個「圖譜資料夾名→路徑」規則的另一個入口)。
+    預期:提示都是 lumos init --force;跑完 docs/ 底下沒有任何 *-knowledge、工具檔裝上、紀律區塊的圖譜路徑寫 docs/knowledge/、
+    doctor 的紀律區塊檢查沒報漂移、show a 讀得到原筆記。對照組:沒有圖譜的新 repo 照舊用 repo 目錄名取名。
+    應抓到:init 對舊名另取 repo 目錄名(原缺陷)、或 update 把舊名拼成 docs/knowledge-knowledge。"""
+    import subprocess as _sp, os
+    src, proj, home, env, m = _upd_dry_fixture()
+    e = dict(env, LUMOS_HOME=str(src))
+    tool = str(src / "scripts" / "lumos")
+    legacy = proj.parent / "legacyrepo"
+    (legacy / "docs" / "knowledge" / "Systems").mkdir(parents=True)
+    (legacy / "docs" / "knowledge" / "MOC").mkdir()
+    (legacy / "docs" / "knowledge" / "MOC" / "index.md").write_text("---\ntype: moc\n---\n# i\n", encoding="utf-8")
+    (legacy / "docs" / "knowledge" / "Systems" / "a.md").write_text(
+        "---\ntype: system\nstatus: active\n---\n# a\n\n舊名圖譜裡的原筆記內文\n", encoding="utf-8")
+    _sp.run(["git", "init", "-q", "."], cwd=str(legacy))
+
+    def _extra():
+        return sorted(p.name for p in (legacy / "docs").iterdir() if p.is_dir() and p.name.endswith("-knowledge"))
+    hint = m._install_project_hint(legacy) or ""
+    check("★前置★ install 結尾提示教 lumos init --force", hint.rstrip().endswith("lumos init --force"), hint)
+    cmd, out = _enf_suggestion(legacy, home)
+    check("★前置★ enforcement 建議 lumos init --force", cmd == "lumos init --force", out[-600:])
+    r = _sp.run([sys.executable, tool, "init", "--force", "--no-pull"], cwd=str(legacy), env=e, capture_output=True, text=True)
+    log = (r.stdout + r.stderr)[-800:]
+    check("照提示跑 init --force:rc0", r.returncode == 0, log)
+    check("照提示跑 init --force:docs/ 底下沒長出第二個 *-knowledge", _extra() == [], f"{_extra()} {log}")
+    check("照提示跑 init --force:工具檔裝上了", (legacy / "scripts" / "lumos").is_file(), log)
+    claude = (legacy / "CLAUDE.md").read_text(encoding="utf-8") if (legacy / "CLAUDE.md").is_file() else ""
+    check("紀律區塊的圖譜路徑指 docs/knowledge/", "新版紀律:docs/knowledge/" in claude, claude[-400:])
+    r = _sp.run([sys.executable, tool, "update", "--no-pull"], cwd=str(legacy), env=e, capture_output=True, text=True)
+    check("再照跑 update --no-pull:rc0 且沒長出 docs/knowledge-knowledge", r.returncode == 0 and _extra() == [],
+          f"{_extra()} {(r.stdout + r.stderr)[-600:]}")
+    uhead = (r.stdout.splitlines() or [""])[0]
+    check("update 開頭那行講出圖譜在 docs/knowledge/,不印空的 slug=", "docs/knowledge/" in uhead and "slug=）" not in uhead, uhead)
+    r = _sp.run([sys.executable, tool, "doctor"], cwd=str(legacy), env=e, capture_output=True, text=True)
+    dout = r.stdout + r.stderr
+    check("doctor 的紀律區塊檢查對上範本(它用同一條規則算圖譜路徑)",
+          "CLAUDE.md 的工具鏈紀律區塊跟範本一致" in dout and "CLAUDE.md 紀律區塊跟範本不同步" not in dout, dout[-900:])
+    r = _sp.run([sys.executable, tool, "show", "a"], cwd=str(legacy), env=e, capture_output=True, text=True)
+    check("show a 讀得到舊名圖譜裡的原筆記", r.returncode == 0 and "舊名圖譜裡的原筆記內文" in r.stdout, (r.stdout + r.stderr)[-400:])
+    fresh = proj.parent / "Fresh_Repo"
+    fresh.mkdir()
+    _sp.run(["git", "init", "-q", "."], cwd=str(fresh))
+    r = _sp.run([sys.executable, tool, "init", "--no-pull"], cwd=str(fresh), env=e, capture_output=True, text=True)
+    check("對照組:沒有圖譜的新 repo 照舊用 repo 目錄名取名", r.returncode == 0 and (fresh / "docs" / "fresh-repo-knowledge").is_dir()
+          and not (fresh / "docs" / "knowledge").exists(), (r.stdout + r.stderr)[-600:])
+    core = proj.parent / "Core_Rules"   # 對照組:根目錄本身就是圖譜(獨立圖譜 repo),取名照舊走 repo 目錄名 slugify,不拿資料夾原名
+    for d in ("MOC", "Systems"):
+        (core / d).mkdir(parents=True)
+    _sp.run(["git", "init", "-q", "."], cwd=str(core))
+    got = []
+    mod = _load_lumos_mod("lumos_legacy_core")
+    orig_v, orig_s, cwd0 = mod._vendor_toolchain, mod._lumos_src, os.getcwd()
+    mod._vendor_toolchain = lambda s_, r_, sl, no_pull=False, **kw: got.append(sl) or 0
+    mod._lumos_src = lambda source=None: src
+    try:
+        os.chdir(str(core))
+        mod.cmd_init(name=None, force=True, with_hooks=True, no_pull=True)
+    finally:
+        os.chdir(cwd0)
+        mod._vendor_toolchain, mod._lumos_src = orig_v, orig_s
+    check("對照組:獨立圖譜 repo 的 init --force 照舊用 slugify 過的 repo 目錄名", got == ["core-rules"], str(got))
+
+
+def t_vault_slug_round_trip_rejects_bare_dash_knowledge():
+    """圖譜資料夾名↔slug 這對轉換只收得回去的名字(Issues/舊名圖譜佈局docs-knowledge該移除支援或修init)。
+    輸入:docs/knowledge(舊名)、docs/foo-knowledge、docs/knowledge-knowledge 三種合法佈局各轉一次;再造一個只有 docs/-knowledge(去尾碼後是空的)的 repo,
+    照跑 init --force、update、doctor。
+    預期:三種合法佈局轉成 slug 再拼回來是同一個資料夾;docs/-knowledge 推不出 slug——init 與 update 擋下(rc2)、不在 docs/ 底下多建任何資料夾、
+    不寫紀律區塊,doctor 的紀律區塊檢查明講推不出、不判一致。
+    應抓到:docs/-knowledge 去尾碼得空字串,跟舊名的空字串撞在一起,init --force 另建 docs/knowledge、紀律區塊指錯地方(代碼審 r2 正確性席)。"""
+    import subprocess as _sp
+    from pathlib import Path as _P
+    src, proj, home, env, m = _upd_dry_fixture()
+    for rel in ("docs/knowledge", "docs/foo-knowledge", "docs/knowledge-knowledge"):
+        slug = m._slug_of_vault(_P("/r") / rel)
+        check(f"{rel}:轉成 slug 再拼回來是同一個資料夾", slug is not None and m._vault_rel(slug) == rel, repr(slug))
+    check("docs/-knowledge:推不出 slug", m._slug_of_vault(_P("/r/docs/-knowledge")) is None, repr(m._slug_of_vault(_P("/r/docs/-knowledge"))))
+    e = dict(env, LUMOS_HOME=str(src))
+    tool = str(src / "scripts" / "lumos")
+    bad = proj.parent / "dashrepo"
+    (bad / "docs" / "-knowledge" / "Systems").mkdir(parents=True)
+    (bad / "docs" / "-knowledge" / "MOC").mkdir()
+    (bad / "docs" / "-knowledge" / "MOC" / "index.md").write_text("---\ntype: moc\n---\n# i\n", encoding="utf-8")
+    (bad / "scripts").mkdir()
+    (bad / "scripts" / "lumos").write_bytes((src / "scripts" / "lumos").read_bytes())
+    _sp.run(["git", "init", "-q", "."], cwd=str(bad))
+
+    def _dirs():
+        return sorted(p.name for p in (bad / "docs").iterdir() if p.is_dir())
+    for argv in (["init", "--force", "--no-pull"], ["update", "--no-pull"]):
+        r = _sp.run([sys.executable, tool, *argv], cwd=str(bad), env=e, capture_output=True, text=True)
+        out = r.stdout + r.stderr
+        check(f"{argv[0]}:docs/-knowledge 擋下 rc2 並講出推不出", r.returncode == 2 and "推不出" in out, f"rc={r.returncode} {out[-600:]}")
+        check(f"{argv[0]}:docs/ 底下沒多建資料夾", _dirs() == ["-knowledge"], str(_dirs()))
+        check(f"{argv[0]}:沒寫紀律區塊", not (bad / "CLAUDE.md").exists(), "")
+    (bad / "CLAUDE.md").write_text("# c\n", encoding="utf-8")
+    r = _sp.run([sys.executable, tool, "doctor"], cwd=str(bad), env=e, capture_output=True, text=True)
+    dout = r.stdout + r.stderr
+    check("doctor:紀律區塊檢查明講推不出、不判一致",
+          "推不出" in dout and "CLAUDE.md 的工具鏈紀律區塊跟範本一致" not in dout, dout[-900:])
+
+
 def _wire_half(d, hooks=True, claude=True, merge=False):
     """在 d 建 git repo + 圖譜 + scripts/lumos,依參數補 scripts/hooks、CLAUDE.md、舊判準用的 merge-claude-settings.py。"""
     import subprocess
