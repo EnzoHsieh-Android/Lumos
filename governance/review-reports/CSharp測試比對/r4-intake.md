@@ -55,3 +55,12 @@
 1. 斷言收法改成吃結構(呼叫頭最後成員名+接收者鏈正規化,扣除只看呼叫頭範圍),其餘 major 照席位修法折入,重開一個小迴圈。
 2. 範圍再縮:FluentAssertions 多行、`Assert.Collection` 類、鏈尾長串寫進 `_TG_LIMITS` 承認抓不到,放行率改成到期人工讀帳判斷,先讓計劃落地。
 3. 斷言收法整條比照約束式移出,另開小計劃。
+
+## 給人裁的世界查證(2026-12-07,編排者 0b 要求;不動計劃)
+
+- 現成分析器都不比原文:Roslyn 分析器拿語意模型解出「呼叫的是哪個方法」(`IInvocationOperation.TargetMethod`、`GetSymbolInfo` 得 `IMethodSymbol` 再比所屬型別),排版、`global::`、別名都不影響(https://learn.microsoft.com/dotnet/api/microsoft.codeanalysis.diagnostics.analysiscontext )。SonarSource 的 C# 規則判 `Should()` 後面有沒有接斷言、判測試有沒有斷言,也是解符號比已知型別清單(https://github.com/SonarSource/sonar-dotnet/blob/264f68802fd8dfc06259795f4232cbf00f57f0e7/analyzers/src/SonarAnalyzer.CSharp/Rules/AssertionsShouldBeComplete.cs 、https://github.com/SonarSource/sonar-dotnet/blob/befef4b6095f23e024c570bec1c640c83534a9a2/analyzers/src/SonarAnalyzer.CSharp/Rules/TestMethodShouldContainAssertion.cs )。NUnit.Analyzers、xunit.analyzers、FluentAssertions.Analyzers 的原始碼這次沒讀到,只查到它們是同一類 Roslyn 分析器(https://docs.nunit.org/articles/nunit-analyzers/NUnit-Analyzers.html 、https://xunit.net/xunit.analyzers/rules/ 、https://www.nuget.org/packages/FluentAssertions.Analyzers );Stryker.NET 也是在語法樹上變異、不改原文(https://stryker-mutator.io/docs/stryker-net/technical-reference/Mutation%20Orchestration%20Design )。我們零依賴、不跑 dotnet,語意模型這條路用不了。
+- ast-grep 有不靠呼叫頭原文的寫法:關係規則 `has` 帶 `field`(https://ast-grep.github.io/reference/rule.html 、https://ast-grep.github.io/guide/rule-config/relational-rule.html )。編排者在 scratchpad 實跑 ast-grep 0.51.2:`kind: invocation_expression` → `has: {field: function, kind: member_access_expression, has: {field: name, regex: '^(Be|Equal…)$'}}`,多行 `result.Should()⏎.Be(1)`、`Assert⏎.Equal(4, y)`、`global::Xunit.Assert.Equal` 都收到,鏈尾 `.A().A()` 不收(輸出不再隨鏈長平方);泛型頭 `Assert.IsType<Foo>` 沒收到(名字節點是泛型名),正則要容 `<…>` 或改比裡面的識別字;接收者是不是 `Assert`/`Should()` 要再加一層 `has: {field: expression}` 判,這次沒實驗。
+- 三個選項的代價與前例:
+  1. 改吃結構(成員名+接收者兩層 `field` 判):前例最強(Roslyn 與 Sonar 都看「呼叫的是誰」,ast-grep `field` 是它在純語法層最接近的做法),上面實驗已證多行與 `global::` 可解;代價是規則表與扣除演算法要重寫、要再開一個迴圈,而且純語法仍分不出同名的非斷言方法(Sonar 靠語意模型才分得出)。
+  2. 縮範圍、寫進 `_TG_LIMITS`:前例是本計劃已把約束式這樣處理;代價是承認漏報常見排版(Sonarr 語料 `Should()` 行尾接下一行有 35 行),防竄改比對對 FluentAssertions 專案打折,且第 3 輪的平方輸出問題仍在。
+  3. 整條移出另開計劃:前例同約束式;代價是本計劃剩下的期望值比對幾乎沒有收法可用,實質等於延後整個比對,只先落地「沒被執行／跳過」那幾類。
