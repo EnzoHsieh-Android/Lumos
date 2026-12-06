@@ -3,7 +3,7 @@ type: system
 status: doing
 created: 2026-11-05
 updated: 2026-12-06
-responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
+responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;自我檢查程式 check.py 的選擇點讀表與樣本自檢現在 Kotlin 與 C# 兩個語言共用(C# 由語言參數傳入,C# 的規則與型錄歸 [[Systems/csharp規則包]]);不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
 aliases: []
 about_code:
   - configs/ast-grep/kotlin-android/check.py
@@ -111,6 +111,7 @@ summary: |-
   WHY:TEST-27 改由推送前 test-guard 的 tq/no-assertion 守、撤掉提示級 kt-test-no-assertion;TEST-39~42 通電批次寫推送前 test-guard,check.py 的 tq_wiring_problems 驗規則 id 在 _TG_WHY [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:提示級規則預設不接任何閘,test-guard 推送前會擋]
   WHY:CHOICE_KILL_HINTS(存活提示「怎麼殺掉它」每類一句)跟 CHOICE_TIERS 同一種寫法:鍵跟 CHOICE_CATEGORIES 一一對上、值是非空字串,choice_tables 自檢(_choice_hint_problems)對不上就把整張選擇點表判壞、choice-points 與 choice-kill 照既有慣例擋下;choice_tables 多輸出 hints,lumos 讀表同 tiers 那條路 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 1] [因:提示表壞了不該靜默少印一類] [test:t_choice_kill_hints_table]
   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]check.py 的 CHOICE_FIRST_CAND({列號: 那一列某個候選樣板},現在是 C-1 到 C-4 的邊界互換)經 choice_tables 交出 first;自檢(_choice_first_cand)放在讀完列之後,只對「表裡有、類別是 ROR」的鍵驗值要是那一列候選之一,不是就整張表判壞(同 CHOICE_TIERS);表裡沒有(撤列、合成型錄)或不是 ROR 的鍵不起作用、不回報;型錄〈選擇點表〉說明段補一句指到常數 [出處:設計審 design-選擇點變異回報修補 r1 邊界、通才席] [因:只看常數本身的自檢會讓撤列或只帶別類的合成型錄整張表判壞] [不選:型錄表格加一欄(要動全部列與 section_table 欄位)] [test:t_choice_tables_first_cand_problems]
+  WHY:型錄自檢程式的讀表函式改成收參數(型錄路徑、列號前綴、規則包目錄、排第一對照表),Kotlin 與 C# 共用同一個引擎,C# 的規則與型錄另放一個目錄;Kotlin 不帶參數時的結果不變,模組載入時不讀 C# 型錄 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 4] [因:C# 型錄的列號前綴、樣本副檔名與額外檢查(需補的 import 一律是無)跟 Kotlin 不同,但表格格式與自檢項目相同,另寫一支會兩邊漂] [不選:替 C# 另寫一支自檢程式] [test:t_cs_choice_catalog_isolated]
   WHY:[2026-12-06 [[Projects/新專案骨架首推正規路_計劃]]]刪陳述規則 C-18(sbr.yml)的不刪清單多兩支:直接寫在覆寫函式本體的 super.on<大寫開頭>(…),以及直接寫在覆寫 onCreate 本體裡、沒有接收者的 setContent、setContentView、enableEdgeToEdge;父鏈只看直接父層(statements → function_body → 帶 override 的 function_declaration),區域函式、lambda 裡的同名呼叫、非覆寫的同名 onCreate 裡的 setContentView、覆寫函式裡帶接收者的 x.onResume() 照產生刪除壞法(樣本逐行釘),引數與 lambda 內部照掃。分工規則:靠名稱認出、呼叫內部也不值得變異的放乾節點列(整個呼叫判乾),只有刪掉這個呼叫沒意義、內部要照掃的放 C-18 不刪清單(只停用刪除);型錄〈乾節點規則〉說明段寫明。樣本 samples/android-boilerplate.kt [出處:2026-12-03 新 Android 小專案實驗 T7;設計審 design-新專案骨架首推正規路 r1] [因:空白 Activity 範本的 super.onCreate、enableEdgeToEdge、setContent 被當成選擇點要人逐行交代] [不選:加乾節點列(setContent 整個呼叫判乾會連 lambda 裡整棵畫面程式不產生壞法);只看名稱不看覆寫;inside 加 stopBy: end(區域函式的 super.on… 也被排除);排除範本主題檔 Theme.kt(含真分支)] [test:t_skelpush_sbr_framework_calls_sample] [test:t_skelpush_empty_activity_no_choice_points] [test:t_skelpush_catalog_mentions_framework_calls]
 verified_by:
   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"

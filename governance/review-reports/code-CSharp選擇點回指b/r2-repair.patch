@@ -1,0 +1,1566 @@
+diff --git a/configs/ast-grep/csharp-choice/rules-arid/arid.yml b/configs/ast-grep/csharp-choice/rules-arid/arid.yml
+index 3523cb894dccbf19201e31b1e7f001e51d6120c3..1aaca3fc09e0ac4a41ab019ab2da091cc20336ea 100644
+--- a/configs/ast-grep/csharp-choice/rules-arid/arid.yml
++++ b/configs/ast-grep/csharp-choice/rules-arid/arid.yml
+@@ -5,20 +5,22 @@ language: csharp
+ severity: hint
+ message: 記錄與除錯輸出(論文附錄 A.1.1)
+ utils:
+   log-call:
+     kind: invocation_expression
+     any:
+       # ILogger 的擴充方法(名字夠特別,不看接收者):x.LogInformation(…)、x?.LogError(…)
+       - regex: '^[^(]*[.]\s*Log(Trace|Debug|Information|Warning|Error|Critical)\s*\('
+       # 接收者叫 logger、log(可帶底線與 this.)的 Log(…)、BeginScope 不收
+       - regex: '^(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)\s*\??\s*\.\s*Log\s*\('
++      # Serilog 的等級方法(Verbose…Fatal 與帶等級參數的 Write;靜態 Log 與 ILogger 介面同名):接收者照上一行的字表,另認 Log.Logger、Serilog.Log
++      - regex: '^(Serilog\s*\.\s*)?(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)(\s*\.\s*Logger)?\s*\??\s*\.\s*(Verbose|Debug|Information|Warning|Error|Fatal|Write)\s*\('
+       - regex: '^(System\s*\.\s*)?Console\s*\.\s*((Error|Out)\s*\.\s*)?Write(Line)?\s*\('
+       - regex: '^(System\s*\.\s*Diagnostics\s*\.\s*)?(Debug|Trace)\s*\.\s*\w+\s*\('
+ rule:
+   any:
+     - matches: log-call
+     - kind: expression_statement
+       has: {matches: log-call}
+ ---
+ id: CA-2
+ language: csharp
+diff --git a/configs/ast-grep/csharp-choice/rules-syntax/error.yml b/configs/ast-grep/csharp-choice/rules-syntax/error.yml
+index b1b279a229bad4c613ce5fef8fd59b568b100c67..7a4d752335ed7b6e819e1bc9fc413a593e6f098c 100644
+--- a/configs/ast-grep/csharp-choice/rules-syntax/error.yml
++++ b/configs/ast-grep/csharp-choice/rules-syntax/error.yml
+@@ -1,25 +1,26 @@
+ # 文法不認得的語法(tree-sitter 的 ERROR 節點),加上 C# 語法樹會剖錯的兩種形狀:選擇點節點本身、祖先或子孫跟它重疊就略過
+ # ([[Projects/CSharp選擇點回指_計劃]] 範圍 4、〈實測〉1 與 7;用節點種類寫,不寫死例子)。規則 id 兩個語言同名(lumos 的 _CHOICE_SYNTAX_RULE)。
+ id: syntax-error
+ language: csharp
+ severity: hint
+ message: 文法不認得、或語法樹會剖錯的語法
+ rule:
+   any:
+     - kind: ERROR
+     # ① 比較被剖成泛型:`F(a < b, c > d)` 的兩個引數被當成一個宣告運算式 `a<b, c> d`(型別是泛型名)。
+-    # 真的宣告運算式只合法出現在 out 引數(`F(out List<int> x)`)與解構;out 引數不收,解構的泛型型別會被多收(範圍內本來就沒有選擇點)
++    # 真的宣告運算式只合法出現在 out 引數(`F(out List<int> x)`、具名的 `F(x: out List<int> y)`)與解構;out 引數不收,
++    # 解構的泛型型別會被多收(範圍內本來就沒有選擇點)
+     - kind: declaration_expression
+       has: {field: type, kind: generic_name}
+       not:
+-        inside: {kind: argument, regex: '^out\s'}
++        inside: {kind: argument, regex: '^(?:@?\w+\s*:\s*)?out\s'}
+     # 同一種剖錯的兩個變體:第二個比較接的是 >= 或一元式時,泛型名落在指派的左邊(`F(a < b, c >= d)`)或二元運算的運算元
+     # (`F(a < b, c > -d)`)。泛型名本身不能當指派對象或運算元(真的寫法是 List<int>.Empty 這種成員存取、Parse<int>(s) 這種呼叫),所以不會誤中
+     - kind: assignment_expression
+       has: {field: left, kind: generic_name}
+     - kind: binary_expression
+       has: {kind: generic_name}
+     # ② 括號開頭接 - + * & 被剖成轉型:`(a) - b` 變成「轉型成 a、運算元是一元式 -b」(`(a) && b` 是兩層 &,也算)。
+     # 只收這四種:它們同時也是二元運算子;! 與 ~ 接在括號後面只可能是真的轉型,-- 與 ++ 是另一個運算子。
+     # 真的轉型接一元式 `(int)-b` 也會命中(計劃〈不做〉:整段不挑,少檢查)
+     - kind: cast_expression
+diff --git a/configs/ast-grep/csharp-choice/samples/arid.cs b/configs/ast-grep/csharp-choice/samples/arid.cs
+index 1b8a19009642e5f22c7f287a35a06d383c4ee1e1..389ed2da608176a47a0f42e8debdb56987769121 100644
+--- a/configs/ast-grep/csharp-choice/samples/arid.cs
++++ b/configs/ast-grep/csharp-choice/samples/arid.cs
+@@ -24,20 +24,29 @@ public class Arid
+         _logger.LogInformation("count {Count}", count); // HIT CA-1
+         logger.LogWarning("name {Name}", name); // HIT CA-1
+         this._logger.LogError("bad"); // HIT CA-1
+         _maybe?.LogDebug("maybe"); // HIT CA-1
+         _logger.Log(LogLevel.Information, "x"); // HIT CA-1
+         Console.WriteLine(name); // HIT CA-1
+         Console.Error.WriteLine(name); // HIT CA-1
+         System.Console.Write(name); // HIT CA-1
+         Debug.Assert(count > 0); // HIT CA-1
+         Trace.TraceInformation(name); // HIT CA-1
++        Log.Information("count {Count}", count); // HIT CA-1
++        _logger.Warning("w"); // HIT CA-1
++        Log.Logger.Error("e"); // HIT CA-1
++        Serilog.Log.Fatal("f"); // HIT CA-1
++        this.logger?.Debug("d"); // HIT CA-1
++        _logger.Verbose("v"); // HIT CA-1
++        Log.Write(LogEventLevel.Information, "x"); // HIT CA-1
++        Log.CloseAndFlush(); // MISS CA-1
++        Validator.Error(name); // MISS CA-1
+         var scope = _logger.BeginScope("s"); // MISS CA-1
+         var text = Console.ReadLine(); // MISS CA-1
+         var log = Math.Log(count); // MISS CA-1
+         var enabled = _logger.IsEnabled(LogLevel.Debug); // MISS CA-1
+         Save(name); // MISS CA-1 CA-2 CA-3
+ 
+         ArgumentNullException.ThrowIfNull(arg); // HIT CA-2
+         ArgumentException.ThrowIfNullOrEmpty(name); // HIT CA-2
+         ArgumentOutOfRangeException.ThrowIfNegative(count); // HIT CA-2
+         System.ObjectDisposedException.ThrowIf(count < 0, this); // HIT CA-2
+@@ -51,11 +60,16 @@ public class Arid
+         var s = name.ToString(); // MISS CA-3
+         return n.Length + m.Length + t.Name.Length + s.Length + (text?.Length ?? 0) + (int)log + (enabled ? 1 : 0) + (scope is null ? 0 : 1) + ex.Message.Length;
+     }
+ 
+     private static void Save(string s) { }
+ 
+     private static class Guard
+     {
+         public static void ThrowIfBad(int n) { }
+     }
++
++    private static class Validator
++    {
++        public static void Error(string s) { }
++    }
+ }
+diff --git a/configs/ast-grep/csharp-choice/samples/error.cs b/configs/ast-grep/csharp-choice/samples/error.cs
+index 9365d3f1a9b555541e327555f464c7c4d8d77a00..61e74927f2ddf9804d83d7816d63c7feca4a8594 100644
+--- a/configs/ast-grep/csharp-choice/samples/error.cs
++++ b/configs/ast-grep/csharp-choice/samples/error.cs
+@@ -18,20 +18,21 @@ public class Misparsed
+         var q = F(a < b, b > c); // HIT syntax-error
+         var r = F(a < b, c > d); // MISS CS-1 CS-2
+         var ok = F(a < b, (c > d)); // MISS syntax-error
+         var ok2 = F(a <= b, c > d); // MISS syntax-error
+         var ok3 = F(a < b, c > d + 1); // MISS syntax-error
+         var e1 = F(a < b, c >= d); // HIT syntax-error
+         var e2 = F(a < b, c > -d); // HIT syntax-error
+         var same = List<int>.Equals(a, b) == G<int>(c > d); // MISS syntax-error
+         if (Try(out List<int> xs)) return xs.Count > 0; // MISS syntax-error
+         if (Try(out var ys)) return ys.Count > 0; // MISS syntax-error
++        if (Try(xs: out List<int> zs)) return zs.Count > 0; // MISS syntax-error
+         return p && q && r && ok && ok2 && ok3 && e1 && e2 && same;
+     }
+ 
+     // ② 括號開頭接 - + * & 被剖成「轉型成 a、運算元是一元式」
+     public unsafe int Cast(int a, int b, int x, int y, D d, int[] arr)
+     {
+         var m = (a) - b; // HIT syntax-error
+         var p = (a) + b; // HIT syntax-error
+         var t = (a) * b; // HIT syntax-error
+         var n = (a) & b; // HIT syntax-error
+diff --git a/docs/.governance-log.jsonl b/docs/.governance-log.jsonl
+index 2a43d040b46914fedc361cf0ebda680728f67513..aad0eff0c908f61ba6f72c49d72dd7f9254cd477 100644
+--- a/docs/.governance-log.jsonl
++++ b/docs/.governance-log.jsonl
+@@ -127225,10 +127225,14 @@
+ {"ts": "2026-12-06T13:56:10+08:00", "commit": "2940d5ebe", "gate": "bound-tests", "kind": "green", "hard": false, "nodes": ["Systems/bound-tests-gate.md", "Systems/canary-audit.md", "Systems/design-loop.md", "Systems/guard-kill.md", "Systems/lumos-cli-lifecycle.md", "Systems/lumos-cli-read.md", "Systems/slim-get-一行安裝.md", "Systems/slim-install-安裝器.md", "Systems/slim-uninstall-一行卸載.md", "Systems/授權與歸屬.md", "Systems/測試假綠形態.md", "Systems/節點範圍與索引守衛.md"], "note": "59 綠", "secs": 93.0, "secs_kind": "wall", "calc_secs": 0.57}
+ {"ts": "2026-12-06T13:56:17+08:00", "commit": "2940d5e", "gate": "drift-check", "kind": "warned", "hard": false, "nodes": [], "note": "RULE 撤除條件成立 0 條、判不了 1 項(只列出)", "detail": "RULE 撤除條件成立 0 條、判不了 1 項(只列出)", "attempt_id": "20261206T054620Z-31008", "head_sha": "2940d5ebee7aa4087ed2e609c7a22472edfdd617", "check": "retire", "handle": 0, "listed": 1, "base_sha": "0185a4a9b19c4d78e8d3b0719962f1f6a6ad040a"}
+ {"ts": "2026-12-06T13:56:23+08:00", "commit": "2940d5e", "gate": "note-reread", "kind": "blocked", "hard": true, "nodes": ["docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md"], "note": "沒對照 0 篇、已對照 2 篇;規則類條目要處理 2 條;範圍終點 2940d5ebee7aa4087ed2e609c7a22472edfdd617;來源 hook", "detail": "沒對照 0 篇、已對照 2 篇;規則類條目要處理 2 條;範圍終點 2940d5ebee7aa4087ed2e609c7a22472edfdd617;來源 hook", "attempt_id": "20261206T054620Z-31008", "head_sha": "2940d5ebee7aa4087ed2e609c7a22472edfdd617", "layer1": 0, "rejudge": 0, "late": 0, "layer2_notes": 1, "layer2_rows": 2, "rows": [{"path": "docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md", "line": 53, "quote": "WHY:表態那道在 `code-loop pass` 記通過之前也跑(推送檢查同一支判定、同一個適用範圍),表態過期或不完整就不留痕、rc2(例外:一個遠端都沒", "verdicts": ["0e75a95c66cc67c2"]}, {"path": "docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md", "line": 67, "quote": "WHY:情境題多一道盲判核對(在表態那一道裡、跟 tier 無關):lumos code-loop blind-judge --template 印不含任何表態", "verdicts": ["38966341562b30ef"]}], "layer1_fps": [], "branch": "refs/heads/finish-order-r2-2026-12", "fp_counts": {"v2": 2, "v1": 0, "v1_why": {}}, "covered_by": {"v1": 0, "v2": 2}, "v2_only": [{"path": "docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md", "v1": "55dec82d66f937e6", "v2": "6663c5cbc49909a6"}, {"path": "docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md", "v1": "e20f2770bb450927", "v2": "0e75a95c66cc67c2"}]}
+ {"ts": "2026-12-06T13:56:25+08:00", "commit": "2940d5e", "gate": "prepush-summary", "kind": "blocked", "hard": true, "nodes": [], "note": "推送前擋下 1 筆(1 道閘)", "detail": "推送前擋下 1 筆(1 道閘)", "attempt_id": "20261206T054620Z-31008", "head_sha": "2940d5ebee7aa4087ed2e609c7a22472edfdd617", "blocks": 1, "gates_n": 1, "gates": ["reread"], "refs": 1}
+ {"ts": "2026-12-06T13:56:57+08:00", "commit": "2940d5e", "gate": "note-reread", "kind": "blocked", "hard": true, "nodes": ["docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md"], "note": "沒對照 0 篇、已對照 2 篇;規則類條目要處理 2 條;範圍終點 2940d5ebee7aa4087ed2e609c7a22472edfdd617;來源 hook", "detail": "沒對照 0 篇、已對照 2 篇;規則類條目要處理 2 條;範圍終點 2940d5ebee7aa4087ed2e609c7a22472edfdd617;來源 hook", "head_sha": "2940d5ebee7aa4087ed2e609c7a22472edfdd617", "layer1": 0, "rejudge": 0, "late": 0, "layer2_notes": 1, "layer2_rows": 2, "rows": [{"path": "docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md", "line": 53, "quote": "WHY:表態那道在 `code-loop pass` 記通過之前也跑(推送檢查同一支判定、同一個適用範圍),表態過期或不完整就不留痕、rc2(例外:一個遠端都沒", "verdicts": ["0e75a95c66cc67c2"]}, {"path": "docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md", "line": 67, "quote": "WHY:情境題多一道盲判核對(在表態那一道裡、跟 tier 無關):lumos code-loop blind-judge --template 印不含任何表態", "verdicts": ["38966341562b30ef"]}], "layer1_fps": [], "branch": "refs/heads/finish-order-r2-2026-12", "fp_counts": {"v2": 2, "v1": 0, "v1_why": {}}, "covered_by": {"v1": 0, "v2": 2}, "v2_only": [{"path": "docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md", "v1": "55dec82d66f937e6", "v2": "6663c5cbc49909a6"}, {"path": "docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md", "v1": "e20f2770bb450927", "v2": "0e75a95c66cc67c2"}]}
+ {"ts": "2026-12-06T13:57:19+08:00", "commit": "2940d5e", "gate": "drift-check", "kind": "acked", "hard": false, "nodes": [], "note": "Systems/棧別提問表態閘.md:53 reread:照留:判定指出缺『一個遠端都沒有時 pass 兩道不判』的例外,這行已補上同一段括號例外並指向計劃範圍 1;被引的前半句本身仍成立", "detail": "Systems/棧別提問表態閘.md:53 reread:照留:判定指出缺『一個遠端都沒有時 pass 兩道不判』的例外,這行已補上同一段括號例外並指向計劃範圍 1;被引的前半句本身仍成立", "head_sha": "2940d5ebee7aa4087ed2e609c7a22472edfdd617"}
+ {"ts": "2026-12-06T13:57:20+08:00", "commit": "2940d5e", "gate": "drift-check", "kind": "acked", "hard": false, "nodes": [], "note": "Systems/棧別提問表態閘.md:67 reread:照留:判定指出捷徑擋與 spec-differ 例外沒寫,這行已補『例外見情境題引出處那行 WHY…spec-differ』;被引的『不出提醒、不叫作者改碼』在", "detail": "Systems/棧別提問表態閘.md:67 reread:照留:判定指出捷徑擋與 spec-differ 例外沒寫,這行已補『例外見情境題引出處那行 WHY…spec-differ』;被引的『不出提醒、不叫作者改碼』在", "head_sha": "2940d5ebee7aa4087ed2e609c7a22472edfdd617"}
+ {"ts": "2026-12-06T14:55:57+08:00", "commit": "a458870bc", "gate": "anchor-approve", "kind": "approved", "hard": false, "nodes": ["scripts/test_lumos.py"], "note": "接主線 46bc14c54 後重簽(雙方都改了測試檔與掛鉤);使用者授權原話:無人值守，你代簽"}
+ {"ts": "2026-12-06T15:43:42+08:00", "commit": "c425eda4d", "gate": "anchor-approve", "kind": "approved", "hard": false, "nodes": ["scripts/test_lumos.py"], "note": "C# 選擇點回指訊息字樣修補(同名提示、基準沒有結果、人裁建議分流),新增 t_cs_choice_fix4_wording;使用者授權原話:無人值守，你代簽"}
+ {"ts": "2026-12-06T15:44:04+08:00", "commit": "cdd0f36", "gate": "code-loop", "kind": "dispositions", "hard": false, "nodes": [], "detail": "表態 6 題", "branch": "csharp-l2-2026-12", "head_sha": "cdd0f361d2adb7202c0ae167a4c9fe5f9d421df6", "dispositions": {"py-eventloop": {"status": "na", "question": "事件迴圈:async def 裡有沒有同步阻塞(time.sleep/requests/同步 open 讀寫/subprocess.run/大 JSON 解析/CPU 重活)?該換 asyncio.sleep、非同步 client,或用 asyncio.to_thread 丟出去?有沒有「while True + sleep」輪詢該改成等事件或佇列?", "evidence": "", "reason": "這次改動全在同步命令列工具裡,沒有 async def 也沒有事件迴圈,子程序都是同步等待並帶逾時", "issue": "", "carried": true}, "py-parallel": {"status": "na", "question": "並行與上限:互不依賴的 await 有沒有 asyncio.gather/TaskGroup 並行?gather 的集合有沒有上限(無界並行會打爆下游連線池或對方的速率限制,該用 Semaphore 有界)?create_task 的回傳值有沒有存起來並接住例外(沒存=可能被回收、例外無聲蒸發)?", "evidence": "", "reason": "這次改動沒有 asyncio 或執行緒並行;選擇點的跑法是依序一條一條跑測試指令,沒有並行集合可設上限", "issue": "", "carried": true}, "py-external": {"status": "satisfied", "question": "外呼與重試:每個 HTTP/WebSocket/DB 外呼有沒有逾時(requests 預設不逾時=對方掛了你永遠卡住)?重試有沒有退避與上限,而且不會對不可逆操作(下單/付款/寄信)盲目重送?session/client/連線有沒有重用而不是每次新建?斷線重連後本地狀態有沒有重新對齊?", "evidence": "test:t_cs_choice_run_env", "reason": "", "issue": "", "carried": true}, "py-memory": {"status": "satisfied", "question": "記憶體與資料量:大檔/大回應/大查詢有沒有一次讀進記憶體(read()/readlines()/json.load 大檔/fetchall()/read_csv 不分塊)而不是逐行、分塊或 generator?長活的 dict/list/cache 有沒有上限(lru_cache(maxsize=None)、以請求或時間為鍵的快取只增不減)?迴圈裡有沒有逐筆查 DB 或逐筆打 API(N+1)?", "evidence": "test:t_cs_choice_fix2_trx_limit_reason", "reason": "", "issue": "", "carried": true}, "py-hotpath": {"status": "satisfied", "question": "熱路徑:這段會跑大量資料或高頻迴圈嗎?pandas 有沒有 iterrows/itertuples/apply(axis=1)/迴圈裡 concat(該向量化,或先收成 list 最後一次建 DataFrame)?索引式迴圈 range(len(x)) 該不該改成直接迭代或向量運算?list 當佇列 pop(0)、在 list 裡做成員查找,該不該換 deque/set?迴圈裡有沒有重複做不變的工作(每圈重新解析設定、重建物件)?", "evidence": "test:t_cs_choice_fix2_compile_re_long_line", "reason": "", "issue": "", "carried": true}, "py-extcode": {"status": "na", "question": "外部回應碼:這次改動拿外部系統(金流、第三方 API)回來的代碼做判斷。每個碼在官方文件裡的原文意思寫在哪篇筆記?FACT 行要帶 [來源:外部],官方網址寫在 [查:] 欄(不要寫進來源標記)。沒有就先寫一篇,最好寫進改到那支檔的家;特別確認『流程結束』這類碼是不是真的等於業務成功。", "auto": true, "reason": "未觸發:^(?=.{0,2000}$).*?(?:(?<![A-Za-z0-9_])[A-Za-z0-9_]{0,30}(?:resp|result|ret|return|err|error)_?code|(?<![A-Za-z0-9_.])(?:resp|res|result|response)\\.code)(?![A-Za-z0-9_])\\s*(?:===?|!==?)\\s*\\d{3,6}(?![\\d.]), ^(?=.{0,2000}$)(?=.*?(?<![A-Za-z0-9_])(?:code|status|result|[A-Za-z0-9_]{0,30}(?:resp|result|ret|return|err|error|status|response)_?code|[A-Za-z0-9_]{0,30}status)(?![A-Za-z0-9_])).*?(?:(?:===?|!==?)\\s*[\\\"']\\d{3,6}[\\\"']|[\\\"']\\d{3,6}[\\\"']\\s*(?:===?|!==?)|\\.equals\\(\\s*[\\\"']\\d{3,6}[\\\"']|[\\\"']\\d{3,6}[\\\"']\\s*\\.equals\\(), ^(?=.{0,2000}$)(?:.*?\\bcase\\s+[\\\"']\\d{3,6}[\\\"']|\\s*[\\\"']\\d{3,6}[\\\"']\\s*(?:,\\s*[\\\"']\\d{3,6}[\\\"']\\s*){0,10}->), ^(?=.{0,2000}$)(?=.*?(?<![A-Za-z0-9_])(?:code|status|result|[A-Za-z0-9_]{0,30}(?:resp|result|ret|return|err|error|status|response)_?code|[A-Za-z0-9_]{0,30}status)(?![A-Za-z0-9_])).*?\\bin\\s*[\\(\\[\\{]\\s*[\\\"']\\d{3,6}[\\\"']"}}, "candidates": 0, "written_at": "2026-12-06T18:02:32.524785+08:00"}
++{"ts": "2026-12-06T18:55:53+08:00", "commit": "07e659930", "gate": "anchor-approve", "kind": "approved", "hard": false, "nodes": ["scripts/test_lumos.py"], "note": "代碼審第一輪修補補測試;使用者原話:無人值守，你代簽"}
++{"ts": "2026-12-06T21:07:46+08:00", "commit": "07e659930", "gate": "anchor-approve", "kind": "approved", "hard": false, "nodes": ["scripts/test_lumos.py"], "note": "代碼審第一輪修補補測試;使用者原話:無人值守，你代簽"}
++{"ts": "2026-12-06T21:09:24+08:00", "commit": "07e6599", "gate": "nodehome-check", "kind": "blocked", "hard": true, "nodes": ["scripts/lumos", "scripts/test_lumos.py"], "note": "這次提交:新違規 1 條", "detail": "這次提交:新違規 1 條", "head_sha": "07e659930c41401d089db4528c7f85a337d8e7b4", "pairs": [["scripts/lumos", "Systems/csharp規則包.md"], ["scripts/test_lumos.py", "Systems/csharp規則包.md"]], "notes": ["Systems/csharp規則包.md"]}
++{"ts": "2026-12-06T21:10:00+08:00", "commit": "07e6599", "gate": "nodehome-check", "kind": "blocked", "hard": true, "nodes": ["scripts/lumos", "scripts/test_lumos.py"], "note": "這次提交:新違規 1 條", "detail": "這次提交:新違規 1 條", "head_sha": "07e659930c41401d089db4528c7f85a337d8e7b4", "pairs": [["scripts/lumos", "Systems/csharp規則包.md"], ["scripts/test_lumos.py", "Systems/csharp規則包.md"]], "notes": ["Systems/csharp規則包.md"]}
+diff --git a/docs/lumos-toolchain-knowledge/Projects/CSharp後端平移總路線_計劃.md b/docs/lumos-toolchain-knowledge/Projects/CSharp後端平移總路線_計劃.md
+index d8f7d583326040f0c4a82cb34bf6c098bad6b7be..1a3e18e5b3f6b29bc37fa7f43b32188c7d330259 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/CSharp後端平移總路線_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/CSharp後端平移總路線_計劃.md
+@@ -78,10 +78,11 @@ RETIRE-IF: 使用者不再以 C# 為主要工作語言,或六層裡某層連續
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | 分層順序 | 本篇〈實測盤點〉在 LandmarkMember 複本實跑的結果 | 實測 2026-12-04:在 LandmarkMember 複本實跑各項檢查,結果記在本篇〈實測盤點〉 |
+ | 借用 Stryker.NET 做變異 | C# 的差異式變異沿用官方工具,不自寫;細節在用到的那一層計劃逐一查證 | https://stryker-mutator.io/docs/stryker-net/introduction/ |
+ | 借用 Roslyn 分析器做靜態檢查 | C# 的寫法檢查沿用 .NET 內建的程式碼分析,不自寫;細節在用到的那一層計劃逐一查證 | https://learn.microsoft.com/dotnet/fundamentals/code-analysis/overview |
+ 
+ REVISIT:2027-01-15 回頭看第 0、1 層上線了沒;沒上線就重排或縮小範圍。
++REVISIT:2027-01-31 型錄計劃開了之後把「還沒開」那幾處接回連結
+diff --git a/docs/lumos-toolchain-knowledge/Projects/CSharp選擇點回指_計劃.md b/docs/lumos-toolchain-knowledge/Projects/CSharp選擇點回指_計劃.md
+index f09688ec0bcb8f112b4ced685fbd5f5fbe7bb687..e21953093ee64f60ead9effc5c29b81f11f34a0f 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/CSharp選擇點回指_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/CSharp選擇點回指_計劃.md
+@@ -1,15 +1,15 @@
+ ---
+ type: project
+ status: doing
+ created: 2026-12-05
+-updated: 2026-12-05
++updated: 2026-12-06
+ tags:
+   - type/project
+   - status/doing
+   - scope/guards-gates
+ lands_in:
+   - Systems/kotlin規則包
+   - Systems/csharp規則包
+   - Systems/guard-kill
+   - Systems/規格閘
+   - Systems/test-profile-multiplatform
+@@ -43,39 +43,39 @@ related:
+ 總路線第 2 層([[Projects/CSharp後端平移總路線_計劃]])的前半。使用者 2026-12-05 裁定無人值守做完各層(原話:「無人值守，有問題就上網查，直到把所有層全部結束為止」);選擇點回指排在第 2 層是使用者 2026-12-04 同意的(原話:「可以」)。
+ 
+ 總路線把「型錄(含後端業務寫法)」與「選擇點回指」寫在同一層。編排者依無人值守授權拆成兩份計劃:這一份只做選擇點回指的引擎與第一批表(運算子、空值、刪陳述,以及 LINQ、字串、數值與時間這幾組通用的 API 兄弟寫法,含捨入模式互換);後端業務寫法(冪等、補償、對帳時該用哪種捨入的業務規則、訊息重送、快取一致、JWT 驗證)的型錄與業務情境列另開 「CSharp型錄與業務選擇點」計劃(還沒開,開了再接回連結)。拆的理由:引擎改動碰推送閘、要高風險審查;型錄是內容,量大而風險型態不同,合在一起一輪審不完。
+ 
+ PRIOR-ART: 差異式變異「改到的每一行挑一個壞法」本工具已有([[Projects/改動選擇點都要有需求守住_計劃]],照 Google〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 );這一層不另立判法,只多一種語言。C# 現成的變異工具是 Stryker.NET(https://stryker-mutator.io/docs/stryker-net/mutations/ ):它把檔內全部壞法一次編進去、用環境變數切換,只看改動的模式以檔為單位(使用者回報改兩支檔要跑一小時,https://github.com/stryker-mutator/stryker-net/discussions/3013 ),跟「一行一個、回指條款」的形狀不合,所以不直接呼叫它;借它的壞法對照表當型錄出處。編不過的壞法:Kotlin 照舊走 [[Projects/選擇點存活回指條款_計劃]] 的合批編譯檢查;C# 這一版不做合批編譯——那得由工具解析並改寫使用者的測試指令來推出一條只建置的指令,同類工具沒有這種做法,設計審也連兩輪在這裡被打穿——改照 Stryker.NET 的做法,把編不過記成一個狀態交人看(https://stryker-mutator.io/docs/stryker-net/technical-reference/mutant-schemata/ )。判哪支測試紅了:Stryker.NET 透過測試平台介面拿每支測試的結構化結果、不掃主控台文字;這一層不改寫使用者的指令,改用環境變數打開官方的結果檔記錄器(`dotnet test --logger trx`,https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-test ),讀同樣的結構化結果。
+ 
+ RETIRE-IF: C# 選擇點上線後連續兩個月,治理帳裡 C# 檔的壞法事件有超過一半是「跑不出結果」或被放行為「不適用」(表示語法樹加文字替換對 C# 的型別系統太粗),就把 C# 那一列從語言表拿掉、改評估直接接 Stryker.NET;或 Stryker.NET 提供「每行一個壞法、可指定行」的模式時,改接它。
+ 
+ ## 實測
+ 
+-2026-12-05 在本機(ast-grep 0.51.2、.NET SDK 9.0.117、M1 Pro)做了下面幾件事(原始紀錄還沒寫進圖譜,實作時整理成 Verification 筆記):
++2026-12-05 在本機(ast-grep 0.51.2、.NET SDK 9.0.117、M1 Pro)做了下面幾件事(設計階段的原始紀錄在各輪卷證;實作後的實機驗收整理在 [[Verification/2026-12-06_CSharp選擇點實機驗收]]):
+ 
+ 1. **語法樹規則**:裸樣式 `$A > $B` 放進規則檔會被 `ast-grep scan` 拒收(C# 的裸運算式不是合法的頂層程式);要寫成「節點種類 `binary_expression` 加運算子欄位的正則」或「帶外框程式的樣式加選擇器」,兩種寫法在樣本上逐筆命中相同,但只有後者會回傳左右運算元(2026-12-05 設計審時補測)。泛型 `List<int>`、lambda 的 `=>`、`s!` 都不會被當成比較或否定。有幾種形狀語法樹會剖錯而漏掉:`F(a < b, b > c)`(被當成泛型引數;換成不同變數的 `F(a < b, c > d)` 也一樣)與 `(a) - b`(被當成轉型接一元運算;第三輪補測 `(a) + b`、`(a) * b`、`(a) & b`、`(x) - (y)`、`(d.B) - 1`、`(arr[0]) - 1` 也一樣,見第 7 點)。兩邊都是識別字的字串串接 `s + a` 語法樹上跟數字加法分不出來。
+ 2. **壞法候選**:建一個類別庫加 xunit 測試的小方案,換了 91 筆壞法:測試殺得掉 75 筆、編不過 10 筆、測試分不出 4 筆、掛住 2 筆。編不過的集中在型別敏感的互換(取結果的 `WhenAll`、回傳值被用的 `TryAdd`、字串的 `+` 換 `-`、可空值型別的 `??` 換 `!`)。
+ 3. **dotnet 的三個陷阱**:編不過、測試紅、掛住的離開碼都是 1,只能比對輸出的 `error CS`;`dotnet test` 自己建置失敗時輸出沒有 `Build FAILED` 字樣;編不過之後帶 `--no-build` 再跑會拿上一次的舊 dll 跑出綠燈、離開碼 0。
+ 4. **成本**:290 行的小方案,改一行後逐支跑一次約 1.2 秒;真實專案的建置時間沒量,實機驗收時在 LandmarkMember(使用者的 C# 後端專案;只在它的唯讀複本上跑)補量。
+ 5. **掛住**:迴圈條件換成 `true`、無限等待換掉取消權杖會掛住;`dotnet test` 加 `--blame-hang-timeout <秒數>` 擋得住,但不加 `--blame-hang-dump-type none` 會留下傾印檔(實測一次 5.7GB)。
+ 6. **設計審第二輪補測**(三席與編排者各自重現;編排者的紀錄在卷證 `governance/review-reports/CSharp選擇點回指/r2-intake.md`〈編排者重現〉):方案含兩個測試專案、篩選只對得到其中一個時,帶 `RunConfiguration.TreatNoTestsAsError=true` 離開碼 1、不帶離開碼 0;篩選完全對不到任何測試而不帶時也是離開碼 0。每次跑,每個測試組件結尾各印一行總結(`Failed!  - Failed:     1, Passed:     2, Skipped:     0, Total:     3, …`),每支紅的測試印一行結果行(`Failed TestsA.OrderTests.Total_Negative [1 ms]`)。沒有 `obj` 資料夾時帶 `--no-restore` 建置離開碼 1(`error NETSDK1004`)。崩潰傾印的型態只有 full 與 mini、沒有 none(官方文件);資源併發席實測帶 `--blame-crash` 時,壞法造成的堆疊溢位約 10 秒寫出 5.7GB 的傾印檔。這一點講的結果行與總結行,第三輪起不拿來判定(見第 7 點)。
+ 7. **設計審第三輪補測**(編排者的紀錄在卷證 `governance/review-reports/CSharp選擇點回指/r3-intake.md`〈編排者重現〉;兩個 xunit 測試專案的小方案、dotnet 9.0.117、帶關掉常駐編譯的三個環境變數):中文語系加 `-v q` 跑測試,主控台只剩中文的總結行、沒有結果行;測試帶自訂顯示名稱時,主控台印的是顯示名稱、不是類別與方法(正確性席、邊界席實測)。同一次跑設 `VSTestLogger=trx` 與 `VSTestResultsDirectory=<資料夾>` 兩個環境變數,每個測試組件各產生一份結果檔,每筆結果的定義帶類別全名與方法名:自訂顯示名稱那支是(`Shop.OrderTests`,`Total_Negative`)、巢狀類別是(`Shop.OrderTests+Nested`,`Total`)、中文方法名是(`Shop.OrderTests`,`計算總額`)、參數化的兩筆都是(`Shop.OrderTests`,`Th`)。邊界:指令自己帶 `--logger` 時,我們的資料夾 0 份結果檔;自己帶 `--results-directory` 時,結果檔跑到使用者的資料夾、我們的 0 份;篩選對不到任何測試時,有結果檔但 0 筆結果、離開碼 0;帶掛住逾時選項時結果檔照常產生。用環境變數就能打開記錄器這一點沒找到官方文件明寫,以這次實測為準。另外,折入第三輪發現時用 ast-grep 0.51.2 補掃了轉型的形狀:規則「轉型運算式的運算元是前置一元式」命中 `(a) - b`、`(a) + b`、`(a) * b`、`(a) & b`、`(x) - (y)`、`(d.B) - 1`、`(arr[0]) - 1`,也命中真的轉型 `(int)-b`;不命中 `(a) | b`(它被正常剖成二元運算)。
+ 
+ ## 用詞
+ 
+ - **語言表**:工具裡一張以語言為鍵的表,每列寫這個語言的測試平台 profile 名(副檔名由那個 profile 在測試平台表裡的值衍生,不另寫)、型錄檔、規則包、列號前綴、生效日、文字編輯用的語法參數、選擇點的 C# 跑法要用的東西(額外帶的環境變數、要不要暖身、要不要讀結果檔、壞法編不過的錯誤行樣式)、支不支援合批編譯等(完整欄位以範圍 1 為準)。選擇點這條鏈上所有「只看某語言」的判斷都查這張表。
+ - **語法樹工具**:ast-grep。一次呼叫只能帶一份規則包設定檔。
+ - **情境題**:另一個只對 Kotlin 的機制(表態題 `kt-situation`),拿改到的段落去對 Kotlin 型錄的情境決策表;跟選擇點共用「取改動段落」的函式與副檔名常數。
+ - **宣告了 C# 測試平台**:用平台載入函式(`load_platforms`)旁的一支共用函式判(第 0 層現有判「有沒有宣告測試平台」的那支判法搬過去;誠實層與選擇點的要求判定都呼叫它,兩層不互相呼叫,見範圍 3):讀工作目錄的 `.lumos/config.json` 一次(最外層是物件;`platforms` 非空時每個平台的 profile 名都是工具認得的;沒有 `platforms` 時 `test_profile` 是工具認得的名字),成立之後再看有沒有平台的 profile 是 `csharp-xunit`。沒有設定檔、沒寫、單平台的 profile 名打錯時,工具內部會退回 `csharp-xunit` 預設值——那種不算宣告。`platforms` 裡有平台的 profile 名打錯時也不算宣告(讀平台設定本來就會報設定錯誤,照現在那條路)。設定讀的是工作目錄那一份,跟 Kotlin 路徑現在讀 `run_cmd` 的來源相同。
+ - **實際看的語言**:分兩種場合。推送前判定與誠實層:語言表裡、專案宣告了它的測試平台、而且生效日不晚於今天的語言(Kotlin 在誠實層照現在一律算,見範圍 7;推送前判定對 Kotlin 的條件照現在,見範圍 3)。**手動入口**(列出選擇點、跑壞法、存活判讀材料、放行、人裁補條款時指定選擇點這五個):Kotlin 無條件算(照現況,不看宣告、不看生效日);C# 要「專案宣告了 C# 測試平台、而且 C# 的生效日不晚於今天」才算。五個手動入口用同一個集合。
+ - **選擇點的 C# 跑法**:執行核心裡的一個開關,兩個條件都成立才算打開:①呼叫端明確打開——只有選擇點的兩個呼叫端(跑壞法的指令、人裁補條款時指定選擇點)會傳;②專案宣告了 C# 測試平台(上面那支共用宣告判斷;沒宣告而被預設成 `csharp-xunit` 的專案不算),而且正在跑的那個平台的 profile 是 `csharp-xunit`。只在它打開時才生效的有六樣:額外的五個環境變數、暖身、逾時改算、讀結果檔來歸因與判「沒有結果」、用錯誤行判壞法編不過、開跑前檢查。一般的破壞測試指令(guard kill、kill-add 的試跑、合約殺傷力)與合約測試閘不打開它,對 C# 平台的歸因、基準次數、逾時、判定跟改動前完全相同。怎麼傳見範圍 3。
+-- **結果檔**:測試平台的 trx 記錄器寫出的 XML 檔(每個測試組件一份)。裡面每筆 `UnitTestResult` 有**結果**(`outcome` 屬性:`Passed`、`Failed`、`NotExecuted` 等),並用測試編號對到一筆 `UnitTest`;那一筆底下的 `TestMethod` 帶**類別全名**(`className`,含命名空間;巢狀類別用 `+` 接,例 `Shop.OrderTests+Nested`)與**方法名**(`name`;不是自訂的顯示名稱)。**失敗的結果**:結果不是 `Passed` 也不是 `NotExecuted` 的那幾筆(`Failed`、`Error`、`Timeout`、`Aborted` 等)。**沒有結果**:那一次跑專用的資料夾裡一份可解析的結果檔都沒有,或全部結果檔合計 0 筆結果。
++- **結果檔**:測試平台的 trx 記錄器寫出的 XML 檔(每個測試組件一份)。裡面每筆 `UnitTestResult` 有**結果**(`outcome` 屬性:`Passed`、`Failed`、`NotExecuted` 等),並用測試編號對到一筆 `UnitTest`;那一筆底下的 `TestMethod` 帶**類別全名**(`className`,含命名空間;巢狀類別用 `+` 接,例 `Shop.OrderTests+Nested`)與**方法名**(`name`;不是自訂的顯示名稱)。**失敗的結果**:結果不是 `Passed` 也不是 `NotExecuted` 的那幾筆(`Failed`、`Error`、`Timeout`、`Aborted` 等)。**沒有結果**:那一次跑專用的資料夾裡一份可解析的結果檔都沒有,或全部結果檔合計 0 筆結果;對某一支綁定的測試另外還有一種——結果檔裡綁定的那支沒有一筆真的執行過(全部被跳過,或篩選沒選到;對到兩個以上類別時要全部執行過),見〈審計修正紀錄〉實作階段補充 (g)(i)。這時離開碼不是 0 而且結果檔裡有失敗的結果才落到歸因(弱證據),其餘都算沒有結果。
+ - **暖身那一次**:選擇點的 C# 跑法在每個隔離工作樹、每個宣告的 C# 平台,第一條基準指令之前把那一條指令先跑一次(沒過時下一條基準指令再當暖身,直到有一次過),只用來把冷建置(含套件還原)的成本付掉;它的結果只看「離開碼 0 而且有結果」,耗時不算進基準耗時(範圍 6)。工具不另外推一條建置指令。
+ - **自動產生的檔**:工具或框架產生、不是人寫的原始檔(資料庫遷移、設計工具與原始碼產生器的輸出);判法見範圍 2。
+ - **同語言平台**:某支檔的語言,跟某個測試平台的 profile 在語言表裡屬於同一列。
+ - **合批編譯檢查**、**無效壞法**(帳上的 `invalid` 事件)、**跳過集合**、**沒有可用壞法**(一行的候選全都編不過,狀態 `exhausted`):照 [[Projects/選擇點存活回指條款_計劃]]〈用詞〉,這一層不改定義;C# 平台這一版不做合批編譯(範圍 6),這幾個詞只對 Kotlin 平台有意義。
+ - **選擇點表**、**乾節點規則**、**錨點**、**型別前提**、**列號**、**行指紋**、**壞法身分**(帳上的 `new_sha`:套上壞法後那幾行的雜湊)、**守的測試**、**碰到的計劃**、**生效日**:照 [[Projects/改動選擇點都要有需求守住_計劃]]〈用詞〉。
+ - **跑不出結果**:一個壞法的判定既不是殺掉也不是存活(帳上 `no_result`),推送前要人處置。選擇點的 C# 跑法另有兩種會記成跑不出結果的情形:壞法編不過(範圍 6)、沒有結果(範圍 3)。**同組停**:同一個壞法守的測試裡,有一支出了決定性結果(殺掉、編不過、逾時)就不再跑其餘的。
+ - **合併快篩**:把守的測試合成一次 Gradle 呼叫、只用來確認「全部存活」([[Projects/選擇點變異加速_計劃]])。**逐測試覆蓋**:用 JaCoCo 量每支測試經過哪幾行、只跑經過那一行的測試。**感染觀測**:壞法存活後插一段觀測式,看壞法有沒有真的改變值。三者都照 Gradle 寫。
+ 
+ ## 範圍
+ 
+@@ -305,21 +305,21 @@ RETIRE-IF: C# 選擇點上線後連續兩個月,治理帳裡 C# 檔的壞法事
+ - [S4] [scope:3] 當專案沒有設定檔、或設定檔沒寫 `test_profile` 與 `platforms`、或 profile 名打錯時,推送前判定對 `.cs` 改動 應 不要求(原因含「沒有宣告 C# 測試平台」);明寫 `test_profile: csharp-xunit` 或 `platforms` 裡有 `csharp-xunit` 平台時 應 要求;只改到 C# 測試檔時 應 不要求(原因含「改到的行沒有 C# 正式碼」);計劃日期早於 C# 生效日時 應 不要求;宣告了 C# 平台、今天不早於 C# 生效日、改到有選擇點的 `.cs` 而沒碰到任何進行中計劃時 應 擋「無規格」、訊息 應 含補 `lands_in` 與生效日環境變數兩個出口;`LUMOS_CHOICE_SINCE_CSHARP` 應 只改 C# 的生效日、不改 Kotlin 的;只設 `LUMOS_CHOICE_SINCE=9999-12-31` 時 C# 應 也不要求、推送那一圈 應 立刻回空;Kotlin 的生效日設在未來而 C# 的變數設成已到時,推送那一圈 應 照跑並要求 C# 改動;專案只宣告 Kotlin 平台、同一次改動含 `.kt` 與 `.cs` 時,結果 應 只有 `.kt` 的行(`.cs` 不掃、不擋);只宣告 C# 平台的專案在通過代碼審前的預判 應 跟推送前同一份判定(有缺紀錄的行就擋),沒有宣告任何語言表平台的專案 應 直接放行;C# 的生效日被環境變數推到未來時推送那一圈 應 印一行 C# 版的被環境變數關掉提醒;C# 還沒生效時列出選擇點的指令 應 不列 `.cs` 的選擇點、跑壞法的指令 應 不跑 `.cs` 的行(兩個指令看同一個語言集合);沒有設定檔、`LUMOS_CHOICE_SINCE=9999-12-31` 的 repo 改 `.kt` 時,列出選擇點 應 照列(跟改動前相同);`LUMOS_CHOICE_SINCE_CSHARP` 是空字串、`off`、`2026/12/01` 這類不是 YYYY-MM-DD 的值時 應 當沒設;宣告了 C# 平台、C# 已生效、改到 `.cs` 正式碼、碰到的進行中計劃都早於 C# 生效日時,推送前 應 不要求、應 印一行以「提醒:」開頭並含「早於 C# 選擇點的生效日」的提醒;缺紀錄的行裡有 `.cs` 時處置句 應 多含放行標不適用與 `LUMOS_CHOICE_SINCE_CSHARP` 兩個出口,缺紀錄的只有 `.kt` 時處置句 應 跟改動前逐字相同;設定檔不是合法 JSON、或 `platforms` 裡有平台的 profile 名打錯,而 Kotlin 已生效時,推送那一圈 應 照改動前印「判不了要不要求」的提醒並記帳(不靜默回空);C# 的「無規格」訊息 應 另含用圖形介面推送、環境變數帶不進去時改補 `lands_in` 的那一句 [test:t_cs_choice_requirement]
+ - [S5] [scope:3] 當專案同時有 Kotlin 與 C# 平台、條款各綁一支 Kotlin 測試與一支 C# 測試時,`.cs` 檔的壞法 應 只跑 C# 平台那支測試,`.kt` 檔的壞法 應 只跑 Kotlin 平台那支;條款只綁 Kotlin 測試而改到 `.cs` 時,推送前 應 不因那幾行 `.cs` 擋下、應 印一行沒有測試守只能人驗的提醒,跑壞法的指令 應 跳過它們、帳上 應 沒有它們的「跑不出結果」,這兩處講 C# 的字樣 應 含 `csharp-xunit`、講 Kotlin 的字樣 應 跟改動前逐字相同;只改 Kotlin 的測試檔內容後,C# 行的守的測試雜湊 應 不變(跑壞法前對帳、覆蓋指紋、壞法事件、感染事件的比對、推送前數過期紀錄 各處都是);只有 Kotlin 平台的專案各處算出的守的測試雜湊 應 跟改動前相同 [test:t_cs_choice_guard_same_lang]
+ - [S6] [scope:3] 當選擇點的 C# 跑法要跑、C# 平台的 `run_cmd` 原始字串裡有整詞的 `--no-build` 或 `--no-restore`、或有任何 `--blame-crash` 開頭的選項、或有 `--blame-hang` 開頭的選項而整條字串沒有把 `--blame-hang-dump-type` 設成 `none`、或 `run_cmd` 缺、是清單、是數字時,跑壞法的指令與人裁指定選擇點 應 擋下不跑、離開碼 2、訊息各自講出是哪一樣、不丟例外;選項寫成 `選項名 值`、`選項名=值`、`選項名:值` 三種 應 都認得;選項前面有包裝指令(`timeout 600 dotnet test …`)、環境變數前綴、`cd x &&`、整段包在 `bash -lc '…'` 裡、行尾有帶單引號的註解時 應 照樣擋;`dotnet build && dotnet test --no-build` 應 擋、訊息 應 建議拿掉 `--no-build`;選項名只是別的詞的一部分(`--no-buildx`、`Name~--no-build`)時 應 不擋;沒有 `RunConfiguration.TreatNoTestsAsError=true` 時 應 不擋;引號不成對的 `run_cmd` 應 不被這道檢查擋(shell 自己失敗、落到基準不綠);`run_cmd` 含 `TreatNoTestsAsError` 而基準不綠時,訊息 應 多含多測試專案帶這個旗標會讓基準變紅那一句;一般的破壞測試指令(guard kill)對同一條 `run_cmd` 應 不做這幾道檢查;C# 平台設 `coverage: true` 時 應 照跑、不做逐測試覆蓋、印一行不支援的提醒;Kotlin 平台的 `run_cmd` 不受這幾道檢查影響 [test:t_cs_choice_run_cmd_guards]
+ - [S7] [scope:4] 當用真的語法樹工具掃 C# 規則包的樣本時,每一個標記命中的位置 應 命中標的列號、每一個標記不中的位置 應 不中;C# 型錄的每一列 應 有同列號的規則、規則包裡 應 沒有多出的列號;C# 規則包 `samples` 資料夾裡的 `.cs` 樣本 應 被規則包樣本的排除認得(不當產品程式),同一個資料夾的 `.py` 應 照掃,`.kt`、`.kts` 樣本的結果 應 跟改動前相同;型錄檔頭的列數 應 等於表裡的列數;C# 的每一個比較列 應 在「排第一」對照表裡有項目;需要運算元的列的每一個命中 應 帶回運算元(把其中一列改寫成只有節點種類加正則後,自檢 應 回報問題);樣本 `(a) - b`、`(a) + b`、`(a) * b`、`(a) & b` 應 都命中語法錯誤規則、`(a) | b` 應 不命中;條件存取那一列每個標記命中的位置 應 定位得到 `?.`(把樣本改成中間夾註解、定位不到的形狀後,自檢 應 回報問題) [test:t_cs_choice_catalog_selfcheck]
+ - [S8] [scope:4] 當 C# 型錄有一列「需補的 import」不是 `(無)`、或列號用了 `C-` 前綴、或錨點不在共用詞表時,C# 的讀表 應 回報問題而且整張 C# 表不用;同一時間 Kotlin 的讀表結果 應 不變;自檢模組載入時 應 不讀 C# 型錄(把 C# 型錄檔換成壞內容後載入模組、讀 Kotlin 的表與情境決策表 應 照常) [test:t_cs_choice_catalog_isolated]
+ - [S9] [scope:5] 當對 C# 原始碼套壞法時:`a > b` 的第一個候選 應 是 `a >= b`;`x = a ?? b;` 換非空斷言 應 是 `x = a!;`;`x = F() ?? b;` 應 是 `x = F()!;`(呼叫算單一記號,不包括號);`x = a + b ?? c;` 應 是 `x = (a + b)!;`;`a?.M()` 應 是 `a!.M()`(`?.` 兩個字元原地換成 `!.`,其餘位元組不動),接收者與 `?.` 之間隔了換行與縮排時 應 一樣換得到,`a?[0]` 應 不產生這一列的候選;`xs.First()` 應 是 `xs.FirstOrDefault()`(只換識別字,前後字元不動);`StringComparison.Ordinal` 應 是 `StringComparison.OrdinalIgnoreCase`;`var ok = a * b\n    is int;` 的 `*` 換成 `+` 應 加括號成 `(a + b)`(Kotlin 的規則會因為隔了換行而不加);大括號裡三句中間那句呼叫陳述刪掉後 應 其餘兩句不動 [test:t_cs_choice_edits]
+ - [S10] [scope:5] 當運算元以 `$"`、`@"`、`"""`、`$$"""` 開頭時,算術列 應 不挑這一行的 `+`;`var t = $"a{x}" + b + c;` 的兩個 `+` 應 都不挑(字串鏈);運算元是 `'c'` 時 應 照挑;改到的行是 `using System;`、`using System.Linq;`、`global using X;`、`using A = B.C;`、`namespace A.B;` 時 應 不算改到;`using var s = Open();`、`using (var s = Open())`、`using Stream s = Open();` 應 照算;註解裡、字串裡、內插字串的洞裡的運算子 應 不被挑;逐字字串 `@"C:\dir\"` 與字串裡的 `'"'` 之後同一行的運算子 應 照挑;改到 `var q = $"{s.Replace('"', ' ')}";` 與下一行 `if (a > b)` 時,下一行的 `>` 應 照挑(一般字串與內插字串在行尾收尾,錯位不過行);逐字字串跨行時,第二行字串裡的運算子 應 不被挑 [test:t_cs_choice_changed_lines]
+ - [S11] [scope:6] 當平台是 C#(C# 不做合批編譯)、設定沒寫 `compile_check` 時,跑壞法的指令 應 不做合批編譯;明寫 `compile_check: true` 應 也不做、跑壞法的指令 應 印一行這個平台不支援合批編譯的提醒並照逐支跑;整趟 應 沒有任何 `dotnet build` 呼叫(工具只跑專案設定的 `run_cmd`);某行候選 1 編不過時 應 記一筆跑不出結果(原因壞法編不過)、不換成候選 2、帳上 應 沒有 invalid 事件;`compile_check` 不是布林時 應 照改動前報設定錯誤;Android 平台合批編譯的預設與行為 應 跟改動前相同 [test:t_cs_choice_no_compile_batch]
+ - [S12] [scope:6] 當選擇點的 C# 跑法壞版的測試輸出有一行 `…Vm.cs(5,20): error CS0019: …`(沒有 `Build FAILED`)、離開碼 1 時,那個壞法 應 記「跑不出結果」、原因是壞法編不過、同組其餘測試不再跑;錯誤代碼是 `IDE0005`、路徑含空白、行首有空白時 應 一樣判成壞法編不過;結果檔有失敗的結果、輸出又有錯誤行時 應 仍是壞法編不過、不是殺掉;輸出只有 `error MSB3027` 或 `error NETSDK1004`(不帶 `.cs(行,欄)` 位置)、沒有結果檔時 應 不判成壞法編不過、應 記跑不出結果(原因是沒有讀到任何測試結果);錯誤行落在超過輸出上限的中段時 應 仍被判到;記成壞法編不過的行在推送前 應 照跑不出結果要人處置;Kotlin 平台的輸出含字樣 `error CS1234` 時 應 照 Kotlin 原本的判法(不因此判成編不過);一般的破壞測試指令跑 C# 平台、輸出有同樣的錯誤行時 應 照改動前的判法 [test:t_cs_choice_compile_fallback]
+ - [S13] [scope:7] 當專案宣告了 C# 測試平台、C# 的生效日不晚於今天、改到 `.cs` 時,推送判定小結與列出選擇點 應 不把那支檔列為選擇點沒看的檔;宣告了 C# 平台而 C# 的生效日晚於今天(含被環境變數推到未來)時,這兩處 應 把它算進沒看的檔,列出選擇點的提醒行 應 以「提醒:」開頭並含「對 C# 還沒生效」,推送判定小結 應 維持只印支數的形狀(不含那句字樣);同時宣告了 C# 與 Java 平台、改到 `.java` 時,列出選擇點的提醒行 應 含「選擇點只看 Kotlin、C#」;只宣告 Kotlin 與 Java 平台(沒宣告 C#)、改到 `.java` 時,那一行 應 跟改動前逐字相同(含「選擇點只看 Kotlin,」);路徑或檔名認得出的自動產生檔 應 不列為沒看的檔,只靠檔頭認出的 應 照列;把語言表的 C# 那一列拿掉後,同時宣告 C# 與 Java 的專案改到 `.java` 的那一行 應 回到「選擇點只看 Kotlin,」的原字樣;只宣告 Kotlin 平台或沒宣告任何平台時,這兩處的輸出 應 跟改動前相同 [test:t_cs_choice_honest_layer]
+-- [S14] [scope:8] 當在真的 .NET 9 小方案上從頭跑一次時,應 至少各有一筆殺掉、存活、壞法編不過,推送前判定 應 擋下存活那一行與編不過那一行;先完整建置一次、再讓下一個壞法的建置逾時被砍之後,再下一次建置 應 用還原後的原始碼;整檔 CRLF 的檔跑完壞法後 應 跟原檔逐位元組相同;帶 `--blame-hang-timeout <秒數> --blame-hang-dump-type none` 的 `run_cmd` 應 過得了開跑前檢查、掛住的壞法 應 自己結束而且不留傾印檔;方案含兩個測試專案、篩選只對得到其中一個時基準 應 是綠的;機器語系是中文、`run_cmd` 帶 `-v q`、被殺的測試帶自訂顯示名稱時 應 照樣歸因成殺掉 [manual:照 Verification 筆記的步驟在本機 .NET 9 真跑一次並貼輸出,另貼 LandmarkMember 複本的暖身那一次與基準的耗時、壞法編不過的比例;CI 沒有 .NET SDK 所以不綁自動測試;skill、手冊與 README 的改字由代碼審核對]
++- [S14] [scope:8] 當在真的 .NET 9 小方案上從頭跑一次時,應 至少各有一筆殺掉、存活、壞法編不過,推送前判定 應 擋下存活那一行與編不過那一行;先完整建置一次、再讓下一個壞法的建置逾時被砍之後,再下一次建置 應 用還原後的原始碼;整檔 CRLF 的檔跑完壞法後 應 跟原檔逐位元組相同;帶 `--blame-hang-timeout <秒數> --blame-hang-dump-type none` 的 `run_cmd` 應 過得了開跑前檢查、掛住的壞法 應 自己結束而且不留傾印檔;方案含兩個測試專案、篩選只對得到其中一個時基準 應 是綠的;機器語系是中文、`run_cmd` 帶 `-v q`、被殺的測試帶自訂顯示名稱時 應 照樣歸因成殺掉 [manual:照 [[Verification/2026-12-06_CSharp選擇點實機驗收]] 的步驟在本機 .NET 9 真跑一次並貼輸出,另貼 LandmarkMember 複本的暖身那一次與基準的耗時、壞法編不過的比例;CI 沒有 .NET SDK 所以不綁自動測試;skill、手冊與 README 的改字由代碼審核對]
+ - [S15] [scope:3] 當選擇點的 C# 跑法壞法那一次離開碼不是 0、結果檔裡失敗的結果只有(`Shop.OrderTests`,`Total_Negative`)而綁定的測試是 `Total`(或 `OrderTests.Total`)時,應 不算綁定測試殺掉(結果是沒有歸因的弱證據),那支測試帶自訂顯示名稱(主控台印的名字以 `Total` 開頭)時 應 仍然不算;失敗的結果是(`Shop.OrderTests`,`Total`)時,綁 `Total`、綁 `OrderTests.Total`、綁 `Shop.OrderTests.Total` 應 都算殺掉;綁 `OrderTests.Total` 而失敗的只有(`Shop.PaymentTests`,`Total`)時 應 不算,綁 `PaymentTests.Total` 應 算殺掉;失敗的是巢狀類別(`Shop.OrderTests+Nested`,`Total`)時,綁 `Nested.Total` 應 算殺掉、綁 `OrderTests.Total` 應 是弱證據;方法名是中文(`計算總額`)時,綁 `計算總額` 與綁 `OrderTests.計算總額` 應 都算殺掉;參數化測試同一個(類別全名,方法名)有多筆結果、其中一筆失敗時 應 算那支失敗;結果是 `Error`、`Timeout`、`Aborted` 的 應 算失敗的結果,`NotExecuted` 應 不算;只綁方法名而基準那一次的結果檔裡這個方法名跑到兩個以上不同的類別全名時 應 一律是弱證據、訊息 應 含改綁 `類別.方法`,只跑到一個類別時(就算別的測試檔的斷言裡引用了同一個字)應 照常歸因;資料夾裡沒有任何可解析的結果檔(含離開碼 0、含檔案內容不是合法 XML)、或全部結果檔合計 0 筆結果時,那一次 應 記跑不出結果、原因 應 含篩選對不到、`--logger`、`--results-directory`、Microsoft.Testing.Platform、測試主機當掉這幾種可能、不丟例外;兩個測試專案一份有結果、一份 0 筆時 應 照常判;輸出有編譯錯誤行又沒有結果檔時 應 是壞法編不過(編不過優先於沒有結果);主控台輸出是中文、或指令帶 `-v q` 時,判定 應 跟英文完整輸出相同;每一次跑的結果資料夾 應 是新建的、在隔離工作樹之外、讀完之後不存在;條款的測試綁定名寫 `OrderTests.Total` 或 `OrderTests.計算總額`、C# 測試檔裡有那個方法時,條款的綁定狀態 應 是 bound(不是懸空),同樣寫法在 Kotlin 平台的判定 應 跟改動前相同,`_classify_test_refs` 與 `_choice_test_blobs` 對 Kotlin 平台的結果 應 跟改動前各自相同;一般的破壞測試指令(guard kill)跑 C# 平台(含沒有設定檔、只寫 `test.run_cmd` 而被預設成 `csharp-xunit` 的專案)時,歸因 應 照改動前在整段輸出裡找名字、不讀結果檔;Kotlin 平台的比對 應 跟改動前相同(子字串) [test:t_cs_choice_attribution]
+ - [S16] [scope:2] 當改到的檔是 `src/App/Migrations/20261205_X.cs`、`src/App/Form1.Designer.cs`、`src/App/Gen.g.cs`、或開頭註解含 `<auto-generated />` 的 `.cs`(含檔案最開頭帶 U+FEFF 記號的)時,選擇點 應 不挑它、要求判定 應 不把它算成 C# 正式碼、輸出 應 有一行略過的支數;`src/App/Migrationsx/A.cs` 與檔頭註解之後才出現那個字樣的檔 應 照挑;改到一行 `_logger.LogInformation("x");` 與下一行 `if (a > b)` 時,前者 應 被乾節點蓋掉不產生選擇點、後者 應 產生選擇點;規則包回了一個不屬於這個語言任何前綴的列號時 應 回報表壞;`src/MyApp.Tests/OrderServiceTest.cs` 與 `MyApp.Tests/Orders/PricingFacts.cs` 應 算測試檔(不挑、不算 C# 正式碼),`src/App/Latest.cs` 與 `src/Contest/Foo.cs` 應 算正式碼(照挑);共改對照的測試檔判法與誠實層替 `OrderServiceTest.cs` 標的種類 應 跟改動前相同(額外判法只由選擇點的兩個呼叫端傳入);只靠檔頭認出的自動產生檔 應 照算進回報上限的檔數(那支讀者只看路徑與檔名);不是 UTF-8 的 `.cs`(例:Big5 編碼、含中文字串)應 不挑、輸出 應 有一行含「編碼不是 UTF-8,沒檢查」、算進沒檢查到、不丟例外,套壞法前讀到這種檔 應 也不丟例外;Kotlin 檔的測試檔判定 應 跟改動前相同(`app/src/main/java/x/UITests.kt` 照現有判法、不因名字多認) [test:t_cs_choice_scan_scope]
+ - [S17] [scope:6] 當選擇點的 C# 跑法(跑壞法的指令、人裁指定選擇點;專案宣告了 C# 平台)跑暖身、基準與壞法時,子程序的環境 應 含 `MSBUILDDISABLENODEREUSE=1`、`DOTNET_CLI_USE_MSBUILD_SERVER=0`、`UseSharedCompilation=false`、`VSTestLogger=trx` 與指到一個新暫存資料夾的 `VSTestResultsDirectory`(共五個),跑 Kotlin 平台時 應 不含這五個;合約測試閘與一般的破壞測試指令(guard kill、kill-add 的試跑)跑 C# 平台時 應 不含這五個、每條基準指令 應 只跑一次、逾時 應 照改動前的算法;沒有設定檔而被預設成 `csharp-xunit` 的專案,就算呼叫端傳了選擇點跑法 應 也跟沒傳相同;每個隔離工作樹、每個宣告的 C# 平台 應 只在第一條基準指令之前把那一條先跑一次當暖身(兩條基準指令、暖身一次就過時,測試指令在量基準階段總共跑三次),基準耗時 應 不含暖身那一次;暖身離開碼不是 0、逾時或沒有結果時 應 只有那一條基準指令照基準不綠的同一套記法(用它的壞法各一筆跑不出結果、原因是基準不綠沒跑)、那一條不再跑基準、下一條基準指令 應 再當暖身;暖身 40 秒、基準 2 秒、下限 20 秒時壞法的逾時 應 是 40 秒,同樣的數字而期限只剩 30 秒時 應 是 30 秒、只剩 0.2 秒時 應 是 1 秒,沒有傳期限(人裁指定選擇點)時 應 是 40 秒,暖身 3 秒、基準 2 秒、下限 20 秒時 應 是 20 秒;暖身或基準被期限壓小的上限截斷時 應 照時限到記成沒跑(不記基準不綠、不記事件);跑壞法的指令帶 `--no-merge` 時期限 應 一樣生效;開跑前印的逾時說明在會用到選擇點的 C# 跑法時 應 是含暖身耗時的實際算式,只跑 Kotlin 平台時 應 跟改動前逐字相同;Kotlin 平台的基準 應 只跑一次、逾時算法 應 跟改動前相同 ;被期限壓小的逾時截斷的壞法 應 記成沒跑、不記逾時 [test:t_cs_choice_run_env]
+ - [S18] [scope:5] 當原檔整檔的換行都是 CRLF 時,套上壞法後的檔 應 除了被換掉的那一段之外逐位元組相同(每行仍是 CRLF),壞法的 `old` 是多行(帶前後各兩行)時 應 照樣對得到、不記漂移,刪掉一句陳述(行數減少)後其餘各行 應 仍是 CRLF,還原後 應 跟原檔逐位元組相同,帳上的壞法身分 應 跟同內容 LF 檔算出來的相同;原檔混用 CRLF 與 LF 時,套上壞法後的檔 應 全是 LF(跟改動前相同)、還原後 應 跟原檔逐位元組相同;原檔是 LF 時寫出來的位元組 應 跟改動前的寫法相同;逐支、合批編譯(Kotlin 平台)、合併快篩三條路對整檔 CRLF 的檔 應 都保留 CRLF;一般的破壞測試指令(guard kill)對整檔 CRLF 的檔套壞法 應 也保留 CRLF(寫出的位元組跟改動前不同,是修正)、對 LF 的檔 應 跟改動前逐位元組相同 [test:t_cs_choice_newlines]
+ 
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+ | S1 | 語言表 `kotlin` 列衍生出的副檔名 | 只有 `.kt`,而且等於情境題的副檔名常數 | 本計劃範圍 1(由測試平台表衍生;改動前的常數值) |
+@@ -406,21 +406,21 @@ RETIRE-IF: C# 選擇點上線後連續兩個月,治理帳裡 C# 檔的壞法事
+ | S15 | 綁定 `OrderTests.Total`;結果檔同上一列 | 不算殺掉;沒有歸因的弱證據(方法名不相等) | 本計劃範圍 3 |
+ | S15 | 綁定 `Total`;`Total_Negative` 那支帶自訂顯示名稱 `Total is negative`(主控台印的是顯示名稱);結果檔有(`Shop.OrderTests`,`Total`,Passed)、(`Shop.OrderTests`,`Total_Negative`,Failed) | 弱證據(比的是方法名,不是顯示名稱) | 〈實測〉7;正確性席:取主控台名字到第一個空白會算成殺掉 |
+ | S15 | 綁定 `Total`;基準那次只有 `Shop.OrderTests` 一個類別跑到 `Total`;壞法那次結果檔有(`Shop.OrderTests`,`Total`,Failed) | 殺掉 | 本計劃範圍 3 |
+ | S15 | 綁定 `OrderTests.Total` 與綁定 `Shop.OrderTests.Total`;結果檔有(`Shop.OrderTests`,`Total`,Failed) | 兩種都殺掉(類別全名切段後,尾端幾段等於綁定名的類別段) | 本計劃範圍 3 |
+ | S15 | 綁定 `Nested.Total`;結果檔有(`Shop.OrderTests+Nested`,`Total`,Failed) | 殺掉(類別全名用 `.` 與 `+` 切段,最後一段是 `Nested`) | 〈實測〉7(巢狀類別用 `+` 接);邊界席第 3 條 |
+ | S15 | 綁定 `OrderTests.Total`;結果檔同上(`Shop.OrderTests+Nested`,`Total`,Failed) | 弱證據(尾端那一段是 `Nested`,不是 `OrderTests`) | 本計劃範圍 3 |
+ | S15 | 綁定 `計算總額` 與綁定 `OrderTests.計算總額`;結果檔有(`Shop.OrderTests`,`計算總額`,Failed) | 兩種都殺掉 | 〈實測〉7(中文方法名) |
+ | S15 | 綁定 `G`;失敗的那筆在泛型類別裡(類別全名帶泛型的後綴),方法名 `G` | 殺掉(只綁方法名時不看類別全名的寫法) | 本計劃範圍 3;泛型類別綁 `類別.方法` 的殘餘見〈不做〉 |
+ | S15 | 綁定 `Th`;參數化測試,結果檔有兩筆(`Shop.OrderTests`,`Th`):一筆 Passed、一筆 Failed | 殺掉(任何一筆失敗就算那支失敗) | 〈實測〉7(參數化的兩筆是同一個類別全名與方法名) |
+ | S15 | 綁定 `Total`;結果檔有(`Shop.OrderTests`,`Total`,Aborted);另一例結果是 Timeout、Error | 三種都算失敗的結果 → 殺掉 | 本計劃〈用詞〉失敗的結果 |
+-| S15 | 綁定 `Total`;壞法那次離開碼 1,結果檔只有(`Shop.OrderTests`,`Total`,NotExecuted)與(`Shop.OrderTests`,`Other`,Passed) | 弱證據(紅了,但沒有一筆失敗的結果算得到) | 本計劃範圍 3 |
++| S15 | 綁定 `Total`;壞法那次離開碼 1,結果檔只有(`Shop.OrderTests`,`Total`,NotExecuted)與(`Shop.OrderTests`,`Other`,Passed) | 跑不出結果(綁定的那支全被跳過,而結果檔裡沒有一筆失敗的結果,不落到歸因;原因講綁定的測試沒有被執行) | 本計劃範圍 3、實作階段補充 (g)(k) |
+ | S15 | 綁定 `Total`;基準那次的結果檔有(`TestsA.OrderTests`,`Total`,Passed)與(`TestsB.PaymentTests`,`Total`,Passed);壞法那次只有(`TestsB.PaymentTests`,`Total`,Failed) | 弱證據;訊息含改綁 `類別.方法` | 本計劃範圍 3(同名看基準那次跑到幾個類別);邊界席:不同類別的同名方法紅了不能算綁定測試 |
+ | S15 | 同上的基準;綁定 `PaymentTests.Total`;壞法那次只有(`TestsB.PaymentTests`,`Total`,Failed) | 殺掉 | 本計劃範圍 3 |
+ | S15 | 綁定 `OrderTests.Total`;壞法那次只有(`TestsB.PaymentTests`,`Total`,Failed) | 不算殺掉;弱證據 | 本計劃範圍 3(類別段要對得上) |
+ | S15 | 綁定 `Total`;測試碼裡另一支 `CartTests.cs` 的斷言寫了 `order.Total`(只是引用),基準那次只有 `Shop.OrderTests` 一個類別跑到 `Total`;壞法那次(`Shop.OrderTests`,`Total`,Failed) | 殺掉(同名看真的跑到的測試,不看原始碼裡的字面) | 正確性席、邊界席、整合席:整詞搜尋會把引用也算成同名 |
+ | S15 | 壞法那次離開碼 0、結果資料夾是空的(主控台只有 `No test matches the given testcase filter`) | 跑不出結果;原因含「沒有讀到任何測試結果」與篩選對不到、`--logger`、`--results-directory`、Microsoft.Testing.Platform、測試主機當掉 | 本計劃範圍 3;〈實測〉6:對不到任何測試時離開碼 0 |
+ | S15 | 結果檔存在但 0 筆結果、離開碼 0 | 跑不出結果 | 〈實測〉7:篩選對不到任何測試時有結果檔但 0 筆 |
+ | S15 | `run_cmd` 自己帶 `--logger trx`,或自己帶 `--results-directory out`;我們的資料夾 0 份結果檔 | 兩種都跑不出結果 | 〈實測〉7:指令自己帶記錄器或結果資料夾時,我們的資料夾 0 份結果檔 |
+ | S15 | 資料夾裡唯一的 `.trx` 內容不是合法 XML(寫到一半被砍) | 當作沒有 → 跑不出結果;沒有例外堆疊 | 本計劃範圍 3(解析失敗的檔當作沒有) |
+ | S15 | 兩個測試專案的方案,基準那次:一份結果檔有(`TestsA.OrderTests`,`Total`,Passed)、另一份 0 筆;離開碼 0 | 照常判:基準綠 | 本計劃範圍 3(合計看全部結果檔);〈實測〉6、7 |
+ | S15 | 壞法那次輸出有 `…Vm.cs(5,20): error CS0019`、結果資料夾是空的 | 壞法編不過(優先於沒有結果) | 本計劃範圍 3 判的順序 |
+@@ -578,18 +578,19 @@ Kotlin 路徑兩種退法都不受影響。已寫進治理帳的 C# 壞法事件
+ - 首輪前掃(2026-12-05,一席):①未定義的詞 7、②壞引用 4、③範圍矛盾 6、④現況宣稱不成立或只對一半 9,全部改進本文;另 17 條現況宣稱核對成立。改到核心內容的幾條:第 0 層對沒宣告平台的專案是不判不唸(原稿寫成照列);取改動段落的共用函式要加副檔名參數(原稿寫不動);「排第一」對照表以 Kotlin 列號為鍵、C# 要自己一份;推送那一圈的總開關只看 Kotlin 生效日、要改成逐語言;合批編譯的預設值與截斷時留下的行樣式要一起分語言;括號條款的例子換成改動前會錯的那種。逐條對照在卷證 `governance/review-reports/CSharp選擇點回指/r1-intake.md`。
+ - r1(2026-12-05,六席):47 條/blocking 27/全部折入。設計只寫了正向情形:沒計劃、沒有同語言測試、舊的總開關、關掉之後誠實層怎麼講都沒寫;另有新找到四條會把「沒有需求守住」記成殺掉、或讓編不過的壞法漏進測試階段的路(包含式篩選的歸因、換行被改掉、常駐編譯把壞版寫回、建置拒收參數被當成編過;連同原本就防的「編不過被當成測試紅」,〈實務隱患〉列成五條)與自動產生的檔沒排除。折法:範圍 1–8 重寫,條款 S1–S14 補句、加 S15–S18,預期值表淨增 81 列。新增機制各自為什麼不能不加:歸因整字比對(不加就得改篩選,而精確篩選只給方法名對不到);強制環境變數(只寫文件的話使用者沒設就會在壞版上判定,而且看不出來);傾印檔檢查(文件建議擋不住 5.7GB);暖身建置(不加的話冷建置算進基準,不是吃光預算就是把逾時上限撐大好幾倍);自動產生的檔判法(現有的略過設定只收 Gradle 的資料夾形狀,寫不出遷移資料夾);寫檔保留換行(沒有不改寫檔的解法)。席位判準沒照採的三處與理由在收貨紀錄。
+ - r1 卷證:`governance/review-reports/CSharp選擇點回指/`(六份席報告 `r1-<席名>.md`、`r1-intake.md`、`r1-snapshot.md`)。
+ - r2(2026-12-05,六席):47 條/blocking 23/全部折入。「編不過的壞法」(工具自己從測試指令推建置指令)與「判哪支測試紅了」(在整段輸出裡找字)兩類連兩輪被打穿,換形狀:拿掉 C# 的編譯指令推法、C# 合批編譯、獨立的暖身建置、強制 `TreatNoTestsAsError` 的開跑前檢查、逾時加上暖身耗時;新增基準跑兩次、結果行歸因、數總結行、英文輸出變數、崩潰傾印與 `--no-restore` 兩道開跑前檢查;其餘照收貨紀錄分組折入(手動入口對 Kotlin 無條件、誠實層字樣只在宣告 C# 時才變、環境變數只在選擇點這條路帶、檔案判法的洞、換行規則、表壞的共用函式)。新增機制各自為什麼不能不加:基準跑兩次(不暖身的話冷建置算進基準、逾時上限被撐大好幾倍,而另跑一條建置指令就得推指令,正是被拿掉的那一類);結果行歸因(在整段輸出找字擋不住總結行的 `Total:` 與別的類別的同名方法,不換就是把沒守住的記成殺掉);數總結行(拿掉強制旗標之後,對不到測試時離開碼 0 會被當成存活,總要有一道;留著旗標則多測試專案的方案基準必紅);英文輸出變數(結果行與總結行靠英文字樣認,機器語系不是英文時這兩道一起失效);崩潰傾印與 `--no-restore` 檢查(崩潰傾印沒有「不傾印」的寫法,文件建議擋不住幾 GB 的檔;`--no-restore` 在沒有 `obj` 的隔離工作樹必紅,不擋就是每一趟都基準不綠)。
+ - r2 卷證:`governance/review-reports/CSharp選擇點回指/`(六份席報告 `r2-<席名>-sonnet.md`、`r2-intake.md`、`r2-snapshot.md`)。
+ - r3(2026-12-05,六席):37 條/blocking 19/全部折入。判「哪支測試紅了」靠讀主控台文字連三輪被打穿(機器語系、安靜輸出、自訂顯示名稱、巢狀類別各一次),換成讀測試平台自己寫的結構化結果檔;開跑前檢查拿掉切詞,改成在整條指令字串上找整詞;C# 專屬的跑法收進一個只由選擇點的兩個呼叫端打開的開關,一般的破壞測試指令與合約測試閘不變。拿掉:結果行歸因、數總結行、強制英文輸出的環境變數、「同名出現在兩支以上測試檔」的規則、開跑前檢查的切詞。新增機制各自為什麼不能不加:結果檔的兩個環境變數與解析(主控台文字的每一種讀法都有真實輸出打得穿,不讀結構化結果就只能一輪一輪補洞;用環境變數打開才不必改寫使用者的指令);開關參數(歸因、基準、逾時都在一般破壞測試指令共用的核心裡,而沒宣告平台的專案預設就是 C# 的 profile,照平台名判會在工具更新那一刻改掉既有專案的判定);期限參數(執行核心沒有總時限,期限只存在合併快篩的物件裡、關掉合併就沒有,不傳進來「跟剩餘時間取小」做不出來);條件存取符錨點(C# 的規則命中整個運算式、沒法直接命中 `?.`,沿用 Kotlin 的錨點這一列產不出任何候選,而且沒有警告)。第二輪新增的「基準跑兩次」「逾時取暖身耗時」在這一輪改寫成「第一條基準指令之前暖身一次、暖身耗時整個平台共用、有期限時取小」。這是上限內最後一輪,新換的形狀沒有經過審查席複審,由實作階段的先紅測試、逐道改壞與代碼審接手。
+ - r3 卷證:`governance/review-reports/CSharp選擇點回指/`(六份席報告 `r3-<席名>-sonnet.md`、`r3-intake.md`、`r3-snapshot.md`)。
+ - 實作階段補充(2026-12-06;設計審之後才定的事,以實作與實測為準):
+   - (a)被跳過的結果不算有結果:結果檔裡結果是 `NotExecuted` 的那幾筆不算;綁定的測試全部被跳過時記跑不出結果,原因多帶被跳過的筆數。依據:真實專案的 190 支測試裡有 163 支是可跳過的(沒設連線字串就整支跳過),不這樣判的話「沒有測試真的在守」會被記成存活。
+   - (b)`run_cmd` 自己帶 `--logger trx` 時,工具的資料夾仍有結果檔、照常判——跟預期值表那一列的預期(0 份結果檔、記跑不出結果)不同,以實測為準;自己帶別種記錄器(例如 console)或自己帶 `--results-directory` 才會沒有結果。預期值表不改(有簽核指紋),差異記在這裡。
+-  - (c)一般的破壞測試指令對不是 UTF-8 的檔的處理收窄:套壞法前讀檔解碼失敗「不丟例外、照讀不到檔那條路回報」只對 C# 檔接住;其他語言的檔照舊往外丟,既有行為不變。
++  - (c)一般的破壞測試指令對不是 UTF-8 的檔的處理收窄:套壞法前讀檔解碼失敗「不丟例外、照讀不到檔那條路回報」只對 C# 檔接住(查語言表的 strict_utf8 欄,不寫死語言名);其他語言的檔照舊往外丟,既有行為不變。
+   - (d)實作完成後另派獨立找錯,九條全部已修,測試名以 `t_cs_choice_fix_` 開頭。三條重大:淺複製(計劃日期算不出來)而生效日未到時,被推送前那一道擋下、卻沒有任何入口可以處置;UTF-16 的 C# 檔(git 當成二進位、沒有逐行差異)完全靜默、沒印「沒檢查」;C# 類別超過 120 行時判讀材料的外層宣告是空的。另六條次要。
+   - (e)語言表多一個欄位「外層宣告的取法」:C# 取包住那一行的最內層型別宣告、不套 Kotlin 段材料往上 120 行的上限(對應上一項第三條);Kotlin 那一列照現況。
+   - (f)開跑前檢查的整詞邊界改成不列舉符號:選項名後面緊接右括號、分號、直線、`&&` 時原本會放行(實作後第二次獨立找錯重現),改成前後一個字不是英文字母、數字、底線、連字號就算邊界;前面是 `~` 例外不算邊界(條款 S6 的 `Name~--no-build` 不擋)。掛住傾印的值只要有一個不是 `none` 就擋(先寫 none 再寫 full 也擋)。判錯的方向仍只有多擋。
+   - (g)(a)的範圍補清楚:看的是「綁定的那一支」有沒有一筆不是被跳過的結果,不是整次;綁定那支沒有被執行(全部被跳過或篩選沒選到)時,這次離開碼不是 0 而且結果檔裡有失敗的結果仍是沒有歸因的弱證據(條款 S15 字面不變),其餘記跑不出結果、不准判存活(實作後第二次獨立找錯:別支測試綠、綁定那支被跳過時原本判成存活)。基準那一次綁定那支沒有被執行就記基準不綠。
+   - (h)套壞法的語法樹掃描遇到單支檔讓外部語法樹工具吃到超過約 1GB 記憶體時收掉、那支檔照「沒檢查到」回報(很長的鏈式運算式或沒收尾的原始字串會讓它的輸出隨行數平方成長,實測兩萬行約 8GB);C# 開始被掃之後一支寫壞的檔就能觸發,所以併進這一版。
+   - (i)(g)的「綁定的那一支」遇到同名時收嚴:綁定名在結果檔裡對到兩個以上類別(只綁方法名而兩個類別有同名測試,或綁 `類別.方法` 而兩個命名空間有同名類別),分不出哪一筆是綁定的那支,對到的要全部執行過才算有被執行;有一筆被跳過就照 (g) 記跑不出結果或基準不綠,原因講對到幾個類別、建議改綁 `類別.方法`。只對到一個類別時照 (g)(參數化的一筆被跳過不影響)。離開碼不是 0 而且有失敗的結果時仍落到歸因(同名弱證據,條款 S15 字面不變)。依據:另一個會談用最小 .NET 專案重現,可跳過測試被跳過、另一個類別的同名測試通過時三筆判存活。同一次另修兩處顯示:choice-kill 印出的原因跟帳上同長度(原本截 160 字切掉「全部是被跳過的」);基準離開碼 0、只因沒有結果記不綠時摘錄不接建置輸出的尾巴。
+   - (j)訊息字樣(判定不變):同名而有跑到也有被跳過時,原因開頭寫「分不出綁定的測試有沒有被執行」(全部被跳過照舊寫「沒有被執行」),綁定名已帶類別段時建議改綁含命名空間的全名;基準離開碼 0、只因沒有結果記不綠時寫「baseline 非綠(rc=0,但沒有結果)」;人裁殺傷力沒過時判定字樣不露內部字(跑不出結果、基準不綠),下一步建議依判定分開講(讓綁定的那支真的跑到/補強測試或等價就放行/編不過換壞法/帶 {method})。依據:另一個會談實跑 choice-kill 與人裁的訊息字樣回報。
++  - (k)預期值表 S15 那一列(綁 `Total`、壞法那次離開碼 1、結果檔只有(`Total`,NotExecuted)與(`Other`,Passed))的預期從「弱證據」改成「跑不出結果」:綁定的那支全被跳過、結果檔裡又沒有一筆失敗的結果,照 (g) 不落到歸因。原本那一列寫在 (g) 之前,(g) 只說條款字面不變、沒交代這一列跟著變;〈用詞〉「沒有結果」同時補上綁定的那支沒被執行這一種。這一列的實作行為由 `t_cs_choice_fix2_bound_skipped`(「綁定的那支被跳過、離開碼 1、但一筆失敗的結果都沒有」那條)釘著。預期值表改了,簽核指紋失效,要重簽(`lumos signoff Projects/CSharp選擇點回指_計劃 --expected`)。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+index 04840f00fa5c1ab6b7950f3066c8d1dd9d5d82cf..7e5ad15ec80f3579ba68fa79ef323e9d87da4b9e 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+@@ -29,20 +29,22 @@ tags:
+   - status/doing
+   - scope/stack-knowledge
+ summary: |-
+   WHY:C# 的選擇點表放在 C# 慣例 skill 的資料夾、語法樹規則另放一個規則包目錄,讀表與自檢共用 [[Systems/kotlin規則包]] 那支自檢程式(帶參數);C# 專屬的資料(比較列排第一的對照表)放語言表、當參數傳進去,不寫進那支自檢程式 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 4] [因:類別、錨點、型別前提的詞表兩個語言本來就共用,另抄一份自檢會變成兩套實作;自檢程式載入時若去讀 C# 的表,C# 表壞會連 Kotlin 的情境題一起壞] [不選:替 C# 另寫一支自檢程式;把 C# 的對照表寫進自檢程式] [test:t_cs_choice_catalog_selfcheck]
+   WHY:語言表只放選擇點這條鏈專用的東西(型錄、規則包、列號前綴、文字編輯的語法、C# 跑法要帶什麼、要不要暖身、錯誤行樣式);測試工具通用的讀法(骨架指令、跑過幾支、環境缺件)留在以 profile 為鍵的表,副檔名由 profile 表衍生、不另寫 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 1,設計審架構席要求說明落在這一篇] [因:接手的人找「某個測試工具的輸出怎麼讀」只去 profile 表、找「選擇點對某個語言怎麼做」只來語言表;同一份資料兩處各寫一份會漂] [不選:語言表另寫副檔名與輸出讀法] [test:t_cs_choice_lang_table]
+   WHY:C# 的列號前綴用 CS-(選擇點)、CA-(乾節點),跟 Kotlin 的 C-、A- 不重疊 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 2、4 與〈實務隱患〉資料遷移] [因:掃描輸出靠前綴分選擇點、乾節點與表壞;治理帳的壞法事件不加語言欄,依列號分組的統計靠前綴才不會把兩個語言併成同一列;舊版工具讀到 CS- 只是排到最後、不會出錯] [不選:兩個語言共用同一組前綴、帳上另加語言欄(要改帳的形狀)] [test:t_cs_choice_mixed_langs]
+   WHY:第一批只收 47 列選擇點加 3 列乾節點(運算子、空值、刪陳述與通用的 API 兄弟寫法);後端業務寫法另開 「CSharp型錄與業務選擇點」計劃(還沒開,開了再接回連結),型別敏感的互換留第二批 [出處:[[Projects/CSharp選擇點回指_計劃]]〈為什麼〉與〈不做〉] [因:引擎改動碰推送閘、要高風險審查,型錄是內容、量大而風險型態不同,合在一起一輪審不完;C# 這一版不做合批編譯,編不過的壞法每筆都要人處置,所以實測會編不過的幾組先不收] [代價:冪等、補償、對帳捨入這類業務選擇這一版沒有壞法可挑]
+   PITFALL:需要運算元的列只寫「節點種類加正則」時命中位置一樣、卻不回傳運算元,那一列悄悄產不出候選;寫成裸樣式則整包規則被語法樹工具拒收 [出處:[[Projects/CSharp選擇點回指_計劃]]〈實測〉1 與範圍 4] [根因:C# 的裸運算式不是合法的頂層程式,樣式要帶外框程式才剖得出來] [修法:一律用帶外框程式的樣式加選擇器寫;自檢擋命中沒帶回運算元的列] [test:t_cs_choice_catalog_selfcheck]
+   PITFALL:條件存取那一列沿用 Kotlin 的錨點時產不出任何候選,而且沒有警告 [出處:[[Projects/CSharp選擇點回指_計劃]] 設計審第三輪] [根因:C# 的規則命中的是整個條件存取運算式,沒法直接命中問號加點那兩個字元] [修法:另立「條件存取符」錨點,從接收者結尾往後找第一個問號加點、原地換掉;中間夾註解時定位不到、不產生候選,自檢會回報] [test:t_cs_choice_edits]
+   SEE:[[Projects/CSharp選擇點回指_計劃]] [[Systems/kotlin規則包]] [[Systems/規格閘]] [[Systems/guard-kill]] [[Systems/test-profile-multiplatform]]
++verified_by:
++  - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
+ ---
+ # csharp規則包
+ 
+ > 白話:改動選擇點([[Projects/改動選擇點都要有需求守住_計劃]])對 C# 用的兩樣東西——一張「這種寫法可以換成哪幾種壞寫法」的表(型錄),與一包用語法樹找出這些寫法在哪裡的規則(規則包)。這一篇另外說明工具裡那張「語言表」:選擇點對每個語言各自怎麼做,都查它。來源計劃:[[Projects/CSharp選擇點回指_計劃]]。
+ 
+ ## 檔案與分工
+ 
+ - `skills/csharp-idioms/checks-catalog.md`:型錄,只有選擇點要讀的兩節〈選擇點表〉〈乾節點規則〉。壞法(候選樣板、型別前提、錨點)以它為單一來源;列號只准往後加,撤掉的列號記在表後的「已撤列號」。
+ - `configs/ast-grep/csharp-choice/sgconfig.yml`(設定檔)、`configs/ast-grep/csharp-choice/rules-choice/` 底下依類別分檔的選擇點規則(`ror.yml` 比較與相等、`lcr.yml` 邏輯、`uoi.yml` 前綴否定、`aor.yml` 算術、`sbr.yml` 刪陳述、`nul.yml` 空值處理、`api.yml` API 兄弟寫法)、`configs/ast-grep/csharp-choice/rules-arid/arid.yml`(乾節點)、`configs/ast-grep/csharp-choice/rules-syntax/error.yml`(語法錯誤):規則包。規則只負責「命中哪個語法節點、帶回哪些運算元」,規則 id 等於型錄列號;換成什麼不寫在規則裡。語法錯誤規則另收語法樹會剖錯的形狀,命中範圍內的選擇點略過(少檢查的方向)。
+ - `configs/ast-grep/csharp-choice/samples/`:樣本。每一列至少一筆命中與一筆不中,標記寫在行尾註解裡,自檢拿真的語法樹工具掃過核對。分六支:`choice.cs`(運算子、空值、刪陳述各列)、`api.cs`(API 兄弟寫法)、`api-guards.cs`(API 列的位置限定,逐列各放)、`arid.cs`(乾節點)、`error.cs`(語法樹會剖錯的形狀)、`broken.cs`(文法不認得的語法;故意編不過,另放一支免得剖壞別的樣本)。樣本只求剖得出語法樹,不求編得過。
+@@ -75,10 +77,12 @@ python3.14 configs/ast-grep/kotlin-android/check.py --choice-pack --catalog skil
+ 不放語言表的:副檔名(由測試平台表那個 profile 的值衍生,不另寫一份)、骨架指令、「跑過幾支」的讀法、環境缺件的樣式——這些是測試工具通用的讀法,留在以 profile 為鍵的那幾張表([[Systems/test-profile-multiplatform]])。分工的理由見摘要的 WHY。
+ 
+ 外層宣告的取法是實作階段才加的欄位:C# 的宣告樣式只認型別宣告,而真實的類別常超過 Kotlin 段材料往上找 120 行的上限,沿用會讓判讀材料的外層宣告是空的。
+ 
+ ## 怎麼改
+ 
+ 1. 加一列:型錄加列(列號往後加)、規則包加同 id 的規則、樣本加命中與不中各至少一筆,跑自檢到 0 個問題。候選先在真的 .NET 小方案換過、建置過、跑過測試,把編不過的形狀寫進型錄說明段。
+ 2. 需要運算元的列(比較、邏輯、算術、空值、前綴 `!`)一律用「帶外框程式的樣式加選擇器」寫(原因見摘要的 PITFALL)。
+ 3. 型別敏感、實測會編不過的互換先不收:C# 這一版不做合批編譯,編不過的壞法每一筆都要人處置。
+ 4. 後端業務寫法的列不加在這一批,走 「CSharp型錄與業務選擇點」計劃(還沒開,開了再接回連結)。
++
++REVISIT:2027-01-31 型錄計劃開了之後把「還沒開」那幾處接回連結
+diff --git a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+index 357a91b93b59f9fee58061382216ac7d37b0d3fb..b027a7bc89d6de91e4848bbb87061f44d4c86156 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
++++ b/docs/lumos-toolchain-knowledge/Systems/guard-kill.md
+@@ -79,30 +79,31 @@ summary: |-
+   WHY:_kill_target 擋 .git 的那一道一般的 guard kill(合約配方、人裁臨時配方)也吃:配方的 file 落在工作樹的 .git 底下(含 .GIT 變體)記 error「file 落在工作樹的 .git 底下」、不寫檔;還原後讀回修改時間抽成 _kill_mtime_settle,_kill_revert 的後半與合批編譯直接寫回原文那條路共用 [出處:代碼審 code-選擇點存活回指第三段 r1 通才圖譜鏡頭、架構對齊 #1] [因:寫進版控資料會讓隔離工作樹壞掉;兩份讀回寫法會分岔] [test:t_kill_target_git_shared] [test:t_kill_mtime_settle_shared]
+   WHY:choice-kill --only 改成可給多次(同 choice-layer --redo 的 append 加 _choice_loc_parse),收成 (檔, 行) 集合;每行不受守的測試沒變不重跑限制、先全驗(壞的全部列出再 rc 2、一個壞法都不跑)、已放行的行只印那一行、壞法數超過 --max-mutants 照截但 stderr 印截掉幾個(截在 _choice_kill_add_todo;截掉幾個的提示由 _choice_kill_trunc_warn 印,平行主程序也直接呼叫它) [出處:[[Projects/選擇點存活處置提速_計劃]] 做法 2;實驗專案批 4b 補 66 筆測試人手驗紅約 70 分鐘] [因:補測試的代理補完一批就一次驗、殺掉直接記帳,不必人手套壞法也不必最後整批重跑] [不選:逗號串成一個參數(跟 --redo 兩種寫法);驗到壞行就停(漏報後面的壞行要來回多次)] [test:t_choice_kill_only_multi]
+   WHY:合併基準有失敗時移出紅的測試、剩下的再跑合併基準:_kill_merge_base 在結果是「有失敗」、紅案例全都對得到合併道(_choice_merge_classify 的 stray 出參為空;failed 與 stray 兩份出參由 _choice_merge_fail_lists 填)、移掉後還剩 2 支以上時移出並重跑(最多 _CHOICE_MERGE_ISOLATE_ROUNDS 次;上限取第一次的上限與剩下總時限的小者;帶不帶事件腳本照第一次最後用的;每次之前 hk.between),通過就回傳移出後的合併道與通過那次的指令與耗時、記 mg.isolated、印一行到標準錯誤;不帶腳本的 init_off 改在出口統一判;快篩通過時 _kill_merge_emit 把「單支綠卻不在合併道」的配方回傳、_kill_merge_iter 接著交逐支流程補跑,有補跑列的壞法不進 mg.survived(judged single) [出處:[[Projects/選擇點變異加速第五段_計劃]];2026-11-28 使用者裁;實驗專案批 4b 83 個壞法整組退回逐支] [因:一起跑才紅的多半是順序相依的受害者,只拖慢它們自己,不該讓整組失去合併] [不選:整組逐支(原做法);找干擾源(要跑多種順序,比逐支慢);讀 mg.isolated 名單判誰要補跑(只留前 20 支,名單長時會漏補跑、把沒跑的記成存活)] [test:t_choice_kill_merge_isolate_failing] [test:t_choice_kill_merge_isolate_solo]
+   WHY:逐測試覆蓋續跑快取資料夾改用程式內容指紋命名(_choice_cov_key:ls-tree 的模式、編號、路徑(列樹與解析走跟 _e2e_fingerprint 共用的 _ls_tree_items,時限 120 秒),扣掉 _choice_cov_key_excluded 的 docs/、governance/ 與 repo 根 .lumos/ 非 config.json 的檔,格式與雜湊走 _tree_items_hash,同 _e2e_fingerprint),清舊資料夾搬進 _choice_cov_dir(只在開覆蓋時);快取檔超過 _CHOICE_COV_TTL_SECS(24 小時)不沿用(_choice_cov_fresh);全部命中時分析上限加一次完整編譯(_choice_cov_analyze_cap);run 那筆多 cov_cached [出處:[[Projects/選擇點覆蓋快取看內容_計劃]];實測 2026-11-29 實驗專案批 4b cov_secs 2259、只提交卷證就整份重量] [因:資料夾綁提交編號,只改卷證或筆記也讓 752 個快取檔作廢重量 38 分鐘;命中會連乾淨樹上是綠的基準一起沿用,所以要期限] [不選:沿用 _choice_tree_oids(不給模式、不給符號連結與子模組編號,一個符號連結就讓指紋算不出);直接重用簿記清單當排除(意思是不讓代碼審留痕失效,跟覆蓋不變不等價)] [test:t_choice_cov_dir_content_key]
+   WHY:choice-kill 合併快篩的時限門改用「(缺基準的支數 × 單價 + 已有基準那幾支的實測耗時總和)× 1.5」估(_kill_merge_need,時限門與量基準收手的提示共用;提示的支數是缺的支數、缺 0 支只說合併基準約需幾秒),原本照全部支數 × 單價估;choice-kill 經 cmd_guard_kill 跑時不印配方層的「有配方 SURVIVED」「全部弱證據」兩句橫幅、回傳碼照舊 [出處:[[Projects/實驗回饋小修第一批_計劃]]] [因:分帳本實驗覆蓋快取 376 支全命中仍照 5640 秒估、退回逐支跑(實際合併基準 58 秒);choice-kill 判的是整個壞法有沒有被任一支測試殺掉,配方層橫幅在那邊是誤導(存活 0 卻印 SURVIVED)] [不選:全部已有基準時 need 降成 0 或固定 1 支(設計審 r1:合併基準成本隨支數成長,剩餘時限會被注定逾時的合併基準吃光)] [test:t_choice_kill_merge_need_counts_uncached] [test:t_choice_kill_merge_need_message_missing] [test:t_choice_kill_no_recipe_survived_banner]
+   WHY:感染觀測在 choice-kill 判完全部壞法之後另開一棵隔離樹,帶 _InfectPrep 再叫一次 cmd_guard_kill(prep_only、source 是 choice-kill 不寫殺傷力帳、標準輸出收起來),只對存活的運算子類壞法(ROR、AOR、LCR、UOI、NUL;錨點是運算子,UOI 另收運算元起始)觀測守的測試有沒有求值到、原版與壞版有沒有算出不同的值,照原版的值往下走、不判殺掉不改擋不擋;每個判成存活的行記一筆 infect 事件(infected、same、unreached、unobserved 附原因),run 記 infect 與 infect_secs,--no-infect 或 LUMOS_SKIP_CHOICE_INFECT=1 只關那一次 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 2] [因:第 3 層「測試沒驗到」分不出缺分得開的輸入還是斷言太鬆,感染與傳播分開看判得出來,AI 讀碼判沒有準確度證據] [不選:配方迴圈中間觀測(存活還沒判完,設計審 r1);AI 讀測試原始碼判;Reneri 式完整傳播分析(要記執行軌跡)] [test:t_choice_infect_guard_call]
+   WHY:合批編譯檢查的寫檔、編譯、還原、依錯誤行列嫌疑抽成共用的 _KillCompileCore,壞法(_KillCompile:編不過換同一行下一個候選、受編譯預算管)與觀測式(_InfectCompile:兩階段後單獨也紅的拿掉、記 unobserved,上限取觀測時窗餘額、不計入編譯預算)各給處置;apply_compile 的 keep=True 編綠就留在樹上,跑完全部合併呼叫才由 release() 一起還原;_kill_merge_ready 裡跟合併快篩無關的前置檢查(測試名、讀結果檔的模組、結果資料夾、指令長度)抽成 _kill_merge_pre,觀測照用 [出處:[[Projects/選擇點存活分得開的輸入_計劃]]〈用詞〉寫檔、編譯與還原、可觀測的存活 ⑦] [因:不另寫一套寫檔與還原,兩邊同一個路徑圍欄與修改時間錯開] [test:t_choice_infect_compile_drop]
+   WHY:觀測時窗不為觀測預留總時限:取 min(--max-seconds 剩下的秒數, 600),不到 60 秒不觀測、每次編譯與合併呼叫前餘額不到 60 秒也不開跑,被時窗上限砍掉的呼叫記時間不夠(不記編不過或跑不乾淨);依觀測測試集合分批、一批一次合併呼叫、最多 6 次,讀觀測檔只算這一批的編號(一個存活的結果只來自它自己的守衛測試) [出處:[[Projects/選擇點存活分得開的輸入_計劃]]〈用詞〉觀測時窗、歸因] [因:預留會讓判殺掉少跑壞法;時間與環境類的 unobserved 不算進 RETIRE-IF] [不選:為觀測預留時間] [test:t_choice_infect_window]
+   WHY:感染觀測幾支函式照複雜度上限拆成有名字的小步驟、行為不變:_InfectPrep 的 _apply 拆出 _compile_why(一次編譯的結果對應原因)與 _solo(依錯誤行列嫌疑、逐個單獨確認),_batches 拆出 _batch_gate(unsure、呼叫次數、時窗三道)與 _present(重讀觀測字樣),_call 拆出 _call_gate(開跑前的上限、清結果資料夾、截空觀測檔);_ChoiceKillRun._infect_run 拆出 _infect_eligible、_infect_req、_infect_guard;choice-kill 收尾的觀測呼叫點拆成 _choice_kill_infect;gov 計數拆出 _gov_choice_count_killed [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 實作後 lint-new 的 C901] [因:新增告警閘不放行新的複雜度超標,用拆函式而不是放行] [test:t_choice_infect_compile_drop]
+   PITFALL:套觀測式那一次因時窗餘額不到 60 秒沒跑時,存活原本被記成「平台組沒進準備」 [出處:代碼審 code-選擇點存活分得開的輸入 r1 資源 R1、通才 G2] [根因:apply_compile 沒跑回 (None, {}, …),_apply 先看空的 ranges 就回傳、沒回報,落到 _infect_run 結尾的補記] [修法:每次 apply_compile 回來先判 None、還沒定案的記時間不夠] [test:t_choice_infect_apply_out_of_time]
+-  PITFALL:感染觀測與合批編譯讀寫目標檔時若保留原換行(newline=""),CRLF 檔上以 \n 相接的多行身分 old 會對不上、被記成跟其他觀測重疊;單獨 \r(舊 Mac 換行)的檔照文字模式讀會被轉成 \n、而身分 old 仍帶 \r,屬已知不支援、記套不上 [出處:代碼審 code-選擇點存活分得開的輸入 r1 邊界 B1(誤判)、r2 正確性 C1 與邊界 B1、B2、r3 測試合約 T1 T5] [根因:_kt_sit_read_many 只把 \r\n 正規化成 \n 再算身分,目標檔要用同樣的文字模式讀才對得上] [修法:_KillCompileCore 讀寫、還原與 _choice_file_text 照 _kill_merge_apply 用文字模式] [test:t_choice_infect_crlf_apply]
++  PITFALL:感染觀測與合批編譯讀寫目標檔時若保留原換行(newline=""),CRLF 檔上以 \n 相接的多行身分 old 會對不上、被記成跟其他觀測重疊;單獨 \r(舊 Mac 換行)的檔照文字模式讀會被轉成 \n、而身分 old 仍帶 \r,屬已知不支援、記套不上 [出處:代碼審 code-選擇點存活分得開的輸入 r1 邊界 B1(誤判)、r2 正確性 C1 與邊界 B1、B2、r3 測試合約 T1 T5] [根因:_kt_sit_read_many 只把 \r\n 正規化成 \n 再算身分,目標檔要用同樣的文字模式讀才對得上] [修法:_KillCompileCore 讀寫、還原與 _choice_file_text 照 _kill_merge_apply 用文字模式] [防回歸:無 已作廢;換行改由本篇「套壞法寫回檔案時保留原檔的換行」那條 WHY 管,t_choice_infect_crlf_apply 移到那條] [status:superseded] [被取代:[[Projects/CSharp選擇點回指_計劃]]]
+   WHY:_situation_rule_signals 多一個選用參數 debounce(秒,預設 0 行為不變):給了時跟上一個記下的訊號同號、在 debounce 秒內(monotonic)到的不記進 st.got、不叫回呼;choice-kill 平行的主程序給 2.0 [出處:[[Projects/選擇點變異平行_計劃]] 範圍 5;GNU coreutils timeout.c] [因:timeout 到期先送被監看的程序再送整個群組,主程序幾毫秒內收到兩個同號 SIGTERM,不該當成使用者再按一次而強制離開] [不選:主程序一律忽略第二個訊號(使用者真的再按一次時要能強制離開)] [代價:2 秒內真的連按兩次同一個訊號只算一次] [test:t_choice_kill_parallel_interrupt]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]壞法那一次逾時的結果列多帶 timeout_s(逾時上限 max(基準秒數×5, LUMOS_KILL_TIMEOUT_FLOOR) 無條件進位的整數秒,下限帶小數如 4.2 也進位成 5)、detail 以「逾時:壞版測試跑超過時限 N 秒」開頭;這一欄進三處白名單(on_row 交的列、result_out 的列、殺傷力帳本那筆,共用 _kill_timeout_field,沒逾時不帶);是不是 Gradle 不進這層的列(只有 choice-kill 的提示用得到,由它自己判)。還沒標成合約行的不變式:逾時仍是弱證據——verdict 照舊 timed_out_weak、choice-kill 記 no_result 不算殺掉、rc 2,訊息與 reason 字樣怎麼改都不動 verdict 與 rc [出處:2026-12-03 新 Android 小專案實驗 T14;設計審 design-選擇點變異回報修補 r1 架構對齊席] [因:原本只記 timed_out_weak,看不出是逾時、上限幾秒] [不選:把 gradle 欄放進共用層(只有一個讀者);逾時算殺掉(PIT、Stryker 算偵測到,但整條命令逾時可能是環境,選擇點變異加速第四段計劃也否決過)] [test:t_guard_kill_timeout_detail_secs]
+   PITFALL:程式裡把選項名寫成帶引號的 diff 字樣(例如選項表的鍵)會被「取差異內容要帶防護旗標」的掃描測試當成 git 差異呼叫 [出處:2026-12-05 PR 260 CI 第 15–16 份紅;同型 2026-12-04 PR 253] [根因:掃描只看該行與後 3 行有沒有帶引號的 diff 字樣] [修法:選項鍵改名 diff_range] [防回歸:無 已作廢] [status:superseded] [被取代:[[Issues/防護掃描把字典鍵diff當成git取差異呼叫]]]
+   WHY:共用的隔離工作樹在建樹途中被打斷時多補一次強制移除與 prune(新增告警閘的整專案命令也用這個工作樹,靠原本就有的目錄前綴與清掃對象參數分開自己的殘骸) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:git 建樹到一半被砍會留下登記但不完整的工作樹,下一次同名建樹會失敗] [test:t_cs_gate_project_interrupt_cleanup]
+   WHY:scripts/lumos 每一處 git diff 都帶 --no-ext-diff(完整一個參數、直接寫在同一份清單或呼叫的位置參數、排在 diff 之後、在 -- 與 --end-of-options 之前、後面沒有 --ext-diff),只取檔名/統計的也不例外;掃描測試用語法樹找 diff,只排除字典鍵、下標、get/pop/setdefault 參數、比較式(含 in 右邊的清單),範圍取最內層那份清單或那次呼叫的位置參數 [出處:[[Issues/防護掃描把字典鍵diff當成git取差異呼叫]] 2026-12-05 三輪審查] [因:只取檔名的豁免靠列舉會輸出完整差異的旗標,實測 --stat -p、--unified=3、--binary、-pw 都會跑外部驅動器,連兩輪被繞;旗標對只取檔名的呼叫沒有副作用] [不選:補完整的危險旗標清單(同類第二次被打穿)] [代價:39 處呼叫多一個參數] [test:t_lumos_content_diffs_all_disable_external_drivers]
+-  WHY:C# 專屬的跑法(關常駐編譯與打開結果檔的五個環境變數、暖身、壞法逾時改算、期限、讀結果檔歸因、開跑前檢查)只在「選擇點的兩個呼叫端明確打開」而且「專案宣告了 C# 平台」時生效,由 choice_run 參數傳進執行核心;一般的破壞測試指令、合約測試閘與 Kotlin 平台逐字不變 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3 與設計審第三輪] [因:這幾段程式是一般破壞測試指令也共用的,而且沒宣告測試平台的專案預設就被當成 C# 平台,寫成「對 C# 平台」會改到不相干的專案] [不選:依平台名一律套用] [test:t_cs_choice_run_env]
++  WHY:C# 專屬的跑法(關常駐編譯與打開結果檔的五個環境變數、暖身、壞法逾時改算、期限、讀結果檔歸因、開跑前檢查)只在「選擇點的兩個呼叫端明確打開」而且「專案宣告了 C# 平台」時生效,由 choice_run 參數傳進執行核心;一般的破壞測試指令、合約測試閘與 Kotlin 平台除了寫檔保留換行(下一條)之外不變 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3 與設計審第三輪] [因:這幾段程式是一般破壞測試指令也共用的,而且沒宣告測試平台的專案預設就被當成 C# 平台,寫成「對 C# 平台」會改到不相干的專案] [不選:依平台名一律套用] [test:t_cs_choice_run_env]
+   WHY:選擇點的 C# 跑法判「哪支測試紅了」讀測試平台自己產生的結構化結果檔(trx),用環境變數打開、不改寫使用者的指令;判的順序是逾時、編不過、沒有結果、歸因;只綁方法名而基準那次同名方法跑到兩個以上類別時算弱證據 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3 與設計審第三輪] [因:讀主控台文字連三輪被語系、安靜輸出、自訂顯示名稱、巢狀類別各打穿一次] [不選:掃主控台結果行、強制英文輸出] [test:t_cs_choice_attribution]
+   PITFALL:結果檔裡全是被跳過的測試(例如連線字串沒設定時的 SkippableFact)會被當成「有結果、沒有紅」而判存活 [出處:2026-12-06 實作階段對真實專案的盤點,190 支測試有 163 支是可跳過的] [根因:被跳過的結果也是一筆結果列,而且結果檔的計數欄把它寫成 0,不能信] [修法:被跳過的不算有結果,筆數自己數結果列;全部被跳過記跑不出結果並在原因列出筆數] [test:t_cs_choice_trx_corpus]
+-  WHY:套壞法寫回檔案時保留原檔的換行(整檔 CRLF 的檔寫回仍是 CRLF),這是共用寫檔的改動,對一般的破壞測試指令也生效 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 5] [因:Windows 上寫的 C# 檔多半是 CRLF,寫回變 LF 會讓整支檔在差異裡每行都變、也讓編譯警告與行號對照失準] [不選:只在 C# 路徑保留] [test:t_cs_choice_newlines]
++  WHY:套壞法寫回檔案時保留原檔的換行(整檔 CRLF 的檔寫回仍是 CRLF),這是共用寫檔的改動,對一般的破壞測試指令也生效 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 5] [因:Windows 上寫的 C# 檔多半是 CRLF,寫回變 LF 會讓整支檔在差異裡每行都變、也讓編譯警告與行號對照失準] [不選:只在 C# 路徑保留、加開關讓一般破壞測試指令照舊寫 LF(換行保留跟語言無關,哪個語言的 CRLF 檔寫回變 LF 都一樣是錯)] [test:t_cs_choice_newlines,t_cs_choice_r1fix_crlf_shared_write,t_choice_infect_crlf_apply]
++  PITFALL:選擇點的 C# 跑法一個配方要跑暖身、基準、壞法三次 dotnet,停止檢查原本只在配方之間,按一次中斷後要等三次各自的上限才停 [出處:代碼審 code-CSharp選擇點回指 r1 資源席] [根因:暖身與基準在 _ChoiceCsRun.baseline 裡連著跑、基準之後直接套壞法,中間沒有問 should_stop] [修法:_choice_cs_stop_check 在暖身與基準之間、基準之後套壞法之前各問一次,回真就丟 _KillHalt 走既有停在配方之間的路;第二個訊號照舊由 choice-kill 的處理器強制結束] [test:t_cs_choice_r1fix_stop_between_runs]
+   PITFALL:不是 UTF-8 的 C# 原始檔(Big5、UTF-16)在套壞法時讀檔會丟例外讓整批中斷 [出處:[[Projects/CSharp選擇點回指_計劃]] 條款 S16 與 2026-12-06 實作回歸] [根因:C# 編譯器吃得下這些編碼,掃描之後才被換掉編碼的檔會走到讀檔] [修法:只對 C# 檔接住、記成對不上並說明編碼不是 UTF-8;其他語言的檔照舊往外丟,既有行為不變] [test:t_cs_choice_scan_scope]
+   PITFALL:開跑前檢查用列舉符號當選項名的邊界時,選項後面緊接右括號、分號、直線、&& 就放行(例 (dotnet test --no-build)、--blame-crash; true) [出處:2026-12-06 實作後第二次獨立找錯] [根因:邊界只列了空白、引號、等號、冒號] [修法:前後一個字不是英文字母、數字、底線、連字號就算邊界,前面是 ~ 例外;掛住傾印的值只要有一個不是 none 就擋] [test:t_cs_choice_fix2_cmd_boundaries]
+   PITFALL:綁定的測試被跳過、同一次有別支測試通過時,選擇點的 C# 跑法判成存活,實際是那支測試根本沒執行 [出處:2026-12-06 實作後第二次獨立找錯,真 .NET 9 專案重現] [根因:只在整次全部被跳過時才算沒有結果] [修法:看綁定的那一支有沒有一筆非跳過的結果;沒有時,離開碼不是 0 且有別支失敗照舊是弱證據,其餘記跑不出結果] [test:t_cs_choice_fix2_bound_skipped]
+   PITFALL:綁定名對到兩個以上類別的同名測試時,一個被跳過、另一個通過,選擇點的 C# 跑法判成存活 [出處:2026-12-06 另一個會談的最小 .NET 專案重現] [根因:看綁定那支有沒有被執行時,只要對到的任一筆跑過就算,同名的另一個類別替被跳過的那支頂了] [修法:對到兩個以上類別時要全部執行過才算;有一筆被跳過記跑不出結果並建議改綁 類別.方法] [test:t_cs_choice_fix3_same_name_skipped]
+   WHY:人裁(situation-rule)殺傷力沒過時,判定字樣經對照表不露內部字(error 寫跑不出結果、abort 寫基準不綠),下一步建議依判定分開講,原因句取逐列結果的 cs_why(殺傷力的 result_out 為此多帶 cs_why 與 compile_error) [出處:[[Projects/CSharp選擇點回指_計劃]] 實作階段補充 (j)] [因:原本一律講補強測試或帶 {method},跟被跳過、同名、編不過、等價對不上,照做會補錯地方] [test:t_cs_choice_fix4_wording]
+   PITFALL:外部語法樹工具對一支檔的輸出隨行數平方成長(長鏈式運算式、沒收尾的原始字串),兩萬行可吃到約 8GB [出處:2026-12-06 獨立找錯順帶挖到,主線就有] [根因:它把整支檔的全部命中先組在記憶體才寫出,每個命中帶一份節點原文] [修法:等它時監看子程序記憶體,超過約 1GB 收掉、那支檔照沒檢查到回報] [test:t_choice_scan_mem_cap]
+ related:
+   - "[[Projects/guard殺傷力驗證_計劃]]"
+   - "[[Systems/check-t-sentinel]]"
+   - "[[Systems/test-profile-multiplatform]]"
+@@ -129,20 +130,21 @@ decisions:
+     decided: 2026-10-07
+     valid: true
+ verified_by:
+   - "[[Verification/2026-08-22_guard-kill首次真跑]]"
+   - "[[Verification/2026-09-22_預告合約首個真專案]]"
+   - "[[Verification/2026-10-07_合併前最新主線整合]]"
+   - "[[Verification/2026-11-15_改動選擇點真實Android端到端驗收]]"
+   - "[[Verification/2026-11-26_選擇點變異加速第四段實驗專案實測]]"
+   - "[[Verification/選擇點感染觀測式Kotlin實跑_2026-12-03]]"
+   - "[[Verification/2026-12-03_選擇點平行前置量測]]"
++  - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
+ about_code:
+   - scripts/lumos
+ ---
+ # guard-kill（殺傷力驗證）
+ 
+ ## 概述
+ 
+ 合約鏈最後一哩：`★INVARIANT★→[test:]` 只證「保鑣存在」，`guard kill` 真的打一拳——隔離 worktree 裡故意弄壞被守護的行為，綁定測試必須翻紅；全綠＝稻草人證據（rc 1）。設計三輪 panel 收斂見 [[Projects/guard殺傷力驗證_計劃]]，golden 凍結 `governance/golden/guard-kill/`。
+ 
+ ## CLI
+diff --git a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+index 253e6ea2dbe7b67463c4310f41461467dc3e59ec..81d453aa18bd8ca73c5c9d40822ccd4c5e9d00a9 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+@@ -1,16 +1,16 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-11-05
+-updated: 2026-12-05
+-responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
++updated: 2026-12-06
++responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;自我檢查程式 check.py 的選擇點讀表與樣本自檢現在 Kotlin 與 C# 兩個語言共用(C# 由語言參數傳入,C# 的規則與型錄歸 [[Systems/csharp規則包]]);不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
+ aliases: []
+ about_code:
+   - configs/ast-grep/kotlin-android/check.py
+   - configs/ast-grep/kotlin-android/sgconfig.yml
+   - configs/ast-grep/kotlin-android/sgconfig-hints.yml
+   - skills/kotlin-idioms/checks-catalog.md
+   - configs/ast-grep/kotlin-android/sgconfig-review.yml
+   - skills/kotlin-idioms/test-templates.md
+   - configs/ast-grep/kotlin-android/sgconfig-unwired.yml
+   - configs/ast-grep/kotlin-android/utils/debug-only.yml
+diff --git a/docs/lumos-toolchain-knowledge/Systems/規格閘.md b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+index bc52c4ff2aa66033cfafa094eed3d02eee773014..9538a683cc2fb4f328d8dac562a3ad2e4e606cc8 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/規格閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+@@ -160,20 +160,21 @@ summary: |-
+   WHY:choice-kill 子程序開測試程序與檢查工具(_kill_run、_lint_spawn 兩種開法)時,環境一律用 _choice_shard_scrub_env 去掉 LUMOS_CHOICE_SHARD 開頭的變數,測試裡再叫一次 lumos 是全新的呼叫、跟單份時相同 [出處:[[Projects/選擇點變異平行_計劃]] 代碼審 r3 資安 S1、正確性 C2、規格符合 X1] [因:測試程序繼承了這組變數時,巢狀 choice-kill 在 RUN 還在時被當成子程序、監看第一秒就停、還會用別份的結果檔路徑;子程序自己仍帶著它,防遞迴照舊只看 LUMOS_CHOICE_SHARD 在不在] [不選:子程序一進來就從 os.environ 拿掉——防遞迴讀的就是 os.environ,拿掉會讓子程序再往下開;子程序模式改成只看 getppid——RUN 被刪而主程序已死的份分不出來] [代價:兩個開程序的地方各多複製一次環境] [test:t_choice_kill_shard_env_not_inherited] [test:t_choice_kill_parallel_deadline_env]
+   WHY:choice-points 對宣告的程式語言裡選擇點看不懂的檔(看的副檔名跟著選擇點實際看的語言走:Kotlin 一律算,C# 要宣告了平台且已生效;[[Projects/CSharp選擇點回指_計劃]] 範圍 7)先印沒看提醒,rc 不變 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:C# 專案改了 if 與比較運算回「改到的行 0」,看起來像檢查過] [test:t_honest_choice_points_names_unseen_cs]
+   WHY:[2026-12-05 [[Projects/規格閘四個卡點修補_計劃]] 範圍 4]風險低實作後才跑、沒過的全是已綠又沒有相符留痕時,補法第 3 步後多一行 _STUB_VALUE_HINT「空殼的回傳值要避開每一條的預期值」(回 0、空字串、空清單、false 常剛好等於某條預期而綠;換表裡與測試裡都沒出現的值;布林換不出就改 plan_risk: high),第 4 步後多一句換空殼仍綠時先查空殼值、再查測試有沒有走到那支檔、都不是就改測試;推送前那份空殼補法用同一常數;這條分支擋下時記一筆 gate=spec-gate、kind=low-after-impl、hard 為真的治理事件(走 _gate_event_or_warn,記帳失敗不改判定),其他原因的擋下不記 [出處:2026-12-03 新 Android 小專案全流程實驗,空殼回 0 剛好等於兩條預期而綠,議題 [[Issues/規格閘先紅證據的補跑說明太繞]]] [因:照補法做仍白跑一趟;這條路原本不寫 spec-gate-run 也不寫留痕,回頭條件數不到] [不選:建議空殼丟例外(紅在例外不在斷言上,證明不了斷言抓得到錯)] [test:t_sgfix_low_not_red_stub_value_hint] [test:t_spec_gate_record_keeps_platform]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]choice-layer 四種模式(撤回、取份、出材料、記判讀)互斥:主模式照先後取排最前的,給了主模式不讀的選項(含其餘模式開關)一律 rc 2、點名那個選項、不寫帳不印材料(_choice_layer_mode_conflict 與 _CHOICE_LAYER_READS 一張表);給結果檔又帶 --part 明講「--part 是印材料用」;取份照手冊帶著出材料那次的 --template/--diff/--branch/--redo 照清單取份,另帶 --diff/--branch/--redo 時在標準錯誤講「這次的 --diff/--branch/--redo 不看」。還沒標成合約行的不變式:每個給了而主模式不讀的選項要嘛擋下點名、要嘛明講不看,不准再靜默忽略;每個模式帶齊表上它讀的選項(含 --branch)不擋 [出處:2026-12-03 新 Android 小專案實驗 T13;設計審 design-選擇點變異回報修補 r1] [因:先命中先走時多帶 --part 整份沒記又 rc 0] [不選:照記並忽略 --part(讓人以為 --part 有作用);argparse 互斥群組(不認結果檔這個位置參數與選項的組合);取份把出材料選項也擋(手冊照抄下法會被擋)] [test:t_choice_layer_mode_conflict]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]choice-kill 壞法逾時的跑不出結果那句:「壞版測試跑超過時限:上限 N 秒:輸出摘錄:<摘錄>」,冒號前段固定是常數 _CHOICE_TIMEOUT_WHY(放在 _CHOICE_BASE_RED 旁,判定與治理帳「跑不出結果原因」統計同一個鍵,秒數放冒號後);_choice_kill_judge 多回判成逾時的那一列,摘錄只用它的 fail_excerpt、不退回 detail(detail 已帶逾時字樣,退回會講兩遍),空的寫「(沒有輸出)」;列沒帶 timeout_s 時不寫秒數(_choice_kill_reason);逾時那一列的平台 run_cmd 拆段後有 Gradle 段(_choice_timeout_gradle,`cd app && ./gradlew test` 也算)就多印一行「如果是 Android 的 Compose 或 Espresso…IdlingPolicies…LUMOS_KILL_TIMEOUT_FLOOR」。還沒標成合約行的不變式:逾時 reason 冒號前段恆等於 _CHOICE_TIMEOUT_WHY;舊帳的「測試掛住」照舊統計成另一個鍵、不改舊帳 [出處:2026-12-03 新 Android 小專案實驗 T14;設計審 design-選擇點變異回報修補 r1] [因:原本「測試掛住」加 Gradle 結尾輸出像編譯問題] [不選:秒數放冒號前段(統計鍵會依秒數拆開);摘錄退回 detail;純 JVM 也判不出的 Android 專案偵測(提示用「如果是」開頭不當結論)] [test:t_choice_kill_timeout_reason_secs] [test:t_choice_kill_timeout_gradle_hint]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]choice-kill 真跑過的存活印「存活:跑了 N 支守的測試都沒抓到這個壞法」(N 是 p["order"] 扣掉基準不綠拿掉的,開覆蓋時就是經過那一行的子集),依覆蓋判的存活照舊「沒有條款綁的測試經過這一行」,兩句分得開「有測試經過但抓不到」與「沒有測試經過」;帳上 verdict 不變 [出處:2026-12-03 新 Android 小專案實驗 T15] [因:原本一律「沒有測試守著」,讀的人以為要補新測試] [不選:列出跑過的測試名清單(太長,RETIRE-IF 寫在計劃)] [test:t_choice_kill_survived_ran_n_tests]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]挑壞法時比較運算四列(C-1 到 C-4,類別 ROR)的邊界互換排第一(> 換 >=、< 換 <=、>= 換 >、<= 換 <,照 PIT CONDITIONALS_BOUNDARY):_choice_pick_iter 與 _choice_pick 多 first 參數(_choice_file_points 的 partial 帶 tables 的 first),那個候選換上去帶得出唯一的一段才排第一、其餘照舊用行指紋打亂;類別三級先後不動、一行仍一個壞法。還沒標成合約行的不變式:①first 是 None 或空字典時挑法跟改前逐項相同;②優先候選不製造不唯一(帶不出唯一就整列照舊打亂,行狀態不從有壞法變成不唯一);③殺掉而測試仍綁、放行的行壞法換了也不重跑、推送閘不判缺紀錄(依測試雜湊判的存活判沒紀錄重跑;依覆蓋判的存活推送閘照舊算存活、覆蓋指紋含 new_sha 所以 choice-kill 重跑) [出處:2026-12-03 新 Android 小專案實驗 T22(`if (daySum > CAP)` 抽到 true 被殺,>= 的漏洞到代碼審才抓到)] [因:同一類候選用行指紋打亂,邊界互換只有五分之一機會排第一] [不選:比較運算固定多試一次邊界互換(要動一行一個壞法的資料形狀、批 4a 約多 11 到 13 分鐘,留給人裁);讓 ROR 類別提前(動 11-27 使用者裁的三級挑法)] [test:t_choice_pick_ror_boundary_first] [test:t_choice_pick_boundary_first_keeps_disposed]
+   WHY:選擇點要不要求改成逐語言判,回的是「哪幾個語言被要求」的集合;C# 要專案在設定檔明寫 csharp-xunit 平台才算宣告,不看平台載入退回的預設值,Kotlin 的條件照舊 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 2、3] [因:沒寫設定檔的專案在平台載入時會被預設成 csharp-xunit,照平台名判會在工具更新那一刻讓所有沒設定的專案都被要求 C# 選擇點;回單一的是或否則會讓只宣告 Kotlin 的專案連 .cs 一起掃] [不選:看平台載入的回傳] [test:t_cs_choice_requirement]
+   WHY:選擇點的生效日逐語言:C# 有自己的常數與環境變數;沒設自己的變數而舊的總變數有設時取兩者較晚的一天;不是日期形狀的值(空字串、off)當沒設 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3] [因:舊變數設成未來的日期是使用者原本的關法、也是測試總檔的預設,要繼續當全部語言的總開關;新語言又要能單獨提前、延後與回退;拿 off 跟日期比字串會悄悄把檢查關掉] [不選:C# 只看自己的變數;兩個語言共用一個生效日] [test:t_cs_choice_requirement]
+   PITFALL:某個語言的生效日被推到未來(熱修的臨時出口)時,淺複製或計劃沒寫建立日期的 repo 仍被推送前那一道要求,而手動入口不處理那個語言——被擋下卻沒有任何入口可以處置 [出處:[[Projects/CSharp選擇點回指_計劃]] 實作階段獨立找錯(重大第一條)] [根因:要求判定先看碰到的計劃日期,算不出來就一律要求,沒先看那個語言自己的生效日] [修法:生效日晚於今天的語言先排除,六個入口對這個情境一致] [test:t_cs_choice_fix_since_future_all_entries]
++  WHY:選擇點這條鏈上依語言分流的地方一律查語言表(_CHOICE_LANGS)的欄位,不寫死語言名:legacy 欄標「照改動前讀表、出訊息、不附出口句」的那個語言(Kotlin),ref_last_dot 欄標綁定名用最後一個點切方法段的語言(C#),strict_utf8 欄同時決定一般破壞測試指令讀目標檔解不了時接不接住 [出處:代碼審 code-CSharp選擇點回指 r1 架構對齊席] [因:原本讀表、表壞訊息、推送前的出口句與提醒、取方法段、沒看提醒、讀目標檔共九處寫死 "kotlin"/"csharp",加第三個語言要逐處找、漏一處就默默照錯的語言走] [不選:保留寫死、只在註解列出位置] [test:t_cs_choice_r1fix_lang_table_sites,t_cs_choice_r1fix_strict_utf8_table,t_cs_choice_r1fix_old_plans_reminder]
+ related:
+   - "[[Projects/規格閘不把不做節的詞算進風險_計劃]]"
+ verified_by:
+   - "[[Verification/2026-11-15_改動選擇點真實Android端到端驗收]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-28_選擇點挑法三級實驗專案重算]]"
+   - "[[Verification/2026-12-02_一行多決定第二段量測]]"
+ ---
+ # 規格閘
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-06_CSharp選擇點實機驗收.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-06_CSharp選擇點實機驗收.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d0f45da76cbc08487c4ed90d873581259d52fb0
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-06_CSharp選擇點實機驗收.md
+@@ -0,0 +1,43 @@
++---
++type: verification
++status: pass
++date: 2026-12-06
++valid_under: LandmarkMember 的離線複本(基底 2810bbba,另開四個實驗分支)與七個最小 .NET 專案、.NET SDK 9.0.117;工具是分支 csharp-l2-2026-12 實作階段的兩份複本(scripts/lumos 的 sha1 開頭 f494779b 與 daf1c6b8),代碼審第一輪修補之前
++revalidate_when: 讀結果檔與判定順序、選擇點的 C# 跑法的環境變數或暖身、開跑前檢查、共用寫檔的換行處理改動,或 dotnet 大版本更新
++tags:
++  - type/verification
++  - status/pass
++  - scope/guards-gates
++plan_refs:
++  - "[[Projects/CSharp選擇點回指_計劃]]"
++---
++# 2026-12-06_CSharp選擇點實機驗收
++
++## 結果
++
++驗的是 [[Projects/CSharp選擇點回指_計劃]] 的 S14:在真的 .NET 專案上真跑 dotnet,選擇點的 C# 跑法三種判定都出得來、整檔 CRLF 的檔不被改壞、掛住的壞法收得掉。另外順便驗了一個方案兩個測試專案、中文語系加自訂顯示名稱兩種情形。每次都是 `lumos choice-kill --diff <基準>..<分支>`。
++
++| 情形 | 場地 | 預期 | 實際 |
++|---|---|---|---|
++| 殺掉 | LandmarkMember 複本,共用專案的日期邊界檔改一行 | 殺掉 | CS-3(`>=` 換成 `>`)殺掉,帳上 `verdict: killed`、記到殺掉它的那支測試;整次 17 秒(含暖身、基準、壞法各一次) |
++| 存活 | LandmarkMember 複本,簡訊驗證碼服務改兩行 | 一行殺掉、一行存活 | CS-6 殺掉、CS-1(`>` 換成 `>=`)存活,帳上 `survived`,離開碼 1;整次 49 秒 |
++| 壞法編不過 | 最小專案 | 跑不出結果、原因講編不過 | CS-17(`?.` 換成 `!.`)記 `no_result`,原因是輸出裡的 `error CS0019` 那一行,離開碼 2 |
++| 整檔 CRLF | 同「存活」那一列(那支檔本來就是整檔 CRLF) | 套壞法的版本仍是 CRLF、還原後逐位元組相同 | 測試指令先把當下的檔存一份,共 7 份:每份 101 行全是 CRLF、沒有落單的 LF 或 CR;兩個壞法版各只差被改的那一行;第一個壞法還原後的那一份與跑完後的工作樹都跟原檔逐位元組相同 |
++| 掛住 | 最小專案,`while (x > 0)` 換成 `>=` 變無窮迴圈 | 收得掉、不留傾印檔 | 帶 `--blame-hang-timeout 8s --blame-hang-dump-type none`:約 8 秒由測試平台收掉測試主機,記跑不出結果(沒有讀到測試結果);不帶的對照組在工具自己的 20 秒逾時收掉整個程序群組、記逾時。兩次都沒有殘留程序、沒有傾印檔 |
++| 一個方案兩個測試專案 | 最小專案,用 `.sln` 跑 | 篩選只對到一個專案時照常判 | 三行各判殺掉、殺掉、存活,歸屬的測試都對;對不到測試的那個專案離開碼仍是 0,兩份結果檔都被讀到 |
++| 中文語系加自訂顯示名稱 | 最小專案,`LANG`、`LC_ALL` 設成 zh_TW.UTF-8 | 判定不受主控台語言影響 | 兩行殺掉(綁定的方法名對得上,顯示名稱是中文)、一行存活、一行編不過;主控台整段變中文,但 `error CS0019` 沒被翻譯、照樣判編不過 |
++
++各探針治理帳合計:殺掉 6、跑不出結果 7、存活 4。記憶體取樣最高約 1.1GB(整機 dotnet、測試主機與工具加總),單一程序最高約 650MB。
++
++## 怎麼驗的
++
++LandmarkMember(使用者的 C# 後端專案)從暫存複本再 `--no-local` clone 一份離線複本,原目錄沒碰;複本裡把共用專案兩個浮動版本 `9.0.*` 釘成 9.0.4 才能只靠本機套件快取還原,沒有連外、沒有起容器或連資料庫。最小專案由一支產生器腳本各建基準與改動兩個分支。工具是兩份複本,用前用後都核過 sha1:LandmarkMember 那幾列用前一份,其餘用後一份(兩份在選擇點這一段只差同名全被跳過時的字樣)。原始輸出、帳與 CRLF 的位元組快照留在對話暫存區,沒有進卷證。
++
++## 天花板
++
++- S14 要的「LandmarkMember 上暖身那一次與基準分開的耗時」沒有分開量,只有整次耗時(17 秒、49 秒);「壞法編不過的比例」只在最小專案驗到編不過出得來,LandmarkMember 上沒有算比例。
++- S14 的「推送前判定擋下存活那一行與編不過那一行」與「建置逾時被砍之後下一次建置用還原後的原始碼」這次沒有實跑;前者由推送前那一道的測試守,後者只有讀碼。
++- 最後一個壞法還原的那一刻沒拍到(隔離工作樹跑完就刪);讀碼看還原是寫回原始位元組,第一個壞法的還原已實證。
++- 驗的工具是代碼審第一輪修補之前的版本;修補改了停止檢查、字串剝除的樣式、測試檔判法與乾節點規則,判定順序與共用寫檔沒動。
++
++REVISIT:2027-01-31 代碼審通過、合進主線之後,在 LandmarkMember 複本上補量暖身與基準分開的耗時與編不過比例,補進這一篇
+diff --git a/governance/anchor-baseline.json b/governance/anchor-baseline.json
+index af47c9c3b59cecf98ddbb5161591834fafdfdff9..df0e3546d339dd0897476ca670f16ee022157bfd 100644
+--- a/governance/anchor-baseline.json
++++ b/governance/anchor-baseline.json
+@@ -1,22 +1,22 @@
+ {
+   "version": 1,
+   "anchors": {
+-    "scripts/test_lumos.py": "b086b4d94956885c036a01a8f28cd0279efb937a7cb94e628c40de0f9d506996",
++    "scripts/test_lumos.py": "fab823a9097a0ed0aa24b94f8a982c72b2bc66ebc26ab4b320e12442cd38b23f",
+     "scripts/test_autonomous_loop.py": "d7f2b030e6c54d4061b39bf3e185c78691c6b4ab1dc7b933439fc841a7f95052",
+     "scripts/hooks/pre-commit": "fe862788786f29c8272c59599cc626f9c1be40ebec40abe8af8222432cfc9208",
+     "scripts/hooks/pre-push": "5028288abd0b870ec5224b0d4add1457885d5a5de27a9bea0a0f2ff227778d20",
+     "scripts/hooks/post-commit": "c0ec92bcab278cadce95626ddd5f1769f85a17afa7ac3842190a5a535e702f72",
+     "scripts/hooks/claude/dispatch-lens-hook.py": "d98b0885badfcb2a3faa7a591299f7f2f52d0b32570ea4354bf0efbe7fd96de9",
+     "scripts/hooks/claude/lumos-entry-hook.py": "1d706f888f4123e4877d47f65af4a90c14124aff31923e96a7726d16912fa89c",
+     "scripts/hooks/claude/impact-hook.py": "0b99f5ba558fc1429ad9e199edbc9191ceaf52e4a0003f23689739754f0bc20d",
+     "scripts/hooks/claude/check-graph-sync.py": "52ffdddec59d7fb72e9465d447b01fabe21c621b8148c26420e28a7445fb5b0c",
+     "scripts/hooks/claude/ci-status-hook.py": "df425dd105ba43e77ce07c22db3025432fd5c1dbb11cfbba4a4895f856e0ee83",
+     "scripts/hooks/claude/memory-sweep.py": "9a110293588dd05a4be535aea9ab654048663aa048a099f5ccd89e3323957d0e",
+     "scripts/hooks/claude/bypass-ask-hook.py": "656529581b2c220c97da69a5ef2de623a320452dc5393ca280df8400c35694a9",
+     "scripts/hooks/claude/_hookevent.py": "1c67b421309088c46d7b99f3f9e75c3ef4ad7207cb05894826e80dfb84e579bc",
+     "scripts/hooks/claude/stop-lint-hook.py": "947aa26417e3108e261960637c48957d2aa98cf4f859b1d309c3278faad4a9d3",
+     "scripts/hooks/claude/_hookshared.py": "057d332803d0098ff552e7bd56566e226d9ed1de44e0945c2ac53bcee3a12a5c"
+   },
+-  "approved_at": "2026-12-06T15:43:42+08:00",
+-  "note": "C# 選擇點回指訊息字樣修補(同名提示、基準沒有結果、人裁建議分流),新增 t_cs_choice_fix4_wording;使用者授權原話:無人值守，你代簽"
++  "approved_at": "2026-12-06T21:07:46+08:00",
++  "note": "代碼審第一輪修補補測試;使用者原話:無人值守，你代簽"
+ }
+diff --git a/scripts/lumos b/scripts/lumos
+index acaffae141be69c560c158d9a900c4557bf89a3d..e49514e857dd829543e4778994ca82656928e36e 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -7141,21 +7141,23 @@ def _kt_strip_spans(txt):
+         if stack[-1][0] == "code":
+             mo = code_re.search(txt, i)
+             if mo is None:
+                 break
+             i = _kt_strip_code_tok(txt, mo, stack, spans)
+         else:
+             i = _kt_strip_str_tok(txt, i, stack, spans)
+     return [(a, b, k) for a, b, k in spans if b > a]
+ 
+ 
+-_CS_CODE_STOP = r'//|/\*|[$@]*"|\''                 # C# 程式碼狀態下會改變狀態的記號(字串開頭連前面的 $、@ 一起比)
++# C# 程式碼狀態下會改變狀態的記號(字串開頭連前面的 $、@ 一起比)。前綴只從「前一個字不是 $、@」的位置起頭:一長串 $、@ 後面沒有引號時,
++# 原本每個起點都重吃到串尾再失敗(平方時間,代碼審 code-CSharp選擇點回指 r1 e1);最左邊的命中跟原本相同(一串的開頭前一個字本來就不是 $、@)
++_CS_CODE_STOP = r'//|/\*|(?<![$@])[$@]*"|\''
+ _CS_STR_STOP = r'\\.|"|\n'                          # 一般字串與一般內插字串:跳脫、收尾引號、換行(沒收尾就收在行尾)
+ _CS_CHAR_LIT = r"(?:\\u[0-9A-Fa-f]{4}|\\U[0-9A-Fa-f]{8}|\\x[0-9A-Fa-f]{1,4}|\\.|[^'\\\n])'"   # 字元字面值開頭引號之後的部分
+ 
+ 
+ def _cs_strip_str_end(txt, q, verbatim):
+     """C# 字串:q 是第一個引號的位置 → (內容起, 內容迄, 下一個掃描位置)。verbatim(前綴有 @)是逐字字串:`""` 是跳脫、反斜線不是、可以跨行;
+     三個以上引號開頭是原始字串:同數量(或更多)的引號收尾、可以跨行;其餘是一般字串(含 $ 開頭的內插字串,連洞整段當字串、不認洞的巢狀):
+     反斜線跳脫,沒在同一行收尾就收在行尾(認錯引號配對只影響那一行)。逐字與原始字串沒收尾時內容記到檔尾。"""
+     n = len(txt)
+     if verbatim:
+@@ -27844,21 +27846,21 @@ def _dotted_ident(name):
+     """`類別.方法` 寫法(點號兩邊都是識別字)才拿最後一段比;句子名裡的點號照整串比(Projects/測試名收自由字串_計劃 做法 1)。"""
+     return bool(_DOTTED_IDENT_RE.fullmatch(str(name or "")))
+ 
+ 
+ def _test_ref_method(name, profile_name=None, dotted=True):
+     """從綁定名取方法段(Projects/CSharp選擇點回指_計劃 範圍 3;處理綁定名的三處——_classify_test_refs、_choice_test_blobs、_classify_one——共用)。
+     profile 是語言表 C# 那一列的 profile:用最後一個 `.` 切開,兩邊都非空、都不含空白就取後段(容許非 ASCII 的名字,例 OrderTests.計算總額 取
+     計算總額;類別段可以再帶點);不符合就整串當方法名(句子式的測試名照舊)。其他 profile(含沒給):照各處原本的做法——dotted=True
+     (_classify_test_refs、_choice_test_blobs)是 _dotted_ident 成立才取最後一段,dotted=False(_classify_one)整串比。"""
+     name = str(name or "")
+-    if profile_name is not None and profile_name == (_CHOICE_LANGS.get("csharp") or {}).get("profile"):
++    if profile_name is not None and any(row["profile"] == profile_name and row["ref_last_dot"] for row in _CHOICE_LANGS.values()):
+         head, sep, tail = name.rpartition(".")
+         return tail if sep and head and tail and not re.search(r"\s", name) else name
+     return name.rsplit(".", 1)[-1] if dotted and _dotted_ident(name) else name
+ 
+ 
+ def _platform_profile_of(pdata):
+     """load_platforms 的結果 →「平台名 → profile 名」的查詢(給 _classify_one、_classify_test_refs 判綁定名怎麼取方法段)。"""
+     plats = (pdata or {}).get("platforms") or {}
+     return lambda plat: (plats.get(plat) or {}).get("profile_name")
+ 
+@@ -29638,21 +29640,21 @@ def _choice_trx_read(rdir):
+     讀資料夾底下所有 .trx(含子資料夾;每個測試組件一份),用標準函式庫的 XML 解析;不丟例外。防護沿用合併快篩讀 JUnit 結果檔那一組,不另訂數字:
+     單檔大小 _CHOICE_MERGE_FILE_MAX(超過的那份當作沒有)、合計大小 _CHOICE_MERGE_TOTAL_MAX(超過就全部當作沒有)、帶 DTD 宣告的拒收、
+     巢狀深度照 test_quality 的 JUNIT_MAX_DEPTH、一份的結果筆數上限 _SECEV_FACTS_MAX;解析失敗、超限的檔都當作沒有。
+     被跳過的(結果是 NotExecuted)自己數 UnitTestResult,不讀 Counters(VSTest 會把 notExecuted 寫成 0;2026-12-05 實跑的語料)。"""
+     import xml.etree.ElementTree as _ET
+     out = {"files": 0, "rows": [], "ran": 0, "skipped": 0, "limits": {}}
+     depth = getattr(_secev_tq(), "JUNIT_MAX_DEPTH", None)
+     if not isinstance(depth, int):   # 讀結果檔的配套模組不在:沒有可沿用的上限,一律當作沒有
+         return out
+     try:
+-        files = sorted(q for q in Path(rdir).rglob("*.trx") if q.is_file())
++        files = sorted(q for q in Path(rdir).rglob("*.trx") if not q.is_symlink() and q.is_file())   # 符號連結不讀(代碼審 r1 s1:is_file 會跟隨)
+         sized = [(q, q.stat().st_size) for q in files]
+     except OSError:
+         return out
+     over = sum(1 for _q, n in sized if n > _CHOICE_MERGE_FILE_MAX)
+     if over:
+         out["limits"]["單檔大小"] = over
+     sized = [(q, n) for q, n in sized if n <= _CHOICE_MERGE_FILE_MAX]
+     if sum(n for _q, n in sized) > _CHOICE_MERGE_TOTAL_MAX:
+         out["limits"]["合計大小"] = len(sized)
+         return out
+@@ -29773,20 +29775,27 @@ def _choice_cs_judge(row, bound, rc, tail, res, seen, wt=None, cmd=None):
+ def _choice_cs_mut_timeout(b_elapsed, floor, warm, remaining):
+     """選擇點的 C# 跑法每個壞法的逾時 → (秒數, 是不是被期限壓小)。現有算法(基準耗時的 5 倍與下限取大)再跟暖身那次的耗時取大
+     (壞法要重新編譯、基準不用);remaining(剩下的總時限;沒有期限是 None)有給時再取小、至少 1 秒(同 _choice_merge_screen_cap 的寫法)。"""
+     t = max(b_elapsed * 5, floor, warm or 0.0)
+     if remaining is None:
+         return t, False
+     cap = max(remaining, 1.0)
+     return (cap, True) if cap < t else (t, False)
+ 
+ 
++def _choice_cs_stop_check(hk):
++    """選擇點的 C# 跑法在兩次 dotnet 之間查一次要不要停:should_stop 回真就丟 _KillHalt,走既有「停在配方之間」那條路(同 _KillHooks.between;
++    檔案這時沒有被改著,隔離工作樹照常在 finally 清)。第二個中斷訊號照舊由 choice-kill 的處理器強制結束,這裡不接。"""
++    if hk.should_stop is not None and hk.should_stop():
++        raise _KillHalt()
++
++
+ def _choice_cs_halt(hk):
+     """被期限壓小的上限截斷的那一次:照現有「時限到」的處理記成沒跑——叫一次 should_stop(choice-kill 的那支會記下時限到),再丟 _KillHalt,
+     這一條與後面的配方沒有列。"""
+     if hk.should_stop is not None:
+         hk.should_stop()
+     raise _KillHalt()
+ 
+ 
+ class _ChoiceCsRun:
+     """一個平台組(一棵隔離工作樹、一個平台)的選擇點 C# 跑法現場:語言表那一列、期限、放結果資料夾的上層暫存資料夾、暖身那次的耗時
+@@ -29828,20 +29837,21 @@ class _ChoiceCsRun:
+         if self.row["warmup"] and self.warm is None:
+             lim, cut = self.cap(limit)
+             rc, tail, el, to, res = self.run(cmd, cwd, lim)
+             if to and cut:
+                 _choice_cs_halt(hk)
+             nores = "" if to else _choice_cs_no_result(res, cmd=cmd)
+             if to or rc != 0 or nores:
+                 info["why"] = "暖身那一次就沒過、沒再量基準" + (f";{nores}" if nores and rc == 0 else "")
+                 return rc, tail, el, to
+             self.warm = el
++            _choice_cs_stop_check(hk)   # 暖身與基準之間查一次要不要停(代碼審 r1 r1:C# 一個配方要跑三次 dotnet)
+         lim, cut = self.cap(limit)
+         rc, tail, el, to, res = self.run(cmd, cwd, lim)
+         if to and cut:
+             _choice_cs_halt(hk)
+         if not to and rc == 0:
+             info["why"], info["res"] = _choice_cs_no_result(res, cmd=cmd), res
+         info["seen"] = _choice_cs_seen(res)
+         return rc, tail, el, to
+ 
+     def base_why(self, cmd, bound):
+@@ -29884,26 +29894,30 @@ def _choice_cs_cmd_problem(run_cmd):
+     whys = []
+     if has("--no-build"):
+         whys.append("帶了 `--no-build`:壞法編不過時會拿上一次的舊 dll 跑出綠燈;拿掉 `--no-build`、讓 `dotnet test` 自己建置"
+                     "(`dotnet build && dotnet test --no-build` 這種先建置的寫法也一樣)")
+     if has("--no-restore"):
+         whys.append("帶了 `--no-restore`:隔離工作樹沒有 obj,第一次跑一定要還原套件;拿掉 `--no-restore`")
+     crash = [o for o in _CHOICE_CS_BLAME_CRASH if has(o)]
+     if crash:
+         whys.append(f"帶了 `{crash[-1]}`(`--blame-crash` 這一組選項):崩潰傾印沒有「不傾印」的寫法,壞法造成堆疊溢位時會寫出幾 GB 的檔;拿掉它")
+     hang = [o for o in _CHOICE_CS_BLAME_HANG if has(o)]
+-    # 每一個 --blame-hang-dump-type 的值(沒有分隔或值是空的記 None);值的字元同選項名那一組,值後面的字不算進去
+-    vals = [mm.group(1) or None for mm in re.finditer(_CHOICE_CS_OPT_L + re.escape("--blame-hang-dump-type") + _CHOICE_CS_OPT_R
+-                                                       + r"(?:(?:\s+|=|:)([A-Za-z0-9_-]*))?", run_cmd)]
+-    bad = [v for v in vals if v != "none"]
+-    if bad:
+-        whys.append(f"`--blame-hang-dump-type` 設成 `{bad[0] or '(沒有值)'}`(不是 none):每個掛住的壞法會寫一個幾 GB 的傾印檔;"
++    # 每一個 --blame-hang-dump-type 的值(沒有分隔或值是空的記 None);值的字元同選項名那一組,值後面的字不算進去。
++    # 值前面緊接引號的另外記下來(引號裡寫 none 也擋——不解析引號;訊息改講拿掉引號,代碼審 r1 c1)
++    vals = [(bool(mm.group(1)), mm.group(2) or None) for mm in re.finditer(_CHOICE_CS_OPT_L + re.escape("--blame-hang-dump-type") + _CHOICE_CS_OPT_R
++                                                                            + r"(?:(?:\s+|=|:)(['\"]?)([A-Za-z0-9_-]*))?", run_cmd)]
++    bad = [(q, v) for q, v in vals if q or v != "none"]
++    if bad and bad[0][0]:
++        whys.append("`--blame-hang-dump-type` 的值帶了引號:這道檢查不解析引號、照字面比,值不要加引號,寫成 `--blame-hang-dump-type none`"
++                    "(每個掛住的壞法會寫一個幾 GB 的傾印檔,所以值一定要是 none)")
++    elif bad:
++        whys.append(f"`--blame-hang-dump-type` 設成 `{bad[0][1] or '(沒有值)'}`(不是 none):每個掛住的壞法會寫一個幾 GB 的傾印檔;"
+                     "每一個 `--blame-hang-dump-type` 都要寫成 `--blame-hang-dump-type none`")
+     elif hang and not vals:
+         whys.append(f"帶了 `{hang[0]}` 而沒有 `--blame-hang-dump-type none`:每個掛住的壞法會寫一個幾 GB 的傾印檔;加上 `--blame-hang-dump-type none`")
+     return whys
+ 
+ 
+ def _choice_cs_precheck(pdata, plat, rr):
+     """依平台分流的開跑前檢查裡 C# 那一支 → 要印的多行原因或 None。條件:專案宣告了語言表裡有跑法欄位的那個語言的測試平台、這個平台的 profile 就是它。"""
+     pentry = (pdata.get("platforms") or {}).get(plat) or {}
+     row = _choice_run_row(True, rr, pentry, {})
+@@ -30110,35 +30124,38 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+                     baselines[cmd] = (b_rc, b_tail, b_elapsed, b_to, bool(mstate["unsure"]))
+                 b_rc, b_tail, b_elapsed, b_to, b_unsure = baselines[cmd]
+                 cr_red = [] if cr is None else cr.base_red(cmd, run_cmd, method)   # 選擇點的 C# 跑法:離開碼 0 但沒有結果(含綁定的那支沒被執行)也算基準不綠
+                 if b_to or b_rc != 0 or (cr is not None and cr.base_why(cmd, method)):
+                     results.append({**r, "platform": plat, "verdict": "abort",
+                                     "detail": f"baseline 非綠(rc={b_rc}{',但沒有結果' if cr_red and b_rc == 0 and not b_to else ''}){note_ws}"
+                                               + "".join(f";{w}" for w in cr_red), "tail": b_tail[-200:],
+                                     # 選擇點的 C# 跑法:離開碼 0、只因沒有結果記不綠時,綠燈那次的輸出沒有失敗可摘,不接建置輸出的尾巴
+                                     "fail_excerpt": "\n".join([*cr_red, *(() if cr_red and b_rc == 0 and not b_to else (_kill_fail_excerpt(b_tail, wt),))])})
+                     continue
++                if cr is not None:   # 選擇點的 C# 跑法:基準之後、套壞法之前查一次要不要停(檔還沒改;代碼審 r1 r1)
++                    _choice_cs_stop_check(hk)
+                 # 套配方(路徑圍欄:雙邊 realpath、不寫進 .git;三處寫檔路徑共用 _kill_target)
+                 target, _tw = _kill_target(wt, wt_real, r.get("file", ""))
+                 if target is None:
+                     results.append({**r, "platform": plat, "verdict": "error", "detail": _tw})
+                     continue
+                 try:
+                     src, _src_raw = _kill_src_read(target)   # 文字換行正規化成 \n(同文字模式)、另留原始位元組給寫回判換行
+                 except OSError as ex:
+                     results.append({**r, "platform": plat, "verdict": "drifted",
+                                     "detail": f"file 開不了: {ex}"})
+                     continue
+                 except UnicodeDecodeError:
+-                    # 只對 C# 檔接:C# 編譯器吃得下 Big5、UTF-16 的原始檔,掃描之後才被換掉編碼的檔照讀不到檔那條路回報。
+-                    # 其他語言的檔照舊往外丟(既有行為,t_kill_recipe_check_matches_guard_kill 釘著;計劃:Kotlin 檔的讀法不變)
+-                    if _choice_lang_of(r.get("file", "")) != "csharp":
++                    # 只對語言表標 strict_utf8 的語言接(C#:編譯器吃得下 Big5、UTF-16 的原始檔),掃描之後才被換掉編碼的檔照讀不到檔那條路回報。
++                    # 其他語言的檔照舊往外丟(既有行為,t_kill_recipe_check_matches_guard_kill 釘著;計劃:Kotlin 檔的讀法不變;代碼審 r1 a1:查表、不寫死語言名)
++                    _lang = _choice_lang_of(r.get("file", ""))
++                    if not (_lang and _CHOICE_LANGS[_lang]["strict_utf8"]):
+                         raise
+                     results.append({**r, "platform": plat, "verdict": "drifted",
+                                     "detail": "file 開不了: 編碼不是 UTF-8"})
+                     continue
+                 # old/new 會讓下面兩步當掉:記成 error、不當掉。判法與這裡共用 _kill_old_issue/_kill_new_issue,順序照 _kill_judge_file
+                 # (殺傷力配方當場試跑代碼審 r3 起:判法在 file 不是正式寫法時停在 path,擋不到;同類連四輪 → 擋在當掉的地方、共用一支)
+                 _bad = _kill_old_issue(r)
+                 if _bad:
+                     results.append({**r, "platform": plat, "verdict": "error", "detail": _bad})
+                     continue
+@@ -70291,23 +70308,21 @@ def _tension_candidates_into(arch, added_lines, repo_root, applicable_ids=None):
+                 if pat.pattern not in novel:
+                     novel.append(pat.pattern)
+             if novel:
+                 out.append({"file": f, "question": qid, "patterns": novel, "siblings": readable, "unreadable": unreadable})
+     if out:
+         arch["tension_candidates"] = out
+     if truncated:
+         arch["candidates_truncated"] = True
+ 
+ 
+-# 規則包的壞例好例樣本(configs/ast-grep/<包>/samples/)★故意埋著壞寫法★,跟審計證物同理不當產品碼掃——
+-# 不排除的話,改一條規則的樣本就會讓風險分級與棧別題把自己的教材當成新寫的 bug(2026-11-05,[[Systems/kotlin規則包]])
+-_RULEPACK_SAMPLE_RE = re.compile(r"configs/ast-grep/[^/]+/samples/.*\.kts?$")   # 只認 Kotlin 樣本;同目錄放別的檔照掃(代碼審 r1 資安席)
++# 規則包樣本的排除 _RULEPACK_SAMPLE_RE 定義在語言表(_CHOICE_LANGS)之後:副檔名由語言表衍生,只有那一份(代碼審 code-CSharp選擇點回指 r1 a4)
+ 
+ 
+ def _stack_changed_ok(cur_file, skip=frozenset(), keep_test_ext=frozenset()):
+     """這支檔的改動行要不要掃(claims 的代碼形態 regex 與棧別觸發共用,r1 架構對齊席 f2):
+     非代碼副檔名不看;審計證物 governance/review-reports/ 不看(2026-08-05:歸檔的席報告/canary 快照 .patch 裡★故意★埋著
+     資源/併發 bug,當成代碼掃會讓 push 被自己的留痕擋下);簿記檔/簿記目錄不看(2026-08-11:治理帳記的 skip 理由在描述
+     「命中 open(...)」,掃自己的紀錄→再命中→再 skip→再寫一行,自我餵食實測誤觸發 9 次);測試檔不看。
+ 
+     ★skip★(2026-09-10):在消費專案裡,工具鏈自己安裝進去、而且內容沒被改過的檔不看——
+     init 會把 CLI 與五支 hook 複製進 scripts/,消費專案第一次提交自然把它們一起帶進去,
+@@ -83941,22 +83956,21 @@ def _choice_compute(repo_root, rng, at_sha, tables, deadline=None, scan_timeout=
+     for rel, why in res["unverified"]:   # 這時清單裡只有編碼不對與沒有逐行差異的檔
+         print(f"{why}:{_kill_esc(rel)}", file=sys.stderr)
+     if not tmap:
+         return res
+     scan_end = time.monotonic() + scan_timeout
+     scans, bad = {}, {}
+     for i, lang in enumerate(list(tmap)):
+         texts = {rel: v["text"] for rel, v in by_lang[lang].items()}
+         left = scan_timeout if i == 0 else max(1.0, scan_end - time.monotonic())   # 後掃的語言拿剩下的時限,照現況至少 1 秒
+         try:
+-            # Kotlin 照原本的呼叫法(不帶語言);其他語言帶 lang
+-            scan, ver, bad_l = _choice_scan(repo_root, texts, left) if lang == "kotlin" else _choice_scan(repo_root, texts, left, lang=lang)
++            scan, ver, bad_l = _choice_scan(repo_root, texts, left, lang=lang)
+         except _ChoiceTableBroken as e:
+             tbad.append((lang, str(e)))
+             res["tables_ok"].remove(lang)
+             res["changed"] -= sum(len(v["lines"]) for v in by_lang[lang].values())
+             continue
+         except _ChoiceUnverifiable as e:
+             if len(tmap) == 1:
+                 raise
+             bad.update({rel: str(e) for rel in texts})   # 這個語言整批算不出來:它的檔記沒檢查到,另一個語言照算
+             continue
+@@ -84228,41 +84242,48 @@ _CS_GENERATED = {"dirs": ("Migrations", "obj", "bin"),
+                  "tails": (".Designer.cs", ".designer.cs", ".g.cs", ".g.i.cs", ".generated.cs", "ModelSnapshot.cs"),
+                  "head_marks": ("<auto-generated", "<autogenerated")}
+ # C# 壞法編不過的錯誤行:行首可以有空白,一段以 .cs 結尾的路徑(可以含空白),接 (行,欄): error 加任何錯誤代碼(CS0019、分析器的 IDE0005、CA1822 都算);
+ # error MSB…、error NETSDK… 這種不帶 .cs(行,欄) 位置的不算(套件還原、檔案被鎖這類環境問題)
+ # 行首只吃空格與定位字元:寫成 \s* 會跨行吃掉後面所有空白行,每個行首都重試一次,幾千行空白就是平方時間。
+ # 路徑段第一個字不是空白(\S):行首空白只歸 [ \t]*,兩段不重疊,一行很長的空白不會被兩段來回分(第二次找錯 m1:原本 [^\n]+? 也吃空白,
+ # 一行 3.2 萬個空白 3.65 秒、平方增長)
+ _CS_COMPILE_ERR_RE = re.compile(r"(?m)^[ \t]*(\S[^\n]*?\.cs)\((\d+),\d+\): error [A-Za-z]+\d+[^\n]*")
+ 
+ 
++# C# 測試輔助專案常見的點分段(代碼審 r1 e2;.NET 沒有官方命名規範,取常見寫法:<產品>.TestUtilities、<產品>.Testing 這一類)
++_CS_TEST_HELPER_SEGS = frozenset({"Testing", "TestUtilities", "TestUtils", "TestHelpers", "TestCommon", "TestSupport", "TestFixtures"})
++
++
+ def _cs_choice_test_name(rel):
+-    """C# 測試檔的額外判法(語言表「測試檔的額外判法」):路徑的任一段、或檔名去掉副檔名之後,以大小寫敏感的 Test 或 Tests 結尾就算測試檔
+-    (OrderServiceTest.cs、MyApp.Tests/Orders/PricingFacts.cs、UITests.cs 算;Latest.cs、Contest/Foo.cs 不算)。"""
++    """C# 測試檔的額外判法(語言表「測試檔的額外判法」):路徑的每一段(檔名先去掉副檔名)再用 `.` 切開,任一分段以大小寫敏感的 Test 或 Tests 結尾、
++    或是常見的測試輔助字樣(_CS_TEST_HELPER_SEGS)就算測試檔(OrderServiceTest.cs、MyApp.Tests/Orders/PricingFacts.cs、UITests.cs、
++    MyApp.Tests.Common/X.cs、MyApp.TestUtilities/X.cs 算;Latest.cs、Contest/Foo.cs、MyApp.Testimonials/X.cs 不算;代碼審 r1 e2)。"""
+     parts = rel.split("/")
+     parts[-1] = parts[-1].rsplit(".", 1)[0] if "." in parts[-1] else parts[-1]
+-    return any(p.endswith(("Test", "Tests")) for p in parts)
++    return any(seg.endswith(("Test", "Tests")) or seg in _CS_TEST_HELPER_SEGS for p in parts for seg in p.split("."))
+ 
+ 
+ _CHOICE_LANGS = {
+     "kotlin": {
+         "profile": "kotlin-junit", "label": "Kotlin",
+         "declared_by": "platforms",          # 宣告判法照現況:看 load_platforms 的回傳有沒有這個 profile
+         "manual_always": True,                # 手動入口無條件算(照現況,不看宣告與生效日)
+         "catalog_rel": _KT_CATALOG_REL, "catalog_env": "LUMOS_KT_CATALOG",
+         "pack_cfg": _CHOICE_CFG_REL,
+         "row_prefix": "C-", "arid_prefix": "A-",
+         "first_cand": None,                   # Kotlin 的「排第一」對照表在規則包自檢程式裡(CHOICE_FIRST_CAND),讀表時不另傳
+         "first_required": False, "import_free": False,
+         "scan_ext": ".kt",
+         "strip": "kotlin",                    # 剝註解與字串的做法(_choice_strip)
+-        "strict_utf8": False,                 # 掃描讀檔:解不了的位元組換成替代字元(照現況)
++        "strict_utf8": False,                 # 掃描讀檔:解不了的位元組換成替代字元(照現況);guard kill 讀目標檔解不了照舊往外丟
++        "legacy": True,                       # 選擇點的第一個語言:讀表走 _choice_tables、表壞與推送前的訊息逐字照改動前、不附出口句(其他語言另附)
++        "ref_last_dot": False,                # 綁定名取方法段照各處原本的做法(_test_ref_method)
+         "skip_line_re": _KT_SIT_SKIP_LINE_RE,
+         "test_extra": None, "generated": None,
+         "decl_re": _KT_SIT_DECL_RE, "hdr_kw_re": _KT_SIT_HDR_KW_RE, "hdr_class_kws": _KT_SIT_HDR_CLASS_KWS, "fence": "kotlin",
+         "decl_enclosing": False,              # 外層宣告照段材料的取法(_kt_sit_material,往上 120 行內最近的宣告;照現況)
+         "since": _CHOICE_SINCE, "since_env": "LUMOS_CHOICE_SINCE",
+         # 文字編輯的語法參數(範圍 5):空值合併的運算子字面(長的先比:coalesce_assign 先於 coalesce_op)、非空斷言、換行結不結束陳述、
+         # 方法名的列命中的是不是識別字本身(name_is_node)、字串字面值前面可以帶的前綴字元(str_prefix)、落在字串或註解裡的命中丟不丟(drop_in_strings)
+         "edit": {"coalesce_op": "?:", "coalesce_assign": None, "not_null": "!!", "safe_call": "?.", "newline_ends_stmt": True, "import_kw": "import",
+                  "name_is_node": False, "str_prefix": "", "drop_in_strings": False},
+         "hint_exit": "",
+@@ -84274,21 +84295,23 @@ _CHOICE_LANGS = {
+         "declared_by": "config",             # 要專案在設定檔明寫(_platform_declares;不看 load_platforms 退回的預設值)
+         "manual_always": False,
+         "catalog_rel": _CS_CATALOG_REL, "catalog_env": "LUMOS_CS_CATALOG",
+         "pack_cfg": _CS_CHOICE_CFG_REL,
+         "row_prefix": "CS-", "arid_prefix": "CA-",
+         "first_cand": {"CS-1": "$A >= $B", "CS-2": "$A <= $B", "CS-3": "$A > $B", "CS-4": "$A < $B"},
+         "first_required": True,               # 每個比較列都要在對照表裡有項目(Kotlin 那張以 Kotlin 列號為鍵,對這張表不生效)
+         "import_free": True,                  # 「需補的 import」欄不是「(無)」的列讀表時報問題(C# 的候選不補 using)
+         "scan_ext": ".cs",
+         "strip": "csharp",
+-        "strict_utf8": True,                  # C# 編譯器吃得下 Big5、UTF-16;解不了的檔不挑(不換成替代字元)
++        "strict_utf8": True,                  # C# 編譯器吃得下 Big5、UTF-16;解不了的檔不挑(不換成替代字元);guard kill 讀目標檔解不了記 drifted
++        "legacy": False,
++        "ref_last_dot": True,                 # 綁定名用最後一個 `.` 切開取方法段(容許非 ASCII;範圍 3)
+         "skip_line_re": _CS_SKIP_LINE_RE,
+         "test_extra": _cs_choice_test_name, "generated": _CS_GENERATED,
+         "decl_re": _CS_DECL_RE, "hdr_kw_re": _CS_HDR_KW_RE, "hdr_class_kws": _CS_HDR_CLASS_KWS, "fence": "csharp",
+         "decl_enclosing": True,               # 宣告樣式只認型別:外層宣告取包住那一行的最內層型別宣告,不套 120 行上限(_choice_enclosing_decls)
+         "since": _CHOICE_SINCE_CSHARP, "since_env": "LUMOS_CHOICE_SINCE_CSHARP",
+         "edit": {"coalesce_op": "??", "coalesce_assign": "??=", "not_null": "!", "safe_call": "?.", "newline_ends_stmt": False, "import_kw": None,
+                  "name_is_node": True, "str_prefix": "$@", "drop_in_strings": True},
+         "hint_exit": ("型錄在工具鏈裡、專案修不了時,先把 `LUMOS_CHOICE_SINCE_CSHARP` 設成未來的日期再推,並回報工具鏈;"
+                       "用圖形介面推送、環境變數帶不進去時,改在終端機帶著這個環境變數推這一次"),
+         # 選擇點的 C# 跑法每一次跑額外帶的環境變數(VSTestResultsDirectory 的值是每次跑專用的新暫存資料夾,開跑時才填)
+@@ -84447,21 +84470,21 @@ def _choice_generated_head(lang, text):
+ 
+ def _choice_gen_text(n):
+     """略過的自動產生檔 → 列出選擇點與推送前那一道共用的字樣。"""
+     return f"{_CHOICE_GEN_LABEL}:{n} 支有改動的檔"
+ 
+ 
+ def _choice_lang_tables(lang):
+     """讀表的共用函式(六個入口都走它,同一套訊息與隔離規則):給語言 → (表或 None, 原因或 None, 缺檔?),形狀同 _choice_tables。
+     Kotlin 就是 _choice_tables()(讀法與訊息不變)。其他語言讀自己的型錄,交同一支規則包自檢程式的 choice_tables,另帶那個語言的參數
+     (_choice_table_kwargs);讀表回報任何問題就整張表不用。這裡不讀別的語言的型錄:一個語言的表壞不影響另一個。"""
+-    if lang == "kotlin":
++    if _CHOICE_LANGS[lang]["legacy"]:
+         return _choice_tables()
+     label = _CHOICE_LANGS[lang]["label"]
+     p = _choice_catalog_path(lang)[0]
+     if not p.is_file() or not (_kt_toolchain_root() / _KT_PACK_CHECK_REL).is_file():
+         return None, f"{label} 型錄或規則包自檢程式不在({p})", True
+     mod, why = _kt_pack_check()
+     if mod is None or not callable(getattr(mod, "choice_tables", None)):
+         return None, f"讀不到選擇點表({why or '規則包自檢程式沒有 choice_tables'})", False
+     try:
+         text = p.read_text(encoding="utf-8")
+@@ -84484,21 +84507,21 @@ def _choice_table_kwargs(lang):
+     return {"rules_dir": _kt_toolchain_root() / Path(row["pack_cfg"]).parent, "choice_prefix": row["row_prefix"], "arid_prefix": row["arid_prefix"],
+             "first_cand": dict(row["first_cand"] or {}), "first_required": row["first_required"], "import_free": row["import_free"]}
+ 
+ 
+ def _choice_table_bad_text(lang, why, push=False):
+     """某個語言的表壞訊息(六個入口共用):帶語言名、指到那個語言的型錄與規則包。Kotlin 的逐字照舊;其他語言另附出口句(hint_exit)。
+     push=True 是推送前擋下那一句(多「修好…再推」)。"""
+     row = _CHOICE_LANGS[lang]
+     pack = Path(row["pack_cfg"]).parent.as_posix() + "/"
+     head = f"{row['label']} 型錄的選擇點表{why}"
+-    if lang == "kotlin":
++    if row["legacy"]:
+         return head + (f"——修好型錄或 {pack} 的規則再推" if push else "")
+     where = f"型錄 {Path(row['catalog_rel']).as_posix()}、規則包 {pack}"
+     return head + (f"——修好{where} 的規則再推" if push else f"({where})") + ";" + row["hint_exit"]
+ 
+ 
+ def _choice_tsha(tests_sha, rel):
+     """守的測試雜湊依行的語言取值:tests_sha 是 _choice_tests_sha_map 的字典時取 rel 那支檔所屬語言的值(查不到用全部守的測試那一個);
+     是字串(舊呼叫法、只有一個語言)照用。"""
+     if isinstance(tests_sha, dict):
+         return tests_sha.get(_choice_lang_of(rel), tests_sha[None])
+@@ -84526,21 +84549,23 @@ def _gov_choice_row_key(x):
+     """治理統計依列號排序的鍵:認得語言表各列的選擇點前綴(Kotlin 的 C- 在前、C# 的 CS- 在後),前綴後面是 1 到 9 位 ASCII 數字才照數字排
+     (int() 對超過 4300 位的字串會丟例外,代碼審 code-選擇點第二批 r2 b2);其餘排最後。"""
+     for i, row in enumerate(_CHOICE_LANGS.values()):
+         pre = row["row_prefix"]
+         n = x[len(pre):]
+         if x[:len(pre)] == pre and n.isascii() and n.isdecimal() and len(n) <= 9:
+             return (i, int(n), x)
+     return (len(_CHOICE_LANGS), 10 ** 9, x)
+ 
+ 
+-# 規則包樣本的排除:.kt、.kts 照舊,另加語言表各列衍生出的副檔名;同目錄放別種副檔名的檔照掃(定義在前面的那一份只認 Kotlin,這裡換成完整的)
++# 規則包的壞例好例樣本(configs/ast-grep/<包>/samples/)★故意埋著壞寫法★,跟審計證物同理不當產品碼掃——
++# 不排除的話,改一條規則的樣本就會讓風險分級與棧別題把自己的教材當成新寫的 bug(2026-11-05,[[Systems/kotlin規則包]])。
++# 副檔名:.kt、.kts 照舊,另加語言表各列衍生出的副檔名;同目錄放別種副檔名的檔照掃(代碼審 r1 資安席)。只有這一份定義(用到它的都是函式內,執行期才讀)
+ _RULEPACK_SAMPLE_RE = re.compile(r"configs/ast-grep/[^/]+/samples/.*(?:"
+                                  + "|".join(sorted({r"\.kts?"} | {re.escape(e) for lang in _CHOICE_LANGS for e in _choice_lang_exts(lang)})) + r")$")
+ 
+ 
+ def _choice_since():
+     """生效日:常數 _CHOICE_SINCE;環境變數 LUMOS_CHOICE_SINCE 供測試覆寫(測試總檔預設 9999-12-31);不是 YYYY-MM-DD 就用常數。"""
+     v = os.environ.get("LUMOS_CHOICE_SINCE", "").strip()
+     return v if _DAY_RE.fullmatch(v) else _CHOICE_SINCE
+ 
+ 
+@@ -88243,21 +88268,21 @@ def _choice_requirement_langs(rr, rng, at_sha, deadline=None, cache=None):
+     計劃日期(_plan_effective_day scope="note")不早於它的生效日(沒碰到計劃時看今天);生效日晚於今天的語言一律不要求(不看計劃日期,
+     跟手動入口同一個條件)。改到的行有沒有壞法要掃描才知道。
+     改到的行只算宣告了平台的語言(沒宣告的語言不掃、不判、不擋);算完把「被要求的語言」那一份濾進快取,掃描直接命中。
+     算不出來(設定讀不了、git 讀不到)往外丟,呼叫端照「算不出來」處理。"""
+     pdata = load_platforms(rr)
+     whys, cand = {}, []
+     for lang, row in _CHOICE_LANGS.items():
+         if _choice_lang_declared(rr, lang, pdata):
+             cand.append(lang)
+         else:
+-            whys[lang] = "專案沒有 kotlin-junit 平台" if lang == "kotlin" else f"沒有宣告 {row['label']} 測試平台"
++            whys[lang] = f"專案沒有 {row['profile']} 平台" if row["legacy"] else f"沒有宣告 {row['label']} 測試平台"
+     if not cand:
+         return (), whys, {}
+     info = {}
+     changed, _big, skipped = _choice_changed_cached(rr, rng, at_sha, deadline=deadline, cache=cache, langs=tuple(cand), info=info)
+     if skipped:   # 推送前那一道看得到略過了哪些檔(〈做法〉1;判要不要求只算一次,這裡印一次)
+         print(f"[spec-gate 推送前] 選擇點{_choice_skip_text(skipped)}", file=sys.stderr)
+     if info.get("generated"):
+         print(f"[spec-gate 推送前] 選擇點{_choice_gen_text(len(info['generated']))}", file=sys.stderr)
+     # 讀不了的正式碼(編碼不是 UTF-8、git 沒有逐行差異)也算「改到正式碼」:要求了才會走到掃描那一步印「沒檢查」並記帳,不算就整支靜默
+     unread = [rel for key in ("bad_enc", "no_diff") for rel in info.get(key) or []]
+@@ -88289,21 +88314,22 @@ def _choice_requirement_langs(rr, rng, at_sha, deadline=None, cache=None):
+         if need:
+             req.append(lang)
+     _choice_changed_subset(cache, rng, at_sha, tuple(x for x in _CHOICE_LANGS if _choice_lang_declared(rr, x, pdata)), tuple(req))
+     return tuple(req), whys, n_files
+ 
+ 
+ def _choice_requirement(rr, rng, at_sha, deadline=None, cache=None):
+     """→ (要不要求(任何一個語言被要求就是 True), 原因)。逐語言的判定在 _choice_requirement_langs;這一支留給只問「要不要」的讀者:
+     原因取 Kotlin 那一列的(沒宣告 C# 平台的專案跟改動前逐字相同),Kotlin 不要求而別的語言被要求時取那個語言的。"""
+     req, whys, _n = _choice_requirement_langs(rr, rng, at_sha, deadline=deadline, cache=cache)
+-    lang = "kotlin" if ("kotlin" in req or not req) else req[0]
++    leg = next(x for x, row in _CHOICE_LANGS.items() if row["legacy"])
++    lang = leg if (leg in req or not req) else req[0]
+     return bool(req), whys.get(lang, "")
+ 
+ 
+ def _choice_needs_disposition(lines):
+     """掃描結果裡有沒有要處置的行(挑到壞法或不唯一);乾節點、沒有壞法的行不要求(S21 改動只有 log 與 import)。"""
+     return any(x["status"] in ("mutant", "not_unique") for x in lines)
+ 
+ 
+ # ── 改動選擇點第三段:推送前那一道(Projects/改動選擇點都要有需求守住_計劃 範圍 4;論文〈Practical Mutation Testing at Scale〉
+ #    https://arxiv.org/pdf/2102.11378 2.3 回報上限、4.1 每行一個壞法)──
+@@ -88576,21 +88602,21 @@ def _choice_push_scan(rr, at_sha, rng, site="push"):
+     → ("skip", None) 不要求;("bad", [原因]) 型錄表壞(擋);("unverified", None) 已提醒並記帳;("ok", (掃描結果, 快取))——
+     快取給後面碰到的計劃(_choice_guard)用:要求時判要不要求已用同一個快取算過碰到的計劃,那邊一定命中、不再吃時限(代碼審 code-改動選擇點 r3 g1)。"""
+     P = "[spec-gate 推送前]"
+     cache, deadline = {}, time.monotonic() + _KT_SIT_BUDGET
+     try:
+         req, whys, n_files = _choice_requirement_langs(rr, rng, at_sha, deadline=deadline, cache=cache)
+     except (_KtSitUnverifiable, ValueError, OSError, subprocess.TimeoutExpired) as e:
+         return "unverified", _choice_push_unverified(rr, at_sha, f"判不了要不要求:{e}", site=site)
+     for lang, row in _CHOICE_LANGS.items():
+         # 宣告了平台、已生效、改到正式碼、碰到的進行中計劃卻都早於生效日:不要求,但誠實層把它算成看過,要講一行(Kotlin 照現況不印)
+-        if lang != "kotlin" and whys.get(lang) == _CHOICE_WHY_OLD_PLANS and _choice_lang_since(lang) <= _choice_today():
++        if not row["legacy"] and whys.get(lang) == _CHOICE_WHY_OLD_PLANS and _choice_lang_since(lang) <= _choice_today():
+             print(f"提醒:這次改到 {n_files[lang]} 支 {'、'.join(_choice_lang_exts(lang))} 正式碼,碰到的進行中計劃都早於 {row['label']} 選擇點的生效日"
+                   f"({_choice_lang_since(lang)}),這次沒檢查它們")
+     if not req:
+         return "skip", None
+     # 跳過集合讀 B 版的帳(〈用詞〉跳過集合;同 choice-points 一個定義):讀帳結果放進快取,_choice_push_read 直接用,不讀第二次;讀不了照沒有跳過集合挑,
+     # 讀帳的錯誤之後照原本那條路擋或提醒
+     cache["ck_ledger"] = _choice_push_ledger(rr, at_sha, site=site)
+     evs0 = cache["ck_ledger"][0]
+     skip = _choice_skip_read(rr, at_sha, evs0 or [], deadline=deadline)[0] if evs0 else {}
+     try:
+@@ -88653,21 +88679,21 @@ def _choice_push_round(env, rr, git_range, push=None, site="push"):
+     if isinstance(got, list):
+         return got
+     idx, waived, aux = got
+     return _choice_push_verdict(rr, at_sha, rng, how, res, guard, idx, waived, site=site, aux=aux)
+ 
+ 
+ def _choice_nospec_exits(xs):
+     """「無規格」擋下訊息的出口句:要處置的行裡有某個語言(Kotlin 以外)的檔時,附那個語言的兩個出口(Kotlin 的訊息逐字不變)。"""
+     out = ""
+     for lang, row in _CHOICE_LANGS.items():
+-        if lang != "kotlin" and any(_choice_lang_of(x["file"]) == lang for x in xs):
++        if not row["legacy"] and any(_choice_lang_of(x["file"]) == lang for x in xs):
+             out += (f";臨時要推(例如熱修)就在那個 shell 把 `{row['since_env']}` 設成未來的日期(推出去時會照實印 {row['label']} 沒被看);"
+                     "用圖形介面或編輯器推送、環境變數帶不進去時:補 `lands_in` 讓改動碰到計劃,之後缺紀錄的行可以逐行放行")
+     return out
+ 
+ 
+ def _choice_push_part_unverified(rr, at_sha, bad, site="push"):
+     """幾支檔算不出來:只提醒、記 unverified;其他檔照常判擋(代碼審 code-改動選擇點 r1 r1)。bad 是 [(檔, 原因)…],空的什麼都不做。"""
+     if bad:
+         _choice_push_unverified(rr, at_sha, "語法樹掃描算不出來的檔:" + "、".join(f"{f}({w})" for f, w in bad[:5])
+                                 + (f" 另 {len(bad) - 5} 支" if len(bad) > 5 else ""), part=True, site=site)
+@@ -88707,21 +88733,21 @@ def _choice_push_extra(r, aux):
+             return (_CHOICE_LAYER_PENDING if st["pending"] else "") + tail
+         return _choice_reach_text(reach) if ok and (reach or {}).get("reach") == "clause" else ""
+     return fn
+ 
+ 
+ def _choice_push_fix(r, xs, aux):
+     """子原因的處置句;待複核的判讀處置句後面加重跑提示(〈範圍〉11)。"""
+     fix = _CHOICE_PUSH_FIX[r]
+     if r == "缺紀錄":   # 缺紀錄的行裡有 .cs 時多附一句出口(只有 .kt 時逐字不變)
+         for lang, row in _CHOICE_LANGS.items():
+-            if lang != "kotlin" and any(_choice_lang_of(x["file"]) == lang for x in xs):
++            if not row["legacy"] and any(_choice_lang_of(x["file"]) == lang for x in xs):
+                 fix += (f";{row['label']} 的建置環境在這裡跑不起來時(套件還原不了、開跑前檢查過不了又改不了 `run_cmd`):逐行放行標不適用,"
+                         f"或把 `{row['since_env']}` 設成未來的日期再推")
+     if r in _CHOICE_PUSH_SURV and any(((((aux or {}).get((x["file"], x["fp"])) or {}).get("seg") or (None,))[0] or {}).get("pending") for x in xs):
+         fix += ";計劃改過,處置完這一批後重跑 choice-layer --template 複核"
+     return fix
+ 
+ 
+ def _choice_push_verdict(rr, at_sha, rng, how, res, guard, idx, waived, site="push", aux=None):
+     """判定與回報(〈範圍〉4 判定、〈用詞〉回報上限與排版)→ 擋下原因清單;沒抽中的存活與 tests_sha 不同只提醒。"""
+     P = "[spec-gate 推送前]"
+@@ -89587,21 +89613,21 @@ def _unseen_choice_lines(res, rr=None):
+     """choice-points 要印的沒看提醒行(清單,可能是空的)。rr 給了(Projects/CSharp選擇點回指_計劃 範圍 7):語言表裡宣告了平台、但還沒生效
+     (含被環境變數推到未來)的語言,它的檔另印一行「對 <語言> 還沒生效」;其餘語言那一句的「只看哪些語言」由語言表衍生——語言表有那一列、
+     而且專案宣告了它的平台才多列(沒宣告 C# 平台的專案這一句逐字不變)。兩句都維持「提醒:」開頭。"""
+     if res is None:
+         return []
+     if res["error"]:
+         return [_unseen_err_line(res["error"])]
+     files = _unseen_choice_cell(res)
+     if not files:
+         return []
+-    out, labels = [], ["Kotlin"]
++    out, labels = [], [row["label"] for row in _CHOICE_LANGS.values() if row["manual_always"]]
+     for lang, row in _CHOICE_LANGS.items():
+         if rr is None or row["manual_always"] or not _platform_declares(rr, row["profile"]):
+             continue
+         labels.append(row["label"])
+         exts = _choice_lang_exts(lang)
+         mine = [f for f in files if f[1] in exts]
+         files = [f for f in files if f[1] not in exts]   # 照副檔名分兩堆(原本逐支在 mine 清單裡找,幾千支檔時是平方時間)
+         if mine:
+             tail = f"正式碼,選擇點對 {row['label']} 還沒生效(生效日 {_choice_lang_since(lang)}),沒看過它們"
+             out.append(_unseen_fit(f"提醒:這次改到 {len(mine)} 支 {_unseen_exts_text(mine)} {tail}", f"提醒:這次改到 {len(mine)} 支{tail}"))
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index b054dfd4ea02575c01bd68633a5cf30f2b4adac2..2c32e8de4bcdccc3a2dd9b1b367eb67f1e935b10 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -149539,22 +149539,22 @@ def t_choice_scan_batch_budget():
+         st, res = scan(root, fake, _KT_SIT_BUDGET=8.0)
+         n = sum(1 for x in res["lines"] if x["status"] == "mutant")
+         check("H3 推送前那一圈:1400 支小檔(加 Vm.kt)在時限內判得到(整批一次掃)", st == "ok" and n == 1401 and not res["unverified"],
+               f"{st} {n} {res['unverified'][:2]}")
+     finally:
+         _ck_cleanup(root, fake)
+     root, fake = _ckp_repo_src(small, hits)
+     try:
+         real_scan = _load_lumos_inproc()._choice_scan
+ 
+-        def slow_scan(rr, texts, timeout):
+-            r = real_scan(rr, texts, timeout)
++        def slow_scan(rr, texts, timeout, lang="kotlin"):   # 掃描一律帶語言參數(代碼審 code-CSharp選擇點回指 r1 a5)
++            r = real_scan(rr, texts, timeout, lang=lang)
+             _t.sleep(timeout + 0.3)   # 掃描把推送時限用光(timeout 是掃描拿到的剩餘時間)
+             return r
+         st, res = scan(root, fake, _KT_SIT_BUDGET=5.0, _choice_scan=slow_scan)
+         check("H3 掃描用光推送時限 → 掃完的檔照判(挑壞法有自己的時限)", st == "ok" and any(x["status"] == "mutant" for x in res["lines"])
+               and not res["unverified"], f"{st} {res['unverified'][:2]}")
+     finally:
+         _ck_cleanup(root, fake)
+ 
+ 
+ def t_choice_test_blobs_name_shape():
+@@ -164674,20 +164674,391 @@ def t_cs_choice_fix2_bound_skipped():
+         got = {r["test"]: r for r in rows}
+         check("修2 M1 整套一起跑:同一條基準指令,綁 alphaCase 的照常判(存活),綁 bravoCase 的(被跳過)記基準不綠、原因講綁定的測試沒有被執行",
+               got.get("alphaCase", {}).get("verdict") == "survived" and got.get("bravoCase", {}).get("verdict") == "abort" and want in got["bravoCase"]["detail"],
+               f"rc={rc} {str(rows)[:600]}\n{err[-300:]}")
+     finally:
+         for b in boxes:
+             b.close()
+         _ck_cleanup(*roots)
+ 
+ 
++def _r1fix_langs_saved(m):
++    """語言表每一列的淺複本(測試改表之後原樣放回用)。"""
++    return {k: dict(r) for k, r in m._CHOICE_LANGS.items()}
++
++
++def _r1fix_langs_restore(m, saved):
++    for k, r in saved.items():
++        m._CHOICE_LANGS[k].clear()
++        m._CHOICE_LANGS[k].update(r)
++
++
++def _r1fix_kill_env(files):
++    """_mk_kill_env 再加幾支檔(檔名 → 位元組)並提交 → (root, vault)。"""
++    kroot, v = _mk_kill_env()
++    for fn, b in files.items():
++        (kroot / fn).write_bytes(b)
++    subprocess.run(["git", "-C", str(kroot), "add", "-A"], capture_output=True, check=False)
++    subprocess.run(["git", "-C", str(kroot), "commit", "-qm", "extra"], capture_output=True, check=False)
++    return kroot, v
++
++
++def _r1fix_guard_kill(m, v, recipes):
++    """行程內跑一般的 guard kill(不開選擇點跑法、不傳選用參數)→ (例外名或空字串, 逐條結果列, stderr)。"""
++    import contextlib
++    import io
++    res_out, err = {}, io.StringIO()
++    try:
++        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
++            m.cmd_guard_kill(m.Env(v), "Systems/Limit", recipes_override=recipes, result_out=res_out)
++        boom = ""
++    except UnicodeDecodeError as e:
++        boom = f"UnicodeDecodeError {e}"
++    return boom, res_out.get("rows") or [], err.getvalue()
++
++
++def t_cs_choice_r1fix_strict_utf8_table():
++    """[代碼審 code-CSharp選擇點回指 r1 a1] 一般的 guard kill 讀目標檔遇到解不了的位元組時接不接住,看語言表的 strict_utf8 欄,不寫死語言名:
++    把 Kotlin 那一列改成 True 時,Big5 的 .kt 記 drifted「編碼不是 UTF-8」、不丟例外;把 C# 那一列改成 False 時,Big5 的 .cs 照舊往外丟;
++    表照原樣時 .cs 接住、.kt 往外丟(既有行為)。翻紅釘:讀檔處改回寫死 "csharp" → 前兩條紅。"""
++    m = _load_lumos_inproc()
++    big5 = 'class Svc { val s = "中文"; fun f(a: Int, b: Int) = a > b }\n'.encode("big5")
++    kroot, v = _r1fix_kill_env({"Svc.kt": big5, "Svc.cs": big5})
++    o_env, saved = dict(_os_mod.environ), _r1fix_langs_saved(m)
++    rec = lambda fn: [{"invariant": "甲", "test": "TestLimitFive", "file": fn, "old": "a > b", "new": "a >= b", "note": ""}]
++    try:
++        _os_mod.environ["LUMOS_KILL_TIMEOUT_FLOOR"] = "5"
++        m._CHOICE_LANGS["kotlin"]["strict_utf8"] = True
++        boom, rows, err = _r1fix_guard_kill(m, v, rec("Svc.kt"))
++        check("r1fix a1 語言表 Kotlin 列 strict_utf8 改成 True:Big5 的 .kt → 不丟例外、記 drifted「編碼不是 UTF-8」",
++              boom == "" and [r["verdict"] for r in rows] == ["drifted"] and "編碼不是 UTF-8" in rows[0]["detail"], f"{boom} {rows} {err[-300:]}")
++        _r1fix_langs_restore(m, saved)
++        m._CHOICE_LANGS["csharp"]["strict_utf8"] = False
++        boom, rows, err = _r1fix_guard_kill(m, v, rec("Svc.cs"))
++        check("r1fix a1 語言表 C# 列 strict_utf8 改成 False:Big5 的 .cs → 照非嚴格語言的既有行為往外丟 UnicodeDecodeError", boom.startswith("UnicodeDecodeError"),
++              f"{boom} {rows} {err[-300:]}")
++        _r1fix_langs_restore(m, saved)
++        boom, rows, err = _r1fix_guard_kill(m, v, rec("Svc.cs"))
++        check("r1fix a1 ★對照★ 表照原樣:Big5 的 .cs 記 drifted", boom == "" and [r["verdict"] for r in rows] == ["drifted"], f"{boom} {rows}")
++        boom, rows, err = _r1fix_guard_kill(m, v, rec("Svc.kt"))
++        check("r1fix a1 ★對照★ 表照原樣:Big5 的 .kt 照舊往外丟", boom.startswith("UnicodeDecodeError"), f"{boom} {rows}")
++    finally:
++        _r1fix_langs_restore(m, saved)
++        _os_mod.environ.clear()
++        _os_mod.environ.update(o_env)
++        _ksp_sh.rmtree(kroot, ignore_errors=True)
++
++
++def t_cs_choice_r1fix_lang_table_sites():
++    """[代碼審 r1 a1 掃描] 選擇點鏈上依語言分流的幾處都查語言表、不寫死語言名:把語言表的 legacy 欄(Kotlin 照改動前的讀法與訊息)對調、
++    ref_last_dot 欄(綁定名用最後一個點切方法段)對調、Kotlin 的 label 換掉,各處的行為跟著表走。
++    逐處:讀表(_choice_lang_tables)、表壞訊息(_choice_table_bad_text)、沒宣告平台的原因(_choice_requirement_langs)、只問要不要的原因(_choice_requirement)、
++    無規格出口句(_choice_nospec_exits)、缺紀錄處置句(_choice_push_fix)、取方法段(_test_ref_method)、沒看提醒的「只看哪些語言」(_unseen_choice_lines)。
++    翻紅釘:任一處改回寫死 "kotlin"/"csharp"/"Kotlin" → 那一條紅。"""
++    m = _load_lumos_inproc()
++    saved = _r1fix_langs_saved(m)
++    keep = {k: getattr(m, k) for k in ("_choice_tables", "_choice_requirement_langs", "load_platforms", "_choice_lang_declared")}
++    try:
++        m._CHOICE_LANGS["kotlin"]["legacy"], m._CHOICE_LANGS["csharp"]["legacy"] = False, True
++        c, k = m._choice_table_bad_text("csharp", "壞", push=True), m._choice_table_bad_text("kotlin", "壞")
++        check("r1fix 表壞訊息:legacy 對調後 C# 那一句是照舊的短句(不附出口句)、Kotlin 那一句附型錄與規則包位置",
++              c.startswith("C# 型錄的選擇點表壞") and saved["csharp"]["hint_exit"] not in c and "規則包 " in k, f"{c!r} {k!r}")
++        m._choice_tables = lambda: ("SENTINEL", None, False)
++        got = m._choice_lang_tables("csharp")
++        check("r1fix 讀表:legacy 對調後 C# 走照舊的讀表函式", got == ("SENTINEL", None, False), str(got)[:200])
++        m._choice_tables = keep["_choice_tables"]
++        m._choice_requirement_langs = lambda *a, **kw: ((), {"kotlin": "K 原因", "csharp": "C 原因"}, {})
++        got = m._choice_requirement(Path("."), "a..b", "x")
++        check("r1fix 只問要不要:都不要求時原因取 legacy 那一列(對調後是 C#)", got == (False, "C 原因"), str(got))
++        m._choice_requirement_langs = keep["_choice_requirement_langs"]
++        m.load_platforms = lambda rr: {"platforms": {}}
++        m._choice_lang_declared = lambda rr, lang, pdata=None: False
++        got = m._choice_requirement_langs(Path("."), "a..b", "x")
++        check("r1fix 沒宣告平台的原因:legacy 那一列(對調後是 C#)講「專案沒有 <profile> 平台」,其餘講「沒有宣告 <語言> 測試平台」",
++              got[1] == {"kotlin": "沒有宣告 Kotlin 測試平台", "csharp": "專案沒有 csharp-xunit 平台"}, str(got))
++        m.load_platforms, m._choice_lang_declared = keep["load_platforms"], keep["_choice_lang_declared"]
++        kt, cs = [{"file": "app/X.kt", "fp": "a"}], [{"file": "src/X.cs", "fp": "b"}]
++        check("r1fix 無規格出口句:legacy 對調後 .kt 的行附 Kotlin 的出口句、.cs 的行不附",
++              "LUMOS_CHOICE_SINCE" in m._choice_nospec_exits(kt) and m._choice_nospec_exits(cs) == "", f"{m._choice_nospec_exits(kt)!r} {m._choice_nospec_exits(cs)!r}")
++        fk, fc = m._choice_push_fix("缺紀錄", kt, None), m._choice_push_fix("缺紀錄", cs, None)
++        check("r1fix 缺紀錄處置句:legacy 對調後 .kt 附「Kotlin 的建置環境」、.cs 不附", "Kotlin 的建置環境" in fk and "C# 的建置環境" not in fc, f"{fk!r} {fc!r}")
++        m._CHOICE_LANGS["kotlin"]["ref_last_dot"], m._CHOICE_LANGS["csharp"]["ref_last_dot"] = True, False
++        f = m._test_ref_method
++        check("r1fix 取方法段:ref_last_dot 對調後 Kotlin 平台的 OrderTests.計算總額 取 計算總額、C# 平台照 dotted 的既有做法整串",
++              f("OrderTests.計算總額", "kotlin-junit") == "計算總額" and f("OrderTests.計算總額", "csharp-xunit") == "OrderTests.計算總額",
++              f"{f('OrderTests.計算總額', 'kotlin-junit')} {f('OrderTests.計算總額', 'csharp-xunit')}")
++        m._CHOICE_LANGS["kotlin"]["label"] = "KOTX"
++        lines = m._unseen_choice_lines({"error": None, "files": [("a/x.py", ".py", "main")], "skip_dirs": []})
++        check("r1fix 沒看提醒:「只看哪些語言」由語言表衍生(Kotlin 的 label 換成 KOTX 就印 KOTX)", any("選擇點只看 KOTX" in x for x in lines), str(lines))
++        _r1fix_langs_restore(m, saved)
++        check("r1fix ★對照★ 表照原樣:C# 的表壞訊息附出口句、Kotlin 照舊短句;C# 取方法段取最後一段",
++              saved["csharp"]["hint_exit"] in m._choice_table_bad_text("csharp", "壞") and m._choice_table_bad_text("kotlin", "壞") == "Kotlin 型錄的選擇點表壞"
++              and f("OrderTests.計算總額", "csharp-xunit") == "計算總額" and f("OrderTests.計算總額", "kotlin-junit") == "OrderTests.計算總額", "")
++    finally:
++        for kk, vv in keep.items():
++            setattr(m, kk, vv)
++        _r1fix_langs_restore(m, saved)
++
++
++def t_cs_choice_r1fix_crlf_shared_write():
++    """[代碼審 r1 a2+i5] 共用寫檔保留整檔 CRLF 對所有語言生效:不開選擇點跑法的一般 guard kill,對整檔 CRLF 的 Kotlin 檔套壞法,寫進去的那一版仍是 CRLF
++    (只差壞法那幾個字),還原後的位元組跟原檔相同;兩條配方都一樣。判準來源:計劃範圍 5、Systems/guard-kill 統一後的 WHY。
++    翻紅釘:_kill_src_write 改回一律寫 LF → 壞法那一版的兩條紅。"""
++    m = _load_lumos_inproc()
++    orig = b"class Svc {\r\n    fun f(a: Int, b: Int) = a > b\r\n    fun g(a: Int, b: Int) = a < b\r\n}\r\n"
++    kroot, v = _r1fix_kill_env({"Svc.kt": orig})
++    o_env = dict(_os_mod.environ)
++    seen, reverted = [], []
++    real_run, real_rev = m._kill_run, m._kill_revert
++
++    def run(cmd, cwd, timeout, *a, **kw):
++        p = Path(cwd) / "Svc.kt"
++        seen.append(p.read_bytes() if p.is_file() else None)
++        return real_run(cmd, cwd, timeout, *a, **kw)
++
++    def rev(wt, wt_real, target, mstate):
++        out = real_rev(wt, wt_real, target, mstate)
++        reverted.append(Path(target).read_bytes())
++        return out
++    ov = [{"invariant": "甲", "test": "TestLimitFive", "file": "Svc.kt", "old": "a > b", "new": "a >= b", "note": ""},
++          {"invariant": "乙", "test": "TestLimitFive", "file": "Svc.kt", "old": "a < b", "new": "a <= b", "note": ""}]
++    try:
++        _os_mod.environ["LUMOS_KILL_TIMEOUT_FLOOR"] = "5"
++        m._kill_run, m._kill_revert = run, rev
++        boom, rows, err = _r1fix_guard_kill(m, v, ov)
++        check("r1fix a2 一般 guard kill:兩條配方都跑了(基準一次、壞法兩次)", boom == "" and len(rows) == 2 and len(seen) == 3, f"{boom} {rows} {len(seen)} {err[-300:]}")
++        check("r1fix a2 基準那一次看到的是原檔位元組", seen[:1] == [orig], str(seen[:1]))
++        check("r1fix a2 第一條壞法寫進去的那一版仍是整檔 CRLF(只差 > 換成 >=)", seen[1:2] == [orig.replace(b"a > b", b"a >= b")], str(seen[1:2]))
++        check("r1fix a2 第二條壞法寫進去的那一版仍是整檔 CRLF(只差 < 換成 <=)", seen[2:3] == [orig.replace(b"a < b", b"a <= b")], str(seen[2:3]))
++        check("r1fix a2 兩次還原後的位元組都跟原檔相同", reverted == [orig, orig], str(reverted))
++    finally:
++        m._kill_run, m._kill_revert = real_run, real_rev
++        _os_mod.environ.clear()
++        _os_mod.environ.update(o_env)
++        _ksp_sh.rmtree(kroot, ignore_errors=True)
++
++
++def t_cs_choice_r1fix_single_defs():
++    """[代碼審 r1 a4 a5] 同一件事只有一份:①規則包樣本的排除 _RULEPACK_SAMPLE_RE 在模組裡只定義一次(依語言表衍生那一份),.cs、.kt、.kts 都排除;
++    ②掃描那一行不為 Kotlin 另開一支不帶語言的呼叫(_choice_scan 的語言一律由參數傳)。翻紅釘:前面那份舊定義放回去 → ①紅;多餘分支放回去 → ②紅。"""
++    import re
++    src = Path(GRAPHCTL).read_text(encoding="utf-8")
++    defs = re.findall(r"^_RULEPACK_SAMPLE_RE\s*=", src, re.M)
++    m = _load_lumos_inproc()
++    rx = m._RULEPACK_SAMPLE_RE
++    check("r1fix a4 _RULEPACK_SAMPLE_RE 只定義一次", len(defs) == 1, f"{len(defs)} 份")
++    check("r1fix a4 ★對照★ 唯一那份排除 .cs、.kt、.kts 樣本、不排除同目錄的 .py",
++          all(rx.match(f"configs/ast-grep/p/samples/a{e}") for e in (".cs", ".kt", ".kts")) and not rx.match("configs/ast-grep/p/samples/a.py"), rx.pattern)
++    check("r1fix a5 掃描處沒有 `if lang == \"kotlin\" else _choice_scan(` 這種只差預設值的分支", 'if lang == "kotlin" else _choice_scan(' not in src, "")
++
++
++def t_cs_choice_r1fix_quoted_dump_type():
++    """[代碼審 r1 c1] `--blame-hang-dump-type` 的值帶引號(單、雙引號,空白或 = 分隔)時照樣擋(多擋方向不變),訊息講值不要加引號、
++    寫成 `--blame-hang-dump-type none`,不再說「(沒有值)」。對照:沒有值、值是 full、值是 none 照舊。翻紅釘:引號那一支拿掉 → 前三條紅。"""
++    m = _load_lumos_inproc()
++    f = m._choice_cs_cmd_problem
++    base = "dotnet test --filter FullyQualifiedName~{method} --blame-hang-timeout 5m "
++    for tail in ('--blame-hang-dump-type "none"', "--blame-hang-dump-type 'none'", '--blame-hang-dump-type="none"'):
++        w = f(base + tail)
++        check(f"r1fix c1 {tail} → 擋一條;訊息講值不要加引號、寫成 `--blame-hang-dump-type none`,不說(沒有值)",
++              len(w) == 1 and "不要加引號" in w[0] and "`--blame-hang-dump-type none`" in w[0] and "(沒有值)" not in w[0], str(w))
++    w = f(base + "--blame-hang-dump-type")
++    check("r1fix c1 ★對照★ 沒有值 → 照舊講(沒有值)", len(w) == 1 and "(沒有值)" in w[0] and "引號" not in w[0], str(w))
++    w = f(base + "--blame-hang-dump-type full")
++    check("r1fix c1 ★對照★ 值是 full → 照舊講 `full`", len(w) == 1 and "`full`" in w[0] and "引號" not in w[0], str(w))
++    check("r1fix c1 ★對照★ 值是 none(不帶引號)→ 不擋", f(base + "--blame-hang-dump-type none") == [], "")
++
++
++_R1FIX_OLD_CS_CODE_STOP = r'//|/\*|[$@]*"|\''
++
++
++def t_cs_choice_r1fix_strip_linear():
++    """[代碼審 r1 e1] C# 字串剝除對一長串 $ 或 @(後面沒有引號)是線性的:6 萬個各在 1 秒內(改動前約 7 秒);剝出來的區段跟改動前的樣式逐一相同
++    (固定種子的隨機短字串 3000 份、加一組手寫的字串形狀)。翻紅釘:樣式改回 `[$@]*"` → 前兩條紅(平方時間)。"""
++    import random
++    m = _load_lumos_inproc()
++    for ch in "@$":
++        t0 = _time_slow.monotonic()
++        m._cs_strip_spans(ch * 60000)
++        el = _time_slow.monotonic() - t0
++        check(f"r1fix e1 {ch!r} 連續 6 萬個 → 1 秒內剝完(線性)", el < 1.0, f"{el:.2f}s")
++    rnd = random.Random(20261206)
++    corpus = ['$"a{b}"', '@"x""y"', '$@"q"', '@$"q"', '$$"""r{x}"""', "x = '\"';", '"a\\"b"', "$$$", '@@"z"', 'a$@"s"', '// c\n$"x"', '/* $ */"y"',
++              "'@'\"k\"", '$ "x"', 'x$"y"@"z"', '"""a""""', '@"multi\nline"', "$'a'", "'\\u0041'@\"q\""]
++    corpus += ["".join(rnd.choice('$@"\'/*\n ab{}\\') for _ in range(rnd.randint(0, 30))) for _ in range(3000)]
++    new_pat = m._CS_CODE_STOP
++    diffs = []
++    try:
++        for s in corpus:
++            m._CS_CODE_STOP = new_pat
++            a = m._cs_strip_spans(s)
++            m._CS_CODE_STOP = _R1FIX_OLD_CS_CODE_STOP
++            b = m._cs_strip_spans(s)
++            if a != b:
++                diffs.append((s, a, b))
++    finally:
++        m._CS_CODE_STOP = new_pat
++    check(f"r1fix e1 剝出來的區段跟改動前的樣式逐一相同({len(corpus)} 份)", diffs == [], str(diffs[:3]))
++
++
++def t_cs_choice_r1fix_test_helper_dirs():
++    """[代碼審 r1 e2] C# 測試檔的額外判法:路徑段用 `.` 切開後任一分段以 Test/Tests 結尾,或是常見測試輔助字樣(Testing、TestUtilities、TestUtils、
++    TestHelpers、TestCommon、TestSupport、TestFixtures)就算測試檔。反例:MyApp.Testimonials、Latest.cs、Contest/。翻紅釘:點分段拿掉 → 前兩條紅;
++    輔助字樣拿掉 → TestUtilities 那幾條紅;改成「段含 Test 就算」→ Testimonials 那條紅。"""
++    m = _load_lumos_inproc()
++    f = m._cs_choice_test_name
++    yes = ["src/MyApp.Tests.Common/Builders.cs", "MyApp.Test.Common/X.cs", "MyApp.TestUtilities/Fakes.cs", "MyApp.Testing/X.cs", "MyApp.TestUtils/X.cs",
++           "MyApp.TestHelpers/X.cs", "MyApp.TestCommon/X.cs", "MyApp.TestSupport/X.cs", "MyApp.TestFixtures/X.cs", "MyApp.UnitTests/X.cs", "src/OrderServiceTest.cs"]
++    no = ["MyApp.Testimonials/X.cs", "src/Latest.cs", "Contest/Foo.cs", "MyApp.Attestation/X.cs", "src/MyApp/Testable.cs", "MyApp.TestingTools2/X.cs"]
++    for p in yes:
++        check(f"r1fix e2 {p} 算測試檔", f(p) is True, str(f(p)))
++    for p in no:
++        check(f"r1fix e2 ★反例★ {p} 不算測試檔", f(p) is False, str(f(p)))
++
++
++def t_cs_choice_r1fix_trx_symlink():
++    """[代碼審 r1 s1] 讀結果資料夾時略過符號連結:一個指向暫存外的 x.trx 連結不被讀(份數與筆數只算真的那份)。翻紅釘:列檔不排除連結 → 紅。"""
++    m = _load_lumos_inproc()
++    d = _csr_trx_dir([[("Shop.T", "alphaCase", "Passed")]])
++    outside = _csr_trx_dir([[("Evil.T", "a", "Failed"), ("Evil.T", "b", "Failed")]])
++    try:
++        _os_mod.symlink(str(outside / "r0.trx"), str(d / "x.trx"))
++        res = m._choice_trx_read(str(d))
++        check("r1fix s1 結果資料夾裡指到外面的 x.trx 符號連結不讀:只有 1 份、1 筆、沒有 Evil.T",
++              res["files"] == 1 and len(res["rows"]) == 1 and not any(r[0] == "Evil.T" for r in res["rows"]), str(res)[:300])
++    finally:
++        _ksp_sh.rmtree(d, ignore_errors=True)
++        _ksp_sh.rmtree(outside, ignore_errors=True)
++
++
++def t_cs_choice_r1fix_stop_between_runs():
++    """[代碼審 r1 r1] 選擇點的 C# 跑法:暖身與基準之間、基準之後套壞法之前各查一次要不要停(should_stop 回真就走既有的停在配方之間那條路)。
++    ①直接量基準、停止旗標一開始就真:dotnet 只跑暖身那一次(不是暖身加基準兩次),丟 _KillHalt。②經執行核心、暖身與基準跑完才變真:不套壞法
++    (測試指令共 2 次、沒有壞法那一次)。翻紅釘:暖身後那一次拿掉 → ①紅;基準後那一次拿掉 → ②紅。"""
++    m = _load_lumos_inproc()
++    calls = []
++    keep = {k: getattr(m, k) for k in ("_kill_run", "_choice_cs_no_result")}
++    try:
++        m._kill_run = lambda cmd, cwd, timeout, *a, **kw: (calls.append(cmd), (0, "", 1.0, False))[1]
++        m._choice_cs_no_result = lambda *a, **kw: ""
++        hk = m._KillHooks(None, None, lambda: True, [], [], False)
++        cr = m._ChoiceCsRun(m._CHOICE_LANGS["csharp"], None, None, None)
++        try:
++            cr.baseline("dotnet test x", ".", 600.0, hk)
++            halted = False
++        except m._KillHalt:
++            halted = True
++        check("r1fix r1 ① 停止旗標一開始就真:量基準只跑暖身那一次 dotnet、丟 _KillHalt", halted and len(calls) == 1, f"halted={halted} calls={len(calls)}")
++    finally:
++        for k, v in keep.items():
++            setattr(m, k, v)
++    roots, boxes = [], []
++    try:
++        root, fake = _csr_repo(1)
++        roots += [root, fake]
++        boxes.append(_CsrBox())
++        b = boxes[-1]
++        rc, rows, _o, err = _csr_gk(root, fake, b, _csr_recipes((1,)), patch={"_kill_run": b.spy(m)}, should_stop=lambda: len(b.calls) >= 2)
++        check("r1fix r1 ② 暖身與基準跑完才要停:不套壞法(測試指令共 2 次、沒有壞法那一次、沒有列)",
++              len(b.calls) == 2 and not any(e["mut"] for e in b.log()) and rows == [], f"calls={len(b.calls)} rows={rows} {err[-300:]}")
++    finally:
++        for bx in boxes:
++            bx.close()
++        _ck_cleanup(*roots)
++
++
++def t_cs_choice_r1fix_old_plans_reminder():
++    """[代碼審 r1 a1 掃描] 推送前那一圈:宣告了 C# 平台、已生效、改到 .cs 正式碼,碰到的進行中計劃卻都早於 C# 的生效日 → 不要求,但印一行提醒
++    「碰到的進行中計劃都早於 C# 選擇點的生效日」;印不印看語言表的 legacy 欄(legacy 那一列照改動前不印),不寫死語言名。
++    翻紅釘:那一處改回 `lang != "kotlin"` → legacy 對調那條紅;提醒整句拿掉 → 對照那條紅。"""
++    m = _load_lumos_inproc()
++    src, hits = _cs_cmp(1)
++    fake = _cs_fake_sg({src: hits})
++    root = _cs_repo({_CS_MAIN: src}, created="2026-01-10", commit_day="2026-01-10")
++    saved = _r1fix_langs_saved(m)
++    env, want = {"LUMOS_CHOICE_SINCE_CSHARP": "2026-06-01"}, "碰到的進行中計劃都早於 C# 選擇點的生效日"
++    try:
++        bad, out, err, _f = _cs_push(root, fake, env=env, today="2026-12-06")
++        check("r1fix ★對照★ 計劃日期 2026-01-10、C# 生效日 2026-06-01、今天 2026-12-06:不擋,印一行「碰到的進行中計劃都早於 C# 選擇點的生效日」",
++              bad == [] and want in out, f"{bad} {out[-400:]} {err[-300:]}")
++        m._CHOICE_LANGS["kotlin"]["legacy"], m._CHOICE_LANGS["csharp"]["legacy"] = False, True
++        bad, out, err, _f = _cs_push(root, fake, env=env, today="2026-12-06")
++        check("r1fix 同上、語言表 legacy 對調(C# 變成照改動前的那個語言)→ 不印那一行", want not in out, f"{out[-400:]}")
++    finally:
++        _r1fix_langs_restore(m, saved)
++        _ck_cleanup(root, fake)
++
++
++def _r1fix_line_of(src, off):
++    return src.encode("utf-8")[:off].count(b"\n") + 1
++
++
++def t_cs_choice_r1fix_serilog_arid():
++    """[代碼審 r1 g1] 乾節點 CA-1 認 Serilog 的記錄呼叫:接收者 Log、Log.Logger、Serilog.Log、logger、log(可帶底線、this.、?.)的
++    Verbose、Debug、Information、Warning、Error、Fatal、Write。反例:Log.CloseAndFlush、接收者不是 log 的 Error。翻紅釘:那條樣式拿掉 → HIT 那幾行紅。"""
++    m = _load_lumos_inproc()
++    lines = ["class A { void F(int count) {",
++             'Log.Information("count {Count}", count);', '_logger.Warning("w");', 'Log.Logger.Error("e");', 'Serilog.Log.Fatal("f");',
++             'this.log?.Debug("d");', '_logger.Verbose("v");', 'Log.Write(LogEventLevel.Information, "x");',
++             "Log.CloseAndFlush();", 'report.Error("x");', "} }", ""]
++    src = "\n".join(lines)
++    scan = _cse_real_scan(m, src)
++    if scan is None:
++        print("  ⚠ 沒裝 ast-grep,r1fix g1 沒驗到")
++        return
++    arid = {_r1fix_line_of(src, a) for a, _z in scan["arid"]}   # 乾節點命中只帶位置;這份原文裡只有 CA-1 會中(沒有 Throw 輔助與 nameof)
++    for ln in range(2, 9):
++        check(f"r1fix g1 第 {ln} 行 {lines[ln - 1]} 命中 CA-1", ln in arid, str(sorted(arid)))
++    for ln in (9, 10):
++        check(f"r1fix g1 ★反例★ 第 {ln} 行 {lines[ln - 1]} 不命中 CA-1", ln not in arid, str(sorted(arid)))
++
++
++def t_cs_choice_r1fix_named_out_arg():
++    """[代碼審 r1 g2] syntax-error 規則的 out 引數排除容許具名引數前綴:`Foo(x: out List<int> z)` 不命中;對照 `F(a < b, c > d)` 照舊命中。
++    翻紅釘:排除改回 `^out\\s` → 第一條紅。"""
++    m = _load_lumos_inproc()
++    lines = ["class A { void F() {", "var q = Foo(x: out List<int> z);", "var p = Foo(out List<int> w);", "var r = F(a < b, c > d);", "} }", ""]
++    src = "\n".join(lines)
++    scan = _cse_real_scan(m, src)
++    if scan is None:
++        print("  ⚠ 沒裝 ast-grep,r1fix g2 沒驗到")
++        return
++    err_lines = {_r1fix_line_of(src, s) for s, _e in scan["error"]}
++    check("r1fix g2 具名引數加 out 加泛型型別 `Foo(x: out List<int> z)` 不命中 syntax-error", 2 not in err_lines, str(sorted(err_lines)))
++    check("r1fix g2 ★對照★ `Foo(out List<int> w)` 不命中、`F(a < b, c > d)` 命中", 3 not in err_lines and 4 in err_lines, str(sorted(err_lines)))
++
++
++def t_cs_choice_r1fix_skill_docs():
++    """[代碼審 r1 i2 i4] csharp-idioms 的兩支說明檔:①設定範例的 json 區塊每一塊都讀得過 json.loads(lumos 讀 .lumos/config.json 用 json.loads,
++    範例裡有 `//` 註解照抄會讀不了);②每個 [[連結]] 都指到圖譜裡存在的筆記。翻紅釘:範例放回 `//` 註解 → ①紅;型錄放回還沒開的計劃連結 → ②紅。"""
++    import json as _j
++    import re
++    root = Path(_REPO_ROOT_FOR_CS)
++    skill = (root / "skills/csharp-idioms/SKILL.md").read_text(encoding="utf-8")
++    blocks = re.findall(r"```json\n(.*?)```", skill, re.S)
++    bad = []
++    for b in blocks:
++        try:
++            _j.loads(b)
++        except ValueError as e:
++            bad.append(f"{b[:60]!r}: {e}")
++    check("r1fix i4 SKILL.md 的 json 區塊(至少單平台、多平台兩塊)每一塊都讀得過 json.loads",
++          len(blocks) >= 2 and not bad and any('"test_profile"' in b for b in blocks) and any('"platforms"' in b for b in blocks), str(bad)[:400])
++    kg = root / "docs/lumos-toolchain-knowledge"
++    dangling = []
++    for fn in ("SKILL.md", "checks-catalog.md"):
++        for lk in re.findall(r"\[\[([^\]|#]+)", (root / "skills/csharp-idioms" / fn).read_text(encoding="utf-8")):
++            if not (kg / f"{lk.strip()}.md").is_file():
++                dangling.append(f"{fn}: {lk}")
++    check("r1fix i2 csharp-idioms 兩支說明檔的 [[連結]] 都指到存在的筆記", dangling == [], str(dangling))
++
++
+ def t_cs_choice_fix3_same_name_skipped():
+     """綁定名在結果檔裡對到兩個以上類別(只綁方法名而兩個類別有同名測試,或綁 `類別.方法` 而兩個命名空間有同名類別)時,分不出哪一支是綁定的那支:
+     對到的那幾筆只要有一筆被跳過,就不算綁定的那支有被執行(壞法那一次記跑不出結果、基準那一次記基準不綠),原因講對到幾個類別並建議改綁 `類別.方法`;
+     對到的全部都執行過才照常判。只對到一個類別時照舊(有一筆執行過就算,參數化的一筆被跳過不影響)。
+     另兩處:choice-kill 印「跑不出結果」那一行的原因跟治理帳同長度(_CHOICE_REASON_MAX,不再截在 160 字,「全部是被跳過的」那句看得到);
+     基準那一次離開碼 0、只因沒有結果記基準不綠時,摘錄不接建置輸出的尾巴(綠燈那次的輸出沒有失敗可摘)。
+     判準來源:對方會談工作五十四(乙4:VoucherRepositoryTests 的 SkippableFact 被跳過、OtherTests 的同名 [Fact] 通過,三筆判存活;小毛病 (a)(b))。
+     翻紅釘:「對到兩個以上類別」的條件拿掉或改成 >=3 → 前兩條紅;改成全部都要執行過(不分類別數)→ 參數化對照紅;主控台照舊截 160 → 印出那條紅;
+     綠燈基準照接摘錄 → 摘錄那條紅。"""
+     m = _load_lumos_inproc()
+diff --git a/skills/csharp-idioms/SKILL.md b/skills/csharp-idioms/SKILL.md
+index 5b2ae8b5e9176a63f669a04a79dd0ef74bda4328..6b005b227beb9b68fac8363b31b06505a60079f8 100644
+--- a/skills/csharp-idioms/SKILL.md
++++ b/skills/csharp-idioms/SKILL.md
+@@ -154,26 +154,30 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一
+ - **專案自己用了 `CustomAfterMicrosoftCommonTargets`**:轉接指令會蓋掉它,那些額外步驟在閘的建置裡不跑。
+ - 原本寫在 `.lumos/lint.json` 的 `dotnet build` 命令可以留著給風險掃描用;整專案宣告還沒有 `cs` 時 `lumos lint-check` 會印一則 N2 提醒。
+ - 驗接好沒:`lumos lint-check`(看格式),再開一個分支加一條沒用到的變數,跑 `lumos lint-new --diff main..HEAD` 應該擋下那一條。
+ 
+ ## 選擇點
+ 
+ 「改動選擇點」這道檢查([[Projects/改動選擇點都要有需求守住_計劃]]):改到的每一行,工具挑一個「長得很像、編得過、行為卻不同」的壞寫法換上去(例:`>` 換成 `>=`、`First` 換成 `FirstOrDefault`),跑這次碰到的計劃條款綁的測試。測試紅了表示有需求守住這一行;照綠表示沒有需求在看,推送前要人處置。操作流程(`choice-points` → `choice-kill` → 存活判讀與處置)跟 Kotlin 同一套,寫在 lumos-code-loop 講「改動選擇點」的那一段;這一節只寫 C# 專屬的部分([[Projects/CSharp選擇點回指_計劃]])。C# 的選擇點表在同資料夾的 `checks-catalog.md`(列號 `CS-` 開頭,乾節點 `CA-` 開頭)。
+ 
+ **怎麼打開**:要在 `.lumos/config.json` 明寫 C# 測試平台才會被要求。沒有設定檔、沒寫、profile 名打錯的專案,工具內部雖然會退回 `csharp-xunit` 當預設,但那不算宣告:選擇點不要求、不判、不唸。
+ 
++單平台(設定檔是標準 JSON,工具用 `json.loads` 讀,不能寫 `//` 註解——照抄下面的區塊就好):
++
+ ```json
+-// 單平台
+ { "test_profile": "csharp-xunit",
+   "test": { "run_cmd": "dotnet test --filter FullyQualifiedName~{method} --blame-hang-timeout 120s --blame-hang-dump-type none" } }
++```
+ 
+-// 多平台(platforms 裡每個平台的 profile 名都要是工具認得的,有一個打錯就整份不算宣告)
++多平台(`platforms` 裡每個平台的 profile 名都要是工具認得的,有一個打錯就整份不算宣告):
++
++```json
+ { "default_platform": "api",
+   "platforms": {
+     "api": { "profile": "csharp-xunit", "root": ".",
+              "run_cmd": "dotnet test --filter FullyQualifiedName~{method} --blame-hang-timeout 120s --blame-hang-dump-type none" } } }
+ ```
+ 
+ 另外要裝 ast-grep(`brew install ast-grep`);沒裝時 `choice-points` 回 3、推送那一道只提醒不擋。
+ 
+ **生效日**:C# 有自己的生效日(工具裡的常數),環境變數 `LUMOS_CHOICE_SINCE_CSHARP=YYYY-MM-DD` 可以單獨提前或延後;沒設它而舊的 `LUMOS_CHOICE_SINCE` 有設時,取那個值與 C# 常數較晚的一天(舊變數設成未來的日期仍然是全部語言的總開關)。不是 `YYYY-MM-DD` 形狀的值(空字串、`off`)當沒設。
+ 
+diff --git a/skills/csharp-idioms/checks-catalog.md b/skills/csharp-idioms/checks-catalog.md
+index 44ce73e58a70b5e0ecedc4dfd2a29a9b3743b1d6..6bf5026dba48c16bdaa40c4f544fb6f95a6a342c 100644
+--- a/skills/csharp-idioms/checks-catalog.md
++++ b/skills/csharp-idioms/checks-catalog.md
+@@ -1,15 +1,15 @@
+ # C#/.NET 改動選擇點型錄
+ 
+ 選擇點表:47 列;乾節點規則:3 列(2026-12-05 第一批;用 `configs/ast-grep/kotlin-android/check.py` 的 choice_tables 重數,`--choice-pack` 自檢時核對)
+ 
+-這支檔只有改動選擇點要讀的兩張表([[Projects/CSharp選擇點回指_計劃]] 範圍 4);寫法慣例在同資料夾的 `SKILL.md`。格式、欄位、詞表跟 Kotlin 型錄(`skills/kotlin-idioms/checks-catalog.md`)的同名兩節相同,讀表與自檢是同一套程式(`configs/ast-grep/kotlin-android/check.py` 的 choice_tables、choice_pack_problems),列號前綴不同:選擇點 `CS-`、乾節點 `CA-`(Kotlin 是 `C-`、`A-`,不重疊)。後端業務寫法(冪等、補償、對帳捨入規則等)的列另開 [[Projects/CSharp型錄與業務選擇點_計劃]],不在這一批。
++這支檔只有改動選擇點要讀的兩張表([[Projects/CSharp選擇點回指_計劃]] 範圍 4);寫法慣例在同資料夾的 `SKILL.md`。格式、欄位、詞表跟 Kotlin 型錄(`skills/kotlin-idioms/checks-catalog.md`)的同名兩節相同,讀表與自檢是同一套程式(`configs/ast-grep/kotlin-android/check.py` 的 choice_tables、choice_pack_problems),列號前綴不同:選擇點 `CS-`、乾節點 `CA-`(Kotlin 是 `C-`、`A-`,不重疊)。後端業務寫法(冪等、補償、對帳捨入規則等)的列另開「CSharp型錄與業務選擇點」計劃(還沒開,開了再接回連結),不在這一批。
+ 
+ ## 選擇點表
+ 
+ 改動選擇點([[Projects/改動選擇點都要有需求守住_計劃]])的 C# 壞法來源:每列一個語法節點(ast-grep 規則,`configs/ast-grep/csharp-choice/rules-choice/` 裡 id 等於列號的那條)對應一組一對一機械壞法,照 Google 差異式變異測試(論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 ,以下稱「論文」)表 1 的五個運算子,外加空值處理(NUL 類:`??`、`?.`、`??=`)與 .NET 的 API 兄弟寫法(LINQ、字串、數值與時間)。壞法對照借 Stryker.NET 的清單(https://stryker-mutator.io/docs/stryker-net/mutations/ ,2026-12-05 開頁核對),每個候選 2026-12-05 在本機 .NET 9 的小方案(類別庫加 xunit)實際換過、建置過。`lumos choice-points` 讀這張表與下一張〈乾節點規則〉,改到的每一行最多挑一個壞法(論文 4.1 Listing 2)。
+ 
+ 欄位:同 Kotlin 型錄〈選擇點表〉。ast-grep 規則寫「`規則檔` 樣式或說明」,規則檔在 `rules-choice/` 底下、裡面要有 id 等於列號的規則。錨點用共用詞表裡的五種:「運算子」(二元運算是兩個運算元中間的運算子,前綴 `!` 是節點開頭)、「陳述起始」、「方法名」(C# 的規則命中的節點就是那個識別字本身,壞法把整個識別字換成樣板)、「條件存取符」(規則命中整個條件存取運算式、`$A` 是接收者;錨點是 `$A` 結尾往後跳過空白(含換行)的第一個 `?.`,壞法 `!.` 把這兩個字元原地換掉、其餘位元組不動;中間夾了註解時定位不到,這一列不產生候選)。候選壞法是反引號包住的樣板(`$A`、`$B` 是規則的後設變數;`$A!` 的 `$A` 不是單一記號時先包括號),或「(刪掉)」。型別前提只用「(無)」「運算元有 null 字面值」「運算元是字串」三種(語法樹沒有型別,用語法情境近似;字串包含 `$"`、`@"`、`"""` 開頭的各種字串)。需補的 import 這張表一律寫 `(無)`(第一批的兄弟寫法都在同一個命名空間;自檢會擋不是 `(無)` 的列)。對應決策表:C# 還沒有情境決策表,一律寫 —。
+ 
+ 需要運算元的列(比較、邏輯、算術、空值、前綴 `!`)的規則一律用「帶外框程式的樣式加選擇器」寫:C# 的裸運算式不是合法的頂層程式,裸樣式會被 `ast-grep scan` 拒收;只寫節點種類加正則命中位置相同,但不回傳 `$A`、`$B`,引擎沒有運算元可換(自檢掃樣本時每個命中都要帶回運算元)。
+ 
+ 型別敏感、可能編不過的候選(C# 這一版不做合批編譯、不自動換候選;編不過的記成「壞法編不過」交人處置,計劃範圍 6)。2026-12-05 在本機 .NET 9 小方案把每一列每個候選各換一次(109 筆):一般形狀全部編得過;另外刻意試的三種型別敏感形狀編不過——CS-16 的 `$A!` 在左邊是可空值型別時(`int r = n ?? 7;` 換成 `int r = n!;`,CS0266);CS-17 的 `!.` 在後面接 `??` 而成員是值型別時(`s?.Length ?? 0` 換成 `s!.Length ?? 0`,CS0019);CS-32 的 `Concat` 對上 `string.Concat`(`string` 沒有 `Union`,CS0117)。只多警告、專案把警告當錯誤時才編不過的:比較列換成 `true`、`false`(CS0162 偵測到無法執行到的程式碼);CS-19、CS-21 換成 `…OrDefault` 而元素是參考型別、專案開了可空參考型別(CS8603);CS-15 刪掉方法裡唯一一句 `await`(CS1998)。沒實測、照規則寫法推得的:方法名的列只看成員名,自訂型別有同名方法卻沒有兄弟方法時(例如自己寫的 `Floor` 而沒有 `Ceiling`)會編不過。
+@@ -73,13 +73,13 @@ CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=`
+ | CS-45 | API | `api.yml` 被呼叫的成員名 `Floor`(`$R.Floor(…)`、`$R?.Floor(…)`) | 方法名 | `Ceiling` | (無) | (無) | — | 無條件捨去對上無條件進位 | 微軟 Math 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.floor ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Math Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-46 | API | `api.yml` 被呼叫的成員名 `Ceiling`(`$R.Ceiling(…)`、`$R?.Ceiling(…)`) | 方法名 | `Floor` | (無) | (無) | — | 無條件進位對上無條件捨去 | 微軟 Math 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.ceiling ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Math Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-47 | API | `api.yml` 被呼叫的成員名 `AddDays`(`$R.AddDays(…)`、`$R?.AddDays(…)`) | 方法名 | `AddHours` | (無) | (無) | — | 加的是天數對上小時數(期限、到期日差 24 倍) | 微軟 DateTime 文件 https://learn.microsoft.com/en-us/dotnet/api/system.datetime.adddays ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ 
+ ## 乾節點規則
+ 
+ 論文 3.1 的乾節點(arid node):命中節點的範圍內(含跨行引數)不產生壞法。每列對應 `configs/ast-grep/csharp-choice/rules-arid/` 裡 id 等於列號的規則。乾的呼叫單獨成一句時,連那一整句(含分號)一起算乾:刪陳述那一列(CS-15)命中的是整句,比裡面的呼叫大一圈,只把呼叫算乾擋不到它。
+ 
+ | 列號 | ast-grep 規則 | 乾的範圍 | 論文對應節 | 為什麼沒用 | 加入日期與依據 |
+ |---|---|---|---|---|---|
+-| CA-1 | `arid.yml` 記錄與除錯輸出的呼叫:成員名是 `LogTrace`、`LogDebug`、`LogInformation`、`LogWarning`、`LogError`、`LogCritical`(`ILogger` 的擴充方法,不看接收者);接收者叫 `logger`、`log`(可帶底線、`this.`、大寫開頭)的 `Log(…)`;`Console.Write`、`Console.WriteLine`(含 `Console.Error`、`Console.Out`);`Debug.*`、`Trace.*` | 整個呼叫(含跨行引數);單獨成一句時連那一整句 | 論文附錄 A.1.1 | log 內容換了沒有測試會在意,改它只會產生沒人要補測試的存活 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.1、計劃範圍 4 |
++| CA-1 | `arid.yml` 記錄與除錯輸出的呼叫:成員名是 `LogTrace`、`LogDebug`、`LogInformation`、`LogWarning`、`LogError`、`LogCritical`(`ILogger` 的擴充方法,不看接收者);接收者叫 `logger`、`log`(可帶底線、`this.`、大寫開頭)的 `Log(…)`;Serilog 的 `Verbose`、`Debug`、`Information`、`Warning`、`Error`、`Fatal`、`Write`(接收者同上那一組,另認 `Log.Logger`、`Serilog.Log`);`Console.Write`、`Console.WriteLine`(含 `Console.Error`、`Console.Out`);`Debug.*`、`Trace.*` | 整個呼叫(含跨行引數);單獨成一句時連那一整句 | 論文附錄 A.1.1 | log 內容換了沒有測試會在意,改它只會產生沒人要補測試的存活 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.1、計劃範圍 4;2026-12-06 補 Serilog 的等級方法(依據 Serilog 文件的六個等級與 `Write`) |
+ | CA-2 | `arid.yml` 型別名以 `Exception` 結尾的靜態 `Throw*` 呼叫(`ArgumentNullException.ThrowIfNull`、`ArgumentException.ThrowIfNullOrEmpty`、`ArgumentOutOfRangeException.ThrowIfNegative`、`ObjectDisposedException.ThrowIf` 這一類) | 整個呼叫;單獨成一句時連那一整句 | 論文附錄 A.1.5 | 引數檢查是給開發者的防呆,換掉它不代表功能需求少了 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.5、計劃範圍 4 |
+ | CA-3 | `arid.yml` `nameof(…)` | 整個 `nameof(…)` | 論文沒有對應節(C# 特有;計劃範圍 4 列入) | 只是把識別字變成字串(多半拿去當例外或記錄的參數名),換掉裡面的東西不是行為上的選擇 | 2026-12-05 第一批;依據計劃範圍 4 |

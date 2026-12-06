@@ -127,6 +127,8 @@ summary: |-
   WHY:誠實層「這次改動有哪些檔沒被看」那一格把整專案宣告算成有宣告(宣告檔讀不了時不算,那些檔照舊列成沒看) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:不算的話接好整專案宣告的 C# 專案每次推送都被說成沒檢查] [test:t_cs_gate_unseen_counts_project_decl]
   WHY:推送閘接得住的檢查工具宣告(帶檔清單佔位的命令),命中一律不算進改動風險分級,座標對齊與否都一樣;命中照樣列出,沒算進去的條數放 JSON 的 lint_not_in_tier,人讀輸出多一行只指向 lumos lint-new、不替新增告警閘講它判不判(閘的模式與掃描範圍在這裡重講,代碼審連兩輪各漏一種);對不齊時講明數字含原有告警。沒帶佔位的宣告推送閘不跑,命中照舊算進分級 [出處:2026-12-06 [[Issues/pitfalls與code-loop-check分級不一致]]] [因:code-loop check 依 d7 用 --no-lint 算分級,手跑卻在對齊時把這種命中算進去,同一段改動手跑 high、推送閘 standard;新帶進的告警本來就由新增告警閘另外判(閘設 block 才擋)] [不選:讓 check 也跑檢查工具算分級(翻掉 d7 照舊快算的裁定,推送更慢)] [代價:只改測試檔、簿記目錄或文件檔帶進的告警,新增告警閘不掃那些檔、分級也不升,兩邊都不擋;新增告警閘設成 warn 或 off 的專案,這種命中手跑也不再升 high;推送閘原本就是這樣,這次只是手跑跟上] [test:t_tier_lint_only_matches_codeloop_check]
   REVISIT:2027-03-06 查消費專案有沒有宣告沒帶檔清單佔位的檢查工具命令:有的話那種命中手跑仍升 high、推送前的 code-loop check 看不到(手跑與推送閘分級唯一還不一致的形狀,見 [[Issues/pitfalls與code-loop-check分級不一致]]),決定要不要讓 check 也跑那類命令或要求宣告改帶佔位
+  WHY:通過代碼審前的選擇點預判,開頭從「不是 Kotlin 專案直接放行」改成「專案沒宣告選擇點語言表裡任何語言的平台才直接放行」,其餘跟推送前同一份判定 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3] [因:否則只有 C# 的專案會先記通過、推送時才被選擇點擋下;留痕綁版本,補完處置又得重審一次] [test:t_cs_choice_requirement]
+  WHY:推送判定小結的選擇點那一格維持只印支數,不加「對 C# 還沒生效」「只看哪些語言」的原因字樣;原因只印在列出選擇點的提醒行 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 7] [因:小結的格式放不下原因,不為一種語言改格式;支數本身已經跟著選擇點實際看的語言算(C# 宣告了且已生效才算看過)] [test:t_cs_choice_honest_layer]
 decisions:
   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
     id: d1
@@ -367,5 +369,5 @@ WHY:`pitfalls` 的人可讀輸出在 `tier:` 那行下面多印「這級仍要�
 WHY:`code-loop pass` 在新增告警與表態兩道之後、留痕驗證之前,多一道選擇點預判(`_codeloop_pass_choice`),只讀帳與掃語法樹、不跑測試 [出處:[[Projects/代碼審通過前自動跑選擇點_計劃]];使用者 2026-11-21 裁「pass 只預判不跑測試」] [因:選擇點的處置會改非簿記檔,必須在記通過之前做;受波及合約測試那條方針「跑測試的閘掛 check 不掛 pass」照守] [不選:pass 內自動跑 choice-kill(最壞 20 分鐘以上、違反方針)] [test:t_codeloop_pass_choice_blocks] [test:t_codeloop_pass_choice_skips]
 
 - 呼叫關係:`_codeloop_pass_choice` 跟推送前的 `_spec_gate_push_check` 一樣直接呼叫 `_choice_push_round`(多傳 `site="pass"`),不經 `_codeloop_guard_verdict`;那一圈本來就是推送前規格閘的一段,`site` 參數就是為這個呼叫端加的(代碼審 r1 架構對齊席標 ⚠,判為不是跨層直呼)。
-- 分支名用共用的 `_redbase_branch_name`。範圍照推送前掛鉤的輸入模擬一次推送:遠端舊值=本機追蹤的 `refs/remotes/<遠端>/<分支>`(沒有就全零),交給推送前那一圈 `_choice_push_round(..., site="pass")`;不是 Kotlin 專案直接放行不印字,detached HEAD、沒有遠端,或有多個遠端卻沒有 origin、分支也沒設上游(判不出要比對哪個遠端,訊息教 `git config branch.<分支>.remote`),都印一行、留給推送前判。
+- 分支名用共用的 `_redbase_branch_name`。範圍照推送前掛鉤的輸入模擬一次推送:遠端舊值=本機追蹤的 `refs/remotes/<遠端>/<分支>`(沒有就全零),交給推送前那一圈 `_choice_push_round(..., site="pass")`;專案沒宣告語言表裡任何語言(Kotlin 或 C#)的平台就直接放行不印字,detached HEAD、沒有遠端,或有多個遠端卻沒有 origin、分支也沒設上游(判不出要比對哪個遠端,訊息教 `git config branch.<分支>.remote`),都印一行、留給推送前判。
 - 擋下:照推送前原文印原因,再印 `_CHOICE_PASS_TAIL` 那句出口(同新增告警與表態兩道的做法),記 `code-loop-pass` 擋下(`blocks` 帶 `choice`);判定本身見 [[Systems/規格閘]]〈選擇點的 pass 預判〉。
