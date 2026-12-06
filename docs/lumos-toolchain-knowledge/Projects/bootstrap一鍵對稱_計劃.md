@@ -2,7 +2,7 @@
 type: project
 status: done
 created: 2026-07-25
-updated: 2026-12-04
+updated: 2026-12-06
 tags:
   - type/project
   - status/done
@@ -18,7 +18,7 @@ summary: |-
   KEY:誤建守衛=auto-init 絕不默默做——站在 dotfiles 等個人 repo 跑安裝不能被偷偷變成 lumos 專案:確認 y 才建(prompt 印完整 repo 路徑+預設 N)/--init 顯式(CI)/非互動→跳過(r1F5 誠實:get.sh 委派後職責邊界真實擴大,靠確認把關非純增益)。slug 沿 cmd_init 預設(repo basename;既有 vault slug 權威優先,init 已處理)
   KEY:冪等=①clone:已在則沿用(--pull 才拉)②install --force 本冪等③auto-init 只在無 vault 時觸發,已有 vault 走接 hooks 分支不進 cmd_init 完整路徑;--init 永不映射 force=True(r1F7:force 重跑 vendor+git pull 違背冪等),只是免確認、cmd_init 一律 force=False
   KEY:測試接縫(r1F2+stdF11/F12)=確認邏輯抽 _confirm_tty 純函式:單元層直測全三階含★第2階成功路徑★(monkeypatch os.open 假 fd 餵 y+斷言 sys.stdin 全程未被讀+select timeout→None);整合層 subprocess 用 stdin=DEVNULL+★start_new_session=True(setsid 脫離控制終端機)★——沒 setsid 則開發機上 /dev/tty 照樣開得起來掛死測試。get.sh 測試真跑 bash+假 lumos shim 斷言 argv 轉發與 exit code(grep 驗不到參數展開,stdF12)
-  KEY:已知殘留(std 照出既有病,本刀不修)=F4 半成品 vault 無自癒(init 見 vault 即輕路徑不補缺)/F9 docs/knowledge與standalone 佈局 slug 反推錯致 reinject 寫錯 {{KG}} 路徑/F10 Windows get.ps1 仍兩步(本案範圍明縮 POSIX)
+  KEY:已知殘留(std 照出既有病,本刀不修)=F4 半成品 vault 無自癒(init 見 vault 即輕路徑不補缺)/F9 standalone 佈局 slug 反推錯致 reinject 寫錯 {{KG}} 路徑(docs/knowledge 舊名那半 2026-12-06 已修,見 Issues/舊名圖譜佈局docs-knowledge該移除支援或修init)/F10 Windows get.ps1 仍兩步(本案範圍明縮 POSIX)
   KEY:範圍刀=不動 cmd_init 本體(slug/scaffold/注入邏輯全復用);不加 bootstrap --name(要自訂 slug 的用戶自己跑 init --name);get.sh 旗標解析改迴圈(現碼只比對 $1,並帶兩旗標會無聲吃掉第二個)只認 --pull/--init、未知 warn 忽略,尾端提示拿掉手動 init 教學(r1F6)
   DECISION:裝側對稱=bootstrap 升級為真一鍵(機器層+專案層 auto-init 含確認),get.sh 委派 bootstrap;顆粒指令(install/init)降級進階保留(使用者 2026-07-25「好」)
   DEP:scripts/lumos cmd_bootstrap/cmd_init/_install_hooks_py/_vault_in｜get.sh
@@ -123,4 +123,5 @@ bash 從 stdin 讀腳本 → python 繼承同一條管線 → 直接 `input()` �
 ## 已知殘留（std 照出的既有病，本刀不修）
 - **F4**：`cmd_init` 對「vault 建到一半」（如 KeyboardInterrupt 後）無自癒——有 vault 就 early-return 輕路徑，不補缺的子目錄/gitignore。既有行為，修要動 init 本體（範圍刀外）。
 - **F9**：docs/knowledge(舊名;現 docs/lumos-toolchain-knowledge)／standalone vault 佈局下 `cmd_init` 反推不出 slug、reinject 會把 `{{KG}}` 寫成 `docs/<repo>-knowledge/`（錯路徑）。既有行為；bootstrap 分流靠 `_vault_in` 不受此影響，但 init 輕路徑在這類佈局有此病。
+  - 2026-12-06 舊名 docs/knowledge 那半已修:init、update、doctor 的紀律區塊檢查改走同一對「圖譜資料夾名↔slug」轉換,舊名沿用原圖譜、不另建(見 [[Issues/舊名圖譜佈局docs-knowledge該移除支援或修init]])。standalone(根目錄本身就是圖譜)那半照舊:init 取 repo 目錄名當 slug,reinject 仍寫 `docs/<repo>-knowledge/`。
 - **F10**：Windows 官方入口 `get.ps1` 只做機器層＋手動 init——本案範圍明縮 **POSIX（get.sh）**，Windows 一鍵化另立。

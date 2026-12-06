@@ -41,6 +41,12 @@ export function sessionOk(session: string): boolean {
 }
 
 // 主 checkout:git-common-dir 是 .git 資料夾就取上一層,否則就是 show-toplevel(讀取端 _events_root 同一條)
+// git rev-parse 印路徑是「路徑原樣加一個 LF」:只去那一個,目錄名本身可以以換行或空白結尾(同 scripts/lumos 的 _git_line;
+// 外掛匯入不到它)。trim 會把目錄名結尾的換行、空白一起吃掉,算出不存在的根(Issues/取git路徑去尾寫法剩餘不一致)。
+export function gitLine(s: string): string {
+  return s.endsWith('\n') ? s.slice(0, -1) : s
+}
+
 export function pickMain(top: string, common: string): string {
   return common.endsWith('/.git') ? common.slice(0, -'/.git'.length) : top
 }
@@ -133,17 +139,21 @@ export function createLedger(io: Io) {
     const known = fresh(cwd)
     if (known) return known
     if (cachedOnly) return { kind: 'temp', at: io.now() } // 會談結束時等不起 git
+    // 兩個值分兩次問:一次問兩個時輸出用換行分隔,目錄名本身帶換行就拆不回來
     let r: RunResult
+    let c: RunResult
     try {
-      r = await io.run(['git', 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], cwd)
+      r = await io.run(['git', 'rev-parse', '--path-format=absolute', '--show-toplevel'], cwd)
+      if (r.exitCode !== 0) {
+        const not = /not a git repository/i.test(r.stderr)
+        return remember(cwd, { kind: not ? 'skip' : 'temp', at: io.now() })
+      }
+      c = await io.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], cwd)
     } catch {
       return remember(cwd, { kind: 'temp', at: io.now() })
     }
-    if (r.exitCode !== 0) {
-      const not = /not a git repository/i.test(r.stderr)
-      return remember(cwd, { kind: not ? 'skip' : 'temp', at: io.now() })
-    }
-    const [top, common] = r.stdout.trim().split('\n').map(s => s.trim())
+    const top = gitLine(r.stdout)
+    const common = gitLine(c.stdout) // 第二次失敗時 git 不印 stdout,空值落到下面的暫時判不了
     if (!top || !common || !top.startsWith('/') || !common.startsWith('/')) {
       return remember(cwd, { kind: 'temp', at: io.now() })
     }

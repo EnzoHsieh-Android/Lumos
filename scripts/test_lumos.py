@@ -17134,6 +17134,124 @@ def t_pitfalls_lint_gets_the_changed_files():
     print("  ✓ t_pitfalls_lint_gets_the_changed_files")
 
 
+def t_tier_lint_only_matches_codeloop_check():
+    """同一段改動,手跑 pitfalls --diff 與推送前的 code-loop check 要算出同一個分級
+    (Issues/pitfalls與code-loop-check分級不一致,2026-12-06)。
+
+    出身:改動只有一行註解帶了檢查工具會報的字元(推送閘接得住的宣告,也就是帶檔清單佔位的命令),
+    手跑 pitfalls 判 high、check 判 standard。check 算分級時刻意不跑檢查工具(d7:分級照舊快算,
+    新帶進的告警由新增告警閘另外擋),手跑卻把那條命中算進分級。
+    三種形狀都要一致:①改產品碼、空白相接佔位 {LINT_FILES}(新增告警閘會擋)②只改測試檔(新增告警閘預設不看測試路徑)
+    ③改產品碼、逗號佔位 {LINT_FILES_CSV}(兩種佔位各自一案,只認其中一種的改壞會紅;代碼審 r1 正確性席 F2)。
+    人讀提示不替新增告警閘講它判不判(閘的模式與掃描範圍連兩輪各漏一種,代碼審 r1、r2),只指向 lumos lint-new;
+    對不齊時講明數字含原有告警(r1 F3)。
+    沒帶檔清單佔位的宣告(④)推送閘不跑它,仍升分級。
+    翻紅釘:把分級改回連推送閘接得住的命中也算 → ①②③ 的「跟 check 一樣」翻紅;只認 {LINT_FILES} → ③ 翻紅。"""
+    import json as _json
+    import shutil as _sh
+    import sys as _sys
+
+    roots = []
+    try:
+        helper_dir = Path(tempfile.mkdtemp(prefix="gctl-tierlint-h-"))
+        roots.append(helper_dir)
+        helper = helper_dir / "every_line2.py"
+        # 假檢查工具:對收到的每支檔第 1、2 行各報一條(第 2 行是這次新增的,第 1 行是原有的);逗號佔位換進來的是一個逗號串
+        helper.write_text(
+            "import sys, json\n"
+            "out = sys.argv[1]\n"
+            "files = [x for a in sys.argv[2:] for x in a.split(',') if x]\n"
+            "res = [{'ruleId': 'TL001', 'message': {'text': 'line'},\n"
+            "        'locations': [{'physicalLocation': {\n"
+            "            'artifactLocation': {'uri': f}, 'region': {'startLine': ln}}}]}\n"
+            "       for f in files for ln in (1, 2)]\n"
+            "json.dump({'runs': [{'tool': {'driver': {'name': 'TierLint'}},\n"
+            "                     'originalUriBaseIds': {}, 'results': res}]}, open(out, 'w'))\n",
+            encoding="utf-8")
+
+        def mkrepo(rel, cmd, prefix="gctl-tierlint-"):
+            root = Path(tempfile.mkdtemp(prefix=prefix))
+            roots.append(root)
+
+            def git(*a):
+                subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=root, capture_output=True, check=False)
+            git("init", "-q")
+            (root / ".lumos").mkdir()
+            (root / ".lumos" / "lint.json").write_text(_json.dumps({"py": [cmd]}), encoding="utf-8")
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("def f(x):\n    return x\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "init")
+            p.write_text("def f(x):\n    # note\n    return x\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "change")
+            return root
+
+        def js(root, *args):
+            r = run(root, *args, "--repo", str(root), "--json")
+            return next((_json.loads(x) for x in reversed(r.stdout.splitlines()) if x.strip().startswith("{")),
+                        {"_raw": r.stdout[-300:] + r.stderr[-300:]})
+
+        def human(root):
+            return run(root, "pitfalls", "--diff", "HEAD~1..HEAD", "--repo", str(root)).stdout
+
+        def one(label, rel, token, with_fast=False, chk_tier=None):
+            # chk_tier:同一段改動在別的宣告形狀下 check 算出的分級(check 帶 --no-lint、看不到宣告,佔位形狀不影響它),
+            # 給了就不再為這個形狀開一次 check 子程序(r2 F4:這支測試子程序太多)
+            root = mkrepo(rel, f"{_sys.executable} {helper} {{LINT_SARIF_OUT}} {token}")
+            full = js(root, "pitfalls", "--diff", "HEAD~1..HEAD")
+            chk = {"tier": chk_tier} if chk_tier else js(root, "code-loop", "check", "--diff", "HEAD~1..HEAD")
+            check(f"{label} ★前置★ 檢查工具真的跑了、命中落在新增行、沒有內建型樣命中",
+                  bool(full.get("lint_ran")) and "filtered" not in full
+                  and [c.get("line") for c in full.get("claims", []) if c.get("source") == "lint:TierLint"] == [2]
+                  and not any(c.get("source") == "pitfalls-builtin" for c in full.get("claims", [])), str(full)[:400])
+            check(f"{label} 手跑 pitfalls 的分級跟 code-loop check 一樣",
+                  full.get("tier") is not None and full.get("tier") == chk.get("tier"),
+                  f"pitfalls={full.get('tier')} check={chk.get('tier')}")
+            if with_fast:     # 帶 --no-lint 就是 check 算分級的那條路,一種形狀驗一次就夠(省子程序,r2 F4)
+                fast = js(root, "pitfalls", "--diff", "HEAD~1..HEAD", "--no-lint")
+                check(f"{label} 帶不帶 --no-lint 分級一樣", full.get("tier") == fast.get("tier"),
+                      f"帶={fast.get('tier')} 不帶={full.get('tier')}")
+            check(f"{label} 檢查工具的命中照樣列出來,並標明幾條沒算進分級",
+                  full.get("lint_not_in_tier") == 1, str(full.get("lint_not_in_tier")))
+            out = human(root)
+            # 提示指向 lint-new(照抄得能跑的完整指令,r2 F3),不替閘講判不判:②的測試檔閘根本不掃(r2 F1)
+            check(f"{label} 人讀輸出講明命中不算進分級、指向 lumos lint-new,不替閘講判不判",
+                  "1 條不算進分級" in out and "lumos lint-new --diff HEAD~1..HEAD" in out
+                  and not any(w in out for w in ("另外判", "只提醒", "沒有人判", "原有的告警")), out[-400:])
+            return root, chk.get("tier")
+
+        r1, tier1 = one("①產品碼", "app.py", "{LINT_FILES}", with_fast=True)
+        one("②測試檔", "tests/test_a.py", "{LINT_FILES}")
+        one("③逗號佔位", "app.py", "{LINT_FILES_CSV}", chk_tier=tier1)   # 跟①同一段改動,只換佔位形狀
+
+        # ①續:對不齊(工作目錄有未提交的檔)時全收,數字含原有告警(假工具也報了原有的第 1 行),提示照實講(r1 F3)
+        (r1 / "junk.txt").write_text("x\n", encoding="utf-8")
+        out = human(r1)
+        check("①對不齊:數字含原有告警,提示講明", "2 條不算進分級" in out and "原有的告警" in out, out[-300:])
+
+        # ④ 對照組:沒帶檔清單佔位的宣告(推送閘不跑它),座標對齊時命中照舊算進分級
+        np_helper = helper_dir / "fixed_app.py"
+        np_helper.write_text(
+            "import sys, json\n"
+            "json.dump({'runs': [{'tool': {'driver': {'name': 'NoPlace'}}, 'originalUriBaseIds': {},\n"
+            "  'results': [{'ruleId': 'NP1', 'message': {'text': 'x'}, 'locations': [{'physicalLocation': {\n"
+            "    'artifactLocation': {'uri': 'app.py'}, 'region': {'startLine': 2}}}]}]}]}, open(sys.argv[1], 'w'))\n",
+            encoding="utf-8")
+        root4 = mkrepo("app.py", f"{_sys.executable} {np_helper} {{LINT_SARIF_OUT}}", prefix="gctl-tierlint-noplace-")
+        d4 = js(root4, "pitfalls", "--diff", "HEAD~1..HEAD")
+        check("④ ★前置★ 座標對齊、命中來自沒帶佔位的宣告",
+              "filtered" not in d4 and any(c.get("source") == "lint:NoPlace" for c in d4.get("claims", [])), str(d4)[:400])
+        check("④ 沒帶佔位的宣告:對齊時命中照舊把分級撐高、不算進沒計的條數",
+              d4.get("tier") == "high" and d4.get("lint_not_in_tier") == 0, f"tier={d4.get('tier')} n={d4.get('lint_not_in_tier')}")
+        out4 = human(root4)
+        check("④ 沒有沒算進去的命中:人讀輸出不印那行", "tier: high" in out4 and "不算進分級" not in out4, out4[-300:])
+    finally:
+        for r_ in roots:
+            _sh.rmtree(r_, ignore_errors=True)
+
+
 def t_never_create_dirs_under_an_untrusted_path():
     """★不可信的路徑上連一個空資料夾都不准建★(2026-09-16 收尾)。
 
@@ -50602,6 +50720,112 @@ def t_wire_suggestion_actually_wires_half_project():
     check("照建議跑完:enforcement 不再說還沒接上", "還沒接上" not in out2, out2[-600:])
 
 
+def t_wire_suggestion_keeps_legacy_docs_knowledge_vault():
+    """舊名圖譜佈局照提示跑,不准長出第二個圖譜(Issues/舊名圖譜佈局docs-knowledge該移除支援或修init)。
+    輸入:git repo 只有 docs/knowledge/(舊名,含一篇 Systems/a.md)、沒有工具檔;取 install 結尾提示與 enforcement 建議的那一句照跑(加 --no-pull 走臨時來源),
+    再照跑一次 update --no-pull(同一個「圖譜資料夾名→路徑」規則的另一個入口)。
+    預期:提示都是 lumos init --force;跑完 docs/ 底下沒有任何 *-knowledge、工具檔裝上、紀律區塊的圖譜路徑寫 docs/knowledge/、
+    doctor 的紀律區塊檢查沒報漂移、show a 讀得到原筆記。對照組:沒有圖譜的新 repo 照舊用 repo 目錄名取名。
+    應抓到:init 對舊名另取 repo 目錄名(原缺陷)、或 update 把舊名拼成 docs/knowledge-knowledge。"""
+    import subprocess as _sp, os
+    src, proj, home, env, m = _upd_dry_fixture()
+    e = dict(env, LUMOS_HOME=str(src))
+    tool = str(src / "scripts" / "lumos")
+    legacy = proj.parent / "legacyrepo"
+    (legacy / "docs" / "knowledge" / "Systems").mkdir(parents=True)
+    (legacy / "docs" / "knowledge" / "MOC").mkdir()
+    (legacy / "docs" / "knowledge" / "MOC" / "index.md").write_text("---\ntype: moc\n---\n# i\n", encoding="utf-8")
+    (legacy / "docs" / "knowledge" / "Systems" / "a.md").write_text(
+        "---\ntype: system\nstatus: active\n---\n# a\n\n舊名圖譜裡的原筆記內文\n", encoding="utf-8")
+    _sp.run(["git", "init", "-q", "."], cwd=str(legacy))
+
+    def _extra():
+        return sorted(p.name for p in (legacy / "docs").iterdir() if p.is_dir() and p.name.endswith("-knowledge"))
+    hint = m._install_project_hint(legacy) or ""
+    check("★前置★ install 結尾提示教 lumos init --force", hint.rstrip().endswith("lumos init --force"), hint)
+    cmd, out = _enf_suggestion(legacy, home)
+    check("★前置★ enforcement 建議 lumos init --force", cmd == "lumos init --force", out[-600:])
+    r = _sp.run([sys.executable, tool, "init", "--force", "--no-pull"], cwd=str(legacy), env=e, capture_output=True, text=True)
+    log = (r.stdout + r.stderr)[-800:]
+    check("照提示跑 init --force:rc0", r.returncode == 0, log)
+    check("照提示跑 init --force:docs/ 底下沒長出第二個 *-knowledge", _extra() == [], f"{_extra()} {log}")
+    check("照提示跑 init --force:工具檔裝上了", (legacy / "scripts" / "lumos").is_file(), log)
+    claude = (legacy / "CLAUDE.md").read_text(encoding="utf-8") if (legacy / "CLAUDE.md").is_file() else ""
+    check("紀律區塊的圖譜路徑指 docs/knowledge/", "新版紀律:docs/knowledge/" in claude, claude[-400:])
+    r = _sp.run([sys.executable, tool, "update", "--no-pull"], cwd=str(legacy), env=e, capture_output=True, text=True)
+    check("再照跑 update --no-pull:rc0 且沒長出 docs/knowledge-knowledge", r.returncode == 0 and _extra() == [],
+          f"{_extra()} {(r.stdout + r.stderr)[-600:]}")
+    uhead = (r.stdout.splitlines() or [""])[0]
+    check("update 開頭那行講出圖譜在 docs/knowledge/,不印空的 slug=", "docs/knowledge/" in uhead and "slug=）" not in uhead, uhead)
+    r = _sp.run([sys.executable, tool, "doctor"], cwd=str(legacy), env=e, capture_output=True, text=True)
+    dout = r.stdout + r.stderr
+    check("doctor 的紀律區塊檢查對上範本(它用同一條規則算圖譜路徑)",
+          "CLAUDE.md 的工具鏈紀律區塊跟範本一致" in dout and "CLAUDE.md 紀律區塊跟範本不同步" not in dout, dout[-900:])
+    r = _sp.run([sys.executable, tool, "show", "a"], cwd=str(legacy), env=e, capture_output=True, text=True)
+    check("show a 讀得到舊名圖譜裡的原筆記", r.returncode == 0 and "舊名圖譜裡的原筆記內文" in r.stdout, (r.stdout + r.stderr)[-400:])
+    fresh = proj.parent / "Fresh_Repo"
+    fresh.mkdir()
+    _sp.run(["git", "init", "-q", "."], cwd=str(fresh))
+    r = _sp.run([sys.executable, tool, "init", "--no-pull"], cwd=str(fresh), env=e, capture_output=True, text=True)
+    check("對照組:沒有圖譜的新 repo 照舊用 repo 目錄名取名", r.returncode == 0 and (fresh / "docs" / "fresh-repo-knowledge").is_dir()
+          and not (fresh / "docs" / "knowledge").exists(), (r.stdout + r.stderr)[-600:])
+    core = proj.parent / "Core_Rules"   # 對照組:根目錄本身就是圖譜(獨立圖譜 repo),取名照舊走 repo 目錄名 slugify,不拿資料夾原名
+    for d in ("MOC", "Systems"):
+        (core / d).mkdir(parents=True)
+    _sp.run(["git", "init", "-q", "."], cwd=str(core))
+    got = []
+    mod = _load_lumos_mod("lumos_legacy_core")
+    orig_v, orig_s, cwd0 = mod._vendor_toolchain, mod._lumos_src, os.getcwd()
+    mod._vendor_toolchain = lambda s_, r_, sl, no_pull=False, **kw: got.append(sl) or 0
+    mod._lumos_src = lambda source=None: src
+    try:
+        os.chdir(str(core))
+        mod.cmd_init(name=None, force=True, with_hooks=True, no_pull=True)
+    finally:
+        os.chdir(cwd0)
+        mod._vendor_toolchain, mod._lumos_src = orig_v, orig_s
+    check("對照組:獨立圖譜 repo 的 init --force 照舊用 slugify 過的 repo 目錄名", got == ["core-rules"], str(got))
+
+
+def t_vault_slug_round_trip_rejects_bare_dash_knowledge():
+    """圖譜資料夾名↔slug 這對轉換只收得回去的名字(Issues/舊名圖譜佈局docs-knowledge該移除支援或修init)。
+    輸入:docs/knowledge(舊名)、docs/foo-knowledge、docs/knowledge-knowledge 三種合法佈局各轉一次;再造一個只有 docs/-knowledge(去尾碼後是空的)的 repo,
+    照跑 init --force、update、doctor。
+    預期:三種合法佈局轉成 slug 再拼回來是同一個資料夾;docs/-knowledge 推不出 slug——init 與 update 擋下(rc2)、不在 docs/ 底下多建任何資料夾、
+    不寫紀律區塊,doctor 的紀律區塊檢查明講推不出、不判一致。
+    應抓到:docs/-knowledge 去尾碼得空字串,跟舊名的空字串撞在一起,init --force 另建 docs/knowledge、紀律區塊指錯地方(代碼審 r2 正確性席)。"""
+    import subprocess as _sp
+    from pathlib import Path as _P
+    src, proj, home, env, m = _upd_dry_fixture()
+    for rel in ("docs/knowledge", "docs/foo-knowledge", "docs/knowledge-knowledge"):
+        slug = m._slug_of_vault(_P("/r") / rel)
+        check(f"{rel}:轉成 slug 再拼回來是同一個資料夾", slug is not None and m._vault_rel(slug) == rel, repr(slug))
+    check("docs/-knowledge:推不出 slug", m._slug_of_vault(_P("/r/docs/-knowledge")) is None, repr(m._slug_of_vault(_P("/r/docs/-knowledge"))))
+    e = dict(env, LUMOS_HOME=str(src))
+    tool = str(src / "scripts" / "lumos")
+    bad = proj.parent / "dashrepo"
+    (bad / "docs" / "-knowledge" / "Systems").mkdir(parents=True)
+    (bad / "docs" / "-knowledge" / "MOC").mkdir()
+    (bad / "docs" / "-knowledge" / "MOC" / "index.md").write_text("---\ntype: moc\n---\n# i\n", encoding="utf-8")
+    (bad / "scripts").mkdir()
+    (bad / "scripts" / "lumos").write_bytes((src / "scripts" / "lumos").read_bytes())
+    _sp.run(["git", "init", "-q", "."], cwd=str(bad))
+
+    def _dirs():
+        return sorted(p.name for p in (bad / "docs").iterdir() if p.is_dir())
+    for argv in (["init", "--force", "--no-pull"], ["update", "--no-pull"]):
+        r = _sp.run([sys.executable, tool, *argv], cwd=str(bad), env=e, capture_output=True, text=True)
+        out = r.stdout + r.stderr
+        check(f"{argv[0]}:docs/-knowledge 擋下 rc2 並講出推不出", r.returncode == 2 and "推不出" in out, f"rc={r.returncode} {out[-600:]}")
+        check(f"{argv[0]}:docs/ 底下沒多建資料夾", _dirs() == ["-knowledge"], str(_dirs()))
+        check(f"{argv[0]}:沒寫紀律區塊", not (bad / "CLAUDE.md").exists(), "")
+    (bad / "CLAUDE.md").write_text("# c\n", encoding="utf-8")
+    r = _sp.run([sys.executable, tool, "doctor"], cwd=str(bad), env=e, capture_output=True, text=True)
+    dout = r.stdout + r.stderr
+    check("doctor:紀律區塊檢查明講推不出、不判一致",
+          "推不出" in dout and "CLAUDE.md 的工具鏈紀律區塊跟範本一致" not in dout, dout[-900:])
+
+
 def _wire_half(d, hooks=True, claude=True, merge=False):
     """在 d 建 git repo + 圖譜 + scripts/lumos,依參數補 scripts/hooks、CLAUDE.md、舊判準用的 merge-claude-settings.py。"""
     import subprocess
@@ -50660,31 +50884,378 @@ def t_bootstrap_vendored_project_missing_only_claude_md():
     check("只缺 CLAUDE.md:不接 hooks", hp == "" and "裝 repo hooks" not in r.stdout, f"hooksPath={hp!r} {r.stdout[-300:]}")
 
 
+# git 印「一個路徑」的旗標:輸出是路徑原樣加一個換行,只能去那一個換行(scripts/lumos 的 _git_line)
+_GIT_PATH_FLAGS = frozenset({"--show-toplevel", "--git-common-dir", "--git-dir", "--absolute-git-dir", "--git-path",
+                             "--show-prefix", "--show-superproject-working-tree"})
+# 會多吃字的處理:strip 類吃掉目錄名結尾的空白與換行;splitlines()[0]、split("\n")[0] 遇到目錄名帶換行時切斷路徑
+_GIT_PATH_STRIPLIKE = frozenset({"strip", "rstrip", "lstrip", "splitlines", "split", "rsplit"})
+
+
+def _gp_flag_call(n):
+    """n 是帶 git 路徑旗標(_GIT_PATH_FLAGS,單雙引號都算)的呼叫嗎:旗標要在它自己的命令參數裡(直接參數,
+    或參數清單、元組字面裡),不算巢狀呼叫裡的——_git_line(run([... "--show-toplevel"]).stdout) 是已經只去一個換行的外層,
+    不是來源(代碼審 r4:內聯 _git_line 之後讀檔再 strip 被誤報)。"""
+    import ast as _ast
+    if not isinstance(n, _ast.Call):
+        return False
+    todo = list(n.args)
+    while todo:
+        a = todo.pop()
+        if isinstance(a, _ast.Constant) and a.value in _GIT_PATH_FLAGS:
+            return True
+        if isinstance(a, (_ast.List, _ast.Tuple, _ast.Starred)):
+            todo.extend(_ast.iter_child_nodes(a))
+    return False
+
+
+def _gp_pruned(e):
+    """污染不往這個子樹追:錯誤訊息(.stderr,整形它不是取路徑)與結束碼(.returncode)。"""
+    import ast as _ast
+    return isinstance(e, _ast.Attribute) and e.attr in ("stderr", "returncode")
+
+
+def _gp_tainted(e, taint, pos):
+    """e 這棵子樹帶 git 路徑嗎:裡面有帶路徑旗標的呼叫,或有在 pos 之前最近一次綁定受污染的名字。
+    不分條件式、or/and、括號、呼叫包裝、取屬性或下標(照 Semgrep taint mode:子運算式是來源就整個受污染)。"""
+    import ast as _ast
+    todo = [e]
+    while todo:
+        n = todo.pop()
+        if _gp_pruned(n):
+            continue
+        if _gp_flag_call(n) or (isinstance(n, _ast.Name) and _gp_name_tainted(taint, n.id, pos)):
+            return True
+        todo.extend(_gp_children(n))
+    return False
+
+
+_GP_WRAPPERS = frozenset({"str", "bytes", "Path", "fsdecode", "realpath", "abspath"})
+
+
+def _gp_children(n):
+    """污染往下追的子節點。一般函式呼叫的回傳值不因參數受污染(照 Semgrep taint_assume_safe_functions:參數帶路徑
+    不代表回傳值是那條路徑,例:_lens_git(root, "ls-tree") 的輸出);方法呼叫看接收者(r.stdout.decode());
+    只把路徑換個型別的包裝(str、bytes、Path、fsdecode、realpath、abspath)看參數。"""
+    import ast as _ast
+    if not isinstance(n, _ast.Call):
+        return list(_ast.iter_child_nodes(n))
+    f = n.func
+    if getattr(f, "id", None) in _GP_WRAPPERS or getattr(f, "attr", None) in _GP_WRAPPERS:
+        return list(n.args)
+    return [f.value] if isinstance(f, _ast.Attribute) else []
+
+
+def _gp_name_tainted(taint, name, pos):
+    """名字 name 在 pos 之前最近一次綁定是不是受污染;taint 是 {名字: [(綁定位置, 受污染), ...]}(依位置排好)。"""
+    prev = [f for at, f in taint.get(name, ()) if at <= pos]
+    return bool(prev) and prev[-1]
+
+
+def _gp_own(scope):
+    """這個作用域自己的節點,不進巢狀函式與類別。"""
+    import ast as _ast
+    todo = list(_ast.iter_child_nodes(scope))
+    while todo:
+        n = todo.pop()
+        yield n
+        if not isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.Lambda, _ast.ClassDef)):
+            todo.extend(_ast.iter_child_nodes(n))
+
+
+def _gp_names(t):
+    """綁定目標裡的名字(元組、清單攤平)。"""
+    import ast as _ast
+    return [t.id] if isinstance(t, _ast.Name) else [x for e in getattr(t, "elts", []) for x in _gp_names(e)]
+
+
+def _gp_assign_binds(n, taint):
+    """一個指派敘述的綁定:[(綁定結束位置, 名字, 受不受污染)];右邊整棵子樹有來源就受污染,元組對元組逐項配對。"""
+    import ast as _ast
+    v, pos = n.value, (n.lineno, n.col_offset)
+    out = []
+    for t in (n.targets if isinstance(n, _ast.Assign) else [n.target]):
+        if isinstance(t, (_ast.Tuple, _ast.List)) and isinstance(v, (_ast.Tuple, _ast.List)) and len(t.elts) == len(v.elts):
+            pairs = [(nm, _gp_tainted(ve, taint, pos)) for te, ve in zip(t.elts, v.elts) for nm in _gp_names(te)]
+        else:
+            pairs = [(nm, _gp_tainted(v, taint, pos)) for nm in _gp_names(t)]
+        out += [((n.end_lineno, n.end_col_offset), nm, f) for nm, f in pairs]
+    return out
+
+
+def _gp_binds(nodes):
+    """一個作用域裡全部的名字綁定,照位置先後算污染(後面的綁定看得到前面的):{名字: [(綁定位置, 受污染), ...]}。
+    for、with 綁的一律不算路徑。"""
+    import ast as _ast
+    taint = {}
+    for n in sorted((x for x in nodes if isinstance(x, (_ast.Assign, _ast.AnnAssign, _ast.NamedExpr, _ast.For, _ast.AsyncFor,
+                                                         _ast.With, _ast.AsyncWith))), key=lambda x: (x.lineno, x.col_offset)):
+        for at, nm, f in _gp_node_binds(n, taint):
+            taint.setdefault(nm, []).append((at, f))
+    for v in taint.values():
+        v.sort()
+    return taint
+
+
+def _gp_node_binds(n, taint):
+    """單一敘述的綁定:指派看右邊子樹;for、with 綁的名字一律不受污染。"""
+    import ast as _ast
+    if isinstance(n, (_ast.Assign, _ast.AnnAssign, _ast.NamedExpr)):
+        return _gp_assign_binds(n, taint) if n.value is not None else []
+    if isinstance(n, (_ast.For, _ast.AsyncFor)):
+        return [((n.lineno, n.col_offset), nm, False) for nm in _gp_names(n.target)]
+    return [((n.lineno, n.col_offset), nm, False) for i in n.items if i.optional_vars for nm in _gp_names(i.optional_vars)]
+
+
+def _gp_splits_path(n):
+    """split/rsplit 只在不帶參數(切空白)或用換行、空白切時會切斷帶換行的路徑;split("/") 這類照路徑切不算。"""
+    import ast as _ast
+    if n.func.attr not in ("split", "rsplit"):
+        return True
+    a = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg == "sep"), None)
+    return a is None or (isinstance(a, _ast.Constant) and a.value is None) or (
+        isinstance(a, _ast.Constant) and isinstance(a.value, (str, bytes)) and not a.value.strip())
+
+
+def _gp_hit(n, taint):
+    """n 是 strip 類呼叫,而接收者整棵子樹帶 git 路徑(帶旗標的呼叫,或受污染的名字)。"""
+    import ast as _ast
+    if not (isinstance(n, _ast.Call) and isinstance(n.func, _ast.Attribute) and n.func.attr in _GIT_PATH_STRIPLIKE):
+        return False
+    return _gp_splits_path(n) and _gp_tainted(n.func.value, taint, (n.lineno, n.col_offset))
+
+
+def _git_path_strip_sites(src, label="src"):
+    """原始碼裡「git 路徑旗標的輸出被 strip 類處理」的位置清單(Issues/取git路徑去尾寫法剩餘不一致 第 3 項)。
+    用 ast 做作用域內的污染追蹤(照 Semgrep taint mode):來源是帶路徑旗標的呼叫(單雙引號都認);指派右邊整棵子樹
+    (條件式、or/and、括號、取屬性、下標、方法呼叫的接收者、str/Path/fsdecode 這類包裝)有來源或受污染的名字,
+    被綁的名字就受污染,隔多少行都認、中途改綁成別的查詢就不算;strip 類呼叫的接收者受污染就點到。
+    一般函式呼叫的回傳值不因參數受污染(_lens_git(root, ...) 的輸出不是 root);.stderr 與 .returncode 不追;
+    split/rsplit 只算不帶參數或用換行、空白切的。
+    不認:路徑旗標經變數傳進包裝函式、包裝函式自己在裡面 strip(例:bypass-ask-hook.py 的 _git_out),那要看包裝函式本身;
+    跨函式(回傳值、參數)與物件屬性(self.x)不追。"""
+    import ast as _ast
+    tree = _ast.parse(src)
+    out = []
+    scopes = [tree, *(n for n in _ast.walk(tree) if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.Lambda)))]
+    for sc in scopes:
+        nodes = list(_gp_own(sc))
+        taint = _gp_binds(nodes)
+        out += [f"{label}:{n.lineno}: {_ast.get_source_segment(src, n)[:90]}" for n in nodes if _gp_hit(n, taint)]
+    return out
+
+
+def _git_path_guard_files():
+    """取 git 路徑結構守衛要掃的檔:scripts/lumos 與 scripts/hooks/claude/*.py(掛鉤是獨立複本,匯入不到 _git_line)。"""
+    base = Path(GRAPHCTL).resolve().parent
+    return [base / "lumos", *sorted((base / "hooks" / "claude").glob("*.py"))]
+
+
+def _git_path_strip_sites_in_repo():
+    """_git_path_strip_sites 掃 _git_path_guard_files 每支檔的結果(合起來一份清單)。"""
+    return [x for f in _git_path_guard_files() for x in _git_path_strip_sites(f.read_text(encoding="utf-8"), f.name)]
+
+
+def t_git_path_strip_guard_cases():
+    """取 git 路徑結構守衛(_git_path_strip_sites)本身的紅綠案例(Issues/取git路徑去尾寫法剩餘不一致 第 3 項:
+    舊守衛只掃 scripts/lumos、只認雙引號字面、往後看 8 行、只認 strip/rstrip)。
+    輸入:各種寫法的小段原始碼。預期:會多吃字的寫法每一種都被點到,只去一個換行與非路徑查詢的 strip 不點。
+    判準來源:git rev-parse 印路徑原樣加一個換行;只有去那一個換行才不改到目錄名。應抓到:守衛只認某一種字面或行距。"""
+    red = {
+        "單引號旗標": "def f():\n    r = run(['git', 'rev-parse', '--show-toplevel'])\n    return r.stdout.strip()\n",
+        "splitlines()[0]": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    return r.stdout.splitlines()[0]\n",
+        "split 換行": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    return r.stdout.split(\"\\n\")[0]\n",
+        "隔 20 行才去尾": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n" + "    x = 1\n" * 20
+                        + "    return r.stdout.rstrip(\"\\n\")\n",
+        "掛鉤形狀(-C 加 text=True)": "def _repo_root(cwd):\n    r = subprocess.run([\"git\", \"-C\", str(cwd), \"rev-parse\", \"--show-toplevel\"],"
+                                     " capture_output=True, text=True)\n    return Path(r.stdout.strip()) if r.stdout.strip() else None\n",
+        "--git-common-dir 直接接 strip": "def f():\n    return Path(run([\"git\", \"rev-parse\", \"--git-common-dir\"]).stdout.strip())\n",
+        "--show-prefix 經 or 再 rstrip": "def f():\n    prefix = g(\"rev-parse\", \"--show-prefix\")\n    return (prefix or \"\").rstrip(\"\\n\")\n",
+        "--git-path 包 fsdecode 再 strip": "def f():\n    g = run(\"rev-parse\", \"--git-path\", \"MERGE_HEAD\")\n    return os.fsdecode(g.stdout).strip()\n",
+        "兩個一起解包": "def f():\n    t, pfx = ok(\"rev-parse\", \"--show-toplevel\"), ok(\"rev-parse\", \"--show-prefix\")\n    return pfx.rstrip(b\"\\n\")\n",
+        "模組層": "r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\nTOP = r.stdout.decode().strip()\n",
+        "條件式綁定": "def f(ok):\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"]) if ok else None\n    return r.stdout.strip()\n",
+        "條件式直接接": "def f(ok, x):\n    return (run([\"git\", \"rev-parse\", \"--show-toplevel\"]) if ok else x).stdout.strip()\n",
+        "and 右邊才是查詢": "def f(ok):\n    r = ok and run([\"git\", \"rev-parse\", \"--git-common-dir\"])\n    return r.stdout.strip()\n",
+        "呼叫結果取屬性再 decode": "def f():\n    return run([\"git\", \"rev-parse\", \"--git-dir\"]).stdout.decode().strip()\n",
+        "先存成別的名字": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    out = r.stdout\n    return out.strip()\n",
+        "walrus 綁": "def f():\n    if (r := run([\"git\", \"rev-parse\", \"--show-toplevel\"])):\n        return r.stdout.strip()\n",
+        "split 不帶參數": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-prefix\"])\n    return r.stdout.split()[0]\n",
+        "包 Path 再 str 再 strip": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    return str(Path(r.stdout)).strip()\n",
+        "旗標在元組參數裡": "def f():\n    return run((\"git\", \"rev-parse\", \"--git-common-dir\")).stdout.strip()\n",
+        "旗標以星號攤進參數": "def f():\n    return run([\"git\", *[\"rev-parse\", \"--show-toplevel\"]]).stdout.strip()\n",
+        "split(None)": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    return r.stdout.split(None)[0]\n",
+    }
+    green = {
+        "只去一個換行(手寫)": "def f():\n    r = run(['git', 'rev-parse', '--show-toplevel'])\n    return r.stdout[:-1] if r.stdout.endswith('\\n') else r.stdout\n",
+        "走 _git_line": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    top = _git_line(r.stdout)\n    return top.split(\"/\")\n",
+        "改綁成查 HEAD 再 strip": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    top = _git_line(r.stdout)\n"
+                                 "    r = run([\"git\", \"rev-parse\", \"HEAD\"])\n    return top, r.stdout.strip()\n",
+        "非路徑查詢": "def f():\n    return (g(\"rev-parse\", \"--verify\", \"-q\", \"HEAD\") or \"\").strip()\n",
+        "別的函式同名變數": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    return _git_line(r.stdout)\n"
+                            "def h():\n    r = run([\"git\", \"log\"])\n    return r.stdout.strip()\n",
+        "strip 在前、之後才綁成路徑查詢": "def f():\n    r = run([\"git\", \"log\"])\n    x = r.stdout.strip()\n"
+                                       "    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    return x, _git_line(r.stdout)\n",
+        "巢狀函式裡綁同名路徑查詢": "def f():\n    r = run([\"git\", \"log\"])\n    def g():\n"
+                                    "        r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n        return _git_line(r.stdout)\n"
+                                    "    return g, r.stdout.strip()\n",
+        "for 改綁同名": "def f(items):\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    top = _git_line(r.stdout)\n"
+                        "    for r in items:\n        print(r.strip())\n    return top\n",
+        "stderr 整形錯誤訊息(綁名字)": "def f():\n    probe = run([\"git\", \"rev-parse\", \"--absolute-git-dir\"])\n"
+                                       "    if probe.returncode:\n        raise X(probe.stderr.strip()[:120])\n    return _git_line(probe.stdout)\n",
+        "stderr 整形錯誤訊息(直接接)": "def f():\n    return run([\"git\", \"rev-parse\", \"--show-toplevel\"]).stderr.strip()\n",
+        "split 照路徑分隔切": "def f():\n    top = run([\"git\", \"rev-parse\", \"--show-toplevel\"]).stdout\n    return top.split(\"/\")\n",
+        "參數帶路徑的一般呼叫": "def f():\n    root = Path(_git_line(run([\"git\", \"rev-parse\", \"--show-toplevel\"]).stdout))\n"
+                                "    lt = _lens_git(root, \"ls-tree\", \"-r\", \"HEAD\")\n    return lt.stdout.splitlines()\n",
+        "returncode 比較": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    ok = r.returncode\n    return str(ok).strip()\n",
+        "with 改綁同名": "def f():\n    r = run([\"git\", \"rev-parse\", \"--show-toplevel\"])\n    top = _git_line(r.stdout)\n"
+                          "    with open(top) as r:\n        return r.read().strip()\n",
+        "split(sep=\"/\")": "def f():\n    top = run([\"git\", \"rev-parse\", \"--show-toplevel\"]).stdout\n    return top.split(sep=\"/\")\n",
+        "內聯 _git_line 後讀檔再 strip": "def f():\n    root = Path(_git_line(run([\"git\", \"rev-parse\", \"--show-toplevel\"]).stdout))\n"
+                                      "    return (root / \"VERSION\").read_text().strip()\n",
+        "內聯 _git_line 後取名字再 strip": "def f():\n    return Path(_git_line(run([\"git\", \"rev-parse\", \"--show-toplevel\"]).stdout)).name.strip()\n",
+        "元組解包只污染對應那個": "def f():\n    t, h = run([\"git\", \"rev-parse\", \"--show-toplevel\"]), run([\"git\", \"rev-parse\", \"HEAD\"])\n"
+                                  "    return _git_line(t.stdout), h.stdout.strip()\n",
+    }
+    for k, code in red.items():
+        hits = _git_path_strip_sites(code, k)
+        check(f"取 git 路徑守衛點到:{k}", bool(hits), str(hits))
+    for k, code in green.items():
+        hits = _git_path_strip_sites(code, k)
+        check(f"取 git 路徑守衛放行:{k}", not hits, str(hits))
+    files = [p.name for p in _git_path_guard_files()]
+    check("守衛掃的檔含 scripts/lumos 與四支取根掛鉤檔",
+          "lumos" in files and
+          {"lumos-entry-hook.py", "ci-status-hook.py", "_hookevent.py", "check-graph-sync.py"} <= set(files), str(files))
+
+
+def t_hooks_git_root_keeps_dir_name_trailing_newline():
+    """Claude 掛鉤檔取 git 根只去 git 加的那一個換行(Issues/取git路徑去尾寫法剩餘不一致 第 1 項)。
+    輸入:目錄名以換行結尾的 git repo(h 加一個換行),在它的子目錄裡真跑四支掛鉤的取根函式:開場提醒 _repo_root、CI 狀態 _repo_root、
+    觀測紀錄 _root_from_cwd、收工點名 _repo_top。預期:四支都回那個目錄本身(解開捷徑後的寫法)。
+    判準來源:git rev-parse --show-toplevel 印路徑原樣加一個換行。應抓到:strip()/rstrip("\\n") 把目錄名的換行一起吃掉,
+    算出旁邊一個不存在的目錄,開場提醒靜默略過。"""
+    import json
+    import os
+    import shutil
+    import subprocess
+    if sys.platform == "win32":
+        raise _SrcOnly("Windows 目錄名不能帶換行")
+    hooks = Path(GRAPHCTL).resolve().parent / "hooks" / "claude"
+    base = Path(tempfile.mkdtemp(prefix="gctl-hooknl-"))
+    try:
+        repo = base / "h\n"
+        (repo / "sub").mkdir(parents=True)
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], capture_output=True, check=False)
+        want = os.path.realpath(repo)
+        check("★前置★ git 印的根是 'h\\n' 加一個換行",
+              subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(repo / "sub"), capture_output=True,
+                             text=True, check=False).stdout == want + "\n", "")
+        prog = ("import importlib.util, json, sys\n"
+                "from pathlib import Path\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "spec = importlib.util.spec_from_file_location('hk', sys.argv[2])\n"
+                "m = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(m)\n"
+                "r = getattr(m, sys.argv[3])(*([Path.cwd()] if sys.argv[4] == '1' else []))\n"
+                "print(json.dumps(None if r is None else str(r)))\n")
+        for fname, fn, arg in (("lumos-entry-hook.py", "_repo_root", "1"), ("ci-status-hook.py", "_repo_root", "1"),
+                               ("_hookevent.py", "_root_from_cwd", "0"), ("check-graph-sync.py", "_repo_top", "1")):
+            r = subprocess.run([sys.executable, "-c", prog, str(hooks), str(hooks / fname), fn, arg], cwd=str(repo / "sub"),
+                               capture_output=True, text=True, timeout=60, check=False)
+            try:
+                got = json.loads(r.stdout.strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                got = f"(跑不起來 rc={r.returncode} {r.stderr[-300:]})"
+            check(f"{fname} 的 {fn}:目錄名以換行結尾時拿到的根就是那個目錄", got == want, f"got={got!r} want={want!r}")
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def t_ledger_mod_git_paths_one_newline():
+    """事件帳外掛(TypeScript,mods/claude/lumos-ledger/hooks/register.ts)取 git 路徑只去一個 LF(Issues/取git路徑去尾寫法剩餘不一致)。
+    CI 沒有 Claude、跑不了外掛自己的測試(claude plugin test),這支讀原始碼守住形狀:輸入是 register.ts 原文;
+    預期:①每個帶 rev-parse 的 io.run 參數清單最多一個路徑旗標(一次問兩個時輸出用換行分隔,路徑含換行拆不回來)
+    ②git 輸出不用 trim 類處理 ③gitLine 只去結尾那一個 LF。判準來源:git rev-parse 印路徑原樣加一個 LF。
+    應抓到:改回一次問 --show-toplevel 與 --git-common-dir、或 r.stdout.trim()。行為由外掛測試的「工作樹目錄名以換行或空白結尾」守。"""
+    import re as _re
+    src = (Path(GRAPHCTL).resolve().parent.parent / "mods" / "claude" / "lumos-ledger" / "hooks" / "register.ts").read_text(encoding="utf-8")
+    calls = _re.findall(r"io\.run\(\s*\[([^\]]*)\]", src)
+    revs = [c for c in calls if "'rev-parse'" in c]
+    check("★前置★ register.ts 裡找得到帶 rev-parse 的 io.run 呼叫", bool(revs), str(calls)[:300])
+    many = [c for c in revs if sum(f"'{f}'" in c for f in _GIT_PATH_FLAGS) > 1]
+    check("每個 rev-parse 呼叫最多問一個路徑旗標", not many, str(many))
+    trims = _re.findall(r"\.stdout\s*\.\s*(?:trim|trimEnd|trimStart|split)\s*\(", src)
+    check("git 輸出不用 trim、split 處理", not trims, str(trims))
+    m = _re.search(r"export function gitLine\(s: string\): string \{\s*return (.*?)\n\s*\}", src, _re.S)
+    check("gitLine 只去結尾那一個 LF", bool(m) and m.group(1).strip() == "s.endsWith('\\n') ? s.slice(0, -1) : s",
+          m.group(1) if m else "找不到 gitLine")
+
+
+def t_impact_hook_sibling_worktree_common_dir_keeps_trailing_newline():
+    """改檔前推播判「同一個 repo 的另一個 worktree」時,--git-common-dir 只去 git 加的那一個換行(Issues/取git路徑去尾寫法剩餘不一致)。
+    輸入:兩個裸庫 b 與 b 加一個換行(共同目錄本身以換行結尾),前者開一個 worktree wx,後者開兩個 worktree w1、w2;
+    會談在 w1,改 w2 的檔與改 wx 的檔。預期:w2 認成同 repo 的另一個 worktree(回 w2 的根);wx 是另一個 repo,回 None。
+    判準來源:git rev-parse --git-common-dir 印路徑原樣加一個換行;目錄名不同的兩個 repo 不能被當成同一個。
+    應抓到:strip()/rstrip 把 b 加換行吃成 b,兩個不同 repo 的共同目錄相等,把陌生 repo 的筆記推進對話。"""
+    import json
+    import os
+    import shutil
+    import subprocess
+    if sys.platform == "win32":
+        raise _SrcOnly("Windows 目錄名不能帶換行")
+    hooks = Path(GRAPHCTL).resolve().parent / "hooks" / "claude"
+    base = Path(tempfile.mkdtemp(prefix="gctl-impnl-"))
+    try:
+        def g(*a):
+            return subprocess.run(["git", *a], capture_output=True, text=True, check=False)
+        src = base / "src"
+        src.mkdir()
+        g("-C", str(src), "init", "-q")
+        g("-C", str(src), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+        for bare, wts in (("b", ("wx",)), ("b\n", ("w1", "w2"))):
+            g("clone", "-q", "--bare", str(src), str(base / bare))
+            for w in wts:
+                g("-C", str(base / bare), "worktree", "add", "-q", str(base / w), "-b", w)
+                (base / w / "f.txt").write_text("x", encoding="utf-8")
+        cd = g("-C", str(base / "w1"), "rev-parse", "--path-format=absolute", "--git-common-dir").stdout
+        check("★前置★ w1 的共同目錄以 'b\\n' 結尾(git 再加一個換行)", cd.endswith("/b\n\n"), repr(cd[-12:]))
+        check("★前置★ wx 的 worktree 真的建起來了", (base / "wx" / ".git").is_file(), "")
+        prog = ("import importlib.util, json, sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "spec = importlib.util.spec_from_file_location('ih', sys.argv[2])\n"
+                "m = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(m)\n"
+                "print(json.dumps([m._sibling_worktree_root(f, sys.argv[3]) for f in sys.argv[4:]]))\n")
+        r = subprocess.run([sys.executable, "-c", prog, str(hooks), str(hooks / "impact-hook.py"), str(base / "w1"),
+                            str(base / "w2" / "f.txt"), str(base / "wx" / "f.txt")],
+                           capture_output=True, text=True, timeout=60, check=False)
+        try:
+            same, other = json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            same = other = f"(跑不起來 rc={r.returncode} {r.stderr[-300:]})"
+        check("同一個裸庫(名字以換行結尾)的另一個 worktree:回那個 worktree 的根", same == str(base / "w2"), f"got={same!r}")
+        check("名字只差結尾換行的另一個裸庫:不是同一個 repo,回 None", other is None, f"got={other!r}")
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def t_git_toplevel_keeps_dir_name_trailing_newline():
     """取 git 根全檔只去 git 自己加的那一個換行(Issues/接上判準與取git根的剩餘小毛病 第 2 項)。
     輸入:①_git_line 的已知例子 ②目錄名以換行結尾的 repo 上跑 install 提示、bootstrap、init、deinit --dry-run、teardown。
     預期:①"/a/b\\n\\n"→"/a/b\\n"、"/a/b \\n"→"/a/b "、"/a\\n"→"/a"、沒換行原樣、位元組同規則
     ②各指令拿到的根就是那個目錄(已接上的不提示、bootstrap 接 hooks、init 把圖譜建在目錄裡不在旁邊另長一棵、deinit 認得已裝、
-    teardown 在來源 repo 裡擋下)③scripts/lumos 每個 --show-toplevel 取用點後面不再用 strip/rstrip 處理輸出。
+    teardown 在來源 repo 裡擋下)③scripts/lumos 與 Claude 掛鉤檔每個 git 路徑旗標的輸出不再用 strip 類處理(_git_path_strip_sites)。
     判準來源:git rev-parse 印路徑原樣加一個換行(本機實測目錄 p\\n 印出 'p\\n\\n')。應抓到:strip()/rstrip("\\n") 把目錄名的換行一起吃掉。"""
-    import subprocess, os, re as _re
+    import subprocess, os
     m = _load_lumos()
     check("_git_line:只去一個結尾換行", m._git_line("/a/b\n\n") == "/a/b\n", repr(m._git_line("/a/b\n\n")))
     check("_git_line:結尾空白保留", m._git_line("/a/b \n") == "/a/b ", repr(m._git_line("/a/b \n")))
     check("_git_line:一般路徑", m._git_line("/a\n") == "/a" and m._git_line("/a") == "/a", "")
     check("_git_line:位元組同規則", m._git_line(b"/a\n\n") == b"/a\n" and m._git_line(b"") == b"", "")
-    # ③ 結構守衛:新的取根點照抄 strip() 會把這條統一規則拆掉(規則見 _git_line 說明)
-    src = Path(GRAPHCTL).read_text(encoding="utf-8").splitlines()
-    bad = []
-    for i, ln in enumerate(src):
-        if '"--show-toplevel"' not in ln or ln.lstrip().startswith("#"):
-            continue
-        for j in range(i, min(i + 8, len(src))):
-            if j > i and '"rev-parse"' in src[j]:    # 後面另一個 git 查詢(例:查 HEAD)的輸出不是路徑,不歸這條管
-                continue
-            if _re.search(r"\.r?strip\(", src[j]):
-                bad.append(f"{i + 1}->{j + 1}: {src[j].strip()[:90]}")
-    check("每個 --show-toplevel 取用點後面都改走 _git_line,不用 strip/rstrip", not bad, "\n".join(bad))
+    # ③ 結構守衛:新的取根點照抄 strip() 會把這條統一規則拆掉(規則見 _git_line 說明);掃法與涵蓋範圍見 _git_path_strip_sites
+    bad = _git_path_strip_sites_in_repo()
+    check("scripts/lumos 與 Claude 掛鉤檔每個 git 路徑旗標的輸出都只去一個換行,不用 strip/rstrip/splitlines/split", not bad,
+          "\n".join(bad))
     if sys.platform == "win32":
         raise _SrcOnly("Windows 目錄名不能帶換行,行為那半沒驗到")
     base = Path(tempfile.mkdtemp(prefix="gctl-gitnl-"))
