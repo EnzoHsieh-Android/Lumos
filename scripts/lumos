@@ -52513,6 +52513,11 @@ _NODEHOME_MAX_FILES_DEFAULT = 3                        # [S18] 跟開新節點�
 _NODEHOME_RESP_MIN_CHARS = 10                          # [S16]
 _NODEHOME_MSG_CAP = 10                                 # [S6] 跟「改程式沒動圖譜」那道擋下訊息同一個上限
 _NODEHOME_GOLIVE_MARK = "home check --staged"          # [S39] 提交前掛鉤裡有這串=這道檢查上線了
+# Gradle 建置腳本(Projects/新專案骨架首推正規路_計劃 範圍 3,單一來源):檔名(路徑最後一段)是 gradlew 或以 .gradle.kts 結尾。
+# 只影響擋下訊息的排版與候選家(合成一組、印一條開一篇的指令),不影響哪些檔要家、擋不擋。
+_NODEHOME_BUILD_SCRIPT_RE = re.compile(r"(?:\A|/)(?:gradlew|[^/]*\.gradle\.kts)\Z")
+_NODEHOME_BUILD_NODE = "建置設定"
+_NODEHOME_BUILD_RESP = "負責 Gradle 建置腳本(模組清單、相依版本、SDK 與編譯設定、gradlew);不負責產品程式與測試"
 
 
 def _nodehome_config(repo_root, text=None, from_snapshot=False):
@@ -53695,17 +53700,46 @@ def _nodehome_is_skeleton(text):
 
 
 def _nodehome_candidates(f, homes, side):
-    """[S6] 候選家:同資料夾其他檔的家、正文用反引號提到它的節點。"""
+    """[S6] 候選家:同資料夾其他檔的家、(建置腳本)快照裡其他還在檔案樹上的建置腳本的家、正文用反引號提到它的節點。"""
     d = f.rsplit("/", 1)[0] if "/" in f else ""
     cand = []
     for g, hs in sorted(homes.items()):
         if g != f and (g.rsplit("/", 1)[0] if "/" in g else "") == d:
             cand.extend(h for h in hs if h not in cand)
+    if _NODEHOME_BUILD_SCRIPT_RE.search(f):
+        # 新專案骨架首推正規路_計劃 範圍 3:about_code 列了但檔已從樹上刪掉的不算(家對照表只看 about_code,不比對檔案樹)
+        build = {h for g, hs in homes.items() if g != f and g in side.files and _NODEHOME_BUILD_SCRIPT_RE.search(g) for h in hs}
+        cand.extend(h for h in sorted(build) if h not in cand)
     base = f.rsplit("/", 1)[-1]
     for rel, n in sorted(side.notes.items()):
         if rel not in cand and (f in n["text"] or f"`{base}`" in n["text"]):
             cand.append(rel)
     return cand[:3]
+
+
+def _nodehome_render_build(L, build, homes, side, cfg):
+    """沒家的 Gradle 建置腳本合成一組(Projects/新專案骨架首推正規路_計劃 範圍 3),排在資料夾分組前面;印進 L,回印了幾支(跟資料夾分組合計受
+    _NODEHOME_MSG_CAP 上限)。有候選家 → 列全部候選、給「加進第一個候選」每支一行的指令(加進後超過 max_files 而那篇沒有合格負責範圍時多印一行 set);
+    新開一篇的指令一律印(預填節點名與負責範圍,照抄就能跑)。"""
+    take = build[:_NODEHOME_MSG_CAP]
+    if not take:
+        return 0
+    cand = _nodehome_candidates(take[0], homes, side)
+    short = [c.rsplit("/", 1)[-1][:-3] if c.endswith(".md") else c for c in cand]
+    L.append("  Gradle 建置腳本:" + "、".join(take) + (f"(候選家:{'、'.join(short)})" if cand else ""))
+    if cand:
+        first = cand[0][:-3] if cand[0].endswith(".md") else cand[0]
+        L.append("    加進第一個候選(每支一行;要加進別篇就換掉節點名):")
+        L.extend(f"      lumos append {first} about_code {_sh_quote(x)}" for x in take)
+        note = side.notes.get(cand[0]) or {}
+        if len(note.get("about") or []) + len(take) > cfg["max_files"] and not _nodehome_resp_ok(note.get("resp")):
+            L.append(f"      lumos set {first} responsibility \"<負責什麼、不負責什麼>\"")
+        L.append("    或新開一篇:")
+    else:
+        L.append("    新開一篇(一條指令管全部建置腳本):")
+    L.append(f"      lumos new system {_NODEHOME_BUILD_NODE} " + " ".join(f"--code {_sh_quote(x)}" for x in take)
+             + f" --responsibility \"{_NODEHOME_BUILD_RESP}\"")
+    return len(take)
 
 
 def _nodehome_render(res, homes, side, cfg, mode_word):
@@ -53727,10 +53761,12 @@ def _nodehome_render(res, homes, side, cfg, mode_word):
     if homeless:
         L.append("")
         L.append(f"■ 這幾支程式檔沒有家({len(homeless)} 支)——新增的檔、或這次要寫說明卻還沒家的檔:")
+        build = [f for f in homeless if _NODEHOME_BUILD_SCRIPT_RE.search(f)]
+        shown = _nodehome_render_build(L, build, homes, side, cfg)
         groups = {}
         for f in homeless:
-            groups.setdefault(f.rsplit("/", 1)[0] if "/" in f else "(根目錄)", []).append(f)
-        shown = 0
+            if f not in build:
+                groups.setdefault(f.rsplit("/", 1)[0] if "/" in f else "(根目錄)", []).append(f)
         for d, fs in sorted(groups.items()):
             if shown >= cap:
                 break
@@ -53740,9 +53776,9 @@ def _nodehome_render(res, homes, side, cfg, mode_word):
             L.append(f"  {d}/:" + "、".join(x.rsplit("/", 1)[-1] for x in take)
                      + (f"(候選家:{'、'.join(stem(c) for c in cand)})" if cand else ""))
             L.append("    新開一篇:")
-            L.append("      lumos new system <名> " + " ".join(f"--code {x}" for x in take) + " --responsibility \"<負責什麼、不負責什麼>\"")
+            L.append("      lumos new system <名> " + " ".join(f"--code {_sh_quote(x)}" for x in take) + " --responsibility \"<負責什麼、不負責什麼>\"")
             L.append("    或加進確實在講它的那篇(每支一行):")
-            L.append(f"      lumos append <節點> about_code {take[0]}")
+            L.append(f"      lumos append <節點> about_code {_sh_quote(take[0])}")
         if len(homeless) > shown:
             L.append(f"  還有 {len(homeless) - shown} 支沒列")
     hr = by.get("home-removed", [])
@@ -87133,7 +87169,7 @@ def _choice_push_judge(lines, idx, waived, bound, cap, aux=None):
         evs = idx.get(key) or []
         if any(e.get("verdict") == "survived" for e in evs):
             ever.add(key)
-        if key in waived:
+        if _choice_line_waived(x, waived):
             continue
         if x["status"] == "not_unique":
             by["不唯一"].append(x)
@@ -87298,9 +87334,7 @@ def _choice_push_round(env, rr, git_range, push=None, site="push"):
     if why:
         return _choice_push_unverified(rr, at_sha, f"碰到的計劃算不出來:{why}", site=site)
     if not guard["live"]:
-        _choice_push_event(rr, at_sha, "blocked", [("無規格", n_need)], f"選擇點推送前擋下:無規格({n_need} 行)", site=site)
-        return [_choice_bad(f"無規格 {n_need} 行:這次改動有選擇點,但範圍沒碰到任何進行中計劃——沒規格就判不了選擇點要哪條需求守;"
-                            "若計劃存在但沒連到被改檔的家,補 lands_in 或連結", n_need)]
+        return _choice_push_no_plan(rr, at_sha, res["lines"], n_need, site=site)
     if not guard["tests"]:
         print(f"{P} 選擇點:這次的選擇點沒有測試守,只能人驗(碰到的計劃條款都是 [manual:]、[keeps],或綁的測試不在 kotlin-junit 平台)")
         return []
@@ -87309,6 +87343,38 @@ def _choice_push_round(env, rr, git_range, push=None, site="push"):
         return got
     idx, waived, aux = got
     return _choice_push_verdict(rr, at_sha, rng, how, res, guard, idx, waived, site=site, aux=aux)
+
+
+def _choice_push_no_plan(rr, at_sha, lines, n_need, site="push"):
+    """範圍沒碰到任何進行中計劃的那一支(Projects/新專案骨架首推正規路_計劃 範圍 1):先讀 B 版放行檔(_choice_push_waivers),逐行放行過的行不算;
+    全部放行過 → 印一行、放行(不記事件);還有沒放行的 → 照擋無規格(S17 不翻),行數只算沒放行的。放行檔讀不了或時限用完照 _choice_push_read 同一套處置。
+    只有這一支讀放行檔:計劃算不出來、沒有可守的測試兩條放行路徑不提早讀(放行檔壞掉不改它們的判定)。"""
+    waived, werr = _choice_push_waivers(rr, at_sha)
+    if werr:
+        return _choice_push_read_fail(rr, at_sha, werr, n_need, site=site)
+    need = [x for x in lines if x["status"] in ("mutant", "not_unique")]
+    n = sum(1 for x in need if not _choice_line_waived(x, waived))
+    if not n:
+        print(f"[spec-gate 推送前] 選擇點 {len(need)} 行都已逐行放行(範圍沒碰到進行中計劃),這一道放行")
+        return []
+    _choice_push_event(rr, at_sha, "blocked", [("無規格", n)], f"選擇點推送前擋下:無規格({n} 行)", site=site)
+    return [_choice_bad(f"無規格 {n} 行:這次改動有選擇點,但範圍沒碰到任何進行中計劃——沒規格就判不了選擇點要哪條需求守;"
+                        "若計劃存在但沒連到被改檔的家,補 lands_in 或連結", n)]
+
+
+def _choice_line_waived(x, waived):
+    """這一行放行過沒:(檔, 行指紋) 在放行集合裡(_choice_push_judge 與無規格那一支共用)。"""
+    return (x["file"], x["fp"]) in waived
+
+
+def _choice_push_read_fail(rr, at_sha, err, n_need, site="push"):
+    """B 版帳或放行檔讀取失敗的處置(_choice_push_read 與無規格那一支共用,訊息與事件一處):時限用完 → 只提醒、記 unverified;
+    其餘 → 擋、記 blocked。err:("block" | "unverified", 原因)。"""
+    if err[0] == "unverified":
+        return _choice_push_unverified(rr, at_sha, err[1], site=site)
+    _choice_push_event(rr, at_sha, "blocked", [(err[1], n_need)], f"選擇點推送前擋下:{err[1]}", site=site)
+    return [_choice_bad(f"{err[1]}:被推版本 {at_sha[:12]} 的{'治理帳' if '帳' in err[1] else '放行檔'}"
+                        f"{'不存在' if err[1] == '帳不在' else '讀不出來'},判不了 {n_need} 行選擇點有沒有處置——修好再推(帳要提交)", n_need)]
 
 
 def _choice_push_part_unverified(rr, at_sha, bad, site="push"):
@@ -87324,12 +87390,8 @@ def _choice_push_read(rr, at_sha, n_need, site="push", pre=None):
     evs, err = pre if pre is not None else _choice_push_ledger(rr, at_sha, site=site)
     waived, werr = (None, None) if err else _choice_push_waivers(rr, at_sha)
     err = err or werr
-    if err and err[0] == "unverified":
-        return _choice_push_unverified(rr, at_sha, err[1], site=site)
     if err:
-        _choice_push_event(rr, at_sha, "blocked", [(err[1], n_need)], f"選擇點推送前擋下:{err[1]}", site=site)
-        return [_choice_bad(f"{err[1]}:被推版本 {at_sha[:12]} 的{'治理帳' if '帳' in err[1] else '放行檔'}"
-                            f"{'不存在' if err[1] == '帳不在' else '讀不出來'},判不了 {n_need} 行選擇點有沒有處置——修好再推(帳要提交)", n_need)]
+        return _choice_push_read_fail(rr, at_sha, err, n_need, site=site)
     return _choice_ledger_index(evs), waived, _choice_ledger_aux(evs)
 
 
