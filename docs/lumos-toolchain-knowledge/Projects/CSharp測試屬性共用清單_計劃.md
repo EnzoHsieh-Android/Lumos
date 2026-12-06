@@ -43,6 +43,8 @@ REVISIT:[when-symbol:scripts/lumos::_CS_TEST_ATTR_NAMES][by:2027-01-31] 實作�
 
 REVISIT:[when-symbol:scripts/lumos::_CS_TEST_ATTR_NAMES][by:2027-03-31] 實作代碼審效能組再出 major,就另開計劃把屬性鏈判讀換成線性掃描器(profile 的 `method_re` 介面、專案自設 `test.method_regex` 與所有 `findall` 讀者的改動列入那份計劃);沒出就在這行加 `[closed:]`
 
+REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-01-31] 比對那份([[Projects/CSharp測試比對_計劃]])落地時,把 S5 比對那半的斷言寫成「常數裡每個名字加 `Attribute` 尾都被比中」(它的預篩改成只比以 `Attribute` 結尾的基底名,見那份 r1 設計審),並同步這份 S5 條款與預期值表的字面
+
 ## 現況(讀選擇點那批 cdd0f361d 的 `scripts/lumos` 得到的;主線的 `TEST_METHOD_RE` 方法名那段還只認 ASCII 開頭,主線也還沒有 C# 剝法)
 
 | 項目 | 現況 | 怎麼知道的 |
