@@ -6,6 +6,7 @@
 另外有一棵「祖先目錄叫 test 的正式碼」樣本,只該掃測試碼的規則對它不准命中。
 
 用法:python3 check.py [--sg <ast-grep 執行檔>] [--json]
+別的語言的參數模式:--choice-pack(選擇點型錄與規則包,見 choice_pack_main)、--alert-pack(告警規則包,見 alert_pack_main)。
 退出碼:0 全過、1 有問題、2 找不到 ast-grep。零依賴(只用標準庫)。
 """
 import hashlib
@@ -32,6 +33,12 @@ MSG_MAX = 120          # 新增告警閘解析 SARIF 時把訊息截在 120 字
 REVIEW_FP_PREFIX = "review-fp-"   # 好例樣本裡記「語意覆核級或不接閘規則已知會誤報」的檔名開頭,改規則形狀時拿來對照
 CROSS_PREFIX = "cross-"          # 好例樣本裡放「別條規則的壞寫法、用來證明本條不重複報」的檔名開頭;好例的跨規則檢查略過它,但它一定要被別條規則命中
 SCAN_TIMEOUT = 120     # 一次掃描的上限(秒);正常不到一秒,卡住時不要拖到外層測試逾時
+ALERT_KT_ID_PREFIX = "kt-"   # 規則 id 前綴:Kotlin 現行,也是 --alert-pack 的 --id-prefix 預設(見檔尾 alert_pack_main)
+
+
+def _alert_code_re(code_prefix):
+    """訊息開頭的型錄代號樣式:code_prefix 是 None 時照 Kotlin 現行(任何大寫主題加數字,例 [API-15]);有給就只認那個前綴加數字(例 [SGC-1])。"""
+    return re.compile(r"\[([A-Z]+-\d+)\]" if code_prefix is None else r"\[(" + re.escape(code_prefix) + r"\d+)\]")
 # 好例「一段」= 頂格開頭的宣告(函式、類別、物件、介面、帶註記的宣告)
 _DECL_RE = re.compile(r"^(?:@|fun |suspend fun |private |internal |public |class |data class |object |interface |abstract |open |sealed |enum |val |var |inline )")
 # 檢查會談暫存區路徑(型錄落地時要拿掉)
@@ -64,12 +71,13 @@ def _files_block_is_test_only(doc):
     return bool(re.search(r"src/(test|androidTest|testFixtures)", block)) and "src/main" not in block
 
 
-def load_rules():
-    """讀四個規則目錄 → [{id, severity, message, dir, file, test_only, ignores}];同一檔多份文件以 --- 分隔。
-    ignores 是那份文件 `ignores:` 用引號括住的路徑清單,單行 `[...]` 與多行 `- '...'` 兩種寫法都讀(沒寫就是空清單)。"""
+def _load_rule_dirs(root, levels):
+    """讀 root 底下各級規則目錄 → [{id, severity, message, dir, config, file, test_only, ignores}];同一檔多份文件以 --- 分隔。
+    ignores 是那份文件 `ignores:` 用引號括住的路徑清單,單行 `[...]` 與多行 `- '...'` 兩種寫法都讀(沒寫就是空清單)。
+    Kotlin 整套(load_rules)與 --alert-pack(alert_load_rules)共用這一套讀法,規則檔的寫法規矩只有一份。"""
     rules = []
-    for d, cfg in CONFIGS:
-        for f in sorted((HERE / d).glob("*.yml")):
+    for d, cfg in levels:
+        for f in sorted((root / d).glob("*.yml")):
             for doc in re.split(r"^---\s*$", f.read_text(encoding="utf-8"), flags=re.M):
                 m = re.search(r"^id:\s*(\S+)", doc, re.M)
                 if not m:
@@ -86,6 +94,11 @@ def load_rules():
                               "test_only": _files_block_is_test_only(doc),
                               "ignores": re.findall(r"['\"]([^'\"]+)['\"]", ign.group(1)) if ign else []})
     return rules
+
+
+def load_rules():
+    """讀 Kotlin 包四個規則目錄(_load_rule_dirs)。"""
+    return _load_rule_dirs(HERE, CONFIGS)
 
 
 def catalog_ids():
@@ -241,7 +254,8 @@ _DT_ROW_RE = r"^\|\s*D-\d+\s*\|"
 def section_table(text, title, id_re, need, label, tag):
     """型錄依節名讀一張表 → (表頭 {欄名: 位置} 或 None, [(列號, 格子清單)], 問題 [(列號或 tag, 原因)])。
     節從「## <title>」到下一個「## 」(_section 同一套);表頭照 _table_header 依欄名取欄(欄位順序可以換);資料列是 id_re 對得上的行,
-    欄位數跟表頭不同的列報出來、不收。情境決策表(dt_table)、〈選擇點表〉與〈乾節點規則〉(choice_tables)都走這一支
+    欄位數跟表頭不同的列報出來、不收。情境決策表(dt_table)、〈選擇點表〉與〈乾節點規則〉(choice_tables)、
+    --alert-pack 的〈告警型錄〉(alert_catalog_problems)都走這一支
     ([[Projects/改動選擇點都要有需求守住_計劃]]〈用詞〉讀表:dt_table 一般化成依節名讀,決策表行為不變)。"""
     sec = _section(text, title)
     if sec is None:
@@ -2020,21 +2034,24 @@ def template_problems(rows=None):
     return problems + [(rid, f"範本檔沒有 {g} 節") for rid, g in refs if g not in have]
 
 
-def message_problems(rules, cat_ids):
-    """每條規則的 id、severity、放哪個目錄、message 格式(計劃 S2)。不需要 ast-grep。"""
+def message_problems(rules, cat_ids, id_prefix=ALERT_KT_ID_PREFIX, code_prefix=None):
+    """每條規則的 id、severity、放哪個目錄、message 格式(計劃 S2)。不需要 ast-grep。
+    id_prefix、code_prefix 是 --alert-pack 給別的語言用的(預設就是 Kotlin 現行:kt-、任何大寫主題加數字);
+    cat_ids 是 None 時不比「編號在不在型錄主表」(--alert-pack 的型錄比對另走 alert_catalog_problems)。"""
     problems = []
+    code_re = _alert_code_re(code_prefix)
     for r in rules:
         rid, msg = r["id"], r["message"]
-        if not rid.startswith("kt-"):
-            problems.append((rid, "id 要用 kt- 前綴"))
+        if not rid.startswith(id_prefix):
+            problems.append((rid, f"id 要用 {id_prefix} 前綴"))
         if r["severity"] not in SEVERITIES:
             problems.append((rid, f"severity 只能是 {'/'.join(SEVERITIES)}"))
         if r["severity"] not in _DIR_SEVERITY.get(r["dir"], ()):
             problems.append((rid, f"{r['dir']}/ 只收 {'/'.join(_DIR_SEVERITY.get(r['dir'], ()))} 級(hint 放 rules-hints/、info 放 rules-review/、還沒量過或出處不全的放 rules-unwired/)"))
-        m = re.match(r"\[([A-Z]+-\d+)\]", msg)
+        m = code_re.match(msg)
         if not m:
-            problems.append((rid, "message 要以 [型錄編號] 開頭"))
-        elif m.group(1) not in cat_ids:
+            problems.append((rid, "message 要以 [型錄編號] 開頭" if code_prefix is None else f"message 要以 [{code_prefix}數字] 型錄代號開頭"))
+        elif cat_ids is not None and m.group(1) not in cat_ids:
             problems.append((rid, f"message 的編號 {m.group(1)} 不在型錄主表"))
         if len(msg) > MSG_MAX:
             problems.append((rid, f"message {len(msg)} 字,超過 {MSG_MAX}"))
@@ -2126,11 +2143,15 @@ def loaded_count(sg, cfg):
     return (int(m.group(1)), int(m.group(2))) if m else (None, None)
 
 
-def _sample_owner(f, kind):
-    """命中檔屬於哪條規則的樣本:samples/<kind>/<規則 id>/…;只看規則包底下那一段,祖先目錄叫什麼都不影響。"""
+def _sample_owner(f, kind, root=None):
+    """命中檔屬於哪條規則的樣本:samples/<kind>/<規則 id>/…;只看規則包底下那一段,祖先目錄叫什麼都不影響。
+    root 是規則包目錄:不給就是 HERE(Kotlin 整套,行為照舊);--alert-pack 給別的語言的包目錄,
+    那時相對路徑先接上掃描時的工作目錄 HERE(ast-grep 回報的相對路徑以它為基準,同 _sample_abs)再對 root 取相對位置。"""
     p = Path(f)
+    if root is not None and not p.is_absolute():
+        p = HERE / p
     try:
-        p = p.resolve().relative_to(HERE.resolve()) if p.is_absolute() else p
+        p = p.resolve().relative_to(Path(HERE if root is None else root).resolve()) if p.is_absolute() else p
     except ValueError:
         return ""
     parts = p.parts
@@ -2320,13 +2341,309 @@ def choice_pack_main(argv, sg):
     return 1 if probs else 0
 
 
+# ── 告警規則包參數模式(--alert-pack)──────────────────────────────────────────
+# [[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 1:Kotlin 以外語言的告警規則包(三級:rules 接閘、rules-review 覆核、rules-unwired 停放;
+# 不開提示級)共用這支自檢,不另寫一支(兩份判準會漂,[[Systems/csharp規則包]] 的 WHY)。這個語言的值全部從命令列給;
+# 不帶 --alert-pack 時這一段一行都不跑,Kotlin 整套自檢與 --choice-pack 不變(S21)。C# 的跑法(在工具鏈根目錄):
+#   check.py --alert-pack --rules configs/ast-grep/csharp --id-prefix cs- --code-prefix SGC- --catalog skills/csharp-idioms/checks-catalog.md
+#     --catalog-section 告警型錄 --skill skills/csharp-idioms/SKILL.md --fp-must-hit --require-ignores
+ALERT_LEVELS = (("rules", "sgconfig.yml"), ("rules-review", "sgconfig-review.yml"), ("rules-unwired", "sgconfig-unwired.yml"))
+ALERT_UNWIRED = "rules-unwired"
+# --require-ignores 要每個規則檔的規則層 ignores 至少有這八項:.NET 產生碼的檔名不送掃(計劃 S22;規則層 ignores 見
+# https://ast-grep.github.io/reference/yaml.html)。★只用檔名、不用目錄名★(代碼審 r1 c1):ast-grep 拿整條路徑比 glob,回合結束檢查傳的是絕對路徑,
+# **/obj/**、**/bin/** 會被任何一層祖先目錄命中——專案放在叫 bin 或 obj 的目錄底下時整條規則靜默失效。建置資料夾改靠消費專案的 .gitignore
+# (技能文件〈回合結束檢查〉的先決條件)。清單:Roslyn 認產生碼的檔名慣例(GeneratedCodeUtilities.IsGeneratedCodeFile:TemporaryGeneratedFile_ 開頭,
+# .designer、.generated、.g、.g.i 結尾;https://github.com/dotnet/roslyn/blob/main/src/Compilers/Core/Portable/SourceGeneration/GeneratedCodeUtilities.cs),
+# 加 .NET SDK 固定寫進 obj/ 的 <專案>.AssemblyInfo.cs、<目標框架>.AssemblyAttributes.cs。ast-grep 的 glob 分大小寫(Roslyn 不分;0.51.2 實跑),
+# 所以 designer 列兩種常見寫法;其他大小寫(例 .Generated.cs、.G.cs)不略過。
+ALERT_REQUIRED_IGNORES = ("**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs",
+                          "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs")
+ALERT_LEVEL_NAMES = {"rules": "接閘", "rules-review": "覆核", "rules-unwired": "停放"}   # 型錄「級別」欄與結果那一行的用詞
+_ALERT_USAGE = ("用法:check.py --alert-pack --rules <規則包目錄> [--id-prefix <規則 id 前綴>] [--code-prefix <型錄代號前綴>] "
+                "[--catalog <型錄檔> --catalog-section <節名>] [--skill <技能文件>] [--fp-must-hit] [--require-ignores] [--sg <ast-grep 路徑>] [--json]")
+_ALERT_VALUED = ("--rules", "--id-prefix", "--code-prefix", "--catalog", "--catalog-section", "--skill")
+_ALERT_FLAGS = ("--alert-pack", "--fp-must-hit", "--require-ignores", "--json")
+
+
+def alert_load_rules(pack):
+    """告警規則包三級目錄的規則(讀法跟 Kotlin 整套同一套 _load_rule_dirs)。"""
+    return _load_rule_dirs(Path(pack), ALERT_LEVELS)
+
+
+def alert_rule_code(rule, code_prefix):
+    """規則訊息開頭的型錄代號(例 SGC-1);沒有回空字串。"""
+    m = _alert_code_re(code_prefix).match(rule.get("message", ""))
+    return m.group(1) if m else ""
+
+
+def alert_rule_problems(rules, id_prefix, code_prefix):
+    """不需要 ast-grep 的那幾件:id 不重複、檔名等於 id(一條規則一個檔),加上跟 Kotlin 同一支 message_problems
+    (id 前綴、嚴重度對目錄、訊息開頭的代號、MSG_MAX、分號與改用/改成、不含 $)。"""
+    probs = []
+    ids = [r["id"] for r in rules]
+    dup = sorted({i for i in ids if ids.count(i) > 1})
+    if dup:
+        probs.append(("<pack>", "id 重複:" + ", ".join(dup)))
+    for r in rules:
+        if r.get("file") != r["id"] + ".yml":
+            probs.append((r["id"], f"檔名 {r.get('file')} 跟 id 不同(一條規則一個檔、檔名等於 id)"))
+    return probs + message_problems(rules, None, id_prefix, code_prefix)
+
+
+def alert_ignores_problems(rules):
+    """--require-ignores:每條規則的規則層 ignores 缺 ALERT_REQUIRED_IGNORES 哪幾項。"""
+    probs = []
+    for r in rules:
+        miss = [g for g in ALERT_REQUIRED_IGNORES if g not in r.get("ignores", ())]
+        if miss:
+            probs.append((r["id"], "規則層 ignores 缺:" + "、".join(miss)))
+    return probs
+
+
+def alert_catalog_problems(rules, text, section, code_prefix):
+    """型錄〈section〉節的表對規則 → [(誰, 問題)]。讀表走共用的 section_table(切節、依欄名取欄、欄位數跟表頭不同的列報出來;
+    代碼審 r1 a1:原本自己切一遍、短列被吞掉),表頭要有「代號」「規則 id」「級別」「出處」四欄,資料列是代號欄以 code_prefix 加數字開頭的列。
+    沒有那一節算問題(--catalog-section 是呼叫端明給的,節名打錯不該靜默放行;r1 c3)。逐列:規則 id 要是規則檔裡有的、而且那條規則訊息開頭的
+    代號就是這一列的代號;級別要等於規則所在目錄對應的級(ALERT_LEVEL_NAMES);出處不空(r1 c5)。每條規則的代號要有一列。"""
+    row_re = r"^\|\s*" + re.escape(code_prefix or "") + (r"\d+\s*\|" if code_prefix else r"[A-Z]+-\d+\s*\|")
+    hdr, rows, probs = section_table(text, section, row_re, ("代號", "規則 id", "級別", "出處"), section, "<catalog>")
+    if hdr is None:
+        return probs
+    have = {code for code, _c in rows} | {code for code, _why in probs}   # 欄位數不對的列 section_table 已經報了(誰=代號),不再重報「沒有這一列」
+    by_id = {r["id"]: r for r in rules}
+    code_of = {r["id"]: alert_rule_code(r, code_prefix) for r in rules}
+    for code, c in rows:
+        rid = c[hdr["規則 id"]].strip("`")
+        if rid not in by_id:
+            probs.append(("<catalog>", f"型錄 {code} 那一列寫的規則 id `{rid}` 規則檔裡沒有"))
+        elif code_of[rid] != code:
+            probs.append((rid, f"型錄 {code} 那一列寫的規則是 `{rid}`,但這條規則訊息開頭的代號是 {code_of[rid] or '(沒有代號)'}"))
+        else:
+            want, got = ALERT_LEVEL_NAMES[by_id[rid]["dir"]], c[hdr["級別"]]
+            if got != want:
+                probs.append((rid, f"型錄 {code} 那一列的級別寫「{got}」,規則檔在 {by_id[rid]['dir']}/(應為「{want}」)"))
+        if not c[hdr["出處"]]:
+            probs.append((rid if rid in by_id else "<catalog>", f"型錄 {code} 那一列的出處欄是空的"))
+    for r in rules:
+        if code_of[r["id"]] not in have:
+            probs.append((r["id"], f"型錄〈{section}〉沒有 {code_of[r['id']] or '(沒有代號)'} 這一列"))
+    return probs
+
+
+def skill_problems(rules, text, id_prefix, code_prefix):
+    """技能文件寫的型錄代號對規則檔 → [(誰, 問題)]。計劃 S17:
+    文件裡出現的代號(code_prefix 加數字)集合,要等於文件用「`規則 id`(型錄代號 X)」標註的那些規則在規則檔裡的代號集合;
+    標註的 id 要存在、標註的 X 要等於那條規則訊息開頭的代號。括號全形半形都認;X 照原樣取(寫成舊前綴或打錯字才比得出來)。
+    沒標註是哪條規則的零散舊前綴(例 CS-48,選擇點型錄的列號)不算多寫的代號。
+    規則包裡每一條規則都要有標註(代碼審 r1 c5、t3:原本只比有標註的,整段標註拿掉也照過)。"""
+    code_of = {r["id"]: alert_rule_code(r, code_prefix) for r in rules}
+    pair_re = re.compile(r"`(" + re.escape(id_prefix) + r"[\w-]+)`[(\uff08]型錄代號[ \t]*([^)\uff09\s]+)[)\uff09]")
+    code_re = re.compile(r"(?<![A-Za-z0-9-])(" + (re.escape(code_prefix) + r"\d+" if code_prefix else r"[A-Z]+-\d+") + r")(?![\w-])")
+    probs, expect, tagged = [], set(), set()
+    for rid, code in pair_re.findall(text):
+        if rid not in code_of:
+            probs.append(("<skill>", f"寫了 `{rid}`(型錄代號 {code}),規則檔沒有這個 id"))
+            continue
+        tagged.add(rid)
+        expect.add(code_of[rid])
+        if code != code_of[rid]:
+            probs.append((rid, f"技能文件寫的型錄代號是 {code},規則訊息開頭是 {code_of[rid] or '(沒有代號)'}"))
+    # 「標註了的規則的代號都寫在文件裡」那一半不另查:標註的代號等於規則代號(上面那條)就一定寫在文件裡,另查是等價分支
+    for code in sorted(set(code_re.findall(text)) - expect):
+        probs.append(("<skill>", f"寫了 {code},但沒有一條規則被標成「`規則 id`(型錄代號 {code})」、或規則檔沒有這個代號"))
+    for rid in code_of:
+        if rid not in tagged:
+            probs.append((rid, f"技能文件沒有「`{rid}`(型錄代號 {code_of[rid] or '…'})」這個標註(規則包每條規則都要寫進技能文件)"))
+    return probs
+
+
+def alert_scan(sg, pack, cfg, target):
+    """用告警規則包某一級的設定掃 target(檔或目錄)→ [(規則 id, 檔案路徑, 起始行)];掃描失敗回 None(不當成 0 命中)。"""
+    got = scan_ranges(sg, cfg, target, config_path=Path(pack) / cfg)
+    return None if got is None else [(rid, f, a) for rid, f, a, _b in got]
+
+
+def _alert_files(d):
+    """樣本目錄底下的檔(不含點開頭的,例 .gitkeep);目錄不在回空清單。"""
+    return sorted(f for f in Path(d).rglob("*") if f.is_file() and not f.name.startswith(".")) if Path(d).is_dir() else []
+
+
+def _alert_bad_good_present(sg, pack, rules):
+    """每條規則有壞例、用它那一級的設定掃至少命中一處;有好例(review-fp- 開頭的不算)。"""
+    probs = []
+    cfg_of = dict(ALERT_LEVELS)
+    bad, good = Path(pack) / "samples" / "bad", Path(pack) / "samples" / "good"
+    for r in rules:
+        rid, cfg = r["id"], cfg_of[r["dir"]]
+        got = alert_scan(sg, pack, cfg, bad / rid) if _alert_files(bad / rid) else False
+        if got is False:
+            probs.append((rid, "缺壞例樣本 samples/bad/" + rid))
+        elif got is None:
+            probs.append((rid, f"{cfg} 掃壞例跑不起來"))
+        elif not any(h[0] == rid for h in got):
+            probs.append((rid, "壞例沒命中(用它那一級的設定掃,這條規則一筆都沒有)"))
+        if not [f for f in _alert_files(good / rid) if not f.name.startswith(REVIEW_FP_PREFIX)]:
+            probs.append((rid, f"缺好例樣本 samples/good/{rid}({REVIEW_FP_PREFIX} 開頭的不算)"))
+    return probs
+
+
+def _alert_fp_exempt(d, fp_must_hit):
+    """review-fp- 檔被 d 這一級命中算不算豁免:--fp-must-hit 下只有停放級(而且要記成命中過);沒帶時照 Kotlin,覆核與停放級都豁免。"""
+    return d == ALERT_UNWIRED if fp_must_hit else d in ("rules-review", ALERT_UNWIRED)
+
+
+def _alert_good_problems(sg, pack, fp_must_hit):
+    """好例三級都 0 命中;review-fp- 開頭的檔是停放級規則已知的誤報形狀,--fp-must-hit 下一定要被停放級命中、不准被接閘或覆核級命中。"""
+    probs, fp_hit = [], set()
+    good = Path(pack) / "samples" / "good"
+    if not good.is_dir():
+        return probs
+    for d, cfg in ALERT_LEVELS:
+        got = alert_scan(sg, pack, cfg, good)
+        if got is None:
+            probs.append(("<pack>", f"{cfg} 掃 samples/good 跑不起來"))
+            continue
+        for rid, f, line in got:
+            p = Path(_sample_abs(f))
+            if p.name.startswith(REVIEW_FP_PREFIX) and _alert_fp_exempt(d, fp_must_hit):
+                fp_hit.add(p)
+                continue
+            probs.append((_sample_owner(f, "good", pack) or "<pack>", f"好例 {p.name} 第 {line} 行被 {rid} 命中({cfg})"))
+    for f in _alert_files(good) if fp_must_hit else ():
+        if f.name.startswith(REVIEW_FP_PREFIX) and f.resolve() not in fp_hit:
+            probs.append((_sample_owner(f, "good", pack) or "<pack>", f"{f.name} 以 {REVIEW_FP_PREFIX} 開頭卻沒被停放級命中(誤報修好了就改回一般好例的檔名)"))
+    return probs
+
+
+def _alert_level_problems(sg, pack, rules):
+    """各級設定掃全部壞例,只能出現自己那一級目錄裡的規則(接閘設定不會載到停放級)。"""
+    probs = []
+    bad = Path(pack) / "samples" / "bad"
+    by_dir = {d: {r["id"] for r in rules if r["dir"] == d} for d, _cfg in ALERT_LEVELS}
+    for d, cfg in ALERT_LEVELS:
+        got = alert_scan(sg, pack, cfg, bad) if bad.is_dir() else []
+        if got is None:
+            probs.append(("<pack>", f"{cfg} 掃 samples/bad 跑不起來"))
+            continue
+        extra = sorted({h[0] for h in got} - by_dir[d])
+        if extra:
+            probs.append((cfg, f"載到不屬於 {d}/ 的規則:{'、'.join(extra)}"))
+    return probs
+
+
+def alert_sample_problems(sg, pack, rules, fp_must_hit):
+    """要 ast-grep 的那幾件(壞例好例在不在、壞例命中、好例不命中與 review-fp- 規矩、各級設定載到的規則跟目錄一致)。"""
+    return [*_alert_bad_good_present(sg, pack, rules), *_alert_good_problems(sg, pack, fp_must_hit), *_alert_level_problems(sg, pack, rules)]
+
+
+def _alert_read(path, tag, what):
+    """讀 --catalog、--skill 明給的檔 → (全文, None) 或 (None, (tag, 問題))。明給卻不在、不是 UTF-8 都算問題(代碼審 r1 c3、c4:
+    原本技能文件不在只印「沒比對」放行,非 UTF-8 噴 traceback);報法照 template_problems 讀範本檔那一段。"""
+    if not Path(path).is_file():
+        return None, (tag, f"{what}不在:{path}")
+    try:
+        return Path(path).read_text(encoding="utf-8"), None
+    except UnicodeDecodeError as e:
+        return None, (tag, f"{what}不是 UTF-8:第 {e.start} 個位元組讀不了({e.reason})")
+
+
+def alert_pack_problems(sg, pack, *, id_prefix, code_prefix, catalog=None, section=None, skill=None, fp_must_hit=False, require_ignores=False):
+    """--alert-pack 整包自檢 → (規則清單, [(誰, 問題)], {"catalog": 比對了沒, "skill": 比對了沒})。
+    catalog、skill 不給就不比那一邊;明給了卻比不成(檔不在、不是 UTF-8、型錄沒有 section 那一節)算問題,不是「沒比對」放行。"""
+    _TIMED_OUT[0] = False
+    rules = alert_load_rules(pack)
+    probs = [] if rules else [("<pack>", "一條規則都沒讀到(rules/、rules-review/、rules-unwired/ 都是空的?)")]
+    probs += alert_rule_problems(rules, id_prefix, code_prefix)
+    if require_ignores:
+        probs += alert_ignores_problems(rules)
+    probs += alert_sample_problems(sg, pack, rules, fp_must_hit)
+    compared = {"catalog": False, "skill": False}   # 真的比到了才是 True:沒給、檔不在、讀不了、型錄沒有那一節都是 False(後三種同時算問題)
+    if catalog is not None:
+        text, err = _alert_read(catalog, "<catalog>", "型錄檔")
+        if err:
+            probs.append(err)
+        else:
+            probs += alert_catalog_problems(rules, text, section, code_prefix)
+            compared["catalog"] = _section(text, section) is not None
+    if skill is not None:
+        text, err = _alert_read(skill, "<skill>", "技能文件")
+        if err:
+            probs.append(err)
+        else:
+            probs += skill_problems(rules, text, id_prefix, code_prefix)
+            compared["skill"] = True
+    uniq = list(dict.fromkeys(probs))
+    return rules, uniq, compared
+
+
+def _alert_args(argv):
+    """--alert-pack 的參數 → ({參數: 值}, None) 或 (None, 錯誤訊息)。缺 --rules、同一個參數給兩次、前綴組合等於 Kotlin 預設、
+    --catalog 與 --catalog-section 沒成對、規則包目錄不在、跟 --choice-pack 一起給都算錯。"""
+    vals = {}
+    for name in _ALERT_VALUED:
+        got, err = _argv_values(argv, name)
+        if err or len(got) > 1:
+            return None, err or name + " 只能給一次"
+        vals[name] = got[0] if got else None
+    dup = [f for f in _ALERT_FLAGS if argv.count(f) > 1]
+    vals["--id-prefix"] = ALERT_KT_ID_PREFIX if vals["--id-prefix"] is None else vals["--id-prefix"]
+    why = next((w for bad, w in (
+        (bool(dup), "、".join(dup) + " 只能給一次"),
+        ("--choice-pack" in argv, "--alert-pack 與 --choice-pack 不能一起給"),
+        (vals["--rules"] is None, "--rules 要給(規則包目錄)"),
+        ((vals["--id-prefix"], vals["--code-prefix"]) == (ALERT_KT_ID_PREFIX, None),
+         "--alert-pack 是給 Kotlin 以外的語言用的(--id-prefix、--code-prefix 至少一個跟 Kotlin 預設不同);Kotlin 用不帶參數的整套自檢"),
+        ((vals["--catalog"] is None) != (vals["--catalog-section"] is None), "--catalog 與 --catalog-section 要一起給"),
+    ) if bad), None)
+    if why is None and not Path(vals["--rules"]).is_dir():
+        why = f"--rules 指的目錄不在:{vals['--rules']}"
+    return (None, why) if why else (vals, None)
+
+
+def _alert_report(argv, rules, probs, compared):
+    """印 --alert-pack 的結果 → 離開碼(0 通過、1 有問題)。"""
+    counts = {d: sum(1 for r in rules if r["dir"] == d) for d, _cfg in ALERT_LEVELS}
+    if "--json" in argv:
+        print(json.dumps({"rules": len(rules), "levels": counts, "compared": compared, "problems": probs}, ensure_ascii=False))
+        return 1 if probs else 0
+    for who, why in probs:
+        print(f"{who}: {why}")
+    if probs:
+        print(f"問題 {len(probs)} 個")
+        return 1
+    lv = "、".join(f"{ALERT_LEVEL_NAMES[d]} {counts[d]}" for d, _cfg in ALERT_LEVELS)
+    print(f"告警規則包自檢通過:{len(rules)} 條規則({lv})")
+    return 0
+
+
+def alert_pack_main(argv, sg):
+    """--alert-pack 的命令列:參數驗證(_alert_args,錯了 → 2 並印用法)、找 ast-grep(找不到 → 2,不印通過)、跑 alert_pack_problems。
+    離開碼:0 通過、1 有問題(含掃描失敗)、2 參數錯或沒裝 ast-grep。"""
+    vals, why = _alert_args(argv)
+    if why:
+        print(f"{why}\n{_ALERT_USAGE}", file=sys.stderr)
+        return 2
+    sg_c = sg or shutil.which("ast-grep")   # 不退去找 sg:Linux 上 sg 是切換群組的系統工具
+    if not sg_c or not os.access(sg_c, os.X_OK):
+        print("找不到 ast-grep(帶 --sg <路徑>,或裝 ast-grep 0.51 以上):樣本沒驗到,不算檢查過", file=sys.stderr)
+        return 2
+    rules, probs, compared = alert_pack_problems(
+        sg_c, Path(vals["--rules"]).resolve(), id_prefix=vals["--id-prefix"], code_prefix=vals["--code-prefix"], catalog=vals["--catalog"],
+        section=vals["--catalog-section"], skill=vals["--skill"], fp_must_hit="--fp-must-hit" in argv, require_ignores="--require-ignores" in argv)
+    return _alert_report(argv, rules, probs, compared)
+
+
+_PACK_MODES = (("--alert-pack", alert_pack_main), ("--choice-pack", choice_pack_main))   # 別的語言的參數模式;--alert-pack 先認(兩個一起給由它報錯)
+
+
 def main(argv):
     sg, err = sg_arg(argv)
     if err:
         print(err, file=sys.stderr)
         return 2
-    if "--choice-pack" in argv:
-        return choice_pack_main(argv, sg)
+    mode = next((fn for flag, fn in _PACK_MODES if flag in argv), None)
+    if mode:
+        return mode(argv, sg)
     if "--catalog-only" in argv:
         rules = load_rules()
         lumos, why = load_lumos()
