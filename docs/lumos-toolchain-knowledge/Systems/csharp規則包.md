@@ -3,7 +3,7 @@ type: system
 status: doing
 created: 2026-12-05
 updated: 2026-12-07
-responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)、C# 型錄 checks-catalog.md 的內容與列號,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(只給審查參考、不接閘);不負責型錄自檢程式本身(在 kotlin規則包)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)
+responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本,首批 4 條)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號),以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(只給審查參考、不接閘);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)
 aliases: []
 about_code:
   - skills/csharp-idioms/checks-catalog.md
@@ -26,6 +26,13 @@ about_code:
   - configs/ast-grep/csharp-choice/sgconfig.yml
   - configs/ast-grep/csharp-choice/samples/choice-batch2.cs
   - scripts/lumos
+  - configs/ast-grep/csharp/sgconfig.yml
+  - configs/ast-grep/csharp/sgconfig-review.yml
+  - configs/ast-grep/csharp/sgconfig-unwired.yml
+  - configs/ast-grep/csharp/rules/cs-empty-catch.yml
+  - configs/ast-grep/csharp/rules-unwired/cs-async-void.yml
+  - configs/ast-grep/csharp/rules-unwired/cs-task-result.yml
+  - configs/ast-grep/csharp/rules-unwired/cs-transactionscope-suppress-in-async.yml
 tags:
   - type/system
   - status/doing
@@ -48,6 +55,12 @@ summary: |-
   PITFALL:等價的壞法會存活:CS-62 在外面沒有交易時(最外層)、CS-50 換 `SingleOrDefaultAsync` 與 CS-67 換 `SingleAsync` 用在主鍵查詢時,行為跟原寫法相同 [出處:[[Projects/CSharp型錄與業務選擇點_計劃]]〈實務隱患〉等價與存活的處置成本] [根因:語法樹沒有型別與執行情境,分不出外層有沒有交易、查詢條件是不是主鍵] [修法:放行理由寫「等價」;型錄那幾列「為什麼行為不同」欄寫明] [test:t_cs_choice_biz_rows_wellformed]
   WHY:乾節點 CA-1 認 Serilog 記錄呼叫看語法樹欄位(成員名、接收者、最多四段 ForContext 呼叫鏈,`Write` 要第一個引數是 `LogEventLevel` 的成員,可帶命名空間),不用整段字面正則;`Write(level, …)`、`Write(logEvent)`、五段以上的鏈不收,方向是多挑 [出處:代碼審 code-CSharp選擇點回指b r3 u1、b3(governance/review-reports/code-CSharp選擇點回指b/r3-intake.md);取捨與事故經過的 PITFALL 依認家規則放在 [[Systems/規格閘]]] [因:字面正則對巢狀泛型、兩層括號、字串裡的分號與右括號、鏈中間的註解都會漏;語法樹沒有型別,分不出變數等級的 Write 是不是 Serilog] [不選:遞迴的工具規則(500 段以上的鏈讓 ast-grep 0.51.2 堆疊溢位、整批掃描失敗,2026-12-07 實測);把 Write 一律算記錄(會蓋掉 log.Write(stream) 這類寫檔呼叫)] [test:t_cs_choice_fix6_serilog_arid_structure]
   SEE:[[Projects/CSharp選擇點回指_計劃]] [[Systems/kotlin規則包]] [[Systems/規格閘]] [[Systems/guard-kill]] [[Systems/test-profile-multiplatform]]
+  RULE:C# 告警規則包的停放級或覆核級規則,樣本外誤報一成以下而且判到 10 處以上才升接閘;接閘級量到誤報超過一成就降回停放 [依據:審計] [since:2026-12-07] [retire:when-gone:configs/ast-grep/csharp/sgconfig.yml] [confirmed:2026-12-07] [applies:configs/ast-grep/csharp/] [出處:[[Projects/規則包覆核兩級接新增告警閘_計劃]] d3;[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 3]
+  WHY:C# 告警規則包首批四條只把 cs-empty-catch(SGC-1)放接閘,async void(SGC-2)、.Result(SGC-3)、交易 Suppress(SGC-5)三條停放 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 3、要人裁第 2 項 A 案] [因:空 catch 是唯一在樣本外量過、調參後命中都是真空 catch 的;另三條不是誤報多(.Result 抽 14 筆幾乎全是同名屬性)、就是還沒量過] [不選:四條全接閘(冤枉人);四條全停放(第一版接上卻一條都不擋)] [代價:新版空 catch 規則只抓一般型別,落地後要重量(REVISIT 2027-03-05)] [test:t_csharp_rulepack_samples]
+  PITFALL:規則包某一級的設定指到不存在的規則目錄時,ast-grep 報錯結束(rc 6)、整次掃描沒有結果;目錄在、沒有規則檔才回 0 筆 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]]〈實測〉P4] [根因:ast-grep 0.51 的 ruleDirs 要目錄存在,git 又不留空目錄,新 clone 的覆核級目錄會不見] [修法:空的級別目錄放 .gitkeep(rules-review/.gitkeep);自檢把掃描失敗當問題、不當 0 命中] [test:t_csharp_rulepack_unwired_dir]
+  PITFALL:消費專案 lint.json 宣告 C# 包的 sgconfig-unwired.yml 或 sgconfig-review.yml 也會通過回合結束的白名單,停放級規則就被接上閘 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 4、要人裁第 5 項] [根因:白名單只看 --config 在工具鏈 configs/ast-grep/ 底下,不看是哪一份設定(Kotlin 包也一樣)] [修法:技能檔範本只給 sgconfig.yml、文件寫明不要接另兩份;改閘要兩包一起,現況由測試釘住] [test:t_lint_new_allowlist_csharp_same_dir_configs]
+  PITFALL:規則層 ignores 用目錄名(**/obj/**、**/bin/**)時,專案放在祖先目錄叫 bin 或 obj 的地方,整條規則一筆都不報、閘靜默放行 [出處:代碼審 code-CSharp規則包地基 r1 c1(governance/review-reports/code-CSharp規則包地基/r1-intake.md)] [根因:ast-grep 拿整條路徑比 glob,回合結束檢查傳的是絕對路徑,每一層祖先目錄都會被比] [修法:ignores 只列產生碼的檔名(Roslyn 認產生碼的檔名慣例加 SDK 寫進 obj/ 的兩種),建置資料夾靠消費專案的 .gitignore;ast-grep 的 glob 分大小寫,designer 兩種寫法都列] [test:t_csharp_rulepack_ignores_filename_only]
+  REVISIT:2027-06-07 C# 告警包規則數破百時,自檢改成每級掃一次整個樣本目錄再按規則分組(現在每條規則各開一次 ast-grep,300 條 39 秒)
 verified_by:
   - "[[Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門]]"
   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
@@ -58,11 +71,12 @@ verified_by:
 
 ## 檔案與分工
 
-- `skills/csharp-idioms/checks-catalog.md`:型錄,有選擇點要讀的兩節〈選擇點表〉〈乾節點規則〉,加上給審查參考、不接閘的〈情境決策表〉(`D-1` 到 `D-16`,業務情境;第二批各列的「對應決策表」欄指到重疊的 `D-` 列)。壞法(候選樣板、型別前提、錨點)以它為單一來源;列號只准往後加,撤掉的列號記在表格前面那一行「已撤列號」。
+- `skills/csharp-idioms/checks-catalog.md`:型錄,有選擇點要讀的兩節〈選擇點表〉〈乾節點規則〉,給審查參考、不接閘的〈情境決策表〉(`D-1` 到 `D-16`,業務情境;第二批各列的「對應決策表」欄指到重疊的 `D-` 列),加上告警規則包各條代號對照的〈告警型錄〉(`SGC-` 代號,見下面告警規則包那條)。壞法(候選樣板、型別前提、錨點)以它為單一來源;列號只准往後加,撤掉的列號記在表格前面那一行「已撤列號」。
 - `configs/ast-grep/csharp-choice/sgconfig.yml`(設定檔)、`configs/ast-grep/csharp-choice/rules-choice/` 底下依類別分檔的選擇點規則(`ror.yml` 比較與相等、`lcr.yml` 邏輯、`uoi.yml` 前綴否定、`aor.yml` 算術、`sbr.yml` 刪陳述、`nul.yml` 空值處理、`api.yml` API 兄弟寫法;第二批 `CS-48` 起的業務寫法也照類別放,API 類進 `api.yml`、SBR 類 `CS-53`、`CS-54`、`CS-72` 進 `sbr.yml`,不另開業務主題的檔,新樣本是 `choice-batch2.cs`)、`configs/ast-grep/csharp-choice/rules-arid/arid.yml`(乾節點)、`configs/ast-grep/csharp-choice/rules-syntax/error.yml`(語法錯誤):規則包。規則只負責「命中哪個語法節點、帶回哪些運算元」,規則 id 等於型錄列號;換成什麼不寫在規則裡。語法錯誤規則另收語法樹會剖錯的形狀,命中範圍內的選擇點略過(少檢查的方向)。
 - `configs/ast-grep/csharp-choice/samples/`:樣本。每一列至少一筆命中與一筆不中,標記寫在行尾註解裡,自檢拿真的語法樹工具掃過核對。分七支:`choice-batch2.cs`(第二批 CS-48 起的業務寫法各列,資料存取、外呼韌性、權限、金額、交易、快取等形狀,見 [[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 1–4)、`choice.cs`(運算子、空值、刪陳述各列)、`api.cs`(API 兄弟寫法)、`api-guards.cs`(API 列的位置限定,逐列各放)、`arid.cs`(乾節點)、`error.cs`(語法樹會剖錯的形狀)、`broken.cs`(文法不認得的語法;故意編不過,另放一支免得剖壞別的樣本)。樣本只求剖得出語法樹,不求編得過。
 - `skills/csharp-idioms/SKILL.md`:C# 慣例 skill。跟型錄同資料夾所以歸這一篇管;它的〈選擇點〉節是給消費專案看的設定與注意事項,內容變了(開跑前檢查擋什麼、哪些情形記跑不出結果、哪些檔不挑)要跟著改。
-- 讀表與自檢的程式不在這裡:兩個語言共用 [[Systems/kotlin規則包]] 的那支自檢程式(帶參數),這一篇不另有一份。掃描、挑壞法、要不要求的判定在 [[Systems/規格閘]];跑壞法的執行核心與 C# 專屬的跑法在 [[Systems/guard-kill]]。
+- `configs/ast-grep/csharp/`:C# 告警規則包([[Projects/CSharp規則包地基與回合結束檢查_計劃]]),消費專案在 `.lumos/lint.json` 的 `cs` 鍵宣告它,回合結束檢查與推送前的新增告警閘會擋新增的告警(接法寫在 `skills/csharp-idioms/SKILL.md` 的〈回合結束檢查〉)。三級各一份設定:`sgconfig.yml` 只載 `rules/`(接閘,首批只有 `configs/ast-grep/csharp/rules/cs-empty-catch.yml`)、`sgconfig-review.yml` 載 `rules-review/`(覆核,目前空的,放 `.gitkeep` 讓目錄存在)、`sgconfig-unwired.yml` 載 `rules-unwired/`(停放:`configs/ast-grep/csharp/rules-unwired/cs-async-void.yml`、`configs/ast-grep/csharp/rules-unwired/cs-task-result.yml`、`configs/ast-grep/csharp/rules-unwired/cs-transactionscope-suppress-in-async.yml`)。一條規則一個檔、id 等於檔名、id 用 `cs-` 開頭;訊息開頭是型錄〈告警型錄〉的代號 `[SGC-n]`,不超過 120 字;每個規則檔都帶同一份規則層 `ignores`,只列產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`、`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾),不列 `obj/`、`bin/` 這種資料夾名(原因見摘要的 PITFALL);建置資料夾靠消費專案的 `.gitignore`。樣本放 `samples/bad|good/<規則 id>/`,好例裡 `review-fp-` 開頭的檔是停放級已知誤報的形狀,一定要被停放級命中;樣本照第 2 層的樣本排除不當產品碼掃、不用有家。這個目錄不放自檢程式。
+- 讀表與自檢的程式不在這裡:兩個語言共用 [[Systems/kotlin規則包]] 的那支自檢程式(選擇點走 `--choice-pack`、告警規則包走 `--alert-pack` 兩種參數模式),這一篇不另有一份。掃描、挑壞法、要不要求的判定在 [[Systems/規格閘]];跑壞法的執行核心與 C# 專屬的跑法在 [[Systems/guard-kill]]。
 
 ## 自檢
 
@@ -73,6 +87,14 @@ python3.14 configs/ast-grep/kotlin-android/check.py --choice-pack --catalog skil
 ```
 
 `--first` 那四項是「比較列挑到時哪個候選排第一」的對照表(邊界互換),正式的值放在語言表 C# 那一列;手跑自檢時要照抄一份傳進去,兩邊不一致時以語言表為準、把這裡的命令改掉。要裝 ast-grep。
+
+改告警規則包(`configs/ast-grep/csharp/`)、型錄〈告警型錄〉或技能檔提到規則代號的地方之後跑這一條,要印「告警規則包自檢通過」(2026-12-07 實跑:4 條規則,接閘 1、覆核 0、停放 3):
+
+```
+python3.14 configs/ast-grep/kotlin-android/check.py --alert-pack --rules configs/ast-grep/csharp --id-prefix cs- --code-prefix SGC- --catalog skills/csharp-idioms/checks-catalog.md --catalog-section 告警型錄 --skill skills/csharp-idioms/SKILL.md --fp-must-hit --require-ignores
+```
+
+它查:id 不重複、`cs-` 開頭、等於檔名;嚴重度對目錄(`rules/` 只收 error、warning,`rules-review/` 只收 info,`rules-unwired/` 各級);訊息以 `[SGC-n]` 開頭、有分號與「改用/改成」、不超過 120 字;每條規則壞例至少中一處、好例三級都不中(`review-fp-` 的規矩見上);三級設定載到的規則跟目錄一致;規則層 `ignores` 八項檔名帶齊;型錄〈告警型錄〉每條代號有一列、每列欄位數跟表頭一樣、「規則 id」就是規則檔裡那條規則、「級別」等於規則所在目錄、出處不空;技能檔寫的「`規則 id`(型錄代號 SGC-n)」跟規則檔一致,而且規則包每條規則都要有這個標註。`--catalog`、`--skill` 明給的檔不在或不是 UTF-8、`--catalog-section` 明給的節型錄裡沒有,都算問題(以 1 結束),不會印「沒比對」放行。沒裝 ast-grep 以 2 結束、掃描失敗以 1 結束,都不印通過。
 
 ## 語言表各欄位為什麼這樣分
 

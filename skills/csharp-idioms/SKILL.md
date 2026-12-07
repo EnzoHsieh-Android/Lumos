@@ -118,11 +118,31 @@ dotnet_diagnostic.CA1851.severity  = warning   # 重複列舉
 dotnet_diagnostic.CA2016.severity  = warning   # token 轉發
 dotnet_diagnostic.CA2012.severity  = warning   # ValueTask
 ```
-要讓這些規則在推送前真的擋,照下一節〈檢查閘接法〉接;只調嚴重度不接閘,等於只有 IDE 與 CI 看得到。
+要讓這些規則在推送前真的擋,照〈檢查閘接法〉那一節接;只調嚴重度不接閘,等於只有 IDE 與 CI 看得到。
+
+### 回合結束檢查
+
+AI 每回合收工時,工具只對這一回合改過、還沒提交的檔跑 ast-grep 規則包(約兩三秒),新增的告警當場擋下。上面那組 Roslyn 分析器要建置、太慢,不放這一道,照〈檢查閘接法〉走推送前與 CI。宣告寫在專案的 `.lumos/lint.json`(不是〈檢查閘接法〉那支 `.lumos/lint-project.json`;兩支並存、互不取代):
+
+```json
+{"cs": ["ast-grep scan --config $HOME/harness/lumos-toolchain/configs/ast-grep/csharp/sgconfig.yml --format sarif {LINT_FILES} > {LINT_SARIF_OUT}"]}
+```
+
+- 路徑照工具鏈實際裝的位置寫:範本是預設的 `$HOME/harness/lumos-toolchain`,工具鏈裝在別處(`LUMOS_HOME`)時換成你的路徑;路徑寫錯會被判環境不可用、自動放行(不擋也沒查)。`--config` 只准指到工具鏈 `configs/ast-grep/` 底下,指到別處那條命令不會被執行。
+- 檔案清單照寫 `{LINT_FILES}`(空白分隔,ast-grep 一次收多支檔),不要換成 `{LINT_FILES_CSV}`。
+- 只宣告 `sgconfig.yml`(接閘級)。同目錄的 `sgconfig-review.yml`、`sgconfig-unwired.yml` 是覆核級與停放級,誤報還沒量夠,不要接;白名單只看目錄,接錯了不會被擋。
+- 接閘級目前只有 `cs-empty-catch`(型錄代號 SGC-1):接住所有例外(沒寫型別,或型別是 `Exception`、`System.Exception`)又沒有 `when` 篩選的空 catch,區塊只有註解也算空。改法是記錄後重拋,或只接處理得了的型別;補一行註解不算改。確定是誤報時照擋下訊息裡印的 `lumos lint-waive …` 放行。已知抓不到:區塊裡只有 `;`、巢狀空區塊、只有 `#if` 指示詞的區塊。
+- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)有三條:`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
+- **先決條件**:專案要有 `.gitignore` 排除 `obj/`、`bin/`(`dotnet new gitignore` 產得出來)。沒有的話建置產物會被算進這回合的改動,下一條的 50 支上限被吃掉,整回合不檢查。建置資料夾只靠這份 `.gitignore` 擋:規則只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾;大小寫要一樣),不看資料夾名——照資料夾名略過的話,專案放在叫 `bin` 或 `obj` 的目錄底下時整條規則會失效。
+- 這回合改的檔(不分語言,`.md`、`.json` 這類除外)超過 50 支就不檢查,留給推送前。
+- 只改 `.csproj`、`Directory.Build.props`、`.editorconfig` 的回合不會檢查(沒有 `.cs` 可量)。
+- 測試路徑(`tests/`、`test/` 等)預設不掃;但 `Shop.Tests/` 資料夾、`FooTests.cs` 這類 C# 慣用名不算測試路徑,會被掃。
+- `lint.json` 要先提交才會在回合結束自動跑;宣告檔還沒提交或有改動的那一回合不檢查。寫成 `"cs": []` 時回合結束靜默不查(`lumos lint-check` 會報),要停用就把整個 `cs` 鍵刪掉。
+- 先更新工具鏈再加宣告:工具鏈還沒有 C# 包時那條命令跑不起來,會被判環境不可用、自動放行。
 
 ## 檢查閘接法
 
-C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一支檔 `.lumos/lint-project.json`(不是 `.lumos/lint.json`——那支檔的命令只收到改動的那幾支檔,`dotnet build` 在那裡不是不跑、就是只編到一個專案)。推送前的新增告警閘會把改動前、現在兩個版本各整棵取出來、各建置一次,只擋這次新增的告警。
+C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一支檔 `.lumos/lint-project.json`(不是 `.lumos/lint.json`——那支檔的命令只收到改動的那幾支檔,`dotnet build` 在那裡不是不跑、就是只編到一個專案)。推送前的新增告警閘會把改動前、現在兩個版本各整棵取出來、各建置一次,只擋這次新增的告警。這支跟〈回合結束檢查〉那支 `.lumos/lint.json`(ast-grep 規則包,回合結束與推送前都跑)兩條並存、互不取代:`lint.json` 管單檔就量得出的寫法,`lint-project.json` 管要整專案建置才跑得出的分析器告警與編譯錯誤。
 
 範本(方案檔路徑換成專案自己的):
 
@@ -154,7 +174,7 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一�
 - **用 `#pragma warning disable` 關掉的告警不擋**,但「這次新關掉幾條」會印成提醒。
 - **只改專案檔、`Directory.Build.props`、`.editorconfig` 或 Razor 頁面(`.cshtml`、`.razor`),沒改也沒刪任何 `.cs`**:這次推送不跑建置。
 - **專案自己用了 `CustomAfterMicrosoftCommonTargets`**:轉接指令會蓋掉它,那些額外步驟在閘的建置裡不跑。
-- 原本寫在 `.lumos/lint.json` 的 `dotnet build` 命令可以留著給風險掃描用;整專案宣告還沒有 `cs` 時 `lumos lint-check` 會印一則 N2 提醒。
+- `.lumos/lint.json` 的 `cs` 可以同時放〈回合結束檢查〉的 ast-grep 命令與原本的 `dotnet build` 命令(後者留給風險掃描用;回合結束只自動執行 ast-grep 那條,`dotnet build` 那條記成沒跑);它跟這支 `lint-project.json` 並存、互不取代。整專案宣告還沒有 `cs` 時 `lumos lint-check` 會印一則 N2 提醒。
 - 驗接好沒:`lumos lint-check`(看格式),再開一個分支加一條沒用到的變數,跑 `lumos lint-new --diff main..HEAD` 應該擋下那一條。
 
 ## 選擇點

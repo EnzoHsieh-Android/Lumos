@@ -216,6 +216,16 @@ Android Lint 官方只支援在 Gradle 專案用 `./gradlew lint` 跑整個模�
 - **測試檔也要掃**:型錄 TEST 主題的規則只在 `src/test/`、`src/androidTest/` 底下響,而新增告警閘預設排除 `src/test/`;要掃就在 `.lumos/config.json` 寫 `{"lint_new": {"include_test_paths": ["kt"]}}`。開了以後其他宣告命令(例如 detekt)也會掃到測試檔,可能多出對測試碼的告警(只擋新增的)。
 - **路徑過濾的天花板**:規則包裡「只掃測試碼」的規則錨在 `**/src/test*/**` 這類片段;專案本身放在名為 `src/test` 的目錄底下時會反轉(ast-grep 的路徑過濾相對於規則設定檔所在目錄)。
 
+### C# 寫法規則包接法(2026-12-07 立,[[Projects/CSharp規則包地基與回合結束檢查_計劃]])
+
+規則包本體、各條代號、自我檢查怎麼跑,家在 [[Systems/csharp規則包]];這裡只放宣告範本。這條是上面表格 C# 那列(`.lumos/lint-project.json` 整專案建置)的**補充、不是取代**:兩條並存,`lint.json` 管單檔就量得出的寫法(回合結束與推送前都跑),`lint-project.json` 管要建置才跑得出的分析器告警與編譯錯誤。
+
+- **`.lumos/lint.json` 樣板**(C# 專案直接抄,只宣告接閘那份):
+  ```
+  {"cs": ["ast-grep scan --config $HOME/harness/lumos-toolchain/configs/ast-grep/csharp/sgconfig.yml --format sarif {LINT_FILES} > {LINT_SARIF_OUT}"]}
+  ```
+  安裝與版本同 Kotlin 那條(ast-grep 0.51.1 以上)。注意事項(專案要有排除 `obj/`、`bin/` 的 `.gitignore`、`Shop.Tests/` 這類慣用名會被掃、一回合超過 50 支不檢查、`"cs": []` 靜默不查)寫在 csharp-idioms 的〈回合結束檢查〉。
+
 ## Vue/TS/JS（registry: `npm:<pkg>`）
 | linter | 用途 | 備註 |
 |---|---|---|
