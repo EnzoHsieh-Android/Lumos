@@ -1,11 +1,11 @@
 ---
 type: project
-status: todo
+status: done
 created: 2026-12-06
 updated: 2026-12-07
 tags:
   - type/project
-  - status/todo
+  - status/done
   - scope/guards-gates
 lands_in:
   - Systems/bound-tests-gate
@@ -139,25 +139,25 @@ RETIRE-IF: 上線 12 週後(落地那次照〈到期重看〉換成的日期)從
 
 ## 到期重看
 
-**日期怎麼定:** 下面各行不寫死日期,綁這份落地的事件:它自己的測試 `t_bound_tests_cs_trx_evidence` 出現;`[by:]` 只是條件寫錯時的保底。落地那次推送會被點名,那時把各行改成「上線日加 12 週」的帶日期 REVISIT。**作廢:** 回退時作廢這幾行,寫法是在那一行加 `[closed:日期 理由]`(理由至少 4 個實字;〈回退〉)。
+**日期怎麼定:** 這份在 2026-12-08 合進主線;下面各行的日期是上線日加 12 週(原本綁落地事件,落地後照約定改成帶日期)。**作廢:** 回退時作廢這幾行,寫法是在那一行加 `[closed:日期 理由]`(理由至少 4 個實字;〈回退〉)。
 
 **量法(下面各行共用):** 事件在接上的 C# 消費專案各自的治理帳(`docs/.governance-log.jsonl`),工具鏈沒有跨專案彙整的指令,到期時人逐個專案數;數 C# 綁定測試 `unfilterable` 與 `red-blocked`、`red-advisory` 事件的頂層 `cs_reasons`(證不出的原因碼計數)與 `cs_items`(每條綁定的方法、平台根、原因碼;紅的原因碼只在這裡),去重鍵是「專案+平台根」;同一個提交(事件的 `commit` 欄)的重跑(低風險轉高風險時 `_codeloop_guard_verdict` 會再跑一次)只算一次。**量不到修正關卡那條路:** 修正關卡在自己建的隔離工作樹裡呼叫 `_bound_tests_check`,事件寫在那棵樹的帳、跟樹一起刪,所以下面各行數到的只有推送前閘與 `lumos bound-tests` 那幾條路;冷建置最容易撞逾時的修正關卡偏偏不在樣本裡。
 
-REVISIT:[when-test:scripts/test_lumos.py::t_bound_tests_cs_trx_evidence][by:2027-06-30] 決定要不要讓修正關卡把綁定測試的事件寫回主工作目錄的帳(現在跟隔離工作樹一起刪,〈到期重看〉與 RETIRE-IF 量不到這條路);要就開計劃
-REVISIT:[when-test:scripts/test_lumos.py::t_bound_tests_cs_trx_evidence][by:2027-06-30] 綁定測試:照上面量法數 `cs_reasons` 裡 `no-reader`、`over-limit`、`no-trx`、`no-match`、`not-executed`、`unclassified` 各幾次(`unclassified` 出現一次就是判定表有洞,開 Issue);帶 `no-trx` 的「專案+平台根」達 2 個、人工確認那兩個是新測試平台,或同一個「專案+平台根」在 4 個不同日期都有 `no-trx`,就開一份計劃替新測試平台寫專屬的內建指令(`no-match` 不算這個訊號;數字是設計者定)
-REVISIT:[when-test:scripts/test_lumos.py::t_bound_tests_cs_trx_evidence][by:2027-06-30] 照 RETIRE-IF 抽樣判誤擋與真擋(母體是帶 `cs_items` 的 `unfilterable` 與 `red-*` 事件,人在那個專案照明細的 `root`、`method` 重跑那一支看結果檔);誤擋多於真擋就照〈回退〉退回讀結果檔這一半;`red-advisory` 不擋人,只算誤判、不算誤擋;母體看不到走跳過出口的專案,判讀時另數同期 C# 專案的 `skipped-flag`、`skipped-env`、`no-config` 事件數一起看(跳過多就把誤擋判斷當低估);抽到 0 筆不判,這一行往後延 12 週,連兩次到期都是 0 筆就記一句「沒有接上的 C# 專案」交人裁,不再延
-REVISIT:[when-test:scripts/test_lumos.py::t_bound_tests_cs_trx_evidence][by:2027-06-30] 量第一個真實 C# 消費專案綁定測試結果檔的單檔與合計大小;任一次碰到上限就開計劃另訂 VSTest 的上限
-REVISIT:[when-test:scripts/test_lumos.py::t_bound_tests_cs_trx_evidence][by:2027-06-30] 對一個大型 C# 方案(多個測試專案)量一次帶 `run_env` 與不帶的冷建置加跑測試耗時,修正關卡那種新建工作樹的冷建置也量;單支會超過 `LUMOS_TEST_TIMEOUT`(180 秒)就開計劃調 C# 的逾時或重用建置
-REVISIT:[when-test:scripts/test_lumos.py::t_bound_tests_cs_trx_evidence][by:2027-06-30] 查接上的 C# 消費專案有沒有測試專案把 `.trx` 夾具複製進結果夾(MSTest 的 DeploymentItem,或測試程式自己往結果目錄寫檔);有就開計劃讓讀結果檔只認根元素是 VSTest 命名空間的 `TestRun`
-REVISIT:[when-test:scripts/test_lumos.py::t_bound_tests_cs_trx_evidence][by:2027-06-30] 查接上的 C# 消費專案有沒有綁帶類別段的泛型類別或參數化夾具測試(`no-match` 事件的 `method` 帶類別段、而那個類別在原始碼是泛型或 `[TestFixture(…)]`):篩選比完整名稱,這型綁定選不到測試(設計審 r5 c1);有就開計劃讓 `{method}` 代入前改寫篩選(例如只代方法名再靠結果檔比類別),沒有就把這行往後延
-REVISIT:[when-test:scripts/test_lumos.py::t_bound_tests_cs_trx_evidence][by:2027-06-30] 查接上的 C# 消費專案有沒有用 NUnit(專案檔引用 `NUnit`):有就開計劃支援帶括號的名字,先驗結果檔 `TestMethod` 有沒有帶 `ManagedType`、`ManagedMethod` 這類結構欄位(有就讀欄位,不從顯示名字反解);沒有就把這行往後延
+REVISIT:2027-03-02 決定要不要讓修正關卡把綁定測試的事件寫回主工作目錄的帳(現在跟隔離工作樹一起刪,〈到期重看〉與 RETIRE-IF 量不到這條路);要就開計劃
+REVISIT:2027-03-02 綁定測試:照上面量法數 `cs_reasons` 裡 `no-reader`、`over-limit`、`no-trx`、`no-match`、`not-executed`、`unclassified` 各幾次(`unclassified` 出現一次就是判定表有洞,開 Issue);帶 `no-trx` 的「專案+平台根」達 2 個、人工確認那兩個是新測試平台,或同一個「專案+平台根」在 4 個不同日期都有 `no-trx`,就開一份計劃替新測試平台寫專屬的內建指令(`no-match` 不算這個訊號;數字是設計者定)
+REVISIT:2027-03-02 照 RETIRE-IF 抽樣判誤擋與真擋(母體是帶 `cs_items` 的 `unfilterable` 與 `red-*` 事件,人在那個專案照明細的 `root`、`method` 重跑那一支看結果檔);誤擋多於真擋就照〈回退〉退回讀結果檔這一半;`red-advisory` 不擋人,只算誤判、不算誤擋;母體看不到走跳過出口的專案,判讀時另數同期 C# 專案的 `skipped-flag`、`skipped-env`、`no-config` 事件數一起看(跳過多就把誤擋判斷當低估);抽到 0 筆不判,這一行往後延 12 週,連兩次到期都是 0 筆就記一句「沒有接上的 C# 專案」交人裁,不再延
+REVISIT:2027-03-02 量第一個真實 C# 消費專案綁定測試結果檔的單檔與合計大小;任一次碰到上限就開計劃另訂 VSTest 的上限
+REVISIT:2027-03-02 對一個大型 C# 方案(多個測試專案)量一次帶 `run_env` 與不帶的冷建置加跑測試耗時,修正關卡那種新建工作樹的冷建置也量;單支會超過 `LUMOS_TEST_TIMEOUT`(180 秒)就開計劃調 C# 的逾時或重用建置
+REVISIT:2027-03-02 查接上的 C# 消費專案有沒有測試專案把 `.trx` 夾具複製進結果夾(MSTest 的 DeploymentItem,或測試程式自己往結果目錄寫檔);有就開計劃讓讀結果檔只認根元素是 VSTest 命名空間的 `TestRun`
+REVISIT:2027-03-02 查接上的 C# 消費專案有沒有綁帶類別段的泛型類別或參數化夾具測試(`no-match` 事件的 `method` 帶類別段、而那個類別在原始碼是泛型或 `[TestFixture(…)]`):篩選比完整名稱,這型綁定選不到測試(設計審 r5 c1);有就開計劃讓 `{method}` 代入前改寫篩選(例如只代方法名再靠結果檔比類別),沒有就把這行往後延
+REVISIT:2027-03-02 查接上的 C# 消費專案有沒有用 NUnit(專案檔引用 `NUnit`):有就開計劃支援帶括號的名字,先驗結果檔 `TestMethod` 有沒有帶 `ManagedType`、`ManagedMethod` 這類結構欄位(有就讀欄位,不從顯示名字反解);沒有就把這行往後延
 
 ## 不做
 
 - **不替新測試平台(Microsoft.Testing.Platform)做專屬指令。** 它不寫 VSTest 的結果檔,這份一律判沒證據並講明(整個方案都是它時記 `no-trx`;跟 VSTest 專案混在同一個方案時,VSTest 專案照寫結果檔,綁在它專案的那支記 `no-match`)。
 - **不改 `guard kill`。** 拿掉 `TreatNoTestsAsError` 後,`guard kill` 在「篩選選不到」時基準那一次結束碼是 0,會判成存活而不是沒跑到;`guard kill` 走 `_kill_run`、不經 `_run_bound_tests`,讀不到這份的結果檔。受影響範圍:`guard kill` 跑的是消費專案設定裡的 `run_cmd`,只有用內建骨架、或照 S2 改過指令(拿掉尾巴)的專案受影響;設定裡自訂指令還帶尾巴的專案不受影響。退場面:目前只能把綁定測試那一半整半退回,沒有只退 `guard kill` 這一塊的做法;〈回退〉的單一平台出口(拿掉那個平台的 `run_cmd`)也會讓 `guard kill` 對那個平台直接擋下回 2,不只綁定測試閘停擺。
 
-REVISIT:[when-test:scripts/test_lumos.py::t_bound_tests_cs_trx_evidence][by:2027-06-30] 開計劃讓 guard kill 的 C# 基準跑也讀結果檔,或證明篩選選不到不會判存活
+REVISIT:2027-03-02 開計劃讓 guard kill 的 C# 基準跑也讀結果檔,或證明篩選選不到不會判存活
 
 - **總路線第 3 層另外四樣**(專案檔判定、風險分級認 C# 測試路徑、測試範本、測試品質收證吃結果檔)這份也不做,見總綱 [[Projects/CSharp測試守衛_計劃]] 的〈不做〉;其中「測試品質收證吃結果檔」跟這份讀的是同一種結果檔,另開計劃。
 

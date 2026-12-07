@@ -1,6 +1,6 @@
 ---
 type: issue
-status: open
+status: resolved
 created: 2026-12-08
 updated: 2026-12-08
 aliases: []
@@ -9,7 +9,7 @@ related:
   - "[[Projects/CSharp綁定測試讀結果檔_計劃]]"
 tags:
   - type/issue
-  - status/open
+  - status/resolved
   - scope/guards-gates
 summary: |-
   PITFALL:C# 綁定測試讀結果檔那份計劃有九行綁事件的回頭條件,落地那次推送時條件就成立,卻沒在同一次改成帶日期,到期沒人會被提醒 [出處:2026-12-08 落地推送被存量漂移檢查點名] [根因:落地當次改計劃內文會讓已過的代碼審留痕失效,所以先表態照留、另開分支改] [repro:讀 [[Projects/CSharp綁定測試讀結果檔_計劃]]〈到期重看〉與〈不做〉,數開頭是綁事件寫法的 REVISIT 行]
