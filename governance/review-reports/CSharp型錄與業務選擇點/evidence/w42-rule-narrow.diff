@@ -1,0 +1,48 @@
+--- a/configs/ast-grep/csharp-choice/rules-choice/rs.yml
++++ b/configs/ast-grep/csharp-choice/rules-choice/rs.yml
+@@ -11,7 +11,12 @@
+     selector: invocation_expression
+   any:
+     # 呼叫自己是一整句、接收者又不是另一個呼叫時(resp.EnsureSuccessStatusCode();),拿掉會剩「resp;」編不過,不收(那個形狀歸 CS-15 與 CS-53)
+-    - not: {inside: {kind: expression_statement}}
++    # 運算式本體(`void M(…) => r.EnsureSuccessStatusCode();`)與 lambda 本體(`r => r.EnsureSuccessStatusCode()`)同理:
++    # 回傳 void 時拿掉剩「=> r」編不過(2026-12-06 經引擎實測 CS0201);語法樹分不出回不回傳值,一律不收(少檢查的方向)
++    - all:
++        - not: {inside: {kind: expression_statement}}
++        - not: {inside: {kind: arrow_expression_clause}}
++        - not: {inside: {kind: lambda_expression, field: body}}
+     - has: {field: function, has: {field: expression, kind: invocation_expression}}
+ ---
+ id: CS-53
+@@ -65,8 +70,12 @@
+     selector: invocation_expression
+   all:
+     - any:
+-        # 呼叫自己是一整句、接收者又不是另一個呼叫時(b.AddStandardResilienceHandler();),拿掉會剩「b;」編不過,不收
+-        - not: {inside: {kind: expression_statement}}
++        # 呼叫自己是一整句、接收者又不是另一個呼叫時(b.AddStandardResilienceHandler();),拿掉會剩「b;」編不過,不收;
++        # 運算式本體與 lambda 本體同理(同 CS-52;2026-12-06 經引擎實測 CS0201)
++        - all:
++            - not: {inside: {kind: expression_statement}}
++            - not: {inside: {kind: arrow_expression_clause}}
++            - not: {inside: {kind: lambda_expression, field: body}}
+         - has: {field: function, has: {field: expression, kind: invocation_expression}}
+     # 後面還接別的成員(.Configure(…)、.SelectPipelineByAuthority())時不收:那些方法只在這個呼叫回傳的型別上有,
+     # 拿掉之後接不上(2026-12-06 經引擎實跑:CS1929)
+--- a/configs/ast-grep/csharp-choice/samples/rs.cs
++++ b/configs/ast-grep/csharp-choice/samples/rs.cs
+@@ -68,3 +68,14 @@
+         var keep = opts.MaxRetryAttempts; // MISS CS-56
+     }
+ }
++
++public static class Shapes
++{
++    // 運算式本體與 lambda 本體:接收者不是呼叫時不收(回傳 void 時拿掉會剩「=> r」編不過),接收者是呼叫時照收
++    public static void Verify(HttpResponseMessage r) => r.EnsureSuccessStatusCode(); // MISS CS-52
++    public static System.Action<HttpResponseMessage> Verifier() => r => r.EnsureSuccessStatusCode(); // MISS CS-52
++    public static void AddDefaults(IHttpClientBuilder b) => b.AddStandardResilienceHandler(); // MISS CS-55
++    public static void Check() => Send().EnsureSuccessStatusCode(); // HIT CS-52
++    public static void AddPay(IServiceCollection s) => s.AddHttpClient<Pay>().AddStandardResilienceHandler(); // HIT CS-55
++    private static HttpResponseMessage Send() => new();
++}

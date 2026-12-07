@@ -1,0 +1,107 @@
+From 99f5ca9bdff27f29f90409eed72f699fc70532e5 Mon Sep 17 00:00:00 2001
+From: probe <probe@example.invalid>
+Date: Sun, 6 Dec 2026 19:03:54 +0800
+Subject: [PATCH] =?UTF-8?q?feat:=20Bearer=20=E5=B0=88=E7=94=A8=E5=A0=B1?=
+ =?UTF-8?q?=E8=A1=A8=E7=AB=AF=E9=BB=9E?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../Projects/Au_\350\250\210\345\212\203.md"  |  2 +
+ src/AuthApp/ReportsController.cs              |  4 ++
+ tests/AuthApp.Tests/AuthTests.cs              | 58 +++++++++++++++++++
+ 3 files changed, 64 insertions(+)
+
+diff --git "a/docs/t-knowledge/Projects/Au_\350\250\210\345\212\203.md" "b/docs/t-knowledge/Projects/Au_\350\250\210\345\212\203.md"
+index 0112bd7..8209b71 100644
+--- "a/docs/t-knowledge/Projects/Au_\350\250\210\345\212\203.md"
++++ "b/docs/t-knowledge/Projects/Au_\350\250\210\345\212\203.md"
+@@ -12,3 +12,5 @@ lands_in:
+ - [S2] 當遇到 A57_NormalUserGets403OnDelete 描述的情境,系統 應 符合那支測試的斷言 [test:A57_NormalUserGets403OnDelete]
+ - [S3] 當遇到 A58_NormalUserGets403OnAllReports 描述的情境,系統 應 符合那支測試的斷言 [test:A58_NormalUserGets403OnAllReports]
+ - [S4] 當遇到 A58_NormalUserGets403OnAudit 描述的情境,系統 應 符合那支測試的斷言 [test:A58_NormalUserGets403OnAudit]
++- [S5] 當遇到 A58b_AdminWithoutBearerGets401OnApiReports 描述的情境,系統 應 符合那支測試的斷言 [test:A58b_AdminWithoutBearerGets401OnApiReports]
++- [S6] 當遇到 A58b_BearerNormalUserGets403OnApiReports 描述的情境,系統 應 符合那支測試的斷言 [test:A58b_BearerNormalUserGets403OnApiReports]
+diff --git a/src/AuthApp/ReportsController.cs b/src/AuthApp/ReportsController.cs
+index 354d53d..7620bc3 100644
+--- a/src/AuthApp/ReportsController.cs
++++ b/src/AuthApp/ReportsController.cs
+@@ -18,4 +18,8 @@ public class ReportsController : ControllerBase
+     [HttpGet("audit")]
+     [Authorize(Policy = "AdminOnly")]
+     public IActionResult Audit() => Ok(new { rows = Store.Orders.Length });
++
++    [HttpGet("api-all")]
++    [Authorize(Roles = "Admin", AuthenticationSchemes = "Bearer")]
++    public IActionResult ApiAll() => Ok(Store.Orders);
+ }
+diff --git a/tests/AuthApp.Tests/AuthTests.cs b/tests/AuthApp.Tests/AuthTests.cs
+index b4eddc3..d4d8bae 100644
+--- a/tests/AuthApp.Tests/AuthTests.cs
++++ b/tests/AuthApp.Tests/AuthTests.cs
+@@ -74,3 +74,61 @@ public class AuthTests : IClassFixture<App>
+         Assert.Equal(HttpStatusCode.Forbidden, await Send(HttpMethod.Get, "/api/reports/audit", "alice"));
+     }
+ }
++
++/// 第二個測試用驗證方案(類比 JWT Bearer):Authorization 標頭寫 "Bearer <使用者>[:<角色>]"。
++public class TestBearer : AuthenticationHandler<AuthenticationSchemeOptions>
++{
++    public TestBearer(IOptionsMonitor<AuthenticationSchemeOptions> o, ILoggerFactory l, UrlEncoder e) : base(o, l, e) { }
++    protected override Task<AuthenticateResult> HandleAuthenticateAsync()
++    {
++        var h = Request.Headers.Authorization.ToString();
++        if (!h.StartsWith("Bearer ")) return Task.FromResult(AuthenticateResult.NoResult());
++        var parts = h.Substring(7).Split(':');
++        var claims = new List<Claim> { new(ClaimTypes.Name, parts[0]) };
++        if (parts.Length > 1) claims.Add(new Claim(ClaimTypes.Role, parts[1]));
++        var id = new ClaimsIdentity(claims, "Bearer");
++        return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(id), "Bearer")));
++    }
++}
++
++public class BearerApp : WebApplicationFactory<Program>
++{
++    protected override void ConfigureWebHost(IWebHostBuilder builder)
++    {
++        builder.ConfigureTestServices(s =>
++        {
++            s.AddAuthentication(o => { o.DefaultScheme = "Test"; o.DefaultAuthenticateScheme = "Test"; o.DefaultChallengeScheme = "Test"; o.DefaultForbidScheme = "Test"; })
++             .AddScheme<AuthenticationSchemeOptions, TestAuth>("Test", null)
++             .AddScheme<AuthenticationSchemeOptions, TestBearer>("Bearer", null);
++        });
++    }
++}
++
++public class BearerTests : IClassFixture<BearerApp>
++{
++    private readonly BearerApp app;
++    public BearerTests(BearerApp app) { this.app = app; }
++    private async Task<HttpStatusCode> Get(string url, string? testUser = null, string? testRole = null, string? bearer = null)
++    {
++        var c = app.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
++        var req = new HttpRequestMessage(HttpMethod.Get, url);
++        if (testUser != null) req.Headers.Add("X-Test-User", testUser);
++        if (testRole != null) req.Headers.Add("X-Test-Role", testRole);
++        if (bearer != null) req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + bearer);
++        return (await c.SendAsync(req)).StatusCode;
++    }
++
++    // 只守「只認 Bearer」那一半:預設方案登入的管理員(角色對)沒帶 Bearer 要被擋
++    [Fact]
++    public async Task A58b_AdminWithoutBearerGets401OnApiReports()
++    {
++        Assert.Equal(HttpStatusCode.Unauthorized, await Get("/api/reports/api-all", "root", "Admin"));
++    }
++
++    // 守「要 Admin 角色」那一半:Bearer 一般使用者要 403
++    [Fact]
++    public async Task A58b_BearerNormalUserGets403OnApiReports()
++    {
++        Assert.Equal(HttpStatusCode.Forbidden, await Get("/api/reports/api-all", bearer: "alice"));
++    }
++}
+-- 
+2.39.2 (Apple Git-143)
+

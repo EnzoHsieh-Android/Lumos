@@ -29658,9 +29658,14 @@ _CHOICE_CS_HANG_WHY = "掛住的測試被 `--blame-hang-timeout` 收掉"
 _CHOICE_CS_AMBIG = "分不出綁定的測試有沒有被執行(同名測試有被跳過的)"   # 綁定名對到兩個以上類別、其中有被跳過的(_choice_cs_no_result)
 _CHOICE_CS_NOT_RUN = "綁定的測試沒有被執行(全部被跳過或篩選沒選到)"   # 有結果、但綁定的那支沒有一筆真的執行過(_choice_cs_no_result)
 _CHOICE_TRX_NOT_FAILED = ("Passed", "NotExecuted")   # 結果檔裡「失敗的結果」= 結果不是這兩種的(Failed、Error、Timeout、Aborted 等;〈用詞〉結果檔)
-# 語言表跑法環境變數(run_env)裡「使用者環境已經有就不蓋」的那幾個:其餘照 _kill_run 的規則以工具帶的為準(代碼審 code-CSharp選擇點回指b r2 m1:
-# 記憶體上限是使用者可能為了大型方案自己調大的,蓋掉會讓本來編得過的建置被砍)
-_CHOICE_RUN_ENV_USER_FIRST = frozenset({"DOTNET_GCHeapHardLimit"})
+# 語言表跑法環境變數(run_env)裡「使用者環境已經有就不蓋」的那幾個 → 使用者環境裡任一個名字有設就算「已有」的名字組;其餘照 _kill_run 的規則以工具帶的為準
+# (代碼審 code-CSharp選擇點回指b r2 m1:記憶體上限是使用者可能為了大型方案自己調大的,蓋掉會讓本來編得過的建置被砍)。
+# 堆積硬上限的四個名字是同一件事(代碼審 r3 m1):.NET 官方 GC 設定文件寫明設了 GCHeapHardLimit 時 GCHeapHardLimitPercent 被忽略(工具帶上限會蓋掉
+# 使用者的百分比),.NET 6 起 DOTNET_ 前綴取代 COMPlus_、但 COMPlus_ 照樣有效(https://learn.microsoft.com/dotnet/core/runtime-config/garbage-collector)。
+# 分物件堆積的上限(GCHeapHardLimitSOH 等)不列:文件寫明設了它們時 GCHeapHardLimit 本來就被忽略,工具帶不帶都一樣
+# 「有設」= 值去掉空白後不是空的:.NET 9 實測 DOTNET_GCHeapHardLimit 設成空字串或空白時可用記憶體跟沒設一樣(沒有上限),只看名字在不在會讓工具不帶上限(代碼審 code-CSharp型錄與業務選擇點 r1 c1)
+_CHOICE_RUN_ENV_USER_FIRST = {"DOTNET_GCHeapHardLimit": ("DOTNET_GCHeapHardLimit", "DOTNET_GCHeapHardLimitPercent",
+                                                         "COMPlus_GCHeapHardLimit", "COMPlus_GCHeapHardLimitPercent")}
 _CHOICE_TREAT_NO_TESTS_HINT = "多測試專案的方案帶這個旗標會讓基準變紅(篩選對不到的那個專案回離開碼 1),拿掉 TreatNoTestsAsError 再跑"
 
 
@@ -29909,7 +29914,8 @@ class _ChoiceCsRun:
         import tempfile
         d = tempfile.mkdtemp(prefix="lumos-trx-", dir=self.scratch if self.scratch and os.path.isdir(self.scratch) else None)
         try:
-            env = {k: (d if v is None else v) for k, v in self.row["run_env"].items() if not (k in _CHOICE_RUN_ENV_USER_FIRST and k in os.environ)}
+            env = {k: (d if v is None else v) for k, v in self.row["run_env"].items()
+                   if not any(os.environ.get(n, "").strip() for n in _CHOICE_RUN_ENV_USER_FIRST.get(k, ()))}   # 值是空白不算設了(.NET 當成沒設,代碼審 code-CSharp型錄與業務選擇點 r1 c1)
             rc, tail, el, to = _kill_run(cmd, cwd, timeout, keep_re=self.row["keep_re"], extra_env=env)
             return rc, tail, el, to, (None if to else _choice_trx_read(d))
         finally:
@@ -84497,7 +84503,7 @@ _CHOICE_LANGS = {
                       "用圖形介面推送、環境變數帶不進去時,改在終端機帶著這個環境變數推這一次"),
         # 選擇點的 C# 跑法每一次跑額外帶的環境變數(VSTestResultsDirectory 的值是每次跑專用的新暫存資料夾,開跑時才填)。
         # DOTNET_GCHeapHardLimit 是 GC 堆積硬上限(十六進位,100000000 = 4GB;刪陳述類壞法會一路吃記憶體到逾時,代碼審 code-CSharp選擇點回指b r2 m1;
-        # https://learn.microsoft.com/dotnet/core/runtime-config/garbage-collector),使用者環境已經設了就不蓋(_CHOICE_RUN_ENV_USER_FIRST)
+        # https://learn.microsoft.com/dotnet/core/runtime-config/garbage-collector),使用者環境已經設了它、它的 Percent 或 COMPlus_ 舊前綴的寫法就不蓋(_CHOICE_RUN_ENV_USER_FIRST,代碼審 r3 m1)
         "run_env": {"MSBUILDDISABLENODEREUSE": "1", "DOTNET_CLI_USE_MSBUILD_SERVER": "0", "UseSharedCompilation": "false",
                     "VSTestLogger": "trx", "VSTestResultsDirectory": None, "DOTNET_GCHeapHardLimit": "100000000"},
         "read_results": True, "compile_batch": False, "warmup": True,
@@ -84549,6 +84555,12 @@ def _choice_lang_since(lang):
     return max(base, row["since"]) if base else row["since"]
 
 
+def _choice_lang_live(lang):
+    """這個語言今天生效了沒:生效日(_choice_lang_since)不晚於今天。手動入口的語言集合、誠實層「選擇點只看 …」那一句、推送前「碰到的計劃都早於生效日」
+    的提醒、推送前那一道開不開(_choice_push_switch)都呼叫這一支,不各寫一份比較(代碼審 code-CSharp選擇點回指b r3 a2)。推送前判定要不要求(_choice_requirement_langs)另看計劃日期,不走這支。"""
+    return _choice_lang_since(lang) <= _choice_today()
+
+
 def _choice_lang_declared(rr, lang, pdata=None):
     """專案有沒有宣告這個語言的測試平台。declared_by 是 platforms(Kotlin,照現況)看 load_platforms 的回傳(pdata;沒給就讀,設定錯誤往外丟);
     config(C#)用平台載入旁的共用宣告判斷,不看退回的預設值。"""
@@ -84563,7 +84575,7 @@ def _choice_manual_langs(rr):
     """手動入口(列出選擇點、跑壞法、存活判讀材料、放行、人裁補條款時指定選擇點)實際看的語言,五個入口同一個集合(語言表的順序)。
     Kotlin 無條件算(照現況);其他語言要專案宣告了它的測試平台、而且生效日不晚於今天。誠實層「選擇點實際看的副檔名」也由這個集合衍生。"""
     return tuple(lang for lang, row in _CHOICE_LANGS.items()
-                 if row["manual_always"] or (_platform_declares(rr, row["profile"]) and _choice_lang_since(lang) <= _choice_today()))
+                 if row["manual_always"] or (_platform_declares(rr, row["profile"]) and _choice_lang_live(lang)))
 
 
 def _choice_seen_exts(rr):
@@ -88769,10 +88781,10 @@ def _choice_push_switch(rr):
     for lang, row in _CHOICE_LANGS.items():
         if row["declared_by"] != "config" or not _platform_declares(rr, row["profile"]):
             continue
-        s = _choice_lang_since(lang)
-        if s <= today:
+        if _choice_lang_live(lang):
             on = True
             continue
+        s = _choice_lang_since(lang)
         name = next((n for n in (row["since_env"], "LUMOS_CHOICE_SINCE") if _choice_env_day(n) == s), None)
         if name:
             print(f"{P} 選擇點那一道對 {row['label']} 被環境變數關掉({name}={s})")
@@ -88792,7 +88804,7 @@ def _choice_push_scan(rr, at_sha, rng, site="push"):
         return "unverified", _choice_push_unverified(rr, at_sha, f"判不了要不要求:{e}", site=site)
     for lang, row in _CHOICE_LANGS.items():
         # 宣告了平台、已生效、改到正式碼、碰到的進行中計劃卻都早於生效日:不要求,但誠實層把它算成看過,要講一行(Kotlin 照現況不印)
-        if not row["legacy"] and whys.get(lang) == _CHOICE_WHY_OLD_PLANS and _choice_lang_since(lang) <= _choice_today():
+        if not row["legacy"] and whys.get(lang) == _CHOICE_WHY_OLD_PLANS and _choice_lang_live(lang):
             print(f"提醒:這次改到 {n_files[lang]} 支 {'、'.join(_choice_lang_exts(lang))} 正式碼,碰到的進行中計劃都早於 {row['label']} 選擇點的生效日"
                   f"({_choice_lang_since(lang)}),這次沒檢查它們")
     if not req:
@@ -89834,7 +89846,7 @@ def _unseen_choice_lines(res, rr=None):
     for lang, row in _CHOICE_LANGS.items():
         if rr is None or row["manual_always"] or not _platform_declares(rr, row["profile"]):
             continue
-        if _choice_lang_since(lang) <= _choice_today():   # 只列這次真的生效的語言(還沒生效的另印一行,代碼審 r2 u1)
+        if _choice_lang_live(lang):   # 只列這次真的生效的語言(還沒生效的另印一行,代碼審 r2 u1;判斷跟手動入口同一支,r3 a2)
             labels.append(row["label"])
         exts = _choice_lang_exts(lang)
         mine = [f for f in files if f[1] in exts]
@@ -91898,7 +91910,7 @@ def cmd_python_path():
     return 0
 
 
-_TEST_QUALITY_BUNDLE_DIGESTS = {'test_quality_semgrep.py': 'cad1b274463f63f03c2e694ef4f8574178e1adff4b9973cef205b7ff78942290', 'test_quality_scan.py': 'f67967665d3276e8babfba851b2c1d2e76b8da104ca70ddce9ac795017891435', 'test_quality.py': '75c4ac7937fdc63aa2545c5c5687c2c37eaf344dba006621c8bf12a0248004e2'}
+_TEST_QUALITY_BUNDLE_DIGESTS = {'test_quality_semgrep.py': 'cad1b274463f63f03c2e694ef4f8574178e1adff4b9973cef205b7ff78942290', 'test_quality_scan.py': 'f67967665d3276e8babfba851b2c1d2e76b8da104ca70ddce9ac795017891435', 'test_quality.py': '91ec7f41e892271d2ef5c8feec30923cb65c5d00154db7548312b80a79af0477'}
 
 
 # 載入順序=依賴順序:轉接器頂層 import 共用 runner,被依賴者要先從已驗 bytes 登記,

@@ -1,6 +1,6 @@
 ---
 type: issue
-status: open
+status: resolved
 created: 2026-12-07
 updated: 2026-12-07
 aliases: []
@@ -9,12 +9,13 @@ about_code:
   - configs/ast-grep/csharp-choice/rules-arid/arid.yml
 tags:
   - type/issue
-  - status/open
+  - status/resolved
   - scope/stack-knowledge
 summary: |-
-  PITFALL:C# 選擇點代碼審第三輪放行 11 條小問題,其中 7 條是第二輪修補帶出的文件落後與規則收窄過頭 [出處:governance/review-reports/code-CSharp選擇點回指b/r3-intake.md] [根因:末輪折入會變成沒人審的改動,照末輪紀律放行並帶到第 2 層後半分支修] [repro:讀 r3-intake〈發現清單〉各條的兩版重現]
+  PITFALL:C# 選擇點代碼審第三輪放行 11 條小問題,其中 7 條是第二輪修補帶出的文件落後與規則收窄過頭 [出處:governance/review-reports/code-CSharp選擇點回指b/r3-intake.md] [根因:末輪折入會變成沒人審的改動,照末輪紀律放行並帶到第 2 層後半分支修] [repro:讀 r3-intake〈發現清單〉各條的兩版重現] [修法:2026-12-07 在第 2 層後半分支修完 10 條、m2 只寫進計劃〈實務隱患〉並帶 REVISIT;各條位置與守的測試見〈修補紀錄〉]
 related:
   - "[[Projects/CSharp選擇點回指_計劃]]"
+  - "[[Issues/CSharp選擇點子三連帶改動待辦]]"
 ---
 # CSharp選擇點代碼審末輪放行待修
 
@@ -34,10 +35,7 @@ C# 選擇點回指的代碼審跑到上限第三輪,這輪七席只報小問題(
 - n4:計劃「共用路徑改動只有兩處」跟〈回退〉的「三處」打架,也都沒列讀不了 UTF-8 的 `.cs` 記 drifted。
 - n5:測試輔助字樣寫「整段等於」,實作是點分段比對。
 
-另外兩件來自第 3 層測試比對子三的設計審(它依賴語言表 C# 那一列的 `run_env`),子三合進主線前要處理:
-
-- 計劃〈回退〉「改程式退:語言表 csharp 那一列拿掉」補一句「拿掉前先退測試比對子三,或同時退」;子三那邊已折成列不在就判沒證據、不丟例外。
-- 子三設計審架構對齊席建議:C# 跑法裡「建結果夾、填 run_env、結束刪夾」抽成共用函式,讓子三與壞法批次不各寫一份(建議,不是必修)。
+子三那幾件(第 3 層測試比對子三會連帶改到選擇點的項目)不在這次修補範圍,2026-12-07 搬到 [[Issues/CSharp選擇點子三連帶改動待辦]]。
 
 ## 根因
 
@@ -51,4 +49,14 @@ C# 選擇點回指的代碼審跑到上限第三輪,這輪七席只報小問題(
 
 第 2 層後半那個分支(C# 型錄與業務選擇點)rebase 上主線後,把上面 11 條一起修進去、各補測試,過它自己的那輪代碼審;修完把本篇狀態改成 resolved 並附那輪的卷證位置。
 
-REVISIT:2027-01-31 第 2 層後半分支合併時確認本篇 11 條都修了,沒修完的寫明原因或另開
+## 修補紀錄(2026-12-07,第 2 層後半分支 csharp-l2b-design)
+
+每條先寫會紅的測試再修;那輪代碼審的卷證由這個分支推之前的代碼審補上。
+
+- a1:改在讀法本身 `scripts/test_quality.py` 的 `junit()` 把 LookupError 轉成 `report_unparseable` 的拒收(`scripts/lumos` 的配套指紋 `_TEST_QUALITY_BUNDLE_DIGESTS` 跟著更新),所有讀 JUnit 的路一起受惠:`_secev_junit_facts`(安全證據閘、Maestro 報告)、`_choice_merge_facts`(Kotlin 合併快篩)、`_e2e_junit_ok`、`test-quality capture`。測試 `t_cs_choice_fix6_junit_unknown_encoding`。
+- a2:抽出 `_choice_lang_live`,`_choice_manual_langs`、`_unseen_choice_lines`、`_choice_push_switch`、`_choice_push_scan` 的提醒都呼叫它。測試 `t_cs_choice_fix6_live_lang_one_judge`。
+- u1、b3:`configs/ast-grep/csharp-choice/rules-arid/arid.yml` 的 CA-1 Serilog 認法改看語法樹結構(`serilog-call`、`sl-base`、`sl-fc1`~`sl-fc4`),樣本 `arid.cs` 補命中與不中。`Write(level, …)`、`Write(logEvent)`、五段以上的 ForContext 鏈寫成已知漏挑(計劃〈不做〉、型錄 CA-1 那列)。測試 `t_cs_choice_fix6_serilog_arid_structure`。
+- m1:`scripts/lumos` 的 `_CHOICE_RUN_ENV_USER_FIRST` 改成名字組,`_ChoiceCsRun.run` 認四個名字(`DOTNET_`/`COMPlus_` 前綴的 `GCHeapHardLimit` 與 `GCHeapHardLimitPercent`)。測試 `t_cs_choice_fix6_gc_limit_aliases`。
+- m2:沒改程式,只在計劃〈實務隱患〉寫明並帶 REVISIT:既有的有界讀法只讀頭或尾,保不住中段 `keep_re` 命中行(合約測試閘靠它),要改就是改寫共用核心。
+- u2、u3、n4、n5:型錄 CA-1 那列、計劃(範圍開頭、範圍 3、範圍 8、〈實務隱患〉、S17、〈回退〉、〈依據來源〉)、`skills/csharp-idioms/SKILL.md`、[[Systems/test-guard]] 摘要、`t_cs_choice_run_env` 的說明與檢查名。測試 `t_cs_choice_fix6_docs_synced`。
+- n3:[[Systems/csharp規則包]] 摘要原本就有一行 SEE 連到 [[Systems/規格閘]](發現時沒注意到);這次另補一行 WHY 記 CA-1 認法的取捨,PITFALL 照舊留在規格閘並更新成現在的認法。

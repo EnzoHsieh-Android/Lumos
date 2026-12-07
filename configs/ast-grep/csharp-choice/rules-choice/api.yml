@@ -1,3 +1,6 @@
+# 第二批(CS-48 起,業務寫法,[[Projects/CSharp型錄與業務選擇點_計劃]]):API 類的列照類別接在這支檔尾端(CS-48、CS-50 到 CS-52、CS-55、CS-56、CS-58 到 CS-65、
+# CS-67、CS-68、CS-73 到 CS-75);CS-49、CS-57、CS-66、CS-69、CS-70、CS-71 是空號(型錄撤號行)。「整個呼叫」的列命中整個呼叫運算式(從接收者開頭起算)、
+# $A 是接收者,壞法「(拿掉呼叫)」把 $A 結尾到命中結尾那一段拿掉;「運算元起始」的列命中的節點整個換成樣板;「引數」的列命中屬性的整個引數清單。
 # API 兄弟寫法:方法名與列舉成員名。命中的節點就是那個識別字本身,壞法是把整個識別字換成樣板;
 # 只認「被呼叫的成員名」與「成員存取的成員名」位置,宣告處的同名識別字(public int Min { get; set; })不中
 id: CS-19
@@ -580,3 +583,334 @@ rule:
                 inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
       # 成員存取的接收者位置(AddDays.Run() 的 AddDays)不是成員名
       - inside: {kind: member_access_expression, field: expression}
+---
+id: CS-48
+language: csharp
+severity: hint
+message: ThenInclude(壞法:拿掉呼叫,第二層關聯不載入)
+rule:
+  pattern:
+    context: 'class C { void M() { var x = $A.ThenInclude($$$ARGS); } }'
+    selector: invocation_expression
+  all:
+    - any:
+        # 呼叫自己是一整句、接收者又不是另一個呼叫時(q.ThenInclude(…);),拿掉會剩「q;」編不過,不收
+        - not: {inside: {kind: expression_statement}}
+        - has: {field: function, has: {field: expression, kind: invocation_expression}}
+    # 後面緊接另一個 ThenInclude 時不收:拿掉前一個,後一個的 lambda 型別接不上(2026-12-05 實測 CS1061);只挑鏈上最後一個
+    - not: {inside: {kind: member_access_expression, regex: '[.]\s*ThenInclude$'}}
+---
+id: CS-50
+language: csharp
+severity: hint
+message: FirstOrDefaultAsync(兄弟寫法 FirstAsync、SingleOrDefaultAsync)
+rule:
+  kind: identifier
+  regex: '^FirstOrDefaultAsync$'
+  not:
+    any:
+      # 只認「被呼叫的成員名」:父節點是成員存取(a.FirstOrDefaultAsync(…))或條件存取的成員綁定(a?.FirstOrDefaultAsync(…)),而且那個存取就是呼叫的對象。
+      # 宣告處的同名識別字、泛型方法名(FirstOrDefaultAsync<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
+      - inside:
+          not:
+            any:
+              - kind: member_access_expression
+                inside: {kind: invocation_expression}
+              - kind: member_binding_expression
+                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
+      # 成員存取的接收者位置(FirstOrDefaultAsync.Run() 的 FirstOrDefaultAsync)不是成員名
+      - inside: {kind: member_access_expression, field: expression}
+---
+id: CS-51
+language: csharp
+severity: hint
+message: SingleAsync(兄弟寫法 SingleOrDefaultAsync、FirstAsync)
+rule:
+  kind: identifier
+  regex: '^SingleAsync$'
+  not:
+    any:
+      # 只認「被呼叫的成員名」:父節點是成員存取(a.SingleAsync(…))或條件存取的成員綁定(a?.SingleAsync(…)),而且那個存取就是呼叫的對象。
+      # 宣告處的同名識別字、泛型方法名(SingleAsync<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
+      - inside:
+          not:
+            any:
+              - kind: member_access_expression
+                inside: {kind: invocation_expression}
+              - kind: member_binding_expression
+                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
+      # 成員存取的接收者位置(SingleAsync.Run() 的 SingleAsync)不是成員名
+      - inside: {kind: member_access_expression, field: expression}
+---
+id: CS-52
+language: csharp
+severity: hint
+message: 鏈式的 EnsureSuccessStatusCode()(壞法:拿掉呼叫,非 2xx 當成功往下走)
+rule:
+  pattern:
+    context: 'class C { void M() { var x = $A.EnsureSuccessStatusCode(); } }'
+    selector: invocation_expression
+  any:
+    # 呼叫自己是一整句、接收者又不是另一個呼叫時(resp.EnsureSuccessStatusCode();),拿掉會剩「resp;」編不過,不收(那個形狀歸 CS-15 與 CS-53)
+    # 運算式本體(`void M(…) => r.EnsureSuccessStatusCode();`)與 lambda 本體(`r => r.EnsureSuccessStatusCode()`)同理:
+    # 回傳 void 時拿掉剩「=> r」編不過(2026-12-06 經引擎實測 CS0201);語法樹分不出回不回傳值,一律不收(少檢查的方向)
+    - all:
+        - not: {inside: {kind: expression_statement}}
+        - not: {inside: {kind: arrow_expression_clause}}
+        - not: {inside: {kind: lambda_expression, field: body}}
+    - has: {field: function, has: {field: expression, kind: invocation_expression}}
+---
+id: CS-55
+language: csharp
+severity: hint
+message: AddStandardResilienceHandler(壞法:拿掉呼叫,外呼沒有重試、逾時、斷路)
+rule:
+  pattern:
+    context: 'class C { void M() { var x = $A.AddStandardResilienceHandler($$$ARGS); } }'
+    selector: invocation_expression
+  all:
+    - any:
+        # 呼叫自己是一整句、接收者又不是另一個呼叫時(b.AddStandardResilienceHandler();),拿掉會剩「b;」編不過,不收;
+        # 運算式本體與 lambda 本體同理(同 CS-52;2026-12-06 經引擎實測 CS0201)
+        - all:
+            - not: {inside: {kind: expression_statement}}
+            - not: {inside: {kind: arrow_expression_clause}}
+            - not: {inside: {kind: lambda_expression, field: body}}
+        - has: {field: function, has: {field: expression, kind: invocation_expression}}
+    # 後面還接別的成員(.Configure(…)、.SelectPipelineByAuthority())時不收:那些方法只在這個呼叫回傳的型別上有,
+    # 拿掉之後接不上(2026-12-06 經引擎實跑:CS1929)
+    - not: {inside: {kind: member_access_expression, field: expression}}
+---
+id: CS-56
+language: csharp
+severity: hint
+message: MaxRetryAttempts 的次數(壞法:換成 1)
+rule:
+  # 命中指派右邊的整數字面值(逐項指派與物件初始化器都是 assignment_expression);本來就是 1 的不收(換了等價)
+  kind: integer_literal
+  not: {regex: '^1$'}
+  inside:
+    kind: assignment_expression
+    has: {field: left, regex: '(^|\.)MaxRetryAttempts$'}
+---
+id: CS-58
+language: csharp
+severity: hint
+message: "[Authorize(…)] 的引數(壞法:刪掉引數,只剩要登入、不看角色與政策)"
+rule:
+  # 命中屬性的整個引數清單(含括號),刪掉後剩 [Authorize];空的 [Authorize()] 不收(刪了等價);名字只認 Authorize、AuthorizeAttribute(可帶命名空間)
+  kind: attribute_argument_list
+  has: {kind: attribute_argument}
+  inside:
+    kind: attribute
+    has: {field: name, regex: '(^|\.)Authorize(Attribute)?$'}
+---
+id: CS-59
+language: csharp
+severity: hint
+message: decimal.Round 明寫無條件捨去或進位(壞法:拿掉第三個引數,吃框架預設的四捨六入五成雙)
+rule:
+  # 命中整個呼叫,$A、$B 是前兩個引數。只收 ToZero、ToNegativeInfinity、ToPositiveInfinity 三種:
+  # ToEven 拿掉等價;AwayFromZero 拿掉就是換成 ToEven,跟第一批 CS-44 的壞法行為完全相同(2026-12-05 真值表實跑),不重複收
+  any:
+    - pattern:
+        context: 'class C { void M() { var x = decimal.Round($A, $B, MidpointRounding.$M); } }'
+        selector: invocation_expression
+    - pattern:
+        context: 'class C { void M() { var x = Decimal.Round($A, $B, MidpointRounding.$M); } }'
+        selector: invocation_expression
+constraints:
+  M: {not: {regex: '^(ToEven|AwayFromZero)$'}}
+---
+id: CS-60
+language: csharp
+severity: hint
+message: CultureInfo.CurrentCulture(兄弟寫法 InvariantCulture)
+rule:
+  kind: identifier
+  regex: '^CurrentCulture$'
+  all:
+    # 只認成員存取 CultureInfo.CurrentCulture 的成員名位置(可帶 System.Globalization. 開頭);別的型別的同名成員、宣告處的同名識別字不中
+    - not:
+        inside:
+          not:
+            kind: member_access_expression
+            regex: '^(System\s*\.\s*Globalization\s*\.\s*)?CultureInfo\s*\.\s*CurrentCulture$'
+    # 指派的左邊(CultureInfo.CurrentCulture = …)不收:InvariantCulture 是唯讀的,換上去編不過(2026-12-06 經引擎實跑:CS0200)
+    - not:
+        inside:
+          kind: member_access_expression
+          inside: {kind: assignment_expression, field: left}
+---
+id: CS-61
+language: csharp
+severity: hint
+message: TransactionScopeOption.RequiresNew(兄弟寫法 Required)
+rule:
+  kind: identifier
+  regex: '^RequiresNew$'
+  # 只認成員存取 TransactionScopeOption.RequiresNew 的成員名位置(可帶 System.Transactions. 開頭)
+  not:
+    inside:
+      not:
+        kind: member_access_expression
+        regex: '^(System\s*\.\s*Transactions\s*\.\s*)?TransactionScopeOption\s*\.\s*RequiresNew$'
+---
+id: CS-62
+language: csharp
+severity: hint
+message: TransactionScopeOption.Required(兄弟寫法 RequiresNew)
+rule:
+  kind: identifier
+  regex: '^Required$'
+  # 只認成員存取 TransactionScopeOption.Required 的成員名位置;外面沒有交易時換了等價
+  not:
+    inside:
+      not:
+        kind: member_access_expression
+        regex: '^(System\s*\.\s*Transactions\s*\.\s*)?TransactionScopeOption\s*\.\s*Required$'
+---
+id: CS-63
+language: csharp
+severity: hint
+message: TransactionScopeOption.Suppress(兄弟寫法 Required)
+rule:
+  kind: identifier
+  regex: '^Suppress$'
+  # 只認成員存取 TransactionScopeOption.Suppress 的成員名位置;TransactionScopeAsyncFlowOption.Suppress 不中
+  not:
+    inside:
+      not:
+        kind: member_access_expression
+        regex: '^(System\s*\.\s*Transactions\s*\.\s*)?TransactionScopeOption\s*\.\s*Suppress$'
+---
+id: CS-64
+language: csharp
+severity: hint
+message: Include(壞法:拿掉呼叫,關聯不載入)
+rule:
+  pattern:
+    context: 'class C { void M() { var x = $A.Include($$$ARGS); } }'
+    selector: invocation_expression
+  all:
+    - any:
+        # 呼叫自己是一整句、接收者又不是另一個呼叫時,拿掉會剩「x;」編不過,不收
+        - not: {inside: {kind: expression_statement}}
+        - has: {field: function, has: {field: expression, kind: invocation_expression}}
+    # 後面緊接 ThenInclude 時不收:拿掉 Include,ThenInclude 接不上(2026-12-05 實測 CS1061)
+    - not: {inside: {kind: member_access_expression, regex: '[.]\s*ThenInclude$'}}
+---
+id: CS-65
+language: csharp
+severity: hint
+message: IgnoreQueryFilters(壞法:拿掉呼叫,全域篩選又生效)
+rule:
+  pattern:
+    context: 'class C { void M() { var x = $A.IgnoreQueryFilters(); } }'
+    selector: invocation_expression
+  all:
+    - any:
+        # 呼叫自己是一整句、接收者又不是另一個呼叫時,拿掉會剩「x;」編不過,不收
+        - not: {inside: {kind: expression_statement}}
+        - has: {field: function, has: {field: expression, kind: invocation_expression}}
+---
+id: CS-67
+language: csharp
+severity: hint
+message: FirstAsync(兄弟寫法 FirstOrDefaultAsync、SingleAsync)
+rule:
+  kind: identifier
+  regex: '^FirstAsync$'
+  not:
+    any:
+      # 只認「被呼叫的成員名」(同 CS-50、CS-51):宣告處的同名識別字、泛型方法名、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
+      - inside:
+          not:
+            any:
+              - kind: member_access_expression
+                inside: {kind: invocation_expression}
+              - kind: member_binding_expression
+                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
+      # 成員存取的接收者位置(FirstAsync.Run() 的 FirstAsync)不是成員名
+      - inside: {kind: member_access_expression, field: expression}
+---
+id: CS-68
+language: csharp
+severity: hint
+message: SingleOrDefaultAsync(兄弟寫法 SingleAsync、FirstOrDefaultAsync)
+rule:
+  kind: identifier
+  regex: '^SingleOrDefaultAsync$'
+  not:
+    any:
+      # 只認「被呼叫的成員名」(同 CS-50、CS-51):宣告處的同名識別字、泛型方法名、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
+      - inside:
+          not:
+            any:
+              - kind: member_access_expression
+                inside: {kind: invocation_expression}
+              - kind: member_binding_expression
+                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
+      # 成員存取的接收者位置(SingleOrDefaultAsync.Run() 的 SingleOrDefaultAsync)不是成員名
+      - inside: {kind: member_access_expression, field: expression}
+---
+id: CS-73
+language: csharp
+severity: hint
+message: Math.Round 明寫無條件捨去或進位(壞法:拿掉第三個引數,吃框架預設的四捨六入五成雙)
+rule:
+  # 同 CS-59,對象是 Math.Round;ToEven(等價)與 AwayFromZero(跟 CS-44 重複)不收
+  pattern:
+    context: 'class C { void M() { var x = Math.Round($A, $B, MidpointRounding.$M); } }'
+    selector: invocation_expression
+constraints:
+  M: {not: {regex: '^(ToEven|AwayFromZero)$'}}
+---
+id: CS-74
+language: csharp
+severity: hint
+message: CultureInfo.InvariantCulture(兄弟寫法 CurrentCulture)
+rule:
+  kind: identifier
+  regex: '^InvariantCulture$'
+  # 只認成員存取 CultureInfo.InvariantCulture 的成員名位置(同 CS-60)
+  not:
+    inside:
+      not:
+        kind: member_access_expression
+        regex: '^(System\s*\.\s*Globalization\s*\.\s*)?CultureInfo\s*\.\s*InvariantCulture$'
+---
+id: CS-75
+language: csharp
+severity: hint
+message: MidpointRounding 的無條件捨去或進位(兄弟寫法 AwayFromZero)
+rule:
+  kind: identifier
+  regex: '^(ToZero|ToNegativeInfinity|ToPositiveInfinity)$'
+  all:
+    # 只認成員存取 MidpointRounding.<成員> 的成員名位置(可帶 System. 開頭)
+    - not:
+        inside:
+          not:
+            kind: member_access_expression
+            regex: '^(System\s*\.\s*)?MidpointRounding\s*\.\s*(ToZero|ToNegativeInfinity|ToPositiveInfinity)$'
+    # 寫在三個引數的 decimal.Round、Decimal.Round、Math.Round 裡的由 CS-59、CS-73 收(問的是同一題),這裡不重複;
+    # 這一列收其餘位置:兩個引數的 Round、當參數傳給別的方法、存進變數或欄位
+    - not:
+        inside:
+          kind: member_access_expression
+          inside:
+            kind: argument
+            inside:
+              kind: argument_list
+              inside:
+                any:
+                  - pattern:
+                      context: 'class C { void M() { var x = decimal.Round($A, $B, MidpointRounding.$M); } }'
+                      selector: invocation_expression
+                  - pattern:
+                      context: 'class C { void M() { var x = Decimal.Round($A, $B, MidpointRounding.$M); } }'
+                      selector: invocation_expression
+                  - pattern:
+                      context: 'class C { void M() { var x = Math.Round($A, $B, MidpointRounding.$M); } }'
+                      selector: invocation_expression

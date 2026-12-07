@@ -1,0 +1,1010 @@
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/au.yml b/configs/ast-grep/csharp-choice/rules-choice/au.yml
+new file mode 100644
+index 000000000..9173c9f65
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-choice/au.yml
+@@ -0,0 +1,25 @@
++# 後半批(業務寫法)授權:CS-57、CS-58。
++id: CS-57
++language: csharp
++severity: hint
++message: RequireAuthorization(壞法:拿掉呼叫,端點不用登入就能打)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.RequireAuthorization($$$ARGS); } }'
++    selector: invocation_expression
++  any:
++    # 呼叫自己是一整句、接收者又不是另一個呼叫時(g.RequireAuthorization();),拿掉會剩「g;」編不過,不收
++    - not: {inside: {kind: expression_statement}}
++    - has: {field: function, has: {field: expression, kind: invocation_expression}}
++---
++id: CS-58
++language: csharp
++severity: hint
++message: "[Authorize(…)] 的引數(壞法:刪掉引數,只剩要登入、不看角色與政策)"
++rule:
++  # 命中屬性的整個引數清單(含括號),刪掉後剩 [Authorize];空的 [Authorize()] 不收(刪了等價);名字只認 Authorize、AuthorizeAttribute(可帶命名空間)
++  kind: attribute_argument_list
++  has: {kind: attribute_argument}
++  inside:
++    kind: attribute
++    has: {field: name, regex: '(^|\.)Authorize(Attribute)?$'}
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/cc.yml b/configs/ast-grep/csharp-choice/rules-choice/cc.yml
+new file mode 100644
+index 000000000..782a020aa
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-choice/cc.yml
+@@ -0,0 +1,55 @@
++# 後半批第二輪(業務寫法)併發與冪等:CS-69 到 CS-72。
++# CS-69 到 CS-71 是「拿掉呼叫」(同 CS-48):只收不帶引數的呼叫,IsUnique(false) 這類明寫引數的不中。
++# CS-72 是「刪掉陳述」:整句是指派(不是呼叫),第一批 CS-15 只收呼叫陳述,兩邊不會命中同一個節點。
++id: CS-69
++language: csharp
++severity: hint
++message: IsUnique()(壞法:拿掉呼叫,索引不再擋重複)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.IsUnique(); } }'
++    selector: invocation_expression
++  all:
++    - any:
++        # 呼叫自己是一整句、接收者又不是另一個呼叫時,拿掉會剩「x;」編不過,不收
++        - not: {inside: {kind: expression_statement}}
++        - has: {field: function, has: {field: expression, kind: invocation_expression}}
++---
++id: CS-70
++language: csharp
++severity: hint
++message: IsConcurrencyToken()(壞法:拿掉呼叫,後存的直接蓋掉)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.IsConcurrencyToken(); } }'
++    selector: invocation_expression
++  all:
++    - any:
++        # 呼叫自己是一整句、接收者又不是另一個呼叫時,拿掉會剩「x;」編不過,不收
++        - not: {inside: {kind: expression_statement}}
++        - has: {field: function, has: {field: expression, kind: invocation_expression}}
++---
++id: CS-71
++language: csharp
++severity: hint
++message: IsRowVersion()(壞法:拿掉呼叫,沒有版本欄可比)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.IsRowVersion(); } }'
++    selector: invocation_expression
++  all:
++    - any:
++        # 呼叫自己是一整句、接收者又不是另一個呼叫時,拿掉會剩「x;」編不過,不收
++        - not: {inside: {kind: expression_statement}}
++        - has: {field: function, has: {field: expression, kind: invocation_expression}}
++---
++id: CS-72
++language: csharp
++severity: hint
++message: 把用戶端帶來的版本塞進 OriginalValue 的那一句(壞法:刪掉整句,拿舊畫面送出也存得進去)
++rule:
++  pattern:
++    context: 'class C { void M() { $A.Property($$$P).OriginalValue = $B; } }'
++    selector: expression_statement
++  # 只收大括號區塊的直接子陳述(沒大括號的 if 本體刪掉會把下一句吃進去);雙重否定的理由同 sbr.yml
++  not: {inside: {not: {kind: block}}}
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/ef.yml b/configs/ast-grep/csharp-choice/rules-choice/ef.yml
+new file mode 100644
+index 000000000..4a5be4c48
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-choice/ef.yml
+@@ -0,0 +1,157 @@
++# 後半批(業務寫法)EF Core 查詢與關聯:CS-48 到 CS-51;第二輪 CS-64 到 CS-68 接在檔尾。寫法照 api.yml(方法名與列舉成員名)與 nul.yml(帶外框程式的樣式加選擇器)。
++# 「整個呼叫」的列命中整個呼叫運算式(從接收者開頭起算)、$A 是接收者;壞法「(拿掉呼叫)」把 $A 結尾到命中結尾那一段拿掉。
++id: CS-48
++language: csharp
++severity: hint
++message: ThenInclude(壞法:拿掉呼叫,第二層關聯不載入)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.ThenInclude($$$ARGS); } }'
++    selector: invocation_expression
++  all:
++    - any:
++        # 呼叫自己是一整句、接收者又不是另一個呼叫時(q.ThenInclude(…);),拿掉會剩「q;」編不過,不收
++        - not: {inside: {kind: expression_statement}}
++        - has: {field: function, has: {field: expression, kind: invocation_expression}}
++    # 後面緊接另一個 ThenInclude 時不收:拿掉前一個,後一個的 lambda 型別接不上(2026-12-05 實測 CS1061);只挑鏈上最後一個
++    - not: {inside: {kind: member_access_expression, regex: '[.]\s*ThenInclude$'}}
++---
++id: CS-49
++language: csharp
++severity: hint
++message: DeleteBehavior.Restrict(兄弟寫法 Cascade)
++rule:
++  kind: identifier
++  regex: '^Restrict$'
++  # 只認成員存取 DeleteBehavior.Restrict 的成員名位置(可帶 Microsoft.EntityFrameworkCore. 開頭);別的型別的同名成員、宣告處的同名識別字不中
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(Microsoft\s*\.\s*EntityFrameworkCore\s*\.\s*)?DeleteBehavior\s*\.\s*Restrict$'
++---
++id: CS-50
++language: csharp
++severity: hint
++message: FirstOrDefaultAsync(兄弟寫法 FirstAsync、SingleOrDefaultAsync)
++rule:
++  kind: identifier
++  regex: '^FirstOrDefaultAsync$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.FirstOrDefaultAsync(…))或條件存取的成員綁定(a?.FirstOrDefaultAsync(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(FirstOrDefaultAsync<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(FirstOrDefaultAsync.Run() 的 FirstOrDefaultAsync)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-51
++language: csharp
++severity: hint
++message: SingleAsync(兄弟寫法 SingleOrDefaultAsync、FirstAsync)
++rule:
++  kind: identifier
++  regex: '^SingleAsync$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.SingleAsync(…))或條件存取的成員綁定(a?.SingleAsync(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(SingleAsync<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(SingleAsync.Run() 的 SingleAsync)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-64
++language: csharp
++severity: hint
++message: Include(壞法:拿掉呼叫,關聯不載入)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.Include($$$ARGS); } }'
++    selector: invocation_expression
++  all:
++    - any:
++        # 呼叫自己是一整句、接收者又不是另一個呼叫時,拿掉會剩「x;」編不過,不收
++        - not: {inside: {kind: expression_statement}}
++        - has: {field: function, has: {field: expression, kind: invocation_expression}}
++    # 後面緊接 ThenInclude 時不收:拿掉 Include,ThenInclude 接不上(2026-12-05 實測 CS1061)
++    - not: {inside: {kind: member_access_expression, regex: '[.]\s*ThenInclude$'}}
++---
++id: CS-65
++language: csharp
++severity: hint
++message: IgnoreQueryFilters(壞法:拿掉呼叫,全域篩選又生效)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.IgnoreQueryFilters(); } }'
++    selector: invocation_expression
++  all:
++    - any:
++        # 呼叫自己是一整句、接收者又不是另一個呼叫時,拿掉會剩「x;」編不過,不收
++        - not: {inside: {kind: expression_statement}}
++        - has: {field: function, has: {field: expression, kind: invocation_expression}}
++---
++id: CS-66
++language: csharp
++severity: hint
++message: DeleteBehavior.Cascade(兄弟寫法 Restrict)
++rule:
++  kind: identifier
++  regex: '^Cascade$'
++  # 只認成員存取 DeleteBehavior.Cascade 的成員名位置(同 CS-49)
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(Microsoft\s*\.\s*EntityFrameworkCore\s*\.\s*)?DeleteBehavior\s*\.\s*Cascade$'
++---
++id: CS-67
++language: csharp
++severity: hint
++message: FirstAsync(兄弟寫法 FirstOrDefaultAsync、SingleAsync)
++rule:
++  kind: identifier
++  regex: '^FirstAsync$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」(同 CS-50、CS-51):宣告處的同名識別字、泛型方法名、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(FirstAsync.Run() 的 FirstAsync)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-68
++language: csharp
++severity: hint
++message: SingleOrDefaultAsync(兄弟寫法 SingleAsync、FirstOrDefaultAsync)
++rule:
++  kind: identifier
++  regex: '^SingleOrDefaultAsync$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」(同 CS-50、CS-51):宣告處的同名識別字、泛型方法名、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(SingleOrDefaultAsync.Run() 的 SingleOrDefaultAsync)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/mt.yml b/configs/ast-grep/csharp-choice/rules-choice/mt.yml
+new file mode 100644
+index 000000000..acdc7a7a7
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-choice/mt.yml
+@@ -0,0 +1,98 @@
++# 後半批(業務寫法)金額與文化:CS-59、CS-60;第二輪 CS-73 到 CS-75 接在檔尾。
++id: CS-59
++language: csharp
++severity: hint
++message: decimal.Round 明寫無條件捨去或進位(壞法:拿掉第三個引數,吃框架預設的四捨六入五成雙)
++rule:
++  # 命中整個呼叫,$A、$B 是前兩個引數。只收 ToZero、ToNegativeInfinity、ToPositiveInfinity 三種:
++  # ToEven 拿掉等價;AwayFromZero 拿掉就是換成 ToEven,跟第一批 CS-44 的壞法行為完全相同(2026-12-05 真值表實跑),不重複收
++  any:
++    - pattern:
++        context: 'class C { void M() { var x = decimal.Round($A, $B, MidpointRounding.$M); } }'
++        selector: invocation_expression
++    - pattern:
++        context: 'class C { void M() { var x = Decimal.Round($A, $B, MidpointRounding.$M); } }'
++        selector: invocation_expression
++constraints:
++  M: {not: {regex: '^(ToEven|AwayFromZero)$'}}
++---
++id: CS-60
++language: csharp
++severity: hint
++message: CultureInfo.CurrentCulture(兄弟寫法 InvariantCulture)
++rule:
++  kind: identifier
++  regex: '^CurrentCulture$'
++  all:
++    # 只認成員存取 CultureInfo.CurrentCulture 的成員名位置(可帶 System.Globalization. 開頭);別的型別的同名成員、宣告處的同名識別字不中
++    - not:
++        inside:
++          not:
++            kind: member_access_expression
++            regex: '^(System\s*\.\s*Globalization\s*\.\s*)?CultureInfo\s*\.\s*CurrentCulture$'
++    # 指派的左邊(CultureInfo.CurrentCulture = …)不收:InvariantCulture 是唯讀的,換上去編不過(2026-12-06 經引擎實跑:CS0200)
++    - not:
++        inside:
++          kind: member_access_expression
++          inside: {kind: assignment_expression, field: left}
++---
++id: CS-73
++language: csharp
++severity: hint
++message: Math.Round 明寫無條件捨去或進位(壞法:拿掉第三個引數,吃框架預設的四捨六入五成雙)
++rule:
++  # 同 CS-59,對象是 Math.Round;ToEven(等價)與 AwayFromZero(跟 CS-44 重複)不收
++  pattern:
++    context: 'class C { void M() { var x = Math.Round($A, $B, MidpointRounding.$M); } }'
++    selector: invocation_expression
++constraints:
++  M: {not: {regex: '^(ToEven|AwayFromZero)$'}}
++---
++id: CS-74
++language: csharp
++severity: hint
++message: CultureInfo.InvariantCulture(兄弟寫法 CurrentCulture)
++rule:
++  kind: identifier
++  regex: '^InvariantCulture$'
++  # 只認成員存取 CultureInfo.InvariantCulture 的成員名位置(同 CS-60)
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(System\s*\.\s*Globalization\s*\.\s*)?CultureInfo\s*\.\s*InvariantCulture$'
++---
++id: CS-75
++language: csharp
++severity: hint
++message: MidpointRounding 的無條件捨去或進位(兄弟寫法 AwayFromZero)
++rule:
++  kind: identifier
++  regex: '^(ToZero|ToNegativeInfinity|ToPositiveInfinity)$'
++  all:
++    # 只認成員存取 MidpointRounding.<成員> 的成員名位置(可帶 System. 開頭)
++    - not:
++        inside:
++          not:
++            kind: member_access_expression
++            regex: '^(System\s*\.\s*)?MidpointRounding\s*\.\s*(ToZero|ToNegativeInfinity|ToPositiveInfinity)$'
++    # 寫在三個引數的 decimal.Round、Decimal.Round、Math.Round 裡的由 CS-59、CS-73 收(問的是同一題),這裡不重複;
++    # 這一列收其餘位置:兩個引數的 Round、當參數傳給別的方法、存進變數或欄位
++    - not:
++        inside:
++          kind: member_access_expression
++          inside:
++            kind: argument
++            inside:
++              kind: argument_list
++              inside:
++                any:
++                  - pattern:
++                      context: 'class C { void M() { var x = decimal.Round($A, $B, MidpointRounding.$M); } }'
++                      selector: invocation_expression
++                  - pattern:
++                      context: 'class C { void M() { var x = Decimal.Round($A, $B, MidpointRounding.$M); } }'
++                      selector: invocation_expression
++                  - pattern:
++                      context: 'class C { void M() { var x = Math.Round($A, $B, MidpointRounding.$M); } }'
++                      selector: invocation_expression
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/rs.yml b/configs/ast-grep/csharp-choice/rules-choice/rs.yml
+new file mode 100644
+index 000000000..dff9b1d8a
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-choice/rs.yml
+@@ -0,0 +1,85 @@
++# 後半批(業務寫法)外呼韌性:CS-52 到 CS-56。
++# CS-53、CS-54 是「刪掉陳述」:第一批 CS-15 已經收「大括號區塊裡、不是唯一一句的呼叫陳述」,這兩列只補 CS-15 不收的那一種
++# (區塊唯一一句),兩邊不會命中同一個節點(2026-12-05 兩批規則一起掃樣本實測)。
++id: CS-52
++language: csharp
++severity: hint
++message: 鏈式的 EnsureSuccessStatusCode()(壞法:拿掉呼叫,非 2xx 當成功往下走)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.EnsureSuccessStatusCode(); } }'
++    selector: invocation_expression
++  any:
++    # 呼叫自己是一整句、接收者又不是另一個呼叫時(resp.EnsureSuccessStatusCode();),拿掉會剩「resp;」編不過,不收(那個形狀歸 CS-15 與 CS-53)
++    - not: {inside: {kind: expression_statement}}
++    - has: {field: function, has: {field: expression, kind: invocation_expression}}
++---
++id: CS-53
++language: csharp
++severity: hint
++message: 區塊裡唯一一句的 EnsureSuccessStatusCode()(壞法:刪掉整句)
++utils:
++  code:
++    # 區塊裡「算一句」的兄弟節點(同 sbr.yml):註解不算;區塊自己的 { 與 } 也要排除
++    not:
++      any:
++        - kind: comment
++        - regex: '^[{}]$'
++rule:
++  pattern:
++    context: 'class C { void M() { $A.EnsureSuccessStatusCode(); } }'
++    selector: expression_statement
++  all:
++    # 只收大括號區塊的直接子陳述(沒大括號的 if 本體刪掉會把下一句吃進去);雙重否定的理由同 sbr.yml
++    - not: {inside: {not: {kind: block}}}
++    # 只收區塊唯一一句:不是唯一一句的由 CS-15 收,這裡不重複
++    - not: {follows: {matches: code, stopBy: end}}
++    - not: {precedes: {matches: code, stopBy: end}}
++---
++id: CS-54
++language: csharp
++severity: hint
++message: 區塊裡唯一一句的 DisableForUnsafeHttpMethods()(壞法:刪掉整句,POST 也會被自動重送)
++utils:
++  code:
++    not:
++      any:
++        - kind: comment
++        - regex: '^[{}]$'
++rule:
++  pattern:
++    context: 'class C { void M() { $A.DisableForUnsafeHttpMethods(); } }'
++    selector: expression_statement
++  all:
++    - not: {inside: {not: {kind: block}}}
++    - not: {follows: {matches: code, stopBy: end}}
++    - not: {precedes: {matches: code, stopBy: end}}
++---
++id: CS-55
++language: csharp
++severity: hint
++message: AddStandardResilienceHandler(壞法:拿掉呼叫,外呼沒有重試、逾時、斷路)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.AddStandardResilienceHandler($$$ARGS); } }'
++    selector: invocation_expression
++  all:
++    - any:
++        # 呼叫自己是一整句、接收者又不是另一個呼叫時(b.AddStandardResilienceHandler();),拿掉會剩「b;」編不過,不收
++        - not: {inside: {kind: expression_statement}}
++        - has: {field: function, has: {field: expression, kind: invocation_expression}}
++    # 後面還接別的成員(.Configure(…)、.SelectPipelineByAuthority())時不收:那些方法只在這個呼叫回傳的型別上有,
++    # 拿掉之後接不上(2026-12-06 經引擎實跑:CS1929)
++    - not: {inside: {kind: member_access_expression, field: expression}}
++---
++id: CS-56
++language: csharp
++severity: hint
++message: MaxRetryAttempts 的次數(壞法:換成 1)
++rule:
++  # 命中指派右邊的整數字面值(逐項指派與物件初始化器都是 assignment_expression);本來就是 1 的不收(換了等價)
++  kind: integer_literal
++  not: {regex: '^1$'}
++  inside:
++    kind: assignment_expression
++    has: {field: left, regex: '(^|\.)MaxRetryAttempts$'}
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/tx.yml b/configs/ast-grep/csharp-choice/rules-choice/tx.yml
+new file mode 100644
+index 000000000..47049c070
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/rules-choice/tx.yml
+@@ -0,0 +1,43 @@
++# 後半批第二輪(業務寫法)交易邊界:CS-61 到 CS-63。寫法照 api.yml 的列舉成員名(同 CS-49)。
++# 只認 TransactionScopeOption 的成員;TransactionScopeAsyncFlowOption.Suppress、自訂列舉的同名成員不中。
++id: CS-61
++language: csharp
++severity: hint
++message: TransactionScopeOption.RequiresNew(兄弟寫法 Required)
++rule:
++  kind: identifier
++  regex: '^RequiresNew$'
++  # 只認成員存取 TransactionScopeOption.RequiresNew 的成員名位置(可帶 System.Transactions. 開頭)
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(System\s*\.\s*Transactions\s*\.\s*)?TransactionScopeOption\s*\.\s*RequiresNew$'
++---
++id: CS-62
++language: csharp
++severity: hint
++message: TransactionScopeOption.Required(兄弟寫法 RequiresNew)
++rule:
++  kind: identifier
++  regex: '^Required$'
++  # 只認成員存取 TransactionScopeOption.Required 的成員名位置;外面沒有交易時換了等價
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(System\s*\.\s*Transactions\s*\.\s*)?TransactionScopeOption\s*\.\s*Required$'
++---
++id: CS-63
++language: csharp
++severity: hint
++message: TransactionScopeOption.Suppress(兄弟寫法 Required)
++rule:
++  kind: identifier
++  regex: '^Suppress$'
++  # 只認成員存取 TransactionScopeOption.Suppress 的成員名位置;TransactionScopeAsyncFlowOption.Suppress 不中
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(System\s*\.\s*Transactions\s*\.\s*)?TransactionScopeOption\s*\.\s*Suppress$'
+diff --git a/configs/ast-grep/csharp-choice/samples/au.cs b/configs/ast-grep/csharp-choice/samples/au.cs
+new file mode 100644
+index 000000000..2a05a1df8
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/samples/au.cs
+@@ -0,0 +1,54 @@
++// 後半批(業務寫法)樣本:授權,CS-57、CS-58(標記格式同 choice.cs)。這支檔只求剖得出語法樹,不求編得過。
++using System;
++using Microsoft.AspNetCore.Authorization;
++using Microsoft.AspNetCore.Builder;
++using Microsoft.AspNetCore.Mvc;
++
++namespace Sample;
++
++public static class Endpoints
++{
++    public static RouteGroupBuilder RequireAuthorization(string s) => null!; // MISS CS-57
++
++    public static void Map(WebApplication app, RouteGroupBuilder g)
++    {
++        app.MapPost("/orders", () => "ok").RequireAuthorization(); // HIT CS-57
++        app.MapDelete("/orders/{id}", (int id) => "ok") // HIT CS-57
++            .RequireAuthorization("AdminOnly"); // MISS CS-57
++        app.MapGet("/health", () => "ok"); // MISS CS-57
++        g.RequireAuthorization(); // MISS CS-57
++        var secured = app.MapGroup("/admin").RequireAuthorization("AdminOnly"); // HIT CS-57
++        var again = g.RequireAuthorization(); // HIT CS-57
++        var bare = RequireAuthorization("x"); // MISS CS-57
++        var open = app.MapGet("/open", () => "ok").AllowAnonymous(); // MISS CS-57
++    }
++}
++
++[ApiController]
++[Authorize] // MISS CS-58
++public class OrdersController : ControllerBase
++{
++    [HttpDelete("{id}")]
++    [Authorize(Roles = "Admin")] // HIT CS-58
++    public IActionResult Delete(int id) => NoContent();
++
++    [HttpPost, Authorize(Policy = "CanCreate")] // HIT CS-58
++    public IActionResult Create() => Ok();
++
++    [AllowAnonymous] // MISS CS-58
++    [HttpGet("ping")] // MISS CS-58
++    public IActionResult Ping() => Ok();
++
++    [MyAuthorize("x")] // MISS CS-58
++    public IActionResult Custom() => Ok();
++
++    [Authorize()] // MISS CS-58
++    public IActionResult Empty() => Ok();
++
++    [Microsoft.AspNetCore.Authorization.Authorize(AuthenticationSchemes = "Bearer")] // HIT CS-58
++    public IActionResult Scheme() => Ok();
++
++    [AuthorizeAttribute("AdminOnly")] // HIT CS-58
++    public IActionResult Long() => Ok();
++}
++public class MyAuthorizeAttribute : Attribute { public MyAuthorizeAttribute(string s) { } }
+diff --git a/configs/ast-grep/csharp-choice/samples/cc.cs b/configs/ast-grep/csharp-choice/samples/cc.cs
+new file mode 100644
+index 000000000..15579beab
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/samples/cc.cs
+@@ -0,0 +1,58 @@
++// 後半批第二輪(業務寫法)樣本:併發與冪等,CS-69 到 CS-72(標記格式同 choice.cs)。這支檔只求剖得出語法樹,不求編得過。
++// 「整個呼叫」的列命中的節點從接收者開頭起算,所以換行的鏈式寫法,標記記在鏈的第一行。
++using System.Threading.Tasks;
++using Microsoft.EntityFrameworkCore;
++using Microsoft.EntityFrameworkCore.Metadata.Builders;
++
++namespace Sample;
++
++public class PayDb : DbContext
++{
++    public DbSet<Payment> Payments => Set<Payment>();
++    public DbSet<Doc> Docs => Set<Doc>();
++    public bool IsUnique() => true; // MISS CS-69
++    protected override void OnModelCreating(ModelBuilder b, IndexBuilder<Payment> idx, PropertyBuilder<byte[]> pb)
++    {
++        b.Entity<Payment>().HasIndex(p => p.Key).IsUnique(); // HIT CS-69
++        b.Entity<Payment>() // HIT CS-69
++            .HasIndex(p => new { p.Key, p.Amount })
++            .IsUnique() // MISS CS-69
++            .HasDatabaseName("ux_pay");
++        b.Entity<Payment>().HasIndex(p => p.Amount); // MISS CS-69
++        b.Entity<Payment>().HasIndex(p => p.Key).IsUnique(false); // MISS CS-69
++        idx.IsUnique(); // MISS CS-69
++        var u = idx.IsUnique(); // HIT CS-69
++        var own = IsUnique(); // MISS CS-69
++        b.Entity<Doc>().Property(d => d.Version).IsConcurrencyToken(); // HIT CS-70
++        b.Entity<Doc>().Property(d => d.Stamp).IsConcurrencyToken(false); // MISS CS-70
++        b.Entity<Doc>().Property(d => d.Stamp).IsRowVersion(); // HIT CS-71
++        b.Entity<Doc>().Property(d => d.Stamp).IsRowVersion(); // MISS CS-70
++        b.Entity<Doc>() // HIT CS-71
++            .Property(d => d.Stamp)
++            .IsRowVersion(); // MISS CS-71
++        b.Entity<Doc>().Property(d => d.Title).IsRequired(); // MISS CS-70 CS-71
++        pb.IsRowVersion(); // MISS CS-71
++        pb.IsConcurrencyToken(); // MISS CS-70
++    }
++}
++
++public class DocSvc
++{
++    private readonly PayDb db;
++    public async Task Update(Doc doc, string title, int clientVersion, byte[] stamp, Holder h, bool strict)
++    {
++        db.Entry(doc).Property(d => d.Version).OriginalValue = clientVersion; // HIT CS-72
++        db.Entry(doc).Property("Stamp").OriginalValue = stamp; // HIT CS-72
++        if (strict) { db.Entry(doc).Property(d => d.Version).OriginalValue = clientVersion; } // HIT CS-72
++        if (strict) db.Entry(doc).Property(d => d.Version).OriginalValue = clientVersion; // MISS CS-72
++        var seen = db.Entry(doc).Property(d => d.Version).OriginalValue; // MISS CS-72
++        db.Entry(doc).Property(d => d.Version).CurrentValue = clientVersion; // MISS CS-72
++        h.OriginalValue = 3; // MISS CS-72
++        db.Entry(doc).Property(d => d.Version).IsModified = true; // MISS CS-72
++        doc.Title = title;
++        await db.SaveChangesAsync(); // MISS CS-72
++    }
++}
++public class Payment { public string Key = ""; public decimal Amount; }
++public class Doc { public string Title = ""; public int Version; public byte[] Stamp = new byte[0]; }
++public class Holder { public int OriginalValue; }
+diff --git a/configs/ast-grep/csharp-choice/samples/ef.cs b/configs/ast-grep/csharp-choice/samples/ef.cs
+new file mode 100644
+index 000000000..2b8d450d3
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/samples/ef.cs
+@@ -0,0 +1,120 @@
++// 後半批(業務寫法)樣本:EF Core 查詢與關聯,CS-48 到 CS-51、第二輪 CS-64 到 CS-68(標記格式同 choice.cs)。這支檔只求剖得出語法樹,不求編得過。
++// 「整個呼叫」的列(CS-48)命中的節點從接收者開頭起算,所以換行的鏈式寫法,標記記在鏈的第一行。
++using System.Linq;
++using System.Threading;
++using System.Threading.Tasks;
++using Microsoft.EntityFrameworkCore;
++
++namespace Sample;
++
++public class Repo
++{
++    private readonly ShopDb db;
++    public Repo(ShopDb db) { this.db = db; }
++    public Task<Order?> FirstOrDefaultAsync(int id) => Task.FromResult<Order?>(null); // MISS CS-50
++    public Task<Order> SingleAsync(int id) => Task.FromResult(new Order()); // MISS CS-51
++    public IQueryable<Order> ThenInclude(string s) => db.Orders; // MISS CS-48
++
++    public async Task Run(int id, CancellationToken ct, Repo other, ShopDb? maybe)
++    {
++        var a = await db.Orders.Include(o => o.Lines).ThenInclude(l => l.Product).FirstOrDefaultAsync(o => o.Id == id, ct); // HIT CS-48 CS-50
++        var b = await db.Orders // HIT CS-48
++            .Include(o => o.Lines)
++                .ThenInclude(l => l.Product) // MISS CS-48
++            .AsNoTracking()
++            .SingleAsync(o => o.Id == id, ct); // HIT CS-51
++        var c = await db.Orders.Include(o => o.Lines).ThenInclude(l => l.Product).ThenInclude(p => p.Supplier).ToListAsync(ct); // HIT CS-48
++        var d = await db.Orders.Include(o => o.Lines).ToListAsync(ct); // MISS CS-48
++        var e = await other.FirstOrDefaultAsync(id); // HIT CS-50
++        var f = await other.SingleAsync(id); // HIT CS-51
++        var g = await maybe?.Orders.FirstOrDefaultAsync(ct); // HIT CS-50
++        var h = await FirstOrDefaultAsync(id); // MISS CS-50
++        var i = await SingleAsync(id); // MISS CS-51
++        var j = db.Orders.FirstOrDefault(o => o.Id == id); // MISS CS-50
++        var k = db.Orders.Single(o => o.Id == id); // MISS CS-51
++        var l = await db.Orders.FirstAsync(o => o.Id == id, ct); // MISS CS-50 CS-51
++        var m = await db.Orders.SingleOrDefaultAsync(o => o.Id == id, ct); // MISS CS-50 CS-51
++        System.Func<int, Task<Order>> n = other.SingleAsync; // MISS CS-51
++        System.Func<int, Task<Order?>> o2 = other.FirstOrDefaultAsync; // MISS CS-50
++        var p = ThenInclude("x"); // MISS CS-48
++        var q = db.Orders.Include(o => o.Lines);
++        q.ThenInclude(l => l.Product); // MISS CS-48
++        var r = q.ThenInclude(l => l.Product); // HIT CS-48
++    }
++}
++
++public class ShopDb : DbContext
++{
++    public DbSet<Order> Orders => Set<Order>();
++    protected override void OnModelCreating(ModelBuilder b)
++    {
++        b.Entity<Line>().HasOne(l => l.Product).WithMany().OnDelete(DeleteBehavior.Restrict); // HIT CS-49
++        b.Entity<Order>().HasMany(o => o.Lines).WithOne().OnDelete(Microsoft.EntityFrameworkCore.DeleteBehavior.Restrict); // HIT CS-49
++        b.Entity<Order>().HasMany(o => o.Lines).WithOne().OnDelete(DeleteBehavior.Cascade); // MISS CS-49
++        b.Entity<Line>().HasOne(l => l.Product).WithMany().OnDelete(DeleteBehavior.SetNull); // MISS CS-49
++        var x = MyMode.Restrict; // MISS CS-49
++        var y = Restrict.Run(); // MISS CS-49
++    }
++}
++public enum MyMode { Cascade, Restrict } // MISS CS-49
++public class Order { public int Id; public System.Collections.Generic.List<Line> Lines = new(); }
++public class Line { public Product Product = new(); }
++public class Product { public Supplier Supplier = new(); }
++public class Supplier { }
++
++// ── 第二輪:CS-64 到 CS-68
++public class Repo2
++{
++    private readonly ShopDb db;
++    public IQueryable<Order> Include(string s) => db.Orders; // MISS CS-64
++    public Task<Order> FirstAsync(int id) => Task.FromResult(new Order()); // MISS CS-67
++    public Task<Order?> SingleOrDefaultAsync(int id) => Task.FromResult<Order?>(null); // MISS CS-68
++
++    public async Task Run(int id, CancellationToken ct, Repo2 other, ShopDb? maybe)
++    {
++        var a = await db.Orders.Include(o => o.Lines).ToListAsync(ct); // HIT CS-64
++        var b = await db.Orders // HIT CS-64
++            .Include(o => o.Lines) // MISS CS-64
++            .AsNoTracking()
++            .FirstAsync(o => o.Id == id, ct); // HIT CS-67
++        var c = await db.Orders.Include(o => o.Lines).ThenInclude(l => l.Product).ToListAsync(ct); // MISS CS-64
++        var d = await db.Orders.Include(o => o.Customer).Include(o => o.Lines).ThenInclude(l => l.Product).ToListAsync(ct); // HIT CS-64
++        var e = db.Orders.Include("Lines"); // HIT CS-64
++        var q = db.Orders.AsQueryable();
++        q.Include(o => o.Lines); // MISS CS-64
++        var f = Include("x"); // MISS CS-64
++        var g = await db.Orders.IgnoreQueryFilters().OrderBy(o => o.Id).ToListAsync(ct); // HIT CS-65
++        var h = await db.Orders // HIT CS-65
++            .IgnoreQueryFilters() // MISS CS-65
++            .ToListAsync(ct);
++        var i = await db.Orders.OrderBy(o => o.Id).ToListAsync(ct); // MISS CS-65
++        System.Func<IQueryable<Order>> j = db.Orders.IgnoreQueryFilters; // MISS CS-65
++        q.IgnoreQueryFilters(); // MISS CS-65
++        var k = await db.Orders.FirstAsync(o => o.Id == id, ct); // HIT CS-67
++        var k = await db.Orders.FirstAsync(o => o.Id == id, ct); // MISS CS-68
++        var l = await other.FirstAsync(id); // HIT CS-67
++        var m = await maybe?.Orders.FirstAsync(ct); // HIT CS-67
++        var n = await FirstAsync(id); // MISS CS-67
++        var o2 = db.Orders.First(o => o.Id == id); // MISS CS-67
++        var p = await db.Orders.FirstOrDefaultAsync(o => o.Id == id, ct); // MISS CS-67 CS-68
++        var r = await db.Orders.SingleAsync(o => o.Id == id, ct); // MISS CS-67 CS-68
++        var s = await db.Orders.SingleOrDefaultAsync(o => o.Id == id, ct); // HIT CS-68
++        var s = await db.Orders.SingleOrDefaultAsync(o => o.Id == id, ct); // MISS CS-67
++        var t = await other.SingleOrDefaultAsync(id); // HIT CS-68
++        var u = await SingleOrDefaultAsync(id); // MISS CS-68
++        var v = db.Orders.SingleOrDefault(o => o.Id == id); // MISS CS-68
++        System.Func<int, Task<Order>> w = other.FirstAsync; // MISS CS-67
++    }
++}
++public class ShopDb2 : DbContext
++{
++    protected override void OnModelCreating(ModelBuilder b)
++    {
++        b.Entity<Order>().HasMany(o => o.Lines).WithOne().OnDelete(DeleteBehavior.Cascade); // HIT CS-66
++        b.Entity<Order>().HasMany(o => o.Lines).WithOne().OnDelete(Microsoft.EntityFrameworkCore.DeleteBehavior.Cascade); // HIT CS-66
++        b.Entity<Line>().HasOne(l => l.Product).WithMany().OnDelete(DeleteBehavior.Restrict); // MISS CS-66
++        b.Entity<Line>().HasOne(l => l.Product).WithMany().OnDelete(DeleteBehavior.ClientCascade); // MISS CS-66
++        var x = MyMode.Cascade; // MISS CS-66
++        var y = Cascade.Run(); // MISS CS-66
++    }
++}
+diff --git a/configs/ast-grep/csharp-choice/samples/mt.cs b/configs/ast-grep/csharp-choice/samples/mt.cs
+new file mode 100644
+index 000000000..5cef70aa8
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/samples/mt.cs
+@@ -0,0 +1,74 @@
++// 後半批(業務寫法)樣本:金額與文化,CS-59、CS-60、第二輪 CS-73 到 CS-75(標記格式同 choice.cs)。這支檔只求剖得出語法樹,不求編得過。
++using System;
++using System.Globalization;
++using System.Threading;
++
++namespace Sample;
++
++public class Money
++{
++    public CultureInfo CurrentCulture { get; set; } = CultureInfo.InvariantCulture; // MISS CS-60
++    public static string Fmt(decimal v, Money m)
++    {
++        var a = decimal.Round(v, 2, MidpointRounding.AwayFromZero); // MISS CS-59
++        var a = decimal.Round(v, 2, MidpointRounding.AwayFromZero); // HIT CS-44
++        var b = Decimal.Round(v, 0, MidpointRounding.ToZero); // HIT CS-59
++        var c = decimal.Round(v * 0.05m, 2, MidpointRounding.ToPositiveInfinity); // HIT CS-59
++        var d = decimal.Round(v, 2, MidpointRounding.ToEven); // MISS CS-59
++        var e = decimal.Round(v, 2); // MISS CS-59
++        var f = decimal.Round(v, MidpointRounding.AwayFromZero); // MISS CS-59
++        var g = Math.Round(v, 2, MidpointRounding.AwayFromZero); // MISS CS-59
++        var h = m.Round(v, 2, MidpointRounding.AwayFromZero); // MISS CS-59
++        var s1 = v.ToString("N2", CultureInfo.CurrentCulture); // HIT CS-60
++        var s2 = v.ToString("N2", System.Globalization.CultureInfo.CurrentCulture); // HIT CS-60
++        var s3 = v.ToString("F2", CultureInfo.InvariantCulture); // MISS CS-60
++        var ui = CultureInfo.CurrentUICulture; // MISS CS-60
++        var th = Thread.CurrentThread.CurrentCulture; // MISS CS-60
++        var own = m.CurrentCulture; // MISS CS-60
++        CultureInfo.CurrentCulture = own; // MISS CS-60
++        return s1 + s2 + s3;
++    }
++    public decimal Round(decimal v, int n, MidpointRounding r) => v;
++}
++
++// ── 第二輪:CS-73 到 CS-75。CS-59、CS-73 只收三個引數的 Round 裡的無條件捨去或進位;同樣的模式寫在別的位置由 CS-75 收,兩邊不重複。
++public class Money2
++{
++    public CultureInfo InvariantCulture { get; set; } = CultureInfo.CurrentCulture; // MISS CS-74
++    public static string Fmt(decimal v, double x, Money2 m)
++    {
++        var a = Math.Round(v, 2, MidpointRounding.ToZero); // HIT CS-73
++        var a = Math.Round(v, 2, MidpointRounding.ToZero); // MISS CS-75 CS-59
++        var b = Math.Round(v * 0.05m, 0, MidpointRounding.ToNegativeInfinity); // HIT CS-73
++        var b = Math.Round(v * 0.05m, 0, MidpointRounding.ToNegativeInfinity); // MISS CS-75
++        var c = Math.Round(x, 1, MidpointRounding.ToPositiveInfinity); // HIT CS-73
++        var c = Math.Round(x, 1, MidpointRounding.ToPositiveInfinity); // MISS CS-75
++        var d = Math.Round(v, 2, MidpointRounding.AwayFromZero); // MISS CS-73 CS-75
++        var d = Math.Round(v, 2, MidpointRounding.AwayFromZero); // HIT CS-44
++        var e = Math.Round(v, 2, MidpointRounding.ToEven); // MISS CS-73 CS-75
++        var f = Math.Round(v, 2); // MISS CS-73
++        var g = m.Round(v, 2, MidpointRounding.ToZero); // MISS CS-73
++        var g = m.Round(v, 2, MidpointRounding.ToZero); // HIT CS-75
++        var h = decimal.Round(v, 2, MidpointRounding.ToNegativeInfinity); // HIT CS-59
++        var h = decimal.Round(v, 2, MidpointRounding.ToNegativeInfinity); // MISS CS-75 CS-73
++        var i = Math.Round(v, MidpointRounding.ToZero); // HIT CS-75
++        var i = Math.Round(v, MidpointRounding.ToZero); // MISS CS-73
++        var j = decimal.Round(v, MidpointRounding.ToPositiveInfinity); // HIT CS-75
++        var j = decimal.Round(v, MidpointRounding.ToPositiveInfinity); // MISS CS-59
++        var k = Math.Round(x, System.MidpointRounding.ToNegativeInfinity); // HIT CS-75
++        var mode = MidpointRounding.ToZero; // HIT CS-75
++        var l = Math.Round(v, 2, mode); // MISS CS-73 CS-75
++        var n = Math.Round(v, MidpointRounding.AwayFromZero); // MISS CS-75
++        var o = MyRounding.ToZero; // MISS CS-75
++        var s1 = v.ToString("F2", CultureInfo.InvariantCulture); // HIT CS-74
++        var s1 = v.ToString("F2", CultureInfo.InvariantCulture); // MISS CS-60
++        var s2 = decimal.Parse("1.5", System.Globalization.CultureInfo.InvariantCulture); // HIT CS-74
++        var s3 = v.ToString("N2", CultureInfo.CurrentCulture); // MISS CS-74
++        var s4 = CultureInfo.InvariantCulture.TextInfo; // HIT CS-74
++        var own = m.InvariantCulture; // MISS CS-74
++        var inv = string.Format(CultureInfo.CurrentUICulture, "{0}", v); // MISS CS-74
++        return s1 + s3;
++    }
++    public decimal Round(decimal v, int n, MidpointRounding r) => v;
++}
++public enum MyRounding { ToZero, ToNegativeInfinity } // MISS CS-75
+diff --git a/configs/ast-grep/csharp-choice/samples/rs.cs b/configs/ast-grep/csharp-choice/samples/rs.cs
+new file mode 100644
+index 000000000..7b06959ff
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/samples/rs.cs
+@@ -0,0 +1,70 @@
++// 後半批(業務寫法)樣本:外呼韌性,CS-52 到 CS-56(標記格式同 choice.cs)。這支檔只求剖得出語法樹,不求編得過。
++// CS-53、CS-54 只收「區塊唯一一句」;不是唯一一句的由第一批 CS-15 收,兩邊不重複(下面各放一筆對照)。
++using System.Net.Http;
++using System.Threading;
++using System.Threading.Tasks;
++using Microsoft.Extensions.DependencyInjection;
++using Microsoft.Extensions.Http.Resilience;
++using Polly.Retry;
++
++namespace Sample;
++
++public class Pay
++{
++    private readonly HttpClient http;
++    public Pay(HttpClient http) { this.http = http; }
++    public HttpResponseMessage EnsureSuccessStatusCode() => new(); // MISS CS-52 CS-53
++
++    public async Task<string> Charge(HttpContent body, CancellationToken ct, bool strict, int n)
++    {
++        var resp = await http.PostAsync("/charge", body, ct);
++        resp.EnsureSuccessStatusCode(); // MISS CS-52 CS-53
++        resp.EnsureSuccessStatusCode(); // HIT CS-15
++        var text = await resp.EnsureSuccessStatusCode().Content.ReadAsStringAsync(ct); // HIT CS-52
++        var r2 = (await http.GetAsync("/x", ct)).EnsureSuccessStatusCode(); // HIT CS-52
++        Send().EnsureSuccessStatusCode(); // HIT CS-52
++        var r3 = EnsureSuccessStatusCode(); // MISS CS-52
++        System.Func<HttpResponseMessage> r4 = resp.EnsureSuccessStatusCode; // MISS CS-52
++        if (strict) { resp.EnsureSuccessStatusCode(); } // HIT CS-53
++        if (strict)
++        {
++            // 註解不算一句
++            resp.EnsureSuccessStatusCode(); // HIT CS-53
++        }
++        if (strict) resp.EnsureSuccessStatusCode(); // MISS CS-53
++        if (strict) { EnsureSuccessStatusCode(); } // MISS CS-53
++        return text;
++    }
++
++    private HttpResponseMessage Send() => new();
++}
++
++public static class Wiring
++{
++    public static void Add(IServiceCollection services, IHttpClientBuilder b, int n)
++    {
++        services.AddHttpClient<Pay>().AddStandardResilienceHandler(); // HIT CS-55
++        services.AddHttpClient("pay") // HIT CS-55
++            .AddStandardResilienceHandler(o => // MISS CS-55
++            {
++                o.Retry.DisableForUnsafeHttpMethods(); // MISS CS-54
++                o.Retry.DisableForUnsafeHttpMethods(); // HIT CS-15
++                o.Retry.MaxRetryAttempts = 3; // HIT CS-56
++                o.Retry.MaxRetryAttempts = 1; // MISS CS-56
++                o.Retry.MaxRetryAttempts = n; // MISS CS-56
++                o.CircuitBreaker.MinimumThroughput = 3; // MISS CS-56
++            });
++        services.AddHttpClient("refund") // HIT CS-55
++            .AddStandardResilienceHandler(o =>
++            {
++                o.Retry.DisableForUnsafeHttpMethods(); // HIT CS-54
++            });
++        var hb = b.AddStandardResilienceHandler(o => o.Retry.DisableForUnsafeHttpMethods()); // HIT CS-55
++        var hc = b.AddStandardResilienceHandler(o => o.Retry.DisableForUnsafeHttpMethods()); // MISS CS-54
++        b.AddStandardResilienceHandler(); // MISS CS-55
++        var hd = b.AddResilienceHandler("x", p => { }); // MISS CS-55
++        services.AddHttpClient("quote").AddStandardResilienceHandler().Configure(o => { }); // MISS CS-55
++        var opts = new RetryStrategyOptions { MaxRetryAttempts = 5 }; // HIT CS-56
++        var keep = opts.MaxRetryAttempts; // MISS CS-56
++    }
++}
+diff --git a/configs/ast-grep/csharp-choice/samples/tx.cs b/configs/ast-grep/csharp-choice/samples/tx.cs
+new file mode 100644
+index 000000000..b407baee6
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/samples/tx.cs
+@@ -0,0 +1,29 @@
++// 後半批第二輪(業務寫法)樣本:交易邊界,CS-61 到 CS-63(標記格式同 choice.cs)。這支檔只求剖得出語法樹,不求編得過。
++using System;
++using System.Transactions;
++
++namespace Sample;
++
++public enum MyFlow { Enabled, Suppress, Required, RequiresNew } // MISS CS-61 CS-62 CS-63
++
++public class Flow
++{
++    public MyFlow Required { get; set; } // MISS CS-62
++    public void Run(Flow f)
++    {
++        using (var a = new TransactionScope(TransactionScopeOption.RequiresNew)) { a.Complete(); } // HIT CS-61
++        using (var b = new TransactionScope(System.Transactions.TransactionScopeOption.RequiresNew, TimeSpan.FromSeconds(5))) { } // HIT CS-61
++        using (var c = new TransactionScope(TransactionScopeOption.Required)) { c.Complete(); } // HIT CS-62
++        using (var d = new TransactionScope(TransactionScopeOption.Required, new TransactionOptions(), TransactionScopeAsyncFlowOption.Enabled)) { } // HIT CS-62
++        using (var e = new TransactionScope(TransactionScopeOption.Suppress)) { e.Complete(); } // HIT CS-63
++        var opt = TransactionScopeOption.Suppress; // HIT CS-63
++        using (var g = new TransactionScope()) { g.Complete(); } // MISS CS-61 CS-62 CS-63
++        using (var h = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress)) { } // MISS CS-63
++        using (var i = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled)) { } // MISS CS-61 CS-62 CS-63
++        var m1 = MyFlow.RequiresNew; // MISS CS-61
++        var m2 = MyFlow.Required; // MISS CS-62
++        var m3 = MyFlow.Suppress; // MISS CS-63
++        var own = f.Required; // MISS CS-62
++        var r = Required.ToString(); // MISS CS-62
++    }
++}
+diff --git a/skills/csharp-idioms/checks-catalog.md b/skills/csharp-idioms/checks-catalog.md
+index 44ce73e58..3b30fe1f4 100644
+--- a/skills/csharp-idioms/checks-catalog.md
++++ b/skills/csharp-idioms/checks-catalog.md
+@@ -1,6 +1,6 @@
+ # C#/.NET 改動選擇點型錄
+ 
+-選擇點表:47 列;乾節點規則:3 列(2026-12-05 第一批;用 `configs/ast-grep/kotlin-android/check.py` 的 choice_tables 重數,`--choice-pack` 自檢時核對)
++選擇點表:75 列;乾節點規則:3 列(2026-12-05 第一批 CS-1 到 CS-47;後半批草稿 CS-48 到 CS-60 共 13 列、第二輪 CS-61 到 CS-75 共 15 列;用 `configs/ast-grep/kotlin-android/check.py` 的 choice_tables 重數,`--choice-pack` 自檢時核對)
+ 
+ 這支檔只有改動選擇點要讀的兩張表([[Projects/CSharp選擇點回指_計劃]] 範圍 4);寫法慣例在同資料夾的 `SKILL.md`。格式、欄位、詞表跟 Kotlin 型錄(`skills/kotlin-idioms/checks-catalog.md`)的同名兩節相同,讀表與自檢是同一套程式(`configs/ast-grep/kotlin-android/check.py` 的 choice_tables、choice_pack_problems),列號前綴不同:選擇點 `CS-`、乾節點 `CA-`(Kotlin 是 `C-`、`A-`,不重疊)。後端業務寫法(冪等、補償、對帳捨入規則等)的列另開 [[Projects/CSharp型錄與業務選擇點_計劃]],不在這一批。
+ 
+@@ -22,6 +22,22 @@
+ 
+ CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=` 換 `>`、`<=` 換 `<`,照 PIT 的 conditionals boundary);對照表以列號為鍵、放在 `scripts/lumos` 的語言表(Kotlin 那張對照表的鍵是 Kotlin 的列號,對這張表不生效),自檢會擋「比較列在對照表裡沒有項目」。
+ 
++後半批(業務寫法,CS-48 起;2026-12-06 已對引擎實跑,見下面「對引擎實跑」那一段):來自 [[Projects/CSharp型錄與業務選擇點_計劃]] 草案的 37 列,這裡只收其中補測過殺傷力、建議是「收」的 13 列(草案暫編 54、57、59、60、66、67、68、69、71、74、75、79、81,依序改編成 CS-48 到 CS-60;草案的暫編列號不沿用,免得跟這張表的連號對不上)。其餘 24 列當時不在表裡(其中 15 列第二輪補測後收進來,見下面「後半批第二輪」那一段)。收列標準照 Kotlin 型錄第三批:兩種寫法都合法、編得過、測試分得出、哪個對取決於業務,每列的「為什麼行為不同」以一句「問」開頭的話寫出要問作者的業務問題。
++
++後半批多用三種錨點(都在共用詞表裡,引擎不用改):「整個呼叫」(規則命中整個呼叫運算式、從接收者開頭起算,`$A` 是接收者;壞法「(拿掉呼叫)」把 `$A` 結尾到命中結尾那一段拿掉,留下接收者)、「運算元起始」(規則命中的節點整個換成樣板;樣板裡的 `$A`、`$B` 代回規則帶回的運算元)、「引數」(規則命中屬性的整個引數清單含括號,壞法「(刪掉)」把它整段刪掉)。「整個呼叫」的列,呼叫自己是一整句、接收者又不是另一個呼叫時不收(`g.RequireAuthorization();` 拿掉會剩 `g;` 編不過)。樣本標記記在命中節點開始的那一行,所以換行的鏈式寫法記在鏈的第一行。
++
++後半批跟第一批的分工(2026-12-05 兩批規則一起掃樣本與探針原始碼實測):CS-53、CS-54 是「刪掉陳述」,只收大括號區塊裡唯一一句的那種,不是唯一一句的由 CS-15 收,兩邊不會命中同一個節點。CS-59 只收 `ToZero`、`ToNegativeInfinity`、`ToPositiveInfinity` 三種模式:`ToEven` 拿掉等價;`AwayFromZero` 拿掉就等於換成 `ToEven`,跟 CS-44 的壞法行為完全相同(2026-12-05 真值表實跑:正負中點、非中點共 9 個輸入加 20 萬個隨機三位小數,「不寫模式」與 `ToEven` 的輸出全同),留給 CS-44,這一列不重複收。CS-50、CS-51 是 CS-20、CS-21 的非同步版,名字不同、不會同時命中同一個識別字。
++
++後半批已知會編不過的形狀(記成「壞法編不過」交人處置):CS-51 換成 `SingleOrDefaultAsync` 而專案把可空警告當錯誤時(實測 CS8602);CS-48 後面緊接另一個 `ThenInclude` 時拿掉前一個(實測 CS1061,規則已排除、只挑鏈上最後一個)。CS-55 後面還接別的成員(`.Configure(…)`)時拿掉接不上(2026-12-06 經引擎實測 CS1929,規則已排除)。
++
++後半批第二輪(CS-61 起;2026-12-06 已對引擎實跑):草案剩下沒補測的 19 列加上緩收的草案列 64,2026-12-05 逐列補測殺傷力(EF 用 SQLite,草案列 64 與交易四列另在 SQL Server 2022 容器上跑),建議是「收」的 15 列依序改編成 CS-61 到 CS-75(草案暫編 49、50、51、53、55、56、58、61、62、63、64、65、78、80、84)。仍不在表裡的 9 列:草案 48(非同步延續 `Enabled` 換 `Suppress`)、76(整個 `[Authorize]` 屬性清單)歸靜態告警;草案 52(catch 裡的 `throw;`)、72(JWT 驗證旗標)、73(`ClockSkew`)、77(不是本人就擋的 if)待裁;草案 70(取消權杖換 `default`)、82 與 83(`UtcNow` 與 `Now` 互換,機器時區是 UTC 時多數寫法存活)緩收。
++
++第二輪跟既有列的分工(2026-12-05 全部 75 加 3 條規則一起掃樣本與探針原始碼實測,新列跟既有列「同一個節點」0 對):CS-72 是「刪掉陳述」但整句是指派,CS-15 只收呼叫陳述,不會命中同一個節點。捨入模式分三處不重複:三個引數的 `decimal.Round`、`Math.Round` 裡的無條件捨去或進位由 CS-59、CS-73 收(壞法是拿掉模式);同樣三種模式寫在別的位置(兩個引數的 `Round`、傳給別的方法、存進變數)由 CS-75 收(壞法換成 `AwayFromZero`);`ToEven` 與 `AwayFromZero` 互換照舊是 CS-43、CS-44。CS-67、CS-68 跟 CS-50、CS-51 湊齊四個非同步查詢,是 CS-19 到 CS-21 的非同步版。CS-62 在外面沒有交易時換了等價(實測最外層存活、巢狀被殺),放行理由寫「等價」。
++
++第二輪已知會編不過的形狀:CS-64 後面緊接 `ThenInclude` 時拿掉 `Include`(實測 CS1061,規則已排除);CS-67 換成 `FirstOrDefaultAsync`、CS-68 換成 `SingleAsync` 而方法直接回傳那個 `Task`、專案又把可空警告當錯誤時(實測 CS8619;沒把可空警告當錯誤時只多警告)。
++
++後半批對引擎實跑(2026-12-06,CS-48 到 CS-75 共 28 列、32 個候選;.NET 9、EF Core 9 加 SQLite、微軟韌性套件 9.10、ASP.NET Core 測試主機):每一列都經 `choice-points` 列出、`choice-kill` 套用,32 個候選在一般寫法上全部編得過,每個候選至少被一支測試殺掉(CS-62 最外層、CS-67 主鍵查詢換 `SingleAsync` 存活,屬等價)。同一行的先後照引擎的挑法:先比等級(API 第 1 級贏過 SBR、NUL 的第 2 級與運算子的第 3 級),同屬 API 時不洗牌、挑錨點最靠左的那一個,一行只挑一個,所以整條鏈寫在同一行時只有最左邊的 API 列會被挑到(`db.Orders.OrderBy(…).FirstOrDefaultAsync(…)` 挑 CS-27、CS-50 挑不到;`….Include(…).First(…)` 挑 CS-64、CS-19 挑不到);一個方法一行的鏈式寫法各列各自挑得到。CS-71 在 SQLite 上要測得了,版本欄得配預設值與更新觸發器(`HasDefaultValueSql("randomblob(8)")` 加 `AFTER UPDATE` 觸發器),這樣拿掉 `IsRowVersion()` 會被「後存的要被擋」殺掉。這次另外實測到會編不過、規則沒排除的形狀(記成「壞法編不過」交人處置):專案把可空警告當錯誤時,CS-50 換 `FirstAsync`(CS8619)、CS-51 換 `SingleOrDefaultAsync`(CS8602)、CS-67 換 `FirstOrDefaultAsync`(CS8619)、CS-68 換 `SingleAsync`(CS8619),四列各有一個候選編不過、另一個編得過;列舉成員的列(CS-49、CS-61 到 CS-63、CS-66、CS-75)寫在 switch 的標籤或分支樣式上、兄弟成員也在同一個 switch 時(CS8510 或重複標籤);「整個呼叫」的列(實測 CS-52、CS-55)寫成回傳 void 的運算式本體方法或 `Action` 的 lambda 時(`void Check(HttpResponseMessage r) => r.EnsureSuccessStatusCode();`,拿掉剩 `=> r;`,CS0201)。
++
+ 已撤列號:(無)
+ 
+ | 列號 | 類別 | ast-grep 規則 | 錨點 | 候選壞法 | 型別前提 | 需補的 import | 對應決策表 | 為什麼行為不同 | 出處 |
+@@ -73,6 +89,34 @@ CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=`
+ | CS-45 | API | `api.yml` 被呼叫的成員名 `Floor`(`$R.Floor(…)`、`$R?.Floor(…)`) | 方法名 | `Ceiling` | (無) | (無) | — | 無條件捨去對上無條件進位 | 微軟 Math 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.floor ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Math Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-46 | API | `api.yml` 被呼叫的成員名 `Ceiling`(`$R.Ceiling(…)`、`$R?.Ceiling(…)`) | 方法名 | `Floor` | (無) | (無) | — | 無條件進位對上無條件捨去 | 微軟 Math 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.ceiling ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Math Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-47 | API | `api.yml` 被呼叫的成員名 `AddDays`(`$R.AddDays(…)`、`$R?.AddDays(…)`) | 方法名 | `AddHours` | (無) | (無) | — | 加的是天數對上小時數(期限、到期日差 24 倍) | 微軟 DateTime 文件 https://learn.microsoft.com/en-us/dotnet/api/system.datetime.adddays ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-48 | API | `ef.yml` `$A.ThenInclude(…)`(後面沒有緊接另一個 `ThenInclude`) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「呼叫端會不會讀第二層關聯(明細的商品、商品的供應商)?」:沒載入時是 null 或空的,不會報錯 | 2026-12-05 本機 .NET 9 探針實測(草案列 54:鏈尾的 `ThenInclude` 拿掉後,斷言第二層欄位的測試紅、只數筆數的測試照綠;拿掉非鏈尾的編不過 CS1061) |
++| CS-49 | API | `ef.yml` 成員存取 `DeleteBehavior.Restrict` 的成員名 | 方法名 | `Cascade` | (無) | (無) | — | 問「刪主檔時有明細就不准刪,還是明細跟著一起刪?」:有明細的主檔從刪不掉(丟例外)變成連明細一起消失 | 微軟 EF Core 連鎖刪除 https://learn.microsoft.com/en-us/ef/core/saving/cascade-delete ;2026-12-05 本機 .NET 9 探針實測(草案列 57:有訂單的客人不准刪的測試紅,沒訂單的照綠) |
++| CS-50 | API | `ef.yml` 被呼叫的成員名 `FirstOrDefaultAsync`(`$R.FirstOrDefaultAsync(…)`、`$R?.FirstOrDefaultAsync(…)`) | 方法名 | `FirstAsync`、`SingleOrDefaultAsync` | (無) | (無) | — | 問「找不到是正常情況還是錯誤?同一個條件出現兩筆算不算資料錯誤?」:找不到時從回空值變成丟例外;兩筆時從取第一筆變成丟例外(CS-20 的非同步版;用主鍵查時換成 `SingleOrDefaultAsync` 等價,放行理由寫「等價」) | 2026-12-05 本機 .NET 9 探針實測(草案列 59:兩個壞法各被一支測試殺掉;換 `SingleOrDefaultAsync` 要有同條件兩筆的資料) |
++| CS-51 | API | `ef.yml` 被呼叫的成員名 `SingleAsync`(`$R.SingleAsync(…)`、`$R?.SingleAsync(…)`) | 方法名 | `SingleOrDefaultAsync`、`FirstAsync` | (無) | (無) | — | 問「找不到是正常情況還是錯誤?多筆算資料錯誤嗎?」:找不到時從丟例外變成回空值;多筆時從丟例外變成悄悄取第一筆(CS-21 的非同步版;專案把可空警告當錯誤時 `SingleOrDefaultAsync` 編不過,記成壞法編不過) | 2026-12-05 本機 .NET 9 探針實測(草案列 60:兩個壞法各被一支測試殺掉;加 `WarningsAsErrors=nullable` 時 `SingleOrDefaultAsync` 編不過 CS8602) |
++| CS-52 | API | `rs.yml` `$A.EnsureSuccessStatusCode()`(鏈式或當運算式用;`resp.EnsureSuccessStatusCode();` 單獨一句不收) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「對方回 4xx、5xx 時當失敗丟出去,還是把錯誤本體當資料往下處理?」:非成功的回應從丟例外變成照常往下讀本體 | 2026-12-05 本機 .NET 9 探針實測(草案列 66:對方回 500 要丟例外的測試紅,回 200 的照綠);沒查到專門講這個選擇的官方句子 |
++| CS-53 | SBR | `rs.yml` 大括號區塊裡唯一一句的 `$A.EnsureSuccessStatusCode();`(不是唯一一句的由 CS-15 收) | 陳述起始 | (刪掉) | (無) | (無) | — | 問「對方回 4xx、5xx 時當失敗丟出去,還是當成功往下走?」:少了這一句,非成功的回應不再丟例外 | 2026-12-05 本機 .NET 9 探針實測(草案列 67:刪掉整句後對方回 500 要丟例外的測試紅;收窄後的三種唯一一句形狀——if 區塊、方法本體、lambda 區塊——另外各實測一次,都被「對方回 500 或 404 要丟例外」的測試殺掉) |
++| CS-54 | SBR | `rs.yml` 大括號區塊裡唯一一句的 `$A.DisableForUnsafeHttpMethods();`(不是唯一一句的由 CS-15 收) | 陳述起始 | (刪掉) | (無) | (無) | — | 問「這支 POST 被自動重送一次,對方會不會多建一筆?」:少了這一句,POST、PUT、PATCH、DELETE 失敗時也會被自動重試 | 微軟 HTTP 韌性 https://learn.microsoft.com/en-us/dotnet/core/resilience/http-resilience ;2026-12-05 本機 .NET 9 探針實測(草案列 68:刪掉後下游被打的次數從 1 變 4;收窄後的兩種唯一一句形狀——lambda 區塊、具名設定方法的本體——另外各實測一次,都是 1 變 4、被「POST 失敗不准自動重送」的測試殺掉) |
++| CS-55 | API | `rs.yml` `$A.AddStandardResilienceHandler(…)`(後面還接 `.Configure(…)` 這類別的成員的不收) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「對方偶爾慢或回 503,要自動重試,還是一次失敗就回給使用者?」:拿掉之後沒有重試、逾時與斷路,第一次失敗直接回 | 微軟 HTTP 韌性 https://learn.microsoft.com/en-us/dotnet/core/resilience/http-resilience ;2026-12-05 本機 .NET 9 探針實測(草案列 69:對方回 503 一次再成功的測試紅;只測了呼叫在鏈尾的寫法) |
++| CS-56 | API | `rs.yml` 指派給 `MaxRetryAttempts` 的整數字面值(本來就是 1 的不收) | 運算元起始 | `1` | (無) | (無) | — | 問「連續失敗幾次才放棄?」:只重試一次,連續失敗兩次以上就撐不到成功 | Polly 重試策略 https://www.pollydocs.org/strategies/retry (只看了搜尋摘要);2026-12-05 本機 .NET 9 探針實測(草案列 71:微軟韌性套件與 Polly v8 都被殺;合法範圍實測是 1 到 2147483647,換成 1 不會被選項驗證擋下) |
++| CS-57 | API | `au.yml` `$A.RequireAuthorization(…)` | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「這個端點不登入能不能打?要不要特定政策?」:拿掉之後端點變公開,未登入與權限不足的請求都放行 | 微軟最小 API 安全 https://learn.microsoft.com/en-us/aspnet/core/fundamentals/minimal-apis/security (只看了搜尋摘要);2026-12-05 本機 .NET 9 探針實測(草案列 74:未登入要回 401、一般使用者要回 403 的測試紅) |
++| CS-58 | API | `au.yml` `[Authorize(…)]` 的引數清單(名字是 `Authorize`、`AuthorizeAttribute`,可帶命名空間;空的 `[Authorize()]` 不收) | 引數 | (刪掉) | (無) | (無) | — | 問「登入就能用,還是要特定角色或政策?」:刪掉引數只剩 `[Authorize]`,登入但角色不對的人從被擋(403)變成放行 | 2026-12-05 本機 .NET 9 探針實測(草案列 75:`Roles` 與 `Policy` 兩種都被「一般使用者要回 403」的測試殺掉,只測未登入與管理員的測試照綠;`AuthenticationSchemes` 沒測);沒查到專門講這個選擇的官方句子 |
++| CS-59 | API | `mt.yml` `decimal.Round($A, $B, MidpointRounding.$M)`、`Decimal.Round(…)`(`$M` 只收 `ToZero`、`ToNegativeInfinity`、`ToPositiveInfinity`;`ToEven` 拿掉等價、`AwayFromZero` 歸 CS-44) | 運算元起始 | `decimal.Round($A, $B)` | (無) | (無) | — | 問「這個金額是一律捨去(或一律進位),還是就近取整?」:拿掉捨入模式後變成就近取整(四捨六入五成雙),尾數在另一邊的金額結果不同(點數 3.67 從 3 變 4、手續費 1.5015 從 1.51 變 1.50) | 微軟 MidpointRounding 文件 https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding ;2026-12-05 本機 .NET 9 探針實測(草案列 79:`AwayFromZero` 的中點輸入測試紅、非中點照綠;第二輪五種模式各拿掉一次:`ToEven` 存活(等價)、`AwayFromZero` 只被中點測試殺、三種無條件模式被中點與「尾數在另一邊」的一般值測試殺,尾數在同一邊與整數結果的測試照綠) |
++| CS-60 | API | `mt.yml` 成員存取 `CultureInfo.CurrentCulture` 的成員名(指派的左邊 `CultureInfo.CurrentCulture = …` 不收) | 方法名 | `InvariantCulture` | (無) | (無) | — | 問「這個字串是給當地使用者看的,還是寫檔、送外部系統用的?」:千分位與小數點從照使用者的地區變成固定格式 | 2026-12-05 本機 .NET 9 探針實測(草案列 81:測試把文化設成 de-DE 時紅,設成 en-US 的照綠) |
++| CS-61 | API | `tx.yml` 成員存取 `TransactionScopeOption.RequiresNew` 的成員名 | 方法名 | `Required` | (無) | (無) | — | 問「外層失敗回滾時,這段(稽核紀錄、流水號)要不要留下?」:從自己一筆交易先提交,變成併進外層、外層回滾就跟著消失 | 微軟 TransactionScopeOption 文件 https://learn.microsoft.com/en-us/dotnet/api/system.transactions.transactionscopeoption ;2026-12-05 本機 .NET 9 探針實測(草案列 49:行程內交易式帳本與 SQL Server 2022 容器各跑一次,「下單失敗時稽核紀錄要留下」的測試紅,成功路徑照綠) |
++| CS-62 | API | `tx.yml` 成員存取 `TransactionScopeOption.Required` 的成員名 | 方法名 | `RequiresNew` | (無) | (無) | — | 問「這段要跟外層一起成敗,還是自己先提交?」:巢狀時從併進外層變成自己先提交,外層回滾也收不回來(外面沒有交易時兩者等價,放行理由寫「等價」) | 微軟 TransactionScopeOption 文件 https://learn.microsoft.com/en-us/dotnet/api/system.transactions.transactionscopeoption ;2026-12-05 本機 .NET 9 探針實測(草案列 50:最外層的換了存活(等價);巢狀的被「付款被拒時訂單與明細都不留」殺掉;SQL Server 上巢狀的連成功路徑也紅——內層新交易看不到外層還沒提交的訂單,外鍵檢查等到逾時) |
++| CS-63 | API | `tx.yml` 成員存取 `TransactionScopeOption.Suppress` 的成員名(`TransactionScopeAsyncFlowOption.Suppress` 不中) | 方法名 | `Required` | (無) | (無) | — | 問「這筆寫入(量測、通知紀錄)要不要因為外層回滾而消失?」:從不參加交易、寫了就留下,變成併進外層、外層回滾就跟著消失 | 微軟 TransactionScopeOption 文件 https://learn.microsoft.com/en-us/dotnet/api/system.transactions.transactionscopeoption ;2026-12-05 本機 .NET 9 探針實測(草案列 51:行程內帳本與 SQL Server 各跑一次,「下單失敗時量測仍要記到」的測試紅,成功路徑照綠) |
++| CS-64 | API | `ef.yml` `$A.Include(…)`(後面緊接 `ThenInclude` 的不收) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「呼叫端會不會讀這個關聯(訂單的明細、訂單的客人)?」:沒載入時是空集合或 null,不會報錯 | 2026-12-05 本機 .NET 9 探針實測(草案列 53:後面直接接查詢、兩個 `Include` 連著的前一個與後一個,三種都被斷言關聯內容的測試殺掉,只看主檔欄位的測試照綠;後面緊接 `ThenInclude` 的編不過 CS1061) |
++| CS-65 | API | `ef.yml` `$A.IgnoreQueryFilters()` | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「這支查詢要不要看到被全域篩選擋掉的資料(軟刪除的、別的租戶的)?」:拿掉之後全域篩選又生效,那些資料查不到 | 微軟 EF Core 全域查詢篩選 https://learn.microsoft.com/en-us/ef/core/querying/filters ;2026-12-05 本機 .NET 9 探針實測(草案列 55:「管理端看得到已刪除的訂單」的測試紅,只斷言清單非空的照綠) |
++| CS-66 | API | `ef.yml` 成員存取 `DeleteBehavior.Cascade` 的成員名 | 方法名 | `Restrict` | (無) | (無) | — | 問「刪主檔時明細跟著一起刪,還是有明細就不准刪?」:有明細的主檔從連明細一起刪掉,變成刪不掉(丟例外) | 微軟 EF Core 連鎖刪除 https://learn.microsoft.com/en-us/ef/core/saving/cascade-delete ;2026-12-05 本機 .NET 9 探針實測(草案列 56:「刪訂單時明細跟著刪」的測試紅(SQLite 外鍵擋下),沒明細的訂單照綠;CS-49 的反方向) |
++| CS-67 | API | `ef.yml` 被呼叫的成員名 `FirstAsync`(`$R.FirstAsync(…)`、`$R?.FirstAsync(…)`) | 方法名 | `FirstOrDefaultAsync`、`SingleAsync` | (無) | (無) | — | 問「找不到是正常情況還是錯誤?符合的一定只有一筆嗎?」:找不到時從丟例外變成回空值;多筆時從取第一筆變成丟例外(CS-19 的非同步版;用主鍵查時換成 `SingleAsync` 等價,放行理由寫「等價」) | 2026-12-05 本機 .NET 9 探針實測(草案列 58:換 `FirstOrDefaultAsync` 被「查無此單要丟找不到」殺掉;換 `SingleAsync` 在主鍵查詢存活(等價)、在「客人最新一張單」這種非唯一條件被殺;方法直接回傳那個 `Task` 又把可空警告當錯誤時 `FirstOrDefaultAsync` 編不過 CS8619) |
++| CS-68 | API | `ef.yml` 被呼叫的成員名 `SingleOrDefaultAsync`(`$R.SingleOrDefaultAsync(…)`、`$R?.SingleOrDefaultAsync(…)`) | 方法名 | `SingleAsync`、`FirstOrDefaultAsync` | (無) | (無) | — | 問「找不到是正常情況還是錯誤?同一個條件出現兩筆算不算資料錯誤?」:找不到時從回空值變成丟例外;兩筆時從丟例外變成悄悄取第一筆 | 2026-12-05 本機 .NET 9 探針實測(草案列 61:換 `SingleAsync` 被「沒註冊過的信箱回空值」殺掉;換 `FirstOrDefaultAsync` 被「同信箱兩個帳號要報錯」殺掉,要有同條件兩筆的資料;方法直接回傳那個 `Task` 又把可空警告當錯誤時 `SingleAsync` 編不過 CS8619) |
++| CS-69 | API | `cc.yml` `$A.IsUnique()`(不帶引數;`IsUnique(false)` 不收) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「同一個 key 送兩次(重送、同時送),誰負責只留一筆?」:拿掉之後索引不再擋重複,第二筆寫得進去 | 2026-12-05 本機 .NET 9 探針實測(草案列 62:只靠唯一索引擋重複的寫法,照順序送兩次的測試就紅;先查再寫的寫法,照順序送兩次存活,要並行測試才紅——暫存檔 SQLite 兩條連線,有同步點的兩個請求留下 2 筆、沒同步點的二十個請求留下 6 到 8 筆,重複跑 6 次都紅) |
++| CS-70 | API | `cc.yml` `$A.IsConcurrencyToken()`(不帶引數) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「兩個人同時改同一筆,後存的要蓋掉先存的,還是被擋下?」:拿掉之後更新不再比對版本欄,後存的直接蓋掉 | 微軟 EF Core 併發衝突 https://learn.microsoft.com/en-us/ef/core/saving/concurrency ;2026-12-05 本機 .NET 9 探針實測(草案列 63:「兩個人同時改後存的要被擋」與「拿舊版本送出要被擋」兩支都紅,一個人改的照綠) |
++| CS-71 | API | `cc.yml` `$A.IsRowVersion()` | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「兩個人同時改同一筆,後存的要蓋掉先存的,還是被擋下?」:拿掉之後版本欄變成普通的位元組欄,不會自動換值、更新也不比對,後存的直接蓋掉 | 微軟 EF Core 併發衝突 https://learn.microsoft.com/en-us/ef/core/saving/concurrency ;2026-12-05 本機 .NET 9 探針實測(草案列 64:SQL Server 2022 容器上基線全綠,拿掉後「兩個人同時改後存的要被擋」「拿舊版本送出要被擋」都紅、版本欄長度從 8 變 0;SQLite 沒有自動換值的版本欄,在 SQLite 上連原寫法都新增不進去,用 SQLite 跑測試的專案這一列測不了) |
++| CS-72 | SBR | `cc.yml` 大括號區塊的直接子陳述 `$A.Property(…).OriginalValue = $B;` | 陳述起始 | (刪掉) | (無) | (無) | — | 問「使用者看的是舊資料時,送出要不要被擋?」:少了這一句,比對的是剛從資料庫讀出來的版本,拿舊畫面送出也存得進去 | 微軟 ASP.NET Core 併發教學 https://learn.microsoft.com/en-us/aspnet/core/data/ef-rp/concurrency (只看了搜尋摘要);2026-12-05 本機 .NET 9 探針實測(草案列 65:「拿舊版本送出要被擋」的測試紅,版本正確的照綠) |
++| CS-73 | API | `mt.yml` `Math.Round($A, $B, MidpointRounding.$M)`(`$M` 只收 `ToZero`、`ToNegativeInfinity`、`ToPositiveInfinity`;`ToEven` 拿掉等價、`AwayFromZero` 歸 CS-44) | 運算元起始 | `Math.Round($A, $B)` | (無) | (無) | — | 問「這個數字是一律捨去(或一律進位),還是就近取整?」:拿掉捨入模式後變成就近取整(四捨六入五成雙),尾數在另一邊的結果不同(CS-59 的 `Math.Round` 版) | 微軟 MidpointRounding 文件 https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding ;2026-12-05 本機 .NET 9 探針實測(草案列 78:五種模式各拿掉一次,結果跟 CS-59 逐項相同——`ToEven` 存活、`AwayFromZero` 只被中點測試殺、三種無條件模式被中點與「尾數在另一邊」的一般值測試殺;`double` 多載的 `AwayFromZero` 也只被中點測試殺) |
++| CS-74 | API | `mt.yml` 成員存取 `CultureInfo.InvariantCulture` 的成員名 | 方法名 | `CurrentCulture` | (無) | (無) | — | 問「這個字串是寫檔、送外部系統、拿去簽章的,還是給當地使用者看的?」:千分位與小數點從固定格式變成照機器的地區設定 | 2026-12-05 本機 .NET 9 探針實測(草案列 80:測試把文化設成 de-DE 時紅——格式化出來變 1.234,50、讀回 1,234.50 丟格式錯;設成 en-US 與不設文化的照綠;CS-60 的反方向) |
++| CS-75 | API | `mt.yml` 成員存取 `MidpointRounding.ToZero`、`ToNegativeInfinity`、`ToPositiveInfinity` 的成員名(寫在三個引數的 `decimal.Round`、`Math.Round` 裡的不收,歸 CS-59、CS-73) | 方法名 | `AwayFromZero` | (無) | (無) | — | 問「一律捨去(或一律進位),還是四捨五入?」:無條件捨去或進位對上四捨五入,尾數在另一邊的結果不同 | 微軟 MidpointRounding 文件 https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding ;2026-12-05 本機 .NET 9 探針實測(草案列 84:兩個引數的 `Math.Round`、`decimal.Round`、`double` 多載三種寫法各換一次,都被「尾數在另一邊」的一般值測試殺掉,尾數在同一邊與整數結果的照綠;三個引數的寫法也實測過會被殺,但那裡跟 CS-59、CS-73 問同一題,所以排除) |
+ 
+ ## 乾節點規則
+ 
