@@ -16795,7 +16795,8 @@ def _spec_gate_verdict(n, skipped, verdict, detail, declared=None):
         return "weak", f"篩選匹配到 {n} 支,測試名要唯一(換更長、不互為子字串的名字){_extra}"
     if n == 1 and skipped:
         return "weak", "弱證據:那一支被跳過(skipped/xfail)"
-    if verdict == "unproven" and str(detail or "").startswith(_NAME_COLLISION_TAG):
+    # 撞名與 C# 判定表給的說明(以固定標記開頭)原樣回:原因與修法都在那段說明裡,不蓋成下面的固定句
+    if verdict == "unproven" and str(detail or "").startswith((_NAME_COLLISION_TAG, _BOUND_CS_TAG)):
         return "weak", str(detail)
     if verdict in ("no-cmd", "unproven") or n == 0:
         return "weak", "弱證據:一支都沒跑到(匯入錯、檔名錯、環境缺?)"
@@ -25032,6 +25033,7 @@ def cmd_loop_fix_check(env, loop_id, round_id, repo=None, as_json=False, templat
                 bt = _bound_tests_check(tree, f"{base}..{head}")
             except Exception as e:
                 bt = {"status": "error", "reason": f"{type(e).__name__}: {str(e)[:100]}"}
+        notes.extend(bt.get("hints") or [])   # 合約測試閘給的設定提醒(例:C# 指令帶 TreatNoTestsAsError=true)併進備註
         st5 = bt.get("status")
         if preflight_failed:
             pass
@@ -29669,17 +29671,61 @@ _CHOICE_RUN_ENV_USER_FIRST = {"DOTNET_GCHeapHardLimit": ("DOTNET_GCHeapHardLimit
 _CHOICE_TREAT_NO_TESTS_HINT = "多測試專案的方案帶這個旗標會讓基準變紅(篩選對不到的那個專案回離開碼 1),拿掉 TreatNoTestsAsError 再跑"
 
 
+_CS_TREAT_NO_TESTS_RE = re.compile(r"(?i)TreatNoTestsAsError\s*=\s*true(?![A-Za-z0-9_])")
+
+
+def _cs_treat_no_tests_on(cmd):
+    """測試指令有沒有把 TreatNoTestsAsError 設成 true(不分大小寫、等號兩邊可有空白;`=false`、只有字樣沒有值都不算)。
+    選擇點那批基準不綠時多講的那一句與合約測試閘的提醒共用這一支判斷,話術各自保留(Projects/CSharp綁定測試讀結果檔_計劃 範圍 1)。
+    只認指令字串:寫在 .runsettings 檔、用 --settings 帶進來的認不出。"""
+    return _CS_TREAT_NO_TESTS_RE.search(str(cmd or "")) is not None
+
+
+def _cs_lang_row(profile):
+    """profile 名 → 語言表裡 profile 對上、而且有跑法欄位(run_env)的那一列,沒有回 None。★不看專案有沒有宣告那個 profile★:
+    選擇點那批的 _choice_run_row 取列交給這一支、再自己加「專案有沒有宣告」那一步;合約測試閘認 C# 是 profile 名(含舊式預設),直接用它
+    (Projects/CSharp綁定測試讀結果檔_計劃 範圍 1〈借什麼、不借什麼〉)。"""
+    for row in _CHOICE_LANGS.values():
+        if row.get("profile") == profile and row.get("run_env"):
+            return row
+    return None
+
+
 def _choice_run_row(choice_run, repo_root, pentry, cache):
     """選擇點的 C# 跑法對這個平台開不開 → 語言表那一列或 None。cache(字典)記「專案有沒有宣告那個 profile」,一趟只判一次。"""
     if not choice_run:
         return None
-    for row in _CHOICE_LANGS.values():
-        if not row["run_env"] or (pentry or {}).get("profile_name") != row["profile"]:
-            continue
-        if row["profile"] not in cache:
-            cache[row["profile"]] = _platform_declares(repo_root, row["profile"])
-        return row if cache[row["profile"]] else None
-    return None
+    row = _cs_lang_row((pentry or {}).get("profile_name"))
+    if row is None:
+        return None
+    if row["profile"] not in cache:
+        cache[row["profile"]] = _platform_declares(repo_root, row["profile"])
+    return row if cache[row["profile"]] else None
+
+
+def _cs_trx_run(cmd, cwd, timeout, keep_re, row, prefix, parent=None, started=None, read=True, read_nonzero=True, skip_env=()):
+    """C# 跑一次(選擇點那批的 _ChoiceCsRun.run 與合約測試閘的 _run_bound_tests 共用,兩邊的差異全部是參數)
+    → (rc, 輸出, 耗時, 逾時, 結果或 None)。新建一個這一次專用的結果夾(前綴 prefix;parent 給了而且存在就建在它底下,否則系統暫存區),
+    環境變數照語言表那一列(row)的 run_env:值是 None 的那個填成結果夾;_CHOICE_RUN_ENV_USER_FIRST 列的那幾個,使用者環境已經有設就不帶。
+    skip_env 列的名字不帶(合約測試閘傳記憶體上限那一個:那個上限是替選擇點跑壞法設的,見 _BOUND_CS_SKIP_ENV)。
+    started(同時跑時登記子程序的 _BtProcs)是 None 時不傳給 _kill_run。讀結果檔:read 為假不讀(讀取配套不在);逾時一律不讀;
+    read_nonzero 為假時離開碼非 0 也不讀。結果夾在 finally 刪(刪不掉不丟例外、不蓋掉已算好的結果;留下的由呼叫端照前綴清)。"""
+    import shutil
+    import tempfile
+    d = tempfile.mkdtemp(prefix=prefix, dir=parent if parent and os.path.isdir(parent) else None)
+    try:
+        env = {k: (d if v is None else v) for k, v in row["run_env"].items()
+               if k not in skip_env
+               and not any(os.environ.get(n, "").strip() for n in _CHOICE_RUN_ENV_USER_FIRST.get(k, ()))}   # 值是空白不算設了(.NET 當成沒設,代碼審 code-CSharp型錄與業務選擇點 r1 c1)
+        kw = {} if started is None else {"started": started}
+        rc, tail, el, to = _kill_run(cmd, cwd, timeout, keep_re=keep_re, extra_env=env, **kw)
+        res = _choice_trx_read(d) if read and not to and (read_nonzero or rc == 0) else None
+        return rc, tail, el, to, res
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+_TRX_LIMIT_DEPTH = "巢狀深度"   # _TrxStream 碰到巢狀上限時丟的訊息,也是 _choice_trx_read 記進 limits 的鍵;合約測試閘的判定表照它分「結構異常」與「太大」
 
 
 class _TrxLimit(ValueError):
@@ -29700,7 +29746,7 @@ class _TrxStream:
     def start(self, tag, attrib):
         self.depth += 1
         if self.depth > self.max_depth:
-            raise _TrxLimit("巢狀深度")
+            raise _TrxLimit(_TRX_LIMIT_DEPTH)
         t = tag.rsplit("}", 1)[-1]
         if t == "UnitTestResult":
             if len(self.results) >= self.max_results:
@@ -29723,6 +29769,18 @@ class _TrxStream:
         return None
 
 
+def _trx_reader_depth():
+    """讀結果檔要沿用的巢狀深度上限(test_quality 配套的 JUNIT_MAX_DEPTH)→ 整數;配套模組載不到或沒有這個常數回 None。
+    「讀結果檔的配套在不在」只在這裡判:_choice_trx_read 拿它當上限,合約測試閘開跑前用 _trx_reader_ready 先問一次。"""
+    depth = getattr(_secev_tq(), "JUNIT_MAX_DEPTH", None)
+    return depth if isinstance(depth, int) else None
+
+
+def _trx_reader_ready():
+    """讀結果檔的配套在不在(_choice_trx_read 在配套不在時回的空結果跟「結果夾真的沒有 .trx」一模一樣,要分辨得先問這一支)。"""
+    return _trx_reader_depth() is not None
+
+
 def _choice_trx_read(rdir):
     """一次跑專用的結果資料夾 → {"files": 解析得出來的份數, "rows": [(類別全名, 方法名, 結果)…], "ran": 真的執行過的筆數, "skipped": 被跳過的筆數,
     "limits": {碰到的上限種類: 份數}}(單檔大小、合計大小、巢狀深度、結果筆數;第二次找錯 m2:超過上限的檔當作沒有時,原因要講是上限,不然人會去查篩選)。
@@ -29734,8 +29792,8 @@ def _choice_trx_read(rdir):
     被跳過的(結果是 NotExecuted)自己數 UnitTestResult,不讀 Counters(VSTest 會把 notExecuted 寫成 0;2026-12-05 實跑的語料)。"""
     import xml.etree.ElementTree as _ET
     out = {"files": 0, "rows": [], "ran": 0, "skipped": 0, "limits": {}}
-    depth = getattr(_secev_tq(), "JUNIT_MAX_DEPTH", None)
-    if not isinstance(depth, int):   # 讀結果檔的配套模組不在:沒有可沿用的上限,一律當作沒有
+    depth = _trx_reader_depth()
+    if depth is None:   # 讀結果檔的配套模組不在:沒有可沿用的上限,一律當作沒有
         return out
     try:
         files = sorted(q for q in Path(rdir).rglob("*.trx") if not q.is_symlink() and q.is_file())   # 符號連結不讀(代碼審 r1 s1:is_file 會跟隨)
@@ -29909,17 +29967,9 @@ class _ChoiceCsRun:
 
     def run(self, cmd, cwd, timeout):
         """跑一次:帶語言表那一列的環境變數(值是 None 的那個填這一次專用的新結果資料夾)、截斷時保留錯誤行 → (rc, 輸出, 耗時, 逾時, 結果或 None)。
-        結果資料夾每次新建在隔離工作樹之外(工作樹上層那個暫存資料夾;沒有就系統暫存區),讀完就刪;逾時、中斷、例外的路也刪。逾時那次不讀結果。"""
-        import shutil
-        import tempfile
-        d = tempfile.mkdtemp(prefix="lumos-trx-", dir=self.scratch if self.scratch and os.path.isdir(self.scratch) else None)
-        try:
-            env = {k: (d if v is None else v) for k, v in self.row["run_env"].items()
-                   if not any(os.environ.get(n, "").strip() for n in _CHOICE_RUN_ENV_USER_FIRST.get(k, ()))}   # 值是空白不算設了(.NET 當成沒設,代碼審 code-CSharp型錄與業務選擇點 r1 c1)
-            rc, tail, el, to = _kill_run(cmd, cwd, timeout, keep_re=self.row["keep_re"], extra_env=env)
-            return rc, tail, el, to, (None if to else _choice_trx_read(d))
-        finally:
-            shutil.rmtree(d, ignore_errors=True)
+        結果資料夾每次新建在隔離工作樹之外(工作樹上層那個暫存資料夾;沒有就系統暫存區),讀完就刪;逾時、中斷、例外的路也刪。逾時那次不讀結果。
+        建夾、填環境變數、跑、讀、刪都在共用的 _cs_trx_run(合約測試閘是它的第二個使用者),這裡只給選擇點這邊的參數。"""
+        return _cs_trx_run(cmd, cwd, timeout, self.row["keep_re"], self.row, "lumos-trx-", self.scratch)
 
     def baseline(self, cmd, cwd, limit, hk):
         """量一條基準指令 → (rc, 輸出, 耗時, 逾時)(形狀同 _kill_run;基準不綠要多講的原因與同名資訊放 self.info[cmd])。
@@ -29958,7 +30008,7 @@ class _ChoiceCsRun:
     def base_red(self, cmd, run_cmd, bound):
         """這條基準指令不綠時要多講的幾句(清單):沒有結果的原因(含綁定的那支沒有被執行)、run_cmd 帶 TreatNoTestsAsError 時的那一句。"""
         notes = [w for w in (self.base_why(cmd, bound),) if w]
-        if "TreatNoTestsAsError" in str(run_cmd):
+        if _cs_treat_no_tests_on(run_cmd):   # 值是 true 才講(=false 不是會假紅的設定);偵測跟合約測試閘共用
             notes.append(_CHOICE_TREAT_NO_TESTS_HINT)
         return notes
 
@@ -39426,10 +39476,11 @@ _SKELETON_RUN_CMD = {
     # 混編專案直接沿用);Maven 專案自己換成 `mvn -Dtest='<測試類別>#{method}' test`。
     # ★本機沒裝 gradle/mvn,這兩條指令沒有實跑核對過★,只保證形狀對(要能只跑一支測試)。
     "java-junit": "./gradlew test --tests '*{method}'",
-    # ★尾巴那段 runsettings 不能省★(2026-09-09 r1 折入,dotnet 9.0.117 實測):
-    # 沒有它,`dotnet test --filter` 對一個根本不存在的測試名照樣印「No test matches」然後回 0,
-    # 閘拿退出碼當「測試跑過」就是假綠;加上去之後同一條指令回 1,對到真測試時仍回 0。
-    "csharp-xunit": "dotnet test --filter FullyQualifiedName~{method} -- RunConfiguration.TreatNoTestsAsError=true",
+    # ★不帶 `-- RunConfiguration.TreatNoTestsAsError=true` 那段尾巴★(2026-12-07 翻案,Projects/CSharp綁定測試讀結果檔_計劃):
+    # 原本靠它讓「篩選對不到測試」回非零(2026-09-09 dotnet 9.0.117 實測:沒有它時印「No test matches」然後回 0);
+    # 但多測試專案的方案裡,篩選對不到的那個專案也回 1,綁的那支通過照樣判紅。合約測試閘現在改讀結果檔判綁的那支有沒有跑過且通過
+    # (_bound_cs_judge),對不到測試時結果檔裡沒有那一筆、判沒證據,不需要這段尾巴。
+    "csharp-xunit": "dotnet test --filter FullyQualifiedName~{method}",
     "python": "python3 -m pytest -k {method}",
     # jest 沒有對應的旗標(29.x 實測:-t 對不到任何測試仍回 0,--passWithNoTests=false 也一樣)——
     # 這條靠下面的「跑過的證據」比對摘要行,不靠退出碼。
@@ -78922,7 +78973,10 @@ def _codeloop_pass_gate(repo_root, loop, head_sha, branch):
 _BOUND_TESTS_WHOLE_SUITE_TIMEOUT = 600.0   # 同 kill baseline 的下限
 
 
-def _bound_tests_log(repo_root, kind, nodes, note, secs=None, calc_secs=None):
+_BOUND_LOG_NODES_CAP = 20   # 帶 C# 明細的事件整行裝不下時 nodes 最多留幾個(同 _gate_event_fit 其他呼叫端的 nodes_cap)
+
+
+def _bound_tests_log(repo_root, kind, nodes, note, secs=None, calc_secs=None, extra=None):
     """治理帳 gate=bound-tests(獨立 gate,kind 裸結果詞;fail-open,寫不進不影響判定)。
 
     ★secs / calc_secs 要當獨立欄位寫進帳★(2026-09-07 設計 [S6]):
@@ -78933,6 +78987,14 @@ def _bound_tests_log(repo_root, kind, nodes, note, secs=None, calc_secs=None):
     secs=跑測試那段;calc_secs=算波及那段。兩段成本的成因不同,不能加在一起。
     secs_kind:有 secs 就寫 "wall"——2026-10-13 起 secs 是跑測試那段的牆上時間;沒帶這欄的舊帳 secs 是逐項相加
     (同一支被幾篇綁就加幾次),統計只取帶 secs_kind 的列([[Projects/合約測試閘並行執行_計劃]])。
+    extra(字典,可不給):逐鍵寫進這一筆的頂層欄位(同 secs、calc_secs 的寫法,不巢狀成 extra 一欄)。C# 綁定證不出或判紅時帶
+    lang、cs_items、cs_reasons(Projects/CSharp綁定測試讀結果檔_計劃 範圍 1〈事件原因〉)。cs_items 照帳本既有的單行政策:整行超過 4096 位元組
+    就從清單尾端丟到裝得下、記 cs_items_truncated(_gate_event_fit_drop)。量的是實際寫進帳的那一行:_append_governance_log 寫行時才補的
+    ts、commit 兩欄用同格式的佔位值補上再量(commit 佔位 40 字是 git 短編號可能長度的上界,量出來只會大不會小)。
+    節點很多時明細丟光整行也裝不下(代碼審 code-CSharp綁定測試讀結果檔 r1 c3):帶 cs_items 的那一筆整行超過 4096 而且節點多於
+    _BOUND_LOG_NODES_CAP 個時,先把 nodes 截到那個數(同 _gate_event_fit 其他呼叫端的 nodes_cap=20,共用 cs_items_truncated 旗標),再截明細。
+    不直接呼叫 _gate_event_fit:它用 _gate_event_build 組事件來量(多 head_sha 等欄),跟這裡實際寫的那一行不同;而且它是先丟清單、最後才截節點,
+    這裡要反過來。沒有 cs_items 的事件(其他語言)照舊不截。
     """
     try:
         vault = _vault_in(repo_root)
@@ -78950,6 +79012,15 @@ def _bound_tests_log(repo_root, kind, nodes, note, secs=None, calc_secs=None):
                 _rec["secs_kind"] = "wall"
             if calc_secs is not None:
                 _rec["calc_secs"] = calc_secs
+            if extra:
+                _rec.update({k: (list(v) if isinstance(v, list) else v) for k, v in extra.items()})   # 清單複製一份:截斷不動呼叫端的那份
+                if _rec.get("cs_items"):
+                    def _size():
+                        return len((json.dumps({"ts": "0" * 25, "commit": "0" * 40, **_rec}, ensure_ascii=False) + "\n").encode("utf-8"))
+                    if _size() > 4096 and len(_rec["nodes"]) > _BOUND_LOG_NODES_CAP:   # 先截節點,盡量留住明細(到期重看要抽樣的是明細)
+                        _rec["nodes"] = _rec["nodes"][:_BOUND_LOG_NODES_CAP]
+                        _rec["cs_items_truncated"] = True
+                    _gate_event_fit_drop(_rec, "cs_items", _size)
             _append_governance_log(vault, [_rec])
     except Exception:
         pass
@@ -79067,7 +79138,101 @@ _AGP_DEVICE_MISSING = {   # 具名欄位,同 _RAN_EVIDENCE 的寫法
     "measured": "AGP connected 測試 2026-11-03 mOrangePos 考場實測:ANDROID_SERIAL 指到不存在的序號,印 DeviceException: Connected device with serial '…' not found!、退出碼 1",
 }
 _ENV_MISSING_EVIDENCE = {"kotlin-junit": _AGP_DEVICE_MISSING, "java-junit": _AGP_DEVICE_MISSING}
-_ENV_MISSING_WHYS = frozenset(spec["why"] for spec in _ENV_MISSING_EVIDENCE.values())   # 推送前判「沒過的全是環境沒跑起來」用
+# ── C# 綁定測試讀結果檔(Projects/CSharp綁定測試讀結果檔_計劃 範圍 1)──
+# 合約測試閘對 C# 平台不再看主控台的「Passed: N」:每次跑建一個專用的結果夾、讓 dotnet 寫結果檔(.trx),讀結果檔看綁的那支有沒有跑過且通過
+# (讀法、比對、跑一次都借選擇點那批:_choice_trx_read、_choice_cs_bound_hit、_choice_cs_no_result、_cs_trx_run)。
+# 「這個 profile 走判定表」只有一個來源:語言表那一列(_cs_lang_row)。語言表拿掉那一列時靠 _BOUND_CS_PROFILES 認出是 C#、判沒證據(no-reader),
+# 不退回看主控台文字。
+_BOUND_CS_PROFILES = frozenset({"csharp-xunit"})   # 語言表原本 C# 那一列的 profile 值
+_BOUND_CS_RESULT_PREFIX = "lumos-bttrx-"            # 結果夾前綴(系統暫存區;殘骸由 _isolated_worktree_sweep 照這個前綴清,超過一天的才清)
+# 合約測試閘不帶的那一個環境變數:GC 堆積上限(約 4GB)是替選擇點「跑壞法」設的(壞法可能讓測試一路吃記憶體);合約測試閘跑的是正常程式
+# (整套跑上限 600 秒),帶它只會多一種假紅。使用者自己環境裡設的照舊生效(工具不帶、也不拿掉)。代碼審 code-CSharp綁定測試讀結果檔 r1 c1
+_BOUND_CS_SKIP_ENV = ("DOTNET_GCHeapHardLimit",)
+_BOUND_CS_TAG = "結果檔:"                            # 判定表給的說明一律以它開頭;_spec_gate_verdict 認它、原樣回說明(同 _NAME_COLLISION_TAG 的寫法)
+# no-reader 的兩句是整句常數(不帶變數):推送前規格閘把它們當「環境沒跑起來」、不記逃逸(併進 _ENV_MISSING_WHYS)
+_BOUND_CS_NO_READER_TQ = _BOUND_CS_TAG + "跑 `lumos update` 把讀結果檔的配套裝回來再跑;結果檔讀取配套沒部署,這一支有沒有跑過判不出來"
+_BOUND_CS_NO_READER_ROW = _BOUND_CS_TAG + "語言表沒有 C# 那一列,讀不了結果檔;選擇點那批退掉時「C# 綁定測試讀結果檔」這一批要一起退"
+_BOUND_CS_BRACKET_FIX = "NUnit 參數化測試改綁同一個類別裡不帶參數的測試,泛型類別或參數化夾具改綁只有方法名(這幾種的名字帶括號,目前比不中)"
+_BOUND_CS_BROKEN = "也可能是結果檔不完整或測試主機當掉"
+_BOUND_CS_GUARD_WHY = "C# 走判定表,不該到這裡"
+# 給人看的提醒(不擋、不替人改指令);以「提醒:」開頭,推送前掛鉤放行時靠這個詞轉印。不重用選擇點那批的話術(那句講的是 choice-kill 的基準)
+_BOUND_CS_TREAT_NO_TESTS_HINT = ("提醒:平台 {plat} 的測試指令帶 `TreatNoTestsAsError=true`——這個尾巴在多測試專案的方案裡,篩選對不到的那個專案會回 1,"
+                                 "綁的那支通過也判紅;結果檔已經判得出有沒有跑到,建議從 `test.run_cmd` 拿掉")
+_BOUND_CS_UNPROVEN_CODES = ("no-reader", "over-limit", "no-trx", "no-match", "not-executed", "unclassified")   # 證不出的六個原因碼(判定表的順序就是優先序)
+_ENV_MISSING_WHYS = (frozenset(spec["why"] for spec in _ENV_MISSING_EVIDENCE.values())   # 推送前判「沒過的全是環境沒跑起來」用
+                     | {_BOUND_CS_NO_READER_TQ, _BOUND_CS_NO_READER_ROW})
+
+
+def _bound_is_cs(profile):
+    """這個測試格式在合約測試閘算不算 C#(走判定表、不看主控台文字):語言表有那一列(_cs_lang_row),或語言表那一列被拿掉了但 profile
+    在 _BOUND_CS_PROFILES 裡(那時判沒證據 no-reader)。「算不算 C#」只在這裡判,_run_bound_tests、_ran_evidence_check、_bound_cs_hints 都叫它。"""
+    return _cs_lang_row(profile) is not None or profile in _BOUND_CS_PROFILES
+
+
+def _bound_cs_fix(code, res, has_method):
+    """判定表的原因碼 → 修法那一句(放在說明前段:修正關卡把說明截成 200 字,修法在前才看得到)。"""
+    if code == "over-limit":
+        if set((res or {}).get("limits") or {}) == {_TRX_LIMIT_DEPTH}:   # 只有巢狀深度超限:收窄篩選不會讓巢狀變淺,不教收窄
+            return "結果檔結構異常(巢狀過深),看是哪個測試組件寫出這種結果檔"
+        if has_method:
+            return "收窄篩選(綁定名寫到 `類別.方法`),讓這一次跑出來的結果檔小一點"
+        return "在 `run_cmd` 加 `{method}` 讓它只跑綁的那支,或拆測試專案"
+    if code == "no-trx":
+        return ("拿掉 `run_cmd` 自帶的 `--logger`、`--results-directory`;測試在容器或遠端跑的話,結果檔要寫得回這台機器;"
+                + _BOUND_CS_BROKEN)
+    if code == "no-match":
+        return ("核對綁定名(巢狀類別寫 `外層+內層.方法` 或 `內層.方法`);" + _BOUND_CS_BRACKET_FIX + ";"
+                + _BOUND_CS_BROKEN + ",或結果夾裡的檔不是 VSTest 結果檔")
+    if code == "not-executed":
+        return "看那支測試的跳過條件,或改綁 `類別.方法`"
+    return "判定表沒有接住這種結果,回報工具鏈"
+
+
+def _bound_cs_judge(reader_ok, row, res, bound, profile, has_method):
+    """C# 綁定唯一的判定入口 → (判定 green/red/unproven, 原因碼, 說明)。逾時與結束碼非 0 在進來之前已判紅。照順序、先中的為準:
+    1 讀取配套沒部署,或語言表沒有 C# 那一列 → 沒證據 no-reader(兩句整句常數);2 命中的筆裡有不是 Passed、也不是 NotExecuted 的 → 紅 failed
+    (結束碼被吞掉時才走得到);3 _choice_cs_no_result 說綁的那支有執行過 → 綠;4 讀結果檔碰到上限 → over-limit;5 一份可解析的結果檔都沒有 → no-trx;
+    6 有結果檔但綁的那支一筆都沒有 → no-match;7 命中的筆裡有被跳過的 → not-executed;8 兜底 unclassified。
+    「算不算執行過」只問 _choice_cs_no_result(同名跨類別要全部執行過、否則任一筆),這裡不另寫一份;比對前把綁定名的 + 換成 .(巢狀類別;
+    _choice_cs_bound_hit 切綁定名只用 .)。結果檔的名字原樣比,不拿掉括號段(NUnit 參數化、泛型類別、參數化夾具落 no-match,說明帶固定句)。
+    沒證據的說明 = 標記 + 修法 + 原因(_choice_cs_no_result 的文字,帶上限那句);來自結果檔的字先經 _kill_esc。"""
+    if not reader_ok:
+        return "unproven", "no-reader", _BOUND_CS_NO_READER_TQ
+    if row is None:
+        return "unproven", "no-reader", _BOUND_CS_NO_READER_ROW
+    res = res or {"files": 0, "rows": [], "ran": 0, "skipped": 0, "limits": {}}
+    name = str(bound).replace("+", ".")
+    hits = [(cls, nm, oc) for cls, nm, oc in res["rows"] if _choice_cs_bound_hit(name, profile, cls, nm)]
+    bad = [h for h in hits if h[2] not in _CHOICE_TRX_NOT_FAILED]
+    if bad:
+        cls, nm, oc = bad[0]
+        return "red", "failed", f"結果檔記綁的那支沒通過({_kill_esc(f'{cls}.{nm}')[:120]}:{_kill_esc(oc)[:40]})"
+    why = _choice_cs_no_result(res, name, profile)
+    if why == "":
+        return "green", "", ""
+    if res.get("limits"):
+        code = "over-limit"
+    elif not res.get("files"):
+        code = "no-trx"
+    elif not hits:
+        code = "no-match"
+    elif any(oc == "NotExecuted" for _c, _n, oc in hits):
+        code = "not-executed"
+    else:
+        code = "unclassified"
+    return "unproven", code, f"{_BOUND_CS_TAG}{_bound_cs_fix(code, res, has_method)};{why}"
+
+
+def _bound_cs_root_label(repo_root, plat, root):
+    """事件裡的平台根寫法:平台根與 repo 根各自 resolve 後取相對路徑(/ 分隔),等於 repo 根寫 `.`;根在 repo 外(或解析失敗)寫設定裡的原字串,
+    不寫解析後的絕對路徑(版控帳不帶本機路徑、跨機器去重鍵穩定)。不丟例外。"""
+    try:
+        return Path(root or repo_root).resolve().relative_to(Path(repo_root).resolve()).as_posix() or "."
+    except (OSError, ValueError, RuntimeError, TypeError):   # relative_to 對不上丟 ValueError;resolve 碰到連結迴圈丟 RuntimeError 或 OSError
+        blk = _config_block(repo_root, "platforms")   # 讀不了設定時回的不是字典,下面照 "." 寫
+        spec = blk.get(plat) if isinstance(blk, dict) else None
+        raw = spec.get("root") if isinstance(spec, dict) else None
+        return raw if isinstance(raw, str) and raw else "."
 
 
 def _env_missing_why(profile, out):
@@ -79084,9 +79249,13 @@ _RAN_EVIDENCE = {
         "fix_hint": "xcodebuild 的 -quiet 會把那行藏起來——把 -quiet 拿掉(帶著 -quiet 時,跑 1 支跟跑 0 支的輸出一模一樣)",
     },
     "csharp-xunit": {
+        # ★這一列不再算證據★(Projects/CSharp綁定測試讀結果檔_計劃):C# 改讀結果檔、走判定表(_bound_cs_judge),_ran_evidence_check 不會被叫到。
+        # 留著的用途只剩兩個:① _bound_tests_check 看這一列在不在,決定跳不跳過濾冒煙測試;② re 給 _ran_evidence_re 當保尾巴的樣式
+        # (輸出太長要截斷時把 dotnet 的摘要行留在尾巴裡給人看)。不在這裡加任何旗標:算不算 C# 由 _bound_is_cs 判(語言表有那一列,
+        # 或那一列被拿掉而 profile 在 _BOUND_CS_PROFILES 裡——後者判沒證據,不退回看這一列的樣式)。
         "re": r"Passed:\s*[1-9]",
         "measured": "dotnet 9.0.117 實測:跑到測試印「Passed!  - Failed: 0, Passed: 1」,對不到只印「No test matches」",
-        "fix_hint": "在指令尾巴加 `-- RunConfiguration.TreatNoTestsAsError=true`,對不到測試就會直接回非零",
+        "fix_hint": "C# 的合約測試看結果檔(.trx)裡綁的那支有沒有跑過且通過,不看這行輸出;修法照判定表給的說明",
     },
     "node-jest": {
         # 一條樣式同時吃 jest 與 vitest(2026-10-15 [[Projects/前端框架從vue分出_計劃]] F1,吸收逾期清單第 10 節):
@@ -79157,7 +79326,12 @@ def _ran_evidence_check(profile, out):
     ★它證的是「有東西跑過」,不是「跑的是你要的那一支」★(2026-09-09 代碼審 r2 f8 訂正):
     這裡只數輸出裡有沒有出現「N passed」,不比對測試名。「合約綁的名字對到別支測試」
     那種情況,擋下它的是更早、這次沒改的存在性靜態檢查(resolve_test_refs 判 real/dangling/fake),
-    不是這一支。別把既有防線的功勞算到這裡,不然以後有人會以為單靠它就夠。"""
+    不是這一支。別把既有防線的功勞算到這裡,不然以後有人會以為單靠它就夠。
+
+    ★C# 不走這裡★(Projects/CSharp綁定測試讀結果檔_計劃):C# 讀結果檔、照綁定名比對類別與方法(_bound_cs_judge),那邊才比對測試名。
+    C# 的 profile 真的被叫到這裡時(第二道防呆)判沒證據,不讀主控台文字——中文語系印的不是 Passed,新測試平台印了 Passed 卻沒有結果檔。"""
+    if _bound_is_cs(profile):
+        return False, _BOUND_CS_GUARD_WHY
     spec = _RAN_EVIDENCE.get(profile or "")
     if not spec:
         return None, ""
@@ -79376,9 +79550,12 @@ def _name_collision_reason(method, pentry, root, cache):
             + (" 等" if len(hit) > 3 else "") + "),換一個不會被別的標題包含的名字")
 
 
-def _run_bound_tests(repo_root, items, tails=None):
+def _run_bound_tests(repo_root, items, tails=None, reasons=None):
     """逐 (platform, method) 真跑;去重鍵=解析後完整指令。回 results[(node, plat, method, verdict, detail, secs)]。
     tails 給一個 dict 就順便填 (node, plat, method) → 輸出尾巴(規格閘拿去讀「篩到幾支」;不給不填,回傳形狀不變)。
+    reasons 給一個 dict 就順便填 C# 綁定證不出與判紅的原因碼 (node, plat, method) → 碼(證不出的是判定表那六個;紅的是 failed、timeout、exit-code);
+    同 tails 走旁路、不改結果元組。C# 平台(語言表有那一列的)每次跑經 _cs_trx_run 建專用結果夾、跑完讀一次結果檔,再交 _bound_cs_judge 判
+    (Projects/CSharp綁定測試讀結果檔_計劃 範圍 1);其餘語言照舊看輸出裡的跑過證據。
 
     verdict ∈ green / red / unproven。unproven=「指令回成功,但它自己的輸出裡看不到有跑過任何測試」
     ——那不是紅(測試沒失敗),但也絕對不是綠。"""
@@ -79424,14 +79601,28 @@ def _run_bound_tests(repo_root, items, tails=None):
         key = (root, cmd)
         if key not in jobs:
             timeout = max(_BOUND_TESTS_WHOLE_SUITE_TIMEOUT, per_test or 0) if whole else per_test
-            jobs[key] = (timeout, _ran_evidence_re(pentry.get("profile_name")))
+            _prof = pentry.get("profile_name")
+            jobs[key] = (timeout, _ran_evidence_re(_prof), _cs_lang_row(_prof))
         plan.append((node, plat, method, (key, whole, pentry)))
+
+    # 這一次要跑的綁定裡有 C# 的才做的兩件事(各一次,在開跑之前):清超過一天的結果夾殘骸;看讀結果檔的配套在不在
+    # (_choice_trx_read 載不到配套時回的空結果跟「結果夾真的沒有 .trx」一模一樣,所以先看;先載入也讓同時跑的工作不並行重載)。
+    reader_ok = True
+    if any(_bound_is_cs((how[2] or {}).get("profile_name")) for _n, _p, _m, how in plan if len(how) == 3):
+        _isolated_worktree_sweep(repo_root, _BOUND_CS_RESULT_PREFIX)
+        reader_ok = _trx_reader_ready()
 
     procs = _BtProcs()   # 同時跑時開出來的子程序;出錯或中斷時收掉還在跑的,不留孤兒(高風險代碼審 r2 併發席)
 
     def _one(key):
-        timeout, keep = jobs[key]
-        return key, _kill_run(key[1], key[0], timeout if timeout else 10 ** 6, keep_re=keep, started=procs)
+        """跑一條去重後的指令 → (key, (rc, 輸出, 耗時, 逾時, 結果檔的解析結果或 None))。語言表有 C# 那一列的平台經 _cs_trx_run
+        (帶 run_env 裡除了記憶體上限以外的五個、建結果夾;結束碼 0、沒逾時、配套在才讀一次);其餘(含語言表那一列被拿掉的 C#)照原指令跑、不讀。"""
+        timeout, keep, row = jobs[key]
+        limit = timeout if timeout else 10 ** 6
+        if row is not None:
+            return key, _cs_trx_run(key[1], key[0], limit, keep, row, _BOUND_CS_RESULT_PREFIX, None,
+                                    started=procs, read=reader_ok, read_nonzero=False, skip_env=_BOUND_CS_SKIP_ENV)
+        return key, (*_kill_run(key[1], key[0], limit, keep_re=keep, started=procs), None)
 
     seen, workers = {}, _bound_tests_parallel(repo_root)
     if workers > 1 and len(jobs) > 1:
@@ -79461,13 +79652,24 @@ def _run_bound_tests(repo_root, items, tails=None):
             continue
         key, whole, pentry = how
         timeout = jobs[key][0]
-        rc, tail, secs, to = seen[key]
+        rc, tail, secs, to, res = seen[key]
         if tails is not None:
             tails[(node, plat, method)] = tail
+        _prof = pentry.get("profile_name")
+        _row, _cs = _cs_lang_row(_prof), _bound_is_cs(_prof)
+        _code = ""   # C# 綁定證不出或判紅的原因碼(給 reasons 旁路字典;其他語言不填)
         if to:
             results.append((node, plat, method, "red", f"超時(>{int(timeout)}s)", secs))
+            _code = "timeout"
         elif rc != 0:
             results.append((node, plat, method, "red", f"rc={rc} {tail[-120:].strip()}", secs))
+            _code = "exit-code"
+        elif _cs:
+            # C# 只有判定表一個入口(不退回看主控台的 Passed:):結果檔在 _one 裡讀過一次,共用同一次跑的綁定用同一份解析結果
+            verdict, _code, msg = _bound_cs_judge(reader_ok, _row, res, method, _prof, not whole)
+            if verdict == "green":
+                msg = "whole-suite" if whole else ""
+            results.append((node, plat, method, verdict, msg, secs))
         else:
             # ★回成功不等於跑過★(消費專案接入靜默失效 [F]/[S7],2026-09-09 r1 折入)。
             # ★整套跑也要驗★(r2 f5):第一版跳過整套跑那條路,理由是「沒有『只跑這一支』可言」。
@@ -79480,6 +79682,8 @@ def _run_bound_tests(repo_root, items, tails=None):
                 results.append((node, plat, method, "unproven", fix, secs))
             else:
                 results.append((node, plat, method, "green", "whole-suite" if whole else "", secs))
+        if reasons is not None and _cs and _code:
+            reasons[(node, plat, method)] = _code
     if results and all(r[3] == "no-cmd" for r in results):
         return None, _no_run_cmd_reason(repo_root, pdata.get("multiplatform"), {r[1] for r in results})
     return results, None
@@ -79761,7 +79965,8 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
                     "reason": "你的測試指令不能只跑一支,所以這次跳過;把指令改成可過濾的(帶 {method}),這道閘才會每次推送都保護你"}
         items = _keep
     _t_run = _time.monotonic()   # 單調時鐘:跑測試期間系統校時往回調也不會量出負數
-    results, err = _run_bound_tests(repo_root, items)
+    _cs_why = {}   # C# 綁定證不出與判紅的原因碼(旁路字典,_run_bound_tests 填)
+    results, err = _run_bound_tests(repo_root, items, reasons=_cs_why)
     _wall = round(_time.monotonic() - _t_run, 1)
     if results is None:
         _bound_tests_log(repo_root, "no-config", sorted({i[0] for i in items}), err)
@@ -79784,14 +79989,15 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
     # 牆上時間,不是逐項相加:同一支被幾篇綁只跑一次,同時跑時各支時間又會重疊([[Projects/合約測試閘並行執行_計劃]] S4)
     secs = _wall
     ran = sum(1 for r in results if r[3] == "green")
+    _cs_extra, _hints = _bound_cs_event_extra(repo_root, results, _cs_why), _bound_cs_hints(repo_root, items)
     if red:
         # ★advisory 與擋要分帳★(設計 [S6]):兩者的後果完全不同,混成一個 kind
         # 就回答不了「只提醒到底夠不夠」——而那正是人裁時掛的回頭條件要問的事。
         kind = "red-advisory" if advisory else "red-blocked"
         _bound_tests_log(repo_root, kind, sorted({r[0] for r in red}),
-                         f"{len(red)} 紅/{len(results)}", secs=secs, calc_secs=_calc)
+                         f"{len(red)} 紅/{len(results)}", secs=secs, calc_secs=_calc, extra=_cs_extra)
         return {"status": "red", "ran": ran, "red": red, "secs": secs, "calc_secs": _calc,
-                "advisory": advisory, "not_run": _not_run, "not_run_reason": _nr_reason,
+                "advisory": advisory, "not_run": _not_run, "not_run_reason": _nr_reason, "hints": _hints,
                 "reason": "受波及合約的測試沒過:" + ";".join(f"{n} [{m}] {d}" for n, p, m, d in red[:6]) + _nc_note}
     # ★報綠之前先確認那個綠是真的★(消費專案接入靜默失效 [F]/[S7])。
     # 兩層證據,先強後弱:
@@ -79799,8 +80005,11 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
     #      驗不過的那幾支在上面被標成 unproven。這一層抓得到「合約 [test:] 名字打錯一個字」。
     #   ② 沒有輸出樣式可比對的 profile,退回過濾能力冒煙測試(拿不存在的測試名跑一次)。
     #      這層只答得出「這個指令認不認得出完全不存在的名字」,精準度證不了。
-    _bad = ["這一支跑完回成功,但它自己的輸出裡看不到有跑過任何測試(%s [%s])。%s"
-            % (n, m, d or "") for n, p, m, d in unproven[:3]]
+    # C# 那幾條用判定表給的說明(標記、修法在前、原因在後)再接(節點 [方法]):修正關卡把 reason 截成 200 字,修法在前才看得到
+    _bad = [f"{d}({n} [{m}])" if (n, p, m) in _cs_why
+            else f"這一支跑完回成功,但它自己的輸出裡看不到有跑過任何測試({n} [{m}])。{d or ''}"
+            for n, p, m, d in unproven[:3]]
+    _non_cs = any((n, p, m) not in _cs_why for n, p, m, _d in unproven)   # 有沒有非 C# 的證不出(下面過濾探針沒過也算)
     try:
         _pd = load_platforms(repo_root)
         _pairs = set()
@@ -79817,21 +80026,70 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
             _ok, _why = _bound_tests_filter_probe(_root, _cmd)
             if not _ok:
                 _bad.append(_why)
+                _non_cs = True
     except Exception as _e:   # 冒煙測試自己壞掉不能反過來擋人:記帳、照原判定走
         _gate_failopen(repo_root, "bound-tests", f"過濾能力冒煙測試例外:{str(_e)[:100]}")
     if _bad:
         _bound_tests_log(repo_root, "unfilterable", sorted({r[0] for r in results}),
-                         "證不出測試真的跑過,綠不可信", secs=secs, calc_secs=_calc)
+                         "證不出測試真的跑過,綠不可信", secs=secs, calc_secs=_calc, extra=_cs_extra)
+        # cs_reason_codes、non_cs_unproven 只有這個狀態帶:兩個印訊息的呼叫端靠它們決定要不要印通用那句「設定檔在 test.run_cmd」
         return {"status": "unfilterable", "ran": 0, "red": [], "secs": secs, "calc_secs": _calc,
-                "advisory": advisory, "not_run": _not_run, "not_run_reason": _nr_reason,
+                "advisory": advisory, "not_run": _not_run, "not_run_reason": _nr_reason, "hints": _hints,
+                "cs_reason_codes": sorted({_cs_why[(n, p, m)] for n, p, m, _d in unproven if (n, p, m) in _cs_why}),
+                "non_cs_unproven": _non_cs,
                 "reason": "無法確認測試真的跑過:" + _bad[0] + _nc_note}
     # ★耗時存成獨立欄位★(設計 [S6]):以前塞在自由文字的備註裡(「46 綠 41.8s」),
     # 回頭條件量不到;而且那個秒數只算跑測試那段,不含前面算波及的時間。分開存。
     _bound_tests_log(repo_root, "green", sorted({r[0] for r in results}),
                      f"{ran} 綠", secs=secs, calc_secs=_calc)
     return {"status": "green", "ran": ran, "red": [], "secs": secs, "calc_secs": _calc,
-            "advisory": advisory, "not_run": _not_run, "not_run_reason": _nr_reason,
+            "advisory": advisory, "not_run": _not_run, "not_run_reason": _nr_reason, "hints": _hints,
             "reason": f"受波及合約測試 {ran} 支全綠(跑 {secs}s、算 {_calc}s)" + _nc_note}
+
+
+def _bound_cs_event_extra(repo_root, results, cs_why):
+    """這一批裡 C# 綁定證不出或判紅的那幾條 → 寫進帳的頂層欄位(沒有就回 None,帳上不多寫任何 C# 欄位):
+    lang 固定 "csharp";cs_items 每條一個 {"method", "root", "reason"}(照結果順序);cs_reasons 只數證不出的,按平台根分的計數
+    {"<平台根>": {"<原因碼>": 次數}}(計數單位是綁定條數,共用同一次跑的各計一次;判紅的原因碼不進它,全是紅時不寫這一欄)。
+    靜態判紅(懸空、偽證據、名字不合法)沒跑過、不在 cs_why 裡,不進這幾欄;其他語言的也不進。平台根寫法見 _bound_cs_root_label。"""
+    if not cs_why:
+        return None
+    try:
+        plats = load_platforms(repo_root)["platforms"]
+    except (ValueError, OSError, KeyError, TypeError):   # 設定在跑完之後才壞:平台根取不到,照 _bound_cs_root_label 的退路寫
+        plats = {}
+    labels, items, counts = {}, [], {}
+    for n, p, m, _v, _d, _s in results:
+        code = cs_why.get((n, p, m))
+        if not code:
+            continue
+        if p not in labels:
+            labels[p] = _bound_cs_root_label(repo_root, p, (plats.get(p) or {}).get("root"))
+        items.append({"method": m, "root": labels[p], "reason": code})
+        if code in _BOUND_CS_UNPROVEN_CODES:
+            by = counts.setdefault(labels[p], {})
+            by[code] = by.get(code, 0) + 1
+    if not items:
+        return None
+    extra = {"lang": "csharp", "cs_items": items}
+    if counts:
+        extra["cs_reasons"] = counts
+    return extra
+
+
+def _bound_cs_hints(repo_root, items):
+    """設定寫法的提醒(清單;不擋、不替人改指令):這一批有要真跑的綁定的 C# 平台,測試指令把 TreatNoTestsAsError 設成 true 的各一行。
+    跟「另有幾支沒跑」(not_run)語意不同——那是沒跑到的事實,這是設定建議——所以回傳字典另開 hints 一欄,放行、red、unfilterable 都帶。"""
+    try:
+        plats = load_platforms(repo_root)["platforms"]
+    except (ValueError, OSError, KeyError, TypeError):
+        return []
+    out = []
+    for plat in sorted({p for _n, p, _m, st in items if st == "real"}):
+        pe = plats.get(plat) or {}
+        if _bound_is_cs(pe.get("profile_name")) and _cs_treat_no_tests_on(pe.get("run_cmd")):
+            out.append(_BOUND_CS_TREAT_NO_TESTS_HINT.format(plat=_kill_esc(str(plat))))
+    return out
 
 
 def _bound_tests_split_by_filterable(repo_root, items):
@@ -79905,6 +80163,9 @@ def cmd_bound_tests(diff_range, repo=None, as_json=False, advisory=False, from_j
         print(_json.dumps(v, ensure_ascii=False))
         return 0 if (v["status"] not in ("red", "unfilterable") or advisory) else 1
     st = v["status"]
+    # 設定寫法的提醒(hints)一律印標準輸出、每個分支都印:推送前掛鉤放行時靠「提醒:」開頭的行轉印,不靠通道(帶 --json 時只在 JSON 的 hints 欄)
+    for _h in v.get("hints") or []:
+        print(_h)
     if st == "red":
         # ★訊息要講「這要修測試,不是補審查留痕」★(設計 [S2] 的整個理由)
         print("", file=sys.stderr)
@@ -79949,13 +80210,20 @@ def cmd_bound_tests(diff_range, repo=None, as_json=False, advisory=False, from_j
         print("", file=sys.stderr)
         print("  為什麼要擋:這種情況下閘會報「全綠」,而實際上一支都沒跑——", file=sys.stderr)
         print("  你會以為合約被測試守著,其實沒有。那比測試紅掉更危險,因為它不出聲。", file=sys.stderr)
-        print("  設定檔在 .lumos/config.json 的 test.run_cmd(多平台在 platforms.<平台>.run_cmd)。", file=sys.stderr)
+        if _bound_unfilterable_generic(v):
+            print("  設定檔在 .lumos/config.json 的 test.run_cmd(多平台在 platforms.<平台>.run_cmd)。", file=sys.stderr)
         if not advisory:
             print("  真的修不動、這次要先過:", file=sys.stderr)
             print("      lumos bound-tests --diff <範圍> --skip --note \"<為什麼跳過>\"", file=sys.stderr)
             print("      (推送關卡那條路用 lumos code-loop check --skip-bound-tests --note \"…\";兩條都會留痕)", file=sys.stderr)
         return 0 if advisory else 1
     return 0
+
+
+def _bound_unfilterable_generic(bt):
+    """unfilterable 時要不要印通用那句「設定檔在 test.run_cmd」:有非 C# 的證不出(或過濾探針沒過),或 C# 的原因碼有 no-trx 才印;
+    其餘 C# 原因的修法已經在判定表給的說明裡,再印這句會把人帶去改不相干的設定。沒帶這兩欄的舊形狀照印。"""
+    return bool(bt.get("non_cs_unproven", True)) or "no-trx" in (bt.get("cs_reason_codes") or [])
 
 
 def _gate_failopen(repo_root, gate, why):
@@ -91267,6 +91535,8 @@ def _cl_say_tensions(dv):
 def _cl_say_bound(bt, verdict, bt_blocked):
     """受波及合約測試狀態那幾句。"""
     _st = bt.get("status")
+    for _h in bt.get("hints") or []:   # 設定寫法的提醒:各狀態都印標準輸出(推送前掛鉤放行時靠「提醒」這個詞轉印)
+        print(f"  {_h}")
     if _st == "unfilterable":
         # ★這一段是 2026-09-09 代碼審 r2 的 blocker★:判定那邊已經把「證不出跑過」
         # 併進擋的條件,但真正把訊息印給人看的是這裡,而這裡只認 green/red
@@ -91277,7 +91547,8 @@ def _cl_say_bound(bt, verdict, bt_blocked):
             print("  (低風險推送只提醒不擋——比照紅測試的 2026-09-07 人裁;證不出跑過的還是去修測試指令)", file=sys.stderr)
         else:
             print("  這代表閘會報「全綠」而其實一支都沒跑——你會以為合約被守著,其實沒有。", file=sys.stderr)
-            print("  設定檔在 .lumos/config.json 的 test.run_cmd(多平台在 platforms.<平台>.run_cmd)。", file=sys.stderr)
+            if _bound_unfilterable_generic(bt):
+                print("  設定檔在 .lumos/config.json 的 test.run_cmd(多平台在 platforms.<平台>.run_cmd)。", file=sys.stderr)
             print("  真的修不動、這次要先過(會留痕):\n    lumos code-loop check --diff <範圍> --skip-bound-tests --note \"<為什麼>\"", file=sys.stderr)
     elif _st in ("green", "red"):
         print(f"  受波及合約測試:{bt.get('reason')}", file=sys.stderr if _st == "red" else sys.stdout)

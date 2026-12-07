@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-08-22
-updated: 2026-12-06
+updated: 2026-12-07
 about_code_stamp: batch-2026-08-23/2026-08-23/5461ed371d06
 self_audit: sonnet/2026-08-30
 responsibility: 負責推送前與 CI 跑哪些測試:合約測試閘(綁了 [test:] 的測試當場跑)、推送前掛鉤的閘順序與一次列出全部擋下原因、CI 的範圍判定與測試要的外部工具安裝;不負責各道閘自己的判定(歸各閘的家)
@@ -24,13 +24,13 @@ summary: |-
   WHY:_classify_test_refs 多一個呼叫者:note-shape 的筆記測試綁定第①道,名稱逐一重包成 `[test:名]` 再交(同修正關卡),判 real 才算指得到 [出處:2026-10-03 [[Projects/筆記測試綁定要存在_計劃]]] [因:判存在不另寫第二套] [test:t_note_shape_test_refs_touched_note]
   WHY:[2026-10-02 Projects/代碼審修正關卡第0步_計劃]「`[test:]` → resolve_test_refs → 名稱規則(2026-10-15 起是 _test_name_ok,原本是白名單)→ real/fake/dangling/bad-name」抽成 `_classify_test_refs`(修正關卡第 3 項也用),判定不變;修正關卡在自己建的隔離工作樹裡呼叫 `_bound_tests_check`(帳與測試快取落在樹裡、跟著刪) [出處:Projects/代碼審修正關卡第0步_計劃] [因:推送前合約測試閘與修正關卡第 3 項要用同一套判法,分開寫會漂]
   KEY:★INVARIANT★ code-loop check 對 impact 固定席上合約綁的測試逐支真跑,任一紅/懸空(dangling/fake)/方法名不合法/★證不出跑過(unfilterable)★ → blocked=True rc1;沒 run_cmd/diff 算不出/無固定席/沒綁 → 不擋但寫 gate=bound-tests 帳 [test:t_bound_tests_gate] [audit:sonnet/2026-08-22]
-  KEY:★閘不得把「指令回成功」當「測試跑過」★(2026-09-09 消費專案接入靜默失效 [F];r1 代碼審把判準整條換掉):主力證據是★逐支看測試工具自己的輸出有沒有說「執行了 N 支(N≥1)」★(_RAN_EVIDENCE,只填實測過「跑 1 支」與「跑 0 支」兩種輸出的 profile:swift-xctest/csharp-xunit/node-jest(node-vitest 共用同一條)/playwright/python);沒有樣式可比的 profile 才退回過濾能力冒煙測試(拿不存在的測試名跑一次看回不回 0)。任一支證不出來 → 狀態 unfilterable、不報綠,擋的路徑上跟紅一樣擋 [test:t_bound_tests_unproven_blocks_push]
+  KEY:★閘不得把「指令回成功」當「測試跑過」★(2026-09-09 消費專案接入靜默失效 [F];r1 代碼審把判準整條換掉):主力證據是★逐支看測試工具自己的輸出有沒有說「執行了 N 支(N≥1)」★(_RAN_EVIDENCE,只填實測過「跑 1 支」與「跑 0 支」兩種輸出的 profile:swift-xctest/csharp-xunit/node-jest(node-vitest 共用同一條)/playwright/python;★C# 例外(2026-12-07)★:csharp-xunit 那列不再算證據,C# 改讀結果檔、照綁定名比對類別與方法,見下面〈C# 讀結果檔〉);沒有樣式可比的 profile 才退回過濾能力冒煙測試(拿不存在的測試名跑一次看回不回 0)。任一支證不出來 → 狀態 unfilterable、不報綠,擋的路徑上跟紅一樣擋 [test:t_bound_tests_unproven_blocks_push]
   KEY:為什麼不是只用冒煙測試(同上,r1 實測推翻第一版):★大多數測試工具都分不出「測試不存在」與「測試通過」★——xcodebuild 三段 -only-testing 但方法名打錯回 0、dotnet test --filter 對不到回 0、jest -t 對不到回 0;只有 pytest(回 5)分得出來。只靠冒煙測試等於把最常見的幾種棧全判成不可信,不是擋錯人就是等於沒擋 [test:t_bound_tests_rejects_unfilterable_cmd]
-  KEY:★xcodebuild 帶 -quiet 時跑 1 支跟跑 0 支的輸出一模一樣★(2026-09-09 在 calc-ios 實測,逐字比對過兩份輸出):所以 swift 骨架指令刻意不帶 -quiet,unfilterable 的訊息也直接點名這件事;dotnet 的解法是尾巴加 `-- RunConfiguration.TreatNoTestsAsError=true`(實測對不到回 1、對到回 0),已寫進骨架
+  KEY:★xcodebuild 帶 -quiet 時跑 1 支跟跑 0 支的輸出一模一樣★(2026-09-09 在 calc-ios 實測,逐字比對過兩份輸出):所以 swift 骨架指令刻意不帶 -quiet,unfilterable 的訊息也直接點名這件事;dotnet 原本的解法是尾巴加 `-- RunConfiguration.TreatNoTestsAsError=true`(實測對不到回 1、對到回 0),2026-12-07 翻案拿掉:多測試專案的方案帶它會假紅,改讀結果檔判,骨架指令不再帶(見本篇 decisions)
   KEY:★「擋」跟「講」是兩個地方★(2026-09-09 代碼審 r2 blocker):判定在 _codeloop_guard_verdict、但印給人看的在 cmd_code_loop,後者原本只認 green/red——低風險推送因此在假綠上一個字都不印就放行,高風險擋下時也看不到逃生指令。動判定一定要回頭看列印分流 [test:t_code_loop_check_speaks_about_unproven]
-  KEY:證據行不得被輸出截斷砍掉(同上 r2):輸出超過 256KB 取頭尾各半時,符合證據樣式的行要從中段撈回來(_kill_cap 的 keep_re);★審查席舉的 jest 實例實測不成立(jest 29 摘要仍在最後一行),這是防禦性修法★——沒有它等於押注「所有測試工具都把摘要印在最後」
-  KEY:整套跑(run_cmd 沒有 {method})那條路也驗證據(同上 r2):整套跑但一支都沒執行、退出碼仍為 0 的情況不得報綠;★天花板:整套跑只證得出「有測試跑過」,證不出「你綁的那一支跑過」★
-  KEY:★這一層不驗「跑的是不是正確那一支」★(同上 r2 訂正):它只數輸出裡有沒有「N passed」,不比對測試名。「合約綁的名字對到別支測試」是更早的存在性靜態檢查(resolve_test_refs 判 real/dangling/fake)擋下的,別把既有防線的功勞算到新機制頭上
+  KEY:證據行不得被輸出截斷砍掉(同上 r2):輸出超過 256KB 取頭尾各半時,符合證據樣式的行要從中段撈回來(_kill_cap 的 keep_re);★審查席舉的 jest 實例實測不成立(jest 29 摘要仍在最後一行),這是防禦性修法★——沒有它等於押注「所有測試工具都把摘要印在最後」;C# 例外(2026-12-07):C# 的判定不看輸出,keep_re 對 C# 只是把 dotnet 的摘要行留在尾巴裡給人看
+  KEY:整套跑(run_cmd 沒有 {method})那條路也驗證據(同上 r2):整套跑但一支都沒執行、退出碼仍為 0 的情況不得報綠;★天花板:整套跑只證得出「有測試跑過」,證不出「你綁的那一支跑過」★;C# 例外(2026-12-07):C# 整套跑也讀結果檔,綁的那支要在結果檔裡命中且通過才綠
+  KEY:★這一層不驗「跑的是不是正確那一支」★(同上 r2 訂正):它只數輸出裡有沒有「N passed」,不比對測試名(C# 例外,2026-12-07:C# 讀結果檔、照綁定名比對方法名與類別,見〈C# 讀結果檔〉)。「合約綁的名字對到別支測試」是更早的存在性靜態檢查(resolve_test_refs 判 real/dangling/fake)擋下的,別把既有防線的功勞算到新機制頭上
   KEY:零覆蓋不再靜默(同上 [E]):四種來源各自出聲(找不到知識庫/沒節點引用/沒綁測試/算不出範圍),訊息帶「受波及合約測試」關鍵字以通過 pre-push 對 check 輸出的 grep 過濾 [test:t_bound_tests_explains_no_pins]
   KEY:(2026-09-09 表態閘起)pre-push 對每個分支 ref 都叫 check,低風險那一路帶 `--bound-tests-advisory`:紅了只印、寫帳、不擋(2026-09-07 人裁「低風險只提醒」搬進 check 內部執行,不再另呼叫 bound-tests --advisory);高風險不帶旗標,上面那條合約照擋;tag 推送仍走獨立的 bound-tests --advisory [test:t_prepush_computes_impact_once]
   KEY:合約測試真跑掛在 check(擋的路徑)不掛 pass——design-loop bound-tests-gate-c r1 架構席抓到的,測試結果隨提交變;判定檔這種一次性事實掛在 pass 另見 [[Projects/留痕驗過審查_計劃]];去重鍵=解析後完整指令(同 kill);超時用 runner 同名 LUMOS_TEST_TIMEOUT,whole-suite 600s(同 kill)
@@ -68,6 +68,16 @@ summary: |-
   WHY:推送前掛鉤放行轉印的過濾樣式抽成具名變數 _cl_ok_forward_re,由測試從掛鉤檔讀出來驗沒看提醒各種行都穿得過 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:新增告警閘「沒被檢查」那行曾被過濾吞掉,使用者推 C# 什麼都看不到] [test:t_honest_prepush_filter_passes_unchecked]
   WHY:選擇點新增的兩句沒看提醒(對 C# 還沒生效、只看 Kotlin 與 C#)都維持「提醒:」開頭,句子裡的語言名由選擇點語言表衍生 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 7] [因:推送前掛鉤放行時靠這個開頭把提醒轉印給人看,換開頭會被過濾吞掉;語言名寫死的話,把 C# 那一列拿掉(回退)之後還會說看 C#] [test:t_cs_choice_honest_layer]
   WHY:判綁定的測試存不存在時,C# 平台的「類別.方法」用最後一個點取方法段(容許非 ASCII 的名字);看的是平台的 profile、不是選擇點 C# 跑法的開關,所以沒寫設定檔而被預設成 csharp-xunit 的專案也適用;其他平台照各處原本的切法 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3] [因:C# 骨架指令的篩選是包含式的,只綁方法名會撞到別的類別的同名測試而成弱證據,要讓「類別.方法」綁得上;規格閘原本整串比,這種綁定會被判懸空、守的測試變空] [代價:舊版工具把這種綁定判成懸空,退版或新舊版混用前要先改回只寫方法名] [test:t_cs_choice_method_segment]
+  WHY:C# 平台的合約測試改讀結果檔判「綁的那支有沒有跑過且通過」,骨架指令同一個提交拿掉 TreatNoTestsAsError 尾巴;跑一次、讀法、比對都借選擇點那批,C# 的判定只有判定表一個入口(_bound_cs_judge) [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:尾巴在多測試專案的方案裡會假紅(篩選對不到的那個專案回 1);只拿尾巴不讀結果檔,遇到不理篩選照印 Passed 的新測試平台會假綠] [不選:超過上限或讀不到時退回看主控台的 Passed 行(中文語系印的不是 Passed);從顯示名字拆掉括號段再比(設計審連三輪找到會把內層測試算成外層的洞)] [代價:每次跑多帶關常駐編譯的環境變數,建置變慢;判不出的一律擋下] [test:t_bound_tests_cs_trx_evidence] [test:t_bound_tests_cs_no_reader] [test:t_bound_tests_cs_trx_over_limit]
+  PITFALL:NUnit 參數化測試、泛型類別、參數化夾具在結果檔裡的名字帶括號,綁定名比不中,合約測試閘判沒證據擋下(原因碼 no-match) [出處:[[Verification/2026-12-07_CSharp結果檔落地前手驗]]] [根因:結果檔的名字原樣比對、不拿掉括號段] [修法:參數化測試改綁同一個類別裡不帶參數的測試,泛型類別或參數化夾具改綁只有方法名] [test:t_bound_tests_cs_trx_bracket_names]
+  PITFALL:C# 專案把 bound_tests.parallel 設成大於 1 時,同一個平台根底下會同時開兩個篩選不同的 dotnet test、一起寫同一份建置輸出,可能因檔案鎖結束碼非 0 而判紅 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]]〈實務隱患〉併發] [根因:去重鍵含方法名,同根不同篩選各開一個程序;帶的環境變數只關節點重用與編譯器伺服器,擋不住檔案鎖] [防回歸:C# 專案的 bound_tests.parallel 維持預設(循序);工具不擋這個設定]
+  WHY:自訂的 C# 測試指令把 TreatNoTestsAsError 設成 true 時,合約測試閘只提醒一行(回傳字典另開 hints 一欄,放行、紅、證不出三種狀態都帶;三個呼叫端各自印到標準輸出或併進備註),不擋、不替人改指令;舊設定的改法是從 test.run_cmd 拿掉那段尾巴 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:結果檔已經判得出有沒有跑到,尾巴只剩多測試專案假紅的壞處] [不選:併進 not_run_reason(那欄講的是沒跑到的事實,只看它的呼叫端會把設定建議當成沒跑的原因);自動改寫指令] [test:t_bound_tests_cs_treat_no_tests_hint]
+  WHY:C# 綁定證不出或判紅時,治理帳 unfilterable 與 red-blocked、red-advisory 那一筆的頂層多帶 lang、cs_items、cs_reasons(整行超過 4096 位元組就從 cs_items 尾端丟、記 cs_items_truncated),不新造事件類別;平台根寫相對 repo 根的路徑,根在 repo 外寫設定裡的原字串 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1〈事件原因〉] [因:撤除條件要逐筆判誤擋,判讀資料要在事件當下寫進帳,事後重建不出來;絕對路徑會把本機帳號路徑寫進版控帳] [不選:另帶頂層 root 欄;直接呼叫 _gate_event_fit(它自己組事件來量,量的跟寫的不是同一行)] [test:t_bound_tests_cs_unproven_reason]
+  WHY:C# 判沒證據時的說明固定「標記 結果檔:、修法、原因」這個順序;印訊息的兩個呼叫端只在有非 C# 的證不出或 C# 原因碼含 no-trx 時才印通用那句「設定檔在 test.run_cmd」(回傳字典多 cs_reason_codes、non_cs_unproven 兩欄給它們判) [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:修正關卡把原因截成 200 字,修法放後面會被截掉;其餘原因的修法已在說明裡,再印通用句會把人帶去改不相干的設定] [不選:原因在前、修法在後] [test:t_bound_tests_cs_unproven_reason]
+  WHY:每次跑 C# 綁定各建一個結果夾(系統暫存區、專用前綴),跑完、逾時、丟例外都刪;被強殺留下的由下一次有 C# 綁定要跑時清超過一天的同前綴夾;共用同一條指令的綁定只跑一次、結果檔只讀一次 [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1] [因:結果夾共用會讀到別次跑的結果檔;同時兩次推送只刪超過一天的才不會互刪] [不選:另裝訊號處理或登記進別的收尾登記;沒有 C# 綁定時也清] [test:t_bound_tests_cs_result_dir_per_run]
+  SEE:[[Systems/guard-kill]] [[Systems/規格閘]] [[Systems/代碼審修正關卡]] [[Systems/測試假綠形態]]
+  WHY:合約測試閘跑 C# 時帶語言表那一列六個環境變數裡的五個,不帶記憶體上限 DOTNET_GCHeapHardLimit(共用函式 _cs_trx_run 的 skip_env 參數;使用者自己環境裡設的照舊生效) [出處:代碼審 code-CSharp綁定測試讀結果檔 r1 c1;[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1〈跑法〉寫的也是五個] [因:約 4GB 的上限是替選擇點跑壞法設的(壞法可能讓測試一路吃記憶體);合約測試閘跑正常程式、整套跑上限 600 秒,帶它只會多一種假紅] [不選:照抄語言表六個] [test:t_bound_tests_cs_result_dir_per_run]
+  PITFALL:帶 C# 明細的治理帳事件在牽連節點很多時,明細丟光整行仍超過 4096 位元組(實跑 300 條明細配 100 個節點,整行 7026) [出處:代碼審 code-CSharp綁定測試讀結果檔 r1 c3] [根因:原本只截 cs_items、沒截 nodes] [修法:整行超過而節點多於 20 個時先把 nodes 截到 20、記 cs_items_truncated,再截明細;先截節點是為了留住到期重看要抽樣的明細;沒有 cs_items 的事件照舊不截] [test:t_bound_tests_cs_unproven_reason]
 verified_by:
   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
@@ -76,6 +86,13 @@ about_code:
   - .github/workflows/ci.yml
   - scripts/hooks/pre-push
   - scripts/lumos
+decisions:
+  - content: C# 骨架測試指令拿掉 `-- RunConfiguration.TreatNoTestsAsError=true` 尾巴,合約測試閘改讀結果檔判綁的那支有沒有跑過且通過(翻 2026-09-09「尾巴不能省」)
+    id: d1
+    context: "2026-09-09 的做法靠尾巴讓篩選對不到測試時回非零,當時只驗過單一測試專案;多測試專案的方案帶尾巴時,篩選對不到的那個專案回 1,綁的那支通過也判紅。原本的否決只在程式註解與一行舊 KEY,沒有決策紀錄"
+    why_chosen: 它要擋的事(對不到測試不能算綠)不變,改由結果檔擋:結果檔裡沒有綁的那支就判沒證據。只拿尾巴不讀結果檔會在新測試平台假綠,所以兩件事同一個提交。依據與數字見 Projects/CSharp綁定測試讀結果檔_計劃〈舊否決比對〉(當初實測多專案假紅的原始資料夾已不在,那份計劃標了不可重驗)
+    decided: 2026-12-07
+    valid: true
 ---
 # bound-tests-gate
 
@@ -186,3 +203,15 @@ WHY:推送行程的環境帶一個放了 sitecustomize 的 PYTHONPATH,就能讓�
 
 - 2026-10-20 pre-push 的 code-loop 那段與 ci.yml 多了安全證據那一道:非分支 ref(tag)改叫 `code-loop check --security-only`、任何非 0 都擋;CI 加 tag 觸發與只在 tag 跑的 security_tag 工作,其他工作限分支或 PR。說明的家在 [[Systems/安全證據閘]]。
 - 2026-10-28 pre-push 在存量漂移那段之後、回頭重讀之前多一道 Room 守衛(`room-guard`):全套之前的閘變成 10 道,先過 pp_stop_if_signaled 的「rc1 擋、其他非零放行」閘變成 7 道,擋下一樣記進推送前彙總;CI 不接(回頭條件在家那篇)。判定與說明的家在 [[Systems/room-guard]]。
+
+## C# 讀結果檔(2026-12-07,[[Projects/CSharp綁定測試讀結果檔_計劃]])
+
+白話:C# 平台不再看主控台有沒有印「Passed: N」,改成每次跑讓 dotnet 寫一份結果檔,打開結果檔看「綁的那一支」有沒有跑過而且通過。
+
+- **誰走這條路:** 「算不算 C#」只有 `_bound_is_cs` 一處判;平台的測試格式在選擇點語言表裡有跑法欄位的那一列(由 `_cs_lang_row` 取,不看專案有沒有明寫宣告;沒寫設定檔而被預設成 C# 的專案也算)。語言表拿掉那一列時,靠常數 `_BOUND_CS_PROFILES` 認出是 C#、一律判沒證據(原因碼 no-reader),不退回看主控台文字。選擇點那批整批撤掉時名字不存在、會直接丟例外——這是刻意的,退的順序見計劃〈回退〉。
+- **跑一次:** 跟選擇點那批共用 `_cs_trx_run`(建結果夾、照語言表那一列填環境變數、跑、該讀時讀、刪夾),兩邊的差異全部是參數(這邊不帶記憶體上限那一個環境變數,只帶五個);這邊結束碼非 0 不讀(已判紅)、讀取配套不在不讀、不暖身。選擇點那邊的說明在 [[Systems/guard-kill]]。
+- **判定:** 只有 `_bound_cs_judge` 一個入口,順序就是原因碼的優先序:no-reader → 結果檔記綁的那支沒通過(紅)→ 綠 → over-limit → no-trx → no-match → not-executed → unclassified。「算不算執行過」只問選擇點那批的 `_choice_cs_no_result`,不另寫一份。整套跑(指令沒有方法佔位符)也走同一張表。
+- **原因碼給誰看:** 原因碼走旁路字典(`_run_bound_tests` 的 `reasons`),結果元組形狀不變,所以規格閘與修正關卡不用跟著改;只有 `_bound_tests_check` 拿它組事件欄位。
+- **事件欄位的量法:** 帳本寫行時才補時間與提交編號兩欄,截斷 `cs_items` 時用同格式的佔位值補上再量(提交編號佔位 40 字,只會量大不會量小)。
+- **已知限制:** 名字帶括號的(NUnit 參數化測試、泛型類別、參數化夾具)比不中;新測試平台(Microsoft.Testing.Platform)不寫這種結果檔,一律判沒證據;`.runsettings` 檔裡設的 TreatNoTestsAsError 認不出、不提醒;修正關卡那條路的事件寫在隔離工作樹的帳、跟樹一起刪,到期重看量不到。回頭條件都在計劃〈到期重看〉。
+- **舊設定怎麼改:** 自訂的 C# 測試指令帶 `TreatNoTestsAsError=true` 的,從 `test.run_cmd` 拿掉那段尾巴(閘會提醒,不會自己改)。C# 專案的 `bound_tests.parallel` 維持預設的循序。
