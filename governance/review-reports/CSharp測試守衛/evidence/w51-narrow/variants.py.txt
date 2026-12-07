@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+"""從 narrow-rows.json 算三種「期望值位置」定義各漏多少(不重跑原型)。"""
+import json, re, os
+D = os.path.dirname(os.path.abspath(__file__))
+rows = json.load(open(D + "/narrow-rows.json"))
+CLASSIC = re.compile(r"^([\w.]+\.)?(Assert|CollectionAssert|StringAssert|ClassicAssert)\.\w+(<[^>]*>)?$")
+EQ = re.compile(r"(?:^|\.)(Equal|NotEqual|StrictEqual|AreEqual|AreNotEqual|Same|NotSame|AreSame|AreNotSame|Equivalent|AreEquivalent|StartsWith|EndsWith|Contains|DoesNotContain|Matches)(<[^>]*>)?$")
+SHOULD_BE = re.compile(r"(\.Should\(\)\.Be|\.ShouldBe|\.ShouldEqual)$")
+SHOULD_ANY = re.compile(r"(\.Should\(\)(\.\w+)*\.\w+|\.Should\w+)(<[^>]*>)?$")
+def pos(x, d):
+    h, i, n, inner = x["head"], x["idx"], x["nargs"], x["inner"]
+    if inner: return True
+    if CLASSIC.search(h) and EQ.search(h):
+        if h.split(".")[-2:-1] == ["StringAssert"]: return i == 1
+        return i == 0 and n >= 2
+    if d == "A": return False
+    if d == "B": return bool(SHOULD_BE.search(h)) and i == 0
+    if d == "C": return bool(SHOULD_ANY.search(h)) and i == 0
+defs = {"A": "只認 Assert 類的第一個引數(兩個以上引數時)與 NUnit Is.EqualTo 裡面", "B": "A 加上 Shouldly/FluentAssertions 的 ShouldBe(x)、Should().Be(x) 的唯一引數", "C": "A 加上 Shouldly/FluentAssertions 任何 ShouldXxx(x)、Should().Xxx(x) 的第一個引數"}
+lits = [r for r in rows if r["lit"]]
+for d, desc in defs.items():
+    keep = lambda r: any("head" in x and pos(x, d) for x in r["res"])
+    t = [r for r in lits if r["verdict"] == "真"]; f = [r for r in lits if r["verdict"] == "假"]
+    print(f"定義{d}:{desc}")
+    print(f"  字面值母數 {len(lits)} 筆,收窄後還報 {sum(map(keep, lits))};判讀真 {len(t)} 筆還報 {sum(map(keep, t))}(漏 {[r['vid'] for r in t if not keep(r)]});判讀假 {len(f)} 筆還報 {sum(map(keep, f))}")
+    print(f"  未判讀被收掉:{[(r['proj'], r['commit'], r['key']) for r in lits if not r['verdict'] and not keep(r)]}")

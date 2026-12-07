@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""第 3 步:把 v3b 原型(tools/cs_tg_v3b.py,w22 原檔的逐位元複本)加 w19 hist.py 的同提交跨檔本體配對、removed_check.py 的同名歸類,
+對母體的每個提交跑一次。用法:proto.py [專案名 ...]。輸出 out/proto-<專案>.jsonl(每支被刪測試檔一列)。
+口徑照 w19/w22 的 hist.py:diff-tree -r --name-status -M(預設門檻與上限)對父提交;只比測試檔(路徑口徑,或舊/新內容有測試方法)。"""
+import sys, os, json, re, collections, hashlib, importlib.util, time
+from multiprocessing import Pool
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lib
+EXTRA = {"msal-dotnet": {"RunOn", "RunOnOSX", "RunOnWindows", "DoNotRunOnWindows", "RunOnLinux", "DoNotRunOnLinux"}}   # W19 第二節讀定義確認過的自訂測試屬性
+_proto = None; _cache = {}
+
+
+def proto(name):
+    global _proto
+    if _proto is None:
+        spec = importlib.util.spec_from_file_location("cs_tg_v3b", lib.W + "/tools/cs_tg_v3b.py")
+        _proto = importlib.util.module_from_spec(spec); spec.loader.exec_module(_proto)
+        raw = _proto.sig; oo = _proto.owner; oc = {}
+        def owner(x, cands):   # 照 w22 common.load_proto 的快取(只為了速度)
+            k = (id(x), id(cands))
+            if k not in oc: oc[k] = oo(x, cands)
+            return oc[k]
+        def sig(src):
+            k = hashlib.sha1(src.encode("utf-8", "replace")).digest()
+            if k not in _cache:
+                oc.clear()
+                try: _cache[k] = raw(src)
+                finally: oc.clear()
+                if len(_cache) > 3000: _cache.pop(next(iter(_cache)))
+            return {a: (dict(b) if isinstance(b, dict) else b) for a, b in _cache[k].items()}
+        _proto.owner = owner; _proto.sig = sig
+    _proto.EXTRA_TEST = set(EXTRA.get(name, ())); _proto.EXTRA_HELPERS = set(); _proto.NAME_HEUR = False
+    return _proto
+
+
+def one(args):
+    name, gd, fw, h, par, delfiles = args
+    repo = lib.Repo(name, gd, fw); P = proto(name); out = {}
+    ents = []
+    for l in repo.git("diff-tree", "--no-commit-id", "-r", "--raw", "--no-abbrev", "-M", par, h).splitlines():
+        meta, rest = l.split("\t", 1); f = meta.split(); ps = rest.split("\t")
+        if not ps[-1].endswith(".cs") and not ps[0].endswith(".cs"): continue
+        ents.append((f[4][0], f[2], f[3], ps[0], ps[-1]))
+    rows = []; gone_sig = {}; came_sig = collections.Counter(); status = {}; ag_tests = {}
+    for st, o, n, po, pn in ents:
+        istest = lib.path_is_test(po) or lib.path_is_test(pn) or po in delfiles or (st in "MRD" and repo.names(o)) or (st != "D" and repo.names(n))
+        if not istest: continue
+        old = repo.blob(o) if st in "MRD" else ""; new = repo.blob(n) if st != "D" else ""
+        info = {}
+        try: res = P.diff(old, new, info)
+        except Exception as e: res = [("?", "crash", type(e).__name__ + ": " + str(e)[:120])]
+        if po in delfiles:
+            status[po] = (st, pn)
+            try: ag_tests[po] = sorted({v["name"] for k, v in P.sig(old).items() if k != "\0unparsable" and v["test"]})
+            except Exception: ag_tests[po] = None
+        for k_, bs_ in info.get("gone", {}).items(): gone_sig[(pn, k_)] = bs_
+        for bs_ in info.get("came", []): came_sig[bs_] += 1
+        for k, rule, extra in res: rows.append(dict(st=st, old=po, file=pn, key=k, rule=rule, extra=extra[:120]))
+    keep = []; cancelled = collections.Counter()
+    for r in rows:   # w19 hist.py:同提交別的檔新增了本體相同的測試 → 撤掉
+        bs = gone_sig.get((r["file"], r["key"]))
+        if r["rule"] == "tq/test-removed" and bs and came_sig[bs] > 0: came_sig[bs] -= 1; cancelled[r["old"]] += 1; continue
+        keep.append(r)
+    added = None
+    for po in delfiles:
+        st, pn = status.get(po, ("?", ""))
+        mine = [r for r in keep if r["old"] == po]
+        rem = [r for r in mine if r["rule"] == "tq/test-removed"]
+        cats = collections.Counter()
+        for r in rem:   # w19 removed_check.py 的歸類(照抄正則)
+            nm = r["key"].split(".")[-1].split("/")[0]
+            if r["extra"].startswith("測試屬性"): cat = "屬性被拿掉"
+            else:
+                newtxt = repo.blob([n for s_, o, n, a, b in ents if a == po][0]) if st != "D" else ""
+                pat = r"(void|Task|Task<[^>]+>|ValueTask)\s+" + re.escape(nm) + r"\s*(<[^>(]*>)?\s*\("
+                if st != "D" and re.search(pat, newtxt): cat = "鍵對不上"
+                else:
+                    if added is None:
+                        added = "\n".join(s[1:] for s in repo.git("show", "--format=", "-U0", h, "--", "*.cs").split("\n") if s.startswith("+") and not s.startswith("+++"))
+                    cat = "搬到別的檔(同名)" if re.search(pat, added) else ("整檔刪除" if st == "D" else "真的不見")
+            cats[cat] += 1
+        out[po] = dict(repo=name, commit=h, file=po, proto_status=st, proto_newpath=pn if st != "D" else "", removed=len(rem), cancelled_by_body=cancelled[po], cats=dict(cats),
+                       other_rules=sorted({r["rule"] for r in mine if r["rule"] != "tq/test-removed"}), ag_tests=ag_tests.get(po))
+    repo.close()
+    return list(out.values())
+
+
+if __name__ == "__main__":
+    want = set(sys.argv[1:])
+    for name, gd, fw in lib.REPOS:
+        if want and name not in want: continue
+        t0 = time.time(); by = collections.defaultdict(set); par = {}
+        for l in open(f"{lib.OUT}/pop-{name}.jsonl"):
+            r = json.loads(l); by[r["commit"]].add(r["file"]); par[r["commit"]] = r["parent"]
+        jobs = [(name, gd, fw, h, par[h], fs) for h, fs in by.items() if par[h]]
+        with Pool(6) as pool, open(f"{lib.OUT}/proto-{name}.jsonl", "w") as f:
+            n = 0
+            for rows in pool.imap_unordered(one, jobs, chunksize=1):
+                for r in rows: f.write(json.dumps(r, ensure_ascii=False) + "\n"); n += 1
+        print(name, "提交", len(jobs), "檔", n, round(time.time() - t0, 1), "秒", flush=True)

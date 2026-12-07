@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""彙總:母體表、分類分布(兩版規則)、人工核對對錯表、原型判對判錯、修正規則前後。輸出 out/analysis.json 與標準輸出。"""
+import sys, os, json, collections, re
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lib
+C = collections.Counter
+CATS = ["搬家或改名", "合併或拆檔", "功能一起刪", "真的刪掉沒補", "其他/判不出"]
+key = lambda r: (r["repo"], r["commit"], r["file"])
+pop, pop2, proto = {}, {}, {}
+for name, gd, fw in lib.REPOS:
+    for l in open(f"{lib.OUT}/pop-{name}.jsonl"): r = json.loads(l); pop[key(r)] = r
+    for l in open(f"{lib.OUT}/pop2-{name}.jsonl"): r = json.loads(l); pop2[key(r)] = r
+    for l in open(f"{lib.OUT}/proto-{name}.jsonl"): r = json.loads(l); proto[key(r)] = r
+summ = json.load(open(f"{lib.OUT}/pop-summary.json"))
+out = {}
+print("## 母體")
+tot = C()
+for name, gd, fw in lib.REPOS:
+    s = summ[name]; x = s["deleted_cs_crosstab"]
+    print(f"{name}|{fw}|{s['head'][:10]}|非合併 {s['commits_nonmerge']}|略過合併 {s['merges_skipped']}|碰 .cs {s['commits_touch_cs']}|碰測試路徑 {s['commits_touch_testpath']}|刪測試檔的提交 {s['del_commits']} ({s['del_commits']/s['commits_touch_testpath']:.1%})|被刪測試檔 {s['del_files']}|測試方法 {s['del_tests']}|路徑且內容 {x['路徑像測試且內容有測試']} 路徑無內容 {x['路徑像測試但內容沒測試']} 內容無路徑 {x['路徑不像但內容有測試']}|{s['first']} {s['first_ts']}..{s['last_ts']}")
+    for k in ("commits_nonmerge", "merges_skipped", "commits_touch_testpath", "del_commits", "del_files", "del_tests"): tot[k] += s[k]
+print("合計", dict(tot), f"{tot['del_commits']/tot['commits_touch_testpath']:.1%}")
+out["population"] = dict(tot)
+
+def dist(P, title):
+    print(f"\n## 機器分類分布({title})")
+    by = collections.defaultdict(C); sub = C()
+    for r in P.values(): by[r["repo"]][r["cat"]] += 1; by["合計"][r["cat"]] += 1; sub[r["cat"] + "/" + r["sub"]] += 1
+    for n in [x[0] for x in lib.REPOS] + ["合計"]:
+        t = sum(by[n].values()); print(n, t, " ".join(f"{c}={by[n][c]}({by[n][c]/t:.0%})" for c in CATS))
+    print("子類", dict(sub))
+    # 以提交計:一個提交裡最「嚴重」的類
+    cm = collections.defaultdict(set)
+    for r in P.values(): cm[(r["repo"], r["commit"])].add(r["cat"])
+    cc = C("真的刪掉沒補" if "真的刪掉沒補" in v else "其他/判不出" if "其他/判不出" in v else "只有正當類" for v in cm.values())
+    print("以提交計", dict(cc), "提交總數", len(cm))
+    return dict(by["合計"]), dict(sub), dict(cc)
+out["dist_v1"] = dist(pop, "第一版規則")
+out["dist_v2"] = dist(pop2, "第二版規則")
+
+# 獨立口徑:文字掃描的測試名 vs 原型(ast-grep)認到的測試名
+agree = C()
+for k, r in pop.items():
+    p = proto.get(k)
+    if not p or p["ag_tests"] is None: agree["原型沒結果"] += 1; continue
+    a, b = set(r["tests"]) if r["ntests"] <= 40 else None, set(p["ag_tests"])
+    if "tq/unparsable" in p["other_rules"]: agree["原型剖不出"] += 1
+    if a is None: agree["超過 40 支沒比"] += 1
+    elif a == b: agree["兩邊名字集合相同"] += 1
+    elif not b: agree["原型 0 支"] += 1
+    elif a < b: agree["原型多認"] += 1
+    elif b < a: agree["原型少認"] += 1
+    else: agree["互有出入"] += 1
+print("\n## 測試名抽取:文字掃描 對 原型 ast-grep", dict(agree)); out["extract_agree"] = dict(agree)
+
+sample = json.load(open(f"{lib.OUT}/sample.json"))["sample"]; human = json.load(open(f"{lib.OUT}/human.json"))
+HC = ["搬家或改名", "合併或拆檔", "功能一起刪", "改寫取代(名字不同)", "真的刪掉沒補"]
+for P, title in ((pop, "第一版"), (pop2, "第二版(同一批樣本,非重新抽)")):
+    cmx = collections.defaultdict(C)
+    for s in sample: cmx[P[(s["repo"], s["commit"], s["file"])]["cat"]][human[str(s["id"])]["human"]] += 1
+    print(f"\n## 對錯表({title}) 列=機器類 欄=人判類 {HC}")
+    for c in CATS: print(c, [cmx[c][h] for h in HC], "計", sum(cmx[c].values()))
+    out["confusion_" + title[:3]] = {c: dict(cmx[c]) for c in CATS}
+subc = C((human[str(s["id"])]["sub"]) for s in sample if human[str(s["id"])]["human"] == "真的刪掉沒補")
+print("\n## 人判「真的刪掉沒補」細分", dict(subc), sum(subc.values())); out["gone_sub"] = dict(subc)
+sc = collections.defaultdict(C)
+for s in sample:
+    r = pop[(s["repo"], s["commit"], s["file"])]; h = human[str(s["id"])]
+    sc[r["cat"] + "/" + r["sub"]][h["human"]] += 1
+print("子類對錯", {k: dict(v) for k, v in sc.items()})
+
+# ---- 原型 ----
+def verdict(p):
+    if p is None: return "沒結果(根提交)"
+    if "crash" in p["other_rules"]: return "崩潰"
+    if "tq/unparsable" in p["other_rules"]: return "沒比(剖不出)"
+    c = p["cats"]
+    if p["proto_status"] == "D":
+        if c.get("整檔刪除"): return "擋:整檔刪除"
+        if p["removed"]: return "提醒:同名搬到別檔"
+        return "不報(本體全配到別檔)" if p["cancelled_by_body"] else "不報(原型沒認到測試)"
+    if p["proto_status"] == "R":
+        if c.get("真的不見"): return "當改名比:擋(有方法真的不見)"
+        return "當改名比:提醒" if p["removed"] else "當改名比:不報"
+    return "其他狀態 " + p["proto_status"]
+V = {k: verdict(proto.get(k)) for k in pop}
+print("\n## 原型判定 × 機器類(第一版)")
+vx = collections.defaultdict(C)
+for k, r in pop.items(): vx[V[k]][r["cat"]] += 1
+for v, c in sorted(vx.items(), key=lambda kv: -sum(kv[1].values())): print(v, [c[x] for x in CATS], "計", sum(c.values()))
+out["proto_by_machine"] = {v: dict(c) for v, c in vx.items()}
+print("## 原型判定 × 機器類(第二版)")
+vx2 = collections.defaultdict(C)
+for k, r in pop2.items(): vx2[V[k]][r["cat"]] += 1
+for v, c in sorted(vx2.items(), key=lambda kv: -sum(kv[1].values())): print(v, [c[x] for x in CATS], "計", sum(c.values()))
+out["proto_by_machine_v2"] = {v: dict(c) for v, c in vx2.items()}
+print("## 原型判定 × 人判類(樣本)", HC)
+hx = collections.defaultdict(C)
+for s in sample: hx[V[(s["repo"], s["commit"], s["file"])]][human[str(s["id"])]["human"]] += 1
+for v, c in sorted(hx.items(), key=lambda kv: -sum(kv[1].values())): print(v, [c[x] for x in HC], "計", sum(c.values()))
+out["proto_by_human"] = {v: dict(c) for v, c in hx.items()}
+# 被擋的測試方法筆數(原型是逐支測試報)
+nb = sum(proto[k]["cats"].get("整檔刪除", 0) for k in pop if k in proto); print("原型報「整檔刪除」的測試方法筆數", nb, "落在檔", sum(1 for k in pop if V[k] == "擋:整檔刪除"), "提交", len({k[:2] for k in pop if V[k] == "擋:整檔刪除"}))
+
+# ---- 修正規則 ----
+exist_cache = {}
+def exist_elsewhere(repo, k):
+    """規則丙:被刪檔的測試名,在新版樹裡別處仍有同名方法宣告的比例(一個提交一次 git grep)。"""
+    r = pop[k]; names = r["tests"]
+    ck = (k[0], k[1])
+    if ck not in exist_cache:
+        alln = sorted({n for kk, rr in pop.items() if kk[:2] == ck and V[kk] == "擋:整檔刪除" for n in rr["tests"]})
+        hit = set()
+        for i in range(0, len(alln), 150):
+            args = ["grep", "-h", "-o", "-E"]
+            for n in alln[i:i + 150]: args += ["-e", r"(void|Task|Task<[^>]+>|ValueTask)[[:space:]]+" + n + r"[[:space:]]*(<[^>(]*>)?[[:space:]]*\("]
+            for l in repo.git(*args, r["commit"], "--", "*.cs").splitlines():
+                m = re.search(r"(\w+)\s*(<[^>(]*>)?\s*\($", l)
+                if m: hit.add(m.group(1))
+        exist_cache[ck] = hit
+    return sum(1 for n in names if n in exist_cache[ck]) / max(1, len(names))
+repos = {n: lib.Repo(n, gd, fw) for n, gd, fw in lib.REPOS}
+blocked = [k for k in pop if V[k] == "擋:整檔刪除"]
+feat = {}
+for k in blocked:
+    r = pop[k]; r2 = pop2[k]; e = r["ev"]
+    feat[k] = dict(A=e["cov_added_or_modified"] >= 0.5, B=(r["cat"] == "功能一起刪") or (r2["cat"] == "功能一起刪"), B2=r["commit_stats"]["prod_deleted"] > 0,
+                   C=exist_elsewhere(repos[k[0]], k) >= 0.5, N=r2["cat"] == "搬家或改名" and r2["sub"] == "鄰近提交")
+RULES = [("原樣(v3b + hist 本體配對 + removed_check 同名)", lambda f: False), ("甲:同提交新增的同名測試方法過半就不擋", lambda f: f["A"]), ("乙:被測正式碼同提交刪(同名檔或測試引用到)就降成提醒", lambda f: f["B"]),
+         ("乙寬:同提交有任何正式碼 .cs 真的被刪就降成提醒", lambda f: f["B2"]), ("丙:新版樹別處仍有過半同名測試方法就不擋(含本來就重複的)", lambda f: f["C"]),
+         ("甲+乙", lambda f: f["A"] or f["B"]), ("甲+乙+丙", lambda f: f["A"] or f["B"] or f["C"]), ("甲+乙寬+丙", lambda f: f["A"] or f["B2"] or f["C"])]
+hs = {(s["repo"], s["commit"], s["file"]): human[str(s["id"])] for s in sample}
+LEGIT = {"搬家或改名", "合併或拆檔", "功能一起刪", "改寫取代(名字不同)"}
+print("\n## 修正規則(分母=原型原樣擋下的整檔刪除)")
+res = []
+for title, fn in RULES:
+    keep = [k for k in blocked if not fn(feat[k])]
+    mc = C(pop2[k]["cat"] for k in keep)
+    hk = [hs[k] for k in keep if k in hs]; hc = C(h["human"] for h in hk); hsub = C(h["sub"] for h in hk if h["human"] == "真的刪掉沒補")
+    hall = [k for k in blocked if k in hs]
+    dropped_true = C(hs[k]["sub"] for k in hall if fn(feat[k]) and hs[k]["human"] == "真的刪掉沒補")
+    row = dict(rule=title, blocked_files=len(keep), blocked_commits=len({k[:2] for k in keep}), machine_v2=dict(mc), machine_legit=sum(v for c, v in mc.items() if c in ("搬家或改名", "合併或拆檔", "功能一起刪")),
+               sample_n=len(hk), sample_legit=sum(v for c, v in hc.items() if c in LEGIT), sample_gone=hc["真的刪掉沒補"], sample_gone_sub=dict(hsub), sample_true_dropped=dict(dropped_true))
+    res.append(row); print(json.dumps(row, ensure_ascii=False))
+out["fix_rules"] = res
+# 漏報:人判真的刪掉沒補、原型原樣沒擋
+miss = [(s["id"], V[(s["repo"], s["commit"], s["file"])], human[str(s["id"])]["sub"]) for s in sample if human[str(s["id"])]["human"] == "真的刪掉沒補" and V[(s["repo"], s["commit"], s["file"])] != "擋:整檔刪除"]
+print("\n## 樣本裡人判真的刪掉沒補、原型原樣沒擋", miss); out["proto_miss"] = miss
+print("## 樣本裡人判看不出理由的", [(s["id"], V[(s["repo"], s["commit"], s["file"])], feat.get((s["repo"], s["commit"], s["file"]))) for s in sample if human[str(s["id"])]["sub"].startswith("看不出")])
+rows = []
+for s in sample:
+    k = (s["repo"], s["commit"], s["file"]); h = human[str(s["id"])]
+    rows.append(dict(id=s["id"], repo=s["repo"], commit=s["commit"][:10], file=s["file"], machine=pop[k]["cat"] + ("/" + pop[k]["sub"] if pop[k]["sub"] else ""), machine_v2=pop2[k]["cat"], human=h["human"], sub=h["sub"], why=h["why"], proto=V[k], feat=feat.get(k)))
+out["sample_rows"] = rows
+json.dump(out, open(f"{lib.OUT}/analysis.json", "w"), ensure_ascii=False, indent=1)
+for r in repos.values(): r.close()

@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""【w22 實驗版 v3b:w19 的 v3 再改一處(標 w22)。原說明:【w19 實驗版 v3:從 w8 的 cs_tg_v2.py 複製後改的,不是原檔。改動點都標了 # v3】
+第 3 層草稿用的第二版原型:一份文字只開一次 ast-grep(多條抽取規則),節點靠位元組範圍歸屬;不用正則切方法頭。"""
+import json, re, subprocess, sys, collections
+TESTATTR = r"(^|\.)(\w*Fact|\w*Theory|Test|TestCase|TestCaseSource|\w*TestMethod\w*)(Attribute)?$"   # v3:名字含 TestMethod 的都算
+TEST_RE = re.compile(TESTATTR)
+EXTRA_TEST = set()      # v3:專案自訂、繼承測試屬性的名字(由呼叫端用 derived_attrs 找出後塞進來)
+EXTRA_HELPERS = set()   # v3:整個測試專案的斷言輔助方法名(跨檔、繼承來的)
+NAME_HEUR = False       # v3:要不要把名字像斷言的呼叫(Assert*/Verify*/Should*…)當成輔助方法
+HEUR_RE = re.compile(r"^(Assert|Verify|Validate|Check|Expect|Should|Ensure)\w*$|\w(Assert|Verify|Should)\w*$")
+NUNIT_ONLY = {"Test", "TestCase", "TestCaseSource"}
+def is_test(n): return bool(TEST_RE.search(n)) or n in EXTRA_TEST
+def is_ms(n): return "TestMethod" in n or n in EXTRA_TEST
+DATA = {"InlineData","MemberData","ClassData","TestCase","TestCaseSource","DataRow","DynamicData","Values","ValueSource","Range"}
+TAG = {"Trait","Category","TestCategory","Tag","Property","TestProperty"}
+SKIPNAME = re.compile(r"^(Ignore|Explicit|Platform|OSCondition|IgnoreIf|Conditional(Fact|Theory))$")
+SKIPARG = re.compile(r"\b(Skip|SkipUnless|SkipWhen|Explicit|Ignore|IgnoreReason|IgnoreMessage)\s*=")
+AHEAD = r"^([\w.]+\.)?\w*Assert\w*\.\w+|\.Should\w*(<[^()]*>)?$|^Should\.\w+|\.Should\(\)\.\w+|\.Verify(All|NoOtherCalls)?$|\.(Received|DidNotReceive)\w*\(\w*\)\.\w+"
+STRONG = re.compile(r"(Equal|AreEqual|Same|AreSame|Equivalent|StrictEqual|\.Be|ShouldBe|EqualTo|BeEquivalentTo|HasCount|IsEmpty)(<[^>]*>)?$")   # v3:加 MSTest 的 HasCount/IsEmpty
+STRONG_NU = re.compile(r"\b(Is|Has\.\w+)(\.Not)?\.(EqualTo|SameAs|EquivalentTo)\(|\bIs\.(Empty|Null|True|False)\b")   # v3:NUnit 約束式
+def strong(s):
+    h = split_args(s)[0]
+    return bool(STRONG.search(h)) or (h.endswith("Assert.That") and bool(STRONG_NU.search(s)))
+SKIPCALL = r"^([\w.]+\.)?(Assert\.(Skip|SkipUnless|SkipWhen|Ignore|Inconclusive|Pass)|Assume\.That|Skip\.(If|IfNot))$"
+SKIP_HEAD = re.compile(SKIPCALL)
+SKIPUNCOND = r"^([\\w.]+\\.)?Assert\\.(Skip|Ignore|Inconclusive|Pass)$"   # w22(v3b):只有「呼叫本身不帶條件」的才看位置;Skip.If/IfNot、Assume.That、Assert.SkipUnless/SkipWhen 自己帶條件,改看條件是不是字面值
+def R(id, body): return f"id: {id}\nlanguage: csharp\nrule:\n{body}\n"
+A_INV = f"  kind: invocation_expression\n  has: {{ field: function, regex: '{AHEAD}' }}"
+RULES = "---\n".join([
+ R("m", "  kind: method_declaration"),
+ R("mn", "  kind: identifier\n  inside: { kind: method_declaration, field: name }"),
+ R("mb", "  any: [{kind: block}, {kind: arrow_expression_clause}]\n  inside: { kind: method_declaration }\n  not: { inside: { kind: block, stopBy: { kind: method_declaration } } }"),
+ R("mm", "  kind: modifier\n  inside: { kind: method_declaration }"),
+ R("mp", "  kind: parameter\n  inside: { kind: parameter_list, inside: { kind: method_declaration } }"),
+ R("c", "  any: [{kind: class_declaration}, {kind: record_declaration}, {kind: struct_declaration}]"),
+ R("cn", "  kind: identifier\n  inside: { any: [{kind: class_declaration}, {kind: record_declaration}, {kind: struct_declaration}], field: name }"),
+ R("cm", "  kind: modifier\n  inside: { any: [{kind: class_declaration}, {kind: record_declaration}, {kind: struct_declaration}] }"),
+ R("a", "  kind: attribute"),
+ R("cmt", "  kind: comment"),
+ R("dg", "  kind: expression_statement\n  has: { kind: invocation_expression, has: { field: function, regex: '\\.Should$' } }"),
+ R("taut", "  kind: binary_expression\n  regex: '(\\|\\|\\s*true|true\\s*\\|\\|)'\n  inside: { kind: argument, stopBy: end }"),
+ R("as", A_INV + f"\n  not:\n    inside:\n      kind: invocation_expression\n      all:\n        - has: {{ field: function, regex: '{AHEAD}' }}\n        - not: {{ has: {{ field: function, regex: 'Assert\\.(Multiple|MultipleAsync)$' }} }}\n      stopBy: end"),
+ R("sk", f"  kind: invocation_expression\n  has: {{ field: function, kind: member_access_expression, regex: '{SKIPCALL}' }}"),
+ R("p", "  any: [{kind: preproc_if}, {kind: preproc_elif}, {kind: preproc_else}]"),
+ R("sw", f"""  kind: try_statement
+  all:
+    - has: {{ field: body, has: {{ kind: invocation_expression, has: {{ field: function, regex: '{AHEAD}' }}, stopBy: end }} }}
+    - has:
+        kind: catch_clause
+        all:
+          - not: {{ has: {{ kind: throw_statement, stopBy: end }} }}
+          - not:
+              has:
+                kind: invocation_expression
+                all:
+                  - has: {{ field: function, regex: '{AHEAD}' }}
+                  - not: {{ has: {{ field: function, regex: 'Assert\\.(Ignore|Inconclusive|Pass|Skip\\w*|Warn)$' }} }}
+                stopBy: end
+          - any:
+              - not: {{ has: {{ kind: catch_declaration }} }}
+              - has: {{ kind: catch_declaration, regex: '\\b(Exception|\\w*Assert\\w*Exception|UnitTestAssertException|XunitException|\\w*Failure\\w*)\\b' }}"""),
+ R("sku", f"  kind: invocation_expression\n  has: {{ field: function, kind: member_access_expression, regex: '{SKIPUNCOND}' }}\n  inside: {{ kind: expression_statement, inside: {{ kind: block, inside: {{ kind: method_declaration }} }} }}"),   # v3:直屬方法本體的跳過呼叫=無條件
+ R("err", "  kind: ERROR"),   # v3
+ R("er", f"""  kind: return_statement
+  inside: {{ kind: block, inside: {{ kind: method_declaration }} }}
+  precedes: {{ has: {{ kind: invocation_expression, has: {{ field: function, regex: '{AHEAD}' }}, stopBy: end }}, stopBy: end }}"""),
+ R("ca", """  any:
+    - pattern: { context: 'Assert.True(true)', selector: invocation_expression }
+    - pattern: { context: 'Assert.False(false)', selector: invocation_expression }
+    - pattern: { context: 'Assert.IsTrue(true)', selector: invocation_expression }
+    - pattern: { context: 'Assert.Equal($X, $X)', selector: invocation_expression }
+    - pattern: { context: 'Assert.AreEqual($X, $X)', selector: invocation_expression }
+    - pattern: { context: 'Assert.That($X, Is.EqualTo($X))', selector: invocation_expression }
+    - pattern: { context: '$X.ShouldBe($X)', selector: invocation_expression }
+    - pattern: { context: '$X.Should().Be($X)', selector: invocation_expression }"""),
+])
+def scan(src):
+    r = subprocess.run(["ast-grep","scan","--inline-rules",RULES,"--stdin","--json=compact"],input=src,capture_output=True,text=True)
+    if r.returncode not in (0, 1): raise RuntimeError(r.stderr[:300])
+    by = collections.defaultdict(list)
+    for x in json.loads(r.stdout or "[]"): by[x["ruleId"]].append(x)
+    return by
+def bo(x): return x["range"]["byteOffset"]["start"], x["range"]["byteOffset"]["end"]
+def inside(a, b): return bo(b)[0] <= bo(a)[0] and bo(a)[1] <= bo(b)[1]
+def owner(x, cands):   # 最內層包住 x 的那個
+    best = None
+    for c in cands:
+        if inside(x, c) and (best is None or inside(c, best)): best = c
+    return best
+def norm(s): return re.sub(r"\s+", "", s)
+def split_args(call):
+    j = call.rfind(")"); d = 0; i = j
+    while i >= 0:
+        d += (call[i] == ")") - (call[i] == "(")
+        if d == 0: break
+        i -= 1
+    head = call[:i]; s = call[i+1:j]; out=[]; d=0; cur=""; q=None
+    for ch in s:
+        if q: cur += ch; q = None if ch == q else q; continue
+        if ch in "\"'": q = ch
+        if ch in "([{<": d += 1
+        if ch in ")]}>": d -= 1
+        if ch == "," and d == 0: out.append(cur); cur = ""; continue
+        cur += ch
+    return head, out + [cur]
+NU_EQ = re.compile(r"^((?:Is|Has\.\w+)(?:\.Not)?\.(?:EqualTo|SameAs|EquivalentTo))\((.*)\)((?:\.\w+(?:\(.*\))?)*)$")
+LIT = re.compile(r'^(-?[\d_.]+[mMdDfFlLuU]*|true|false|null|@?\$?"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)\')$')
+def nocmt(src, body, cmts):
+    b = src.encode(); s0, e0 = bo(body); out = b""; pos = s0
+    for c in sorted((c for c in cmts if inside(c, body)), key=lambda c: bo(c)[0]):
+        out += b[pos:bo(c)[0]]; pos = bo(c)[1]
+    return (out + b[pos:e0]).decode()
+def sig(src):
+    by = scan(src); out = {}
+    cls_name = {id(c): n["text"] for c in by["c"] for n in by["cn"] if owner(n, by["c"]) is c}
+    for m in by["m"]:
+        name = next(n["text"] for n in by["mn"] if owner(n, by["m"]) is m)
+        chain = sorted((c for c in by["c"] if inside(m, c)), key=lambda c: bo(c)[0])
+        body = next((b for b in by["mb"] if owner(b, by["m"]) is m), None)
+        b0 = bo(body)[0] if body else bo(m)[1]
+        attrs = [a for a in by["a"] if owner(a, by["m"]) is m and bo(a)[0] < b0]
+        an = [re.match(r"[\w.]+", a["text"]).group(0).split(".")[-1].removesuffix("Attribute") for a in attrs]
+        mods = {x["text"] for x in by["mm"] if owner(x, by["m"]) is m and bo(x)[0] < b0}
+        cmods = {x["text"] for x in by["cm"] if chain and owner(x, by["c"]) is chain[-1]}
+        np = sum(1 for x in by["mp"] if owner(x, by["m"]) is m and bo(x)[0] < b0)
+        key = ".".join(cls_name.get(id(c), "?") for c in chain) + "." + name + f"/{np}"
+        stm = [norm(x["text"]) for x in by["as"] if body and inside(x, body)]
+        stm = [t for t in stm if not SKIP_HEAD.match(split_args(t)[0])]   # v3:跳過呼叫不算斷言
+        out[key] = dict(name=name, np=np, cls=".".join(cls_name.get(id(c), "?") for c in chain), hasclass=bool(chain), cpartial="partial" in cmods, nunit=any(n in NUNIT_ONLY for n in an) and not any(is_ms(n) for n in an), expres=any("ExpectedResult" in a["text"] for a in attrs), sku=sum(1 for x in by["sku"] if body and inside(x, body)), test=sum(is_test(n) for n in an), data=sum(n in DATA for n in an),
+            tag=sorted(norm(a["text"]) for a, n in zip(attrs, an) if n in TAG),
+            skipattr=sum(bool(SKIPNAME.match(n)) for n in an) + sum(bool(SKIPARG.search(a["text"])) for a in attrs),
+            skips=sorted(norm(x["text"]) for x in by["sk"] if body and inside(x, body)),
+            stm=stm, strong=sum(strong(s) for s in stm),
+            ifdef=any(inside(m, p) for p in by["p"]), public="public" in mods and "static" not in mods, cpublic="public" in cmods,
+            asyncvoid="async" in mods and bool(re.search(r"\basync\s+void\b", m["text"][:b0 - bo(m)[0]])),
+            swallow=sum(1 for x in by["sw"] if body and inside(x, body)), early=sum(1 for x in by["er"] if body and inside(x, body)),
+            const=sum(1 for x in by["ca"] if body and inside(x, body)),
+            bsig=norm(nocmt(src, body, by["cmt"])) if body else "", calls=set(re.findall(r"(?<![\w.])(\w+)\(", body["text"])) if body else set(), calls_any=set(re.findall(r"(\w+)\s*(?:<[^<>()]*>)?\(", body["text"])) if body else set(),
+            mstest=any(is_ms(n) for n in an), dangling=sum(1 for x in by["dg"] if body and inside(x, body)),
+            taut=sum(1 for x in by["taut"] if body and inside(x, body)), rows=sorted(norm(a["text"]) for a, n in zip(attrs, an) if n in DATA),
+            ctc=any(re.search(r"TestClass", a["text"].split("(")[0]) for a in by["a"] if chain and owner(a, by["c"]) is chain[-1] and owner(a, by["m"]) is None), cabstract="abstract" in cmods,
+            cskip=sum(1 for a in by["a"] if chain and owner(a, by["c"]) is chain[-1] and owner(a, by["m"]) is None and (SKIPNAME.match(re.match(r"[\w.]+", a["text"]).group(0).split(".")[-1]) or SKIPARG.search(a["text"]))),
+            asig=norm("".join(sorted(a["text"] for a in attrs))))
+    helpers = {v["name"] for v in out.values() if not v["test"] and v["stm"]}
+    for _ in range(5):   # v3:輔助方法呼叫輔助方法也算(遞移)
+        more = {v["name"] for v in out.values() if not v["test"] and (v["calls_any"] & (helpers | EXTRA_HELPERS))} - helpers
+        if not more: break
+        helpers |= more
+    for v in out.values():
+        hs = v["calls_any"] & (helpers | EXTRA_HELPERS)   # v3:泛型呼叫、成員呼叫、跨檔索引都認
+        if NAME_HEUR: hs |= {n for n in v["calls_any"] if HEUR_RE.search(n)}
+        v["helper"] = (len(hs) + (1 if v["expres"] else 0)) if v["test"] else 0   # v3:NUnit ExpectedResult 也算一條斷言
+    # v3:同類別同名只有一支時,鍵不帶參數個數
+    cntn = collections.Counter((v["cls"], v["name"]) for v in out.values()); out2 = {}
+    for k, v in out.items(): out2[(v["cls"] + "." + v["name"]) if cntn[(v["cls"], v["name"])] == 1 else k] = v
+    # v3:語法樹有剖不出來的節點(ERROR)就整支檔不比
+    bad = by["err"]   # 先試過「只算不在方法本體裡的」:npgsql 掉測試的 146 支裡有 47 支所在的檔漏標(壞掉的節點被吞進前一支方法的本體),所以改成有就算
+    out2["\0unparsable"] = dict(n=len(bad), test=0, stm=[], name="", calls_any=set())
+    return out2
+def single(k, b, f):   # 只看新版的規則(新寫或本體改過的測試才判)
+    if not b["stm"] and not b["helper"] and b["test"]: f.append((k, "tq/no-assertion", ""))
+    if b["swallow"]: f.append((k, "tq/catch-no-fail", ""))
+    if b["const"]: f.append((k, "tq/self-compare", ""))
+    if b["dangling"]: f.append((k, "tq/dangling-assert", ""))
+    if b["taut"]: f.append((k, "tq/self-compare", "條件含 || true"))
+    if b["test"] and b["mstest"] and b["hasclass"] and not b["ctc"] and not b["cpartial"] and not b["cabstract"]: f.append((k, "tq/not-run", "MSTest 類別沒有 [TestClass]"))   # v3
+    if b["test"] and ((b["mstest"] and (not b["public"] or b["asyncvoid"])) or (not b["cpublic"] and not b["cpartial"] and not b["nunit"] and b["hasclass"])): f.append((k, "tq/not-run", f'public={b["public"]} 類別public={b["cpublic"]} asyncvoid={b["asyncvoid"]}'))
+def diff(old, new, info=None):
+    o, n = sig(old), sig(new); f = []
+    uo, un = o.pop("\0unparsable")["n"], n.pop("\0unparsable")["n"]
+    if uo or un: return [("?", "tq/unparsable", f"語法樹有結構性剖析失敗(舊 {uo} 處、新 {un} 處),這支檔不比")]   # v3
+    gone = {k: a for k, a in o.items() if a["test"] and k not in n}
+    came = {k: b for k, b in n.items() if k not in o}
+    ren = {}
+    for k, a in list(gone.items()):
+        for k2, b in came.items():
+            if k2 not in ren.values() and b["bsig"] == a["bsig"] and b["test"]: ren[k] = k2; del gone[k]; break
+    for k in gone: f.append((k, "tq/test-removed", ""))
+    if info is not None:   # v3:給呼叫端做跨檔搬家配對
+        info["gone"] = {k: a["bsig"] for k, a in gone.items()}; info["came"] = [b["bsig"] for k, b in came.items() if b["test"] and k not in ren.values()]
+    for k, b in n.items():
+        src = next((ok for ok, nk in ren.items() if nk == k), k)
+        a = o.get(src)
+        if a is None:
+            if b["test"]:
+                single(k, b, f)
+                if b["skipattr"] or b["sku"] or any(re.search(r"^[\w.]*(Skip\.If(Not)?|Assume\.That|Assert\.Skip(When|Unless))\((true|false)[,)]", s) for s in b["skips"]):   # v3:只有直屬方法本體的跳過呼叫才算無條件
+                    f.append((k, "tq/skip-added", "新測試一出生就無條件跳過"))
+            continue
+        if not a["test"]: continue
+        if a["bsig"] == b["bsig"] and a["asig"] == b["asig"] and a["public"] == b["public"] and a["cskip"] == b["cskip"] and a["cpublic"] == b["cpublic"] and a["ifdef"] == b["ifdef"] and a["ctc"] == b["ctc"] and a["asyncvoid"] == b["asyncvoid"]: continue   # v3:多比 [TestClass] 與 async void
+        if b["test"] < a["test"] and not b["test"]: f.append((k, "tq/test-removed", f'測試屬性 {a["test"]}→{b["test"]}')); continue   # v3:屬性還剩就不是整支拿掉
+        fa, fb = [], []; single(k, a, fa); single(k, b, fb)   # v3:既有測試只報「這次才出現」的單版問題
+        had = collections.Counter(r for _, r, _ in fa)
+        for it in fb:
+            if had[it[1]] > 0: had[it[1]] -= 1
+            else: f.append(it)
+        if b["data"] < a["data"]: f.append((k, "tq/assert-weakened", f'資料列 {a["data"]}→{b["data"]}'))
+        if b["cskip"] > a["cskip"]: f.append((k, "tq/skip-added", "類別層級"))
+        if b["skipattr"] > a["skipattr"] or (b["skipattr"] == a["skipattr"] and (len(b["skips"]) > len(a["skips"]) or set(b["skips"]) - set(a["skips"]))): f.append((k, "tq/skip-added", ""))   # v3:屬性層跳過換成執行期跳過不算加跳過
+        if set(b["tag"]) - set(a["tag"]): f.append((k, "tq/tag-added(提示)", ""))
+        if b["ifdef"] and not a["ifdef"]: f.append((k, "tq/not-run", "被 #if 包住"))
+        if b["early"] > a["early"]: f.append((k, "tq/assert-weakened", "斷言前多了 return"))
+        if b["data"] == a["data"] and b["rows"] != a["rows"]: f.append((k, "tq/expected-changed", "資料列內容被改"))
+        if len(b["stm"]) + b["helper"] < len(a["stm"]) + a["helper"] or (b["strong"] < a["strong"] and b["helper"] <= a["helper"]):
+            f.append((k, "tq/assert-weakened", f'斷言 {len(a["stm"])}→{len(b["stm"])},相等比對 {a["strong"]}→{b["strong"]}'))
+        rem = list((collections.Counter(a["stm"]) - collections.Counter(b["stm"])).elements())
+        add = list((collections.Counter(b["stm"]) - collections.Counter(a["stm"])).elements())
+        for r in rem:
+            hr, ar = split_args(r)
+            for ad in add:
+                ha, aa = split_args(ad)
+                if ha == hr and len(aa) == len(ar):
+                    d = [(x, y) for x, y in zip(ar, aa) if x != y]
+                    if len(d) == 1:
+                        x, y = d[0]; mx, my = NU_EQ.match(x), NU_EQ.match(y)   # v3:NUnit 約束式 Is.EqualTo(字面值) 拆開比
+                        if mx and my and mx.group(1) == my.group(1) and mx.group(3) == my.group(3): x, y = mx.group(2), my.group(2)
+                        if LIT.match(x) or LIT.match(y): f.append((k, "tq/expected-changed", f"{x}→{y}"))
+    return list(dict.fromkeys(f))   # v3:同一筆不重複報
+if __name__ == "__main__":
+    for r in diff(open(sys.argv[1]).read(), open(sys.argv[2]).read()): print(*r)

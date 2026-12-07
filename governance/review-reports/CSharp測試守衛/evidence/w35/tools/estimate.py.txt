@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""分層推估:樣本是按機器子類分層抽的,不能直接當母體比例。這支把「原型擋下的整檔刪除」依機器子類分層,用各層樣本的人判比例乘回層的大小。層內樣本少,只當粗估。"""
+import json, collections, sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lib
+a = json.load(open(lib.OUT + "/analysis.json")); rows = a["sample_rows"]
+pop = {}; 
+for name, gd, fw in lib.REPOS:
+    for l in open(f"{lib.OUT}/pop-{name}.jsonl"): r = json.loads(l); pop[(r["repo"], r["commit"][:10], r["file"])] = r
+proto = {}
+for name, gd, fw in lib.REPOS:
+    for l in open(f"{lib.OUT}/proto-{name}.jsonl"): r = json.loads(l); proto[(r["repo"], r["commit"][:10], r["file"])] = r
+def blocked(k):
+    p = proto.get(k); return bool(p) and p["proto_status"] == "D" and p["cats"].get("整檔刪除", 0) > 0 and "tq/unparsable" not in p["other_rules"]
+strat = lambda r: r["cat"] + "/" + r["sub"]
+N = collections.Counter(strat(r) for k, r in pop.items()); NB = collections.Counter(strat(r) for k, r in pop.items() if blocked(k))
+S = collections.defaultdict(collections.Counter); SB = collections.defaultdict(collections.Counter)
+for x in rows:
+    k = (x["repo"], x["commit"], x["file"]); lab = x["human"] if x["human"] != "真的刪掉沒補" else "真刪:" + x["sub"]
+    S[strat(pop[k])][lab] += 1
+    if blocked(k): SB[strat(pop[k])][lab] += 1
+for title, NN, SS in (("全部被刪測試檔", N, S), ("原型擋下的整檔刪除", NB, SB)):
+    est = collections.Counter(); cover = 0
+    print("\n##", title)
+    for st, n in sorted(NN.items(), key=lambda kv: -kv[1]):
+        m = sum(SS[st].values()); print(f"  層 {st}: 母數 {n},樣本 {m},人判 {dict(SS[st])}")
+        if not m: continue
+        cover += n
+        for lab, c in SS[st].items(): est[lab] += n * c / m
+    tot = sum(est.values())
+    print("  推估(有樣本的層合計 %d):" % cover, {k: f"{v:.0f} ({v/tot:.0%})" for k, v in sorted(est.items(), key=lambda kv: -kv[1])})
