@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -71,14 +72,38 @@ def _files_block_is_test_only(doc):
     return bool(re.search(r"src/(test|androidTest|testFixtures)", block)) and "src/main" not in block
 
 
-def _load_rule_dirs(root, levels):
+def _read_rule_file(f, who, errors):
+    """讀一支規則檔的全文。errors 是 None 時讀不了就讓例外往上丟(Kotlin 整套與選擇點包的原行為);
+    是清單時記一筆 (who, 問題) 並回 None:不是一般檔的(具名管道這類)不去開,不是 UTF-8、讀不到的各記原因。"""
+    try:
+        if errors is not None and not stat.S_ISREG(os.stat(f).st_mode):   # 具名管道、裝置、資料夾:去讀會卡住或讀不了,不讀
+            errors.append((who, "規則檔不是一般檔(具名管道、裝置、資料夾這類不讀)"))
+            return None
+        return f.read_text(encoding="utf-8")
+    except UnicodeDecodeError as e:
+        if errors is None:
+            raise
+        errors.append((who, f"規則檔不是 UTF-8:第 {e.start} 個位元組讀不了({e.reason})"))
+    except OSError as e:
+        if errors is None:
+            raise
+        errors.append((who, f"讀不到規則檔({e.__class__.__name__}:{e.strerror or e})"))
+    return None
+
+
+def _load_rule_dirs(root, levels, errors=None):
     """讀 root 底下各級規則目錄 → [{id, severity, message, dir, config, file, test_only, ignores}];同一檔多份文件以 --- 分隔。
     ignores 是那份文件 `ignores:` 用引號括住的路徑清單,單行 `[...]` 與多行 `- '...'` 兩種寫法都讀(沒寫就是空清單)。
-    Kotlin 整套(load_rules)與 --alert-pack(alert_load_rules)共用這一套讀法,規則檔的寫法規矩只有一份。"""
+    Kotlin 整套(load_rules)與 --alert-pack(alert_load_rules)共用這一套讀法,規則檔的寫法規矩只有一份。
+    errors 不傳(None)時行為跟原本一樣:讀不了就讓例外往上丟。傳一個清單時(只有 --alert-pack 傳):讀不了、不是 UTF-8 的檔
+    記一筆 (級別目錄/檔名, 問題) 後跳過;不是一般檔的(具名管道這類)也記一筆、不去開。這裡認不到的規則(別的副檔名、子資料夾、id 寫法不同)由 _alert_loaded_problems 向掃描工具對。"""
     rules = []
     for d, cfg in levels:
         for f in sorted((root / d).glob("*.yml")):
-            for doc in re.split(r"^---\s*$", f.read_text(encoding="utf-8"), flags=re.M):
+            whole = _read_rule_file(f, f"{d}/{f.name}", errors)
+            if whole is None:
+                continue
+            for doc in re.split(r"^---\s*$", whole, flags=re.M):
                 m = re.search(r"^id:\s*(\S+)", doc, re.M)
                 if not m:
                     continue
@@ -2053,6 +2078,7 @@ def message_problems(rules, cat_ids, id_prefix=ALERT_KT_ID_PREFIX, code_prefix=N
             problems.append((rid, "message 要以 [型錄編號] 開頭" if code_prefix is None else f"message 要以 [{code_prefix}數字] 型錄代號開頭"))
         elif cat_ids is not None and m.group(1) not in cat_ids:
             problems.append((rid, f"message 的編號 {m.group(1)} 不在型錄主表"))
+        # 數的是規則檔裡的原文字數;訊息有跳脫字元(例 \\")時比掃描工具實際印出來的長,所以這道上限偏嚴、不會放過太長的訊息
         if len(msg) > MSG_MAX:
             problems.append((rid, f"message {len(msg)} 字,超過 {MSG_MAX}"))
         if ";" not in msg or not ("改用" in msg or "改成" in msg):
@@ -2141,6 +2167,32 @@ def loaded_count(sg, cfg):
         return (None, None)
     m = re.search(r"effectiveRuleCount=(\d+),skippedRuleCount=(\d+)", r.stderr)
     return (int(m.group(1)), int(m.group(2))) if m else (None, None)
+
+
+def loaded_rule_ids(sg, config_path):
+    """問掃描工具這份設定實際載入哪些規則 → (id 集合, None);問不到回 (None, 原因)。原因分四種:先前已逾時沒再問、這次逾時、
+    跑不起來(例外類別名)、有跑但讀不出清單(帶結束碼與掃描工具標準錯誤的頭兩行——規則檔寫壞時它會點名是哪一支)。
+    掃的對象是設定檔自己(不是任何語言的原始碼,零支檔被掃),只取 stderr 的規則清單;條數要跟摘要行的 effectiveRuleCount 對得上才算數。"""
+    if _TIMED_OUT[0]:
+        return None, "前面的掃描已經逾時,這一份沒再問"
+    try:
+        r = subprocess.run([sg, "scan", "--config", str(config_path), "--inspect", "entity", str(config_path)],
+                           capture_output=True, text=True, cwd=str(HERE), timeout=SCAN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        _TIMED_OUT[0] = True
+        return None, f"掃描逾時({SCAN_TIMEOUT} 秒)"
+    except OSError as e:
+        return None, f"ast-grep 跑不起來({e.__class__.__name__})"
+    m = re.search(r"effectiveRuleCount=(\d+),skippedRuleCount=(\d+)", r.stderr)
+    live = set(re.findall(r"^sg: entity\|rule\|([^:\s]+): finalSeverity=", r.stderr, re.M))   # 嚴重度 off 的規則掃描工具不列(只算進 skippedRuleCount)
+    if not m or int(m.group(1)) != len(live):
+        said = []   # 掃描工具標準錯誤裡不是 --inspect 列印的頭兩行:終端色碼拿掉、其餘控制字元換成空白、每行截到 240 字
+        for ln in r.stderr.splitlines():
+            ln = "".join(ch if ch.isprintable() else " " for ch in re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", ln)).strip()
+            if ln and not ln.startswith("sg: ") and len(said) < 2:
+                said.append(ln if len(ln) <= 240 else ln[:240] + "…")
+        return None, f"ast-grep 結束碼 {r.returncode}," + (f"它說:{' / '.join(said)}" if said else "沒有印出規則清單")
+    return live, None
 
 
 def _sample_owner(f, kind, root=None):
@@ -2365,9 +2417,9 @@ _ALERT_VALUED = ("--rules", "--id-prefix", "--code-prefix", "--catalog", "--cata
 _ALERT_FLAGS = ("--alert-pack", "--fp-must-hit", "--require-ignores", "--json")
 
 
-def alert_load_rules(pack):
-    """告警規則包三級目錄的規則(讀法跟 Kotlin 整套同一套 _load_rule_dirs)。"""
-    return _load_rule_dirs(Path(pack), ALERT_LEVELS)
+def alert_load_rules(pack, errors=None):
+    """告警規則包三級目錄的規則(讀法跟 Kotlin 整套同一套 _load_rule_dirs);errors 轉傳給它。"""
+    return _load_rule_dirs(Path(pack), ALERT_LEVELS, errors)
 
 
 def alert_rule_code(rule, code_prefix):
@@ -2531,28 +2583,58 @@ def _alert_level_problems(sg, pack, rules):
     return probs
 
 
+def _alert_loaded_problems(sg, pack, rules):
+    """各級設定實際載入的規則 id 要跟自檢從那一級目錄讀到的一樣(兩個方向都比)。自檢的每一道檢查都從「讀到的規則清單」出發,
+    掃描工具載了、自檢卻沒讀到的規則一道都不經過(.yaml 副檔名、子資料夾、--- 後面帶註解的第二份文件、檔頭 BOM、id 冒號前有空白)。
+    不猜檔名與寫法,直接問掃描工具;問不到算問題、不當成一樣,問題裡帶這一次問不到的原因。"""
+    probs = []
+    for d, cfg in ALERT_LEVELS:
+        mine = {r["id"] for r in rules if r["dir"] == d}
+        got, why = loaded_rule_ids(sg, Path(pack) / cfg)
+        if got is None:
+            probs.append(("<pack>", f"{cfg} 問不到實際載入的規則清單({why};常見原因:規則檔寫壞、掃描逾時、ast-grep 跑不起來,或這一版沒有 --inspect entity)"
+                                    ":沒核對到,不算檢查過"))
+            continue
+        if got - mine:
+            probs.append((cfg, f"掃描工具載入了自檢沒讀到的規則:{'、'.join(sorted(got - mine))}"
+                               f"(規則檔要直接放在 {d}/ 底下、副檔名 .yml、一檔一條、id: 頂格寫且冒號前不留空白、檔頭不帶 BOM)"))
+        if mine - got:
+            probs.append((cfg, f"自檢讀到、掃描工具卻沒載入的規則:{'、'.join(sorted(mine - got))}"))
+    return probs
+
+
 def alert_sample_problems(sg, pack, rules, fp_must_hit):
     """要 ast-grep 的那幾件(壞例好例在不在、壞例命中、好例不命中與 review-fp- 規矩、各級設定載到的規則跟目錄一致)。"""
-    return [*_alert_bad_good_present(sg, pack, rules), *_alert_good_problems(sg, pack, fp_must_hit), *_alert_level_problems(sg, pack, rules)]
+    return [*_alert_loaded_problems(sg, pack, rules), *_alert_bad_good_present(sg, pack, rules), *_alert_good_problems(sg, pack, fp_must_hit),
+            *_alert_level_problems(sg, pack, rules)]
 
 
 def _alert_read(path, tag, what):
     """讀 --catalog、--skill 明給的檔 → (全文, None) 或 (None, (tag, 問題))。明給卻不在、不是 UTF-8 都算問題(代碼審 r1 c3、c4:
     原本技能文件不在只印「沒比對」放行,非 UTF-8 噴 traceback);報法照 template_problems 讀範本檔那一段。"""
-    if not Path(path).is_file():
-        return None, (tag, f"{what}不在:{path}")
     try:
+        mode = os.stat(path).st_mode          # 跟著符號連結走;壞連結在這裡就是不在
+        if stat.S_ISDIR(mode):
+            return None, (tag, f"{what}是資料夾、不是檔:{path}")
+        if not stat.S_ISREG(mode):             # 具名管道、裝置、socket:去讀會卡住或讀不完,不讀
+            return None, (tag, f"{what}不是一般檔(具名管道、裝置這類不讀):{path}")
         return Path(path).read_text(encoding="utf-8"), None
+    except FileNotFoundError:
+        return None, (tag, f"{what}不在:{path}")
     except UnicodeDecodeError as e:
         return None, (tag, f"{what}不是 UTF-8:第 {e.start} 個位元組讀不了({e.reason})")
+    except OSError as e:
+        return None, (tag, f"讀不到{what}({e.__class__.__name__}:{e.strerror or e}):{path}")
 
 
 def alert_pack_problems(sg, pack, *, id_prefix, code_prefix, catalog=None, section=None, skill=None, fp_must_hit=False, require_ignores=False):
     """--alert-pack 整包自檢 → (規則清單, [(誰, 問題)], {"catalog": 比對了沒, "skill": 比對了沒})。
     catalog、skill 不給就不比那一邊;明給了卻比不成(檔不在、不是 UTF-8、型錄沒有 section 那一節)算問題,不是「沒比對」放行。"""
     _TIMED_OUT[0] = False
-    rules = alert_load_rules(pack)
+    read_errors = []
+    rules = alert_load_rules(pack, read_errors)
     probs = [] if rules else [("<pack>", "一條規則都沒讀到(rules/、rules-review/、rules-unwired/ 都是空的?)")]
+    probs += read_errors
     probs += alert_rule_problems(rules, id_prefix, code_prefix)
     if require_ignores:
         probs += alert_ignores_problems(rules)
