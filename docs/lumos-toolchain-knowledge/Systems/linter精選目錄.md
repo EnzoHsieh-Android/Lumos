@@ -115,6 +115,7 @@ REVISIT:2026-12-13 若那時有 .NET 專案真的需要這道閘，把「攤開�
 | **Meziantou.Analyzer** | C# 最佳實踐 | 建議補 |
 | **Microsoft.CodeAnalysis.NetAnalyzers** | 第一方基線(nullable/async/平台相容) | .NET10 SDK 內建,獨立 nuget 供舊 SDK |
 | **Microsoft.VisualStudio.Threading.Analyzers** | async/併發死鎖 | async 後端(如 LandmarkMember)重點 |
+| **NetAnalyzers 的資安規則**(SDK 內建,不加套件) | 專案檔或 Directory.Build.props 加 `<AnalysisModeSecurity>All</AnalysisModeSecurity>` 開起來(例:CA5404 管權杖驗證參數被關掉) | 2026-12-08 補([[Projects/CSharp資安靜態檢查_計劃]]):CA5404 只管四個屬性,關簽章驗證、關 HTTPS 中繼資料沒有任何分析器告警;開分析器那一筆只改專案檔、單獨推;同一批改動關規則或拿掉分析器時新的壞寫法不擋也沒提醒。接法與注意事項在 csharp-idioms 的〈資安分析器配方〉,誰抓什麼、哪些沒檢查在它型錄的〈資安涵蓋〉;另可加 SonarAnalyzer.CSharp(上面那列),SecurityCodeScan 可選(沒裝過、維護狀態沒查) |
 
 推薦組合:NetAnalyzers(基線) + StyleCop(風格) + Roslynator(簡化) + 選 SonarAnalyzer(深度)。
 

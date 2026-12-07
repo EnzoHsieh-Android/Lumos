@@ -1,0 +1,42 @@
+# 逐條命中表(形狀照 r2fold/hits-r2fold.txt)。用法:hits_table.py <複本根> <輸出檔>
+import importlib.util, json, re, subprocess, sys
+from collections import Counter
+from pathlib import Path
+root, out = Path(sys.argv[1]), Path(sys.argv[2])
+pack = root / "configs/ast-grep/csharp"
+spec = importlib.util.spec_from_file_location("chk", root / "configs/ast-grep/kotlin-android/check.py"); chk = importlib.util.module_from_spec(spec); spec.loader.exec_module(chk)
+rules = [r for r in chk.alert_load_rules(pack) if r["id"].startswith("cs-auth-")]
+def scan(cfg, path):
+    r = subprocess.run(["ast-grep", "scan", "--config", str(pack / cfg), "--json=compact", str(path)], capture_output=True, text=True)
+    return [(h["ruleId"], Path(h["file"]).name, h["range"]["start"]["line"] + 1) for h in json.loads(r.stdout or "[]")]
+def fmt(hits):
+    by = {}
+    for _, f, ln in sorted(hits, key=lambda h: (h[1], h[2])):
+        by.setdefault(f, []).append(ln)
+    return ";".join(f"{f} 第 {'、'.join(map(str, lns))} 行" for f, lns in by.items())
+L = ["ast-grep " + subprocess.run(["ast-grep", "--version"], capture_output=True, text=True).stdout.strip(),
+     "代號 | 規則 id | 壞例被自己命中(停放設定) | 壞例被別條命中 | 一般好例被任何規則命中(三級設定) | review-fp- 好例被停放級命中 | 接閘、覆核設定掃這條壞例好例"]
+tot_own = tot_fp = 0
+for r in sorted(rules, key=lambda r: r["id"]):
+    rid = r["id"]; code = re.match(r"\[(SGC-\d+)\]", r["message"]).group(1)
+    bad, good = pack / "samples/bad" / rid, pack / "samples/good" / rid
+    bh = scan("sgconfig-unwired.yml", bad); own = [h for h in bh if h[0] == rid]; other = [h for h in bh if h[0] != rid]
+    plain = [f for f in sorted(good.glob("*.cs")) if not f.name.startswith("review-fp-")]; fps = [f for f in sorted(good.glob("*.cs")) if f.name.startswith("review-fp-")]
+    plain_hits = sum(len(scan(c, f)) for c in ("sgconfig.yml", "sgconfig-review.yml", "sgconfig-unwired.yml") for f in plain)
+    fph = [h for f in fps for h in scan("sgconfig-unwired.yml", f)]
+    fp_txt = "(沒有這種樣本)" if not fps else f"{fmt(fph)}({'只被自己' if all(h[0] == rid for h in fph) else '也被別條:' + str(sorted({h[0] for h in fph if h[0] != rid}))})"
+    wired = sum(len(scan(c, d)) for c in ("sgconfig.yml", "sgconfig-review.yml") for d in (bad, good))
+    tot_own += len(own); tot_fp += len(fph)
+    L.append(f"{code} | {rid} | {len(own)} 處:{fmt(own)} | {len(other)} | {plain_hits}({len(plain)} 支) | {fp_txt} | {wired}")
+L.append(f"合計:壞例被自己那條命中 {tot_own} 處({len(rules)} 條);review-fp- 樣本被停放級命中 {tot_fp} 處")
+bads = [f for r in rules for f in (pack / "samples/bad" / r["id"]).glob("*.cs")]; goods = [f for r in rules for f in (pack / "samples/good" / r["id"]).glob("*.cs")]
+nfp = sum(1 for f in goods if f.name.startswith("review-fp-"))
+L.append(f"樣本檔數:壞例 {len(bads)} 支、好例 {len(goods)} 支(其中 review-fp- {nfp} 支、一般好例 {len(goods) - nfp} 支)")
+for c in ("sgconfig.yml", "sgconfig-review.yml", "sgconfig-unwired.yml"):
+    hs = scan(c, pack / "samples"); L.append(f"{c} 掃整個 samples/:{len(hs)} 處 {dict(sorted(Counter(h[0] for h in hs).items()))}")
+L.append("訊息字數(Python len,共用自檢讀到的整句):")
+lens = []
+for r in sorted(rules, key=lambda r: r["id"]):
+    lens.append(len(r["message"])); L.append(f"  {r['id']} | {r['message']} | {len(r['message'])}")
+L.append(f"  最短 {min(lens)} 最長 {max(lens)}")
+out.write_text("\n".join(L) + "\n", encoding="utf-8"); print("\n".join(L))

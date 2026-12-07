@@ -1,0 +1,56 @@
+"""非 C# 的最小重現:手寫 semgrep 形狀的 SARIF,直接餵主線複本(51b8c7b11)的 _secev_judge_sarif。
+上下文是假的(只提供 read/cached/approved/note),所以量到的是「靜態分析這一項證據的種類層判定碼」,不是整道閘。
+SARIF 是手寫的,欄位照 semgrep 的公開形狀寫(driver.name、semanticVersion、rules),沒有拿真的 semgrep 跑。"""
+import sys, json, importlib.machinery, importlib.util
+sys.dont_write_bytecode = True
+P = "/private/tmp/claude-501/s/634972713162/scratchpad/w27/lumos-main-w27/scripts/lumos"
+ld = importlib.machinery.SourceFileLoader("_lumos_w30", P)
+sp = importlib.util.spec_from_loader("_lumos_w30", ld)
+L = importlib.util.module_from_spec(sp); sys.modules["_lumos_w30"] = L; ld.exec_module(L)
+
+def rule(i): return {"id": i, "name": i, "shortDescription": {"text": i}}
+def hit(i, uri, line): return {"ruleId": i, "level": "error", "message": {"text": "x"},
+    "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}, "region": {"startLine": line}}}]}
+def sarif(name, ver, loaded, results, inv=None, use_version=False):
+    drv = {"name": name, "rules": [rule(i) for i in (loaded or [])]}
+    drv["version" if use_version else "semanticVersion"] = ver
+    if loaded is None: drv.pop("rules")
+    run = {"tool": {"driver": drv}, "results": results}
+    if inv is not None: run["invocations"] = inv
+    return json.dumps({"version": "2.1.0", "runs": [run]}).encode()
+
+class Ctx:
+    def __init__(s, files): s.files, s.notes = files, {}
+    def read(s, p): return (s.files.get(p), None)
+    def cached(s, key, fn): return fn()
+    def approved(s, *a, **k): return False
+    def note(s, it, k, v): s.notes[k] = v
+
+A, B = "python.lang.security.audit.eval-detected", "python.jwt.security.unverified-jwt-decode"
+def judge(label, tool, report, calib, rules, cov):
+    ctx = Ctx({"r.sarif": report, "c.sarif": calib, "cov.json": cov})
+    it = {"path": "r.sarif", "coverage_path": "cov.json", "calibration_path": "c.sarif", "targets": {"rules": rules}}
+    print(f"{label}\n   -> 問題碼 {L._secev_judge_sarif(it, report, ctx, tool)!r}  (空清單=這一項合格)")
+
+SG = {"name": "Semgrep OSS", "version": "1.181.0", "coverage_proof": "semgrep_paths_scanned"}
+COV = json.dumps({"paths": {"scanned": ["app/auth.py"]}, "results": [], "errors": []}).encode()
+CAL = sarif("Semgrep OSS", "1.181.0", [A, B], [hit(A, "calib/a.py", 3), hit(B, "calib/b.py", 5)])
+print("== semgrep 形狀(覆蓋證明 semgrep_paths_scanned) ==")
+judge("S1 對照:正式報告兩條規則都載入、零命中", SG, sarif("Semgrep OSS", "1.181.0", [A, B], []), CAL, [A, B], COV)
+judge("S2 洞:正式報告只載入 A(換了 --config),宣告 A、B,零命中", SG, sarif("Semgrep OSS", "1.181.0", [A], []), CAL, [A, B], COV)
+judge("S3 洞:正式報告一條規則都沒載入(rules 空陣列)", SG, sarif("Semgrep OSS", "1.181.0", [], []), CAL, [A, B], COV)
+judge("S4 洞:正式報告沒有 rules 鍵", SG, sarif("Semgrep OSS", "1.181.0", None, []), CAL, [A, B], COV)
+judge("S5 對照:校準檔工具版本不同", SG, sarif("Semgrep OSS", "1.181.0", [A, B], []),
+      sarif("Semgrep OSS", "1.180.0", [A, B], [hit(A, "c", 1), hit(B, "c", 2)]), [A, B], COV)
+judge("S6 對照:校準檔沒命中 B", SG, sarif("Semgrep OSS", "1.181.0", [A, B], []),
+      sarif("Semgrep OSS", "1.181.0", [A, B], [hit(A, "c", 1)]), [A, B], COV)
+judge("S7 洞的另一面:宣告一條任何地方都不存在的規則代號(打錯字),校準檔手上有同名命中", SG,
+      sarif("Semgrep OSS", "1.181.0", [A], []), sarif("Semgrep OSS", "1.181.0", [A], [hit("typo.rule", "c", 1)]), ["typo.rule"], COV)
+print("== 通用形狀(覆蓋證明 sarif_invocation;driver 名隨意) ==")
+GT = {"name": "AnyScanner", "version": "2.0.0", "coverage_proof": "sarif_invocation"}
+INV = [{"executionSuccessful": True}]
+rep = sarif("AnyScanner", "2.0.0", ["R1"], [], inv=INV, use_version=True)
+cal = sarif("AnyScanner", "2.0.0", ["R1", "R2"], [hit("R1", "c", 1), hit("R2", "c", 2)], inv=INV, use_version=True)
+ctx = Ctx({"r.sarif": rep, "c.sarif": cal})
+it = {"path": "r.sarif", "coverage_path": "r.sarif", "calibration_path": "c.sarif", "targets": {"rules": ["R1", "R2"]}}
+print("G1 洞:正式報告只載入 R1,宣告 R1、R2\n   -> 問題碼", L._secev_judge_sarif(it, rep, ctx, GT))

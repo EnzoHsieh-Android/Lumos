@@ -1,0 +1,57 @@
+# r3 規則類發現的重現:c2、c3、b2(變形寫法逐條掃)、r2(SGC-15 單句長鏈秒數)。用法:repro_rules.py <複本根> <輸出檔> <標籤>
+import json, subprocess, sys, time, tempfile, shutil
+from pathlib import Path
+root, out, label = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+pack = root / "configs/ast-grep/csharp"
+CFG = pack / "sgconfig-unwired.yml"
+SG = "ast-grep"
+CASES = [
+ ("c2-甲 測試專案給自簽憑證(SGC-8 誤報)", "class T { void M() { var h = new HttpClientHandler(); h.ServerCertificateCustomValidationCallback = (m, c, ch, e) => true; } }\n"),
+ ("c2-乙 nameof(SGC-8 誤報)", "class T { string N() { return nameof(HttpClientHandler.DangerousAcceptAnyServerCertificateValidator); } }\n"),
+ ("c2-丙 != 比較(SGC-8 誤報)", "class T { bool M(HttpClientHandler h) { return h.ServerCertificateCustomValidationCallback != HttpClientHandler.DangerousAcceptAnyServerCertificateValidator; } }\n"),
+ ("b2-丙 += 累加(SGC-8 漏)", "class T { void M(HttpClientHandler h) { h.ServerCertificateCustomValidationCallback += (m, c, ch, e) => true; } }\n"),
+ ("c3-甲 內網物件儲存端點(SGC-12 誤報)", "class T { void M(Cfg cfg) { cfg.ServiceEndpoint = \"http://minio.internal:9000\"; } }\n"),
+ ("c3-乙 內網遙測端點(SGC-12 誤報)", "class T { void M(Opt o) { o.Endpoint = \"http://otel-collector:4317\"; } }\n"),
+ ("b2-甲 認證包在擴充方法,呼叫端(SGC-17 誤報)", "var app = builder.Build();\napp.UseSecurityPipeline();\napp.UseAuthorization();\napp.Run();\n"),
+ ("b2-乙 UseAuthorization 寫在擴充方法本體(SGC-17 誤報)", "static class Ext {\n  public static IApplicationBuilder UseAuthz(this IApplicationBuilder app) {\n    app.UseAuthorization();\n    return app;\n  }\n}\n"),
+]
+def scan(cfg_args, path):
+    r = subprocess.run([SG, "scan", *cfg_args, "--json=compact", str(path)], capture_output=True, text=True, timeout=600)
+    try:
+        hits = json.loads(r.stdout or "[]")
+    except ValueError:
+        hits = []
+    return r.returncode, [(h["ruleId"], h["range"]["start"]["line"] + 1) for h in hits]
+tmp = Path(tempfile.mkdtemp(prefix="r3rules-", dir=str(out.parent)))
+lines = [f"# {label}", "ast-grep " + subprocess.run([SG, "--version"], capture_output=True, text=True).stdout.strip(), f"設定:sgconfig-unwired.yml(停放級全部 14 條)", ""]
+for i, (name, src) in enumerate(CASES):
+    f = tmp / f"Case{i}.cs"
+    f.write_text(src, encoding="utf-8")
+    rc, hits = scan(["--config", str(CFG)], f)
+    lines.append(f"{name}")
+    for ln in src.rstrip("\n").split("\n"):
+        lines.append(f"    | {ln}")
+    lines.append(f"    → rc={rc} 命中 {len(hits)} 處:{hits}")
+    lines.append("")
+if "--timing" in sys.argv:
+    only15 = pack / "rules-unwired/cs-auth-minimal-endpoint-without-authorization.yml"
+    only17 = pack / "rules-unwired/cs-auth-useauthorization-without-prior-useauthentication.yml"
+    lines.append("## r2:單句長鏈(app 後面接 N 個 .MapGet(\"/a\", h),整支檔只有一個語句)的掃描秒數")
+    lines.append("N | 停放設定全部 14 條 | 只跑 SGC-15 | 只跑 SGC-17 | 接閘設定 | SGC-15 命中數")
+    for n in (2000, 5000, 10000, 20000):
+        f = tmp / f"Chain{n}.cs"
+        f.write_text("app" + "".join('\n  .MapGet("/a", h)' for _ in range(n)) + ";\n", encoding="utf-8")
+        row = []
+        for args in (["--config", str(CFG)], ["--rule", str(only15)], ["--rule", str(only17)], ["--config", str(pack / "sgconfig.yml")]):
+            t = time.monotonic(); rc, hits = scan(args, f); row.append((time.monotonic() - t, rc, hits))
+        lines.append(f"{n} | {row[0][0]:.2f} | {row[1][0]:.2f} | {row[2][0]:.2f} | {row[3][0]:.2f} | {sum(1 for h in row[1][2] if h[0].endswith('without-authorization'))}")
+    lines.append("")
+    lines.append("## 對照:平坦寫法(N 行各自成句的 app.MapGet(\"/a\", h);),只跑 SGC-15")
+    for n in (30000,):
+        f = tmp / f"Flat{n}.cs"
+        f.write_text("".join('app.MapGet("/a", h);\n' for _ in range(n)), encoding="utf-8")
+        t = time.monotonic(); rc, hits = scan(["--rule", str(only15)], f)
+        lines.append(f"{n} 行 | {time.monotonic() - t:.2f} 秒 | 命中 {len(hits)}")
+shutil.rmtree(tmp)
+out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+print("\n".join(lines))

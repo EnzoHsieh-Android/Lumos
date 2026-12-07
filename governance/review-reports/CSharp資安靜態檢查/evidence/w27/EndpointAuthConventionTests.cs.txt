@@ -1,0 +1,91 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Api.Tests;
+
+/// <summary>
+/// 端點授權慣例:把應用程式真的啟動起來,列出所有路由端點,逐一看授權中繼資料。
+/// 抓的是「少了東西」的錯(忘了掛授權、匿名開多了),靜態規則對這種錯只能猜。
+/// 只查「有沒有掛」,不查「掛得對不對」(政策內容、資源層級授權不在這裡)。
+/// 應用程式啟動時若會連資料庫或外部服務,先在 WebApplicationFactory 的 ConfigureWebHost 換成測試替身。
+/// </summary>
+public class EndpointAuthConventionTests : IClassFixture<WebApplicationFactory<Program>>
+{
+    /// <summary>
+    /// 匿名白名單:允許不登入就能打的端點,寫成「方法 路由樣板」。
+    /// 新增匿名端點要改這裡,等於多一道人看得到的差異。
+    /// </summary>
+    private static readonly HashSet<string> AnonymousAllowlist = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "GET /health",
+        "GET /api/public/version",
+    };
+
+    private readonly WebApplicationFactory<Program> _factory;
+
+    public EndpointAuthConventionTests(WebApplicationFactory<Program> factory) => _factory = factory;
+
+    private List<RouteEndpoint> Endpoints()
+    {
+        // 取 Services 會啟動測試主機;端點在主機啟動、路由建好後才列得到
+        var endpoints = _factory.Services.GetRequiredService<EndpointDataSource>()
+            .Endpoints.OfType<RouteEndpoint>().ToList();
+        // 一個端點都沒列到就是沒檢查到,不算綠
+        Assert.True(endpoints.Count > 0, "SEC00 一個路由端點都沒列到:檢查空轉(MapControllers / Map* 沒執行?)");
+        return endpoints;
+    }
+
+    /// <summary>端點的識別字:每個 HTTP 方法一條「方法 /路由樣板」;沒宣告方法的寫 ANY。</summary>
+    private static IEnumerable<string> Keys(RouteEndpoint e)
+    {
+        var route = "/" + (e.RoutePattern.RawText ?? "").TrimStart('/');
+        var methods = e.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods;
+        return methods is { Count: > 0 } ? methods.Select(m => $"{m} {route}") : new[] { $"ANY {route}" };
+    }
+
+    private static string Describe(RouteEndpoint e) => $"{string.Join(",", Keys(e))} ({e.DisplayName})";
+
+    [Fact]
+    public async Task SEC01_每個端點都有授權中繼資料或明講匿名()
+    {
+        var endpoints = Endpoints();
+        var fallback = await _factory.Services.GetRequiredService<IAuthorizationPolicyProvider>().GetFallbackPolicyAsync();
+        if (fallback is not null) return; // 有後備政策:裸端點也會被擋,這條不用查
+
+        var naked = endpoints
+            .Where(e => e.Metadata.GetMetadata<IAuthorizeData>() is null
+                     && e.Metadata.GetMetadata<IAllowAnonymous>() is null)
+            .Select(Describe).OrderBy(s => s, StringComparer.Ordinal).ToList();
+
+        Assert.True(naked.Count == 0,
+            $"SEC01 沒掛授權也沒明講匿名的端點 {naked.Count} 個: {string.Join(" | ", naked)}");
+    }
+
+    [Fact]
+    public void SEC02_匿名端點都在白名單裡()
+    {
+        // 只要端點的中繼資料裡有 IAllowAnonymous,授權中介軟體就整個放行,同時掛了 [Authorize] 也一樣
+        var offenders = Endpoints()
+            .Where(e => e.Metadata.GetMetadata<IAllowAnonymous>() is not null)
+            .Where(e => Keys(e).Any(k => !AnonymousAllowlist.Contains(k)))
+            .Select(Describe).OrderBy(s => s, StringComparer.Ordinal).ToList();
+
+        Assert.True(offenders.Count == 0,
+            $"SEC02 明講匿名但不在白名單的端點 {offenders.Count} 個: {string.Join(" | ", offenders)}");
+    }
+
+    [Fact]
+    public void SEC03_白名單沒有過期項目()
+    {
+        // 白名單裡寫了、實際上已經不存在或不再匿名的端點要清掉,免得日後同路由的新端點默默被放行
+        var anonymous = Endpoints()
+            .Where(e => e.Metadata.GetMetadata<IAllowAnonymous>() is not null)
+            .SelectMany(Keys).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var stale = AnonymousAllowlist.Where(k => !anonymous.Contains(k)).OrderBy(s => s, StringComparer.Ordinal).ToList();
+
+        Assert.True(stale.Count == 0,
+            $"SEC03 白名單裡有 {stale.Count} 項對不到匿名端點: {string.Join(" | ", stale)}");
+    }
+}

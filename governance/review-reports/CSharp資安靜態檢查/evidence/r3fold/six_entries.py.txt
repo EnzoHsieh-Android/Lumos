@@ -1,0 +1,32 @@
+# 六種入口改前改後:同一份完整複本(主線 3dd7780b0 + r3 規則包補丁),check.py 換成主線版與 r3 原型版各跑一次,比標準輸出與標準錯誤。
+import hashlib, os, shutil, subprocess, sys, time
+from pathlib import Path
+S = Path(sys.argv[1]); out = Path(sys.argv[2]); full = S / "full"
+chk = full / "configs/ast-grep/kotlin-android/check.py"
+vers = {"改前": S / "out/check.main.py", "改後": S / "out/check.r3proto.py"}
+AL = ["--alert-pack", "--rules", "configs/ast-grep/csharp", "--id-prefix", "cs-", "--code-prefix", "SGC-", "--catalog", "skills/csharp-idioms/checks-catalog.md",
+      "--catalog-section", "告警型錄", "--skill", "skills/csharp-idioms/SKILL.md", "--fp-must-hit", "--require-ignores"]
+ENT = [("Kotlin 整套自檢", []), ("Kotlin 整套 --json", ["--json"]), ("--catalog-only", ["--catalog-only"]),
+       ("C# --choice-pack", ["--choice-pack", "--catalog", "skills/csharp-idioms/checks-catalog.md", "--rules", "configs/ast-grep/csharp-choice", "--choice-prefix", "CS-", "--arid-prefix", "CA-",
+                             "--sample-ext", ".cs", "--first", "CS-1=$A >= $B", "--first", "CS-2=$A <= $B", "--first", "CS-3=$A > $B", "--first", "CS-4=$A < $B"]),
+       ("C# --alert-pack", AL), ("C# --alert-pack --json", AL + ["--json"])]
+env = dict(os.environ); env.pop("FORCE_COLOR", None)
+res = {}
+for vn, src in vers.items():
+    shutil.copy(src, chk)
+    for name, args in ENT:
+        t = time.monotonic(); r = subprocess.run([sys.executable, str(chk), *args], capture_output=True, text=True, cwd=str(full), env=env, timeout=600)
+        res[(vn, name)] = (r.returncode, r.stdout, r.stderr, time.monotonic() - t)
+shutil.copy(vers["改後"], chk)
+L = ["入口 | 改前 rc | 改後 rc | 標準輸出相同 | 標準錯誤相同 | 輸出 sha256 前 12 碼 | 改前秒數 | 改後秒數 | 最後一行"]
+for name, _ in ENT:
+    a, b = res[("改前", name)], res[("改後", name)]
+    last = (b[1].strip().splitlines() or [""])[-1][:110]
+    L.append(f"{name} | {a[0]} | {b[0]} | {'是' if a[1] == b[1] else '否'} | {'是' if a[2] == b[2] else '否'} | {hashlib.sha256((b[1] + b[2]).encode()).hexdigest()[:12]} | {a[3]:.2f} | {b[3]:.2f} | {last}")
+# 告警包自檢各連跑五次取秒數
+for vn, src in vers.items():
+    shutil.copy(src, chk); ts = []
+    for _ in range(5):
+        t = time.monotonic(); subprocess.run([sys.executable, str(chk), *AL], capture_output=True, text=True, cwd=str(full), env=env); ts.append(time.monotonic() - t)
+    L.append(f"告警包自檢連跑五次({vn}):" + "、".join(f"{x:.2f}" for x in ts) + f" 秒;中位數 {sorted(ts)[2]:.2f}")
+out.write_text("\n".join(L) + "\n", encoding="utf-8"); print("\n".join(L))
