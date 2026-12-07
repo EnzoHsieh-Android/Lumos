@@ -107,9 +107,9 @@ REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-01-3
 
 ## 落地順序
 
-REVISIT:[when-file:configs/ast-grep/csharp-choice/rules-choice/api.yml][by:2027-03-31] 選擇點那批合進主線(那次推送帶進這支規則檔)後才開工這份;開工前在主線上重跑 refcheck,確認依賴都在
+開工前提已成立(2026-12-07):選擇點那批已合進主線(PR #275),開工前在主線上重跑 refcheck,12 筆都在、0 筆缺。
 
-- **前提:** 選擇點那批([[Projects/CSharp選擇點回指_計劃]] 那批程式,目前在 csharp-l2b-design 分支)先合進主線,這份才開工;在那批的 `TEST_METHOD_RE` 之上改。現在只做設計,實作等選擇點那批合進主線後才動手;開工的回頭條件見本篇〈落地順序〉第一行 REVISIT。
+- **前提:** 選擇點那批([[Projects/CSharp選擇點回指_計劃]] 那批程式)先合進主線,這份才開工;在那批的 `TEST_METHOD_RE` 之上改。這個前提 2026-12-07 已成立(見本節第一行)。
 - **依賴項**(那批有、主線還沒有):
   - `TEST_METHOD_RE` 方法名認非 ASCII;
   - `_cs_strip_spans` 與 `_strip_c_comments(csharp=True)`(`comment_strip` 的 `csharp+strings` 走它)。

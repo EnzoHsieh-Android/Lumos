@@ -50,6 +50,15 @@ RETIRE-IF: [[Projects/CSharp測試比對_計劃]] 被撤回或改 `superseded`(�
 
 REVISIT:[when-status:Projects/CSharp測試比對_計劃=done|superseded][by:2027-06-30] 比對那份落地(或撤回)後決定這份開不開工;開工時補齊依據來源、驗收條款、預期值表與回退
 
+## 依據來源
+
+排隊中,只列定方向的依據;開工時照設計補齊每個機制一列。
+
+| 機制 | 依據 | 出處 |
+|---|---|---|
+| 只收約束頭(`Is.`、`Has.`、`Does.` 開頭)那一層、不收實際值那一格 | 收任意深度時輸出對鏈長平方(約 10KB 的鏈輸出 133MB),等於留一個繞過口 | 讀卷證:`governance/review-reports/CSharp測試比對/r3-intake.md`〈編排者重現〉 |
+| 只看 `Assert.That` 的第二個引數起 | 第一個引數是實際值;只收最外層呼叫時 `Is.EqualTo(5).Within(0.01)` 會取成 `0.01` | 讀卷證:`governance/review-reports/CSharp測試比對/r3-intake.md`〈判讀〉;NUnit 約束模型 https://docs.nunit.org/articles/nunit/writing-tests/constraints/Constraints.html |
+
 ## 不做(這次)
 
 - 這次只排隊,不寫條款、不改程式。
