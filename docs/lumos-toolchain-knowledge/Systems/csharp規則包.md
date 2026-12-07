@@ -2,8 +2,8 @@
 type: system
 status: doing
 created: 2026-12-05
-updated: 2026-12-06
-responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)、C# 型錄 checks-catalog.md 的內容與列號,以及選擇點語言表 C# 那一列的說明;不負責型錄自檢程式本身(在 kotlin規則包)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)
+updated: 2026-12-07
+responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)、C# 型錄 checks-catalog.md 的內容與列號,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(只給審查參考、不接閘);不負責型錄自檢程式本身(在 kotlin規則包)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)
 aliases: []
 about_code:
   - skills/csharp-idioms/checks-catalog.md
@@ -24,6 +24,7 @@ about_code:
   - configs/ast-grep/csharp-choice/samples/choice.cs
   - configs/ast-grep/csharp-choice/samples/error.cs
   - configs/ast-grep/csharp-choice/sgconfig.yml
+  - configs/ast-grep/csharp-choice/samples/choice-batch2.cs
   - scripts/lumos
 tags:
   - type/system
@@ -33,11 +34,22 @@ summary: |-
   WHY:C# 的選擇點表放在 C# 慣例 skill 的資料夾、語法樹規則另放一個規則包目錄,讀表與自檢共用 [[Systems/kotlin規則包]] 那支自檢程式(帶參數);C# 專屬的資料(比較列排第一的對照表)放語言表、當參數傳進去,不寫進那支自檢程式 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 4] [因:類別、錨點、型別前提的詞表兩個語言本來就共用,另抄一份自檢會變成兩套實作;自檢程式載入時若去讀 C# 的表,C# 表壞會連 Kotlin 的情境題一起壞] [不選:替 C# 另寫一支自檢程式;把 C# 的對照表寫進自檢程式] [test:t_cs_choice_catalog_selfcheck]
   WHY:語言表只放選擇點這條鏈專用的東西(型錄、規則包、列號前綴、文字編輯的語法、C# 跑法要帶什麼、要不要暖身、錯誤行樣式);測試工具通用的讀法(骨架指令、跑過幾支、環境缺件)留在以 profile 為鍵的表,副檔名由 profile 表衍生、不另寫 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 1,設計審架構席要求說明落在這一篇] [因:接手的人找「某個測試工具的輸出怎麼讀」只去 profile 表、找「選擇點對某個語言怎麼做」只來語言表;同一份資料兩處各寫一份會漂] [不選:語言表另寫副檔名與輸出讀法] [test:t_cs_choice_lang_table]
   WHY:C# 的列號前綴用 CS-(選擇點)、CA-(乾節點),跟 Kotlin 的 C-、A- 不重疊 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 2、4 與〈實務隱患〉資料遷移] [因:掃描輸出靠前綴分選擇點、乾節點與表壞;治理帳的壞法事件不加語言欄,依列號分組的統計靠前綴才不會把兩個語言併成同一列;舊版工具讀到 CS- 只是排到最後、不會出錯] [不選:兩個語言共用同一組前綴、帳上另加語言欄(要改帳的形狀)] [test:t_cs_choice_mixed_langs]
-  WHY:第一批只收 47 列選擇點加 3 列乾節點(運算子、空值、刪陳述與通用的 API 兄弟寫法);後端業務寫法另開 「CSharp型錄與業務選擇點」計劃(還沒開,開了再接回連結),型別敏感的互換留第二批 [出處:[[Projects/CSharp選擇點回指_計劃]]〈為什麼〉與〈不做〉] [因:引擎改動碰推送閘、要高風險審查,型錄是內容、量大而風險型態不同,合在一起一輪審不完;C# 這一版不做合批編譯,編不過的壞法每筆都要人處置,所以實測會編不過的幾組先不收] [代價:冪等、補償、對帳捨入這類業務選擇這一版沒有壞法可挑]
+  WHY:第一批只收 47 列選擇點加 3 列乾節點(運算子、空值、刪陳述與通用的 API 兄弟寫法);後端業務寫法另開 [[Projects/CSharp型錄與業務選擇點_計劃]](第二批收 22 列,選擇點表現在共 69 列),型別敏感的互換留之後的批次 [出處:[[Projects/CSharp選擇點回指_計劃]]〈為什麼〉與〈不做〉] [因:引擎改動碰推送閘、要高風險審查,型錄是內容、量大而風險型態不同,合在一起一輪審不完;C# 這一版不做合批編譯,編不過的壞法每筆都要人處置,所以實測會編不過的幾組先不收] [代價:第一批時冪等、補償、對帳捨入這類業務選擇沒有壞法可挑(第二批補了對帳捨入,其餘幾類見那份〈不做〉)]
+  WHY:第二批業務寫法的收列標準照 Kotlin 型錄第三批:兩種寫法都合法、編得過、測試分得出,哪一個對取決於業務,每列寫要問作者的業務問題;另加一道:每列要在開工前硬門經引擎套上壞法、建置、被測試殺掉才收 [出處:[[Projects/CSharp型錄與業務選擇點_計劃]]〈為什麼〉、〈開工前硬門〉] [因:永遠只有一邊對的寫法存活也問不出業務題,歸靜態告警;沒經引擎實跑的列收進來就是帶著推定上線] [不選:照草案 37 列全收] [test:t_cs_choice_biz_rows_wellformed]
+  WHY:冪等、補償、訊息重送、快取一致不收成選擇點列,寫成型錄〈情境決策表〉D-1 到 D-16 只給審查參考、不接閘 [出處:[[Projects/CSharp型錄與業務選擇點_計劃]]〈不做〉、範圍 6] [因:這幾類錯在整段流程或兩行的先後,沒有換一個字就變成另一種合法行為的單行寫法;推送前的情境題閘只讀 Kotlin 型錄,C# 要接得另做一條鏈] [不選:硬收成選擇點列;替 C# 另做情境題鏈] [代價:這四類只靠審查與之後的測試守衛] [test:t_cs_situations_content_only]
+  WHY:JWT 驗證旗標、整個 `[Authorize]` 拿掉、拿掉 `.RequireAuthorization()`(CS-57 空號)、非同步延續換 `Suppress` 歸靜態告警;catch 裡裸 `throw;`、`ClockSkew` 不收;取消權杖換 `default`、`UtcNow` 與 `Now` 互換緩收;`Distinct`、`Trim` 整個呼叫拿掉與 `WhenAll`↔`WhenAny`、`Add`↔`TryAdd` 這版不收 [出處:[[Projects/CSharp型錄與業務選擇點_計劃]]〈不做〉、〈舊否決比對〉] [因:關掉驗證沒有合法的另一邊;裸 throw 與取消權杖最常見的形狀編不過(CS0161、CS0121);ClockSkew 是連續數值問不出業務題;UtcNow 與 Now 在 UTC 的 CI 上多半存活;最後四項沒經開工前硬門] [不選:照收再靠放行處置]
+  WHY:EF Migrate 五列(CS-49、CS-66、CS-69、CS-70、CS-71)這次不收 [出處:設計審通過後,編排者依使用者「無人值守，你代簽」授權代裁(2026-12-06),待使用者複核;r3 資源併發席引微軟 EF Core 9 破壞性變更 https://learn.microsoft.com/en-us/ef/core/what-is-new/ef-core-9.0/breaking-changes(這份沒開原頁、沒實跑)] [因:用 `Database.Migrate()` 建庫的專案,這五列的壞法讓模型跟遷移快照不符,EF Core 9 起 Migrate 丟例外,所有測試都會「殺掉」它;殺掉的原因是建庫失敗、不是業務測試守住,殺掉又以(檔, 行指紋)永久沿用,給的是假的安全感,比不收還糟] [不選:照收加型錄使用提醒、收窄(型錄說明段加前提)] [代價:刪除行為、唯一索引、併發權杖這幾類業務題不再被選擇點問到;重評見〈不做〉`REVISIT:2027-03-31`]
+  WHY:CS-52、CS-55 在運算式本體(`=> …`)或 lambda 本體、而且接收者不是另一個呼叫時不收;CS-53 的接收者限定是識別字或不含呼叫與 `await` 的成員存取 [出處:[[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 3、〈不做〉第四條] [因:拿掉呼叫後剩不能當陳述的運算式(CS0201),跟已排除的「呼叫自己是一整句」同一種毛病,同一判法延伸只多兩道排除、不改引擎、不碰第一批;CS-53 接收者是呼叫或 `await` 時刪整句會連請求一起刪,殺掉的原因變成沒送請求] [不選:寫成已知限制交人放行] [代價:回傳值的運算式本體也一起不挑(少挑)] [test:t_cs_choice_biz_expr_body]
+  WHY:第二批的規則照類別進既有的 `api.yml`、`sbr.yml`,樣本收成一支 `choice-batch2.cs`,不按業務主題分新檔、不插進既有樣本 [出處:[[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 1] [因:Kotlin 第三到第五批的業務列也全進 api.yml;樣本的行指紋與標記比對看那一行與前後各兩行,插進既有樣本會動到既有標記] [不選:w44 差異的六支業務主題規則檔與樣本] [test:t_cs_choice_biz_samples]
   PITFALL:需要運算元的列只寫「節點種類加正則」時命中位置一樣、卻不回傳運算元,那一列悄悄產不出候選;寫成裸樣式則整包規則被語法樹工具拒收 [出處:[[Projects/CSharp選擇點回指_計劃]]〈實測〉1 與範圍 4] [根因:C# 的裸運算式不是合法的頂層程式,樣式要帶外框程式才剖得出來] [修法:一律用帶外框程式的樣式加選擇器寫;自檢擋命中沒帶回運算元的列] [test:t_cs_choice_catalog_selfcheck]
   PITFALL:條件存取那一列沿用 Kotlin 的錨點時產不出任何候選,而且沒有警告 [出處:[[Projects/CSharp選擇點回指_計劃]] 設計審第三輪] [根因:C# 的規則命中的是整個條件存取運算式,沒法直接命中問號加點那兩個字元] [修法:另立「條件存取符」錨點,從接收者結尾往後找第一個問號加點、原地換掉;中間夾註解時定位不到、不產生候選,自檢會回報] [test:t_cs_choice_edits]
+  PITFALL:專案把警告或分析器升成錯誤時,幾種形狀的壞法編不過:可空警告當錯誤時 CS-50、CS-51、CS-67、CS-68 各一個候選(CS8619、CS8602);`q = q.Include(x => x.L);` 拿掉剩 `q = q;`(CS1717),同形有 CS-48、CS-64、CS-65、CS-52 [出處:[[Projects/CSharp型錄與業務選擇點_計劃]]〈不做〉第二條,cf 探針實測] [根因:C# 這一版不做合批編譯、不自動換候選,挑到會編不過的候選就整行跑不出結果] [修法:記成「壞法編不過」交人放行,不改規則;型錄說明段寫明「警告當錯誤」的形狀與放行寫法] [test:t_cs_choice_biz_rows_wellformed]
+  PITFALL:列舉成員寫在 switch 的標籤或分支樣式上、兄弟成員也在同一個 switch 時,CS-61、CS-62、CS-63、CS-75 換了會編不過(CS8510;重複的 case 標籤是 CS0152) [出處:[[Projects/CSharp型錄與業務選擇點_計劃]]〈不做〉第三條,cf 探針實測 CS8510] [根因:規則只認成員存取、不看是不是在 switch 標籤裡;要收窄得連同族的第一批 CS-41 到 CS-44 一起改] [修法:寫進型錄已知限制,記成壞法編不過交人] [test:t_cs_choice_biz_rows_wellformed]
+  PITFALL:等價的壞法會存活:CS-62 在外面沒有交易時(最外層)、CS-50 換 `SingleOrDefaultAsync` 與 CS-67 換 `SingleAsync` 用在主鍵查詢時,行為跟原寫法相同 [出處:[[Projects/CSharp型錄與業務選擇點_計劃]]〈實務隱患〉等價與存活的處置成本] [根因:語法樹沒有型別與執行情境,分不出外層有沒有交易、查詢條件是不是主鍵] [修法:放行理由寫「等價」;型錄那幾列「為什麼行為不同」欄寫明] [test:t_cs_choice_biz_rows_wellformed]
+  WHY:乾節點 CA-1 認 Serilog 記錄呼叫看語法樹欄位(成員名、接收者、最多四段 ForContext 呼叫鏈,`Write` 要第一個引數是 `LogEventLevel` 的成員,可帶命名空間),不用整段字面正則;`Write(level, …)`、`Write(logEvent)`、五段以上的鏈不收,方向是多挑 [出處:代碼審 code-CSharp選擇點回指b r3 u1、b3(governance/review-reports/code-CSharp選擇點回指b/r3-intake.md);取捨與事故經過的 PITFALL 依認家規則放在 [[Systems/規格閘]]] [因:字面正則對巢狀泛型、兩層括號、字串裡的分號與右括號、鏈中間的註解都會漏;語法樹沒有型別,分不出變數等級的 Write 是不是 Serilog] [不選:遞迴的工具規則(500 段以上的鏈讓 ast-grep 0.51.2 堆疊溢位、整批掃描失敗,2026-12-07 實測);把 Write 一律算記錄(會蓋掉 log.Write(stream) 這類寫檔呼叫)] [test:t_cs_choice_fix6_serilog_arid_structure]
   SEE:[[Projects/CSharp選擇點回指_計劃]] [[Systems/kotlin規則包]] [[Systems/規格閘]] [[Systems/guard-kill]] [[Systems/test-profile-multiplatform]]
 verified_by:
+  - "[[Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門]]"
   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
 ---
 # csharp規則包
@@ -46,15 +58,15 @@ verified_by:
 
 ## 檔案與分工
 
-- `skills/csharp-idioms/checks-catalog.md`:型錄,只有選擇點要讀的兩節〈選擇點表〉〈乾節點規則〉。壞法(候選樣板、型別前提、錨點)以它為單一來源;列號只准往後加,撤掉的列號記在表格前面那一行「已撤列號」。
-- `configs/ast-grep/csharp-choice/sgconfig.yml`(設定檔)、`configs/ast-grep/csharp-choice/rules-choice/` 底下依類別分檔的選擇點規則(`ror.yml` 比較與相等、`lcr.yml` 邏輯、`uoi.yml` 前綴否定、`aor.yml` 算術、`sbr.yml` 刪陳述、`nul.yml` 空值處理、`api.yml` API 兄弟寫法)、`configs/ast-grep/csharp-choice/rules-arid/arid.yml`(乾節點)、`configs/ast-grep/csharp-choice/rules-syntax/error.yml`(語法錯誤):規則包。規則只負責「命中哪個語法節點、帶回哪些運算元」,規則 id 等於型錄列號;換成什麼不寫在規則裡。語法錯誤規則另收語法樹會剖錯的形狀,命中範圍內的選擇點略過(少檢查的方向)。
-- `configs/ast-grep/csharp-choice/samples/`:樣本。每一列至少一筆命中與一筆不中,標記寫在行尾註解裡,自檢拿真的語法樹工具掃過核對。分六支:`choice.cs`(運算子、空值、刪陳述各列)、`api.cs`(API 兄弟寫法)、`api-guards.cs`(API 列的位置限定,逐列各放)、`arid.cs`(乾節點)、`error.cs`(語法樹會剖錯的形狀)、`broken.cs`(文法不認得的語法;故意編不過,另放一支免得剖壞別的樣本)。樣本只求剖得出語法樹,不求編得過。
+- `skills/csharp-idioms/checks-catalog.md`:型錄,有選擇點要讀的兩節〈選擇點表〉〈乾節點規則〉,加上給審查參考、不接閘的〈情境決策表〉(`D-1` 到 `D-16`,業務情境;第二批各列的「對應決策表」欄指到重疊的 `D-` 列)。壞法(候選樣板、型別前提、錨點)以它為單一來源;列號只准往後加,撤掉的列號記在表格前面那一行「已撤列號」。
+- `configs/ast-grep/csharp-choice/sgconfig.yml`(設定檔)、`configs/ast-grep/csharp-choice/rules-choice/` 底下依類別分檔的選擇點規則(`ror.yml` 比較與相等、`lcr.yml` 邏輯、`uoi.yml` 前綴否定、`aor.yml` 算術、`sbr.yml` 刪陳述、`nul.yml` 空值處理、`api.yml` API 兄弟寫法;第二批 `CS-48` 起的業務寫法也照類別放,API 類進 `api.yml`、SBR 類 `CS-53`、`CS-54`、`CS-72` 進 `sbr.yml`,不另開業務主題的檔,新樣本是 `choice-batch2.cs`)、`configs/ast-grep/csharp-choice/rules-arid/arid.yml`(乾節點)、`configs/ast-grep/csharp-choice/rules-syntax/error.yml`(語法錯誤):規則包。規則只負責「命中哪個語法節點、帶回哪些運算元」,規則 id 等於型錄列號;換成什麼不寫在規則裡。語法錯誤規則另收語法樹會剖錯的形狀,命中範圍內的選擇點略過(少檢查的方向)。
+- `configs/ast-grep/csharp-choice/samples/`:樣本。每一列至少一筆命中與一筆不中,標記寫在行尾註解裡,自檢拿真的語法樹工具掃過核對。分七支:`choice-batch2.cs`(第二批 CS-48 起的業務寫法各列,資料存取、外呼韌性、權限、金額、交易、快取等形狀,見 [[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 1–4)、`choice.cs`(運算子、空值、刪陳述各列)、`api.cs`(API 兄弟寫法)、`api-guards.cs`(API 列的位置限定,逐列各放)、`arid.cs`(乾節點)、`error.cs`(語法樹會剖錯的形狀)、`broken.cs`(文法不認得的語法;故意編不過,另放一支免得剖壞別的樣本)。樣本只求剖得出語法樹,不求編得過。
 - `skills/csharp-idioms/SKILL.md`:C# 慣例 skill。跟型錄同資料夾所以歸這一篇管;它的〈選擇點〉節是給消費專案看的設定與注意事項,內容變了(開跑前檢查擋什麼、哪些情形記跑不出結果、哪些檔不挑)要跟著改。
 - 讀表與自檢的程式不在這裡:兩個語言共用 [[Systems/kotlin規則包]] 的那支自檢程式(帶參數),這一篇不另有一份。掃描、挑壞法、要不要求的判定在 [[Systems/規格閘]];跑壞法的執行核心與 C# 專屬的跑法在 [[Systems/guard-kill]]。
 
 ## 自檢
 
-改型錄或規則包之後跑這一條,要「問題 0 個」(2026-12-06 實跑:選擇點表 47 列,乾節點規則 3 列,問題 0 個):
+改型錄或規則包之後跑這一條,要「問題 0 個」(2026-12-06 實跑:選擇點表 69 列,乾節點規則 3 列,問題 0 個):
 
 ```
 python3.14 configs/ast-grep/kotlin-android/check.py --choice-pack --catalog skills/csharp-idioms/checks-catalog.md --rules configs/ast-grep/csharp-choice --choice-prefix CS- --arid-prefix CA- --sample-ext .cs --first 'CS-1=$A >= $B' --first 'CS-2=$A <= $B' --first 'CS-3=$A > $B' --first 'CS-4=$A < $B'
@@ -84,6 +96,4 @@ python3.14 configs/ast-grep/kotlin-android/check.py --choice-pack --catalog skil
 1. 加一列:型錄加列(列號往後加)、規則包加同 id 的規則、樣本加命中與不中各至少一筆,跑自檢到 0 個問題。候選先在真的 .NET 小方案換過、建置過、跑過測試,把編不過的形狀寫進型錄說明段。
 2. 需要運算元的列(比較、邏輯、算術、空值、前綴 `!`)一律用「帶外框程式的樣式加選擇器」寫(原因見摘要的 PITFALL)。
 3. 型別敏感、實測會編不過的互換先不收:C# 這一版不做合批編譯,編不過的壞法每一筆都要人處置。
-4. 後端業務寫法的列不加在這一批,走 「CSharp型錄與業務選擇點」計劃(還沒開,開了再接回連結)。
-
-REVISIT:2027-01-31 型錄計劃開了之後把「還沒開」那幾處接回連結
+4. 後端業務寫法的列走 [[Projects/CSharp型錄與業務選擇點_計劃]](第二批 `CS-48` 起);挑不出單行選擇點的業務情境寫進型錄〈情境決策表〉,不收成選擇點列。

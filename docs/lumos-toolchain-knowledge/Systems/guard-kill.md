@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-10
-updated: 2026-12-06
+updated: 2026-12-07
 self_audit: gpt-5.6-sol/2026-10-07
 about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
 responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯與感染觀測四處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
@@ -94,7 +94,7 @@ summary: |-
   WHY:scripts/lumos 每一處 git diff 都帶 --no-ext-diff(完整一個參數、直接寫在同一份清單或呼叫的位置參數、排在 diff 之後、在 -- 與 --end-of-options 之前、後面沒有 --ext-diff),只取檔名/統計的也不例外;掃描測試用語法樹找 diff,只排除字典鍵、下標、get/pop/setdefault 參數、比較式(含 in 右邊的清單),範圍取最內層那份清單或那次呼叫的位置參數 [出處:[[Issues/防護掃描把字典鍵diff當成git取差異呼叫]] 2026-12-05 三輪審查] [因:只取檔名的豁免靠列舉會輸出完整差異的旗標,實測 --stat -p、--unified=3、--binary、-pw 都會跑外部驅動器,連兩輪被繞;旗標對只取檔名的呼叫沒有副作用] [不選:補完整的危險旗標清單(同類第二次被打穿)] [代價:39 處呼叫多一個參數] [test:t_lumos_content_diffs_all_disable_external_drivers]
   WHY:C# 專屬的跑法(關常駐編譯、打開結果檔與設記憶體上限的六個環境變數、暖身、壞法逾時改算、期限、讀結果檔歸因、開跑前檢查)只在「選擇點的兩個呼叫端明確打開」而且「專案宣告了 C# 平台」時生效,由 choice_run 參數傳進執行核心;一般的破壞測試指令、合約測試閘與 Kotlin 平台除了兩處共用改動之外不變:寫檔保留換行(下面那條 WHY)、讀不了 UTF-8 的 .cs 目標記 drifted 不丟例外(查語言表 strict_utf8,下面那條 PITFALL) [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3 與設計審第三輪] [因:這幾段程式是一般破壞測試指令也共用的,而且沒宣告測試平台的專案預設就被當成 C# 平台,寫成「對 C# 平台」會改到不相干的專案] [不選:依平台名一律套用] [test:t_cs_choice_run_env]
   WHY:選擇點的 C# 跑法判「哪支測試紅了」讀測試平台自己產生的結構化結果檔(trx),用環境變數打開、不改寫使用者的指令;判的順序是逾時、編不過、沒有結果、歸因;只綁方法名而基準那次同名方法跑到兩個以上類別時算弱證據 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3 與設計審第三輪] [因:讀主控台文字連三輪被語系、安靜輸出、自訂顯示名稱、巢狀類別各打穿一次] [不選:掃主控台結果行、強制英文輸出] [test:t_cs_choice_attribution]
-  WHY:選擇點的 C# 跑法另帶 GC 堆積上限 `DOTNET_GCHeapHardLimit=100000000`(十六進位 4GB);使用者環境已經設了這個變數就不蓋,其餘幾個變數照舊以工具帶的為準(_CHOICE_RUN_ENV_USER_FIRST) [出處:代碼審 code-CSharp選擇點回指b r2 資源席;.NET 官方 GC 設定文件 https://learn.microsoft.com/dotnet/core/runtime-config/garbage-collector] [因:刪陳述類壞法可以讓測試一路吃記憶體(實測每秒約 1.7GB)直到逾時,同類工具 Stryker.NET 只靠逾時;使用者為大型方案自己調大的上限蓋掉會讓本來編得過的建置被砍] [不選:設低上限(會讓編譯失敗被誤判成壞法編不過)、新增設定鍵] [test:t_cs_choice_fix5_gc_heap_limit]
+  WHY:選擇點的 C# 跑法另帶 GC 堆積上限 `DOTNET_GCHeapHardLimit=100000000`(十六進位 4GB);使用者環境已經設了這個變數、它的 Percent 或 COMPlus_ 舊前綴的寫法(共四個名字,代碼審 r3 m1)任一個有值就不蓋(值是空白不算:.NET 當成沒設,code-CSharp型錄與業務選擇點 r1 c1),其餘幾個變數照舊以工具帶的為準(_CHOICE_RUN_ENV_USER_FIRST) [出處:代碼審 code-CSharp選擇點回指b r2 資源席;.NET 官方 GC 設定文件 https://learn.microsoft.com/dotnet/core/runtime-config/garbage-collector] [因:刪陳述類壞法可以讓測試一路吃記憶體(實測每秒約 1.7GB)直到逾時,同類工具 Stryker.NET 只靠逾時;使用者為大型方案自己調大的上限蓋掉會讓本來編得過的建置被砍] [不選:設低上限(會讓編譯失敗被誤判成壞法編不過)、新增設定鍵] [test:t_cs_choice_fix5_gc_heap_limit]
   PITFALL:結果檔裡全是被跳過的測試(例如連線字串沒設定時的 SkippableFact)會被當成「有結果、沒有紅」而判存活 [出處:2026-12-06 實作階段對真實專案的盤點,190 支測試有 163 支是可跳過的] [根因:被跳過的結果也是一筆結果列,而且結果檔的計數欄把它寫成 0,不能信] [修法:被跳過的不算有結果,筆數自己數結果列;全部被跳過記跑不出結果並在原因列出筆數] [test:t_cs_choice_trx_corpus]
   WHY:套壞法寫回檔案時保留原檔的換行(整檔 CRLF 的檔寫回仍是 CRLF),這是共用寫檔的改動,對一般的破壞測試指令也生效 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 5] [因:Windows 上寫的 C# 檔多半是 CRLF,寫回變 LF 會讓整支檔在差異裡每行都變、也讓編譯警告與行號對照失準] [不選:只在 C# 路徑保留、加開關讓一般破壞測試指令照舊寫 LF(換行保留跟語言無關,哪個語言的 CRLF 檔寫回變 LF 都一樣是錯)] [test:t_cs_choice_newlines,t_cs_choice_r1fix_crlf_shared_write,t_choice_infect_crlf_apply]
   PITFALL:選擇點的 C# 跑法一個配方要跑暖身、基準、壞法三次 dotnet,停止檢查原本只在配方之間,按一次中斷後要等三次各自的上限才停 [出處:代碼審 code-CSharp選擇點回指 r1 資源席] [根因:暖身與基準在 _ChoiceCsRun.baseline 裡連著跑、基準之後直接套壞法,中間沒有問 should_stop] [修法:_choice_cs_stop_check 在暖身與基準之間、基準之後套壞法之前各問一次,回真就丟 _KillHalt 走既有停在配方之間的路;第二個訊號照舊由 choice-kill 的處理器強制結束] [test:t_cs_choice_r1fix_stop_between_runs]

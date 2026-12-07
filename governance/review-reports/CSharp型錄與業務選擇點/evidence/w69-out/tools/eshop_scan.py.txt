@@ -1,0 +1,46 @@
+# 照引擎 _choice_scan_batch / _choice_scan_one 的參數掃 eShop 全部 .cs(-I 跑;eShop 只當資料讀)
+import os, sys, json, time, shutil, subprocess, statistics, resource
+B = "/private/tmp/claude-501/s/634972713162/scratchpad/w69/m85"
+cfg = f"{B}/eng/configs/ast-grep/csharp-choice/sgconfig.yml"
+work = f"{B}/eshop-scan"
+src = f"{work}/src"
+os.makedirs(src, exist_ok=False)
+files = sorted(os.path.relpath(os.path.join(d, f), f"{B}/eshop") for d, _, fs in os.walk(f"{B}/eshop") if "/.git" not in d for f in fs if f.endswith(".cs"))
+names = {}
+total_in = 0
+for i, rel in enumerate(files):
+    data = open(f"{B}/eshop/{rel}", "rb").read(); total_in += len(data)
+    open(f"{src}/{i}.cs", "wb").write(data); names[f"{i}.cs"] = rel
+noig = [a for k in ("hidden", "dot", "exclude", "global", "parent", "vcs") for a in ("--no-ignore", k)]
+ver = subprocess.run(["ast-grep", "--version"], capture_output=True, text=True).stdout.strip()
+def run(args, outp):
+    t = time.monotonic()
+    with open(outp, "wb") as f:
+        p = subprocess.Popen(args, cwd=work, stdout=f, stderr=subprocess.DEVNULL)
+        _, st, ru = os.wait4(p.pid, 0)
+    return time.monotonic() - t, os.waitstatus_to_exitcode(st), ru.ru_maxrss
+res = {"ast_grep": ver, "files": len(files), "input_bytes": total_in}
+times = []; outsz = None; rss = []
+for k in range(7):
+    dt, rc, mx = run(["ast-grep", "scan", "--config", cfg, *noig, "--json=stream", "src"], f"{work}/out.json")
+    times.append(dt); rss.append(mx); outsz = os.path.getsize(f"{work}/out.json")
+lines = open(f"{work}/out.json", encoding="utf-8", errors="replace").read().splitlines()
+hits = [json.loads(l) for l in lines if l.strip()]
+from collections import Counter
+byrule = Counter(h.get("ruleId") for h in hits)
+choice = sum(v for k, v in byrule.items() if k and k.startswith("CS-"))
+res.update(batch_rc=rc, batch_seconds=[round(x, 3) for x in times], batch_median=round(statistics.median(times), 3),
+           batch_out_bytes=outsz, batch_maxrss_bytes_macos=max(rss), hits_total=len(hits), hits_choice_CS=choice,
+           hits_new_rows_CS48plus=sum(v for k, v in byrule.items() if k and k.startswith("CS-") and int(k.split("-")[1].split("_")[0].split("/")[0]) >= 48) if all(k for k in byrule) else None,
+           by_rule=dict(sorted(byrule.items(), key=lambda kv: str(kv[0]))))
+# 逐檔(引擎整批失敗時的退路)
+per = []; per_max = (0, None); per_out_max = (0, None)
+t0 = time.monotonic()
+for name, rel in names.items():
+    dt, rc1, _ = run(["ast-grep", "scan", "--config", cfg, "--json=stream", f"src/{name}"], f"{work}/one.json")
+    per.append(dt); sz = os.path.getsize(f"{work}/one.json")
+    if dt > per_max[0]: per_max = (dt, rel)
+    if sz > per_out_max[0]: per_out_max = (sz, rel)
+res.update(per_file_total_seconds=round(time.monotonic() - t0, 3), per_file_median=round(statistics.median(per), 4),
+           per_file_max=[round(per_max[0], 3), per_max[1]], per_file_out_max_bytes=list(per_out_max))
+json.dump(res, sys.stdout, ensure_ascii=False, indent=1)

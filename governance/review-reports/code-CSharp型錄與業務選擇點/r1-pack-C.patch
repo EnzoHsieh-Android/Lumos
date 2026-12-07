@@ -1,0 +1,1413 @@
+diff --git a/configs/ast-grep/csharp-choice/rules-arid/arid.yml b/configs/ast-grep/csharp-choice/rules-arid/arid.yml
+index 4510021a7..f3cc27f2b 100644
+--- a/configs/ast-grep/csharp-choice/rules-arid/arid.yml
++++ b/configs/ast-grep/csharp-choice/rules-arid/arid.yml
+@@ -1,29 +1,106 @@
+ # 乾節點規則(論文 3.1、附錄 A):命中節點的範圍內不產生壞法;列號對應 C# 型錄〈乾節點規則〉。
+ # 刪陳述那一列(CS-15)命中的是整個陳述(含分號),比裡面的呼叫大一圈,所以乾的呼叫單獨成一句時,連那一整句一起算乾。
+ id: CA-1
+ language: csharp
+ severity: hint
+ message: 記錄與除錯輸出(論文附錄 A.1.1)
+ utils:
++  # Serilog 的接收者:叫 logger、log(可帶底線、this.、大寫開頭),另認 Log.Logger、Serilog.Log
++  sl-base:
++    any:
++      - {kind: identifier, regex: '^_?([Ll]ogger|[Ll]og)$'}
++      - {kind: member_access_expression, regex: '^(Serilog\s*\.\s*)?(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)(\s*\.\s*Logger)?$'}
++  # 接收者後面接的 ForContext…(…) 呼叫鏈(含 ?. 寫法):看語法樹的欄位,不看字面,所以巢狀泛型、多層括號、引數字串裡的 ; 或 )、
++  # 鏈中間的註解都認得(代碼審 code-CSharp選擇點回指b r3 b3)。最多四段 ForContext:層數寫死、不用遞迴——遞迴的工具規則在 500 段以上的鏈
++  # 會讓 ast-grep 0.51.2 堆疊溢位整批掃描失敗(2026-12-07 實測);超過四段不算乾,方向是多挑(多一個要人放行的存活)
++  sl-fc1:
++    kind: invocation_expression
++    has:
++      field: function
++      any:
++        - kind: member_access_expression
++          all:
++            - has: {field: name, regex: '^ForContext\b'}
++            - has: {field: expression, matches: sl-base}
++        - kind: conditional_access_expression
++          all:
++            - has: {kind: member_binding_expression, has: {field: name, regex: '^ForContext\b'}}
++            - has: {field: condition, matches: sl-base}
++  sl-fc2:
++    kind: invocation_expression
++    has:
++      field: function
++      any:
++        - kind: member_access_expression
++          all:
++            - has: {field: name, regex: '^ForContext\b'}
++            - has: {field: expression, any: [{matches: sl-base}, {matches: sl-fc1}]}
++        - kind: conditional_access_expression
++          all:
++            - has: {kind: member_binding_expression, has: {field: name, regex: '^ForContext\b'}}
++            - has: {field: condition, any: [{matches: sl-base}, {matches: sl-fc1}]}
++  sl-fc3:
++    kind: invocation_expression
++    has:
++      field: function
++      any:
++        - kind: member_access_expression
++          all:
++            - has: {field: name, regex: '^ForContext\b'}
++            - has: {field: expression, any: [{matches: sl-base}, {matches: sl-fc2}]}
++        - kind: conditional_access_expression
++          all:
++            - has: {kind: member_binding_expression, has: {field: name, regex: '^ForContext\b'}}
++            - has: {field: condition, any: [{matches: sl-base}, {matches: sl-fc2}]}
++  sl-fc4:
++    kind: invocation_expression
++    has:
++      field: function
++      any:
++        - kind: member_access_expression
++          all:
++            - has: {field: name, regex: '^ForContext\b'}
++            - has: {field: expression, any: [{matches: sl-base}, {matches: sl-fc3}]}
++        - kind: conditional_access_expression
++          all:
++            - has: {kind: member_binding_expression, has: {field: name, regex: '^ForContext\b'}}
++            - has: {field: condition, any: [{matches: sl-base}, {matches: sl-fc3}]}
++  # Serilog 的記錄呼叫:成員名是六個等級方法之一,或是 Write 而第一個引數是 LogEventLevel 的成員(可帶命名空間與 global::,
++  # 例:Serilog.Events.LogEventLevel.Debug;代碼審 r3 u1)。Write(level, …) 傳變數、Write(logEvent) 傳事件物件的,語法樹分不出是不是 Serilog,
++  # 不收(已知漏挑,方向是多挑;log.Write(stream) 這類寫檔呼叫也因此不算)。規則包只有語法樹、沒有型別資訊(SerilogAnalyzer 靠 Roslyn 型別認)
++  serilog-call:
++    kind: invocation_expression
++    all:
++      - has:
++          field: function
++          any:
++            - kind: member_access_expression
++              all:
++                - has: {field: name, kind: identifier, regex: '^(Verbose|Debug|Information|Warning|Error|Fatal|Write)$'}
++                - has: {field: expression, any: [{matches: sl-base}, {matches: sl-fc4}]}
++            - kind: conditional_access_expression
++              all:
++                - has: {kind: member_binding_expression, has: {field: name, kind: identifier, regex: '^(Verbose|Debug|Information|Warning|Error|Fatal|Write)$'}}
++                - has: {field: condition, any: [{matches: sl-base}, {matches: sl-fc4}]}
++      - any:
++          - has: {field: function, regex: '(Verbose|Debug|Information|Warning|Error|Fatal)$'}
++          - has: {field: arguments, regex: '^\(\s*(global\s*::\s*)?(\w+\s*\.\s*)*LogEventLevel\s*\.'}
+   log-call:
+     kind: invocation_expression
+     any:
+       # ILogger 的擴充方法(名字夠特別,不看接收者):x.LogInformation(…)、x?.LogError(…)
+       - regex: '^[^(]*[.]\s*Log(Trace|Debug|Information|Warning|Error|Critical)\s*\('
+       # 接收者叫 logger、log(可帶底線與 this.)的 Log(…)、BeginScope 不收
+       - regex: '^(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)\s*\??\s*\.\s*Log\s*\('
+-      # Serilog 的等級方法(Verbose…Fatal;靜態 Log 與 ILogger 介面同名):接收者照上一行的字表,另認 Log.Logger、Serilog.Log,
+-      # 接收者後面可以接 ForContext…(…) 的呼叫鏈(引數可再含一層括號):Log.ForContext<A>().Information(…)、_log.ForContext("k", v).Warning(…)。
+-      # Write 只在第一個引數以 LogEventLevel. 開頭時才算(Serilog 的 Write 多載第一個參數是等級;log.Write(stream) 這類寫檔呼叫不算)。
+-      # 規則包只有語法樹、沒有型別資訊(SerilogAnalyzer 靠 Roslyn 型別認,這裡做不到),所以靠字面收窄(代碼審 code-CSharp選擇點回指b r2 p1、p2)
+-      - regex: '^(Serilog\s*\.\s*)?(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)(\s*\.\s*Logger)?(\s*\??\s*\.\s*ForContext\s*(<[^>(]*>)?\s*\(([^();]|\([^();]*\))*\))*\s*\??\s*\.\s*((Verbose|Debug|Information|Warning|Error|Fatal)\s*\(|Write\s*\(\s*LogEventLevel\s*\.)'
++      # Serilog 的等級方法(Verbose…Fatal;靜態 Log 與 ILogger 介面同名)與 Write:用語法樹結構認(serilog-call),不用整段字面
++      - matches: serilog-call
+       - regex: '^(System\s*\.\s*)?Console\s*\.\s*((Error|Out)\s*\.\s*)?Write(Line)?\s*\('
+       - regex: '^(System\s*\.\s*Diagnostics\s*\.\s*)?(Debug|Trace)\s*\.\s*\w+\s*\('
+ rule:
+   any:
+     - matches: log-call
+     - kind: expression_statement
+       has: {matches: log-call}
+ ---
+ id: CA-2
+ language: csharp
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/api.yml b/configs/ast-grep/csharp-choice/rules-choice/api.yml
+index ae050f4d3..2b977bbbc 100644
+--- a/configs/ast-grep/csharp-choice/rules-choice/api.yml
++++ b/configs/ast-grep/csharp-choice/rules-choice/api.yml
+@@ -1,10 +1,13 @@
++# 第二批(CS-48 起,業務寫法,[[Projects/CSharp型錄與業務選擇點_計劃]]):API 類的列照類別接在這支檔尾端(CS-48、CS-50 到 CS-52、CS-55、CS-56、CS-58 到 CS-65、
++# CS-67、CS-68、CS-73 到 CS-75);CS-49、CS-57、CS-66、CS-69、CS-70、CS-71 是空號(型錄撤號行)。「整個呼叫」的列命中整個呼叫運算式(從接收者開頭起算)、
++# $A 是接收者,壞法「(拿掉呼叫)」把 $A 結尾到命中結尾那一段拿掉;「運算元起始」的列命中的節點整個換成樣板;「引數」的列命中屬性的整個引數清單。
+ # API 兄弟寫法:方法名與列舉成員名。命中的節點就是那個識別字本身,壞法是把整個識別字換成樣板;
+ # 只認「被呼叫的成員名」與「成員存取的成員名」位置,宣告處的同名識別字(public int Min { get; set; })不中
+ id: CS-19
+ language: csharp
+ severity: hint
+ message: First(兄弟寫法 FirstOrDefault、Single)
+ rule:
+   kind: identifier
+   regex: '^First$'
+   not:
+@@ -573,10 +576,341 @@ rule:
+       # 宣告處的同名識別字、泛型方法名(AddDays<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
+       - inside:
+           not:
+             any:
+               - kind: member_access_expression
+                 inside: {kind: invocation_expression}
+               - kind: member_binding_expression
+                 inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
+       # 成員存取的接收者位置(AddDays.Run() 的 AddDays)不是成員名
+       - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-48
++language: csharp
++severity: hint
++message: ThenInclude(壞法:拿掉呼叫,第二層關聯不載入)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.ThenInclude($$$ARGS); } }'
++    selector: invocation_expression
++  all:
++    - any:
++        # 呼叫自己是一整句、接收者又不是另一個呼叫時(q.ThenInclude(…);),拿掉會剩「q;」編不過,不收
++        - not: {inside: {kind: expression_statement}}
++        - has: {field: function, has: {field: expression, kind: invocation_expression}}
++    # 後面緊接另一個 ThenInclude 時不收:拿掉前一個,後一個的 lambda 型別接不上(2026-12-05 實測 CS1061);只挑鏈上最後一個
++    - not: {inside: {kind: member_access_expression, regex: '[.]\s*ThenInclude$'}}
++---
++id: CS-50
++language: csharp
++severity: hint
++message: FirstOrDefaultAsync(兄弟寫法 FirstAsync、SingleOrDefaultAsync)
++rule:
++  kind: identifier
++  regex: '^FirstOrDefaultAsync$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.FirstOrDefaultAsync(…))或條件存取的成員綁定(a?.FirstOrDefaultAsync(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(FirstOrDefaultAsync<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(FirstOrDefaultAsync.Run() 的 FirstOrDefaultAsync)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-51
++language: csharp
++severity: hint
++message: SingleAsync(兄弟寫法 SingleOrDefaultAsync、FirstAsync)
++rule:
++  kind: identifier
++  regex: '^SingleAsync$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」:父節點是成員存取(a.SingleAsync(…))或條件存取的成員綁定(a?.SingleAsync(…)),而且那個存取就是呼叫的對象。
++      # 宣告處的同名識別字、泛型方法名(SingleAsync<T>,父節點是 generic_name)、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(SingleAsync.Run() 的 SingleAsync)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-52
++language: csharp
++severity: hint
++message: 鏈式的 EnsureSuccessStatusCode()(壞法:拿掉呼叫,非 2xx 當成功往下走)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.EnsureSuccessStatusCode(); } }'
++    selector: invocation_expression
++  any:
++    # 呼叫自己是一整句、接收者又不是另一個呼叫時(resp.EnsureSuccessStatusCode();),拿掉會剩「resp;」編不過,不收(那個形狀歸 CS-15 與 CS-53)
++    # 運算式本體(`void M(…) => r.EnsureSuccessStatusCode();`)與 lambda 本體(`r => r.EnsureSuccessStatusCode()`)同理:
++    # 回傳 void 時拿掉剩「=> r」編不過(2026-12-06 經引擎實測 CS0201);語法樹分不出回不回傳值,一律不收(少檢查的方向)
++    - all:
++        - not: {inside: {kind: expression_statement}}
++        - not: {inside: {kind: arrow_expression_clause}}
++        - not: {inside: {kind: lambda_expression, field: body}}
++    - has: {field: function, has: {field: expression, kind: invocation_expression}}
++---
++id: CS-55
++language: csharp
++severity: hint
++message: AddStandardResilienceHandler(壞法:拿掉呼叫,外呼沒有重試、逾時、斷路)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.AddStandardResilienceHandler($$$ARGS); } }'
++    selector: invocation_expression
++  all:
++    - any:
++        # 呼叫自己是一整句、接收者又不是另一個呼叫時(b.AddStandardResilienceHandler();),拿掉會剩「b;」編不過,不收;
++        # 運算式本體與 lambda 本體同理(同 CS-52;2026-12-06 經引擎實測 CS0201)
++        - all:
++            - not: {inside: {kind: expression_statement}}
++            - not: {inside: {kind: arrow_expression_clause}}
++            - not: {inside: {kind: lambda_expression, field: body}}
++        - has: {field: function, has: {field: expression, kind: invocation_expression}}
++    # 後面還接別的成員(.Configure(…)、.SelectPipelineByAuthority())時不收:那些方法只在這個呼叫回傳的型別上有,
++    # 拿掉之後接不上(2026-12-06 經引擎實跑:CS1929)
++    - not: {inside: {kind: member_access_expression, field: expression}}
++---
++id: CS-56
++language: csharp
++severity: hint
++message: MaxRetryAttempts 的次數(壞法:換成 1)
++rule:
++  # 命中指派右邊的整數字面值(逐項指派與物件初始化器都是 assignment_expression);本來就是 1 的不收(換了等價)
++  kind: integer_literal
++  not: {regex: '^1$'}
++  inside:
++    kind: assignment_expression
++    has: {field: left, regex: '(^|\.)MaxRetryAttempts$'}
++---
++id: CS-58
++language: csharp
++severity: hint
++message: "[Authorize(…)] 的引數(壞法:刪掉引數,只剩要登入、不看角色與政策)"
++rule:
++  # 命中屬性的整個引數清單(含括號),刪掉後剩 [Authorize];空的 [Authorize()] 不收(刪了等價);名字只認 Authorize、AuthorizeAttribute(可帶命名空間)
++  kind: attribute_argument_list
++  has: {kind: attribute_argument}
++  inside:
++    kind: attribute
++    has: {field: name, regex: '(^|\.)Authorize(Attribute)?$'}
++---
++id: CS-59
++language: csharp
++severity: hint
++message: decimal.Round 明寫無條件捨去或進位(壞法:拿掉第三個引數,吃框架預設的四捨六入五成雙)
++rule:
++  # 命中整個呼叫,$A、$B 是前兩個引數。只收 ToZero、ToNegativeInfinity、ToPositiveInfinity 三種:
++  # ToEven 拿掉等價;AwayFromZero 拿掉就是換成 ToEven,跟第一批 CS-44 的壞法行為完全相同(2026-12-05 真值表實跑),不重複收
++  any:
++    - pattern:
++        context: 'class C { void M() { var x = decimal.Round($A, $B, MidpointRounding.$M); } }'
++        selector: invocation_expression
++    - pattern:
++        context: 'class C { void M() { var x = Decimal.Round($A, $B, MidpointRounding.$M); } }'
++        selector: invocation_expression
++constraints:
++  M: {not: {regex: '^(ToEven|AwayFromZero)$'}}
++---
++id: CS-60
++language: csharp
++severity: hint
++message: CultureInfo.CurrentCulture(兄弟寫法 InvariantCulture)
++rule:
++  kind: identifier
++  regex: '^CurrentCulture$'
++  all:
++    # 只認成員存取 CultureInfo.CurrentCulture 的成員名位置(可帶 System.Globalization. 開頭);別的型別的同名成員、宣告處的同名識別字不中
++    - not:
++        inside:
++          not:
++            kind: member_access_expression
++            regex: '^(System\s*\.\s*Globalization\s*\.\s*)?CultureInfo\s*\.\s*CurrentCulture$'
++    # 指派的左邊(CultureInfo.CurrentCulture = …)不收:InvariantCulture 是唯讀的,換上去編不過(2026-12-06 經引擎實跑:CS0200)
++    - not:
++        inside:
++          kind: member_access_expression
++          inside: {kind: assignment_expression, field: left}
++---
++id: CS-61
++language: csharp
++severity: hint
++message: TransactionScopeOption.RequiresNew(兄弟寫法 Required)
++rule:
++  kind: identifier
++  regex: '^RequiresNew$'
++  # 只認成員存取 TransactionScopeOption.RequiresNew 的成員名位置(可帶 System.Transactions. 開頭)
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(System\s*\.\s*Transactions\s*\.\s*)?TransactionScopeOption\s*\.\s*RequiresNew$'
++---
++id: CS-62
++language: csharp
++severity: hint
++message: TransactionScopeOption.Required(兄弟寫法 RequiresNew)
++rule:
++  kind: identifier
++  regex: '^Required$'
++  # 只認成員存取 TransactionScopeOption.Required 的成員名位置;外面沒有交易時換了等價
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(System\s*\.\s*Transactions\s*\.\s*)?TransactionScopeOption\s*\.\s*Required$'
++---
++id: CS-63
++language: csharp
++severity: hint
++message: TransactionScopeOption.Suppress(兄弟寫法 Required)
++rule:
++  kind: identifier
++  regex: '^Suppress$'
++  # 只認成員存取 TransactionScopeOption.Suppress 的成員名位置;TransactionScopeAsyncFlowOption.Suppress 不中
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(System\s*\.\s*Transactions\s*\.\s*)?TransactionScopeOption\s*\.\s*Suppress$'
++---
++id: CS-64
++language: csharp
++severity: hint
++message: Include(壞法:拿掉呼叫,關聯不載入)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.Include($$$ARGS); } }'
++    selector: invocation_expression
++  all:
++    - any:
++        # 呼叫自己是一整句、接收者又不是另一個呼叫時,拿掉會剩「x;」編不過,不收
++        - not: {inside: {kind: expression_statement}}
++        - has: {field: function, has: {field: expression, kind: invocation_expression}}
++    # 後面緊接 ThenInclude 時不收:拿掉 Include,ThenInclude 接不上(2026-12-05 實測 CS1061)
++    - not: {inside: {kind: member_access_expression, regex: '[.]\s*ThenInclude$'}}
++---
++id: CS-65
++language: csharp
++severity: hint
++message: IgnoreQueryFilters(壞法:拿掉呼叫,全域篩選又生效)
++rule:
++  pattern:
++    context: 'class C { void M() { var x = $A.IgnoreQueryFilters(); } }'
++    selector: invocation_expression
++  all:
++    - any:
++        # 呼叫自己是一整句、接收者又不是另一個呼叫時,拿掉會剩「x;」編不過,不收
++        - not: {inside: {kind: expression_statement}}
++        - has: {field: function, has: {field: expression, kind: invocation_expression}}
++---
++id: CS-67
++language: csharp
++severity: hint
++message: FirstAsync(兄弟寫法 FirstOrDefaultAsync、SingleAsync)
++rule:
++  kind: identifier
++  regex: '^FirstAsync$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」(同 CS-50、CS-51):宣告處的同名識別字、泛型方法名、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(FirstAsync.Run() 的 FirstAsync)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-68
++language: csharp
++severity: hint
++message: SingleOrDefaultAsync(兄弟寫法 SingleAsync、FirstOrDefaultAsync)
++rule:
++  kind: identifier
++  regex: '^SingleOrDefaultAsync$'
++  not:
++    any:
++      # 只認「被呼叫的成員名」(同 CS-50、CS-51):宣告處的同名識別字、泛型方法名、沒有接收者的裸呼叫都不中。雙重否定的理由同 sbr.yml
++      - inside:
++          not:
++            any:
++              - kind: member_access_expression
++                inside: {kind: invocation_expression}
++              - kind: member_binding_expression
++                inside: {kind: conditional_access_expression, inside: {kind: invocation_expression}}
++      # 成員存取的接收者位置(SingleOrDefaultAsync.Run() 的 SingleOrDefaultAsync)不是成員名
++      - inside: {kind: member_access_expression, field: expression}
++---
++id: CS-73
++language: csharp
++severity: hint
++message: Math.Round 明寫無條件捨去或進位(壞法:拿掉第三個引數,吃框架預設的四捨六入五成雙)
++rule:
++  # 同 CS-59,對象是 Math.Round;ToEven(等價)與 AwayFromZero(跟 CS-44 重複)不收
++  pattern:
++    context: 'class C { void M() { var x = Math.Round($A, $B, MidpointRounding.$M); } }'
++    selector: invocation_expression
++constraints:
++  M: {not: {regex: '^(ToEven|AwayFromZero)$'}}
++---
++id: CS-74
++language: csharp
++severity: hint
++message: CultureInfo.InvariantCulture(兄弟寫法 CurrentCulture)
++rule:
++  kind: identifier
++  regex: '^InvariantCulture$'
++  # 只認成員存取 CultureInfo.InvariantCulture 的成員名位置(同 CS-60)
++  not:
++    inside:
++      not:
++        kind: member_access_expression
++        regex: '^(System\s*\.\s*Globalization\s*\.\s*)?CultureInfo\s*\.\s*InvariantCulture$'
++---
++id: CS-75
++language: csharp
++severity: hint
++message: MidpointRounding 的無條件捨去或進位(兄弟寫法 AwayFromZero)
++rule:
++  kind: identifier
++  regex: '^(ToZero|ToNegativeInfinity|ToPositiveInfinity)$'
++  all:
++    # 只認成員存取 MidpointRounding.<成員> 的成員名位置(可帶 System. 開頭)
++    - not:
++        inside:
++          not:
++            kind: member_access_expression
++            regex: '^(System\s*\.\s*)?MidpointRounding\s*\.\s*(ToZero|ToNegativeInfinity|ToPositiveInfinity)$'
++    # 寫在三個引數的 decimal.Round、Decimal.Round、Math.Round 裡的由 CS-59、CS-73 收(問的是同一題),這裡不重複;
++    # 這一列收其餘位置:兩個引數的 Round、當參數傳給別的方法、存進變數或欄位
++    - not:
++        inside:
++          kind: member_access_expression
++          inside:
++            kind: argument
++            inside:
++              kind: argument_list
++              inside:
++                any:
++                  - pattern:
++                      context: 'class C { void M() { var x = decimal.Round($A, $B, MidpointRounding.$M); } }'
++                      selector: invocation_expression
++                  - pattern:
++                      context: 'class C { void M() { var x = Decimal.Round($A, $B, MidpointRounding.$M); } }'
++                      selector: invocation_expression
++                  - pattern:
++                      context: 'class C { void M() { var x = Math.Round($A, $B, MidpointRounding.$M); } }'
++                      selector: invocation_expression
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/sbr.yml b/configs/ast-grep/csharp-choice/rules-choice/sbr.yml
+index fc29a1bbc..f6b03f9b9 100644
+--- a/configs/ast-grep/csharp-choice/rules-choice/sbr.yml
++++ b/configs/ast-grep/csharp-choice/rules-choice/sbr.yml
+@@ -1,10 +1,12 @@
++# 第二批(CS-48 起,業務寫法,[[Projects/CSharp型錄與業務選擇點_計劃]]):SBR 類的 CS-53、CS-54、CS-72 接在這支檔尾端。CS-53、CS-54 只收大括號區塊裡
++# 唯一一句(不是唯一一句的由 CS-15 收,兩邊不命中同一個節點);CS-72 整句是指派、CS-15 只收呼叫陳述。
+ # 刪掉呼叫陳述(論文表 1 SBR)。命中整個陳述(含結尾分號),刪掉後前後兩句原樣留著
+ id: CS-15
+ language: csharp
+ severity: hint
+ message: 刪掉呼叫陳述(論文表 1 SBR)
+ utils:
+   code:
+     # 區塊裡「算一句」的兄弟節點:註解不算;follows/precedes 連匿名記號也看,所以區塊自己的 { 與 } 也要排除(空的巢狀區塊 {} 是兩個字元,照算一句)
+     not:
+       any:
+@@ -20,10 +22,71 @@ rule:
+   not:
+     any:
+       # 父節點不是大括號區塊(= 只收區塊的直接子陳述;沒大括號的 if/for 本體、switch 分段裡的陳述不收)。寫成「不在非區塊裡」的雙重否定:
+       # 正面寫 inside: {kind: block} 時 ast-grep 會把整個外層區塊當次要標記塞進每個命中(Kotlin 規則包 sbr.yml 記過的輸出爆量)
+       - inside: {not: {kind: block}}
+       # 區塊唯一一句(刪了會留下空區塊,多半等價或只剩空方法):前面、後面都沒有別句。不用 nthChild 加 ofRule 數位置:那種寫法每一句都要把
+       # 整個區塊數一遍,一個區塊 5000 句呼叫時掃 4 秒多(2026-12-05 實測;這個寫法 0.1 秒,樣本與大檔上命中逐筆相同)
+       - all:
+           - not: {follows: {matches: code, stopBy: end}}
+           - not: {precedes: {matches: code, stopBy: end}}
++---
++id: CS-53
++language: csharp
++severity: hint
++message: 區塊裡唯一一句的 EnsureSuccessStatusCode()(壞法:刪掉整句)
++utils:
++  code:
++    # 區塊裡「算一句」的兄弟節點(同 sbr.yml):註解不算;區塊自己的 { 與 } 也要排除
++    not:
++      any:
++        - kind: comment
++        - regex: '^[{}]$'
++rule:
++  pattern:
++    context: 'class C { void M() { $A.EnsureSuccessStatusCode(); } }'
++    selector: expression_statement
++  all:
++    # 只收大括號區塊的直接子陳述(沒大括號的 if 本體刪掉會把下一句吃進去);雙重否定的理由同 sbr.yml
++    - not: {inside: {not: {kind: block}}}
++    # 只收區塊唯一一句:不是唯一一句的由 CS-15 收,這裡不重複
++    - not: {follows: {matches: code, stopBy: end}}
++    - not: {precedes: {matches: code, stopBy: end}}
++# 接收者只收識別字,或不含呼叫與 await 的成員存取(計劃範圍 3):接收者是呼叫或 await 時(`(await http.GetAsync(u)).`、`Send().`、
++# `x.Send().Result.`、`(await t).Resp.`)刪整句會連請求一起刪,殺掉的原因變成「沒送請求」,分不出有沒有守狀態碼
++constraints:
++  A:
++    any:
++      - kind: identifier
++      - all:
++          - kind: member_access_expression
++          - not: {has: {any: [{kind: invocation_expression}, {kind: await_expression}], stopBy: end}}
++---
++id: CS-54
++language: csharp
++severity: hint
++message: 區塊裡唯一一句的 DisableForUnsafeHttpMethods()(壞法:刪掉整句,POST 也會被自動重送)
++utils:
++  code:
++    not:
++      any:
++        - kind: comment
++        - regex: '^[{}]$'
++rule:
++  pattern:
++    context: 'class C { void M() { $A.DisableForUnsafeHttpMethods(); } }'
++    selector: expression_statement
++  all:
++    - not: {inside: {not: {kind: block}}}
++    - not: {follows: {matches: code, stopBy: end}}
++    - not: {precedes: {matches: code, stopBy: end}}
++---
++id: CS-72
++language: csharp
++severity: hint
++message: 把用戶端帶來的版本塞進 OriginalValue 的那一句(壞法:刪掉整句,拿舊畫面送出也存得進去)
++rule:
++  pattern:
++    context: 'class C { void M() { $A.Property($$$P).OriginalValue = $B; } }'
++    selector: expression_statement
++  # 只收大括號區塊的直接子陳述(沒大括號的 if 本體刪掉會把下一句吃進去);雙重否定的理由同 sbr.yml
++  not: {inside: {not: {kind: block}}}
+diff --git a/configs/ast-grep/csharp-choice/samples/arid.cs b/configs/ast-grep/csharp-choice/samples/arid.cs
+index 51f93adfd..f3c753e9a 100644
+--- a/configs/ast-grep/csharp-choice/samples/arid.cs
++++ b/configs/ast-grep/csharp-choice/samples/arid.cs
+@@ -34,20 +34,28 @@ public class Arid
+         Log.Information("count {Count}", count); // HIT CA-1
+         _logger.Warning("w"); // HIT CA-1
+         Log.Logger.Error("e"); // HIT CA-1
+         Serilog.Log.Fatal("f"); // HIT CA-1
+         this.logger?.Debug("d"); // HIT CA-1
+         _logger.Verbose("v"); // HIT CA-1
+         Log.Write(LogEventLevel.Information, "x"); // HIT CA-1
+         Log.ForContext<Arid>().Information("x"); // HIT CA-1
+         _log.ForContext("k", count).Warning("w"); // HIT CA-1
+         Log.ForContext("k", Save2(name)).Error("e"); // HIT CA-1
++        Log.Write(Serilog.Events.LogEventLevel.Error, "e"); // HIT CA-1
++        Log.ForContext<List<int>>().Information("x"); // HIT CA-1
++        Log.ForContext("k", Wrap(Save2(name))).Information("x"); // HIT CA-1
++        Log.ForContext("k", "a;b)").Warning("w"); // HIT CA-1
++        Log?.ForContext<Arid>()?.Debug("d"); // HIT CA-1
++        Log.Write(MyLogEventLevel.Error, "e"); // MISS CA-1
++        Log.Write(level, "e"); // MISS CA-1
++        other.ForContext<Arid>().Information("x"); // MISS CA-1
+         log.Write(stream); // MISS CA-1
+         writer.Write("x"); // MISS CA-1
+         _logger.Write(name); // MISS CA-1
+         Log.ForContext("k", count).Enrich("e"); // MISS CA-1
+         Log.CloseAndFlush(); // MISS CA-1
+         Validator.Error(name); // MISS CA-1
+         var scope = _logger.BeginScope("s"); // MISS CA-1
+         var text = Console.ReadLine(); // MISS CA-1
+         var log = Math.Log(count); // MISS CA-1
+         var enabled = _logger.IsEnabled(LogLevel.Debug); // MISS CA-1
+diff --git a/configs/ast-grep/csharp-choice/samples/choice-batch2.cs b/configs/ast-grep/csharp-choice/samples/choice-batch2.cs
+new file mode 100644
+index 000000000..3c7251125
+--- /dev/null
++++ b/configs/ast-grep/csharp-choice/samples/choice-batch2.cs
+@@ -0,0 +1,353 @@
++// 第二批選擇點樣本([[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 1、3,條款 S2、S6):CS-48 起的業務寫法 22 列(EF Core 查詢與關聯、外呼韌性、授權、
++// 金額與文化、交易邊界、併發版本)。不插進既有樣本檔(api.cs、choice.cs 等):行指紋與標記比對看那一行與前後各兩行,插進去會動到既有標記的行號與上下文。
++// HIT 標在命中節點開始的那一行(樣本核對只看節點起始行):「整個呼叫」的列從接收者開頭起算,所以換行的鏈式寫法標在鏈的第一行;方法名與列舉成員名的列標在
++// 那個識別字那一行。CS-49、CS-57、CS-66、CS-69、CS-70、CS-71 是空號,不標;Endpoints 那段的 RequireAuthorization 留作沒有標記的對照。
++// 這支檔只求剖得出語法樹,不求編得過(標記格式同 choice.cs)。
++
++using System.Linq;
++using System.Threading;
++using System.Threading.Tasks;
++using Microsoft.EntityFrameworkCore;
++using System.Net.Http;
++using Microsoft.Extensions.DependencyInjection;
++using Microsoft.Extensions.Http.Resilience;
++using Polly.Retry;
++using System;
++using Microsoft.AspNetCore.Authorization;
++using Microsoft.AspNetCore.Builder;
++using Microsoft.AspNetCore.Mvc;
++using System.Globalization;
++using System.Transactions;
++
++namespace Sample;
++
++public class Repo
++{
++    private readonly ShopDb db;
++    public Repo(ShopDb db) { this.db = db; }
++    public Task<Order?> FirstOrDefaultAsync(int id) => Task.FromResult<Order?>(null); // MISS CS-50
++    public Task<Order> SingleAsync(int id) => Task.FromResult(new Order()); // MISS CS-51
++    public IQueryable<Order> ThenInclude(string s) => db.Orders; // MISS CS-48
++
++    public async Task Run(int id, CancellationToken ct, Repo other, ShopDb? maybe)
++    {
++        var a = await db.Orders.Include(o => o.Lines).ThenInclude(l => l.Product).FirstOrDefaultAsync(o => o.Id == id, ct); // HIT CS-48 CS-50
++        var b = await db.Orders // HIT CS-48
++            .Include(o => o.Lines)
++                .ThenInclude(l => l.Product) // MISS CS-48
++            .AsNoTracking()
++            .SingleAsync(o => o.Id == id, ct); // HIT CS-51
++        var c = await db.Orders.Include(o => o.Lines).ThenInclude(l => l.Product).ThenInclude(p => p.Supplier).ToListAsync(ct); // HIT CS-48
++        var d = await db.Orders.Include(o => o.Lines).ToListAsync(ct); // MISS CS-48
++        var e = await other.FirstOrDefaultAsync(id); // HIT CS-50
++        var f = await other.SingleAsync(id); // HIT CS-51
++        var g = await maybe?.Orders.FirstOrDefaultAsync(ct); // HIT CS-50
++        var h = await FirstOrDefaultAsync(id); // MISS CS-50
++        var i = await SingleAsync(id); // MISS CS-51
++        var j = db.Orders.FirstOrDefault(o => o.Id == id); // MISS CS-50
++        var k = db.Orders.Single(o => o.Id == id); // MISS CS-51
++        var l = await db.Orders.FirstAsync(o => o.Id == id, ct); // MISS CS-50 CS-51
++        var m = await db.Orders.SingleOrDefaultAsync(o => o.Id == id, ct); // MISS CS-50 CS-51
++        System.Func<int, Task<Order>> n = other.SingleAsync; // MISS CS-51
++        System.Func<int, Task<Order?>> o2 = other.FirstOrDefaultAsync; // MISS CS-50
++        var p = ThenInclude("x"); // MISS CS-48
++        var q = db.Orders.Include(o => o.Lines);
++        q.ThenInclude(l => l.Product); // MISS CS-48
++        var r = q.ThenInclude(l => l.Product); // HIT CS-48
++    }
++}
++
++public class ShopDb : DbContext
++{
++    public DbSet<Order> Orders => Set<Order>();
++}
++public class Order { public int Id; public System.Collections.Generic.List<Line> Lines = new(); }
++public class Line { public Product Product = new(); }
++public class Product { public Supplier Supplier = new(); }
++public class Supplier { }
++
++public class Repo2
++{
++    private readonly ShopDb db;
++    public IQueryable<Order> Include(string s) => db.Orders; // MISS CS-64
++    public Task<Order> FirstAsync(int id) => Task.FromResult(new Order()); // MISS CS-67
++    public Task<Order?> SingleOrDefaultAsync(int id) => Task.FromResult<Order?>(null); // MISS CS-68
++
++    public async Task Run(int id, CancellationToken ct, Repo2 other, ShopDb? maybe)
++    {
++        var a = await db.Orders.Include(o => o.Lines).ToListAsync(ct); // HIT CS-64
++        var b = await db.Orders // HIT CS-64
++            .Include(o => o.Lines) // MISS CS-64
++            .AsNoTracking()
++            .FirstAsync(o => o.Id == id, ct); // HIT CS-67
++        var c = await db.Orders.Include(o => o.Lines).ThenInclude(l => l.Product).ToListAsync(ct); // MISS CS-64
++        var d = await db.Orders.Include(o => o.Customer).Include(o => o.Lines).ThenInclude(l => l.Product).ToListAsync(ct); // HIT CS-64
++        var e = db.Orders.Include("Lines"); // HIT CS-64
++        var q = db.Orders.AsQueryable();
++        q.Include(o => o.Lines); // MISS CS-64
++        var f = Include("x"); // MISS CS-64
++        var g = await db.Orders.IgnoreQueryFilters().OrderBy(o => o.Id).ToListAsync(ct); // HIT CS-65
++        var h = await db.Orders // HIT CS-65
++            .IgnoreQueryFilters() // MISS CS-65
++            .ToListAsync(ct);
++        var i = await db.Orders.OrderBy(o => o.Id).ToListAsync(ct); // MISS CS-65
++        System.Func<IQueryable<Order>> j = db.Orders.IgnoreQueryFilters; // MISS CS-65
++        q.IgnoreQueryFilters(); // MISS CS-65
++        var k = await db.Orders.FirstAsync(o => o.Id == id, ct); // HIT CS-67
++        var k = await db.Orders.FirstAsync(o => o.Id == id, ct); // MISS CS-68
++        var l = await other.FirstAsync(id); // HIT CS-67
++        var m = await maybe?.Orders.FirstAsync(ct); // HIT CS-67
++        var n = await FirstAsync(id); // MISS CS-67
++        var o2 = db.Orders.First(o => o.Id == id); // MISS CS-67
++        var p = await db.Orders.FirstOrDefaultAsync(o => o.Id == id, ct); // MISS CS-67 CS-68
++        var r = await db.Orders.SingleAsync(o => o.Id == id, ct); // MISS CS-67 CS-68
++        var s = await db.Orders.SingleOrDefaultAsync(o => o.Id == id, ct); // HIT CS-68
++        var s = await db.Orders.SingleOrDefaultAsync(o => o.Id == id, ct); // MISS CS-67
++        var t = await other.SingleOrDefaultAsync(id); // HIT CS-68
++        var u = await SingleOrDefaultAsync(id); // MISS CS-68
++        var v = db.Orders.SingleOrDefault(o => o.Id == id); // MISS CS-68
++        System.Func<int, Task<Order>> w = other.FirstAsync; // MISS CS-67
++    }
++}
++
++public class Pay
++{
++    private readonly HttpClient http;
++    public Pay(HttpClient http) { this.http = http; }
++    public HttpResponseMessage EnsureSuccessStatusCode() => new(); // MISS CS-52 CS-53
++
++    public async Task<string> Charge(HttpContent body, CancellationToken ct, bool strict, int n, Pay x, Task<Pay> t)
++    {
++        var resp = await http.PostAsync("/charge", body, ct);
++        resp.EnsureSuccessStatusCode(); // MISS CS-52 CS-53
++        resp.EnsureSuccessStatusCode(); // HIT CS-15
++        var text = await resp.EnsureSuccessStatusCode().Content.ReadAsStringAsync(ct); // HIT CS-52
++        var r2 = (await http.GetAsync("/x", ct)).EnsureSuccessStatusCode(); // HIT CS-52
++        Send().EnsureSuccessStatusCode(); // HIT CS-52
++        var r3 = EnsureSuccessStatusCode(); // MISS CS-52
++        System.Func<HttpResponseMessage> r4 = resp.EnsureSuccessStatusCode; // MISS CS-52
++        if (strict) { resp.EnsureSuccessStatusCode(); } // HIT CS-53
++        if (strict)
++        {
++            // 註解不算一句
++            resp.EnsureSuccessStatusCode(); // HIT CS-53
++        }
++        if (strict) resp.EnsureSuccessStatusCode(); // MISS CS-53
++        if (strict) { EnsureSuccessStatusCode(); } // MISS CS-53
++        if (strict) { (await http.GetAsync("/y", ct)).EnsureSuccessStatusCode(); } // MISS CS-53
++        if (strict) { Send().EnsureSuccessStatusCode(); } // MISS CS-53
++        if (strict) { x.Send().Result.EnsureSuccessStatusCode(); } // MISS CS-53
++        if (strict) { (await t).Resp.EnsureSuccessStatusCode(); } // MISS CS-53
++        if (strict) { x.Resp.EnsureSuccessStatusCode(); } // HIT CS-53
++        return text;
++    }
++
++    private HttpResponseMessage Send() => new();
++}
++
++public static class Wiring
++{
++    public static void Add(IServiceCollection services, IHttpClientBuilder b, int n)
++    {
++        services.AddHttpClient<Pay>().AddStandardResilienceHandler(); // HIT CS-55
++        services.AddHttpClient("pay") // HIT CS-55
++            .AddStandardResilienceHandler(o => // MISS CS-55
++            {
++                o.Retry.DisableForUnsafeHttpMethods(); // MISS CS-54
++                o.Retry.DisableForUnsafeHttpMethods(); // HIT CS-15
++                o.Retry.MaxRetryAttempts = 3; // HIT CS-56
++                o.Retry.MaxRetryAttempts = 1; // MISS CS-56
++                o.Retry.MaxRetryAttempts = n; // MISS CS-56
++                o.CircuitBreaker.MinimumThroughput = 3; // MISS CS-56
++            });
++        services.AddHttpClient("refund") // HIT CS-55
++            .AddStandardResilienceHandler(o =>
++            {
++                o.Retry.DisableForUnsafeHttpMethods(); // HIT CS-54
++            });
++        var hb = b.AddStandardResilienceHandler(o => o.Retry.DisableForUnsafeHttpMethods()); // HIT CS-55
++        var hc = b.AddStandardResilienceHandler(o => o.Retry.DisableForUnsafeHttpMethods()); // MISS CS-54
++        b.AddStandardResilienceHandler(); // MISS CS-55
++        var hd = b.AddResilienceHandler("x", p => { }); // MISS CS-55
++        Action<IHttpClientBuilder> f = b => b.AddStandardResilienceHandler(); // MISS CS-55
++        services.AddHttpClient("quote").AddStandardResilienceHandler().Configure(o => { }); // MISS CS-55
++        var opts = new RetryStrategyOptions { MaxRetryAttempts = 5 }; // HIT CS-56
++        var keep = opts.MaxRetryAttempts; // MISS CS-56
++    }
++}
++
++public static class Shapes
++{
++    // 運算式本體與 lambda 本體:接收者不是呼叫時不收(回傳 void 時拿掉會剩「=> r」編不過),接收者是呼叫時照收
++    public static void Verify(HttpResponseMessage r) => r.EnsureSuccessStatusCode(); // MISS CS-52
++    public static System.Action<HttpResponseMessage> Verifier() => r => r.EnsureSuccessStatusCode(); // MISS CS-52
++    public static void AddDefaults(IHttpClientBuilder b) => b.AddStandardResilienceHandler(); // MISS CS-55
++    public static void Check() => Send().EnsureSuccessStatusCode(); // HIT CS-52
++    public static void AddPay(IServiceCollection s) => s.AddHttpClient<Pay>().AddStandardResilienceHandler(); // HIT CS-55
++    private static HttpResponseMessage Send() => new();
++}
++
++public static class Endpoints
++{
++    public static RouteGroupBuilder RequireAuthorization(string s) => null!;
++
++    public static void Map(WebApplication app, RouteGroupBuilder g)
++    {
++        app.MapPost("/orders", () => "ok").RequireAuthorization();
++        app.MapDelete("/orders/{id}", (int id) => "ok")
++            .RequireAuthorization("AdminOnly");
++        app.MapGet("/health", () => "ok");
++        g.RequireAuthorization();
++        var secured = app.MapGroup("/admin").RequireAuthorization("AdminOnly");
++        var again = g.RequireAuthorization();
++        var bare = RequireAuthorization("x");
++        var open = app.MapGet("/open", () => "ok").AllowAnonymous();
++    }
++}
++
++[ApiController]
++[Authorize] // MISS CS-58
++public class OrdersController : ControllerBase
++{
++    [HttpDelete("{id}")]
++    [Authorize(Roles = "Admin")] // HIT CS-58
++    public IActionResult Delete(int id) => NoContent();
++
++    [HttpPost, Authorize(Policy = "CanCreate")] // HIT CS-58
++    public IActionResult Create() => Ok();
++
++    [AllowAnonymous] // MISS CS-58
++    [HttpGet("ping")] // MISS CS-58
++    public IActionResult Ping() => Ok();
++
++    [MyAuthorize("x")] // MISS CS-58
++    public IActionResult Custom() => Ok();
++
++    [Authorize()] // MISS CS-58
++    public IActionResult Empty() => Ok();
++
++    [Microsoft.AspNetCore.Authorization.Authorize(AuthenticationSchemes = "Bearer")] // HIT CS-58
++    public IActionResult Scheme() => Ok();
++
++    [AuthorizeAttribute("AdminOnly")] // HIT CS-58
++    public IActionResult Long() => Ok();
++}
++public class MyAuthorizeAttribute : Attribute { public MyAuthorizeAttribute(string s) { } }
++
++public class Money
++{
++    public CultureInfo CurrentCulture { get; set; } = CultureInfo.InvariantCulture; // MISS CS-60
++    public static string Fmt(decimal v, Money m)
++    {
++        var a = decimal.Round(v, 2, MidpointRounding.AwayFromZero); // MISS CS-59
++        var a = decimal.Round(v, 2, MidpointRounding.AwayFromZero); // HIT CS-44
++        var b = Decimal.Round(v, 0, MidpointRounding.ToZero); // HIT CS-59
++        var c = decimal.Round(v * 0.05m, 2, MidpointRounding.ToPositiveInfinity); // HIT CS-59
++        var d = decimal.Round(v, 2, MidpointRounding.ToEven); // MISS CS-59
++        var e = decimal.Round(v, 2); // MISS CS-59
++        var f = decimal.Round(v, MidpointRounding.AwayFromZero); // MISS CS-59
++        var g = Math.Round(v, 2, MidpointRounding.AwayFromZero); // MISS CS-59
++        var h = m.Round(v, 2, MidpointRounding.AwayFromZero); // MISS CS-59
++        var s1 = v.ToString("N2", CultureInfo.CurrentCulture); // HIT CS-60
++        var s2 = v.ToString("N2", System.Globalization.CultureInfo.CurrentCulture); // HIT CS-60
++        var s3 = v.ToString("F2", CultureInfo.InvariantCulture); // MISS CS-60
++        var ui = CultureInfo.CurrentUICulture; // MISS CS-60
++        var th = Thread.CurrentThread.CurrentCulture; // MISS CS-60
++        var own = m.CurrentCulture; // MISS CS-60
++        CultureInfo.CurrentCulture = own; // MISS CS-60
++        return s1 + s2 + s3;
++    }
++    public decimal Round(decimal v, int n, MidpointRounding r) => v;
++}
++
++public class Money2
++{
++    public CultureInfo InvariantCulture { get; set; } = CultureInfo.CurrentCulture; // MISS CS-74
++    public static string Fmt(decimal v, double x, Money2 m)
++    {
++        var a = Math.Round(v, 2, MidpointRounding.ToZero); // HIT CS-73
++        var a = Math.Round(v, 2, MidpointRounding.ToZero); // MISS CS-75 CS-59
++        var b = Math.Round(v * 0.05m, 0, MidpointRounding.ToNegativeInfinity); // HIT CS-73
++        var b = Math.Round(v * 0.05m, 0, MidpointRounding.ToNegativeInfinity); // MISS CS-75
++        var c = Math.Round(x, 1, MidpointRounding.ToPositiveInfinity); // HIT CS-73
++        var c = Math.Round(x, 1, MidpointRounding.ToPositiveInfinity); // MISS CS-75
++        var d = Math.Round(v, 2, MidpointRounding.AwayFromZero); // MISS CS-73 CS-75
++        var d = Math.Round(v, 2, MidpointRounding.AwayFromZero); // HIT CS-44
++        var e = Math.Round(v, 2, MidpointRounding.ToEven); // MISS CS-73 CS-75
++        var f = Math.Round(v, 2); // MISS CS-73
++        var g = m.Round(v, 2, MidpointRounding.ToZero); // MISS CS-73
++        var g = m.Round(v, 2, MidpointRounding.ToZero); // HIT CS-75
++        var h = decimal.Round(v, 2, MidpointRounding.ToNegativeInfinity); // HIT CS-59
++        var h = decimal.Round(v, 2, MidpointRounding.ToNegativeInfinity); // MISS CS-75 CS-73
++        var i = Math.Round(v, MidpointRounding.ToZero); // HIT CS-75
++        var i = Math.Round(v, MidpointRounding.ToZero); // MISS CS-73
++        var j = decimal.Round(v, MidpointRounding.ToPositiveInfinity); // HIT CS-75
++        var j = decimal.Round(v, MidpointRounding.ToPositiveInfinity); // MISS CS-59
++        var k = Math.Round(x, System.MidpointRounding.ToNegativeInfinity); // HIT CS-75
++        var mode = MidpointRounding.ToZero; // HIT CS-75
++        var l = Math.Round(v, 2, mode); // MISS CS-73 CS-75
++        var n = Math.Round(v, MidpointRounding.AwayFromZero); // MISS CS-75
++        var o = MyRounding.ToZero; // MISS CS-75
++        var s1 = v.ToString("F2", CultureInfo.InvariantCulture); // HIT CS-74
++        var s1 = v.ToString("F2", CultureInfo.InvariantCulture); // MISS CS-60
++        var s2 = decimal.Parse("1.5", System.Globalization.CultureInfo.InvariantCulture); // HIT CS-74
++        var s3 = v.ToString("N2", CultureInfo.CurrentCulture); // MISS CS-74
++        var s4 = CultureInfo.InvariantCulture.TextInfo; // HIT CS-74
++        var own = m.InvariantCulture; // MISS CS-74
++        var inv = string.Format(CultureInfo.CurrentUICulture, "{0}", v); // MISS CS-74
++        return s1 + s3;
++    }
++    public decimal Round(decimal v, int n, MidpointRounding r) => v;
++}
++public enum MyRounding { ToZero, ToNegativeInfinity } // MISS CS-75
++
++public enum MyFlow { Enabled, Suppress, Required, RequiresNew } // MISS CS-61 CS-62 CS-63
++
++public class Flow
++{
++    public MyFlow Required { get; set; } // MISS CS-62
++    public void Run(Flow f)
++    {
++        using (var a = new TransactionScope(TransactionScopeOption.RequiresNew)) { a.Complete(); } // HIT CS-61
++        using (var b = new TransactionScope(System.Transactions.TransactionScopeOption.RequiresNew, TimeSpan.FromSeconds(5))) { } // HIT CS-61
++        using (var c = new TransactionScope(TransactionScopeOption.Required)) { c.Complete(); } // HIT CS-62
++        using (var d = new TransactionScope(TransactionScopeOption.Required, new TransactionOptions(), TransactionScopeAsyncFlowOption.Enabled)) { } // HIT CS-62
++        using (var e = new TransactionScope(TransactionScopeOption.Suppress)) { e.Complete(); } // HIT CS-63
++        var opt = TransactionScopeOption.Suppress; // HIT CS-63
++        using (var g = new TransactionScope()) { g.Complete(); } // MISS CS-61 CS-62 CS-63
++        using (var h = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress)) { } // MISS CS-63
++        using (var i = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled)) { } // MISS CS-61 CS-62 CS-63
++        var m1 = MyFlow.RequiresNew; // MISS CS-61
++        var m2 = MyFlow.Required; // MISS CS-62
++        var m3 = MyFlow.Suppress; // MISS CS-63
++        var own = f.Required; // MISS CS-62
++        var r = Required.ToString(); // MISS CS-62
++    }
++}
++
++public class PayDb : DbContext
++{
++    public DbSet<Payment> Payments => Set<Payment>();
++    public DbSet<Doc> Docs => Set<Doc>();
++}
++
++public class DocSvc
++{
++    private readonly PayDb db;
++    public async Task Update(Doc doc, string title, int clientVersion, byte[] stamp, Holder h, bool strict)
++    {
++        db.Entry(doc).Property(d => d.Version).OriginalValue = clientVersion; // HIT CS-72
++        db.Entry(doc).Property("Stamp").OriginalValue = stamp; // HIT CS-72
++        if (strict) { db.Entry(doc).Property(d => d.Version).OriginalValue = clientVersion; } // HIT CS-72
++        if (strict) db.Entry(doc).Property(d => d.Version).OriginalValue = clientVersion; // MISS CS-72
++        var seen = db.Entry(doc).Property(d => d.Version).OriginalValue; // MISS CS-72
++        db.Entry(doc).Property(d => d.Version).CurrentValue = clientVersion; // MISS CS-72
++        h.OriginalValue = 3; // MISS CS-72
++        db.Entry(doc).Property(d => d.Version).IsModified = true; // MISS CS-72
++        doc.Title = title;
++        await db.SaveChangesAsync(); // MISS CS-72
++    }
++}
++public class Payment { public string Key = ""; public decimal Amount; }
++public class Doc { public string Title = ""; public int Version; public byte[] Stamp = new byte[0]; }
++public class Holder { public int OriginalValue; }
+diff --git a/scripts/lumos b/scripts/lumos
+index 15056d680..919f612d6 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -29577,23 +29577,27 @@ def _kill_attribute(out, method):
+ # 讀結果檔歸因與判「沒有結果」、用錯誤行判壞法編不過、開跑前檢查。沒打開時每一步都走原本的路。
+ _CHOICE_NO_RESULT_HEAD = ("沒有讀到任何測試結果:可能是篩選對不到測試、`run_cmd` 自己帶了 `--logger` 或 `--results-directory`、"
+                           "專案用的是 Microsoft.Testing.Platform、測試主機當掉、")
+ _CHOICE_NO_RESULT_TAIL = "或綁定的測試被跳過(例如連線字串沒設定時的 SkippableFact)"
+ _CHOICE_NO_RESULT_WHY = _CHOICE_NO_RESULT_HEAD + _CHOICE_NO_RESULT_TAIL
+ # 那一次的指令帶 --blame-hang-timeout 時多列的一項(掛住的測試被測試平台收掉,常常一筆結果都沒寫;第二次找錯 m4 第三句)
+ _CHOICE_CS_HANG_WHY = "掛住的測試被 `--blame-hang-timeout` 收掉"
+ _CHOICE_CS_AMBIG = "分不出綁定的測試有沒有被執行(同名測試有被跳過的)"   # 綁定名對到兩個以上類別、其中有被跳過的(_choice_cs_no_result)
+ _CHOICE_CS_NOT_RUN = "綁定的測試沒有被執行(全部被跳過或篩選沒選到)"   # 有結果、但綁定的那支沒有一筆真的執行過(_choice_cs_no_result)
+ _CHOICE_TRX_NOT_FAILED = ("Passed", "NotExecuted")   # 結果檔裡「失敗的結果」= 結果不是這兩種的(Failed、Error、Timeout、Aborted 等;〈用詞〉結果檔)
+-# 語言表跑法環境變數(run_env)裡「使用者環境已經有就不蓋」的那幾個:其餘照 _kill_run 的規則以工具帶的為準(代碼審 code-CSharp選擇點回指b r2 m1:
+-# 記憶體上限是使用者可能為了大型方案自己調大的,蓋掉會讓本來編得過的建置被砍)
+-_CHOICE_RUN_ENV_USER_FIRST = frozenset({"DOTNET_GCHeapHardLimit"})
++# 語言表跑法環境變數(run_env)裡「使用者環境已經有就不蓋」的那幾個 → 使用者環境裡任一個名字有設就算「已有」的名字組;其餘照 _kill_run 的規則以工具帶的為準
++# (代碼審 code-CSharp選擇點回指b r2 m1:記憶體上限是使用者可能為了大型方案自己調大的,蓋掉會讓本來編得過的建置被砍)。
++# 堆積硬上限的四個名字是同一件事(代碼審 r3 m1):.NET 官方 GC 設定文件寫明設了 GCHeapHardLimit 時 GCHeapHardLimitPercent 被忽略(工具帶上限會蓋掉
++# 使用者的百分比),.NET 6 起 DOTNET_ 前綴取代 COMPlus_、但 COMPlus_ 照樣有效(https://learn.microsoft.com/dotnet/core/runtime-config/garbage-collector)。
++# 分物件堆積的上限(GCHeapHardLimitSOH 等)不列:文件寫明設了它們時 GCHeapHardLimit 本來就被忽略,工具帶不帶都一樣
++_CHOICE_RUN_ENV_USER_FIRST = {"DOTNET_GCHeapHardLimit": ("DOTNET_GCHeapHardLimit", "DOTNET_GCHeapHardLimitPercent",
++                                                         "COMPlus_GCHeapHardLimit", "COMPlus_GCHeapHardLimitPercent")}
+ _CHOICE_TREAT_NO_TESTS_HINT = "多測試專案的方案帶這個旗標會讓基準變紅(篩選對不到的那個專案回離開碼 1),拿掉 TreatNoTestsAsError 再跑"
+ 
+ 
+ def _choice_run_row(choice_run, repo_root, pentry, cache):
+     """選擇點的 C# 跑法對這個平台開不開 → 語言表那一列或 None。cache(字典)記「專案有沒有宣告那個 profile」,一趟只判一次。"""
+     if not choice_run:
+         return None
+     for row in _CHOICE_LANGS.values():
+         if not row["run_env"] or (pentry or {}).get("profile_name") != row["profile"]:
+             continue
+@@ -29828,21 +29832,22 @@ class _ChoiceCsRun:
+             return limit, False
+         return max(rem, 1.0), True
+ 
+     def run(self, cmd, cwd, timeout):
+         """跑一次:帶語言表那一列的環境變數(值是 None 的那個填這一次專用的新結果資料夾)、截斷時保留錯誤行 → (rc, 輸出, 耗時, 逾時, 結果或 None)。
+         結果資料夾每次新建在隔離工作樹之外(工作樹上層那個暫存資料夾;沒有就系統暫存區),讀完就刪;逾時、中斷、例外的路也刪。逾時那次不讀結果。"""
+         import shutil
+         import tempfile
+         d = tempfile.mkdtemp(prefix="lumos-trx-", dir=self.scratch if self.scratch and os.path.isdir(self.scratch) else None)
+         try:
+-            env = {k: (d if v is None else v) for k, v in self.row["run_env"].items() if not (k in _CHOICE_RUN_ENV_USER_FIRST and k in os.environ)}
++            env = {k: (d if v is None else v) for k, v in self.row["run_env"].items()
++                   if not any(n in os.environ for n in _CHOICE_RUN_ENV_USER_FIRST.get(k, ()))}
+             rc, tail, el, to = _kill_run(cmd, cwd, timeout, keep_re=self.row["keep_re"], extra_env=env)
+             return rc, tail, el, to, (None if to else _choice_trx_read(d))
+         finally:
+             shutil.rmtree(d, ignore_errors=True)
+ 
+     def baseline(self, cmd, cwd, limit, hk):
+         """量一條基準指令 → (rc, 輸出, 耗時, 逾時)(形狀同 _kill_run;基準不綠要多講的原因與同名資訊放 self.info[cmd])。
+         還沒暖身成功時先把這一條跑一次當暖身(只看「離開碼 0 而且有結果」;耗時記下來給壞法的逾時用、不算進基準耗時):沒過就只有這一條記基準不綠、
+         不再跑基準那一次,下一條基準指令再當暖身。暖身或基準被期限壓小的上限截斷 → 記成沒跑(_choice_cs_halt)。"""
+         info = self.info[cmd] = {"why": "", "seen": {}, "res": None}
+@@ -84411,21 +84416,21 @@ _CHOICE_LANGS = {
+         "test_extra": _cs_choice_test_name, "generated": _CS_GENERATED,
+         "decl_re": _CS_DECL_RE, "hdr_kw_re": _CS_HDR_KW_RE, "hdr_class_kws": _CS_HDR_CLASS_KWS, "fence": "csharp",
+         "decl_enclosing": True,               # 宣告樣式只認型別:外層宣告取包住那一行的最內層型別宣告,不套 120 行上限(_choice_enclosing_decls)
+         "since": _CHOICE_SINCE_CSHARP, "since_env": "LUMOS_CHOICE_SINCE_CSHARP",
+         "edit": {"coalesce_op": "??", "coalesce_assign": "??=", "not_null": "!", "safe_call": "?.", "newline_ends_stmt": False, "import_kw": None,
+                  "name_is_node": True, "str_prefix": "$@", "drop_in_strings": True},
+         "hint_exit": ("型錄在工具鏈裡、專案修不了時,先把 `LUMOS_CHOICE_SINCE_CSHARP` 設成未來的日期再推,並回報工具鏈;"
+                       "用圖形介面推送、環境變數帶不進去時,改在終端機帶著這個環境變數推這一次"),
+         # 選擇點的 C# 跑法每一次跑額外帶的環境變數(VSTestResultsDirectory 的值是每次跑專用的新暫存資料夾,開跑時才填)。
+         # DOTNET_GCHeapHardLimit 是 GC 堆積硬上限(十六進位,100000000 = 4GB;刪陳述類壞法會一路吃記憶體到逾時,代碼審 code-CSharp選擇點回指b r2 m1;
+-        # https://learn.microsoft.com/dotnet/core/runtime-config/garbage-collector),使用者環境已經設了就不蓋(_CHOICE_RUN_ENV_USER_FIRST)
++        # https://learn.microsoft.com/dotnet/core/runtime-config/garbage-collector),使用者環境已經設了它、它的 Percent 或 COMPlus_ 舊前綴的寫法就不蓋(_CHOICE_RUN_ENV_USER_FIRST,代碼審 r3 m1)
+         "run_env": {"MSBUILDDISABLENODEREUSE": "1", "DOTNET_CLI_USE_MSBUILD_SERVER": "0", "UseSharedCompilation": "false",
+                     "VSTestLogger": "trx", "VSTestResultsDirectory": None, "DOTNET_GCHeapHardLimit": "100000000"},
+         "read_results": True, "compile_batch": False, "warmup": True,
+         "coverage": False,                    # 逐測試覆蓋靠 Gradle 的啟動腳本與 JaCoCo:這個平台寫 coverage: true 也不做,只提醒一行
+         "compile_err_re": _CS_COMPILE_ERR_RE, "keep_re": r"\): error ",
+     },
+ }
+ 
+ 
+ def _choice_lang_exts(lang):
+@@ -84463,35 +84468,41 @@ def _choice_lang_since(lang):
+     row = _CHOICE_LANGS[lang]
+     if row["since_env"] == "LUMOS_CHOICE_SINCE":
+         return _choice_since()
+     own = _choice_env_day(row["since_env"])
+     if own:
+         return own
+     base = _choice_env_day("LUMOS_CHOICE_SINCE")
+     return max(base, row["since"]) if base else row["since"]
+ 
+ 
++def _choice_lang_live(lang):
++    """這個語言今天生效了沒:生效日(_choice_lang_since)不晚於今天。手動入口的語言集合、誠實層「選擇點只看 …」那一句、推送前「碰到的計劃都早於生效日」
++    的提醒、推送前那一道開不開(_choice_push_switch)都呼叫這一支,不各寫一份比較(代碼審 code-CSharp選擇點回指b r3 a2)。推送前判定要不要求(_choice_requirement_langs)另看計劃日期,不走這支。"""
++    return _choice_lang_since(lang) <= _choice_today()
++
++
+ def _choice_lang_declared(rr, lang, pdata=None):
+     """專案有沒有宣告這個語言的測試平台。declared_by 是 platforms(Kotlin,照現況)看 load_platforms 的回傳(pdata;沒給就讀,設定錯誤往外丟);
+     config(C#)用平台載入旁的共用宣告判斷,不看退回的預設值。"""
+     row = _CHOICE_LANGS[lang]
+     if row["declared_by"] == "platforms":
+         pd = load_platforms(rr) if pdata is None else pdata
+         return any(p.get("profile_name") == row["profile"] for p in pd["platforms"].values())
+     return _platform_declares(rr, row["profile"])
+ 
+ 
+ def _choice_manual_langs(rr):
+     """手動入口(列出選擇點、跑壞法、存活判讀材料、放行、人裁補條款時指定選擇點)實際看的語言,五個入口同一個集合(語言表的順序)。
+     Kotlin 無條件算(照現況);其他語言要專案宣告了它的測試平台、而且生效日不晚於今天。誠實層「選擇點實際看的副檔名」也由這個集合衍生。"""
+     return tuple(lang for lang, row in _CHOICE_LANGS.items()
+-                 if row["manual_always"] or (_platform_declares(rr, row["profile"]) and _choice_lang_since(lang) <= _choice_today()))
++                 if row["manual_always"] or (_platform_declares(rr, row["profile"]) and _choice_lang_live(lang)))
+ 
+ 
+ def _choice_seen_exts(rr):
+     """誠實層:這次選擇點實際看的副檔名(Kotlin 一律算;C# 要宣告了平台而且已生效)。"""
+     return _choice_langs_exts(_choice_manual_langs(rr))
+ 
+ 
+ def _choice_catalog_path(lang):
+     """→ (那個語言的型錄路徑, 一句說明或 None)。覆寫的環境變數(語言表 catalog_env)只在測試執行器裡生效,同 _kt_catalog_path。"""
+     row = _CHOICE_LANGS[lang]
+@@ -88683,44 +88694,44 @@ def _choice_push_switch(rr):
+     由 _choice_push_scan 接成「判不了要不要求」的提醒並記帳);其他語言要明寫了平台才算。「被環境變數關掉」那行:Kotlin 的照舊;
+     專案宣告了 C# 平台而 C# 的生效日被環境變數推到今天之後時多印一行同句型的 C# 版。"""
+     P = "[spec-gate 推送前]"
+     today, since = _choice_today(), _choice_since()
+     on = since <= today
+     if not on and os.environ.get("LUMOS_CHOICE_SINCE", "").strip() == since and _choice_push_has_kotlin(rr):
+         print(f"{P} 選擇點那一道被環境變數關掉(LUMOS_CHOICE_SINCE={since})")
+     for lang, row in _CHOICE_LANGS.items():
+         if row["declared_by"] != "config" or not _platform_declares(rr, row["profile"]):
+             continue
+-        s = _choice_lang_since(lang)
+-        if s <= today:
++        if _choice_lang_live(lang):
+             on = True
+             continue
++        s = _choice_lang_since(lang)
+         name = next((n for n in (row["since_env"], "LUMOS_CHOICE_SINCE") if _choice_env_day(n) == s), None)
+         if name:
+             print(f"{P} 選擇點那一道對 {row['label']} 被環境變數關掉({name}={s})")
+     return on
+ 
+ 
+ def _choice_push_scan(rr, at_sha, rng, site="push"):
+     """判定順序與掃描(〈範圍〉4 判定順序):不需要 ast-grep 的條件先判(_choice_requirement),再讀表、掃描(判要不要求、讀檔、掃描共用
+     _KT_SIT_BUDGET 時限);挑壞法另給 _CHOICE_PICK_BUDGET,從掃描結束起算(代碼審 code-改動選擇點 r2 H3)。
+     → ("skip", None) 不要求;("bad", [原因]) 型錄表壞(擋);("unverified", None) 已提醒並記帳;("ok", (掃描結果, 快取))——
+     快取給後面碰到的計劃(_choice_guard)用:要求時判要不要求已用同一個快取算過碰到的計劃,那邊一定命中、不再吃時限(代碼審 code-改動選擇點 r3 g1)。"""
+     P = "[spec-gate 推送前]"
+     cache, deadline = {}, time.monotonic() + _KT_SIT_BUDGET
+     try:
+         req, whys, n_files = _choice_requirement_langs(rr, rng, at_sha, deadline=deadline, cache=cache)
+     except (_KtSitUnverifiable, ValueError, OSError, subprocess.TimeoutExpired) as e:
+         return "unverified", _choice_push_unverified(rr, at_sha, f"判不了要不要求:{e}", site=site)
+     for lang, row in _CHOICE_LANGS.items():
+         # 宣告了平台、已生效、改到正式碼、碰到的進行中計劃卻都早於生效日:不要求,但誠實層把它算成看過,要講一行(Kotlin 照現況不印)
+-        if not row["legacy"] and whys.get(lang) == _CHOICE_WHY_OLD_PLANS and _choice_lang_since(lang) <= _choice_today():
++        if not row["legacy"] and whys.get(lang) == _CHOICE_WHY_OLD_PLANS and _choice_lang_live(lang):
+             print(f"提醒:這次改到 {n_files[lang]} 支 {'、'.join(_choice_lang_exts(lang))} 正式碼,碰到的進行中計劃都早於 {row['label']} 選擇點的生效日"
+                   f"({_choice_lang_since(lang)}),這次沒檢查它們")
+     if not req:
+         return "skip", None
+     # 跳過集合讀 B 版的帳(〈用詞〉跳過集合;同 choice-points 一個定義):讀帳結果放進快取,_choice_push_read 直接用,不讀第二次;讀不了照沒有跳過集合挑,
+     # 讀帳的錯誤之後照原本那條路擋或提醒
+     cache["ck_ledger"] = _choice_push_ledger(rr, at_sha, site=site)
+     evs0 = cache["ck_ledger"][0]
+     skip = _choice_skip_read(rr, at_sha, evs0 or [], deadline=deadline)[0] if evs0 else {}
+     try:
+@@ -89748,21 +89759,21 @@ def _unseen_choice_lines(res, rr=None):
+         return []
+     if res["error"]:
+         return [_unseen_err_line(res["error"])]
+     files = _unseen_choice_cell(res)
+     if not files:
+         return []
+     out, labels = [], [row["label"] for row in _CHOICE_LANGS.values() if row["manual_always"]]
+     for lang, row in _CHOICE_LANGS.items():
+         if rr is None or row["manual_always"] or not _platform_declares(rr, row["profile"]):
+             continue
+-        if _choice_lang_since(lang) <= _choice_today():   # 只列這次真的生效的語言(還沒生效的另印一行,代碼審 r2 u1)
++        if _choice_lang_live(lang):   # 只列這次真的生效的語言(還沒生效的另印一行,代碼審 r2 u1;判斷跟手動入口同一支,r3 a2)
+             labels.append(row["label"])
+         exts = _choice_lang_exts(lang)
+         mine = [f for f in files if f[1] in exts]
+         files = [f for f in files if f[1] not in exts]   # 照副檔名分兩堆(原本逐支在 mine 清單裡找,幾千支檔時是平方時間)
+         if mine:
+             tail = f"正式碼,選擇點對 {row['label']} 還沒生效(生效日 {_choice_lang_since(lang)}),沒看過它們"
+             out.append(_unseen_fit(f"提醒:這次改到 {len(mine)} 支 {_unseen_exts_text(mine)} {tail}", f"提醒:這次改到 {len(mine)} 支{tail}"))
+     if files:
+         tail = f"正式碼,選擇點只看 {'、'.join(labels)},沒看過它們"
+         out.append(_unseen_fit(f"提醒:這次改到 {len(files)} 支 {_unseen_exts_text(files)} {tail}", f"提醒:這次改到 {len(files)} 支{tail}"))
+@@ -91812,21 +91823,21 @@ def cmd_python_path():
+         path, tried = _py_resolve()
+         if not path:
+             sys.stderr.write(_py_floor_message(tried, head="LUMOS_PYTHON 指的不是一支可用的 Python 3.14"))
+             return 2
+         print(path)
+         return 0
+     print(sys.executable)
+     return 0
+ 
+ 
+-_TEST_QUALITY_BUNDLE_DIGESTS = {'test_quality_semgrep.py': 'cad1b274463f63f03c2e694ef4f8574178e1adff4b9973cef205b7ff78942290', 'test_quality_scan.py': 'f67967665d3276e8babfba851b2c1d2e76b8da104ca70ddce9ac795017891435', 'test_quality.py': '75c4ac7937fdc63aa2545c5c5687c2c37eaf344dba006621c8bf12a0248004e2'}
++_TEST_QUALITY_BUNDLE_DIGESTS = {'test_quality_semgrep.py': 'cad1b274463f63f03c2e694ef4f8574178e1adff4b9973cef205b7ff78942290', 'test_quality_scan.py': 'f67967665d3276e8babfba851b2c1d2e76b8da104ca70ddce9ac795017891435', 'test_quality.py': '91ec7f41e892271d2ef5c8feec30923cb65c5d00154db7548312b80a79af0477'}
+ 
+ 
+ # 載入順序=依賴順序:轉接器頂層 import 共用 runner,被依賴者要先從已驗 bytes 登記,
+ # 否則標準 import 會從磁碟(含舊 bytecode)另載一份(設計審 測試品質部署配套校驗 r1)。
+ _TEST_QUALITY_LOAD_ORDER = ("test_quality.py", "test_quality_semgrep.py", "test_quality_scan.py")
+ 
+ 
+ def _test_quality_bundle_unverified_refs(modules):
+     """回第一個「引用了配套模組或其物件、卻不是已驗那份」的位置;都對得上回 None。
+     以物件身分比對,不靠名字(包過一層的函式、工廠產物、取別名的實例名字都對不上);
+diff --git a/scripts/test_quality.py b/scripts/test_quality.py
+index bba6470d1..840c478ae 100644
+--- a/scripts/test_quality.py
++++ b/scripts/test_quality.py
+@@ -243,25 +243,29 @@ class _JUnitStream:
+             c['errors'] += any(tag(n) == 'error' for n in node)
+             c['skipped'] += any(tag(n) == 'skipped' for n in node)
+         node.clear()
+ 
+     def close(self):
+         return self.tb.close()
+ 
+ 
+ def junit(raw):
+     """JUnit XML → 案例清單。邊解析邊數深度(超過 JUNIT_MAX_DEPTH 層立刻停),每個案例處理完就清掉元素,
+-    不先建整棵樹;拒收訊息與優先序跟整棵樹讀法相同(語法錯先丟,其餘檢查照原順序在讀完後判)。"""
++    不先建整棵樹;拒收訊息與優先序跟整棵樹讀法相同(語法錯先丟,其餘檢查照原順序在讀完後判)。
++    檔頭宣告不認得的編碼轉成 report_unparseable 的拒收,在這一處轉、不靠各呼叫端各自接 LookupError(代碼審 code-CSharp選擇點回指b r3 a1)。"""
+     st = _JUnitStream()
+     parser = ET.XMLParser(target=st)
+-    parser.feed(raw)
+-    parser.close()
++    try:
++        parser.feed(raw)
++        parser.close()
++    except LookupError as exc:   # 檔頭宣告不認得的編碼(encoding="foo"、"rot13"):解析器丟 LookupError,不是 ValueError,各呼叫端接不到
++        raise JUnitRejected('report_unparseable', f'unknown XML encoding: {exc}') from exc
+     if st.root_tag not in {'testsuites', 'testsuite'}:
+         raise JUnitRejected('report_malformed', 'expected JUnit testsuite(s)')
+     if st.missing_name:
+         raise JUnitRejected('report_malformed', 'testcase missing name')
+     cases = st.cases
+     ids = [c['id'] for c in cases]
+     if len(ids) != len(set(ids)):
+         raise JUnitRejected('report_duplicate_identity', 'duplicate test identities')
+     if not cases:
+         ghost = not st.any_error_elem and not st.outside and all(
+diff --git a/skills/csharp-idioms/SKILL.md b/skills/csharp-idioms/SKILL.md
+index 86f6e5b22..79d697404 100644
+--- a/skills/csharp-idioms/SKILL.md
++++ b/skills/csharp-idioms/SKILL.md
+@@ -1,17 +1,19 @@
+ ---
+ name: csharp-idioms
+ description: 寫或審 C#/.NET（ASP.NET Core Web API）代碼前必讀——通用不變量層的慣例規則：Task.WhenAll 並行、CancellationToken 全鏈、背景工作陷阱、DI 生命週期、資源釋放。每條附壞例→好例與分析器對照。框架選擇（EF Core/Dapper、DI 容器等）不在此裁——查該專案圖譜。
+ ---
+ 
+ # C#/.NET 慣例（通用不變量層）
+ 
++**寫或審 C# 業務寫法之前先看型錄**：[`checks-catalog.md`](checks-catalog.md) 是業務情境與改動選擇點的單一來源。先看型錄裡的〈情境決策表〉一節（`D-1` 到 `D-16`）認出這段程式屬於哪個情境，再照那一列的標準寫法與「不適用時」寫；業務寫法的選擇點在型錄〈選擇點表〉的 `CS-48` 起，各列「對應決策表」欄指回重疊的 `D-` 列。情境決策表目前只給審查參考、不接閘（推送前不出題、不擋）；16 種情境的內容只放在型錄，這份不抄。
++
+ **這份文件治的病**：AI 寫出「正確但笨」的 C#——串聯了本該 `Task.WhenAll` 的查詢、CancellationToken 半路斷鏈、`Task.Run` 捕獲請求物件、singleton 偷抱 scoped 依賴。這些不炸在測試上，炸在負載、關機、和使用者按下取消的那一刻。
+ 
+ **分層原則**：只寫不隨框架選擇改變的原則。EF Core 還是 Dapper、哪家 DI 容器——查該專案的知識圖譜與 CLAUDE.md。
+ 
+ **機檢欄縮寫**：CA＝Roslyn 內建、AF＝AsyncFixer、VSTHRD＝VS Threading Analyzers、MA＝Meziantou、CS＝編譯器警告。⚠ 多數關鍵規則**預設不開或僅 suggestion**——見文末接線表，不升級嚴重度等於沒裝。
+ 
+ > **核對邊界（未核對）**：本文件的規則名、「預設開／關」、版本門檻與規則條數是網搜與官方文件整理，**尚未用本機工具逐條核對**；接入時以該工具當前的規則清單為準，核對後把日期與工具版本補在這裡。
+ > REVISIT:2026-10-25 補上核對日期或標明仍未核對。
+ 
+ ---
+@@ -196,21 +198,21 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一
+ 
+ **選擇點這條路額外帶六個環境變數**(暖身、基準、每個壞法的子程序都帶;專案原本設了同名變數時以工具帶的為準,只有記憶體上限 `DOTNET_GCHeapHardLimit` 例外:你的環境已經設了就用你的值;合約測試閘與一般的 `guard kill` 不帶):
+ 
+ | 變數 | 值 | 做什麼 |
+ |---|---|---|
+ | `MSBUILDDISABLENODEREUSE` | `1` | 關掉常駐的編譯程序:不關的話,上一個壞法的建置被逾時砍掉之後,常駐程序還會把壞版的 dll 寫回去,下一個壞法就在壞版上判定 |
+ | `DOTNET_CLI_USE_MSBUILD_SERVER` | `0` | 同上 |
+ | `UseSharedCompilation` | `false` | 同上 |
+ | `VSTestLogger` | `trx` | 讓測試平台把每支測試的結果寫成結果檔;工具讀檔裡的類別全名、方法名與結果來判「哪支測試紅了」,不讀主控台文字(語系、`-v q`、自訂顯示名稱都不影響) |
+ | `VSTestResultsDirectory` | 每次跑新建的暫存資料夾 | 結果檔寫到這裡,讀完就刪 |
+-| `DOTNET_GCHeapHardLimit` | `100000000`(十六進位,4GB) | .NET 的 GC 堆積上限:刪掉一句陳述的壞法可能讓測試一路吃記憶體(實測每秒約 1.7GB)直到逾時,有上限就提早失敗。大型方案編譯需要更多記憶體時,在自己的環境設一個更大的值(十六進位、不加 0x),工具不會蓋掉 |
++| `DOTNET_GCHeapHardLimit` | `100000000`(十六進位,4GB) | .NET 的 GC 堆積上限:刪掉一句陳述的壞法可能讓測試一路吃記憶體(實測每秒約 1.7GB)直到逾時,有上限就提早失敗。大型方案編譯需要更多記憶體時,在自己的環境設一個更大的值(十六進位、不加 0x),工具不會蓋掉;設的是 `DOTNET_GCHeapHardLimitPercent`(百分比)或舊前綴的 `COMPlus_GCHeapHardLimit`、`COMPlus_GCHeapHardLimitPercent` 也算,工具就不帶這一個 |
+ 
+ **綁定的測試名建議寫成 `類別.方法`**(例 `[test:OrderTests.Total_Negative]`;類別段可以再帶命名空間,巢狀類別寫 `Outer.Nested.方法`)。骨架指令的篩選是包含式的(`FullyQualifiedName~`),只綁 `Total` 會連別的類別的 `Total` 一起跑:只綁方法名、而基準那一次同名方法跑到兩個以上類別時,這條綁定**一律是弱證據**(不算殺掉、要人處置),訊息會請你改綁 `類別.方法`。泛型測試類別在結果檔裡的類別全名寫法沒有實測過,綁 `類別.方法` 對不上時同樣落到弱證據,這種類別先只綁方法名。
+ 
+ **會記成「跑不出結果」的情形**(都要人處置,不會記成殺掉也不會記成存活):
+ 
+ - **壞法編不過**:那一次的輸出有 `….cs(行,欄): error <代碼>` 這種錯誤行。C# 不像 Kotlin 會自動換同一行的下一個候選,每一筆都要人看:壞法本身不適用就 `lumos lint-waive choice:<檔>:<行> --note "不適用:<理由>"`。
+ - **沒有讀到任何測試結果**(不看離開碼,離開碼 0 也算)。工具印的原因:「沒有讀到任何測試結果:可能是篩選對不到測試、`run_cmd` 自己帶了 `--logger` 或 `--results-directory`、專案用的是 Microsoft.Testing.Platform、測試主機當掉、或綁定的測試被跳過(例如連線字串沒設定時的 SkippableFact)」。逐項:
+   - 篩選對不到測試:綁定名打錯、或測試不在 `run_cmd` 跑得到的專案裡。
+   - `run_cmd` 自己帶了 `--results-directory`,或自己帶了 trx 以外的記錄器(例 `--logger console`):結果檔不會寫進工具的資料夾。實測 `run_cmd` 自己帶 `--logger trx` 時工具的資料夾仍有結果檔、照常判(訊息字樣沒有分這兩種);最省事是兩個選項都不要帶。
+   - 專案用 Microsoft.Testing.Platform(新的測試平台):這一版不認,它不走上面那兩個環境變數。
+@@ -222,21 +224,21 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一
+ 
+ - 正路:補 `lands_in` 或連結,讓改動碰到計劃。
+ - 臨時要推(例如熱修):在那個 shell 把 `LUMOS_CHOICE_SINCE_CSHARP` 設成未來的日期再推;推出去時誠實層會照實印 C# 沒被看,不是悄悄放過。
+ - 用圖形介面或編輯器推送、環境變數帶不進去時:補 `lands_in` 讓改動碰到計劃,之後缺紀錄的行可以逐行放行。
+ - 缺紀錄而 C# 的建置環境在這台機器跑不起來(套件還原不了、開跑前檢查過不了又改不了 `run_cmd`):逐行放行標不適用,或同樣把 `LUMOS_CHOICE_SINCE_CSHARP` 設成未來的日期再推。
+ - C# 型錄或規則包壞了(在工具鏈裡、專案修不了):先把 `LUMOS_CHOICE_SINCE_CSHARP` 設成未來的日期再推,並回報工具鏈;圖形介面帶不進環境變數時,改在終端機帶著它推這一次。
+ 
+ **哪些檔不挑**:
+ 
+ - **自動產生的檔**:路徑裡有一段是 `Migrations`、`obj`、`bin`;檔名以 `.Designer.cs`、`.designer.cs`、`.g.cs`、`.g.i.cs`、`.generated.cs`、`ModelSnapshot.cs` 結尾;或檔案開頭的註解裡有 `<auto-generated` 或 `<autogenerated`(只看第一行程式之前的註解)。`choice-points` 與推送前那一道各印一行「略過(自動產生的檔):N 支有改動的檔」。`.editorconfig` 裡「這支檔是自動產生的」那種設定不讀;漏掉的用逐行放行處置。
+-- **測試檔**:平台版面設定認得的測試資料夾之外,把路徑的每一段(檔名先去掉副檔名)再用 `.` 切開,任一分段以大寫 T 的 `Test` 或 `Tests` 結尾,或整段等於 `Testing`、`TestUtilities`、`TestUtils`、`TestHelpers`、`TestCommon`、`TestSupport`、`TestFixtures` 之一,就算測試檔(`OrderServiceTest.cs`、`MyApp.Tests/Orders/PricingFacts.cs`、`UITests.cs`、`MyApp.Tests.Common/Builders.cs`、`MyApp.TestUtilities/Fakes.cs`、`src/Shop/Testing/Fake.cs` 算;`Latest.cs`、`Contest/Foo.cs`、`MyApp.Testimonials/X.cs` 不算)。判法只看名字:不照命名的測試輔助檔(一般專案裡的 `Fixtures/OrderBuilder.cs`)會被當正式碼(多擋,逐行放行);正式碼的檔名剛好以 `Test` 結尾(`ConnectionTest.cs`)、或正式碼放在剛好叫 `Testing` 這類字樣的資料夾裡,會被當測試檔而不挑。
++- **測試檔**:平台版面設定認得的測試資料夾之外,把路徑的每一段(檔名先去掉副檔名)再用 `.` 切開,任一分段以大寫 T 的 `Test` 或 `Tests` 結尾,或某一分段剛好等於 `Testing`、`TestUtilities`、`TestUtils`、`TestHelpers`、`TestCommon`、`TestSupport`、`TestFixtures` 之一,就算測試檔(`OrderServiceTest.cs`、`MyApp.Tests/Orders/PricingFacts.cs`、`UITests.cs`、`MyApp.Tests.Common/Builders.cs`、`MyApp.TestUtilities/Fakes.cs`、`src/Shop/Testing/Fake.cs` 算;`Latest.cs`、`Contest/Foo.cs`、`MyApp.Testimonials/X.cs` 不算)。判法只看名字:不照命名的測試輔助檔(一般專案裡的 `Fixtures/OrderBuilder.cs`)會被當正式碼(多擋,逐行放行);正式碼的檔名剛好以 `Test` 結尾(`ConnectionTest.cs`)、或正式碼放在剛好叫 `Testing` 這類字樣的資料夾裡,會被當測試檔而不挑。
+ - **不是 UTF-8 的檔不檢查**:C# 編譯器吃得下 Big5、UTF-16 的原始檔,但工具不猜編碼(猜錯會把檔寫壞)。這種檔印一行「編碼不是 UTF-8,沒檢查」(UTF-16 的檔 git 會當成二進位,印的是「git 當成二進位檔、沒有逐行差異,沒檢查」),算進沒檢查到:推送前只提醒、記帳、不擋。要被檢查就把檔存成 UTF-8(帶不帶位元組順序記號都可以)。
+ - `using` 匯入行(`using var`、`using (…)` 這種陳述照算)、`namespace` 開頭的行、註解與字串裡的內容(含內插字串的洞)不挑;`#if DEBUG` 區塊裡的行照挑,存活時用放行處置。
+ 
+ **退版前把綁定改回方法名**:舊版工具(退掉這次改動的版本,或另一台還沒更新的機器)不會切點號,綁成 `類別.方法` 的 C# 條款會被判成懸空、擋下那份計劃。退版前(或要讓舊版的機器也過)先把這些綁定改回只寫方法名。找出它們:
+ 
+ ```
+ grep -rnE 'test:[^]]*\.[^]]*\]' docs/<專案的知識圖譜>/
+ ```
+ 
+ (列出綁定名帶點號的條款行,再挑出 C# 平台的。)改回方法名之後,同名方法跑到兩個類別的那些綁定會回到弱證據,這是退版的代價。只想暫時關掉 C# 選擇點不必退版:設 `LUMOS_CHOICE_SINCE_CSHARP=9999-12-31`。
+diff --git a/skills/csharp-idioms/checks-catalog.md b/skills/csharp-idioms/checks-catalog.md
+index e2f40264a..ed27eab05 100644
+--- a/skills/csharp-idioms/checks-catalog.md
++++ b/skills/csharp-idioms/checks-catalog.md
+@@ -1,35 +1,76 @@
+ # C#/.NET 改動選擇點型錄
+ 
+-選擇點表:47 列;乾節點規則:3 列(2026-12-05 第一批;用 `configs/ast-grep/kotlin-android/check.py` 的 choice_tables 重數,`--choice-pack` 自檢時核對)
++選擇點表:69 列;乾節點規則:3 列(2026-12-05 第一批 CS-1 到 CS-47;2026-12-06 第二批 CS-48 到 CS-75 共 22 列,6 個空號見〈選擇點表〉的撤號行;用 `configs/ast-grep/kotlin-android/check.py` 的 choice_tables 重數,`--choice-pack` 自檢時核對)
+ 
+-這支檔只有改動選擇點要讀的兩張表([[Projects/CSharp選擇點回指_計劃]] 範圍 4);寫法慣例在同資料夾的 `SKILL.md`。格式、欄位、詞表跟 Kotlin 型錄(`skills/kotlin-idioms/checks-catalog.md`)的同名兩節相同,讀表與自檢是同一套程式(`configs/ast-grep/kotlin-android/check.py` 的 choice_tables、choice_pack_problems),列號前綴不同:選擇點 `CS-`、乾節點 `CA-`(Kotlin 是 `C-`、`A-`,不重疊)。後端業務寫法(冪等、補償、對帳捨入規則等)的列另開「CSharp型錄與業務選擇點」計劃(還沒開,開了再接回連結),不在這一批。
++這支檔有三張表:改動選擇點要讀的〈選擇點表〉與〈乾節點規則〉([[Projects/CSharp選擇點回指_計劃]] 範圍 4),加上給審查參考的〈情境決策表〉([[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 6;這一版不接閘:推送前的情境題閘只讀 Kotlin 型錄,這張表不出題、不擋);寫法慣例在同資料夾的 `SKILL.md`。格式、欄位、詞表跟 Kotlin 型錄(`skills/kotlin-idioms/checks-catalog.md`)的同名三節相同,讀表與自檢是同一套程式(`configs/ast-grep/kotlin-android/check.py` 的 choice_tables、choice_pack_problems),列號前綴不同:選擇點 `CS-`、乾節點 `CA-`(Kotlin 是 `C-`、`A-`,不重疊)。後端業務寫法第二批(`CS-48` 起)收了對帳捨入與文化格式、EF Core 查詢與關聯、交易邊界、外呼韌性、授權角色、併發版本這幾類([[Projects/CSharp型錄與業務選擇點_計劃]]);冪等、補償、訊息重送、快取一致挑不出單行選擇點,JWT 驗證旗標歸靜態告警,這一版不收成選擇點列(計劃〈不做〉)。
++
++## 情境決策表
++
++後端業務寫法裡挑不出單行選擇點的情境(批次存檔、outbox、補償、交易與隔離層級、追蹤查詢、冪等、訊息確認、快取、外呼韌性數值、金額分攤、日界線)歸納成「看到這個情境 → 預設這樣寫 → 什麼時候不適用、改怎麼寫」,寫程式或審查時先認情境再照那一列寫([[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 6)。欄位與表頭照 Kotlin 型錄〈情境決策表〉,讀表是同一支(`configs/ast-grep/kotlin-android/check.py` 的 `dt_table`)。
++
++這一版不接閘、只給審查參考:`scripts/lumos` 的情境題閘只讀 Kotlin 型錄,這張表不出題、不擋推送。所以觸發字一律「(無)」、證據樣式一律「主:(無);例外:(無)」;「對應檢查」一律寫 —(互指只從〈選擇點表〉的「對應決策表」欄指到 `D-`);來源每列至少一個官方文件網址(2026-12-06 開頁核對)。`D-` 前綴是讀表程式寫死的,Kotlin 的情境決策表也叫 `D-N`,審查報告引用 `D-N` 時要看審的是哪種語言的改動。單列要退時照 Kotlin 寫法:情境欄標(停用)、列號不重用。
++
++情境決策表列數:16(停用列仍計;用 `check.py` 的 `dt_table` 重數)
++
++| 列編號 | 情境 | 標準寫法 | 不適用時 | 觸發字 | 證據樣式 | 對應檢查 | 來源 |
++|---|---|---|---|---|---|---|---|
++| D-1 | 迴圈裡逐筆新增或修改實體(批次匯入、逐筆調整),`SaveChangesAsync` 要放在迴圈裡還是迴圈後 | 迴圈裡只 `Add`/改屬性,迴圈結束後呼叫一次 `await context.SaveChangesAsync()`:EF Core 會把累積的變更合成一次往返送出,而且同一次 `SaveChanges` 的變更在同一個交易裡,全成或全不成 | 每筆要各自成敗(一筆壞掉不該連累其他筆)→ 每筆各自 `SaveChangesAsync` 並各自接例外;只是把一批資料照同一規則改值或刪除、不需要載入實體 → 改用 `ExecuteUpdateAsync`/`ExecuteDeleteAsync` 一條 SQL 做完 | (無) | 主:(無);例外:(無) | — | https://learn.microsoft.com/en-us/ef/core/performance/efficient-updating ;https://learn.microsoft.com/en-us/ef/core/saving/transactions |
++| D-2 | 同一個動作要寫資料庫又要發訊息或整合事件(建立訂單後發 OrderCreated),用 outbox 還是存完直接發 | 用交易式 outbox:業務資料與事件列(outbox 表)在同一個 DbContext、同一次 `SaveChangesAsync`(或同一個交易)一起存;另由背景工作(`BackgroundService`)查出未送的 outbox 列、發到訊息匯流排、標記已處理;因為中繼可能重送,接收端要冪等 | 存完直接發只在官方頁說明的失敗情境(存完、發送前網路錯誤、匯流排中斷、主機掛掉)不會發生或可接受遺失時才成立,官方頁沒給這種例外的條件;業務資料與 outbox 無法放進同一個交易(例如 Cosmos DB 交易批次只能在同一個邏輯分割)→ 把事件文件放在同一個邏輯分割,或把事件清單內嵌在業務文件裡 | (無) | 主:(無);例外:(無) | — | https://microservices.io/patterns/data/transactional-outbox.html ;https://learn.microsoft.com/en-us/azure/architecture/databases/guide/transactional-out-box-cosmos |
++| D-3 | 跨多個服務或資料庫的多步驟流程(訂機票、訂房、扣款)中途失敗,已完成的步驟要怎麼補償、照什麼順序 | 每完成一步就記下「怎麼撤銷這一步」,失敗時由工作流程倒著走過已完成的步驟逐一撤銷;但不必死守完全相反的順序:對不一致比較敏感的資料存放處先撤,能並行的撤銷步驟可以並行;每個補償步驟寫成冪等命令並記錄進度,補償本身失敗時可以從失敗點續做;不可逆的步驟(對外副作用、具法律效力的動作)排在所有關鍵驗證都通過之後 | 失敗多半是暫時性、操作可以安全重試 → 只靠重試就夠,不用補償;系統不能容忍暫時不一致,或補償無法可靠回到有效狀態 → 改用強一致機制或一個原子交易包住所有步驟 | (無) | 主:(無);例外:(無) | — | https://learn.microsoft.com/en-us/azure/architecture/patterns/compensating-transaction |
++| D-4 | DbContext 開了會重試的執行策略(`EnableRetryOnFailure`),程式又自己開交易(`BeginTransactionAsync`) | 用 `var strategy = db.Database.CreateExecutionStrategy();` 再 `await strategy.ExecuteAsync(async () => { ... BeginTransactionAsync ... SaveChangesAsync ... CommitAsync })`,把整個交易包成一個可重試的單位(委派裡自己 new DbContext);交易提交時斷線、結果不明的情況,用 `ExecuteInTransactionAsync` 搭 `verifySucceeded` 檢查是否其實已成功,並以 `SaveChangesAsync(acceptAllChangesOnSuccess: false)` 讓重試能重做 | 沒開重試策略 → 直接 `BeginTransactionAsync` 即可;只有一次 `SaveChangesAsync`、沒有自己開交易 → 它本身就會被當成一個單位重試,不必再包;要用資料庫產生的鍵又要可靠處理提交失敗 → 照官方選項 4 自建交易追蹤表,提交失敗時查那一列在不在 | (無) | 主:(無);例外:(無) | — | https://learn.microsoft.com/en-us/ef/core/miscellaneous/connection-resiliency |
++| D-5 | 交易要選哪個隔離層級(讀了再改、怕別人同時改) | 維持資料庫預設(SQL Server 是 `READ COMMITTED`),並發衝突用 EF Core 的樂觀並發處理:屬性標 `[Timestamp]`/`IsRowVersion()` 或 `IsConcurrencyToken()`,`SaveChangesAsync` 接 `DbUpdateConcurrencyException` 後重新查詢再試 | 交易內全部是立即執行的操作、不等使用者輸入,而且需要交易內多次查詢看到同一份資料 → `BeginTransactionAsync(IsolationLevel.RepeatableRead)`、`Serializable`(連範圍內新增都擋)或 `Snapshot`(不鎖讀、衝突時報錯,資料庫要先開 `ALLOW_SNAPSHOT_ISOLATION`);較高層級會降低並發,交易要短,官方寫只在必要時使用 | (無) | 主:(無);例外:(無) | — | https://learn.microsoft.com/en-us/ef/core/saving/concurrency ;https://learn.microsoft.com/en-us/sql/t-sql/statements/set-transaction-isolation-level-transact-sql ;https://learn.microsoft.com/en-us/dotnet/api/microsoft.entityframeworkcore.relationaldatabasefacadeextensions.begintransactionasync |
++| D-6 | 查詢結果要不要加 `AsNoTracking()` | 結果只拿來讀(列表、報表、API 回應)、不會改了再存 → 加 `.AsNoTracking()`,省掉建立變更追蹤資訊,通常比較快;整個 context 多數查詢都是唯讀 → `UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)` 設成預設,個別要改的查詢再加 `AsTracking()` | 查出來要修改後 `SaveChangesAsync` → 不要加(不追蹤的實體改了不會被存);結果裡同一筆實體會重複出現、需要同一個執行個體 → 用 `AsNoTrackingWithIdentityResolution()`;實體多半已在 context 裡追蹤中 → 追蹤查詢直接回傳既有執行個體,可能更省記憶體也更快 | (無) | 主:(無);例外:(無) | — | https://learn.microsoft.com/en-us/ef/core/querying/tracking |
++| D-7 | 一次 `Include` 多個集合導覽屬性,要 `AsSplitQuery()` 還是 `AsSingleQuery()` | 同一層有兩個以上集合 `Include`(例:`Blogs.Include(b => b.Posts).Include(b => b.Contributors)`)會產生笛卡兒爆炸 → 加 `.AsSplitQuery()` 拆成多條 SQL;要全面採用就 `UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery)`,個別查詢再用 `AsSingleQuery()` 改回;EF Core 偵測到載入多個集合又沒指定時會發警告,要明確選一個 | 需要多條查詢之間資料一致(查詢期間有並發更新)→ 用單一查詢,或把分割查詢包在 serializable/snapshot 交易裡;資料庫延遲高(雲端)、多次往返的成本大過重複資料 → 單一查詢;EF 10 以前的版本分割查詢搭 `Skip`/`Take` → 排序要完全唯一(例:日期加 ID),否則會回錯資料 | (無) | 主:(無);例外:(無) | — | https://learn.microsoft.com/en-us/ef/core/querying/single-split-queries |
++| D-8 | 數值累加或狀態更新(庫存扣減、點數加減、批次改旗標),讀出來改再存還是在資料庫端原子更新 | 規則能寫成 SQL 運算式時,用 `ExecuteUpdateAsync(s => s.SetProperty(e => e.Stock, e => e.Stock - qty))` 在資料庫端一條 `UPDATE` 做完,不載入資料、不經變更追蹤;條件放 `Where`(例 `Where(e => e.Id == id && e.Stock >= qty)`),用回傳的受影響列數判斷成不成功 | 更新要跑實體上的業務邏輯或驗證 → 讀出實體修改後 `SaveChangesAsync`,並設並發權杖(`[Timestamp]`/`IsConcurrencyToken()`)接 `DbUpdateConcurrencyException`;注意 `ExecuteUpdate` 不會同步已追蹤的實體、也不會自動做並發檢查,同一段不要混用追蹤修改與 `ExecuteUpdate`;多個 `ExecuteUpdate` 要一起成敗 → 自己 `BeginTransaction` 包起來(它們不會自動開交易) | (無) | 主:(無);例外:(無) | — | https://learn.microsoft.com/en-us/ef/core/saving/execute-insert-update-delete ;https://learn.microsoft.com/en-us/ef/core/saving/concurrency |
++| D-9 | 先查有沒有同樣的資料、沒有才新增(註冊帳號、同一外部單號只建一次)的去重 | 去重靠資料庫唯一索引:`HasIndex(x => x.ExternalNo).IsUnique()` 或 `[Index(nameof(ExternalNo), IsUnique = true)]`;新增時接住重複造成的例外(`DbUpdateException`,內層是資料庫提供者特有的唯一約束例外)當作「已存在」處理;先查只當快速路徑,不當保證 | 無法加唯一約束、又必須在交易內保證「查無再新增」→ 用 `BeginTransactionAsync(IsolationLevel.Serializable)`,SQL Server 的範圍鎖會擋住別的交易在查詢範圍內新增,但並發較低、交易要短 | (無) | 主:(無);例外:(無) | — | https://learn.microsoft.com/en-us/ef/core/modeling/indexes ;https://learn.microsoft.com/en-us/ef/core/saving/concurrency ;https://learn.microsoft.com/en-us/sql/t-sql/statements/set-transaction-isolation-level-transact-sql |
++| D-10 | API 收 `Idempotency-Key` 標頭做冪等,快取查找的鍵要不要含使用者或用戶端、同一把 key 帶不同內容要不要比對雜湊 | 查找鍵用複合鍵:用戶端送的 idempotency key 加上只有伺服器知道的用戶端屬性(使用者或租戶 ID),避免低熵 key 被猜中而讀到別人的快取結果;同時存請求內容的指紋(雜湊),同 key 指紋相同就回原結果,不同就拒絕並回 HTTP 422、不回原請求的結果;key 格式與過期政策寫進 API 文件 | 資源本身已定義 key 的唯一範圍(例:key 規定為「租戶 ID 加租戶內唯一的請求序號」)→ 照該定義比對,不必再另外組複合鍵;依據是 IETF 草案(draft-ietf-httpapi-idempotency-key-header-09,尚未成為 RFC),指紋寫的是 MAY,不是強制 | (無) | 主:(無);例外:(無) | — | https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/ ;https://www.ietf.org/archive/id/draft-ietf-httpapi-idempotency-key-header-09.html |
++| D-11 | 消費佇列訊息(Azure Service Bus 等),先確認再處理還是處理完才確認,收到重複訊息要不要確認 | 用 Peek-Lock 接收,處理成功後才呼叫 `CompleteMessageAsync`;處理失敗要重送就 `AbandonMessageAsync`(或讓鎖到期),重試也沒用就 `DeadLetterMessageAsync`;傳送端把 `MessageId` 設成業務唯一值,接收端用它判斷重複,已處理過的直接略過不重做,並照樣 `Complete` 掉(不結算的話鎖到期會重送,累積到最大傳遞次數會進死信佇列) | 訊息價值低或只在很短時間內有意義、遺失可接受 → 可用 Receive-and-Delete(送出即視為結算,傳輸失敗就遺失);重複判斷要跟業務寫入同一個交易時 → 冪等消費者寫法:把訊息 ID 插入已處理表(主鍵擋重複)與業務寫入同交易,插入失敗就回滾並略過 | (無) | 主:(無);例外:(無) | — | https://learn.microsoft.com/en-us/azure/service-bus-messaging/message-transfers-locks-settlement ;https://microservices.io/patterns/communication-style/idempotent-consumer.html |
++| D-12 | 讀多寫少的資料加快取(cache-aside),更新順序、熱鍵同時失效的擊穿、滑動過期怎麼設 | 更新時先寫資料庫、再刪快取項目(`KeyDeleteAsync`/`HybridCache.RemoveAsync`),順序反過來會把舊資料重新寫回快取;讀取用 `HybridCache.GetOrCreateAsync`,同一執行個體同一個 key 只有一個呼叫端會跑工廠方法、其他人等結果(防擊穿);`IMemoryCache.GetOrCreate` 不是原子的、多個請求會各跑一次工廠;只設滑動過期可能永遠不過期,要同時設 `AbsoluteExpirationRelativeToNow` 當上限 | 寫入後馬上讀要看到新值 → 改用 write-through 快取;多台伺服器 → `HybridCache` 的防擊穿協調不跨執行個體,用 key 或 tag 失效時其他伺服器的記憶體快取也不會被清,要靠較短的本機過期或分散式快取;資料敏感或跟安全有關、多數請求都不會命中、資料集靜態 → 官方列為不適合 cache-aside | (無) | 主:(無);例外:(無) | — | https://learn.microsoft.com/en-us/azure/architecture/patterns/cache-aside ;https://learn.microsoft.com/en-us/aspnet/core/performance/caching/hybrid ;https://learn.microsoft.com/en-us/aspnet/core/performance/caching/memory |
++| D-13 | 用 `HttpClient` 外呼第三方 API,逾時、重試退避、斷路門檻要設多少 | 先用 `AddStandardResilienceHandler()` 的預設值:總逾時 30 秒、重試 3 次(指數退避、加抖動、基準延遲 2 秒)、斷路器失敗率 10%/最少 100 次/取樣 30 秒/斷開 5 秒、單次嘗試逾時 10 秒;一個 `HttpClient` 只掛一個韌性處理器,不要疊多層 | 要依對方 SLA 或業務調整數值 → 用 `AddStandardResilienceHandler(options => ...)` 改個別值,或 `AddResilienceHandler` 自訂管線(`HttpRetryStrategyOptions`、`HttpCircuitBreakerStrategyOptions`、`AddTimeout`);互動式網頁 → 少次、短延遲、快點失敗回訊息給使用者;批次作業 → 可增加次數並用指數延遲 | (無) | 主:(無);例外:(無) | — | https://learn.microsoft.com/en-us/dotnet/core/resilience/http-resilience ;https://www.pollydocs.org/strategies/circuit-breaker.html ;https://learn.microsoft.com/en-us/azure/architecture/patterns/retry |
++| D-14 | 自己寫重試(`for` 迴圈或 Polly `AddRetry`)包住不冪等的外呼(POST 建單、扣款) | 不冪等的呼叫不重試:標準韌性處理器預設對所有 HTTP 方法重試,要用 `options.Retry.DisableForUnsafeHttpMethods()`(關掉 POST、PATCH、PUT、DELETE、CONNECT)或 `DisableFor(HttpMethod.Post, ...)`;Polly 預設會重試 `OperationCanceledException` 以外的所有例外,只重試冪等操作;重試只放在一層,低層快速失敗、交給上層依自己的政策處理 | 先把操作變成可安全重試(例:帶 idempotency key、伺服器端去重,見 D-10)→ 才可以重試;失敗不是暫時性的(業務邏輯錯誤、永久錯誤)→ 直接取消並回報,重試沒用 | (無) | 主:(無);例外:(無) | — | https://www.pollydocs.org/strategies/retry.html ;https://learn.microsoft.com/en-us/dotnet/core/resilience/http-resilience ;https://learn.microsoft.com/en-us/azure/architecture/patterns/retry |
++| D-15 | 金額按比例分攤(折扣攤到明細、運費分給多筆、分期),捨入後加總對不上總額的尾差要怎麼處理 | 金額一律用 `decimal`(不用 `double`/`float`,後者無法精確表示 0.1 這類小數);捨入呼叫 `Math.Round(value, 2, MidpointRounding.ToEven)` 或 `AwayFromZero`,明寫捨入規則,不靠預設(預設是 `ToEven`,也就是銀行家捨入,能減少多次捨入時中點一律往同方向造成的累積誤差);分攤後要讓各筆加總等於總額,尾差歸哪一筆(最後一筆、最大一筆或逐分配給捨去最多的)是業務規則,官方 .NET 文件沒有規定 | 以效能優先、可接受誤差的非金額計算 → 可以用 `double`;法規或合約指定捨入方式(例:四捨五入)→ 用 `MidpointRounding.AwayFromZero` 照規定;尾差歸屬沒有官方依據,照該專案業務規則或圖譜寫 | (無) | 主:(無);例外:(無) | — | https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/builtin-types/floating-point-numeric-types ;https://learn.microsoft.com/en-us/dotnet/api/system.math.round |
++| D-16 | 「今天」的界線(每日額度重置、當日報表、到期日判斷)用哪個時區算 | 用明確的業務時區算,不用伺服器本機時區:從注入的 `TimeProvider` 取 `GetUtcNow()`,用 `TimeZoneInfo.FindSystemTimeZoneById(業務時區 ID)` 與 `TimeZoneInfo.ConvertTime` 轉成業務時區,再 `DateOnly.FromDateTime(...)` 取日期;不要用 `DateTime.Now`/`TimeProvider.System.GetLocalNow()`(依 `TimeZoneInfo.Local`,換主機或容器就變);測試用 `FakeTimeProvider` 固定時間 | 界線依使用者所在地(每位使用者自己的午夜)→ 用該使用者存的時區轉換;只是記錄事件發生的時間點、不切日 → 存 UTC 或 `DateTimeOffset`,不必轉業務時區;純日期資料(生日、假日)→ 直接用 `DateOnly` 存,不經時區 | (無) | 主:(無);例外:(無) | — | https://learn.microsoft.com/en-us/dotnet/standard/datetime/timeprovider-overview ;https://learn.microsoft.com/en-us/dotnet/standard/datetime/converting-between-time-zones ;https://learn.microsoft.com/en-us/dotnet/standard/datetime/choosing-between-datetime |
+ 
+ ## 選擇點表
+ 
+ 改動選擇點([[Projects/改動選擇點都要有需求守住_計劃]])的 C# 壞法來源:每列一個語法節點(ast-grep 規則,`configs/ast-grep/csharp-choice/rules-choice/` 裡 id 等於列號的那條)對應一組一對一機械壞法,照 Google 差異式變異測試(論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 ,以下稱「論文」)表 1 的五個運算子,外加空值處理(NUL 類:`??`、`?.`、`??=`)與 .NET 的 API 兄弟寫法(LINQ、字串、數值與時間)。壞法對照借 Stryker.NET 的清單(https://stryker-mutator.io/docs/stryker-net/mutations/ ,2026-12-05 開頁核對),每個候選 2026-12-05 在本機 .NET 9 的小方案(類別庫加 xunit)實際換過、建置過。`lumos choice-points` 讀這張表與下一張〈乾節點規則〉,改到的每一行最多挑一個壞法(論文 4.1 Listing 2)。
+ 
+-欄位:同 Kotlin 型錄〈選擇點表〉。ast-grep 規則寫「`規則檔` 樣式或說明」,規則檔在 `rules-choice/` 底下、裡面要有 id 等於列號的規則。錨點詞表兩個語言共用,共八種(自檢程式的 `CHOICE_ANCHORS` 七種:運算子、運算元起始、陳述起始、方法名、安全呼叫符、引數、整個呼叫;加 `CHOICE_ANCHORS_MORE` 的條件存取符),這張表用到其中四種:「運算子」(二元運算是兩個運算元中間的運算子,前綴 `!` 是節點開頭)、「陳述起始」、「方法名」(C# 的規則命中的節點就是那個識別字本身,壞法把整個識別字換成樣板)、「條件存取符」(規則命中整個條件存取運算式、`$A` 是接收者;錨點是 `$A` 結尾往後跳過空白(含換行)的第一個 `?.`,壞法 `!.` 把這兩個字元原地換掉、其餘位元組不動;中間夾了註解時定位不到,這一列不產生候選)。候選壞法是反引號包住的樣板(`$A`、`$B` 是規則的後設變數;`$A!` 的 `$A` 不是單一記號時先包括號),或「(刪掉)」。型別前提只用「(無)」「運算元有 null 字面值」「運算元是字串」三種(語法樹沒有型別,用語法情境近似;字串包含 `$"`、`@"`、`"""` 開頭的各種字串)。需補的 import 這張表一律寫 `(無)`(第一批的兄弟寫法都在同一個命名空間;自檢會擋不是 `(無)` 的列)。對應決策表:C# 還沒有情境決策表,一律寫 —。
++欄位:同 Kotlin 型錄〈選擇點表〉。ast-grep 規則寫「`規則檔` 樣式或說明」,規則檔在 `rules-choice/` 底下、裡面要有 id 等於列號的規則。錨點詞表兩個語言共用,共八種(自檢程式的 `CHOICE_ANCHORS` 七種:運算子、運算元起始、陳述起始、方法名、安全呼叫符、引數、整個呼叫;加 `CHOICE_ANCHORS_MORE` 的條件存取符),這張表的錨點用其中七種(第一批用前四種,第二批加後三種):「運算子」(二元運算是兩個運算元中間的運算子,前綴 `!` 是節點開頭)、「陳述起始」、「方法名」(C# 的規則命中的節點就是那個識別字本身,壞法把整個識別字換成樣板)、「條件存取符」(規則命中整個條件存取運算式、`$A` 是接收者;錨點是 `$A` 結尾往後跳過空白(含換行)的第一個 `?.`,壞法 `!.` 把這兩個字元原地換掉、其餘位元組不動;中間夾了註解時定位不到,這一列不產生候選)、「整個呼叫」(規則命中整個呼叫運算式、從接收者開頭起算,`$A` 是接收者)、「運算元起始」(規則命中的節點整個換成樣板;樣板裡的 `$A`、`$B` 代回規則帶回的運算元)、「引數」(規則命中屬性的整個引數清單含括號)。候選壞法有三種:反引號包住的樣板(`$A`、`$B` 是規則的後設變數;`$A!` 的 `$A` 不是單一記號時先包括號)、「(刪掉)」(刪掉命中的陳述或引數清單)、「(拿掉呼叫)」(「整個呼叫」的列:把 `$A` 結尾到命中結尾那一段拿掉,留下接收者)。型別前提只用「(無)」「運算元有 null 字面值」「運算元是字串」三種(語法樹沒有型別,用語法情境近似;字串包含 `$"`、`@"`、`"""` 開頭的各種字串)。需補的 import 這張表一律寫 `(無)`(第一批的兄弟寫法都在同一個命名空間;自檢會擋不是 `(無)` 的列)。對應決策表:第二批(`CS-48` 起)各列填跟它重疊的〈情境決策表〉`D-` 列號(就是各 `D-` 列會在「對應檢查」寫到的那些 `CS-`,反過來寫;〈情境決策表〉的「對應檢查」一律寫 —,只從 `CS-` 指到 `D-`),沒有重疊寫 —;第一批 `CS-1` 到 `CS-47` 的列不動,一律是 —。
+ 
+ 需要運算元的列(比較、邏輯、算術、空值、前綴 `!`)的規則一律用「帶外框程式的樣式加選擇器」寫:C# 的裸運算式不是合法的頂層程式,裸樣式會被 `ast-grep scan` 拒收;只寫節點種類加正則命中位置相同,但不回傳 `$A`、`$B`,引擎沒有運算元可換(自檢掃樣本時每個命中都要帶回運算元)。
+ 
+ 型別敏感、可能編不過的候選(C# 這一版不做合批編譯、不自動換候選;編不過的記成「壞法編不過」交人處置,計劃範圍 6)。2026-12-05 在本機 .NET 9 小方案把每一列每個候選各換一次(109 筆):一般形狀全部編得過;另外刻意試的三種型別敏感形狀編不過——CS-16 的 `$A!` 在左邊是可空值型別時(`int r = n ?? 7;` 換成 `int r = n!;`,CS0266);CS-17 的 `!.` 在後面接 `??` 而成員是值型別時(`s?.Length ?? 0` 換成 `s!.Length ?? 0`,CS0019);CS-32 的 `Concat` 對上 `string.Concat`(`string` 沒有 `Union`,CS0117)。只多警告、專案把警告當錯誤時才編不過的:比較列換成 `true`、`false`(CS0162 偵測到無法執行到的程式碼);CS-19、CS-21 換成 `…OrDefault` 而元素是參考型別、專案開了可空參考型別(CS8603);CS-15 刪掉方法裡唯一一句 `await`(CS1998)。沒實測、照規則寫法推得的:方法名的列只看成員名,自訂型別有同名方法卻沒有兄弟方法時(例如自己寫的 `Floor` 而沒有 `Ceiling`)會編不過。
+ 
+-不收(留給第二批或不做,理由見計劃〈不做〉):樣式比對的 `is > 3`、`and`/`or` 樣式、`is`↔`is not`、`checked` 拿掉、轉型拿掉、`await` 拿掉、`Distinct`/`Trim`/`AsNoTracking` 整個呼叫拿掉、`WhenAll`↔`WhenAny`、`Add`↔`TryAdd`(型別敏感或需要新的錨點種類);`Count() > 0`↔`Any()`、`ConfigureAwait(false)` 拿掉、`s!` 拿掉、`DateTime.Now`↔`UtcNow`、`CancellationToken` 換 `None`(測試分不出、看機器時區或會掛住);泛型方法名(`xs.First<int>()`)、沒有接收者的裸呼叫(`using static` 之後的 `Min(a, b)`)、沒被呼叫的方法群組(`xs.Select(Math.Floor)`)規則不中(少檢查的方向);字串內插洞裡的運算子(整段當字串)。
++不收(留之後的批次或不做,理由見計劃〈不做〉):樣式比對的 `is > 3`、`and`/`or` 樣式、`is`↔`is not`、`checked` 拿掉、轉型拿掉、`await` 拿掉(型別敏感或需要新的錨點種類);`AsNoTracking` 整個呼叫拿掉(第二批也沒收,放情境題 D-6,[[Projects/CSharp型錄與業務選擇點_計劃]]〈舊否決比對〉第 10 列);`Distinct`/`Trim` 整個呼叫拿掉、`WhenAll`↔`WhenAny`、`Add`↔`TryAdd`(沒做過開工前硬門的實跑:沒進規則包、沒經引擎套用與建置,收進來就是帶著推定上線);`Count() > 0`↔`Any()`、`ConfigureAwait(false)` 拿掉、`s!` 拿掉、`DateTime.Now`↔`UtcNow`、`CancellationToken` 換 `None`(測試分不出、看機器時區或會掛住);泛型方法名(`xs.First<int>()`)、沒有接收者的裸呼叫(`using static` 之後的 `Min(a, b)`)、沒被呼叫的方法群組(`xs.Select(Math.Floor)`)規則不中(少檢查的方向);字串內插洞裡的運算子(整段當字串)。
+ 
+ 語法樹會剖錯而漏挑的形狀(`rules-syntax/error.yml` 命中,範圍內的選擇點略過;都是少檢查、不會挑錯):`F(a < b, c > d)`(兩個比較被當成泛型引數,`c >= d`、`c > -d` 的變體也是)、`(a) - b`、`(a) + b`、`(a) * b`、`(a) & b`(被當成轉型接一元式;真的轉型 `(int)-b` 也整段不挑)。
+ 
+ 同一行多類可挑時照三級先後挑(1 兄弟寫法 API、2 空值處理與刪掉陳述 NUL 與 SBR、3 運算子 AOR、ROR、LCR、UOI),等級表在 check.py 的 CHOICE_TIERS,兩個語言共用。
+ 
+ CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=` 換 `>`、`<=` 換 `<`,照 PIT 的 conditionals boundary);對照表以列號為鍵、放在 `scripts/lumos` 的語言表(Kotlin 那張對照表的鍵是 Kotlin 的列號,對這張表不生效),自檢會擋「比較列在對照表裡沒有項目」。
+ 
+-已撤列號:(無)
++第二批(`CS-48` 起,2026-12-06,[[Projects/CSharp型錄與業務選擇點_計劃]]):業務寫法 `CS-48` 到 `CS-75` 共 22 列(`CS-49`、`CS-57`、`CS-66`、`CS-69`、`CS-70`、`CS-71` 是空號,寫在下面的撤號行;列號不補位、不重用)。收列標準照 Kotlin 型錄第三批:兩種寫法都合法、編得過、測試分得出,哪一個對取決於業務,每列「為什麼行為不同」以一句「問」開頭的話寫出要問作者的業務問題;永遠只有一邊對的寫法歸靜態告警,不收。每列都在 2026-12-06 經工作樹版引擎實跑:`choice-points` 列出、`choice-kill` 套上壞法、建置、跑測試,每個候選至少被一支測試殺掉(.NET 9、EF Core 9 加 SQLite、微軟韌性套件 9.10、ASP.NET Core 測試主機;計劃〈開工前硬門〉、驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」)。規則照類別放:API 類進 `api.yml`、SBR 類(`CS-53`、`CS-54`、`CS-72`)進 `sbr.yml`;樣本是 `samples/choice-batch2.cs`。草案沒收的:catch 裡裸 `throw;`、`ClockSkew` 不收;沒有 else 的 `if (…) return Forbid();` 這一版不收、另案;非同步延續 `Enabled` 換 `Suppress`、JWT 七個驗證旗標、拿掉 `.RequireAuthorization()`、整個 `[Authorize]` 拿掉歸靜態告警(交總路線第 4 層靜態規則包);取消權杖換 `default`、`UtcNow` 與 `Now` 互換緩收;EF Migrate 那五列(刪除行為兩列、`IsUnique()`、`IsConcurrencyToken()`、`IsRowVersion()`)不收:用 `Database.Migrate()` 建庫的專案,這五列的壞法讓模型跟遷移快照不符,所有測試都會因建庫失敗「殺掉」它,給的是假的安全感(計劃〈不做〉)。
++
++第二批跟第一批的分工(兩批規則一起掃樣本與探針原始碼,新列跟既有列命中同一個節點 0 對):`CS-53`、`CS-54` 是「刪掉陳述」,只收大括號區塊裡唯一一句的那種,不是唯一一句的由 `CS-15` 收;`CS-53` 另限接收者是識別字或不含呼叫與 `await` 的成員存取(接收者是呼叫或 `await` 時刪整句會連請求一起刪,殺掉的原因變成「沒送請求」),所以區塊唯一一句的 `(await …).EnsureSuccessStatusCode();` 沒有列挑(已知的洞)。`CS-72` 整句是指派,`CS-15` 只收呼叫陳述。捨入模式分三處不重複:三個引數的 `decimal.Round`、`Math.Round` 裡的 `ToZero`、`ToNegativeInfinity`、`ToPositiveInfinity` 由 `CS-59`、`CS-73` 收(壞法拿掉模式);同樣三種模式寫在別的位置由 `CS-75` 收(具名引數或寫了 `System.` 前綴的三引數 Round 也落到這一列);`ToEven` 與 `AwayFromZero` 互換照舊是 `CS-43`、`CS-44`(`ToEven` 拿掉等價,`AwayFromZero` 拿掉就等於換成 `ToEven`)。`CS-50`、`CS-51`、`CS-67`、`CS-68` 是 `CS-19` 到 `CS-21` 的非同步版。`CS-48`、`CS-64` 排除後面緊接 `ThenInclude` 的;`CS-58` 排除空的 `[Authorize()]`;`CS-60` 排除指派左邊;`CS-55` 排除後面還接別的成員的。「整個呼叫」的列,呼叫自己是一整句、接收者又不是另一個呼叫時不收(`q.IgnoreQueryFilters();` 拿掉會剩 `q;`);`CS-52`、`CS-55` 在回傳 void 的運算式本體或 lambda 本體(`void Check(HttpResponseMessage r) => r.EnsureSuccessStatusCode();`)而接收者不是呼叫時也不收(拿掉剩 `=> r` 編不過 CS0201;語法樹分不出回不回傳值,回傳值的那種也一起少挑)。
++
++同一行有新舊兩列都可挑時照「一行只挑一個」:先比等級(API 第 1 級贏過 SBR、NUL 的第 2 級與運算子的第 3 級),同屬 API 時挑錨點最左邊的那一個,所以整條鏈寫在同一行時只有最左邊的 API 列會被挑到(`db.Orders.OrderBy(…).FirstOrDefaultAsync(…)` 挑 `CS-27`、`CS-50` 挑不到;`….Include(…).First(…)` 挑 `CS-64`、`CS-19` 挑不到);一個方法一行的鏈式寫法各列各自挑得到。新的 API 列跟 `CS-15`(刪整句)同行時一律新列贏。
++
++第二批已知限制與處置(不改規則;規則改了要重跑計劃〈開工前硬門〉):
++- 專案把警告或分析器升成錯誤(`TreatWarningsAsErrors`、可空警告當錯誤、分析器規則設成 error)時,有幾種形狀的壞法編不過,一律記成「壞法編不過」交人處置:可空警告當錯誤時 `CS-50`、`CS-51`、`CS-67`、`CS-68` 各有一個候選編不過(CS8619、CS8602);`q = q.Include(x => x.L);` 拿掉 `.Include` 剩 `q = q;` 是 CS1717(層級 3 警告,自我指派),開警告當錯誤就編不過,同形的有 `CS-48`、`CS-64`、`CS-65`、`CS-52`。放行理由寫「不適用:警告當錯誤,這個候選編不過;另一個候選由 <測試名> 守」,只有一個候選的列寫「不適用:警告當錯誤,這個壞法編不過」再補一句這一行的業務題由哪支測試守或寫明沒人守。
++- 規則排除不到、壞法編不過的形狀:運算式本體與 lambda 本體的收窄只做在 `CS-52`、`CS-55`,其他整個呼叫的列(`CS-48`、`CS-64`、`CS-65`)在 `void X(...) => q.IgnoreQueryFilters();` 這種形狀會 CS0201;多一層括號的 `void A3(HttpResponseMessage r) => (r.EnsureSuccessStatusCode());` 排除不到(CS0201);明寫泛型的 `q.Include(a => a.B).ThenInclude<O, B, Z>(b => b.Z)` 排除不到(`CS-64` 照挑,拿掉 `Include` 後 CS1061)。整個呼叫的列出現在 lambda 本體(`q => q.IgnoreQueryFilters()`)、回傳(`return b.AddStandardResilienceHandler();`)、指派(`var h = …;`)、引數(`Use(b.Add…())`)這幾種位置時,拿掉呼叫多半編不過(涵蓋 `CS-48`、`CS-55`、`CS-64`、`CS-65`),一律交人放行。
++- 多挑、要人放行「不適用」的形狀:`CS-61` 到 `CS-63` 在比較(`if (t == TransactionScopeOption.Required) {}`)與 `nameof(TransactionScopeOption.Required)` 裡也會命中;`CS-56` 在 `o.Retry.MaxRetryAttempts += 2;` 這種 `+=` 也會命中;自家同名方法 `repo.FirstAsync(…)` 會被 `CS-67` 命中(換了多半編不過或等價)。
++- 列舉成員寫在 switch 的標籤或分支樣式上、兄弟成員也在同一個 switch 時(`CS-61`、`CS-62`、`CS-63`、`CS-75`,與第一批 `CS-41` 到 `CS-44` 同族)換了會編不過(CS8510;重複的 `case` 標籤是 CS0152),記成壞法編不過交人。
++- 等價會存活、放行理由寫「等價」的:`CS-62` 在外面沒有交易時(最外層);`CS-50` 換 `SingleOrDefaultAsync`、`CS-67` 換 `SingleAsync` 用在主鍵查詢時。
++- 使用提醒(外部副作用):壞法是套到使用者的程式再跑他們的測試。測試只打假處理器、臨時庫時沒有副作用;測試打真沙盒端點或共用資料庫時,`CS-54`(POST 被自動重送)、`CS-55`(失去逾時與斷路)的壞法會真的送出請求,放行前每趟重跑都會再來一次。
++
++已撤列號:CS-49、CS-57、CS-66、CS-69、CS-70、CS-71
+ 
+ | 列號 | 類別 | ast-grep 規則 | 錨點 | 候選壞法 | 型別前提 | 需補的 import | 對應決策表 | 為什麼行為不同 | 出處 |
+ |---|---|---|---|---|---|---|---|---|---|
+ | CS-1 | ROR | `ror.yml` `$A > $B` | 運算子 | `$A < $B`、`$A <= $B`、`$A >= $B`、`true`、`false` | (無) | (無) | — | 比較的方向或邊界換了,大於、小於、等於的那一側結果不同 | 論文表 1 ROR;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Equality Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-2 | ROR | `ror.yml` `$A < $B` | 運算子 | `$A > $B`、`$A >= $B`、`$A <= $B`、`true`、`false` | (無) | (無) | — | 比較的方向或邊界換了,大於、小於、等於的那一側結果不同 | 論文表 1 ROR;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Equality Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-3 | ROR | `ror.yml` `$A >= $B` | 運算子 | `$A > $B`、`$A < $B`、`$A <= $B`、`true`、`false` | (無) | (無) | — | 比較的方向或邊界換了,大於、小於、等於的那一側結果不同 | 論文表 1 ROR;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Equality Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-4 | ROR | `ror.yml` `$A <= $B` | 運算子 | `$A < $B`、`$A > $B`、`$A >= $B`、`true`、`false` | (無) | (無) | — | 比較的方向或邊界換了,大於、小於、等於的那一側結果不同 | 論文表 1 ROR;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Equality Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-5 | ROR | `ror.yml` `$A == $B` | 運算子 | `$A != $B` | 運算元有 null 字面值 | (無) | — | 相等與不相等對調,判斷結果整個反過來 | 論文附錄 A.1.23(只換對應的否定);A.1.10(跟 null 比較不產生);Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Equality Operators) |
+ | CS-6 | ROR | `ror.yml` `$A != $B` | 運算子 | `$A == $B` | 運算元有 null 字面值 | (無) | — | 相等與不相等對調,判斷結果整個反過來 | 論文附錄 A.1.23(只換對應的否定);A.1.10(跟 null 比較不產生);Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Equality Operators) |
+ | CS-7 | LCR | `lcr.yml` `$A && $B` | 運算子 | `$A \|\| $B`、`$A`、`$B`、`true`、`false` | (無) | (無) | — | 兩個條件要同時成立還是成立一個就好,或只看其中一個 | 論文表 1 LCR;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Logical Operators);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+@@ -66,20 +107,42 @@ CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=`
+ | CS-38 | API | `api.yml` 被呼叫的成員名 `ToUpperInvariant`(`$R.ToUpperInvariant(…)`、`$R?.ToUpperInvariant(…)`) | 方法名 | `ToLowerInvariant` | (無) | (無) | — | 轉大寫對上轉小寫 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-39 | API | `api.yml` 被呼叫的成員名 `IsNullOrEmpty`(`$R.IsNullOrEmpty(…)`、`$R?.IsNullOrEmpty(…)`) | 方法名 | `IsNullOrWhiteSpace` | (無) | (無) | — | 問「只有空白的字串算不算沒填?」:只有空白時從算有值變成算沒填 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-40 | API | `api.yml` 被呼叫的成員名 `IsNullOrWhiteSpace`(`$R.IsNullOrWhiteSpace(…)`、`$R?.IsNullOrWhiteSpace(…)`) | 方法名 | `IsNullOrEmpty` | (無) | (無) | — | 問「只有空白的字串算不算沒填?」:只有空白時從算沒填變成算有值 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-41 | API | `api.yml` 成員存取 `StringComparison.Ordinal` 的成員名 | 方法名 | `OrdinalIgnoreCase` | (無) | (無) | — | 問「大小寫不同算不算同一個?」:分大小寫對上不分大小寫 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-42 | API | `api.yml` 成員存取 `StringComparison.OrdinalIgnoreCase` 的成員名 | 方法名 | `Ordinal` | (無) | (無) | — | 問「大小寫不同算不算同一個?」:不分大小寫對上分大小寫 | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-43 | API | `api.yml` 成員存取 `MidpointRounding.ToEven` 的成員名 | 方法名 | `AwayFromZero` | (無) | (無) | — | 問「剛好一半時怎麼進位?」:四捨六入五成雙(銀行家捨入)對上四捨五入 | 微軟 MidpointRounding 文件 https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-44 | API | `api.yml` 成員存取 `MidpointRounding.AwayFromZero` 的成員名 | 方法名 | `ToEven` | (無) | (無) | — | 問「剛好一半時怎麼進位?」:四捨五入對上四捨六入五成雙(銀行家捨入) | 微軟 MidpointRounding 文件 https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-45 | API | `api.yml` 被呼叫的成員名 `Floor`(`$R.Floor(…)`、`$R?.Floor(…)`) | 方法名 | `Ceiling` | (無) | (無) | — | 無條件捨去對上無條件進位 | 微軟 Math 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.floor ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Math Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-46 | API | `api.yml` 被呼叫的成員名 `Ceiling`(`$R.Ceiling(…)`、`$R?.Ceiling(…)`) | 方法名 | `Floor` | (無) | (無) | — | 無條件進位對上無條件捨去 | 微軟 Math 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.ceiling ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Math Methods);計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
+ | CS-47 | API | `api.yml` 被呼叫的成員名 `AddDays`(`$R.AddDays(…)`、`$R?.AddDays(…)`) | 方法名 | `AddHours` | (無) | (無) | — | 加的是天數對上小時數(期限、到期日差 24 倍) | 微軟 DateTime 文件 https://learn.microsoft.com/en-us/dotnet/api/system.datetime.adddays ;計劃〈實測〉2(2026-12-05 本機 .NET 9 實換) |
++| CS-48 | API | `api.yml` `$A.ThenInclude(…)`(後面沒有緊接另一個 `ThenInclude`) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | D-7 | 問「呼叫端會不會讀第二層關聯(明細的商品、商品的供應商)?」:沒載入時是 null 或空的,不會報錯 | 計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(鏈尾的 `ThenInclude` 拿掉後,斷言第二層欄位的測試紅、只數筆數的測試照綠;拿掉非鏈尾的編不過 CS1061) |
++| CS-50 | API | `api.yml` 被呼叫的成員名 `FirstOrDefaultAsync`(`$R.FirstOrDefaultAsync(…)`、`$R?.FirstOrDefaultAsync(…)`) | 方法名 | `FirstAsync`、`SingleOrDefaultAsync` | (無) | (無) | — | 問「找不到是正常情況還是錯誤?同一個條件出現兩筆算不算資料錯誤?」:找不到時從回空值變成丟例外;兩筆時從取第一筆變成丟例外(CS-20 的非同步版;用主鍵查時換成 `SingleOrDefaultAsync` 等價,放行理由寫「等價」) | 計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(兩個壞法各被一支測試殺掉;換 `SingleOrDefaultAsync` 要有同條件兩筆的資料) |
++| CS-51 | API | `api.yml` 被呼叫的成員名 `SingleAsync`(`$R.SingleAsync(…)`、`$R?.SingleAsync(…)`) | 方法名 | `SingleOrDefaultAsync`、`FirstAsync` | (無) | (無) | — | 問「找不到是正常情況還是錯誤?多筆算資料錯誤嗎?」:找不到時從丟例外變成回空值;多筆時從丟例外變成悄悄取第一筆(CS-21 的非同步版;專案把可空警告當錯誤時 `SingleOrDefaultAsync` 編不過,記成壞法編不過) | 計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(兩個壞法各被一支測試殺掉;加 `WarningsAsErrors=nullable` 時 `SingleOrDefaultAsync` 編不過 CS8602) |
++| CS-52 | API | `api.yml` `$A.EnsureSuccessStatusCode()`(鏈式或當運算式用;`resp.EnsureSuccessStatusCode();` 單獨一句、回傳 void 的運算式本體與 lambda 本體(接收者不是呼叫時)不收) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「對方回 4xx、5xx 時當失敗丟出去,還是把錯誤本體當資料往下處理?」:非成功的回應從丟例外變成照常往下讀本體 | 計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(對方回 500 要丟例外的測試紅,回 200 的照綠);沒查到專門講這個選擇的官方句子 |
++| CS-53 | SBR | `sbr.yml` 大括號區塊裡唯一一句的 `$A.EnsureSuccessStatusCode();`(接收者只收識別字,或不含呼叫與 `await` 的成員存取;不是唯一一句的由 CS-15 收) | 陳述起始 | (刪掉) | (無) | (無) | — | 問「對方回 4xx、5xx 時當失敗丟出去,還是當成功往下走?」:少了這一句,非成功的回應不再丟例外 | 計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(刪掉整句後對方回 500 要丟例外的測試紅;收窄後的三種唯一一句形狀——if 區塊、方法本體、lambda 區塊——另外各實測一次,都被「對方回 500 或 404 要丟例外」的測試殺掉) |
++| CS-54 | SBR | `sbr.yml` 大括號區塊裡唯一一句的 `$A.DisableForUnsafeHttpMethods();`(不是唯一一句的由 CS-15 收) | 陳述起始 | (刪掉) | (無) | (無) | D-14 | 問「這支 POST 被自動重送一次,對方會不會多建一筆?」:少了這一句,POST、PUT、PATCH、DELETE 失敗時也會被自動重試 | 微軟 HTTP 韌性 https://learn.microsoft.com/en-us/dotnet/core/resilience/http-resilience ;計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(刪掉後下游被打的次數從 1 變 4;收窄後的兩種唯一一句形狀——lambda 區塊、具名設定方法的本體——另外各實測一次,都是 1 變 4、被「POST 失敗不准自動重送」的測試殺掉) |
++| CS-55 | API | `api.yml` `$A.AddStandardResilienceHandler(…)`(後面還接 `.Configure(…)` 這類別的成員的、一整句或運算式本體與 lambda 本體而接收者不是呼叫的不收) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | D-13 | 問「對方偶爾慢或回 503,要自動重試,還是一次失敗就回給使用者?」:拿掉之後沒有重試、逾時與斷路,第一次失敗直接回 | 微軟 HTTP 韌性 https://learn.microsoft.com/en-us/dotnet/core/resilience/http-resilience ;計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(對方回 503 一次再成功的測試紅;只測了呼叫在鏈尾的寫法) |
++| CS-56 | API | `api.yml` 指派給 `MaxRetryAttempts` 的整數字面值(本來就是 1 的不收) | 運算元起始 | `1` | (無) | (無) | D-13 | 問「連續失敗幾次才放棄?」:只重試一次,連續失敗兩次以上就撐不到成功 | Polly 重試策略 https://www.pollydocs.org/strategies/retry (只看了搜尋摘要);計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(微軟韌性套件與 Polly v8 都被殺;合法範圍實測是 1 到 2147483647,換成 1 不會被選項驗證擋下) |
++| CS-58 | API | `api.yml` `[Authorize(…)]` 的引數清單(名字是 `Authorize`、`AuthorizeAttribute`,可帶命名空間;空的 `[Authorize()]` 不收) | 引數 | (刪掉) | (無) | (無) | — | 問「登入就能用,還是要特定角色或政策?」:刪掉引數只剩 `[Authorize]`,登入但角色不對的人從被擋(403)變成放行 | 計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(`Roles` 與 `Policy` 兩種都被「一般使用者要回 403」的測試殺掉,只測未登入與管理員的測試照綠;`AuthenticationSchemes` 沒測);沒查到專門講這個選擇的官方句子 |
++| CS-59 | API | `api.yml` `decimal.Round($A, $B, MidpointRounding.$M)`、`Decimal.Round(…)`(`$M` 只收 `ToZero`、`ToNegativeInfinity`、`ToPositiveInfinity`;`ToEven` 拿掉等價、`AwayFromZero` 歸 CS-44) | 運算元起始 | `decimal.Round($A, $B)` | (無) | (無) | D-15 | 問「這個金額是一律捨去(或一律進位),還是就近取整?」:拿掉捨入模式後變成就近取整(四捨六入五成雙),尾數在另一邊的金額結果不同(點數 3.67 從 3 變 4、手續費 1.5015 從 1.51 變 1.50) | 微軟 MidpointRounding 文件 https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding ;計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(`AwayFromZero` 的中點輸入測試紅、非中點照綠;第二輪五種模式各拿掉一次:`ToEven` 存活(等價)、`AwayFromZero` 只被中點測試殺、三種無條件模式被中點與「尾數在另一邊」的一般值測試殺,尾數在同一邊與整數結果的測試照綠) |
++| CS-60 | API | `api.yml` 成員存取 `CultureInfo.CurrentCulture` 的成員名(指派的左邊 `CultureInfo.CurrentCulture = …` 不收) | 方法名 | `InvariantCulture` | (無) | (無) | — | 問「這個字串是給當地使用者看的,還是寫檔、送外部系統用的?」:千分位與小數點從照使用者的地區變成固定格式 | 計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(測試把文化設成 de-DE 時紅,設成 en-US 的照綠) |
++| CS-61 | API | `api.yml` 成員存取 `TransactionScopeOption.RequiresNew` 的成員名 | 方法名 | `Required` | (無) | (無) | — | 問「外層失敗回滾時,這段(稽核紀錄、流水號)要不要留下?」:從自己一筆交易先提交,變成併進外層、外層回滾就跟著消失 | 微軟 TransactionScopeOption 文件 https://learn.microsoft.com/en-us/dotnet/api/system.transactions.transactionscopeoption ;計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(行程內交易式帳本與 SQL Server 2022 容器各跑一次,「下單失敗時稽核紀錄要留下」的測試紅,成功路徑照綠) |
++| CS-62 | API | `api.yml` 成員存取 `TransactionScopeOption.Required` 的成員名 | 方法名 | `RequiresNew` | (無) | (無) | — | 問「這段要跟外層一起成敗,還是自己先提交?」:巢狀時從併進外層變成自己先提交,外層回滾也收不回來(外面沒有交易時兩者等價,放行理由寫「等價」) | 微軟 TransactionScopeOption 文件 https://learn.microsoft.com/en-us/dotnet/api/system.transactions.transactionscopeoption ;計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(最外層的換了存活(等價);巢狀的被「付款被拒時訂單與明細都不留」殺掉;SQL Server 上巢狀的連成功路徑也紅——內層新交易看不到外層還沒提交的訂單,外鍵檢查等到逾時) |
++| CS-63 | API | `api.yml` 成員存取 `TransactionScopeOption.Suppress` 的成員名(`TransactionScopeAsyncFlowOption.Suppress` 不中) | 方法名 | `Required` | (無) | (無) | — | 問「這筆寫入(量測、通知紀錄)要不要因為外層回滾而消失?」:從不參加交易、寫了就留下,變成併進外層、外層回滾就跟著消失 | 微軟 TransactionScopeOption 文件 https://learn.microsoft.com/en-us/dotnet/api/system.transactions.transactionscopeoption ;計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(行程內帳本與 SQL Server 各跑一次,「下單失敗時量測仍要記到」的測試紅,成功路徑照綠) |
++| CS-64 | API | `api.yml` `$A.Include(…)`(後面緊接 `ThenInclude` 的不收) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | D-7 | 問「呼叫端會不會讀這個關聯(訂單的明細、訂單的客人)?」:沒載入時是空集合或 null,不會報錯 | 計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(後面直接接查詢、兩個 `Include` 連著的前一個與後一個,三種都被斷言關聯內容的測試殺掉,只看主檔欄位的測試照綠;後面緊接 `ThenInclude` 的編不過 CS1061) |
++| CS-65 | API | `api.yml` `$A.IgnoreQueryFilters()` | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「這支查詢要不要看到被全域篩選擋掉的資料(軟刪除的、別的租戶的)?」:拿掉之後全域篩選又生效,那些資料查不到 | 微軟 EF Core 全域查詢篩選 https://learn.microsoft.com/en-us/ef/core/querying/filters ;計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(「管理端看得到已刪除的訂單」的測試紅,只斷言清單非空的照綠) |
++| CS-67 | API | `api.yml` 被呼叫的成員名 `FirstAsync`(`$R.FirstAsync(…)`、`$R?.FirstAsync(…)`) | 方法名 | `FirstOrDefaultAsync`、`SingleAsync` | (無) | (無) | — | 問「找不到是正常情況還是錯誤?符合的一定只有一筆嗎?」:找不到時從丟例外變成回空值;多筆時從取第一筆變成丟例外(CS-19 的非同步版;用主鍵查時換成 `SingleAsync` 等價,放行理由寫「等價」) | 計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(換 `FirstOrDefaultAsync` 被「查無此單要丟找不到」殺掉;換 `SingleAsync` 在主鍵查詢存活(等價)、在「客人最新一張單」這種非唯一條件被殺;方法直接回傳那個 `Task` 又把可空警告當錯誤時 `FirstOrDefaultAsync` 編不過 CS8619) |
++| CS-68 | API | `api.yml` 被呼叫的成員名 `SingleOrDefaultAsync`(`$R.SingleOrDefaultAsync(…)`、`$R?.SingleOrDefaultAsync(…)`) | 方法名 | `SingleAsync`、`FirstOrDefaultAsync` | (無) | (無) | — | 問「找不到是正常情況還是錯誤?同一個條件出現兩筆算不算資料錯誤?」:找不到時從回空值變成丟例外;兩筆時從丟例外變成悄悄取第一筆 | 計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(換 `SingleAsync` 被「沒註冊過的信箱回空值」殺掉;換 `FirstOrDefaultAsync` 被「同信箱兩個帳號要報錯」殺掉,要有同條件兩筆的資料;方法直接回傳那個 `Task` 又把可空警告當錯誤時 `SingleAsync` 編不過 CS8619) |
++| CS-72 | SBR | `sbr.yml` 大括號區塊的直接子陳述 `$A.Property(…).OriginalValue = $B;` | 陳述起始 | (刪掉) | (無) | (無) | D-5 | 問「使用者看的是舊資料時,送出要不要被擋?」:少了這一句,比對的是剛從資料庫讀出來的版本,拿舊畫面送出也存得進去 | 微軟 ASP.NET Core 併發教學 https://learn.microsoft.com/en-us/aspnet/core/data/ef-rp/concurrency (只看了搜尋摘要);計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(「拿舊版本送出要被擋」的測試紅,版本正確的照綠) |
++| CS-73 | API | `api.yml` `Math.Round($A, $B, MidpointRounding.$M)`(`$M` 只收 `ToZero`、`ToNegativeInfinity`、`ToPositiveInfinity`;`ToEven` 拿掉等價、`AwayFromZero` 歸 CS-44) | 運算元起始 | `Math.Round($A, $B)` | (無) | (無) | D-15 | 問「這個數字是一律捨去(或一律進位),還是就近取整?」:拿掉捨入模式後變成就近取整(四捨六入五成雙),尾數在另一邊的結果不同(CS-59 的 `Math.Round` 版) | 微軟 MidpointRounding 文件 https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding ;計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(五種模式各拿掉一次,結果跟 CS-59 逐項相同——`ToEven` 存活、`AwayFromZero` 只被中點測試殺、三種無條件模式被中點與「尾數在另一邊」的一般值測試殺;`double` 多載的 `AwayFromZero` 也只被中點測試殺) |
++| CS-74 | API | `api.yml` 成員存取 `CultureInfo.InvariantCulture` 的成員名 | 方法名 | `CurrentCulture` | (無) | (無) | — | 問「這個字串是寫檔、送外部系統、拿去簽章的,還是給當地使用者看的?」:千分位與小數點從固定格式變成照機器的地區設定 | 計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(測試把文化設成 de-DE 時紅——格式化出來變 1.234,50、讀回 1,234.50 丟格式錯;設成 en-US 與不設文化的照綠;CS-60 的反方向) |
++| CS-75 | API | `api.yml` 成員存取 `MidpointRounding.ToZero`、`ToNegativeInfinity`、`ToPositiveInfinity` 的成員名(寫在三個引數的 `decimal.Round`、`Math.Round` 裡的不收,歸 CS-59、CS-73) | 方法名 | `AwayFromZero` | (無) | (無) | D-15 | 問「一律捨去(或一律進位),還是四捨五入?」:無條件捨去或進位對上四捨五入,尾數在另一邊的結果不同 | 微軟 MidpointRounding 文件 https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding ;計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(兩個引數的 `Math.Round`、`decimal.Round`、`double` 多載三種寫法各換一次,都被「尾數在另一邊」的一般值測試殺掉,尾數在同一邊與整數結果的照綠;三個引數的寫法也實測過會被殺,但那裡跟 CS-59、CS-73 問同一題,所以排除) |
+ 
+ ## 乾節點規則
+ 
+ 論文 3.1 的乾節點(arid node):命中節點的範圍內(含跨行引數)不產生壞法。每列對應 `configs/ast-grep/csharp-choice/rules-arid/` 裡 id 等於列號的規則。乾的呼叫單獨成一句時,連那一整句(含分號)一起算乾:刪陳述那一列(CS-15)命中的是整句,比裡面的呼叫大一圈,只把呼叫算乾擋不到它。
+ 
+ | 列號 | ast-grep 規則 | 乾的範圍 | 論文對應節 | 為什麼沒用 | 加入日期與依據 |
+ |---|---|---|---|---|---|
+-| CA-1 | `arid.yml` 記錄與除錯輸出的呼叫:成員名是 `LogTrace`、`LogDebug`、`LogInformation`、`LogWarning`、`LogError`、`LogCritical`(`ILogger` 的擴充方法,不看接收者);接收者叫 `logger`、`log`(可帶底線、`this.`、大寫開頭)的 `Log(…)`;Serilog 的 `Verbose`、`Debug`、`Information`、`Warning`、`Error`、`Fatal`、`Write`(接收者同上那一組,另認 `Log.Logger`、`Serilog.Log`);`Console.Write`、`Console.WriteLine`(含 `Console.Error`、`Console.Out`);`Debug.*`、`Trace.*` | 整個呼叫(含跨行引數);單獨成一句時連那一整句 | 論文附錄 A.1.1 | log 內容換了沒有測試會在意,改它只會產生沒人要補測試的存活 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.1、計劃範圍 4;2026-12-06 補 Serilog 的等級方法(依據 Serilog 文件的六個等級與 `Write`) |
++| CA-1 | `arid.yml` 記錄與除錯輸出的呼叫:成員名是 `LogTrace`、`LogDebug`、`LogInformation`、`LogWarning`、`LogError`、`LogCritical`(`ILogger` 的擴充方法,不看接收者);接收者叫 `logger`、`log`(可帶底線、`this.`、大寫開頭)的 `Log(…)`;Serilog 的 `Verbose`、`Debug`、`Information`、`Warning`、`Error`、`Fatal`,以及第一個引數是 `LogEventLevel` 成員(可帶命名空間與 `global::`,例 `Serilog.Events.LogEventLevel.Debug`)的 `Write`(接收者同上那一組,另認 `Log.Logger`、`Serilog.Log`;接收者後面可以接最多四段 `ForContext…(…)` 呼叫鏈,含 `?.`;看語法樹結構,巢狀泛型、多層括號、引數字串、鏈中間的註解都不影響);已知漏挑(語法樹分不出,不收,方向是多挑):`Write(level, …)` 第一個引數是變數、`Write(logEvent)`、五段以上的 `ForContext` 鏈、接收者不叫 logger 或 log 的;`Console.Write`、`Console.WriteLine`(含 `Console.Error`、`Console.Out`);`Debug.*`、`Trace.*` | 整個呼叫(含跨行引數);單獨成一句時連那一整句 | 論文附錄 A.1.1 | log 內容換了沒有測試會在意,改它只會產生沒人要補測試的存活 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.1、計劃範圍 4;2026-12-06 補 Serilog 的等級方法(依據 Serilog 文件的六個等級與 `Write`);2026-12-07 Serilog 改看語法樹結構、`Write` 只認第一個引數是等級(代碼審 code-CSharp選擇點回指b r2 p1 p2、r3 u1 b3) |
+ | CA-2 | `arid.yml` 型別名以 `Exception` 結尾的靜態 `Throw*` 呼叫(`ArgumentNullException.ThrowIfNull`、`ArgumentException.ThrowIfNullOrEmpty`、`ArgumentOutOfRangeException.ThrowIfNegative`、`ObjectDisposedException.ThrowIf` 這一類) | 整個呼叫;單獨成一句時連那一整句 | 論文附錄 A.1.5 | 引數檢查是給開發者的防呆,換掉它不代表功能需求少了 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.5、計劃範圍 4 |
+ | CA-3 | `arid.yml` `nameof(…)` | 整個 `nameof(…)` | 論文沒有對應節(C# 特有;計劃範圍 4 列入) | 只是把識別字變成字串(多半拿去當例外或記錄的參數名),換掉裡面的東西不是行為上的選擇 | 2026-12-05 第一批;依據計劃範圍 4 |

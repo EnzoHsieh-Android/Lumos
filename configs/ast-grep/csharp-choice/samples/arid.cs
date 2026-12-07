@@ -41,6 +41,14 @@ public class Arid
         Log.ForContext<Arid>().Information("x"); // HIT CA-1
         _log.ForContext("k", count).Warning("w"); // HIT CA-1
         Log.ForContext("k", Save2(name)).Error("e"); // HIT CA-1
+        Log.Write(Serilog.Events.LogEventLevel.Error, "e"); // HIT CA-1
+        Log.ForContext<List<int>>().Information("x"); // HIT CA-1
+        Log.ForContext("k", Wrap(Save2(name))).Information("x"); // HIT CA-1
+        Log.ForContext("k", "a;b)").Warning("w"); // HIT CA-1
+        Log?.ForContext<Arid>()?.Debug("d"); // HIT CA-1
+        Log.Write(MyLogEventLevel.Error, "e"); // MISS CA-1
+        Log.Write(level, "e"); // MISS CA-1
+        other.ForContext<Arid>().Information("x"); // MISS CA-1
         log.Write(stream); // MISS CA-1
         writer.Write("x"); // MISS CA-1
         _logger.Write(name); // MISS CA-1
