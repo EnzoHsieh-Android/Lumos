@@ -525,6 +525,11 @@ minor(折)
 - 量到的數字:`-k csharp` 287、`-k rulepack` 750、`-k lint_new` 295、`-k stop_lint` 79、`-k cs_choice` 997,都 0 紅;逐處改壞 90 處全紅;修前修後 Kotlin 整套、`--json`、`--choice-pack`、`--catalog-only` 四份輸出逐字相同;300 條規則的假包修前 39.9 秒、修後 39.5 秒。
 - 新增測試 4 支(S27–S30),測試共 26 支。
 
+**接上主線後的測試小修(2026-12-08)**
+
+- 六支要真的 ast-grep 的測試(空 catch、async void、TransactionScope、ignores 只用檔名、工作樹新增告警、回合結束鉤子),本機沒裝 ast-grep 時原本印一句就結束;改成丟出「只驗到原始碼」的跳過訊號,跟主線其他同類測試一致。
+- 起因:推送前檢查跑到零斷言守衛測試,它不准測試在一條斷言都沒跑的情況下安靜結束(看起來像通過)。只改測試的跳過寫法,規則、自檢、鉤子行為都沒動。
+
 ## 附錄
 
 **A. 規則本體(現行補丁原文再加 r1 折入的改動:`ignores`、SGC-1 新形狀、SGC-3 新訊息;前兩處 2026-12-07 已實跑(見 SGC-1 註解),SGC-3 新訊息是寫法示意;代號用定案前綴 SGC-;SGC-5 那條見現行補丁的 `rules-unwired/cs-transactionscope-suppress-in-async.yml`,落地時同樣要加 `ignores`;SGC-2 對 r1 c3/e3 的方法宣告限定與 `sender` 規則沒改寫法,落地時看樣本)**

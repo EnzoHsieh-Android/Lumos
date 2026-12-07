@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-11-05
-updated: 2026-12-06
+updated: 2026-12-07
 responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;自我檢查程式 check.py 的選擇點讀表與樣本自檢現在 Kotlin 與 C# 兩個語言共用(C# 由語言參數傳入,C# 的規則與型錄歸 [[Systems/csharp規則包]]);不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
 aliases: []
 about_code:
@@ -113,6 +113,8 @@ summary: |-
   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]check.py 的 CHOICE_FIRST_CAND({列號: 那一列某個候選樣板},現在是 C-1 到 C-4 的邊界互換)經 choice_tables 交出 first;自檢(_choice_first_cand)放在讀完列之後,只對「表裡有、類別是 ROR」的鍵驗值要是那一列候選之一,不是就整張表判壞(同 CHOICE_TIERS);表裡沒有(撤列、合成型錄)或不是 ROR 的鍵不起作用、不回報;型錄〈選擇點表〉說明段補一句指到常數 [出處:設計審 design-選擇點變異回報修補 r1 邊界、通才席] [因:只看常數本身的自檢會讓撤列或只帶別類的合成型錄整張表判壞] [不選:型錄表格加一欄(要動全部列與 section_table 欄位)] [test:t_choice_tables_first_cand_problems]
   WHY:型錄自檢程式的讀表函式改成收參數(型錄路徑、列號前綴、規則包目錄、排第一對照表),Kotlin 與 C# 共用同一個引擎,C# 的規則與型錄另放一個目錄;Kotlin 不帶參數時的結果不變,模組載入時不讀 C# 型錄 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 4] [因:C# 型錄的列號前綴、樣本副檔名與額外檢查(需補的 import 一律是無)跟 Kotlin 不同,但表格格式與自檢項目相同,另寫一支會兩邊漂] [不選:替 C# 另寫一支自檢程式] [test:t_cs_choice_catalog_isolated]
   WHY:[2026-12-06 [[Projects/新專案骨架首推正規路_計劃]]]刪陳述規則 C-18(sbr.yml)的不刪清單多兩支:直接寫在覆寫函式本體的 super.on<大寫開頭>(…),以及直接寫在覆寫 onCreate 本體裡、沒有接收者的 setContent、setContentView、enableEdgeToEdge;父鏈只看直接父層(statements → function_body → 帶 override 的 function_declaration),區域函式、lambda 裡的同名呼叫、非覆寫的同名 onCreate 裡的 setContentView、覆寫函式裡帶接收者的 x.onResume() 照產生刪除壞法(樣本逐行釘),引數與 lambda 內部照掃。分工規則:靠名稱認出、呼叫內部也不值得變異的放乾節點列(整個呼叫判乾),只有刪掉這個呼叫沒意義、內部要照掃的放 C-18 不刪清單(只停用刪除);型錄〈乾節點規則〉說明段寫明。樣本 samples/android-boilerplate.kt [出處:2026-12-03 新 Android 小專案實驗 T7;設計審 design-新專案骨架首推正規路 r1] [因:空白 Activity 範本的 super.onCreate、enableEdgeToEdge、setContent 被當成選擇點要人逐行交代] [不選:加乾節點列(setContent 整個呼叫判乾會連 lambda 裡整棵畫面程式不產生壞法);只看名稱不看覆寫;inside 加 stopBy: end(區域函式的 super.on… 也被排除);排除範本主題檔 Theme.kt(含真分支)] [test:t_skelpush_sbr_framework_calls_sample] [test:t_skelpush_empty_activity_no_choice_points] [test:t_skelpush_catalog_mentions_framework_calls]
+  WHY:自檢程式 check.py 另有 --alert-pack 參數模式,給 Kotlin 以外語言的告警規則包用(跟 --choice-pack 並列;第一個用的是 C# 包 configs/ast-grep/csharp/,家在 [[Systems/csharp規則包]]):規則包目錄、id 前綴、代號前綴、型錄節名、技能文件從命令列給,讀規則檔與訊息格式的判準跟 Kotlin 整套共用同一套;不帶它時 Kotlin 整套與 --choice-pack 的輸出一字不變 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 1(設計審 r1 a1)] [因:另寫一支自檢兩份判準會漂;別的語言的資料不寫進這支檔] [不選:替 C# 另寫一支自檢程式;C# 告警包不自檢] [test:t_kotlin_rulepack_check_unchanged_by_alert_pack]
+  WHY:--alert-pack 讀型錄〈告警型錄〉走共用的 section_table、命中檔歸屬走共用的 _sample_owner(加根目錄參數,不給就是 Kotlin 現行),不另寫一套;--catalog、--skill 明給的檔不在或不是 UTF-8、--catalog-section 明給的節不在都算問題,不印「沒比對」放行 [出處:代碼審 code-CSharp規則包地基 r1 a1、a2、c3、c4(governance/review-reports/code-CSharp規則包地基/r1-intake.md)] [因:兩套讀表的欄位規則會漂(短列被吞、多一格照過);路徑或節名打錯時文件對規則那半邊檢查會靜默消失] [不選:保留「沒比對」放行;另寫 _alert_owner] [test:t_csharp_rulepack_catalog_table_checks]
 verified_by:
   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"
@@ -141,7 +143,7 @@ verified_by:
 - `skills/kotlin-idioms/checks-catalog.md`:型錄。欄位與規則見它開頭的〈輸入與口徑〉;〈情境決策表〉是語意類情境的「看到這個 → 預設這樣寫 → 什麼時候例外」,列編號 D-n 只准往後加;〈待查證〉〈統計〉〈接電證據〉三節是手寫的,由 `check.py` 的 pending_problems、stats_problems、wiring_problems 核對(見摘要 WHY)。
 - `skills/kotlin-idioms/test-templates.md`:行為測試範本。型錄級含 C 的列裡有 56 列(T0–T5 純 JVM,T6–T13 要 Android 模組、Robolectric 或模擬器;2026-11-09 停用的 API-31、FLOW-3、DATA-63 改寫「未接(停用)」,不算在內)通電批次寫「行為測試或正向約束=範本 T<n>」,範本檔每組一節 `## T<n> `,節裡有依據、依賴、測試、假依賴、好寫法、壞寫法與紅綠矩陣;`check.py` 的 `template_problems`(由 `catalog_problems` 呼叫)只驗「型錄寫的組在範本檔有那一節」。範本的紅綠只在實驗專案跑過(本 repo CI 不跑 Gradle),改範本程式就照範本的骨架節重跑那一組(T0–T5 照〈實驗專案骨架〉,T6–T13 照〈Android 實驗專案骨架〉)、把結果補進驗證紀錄 [[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]](T6–T13 補進 [[Verification/2026-11-06_Android儀器測試範本與架構測試實跑]])。
 
-自我檢查程式是零依賴的獨立檔,YAML 規則檔與型錄表格用自己的行級讀法(情境題證據樣式自測、SARIF 探針、API 決策點、反查與 test-guard 接電檢查用 load_lumos 把旁邊的 scripts/lumos 當模組載入,借它的比對函式、新增告警閘的 SARIF 解析與 test-guard 的規則表;載不到就把原因當問題報出):規則檔統一寫成單行 `message:`、`id:` 不加引號,寫成別種形式會被報錯(不會漏報)。樣本目錄排除只認 `configs/ast-grep/<包>/samples/` 底下的 `.kt/.kts`(風險分級、測試防竄改比對、Room 守衛共用的 `_RULEPACK_SAMPLE_RE` 與每支檔有家的 `node_home.ignore` 兩處同一個範圍);消費專案若剛好有同形路徑的正式碼也會被排除,這是接受的取捨。
+自我檢查程式是零依賴的獨立檔,YAML 規則檔與型錄表格用自己的行級讀法(情境題證據樣式自測、SARIF 探針、API 決策點、反查與 test-guard 接電檢查用 load_lumos 把旁邊的 scripts/lumos 當模組載入,借它的比對函式、新增告警閘的 SARIF 解析與 test-guard 的規則表;載不到就把原因當問題報出):規則檔統一寫成單行 `message:`、`id:` 不加引號,寫成別種形式會被報錯(不會漏報)。樣本目錄排除只認 `configs/ast-grep/<包>/samples/` 底下的 `.kt/.kts` 加選擇點語言表各語言的副檔名(現況含 C# 的 `.cs`;風險分級、測試防竄改比對、Room 守衛共用的 `_RULEPACK_SAMPLE_RE` 由語言表衍生,每支檔有家的 `node_home.ignore` 另逐一列副檔名,兩處要同一個範圍);消費專案若剛好有同形路徑的正式碼也會被排除,這是接受的取捨。
 
 ## 怎麼改
 
