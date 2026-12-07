@@ -113163,8 +113163,407 @@ def t_comment_strip_keeps_strings_all_c_style():
         "class A: XCTestCase {\n  let u = \"a/*b\"\n  func testKept() {}\n  let v = \"*/\"\n}\n")})
     check("②Swift 同上", "testKept" in s, repr(s))
     m = _load_lumos_inproc()
-    check("③剝法只剩 c-style、c-style+strings、none", {p.get("comment_strip", "c-style") for p in m.TEST_PROFILES.values()}
-          <= {"c-style", "c-style+strings", "none"}, "")
+    # csharp+strings:C# 那列走 C# 語法剝字串(Projects/CSharp測試屬性共用清單_計劃 範圍 2);只退剝法時這裡一起拿掉
+    check("③剝法只剩 c-style、c-style+strings、csharp+strings、none", {p.get("comment_strip", "c-style") for p in m.TEST_PROFILES.values()}
+          <= {"c-style", "c-style+strings", "csharp+strings", "none"}, "")
+
+
+# ── C# 測試屬性共用清單(Projects/CSharp測試屬性共用清單_計劃)──
+# 判準來源:計劃〈預期值表〉逐列的輸入與預期(簽核過的例子);屬性名清單照 NUnit 與 MSTest 官方文件(計劃〈依據來源〉)。
+# expected 一律寫死字面,不呼叫被測的正則或建構函式產生。
+
+_CS3_OFFICIAL = ("Fact", "Theory", "SkippableFact", "Test", "TestCase", "TestCaseSource", "TestMethod", "DataTestMethod")
+
+
+def _cs3_repo(files, cfg=None):
+    """暫存 repo:寫進 files(位元組原樣,CRLF 不被改)與設定 → 根目錄。呼叫端用完要 _cs3_rm。
+    不擴充鄰居 _fs_discover 的理由:這組要讀 .lumos/config.json 的設定覆蓋(走 load_test_profile)、照位元組寫檔、用完刪暫存,
+    _fs_discover 三樣都沒有(它直接拿 TEST_PROFILES 原表、不刪暫存),改它會動到既有呼叫端;前綴 _cs3_ 避開選擇點測試已用的 _cs_。"""
+    import json as _j
+    root = Path(tempfile.mkdtemp(prefix="gctl-cs3-"))
+    for rel, text in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(text.encode("utf-8"))
+    if cfg is not None:
+        _fs_write(root, ".lumos/config.json", _j.dumps(cfg))
+    return root
+
+
+def _cs3_rm(root):
+    import shutil as _sh
+    _sh.rmtree(root, ignore_errors=True)
+
+
+def _cs3_discover(files, cfg=None):
+    """走 load_test_profile(含設定覆蓋)+ discover_test_methods 的名字集合;收尾刪暫存。"""
+    m = _load_lumos_inproc()
+    root = _cs3_repo(files, cfg)
+    try:
+        return m.discover_test_methods(root, m.load_test_profile(root))
+    finally:
+        _cs3_rm(root)
+
+
+def _cs3_classify(files, names, cfg=None):
+    """綁定狀態(real/fake/dangling),走 _platform_test_index + _classify_one(doctor Check T 與 guard list 的判法)。"""
+    m = _load_lumos_inproc()
+    root = _cs3_repo(files, cfg)
+    try:
+        _pd, sp, df, mf, hf, _lo = m._platform_test_index(root)
+        return {n: m._classify_one(f"x [test:{n}]", sp, df, mf, hf) for n in names}
+    finally:
+        _cs3_rm(root)
+
+
+def _cs3_spec_gate_push(files, tests):
+    """規格閘留痕推送閘(_spec_gate_push_one,done=True 已完成計劃)對一份留痕跑一次 → (擋下原因或 None, 放行那行)。
+    留痕過期判定、不做清單、逃逸記帳換成不做事的替身(這裡只驗「測試找不找得到 → 真跑或只記一句」那段);測試指令是 false(一跑就紅)。"""
+    m = _load_lumos_inproc()
+    root = _cs3_repo(files, {"test_profile": "csharp-xunit", "test": {"run_cmd": "false {method}"}})
+    saved = {k: getattr(m, k) for k in ("_spec_gate_push_stale", "_spec_gate_push_light", "_auto_escape", "_escape_auto_failed", "_git_head")}
+    m._spec_gate_push_stale = lambda *a, **k: (None, {"door": "low", "nogo_skipped": []}, None)
+    m._spec_gate_push_light = lambda *a, **k: None
+    m._auto_escape = lambda *a, **k: None
+    m._escape_auto_failed = lambda *a, **k: None
+    m._git_head = lambda *a, **k: "0" * 40
+    try:
+        pdata, split, default, mf, _hf, loose = m._platform_test_index(root)
+        return m._spec_gate_push_one(None, root, "Projects/甲_計劃.md", None, {"tests": list(tests)},
+                                     (split, default, mf, pdata["platforms"], "", loose), done=True)
+    finally:
+        for k, v in saved.items():
+            setattr(m, k, v)
+        _cs3_rm(root)
+
+
+def _cs3_names(rx, text):
+    m = _load_lumos_inproc()
+    return [m._test_name_of_match(mo) for mo in rx.finditer(text)]
+
+
+def t_bound_tests_cs_test_method_re_frameworks():
+    """[S1] 存在性檢查認 NUnit [Test]/[TestCase]/[TestCaseSource]、MSTest [TestMethod]/[DataTestMethod]、名字以 Fact/Theory 結尾的,
+    含 Attribute 尾、命名空間與 global:: 前綴、引數一層方括號、逗號合併、屬性之間夾整行預處理指令(含 CRLF)、泛型方法、修飾順序任意;
+    鏈 128 個屬性、本體 1000 字元、指令行 400 字元(下限);殘留索引收進所在的檔;規格閘留痕推送閘改判存在、進真跑。
+    判準:計劃〈預期值表〉S1 各列(寫死字面)。應抓到的錯:TEST_METHOD_RE 只認 xunit 三個 → ①②③⑤⑥⑦⑧⑨⑩⑪紅;
+    鏈上限低於 128 → ⑩紅;本體上限低於 1000 → ⑪紅;不認指令行 → ⑥⑫⑮紅;comment_strip 拿掉 csharp+strings → ⑯紅;
+    _spec_gate_push_one 不經 methods_for 判存在 → ⑰紅。"""
+    m = _load_lumos_inproc()
+
+    def disc(src):
+        return _cs3_discover({"Tests/T.cs": src})
+
+    src1 = ("public class A1 {\n  [Test] public void A() {}\n  [TestCase(1)] public void B() {}\n"
+            "  [TestMethod] public void C() {}\n  [DataTestMethod] public void D() {}\n}\n")
+    got = disc(src1)
+    check("①[Test]、[TestCase(1)]、[TestMethod]、[DataTestMethod] 四個都認得", got == {"A", "B", "C", "D"}, repr(got))
+    cls = _cs3_classify({"Tests/T.cs": src1}, ["A", "B", "C", "D"])
+    check("①綁定狀態都是 real(不判懸空或偽證據)", set(cls.values()) == {"real"}, repr(cls))
+    got = disc("public class A2 {\n"
+               "  [TestCase(new[] {1,2})] public void G(int[] a) {}\n"
+               "  [Test]\n  [TestCase(new int[] {1})]\n  public void H(int[] a) {}\n"
+               "  [Test] public virtual void V() {}\n"
+               "  [NUnit.Framework.TestAttribute] public void J() {}\n"
+               "  [TestCaseSource(nameof(Cases))] public void K(int x) {}\n}\n")
+    check("②引數一層方括號、後續屬性含方括號、virtual、命名空間加 Attribute 尾、TestCaseSource 單獨出現都認得",
+          got == {"G", "H", "V", "J", "K"}, repr(got))
+    raw_l = "public class A3 {\n  [Test] // 說明\n  public void L() {}\n}\n"
+    lens = _cs3_names(m.TEST_PROFILES["csharp-xunit"]["method_re"], raw_l)
+    check("③[Test] 接行尾註解:直接對原文跑(_lens_fallback 那一格的讀法)收不到 L(已知限制);discover 先剝註解認得",
+          "L" not in lens and disc(raw_l) == {"L"}, repr(lens))
+    got = disc("public class A4 {\n  [WindowsFact] public void M() {}\n  [Category(\"Slow\"), Test] public void N() {}\n"
+               "  [Priority(1), TestMethod] public void P() {}\n}\n")
+    check("④名字以 Fact 結尾、逗號合併(測試屬性在後)都認得", got == {"M", "N", "P"}, repr(got))
+    got = disc("public class A5 {\n  [TestMethod]\n#if NET_CORE\n  [Ignore]\n#endif\n  public async Task Q() {}\n}\n")
+    check("⑤屬性之間夾 #if/#endif 整行指令(msal-dotnet 形狀)認得 Q", got == {"Q"}, repr(got))
+    got = disc("public class A6 {\n  [Test] public async Task GetStream<T>() {}\n}\n")
+    check("⑥方法名後帶泛型參數認得 GetStream", got == {"GetStream"}, repr(got))
+    got = disc("public class A7 {\n  [Test] public async override Task Ov1() {}\n  [Test] public override async Task Ov2() {}\n}\n")
+    check("⑦async 與 override 順序任意兩個都認得", got == {"Ov1", "Ov2"}, repr(got))
+    got = disc("public class A8 {\n  [Category(\"a\"), TestCase(1, 2)] public void W(int x, int y) {}\n}\n")
+    check("⑧逗號合併、前面項目帶字串引數,認得 W", got == {"W"}, repr(got))
+    rows = "".join(f"  [DataRow(\"v{i}\")]\n" for i in range(128))
+    got = disc("public class A9 {\n  [TestMethod]\n" + rows + "  public void LC1(string a) {}\n}\n")
+    check("⑨[TestMethod] 後接 128 行 [DataRow] 認得 LC1(鏈下限 128)", got == {"LC1"}, repr(got))
+    rows = "".join(f"  [InlineData({i})]\n" for i in range(128))
+    got = disc("public class A10 {\n  [Theory]\n" + rows + "  public void LC2(int a) {}\n}\n")
+    check("⑩[Theory] 後接 128 行 [InlineData] 認得 LC2(鏈下限 128)", got == {"LC2"}, repr(got))
+    body = "TestCase(" + ("12, " * 300)[:990] + ")"
+    got = disc("public class A11 {\n  [" + body + "]\n  public void LC3(string a) {}\n}\n")
+    check("⑪單一 [TestCase(…)] 方括號之間 1000 字元認得 LC3(本體下限 1000)", len(body) == 1000 and got == {"LC3"}, f"{len(body)} {got!r}")
+    rows = "".join(f"#if X{i}\n  [DataRow({i})]\n#endif\n" for i in range(128))
+    got = disc("public class A12 {\n  [TestMethod]\n" + rows + "  public void LC4(string a) {}\n}\n")
+    check("⑫128 個 [DataRow] 各包 #if/#endif(兩屬性之間 2 行指令、不占鏈名額)認得 LC4", got == {"LC4"}, repr(got))
+    got = disc("public class A13 {\n  [global::NUnit.Framework.Test] public void G1() {}\n}\n")
+    check("⑬global:: 加命名空間前綴認得 G1", got == {"G1"}, repr(got))
+    got = disc("public class A14 {\n  [Values(new[]{1,2}), Test] public void V1() {}\n}\n")
+    check("⑭逗號合併、前面項目的小括號裡含一層方括號,認得 V1", got == {"V1"}, repr(got))
+    d = "#if NET_CORE && X"
+    d = d + " && Y" * ((400 - len(d)) // 5)
+    d = d + " " * (400 - len(d))
+    crlf = "\r\n".join(["public class A15 {", "  [TestMethod]", d, "  [Ignore]", "#endif", "  public async Task CR1() {}", "}", ""])
+    check("⑮CRLF:指令行 400 字元(下限)、每行 \\r\\n 結尾,直接對原文跑認得 CR1",
+          len(d) == 400 and _cs3_names(m.TEST_METHOD_RE, crlf) == ["CR1"], repr(_cs3_names(m.TEST_METHOD_RE, crlf)))
+    check("⑮同一份 CRLF 檔走 discover 也認得 CR1", disc(crlf) == {"CR1"}, "")
+    root = _cs3_repo({"Tests/U.cs": "public class U1 {\n  [TestMethod] public void U() {}\n}\n",
+                      "Tests/U2.cs": "public class U2c {\n  void Z() { var s = \"[Test] public void U2()\"; }\n}\n"})
+    try:
+        where = m._platform_name_files(m.load_platforms(root)["platforms"]["csharp-xunit"])
+    finally:
+        _cs3_rm(root)
+    check("⑯殘留索引(_platform_name_files):U 對到第一支檔、字串裡的 U2 不進索引",
+          {k: sorted(Path(p).name for p in v) for k, v in where.items()} == {"U": ["U.cs"]}, repr(where))
+    nunit = {"Tests/N.cs": "public class N1 {\n  [Test] public void NuCase() {}\n}\n"}
+    why, ok_line = _cs3_spec_gate_push(nunit, ["NuCase"])
+    check("⑰規格閘留痕推送閘:已完成計劃綁 NUnit [Test] 的測試 → 判存在、進真跑,紅了就擋",
+          why is not None and "留痕裡的測試沒全綠" in why and "NuCase" in why, f"{why!r} {ok_line!r}")
+    why, ok_line = _cs3_spec_gate_push(nunit, ["NoSuchCase"])
+    check("⑰對照:綁的名字真的不存在 → 照舊只記一句「留痕裡的測試找不到」、不擋",
+          why is None and ok_line and "留痕裡的測試找不到" in ok_line, f"{why!r} {ok_line!r}")
+
+
+def t_bound_tests_cs_test_method_re_negatives():
+    """[S6] 註解裡、字串裡(含 @$"…"、四引號原始字串)的屬性,名字只是包含官方名的別的屬性,官方名後接 . 的屬性,官方名只出現在
+    非測試屬性引數裡,後面接的方法都不算測試(走 discover_test_methods,判偽證據);多行 $@"…" 洞裡含雙引號是已知限制(會收)。
+    判準:計劃〈預期值表〉S6 各列(寫死字面)。應抓到的錯:comment_strip 退回 c-style 或 c-style+strings → ①③④紅;
+    名字後的邊界改回 \\b → ⑥紅;逗號合併改成「不含 ] 的任意字再找 ,名字」→ ⑤紅;清單改成「含 TestMethod 都算」→ ②紅。"""
+    def disc(src):
+        return _cs3_discover({"Tests/T.cs": src})
+
+    got = disc("public class B1 {\n  // [Test]\n  public void E() {}\n  void Z() { var s = \"[Test] public void E2()\"; }\n}\n")
+    check("①註解裡的 [Test]、字串裡整段屬性加方法簽章都不認", got == set(), repr(got))
+    for attr in ("TestFixture", "TestClass", "TestMethodExtension"):
+        got = disc("public class B2 {\n  [" + attr + "]\n  public void F() {}\n}\n")
+        check(f"②[{attr}](名字只是包含官方名)後接的 F 不認", got == set(), repr(got))
+    got = disc("public class B3 {\n  void Z() {\n    var s = @$\"\n[Test] public void Z(){}\n\"; }\n  [Test] public void Y(){}\n}\n")
+    check("③@$\"…\" 跨行字串裡的假測試不收、字串外的 Y 照收(只得 Y)", got == {"Y"}, repr(got))
+    got = disc("public class B4 {\n  void Z() {\n    var s = \"\"\"\"\n\"\"\"\n[Test] public void Z2(){}\n\"\"\"\";\n  }\n"
+               "  [Test] public void Y2(){}\n}\n")
+    check("④四引號原始字串裡含三引號與假測試,只得字串外的 Y2", got == {"Y2"}, repr(got))
+    got = disc("public class B5 {\n  [Category(Test.Slow)] public void X() {}\n}\n")
+    check("⑤[Category(Test.Slow)](官方名只在非測試屬性引數裡)後接的 X 不認", got == set(), repr(got))
+    got = disc("public class B5b {\n  [Category(Slow, Test, 2)] public void X2() {}\n}\n")
+    check("⑤引數裡的官方名前後剛好是逗號([Category(Slow, Test, 2)])也不認:前面項目用括號配對跳過", got == set(), repr(got))
+    got = disc("public class B6 {\n  [Test.Slow] public void X1() {}\n}\n")
+    check("⑥[Test.Slow](官方名後接 .)後接的 X1 不認", got == set(), repr(got))
+    got = disc("public class B7 {\n  void Z() {\n    var s = $@\"\n{(a ? \"x\" : \"y\")}\n[Test] public void Fake(){}\n\";\n  }\n"
+               "  [Test] public void Real(){}\n}\n")
+    check("⑦已知限制:多行 $@\"…\" 洞裡含雙引號,字串裡的 Fake 也被收成存在(放過、由真跑補上)", got == {"Fake", "Real"}, repr(got))
+    files = {"Tests/E.cs": "public class C1 {\n  // [Test]\n  public void E() {}\n  void Z() { var s = \"[Test] public void E2()\"; }\n}\n",
+             "Tests/F.cs": "public class C2 {\n  [TestFixture]\n  public void F() {}\n}\n",
+             "Tests/X.cs": "public class C3 {\n  [Category(Test.Slow)] public void X() {}\n  [Test.Slow] public void X1() {}\n}\n"}
+    cls = _cs3_classify(files, ["E", "E2", "F", "X", "X1"])
+    check("⑧這些名字在程式碼出現、但不是測試方法 → 綁定判偽證據(不是存在)", set(cls.values()) == {"fake"}, repr(cls))
+
+
+def t_bound_tests_cs_custom_regex_keeps_strings():
+    """[S3] 專案自設 test.method_regex 被採用時,C# 的剝法退回 c-style(從字串取名照升級前取得到);自設正則編不過時剝法不換;
+    範圍 2 的有界量詞範例寫法被採用(沒被 _safe_user_regex 退回);推送閘的偽證據訊息帶 attr_hint(含 test.method_regex 出口)。
+    判準:計劃〈預期值表〉S3 三列與範圍 2〈說明字樣〉釘死的字串。應抓到的錯:_apply_test_overrides 不換剝法 → ①紅;
+    沒採用時也換 → ②紅;推送閘偽證據訊息不帶 attr_hint → ④紅。"""
+    m = _load_lumos_inproc()
+    got = _cs3_discover({"Tests/T.cs": "public class D1 {\n  [Fact(DisplayName = \"計算總額\")]\n  public void T(){}\n}\n"},
+                        {"test": {"method_regex": r'\[Fact\(DisplayName\s*=\s*"([^"]+)"\)\]'}})
+    check("①自設正則從字串取名:得 計算總額(剝法退回 c-style,字串照留)", got == {"計算總額"}, repr(got))
+    got = _cs3_discover({"Tests/T.cs": "public class D2 {\n  void Z() { var s = \"[Test] public void Q9()\"; }\n  [Test] public void R9(){}\n}\n"},
+                        {"test": {"method_regex": "(a+)+$"}})
+    check("②自設正則沒被採用(巢狀量詞):沿用內建正則、剝法不換,字串裡的假測試不收", got == {"R9"}, repr(got))
+    ex = r"\[MyTest\][^\[\]]{0,200}(?:\[[^\]]{0,200}\][\s]{0,20}){0,16}public\s{1,4}(?:async\s{1,4})?(?:void|Task)\s{1,4}(\w{1,100})\s{0,4}\("
+    root = _cs3_repo({"Tests/T.cs": "public class D3 {\n  [MyTest]\n  [Category(\"a\")]\n  public void MyCase() {}\n}\n"},
+                     {"test": {"method_regex": ex}})
+    try:
+        prof = m.load_test_profile(root)
+        got = m.discover_test_methods(root, prof)
+    finally:
+        _cs3_rm(root)
+    check("③範例寫法(帶屬性鏈、全是有界量詞)被採用、得 MyCase", prof["method_re"].pattern == ex and got == {"MyCase"}, repr(got))
+    hint = ("[Fact]/[Theory]/[SkippableFact]/[Test]/[TestCase]/[TestCaseSource]/[TestMethod]/[DataTestMethod]"
+            "(另認名字以 Fact、Theory 結尾的;自訂屬性請設 test.method_regex,自設正則請用有界量詞)")
+    check("④attr_hint 照計劃釘死的字樣", m.TEST_PROFILES["csharp-xunit"]["attr_hint"] == hint, m.TEST_PROFILES["csharp-xunit"]["attr_hint"])
+    files = {"Tests/S.cs": "public class D4 {\n  [STATestMethod]\n  public void StaCase() {}\n}\n"}
+    cfg = {"test_profile": "csharp-xunit", "test": {"run_cmd": "false {method}"}}
+    st = _cs3_classify(files, ["StaCase"], cfg)["StaCase"]
+    root = _cs3_repo(files, cfg)
+    try:
+        res, err = m._run_bound_tests(root, [("S3", "csharp-xunit", "StaCase", st)])
+    finally:
+        _cs3_rm(root)
+    check("④推送閘:自訂屬性 [STATestMethod] 判偽證據、照擋(紅),訊息帶 test.method_regex 出口",
+          st == "fake" and res and res[0][3] == "red" and "偽證據" in res[0][4] and "test.method_regex" in res[0][4], f"{st} {res!r} {err}")
+    # 代碼審 r1 正確性席 #1:自設正則被採用後,提示不得再列內建屬性清單(那份清單這個專案已經不認),改指向自設正則
+    files = {"Tests/N.cs": "public class D5 {\n  [Test] public void NuCase() {}\n}\n"}
+    cfg = {"test_profile": "csharp-xunit", "test": {"run_cmd": "false {method}", "method_regex": r"\[MyTest\]\s{0,20}public\s{1,4}void\s{1,4}(\w{1,100})"}}
+    st = _cs3_classify(files, ["NuCase"], cfg)["NuCase"]
+    root = _cs3_repo(files, cfg)
+    try:
+        prof = m.load_test_profile(root)
+        res, err = m._run_bound_tests(root, [("S3", "csharp-xunit", "NuCase", st)])
+    finally:
+        _cs3_rm(root)
+    msg = res[0][4] if res else ""
+    check("⑤自設正則被採用:[Test] 判偽證據照擋,提示指向 test.method_regex、不列內建清單的 [TestCase]",
+          st == "fake" and res and res[0][3] == "red" and "method_regex" in msg and "[TestCase]" not in msg
+          and "[TestCase]" not in prof["attr_hint"], f"{st} {msg!r} {prof.get('attr_hint')!r} {err}")
+    # 代碼審 r2 正確性席 #1:提示只在自設正則被採用時才改;其他平台、多平台的設定位置都要守
+    builtin = m.TEST_PROFILES["csharp-xunit"]["attr_hint"]
+    p6 = m._apply_test_overrides(dict(m.TEST_PROFILES["csharp-xunit"]), {"method_regex": "(a+)+$"}, "test")
+    check("⑥自設正則沒被採用(巢狀量詞):提示維持內建清單", p6["attr_hint"] == builtin, p6["attr_hint"])
+    kt_rx = r"@MyTest\s{1,4}fun\s{1,4}(\w{1,100})"
+    p7 = m._apply_test_overrides(dict(m.TEST_PROFILES["kotlin-junit"]), {"method_regex": kt_rx}, "test")
+    check("⑦其他平台(kotlin)自設正則被採用:提示改指 test.method_regex、不留內建 @Test 清單",
+          "test.method_regex" in p7["attr_hint"] and "@ParameterizedTest" not in p7["attr_hint"], p7["attr_hint"])
+    p8 = m._apply_test_overrides(dict(m.TEST_PROFILES["csharp-xunit"]), {"method_regex": kt_rx}, "platforms['web']")
+    check("⑧多平台:提示指到那個平台自己的設定位置", "platforms['web'].method_regex" in p8["attr_hint"], p8["attr_hint"])
+    # 代碼審 r2 架構對齊席 F1:提示帶設定檔裡的平台鍵,推送閘印出前要跳脫控制字元(同 doctor Check T 走 _kill_esc)
+    pk = "we\x1b[31mb"
+    files = {"Tests/E.cs": "public class D9 {\n  [Test] public void EscCase() {}\n}\n"}
+    cfg = {"default_platform": pk, "platforms": {pk: {"profile": "csharp-xunit", "root": ".", "run_cmd": "false {method}",
+                                                     "method_regex": r"\[MyTest\]\s{0,20}public\s{1,4}void\s{1,4}(\w{1,100})"}}}
+    root = _cs3_repo(files, cfg)
+    try:
+        res, err = m._run_bound_tests(root, [("S3", pk, "EscCase", "fake")])
+    finally:
+        _cs3_rm(root)
+    msg = res[0][4] if res else ""
+    check("⑨推送閘偽證據訊息裡的設定值已跳脫(沒有原樣的 ESC 控制字元)、照擋",
+          res and res[0][3] == "red" and "method_regex" in msg and "\x1b" not in msg, f"{msg!r} {err}")
+
+
+def _cs3_cpu(rx, text):
+    """單一檔比對的 CPU 時間:time.process_time()、跑三次取最小值(計劃 S4 判法)。"""
+    import time as _t
+    best = None
+    for _ in range(3):
+        t0 = _t.process_time()
+        rx.findall(text)
+        dt = _t.process_time() - t0
+        best = dt if best is None else min(best, dt)
+    return best
+
+
+def t_bound_tests_cs_test_method_re_bounded():
+    """[S4] TEST_METHOD_RE 對病態輸入不超線性(process_time、三次取最小值、放大 4 倍耗時少於 8 倍);上限常數落在下限與天花板之間,
+    而且是正則真正的上限(剛好在上限認得、超過一格不認);最壞輸入的 tracemalloc 峰值 ≤ 64MB;pattern 沒有佔有式量詞與原子群組。
+    判準:計劃〈預期值表〉S4 各列。應抓到的錯:鏈或本體改回無界、分支不互斥 → ①紅;上限常數改到範圍外 → ③紅;
+    正則沒用常數(寫死別的數)→ ④紅;寫成佔有式 → ⑥紅。"""
+    import tracemalloc
+    m = _load_lumos_inproc()
+    rx = m.TEST_METHOD_RE
+
+    def npgsql(n):
+        blk = ("    [TestCase(1.5, NpgsqlDbType.Numeric, TestName = \"Decimal\")]\n    [TestCase(2, NpgsqlDbType.Integer)]\n"
+               "    [TestCase(3L, NpgsqlDbType.Bigint)]\n    public async Task Roundtrip<T>(T v) { }\n")
+        return blk * n
+
+    # 預期值表的尺寸:便宜的三種當基準(再放大 4 倍);貴的三種(每個起點都要往後掃滿鏈上限,一次就要數秒)當放大後那一份、
+    # 基準取它的四分之一——兩種取法都量到了表上的尺寸,倍率判法相同。
+    shapes = [
+        ("[TestCase(i, \"x\")] 2000→8000 行後接解析不了的方法", 2000,
+         lambda n: "".join(f"    [TestCase({i}, \"x\")]\n" for i in range(n)) + "    public void 9Bad(\n"),
+        ("[Test] 5000→20000 行後面沒有方法", 5000, lambda n: "    [Test]\n" * n),
+        ("[Fact( 沒收尾 20000→80000 行", 20000, lambda n: "    [Fact(\n" * n),
+        ("單行 20000→80000 個 [TestCase(1)]", 20000, lambda n: "[TestCase(1)]" * n),
+        ("[Test] 各接 500 個空白 2000→8000 組", 2000, lambda n: ("[Test]" + " " * 500) * n),
+        ("npgsql 形狀:多個 [TestCase] 後接 Roundtrip<T> 1500→6000 組", 1500, npgsql),
+    ]
+    for label, n, mk in shapes:
+        t1, t4 = _cs3_cpu(rx, mk(n)), _cs3_cpu(rx, mk(4 * n))
+        check(f"①{label}:放大 4 倍耗時少於 8 倍", t4 < 8 * t1, f"1x={t1:.4f}s 4x={t4:.4f}s")
+    got = _cs3_names(rx, npgsql(1500))
+    check("②npgsql 形狀認得 Roundtrip(每組一支)", got == ["Roundtrip"] * 1500, repr(got[:3]) + f" 共 {len(got)}")
+    ranges = {"_CS_RE_CHAIN_MAX": (128, 256), "_CS_RE_BODY_MAX": (1000, 2000), "_CS_RE_DIRECTIVE_MAX": (400, 800),
+              "_CS_RE_NS_SEGS_MAX": (8, 16), "_CS_RE_NAME_MAX": (256, 512), "_CS_RE_WS_MAX": (200, 400),
+              "_CS_RE_PIECES_MAX": (40, 80), "_CS_RE_MERGED_MAX": (8, 16)}
+    for name, (lo, hi) in ranges.items():
+        v = getattr(m, name, None)
+        check(f"③上限常數 {name} 在 {lo}–{hi} 之間", isinstance(v, int) and lo <= v <= hi, repr(v))
+    C, B, D = getattr(m, "_CS_RE_CHAIN_MAX", 0), getattr(m, "_CS_RE_BODY_MAX", 0), getattr(m, "_CS_RE_DIRECTIVE_MAX", 0)
+
+    def chain(n):
+        return "  [TestMethod]\n" + "".join(f"  [DataRow({i})]\n" for i in range(n)) + "  public void Ch() {}\n"
+
+    def body(n):
+        return "  [TestCase(" + "1" * (n - len("TestCase()")) + ")]\n  public void Bd() {}\n"
+
+    def direc(n):
+        return "  [TestMethod]\n" + "#if " + "X" * (n - 4) + "\n" + "#endif\n  public void Dr() {}\n"
+
+    check("④常數就是正則的上限:鏈剛好 C 個認得、C+1 個不認", C and _cs3_names(rx, chain(C)) == ["Ch"] and _cs3_names(rx, chain(C + 1)) == [], f"C={C}")
+    check("④本體剛好 B 字元認得、B+1 不認", B and _cs3_names(rx, body(B)) == ["Bd"] and _cs3_names(rx, body(B + 1)) == [], f"B={B}")
+    check("④指令行剛好 D 字元認得、D+1 不認", D and _cs3_names(rx, direc(D)) == ["Dr"] and _cs3_names(rx, direc(D + 1)) == [], f"D={D}")
+    S, N = getattr(m, "_CS_RE_NS_SEGS_MAX", 0), getattr(m, "_CS_RE_NAME_MAX", 0)
+    W, P, K = getattr(m, "_CS_RE_WS_MAX", 0), getattr(m, "_CS_RE_PIECES_MAX", 0), getattr(m, "_CS_RE_MERGED_MAX", 0)
+
+    def ns(n):
+        return "[" + "".join(f"N{i}." for i in range(n)) + "Test] public void Ns() {}\n"
+
+    def name(n):
+        return "[Test] public void " + "n" * n + "() {}\n"
+
+    def ws(n):
+        return "[Test]" + " " * n + "public void Ws() {}\n"
+
+    def pieces(n):
+        return "[TestCase(" + ", ".join("\"s\"" for _ in range(n)) + ")] public void Pc() {}\n"
+
+    def merged(n):
+        return "[" + "".join(f"C{i}, " for i in range(n)) + "Test] public void Mg() {}\n"
+
+    check("④命名空間前綴剛好 S 段認得、S+1 段不認", S and _cs3_names(rx, ns(S)) == ["Ns"] and _cs3_names(rx, ns(S + 1)) == [], f"S={S}")
+    check("④方法名剛好 N 字認得、N+1 字不認", N and _cs3_names(rx, name(N)) == ["n" * N] and _cs3_names(rx, name(N + 1)) == [], f"N={N}")
+    check("④一段空白剛好 W 字認得、W+1 字不認", W and _cs3_names(rx, ws(W)) == ["Ws"] and _cs3_names(rx, ws(W + 1)) == [], f"W={W}")
+    check("④本體裡剛好 P 個字串認得、P+1 個不認", P and _cs3_names(rx, pieces(P)) == ["Pc"] and _cs3_names(rx, pieces(P + 1)) == [], f"P={P}")
+    check("④測試屬性前面剛好 K 個逗號合併項目認得、K+1 個不認", K and _cs3_names(rx, merged(K)) == ["Mg"] and _cs3_names(rx, merged(K + 1)) == [], f"K={K}")
+    inner = ", ".join("\"" + "a" * 44 + "\"" for _ in range(40))
+    inner = inner + "1" * (1990 - len(inner))
+    mem_body = "TestCase(" + inner + ")"
+    mem = "".join("    [" + mem_body + "]\n" for _ in range(16)) + "    public void Mem1() {}\n"
+    tracemalloc.start()
+    try:
+        got = _cs3_names(rx, mem)
+        _cur, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    check("⑤記憶體:16 支本體 2000 字元、各含 40 個字串的 [TestCase] 後接 Mem1 → 認得 Mem1、tracemalloc 峰值 ≤ 64MB",
+          len(mem_body) == 2000 and mem_body.count("\"") == 80 and got == ["Mem1"] and peak <= 64 * 1024 * 1024,
+          f"本體 {len(mem_body)} 字 峰值 {peak / 1e6:.1f}MB {got!r}")
+    # 64MB 是計劃的天花板;上限都有界,所以「每個字元一個分支、群組加量詞」的寫法在這份輸入也只到約 4MB,攔不住形狀退化。
+    # 另加一條:展開式約 0.3MB(2026-12-07 實測),每字元一個分支約 4.3MB,門檻取兩者之間
+    check("⑤展開式:同一份輸入峰值 < 2MB(每字元一個分支的寫法約 4MB)", peak < 2 * 1024 * 1024, f"峰值 {peak / 1e6:.2f}MB")
+    check("⑥TEST_METHOD_RE.pattern 沒有佔有式量詞與原子群組(模組層要能在舊版 Python 載入)", _re_has_new_syntax(rx.pattern) is False, "")
+
+
+def t_bound_tests_cs_attr_names_single_source():
+    """[S5] C# 測試屬性的基本清單只有 _CS_TEST_ATTR_NAMES 一份、規則只有 _cs_test_attr_pattern() 一份,存在性檢查的 TEST_METHOD_RE
+    從它們組出:恰好認常數裡的名字加 Fact/Theory 結尾、Attribute 尾、命名空間與 global:: 前綴,不認前綴相符的別名與 [Test.Slow];
+    帶額外屬性名時套同一套邊界與前綴規則。(比對那份落地時在這支補它那個讀者與 git grep 基底名樣式。)
+    判準:計劃〈預期值表〉S5 那列與官方屬性名清單(寫死字面)。應抓到的錯:常數少一個名字 → ①②紅;TEST_METHOD_RE 自己手寫名字、
+    不從建構函式組 → ③紅;建構函式不吃額外名字或額外名字不套邊界 → ④紅。"""
+    import re as _re
+    m = _load_lumos_inproc()
+    check("①_CS_TEST_ATTR_NAMES 就是官方八個名字", tuple(getattr(m, "_CS_TEST_ATTR_NAMES", ())) == _CS3_OFFICIAL,
+          repr(getattr(m, "_CS_TEST_ATTR_NAMES", None)))
+    src = "public class E1 {\n" + "".join(f"  [{n}] public void Attr_{n}() {{}}\n" for n in _CS3_OFFICIAL) + (
+        "  [WindowsFact] public void Attr_WF() {}\n  [TestCaseX] public void Alias1() {}\n  [FactoryX] public void Alias2() {}\n"
+        "  [TestAttribute] public void Attr_TA() {}\n  [NUnit.Framework.Test] public void Attr_NS() {}\n"
+        "  [global::NUnit.Framework.Test] public void Attr_GL() {}\n  [Test.Slow] public void Alias3() {}\n}\n")
+    got = _cs3_discover({"Tests/T.cs": src})
+    want = {f"Attr_{n}" for n in _CS3_OFFICIAL} | {"Attr_WF", "Attr_TA", "Attr_NS", "Attr_GL"}
+    check("②存在性檢查恰好認常數裡每個名字與 WindowsFact、TestAttribute、命名空間、global:: 前綴;Alias1–3 不認", got == want,
+          f"多:{sorted(got - want)} 少:{sorted(want - got)}")
+    build = getattr(m, "_cs_test_attr_pattern", None)
+    pat = build() if build else None
+    check("③TEST_METHOD_RE 從 _cs_test_attr_pattern() 組出(不另寫一份名字)、建構函式回傳非擷取", pat is not None
+          and pat in m.TEST_METHOD_RE.pattern and _re.compile(pat).groups == 0, "")
+    if build:
+        ext = _re.compile(r"\[(?:" + build(("MyTest",)) + ")")
+        base = _re.compile(r"\[(?:" + build() + ")")
+        acc = ["[MyTest]", "[MyTestAttribute]", "[Ns.MyTest(1)]", "[global::Ns.MyTest]", "[Test]"]
+        rej = ["[MyTestX]", "[MyTest.Slow]", "[XMyTest]"]
+        check("④帶額外名字 MyTest:套同一套 Attribute 尾、前綴、邊界;不帶時不認 MyTest",
+              all(ext.match(s) for s in acc) and not any(ext.match(s) for s in rej) and base.match("[MyTest]") is None,
+              repr([(s, bool(ext.match(s))) for s in acc + rej]))
 
 
 def t_comment_strip_big_string_memory():

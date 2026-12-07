@@ -496,7 +496,7 @@ Systems 節點記錄的是「做完的功能描述」（現在是什麼），天
 KEY:★INVARIANT★ 點數不足 → INSUFFICIENT_POINTS,在扣點/寫 Registration 之前擋下 ... [test:ActivitySignupInsufficientPointsRejected]
 ```
 
-- **doctor Check T 強制**：`lumos doctor` 把每條 ★INVARIANT★ 對到一個真實 `[Fact]/[Theory]/[SkippableFact]` 方法（`discover_test_methods` 認真方法，**非子字串比對**——綁到散文/工具方法/拼錯 = 偽證據,擋）。裸合約（沒綁）也擋。
+- **doctor Check T 強制**：`lumos doctor` 把每條 ★INVARIANT★ 對到一個真實的測試方法(C# 認 xunit `[Fact]/[Theory]/[SkippableFact]`、NUnit `[Test]/[TestCase]/[TestCaseSource]`、MSTest `[TestMethod]/[DataTestMethod]` 與名字以 Fact、Theory 結尾的屬性;自訂屬性要專案自設 `test.method_regex`)（`discover_test_methods` 認真方法，**非子字串比對**——綁到散文/工具方法/拼錯 = 偽證據,擋）。裸合約（沒綁）也擋。
 - **① 先判平台（綁 [test:] 的第 0 步;單技術棧專案可略過）**：問「這條合約由**哪個平台/repo 的測試**驗?」——
   | 情境 | 綁法 |
   |------|------|

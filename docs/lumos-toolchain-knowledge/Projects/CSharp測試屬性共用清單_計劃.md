@@ -39,9 +39,9 @@ PRIOR-ART: 同 repo 沿用五樣——選擇點那批的 `TEST_METHOD_RE`(方法
 
 RETIRE-IF: `scripts/lumos` 的 `TEST_PROFILES["csharp-xunit"]` 不再以 `TEST_METHOD_RE` 當 `method_re`(存在性檢查改用別的認法,例如改讀語法樹)時,這份的正則擴充與綁它的測試(S1、S3、S4、S6 各支)一起撤;`_CS_TEST_ATTR_NAMES`、`_cs_test_attr_pattern()` 與 S5 那支測試在比對那半還從它們組正則時留著(〈回退〉第 1 步與第 2 步兩處的同一條但書:常數與建構函式在第 1 步、S5 測試在第 2 步)。判法是機械的:讀那一列的 `method_re` 指向誰。[[Projects/CSharp測試比對_計劃]]、[[Projects/CSharp綁定測試讀結果檔_計劃]] 任一份退回時這份不撤(〈回退〉)。
 
-REVISIT:[when-symbol:scripts/lumos::_CS_TEST_ATTR_NAMES][by:2027-01-31] 實作後代碼審重新量 r3 折入的效能條款(CPU 時間判法、記憶體 64MB、上限常數範圍),量不過就回頭改設計
+REVISIT:[when-symbol:scripts/lumos::_CS_TEST_ATTR_NAMES][by:2027-01-31] 實作後代碼審重新量 r3 折入的效能條款(CPU 時間判法、記憶體 64MB、上限常數範圍),量不過就回頭改設計 [closed:2026-12-07 實作已量:測試 t_bound_tests_cs_test_method_re_bounded 量 CPU 時間放大 4 倍少於 8 倍、tracemalloc 峰值不超過 64MB、8 個上限常數落在範圍內,代碼審三輪全綠]
 
-REVISIT:[when-symbol:scripts/lumos::_CS_TEST_ATTR_NAMES][by:2027-03-31] 實作代碼審效能組再出 major,就另開計劃把屬性鏈判讀換成線性掃描器(profile 的 `method_re` 介面、專案自設 `test.method_regex` 與所有 `findall` 讀者的改動列入那份計劃);沒出就在這行加 `[closed:]`
+REVISIT:[when-symbol:scripts/lumos::_CS_TEST_ATTR_NAMES][by:2027-03-31] 實作代碼審效能組再出 major,就另開計劃把屬性鏈判讀換成線性掃描器(profile 的 `method_re` 介面、專案自設 `test.method_regex` 與所有 `findall` 讀者的改動列入那份計劃);沒出就在這行加 `[closed:]` [closed:2026-12-07 實作代碼審三輪(code-CSharp測試屬性共用清單)沒有效能類 major,不另開線性掃描器計劃]
 
 REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-01-31] 比對那份([[Projects/CSharp測試比對_計劃]])落地時,把 S5 比對那半的斷言寫成「常數裡每個名字加 `Attribute` 尾都被比中」(它的預篩改成只比以 `Attribute` 結尾的基底名,見那份 r1 設計審),並同步這份 S5 條款與預期值表的字面
 

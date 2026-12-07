@@ -6132,16 +6132,72 @@ RESIDUAL_REF_RE = re.compile(r"\[residual:\s*([^\]]+)\]")
 _INV_TAG_KEYS = ("test", "audit", "kill", "src", "git", "residual")
 INV_TAG_RE = re.compile(r"\[(?:(?:" + "|".join(_INV_TAG_KEYS) + r"):\s*[^\]]+|manual:\s*[^\]]*|keeps)\]")   # keeps=風險低「維持既有行為」裸標籤(雙向門放行_計劃 S15)   # manual 允許空(要能剝掉 [manual: ]),其餘照舊至少一字
 KILL_REF_RE = re.compile(r"\[kill:\s*recipes\s*\]")
-# 真實可執行測試方法:xUnit 屬性([Fact]/[Theory]/[SkippableFact],含 (Skip=..) 變體)
-# + 可選後續屬性(InlineData/MemberData/Trait)→ 存取修飾 → 可選 async → 回傳型別 → 方法名。
-# B6 審計:Check T 不能只做子字串比對(會把「散文裡剛好提到的字」當證據);必須認到真方法。
-TEST_METHOD_RE = re.compile(
-    r"\[(?:Fact|Theory|SkippableFact)\b[^\]]*\]"
-    r"(?:\s*\[[^\]]*\])*"
-    r"\s*(?:public|internal|protected|private)\s+(?:async\s+)?"
-    r"[\w.<>,\[\]\?]+\s+"
-    r"([^\W\d]\w*)\s*\(",   # 方法名:字母或底線開頭(含非 ASCII,例 計算總額;Projects/CSharp選擇點回指_計劃 範圍 3),數字開頭不收
-    re.S)
+# ── C# 測試屬性(Projects/CSharp測試屬性共用清單_計劃 範圍 1、2)──
+# 基本清單只有這一份:三家框架的官方屬性名(xunit Fact/Theory/SkippableFact、NUnit Test/TestCase/TestCaseSource、
+# MSTest TestMethod/DataTestMethod),整個相等才算。認屬性名的規則只寫在 _cs_test_attr_pattern();存在性檢查的 TEST_METHOD_RE
+# 與比對那半判有無測試屬性的正則([[Projects/CSharp測試比對_計劃]])都從這兩樣組出,不各抄一份名字。
+_CS_TEST_ATTR_NAMES = ("Fact", "Theory", "SkippableFact", "Test", "TestCase", "TestCaseSource", "TestMethod", "DataTestMethod")
+_CS_TEST_ATTR_SUFFIXES = ("Fact", "Theory")   # 名字以這兩個結尾的也算(例 WindowsFact,xunit 擴充套件的慣例)
+# 有界量詞的上限(計劃範圍 2〈效能〉:每個有下限與天花板,天花板=下限 2 倍;t_bound_tests_cs_test_method_re_bounded 讀常數斷言範圍,
+# 也斷言「剛好在上限認得、超過一格不認」)。一律數字元或個數:
+_CS_RE_CHAIN_MAX = 128      # 測試屬性後面接幾個屬性(方括號);夾在中間的指令行不占名額。範圍 128-256
+_CS_RE_BODY_MAX = 2000      # 單一屬性本體:方括號之間、到第一個 ] 的字元數(含屬性名與小括號;本體裡沒有內層 ] 時就是全部字元)。範圍 1000-2000
+_CS_RE_DIRECTIVE_MAX = 400  # 整行預處理指令:從 # 到行尾的字元數,不含 \r、\n。範圍 400-800
+_CS_RE_NS_SEGS_MAX = 8      # 屬性名前面的命名空間段數。範圍 8-16
+_CS_RE_NAME_MAX = 256       # 名字長度(屬性名每段、方法名、回傳型別、泛型參數)。範圍 256-512
+_CS_RE_WS_MAX = 256         # 各處一段空白(含換行)。範圍 200-400
+_CS_RE_PIECES_MAX = 64      # 單一屬性本體裡內層方括號與字串的個數(字串裡的跳脫個數也用它)。範圍 40-80
+_CS_RE_MERGED_MAX = 16      # 同一對方括號裡排在測試屬性前面、用逗號合併的項目個數。範圍 8-16
+_CS_METHOD_MODIFIERS = ("async", "static", "virtual", "override", "sealed", "new", "unsafe", "partial", "extern")
+
+
+def _cs_test_attr_pattern(extra=()):
+    """C# 測試屬性「屬性名」那一段的正則(非擷取群組;多一個擷取群組,_test_name_of_match 取到的方法名就會被屬性名蓋掉)。
+    三條規則寫在這裡:
+    ①名字是 _CS_TEST_ATTR_NAMES(加 extra)其中一個、整個相等,或以 Fact、Theory 結尾(例 WindowsFact);名字只是含 TestMethod 的不算;
+    ②可帶 Attribute 尾與命名空間前綴(NUnit.Framework.Test),前綴最前面可帶 global::;
+    ③名字(與 Attribute 尾)後面只可接 (、]、, 或空白——用前瞻、不吃字元(逗號合併與收尾的 ] 留給後面接)。不用 \\b:\\b 在 t 與 . 之間成立,
+      會放過 [Test.Slow],而且官方名後接 \\b 就不可能再接 Attribute 尾。
+    extra:額外的屬性名(比對那半找到的自訂屬性),套同一套邊界、Attribute 尾與前綴規則;不帶時就是存在性檢查用的那一段。"""
+    names = sorted(set(_CS_TEST_ATTR_NAMES) | {str(x) for x in extra if str(x)}, key=lambda v: (-len(v), v))
+    return (r"(?:global::)?(?:\w{1,%d}\.){0,%d}(?:%s|\w{0,%d}(?:%s))(?:Attribute)?(?=[\s(\],])"
+            % (_CS_RE_NAME_MAX, _CS_RE_NS_SEGS_MAX, "|".join(re.escape(x) for x in names),
+               _CS_RE_NAME_MAX, "|".join(_CS_TEST_ATTR_SUFFIXES)))
+
+
+def _cs_test_method_pattern():
+    """存在性檢查的 TEST_METHOD_RE 全文:測試屬性(可與別的屬性逗號合併)→ 後續屬性鏈(屬性之間可夾整行預處理指令)
+    → 存取修飾 → 修飾詞(順序任意)→ 回傳型別 → 方法名(唯一的擷取群組)→ 可選泛型參數 → (。
+    ★形狀(計劃範圍 2〈效能〉)★:每個量詞都有上限(上面的常數);屬性本體與字串寫成展開式——一般字元用單一字元類一段一段吃,
+    只有遇到內層方括號或字串才進群組(每個字元一個分支、群組加量詞的寫法每個迭代存一格回溯狀態,記憶體隨內容線性膨脹;
+    同型事故見 _C_STRIP_PAT 上方的註解);相鄰兩段的字元類互斥(同一段文字只有一種吃法)。不用佔有式量詞與原子群組:
+    TEST_PROFILES 在模組載入時就引用它,舊版 Python 載入時編不過會連「請改用 3.14」都印不出來(t_bound_tests_cs_test_method_re_bounded 用
+    _re_has_new_syntax 斷言)。本體上限用前瞻數到第一個 ]:本體裡沒有內層方括號時就是方括號之間的全部字元。"""
+    B, P, W, N = _CS_RE_BODY_MAX, _CS_RE_PIECES_MAX, _CS_RE_WS_MAX, _CS_RE_NAME_MAX
+    ws0, ws1 = r"\s{0,%d}" % W, r"\s{1,%d}" % W
+    cap = r"(?=[^\]]{0,%d}\])" % B                                   # 本體到第一個 ] 不超過 B 字元
+    strl = r'"[^"\\\n]{0,%d}(?:\\.[^"\\\n]{0,%d}){0,%d}"' % (B, B, P)  # 字串常值(展開式;跳脫一個一個吃)
+    inner = r"\[[^\[\]]{0,%d}\]" % B                                 # 一層內層方括號(new[] {1,2})
+    run = r'[^\[\]"]{0,%d}' % B
+    body = r"%s(?:(?:%s|%s)%s){0,%d}" % (run, inner, strl, run, P)   # 方括號裡:一般字元、內層方括號、字串
+    arun = r'[^()\[\]"]{0,%d}' % B
+    args = r"\(%s(?:(?:\([^()]{0,%d}\)|%s|%s)%s){0,%d}\)" % (arun, B, inner, strl, arun, P)   # 一組小括號,裡面可含一層小括號或方括號與字串
+    ident = r"\w{1,%d}" % N
+    item = r"(?:global::)?%s(?:\.%s){0,%d}(?:%s%s)?" % (ident, ident, _CS_RE_NS_SEGS_MAX, ws0, args)   # 測試屬性前面的合併項目:用括號配對跳過
+    first = r"\[%s%s(?:%s%s,%s){0,%d}%s%s\]" % (cap, ws0, item, ws0, ws0, _CS_RE_MERGED_MAX, _cs_test_attr_pattern(), body)
+    sep = r"%s(?:\#[^\r\n]{0,%d}\r?\n%s){0,2}" % (ws0, _CS_RE_DIRECTIVE_MAX - 1, ws0)   # 空白,與至多 2 行整行預處理指令(行尾可為 \r\n)
+    chain = r"(?:%s\[%s%s\]){0,%d}" % (sep, cap, body, _CS_RE_CHAIN_MAX)
+    head = r"%s(?:public|internal|protected|private)(?:%s(?:%s)(?=\s)){0,%d}%s" % (
+        sep, ws1, "|".join(_CS_METHOD_MODIFIERS), len(_CS_METHOD_MODIFIERS), ws1)
+    tail = r"[\w.<>,\[\]\?]{1,%d}%s([^\W\d]\w{0,%d})(?:<[^()]{0,%d}>)?%s\(" % (N, ws1, N - 1, N, ws0)
+    return first + chain + head + tail
+
+
+# 真實可執行測試方法(存在性檢查):xunit、NUnit、MSTest 的測試屬性(_CS_TEST_ATTR_NAMES 經 _cs_test_attr_pattern() 組出;
+# 含 (Skip=..) 這類引數、逗號合併)+ 可選後續屬性(InlineData/DataRow/Trait…,可夾整行預處理指令)→ 存取修飾 → 修飾詞 → 回傳型別 → 方法名。
+# 不認自訂屬性(出口是專案自設 test.method_regex)。B6 審計:Check T 不能只做子字串比對(會把「散文裡剛好提到的字」當證據);必須認到真方法。
+# 方法名:字母或底線開頭(含非 ASCII,例 計算總額;Projects/CSharp選擇點回指_計劃 範圍 3),數字開頭不收。
+TEST_METHOD_RE = re.compile(_cs_test_method_pattern(), re.S)
 # 2026-09-08 補 .swift/.dart 與 ESM/CJS 變體:Check Y 的碼庫掃描(build_code_haystack)走這張表,不走
 # SYMBOL_PROFILES 的 code_exts——少了 .swift 時 Swift 專案每個符號都被判「查無」(t_checky_swift_and_typescript_profiles 抓到)。
 CODE_EXTS_T = {".cs", ".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue",
@@ -6313,7 +6369,14 @@ TEST_PROFILES = {
     "csharp-xunit": {
         "exts": {".cs"}, "method_re": TEST_METHOD_RE, "scaffold_ext": ".cs",
         "dir_mode": "suffix", "rglob_under": None,
-        "attr_hint": "[Fact]/[Theory]/[SkippableFact]", "fail_hint": "Assert.Fail",
+        # csharp+strings:照 C# 語法剝註解、清字串(認 $、$$、$@、@$、逐字與原始字串),字串裡寫著的屬性加方法簽章不算測試;
+        # 不用 Java 的 c-style+strings(一般 C 式剝法不認 @$"…" 與三個以上引號的原始字串)。
+        # custom_regex_strip:專案自設 test.method_regex 被採用時剝法退回 c-style(自設正則可能從字串取名,
+        # 例 [Fact(DisplayName = "…")]);只放 C# 這列(Projects/CSharp測試屬性共用清單_計劃 範圍 2)
+        "comment_strip": "csharp+strings", "custom_regex_strip": "c-style",
+        "attr_hint": "/".join(f"[{_n}]" for _n in _CS_TEST_ATTR_NAMES)
+                     + "(另認名字以 Fact、Theory 結尾的;自訂屬性請設 test.method_regex,自設正則請用有界量詞)",
+        "fail_hint": "Assert.Fail",
         "dirs": {"pure": (["Tests"], ["IntegrationTests"]),
                  "behavioral": (["IntegrationTests"], []),
                  "state": (["IntegrationTests"], [])},
@@ -6490,6 +6553,12 @@ def _apply_test_overrides(prof, ov, where):
         rx, err = _safe_user_regex(ov["method_regex"])   # F2:編譯 + ReDoS 探針
         if rx is not None:
             prof["method_re"] = rx
+            # 設定列有 custom_regex_strip(C# 那列)時,自設正則被採用就換剝法:自設正則可能從字串取名,連字串一起剝會全取不到
+            # (Projects/CSharp測試屬性共用清單_計劃 範圍 2);沒被採用(編不過、巢狀量詞)時剝法不換
+            if prof.get("custom_regex_strip"):
+                prof["comment_strip"] = prof["custom_regex_strip"]
+            # 提示改指向自設正則:內建的屬性清單這個專案已經不認,照印會誤導(推送閘偽證據訊息與 doctor Check T 都讀它;代碼審 r1)
+            prof["attr_hint"] = f"本專案自設的 {where}.method_regex 比得到的寫法"
         else:
             print(f"⚠ {where}.method_regex 不採用({err}),沿用 profile 內建", file=sys.stderr)
     return prof
@@ -7295,14 +7364,19 @@ def _test_name_of_match(m, unescape=False, edge_strict=False):
 def _strip_test_comments(txt, strip):
     """測試檔內容去註解(語言感知):discover_test_methods 與殘留索引找測試所在的檔(_residual_test_files)共用這一份(代碼審 r1 G3;
     r2 架構席:放在主要呼叫者 discover_test_methods 旁邊,找剝註解邏輯的人會先來這一帶找)。
-    剝法兩種(加 python 的 "none" 不剝,理由見 discover_test_methods),都走共用的 _strip_c_comments(一趟由左往右,先認字串字面、
+    剝法三種(加 python 的 "none" 不剝,理由見 discover_test_methods),都走共用的 _strip_c_comments(一趟由左往右,先認字串字面、
     再認 // 與 /*..*/ 註解;每個位置只走一次=線性):
     - c-style:字串原樣留下(字串標題型的名字就在裡面)、註解刪掉。2026-10-15 起所有 c-style 的語言都走這種(代碼審
       code-測試名收自由字串 r1 編排者裁):舊的兩段式不認字串,字串裡的 // 或 /* 在每種語言都會截斷或吞掉後面的測試。
       已知限制:JS 的正規表示式字面(/'/)會被當成字串開頭(回頭條件寫在 Systems/test-profile-multiplatform)。
-    - c-style+strings(java):同一趟,另把字串內容清空、保留引號,字串裡寫著方法簽章才不會被當成真測試。"""
+    - c-style+strings(java):同一趟,另把字串內容清空、保留引號,字串裡寫著方法簽章才不會被當成真測試。
+    - csharp+strings(C#):照 C# 語法剝(_strip_c_comments(blank_strings=True, csharp=True),掃描本體 _cs_strip_spans:認 $、$$、$@、@$、
+      逐字字串與三個以上引號的原始字串),字串內容同樣清空。一般 C 式剝法不認 @$"…" 與原始字串,字串裡的假測試照收、字串外的真測試反被吃掉
+      (Projects/CSharp測試屬性共用清單_計劃 範圍 2)。"""
     if strip in ("c-style", "c-style+strings"):
         return _strip_c_comments(txt, blank_strings=(strip == "c-style+strings"))
+    if strip == "csharp+strings":
+        return _strip_c_comments(txt, blank_strings=True, csharp=True)
     return txt
 
 
@@ -79314,9 +79388,14 @@ def _run_bound_tests(repo_root, items, tails=None):
     plan, jobs, coll_cache = [], {}, {}
     for node, plat, method, status in items:
         if status != "real":
-            plan.append((node, plat, method, ("red", {"dangling": "綁的測試在程式碼裡找不到(懸空)",
-                                                    "fake": "綁的名字不是真的測試方法(偽證據)",
-                                                    "bad-name": f"測試名不合法({_TEST_NAME_RULE_ZH})或平台前綴未定義"}[status])))
+            why = {"dangling": "綁的測試在程式碼裡找不到(懸空)",
+                   "fake": "綁的名字不是真的測試方法(偽證據)",
+                   "bad-name": f"測試名不合法({_TEST_NAME_RULE_ZH})或平台前綴未定義"}[status]
+            if status == "fake":   # 偽證據多印該平台認得的寫法(C# 那列含 test.method_regex 出口);只多印說明、照擋(Projects/CSharp測試屬性共用清單_計劃 範圍 2)
+                _hint = ((plats.get(plat) or {}).get("profile") or {}).get("attr_hint")
+                if _hint:   # 自設正則被採用時提示帶設定檔的平台鍵 → 同 doctor Check T 走 _kill_esc(代碼審 r2)
+                    why += f";認得的測試寫法:{_kill_esc(_hint)}"
+            plan.append((node, plat, method, ("red", why)))
             continue
         pentry = plats.get(plat) or {}
         run_cmd = pentry.get("run_cmd")
