@@ -1,0 +1,38 @@
+"""實驗 4:兩欄相關(zip 決定 city)時,有沒有宣告欄位相關對估計列數與計畫的影響。"""
+import sys
+sys.path.insert(0, "/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp")
+from pglab import *
+DB = "exp4"
+if "--build" in sys.argv:
+    make_db(DB, 200_000, 2_000_000)
+Q = {
+    "單表兩個條件": "select * from users where city = 'city7' and zip = 'z7-7'",
+    "連接訂單": "select o.* from users u join orders o on o.user_id = u.id where u.city = 'city7' and u.zip = 'z7-7'",
+    "連接訂單與品項": "select count(*) from users u join orders o on o.user_id = u.id join items i on i.order_id = o.id where u.city = 'city7' and u.zip = 'z7-7'",
+    "連接後排序取 50": "select o.* from users u join orders o on o.user_id = u.id where u.city = 'city7' and u.zip = 'z7-7' order by o.created_at desc limit 50",
+    "兩欄分組": "select city, zip, count(*) from users group by city, zip",
+}
+def users_node(n):
+    if n.get("Relation Name") == "users": return n
+    for c in n.get("Plans", []):
+        r = users_node(c)
+        if r: return r
+def run(label):
+    out = {}
+    for n, q in Q.items():
+        explain(DB, q, analyze=True); p = explain(DB, q, analyze=True)
+        node = p if n == "兩欄分組" else users_node(p)
+        est, act = node["Plan Rows"], node["Actual Rows"] * node.get("Actual Loops", 1)
+        out[n] = dict(est=est, act=act, qerr=max(est, act) / max(min(est, act), 1), sig=signature(p), buf=buffers(p), ms=p["Actual Total Time"])
+    return out
+psql(DB, "drop statistics if exists s_city_zip; analyze users;")
+a = run("沒宣告")
+psql(DB, "create statistics s_city_zip (dependencies, ndistinct) on city, zip from users; analyze users;")
+b = run("宣告相依與相異組合數")
+print("真相:zip 完全決定 city;city7 且 z7-7 的使用者實際 2000 人(占 1%);(city, zip) 實際只有 100 組。\n")
+print("| 查詢 | 沒宣告:估計/實際(誤差倍數) | 宣告後:估計/實際(誤差倍數) | 計畫有沒有變 | 讀的頁數 沒宣告→宣告後 | 毫秒 沒宣告→宣告後 |")
+print("|---|---|---|---|---|---|")
+for n in Q:
+    x, y = a[n], b[n]
+    ch = "沒變" if x["sig"] == y["sig"] else f"**變了**:{sig_str(x['sig'])} → {sig_str(y['sig'])}"
+    print(f"| {n} | {x['est']}/{x['act']:.0f}({x['qerr']:.0f} 倍) | {y['est']}/{y['act']:.0f}({y['qerr']:.1f} 倍) | {ch} | {x['buf']}→{y['buf']} | {x['ms']:.1f}→{y['ms']:.1f} |")

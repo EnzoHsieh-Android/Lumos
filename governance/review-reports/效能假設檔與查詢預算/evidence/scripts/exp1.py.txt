@@ -1,0 +1,33 @@
+"""實驗 1:真灌、縮 100 倍、縮 10000 倍、空表加搬來的統計,計畫一不一樣。"""
+import sys, time, subprocess, json
+sys.path.insert(0, "/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp")
+from pglab import *
+U, O = 200_000, 2_000_000
+if "--build" in sys.argv:
+    t = time.time(); make_db("exp_a", U, O); print("a 建好", round(time.time() - t), "秒")
+    make_db("exp_b", U // 100, O // 100); make_db("exp_c", U // 10000, O // 10000)
+    make_db("exp_d")            # 空表,有索引
+    psql("exp_d", INDEXES, check=False)
+    dump = subprocess.run(["docker", "exec", C, "pg_dump", "-U", "postgres", "--statistics-only", "exp_a"], capture_output=True, text=True)
+    open("/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp/raw/exp1-stats-only-dump.sql", "w").write(dump.stdout)
+    print("統計匯出", len(dump.stdout), "位元組;", dump.stderr[:200])
+    psql("exp_d", dump.stdout)
+for db in ("exp_a", "exp_b", "exp_c", "exp_d"):
+    print(db, psql(db, "select relname, reltuples::bigint, relpages, pg_relation_size(oid)/8192 as 實際頁數 from pg_class where relname in ('users','orders','items') order by 1").replace("\n", " ; "))
+rows = []
+base = {}
+for name, sql in QUERIES.items():
+    row = [name]
+    for db in ("exp_a", "exp_b", "exp_c", "exp_d"):
+        p = explain(db, sql); s = signature(p)
+        if db == "exp_a": base[name] = s
+        row.append((s == base[name], sig_str(s), p["Plan Rows"]))
+    rows.append(row)
+print("\n| 查詢 | 真灌的計畫(存取 | 連接 | 順序) | 縮 100 倍 | 縮 10000 倍 | 空表+搬統計 | 頂層估計列數 a/b/c/d |")
+print("|---|---|---|---|---|---|")
+for r in rows:
+    f = lambda x: "同" if x[0] else "**不同**:" + x[1]
+    print(f"| {r[0]} | {r[1][1]} | {f(r[2])} | {f(r[3])} | {f(r[4])} | {r[1][2]}/{r[2][2]}/{r[3][2]}/{r[4][2]} |")
+n = len(rows)
+for i, lab in ((2, "縮 100 倍"), (3, "縮 10000 倍"), (4, "空表+搬統計")):
+    print(f"{lab}:跟真灌一致 {sum(r[i][0] for r in rows)}/{n}")

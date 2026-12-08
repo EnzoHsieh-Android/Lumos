@@ -1,0 +1,155 @@
+"""實驗 10:MySQL 8.4 手改統計表與直方圖,能不能讓空表或小表問出跟真灌資料一樣的計畫;有索引的欄位是不是直接探真資料。
+環境:T=真灌(100 萬訂單);E=空表;S=小表(1 萬訂單,同一套分布)。
+E、S 各走三步:0 原樣 → 1 把 T 的統計表兩張整份抄過來並 FLUSH TABLES → 2 再把 T 的直方圖用 USING DATA 抄過來。"""
+import json, sys, time
+sys.dont_write_bytecode = True
+from mylab import my, rows, explain, sig, sig_str, est
+
+IN250 = ",".join(str(3000 + i * 7) for i in range(250))
+Q = {
+    "q01 主鍵等值": "select * from orders where id = 7",
+    "q02 索引等值 冷門(10 筆)": "select * from orders where user_id = 2002",
+    "q02b 索引等值 中間(300 筆)": "select * from orders where user_id = 100",
+    "q02c 索引等值 熱門(20 萬筆)": "select * from orders where user_id = 1",
+    "q03 索引窄範圍": "select * from orders where created_at >= '2026-03-01' and created_at < '2026-03-02'",
+    "q04 索引寬範圍": "select * from orders where created_at >= '2026-01-01' and created_at < '2026-07-01'",
+    "q05 狀態冷門+排序取 20": "select * from orders where status = 'new' order by created_at desc limit 20",
+    "q05b 狀態熱門(90%)": "select * from orders where status = 'done'",
+    "q06 兩表連接": "select o.* from users u join orders o on o.user_id = u.id where u.city = 'city7'",
+    "q07 三表連接": "select i.* from users u join orders o on o.user_id = u.id join items i on i.order_id = o.id where u.email = 'user7@example.test'",
+    "q08 聚合": "select status, count(*) from orders group by status",
+    "q09 IN 10 個": "select * from orders where user_id in (2001,2002,2003,2004,2005,2006,2007,2008,2009,2010)",
+    "q09b IN 250 個(超過探測上限)": f"select * from orders where user_id in ({IN250})",
+    "q10 LIKE 前綴": "select * from users where email like 'user12%'",
+    "q11 LIKE 前置萬用": "select * from users where email like '%12@example%'",
+    "q12 EXISTS": "select * from users u where exists (select 1 from orders o where o.user_id = u.id and o.total > 9990)",
+    "q13 逐單查品項": "select count(*) from items where order_id = 7",
+    "q14 連接加聚合": "select u.city, sum(o.total) from users u join orders o on o.user_id = u.id where o.created_at >= '2026-06-01' and o.created_at < '2026-06-08' group by u.city order by 2 desc limit 10",
+    "q15 沒索引等值": "select * from orders where total = 5000",
+    "q16 沒索引範圍(千分之一)": "select * from orders where total > 9990",
+    "q17 熱門使用者連接品項": "select count(*) from orders o join items i on i.order_id = o.id where o.user_id = 1",
+    "q18 沒索引條件後連接使用者": "select u.* from orders o join users u on u.id = o.user_id where o.total = 5000",
+}
+TABLES = ("users", "orders", "items")
+
+
+def copy_stats(dst):
+    my(f"""
+replace into mysql.innodb_table_stats select '{dst}', table_name, now(), n_rows, clustered_index_size, sum_of_other_index_sizes from mysql.innodb_table_stats where database_name='lab_true';
+replace into mysql.innodb_index_stats select '{dst}', table_name, index_name, now(), stat_name, stat_value, sample_size, stat_description from mysql.innodb_index_stats where database_name='lab_true';
+flush tables {', '.join(dst + '.' + t for t in TABLES)};""")
+
+
+HCOLS = {"orders": ["user_id", "status", "total", "created_at"], "users": ["city", "email"], "items": ["order_id"]}
+
+
+def hist_of(db):
+    out = {}
+    for r in rows(f"select table_name, column_name, histogram from information_schema.column_statistics where schema_name='{db}'"):
+        out[(r["TABLE_NAME"], r["COLUMN_NAME"])] = r["HISTOGRAM"]
+    return out
+
+
+def apply_hist(dst, hists):
+    for (t, c), h in hists.items():
+        esc = h.replace("\\", "\\\\").replace("'", "\\'")
+        my(f"analyze table {t} update histogram on {c} using data '{esc}';", dst)
+
+
+def snapshot(db, pre=""):
+    return {k: explain(db, q, pre) for k, q in Q.items()}
+
+
+out = {}
+print("# 實驗 10 原始輸出\n")
+print("版本:", my("select version()").split("\n")[-1])
+for db in ("lab_empty", "lab_small"):
+    my(f"alter table users stats_auto_recalc=0; alter table orders stats_auto_recalc=0; alter table items stats_auto_recalc=0;", db)
+
+# 真相:先不帶直方圖(MySQL 預設就沒有),再建直方圖看真相自己會不會變
+out["T"] = snapshot("lab_true")
+for t, cols in HCOLS.items():
+    my(f"analyze table {t} update histogram on {', '.join(cols)} with 64 buckets;", "lab_true")
+H = hist_of("lab_true")
+out["T+直方圖"] = snapshot("lab_true")
+print("真相庫建了直方圖的欄位:", sorted(f"{t}.{c}" for t, c in H))
+
+for db, tag in (("lab_empty", "E"), ("lab_small", "S")):
+    out[f"{tag}0 原樣"] = snapshot(db)
+    copy_stats(db)
+    print(f"{db} 抄完統計後 information_schema 看到的列數:", my(f"select group_concat(concat(table_name,'=',table_rows)) from information_schema.tables where table_schema='{db}'").split("\n")[-1],
+          ";統計表:", my(f"select group_concat(concat(table_name,'=',n_rows)) from mysql.innodb_table_stats where database_name='{db}'").split("\n")[-1])
+    out[f"{tag}1 抄統計"] = snapshot(db)
+    out[f"{tag}1 抄統計+關掉探測"] = snapshot(db, "set eq_range_index_dive_limit=1; ")
+    apply_hist(db, H)
+    out[f"{tag}2 抄統計+抄直方圖"] = snapshot(db)
+
+json.dump(out, open("/private/tmp/claude-501/s/775841488459/scratchpad/perf-assumption-exp2/raw/exp10-plans.json", "w"), ensure_ascii=False, indent=1)
+envs = [e for e in out if e != "T"]
+print("\n## 一致率(計畫簽名=每張表的存取方式+用哪個索引+連接順序;跟不帶直方圖的真相比)\n")
+print("| 環境 | 一致題數 |\n|---|---|")
+for e in envs:
+    print(f"| {e} | {sum(sig(out[e][k]) == sig(out['T'][k]) for k in Q)}/{len(Q)} |")
+print("\n跟「帶直方圖的真相」比:")
+for e in envs:
+    if e != "T+直方圖":
+        print(f"- {e}:{sum(sig(out[e][k]) == sig(out['T+直方圖'][k]) for k in Q)}/{len(Q)}")
+
+print("\n## 逐題:計畫與 orders 表的估計(估計列數×過濾後留下的百分比)\n")
+show = ["T", "T+直方圖", "E0 原樣", "E1 抄統計", "E2 抄統計+抄直方圖", "S1 抄統計", "S2 抄統計+抄直方圖"]
+print("| 查詢 | " + " | ".join(show) + " |\n|---|" + "---|" * len(show))
+for k in Q:
+    cells = []
+    for e in show:
+        p = out[e][k]
+        main = "orders" if any(x["table"] in ("orders", "o") for x in p) else p[0]["table"]
+        tb = next(x for x in p if x["table"] in (main, "o", "u", "i", "users", "items") and (x["table"] in ("orders", "o") or main != "orders"))
+        same = "" if e == "T" or sig(p) == sig(out["T"][k]) else "**不同** "
+        cells.append(f"{same}{sig_str(p)} [{tb['rows']}×{tb['filtered']}%]")
+    print(f"| {k} | " + " | ".join(cells) + " |")
+
+print("\n## 關掉索引探測(把等值探測上限設成 1)之後,E1、S1 的等值類題目\n")
+print("| 查詢 | T | E1 預設 | E1 關探測 | S1 預設 | S1 關探測 |\n|---|---|---|---|---|---|")
+for k in Q:
+    if "等值" in k or "IN" in k:
+        f = lambda e: f"{sig_str(out[e][k])} [{est(out[e][k], 'orders')}]"
+        print(f"| {k} | {f('T')} | {f('E1 抄統計')} | {f('E1 抄統計+關掉探測')} | {f('S1 抄統計')} | {f('S1 抄統計+關掉探測')} |")
+
+# 探針:有索引又有直方圖的欄位,最佳化器看哪一個
+print("\n## 探針一:狀態欄(有索引、E2 也抄了直方圖),用索引與不准用索引時的估計\n")
+print("| 環境 | status='done' 可用索引 | status='done' 不准用索引 | status='new' 可用索引 | status='new' 不准用索引 | user_id=1 可用索引 | user_id=1 不准用索引 |\n|---|---|---|---|---|---|---|")
+for db, lab in (("lab_true", "T+直方圖"), ("lab_empty", "E2"), ("lab_small", "S2")):
+    cells = []
+    for col, v, ix in (("status", "'done'", "orders_status"), ("status", "'new'", "orders_status"), ("user_id", "1", "orders_user_id")):
+        for hint in ("", f" ignore index ({ix})"):
+            p = explain(db, f"select * from orders{hint} where {col} = {v}")[0]
+            cells.append(f"{p['type']}({p['key']}) {p['rows']}×{p['filtered']}%")
+    print(f"| {lab} | " + " | ".join(cells) + " |")
+print("\n真相實際列數:", my("select sum(status='done'), sum(status='new'), sum(user_id=1), sum(total=5000), sum(total>9990) from orders", "lab_true").replace("\n", " → ").replace("\t", " | "))
+
+# 探針二:手寫一份跟真相無關的直方圖
+print("\n## 探針二:在空表上手寫直方圖(total 欄:5000 占一半、其餘兩個值各四分之一)\n")
+fake = json.dumps({"buckets": [[1, 0.25], [5000, 0.75], [9999, 1.0]], "data-type": "int", "null-values": 0.0, "collation-id": 8, "last-updated": "2026-12-08 00:00:00.000000",
+                   "sampling-rate": 1.0, "histogram-type": "singleton", "number-of-buckets-specified": 3})
+print("指令回應:", my(f"analyze table orders update histogram on total using data '{fake}';", "lab_empty").replace("\n", " / ").replace("\t", " "))
+for cond in ("total = 5000", "total = 1", "total = 7", "total > 5000"):
+    p = explain("lab_empty", f"select * from orders where {cond}")[0]
+    print(f"- {cond}:{p['type']} 估計 {p['rows']} 列、留下 {p['filtered']}%")
+
+# 探針三:假統計撐不撐得住
+print("\n## 探針三:假統計什麼時候會被蓋掉\n")
+before = my("select n_rows from mysql.innodb_table_stats where database_name='lab_empty' and table_name='orders'").split("\n")[-1]
+my("insert into orders values (1,1,'done',1,now(),'x'),(2,1,'done',1,now(),'x'),(3,1,'done',1,now(),'x');", "lab_empty")
+time.sleep(15)
+a1 = my("select n_rows from mysql.innodb_table_stats where database_name='lab_empty' and table_name='orders'").split("\n")[-1]
+print(f"- 關掉自動重算時,插 3 列等 15 秒:統計表列數 {before} → {a1};查詢估計 {explain('lab_empty', 'select * from orders where total = 5000')[0]['rows']}")
+my("alter table orders stats_auto_recalc=1;", "lab_empty")
+a1b = my("select n_rows from mysql.innodb_table_stats where database_name='lab_empty' and table_name='orders'").split("\n")[-1]
+my("insert into orders select id+10, 1, 'done', 1, now(), 'x' from lab_small.orders limit 2000;", "lab_empty")
+time.sleep(20)
+a2 = my("select n_rows from mysql.innodb_table_stats where database_name='lab_empty' and table_name='orders'").split("\n")[-1]
+print(f"- 改表選項打開自動重算後列數 {a1b};再插 2000 列等 20 秒:{a2};查詢估計 {explain('lab_empty', 'select * from orders where total = 5000')[0]['rows']}")
+my("analyze table orders;", "lab_empty")
+a3 = my("select n_rows from mysql.innodb_table_stats where database_name='lab_empty' and table_name='orders'").split("\n")[-1]
+print(f"- 手動重跑統計後:{a3}")
+print("- 直方圖還在不在:", my("select count(*) from information_schema.column_statistics where schema_name='lab_empty' and table_name='orders'").split("\n")[-1], "欄")

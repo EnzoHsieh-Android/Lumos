@@ -1,0 +1,75 @@
+"""實驗 5:無害改動下,三種計畫斷言各誤紅幾次。"""
+import sys
+sys.path.insert(0, "/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp")
+import pglab
+from pglab import *
+BIGRUN = "--big" in sys.argv
+U, O = (200_000, 2_000_000) if BIGRUN else (10_000, 100_000)
+B = "exp_a" if BIGRUN else B
+P = "exp5b" if BIGRUN else "exp5"
+BIG = {"orders", "items"}
+def shape(n):
+    """完整形狀:整棵節點種類樹(含排序、聚合、平行節點、用到的索引)。"""
+    me = n["Node Type"] + (":" + n["Relation Name"] if "Relation Name" in n else "") + ("(" + n["Index Name"] + ")" if "Index Name" in n else "")
+    return (me, tuple(shape(c) for c in n.get("Plans", [])))
+def seq_big(n, acc=None):
+    acc = set() if acc is None else acc
+    if n["Node Type"] == "Seq Scan" and n.get("Relation Name") in BIG: acc.add(n["Relation Name"])
+    for c in n.get("Plans", []): seq_big(c, acc)
+    return acc
+def measure(db, queries, settings="", container=None):
+    pglab.C = container or "lumos-perf-exp-pg18"
+    out = {}
+    for n, q in queries.items():
+        explain(db, q, analyze=True, settings=settings)           # 暖一次
+        p = explain(db, q, analyze=True, settings=settings)
+        out[n] = dict(shape=shape(p), sig=signature(p), seq=seq_big(p), buf=buffers(p))
+    pglab.C = "lumos-perf-exp-pg18"
+    return out
+def clone(name):
+    psql("postgres", f"drop database if exists {name};"); psql("postgres", f"create database {name} template {B};")
+REWRITE = {
+    "q06 兩表連接": "select o.* from orders o join users u on u.id = o.user_id where u.city = 'city7'",
+    "q07 三表連接": "select i.* from items i join orders o on o.id = i.order_id join users u on u.id = o.user_id where u.email = 'user7@example.test'",
+    "q09 IN 清單": "select * from orders where user_id = any(array[1,2,3,4,5,6,7,8,9,10])",
+    "q12 EXISTS": "select * from users u where u.id in (select o.user_id from orders o where o.total > 9990)",
+    "q14 連接加聚合": "select u.city, sum(o.total) from orders o join users u on u.id = o.user_id where o.created_at >= '2026-06-01' and o.created_at < '2026-06-08' group by u.city order by 2 desc limit 10",
+}
+if "--build" in sys.argv:
+    if not BIGRUN: make_db(B, U, O)
+    pglab.C = "lumos-perf-exp-pg17"; make_db(B, U, O); pglab.C = "lumos-perf-exp-pg18"
+    clone(P+"_idx"); psql(P+"_idx", "create index orders_note on orders(note); create index users_created on users(created_at); create index items_qty on items(qty);")
+    clone(P+"_reanalyze"); psql(P+"_reanalyze", "analyze;")
+    clone(P+"_vacuum"); psql(P+"_vacuum", "vacuum;")
+    clone(P+"_grow")
+    psql(P+"_grow", f"""insert into orders select g, 1 + (g::bigint*7919) % {U}, case when g%100<90 then 'done' when g%100<95 then 'shipped' when g%100<98 then 'paid' when g%100<99 then 'new' else 'cancelled' end,
+      (g::bigint*31)%10000, timestamp '2026-01-01' + ((g::bigint*17) % 525600) * interval '1 minute', 'note '||g from generate_series({O+1},{O+O//10}) g;
+      insert into items select g, (g+1)/2, 'sku'||((g::bigint*13)%5000), 1+g%5 from generate_series({2*O+1},{2*O+O//5}) g; analyze;""")
+base = measure(B, QUERIES)
+print("基線(PG18、預設設定)每道查詢讀的頁數:", {k.split()[0]: v["buf"] for k, v in base.items()})
+CHANGES = [
+    ("加三個不相關的索引", lambda: measure(P+"_idx", QUERIES), QUERIES),
+    ("work_mem 4MB→64MB", lambda: measure(B, QUERIES, "set work_mem='64MB';"), QUERIES),
+    ("work_mem 4MB→64kB", lambda: measure(B, QUERIES, "set work_mem='64kB';"), QUERIES),
+    ("重跑一次 ANALYZE", lambda: measure(P+"_reanalyze", QUERIES), QUERIES),
+    ("跑一次 VACUUM", lambda: measure(P+"_vacuum", QUERIES), QUERIES),
+    ("PG18→PG17(同資料)", lambda: measure(B, QUERIES, container="lumos-perf-exp-pg17"), QUERIES),
+    ("等價改寫(5 道)", lambda: measure(B, REWRITE), REWRITE),
+    ("資料長 10% 後重新 ANALYZE", lambda: measure(P+"_grow", QUERIES), QUERIES),
+    ("關掉平行查詢(常見調校)", lambda: measure(B, QUERIES, "set max_parallel_workers_per_gather=0;"), QUERIES),
+    ("random_page_cost 4→1.1(固態硬碟常見調校)", lambda: measure(B, QUERIES, "set random_page_cost=1.1;"), QUERIES),
+]
+print("\n| 無害改動 | 題數 | 完整形狀不等 | 存取+連接簽名不等 | 大表新出現循序掃描 | 讀的頁數 > 基線×1.1 | 讀的頁數 > 基線×1.1 且多 10 頁以上 |")
+print("|---|---|---|---|---|---|---|")
+T = [0]*6; notes = []
+for name, fn, qs in CHANGES:
+    m = fn(); r = [len(qs), 0, 0, 0, 0, 0]
+    for n in qs:
+        b, x = base[n], m[n]
+        f = [x["shape"] != b["shape"], x["sig"] != b["sig"], bool(x["seq"] - b["seq"]), x["buf"] > b["buf"]*1.1, x["buf"] > b["buf"]*1.1 and x["buf"] - b["buf"] >= 10]
+        for i, v in enumerate(f): r[i+1] += v
+        if any(f): notes.append(f"- {name} / {n}:" + ("形狀不等;" if f[0] else "") + (f"簽名 {sig_str(b['sig'])} → {sig_str(x['sig'])};" if f[1] else "") + (f"新循序掃描 {sorted(x['seq']-b['seq'])};" if f[2] else "") + (f"頁數 {b['buf']}→{x['buf']}" if f[3] else f"(頁數 {b['buf']}→{x['buf']})"))
+    for i in range(6): T[i] += r[i]
+    print(f"| {name} | " + " | ".join(str(v) for v in r) + " |")
+print(f"| **合計** | {T[0]} | " + " | ".join(f"{v}({v/T[0]*100:.1f}%)" for v in T[1:]) + " |")
+print("\n誤紅明細:\n" + "\n".join(notes))

@@ -1,0 +1,1094 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index fa31e6c02..f4e3897f3 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -7684,35 +7684,36 @@ def _secinv_select_vault(vault_arg, cwd):
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+-def _secinv_json_loads(s):
+-    """標準庫嚴格解析:重複鍵、NaN/Infinity 都拒絕。"""
++def _secinv_json_loads(s, parse_float=None):
++    """標準庫嚴格解析:重複鍵、NaN/Infinity 都拒絕。parse_float 選用:帶小數點或指數的數字交給它讀(效能假設檔也在用這支,
++    它要把小數直接讀成十進位精確數、不先經過浮點數)。"""
+     import json as _json
+ 
+     def pairs(kv):
+         d = {}
+         for k, v in kv:
+             if k in d:
+                 raise _SecinvDupKey(k)
+             d[k] = v
+         return d
+ 
+     def const(c):
+         raise ValueError(f"不收非標準常數 {c}")
+-    return _json.loads(s, object_pairs_hook=pairs, parse_constant=const)
++    return _json.loads(s, object_pairs_hook=pairs, parse_constant=const, **({"parse_float": parse_float} if parse_float else {}))
+ 
+ 
+ class _SecinvDupKey(ValueError):
+     pass
+ 
+ 
+ def _secinv_body(text):
+     """全文 → (正文行, 正文第一行在全文的索引)。跟 split_frontmatter 同一個切法:開頭 --- 之後第一個獨立 --- 之後是正文。"""
+     lines = text.split("\n")
+     if text.startswith("---"):
+@@ -22857,21 +22858,21 @@ def _esc_clean(v, limit=200):
+                           or "\ud800" <= ch <= "\udfff") else ch for ch in str(v))
+     return out if len(out) <= limit else out[:limit] + "…"
+ 
+ 
+ 
+ _PREPUSH_ESCAPE_MARKERS = ("受波及合約的測試沒過", "tier=high 且")   # pre-push 拿來判要不要記逃逸帳的兩串字(t_android_e2e_say_single_exit 盯兩邊一樣)
+ 
+ 
+ def _out_clean(v, limit=4000):
+     """擋下訊息與判定結果裡的外來文字(設定值、紀錄鍵名、檔名)→ _esc_clean 之外再清換行類(U+2028/2029)、方向標記與 BOM,
+-    並拆開 pre-push 記逃逸帳的兩串字。★底層共用★:macrobench 與 Android 端到端驗收都用(代碼審 code-e2e-gate r5 架構對齊席:
++    並拆開 pre-push 記逃逸帳的兩串字。★底層共用★:macrobench、Android 端到端驗收與效能假設檔(perf-assume)都用(代碼審 code-e2e-gate r5 架構對齊席:
+     原本是 e2e 專屬函式、macrobench 往上呼叫它);e2e 區不准自己再印「擋下:」(t_android_e2e_say_single_exit 掃語法樹)。"""
+     t = re.sub("[\u2028\u2029\u200e\u200f\ufeff]", " ", _esc_clean(str(v), limit))
+     for mk in _PREPUSH_ESCAPE_MARKERS:
+         t = t.replace(mk, mk[:2] + " " + mk[2:])
+     return t
+ 
+ 
+ def _say_block(msg):
+     """「擋下:」那一行:訊息常帶外來文字,印之前一律過 _out_clean(單一出口)。"""
+     print(f"擋下:{_out_clean(msg, 2000)}", file=sys.stderr)
+@@ -49460,20 +49461,429 @@ def _compose_diff(module, baseline_mod, cur_agg, cur_non_skippable, fqn_to_name,
+     # count increases (no EPS)
+     for k in ("knownUnstableArguments", "inferredUnstableClasses"):
+         b = base_agg.get(k, 0)
+         c = cur_agg.get(k, 0)
+         if c > b:
+             regs.append({"module": module, "kind": "aggregate", "metric": k, "baseline": b, "current": c})
+ 
+     return regs
+ 
+ 
++# ── 效能假設檔與查詢預算(lumos perf-assume;不需要圖譜、只讀專案產生的檔、只提醒不擋推送) ──────────
++# 單源 Projects/效能假設檔與查詢預算_計劃(第一階段:check、profile 的假設檔來源、budget)。照假設判出來的結果一律標「依假設成立」。
++_PA_FILE = (".lumos", "perf-assumptions.json")
++_PA_CAP = 4 * 1024 * 1024            # 假設檔、結果檔的大小上限
++_PA_NUM_MAX = 10 ** 15               # 數字絕對值上限(精確數底下 1e999999 是合法的有限數,不擋的話一乘就溢位)
++_PA_NAME_LEN = 120                   # 印名字前截到這麼長(清理函式截斷時另補一個省略符號)
++_PA_STALE_DAYS = 90
++_PA_WINDOW_DEFAULT = 86400
++_PA_NO_FILE = "這個專案沒有效能假設檔"
++_PA_SOURCES = ("assumed", "estimated", "measured")
++_PA_KEYS = {"top": {"version", "engine", "engine_major", "calibrate_ratio", "tables", "endpoints"},
++            "table": {"rows", "growth_per_month", "avg_row_bytes", "columns", "source", "confirmed"},
++            "rows": {"low", "expected", "high"},
++            "column": {"distinct", "skew", "null_frac", "correlated_with", "source", "confirmed"},
++            "endpoint": {"rps", "peak_rps", "latency_budget_ms", "error_rate", "max_queries_per_request", "max_pages_per_request",
++                         "rw", "source", "confirmed"},
++            "latency": {"p50", "p95"}}
++
++
++def _pa_name(v):
++    """外來的名字(表名、欄位名、端點鍵、鍵名)印進訊息前一律過既有的清理函式。"""
++    return _out_clean(v, _PA_NAME_LEN)
++
++
++def _pa_load(path, cap=_PA_CAP):
++    """照讀檔的規矩讀一份 JSON → (內容, None) 或 (None, 讀不了的原因)。UTF-8、略過檔頭的位元組順序記號、同層重複鍵與
++    非有限值都拒絕、小數直接讀成十進位精確數;解析時丟的任何例外(巢狀太深、位數太多)都歸成讀不了。"""
++    from decimal import Decimal
++    try:
++        with open(path, "rb") as fh:
++            raw = fh.read(cap + 1)           # 多讀一個位元組就知道超過沒有,不必把大檔整個讀進來
++        if len(raw) > cap:
++            return None, f"超過大小上限({cap // (1024 * 1024)} MiB)"
++        text = raw.decode("utf-8")
++        return _secinv_json_loads(text[1:] if text.startswith("﻿") else text, parse_float=Decimal), None
++    except _SecinvDupKey as e:
++        return None, f"同一層有重複的鍵「{_pa_name(e.args[0] if e.args else '')}」"
++    except OSError:
++        return None, "檔案讀不了"
++    except UnicodeDecodeError:
++        return None, "不是 UTF-8"
++    except Exception:                 # 巢狀太深丟 RecursionError、位數太多丟 ValueError,都不是「JSON 格式錯」那一種
++        return None, "不是合法的 JSON"
++
++
++def _pa_num(v, integer=False):
++    """不小於 0、不超過上限的數(嚴格讀法已經拒絕非有限值);integer 時只收寫成不帶小數點與指數的數字(布林不算)。"""
++    from decimal import Decimal
++    if type(v) is int:
++        return 0 <= v <= _PA_NUM_MAX
++    return (not integer) and isinstance(v, Decimal) and 0 <= v <= _PA_NUM_MAX
++
++
++def _pa_frac(v):
++    return _pa_num(v) and v <= 1
++
++
++def _pa_date(s):
++    """剛好十個字的 YYYY-MM-DD 而且是日曆上存在的日子 → date;其他寫法(沒連字號、週曆)回 None。"""
++    import datetime as _dt
++    if not isinstance(s, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", s):
++        return None
++    try:
++        return _dt.date(int(s[:4]), int(s[5:7]), int(s[8:]))
++    except ValueError:
++        return None
++
++
++def _pa_route_unsafe(route):
++    """路由拿掉成對大括號包住的樣板段之後還有 ? @ % → 是原始路徑不是樣板(樣板段裡的問號是可選參數,合法)。"""
++    return any(ch in re.sub(r"\{[^{}]*\}", "", route) for ch in "?@%")
++
++
++def _pa_open(root):
++    """讀專案的假設檔 → ("none", None) 沒有檔;("block", 原因) 讀不了或版本不對;("ok", 內容)。"""
++    path = os.path.join(str(root), *_PA_FILE)
++    if not os.path.lexists(path):
++        return "none", None
++    obj, why = _pa_load(path)
++    if why:
++        return "block", f"效能假設檔讀不了:{why}"
++    if not isinstance(obj, dict):
++        return "block", "效能假設檔讀不了:最外層不是物件"
++    if type(obj.get("version")) is not int or obj["version"] != 1:
++        return "block", "效能假設檔的 version 缺了或不是 1:這版工具只認版本 1"
++    return "ok", obj
++
++
++def _pa_validate(obj, today):
++    """驗假設檔的內容 → findings(level 是 error 格式錯、remind 提醒)。訊息自己帶主詞;端點鍵不合寫法或不是樣板時
++    主詞只寫「第幾個端點」,任何訊息都不印鍵的原文。"""
++    import datetime as _dt
++    F = []
++
++    def add(level, code, subject, msg):
++        F.append({"level": level, "code": code, "subject": subject, "message": f"{subject}:{msg}"})
++
++    def unknown(d, kind, subject):
++        extra = sorted(k for k in d if k not in _PA_KEYS[kind])
++        if extra:
++            add("remind", "unknown-key", subject, "有不認得的鍵(略過):" + "、".join(_pa_name(k) for k in extra))
++
++    def stamp(d, subject):
++        src, d0 = d.get("source"), _pa_date(d.get("confirmed"))
++        if src not in _PA_SOURCES:
++            add("error", "source-invalid", subject, "source 缺了或不是 assumed、estimated、measured 之一")
++        if d0 is None:
++            add("error", "confirmed-invalid", subject, "confirmed 缺了或不是日曆上存在的 YYYY-MM-DD")
++        elif d0 > today + _dt.timedelta(days=1):
++            add("error", "confirmed-invalid", subject, "confirmed 比今天晚超過一天")
++        elif d0 > today:
++            add("remind", "confirmed-tomorrow", subject, "confirmed 比今天晚一天(時區不同會這樣,不當格式錯)")
++        elif src in ("assumed", "estimated") and (today - d0).days > _PA_STALE_DAYS:
++            add("remind", "stale", subject, f"來源是假設或估算,確認日期距今超過 {_PA_STALE_DAYS} 天,該回頭看一次")
++
++    def bounds(d, subject, code, label, integer):
++        if not isinstance(d, dict) or not all(_pa_num(d.get(k), integer) for k in ("low", "expected", "high")):
++            add("error", code, subject, f"{label} 的 low、expected、high 三個都要有,而且是不小於 0 的" + ("整數" if integer else "數"))
++            return False
++        if not d["low"] <= d["expected"] <= d["high"]:
++            add("error", code, subject, f"{label} 要 low ≤ expected ≤ high")
++            return False
++        unknown(d, "rows", subject)
++        return True
++
++    top = "假設檔"
++    unknown(obj, "top", top)
++    if obj.get("engine") != "postgresql":
++        add("error", "engine-unsupported", top, "engine 缺了或不是 postgresql(這版只認這一家)")
++    if not _pa_num(obj.get("engine_major"), True):
++        add("error", "number-invalid", top, "engine_major 缺了或不是整數")
++    if "calibrate_ratio" in obj and not (_pa_num(obj["calibrate_ratio"]) and obj["calibrate_ratio"] > 1):
++        add("error", "number-invalid", top, "calibrate_ratio 要是大於 1 的數")
++    tables, endpoints = obj.get("tables", {}), obj.get("endpoints", {})
++    if not isinstance(tables, dict):
++        add("error", "value-invalid", top, "tables 要是物件")
++        tables = {}
++    if not isinstance(endpoints, dict):
++        add("error", "value-invalid", top, "endpoints 要是物件")
++        endpoints = {}
++    if not tables and not endpoints and not F:
++        add("remind", "empty", top, "假設檔是空的(沒有任何表或端點)")
++    for tname, t in tables.items():
++        subj = _pa_name(tname)
++        if not isinstance(t, dict):
++            add("error", "value-invalid", subj, "這張表的宣告要是物件")
++            continue
++        unknown(t, "table", subj)
++        bounds(t.get("rows"), subj, "rows-bounds", "rows", True)
++        for k in ("growth_per_month", "avg_row_bytes"):
++            if k in t and not _pa_num(t[k]):
++                add("error", "number-invalid", subj, f"{k} 要是不小於 0 的數")
++        stamp(t, subj)
++        cols = t.get("columns", {})
++        if not isinstance(cols, dict):
++            add("error", "value-invalid", subj, "columns 要是物件")
++            continue
++        for cname, c in cols.items():
++            csubj = f"{subj} 的欄位 {_pa_name(cname)}"
++            if not isinstance(c, dict):
++                add("error", "value-invalid", csubj, "這一欄的宣告要是物件")
++                continue
++            unknown(c, "column", csubj)
++            if "distinct" in c:
++                v = c["distinct"]
++                if not ((type(v) is int and 1 <= v <= _PA_NUM_MAX) or (_pa_num(v) and type(v) is not int and 0 < v < 1)):
++                    add("error", "number-invalid", csubj, "distinct 要是不小於 1 的整數(幾種值),或大於 0、小於 1 的小數(佔列數的比例)")
++            if "skew" in c:
++                sk = c["skew"]
++                tops = sk.get("top") if isinstance(sk, dict) else None
++                good = isinstance(sk, dict) and (
++                    (sk.get("kind") == "uniform" and set(sk) == {"kind"})
++                    or (sk.get("kind") == "top" and set(sk) == {"kind", "top"} and isinstance(tops, list) and len(tops) > 0
++                        and all(_pa_num(x) for x in tops) and sum(tops) <= 1))
++                if not good:
++                    add("error", "value-invalid", csubj, "skew 要是 {\"kind\": \"uniform\"},或 {\"kind\": \"top\", \"top\": [前幾名各占的比例]}"
++                        "(清單不可以是空的、每個值在 0 到 1 之間、加起來不超過 1)")
++            if "null_frac" in c and not _pa_frac(c["null_frac"]):
++                add("error", "number-invalid", csubj, "null_frac 要在 0 到 1 之間")
++            corr = c.get("correlated_with", [])
++            if not isinstance(corr, list) or not all(isinstance(x, str) for x in corr):
++                add("error", "value-invalid", csubj, "correlated_with 要是同一張表的欄位名清單")
++                corr = []
++            for other in corr:
++                oc = cols.get(other)
++                back = oc.get("correlated_with") if isinstance(oc, dict) else None
++                if not isinstance(back, list) or cname not in back:
++                    add("error", "correlation-unpaired", csubj, f"宣告跟 {_pa_name(other)} 相關,但 {_pa_name(other)} "
++                        + ("沒有回指" if isinstance(oc, dict) else "這一欄不存在") + f"(相關要成對宣告:{_pa_name(cname)} 與 {_pa_name(other)})")
++            stamp(c, csubj)
++    for n, (key, ep) in enumerate(endpoints.items(), 1):
++        anon = f"第 {n} 個端點"
++        m = re.fullmatch(r"([A-Z]+) (\S+)", key)
++        if not m:
++            subj = anon
++            add("error", "endpoint-key-invalid", subj, "端點鍵要寫成「方法 路由樣板」:方法大寫、中間一個空白、路由不含空白(鍵的原文不印)")
++        elif _pa_route_unsafe(m.group(2)):
++            subj = anon
++            add("error", "route-not-template", subj, "路由要寫樣板(例 /orders/{id}),不收原始路徑:大括號樣板段以外不可以有 ?、@、%(鍵的原文不印)")
++        else:
++            subj = _pa_name(key)
++            route = m.group(2)
++            if not route.startswith("/"):
++                add("remind", "route-no-leading-slash", subj, "路由不是以 / 開頭")
++            if any(seg.isdigit() for seg in route.split("/")):
++                add("remind", "route-numeric-segment", subj, "路由裡有純數字的路徑段,看起來像把識別碼寫死了")
++        if not isinstance(ep, dict):
++            add("error", "value-invalid", subj, "這個端點的宣告要是物件")
++            continue
++        unknown(ep, "endpoint", subj)
++        rps_ok = bounds(ep.get("rps"), subj, "rps-bounds", "rps", False)
++        if not _pa_num(ep.get("peak_rps")):
++            add("error", "number-invalid", subj, "peak_rps 缺了或不是不小於 0 的數")
++        elif rps_ok and ep["peak_rps"] < ep["rps"]["expected"]:
++            add("error", "peak-below-expected", subj, "peak_rps 不可以小於 rps.expected")
++        lat = ep.get("latency_budget_ms")
++        if lat is not None:
++            if not isinstance(lat, dict) or not all(_pa_num(v) for k, v in lat.items() if k in _PA_KEYS["latency"]):
++                add("error", "number-invalid", subj, "latency_budget_ms 要是物件,p50、p95 是不小於 0 的數")
++            else:
++                unknown(lat, "latency", subj)
++        if "error_rate" in ep and not _pa_frac(ep["error_rate"]):
++            add("error", "number-invalid", subj, "error_rate 要在 0 到 1 之間")
++        for k in ("max_queries_per_request", "max_pages_per_request"):
++            if k in ep and not _pa_num(ep[k], True):
++                add("error", "number-invalid", subj, f"{k} 要是不小於 0 的整數")
++        if "rw" in ep and ep["rw"] not in ("read", "write"):
++            add("error", "value-invalid", subj, "rw 只收 read 或 write")
++        stamp(ep, subj)
++    return F
++
++
++def _pa_emit(kind, findings, as_json, basis=None):
++    """結果只走標準輸出:加了 --json 是一份 JSON(提醒與說明都在 findings),沒加就一行一筆文字。"""
++    if as_json:
++        import json as _json
++        print(_json.dumps({"version": 1, "kind": kind, "basis": basis, "findings": findings}, ensure_ascii=False))
++        return
++    for f in findings:
++        msg = f["message"]
++        print(("格式錯:" + msg) if f["level"] == "error" else msg if (f["level"] == "note" or msg.startswith("依假設成立")) else "提醒:" + msg)
++
++
++def _pa_note(code, subject, msg):
++    return {"level": "note", "code": code, "subject": subject, "message": msg}
++
++
++def _pa_need(root, kind, as_json, basis=None, to_stderr=False):
++    """需要假設檔的子指令共用的開場 → (內容, None) 可以繼續;(None, 結束碼) 已經印完該印的。
++    沒有假設檔印一行說明回 0;讀不了或有格式錯走「擋下:」回 2(先叫人跑 check;check 自己不走這支)。"""
++    import datetime as _dt
++    st, v = _pa_open(root)
++    if st == "none":
++        if to_stderr:
++            print(_PA_NO_FILE, file=sys.stderr)
++        else:
++            _pa_emit(kind, [_pa_note("no-assumptions", "假設檔", _PA_NO_FILE)], as_json, basis)
++        return None, 0
++    if st == "block":
++        _say_block(v)
++        return None, 2
++    if kind != "check" and any(f["level"] == "error" for f in _pa_validate(v, _dt.date.today())):
++        _say_block("效能假設檔有格式錯,先跑 lumos perf-assume check 看是哪幾筆")
++        return None, 2
++    return v, None
++
++
++def _pa_check_cmd(root, as_json):
++    import datetime as _dt
++    obj, rc = _pa_need(root, "check", as_json)
++    if obj is None:
++        return rc
++    F = _pa_validate(obj, _dt.date.today())
++    _pa_emit("check", F, as_json)
++    return 2 if any(f["level"] == "error" for f in F) else 0
++
++
++def _pa_jsonable(v):
++    """精確數寫進 JSON:是整數值就寫整數,不然寫小數。"""
++    from decimal import Decimal
++    if isinstance(v, Decimal):
++        return int(v) if v == v.to_integral_value() else float(v)
++    raise TypeError(type(v).__name__)
++
++
++def _pa_profile_cmd(root, source, window):
++    """輪廓介面的假設檔轉接:標準輸出是一份 JSON(輪廓)或空的;說明走錯誤輸出。"""
++    import datetime as _dt
++    import json as _json
++    if source is None:
++        _say_block("perf-assume profile 要給 --source(這一版只有 assumptions)")
++        return 2
++    if source != "assumptions":
++        _say_block("perf-assume profile 這一版只有 assumptions 這個來源")
++        return 2
++    if window is None:
++        secs = _PA_WINDOW_DEFAULT
++    elif re.fullmatch(r"[0-9]{1,9}", window) and int(window) > 0:
++        secs = int(window)
++    else:
++        _say_block("--window-seconds 要是正整數(秒)")
++        return 2
++    obj, rc = _pa_need(root, "profile", False, to_stderr=True)
++    if obj is None:
++        return rc
++    rows, budgets, no_err = [], [], 0
++    for key, ep in (obj.get("endpoints") or {}).items():
++        method, route = key.split(" ", 1)
++        requests = ep["rps"]["expected"] * secs
++        lat = ep.get("latency_budget_ms") or {}
++        no_err += "error_rate" not in ep
++        rows.append({"method": method, "route": route, "window_start": None, "window_end": None, "window_seconds": secs,
++                     "requests": requests, "peak_rps": ep["peak_rps"], "peak_granularity_seconds": None,
++                     "errors": requests * ep["error_rate"] if "error_rate" in ep else None,
++                     "latency_ms": {"p50": lat.get("p50"), "p95": lat.get("p95"), "p99": None}, "quantile_source": "assumed_budget",
++                     "sampling_restored": None, "queries_per_request": {"avg": None, "max": None},
++                     "source": "assumptions", "basis": "assumed"})
++        if "max_queries_per_request" in ep:
++            budgets.append({"method": method, "route": route, "max_queries_per_request": ep["max_queries_per_request"]})
++    gaps = [{"what": "queries", "reason": "假設檔沒有查詢統計,整張空"}, {"what": "tables", "reason": "這個來源不填表大小,整張空"},
++            {"what": "window", "reason": "假設沒有真的時間,時間窗起訖是空值"},
++            {"what": "latency_p99", "reason": "假設檔只宣告第 50、95 百分位的預算"},
++            {"what": "queries_per_request", "reason": "每請求查詢數要量測才有;上限另放在 budgets"}]
++    if no_err:
++        gaps.append({"what": "errors", "reason": f"{no_err} 個端點沒有宣告 error_rate,錯誤數給空值(不是 0)"})
++    out = {"version": 1, "kind": "profile", "captured_at": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
++           "source": "assumptions", "gaps": gaps, "endpoints": rows, "queries": [], "queries_truncated": False,
++           "tables": [], "tables_truncated": False, "budgets": budgets}
++    print(_json.dumps(out, ensure_ascii=False, default=_pa_jsonable))
++    return 0
++
++
++def _pa_budget_cmd(root, results, as_json):
++    """每請求查詢次數預算:拿專案測試寫的結果檔對假設檔,只提醒。每一則提醒開頭帶「依假設成立」,說明行不帶。"""
++    if results is None:
++        _say_block("perf-assume budget 要給 --results <結果檔>")
++        return 2
++    obj, rc = _pa_need(root, "budget", as_json, basis="assumed")
++    if obj is None:
++        return rc
++    res, why = _pa_load(results)
++    if why is None and not (isinstance(res, dict) and type(res.get("version")) is int and res["version"] == 1
++                            and res.get("kind") == "budget-results" and isinstance(res.get("rows"), list)):
++        why = "最外層要是物件,version 是 1、kind 是 budget-results、rows 是清單"
++    if why:
++        _say_block(f"結果檔讀不了:{why}")
++        return 2
++    seen, dup, skipped = {}, set(), 0
++    for r in res["rows"]:
++        ok = (isinstance(r, dict) and isinstance(r.get("method"), str) and re.fullmatch(r"[A-Za-z]+", r["method"])
++              and isinstance(r.get("route"), str) and re.fullmatch(r"\S+", r["route"]) and not _pa_route_unsafe(r["route"])
++              and r.get("size") in ("small", "large") and _pa_num(r.get("queries"), True))
++        if not ok:
++            skipped += 1
++            continue
++        key = f"{r['method'].upper()} {r['route']}"
++        sizes = seen.setdefault(key, {})
++        if r["size"] in sizes:
++            dup.add(key)
++        sizes[r["size"]] = max(sizes.get(r["size"], 0), r["queries"])
++    declared = obj.get("endpoints") or {}
++    F = []
++    for key, sizes in seen.items():
++        subj = _pa_name(key)
++        if key in dup:
++            F.append(_pa_note("duplicate-rows", subj, f"{subj}:同一種資料量有重複列,次數取最大的那一列"))
++        if key not in declared:
++            F.append(_pa_note("undeclared", subj, f"{subj}:假設檔沒宣告這個端點"))
++        limit = declared.get(key, {}).get("max_queries_per_request")
++        worst = max(sizes.values())
++        if limit is not None and worst > limit:
++            F.append({"level": "remind", "code": "over-limit", "subject": subj,
++                      "message": f"依假設成立:{subj} 每請求量到 {worst} 道查詢,超過假設檔的上限 {limit}"})
++        if len(sizes) == 2:
++            if sizes["large"] > sizes["small"]:
++                F.append({"level": "remind", "code": "grows-with-data", "subject": subj,
++                          "message": f"依假設成立:{subj} 次數隨資料量增加(小資料 {sizes['small']} 道、大資料 {sizes['large']} 道)"})
++        else:
++            F.append(_pa_note("single-size", subj, f"{subj}:只量了一種資料量,沒辦法判次數會不會隨資料量增加"))
++    for key, ep in declared.items():
++        if "max_queries_per_request" in ep and key not in seen:
++            subj = _pa_name(key)
++            F.append(_pa_note("not-measured", subj, f"{subj}:假設檔有宣告上限,結果檔裡這個端點沒量到"))
++    if skipped:
++        F.append(_pa_note("rows-skipped", "結果檔", f"結果檔略過了 {skipped} 列(缺欄位、值不合法,或路由不是樣板)"))
++    _pa_emit("budget", F, as_json, basis="assumed")
++    return 0
++
++
++def _perf_assume_dispatch(args):
++    """lumos perf-assume 的子指令分派(check、profile、budget)。旗標給了這個子指令用不到的一律「擋下:」回 2,不默默略過。"""
++    given = {"--source": args.pa_source is not None, "--window-seconds": args.pa_window is not None,
++             "--results": args.pa_results is not None, "--json": args.pa_json}
++    allowed = {"check": {"--json"}, "profile": {"--source", "--window-seconds"}, "budget": {"--results", "--json"}}[args.pacmd]
++    extra = sorted(k for k, on in given.items() if on and k not in allowed)
++    if extra:
++        _say_block(f"perf-assume {args.pacmd} 用不到 {'、'.join(extra)}")
++        return 2
++    try:
++        if args.pacmd == "check":
++            return _pa_check_cmd(args.pa_repo, args.pa_json)
++        if args.pacmd == "profile":
++            return _pa_profile_cmd(args.pa_repo, args.pa_source, args.pa_window)
++        return _pa_budget_cmd(args.pa_repo, args.pa_results, args.pa_json)
++    except ArithmeticError:           # 精確數算不出來(溢位之類)一律歸擋下,不印錯誤堆疊
++        _say_block("效能假設檔或結果檔裡的數字算不出來(超出範圍)")
++        return 2
++
++
+ def _compose_metrics_mode(repo, as_json, update_baseline, audit=False):
+     """lumos compose-metrics: 讀 .lumos/compose-metrics.json、逐模組比對 baseline、輸出回歸 manifest。
+     --audit: 無視 baseline、盤點當下全部 non-skippable composable(初次採用/現況全景)。
+     rc 0 = 成功(含回歸/baseline 缺失); rc 2 = config 格式錯誤。
+     """
+     import json, glob as _glob, os
+ 
+     cfg_path = Path(repo) / ".lumos" / "compose-metrics.json"
+     if not cfg_path.exists():
+         if update_baseline:
+@@ -92484,20 +92894,24 @@ HELP_WHEN = {
+     "spec-freeze": "設計審派工前凍結計劃:計劃在會談目錄時敲 `lumos spec-freeze <計劃> --out governance/review-reports/<編號>/rN-snapshot.md`;計劃在別的工作樹時,先在那裡敲 `lumos spec-freeze <計劃>`(不帶 --out,只建不掛分支的提交、印那一行),再回會談目錄敲 `lumos spec-freeze <完整提交編號>:<路徑> --out governance/review-reports/<編號>/rN-snapshot.md`。印的那行 `LUMOS-SPEC: <完整提交編號>:<路徑>` 貼進派工詞(只對 Claude 編排有效)。不動分支、ref 與 index;--out 只收執行所在 repo 的 governance/review-reports/ 底下,已存在而且內容不同就拒絕。",
+     "dispatch-lens": "代碼審派工詞的固定席鏡頭:Claude 側 hook 自動叫;Codex 編排時派工前一刻敲 `--arm <base>..<head> --seats N`(子代理開場各領一席,10 分 TTL),派完 `--disarm`。手動看內容給 <base>..<head>(從 base 讀,合約行原文附上、隱藏字元轉成看得見的寫法;base 不在主線→rc4 放行)。",
+     "verify": "比對驗證器檔案指紋與基準線,不符 rc1。",
+     "approve": "刻意改了驗證器,重算指紋寫回基準線並留理由。",
+     "quote-check": "審查報告的引句是不是真的在凍結快照裡;錨不到的不採信。",
+     "link-candidates": "哪些 code 沒有任何筆記連到它,列候選;要不要補由人裁。",
+     "seat-check": "派工單要查的材料,審查報告有沒有都碰到;引句有沒有超出範圍。",
+     "lint-watch": "專案依賴版本落後 registry 最新版了嗎。",
+     "compose-metrics": "Compose 可組合指標有沒有比 baseline 退步。",
+     "macrobench": "Android 專案跑完 Macrobenchmark 後:啟動時間、滑動每幀耗時有沒有比基準變慢(只提醒,不擋)。",
++    "perf-assume": "還沒有正式環境的資料時:把「資料表多大、流量多少、每個端點准查幾次」寫成假設檔,照它做只提醒的檢查(不擋推送;結果都是依假設成立,不能當效能證據)。",
++    "perf-assume check": "寫完或改完 .lumos/perf-assumptions.json:驗格式(上下界、來源、確認日期、路由樣板),並提醒放太久的假設。格式錯回 2,其餘回 0。",
++    "perf-assume profile": "要一份統一形狀的流量輪廓(JSON)時:--source assumptions 把假設檔轉成輪廓,--window-seconds 給時間窗秒數(沒給當一天)。",
++    "perf-assume budget": "專案的測試寫出每個端點兩種資料量的查詢次數(結果檔)之後:對假設檔的上限、看次數有沒有隨資料量增加;只提醒,每則提醒帶「依假設成立」。",
+     "android-e2e": "Android 專案改了畫面或功能、推送之前,在真機上整套驗收(建置、安裝、UI flow、截圖、穩定性、效能)。平常跑專案裡的 scripts/templates/android-e2e-run.sh,它最後會叫這支判讀。",
+     "android-e2e select": "按功能與使用情境挑這次要跑的 flow、截圖、效能測試與記憶體情境,印成 JSON;範本腳本 --changed、--feature、--case 時會叫它,也可以自己跑來看會挑到什麼。",
+     "android-e2e history": "看本機檢測總表:每次跑驗收(整套或按功能)的時間、版本、挑了哪些情境、哪幾項沒過、證據在哪;可照 --feature、--case 篩。",
+     "android-e2e judge": "範本腳本跑完後判過不過、寫查證紀錄 .lumos/e2e-records/<指紋>.json;只想重判同一份結果時單獨跑。回 0 通過、1 有一段沒過、2 沒寫紀錄。",
+     "android-e2e waive": "推送前的 Android 端到端驗收擋下、確定是誤擋時放行那一版(照擋下訊息印的那一行跑,要寫理由);--list 看所有放行,--ack 把 AI 放行標成看過。",
+     "android-e2e check": "推之前想先知道推送前那道 Android 端到端驗收會不會擋、為什麼擋;印成 JSON,不寫任何東西。",
+     "android-e2e coverage": "補完功能對照表、或改了程式想知道推送時會不會被要求整套跑:列出沒歸屬到任何功能的程式檔、沒有會判情境的功能、沒人用的流程檔與截圖畫面。",
+     "home": "每支程式檔有沒有一篇管它的節點、寫回有沒有落在改到那支檔的那一篇(提交前與推送前擋新違規)。",
+     "note-shape": "筆記新寫的程式行號引用、沒寫來源的現況描述,提交前與推送前擋下(筆記只留程式碼推不出來的東西);推送時碰到的筆記整篇的 [test:] 要指得到真測試(note_shape.test_refs,預設只提醒)。",
+     "note-audit": "推送前派判定者逐行判新寫的筆記是不是程式碼推得出來:prepare 出清單、record 記判定、check 擋沒涵蓋的、skip 留理由略過;reread-* 三個是回頭重讀守檔筆記(本機推送前擋)。",
+@@ -93711,20 +94125,31 @@ def main():
+     p = sub.add_parser("macrobench", help="Macrobenchmark 退步提醒(vault-free):讀 .lumos/macrobench.json 指的結果目錄,跟基準比,只報變慢")
+     p.add_argument("--repo", dest="macrobench_repo", default=".", help="repo 根目錄(含 .lumos/macrobench.json 的資料夾,預設 .)")
+     p.add_argument("--json", action="store_true", dest="as_json", help="輸出 JSON")
+     p.add_argument("--update-baseline", action="store_true", help="用這次的結果更新基準(讀不了的檔跳過,它們原本的項目保留)")
+     p.add_argument("--stability", dest="stability_path", default=None,
+                    help="收集腳本寫的 stability.json(記憶體與穩定性);門檻檔裡寫了 check 的條目對它判")
+     p.add_argument("--check-config", action="store_true", help="只驗 .lumos/macrobench.json 與門檻檔的格式,合格回 0、不合格回 2")
+     p.add_argument("--results-dir", dest="results_dir", default=None,
+                    help="這次只讀這個目錄底下的結果檔(端到端驗收用;不讀 results_dirs,基準與門檻照舊用專案的)")
+ 
++    pa = sub.add_parser("perf-assume", help="效能假設檔與查詢預算(不需要圖譜、只讀檔、只提醒):讀 .lumos/perf-assumptions.json(單源 Projects/效能假設檔與查詢預算_計劃)")
++    pasub = pa.add_subparsers(dest="pacmd", required=True)
++    for _name, _help in (("check", "驗假設檔的格式,提醒放太久的假設"), ("profile", "把假設檔轉成統一形狀的輪廓(JSON)"),
++                         ("budget", "拿測試寫的結果檔對每請求查詢次數上限")):
++        _p = pasub.add_parser(_name, help=_help)       # 四個旗標每支都收,用不到的由分派函式統一「擋下:」回 2(不讓 argparse 吐英文)
++        _p.add_argument("--repo", dest="pa_repo", default=".", help="專案根目錄(預設 .)")
++        _p.add_argument("--json", dest="pa_json", action="store_true", help="check、budget:輸出一份 JSON(提醒與說明都在 findings)")
++        _p.add_argument("--source", dest="pa_source", default=None, help="profile:輪廓的來源(這一版只有 assumptions)")
++        _p.add_argument("--window-seconds", dest="pa_window", default=None, help="profile:時間窗秒數(正整數,沒給是 86400)")
++        _p.add_argument("--results", dest="pa_results", default=None, help="budget:專案測試寫出的結果檔")
++
+     ae = sub.add_parser("android-e2e", help="Android 端到端驗收:判範本腳本跑出的結果、寫查證紀錄(單源 Projects/Android端到端驗收_計劃)")
+     aesub = ae.add_subparsers(dest="e2ecmd", required=True)
+     aej = aesub.add_parser("judge", help="讀 <run 目錄>/steps.json 與四塊輸出,判過不過,寫 .lumos/e2e-records/<指紋>.json")
+     aej.add_argument("e2e_run_dir", nargs="?", default=None, help="範本腳本的 run 目錄(.lumos/artifacts/android/<run-id>)")
+     aej.add_argument("--repo", dest="e2e_repo", default=".", help="專案根目錄(預設 .)")
+     aej.add_argument("--no-record", dest="e2e_no_record", action="store_true",
+                      help="按功能跑的判讀(範本腳本 --changed、--feature、--case 時用它;單獨重判按功能跑的目錄也要帶):讀工作目錄的設定,"
+                           "不寫整套的 runs;開跑時與現在工作目錄都乾淨、HEAD 沒換時,按情境的結果寫進這一版紀錄的 feature_runs")
+     aej.add_argument("--history", dest="e2e_history", action="store_true",
+                      help="另把這次結果記進本機總表 .lumos/artifacts/android/history.jsonl(範本腳本每次都帶)")
+@@ -94151,20 +94576,22 @@ def main():
+                           prune=args.ev_prune, days=args.ev_days)
+     if args.cmd == "enforcement":
+         return cmd_enforcement(repo=args.enf_repo, as_json=args.enf_json)
+     if args.cmd == "lint-watch":
+         return _lint_watch_mode(args.lint_watch_repo, args.as_json)
+     if args.cmd == "compose-metrics":
+         return _compose_metrics_mode(args.compose_metrics_repo, args.as_json, args.update_baseline, args.audit)
+     if args.cmd == "macrobench":
+         return _macrobench_mode(args.macrobench_repo, args.as_json, args.update_baseline, args.stability_path, args.check_config,
+                                 args.results_dir)
++    if args.cmd == "perf-assume":
++        return _perf_assume_dispatch(args)
+     if args.cmd == "android-e2e":
+         return _android_e2e_dispatch(args)
+     if args.cmd == "cochange":
+         if args.cccmd == "rules":
+             return cmd_cochange_rules(repo=args.coch_repo, show_all=args.coch_all,
+                                       as_json=args.coch_json)
+         return cmd_cochange_check(repo=args.coch_repo, staged=args.coch_staged,
+                                   diff_range=args.coch_diff, as_json=args.coch_json)
+     if args.cmd == "home":
+         # 兩個同給=用法錯誤(rc2),不靜默選邊(第二輪外家席);寫法同 loop status 的 --light/--panel——
+diff --git a/.lumos/lint-waivers.json b/.lumos/lint-waivers.json
+index 558fb9747..f0f3b6a42 100644
+--- a/.lumos/lint-waivers.json
++++ b/.lumos/lint-waivers.json
+@@ -4104,13 +4104,53 @@
+     },
+     {
+       "key": "d35afce03bc3de5d",
+       "rule": "C901",
+       "file": "scripts/lumos",
+       "reason": "不適用:_run_bound_tests 改動前複雜度已是 22(主線 b8434b27a 同一條規則量),這次加 C# 讀結果檔的分支到 27;整支拆分不在這份計劃範圍,而且會動到剛逐道改壞驗過的程式。編排者依使用者「無人值守，你代簽」授權放行(2026-12-07),待使用者複核",
+       "by": "enzo",
+       "ts": "2026-12-07T22:03:18+08:00",
+       "origin": "ai",
+       "acked": false
++    },
++    {
++      "key": "ad269198c8b5d20a",
++      "rule": "C901",
++      "file": "scripts/lumos",
++      "reason": "照計劃條款逐欄位平鋪的驗證規則(每個分支對應假設檔或結果檔的一條規則),拆成小函式會把規則順序散到多處、難對照計劃;每個分支都做過逐道改壞驗證、各有測試翻紅(同 2026-11-13、2026-12-04 的 C901 放行先例)。效能假設檔會談依使用者「無人值守,你幫我做最佳判斷」放行(2026-12-08),待使用者複核",
++      "by": "enzo",
++      "ts": "2026-12-08T23:40:18+08:00",
++      "origin": "ai",
++      "acked": false
++    },
++    {
++      "key": "6fda0eccf5035608",
++      "rule": "C901",
++      "file": "scripts/lumos",
++      "reason": "照計劃條款逐欄位平鋪的驗證規則(每個分支對應假設檔或結果檔的一條規則),拆成小函式會把規則順序散到多處、難對照計劃;每個分支都做過逐道改壞驗證、各有測試翻紅(同 2026-11-13、2026-12-04 的 C901 放行先例)。效能假設檔會談依使用者「無人值守,你幫我做最佳判斷」放行(2026-12-08),待使用者複核",
++      "by": "enzo",
++      "ts": "2026-12-08T23:40:19+08:00",
++      "origin": "ai",
++      "acked": false
++    },
++    {
++      "key": "86c87df2de648a17",
++      "rule": "DTZ011",
++      "file": "scripts/lumos",
++      "reason": "拿假設檔裡的確認日期跟今天比(過期 90 天、晚一天只提醒);確認日期是寫的人當地日期,用本機日期比才對,換 UTC 會在台灣早上八點前誤判(同既有兩筆 DTZ011 放行的理由)。效能假設檔會談依使用者「無人值守,你幫我做最佳判斷」放行(2026-12-08),待使用者複核",
++      "by": "enzo",
++      "ts": "2026-12-08T23:40:20+08:00",
++      "origin": "ai",
++      "acked": false
++    },
++    {
++      "key": "e110327993cddf12",
++      "rule": "DTZ011",
++      "file": "scripts/lumos",
++      "reason": "拿假設檔裡的確認日期跟今天比(過期 90 天、晚一天只提醒);確認日期是寫的人當地日期,用本機日期比才對,換 UTC 會在台灣早上八點前誤判(同既有兩筆 DTZ011 放行的理由)。效能假設檔會談依使用者「無人值守,你幫我做最佳判斷」放行(2026-12-08),待使用者複核",
++      "by": "enzo",
++      "ts": "2026-12-08T23:40:21+08:00",
++      "origin": "ai",
++      "acked": false
+     }
+   ]
+ }
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index b70e5cddc..98fbaaea7 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -98,25 +98,25 @@ flowchart LR
+     end
+ 
+     classDef boot fill:#1b3a2a,stroke:#3ddc84,color:#e8fff0
+     classDef upd fill:#2a2440,stroke:#9a7bd6,color:#f0ecff
+     classDef new fill:#3a2a1b,stroke:#dcab3d,color:#fff5e0
+     class BOOT,B1,B2,B3,B4,B5 boot
+     class UPD,U1,U2,U3,U4,U5 upd
+     class NEW,N1,N2,N3,N4 new
+ ```
+ 
+-## 3. CLI 子命令家族 (104 個頂層命令)
++## 3. CLI 子命令家族 (105 個頂層命令)
+ 
+ ```mermaid
+ flowchart TB
+-    ROOT["lumos &lt;cmd&gt;<br/>(python3 標準庫 · 零依賴 · 104 個頂層命令)"]
++    ROOT["lumos &lt;cmd&gt;<br/>(python3 標準庫 · 零依賴 · 105 個頂層命令)"]
+ 
+     ROOT --> READ["讀取 / 導航"]
+     ROOT --> HEALTH["巡檢 / 治理"]
+     ROOT --> WRITE["寫入"]
+     ROOT --> GUARD["合約守衛 (guard*)"]
+     ROOT --> LOOP["對抗審計 loop"]
+     ROOT --> INTEG["完整性 / 影響"]
+     ROOT --> SARIF["社群 linter 橋"]
+     ROOT --> CI["CI 回流觀測"]
+     ROOT --> LIFE["安裝 / 生命週期"]
+@@ -132,21 +132,21 @@ flowchart TB
+     LIFE --> L["install · uninstall · update<br/>bootstrap · init · deinit · teardown"]
+ 
+     classDef root fill:#1b3a2a,stroke:#3ddc84,color:#e8fff0
+     classDef cat fill:#2a3142,stroke:#5a9bd6,color:#e0f0ff
+     classDef leaf fill:#222,stroke:#666,color:#ddd
+     class ROOT root
+     class READ,HEALTH,WRITE,GUARD,LOOP,INTEG,SARIF,CI,LIFE cat
+     class R,H,W,G,LP,I,ST,C,L leaf
+ ```
+ 
+-> `guard`/`anchor`/`canary`/`loop`/`code-loop` 各帶子命令(如 `anchor verify`);上面共 104 個頂層命令,權威清單以 `lumos --help` 為準(**分類小計刻意不寫**:只有總數有機械守衛,寫了沒守的數字就是新漂移面)。
++> `guard`/`anchor`/`canary`/`loop`/`code-loop` 各帶子命令(如 `anchor verify`);上面共 105 個頂層命令,權威清單以 `lumos --help` 為準(**分類小計刻意不寫**:只有總數有機械守衛,寫了沒守的數字就是新漂移面)。
+ 
+ ## 4. 筆記怎麼跟上程式碼:五段接力
+ 
+ **工作進行中,系統在四個時點主動把東西推到你眼前**(前三個只提醒;收工那個會擋一次,同一個會談第二次才放行):
+ 
+ - 一進場:提醒程式碼為主、筆記補脈絡
+ - 改檔之前:「你要改的這個檔會波及哪幾篇」
+ - 派審查員之前:把牽連到的規則和事故自動附上去
+ - 收工時:改了程式卻沒動筆記,擋一次要你補或說明
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/android-e2e-acceptance.md b/docs/lumos-toolchain-knowledge/Systems/android-e2e-acceptance.md
+index 0a81b8eb5..ad5aec954 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/android-e2e-acceptance.md
++++ b/docs/lumos-toolchain-knowledge/Systems/android-e2e-acceptance.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-10-25
+-updated: 2026-12-05
++updated: 2026-12-08
+ responsibility: 負責 Android 端到端驗收:範本腳本在主機端依序建 APK、裝上、跑 Maestro flow、截圖比對、記憶體與穩定性、效能並寫 steps.json,lumos android-e2e judge 判四塊、算內容指紋、寫 .lumos/e2e-records/ 的查證紀錄,macrobench.json 的 e2e 段格式,以及 code-loop check 的 Android E2E 那一道(推送前判定、按功能放行)、android-e2e waive 放行與 AI 放行待看的通知。不負責記憶體收集本身(Systems/android-stability-collector)、效能判定與 --results-dir 以外的 macrobench 行為(Systems/macrobenchmark-adapter)、截圖比對的實作(使用者的 maestro-visual-toolkit)、pre-push 的擋下原因表(Systems/bound-tests-gate)
+ aliases: []
+ about_code:
+   - scripts/lumos
+   - scripts/templates/android-e2e-run.sh
+   - skills/lumos-android-evidence/SKILL.md
+ tags:
+   - type/system
+   - status/doing
+   - scope/stack-knowledge
+@@ -82,20 +82,21 @@ summary: |-
+   WHY:從總表讀回的每一行在印出函式裡收成一個出口過 _out_clean(_e2e_print_runs 內部的 say、history 與不穩彙總整行清),新加印出行走同一個出口就自動清 [出處:2026-10-28 代碼審 code-E2E紅燈現場與不穩帳 r2、r4 架構對齊與單審席] [因:r2 只清新欄位、r4 又漏了問題與提醒行,逐行補每輪漏一處] [不選:每個印出點各自包一層] [test:t_android_e2e_judge_evidence]
+   WHY:history 的逐行讀與篩選(含 --flaky 按執行歸併)放在 _e2e_history_rows,_e2e_history_cmd 只管擋下與印出 [出處:2026-10-28 代碼審 code-E2E紅燈現場與不穩帳 壓提交後 pitfalls 抓到新增告警] [因:按執行歸併那段讓 _e2e_history_cmd 複雜度到 12,超過推送前新增告警閘的上限 10] [不選:lint-waive 放行(不是誤報)] [test:t_android_e2e_flaky_history]
+   WHY:範本叫收集腳本時用 LUMOS_STABILITY_STEP_BUDGET_S 傳這一步的上限(T_LONG);專案把 stability.native_retained 寫進設定等於改了記憶體設定,記憶體設定指紋會變、推送前要重跑整套 [出處:[[Projects/原生記憶體增長提示_計劃]] 設計審 r4] [因:收集腳本不知道 e2e 的單步上限,原生配置排行那段跑不完時會連第一段的判定一起丟] [test:t_android_native_e2e_passes_budget]
+   WHY:judge 只把每支 flow 通過那次的算數檢查記進紀錄(checks:count 與 labels,讀不到記 null 加成因代碼),擋不擋由推送檢查依主線判 [出處:[[Projects/UI流程驗收句與檢查對照_計劃]] 設計審 r1] [因:judge 拿不到主線,在 judge 判新舊要另寫一套挑主線、本機與推送時還會算出不同結果] [test:t_android_e2e_checks_recorded] [test:t_android_e2e_checks_unreadable_null]
+   WHY:數檢查只看 commands.json 最外層攤平清單裡狀態 COMPLETED 的 assertConditionCommand 與 assertScreenshotCommand,不往父指令內容裡找;WARNED、SKIPPED、AI 類不算 [出處:2026-11-01 SM-X710 實測] [因:子流程與 repeat 的每次執行各自一筆,父指令內容裡的副本沒有狀態,往裡找會重複計數] [test:t_android_e2e_checks_warned_skipped_ai_not_counted]
+   WHY:查證紀錄另用 E2E_RECORD_SCHEMA(2),steps.json 維持 E2E_SCHEMA(1) [出處:[[Projects/UI流程驗收句與檢查對照_計劃]] 設計審 r3 三席] [因:兩者原本共用一個版本號、judge 對 steps.json 要求完全相等,只升一個會讓還沒更新範本腳本的專案驗收整條失效] [test:t_android_e2e_record_checks_type]
+   WHY:新流程零檢查、新情境沒寫驗收句或沒對到、單向門沒人點頭,只在整套通過那一刻判、排在放行之後;放行(人或 AI)蓋得過,舊情境與舊流程只列出不擋 [出處:[[Projects/UI流程驗收句與檢查對照_計劃]] 決策 d1、d3] [因:不溯及既往;放行規則只留一套,AI 放行照舊持續列出] [test:t_android_e2e_gate_new_rules_order_and_waiver] [test:t_android_e2e_gate_legacy_listed_not_blocked]
+   WHY:讀不到執行紀錄的每個成因代碼各配一個處方(E2E_CHECKS_FIX),工具類附放行指令,同一次有內容類擋下就不附 [出處:[[Projects/UI流程驗收句與檢查對照_計劃]] 設計審 r4] [因:成因與處方對不上的問題連續四輪各冒一支,一張表一次對齊] [test:t_android_e2e_gate_new_flow_checks] [test:t_android_e2e_gate_new_rules_next_step]
+   WHY:寫驗收句、單向門宣告、另派代理審與 label 寫法的程序寫在 `skills/lumos-android-evidence/SKILL.md` 的「新增功能或使用情境時一起補」,是程序不是機械擋;機械地板只在推送檢查 [出處:[[Projects/UI流程驗收句與檢查對照_計劃]] 做法 2] [因:預期結果照需求寫、不照程式抄這類判斷擋不了,只能寫進代理照做的流程]
+   SEE:[[Projects/AndroidCLI效能錄製接入_計劃]]
++  WHY:清外來文字那支共用函式 [[Systems/效能假設檔]] 也在用;改它清哪些字元或截斷長度時,效能假設檔的訊息測試要一起跑 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈落地順序〉] [因:它原本是端到端驗收專屬,後來 macrobench 與效能假設檔都借用,改的人只跑端到端驗收的測試會漏] [test:t_perf_assume_messages_cleaned]
+ verified_by:
+   - "[[Verification/2026-10-25_端到端驗收實機初跑]]"
+   - "[[Verification/2026-10-25_端到端驗收四塊實跑與情境實驗]]"
+   - "[[Verification/2026-10-26_AI自己選分塊跑法探針]]"
+   - "[[Verification/端到端情境對照筆記_實驗室實測]]"
+   - "[[Verification/2026-10-31_無檢查流程實機放行]]"
+   - "[[Verification/2026-11-01_UI流程驗收句對照實作驗證]]"
+   - "[[Verification/2026-12-04_Perfetto分析端v58.3離線重驗]]"
+   - "[[Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對]]"
+ ---
+diff --git a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+index fec7c809f..5fedc326e 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+@@ -1,16 +1,16 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-12-05
+ updated: 2026-12-08
+-responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條、第一批資安 11 條、指標規則 1 條,資安與指標那 12 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉)、技能文件的〈資安分析器配方〉〈套件弱點稽核〉〈相依套件弱點掃描當資安證據〉〈秘密掃描〉〈污點分析(CodeQL)當資安證據〉(這四段掃描的完整做法在參考檔 `skills/csharp-idioms/security-scans.md`,技能檔本體只留設定配方、硬規則與指路)〈資安自寫規則〉〈指標當驗收證據〉〈效能證據怎麼留〉〈個資與外洩〉與測試範本(T1 端點授權、T2 資源擁有者,含 T2 的〈再收一種:破壞測試證據〉) `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(只給審查參考、不接閘);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)
++responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條、第一批資安 11 條、指標規則 1 條,資安與指標那 12 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉)、技能文件的〈資安分析器配方〉〈套件弱點稽核〉〈相依套件弱點掃描當資安證據〉〈秘密掃描〉〈污點分析(CodeQL)當資安證據〉(這四段掃描的完整做法在參考檔 `skills/csharp-idioms/security-scans.md`,技能檔本體只留設定配方、硬規則與指路)〈資安自寫規則〉〈指標當驗收證據〉〈效能證據怎麼留〉〈照假設檔寫查詢預算〉〈個資與外洩〉與測試範本(T1 端點授權、T2 資源擁有者,含 T2 的〈再收一種:破壞測試證據〉) `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(只給審查參考、不接閘);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)、不負責讀效能假設檔與對查詢次數上限的指令本身(在 效能假設檔)
+ aliases: []
+ about_code:
+   - skills/csharp-idioms/checks-catalog.md
+   - skills/csharp-idioms/SKILL.md
+   - configs/ast-grep/csharp-choice/rules-arid/arid.yml
+   - configs/ast-grep/csharp-choice/rules-choice/aor.yml
+   - configs/ast-grep/csharp-choice/rules-choice/api.yml
+   - configs/ast-grep/csharp-choice/rules-choice/lcr.yml
+   - configs/ast-grep/csharp-choice/rules-choice/nul.yml
+   - configs/ast-grep/csharp-choice/rules-choice/ror.yml
+@@ -78,21 +78,21 @@ summary: |-
+   WHY:第一批 11 條資安規則(cs-auth- 開頭)全部放停放級、不接閘;清單型的 SGC-11 也放停放級、嚴重度 info,不放覆核級 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 範圍 2,2026-12-08 裁定] [因:樣本外還沒有一條量到升級線;清單型連正確寫法也會列出來,帶著已知誤報樣本搬進接閘級或覆核級,共用自檢各報 3 個問題(計劃〈實測〉八的 M4、M5 實跑)] [不選:清單型放覆核級——自檢不准覆核級命中任何好例] [test:t_csharp_rulepack_security_levels]
+   RULE:資安自寫規則要離開停放級,除了上面那條「樣本外判到 10 處以上、誤報一成以下」,還要先備齊四件:逐項拿掉規則條件的改壞證據(每拿掉一個比對樣式、正規式選項或結構條件,都有一支樣本變紅)、規則檔頭每一項已知漏各有一支 known-miss- 開頭的壞例樣本並釘 0 命中、帶已知誤報樣本的先收窄到樣本不中再重量、要進回合結束檢查的先量掃描秒數(三萬行的平坦檔與單句一萬層的長鏈各只跑那一條,都要在 2 秒內) [依據:審計] [since:2026-12-08] [confirmed:2026-12-08] [retire:when-gone:skills/csharp-idioms/checks-catalog.md::cs-auth-]
+   WHY:資安規則「逐項拿掉規則條件」的改壞證據在停放時不做、升級前才做 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 2026-12-08 裁定採乙] [因:升級前要重量樣本外,那時規則形狀還會動,現在補的證據到時要重做;SGC-8、SGC-10 這一版改了規則本體,所以已經先做] [不選:這一版就把 11 條都補齊]
+   PITFALL:帶已知誤報樣本(review-fp- 開頭)的規則搬進接閘級或覆核級,共用自檢就不過 [出處:[[Projects/CSharp資安靜態檢查_計劃]]〈實測〉八、十] [根因:自檢不准接閘級與覆核級命中任何好例,已知誤報樣本也算好例] [repro:把 cs-auth-minimal-endpoint-without-authorization.yml 搬進 rules/ 跑共用自檢,3 個問題] [修法:先把規則收窄到樣本不中、樣本改名成一般好例、重量樣本外] [影響:SGC-11、13、15、17、18 五條照現在的形狀沒有直接升級的路;SGC-13 的設定鍵名誤報是其中一例,清單型的 SGC-11 收窄不了就留在停放]
+   PITFALL:SGC-10 的原型抓 AllowAnyOrigin() 配 AllowCredentials(),每一次命中都不是真問題 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一輪] [根因:寫規則時只讀了文件的警告句、沒實跑;這種寫法框架建政策時就丟例外,服務起不來] [修法:只留判斷一律回 true 的 SetIsOriginAllowed 配 AllowCredentials()] [防回歸:好例 FrameworkRejectsAnyOrigin.cs(共用自檢要求好例 0 命中),t_csharp_rulepack_security_rules 另釘它 0 命中]
+   WHY:技能文件的負向斷言(提到覆核或停放設定檔的子句要帶否定詞、json 範本不准指到那兩份設定、提到 obj/ 或 bin/ 要同時提 .gitignore)只當一張列得出來的黑名單,不宣稱擋得住所有矛盾 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 2026-12-08 裁定第 9 項] [因:原型五種改壞抓到四種,同一個子句裡接相反的話擋不到] [不選:只留整句釘——另起一句說可以接停放級時照綠] [test:t_csharp_idioms_skill_no_contradiction]
+   WHY:指標規則 cs-metriccollector-null-scope(SGC-4,抓測試裡收集器範圍傳 null)放進這一包的停放級,而且只當提醒、不打算升級進閘 [出處:[[Projects/CSharp_OpenTelemetry指標條款_計劃]] 範圍 4、〈已裁定〉1 與 4(編排者依使用者授權代裁,待使用者複核)] [因:樣本外命中數是 0;官方允許刻意聽靜態全域 Meter 時傳 null,規則分不出這種正當用法;它只對測試碼有意義,而回合結束檢查預設不掃測試路徑,為一條規則改路徑規則不划算] [不選:另開一包放測試寫法規則;為它改回合結束檢查的路徑規則;放進 test-guard——test-guard 判的是斷言敷不敷衍,這條抓的是測試之間互相汙染,不是同一件事] [test:t_csharp_rulepack_unwired_dir]
+   PITFALL:抓「建構式第一個參數是 null」用樣式寫法時,13 種寫法只抓到最基本的 1 種,具名參數、完整命名空間、目標型別 new 都漏,而且沒有任何警告 [出處:[[Projects/CSharp_OpenTelemetry指標條款_計劃]]〈實測〉二] [根因:ast-grep 的樣式比的是整段語法形狀,引數換成具名或型別多一段命名空間就不是同一個形狀] [修法:按語法節點比對(建構運算式與目標型別 new 各一支,引數認位置與具名)] [test:t_csharp_rulepack_metriccollector_null_scope_shape]
+   WHY:技能檔〈指標當驗收證據〉的範例用下單管道(channel)當標籤,不用付款方式 [出處:[[Projects/CSharp_OpenTelemetry指標條款_計劃]]〈實測〉三、〈已裁定〉6] [因:範例條款裡的收費字眼會命中規格閘收費類的關鍵字,把寫這種條款的計劃判成風險高] [不選:沿用實驗當時的付款方式標籤] [test:t_csharp_idioms_metric_clause_section]
+   REVISIT:2027-03-05 照 [[Projects/CSharp_OpenTelemetry指標條款_計劃]] RETIRE-IF 的量法量 cs-metriccollector-null-scope 的樣本外命中與誤報,數字寫回這一篇;到 2027-06-05 仍湊不到 20 筆就刪規則、只留文件
+-  WHY:第 5 層的效能只在技能檔寫〈效能證據怎麼留〉一節,不建 BenchmarkDotNet 或 k6 的比對工具 [出處:[[Projects/CSharp效能證據_計劃]]〈為什麼〉與〈已裁定〉1(編排者依使用者授權代裁,待使用者複核)] [因:推送前證據不收毫秒只收次數的裁定仍成立;後端沒有固定的量測機器,共用 CI 上的時間不可比;最常見的效能事故 N+1 能用查詢次數寫成一般測試] [不選:仿 Android 的基準比對指令做一支讀 BenchmarkDotNet 結果檔的比對] [test:t_csharp_idioms_perf_evidence_section]
++  WHY:第 5 層的效能只在技能檔寫〈效能證據怎麼留〉一節,不建 BenchmarkDotNet 或 k6 這類比毫秒的比對工具;查詢次數對上限的檢查另見 [[Systems/效能假設檔]] [出處:[[Projects/CSharp效能證據_計劃]]〈為什麼〉與〈已裁定〉1(編排者依使用者授權代裁,待使用者複核)] [因:推送前證據不收毫秒只收次數的裁定仍成立;後端沒有固定的量測機器,共用 CI 上的時間不可比;最常見的效能事故 N+1 能用查詢次數寫成一般測試] [不選:仿 Android 的基準比對指令做一支讀 BenchmarkDotNet 結果檔的比對] [test:t_csharp_idioms_perf_evidence_section]
+   PITFALL:只斷言查詢結果的測試,把一道批次查詢改回逐筆(N+1)照樣全綠 [出處:[[Projects/CSharp效能證據_計劃]]〈實測〉一] [根因:兩種寫法回傳的資料一模一樣,只有送出的命令數不同] [修法:測試掛命令攔截器數命令,同一支跑兩種資料量並斷言次數相同] [test:t_csharp_idioms_perf_evidence_examples]
+   WHY:C# 的相依套件弱點掃描改成要做:技能檔教套件稽核開全部模式(只提醒)與 OSV-Scanner 掃鎖檔登記成相依掃描證據;全是文件與範本,不改任何閘 [出處:[[Projects/CSharp資安第三方掃描_計劃]] 範圍 1、2;使用者 2026-12-08 裁定 C# 資安可用既有的第三方掃描工具、套件公告先只提醒] [因:威脅類別表的「供應鏈」本來就要相依掃描證據,C# 專案只能走人工替代;實測 net9.0 以下的專案預設看不到間接相依的公告] [不選:維持主線資安計劃原本的不做;預設就把高風險公告升成錯誤——使用者裁先只提醒,要擋的寫法列為選用] [test:t_csharp_idioms_nuget_audit_recipe]
+   WHY:不接 Semgrep 社群版,SecurityCodeScan 從可選改成不建議 [出處:[[Projects/CSharp資安第三方掃描_計劃]]〈不做〉與〈依據來源〉] [因:Semgrep 官方寫社群版對 C# 只有單一函式內的污點分析、框架類的付費規則在社群版不回報結果,跟既有的自寫規則重疊大;SecurityCodeScan 最新版是 2022 年 9 月、之後四年沒有發版;已經裝了的不必急著移除,要移除就單獨一筆提交(拿掉分析器時閘不擋也沒有提醒)] [不選:兩個都列成可選讓專案自己試——沒人驗過的工具寫進配方會被照抄] [test:t_csharp_idioms_nuget_audit_recipe]
+   WHY:污點分析(CodeQL)只在專案自己把它列進核可工具清單、並在決策紀錄寫明授權依據時才跑;沒列就不跑、結果裡寫「污點分析沒跑」;只放 CI 或手動,不放推送前與回合結束 [出處:[[Projects/CSharp資安第三方掃描_計劃]] 範圍 3;使用者 2026-12-08 裁定先接、沒有授權就不跑] [因:隨工具附的授權條款只開給開源程式庫或有付費 GitHub Advanced Security 授權的,AI 判斷不了專案有沒有授權;兩萬行的專案建資料庫加分析約兩分鐘、記憶體高點約 5 GB] [不選:一律跑;由工具鏈替專案判斷是不是開源] [test:t_csharp_idioms_codeql_evidence]
+   PITFALL:目標框架 net9.0 以下的專案,套件稽核不報別的套件帶進來的間接相依的公告,還原照樣乾淨、沒有任何提示 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第一節] [根因:套件稽核的模式在目標 net10.0 以上才預設看全部相依,以下預設只看直接引用的套件] [修法:在 Directory.Build.props 開全部模式] [test:t_csharp_idioms_nuget_audit_recipe]
+   PITFALL:乾淨專案的 OSV-Scanner 報告餵資安證據閘被判「覆蓋沒證明」,明明掃過卻登記不成 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第二、五節] [根因:預設的 JSON 輸出只列有弱點的套件,乾淨時一個套件都不列,閘數到 0 個套件] [修法:當覆蓋證明的那份 JSON 加全部套件的旗標] [test:t_csharp_idioms_dependency_scan_evidence]
+   PITFALL:沒有鎖檔的專案把專案檔或資料夾交給 OSV-Scanner,它說乾淨、結束碼 0,但只讀了直接相依;間接相依帶進的弱點被當成掃過,資安證據閘(家是 [[Systems/安全證據閘]])的覆蓋證明數到的套件數不是 0、也擋不住 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第二節] [根因:工具讀得到專案檔但不解析間接相依,也不讀還原產生的資產檔,而且不報錯] [修法:先開鎖檔,兩道指令都明指鎖檔;沒鎖檔算沒檢查] [test:t_csharp_idioms_dependency_scan_evidence]
+   PITFALL:範本 T2 的斷言用了 Assert.True、Assert.False 或帶自訂訊息時,漏檢查的測試照樣會紅,但資安證據閘判成「不是斷言造成的失敗」,看的人會往環境問題查 [出處:[[Verification/2026-12-08_CSharp個資補強實跑]] 第二節] [根因:資安證據閘(家是 [[Systems/安全證據閘]])靠失敗訊息開頭認斷言失敗,xUnit 對不帶訊息的 True、False 寫出的開頭沒有冒號,帶自訂訊息時只剩自訂那句,都對不上] [修法:範本只用實測認得的九個斷言、不帶自訂訊息] [test:t_csharp_idioms_privacy_section]
+   PITFALL:收破壞測試證據時報告檔找不到或被拒收:記錄器的相對路徑落在測試專案資料夾,收證指令的報告路徑卻是相對於下指令那一層,兩邊照同一個寫法就對不上;上一次的報告檔沒刪也會被拒收 [出處:[[Verification/2026-12-08_CSharp個資補強實跑]] 第三節] [根因:兩個路徑的起點不同,而且收證工具只收新產生的報告] [修法:記錄器那邊只寫檔名、收證那邊帶測試專案資料夾,每個階段先刪報告檔] [test:t_csharp_idioms_t2_kill_evidence]
+   PITFALL:用 NUnit 或 MSTest 的專案,漏檢查時被說成「不是斷言造成的失敗」(實測:這兩家的失敗訊息閘一支都不認);全綠報告能否登記、破壞測試證據能否收是從判法推的、未實跑,推得收不起來、物件授權類補不齊最低證據 [出處:[[Verification/2026-12-08_CSharp個資補強實跑]] 第三節] [根因:資安證據閘(家是 [[Systems/安全證據閘]])靠失敗訊息開頭認斷言失敗,這兩家經同一個記錄器寫出的訊息一支都對不上] [修法:範本 T2 寫明只對 xUnit 成立;放寬閘的判法另開 Issue,待開] [test:t_csharp_idioms_t2_kill_evidence]
+@@ -112,20 +112,21 @@ summary: |-
+   PITFALL:OSV-Scanner 連不上漏洞庫時結束碼 127,卻照樣寫出 0 筆結果的報告,餵資安證據閘那一項判合格 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第 7.2、7.5 節;設計審第二輪邊界席;[[Issues/資安證據閘收了連線失敗的OSV報告]]] [根因:報告裡沒有分得出連線失敗的欄位,閘只讀報告內容、拿不到結束碼(閘的家是 [[Systems/安全證據閘]])] [修法:技能檔寫結束碼只有 0 與 1 算掃完、其他不登記,校準樣本同一趟重掃當正向對照;閘沒改] [test:t_csharp_idioms_dependency_scan_evidence]
+   PITFALL:相依掃描證據登記之後沒人重掃,抓取時間後第 15 天起這個專案每次推送都被擋;想退掉登記,在分支上拿掉證據或把護欄降成候選也被擋 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第 7.5 節;設計審第二輪回滾席] [根因:漏洞庫抓取時間過了 14 天證據判過期;登記進主線的護欄變弱或被拿掉要核可鏈上的修訂核可(閘的家是 [[Systems/安全證據閘]])] [修法:技能檔在登記之前寫明維護成本(至少每 14 天重掃並提交、例外每 30 天再簽)與撤回要使用者簽,先在分支上試] [test:t_csharp_idioms_dependency_scan_evidence]
+   PITFALL:gitleaks 另有三種回報沒有洩漏、結束碼 0 的少掃:秘密只在合併提交自己的差異裡(解衝突時手打的);repo 自帶的設定檔沒有沿用預設規則;那一行帶行內放行註解 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第 7.3 節;設計審第二輪邊界席、威脅席、整合席、回滾席] [根因:git 列歷史時預設不印合併提交的差異,gitleaks 掃的就是那份輸出;設定檔沒寫沿用預設時預設規則整組不載入;行內放行不留痕跡] [修法:兩道指令帶 -m(同一個秘密會多報、大 repo 明顯變慢,技能檔照實寫);用正向對照確認設定抓得到;掃前列出行內放行逐處看過] [test:t_csharp_idioms_secret_scan_howto]
+   PITFALL:技能檔第一輪給的自訂連線字串規則會中一般的指派式(例:把請求的密碼欄位指給變數),而同一節說命中要當外洩處理 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第 7.3 節;設計審第二輪整合席] [根因:規則只看「password 或 pwd 後面接等號與六個字元」,沒要求是連線字串] [修法:規則收窄成同一行前面要有另一個連線字串欄位、值不是佔位字開頭;測試拿範例裡的正則對 15 行負樣本與 4 行正樣本實際比對] [影響:密碼欄位排最前、拆行串接的連線字串抓不到,技能檔照實寫] [test:t_csharp_idioms_secret_scan_howto]
+   PITFALL:把 gitleaks 列進專案的工具清單,秘密管理類原本走人工替代的護欄在護欄層被判證據不足,而它的報告現在登記不成證據、補不上 [出處:[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第 7.5 節;設計審第二輪整合席] [根因:工具清單有秘密掃描類的工具時,類別表的最低證據從人工替代變回秘密掃描(閘的家是 [[Systems/安全證據閘]])] [修法:技能檔寫明不要列;等閘收得了它的報告再說] [test:t_csharp_idioms_secret_scan_howto]
+   WHY:四段資安掃描(套件稽核的對照與排查、相依掃描、秘密掃描、CodeQL)的完整做法放在技能資料夾的參考檔 `skills/csharp-idioms/security-scans.md`,技能檔本體只留套件稽核的設定配方、每段的硬規則、什麼時候讀與指路;〈個資與外洩〉留在本體 [出處:[[Projects/CSharp資安第三方掃描_計劃]]〈審計修正紀錄〉第三輪(架構對齊 1;編排者依使用者授權代裁,待使用者複核)] [因:本體從 475 行長到 926 行,其他棧的本體都在 250 行以內、長東西放參考檔;掃描教學只在要跑那個工具時才用得到,個資那一節是寫程式與審查每次都要看的] [不選:全部留本體;連個資那一節也搬走] [代價:本體搬完仍有 682 行,高於 Anthropic 技能文件建議的 500 行;讀者要多開一支檔才看得到指令] [test:t_csharp_idioms_scan_reference_split]
+   WHY:套件稽核與秘密掃描的正向對照各寫成一整段貼上的區塊:子殼層包住、第一句失敗即停、先回 repo 根、臨時目錄用 mktemp、離開時只刪那個目錄、寫檔與提交前先確認人在複本裡、複本帶著還沒提交的設定,最後一定印出中或沒中 [出處:[[Projects/CSharp資安第三方掃描_計劃]]〈審計修正紀錄〉第三輪 H1;[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第八節] [因:第二輪寫的分行指令沒有串起來,複製那一步失敗時後面幾行照跑,實測會把假權杖提交進使用者真的 repo、刪掉隔壁同名的資料夾,還印出對照通過;另開工作樹只取得到已提交的內容,剛設好還沒提交的設定驗不到] [不選:每行用 && 串起來(中斷時不清理、固定名字的資料夾照樣撞);寫成工具指令(這一份不改工具)] [代價:區塊長,只在 bash、zsh、dash 試過;被版控忽略的檔只帶 nuget.config] [test:t_csharp_idioms_secret_scan_howto]
+   PITFALL:秘密掃描的增量指令寫成 `-m 上次..終點` 時,沒併進終點的分支、被強制推送蓋掉的提交、壓成一筆合併前的原始提交都掃不到,結束碼 0 [出處:[[Projects/CSharp資安第三方掃描_計劃]]〈審計修正紀錄〉第三輪 H2(威脅席 F2,實測:同一個臨時 repo 這樣掃 2 筆 0 發現,改成涵蓋所有分支後 5 筆 2 發現)] [根因:git 的 A..B 只列終點的祖先;秘密一旦推上遠端就算外洩,不管那個分支後來有沒有合併] [修法:增量那一道改成 `--all ^上次掃到的提交`,合併請求的 ref 要另外抓;沒合併的分支每次都會重掃] [test:t_csharp_idioms_secret_scan_howto]
+   PITFALL:把整份 CodeQL 報告提交進公開 repo,等於公開一張「哪個檔第幾行有沒修的弱點」的清單;資安證據閘只看宣告的規則,其餘命中它不看、也不擋 [出處:[[Projects/CSharp資安第三方掃描_計劃]]〈審計修正紀錄〉第三輪 H2(威脅席 F3,實測:最小專案的報告 7 筆裡 6 筆不在宣告的規則內,都帶檔名與行號)] [根因:登記成證據要求報告在樹上,而閘的判定([[Systems/安全證據閘]])只對宣告的規則負責] [修法:技能檔教提交前讀整份、公開 repo 不建議登記,或先把報告過濾成只留宣告的規則(過濾前後餵閘判定相同)] [test:t_csharp_idioms_codeql_evidence]
+   PITFALL:CodeQL 在私有套件來源連不上的專案上照樣結束碼 0、結果變少(實測 7 筆變 5 筆,SQL 注入那一筆不見),只看筆數會當成乾淨 [出處:[[Projects/CSharp資安第三方掃描_計劃]]〈審計修正紀錄〉第三輪 H4(邊界席 F4);[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]] 第八節] [根因:不建置的擷取模式還原不到套件時認不出呼叫的目標,污點走不過去;工具只在報告的通知區與統計欄留訊號] [修法:技能檔教看通知區有沒有 error 級、看「呼叫認得出目標的比例」;那份報告餵閘會判無效] [test:t_csharp_idioms_codeql_evidence]
++  WHY:技能檔〈照假設檔寫查詢預算〉寫明只給查詢文字判讀不穩、給假設檔讓答案變穩但沒有明顯變準,並附實驗量到的數字 [出處:[[Projects/效能假設檔與查詢預算_計劃]] 範圍 11 與實驗 9(2026-12-08,一個模型、每種材料各判三次)] [因:不寫的話讀的人會以為有了假設檔 AI 就判得準,實驗量到的是可重現、不是變準] [不選:只教怎麼寫假設檔、不講它幫得到哪裡] [test:t_csharp_idioms_perf_assume_section]
+ verified_by:
+   - "[[Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門]]"
+   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
+   - "[[Verification/2026-12-08_CSharp停放規則樣本外量測]]"
+   - "[[Verification/2026-12-08_CSharp_OpenTelemetry指標條款_落地]]"
+   - "[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]]"
+   - "[[Verification/2026-12-08_CSharp個資補強實跑]]"
+ ---
+ # csharp規則包
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/安全證據閘.md b/docs/lumos-toolchain-knowledge/Systems/安全證據閘.md
+index 066f9a26b..b4a6ed9a4 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/安全證據閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/安全證據閘.md
+@@ -13,20 +13,21 @@ about_code:
+   - skills/lumos-project-notes/commands/10-資安護欄.md
+ tags:
+   - type/system
+   - status/doing
+   - scope/guards-gates
+ summary: |-
+   SEE:[[Projects/安全主張驗收閘_計劃]] [[Systems/lumos-cli-read]] [[Systems/pitfalls-code-loop]] [[Systems/資安威脅類別表]]
+   PITFALL:用真今天跑子命令的測試若沿用 _SgRepo 凍結的日期,審查到期(2026-12-01)後安全證據改印擋下,測試判紅 [出處:2026-12-02 PR #247 的 CI 第 3、4 份] [根因:測試資料預設日期凍結在 2026-10 那組,只給 today 參數固定的判定用] [修法:吃真日期的測試先呼叫 use_relative_dates] [test:t_secev_cli_subcommands_parse]
+   PITFALL:C# 的 Roslyn 分析器報告裡,工具名是編譯器名(Microsoft (R) Visual C# Compiler)、不是分析器套件名,版本是含括號那一段的全字串;照套件名或短版號登記就跟報告對不上 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 工作二十七實跑(〈實測〉四)] [根因:報告的 runs[0].tool.driver 記的是跑分析器的編譯器,不是各個分析器套件] [修法:工具名抄編譯器名,版本抄 runs[0].tool.driver.version 的全字串;寫在資安護欄手冊〈四〉節尾] [test:t_secev_csharp_doc_states_limits]
+   PITFALL:掃描類證據的校準只比工具名與版本,宣告的規則沒載入、被關掉的報告也判合格 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 工作二十七情境 8(〈實測〉四)] [根因:閘不讀報告裡哪些規則真的生效;規則列在 driver.rules 不等於有啟用,而且這不限哪一種工具] [repro:卷證 CSharp資安靜態檢查 的 evidence/r1fold/repro_semgrep_shape.py.txt(不靠小專案的重現)] [修法:讓閘核對規則有沒有生效是獨立計劃(回頭條件在出處那篇計劃的 REVISIT 2027-01-15);落地前手冊〈四〉節尾寫明不登記、不簽「校準樣本有代表性」、要放行走例外]
++  WHY:嚴格 JSON 讀法多了一個選用的小數讀法參數,[[Systems/效能假設檔]] 也用這支;不給參數時行為不變 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈落地順序〉] [因:效能假設檔要把小數直接讀成十進位精確數,另寫一支會變成兩套拒收規則各自漂移] [不選:效能假設檔自己另寫一支嚴格讀法] [test:t_perf_assume_format_version_and_broken_json]
+ verified_by:
+   - "[[Verification/2026-10-20_安全證據閘與資安格子實作驗證]]"
+   - "[[Verification/2026-10-21_資安流程實跑與乾淨AI探針]]"
+ ---
+ # 安全證據閘
+ 
+ 白話:盤點(security list)把資安護欄列成一張表;這道閘把表上每一條 active 的資安護欄拿去對「真的跑過、對得上現在版本、抓得到錯」的工具結果,拿不出來推送時就擋。設計與條款在 [[Projects/安全主張驗收閘_計劃]];盤點本身的讀法在 [[Systems/lumos-cli-read]],威脅類別表在 [[Systems/資安威脅類別表]],code-loop check 其他幾道在 [[Systems/pitfalls-code-loop]]。
+ 
+ ## 現在有什麼
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/效能假設檔.md b/docs/lumos-toolchain-knowledge/Systems/效能假設檔.md
+new file mode 100644
+index 000000000..7341011ef
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Systems/效能假設檔.md
+@@ -0,0 +1,27 @@
++---
++type: system
++status: doing
++created: 2026-12-08
++updated: 2026-12-08
++responsibility: 負責 lumos perf-assume 的三支子指令:check 驗專案的效能假設檔(.lumos/perf-assumptions.json)格式與過期、profile 把假設檔的端點流量整理成輪廓 JSON、budget 拿專案測試寫的結果檔對每請求查詢次數上限,全部只提醒;不負責連資料庫或監控取數與校正比對(另一篇計劃,還沒做)、不擋推送、不跑專案的測試、不替專案產生假設檔的數字,技能檔那一節的內容歸 Systems/csharp規則包
++aliases: []
++about_code:
++  - scripts/lumos
++tags:
++  - type/system
++  - status/doing
++  - scope/stack-knowledge
++summary: |-
++  WHY:三支子指令都只提醒不擋推送,每則提醒開頭帶「依假設成立」,結果不能寫進條款的 `[test:]` 當背書 [出處:[[Projects/效能假設檔與查詢預算_計劃]] 範圍 4 與〈之後才能升成擋〉] [因:沒有正式環境資料前假設檔的數字是估的,拿估的數字擋推送,擋到的可能是假設本身] [不選:超過上限就擋推送] [test:t_perf_assume_budget_over_limit_reminds]
++  WHY:帶小數點或指數的數字讀檔時直接讀成十進位精確數,絕對值上限 10 的 15 次方,算的時候丟出的算術例外歸成「擋下:」回 2 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈兩個階段都適用〉與設計審第三輪] [因:先讀成浮點數再轉,0.7 乘 3 仍比 2.1 小;1e999999 在精確數底下是合法的有限數,不擋的話一乘就溢位] [不選:另寫一支讀檔函式(改成替既有的嚴格讀法加一個選用參數)] [test:t_perf_assume_check_number_and_date_validity]
++  WHY:四個旗標每支子指令都收,這支子指令或這個來源用不到的由分派那一層印「擋下:」回 2 [出處:[[Projects/效能假設檔與查詢預算_計劃]] 條款 S49] [因:不寫時各種旗標組合實作者各有讀法,靜靜忽略會讓人以為旗標生效了] [test:t_perf_assume_unused_flag_rejected]
++  WHY:直接連資料庫取數與校正比對不在這裡,拆成另一篇計劃,實作前要單獨過一次完整設計審 [出處:[[Projects/效能假設檔直接取數與校正_計劃]] 開頭(編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁 2026-12-08,待使用者複核)] [因:連線、寫死的查詢文字、角色檢查那一段三輪設計審都還有重要發現,只讀檔的部分已經收斂] [不選:開第四輪把兩段一起審完]
++  SEE:[[Projects/效能假設檔與查詢預算_計劃]] [[Projects/效能假設檔直接取數與校正_計劃]] [[Systems/csharp規則包]]
++---
++# 效能假設檔
++
++白話:專案把「這張表大概多大、這個端點流量多少、一次請求最多准查幾次資料庫」寫成一份假設檔,`lumos perf-assume` 讀它:檢查寫得對不對、整理成一份給人或 AI 寫查詢前先讀的輪廓、再拿專案測試量到的查詢次數對上限。只讀檔、只提醒;不連資料庫、不跑專案的測試。怎麼在專案裡用,寫在 [[Systems/csharp規則包]] 管的技能檔〈照假設檔寫查詢預算〉一節。
++
++## 給程式讀的輸出是對外介面
++
++加 `--json` 時每則結果帶一個代號,讀它的程式會照代號分流,所以**代號改名或挪級別等於破壞相容**,要改就升版本鍵。代號清單不抄在這裡(以程式為準),守它們的測試是各條款綁的 `t_perf_assume_*`。輪廓 JSON 的欄位同理:給不出的值填空值並列進缺口,不補 0——補 0 會被讀成「量到是 0」。
+diff --git a/governance/anchor-baseline.json b/governance/anchor-baseline.json
+index ce6fb379a..cda4bf48e 100644
+--- a/governance/anchor-baseline.json
++++ b/governance/anchor-baseline.json
+@@ -1,22 +1,22 @@
+ {
+   "version": 1,
+   "anchors": {
+-    "scripts/test_lumos.py": "1ca8283eae2f5378b52bd0d3264e362343a4df7e638b7fbf23ff713115c3c339",
++    "scripts/test_lumos.py": "56339f96ac4e4ceec2fab333f6e81cb609e69b6521398fb8724b39ee862f98e6",
+     "scripts/test_autonomous_loop.py": "d7f2b030e6c54d4061b39bf3e185c78691c6b4ab1dc7b933439fc841a7f95052",
+     "scripts/hooks/pre-commit": "fe862788786f29c8272c59599cc626f9c1be40ebec40abe8af8222432cfc9208",
+     "scripts/hooks/pre-push": "5028288abd0b870ec5224b0d4add1457885d5a5de27a9bea0a0f2ff227778d20",
+     "scripts/hooks/post-commit": "c0ec92bcab278cadce95626ddd5f1769f85a17afa7ac3842190a5a535e702f72",
+     "scripts/hooks/claude/dispatch-lens-hook.py": "d98b0885badfcb2a3faa7a591299f7f2f52d0b32570ea4354bf0efbe7fd96de9",
+     "scripts/hooks/claude/lumos-entry-hook.py": "1d706f888f4123e4877d47f65af4a90c14124aff31923e96a7726d16912fa89c",
+     "scripts/hooks/claude/impact-hook.py": "0b99f5ba558fc1429ad9e199edbc9191ceaf52e4a0003f23689739754f0bc20d",
+     "scripts/hooks/claude/check-graph-sync.py": "52ffdddec59d7fb72e9465d447b01fabe21c621b8148c26420e28a7445fb5b0c",
+     "scripts/hooks/claude/ci-status-hook.py": "df425dd105ba43e77ce07c22db3025432fd5c1dbb11cfbba4a4895f856e0ee83",
+     "scripts/hooks/claude/memory-sweep.py": "9a110293588dd05a4be535aea9ab654048663aa048a099f5ccd89e3323957d0e",
+     "scripts/hooks/claude/bypass-ask-hook.py": "656529581b2c220c97da69a5ef2de623a320452dc5393ca280df8400c35694a9",
+     "scripts/hooks/claude/_hookevent.py": "1c67b421309088c46d7b99f3f9e75c3ef4ad7207cb05894826e80dfb84e579bc",
+     "scripts/hooks/claude/stop-lint-hook.py": "947aa26417e3108e261960637c48957d2aa98cf4f859b1d309c3278faad4a9d3",
+     "scripts/hooks/claude/_hookshared.py": "057d332803d0098ff552e7bd56566e226d9ed1de44e0945c2ac53bcee3a12a5c"
+   },
+-  "approved_at": "2026-12-08T22:36:59+08:00",
+-  "note": "資安第一份代碼審第二段第四輪折入:相依掃描測試補「這一節含掃描指令的區塊恰好一個」與一條字樣。使用者原話:「無人值守,你代簽」「無人值守,你幫我做最佳判斷」;編排者代簽,待使用者複核"
++  "approved_at": "2026-12-09T00:17:11+08:00",
++  "note": "效能假設檔接上新主線後重簽:測試總檔對主線 95e1f522b 是 872 增 0 刪(已核對 numstat),內容同上次簽的 22 支測試;編排者依使用者「無人值守,你代簽」授權代簽,待使用者複核"
+ }
+diff --git a/skills/csharp-idioms/SKILL.md b/skills/csharp-idioms/SKILL.md
+index ef75c3ff4..9b02ccbdc 100644
+--- a/skills/csharp-idioms/SKILL.md
++++ b/skills/csharp-idioms/SKILL.md
+@@ -418,20 +418,107 @@ exit $rc
+ - 存下來的數字寫進交付報告或驗收筆記,條款綁 `[manual:]`;不要寫成會在推送前跑的測試斷言。
+ 
+ ### 常見的坑
+ 
+ - **EF Core 內建的查詢累計計數器(EF Core 9 起,Meter 名 `Microsoft.EntityFrameworkCore`)是整個程序共用的累計值。** 平行測試會量到彼此的查詢,跟上一節靜態 Meter 是同一個坑;測試裡數查詢用掛在自己 `DbContext` 上的攔截器,那個計數器留給營運觀測。
+ - **共用 CI 機器上的時間不可比。** 同一版程式兩次執行可能落在不同的機器上;常見的基準比對工具預設要差到兩倍才告警。在這種機器上拿毫秒設門檻,擋到的多半是機器不是程式。
+ - **配置位元組的基準,升 SDK 或執行階段之後要重存。** 它不受機器忙不忙影響,但會跟著執行階段版本變;版本不同的兩份結果不要直接比。
+ - **只攔了一條路。** 計數器只覆寫同步或只覆寫非同步的那一支,另一條路送出的命令數不到,測試會在次數其實變多時照綠。上面的計數器兩支都攔;寫入類命令(非查詢、純量)要數的話再各加一對。
+ - **寫死次數但只跑一種資料量。** 斷言「恰好 4 次」而測試資料剛好 3 筆,逐筆寫法(1 加 3)一樣是 4。
+ 
++## 照假設檔寫查詢預算
++
++上一節教怎麼數「這支查詢送了幾道命令」。這一節多做一步:把「這張表大概多大、這個端點一次請求最多准查幾次」寫成一份**假設檔**,測試把量到的次數寫成**結果檔**,工具拿兩份對一對,超過就提醒。像先寫下「這趟最多搬三箱」,搬完再對一次,而不是事後憑印象說差不多。
++
++- **假設檔放 `.lumos/perf-assumptions.json`**,跟著專案進版控。數字還沒有正式環境的資料可對時先照估的寫,每一筆都要標來源(`assumed` 憑經驗假設、`estimated` 有依據的估算、`measured` 量過)與確認日期;確認日期超過 90 天工具會提醒回頭看。
++- **工具只提醒、不擋推送。** 它的每一則提醒都以「依假設成立」開頭:假設檔的數字本身可能就是錯的,所以這個結果**不能寫進條款的 `[test:]` 當背書**。要當背書的是上一節那支「資料量放大、次數不變」的測試本身。
++- **為什麼要有這份檔**(2026-12-08 本機實驗,一個模型、每種材料各判三次):**只給查詢文字**讓 AI 判讀效能,答對 62%,而且同一題三次答案常常不一樣,判讀**不穩**;給了表結構與量級(假設檔的內容)之後答案**變穩**(三次一致的題數從 18 題變 28 題),答對 68%,**沒有明顯變準**。所以假設檔的用處是讓判讀站在同一組數字上、可以重現,不是讓 AI 變聰明;準不準還是要靠量。
++
++### 假設檔最小例
++
++```json
++{
++  "version": 1,
++  "engine": "postgresql",
++  "engine_major": 18,
++  "tables": {
++    "public.orders": {
++      "rows": {"low": 600000, "expected": 2000000, "high": 6000000},
++      "source": "assumed",
++      "confirmed": "2026-12-08"
++    }
++  },
++  "endpoints": {
++    "GET /orders": {
++      "rps": {"low": 5, "expected": 20, "high": 60},
++      "peak_rps": 120,
++      "max_queries_per_request": 1,
++      "source": "assumed",
++      "confirmed": "2026-12-08"
++    }
++  }
++}
++```
++
++- 表的鍵是「結構描述名.表名」,照資料庫裡的寫法抄;列數與每秒請求數都寫低、預期、高三個值;資料庫主版本(`engine_major`)與尖峰每秒請求數(`peak_rps`,不能比預期值小)必填。
++- 端點的鍵是「方法、一個空白、路由樣板」。路由只寫樣板(`/orders/{id}`),不寫帶實際編號的路徑。
++
++### 測試把次數寫成結果檔
++
++```csharp
++// 寫結果檔:沿用上一節的 CommandCounter(RunAsync 裡掛的那個),兩種資料量各量一次
++[Fact]
++public async Task Orders_with_lines_writes_budget_results()
++{
++    var (small, _) = await RunAsync(10);
++    var (large, _) = await RunAsync(100);
++    var rows = new[]
++    {
++        new { method = "GET", route = "/orders", size = "small", queries = small },
++        new { method = "GET", route = "/orders", size = "large", queries = large },
++    };
++    var json = JsonSerializer.Serialize(new { version = 1, kind = "budget-results", rows });
++    await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "budget-results.json"), json);
++}
++```
++
++它寫出來的結果檔長這樣(`size` 只收 `small` 與 `large`,同一個端點兩種都要有,工具才判得出次數會不會跟著資料量長):
++
++```json
++{
++  "version": 1,
++  "kind": "budget-results",
++  "rows": [
++    {"method": "GET", "route": "/orders", "size": "small", "queries": 1},
++    {"method": "GET", "route": "/orders", "size": "large", "queries": 1}
++  ]
++}
++```
++
++實測(2026-12-08,.NET SDK 9.0.117、EF Core 9.0.0 的 SQLite 提供者、xUnit 2.9.2):這支測試接在上一節的最小專案裡編過、跑過,寫出的檔交給下面第三支指令讀得進去。
++
++- **端點鍵要逐字相同。** 假設檔的鍵、結果檔的方法加路由、工具整理出的輪廓,三處是逐字比對(方法會先轉大寫);尾端多一條斜線、參數名不同、參數約束寫法不同,都會被當成不同端點。三處都直接抄框架回報的路由樣板。
++- 這支測試只負責把數字寫出來,不下斷言;守住次數的還是上一節那支好例。
++
++### 三支指令
++
++```
++lumos perf-assume check
++lumos perf-assume profile --source assumptions
++lumos perf-assume budget --results <測試輸出目錄>/budget-results.json
++```
++
++- 第一支檢查假設檔自己寫得對不對(低 ≤ 預期 ≤ 高、來源與日期有沒有填、路由是不是樣板、有沒有過期)。有格式錯就逐筆列出來、回 2,後兩支也會先擋下叫你回來跑這支;沒有格式錯時其餘只提醒、回 0。
++- 第二支把假設檔的端點流量整理成一份「輪廓」(每個端點在時間窗內的請求數、尖峰每秒請求數與查詢次數上限)印成 JSON,給人或 AI 寫查詢前先讀。這個來源給不出的東西(實際延遲、查詢統計、表大小)填空值並列在缺口裡,不會補成 0。
++- 第三支拿結果檔對假設檔:次數超過上限、或大資料量比小資料量多,各提醒一則;假設檔有宣告上限但結果檔沒量到的端點也會列出來。
++- 三支都可以加 `--json` 給程式讀。專案沒有假設檔時三支都安靜回 0,只說一句這個專案沒有效能假設檔。
++
+ ## 個資與外洩
+ 
+ 個資流出去的路常常不是被攻破,是程式自己送出去的:回應多帶了欄位、記錄檔印了信箱與身分證字號、甲拿乙的編號就讀得到。這三條路掃描工具幾乎看不出來——程式裡沒有任何「危險寫法」,只是多給了或少比了一句。這一節講前兩條怎麼寫,加上請求那一側(多收了不該由使用者改的欄位);第三條(資源擁有者)用測試範本 T2 驗。
+ 
+ **裝了掃描工具不等於個資安全。** 下表是每條路現在誰在顧;最常見的那一條(讀到別人的資料),沒有哪一份掃描報告能當證據:CodeQL 查詢組裡有兩支相關的查詢,但只是啟發式的線索(`security-scans.md`〈這份證據沒涵蓋什麼〉有實測)。
+ 
+ | 外洩的路 | 誰顧 | 機器還是人 |
+ |---|---|---|
+ | 別人的資料我也讀得到(資源層級授權) | 測試範本 T2(`test-templates.md`);資安護欄「物件授權」類的行為證據 | 測試(人寫、機器跑);掃描工具只有啟發式線索、只認控制器,不能當證據 |
+ | 回應多給了欄位;請求多收了欄位(擁有者、角色這類不該由使用者改的) | 本節〈回應不多給欄位〉〈請求不直接綁實體〉;範本 T2 的 OWN05 只驗擁有者那一欄 | 人審;沒有機檢(OWN05 是測試,專案貼了並有人跑才驗) |
+diff --git a/skills/lumos-project-notes/commands/04-自檢與健康.md b/skills/lumos-project-notes/commands/04-自檢與健康.md
+index 07dee9fc8..169288576 100644
+--- a/skills/lumos-project-notes/commands/04-自檢與健康.md
++++ b/skills/lumos-project-notes/commands/04-自檢與健康.md
+@@ -13,15 +13,16 @@
+ | 「照清單把一筆過期的句子改掉」 | `lumos drift fix <節點> <行號> --kind <c1..c6 或 count> [--dry-run]`;count 把標籤與句子裡恰好一個舊數字改成現值(句子裡找不到或不只一個就擋下、請手改),c1 可加 `--date`、c2 `--close --status <結案值> --reason "…"` 或 `--keep --reason "…"`(結案時摘要的 DECISION: 行還寫待定會擋下,加 `--decision "<結論>"` 換成「[今天] 結論」;還有沒結案的回頭條件也擋下,逐行加 `[closed:日期 理由]`,或確定結案後還要回頭量的加 `--keep-revisits "<理由>"` 照常結案)、c6 `--settled "<結論>" [--by <節點>] [--date YYYY-MM-DD]`(在待定子句結尾補「(已裁定:日期 結論,見 [[…]])」;待定子句連到好幾篇時要 `--by`;表格行請手改)、c3 `--status <值> [--by <節點>] [--reason "…"]`(`--reason` 選填,接在補的那一行最後;要新版工具,消費專案先 `lumos update`)、c4 只列證據(這篇第一次被提交的提交、卷證目錄——同一個提交加進來的與計劃名比對到的都列、標來源)、範本句與一條預填好的 `lumos set <節點> valid_under …`(把 `<整項新內容>` 換成改寫後的整句、範本句的 `<卷證>` 換成從清單挑的目錄再貼;c4 不自己寫檔、不進修復帳,set 改完先提交再對同一篇跑別的 drift fix)、c5 不帶參數 | 那篇要在版控裡而且乾淨(或只有工具自己的改動);改完寫修復帳 `governance/drift-fixes.jsonl`,跟筆記一起提交;驗證失敗照訊息 `git checkout --` 還原,工具不自動還原 | 手改容易漏句、改錯日期 |
+ | 「程式改了(函式、類別、旗標、程式檔被刪或改名),筆記還在講舊名稱嗎?」 | 推送時自動跑;手動 `lumos drift check --diff <起點>..<終點>`(舊句檢查 m1,跟 c1–c5 同一支指令) | 結論行一行(「這次推送消失了 N 個名稱,筆記裡還在講的——要處理 A 筆、只列出 B 筆」或「沒有名稱消失」、「沒跑完」…);要處理=這次改到的程式檔的家筆記或摘要行,其他只列出;每筆後面印改法:改成歷史說法或刪掉,照留就貼那條 `drift ack … --kind m1 --name=…`。開關 `.lumos/config.json` 的 `drift_check.old_sentence`(block/warn/off,沒寫就照總開關 `drift_check.gate`:沒寫 gate 是 block 擋、gate 寫 warn 只提醒、gate 寫 off 這項也不跑;明寫的值不受 gate 影響,例如 gate=off 加 old_sentence=block 照跑照擋;設定檔讀不成 JSON 或不是物件一律照預設 block);只看 Python 的定義名與旗標,其他語言只看被刪的路徑;`drift scan`、doctor、考試都不跑它 | 刪掉或改名的東西,筆記還叫人去找 |
+ | 「這一行確定照留」 | 表態前先看 `lumos drift scan` 有沒有在那條底下印「寫下時就已成立」:被標了就改成真的會發生的條件或刪掉;真的排進某篇了才照留,並用 `--tracked-in <Issue 或計劃>` 綁那篇(推送時這次新寫就已成立的只認綁了去處的照留;表態後標記照印,不會因表態消失);回頭條件與撤除條件的照留沒綁去處 30 天後失效、綁的那篇收尾也失效,drift scan 與 doctor 會重新列;`lumos drift ack <節點> <行號> --kind <種類> --reason "…"`;RULE 撤除條件(retire)的行號給擋下訊息列的那個(那一條的第一行,欄位寫在續行也一樣,給續行會被擋);舊句檢查(m1)要再帶觸發的名稱,一個名稱一個 `--name=<名稱>`(一律等號寫法,旗標名稱像 `--name=--restore` 才不會被當成選項;直接貼 check 印的那條,把 `<為什麼照留>` 換成真理由);回頭重讀判定點出的規則類條目(RULE:、★INVARIANT★、帶測試綁定的摘要條目)用 `--kind reread`,行號給那一條的開頭行(擋下訊息列的那個;單行 summary 給 `summary:` 那一行),工作目錄要有點出它的判定紀錄,細節見 `06-代碼審與推送.md` | 表態要提交才算;回頭條件與撤除條件的照留記期限或綁的那篇;c2、c3 會記下當時連著的已收尾計劃,之後多了新的就重新列出;m1 記名稱清單,同一行分幾次表態的名稱會合起來算,之後同一行又有新名稱消失就重新列出 | 推送閘每次都唸同一筆 |
+ | 「一份文件前後寫的數字/設定對不對得上?」 | `lumos fold-check <md>` | value-drift=前後不一致;reverse-omission=只寫一邊 | — |
+ | 「文件裡引的 檔案:行號 還對嗎?」 | `lumos refcheck <md> [--repo …]` | ok/missing/out_of_range | 引用過期沒人知道 |
+ | 「.lumos/lint.json 與 .lumos/lint-project.json 宣告的 linter 寫得對嗎、真的跑得動嗎?」 | `lumos lint-check [--smoke]` | 兩支宣告檔都驗;宣告了跑不動會紅。整專案命令(lint-project.json,例:C# 的 dotnet 建置)冒煙不跑,用 `lumos lint-new --diff <起點>..HEAD` 驗;dotnet 建置還寫在 lint.json、或專案內附的工具是看不懂 lint-project.json 的舊版,會印提醒(N2、N3) | — |
+ | 「專案依賴版本落後了嗎?」 | `lumos lint-watch` | 對比 registry 最新版 | — |
+ | 「Compose 可組合指標退步了嗎?」 | `lumos compose-metrics` | 對 baseline 比 | — |
+ | 「Android 啟動或滑動比上次慢了嗎?有沒有達驗收門檻?」 | `lumos macrobench` | 讀 Macrobenchmark 結果檔對基準比;有 `.lumos/macrobench-thresholds.json` 時另判人裁門檻;都只提醒 | — |
+ | 「這個 Android 畫面開開關關會不會漏記憶體、有沒有崩潰?」 | `lumos macrobench --stability <stability.json>` | 對收集腳本(`scripts/templates/android-stability-collect.sh`)寫的結果檔判門檻檔裡寫了 `check` 的條目:原生沒人指著的記憶體、Java 類別增長、SDK 實例數、官方記憶體上限、崩潰與 ANR、StrictMode、凍結幀;只提醒 | `--check-config` 只驗設定與門檻檔 |
++| 「這個端點一次請求查了幾次資料庫?有沒有超過專案自己寫下的上限、會不會跟著資料量長?」 | `lumos perf-assume check` / `profile --source assumptions` / `budget --results <結果檔>` | 讀專案的效能假設檔(`.lumos/perf-assumptions.json`:表多大、端點流量多少、每請求最多查幾次):`check` 驗假設檔自己(有格式錯回 2)、`profile` 把端點流量整理成輪廓 JSON、`budget` 拿測試寫的結果檔對上限;提醒都以「依假設成立」開頭、不擋推送,不能當條款背書;專案沒有假設檔時安靜回 0。寫法見 csharp-idioms〈照假設檔寫查詢預算〉 | `--json` 給程式讀;`--repo <專案根>` |
+ | 「Android 改了畫面或功能,推之前在真機上整套驗收過了嗎?」 | 專案根 `sh scripts/templates/android-e2e-run.sh`(`lumos update` 裝進專案的範本;先 `--preflight` 只驗設定與裝置;開發中按功能跑加 `--changed`(看改到的檔挑 `e2e.features` 的功能)、`--feature <功能>` 或 `--case <功能.情境>`,可再加 `--no-perf`、`--no-memory`(這兩個只能配挑法)。按功能跑不要求工作目錄乾淨、不寫整套的紀錄;開跑時與跑完都乾淨、HEAD 沒換時,按情境的結果寫進這一版紀錄的 `feature_runs`,要提交它。每次都記進本機總表(擋下沒寫紀錄的那次也記),`lumos android-e2e history` 看);判讀單獨重跑是 `lumos android-e2e judge <結果目錄>`,按功能跑的目錄要加 `--no-record` | 讀 `.lumos/macrobench.json` 的 `e2e` 段,依序建置、安裝、Maestro UI flow(失敗重跑一次)、截圖比對、穩定性收集、Macrobenchmark,寫查證紀錄 `.lumos/e2e-records/<指紋>.json`;整套跑:0=通過、1=有一段沒過、2=沒寫紀錄(設定不合格、工作目錄有未提交改動、跑到一半 HEAD 變了),改動要先提交再跑;按功能跑:0=挑到的都過、1=有沒過或沒判完(一個會判的項目都沒有也算沒判完)、2=挑不到、設定不合格或被中斷,有沒有寫進紀錄看終端最後那行(開跑時有改動就只記總表) | 推送前檢查與放行指令在第二批,現在不會擋推送 |
+ | 「測試檔/hook 有沒有被動過?」 | `lumos anchor verify`;刻意改了就 `lumos anchor approve --note "<理由>"` | 不符 rc1 | pre-push 擋 |
+ | 「現在到底有幾層防護真的生效?」 | `lumos enforcement` | 各層 active/inactive/degraded/unknown + N/M | 唯讀,不擋 |
+ 
+ doctor 各段怎麼讀:段名已經是人話;`[X]` 只是段碼。紅的段落先修,提醒段有空再清。筆記格子的過期提醒在 S17(作廢行的 `[被取代:]` 指不到或也作廢了)、S18(RULE 的度量式撤除條件成立,或寫法不合)、S19(FACT/FLOW/DEP 超過確認週期),三段都不計入問題數;S20 列全庫指不到真測試的 `[test:]`、作廢條目還掛活測試、佔位字、寫錯的 `[test-gone:]`,也不計入問題數(推送時只查碰到的那幾篇,擋不擋看 `note_shape.test_refs`:沒設是 warn、設 block 才擋);S20 另列一類散文撤除候選「條款仍掛 `[test:]` 或還沒寫成已撤除的 `[manual:]`,而下一層寫了撤除」:真的撤除就標 `[status:superseded]`、把綁定改寫成 `[manual:已撤除,見 …]`;P2 列殺傷力配方的原文對不上程式(找不到或不只一處)、原文對得上而最近一次真跑卻判 survived 的、以及配方驗的測試不在合約的測試清單上的,只提醒不擋,怎麼修見 06 的「配方的原文在程式裡找不到或不只一處」「P2 段說有配方最近一次真跑判 survived」「配方驗的測試不在合約的測試清單上」三列;S17、S18 要讀本機帳,`--ci` 不跑。
+diff --git a/skills/lumos-project-notes/reference.md b/skills/lumos-project-notes/reference.md
+index cb8b14b77..2674797de 100644
+--- a/skills/lumos-project-notes/reference.md
++++ b/skills/lumos-project-notes/reference.md
+@@ -79,20 +79,21 @@ lumos 提供圖譜感知能力（backlinks、links、orphans、contracts、合
+ | **spec 指涉宣稱機械核對(vault-free)** | `lumos refcheck <md檔> [--repo <root>] [--json]` — 抽 inline-code 檔路徑/行號、核對存在性/行號範圍、輸出證據 manifest(含行內容摘錄);design-loop 審計前先跑,存在性查證不靠 LLM。rc:全 ok=0/有 missing 或超界=1/參數錯=2 |
+ | **實務隱患掃描(vault-free，三模式)** | `lumos pitfalls <md>` — 輸出提問清單(spec 潛在隱患);`lumos pitfalls <md> --check` — 缺「## 實務隱患」節 rc 1(逼補節);`lumos pitfalls --diff <merge-base>..HEAD` — 代碼變更風險 manifest + 尾行 `tier: high\|standard`(`tier: high` → 調用 `lumos-code-loop` 做對抗代碼審)。**專案配 `.lumos/lint.json`(一棧一組指令、各輸出 SARIF)則 `--diff` 自動吃社群 linter**:偵測 diff 涉及棧→跑 lint→解析合併 SARIF→過濾到 diff 觸及行→併進 manifest(claim 帶 `source:"lint:<driver>"`);無宣告則 regex-only 分毫不變。lumos 只解 SARIF、不內建棧規則。`--no-lint`:`--diff` 只跑快的 regex 層(不跑專案 lint 指令)。**pre-push hook 單點把關(blocking)**(2026-07-06 ADR:撤除每回合 Stop nag——太擾民,push 才是把關時點):push 前跑 `--diff --no-lint`,tier=high 且無有效 pass/skip 留痕 → rc1 **硬擋 push**;提示三路(跑 lumos-code-loop / `lumos code-loop skip --note` / `git push --no-verify`);tier≠high 不誤傷 |
+ | **code-loop 收斂留痕(vault-free;留痕=逐筆 append 的持久紀錄檔,pre-push 讀它判放行)** | `lumos code-loop pass --loop <編號> --note "<收斂理由>"`(有審查帳就必帶編號,先凍結判定)/ `lumos code-loop skip --note "<理由>"`(留痕綁當下版本,寫 `governance/code-loop/<branch>.json`)/ `lumos code-loop check`——check 的判定項目與順序見 `commands/06-代碼審與推送.md`。**tier=high 分支收斂後必須 `lumos code-loop pass --loop <編號>` 再 push,否則 pre-push 硬擋** |
+ | **受波及合約測試(vault-free;2026-09-07 從 code-loop check 裡拆出來)** | `lumos bound-tests --diff <範圍> [--advisory] [--from-json <已算好的波及結果>] [--json]` — 跑「這次改動碰到的硬合約」綁的那些測試,回 green / red / 沒東西可跑。**紅了是要修測試,不是補審查留痕**——這是拆出來的整個理由:以前紅了會讓 `code-loop check` 回 rc1,而 pre-push 把所有 rc1 一律解讀成「還沒審查」,叫人去跑 `code-loop pass`,而補留痕修不好一支紅掉的測試。★人裁 2026-09-07★:低風險推送也跑,紅了印出來、記帳,但 `--advisory` 不擋;高風險照舊擋。`--from-json` 吃 pre-push 算好的那份波及結果(一次推送只算一次)。帳的類別:green / red-advisory / red-blocked / skipped-flag / skipped-env / no-config / no-pins / no-bound / range-unavailable / whole-suite-deferred |
+ | **錨點完整性(vault-free)** | `lumos anchor verify [--repo] [--json]`/`lumos anchor approve --note "<理由>"` — 測試 runner+把關 hooks 的 sha256 baseline(`governance/anchor-baseline.json`);verify 不符 rc=1(pre-push/自主 loop 入口擋)、approve=改錨點合法路徑(治理帳留痕)。改測試 runner/hooks 後記得 approve |
+ | **派工鏡頭(vault-free)** | `lumos dispatch-lens <base>..<head> [--json] [--role-cards]` — 代碼審派工詞的固定席(Claude 側 hook 看 `LUMOS-IMPACT:` 自動叫;派工詞另有 `LUMOS-ROLE-CARDS: on` 時多附前端/後端角色鏡頭卡,圖譜段失敗也照附;派工前先手敲一次暖 20 分快取,大範圍 45 秒會超時、超時會附一行說明);`lumos dispatch-lens --spec <計劃.md>` — 設計審用,從計劃提到的程式檔與直接連結節點算(hook 看 `LUMOS-SPEC:`;2026-09-05);`--spec` 也收 `<完整提交編號>:<計劃路徑>`(在會談 repo 從物件庫讀那個提交裡的計劃,計劃只在別的工作樹也讀得到;只對 Claude 編排有效),這一行由 `lumos spec-freeze` 產生(設計審派工前先 spec-freeze;席位材料、rN-snapshot、--reviewed 都用它產生的那份;派工單記 spec_commit。計劃在會談目錄時 `lumos spec-freeze <計劃> --out governance/review-reports/<編號>/rN-snapshot.md`;計劃在別的工作樹時先在那裡跑 `lumos spec-freeze <計劃>`(不帶 `--out`:只建不掛分支的提交、印那一行,不在那裡留檔),再回會談目錄跑 `lumos spec-freeze <完整提交編號>:<路徑> --out governance/review-reports/<編號>/rN-snapshot.md` 寫快照;不動分支與 index;`--out` 只收執行所在 repo 的 `governance/review-reports/` 底下、已存在而且內容不同就拒絕,`--json` 失敗印 `freeze_fail`);`--arm/--claim/--disarm/--status` Codex 編排用 |
+ | **linter→SARIF 橋接(vault-free)** | `lumos sqlfluff-sarif`(T-SQL,吃 `sqlfluff … --format json`)/ `lumos stylelint-sarif`(CSS/SCSS/.vue,吃 `stylelint … --formatter json`)/ `lumos dart-sarif`(Dart/Flutter,吃 `dart analyze --format=json`;★讀不懂就 rc2 不寫檔★,dart 沒裝時閘判「跑不動」而不是乾淨)—— 這三款無原生 SARIF,轉 SARIF v2.1 進 lint-adapter(專案 `.lumos/lint.json` 對應棧 pipe;`... \| python3 scripts/lumos <bridge> --out {LINT_SARIF_OUT}`)。**原生吐 SARIF 的不用橋接**:detekt/**ESLint(`@microsoft/eslint-formatter-sarif`)** 直接接。**C#(Roslyn)要整個專案一起編,不寫在 `.lumos/lint.json`**:改寫進 `.lumos/lint-project.json`,命令用第四支轉接指令 `lumos dotnet-sarif --project <方案檔> --out-dir {LINT_SARIF_DIR}`(每個專案各交一份報告與涵蓋清單;接法見 csharp-idioms〈檢查閘接法〉)。Landmark 真機:sqlfluff 65 .sql、ESLint 148 .vue 都驗過。盲區:Dapper 寫在 C# 字串的 SQL 非 .sql 檔 |
+ | **linter 版本偵測(vault-free)** | `lumos lint-watch [--repo <root>] [--json]` — 讀專案 `.lumos/lint-watch.json`(`[{name,registry,current}]`,registry=`pypi:`/`npm:`/`maven:g:a`/`google-maven:g:a`(Android/AGP/AndroidX,dl.google.com)/`nuget:PackageId`(C#/.NET)/`github:o/r`),機械查各 registry 最新**穩定**版 vs 鎖定版 → 落後產候選 manifest(`{candidates,checked,failed}`)。純數字 tuple 比較 + 等段數守衛、prerelease 一律排除、fail-open(網路失敗不升 rc)。rc:成功=0(含缺/空清單)/清單格式壞=2。治理排程 `governance/lint-watch-check.sh`(掛 daily wrapper 第3步)吃它 → seen-ledger 去重 → 新候選暫存 `governance/lint-upgrades/` + LINE 通知 → 人放行(bump `current`) |
+ | **Compose 重組效能(vault-free)** | `lumos compose-metrics [--repo <root>] [--json] [--update-baseline] [--audit]` — 讀專案 `.lumos/compose-metrics.json`(宣告 metrics/reports 目錄)+ `.lumos/compose-baseline.json`,比對 Compose Compiler Metrics(專案 build 產出)現況 vs baseline → 退步 manifest(新增 non-skippable composable + skippable 比率退步/unstable 上升)。`--update-baseline`=放行(只寫成功解析模組)。**`--audit`=盤點模式:無視 baseline、列出當下全部 non-skippable composable(+unstable 原因)——初次採用/看既有問題點全景(補 delta-only 看不到既有債的洞)**。baseline+delta(metrics 整模組快照無 file:line)。rc:成功=0/宣告壞=2。**⚠ metrics 要用完整 build(非 incremental——incremental 只出部分檔)**;需專案 build 時給 Compose 編譯器 `metricsDestination`/`reportsDestination` 旗標(lumos 只讀不 build) |
+ | **Android 啟動與滑動效能(vault-free)** | `lumos macrobench [--repo <root>] [--json] [--update-baseline] [--stability <stability.json>] [--check-config]` — 讀專案 `.lumos/macrobench.json`(`results_dirs`:結果目錄清單,有 `stability` 段時可以不填;`--stability` 對收集腳本寫的結果檔判門檻檔裡寫了 `check` 的記憶體與穩定性條目,寫法見 lumos-android-evidence 的 reference.md;選填 `tolerance_pct` 預設 10、`abs_tolerance` 容差下限預設 1(容差取基準絕對值×百分比與下限兩者較大的,接近 0 的指標才不會被正常抖動誤報)、`higher_is_better`、`ignore_metrics`)指到的目錄底下所有 `*-benchmarkData.json`(Macrobenchmark 結果檔,檔名裡套件名的點會變底線,所以用掃的),跟 `.lumos/macrobench-baseline.json` 比,只報變慢:啟動類要中位數慢超過容差而且超出基準最大值;滑動類 P50/P90 過容差算退步、P99 只列出;每幀超時從準時變成掉幀不看差幅;換了裝置整項不比。`--update-baseline`=放行(讀不了的檔跳過,舊項目保留;基準檔讀不了時不覆寫)。另有 `.lumos/macrobench-thresholds.json` 時判人裁的驗收門檻(每條 `scenario`/`metric`/`stat`/`max` 或 `min`/選填 `device_model`/`contract` 指回功能節點的合約行/`decided_by`/`decided_at`),跟基準無關、沒基準也照判,輸出 `threshold_failures`/`threshold_passed`/`threshold_skipped`。rc:有沒有退步或沒達門檻都 0、設定或門檻檔壞=2。lumos 只讀結果檔,不跑 Gradle、不接裝置 |
++| **效能假設檔與查詢次數預算(vault-free)** | `lumos perf-assume <check/profile/budget> [--repo <root>] [--json] [--source assumptions] [--results <結果檔>]` — 讀專案 `.lumos/perf-assumptions.json`(表量級、端點流量、每請求查詢次數上限,每筆帶來源與確認日期)。`check` 驗假設檔(格式錯逐筆列、回 2;過期 90 天等只提醒);`profile --source assumptions` 把端點流量整理成輪廓 JSON(給不出的填空值、列在缺口);`budget --results` 拿專案測試寫的結果檔對上限(超過、或次數隨資料量增加各提醒一則)。提醒都以「依假設成立」開頭、不擋推送、不能當條款背書;沒有假設檔安靜回 0。寫法見 csharp-idioms〈照假設檔寫查詢預算〉 |
+ | **影響幅度偵測(關聯節點自動修復地基,vault-free)** | `lumos impact --file <code路徑> [--repo <root>] [--json] [--depth N]` — 算「改這支 code 波及哪些圖譜節點」:①直接(body inline-code 反查,不掃 core_refs)②間接(多源 BFS hop 1..depth,related/verified_by/plan_refs/body-wikilink 雙向,cycle guard)③相關事故(節點 `pitfall_when` glob/content-regex 命中被碰檔;去重:既結構又 trigger 命中只列 incidents)。標 direction/contract/combo。**已掛 PreToolUse hook(v1.1 降噪版,2026-07-11 goldset §6 全過轉正)**:Claude Edit/Write/MultiEdit code 時動手前自動注入「必看(合約/事故固定席)+相關 top-8(帶分數,改動內容當查詢詞)」——從全量 40+ 行縮到數行;TTL 20min 冷卻窗內走 `--incidents-only` 快速路(事故安全面每次看)。據此判受影響節點需不需同步。rc:0/3(vault 缺)。**`lumos impact --diff <base>..HEAD [--json]`(2026-07-11 橋接)**:聚合整段 diff 各改動檔的 ranked impact(query=該檔 hunk)成受影響功能面 manifest(固定席全保+非固定 top-8+來源檔標注)——code-loop 派 reviewer 前跑,**固定席逐條貼進每席派工詞**(2026-08-29 起每席都附;★不是給 manifest 路徑——那條經兩輪設計審否決,見 [[Projects/impact鏡頭機械化_計劃]]★);advisory 人判;--diff 聚合版不接 hook——單檔版已轉正接 hook,見 impact 行)。**`--sync-check`(落成核對)**:同 range 的預期受影響節點 vs 實際動過節點 → 未同步清單(code-loop 收斂後、pass 留痕前跑) |
+ | **共改漏改守衛(知識同步散落的機械守衛,vault-free)** | `lumos cochange rules [--all] [--repo] [--json]` / `lumos cochange check [--staged\|--diff <A..B>] [--repo] [--json]` — git 歷史挖「改 A 歷史 X% 同改 B」規則(ROSE 非對稱 confidence,conf≥0.8/support≥3/排>20檔 commit/預設排除治理帳與生成檔),check 對變更集列漏改警告。**pre-commit Gate CC 已接線(advisory 恆不擋)**:改了機制文件漏掉歷史上總同改的列舉表會在 commit 時提醒。rc:正常 0(含空/zero-commit)/git 失敗 2。設計見 `Projects/cochange守衛_計劃` |
+ | **折入漂移守衛(design-loop 折入後查一致性)** | `lumos fold-check <spec路徑> [--json]` — 列鏡像段(summary/json fence/審計紀錄/天花板)逼逐段複查 + value-drift(全文域同識別詞不同值,如 `2..depth` vs `1..depth`)+ reverse-omission(高訊號 token `--flag`/★MARKER★/檔名 某段缺)。**design-loop skill step7 折入後強制跑**;排除審計紀錄段/placeholder/FENCE。rc:有 flag=1(訊號非 abort)/無=0 |
+ | 鄰域樹狀展開／畫圖 | `map <筆記名> --depth 2`／`export --folders Systems Projects` |
+ 
+ **寫入**：
+ 
+ | 操作 | 指令 | 說明 |
+ |---|---|---|
+ | 改純量 status/updated/created/type | `lumos set <note> <key> <value>` | 行級手術，構造性最小 diff（只改該行，其餘原樣）；日期 bare 不加引號 |
+@@ -109,21 +110,21 @@ lumos 提供圖譜感知能力（backlinks、links、orphans、contracts、合
+ 
+ **安裝 / 生命週期**（操作工具鏈本身,不碰圖譜資料;唯一源 = 公開 repo `EnzoHsieh-Android/Lumos`，預設 clone 到 `~/harness/lumos-toolchain`）：
+ 
+ | 操作 | 指令 | 說明 |
+ |---|---|---|
+ | 全域安裝 lumos（symlink → `~/.local/bin`） | `python3 scripts/lumos install [--force]` | 裝完任何專案子目錄直接 `lumos <cmd>`,免打 `python3 scripts/lumos`;`--force` 覆寫既有 symlink |
+ | 移除全域 lumos | `lumos uninstall` | 移除 `~/.local/bin/lumos` symlink（不動 vendored copy） |
+ | 從唯一源更新本專案 vendored 工具組 | `lumos update [--source <path>] [--no-pull] [--dry-run]`(`--dry-run`:用目前的工具來源先印會改哪些規範檔與工具檔,不拉、不改動;照它結尾印的指令套用同一份) | `git pull` Lumos 來源 → 重新 vendor（lumos CLI / hooks / CLAUDE.md 與 AGENTS.md 的紀律區塊——Claude Code 與 Codex 兩家同刷）→ 結尾 diff 自癒;**圖譜資料 scaffold-skip 永不動**。`--source` 指定來源（預設 `$LUMOS_HOME` 或 `~/harness/lumos-toolchain`）、`--no-pull` 用現有來源不拉取。**跑完記得 `git commit` 那份 vendored copy**（CI/hook 靠專案內這份） |
+ | 一鍵裝好一切（新機器 / 新 clone 的專案） | `python3 scripts/lumos bootstrap [--pull] [--lumos-url <url>] [--lumos-home <path>]` | 自動：clone Lumos（若缺）→ 裝 user-scope skills（Claude `~/.claude/skills` 與 Codex `~/.agents/skills` 都接）→ 全域 lumos + 兩家 hook 註冊 → repo git hooks。Codex 的 hook 要開一次互動 codex 按 Trust all 才會跑。裝完**重啟 Claude Code session**（L1/L3 hooks 要 session start 載入）。**`--pull`：既有 Lumos clone 也 `git pull` 拉最新**（不加則沿用現有 clone、拿不到 skills 更新——「已設定過的人想拿更新」用這個或直接去 Lumos clone `git pull`）。`--lumos-url`／`--lumos-home` 預設讀 `$LUMOS_URL`／`$LUMOS_HOME` |
+ 
+-> **子命令全覽（104 個頂層命令；`lumos --help` 為現行權威）**：讀取/導航（`context` `show` `contracts` `search` `query` `links` `backlinks` `map` `export` `decisions` `rejections` `stale` `recent` `stats` `handoff` `events`）+ 巡檢/治理（`doctor` `lint` `lint-watch` `self-audit` `sync-verified-by` `gov` `spec-trace` `signoff` `situation-rule`(情境題人裁寫回規格) `choice-points` `choice-kill` `choice-layer`(改動選擇點列出、批次跑壞法與存活判讀) `rel-cascade` `test-layers` `test-quality` scan·capabilities·capture·check(測試品質候選掃描與收證核對)）+ 寫入（`set` `summary-add` `summary-line` `updated-sync` `append` `remove` `new` `archive` `decision-add` `decision-supersede` `decision-reindex` `decision-amend` `question-add` `question-set` `arch-template` 照開關組出各棧(Android、C#)的目標架構節點與架構測試）+ 合約守衛（`guard` list/scaffold/bind/audit/residual-ask/residual/trace/kill/kill-add/kill-rm）+ 對抗審計 loop（`pitfalls` --diff tier / `spec-freeze` 設計審派工前把計劃凍成不掛分支的提交與快照 / `code-loop` pass/skip/check 收斂留痕 / `canary` record·second / `loop` status / `fold-check` `report-normalize` 折入漂移 / `prose-lint` spec 模糊措辭 advisory / `refcheck` 指涉核對 / `seat-check` 席報告對 dispatch 有講沒做對帳 / `severity-check` 席報告嚴重度↔帳面對帳(第四道收貨) / `decision-refs` backlog·candidates·add-ai·list·prune·promote(T3 自動養成六原語) / `link-candidates` code→節點補鏈候選）+ 完整性/影響（`anchor` verify/approve / `impact` 影響幅度+事故觸發 / `cochange` rules/check 共改漏改守衛 / `delguard` code 側刪除傳播守衛(staged 被刪符號→grep vault 指名過期原句) / `home` check 每支檔有家(提交前/推送前擋新違規:檔要有家、節點只寫自己家的檔、寫回落對篇) / `note-shape` 筆記形狀擋(新寫的程式行號引用、沒寫來源的現況描述) / `note-audit` prepare·record·check·skip 筆記內容審(推送前派判定者逐行判新筆記是不是程式碼推得出來) / `drift` check·scan·fix·ack·exam 存量漂移守衛(已經寫進去的句子因為別處狀態變了而過期;fix 用工具改掉一筆並記修復帳) / `testmap` build·affected 檔↔測試依賴）+ 社群 linter 橋（`sqlfluff-sarif` `stylelint-sarif` `dart-sarif` `dotnet-sarif` `compose-metrics` `macrobench` `android-e2e` judge·select·history(Android 真機端到端驗收:判讀與查證紀錄、按功能挑要跑的、列本機檢測總表) `lint-check` `lint-new` 這次改動帶進的新告警(代碼審記通過前也跑) `lint-waive` `rule-check` `rule-gap`）+ CI 回流觀測（`ci-wait` `ci-status`）+ 推送範圍（`push-range` 推送前掛鉤在新分支首推時取跟主線的分岔點；`push-summary` 推送前掛鉤在全套測試之前有擋下時印全部擋下原因的彙總並記帳；`room-guard` 推送前掛鉤的 Room 守衛,擋資料庫升版缺升級路徑、結構檔或升級測試,以及改到的 DAO 方法沒有真 Room 測試 / `test-guard` 測試防竄改比對,列出這次改動把測試刪掉、標成跳過、斷言改弱、預期值改掉、新測試沒斷言、截圖基準圖有變的作弊候選,推送前由新增告警閘一起判）+ 安裝/生命週期（`install` `uninstall` `update` `bootstrap` `init` `deinit` `teardown` `python-path` 掛鉤用來挑 3.14 直譯器）。
++> **子命令全覽（105 個頂層命令；`lumos --help` 為現行權威）**：讀取/導航（`context` `show` `contracts` `search` `query` `links` `backlinks` `map` `export` `decisions` `rejections` `stale` `recent` `stats` `handoff` `events`）+ 巡檢/治理（`doctor` `lint` `lint-watch` `self-audit` `sync-verified-by` `gov` `spec-trace` `signoff` `situation-rule`(情境題人裁寫回規格) `choice-points` `choice-kill` `choice-layer`(改動選擇點列出、批次跑壞法與存活判讀) `rel-cascade` `test-layers` `test-quality` scan·capabilities·capture·check(測試品質候選掃描與收證核對)）+ 寫入（`set` `summary-add` `summary-line` `updated-sync` `append` `remove` `new` `archive` `decision-add` `decision-supersede` `decision-reindex` `decision-amend` `question-add` `question-set` `arch-template` 照開關組出各棧(Android、C#)的目標架構節點與架構測試）+ 合約守衛（`guard` list/scaffold/bind/audit/residual-ask/residual/trace/kill/kill-add/kill-rm）+ 對抗審計 loop（`pitfalls` --diff tier / `spec-freeze` 設計審派工前把計劃凍成不掛分支的提交與快照 / `code-loop` pass/skip/check 收斂留痕 / `canary` record·second / `loop` status / `fold-check` `report-normalize` 折入漂移 / `prose-lint` spec 模糊措辭 advisory / `refcheck` 指涉核對 / `seat-check` 席報告對 dispatch 有講沒做對帳 / `severity-check` 席報告嚴重度↔帳面對帳(第四道收貨) / `decision-refs` backlog·candidates·add-ai·list·prune·promote(T3 自動養成六原語) / `link-candidates` code→節點補鏈候選）+ 完整性/影響（`anchor` verify/approve / `impact` 影響幅度+事故觸發 / `cochange` rules/check 共改漏改守衛 / `delguard` code 側刪除傳播守衛(staged 被刪符號→grep vault 指名過期原句) / `home` check 每支檔有家(提交前/推送前擋新違規:檔要有家、節點只寫自己家的檔、寫回落對篇) / `note-shape` 筆記形狀擋(新寫的程式行號引用、沒寫來源的現況描述) / `note-audit` prepare·record·check·skip 筆記內容審(推送前派判定者逐行判新筆記是不是程式碼推得出來) / `drift` check·scan·fix·ack·exam 存量漂移守衛(已經寫進去的句子因為別處狀態變了而過期;fix 用工具改掉一筆並記修復帳) / `testmap` build·affected 檔↔測試依賴）+ 社群 linter 橋（`sqlfluff-sarif` `stylelint-sarif` `dart-sarif` `dotnet-sarif` `compose-metrics` `macrobench` `perf-assume` `android-e2e` judge·select·history(Android 真機端到端驗收:判讀與查證紀錄、按功能挑要跑的、列本機檢測總表) `lint-check` `lint-new` 這次改動帶進的新告警(代碼審記通過前也跑) `lint-waive` `rule-check` `rule-gap`）+ CI 回流觀測（`ci-wait` `ci-status`）+ 推送範圍（`push-range` 推送前掛鉤在新分支首推時取跟主線的分岔點；`push-summary` 推送前掛鉤在全套測試之前有擋下時印全部擋下原因的彙總並記帳；`room-guard` 推送前掛鉤的 Room 守衛,擋資料庫升版缺升級路徑、結構檔或升級測試,以及改到的 DAO 方法沒有真 Room 測試 / `test-guard` 測試防竄改比對,列出這次改動把測試刪掉、標成跳過、斷言改弱、預期值改掉、新測試沒斷言、截圖基準圖有變的作弊候選,推送前由新增告警閘一起判）+ 安裝/生命週期（`install` `uninstall` `update` `bootstrap` `init` `deinit` `teardown` `python-path` 掛鉤用來挑 3.14 直譯器）。
+ >
+ > ⚠ **這裡刻意不寫各分類的小計數字**——只有「總數」有機械守衛（`t_docs_enumeration_drift` 取 `--help` 的 choices 當真值），分類小計沒有，寫了就是新的漂移面。2026-07-29 實錘：舊寫法的小計「12+10+7+1+6+3+4+6=49」連同三份文件的「51」同時錯，因為當時的守衛用原始碼 regex 當尺、漏掉迴圈註冊的 `links`/`backlinks`——**尺自己在漂**。通則：不寫你沒守的數字。
+ 
+ ### Obsidian CLI：僅限 GUI 檢視場景（指令已刪,見文末〈Obsidian〉節）
+ 
+ ### ⛔ 禁用工具：notesmd-cli 的 `frontmatter` 指令
+ 
+ 第三方 `notesmd-cli`（原 Yakitrak/obsidian-cli，Go 單檔）**只准用 `move`**（rename 連結改寫含 frontmatter 字串,2026-06-13 驗收通過;即上方 `graph-rename.sh` 封的那層）。**`frontmatter --edit` 嚴禁對真實 vault 使用**：實測會把整篇 frontmatter 鍵序重排成字母序、縮排 2→4、**日期加引號（property 型別 date→text 靜默損傷）**——一碰整篇 diff 不可審,且 pre-commit 污染指紋會擋。frontmatter 寫入合法路徑只有：lumos T1（純量/list/decisions）、obsidian `processFrontMatter` eval（白名單外）。驗收證據：MyApp vault 的 `2026-06-13_Yakitrak三題驗收`。
+ 
+ 
+@@ -1256,21 +1257,21 @@ MOC 是索引筆記，彙整某個主題下的所有相關筆記。
+ 6. **隨 git 版控**：所有變更被 git 追蹤，commit 時一起提交
+ 7. **衝突處理**：圖譜、記憶、程式碼對不上時，照 CLAUDE.md〈怎麼用〉第 3 條裁；記憶不能當依據
+ 8. **Verification 豁免**：Verification 筆記不需要 `summary` 和 `updated` 欄位（有 `feature` + `date` 已足夠），**但 `valid_under` + `revalidate_when` 是必填**
+ 9. **避免假 Tag**：內文中的 `#` 會被 Obsidian 解析為 tag，顏色值用 backtick 包裹（如 `` `#FFF3E0` ``），編號用 `1~3` 不要用 `#1-3`
+ 10. **ADR 不可編造**：`decisions` 的 `context` / `alternatives_considered` / `why_chosen` / `trade_offs` 若無法從對話/code/commit 推得，**問使用者**，不可生成似是而非的內容污染學習資產
+ 11. **Verification 巡檢時機**：開工前、commit 圖譜更新前、重大環境/依賴/schema 變更後，跑健康檢查 eval 指令掃 `status: stale` 和過期 `valid_until`
+ 12. **verified_by 雙向同步**：新增/廢棄 Verification 時，**必須同步**更新對應 Systems 的 `verified_by`；改 Systems 時優先讀 `verified_by` 而非跑 backlinks（backlinks 含 Issues/Sessions 雜訊）
+ 
+ ### 指令怎麼找(別憑記憶,開索引)
+ 
+-**`commands/INDEX.md`**(本 skill 目錄下)是 104 個指令的總目錄:先看「grep 衝動對照表」,再按你正在做的事開十個子檔之一(進場查脈絡 / 動手前算波及 / 寫回圖譜 / 自檢與健康 / 設計審查迴圈 / 代碼審與推送 / 安裝維運 / 自動跑的 / 節點還原 / 資安護欄)。每個子檔都短,只開需要的那一個。
++**`commands/INDEX.md`**(本 skill 目錄下)是 105 個指令的總目錄:先看「grep 衝動對照表」,再按你正在做的事開十個子檔之一(進場查脈絡 / 動手前算波及 / 寫回圖譜 / 自檢與健康 / 設計審查迴圈 / 代碼審與推送 / 安裝維運 / 自動跑的 / 節點還原 / 資安護欄)。每個子檔都短,只開需要的那一個。
+ 
+ 最常用六條(其餘開索引):
+ | 你在想… | 敲 |
+ |---|---|
+ | 這件事為什麼這樣 / 圖譜記了嗎 | `lumos search <詞>` → `lumos context <節點>` |
+ | 動這段有什麼不能碰 | `lumos contracts <節點>` |
+ | 改這個會波及什麼 | `lumos impact --file <檔>` 或 `--diff <範圍>` |
+ | 改狀態 / 加驗證紀錄 / 記決策 | `lumos set` / `lumos append` / `lumos decision-add` |
+ | 寫完一篇 | `lumos lint <節點>` |
+ | 收工 | `lumos doctor` |

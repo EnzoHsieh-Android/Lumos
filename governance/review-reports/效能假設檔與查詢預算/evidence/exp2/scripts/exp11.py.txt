@@ -1,0 +1,146 @@
+"""實驗 11:假設性索引(HypoPG)說的話,跟真的建出索引後一不一致。
+用法:python3.14 exp11.py <標籤>   (標籤只是印在輸出開頭,例如「未清理」「清理後」)
+只連 exp11_a、exp11_skew 兩份副本(從 exp_a、exp3_true 複製),不碰原庫。"""
+import json, re, subprocess, sys
+sys.path.insert(0, "/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp")
+sys.dont_write_bytecode = True
+from pglab import psql, signature, sig_str, buffers
+
+# (代號, 說明, 索引定義(用 {n} 放名字), 查詢, 只在哪個庫跑(None=兩個都跑))
+CASES = [
+    ("c01", "等值,沒索引的欄位", "create index {n} on orders(total)", "select * from orders where total = 5000", None),
+    ("c02", "範圍占一半(預期不用)", "create index {n} on orders(total)", "select * from orders where total < 5000", None),
+    ("c03", "範圍占千分之一", "create index {n} on orders(total)", "select * from orders where total > 9990", None),
+    ("c04", "等值加排序取 20,複合索引", "create index {n} on orders(user_id, created_at)", "select * from orders where user_id = 7 order by created_at desc limit 20", "exp11_a"),
+    ("c05", "狀態加排序取 20,複合索引", "create index {n} on orders(status, created_at)", "select * from orders where status = 'new' order by created_at desc limit 20", None),
+    ("c06", "品項依料號", "create index {n} on items(sku)", "select * from items where sku = 'sku42'", None),
+    ("c07", "使用者依郵遞區號(1%)", "create index {n} on users(zip)", "select * from users where zip = 'z7-7'", None),
+    ("c08", "郵遞區號篩選後連接訂單", "create index {n} on users(zip)", "select o.* from users u join orders o on o.user_id = u.id where u.zip = 'z7-7'", None),
+    ("c09", "使用者建立日一週", "create index {n} on users(created_at)", "select * from users where created_at >= '2025-03-01' and created_at < '2025-03-08'", None),
+    ("c10", "唯一值文字欄等值", "create index {n} on orders(note)", "select * from orders where note = 'note 777'", None),
+    ("c11", "涵蓋索引(多帶一欄)做加總", "create index {n} on items(order_id) include (qty)", "select sum(qty) from items where order_id between 1000 and 60000", None),
+    ("c12", "部分索引", "create index {n} on orders(created_at) where status = 'cancelled'", "select * from orders where status = 'cancelled' and created_at >= '2026-06-01' and created_at < '2026-07-01'", None),
+    ("c13", "運算式索引", "create index {n} on users(lower(email))", "select * from users where lower(email) = 'user777@example.test'", None),
+    ("c14", "低選擇性等值 20%(預期不用)", "create index {n} on items(qty)", "select * from items where qty = 3", None),
+    ("c15", "涵蓋索引做單一使用者加總", "create index {n} on orders(user_id) include (total)", "select sum(total) from orders where user_id = 7", "exp11_a"),
+    ("c16", "EXISTS 子查詢的篩選欄", "create index {n} on orders(total)", "select * from users u where exists (select 1 from orders o where o.user_id = u.id and o.total > 9990)", None),
+    ("c17", "雜湊索引等值", "create index {n} on orders using hash (note)", "select * from orders where note = 'note 777'", None),
+    ("c18", "複合索引兩欄等值", "create index {n} on orders(user_id, status)", "select * from orders where user_id = 7 and status = 'paid'", "exp11_a"),
+]
+# 偏斜庫:同一個索引,參數換成熱門、中間、冷門
+for v, lab in (("1", "熱門 占 20%"), ("100", "中間 約 300 筆"), ("2002", "冷門 10 筆")):
+    CASES.append((f"s04-{v}", f"偏斜:等值加排序取 20({lab})", "create index {n} on orders(user_id, created_at)", f"select * from orders where user_id = {v} order by created_at desc limit 20", "exp11_skew"))
+    CASES.append((f"s15-{v}", f"偏斜:涵蓋索引加總({lab})", "create index {n} on orders(user_id) include (total)", f"select sum(total) from orders where user_id = {v}", "exp11_skew"))
+    CASES.append((f"s18-{v}", f"偏斜:複合兩欄等值({lab})", "create index {n} on orders(user_id, status)", f"select * from orders where user_id = {v} and status = 'paid'", "exp11_skew"))
+for v, lab in (("'done'", "熱門 占 90%"), ("'paid'", "中間 占 3%")):
+    CASES.append((f"s05-{v.strip(chr(39))}", f"偏斜:狀態加排序取 20({lab})", "create index {n} on orders(status, created_at)", f"select * from orders where status = {v} order by created_at desc limit 20", "exp11_skew"))
+
+NEW = "h11_new"
+
+
+def plans(db, pre, sql, analyze=False):
+    """同一條連線裡先跑 pre(輸出丟掉),再取計畫。"""
+    opt = "ANALYZE, BUFFERS, FORMAT JSON" if analyze else "FORMAT JSON"
+    out = psql(db, f"\\o /dev/null\n{pre}\n\\o\nexplain ({opt}) {sql};")
+    return json.loads(out)[0]["Plan"]
+
+
+def norm(sig):
+    """把假設性索引的名字(<編號>種類_表_欄)與真索引的名字都換成 NEW,才能比。"""
+    f = lambda s: re.sub(r"<\d+>\w+", "NEW", s).replace(NEW, "NEW")
+    return (tuple(sorted(f(a) for a in sig[0])), sig[1], sig[2])
+
+
+def uses_new(sig):
+    return any("NEW" in a for a in norm(sig)[0])
+
+
+def run(db, cid, desc, ddl, sql):
+    base = plans(db, "", sql)
+    plans(db, "", sql, analyze=True)
+    base_a = plans(db, "", sql, analyze=True)
+    hyp_pre = f"select hypopg_create_index($h${ddl.format(n='')}$h$);"
+    hyp = plans(db, hyp_pre, sql)
+    hsize = psql(db, f"\\o /dev/null\n{hyp_pre}\n\\o\nselect hypopg_relation_size(indexrelid) from hypopg_list_indexes;")
+    psql(db, ddl.format(n=NEW) + ";")
+    try:
+        real0 = plans(db, "", sql)                      # 剛建好、還沒重跑統計
+        rsize = psql(db, f"select pg_relation_size('{NEW}')")
+        real = real0
+        note = ""
+        if "lower(" in ddl:                              # 運算式索引要重跑統計才有那個運算式的分布
+            psql(db, "analyze users;")
+            real = plans(db, "", sql)
+            note = f"重跑統計前:估計列 {real0['Plan Rows']}、成本 {real0['Total Cost']:.0f}、{'用' if uses_new(signature(real0)) else '不用'};重跑後估計列 {real['Plan Rows']}"
+        plans(db, "", sql, analyze=True)
+        real_a = plans(db, "", sql, analyze=True)
+    finally:
+        psql(db, f"drop index if exists {NEW};")
+    sh, sr = norm(signature(hyp)), norm(signature(real))
+    return dict(db=db, id=cid, desc=desc, ddl=ddl.format(n="").replace("  ", " "), sql=sql,
+                base_cost=base["Total Cost"], hyp_cost=hyp["Total Cost"], real_cost=real["Total Cost"],
+                hyp_rows=hyp["Plan Rows"], real_rows=real["Plan Rows"], actual_rows=real_a["Actual Rows"],
+                base_buf=buffers(base_a), real_buf=buffers(real_a), base_ms=base_a["Actual Total Time"], real_ms=real_a["Actual Total Time"],
+                hyp_uses=uses_new(signature(hyp)), real_uses=uses_new(signature(real)), same_sig=sh == sr,
+                hyp_sig=sig_str(sh), real_sig=sig_str(sr), base_sig=sig_str(norm(signature(base))),
+                hyp_size=int(hsize), real_size=int(rsize), note=note)
+
+
+def spearman(xs, ys):
+    def rank(v):
+        o = sorted(range(len(v)), key=lambda i: v[i]); r = [0.0] * len(v); i = 0
+        while i < len(o):
+            j = i
+            while j + 1 < len(o) and v[o[j + 1]] == v[o[i]]:
+                j += 1
+            for k in range(i, j + 1):
+                r[o[k]] = (i + j) / 2 + 1
+            i = j + 1
+        return r
+    rx, ry = rank(xs), rank(ys); n = len(xs); mx, my = sum(rx) / n, sum(ry) / n
+    num = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
+    den = (sum((a - mx) ** 2 for a in rx) * sum((b - my) ** 2 for b in ry)) ** 0.5
+    return num / den if den else float("nan")
+
+
+label = sys.argv[1] if len(sys.argv) > 1 else ""
+rows = []
+for db in ("exp11_a", "exp11_skew"):
+    psql(db, "create extension if not exists hypopg;")
+    for cid, desc, ddl, sql, only in CASES:
+        if only and only != db:
+            continue
+        rows.append(run(db, cid, desc, ddl, sql))
+json.dump(rows, open(f"/private/tmp/claude-501/s/775841488459/scratchpad/perf-assumption-exp2/raw/exp11-rows-{label}.json", "w"), ensure_ascii=False, indent=1)
+
+print(f"# 實驗 11 原始輸出({label})\n")
+print("| 庫 | 代號 | 情境 | 假設性:用不用 | 真建:用不用 | 計畫簽名相同 | 成本 原本→假設性→真建 | 估計列 假設性/真建/實際 | 讀的頁數 原本→真建 | 毫秒 原本→真建 | 索引大小 假設性/真建(MB) | 備註 |")
+print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+for r in rows:
+    print(f"| {r['db']} | {r['id']} | {r['desc']} | {'用' if r['hyp_uses'] else '不用'} | {'用' if r['real_uses'] else '不用'} | {'同' if r['same_sig'] else '**不同**'} | {r['base_cost']:.0f}→{r['hyp_cost']:.0f}→{r['real_cost']:.0f} | {r['hyp_rows']}/{r['real_rows']}/{r['actual_rows']} | {r['base_buf']}→{r['real_buf']} | {r['base_ms']:.1f}→{r['real_ms']:.1f} | {r['hyp_size']/1048576:.1f}/{r['real_size']/1048576:.1f} | {r['note']} |")
+print("\n## 計畫簽名不同的題\n")
+for r in rows:
+    if not r["same_sig"]:
+        print(f"- {r['db']} {r['id']}:假設性 `{r['hyp_sig']}`;真建 `{r['real_sig']}`")
+n = len(rows)
+agree = sum(r["hyp_uses"] == r["real_uses"] for r in rows)
+hy = [r for r in rows if r["hyp_uses"]]; hn = [r for r in rows if not r["hyp_uses"]]
+print(f"\n## 彙總\n")
+print(f"- 題數 {n};「用不用」一致 {agree}/{n};整個計畫簽名一致 {sum(r['same_sig'] for r in rows)}/{n}")
+print(f"- 假設性說會用 {len(hy)} 題,其中真建後真的用 {sum(r['real_uses'] for r in hy)} 題;假設性說不用 {len(hn)} 題,其中真建後真的不用 {sum(not r['real_uses'] for r in hn)} 題")
+for dbn in ("exp11_a", "exp11_skew"):
+    s = [r for r in rows if r["db"] == dbn]
+    print(f"- {dbn}:用不用一致 {sum(r['hyp_uses']==r['real_uses'] for r in s)}/{len(s)};簽名一致 {sum(r['same_sig'] for r in s)}/{len(s)}")
+ratio = sorted(r["hyp_cost"] / r["real_cost"] for r in rows)
+print(f"- 假設性成本/真建成本:最小 {ratio[0]:.3f}、中位 {ratio[len(ratio)//2]:.3f}、最大 {ratio[-1]:.3f};落在 0.9–1.1 之間 {sum(0.9<=x<=1.1 for x in ratio)}/{n}")
+used = [r for r in rows if r["hyp_uses"] and r["real_uses"]]
+cd = [r["base_cost"] / r["hyp_cost"] for r in used]; bd = [r["base_buf"] / max(r["real_buf"], 1) for r in used]; md = [r["base_ms"] / max(r["real_ms"], 1e-3) for r in used]
+print(f"- 兩邊都用的 {len(used)} 題:估計成本降幅(原本/假設性)對實際讀頁降幅(原本/真建)的等級相關 {spearman(cd, bd):.2f};對實際毫秒降幅 {spearman(cd, md):.2f}")
+allc = [r["base_cost"] / r["hyp_cost"] for r in rows]; allb = [r["base_buf"] / max(r["real_buf"], 1) for r in rows]
+print(f"- 全部 {n} 題:同一個等級相關 {spearman(allc, allb):.2f}")
+worse = [r for r in rows if r["real_uses"] and r["real_buf"] > r["base_buf"] * 1.1]
+print(f"- 真建後用了新索引、讀的頁數反而多 1.1 倍以上的題:{[(r['db'], r['id'], r['base_buf'], r['real_buf']) for r in worse]}")
+big = sorted(used, key=lambda r: abs((r['base_cost']/r['hyp_cost']) / (r['base_buf']/max(r['real_buf'],1)) - 1), reverse=True)[:6]
+print("- 估計降幅與實際讀頁降幅差最多的幾題(估計倍數 對 實際倍數):" + ";".join(f"{r['db']} {r['id']} {r['base_cost']/r['hyp_cost']:.1f} 對 {r['base_buf']/max(r['real_buf'],1):.1f}" for r in big))
+sz = sorted(r["hyp_size"] / r["real_size"] for r in rows)
+print(f"- 索引大小 假設性/真建:最小 {sz[0]:.2f}、中位 {sz[len(sz)//2]:.2f}、最大 {sz[-1]:.2f}")

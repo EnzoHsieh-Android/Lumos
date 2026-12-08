@@ -1,0 +1,147 @@
+
+## 準備
+0
+
+## A1 重現:psqlrc 蓋掉 PGOPTIONS 的唯讀(沒帶 -X)
+off
+0
+rc=0
+
+## A2 重現:服務檔 options 蓋掉 PGOPTIONS(帶 -X)
+off
+0
+rc=0
+
+## B1 新形狀:敵意環境(psqlrc 關唯讀+服務檔關唯讀+PGOPTIONS 關唯讀,角色有寫入權)下,交易內實際生效值
+on
+5s
+1s
+10s
+rc=0
+
+## B2 新形狀:同上環境試寫入
+ERROR:  25006
+rc=1
+
+## B3 新形狀:交易內先查一道再試著改回可寫
+1
+ERROR:  25001
+rc=1
+
+## B4 對照:沒帶 -X 時 psqlrc 的輸出會不會混進結果
+RC-RAN
+1
+Time: 0.370 ms
+--- 帶 -X:
+1
+
+## C1 分類:擴充沒建(postgres 庫)
+ERROR:  42P01
+rc=1
+
+## C2 分類:語句逾時
+ERROR:  57014
+rc=1
+
+## C3 分類:交易總逾時(兩道各 0.8 秒,總限 1 秒)
+
+FATAL:  25P04
+server closed the connection unexpectedly
+	This probably means the server terminated abnormally
+	before or while processing the request.
+connection to server was lost
+rc=2
+
+## C4 分類:權限不足(ro_plain 讀業務表)
+ERROR:  42501
+rc=1
+
+## C5 分類:連不上(沒人聽的埠)
+psql: error: connection to server at "127.0.0.1", port 1 failed: Connection refused
+	Is the server running on that host and accepting TCP/IP connections?
+rc=2
+
+## C6 分類:要密碼而環境沒給(-w;走容器對外位址,那條線要驗密碼)
+psql: error: connection to server at "<容器位址>", port 5432 failed: fe_sendauth: no password supplied
+rc=2
+
+## C7 分類:資料庫不存在
+psql: error: connection to server on socket "/var/run/postgresql/.s.PGSQL.5432" failed: FATAL:  database "nosuchdb" does not exist
+rc=2
+
+## D1 累計統計:不篩資料庫時看得到幾個資料庫的列(ro_stats)
+34|3
+
+## D2 累計統計:只篩目前資料庫,查詢文字原樣(看註解、大小寫、工具自己的查詢)
+-5191732810777595558,t,1,1,select pg_sleep($1)
+-4951457647517933797,t,1,1,"select count(*), count(distinct dbid) from pg_stat_statements"
+-4544820528869439329,t,1,34,"select s.queryid, s.toplevel, s.calls, s.rows, s.query from pg_stat_statements s where s.dbid = (select oid from pg_database where datname = current_database()) order by s.total_exec_time desc limit $1 /* lumos-perf-assume */"
+-7252034493001739570,t,1,1,select count(*) from orders where email = $1
+-828049480296357582,t,1,1,select pg_stat_statements_reset()
+-7578085629125378050,t,2,2,select id from orders where id = $1
+-4750168579075276963,t,3,0,BEGIN TRANSACTION READ ONLY
+1118601638405551409,t,2,0,set statement_timeout = $1
+-3688696628780506391,t,2,2,select $1
+-4750168579075276963,t,2,0,BEGIN TRANSACTION READ ONLY
+-4750168579075276963,t,2,0,BEGIN TRANSACTION READ ONLY
+8206887873726783372,t,2,0,set default_transaction_read_only=$1
+-6704713482007363663,t,2,0,SET LOCAL statement_timeout=$1
+3544278337386968096,t,1,0,discard all
+-6704713482007363663,t,3,0,SET LOCAL statement_timeout=$1
+2758090292509700630,t,1,0,SET LOCAL transaction_timeout=$1
+-3688696628780506391,t,1,1,select $1
+-4750168579075276963,t,1,0,BEGIN TRANSACTION READ ONLY
+-876195267956793880,t,2,0,show statement_timeout
+-6704713482007363663,t,1,0,SET LOCAL statement_timeout=$1
+-4997011029458906699,t,1,1,SELECT $1 FROM orders WHERE id = $2
+-6846382071439620412,t,1,0,show transaction_read_only
+-876195267956793880,t,1,0,show statement_timeout
+2542643046778838680,t,1,0,show default_transaction_read_only
+2758090292509700630,t,3,0,SET LOCAL transaction_timeout=$1
+-6704713482007363663,t,1,0,SET LOCAL statement_timeout=$1
+2758090292509700630,t,2,0,SET LOCAL transaction_timeout=$1
+-1708461756726018533,t,3,0,SET LOCAL lock_timeout=$1
+2542643046778838680,t,1,0,show default_transaction_read_only
+-1708461756726018533,t,2,0,SET LOCAL lock_timeout=$1
+2758090292509700630,t,1,0,SET LOCAL transaction_timeout=$1
+-1708461756726018533,t,1,0,SET LOCAL lock_timeout=$1
+6097083398544187049,t,1,0,COMMIT
+-6427942519241032726,t,1,0,show transaction_timeout
+8863183011786982486,t,1,0,show lock_timeout
+6097083398544187049,t,1,0,COMMIT
+rc=0
+
+## D3 沒有統計角色的帳號看到什麼(ro_plain)
+f,f
+2,<insufficient privilege>
+2,<insufficient privilege>
+1,<insufficient privilege>
+rc=0
+
+## D4 角色檢查(ro_stats、app_rw、postgres):是不是統計角色成員、超級使用者、對任何一般表有沒有寫入權
+ro_stats,t,f,f
+app_rw,f,f,t
+postgres,t,t,t
+
+## D5 統計資訊:重設時間與被擠掉的筆數
+0,t
+rc=0
+
+## E1 表大小:一般表、分割母表、分割區、剛建沒統計的表(analyze 前)
+public,fresh,r,-1,0
+public,orders,r,-1,0
+public,parted,p,-1,0
+public,parted_1,r,-1,0
+
+## E2 表大小:analyze 之後
+public,fresh,r,0,0
+public,orders,r,1000,6
+public,parted,p,500,-1
+public,parted_1,r,500,3
+
+## F 用戶端被殺之後,伺服器那頭的查詢還在不在(語句逾時 5 秒、睡 30 秒、1 秒後殺用戶端)
+殺掉後 1 秒:0
+殺掉後 6 秒:0
+
+## G 寫入有沒有發生(orders 應該還是 1000 列)
+1000

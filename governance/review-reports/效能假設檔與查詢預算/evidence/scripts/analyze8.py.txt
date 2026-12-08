@@ -1,0 +1,41 @@
+"""實驗 8:從 auto_explain 的日誌算每個寫法的查詢次數、計畫、讀的頁數,判三種檢查各抓到哪些變慢版。"""
+import json, re, sys
+sys.path.insert(0, "/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp")
+from pglab import signature, sig_str, buffers
+txt = open("/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp/raw/exp8-pg-log.txt").read()
+dec = json.JSONDecoder(); runs = {}; cur = None
+for m in re.finditer(r"plan:\n", txt):
+    obj, _ = dec.raw_decode(txt, m.end() + txt[m.end():].index("{"))
+    q = obj["Query Text"]
+    mk = re.search(r"MARK\|(.+?)\|(orig|slow)\|(small|large)\|(start|end)", q)
+    if mk:
+        cur = (mk[1], mk[2], mk[3]) if mk[4] == "start" else None
+        if cur: runs[cur] = []
+    elif cur: runs[cur].append(obj)
+def seq(n, acc):
+    if n["Node Type"] == "Seq Scan" and "Relation Name" in n: acc.add(n["Relation Name"])
+    for c in n.get("Plans", []): seq(c, acc)
+    return acc
+def summ(k):
+    r = runs[k]; s = set()
+    for o in r: seq(o["Plan"], s)
+    return dict(n=len(r), buf=sum(buffers(o["Plan"]) for o in r), seq=s, sigs={sig_str(signature(o["Plan"])) for o in r})
+ops = sorted({k[0] for k in runs})
+print("| 變慢的寫法 | 查詢次數 原版(小/大)→變慢版(小/大) | 讀的頁數 原版(小/大)→變慢版(小/大) | ①次數不隨資料量增加 | ②次數不超過原版 | ③a 出現新的循序掃描 | ③b 讀的頁數超過原版 1.1 倍 | ③c 計畫簽名不同 | 至少一種抓到 |")
+print("|---|---|---|---|---|---|---|---|---|")
+tot = [0]*6
+for op in ops:
+    o = {s: summ((op, "orig", s)) for s in ("small", "large")}; x = {s: summ((op, "slow", s)) for s in ("small", "large")}
+    c1 = x["large"]["n"] > x["small"]["n"] and not o["large"]["n"] > o["small"]["n"]
+    c2 = any(x[s]["n"] > o[s]["n"] for s in x)
+    c3a = any(x[s]["seq"] - o[s]["seq"] for s in x)
+    c3b = any(x[s]["buf"] > o[s]["buf"]*1.1 and x[s]["buf"] - o[s]["buf"] >= 10 for s in x)
+    c3c = any(x[s]["sigs"] != o[s]["sigs"] for s in x)
+    anyc = c1 or c2 or c3a or c3b or c3c
+    for i, v in enumerate((c1, c2, c3a, c3b, c3c, anyc)): tot[i] += v
+    y = lambda v: "抓到" if v else "—"
+    print(f"| {op} | {o['small']['n']}/{o['large']['n']} → {x['small']['n']}/{x['large']['n']} | {o['small']['buf']}/{o['large']['buf']} → {x['small']['buf']}/{x['large']['buf']} | {y(c1)} | {y(c2)} | {y(c3a)} | {y(c3b)} | {y(c3c)} | {y(anyc)} |")
+print(f"| **合計(10 種)** | | | {tot[0]} | {tot[1]} | {tot[2]} | {tot[3]} | {tot[4]} | {tot[5]} |")
+print("\n各寫法的計畫簽名(大資料那次):")
+for op in ops:
+    print(f"- {op}\n  - 原版:{sorted(summ((op,'orig','large'))['sigs'])}\n  - 變慢版:{sorted(summ((op,'slow','large'))['sigs'])}")

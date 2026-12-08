@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-10-25
-updated: 2026-12-05
+updated: 2026-12-08
 responsibility: 負責 Android 端到端驗收:範本腳本在主機端依序建 APK、裝上、跑 Maestro flow、截圖比對、記憶體與穩定性、效能並寫 steps.json,lumos android-e2e judge 判四塊、算內容指紋、寫 .lumos/e2e-records/ 的查證紀錄,macrobench.json 的 e2e 段格式,以及 code-loop check 的 Android E2E 那一道(推送前判定、按功能放行)、android-e2e waive 放行與 AI 放行待看的通知。不負責記憶體收集本身(Systems/android-stability-collector)、效能判定與 --results-dir 以外的 macrobench 行為(Systems/macrobenchmark-adapter)、截圖比對的實作(使用者的 maestro-visual-toolkit)、pre-push 的擋下原因表(Systems/bound-tests-gate)
 aliases: []
 about_code:
@@ -89,6 +89,7 @@ summary: |-
   WHY:讀不到執行紀錄的每個成因代碼各配一個處方(E2E_CHECKS_FIX),工具類附放行指令,同一次有內容類擋下就不附 [出處:[[Projects/UI流程驗收句與檢查對照_計劃]] 設計審 r4] [因:成因與處方對不上的問題連續四輪各冒一支,一張表一次對齊] [test:t_android_e2e_gate_new_flow_checks] [test:t_android_e2e_gate_new_rules_next_step]
   WHY:寫驗收句、單向門宣告、另派代理審與 label 寫法的程序寫在 `skills/lumos-android-evidence/SKILL.md` 的「新增功能或使用情境時一起補」,是程序不是機械擋;機械地板只在推送檢查 [出處:[[Projects/UI流程驗收句與檢查對照_計劃]] 做法 2] [因:預期結果照需求寫、不照程式抄這類判斷擋不了,只能寫進代理照做的流程]
   SEE:[[Projects/AndroidCLI效能錄製接入_計劃]]
+  WHY:清外來文字那支共用函式 [[Systems/效能假設檔]] 也在用;改它清哪些字元或截斷長度時,效能假設檔的訊息測試要一起跑 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈落地順序〉] [因:它原本是端到端驗收專屬,後來 macrobench 與效能假設檔都借用,改的人只跑端到端驗收的測試會漏] [test:t_perf_assume_messages_cleaned]
 verified_by:
   - "[[Verification/2026-10-25_端到端驗收實機初跑]]"
   - "[[Verification/2026-10-25_端到端驗收四塊實跑與情境實驗]]"

@@ -1,0 +1,27 @@
+#!/bin/bash
+# 實驗 16 第二支:第三輪折入後打算寫進計劃的兩段固定文字,實跑一次(PostgreSQL 18,容器 lumos-perf-exp16b,不對外開埠)
+C=lumos-perf-exp16b
+docker run -d --name $C -e POSTGRES_PASSWORD=pw postgres:latest -c shared_preload_libraries=pg_stat_statements >/dev/null
+for i in $(seq 1 40); do docker exec $C pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done; sleep 2
+docker exec -i -e PGPASSWORD=pw $C psql -X -q -U postgres -c "create extension pg_stat_statements; create table orders(id int primary key, email text); insert into orders select g,'u'||g from generate_series(1,1000) g; analyze orders; create table ev(id int, d int) partition by range(d); create table ev_1 partition of ev for values from (0) to (10); insert into ev select g,1 from generate_series(1,20000) g; analyze ev;
+create role ro_inh login password 'pw'; grant pg_read_all_stats to ro_inh; create role ro_noinh login password 'pw' noinherit; grant pg_read_all_stats to ro_noinh; create role ro_plain login password 'pw'; select pg_stat_statements_reset();" >/dev/null
+docker exec -i -e PGPASSWORD=pw $C psql -X -q -At -U postgres -c "select count(*) from orders where id=7" -c "/* a */ select id /* b */ from orders where id=8 limit 1" -c "DISCARD ALL" -c "(select 1) union (select 2)" -c "update orders set email='x' where id=9" >/dev/null
+cat > pre.sql <<'SQL'
+BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='1s'; SET LOCAL transaction_timeout='10s';
+select 'ver', current_setting('server_version_num')::int/10000, to_char(now() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'), current_database() /* lumos-perf-assume */;
+SQL
+cat > pgss.sql <<'SQL'
+select 'role', pg_has_role(current_user,'pg_read_all_stats','usage'), (select rolsuper from pg_roles where rolname=current_user), exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind in ('r','p') and n.nspname not in ('pg_catalog','information_schema') and has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')) /* lumos-perf-assume */;
+select 'info', dealloc, to_char(stats_reset at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') from pg_stat_statements_info /* lumos-perf-assume */;
+select 'stmt', queryid, sum(calls)::bigint, sum(total_exec_time), max(max_exec_time), sum(rows)::bigint, lower(substring(min(query) from '^\s*(?:/\*(?:[^*]|\*+[^*/])*\*+/\s*)*([A-Za-z]+)')), bool_or(query like '%lumos-perf-assume%'), '' from pg_stat_statements where dbid=(select oid from pg_database where datname=current_database()) and queryid is not null group by queryid order by 4 desc limit 5000 /* lumos-perf-assume */;
+SQL
+cat > tbl.sql <<'SQL'
+select 'tbl', n.nspname||'.'||c.relname, c.reltuples::bigint, c.relpages from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind in ('r','p') and n.nspname not in ('pg_catalog','information_schema') and n.nspname not like 'pg_toast%' and n.nspname not like 'pg_temp%' order by (c.relkind='p') desc, c.relpages desc, 2 limit 2000 /* lumos-perf-assume */;
+SQL
+END="select 'end' /* lumos-perf-assume */; COMMIT;"
+run() { docker exec -i -e PGPASSWORD=pw -e PGCLIENTENCODING=UTF8 $C psql -X -w -q -At --csv -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate -U "$1" -d postgres -c "$2" > out.tmp 2> err.tmp; rc=$?; cat out.tmp; echo "stderr-bytes=$(wc -c < err.tmp | tr -d ' ') rc=$rc"; }
+for u in ro_inh ro_noinh ro_plain; do echo; echo "## K1 累計統計那一段($u)"; run $u "$(tr '\n' ' ' < pre.sql) $(tr '\n' ' ' < pgss.sql) $END"; done
+echo; echo "## K2 表大小那一段(ro_plain)"; run ro_plain "$(tr '\n' ' ' < pre.sql) $(tr '\n' ' ' < tbl.sql) $END"
+echo; echo "## K3 出錯時的輸出與結束碼(查不存在的檢視)"; run ro_plain "$(tr '\n' ' ' < pre.sql) select count(*) from no_such_view /* lumos-perf-assume */; $END"; od -c err.tmp | head -2
+echo; echo "## K4 提交之後三個逾時還在不在(同一條連線)"; run ro_plain "$(tr '\n' ' ' < pre.sql) $END show statement_timeout; show lock_timeout; show transaction_timeout;"
+docker rm -f $C >/dev/null; echo; echo "容器已移除:$(docker ps -a --format '{{.Names}}' | grep -c lumos-perf-exp16)"; rm -f out.tmp err.tmp
