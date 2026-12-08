@@ -146700,6 +146700,109 @@ def t_csharp_idioms_metric_good_bad_examples():
         check(f"S8 好例區塊用 {cfg} 掃 0 筆", bool(g) and _cspack_lines(pm, sg, cfg, g) == [], str(_cspack_lines(pm, sg, cfg, g)))
 
 
+_CSPERF_HEADINGS = ("### 查詢次數", "### 外呼次數", "### 條款怎麼寫", "### 要量毫秒時:存成交付證據", "### 常見的坑")
+_CSPERF_GOOD_NAME = "Orders_with_lines_query_count_does_not_grow_with_rows"
+
+
+def _csperf_skill_section():
+    skill = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
+    return _cssec_md_section(skill, "## 效能證據怎麼留") or ""   # 取一節走既有那支(圍欄裡的行不當標題)
+
+
+def _csperf_blocks(sec):
+    """該節的 csharp 圍欄依首行註解分類:計數器、壞例、好例各自的清單。"""
+    blocks = _kt_fence_blocks(_ktpack(), sec, "csharp")
+    def pick(mark):
+        return [b for b in blocks if b.lstrip().startswith(mark)]
+    return pick("// 計數器"), pick("// 壞"), pick("// 好")
+
+
+def t_csharp_idioms_perf_evidence_section():
+    """[S1] csharp-idioms 技能檔〈效能證據怎麼留〉:五個小節標題齊;講明推送前只收次數、毫秒與吞吐量只當交付證據、
+    出處指到裁定那篇計劃;常見的坑提到內建累計計數器、共用 CI、基準重存、只攔一條路;整節沒有收費字眼。
+    預期值:計劃 [[Projects/CSharp效能證據_計劃]] 範圍 2 與 S1。翻紅釘:小節標題改名、分工句改字、拿掉出處連結、
+    坑拿掉任一個關鍵字、整節出現收費字眼 → 各自紅。"""
+    print("t_csharp_idioms_perf_evidence_section")
+    import re as _re
+    sec = _csperf_skill_section()
+    check("★前置★ 技能檔有〈效能證據怎麼留〉一節", bool(sec), "")
+    lines = [ln.rstrip() for ln in sec.splitlines()]
+    for h in _CSPERF_HEADINGS:
+        check(f"S1 小節標題在:{h}", h in lines, "")
+    check("S1 講明分工:推送前只收次數、毫秒與吞吐量只當交付證據、出處指到裁定那篇計劃",
+          "推送前只收數得出來的次數" in sec and "毫秒與吞吐量只當交付證據" in sec
+          and "[[Projects/併發與效能表態要合約背書_計劃]]" in sec, "")
+    for kw in ("Microsoft.EntityFrameworkCore", "共用 CI", "重存", "只攔了一條路"):
+        check(f"S1 常見的坑提到:{kw}", kw in sec, "")
+    pay = _re.findall(r"(?i)pay|付款|收費|扣款|金流", sec)
+    check("S1 整節不出現收費字眼(照抄條款的計劃會被規格閘判成風險高)", bool(sec) and pay == [], str(pay))
+
+
+def t_csharp_idioms_perf_evidence_examples():
+    """[S2] csharp-idioms 技能檔〈效能證據怎麼留〉的程式範例:計數器、壞例、好例各恰好一段;計數器同步與非同步兩條路都攔、
+    計數是實例欄位;好例跑兩種資料量(大的至少十倍)並斷言次數相同;壞例只跑一種資料量、不數命令;外呼段斷言被叫幾次。
+    預期值:計劃範圍 2 與 S2。翻紅釘:計數器非同步那支改名、不加一、欄位改 static、好例拿掉 100 筆那次或改成 20 筆、
+    好例拿掉次數相同那句、好例改方法名、壞例改成數命令、壞例註解改成「好」、外呼段拿掉次數斷言 → 各自紅。"""
+    print("t_csharp_idioms_perf_evidence_examples")
+    import re as _re
+    sec = _csperf_skill_section()
+    check("★前置★ 技能檔有〈效能證據怎麼留〉一節", bool(sec), "")
+    counter, bad, good = _csperf_blocks(sec)
+    check("S2 計數器、壞例、好例三段 csharp 各恰好一段(首行註解標計數器、壞、好)",
+          (len(counter), len(bad), len(good)) == (1, 1, 1), f"{len(counter)}/{len(bad)}/{len(good)}")
+    c, b, g = (counter or [""])[0], (bad or [""])[0], (good or [""])[0]
+    check("S2 計數器繼承 DbCommandInterceptor,同步與非同步兩條路都覆寫",
+          "DbCommandInterceptor" in c and _re.search(r"override\s[^\n]*\bReaderExecuting\(", c) is not None
+          and _re.search(r"override\s[^\n]*\bReaderExecutingAsync\(", c) is not None, c[:300])
+    check("S2 計數器兩條路各加一次(Interlocked.Increment 出現兩次)", c.count("Interlocked.Increment(") == 2, c[:300])
+    check("S2 計數器的計數是實例欄位、不是靜態(平行測試才不互相影響)",
+          _re.search(r"private\s+int\s+_count;", c) is not None and _re.search(r"\bstatic\b", c) is None, c[:300])
+    sizes = sorted(int(n) for n in _re.findall(r"RunAsync\((\d+)\)", g))
+    check("S2 好例跑兩種資料量、大的至少是小的 10 倍", len(sizes) == 2 and sizes[0] > 0 and sizes[1] >= sizes[0] * 10, str(sizes))
+    check("S2 好例斷言兩種資料量的命令數相同", _re.search(r"Assert\.Equal\(\s*small\s*,\s*large\s*\)", g) is not None, g[:400])
+    check("S2 好例的方法名是文件點名的那一個", _CSPERF_GOOD_NAME in g, g[:200])
+    check("S2 壞例只跑一種資料量、不數命令(才是真的壞例)",
+          len(_re.findall(r"RunAsync\(", b)) == 1 and _re.search(r"small|large|Commands|counter", b) is None, b[:300])
+    check("S2 外呼次數那段斷言假下游被叫幾次", any("handler.Calls" in x and "Assert.Equal(1," in x
+          for x in _kt_fence_blocks(_ktpack(), sec, "csharp")), "")
+
+
+def t_csharp_idioms_perf_evidence_clauses():
+    """[S3] csharp-idioms 技能檔〈效能證據怎麼留〉的條款範例與 k6 段:次數類綁 [test:] 且測試名等於好例的方法名;
+    講毫秒的只綁 [manual:] 且三要素齊、標記在行尾;範例條款過得了計劃條款的文法;結束碼 0 與 99 都寫到;
+    包裝腳本在執行的下一行存結束碼、最後原樣傳出。
+    預期值:計劃範圍 2 與 S3。翻紅釘:次數條款改綁 manual 或別的測試名、毫秒條款改綁 test、manual 少一個要素或放右中括號、
+    條款拿掉「應」、拿掉講 0 或 99 的那句、包裝腳本在執行後先插一行或最後固定傳 0 → 各自紅。"""
+    print("t_csharp_idioms_perf_evidence_clauses")
+    import re as _re
+    sec = _csperf_skill_section()
+    check("★前置★ 技能檔有〈效能證據怎麼留〉一節", bool(sec), "")
+    m = _lng_module()
+    clauses = [ln.strip() for ln in sec.splitlines() if _re.match(r"\s*- \[S\d+\]", ln)]
+    count = [x for x in clauses if "[test:" in x]
+    env = [x for x in clauses if "[manual:" in x]
+    check("S3 條款範例:次數類(綁 test)與毫秒類(綁 manual)各恰好一條、沒有兩種都沒綁的",
+          len(count) == 1 and len(env) == 1 and len(clauses) == 2, str(clauses))
+    for x in clauses:
+        ok, _kind, why = m._clause_grammar(m._clause_body_of(x))
+        check(f"S3 範例條款過得了條款文法:{x[:24]}…", ok, why)
+        slow = bool(_re.search(r"p9\d|百分位|毫秒|延遲|吞吐", x))
+        check(f"S3 講毫秒、百分位或吞吐量的只准 manual、次數類不講:{x[:24]}…", slow == ("[manual:" in x) and slow != ("[test:" in x), x)
+    for x in env:
+        mm = m.MANUAL_REF_RE.search(x)
+        parts = [p.strip() for p in _re.split(r"[;;]", mm.group(1))] if mm else []
+        check(f"S3 [manual:] 寫齊三要素、標記就是行尾:{x[:24]}…", len(parts) == 3 and all(parts) and mm is not None and mm.end() == len(x), str(parts))
+    check("S3 次數類範例綁的測試名就是好例的方法名", bool(count) and all(
+        m.TEST_REF_RE.search(x).group(1).strip() == _CSPERF_GOOD_NAME for x in count), str(count))
+    check("S3 k6 結束碼 0 與 99 都寫到、而且講明 99 才是門檻沒過",
+          _re.search(r"結束碼 0 是門檻全過", sec) is not None and _re.search(r"99 才是門檻沒過", sec) is not None, "")
+    sh = _kt_fence_blocks(_ktpack(), sec, "sh")
+    shl = [ln.strip() for ln in (sh[0].splitlines() if len(sh) == 1 else []) if ln.strip()]
+    run = next((i for i, ln in enumerate(shl) if ln.startswith("k6 run")), None)
+    check("S3 包裝腳本:k6 run 的下一行就存結束碼、最後原樣傳出",
+          run is not None and run + 1 < len(shl) and shl[run + 1] == "rc=$?" and shl[-1] == "exit $rc", str(shl))
+
+
 def t_hookshared_move_keeps_graph_sync():
     """[S14] 共用程式從 check-graph-sync.py 搬進 _hookshared.py:收工點名對外的函式名照樣找得到、而且就是共用模組那一份;
     共用模組只用標準庫、不做模組層 I/O;scripts/hooks/claude/ 底下沒有鉤子用 importlib 載另一支鉤子。

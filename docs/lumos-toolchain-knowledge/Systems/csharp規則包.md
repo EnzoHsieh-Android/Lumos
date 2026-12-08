@@ -3,7 +3,7 @@ type: system
 status: doing
 created: 2026-12-05
 updated: 2026-12-08
-responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條、第一批資安 11 條、指標規則 1 條,資安與指標那 12 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉)、技能文件的〈資安分析器配方〉〈資安自寫規則〉〈指標當驗收證據〉與測試範本 `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(只給審查參考、不接閘);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)
+responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條、第一批資安 11 條、指標規則 1 條,資安與指標那 12 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉)、技能文件的〈資安分析器配方〉〈資安自寫規則〉〈指標當驗收證據〉〈效能證據怎麼留〉與測試範本 `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(只給審查參考、不接閘);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)
 aliases: []
 about_code:
   - skills/csharp-idioms/checks-catalog.md
@@ -84,6 +84,8 @@ summary: |-
   PITFALL:抓「建構式第一個參數是 null」用樣式寫法時,13 種寫法只抓到最基本的 1 種,具名參數、完整命名空間、目標型別 new 都漏,而且沒有任何警告 [出處:[[Projects/CSharp_OpenTelemetry指標條款_計劃]]〈實測〉二] [根因:ast-grep 的樣式比的是整段語法形狀,引數換成具名或型別多一段命名空間就不是同一個形狀] [修法:按語法節點比對(建構運算式與目標型別 new 各一支,引數認位置與具名)] [test:t_csharp_rulepack_metriccollector_null_scope_shape]
   WHY:技能檔〈指標當驗收證據〉的範例用下單管道(channel)當標籤,不用付款方式 [出處:[[Projects/CSharp_OpenTelemetry指標條款_計劃]]〈實測〉三、〈已裁定〉6] [因:範例條款裡的收費字眼會命中規格閘收費類的關鍵字,把寫這種條款的計劃判成風險高] [不選:沿用實驗當時的付款方式標籤] [test:t_csharp_idioms_metric_clause_section]
   REVISIT:2027-03-05 照 [[Projects/CSharp_OpenTelemetry指標條款_計劃]] RETIRE-IF 的量法量 cs-metriccollector-null-scope 的樣本外命中與誤報,數字寫回這一篇;到 2027-06-05 仍湊不到 20 筆就刪規則、只留文件
+  WHY:第 5 層的效能只在技能檔寫〈效能證據怎麼留〉一節,不建 BenchmarkDotNet 或 k6 的比對工具 [出處:[[Projects/CSharp效能證據_計劃]]〈為什麼〉與〈已裁定〉1(編排者依使用者授權代裁,待使用者複核)] [因:推送前證據不收毫秒只收次數的裁定仍成立;後端沒有固定的量測機器,共用 CI 上的時間不可比;最常見的效能事故 N+1 能用查詢次數寫成一般測試] [不選:仿 Android 的基準比對指令做一支讀 BenchmarkDotNet 結果檔的比對] [test:t_csharp_idioms_perf_evidence_section]
+  PITFALL:只斷言查詢結果的測試,把一道批次查詢改回逐筆(N+1)照樣全綠 [出處:[[Projects/CSharp效能證據_計劃]]〈實測〉一] [根因:兩種寫法回傳的資料一模一樣,只有送出的命令數不同] [修法:測試掛命令攔截器數命令,同一支跑兩種資料量並斷言次數相同] [test:t_csharp_idioms_perf_evidence_examples]
 verified_by:
   - "[[Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門]]"
   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"

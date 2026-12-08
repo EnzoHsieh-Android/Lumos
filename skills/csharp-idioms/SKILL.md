@@ -249,6 +249,134 @@ Assert.Equal("web", m.Tags["channel"]);
 - 已知漏兩種:範圍是值為 `null` 的變數、範圍寫 `default`。另外四種寫法也漏:指派式的目標型別 `new`、轉型的 `null`、註解擋在 `null` 前面、`default(IMeterFactory)`。
 - 已知誤報:宣告成 `MetricCollector` 的變數、初始值裡包著別的 `new(null, …)`;它也分不出「刻意聽靜態 Meter」的正當用法。零命中不代表沒有這種寫法。
 
+## 效能證據怎麼留
+
+效能的證據分兩種,像盤點倉庫:「這趟搬了幾箱」每次數都一樣,「這趟花了幾分鐘」看當天路況。**推送前只收數得出來的次數**——查了幾次資料庫、叫了幾次下游、計數器加了幾下;這些寫成一般的 xUnit 測試、綁 `[test:]` 就好,不需要基準工具。**毫秒與吞吐量只當交付證據**:跑測試那台機器量到的時間只反映那台機器,條款只能綁 `[manual:]`,把結果檔存下來給人看。來源:[[Projects/併發與效能表態要合約背書_計劃]] 2026-10-01 的裁定(推送前證據不收毫秒);業務計數器的寫法在上面〈指標當驗收證據〉。
+
+### 查詢次數
+
+- **數命令,不要只看結果對不對。** 把一道批次查詢改回「先查主檔、再對每一筆各查一次」(N+1),回傳的資料一模一樣,只斷言結果的測試照綠。
+- **資料量放大、次數不變才算數。** 同一支測試跑 10 筆與 100 筆,斷言兩次送出的命令數相同;只跑一種資料量,寫死的次數會跟著資料量剛好對上。
+- **計數器每支測試自己建、只掛在自己的 `DbContext` 上。** EF Core 用 `DbCommandInterceptor` 攔命令;下面的計數器是實例欄位,不是靜態的,平行測試互不影響。
+- **塞資料與被測查詢用不同的 `DbContext`。** 塞資料那個不掛計數器,數到的才只有被測的那一段。
+- 測試名一樣要夠獨特(理由同上一節):下面好例的方法名是 `Orders_with_lines_query_count_does_not_grow_with_rows`。
+
+```csharp
+// 計數器:數這個 DbContext 送出幾道讀取命令(同步與非同步兩條路都要攔)
+public sealed class CommandCounter : DbCommandInterceptor
+{
+    private int _count;
+    public int Count => _count;
+
+    public override InterceptionResult<DbDataReader> ReaderExecuting(
+        DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result)
+    {
+        Interlocked.Increment(ref _count);
+        return base.ReaderExecuting(command, eventData, result);
+    }
+
+    public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+        DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+        CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _count);
+        return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+    }
+}
+```
+
+```csharp
+// 壞:只斷言結果對、資料量固定——查詢改成逐筆也照綠
+[Fact]
+public async Task Orders_with_lines_returns_all_rows()
+{
+    var (_, orders) = await RunAsync(3);
+    Assert.Equal(3, orders.Count);
+    Assert.All(orders, o => Assert.Equal(2, o.Lines.Count));
+}
+```
+
+```csharp
+// 好:數命令,資料量放大 10 倍次數不變
+[Fact]
+public async Task Orders_with_lines_query_count_does_not_grow_with_rows()
+{
+    var (small, ordersSmall) = await RunAsync(10);
+    var (large, ordersLarge) = await RunAsync(100);
+    Assert.Equal(10, ordersSmall.Count);
+    Assert.Equal(100, ordersLarge.Count);
+    Assert.Equal(1, small);
+    Assert.Equal(small, large);
+}
+```
+
+`RunAsync(n)` 開一個獨立的 SQLite 記憶體資料庫、塞 n 張訂單(每張 2 筆明細),再用掛了計數器的 `DbContext` 跑被測查詢,回傳命令數與查到的訂單:
+
+```csharp
+// 掛法:計數器只加在被測查詢用的那個 DbContext
+var counter = new CommandCounter();
+await using var db = new ShopDb(new DbContextOptionsBuilder<ShopDb>().UseSqlite(conn).AddInterceptors(counter).Options);
+var orders = await OrderQueries.LoadOrdersWithLinesAsync(db);
+return (counter.Count, orders);
+```
+
+實測(2026-12-08,.NET SDK 9.0.117、EF Core 9.0.0 的 SQLite 提供者、xUnit 2.9.2):被測查詢是 `Include` 一道帶回時三支全綠;把它改回逐筆之後,好例紅(期望 1、實際 11),壞例照綠。這幾段是從編過、跑過的最小專案抄出來的。
+
+- 不是 EF Core(Dapper、原生 ADO.NET)沒有這個攔截器可掛,要在連線外面包一層或數假物件被叫幾次;這份技能沒有驗過那種寫法。
+- 這支測試要當檢核題 `cs-data` 的背書時,照 lumos-project-notes 寫合約那節的補救順序做:合約行綁這支測試,破壞測試的配方就是「把批次查詢改回逐筆」。
+
+### 外呼次數
+
+對下游的 HTTP 呼叫同理:給 `HttpClient` 一個假的 `HttpMessageHandler`,不連網路、只數被叫幾次。
+
+```csharp
+// 外呼:10 個品項只准問下游一次
+var handler = new CountingHandler();
+var client = new PriceClient(new HttpClient(handler) { BaseAddress = new Uri("http://prices.test") });
+var skus = Enumerable.Range(1, 10).Select(i => $"S{i}").ToList();
+
+var prices = await client.GetPricesAsync(skus);
+
+Assert.Equal(10, prices.Count);
+Assert.Equal(1, handler.Calls);
+```
+
+`CountingHandler` 繼承 `HttpMessageHandler`,在 `SendAsync` 裡把計數加一再回一份假回應。實測同上:把「一次問完」改成每個品項各問一次,這支測試紅(期望 1、實際 10)。
+
+### 條款怎麼寫
+
+```text
+- [S1] 當訂單從 10 張變成 100 張時,讀訂單與明細送出的查詢數 應 不變 [test:Orders_with_lines_query_count_does_not_grow_with_rows]
+- [S2] 當預備環境以每秒 50 個請求壓 10 分鐘時,讀訂單 API 的 p95 延遲 應 低於 200 毫秒 [manual:k6 腳本 orders-read.js 的門檻全過、結束碼 0;上線前壓測一次 10 分鐘;預備環境]
+```
+
+次數類綁 `[test:]`;講毫秒、百分位、吞吐量的只能 `[manual:]`,三要素(查詢式;時間窗;環境)與右中括號的規定同上一節。
+
+### 要量毫秒時:存成交付證據
+
+量毫秒不是不行,是不拿來擋推送。要量就把「怎麼跑的」跟「跑出什麼」一起存下來,讓人能重跑、能核對:
+
+- **BenchmarkDotNet(微基準)**:用 Release 組態跑、打開記憶體診斷(`[MemoryDiagnoser]`),它會多報每次操作配置的位元組。存三樣:跑的指令、環境(機器、作業系統、.NET 執行階段版本——結果檔的環境段本來就有)、結果檔與它的雜湊(`shasum -a 256 <結果檔>`)。
+- **k6(壓測)**:門檻寫在腳本裡。**結束碼 0 是門檻全過,99 才是門檻沒過**;其他非零(設定逾時、設定無效、腳本例外、被中止)是沒跑成,不能當成「沒過門檻」也不能當成「過了」。存腳本、指令、目標環境、摘要輸出與它的雜湊。
+- **包一層腳本時把結束碼原樣傳出去**,不然後面隨便一句 `echo` 就把它蓋成 0:
+
+```sh
+k6 run orders-read.js
+rc=$?
+echo "k6 結束碼:$rc"
+exit $rc
+```
+
+- 存下來的數字寫進交付報告或驗收筆記,條款綁 `[manual:]`;不要寫成會在推送前跑的測試斷言。
+
+### 常見的坑
+
+- **EF Core 內建的查詢累計計數器(EF Core 9 起,Meter 名 `Microsoft.EntityFrameworkCore`)是整個程序共用的累計值。** 平行測試會量到彼此的查詢,跟上一節靜態 Meter 是同一個坑;測試裡數查詢用掛在自己 `DbContext` 上的攔截器,那個計數器留給營運觀測。
+- **共用 CI 機器上的時間不可比。** 同一版程式兩次執行可能落在不同的機器上;常見的基準比對工具預設要差到兩倍才告警。在這種機器上拿毫秒設門檻,擋到的多半是機器不是程式。
+- **配置位元組的基準,升 SDK 或執行階段之後要重存。** 它不受機器忙不忙影響,但會跟著執行階段版本變;版本不同的兩份結果不要直接比。
+- **只攔了一條路。** 計數器只覆寫同步或只覆寫非同步的那一支,另一條路送出的命令數不到,測試會在次數其實變多時照綠。上面的計數器兩支都攔;寫入類命令(非查詢、純量)要數的話再各加一對。
+- **寫死次數但只跑一種資料量。** 斷言「恰好 4 次」而測試資料剛好 3 筆,逐筆寫法(1 加 3)一樣是 4。
+
 ## 選擇點
 
 「改動選擇點」這道檢查([[Projects/改動選擇點都要有需求守住_計劃]]):改到的每一行,工具挑一個「長得很像、編得過、行為卻不同」的壞寫法換上去(例:`>` 換成 `>=`、`First` 換成 `FirstOrDefault`),跑這次碰到的計劃條款綁的測試。測試紅了表示有需求守住這一行;照綠表示沒有需求在看,推送前要人處置。操作流程(`choice-points` → `choice-kill` → 存活判讀與處置)跟 Kotlin 同一套,寫在 lumos-code-loop 講「改動選擇點」的那一段;這一節只寫 C# 專屬的部分([[Projects/CSharp選擇點回指_計劃]])。C# 的選擇點表在同資料夾的 `checks-catalog.md`(列號 `CS-` 開頭,乾節點 `CA-` 開頭)。
