@@ -1,6 +1,6 @@
 ---
 type: issue
-status: open
+status: resolved
 created: 2026-12-07
 updated: 2026-12-07
 aliases: []
@@ -8,7 +8,7 @@ about_code:
   - scripts/lumos
 tags:
   - type/issue
-  - status/open
+  - status/resolved
   - scope/stack-knowledge
 summary: |-
   PITFALL:測試比對子三(第 3 層)合進主線前,選擇點這邊有四件要跟著改:回退段補退法順序、C# 跑法抽成共用函式、兩個呼叫端改走共用函式、TreatNoTestsAsError 偵測改共用判斷 [出處:從 [[Issues/CSharp選擇點代碼審末輪放行待修]] 搬來(2026-12-07,那篇 resolved 時分出);子三設計審 r3、r4 定案] [根因:子三依賴語言表 C# 那一列的 run_env,兩邊各寫一份會漂] [repro:讀本篇〈症狀〉各條,對照 scripts/lumos 的 _ChoiceCsRun.run 與 _choice_run_row]
@@ -39,4 +39,4 @@ related:
 
 子三實作分支合進主線時,上面四件都改了並過那個分支的代碼審;`_ChoiceCsRun.run` 與子三都呼叫同一支 `_cs_trx_run`。
 
-REVISIT:2027-01-31 子三實作分支合併時確認這四件都做了,沒做的寫明原因
+REVISIT:2027-01-31 子三實作分支合併時確認這四件都做了,沒做的寫明原因 [closed:2026-12-08 四件都隨子三合進主線做完]
