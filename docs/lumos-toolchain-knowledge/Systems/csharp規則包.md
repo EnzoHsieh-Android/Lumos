@@ -82,6 +82,7 @@ summary: |-
 verified_by:
   - "[[Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門]]"
   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
+  - "[[Verification/2026-12-08_CSharp停放規則樣本外量測]]"
 ---
 # csharp規則包
 
