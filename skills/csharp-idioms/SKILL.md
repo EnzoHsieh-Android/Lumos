@@ -1,11 +1,13 @@
 ---
 name: csharp-idioms
-description: 寫或審 C#/.NET（ASP.NET Core Web API）代碼前必讀——通用不變量層的慣例規則：Task.WhenAll 並行、CancellationToken 全鏈、背景工作陷阱、DI 生命週期、資源釋放。每條附壞例→好例與分析器對照。框架選擇（EF Core/Dapper、DI 容器等）不在此裁——查該專案圖譜。
+description: 寫或審 C#/.NET（ASP.NET Core Web API）代碼前必讀——通用不變量層的慣例規則：Task.WhenAll 並行、CancellationToken 全鏈、背景工作陷阱、DI 生命週期、資源釋放。每條附壞例→好例與分析器對照。另含資安掃描（套件弱點稽核、相依掃描、秘密掃描、CodeQL）怎麼跑、怎麼讀、哪些算沒檢查，以及個資外洩的寫法（回應不多給欄位、請求不綁實體、記錄遮罩）。框架選擇（EF Core/Dapper、DI 容器等）不在此裁——查該專案圖譜。
 ---
 
 # C#/.NET 慣例（通用不變量層）
 
 **寫或審 C# 業務寫法之前先看型錄**：[`checks-catalog.md`](checks-catalog.md) 是業務情境與改動選擇點的單一來源。先看型錄裡的〈情境決策表〉一節（`D-1` 到 `D-16`）認出這段程式屬於哪個情境，再照那一列的標準寫法與「不適用時」寫；業務寫法的選擇點在型錄〈選擇點表〉的 `CS-48` 起，各列「對應決策表」欄指回重疊的 `D-` 列。情境決策表目前只給審查參考、不接閘（推送前不出題、不擋）；16 種情境的內容只放在型錄，這份不抄。
+
+**參考檔**(同資料夾;本體只留規則與指路,長的做法放這幾支):[`security-scans.md`](security-scans.md) 是四段資安掃描的完整做法(套件弱點稽核的正向對照、相依掃描、秘密掃描、CodeQL),要跑掃描或登記資安證據時讀;[`test-templates.md`](test-templates.md) 是行為測試範本;[`checks-catalog.md`](checks-catalog.md) 是型錄。
 
 **這份文件治的病**：AI 寫出「正確但笨」的 C#——串聯了本該 `Task.WhenAll` 的查詢、CancellationToken 半路斷鏈、`Task.Run` 捕獲請求物件、singleton 偷抱 scoped 依賴。這些不炸在測試上，炸在負載、關機、和使用者按下取消的那一刻。
 
@@ -182,13 +184,59 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一�
 資安檢查裡真正會擋的是要建置的 Roslyn 分析器,走上面那支 `lint-project.json`(推送前只擋這次新增的告警)。接法與接的時候要知道的事([[Projects/CSharp資安靜態檢查_計劃]] 範圍 1):
 
 - 開內建的安全規則:在 `Directory.Build.props` 或專案檔加 `<AnalysisModeSecurity>All</AnalysisModeSecurity>`(SDK 內建,不用加套件)。
-- 建議另加 `SonarAnalyzer.CSharp`。`SecurityCodeScan` 列為可選:這裡沒裝過、維護狀態沒查,要用先自己試。
+- 建議另加 `SonarAnalyzer.CSharp`。`SecurityCodeScan` 不建議使用:最新版是 2022 年 9 月,之後四年沒有發版(2026-12-08 查)。已經裝了的不必急著移除;要移除就單獨一筆提交,審查時對照移除前後的告警數——拿掉分析器時閘不擋也沒有提醒(見下面「同一批改動」那一條)。
 - 宣告照上面的範本:`.lumos/lint-project.json` 寫 `{"cs": ["{LUMOS} dotnet-sarif --project <專案檔> --out-dir {LINT_SARIF_DIR}"]}`。`ErrorLog` 不用自己寫,轉接指令會掛。
 - **CA5404 管什麼、不管什麼**:它只管 `TokenValidationParameters` 的 `RequireExpirationTime`、`ValidateAudience`、`ValidateIssuer`、`ValidateLifetime` 四個屬性設成 `false`(`ValidateLifetime` 實跑過會報並擋下,另三個照官方說明)。`RequireSignedTokens`、`ValidateIssuerSigningKey`、`RequireHttpsMetadata` 設成 `false` 沒有任何分析器告警(實跑);還有哪些沒人抓,見型錄 `checks-catalog.md`〈資安涵蓋〉節的〈沒檢查的〉。
 - **首次開分析器那一筆只改專案檔、單獨提交單獨推**:只改專案檔的推送整道不跑建置,存量告警不會被拿來比;開分析器的同一筆又改到舊的 `.cs` 時,舊檔原有的告警會被當成這次新增而擋下。被擋到就照訊息逐筆放行,或把改動拆成兩筆提交。
 - **同一批改動加 `NoWarn` 或拿掉分析器,閘不擋、也沒有提醒**:新的壞寫法跟著被關掉的規則一起看不到,推送照過(實跑)。這是現況;關規則或拿掉分析器的改動要靠審查看專案檔的差異。
-- 專案有 `TreatWarningsAsErrors` 時,新開的規則先設成警告級(這一項沒實測)。
+- **專案有 `TreatWarningsAsErrors` 時,把新開的規則設成警告級沒有用。** 警告級的告警照樣被當成錯誤,建置紅掉(實測:`.editorconfig` 把 CA5350 設成 `warning`,建置以 `error CA5350` 失敗、結束碼 1)。要先只提醒,把新開的那幾條逐條排除:`<WarningsNotAsErrors>$(WarningsNotAsErrors);CA5350</WarningsNotAsErrors>`(實測:加了之後回到警告、結束碼 0)。專案檔裡的寫法要帶上既有值,理由見 `security-scans.md`〈套件弱點稽核:正向對照、排查與選用寫法〉「單純賦值」那一條。
 - **建置慢到逾時時,整道算沒檢查到**:閘要把改動前、現在兩版各建置一次,都算在總預算 `lint_new.budget_sec` 裡;開跑後逾時記成環境類、自動放行並記帳,不擋。開了分析器之後建置會變慢,要拿開了之後的單邊建置秒數,照上面〈時間預算〉那一條重算要不要調高。放行紀錄裡看到「開跑後逾時」是沒檢查到,不是檢查過。
+
+### 套件弱點稽核
+
+.NET SDK 內建一道套件弱點稽核(NuGetAudit):還原套件時對照公告資料庫,用到有已知弱點的版本就出警告(代號 NU1901 到 NU1904,分別是低、中、高、嚴重)。不用裝任何東西。但預設值有洞,要自己開([[Projects/CSharp資安第三方掃描_計劃]] 範圍 1)。
+
+- **預設只看你直接引用的套件。** 目標框架是 net9.0 以下的專案,別的套件帶進來的間接相依有公告也不報(官方說明:目標 net10.0 以上才預設看全部)。在 `Directory.Build.props` 開全部模式:
+
+```xml
+<PropertyGroup>
+  <NuGetAuditMode>all</NuGetAuditMode>
+</PropertyGroup>
+```
+
+- **放在離專案最近的那一份 `Directory.Build.props`。** MSBuild 從專案資料夾往上找,找到第一份就停;根目錄開了全部模式、`src/` 底下另有一份時,`src/` 裡的專案讀不到根目錄那份,而且沒有任何錯誤或警告(實測)。兩種修法在參考檔。
+- **設完一定要跑正向對照;沒跑、沒跑完或沒中,都算沒看。** 讀設定值(`dotnet msbuild -getProperty:NuGetAuditMode`)不算數:稽核被關掉、門檻被調高、來源沒有公告資料時它照樣印 `all`(實測)。整段可貼上的對照區塊、怎麼讀、沒中時的排查清單在 [`security-scans.md`](security-scans.md)〈套件弱點稽核:正向對照、排查與選用寫法〉。
+- **這樣設是只提醒、不擋。** 還原照樣成功、結束碼 0,只多一條警告。警告印在還原的輸出裡,不在編譯器的報告裡,所以推送前的新增告警閘數不到它;沒人看還原輸出就等於沒擋。
+- **專案開了 `TreatWarningsAsErrors` 時,上面那句不成立:稽核警告會變成錯誤,還原直接失敗。** 低、中風險的 NU1901、NU1902 也算。開全部模式的同一筆,把四個稽核代號排除,才維持只提醒(只在 Release 開、命令列 `-warnaserror`、專案檔蓋掉排除這三種讀屬性看不到的形狀在參考檔):
+
+```xml
+<PropertyGroup>
+  <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+</PropertyGroup>
+```
+
+- **什麼時候讀參考檔**:要跑對照、或對照沒中;要讓有高風險公告時還原直接失敗(選用的「要擋」寫法);只用內部套件來源;要放行個別公告;要讀弱點清單指令的結果。
+
+### 相依套件弱點掃描當資安證據
+
+OSV-Scanner 掃鎖檔的報告先當**事實佐證**;要登記成資安證據閘的相依掃描證據也可以,但那份證據只代表「宣告的這幾則沒命中」,不代表沒有已知弱點。完整做法(怎麼掃、工具清單與證據怎麼填、登記之後要養什麼)在 [`security-scans.md`](security-scans.md) 的同名一節([[Projects/CSharp資安第三方掃描_計劃]] 範圍 2)。
+
+- **什麼時候讀**:要掃相依套件、要把報告登記成證據、或登記之後到了重掃的日子。
+- **硬規則**:沒有鎖檔算**沒檢查**;結束碼不是 0 或 1 算**沒掃**,報告不准登記;每次掃專案,同一趟把校準樣本也掃一次,沒報出來這一次不算數;工具要使用者核可,AI 不自己安裝。
+
+### 秘密掃描:專案自己跑,目前不能登記成證據
+
+gitleaks 抓得到有固定格式的權杖與一部分金鑰,連線字串裡的密碼預設規則常常抓不到;它的報告現在登記不成資安證據,威脅類別「秘密管理」照舊走人工審查的替代路。兩道指令、正向對照、放行與抓不到什麼在 [`security-scans.md`](security-scans.md) 的同名一節([[Projects/CSharp資安第三方掃描_計劃]] 範圍 4)。
+
+- **什麼時候讀**:專案要自己跑秘密掃描、要寫或改 `.gitleaks.toml`、掃出發現要處理的時候。
+- **硬規則**:沒裝、沒跑正向對照、或對照沒中,都算**沒檢查**,不要寫成沒有秘密;對照只准照參考檔那一段在臨時複本裡做,假權杖不進真的 repo;指令一律帶 `--redact`;不要把 gitleaks 列進專案的工具清單;命中了先當成已經外洩、換鑰匙。
+
+### 污點分析(CodeQL)當資安證據
+
+CodeQL 追資料流(請求進來的值有沒有不經檢查就流進 SQL、檔案路徑、轉址),報告先當**事實佐證**;登記成靜態分析證據時只對宣告的三條規則負責,整個類別仍然要人審。不是每個專案都能用(授權)。誰可以跑、怎麼跑、登記怎麼填、這份證據沒涵蓋什麼在 [`security-scans.md`](security-scans.md) 的同名一節([[Projects/CSharp資安第三方掃描_計劃]] 範圍 3)。
+
+- **什麼時候讀**:專案要跑 CodeQL、要把報告登記成證據、或要讀一份 CodeQL 報告的時候。
+- **硬規則**:專案的核可工具清單裡沒有它就不跑,AI 不替專案判斷授權、不自己加;沒跑要寫「污點分析沒跑」,不要寫成沒發現問題;只在 CI 或手動跑;報告提交進 repo 之前先把整份讀過(裡面有閘不看的命中位置)。
 
 ### 資安自寫規則
 
@@ -377,6 +425,159 @@ exit $rc
 - **只攔了一條路。** 計數器只覆寫同步或只覆寫非同步的那一支,另一條路送出的命令數不到,測試會在次數其實變多時照綠。上面的計數器兩支都攔;寫入類命令(非查詢、純量)要數的話再各加一對。
 - **寫死次數但只跑一種資料量。** 斷言「恰好 4 次」而測試資料剛好 3 筆,逐筆寫法(1 加 3)一樣是 4。
 
+## 個資與外洩
+
+個資流出去的路常常不是被攻破,是程式自己送出去的:回應多帶了欄位、記錄檔印了信箱與身分證字號、甲拿乙的編號就讀得到。這三條路掃描工具幾乎看不出來——程式裡沒有任何「危險寫法」,只是多給了或少比了一句。這一節講前兩條怎麼寫,加上請求那一側(多收了不該由使用者改的欄位);第三條(資源擁有者)用測試範本 T2 驗。
+
+**裝了掃描工具不等於個資安全。** 下表是每條路現在誰在顧;最常見的那一條(讀到別人的資料),沒有哪一份掃描報告能當證據:CodeQL 查詢組裡有兩支相關的查詢,但只是啟發式的線索(`security-scans.md`〈這份證據沒涵蓋什麼〉有實測)。
+
+| 外洩的路 | 誰顧 | 機器還是人 |
+|---|---|---|
+| 別人的資料我也讀得到(資源層級授權) | 測試範本 T2(`test-templates.md`);資安護欄「物件授權」類的行為證據 | 測試(人寫、機器跑);掃描工具只有啟發式線索、只認控制器,不能當證據 |
+| 回應多給了欄位;請求多收了欄位(擁有者、角色這類不該由使用者改的) | 本節〈回應不多給欄位〉〈請求不直接綁實體〉;範本 T2 的 OWN05 只驗擁有者那一欄 | 人審;沒有機檢(OWN05 是測試,專案貼了並有人跑才驗) |
+| 記錄檔、錯誤訊息印出個資 | 本節〈記錄檔遮罩〉 | 人審;可用 CodeQL 的專案另有一支啟發式查詢(`cs/exposure-of-sensitive-information`,只認變數與方法的名字),只能當線索、不能當證據 |
+| 金鑰、連線字串進了版控 | 〈秘密掃描〉(專案自己跑):抓有固定格式的權杖與部分金鑰;連線字串密碼預設規則常抓不到,靠自訂規則或審查 | 機器只顧一部分(有裝工具時);沒裝是沒檢查 |
+| 用了有已知弱點的套件 | 〈套件弱點稽核〉與〈相依套件弱點掃描當資安證據〉 | 機器(稽核只提醒;登記成證據時只對宣告的編號負責,報告要人讀) |
+| 注入(SQL、路徑、轉址) | 〈資安分析器配方〉;可用時另有〈污點分析(CodeQL)當資安證據〉 | 機器(CodeQL 的證據只對宣告的三條規則負責,其餘命中要人讀報告) |
+| 個資本身被放進版控(種子資料、測試固定資料、匯出檔、資料庫傾印裡的真實姓名、信箱、身分證字號) | **沒人顧**:秘密掃描的規則只認權杖與金鑰,相依掃描、CodeQL 與範本 T2 都不看資料檔的內容 | 人:審查時看這次新增的資料檔(`.sql`、`.csv`、`.json`、傾印與匯出檔)裡是不是真人的資料;測試資料用造的。已經進版控的當成外洩處理——只刪那支檔,資料還在歷史裡 |
+| 傳輸與存放沒加密、備份外流、誰能讀正式環境的資料 | 不在程式碼裡;部署層另外顧 | 人 |
+
+### 回應不多給欄位
+
+- **回應用專用的輸出型別,不直接把資料表實體回出去。** 實體直接序列化,它有什麼欄位就送什麼;日後實體加一個欄位(密碼雜湊、內部備註),所有回它的端點同一天開始外流,沒有任何一行端點程式被改到。
+- **輸出型別用「列出要給的」,不用「標掉不給的」。** 在實體上逐個標 `[JsonIgnore]` 是預設全給、漏標就外流;輸出型別是預設不給、漏寫只是少一欄,會有人來問。
+
+```csharp
+// 壞例:實體直接回
+app.MapGet("/members/{id:int}", (int id, MemberStore store) => store.Find(id));
+
+// 好例:輸出型別只列要給的
+public record MemberResponse(int Id, string Name, string Tier)
+{
+    public static MemberResponse From(Member m) => new(m.Id, m.Name, m.Tier);
+}
+app.MapGet("/members/{id:int}", (int id, MemberStore store) =>
+    store.Find(id) is { } m ? Results.Ok(MemberResponse.From(m)) : Results.NotFound());
+```
+
+實測(2026-12-08,.NET SDK 9.0.117,同一筆會員資料用 `System.Text.Json` 序列化):
+
+```text
+壞例  {"Id":7,"Name":"王小明","Email":"ming@example.com","Phone":"0912345678","NationalId":"A123456789","Tier":"gold","PasswordHash":"pbkdf2$abc"}
+好例  {"Id":7,"Name":"王小明","Tier":"gold"}
+```
+
+### 請求不直接綁實體
+
+- **請求用只列可寫欄位的輸入型別,不直接把資料表實體(或跟它同形的型別)當請求內容綁進來。** 綁實體時,實體有什麼欄位、使用者就能寫什麼:甲改自己的資料時多送一個擁有者欄位,這一筆就變成別人的;多送角色或價格欄位同理。程式裡沒有任何危險寫法,掃描工具看不出來。
+- **擁有者、角色、價格、狀態這類欄位一律由伺服器填**(從登入身分或既有資料來),不從請求讀。
+- 這是微軟最小 API 教程與 OWASP API 安全十大風險 2023 第三項的建議(用輸入型別;不要自動把使用者的輸入綁進內部物件)。
+
+```csharp
+// 壞例:請求綁跟實體同形的型別,擁有者欄位跟著進來
+public record NoteBody(string Text, string? OwnerId);
+g.MapPut("{id:int}", (int id, NoteBody input, ClaimsPrincipal user, NoteStore store) =>
+{
+    if (store.Find(id) is not { } n || n.OwnerId != Uid(user)) return Results.NotFound();
+    store.Set(n with { Text = input.Text, OwnerId = input.OwnerId ?? n.OwnerId });
+    return Results.NoContent();
+});
+
+// 好例:輸入型別只列可寫的欄位,擁有者不在裡面
+public record NoteInput(string Text);
+g.MapPut("{id:int}", (int id, NoteInput input, ClaimsPrincipal user, NoteStore store) =>
+{
+    if (store.Find(id) is not { } n || n.OwnerId != Uid(user)) return Results.NotFound();
+    store.Set(n with { Text = input.Text });
+    return Results.NoContent();
+});
+```
+
+實測(2026-12-08,.NET SDK 9.0.117,最小 API 小專案加測試範本 T2):壞例的寫法下(擁有者比對還在),範本的 OWN00 到 OWN04 五支全綠,只有 OWN05 紅;換成好例,六支全綠。**T2 前五支合格不代表欄位層級的授權過關**;OWN05 也只驗擁有者那一個欄位,角色、價格這類欄位要專案照樣自己加。
+
+### 記錄檔遮罩
+
+- **個資欄位標資料分類,記錄走產生器寫法。** 官方套件 `Microsoft.Extensions.Compliance.Redaction`(遮罩)加 `Microsoft.Extensions.Telemetry`(讓記錄器認得分類)。分類是一個專案自訂的屬性,標在型別的屬性或記錄方法的參數上;記錄方法用 `[LoggerMessage]` 產生。
+- **兩處設定都要開**:記錄那邊 `EnableRedaction()`,服務那邊 `AddRedaction(...)` 指定每種分類用哪個遮罩器。沒指定的分類用預設的清空遮罩器(官方原文:「The `ErasingRedactor` is the default fallback redactor. If no redactor is configured for a data classification then the data will be erased.」)。
+
+```csharp
+public static class PrivacyTaxonomy
+{
+    public static string Name => "Privacy";
+    public static DataClassification Pii => new(Name, nameof(Pii));
+}
+
+public sealed class PiiAttribute : DataClassificationAttribute
+{
+    public PiiAttribute() : base(PrivacyTaxonomy.Pii) { }
+}
+
+public record Member(
+    int Id,
+    [property: Pii] string Name,
+    [property: Pii] string Email,
+    [property: Pii] string Phone,
+    [property: Pii] string NationalId,
+    string Tier,
+    string PasswordHash);
+
+public static partial class Log
+{
+    [LoggerMessage(LogLevel.Information, "會員登入 {Email}")]
+    public static partial void MemberSignedIn(this ILogger logger, [Pii] string email);
+
+    [LoggerMessage(LogLevel.Information, "讀到會員 {Id} {Name} {Tier}")]
+    public static partial void MemberLoaded(this ILogger logger, int id, [Pii] string name, string tier);
+
+    // 壞例用:把整個物件攤開記
+    [LoggerMessage(LogLevel.Information, "讀到會員(整個物件)")]
+    public static partial void MemberLoadedWhole(this ILogger logger, [LogProperties] Member member);
+}
+
+// 啟動時
+services.AddLogging(b => b.EnableRedaction());
+services.AddRedaction(r => r.SetRedactor<StarRedactor>(new DataClassificationSet(PrivacyTaxonomy.Pii)));
+```
+
+`StarRedactor` 是專案要自己寫的,套件沒附(只照抄上面那段會編不過):繼承 `Redactor`,`GetRedactedLength` 回固定長度 3、`Redact` 把三顆星寫進目的緩衝區並回 3。
+
+```csharp
+// 壞例:一般的記錄寫法——遮罩開了也管不到
+log.LogInformation("會員登入 {Email}", member.Email);
+// 壞例:產生器寫法,但把整個物件攤開——沒標分類的密碼雜湊照印
+log.MemberLoadedWhole(member);
+
+// 好例:產生器寫法,逐個參數明列、個資參數帶分類
+log.MemberSignedIn(member.Email);
+log.MemberLoaded(member.Id, member.Name, member.Tier);
+```
+
+實測(2026-12-08,.NET SDK 9.0.117;`Microsoft.Extensions.Compliance.Redaction` 9.10.0、`Microsoft.Extensions.Telemetry` 9.10.0;記錄輸出用 JSON 格式的主控台,遮罩器是自己寫的、一律換成三顆星):
+
+- **開了遮罩,產生器寫法、逐個參數明列**(好例):訊息是 `會員登入 ***` 與 `讀到會員 7 *** gold`,結構化欄位 `"Email":"***"`、`"Name":"***"`;記錄裡沒有密碼雜湊。
+- **開了遮罩,一般寫法**:訊息與結構化欄位都是原文 `ming@example.com`。**遮罩對一般的記錄呼叫沒有作用。**
+- **沒開遮罩,產生器寫法**:標了分類的值沒有印出來——訊息變成 `會員登入 (null)`,狀態裡寫 `Email=<omitted> ([Privacy:Pii])`。忘了開的方向是不印,不是照印。
+- **沒標分類的欄位照印**(整個物件攤開的那個壞例):四個標了分類的欄位都是 `***`,但密碼雜湊沒標分類,開不開遮罩都原文印出 `"member.PasswordHash":"pbkdf2$abc"`。
+- **在那個欄位標 `[LogPropertyIgnore]`,攤開的寫法就不印它**(實測)。但物件日後加的新欄位仍然是預設照印,所以好例用的是逐個參數明列。
+
+### 常見的坑
+
+- **以為開了遮罩就全部安全。** 遮罩只認「產生器寫法加分類」這一條路;專案裡既有的一般記錄呼叫、字串內插拼出來的訊息、例外訊息裡帶的個資,它都看不到。上面第二筆實測就是這個。
+- **`[LogProperties]` 把整個物件攤開記,沒標分類的欄位照印。** 這是預設全給;物件日後加欄位,記錄就多印一欄。敏感型別照上面的好例逐個參數明列;一定要攤開時,每個欄位都要標分類或標 `[LogPropertyIgnore]`。
+- **預設的清空遮罩器把值換成空字串**(官方原文:「replaces any input with an empty string」)。排查時分不出「本來就空」與「被遮掉」;要看得出來就自己指定遮罩器:固定記號;要能對帳時用**帶鑰匙的雜湊**(官方的 `SetHmacRedactor`,`Key` 與 `KeyId` 必填,鑰匙放秘密管理、不進原始碼;這裡沒實跑)。**不要用不帶鑰匙的雜湊**(SHA-256 之類):手機、身分證字號這種範圍小的值,整個範圍算一遍就對得回原文,等於沒遮。
+- **輸出型別漏一層。** 外層用了輸出型別,裡面的巢狀屬性還是實體(會員回應裡帶整個地址實體),內層照樣全給。
+- **個資不放網址路徑與查詢字串。** 信箱、身分證字號、電話放在網址裡(`/members?email=…`)時,框架的請求記錄、反向代理與 CDN 的存取記錄、瀏覽器歷史都會原文記下,這些都不經過上面的遮罩(弱點分類 CWE-598)。實測(`dotnet new web`,.NET SDK 9.0.117):`Microsoft.AspNetCore` 這一類的記錄層級是 `Information` 時,框架自己印一行 `Request starting HTTP/1.1 GET http://127.0.0.1:5077/?email=ming@example.com&nid=A123456789`,完整網址原文。範本附的 `appsettings.json` 把這一類設成 `Warning`,那時這一行不印——但別的環境的設定、前面的代理不歸這一支設定檔管。個資放請求內容,查詢用不透明的編號。
+- **不開 EF Core 的敏感資料記錄。** `EnableSensitiveDataLogging()` 會把查詢參數的值(也就是使用者的資料)寫進記錄與例外訊息;官方說明只該在開發時開。正式環境會走到的程式路徑不要呼叫它(這一條照官方文件,這裡沒實跑)。
+- **錯誤回應是另一條路。** 例外訊息、模型驗證錯誤把輸入原樣回給對方,或開發用的錯誤頁在正式環境沒關,個資與內部結構從這裡出去;這條不經過輸出型別。
+
+### 誠實講的天花板
+
+- **這一節沒有能當證據的機檢。** 有沒有直接回實體、有沒有用一般寫法記個資,工具鏈沒有接任何分析器;靠審查的人照這一節看,與專案自己的測試。可用 CodeQL 的專案,查詢組裡有一支 `cs/exposure-of-sensitive-information` 會報「名字像個資的變數寫進記錄」,但它只認變數與方法的名字(實測:參數 `email` 報、物件屬性 `m.Phone` 不報),只能當線索,不能當「記錄檔沒有個資」的證據。而且資安席只在風險分級判成高的代碼審才派(見 lumos-code-loop);其餘的推送,沒有哪個審查席會被要求照這一節看。有沒有現成的分析器能抓「端點回傳型別是資料表實體」,沒查。
+- **官方文件沒有明寫遮罩只管產生器寫法。** 文件唯一的記錄範例是 `[LoggerMessage]` 加分類參數,沒有一句話說一般寫法不受保護;「不受保護」是這裡實跑量到的,只在上面那兩個套件版本驗過。
+- **遮罩管不到框架自己寫的記錄。** 它只作用在你的程式用產生器寫法記的那幾行。ASP.NET Core 的請求記錄是框架自己寫的,網址裡的個資原文照印(〈常見的坑〉那一條實測)。HTTP 用戶端記錄、送去 OpenTelemetry 的記錄各自會不會遮,沒驗過;那些有各自的設定。遮罩那幾筆實測本身是主控台小程式,不是真的網站。
+- **只管程式碼這一層。** 資料庫欄位加密、備份、誰能讀正式環境的記錄檔、外洩之後的通報流程都不在這裡。
+- **分類標不標靠人。** 沒有東西檢查「這個欄位是個資卻沒標」。
+
 ## 選擇點
 
 「改動選擇點」這道檢查([[Projects/改動選擇點都要有需求守住_計劃]]):改到的每一行,工具挑一個「長得很像、編得過、行為卻不同」的壞寫法換上去(例:`>` 換成 `>=`、`First` 換成 `FirstOrDefault`),跑這次碰到的計劃條款綁的測試。測試紅了表示有需求守住這一行;照綠表示沒有需求在看,推送前要人處置。操作流程(`choice-points` → `choice-kill` → 存活判讀與處置)跟 Kotlin 同一套,寫在 lumos-code-loop 講「改動選擇點」的那一段;這一節只寫 C# 專屬的部分([[Projects/CSharp選擇點回指_計劃]])。C# 的選擇點表在同資料夾的 `checks-catalog.md`(列號 `CS-` 開頭,乾節點 `CA-` 開頭)。
@@ -466,6 +667,12 @@ grep -rnE 'test:[^]]*\.[^]]*\]' docs/<專案的知識圖譜>/
 ## 審查鏡頭（code-loop 用）
 
 「對照 csharp-idioms R1–R12 逐條掃 diff；finding 必須引用條號（如『違反 R1：`GetActivitiesAsync` 三個各自建連線的查詢串聯等待』），並確認 R1 的共享資源前提；引用不出條號的風格意見不要標。」
+
+碰到回應欄位、請求型別或記錄呼叫時多問三句(〈個資與外洩〉)。這三問找到的問題不受上面「要引條號」那一句限制:〈個資與外洩〉沒有 R 編號,finding 改引小節名(例:「違反〈記錄檔遮罩〉:一般寫法記了信箱」):
+
+- 這個端點回的欄位有沒有多給?回的是輸出型別還是資料表實體?巢狀的那一層呢?
+- 這個端點收的請求型別是不是資料表實體(或跟它同形)?擁有者、角色、價格這類欄位是伺服器填的,還是從請求讀的?
+- 這次新增或改到的記錄呼叫,有沒有帶進個資?帶了的話走的是產生器寫法加分類,還是一般寫法?
 
 ## 誠實邊界
 

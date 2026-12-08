@@ -191,13 +191,19 @@ C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這�
 | 有鎖的控制器動作或授權群組裡的端點被標成匿名、不在白名單;白名單有過期項目 | 行為測試 範本 T1(SEC02、SEC03) | 專案貼了並有人跑才擋 | https://learn.microsoft.com/en-us/aspnet/core/security/authorization/simple | 2026-12-08 在 net9 小專案實跑(匿名動作、匿名端點、白名單多一項、傳統路由、識別字相同);有沒有後備政策都照查 |
 | `UseAuthorization` 前面沒有 `UseAuthentication` | 自寫規則 SGC-17(`cs-auth-useauthorization-without-prior-useauthentication`) | 停放(不擋) | 見〈告警型錄〉SGC-17 | 2026-12-08 樣本實跑;最小主機會自動補、天生誤報;沒有對應的分析器規則 |
 | 排在 `UseRouting` 前面的 `UseAuthorization` | 分析器 ASP0001:可能,沒實跑 | ASP.NET Core 內建的警告(不用另開安全規則);擋不擋沒實跑 | https://learn.microsoft.com/en-us/aspnet/core/diagnostics/asp0001 | 沒實跑;官方原文:`UseAuthorization` 要排在 `UseRouting` 與 `UseEndpoints` 之間,範例就是排在 `UseRouting` 前面 |
-| 轉址的目的地不是字面字串(開放式轉址) | 自寫規則 SGC-18(`cs-auth-open-redirect-nonliteral`);分析器 CA3007:可能,沒實跑(靠資料流分析,預設不啟用) | 停放(不擋) | 見〈告警型錄〉SGC-18 | 2026-12-08 樣本實跑;先用 `Url.IsLocalUrl` 檢查再轉址會誤報 |
+| 轉址的目的地不是字面字串(開放式轉址) | 自寫規則 SGC-18(`cs-auth-open-redirect-nonliteral`);分析器 CA3007:可能,沒實跑(靠資料流分析,預設不啟用);CodeQL `cs/web/unvalidated-url-redirection`:抓(專案可用 CodeQL 時;見下面 SQL 注入那一列) | 規則:停放(不擋);CodeQL:同 SQL 注入那一列 | 見〈告警型錄〉SGC-18 | 2026-12-08 樣本實跑;先用 `Url.IsLocalUrl` 檢查再轉址會誤報。CodeQL 2026-12-08 實跑:故意寫壞的最小專案抓到,本機網址檢查後轉址不報 |
+| SQL 注入(請求進來的值沒有參數化就拼進 SQL) | CodeQL `cs/sql-injection`:抓(只有專案可用 CodeQL、照 `security-scans.md`〈污點分析(CodeQL)當資安證據〉跑的時候;授權條件見那一節〈誰可以跑〉) | 只在 CI 或手動跑,回合結束與推送前都不接;登記成資安證據後由資安證據閘收(只對宣告的規則負責),沒跑是沒檢查 | https://codeql.github.com/codeql-query-help/csharp/cs-sql-injection/ ;[[Projects/CSharp資安第三方掃描_計劃]] 範圍 3 | 2026-12-08 實跑(CodeQL 2.27.6、查詢包 1.11.2):故意寫壞的最小專案三種寫法都抓到,參數化查詢不報;真實專案上的誤報沒量 |
+| 檔案路徑用了請求進來的值(路徑穿越) | CodeQL `cs/path-injection`:抓(條件同上一列) | 同上一列 | https://codeql.github.com/codeql-query-help/csharp/cs-path-injection/ ;[[Projects/CSharp資安第三方掃描_計劃]] 範圍 3 | 2026-12-08 實跑:故意寫壞的最小專案抓到;「取完整路徑後確認開頭是允許的根目錄」這種修好的寫法它照報(誤報) |
 | Cookie 關 `Secure` | 還沒有檢查(自寫規則沒入包);分析器 CA5382、CA5383:可能,沒實跑 | 專案開了分析器才可能擋 | https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5382 | 沒實跑;官方原文的判斷條件:`CookieOptions.Secure` 是 false(CA5383 是「可能是 false」)而傳進回應 Cookie 的 `Append`;預設不啟用 |
 | Cookie 的 `SameSite` 設成 None | 還沒有檢查(自寫規則沒入包);分析器 CA5382、CA5383:不管(官方原文只講 `Secure`,讀原文) | 沒有檢查 | https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5382 | 讀原文,沒實跑 |
 | `UseAuthorization` 排在端點對應之後 | 還沒有檢查(自寫規則延後);分析器 ASP0001:可能,沒實跑 | 沒有檢查 | https://learn.microsoft.com/en-us/aspnet/core/diagnostics/asp0001 | 沒實跑 |
 | 匿名標註、沒掛授權的控制器(清單) | 還沒有檢查(清單型自寫規則沒入包);專案貼了範本 T1 並有人跑時由 SEC01、SEC02 擋 | 範本:專案貼了並有人跑才擋 | https://learn.microsoft.com/en-us/aspnet/core/security/authorization/simple | 範本 2026-12-08 實跑;清單型規則沒有樣本 |
-| 寫死的密碼、金鑰、`ClientSecret` | 還沒有檢查(自寫規則沒入包);分析器 Sonar S2068、S6418:可能,沒實跑(只核過代號與標題) | 沒有檢查 | 微軟「Safe storage of app secrets」 https://learn.microsoft.com/en-us/aspnet/core/security/app-secrets | 沒實跑 |
+| 寫死的密碼、金鑰、`ClientSecret` | 還沒有檢查(自寫規則沒入包);分析器 Sonar S2068、S6418:可能,沒實跑(只核過代號與標題);專案自己跑 gitleaks 時抓得到一部分(見下面「金鑰、連線字串、權杖進了版控」那一列) | 工具鏈沒有檢查 | 微軟「Safe storage of app secrets」 https://learn.microsoft.com/en-us/aspnet/core/security/app-secrets | 沒實跑 |
 | 授權政策的條件一律回 `true`;OAuth 端點沒帶 state 或 PKCE | 還沒有檢查(自寫規則延後:前者依據待補,後者出處講協定、規則形狀對不上) | 沒有檢查 | OWASP Top 10:2021 A01 https://owasp.org/Top10/2021/A01_2021-Broken_Access_Control/ ;RFC 6749 https://datatracker.ietf.org/doc/html/rfc6749 ;RFC 9700 https://datatracker.ietf.org/doc/html/rfc9700 | 沒有樣本,沒實跑 |
+| 用了有已知弱點的套件(直接引用的,或別的套件帶進來的間接相依) | 工具鏈的閘不抓;專案照 `SKILL.md`〈套件弱點稽核〉開全部模式後,.NET SDK 內建的套件稽核在還原時出警告(NU1901 到 NU1904);設完要跑正向對照(`security-scans.md`〈套件弱點稽核:正向對照、排查與選用寫法〉),沒跑或沒中算沒看;要當資安證據時用 OSV-Scanner 掃鎖檔(`security-scans.md`〈相依套件弱點掃描當資安證據〉) | 套件稽核:只提醒(選用寫法才讓還原失敗),回合結束與推送前都不接;OSV-Scanner:專案核可並登記後由資安證據閘收(閘只看宣告的公告編號,報告要有人另外讀),沒裝是沒掃 | https://learn.microsoft.com/en-us/nuget/concepts/auditing-packages ;[[Projects/CSharp資安第三方掃描_計劃]] 範圍 1、2 | 2026-12-08 實跑(.NET SDK 9.0.117、OSV-Scanner 2.5.1):net9.0 專案預設不報間接相依的高風險公告,開全部模式報一條 NU1903、還原結束碼 0;乾淨專案的掃描報告餵資安證據閘判合格 |
+| 金鑰、連線字串、權杖進了版控 | 沒有檢查(工具鏈不跑秘密掃描);專案可照 `security-scans.md`〈秘密掃描:專案自己跑,目前不能登記成證據〉自己跑 gitleaks:抓有固定格式的權杖與一部分金鑰,連線字串密碼預設規則常抓不到(要自訂規則或審查) | 工具鏈沒有檢查;沒裝是沒檢查;報告目前登記不成資安證據 | https://github.com/gitleaks/gitleaks ;[[Projects/CSharp資安第三方掃描_計劃]] 範圍 4 | 2026-12-08 實跑(gitleaks 8.30.1、臨時 repo 的假權杖):帶專用結束碼掃得到;範圍寫錯時結束碼 0、掃了 0 筆提交;報告餵資安證據閘判覆蓋沒證明;四個假秘密裡兩個帶符號的連線字串密碼沒抓到,`Pwd=` 寫法的也沒抓到 |
+| 資源層級授權沒比對擁有者(甲拿乙的編號讀得到、改得到、刪得到乙的資料,列表帶出別人的資料) | 行為測試 範本 T2(OWN01 到 OWN04;請求夾帶擁有者欄位另由 OWN05 驗);掃描工具的報告當不了證據(程式裡沒有危險寫法,只是少比一句):CodeQL 查詢組裡的 `cs/web/insecure-direct-object-reference` 與 `cs/web/missing-function-level-access-control` 是啟發式查詢、只認 MVC 控制器的動作,實測掛了授權但沒比對擁有者的動作不報,只能當線索 | 專案貼了並有人跑才擋 | OWASP API 安全十大風險 2023 第一項 https://api-security.owasp.org/editions/2023/en/0x11-t10 | 2026-12-08 在 net9 最小 API 小專案實跑:端點掛了授權但沒比對擁有者時 OWN01 到 OWN04 都失敗,補上比對後五支全過;請求直接綁實體時前五支全綠、只有後來加的 OWN05 紅;只跑過最小 API,控制器寫法沒試 |
+| 記錄檔印出個資(一般的記錄寫法帶進信箱、電話、身分證字號) | 沒有能當證據的檢查;寫法見 `SKILL.md`〈個資與外洩〉的〈記錄檔遮罩〉,靠審查的人看。CodeQL `cs/exposure-of-sensitive-information`:只有啟發式線索(專案可用 CodeQL 時;靠變數與方法的名字認個資,實測參數 `email` 報、物件屬性不報),不能當證據 | 工具鏈沒有檢查;CodeQL 那一支只在 CI 或手動跑,沒宣告、閘不看 | https://learn.microsoft.com/en-us/dotnet/core/extensions/data-redaction | 2026-12-08 主控台小程式實跑(`Microsoft.Extensions.Compliance.Redaction` 9.10.0):開了遮罩,產生器寫法加分類印成遮罩後的值,一般的記錄寫法照印原文;CodeQL 2026-12-08 實跑(2.27.6、查詢包 1.11.2,控制器寫法的小樣本):名叫 `email` 的參數寫進記錄報一筆,物件屬性沒報 |
 
 ### 沒檢查的
 
@@ -206,10 +212,10 @@ C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這�
 - 權杖存放位置與存活時間是否合理。
 - 重新整理權杖輪替。
 - 授權政策內容是否正確(只查有沒有掛,不查掛得對不對)。
-- 資源層級授權(甲能不能看乙的訂單)。
+- 資源層級授權(甲能不能看乙的訂單):沒有機檢(CodeQL 那兩支啟發式查詢只能當線索);專案貼了範本 T2 並有人跑時才驗得到(見上表那一列)。
 - 設定檔(appsettings、環境變數)裡的開關。
 - 經反射或慣例註冊的端點以外的進入點(背景工作、訊息消費者、gRPC 沒測)。
-- 套件已知弱點。
+- 套件已知弱點:工具鏈的閘不擋;專案自己開套件稽核或掃鎖檔才看得到(見上表那一列)。
 - **關簽章驗證**:`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`。分析器不報(實跑),自寫規則沒涵蓋(讀規則檔)。
 - **`RequireHttpsMetadata = false`**:分析器不報(實跑);只有停放級的 `cs-auth-config-flag-false`,不擋。
 - **用 `#pragma` 關掉的告警**:只提醒不擋(實跑)。
@@ -223,6 +229,6 @@ C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這�
 - Cookie 關 `Secure`:分析器 CA5382、CA5383 可能會報,沒實跑(官方原文寫的判斷條件是 `CookieOptions.Secure` 是 false 或可能是 false 而傳進回應 Cookie 的 `Append`;預設不啟用);自寫規則還沒入包。
 - Cookie 的 `SameSite` 設成 None:沒有檢查(CA5382、CA5383 的官方原文只講 `Secure`;自寫規則還沒入包)。
 - `UseAuthorization` 排在端點對應之後(ASP0001 報不報沒實跑)。
-- 寫死的密碼、金鑰、`ClientSecret`:Sonar S2068、S6418 可能會報,沒實跑(只核過代號與標題);自寫規則還沒入包。
+- 寫死的密碼、金鑰、`ClientSecret`:Sonar S2068、S6418 可能會報,沒實跑(只核過代號與標題);自寫規則還沒入包;專案自己跑 gitleaks 只抓得到一部分(見上表「金鑰、連線字串、權杖進了版控」那一列)。
 - 授權政策的條件一律回 true、OAuth 端點沒帶 state 或 PKCE(延後,沒有檢查)。
 - 匿名標註與沒掛授權的控制器的清單(清單型規則還沒入包;專案貼了範本 T1 並有人跑時,SEC01、SEC02 會擋)。
