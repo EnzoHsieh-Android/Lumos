@@ -38554,6 +38554,7 @@ _VENDORED_TREE_FILES = (
     "scripts/templates/android-stability-heapprofd.pbtxt",  # 記憶體與穩定性:原生配置排行那一段的 heapprofd 錄製設定
     "scripts/templates/android-stability-native.sql",  # 記憶體與穩定性:原生配置排行(結束時還留著最多的呼叫位置)
     "scripts/templates/android-arch-target.md",  # Android 目標架構的開關資料(lumos arch-template android 讀它組出節點與架構測試)
+    "scripts/templates/csharp-arch-target.md",  # C# 目標架構的開關資料(lumos arch-template csharp 讀它組出節點與 ArchUnitNET 架構測試專案)
     "scripts/templates/android-e2e-run.sh",  # Android 端到端驗收:依序建 APK、裝上、跑四塊、寫 steps.json 再交給 judge
 )
 _VENDORED_ALL = frozenset(_VENDORED_TOOLKIT + _VENDORED_TREE_FILES)
@@ -70162,30 +70163,25 @@ def _arch_target_vault_rel(root, ref):
     return f"docs/{slugs[0]}/" if slugs else None
 
 
-# ── Android 目標架構產生器(Projects/Android目標架構開關與舊檔畢業_計劃〈做法〉1 到 4、8、9)──
-# 開關表是旗標與資料檔條件的唯一來源:技能文件列的開關與選項要跟這張表一字不差(有測試比對)。
+# ── 目標架構產生器(Projects/Android目標架構開關與舊檔畢業_計劃〈做法〉1 到 4、8、9;C# 那列見 Projects/CSharp架構守衛_計劃 範圍 1 到 4)──
+# 各棧的差別全部收在 _ARCH_TPL_STACKS(本段最後,等各棧自己的函式都定義完才組):產生器本體不認棧名,只查那張表。
 _ARCH_TPL_ANDROID = "scripts/templates/android-arch-target.md"
-_ARCH_TPL_SWITCHES = {          # 開關 → 選項(順序=技能文件開關表的順序)
-    "modules": ("single", "multi"),
-    "legacy": ("all", "new-only"),
-    "usecase": ("required", "optional"),
-    "ddd": ("full", "lite"),
-    "interfaces": ("deep", "always"),
-    "ui_state": ("single", "any"),
-}
+_ARCH_TPL_CSHARP = "scripts/templates/csharp-arch-target.md"
 _ARCH_TPL_PRINTS = ("node", "targets", "legacy", "test")
 _ARCH_TPL_BLOCK_RE = re.compile(r"^=== (node|rule|code|test) (\S+)( convention)?$")
-_ARCH_TPL_TEST_FUN_RE = re.compile(r"@Test\s+fun (\w+)\(\)")
-_ARCH_TPL_ROOT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
+# 照開關換一段字的佔位字:=== frag <條件> <大寫名>。名字只收大寫字母與底線——填字(_NOTE_TEMPLATE_SLOT_RE)只認這種名字,
+# 收了帶數字的名字,{{NAME2}} 永遠不會被換、原樣漏進產出(設計審 r1 邊界席)
+_ARCH_TPL_FRAG_RE = re.compile(r"^=== (frag) (\S+) ([A-Z][A-Z_]*)$")
+_ARCH_TPL_NUM = "零一二三四五六七八九"
 
 
-def _arch_tpl_blocks(text):
-    """開關資料檔 → [(種類, 條件 dict 或 None(一律), 是否命名慣例, 內文)];格式錯回 (None, 原因)。
-    條件裡的開關與選項要在 _ARCH_TPL_SWITCHES 裡(資料檔寫錯字不能靜默變成永遠不收)。"""
+def _arch_tpl_blocks(text, switches):
+    """開關資料檔 → [(種類, 條件 dict 或 None(一律), 是否命名慣例(frag 塊這格放佔位字名), 內文)];格式錯回 (None, 原因)。
+    條件裡的開關與選項要在這個棧的開關表(switches)裡(資料檔寫錯字、或寫了別棧的開關,不能靜默變成永遠不收)。"""
     blocks, cur = [], None
     for ln in text.split("\n"):
         if ln.startswith("==="):
-            m = _ARCH_TPL_BLOCK_RE.match(ln)
+            m = _ARCH_TPL_BLOCK_RE.match(ln) or _ARCH_TPL_FRAG_RE.match(ln)
             if not m:
                 return None, f"看不懂的塊頭:{ln}"
             cond = None
@@ -70193,10 +70189,10 @@ def _arch_tpl_blocks(text):
                 cond = {}
                 for part in m.group(2).split(","):
                     k, eq, v = part.partition("=")
-                    if not eq or v not in _ARCH_TPL_SWITCHES.get(k, ()) or k in cond:
+                    if not eq or v not in switches.get(k, ()) or k in cond:
                         return None, f"塊頭的條件寫錯:{ln}"
                     cond[k] = v
-            cur = [m.group(1), cond, bool(m.group(3)), []]
+            cur = [m.group(1), cond, m.group(3) if m.group(1) == "frag" else bool(m.group(3)), []]
             blocks.append(cur)
         elif cur is not None:
             cur[3].append(ln)
@@ -70213,19 +70209,37 @@ def _arch_tpl_fill(text, slots):
     return _NOTE_TEMPLATE_SLOT_RE.sub(lambda m: slots[m.group(1)], text), None
 
 
-def _arch_tpl_compose(blocks, sw, slots):
-    """照開關組出 (節點, 測試檔);資料檔的問題(一塊不是剛好一支測試、兩支同名、表外佔位字)回 (None, 原因)。"""
+def _arch_tpl_frag_error(name, body, slots):
+    """一塊成立的 frag 收不進佔位字表的原因(名字重複或撞到產生器自己的佔位字、內文裡還有佔位字);收得進回 None。"""
+    if name in slots:
+        return f"frag 的名字 {name} 重複了:同一組開關有兩塊成立,或撞到產生器自己的佔位字"
+    inner = _NOTE_TEMPLATE_SLOT_RE.search(body)
+    if inner:
+        return f"frag {name} 的內文裡還有佔位字({inner.group(0)}):frag 換進去之後不會再掃一次,把那段字直接寫進用到它的塊"
+    return None
+
+
+def _arch_tpl_compose(blocks, sw, slots, fun_re):
+    """照開關組出 (節點, 測試檔);資料檔的問題(一塊不是剛好一支測試、兩支同名、表外佔位字、frag 重複或撞名)回 (None, 原因)。
+    fun_re 是這個棧認測試函式的樣式;frag 塊成立的那一份併進佔位字表 slots(直接加進呼叫端給的那份,呼叫端每次新建;寫在檔裡哪個位置都行),
+    一個名字沒有任何一塊成立就照表外佔位字拒絕。frag 的內文換進去之後不會再掃一次,所以內文裡不准再有佔位字(不然原樣漏進產出)。"""
     node, test, funs = [], [], []
-    for kind, cond, _conv, body in blocks:
+    for kind, cond, conv, body in blocks:
         if cond and any(sw[k] != v for k, v in cond.items()):
+            continue
+        if kind == "frag":
+            why = _arch_tpl_frag_error(conv, body, slots)
+            if why:
+                return None, why
+            slots[conv] = body
             continue
         if kind in ("rule", "node"):
             node.append("  " + body.strip() if kind == "rule" else body)
             continue
         test.append(body)
-        got = _ARCH_TPL_TEST_FUN_RE.findall(body) if kind == "test" else [None]
+        got = fun_re.findall(body) if kind == "test" else [None]
         if len(got) != 1:
-            return None, f"一個 test 塊要剛好一支 @Test 函式,這塊有 {len(got)} 支"
+            return None, f"一個 test 塊要剛好一支測試函式(樣式 {fun_re.pattern}),這塊有 {len(got)} 支"
         funs += [f for f in got if f]
     if len(set(funs)) != len(funs):
         return None, "同一組開關收進了兩支同名的測試(資料檔的條件沒互斥)"
@@ -70238,8 +70252,9 @@ def _arch_tpl_compose(blocks, sw, slots):
     return tuple(out), None
 
 
-def _arch_tpl_scope_error(scope):
-    """--scope(已去掉結尾斜線)不合法的原因;合法回 None(計劃〈做法〉2 的清單)。"""
+def _arch_tpl_scope_error(scope, short_hint):
+    """--scope(已去掉結尾斜線)不合法的原因;合法回 None(計劃〈做法〉2 的清單)。short_hint:只有一段時括號裡的說法,一律由呼叫端從各棧那一列的
+    scope_short 帶進來——這裡不放預設值,那句話只存在棧別表一份(設計審 r2 架構對齊席:預設值是第二份 Android 字樣,改表時不會跟著變)。"""
     if _config_glob_error(scope):   # 跟 arch_targets 的樣式共用:空白、./ 或 / 開頭、反斜線(代碼審 r1 架構對齊席 A1)
         return "是空的、以 ./ 或 / 開頭,或有反斜線(要寫成 repo 相對、用 / 分段的路徑)"
     if scope == ".":
@@ -70252,7 +70267,7 @@ def _arch_tpl_scope_error(scope):
     if any(s in ("", ".", "..") for s in segs):
         return "有空段、. 段或 .. 段"
     if len(segs) < 2:
-        return "少於兩段(一段的範圍太寬,寫到模組或套件那層)"
+        return f"少於兩段({short_hint})"
     return None
 
 
@@ -70270,15 +70285,55 @@ def _arch_tpl_test_path(scope, root_pkg):
     return f"{mod}/src/test/java/{root_pkg.replace('.', '/')}/arch/ArchitectureRulesTest.kt"
 
 
+def _arch_tpl_root_error(row, root_pkg):
+    """--root 不合法的原因或 None:樣式不對;那一列有登記保留字(root_reserved)時任何一段是保留字;有登記長度上限(root_max)時超過。
+    後兩樣是設計審 r1 邊界席實跑到的:--root class 產得出來、存檔後才編不過;三千字的 --root 產出的目錄名存不了檔。"""
+    if not root_pkg or not row["root_re"].fullmatch(root_pkg):
+        return f"--root 要是 {row['root_hint']},你給的是 {root_pkg!r}"
+    if row["root_max"] and len(root_pkg) > row["root_max"]:
+        return f"--root 太長({len(root_pkg)} 個字,上限 {row['root_max']}):它會變成測試專案的目錄名與組件名,編譯時產生的檔名會超過檔案系統單段上限"
+    bad = [s for s in root_pkg.split(".") if s in row["root_reserved"]]
+    if bad:
+        return "--root 有一段是保留字,產出的命名空間編不過:" + "、".join(f"「{s}」" for s in bad)
+    return None
+
+
+def _arch_tpl_test_where(scope0, root_pkg):
+    """預覽裡架構測試那一段的存放說明(android 那列)。"""
+    return f"存成 {_arch_tpl_test_path(scope0, root_pkg)}(位置照專案的單元測試目錄改;依賴 com.lemonappdev:konsist)"
+
+
+def _arch_tpl_test_where_csharp(scope0, root_pkg):
+    """預覽裡架構測試那一段的存放說明(csharp 那列)。加進方案檔那一步寫在這裡:沒加的話 dotnet test 在方案層級不跑它、也不報錯
+    (設計審 r1 整合席實跑:rc 0、零測試)。xunit 版本那句:產出只有 v2 一種寫法,方案統一掛 xunit v3 時原樣存會兩套 Assert 撞名編不過
+    (設計審 r2 整合席實跑 CS0433);要換的四處寫在產出專案檔的註解,這裡只指路。"""
+    return (f"照每支檔前面那行「// ── 檔案:<路徑> ──」拆開存到 tests/{root_pkg}.Architecture.Tests/ 底下"
+            "(那一行本身不要存進檔;位置與專案參考照方案實際的樣子改;依賴 TngTech.ArchUnitNET.xUnit,產出的是 xunit v2 的寫法,"
+            "方案用 xunit v3 的話照專案檔開頭註解換四處;"
+            f"存完跑 dotnet sln add tests/{root_pkg}.Architecture.Tests 把它加進方案檔,再跑一次 dotnet test 確認這個專案的測試數不是零)")
+
+
 def _arch_tpl_args_error(stack, root_pkg, switches, section):
-    """不碰 git 就判得出的參數錯誤 → 原因或 None。"""
-    if stack != "android":
-        return f"目前只有 android 的產生器,你給的是 {stack!r}"
-    miss = [k for k in _ARCH_TPL_SWITCHES if switches.get(k) is None]
+    """不碰 git 就判得出的參數錯誤 → 原因或 None。棧別的差異(收哪些開關、--root 長怎樣)查 _ARCH_TPL_STACKS。"""
+    row = _ARCH_TPL_STACKS.get(stack)
+    if row is None:
+        return f"產生器只認得 {'、'.join(_ARCH_TPL_STACKS)},你給的是 {stack!r}"
+
+    def flags(ks):
+        return "、".join("--" + k.replace("_", "-") for k in ks)
+    alien = [k for k, v in switches.items() if v is not None and k not in row["switches"]]
+    if alien:
+        return f"{stack} 不收 {flags(alien)};{stack} 收的開關是 {flags(row['switches'])}"
+    miss = [k for k in row["switches"] if switches.get(k) is None]
     if miss:
-        return "六個開關都要照訪談答案明給,沒有預設值;少了:" + "、".join("--" + k.replace("_", "-") for k in miss)
-    if not root_pkg or not _ARCH_TPL_ROOT_RE.fullmatch(root_pkg):
-        return f"--root 要是 Kotlin 套件名(例:com.example.app),你給的是 {root_pkg!r}"
+        return f"{_ARCH_TPL_NUM[len(row['switches'])]}個開關都要照訪談答案明給,沒有預設值;少了:" + flags(miss)
+    # 指令列的選項是各棧聯集(_arch_tpl_switch_flags),某棧只收其中幾個時 argparse 擋不到,這裡照那一列的開關表擋
+    off = [k for k in row["switches"] if switches[k] not in row["switches"][k]]
+    if off:
+        return ";".join(f"{stack} 的 {flags([k])} 只收 {'、'.join(row['switches'][k])},你給的是 {switches[k]!r}" for k in off)
+    why = _arch_tpl_root_error(row, root_pkg)
+    if why:
+        return why
     if section is not None and section not in _ARCH_TPL_PRINTS:
         return f"--print 只收 {'、'.join(_ARCH_TPL_PRINTS)}"
     if section == "legacy" and switches["legacy"] == "all":
@@ -70286,14 +70341,64 @@ def _arch_tpl_args_error(stack, root_pkg, switches, section):
     return None
 
 
-def _arch_tpl_scopes(root, scopes):
-    """--scope 清單 → ({範圍: [底下 git 已追蹤的檔(NFC、排序)]}(依給的順序), None) 或 (None, 原因)。"""
+def _arch_tpl_stack_mismatch(stack, under):
+    """硬套防呆(Projects/CSharp架構守衛_計劃 範圍 2;實測:android 的產生器對只有 .cs 的範圍照印 Kotlin、不吭聲):
+    某個範圍底下有別的棧的原始碼檔,卻沒有任何一支檔是這個棧的原始碼副檔名 → 回原因;都對得上回 None。
+    只看各棧那一列登記的原始碼副檔名(exts);其他檔(文件、資源檔、專案檔、.kts、沒有棧認得的程式)一律不算,只有這些檔的範圍放行——
+    不照架構對齊的 _arch_code_file:它把 .xml、.png、.csproj 都算程式檔,純資源的 Android 模組會被誤擋而且建議不出任何棧。
+    這個棧的檔全是測試檔也算有(看的是「這裡是不是這個棧的專案」,不是有沒有正式程式)。
+    建議改用哪個棧:副檔名在那個範圍出現過的棧(走到這裡的範圍沒有這個棧自己的檔,所以不會建議回自己)。"""
+    out = []
+    for s, files in under.items():
+        if any(f.endswith(_ARCH_TPL_STACKS[stack]["exts"]) for f in files):
+            continue
+        fit = [k for k, row in _ARCH_TPL_STACKS.items() if any(f.endswith(row["exts"]) for f in files)]
+        if fit:
+            out.append(f"{s}(看起來是 " + "、".join(fit) + f" 的專案,改用 lumos arch-template {fit[0]})")
+    if not out:
+        return None
+    exts = "、".join(_ARCH_TPL_STACKS[stack]["exts"])
+    return f"這些 --scope 底下有別的棧的原始碼檔,但沒有一支是 {stack} 的原始碼檔({exts}),硬套只會產出對不上的規則與測試:" + ";".join(out)
+
+
+_ARCH_TPL_CSHARP_LAYERS = ("Domain", "Application", "Infrastructure", "Api")   # C# 產出的架構測試固定載入的四層(資料檔 Layers.cs 的四個組件)
+
+
+def _arch_tpl_layers_csharp(root_pkg, under):
+    """C# 的範圍有沒有涵蓋四個層專案 → 原因或 None(Projects/CSharp架構守衛_計劃 範圍 2 之二)。
+    產出的架構測試固定載入 <根>.Domain/.Application/.Infrastructure/.Api 四個組件,專案檔規則到範圍目錄底下各找一支 <根>.<層>.csproj;
+    範圍給少了,採用當天專案檔規則就丟例外、new-only 的舊檔清單漏掉整層(設計審 r1 三席各自實跑到),所以在產生器就擋:
+    每一支都要剛好一支落在給的範圍底下(git 已追蹤),缺的與重複的逐一點名。"""
+    names = [f.rsplit("/", 1)[-1] for f in {f for fs in under.values() for f in fs}]
+    want = [f"{root_pkg}.{layer}.csproj" for layer in _ARCH_TPL_CSHARP_LAYERS]
+    miss = [w for w in want if names.count(w) == 0]
+    dup = [f"{w}({names.count(w)} 支)" for w in want if names.count(w) > 1]
+    if not miss and not dup:
+        return None
+    out = []
+    if miss:
+        out.append("這幾個層專案的專案檔不在給的 --scope 底下:" + "、".join(miss))
+    if dup:
+        out.append("這幾支在 --scope 底下不只一支(架構測試要剛好一支):" + "、".join(dup))
+    return ("csharp 的架構測試固定載入四層(" + "、".join(_ARCH_TPL_CSHARP_LAYERS) + "),每一層的專案檔 <--root>.<層>.csproj 都要剛好一支落在範圍底下。" + ";".join(out)
+            + "。一層一個 --scope(例:--scope src/" + want[0][:-7] + " --scope src/" + want[1][:-7] + " …);專案檔要先 git add;"
+            "四層放在同一個專案、或專案不叫這幾個名字的方案這一版用不了")
+
+
+def _arch_tpl_scope_fit(stack, root_pkg, under):
+    """範圍底下的檔對不對得上這個棧 → 原因或 None:先硬套防呆(各棧共用),再那一列自己的範圍檢查(scope_check;沒有登記就不查)。"""
+    check = _ARCH_TPL_STACKS[stack]["scope_check"]
+    return _arch_tpl_stack_mismatch(stack, under) or (check(root_pkg, under) if check else None)
+
+
+def _arch_tpl_scopes(root, scopes, short_hint):
+    """--scope 清單 → ({範圍: [底下 git 已追蹤的檔(NFC、排序)]}(依給的順序), None) 或 (None, 原因)。short_hint 轉給 _arch_tpl_scope_error。"""
     if not scopes:
         return None, "至少要給一個 --scope(多模組每個模組各給一個)"
     norm = []
     for s in scopes:
         s2 = nfc(str(s).rstrip("/"))
-        why = _arch_tpl_scope_error(s2)
+        why = _arch_tpl_scope_error(s2, short_hint)
         if why:
             return None, f"--scope {s!r} {why}"
         if s2 in norm:
@@ -70328,24 +70433,31 @@ def _arch_tpl_legacy_file(f):
     return _arch_code_file(f) or (f.endswith(".kt") and not _arch_tpl_konsist_test(f))
 
 
-def _arch_tpl_legacy(under):
-    """舊檔清單原文 → (JSON 文字, None) 或 (None, 原因)。收哪些檔見 _arch_tpl_legacy_file。"""
+def _arch_tpl_legacy_file_csharp(f):
+    """C# 的範圍內這支檔要不要進舊檔清單:架構對齊會審的(_arch_code_file),或任何 .cs——ArchUnitNET 讀的是編出來的組件,
+    範圍(專案目錄)裡的 .cs 不分路徑都編在裡面,路徑像測試的(Tests/Fakes.cs)不進清單,採用當天就會被當新檔檢查(同 Android 那列的 F1、F13)。"""
+    return _arch_code_file(f) or f.endswith(".cs")
+
+
+def _arch_tpl_legacy(under, legacy_file):
+    """舊檔清單原文 → (JSON 文字, None) 或 (None, 原因)。收哪些檔由棧別的收檔函式判(Android 是 _arch_tpl_legacy_file)。"""
     import json as _j
-    files = sorted({f for fs in under.values() for f in fs if _arch_tpl_legacy_file(f)})
+    files = sorted({f for fs in under.values() for f in fs if legacy_file(f)})
     bad = [f for f in files if '"' in f or "\\" in f or _path_special_chars(f)]
     if bad:
         return None, "這些檔名有雙引號、反斜線或控制字元,舊檔清單不收(先改名再跑):\n  " + "\n  ".join(repr(f) for f in bad)
     return _j.dumps({"files": files}, ensure_ascii=False, indent=2) + "\n", None
 
 
-def _arch_tpl_print_preview(root, parts, node, scope0, root_pkg, sw_text):
-    """不帶 --print:四段預覽,每段前面一行標存放位置。"""
+def _arch_tpl_print_preview(root, parts, node, test_where, sw_text):
+    """不帶 --print:四段預覽,每段前面一行標存放位置(test_where:這個棧的架構測試存哪、依賴什麼)。"""
     vrel = _arch_target_vault_rel(root, "HEAD") or "docs/<名>-knowledge/"
     where = {
         "node": f"存成 {vrel}{node}.md(存完跑 lumos lint {node})",
         "targets": "把 arch_targets 併進 .lumos/config.json(已經有 arch_targets 就合併成一份,第一條命中算數)",
-        "legacy": f"存成 {_ARCH_LEGACY_REL}(採用之後不要重產)",
-        "test": f"存成 {_arch_tpl_test_path(scope0, root_pkg)}(位置照專案的單元測試目錄改;依賴 com.lemonappdev:konsist)",
+        # 清單檔各棧共用一個(讀清單的那一邊不分棧):第二個棧採用時整份存會蓋掉第一個棧的清單,所以明講要併(設計審 r2 整合席)
+        "legacy": f"存成 {_ARCH_LEGACY_REL}(採用之後不要重產;這個檔各棧共用:已經有就把這一段的 files 併進去,不要整份覆蓋)",
+        "test": test_where,
     }
     print(f"預覽(開關:{sw_text});lumos 不寫任何檔,單段原文用 --print <段名> 取")
     for k in _ARCH_TPL_PRINTS:
@@ -70357,7 +70469,11 @@ def _arch_tpl_print_preview(root, parts, node, scope0, root_pkg, sw_text):
 
 
 def _arch_tpl_targets(norm, node):
-    """每個範圍一條 <範圍>/** 的宣告,交給讀宣告的同一支函式讀一次;讀出的條數不同就拒絕 → (宣告 dict, None) 或 (None, 原因)。"""
+    """每個範圍一條 <範圍>/** 的宣告,交給讀宣告的同一支函式讀一次;讀出的條數不同就拒絕 → (宣告 dict, None) 或 (None, 原因)。
+    節點名是 none(不分大小寫)先擋:宣告裡 node 寫 none 的意思是「這些路徑不套目標架構」,讀宣告的函式照收,產出會是一份把整個範圍關掉的宣告
+    配一篇名字叫 none 的節點,預覽看起來完全正常(設計審 r2 邊界席)。"""
+    if str(node).strip().lower() == "none":
+        return None, "--node 不能叫 none:arch_targets 裡 node 寫 none 的意思是「這些路徑不套目標架構」,拿它當節點名會把整個範圍的架構審關掉;給 Systems/<名>"
     targets = {"arch_targets": [{"path": f"{s}/**", "node": node} for s in norm]}
     rules, warns = _arch_targets_config(targets)
     if warns or len(rules) != len(norm):
@@ -70374,31 +70490,144 @@ def _kotlin_str_lit(text):
     return re.sub(r"(?<!\\)((?:\\\\)*)\\f", r"\1\\u000c", lit)   # 只換 JSON 的 \f 跳脫,不換「跳脫過的反斜線接 f」(C:\\foo)
 
 
-def _arch_tpl_render(root, switches, root_pkg, norm, node, sw_text):
-    """讀開關資料檔、填佔位字、照開關組出 → ((節點, 測試檔), None) 或 (None, 原因)。"""
+def _csharp_str_lit(text):
+    """一段文字 → C# 一般字串字面值(含雙引號):JSON 編碼就是合法的 C# 跳脫(\\" \\\\ \\n \\t \\b \\f \\uXXXX 兩邊都認,$ 與大括號在一般字串不是樣板);
+    只差 U+0085、U+2028、U+2029 在 C# 原始碼算換行、JSON 原樣留著,補成 \\uXXXX。"""
+    import json as _j
+    return re.sub("[\u0085\u2028\u2029]", lambda m: f"\\u{ord(m.group()):04x}", _j.dumps(str(text), ensure_ascii=False))
+
+
+# 每棧一列:資料檔、開關表(開關 → 選項;順序=技能文件開關表的順序,也是旗標與資料檔條件的唯一來源,有測試比對文件)、
+# 資料檔裡認測試函式的樣式、--root 的樣式與說法、這個棧的副檔名(硬套防呆用)、預設節點、舊檔清單收哪些檔、
+# 範圍清單的字串字面值寫法、預覽裡架構測試那一段的存放說明、--root 的保留字與長度上限、只有一段的範圍怎麼說、這個棧自己的範圍檢查。
+# 加一個棧=加一列加一支資料檔,產生器本體不用動。各欄指到的函式一律是具名函式,不放 lambda。命名規矩(設計審 r2 架構對齊席訂正,原本那句
+# 「一律帶棧名字尾」跟表裡實際的名字對不上):
+#   ①產生器自己的函式(_arch_tpl_ 開頭):主線既有的 Android 那支不改名(_arch_tpl_legacy_file、_arch_tpl_test_where),新棧的同類函式在後面加棧名
+#     (_arch_tpl_legacy_file_csharp、_arch_tpl_test_where_csharp、_arch_tpl_layers_csharp);
+#   ②別處也在用的通用工具照它自己那一族的名字,棧名在前(_kotlin_str_lit、_csharp_str_lit:字串字面值寫法,不是產生器專屬);
+#   ③棧專屬的常數一律 _ARCH_TPL_<棧名全寫>… 開頭(_ARCH_TPL_ANDROID、_ARCH_TPL_CSHARP、_ARCH_TPL_CSHARP_LAYERS),不用縮寫(有測試擋這支檔裡 _ARCH_TPL_CS 開頭的名字;
+#     測試檔自己的輔助常數與函式沿用 _ARCH_TPL_CS_、_arch_tpl_cs_ 的縮寫,不在這條規矩裡——那條測試只掃這支檔)。
+# exts 不重用 _RG_SRC_EXTS、_TG_SRC_EXTS:那兩個是「那道守衛看得懂哪些語言」,日後各自加語言時不該連帶改到這裡的棧別判定。
+_ARCH_TPL_STACKS = {
+    "android": {
+        "data": _ARCH_TPL_ANDROID,
+        "switches": {
+            "modules": ("single", "multi"),
+            "legacy": ("all", "new-only"),
+            "usecase": ("required", "optional"),
+            "ddd": ("full", "lite"),
+            "interfaces": ("deep", "always"),
+            "ui_state": ("single", "any"),
+        },
+        "test_fun_re": re.compile(r"@Test\s+fun (\w+)\(\)"),
+        "root_re": re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*"),
+        "root_hint": "Kotlin 套件名(例:com.example.app)",
+        "exts": (".kt", ".java"),
+        "node": "Systems/Android目標架構",
+        "legacy_file": _arch_tpl_legacy_file,
+        "str_lit": _kotlin_str_lit,
+        "test_where": _arch_tpl_test_where,
+        "root_reserved": frozenset(),   # android 這列不查保留字、不設長度上限(主線既有行為,不動)
+        "root_max": None,
+        "scope_short": "一段的範圍太寬,寫到模組或套件那層",
+        "scope_check": None,
+    },
+    "csharp": {
+        "data": _ARCH_TPL_CSHARP,
+        "switches": {
+            # 第一版只出 multi(一層一個組件):single 的專案參考與組件名是猜的、只有手改後跑過(Projects/CSharp架構守衛_計劃〈不做〉);
+            # 開關留著,補 single 時只是多一個選項,既有指令與節點上的開關註記不用變
+            "modules": ("multi",),
+            "legacy": ("all", "new-only"),
+            "ddd": ("full", "lite"),
+            "events": ("outbox", "none"),
+        },
+        "test_fun_re": re.compile(r"\[Fact\]\s+public void (\w+)\(\)"),
+        "root_re": re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*"),
+        "root_hint": "C# 根命名空間(例:Shop;各層的組件與命名空間是它加 .Domain、.Application、.Infrastructure、.Api)",
+        "exts": (".cs",),
+        "node": "Systems/CSharp目標架構",
+        "legacy_file": _arch_tpl_legacy_file_csharp,
+        "str_lit": _csharp_str_lit,
+        "test_where": _arch_tpl_test_where_csharp,
+        # C# 的保留關鍵字(語言參考第一張表;情境關鍵字如 record、var 可以當識別字,不列):--root 的任何一段是它,產出的 namespace 編不過。
+        # 跟測試碼用到的名字同名的根(Types、Shop.Assert、Shop.System)不用列在這裡:產出的 using 寫在 namespace 之後、命名空間一律帶 global::,
+        # 根名字蓋不掉它們(設計審 r3 邊界席;資料檔檔頭有這條規矩,有測試擋)。
+        # 最後四個 __ 開頭的不在語言參考那張表上,但編譯器照樣當關鍵字(設計審 r2 邊界席實跑:namespace __arglist.Api; 報 CS1001)
+        "root_reserved": frozenset(
+            "abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event "
+            "explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null "
+            "object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string "
+            "struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while "
+            "__arglist __makeref __reftype __refvalue".split()),
+        # 上限 194:編譯時 obj 底下最長的檔名是 <組件名>.GeneratedMSBuildEditorConfig.editorconfig,測試專案的組件名是 <根>.Architecture.Tests,
+        # 合計比根多 61 個位元組,檔案系統單段上限 255(--root 只收 ASCII,字數=位元組數)。原本寫 200、理由只算到專案檔名(多 26),
+        # 195 到 200 個字產得出來、dotnet 編不過(設計審 r2 邊界席實跑:194 可、196 不可)
+        "root_max": 194,
+        # 先講最常見的處境(四層都在 src 底下、隨手給了 --scope src),再講真的不支援的那一種(設計審 r3 整合席:原訊息只講後者)
+        "scope_short": "csharp 的範圍一層一個 --scope,各寫到那一層的專案目錄,例:--scope src/<根>.Domain --scope src/<根>.Application …,"
+                       "也就是 src/<根>.<層>;專案目錄直接放在 repo 根這一版不支援,要放進 src 這類上層目錄",
+        "scope_check": _arch_tpl_layers_csharp,
+    },
+}
+
+
+def _arch_tpl_switch_flags():
+    """指令列要開哪些開關旗標:各棧開關表的聯集(開關 → 選項,照第一次出現的順序);哪個棧收哪幾個由 _arch_tpl_args_error 判。"""
+    out = {}
+    for row in _ARCH_TPL_STACKS.values():
+        for k, opts in row["switches"].items():
+            out[k] = out.get(k, ()) + tuple(o for o in opts if o not in out.get(k, ()))
+    return out
+
+
+def _arch_tpl_render(root, row, switches, root_pkg, norm, node, sw_text):
+    """讀這個棧(row)的開關資料檔、填佔位字、照開關組出 → ((節點, 測試檔), None) 或 (None, 原因)。"""
     import datetime as _dt
-    text = _note_template_fill(root, _ARCH_TPL_ANDROID, {})
+    text = _note_template_fill(root, row["data"], {})
     if text is None:
         return None, "找不到這支檔(跑一次 lumos update)"
-    blocks, why = _arch_tpl_blocks(text)
+    blocks, why = _arch_tpl_blocks(text, row["switches"])
     if blocks is None:
         return None, why
     today = _dt.datetime.now(_dt.timezone.utc).astimezone().date()
     slots = {
         "FIELDS": f"[依據:人] [since:{today.isoformat()}] [retire:人裁] [until:{_arch_tpl_until(today).isoformat()}] [confirmed:{today.isoformat()}]",
         "ROOT": root_pkg,
-        # JSON 字串大致就是 Kotlin 字串字面值,只差 $ 會被當樣板(代碼審 r1 正確性席 F2;跟感染觀測的觀測檔路徑共用 _kotlin_str_lit)
-        "SCOPE_LIST": ", ".join(_kotlin_str_lit(s) for s in norm),
+        "ROOT_RE": root_pkg.replace(".", "\\."),   # 放進正規式用:點號跳脫(--root 只會有英數、底線與點號)
+        # JSON 字串大致就是 Kotlin 字串字面值,只差 $ 會被當樣板(代碼審 r1 正確性席 F2;跟感染觀測的觀測檔路徑共用 _kotlin_str_lit);
+        # 別的棧用自己那列的字面值函式
+        "SCOPE_LIST": ", ".join(row["str_lit"](s) for s in norm),
         "SCOPE_TEXT": "、".join(f"`{s}`" for s in norm),
         "NODE_TITLE": node.split("/")[-1],
         "SWITCHES": sw_text,
     }
-    return _arch_tpl_compose(blocks, switches, slots)
+    return _arch_tpl_compose(blocks, switches, slots, row["test_fun_re"])
 
 
-def cmd_arch_template(stack, root_pkg, scopes, switches, node="Systems/Android目標架構", section=None):
-    """lumos arch-template android:照六個開關組出目標架構節點、arch_targets、舊檔清單(new-only)、Konsist 架構測試。
-    只讀不寫:--print 印單段原文(讓人重導向或用寫檔工具存),不帶印四段預覽加存放位置。拒絕一律 rc 2。"""
+def _arch_tpl_inputs(root, stack, row, root_pkg, scopes, node, want_legacy):
+    """產生器動手組之前要從專案讀的三樣:範圍底下的檔、arch_targets 宣告、舊檔清單(want_legacy 才收)。
+    回 (範圍, 宣告, 舊檔清單或 None, None);任何一步不成立回 (None, None, None, 原因),順序照範圍 → 範圍合不合這個棧 → 宣告 → 舊檔清單。"""
+    under, why = _arch_tpl_scopes(root, scopes, row["scope_short"])
+    if under is None:
+        return None, None, None, why
+    why = _arch_tpl_scope_fit(stack, root_pkg, under)
+    if why:
+        return None, None, None, why
+    targets, why = _arch_tpl_targets(list(under), node)
+    if targets is None:
+        return None, None, None, why
+    legacy = None
+    if want_legacy:
+        legacy, why = _arch_tpl_legacy(under, row["legacy_file"])
+        if legacy is None:
+            return None, None, None, why
+    return under, targets, legacy, None
+
+
+def cmd_arch_template(stack, root_pkg, scopes, switches, node=None, section=None):
+    """lumos arch-template <棧>:照那個棧的開關組出目標架構節點、arch_targets、舊檔清單(new-only)、架構測試(android 是 Konsist、csharp 是 ArchUnitNET)。
+    只讀不寫:--print 印單段原文(讓人重導向或用寫檔工具存),不帶印四段預覽加存放位置。拒絕一律 rc 2。node 不給用那個棧的預設節點。"""
     import json as _j
 
     def fail(msg):
@@ -70410,27 +70639,21 @@ def cmd_arch_template(stack, root_pkg, scopes, switches, node="Systems/Android�
     root = _lens_repo_root(None)
     if root is None:
         return fail("目前目錄不在 git 專案裡")
-    under, why = _arch_tpl_scopes(root, scopes)
-    if under is None:
+    row = _ARCH_TPL_STACKS[stack]
+    node = row["node"] if node is None else node   # 只有「沒給」才用預設;空字串照舊往下走、由宣告回讀擋下(主線行為)
+    under, targets, legacy, why = _arch_tpl_inputs(root, stack, row, root_pkg, scopes, node, switches["legacy"] == "new-only")
+    if why:
         return fail(why)
     norm = list(under)
-    targets, why = _arch_tpl_targets(norm, node)
-    if targets is None:
-        return fail(why)
-    legacy = None
-    if switches["legacy"] == "new-only":
-        legacy, why = _arch_tpl_legacy(under)
-        if legacy is None:
-            return fail(why)
-    sw_text = "、".join(f"{k}={switches[k]}" for k in _ARCH_TPL_SWITCHES)
-    got, why = _arch_tpl_render(root, switches, root_pkg, norm, node, sw_text)
+    sw_text = "、".join(f"{k}={switches[k]}" for k in row["switches"])
+    got, why = _arch_tpl_render(root, row, switches, root_pkg, norm, node, sw_text)
     if got is None:
-        return fail(f"開關資料檔 {_ARCH_TPL_ANDROID}:{why}")
+        return fail(f"開關資料檔 {row['data']}:{why}")
     parts = {"node": got[0], "targets": _j.dumps(targets, ensure_ascii=False, indent=2) + "\n", "legacy": legacy, "test": got[1]}
     if section is not None:
         sys.stdout.write(parts[section])
         return 0
-    _arch_tpl_print_preview(root, parts, node, norm[0], root_pkg, sw_text)
+    _arch_tpl_print_preview(root, parts, node, row["test_where"](norm[0], root_pkg), sw_text)
     return 0
 
 
@@ -92093,7 +92316,7 @@ HELP_WHEN = {
     "anchor": "測試 / hook 檔有沒有被動過:verify 比對,approve 核可並留痕。",
     "python-path": "git 掛鉤用來挑直譯器:印一支 Python 3.14 以上的絕對路徑;有設 LUMOS_PYTHON 就只認它,不合格回 2 並說明。",
     "enforcement": "各層防護現在到底有沒有生效(唯讀):hooks 註冊了嗎、pre-commit/pre-push 接了嗎、CI/anchor 在不在。",
-    "arch-template": "Android 專案要採用目標架構(MVVM 加 DDD)時:先照技能文件 target-arch-android-template.md 問人六個開關,再敲 `lumos arch-template android --root <根套件> --scope <目錄> --modules … --legacy … --usecase … --ddd … --interfaces … --ui-state …` 看預覽,用 `--print node|targets|legacy|test` 取單段原文存檔。只讀,不寫任何檔。",
+    "arch-template": "Android 專案要採用目標架構(MVVM 加 DDD)時:先照技能文件 target-arch-android-template.md 問人六個開關,再敲 `lumos arch-template android --root <根套件> --scope <目錄> --modules … --legacy … --usecase … --ddd … --interfaces … --ui-state …` 看預覽,用 `--print node|targets|legacy|test` 取單段原文存檔。只讀,不寫任何檔。C# 後端(分層加 DDD)用 `lumos arch-template csharp --root <根命名空間> --scope <各層專案目錄> --modules … --legacy … --ddd … --events …`,架構測試那一段是 ArchUnitNET 測試專案的多支檔。",
     "spec-freeze": "設計審派工前凍結計劃:計劃在會談目錄時敲 `lumos spec-freeze <計劃> --out governance/review-reports/<編號>/rN-snapshot.md`;計劃在別的工作樹時,先在那裡敲 `lumos spec-freeze <計劃>`(不帶 --out,只建不掛分支的提交、印那一行),再回會談目錄敲 `lumos spec-freeze <完整提交編號>:<路徑> --out governance/review-reports/<編號>/rN-snapshot.md`。印的那行 `LUMOS-SPEC: <完整提交編號>:<路徑>` 貼進派工詞(只對 Claude 編排有效)。不動分支、ref 與 index;--out 只收執行所在 repo 的 governance/review-reports/ 底下,已存在而且內容不同就拒絕。",
     "dispatch-lens": "代碼審派工詞的固定席鏡頭:Claude 側 hook 自動叫;Codex 編排時派工前一刻敲 `--arm <base>..<head> --seats N`(子代理開場各領一席,10 分 TTL),派完 `--disarm`。手動看內容給 <base>..<head>(從 base 讀,合約行原文附上、隱藏字元轉成看得見的寫法;base 不在主線→rc4 放行)。",
     "verify": "比對驗證器檔案指紋與基準線,不符 rc1。",
@@ -93114,15 +93337,19 @@ def main():
                    help="凍結快照寫到哪:只收執行所在 repo 的 governance/review-reports/ 底下(例:governance/review-reports/<編號>/rN-snapshot.md);"
                         "已存在而且內容不同就拒絕,要凍新的一輪換新的檔名。計劃在別的工作樹時,在那裡不帶 --out(只建提交、印那一行),回會談目錄用提交寫法帶 --out")
     p.add_argument("--json", dest="freeze_json", action="store_true", help="JSON:{line,spec_commit,spec_blob,spec_path,out};失敗印 {freeze_fail}")
-    p = sub.add_parser("arch-template", help="採用目標架構時:照訪談的六個開關組出節點、arch_targets、舊檔清單與 Konsist 架構測試(只讀,印到終端)")
-    p.add_argument("at_stack", choices=["android"], help="技術棧(目前只有 android)")
-    p.add_argument("--root", dest="at_root", required=True, help="根套件(例:com.example.app)")
+    p = sub.add_parser("arch-template", help="採用目標架構時:照訪談的開關組出節點、arch_targets、舊檔清單與架構測試(android 是 Konsist、csharp 是 ArchUnitNET;只讀,印到終端)")
+    p.add_argument("at_stack", choices=list(_ARCH_TPL_STACKS), help="技術棧;各棧收的開關不同,給了那個棧不收的會擋下並列出它收哪些")
+    p.add_argument("--root", dest="at_root", required=True, help="android:根套件(例:com.example.app);csharp:根命名空間(例:Shop)")
     p.add_argument("--scope", dest="at_scope", action="append", default=[],
                    help="套用目標架構的目錄(repo 相對、至少兩段、不收萬用字元;可重複,多模組每個模組各給一個)")
-    for _k, _opts in _ARCH_TPL_SWITCHES.items():
+    for _k, _opts in _arch_tpl_switch_flags().items():
+        _who = "、".join(_s for _s, _row in _ARCH_TPL_STACKS.items() if _k in _row["switches"])
+        _only = "".join(f";{_s} 只收 {' / '.join(_row['switches'][_k])}" for _s, _row in _ARCH_TPL_STACKS.items()
+                        if _k in _row["switches"] and tuple(_row["switches"][_k]) != tuple(_opts))
         p.add_argument("--" + _k.replace("_", "-"), dest="at_" + _k, choices=list(_opts), default=None,
-                       help=f"開關 {_k}:{' / '.join(_opts)}(沒有預設值,照訪談答案明給)")
-    p.add_argument("--node", dest="at_node", default="Systems/Android目標架構", help="目標節點(預設 Systems/Android目標架構)")
+                       help=f"開關 {_k}:{' / '.join(_opts)}(沒有預設值,照訪談答案明給;{_who} 收{_only})")
+    p.add_argument("--node", dest="at_node", default=None,
+                   help="目標節點(預設:" + "、".join(f"{_s} 是 {_row['node']}" for _s, _row in _ARCH_TPL_STACKS.items()) + ")")
     p.add_argument("--print", dest="at_print", choices=list(_ARCH_TPL_PRINTS), default=None,
                    help="只印這一段的原文(node / targets / legacy / test);不帶印四段預覽加存放位置")
     p = sub.add_parser("impact", help="動手前算出哪些知識圖譜節點會被 code 改動波及")
@@ -93668,7 +93895,7 @@ def main():
                               ack=args.waive_ack, ack_all=args.waive_all, diff=args.waive_diff)
     if args.cmd == "arch-template":
         return cmd_arch_template(args.at_stack, args.at_root, args.at_scope,
-                                 {k: getattr(args, "at_" + k) for k in _ARCH_TPL_SWITCHES},
+                                 {k: getattr(args, "at_" + k) for k in _arch_tpl_switch_flags()},
                                  node=args.at_node, section=args.at_print)
     if args.cmd == "spec-freeze":
         return cmd_spec_freeze(args.freeze_plan, args.freeze_out, as_json=args.freeze_json)

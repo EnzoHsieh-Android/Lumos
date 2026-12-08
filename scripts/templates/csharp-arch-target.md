@@ -43,7 +43,7 @@
 === frag ddd=lite NOT_VALUE
 .And().AreNotRecord()
 === frag events=outbox OR_DOMAIN_EVENT
- || Anchors.DomainEvent.IsAssignableFrom(t)
+ || Anchors.IsA(Anchors.DomainEvent, t)
 === frag events=none OR_DOMAIN_EVENT
 
 === frag legacy=all LEGACY_PROJECT
@@ -298,6 +298,27 @@ internal static class Anchors
     public static Type AggregateRoot => Find(Layers.DomainAssembly, "{{ROOT}}.Domain.SeedWork.AggregateRoot");
     public static Type Entity => Find(Layers.DomainAssembly, "{{ROOT}}.Domain.SeedWork.Entity");
     public static Type ValueObject => Find(Layers.DomainAssembly, "{{ROOT}}.Domain.SeedWork.IValueObject");
+
+    /// <summary>type 是不是 anchor 或它的衍生。基底型別是泛型(Entity&lt;TId&gt;,全名寫成 Entity`1)時 anchor 是開放泛型,
+    /// 反射的 IsAssignableFrom 對開放泛型一律回否(Order 繼承的是封閉的 Entity&lt;Guid&gt;),所以改沿基底鏈與介面找「泛型定義等於 anchor」的那一層。</summary>
+    public static bool IsA(Type anchor, Type type)
+    {
+        if (!anchor.IsGenericTypeDefinition)
+        {
+            return anchor.IsAssignableFrom(type);
+        }
+
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (current.IsGenericType && current.GetGenericTypeDefinition() == anchor)
+            {
+                return true;
+            }
+        }
+
+        return type.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == anchor);
+    }
+
 === code ddd=full,events=outbox
     public static Type DomainEvent => Find(Layers.DomainAssembly, "{{ROOT}}.Domain.SeedWork.IDomainEvent");
 === code *
@@ -638,7 +659,7 @@ public class ArchitectureRules
     private static Type[] DomainTypes =>
         DomainAssembly.GetTypes().Where(t => global::System.Text.RegularExpressions.Regex.IsMatch(t.Namespace ?? "", DomainNamespace)).ToArray();
 
-    private static Type[] AggregateRoots => DomainTypes.Where(t => !t.IsAbstract && Anchors.AggregateRoot.IsAssignableFrom(t)).ToArray();
+    private static Type[] AggregateRoots => DomainTypes.Where(t => !t.IsAbstract && Anchors.IsA(Anchors.AggregateRoot, t)).ToArray();
 
     // 反射拿到的泛型型別名字帶反引號加個數的尾巴(IRepository`1):比名字之前先去掉,不然泛型的倉儲介面整個看不到
     private static string BareName(Type type) => type.Name.Contains('`') ? type.Name.Substring(0, type.Name.IndexOf('`')) : type.Name;
@@ -675,7 +696,7 @@ public class ArchitectureRules
         }
 
         var leaks = DomainTypes
-            .Where(t => Anchors.Entity.IsAssignableFrom(t) || Anchors.ValueObject.IsAssignableFrom(t){{OR_DOMAIN_EVENT}})
+            .Where(t => Anchors.IsA(Anchors.Entity, t) || Anchors.IsA(Anchors.ValueObject, t){{OR_DOMAIN_EVENT}})
             .SelectMany(t => t.GetMembers(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
             .Where(m => m switch
             {
@@ -719,7 +740,8 @@ public class ArchitectureRules
 
         var roots = AggregateRoots;
         var holders = DomainTypes
-            .Where(t => Anchors.Entity.IsAssignableFrom(t) && !t.IsAbstract)
+            // 抽象的實體基底也查:下面只看每個型別自己宣告的欄位(DeclaredOnly),跳過抽象類別的話,寫在基底的欄位沒有任何型別會查到
+            .Where(t => Anchors.IsA(Anchors.Entity, t))
             .SelectMany(t => t.GetFields(all).Select(f => (Owner: t, Member: f.Name, Type: f.FieldType)))
             .Where(x => Unwrap(x.Type).Any(inner => roots.Contains(inner) && inner != x.Owner))
             .Select(x => $"{x.Owner.FullName} 的欄位 {x.Member} 持有 {x.Type.Name}")

@@ -1,6 +1,6 @@
 # DDD 目標架構範本
 
-專案想讓新模組照 DDD(領域驅動設計)寫、又不想被架構對齊審查席判成「跟舊鄰居不一樣」時,用這份範本開一篇目標架構節點,再在 `.lumos/config.json` 的 `arch_targets` 宣告哪些目錄照它審。機制本身見 [06-代碼審與推送.md](06-代碼審與推送.md) 的 `arch_targets` 那一列;單源 Projects/架構對齊可宣告目標架構_計劃、Projects/DDD目標架構範本_計劃。
+專案想讓新模組照 DDD(領域驅動設計)寫、又不想被架構對齊審查席判成「跟舊鄰居不一樣」時,用這份範本開一篇目標架構節點,再在 `.lumos/config.json` 的 `arch_targets` 宣告哪些目錄照它審。機制本身見 [06-代碼審與推送.md](06-代碼審與推送.md) 的 `arch_targets` 那一列;單源 Projects/架構對齊可宣告目標架構_計劃、Projects/DDD目標架構範本_計劃。C# 後端專案不用抄這份:改用產生器,見 [target-arch-csharp-template.md](target-arch-csharp-template.md)。
 
 ## 採用步驟
 
