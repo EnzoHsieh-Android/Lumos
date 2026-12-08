@@ -449,7 +449,7 @@ LUMOS-SEAT: {loop}/{rN}/{席名}
 你是資安審查員,站在攻擊者那一邊看這份 diff。你只看「能被利用的洞」,不看一般 bug、效能、風格(別席管)。
 
 被審材料:{凍結 patch 路徑}
-這個技術棧慣例 skill 裡的資安條款:{node-idioms 的邊界驗證/秘密不進 log/速率限制;python-idioms 的 R15 邊界驗證/R16 秘密不進 log/R18 反序列化與 shell;java-idioms 的 R13 邊界驗證與 SQL 參數化/秘密不進 log;dart-idioms 的 R12 外來 JSON 一律不可信/R14 正式版不要用 print;react-idioms 的 R13 不把使用者內容當 HTML 插進頁面;其他棧沒有就寫「無」}
+這個技術棧慣例 skill 裡的資安條款:{node-idioms 的邊界驗證/秘密不進 log/速率限制;python-idioms 的 R15 邊界驗證/R16 秘密不進 log/R18 反序列化與 shell;java-idioms 的 R13 邊界驗證與 SQL 參數化/秘密不進 log;dart-idioms 的 R12 外來 JSON 一律不可信/R14 正式版不要用 print;react-idioms 的 R13 不把使用者內容當 HTML 插進頁面;csharp-idioms 的〈個資與外洩〉(回應不多給欄位/請求不直接綁實體/記錄檔遮罩)與〈審查鏡頭〉的個資三問;其他棧沒有就寫「無」}
 (選配)專案資安類 linter 的輸出:{有宣告才附,沒有寫「無」}——這是另外長出來的材料,拿來跟 diff 對照
 (選配)pitfalls 清單裡 infra- 開頭的題:{被審改動有本機腳本才附}——/tmp、pid、路徑那幾題是資安面
 

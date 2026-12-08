@@ -115,7 +115,7 @@ REVISIT:2026-12-13 若那時有 .NET 專案真的需要這道閘，把「攤開�
 | **Meziantou.Analyzer** | C# 最佳實踐 | 建議補 |
 | **Microsoft.CodeAnalysis.NetAnalyzers** | 第一方基線(nullable/async/平台相容) | .NET10 SDK 內建,獨立 nuget 供舊 SDK |
 | **Microsoft.VisualStudio.Threading.Analyzers** | async/併發死鎖 | async 後端(如 LandmarkMember)重點 |
-| **NetAnalyzers 的資安規則**(SDK 內建,不加套件) | 專案檔或 Directory.Build.props 加 `<AnalysisModeSecurity>All</AnalysisModeSecurity>` 開起來(例:CA5404 管權杖驗證參數被關掉) | 2026-12-08 補([[Projects/CSharp資安靜態檢查_計劃]]):CA5404 只管四個屬性,關簽章驗證、關 HTTPS 中繼資料沒有任何分析器告警;開分析器那一筆只改專案檔、單獨推;同一批改動關規則或拿掉分析器時新的壞寫法不擋也沒提醒。接法與注意事項在 csharp-idioms 的〈資安分析器配方〉,誰抓什麼、哪些沒檢查在它型錄的〈資安涵蓋〉;另可加 SonarAnalyzer.CSharp(上面那列),SecurityCodeScan 可選(沒裝過、維護狀態沒查) |
+| **NetAnalyzers 的資安規則**(SDK 內建,不加套件) | 專案檔或 Directory.Build.props 加 `<AnalysisModeSecurity>All</AnalysisModeSecurity>` 開起來(例:CA5404 管權杖驗證參數被關掉) | 2026-12-08 補([[Projects/CSharp資安靜態檢查_計劃]]):CA5404 只管四個屬性,關簽章驗證、關 HTTPS 中繼資料沒有任何分析器告警;開分析器那一筆只改專案檔、單獨推;同一批改動關規則或拿掉分析器時新的壞寫法不擋也沒提醒。接法與注意事項在 csharp-idioms 的〈資安分析器配方〉,誰抓什麼、哪些沒檢查在它型錄的〈資安涵蓋〉;另可加 SonarAnalyzer.CSharp(上面那列),SecurityCodeScan 不建議(最新版是 2022 年 9 月,之後沒有發版;2026-12-08 查) |
 
 推薦組合:NetAnalyzers(基線) + StyleCop(風格) + Roslynator(簡化) + 選 SonarAnalyzer(深度)。
 
@@ -353,7 +353,7 @@ AST 級結構比對（比 regex 誤報少、表達力強），多語言單一引
 | 工具 | 用途 | 座標 | 實測（2026-09-13） |
 |---|---|---|---|
 | **semgrep** | 跨語言的社群規則庫；規則本身是一小段模式比對，自己也寫得出來 | `pypi:semgrep` | 1.177.0；不用登入可用（`p/python` 151 條規則、含下載約 2 秒）；登入才有更多免費規則 |
-| **OSV-Scanner** | 依賴層：已知漏洞與捏造的套件版本，11+ 生態系 | `github:google/osv-scanner` | **未實跑**（只查過官方文件）；已知限制：SARIF 嚴重度一律標 warning，不能用嚴重度分級 |
+| **OSV-Scanner** | 依賴層：已知漏洞與捏造的套件版本，11+ 生態系 | `github:google/osv-scanner` | 2026-12-08 實跑過 2.5.1（只跑 C# 的 NuGet 鎖檔，見 [[Projects/CSharp資安第三方掃描_計劃]]；其他生態系沒跑）；已知限制：SARIF 嚴重度一律標 warning，不能用嚴重度分級 |
 
 **怎麼宣告給工具鏈用**：見 [[Systems/pitfalls-lint-adapter]]（程式碼與依賴層各有自己的宣告檔，格式與佔位符都寫在那裡）。
 
