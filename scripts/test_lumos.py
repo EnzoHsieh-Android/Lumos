@@ -142378,12 +142378,14 @@ _CSPACK_LEVELS = {"cs-empty-catch": "rules", "cs-async-void": "rules-unwired", "
                   "cs-auth-addauthorization-without-fallbackpolicy": "rules-unwired", "cs-auth-http-endpoint-literal": "rules-unwired",
                   "cs-auth-tvp-literal-signing-key": "rules-unwired", "cs-auth-signature-validator-returns-token": "rules-unwired",
                   "cs-auth-minimal-endpoint-without-authorization": "rules-unwired",
-                  "cs-auth-useauthorization-without-prior-useauthentication": "rules-unwired", "cs-auth-open-redirect-nonliteral": "rules-unwired"}
-# 已知誤報樣本(review-fp- 開頭)與命中它們的停放級規則:地基 1 支加資安 5 支(計劃〈實測〉八)
+                  "cs-auth-useauthorization-without-prior-useauthentication": "rules-unwired", "cs-auth-open-redirect-nonliteral": "rules-unwired",
+                  "cs-metriccollector-null-scope": "rules-unwired"}   # 末列:[[Projects/CSharp_OpenTelemetry指標條款_計劃]] 範圍 4,停放級(SGC-4)
+# 已知誤報樣本(review-fp- 開頭)與命中它們的停放級規則:地基 1 支加資安 5 支(計劃〈實測〉八),加指標規則 1 支(指標條款計劃範圍 4)
 _CSPACK_FP_FILES = ["cs-auth-addauthorization-without-fallbackpolicy/review-fp-BuilderSetFallback.cs",
                     "cs-auth-minimal-endpoint-without-authorization/review-fp-GroupAuthorized.cs",
                     "cs-auth-open-redirect-nonliteral/review-fp-CheckedWithIsLocalUrl.cs", "cs-auth-tvp-literal-signing-key/review-fp-ConfigKeyName.cs",
-                    "cs-auth-useauthorization-without-prior-useauthentication/review-fp-MinimalHostAutoAdds.cs", "cs-task-result/review-fp-ActionResult.cs"]
+                    "cs-auth-useauthorization-without-prior-useauthentication/review-fp-MinimalHostAutoAdds.cs",
+                    "cs-metriccollector-null-scope/review-fp-WrappedNew.cs", "cs-task-result/review-fp-ActionResult.cs"]
 # 計劃範圍 3、S22(代碼審 r1 c1 改):規則層 ignores 只用檔名、不用目錄名——ast-grep 拿整條絕對路徑比 glob,**/bin/** 會被祖先目錄命中。
 # 清單來源:Roslyn 認產生碼的檔名慣例(GeneratedCodeUtilities.IsGeneratedCodeFile:TemporaryGeneratedFile_ 開頭,
 # .designer、.generated、.g、.g.i 結尾;https://github.com/dotnet/roslyn/blob/main/src/Compilers/Core/Portable/SourceGeneration/GeneratedCodeUtilities.cs),
@@ -142487,7 +142489,7 @@ def t_csharp_rulepack_samples():
     m = _ktpack()
     pack = _cspack_repo() / _CSPACK_REL
     got = {r["id"]: r["dir"] for r in m.alert_load_rules(pack)}
-    check("S1 規則分級照計劃分級表(接閘只有 cs-empty-catch、通用三條與資安 11 條停放)", got == _CSPACK_LEVELS, str(got))
+    check("S1 規則分級照計劃分級表(接閘只有 cs-empty-catch、通用三條、指標規則一條與資安 11 條停放)", got == _CSPACK_LEVELS, str(got))
     for rid in _CSPACK_LEVELS:
         for kind in ("bad", "good"):
             fs = sorted((pack / "samples" / kind / rid).glob("*.cs"))
@@ -142506,8 +142508,8 @@ def t_csharp_rulepack_samples():
         print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
         return
     rc, o = _cspack_cli(_cspack_repo(), sg)
-    check("S1 真規則包共用自檢 rc0、印通過與 15 條規則(接閘 1、覆核 0、停放 14)", rc == 0 and "通過" in o and "15 條規則" in o
-          and "接閘 1" in o and "覆核 0" in o and "停放 14" in o, f"rc={rc} {o[-600:]}")
+    check("S1 真規則包共用自檢 rc0、印通過與 16 條規則(接閘 1、覆核 0、停放 15)", rc == 0 and "通過" in o and "16 條規則" in o
+          and "接閘 1" in o and "覆核 0" in o and "停放 15" in o, f"rc={rc} {o[-600:]}")
     hits = m.alert_scan(sg, pack, "sgconfig.yml", pack / "samples" / "bad" / "cs-empty-catch" / "EmptyCatch.cs")
     check("S1 接閘設定掃 EmptyCatch.cs 恰好 3 筆 cs-empty-catch(第 13、23、32 行)",
           hits is not None and [(h[0], h[2]) for h in hits] == [("cs-empty-catch", 13), ("cs-empty-catch", 23), ("cs-empty-catch", 32)], str(hits))
@@ -142570,7 +142572,7 @@ def t_csharp_rulepack_good_cross_rule():
     for shape in ("_log.Error(e)", "catch (OperationCanceledException) { }", ") when (", "EventArgs", "override async void", "ActionResult<"):
         check(f"S2 好例含易誤報形狀 {shape}", shape in text, "")
     fp = [f for f in sorted(good.rglob("*.cs")) if f.name.startswith(m.REVIEW_FP_PREFIX)]
-    check("S2 已知誤報樣本是地基 1 支加資安 5 支(_CSPACK_FP_FILES)", [f"{f.parent.name}/{f.name}" for f in fp] == _CSPACK_FP_FILES, str(fp))
+    check("S2 已知誤報樣本是地基 1 支、資安 5 支、指標規則 1 支(_CSPACK_FP_FILES)", [f"{f.parent.name}/{f.name}" for f in fp] == _CSPACK_FP_FILES, str(fp))
     sg = _ktpack_sg()
     if not sg:
         print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
@@ -142584,7 +142586,7 @@ def t_csharp_rulepack_good_cross_rule():
         check(f"S2 {f.parent.name}/{f.name}:接閘與覆核 0 命中、停放級命中而且只有 {f.parent.name}",
               fph["sgconfig.yml"] == [] and fph["sgconfig-review.yml"] == [] and bool(fph["sgconfig-unwired.yml"])
               and {h[0] for h in fph["sgconfig-unwired.yml"]} == {f.parent.name}, str(fph))
-    check("S2 六支已知誤報樣本涵蓋六條停放級規則", len({f.parent.name for f in fp}) == 6, str(sorted({f.parent.name for f in fp})))
+    check("S2 七支已知誤報樣本涵蓋七條停放級規則", len({f.parent.name for f in fp}) == 7, str(sorted({f.parent.name for f in fp})))
     bad_catch = "class X { void M() { try { F(); } catch { } } }\n"
     roots = [_cspack_copy() for _ in range(3)]
     try:
@@ -142765,8 +142767,8 @@ def t_csharp_rulepack_messages_cite_catalog():
     probs = m.alert_rule_problems(rules, "cs-", "SGC-")
     check("S11 真規則包的訊息與 id 全過", probs == [], str(probs[:5]))
     codes = sorted(m.alert_rule_code(r, "SGC-") for r in rules)
-    want_codes = sorted(["SGC-1", "SGC-2", "SGC-3", "SGC-5", *_CSSEC_CODES.values()])
-    check("S11 地基四條的型錄代號是 SGC-1、2、3、5,加資安 11 條的 SGC-6、7、8、10 到 15、17、18(不重複)", codes == want_codes, str(codes))
+    want_codes = sorted(["SGC-1", "SGC-2", "SGC-3", "SGC-4", "SGC-5", *_CSSEC_CODES.values()])
+    check("S11 地基四條的型錄代號是 SGC-1、2、3、5,指標規則 SGC-4,加資安 11 條的 SGC-6、7、8、10 到 15、17、18(不重複)", codes == want_codes, str(codes))
     fake = [
         {"id": "cs-a", "dir": "rules", "file": "cs-a.yml", "severity": "warning", "message": "沒有代號;改成 await"},
         {"id": "cs-b", "dir": "rules", "file": "cs-b.yml", "severity": "warning", "message": "[API-3]別的型錄的代號;改成 await"},
@@ -143584,7 +143586,7 @@ _CSSEC_CODES = {
 _CSSEC_LIST_RULE = "cs-auth-addauthorization-without-fallbackpolicy"   # 清單型:嚴重度 info,其餘 10 條 warning(計劃範圍 2)
 # ★保留代號常數★(計劃範圍 9;S5 與 S22 共用):編過號但沒入包的代號,不准出現在規則訊息、〈告警型錄〉表列、〈資安涵蓋〉節;
 # 型錄〈告警型錄〉節首段「這幾個代號保留、不拿去編別的規則」那一句列的代號(範圍寫法展開後)要跟這裡是同一個集合。
-# 第二批入包或撤掉一條規則時改這裡,同時改節首段那一句(計劃附錄 G 的步驟);不含 SGC-4(第 5 層的事)。
+# 第二批入包或撤掉一條規則時改這裡,同時改節首段那一句(計劃附錄 G 的步驟);不含 SGC-4(第 5 層的指標規則,已入包)。
 _CSSEC_RESERVED = ("SGC-9", "SGC-16", "SGC-19", "SGC-20", "SGC-21", "SGC-22", "SGC-23", "SGC-24", "SGC-25")
 # 計劃預期值表 S2、S3:停放設定掃壞例,每條規則命中自己壞例的檔與行號(合計 33 處)
 _CSSEC_BAD_HITS = {
@@ -143607,7 +143609,8 @@ _CSSEC_FP_HITS = {
     "cs-auth-useauthorization-without-prior-useauthentication": ("review-fp-MinimalHostAutoAdds.cs", [8]),
     "cs-auth-open-redirect-nonliteral": ("review-fp-CheckedWithIsLocalUrl.cs", [17, 22])}
 _CSSEC_PLAIN_GOOD = 13     # 不是 review-fp- 開頭的資安好例支數(計劃預期值表 S2)
-_CSSEC_SAMPLE_TOTALS = {"sgconfig.yml": 3, "sgconfig-review.yml": 0, "sgconfig-unwired.yml": 52}   # 三級設定掃整個 samples/ 的處數(計劃〈實測〉十一、十二)
+# 三級設定掃整個 samples/ 的處數(計劃〈實測〉十一、十二的 52 處,加指標規則的壞例 4 處與已知誤報樣本 1 處)
+_CSSEC_SAMPLE_TOTALS = {"sgconfig.yml": 3, "sgconfig-review.yml": 0, "sgconfig-unwired.yml": 57}
 _CSSEC_CFGS = ("sgconfig.yml", "sgconfig-review.yml", "sgconfig-unwired.yml")
 _CSSEC_MIN_RULE = ('id: {rid}\nlanguage: csharp\nseverity: {sev}\nmessage: "[SGC-1]測試用的假規則;改成別的寫法"\n'
                    "rule:\n  pattern: ZzNoSuchCall.Qq()\n")
@@ -143723,7 +143726,7 @@ def t_csharp_rulepack_security_not_wired():
 def t_csharp_rulepack_security_rules():
     """[S2] 停放設定掃資安壞例:11 條各自命中自己的壞例,檔名、處數、行號等於計劃預期值表(合計 33 處,沒有被別條命中);
     13 支不是 review-fp- 開頭的資安好例三級設定都 0 命中(含 FrameworkRejectsAnyOrigin.cs:AllowAnyOrigin 配 AllowCredentials 框架自己會擋,不抓);
-    五支 review-fp- 好例各自只被所屬那條停放級規則命中(行號照表,合計 8 處);三級設定掃整個 samples/ 是接閘 3、覆核 0、停放 52 處。
+    五支 review-fp- 好例各自只被所屬那條停放級規則命中(行號照表,合計 8 處);三級設定掃整個 samples/ 是接閘 3、覆核 0、停放 57 處(資安與地基 52 處,加指標規則 5 處)。
     翻紅釘:SGC-8 的正規式拿掉 (?s)(不認換行)→ 第 22、31 行不中、點名那條;SGC-10 拿掉「只認最外層呼叫」那個結構條件 →
     共用自檢照樣通過(它只要求至少命中一處)、這裡的逐行比對會紅。"""
     print("t_csharp_rulepack_security_rules")
@@ -143750,7 +143753,7 @@ def t_csharp_rulepack_security_rules():
               bool(got) and all(v == [] for v in got.values()), str({k: v for k, v in got.items() if v != []})[:400])
     scans = {cfg: _cssec_scan(m, sg, pack, cfg, pack / "samples") for cfg in _CSSEC_CFGS}
     totals = {cfg: None if g is None else len(g) for cfg, g in scans.items()}
-    check("S2 三級設定掃整個 samples/:接閘 3、覆核 0、停放 52 處", totals == _CSSEC_SAMPLE_TOTALS, str(totals))
+    check("S2 三級設定掃整個 samples/:接閘 3、覆核 0、停放 57 處", totals == _CSSEC_SAMPLE_TOTALS, str(totals))
     roots = [_cspack_copy() for _ in range(2)]
     try:
         ra, rb = (r / _CSPACK_REL for r in roots)
@@ -143827,23 +143830,23 @@ def _cssec_strip_auth(root):
 
 
 def t_csharp_rulepack_security_selfcheck():
-    """[S4] 加了第一批資安規則的規則包跑共用自檢(--fp-must-hit --require-ignores):結束碼 0、印「告警規則包自檢通過:15 條規則(接閘 1、覆核 0、停放 14)」;
-    把複本的資安規則整批拿掉(加入前的樣子)再跑是「4 條規則、停放 3」,所以停放級多的正好是 11 條。六種改壞各以 1 結束並點名那條規則
+    """[S4] 加了第一批資安規則的規則包跑共用自檢(--fp-must-hit --require-ignores):結束碼 0、印「告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)」;
+    把複本的資安規則整批拿掉(加入前的樣子)再跑是「5 條規則、停放 4」,所以停放級多的正好是 11 條。六種改壞各以 1 結束並點名那條規則
     (訊息照計劃預期值表 S4 的 M1、M2、M6、M7、M9、M10 實跑原文)。
     翻紅釘:自檢不查型錄列 → M1 紅;不查 ignores → M2 紅;不查分號 → M6 紅;不查字數 → M7 紅;不查缺壞例 → M9 紅;好例跨規則不查 → M10 紅。"""
     print("t_csharp_rulepack_security_selfcheck")
     import shutil as _sh
     sg = _cssec_need_sg()
     code, out = _cspack_cli(_cspack_repo(), sg)
-    check("S4 真規則包共用自檢 rc0,最後一行是「告警規則包自檢通過:15 條規則(接閘 1、覆核 0、停放 14)」",
-          code == 0 and out.strip().splitlines()[-1:] == ["告警規則包自檢通過:15 條規則(接閘 1、覆核 0、停放 14)"], f"rc={code} {out[-500:]}")
+    check("S4 真規則包共用自檢 rc0,最後一行是「告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)」",
+          code == 0 and out.strip().splitlines()[-1:] == ["告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)"], f"rc={code} {out[-500:]}")
     roots = [_cspack_copy() for _ in range(7)]
     try:
         r0, r1, r2, r6, r7, r9, r10 = roots
         _cssec_strip_auth(r0)
         code, out0 = _cspack_cli(r0, sg)
-        check("S4 拿掉資安規則的複本(加入前)印「4 條規則(接閘 1、覆核 0、停放 3)」→ 停放級多的正好 11 條",
-              code == 0 and out0.strip().splitlines()[-1:] == ["告警規則包自檢通過:4 條規則(接閘 1、覆核 0、停放 3)"], f"rc={code} {out0[-400:]}")
+        check("S4 拿掉資安規則的複本(加入前)印「5 條規則(接閘 1、覆核 0、停放 4)」→ 停放級多的正好 11 條",
+              code == 0 and out0.strip().splitlines()[-1:] == ["告警規則包自檢通過:5 條規則(接閘 1、覆核 0、停放 4)"], f"rc={code} {out0[-400:]}")
         cat = (r1 / _CSCAT_REL).read_text(encoding="utf-8")
         cut = "".join(ln for ln in cat.splitlines(keepends=True) if not ln.startswith("| SGC-7 |"))
         (r1 / _CSCAT_REL).write_text(cut, encoding="utf-8")
@@ -144499,7 +144502,7 @@ def t_csharp_rulepack_alert_read_oserror():
         errs = []
         with _mock.patch.object(_pl.Path, "read_text", _cssec_deny_reader(rf / _CSPACK_REL / flag_rel)):
             got = m.alert_load_rules(rf / _CSPACK_REL, errs)
-        check("S19 讀不了的那一支跳過、其他 14 條規則照常讀到、問題記成(級別目錄/檔名, 原因)", len(got) == 14 and "cs-auth-config-flag-false" not in {r["id"] for r in got}
+        check("S19 讀不了的那一支跳過、其他 15 條規則照常讀到、問題記成(級別目錄/檔名, 原因)", len(got) == 15 and "cs-auth-config-flag-false" not in {r["id"] for r in got}
               and errs == [(flag_rel, "讀不到規則檔(PermissionError:Permission denied)")], f"{len(got)} {errs}")
         for fn, label in ((lambda: m._load_rule_dirs(rf / _CSPACK_REL, m.ALERT_LEVELS), "_load_rule_dirs 沒傳 errors"),
                           (lambda: m.alert_load_rules(rf / _CSPACK_REL), "alert_load_rules 沒傳 errors")):
@@ -144527,7 +144530,7 @@ def t_csharp_rulepack_alert_read_oserror():
         check("S19 規則檔不是 UTF-8 時不印 Traceback、不印通過", "Traceback" not in out and "通過" not in out, out[-300:])
         errs = []
         got = m.alert_load_rules(rg / _CSPACK_REL, errs)
-        check("S19 不是 UTF-8 的那一支跳過、其他 14 條規則照常讀到", len(got) == 14 and len(errs) == 1 and errs[0][0] == flag_rel, f"{len(got)} {errs}")
+        check("S19 不是 UTF-8 的那一支跳過、其他 15 條規則照常讀到", len(got) == 15 and len(errs) == 1 and errs[0][0] == flag_rel, f"{len(got)} {errs}")
         try:
             m._load_rule_dirs(rg / _CSPACK_REL, m.ALERT_LEVELS)
             raised = None
@@ -144658,8 +144661,8 @@ def t_csharp_rulepack_loaded_rules_match():
         (root / _CSPACK_REL / "rules" / "cs-zz-empty.yml").write_text("", encoding="utf-8")
         (root / _CSPACK_REL / "rules" / "cs-zz-comment-only.yml").write_text("# 只有註解\n", encoding="utf-8")
         code, out = _cspack_cli(root, sg)
-        check("S23 既有規則檔只是檔頭多了 BOM(第一行是註解)、多一支空檔與一支只有註解的規則檔 → 照常通過、印 15 條",
-              first.startswith("#") and code == 0 and "告警規則包自檢通過:15 條規則" in out, f"rc={code} {out[-400:]}")
+        check("S23 既有規則檔只是檔頭多了 BOM(第一行是註解)、多一支空檔與一支只有註解的規則檔 → 照常通過、印 16 條",
+              first.startswith("#") and code == 0 and "告警規則包自檢通過:16 條規則" in out, f"rc={code} {out[-400:]}")
         cfg0 = _cspack_repo() / _CSPACK_REL / "sgconfig.yml"
         got = _ktpack().loaded_rule_ids(str(root / "no-such-sg"), cfg0)
         check("S23 --sg 指的執行檔不在(函式層)→ 問不到,原因是「ast-grep 跑不起來(FileNotFoundError)」", got == (None, "ast-grep 跑不起來(FileNotFoundError)"), str(got))
@@ -144825,7 +144828,7 @@ def _cs_alert_intro_problems(catalog):
 def t_csharp_alert_catalog_intro_pinned():
     """[S22] 型錄〈告警型錄〉節首段的五句規矩(代號不重用、停放的定義、ignores 不用資料夾名、建置資料夾靠 .gitignore、資安空號保留不拿去編別的規則)
     各恰好一次;節首段保留代號那一句列的代號(範圍寫法展開後)跟測試的保留代號常數是同一個集合(多一個少一個都算);常數裡的代號不出現在表列。
-    失敗訊息指出要改節首段那一句、還是測試裡的常數或整句清單。「SGC-4 保留給第 5 層計劃的指標規則」那一句不釘(第 5 層落地時本來就要改)。
+    失敗訊息指出要改節首段那一句、還是測試裡的常數或整句清單。「SGC-4 是第 5 層計劃的指標規則」那一句不釘(它不是保留代號,入包後由型錄表列與規則檔的比對守)。
     預期值:計劃範圍 9 與預期值表 S22。翻紅釘:拿掉一句 → 點名那一句;那一句出現兩次 → 點名次數 2;那一句少列 SGC-16 → 點名;
     那一句多列一個常數沒有的代號 → 點名;SGC-9 出現在表列 → 紅。"""
     print("t_csharp_alert_catalog_intro_pinned")
@@ -144849,8 +144852,8 @@ def t_csharp_alert_catalog_intro_pinned():
           len(got) == 1 and "多列了 SGC-26" in got[0] and any(g in got[0] for g in guide), str(got)[:300])
     got = _cs_alert_intro_problems(cat.replace("| SGC-7 | `cs-auth-config-flag-false`", "| SGC-9 | `cs-auth-config-flag-false`", 1))
     check("★改壞★ 保留代號 SGC-9 出現在表列 → 紅、指路", len(got) == 1 and "保留代號 SGC-9 出現在〈告警型錄〉表列" in got[0] and any(g in got[0] for g in guide), str(got)[:300])
-    got = _cs_alert_intro_problems(cat.replace("SGC-4 保留給第 5 層計劃的指標規則", "SGC-4 是第 5 層的指標規則", 1))
-    check("★對照★ 改掉「SGC-4 保留給第 5 層計劃的指標規則」那一句 → 不紅(這一句不釘)", "SGC-4 保留給第 5 層計劃的指標規則" in cat and got == [], str(got)[:300])
+    got = _cs_alert_intro_problems(cat.replace("SGC-4 是第 5 層計劃的指標規則", "SGC-4 給指標規則用", 1))
+    check("★對照★ 改掉「SGC-4 是第 5 層計劃的指標規則」那一句 → 不紅(這一句不釘)", "SGC-4 是第 5 層計劃的指標規則" in cat and got == [], str(got)[:300])
 
 
 def t_lint_new_worktree_csharp():
@@ -145051,6 +145054,210 @@ def t_stop_lint_hook_csharp():
         check("★對照★ 沒宣告 ast-grep 的 C# 專案 → 不擋", _slh_block(r3) is None and r3.returncode == 0, r3.stdout[-200:] + r3.stderr[-200:])
     finally:
         _sh.rmtree(base, ignore_errors=True)
+
+
+# ── C# 指標條款:技能文件小節與停放規則 cs-metriccollector-null-scope([[Projects/CSharp_OpenTelemetry指標條款_計劃]])──────────
+# 白話:指標像店裡的計數器。「下單後加一、標著是哪個管道下的單」在測試裡就驗得了(綁 [test:]);「尖峰 p95 低於 200 毫秒」要營運環境才看得到(只能 [manual:])。
+# 測試裡收集器的第一個參數要傳這支測試自己那台主機的工廠;傳 null 會聽到整個程序共用的那一個,平行測試互相汙染——停放規則抓的就是這個寫法。
+# 判準來源:計劃的驗收條款 S5 到 S8 與預期值表、重建實驗的寫法實掃表,不照規則 YAML 抄。
+
+_CSMC = "cs-metriccollector-null-scope"
+_CSMC_CODE = "SGC-4"                       # 型錄〈告警型錄〉節首段原本就保留給這條規則的代號(計劃〈已裁定〉2)
+_CSMC_MISS = ("known-miss-VariableAndDefault.cs", "known-miss-AssignCastCommentDefaultT.cs")
+_CSMC_FP = "review-fp-WrappedNew.cs"
+# (該不該報, 一行 C#, 這一行釘的是什麼)。放在類別層的寫 "field",其餘放進方法裡。
+_CSMC_SHAPES = (
+    (True, "field", 'private MetricCollector<long> _f = new(null, "X", "y");', "欄位宣告的目標型別 new"),
+    (True, "stmt", 'var a = new MetricCollector<long>(null, "X", "y");', "基本款:第一個位置參數是 null"),
+    (True, "stmt", 'var b = new MetricCollector<long>(meterScope: null, meterName: "X", instrumentName: "y");', "具名 meterScope: null"),
+    (True, "stmt", 'MetricCollector<long> c = new(null, "X", "y");', "區域變數的目標型別 new"),
+    (True, "stmt", 'var d = new MetricCollector<long>(null!, "X", "y");', "null! 也算 null"),
+    (True, "stmt", 'var e = new MetricCollector<long>(meterName: "X", instrumentName: "y", meterScope: null);', "具名 meterScope 排最後"),
+    (True, "stmt", 'var f = new Microsoft.Extensions.Diagnostics.Metrics.Testing.MetricCollector<double>(null, "X", "y");', "型別帶完整命名空間"),
+    (True, "stmt", 'using var g = new MetricCollector<long>(null, "X", "y");', "using 宣告"),
+    (True, "stmt", 'var h = new MetricCollector<long>(meterScope: null!, meterName: "X", instrumentName: "y");', "具名加 null!"),
+    (True, "stmt", 'Microsoft.Extensions.Diagnostics.Metrics.Testing.MetricCollector<long> i = new(null, "X", "y");', "目標型別 new、宣告型別帶命名空間"),
+    (False, "stmt", 'var j = new MetricCollector<long>(mf, "X", "y");', "傳工廠"),
+    (False, "stmt", 'var k = new MetricCollector<long>(instrument);', "單參數(直接給儀器)"),
+    (False, "stmt", 'var l = new MetricCollector<long>(mf, "X", "y", null);', "null 在第四個參數(時間來源)"),
+    (False, "stmt", 'var m = new OtherThing<long>(null, "X", "y");', "別的型別"),
+    (False, "stmt", 'var n = new MetricCollector<long>(meterName: null, meterScope: mf, instrumentName: "y");', "排第一的是別的具名參數"),
+    (False, "stmt", 'var o = new MetricCollector<long>(meterScope: mf, meterName: "X", instrumentName: null);', "別的具名參數是 null"),
+    (False, "stmt", 'var p = new MetricCollector<long>(meterScopeName: null, meterName: "X");', "參數名只是以 meterScope 開頭"),
+    (False, "stmt", 'var q = new MetricCollector<long>(xmeterScope: null, meterName: "X");', "參數名只是以 meterScope 結尾"),
+    (False, "stmt", 'var r = new MetricCollector<long>(mf!, "X", "y");', "工廠加驚嘆號不是 null"),
+    (False, "stmt", 'var s = new MetricCollector<long>(meterScope: mf!, meterName: "X", instrumentName: "y");', "具名工廠加驚嘆號"),
+    (False, "stmt", 'var t = new MyMetricCollector<long>(null, "X", "y");', "型別名只是以 MetricCollector 結尾"),
+    (False, "stmt", 'var u = new MetricCollectorFactory(null, "X", "y");', "型別名只是以 MetricCollector 開頭"),
+    (False, "stmt", 'OtherThing<long> v = new(null, "X", "y");', "目標型別 new、宣告的是別的型別"),
+    (False, "stmt", 'MetricCollector<long> w = new(mf, "X", "y");', "目標型別 new 傳工廠"),
+    (False, "stmt", 'MyMetricCollector<long> x = new(null, "X", "y");', "目標型別 new、宣告型別只是以 MetricCollector 結尾"),
+    (False, "stmt", 'MetricCollectorFactory y = new(null, "X", "y");', "目標型別 new、宣告型別只是以 MetricCollector 開頭"),
+)
+
+
+def _csmc_source(shapes):
+    """把 (該不該報, 位置, 一行, 說明) 排成一支 C# → (全文, {行號: (該不該報, 說明)})。"""
+    out, where = ["class S", "{"], {}
+    for want, kind, code, note in shapes:
+        if kind == "field":
+            out.append("    " + code)
+            where[len(out)] = (want, note)
+    out += ["    void M(IMeterFactory mf, Counter<long> instrument)", "    {"]
+    for want, kind, code, note in shapes:
+        if kind != "field":
+            out.append("        " + code)
+            where[len(out)] = (want, note)
+    out += ["    }", "}"]
+    return "\n".join(out) + "\n", where
+
+
+def t_csharp_rulepack_metriccollector_null_scope_shape():
+    """[S5] MetricCollector 的 meterScope 寫成 null(位置、具名、null!、目標型別 new、完整命名空間)→ 停放設定掃得到;
+    傳工廠、單參數、null 在別的位置、別的型別、名字只是相像 → 不報。預期值:計劃預期值表 S5 與重建實驗的寫法實掃表。
+    翻紅釘(規則每個條件各一):拿掉「第一個位置」→ 第四個參數那行紅;拿掉「不是具名」→ meterName: null 那行紅;
+    具名那支不比參數名或拿掉頭尾錨 → 別的具名參數、meterScopeName、xmeterScope 三行各自紅;null! 那支不查裡面是 null → mf! 兩行紅;
+    型別 regex 拿掉、拿掉頭錨、拿掉 < → OtherThing、MyMetricCollector、MetricCollectorFactory 各自紅;拿掉命名空間前綴 → 完整命名空間那行紅;
+    目標型別 new 那支拿掉、不往外找宣告、不比宣告型別、不比引數 → 對應那幾行各自紅。"""
+    print("t_csharp_rulepack_metriccollector_null_scope_shape")
+    sg = _cssec_need_sg()
+    m = _ktpack()
+    pack = _cspack_repo() / _CSPACK_REL
+    src, where = _csmc_source(_CSMC_SHAPES)
+    got = set(_cspack_lines(m, sg, "sgconfig-unwired.yml", src, _CSMC) or [])
+    for no, (want, note) in sorted(where.items()):
+        check(f"S5 {'要報' if want else '不報'}:{note}", (no in got) == want, f"第 {no} 行 {src.splitlines()[no - 1].strip()};命中行 {sorted(got)}")
+    check("S5 命中的行都在表裡(沒有多報到別行)", got <= set(where), str(sorted(got - set(where))))
+    check("★對照★ 表裡要報與不報的都有(不是整批命中或整批落空)", sum(1 for w, _n in where.values() if w) == 10
+          and sum(1 for w, _n in where.values() if not w) == 16, str(where))
+    check("S5 接閘設定掃同一支 → 0 筆(停放級不進閘)", _cspack_lines(m, sg, "sgconfig.yml", src) == [],
+          str(_cspack_lines(m, sg, "sgconfig.yml", src)))
+    # 預期值表 S5 的兩個字面輸入
+    check("S5 預期值表:null 加 Demo/hits → 1 筆", len(_cspack_lines(m, sg, "sgconfig-unwired.yml",
+          'class A { void M() { var c = new MetricCollector<long>(null, "Demo", "hits"); } }\n', _CSMC) or []) == 1, "")
+    check("S5 預期值表:mf 加 Shop.Orders/orders.placed → 0 筆", _cspack_lines(m, sg, "sgconfig-unwired.yml",
+          'class A { void M(IMeterFactory mf) { var c = new MetricCollector<long>(mf, "Shop.Orders", "orders.placed"); } }\n', _CSMC) == [], "")
+    rule = next((r for r in m.alert_load_rules(pack) if r["id"] == _CSMC), {})
+    check(f"S5 規則放停放級、訊息帶型錄代號 {_CSMC_CODE}", rule.get("dir") == "rules-unwired" and m.alert_rule_code(rule, "SGC-") == _CSMC_CODE, str(rule)[:300])
+    plain = [f for f in sorted((pack / "samples" / "bad" / _CSMC).glob("*.cs")) if f.name not in _CSMC_MISS]
+    hits = {Path(h[1]).name for h in (m.alert_scan(sg, pack, "sgconfig-unwired.yml", pack / "samples" / "bad" / _CSMC) or []) if h[0] == _CSMC}
+    check("S5 壞例(不含已知漏的那兩支)每一支都被這條規則命中", bool(plain) and hits == {f.name for f in plain}, f"{[f.name for f in plain]} 命中 {sorted(hits)}")
+
+
+def t_csharp_rulepack_metriccollector_known_gaps_pinned():
+    """[S6] ★已知缺口,釘成「目前不報」★ 規則只看語法、不追值,下面六種該抓卻抓不到:
+      ①值為 null 的變數 ②`default`(樣本 known-miss-VariableAndDefault.cs);
+      ③指派式的目標型別 new ④轉型的 null ⑤註解擋在 null 前面 ⑥`default(IMeterFactory)`(樣本 known-miss-AssignCastCommentDefaultT.cs)。
+    ★已知誤報,釘成「目前會報」★ 宣告成 MetricCollector 的變數、初始值裡包著別的 new(null, …)(樣本 review-fp-WrappedNew.cs)。
+    這支測試不是在說「不報是對的」:哪天規則補上其中一種,這裡會紅——那時把那一種搬進壞例與形狀表的「要報」,同時改規則檔頭、型錄那一列與技能文件。
+    預期值:計劃預期值表 S6。翻紅釘:樣本那幾種寫法被換掉 → 「樣本含…寫法」紅;掃描落空卻當 0 筆 → 對照那條紅(同一支檔換成字面 null 就要報);
+    規則檔頭拿掉已知漏或樣本檔名 → 檔頭那條紅;規則收窄到不報已知誤報樣本 → 誤報那條紅。"""
+    print("t_csharp_rulepack_metriccollector_known_gaps_pinned")
+    m = _ktpack()
+    pack = _cspack_repo() / _CSPACK_REL
+    f1, f2 = (pack / "samples" / "bad" / _CSMC / n for n in _CSMC_MISS)
+    fp = pack / "samples" / "good" / _CSMC / _CSMC_FP
+    t1, t2, tfp = (f.read_text(encoding="utf-8") if f.is_file() else "" for f in (f1, f2, fp))
+    check("S6 樣本①②含兩種已知漏的寫法(值為 null 的變數、default)", "object? scope = null;" in t1
+          and 'new MetricCollector<long>(scope, ' in t1 and 'new MetricCollector<long>(default, ' in t1, t1[:400])
+    check("S6 樣本③到⑥含四種探針看到的漏(指派式目標型別 new、轉型的 null、註解在前、default(T))", '_c = new(null, ' in t2
+          and '((IMeterFactory?)null, ' in t2 and '(/* scope */ null, ' in t2 and '(default(IMeterFactory), ' in t2, t2[:600])
+    check("S6 已知誤報樣本寫的是「宣告成 MetricCollector、初始值裡包著別的 new(null, …)」", "MetricCollector<long> c = Attach(mf, new(null, " in tfp, tfp[:500])
+    rf = pack / "rules-unwired" / (_CSMC + ".yml")
+    head = "\n".join(ln for ln in (rf.read_text(encoding="utf-8") if rf.is_file() else "").splitlines() if ln.startswith("#"))
+    check("S6 規則檔頭寫明已知漏(變數、default)、已知誤報與三支樣本檔名", "已知漏" in head and "變數" in head and "default" in head and "已知誤報" in head
+          and all(n in head for n in (*_CSMC_MISS, _CSMC_FP)), head[:800])
+    sg = _ktpack_sg()
+    if not sg:
+        print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
+        return
+    for f, what in ((f1, "①②值為 null 的變數與 default"), (f2, "③到⑥指派式目標型別 new、轉型的 null、註解在前、default(T)")):
+        got = m.alert_scan(sg, pack, "sgconfig-unwired.yml", f)
+        check(f"★已知缺口★ {what}:目前不報(0 筆)", got == [], str(got))
+    ctl = _cspack_lines(m, sg, "sgconfig-unwired.yml", t1.replace("(scope, ", "(null, ").replace("(default, ", "(null, "), _CSMC)
+    check("★對照★ 樣本①②把變數與 default 換成字面 null → 兩處都報(上面的 0 筆不是掃描落空)", ctl is not None and len(ctl) == 2, str(ctl))
+    ctl2 = _cspack_lines(m, sg, "sgconfig-unwired.yml", t2.replace("((IMeterFactory?)null, ", "(null, ").replace("(/* scope */ null, ", "(null, ")
+                         .replace("(default(IMeterFactory), ", "(null, "), _CSMC)
+    check("★對照★ 樣本③到⑥把轉型、註解、default(T) 換成字面 null → 那三處都報(指派式那一處照樣漏)", ctl2 is not None and len(ctl2) == 3, str(ctl2))
+    hit = {cfg: m.alert_scan(sg, pack, cfg, fp) for _d, cfg in m.ALERT_LEVELS}
+    check("★已知誤報★ 樣本 review-fp-WrappedNew.cs:停放設定報 1 處、就是這條規則;接閘與覆核 0 處",
+          [h[0] for h in hit["sgconfig-unwired.yml"] or []] == [_CSMC] and hit["sgconfig.yml"] == [] and hit["sgconfig-review.yml"] == [], str(hit)[:400])
+
+
+def _csmc_skill_section():
+    skill = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
+    return _cssec_md_section(skill, "## 指標當驗收證據") or ""   # 取一節走資安那批既有的函式(圍欄裡的行不當標題),不另寫切法
+
+
+def t_csharp_idioms_metric_clause_section():
+    """[S7] csharp-idioms 技能檔〈指標當驗收證據〉的條款範例:計數類綁 [test:];講百分位或毫秒的只准 [manual:],
+    而且每個 [manual:] 寫齊查詢式、時間窗、環境三要素(分號隔開、沒被內含的右中括號截斷);範例條款過得了計劃條款的文法。
+    好例與壞例另由 t_csharp_idioms_metric_good_bad_examples 守(S8),一支測試證一條條款。
+    預期值:計劃範圍 3 與 S7。翻紅釘:計數類改綁 manual、百分位改綁 test、三要素少一個、manual 裡放 [5m]、
+    拿掉講三要素或右中括號的那一句、好例說明不寫綁的測試名、範例標籤換回付款方式 → 各自紅。"""
+    print("t_csharp_idioms_metric_clause_section")
+    import re as _re
+    sec = _csmc_skill_section()
+    check("★前置★ 技能檔有〈指標當驗收證據〉一節", bool(sec), "")
+    m = _lng_module()
+    clauses = [ln.strip() for ln in sec.splitlines() if _re.match(r"\s*- \[S\d+\]", ln)]
+    count = [c for c in clauses if "[test:" in c]
+    env = [c for c in clauses if "[manual:" in c]
+    check("S7 條款範例:計數類(綁 test)與環境類(綁 manual)各至少一條、沒有兩種都沒綁的", bool(count) and bool(env) and len(count) + len(env) == len(clauses), str(clauses))
+    for c in clauses:
+        ok, _kind, why = m._clause_grammar(m._clause_body_of(c))
+        check(f"S7 範例條款過得了條款文法:{c[:24]}…", ok, why)
+        slow = bool(_re.search(r"p9\d|百分位|毫秒|延遲", c))
+        check(f"S7 講百分位或毫秒的只准 manual、計數類不講毫秒:{c[:24]}…", slow == ("[manual:" in c) and slow != ("[test:" in c), c)
+    for c in env:
+        mm = m.MANUAL_REF_RE.search(c)
+        parts = [p.strip() for p in _re.split(r"[;;]", mm.group(1))] if mm else []
+        check(f"S7 [manual:] 寫齊三要素(查詢式;時間窗;環境):{c[:24]}…", len(parts) == 3 and all(parts), str(parts))
+        check(f"S7 [manual:] 沒被內含的右中括號截斷(標記就是行尾):{c[:24]}…", mm is not None and mm.end() == len(c), c[-80:])
+    check("S7 講明三要素(查詢式、時間窗、環境)", "查詢式;時間窗;環境" in sec, "")
+    check("S7 講明標記裡不能有右中括號", "右中括號" in sec, "")
+    pay = _re.findall(r"(?i)pay|付款|收費|扣款|金流", sec)
+    check("S7 整節不出現收費字眼(範例條款帶收費字眼,照抄的計劃會被規格閘判成風險高)", bool(sec) and pay == [], str(pay))
+    check("S7 計數類範例綁的測試名寫在文件的好例說明裡(測試名要夠獨特)", bool(count) and all(
+        (m.TEST_REF_RE.search(c).group(1).strip() in sec.replace(c, "")) for c in count), str(count))
+
+
+def t_csharp_idioms_metric_good_bad_examples():
+    """[S8] csharp-idioms 技能檔〈指標當驗收證據〉的好例與壞例:好例先等再讀(WaitForMeasurementsAsync 帶 WaitAsync 時限、
+    排在讀快照之前)、工廠從這支測試自己的主機拿;壞例真的會被停放規則命中、好例在三級設定下都是 0 筆;小節點名停放規則與設定檔、
+    講明已知漏兩種與已知誤報;小節寫的型錄代號等於規則檔訊息開頭的代號。條款範例另由 t_csharp_idioms_metric_clause_section 守(S7)。
+    預期值:計劃範圍 2 與 S8。翻紅釘:好例拿掉時限、好例先讀後等、好例傳 null、好例不從主機拿工廠、壞例改成傳工廠、
+    拿掉規則名或停放設定檔名、拿掉「已知漏兩種」、小節的代號寫成別的號 → 各自紅。"""
+    print("t_csharp_idioms_metric_good_bad_examples")
+    import re as _re
+    sec = _csmc_skill_section()
+    check("★前置★ 技能檔有〈指標當驗收證據〉一節", bool(sec), "")
+    blocks = _kt_fence_blocks(_ktpack(), sec, "csharp")   # 取某語言圍欄一律走共用那支(看得見未閉合圍欄、語言照 info string 第一個字)
+    bad = [b for b in blocks if b.lstrip().startswith("// 壞")]
+    good = [b for b in blocks if b.lstrip().startswith("// 好")]
+    check("S8 小節有一段壞例、一段好例(csharp 區塊,首行註解標壞或好)", len(bad) == 1 and len(good) == 1, f"{len(blocks)} 段")
+    g = good[0] if good else ""
+    wait = _re.search(r"WaitForMeasurementsAsync\([^)]*\)\.WaitAsync\(TimeSpan\.From\w+\(\d+\)\)", g)
+    check("S8 好例:等量測帶時限(WaitForMeasurementsAsync(…).WaitAsync(TimeSpan…))", wait is not None, g[:400])
+    check("S8 好例:先等再讀(等排在 GetMeasurementSnapshot 之前)", "WaitForMeasurementsAsync" in g and "GetMeasurementSnapshot" in g
+          and g.index("WaitForMeasurementsAsync") < g.index("GetMeasurementSnapshot"), g[:400])
+    check("S8 好例:工廠從這支測試自己的主機拿", "GetRequiredService<IMeterFactory>()" in g, g[:400])
+    check("S8 小節點名停放規則與它的設定檔、講明是停放級不接閘", _CSMC in sec and "sgconfig-unwired.yml" in sec and "停放級" in sec and "不接閘" in sec, "")
+    check("S8 小節講明已知漏兩種(值為 null 的變數、default)與已知誤報", "已知漏兩種" in sec and "default" in sec and "變數" in sec and "已知誤報" in sec, "")
+    pack = _cspack_repo() / _CSPACK_REL
+    pm = _ktpack()
+    rule = next((r for r in pm.alert_load_rules(pack) if r["id"] == _CSMC), {})
+    tag = _re.search(r"`" + _re.escape(_CSMC) + r"`[((]型錄代號 (SGC-\d+)[))]", sec)
+    check("S8 小節寫的型錄代號等於規則檔訊息開頭的代號", tag is not None and bool(rule) and tag.group(1) == pm.alert_rule_code(rule, "SGC-"),
+          f"小節 {tag.group(1) if tag else None};規則檔 {pm.alert_rule_code(rule, 'SGC-') if rule else None}")
+    sg = _ktpack_sg()
+    if not sg:
+        print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
+        return
+    bhit = _cspack_lines(pm, sg, "sgconfig-unwired.yml", bad[0] if bad else "", _CSMC)
+    check("S8 壞例區塊被停放規則命中", bhit is not None and len(bhit) >= 1, (bad or [""])[0][:300])
+    for _d, cfg in pm.ALERT_LEVELS:
+        check(f"S8 好例區塊用 {cfg} 掃 0 筆", bool(g) and _cspack_lines(pm, sg, cfg, g) == [], str(_cspack_lines(pm, sg, cfg, g)))
 
 
 def t_hookshared_move_keeps_graph_sync():

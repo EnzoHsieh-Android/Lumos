@@ -1,0 +1,1482 @@
+diff --git a/configs/ast-grep/csharp/rules-unwired/cs-metriccollector-null-scope.yml b/configs/ast-grep/csharp/rules-unwired/cs-metriccollector-null-scope.yml
+new file mode 100644
+index 000000000..4fcfe4347
+--- /dev/null
++++ b/configs/ast-grep/csharp/rules-unwired/cs-metriccollector-null-scope.yml
+@@ -0,0 +1,52 @@
++# 停放級(不接閘)。抓測試裡 MetricCollector 的 meterScope 寫成 null:這樣只聽得到整個程序共用的靜態 Meter,
++# 平行測試會量到彼此的數字(重建實驗 2026-12-05:兩個測試類別各加一次,各自看到 2 筆,連跑 3 次都紅),也聽不到 IMeterFactory 建的 Meter(實測 0 筆)。
++# 還沒有樣本外的命中數,所以停放;官方允許「刻意聽靜態全域 Meter 時傳 null、但那批測試不能平行」,規則分不出這種正當用法,這是不接閘的另一個原因。
++# 這條只對測試碼有意義,而回合結束檢查預設不掃 tests/ 這類路徑:它只當停放級提醒,不為它改路徑規則。
++# ★已知漏兩種★(規則只看語法、不追值;樣本 samples/bad/cs-metriccollector-null-scope/known-miss-VariableAndDefault.cs,測試釘成目前不報):
++#   1. scope 是值為 null 的變數:`object? scope = null; new MetricCollector<long>(scope, "X", "y")`
++#   2. scope 寫 default:`new MetricCollector<long>(default, "X", "y")`
++# 探針另外看到四種漏(樣本 samples/bad/cs-metriccollector-null-scope/known-miss-AssignCastCommentDefaultT.cs,同樣釘成目前不報):
++#   指派式的目標型別 new(`_c = new(null, …)`)、轉型的 null(`(IMeterFactory?)null`)、註解擋在 null 前面、`default(IMeterFactory)`。
++# ★已知誤報一種★(樣本 samples/good/cs-metriccollector-null-scope/review-fp-WrappedNew.cs,自檢 --fp-must-hit 要求它一定被停放級命中):
++#   宣告成 MetricCollector 的變數、初始值裡面包著別的 `new(null, …)`——往外找宣告時沒限定只隔一層。
++# 這些漏與誤報這一版都不修,先照實釘住。
++# 不用 pattern 寫法(`new MetricCollector<$T>(null, $$$)`):它只抓得到基本款,具名參數、完整命名空間、目標型別 new 都漏,所以按語法節點比對。
++id: cs-metriccollector-null-scope
++language: csharp
++severity: warning
++message: "[SGC-4]MetricCollector 的 meterScope 傳 null 只聽得到靜態全域 Meter,平行測試會互相汙染、也聽不到 IMeterFactory 建的;改成傳這支測試那台主機的 IMeterFactory"
++note: 工廠從測試主機拿:factory.Services.GetRequiredService<IMeterFactory>()。舊碼真的用靜態 Meter、只能傳 null 時,那批測試要設成不平行。
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
++utils:
++  nullish:
++    any:
++      - kind: null_literal
++      - kind: postfix_unary_expression   # null!
++        has: { kind: null_literal }
++  null-scope-args:
++    kind: argument_list
++    has:
++      kind: argument
++      any:
++        - all:                            # 第一個位置參數是 null
++            - nthChild: 1
++            - not: { has: { field: name, kind: identifier } }
++            - has: { matches: nullish }
++        - all:                            # 具名 meterScope: null,不論排第幾
++            - has: { field: name, regex: '^meterScope$' }
++            - has: { matches: nullish }
++rule:
++  any:
++    - kind: object_creation_expression    # new MetricCollector<T>(null, ...)
++      all:
++        - has: { field: type, regex: '^(\w+\.)*MetricCollector<' }
++        - has: { field: arguments, matches: null-scope-args }
++    - kind: implicit_object_creation_expression   # MetricCollector<T> x = new(null, ...)
++      all:
++        - has: { matches: null-scope-args }
++        - inside:
++            kind: variable_declaration
++            stopBy: end
++            has: { field: type, regex: '^(\w+\.)*MetricCollector<' }
+diff --git a/configs/ast-grep/csharp/samples/bad/cs-metriccollector-null-scope/NullScope.cs b/configs/ast-grep/csharp/samples/bad/cs-metriccollector-null-scope/NullScope.cs
+new file mode 100644
+index 000000000..d0e0bf7d5
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/bad/cs-metriccollector-null-scope/NullScope.cs
+@@ -0,0 +1,27 @@
++using Microsoft.Extensions.Diagnostics.Metrics.Testing;
++
++namespace Samples.Bad;
++
++// 壞:meterScope 傳 null,只聽得到整個程序共用的靜態 Meter;兩個測試類別平行跑會量到彼此的數字。
++public class NullScope
++{
++    public void Positional()
++    {
++        using var c = new MetricCollector<long>(null, "Legacy.Static", "legacy.hits");
++    }
++
++    public void Named()
++    {
++        using var c = new MetricCollector<long>(meterScope: null, meterName: "Legacy.Static", instrumentName: "legacy.hits");
++    }
++
++    public void TargetTyped()
++    {
++        using MetricCollector<long> c = new(null, "Legacy.Static", "legacy.hits");
++    }
++
++    public void Suppressed()
++    {
++        using var c = new MetricCollector<long>(null!, "Legacy.Static", "legacy.hits");
++    }
++}
+diff --git a/configs/ast-grep/csharp/samples/bad/cs-metriccollector-null-scope/known-miss-AssignCastCommentDefaultT.cs b/configs/ast-grep/csharp/samples/bad/cs-metriccollector-null-scope/known-miss-AssignCastCommentDefaultT.cs
+new file mode 100644
+index 000000000..ff14d1539
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/bad/cs-metriccollector-null-scope/known-miss-AssignCastCommentDefaultT.cs
+@@ -0,0 +1,31 @@
++using System.Diagnostics.Metrics;
++using Microsoft.Extensions.Diagnostics.Metrics.Testing;
++
++namespace Samples.Bad;
++
++// ★已知漏★:這四種跟 NullScope.cs 一樣壞(scope 實際上是 null),規則目前抓不到。
++// 留著當「這條規則的缺口在哪」的證據;測試把它釘成目前 0 筆,規則補上時那支測試會紅、提醒把樣本搬回一般壞例。
++public class KnownMissProbe
++{
++    private MetricCollector<long> _c;
++
++    public void AssignedTargetTyped()
++    {
++        _c = new(null, "Legacy.Static", "legacy.hits");
++    }
++
++    public void CastNull()
++    {
++        using var c = new MetricCollector<long>((IMeterFactory?)null, "Legacy.Static", "legacy.hits");
++    }
++
++    public void CommentBeforeNull()
++    {
++        using var c = new MetricCollector<long>(/* scope */ null, "Legacy.Static", "legacy.hits");
++    }
++
++    public void DefaultOfType()
++    {
++        using var c = new MetricCollector<long>(default(IMeterFactory), "Legacy.Static", "legacy.hits");
++    }
++}
+diff --git a/configs/ast-grep/csharp/samples/bad/cs-metriccollector-null-scope/known-miss-VariableAndDefault.cs b/configs/ast-grep/csharp/samples/bad/cs-metriccollector-null-scope/known-miss-VariableAndDefault.cs
+new file mode 100644
+index 000000000..a48dd28ef
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/bad/cs-metriccollector-null-scope/known-miss-VariableAndDefault.cs
+@@ -0,0 +1,19 @@
++using Microsoft.Extensions.Diagnostics.Metrics.Testing;
++
++namespace Samples.Bad;
++
++// ★已知漏★:這兩種跟 NullScope.cs 一樣壞(scope 實際上是 null),但規則只看語法、不追值,目前抓不到。
++// 留著當「這條規則的缺口在哪」的證據;測試把它釘成目前 0 筆,規則補上時那支測試會紅、提醒把樣本搬回一般壞例。
++public class KnownMiss
++{
++    public void NullVariable()
++    {
++        object? scope = null;
++        using var c = new MetricCollector<long>(scope, "Legacy.Static", "legacy.hits");
++    }
++
++    public void DefaultLiteral()
++    {
++        using var c = new MetricCollector<long>(default, "Legacy.Static", "legacy.hits");
++    }
++}
+diff --git a/configs/ast-grep/csharp/samples/good/cs-metriccollector-null-scope/FactoryScope.cs b/configs/ast-grep/csharp/samples/good/cs-metriccollector-null-scope/FactoryScope.cs
+new file mode 100644
+index 000000000..bc7f6790a
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/good/cs-metriccollector-null-scope/FactoryScope.cs
+@@ -0,0 +1,33 @@
++using System.Diagnostics.Metrics;
++using Microsoft.Extensions.Diagnostics.Metrics.Testing;
++
++namespace Samples.Good;
++
++// 好:收集器帶範圍——傳這支測試自己那台主機的工廠,或直接給儀器。
++public class FactoryScope
++{
++    public void WithFactory(IMeterFactory mf)
++    {
++        using var c = new MetricCollector<long>(mf, "Shop.Orders", "orders.placed");
++    }
++
++    public void NamedFactory(IMeterFactory mf)
++    {
++        using var c = new MetricCollector<long>(meterScope: mf, meterName: "Shop.Orders", instrumentName: "orders.placed");
++    }
++
++    public void TargetTyped(IMeterFactory mf)
++    {
++        using MetricCollector<long> c = new(mf, "Shop.Orders", "orders.placed");
++    }
++
++    public void WithInstrument(Counter<long> instrument)
++    {
++        using var c = new MetricCollector<long>(instrument);
++    }
++
++    public void NullTimeProvider(IMeterFactory mf)
++    {
++        using var c = new MetricCollector<long>(mf, "Shop.Orders", "orders.placed", null);   // 第四個參數是時間來源,null 是預設
++    }
++}
+diff --git a/configs/ast-grep/csharp/samples/good/cs-metriccollector-null-scope/review-fp-WrappedNew.cs b/configs/ast-grep/csharp/samples/good/cs-metriccollector-null-scope/review-fp-WrappedNew.cs
+new file mode 100644
+index 000000000..d47f769ab
+--- /dev/null
++++ b/configs/ast-grep/csharp/samples/good/cs-metriccollector-null-scope/review-fp-WrappedNew.cs
+@@ -0,0 +1,18 @@
++using System.Diagnostics.Metrics;
++using Microsoft.Extensions.Diagnostics.Metrics.Testing;
++
++namespace Samples.Good;
++
++// ★已知誤報★:收集器本身帶了工廠(沒問題),null 是包在裡面那個別的物件的參數;
++// 規則往外找宣告時沒限定只隔一層,看到宣告型別是 MetricCollector 就報。停放級一定要命中這支(自檢 --fp-must-hit)。
++public class WrappedNew
++{
++    public void InnerNewOfAnotherType(IMeterFactory mf)
++    {
++        using MetricCollector<long> c = Attach(mf, new(null, "orders.placed"));
++    }
++
++    private static MetricCollector<long> Attach(IMeterFactory mf, InstrumentFilter filter) => new(mf, "Shop.Orders", filter.Name);
++
++    private sealed record InstrumentFilter(string? Prefix, string Name);
++}
+diff --git a/docs/lumos-toolchain-knowledge/Projects/CSharp_OpenTelemetry指標條款_計劃.md b/docs/lumos-toolchain-knowledge/Projects/CSharp_OpenTelemetry指標條款_計劃.md
+new file mode 100644
+index 000000000..4f58e03f9
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/CSharp_OpenTelemetry指標條款_計劃.md
+@@ -0,0 +1,243 @@
++---
++type: project
++status: doing
++created: 2026-12-08
++updated: 2026-12-08
++tags:
++  - type/project
++  - status/doing
++  - scope/stack-knowledge
++lands_in:
++  - Systems/csharp規則包
++related:
++  - "[[Projects/CSharp後端平移總路線_計劃]]"
++  - "[[Projects/CSharp規則包地基與回合結束檢查_計劃]]"
++  - "[[Projects/併發與效能表態要合約背書_計劃]]"
++  - "[[Projects/後端工程提問與證據擴充_計劃]]"
++---
++# CSharp_OpenTelemetry指標條款_計劃(C# 後端平移第 5 層)
++
++## 摘要
++
++- **機制 3 個:**
++  1. 技能文件 `skills/csharp-idioms/SKILL.md` 加〈指標當驗收證據〉一節,教計數類條款怎麼寫成測試並綁 `[test:]`。
++  2. 一條停放級 ast-grep 規則 `cs-metriccollector-null-scope`(型錄代號 SGC-4)抓「收集器範圍傳 null」。
++  3. 環境類條款(延遲百分位、警報)用 `[manual:]` 的固定寫法:查詢式、時間窗、環境三要素。這一條只是文件裡的寫法規定,工具不檢查。
++- **落在哪:** 規則檔、樣本、技能檔一節、型錄一列都歸 [[Systems/csharp規則包]];新測試四支在測試總檔。
++- **拿不準:**
++  - 規則的樣本外命中數是 0,所以只停放、不接閘。
++  - 技能檔的好例壞例沒編譯過,只給 ast-grep 掃過。
++  - 實驗用的小方案沒有留存(當時放在暫存區,已被清掉);結論摘要在〈實測〉一,要重驗得照〈附錄〉重建。
++
++## 白話
++
++指標像店裡的電子計數器。「下單成功時計數器加一、而且標著是哪個管道下的單」這種要求在測試裡就能驗:把計數器接進測試自己的小店,打一筆單,看數字。這種條款綁現有的測試標記就好。
++
++「尖峰時 95% 的請求在 200 毫秒內」要等真的營運環境才看得到。這份計劃只規定這種條款要寫清楚怎麼查、查哪段時間、在哪個環境。
++
++## 為什麼
++
++- 總路線([[Projects/CSharp後端平移總路線_計劃]])第 5 層寫「OpenTelemetry/Prometheus 指標當驗收證據」。計數類條款現有 `[test:]` 就接得住,缺的是寫法與防呆。
++- 沒人教會踩三個實測過的坑:
++  - 直方圖在請求結束才記,讀太早是 0 筆(打 20 次、回應一到就讀,四次執行各有 13、4、2、7 次讀太早)。
++  - 靜態 Meter 讓平行測試互相汙染(兩支各看到 2 筆,3 次都紅)。
++  - 逾時的 `error.type` 是例外類別全名,不是 `timeout`。
++- 環境類條款不做工具;資料在營運系統裡,lumos 不接。
++
++PRIOR-ART: 官方 ASP.NET Core 指標文件的測試做法(`MetricCollector<T>` 加 `IMeterFactory`),不自建讀指標的工具;規則放進既有的 C# 告警規則包,照它的三級目錄與「先停放、樣本外誤報低於一成才升」。
++
++RETIRE-IF: 規則停放滿 6 個月仍湊不到 20 筆樣本外命中 → 刪規則,只留文件;ASP.NET Core 的測試套件改掉收集器的建構方式 → 文件與規則一起重寫。量法:撈至少三個沒看過的 C# 開源專案,用停放級設定掃它們的測試目錄,人工判每筆命中是真是假,數字寫進 [[Systems/csharp規則包]]。現值 0(沒有任何帳在數)。
++
++## 實測
++
++### 一、重建實驗(2026-12-05,net9.0,dotnet 9.0.117)
++
++一個最小的 ASP.NET Core API 加一個 xUnit 測試專案,14 支測試。小方案本體沒有留存,這裡只留結論。
++
++| 測試 | 讀法 | 實際看到 |
++|---|---|---|
++| A | 收集器加工廠 | 1 筆;路由 `/ping`、200、GET |
++| A2 | 同上 | `http.server.active_requests` 序列 1、-1 |
++| A2R | 同上 | 20 次裡讀太早 13、4、2、7 次;等過之後都是 20 筆 |
++| B | 同上 | `orders.placed` 1 筆,帶下單管道標籤 |
++| C | 同上 | 兩個服務實例各看到自己的(1 筆與 2 筆) |
++| D | 同上 | 限流兩筆:`acquired` 與 `endpoint_limiter` |
++| E | 同上 | `error.type=System.Threading.Tasks.TaskCanceledException` |
++| F、F2 | 記憶體匯出器 | 要先 `ForceFlush`;拿掉就紅 |
++| G、G2 | Prometheus 文字端點 | 點變底線、計數器加 `_total`;UpDownCounter 輸出成 gauge |
++| H | 範圍傳 null | 聽不到工廠建的 Meter,0 筆 |
++| P1、P2 | 汙染示範 | 3 次都紅,各看到 2 筆 |
++
++- 12 支綠的連跑三次都全過、結束碼 0;汙染示範兩支三次都失敗、結束碼 1。
++- 14 筆改壞各自讓對應的測試變紅。C、H 找不到只紅它們一支的改法;A2、D、E 紅在指標之前的狀態碼斷言。
++- 套件解析成功的組合:OpenTelemetry 1.20.1、Prometheus 匯出 1.20.1-beta.1、Diagnostics.Testing 9.10.0。
++- 當時判讀看的是主控台結果行,不是結果檔。
++
++### 二、規則實掃(ast-grep 0.51.2)
++
++- 樣式寫法 `new MetricCollector<$T>(null, $$$)`:13 種寫法只抓到最基本的 1 種。所以改成按語法節點比對。
++- 節點比對版對 26 種寫法:10 種報、16 種不報,逐行釘進測試。
++- 已知漏兩種:值為 null 的變數、`default`。
++- 探針另外看到四種漏:指派式的目標型別 new、轉型的 null、註解擋在 null 前面、`default(IMeterFactory)`。
++- 已知誤報一種:宣告成 MetricCollector 的變數、初始值裡包著別的 `new(null, …)`。
++- 欄位宣告的目標型別 new 會命中(曾推斷會漏,實掃是命中)。
++- 2026-12-08 在主線規則包上重掃樣本:停放設定對這條規則的壞例 4 處、已知誤報樣本 1 處,兩支已知漏樣本 0 處;接閘與覆核設定都是 0 處。
++
++### 三、規格閘與拆測試的前情(2026-12-06,在舊主線的複本上)
++
++- 範例條款原本用付款方式當標籤,規格閘因收費類關鍵字判成風險高;範例換成下單管道(`channel`)後判成風險低。
++- 風險低要求每條條款綁的測試名互不相同、而且沒標 `[keeps]` 的條款在實作前要是紅的。所以 S7、S8 各綁一支測試,並在「只有測試、沒有實作」的樹上先跑紅。
++- 當時改壞技能檔 11 道(條款範例 4 道、好例壞例 7 道),每道只紅對應的那一支。
++- 這次落地在主線上重跑的結果(規格閘先紅後綠、改壞 53 道)見 [[Verification/2026-12-08_CSharp_OpenTelemetry指標條款_落地]]。
++
++## 範圍
++
++1. **實驗結論留在本計劃〈實測〉一。** 小方案本體沒有留存;S1 到 S4 要重驗時照〈附錄〉的摘要重建。
++2. **技能檔加〈指標當驗收證據〉一節**(放在〈檢查閘接法〉整節之後、〈選擇點〉之前):
++   - 用 `IMeterFactory` 建 Meter,不用靜態全域。
++   - 測試用 `MetricCollector<T>`,工廠從那支測試自己的主機拿。
++   - 先等量測(`WaitForMeasurementsAsync` 加 `WaitAsync` 設時限)再讀。
++   - 標籤值寫實測到的值。
++   - 測試名要夠獨特:綁定測試的真跑指令用子字串篩選。
++   - 好例用 `channel` 當標籤,不出現收費字眼。
++3. **同一節的條款寫法兩類。**
++   - 計數類:`當下單成功時,orders.placed 應 加一且帶 channel=web [test:測試名]`。
++   - 環境類:`[manual:查詢式;時間窗;環境]`,三要素缺一不算寫完。
++   - 標記的值裡不能有右中括號。查詢式帶中括號時(PromQL 的時間窗寫法),先存成記錄規則,標記裡寫規則名。這一條只是文件裡的寫法規定(回頭條件見〈不做〉後的第一條 REVISIT)。
++   - 講百分位或毫秒的條款只准綁 `[manual:]`。
++4. **ast-grep 規則 `cs-metriccollector-null-scope`,放停放級。**
++   - 規則檔 `configs/ast-grep/csharp/rules-unwired/cs-metriccollector-null-scope.yml`,型錄代號 SGC-4(型錄節首段原本就寫這個號保留給這條規則)。
++   - 節點比對:`object_creation_expression` 與 `implicit_object_creation_expression` 兩支;引數認「第一個位置參數是 null」與「具名 `meterScope` 是 null」;null 含 `null!`。
++   - 跟包內其他規則一樣帶同一份規則層 `ignores`,訊息以 `[SGC-4]` 開頭、不超過 120 字。
++   - 樣本:一般壞例一支、已知漏兩支(`known-miss-` 開頭,釘成目前不報)、好例一支、已知誤報一支(`review-fp-` 開頭,停放級一定命中)。
++   - 檔頭寫明已知漏與已知誤報。
++5. **圖譜與型錄。**
++   - [[Systems/csharp規則包]]:`about_code` 加規則檔;WHY 一行(為什麼停放、為什麼歸這一包);PITFALL 三行(樣式寫法只抓基本款、讀太早、靜態汙染)。
++   - 型錄 `skills/csharp-idioms/checks-catalog.md`〈告警型錄〉加 SGC-4 一列,節首段「SGC-4 保留」那一句改成現況。
++
++## 不做
++
++- 不改 `scripts/lumos`。標記值被右中括號截斷那件,工具這一版不判。
++- 不新增證據型別或條款標記。
++- 不替 `[manual:]` 的三要素加工具檢查(文件守衛測試只管技能檔自己的範例)。
++- 不接營運環境的 Prometheus 或 Grafana。
++- 不把 Prometheus 匯出器當建議路徑(套件仍是測試版)。
++- 不把計劃條款綁的指標測試升成每次推送必跑。
++- 不修規則已知的漏與那一種誤報;先釘住、照實寫。
++- 不改回合結束檢查的路徑規則:這條規則只當停放級提醒。
++
++REVISIT:2027-03-05 照 RETIRE-IF 的量法量一次樣本外命中與誤報;夠 20 筆且誤報低於一成才談升級,到 2027-06-05 仍不夠就照 RETIRE-IF 刪規則、只留文件。同一天看環境類 manual 條款累積幾條、有沒有人照三要素寫。同一天查工具有沒有開始判標記值被右中括號截斷;有的話把技能檔「工具不檢查」那兩句與範圍 3 改成現況。
++
++REVISIT:[when-file:configs/ast-grep/csharp/rules-review/cs-metriccollector-null-scope.yml][by:2027-06-05] 有人要把這條升到覆核級時先停下:回合結束檢查預設不掃 `tests/` 這類路徑,而這條規則只對測試碼有意義(放在 `tests/` 底下的量不到,放在 `Shop.Tests/` 這種資料夾的反而量得到);已裁定不為它改路徑規則,要升級得先翻這個裁定。
++
++## 實務隱患
++
++- 已排除:金流:只加文件、一條停放規則與測試,不碰收費或扣款
++- 已排除:對外送出:只加文件、規則與樣本,沒有任何對外呼叫
++- 已排除:不可逆:只新增檔案與文件段落,刪掉就回到原狀
++- 已排除:守衛面:規則放停放級不接任何閘,不改掛鉤與閘的判定
++- **併發**:這正是本計劃在教的事(靜態 Meter 讓平行測試互相汙染)。實驗的汙染示範靠 300 毫秒延遲湊出重疊,不是用同步機制保證。
++- **誤報**:規則分不出「刻意聽全域 Meter」的正當用法;另有一種已知誤報。所以先停放、不接閘。
++- **CI 版本差**:新測試只在本機 ast-grep 0.51.2 跑過,CI 釘的是 0.51.1。
++- **文件沒編譯**:技能檔的好例壞例只給 ast-grep 掃過,沒用 dotnet 編過。
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 測試讀指標用收集器加工廠;等待設時限的範例 | 官方「Test metrics」段 | https://learn.microsoft.com/aspnet/core/metrics/overview (2026-12-05 開過原頁;這次沒重開) |
++| 靜態 Meter 時範圍傳 null、測試不能平行 | 官方「Test without dependency injection」段 | https://learn.microsoft.com/en-us/dotnet/core/diagnostics/metrics-instrumentation (2026-12-05 開過原頁;這次沒重開) |
++| 內建儀器名與標籤 | 官方指標明細頁 | https://learn.microsoft.com/aspnet/core/metrics/http (草稿階段開過;這次沒重開) |
++| 讀太早、汙染、標籤值 | 重建實驗 | 實測 2026-12-05:12 支綠連跑 3 次、2 支汙染 3 次都紅(〈實測〉一) |
++| 規則改成節點比對 | 實掃 | 實測 2026-12-05:樣式寫法 13 種只抓 1 種;節點版 26 種裡 10 種報、16 種不報(〈實測〉二) |
++| 規則每個條件都有用 | 改壞 | 實測 2026-12-05:54 筆改壞,52 筆第一次就紅,2 筆補強測試後紅 |
++| manual 值不能有右中括號 | 實跑認標記的樣式 | 實測 2026-12-08:拿查詢式帶 `[5m]` 的 manual 標記餵給 `scripts/lumos` 認 `[manual:]` 的樣式,讀到的值停在第一個右中括號(只剩 `histogram_quantile(0.95, rate(x_bucket[5m`),後面的時間窗與環境都不見;工具不報截斷,所以只當寫法規定 |
++| 停放級與一成線 | C# 告警規則包既有的升降線 | [[Systems/csharp規則包]] 摘要的 RULE 行(2026-12-08 讀過) |
++| 計數類可當推送前證據、毫秒不收 | 2026-10-01 裁定 | [[Projects/併發與效能表態要合約背書_計劃]] |
++| 規則歸既有的 C# 規則包 | 舊否決原文比對 | [[Systems/test-guard]] 摘要那行 WHY(2026-12-08 讀過原文,見〈舊否決比對〉) |
++
++## 舊否決比對
++
++2026-12-08 在主線圖譜重查:`lumos rejections` 篩 test-guard、ast-grep、規則包;`lumos decisions Systems/test-guard`(沒有決策欄位,否決寫在摘要的 WHY 行)。
++
++| 舊否決(出處) | 說什麼 | 這份 |
++|---|---|---|
++| [[Projects/併發與效能表態要合約背書_計劃]] | 不收毫秒進推送前證據,只收次數型 | 一致:計數類綁測試;延遲類走 manual |
++| [[Projects/後端工程提問與證據擴充_計劃]] | 否決新增「問題」「證據」兩種節點 | 一致:不加節點、不加標記 |
++| [[Systems/kotlin規則包]] | 否決出處有就直接放接閘級 | 一致:有官方出處,先停放 |
++| [[Systems/test-guard]] | 「單一測試判讀補四條敷衍寫法規則」那行的不選:另開 ast-grep 規則包。理由是現成 Kotlin 工具沒有對應規則、同一件事不開第二套判讀 | **不牴觸**(理由見下) |
++| [[Projects/撤除候選也看manual條款_計劃]] | 否決另開一段專管 manual | 不相關:這份不加任何管 manual 的工具 |
++| [[Projects/規則包覆核兩級接新增告警閘_計劃]] | 覆核級規則直接用既有新增告警閘的宣告接上 | 現在不撞(這條停放、不接閘) |
++
++test-guard 那筆照概念比對,三點都不同:
++
++- **管的事不同。** 那筆否決的是「敷衍測試寫法」(斷言沒接判斷、比自己、mock 回聲)再開一套判讀;test-guard 已經在判這件事。這條規則抓的是測試之間互相汙染的寫法(收集器聽到整個程序共用的 Meter),不判斷言敷不敷衍,test-guard 沒有在判這件事。
++- **沒有另開一包。** 規則放進既有的 C# 告警規則包,走它既有的三級目錄與共用自檢。
++- **不進任何閘。** 停放級,回合結束與推送前都不會擋;test-guard 的判讀結果不受影響。
++
++## 驗收條款
++
++- [S1] [scope:1] 當重建的實驗專案以 `Category!=Pollution` 執行時,12 支 應 全數通過,連跑 3 次結果相同。 [manual:照附錄重建後連跑三次並加上 --logger trx,讀每次結果檔裡 outcome 是 Passed 的筆數與 ResultSummary 的 outcome,連同結束碼存進 Verification;不拿主控台摘要行當證據]
++- [S2] [scope:1] 當兩個測試類別各自用範圍為 null 的收集器聽同一個靜態計數器並同時執行時,「剛好一筆」的斷言 應 失敗,兩支 應 各看到 2 筆。 [manual:照附錄重建後以 Category=Pollution 連跑三次並加上 --logger trx,讀結果檔裡兩支的 outcome 都是 Failed、訊息含 contained 2 items,連同結束碼 1 存進 Verification]
++- [S3] [scope:1] 當下游逾時時,`http.client.request.duration` 的 `error.type` 應 等於 `System.Threading.Tasks.TaskCanceledException`。 [manual:照附錄重建後把測試 E 寫進結果檔 StdOut 的標籤那一行貼進 Verification]
++- [S4] [scope:2] 當照技能檔該節的好例寫一支計數測試並用綁定測試的真跑指令執行時,結果檔裡 `TestMethod` 的 `name` 等於該方法名且 outcome 是 Passed 的 應 恰有一筆。 [manual:在重建的專案用 dotnet test --filter 加方法名並加上 --logger trx 跑一次,讀結果檔數筆數;同時確認不是每份結果檔都零筆]
++- [S5] [scope:4] 當以停放級設定掃規則的形狀表時,10 種該報的寫法 應 逐行命中,16 種不該報的 應 不命中;當以接閘設定掃同一批時 應 為 0 筆。 [test:t_csharp_rulepack_metriccollector_null_scope_shape]
++- [S6] [scope:4] 當掃已知漏的樣本檔時,六種已知漏的寫法 應 維持不報,已知誤報的樣本 應 維持被停放級命中;當規則被改到會報已知漏時,這項檢查 應 變紅提醒更新檔頭與文件。 [test:t_csharp_rulepack_metriccollector_known_gaps_pinned]
++- [S7] [scope:3] 當讀技能檔該節的條款範例時,計數類範例 應 綁 `[test:]`,講百分位或毫秒的範例 應 只綁 `[manual:]`,每個 `[manual:]` 應 同時含查詢式、時間窗與環境,且值裡不得 有右中括號。 [test:t_csharp_idioms_metric_clause_section]
++- [S8] [scope:2] 當讀技能檔該節的好例與壞例時,好例 應 先等量測(帶時限)再讀、工廠從測試主機拿;壞例 應 被規則命中,好例在三級設定下 應 都是 0 筆;該節寫的型錄代號 應 等於規則檔訊息開頭的代號。 [test:t_csharp_idioms_metric_good_bad_examples]
++- [S9] [scope:4] 當以停放級與接閘級設定跑規則包既有的樣本檢查時,新規則 應 只出現在停放級。 [test:t_csharp_rulepack_unwired_dir]
++- [S10] [scope:5] 當寫完節點筆記時,`lumos lint` 應 不因這幾篇多出新告警。 [manual:收工時對改到的每一篇各跑一次 lumos lint,輸出存進 Verification]
++
++S1 到 S4 的 manual 指定讀結果檔的理由:主控台摘要行在中文語系會變成「已通過!」;指令自帶主控台記錄器時環境變數指定的結果檔不會產生,所以用指令列的 `--logger trx`;篩選對不到時結束碼仍是 0、每份結果檔零筆。這四條這次落地沒有重跑(小方案沒留存),狀態是「2026-12-05 做過、讀的是主控台結果行」。
++
++## 預期值表
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | A、A2、A2R、B、C、D、E、F、F2、G、G2、H 十二支 | 三次都是 12 筆 Passed、結束碼 0 | 實測 2026-12-05:重建實驗三次綠(當時讀的是主控台結果行) |
++| S2 | P1、P2 兩支 | 三次都是 2 筆 Failed、各看到 2 筆、結束碼 1 | 實測 2026-12-05:重建實驗汙染示範三次 |
++| S3 | HttpClient 逾時 300 毫秒、下游延遲 3 秒 | `System.Threading.Tasks.TaskCanceledException` | 實測 2026-12-05:重建實驗測試 E |
++| S4 | 測試名 `Order_placed_counter_increments_with_channel_tag` | 恰 1 筆 Passed | 讀碼(綁定測試用子字串篩選);沒實跑 |
++| S5 | 測試裡的形狀表 26 種寫法 | 10 種報、16 種不報;接閘設定 0 筆 | 實測 2026-12-05:26 種寫法逐行實掃 |
++| S5 | `new MetricCollector<long>(null, "Demo", "hits")` | 1 筆 | 實測 2026-12-05:這個字面輸入釘進測試 |
++| S5 | `new MetricCollector<long>(mf, "Shop.Orders", "orders.placed")` | 0 筆 | 實測 2026-12-05:同上 |
++| S6 | `object? scope = null` 後傳變數;`default` | 都不報;換成字面 null 就報 2 處 | 實測 2026-12-05:13 種寫法實掃表 |
++| S6 | 指派式目標型別 new、轉型的 null、註解在前、`default(IMeterFactory)` | 都不報 | 實測 2026-12-06:探針 |
++| S6 | 已知誤報樣本(初始值裡包著別的 `new(null, …)`) | 停放級報 1 處;接閘與覆核 0 處 | 實測 2026-12-08:主線規則包上實掃 |
++| S7 | 技能檔該節的條款範例 | 計數類綁 test;環境類綁 manual 且三要素齊、沒有右中括號 | 實測 2026-12-06:改壞條款範例 4 道各自變紅 |
++| S8 | 技能檔該節的好例與壞例程式區塊 | 壞例命中、好例三級都 0 筆;代號等於規則檔的 SGC-4 | 實測 2026-12-06:改壞好例壞例 7 道都只紅這支 |
++| S9 | 規則包目錄 | 規則檔只在 `rules-unwired/` | 設計(規則包既有的分級檢查) |
++| S10 | 改到的節點筆記 | `lumos lint` 0 問題 | 設計(收工慣例:寫完筆記跑 lint) |
++
++## 回退
++
++刪掉技能檔〈指標當驗收證據〉那一節與〈回合結束檢查〉裡提到這條規則的那半句、規則檔與五支樣本檔、型錄 SGC-4 那一列(節首段改回「SGC-4 保留」)、四支新測試,並把既有測試裡因多一條規則而改的數字改回去(規則數 16 改回 15、停放 15 改回 14、樣本總處數 57 改回 52、已知誤報樣本清單、代號清單);等於把這個功能提交反轉。沒有程式或資料要還原。
++
++## 已裁定
++
++下面各項由編排者依使用者「無人值守,你代簽」「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),**待使用者複核**。
++
++1. **測試寫法規則放 C# 規則包,不牴觸 test-guard 的舊否決。** 讀過原文照概念比對(〈舊否決比對〉):管的事不同、沒有另開一包、不進閘。放規則包、停放級。
++2. **型錄代號用 SGC-4。** 型錄〈告警型錄〉節首段原本就寫「SGC-4 保留給第 5 層計劃的指標規則」,沒有別的規則用過這個號;落地時把那一句改成現況。(派工時以為這個號已被用掉、要改用下一個沒用過的號;對過型錄與規則檔後確認沒被用,照型錄原本的保留用它。)
++3. **技能檔的家用現有的 [[Systems/csharp規則包]]。** 它的 `about_code` 已經列了技能檔與型錄。
++4. **規則永遠只當停放級提醒,不改回合結束檢查的路徑規則。** 回頭條件寫成上面兩條 REVISIT。
++5. **已知誤報與已知漏這次不修。** 規則檔頭、型錄那一列、技能檔都講明;樣本放 `known-miss-` 兩支與 `review-fp-` 一支。
++6. **範例用下單管道(`channel`)當標籤**,不出現收費字眼。
++7. **實驗小方案不留存**,結論摘要寫在〈實測〉一與〈附錄〉。
++8. **標記值被右中括號截斷那件,工具不判**:主線沒有判截斷的功能,所以只當技能文件裡的寫法規定,文件守衛測試只守技能檔自己的範例。
++9. **加一條斷言:技能檔該節寫的代號等於規則檔的代號**(S8 那支測試)。規則包既有的共用自檢也會比整份技能檔的代號標註,這條是該節自己的釘。
++10. **型錄照主線現況處理**:〈告警型錄〉節已經在,加一列、改節首段一句。
++11. **S7、S8 各綁一支測試**,並在只有測試、沒有實作的樹上先跑紅。
++
++## 附錄
++
++- **重建實驗的做法摘要**(小方案沒留存,要重驗照這個重建):
++  - 一個最小 API:`/ping`、一個下單端點(成功時用 `IMeterFactory` 建的 `Shop.Orders` Meter 把 `orders.placed` 加一並帶下單管道標籤)、一個限流端點、一個會呼叫慢下游的端點(HttpClient 逾時 300 毫秒、下游延遲 3 秒)。
++  - 一個 xUnit 測試專案,用 `WebApplicationFactory` 起測試主機;綠的 12 支(A、A2、A2R、B、C、D、E、F、F2、G、G2、H)與標 `Category=Pollution` 的 2 支(P1、P2:兩個測試類別各用範圍為 null 的收集器聽同一個靜態計數器,各加一次、中間延遲 300 毫秒)。
++  - 套件:OpenTelemetry 1.20.1、Prometheus 匯出 1.20.1-beta.1、Microsoft.Extensions.Diagnostics.Testing 9.10.0;net9.0。
++- **對現有程式的對照(讀碼)**:`scripts/lumos` 認 `[test:]` 與 `[manual:]` 的兩個樣式把條款對到測試;計數類條款走這條路不用改任何一行。
++- **沒做、沒查到**:
++  - 這次落地沒跑 dotnet、沒重開任何官方頁。
++  - 規則沒掃任何樣本外語料。
++  - 共用自檢不認得 `known-miss-` 這個檔名前綴;已知漏樣本只由測試釘住。
++  - OTLP 匯出、dotnet-counters、net10 都沒碰。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+index 560ad4c69..cb6ff79e4 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+@@ -1,16 +1,16 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-12-05
+ updated: 2026-12-08
+-responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條加第一批資安 11 條,資安那 11 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉)、技能文件的〈資安分析器配方〉〈資安自寫規則〉與測試範本 `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(只給審查參考、不接閘);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)
++responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條、第一批資安 11 條、指標規則 1 條,資安與指標那 12 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉)、技能文件的〈資安分析器配方〉〈資安自寫規則〉〈指標當驗收證據〉與測試範本 `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(只給審查參考、不接閘);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)
+ aliases: []
+ about_code:
+   - skills/csharp-idioms/checks-catalog.md
+   - skills/csharp-idioms/SKILL.md
+   - configs/ast-grep/csharp-choice/rules-arid/arid.yml
+   - configs/ast-grep/csharp-choice/rules-choice/aor.yml
+   - configs/ast-grep/csharp-choice/rules-choice/api.yml
+   - configs/ast-grep/csharp-choice/rules-choice/lcr.yml
+   - configs/ast-grep/csharp-choice/rules-choice/nul.yml
+   - configs/ast-grep/csharp-choice/rules-choice/ror.yml
+@@ -38,20 +38,21 @@ about_code:
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-config-flag-false.yml
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-cors-any-origin-with-credentials.yml
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-http-endpoint-literal.yml
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-minimal-endpoint-without-authorization.yml
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-open-redirect-nonliteral.yml
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-read-token-no-validation.yml
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-signature-validator-returns-token.yml
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-tvp-literal-signing-key.yml
+   - configs/ast-grep/csharp/rules-unwired/cs-auth-useauthorization-without-prior-useauthentication.yml
+   - skills/csharp-idioms/test-templates.md
++  - configs/ast-grep/csharp/rules-unwired/cs-metriccollector-null-scope.yml
+ tags:
+   - type/system
+   - status/doing
+   - scope/stack-knowledge
+ summary: |-
+   WHY:C# 的選擇點表放在 C# 慣例 skill 的資料夾、語法樹規則另放一個規則包目錄,讀表與自檢共用 [[Systems/kotlin規則包]] 那支自檢程式(帶參數);C# 專屬的資料(比較列排第一的對照表)放語言表、當參數傳進去,不寫進那支自檢程式 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 4] [因:類別、錨點、型別前提的詞表兩個語言本來就共用,另抄一份自檢會變成兩套實作;自檢程式載入時若去讀 C# 的表,C# 表壞會連 Kotlin 的情境題一起壞] [不選:替 C# 另寫一支自檢程式;把 C# 的對照表寫進自檢程式] [test:t_cs_choice_catalog_selfcheck]
+   WHY:語言表只放選擇點這條鏈專用的東西(型錄、規則包、列號前綴、文字編輯的語法、C# 跑法要帶什麼、要不要暖身、錯誤行樣式);測試工具通用的讀法(骨架指令、跑過幾支、環境缺件)留在以 profile 為鍵的表,副檔名由 profile 表衍生、不另寫 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 1,設計審架構席要求說明落在這一篇] [因:接手的人找「某個測試工具的輸出怎麼讀」只去 profile 表、找「選擇點對某個語言怎麼做」只來語言表;同一份資料兩處各寫一份會漂] [不選:語言表另寫副檔名與輸出讀法] [test:t_cs_choice_lang_table]
+   WHY:C# 的列號前綴用 CS-(選擇點)、CA-(乾節點),跟 Kotlin 的 C-、A- 不重疊 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 2、4 與〈實務隱患〉資料遷移] [因:掃描輸出靠前綴分選擇點、乾節點與表壞;治理帳的壞法事件不加語言欄,依列號分組的統計靠前綴才不會把兩個語言併成同一列;舊版工具讀到 CS- 只是排到最後、不會出錯] [不選:兩個語言共用同一組前綴、帳上另加語言欄(要改帳的形狀)] [test:t_cs_choice_mixed_langs]
+   WHY:第一批只收 47 列選擇點加 3 列乾節點(運算子、空值、刪陳述與通用的 API 兄弟寫法);後端業務寫法另開 [[Projects/CSharp型錄與業務選擇點_計劃]](第二批收 22 列,選擇點表現在共 69 列),型別敏感的互換留之後的批次 [出處:[[Projects/CSharp選擇點回指_計劃]]〈為什麼〉與〈不做〉] [因:引擎改動碰推送閘、要高風險審查,型錄是內容、量大而風險型態不同,合在一起一輪審不完;C# 這一版不做合批編譯,編不過的壞法每筆都要人處置,所以實測會編不過的幾組先不收] [代價:第一批時冪等、補償、對帳捨入這類業務選擇沒有壞法可挑(第二批補了對帳捨入,其餘幾類見那份〈不做〉)]
+   WHY:第二批業務寫法的收列標準照 Kotlin 型錄第三批:兩種寫法都合法、編得過、測試分得出,哪一個對取決於業務,每列寫要問作者的業務問題;另加一道:每列要在開工前硬門經引擎套上壞法、建置、被測試殺掉才收 [出處:[[Projects/CSharp型錄與業務選擇點_計劃]]〈為什麼〉、〈開工前硬門〉] [因:永遠只有一邊對的寫法存活也問不出業務題,歸靜態告警;沒經引擎實跑的列收進來就是帶著推定上線] [不選:照草案 37 列全收] [test:t_cs_choice_biz_rows_wellformed]
+@@ -72,48 +73,54 @@ summary: |-
+   PITFALL:規則包某一級的設定指到不存在的規則目錄時,ast-grep 報錯結束(rc 6)、整次掃描沒有結果;目錄在、沒有規則檔才回 0 筆 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]]〈實測〉P4] [根因:ast-grep 0.51 的 ruleDirs 要目錄存在,git 又不留空目錄,新 clone 的覆核級目錄會不見] [修法:空的級別目錄放 .gitkeep(rules-review/.gitkeep);自檢把掃描失敗當問題、不當 0 命中] [test:t_csharp_rulepack_unwired_dir]
+   PITFALL:消費專案 lint.json 宣告 C# 包的 sgconfig-unwired.yml 或 sgconfig-review.yml 也會通過回合結束的白名單,停放級規則就被接上閘 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 4、要人裁第 5 項] [根因:白名單只看 --config 在工具鏈 configs/ast-grep/ 底下,不看是哪一份設定(Kotlin 包也一樣)] [修法:技能檔範本只給 sgconfig.yml、文件寫明不要接另兩份;改閘要兩包一起,現況由測試釘住] [test:t_lint_new_allowlist_csharp_same_dir_configs]
+   PITFALL:規則層 ignores 用目錄名(**/obj/**、**/bin/**)時,專案放在祖先目錄叫 bin 或 obj 的地方,整條規則一筆都不報、閘靜默放行 [出處:代碼審 code-CSharp規則包地基 r1 c1(governance/review-reports/code-CSharp規則包地基/r1-intake.md)] [根因:ast-grep 拿整條路徑比 glob,回合結束檢查傳的是絕對路徑,每一層祖先目錄都會被比] [修法:ignores 只列產生碼的檔名(Roslyn 認產生碼的檔名慣例加 SDK 寫進 obj/ 的兩種),建置資料夾靠消費專案的 .gitignore;ast-grep 的 glob 分大小寫,designer 兩種寫法都列] [test:t_csharp_rulepack_ignores_filename_only]
+   REVISIT:2027-06-07 C# 告警包規則數破百時,自檢改成每級掃一次整個樣本目錄再按規則分組(現在每條規則各開一次 ast-grep,300 條 39 秒)
+   WHY:第一批 11 條資安規則(cs-auth- 開頭)全部放停放級、不接閘;清單型的 SGC-11 也放停放級、嚴重度 info,不放覆核級 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 範圍 2,2026-12-08 裁定] [因:樣本外還沒有一條量到升級線;清單型連正確寫法也會列出來,帶著已知誤報樣本搬進接閘級或覆核級,共用自檢各報 3 個問題(計劃〈實測〉八的 M4、M5 實跑)] [不選:清單型放覆核級——自檢不准覆核級命中任何好例] [test:t_csharp_rulepack_security_levels]
+   RULE:資安自寫規則要離開停放級,除了上面那條「樣本外判到 10 處以上、誤報一成以下」,還要先備齊四件:逐項拿掉規則條件的改壞證據(每拿掉一個比對樣式、正規式選項或結構條件,都有一支樣本變紅)、規則檔頭每一項已知漏各有一支 known-miss- 開頭的壞例樣本並釘 0 命中、帶已知誤報樣本的先收窄到樣本不中再重量、要進回合結束檢查的先量掃描秒數(三萬行的平坦檔與單句一萬層的長鏈各只跑那一條,都要在 2 秒內) [依據:審計] [since:2026-12-08] [confirmed:2026-12-08] [retire:when-gone:skills/csharp-idioms/checks-catalog.md::cs-auth-]
+   WHY:資安規則「逐項拿掉規則條件」的改壞證據在停放時不做、升級前才做 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 2026-12-08 裁定採乙] [因:升級前要重量樣本外,那時規則形狀還會動,現在補的證據到時要重做;SGC-8、SGC-10 這一版改了規則本體,所以已經先做] [不選:這一版就把 11 條都補齊]
+   PITFALL:帶已知誤報樣本(review-fp- 開頭)的規則搬進接閘級或覆核級,共用自檢就不過 [出處:[[Projects/CSharp資安靜態檢查_計劃]]〈實測〉八、十] [根因:自檢不准接閘級與覆核級命中任何好例,已知誤報樣本也算好例] [repro:把 cs-auth-minimal-endpoint-without-authorization.yml 搬進 rules/ 跑共用自檢,3 個問題] [修法:先把規則收窄到樣本不中、樣本改名成一般好例、重量樣本外] [影響:SGC-11、13、15、17、18 五條照現在的形狀沒有直接升級的路;SGC-13 的設定鍵名誤報是其中一例,清單型的 SGC-11 收窄不了就留在停放]
+   PITFALL:SGC-10 的原型抓 AllowAnyOrigin() 配 AllowCredentials(),每一次命中都不是真問題 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一輪] [根因:寫規則時只讀了文件的警告句、沒實跑;這種寫法框架建政策時就丟例外,服務起不來] [修法:只留判斷一律回 true 的 SetIsOriginAllowed 配 AllowCredentials()] [防回歸:好例 FrameworkRejectsAnyOrigin.cs(共用自檢要求好例 0 命中),t_csharp_rulepack_security_rules 另釘它 0 命中]
+   WHY:技能文件的負向斷言(提到覆核或停放設定檔的子句要帶否定詞、json 範本不准指到那兩份設定、提到 obj/ 或 bin/ 要同時提 .gitignore)只當一張列得出來的黑名單,不宣稱擋得住所有矛盾 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 2026-12-08 裁定第 9 項] [因:原型五種改壞抓到四種,同一個子句裡接相反的話擋不到] [不選:只留整句釘——另起一句說可以接停放級時照綠] [test:t_csharp_idioms_skill_no_contradiction]
++  WHY:指標規則 cs-metriccollector-null-scope(SGC-4,抓測試裡收集器範圍傳 null)放進這一包的停放級,而且只當提醒、不打算升級進閘 [出處:[[Projects/CSharp_OpenTelemetry指標條款_計劃]] 範圍 4、〈已裁定〉1 與 4(編排者依使用者授權代裁,待使用者複核)] [因:樣本外命中數是 0;官方允許刻意聽靜態全域 Meter 時傳 null,規則分不出這種正當用法;它只對測試碼有意義,而回合結束檢查預設不掃測試路徑,為一條規則改路徑規則不划算] [不選:另開一包放測試寫法規則;為它改回合結束檢查的路徑規則;放進 test-guard——test-guard 判的是斷言敷不敷衍,這條抓的是測試之間互相汙染,不是同一件事] [test:t_csharp_rulepack_unwired_dir]
++  PITFALL:抓「建構式第一個參數是 null」用樣式寫法時,13 種寫法只抓到最基本的 1 種,具名參數、完整命名空間、目標型別 new 都漏,而且沒有任何警告 [出處:[[Projects/CSharp_OpenTelemetry指標條款_計劃]]〈實測〉二] [根因:ast-grep 的樣式比的是整段語法形狀,引數換成具名或型別多一段命名空間就不是同一個形狀] [修法:按語法節點比對(建構運算式與目標型別 new 各一支,引數認位置與具名)] [test:t_csharp_rulepack_metriccollector_null_scope_shape]
++  WHY:技能檔〈指標當驗收證據〉的範例用下單管道(channel)當標籤,不用付款方式 [出處:[[Projects/CSharp_OpenTelemetry指標條款_計劃]]〈實測〉三、〈已裁定〉6] [因:範例條款裡的收費字眼會命中規格閘收費類的關鍵字,把寫這種條款的計劃判成風險高] [不選:沿用實驗當時的付款方式標籤] [test:t_csharp_idioms_metric_clause_section]
++  REVISIT:2027-03-05 照 [[Projects/CSharp_OpenTelemetry指標條款_計劃]] RETIRE-IF 的量法量 cs-metriccollector-null-scope 的樣本外命中與誤報,數字寫回這一篇;到 2027-06-05 仍湊不到 20 筆就刪規則、只留文件
+ verified_by:
+   - "[[Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門]]"
+   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
++  - "[[Verification/2026-12-08_CSharp_OpenTelemetry指標條款_落地]]"
+ ---
+ # csharp規則包
+ 
+ > 白話:改動選擇點([[Projects/改動選擇點都要有需求守住_計劃]])對 C# 用的兩樣東西——一張「這種寫法可以換成哪幾種壞寫法」的表(型錄),與一包用語法樹找出這些寫法在哪裡的規則(規則包)。這一篇另外說明工具裡那張「語言表」:選擇點對每個語言各自怎麼做,都查它。來源計劃:[[Projects/CSharp選擇點回指_計劃]]。
+ 
+ ## 檔案與分工
+ 
+ - `skills/csharp-idioms/checks-catalog.md`:型錄,有選擇點要讀的兩節〈選擇點表〉〈乾節點規則〉,給審查參考、不接閘的〈情境決策表〉(`D-1` 到 `D-16`,業務情境;第二批各列的「對應決策表」欄指到重疊的 `D-` 列),告警規則包各條代號對照的〈告警型錄〉(`SGC-` 代號,見下面告警規則包那條),加上講資安規則各自對應哪一類風險、哪些沒檢查的〈資安涵蓋〉。壞法(候選樣板、型別前提、錨點)以它為單一來源;列號只准往後加,撤掉的列號記在表格前面那一行「已撤列號」。
+ - `configs/ast-grep/csharp-choice/sgconfig.yml`(設定檔)、`configs/ast-grep/csharp-choice/rules-choice/` 底下依類別分檔的選擇點規則(`ror.yml` 比較與相等、`lcr.yml` 邏輯、`uoi.yml` 前綴否定、`aor.yml` 算術、`sbr.yml` 刪陳述、`nul.yml` 空值處理、`api.yml` API 兄弟寫法;第二批 `CS-48` 起的業務寫法也照類別放,API 類進 `api.yml`、SBR 類 `CS-53`、`CS-54`、`CS-72` 進 `sbr.yml`,不另開業務主題的檔,新樣本是 `choice-batch2.cs`)、`configs/ast-grep/csharp-choice/rules-arid/arid.yml`(乾節點)、`configs/ast-grep/csharp-choice/rules-syntax/error.yml`(語法錯誤):規則包。規則只負責「命中哪個語法節點、帶回哪些運算元」,規則 id 等於型錄列號;換成什麼不寫在規則裡。語法錯誤規則另收語法樹會剖錯的形狀,命中範圍內的選擇點略過(少檢查的方向)。
+ - `configs/ast-grep/csharp-choice/samples/`:樣本。每一列至少一筆命中與一筆不中,標記寫在行尾註解裡,自檢拿真的語法樹工具掃過核對。分七支:`choice-batch2.cs`(第二批 CS-48 起的業務寫法各列,資料存取、外呼韌性、權限、金額、交易、快取等形狀,見 [[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 1–4)、`choice.cs`(運算子、空值、刪陳述各列)、`api.cs`(API 兄弟寫法)、`api-guards.cs`(API 列的位置限定,逐列各放)、`arid.cs`(乾節點)、`error.cs`(語法樹會剖錯的形狀)、`broken.cs`(文法不認得的語法;故意編不過,另放一支免得剖壞別的樣本)。樣本只求剖得出語法樹,不求編得過。
+ - `skills/csharp-idioms/SKILL.md`:C# 慣例 skill。跟型錄同資料夾所以歸這一篇管;它的〈選擇點〉節是給消費專案看的設定與注意事項,內容變了(開跑前檢查擋什麼、哪些情形記跑不出結果、哪些檔不挑)要跟著改。
+-- `configs/ast-grep/csharp/`:C# 告警規則包([[Projects/CSharp規則包地基與回合結束檢查_計劃]]),消費專案在 `.lumos/lint.json` 的 `cs` 鍵宣告它,回合結束檢查與推送前的新增告警閘會擋新增的告警(接法寫在 `skills/csharp-idioms/SKILL.md` 的〈回合結束檢查〉)。三級各一份設定:`sgconfig.yml` 只載 `rules/`(接閘,首批只有 `configs/ast-grep/csharp/rules/cs-empty-catch.yml`)、`sgconfig-review.yml` 載 `rules-review/`(覆核,目前空的,放 `.gitkeep` 讓目錄存在)、`sgconfig-unwired.yml` 載 `rules-unwired/`(停放:地基那批三條 `configs/ast-grep/csharp/rules-unwired/cs-async-void.yml`、`configs/ast-grep/csharp/rules-unwired/cs-task-result.yml`、`configs/ast-grep/csharp/rules-unwired/cs-transactionscope-suppress-in-async.yml`,加上第一批資安規則,檔名都是 `cs-auth-` 開頭;有哪幾條以這個目錄與型錄〈告警型錄〉為準,這裡不逐條列)。一條規則一個檔、id 等於檔名、id 用 `cs-` 開頭;訊息開頭是型錄〈告警型錄〉的代號 `[SGC-n]`,不超過 120 字;每個規則檔都帶同一份規則層 `ignores`,只列產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`、`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾),不列 `obj/`、`bin/` 這種資料夾名(原因見摘要的 PITFALL);建置資料夾靠消費專案的 `.gitignore`。樣本放 `samples/bad|good/<規則 id>/`,好例裡 `review-fp-` 開頭的檔是停放級已知誤報的形狀,一定要被停放級命中;樣本照第 2 層的樣本排除不當產品碼掃、不用有家。這個目錄不放自檢程式。
++- `configs/ast-grep/csharp/`:C# 告警規則包([[Projects/CSharp規則包地基與回合結束檢查_計劃]]),消費專案在 `.lumos/lint.json` 的 `cs` 鍵宣告它,回合結束檢查與推送前的新增告警閘會擋新增的告警(接法寫在 `skills/csharp-idioms/SKILL.md` 的〈回合結束檢查〉)。三級各一份設定:`sgconfig.yml` 只載 `rules/`(接閘,首批只有 `configs/ast-grep/csharp/rules/cs-empty-catch.yml`)、`sgconfig-review.yml` 載 `rules-review/`(覆核,目前空的,放 `.gitkeep` 讓目錄存在)、`sgconfig-unwired.yml` 載 `rules-unwired/`(停放:地基那批三條 `configs/ast-grep/csharp/rules-unwired/cs-async-void.yml`、`configs/ast-grep/csharp/rules-unwired/cs-task-result.yml`、`configs/ast-grep/csharp/rules-unwired/cs-transactionscope-suppress-in-async.yml`,加上第一批資安規則(檔名都是 `cs-auth-` 開頭)與之後各計劃加的規則;有哪幾條以這個目錄與型錄〈告警型錄〉為準,這裡不逐條列)。一條規則一個檔、id 等於檔名、id 用 `cs-` 開頭;訊息開頭是型錄〈告警型錄〉的代號 `[SGC-n]`,不超過 120 字;每個規則檔都帶同一份規則層 `ignores`,只列產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`、`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾),不列 `obj/`、`bin/` 這種資料夾名(原因見摘要的 PITFALL);建置資料夾靠消費專案的 `.gitignore`。樣本放 `samples/bad|good/<規則 id>/`,好例裡 `review-fp-` 開頭的檔是停放級已知誤報的形狀,一定要被停放級命中;壞例裡 `known-miss-` 開頭的檔是已知漏的形狀,共用自檢不認得這個前綴,由各條規則自己的測試釘成 0 命中;樣本照第 2 層的樣本排除不當產品碼掃、不用有家。這個目錄不放自檢程式。
+ - 讀表與自檢的程式不在這裡:兩個語言共用 [[Systems/kotlin規則包]] 的那支自檢程式(選擇點走 `--choice-pack`、告警規則包走 `--alert-pack` 兩種參數模式),這一篇不另有一份。掃描、挑壞法、要不要求的判定在 [[Systems/規格閘]];跑壞法的執行核心與 C# 專屬的跑法在 [[Systems/guard-kill]]。
++- `configs/ast-grep/csharp/rules-unwired/cs-metriccollector-null-scope.yml`:指標規則([[Projects/CSharp_OpenTelemetry指標條款_計劃]]),抓測試裡收集器的範圍傳 null。它配技能檔的〈指標當驗收證據〉一節:那一節教指標類驗收條款怎麼寫成測試(計數類綁測試、延遲百分位這類只能靠人看營運環境),節尾的〈機檢〉講這條規則。這條只對測試碼有意義、只當停放級提醒;已知漏六種與已知誤報一種都留了樣本、由它自己的測試釘住現況,這一版不修。技能檔那一節的條款範例、好例壞例也各有一支測試守(範例不出現收費字眼、好例先等再讀、該節寫的代號等於規則檔的代號)。
+ 
+ ## 自檢
+ 
+ 改型錄或規則包之後跑這一條,要「問題 0 個」(2026-12-06 實跑:選擇點表 69 列,乾節點規則 3 列,問題 0 個):
+ 
+ ```
+ python3.14 configs/ast-grep/kotlin-android/check.py --choice-pack --catalog skills/csharp-idioms/checks-catalog.md --rules configs/ast-grep/csharp-choice --choice-prefix CS- --arid-prefix CA- --sample-ext .cs --first 'CS-1=$A >= $B' --first 'CS-2=$A <= $B' --first 'CS-3=$A > $B' --first 'CS-4=$A < $B'
+ ```
+ 
+ `--first` 那四項是「比較列挑到時哪個候選排第一」的對照表(邊界互換),正式的值放在語言表 C# 那一列;手跑自檢時要照抄一份傳進去,兩邊不一致時以語言表為準、把這裡的命令改掉。要裝 ast-grep。
+ 
+-改告警規則包(`configs/ast-grep/csharp/`)、型錄〈告警型錄〉或技能檔提到規則代號的地方之後跑這一條,要印「告警規則包自檢通過」(2026-12-08 實跑:15 條規則,接閘 1、覆核 0、停放 14;停放的 14 條裡 11 條是 cs-auth- 開頭的資安規則):
++改告警規則包(`configs/ast-grep/csharp/`)、型錄〈告警型錄〉或技能檔提到規則代號的地方之後跑這一條,要印「告警規則包自檢通過」(2026-12-08 實跑:16 條規則,接閘 1、覆核 0、停放 15;停放的 15 條裡 11 條是 cs-auth- 開頭的資安規則):
+ 
+ ```
+ python3.14 configs/ast-grep/kotlin-android/check.py --alert-pack --rules configs/ast-grep/csharp --id-prefix cs- --code-prefix SGC- --catalog skills/csharp-idioms/checks-catalog.md --catalog-section 告警型錄 --skill skills/csharp-idioms/SKILL.md --fp-must-hit --require-ignores
+ ```
+ 
+ 它查:id 不重複、`cs-` 開頭、等於檔名;嚴重度對目錄(`rules/` 只收 error、warning,`rules-review/` 只收 info,`rules-unwired/` 各級);訊息以 `[SGC-n]` 開頭、有分號與「改用/改成」、不超過 120 字;每條規則壞例至少中一處、好例三級都不中(`review-fp-` 的規矩見上);三級設定載到的規則跟目錄一致;規則層 `ignores` 八項檔名帶齊;型錄〈告警型錄〉每條代號有一列、每列欄位數跟表頭一樣、「規則 id」就是規則檔裡那條規則、「級別」等於規則所在目錄、出處不空;技能檔寫的「`規則 id`(型錄代號 SGC-n)」跟規則檔一致,而且規則包每條規則都要有這個標註。`--catalog`、`--skill` 明給的檔不在或不是 UTF-8、`--catalog-section` 明給的節型錄裡沒有,都算問題(以 1 結束),不會印「沒比對」放行。沒裝 ast-grep 以 2 結束、掃描失敗以 1 結束,都不印通過。
+ 
+ ## 語言表各欄位為什麼這樣分
+ 
+ 語言表(`_CHOICE_LANGS`,在選擇點程式旁;家是 [[Systems/規格閘]])以語言為鍵,Kotlin 一列、C# 一列,是選擇點這條鏈唯一的語言來源。欄位的值看程式;這裡記的是分組的理由。
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-08_CSharp_OpenTelemetry指標條款_落地.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-08_CSharp_OpenTelemetry指標條款_落地.md
+new file mode 100644
+index 000000000..cfccf54a0
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-08_CSharp_OpenTelemetry指標條款_落地.md
+@@ -0,0 +1,117 @@
++---
++type: verification
++status: pass
++date: 2026-12-08
++valid_under: 分支 csharp-l5-otel(底座主線 36b7ed6c5)、本機 ast-grep 0.51.2、Python 3.14;只驗會自動跑的 S5 到 S9,S1 到 S4 的實驗沒有重跑
++revalidate_when: 規則 cs-metriccollector-null-scope 的比對條件、它的樣本、技能檔〈指標當驗收證據〉一節改動,或 ast-grep 換版本
++tags:
++  - type/verification
++  - status/pass
++  - scope/stack-knowledge
++plan_refs:
++  - "[[Projects/CSharp_OpenTelemetry指標條款_計劃]]"
++---
++# 2026-12-08_CSharp_OpenTelemetry指標條款_落地
++
++> 白話:把「指標類驗收條款怎麼寫成測試」這一節與一條停放規則放進主線之後,照計劃的條款逐條對了一次。會自動跑的 5 條(S5 到 S9)都先紅後綠;要靠人重建實驗的 4 條(S1 到 S4)這次沒有重跑。
++
++驗的是 [[Systems/csharp規則包]] 這次多出來的部分:規則 `cs-metriccollector-null-scope`、它的樣本、技能檔〈指標當驗收證據〉一節、型錄 SGC-4 一列。
++
++## 規格閘(先紅後綠)
++
++| 次 | 樹的狀態 | 風險 | S5 | S6 | S7 | S8 | S9 | 結果 |
++|---|---|---|---|---|---|---|---|---|
++| 實作前 | 計劃與測試已在;規則檔的比對條件換成比不到任何東西的空殼、五支樣本是空殼、技能檔還沒有那一節 | 低 | 紅 | 紅 | 紅 | 紅 | 紅 | 條款 10、綁了 5、靠人 5、紅 5、綠 0、弱證據 0;放行(風險低,不派審) |
++| 實作後 | 換回實作版(逐檔雜湊與另存的那份相同) | 低 | 綠 | 綠 | 綠 | 綠 | 綠 | 已有放行留痕、條款沒變 |
++
++- 實作前五支都紅在斷言上,不是跑不起來:S5 該報的寫法命中 0 筆;S6 樣本是空殼;S7、S8 技能檔沒有那一節;S9 停放設定沒命中新規則。
++- 實作前那次之前還有一次被擋:〈依據來源〉有一列的出處寫成「讀碼」,規格閘不收;改成實跑一次(拿帶中括號的查詢式餵給認標記的樣式,值停在第一個右中括號)後重跑才過。
++- 規格閘沒有印「不做清單略過了危險詞」。
++
++## 共用自檢與測試子集
++
++- 共用自檢(`configs/ast-grep/kotlin-android/check.py --alert-pack`,帶 `--fp-must-hit --require-ignores`):印「告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)」,結束碼 0。
++- 測試子集(本機 ast-grep 0.51.2,Python 3.14):
++
++| 關鍵字 | 過 | 紅 |
++|---|---|---|
++| csharp(含 csharp_idioms、csharp_rulepack、csharp_alert) | 697 | 0 |
++| spec_gate | 778 | 0 |
++
++- 全套沒在本機跑,留給推送前的閘與 CI。
++
++## 改壞表
++
++每道只改一處(規則檔、樣本或技能檔),跑四支新測試與 S9 那支,記哪幾支紅,然後還原並核對雜湊。共 53 道,53 道至少紅一支、沒有照綠的。
++
++| 改壞 | S5 形狀 | S6 已知漏 | S7 條款範例 | S8 好例壞例 | S9 分級 |
++|---|---|---|---|---|---|
++| R01 規則:拿掉「第一個位置」(nthChild) | 紅 2 | 紅 1 | 綠 | 綠 | 綠 |
++| R02 規則:拿掉「不是具名參數」 | 紅 3 | 綠 | 綠 | 綠 | 綠 |
++| R03 規則:具名那支拿掉尾錨(^meterScope) | 紅 1 | 綠 | 綠 | 綠 | 綠 |
++| R04 規則:具名那支拿掉頭錨(meterScope$) | 紅 1 | 綠 | 綠 | 綠 | 綠 |
++| R05 規則:具名那支不比參數名 | 紅 4 | 綠 | 綠 | 綠 | 綠 |
++| R06 規則:null! 那支不查裡面是 null | 紅 2 | 綠 | 綠 | 綠 | 綠 |
++| R07 規則:拿掉字面 null、只剩 null! | 紅 9 | 紅 3 | 綠 | 紅 1 | 綠 |
++| R08 規則:建構式的型別 regex 拿掉頭錨 | 紅 1 | 綠 | 綠 | 綠 | 綠 |
++| R09 規則:建構式的型別 regex 拿掉 < | 紅 1 | 綠 | 綠 | 綠 | 綠 |
++| R10 規則:建構式的型別 regex 拿掉命名空間前綴 | 紅 1 | 綠 | 綠 | 綠 | 綠 |
++| R11 規則:建構式不比型別 | 紅 3 | 綠 | 綠 | 綠 | 綠 |
++| R12 規則:建構式不比引數 | 紅 11 | 紅 2 | 綠 | 紅 1 | 綠 |
++| R13 規則:拿掉目標型別 new 那支 | 紅 3 | 紅 1 | 綠 | 綠 | 綠 |
++| R14 規則:目標型別 new 不往外找宣告 | 紅 4 | 紅 2 | 綠 | 綠 | 綠 |
++| R15 規則:目標型別 new 不比引數 | 紅 1 | 綠 | 綠 | 綠 | 綠 |
++| R16 規則:宣告型別 regex 拿掉頭錨 | 紅 1 | 綠 | 綠 | 綠 | 綠 |
++| R17 規則:宣告型別 regex 拿掉 < | 紅 1 | 綠 | 綠 | 綠 | 綠 |
++| R18 規則:宣告型別 regex 拿掉命名空間前綴 | 紅 1 | 綠 | 綠 | 綠 | 綠 |
++| R19 規則:往外找宣告只找一層(拿掉 stopBy) | 紅 3 | 紅 1 | 綠 | 綠 | 綠 |
++| R20 規則:第一個位置參數不查是不是 null | 紅 7 | 紅 2 | 綠 | 紅 1 | 綠 |
++| R21 規則:多認一種無關節點(方法宣告) | 紅 4 | 紅 5 | 綠 | 綠 | 紅 14 |
++| R22 規則:搬到接閘級目錄 | 紅 14 | 紅 4 | 綠 | 紅 1 | 紅 3 |
++| R23 規則:訊息代號改成 SGC-26 | 紅 1 | 綠 | 綠 | 紅 1 | 綠 |
++| R24 規則:多認值叫 scope 的識別字 | 紅 1 | 紅 1 | 綠 | 綠 | 綠 |
++| R25 規則:檔頭拿掉「已知誤報」字樣 | 綠 | 紅 1 | 綠 | 綠 | 綠 |
++| R26 規則:檔頭拿掉已知漏樣本檔名 | 綠 | 紅 1 | 綠 | 綠 | 綠 |
++| M01 壞例 NullScope.cs 改成傳工廠(不再被命中) | 紅 1 | 綠 | 綠 | 綠 | 紅 1 |
++| M02 已知漏樣本①②:default 換成別的寫法 | 綠 | 紅 2 | 綠 | 綠 | 綠 |
++| M03 已知漏樣本③到⑥:拿掉轉型的 null | 綠 | 紅 2 | 綠 | 綠 | 綠 |
++| M04 已知誤報樣本:改成一般寫法 | 綠 | 紅 2 | 綠 | 綠 | 綠 |
++| A00 技能檔:整節標題改名 | 綠 | 綠 | 紅 6 | 紅 12 | 綠 |
++| A01 技能檔:計數類範例改綁 manual | 綠 | 綠 | 紅 3 | 綠 | 綠 |
++| A02 技能檔:百分位範例改綁 test | 綠 | 綠 | 紅 3 | 綠 | 綠 |
++| A03 技能檔:manual 三要素少一個 | 綠 | 綠 | 紅 1 | 綠 | 綠 |
++| A04 技能檔:manual 裡放 [5m] | 綠 | 綠 | 紅 2 | 綠 | 綠 |
++| A05 技能檔:拿掉講三要素的那一句 | 綠 | 綠 | 紅 1 | 綠 | 綠 |
++| A06 技能檔:拿掉「右中括號」的說法 | 綠 | 綠 | 紅 1 | 綠 | 綠 |
++| A07 技能檔:好例說明不寫綁的測試名 | 綠 | 綠 | 紅 1 | 綠 | 綠 |
++| A08 技能檔:範例標籤換回付款方式 | 綠 | 綠 | 紅 1 | 綠 | 綠 |
++| A09 技能檔:計數類範例拿掉「應」(不合條款文法) | 綠 | 綠 | 紅 1 | 綠 | 綠 |
++| A10 技能檔:百分位範例兩種標記都拿掉 | 綠 | 綠 | 紅 2 | 綠 | 綠 |
++| B01 技能檔:好例拿掉時限 | 綠 | 綠 | 綠 | 紅 1 | 綠 |
++| B02 技能檔:好例先讀後等 | 綠 | 綠 | 綠 | 紅 1 | 綠 |
++| B03 技能檔:好例傳 null | 綠 | 綠 | 綠 | 紅 1 | 綠 |
++| B04 技能檔:壞例改成傳工廠 | 綠 | 綠 | 綠 | 紅 1 | 綠 |
++| B05 技能檔:該節拿掉規則名 | 綠 | 綠 | 綠 | 紅 2 | 綠 |
++| B06 技能檔:該節拿掉停放設定檔名 | 綠 | 綠 | 綠 | 紅 1 | 綠 |
++| B07 技能檔:拿掉「已知漏兩種」 | 綠 | 綠 | 綠 | 紅 1 | 綠 |
++| B08 技能檔:拿掉「已知誤報」 | 綠 | 綠 | 綠 | 紅 1 | 綠 |
++| B09 技能檔:好例不從測試主機拿工廠 | 綠 | 綠 | 綠 | 紅 1 | 綠 |
++| B10 技能檔:該節代號寫成 SGC-5 | 綠 | 綠 | 綠 | 紅 1 | 綠 |
++| B11 技能檔:好例區塊首行不標「好」 | 綠 | 綠 | 綠 | 紅 7 | 綠 |
++| B12 技能檔:該節拿掉「不接閘」 | 綠 | 綠 | 綠 | 紅 1 | 綠 |
++
++改不到的斷言(照實列):
++
++- S5「表裡要報與不報的都有(10 與 16)」是測試自己那張表的自我檢查,改規則或文件碰不到它。
++- S5 的 26 列形狀不是每一列都有專屬的一道改壞;上表的規則改壞涵蓋規則每一個條件,各自至少紅一列。
++
++## 沒做的
++
++- S1 到 S4(重建實驗、讀結果檔)這次沒有重跑:實驗的小方案沒有留存。狀態停在 2026-12-05 做過、當時讀的是主控台結果行。
++- 技能檔的好例壞例沒有用 dotnet 編過。
++- 規則沒有掃任何樣本外語料。
++- CI 釘的 ast-grep 是 0.51.1,這裡只在 0.51.2 跑過。
++
++## S10
++
++`lumos lint` 對計劃、[[Systems/csharp規則包]] 與這一篇各跑一次,都是 0 問題。
+diff --git a/governance/anchor-baseline.json b/governance/anchor-baseline.json
+index 9c25f65a7..3abd4e331 100644
+--- a/governance/anchor-baseline.json
++++ b/governance/anchor-baseline.json
+@@ -1,22 +1,22 @@
+ {
+   "version": 1,
+   "anchors": {
+-    "scripts/test_lumos.py": "8b1e14a55ff05d986573770adecc65700387b7decf699630da80abd98662ec59",
++    "scripts/test_lumos.py": "f27afbaaadd74498b3d39cf52f2d6b5c722ae3a02a4df96615a4a3b3e6a6c66b",
+     "scripts/test_autonomous_loop.py": "d7f2b030e6c54d4061b39bf3e185c78691c6b4ab1dc7b933439fc841a7f95052",
+     "scripts/hooks/pre-commit": "fe862788786f29c8272c59599cc626f9c1be40ebec40abe8af8222432cfc9208",
+     "scripts/hooks/pre-push": "5028288abd0b870ec5224b0d4add1457885d5a5de27a9bea0a0f2ff227778d20",
+     "scripts/hooks/post-commit": "c0ec92bcab278cadce95626ddd5f1769f85a17afa7ac3842190a5a535e702f72",
+     "scripts/hooks/claude/dispatch-lens-hook.py": "d98b0885badfcb2a3faa7a591299f7f2f52d0b32570ea4354bf0efbe7fd96de9",
+     "scripts/hooks/claude/lumos-entry-hook.py": "1d706f888f4123e4877d47f65af4a90c14124aff31923e96a7726d16912fa89c",
+     "scripts/hooks/claude/impact-hook.py": "0b99f5ba558fc1429ad9e199edbc9191ceaf52e4a0003f23689739754f0bc20d",
+     "scripts/hooks/claude/check-graph-sync.py": "52ffdddec59d7fb72e9465d447b01fabe21c621b8148c26420e28a7445fb5b0c",
+     "scripts/hooks/claude/ci-status-hook.py": "df425dd105ba43e77ce07c22db3025432fd5c1dbb11cfbba4a4895f856e0ee83",
+     "scripts/hooks/claude/memory-sweep.py": "9a110293588dd05a4be535aea9ab654048663aa048a099f5ccd89e3323957d0e",
+     "scripts/hooks/claude/bypass-ask-hook.py": "656529581b2c220c97da69a5ef2de623a320452dc5393ca280df8400c35694a9",
+     "scripts/hooks/claude/_hookevent.py": "1c67b421309088c46d7b99f3f9e75c3ef4ad7207cb05894826e80dfb84e579bc",
+     "scripts/hooks/claude/stop-lint-hook.py": "947aa26417e3108e261960637c48957d2aa98cf4f859b1d309c3278faad4a9d3",
+     "scripts/hooks/claude/_hookshared.py": "057d332803d0098ff552e7bd56566e226d9ed1de44e0945c2ac53bcee3a12a5c"
+   },
+-  "approved_at": "2026-12-08T07:37:55+08:00",
+-  "note": "C# 資安靜態檢查實作:新增 15 支測試(資安規則包、分級、自檢對掃描工具實際載入的規則、讀檔失敗、型錄與技能文件釘、範本節、手冊限制段)並改地基既有測試的期望。使用者原話:「無人值守，你代簽」「無人值守，你幫我做最佳判斷」;編排者代簽,待使用者複核"
++  "approved_at": "2026-12-08T10:44:05+08:00",
++  "note": "編排者依使用者「無人值守,你代簽」「無人值守,你幫我做最佳判斷」授權代簽,待使用者複核:第 5 層指標條款新增四支測試,既有規則數、樣本數、代號清單的期望值跟著加一條規則而更新"
+ }
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 0f24b5e1d..9a94a5d72 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -142372,25 +142372,27 @@ _CSSKILL_REL = Path("skills") / "csharp-idioms" / "SKILL.md"
+ # 計劃範圍 3 的分級表:接閘只有 cs-empty-catch(要人裁第 2 項 A 案),交易規則從選擇點型錄移來、停放
+ # 2026-12-08 加第一批 11 條資安規則(cs-auth- 開頭),全部停放([[Projects/CSharp資安靜態檢查_計劃]] 範圍 2;id 與代號在下面的 _CSSEC_CODES)
+ _CSPACK_LEVELS = {"cs-empty-catch": "rules", "cs-async-void": "rules-unwired", "cs-task-result": "rules-unwired",
+                   "cs-transactionscope-suppress-in-async": "rules-unwired",
+                   "cs-auth-read-token-no-validation": "rules-unwired", "cs-auth-config-flag-false": "rules-unwired",
+                   "cs-auth-cert-validation-disabled": "rules-unwired", "cs-auth-cors-any-origin-with-credentials": "rules-unwired",
+                   "cs-auth-addauthorization-without-fallbackpolicy": "rules-unwired", "cs-auth-http-endpoint-literal": "rules-unwired",
+                   "cs-auth-tvp-literal-signing-key": "rules-unwired", "cs-auth-signature-validator-returns-token": "rules-unwired",
+                   "cs-auth-minimal-endpoint-without-authorization": "rules-unwired",
+                   "cs-auth-useauthorization-without-prior-useauthentication": "rules-unwired", "cs-auth-open-redirect-nonliteral": "rules-unwired"}
+-# 已知誤報樣本(review-fp- 開頭)與命中它們的停放級規則:地基 1 支加資安 5 支(計劃〈實測〉八)
++_CSPACK_LEVELS["cs-metriccollector-null-scope"] = "rules-unwired"   # [[Projects/CSharp_OpenTelemetry指標條款_計劃]] 範圍 4:停放級(SGC-4)
++# 已知誤報樣本(review-fp- 開頭)與命中它們的停放級規則:地基 1 支加資安 5 支(計劃〈實測〉八),加指標規則 1 支(指標條款計劃範圍 4)
+ _CSPACK_FP_FILES = ["cs-auth-addauthorization-without-fallbackpolicy/review-fp-BuilderSetFallback.cs",
+                     "cs-auth-minimal-endpoint-without-authorization/review-fp-GroupAuthorized.cs",
+                     "cs-auth-open-redirect-nonliteral/review-fp-CheckedWithIsLocalUrl.cs", "cs-auth-tvp-literal-signing-key/review-fp-ConfigKeyName.cs",
+-                    "cs-auth-useauthorization-without-prior-useauthentication/review-fp-MinimalHostAutoAdds.cs", "cs-task-result/review-fp-ActionResult.cs"]
++                    "cs-auth-useauthorization-without-prior-useauthentication/review-fp-MinimalHostAutoAdds.cs",
++                    "cs-metriccollector-null-scope/review-fp-WrappedNew.cs", "cs-task-result/review-fp-ActionResult.cs"]
+ # 計劃範圍 3、S22(代碼審 r1 c1 改):規則層 ignores 只用檔名、不用目錄名——ast-grep 拿整條絕對路徑比 glob,**/bin/** 會被祖先目錄命中。
+ # 清單來源:Roslyn 認產生碼的檔名慣例(GeneratedCodeUtilities.IsGeneratedCodeFile:TemporaryGeneratedFile_ 開頭,
+ # .designer、.generated、.g、.g.i 結尾;https://github.com/dotnet/roslyn/blob/main/src/Compilers/Core/Portable/SourceGeneration/GeneratedCodeUtilities.cs),
+ # 加 .NET SDK 固定寫進 obj/ 的 *.AssemblyInfo.cs、*.AssemblyAttributes.cs。ast-grep 的 glob 分大小寫,所以 designer 兩種寫法都列。
+ _CSPACK_IGNORES = ("**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs",
+                    "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs")
+ _CSPACK_LEVEL_NAMES = {"rules": "接閘", "rules-review": "覆核", "rules-unwired": "停放"}   # 型錄〈告警型錄〉「級別」欄的用詞(型錄節首那段)
+ _CSWT_OLD = ("namespace App;\npublic class Svc\n{\n"
+              "    public int Old() { try { return 1; } catch (System.Exception) { } return 0; }\n}\n")
+ _CSWT_NEW = ("public class NewSvc\n{\n"
+@@ -142480,41 +142482,41 @@ def t_csharp_rulepack_samples():
+     """[S1][S13] 分級照計劃分級表;每條規則有壞例與好例、壞例用它那一級的設定掃至少命中一處;接閘級壞例 EmptyCatch.cs 三處都中
+     (沒寫型別、Exception 加註解、System.Exception 加連續星號註解);沒裝 ast-grep 或掃描失敗時共用自檢以非零結束、不印通過。
+     另把複本逐項改壞,自檢要各自抓到。翻紅釘:不查壞例命中 → ①紅;不查缺壞例 → ②紅;不查 id 重複 → ③紅;不查缺好例 → ④紅;
+     掃描失敗當 0 命中 → ⑤紅;缺工具當通過 → S13 紅。"""
+     print("t_csharp_rulepack_samples")
+     import os as _os
+     import shutil as _sh
+     m = _ktpack()
+     pack = _cspack_repo() / _CSPACK_REL
+     got = {r["id"]: r["dir"] for r in m.alert_load_rules(pack)}
+-    check("S1 規則分級照計劃分級表(接閘只有 cs-empty-catch、通用三條與資安 11 條停放)", got == _CSPACK_LEVELS, str(got))
++    check("S1 規則分級照計劃分級表(接閘只有 cs-empty-catch、通用三條、指標規則一條與資安 11 條停放)", got == _CSPACK_LEVELS, str(got))
+     for rid in _CSPACK_LEVELS:
+         for kind in ("bad", "good"):
+             fs = sorted((pack / "samples" / kind / rid).glob("*.cs"))
+             check(f"S1 {rid} 有{'壞' if kind == 'bad' else '好'}例樣本", len(fs) >= 1, str(fs))
+     empty = Path(tempfile.mkdtemp(prefix="gctl-csnosg-"))
+     try:
+         e = {k: v for k, v in _os.environ.items() if k != "LUMOS_AST_GREP"}
+         e["PATH"] = str(empty)
+         rc, o = _cspack_cli(_cspack_repo(), None, env=e)
+         check("S13 沒裝 ast-grep → 以 2 結束", rc == 2, f"rc={rc} {o[-300:]}")
+         check("S13 印出缺工具的訊息、不印成通過", "找不到 ast-grep" in o and "通過" not in o, o[-300:])
+     finally:
+         _sh.rmtree(empty, ignore_errors=True)
+     sg = _ktpack_sg()
+     if not sg:
+         print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
+         return
+     rc, o = _cspack_cli(_cspack_repo(), sg)
+-    check("S1 真規則包共用自檢 rc0、印通過與 15 條規則(接閘 1、覆核 0、停放 14)", rc == 0 and "通過" in o and "15 條規則" in o
+-          and "接閘 1" in o and "覆核 0" in o and "停放 14" in o, f"rc={rc} {o[-600:]}")
++    check("S1 真規則包共用自檢 rc0、印通過與 16 條規則(接閘 1、覆核 0、停放 15)", rc == 0 and "通過" in o and "16 條規則" in o
++          and "接閘 1" in o and "覆核 0" in o and "停放 15" in o, f"rc={rc} {o[-600:]}")
+     hits = m.alert_scan(sg, pack, "sgconfig.yml", pack / "samples" / "bad" / "cs-empty-catch" / "EmptyCatch.cs")
+     check("S1 接閘設定掃 EmptyCatch.cs 恰好 3 筆 cs-empty-catch(第 13、23、32 行)",
+           hits is not None and [(h[0], h[2]) for h in hits] == [("cs-empty-catch", 13), ("cs-empty-catch", 23), ("cs-empty-catch", 32)], str(hits))
+     roots = [_cspack_copy() for _ in range(5)]
+     try:
+         ra, rb, rc_, rd, re_ = roots
+         for f in (ra / _CSPACK_REL / "samples" / "bad" / "cs-empty-catch").glob("*.cs"):
+             f.write_text("class A { void M() { try { F(); } catch (System.Exception e) { Log(e); } } }\n", encoding="utf-8")
+         code, ta = _cspack_cli(ra, sg)
+         check("★改壞★① 壞例改成不會命中 → 報壞例沒命中、rc1", code == 1 and "cs-empty-catch: 壞例沒命中" in ta, ta[:500])
+@@ -142563,35 +142565,35 @@ def t_csharp_rulepack_good_cross_rule():
+     翻紅釘:不做跨規則檢查 → ①紅;review-fp- 檔不查有沒有命中 → ②紅;review-fp- 檔對接閘級也豁免 → ③紅;--fp-must-hit 變成預設開 → ②對照紅。"""
+     print("t_csharp_rulepack_good_cross_rule")
+     import shutil as _sh
+     m = _ktpack()
+     pack = _cspack_repo() / _CSPACK_REL
+     good = pack / "samples" / "good"
+     text = "\n".join(f.read_text(encoding="utf-8") for f in sorted(good.rglob("*.cs")))
+     for shape in ("_log.Error(e)", "catch (OperationCanceledException) { }", ") when (", "EventArgs", "override async void", "ActionResult<"):
+         check(f"S2 好例含易誤報形狀 {shape}", shape in text, "")
+     fp = [f for f in sorted(good.rglob("*.cs")) if f.name.startswith(m.REVIEW_FP_PREFIX)]
+-    check("S2 已知誤報樣本是地基 1 支加資安 5 支(_CSPACK_FP_FILES)", [f"{f.parent.name}/{f.name}" for f in fp] == _CSPACK_FP_FILES, str(fp))
++    check("S2 已知誤報樣本是地基 1 支、資安 5 支、指標規則 1 支(_CSPACK_FP_FILES)", [f"{f.parent.name}/{f.name}" for f in fp] == _CSPACK_FP_FILES, str(fp))
+     sg = _ktpack_sg()
+     if not sg:
+         print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
+         return
+     for cfg in ("sgconfig.yml", "sgconfig-review.yml", "sgconfig-unwired.yml"):
+         got = m.alert_scan(sg, pack, cfg, good)
+         hits = None if got is None else [h for h in got if not Path(h[1]).name.startswith(m.REVIEW_FP_PREFIX)]
+         check(f"S2 {cfg} 掃好例(不含 review-fp-)0 命中", hits == [], str(hits)[:300])
+     for f in fp:                                             # 每支已知誤報樣本:接閘與覆核不中、停放級只被它所屬的那條規則(資料夾名)命中
+         fph = {cfg: m.alert_scan(sg, pack, cfg, f) for cfg in ("sgconfig.yml", "sgconfig-review.yml", "sgconfig-unwired.yml")}
+         check(f"S2 {f.parent.name}/{f.name}:接閘與覆核 0 命中、停放級命中而且只有 {f.parent.name}",
+               fph["sgconfig.yml"] == [] and fph["sgconfig-review.yml"] == [] and bool(fph["sgconfig-unwired.yml"])
+               and {h[0] for h in fph["sgconfig-unwired.yml"]} == {f.parent.name}, str(fph))
+-    check("S2 六支已知誤報樣本涵蓋六條停放級規則", len({f.parent.name for f in fp}) == 6, str(sorted({f.parent.name for f in fp})))
++    check("S2 七支已知誤報樣本涵蓋七條停放級規則", len({f.parent.name for f in fp}) == 7, str(sorted({f.parent.name for f in fp})))
+     bad_catch = "class X { void M() { try { F(); } catch { } } }\n"
+     roots = [_cspack_copy() for _ in range(3)]
+     try:
+         ra, rb, rc_ = roots
+         (ra / _CSPACK_REL / "samples" / "good" / "cs-async-void" / "Extra.cs").write_text(bad_catch, encoding="utf-8")
+         code, ta = _cspack_cli(ra, sg)
+         check("★改壞★① 好例被別條規則命中要報(點名檔與規則)、rc1", code == 1 and "cs-async-void: 好例 Extra.cs" in ta and "cs-empty-catch" in ta, ta[:500])
+         (rb / _CSPACK_REL / "samples" / "good" / "cs-task-result" / "review-fp-Nothing.cs").write_text("class N { }\n", encoding="utf-8")
+         code, tb = _cspack_cli(rb, sg)
+         check("★改壞★② --fp-must-hit 下 review-fp- 檔沒被停放級命中要報、rc1", code == 1 and "review-fp-Nothing.cs 以 review-fp- 開頭卻沒被停放級命中" in tb, tb[:500])
+@@ -142758,22 +142760,22 @@ def t_csharp_rulepack_messages_cite_catalog():
+     (代碼審 r1 c3:原本印「沒比對」放行,節名打錯時「文件對規則」這半邊檢查會靜默消失)。
+     翻紅釘:不查代號 → cs-a 紅;代號只認 [A-Z]+- → cs-b、cs-c 紅;不查前綴 → x-g 紅;不查檔名 → cs-d 紅;不查型錄那一列 → SGC-9 紅;
+     不查出處欄 → SGC-2 紅;沒有那一節當通過 → 找不到節那兩條紅。"""
+     print("t_csharp_rulepack_messages_cite_catalog")
+     import shutil as _sh
+     m = _ktpack()
+     rules = m.alert_load_rules(_cspack_repo() / _CSPACK_REL)
+     probs = m.alert_rule_problems(rules, "cs-", "SGC-")
+     check("S11 真規則包的訊息與 id 全過", probs == [], str(probs[:5]))
+     codes = sorted(m.alert_rule_code(r, "SGC-") for r in rules)
+-    want_codes = sorted(["SGC-1", "SGC-2", "SGC-3", "SGC-5", *_CSSEC_CODES.values()])
+-    check("S11 地基四條的型錄代號是 SGC-1、2、3、5,加資安 11 條的 SGC-6、7、8、10 到 15、17、18(不重複)", codes == want_codes, str(codes))
++    want_codes = sorted(["SGC-1", "SGC-2", "SGC-3", "SGC-4", "SGC-5", *_CSSEC_CODES.values()])
++    check("S11 地基四條的型錄代號是 SGC-1、2、3、5,指標規則 SGC-4,加資安 11 條的 SGC-6、7、8、10 到 15、17、18(不重複)", codes == want_codes, str(codes))
+     fake = [
+         {"id": "cs-a", "dir": "rules", "file": "cs-a.yml", "severity": "warning", "message": "沒有代號;改成 await"},
+         {"id": "cs-b", "dir": "rules", "file": "cs-b.yml", "severity": "warning", "message": "[API-3]別的型錄的代號;改成 await"},
+         {"id": "cs-c", "dir": "rules", "file": "cs-c.yml", "severity": "warning", "message": "[CS-1]選擇點型錄的列號;改成 await"},
+         {"id": "x-g", "dir": "rules", "file": "x-g.yml", "severity": "warning", "message": "[SGC-1]前綴不對;改成 await"},
+         {"id": "cs-d", "dir": "rules", "file": "other.yml", "severity": "warning", "message": "[SGC-1]檔名跟 id 不同;改成 await"},
+         {"id": "cs-ok", "dir": "rules", "file": "cs-ok.yml", "severity": "warning", "message": "[SGC-1]沒問題;改成 await"},
+     ]
+     got = m.alert_rule_problems(fake, "cs-", "SGC-")
+     for rid, key in {"cs-a": "SGC-", "cs-b": "SGC-", "cs-c": "SGC-", "x-g": "cs-", "cs-d": "檔名"}.items():
+@@ -143577,21 +143579,21 @@ _CSSEC_PREFIX = "cs-auth-"
+ # 計劃附錄 B:第一批 11 條的代號(沿用修訂版三編的號,不重編)
+ _CSSEC_CODES = {
+     "cs-auth-read-token-no-validation": "SGC-6", "cs-auth-config-flag-false": "SGC-7", "cs-auth-cert-validation-disabled": "SGC-8",
+     "cs-auth-cors-any-origin-with-credentials": "SGC-10", "cs-auth-addauthorization-without-fallbackpolicy": "SGC-11",
+     "cs-auth-http-endpoint-literal": "SGC-12", "cs-auth-tvp-literal-signing-key": "SGC-13",
+     "cs-auth-signature-validator-returns-token": "SGC-14", "cs-auth-minimal-endpoint-without-authorization": "SGC-15",
+     "cs-auth-useauthorization-without-prior-useauthentication": "SGC-17", "cs-auth-open-redirect-nonliteral": "SGC-18"}
+ _CSSEC_LIST_RULE = "cs-auth-addauthorization-without-fallbackpolicy"   # 清單型:嚴重度 info,其餘 10 條 warning(計劃範圍 2)
+ # ★保留代號常數★(計劃範圍 9;S5 與 S22 共用):編過號但沒入包的代號,不准出現在規則訊息、〈告警型錄〉表列、〈資安涵蓋〉節;
+ # 型錄〈告警型錄〉節首段「這幾個代號保留、不拿去編別的規則」那一句列的代號(範圍寫法展開後)要跟這裡是同一個集合。
+-# 第二批入包或撤掉一條規則時改這裡,同時改節首段那一句(計劃附錄 G 的步驟);不含 SGC-4(第 5 層的事)。
++# 第二批入包或撤掉一條規則時改這裡,同時改節首段那一句(計劃附錄 G 的步驟);不含 SGC-4(第 5 層的指標規則,已入包)。
+ _CSSEC_RESERVED = ("SGC-9", "SGC-16", "SGC-19", "SGC-20", "SGC-21", "SGC-22", "SGC-23", "SGC-24", "SGC-25")
+ # 計劃預期值表 S2、S3:停放設定掃壞例,每條規則命中自己壞例的檔與行號(合計 33 處)
+ _CSSEC_BAD_HITS = {
+     "cs-auth-read-token-no-validation": {"ReadTokenNoValidation.cs": [10, 15]},
+     "cs-auth-config-flag-false": {"ConfigFlagFalse.cs": [11, 12, 17]},
+     "cs-auth-cert-validation-disabled": {"CertValidationDisabled.cs": [9, 15, 22, 31]},
+     "cs-auth-cors-any-origin-with-credentials": {"CorsAnyOriginWithCredentials.cs": [9, 14, 19, 24, 29, 34, 39, 44]},
+     "cs-auth-addauthorization-without-fallbackpolicy": {"AddAuthorizationNoFallback.cs": [9, 14]},
+     "cs-auth-http-endpoint-literal": {"HttpEndpointLiteral.cs": [10, 11, 16]},
+     "cs-auth-tvp-literal-signing-key": {"LiteralSigningKey.cs": [12]},
+@@ -143600,21 +143602,22 @@ _CSSEC_BAD_HITS = {
+     "cs-auth-useauthorization-without-prior-useauthentication": {"Program.cs": [4], "Startup.cs": [10]},
+     "cs-auth-open-redirect-nonliteral": {"OpenRedirect.cs": [10, 15, 18]}}
+ # 計劃預期值表 S2:五支已知誤報樣本(review-fp- 開頭)被所屬那條停放級規則命中的行號(合計 8 處)
+ _CSSEC_FP_HITS = {
+     "cs-auth-addauthorization-without-fallbackpolicy": ("review-fp-BuilderSetFallback.cs", [13, 18]),
+     "cs-auth-tvp-literal-signing-key": ("review-fp-ConfigKeyName.cs", [14]),
+     "cs-auth-minimal-endpoint-without-authorization": ("review-fp-GroupAuthorized.cs", [8, 9]),
+     "cs-auth-useauthorization-without-prior-useauthentication": ("review-fp-MinimalHostAutoAdds.cs", [8]),
+     "cs-auth-open-redirect-nonliteral": ("review-fp-CheckedWithIsLocalUrl.cs", [17, 22])}
+ _CSSEC_PLAIN_GOOD = 13     # 不是 review-fp- 開頭的資安好例支數(計劃預期值表 S2)
+-_CSSEC_SAMPLE_TOTALS = {"sgconfig.yml": 3, "sgconfig-review.yml": 0, "sgconfig-unwired.yml": 52}   # 三級設定掃整個 samples/ 的處數(計劃〈實測〉十一、十二)
++# 三級設定掃整個 samples/ 的處數(計劃〈實測〉十一、十二的 52 處,加指標規則的壞例 4 處與已知誤報樣本 1 處)
++_CSSEC_SAMPLE_TOTALS = {"sgconfig.yml": 3, "sgconfig-review.yml": 0, "sgconfig-unwired.yml": 57}
+ _CSSEC_CFGS = ("sgconfig.yml", "sgconfig-review.yml", "sgconfig-unwired.yml")
+ _CSSEC_MIN_RULE = ('id: {rid}\nlanguage: csharp\nseverity: {sev}\nmessage: "[SGC-1]測試用的假規則;改成別的寫法"\n'
+                    "rule:\n  pattern: ZzNoSuchCall.Qq()\n")
+ 
+ 
+ def _cssec_need_sg():
+     """要真的 ast-grep 才驗得到的測試:本機沒有就走跳過通道(CI 沒有時 _ktpack_sg 自己記一條紅)。"""
+     sg = _ktpack_sg()
+     if not sg:
+         raise _SrcOnly("本機沒有 ast-grep(CI 裝了釘版本會跑),這支測試沒驗到")
+@@ -143716,21 +143719,21 @@ def t_csharp_rulepack_security_not_wired():
+             _sh.move(str(cp / "rules-unwired" / f"{rid}.yml"), str(cp / "rules" / f"{rid}.yml"))
+         got = _cssec_scan(m, sg, cp, "sgconfig.yml", cp / "samples" / "bad" / rid)
+         check("★改壞★ 把一條資安規則搬進 rules/ → 接閘設定掃它的壞例有命中(S1 那條會紅)", bool(got) and {h[0] for h in got} == {rid}, str(got))
+     finally:
+         _sh.rmtree(root, ignore_errors=True)
+ 
+ 
+ def t_csharp_rulepack_security_rules():
+     """[S2] 停放設定掃資安壞例:11 條各自命中自己的壞例,檔名、處數、行號等於計劃預期值表(合計 33 處,沒有被別條命中);
+     13 支不是 review-fp- 開頭的資安好例三級設定都 0 命中(含 FrameworkRejectsAnyOrigin.cs:AllowAnyOrigin 配 AllowCredentials 框架自己會擋,不抓);
+-    五支 review-fp- 好例各自只被所屬那條停放級規則命中(行號照表,合計 8 處);三級設定掃整個 samples/ 是接閘 3、覆核 0、停放 52 處。
++    五支 review-fp- 好例各自只被所屬那條停放級規則命中(行號照表,合計 8 處);三級設定掃整個 samples/ 是接閘 3、覆核 0、停放 57 處(資安與地基 52 處,加指標規則 5 處)。
+     翻紅釘:SGC-8 的正規式拿掉 (?s)(不認換行)→ 第 22、31 行不中、點名那條;SGC-10 拿掉「只認最外層呼叫」那個結構條件 →
+     共用自檢照樣通過(它只要求至少命中一處)、這裡的逐行比對會紅。"""
+     print("t_csharp_rulepack_security_rules")
+     import shutil as _sh
+     m = _ktpack()
+     pack = _cspack_repo() / _CSPACK_REL
+     plain = sorted(f for rid in _CSSEC_CODES for f in (pack / "samples" / "good" / rid).glob("*.cs") if not f.name.startswith(m.REVIEW_FP_PREFIX))
+     fps = sorted(f.name for rid in _CSSEC_CODES for f in (pack / "samples" / "good" / rid).glob("*.cs") if f.name.startswith(m.REVIEW_FP_PREFIX))
+     check(f"S2 前置:不是 review-fp- 開頭的資安好例有 {_CSSEC_PLAIN_GOOD} 支", len(plain) == _CSSEC_PLAIN_GOOD, str([f.name for f in plain]))
+     check("S2 前置:已知誤報樣本就是預期值表那五支", fps == sorted(n for n, _l in _CSSEC_FP_HITS.values()), str(fps))
+@@ -143743,21 +143746,21 @@ def t_csharp_rulepack_security_rules():
+           "AllowAnyOrigin()" in ftext and "AllowCredentials()" in ftext, ftext[:200])
+     sg = _cssec_need_sg()
+     probs = _cssec_hit_problems(m, sg, pack)
+     check("S2 停放設定掃資安壞例與已知誤報樣本:檔名、處數、行號逐一等於預期值表(壞例 33 處、誤報樣本 8 處)", probs == [], str(probs)[:600])
+     for cfg in _CSSEC_CFGS:
+         got = {f.name: _cssec_scan(m, sg, pack, cfg, f) for f in plain}
+         check(f"S2 {cfg} 掃 {_CSSEC_PLAIN_GOOD} 支一般資安好例各 0 命中(含 FrameworkRejectsAnyOrigin.cs)",
+               bool(got) and all(v == [] for v in got.values()), str({k: v for k, v in got.items() if v != []})[:400])
+     scans = {cfg: _cssec_scan(m, sg, pack, cfg, pack / "samples") for cfg in _CSSEC_CFGS}
+     totals = {cfg: None if g is None else len(g) for cfg, g in scans.items()}
+-    check("S2 三級設定掃整個 samples/:接閘 3、覆核 0、停放 52 處", totals == _CSSEC_SAMPLE_TOTALS, str(totals))
++    check("S2 三級設定掃整個 samples/:接閘 3、覆核 0、停放 57 處", totals == _CSSEC_SAMPLE_TOTALS, str(totals))
+     roots = [_cspack_copy() for _ in range(2)]
+     try:
+         ra, rb = (r / _CSPACK_REL for r in roots)
+         cert = ra / "rules-unwired" / "cs-auth-cert-validation-disabled.yml"
+         if cert.is_file():
+             _ktpack_edit(cert, "regex: '(?s)ServerCertificateCustomValidationCallback", "regex: 'ServerCertificateCustomValidationCallback")
+         pa = _cssec_hit_problems(m, sg, ra)
+         check("★改壞★ SGC-8 的正規式拿掉 (?s) → 點名那條、命中只剩第 9、15 行",
+               any(p.startswith("cs-auth-cert-validation-disabled: 壞例命中 {'CertValidationDisabled.cs': [9, 15]}") for p in pa), str(pa)[:400])
+         cors = rb / "rules-unwired" / "cs-auth-cors-any-origin-with-credentials.yml"
+@@ -143820,37 +143823,37 @@ def _cssec_strip_auth(root):
+         for d in (cp / "samples" / kind).glob(_CSSEC_PREFIX + "*"):
+             _sh.rmtree(d)
+     cat = (root / _CSCAT_REL).read_text(encoding="utf-8")
+     (root / _CSCAT_REL).write_text("".join(ln for ln in cat.splitlines(keepends=True) if not _re.match(r"\| SGC-\d+ \| `cs-auth-", ln)), encoding="utf-8")
+     skill = (root / _CSSKILL_REL).read_text(encoding="utf-8")
+     sec = _cssec_md_section(skill, "### 資安自寫規則")
+     (root / _CSSKILL_REL).write_text(skill.replace(sec + "\n", "") if sec else skill, encoding="utf-8")
+ 
+ 
+ def t_csharp_rulepack_security_selfcheck():
+-    """[S4] 加了第一批資安規則的規則包跑共用自檢(--fp-must-hit --require-ignores):結束碼 0、印「告警規則包自檢通過:15 條規則(接閘 1、覆核 0、停放 14)」;
+-    把複本的資安規則整批拿掉(加入前的樣子)再跑是「4 條規則、停放 3」,所以停放級多的正好是 11 條。六種改壞各以 1 結束並點名那條規則
++    """[S4] 加了第一批資安規則的規則包跑共用自檢(--fp-must-hit --require-ignores):結束碼 0、印「告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)」;
++    把複本的資安規則整批拿掉(加入前的樣子)再跑是「5 條規則、停放 4」,所以停放級多的正好是 11 條。六種改壞各以 1 結束並點名那條規則
+     (訊息照計劃預期值表 S4 的 M1、M2、M6、M7、M9、M10 實跑原文)。
+     翻紅釘:自檢不查型錄列 → M1 紅;不查 ignores → M2 紅;不查分號 → M6 紅;不查字數 → M7 紅;不查缺壞例 → M9 紅;好例跨規則不查 → M10 紅。"""
+     print("t_csharp_rulepack_security_selfcheck")
+     import shutil as _sh
+     sg = _cssec_need_sg()
+     code, out = _cspack_cli(_cspack_repo(), sg)
+-    check("S4 真規則包共用自檢 rc0,最後一行是「告警規則包自檢通過:15 條規則(接閘 1、覆核 0、停放 14)」",
+-          code == 0 and out.strip().splitlines()[-1:] == ["告警規則包自檢通過:15 條規則(接閘 1、覆核 0、停放 14)"], f"rc={code} {out[-500:]}")
++    check("S4 真規則包共用自檢 rc0,最後一行是「告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)」",
++          code == 0 and out.strip().splitlines()[-1:] == ["告警規則包自檢通過:16 條規則(接閘 1、覆核 0、停放 15)"], f"rc={code} {out[-500:]}")
+     roots = [_cspack_copy() for _ in range(7)]
+     try:
+         r0, r1, r2, r6, r7, r9, r10 = roots
+         _cssec_strip_auth(r0)
+         code, out0 = _cspack_cli(r0, sg)
+-        check("S4 拿掉資安規則的複本(加入前)印「4 條規則(接閘 1、覆核 0、停放 3)」→ 停放級多的正好 11 條",
+-              code == 0 and out0.strip().splitlines()[-1:] == ["告警規則包自檢通過:4 條規則(接閘 1、覆核 0、停放 3)"], f"rc={code} {out0[-400:]}")
++        check("S4 拿掉資安規則的複本(加入前)印「5 條規則(接閘 1、覆核 0、停放 4)」→ 停放級多的正好 11 條",
++              code == 0 and out0.strip().splitlines()[-1:] == ["告警規則包自檢通過:5 條規則(接閘 1、覆核 0、停放 4)"], f"rc={code} {out0[-400:]}")
+         cat = (r1 / _CSCAT_REL).read_text(encoding="utf-8")
+         cut = "".join(ln for ln in cat.splitlines(keepends=True) if not ln.startswith("| SGC-7 |"))
+         (r1 / _CSCAT_REL).write_text(cut, encoding="utf-8")
+         code, o1 = _cspack_cli(r1, sg)
+         check("★改壞★M1 型錄拿掉 SGC-7 那一列 → rc1、點名規則與代號", cut != cat and code == 1
+               and "cs-auth-config-flag-false: 型錄〈告警型錄〉沒有 SGC-7 這一列" in o1 and "通過" not in o1, f"rc={code} {o1[:400]}")
+         flag = r2 / _CSPACK_REL / "rules-unwired" / "cs-auth-config-flag-false.yml"
+         _ktpack_edit(flag, '"**/*.g.i.cs", ', "")
+         code, o2 = _cspack_cli(r2, sg)
+         check("★改壞★M2 規則少一項 ignores → rc1、點名規則與缺的那一項", code == 1
+@@ -144492,21 +144495,21 @@ def t_csharp_rulepack_alert_read_oserror():
+             code, out, sec = _cspack_cli_timed(root, sg)
+             check(f"S19 {what}是具名管道 → 5 秒內 rc1、「{tag}: {what}不是一般檔(具名管道、裝置這類不讀):<路徑>」",
+                   code == 1 and sec < 5 and f"{tag}: {what}不是一般檔(具名管道、裝置這類不讀):{root / rel}" in out.splitlines(), f"rc={code} {sec:.1f}s {out[-300:]}")
+         code, out = _cspack_inproc(m, rf, sg, deny=rf / _CSPACK_REL / flag_rel)
+         check("S19 規則檔讀取丟 PermissionError → rc1、一行「rules-unwired/cs-auth-config-flag-false.yml: 讀不到規則檔(PermissionError:Permission denied)」",
+               code == 1 and f"{flag_rel}: 讀不到規則檔(PermissionError:Permission denied)" in out.splitlines(), f"rc={code} {out[-400:]}")
+         check("S19 規則檔讀不了時不印 Traceback、不印通過", "Traceback" not in out and "通過" not in out, out[-300:])
+         errs = []
+         with _mock.patch.object(_pl.Path, "read_text", _cssec_deny_reader(rf / _CSPACK_REL / flag_rel)):
+             got = m.alert_load_rules(rf / _CSPACK_REL, errs)
+-        check("S19 讀不了的那一支跳過、其他 14 條規則照常讀到、問題記成(級別目錄/檔名, 原因)", len(got) == 14 and "cs-auth-config-flag-false" not in {r["id"] for r in got}
++        check("S19 讀不了的那一支跳過、其他 15 條規則照常讀到、問題記成(級別目錄/檔名, 原因)", len(got) == 15 and "cs-auth-config-flag-false" not in {r["id"] for r in got}
+               and errs == [(flag_rel, "讀不到規則檔(PermissionError:Permission denied)")], f"{len(got)} {errs}")
+         for fn, label in ((lambda: m._load_rule_dirs(rf / _CSPACK_REL, m.ALERT_LEVELS), "_load_rule_dirs 沒傳 errors"),
+                           (lambda: m.alert_load_rules(rf / _CSPACK_REL), "alert_load_rules 沒傳 errors")):
+             try:
+                 with _mock.patch.object(_pl.Path, "read_text", _cssec_deny_reader(rf / _CSPACK_REL / flag_rel)):
+                     fn()
+                 raised = None
+             except PermissionError as e:
+                 raised = e
+             check(f"S19 {label} → PermissionError 照舊往上丟", raised is not None, "")
+@@ -144520,21 +144523,21 @@ def t_csharp_rulepack_alert_read_oserror():
+         check("S19 Kotlin 整套的 load_rules(不帶 --alert-pack 的路)規則檔讀不了 → 例外照舊往上丟(那條路不變)", raised is not None, str(kt_rule.name))
+         flag = rg / _CSPACK_REL / flag_rel
+         size = flag.stat().st_size
+         flag.write_bytes(flag.read_bytes() + b"\xff\xfe")
+         code, out, _sec = _cspack_cli_timed(rg, sg)
+         check("S19 規則檔尾補 0xFF 0xFE → rc1、一行「…: 規則檔不是 UTF-8:第 N 個位元組讀不了(invalid start byte)」(N 是那支檔原本的長度)",
+               code == 1 and f"{flag_rel}: 規則檔不是 UTF-8:第 {size} 個位元組讀不了(invalid start byte)" in out.splitlines(), f"rc={code} size={size} {out[-400:]}")
+         check("S19 規則檔不是 UTF-8 時不印 Traceback、不印通過", "Traceback" not in out and "通過" not in out, out[-300:])
+         errs = []
+         got = m.alert_load_rules(rg / _CSPACK_REL, errs)
+-        check("S19 不是 UTF-8 的那一支跳過、其他 14 條規則照常讀到", len(got) == 14 and len(errs) == 1 and errs[0][0] == flag_rel, f"{len(got)} {errs}")
++        check("S19 不是 UTF-8 的那一支跳過、其他 15 條規則照常讀到", len(got) == 15 and len(errs) == 1 and errs[0][0] == flag_rel, f"{len(got)} {errs}")
+         try:
+             m._load_rule_dirs(rg / _CSPACK_REL, m.ALERT_LEVELS)
+             raised = None
+         except UnicodeDecodeError as e:
+             raised = e
+         check("S19 _load_rule_dirs 沒傳 errors、規則檔不是 UTF-8 → UnicodeDecodeError 照舊往上丟", raised is not None, "")
+         for root, lvl in ((rh, "rules-unwired"), (ri, "rules")):
+             _os.mkfifo(root / _CSPACK_REL / lvl / "cs-zz-fifo.yml")
+             code, out, sec = _cspack_cli_timed(root, sg)
+             check(f"S19 {lvl}/ 裡有一支具名管道 → 5 秒內 rc1、「{lvl}/cs-zz-fifo.yml: 規則檔不是一般檔(具名管道、裝置、資料夾這類不讀)」、共問題 1 個、沒有 Traceback",
+@@ -144651,22 +144654,22 @@ def t_csharp_rulepack_loaded_rules_match():
+               code == 1 and len(asked) == 1 and asked[0].startswith("<pack>: sgconfig-unwired.yml 問不到實際載入的規則清單(") and "cs-zz-bad.yml" in asked[0]
+               and "通過" not in out, f"rc={code} {asked} {out[-300:]}")
+         root = _cspack_copy()
+         roots.append(root)
+         ec = root / _CSPACK_REL / "rules" / "cs-empty-catch.yml"
+         first = ec.read_text(encoding="utf-8").splitlines()[0]
+         ec.write_text("﻿" + ec.read_text(encoding="utf-8"), encoding="utf-8")
+         (root / _CSPACK_REL / "rules" / "cs-zz-empty.yml").write_text("", encoding="utf-8")
+         (root / _CSPACK_REL / "rules" / "cs-zz-comment-only.yml").write_text("# 只有註解\n", encoding="utf-8")
+         code, out = _cspack_cli(root, sg)
+-        check("S23 既有規則檔只是檔頭多了 BOM(第一行是註解)、多一支空檔與一支只有註解的規則檔 → 照常通過、印 15 條",
+-              first.startswith("#") and code == 0 and "告警規則包自檢通過:15 條規則" in out, f"rc={code} {out[-400:]}")
++        check("S23 既有規則檔只是檔頭多了 BOM(第一行是註解)、多一支空檔與一支只有註解的規則檔 → 照常通過、印 16 條",
++              first.startswith("#") and code == 0 and "告警規則包自檢通過:16 條規則" in out, f"rc={code} {out[-400:]}")
+         cfg0 = _cspack_repo() / _CSPACK_REL / "sgconfig.yml"
+         got = _ktpack().loaded_rule_ids(str(root / "no-such-sg"), cfg0)
+         check("S23 --sg 指的執行檔不在(函式層)→ 問不到,原因是「ast-grep 跑不起來(FileNotFoundError)」", got == (None, "ast-grep 跑不起來(FileNotFoundError)"), str(got))
+         noisy = _cssec_fake_sg(root, "printf 'sg: entity|rule|x: finalSeverity=Warning\\n\\n\\033[31mError: %s\\033[0m\\tend\\nsecond\\nthird\\n' "
+                                      f"{'x' * 300} >&2\nexit 1\n")
+         got = _ktpack().loaded_rule_ids(noisy, cfg0)
+         check("S23 掃描工具的錯誤文字帶色碼、控制字元、超過 240 字、多於兩行(替身,函式層)→ 色碼拿掉、每行截到 240 字加「…」、只帶頭兩行、跳過 sg: 開頭與空行",
+               got == (None, "ast-grep 結束碼 1,它說:Error: " + "x" * 233 + "… / second"), str(got)[:400])
+         listing = ("printf 'sg: summary|project: isProject=true,projectDir=/x\\nsg: entity|rule|cs-zz-a: finalSeverity=Warning\\n"
+                    "sg: entity|file|sgconfig.yml: language=Yaml,appliedRuleCount=0\\nsg: summary|rule: effectiveRuleCount=%s,skippedRuleCount=0\\n' {n} >&2\n")
+@@ -144818,21 +144821,21 @@ def _cs_alert_intro_problems(catalog):
+     for ln in sec.splitlines():
+         if ln.startswith("| SGC-"):
+             probs += [f"保留代號 {c} 出現在〈告警型錄〉表列(那個代號入包了就改測試裡的常數 _CSSEC_RESERVED 與節首段那一句;沒入包就改表列):{ln[:50]}"
+                       for c in _CSSEC_RESERVED if _re.search(_re.escape(c) + r"(?!\d)", ln)]
+     return probs
+ 
+ 
+ def t_csharp_alert_catalog_intro_pinned():
+     """[S22] 型錄〈告警型錄〉節首段的五句規矩(代號不重用、停放的定義、ignores 不用資料夾名、建置資料夾靠 .gitignore、資安空號保留不拿去編別的規則)
+     各恰好一次;節首段保留代號那一句列的代號(範圍寫法展開後)跟測試的保留代號常數是同一個集合(多一個少一個都算);常數裡的代號不出現在表列。
+-    失敗訊息指出要改節首段那一句、還是測試裡的常數或整句清單。「SGC-4 保留給第 5 層計劃的指標規則」那一句不釘(第 5 層落地時本來就要改)。
++    失敗訊息指出要改節首段那一句、還是測試裡的常數或整句清單。「SGC-4 是第 5 層計劃的指標規則」那一句不釘(它不是保留代號,入包後由型錄表列與規則檔的比對守)。
+     預期值:計劃範圍 9 與預期值表 S22。翻紅釘:拿掉一句 → 點名那一句;那一句出現兩次 → 點名次數 2;那一句少列 SGC-16 → 點名;
+     那一句多列一個常數沒有的代號 → 點名;SGC-9 出現在表列 → 紅。"""
+     print("t_csharp_alert_catalog_intro_pinned")
+     cat = (_cspack_repo() / _CSCAT_REL).read_text(encoding="utf-8")
+     got = _cs_alert_intro_problems(cat)
+     check("S22 真型錄〈告警型錄〉節首段 0 個問題", got == [], str(got)[:600])
+     guide = ("改節首段那一句", "改測試裡的常數", "改測試裡的整句清單")
+     got = _cs_alert_intro_problems(cat.replace("不用資料夾名", "不看資料夾", 1))
+     check("★改壞丁★ 節首段拿掉「不用資料夾名」→ 點名那一句、次數 0,訊息有指路", len(got) == 1 and "「不用資料夾名」出現 0 次" in got[0]
+           and any(g in got[0] for g in guide), str(got)[:300])
+@@ -144842,22 +144845,22 @@ def t_csharp_alert_catalog_intro_pinned():
+     lone = cat.replace("其中 SGC-9、SGC-16、SGC-19 到 SGC-25 編過號但沒入包(SGC-16 由分析器 ASP0001 涵蓋、不入包;其餘延後或等第二批補樣本)",
+                        "其中 SGC-9、SGC-19 到 SGC-25 編過號但沒入包", 1)
+     got = _cs_alert_intro_problems(lone)
+     check("★改壞★ 那一句完全不提 SGC-16 → 只報一筆:常數裡的 SGC-16 沒被提到,訊息有指路", lone != cat and len(got) == 1
+           and "_CSSEC_RESERVED 裡的 SGC-16" in got[0] and "沒提到" in got[0] and any(g in got[0] for g in guide), str(got)[:300])
+     got = _cs_alert_intro_problems(cat.replace("SGC-19 到 SGC-25 編過號", "SGC-19 到 SGC-26 編過號", 1))
+     check("★改壞★ 那一句的範圍多列到 SGC-26(等於常數少一個:第二批入包後只改了常數的反面)→ 點名多列了 SGC-26、指路",
+           len(got) == 1 and "多列了 SGC-26" in got[0] and any(g in got[0] for g in guide), str(got)[:300])
+     got = _cs_alert_intro_problems(cat.replace("| SGC-7 | `cs-auth-config-flag-false`", "| SGC-9 | `cs-auth-config-flag-false`", 1))
+     check("★改壞★ 保留代號 SGC-9 出現在表列 → 紅、指路", len(got) == 1 and "保留代號 SGC-9 出現在〈告警型錄〉表列" in got[0] and any(g in got[0] for g in guide), str(got)[:300])
+-    got = _cs_alert_intro_problems(cat.replace("SGC-4 保留給第 5 層計劃的指標規則", "SGC-4 是第 5 層的指標規則", 1))
+-    check("★對照★ 改掉「SGC-4 保留給第 5 層計劃的指標規則」那一句 → 不紅(這一句不釘)", "SGC-4 保留給第 5 層計劃的指標規則" in cat and got == [], str(got)[:300])
++    got = _cs_alert_intro_problems(cat.replace("SGC-4 是第 5 層計劃的指標規則", "SGC-4 給指標規則用", 1))
++    check("★對照★ 改掉「SGC-4 是第 5 層計劃的指標規則」那一句 → 不紅(這一句不釘)", "SGC-4 是第 5 層計劃的指標規則" in cat and got == [], str(got)[:300])
+ 
+ 
+ def t_lint_new_worktree_csharp():
+     """[S6] lint.json 宣告 cs 用工具鏈 C# 包:回合內在既有空 catch 之外新增一處空 catch 與一處 async void → `lint-new --worktree --json` 回 blocked、
+     只列新增那一處空 catch(既有的不列、tests/ 底下不掃、停放級的 async void 不報)。預期值:實測 T1 與預期值表 S6
+     (T1 當時 async void 也放接閘所以報兩條;照分級表它停放,這裡只該報一條)。翻紅釘:cs-async-void 搬進 rules/ → 只列一處那條紅。"""
+     print("t_lint_new_worktree_csharp")
+     import shutil as _sh
+     import time as _t
+     sg = _ktpack_sg()
+@@ -145046,20 +145049,230 @@ def t_stop_lint_hook_csharp():
+         (repo2 / "Svc.cs").write_text(_CSWT_OLD, encoding="utf-8")
+         _slh_run({"hook_event_name": "UserPromptSubmit", "session_id": "cs-2", "prompt_id": "cp2", "cwd": str(repo2)}, env2)
+         _t.sleep(0.05)
+         (repo2 / "Svc.cs").write_text(_CSWT_OLD + _CSWT_NEW, encoding="utf-8")
+         r3 = _slh_run({"hook_event_name": "Stop", "session_id": "cs-2", "prompt_id": "cp2", "cwd": str(repo2), "stop_hook_active": False}, env2)
+         check("★對照★ 沒宣告 ast-grep 的 C# 專案 → 不擋", _slh_block(r3) is None and r3.returncode == 0, r3.stdout[-200:] + r3.stderr[-200:])
+     finally:
+         _sh.rmtree(base, ignore_errors=True)
+ 
+ 
++# ── C# 指標條款:技能文件小節與停放規則 cs-metriccollector-null-scope([[Projects/CSharp_OpenTelemetry指標條款_計劃]])──────────
++# 白話:指標像店裡的計數器。「下單後加一、標著是哪個管道下的單」在測試裡就驗得了(綁 [test:]);「尖峰 p95 低於 200 毫秒」要營運環境才看得到(只能 [manual:])。
++# 測試裡收集器的第一個參數要傳這支測試自己那台主機的工廠;傳 null 會聽到整個程序共用的那一個,平行測試互相汙染——停放規則抓的就是這個寫法。
++# 判準來源:計劃的驗收條款 S5 到 S8 與預期值表、重建實驗的寫法實掃表,不照規則 YAML 抄。
++
++_CSMC = "cs-metriccollector-null-scope"
++_CSMC_CODE = "SGC-4"                       # 型錄〈告警型錄〉節首段原本就保留給這條規則的代號(計劃〈已裁定〉2)
++_CSMC_MISS = ("known-miss-VariableAndDefault.cs", "known-miss-AssignCastCommentDefaultT.cs")
++_CSMC_FP = "review-fp-WrappedNew.cs"
++# (該不該報, 一行 C#, 這一行釘的是什麼)。放在類別層的寫 "field",其餘放進方法裡。
++_CSMC_SHAPES = (
++    (True, "field", 'private MetricCollector<long> _f = new(null, "X", "y");', "欄位宣告的目標型別 new"),
++    (True, "stmt", 'var a = new MetricCollector<long>(null, "X", "y");', "基本款:第一個位置參數是 null"),
++    (True, "stmt", 'var b = new MetricCollector<long>(meterScope: null, meterName: "X", instrumentName: "y");', "具名 meterScope: null"),
++    (True, "stmt", 'MetricCollector<long> c = new(null, "X", "y");', "區域變數的目標型別 new"),
++    (True, "stmt", 'var d = new MetricCollector<long>(null!, "X", "y");', "null! 也算 null"),
++    (True, "stmt", 'var e = new MetricCollector<long>(meterName: "X", instrumentName: "y", meterScope: null);', "具名 meterScope 排最後"),
++    (True, "stmt", 'var f = new Microsoft.Extensions.Diagnostics.Metrics.Testing.MetricCollector<double>(null, "X", "y");', "型別帶完整命名空間"),
++    (True, "stmt", 'using var g = new MetricCollector<long>(null, "X", "y");', "using 宣告"),
++    (True, "stmt", 'var h = new MetricCollector<long>(meterScope: null!, meterName: "X", instrumentName: "y");', "具名加 null!"),
++    (True, "stmt", 'Microsoft.Extensions.Diagnostics.Metrics.Testing.MetricCollector<long> i = new(null, "X", "y");', "目標型別 new、宣告型別帶命名空間"),
++    (False, "stmt", 'var j = new MetricCollector<long>(mf, "X", "y");', "傳工廠"),
++    (False, "stmt", 'var k = new MetricCollector<long>(instrument);', "單參數(直接給儀器)"),
++    (False, "stmt", 'var l = new MetricCollector<long>(mf, "X", "y", null);', "null 在第四個參數(時間來源)"),
++    (False, "stmt", 'var m = new OtherThing<long>(null, "X", "y");', "別的型別"),
++    (False, "stmt", 'var n = new MetricCollector<long>(meterName: null, meterScope: mf, instrumentName: "y");', "排第一的是別的具名參數"),
++    (False, "stmt", 'var o = new MetricCollector<long>(meterScope: mf, meterName: "X", instrumentName: null);', "別的具名參數是 null"),
++    (False, "stmt", 'var p = new MetricCollector<long>(meterScopeName: null, meterName: "X");', "參數名只是以 meterScope 開頭"),
++    (False, "stmt", 'var q = new MetricCollector<long>(xmeterScope: null, meterName: "X");', "參數名只是以 meterScope 結尾"),
++    (False, "stmt", 'var r = new MetricCollector<long>(mf!, "X", "y");', "工廠加驚嘆號不是 null"),
++    (False, "stmt", 'var s = new MetricCollector<long>(meterScope: mf!, meterName: "X", instrumentName: "y");', "具名工廠加驚嘆號"),
++    (False, "stmt", 'var t = new MyMetricCollector<long>(null, "X", "y");', "型別名只是以 MetricCollector 結尾"),
++    (False, "stmt", 'var u = new MetricCollectorFactory(null, "X", "y");', "型別名只是以 MetricCollector 開頭"),
++    (False, "stmt", 'OtherThing<long> v = new(null, "X", "y");', "目標型別 new、宣告的是別的型別"),
++    (False, "stmt", 'MetricCollector<long> w = new(mf, "X", "y");', "目標型別 new 傳工廠"),
++    (False, "stmt", 'MyMetricCollector<long> x = new(null, "X", "y");', "目標型別 new、宣告型別只是以 MetricCollector 結尾"),
++    (False, "stmt", 'MetricCollectorFactory y = new(null, "X", "y");', "目標型別 new、宣告型別只是以 MetricCollector 開頭"),
++)
++
++
++def _csmc_source(shapes):
++    """把 (該不該報, 位置, 一行, 說明) 排成一支 C# → (全文, {行號: (該不該報, 說明)})。"""
++    out, where = ["class S", "{"], {}
++    for want, kind, code, note in shapes:
++        if kind == "field":
++            out.append("    " + code)
++            where[len(out)] = (want, note)
++    out += ["    void M(IMeterFactory mf, Counter<long> instrument)", "    {"]
++    for want, kind, code, note in shapes:
++        if kind != "field":
++            out.append("        " + code)
++            where[len(out)] = (want, note)
++    out += ["    }", "}"]
++    return "\n".join(out) + "\n", where
++
++
++def t_csharp_rulepack_metriccollector_null_scope_shape():
++    """[S5] MetricCollector 的 meterScope 寫成 null(位置、具名、null!、目標型別 new、完整命名空間)→ 停放設定掃得到;
++    傳工廠、單參數、null 在別的位置、別的型別、名字只是相像 → 不報。預期值:計劃預期值表 S5 與重建實驗的寫法實掃表。
++    翻紅釘(規則每個條件各一):拿掉「第一個位置」→ 第四個參數那行紅;拿掉「不是具名」→ meterName: null 那行紅;
++    具名那支不比參數名或拿掉頭尾錨 → 別的具名參數、meterScopeName、xmeterScope 三行各自紅;null! 那支不查裡面是 null → mf! 兩行紅;
++    型別 regex 拿掉、拿掉頭錨、拿掉 < → OtherThing、MyMetricCollector、MetricCollectorFactory 各自紅;拿掉命名空間前綴 → 完整命名空間那行紅;
++    目標型別 new 那支拿掉、不往外找宣告、不比宣告型別、不比引數 → 對應那幾行各自紅。"""
++    print("t_csharp_rulepack_metriccollector_null_scope_shape")
++    sg = _cssec_need_sg()
++    m = _ktpack()
++    pack = _cspack_repo() / _CSPACK_REL
++    src, where = _csmc_source(_CSMC_SHAPES)
++    got = set(_cspack_lines(m, sg, "sgconfig-unwired.yml", src, _CSMC) or [])
++    for no, (want, note) in sorted(where.items()):
++        check(f"S5 {'要報' if want else '不報'}:{note}", (no in got) == want, f"第 {no} 行 {src.splitlines()[no - 1].strip()};命中行 {sorted(got)}")
++    check("S5 命中的行都在表裡(沒有多報到別行)", got <= set(where), str(sorted(got - set(where))))
++    check("★對照★ 表裡要報與不報的都有(不是整批命中或整批落空)", sum(1 for w, _n in where.values() if w) == 10
++          and sum(1 for w, _n in where.values() if not w) == 16, str(where))
++    check("S5 接閘設定掃同一支 → 0 筆(停放級不進閘)", _cspack_lines(m, sg, "sgconfig.yml", src) == [],
++          str(_cspack_lines(m, sg, "sgconfig.yml", src)))
++    # 預期值表 S5 的兩個字面輸入
++    check("S5 預期值表:null 加 Demo/hits → 1 筆", len(_cspack_lines(m, sg, "sgconfig-unwired.yml",
++          'class A { void M() { var c = new MetricCollector<long>(null, "Demo", "hits"); } }\n', _CSMC) or []) == 1, "")
++    check("S5 預期值表:mf 加 Shop.Orders/orders.placed → 0 筆", _cspack_lines(m, sg, "sgconfig-unwired.yml",
++          'class A { void M(IMeterFactory mf) { var c = new MetricCollector<long>(mf, "Shop.Orders", "orders.placed"); } }\n', _CSMC) == [], "")
++    rule = next((r for r in m.alert_load_rules(pack) if r["id"] == _CSMC), {})
++    check(f"S5 規則放停放級、訊息帶型錄代號 {_CSMC_CODE}", rule.get("dir") == "rules-unwired" and m.alert_rule_code(rule, "SGC-") == _CSMC_CODE, str(rule)[:300])
++    plain = [f for f in sorted((pack / "samples" / "bad" / _CSMC).glob("*.cs")) if f.name not in _CSMC_MISS]
++    hits = {Path(h[1]).name for h in (m.alert_scan(sg, pack, "sgconfig-unwired.yml", pack / "samples" / "bad" / _CSMC) or []) if h[0] == _CSMC}
++    check("S5 壞例(不含已知漏的那兩支)每一支都被這條規則命中", bool(plain) and hits == {f.name for f in plain}, f"{[f.name for f in plain]} 命中 {sorted(hits)}")
++
++
++def t_csharp_rulepack_metriccollector_known_gaps_pinned():
++    """[S6] ★已知缺口,釘成「目前不報」★ 規則只看語法、不追值,下面六種該抓卻抓不到:
++      ①值為 null 的變數 ②`default`(樣本 known-miss-VariableAndDefault.cs);
++      ③指派式的目標型別 new ④轉型的 null ⑤註解擋在 null 前面 ⑥`default(IMeterFactory)`(樣本 known-miss-AssignCastCommentDefaultT.cs)。
++    ★已知誤報,釘成「目前會報」★ 宣告成 MetricCollector 的變數、初始值裡包著別的 new(null, …)(樣本 review-fp-WrappedNew.cs)。
++    這支測試不是在說「不報是對的」:哪天規則補上其中一種,這裡會紅——那時把那一種搬進壞例與形狀表的「要報」,同時改規則檔頭、型錄那一列與技能文件。
++    預期值:計劃預期值表 S6。翻紅釘:樣本那幾種寫法被換掉 → 「樣本含…寫法」紅;掃描落空卻當 0 筆 → 對照那條紅(同一支檔換成字面 null 就要報);
++    規則檔頭拿掉已知漏或樣本檔名 → 檔頭那條紅;規則收窄到不報已知誤報樣本 → 誤報那條紅。"""
++    print("t_csharp_rulepack_metriccollector_known_gaps_pinned")
++    m = _ktpack()
++    pack = _cspack_repo() / _CSPACK_REL
++    f1, f2 = (pack / "samples" / "bad" / _CSMC / n for n in _CSMC_MISS)
++    fp = pack / "samples" / "good" / _CSMC / _CSMC_FP
++    t1, t2, tfp = (f.read_text(encoding="utf-8") if f.is_file() else "" for f in (f1, f2, fp))
++    check("S6 樣本①②含兩種已知漏的寫法(值為 null 的變數、default)", "object? scope = null;" in t1
++          and 'new MetricCollector<long>(scope, ' in t1 and 'new MetricCollector<long>(default, ' in t1, t1[:400])
++    check("S6 樣本③到⑥含四種探針看到的漏(指派式目標型別 new、轉型的 null、註解在前、default(T))", '_c = new(null, ' in t2
++          and '((IMeterFactory?)null, ' in t2 and '(/* scope */ null, ' in t2 and '(default(IMeterFactory), ' in t2, t2[:600])
++    check("S6 已知誤報樣本寫的是「宣告成 MetricCollector、初始值裡包著別的 new(null, …)」", "MetricCollector<long> c = Attach(mf, new(null, " in tfp, tfp[:500])
++    rf = pack / "rules-unwired" / (_CSMC + ".yml")
++    head = "\n".join(ln for ln in (rf.read_text(encoding="utf-8") if rf.is_file() else "").splitlines() if ln.startswith("#"))
++    check("S6 規則檔頭寫明已知漏(變數、default)、已知誤報與三支樣本檔名", "已知漏" in head and "變數" in head and "default" in head and "已知誤報" in head
++          and all(n in head for n in (*_CSMC_MISS, _CSMC_FP)), head[:800])
++    sg = _ktpack_sg()
++    if not sg:
++        print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
++        return
++    for f, what in ((f1, "①②值為 null 的變數與 default"), (f2, "③到⑥指派式目標型別 new、轉型的 null、註解在前、default(T)")):
++        got = m.alert_scan(sg, pack, "sgconfig-unwired.yml", f)
++        check(f"★已知缺口★ {what}:目前不報(0 筆)", got == [], str(got))
++    ctl = _cspack_lines(m, sg, "sgconfig-unwired.yml", t1.replace("(scope, ", "(null, ").replace("(default, ", "(null, "), _CSMC)
++    check("★對照★ 樣本①②把變數與 default 換成字面 null → 兩處都報(上面的 0 筆不是掃描落空)", ctl is not None and len(ctl) == 2, str(ctl))
++    ctl2 = _cspack_lines(m, sg, "sgconfig-unwired.yml", t2.replace("((IMeterFactory?)null, ", "(null, ").replace("(/* scope */ null, ", "(null, ")
++                         .replace("(default(IMeterFactory), ", "(null, "), _CSMC)
++    check("★對照★ 樣本③到⑥把轉型、註解、default(T) 換成字面 null → 那三處都報(指派式那一處照樣漏)", ctl2 is not None and len(ctl2) == 3, str(ctl2))
++    hit = {cfg: m.alert_scan(sg, pack, cfg, fp) for _d, cfg in m.ALERT_LEVELS}
++    check("★已知誤報★ 樣本 review-fp-WrappedNew.cs:停放設定報 1 處、就是這條規則;接閘與覆核 0 處",
++          [h[0] for h in hit["sgconfig-unwired.yml"] or []] == [_CSMC] and hit["sgconfig.yml"] == [] and hit["sgconfig-review.yml"] == [], str(hit)[:400])
++
++
++def _csmc_skill_section():
++    skill = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
++    return skill.split("\n## 指標當驗收證據", 1)[1].split("\n## ", 1)[0] if "\n## 指標當驗收證據" in skill else ""
++
++
++def _csmc_fences(sec):
++    """小節裡的 csharp 程式碼區塊 → [區塊全文]。"""
++    import re as _re
++    return _re.findall(r"(?ms)^```csharp\n(.*?)^```", sec)
++
++
++def t_csharp_idioms_metric_clause_section():
++    """[S7] csharp-idioms 技能檔〈指標當驗收證據〉的條款範例:計數類綁 [test:];講百分位或毫秒的只准 [manual:],
++    而且每個 [manual:] 寫齊查詢式、時間窗、環境三要素(分號隔開、沒被內含的右中括號截斷);範例條款過得了計劃條款的文法。
++    好例與壞例另由 t_csharp_idioms_metric_good_bad_examples 守(S8),一支測試證一條條款。
++    預期值:計劃範圍 3 與 S7。翻紅釘:計數類改綁 manual、百分位改綁 test、三要素少一個、manual 裡放 [5m]、
++    拿掉講三要素或右中括號的那一句、好例說明不寫綁的測試名、範例標籤換回付款方式 → 各自紅。"""
++    print("t_csharp_idioms_metric_clause_section")
++    import re as _re
++    sec = _csmc_skill_section()
++    check("★前置★ 技能檔有〈指標當驗收證據〉一節", bool(sec), "")
++    m = _lng_module()
++    clauses = [ln.strip() for ln in sec.splitlines() if _re.match(r"\s*- \[S\d+\]", ln)]
++    count = [c for c in clauses if "[test:" in c]
++    env = [c for c in clauses if "[manual:" in c]
++    check("S7 條款範例:計數類(綁 test)與環境類(綁 manual)各至少一條、沒有兩種都沒綁的", bool(count) and bool(env) and len(count) + len(env) == len(clauses), str(clauses))
++    for c in clauses:
++        ok, _kind, why = m._clause_grammar(m._clause_body_of(c))
++        check(f"S7 範例條款過得了條款文法:{c[:24]}…", ok, why)
++        slow = bool(_re.search(r"p9\d|百分位|毫秒|延遲", c))
++        check(f"S7 講百分位或毫秒的只准 manual、計數類不講毫秒:{c[:24]}…", slow == ("[manual:" in c) and slow != ("[test:" in c), c)
++    for c in env:
++        mm = m.MANUAL_REF_RE.search(c)
++        parts = [p.strip() for p in _re.split(r"[;;]", mm.group(1))] if mm else []
++        check(f"S7 [manual:] 寫齊三要素(查詢式;時間窗;環境):{c[:24]}…", len(parts) == 3 and all(parts), str(parts))
++        check(f"S7 [manual:] 沒被內含的右中括號截斷(標記就是行尾):{c[:24]}…", mm is not None and mm.end() == len(c), c[-80:])
++    check("S7 講明三要素(查詢式、時間窗、環境)", "查詢式;時間窗;環境" in sec, "")
++    check("S7 講明標記裡不能有右中括號", "右中括號" in sec, "")
++    pay = _re.findall(r"(?i)pay|付款|收費|扣款|金流", sec)
++    check("S7 整節不出現收費字眼(範例條款帶收費字眼,照抄的計劃會被規格閘判成風險高)", bool(sec) and pay == [], str(pay))
++    check("S7 計數類範例綁的測試名寫在文件的好例說明裡(測試名要夠獨特)", bool(count) and all(
++        (m.TEST_REF_RE.search(c).group(1).strip() in sec.replace(c, "")) for c in count), str(count))
++
++
++def t_csharp_idioms_metric_good_bad_examples():
++    """[S8] csharp-idioms 技能檔〈指標當驗收證據〉的好例與壞例:好例先等再讀(WaitForMeasurementsAsync 帶 WaitAsync 時限、
++    排在讀快照之前)、工廠從這支測試自己的主機拿;壞例真的會被停放規則命中、好例在三級設定下都是 0 筆;小節點名停放規則與設定檔、
++    講明已知漏兩種與已知誤報;小節寫的型錄代號等於規則檔訊息開頭的代號。條款範例另由 t_csharp_idioms_metric_clause_section 守(S7)。
++    預期值:計劃範圍 2 與 S8。翻紅釘:好例拿掉時限、好例先讀後等、好例傳 null、好例不從主機拿工廠、壞例改成傳工廠、
++    拿掉規則名或停放設定檔名、拿掉「已知漏兩種」、小節的代號寫成別的號 → 各自紅。"""
++    print("t_csharp_idioms_metric_good_bad_examples")
++    import re as _re
++    sec = _csmc_skill_section()
++    check("★前置★ 技能檔有〈指標當驗收證據〉一節", bool(sec), "")
++    blocks = _csmc_fences(sec)
++    bad = [b for b in blocks if b.lstrip().startswith("// 壞")]
++    good = [b for b in blocks if b.lstrip().startswith("// 好")]
++    check("S8 小節有一段壞例、一段好例(csharp 區塊,首行註解標壞或好)", len(bad) == 1 and len(good) == 1, f"{len(blocks)} 段")
++    g = good[0] if good else ""
++    wait = _re.search(r"WaitForMeasurementsAsync\([^)]*\)\.WaitAsync\(TimeSpan\.From\w+\(\d+\)\)", g)
++    check("S8 好例:等量測帶時限(WaitForMeasurementsAsync(…).WaitAsync(TimeSpan…))", wait is not None, g[:400])
++    check("S8 好例:先等再讀(等排在 GetMeasurementSnapshot 之前)", "WaitForMeasurementsAsync" in g and "GetMeasurementSnapshot" in g
++          and g.index("WaitForMeasurementsAsync") < g.index("GetMeasurementSnapshot"), g[:400])
++    check("S8 好例:工廠從這支測試自己的主機拿", "GetRequiredService<IMeterFactory>()" in g, g[:400])
++    check("S8 小節點名停放規則與它的設定檔、講明是停放級不接閘", _CSMC in sec and "sgconfig-unwired.yml" in sec and "停放級" in sec and "不接閘" in sec, "")
++    check("S8 小節講明已知漏兩種(值為 null 的變數、default)與已知誤報", "已知漏兩種" in sec and "default" in sec and "變數" in sec and "已知誤報" in sec, "")
++    pack = _cspack_repo() / _CSPACK_REL
++    pm = _ktpack()
++    rule = next((r for r in pm.alert_load_rules(pack) if r["id"] == _CSMC), {})
++    tag = _re.search(r"`" + _re.escape(_CSMC) + r"`[((]型錄代號 (SGC-\d+)[))]", sec)
++    check("S8 小節寫的型錄代號等於規則檔訊息開頭的代號", tag is not None and bool(rule) and tag.group(1) == pm.alert_rule_code(rule, "SGC-"),
++          f"小節 {tag.group(1) if tag else None};規則檔 {pm.alert_rule_code(rule, 'SGC-') if rule else None}")
++    sg = _ktpack_sg()
++    if not sg:
++        print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
++        return
++    bhit = _cspack_lines(pm, sg, "sgconfig-unwired.yml", bad[0] if bad else "", _CSMC)
++    check("S8 壞例區塊被停放規則命中", bhit is not None and len(bhit) >= 1, (bad or [""])[0][:300])
++    for _d, cfg in pm.ALERT_LEVELS:
++        check(f"S8 好例區塊用 {cfg} 掃 0 筆", bool(g) and _cspack_lines(pm, sg, cfg, g) == [], str(_cspack_lines(pm, sg, cfg, g)))
++
++
+ def t_hookshared_move_keeps_graph_sync():
+     """[S14] 共用程式從 check-graph-sync.py 搬進 _hookshared.py:收工點名對外的函式名照樣找得到、而且就是共用模組那一份;
+     共用模組只用標準庫、不做模組層 I/O;scripts/hooks/claude/ 底下沒有鉤子用 importlib 載另一支鉤子。
+     (check-graph-sync 的既有測試全綠由 -k graph_sync/stop_block/cgs 那幾支照跑驗,不在這裡重寫一次。)"""
+     print("t_hookshared_move_keeps_graph_sync")
+     import ast as _ast
+     hooks = Path(GRAPHCTL).resolve().parent / "hooks" / "claude"
+     cgs = _load_hook_mod("cgs_shared_move", "check-graph-sync.py")
+     shared = sys.modules.get("_hookshared")
+     names = ("_cache_dir_under_home", "_mkdir_under_home", "_stop_dir_ok", "_safe_path", "_harden_git_env",
+diff --git a/skills/csharp-idioms/SKILL.md b/skills/csharp-idioms/SKILL.md
+index 3c15269af..eafd7b7f9 100644
+--- a/skills/csharp-idioms/SKILL.md
++++ b/skills/csharp-idioms/SKILL.md
+@@ -125,21 +125,21 @@ dotnet_diagnostic.CA2012.severity  = warning   # ValueTask
+ AI 每回合收工時,工具只對這一回合改過、還沒提交的檔跑 ast-grep 規則包(約兩三秒),新增的告警當場擋下。上面那組 Roslyn 分析器要建置、太慢,不放這一道,照〈檢查閘接法〉走推送前與 CI。宣告寫在專案的 `.lumos/lint.json`(不是〈檢查閘接法〉那支 `.lumos/lint-project.json`;兩支並存、互不取代):
+ 
+ ```json
+ {"cs": ["ast-grep scan --config $HOME/harness/lumos-toolchain/configs/ast-grep/csharp/sgconfig.yml --format sarif {LINT_FILES} > {LINT_SARIF_OUT}"]}
+ ```
+ 
+ - 路徑照工具鏈實際裝的位置寫:範本是預設的 `$HOME/harness/lumos-toolchain`,工具鏈裝在別處(`LUMOS_HOME`)時換成你的路徑;路徑寫錯會被判環境不可用、自動放行(不擋也沒查)。`--config` 只准指到工具鏈 `configs/ast-grep/` 底下,指到別處那條命令不會被執行。
+ - 檔案清單照寫 `{LINT_FILES}`(空白分隔,ast-grep 一次收多支檔),不要換成 `{LINT_FILES_CSV}`。
+ - 只宣告 `sgconfig.yml`(接閘級)。同目錄的 `sgconfig-review.yml`、`sgconfig-unwired.yml` 是覆核級與停放級,誤報還沒量夠,不要接;白名單只看目錄,接錯了不會被擋。
+ - 接閘級目前只有 `cs-empty-catch`(型錄代號 SGC-1):接住所有例外(沒寫型別,或型別是 `Exception`、`System.Exception`)又沒有 `when` 篩選的空 catch,區塊只有註解也算空。改法是記錄後重拋,或只接處理得了的型別;補一行註解不算改。確定是誤報時照擋下訊息裡印的 `lumos lint-waive …` 放行。已知抓不到:區塊裡只有 `;`、巢狀空區塊、只有 `#if` 指示詞的區塊。
+-- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)通用的有三條(另有 11 條資安規則,列在〈檢查閘接法〉節尾的〈資安自寫規則〉):`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
++- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)通用的有三條(另有 11 條資安規則,列在〈檢查閘接法〉節尾的〈資安自寫規則〉;還有一條只對測試碼有意義的指標規則,列在〈指標當驗收證據〉的〈機檢〉):`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
+ - **先決條件**:專案要有 `.gitignore` 排除 `obj/`、`bin/`(`dotnet new gitignore` 產得出來)。沒有的話建置產物會被算進這回合的改動,下一條的 50 支上限被吃掉,整回合不檢查。建置資料夾只靠這份 `.gitignore` 擋:規則只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾;大小寫要一樣),不看資料夾名——照資料夾名略過的話,專案放在叫 `bin` 或 `obj` 的目錄底下時整條規則會失效。但檔案超過大小上限(預設 60000 行或 5000000 位元組)時,會先被「檔太大沒被檢查」擋下,這一步在看檔名之前,產生碼的檔名也一樣;很大的產生碼檔(例如產生出來的 API 客戶端)第一次提交要照訊息逐檔放行一次。
+ - 這回合改的檔(不分語言,`.md`、`.json` 這類除外)超過 50 支就不檢查,留給推送前。
+ - 只改 `.csproj`、`Directory.Build.props`、`.editorconfig` 的回合不會檢查(沒有 `.cs` 可量)。
+ - 測試路徑(`tests/`、`test/` 等)預設不掃;但 `Shop.Tests/` 資料夾、`FooTests.cs` 這類 C# 慣用名不算測試路徑,會被掃。
+ - `lint.json` 要先提交才會在回合結束自動跑;宣告檔還沒提交或有改動的那一回合不檢查。寫成 `"cs": []` 時回合結束靜默不查(`lumos lint-check` 會報),要停用就把整個 `cs` 鍵刪掉。
+ - 先更新工具鏈再加宣告:工具鏈還沒有 C# 包時那條命令跑不起來,會被判環境不可用、自動放行。
+ 
+ ## 檢查閘接法
+ 
+ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一支檔 `.lumos/lint-project.json`(不是 `.lumos/lint.json`——那支檔的命令只收到改動的那幾支檔,`dotnet build` 在那裡不是不跑、就是只編到一個專案)。推送前的新增告警閘會把改動前、現在兩個版本各整棵取出來、各建置一次,只擋這次新增的告警。這支跟〈回合結束檢查〉那支 `.lumos/lint.json`(ast-grep 規則包,回合結束與推送前都跑)兩條並存、互不取代:`lint.json` 管單檔就量得出的寫法,`lint-project.json` 管要整專案建置才跑得出的分析器告警與編譯錯誤。
+@@ -190,20 +190,72 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一
+ - 專案有 `TreatWarningsAsErrors` 時,新開的規則先設成警告級(這一項沒實測)。
+ - **建置慢到逾時時,整道算沒檢查到**:閘要把改動前、現在兩版各建置一次,都算在總預算 `lint_new.budget_sec` 裡;開跑後逾時記成環境類、自動放行並記帳,不擋。開了分析器之後建置會變慢,要拿開了之後的單邊建置秒數,照上面〈時間預算〉那一條重算要不要調高。放行紀錄裡看到「開跑後逾時」是沒檢查到,不是檢查過。
+ 
+ ### 資安自寫規則
+ 
+ 規則包裡另有 11 條自寫的資安規則,全部在停放級:消費專案照〈回合結束檢查〉只宣告 `sgconfig.yml` 時不會載到它們,回合結束與推送前都不擋。它們只看寫法的形狀、分不出對錯的情形多(授權掛在群組、最小主機自動補中介軟體、字面字串其實是設定鍵名),要量過樣本外誤報才會升級;真正會擋的資安檢查是要建置的 Roslyn 分析器(上面的 `lint-project.json` 那條路)。
+ 
+ - 這 11 條:`cs-auth-read-token-no-validation`(型錄代號 SGC-6);`cs-auth-config-flag-false`(型錄代號 SGC-7);`cs-auth-cert-validation-disabled`(型錄代號 SGC-8);`cs-auth-cors-any-origin-with-credentials`(型錄代號 SGC-10);`cs-auth-addauthorization-without-fallbackpolicy`(型錄代號 SGC-11)——清單型,只列出來給人看;`cs-auth-http-endpoint-literal`(型錄代號 SGC-12);`cs-auth-tvp-literal-signing-key`(型錄代號 SGC-13);`cs-auth-signature-validator-returns-token`(型錄代號 SGC-14);`cs-auth-minimal-endpoint-without-authorization`(型錄代號 SGC-15);`cs-auth-useauthorization-without-prior-useauthentication`(型錄代號 SGC-17);`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18)。各條抓什麼、已知漏與誤報、出處列在型錄 `checks-catalog.md` 的〈告警型錄〉。
+ - 關簽章驗證(`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`)這 11 條都不抓,分析器 CA5404 也不管;目前沒有任何機檢。
+ 
++## 指標當驗收證據
++
++指標像店裡的電子計數器。「下單成功時計數器加一、而且標著是哪個管道下的單」這種要求在測試裡就驗得了:把收集器接上測試自己那台主機,打一次請求,看量到幾筆、標籤是什麼——綁既有的 `[test:]` 就好,不需要新工具。「尖峰時 95% 的請求在 200 毫秒內」要到跑起來的環境才看得到,只能寫成 `[manual:]`。來源計劃:[[Projects/CSharp_OpenTelemetry指標條款_計劃]]。
++
++### 測試怎麼寫
++
++- **Meter 用 `IMeterFactory` 建,不用靜態全域的 `new Meter(...)`。** 靜態 Meter 整個測試程序共用一個,平行的測試類別會量到彼此的數字(實測:兩個類別各加一次,各自看到 2 筆,連跑 3 次都紅)。
++- **`MetricCollector<T>` 要帶範圍:第一個參數傳這支測試自己那台主機的 `IMeterFactory`,不傳 `null`。** 傳 `null` 只聽得到靜態全域 Meter,而且聽不到工廠建的 Meter(實測 0 筆)。舊碼真的用靜態 Meter、只能傳 `null` 時,那批測試要設成不平行(.NET 官方文件〈Creating Metrics〉的 Test without dependency injection 段)。
++- **直方圖先等再讀。** 請求延遲直方圖(`http.server.request.duration`)在請求結束時才記,回應回到測試手上時那一筆可能還沒進來(實測:打 20 次、每次回應一到就讀,四次執行各有 13、4、2、7 次讀到的比該有的少)。讀之前先等量測、而且等要帶時限——`WaitForMeasurementsAsync(minCount: 1).WaitAsync(TimeSpan.FromSeconds(5))`(ASP.NET Core 官方文件的範例也這樣寫)。不帶時限,量測永遠不來時測試會一直掛著。計數器在處理請求當下就記,一律先等也不會錯。
++- **標籤值寫實際量到的值,不寫猜的。** 例:下游逾時時 `http.client.request.duration` 的 `error.type` 是例外類別全名 `System.Threading.Tasks.TaskCanceledException`,不是 `timeout`。
++- **測試名要夠獨特。** 條款綁的測試,真跑指令用子字串比對方法名(`dotnet test --filter FullyQualifiedName~<名>`),`Counter_increments` 這種名字會連別支一起跑。下面好例的方法名是 `Order_placed_counter_increments_with_channel_tag`。
++
++```csharp
++// 壞:scope 傳 null——只聽靜態全域 Meter,平行測試互相汙染;而且回應一到就讀
++using var c = new MetricCollector<long>(null, "Shop.Orders", "orders.placed");
++var res = await client.PostAsJsonAsync("/orders", new { channel = "web" });
++Assert.Single(c.GetMeasurementSnapshot());
++```
++
++```csharp
++// 好:傳這支測試自己那台主機的工廠;先等(帶時限)再讀
++var mf = factory.Services.GetRequiredService<IMeterFactory>();
++using var c = new MetricCollector<long>(mf, "Shop.Orders", "orders.placed");
++var res = await client.PostAsJsonAsync("/orders", new { channel = "web" });
++await c.WaitForMeasurementsAsync(minCount: 1).WaitAsync(TimeSpan.FromSeconds(5));
++var m = Assert.Single(c.GetMeasurementSnapshot());
++Assert.Equal("web", m.Tags["channel"]);
++```
++
++這兩段沒有用 dotnet 編過,只給 ast-grep 掃過;照抄前先在自己的測試專案編一次。
++
++### 條款怎麼寫
++
++計數類(次數、有沒有記到、帶什麼標籤)綁 `[test:]`。環境類(p95 這類延遲百分位、警報、儀表板)只能 `[manual:]`——測試主機量到的毫秒只反映跑測試那台機器,推送前的證據只收次數型、不收毫秒。
++
++```text
++- [S1] 當下單成功時,orders.placed 應 加一且帶 channel=web [test:Order_placed_counter_increments_with_channel_tag]
++- [S2] 當尖峰時段時,下單 API 的 p95 延遲 應 低於 200 毫秒 [manual:記錄規則 orders:request_duration_seconds:p95 的值低於 0.2;上線後連續 7 天每天 12 點到 13 點;正式環境]
++```
++
++- `[manual:]` 寫齊三要素、用分號隔開:**查詢式;時間窗;環境**。缺一個就不算寫完(這是寫法規定,工具不檢查)。
++- 標記裡不能有右中括號:工具讀到第一個右中括號就當標記結束,PromQL 的時間窗寫法(方括號包一段時間)會把後半截掉,而且工具不會報。查詢式含中括號時,先在監控系統存成記錄規則或儀表板面板,標記裡寫它的名字。這一條也是寫法規定,工具不檢查。
++- 計數類條款要每次推送都跑,就升成合約行。條款綁的測試只在驗收時跑。
++
++### 機檢
++
++`cs-metriccollector-null-scope`(型錄代號 SGC-4)抓「`MetricCollector` 的範圍寫成 `null`」。它是停放級、不接閘:回合結束與推送前都不會報它,寫與審的時候照上面自己對。這條規則只對測試碼有意義,而回合結束檢查預設不掃測試路徑,所以它只當提醒用、不打算升級進閘。
++
++- 要自己掃一遍現有測試時手動跑 `ast-grep scan --config <工具鏈>/configs/ast-grep/csharp/sgconfig-unwired.yml <測試目錄>`(只手動跑、不要寫進 `lint.json`,同一份設定的其他停放規則也會一起報)。
++- 已知漏兩種:範圍是值為 `null` 的變數、範圍寫 `default`。另外四種寫法也漏:指派式的目標型別 `new`、轉型的 `null`、註解擋在 `null` 前面、`default(IMeterFactory)`。
++- 已知誤報:宣告成 `MetricCollector` 的變數、初始值裡包著別的 `new(null, …)`;它也分不出「刻意聽靜態 Meter」的正當用法。零命中不代表沒有這種寫法。
++
+ ## 選擇點
+ 
+ 「改動選擇點」這道檢查([[Projects/改動選擇點都要有需求守住_計劃]]):改到的每一行,工具挑一個「長得很像、編得過、行為卻不同」的壞寫法換上去(例:`>` 換成 `>=`、`First` 換成 `FirstOrDefault`),跑這次碰到的計劃條款綁的測試。測試紅了表示有需求守住這一行;照綠表示沒有需求在看,推送前要人處置。操作流程(`choice-points` → `choice-kill` → 存活判讀與處置)跟 Kotlin 同一套,寫在 lumos-code-loop 講「改動選擇點」的那一段;這一節只寫 C# 專屬的部分([[Projects/CSharp選擇點回指_計劃]])。C# 的選擇點表在同資料夾的 `checks-catalog.md`(列號 `CS-` 開頭,乾節點 `CA-` 開頭)。
+ 
+ **怎麼打開**:要在 `.lumos/config.json` 明寫 C# 測試平台才會被要求。沒有設定檔、沒寫、profile 名打錯的專案,工具內部雖然會退回 `csharp-xunit` 當預設,但那不算宣告:選擇點不要求、不判、不唸。
+ 
+ 單平台(設定檔是標準 JSON,工具用 `json.loads` 讀,不能寫 `//` 註解——照抄下面的區塊就好):
+ 
+ ```json
+ { "test_profile": "csharp-xunit",
+diff --git a/skills/csharp-idioms/checks-catalog.md b/skills/csharp-idioms/checks-catalog.md
+index e02d748cb..8d8030397 100644
+--- a/skills/csharp-idioms/checks-catalog.md
++++ b/skills/csharp-idioms/checks-catalog.md
+@@ -142,27 +142,28 @@ CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=`
+ 論文 3.1 的乾節點(arid node):命中節點的範圍內(含跨行引數)不產生壞法。每列對應 `configs/ast-grep/csharp-choice/rules-arid/` 裡 id 等於列號的規則。乾的呼叫單獨成一句時,連那一整句(含分號)一起算乾:刪陳述那一列(CS-15)命中的是整句,比裡面的呼叫大一圈,只把呼叫算乾擋不到它。
+ 
+ | 列號 | ast-grep 規則 | 乾的範圍 | 論文對應節 | 為什麼沒用 | 加入日期與依據 |
+ |---|---|---|---|---|---|
+ | CA-1 | `arid.yml` 記錄與除錯輸出的呼叫:成員名是 `LogTrace`、`LogDebug`、`LogInformation`、`LogWarning`、`LogError`、`LogCritical`(`ILogger` 的擴充方法,不看接收者);接收者叫 `logger`、`log`(可帶底線、`this.`、大寫開頭)的 `Log(…)`;Serilog 的 `Verbose`、`Debug`、`Information`、`Warning`、`Error`、`Fatal`,以及第一個引數是 `LogEventLevel` 成員(可帶命名空間與 `global::`,例 `Serilog.Events.LogEventLevel.Debug`)的 `Write`(接收者同上那一組,另認 `Log.Logger`、`Serilog.Log`;接收者後面可以接最多四段 `ForContext…(…)` 呼叫鏈,含 `?.`;看語法樹結構,巢狀泛型、多層括號、引數字串、鏈中間的註解都不影響);已知漏挑(語法樹分不出,不收,方向是多挑):`Write(level, …)` 第一個引數是變數、`Write(logEvent)`、五段以上的 `ForContext` 鏈、接收者不叫 logger 或 log 的;`Console.Write`、`Console.WriteLine`(含 `Console.Error`、`Console.Out`);`Debug.*`、`Trace.*` | 整個呼叫(含跨行引數);單獨成一句時連那一整句 | 論文附錄 A.1.1 | log 內容換了沒有測試會在意,改它只會產生沒人要補測試的存活 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.1、計劃範圍 4;2026-12-06 補 Serilog 的等級方法(依據 Serilog 文件的六個等級與 `Write`);2026-12-07 Serilog 改看語法樹結構、`Write` 只認第一個引數是等級(代碼審 code-CSharp選擇點回指b r2 p1 p2、r3 u1 b3) |
+ | CA-2 | `arid.yml` 型別名以 `Exception` 結尾的靜態 `Throw*` 呼叫(`ArgumentNullException.ThrowIfNull`、`ArgumentException.ThrowIfNullOrEmpty`、`ArgumentOutOfRangeException.ThrowIfNegative`、`ObjectDisposedException.ThrowIf` 這一類) | 整個呼叫;單獨成一句時連那一整句 | 論文附錄 A.1.5 | 引數檢查是給開發者的防呆,換掉它不代表功能需求少了 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.5、計劃範圍 4 |
+ | CA-3 | `arid.yml` `nameof(…)` | 整個 `nameof(…)` | 論文沒有對應節(C# 特有;計劃範圍 4 列入) | 只是把識別字變成字串(多半拿去當例外或記錄的參數名),換掉裡面的東西不是行為上的選擇 | 2026-12-05 第一批;依據計劃範圍 4 |
+ 
+ ## 告警型錄
+ 
+-C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這裡的代號(`[SGC-n]`),規則 id 是 `cs-` 開頭的檔名;代號前綴用 `SGC-`,不跟〈選擇點表〉的 `CS-` 列號、微軟編譯器與分析器的 `CS`、`CA` 代號混。代號只准往後加、不重用;SGC-4 保留給第 5 層計劃的指標規則。SGC-6 起是資安規則(`cs-auth-` 開頭,全部停放);其中 SGC-9、SGC-16、SGC-19 到 SGC-25 編過號但沒入包(SGC-16 由分析器 ASP0001 涵蓋、不入包;其餘延後或等第二批補樣本),這幾個代號保留、不拿去編別的規則。哪種資安錯法誰抓、哪些沒檢查,見本檔〈資安涵蓋〉節。級別:接閘 = `rules/`(消費專案的 `lint.json` 宣告這一級,回合結束與推送前會擋);停放 = `rules-unwired/`(不接閘,量夠誤報才升)。自檢:`configs/ast-grep/kotlin-android/check.py --alert-pack`(跑法見那支檔的 `alert_pack_main`),會比對每條代號在這張表有一列、每列欄位數跟表頭一樣、「規則 id」是規則檔裡那條規則(訊息開頭的代號就是這一列的代號)、「級別」等於規則所在目錄、出處欄不空;這一節不在也算問題。每條規則都帶同一份規則層 `ignores`,只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾),不用資料夾名;建置資料夾 `obj/`、`bin/` 靠消費專案的 `.gitignore`(`SKILL.md`〈回合結束檢查〉的先決條件)。
++C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這裡的代號(`[SGC-n]`),規則 id 是 `cs-` 開頭的檔名;代號前綴用 `SGC-`,不跟〈選擇點表〉的 `CS-` 列號、微軟編譯器與分析器的 `CS`、`CA` 代號混。代號只准往後加、不重用;SGC-4 是第 5 層計劃的指標規則(`cs-metriccollector-null-scope`,只對測試碼有意義、停放)。SGC-6 起是資安規則(`cs-auth-` 開頭,全部停放);其中 SGC-9、SGC-16、SGC-19 到 SGC-25 編過號但沒入包(SGC-16 由分析器 ASP0001 涵蓋、不入包;其餘延後或等第二批補樣本),這幾個代號保留、不拿去編別的規則。哪種資安錯法誰抓、哪些沒檢查,見本檔〈資安涵蓋〉節。級別:接閘 = `rules/`(消費專案的 `lint.json` 宣告這一級,回合結束與推送前會擋);停放 = `rules-unwired/`(不接閘,量夠誤報才升)。自檢:`configs/ast-grep/kotlin-android/check.py --alert-pack`(跑法見那支檔的 `alert_pack_main`),會比對每條代號在這張表有一列、每列欄位數跟表頭一樣、「規則 id」是規則檔裡那條規則(訊息開頭的代號就是這一列的代號)、「級別」等於規則所在目錄、出處欄不空;這一節不在也算問題。每條規則都帶同一份規則層 `ignores`,只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾),不用資料夾名;建置資料夾 `obj/`、`bin/` 靠消費專案的 `.gitignore`(`SKILL.md`〈回合結束檢查〉的先決條件)。
+ 
+ | 代號 | 規則 id | 級別 | 抓什麼 | 已知漏與誤報 | 出處 |
+ |---|---|---|---|---|---|
+ | SGC-1 | `cs-empty-catch` | 接閘 | 接住所有例外(沒寫型別,或型別是 `Exception`、`System.Exception`)又沒有 `when` 篩選的空 catch,區塊只有空白或註解 | 漏:區塊只有 `;`、巢狀空區塊、只有 `#if` 指示詞的區塊 | CA1031 只抓一般例外型別 https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1031 ;取消例外用 `when` 篩選 https://docs.particular.net/nservicebus/cancellation-and-catching-exceptions |
+ | SGC-2 | `cs-async-void` | 停放 | 方法宣告形式的 `async void`(`override` 與事件簽章放行) | 漏:區域函式、lambda、匿名委派;誤報:自訂委派簽章的事件處理器;參數名叫 `sender` 的非事件方法被放過 | async void 的例外呼叫端接不到 https://learn.microsoft.com/en-us/archive/msdn-magazine/2013/march/async-await-best-practices-in-asynchronous-programming |
+ | SGC-3 | `cs-task-result` | 停放 | `.Result` 結尾的成員存取 | 漏:`GetAwaiter().GetResult()`、`.Wait()`、`?.Result`;誤報:`ActionResult<T>.Result` 這類同名屬性(分析器 VSTHRD002 才分得出) | https://microsoft.github.io/vs-threading/analyzers/VSTHRD002.html |
++| SGC-4 | `cs-metriccollector-null-scope` | 停放 | 測試裡 `MetricCollector` 的範圍(第一個位置參數,或具名 `meterScope`)寫成 `null` 或 `null!`;`new MetricCollector<T>(…)` 與宣告型別是 `MetricCollector<T>` 的目標型別 `new(…)` 都認,型別可帶命名空間 | 漏:範圍是值為 `null` 的變數、`default`、`default(IMeterFactory)`、轉型的 `null`、註解擋在 `null` 前面、指派式的目標型別 `new`;誤報:宣告成 `MetricCollector` 的變數、初始值裡包著別的 `new(null, …)`;刻意聽靜態全域 Meter 的正當用法(官方允許,但那批測試不能平行)分不出;樣本外沒量過;只對測試碼有意義,回合結束檢查預設不掃測試路徑 | 範圍傳 null 只聽靜態 Meter、那批測試不能平行 https://learn.microsoft.com/en-us/dotnet/core/diagnostics/metrics-instrumentation ;測試用收集器加工廠 https://learn.microsoft.com/aspnet/core/metrics/overview ;[[Projects/CSharp_OpenTelemetry指標條款_計劃]] |
+ | SGC-5 | `cs-transactionscope-suppress-in-async` | 停放 | async 方法、async 區域函式、async lambda(含 `static async`)、async 匿名委派(`async delegate { … }`)裡明寫 `TransactionScopeAsyncFlowOption.Suppress` | 漏:沒寫選項(預設也是 Suppress);誤報:async 方法裡同步區域函式明寫 Suppress | https://learn.microsoft.com/en-us/dotnet/api/system.transactions.transactionscopeasyncflowoption ;2026-12-06 net9.0 跨 await 用 Suppress 50 次丟例外 16 次、Enabled 0 次 |
+ | SGC-6 | `cs-auth-read-token-no-validation` | 停放 | 呼叫 `ReadJwtToken`、`ReadJsonWebToken`、`ReadToken`(只解析、不驗簽章與有效期) | 漏:自己切字串解 Base64;誤報:權杖已被驗證中介軟體驗過、這裡只是再讀宣告;任何同名方法都會中(只比方法名,例分詞器的 `lexer.ReadToken()`) | API 頁原句「The token is NOT validated and no security decisions should be made about the contents」 https://learn.microsoft.com/en-us/dotnet/api/system.identitymodel.tokens.jwt.jwtsecuritytokenhandler.readjwttoken ;OWASP JSON Web Token Cheat Sheet https://cheatsheetseries.owasp.org/cheatsheets/JSON_Web_Token_Cheat_Sheet.html |
+ | SGC-7 | `cs-auth-config-flag-false` | 停放 | `RequireHttpsMetadata`、`UsePkce`、`HttpOnly` 設成 `false`(指定式與物件初始化式) | 漏:關簽章驗證的 `RequireSignedTokens`、`ValidateIssuerSigningKey` 不在樣式裡;`= !flag`、三元運算、設定檔裡的開關;誤報:開發環境分支裡刻意關 `RequireHttpsMetadata`;刻意給前端腳本讀的 Cookie 關 `HttpOnly`(例:防偽造權杖寫進 Cookie 給前端讀,`new CookieOptions { HttpOnly = false, Secure = true }`) | `RequireHttpsMetadata` API 頁「This should be disabled only in development environments」 https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.authentication.jwtbearer.jwtbeareroptions.requirehttpsmetadata ;`UsePkce` 預設 true https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.authentication.openidconnect.openidconnectoptions.usepkce ;`HttpOnly`:OWASP「browsers that support it keep the cookie out of JavaScript APIs such as `document.cookie`」 https://community.owasp.org/HttpOnly (分析器 CA5396 只管舊 ASP.NET 的 `System.Web.HttpCookie.HttpOnly`,這條抓的 ASP.NET Core 寫法不在它的範圍 https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5396 ) |
+ | SGC-8 | `cs-auth-cert-validation-disabled` | 停放 | `ServerCertificateCustomValidationCallback` 指定成一律回 `true` 的 lambda(等號後或參數列後換行也認);任何提到 `DangerousAcceptAnyServerCertificateValidator` 的地方 | 漏:回呼是具名方法、區塊 lambda 或匿名委派(`delegate { return true; }`)、回傳值不是字面 `true`(`=> (true)`、`=> !false`)、`ServicePointManager` 的全域回呼、`RemoteCertificateValidationCallback`、用 `+=` 累加回呼;誤報:測試專案裡給自簽憑證用的一律回 `true`(不分測試碼與產品碼)、`nameof(…DangerousAcceptAnyServerCertificateValidator)`、拿它做 `==` 或 `!=` 比較的守衛寫法 | CA5359「Do not disable certificate validation」(官方說明只寫 `ServicePointManager` 的全域回呼,這條抓的 `HttpClientHandler` 形狀它報不報沒實跑) https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5359 ;Sonar S4830(2026-12-05 工作二十七實跑:SonarAnalyzer.CSharp 10.38 對物件初始化式裡 `ServerCertificateCustomValidationCallback = (_, _, _, _) => true` 會報;`DangerousAcceptAny…` 那種沒實跑) |
+ | SGC-10 | `cs-auth-cors-any-origin-with-credentials` | 停放 | 同一條鏈式呼叫裡 `AllowCredentials()` 配判斷函式一律回 `true` 的 `SetIsOriginAllowed`(運算式 lambda `_ => true`、`(origin) => true`,區塊 lambda `{ return true; }`,匿名委派);鏈尾直接接 `.Build()` 或 `SetIsOriginAllowedToAllowWildcardSubdomains()` 也認;不抓 `AllowAnyOrigin()` 或 `WithOrigins("*")` 配 `AllowCredentials()`(框架建政策時丟例外、應用程式起不來) | 漏:兩個呼叫拆成兩個語句、判斷函式是具名方法、回傳值不是字面 `true`(`=> (true)`、`=> !false`)、判斷函式放行太寬但不是一律回 `true`、直接 `new CorsPolicy` 設 `IsOriginAllowed` | 微軟 CORS 文件「Bypassing the built-in checks by using `SetIsOriginAllowed(_ => true)` together with `AllowCredentials` is also an insecure configuration」 https://learn.microsoft.com/en-us/aspnet/core/security/cors ;2026-12-08 net9.0 實跑:`AllowAnyOrigin` 配 `AllowCredentials` 啟動就丟 `InvalidOperationException`,`SetIsOriginAllowed(_ => true)` 配 `AllowCredentials` 啟動成功、對任意來源回帶憑證的標頭 |
+ | SGC-11 | `cs-auth-addauthorization-without-fallbackpolicy` | 停放 | 清單型(嚴重度 info):`AddAuthorization`、`AddAuthorizationBuilder` 呼叫本身沒提到 `FallbackPolicy` 的每一處 | 誤報:後備政策設在別處(`AddAuthorizationBuilder().SetFallbackPolicy(…)`、另一個語句的 `Configure<AuthorizationOptions>`);專案刻意不設後備政策也會列出來;漏(文字比對的限制,同 SGC-15):「沒提到 `FallbackPolicy`」比的是整個呼叫的文字,註解(`// TODO: set FallbackPolicy`)、字串(政策名 `"FallbackPolicyX"`)、識別字片段都算,有就不列 | 沒有授權中繼資料的端點不套預設政策,除非設後備政策 https://learn.microsoft.com/en-us/aspnet/core/security/authorization/simple ;沒有對應的分析器規則 |
+ | SGC-12 | `cs-auth-http-endpoint-literal` | 停放 | `Authority`、`MetadataAddress` 或名字以 `Endpoint` 結尾的屬性指定成 `http://` 開頭的字面字串 | 漏:網址從設定讀、字串內插、`Uri` 物件、逐字字串(`@"http://…"`)、大寫 `"HTTP://…"`、`??` 接寫死的後備值(`cfg["Authority"] ?? "http://idp"`);誤報:本機開發網址;內網主機名的 http 端點(容器或服務名,例 `ServiceEndpoint = "http://minio.internal:9000"`、`Endpoint = "http://otel-collector:4317"`,跟登入無關的物件儲存、遙測端點也中) | Sonar S5332「Clear-text protocols should not be used」;`RequireHttpsMetadata` API 頁(同 SGC-7) https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.authentication.jwtbearer.jwtbeareroptions.requirehttpsmetadata |
+ | SGC-13 | `cs-auth-tvp-literal-signing-key` | 停放 | `new SymmetricSecurityKey(…)` 的引數裡出現任何字面字串 | 漏:金鑰先存進變數或常數、逐字字串與原始字串、內插字串(`$"…"`)、位元組陣列字面值、型別寫全名(`new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(…)`)、目標型別推斷(`SymmetricSecurityKey k = new(…)`);誤報:字面字串是設定鍵名(`Configuration["Jwt:Key"]`)或環境變數名(`Environment.GetEnvironmentVariable("JWT_KEY")`) | Sonar S6781「JWT secret keys should not be disclosed」、S6418(兩條只核過代號與標題,沒實跑);分析器 CA5390「Do not hard-code encryption key」的官方說明只列 `AesCcm`、`AesGcm` 建構式與 `SymmetricAlgorithm` 的金鑰,沒有 `SymmetricSecurityKey`,不當成涵蓋 https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5390 |
+ | SGC-14 | `cs-auth-signature-validator-returns-token` | 停放 | `SignatureValidator` 指定的委派裡直接 `new JwtSecurityToken(…)` 或 `new JsonWebToken(…)` | 漏:委派是具名方法、經工廠方法建權杖、型別寫全名(`new Microsoft.IdentityModel.JsonWebTokens.JsonWebToken(…)`)、目標型別推斷(`=> new(t)`);誤報:委派裡先自己驗過簽章才建權杖 | API 頁原句「If set, this delegate will be called to validate the signature of the token, instead of default processing」 https://learn.microsoft.com/en-us/dotnet/api/microsoft.identitymodel.tokens.tokenvalidationparameters.signaturevalidator ;沒有對應的分析器規則 |
+ | SGC-15 | `cs-auth-minimal-endpoint-without-authorization` | 停放 | 單獨成一個語句的 `MapGet`、`MapPost`、`MapPut`、`MapDelete`、`MapPatch`、`MapMethods`、`Map` 呼叫,文字裡沒有 `Authorize`、`AllowAnonymous`、`RequireAuthorization` | 漏:端點對應的結果存進變數或丟棄指定(`_ = app.MapGet(…)`);後面接了別的鏈式呼叫(`.WithName(…)`、`.WithTags(…)`、`.WithOpenApi()` 都算,真實專案常串,樣本外可能幾乎不中);路由字串或處理方法名含 `Authorize` 字樣(`"/connect/Authorize"`、`AuthorizeHelper.Handle`);處理函式本體用 `AuthorizeAsync` 時也不中;文字比對的限制(同 SGC-11):那三個字樣比的是整個呼叫的文字,註解、字串、識別字片段都算(本體回 `"Authorized"`、呼叫 `GetAuthorizedUsers()`、註解提到 `RequireAuthorization` 都讓整條不中);誤報(天生):授權掛在群組或後備政策;誤報(只比方法名):中介軟體分支 `app.Map("/admin", branch => …)`、物件對映 `_mapper.Map(src, dest)`;`UseEndpoints` 裡的 `endpoints.MapGet(…)` 也會中(它是端點);限制(掃描秒數):單一語句的呼叫鏈越長秒數隨鏈長平方成長(單句 1 萬層約 5 秒),升級前拿單句長鏈量 | 微軟最小 API 的驗證與授權 https://learn.microsoft.com/en-us/aspnet/core/fundamentals/minimal-apis/security ;沒有授權中繼資料的端點不套預設政策 https://learn.microsoft.com/en-us/aspnet/core/security/authorization/simple |

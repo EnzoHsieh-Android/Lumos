@@ -132,7 +132,7 @@ AI 每回合收工時,工具只對這一回合改過、還沒提交的檔跑 ast
 - 檔案清單照寫 `{LINT_FILES}`(空白分隔,ast-grep 一次收多支檔),不要換成 `{LINT_FILES_CSV}`。
 - 只宣告 `sgconfig.yml`(接閘級)。同目錄的 `sgconfig-review.yml`、`sgconfig-unwired.yml` 是覆核級與停放級,誤報還沒量夠,不要接;白名單只看目錄,接錯了不會被擋。
 - 接閘級目前只有 `cs-empty-catch`(型錄代號 SGC-1):接住所有例外(沒寫型別,或型別是 `Exception`、`System.Exception`)又沒有 `when` 篩選的空 catch,區塊只有註解也算空。改法是記錄後重拋,或只接處理得了的型別;補一行註解不算改。確定是誤報時照擋下訊息裡印的 `lumos lint-waive …` 放行。已知抓不到:區塊裡只有 `;`、巢狀空區塊、只有 `#if` 指示詞的區塊。
-- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)通用的有三條(另有 11 條資安規則,列在〈檢查閘接法〉節尾的〈資安自寫規則〉):`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
+- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)通用的有三條(另有 11 條資安規則,列在〈檢查閘接法〉節尾的〈資安自寫規則〉;還有一條只對測試碼有意義的指標規則,列在〈指標當驗收證據〉的〈機檢〉):`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
 - **先決條件**:專案要有 `.gitignore` 排除 `obj/`、`bin/`(`dotnet new gitignore` 產得出來)。沒有的話建置產物會被算進這回合的改動,下一條的 50 支上限被吃掉,整回合不檢查。建置資料夾只靠這份 `.gitignore` 擋:規則只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾;大小寫要一樣),不看資料夾名——照資料夾名略過的話,專案放在叫 `bin` 或 `obj` 的目錄底下時整條規則會失效。但檔案超過大小上限(預設 60000 行或 5000000 位元組)時,會先被「檔太大沒被檢查」擋下,這一步在看檔名之前,產生碼的檔名也一樣;很大的產生碼檔(例如產生出來的 API 客戶端)第一次提交要照訊息逐檔放行一次。
 - 這回合改的檔(不分語言,`.md`、`.json` 這類除外)超過 50 支就不檢查,留給推送前。
 - 只改 `.csproj`、`Directory.Build.props`、`.editorconfig` 的回合不會檢查(沒有 `.cs` 可量)。
@@ -196,6 +196,58 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一�
 
 - 這 11 條:`cs-auth-read-token-no-validation`(型錄代號 SGC-6);`cs-auth-config-flag-false`(型錄代號 SGC-7);`cs-auth-cert-validation-disabled`(型錄代號 SGC-8);`cs-auth-cors-any-origin-with-credentials`(型錄代號 SGC-10);`cs-auth-addauthorization-without-fallbackpolicy`(型錄代號 SGC-11)——清單型,只列出來給人看;`cs-auth-http-endpoint-literal`(型錄代號 SGC-12);`cs-auth-tvp-literal-signing-key`(型錄代號 SGC-13);`cs-auth-signature-validator-returns-token`(型錄代號 SGC-14);`cs-auth-minimal-endpoint-without-authorization`(型錄代號 SGC-15);`cs-auth-useauthorization-without-prior-useauthentication`(型錄代號 SGC-17);`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18)。各條抓什麼、已知漏與誤報、出處列在型錄 `checks-catalog.md` 的〈告警型錄〉。
 - 關簽章驗證(`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`)這 11 條都不抓,分析器 CA5404 也不管;目前沒有任何機檢。
+
+## 指標當驗收證據
+
+指標像店裡的電子計數器。「下單成功時計數器加一、而且標著是哪個管道下的單」這種要求在測試裡就驗得了:把收集器接上測試自己那台主機,打一次請求,看量到幾筆、標籤是什麼——綁既有的 `[test:]` 就好,不需要新工具。「尖峰時 95% 的請求在 200 毫秒內」要到跑起來的環境才看得到,只能寫成 `[manual:]`。來源計劃:[[Projects/CSharp_OpenTelemetry指標條款_計劃]]。
+
+### 測試怎麼寫
+
+- **Meter 用 `IMeterFactory` 建,不用靜態全域的 `new Meter(...)`。** 靜態 Meter 整個測試程序共用一個,平行的測試類別會量到彼此的數字(實測:兩個類別各加一次,各自看到 2 筆,連跑 3 次都紅)。
+- **`MetricCollector<T>` 要帶範圍:第一個參數傳這支測試自己那台主機的 `IMeterFactory`,不傳 `null`。** 傳 `null` 只聽得到靜態全域 Meter,而且聽不到工廠建的 Meter(實測 0 筆)。舊碼真的用靜態 Meter、只能傳 `null` 時,那批測試要設成不平行(.NET 官方文件〈Creating Metrics〉的 Test without dependency injection 段)。
+- **直方圖先等再讀。** 請求延遲直方圖(`http.server.request.duration`)在請求結束時才記,回應回到測試手上時那一筆可能還沒進來(實測:打 20 次、每次回應一到就讀,四次執行各有 13、4、2、7 次讀到的比該有的少)。讀之前先等量測、而且等要帶時限——`WaitForMeasurementsAsync(minCount: 1).WaitAsync(TimeSpan.FromSeconds(5))`(ASP.NET Core 官方文件的範例也這樣寫)。不帶時限,量測永遠不來時測試會一直掛著。計數器在處理請求當下就記,一律先等也不會錯。
+- **標籤值寫實際量到的值,不寫猜的。** 例:下游逾時時 `http.client.request.duration` 的 `error.type` 是例外類別全名 `System.Threading.Tasks.TaskCanceledException`,不是 `timeout`。
+- **測試名要夠獨特。** 條款綁的測試,真跑指令用子字串比對方法名(`dotnet test --filter FullyQualifiedName~<名>`),`Counter_increments` 這種名字會連別支一起跑。下面好例的方法名是 `Order_placed_counter_increments_with_channel_tag`。
+
+```csharp
+// 壞:scope 傳 null——只聽靜態全域 Meter,平行測試互相汙染;而且回應一到就讀
+using var c = new MetricCollector<long>(null, "Shop.Orders", "orders.placed");
+var res = await client.PostAsJsonAsync("/orders", new { channel = "web" });
+Assert.Single(c.GetMeasurementSnapshot());
+```
+
+```csharp
+// 好:傳這支測試自己那台主機的工廠;先等(帶時限)再讀
+var mf = factory.Services.GetRequiredService<IMeterFactory>();
+using var c = new MetricCollector<long>(mf, "Shop.Orders", "orders.placed");
+var res = await client.PostAsJsonAsync("/orders", new { channel = "web" });
+await c.WaitForMeasurementsAsync(minCount: 1).WaitAsync(TimeSpan.FromSeconds(5));
+var m = Assert.Single(c.GetMeasurementSnapshot());
+Assert.Equal("web", m.Tags["channel"]);
+```
+
+這兩段沒有用 dotnet 編過,只給 ast-grep 掃過;照抄前先在自己的測試專案編一次。
+
+### 條款怎麼寫
+
+計數類(次數、有沒有記到、帶什麼標籤)綁 `[test:]`。環境類(p95 這類延遲百分位、警報、儀表板)只能 `[manual:]`——測試主機量到的毫秒只反映跑測試那台機器,推送前的證據只收次數型、不收毫秒。
+
+```text
+- [S1] 當下單成功時,orders.placed 應 加一且帶 channel=web [test:Order_placed_counter_increments_with_channel_tag]
+- [S2] 當尖峰時段時,下單 API 的 p95 延遲 應 低於 200 毫秒 [manual:記錄規則 orders:request_duration_seconds:p95 的值低於 0.2;上線後連續 7 天每天 12 點到 13 點;正式環境]
+```
+
+- `[manual:]` 寫齊三要素、用分號隔開:**查詢式;時間窗;環境**。缺一個就不算寫完(這是寫法規定,工具不檢查)。
+- 標記裡不能有右中括號:工具讀到第一個右中括號就當標記結束,PromQL 的時間窗寫法(方括號包一段時間)會把後半截掉,而且工具不會報。查詢式含中括號時,先在監控系統存成記錄規則或儀表板面板,標記裡寫它的名字。這一條也是寫法規定,工具不檢查。
+- 計數類條款要每次推送都跑,就升成合約行。條款綁的測試只在驗收時跑。
+
+### 機檢
+
+`cs-metriccollector-null-scope`(型錄代號 SGC-4)抓「`MetricCollector` 的範圍寫成 `null`」。它是停放級、不接閘:回合結束與推送前都不會報它,寫與審的時候照上面自己對。這條規則只對測試碼有意義,而回合結束檢查預設不掃測試路徑,所以它只當提醒用、不打算升級進閘。
+
+- 要自己掃一遍現有測試時手動跑 `ast-grep scan --config <工具鏈>/configs/ast-grep/csharp/sgconfig-unwired.yml <測試目錄>`(只手動跑、不要寫進 `lint.json`,同一份設定的其他停放規則也會一起報)。
+- 已知漏兩種:範圍是值為 `null` 的變數、範圍寫 `default`。另外四種寫法也漏:指派式的目標型別 `new`、轉型的 `null`、註解擋在 `null` 前面、`default(IMeterFactory)`。
+- 已知誤報:宣告成 `MetricCollector` 的變數、初始值裡包著別的 `new(null, …)`;它也分不出「刻意聽靜態 Meter」的正當用法。零命中不代表沒有這種寫法。
 
 ## 選擇點
 
