@@ -1,0 +1,32 @@
+#!/usr/bin/env python3.14
+"""i1 查證:直接呼叫主線 scripts/lumos 裡資安證據閘的幾支函式(不是整條閘),看「不登記靜態分析工具」「登記了但不簽校準」各回什麼。用法:secev_probe.py <scripts/lumos 路徑>"""
+import importlib.machinery, importlib.util, sys
+ld = importlib.machinery.SourceFileLoader("lumos_mod", sys.argv[1]); spec = importlib.util.spec_from_loader("lumos_mod", ld); L = importlib.util.module_from_spec(spec); sys.argv = ["lumos"]; ld.exec_module(L)
+def rec(cats, req=None): return {"threat_categories": cats, "threat_table_version": 1, "required_evidence": req or []}
+tool = lambda cat: {"x": {"category": cat}}
+print("## 一、最低證據種類(_secev_min_kinds)→ (要的種類, 不認得的類別, 替代帶來的額外判斷, 走了替代的種類)")
+for name, cats, tools in [("input-injection,工具清單沒有靜態分析類的工具", ["input-injection"], {}),
+                          ("input-injection,工具清單有一個靜態分析類的工具", ["input-injection"], tool("static_analysis")),
+                          ("input-injection,工具清單讀不出來(None)", ["input-injection"], None),
+                          ("file-handling,沒有靜態分析類的工具", ["file-handling"], {}),
+                          ("authn-identity,沒有任何工具", ["authn-identity"], {}),
+                          ("authz-object,有靜態分析類的工具", ["authz-object"], tool("static_analysis"))]:
+    need, unknown, judg, subst = L._secev_min_kinds(rec(cats), tools)
+    print(f"- {name}:要 {sorted(need)};額外判斷 {sorted(judg)};走替代 {sorted(subst)};不認得 {unknown}")
+print("\n## 二、必要種類帶出的條件式判斷(_secev_format_judgments)")
+for req in (["behavior", "static_analysis", "review"], ["behavior", "review"], ["behavior", "fault_sensitivity", "review"]):
+    print(f"- required_evidence={req} → {sorted(L._secev_format_judgments(rec([], req)))}")
+print("\n## 三、單一種類的判定(_secev_kind_verdict)")
+base = sorted(set(L._SECEV_JUDGMENTS) - set(L._SECEV_CONDITIONAL_JUDGMENTS))
+human_base = [j for j in base if L._SECEV_JUDGMENTS[j]]
+print(f"(一律要蓋的判斷 {base};其中要人的 {human_base})")
+def item(kind_eff, judg): return {"verdict": "qualified", "codes": [], "reviewer_kind_effective": kind_eff, "judgments": judg}
+ai = item("ai", [j for j in base if not L._SECEV_JUDGMENTS[j]])
+print("- static_analysis 一項證據都沒有 →", L._secev_kind_verdict("static_analysis", []))
+print("- review:人簽了一律要人的那幾項,必要種類含掃描(多要 calibration_representative)、沒簽它 →", L._secev_kind_verdict("review", [ai, item("human", human_base)], {"calibration_representative"}))
+print("- review:同上,calibration_representative 也簽了 →", L._secev_kind_verdict("review", [ai, item("human", human_base + ["calibration_representative"])], {"calibration_representative"}))
+print("- review:走替代欄(多要 manual_check_scope)、沒簽它 →", L._secev_kind_verdict("review", [ai, item("human", human_base)], {"manual_check_scope"}))
+print("- review:走替代欄、manual_check_scope 簽了 →", L._secev_kind_verdict("review", [ai, item("human", human_base + ["manual_check_scope"])], {"manual_check_scope"}))
+print("- review:不走替代、必要種類沒有掃描、人簽了一律要人的那幾項 →", L._secev_kind_verdict("review", [ai, item("human", human_base)], set()))
+print("\n## 四、登記一項證據收的鍵有沒有 limitations")
+print("- 'limitations' in _SECEV_ITEM_KEYS →", "limitations" in L._SECEV_ITEM_KEYS)

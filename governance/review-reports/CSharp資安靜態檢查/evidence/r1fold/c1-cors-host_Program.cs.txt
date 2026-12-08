@@ -1,0 +1,34 @@
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+
+async Task Run(string name, Action<Microsoft.AspNetCore.Cors.Infrastructure.CorsPolicyBuilder> f, bool inline)
+{
+    try
+    {
+        var b = WebApplication.CreateBuilder();
+        b.Logging.ClearProviders();
+        b.WebHost.UseUrls("http://127.0.0.1:0");
+        if (!inline) b.Services.AddCors(o => o.AddPolicy("p", f)); else b.Services.AddCors();
+        var app = b.Build();
+        if (inline) app.UseCors(f); else app.UseCors("p");
+        app.MapGet("/", () => "ok");
+        await app.StartAsync();
+        Console.WriteLine($"{name}: 啟動成功");
+        var url = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+        using var c = new HttpClient();
+        var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.Add("Origin", "https://evil.example");
+        var r = await c.SendAsync(req);
+        r.Headers.TryGetValues("Access-Control-Allow-Origin", out var acao);
+        r.Headers.TryGetValues("Access-Control-Allow-Credentials", out var acac);
+        Console.WriteLine($"{name}: 帶 Origin 的請求 → HTTP {(int)r.StatusCode} ACAO={(acao == null ? "(無)" : string.Join(",", acao))} ACAC={(acac == null ? "(無)" : string.Join(",", acac))}");
+        await app.StopAsync();
+    }
+    catch (Exception e)
+    {
+        Console.WriteLine($"{name}: 丟例外 {e.GetType().Name}: {e.Message.Split('\n')[0]}");
+    }
+}
+await Run("A1 AddPolicy(AllowAnyOrigin+AllowCredentials)+UseCors(名稱)", p => p.AllowAnyOrigin().AllowCredentials(), false);
+await Run("A2 UseCors(p => AllowAnyOrigin+AllowCredentials)", p => p.AllowAnyOrigin().AllowCredentials(), true);
+await Run("C1 AddPolicy(SetIsOriginAllowed(_=>true)+AllowCredentials)", p => p.SetIsOriginAllowed(_ => true).AllowCredentials(), false);

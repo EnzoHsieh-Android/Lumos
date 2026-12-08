@@ -132,8 +132,8 @@ AI 每回合收工時,工具只對這一回合改過、還沒提交的檔跑 ast
 - 檔案清單照寫 `{LINT_FILES}`(空白分隔,ast-grep 一次收多支檔),不要換成 `{LINT_FILES_CSV}`。
 - 只宣告 `sgconfig.yml`(接閘級)。同目錄的 `sgconfig-review.yml`、`sgconfig-unwired.yml` 是覆核級與停放級,誤報還沒量夠,不要接;白名單只看目錄,接錯了不會被擋。
 - 接閘級目前只有 `cs-empty-catch`(型錄代號 SGC-1):接住所有例外(沒寫型別,或型別是 `Exception`、`System.Exception`)又沒有 `when` 篩選的空 catch,區塊只有註解也算空。改法是記錄後重拋,或只接處理得了的型別;補一行註解不算改。確定是誤報時照擋下訊息裡印的 `lumos lint-waive …` 放行。已知抓不到:區塊裡只有 `;`、巢狀空區塊、只有 `#if` 指示詞的區塊。
-- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)有三條:`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
-- **先決條件**:專案要有 `.gitignore` 排除 `obj/`、`bin/`(`dotnet new gitignore` 產得出來)。沒有的話建置產物會被算進這回合的改動,下一條的 50 支上限被吃掉,整回合不檢查。建置資料夾只靠這份 `.gitignore` 擋:規則只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾;大小寫要一樣),不看資料夾名——照資料夾名略過的話,專案放在叫 `bin` 或 `obj` 的目錄底下時整條規則會失效。
+- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)通用的有三條(另有 11 條資安規則,列在〈檢查閘接法〉節尾的〈資安自寫規則〉):`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
+- **先決條件**:專案要有 `.gitignore` 排除 `obj/`、`bin/`(`dotnet new gitignore` 產得出來)。沒有的話建置產物會被算進這回合的改動,下一條的 50 支上限被吃掉,整回合不檢查。建置資料夾只靠這份 `.gitignore` 擋:規則只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾;大小寫要一樣),不看資料夾名——照資料夾名略過的話,專案放在叫 `bin` 或 `obj` 的目錄底下時整條規則會失效。但檔案超過大小上限(預設 60000 行或 5000000 位元組)時,會先被「檔太大沒被檢查」擋下,這一步在看檔名之前,產生碼的檔名也一樣;很大的產生碼檔(例如產生出來的 API 客戶端)第一次提交要照訊息逐檔放行一次。
 - 這回合改的檔(不分語言,`.md`、`.json` 這類除外)超過 50 支就不檢查,留給推送前。
 - 只改 `.csproj`、`Directory.Build.props`、`.editorconfig` 的回合不會檢查(沒有 `.cs` 可量)。
 - 測試路徑(`tests/`、`test/` 等)預設不掃;但 `Shop.Tests/` 資料夾、`FooTests.cs` 這類 C# 慣用名不算測試路徑,會被掃。
@@ -176,6 +176,26 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一�
 - **專案自己用了 `CustomAfterMicrosoftCommonTargets`**:轉接指令會蓋掉它,那些額外步驟在閘的建置裡不跑。
 - `.lumos/lint.json` 的 `cs` 可以同時放〈回合結束檢查〉的 ast-grep 命令與原本的 `dotnet build` 命令(後者留給風險掃描用;回合結束只自動執行 ast-grep 那條,`dotnet build` 那條記成沒跑);它跟這支 `lint-project.json` 並存、互不取代。整專案宣告還沒有 `cs` 時 `lumos lint-check` 會印一則 N2 提醒。
 - 驗接好沒:`lumos lint-check`(看格式),再開一個分支加一條沒用到的變數,跑 `lumos lint-new --diff main..HEAD` 應該擋下那一條。
+
+### 資安分析器配方
+
+資安檢查裡真正會擋的是要建置的 Roslyn 分析器,走上面那支 `lint-project.json`(推送前只擋這次新增的告警)。接法與接的時候要知道的事([[Projects/CSharp資安靜態檢查_計劃]] 範圍 1):
+
+- 開內建的安全規則:在 `Directory.Build.props` 或專案檔加 `<AnalysisModeSecurity>All</AnalysisModeSecurity>`(SDK 內建,不用加套件)。
+- 建議另加 `SonarAnalyzer.CSharp`。`SecurityCodeScan` 列為可選:這裡沒裝過、維護狀態沒查,要用先自己試。
+- 宣告照上面的範本:`.lumos/lint-project.json` 寫 `{"cs": ["{LUMOS} dotnet-sarif --project <專案檔> --out-dir {LINT_SARIF_DIR}"]}`。`ErrorLog` 不用自己寫,轉接指令會掛。
+- **CA5404 管什麼、不管什麼**:它只管 `TokenValidationParameters` 的 `RequireExpirationTime`、`ValidateAudience`、`ValidateIssuer`、`ValidateLifetime` 四個屬性設成 `false`(`ValidateLifetime` 實跑過會報並擋下,另三個照官方說明)。`RequireSignedTokens`、`ValidateIssuerSigningKey`、`RequireHttpsMetadata` 設成 `false` 沒有任何分析器告警(實跑);還有哪些沒人抓,見型錄 `checks-catalog.md`〈資安涵蓋〉節的〈沒檢查的〉。
+- **首次開分析器那一筆只改專案檔、單獨提交單獨推**:只改專案檔的推送整道不跑建置,存量告警不會被拿來比;開分析器的同一筆又改到舊的 `.cs` 時,舊檔原有的告警會被當成這次新增而擋下。被擋到就照訊息逐筆放行,或把改動拆成兩筆提交。
+- **同一批改動加 `NoWarn` 或拿掉分析器,閘不擋、也沒有提醒**:新的壞寫法跟著被關掉的規則一起看不到,推送照過(實跑)。這是現況;關規則或拿掉分析器的改動要靠審查看專案檔的差異。
+- 專案有 `TreatWarningsAsErrors` 時,新開的規則先設成警告級(這一項沒實測)。
+- **建置慢到逾時時,整道算沒檢查到**:閘要把改動前、現在兩版各建置一次,都算在總預算 `lint_new.budget_sec` 裡;開跑後逾時記成環境類、自動放行並記帳,不擋。開了分析器之後建置會變慢,要拿開了之後的單邊建置秒數,照上面〈時間預算〉那一條重算要不要調高。放行紀錄裡看到「開跑後逾時」是沒檢查到,不是檢查過。
+
+### 資安自寫規則
+
+規則包裡另有 11 條自寫的資安規則,全部在停放級:消費專案照〈回合結束檢查〉只宣告 `sgconfig.yml` 時不會載到它們,回合結束與推送前都不擋。它們只看寫法的形狀、分不出對錯的情形多(授權掛在群組、最小主機自動補中介軟體、字面字串其實是設定鍵名),要量過樣本外誤報才會升級;真正會擋的資安檢查是要建置的 Roslyn 分析器(上面的 `lint-project.json` 那條路)。
+
+- 這 11 條:`cs-auth-read-token-no-validation`(型錄代號 SGC-6);`cs-auth-config-flag-false`(型錄代號 SGC-7);`cs-auth-cert-validation-disabled`(型錄代號 SGC-8);`cs-auth-cors-any-origin-with-credentials`(型錄代號 SGC-10);`cs-auth-addauthorization-without-fallbackpolicy`(型錄代號 SGC-11)——清單型,只列出來給人看;`cs-auth-http-endpoint-literal`(型錄代號 SGC-12);`cs-auth-tvp-literal-signing-key`(型錄代號 SGC-13);`cs-auth-signature-validator-returns-token`(型錄代號 SGC-14);`cs-auth-minimal-endpoint-without-authorization`(型錄代號 SGC-15);`cs-auth-useauthorization-without-prior-useauthentication`(型錄代號 SGC-17);`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18)。各條抓什麼、已知漏與誤報、出處列在型錄 `checks-catalog.md` 的〈告警型錄〉。
+- 關簽章驗證(`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`)這 11 條都不抓,分析器 CA5404 也不管;目前沒有任何機檢。
 
 ## 選擇點
 

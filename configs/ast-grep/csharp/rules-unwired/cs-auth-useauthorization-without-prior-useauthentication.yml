@@ -1,0 +1,27 @@
+# 停放級(不接閘)。抓 UseAuthorization() 那個語句前面(同一層、往前找到底)沒有任何含 UseAuthentication() 的語句;
+# 最上層語句用 global_statement、一般方法用 expression_statement(最上層語句的誤報 2026-12-05 修過)。
+# ★天生誤報★:WebApplication(最小主機)在有註冊驗證服務時會自動補 UseAuthentication,只寫 UseAuthorization 是對的
+# (形狀留在 samples/good/…/review-fp-*.cs)。UseAuthentication 寫在 UseAuthorization 後面(順序反了)會中(2026-12-08 實跑)。
+# 已知誤報(2026-12-08 設計審 r3 實跑;只認字面的 UseAuthentication()):認證註冊包在專案自己的擴充方法裡
+# (app.UseSecurityPipeline(); app.UseAuthorization();)、UseAuthorization() 本身寫在擴充方法本體裡(認證由呼叫端先掛)。
+# 已知漏:鏈式寫法 app.UseRouting().UseAuthorization()(語句開頭的 [\w\.]* 跨不過括號)、不比對變數(別的 app 變數呼叫過 UseAuthentication() 也算「前面有」)、
+# 最上層語句裡的條件式註冊(if (…) { app.UseAuthentication(); } 也算「前面有」,不報)。
+# 同一種條件式註冊寫在一般方法裡(Startup.Configure 這類)則是誤報:if 語句不算「前面有」,照樣報(2026-12-08 代碼審實跑)。
+id: cs-auth-useauthorization-without-prior-useauthentication
+language: csharp
+severity: warning
+message: "[SGC-17]UseAuthorization 前面沒看到 UseAuthentication(最小主機會自動補,可能誤報);改成先呼叫 UseAuthentication"
+# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
+# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
+ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
+rule:
+  any:
+    - kind: global_statement
+    - kind: expression_statement
+      not: { inside: { kind: global_statement } }
+  regex: '^[\w\.]*UseAuthorization\s*\(\s*\)'
+  not:
+    follows:
+      stopBy: end
+      any: [{ kind: expression_statement }, { kind: global_statement }]
+      regex: 'UseAuthentication\s*\(\s*\)'

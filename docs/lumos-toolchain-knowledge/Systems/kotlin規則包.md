@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-11-05
-updated: 2026-12-07
+updated: 2026-12-08
 responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;自我檢查程式 check.py 的選擇點讀表與樣本自檢現在 Kotlin 與 C# 兩個語言共用(C# 由語言參數傳入,C# 的規則與型錄歸 [[Systems/csharp規則包]]);不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
 aliases: []
 about_code:
@@ -115,6 +115,9 @@ summary: |-
   WHY:[2026-12-06 [[Projects/新專案骨架首推正規路_計劃]]]刪陳述規則 C-18(sbr.yml)的不刪清單多兩支:直接寫在覆寫函式本體的 super.on<大寫開頭>(…),以及直接寫在覆寫 onCreate 本體裡、沒有接收者的 setContent、setContentView、enableEdgeToEdge;父鏈只看直接父層(statements → function_body → 帶 override 的 function_declaration),區域函式、lambda 裡的同名呼叫、非覆寫的同名 onCreate 裡的 setContentView、覆寫函式裡帶接收者的 x.onResume() 照產生刪除壞法(樣本逐行釘),引數與 lambda 內部照掃。分工規則:靠名稱認出、呼叫內部也不值得變異的放乾節點列(整個呼叫判乾),只有刪掉這個呼叫沒意義、內部要照掃的放 C-18 不刪清單(只停用刪除);型錄〈乾節點規則〉說明段寫明。樣本 samples/android-boilerplate.kt [出處:2026-12-03 新 Android 小專案實驗 T7;設計審 design-新專案骨架首推正規路 r1] [因:空白 Activity 範本的 super.onCreate、enableEdgeToEdge、setContent 被當成選擇點要人逐行交代] [不選:加乾節點列(setContent 整個呼叫判乾會連 lambda 裡整棵畫面程式不產生壞法);只看名稱不看覆寫;inside 加 stopBy: end(區域函式的 super.on… 也被排除);排除範本主題檔 Theme.kt(含真分支)] [test:t_skelpush_sbr_framework_calls_sample] [test:t_skelpush_empty_activity_no_choice_points] [test:t_skelpush_catalog_mentions_framework_calls]
   WHY:自檢程式 check.py 另有 --alert-pack 參數模式,給 Kotlin 以外語言的告警規則包用(跟 --choice-pack 並列;第一個用的是 C# 包 configs/ast-grep/csharp/,家在 [[Systems/csharp規則包]]):規則包目錄、id 前綴、代號前綴、型錄節名、技能文件從命令列給,讀規則檔與訊息格式的判準跟 Kotlin 整套共用同一套;不帶它時 Kotlin 整套與 --choice-pack 的輸出一字不變 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 1(設計審 r1 a1)] [因:另寫一支自檢兩份判準會漂;別的語言的資料不寫進這支檔] [不選:替 C# 另寫一支自檢程式;C# 告警包不自檢] [test:t_kotlin_rulepack_check_unchanged_by_alert_pack]
   WHY:--alert-pack 讀型錄〈告警型錄〉走共用的 section_table、命中檔歸屬走共用的 _sample_owner(加根目錄參數,不給就是 Kotlin 現行),不另寫一套;--catalog、--skill 明給的檔不在或不是 UTF-8、--catalog-section 明給的節不在都算問題,不印「沒比對」放行 [出處:代碼審 code-CSharp規則包地基 r1 a1、a2、c3、c4(governance/review-reports/code-CSharp規則包地基/r1-intake.md)] [因:兩套讀表的欄位規則會漂(短列被吞、多一格照過);路徑或節名打錯時文件對規則那半邊檢查會靜默消失] [不選:保留「沒比對」放行;另寫 _alert_owner] [test:t_csharp_rulepack_catalog_table_checks]
+  PITFALL:共用自檢 --alert-pack 下,--catalog、--skill 指的檔或規則包裡的規則檔讀不了(沒權限、不是 UTF-8、是資料夾或具名管道)時,輸出是一整段 traceback 或卡著不結束,看不出是哪支檔 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 範圍 7(地基代碼審第二輪放行時留下)] [根因:讀檔只接了「檔不在」與型錄檔、技能文件的「不是 UTF-8」,其餘沒人接;規則檔逐檔讀的那一步 Kotlin 整套也在用,不能直接改行為] [修法:讀之前先看是不是一般檔,分成不在、是資料夾、不是一般檔、讀不到四種各回一行問題;規則檔那一步加預設關的 errors 參數,只有 --alert-pack 傳] [test:t_csharp_rulepack_alert_read_oserror]
+  PITFALL:規則檔放成自檢讀不到、掃描工具卻照載的樣子(副檔名 .yaml、放在子資料夾、接在帶註解的分隔線後面、檔頭 BOM 而 id: 在第一行、寫成 id :)時,告警包自檢照樣通過,那條規則一道檢查都沒經過 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一、二輪] [根因:自檢的每一道守衛都從自己讀到的規則清單出發,沒跟掃描工具實際載入的對過] [修法:跟掃描工具實際載入的清單對(scan --inspect entity),多載、少載兩個方向都比;問不到算問題、不當通過] [test:t_csharp_rulepack_loaded_rules_match]
+  WHY:告警包自檢向掃描工具問實際載入的規則清單來對,不在自檢裡補找檔規則 [出處:[[Projects/CSharp資安靜態檢查_計劃]] 設計審第一、二輪] [因:逐種補(看每支檔有沒有讀到 id)連兩輪被打穿,繞法全是自檢沒去看的檔;載入什麼只有掃描工具自己說了算] [不選:多認 .yaml 與往子資料夾找——擋不到帶註解的分隔線,下一種也擋不到] [代價:靠 --inspect entity 的文字輸出,官方沒有承諾格式不變;解析不到就整個報「問不到」、自檢紅在這一行] [test:t_csharp_rulepack_loaded_rules_match]
 verified_by:
   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"

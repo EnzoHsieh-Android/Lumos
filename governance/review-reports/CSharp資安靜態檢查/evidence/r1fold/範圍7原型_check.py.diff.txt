@@ -1,0 +1,110 @@
+--- a/configs/ast-grep/kotlin-android/check.py
++++ b/configs/ast-grep/kotlin-android/check.py
+@@ -71,17 +71,52 @@
+     return bool(re.search(r"src/(test|androidTest|testFixtures)", block)) and "src/main" not in block
+ 
+ 
+-def _load_rule_dirs(root, levels):
++def _rule_doc_has_content(doc):
++    """這份 YAML 文件去掉註解與空白之後還有沒有字(只有註解的文件 ast-grep 不當成規則)。"""
++    return any(_strip_yaml_comment(ln).strip() for ln in doc.splitlines())
++
++
++def _rule_file_no_id_why(text):
++    """整支規則檔一條 id 都沒讀到的原因提示(給人照著改)。"""
++    if text.startswith("\ufeff"):
++        return "檔頭有 BOM,而 id: 在第一行:去掉 BOM"
++    if re.search(r"^[ \t]*id[ \t]*:", text, re.M):
++        return "id: 要頂格寫、冒號前不留空白"
++    return "空檔或只有註解"
++
++
++def _load_rule_dirs(root, levels, errors=None):
+     """讀 root 底下各級規則目錄 → [{id, severity, message, dir, config, file, test_only, ignores}];同一檔多份文件以 --- 分隔。
+     ignores 是那份文件 `ignores:` 用引號括住的路徑清單,單行 `[...]` 與多行 `- '...'` 兩種寫法都讀(沒寫就是空清單)。
+-    Kotlin 整套(load_rules)與 --alert-pack(alert_load_rules)共用這一套讀法,規則檔的寫法規矩只有一份。"""
++    Kotlin 整套(load_rules)與 --alert-pack(alert_load_rules)共用這一套讀法,規則檔的寫法規矩只有一份。
++    errors 不傳(None)時行為跟原本一樣:讀不了就讓例外往上丟、讀不到 id 的文件靜默跳過。傳一個清單時(只有 --alert-pack 傳):
++    讀不了、不是 UTF-8 的檔記一筆 (級別目錄/檔名, 問題) 後跳過;有內容卻讀不到 id 的文件、整支檔一條 id 都沒讀到也各記一筆
++    (掃描工具照樣會載入這種檔,不記的話它可以繞過自檢的每一道檢查)。"""
+     rules = []
+     for d, cfg in levels:
+         for f in sorted((root / d).glob("*.yml")):
+-            for doc in re.split(r"^---\s*$", f.read_text(encoding="utf-8"), flags=re.M):
++            who = f"{d}/{f.name}"
++            try:
++                text = f.read_text(encoding="utf-8")
++            except UnicodeDecodeError as e:
++                if errors is None:
++                    raise
++                errors.append((who, f"規則檔不是 UTF-8:第 {e.start} 個位元組讀不了({e.reason})"))
++                continue
++            except OSError as e:
++                if errors is None:
++                    raise
++                errors.append((who, f"讀不到規則檔({e.__class__.__name__}:{e.strerror or e})"))
++                continue
++            docs = re.split(r"^---\s*$", text, flags=re.M)
++            got = 0
++            for no, doc in enumerate(docs, 1):
+                 m = re.search(r"^id:\s*(\S+)", doc, re.M)
+                 if not m:
++                    if errors is not None and len(docs) > 1 and _rule_doc_has_content(doc):
++                        errors.append((who, f"規則檔第 {no} 份文件沒讀到 id(id: 要頂格寫、冒號前不留空白)"))
+                     continue
++                got += 1
+                 sev = re.search(r"^severity:\s*(\S+)", doc, re.M)
+                 msg = re.search(r"^message:\s*(.+)$", doc, re.M)
+                 text = msg.group(1).strip() if msg else ""
+@@ -93,6 +128,8 @@
+                               "message": text, "dir": d, "config": cfg, "file": f.name,
+                               "test_only": _files_block_is_test_only(doc),
+                               "ignores": re.findall(r"['\"]([^'\"]+)['\"]", ign.group(1)) if ign else []})
++            if errors is not None and not got and not any(w == who for w, _p in errors):
++                errors.append((who, f"規則檔沒讀到 id({_rule_file_no_id_why(text)})"))
+     return rules
+ 
+ 
+@@ -2365,9 +2402,9 @@
+ _ALERT_FLAGS = ("--alert-pack", "--fp-must-hit", "--require-ignores", "--json")
+ 
+ 
+-def alert_load_rules(pack):
+-    """告警規則包三級目錄的規則(讀法跟 Kotlin 整套同一套 _load_rule_dirs)。"""
+-    return _load_rule_dirs(Path(pack), ALERT_LEVELS)
++def alert_load_rules(pack, errors=None):
++    """告警規則包三級目錄的規則(讀法跟 Kotlin 整套同一套 _load_rule_dirs);errors 轉傳給它。"""
++    return _load_rule_dirs(Path(pack), ALERT_LEVELS, errors)
+ 
+ 
+ def alert_rule_code(rule, code_prefix):
+@@ -2539,20 +2576,26 @@
+ def _alert_read(path, tag, what):
+     """讀 --catalog、--skill 明給的檔 → (全文, None) 或 (None, (tag, 問題))。明給卻不在、不是 UTF-8 都算問題(代碼審 r1 c3、c4:
+     原本技能文件不在只印「沒比對」放行,非 UTF-8 噴 traceback);報法照 template_problems 讀範本檔那一段。"""
+-    if not Path(path).is_file():
+-        return None, (tag, f"{what}不在:{path}")
+     try:
+         return Path(path).read_text(encoding="utf-8"), None
++    except FileNotFoundError:
++        return None, (tag, f"{what}不在:{path}")
++    except IsADirectoryError:
++        return None, (tag, f"{what}是資料夾、不是檔:{path}")
+     except UnicodeDecodeError as e:
+         return None, (tag, f"{what}不是 UTF-8:第 {e.start} 個位元組讀不了({e.reason})")
++    except OSError as e:
++        return None, (tag, f"讀不到{what}({e.__class__.__name__}:{e.strerror or e}):{path}")
+ 
+ 
+ def alert_pack_problems(sg, pack, *, id_prefix, code_prefix, catalog=None, section=None, skill=None, fp_must_hit=False, require_ignores=False):
+     """--alert-pack 整包自檢 → (規則清單, [(誰, 問題)], {"catalog": 比對了沒, "skill": 比對了沒})。
+     catalog、skill 不給就不比那一邊;明給了卻比不成(檔不在、不是 UTF-8、型錄沒有 section 那一節)算問題,不是「沒比對」放行。"""
+     _TIMED_OUT[0] = False
+-    rules = alert_load_rules(pack)
++    read_errors = []
++    rules = alert_load_rules(pack, read_errors)
+     probs = [] if rules else [("<pack>", "一條規則都沒讀到(rules/、rules-review/、rules-unwired/ 都是空的?)")]
++    probs += read_errors
+     probs += alert_rule_problems(rules, id_prefix, code_prefix)
+     if require_ignores:
+         probs += alert_ignores_problems(rules)

@@ -1,0 +1,55 @@
+# r3 折入:規則檔頭與訊息改字之前(規則包 = r2fold 補丁)
+ast-grep ast-grep 0.51.2
+設定:sgconfig-unwired.yml(停放級全部 14 條)
+
+c2-甲 測試專案給自簽憑證(SGC-8 誤報)
+    | class T { void M() { var h = new HttpClientHandler(); h.ServerCertificateCustomValidationCallback = (m, c, ch, e) => true; } }
+    → rc=0 命中 1 處:[('cs-auth-cert-validation-disabled', 1)]
+
+c2-乙 nameof(SGC-8 誤報)
+    | class T { string N() { return nameof(HttpClientHandler.DangerousAcceptAnyServerCertificateValidator); } }
+    → rc=0 命中 1 處:[('cs-auth-cert-validation-disabled', 1)]
+
+c2-丙 != 比較(SGC-8 誤報)
+    | class T { bool M(HttpClientHandler h) { return h.ServerCertificateCustomValidationCallback != HttpClientHandler.DangerousAcceptAnyServerCertificateValidator; } }
+    → rc=0 命中 1 處:[('cs-auth-cert-validation-disabled', 1)]
+
+b2-丙 += 累加(SGC-8 漏)
+    | class T { void M(HttpClientHandler h) { h.ServerCertificateCustomValidationCallback += (m, c, ch, e) => true; } }
+    → rc=0 命中 0 處:[]
+
+c3-甲 內網物件儲存端點(SGC-12 誤報)
+    | class T { void M(Cfg cfg) { cfg.ServiceEndpoint = "http://minio.internal:9000"; } }
+    → rc=0 命中 1 處:[('cs-auth-http-endpoint-literal', 1)]
+
+c3-乙 內網遙測端點(SGC-12 誤報)
+    | class T { void M(Opt o) { o.Endpoint = "http://otel-collector:4317"; } }
+    → rc=0 命中 1 處:[('cs-auth-http-endpoint-literal', 1)]
+
+b2-甲 認證包在擴充方法,呼叫端(SGC-17 誤報)
+    | var app = builder.Build();
+    | app.UseSecurityPipeline();
+    | app.UseAuthorization();
+    | app.Run();
+    → rc=0 命中 1 處:[('cs-auth-useauthorization-without-prior-useauthentication', 3)]
+
+b2-乙 UseAuthorization 寫在擴充方法本體(SGC-17 誤報)
+    | static class Ext {
+    |   public static IApplicationBuilder UseAuthz(this IApplicationBuilder app) {
+    |     app.UseAuthorization();
+    |     return app;
+    |   }
+    | }
+    → rc=0 命中 1 處:[('cs-auth-useauthorization-without-prior-useauthentication', 3)]
+
+## r2:單句長鏈(app 後面接 N 個 .MapGet("/a", h),整支檔只有一個語句)的掃描秒數
+N | 停放設定全部 14 條 | 只跑 SGC-15 | 只跑 SGC-17 | 接閘設定 | SGC-15 命中數
+2000 | 0.21 | 0.19 | 0.02 | 0.02 | 1
+5000 | 1.19 | 1.10 | 0.04 | 0.04 | 1
+10000 | 5.21 | 4.90 | 0.08 | 0.08 | 1
+20000 | 23.69 | 22.40 | 0.15 | 0.15 | 1
+
+## 對照:平坦寫法(N 行各自成句的 app.MapGet("/a", h);),只跑 SGC-15
+30000 行 | 1.43 秒 | 命中 30000
+
+(規則檔頭、型錄與 SGC-12 訊息改字之後用同一支小程式重掃八種變形:每一種的命中跟上面相同——規則本體沒動。)
