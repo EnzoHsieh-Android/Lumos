@@ -1,0 +1,33 @@
+# 重產測試裡的 _CSC_ARMS 釘值表(規則段雜湊、排除臂數、樣本 HIT/MISS 標記數),寫回 scripts/test_lumos.py 兩個標記行之間。
+# 用法:gen_arms_table.py [--print]。規則或樣本一動就重跑(動過之後要重做逐臂改壞)。
+import sys, re, hashlib
+sys.path.insert(0, "<實驗目錄>/tools"); import arms
+W = "<工作樹>"; pack = W + "/configs/ast-grep/csharp-choice"
+def segs():
+    out = {}
+    for fn in arms.FILES:
+        cur, buf = None, []
+        for ln in open(f"{pack}/rules-choice/{fn}", encoding="utf-8").read().split("\n") + ["---"]:
+            mm = re.match(r"^id:\s*(\S+)\s*$", ln)
+            if mm or re.match(r"^---\s*$", ln):
+                if cur: out[cur] = hashlib.sha256("\n".join(buf).rstrip().encode("utf-8")).hexdigest()[:16]
+                cur, buf = (mm.group(1), [ln]) if mm else (None, []); continue
+            if cur is not None and not ln.lstrip().startswith("#"): buf.append(ln.rstrip())
+    return out
+rules = arms.load(pack); sg = segs(); mk = arms.marks(pack + "/samples/choice-batch3.cs")
+rows = []
+for rid in sorted(rules, key=arms.num):
+    n = len(arms.arms_of(rules[rid][2]))
+    h = sum(1 for k, (kind, rs, c) in mk.items() if kind == "HIT" and rid in rs); m = sum(1 for k, (kind, rs, c) in mk.items() if kind == "MISS" and rid in rs)
+    rows.append((rid, sg[rid], n, h, m))
+lines = ["_CSC_ARMS = {"]
+for i in range(0, len(rows), 3):
+    lines.append("    " + " ".join(f"'{r}': ('{s}', {n}, {h}, {m})," for r, s, n, h, m in rows[i:i + 3]))
+lines.append("}")
+block = "\n".join(lines)
+print("臂數合計", sum(r[2] for r in rows), "HIT", sum(r[3] for r in rows), "MISS", sum(r[4] for r in rows))
+if "--print" in sys.argv: print(block); sys.exit()
+p = W + "/scripts/test_lumos.py"; t = open(p, encoding="utf-8").read()
+a, b = "# >>> _CSC_ARMS 釘值(機械產生)\n", "\n# <<< _CSC_ARMS 釘值\n"
+i, j = t.index(a) + len(a), t.index(b)
+open(p, "w", encoding="utf-8").write(t[:i] + block + t[j:]); print("已寫回")

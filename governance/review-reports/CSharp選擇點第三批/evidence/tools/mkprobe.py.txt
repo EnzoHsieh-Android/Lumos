@@ -1,0 +1,47 @@
+# 用法: mkprobe.py <來源探針目錄> <src 子目錄> <tests 子目錄> <csproj 相對路徑> <輸出前綴> [strict]
+# 每支 src 檔做一個獨立 repo(git init):main 上沒有那一支檔(其他組的都在),feat 加進那一支檔 → 範圍 main..feat 只改到那一支檔的每一行,
+# choice-kill 只會碰到那一支檔的計劃(守的測試只有那一組)。strict:csproj 加 TreatWarningsAsErrors。
+import sys, os, shutil, subprocess
+src_root, src, tests, csproj, prefix = sys.argv[1:6]
+strict = "strict" in sys.argv[6:]
+agg = "agg" in sys.argv[6:]
+import re
+B = "/private/tmp/claude-501/s/775841488459/scratchpad/choice-b2"
+G = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+groups = sorted(f[:-3] for f in os.listdir(f"{src_root}/{src}") if f.endswith(".cs"))
+os.makedirs(f"{B}/runs", exist_ok=True)
+for g in groups:
+    dst = f"{B}/runs/{prefix}-{g}"
+    if os.path.exists(dst):
+        print("已存在,跳過", dst); continue
+    os.makedirs(dst)
+    for name in (".gitignore", "nuget.config", ".lumos", "docs", src, tests):
+        s = f"{src_root}/{name}"
+        if os.path.isdir(s):
+            shutil.copytree(s, f"{dst}/{name}", ignore=shutil.ignore_patterns("bin", "obj"))
+        else:
+            os.makedirs(os.path.dirname(f"{dst}/{name}") or dst, exist_ok=True); shutil.copy(s, f"{dst}/{name}")
+    open(f"{dst}/docs/.governance-log.jsonl", "w").close()
+    if strict:
+        p = f"{dst}/{csproj}"; t = open(p).read()
+        t = t.replace("<ImplicitUsings>enable</ImplicitUsings>", "<ImplicitUsings>enable</ImplicitUsings>\n    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>")
+        assert "TreatWarningsAsErrors" in t; open(p, "w").write(t)
+    if agg:
+        # 每個測試類別加一支彙總測試(依序呼叫同類別每支測試),計劃只綁它:每個壞法只要跑一次測試指令(看不出是哪一支殺的,只用在只看編不編得過的變體)
+        tf = f"{dst}/{tests}/{g}Tests.cs"; t = open(tf, encoding="utf-8").read()
+        ms = re.findall(r"public (async Task|void) (\w+)\(\)", t)
+        calls = "\n".join(f"        {'await ' if k != 'void' else ''}{n}();" for k, n in ms)
+        t = t.rstrip().rstrip("}").rstrip() + f"\n\n    [Fact]\n    public async Task {g}_AllInOne()\n    {{\n{calls}\n        await Task.CompletedTask;\n    }}\n}}\n"
+        open(tf, "w", encoding="utf-8").write(t)
+        pf = f"{dst}/docs/t-knowledge/Projects/{g}_計劃.md"; pt = open(pf, encoding="utf-8").read()
+        pt = pt[:pt.index("## 驗收條款")] + f"## 驗收條款\n\n- [S1] 當遇到 {g}_AllInOne 描述的情境,系統 應 符合那支測試的斷言 [test:{g}_AllInOne]\n"
+        open(pf, "w", encoding="utf-8").write(pt)
+    keep = open(f"{dst}/{src}/{g}.cs", encoding="utf-8").read()
+    os.remove(f"{dst}/{src}/{g}.cs")
+    run = lambda *a: subprocess.run(a, cwd=dst, check=True, capture_output=True)
+    run("git", "init", "-q", "-b", "main", ".")
+    run(*G, "add", "-A"); run(*G, "commit", "-q", "-m", "base: 設定、圖譜、測試、其他組的原始碼")
+    run("git", "checkout", "-q", "-b", "feat")
+    open(f"{dst}/{src}/{g}.cs", "w", encoding="utf-8").write(keep)
+    run(*G, "add", "-A"); run(*G, "commit", "-q", "-m", f"feat: {g}")
+    print("建好", dst)
