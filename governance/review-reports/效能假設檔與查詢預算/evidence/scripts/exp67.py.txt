@@ -1,0 +1,50 @@
+"""實驗 6、7:假設的列數估錯 k 倍(用墊檔法做出 k 倍的頁數並注入 k 倍的列數),計畫從哪一格開始跟真實不同、選錯要多讀幾頁;上下界之間計畫翻不翻。"""
+import sys, io, contextlib
+sys.path.insert(0, "/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp")
+from pglab import *
+_a = sys.argv; sys.argv = [_a[0]]
+with contextlib.redirect_stdout(io.StringIO()):
+    import exp2
+sys.argv = _a
+TRUE_PAGES = {"users": 1955, "orders": 18692, "items": 25478}; TRUE_ROWS = {"users": 200_000, "orders": 2_000_000, "items": 4_000_000}
+K = [0.1, 0.3, 0.5, 1, 2, 3, 10]
+name = lambda k, v: f"exp7{v}_k" + str(k).replace(".", "")
+def setstats(db, t, k):
+    pages = psql(db, f"select pg_relation_size('{t}')/8192")
+    psql(db, f"select pg_restore_relation_stats('schemaname','public','relname','{t}','relpages',{pages}::integer,'reltuples',{TRUE_ROWS[t]*k}::real);")
+def build(k, only_child):
+    db = name(k, "o" if only_child else "u")
+    exp2.TARGET = {t: max(1, int(TRUE_PAGES[t] * (1 if (only_child and t == "users") else k))) for t in TRUE_PAGES}
+    exp2.build(db, 1.0, dead=True)
+    for t in TRUE_PAGES: setstats(db, t, 1 if (only_child and t == "users") else k)
+if "--build" in sys.argv:
+    for k in K:
+        build(k, False); build(k, True)
+truth = {n: signature(explain("exp_a", q)) for n, q in QUERIES.items()}
+tbuf = {}
+def cost(n, wrong):
+    if n not in tbuf: tbuf[n] = buffers(explain("exp_a", QUERIES[n], analyze=True))
+    b, _ = force("exp_a", QUERIES[n], wrong)
+    return b, tbuf[n]
+for v, title in (("u", "三張表一起估錯 k 倍"), ("o", "只有訂單與品項估錯 k 倍(使用者表估對)")):
+    sigs = {k: {n: signature(explain(name(k, v), q)) for n, q in QUERIES.items()} for k in K}
+    print(f"\n## {title}\n")
+    print("| 假設列數是真實的幾倍 | orders 估計列數(q15 的全表) | 跟真實計畫不同的查詢數(共 15) | 哪幾道 | 選錯的代價(在真資料上實跑:錯的計畫讀的頁數/對的) |")
+    print("|---|---|---|---|---|")
+    for k in K:
+        diff = [n for n in QUERIES if sigs[k][n] != truth[n]]
+        costs = []
+        for n in diff:
+            b, g = cost(n, sigs[k][n]); costs.append(f"{n.split()[0]} {b}/{g}" + (f"({b/max(g,1):.1f} 倍)" if b else "(逼不出來,沒量)"))
+        rows = psql(name(k, v), "select reltuples::bigint from pg_class where relname='orders'")
+        print(f"| {k} | {rows} | {len(diff)} | {', '.join(n.split()[0] for n in diff) or '—'} | {'; '.join(costs) or '—'} |")
+    print("\n| 上下界 | 計畫在下界、中點、上界之間有翻的查詢數(共 15) | 哪幾道 |")
+    print("|---|---|---|")
+    for lo, hi in ((0.5, 2), (0.3, 3), (0.1, 10)):
+        flip = [n for n in QUERIES if len({sigs[lo][n], sigs[1][n], sigs[hi][n]}) > 1]
+        print(f"| {lo} 倍–{hi} 倍 | {len(flip)}({len(flip)/15*100:.0f}%) | {', '.join(n.split()[0] for n in flip) or '—'} |")
+    if v == "u":
+        print("\n每道查詢在各倍數下的計畫(跟真實不同的才列):")
+        for n in QUERIES:
+            ds = [f"{k} 倍→{sig_str(sigs[k][n])}" for k in K if sigs[k][n] != truth[n]]
+            if ds: print(f"- {n}(真實:{sig_str(truth[n])}): " + " ;; ".join(ds))

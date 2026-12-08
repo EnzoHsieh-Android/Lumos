@@ -1,0 +1,45 @@
+#!/bin/sh
+# 實驗 15:重現設計審第二輪幾條實跑發現,並試跑折入後的新形狀(在容器裡跑)
+P="psql -X -w -q -At --csv -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate"
+export PGUSER=postgres PGDATABASE=postgres PGHOST=/var/run/postgresql
+psql -X -q -c "create extension if not exists pg_stat_statements" -c "create table orders(id int primary key, email text, tags int[])" -c "insert into orders select g, 'u'||g, array[g] from generate_series(1,2000000) g" -c "analyze orders" -c "create table fresh(id int)"
+echo "## A1 估計列數在 CSV 輸出的字面(兩百萬列的表)"
+$P -c "select relname, reltuples, relpages from pg_class where relname='orders'"
+echo "## A2 轉成整數後"
+$P -c "select relname, reltuples::bigint, relpages from pg_class where relname in ('orders','fresh') order by relpages desc"
+echo "## B1 常數清單在累計統計裡的字面"
+psql -X -q -c "select pg_stat_statements_reset()" >/dev/null
+psql -X -q -At -c "select count(*) from orders where id in (1,2,3,4,5)" -c "select count(*) from orders where tags @> array[1] and id<3" >/dev/null
+$P -c "select calls, query from pg_stat_statements where query like '%orders%' and query not like '%pg_stat_statements%' order by query"
+echo "## C1 只設 PGUSER(沒有主機、服務)會連去哪"
+env -i PATH="$PATH" PGUSER=postgres psql -X -w -q -At -c "select current_user, coalesce(inet_server_addr()::text,'socket')"; echo "rc=$?"
+echo "## C2 PGHOST 設成空字串"
+env -i PATH="$PATH" PGHOST= PGUSER=postgres psql -X -w -q -At -c "select 'connected'"; echo "rc=$?"
+echo "## D1 角色有連線權限時直接刪"
+psql -X -q -c "create role lumos_perf_ro login" -c "grant pg_read_all_stats to lumos_perf_ro" -c "revoke connect on database postgres from public" -c "grant connect on database postgres to lumos_perf_ro"
+psql -X -q -v VERBOSITY=sqlstate -c "drop role lumos_perf_ro"; echo "rc=$?"
+echo "## D2 先撤權限再刪"
+psql -X -q -c "revoke connect on database postgres from lumos_perf_ro" -c "drop role lumos_perf_ro"; echo "rc=$?"
+psql -X -q -At -c "select count(*) from pg_roles where rolname='lumos_perf_ro'"
+psql -X -q -c "grant connect on database postgres to public"
+echo "## E1 累計統計裝滿(上限 100)後跑一次取數,被擠掉的次數怎麼變"
+psql -X -q -c "select pg_stat_statements_reset()" >/dev/null
+i=1; while [ $i -le 99 ]; do psql -X -q -At -c "select $i as c$i from orders where id=$i" >/dev/null; i=$((i+1)); done
+$P -c "select 'before', (select count(*) from pg_stat_statements), dealloc from pg_stat_statements_info"
+NEW="BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='1s'; SET LOCAL transaction_timeout='10s'; select 'role', pg_has_role(current_user,'pg_read_all_stats','member'), (select rolsuper from pg_roles where rolname=current_user) /* lumos-perf-assume */; select 'info', dealloc, stats_reset, now() from pg_stat_statements_info /* lumos-perf-assume */; select 'stmt', queryid, sum(calls), sum(total_exec_time), left(min(query),2000) from pg_stat_statements where dbid=(select oid from pg_database where datname=current_database()) and queryid is not null group by queryid order by 4 desc limit 5000 /* lumos-perf-assume */; select 'end' /* lumos-perf-assume */; COMMIT;"
+$P -c "$NEW" | cut -c1-90 | head -6; echo "..."
+$P -c "$NEW" | tail -1; echo "rc=$?"
+$P -c "select 'after', (select count(*) from pg_stat_statements), dealloc from pg_stat_statements_info"
+echo "## F1 不讀文字的讀法(showtext=false)"
+$P -c "select count(*), count(query) from pg_stat_statements(false)"
+echo "## F2 文字先在資料庫那頭截短:一道帶很長註解尾巴的查詢"
+psql -X -q -At -c "select 1 /* $(head -c 300000 /dev/zero | tr '\0' 'x') */" >/dev/null
+$P -c "select max(length(query)), max(length(left(query,2000))) from pg_stat_statements"
+echo "## G1 表大小單獨一段(不碰累計統計),照頁數由大到小"
+$P -c "BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='1s'; SET LOCAL transaction_timeout='10s'; select 'tbl', n.nspname||'.'||c.relname, c.reltuples::bigint, c.relpages from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind in ('r','p') and n.nspname not in ('pg_catalog','information_schema') and n.nspname not like 'pg_toast%' and n.nspname not like 'pg_temp%' order by c.relpages desc, 2 limit 2000 /* lumos-perf-assume */; select 'end' /* lumos-perf-assume */; COMMIT;"; echo "rc=$?"
+echo "## H1 等鎖逾時的錯誤碼"
+psql -X -q -c "create table lk(id int)" 
+( psql -X -q -c "begin; lock table lk in access exclusive mode; select pg_sleep(4); commit;" >/dev/null 2>&1 & )
+sleep 1
+$P -c "BEGIN TRANSACTION READ ONLY; SET LOCAL lock_timeout='1s'; select count(*) from lk; COMMIT;"; echo "rc=$?"
+sleep 4

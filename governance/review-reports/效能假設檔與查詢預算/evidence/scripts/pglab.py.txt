@@ -1,0 +1,148 @@
+"""PostgreSQL 實驗共用:連線(走容器裡的 psql)、建表、灌合成資料、取計畫、把計畫壓成「存取方式+連接演算法+連接順序」的簽名。"""
+import json, subprocess, sys
+
+C = "lumos-perf-exp-pg18"
+
+
+def psql(db, sql, check=True, container=None):
+    container = container or C
+    r = subprocess.run(["docker", "exec", "-i", container, "psql", "-U", "postgres", "-d", db, "-At", "-v", "ON_ERROR_STOP=1", "-q"],
+                       input=sql, capture_output=True, text=True)
+    if check and r.returncode:
+        raise RuntimeError(r.stderr[-800:])
+    return r.stdout.strip()
+
+
+SCHEMA = """
+create table users (id int primary key, email text not null, city text not null, zip text not null, created_at timestamp not null);
+create table orders (id int primary key, user_id int not null, status text not null, total int not null, created_at timestamp not null, note text);
+create table items (id int primary key, order_id int not null, sku text not null, qty int not null);
+alter table users set (autovacuum_enabled = false);
+alter table orders set (autovacuum_enabled = false);
+alter table items set (autovacuum_enabled = false);
+"""
+INDEXES = """
+create index orders_user_id on orders(user_id);
+create index orders_created_at on orders(created_at);
+create index orders_status on orders(status);
+create index items_order_id on items(order_id);
+create index users_email on users(email text_pattern_ops);
+create index users_city on users(city);
+"""
+
+
+def load_sql(users, orders, items_per=2):
+    return f"""
+insert into users select g, 'user'||g||'@example.test', 'city'||(g%100), 'z'||(g%100)||'-'||(g%10), timestamp '2025-01-01' + (g % 365) * interval '1 day' from generate_series(1,{users}) g;
+insert into orders select g, 1 + (g::bigint*7919) % {users},
+  case when g%100<90 then 'done' when g%100<95 then 'shipped' when g%100<98 then 'paid' when g%100<99 then 'new' else 'cancelled' end,
+  (g::bigint*31)%10000, timestamp '2026-01-01' + ((g::bigint*17) % 525600) * interval '1 minute', 'note '||g from generate_series(1,{orders}) g;
+insert into items select g, (g+{items_per}-1)/{items_per}, 'sku'||((g::bigint*13)%5000), 1+g%5 from generate_series(1,{orders*items_per}) g;
+"""
+
+
+def make_db(name, users=0, orders=0, analyze=True, indexes=True):
+    psql("postgres", f"drop database if exists {name};")
+    psql("postgres", f"create database {name};")
+    psql(name, SCHEMA)
+    if orders:
+        psql(name, load_sql(users, orders))
+    if indexes:
+        psql(name, INDEXES)
+    if analyze and orders:
+        psql(name, "analyze;")
+
+
+# 一組固定查詢;常數挑在各種縮放下都存在的值。
+QUERIES = {
+    "q01 主鍵等值": "select * from orders where id = 7",
+    "q02 外鍵等值": "select * from orders where user_id = 7",
+    "q03 窄範圍": "select * from orders where created_at >= '2026-03-01' and created_at < '2026-03-02'",
+    "q04 寬範圍": "select * from orders where created_at >= '2026-01-01' and created_at < '2026-07-01'",
+    "q05 排序分頁": "select * from orders where status = 'new' order by created_at desc limit 20",
+    "q06 兩表連接": "select o.* from users u join orders o on o.user_id = u.id where u.city = 'city7'",
+    "q07 三表連接": "select i.* from users u join orders o on o.user_id = u.id join items i on i.order_id = o.id where u.email = 'user7@example.test'",
+    "q08 聚合": "select status, count(*) from orders group by status",
+    "q09 IN 清單": "select * from orders where user_id in (1,2,3,4,5,6,7,8,9,10)",
+    "q10 LIKE 前綴": "select * from users where email like 'user12%'",
+    "q11 LIKE 前置萬用": "select * from users where email like '%12@example%'",
+    "q12 EXISTS": "select * from users u where exists (select 1 from orders o where o.user_id = u.id and o.total > 9990)",
+    "q13 逐單查品項": "select count(*) from items where order_id = 7",
+    "q14 連接加聚合": "select u.city, sum(o.total) from users u join orders o on o.user_id = u.id where o.created_at >= '2026-06-01' and o.created_at < '2026-06-08' group by u.city order by 2 desc limit 10",
+    "q15 沒索引的篩選": "select * from orders where total = 5000",
+}
+
+JOIN = {"Nested Loop": "NL", "Hash Join": "HJ", "Merge Join": "MJ"}
+
+
+def explain(db, sql, analyze=False, settings=""):
+    opt = "ANALYZE, BUFFERS, FORMAT JSON" if analyze else "FORMAT JSON"
+    out = psql(db, f"{settings}explain ({opt}) {sql};")
+    return json.loads(out)[0]["Plan"]
+
+
+def signature(plan):
+    """回 (存取方式清單, 連接演算法清單, 連接順序);不含成本、列數、平行與否、排序聚合節點。"""
+    acc, joins, order = [], [], []
+
+    def walk(n):
+        t = n["Node Type"]
+        if "Relation Name" in n:
+            kind = {"Seq Scan": "Seq", "Index Scan": "Idx", "Index Only Scan": "IdxOnly", "Bitmap Heap Scan": "Bitmap"}.get(t, t)
+            idx = n.get("Index Name")
+            if t == "Bitmap Heap Scan":
+                idx = "+".join(sorted(find_idx(n)))
+            acc.append(f"{n['Relation Name']}:{kind}" + (f"({idx})" if idx else ""))
+            order.append(n["Relation Name"])
+        if t in JOIN:
+            joins.append(JOIN[t])
+        for c in n.get("Plans", []):
+            if not ("Relation Name" in n and t == "Bitmap Heap Scan"):
+                walk(c)
+
+    def find_idx(n):
+        out = []
+        for c in n.get("Plans", []):
+            if "Index Name" in c:
+                out.append(c["Index Name"])
+            out += find_idx(c)
+        return out
+
+    walk(plan)
+    return (tuple(sorted(acc)), tuple(joins), tuple(order))
+
+
+def sig_str(sig):
+    return " | ".join([", ".join(sig[0]), "/".join(sig[1]) or "-", ">".join(sig[2])])
+
+
+def est_rows(plan, rel):
+    """某張表的掃描節點估計列數(取最底層那個)。"""
+    best = None
+
+    def walk(n):
+        nonlocal best
+        if n.get("Relation Name") == rel:
+            best = n["Plan Rows"]
+        for c in n.get("Plans", []):
+            walk(c)
+    walk(plan)
+    return best
+
+
+def buffers(plan):
+    return plan.get("Shared Hit Blocks", 0) + plan.get("Shared Read Blocks", 0)
+
+
+TOGGLES = ["", "set enable_seqscan=off;", "set enable_indexscan=off; set enable_bitmapscan=off;", "set enable_bitmapscan=off;", "set enable_indexscan=off;",
+           "set enable_hashjoin=off;", "set enable_nestloop=off;", "set enable_hashjoin=off; set enable_mergejoin=off;", "set enable_nestloop=off; set enable_mergejoin=off;",
+           "set enable_seqscan=off; set enable_hashjoin=off; set enable_mergejoin=off;", "set enable_indexscan=off; set enable_bitmapscan=off; set enable_nestloop=off;", "set enable_sort=off;", "set enable_seqscan=off; set enable_sort=off;"]
+
+
+def force(db, sql, want):
+    """在 db 上用開關逼出簽名等於 want 的計畫並實跑,回 (讀的頁數, 毫秒);逼不出來回 (None, None)。"""
+    for t in TOGGLES:
+        if signature(explain(db, sql, settings=t)) == want:
+            p = explain(db, sql, analyze=True, settings=t)
+            return buffers(p), p["Actual Total Time"]
+    return None, None

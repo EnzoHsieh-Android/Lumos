@@ -1,0 +1,57 @@
+using Dapper; using Microsoft.EntityFrameworkCore; using Npgsql;
+var cs = "Host=127.0.0.1;Port=55432;Username=postgres;Password=<已遮:拋棄式容器的假密碼>;Database=exp8;Maximum Pool Size=4";
+await using var ds = NpgsqlDataSource.Create(cs);
+Db NewDb() => new Db(new DbContextOptionsBuilder<Db>().UseNpgsql(ds).Options);
+async Task Mark(string s) { await using var c = await ds.OpenConnectionAsync(); await c.ExecuteAsync($"select 'MARK|{s}'"); }
+var ops = new List<(string name, Func<int, Task> orig, Func<int, Task> slow)> {
+ ("01 一次載入改成逐筆查(N+1)",
+   async uid => { using var db = NewDb(); await db.Orders.AsNoTracking().Where(o => o.UserId == uid).Include(o => o.Items).ToListAsync(); },
+   async uid => { using var db = NewDb(); var os = await db.Orders.AsNoTracking().Where(o => o.UserId == uid).ToListAsync(); foreach (var o in os) await db.Items.AsNoTracking().Where(i => i.OrderId == o.Id).ToListAsync(); }),
+ ("02 拿掉筆數上限",
+   async uid => { using var db = NewDb(); await db.Orders.AsNoTracking().Where(o => o.Status == "new").OrderByDescending(o => o.CreatedAt).Take(20).ToListAsync(); },
+   async uid => { using var db = NewDb(); await db.Orders.AsNoTracking().Where(o => o.Status == "new").OrderByDescending(o => o.CreatedAt).ToListAsync(); }),
+ ("03 條件欄位包函式",
+   async uid => { using var db = NewDb(); var e = $"user{uid}@example.test"; await db.Users.AsNoTracking().Where(u => u.Email == e).ToListAsync(); },
+   async uid => { using var db = NewDb(); var e = $"USER{uid}@example.test"; await db.Users.AsNoTracking().Where(u => u.Email.ToLower() == e.ToLower()).ToListAsync(); }),
+ ("04 前綴比對改成前置萬用",
+   async uid => { using var db = NewDb(); await db.Users.AsNoTracking().Where(u => u.Email.StartsWith("user12")).ToListAsync(); },
+   async uid => { using var db = NewDb(); await db.Users.AsNoTracking().Where(u => u.Email.Contains("user12")).ToListAsync(); }),
+ ("05 拿掉只取兩欄的投影",
+   async uid => { using var db = NewDb(); await db.Orders.AsNoTracking().Where(o => o.UserId == uid).Select(o => new { o.Id, o.Total }).ToListAsync(); },
+   async uid => { using var db = NewDb(); await db.Orders.AsNoTracking().Where(o => o.UserId == uid).ToListAsync(); }),
+ ("06 批次查改成逐筆查",
+   async uid => { await using var c = await ds.OpenConnectionAsync(); var ids = Enumerable.Range(1, uid == 100 ? 300 : 10).ToArray(); (await c.QueryAsync("select * from orders where id = any(@ids)", new { ids })).ToList(); },
+   async uid => { await using var c = await ds.OpenConnectionAsync(); foreach (var id in Enumerable.Range(1, uid == 100 ? 300 : 10)) (await c.QueryAsync("select * from orders where id = @id", new { id })).ToList(); }),
+ ("07 單一查詢改成拆開查",
+   async uid => { using var db = NewDb(); await db.Orders.AsNoTracking().Where(o => o.UserId == uid).Include(o => o.Items).ToListAsync(); },
+   async uid => { using var db = NewDb(); await db.Orders.AsNoTracking().Where(o => o.UserId == uid).Include(o => o.Items).AsSplitQuery().ToListAsync(); }),
+ ("08 接續式分頁改成跳過前面幾筆",
+   async uid => { await using var c = await ds.OpenConnectionAsync(); var last = uid == 100 ? 500000 : 500; (await c.QueryAsync("select * from orders where id > @last order by id limit 20", new { last })).ToList(); },
+   async uid => { await using var c = await ds.OpenConnectionAsync(); var last = uid == 100 ? 500000 : 500; (await c.QueryAsync("select * from orders order by id offset @last limit 20", new { last })).ToList(); }),
+ ("09 參數型別不合造成隱式轉型",
+   async uid => { await using var c = await ds.OpenConnectionAsync(); (await c.QueryAsync("select * from orders where user_id = @uid", new { uid })).ToList(); },
+   async uid => { await using var c = await ds.OpenConnectionAsync(); (await c.QueryAsync("select * from orders where user_id = @uid", new { uid = (decimal)uid })).ToList(); }),
+ ("10 拿掉不追蹤",
+   async uid => { using var db = NewDb(); await db.Orders.AsNoTracking().Where(o => o.UserId == uid).ToListAsync(); },
+   async uid => { using var db = NewDb(); await db.Orders.Where(o => o.UserId == uid).ToListAsync(); }),
+};
+// 暖機:讓連線池與型別載入的查詢發生在第一個記號之前
+{ using var db = NewDb(); await db.Users.AsNoTracking().Take(1).ToListAsync(); await using var c = await ds.OpenConnectionAsync(); await c.QueryAsync("select 1"); }
+foreach (var (name, orig, slow) in ops)
+  foreach (var (variant, fn) in new[] { ("orig", orig), ("slow", slow) })
+    foreach (var (size, uid) in new[] { ("small", 2002), ("large", 100) }) {
+      await fn(uid);                                   // 先跑一次暖快取,不記
+      await Mark($"{name}|{variant}|{size}|start"); await fn(uid); await Mark($"{name}|{variant}|{size}|end");
+    }
+Console.WriteLine("done");
+public class User { public int Id { get; set; } public string Email { get; set; } public string City { get; set; } public string Zip { get; set; } public DateTime CreatedAt { get; set; } }
+public class Order { public int Id { get; set; } public int UserId { get; set; } public string Status { get; set; } public int Total { get; set; } public DateTime CreatedAt { get; set; } public string Note { get; set; } public List<Item> Items { get; set; } }
+public class Item { public int Id { get; set; } public int OrderId { get; set; } public string Sku { get; set; } public int Qty { get; set; } }
+public class Db(DbContextOptions<Db> o) : DbContext(o) {
+  public DbSet<User> Users => Set<User>(); public DbSet<Order> Orders => Set<Order>(); public DbSet<Item> Items => Set<Item>();
+  protected override void OnModelCreating(ModelBuilder b) {
+    b.Entity<User>(e => { e.ToTable("users"); e.Property(x => x.Id).HasColumnName("id"); e.Property(x => x.Email).HasColumnName("email"); e.Property(x => x.City).HasColumnName("city"); e.Property(x => x.Zip).HasColumnName("zip"); e.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp without time zone"); });
+    b.Entity<Order>(e => { e.ToTable("orders"); e.Property(x => x.Id).HasColumnName("id"); e.Property(x => x.UserId).HasColumnName("user_id"); e.Property(x => x.Status).HasColumnName("status"); e.Property(x => x.Total).HasColumnName("total"); e.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp without time zone"); e.Property(x => x.Note).HasColumnName("note"); e.HasMany(x => x.Items).WithOne().HasForeignKey(i => i.OrderId); });
+    b.Entity<Item>(e => { e.ToTable("items"); e.Property(x => x.Id).HasColumnName("id"); e.Property(x => x.OrderId).HasColumnName("order_id"); e.Property(x => x.Sku).HasColumnName("sku"); e.Property(x => x.Qty).HasColumnName("qty"); });
+  }
+}

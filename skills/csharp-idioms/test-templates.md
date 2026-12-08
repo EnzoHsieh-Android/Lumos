@@ -1,6 +1,8 @@
 # C# 行為測試範本
 
-型錄 [`checks-catalog.md`](checks-catalog.md)〈資安涵蓋〉節「誰抓」欄寫「範本 T<n>」的列,是「長相看不出錯、要把應用程式跑起來才知道」的檢查。這份檔放那些測試範本:一組一節,標題 `## T<n> <名稱>`,型錄用「範本 T<n>」指過來(放法比照 Kotlin 的 `skills/kotlin-idioms/test-templates.md`;[[Projects/CSharp資安靜態檢查_計劃]] 範圍 3)。之後再有 C# 的行為測試範本就接著編 T2。
+型錄 [`checks-catalog.md`](checks-catalog.md)〈資安涵蓋〉節「誰抓」欄寫「範本 T<n>」的列,是「長相看不出錯、要把應用程式跑起來才知道」的檢查。這份檔放那些測試範本:一組一節,標題 `## T<n> <名稱>`,型錄用「範本 T<n>」指過來(放法比照 Kotlin 的 `skills/kotlin-idioms/test-templates.md`;[[Projects/CSharp資安靜態檢查_計劃]] 範圍 3)。目前 T1、T2 是這一類;之後再有 C# 的行為測試範本就接著往下編號。
+
+T3 是另一類:它不是資安檢查、型錄不會指過來,是技能檔〈照假設檔寫查詢預算〉指過來的例子與指令細節(技能檔本體有行數上限,長例子放這裡)。
 
 範本要專案自己貼進測試專案、接進自己的測試流程才有用;工具不檢查它在不在、有沒有人跑。
 
@@ -408,3 +410,87 @@ lumos test-quality check evidence/own/baseline evidence/own/fault evidence/own/r
 實測(2026-12-08,.NET SDK 9、xUnit 2.9.2、JunitXml.TestLogger 6.1.0,最小 API 專案,測試專案裡另放了一支本來就紅的無關測試):照上面的指令收三份,核對結果 `detected`;登記後資安證據閘對破壞測試證據判合格(專案放 repo 根與放子資料夾兩種都試過)。另試填錯的情形——實作檔不在家節點、目標少填、收證後又改檔、少一份紀錄、改壞那份其實沒改、報告檔沒刪——都被擋。
 
 沒試過的:真的資料庫、殺傷力配方那一種格式、審查那一種證據。工具清單裡測試品質工具那一筆怎麼填,照 `commands/10-資安護欄.md`;這次用的是合成專案的預設值。
+
+## T3 照假設檔寫查詢預算
+
+技能檔 [`SKILL.md`](SKILL.md)〈照假設檔寫查詢預算〉講為什麼要有假設檔與硬規則;這一節放動手時要抄的東西:假設檔最小例、把次數寫成結果檔的測試、三支指令各印什麼。這一節不是資安檢查,型錄的〈資安涵蓋〉不會指過來。
+
+### 假設檔最小例
+
+```json
+{
+  "version": 1,
+  "engine": "postgresql",
+  "engine_major": 18,
+  "tables": {
+    "public.orders": {
+      "rows": {"low": 600000, "expected": 2000000, "high": 6000000},
+      "source": "assumed",
+      "confirmed": "2026-12-08"
+    }
+  },
+  "endpoints": {
+    "GET /orders": {
+      "rps": {"low": 5, "expected": 20, "high": 60},
+      "peak_rps": 120,
+      "max_queries_per_request": 1,
+      "source": "assumed",
+      "confirmed": "2026-12-08"
+    }
+  }
+}
+```
+
+- 表的鍵是「結構描述名.表名」,照資料庫裡的寫法抄;列數與每秒請求數都寫低、預期、高三個值;資料庫主版本(`engine_major`)與尖峰每秒請求數(`peak_rps`,不能比預期值小)必填。
+- 端點的鍵是「方法、一個空白、路由樣板」。路由只寫樣板(`/orders/{id}`),不寫帶實際編號的路徑。
+
+### 測試把次數寫成結果檔
+
+```csharp
+// 寫結果檔:沿用技能檔〈效能證據怎麼留〉的 CommandCounter(RunAsync 裡掛的那個),兩種資料量各量一次
+[Fact]
+public async Task Orders_with_lines_writes_budget_results()
+{
+    var (small, _) = await RunAsync(10);
+    var (large, _) = await RunAsync(100);
+    var rows = new[]
+    {
+        new { method = "GET", route = "/orders", size = "small", queries = small },
+        new { method = "GET", route = "/orders", size = "large", queries = large },
+    };
+    var json = JsonSerializer.Serialize(new { version = 1, kind = "budget-results", rows });
+    await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "budget-results.json"), json);
+}
+```
+
+它寫出來的結果檔長這樣(`size` 只收 `small` 與 `large`,同一個端點兩種都要有,工具才判得出次數會不會跟著資料量長):
+
+```json
+{
+  "version": 1,
+  "kind": "budget-results",
+  "rows": [
+    {"method": "GET", "route": "/orders", "size": "small", "queries": 1},
+    {"method": "GET", "route": "/orders", "size": "large", "queries": 1}
+  ]
+}
+```
+
+實測(2026-12-08,.NET SDK 9.0.117、EF Core 9.0.0 的 SQLite 提供者、xUnit 2.9.2):這支測試接在技能檔〈效能證據怎麼留〉的最小專案裡編過、跑過,寫出的檔交給下面第三支指令讀得進去。
+
+- **端點鍵要逐字相同。** 假設檔的鍵、結果檔的方法加路由、工具整理出的輪廓,三處是逐字比對(方法會先轉大寫);尾端多一條斜線、參數名不同、參數約束寫法不同,都會被當成不同端點。三處都直接抄框架回報的路由樣板。
+- 這支測試只負責把數字寫出來,不下斷言;守住次數的還是技能檔〈效能證據怎麼留〉那支好例。
+
+### 三支指令
+
+```
+lumos perf-assume check
+lumos perf-assume profile --source assumptions
+lumos perf-assume budget --results <測試輸出目錄>/budget-results.json
+```
+
+- 第一支檢查假設檔自己寫得對不對(低 ≤ 預期 ≤ 高、來源與日期有沒有填、路由是不是樣板、有沒有過期)。有格式錯就逐筆列出來、回 2,後兩支也會先擋下叫你回來跑這支;沒有格式錯時其餘只提醒、回 0。
+- 第二支把假設檔的端點流量整理成一份「輪廓」(每個端點在時間窗內的請求數、尖峰每秒請求數與查詢次數上限)印成 JSON,給人或 AI 寫查詢前先讀。這個來源給不出的東西(實際延遲、查詢統計、表大小)填空值並列在缺口裡,不會補成 0。
+- 第三支拿結果檔對假設檔:次數超過上限、或大資料量比小資料量多,各提醒一則;假設檔有宣告上限但結果檔沒量到的端點也會列出來。
+- 第一支和第三支可以加 `--json` 給程式讀;第二支本來就只印 JSON,加了反而會被擋下回 2。專案沒有假設檔時三支都安靜回 0,只說一句這個專案沒有效能假設檔。
+- 假設檔與結果檔都要是一般檔案(可以是連結),不收管道;端點鍵整個不超過 120 字、不含看不見的字元。

@@ -1,0 +1,18 @@
+#!/bin/sh
+# 實驗 15 補跑:第一支的 E1(填充查詢被合成同一種)與 F2(參數太長)沒量到
+P="psql -X -w -q -At --csv -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate"
+export PGUSER=postgres PGDATABASE=postgres PGHOST=/var/run/postgresql
+NEW="BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='1s'; SET LOCAL transaction_timeout='10s'; select 'role', pg_has_role(current_user,'pg_read_all_stats','member'), (select rolsuper from pg_roles where rolname=current_user) /* lumos-perf-assume */; select 'info', dealloc, stats_reset, now() from pg_stat_statements_info /* lumos-perf-assume */; select 'stmt', queryid, sum(calls), sum(total_exec_time), left(min(query),2000) from pg_stat_statements where dbid=(select oid from pg_database where datname=current_database()) and queryid is not null group by queryid order by 4 desc limit 5000 /* lumos-perf-assume */; select 'end' /* lumos-perf-assume */; COMMIT;"
+echo "## E2 累計統計裝滿(上限 100)後跑取數,被擠掉的次數怎麼變"
+psql -X -q -c "select pg_stat_statements_reset()" >/dev/null
+i=1; cols="1"; while [ $i -le 99 ]; do psql -X -q -At -c "select $cols from orders where id=1" >/dev/null; cols="$cols,1"; i=$((i+1)); done
+$P -c "select 'before', (select count(*) from pg_stat_statements), dealloc from pg_stat_statements_info"
+$P -c "$NEW" | tail -1
+$P -c "select 'after-1', (select count(*) from pg_stat_statements), dealloc from pg_stat_statements_info"
+$P -c "$NEW" | tail -1
+$P -c "select 'after-2', (select count(*) from pg_stat_statements), dealloc from pg_stat_statements_info"
+echo "## F3 文字先在資料庫那頭截短:一道帶 30 萬字註解尾巴的查詢(從檔案送)"
+{ printf 'select 1 /* '; head -c 300000 /dev/zero | tr '\0' 'x'; printf ' */;\n'; } > /tmp/big.sql
+psql -X -q -At -f /tmp/big.sql >/dev/null
+$P -c "select max(length(query)), max(length(left(query,2000))) from pg_stat_statements"
+$P -c "$NEW" | wc -c
