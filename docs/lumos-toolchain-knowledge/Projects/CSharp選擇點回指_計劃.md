@@ -22,6 +22,13 @@ related:
   - "[[Projects/選擇點存活回指條款_計劃]]"
   - "[[Projects/CSharp誠實層_沒檢查要講_計劃]]"
   - "[[Projects/CSharp檢查閘真的擋_計劃]]"
+decisions:
+  - content: 預期值表 S7 拿來當「型錄與規則包沒有的列號」的假號 CS-99、CS-98,由 [[Projects/CSharp選擇點第三批_計劃]] 條款 S7 的 CS-9999、CS-9998 取代;這份的預期值表與條款文字不改,留作第一批完成時的紀錄
+    id: d1
+    context: 第三批把 CS-98、CS-99 收成真的列(LastOrDefault、LastAsync),綁在這份 S7 上的 t_cs_choice_catalog_selfcheck 已改用遠大於現有列號的 CS-9999、CS-9998;這份預期值表那一列字面上還寫舊假號,照字面做自檢不會回報問題
+    why_chosen: 簽過核的預期值表改一個字指紋就變、要重簽;用一筆決策指路成本最低,做法同 [[Projects/CSharp型錄與業務選擇點_計劃]] 的 d3(第三批設計審第二輪整合席指出)。不選:改預期值表重簽。代價:讀那一列的人要先看這筆決策。編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁,待使用者複核
+    decided: 2026-12-08
+    valid: true
 ---
 # CSharp選擇點回指_計劃
 

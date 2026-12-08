@@ -1,0 +1,46 @@
+# 用法: corpus_cmp.py <修補前工具鏈根> <修補後工具鏈根> <語料根> → 規則層命中逐筆比對(既有列與第三批分開),再比引擎每行最後挑的列
+import sys, json, subprocess, collections, importlib.machinery, importlib.util, os
+from pathlib import Path
+sys.dont_write_bytecode = True
+a, b, corpus = sys.argv[1:4]
+def rule_hits(tc):
+    r = subprocess.run(["ast-grep", "scan", "--config", tc + "/configs/ast-grep/csharp-choice/sgconfig.yml", "--json=stream", corpus], capture_output=True, text=True)
+    out = set()
+    for l in r.stdout.splitlines():
+        d = json.loads(l)
+        if d["ruleId"].startswith("CS-"): out.add((d["ruleId"], os.path.relpath(d["file"], corpus), d["range"]["byteOffset"]["start"], d["range"]["byteOffset"]["end"]))
+    return out
+ha, hb = rule_hits(a), rule_hits(b)
+num = lambda r: int(r[3:])
+for name, lo, hi in (("既有列(CS-1 到 CS-75)", 1, 75), ("第三批(CS-76 到 CS-120)", 76, 120)):
+    xa = {h for h in ha if lo <= num(h[0]) <= hi}; xb = {h for h in hb if lo <= num(h[0]) <= hi}
+    print(f"規則層命中 {name}:修補前 {len(xa)}、修補後 {len(xb)};修補後少 {len(xa - xb)} 筆、多 {len(xb - xa)} 筆")
+    for h in sorted(xa - xb)[:40]: print("  少", h)
+    for h in sorted(xb - xa)[:40]: print("  多", h)
+ca, cb = collections.Counter(h[0] for h in ha if num(h[0]) >= 76), collections.Counter(h[0] for h in hb if num(h[0]) >= 76)
+print("第三批各列命中(修補前→修補後,有變的才列):", {k: (ca[k], cb[k]) for k in sorted(set(ca) | set(cb), key=num) if ca[k] != cb[k]} or "沒有變")
+print("改到的列的命中數:", {k: cb[k] for k in ("CS-76", "CS-77", "CS-78", "CS-79", "CS-80", "CS-82", "CS-83", "CS-88", "CS-89", "CS-92", "CS-93", "CS-94", "CS-95", "CS-108", "CS-109", "CS-118", "CS-119")})
+def picks(tc, tag):
+    ld = importlib.machinery.SourceFileLoader("lumos_" + tag, tc + "/scripts/lumos"); spec = importlib.util.spec_from_loader("lumos_" + tag, ld)
+    m = importlib.util.module_from_spec(spec); sys.modules["lumos_" + tag] = m; ld.exec_module(m)
+    t, why, _ = m._choice_lang_tables("csharp"); assert t is not None, why
+    files = {}
+    for p in sorted(Path(corpus).rglob("*.cs")):
+        if "/obj/" in str(p) or "/bin/" in str(p): continue
+        try: files[os.path.relpath(p, corpus)] = p.read_text(encoding="utf-8")
+        except UnicodeDecodeError: pass
+    out = {}; keys = sorted(files)
+    for i in range(0, len(keys), 100):
+        chunk = {k: files[k] for k in keys[i:i + 100]}
+        scan, _v, bad = m._choice_scan(Path(tc), chunk, 600, lang="csharp"); assert not bad, bad
+        for k, src in chunk.items():
+            for p in m._choice_file_points(k, src, list(range(1, src.count("\n") + 2)), scan.get(k, {}), t):
+                mu = p.get("mutant")
+                if mu: out[(k, p["line"])] = mu["row"]
+    return out, len(files)
+pa, n = picks(a, "a"); pb, _ = picks(b, "b")
+print(f"引擎挑到壞法的行({n} 支檔):修補前 {len(pa)}、修補後 {len(pb)};挑的列不同或有無不同的行 {sum(1 for k in set(pa) | set(pb) if pa.get(k) != pb.get(k))}")
+for k in sorted(set(pa) | set(pb)):
+    if pa.get(k) != pb.get(k): print("  ", k, pa.get(k), "→", pb.get(k))
+c3 = collections.Counter(v for v in pb.values() if num(v) >= 76)
+print("修補後引擎挑到第三批的行:", sum(c3.values()), dict(sorted(c3.items(), key=lambda kv: num(kv[0]))))

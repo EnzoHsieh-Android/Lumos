@@ -1,0 +1,157 @@
+# 排除臂列舉與改壞。用法:
+#   arms.py list <規則包根> [--rule CS-81]   → 列舉每一臂、用語法樹工具只跑那一條規則掃樣本 choice-batch3.cs,看哪些標記行翻面;印沒被樣本釘住的臂
+#   arms.py emit <規則包根> <輸出 json>      → 把每一臂(列號、標籤、改壞後整支規則檔內容、翻面的樣本行)寫成 json,給逐臂跑測試用
+# 臂的定義(機械列舉,CS-76 到 CS-120 的 rule 與 constraints):①每個 not(改壞=把那個條件整個拿掉;拿掉後上一層變空就連上一層一起拿掉,
+# 這時跟上一層算同一臂);②any、all 清單的每一項(改壞=拿掉那一項);③每個 regex 的每個選項:(a|b) 的每一邊、後面接 ? 的群組、
+# 不帶 ^ 與跳脫的短字元集 [){] 的每個字元(改壞=拿掉那個選項)。\s*、[ \t]*、\r? 這種只管空白與換行寫法的不算選項。
+# 改壞後內容相同的併成一臂。
+import sys, os, re, json, copy, subprocess, tempfile, yaml
+FILES = ("api.yml", "aor.yml", "uoi.yml")
+def num(rid): return int(rid[3:])
+def load(pack):
+    out = {}
+    for fn in FILES:
+        text = open(f"{pack}/rules-choice/{fn}", encoding="utf-8").read()
+        for seg in re.split(r"(?m)^---\n", text):
+            m = re.search(r"(?m)^id: (CS-\d+)$", seg)
+            if m and 76 <= num(m.group(1)) <= 120:
+                out[m.group(1)] = (fn, seg, yaml.safe_load(seg))
+    return out
+def get(doc, path):
+    for p in path: doc = doc[p]
+    return doc
+def delete(doc, path):
+    """拿掉 path 指的那個鍵或清單項;父層變空就往上連帶拿掉。→ 真正被拿掉的最上層 path"""
+    path = list(path)
+    while True:
+        parent = get(doc, path[:-1])
+        del parent[path[-1]]
+        if len(path) > 1 and len(parent) == 0: path = path[:-1]
+        else: return tuple(path)
+def regex_options(rx):
+    """→ [(標籤, 改壞後的正則)]"""
+    out = []
+    # 群組:找對應括號
+    stack, groups = [], []
+    i = 0
+    while i < len(rx):
+        c = rx[i]
+        if c == "\\": i += 2; continue
+        if c == "[":
+            j = i + 1
+            while j < len(rx) and rx[j] != "]": j += 2 if rx[j] == "\\" else 1
+            body = rx[i + 1:j]
+            if body and not body.startswith("^") and "\\" not in body and "-" not in body and 1 < len(body) <= 4:
+                for k, ch in enumerate(body):
+                    out.append((f"字元集[{body}]的「{ch}」", rx[:i + 1] + body[:k] + body[k + 1:] + rx[j:]))
+            i = j + 1; continue
+        if c == "(": stack.append(i)
+        elif c == ")":
+            s = stack.pop(); groups.append((s, i))
+        i += 1
+    for s, e in groups:
+        body = rx[s + 1:e]
+        # 這一層的 | 位置
+        depth, cuts, k = 0, [], 0
+        while k < len(body):
+            ch = body[k]
+            if ch == "\\": k += 2; continue
+            if ch == "[":
+                while body[k] != "]": k += 2 if body[k] == "\\" else 1
+            elif ch == "(": depth += 1
+            elif ch == ")": depth -= 1
+            elif ch == "|" and depth == 0: cuts.append(k)
+            k += 1
+        if cuts:
+            parts, prev = [], 0
+            for cpos in cuts + [len(body)]: parts.append(body[prev:cpos]); prev = cpos + 1
+            for n, part in enumerate(parts):
+                rest = "|".join(p for m_, p in enumerate(parts) if m_ != n)
+                out.append((f"選項「{part}」", rx[:s + 1] + rest + rx[e:]))
+        if rx[e + 1:e + 2] == "?":
+            out.append((f"可有可無的「{body}」", rx[:s] + rx[e + 2:]))
+    return out
+def arms_of(doc):
+    """→ [(標籤, 改壞後的 doc)](已併掉內容相同的)"""
+    res = []
+    def walk(node, path):
+        if isinstance(node, dict):
+            for k, v in list(node.items()):
+                p = path + (k,)
+                if k == "not": res.append(("not", p, None))
+                if k in ("any", "all") and isinstance(v, list):
+                    for i in range(len(v)): res.append((f"{k}[{i}]", p + (i,), None))
+                if k == "regex" and isinstance(v, str):
+                    for lab, new in regex_options(v): res.append(("regex " + lab, p, new))
+                walk(v, p)
+        elif isinstance(node, list):
+            for i, v in enumerate(node): walk(v, path + (i,))
+    for top in ("rule", "constraints"):
+        if top in doc: walk(doc[top], (top,))
+    out, seen = [], {}
+    for kind, p, new in res:
+        d = copy.deepcopy(doc)
+        if new is None:
+            try: top = delete(d, p)
+            except Exception as ex: continue
+            if len(top) <= 1 and top[0] == 'rule': continue   # 整個 rule 被拿空:不是一臂(constraints 整個拿掉算一臂)
+            if len(top) == 1: d.pop('constraints', None)
+        else:
+            parent = get(d, p[:-1]); parent[p[-1]] = new
+        key = json.dumps(d, sort_keys=True, ensure_ascii=False)
+        where = "/".join(str(x) for x in p[1:]) if p[0] == "rule" else "/".join(str(x) for x in p)
+        label = f"{where} {kind.split(' ', 1)[1]}" if kind.startswith("regex ") else where
+        if key in seen: seen[key][0].append(label); continue
+        ent = ([label], d, get(doc, p) if new is None else get(doc, p)); seen[key] = ent; out.append(ent)
+    return [("=".join(labs[:1]) + (f"(同 {len(labs) - 1} 處)" if len(labs) > 1 else ""), d, labs) for labs, d, _ in out]
+def dump(doc): return yaml.safe_dump(doc, allow_unicode=True, sort_keys=False, width=10**6)
+def hits(doc, sample):
+    with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False, encoding="utf-8") as f: f.write(dump(doc)); tmp = f.name
+    try:
+        r = subprocess.run(["ast-grep", "scan", "--rule", tmp, "--json=stream", sample], capture_output=True, text=True, timeout=120)
+        if r.returncode not in (0, 1) or ("rror" in r.stderr and not r.stdout): return None, r.stderr.strip()[-300:]
+        return {json.loads(l)["range"]["start"]["line"] + 1 for l in r.stdout.splitlines() if l.strip()}, ""
+    finally: os.remove(tmp)
+def marks(sample):
+    out = {}
+    for k, ln in enumerate(open(sample, encoding="utf-8").read().split("\n"), 1):
+        m = re.search(r"//\s*(HIT|MISS)\s+([\w -]+?)\s*$", ln)
+        if m: out[k] = (m.group(1), m.group(2).split(), ln[:m.start()].strip())
+    return out
+def enumerate_all(pack, only=None):
+    sample = f"{pack}/samples/choice-batch3.cs"; mk = marks(sample); rules = load(pack); rows = []
+    for rid in sorted(rules, key=num):
+        if only and rid not in only: continue
+        fn, seg, doc = rules[rid]
+        base, err = hits(doc, sample); assert base is not None, (rid, err)
+        for label, d, labs in arms_of(doc):
+            h, err = hits(d, sample)
+            if h is None: rows.append((rid, fn, label, labs, d, None, err)); continue
+            flips = sorted(base ^ h)
+            pinned = [(ln, mk[ln][0], mk[ln][2]) for ln in flips if ln in mk and rid in mk[ln][1]]
+            rows.append((rid, fn, label, labs, d, pinned, f"翻面 {len(flips)} 行"))
+    return rules, rows
+if __name__ == "__main__":
+    cmd, pack = sys.argv[1], sys.argv[2]
+    only = set(sys.argv[sys.argv.index("--rule") + 1].split(",")) if "--rule" in sys.argv else None
+    rules, rows = enumerate_all(pack, only)
+    if cmd == "list":
+        bad = 0
+        for rid, fn, label, labs, d, pinned, note in rows:
+            st = "規則壞掉" if pinned is None else ("釘住" if pinned else "★沒釘★")
+            if st != "釘住": bad += 1
+            if st != "釘住" or "-v" in sys.argv:
+                print(f"{rid}\t{st}\t{label}\t{note}" + ("" if not pinned else "\t" + "; ".join(f"{ln}:{k}:{c[:50]}" for ln, k, c in pinned[:2])))
+        per = {}
+        for r in rows: per[r[0]] = per.get(r[0], 0) + 1
+        print(f"共 {len(rows)} 臂({len(per)} 條規則),沒釘住或壞掉 {bad} 臂", file=sys.stderr)
+    elif cmd == "emit":
+        out = []
+        for rid, fn, label, labs, d, pinned, note in rows:
+            text = open(f"{pack}/rules-choice/{fn}", encoding="utf-8").read()
+            segs = re.split(r"(?m)^---\n", text)
+            idx = [i for i, s in enumerate(segs) if re.search(rf"(?m)^id: {rid}$", s)]; assert len(idx) == 1
+            segs[idx[0]] = dump(d)
+            out.append({"rid": rid, "file": fn, "label": label, "same": labs, "content": "---\n".join(segs), "pinned": pinned, "note": note})
+        json.dump(out, open(sys.argv[3], "w", encoding="utf-8"), ensure_ascii=False)
+        print(len(out), "臂")

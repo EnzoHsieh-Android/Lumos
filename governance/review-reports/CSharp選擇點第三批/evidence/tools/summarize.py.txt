@@ -1,0 +1,66 @@
+# 用法: summarize.py <輸出 tsv> <tag1> <tag2> ... ;tag 是 out/ 底下 points-<tag>.txt、ck-<tag>.stdout.txt、ledger-<tag>.jsonl 的 <tag>
+import sys, re, json, os, collections, datetime
+B = "/private/tmp/claude-501/s/775841488459/scratchpad/choice-b2/out"
+out_path, tags = sys.argv[1], sys.argv[2:]
+recs = []
+times = []
+for tag in tags:
+    pj = json.load(open(f"{B}/points-{tag}.txt.json"))
+    verdict = {}
+    p = f"{B}/ck-{tag}.stdout.txt"
+    if os.path.exists(p):
+        for ln in open(p, encoding="utf-8"):
+            m = re.match(r"  (\S+?):(\d+)  (CS-\d+)  (.*)$", ln.rstrip("\n"))
+            if not m: continue
+            k, row, txt = f"{m.group(1)}:{m.group(2)}", m.group(3), m.group(4)
+            if txt.startswith("殺掉"): v, extra = "killed", re.sub(r"^殺掉 by (\w+).*$", r"\1", txt)
+            elif txt.startswith("存活"): v, extra = "survived", ""
+            elif "壞法編不過" in txt: v, extra = "nocompile", ",".join(sorted(set(re.findall(r"error (CS\d+)", txt))))
+            else: v, extra = "other", txt[:120]
+            verdict[k] = (row, v, extra)
+    lp = f"{B}/ledger-{tag}.jsonl"
+    if os.path.exists(lp):
+        evs = [json.loads(l) for l in open(lp, encoding="utf-8") if l.strip()]
+        ck = [e for e in evs if e.get("kind") == "choice-kill"]
+        ts = [datetime.datetime.fromisoformat(e["ts"]) for e in ck]
+        for i in range(1, len(ck)):
+            times.append((tag, ck[i].get("row"), ck[i].get("verdict"), ck[i].get("single_runs"), (ts[i] - ts[i - 1]).total_seconds()))
+    grp = tag.split("-")[1]
+    for k, (kind, ids, note) in pj["tags"].items():
+        if os.path.basename(k.split(":")[0]) != grp + ".cs": continue
+        picked = pj["picks"].get(k, "(沒挑)")
+        row, v, extra = verdict.get(k, (None, "", ""))
+        recs.append((tag, k, kind, " ".join(ids), note, picked, v, extra))
+with open(out_path, "w", encoding="utf-8") as f:
+    f.write("run\tloc\tkind\ttagged\tnote\tpicked\tverdict\textra\n")
+    for r in recs: f.write("\t".join(r) + "\n")
+agg = collections.defaultdict(collections.Counter); errs = collections.defaultdict(collections.Counter)
+for tag, k, kind, ids, note, picked, v, extra in recs:
+    for rid in ids.split():
+        c = agg[rid]
+        if kind == "N":
+            c["N"] += 1; c["N_picked"] += picked == rid
+        elif kind in "PE":
+            c[kind] += 1
+            if picked == rid:
+                c["picked"] += 1; c[v or "notrun"] += 1
+                if v == "nocompile": errs[rid][extra] += 1
+            else: c["shadow"] += 1
+# 沒標記但挑到新列的行(例如 CS-92 蓋掉 CS-90 的那幾行)
+for tag, k, kind, ids, note, picked, v, extra in recs:
+    if kind in "PE" and picked.startswith("CS-") and picked not in ids.split() and int(picked[3:]) >= 76:
+        c = agg[picked]; c["untagged_picked"] += 1; c[("u_" + v) if v else "u_notrun"] += 1
+        if v == "nocompile": errs[picked][extra] += 1
+print("列\t正例\t邊界例\t挑到\t被別列蓋\t反例\t誤挑\t殺掉\t存活\t編不過\t沒跑\t(沒標記挑到/殺/活/編不過)\t編不過代碼")
+tot = collections.Counter()
+for rid in sorted(agg, key=lambda x: int(x[3:])):
+    c = agg[rid]
+    for kk in ("P", "E", "picked", "shadow", "N", "N_picked", "killed", "survived", "nocompile", "notrun", "untagged_picked", "u_killed", "u_survived", "u_nocompile"): tot[kk] += c[kk]
+    print(f"{rid}\t{c['P']}\t{c['E']}\t{c['picked']}\t{c['shadow']}\t{c['N']}\t{c['N_picked']}\t{c['killed']}\t{c['survived']}\t{c['nocompile']}\t{c['notrun']}\t{c['untagged_picked']}/{c['u_killed']}/{c['u_survived']}/{c['u_nocompile']}\t{dict(errs[rid]) or ''}")
+print(f"合計\t{tot['P']}\t{tot['E']}\t{tot['picked']}\t{tot['shadow']}\t{tot['N']}\t{tot['N_picked']}\t{tot['killed']}\t{tot['survived']}\t{tot['nocompile']}\t{tot['notrun']}\t{tot['untagged_picked']}/{tot['u_killed']}/{tot['u_survived']}/{tot['u_nocompile']}")
+if times:
+    xs = sorted(t[4] for t in times)
+    print(f"每個壞法耗時(治理帳相鄰兩筆的時間差,{len(xs)} 筆):中位數 {xs[len(xs)//2]:.0f} 秒、平均 {sum(xs)/len(xs):.0f} 秒、最短 {xs[0]:.0f}、最長 {xs[-1]:.0f}")
+    for v in ("killed", "survived", "no_result"):
+        ys = sorted(t[4] for t in times if t[2] == v)
+        if ys: print(f"  {v}: {len(ys)} 筆,中位數 {ys[len(ys)//2]:.0f} 秒,最長 {ys[-1]:.0f} 秒")

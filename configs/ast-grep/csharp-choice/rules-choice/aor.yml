@@ -43,3 +43,174 @@ rule:
   pattern:
     context: 'class C { void M() { var x = $A % $B; } }'
     selector: binary_expression
+---
+# 第三批(CS-76 起):複合指派 +=、-=。錨點是運算子:引擎在 $A 與 $B 中間找運算子時只認得 + 或 - 那一個字元,換掉它、後面的 = 留著(+= 變 -=)
+id: CS-82
+language: csharp
+severity: hint
+message: 複合指派 +=(壞法:換成 -=)
+rule:
+  pattern:
+    context: 'class C { void M() { $A += $B; } }'
+    selector: assignment_expression
+  not:
+    any:
+      # for 的初始式、條件、更新式(迴圈步進不是業務上的加減)
+      - inside: {kind: for_statement}
+      # while、do-while 的游標步進(左邊那個名字出現在包住它的迴圈條件裡,例:while (offset < total) { …; offset += pageSize; }):
+      # 換了方向迴圈不會結束,壞法只會跑到逾時、記成「跑不出結果」(同上面 for 的理由)。只認這一種看結構就確定的;
+      # while (true) 加 break、旗標迴圈、更新式空著的 for 本體裡的游標認不出來,照收(已知限制,型錄「第三批已知限制與處置」)
+      - inside:
+          stopBy: end
+          any: [{kind: while_statement}, {kind: do_statement}]
+          has: {field: condition, has: {stopBy: end, pattern: $A}}
+      # 事件訂閱與委派組合,只看結構、不看名字(原本靠「名字像事件、像處理器」的字表,真實語料 10 行事件接線漏掉 5 行;計劃 Projects/CSharp選擇點第三批_計劃〈實務隱患〉):
+      # ①右邊是 lambda、匿名方法、委派建立的形狀,或帶泛型引數卻沒被呼叫的名字(OnClick<int>、this.OnClick<int>:帶泛型引數的名字當值用只可能是方法群組)。
+      #   委派建立的形狀 = new 恰好一個引數,而且那個引數是 lambda、匿名方法或沒被呼叫的名字(new EventHandler(OnClick)、new(this.OnClick));
+      #   引數是常數、呼叫、或不只一個的 new(deadline += new TimeSpan(0, 5, 0)、total += new Money(5))是值的累加,照收。
+      #   new Money(amount) 這種唯一引數是變數的值型別看結構跟委派建立分不出來,不收(已知限制,型錄「第三批已知限制與處置」);
+      # ②右邊是沒被呼叫的名字(識別字、成員存取的最後一段,或轉型包住的識別字 (EventHandler)OnClick),而且包住這一行的型別裡宣告了同名的方法、
+      #   或包住它的區塊裡有同名的區域函式——那是方法群組(把方法當值交出去),不是數值;
+      # ③左邊的名字(識別字,或成員存取的最後一段)是包住這一行的型別裡用 event 宣告的成員。
+      # 認不出來、照收的:處理器與事件都宣告在別的檔(基底類別、partial 的另一半、別的型別的事件接別的物件的方法)、委派變數相加(cb += act)、
+      # 頂層敘述裡的區域函式(它不在任何區塊裡)
+      - has:
+          field: right
+          any:
+            - kind: lambda_expression
+            - kind: anonymous_method_expression
+            - any: [{kind: object_creation_expression}, {kind: implicit_object_creation_expression}]
+              has:
+                kind: argument_list
+                all:
+                  - has: {kind: argument, nthChild: 1, has: {any: [{kind: lambda_expression}, {kind: anonymous_method_expression}, {kind: identifier}, {kind: member_access_expression}, {kind: generic_name}]}}
+                  - not: {has: {kind: argument, nthChild: 2}}
+            - kind: generic_name
+            - {kind: member_access_expression, has: {field: name, kind: generic_name}}
+      - inside:
+          stopBy: end
+          any:
+            - kind: declaration_list
+              has: {kind: method_declaration, has: {field: name, pattern: $B}}
+            - kind: block
+              has: {kind: local_function_statement, has: {field: name, pattern: $B}}
+      - all:
+          - has:
+              field: right
+              any:
+                - {kind: member_access_expression, has: {field: name, pattern: $HANDLER}}
+                - {kind: cast_expression, has: {field: value, kind: identifier, pattern: $HANDLER}}
+          - inside:
+              stopBy: end
+              kind: declaration_list
+              has: {kind: method_declaration, has: {field: name, pattern: $HANDLER}}
+      - all:
+          - has:
+              field: left
+              any:
+                - {kind: identifier, pattern: $EVENT}
+                - {kind: member_access_expression, has: {field: name, pattern: $EVENT}}
+          - inside:
+              stopBy: end
+              kind: declaration_list
+              has:
+                any:
+                  - {kind: event_field_declaration, has: {kind: variable_declaration, has: {kind: variable_declarator, has: {field: name, pattern: $EVENT}}}}
+                  - {kind: event_declaration, has: {field: name, pattern: $EVENT}}
+      # 既有列優先(新列不搶既有列原本會挑的行):指派裡有二元運算式或前綴的 ! 的不收(total += a * b 那一行既有的算術列會命中;既有的前綴列只有 CS-9 的 !,
+      # 所以 total += -delta 這種只有負號的照收);自己是 if、while、foreach 這類沒大括號的本體、而那個陳述裡有的不收(if (a > b) x += y; 寫在同一行);
+      # 不是獨立一句(寫在引數、lambda 本體、初始式裡)而且包住它的那一句有的不收
+      - has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression, regex: '^!'}]}
+      - inside:
+          kind: expression_statement
+          inside:
+            not: {any: [{kind: block}, {kind: switch_section}]}
+            has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression, regex: '^!'}]}
+      - all:
+          - not: {inside: {kind: expression_statement}}
+          - inside: {stopBy: end, any: [{kind: expression_statement}, {kind: return_statement}, {kind: local_declaration_statement}, {kind: field_declaration}, {kind: arrow_expression_clause}, {kind: throw_statement}, {kind: yield_statement}], has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression, regex: '^!'}]}}
+---
+id: CS-83
+language: csharp
+severity: hint
+message: 複合指派 -=(壞法:換成 +=)
+rule:
+  pattern:
+    context: 'class C { void M() { $A -= $B; } }'
+    selector: assignment_expression
+  not:
+    any:
+      # for 的初始式、條件、更新式(迴圈步進不是業務上的加減)
+      - inside: {kind: for_statement}
+      # while、do-while 的游標步進(左邊那個名字出現在包住它的迴圈條件裡,例:while (offset < total) { …; offset += pageSize; }):
+      # 換了方向迴圈不會結束,壞法只會跑到逾時、記成「跑不出結果」(同上面 for 的理由)。只認這一種看結構就確定的;
+      # while (true) 加 break、旗標迴圈、更新式空著的 for 本體裡的游標認不出來,照收(已知限制,型錄「第三批已知限制與處置」)
+      - inside:
+          stopBy: end
+          any: [{kind: while_statement}, {kind: do_statement}]
+          has: {field: condition, has: {stopBy: end, pattern: $A}}
+      # 事件訂閱與委派組合,只看結構、不看名字(原本靠「名字像事件、像處理器」的字表,真實語料 10 行事件接線漏掉 5 行;計劃 Projects/CSharp選擇點第三批_計劃〈實務隱患〉):
+      # ①右邊是 lambda、匿名方法、委派建立的形狀,或帶泛型引數卻沒被呼叫的名字(OnClick<int>、this.OnClick<int>:帶泛型引數的名字當值用只可能是方法群組)。
+      #   委派建立的形狀 = new 恰好一個引數,而且那個引數是 lambda、匿名方法或沒被呼叫的名字(new EventHandler(OnClick)、new(this.OnClick));
+      #   引數是常數、呼叫、或不只一個的 new(deadline += new TimeSpan(0, 5, 0)、total += new Money(5))是值的累加,照收。
+      #   new Money(amount) 這種唯一引數是變數的值型別看結構跟委派建立分不出來,不收(已知限制,型錄「第三批已知限制與處置」);
+      # ②右邊是沒被呼叫的名字(識別字、成員存取的最後一段,或轉型包住的識別字 (EventHandler)OnClick),而且包住這一行的型別裡宣告了同名的方法、
+      #   或包住它的區塊裡有同名的區域函式——那是方法群組(把方法當值交出去),不是數值;
+      # ③左邊的名字(識別字,或成員存取的最後一段)是包住這一行的型別裡用 event 宣告的成員。
+      # 認不出來、照收的:處理器與事件都宣告在別的檔(基底類別、partial 的另一半、別的型別的事件接別的物件的方法)、委派變數相加(cb += act)、
+      # 頂層敘述裡的區域函式(它不在任何區塊裡)
+      - has:
+          field: right
+          any:
+            - kind: lambda_expression
+            - kind: anonymous_method_expression
+            - any: [{kind: object_creation_expression}, {kind: implicit_object_creation_expression}]
+              has:
+                kind: argument_list
+                all:
+                  - has: {kind: argument, nthChild: 1, has: {any: [{kind: lambda_expression}, {kind: anonymous_method_expression}, {kind: identifier}, {kind: member_access_expression}, {kind: generic_name}]}}
+                  - not: {has: {kind: argument, nthChild: 2}}
+            - kind: generic_name
+            - {kind: member_access_expression, has: {field: name, kind: generic_name}}
+      - inside:
+          stopBy: end
+          any:
+            - kind: declaration_list
+              has: {kind: method_declaration, has: {field: name, pattern: $B}}
+            - kind: block
+              has: {kind: local_function_statement, has: {field: name, pattern: $B}}
+      - all:
+          - has:
+              field: right
+              any:
+                - {kind: member_access_expression, has: {field: name, pattern: $HANDLER}}
+                - {kind: cast_expression, has: {field: value, kind: identifier, pattern: $HANDLER}}
+          - inside:
+              stopBy: end
+              kind: declaration_list
+              has: {kind: method_declaration, has: {field: name, pattern: $HANDLER}}
+      - all:
+          - has:
+              field: left
+              any:
+                - {kind: identifier, pattern: $EVENT}
+                - {kind: member_access_expression, has: {field: name, pattern: $EVENT}}
+          - inside:
+              stopBy: end
+              kind: declaration_list
+              has:
+                any:
+                  - {kind: event_field_declaration, has: {kind: variable_declaration, has: {kind: variable_declarator, has: {field: name, pattern: $EVENT}}}}
+                  - {kind: event_declaration, has: {field: name, pattern: $EVENT}}
+      # 既有列優先(新列不搶既有列原本會挑的行):指派裡有二元運算式或前綴的 ! 的不收(total += a * b 那一行既有的算術列會命中;既有的前綴列只有 CS-9 的 !,
+      # 所以 total += -delta 這種只有負號的照收);自己是 if、while、foreach 這類沒大括號的本體、而那個陳述裡有的不收(if (a > b) x += y; 寫在同一行);
+      # 不是獨立一句(寫在引數、lambda 本體、初始式裡)而且包住它的那一句有的不收
+      - has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression, regex: '^!'}]}
+      - inside:
+          kind: expression_statement
+          inside:
+            not: {any: [{kind: block}, {kind: switch_section}]}
+            has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression, regex: '^!'}]}
+      - all:
+          - not: {inside: {kind: expression_statement}}
+          - inside: {stopBy: end, any: [{kind: expression_statement}, {kind: return_statement}, {kind: local_declaration_statement}, {kind: field_declaration}, {kind: arrow_expression_clause}, {kind: throw_statement}, {kind: yield_statement}], has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression, regex: '^!'}]}}

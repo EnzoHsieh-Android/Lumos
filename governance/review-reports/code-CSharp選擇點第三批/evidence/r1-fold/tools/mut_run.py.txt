@@ -1,0 +1,39 @@
+# 逐臂改壞:arms.json 每一臂 → 在工作樹副本(mut/w<i>,不含 .git 與 governance)把那支規則檔換成改壞版、跑 -k cs_choice_b3、記哪幾條斷言紅、還原。
+# 用法:mut_run.py <arms.json> <輸出 tsv> [並行數=6]。TMPDIR 指到 mut/tmp-w<i>(紅的時候測試留下的現場都落在這裡,跑完整個目錄一起刪)。
+import sys, os, json, re, subprocess, hashlib, threading, queue, time
+E = "<實驗目錄>"; W = "<工作樹>"
+arms = json.load(open(sys.argv[1], encoding="utf-8")); out = sys.argv[2]; N = int(sys.argv[3]) if len(sys.argv) > 3 else 6
+orig = {fn: open(f"{W}/configs/ast-grep/csharp-choice/rules-choice/{fn}", encoding="utf-8").read() for fn in ("api.yml", "aor.yml", "uoi.yml")}
+q = queue.Queue(); [q.put((i, a)) for i, a in enumerate(arms)]; res = {}; lock = threading.Lock()
+def run(w):
+    env = {k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}
+    env.update(PYTHONDONTWRITEBYTECODE="1", TMPDIR=f"{E}/mut/tmp-w{w}")
+    return subprocess.run(["python3.14", "scripts/test_lumos.py", "-k", "cs_choice_b3"], cwd=f"{E}/mut/w{w}", env=env, capture_output=True, text=True, timeout=900)
+def worker(w):
+    base = f"{E}/mut/w{w}/configs/ast-grep/csharp-choice/rules-choice"
+    while True:
+        try: i, a = q.get_nowait()
+        except queue.Empty: return
+        p = f"{base}/{a['file']}"
+        assert open(p, encoding="utf-8").read() == orig[a["file"]], "副本的規則檔不是原樣"
+        assert a["content"] != orig[a["file"]], "改壞版跟原樣相同"
+        open(p, "w", encoding="utf-8").write(a["content"])
+        try:
+            r = run(w); txt = r.stdout + r.stderr
+        finally:
+            open(p, "w", encoding="utf-8").write(orig[a["file"]])
+        m = re.search(r"(\d+) passed, (\d+) failed", txt)
+        fails = [ln.strip()[2:] for ln in txt.split("\n") if ln.strip().startswith("✗") and "FAILED" not in ln]
+        kinds = sorted({f.split(" ")[0] for f in fails})
+        other = [f for f in fails if not f.startswith(("S11", "S10"))]
+        with lock:
+            res[i] = (a["rid"], a["file"], a["label"], len(a["same"]), "; ".join(f"{x[0]}:{x[1]}" for x in (a["pinned"] or [])[:3]),
+                      m.group(0) if m else "沒有結尾行", " ".join(kinds), "紅" if other else ("只有釘值與效能那兩條紅" if fails else "沒紅"), (other[0] if other else "")[:160])
+            print(len(res), "/", len(arms), a["rid"], a["label"], res[i][7], flush=True)
+ths = [threading.Thread(target=worker, args=(w,)) for w in range(1, N + 1)]
+t0 = time.time(); [t.start() for t in ths]; [t.join() for t in ths]
+with open(out, "w", encoding="utf-8") as f:
+    f.write("列號\t規則檔\t排除臂(規則裡的路徑)\t改壞後內容相同的處數\t釘住它的樣本行(行號:標記)\t測試結果\t紅的條款\t判定\t第一條紅的斷言(S10、S11 以外)\n")
+    for i in sorted(res): f.write("\t".join(str(x) for x in res[i]) + "\n")
+vals = list(res.values())
+print("共", len(vals), "臂;紅", sum(1 for v in vals if v[7] == "紅"), ";其他", [(v[0], v[2], v[7]) for v in vals if v[7] != "紅"], "耗時 %d 秒" % (time.time() - t0))

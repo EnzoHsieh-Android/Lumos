@@ -168993,8 +168993,8 @@ def t_cs_choice_lang_table():
     finally:
         _os_mod.environ.clear()
         _os_mod.environ.update(o_env)
-    check("S1 用真的 C# 型錄與規則包讀表:讀得出來、沒有問題,69 列選擇點全是 CS- 開頭、3 列乾節點全是 CA- 開頭",
-          why is None and missing is False and tabs is not None and len(tabs["choice"]) == 69 and len(tabs["arid"]) == 3
+    check("S1 用真的 C# 型錄與規則包讀表:讀得出來、沒有問題,114 列選擇點全是 CS- 開頭、3 列乾節點全是 CA- 開頭",
+          why is None and missing is False and tabs is not None and len(tabs["choice"]) == 114 and len(tabs["arid"]) == 3
           and all(r["id"].startswith("CS-") for r in tabs["choice"]) and all(r["id"].startswith("CA-") for r in tabs["arid"]),
           f"{why} {missing} {tabs and (len(tabs['choice']), len(tabs['arid']))}")
     rx = m._RULEPACK_SAMPLE_RE
@@ -169953,7 +169953,7 @@ def t_cs_choice_catalog_isolated():
                       f"{why} {tabs is None}")
             (tmpc / "cs.md").write_text(real_cs, encoding="utf-8")
             tabs, why, _mi = m._choice_lang_tables("csharp")
-            check("S8 ★對照★ 真的讀表模組:沒改壞的副本讀得出來(69 列)", why is None and tabs is not None and len(tabs["choice"]) == 69, str(why))
+            check("S8 ★對照★ 真的讀表模組:沒改壞的副本讀得出來(114 列)", why is None and tabs is not None and len(tabs["choice"]) == 114, str(why))
         finally:
             _os_mod.environ.clear()
             _os_mod.environ.update(o_env)
@@ -172133,7 +172133,7 @@ def t_cs_choice_catalog_selfcheck():
     """[CSharp選擇點回指 S7] 用真的語法樹工具掃 C# 規則包的樣本:每個標記命中的位置命中標的列號、標記不中的不中;型錄每一列有同列號的規則、規則包沒有多出的列號;
     檔頭列數等於表裡列數;比較列在「排第一」對照表有項目;需要運算元的列每個命中帶回運算元(改寫成節點種類加正則後自檢回報);剖錯的形狀命中語法錯誤規則、
     位元或那一句不命中;條件存取那一列定位得到 ?.(夾註解的樣本自檢回報);規則包樣本的排除認得 .cs。判準來源:計劃預期值表 S7 十四列。
-    翻紅釘:自檢不核列號對應 → CS-99/CS-98 那兩條紅;不核檔頭 → 列數那條紅;對照表不要求 → CS-1 那條紅;strict 的運算元與定位兩項拿掉 → 各自那條紅;
+    翻紅釘:自檢不核列號對應 → CS-9999/CS-9998 那兩條紅;不核檔頭 → 列數那條紅;對照表不要求 → CS-1 那條紅;strict 的運算元與定位兩項拿掉 → 各自那條紅;
     引擎不丟語法錯誤範圍內的命中 → 範圍內不產生選擇點那幾條紅。"""
     m, t = _cse_tables()
     row = m._CHOICE_LANGS["csharp"]
@@ -172154,14 +172154,16 @@ def t_cs_choice_catalog_selfcheck():
     try:
         txt = c2.read_text(encoding="utf-8")
         r47 = next(ln for ln in txt.split("\n") if ln.startswith("| CS-47 |"))
-        c2.write_text(txt.replace(r47, r47 + "\n" + r47.replace("| CS-47 |", "| CS-99 |")), encoding="utf-8")
+        c2.write_text(txt.replace(r47, r47 + "\n" + r47.replace("| CS-47 |", "| CS-9999 |")), encoding="utf-8")
         _t, pr = mod.choice_pack_problems(None, c2, p2, **kw)
-        check("S7 C# 型錄多一列 CS-99、規則包沒有這個列號:回報問題", any("CS-99" in f"{a} {b}" for a, b in pr), str(pr)[:300])
+        check("S7 C# 型錄多一列 CS-9999(遠大於現有列號,不會撞到真的列)、規則包沒有這個列號:回報問題", any("CS-9999" in f"{a} {b}" for a, b in pr), str(pr)[:300])
         c2.write_text(txt, encoding="utf-8")
         api = p2 / "rules-choice" / "uoi.yml"
-        api.write_text(api.read_text(encoding="utf-8").rstrip("\n") + "\n---\n" + api.read_text(encoding="utf-8").replace("CS-9", "CS-98"), encoding="utf-8")
+        more = _re_mod.sub(r"(?m)^id: CS-9$", "id: CS-9998", api.read_text(encoding="utf-8"))
+        assert "id: CS-9998" in more
+        api.write_text(api.read_text(encoding="utf-8").rstrip("\n") + "\n---\n" + more, encoding="utf-8")
         _t, pr = mod.choice_pack_problems(None, c2, p2, **kw)
-        check("S7 規則包多一條 CS-98、型錄沒有:回報問題", any("CS-98" in f"{a} {b}" for a, b in pr), str(pr)[:300])
+        check("S7 規則包多一條 CS-9998(遠大於現有列號)、型錄沒有:回報問題", any("CS-9998" in f"{a} {b}" for a, b in pr), str(pr)[:300])
     finally:
         _ck_cleanup(tmp)
     tmp, c2, p2 = _css_pack_copy()
@@ -172960,8 +172962,8 @@ def _csb_pick(m, t, src, scan, rel, ln):
 
 
 def t_cs_choice_biz_rows_wellformed():
-    """[CSharp型錄與業務選擇點 S1] C# 型錄第二批的列:檔頭列數等於表裡列數(69);CS-48 到 CS-75 除六個空號外每列有同列號的規則、規則包沒有多出的列號;
-    撤號行恰好寫六個空號,表的列號與規則 id 都沒有它們;22 列「為什麼行為不同」以「問」開頭、出處有網址或「實測」;全文沒有「待裁」與 CS-76;
+    """[CSharp型錄與業務選擇點 S1] C# 型錄第二批的列:檔頭列數等於表裡列數(114,含第三批);CS-48 到 CS-75 除六個空號外每列有同列號的規則、規則包這一段沒有多出的列號;
+    撤號行恰好寫六個空號,表的列號與規則 id 都沒有它們;22 列「為什麼行為不同」以「問」開頭、出處有網址或「實測」;全文沒有「待裁」;
     說明段有「警告當錯誤」「switch」「最左邊」、「第二批(`CS-48` 起」開頭的分段標題、錨點清單列出表裡實際用到的七種、候選種類含「(拿掉呼叫)」;
     EF Migrate 五個號任一個加回表時自檢報「已撤、列號不准重用」、命令列離開碼 1。判準來源:計劃預期值表 S1 三列與條款 S1。
     翻紅釘:撤號行少寫一個號 → 撤號行那條紅;某列「為什麼」不以問開頭 → 問開頭那條紅;說明段漏「最左邊」→ 說明段那條紅;加回 CS-49 列 → 列號集合那條紅。"""
@@ -172972,12 +172974,12 @@ def t_cs_choice_biz_rows_wellformed():
     text = cat.read_text(encoding="utf-8")
     rows = {r["id"]: r for r in t["choice"]}
     hm = _re_mod.search(r"選擇點表:(\d+) 列", text)
-    check("S1 檔頭寫 69 列、表裡 69 列", bool(hm) and hm.group(1) == "69" and len(t["choice"]) == 69, f"{hm and hm.group(1)} {len(t['choice'])}")
-    new = sorted((i for i in rows if _csb_num(i) >= 48), key=_csb_num)
-    check("S1 表裡 CS-48 起的列恰好是 22 個收的列號(六個空號不在)", new == list(_CSB_NEW), str(new))
+    check("S1 檔頭寫 114 列、表裡 114 列", bool(hm) and hm.group(1) == "114" and len(t["choice"]) == 114, f"{hm and hm.group(1)} {len(t['choice'])}")
+    new = sorted((i for i in rows if 48 <= _csb_num(i) <= 75), key=_csb_num)
+    check("S1 表裡 CS-48 到 CS-75 的列恰好是 22 個收的列號(六個空號不在)", new == list(_CSB_NEW), str(new))
     ids = mod.choice_rule_ids(pack / "rules-choice") or {}
-    rnew = sorted((i for i in ids if i.startswith("CS-") and _csb_num(i) >= 48), key=_csb_num)
-    check("S1 規則包 CS-48 起的規則 id 恰好是這 22 個(沒有多出的列號、沒有空號)", rnew == list(_CSB_NEW), str(rnew))
+    rnew = sorted((i for i in ids if i.startswith("CS-") and 48 <= _csb_num(i) <= 75), key=_csb_num)
+    check("S1 規則包 CS-48 到 CS-75 的規則 id 恰好是這 22 個(沒有多出的列號、沒有空號)", rnew == list(_CSB_NEW), str(rnew))
     check("S1 規則檔照類別:API 列在 api.yml、SBR 列在 sbr.yml(型錄「ast-grep 規則」欄與規則包同一支)",
           all(rows[i]["rule_file"] == {"API": "api.yml", "SBR": "sbr.yml"}.get(rows[i]["category"]) == ids.get(i) for i in new) and len(new) == 22,
           str([(i, rows[i]["category"], rows[i]["rule_file"], ids.get(i)) for i in new]))
@@ -172988,7 +172990,7 @@ def t_cs_choice_biz_rows_wellformed():
     check("S1 22 列的「為什麼行為不同」都以「問」開頭", not bad_why and len(new) == 22, str(bad_why))
     bad_src = [i for i in new if "http" not in rows[i]["source"] and "實測" not in rows[i]["source"]]
     check("S1 22 列的出處都有網址或「實測」字樣", not bad_src and len(new) == 22, str(bad_src))
-    check("S1 型錄全文沒有「待裁」也沒有 CS-76", "待裁" not in text and "CS-76" not in text, "")
+    check("S1 型錄全文沒有「待裁」", "待裁" not in text, "")
     i0 = text.find("\n## 選擇點表")
     intro = text[i0:text.find("\n| 列號 |", i0)] if i0 >= 0 else ""
     check("S1 說明段含「警告當錯誤」「switch」「最左邊」", all(w in intro for w in ("警告當錯誤", "switch", "最左邊")), "")
@@ -173044,7 +173046,7 @@ def _csb_marks(text):
 
 def t_cs_choice_biz_samples():
     """[CSharp型錄與業務選擇點 S2] 第二批樣本 choice-batch2.cs:22 列每列至少一個 HIT 標記、EF Migrate 五列與 CS-57 沒有任何標記、預期值表「不該挑」
-    各行都在而且標了 MISS;真的語法樹工具掃整包:標記命中的位置命中標的列號、標記不中的不中,自檢 69 列、問題 0 個(命令列離開碼 0);
+    各行都在而且標了 MISS;真的語法樹工具掃整包:標記命中的位置命中標的列號、標記不中的不中,自檢 114 列、問題 0 個(命令列離開碼 0);
     任一列的一個命中標記改成不中 → 自檢回報那一列的問題;把 CS-60 那一行的 HIT 改成 MISS 跑命令列 → 報 1 個問題、離開碼 1。判準來源:計劃預期值表 S2 全部列。
     翻紅釘:樣本少一行 MISS → 那一列的「不該挑」紅;規則漏排除(例:CS-60 不排除指派左邊)→ 整包 0 問題那條紅;自檢不核標記 → 改標記那幾條紅。"""
     m, _t = _cse_tables()
@@ -173067,10 +173069,10 @@ def t_cs_choice_biz_samples():
     if not sg:
         raise _SrcOnly("沒裝 ast-grep,S2 真掃那一半沒驗到")
     tables, probs = mod.choice_pack_problems(sg, cat, pack, **_csb_kw(m))
-    check("S2 真的語法樹工具掃整包樣本:每個標記對得上 → 選擇點表 69 列、問題 0 個", probs == [] and len(tables["choice"]) == 69,
+    check("S2 真的語法樹工具掃整包樣本:每個標記對得上 → 選擇點表 114 列、問題 0 個", probs == [] and len(tables["choice"]) == 114,
           f"{len(tables['choice'])} {str(probs)[:600]}")
     rc, out = _csb_cli(m, cat, pack)
-    check("S2 命令列自檢:「選擇點表 69 列,乾節點規則 3 列,問題 0 個」、離開碼 0", rc == 0 and "選擇點表 69 列,乾節點規則 3 列,問題 0 個" in out, f"rc={rc} {out[-300:]}")
+    check("S2 命令列自檢:「選擇點表 114 列,乾節點規則 3 列,問題 0 個」、離開碼 0", rc == 0 and "選擇點表 114 列,乾節點規則 3 列,問題 0 個" in out, f"rc={rc} {out[-300:]}")
     tmp, c2, p2 = _css_pack_copy()
     try:
         s2 = p2 / "samples" / "choice-batch2.cs"
@@ -173201,7 +173203,7 @@ def _csb_segs(pack):
 
 
 def t_cs_choice_biz_no_new_vocab():
-    """[CSharp型錄與業務選擇點 S5] CS-48 起的 22 列類別只有 API、SBR,錨點只有方法名、整個呼叫、陳述起始、運算元起始、引數;自檢程式的錨點詞表、特殊動作表、
+    """[CSharp型錄與業務選擇點 S5] CS-48 到 CS-75 的 22 列類別只有 API、SBR,錨點只有方法名、整個呼叫、陳述起始、運算元起始、引數;自檢程式的錨點詞表、特殊動作表、
     類別與等級表跟改動前相同;第一批 47 列的列文(整行)與 47 條規則段(依 id 切段、整行註解不算、段尾空白與 --- 去掉)的 sha256 跟實作第一步釘下的相同。
     判準來源:計劃預期值表 S5 兩列、條款 S5、範圍 2「逐位元組相同怎麼比」。
     翻紅釘:改第一批任一列一個字 → 列文釘值那條紅;改第一批規則一個字 → 規則段那條紅;詞表加一個錨點 → 詞表那條紅;新列用「運算子」錨點 → 錨點那條紅。"""
@@ -173210,10 +173212,10 @@ def t_cs_choice_biz_no_new_vocab():
     mod, why = m._kt_pack_check()
     assert mod is not None, why
     cat, pack, _b2 = _csb_paths()
-    new = [r for r in t["choice"] if _csb_num(r["id"]) >= 48]
-    check("S5 CS-48 起有 22 列,類別只有 API、SBR", len(new) == 22 and {r["category"] for r in new} <= {"API", "SBR"},
+    new = [r for r in t["choice"] if 48 <= _csb_num(r["id"]) <= 75]
+    check("S5 CS-48 到 CS-75 有 22 列,類別只有 API、SBR", len(new) == 22 and {r["category"] for r in new} <= {"API", "SBR"},
           f"{len(new)} {sorted({r['category'] for r in new})}")
-    check("S5 CS-48 起的錨點只有方法名、整個呼叫、陳述起始、運算元起始、引數",
+    check("S5 CS-48 到 CS-75 的錨點只有方法名、整個呼叫、陳述起始、運算元起始、引數",
           len(new) == 22 and {r["anchor"] for r in new} <= {"方法名", "整個呼叫", "陳述起始", "運算元起始", "引數"}, str(sorted({r["anchor"] for r in new})))
     check("S5 自檢程式的錨點詞表跟改動前相同", mod.CHOICE_ANCHORS == ("運算子", "運算元起始", "陳述起始", "方法名", "安全呼叫符", "引數", "整個呼叫")
           and mod.CHOICE_ANCHORS_MORE == ("條件存取符",), str((mod.CHOICE_ANCHORS, mod.CHOICE_ANCHORS_MORE)))
@@ -173448,7 +173450,7 @@ def t_cs_situations_content_only():
     dts = set(ids)
     bad = [(r["id"], r["dt"]) for r in t["choice"] if (_csb_num(r["id"]) <= 47 and r["dt"] != "—")
            or (_csb_num(r["id"]) >= 48 and r["dt"] != "—" and not all(x in dts for x in _re_mod.split(r"[、,，\s]+", r["dt"].strip()) if x))]
-    check("S12 選擇點表「對應決策表」欄:第一批都是 —、CS-48 起是 — 或存在的 D- 列號", not bad and len(t["choice"]) == 69, str(bad)[:300])
+    check("S12 選擇點表「對應決策表」欄:第一批都是 —、CS-48 起是 — 或存在的 D- 列號", not bad and len(t["choice"]) == 114, str(bad)[:300])
     roots = []
     try:
         cs_src, _hits = _cs_cmp(1)
@@ -173457,6 +173459,548 @@ def t_cs_situations_content_only():
         check("S12 改動只有一支 .cs:情境題段落 0 段", m._kt_sit_hunks(Path(root), "main..HEAD") == {}, "")
     finally:
         _ck_cleanup(*roots)
+
+
+# ── C# 型錄第三批:常見業務寫法的兄弟互換(Projects/CSharp選擇點第三批_計劃;條款 S1–S5)──
+# 判準來源:計劃〈驗收條款〉與〈預期值表〉各列。第三批是連號 CS-76 到 CS-120(45 列,沒有空號);類別對規則檔:API→api.yml、AOR→aor.yml、UOI→uoi.yml。
+_CSC_NEW = tuple(f"CS-{i}" for i in range(76, 121))
+_CSC_FILES = {"API": "api.yml", "AOR": "aor.yml", "UOI": "uoi.yml"}
+_CSC_NON_API = {"CS-81": ("UOI", "運算元起始"), "CS-82": ("AOR", "運算子"), "CS-83": ("AOR", "運算子")}
+_CSC_SAME_TIER = ("CS-81", "CS-82", "CS-83")   # 跟既有運算子列同一級(第 3 級)的新列:規則要自己讓開
+# S3 釘值:第三批實作時(2026-12-08)第二批 22 列的整行 sha256 前 16 字與 22 條規則段(算法同 _csb_segs);加第三批不准動到它們
+_CSC_B2_ROWS = {
+    'CS-48': '6cbbb781243ab9ed', 'CS-50': '86cf9533bca5d6aa', 'CS-51': '5e7a6240c8f85a8e', 'CS-52': 'a9000e1a5a8da76b',
+    'CS-53': 'ddfe4aa05332517e', 'CS-54': '450941aaee614ba2', 'CS-55': '266f6eacd73a1a4f', 'CS-56': 'c7df888a1b1425a6',
+    'CS-58': '009e019c69fa2f84', 'CS-59': 'dbe512c71729d40d', 'CS-60': 'cc4aeacc394d5e53', 'CS-61': '31a4c43511750331',
+    'CS-62': '9541f17ac4fb2630', 'CS-63': 'ab1b2da5ccf24067', 'CS-64': '9e21f9c90efe1af0', 'CS-65': 'c3b085525a5d2b94',
+    'CS-67': '7b578d7a51a5f9ed', 'CS-68': 'b7ec24f5fd5d74fb', 'CS-72': 'a179ffa5935fc800', 'CS-73': '3d1eccbeae0630fc',
+    'CS-74': '88165edfc95471c0', 'CS-75': 'a5a1bb24eea3f60d',
+}
+_CSC_B2_SEGS = {
+    'CS-48': ('api.yml', '2374bdd40e9f180d'), 'CS-50': ('api.yml', '0ba52938163c578e'), 'CS-51': ('api.yml', '0cd8c2dff18eebcf'),
+    'CS-52': ('api.yml', 'b7df7d309f1da8fa'), 'CS-53': ('sbr.yml', '066d30a1331f9db4'), 'CS-54': ('sbr.yml', 'd53b61eab3f8a25c'),
+    'CS-55': ('api.yml', '7d4c9b9acd4a57b0'), 'CS-56': ('api.yml', 'eb73a2b9de2ca084'), 'CS-58': ('api.yml', '6baa87e325f9f958'),
+    'CS-59': ('api.yml', 'fef381413b9b3b61'), 'CS-60': ('api.yml', 'e370f59d23306ce4'), 'CS-61': ('api.yml', '1d4aef2e5e43c63d'),
+    'CS-62': ('api.yml', 'bac0ec23f59999eb'), 'CS-63': ('api.yml', 'fd6dfe73806f00eb'), 'CS-64': ('api.yml', '0ebb4493884b143a'),
+    'CS-65': ('api.yml', 'b7b61fa4bb8ec5b7'), 'CS-67': ('api.yml', 'dc59099a16d2eca2'), 'CS-68': ('api.yml', '446be73f1bd9a5e9'),
+    'CS-72': ('sbr.yml', '2f280b151bebb938'), 'CS-73': ('api.yml', '67a20a09a0fcfd57'), 'CS-74': ('api.yml', '8a1ac53c44b1f494'),
+    'CS-75': ('api.yml', 'aff13bae27c12fa8'),
+}
+# S2 預期值表「不該挑」各列:(樣本那一行的程式碼片段, 標 MISS 的列號)
+_CSC_S2_MISS = (
+    ("public double TotalMinutes { get; set; }", "CS-78"), ("m.TotalMinutes = 3;", "CS-78"), ("var f = m.TotalDays();", "CS-76"),
+    ("if (!flag) n = 5;", "CS-81"), ("if (job.Log.IsEnabled(LogLevel.Debug)) n = 8;", "CS-81"), ("if (n > 3) n = 6;", "CS-81"), ("var keep = flag;", "CS-81"),
+    ("if (flag && job.Done) n = 4;", "CS-81"), ("if (flag) n = n + 1;", "CS-81"), ("var u = flag ? n + 1 : 2;", "CS-81"),
+    ("if (xs.Any(x => x > 3)) n = 9;", "CS-81"),
+    ("other.Stock += qty * 2;", "CS-82"), ("Balance -= amount * 2;", "CS-83"), ("if (qty > 0) Stock += qty;", "CS-82"), ("if (qty > 0) Stock -= qty;", "CS-83"),
+    ("Changed += OnChanged;", "CS-82"), ("Changed -= OnChanged;", "CS-83"), ("for (var i = 0; i < qty; i += 2) { }", "CS-82"),
+    ("var g = Math.Round(x, MidpointRounding.ToEven);", "CS-84"), ("var h = Math.Round(x, 2, MidpointRounding.AwayFromZero);", "CS-84"),
+    ("[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]", "CS-92"), ("[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]", "CS-93"),
+    ("var n = ids.Distinct(EqualityComparer<int>.Default).Count();", "CS-104"), ("var q = ids.DefaultIfEmpty(0).Max();", "CS-105"),
+    ("var f3 = maybe.GetValueOrDefault(5);", "CS-117"), ("db.Entry(xs[0]).State = EntityState.Added;", "CS-118"),
+    # 設計審第一輪補的形狀:事件接線只看結構(前五行是真實語料漏掉的形狀)、迴圈游標、測試翻不了的條件、自訂 Truncate、
+    # 帶捨入模式的 Math.Round 引數、switch 標籤上兄弟成員同在、屬性層級的 JsonIgnore
+    ("refresh.RefreshRequested += DoRefresh;", "CS-82"), ("hub.OnShow += ShowToast;", "CS-82"), ("hub.OnHide += HideToast;", "CS-82"),
+    ("hub.OnShow -= ShowToast;", "CS-83"), ("hub.Tick += this.HideToast;", "CS-82"), ("Changed += Record;", "CS-82"),
+    ("offset += pageSize;", "CS-82"), ("total -= pageSize;", "CS-83"),
+    ("if (disposing)", "CS-81"), ("if (env.IsDevelopment())", "CS-81"), ("if (ok) { sum = 1; } else { sum = sum + 1; }", "CS-81"),
+    ("var a = text.Truncate(10);", "CS-96"), ("var b = stamp.Truncate(TimeSpan.FromSeconds(1));", "CS-96"),
+    ("var d = Math.Round(ts.TotalMinutes, MidpointRounding.AwayFromZero);", "CS-78"),
+    ("var e = Math.Round(ts.TotalSeconds, 2, MidpointRounding.ToEven);", "CS-79"),
+    ("case EntityState.Modified: return 1;", "CS-118"), ("case EntityState.Unchanged: return 2;", "CS-119"),
+    ('EntityState.Modified => "dirty",', "CS-118"), ('EntityState.Unchanged => "clean",', "CS-119"),
+    ("[System.Text.Json.Serialization.JsonIgnoreAttribute(Condition = JsonIgnoreCondition.WhenWritingDefault)]", "CS-93"),
+    # 設計審第二輪補的形狀:迴圈條件整類不收、主機環境檢查、Math 四個方法的引數(就是它、或它跟整數常數的運算)、存在性檢查、轉型與泛型的方法群組、
+    # ?. 後面的方法呼叫
+    ("while (flag) { flag = false; }", "CS-81"), ("do { n = 1; } while (flag);", "CS-81"), ("while (job.Next()) { n = 1; }", "CS-81"),
+    ("do { n = 2; } while (job.Next());", "CS-81"), ('if (env.IsEnvironment("Build")) n = 8;', "CS-81"), ("if (env.IsProduction()) n = 8;", "CS-81"),
+    ("if (log.IsEnabled(Microsoft.Extensions.Logging.LogLevel.Debug)) n = 8;", "CS-81"),
+    ("var d2 = Math.Round(ts.TotalMinutes / 60);", "CS-78"), ("var e2 = Math.Ceiling(ts.TotalMinutes);", "CS-78"),
+    ("var f2 = Math.Floor(ts.TotalMinutes * 2);", "CS-78"), ("var g2 = Math.Truncate(ts.TotalMinutes);", "CS-78"),
+    ("var i2 = global::System.Math.Round(ts.TotalMinutes);", "CS-78"), ("var c2 = maybe?.TotalMinutes();", "CS-78"),
+    ('var k1 = s.IndexOf("@") >= 0;', "CS-108"), ('var k4 = s.IndexOf("@") == -1;', "CS-108"),
+    ('var l2 = s.LastIndexOf("@") < 0;', "CS-109"), ('var l3 = s.LastIndexOf("@") != -1;', "CS-109"),
+    ("hub.Tick += (Action)Flush;", "CS-82"), ("hub.Tick -= (Action)Flush;", "CS-83"), ("hub.Tick += Make<int>;", "CS-82"),
+    ("hub.Tick -= Elsewhere.Make<int>;", "CS-83"), ("Func<double, double> cut = Math.Truncate;", "CS-96"),
+    # 代碼審第一輪補的形狀:Math 引數整個只由這個成員、整數常數、二元運算式、括號組成的(多層也算)、存在性檢查的括號與對調寫法、
+    # 第二個引數是 StringComparison 成員的、委派建立的形狀(new 恰好一個引數,是名字)、唯一引數是變數的 new(已知限制:跟委派建立分不出來)
+    ("var m2a = Math.Round(ts.TotalMinutes * 100 / 60);", "CS-78"), ("var m2b = Math.Round((ts.TotalMinutes + 5) * 2);", "CS-78"),
+    ("var m2g = Math.Round((60 * 24) - ts.TotalMinutes);", "CS-78"),
+    ('var x0i = (s.IndexOf("@")) >= 0;', "CS-108"), ('var x0l = 0 <= s.IndexOf("@");', "CS-108"), ('var x1n = -1 != s.LastIndexOf("@");', "CS-109"),
+    ('var x1f = s.LastIndexOf("@", StringComparison.OrdinalIgnoreCase) >= 0;', "CS-109"),
+    ("hub.Tick += new Action(Elsewhere);", "CS-82"), ("total -= new Money(amount);", "CS-83"),
+)
+# S2 預期值表「該挑」各列(設計審第一輪補的對照:收窄沒有把該挑的形狀一起關掉):(樣本那一行的程式碼, 標 HIT 的列號)
+_CSC_S2_HIT = (
+    ("sum += item.Price;", "CS-82"), ("sum -= item.Price;", "CS-83"), ("sum += Step;", "CS-82"), ("sum += pageSize;", "CS-82"),
+    ("cb += act;", "CS-82"), ("hub.OnShow += Elsewhere.Handle;", "CS-82"),
+    ("if (ok) { sum = 1; }", "CS-81"), ("var c = System.Math.Truncate(x);", "CS-96"),
+    ("var f = Math.Round(ts.TotalHours / 2.0, MidpointRounding.ToEven);", "CS-77"),
+    ("var h = st switch { EntityState.Modified => 1, _ => 0 };", "CS-118"), ("var i = st is EntityState.Unchanged;", "CS-119"),
+    ("[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]", "CS-92"),
+    # 設計審第二輪補的對照:排除改成只看結構之後該挑回來的(功能旗標、沒有引數的 IsEnabled、別的名字帶 LogLevel、沒有接收者或帶引數的環境檢查同名方法)、
+    # 只有負號的、Math 引數裡另一邊是小數常數或變數的、隔一層呼叫或多包一層括號的、位置拿去用的 IndexOf、global:: 開頭的 Truncate
+    ('if (flags.IsEnabled("beta")) n = 8;', "CS-81"), ("if (job.IsEnabled()) n = 8;", "CS-81"), ("if (job.Allows(LogLevel.Debug)) n = 8;", "CS-81"),
+    ("if (IsDevelopment()) n = 8;", "CS-81"), ("if (job.IsDevelopment(n)) n = 8;", "CS-81"), ("if (job.Check(-1))", "CS-81"),
+    ("sum += -delta;", "CS-82"), ("sum -= -delta;", "CS-83"),
+    ("var j2 = Math.Round(ts.TotalMinutes / 60.0);", "CS-78"), ("var k2 = Math.Round(Scale(ts.TotalMinutes), 1);", "CS-78"),
+    ("var p2 = Math.Round(ts.TotalMinutes / rate, 2);", "CS-78"), ("var q2 = Math.Round((ts.TotalMinutes + lag) * 2);", "CS-78"),
+    ('var k7 = s.IndexOf("@") > 0;', "CS-108"), ('var l11 = s.Substring(s.IndexOf("@") + 1);', "CS-108"), ('var l9 = s.LastIndexOf("@") == 3;', "CS-109"),
+    ("var g = global::System.Math.Truncate(x);", "CS-96"),
+    # 代碼審第一輪補的對照:Math 引數經過別的呼叫或三元的(換了編不過,已知限制,照挑)、另一邊是整數變數的、帶起點引數的 IndexOf 存在性檢查
+    # (兩個方向掃的範圍不同,不等價)、比較方向對不上的對調寫法、值型別的 new 累加、global:: 開頭的列舉成員
+    ("var m2h = Math.Round(ok ? ts.TotalMinutes : 0);", "CS-78"), ("var m2i = Math.Round(Math.Abs(ts.TotalMinutes));", "CS-78"),
+    ("var m2k = Math.Round(ts.TotalMinutes * 100 / n);", "CS-78"),
+    ('var x0a = s.IndexOf("@", 1) >= 0;', "CS-108"), ("var x1b = s.LastIndexOf('@', 1) == -1;", "CS-109"), ('var x0s = 0 < s.IndexOf("@");', "CS-108"),
+    ("deadline += new TimeSpan(0, 5, 0);", "CS-82"), ("total -= new Money(5);", "CS-83"), ("total += new(1, 2);", "CS-82"),
+    ("var g0 = global::System.StringComparer.Ordinal;", "CS-88"), ("var g7 = global::Microsoft.EntityFrameworkCore.EntityState.Unchanged;", "CS-119"),
+)
+# S4 釘值:樣本 choice-batch3.cs 裡同一行有新舊兩個呼叫類(API)列的六行 → (程式碼, 只用既有列挑到的列, 加了第三批挑到的列)。
+# 已知行為:同一類別挑錨點最左邊的,新列的錨點在左邊時既有的呼叫類列會被換掉(計劃〈既有列優先〉;真實語料與探針 0 行、構造得出)
+_CSC_API_OVER_API = (
+    ("var t = items.Sum(i => Math.Max(i.A, 0));", "CS-30", "CS-102"),
+    ("var u = ids.Except(done).First();", "CS-19", "CS-112"),
+    ("var v = items.TakeWhile(q => q.Ok).FirstOrDefault();", "CS-20", "CS-113"),
+    ("var w = names.Distinct().OrderBy(n => n).ToList();", "CS-27", "CS-104"),
+    ("var b = items.Where(i => i.A > 0).Distinct().ToList().Single();", "CS-21", "CS-104"),
+    ("var f = Math.Round(ts.TotalHours / 2.0, MidpointRounding.ToEven);", "CS-43", "CS-77"),
+)
+# S9 釘值:45 列各自的 (型錄「候選壞法」欄, 特殊動作, 樣本 choice-batch3.cs 裡標 HIT 的那一行程式碼, 引擎實際換出來的那一行——候選有幾個就有幾行)。
+# 換出來的那一行是照型錄列文「為什麼行為不同」講的兄弟寫法手寫的(不是抄引擎輸出):CS-82、CS-83 的候選欄寫 `$A - $B`、`$A + $B`,
+# 引擎只換運算子記號的第一個字元,所以實際要是 `-=`、`+=`
+_CSC_CANDS = {
+    "CS-76": (("Days",), None, "var a = ts.TotalDays;", ("var a = ts.Days;",)),
+    "CS-77": (("Hours",), None, "var b = (job.End - job.Start).TotalHours;", ("var b = (job.End - job.Start).Hours;",)),
+    "CS-78": (("Minutes",), None, "var c = ts.TotalMinutes;", ("var c = ts.Minutes;",)),
+    "CS-79": (("Seconds",), None, "var d = maybe?.TotalSeconds;", ("var d = maybe?.Seconds;",)),
+    "CS-80": (("Milliseconds",), None, "var e = job.Elapsed.TotalMilliseconds;", ("var e = job.Elapsed.Milliseconds;",)),
+    "CS-81": (("!$X",), None, "if (job.IsReady()) n = 3;", ("if (!job.IsReady()) n = 3;",)),
+    "CS-82": (("$A - $B",), None, "Balance += amount;", ("Balance -= amount;",)),
+    "CS-83": (("$A + $B",), None, "other.Stock -= qty;", ("other.Stock += qty;",)),
+    "CS-84": (("Math.Round($A, $B, MidpointRounding.AwayFromZero)",), None, "var a = Math.Round(x, 2);",
+              ("var a = Math.Round(x, 2, MidpointRounding.AwayFromZero);",)),
+    "CS-85": (("Math.Round($A, MidpointRounding.AwayFromZero)",), None, "var c = Math.Round(x);", ("var c = Math.Round(x, MidpointRounding.AwayFromZero);",)),
+    "CS-86": (("decimal.Round($A, $B, MidpointRounding.AwayFromZero)",), None, "var d = decimal.Round(v, 2);",
+              ("var d = decimal.Round(v, 2, MidpointRounding.AwayFromZero);",)),
+    "CS-87": (("decimal.Round($A, MidpointRounding.AwayFromZero)",), None, "var f = decimal.Round(v);",
+              ("var f = decimal.Round(v, MidpointRounding.AwayFromZero);",)),
+    "CS-88": (("OrdinalIgnoreCase",), None, "var a = new Dictionary<string, int>(StringComparer.Ordinal);",
+              ("var a = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);",)),
+    "CS-89": (("Ordinal",), None, "var b = names.Distinct(StringComparer.OrdinalIgnoreCase);", ("var b = names.Distinct(StringComparer.Ordinal);",)),
+    "CS-90": (("ThenByDescending", "OrderBy"), None, "var a = xs.OrderBy(o => o.Total).ThenBy(o => o.Id).ToList();",
+              ("var a = xs.OrderBy(o => o.Total).ThenByDescending(o => o.Id).ToList();", "var a = xs.OrderBy(o => o.Total).OrderBy(o => o.Id).ToList();")),
+    "CS-91": (("ThenBy",), None, "var b = xs.OrderBy(o => o.Total).ThenByDescending(o => o.Id).ToList();",
+              ("var b = xs.OrderBy(o => o.Total).ThenBy(o => o.Id).ToList();",)),
+    "CS-92": (("WhenWritingDefault",), None, "public JsonSerializerOptions Opt = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };",
+              ("public JsonSerializerOptions Opt = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault };",)),
+    "CS-93": (("WhenWritingNull",), None, "o.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault;",
+              ("o.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;",)),
+    "CS-94": (("None",), None, "var e = s.Split(',', StringSplitOptions.RemoveEmptyEntries);", ("var e = s.Split(',', StringSplitOptions.None);",)),
+    "CS-95": (("RemoveEmptyEntries",), None, "var f = s.Split(',', StringSplitOptions.None);", ("var f = s.Split(',', StringSplitOptions.RemoveEmptyEntries);",)),
+    "CS-96": (("Floor",), None, "var l = decimal.Truncate(v);", ("var l = decimal.Floor(v);",)),
+    "CS-97": (("First",), None, "var d = xs.Last();", ("var d = xs.First();",)),
+    "CS-98": (("FirstOrDefault",), None, "var e = xs.LastOrDefault(o => o.Total > 0);", ("var e = xs.FirstOrDefault(o => o.Total > 0);",)),
+    "CS-99": (("FirstAsync",), None, "var f = await db.Orders.OrderBy(o => o.Id).LastAsync();", ("var f = await db.Orders.OrderBy(o => o.Id).FirstAsync();",)),
+    "CS-100": (("FirstOrDefaultAsync",), None, "var g = await db.Orders.OrderBy(o => o.Id).LastOrDefaultAsync();",
+               ("var g = await db.Orders.OrderBy(o => o.Id).FirstOrDefaultAsync();",)),
+    "CS-101": (("DateTime",), None, "var l = job.Maybe?.UtcDateTime;", ("var l = job.Maybe?.DateTime;",)),
+    "CS-102": (("Max",), None, "var j = xs.Sum(o => o.Total);", ("var j = xs.Max(o => o.Total);",)),
+    "CS-103": (("Min",), None, "var k = xs.Average(o => o.Total);", ("var k = xs.Min(o => o.Total);",)),
+    "CS-104": ((), "drop_call", "var m = ids.Distinct().Count();", ("var m = ids.Count();",)),
+    "CS-105": ((), "drop_call", "from y in g2.DefaultIfEmpty()", ("from y in g2",)),
+    "CS-106": (("TrimEnd",), None, "var i = s.TrimStart('0');", ("var i = s.TrimEnd('0');",)),
+    "CS-107": (("TrimStart",), None, "var j = s.TrimEnd('/');", ("var j = s.TrimStart('/');",)),
+    "CS-108": (("LastIndexOf",), None, "var l = s.IndexOf('.');", ("var l = s.LastIndexOf('.');",)),
+    "CS-109": (("IndexOf",), None, "var m = s.LastIndexOf('.');", ("var m = s.IndexOf('.');",)),
+    "CS-110": (("PadRight",), None, "var n = s.PadLeft(8, '0');", ("var n = s.PadRight(8, '0');",)),
+    "CS-111": (("PadLeft",), None, "var o = s.PadRight(8);", ("var o = s.PadLeft(8);",)),
+    "CS-112": (("Intersect",), None, "var w = ids.Except(ids).ToList();", ("var w = ids.Intersect(ids).ToList();",)),
+    "CS-113": (("SkipWhile",), None, "var y2 = ids.TakeWhile(z => z > 0).ToList();", ("var y2 = ids.SkipWhile(z => z > 0).ToList();",)),
+    "CS-114": (("TakeWhile",), None, "var z2 = ids.SkipWhile(z => z > 0).ToList();", ("var z2 = ids.TakeWhile(z => z > 0).ToList();",)),
+    "CS-115": (("MinBy",), None, "var a3 = xs.MaxBy(z => z.Total);", ("var a3 = xs.MinBy(z => z.Total);",)),
+    "CS-116": (("MaxBy",), None, "var b3 = xs.MinBy(z => z.Total);", ("var b3 = xs.MaxBy(z => z.Total);",)),
+    "CS-117": (("$A.Value",), None, "var e3 = p.Limit.GetValueOrDefault();", ("var e3 = p.Limit.Value;",)),
+    "CS-118": (("Unchanged",), None, "db.Entry(xs[0]).State = EntityState.Modified;", ("db.Entry(xs[0]).State = EntityState.Unchanged;",)),
+    "CS-119": (("Modified",), None, "db.Entry(xs[0]).State = EntityState.Unchanged;", ("db.Entry(xs[0]).State = EntityState.Modified;",)),
+    "CS-120": (("AddDays",), None, "var due = job.Start.AddMonths(1);", ("var due = job.Start.AddDays(1);",)),
+}
+# S10:CS-81 的掃描成本對照用的「下限規則」——三種節點各問一次父節點。語法樹工具取父節點要從樹根往下找、成本跟巢狀深度成正比,
+# 所以這是「每個識別字、成員存取、呼叫都要看一次坐在哪裡」的規則做得到的最低成本;CS-81 跟它比倍數,機器忙的時候兩邊一起慢、比值不變
+_CSC_FLOOR_RULE = ("id: FLOOR\nlanguage: csharp\nseverity: hint\nmessage: floor\nrule:\n  all:\n    - any:\n        - kind: identifier\n"
+                   "        - kind: member_access_expression\n        - kind: invocation_expression\n"
+                   "    - not: {not: {inside: {kind: if_statement, field: condition}}}\n")
+
+
+# S11 釘值:45 條規則各自的 (規則段 sha256 前 16 字(算法同 _csb_segs,註解不算), 排除臂數, 樣本 choice-batch3.cs 標 HIT 那一列的行數, 標 MISS 的行數)。
+# 排除臂 = 規則的 rule 與 constraints 裡每一個 not、any 與 all 清單的每一項、每個正則的每個選項((a|b) 的每一邊、後面接 ? 的群組、短字元集的每個字元;
+# 只管空白與換行的 \s*、[ \t]*、\r? 不算)。2026-12-08 逐臂改壞過、2026-12-09 代碼審第一輪改規則後整套重做:每一臂拿掉之後 -k cs_choice_b3 都會紅
+# (做法在審查卷證 governance/review-reports/CSharp選擇點第三批/evidence/r2-fold/,最新的臂表與逐臂結果在
+# governance/review-reports/code-CSharp選擇點第三批/evidence/r1-fold/)。規則或樣本一動這張表就對不上——那是要你重做列舉與逐臂改壞、再更新這張表,不是只改數字
+# >>> _CSC_ARMS 釘值(機械產生)
+_CSC_ARMS = {
+    'CS-76': ('17c2ce9aabe7d023', 29, 12, 23), 'CS-77': ('35b41cf7ca767189', 29, 13, 22), 'CS-78': ('9242b5c4984bad17', 29, 12, 24),
+    'CS-79': ('0ca7e283d7ce9edd', 29, 12, 23), 'CS-80': ('a337028e6b073bfd', 29, 12, 23), 'CS-81': ('b9478f09d2516b09', 54, 17, 37),
+    'CS-82': ('3a37d8a123ee7302', 56, 19, 44), 'CS-83': ('1f2b35ed754259e1', 56, 15, 41), 'CS-84': ('da770d78bbdf0327', 1, 2, 2),
+    'CS-85': ('144481fd11288d55', 0, 1, 2), 'CS-86': ('eb3739cff822e677', 3, 2, 2), 'CS-87': ('b88f015087a63cae', 2, 2, 2),
+    'CS-88': ('b80592d9f8d23762', 4, 3, 2), 'CS-89': ('2780806454728da1', 4, 3, 2), 'CS-90': ('9a84b020d8d0e212', 5, 2, 3),
+    'CS-91': ('fc371933292d9053', 5, 2, 3), 'CS-92': ('0a723efe16aeb261', 8, 4, 6), 'CS-93': ('bbb18ff1b13536f9', 8, 3, 6),
+    'CS-94': ('c7b8a70d3168572f', 4, 3, 3), 'CS-95': ('559fef682f628efb', 4, 3, 3), 'CS-96': ('fe9709655a31be76', 7, 5, 4),
+    'CS-97': ('2814a465aef55343', 5, 2, 4), 'CS-98': ('6a4a783fd4bb70ef', 5, 2, 3), 'CS-99': ('302d0f30426b2c1c', 5, 2, 3),
+    'CS-100': ('91a4ebbf9b166132', 5, 2, 3), 'CS-101': ('3a7029e2bc71f070', 7, 2, 5), 'CS-102': ('245d243989477838', 5, 3, 3),
+    'CS-103': ('41c0d781e77e62b1', 5, 2, 3), 'CS-104': ('562853b54d58e41e', 3, 4, 2), 'CS-105': ('f100582af9f87bae', 3, 2, 2),
+    'CS-106': ('c042eb19d8e54f61', 5, 2, 3), 'CS-107': ('2e7ca964b1005031', 5, 2, 3), 'CS-108': ('0da426803f4fb86e', 35, 18, 21),
+    'CS-109': ('05190325232e86b5', 35, 17, 21), 'CS-110': ('1bcca05614da3771', 5, 2, 3), 'CS-111': ('0bf173cf66e3bc57', 5, 2, 3),
+    'CS-112': ('e28c8aa8afa5d88a', 5, 3, 3), 'CS-113': ('ea402d5256b9fc58', 5, 3, 3), 'CS-114': ('605b9d142b593fe8', 5, 2, 3),
+    'CS-115': ('bb0d0af628bd9b14', 5, 2, 3), 'CS-116': ('01d6f5f8f0381316', 5, 2, 3), 'CS-117': ('9b82843e6f08f006', 0, 2, 2),
+    'CS-118': ('220fd4dedeffa7f1', 7, 4, 5), 'CS-119': ('ed1dd3a4f8c02da1', 7, 4, 5), 'CS-120': ('ddd6f1a5f18c0114', 5, 2, 3),
+}
+# <<< _CSC_ARMS 釘值
+_CSC_ARMS_TOTAL = 543
+
+
+def _csc_sample():
+    return _csb_paths()[1] / "samples" / "choice-batch3.cs"
+
+
+def t_cs_choice_b3_rows_wellformed():
+    """[CSharp選擇點第三批 S1] C# 型錄第三批的列:檔頭列數等於表裡列數(114);表裡與規則包 CS-76 起的列號恰好是 CS-76 到 CS-120 連號 45 個(沒有空號、
+    沒有多出的);規則檔照類別(API→api.yml、AOR→aor.yml、UOI→uoi.yml),只有 CS-81 是 UOI、CS-82 與 CS-83 是 AOR、其餘 API;45 列「為什麼行為不同」
+    以「問」開頭、出處有網址而且指到驗證筆記(不寫工作樹名);第三批的說明照第二批切三段(「第三批(`CS-76` 起」開頭、帶計劃連結與「試過、沒收」的起頭段,
+    含「既有列優先」的分工段,已知限制與處置段),都排在撤號行之前;已知限制段講到編不過的每一筆都擋推送、CS0121、CS8602、事件接線認不出來的形狀、
+    迴圈游標與 `#if`;檔頭的批次照時間序;撤號行仍是第二批那一行(第三批不新增撤號);CS-82、CS-83 的規則欄寫明實際換出來是 `-=`、`+=`,
+    CS-82 另寫明型別前提只擋得到字串字面值;CS-117 的列文寫了 CS8629 與「每一行都要放行一次」;CS-81 的規則欄寫明迴圈條件整類不收、記錄等級守衛只認
+    `LogLevel.` 引數、功能旗標照收、主機環境檢查不分接收者,CS-108、CS-109 寫明存在性檢查不收;CS-82、CS-83 的「為什麼行為不同」只講業務問題;
+    已知限制段另外講到逾時記成什麼與上限、認不出來的記錄器屬性、存在性檢查認不出來的寫法、頂層敘述。判準來源:計劃預期值表 S1 各列與條款 S1。
+    翻紅釘:拿掉 CS-100 那一列 → 列號集合那條紅;某列「為什麼」不以問開頭 → 問開頭那條紅;分工段拿掉「既有列優先」→ 起頭段與分工段那條紅;
+    已知限制段改名或拿掉「CS8602」→ 三段、已知限制那兩條紅;出處改回工作樹名 → 出處那條紅。"""
+    m, t = _cse_tables()
+    mod, why = m._kt_pack_check()
+    assert mod is not None, why
+    cat, pack, _b2 = _csb_paths()
+    text = cat.read_text(encoding="utf-8")
+    rows = {r["id"]: r for r in t["choice"]}
+    hm = _re_mod.search(r"選擇點表:(\d+) 列", text)
+    check("S1 檔頭寫 114 列、表裡 114 列", bool(hm) and hm.group(1) == "114" and len(t["choice"]) == 114, f"{hm and hm.group(1)} {len(t['choice'])}")
+    new = sorted((i for i in rows if _csb_num(i) >= 76), key=_csb_num)
+    check("S1 表裡 CS-76 起的列恰好是 CS-76 到 CS-120 連號 45 個", new == list(_CSC_NEW) and len(new) == 45, str(new))
+    ids = mod.choice_rule_ids(pack / "rules-choice") or {}
+    rnew = sorted((i for i in ids if i.startswith("CS-") and _csb_num(i) >= 76), key=_csb_num)
+    check("S1 規則包 CS-76 起的規則 id 恰好是同一組 45 個(沒有多出的列號、沒有空號)", rnew == list(_CSC_NEW), str(rnew))
+    if new != list(_CSC_NEW):
+        return
+    check("S1 規則檔照類別:API→api.yml、AOR→aor.yml、UOI→uoi.yml(型錄「ast-grep 規則」欄與規則包同一支)",
+          all(rows[i]["rule_file"] == _CSC_FILES.get(rows[i]["category"]) == ids.get(i) for i in new),
+          str([(i, rows[i]["category"], rows[i]["rule_file"], ids.get(i)) for i in new if rows[i]["rule_file"] != _CSC_FILES.get(rows[i]["category"])]))
+    non_api = {i: (rows[i]["category"], rows[i]["anchor"]) for i in new if rows[i]["category"] != "API"}
+    check("S1 只有 CS-81 是 UOI(運算元起始)、CS-82 與 CS-83 是 AOR(運算子),其餘 42 列是 API", non_api == _CSC_NON_API, str(non_api))
+    bad_why = [i for i in new if not rows[i]["why"].startswith("問")]
+    check("S1 45 列的「為什麼行為不同」都以「問」開頭", not bad_why, str(bad_why))
+    bad_src = [i for i in new if "http" not in rows[i]["source"]]
+    check("S1 45 列的出處都有網址", not bad_src, str(bad_src))
+    i0 = text.find("\n## 選擇點表")
+    intro = text[i0:text.find("\n| 列號 |", i0)] if i0 >= 0 else ""
+    para = next((ln for ln in intro.split("\n") if ln.startswith("第三批(`CS-76` 起")), "")
+    check("S1 說明段有「第三批(`CS-76` 起」開頭的一段,帶計劃連結", bool(para) and "[[Projects/CSharp選擇點第三批_計劃]]" in para, para[:120])
+    heads = [ln for ln in intro.split("\n") if ln.startswith("第三批")]
+    check("S1 第三批的說明照第二批切三段(起頭段、跟既有列的分工、已知限制),都排在撤號行之前",
+          len(heads) == 3 and heads[1].startswith("第三批跟既有列的分工") and heads[2].startswith("第三批已知限制與處置")
+          and intro.find(heads[2]) < intro.find("已撤列號"), str([h[:20] for h in heads]))
+    check("S1 起頭段寫了「試過、沒收」、分工那一段寫了「既有列優先」", "試過、沒收" in para and len(heads) > 1 and "既有列優先" in heads[1], para[:120])
+    limits = intro[intro.find("第三批已知限制與處置"):intro.find("已撤列號")] if len(heads) == 3 else ""
+    check("S1 已知限制那一段講到:編不過的每一筆都擋推送要人放行、CS0121、CS8602、事件接線認不出來的形狀、迴圈游標、`#if`",
+          all(w in limits for w in ("都會擋推送", "CS0121", "CS8602", "事件接線認不出來", "迴圈游標", "`#if`")), limits[:200])
+    check("S1 已知限制那一段另外講到:迴圈壞法跑到逾時記成什麼、認不出來的記錄器屬性、存在性檢查認不出來的寫法、頂層敘述的區域函式",
+          all(w in limits for w in ("跑超過時限", "至少 20 秒", "IsDebugEnabled", "存在性檢查", "頂層敘述")), limits[:200])
+    head3 = text.split("\n")[2] if text.count("\n") > 2 else ""
+    check("S1 檔頭的批次照時間序(第一批、第二批、第三批)", 0 <= head3.find("第一批") < head3.find("第二批") < head3.find("第三批"), head3[:160])
+    src_bad = [i for i in new if "Verification/2026-12-08_CSharp選擇點第三批_開工前硬門" not in rows[i]["source"]]
+    check("S1 45 列的出處都指到驗證筆記(不寫工作樹名)", not src_bad and "choice-b2" not in text, str(src_bad))
+    retired = [ln for ln in text.split("\n") if "已撤列號" in ln]
+    check("S1 撤號行仍恰好一行、就是第二批那六個號(第三批是連號,不新增撤號)", retired == ["已撤列號:CS-49、CS-57、CS-66、CS-69、CS-70、CS-71"], str(retired))
+    lines = {i: next((ln for ln in text.split("\n") if ln.startswith(f"| {i} |")), "") for i in ("CS-81", "CS-82", "CS-83", "CS-108", "CS-109", "CS-117")}
+    check("S1 CS-81 的規則欄寫明:迴圈條件整類不收、記錄等級守衛只認引數是 `LogLevel.` 成員的、功能旗標照收、主機環境檢查不分接收者",
+          all(w in lines["CS-81"] for w in ("迴圈條件整類不收", "`LogLevel.`", "功能旗標", "不分接收者")), lines["CS-81"][:200])
+    check("S1 CS-108、CS-109 的規則欄寫明存在性檢查不收", "存在性檢查不收" in lines["CS-108"] and "存在性檢查不收" in lines["CS-109"], "")
+    check("S1 CS-82、CS-83 的「為什麼行為不同」只講業務問題(引擎怎麼換寫在規則欄;這一欄會原樣印給只看得到這一列的人,不能寫「同 CS-82」)",
+          all("候選" not in rows[i]["why"] and "CS-" not in rows[i]["why"] and "引擎" not in rows[i]["why"] for i in ("CS-82", "CS-83")),
+          str([rows[i]["why"] for i in ("CS-82", "CS-83")]))
+    check("S1 CS-82、CS-83 的規則欄寫明實際換出來是 `$A -= $B`、`$A += $B`", "實際換出來是 `$A -= $B`" in lines["CS-82"] and "實際換出來是 `$A += $B`" in lines["CS-83"], "")
+    check("S1 CS-117 的列文寫了可空警告當錯誤時編不過(CS8629)、這種專案每一行都要放行一次", "CS8629" in lines["CS-117"] and "每一行都要放行一次" in lines["CS-117"], "")
+    check("S1 CS-82 的規則欄寫明型別前提只擋得到字面值(字串變數照挑、CS0019)", "只擋得到字串字面值" in lines["CS-82"] and "CS0019" in lines["CS-82"], "")
+
+
+def t_cs_choice_b3_samples():
+    """[CSharp選擇點第三批 S2] 第三批樣本 choice-batch3.cs:45 列每列至少一個 HIT、至少一個 MISS 標記;預期值表「不該挑」各行都在而且標了 MISS、
+    「該挑」各行(收窄沒有關過頭的對照:數值累加、認不出來的兩種事件形狀、Math 的 Truncate、原始碼產生器的全域設定…)都在而且標了 HIT;
+    真的語法樹工具掃整包:每個標記對得上,自檢 114 列、問題 0 個(命令列離開碼 0);把 CS-82 一個命中標記改成不中 → 自檢回報 CS-82 的問題。
+    判準來源:計劃預期值表 S2 各列。翻紅釘:樣本少一行 MISS → 那一列的「不該挑」紅;規則漏排除(例:CS-82 拿掉「右邊是同一個型別的方法」那一種
+    事件接線排除)→ 整包 0 問題那條紅;規則排除過頭(例:CS-92 的排除放寬回所有標註)→ 整包 0 問題那條紅;自檢不核標記 → 改標記那條紅。"""
+    m, _t = _cse_tables()
+    mod, why = m._kt_pack_check()
+    assert mod is not None, why
+    cat, pack, _b2 = _csb_paths()
+    b3 = _csc_sample()
+    check("S2 第三批樣本 configs/ast-grep/csharp-choice/samples/choice-batch3.cs 存在", b3.is_file(), str(b3))
+    if not b3.is_file():
+        return
+    marks = _csb_marks(b3.read_text(encoding="utf-8"))
+    hit_rows = {r for _k, _c, kind, rs in marks if kind == "HIT" for r in rs}
+    miss_rows = {r for _k, _c, kind, rs in marks if kind == "MISS" for r in rs}
+    check("S2 45 列每一列在 choice-batch3.cs 至少有一個 HIT 標記", set(_CSC_NEW) <= hit_rows, str(sorted(set(_CSC_NEW) - hit_rows, key=_csb_num)))
+    check("S2 45 列每一列在 choice-batch3.cs 至少有一個 MISS 標記", set(_CSC_NEW) <= miss_rows, str(sorted(set(_CSC_NEW) - miss_rows, key=_csb_num)))
+    stray = sorted({r for _k, _c, _kind, rs in marks for r in rs if r not in _CSC_NEW})
+    check("S2 choice-batch3.cs 只標第三批的列號", not stray, str(stray))
+    for snip, rid in _CSC_S2_MISS:
+        check(f"S2 不該挑 {rid}:樣本有 `{snip}` 那一行、標 MISS {rid}",
+              any(snip in code and kind == "MISS" and rid in rs for _k, code, kind, rs in marks), "")
+    for snip, rid in _CSC_S2_HIT:
+        check(f"S2 該挑 {rid}(收窄的對照):樣本有 `{snip}` 那一行、標 HIT {rid}",
+              any(code == snip and kind == "HIT" and rid in rs for _k, code, kind, rs in marks), "")
+    sg = _ktpack_sg()
+    if not sg:
+        raise _SrcOnly("沒裝 ast-grep,S2 真掃那一半沒驗到")
+    tables, probs = mod.choice_pack_problems(sg, cat, pack, **_csb_kw(m))
+    check("S2 真的語法樹工具掃整包樣本:每個標記對得上 → 選擇點表 114 列、問題 0 個", probs == [] and len(tables["choice"]) == 114,
+          f"{len(tables['choice'])} {str(probs)[:600]}")
+    tmp, c2, p2 = _css_pack_copy()
+    try:
+        s3 = p2 / "samples" / "choice-batch3.cs"
+        txt = s3.read_text(encoding="utf-8")
+        assert txt.count("Balance += amount; // HIT CS-82") == 1
+        s3.write_text(txt.replace("Balance += amount; // HIT CS-82", "Balance += amount; // MISS CS-82"), encoding="utf-8")
+        _tb, pr = mod.choice_pack_problems(sg, c2, p2, **_csb_kw(m))
+        check("S2 副本把 `Balance += amount;` 的 HIT 改成 MISS:自檢回報 CS-82 的問題", any(a == "CS-82" for a, _b in pr), str(pr)[:300])
+    finally:
+        _ck_cleanup(tmp)
+
+
+def t_cs_choice_b3_no_new_vocab():
+    """[CSharp選擇點第三批 S3] 第三批 45 列類別只有 API、AOR、UOI,錨點只有方法名、整個呼叫、運算元起始、運算子,特殊動作只有「(拿掉呼叫)」,
+    沒有型別前提以外的新欄位寫法(「需補的 import」都是「(無)」);第二批 22 列的列文與 22 條規則段的 sha256 跟第三批實作時釘下的相同(加第三批沒動到既有列;
+    第一批 47 列的釘子在 t_cs_choice_biz_no_new_vocab)。判準來源:計劃預期值表 S3 各列、條款 S3。
+    翻紅釘:第三批某列改用「陳述起始」→ 錨點那條紅;改第二批任一列一個字 → 列文釘值那條紅;改第二批規則一個字 → 規則段那條紅。"""
+    import hashlib
+    _m, t = _cse_tables()
+    cat, pack, _b2 = _csb_paths()
+    new = [r for r in t["choice"] if _csb_num(r["id"]) >= 76]
+    check("S3 CS-76 起有 45 列,類別只有 API、AOR、UOI", len(new) == 45 and {r["category"] for r in new} == {"API", "AOR", "UOI"},
+          f"{len(new)} {sorted({r['category'] for r in new})}")
+    check("S3 CS-76 起的錨點只有方法名、整個呼叫、運算元起始、運算子",
+          len(new) == 45 and {r["anchor"] for r in new} == {"方法名", "整個呼叫", "運算元起始", "運算子"}, str(sorted({r["anchor"] for r in new})))
+    sp = sorted({r["special"] for r in new if r.get("special")})
+    check("S3 CS-76 起的特殊動作只有拿掉呼叫(沒有刪掉陳述)", sp == ["drop_call"], str(sp))
+    text = cat.read_text(encoding="utf-8")
+    got_rows = {}
+    for ln in text.split("\n"):
+        mm = _re_mod.match(r"^\| (CS-(\d+)) \|", ln)
+        if mm and 48 <= int(mm.group(2)) <= 75:
+            got_rows[mm.group(1)] = hashlib.sha256(ln.encode("utf-8")).hexdigest()[:16]
+    diff = sorted((k for k in set(got_rows) | set(_CSC_B2_ROWS) if got_rows.get(k) != _CSC_B2_ROWS.get(k)), key=_csb_num)
+    check("S3 第二批 CS-48 到 CS-75 的列文跟第三批實作時釘下的 sha256 相同(22 列)", not diff and len(got_rows) == 22, str(diff))
+    segs = {k: v for k, v in _csb_segs(pack).items() if k.startswith("CS-") and 48 <= _csb_num(k) <= 75}
+    diff = sorted((k for k in set(segs) | set(_CSC_B2_SEGS) if segs.get(k) != _CSC_B2_SEGS.get(k)), key=_csb_num)
+    check("S3 第二批 22 條規則段(規則檔與內容)跟第三批實作時釘下的 sha256 相同", not diff and len(segs) == 22,
+          str([(k, segs.get(k), _CSC_B2_SEGS.get(k)) for k in diff])[:500])
+
+
+def _csc_line_picks(m, t, src, scan):
+    """一份 C# 原文每一行挑到的列號 → {行號: 列號}(走 _choice_file_points,同六個入口的挑法;沒有壞法的行不在裡面)。"""
+    n = len(src.split("\n"))
+    out = {}
+    for p in m._choice_file_points(_CS_MAIN, src, list(range(1, n + 1)), scan, t):
+        if p.get("mutant"):
+            out[p["line"]] = p["mutant"]["row"]
+    return out
+
+
+def _csc_old_only(scan):
+    """真掃命中拿掉第三批(CS-76 起)的列 → 只剩既有列的命中(模擬加第三批之前的規則包)。"""
+    return {**scan, "choice": [h for h in scan["choice"] if not (h["rule"].startswith("CS-") and _csb_num(h["rule"]) >= 76)]}
+
+
+def t_cs_choice_b3_existing_rows_first():
+    """[CSharp選擇點第三批 S4] 新列不搶既有列原本會挑的行。小樣本:`total += a * b;` 挑 CS-12(不是 CS-82)、`total -= a - b;` 挑 CS-11(不是 CS-83)、
+    `if (ok && done) n = 1;` 挑 CS-7、`if (ok) n = n + 1;` 挑 CS-10、`var u = ok ? n + 1 : 2;` 挑 CS-10、`if (a > b) total += a;` 挑 CS-1
+    (都不是 CS-81、CS-82);`Math.Round(ts.TotalMinutes / 60, 2, MidpointRounding.AwayFromZero)` 挑 CS-44(不是換了編不過的 CS-78)、
+    `s.IndexOf("@") >= 0` 挑 CS-3(不是換了行為不變的 CS-108);對照:`total += a;` 挑 CS-82、`total -= a;` 挑 CS-83、本體在下一行的 `if (ok)` 挑 CS-81(收窄沒有把新列整個關掉)。
+    整包樣本(samples/ 每一支 .cs)逐行比:只用既有列挑得到壞法的行,加了第三批之後挑到的還是同一列——例外只有兩種:新的 API 列排在較低等級的既有列之前
+    (等級表:兄弟寫法先,引擎既有的挑法),以及同一行有新舊兩個 API 列、新列的錨點在左邊(同類別挑最左邊;已知行為,樣本 choice-batch3.cs 的六行逐行釘住
+    新舊各挑哪一列,多一行少一行都紅);跟既有運算子列同一級的 CS-81、CS-82、CS-83 一行都不准搶。判準來源:計劃預期值表 S4 各列、條款 S4。
+    翻紅釘:CS-82 的規則拿掉「指派裡有二元或前綴運算式的不收」→ `total += a * b;` 那條與整包那條紅;CS-81 加回 &&、|| 運算元 → `if (ok && done)` 那條紅;
+    樣本多一行 `var z = ids.Except(done).Single();` → 六行已知行為那條紅。"""
+    m, t = _cse_tables()
+    if not _ktpack_sg():
+        raise _SrcOnly("沒驗到:本機沒裝 ast-grep,S4 略過")
+    body = ("        var total = 0; var n = 0; var ok = a > 0; var done = b > 0;\n"   # 7
+            "        total += a * b;\n"            # 8
+            "        total -= a - b;\n"            # 9
+            "        if (ok && done) n = 1;\n"     # 10
+            "        if (ok) n = n + 1;\n"         # 11
+            "        var u = ok ? n + 1 : 2;\n"    # 12
+            "        if (a > b) total += a;\n"     # 13
+            "        total += a;\n"                # 14
+            "        total -= a;\n"                # 15
+            "        if (ok)\n"                    # 16
+            "        {\n"
+            "            n = n * 2;\n"
+            "        }\n"
+            "        var r = Math.Round(ts.TotalMinutes / 60, 2, MidpointRounding.AwayFromZero);\n"   # 20
+            "        var has = s.IndexOf(\"@\") >= 0;\n"                                             # 21
+            "        return total > n + u;\n")
+    src = _cs_wrap(body)
+    scan = _cse_real_scan(m, src)
+    full, old = _csc_line_picks(m, t, src, scan), _csc_line_picks(m, t, src, _csc_old_only(scan))
+    want = {8: "CS-12", 9: "CS-11", 10: "CS-7", 11: "CS-10", 12: "CS-10", 13: "CS-1", 20: "CS-44", 21: "CS-3"}
+    for ln, rid in want.items():
+        check(f"S4 第 {ln} 行 `{src.split(chr(10))[ln - 1].strip()}`:只用既有列挑 {rid},加了第三批還是挑 {rid}",
+              old.get(ln) == rid and full.get(ln) == rid, f"old={old.get(ln)} full={full.get(ln)}")
+    check("S4 對照:`total += a;` 挑 CS-82、`total -= a;` 挑 CS-83、本體在下一行的 `if (ok)` 挑 CS-81(只用既有列時這三行沒有壞法)",
+          (full.get(14), full.get(15), full.get(16)) == ("CS-82", "CS-83", "CS-81") and not {14, 15, 16} & set(old), f"{full} {old}")
+    tier = (m._kt_pack_check()[0]).CHOICE_TIERS
+    cat_of = {r["id"]: r["category"] for r in t["choice"]}
+    files = sorted((_csb_paths()[1] / "samples").glob("*.cs"))
+    stolen, same_tier, api_api, lower, seen = [], [], [], 0, 0
+    for f in files:
+        s = f.read_text(encoding="utf-8")
+        code = s.split("\n")
+        sc = m._choice_scan(Path(_REPO_ROOT_FOR_CS), {"a.cs": s}, 120, lang="csharp")[0]["a.cs"]
+        fu, ol = _csc_line_picks(m, t, s, sc), _csc_line_picks(m, t, s, _csc_old_only(sc))
+        for ln, rid in ol.items():
+            seen += 1
+            got = fu.get(ln)
+            if got == rid:
+                continue
+            if got in _CSC_SAME_TIER or got is None or _csb_num(got) < 76:
+                same_tier.append((f.name, ln, rid, got))
+            elif cat_of[got] == "API" and tier[cat_of[rid]] > tier["API"]:
+                lower += 1
+            elif cat_of[got] == "API" and cat_of[rid] == "API":
+                api_api.append((f.name, code[ln - 1].split("//")[0].strip(), rid, got))
+            else:
+                stolen.append((f.name, ln, rid, got))
+    check("S4 整包樣本有夠多行可比(只用既有列挑得到壞法的行超過 100 行、樣本至少 5 支)", seen > 100 and len(files) >= 5, f"{seen} {len(files)}")
+    check("S4 整包樣本:CS-81、CS-82、CS-83 沒有搶走任何一行既有列原本挑的(也沒有行因為加了第三批而沒壞法或換成別的既有列)", not same_tier, str(same_tier)[:400])
+    check("S4 整包樣本:新的 API 列排在較低等級的既有列之前的行有出現(等級表的既有挑法,這一種不算搶)", lower > 0, str(lower))
+    check("S4 整包樣本:新的 API 列換掉既有 API 列的行,恰好是 choice-batch3.cs 那六行已知行為(同類別挑錨點最左邊;逐行釘新舊各挑哪一列)",
+          sorted(api_api) == sorted(("choice-batch3.cs",) + x for x in _CSC_API_OVER_API), str(sorted(api_api))[:600])
+    check("S4 整包樣本:除了上面兩種,沒有別種換列", not stolen, str(stolen)[:400])
+
+
+def t_cs_choice_b3_candidates():
+    """[CSharp選擇點第三批 S9] 第三批 45 列逐列釘:型錄「候選壞法」欄與特殊動作等於釘值;每一列在樣本 choice-batch3.cs 挑一個標 HIT 的行,真掃之後用引擎
+    實際套用、取那一列的全部候選,換出來的那一行文字等於釘值(候選有兩個的列兩行都要對)。釘值照型錄「為什麼行為不同」講的兄弟寫法手寫:CS-82、CS-83 的候選欄
+    寫 `$A - $B`、`$A + $B`,實際要換出 `-=`、`+=`。判準來源:計劃預期值表 S9、條款 S9。
+    翻紅釘:型錄 CS-97 的候選 `First` 改成 `Single` → 那一列的候選欄與換出來的那一行兩條紅;CS-82 的候選改成 `$A * $B` → 換出 `*=`,兩條紅;
+    CS-104 拿掉「(拿掉呼叫)」→ 特殊動作那條紅。"""
+    m, t = _cse_tables()
+    rows = {r["id"]: r for r in t["choice"]}
+    check("S9 釘值涵蓋第三批 45 列(一列不多一列不少)", sorted(_CSC_CANDS, key=_csb_num) == list(_CSC_NEW), str(sorted(set(_CSC_NEW) ^ set(_CSC_CANDS))))
+    for rid in _CSC_NEW:
+        cands, special, _code, _want = _CSC_CANDS[rid]
+        r = rows.get(rid) or {}
+        check(f"S9 {rid} 型錄的候選壞法欄是 {list(cands)}、特殊動作是 {special}",
+              tuple(r.get("candidates") or ()) == cands and r.get("special") == special, f"{r.get('candidates')} {r.get('special')}")
+    src = _csc_sample().read_text(encoding="utf-8")
+    marks = _csb_marks(src)
+    scan = _cse_real_scan(m, src)
+    if scan is None:
+        raise _SrcOnly("沒裝 ast-grep,S9 引擎實際套用那一半沒驗到")
+    for rid in _CSC_NEW:
+        _cands, _special, code, want = _CSC_CANDS[rid]
+        lns = [k for k, c, kind, rs in marks if c == code and kind == "HIT" and rid in rs]
+        check(f"S9 {rid} 樣本有恰好一行 `{code}` 標 HIT {rid}", len(lns) == 1, str(lns))
+        if len(lns) != 1:
+            continue
+        got = [(r, new.split("//")[0].strip()) for r, _tpl, new, _f in _cse_cands(m, t, src, scan["choice"], lns[0], errors=scan["error"])]
+        check(f"S9 {rid} `{code}`:引擎用這一列換出來的那一行恰好是釘值(共 {len(want)} 行;同一行別的列的候選不算)",
+              sorted(n for r, n in got if r == rid) == sorted(want), str([x for x in got if x[0] == rid])[:300])
+
+
+def t_cs_choice_b3_exclusion_arms():
+    """[CSharp選擇點第三批 S11] 第三批 45 條規則的排除條件逐臂有樣本:釘值表 _CSC_ARMS 涵蓋恰好 45 列;每條規則的規則段(註解不算)跟逐臂改壞那一次釘下的
+    sha256 相同;樣本 choice-batch3.cs 裡每一列標 HIT、標 MISS 的行數等於釘值;有排除臂的列兩種標記都至少一行;臂數合計等於釘值。
+    這支守的是「規則與樣本從逐臂改壞那一次之後沒有被單獨動過」——真正讓改壞翻紅的是 S2 的整包自檢(每個標記對得上)。
+    判準來源:計劃預期值表 S11、條款 S11;臂表與逐臂結果在審查卷證(設計審 evidence/r2-fold/、代碼審 evidence/r1-fold/)。
+    翻紅釘:規則加一個沒樣本的排除條件 → 規則段那條紅;樣本拿掉任一行標記 → 標記數那條紅;釘值表少一列 → 涵蓋那條紅。"""
+    cat, pack, _b2 = _csb_paths()
+    check("S11 排除臂釘值涵蓋第三批 45 列(一列不多一列不少)", sorted(_CSC_ARMS, key=_csb_num) == list(_CSC_NEW), str(sorted(set(_CSC_NEW) ^ set(_CSC_ARMS))))
+    segs = _csb_segs(pack)
+    marks = _csb_marks(_csc_sample().read_text(encoding="utf-8"))
+    for rid in _CSC_NEW:
+        seg, arms, hit, miss = _CSC_ARMS.get(rid, ("", -1, -1, -1))
+        check(f"S11 {rid} 的規則段跟逐臂改壞那一次相同(動了規則就要重做列舉與逐臂改壞)", (segs.get(rid) or ("", ""))[1] == seg, str(segs.get(rid)))
+        got = (sum(1 for _k, _c, kind, rs in marks if kind == "HIT" and rid in rs), sum(1 for _k, _c, kind, rs in marks if kind == "MISS" and rid in rs))
+        check(f"S11 {rid} 樣本標 HIT {hit} 行、標 MISS {miss} 行(少一行就有排除臂沒人釘)", got == (hit, miss), str(got))
+        check(f"S11 {rid} 有 {arms} 個排除臂:有排除臂的列 HIT、MISS 標記各至少一行", arms == 0 or (got[0] >= 1 and got[1] >= 1), str(got))
+    check("S11 排除臂合計等於釘值(逐臂改壞那一次的臂數)", sum(v[1] for v in _CSC_ARMS.values()) == _CSC_ARMS_TOTAL, str(sum(v[1] for v in _CSC_ARMS.values())))
+
+
+def _csc_sg_cost(sg, cfg, flt, target):
+    """用真的語法樹工具掃 target、只跑 id 符合 flt 的規則 → (兩次裡較短的秒數, 輸出位元組數);輸出寫檔不進記憶體。"""
+    import time as _time
+    best, size = None, 0
+    for _ in range(2):
+        with tempfile.TemporaryFile() as out:
+            t0 = _time.monotonic()
+            subprocess.run([sg, "scan", "--config", str(cfg), "--filter", flt, "--json=stream", str(target)], stdout=out, stderr=subprocess.DEVNULL,
+                           check=False, timeout=600)
+            el = _time.monotonic() - t0
+            size = out.tell()
+        best = el if best is None or el < best else best
+    return best, size
+
+
+def t_cs_choice_b3_deep_nesting_scan():
+    """[CSharp選擇點第三批 S10] CS-81 在深層巢狀的大檔掃得完、輸出不爆:自造兩支檔(1000 節的方法鏈;2000 條的 else-if 鏈),只跑 CS-81,
+    跟「下限規則」(同三種節點各問一次父節點——這種規則做得到的最低成本)比:時間不超過下限的 2 倍加 0.3 秒,else-if 那支的輸出小於 10MB。
+    比倍數不比絕對秒數:機器忙的時候兩邊一起慢。判準來源:計劃預期值表 S10、條款 S10(門檻的來歷在計劃〈效能〉:修好的寫法約等於下限,
+    三種原寫法各是下限的 4 倍以上或輸出上百 MB)。
+    翻紅釘:CS-81 的 `not: {not: {inside…}}` 改回直接 `inside` → 輸出那條紅(命中帶整條鏈的原文);「子樹裡沒有二元或前綴運算式」排回最前面 →
+    方法鏈那條紅;if 的排除改回掃整個陳述 → else-if 那條紅。"""
+    sg = _ktpack_sg()
+    if not sg:
+        raise _SrcOnly("沒裝 ast-grep,S10 沒驗到")
+    _cat, pack, _b2 = _csb_paths()
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-csc-"))
+    try:
+        (tmp / "floor" / "r").mkdir(parents=True)
+        (tmp / "floor" / "sgconfig.yml").write_text("ruleDirs:\n  - r\n", encoding="utf-8")
+        (tmp / "floor" / "r" / "floor.yml").write_text(_CSC_FLOOR_RULE, encoding="utf-8")
+        chain = "        var r = xs" + "".join(f"\n            .Where(x{i} => x{i}.Ok).Select(y{i} => y{i})" for i in range(1000)) + ";\n"
+        elseif = "        if (a0) { n = 0; }\n" + "".join(f"        else if (a{i}) {{ n = {i}; }}\n" for i in range(1, 2000))
+        res = {}
+        for name, body in (("chain", chain), ("elseif", elseif)):
+            (tmp / name).mkdir()
+            (tmp / name / "a.cs").write_text("class C {\n    void M() {\n" + body + "    }\n}\n", encoding="utf-8")
+            res[name] = (_csc_sg_cost(sg, pack / "sgconfig.yml", "^CS-81$", tmp / name), _csc_sg_cost(sg, tmp / "floor" / "sgconfig.yml", "^FLOOR$", tmp / name))
+        (ct, _cn), (cf, _cfn) = res["chain"]
+        (et, en), (ef, efn) = res["elseif"]
+        check("S10 對照有效:下限規則在 else-if 那支有命中(規則真的載入、真的在問父節點;方法鏈那支沒有 if,本來就 0 命中)", efn > 0, str(efn))
+        check("S10 else-if 鏈 2000 條:CS-81 的條件都有命中(輸出不是空的)、輸出小於 10MB(命中不帶外層整條鏈的原文)", 0 < en < 10_000_000, str(en))
+        check("S10 方法鏈 1000 節:CS-81 的時間不超過下限規則的 2 倍加 0.3 秒", ct <= 2 * cf + 0.3, f"CS-81 {ct:.2f} 秒、下限 {cf:.2f} 秒")
+        check("S10 else-if 鏈 2000 條:CS-81 的時間不超過下限規則的 2 倍加 0.3 秒", et <= 2 * ef + 0.3, f"CS-81 {et:.2f} 秒、下限 {ef:.2f} 秒")
+    finally:
+        _ck_cleanup(tmp)
+
+
+def t_cs_choice_b3_docs_synced():
+    """[CSharp選擇點第三批 S5] 文件跟型錄同步:README 與英文版 README.en.md 的 C# 那一段都寫了三批的列數(47、22、45,共 114);
+    skills/csharp-idioms/SKILL.md 不必改;choice-batch3.cs 有守檔節點(Systems/csharp規則包 的 about_code 列了它)。判準來源:計劃條款 S5。
+    翻紅釘:README 留著「共 69 列」→ README 那條紅;英文版留著「69 in total」→ 英文版那條紅;守檔節點沒列樣本檔 → 守檔那條紅。"""
+    root = Path(_REPO_ROOT_FOR_CS)
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    para = next((ln for ln in readme.split("\n") if "C# 第一版" in ln), "")
+    check("S5 README 的 C# 那一段寫了第一批 47 列、第二批 22 列、第三批 45 列、共 114 列,沒有留著「共 69 列」",
+          all(w in para for w in ("第一批 47 列", "第二批 22 列", "第三批 45 列", "共 114 列")) and "共 69 列" not in readme, para[:160])
+    readme_en = (root / "README.en.md").read_text(encoding="utf-8")
+    para_en = next((ln for ln in readme_en.split("\n") if "C# first version" in ln), "")
+    check("S5 英文版 README 的 C# 那一段寫了三批的列數(47、22、45,共 114),沒有留著「69 in total」",
+          all(w in para_en for w in ("47 rows in the first batch", "22 in the second", "45 in the third", "114 in total")) and "69 in total" not in readme_en,
+          para_en[:200])
+    note = (root / "docs" / "lumos-toolchain-knowledge" / "Systems" / "csharp規則包.md").read_text(encoding="utf-8")
+    head = note.split("\n---\n", 1)[0]
+    check("S5 Systems/csharp規則包 的 about_code 列了 configs/ast-grep/csharp-choice/samples/choice-batch3.cs",
+          "configs/ast-grep/csharp-choice/samples/choice-batch3.cs" in head, "")
 
 
 def t_cs_skill_points_to_catalog():

@@ -1,0 +1,31 @@
+# 改到的規則各一個最壞輸入:修補前、修補後各量(兩次取短)。用法: perf_c1_new.py
+import subprocess, time, os
+E = "<實驗目錄>"
+packs = [("修補前", E + "/base/csharp-choice"), ("修補後", "<工作樹>/configs/ast-grep/csharp-choice")]
+def wrap(body): return "class C {\n    void M() {\n" + body + "    }\n}\n"
+N = 2000
+ins = [
+ ("Math 引數是 2000 層的二元運算式(一個成員加 2000 個整數常數)", "^CS-78$", wrap("        var a = Math.Round(ts.TotalMinutes" + " + 1" * N + ");\n")),
+ ("Math 引數裡 2000 個同名成員相加", "^CS-78$", wrap("        var a = Math.Round(" + " + ".join(["ts.TotalMinutes"] * N) + ");\n")),
+ ("Math 引數包 2000 層括號", "^CS-78$", wrap("        var a = Math.Round(" + "(" * N + "ts.TotalMinutes" + ")" * N + " / 60);\n")),
+ ("4000 行 Math.Round(ts.TotalMinutes * 100 / 60)", "^CS-78$", wrap("".join(f"        var a{i} = Math.Round(ts.TotalMinutes * 100 / 60);\n" for i in range(4000)))),
+ ("IndexOf 外面包 2000 層括號再比 >= 0", "^CS-108$", wrap("        var a = " + "(" * N + "s.IndexOf(x)" + ")" * N + " >= 0;\n")),
+ ("4000 行 0 <= s.IndexOf(x, StringComparison.Ordinal)", "^CS-108$", wrap("".join(f"        var a{i} = 0 <= s.IndexOf(x, StringComparison.Ordinal);\n" for i in range(4000)))),
+ ("IndexOf 一個呼叫 2000 個引數", "^CS-108$", wrap("        var a = s.IndexOf(" + ", ".join(["x"] * N) + ") >= 0;\n")),
+ ("4000 行 total += new Money(5)", "^CS-82$", wrap("".join("        total += new Money(5);\n" for i in range(4000)))),
+ ("+= 右邊 new 巢狀 1000 層", "^CS-82$", wrap("        total += " + "new A(" * 1000 + "1" + ")" * 1000 + ";\n")),
+ ("+= 右邊的 new 帶 2000 個引數", "^CS-82$", wrap("        total += new A(" + ", ".join(["x"] * N) + ");\n")),
+ ("4000 行 global::System.StringComparer.Ordinal", "^CS-88$", wrap("".join(f"        var a{i} = global::System.StringComparer.Ordinal;\n" for i in range(4000)))),
+]
+for k, (name, flt, src) in enumerate(ins):
+    d = f"{E}/perf/n-{k}"; os.makedirs(d, exist_ok=True); open(d + "/a.cs", "w").write(src)
+    row = [name]
+    for pn, root in packs:
+        for f in (flt, None):
+            best = None
+            for _ in range(2):
+                cmd = ["ast-grep", "scan", "--config", root + "/sgconfig.yml", "--json=stream"] + (["--filter", f] if f else []) + [d]
+                t = time.time(); r = subprocess.run(cmd, capture_output=True); dt = time.time() - t
+                best = dt if best is None else min(best, dt)
+            row.append(f"{pn}{'只跑 ' + flt.strip('^$') if f else '整包'} {best:.2f} 秒/{len(r.stdout) // 1024}KB")
+    print("\t".join(row), flush=True)
