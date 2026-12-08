@@ -2494,8 +2494,8 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
                                 f"{_kill_esc(rel)}: [test:{_kill_esc(seg)}] 平台前綴 '{_kill_esc(_pe.prefix)}' 未定義於 platforms"
                                 f"({_kill_esc(', '.join(split))})")   # 筆記與設定來的字一律跳脫(代碼審第 3、4 輪資安席)
                             continue
-                        if name in methods_for(plat):
-                            continue  # 真實測試方法(依該平台 profile 認 attr)
+                        if _test_ref_hit(name, plat, methods_for) is not None:
+                            continue  # 真實測試方法(依該平台 profile 認 attr;C# 的 類別.方法 取方法段比)
                         _attr = pdata["platforms"][plat]["profile"]["attr_hint"]
                         _mig = _anchor_migration_hint(pdata["platforms"][plat], name)
                         if name in hay_for(plat):
@@ -16623,7 +16623,7 @@ def clause_bindings(text, split, default, methods_for, hay_for, profile_of=None)
             continue
         worst = 0
         for pl, n in pairs:
-            if n in methods_for(pl):
+            if _test_ref_hit(n, pl, methods_for, profile_of=profile_of) is not None:
                 continue
             hay = hay_for(pl) or ""
             if re.search(r"^[ \t]*def\s+" + re.escape(n) + r"\s*\(", hay, re.M):
@@ -16839,10 +16839,12 @@ def _spec_gate_runnable(items, plats, clauses=None):
 def _spec_gate_judge_items(rr, items, per_prof, loose_for):
     """一批測試逐支判(規格閘條款、相依回歸、推送前,與修正關卡第 4 項共用;Projects/代碼審修正關卡第0步_計劃):
     `_run_bound_tests` 跑一批 → 每支用 `_ran_count`、`_spec_gate_declared`、`_spec_gate_verdict` 判。
+    `_run_bound_tests` 判紅、但 noresult 旁路說那一次沒有任何測試結果的(測試指令自己沒跑起來)改判 weak,原因是 `_run_no_result_why` 那句。
     回 (rows, err):rows=[(編號, 平台, 方法, red|green|weak, 原因, 失敗細節)],失敗細節是 `_run_bound_tests` 結果的第 5 個值
     (相依回歸的紅字面用它);跑不起來時 rows 為 None、err 是原因。聚合、印出、跑不起來時怎麼辦都留在呼叫端。"""
-    tails = {}
+    tails = _BtTails()   # 輸出尾巴的旁路字典,另帶 noresult 旁路(規格閘要分「測試失敗」與「測試指令自己沒跑起來」)
     results, rerr = _run_bound_tests(rr, items, tails=tails)
+    nores = tails.noresult
     if results is None:
         return None, rerr
     rows = []
@@ -16851,6 +16853,10 @@ def _spec_gate_judge_items(rr, items, per_prof, loose_for):
         n, skipped = _ran_count(per_prof(plat), tail)
         v, why = _spec_gate_verdict(n, skipped, verdict, detail,
                                     declared=_spec_gate_declared(method, loose_for(plat)))
+        if v == "red" and (node_id, plat, method) in nores:
+            # 測試指令自己沒跑起來(結束碼非 0、沒有任何測試結果):不是「新行為還沒做」的紅,判弱證據、說明帶指令與輸出尾巴
+            # (Issues/測試指令跑不起來被規格閘當成紅;共用這支的規格閘條款、相依回歸、推送前、修正關卡第 4 項一起生效)
+            v, why = "weak", nores[(node_id, plat, method)]
         env_why = _env_missing_why(per_prof(plat), tail) if v == "red" else None
         if env_why:
             v, why = "weak", env_why     # 沒接裝置:驗不了、不是新行為的紅,也不是下游抓到的洞(做法 3)
@@ -16889,7 +16895,7 @@ def _spec_gate_regress(env, rel, rr, split, default, methods_for, per_prof, no_r
         rid = f"R{i}"
         print(f"[spec-gate] 相依回歸: [{rid}] 當本計劃落地,{lk} 的「{snip}」應維持 ← {' '.join(invariant_test_refs(reftext))}")
         for plat, method in resolve_test_refs(reftext, split, default):
-            ritems.append((rid, plat, method, "real" if method in methods_for(plat) else "dangling"))
+            ritems.append((rid, plat, method, "real" if _test_ref_hit(method, plat, methods_for) is not None else "dangling"))
             rmap[(rid, plat, method)] = lk
     ok = 0
     if ritems and not no_run:
@@ -18000,7 +18006,7 @@ def _spec_gate_push_one(env, rr, prel, n, rec, idx, ctx=None, done=False):
     fill = _spec_gate_push_fill(cur, split, default) if (split and not stale and cur is not None) else {}
     # 設定從多平台改回單平台:留痕的「平台:名字」身分格式換了,不猜是哪一支(Allure 的測試識別碼換算法時歷史就從頭開始,
     # 要接續靠明確的對照表,不靠猜;代碼審 r2、r3 連兩輪被「猜」打穿後 Enzo 裁換形狀)——照擋、講明,不跑、不記逃逸
-    cfg_gone = [t for t in tests if not split and ":" in t and t not in methods_for(default)]
+    cfg_gone = [t for t in tests if not split and ":" in t and _test_ref_hit(t, default, methods_for) is None]
     if cfg_gone and not done:
         return (f"{prel}:留痕記的測試 {'、'.join(_esc_clean(x, 60) for x in cfg_gone[:5])} 在測試索引找不到(設定從多平台改回單平台了?"
                 "名字帶冒號,多半是那時寫的「平台:名字」;身分格式換了,不猜是哪一支);實作還沒綠:照現在的設定重跑 "
@@ -18019,7 +18025,7 @@ def _spec_gate_push_one(env, rr, prel, n, rec, idx, ctx=None, done=False):
             except _TestRefPrefixError as e:    # 前綴是沒定義的平台(改名或刪了):不丟例外,照計劃狀態擋或提醒(做法 2)
                 bad_plat.append(_esc_clean(str(e.prefix or t), 60))
                 continue
-        items += [(loop_id, pl, m, "real" if m in methods_for(pl) else "dangling") for pl, m in refs]
+        items += [(loop_id, pl, m, "real" if _test_ref_hit(m, pl, methods_for) is not None else "dangling") for pl, m in refs]
     if bad_plat and not done:
         return (f"{prel}:留痕記的平台 {'、'.join(sorted(set(bad_plat))[:5])} 不在 .lumos/config.json 裡(改名或刪了?);"
                 f"照現在的設定改條款的平台前綴後重跑 lumos spec-gate {_sh_quote(Path(prel).stem)}"), None
@@ -26685,8 +26691,8 @@ def _classify_one(x, split, default, methods_for, hay_for, profile_of=None):
     sts = []
     profile_of = profile_of or getattr(methods_for, "profile_of", None)
     for plat, name in resolved:
-        # C# 平台(profile_of 查得到)的 類別.方法 取方法段比(_test_ref_method);其他平台與查不到 profile 時整串比(照舊)
-        if name in methods_for(plat) or (profile_of is not None and _test_ref_method(name, profile_of(plat), dotted=False) in methods_for(plat)):
+        # C# 平台(profile_of 查得到)的 類別.方法 取方法段比(_test_ref_hit);其他平台與查不到 profile 時整串比(照舊)
+        if _test_ref_hit(name, plat, methods_for, profile_of=profile_of) is not None:
             sts.append("real")
         elif name in hay_for(plat):
             sts.append("fake")
@@ -27946,6 +27952,29 @@ def _platform_profile_of(pdata):
     """load_platforms 的結果 →「平台名 → profile 名」的查詢(給 _classify_one、_classify_test_refs 判綁定名怎麼取方法段)。"""
     plats = (pdata or {}).get("platforms") or {}
     return lambda plat: (plats.get(plat) or {}).get("profile_name")
+
+
+def _test_ref_hit(name, plat, methods_for, dotted=False, profile_of=None):
+    """綁定名在不在那個平台的測試方法集合裡 → 集合裡對到的那個名字(整串,或取出的方法段),對不到回 None。
+    ★拿綁定名比 methods_for(平台) 的唯一入口★:條款綁定、合約測試、表態錨點、歸檔守衛、筆記測試綁定(_NsTrJudge._judge 到推送版本找之前取方法段)
+    都呼叫它,不自己拿名字去比集合(直接比或先存進變數再比都不行;t_test_ref_hit_cs_dotted 的結構檢查兩種都抓)。它管的只有「名字在不在集合裡」這一件事:
+    集合怎麼建(_platform_test_index)、名字在原始碼文字裡找不找得到(_test_in_tree、hay_for)、選擇點那批的名字對結果列(_choice_test_blobs)不經過它。
+    (2026-12-08 eShopOnWeb 實跑:推送前規格閘、相依回歸、健檢、表態錨點、歸檔守衛各自整串比,
+    C# 綁成 `類別.方法` 的一律被當成懸空、連跑都沒跑;Issues/推送前規格閘把類別點方法的綁定判成懸空):先整串比,比不中再照 _test_ref_method 取方法段比。
+    profile 從 methods_for.profile_of 拿(_platform_test_index 掛的),查不到就當成不是 C#。dotted 照 _test_ref_method:False(預設)時其他平台整串比
+    (各處原本的做法,結果不變),True 時 `識別字.識別字` 取最後一段(_classify_test_refs 原本的做法)。每次查詢是固定次數的集合查找。
+    ★帶冒號(半形或全形)的名字只整串比、不取方法段★(2026-12-08 代碼審 r2 c1):走到這裡還帶冒號的,是單平台設定下沒被切掉的「平台:名字」
+    (多平台時期的留痕、打錯的前綴——單平台不切冒號,_split_test_ref_ex),身分格式不明就不猜;C# 的命名空間、類別、方法名本來就不會有冒號,
+    所以正常的 `類別.方法` 不受影響。少了這條,`csharp:PayTests.M5` 會被最後一個點切出 M5 當成找得到,推送前規格閘「設定從多平台改回單平台」那道
+    (cfg_gone)就不擋了、還拿帶冒號的名字去跑。十處呼叫端都吃這條;_test_ref_method 本身不變(_choice_test_blobs 對結果列的比法照舊)。"""
+    mset = methods_for(plat)
+    if name in mset:
+        return name
+    if ":" in name or "：" in name:
+        return None
+    profile_of = profile_of or getattr(methods_for, "profile_of", None)
+    seg = _test_ref_method(name, profile_of(plat) if profile_of else None, dotted=dotted)
+    return seg if seg != name and seg in mset else None
 
 
 def _kill_read_recipes(path):
@@ -37407,7 +37436,7 @@ def cmd_archive(env, days, apply, today):
             for inv in invs:
                 try:
                     for plat, name in resolve_test_refs(inv, split, default):
-                        if name in methods_for(plat):
+                        if _test_ref_hit(name, plat, methods_for) is not None:
                             live_guard_tests.add(name)
                 except ValueError:
                     continue   # 未定義平台前綴:非有效綁定,不護
@@ -39667,10 +39696,66 @@ _ANDROID_SKELETON_NOTE = ("偵測到 Android 專案:run_cmd 的 YOUR_MODULE 換�
                           "有 product flavor 時任務名是 test<Flavor>DebugUnitTest,用 ./gradlew tasks --all 看實際名稱。")
 
 
-def _init_run_cmd(tp, android):
-    """骨架的 run_cmd:kotlin-junit、java-junit 而且是 Android 專案(android() 判,只在用得到時才掃建置檔)→ Android 格式,其餘照 _SKELETON_RUN_CMD。"""
+# C# 專案根目錄的方案檔、專案檔讓 `dotnet test` 不帶路徑時挑不出來(MSB1011)→ 工具不猜是哪一支:骨架留佔位(不用角括號:在 shell 是轉向)、
+# 說明列出候選(2026-12-08 eShopOnWeb 實跑:根目錄 eShopOnWeb.sln、Everything.sln、docker-compose.dcproj,預設指令 0.1 秒必死;
+# Issues/測試指令跑不起來被規格閘當成紅)。做法同 Android 的 YOUR_MODULE。
+_CS_SKELETON_PLACEHOLDER = "YOUR_SOLUTION_OR_PROJECT"
+_CS_SKELETON_AMBIG_RUN_CMD = "dotnet test " + _CS_SKELETON_PLACEHOLDER + " --filter FullyQualifiedName~{method}"
+_CS_SKELETON_AMBIG_NOTE = ("根目錄有不只一支方案檔或專案檔({cands}),`dotnet test` 不帶路徑會死在 MSB1011、一支測試都跑不到:"
+                           "run_cmd 的 " + _CS_SKELETON_PLACEHOLDER + " 換成要跑的那一支(方案檔或測試專案檔,路徑相對平台根)。")
+
+
+def _init_cs_ambiguous(root):
+    """C# 專案根目錄(不往下找)讓 `dotnet test` 不帶路徑時挑不出來的方案檔、專案檔 → 排序過的檔名清單;挑得出來(或一支都沒有)回 []。
+    dotnet 9.0.117 實測(2026-12-08):兩支 .sln、兩支 .csproj、不同名的 .sln 加 .csproj 都回 MSB1011;同名的 .sln 加 .csproj 選方案檔;
+    一支都沒有是另一種錯(MSB1003),不在這裡管。專案檔照 MSBuild 的認法:副檔名以 proj 結尾(.csproj、.fsproj、.dcproj…);方案檔收 .sln 與 .slnx。"""
+    try:
+        names = sorted(e.name for e in os.scandir(root) if e.is_file())
+    except OSError:
+        return []
+    cands = [n for n in names if os.path.splitext(n)[1].lower() in (".sln", ".slnx") or os.path.splitext(n)[1].lower().endswith("proj")]
+    if len(cands) <= 1:
+        return []
+    slns = [n for n in cands if os.path.splitext(n)[1].lower() in (".sln", ".slnx")]
+    if len(cands) == 2 and len(slns) == 1 and len({os.path.splitext(n)[0].lower() for n in cands}) == 1:
+        return []   # 一支方案檔加同名的一支專案檔:MSBuild 選方案檔
+    return cands
+
+
+def _init_cs_probe(root):
+    """骨架用的「C# 根目錄挑不挑得出方案檔」判斷 → 不帶參數的函式,第一次叫才掃根目錄、之後沿用結果(同 _init_android_probe)。"""
+    seen = []
+
+    def probe():
+        if not seen:
+            seen.append(_init_cs_ambiguous(root))
+        return seen[0]
+    return probe
+
+
+def _init_cs_note(body, cs_ambig):
+    """骨架裡有平台留了 C# 方案檔佔位 → _請先確認 要多的那一句(列候選,最多 8 支、檔名經 _kill_esc);沒有回空字串。"""
+    import json as _j
+    if _CS_SKELETON_AMBIG_RUN_CMD not in _j.dumps(body, ensure_ascii=False):
+        return ""
+    cands = cs_ambig()
+    more = f" 等 {len(cands)} 支" if len(cands) > 8 else ""
+    return _CS_SKELETON_AMBIG_NOTE.format(cands="、".join(_kill_esc(n)[:80] for n in cands[:8]) + more)
+
+
+def _init_cs_warn(cs_note, cfg_path):
+    """init 印的那一行提醒:C# 的測試指令留了佔位、要人指定跑哪一支;沒留佔位(cs_note 是空的)不印。"""
+    if cs_note:
+        print(f"  ⚠ C# 的測試指令要你指定跑哪一支:{cs_note}(改 {cfg_path} 的 run_cmd)")
+
+
+def _init_run_cmd(tp, android, cs_ambig=None):
+    """骨架的 run_cmd:kotlin-junit、java-junit 而且是 Android 專案(android() 判,只在用得到時才掃建置檔)→ Android 格式;
+    csharp-xunit 而且根目錄挑不出方案檔(cs_ambig() 回非空,_init_cs_ambiguous)→ 留佔位的那一條;其餘照 _SKELETON_RUN_CMD。"""
     if tp in ("kotlin-junit", "java-junit") and android():
         return _ANDROID_SKELETON_RUN_CMD
+    if tp == "csharp-xunit" and cs_ambig is not None and cs_ambig():
+        return _CS_SKELETON_AMBIG_RUN_CMD
     return _SKELETON_RUN_CMD.get(tp, "")
 
 
@@ -39705,6 +39790,7 @@ def _init_config_skeleton(root):
             "猜錯的話兩件事會靜默失效:掃不到你的測試(合約綁不上)、符號檢查對你的程式碼視而不見。"
             "確認完可以把這個 _請先確認 欄位刪掉。")
     android = _init_android_probe(root)
+    cs_ambig = _init_cs_probe(root)
     blank = {"_說明": "偵測不到已知的技術棧。填 test_profile(可選:%s)與 symbol_profile(可選:%s),並把 run_cmd 改成你專案跑單一測試的指令(必須帶 {method} 佔位符,而且對不存在的測試名要回非零或在輸出裡數得出跑了幾支)" % ("/".join(sorted(TEST_PROFILES)), "/".join(sorted(SYMBOL_PROFILES))),
              "test_profile": "", "symbol_profile": "", "test": {"run_cmd": ""}}
     if not ranked:
@@ -39716,7 +39802,7 @@ def _init_config_skeleton(root):
         body = {"_推測": f"看到 {counts[ext]} 個 {ext} 檔,猜這是 {human} 專案——不對就改"
                          + (";看到 vite/vitest 設定,所以給 vitest 的指令" if tp == "node-vitest" else ""),
                 "test_profile": tp, "symbol_profile": sp,
-                "test": {"run_cmd": _init_run_cmd(tp, android)}}
+                "test": {"run_cmd": _init_run_cmd(tp, android, cs_ambig)}}
         if not tp or not sp:
             body["_請自己填"] = ("這個副檔名在正典表裡只被其中一種 profile 認領,另一個留空給你填:"
                                 f"test_profile 可選 {'/'.join(sorted(TEST_PROFILES))};"
@@ -39737,7 +39823,7 @@ def _init_config_skeleton(root):
             tp, sp, human = _init_test_profile(g["test"], root), g["symbol"], g["human"]
             if not tp:
                 continue
-            plats.setdefault(tp.split("-")[0], {"profile": tp, "root": ".", "run_cmd": _init_run_cmd(tp, android),
+            plats.setdefault(tp.split("-")[0], {"profile": tp, "root": ".", "run_cmd": _init_run_cmd(tp, android, cs_ambig),
                                                 "_推測": f"看到 {n} 個 {ext} 檔({human})"
                                                          + (";看到 vite/vitest 設定,所以給 vitest 的指令" if tp == "node-vitest" else "")})
         if not plats:
@@ -39749,9 +39835,12 @@ def _init_config_skeleton(root):
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     if _ANDROID_SKELETON_RUN_CMD in _j.dumps(body, ensure_ascii=False):   # 有平台給了 Android 格式:說明多一句
         note += _ANDROID_SKELETON_NOTE
+    cs_note = _init_cs_note(body, cs_ambig)   # 有平台留了 C# 方案檔佔位:說明多一句、列候選(沒有就是空字串)
+    note += cs_note
     body = {"_請先確認": note, **body}
     _write_lf(cfg_path, _j.dumps(body, ensure_ascii=False, indent=2) + "\n")
     print(f"  ✓ 設定骨架 {cfg_path}(★技術棧是推測的,請開檔確認★——猜錯會讓測試掃描與符號檢查靜默失效)")
+    _init_cs_warn(cs_note, cfg_path)
 
 
 _GLOBAL_CLAUDE_HOOKS = ("check-graph-sync.py", "impact-hook.py", "ci-status-hook.py", "lumos-entry-hook.py", "dispatch-lens-hook.py",
@@ -57252,7 +57341,7 @@ class _NsTrJudge:
             mset = self._mset(plat)
             if mset is None:
                 return ("skip", "平台跳過")
-            r = self._judge(nm, plat, mset)
+            r = self._judge(nm, plat)
             if r is None:
                 return ("undecidable", "逾時")
         self.cache[nm] = r
@@ -57293,14 +57382,15 @@ class _NsTrJudge:
         self.st["notes"].append(f"平台 {plat} 的測試索引建不起來或掃不到任何測試方法(根不存在?),這次不查這個平台的名稱{err}")
         return None
 
-    def _judge(self, nm, plat, mset):
+    def _judge(self, nm, plat):
         _n, _p, method, cls = _classify_test_refs(f"[test:{nm}]", None, self.split, self.default,
                                                   self.methods_for, self.hay_for)[0]
         if cls != "real":
             return ("no", cls)
         if not self.tip:
             return ("yes", "")
-        r = self._tree(nm, plat, method if method in mset else method.rsplit(".", 1)[-1])
+        # 到推送版本找的名字=集合裡對到的那一個(整串或方法段),取法走共用入口,跟上面判 real 的是同一套(代碼審 r1 a1)
+        r = self._tree(nm, plat, _test_ref_hit(method, plat, self.methods_for, dotted=True) or method)
         if r is not None and r[0] == "undecidable":
             self.st["notes"].append(f"{nm}:判不了({r[1]}),不擋")
         return r
@@ -79264,9 +79354,8 @@ def _classify_test_refs(text, node, split, default, methods_for, hay_for, profil
             out.append((node, plat, method, "bad-name"))
             continue
         try:
-            mset = methods_for(plat)
-            # Class.Method 寫法:集合是扁平方法名;取方法段走共用的 _test_ref_method(查不到 profile 時當成不是 C#,結果照舊)
-            real = method in mset or _test_ref_method(method, profile_of(plat) if profile_of else None) in mset
+            # Class.Method 寫法:集合是扁平方法名;取方法段走共用的入口 _test_ref_hit(查不到 profile 時當成不是 C#,結果照舊)
+            real = _test_ref_hit(method, plat, methods_for, dotted=True, profile_of=profile_of) is not None
             fake = (not real) and (method in (hay_for(plat) or ""))
         except Exception:
             real, fake = False, False
@@ -79537,6 +79626,63 @@ def _ran_count(profile, out):
     return None, False
 
 
+_PY_TB_HEAD = "Traceback (most recent call last):"
+_PY_EXC_LINE_RE = re.compile(r"([A-Za-z_][\w.]*)(?::|$)")
+
+
+def _py_uncaught_exc(out):
+    """Python 直譯器對沒被攔下的例外印的最後一段 traceback → 例外那一行的類別名(`shop.errors.FeeError` 這種帶模組的照印出來的樣子);沒有回 ""。
+    格式(https://docs.python.org/3/library/traceback.html;Python 3.14.6 實跑對過):標頭 `Traceback (most recent call last):` 從行首開始,
+    堆疊各行都縮排,接著第一行不縮排的是 `類別名: 訊息` 或只有類別名;訊息的續行與附註排在它後面,所以不能拿輸出最後一行當例外那一行。
+    連鎖例外會印好幾段,最後一段才是真正沒被攔下的那個。先去色碼(3.13 起 traceback 會上色)。別的工具轉印、前面帶字首或縮排的
+    (pytest 的 INTERNALERROR、例外群組的 `  + Exception Group Traceback`)標頭不從行首開始,不認。只掃一遍,跟輸出長度成正比。"""
+    exc, armed = "", False
+    for ln in _ANSI_RE.sub("", str(out or "")).splitlines():
+        if ln.rstrip() == _PY_TB_HEAD:
+            exc, armed = "", True
+        elif armed and ln.strip() and not ln[0].isspace():
+            m = _PY_EXC_LINE_RE.match(ln.rstrip())
+            exc, armed = (m.group(1) if m else ""), False
+    return exc
+
+
+_RUN_NO_RESULT_TAG = "跑不出結果:"   # 測試指令自己沒跑起來的說明一律以它開頭(規格閘判弱證據;不是紅)
+
+
+def _run_no_result(profile, tail, res=None):
+    """結束碼非 0、沒逾時的那一次有沒有「測試結果」→ True=確定沒有(測試指令自己沒跑起來:指令錯、建置或編譯失敗、篩選對不到;不是測試失敗),
+    False=有結果,或這個測試格式判不出來(照舊當紅,不猜)。2026-12-08 eShopOnWeb 實跑:根目錄兩支方案檔,`dotnet test` 0.1 秒死在 MSB1011,
+    規格閘當成「新行為還沒做的紅」放行並留痕(Issues/測試指令跑不起來被規格閘當成紅)。
+    C#:看結果檔,判法借選擇點那批的 _choice_cs_no_result(一份可解析的結果檔都沒有、合計 0 筆、或全部被跳過);res 是 None(沒讀:讀取配套不在、
+    語言表沒有那一列)或讀檔碰到上限時判不出來。Python:輸出裡數不出支數(_ran_count:pytest 摘要行、unittest 的 Ran N tests、自家執行器的案例數都沒有;
+    pytest 的結束碼 1 才是有測試失敗,2、3、4、5 是中斷、內部錯、用法錯、沒收集到,https://docs.pytest.org/en/stable/reference/exit-codes.html)。
+    ★Python 例外:數不出支數、但直譯器印的最後一段 traceback 的例外是 AssertionError(_py_uncaught_exc)→ 有結果、是真的紅★——自訂的純斷言腳本
+    (不印摘要行)斷言失敗就長這樣(2026-12-08 代碼審 r1 c1);ImportError、ModuleNotFoundError、SyntaxError、FileNotFoundError、開不了檔照舊算沒有結果
+    (匯入失敗不算紅)。只認類別名剛好是 AssertionError:自訂例外(含它的子類,印出來是自己的名字)、自己印失敗訊息再 exit 1 的執行器仍算沒有結果。
+    其他測試格式還沒有實測過的「有測試失敗」輸出樣式,不判。"""
+    if _bound_is_cs(profile):
+        return res is not None and not res.get("limits") and _choice_cs_no_result(res) != ""
+    if (profile or "") == "python" or (_RAN_EVIDENCE.get(profile or "") or {}).get("count_re"):
+        return _ran_count(profile, tail)[0] is None and _py_uncaught_exc(tail) != "AssertionError"
+    return False
+
+
+def _run_no_result_why(cmd, rc, tail):
+    """跑不出結果的說明:固定標記開頭,帶指令、結束碼、輸出最後 3 行(去色碼;外來文字經 _kill_esc、各截 200 字)。
+    指令還留著 init 骨架的方案檔佔位(_CS_SKELETON_PLACEHOLDER)時多講一句。"""
+    lines = [ln.strip() for ln in _ANSI_RE.sub("", str(tail or "")).splitlines() if ln.strip()][-3:]
+    shown = " ⏎ ".join(_kill_esc(ln)[:200] for ln in lines) or "(沒有輸出)"
+    ph = (f";指令還留著 init 骨架的佔位 {_CS_SKELETON_PLACEHOLDER},先換成要跑的方案檔或測試專案檔" if _CS_SKELETON_PLACEHOLDER in str(cmd) else "")
+    return (f"{_RUN_NO_RESULT_TAG}測試指令結束碼 {rc}、沒有任何測試結果——是指令自己沒跑起來(指令錯、建置或編譯失敗、篩選對不到),不是測試失敗,不算紅"
+            f"{ph};指令:{_kill_esc(cmd)[:200]};輸出最後幾行:{shown}")
+
+
+def _run_no_result_note(noresult, key, profile, cmd, rc, tail, res):
+    """_run_bound_tests 的 noresult 旁路:呼叫端給了字典、而且那一次確定沒有測試結果(_run_no_result)才記一筆 key → 說明。"""
+    if noresult is not None and _run_no_result(profile, tail, res):
+        noresult[key] = _run_no_result_why(cmd, rc, tail)
+
+
 def _ran_evidence_re(profile):
     """這個測試 profile 的「跑過的證據」樣式;沒實測過回 None。"""
     spec = _RAN_EVIDENCE.get(profile or "")
@@ -79773,16 +79919,32 @@ def _name_collision_reason(method, pentry, root, cache):
             + (" 等" if len(hit) > 3 else "") + "),換一個不會被別的標題包含的名字")
 
 
+class _BtTails(dict):
+    """_run_bound_tests 的 tails 旁路字典,另帶一個 noresult 字典(規格閘那條路用;合約測試閘傳一般的 dict 或不傳,就沒有這個旁路)。
+    noresult 掛在 tails 上而不是多開一個參數:兩個都是「規格閘逐支判才要」的旁路,由同一個物件帶;一般 dict 沒有這個屬性就是不要。"""
+
+    def __init__(self):
+        super().__init__()
+        self.noresult = {}
+
+
 def _run_bound_tests(repo_root, items, tails=None, reasons=None):
     """逐 (platform, method) 真跑;去重鍵=解析後完整指令。回 results[(node, plat, method, verdict, detail, secs)]。
     tails 給一個 dict 就順便填 (node, plat, method) → 輸出尾巴(規格閘拿去讀「篩到幾支」;不給不填,回傳形狀不變)。
     reasons 給一個 dict 就順便填 C# 綁定證不出與判紅的原因碼 (node, plat, method) → 碼(證不出的是判定表那六個;紅的是 failed、timeout、exit-code);
-    同 tails 走旁路、不改結果元組。C# 平台(語言表有那一列的)每次跑經 _cs_trx_run 建專用結果夾、跑完讀一次結果檔,再交 _bound_cs_judge 判
+    同 tails 走旁路、不改結果元組。
+    ★noresult 旁路只有傳 _BtTails() 才有★:傳一般的 dict 或不傳不會報錯,就是沒有這個旁路、C# 結束碼非 0 的那一次也不讀結果檔
+    (合約測試閘就是這樣用;要這個旁路的呼叫端要自己建 _BtTails,不改這裡的簽名——簽名一動,這支函式既有的告警會被新增告警閘當成新的)。
+    tails 是 _BtTails(帶 noresult 字典)時順便填「結束碼非 0、沒逾時、而且確定沒有任何測試結果」的那幾支 (node, plat, method) → 說明
+    (_run_no_result、_run_no_result_why;測試指令自己沒跑起來,不是測試失敗):判定照舊是 red、原因碼照舊,要不要改判由呼叫端決定(規格閘改判弱證據);
+    只有帶了 noresult 時,C# 結束碼非 0 的那一次才讀結果檔——合約測試閘不帶,照舊不讀(紅與證不出在那裡都是擋,不必分)。
+    C# 平台(語言表有那一列的)每次跑經 _cs_trx_run 建專用結果夾、跑完讀一次結果檔,再交 _bound_cs_judge 判
     (Projects/CSharp綁定測試讀結果檔_計劃 範圍 1);其餘語言照舊看輸出裡的跑過證據。
 
     verdict ∈ green / red / unproven。unproven=「指令回成功,但它自己的輸出裡看不到有跑過任何測試」
     ——那不是紅(測試沒失敗),但也絕對不是綠。"""
     import os as _os
+    noresult = getattr(tails, "noresult", None)
     try:
         pdata = load_platforms(repo_root)
     except ValueError as e:
@@ -79844,7 +80006,7 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
         limit = timeout if timeout else 10 ** 6
         if row is not None:
             return key, _cs_trx_run(key[1], key[0], limit, keep, row, _BOUND_CS_RESULT_PREFIX, None,
-                                    started=procs, read=reader_ok, read_nonzero=False, skip_env=_BOUND_CS_SKIP_ENV)
+                                    started=procs, read=reader_ok, read_nonzero=noresult is not None, skip_env=_BOUND_CS_SKIP_ENV)
         return key, (*_kill_run(key[1], key[0], limit, keep_re=keep, started=procs), None)
 
     seen, workers = {}, _bound_tests_parallel(repo_root)
@@ -79887,6 +80049,7 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
         elif rc != 0:
             results.append((node, plat, method, "red", f"rc={rc} {tail[-120:].strip()}", secs))
             _code = "exit-code"
+            _run_no_result_note(noresult, (node, plat, method), _prof, key[1], rc, tail, res)
         elif _cs:
             # C# 只有判定表一個入口(不退回看主控台的 Passed:):結果檔在 _one 裡讀過一次,共用同一次跑的綁定用同一份解析結果
             verdict, _code, msg = _bound_cs_judge(reader_ok, _row, res, method, _prof, not whole)
@@ -81317,12 +81480,13 @@ def _dispositions_check_test(repo_root, at_sha, ev, pidx):
     plat, name = _dispositions_split_test(ev, split, default)
     if plat is None:
         return False, name
-    if name not in methods_for(plat):
+    seg = _test_ref_hit(name, plat, methods_for)   # C# 的 類別.方法:集合裡對到的是方法段,到推送版本也拿方法段去找
+    if seg is None:
         return False, f"測試 {name!r} 在平台 {plat!r} 的工作樹掃不到(profile 認不得,或名字打錯)"
     if not at_sha:
         return True, ""
     p = pdata["platforms"][plat]
-    oc, detail = _test_in_tree(repo_root, at_sha, p["root"], p.get("profile"), name, _disp_git_timeout())
+    oc, detail = _test_in_tree(repo_root, at_sha, p["root"], p.get("profile"), seg, _disp_git_timeout())
     if oc in ("found", "outside"):   # outside:跨 repo 的平台 root,at_sha 不屬於那個 repo,只做工作樹那一道
         return True, ""
     if oc == "notfound":
