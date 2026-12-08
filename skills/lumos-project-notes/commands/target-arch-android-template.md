@@ -38,7 +38,7 @@ lumos arch-template android --root com.example.app --scope app/src/main/java/com
 2. 人同意後,用 `--print <段名>` 取單段原文依序存檔(lumos 不寫檔;用重導向或寫檔工具存):
    - `--print node` → 預覽標的節點路徑(預設 `Systems/Android目標架構`,`--node` 可換),存完 `lumos lint <節點>`。
    - `--print targets` → 併進 `.lumos/config.json` 的 `arch_targets`(已有宣告就合併成一份;第一條命中算數)。
-   - `--print legacy` → `.lumos/arch-legacy.json`(只有 new-only 有)。
+   - `--print legacy` → `.lumos/arch-legacy.json`(只有 new-only 有)。這個檔各棧共用:同一個 repo 已經有(別的棧先採用過目標架構)就把這次產的 `files` 併進去,不要整份覆蓋。
    - `--print test` → 單元測試目錄的 `ArchitectureRulesTest.kt`(預覽給建議位置),依賴加 `testImplementation("com.lemonappdev:konsist:<版本>")`。
 3. 在 domain 套件加兩個標註(ddd=full 才需要;聚合根與值物件靠它們認出來):
 
@@ -57,7 +57,7 @@ annotation class ValueObject
 ## 改主意怎麼做
 
 - **換開關**:用新的開關重跑產生器,換掉節點與架構測試兩份;**舊檔清單不要重產**(重產會把採用後新寫的檔也凍成舊檔)。
-- **new-only 改成 all**:刪掉 `.lumos/arch-legacy.json`,用 `--legacy all` 重產架構測試。
+- **new-only 改成 all**:只從 `.lumos/arch-legacy.json` 的 files 拿掉這一棧範圍目錄底下的路徑,再用 `--legacy all` 重產架構測試。這個檔各棧共用:同一個 repo 還有別的棧(例如 C#)也在用時,它的路徑要留著;沒有別的棧在用才整個刪掉(別的棧的架構測試找不到清單檔會紅)。
 - **all 改成 new-only**:先用 `--legacy new-only --print legacy` 產一次舊檔清單(這時範圍內的檔全部凍成舊檔),再換節點與架構測試;只換測試不產清單,架構測試會因為找不到清單整支紅。
 - **新增模組**:`arch_targets` 加一條 `<新目錄>/**`,架構測試裡的 `scopeDirs` 加同一個目錄。
 - **舊檔重構完**:從舊檔清單刪掉它那一行,跟重構放在同一個分支。刪的是最後一行時,前一行結尾的逗號要一起拿掉:清單是 JSON,多一個逗號 lumos 會判讀不懂(清單整份不起作用、全部照目標審),架構測試也會紅。

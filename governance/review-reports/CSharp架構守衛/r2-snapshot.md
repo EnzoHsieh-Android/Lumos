@@ -1,0 +1,676 @@
+---
+type: project
+status: todo
+created: 2026-12-05
+updated: 2026-12-08
+tags:
+  - type/project
+  - status/todo
+  - scope/guards-gates
+lands_in:
+  - Systems/csharp-arch-template
+  - Systems/android-arch-template
+related:
+  - "[[Projects/CSharp後端平移總路線_計劃]]"
+  - "[[Projects/DDD目標架構範本_計劃]]"
+  - "[[Projects/Android目標架構開關與舊檔畢業_計劃]]"
+  - "[[Projects/架構對齊可宣告目標架構_計劃]]"
+  - "[[Projects/CSharp選擇點回指_計劃]]"
+  - "[[Projects/CSharp綁定測試讀結果檔_計劃]]"
+---
+# CSharp架構守衛_計劃(草稿,第 4 層之 3,修訂版五)
+
+> 修訂版五(2026-12-08)折入設計審第一輪六席的 35 條發現(逐條去向在〈審計修正紀錄〉,重現指令與輸出在卷證 `governance/review-reports/CSharp架構守衛/r1-intake.md`):
+> - **產生器**:csharp 的範圍要涵蓋四個層專案(少一層就擋、點名缺哪一層);`--root` 查 C# 保留字與長度;`--node` 給空字串照舊擋下;frag 塊補兩個洞。
+> - **資料檔**:哪些規則「沒有對象也算過」改成逐條決定、兩種舊檔模式一致;「每層不是空的」那支兩種模式都有;`ddd=lite` 與 `events=none` 不再要求用不到的型別(規則數改成 25、22、18、16);名字結尾的比對看得到泛型;一支檔多個命名空間照大括號算、判不出來的逐檔彙總;專案參考改成「可以少、不可以多」;專案檔列在舊檔清單上就不查;掃目錄剪枝、不跟連結、只走一次。
+> - **文件與回退**:採用文件要寫的事多八項(範圍 5);回退改成以反向還原功能提交為主,「只撤 C#」那條照實做過一次的結果改寫。
+>
+> 修訂版四(2026-12-08)改了三件事:
+> - **套用編排者三項裁定**(2026-12-07,依使用者「無人值守，你幫我做最佳判斷」代裁,待使用者複核):`--modules single` 第一版不出;硬套防呆只看原始碼副檔名;`Systems/android-arch-template` 的 `responsibility` 更新列入範圍。條款 S3、S4、S5、S20、S25 與預期值表跟著改。
+> - **原型補丁在主線 b8434b27a 之上的工作樹重新套用**(三支檔都套得上、沒有衝突),三項裁定的程式改動照測試先行做完,子集與 dotnet 實跑的新數字在〈實測〉第三張表。
+> - **首輪前掃修了六句寫得比程式寬的話**(S2 的指令少了開關、S7 的後半、S19 的兩句、S28 的說明字樣、規則分組漏了 D 組;另補 S20 綁的測試原本只數條數),逐條在〈附錄〉E。
+>
+> 跟地基計劃(「CSharp規則包地基與回合結束檢查_計劃」,第 4 層之 1;還在分支 csharp-l4-rulepack 上、沒合進主線,所以這裡不寫成連結)的關係:**這份不產任何 ast-grep 規則、不往 `configs/ast-grep/` 底下地基計劃新開的 C# 規則包目錄 放檔、不用也不改共用自檢 `configs/ast-grep/kotlin-android/check.py`**,所以地基的規則包規矩(`--alert-pack`、`review-fp-`、規則層 `ignores`、訊息格式、`SGC-` 代號、`cs-` id、三級目錄與「先停放、樣本外誤報低於一成才升」)對這份都不適用。A01、G03、T02、P01、N03 這類是架構規則在目標架構節點裡的編號(出自 C# DDD 範本的 `ArchitectureRules`,見範圍 3),不是規則包的告警代號。兩邊沒有程式相依,合入順序不拘;會撞的只有兩邊都改 `scripts/test_lumos.py`(各自要 `anchor approve`、後合的重對)。
+>
+> 原草稿的範圍 6(測試方法名樣式)與範圍 7(內建 C# 測試指令)不在這份(著落見〈不做〉第一點)。連帶拿掉:原 S14–S18、預期值表對應五列、〈舊否決比對〉翻案那一列、`Systems/bound-tests-gate` 的落點、xunit v3 那條回頭條件。
+
+## 摘要
+
+- **機制 3 個:**
+  1. `arch-template` 產生器按棧別查表,收 `csharp`。
+  2. 硬套防呆:範圍裡有別的棧的原始碼檔、卻沒有一支是這個棧的原始碼檔,就擋下並建議改用哪個棧。
+  3. C# 資料檔:25 條規則與對應的 ArchUnitNET 測試專案,含舊檔豁免與三個補丁。
+  - 第一輪折入沒有加第四個機制;加的檢查都掛在這三個底下(機制 1 多 `--root` 保留字與長度;機制 2 多「範圍要涵蓋四層」;機制 3 多一支 L00 測試與走訪剪枝),各自的最小解寫在〈範圍〉對應那一點。
+- **實測過(工作二十五的原型,基底 51b8c7b11;當時 `--modules` 還收 single):**
+  - 補丁 3 檔(+1267 −62)。`-k arch_template` 191 過 0 紅,`-k arch_target_csharp` 3 過 0 紅(過與紅數的是斷言,不是測試支數;`-k arch_target_csharp` 只選到原型的 `t_arch_target_csharp_template_vendored` 一支)。
+  - 逐道改壞 58 道(產生器 M01–M36 共 36 道、資料檔 D01–D22 共 22 道),第一輪 56 紅,補兩處測試後全紅。
+  - Android 的輸出逐位元組不變(320 份新舊比對全同)。
+  - 產出的測試專案在 C# DDD 範本複本上:all 25 過;new-only(清單列全部 56 支)26 過;25 種故意違反在兩種模式都紅在對應規則。
+  - 舊檔豁免(列入就綠、拿掉就紅)、partial 新舊各半、「每層不是空的」、清單檔不見,都實跑過。
+- **沒實測、是設計:** 範圍 5(文件)、S12、S26、S29、S39。範圍 6(圖譜)2026-12-08 先寫了兩篇 Systems。S13 的行為原草稿 T16 實測過,綁的是主線既有測試(見 S13)。
+- **2026-12-08 在主線 b8434b27a 重套重跑(細目在〈實測〉第三張表):**
+  - 補丁三支檔都套得上、沒有衝突;照原樣跑 `-k arch_template` 191 過 0 紅、`-k arch_target` 184 過 0 紅(過與紅數的是斷言)。
+  - 三項裁定的程式改動測試先行:先改測試看到 13 條斷言紅,再改程式;改完 `-k arch_template` 204 過 0 紅、`-k arch_target` 184 過 0 紅、`-k arch` 617 過 0 紅。
+  - 八種開關組合各產出一次、存進 C# DDD 範本複本跑 `dotnet test`,八種都編得過、基線全綠(all:25、23、18、16 過;new-only 各多一支 A00:26、24、19、17 過)。
+  - 58 道改壞、320 份新舊比對這次沒重跑(見〈附錄〉D)。
+- **2026-12-08 設計審第一輪折入後(細目在〈實測〉第四張表):**
+  - 測試先行:先改測試看到 123 條斷言紅,再改程式與資料檔;改完 `-k arch_template` 544 過 0 紅、`-k arch_target` 184 過 0 紅、`-k arch` 957 過 0 紅(數的是斷言)。
+  - 八種開關組合重新產出、在 C# DDD 範本複本跑 `dotnet test`:基線全綠(all:26、23、19、17 過;new-only:27、24、20、18 過)。
+  - 25 種故意違反這次八種組合都跑了(該組合有那條規則才跑):162 次,150 次都紅在對應那一條(142 次只紅那一條;A03 另多紅 A04(8 次));另 12 次是 new-only 的 P01–P03 樣本,改的是列在舊檔清單上的專案檔,照新規則跳過、全綠(把專案檔移出清單後會紅的對照是 F6 那一列)。
+  - 35 條發現裡重跑了 30 條,修前都重現得到、要改的修後都如預期;另 5 條(i6、r3、r4、r5、k4)沒重跑,照席位的實跑結果收(重現表在卷證 r1-intake.md)。
+  - 這一輪新加的檢查逐道改壞 42 道(產生器 14 道、資料檔 28 道;42 道各有對應的斷言翻紅)。
+- **拿不準:**
+  - 主詞是某一類型別的規則(D01、N01、N02、N04、T03、N03 的 API 那條,G 組的 G01、G02、G06、G07)在專案還沒有那一類型別時不要求有對象:專案把那類型別取了別的名字,規則就一直空轉、不會紅。
+  - 資料庫與網頁框架靠一份命名空間前綴清單認(十二個前綴),清單外的存取函式庫不會被抓,要專案自己補。
+  - `#if` 兩邊各開一個命名空間、共用一個收尾大括號的檔判不出型別全名,這種檔要拆開(L00 會紅並逐檔列出)。
+  - 規則要認的 9 個型別名寫死成 C# DDD 範本的命名。
+  - 反射類規則(G03–G05)不豁免,有這類舊帳的專案採用當天就紅。
+  - partial 補丁只掃範圍目錄,有一個沒補的後門。
+  - 專案檔內容(TargetFramework、專案參考路徑)是猜的。
+  - 只測了 ArchUnitNET 0.13.5、xunit 2.9.3、net9.0。
+
+
+## 白話
+
+「架構守衛」是一組會自動跑的測試,規定哪一層可以用哪一層(例如領域層不准碰資料庫)。Android 已經有一台販賣機:回答幾個選項,它印出規則筆記、測試、舊檔清單。這台機器原本只賣 Android 口味,拿 C# 專案去按也照掉 Kotlin 的東西、不吭聲。這份計劃讓它先看你是哪一種專案:不對就擋下並說該按哪一顆;按 C# 會掉出一整個 C# 測試專案。另外解決一件 C# 特有的事:舊檔清單記的是檔案路徑,C# 的架構測試工具只認型別名,中間要有一段轉換。
+
+## 為什麼
+
+- 總路線第 4 層列「ArchUnitNET 目標架構範本」。
+- 編排者(派工並抽驗結果的主會談)實跑紀錄顯示:宣告範圍、代碼審附規則這半邊對 `.cs` 已經能用,缺的是產生器與舊檔豁免。
+- 沒有舊檔豁免,既有專案一採用就全紅,只能整個不採用。
+
+PRIOR-ART: 產生器形狀、開關、舊檔清單與畢業全部沿用 Android 那套(`cmd_arch_template`、`.lumos/arch-legacy.json`,借 lint baseline 的做法);規則內容借 C# DDD 範本的 25 條(C# 示範方案 `/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/ddd-template/`,含 README 與 25 條 ArchUnitNET 0.13.5 規則;不是圖譜的 `Projects/DDD目標架構範本_計劃`——那份計劃(`status: done`)交付的是照抄式範本 `skills/lumos-project-notes/commands/target-arch-ddd-template.md`,九條給審查席讀的 RULE 行,2026-12-07 數過);舊檔豁免沿用「主詞扣舊檔、被參照對象照全部算」。
+
+RETIRE-IF: ArchUnitNET 或 NetArchTest 提供依原始檔路徑過濾的官方做法 → 撤掉自寫的路徑轉型別名那段。連續兩季沒有任何專案用 `arch-template csharp` → 資料檔與 csharp 那列移除,只留文件。
+- **量法:** 產生器只印不寫、不落帳,沒有帳可數。到期那天人工看消費專案的 `.lumos/config.json` 有沒有 `arch_targets` 指到 C# 目錄。
+- **撤除清單(只撤 C#、留按棧別查表;2026-12-08 在工作樹副本照這份做過一次,結果在〈實測〉F9):**
+  - `scripts/lumos`:`_ARCH_TPL_STACKS` 的 csharp 那一列,加只有它用的六個名字 `_ARCH_TPL_CSHARP`、`_ARCH_TPL_CS_LAYERS`、`_arch_tpl_layers_csharp`、`_arch_tpl_legacy_file_csharp`、`_csharp_str_lit`、`_arch_tpl_test_where_csharp`;`_VENDORED_TREE_FILES` 裡 `scripts/templates/csharp-arch-target.md` 那一列;argparse 子指令說明、`--root` 的說明、`cmd_arch_template` 說明字串、指令用途說明這四處提到 csharp 的字;棧別表上方註解裡舉的 C# 函式名。只對 csharp 有意義的開關 `--events` 跟著 csharp 列走(`_arch_tpl_switch_flags` 取各棧聯集,列拿掉旗標就不見)。
+  - 資料檔:`scripts/templates/csharp-arch-target.md`。
+  - 文件:`skills/lumos-project-notes/commands/target-arch-csharp-template.md`、`skills/lumos-project-notes/commands/06-代碼審與推送.md` 的 `arch_targets` 那一列裡指到 C# 範本的字、`skills/lumos-project-notes/SKILL.md` 裡指到它的那句、範圍 5 列的另外三處同步字樣。
+  - `scripts/test_lumos.py`(不是 `scripts/lumos`):21 個名字——測試 10 支(`t_arch_target_csharp_template_vendored`、`t_arch_template_csharp_all_combos`、`t_arch_template_csharp_basic`、`t_arch_template_csharp_data_file_guards`、`t_arch_template_csharp_legacy_modes`、`t_arch_template_csharp_legacy_shape`、`t_arch_template_csharp_rejects_android_switches`、`t_arch_template_csharp_rule_shapes`、`t_arch_template_csharp_scope_layers`、`t_arch_template_stack_scope_mismatch`),加測試輔助 `_ARCH_TPL_CS_DEFAULT`、`_ARCH_TPL_CS_SCOPES`、`_ARCH_TPL_CS_CONVENTIONS`、`_ARCH_TPL_CS_LAYERS`、`_ARCH_TPL_CS_FILE_RE`、`_arch_tpl_cs_repo`、`_arch_tpl_cs_call`、`_arch_tpl_cs_funs`、`_arch_tpl_cs_files`、`_arch_tpl_cs_fun_bodies`、`_arch_tpl_cs_names_in`;範圍 5 落地後再加文件那四支(`t_arch_template_csharp_doc_matches_switches`、`t_arch_template_csharp_doc_adoption_steps`、`t_arch_target_csharp_template_linked_from_usage`、`t_arch_template_cli_stack_table` 裡 csharp 的斷言)。Android 的既有測試不用改(F9:這些名字拿掉後照綠)。
+  - 圖譜:`Systems/csharp-arch-template` 整篇(本計劃新開的);`Systems/android-arch-template` 加的 SEE 拿掉、`responsibility` 改回只講 android(按棧別查表那行 WHY 留著)。
+  - **硬套防呆跟著失效,它的測試一起拿掉**:`_arch_tpl_stack_mismatch` 靠「別的棧認得這個副檔名」才擋得下來,表上只剩 android 一列時,`.cs` 的範圍找不到任何對得上的棧,函式回 None 放行(F9 實測:`arch-template android` 對只有 `.cs` 的範圍不擋)。所以 `t_arch_template_stack_scope_mismatch` 整支列在上面的撤除名單裡,不是「留著」。
+  - **留在程式裡、但撤完之後沒有東西會走到的**:`_arch_tpl_stack_mismatch`、`_arch_tpl_scope_fit` 與 `scope_check` 欄、`_arch_tpl_root_error` 的保留字與長度兩道(android 那列是空集合與 None)、`_arch_tpl_args_error` 的「不收的選項」檢查(android 每個開關收的就是指令列的全部選項)、frag 塊(`_ARCH_TPL_FRAG_RE` 與 `_arch_tpl_compose` 裡那段;Android 資料檔沒有 frag 塊)、`ROOT_RE` 佔位字。留著的理由是下一個棧進來時直接用;代價寫成下面那條回頭條件。
+  - **留著而且照樣有測試守的**:按棧別查表本體(`_ARCH_TPL_STACKS` 的 android 列、`_arch_tpl_switch_flags`、argparse 改成查表與 `--node` 預設 None),由 `t_arch_template_android_output_unchanged` 與既有的 Android 測試守(F9:撤完後 `-k arch_template` 103 過 0 紅、`-k arch_target` 181 過 0 紅)。
+  - 改到 `scripts/test_lumos.py`,撤除也要 `anchor approve`,`governance/anchor-baseline.json` 跟著更新。跟地基、第 2 層沒有相依,不用照順序。
+
+REVISIT:[when-gone:scripts/templates/csharp-arch-target.md][by:2027-12-31] 只撤 C# 之後,硬套防呆、不收的選項檢查、frag 塊這幾段沒有任何棧會走到、也沒有測試守;撤的那次一併決定是連這幾段一起刪,還是補一張假的第二列讓測試繼續守。
+
+## 實測
+
+**原草稿的實測(`/private/tmp/claude-501/s/634972713162/scratchpad/w9/work/ddd/`,手寫的 `LegacyList.cs`):**
+
+| 編號 | 做了什麼 | 結果 |
+|---|---|---|
+| T1–T4 | 空清單加違規、列入、不在清單的另一支、刪清單檔 | 紅、綠、照紅、紅並說明清單檔不見 |
+| T5 | partial 新舊各半,只列舊半 | 修正前漏;補丁後紅 |
+| T6 | 52 支全列入清單 | 主詞被扣光時 ArchUnitNET 0.13.5 預設會紅;加 `.WithoutRequiringPositiveResults()` 後綠 |
+| T7 | 用組件名載入取代 `typeof` | 可行;組件名打錯丟例外 |
+| T16 | 節點 summary 寫成 YAML 清單 | `lumos lint` 報 1 error;`lumos doctor` 印「沒有有效 RULE 行…會照鄰居」 |
+
+**工作二十五的原型(`/private/tmp/claude-501/s/634972713162/scratchpad/w25/run/ddd`,C# DDD 範本的複本,用產生器的產出):**
+
+| 編號 | 做了什麼 | rc | 結果 |
+|---|---|---|---|
+| C1 | all 產出後跑 | 0 | 25 過 |
+| C1 | new-only 產出,清單列全部 56 支(52 支 `.cs` 加 4 支專案檔) | 0 | 26 過 |
+| C2 | 25 種違反 × 兩種模式 | 全 1 | 每種都紅在對應規則;V-A03 另多紅 A04 |
+| C3a–c | A04 違反檔不在清單 / 列入 / 拿掉 | 1 / 0 / 1 | 紅 / 26 過 / 紅 |
+| C3d–e | G02 違反檔(主詞是屬性成員)不列 / 列 | 1 / 0 | 紅 / 26 過 |
+| C3f | G03 違反檔列進清單 | 1 | 照紅(反射類不豁免) |
+| C3g | 清單檔移開 | 1 | 19 紅 7 過,訊息含清單檔完整路徑 |
+| C3h | 清單上的檔有兩個命名空間宣告 | 1 | 19 紅,訊息叫人拆檔或移出清單 |
+| C4a | partial 只列舊半,違規在新半 | 1 | A04 紅 |
+| C4b | 兩半都列 | 0 | 26 過 |
+| C4c | 對照:手拿掉補丁那半句 | 0 | 26 過(漏掉),證明 C4a 的紅是補丁造成的 |
+| C5b | 基礎設施層清空 | 1 | 2 紅:A00(點名基礎設施層)與 A03(錨點型別找不到) |
+| C6 | `ddd=lite` 加 `events=none` | 0 | new-only 17 過、all 16 過 |
+| C7 | `modules=single`(手改 6 行專案參考與組件載入;第一版不出 single,這列留作日後補的起點) | — | 基線 21 過;22 種程式類違反 21 紅,V-N03 不紅(single 沒有 N03) |
+
+- 編排者抽驗:all 基線 25 過;A04、G03、T03、P02 四種違反各紅在對應那一條;new-only 基線 26 過;清單檔移開 19 紅 7 過。partial、A00、single、lite/none、320 份比對沒抽。
+- 環境:dotnet 9.0.117、ArchUnitNET 0.13.5、xunit 2.9.3、net9.0。
+- 實跑時把範本原本的 `tests/` 整個移開,因為它的 `Directory.Build.props` 已經掛同一批套件;留著會怎樣沒測。
+
+**2026-12-08 在主線 b8434b27a 之上的工作樹重套重跑(輸出在 `/private/tmp/claude-501/s/775841488459/scratchpad/l4arch/`):**
+
+| 編號 | 做了什麼 | 結果 |
+|---|---|---|
+| R1 | `git apply --3way` 套原型補丁(三支檔) | 都套得上、沒有衝突 |
+| R2 | 補丁照原樣,跑 `-k arch_template`、`-k arch_target` | 191 過 0 紅、184 過 0 紅 |
+| R3 | 先改測試(裁定一、二):csharp 給 `--modules single` 要擋、資料檔不准有 `modules=single` 的塊、只有資源檔/專案檔/`.kts`/`.py` 的範圍要放行 | 13 條斷言紅(S3 三條、S4 一條、S5 九條) |
+| R4 | 再改程式(〈範圍〉1 的選項檢查、〈範圍〉2 的防呆、資料檔拿掉兩塊 single) | 那三支測試 15、6、19 條全過 |
+| R5 | `-k arch_template`、`-k arch_target`、`-k arch` | 204 過 0 紅、184 過 0 紅、617 過 0 紅 |
+| R6 | S20 的測試補「留下的是哪幾條」;把 N04 改成只在 `events=outbox` 收、T02 改成一律收(條數不變)來驗它 | 未改壞 6 條全過;改壞後 1 條紅(「規則編號對不上:多了 T02、少了 N04」),條數那幾道沒紅;還原後全過 |
+| R7 | 八種開關組合各產出一次、存進 C# DDD 範本複本(原 `tests/` 移開)跑 `dotnet test` | 八種都 rc 0。all:full/outbox 25 過、full/none 23、lite/outbox 18、lite/none 16;new-only(清單 56 支):26、24、19、17 |
+
+- R7 的環境:dotnet 9.0.117、ArchUnitNET 0.13.5、xunit 2.9.3、net9.0;帶 `MSBUILDDISABLENODEREUSE=1`、`DOTNET_CLI_USE_MSBUILD_SERVER=0`、`-p:UseSharedCompilation=false`。只跑基線(沒有違反檔);25 種違反、partial、A00、清單檔移開這次沒重跑,沿用上表工作二十五的結果。
+
+**2026-12-08 設計審第一輪折入(工作樹同上;腳本與輸出在 `/private/tmp/claude-501/s/775841488459/scratchpad/l4arch-fold/`,每列的指令與輸出摘要在卷證 r1-intake.md 的重現表):**
+
+| 編號 | 情境(括號是對應的發現) | 修前 | 修後 |
+|---|---|---|---|
+| F1 | all:領域服務不放在 `Domain.Services`,那個命名空間是空的(c1) | N04 紅(24 過 1 紅) | 26 過 |
+| F1 | all:基礎設施層對不到任何型別 | 只有 N03 紅,沒有任何一條說「整層沒載到」 | A00 與 N03 紅 |
+| F2 | 只給 `--scope src/Shop.Domain`(c2、i3、b5) | 產生器 rc 0;存檔後 P02、P03 丟例外(new-only 另多紅 D01) | 產生器 rc 2,點名缺的三支層專案檔 |
+| F3 | all/lite/none:值物件標記、事件處理介面、領域事件、訊息發送四個型別都不存在(c3、b6) | N02、N04 紅 | 17 過 |
+| F3 | all/full/none:事件相關三個型別都不存在 | G03、G07、N02 紅 | 23 過 |
+| F4 | 五個名字帶泛型參數的違規(`PagedResponse<T>` 等;c4) | 25 過(全漏) | D01、D02、G04、N01、N02 紅 |
+| F4 | `Services` 裡合規的泛型領域服務 `TierPolicy<T>` | N04 誤紅 | 26 過 |
+| F4 | new-only:清單上的 `Weight<T>` 違規,清單外另有合規的 `Weight<T,TUnit>`(b4) | G06 紅(舊檔失去豁免) | 27 過;對照(把舊檔移出清單)G06 紅 |
+| F5 | new-only:清單外的新檔有兩個並列的命名空間區塊(c5、b3、r2) | 19 紅 | 27 過 |
+| F5 | new-only:清單上的檔有巢狀加並列的命名空間,三個命名空間各一支違反 D01 的型別 | 19 紅 | 27 過;對照(移出清單)只有 D01 紅,三個全名都對 |
+| F5 | new-only:`#if` 兩邊各開一個命名空間、共用一個收尾大括號 | 19 紅 | 只有 L00 紅;檔在清單上與不在清單上的訊息各講各的處置 |
+| F6 | 基礎設施專案只參考應用專案(領域靠傳遞;c6) | P03 紅 | 26 過;對照(應用專案多一條清單外的參考)P02 紅 |
+| F6 | 應用專案掛 Dapper 並在用例裡下 SQL(c7) | 25 過(漏) | A06、P02 紅 |
+| F6 | new-only:領域專案檔加套件參考,那支專案檔在舊檔清單上(i2) | P01 紅 | 27 過;對照(移出清單)P01 紅 |
+| F7 | 方案檔沒加測試專案,應用層有一支違規(i1) | 方案層級 `dotnet test` rc 0、一支測試都沒跑;加 `TreatNoTestsAsError` 也 rc 0;`dotnet sln add` 之後 rc 1、D01 紅 | 產生器的存放說明與產出專案檔的註解寫明要加進方案檔(行為是 dotnet 的,改不了) |
+| F7 | 方案開了中央套件管理(i5) | 還原失敗 NU1008,點名四個套件 | 產出專案檔的註解寫明拿掉 Version |
+| F8 | new-only:`src/Shop.Api/ClientApp/node_modules` 放 24000 個檔,另加一條指回上層的連結(r1) | 測試階段 5 秒(資源席在它的環境量到同一個情境 1 秒變 54 秒;差距沒追) | 396 毫秒 |
+| F9 | 在工作樹副本照撤除清單只撤 C#(k1) | 修訂版四的清單叫人留著 `t_arch_template_stack_scope_mismatch`,它靠 csharp 列、必紅 | 照新清單撤完:`-k arch_template` 103 過 0 紅、`-k arch_target` 181 過 0 紅;留下的硬套防呆對只有 `.cs` 的範圍回 None(不擋) |
+| F10 | Android `--node ''`(k3) | rc 0,靜默改用預設節點 | rc 2(宣告回讀那一步擋下,跟主線一樣) |
+| F11 | `--root class`、`Shop.string`、3000 個字(b1) | rc 0,產出編不過的命名空間與超長檔名 | rc 2,點名保留字或說上限 |
+| F12 | frag 名字帶數字、frag 內文裡有佔位字(b2) | 佔位字原樣漏進產出 | 兩種都拒絕 |
+| F13 | 八種開關組合基線 | — | 八種都 rc 0。all:full/outbox 26 過、full/none 23、lite/outbox 19、lite/none 17;new-only(清單列全部既有檔):27、24、20、18 |
+| F14 | 25 種故意違反 × 八種組合(該組合有那條規則才跑) | — | 162 次:150 次都紅在對應那一條(142 次只紅那一條;A03 另多紅 A04(8 次));另 12 次是 new-only 的 P01–P03 樣本,改的是列在舊檔清單上的專案檔,照新規則跳過、全綠(把專案檔移出清單後會紅的對照是 F6 那一列) |
+| F16 | new-only:加一支 150 層巢狀命名空間的檔、一支 2000 個並列命名空間共 20000 個泛型型別的檔(約 91 萬字)、一支單行 300 萬字字串字面值的檔 | — | 三支都不在清單上:27 過,測試階段 3 秒(基線 387 毫秒);都列進清單:27 過、3 秒;測試期間子程序最大常駐記憶體 463MB(基線 419MB);把 150 層最深那個型別改成違規名並移出清單,D01 紅、訊息裡是完整的 150 層全名 |
+| F15 | 這一輪新加的檢查逐道改壞(工作樹副本,每次清 `__pycache__`) | — | 42 道:產生器 14 道、資料檔 28 道;42 道各有對應的斷言翻紅 |
+
+- 環境同 R7(dotnet 9.0.117、ArchUnitNET 0.13.5、xunit 2.9.3、net9.0,帶同樣三個設定)。F13 對 R7:all 模式多一支 A00、new-only 多一支 L00,所以 full/outbox 與 lite 兩組各多一過;full/none 持平(23、24),因為 G07 在 `events=none` 拿掉了,一增一減。
+- 這次沒重跑的:partial 新舊各半(C4)、清單檔移開(C3g)、G03 違反檔列進清單(C3f)。這三段對應的資料檔內容這一輪沒動。
+
+## 範圍
+
+1. **產生器按棧別查表**(`scripts/lumos`)
+   - 新常數 `_ARCH_TPL_STACKS`,每棧一列:資料檔、開關表、測試函式樣式、`--root` 樣式與說法、副檔名、預設節點名、舊檔清單收檔函式、字串字面值函式、預覽的存放說明;第一輪折入多四欄:`--root` 的保留字集合與長度上限、只有一段的範圍怎麼說、這個棧自己的範圍檢查(見範圍 2)。
+   - 表裡各欄指到的函式一律是具名函式、不放 lambda;主線既有的 Android 函式不改名(`_arch_tpl_legacy_file`、`_kotlin_str_lit`),新棧的同類函式帶棧名字尾(`_arch_tpl_legacy_file_csharp`、`_arch_tpl_test_where_csharp`)。Android 那幾支不補字尾:改名會動到主線既有的測試與筆記,換不到行為。
+   - 原 `_ARCH_TPL_SWITCHES`、`_ARCH_TPL_TEST_FUN_RE`、`_ARCH_TPL_ROOT_RE` 併進 android 那列。
+   - `_arch_tpl_args_error` 拿掉寫死的 `stack != "android"`:不認得的棧、給了該棧不收的開關、少給開關、給了該棧不收的選項、`--root` 不合法,全部查表。「不收的選項」是 2026-12-08 加的:指令列每個開關的選項是各棧聯集,某棧只收其中幾個時 argparse 擋不到(例:對 csharp 給 `--modules single`),由這裡回「csharp 的 --modules 只收 multi」。
+   - `_arch_tpl_render` 與 `cmd_arch_template` 改吃棧別列;`_arch_tpl_blocks`(開關表)、`_arch_tpl_compose`(測試函式樣式)、`_arch_tpl_legacy`(收檔函式)、`_arch_tpl_print_preview`(存放說明)各多收那一列的一個欄位;`node` 沒給(None)時用該棧預設,給了空字串不算沒給、照舊走到宣告回讀那一步被擋下(主線對 `--node ''` 就是 rc 2;原型寫成 `node or 預設` 會把空字串靜默換成預設節點,第一輪折入改回)。
+   - `--root` 另查兩件(新函式 `_arch_tpl_root_error`,查那一列的保留字集合與長度上限):任何一段是 C# 保留關鍵字(`class`、`string`、`namespace` 這類;情境關鍵字如 `record`、`var` 可以當識別字,不列)就拒絕並點名那個字;超過 200 個字拒絕。android 那列是空集合與不設上限,行為不變。
+     - **不加它的最小解為什麼不夠**:最小解是不查、在文件寫「別用保留字」。不夠:`--root class` 修前 rc 0,產出 `namespace class.Architecture.Tests`,錯要到存檔編譯才出現(〈實測〉F11);3000 個字的 `--root` 會變成寫不進檔案系統的檔名。兩道都只是多兩個表欄位,沒有新旗標。
+   - 新增 `_arch_tpl_switch_flags`:指令列的開關旗標是各棧開關的聯集,哪個棧收哪幾個由參數檢查判。
+   - 資料檔格式多一種塊 `=== frag <條件> <大寫名>`(照開關換一段字)。同名各塊條件要互斥:同一組開關有兩塊成立、或名字撞到產生器自己的佔位字,拒絕。名字只收大寫字母與底線(填字那一步的佔位字樣式不認數字,帶數字的 frag 名字換不進去、會原樣漏進產出);內文裡不能再放佔位字(frag 換進去之後不會再掃一次)。這兩種資料檔寫法產生器都拒絕。資料檔用到的佔位字在某組開關下沒有任何一塊成立時,照「不認得的佔位字」拒絕(沒被用到的名字不查)。用途:規則主詞的「不在舊檔清單上」與「主詞被扣光不算失敗」兩段,不必每條測試為兩種舊檔模式各寫一份。
+   - 多一個佔位字 `ROOT_RE`(根命名空間、點號跳脫過)。
+   - 新增 `_csharp_str_lit`:C# 字串字面值,另跳脫 U+0085、U+2028、U+2029。這三個字元放在 `--scope` 裡,更前面的 `_arch_tpl_scope_error` 就以「有控制字元」擋下,到不了這裡;函式裡這一段是第二道,測試直接呼叫函式驗。
+   - `_VENDORED_TREE_FILES` 登記 C# 資料檔;指令用途說明補一句 C# 用法。
+   - **argparse 那段也要改**(主線 `sub.add_parser("arch-template", …)`;原型已改,原稿漏列):
+     - 位置參數 `at_stack` 的 `choices=["android"]` 改成 `_ARCH_TPL_STACKS` 的鍵。主線現在 `arch-template csharp` 在進 `cmd_arch_template` 之前就被 argparse 擋下、rc 2(「at_stack 只收這幾個:android」;2026-12-06 對主線複本實跑,輸出 `/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/w47/out/probe-arch-template-csharp-main.txt`)。
+     - `--node` 的預設從寫死的 `Systems/Android目標架構` 改成 None,由 `cmd_arch_template` 照棧別列補預設。不改的話派發那段一律傳 `node=args.at_node`,函式參數的預設從指令列永遠用不到,不給 `--node` 的 csharp 會拿到 Android 節點名。
+     - 指令說明拿掉「照訪談的六個開關」「目前只有 android」這類只對 Android 成立的字樣(改成「android 是 Konsist、csharp 是 ArchUnitNET」);每個開關旗標的說明寫明哪個棧收,某棧只收其中幾個選項時一併寫明(`--modules` 那行寫「csharp 只收 multi」)。
+   - android 的四段輸出逐位元組不變。四段輸出唯一變動的 Android 文字:資料檔作者才會看到的那句「一個 test 塊要剛好一支 @Test 函式」改成通用說法(附樣式原文),新字樣保留「剛好一支」,既有 `t_arch_template_android_rejects_bad_input` 不用改。四段輸出以外,Android 使用者看得到的變動還有:`--help` 多 `--events`、位置參數與開關說明改成各棧通用的寫法、用途說明多一句 C#(Android 那句「問人六個開關」照舊);參數錯誤訊息改成查表,Android 的字樣保留原文(原型測試釘著「少給開關」「`--root` 不合法」兩句不變)。
+   - **主線現況(2026-12-08)**:原型補丁在主線 b8434b27a 之上的工作樹套用,三支檔都沒有衝突(〈實測〉R1);上面各點在工作樹裡都已是原型的樣子,另加「不收的選項」那道檢查。
+   - **不加它的最小解為什麼不夠(機制 1,按棧別查表)**:最小解是照 android 那套再抄一份 `_arch_tpl_*_csharp` 函式、argparse 多一個選項。不夠:六支函式會各有兩份,開關檢查、佔位字、`--print` 的規矩之後只改一邊就漂;`Systems/android-arch-template` 既有的 WHY 已否決「每個開關組合各放一份範本」這種複製式做法,同一個理由。另一個最小解「只寫文件叫人手抄 25 條」正是 Android 當初從照抄式範本改成產生器的原因(刪了規則忘了刪測試,沒有東西會抓)。
+2. **硬套防呆**(新函式 `_arch_tpl_stack_mismatch`)
+   - 不寫進 `_arch_tpl_scope_error`:那支只收範圍字串、沒有檔案清單。新函式在 `_arch_tpl_scopes` 算出範圍底下的檔之後叫。
+   - **只看原始碼副檔名**(編排者裁定;原型照 `_arch_code_file` 判「程式檔」,2026-12-08 改掉):每棧在 `_ARCH_TPL_STACKS` 登記自己的原始碼副檔名,android 是 `.kt`、`.java`,csharp 是 `.cs`。某個範圍底下有別的棧的原始碼檔、卻沒有一支是這個棧的 → 擋,並建議那個棧。
+   - 其他檔一律不算:文件、資源檔(`.xml`、`.png`)、專案檔(`.csproj`、`.props`)、`.kts`、沒有任何棧認得的程式(`.py`)。只有這些檔的範圍放行。
+   - 不照 `_arch_code_file` 的原因:它只排除測試路徑與 `.md .txt .rst .json .jsonl .csv .log .lock .svg .html .patch .diff`(`_PITFALL_DIFF_SKIP_EXT`),`.xml`、`.png`、`.csproj` 都算程式檔;照它判,純資源的 Android 模組、只有專案檔的 C# 目錄會被擋下,而且建議不出任何棧(原型實跑的訊息是「裡面的程式檔沒有一種產生器認得」)。
+   - 代價:範圍裡完全沒有任何棧的原始碼(只有 `.py` 或只有資源檔)時這道防呆不擋。android 照印產出,跟主線現況相同;csharp 接著還要過「範圍涵蓋四層」那道(S30),只給這種範圍會在那裡以 rc 2 擋下。
+   - 這個棧的檔全是測試檔也算對得上(看的是「這裡是不是這個棧的專案」)。
+   - 兩種原始碼都有的範圍,兩個棧都放行。
+   - **不重用既有的副檔名常數**:`scripts/lumos` 另有 `_RG_SRC_EXTS`、`_TG_SRC_EXTS` 兩份也含 `.kt`、`.java`,但那兩份是「那道守衛看得懂哪些語言」(日後各自加語言),這裡是「這個棧的專案長什麼樣」;共用一份的話,那邊加一種語言會連帶改到硬套防呆的判定。棧別表上方的註解寫了這句。
+   - **csharp 的範圍要涵蓋四個層專案**(第一輪折入;新函式 `_arch_tpl_layers_csharp`,掛在 csharp 那列的「這個棧自己的範圍檢查」欄,由 `_arch_tpl_scope_fit` 在硬套防呆之後叫):
+     - 產出的架構測試固定載入四個組件、P01–P03 固定去範圍底下找三支專案檔。所以 `<根>.Domain.csproj`、`<根>.Application.csproj`、`<根>.Infrastructure.csproj`、`<根>.Api.csproj` 四支都要剛好一支落在給的範圍底下(git 已追蹤)。
+     - 少了哪一層:rc 2,點名缺的專案檔,叫人一層一個 `--scope`。同一支有兩份:rc 2,說找到幾支。四層之外多給範圍照收。
+     - 例:`arch-template csharp --root Shop --scope src/Shop.Domain`(只給一層)→ rc 2「這幾個層專案的專案檔不在給的 --scope 底下:Shop.Application.csproj、Shop.Infrastructure.csproj、Shop.Api.csproj。一層一個 --scope…」。
+     - **不加它的最小解為什麼不夠**:最小解是只在採用文件寫「四層都要給」。不夠:修訂版四自己的 S2、S27 示範指令就只給了一層,產生器 rc 0,照做的人存檔後 P02、P03 直接丟例外、new-only 還會把沒列進清單的另外三層當新檔檢查(〈實測〉F2);三席各自踩到同一件事。
+   - **只有一段的範圍(專案目錄直接放在 repo 根,例 `Shop.Domain/`)這一版不支援**:範圍至少兩段是 `_arch_tpl_scope_error` 的既有規則(宣告的樣式比對需要)。csharp 的擋下訊息改成講這件事(「這一版不支援專案目錄直接放在 repo 根;把各層專案放進 src 這類上層目錄…」),不用 Android 的「寫到模組或套件那層」;Android 的字樣不變。
+   - **沒有 git 已追蹤檔的範圍照既有行為擋**(`_arch_tpl_scopes` 的既有規則,既有測試釘著)。原草稿「空的或還不存在就放行」不採用(要人裁第 1 項)。
+   - **不加它的最小解為什麼不夠(機制 2,硬套防呆)**:最小解是不擋、只在文件寫「C# 專案請用 csharp」。不夠:主線現況是拿 `.cs` 範圍跑 `arch-template android` 會 rc 0 印出 Kotlin 的東西、一句提醒都沒有(原草稿沿用的實測;加了 csharp 之後選錯棧只會更常發生),產出的節點與舊檔清單看起來完全正常,錯要到存檔跑測試才發現。
+3. **C# 資料檔 `scripts/templates/csharp-arch-target.md`**
+   - 25 條 RULE 加 25 支 `[Fact]`,一塊一支測試。另有兩支不對應 RULE 行的測試:A00「每一層在未扣舊檔時不是空的」兩種舊檔模式都有;L00「範圍內每支檔的型別全名都判得出來」只有 `legacy=new-only` 有(見範圍 4)。
+   - 規則內容與編號出自 C# DDD 範本(C# 示範方案 `/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/ddd-template/`,README 與 `ArchitectureRules` 共 25 條,編號分 A、T、G、D、N、P 六組(6、3、7、2、4、3 條),出自該範本;不是圖譜的 `[[Projects/DDD目標架構範本_計劃]]`)。
+   - 四個開關與各自控制的規則:
+     - `--modules multi`:第一版只收 multi(一層一個組件;編排者裁定)。開關留著、四個都要明給:節點與測試檔開頭的開關註記照樣寫 `modules=multi`,日後補 single 只是多一個選項。N03(命名空間跟著組件走)與 P01–P03(專案檔參考)掛在 `modules=multi`,第一版每組都有。資料檔裡 `modules=single` 的兩塊(專案參考、層用命名空間切)已拿掉,不留沒驗過的產出。
+     - `--legacy all|new-only`
+     - `--ddd full|lite`:full 才有 G 組。lite 的意思是「不做聚合、實體、值物件這套」:lite 的產出不提 `AggregateRoot`、`Entity`、`IValueObject` 三個型別(N04 把純資料排除在領域服務之外,full 用值物件標記,lite 改排除 record)。
+     - `--events outbox|none`:**none 的意思是「這個專案沒有領域事件機制」**,不是「有事件但不走 outbox」。none 的產出不提 `IDomainEvent`、`IDomainEventHandler`、`IMessagePublisher` 三個型別:沒有 T02、T03、G07,N02 只留控制器那半(測試名也換成 `N02_控制器放在API層的Controllers而且密封`),G03 不把領域事件算進去。有事件但不走 outbox 的專案這一版沒有對應的選項,選 outbox 後自己拿掉 T02、T03。**不是原草稿寫的「控制 P 組」**:P 組是專案檔參考,跟 outbox 無關。
+     - 合起來八種組合;規則數是 16 條(12 條共通加 multi 的 4 條)、`ddd=full` 加 6(G01–G06)、`events=outbox` 加 2(T02、T03)、兩個都成立再加 1(G07):full/outbox 25、full/none 22、lite/outbox 18、lite/none 16。修訂版四的 full/none 是 23(G07 當時不看 `events`)。
+     - `Anchors` 只列這組開關的規則用得到的型別:一律有 DomainException、IUnitOfWork、DependencyInjection;`ddd=full` 多 AggregateRoot、Entity、IValueObject;`events=outbox` 多 IMessagePublisher、IDomainEventHandler;兩個都成立多 IDomainEvent。
+   - **哪些規則沒有對象也算過(逐條;兩種舊檔模式一致,只有「整層」那類在 new-only 多放寬)**:ArchUnitNET 從 0.11.0 起預設把「主詞一個都沒有」當失敗。
+     - 主詞是整層或整層扣掉幾個型別的規則式(A01–A06、T01、T02、D02、N03 的領域、應用、基礎設施三條):`legacy=all` 要求有對象(層是空的就紅);`legacy=new-only` 不要求(整層都在舊檔清單上是採用當天的正常狀態)。
+     - 主詞是「某一類型別」的規則式,兩種模式都不要求有對象,因為專案可以合理地還沒有那一類:T03(事件處理類別)、G01 與 G02(實體)、G06(值物件)、G07(領域事件)、D01(名字以 Request、Response、Dto 結尾的)、N01 的兩條(倉儲介面、倉儲實作)、N02 的兩條(控制器、事件處理)、N03 的 API 那條(API 層扣掉 Program 可能就空了)、N04(`Domain.Services` 底下的類別)。
+     - G03–G05 與 P01–P03 是自己寫的檢查(反射、讀專案檔),不經過 ArchUnitNET 的這個預設。
+     - 「整層沒載到卻全綠」由 A00 擋:四層各自至少要載到一個型別,兩種模式都有。
+     - 例:專案的領域服務放在 `Shop.Domain.Policies`、沒有 `Shop.Domain.Services` → all 模式 N04 過(修前紅);把基礎設施層的定義改成對不到任何型別 → A00 紅並點名基礎設施層。
+     - 代價:第二類規則在專案把那類型別取了別的名字時一直空轉(〈實務隱患〉漏報)。
+   - **名字結尾的比對看得到泛型**:泛型型別在組件裡的名字帶個數尾巴(`PagedResponse<T>` 叫 `` PagedResponse`1 ``),直接比「以 Response 結尾」比不到。規則一律寫 `HaveNameMatching(NameEndsWith("A|B"))`,`NameEndsWith` 產出的樣式是「A 或 B,後面可以接一個反引號加數字,然後結尾」;G04 的反射那段先去掉尾巴再比,泛型的倉儲介面一律報(一個聚合根一個倉儲,泛型倉儲對不到哪一個聚合根)。
+   - **資料庫與網頁框架靠一份前綴清單認**(`Layers.cs` 的 `FrameworkNamespaces`,A05、A06 比命名空間、P02 比套件名都用它):Microsoft.EntityFrameworkCore、Microsoft.AspNetCore、Microsoft.Data.Sqlite、Microsoft.Data.SqlClient(以上四個是修訂版四就有的)、System.Data.SqlClient、Npgsql、MySql.Data、MySqlConnector、Oracle.ManagedDataAccess、MongoDB.Driver、Pomelo.EntityFrameworkCore、Dapper(以點號或結尾為界,`Dapperish` 不中)。A05、A06、P02 的規則文字講明認的是這份清單、專案用別家要自己補。
+   - **專案參考是「只准清單內的、可以少」**:P02 准應用專案參考領域專案;P03 准基礎設施專案參考應用與領域專案。少參考不算違規(SDK 樣式的專案參考預設會傳遞,基礎設施只寫應用專案一樣編得過);多一條清單外的就紅。P02、P03 的規則文字照這個寫。
+   - **掃範圍目錄只走一次、會剪枝**(`Layers.cs` 的 `WalkScopes`,結果放靜態欄位 `ScopeFiles`,舊檔清單與專案檔規則都從它找):不進 `bin`、`obj`、`node_modules`、點開頭的目錄,不跟進連結目錄(.NET 的整棵樹走訪會跟進目錄連結,連結指回上層就繞圈)。
+     - 這不是新機制的最小解:修前是兩處各自整棵走(舊檔清單的新檔集合一次、專案檔規則每條找專案檔時各一次),改成一處、只走一次。〈實測〉F8。
+   - android 專屬的 `--usecase`、`--interfaces`、`--ui-state` 對 csharp 不收。
+   - `--print test` 印的是整個測試專案的多支檔:專案檔、`Layers.cs`(含 `Anchors`)、`LegacyList.cs`(只有 new-only)、`ArchitectureRules.cs`。每支前面一行檔界標頭 `// ── 檔案:<路徑> ──`,存檔時照它拆開,那一行不存。
+   - 層用組件名載入。規則要認的型別(full/outbox 是 9 個,其他組合照上面那一點少幾個)集中在 `Anchors` 用全名找:AggregateRoot、Entity、IValueObject、IDomainEvent、DomainException、IUnitOfWork、IMessagePublisher、IDomainEventHandler、基礎設施的 DependencyInjection。找不到時用到它的規則紅並點名。這等於把 C# DDD 範本的命名寫進目標架構,專案叫別的名字要手改 `Anchors`(要人裁第 2 項)。
+   - 專案檔內容是猜的:TargetFramework 寫 net9.0;專案參考猜 `..\..\src\<根>.<層>\`;測試套件版本照範本。產出裡有註解叫人照方案實際樣子改(要人裁第 5 項)。
+   - 預設節點名 `Systems/CSharp目標架構`。
+   - 產生器照舊只印不寫。
+   - 預覽裡架構測試那段的存放說明(具名函式 `_arch_tpl_test_where_csharp`)與產出專案檔開頭的註解都寫明:存完要 `dotnet sln add` 把測試專案加進方案檔,再跑一次 `dotnet test` 確認這個專案的測試數不是零;方案開了中央套件管理時拿掉套件參考上的 Version。
+   - **不加它的最小解為什麼不夠(機制 3,C# 資料檔與舊檔豁免)**:最小解是只出 `legacy=all`(不做舊檔豁免)。不夠:沒有豁免,既有專案一採用就全紅,只能整個不採用(〈為什麼〉第三點);而 ArchUnitNET 只認型別名、清單記的是檔案路徑,依檔案路徑豁免沒有現成的官方做法(RETIRE-IF 第一條就是等它出現)。ArchUnitNET 自己有另一種處理存量的做法 `FreezingArchRule`(把當下的違規存成清單、之後只報新增的),這份不採用,理由在〈依據來源〉與要人裁第 16 項。
+4. **C# 舊檔豁免(資料檔裡的測試原文)**
+   - 往上找 `.lumos/config.json` 定根;讀 `.lumos/arch-legacy.json` 的逐檔路徑。
+   - **清單收哪些檔**(`_arch_tpl_legacy_file_csharp`):架構對齊會審的檔(含專案檔)加範圍內全部 `.cs`,路徑像測試的也收。理由:清單也給架構對齊審查用;而且 ArchUnitNET 讀編好的組件,範圍裡的 `.cs` 不分路徑都編在裡面,不收的話採用當天就被當新檔檢查。原草稿「只列非測試的 `.cs`」不採用。
+   - 每支檔去掉註解、一般字串、逐字字串、原始字串、字元字面值之後,照大括號走一遍、抽命名空間與型別宣告,組型別全名(`LegacyList.cs` 的 `NamesIn`)。後三種字面值是原型補的:字元字面值的雙引號會吃掉同一行後面的宣告。
+     - 巢狀的命名空間區塊累加前綴;並列的各算各的;檔案範圍的寫法(`namespace X;`)整支檔一個。例:`namespace Shop.Application { namespace Old { class ADto {} } class BDto {} } namespace Shop.Application.Other { class CDto {} }` → `Shop.Application.Old.ADto`、`Shop.Application.BDto`、`Shop.Application.Other.CDto`。
+     - 泛型型別的名字帶個數尾巴(`class Weight<T>` 記成 `` Weight`1 ``),跟組件裡的名字一致;判舊檔時只去掉巢狀型別的 `+` 之後那段、不抹掉個數。所以同名不同泛型個數的兩個型別(`Weight<T>` 與 `Weight<T,TUnit>`)各算各的,不互搶豁免。
+     - **判不出來的檔不丟例外、逐檔收集**:有兩個以上命名空間宣告、而且大括號對不起來(典型是 `#if` 兩邊各開一個命名空間、共用一個收尾大括號;或兩個檔案範圍宣告、檔案範圍與區塊混用這種編不過的寫法)。只有一個命名空間宣告的檔大括號對不起來時(去字面值的正規式有沒涵蓋的寫法),退回「整支檔都算那個命名空間」。
+     - 判不出來的檔由 L00 一次報完(只有 new-only 有這支):在舊檔清單上的講「拆開,或移出舊檔清單」,不在清單上的講「拆開」(它本來就不在清單上,叫人移出清單是做不到的事)。其他規則照常跑:那些檔裡的型別兩邊名單都不進,等於照新檔檢查。
+     - **不加它(L00 這支測試)的最小解為什麼不夠**:最小解是判不出來就照新檔檢查、不另外報。不夠:清單上的舊檔會悄悄失去豁免,人看到的是一串不相干的規則紅,不知道原因是那支檔的寫法;修前更糟,是整個清單初始化丟例外、19 條一起紅,而且對不在清單上的檔叫人「移出舊檔清單」(〈實測〉F5)。
+   - `delegate` 型別抽不到(已知缺口)。
+   - 規則主詞加「不在舊檔清單上」的自訂條件;被相依對象照整層算。
+   - 三個補丁:
+     - 範圍內不在清單的檔宣告過同名型別,就不算舊。**只掃範圍目錄**:新的那半如果用 `Compile Include` 從範圍外編進來,補丁看不到,是一個沒補的後門(要人裁第 4 項)。
+     - 主詞是整層的規則式在 `legacy=new-only` 時加 `.WithoutRequiringPositiveResults()`(主詞被扣光不算失敗);主詞是某一類型別的規則式兩種模式都帶(範圍 3 的逐條表)。A00 防空轉,兩種模式都有。
+     - 層定義用組件名載入,不用 `typeof`。
+   - 清單檔不存在時用到清單的規則紅,訊息帶完整路徑。
+   - **專案檔規則也看舊檔清單**(第一輪折入):清單本來就收專案檔(上面「清單收哪些檔」),架構對齊對清單上的檔也照鄰居審;P01–P03 在 `legacy=new-only` 時,那支專案檔列在舊檔清單上就跳過那一條,移出清單才查。`legacy=all` 不看清單。代價:new-only 剛採用時四支層專案檔都在清單上,P01–P03 等於還沒開,要把專案檔移出清單才開始查(〈實測〉F14 的 new-only 那幾次就是這樣全綠)。
+   - 反射類規則 G03–G05 不扣舊檔(C3f 實測確認)。後果:有這類舊帳的專案採用當天 G 組就紅,只能選 `ddd=lite`(要人裁第 3 項)。
+   - `.lumos/arch-legacy.json` 的格式與 `_arch_legacy_*` 一族都不改。
+5. **文件與採用步驟**(原型沒做)
+   - 新檔 `skills/lumos-project-notes/commands/target-arch-csharp-template.md`(新增)。入口照現有三份目標架構範本的慣例:`06-代碼審與推送.md` 的 `arch_targets` 那一列與 `SKILL.md` 加指到 C# 範本(現有三份都不在 INDEX.md;比照 `t_arch_target_android_template_linked_from_usage` 補一支同型測試 `t_arch_target_csharp_template_linked_from_usage`)。
+   - 寫清楚 C# 特有的三步:照檔界標頭拆檔;方案已經用 `Directory.Build.props` 統一掛測試套件時刪掉專案檔裡重複的那幾行;專案的型別名跟 C# DDD 範本不同時改 `Anchors`。
+   - 寫明:TargetFramework 與專案參考路徑是猜的,要照方案改。
+   - 寫明:`--modules` 第一版只收 multi;四層放在同一個組件的專案這一版用不了。
+   - 寫明(第一輪折入,以下八項):
+     - 範圍一層給一個 `--scope`,四層都要給;層專案的專案檔要叫 `<根>.<層>.csproj`。專案目錄直接放在 repo 根(`Shop.Domain/`)這一版不支援,要嘛搬進 `src/` 這類上層目錄,要嘛手寫宣告與測試。
+     - 測試專案存完要 `dotnet sln add` 加進方案檔,並在方案層級跑一次 `dotnet test`、看到這個專案的測試數不是零。沒加的話 `dotnet test` 回 0、一支都沒跑、也不報錯(〈實測〉F7)。
+     - 方案開了中央套件管理(`Directory.Packages.props` 的 `ManagePackageVersionsCentrally`)時,拿掉產出專案檔裡套件參考的 Version、把版本寫進 `Directory.Packages.props`;不改會還原失敗 NU1008。
+     - 測試專案放在 `tests/` 底下。消費專案有開「每支檔有家」時,放在 `src/` 底下的三支 `.cs` 提交會被擋(整合席實跑:`lumos home check --staged` 報 3 條;放 `tests/` 不擋。這次沒重跑,讀碼確認 `.cs` 在 `_NODEHOME_CODE_EXTS` 裡)。
+     - 資料庫與網頁框架靠 `Layers.cs` 的 `FrameworkNamespaces` 清單認,專案用清單外的存取函式庫要自己補一個前綴。
+     - 名字結尾類的規則在專案沒有那類型別時不會紅;專案的倉儲、控制器、領域服務若不照範本命名,這幾條等於沒開,要改規則裡的名字。
+     - `legacy=new-only` 時 L00 紅代表有檔的型別全名判不出來(多半是 `#if` 包命名空間宣告),照訊息拆檔。
+     - `--events none` 是「沒有領域事件機制」。有領域事件但不走 outbox 的專案選 `--events outbox`,再自己拿掉 T02、T03 兩條規則與對應的測試(要人裁 17)。
+   - 清單(`--print legacy`)收的不只專案檔:範圍內架構對齊會審的每支檔都收(不是文件副檔名、路徑不像測試的,例如 `.json` 以外的設定檔、圖片、前端的 `.js`),加全部 `.cs`。對 C# 的豁免只有 `.cs` 與專案檔有作用,其餘是給架構對齊審查用的。
+   - 另外三處同步(整合席點出的):`skills/lumos-project-notes/reference.md` 裡「`arch-template` 照開關組出 Android 目標架構節點與架構測試」改成各棧通用;`06-代碼審與推送.md` 同一列尾端「(Android 產生器的 `--legacy new-only` 會產)」改成兩個棧都會產;`commands/target-arch-ddd-template.md` 開頭加一句「C# 後端專案改用產生器,見 C# 範本」。
+   - 寫明:節點存檔後跑 `lumos lint <節點>` 與 `lumos doctor`,看到「沒有有效 RULE 行」就是 summary 寫法錯。
+   - 寫明:架構規則只用 RULE 行綁 `[test:]`,不升合約行。
+   - 寫明:partial 的另一半寫在清單外,整個型別就不算舊,可能一次冒出舊半邊的違規。
+   - 寫明:G03–G05 不豁免,有舊帳就選 `ddd=lite`。
+   - 既有測試 `t_arch_template_android_doc_matches_switches` 原型已改成只取說明文字寫明 android 收的開關(主線還沒改;加 `--events` 後主線原斷言 `len(helped) == 6` 必紅)。
+6. **圖譜** [noclause:寫回圖譜是文件工作,收工由 lumos lint 與 doctor 把關,沒有可綁測試的程式行為]
+   - 新開 `Systems/csharp-arch-template`(管資料檔):
+     - WHY:型別用全名錨定而不是 typeof。
+     - PITFALL:主詞被扣光會紅。
+     - PITFALL:partial 補丁只掃範圍目錄。
+     - 一行回頭條件:產出的 C# 本機與 CI 都編不到。
+   - `Systems/android-arch-template`:加 SEE,加一行 WHY(產生器按棧別查表,加一個棧等於加一列加一支資料檔)與一行 WHY(硬套防呆只看原始碼副檔名)。它的 `responsibility` 原本寫「產生器 lumos arch-template android 的設計脈絡」:產生器改成各棧共用後,用 `lumos set` 改成講各棧共用的產生器本體(編排者裁定列入範圍)。
+   - 每支新檔的家:`scripts/templates/csharp-arch-target.md` 列進 `Systems/csharp-arch-template` 的 `about_code`(用 `lumos new system … --code`)。技能文件 `target-arch-csharp-template.md` 不掛家:「每支檔有家」只管 `_NODEHOME_CODE_EXTS` 裡的副檔名,`.md` 不在裡面;既有三份 `target-arch-*-template.md` 也沒有列在任何一篇 Systems 的 `about_code`(2026-12-08 在工作樹查過),比照。
+   - 2026-12-08 已先做的:新開 `Systems/csharp-arch-template`、`Systems/android-arch-template` 的兩行 WHY、SEE 與 `responsibility`。還沒做的:兩份技能文件的入口(範圍 5 落地時一起)。
+
+## 不做
+
+- **測試方法名樣式(原範圍 6)與內建 C# 測試指令(原範圍 7)不在這份**(2026-12-08 查證):
+  - 方法名樣式沒有另一份計劃要等:主線的 `TEST_METHOD_RE` 已認得中段夾中文的方法名(第 2 層 `[[Projects/CSharp選擇點回指_計劃]]` 那批帶進來的;2026-12-08 在工作樹拿 `[Fact] public void A01_領域層不依賴其他層()` 實測比對得到)。
+  - 內建指令歸 `[[Projects/CSharp綁定測試讀結果檔_計劃]]`(`status: todo`):它把內建指令改成 `dotnet test --filter FullyQualifiedName~{method}`、拿掉尾巴的 `TreatNoTestsAsError`。主線現在的內建指令還帶那個尾巴。
+  - 沒驗的:產出的 RULE 行綁的測試,用內建指令實際跑不跑得到(要在消費專案跑一次綁定測試閘)。
+- **`--modules single` 第一版不出**(編排者裁定):專案參考與組件名是猜的,只有手改 6 行後跑過(〈實測〉C7),不手改沒有實測。csharp 給 `--modules single` 以 rc 2 擋下。
+- 不讓 bound-tests 的波及計算認 `arch_targets` 範圍。對策:規則只用 RULE 行。
+- 不做 C# 的呼叫者反查(要引入 C# 解析,違反零依賴)。
+- 不改同名方法兩邊都跑;文件教用類別全名。lint 收不收帶點號的 `[test:]` 沒驗。
+- 不擴 `arch_targets` 欄位、不改舊檔清單格式、產生器不寫檔、舊檔清單採用後不重產。
+- 不支援 NetArchTest 版產出;不出 F#、VB。
+- 不處理型別全名判不出來的檔(`#if` 兩邊各開一個命名空間、共用收尾大括號這類):L00 紅並逐檔列出,由人拆檔。巢狀與並列的命名空間區塊判得出來,不在這條。
+- 不支援層專案目錄直接放在 repo 根(範圍只有一段);不支援層專案不叫 `<根>.<層>.csproj` 的方案。兩種都在產生器擋下。
+- 不支援「有領域事件但不走 outbox」當成一個選項(`events` 只有 outbox 與 none)。
+- 產生器不防重產、產出不帶版本註記(主線 Android 那列就是這樣;回頭條件在下面)。預覽不截斷、舊檔清單照收非 `.cs` 的檔(跟 Android 那列一致,用 `--print <段名>` 取單段)。
+- 不放行沒有 git 已追蹤檔的範圍。
+- 不把 `Anchors` 的型別名、TargetFramework、專案參考路徑做成產生器參數。
+- 反射類規則(G03–G05)第一版不豁免。P 組查的是專案檔,豁免看的是那支專案檔在不在舊檔清單上(範圍 4),不是型別。
+- 不補 partial 補丁對範圍外 `Compile Include` 的後門;不抽 `delegate` 型別。
+
+- 不產 ast-grep 規則、不碰 `configs/ast-grep/`、不改共用自檢(架構規則是 ArchUnitNET 測試,不是規則包的告警;見檔頭)。
+
+REVISIT:2027-01-31 跟 Systems/android-arch-template 那條同日一起看:工具鏈 CI 能不能真的編譯並跑一次產出的 C# 測試(現在只有人工在範本複本跑)。
+REVISIT:2027-03-05 查 ArchUnitNET 新版對「主詞為空」的預設行為與官方說法;行為變了就調整 .WithoutRequiringPositiveResults() 的產出。
+REVISIT:2027-03-05 看有沒有專案因為 G03–G05 不豁免而只能選 ddd=lite;有就做「反射拿到的全名丟給同一支舊檔判定」並在範本複本驗。
+REVISIT:2027-03-05 第一個採用的專案回報後,看有沒有踩到 partial 的 Compile Include 後門或 delegate 型別抽不到;有就補資料檔的掃描範圍與正規式。
+REVISIT:2027-02-05 第一個 C# 消費專案採用時記下手改了 Anchors、專案檔幾行;超過 10 行或要改規則本體,就把型別名與路徑做成開關或參數。
+REVISIT:2027-03-05 第一個採用的專案回報架構測試跑多久、範圍底下有幾支檔;測試階段超過 30 秒就量是載入組件慢還是掃目錄慢,再決定要不要動。
+REVISIT:2027-03-05 看有沒有專案在採用後重跑 --print legacy 把畢業的檔放回清單,或想升級規則卻不知道手上的測試是哪一版產的;有就讓產生器在 .lumos/arch-legacy.json 已存在時警告、產出加一行資料檔版本註記。
+REVISIT:2027-03-05 看有沒有層專案放在 repo 根、或有事件但不走 outbox 的 C# 專案要採用;有就各補一個做法並在範本複本驗。
+REVISIT:2027-03-05 看第一個採用的專案有沒有名字結尾類規則空轉(專案沒有任何以 Repository、Controller、Policy、Service 結尾的型別);有就把那幾個名字做成 Layers.cs 裡的常數並在採用文件加一步核對。
+REVISIT:2027-03-05 看有沒有四層放在同一個組件的 C# 專案要採用;有就另建單一組件小方案,補資料檔 modules=single 的兩塊、不手改產出跑到基線全綠,再把 single 加回 csharp 那列的選項。
+
+## 實務隱患
+
+- 已排除:金流:產生器只印規則筆記與架構測試原文,不碰任何收付款流程
+- 已排除:對外送出:產生器不連網、不呼叫 dotnet,架構測試在消費專案自己的 CI 跑
+- 已排除:不可逆:產生器只讀不寫,舊檔清單由人存檔並進版控
+- **守衛面(碰得淺,不排除):** 不改任何既有的閘(推送前、回合結束、代碼審的判定都不動)。動到的守衛只有兩樣:①產生器多幾個擋下點,都是 rc 2——硬套防呆拒絕「範圍裡有別的棧的原始碼檔、卻沒有一支是這個棧的」(只看原始碼副檔名,資源檔、專案檔不算,所以純資源模組不會被誤擋);選項不在該棧開關表裡(csharp 的 `--modules single`);csharp 的範圍沒涵蓋四個層專案;csharp 的 `--root` 有保留字或太長。後兩樣只掛在 csharp 那列,Android 不受影響(測試有對照);②產出的 ArchUnitNET 測試是消費專案的架構守衛,它編不編得過、舊檔豁免會不會變成全豁免,工具鏈這邊的測試只比對文字、看不到(下面〈驗證深度〉與 REVISIT 2027-01-31)。
+- **資料遷移/相容:**
+  - android 輸出逐位元組不變,靠 `t_arch_template_android_output_unchanged`(小資料檔加手寫期望值)與一次性的 320 份新舊比對。
+  - 硬套防呆可能擋到拿純 Java 範圍來產的 android 使用者,所以副檔名含 `.java`(改壞 M12 釘著)。只有 `.kts` 或只有資源檔的範圍放行(S5)。
+  - `--help` 多了 `--events`;對 android 給它會被參數檢查擋下。
+- **併發:** 已排除。產生器唯讀;舊檔清單讀取在測試行程內。
+- **外部呼叫:** 已排除。產生器不呼叫 dotnet;架構測試在專案自己的 CI 跑。
+- **不可逆操作:** 已排除。產生器不寫檔。舊檔畢業會改清單檔,是既有機制且進 git。
+- **誤報(多擋):**
+  - 範本原本的測試設定已掛同一批套件時,照產出存檔可能重複掛套件;實跑是把原 `tests/` 移開才過的。
+  - 專案型別名跟 C# DDD 範本不同時,用到 `Anchors` 的規則一採用就紅(訊息會點名)。
+  - partial 補丁會讓「新檔擴充舊型別」整個型別失去豁免。這是刻意的。
+  - G03–G05 不豁免。
+  - 泛型的倉儲介面(`IRepository<T>`)G04 一律報。這是刻意的(一個聚合根一個倉儲);用泛型倉儲的專案要選 `ddd=lite` 或改規則。
+  - 違規很多時 ArchUnitNET 每條紅規則逐筆列出全部違規,輸出很長(資源席實測:領域層 1 萬個違反 D02 的型別,輸出 20,038 行、1.27MB,摘要行在最後)。`legacy=all` 的採用日或清單漏列時會遇到;在對話裡跑要把輸出導到檔案再看結尾。這是 ArchUnitNET 的行為,產出的測試不處理。
+- **漏報(少擋):**
+  - partial 的新半邊從範圍外 `Compile Include` 進來時漏掉。範本的 `arch-violations` 就是這樣編進去的;這次 25 種違反沒有 partial 所以沒踩到。
+  - `delegate` 型別不在舊檔名單也不在新檔名單。
+  - 硬套防呆對「完全沒有任何棧原始碼」的範圍不擋(只有 `.py`、只有資源檔):android 照印產出,跟主線現況相同;csharp 會被範圍涵蓋四層那道(S30)擋下。
+  - 型別名抽取用正規式,可能多收不存在的名字;後果只是多豁免一個不存在的型別。
+  - 名字結尾類與「某一類型別」的規則不要求有對象(範圍 3 的逐條表):專案把那類型別取了別的名字、或放在別的命名空間,規則空轉不紅。
+  - 資料庫與網頁框架只認清單上的前綴;清單外的存取函式庫漏掉,直到專案自己補。
+  - 專案把原始碼放在點開頭的目錄、`bin`、`obj`、`node_modules` 或連結目錄底下時,那些檔不進舊檔名單也不進新檔名單(.NET SDK 預設也不編這些目錄;用 `Compile Include` 硬編進來的跟上面 partial 那條是同一個後門)。
+  - 方案檔沒加測試專案時整份架構測試不跑、`dotnet test` 照樣回 0(〈實測〉F7);產生器只能在說明與註解裡講,擋不到。
+- **驗證深度:**
+  - 八種開關組合基線都編過跑過,「違反會紅」八種組合都驗過(2026-12-08,〈實測〉F13、F14)。
+  - 資料檔的改壞,lumos 測試多半只能驗字樣與正規式(命名空間與型別抽取那段例外:測試把產出的正規式抽出來、在 Python 照同一個算法走,逐案比對全名);真正的行為證據是 dotnet 實跑,〈實測〉第四張表每組各有修前修後與對照。
+  - all 模式下主詞本來就空的情形實測過一種(沒有 `Domain.Services`,F1);逐條表裡其他幾條「可以空」的規則式靠測試驗寫法、沒有各自造一個空的專案去跑。
+  - **規模**:範本複本只有 52 支 `.cs`。資源席在第一輪量過(修前的版本,這次沒重跑):1.2 萬個型別約 4 秒,6 萬個型別約 33 秒、記憶體約 1.25GB,舊檔清單大小不影響。這次量的是掃目錄那一段:範圍底下 24000 個不相干的檔加一條繞圈的連結,測試階段從 5 秒降到 396 毫秒(F8)。修完後另量了型別名抽取那一段(F16):2 萬個型別加一行 300 萬字的檔,測試階段 3 秒、記憶體多約 40MB。大型方案的整體耗時沒有採用者的實際數字,回頭條件在〈不做〉底下(2027-03-05 那條)。
+
+## 依據來源
+
+| 機制 | 依據 | 出處 |
+|---|---|---|
+| 產生器只讀不寫、`--print`、舊檔清單與畢業 | 既有設計 | [[Projects/Android目標架構開關與舊檔畢業_計劃]](原草稿作者讀過原文) |
+| 主詞扣舊檔、被參照照全部算 | 同上 | [[Projects/Android目標架構開關與舊檔畢業_計劃]] |
+| 25 條規則內容 | C# DDD 範本(C# 示範方案,README 與 `ArchitectureRules` 共 25 條,編號 A、T、G、D、N、P 六組出自該範本) | `/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/ddd-template/README.md`(工作二十五用它的複本 `/private/tmp/claude-501/s/634972713162/scratchpad/w25/run/ddd`);不是 `[[Projects/DDD目標架構範本_計劃]]`(那篇是九條散文 RULE,沒有 25 條,也沒有這些編號) |
+| 按棧別查表 | 最小解在產生器那一層 | `scripts/lumos`(讀碼);實測 2026-12-05:工作二十五原型 `-k arch_template` 191 過,改壞 M01–M07、M21–M36;2026-12-08 在 b8434b27a 重跑 204 過 0 紅 |
+| 硬套防呆另開函式 | `_arch_tpl_scope_error` 只收字串 | `scripts/lumos` 的 `_arch_tpl_scope_error` 簽章;實測 2026-12-05:工作二十五報告第八節 1(報告 `/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/w25/W25-report.md`) |
+| 空範圍照擋 | `_arch_tpl_scopes` 既有行為與既有測試 | 實測 2026-12-05:工作二十五第八節 2,既有測試釘著「沒有已追蹤檔一律擋」 |
+| `events` 控 T02、T03(第一輪折入後另控 G07 與 N02 的事件處理那半、G03 算不算領域事件) | P 組是專案檔參考;none 定義成沒有領域事件機制 | 實測 2026-12-05:工作二十五第八節 3,補丁資料檔的塊條件 |
+| `Anchors` 全名錨定 | 產生器不知道專案有哪些型別 | 實測 2026-12-05:工作二十五 C5b,基礎設施層清空時 A03 報錨點型別找不到 |
+| 主詞為空會紅與 `.WithoutRequiringPositiveResults()`、A00 | ArchUnitNET 0.11.0 起預設要求規則有命中(判法是結果筆數為零),`WithoutRequiringPositiveResults()` 關掉 | https://github.com/TNG/ArchUnitNET/pull/201 與 https://github.com/TNG/ArchUnitNET/releases/tag/0.11.0 (2026-12-08 查);實測 2026-12-05:原草稿 T6;實測 2026-12-08:〈實測〉F1 |
+| 哪些規則不要求有對象(逐條) | 主詞是某一類型別的規則在乾淨專案上本來就可能沒有對象 | 實測 2026-12-08:〈實測〉F1(沒有 `Domain.Services` 時 N04 修前紅);正確性席 r1 報告 F1 |
+| 名字比對要讓過泛型的個數尾巴 | 組件裡泛型型別的名字帶反引號加個數;ArchUnitNET 的名字比對比的是這個名字、正規式不錨定 | ArchUnitNET 0.13.5 原始碼 https://github.com/TNG/ArchUnitNET/blob/0.13.5/ArchUnitNET/Loader/DomainResolver.cs 與 https://github.com/TNG/ArchUnitNET/blob/0.13.5/ArchUnitNET/Domain/Extensions/NamingExtensions.cs (2026-12-08 查,細目在卷證 r1-intake.md〈先查世界〉);實測 2026-12-08:〈實測〉F4 |
+| 命名空間照大括號算、判不出來逐檔報 | C# 的區塊命名空間可以巢狀與並列,檔案範圍的一支檔只能一個、不能跟區塊混用(CS8954、CS8955) | https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/keywords/namespace (2026-12-08 查);實測 2026-12-08:〈實測〉F5 |
+| 專案參考「可以少、不可以多」 | SDK 樣式的專案參考預設會傳遞 | https://learn.microsoft.com/en-us/dotnet/core/project-sdk/msbuild-props#disabletransitiveprojectreferences (2026-12-08 查);實測 2026-12-08:〈實測〉F6 |
+| 走訪不跟連結、跳過 bin、obj、node_modules 與點開頭的目錄 | .NET 的整棵樹走訪會跟進目錄連結;SDK 預設不編 bin、obj 與點開頭的目錄,Web SDK 另排除 node_modules | https://github.com/dotnet/runtime/issues/52666 與 https://learn.microsoft.com/en-us/dotnet/core/project-sdk/msbuild-props#defaultitemexcludes (2026-12-08 查);實測 2026-12-08:〈實測〉F8 |
+| 測試專案要加進方案檔、中央套件管理 | 方案層級的 `dotnet test` 只跑方案裡的專案;中央套件管理下套件參考帶版本是 NU1008 | https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-test-vstest 與 https://learn.microsoft.com/en-us/nuget/reference/errors-and-warnings/nu1008 (2026-12-08 查;「方案裡沒有測試專案時回 0」文件沒有明文,是實跑的結果);實測 2026-12-08:〈實測〉F7 |
+| 範圍要涵蓋四個層專案 | 產出的測試固定載入四個組件、固定找三支專案檔 | 實測 2026-12-08:〈實測〉F2;正確性席 F2、整合席 F3、邊界席 Finding 5 |
+| 不採用 ArchUnitNET 的 `FreezingArchRule` | 它凍的是「當下的違規清單」、存成它自己的 JSON 或 XML;這份要的是依檔案路徑豁免,而且跟架構對齊共用同一份 `.lumos/arch-legacy.json`(畢業也是改這一份);自己寫的反射類與專案檔規則它凍不了 | https://github.com/TNG/ArchUnitNET/blob/0.13.5/ArchUnitNET/Fluent/Freeze/FreezingArchRule.cs 與 https://github.com/TNG/ArchUnitNET/issues/531 (2026-12-08 查);沒有實跑過它,列要人裁第 16 項 |
+| 清單收專案檔與全部 `.cs` | ArchUnitNET 讀編好的組件 | 實測 2026-12-05:工作二十五 C1,清單列 56 支(52 支 `.cs` 加 4 支專案檔)new-only 26 過 |
+| 去註解正規式補三種 | 字元字面值的雙引號會吃掉同行宣告 | 實測 2026-12-05:工作二十五第八節 8,改壞 D10–D15 |
+| ArchUnitNET 只報型別名 | 讀 IL | https://github.com/TNG/ArchUnitNET (專案首頁;沿用第 4 層調研;2026-12-08 重查,NetArchTest 也沒有依檔案路徑過濾的做法) |
+| 借 baseline 做法處理存量 | 業界慣例 | [[Projects/Android目標架構開關與舊檔畢業_計劃]] 的 PRIOR-ART,沒重查 |
+| RETIRE-IF 寫量法與撤除清單 | 設計審席位要求過 | 實測 2026-12-05:工作十六重讀設計審卷證,席位要求 RETIRE-IF 寫量法與撤除清單、回退列齊順序(那份修的是另一份計劃,這裡只借通用教訓) |
+| 這份不適用規則包的規矩 | 地基定稿的規矩都掛在 `configs/ast-grep/` 底下地基計劃新開的 C# 規則包目錄 與共用自檢的 `--alert-pack` 上;這份的產物是 ArchUnitNET 測試與目標架構節點 | 地基計劃(「CSharp規則包地基與回合結束檢查_計劃」) 範圍 1、2;實測 2026-12-08:工作樹 `git status` 列出這份改到的檔(`scripts/lumos`、`scripts/test_lumos.py`、`scripts/templates/csharp-arch-target.md` 與圖譜三篇),沒有一支在 `configs/ast-grep/` 底下 |
+| 三個機制的最小解 | 複製式做法被否決過;硬套現況不出聲;沒有豁免就全紅 | [[Systems/android-arch-template]] 的 WHY(不選「每個開關組合各放一份範本」;2026-12-07 讀原文);S5 預期值「主線現況是 rc 0 印 Kotlin」;〈為什麼〉第三點 |
+| `--modules single` 第一版不出 | 編排者裁定(2026-12-07);不手改沒有實測 | 實測 2026-12-05:工作二十五 C7,手改 6 行專案參考與組件載入後基線 21 過,不手改沒跑;裁定檔 `/private/tmp/claude-501/s/775841488459/scratchpad/l4b/orchestrator-decisions.md`〈架構守衛〉 |
+| 硬套防呆只看原始碼副檔名 | 編排者裁定(2026-12-07);照 `_arch_code_file` 會誤擋純資源模組 | 實測 2026-12-08:〈實測〉R3(改測試後 S5 九條紅,其中八條是「只有資源檔、專案檔、`.kts`、`.py` 的範圍被擋」) |
+| 選項要在該棧的開關表裡 | argparse 的選項是各棧聯集,擋不到單一棧不收的選項 | 實測 2026-12-08:〈實測〉R3(csharp 給 `--modules single` 原型是 rc 0) |
+| 補丁在現主線套得上、數字更新 | 重套重跑 | 實測 2026-12-08:〈實測〉R1–R7 |
+
+## 舊否決比對
+
+| 舊否決(出處) | 說什麼 | 本草稿 |
+|---|---|---|
+| Android 目標架構開關計劃 | 不擴 `arch_targets` 欄位 | 一致 |
+| 同上 | 產生器只讀不寫;舊檔清單採用後不重產 | 一致;節點範本裡也寫了「舊檔清單不要重產」 |
+| 同上 | 清單檔不存在讓測試紅 | 一致(C3g) |
+| 架構對齊可宣告目標架構 | 代碼審只讀起點版宣告;畢業例外同分支生效 | 一致:不動 `_arch_targets_at`、`_arch_legacy_at` |
+| `[[Issues/架構對齊席與棧別檢核題可能相反]]` d2(d1「架構對齊優先於棧別檢核題」已被 d2 取代) | 兩席相反時不挑邊,併成一則警告、讓衝突被看見 | 不牴觸:不改審查席 |
+| `Systems/android-arch-template` PITFALL | 產出的測試在工具鏈 repo 編不到 | 同樣適用 C#,已列回頭條件與人工驗收 |
+| `_arch_tpl_scopes` 的既有測試 | 沒有已追蹤檔的範圍一律擋 | 原草稿牴觸(想放行),這一版改成照擋 |
+| 零依賴家規 | 不採用新依賴 | 一致:C# 解析用正規式寫在產出的測試裡;ArchUnitNET 是消費專案的測試依賴 |
+
+原草稿「`_SKELETON_RUN_CMD` 旁註解(尾巴不能省),提請翻案」那一列隨範圍 7 拿掉(內建指令的事歸 [[Projects/CSharp綁定測試讀結果檔_計劃]])。
+
+2026-12-08 在工作樹(主線 b8434b27a 的圖譜)重敲:`lumos decisions Systems/android-arch-template` 回「無 decisions」;`lumos contracts Systems/android-arch-template` 回沒有登記合約;跟下面 2026-12-06 的結果相同。地基計劃〈不做〉與〈舊否決比對〉沒有一條講架構產生器或 `arch-template`(2026-12-07 讀定稿),不牴觸。
+
+2026-12-06 在 c555d354e 的圖譜實查:`lumos rejections` 撈到 `Systems/android-arch-template` 的「不選:每個開關組合各放一份範本」——一致,這份照樣用開關資料檔加 frag 塊組出,不放每組開關一份的範本;`lumos decisions Systems/android-arch-template` 無決策紀錄;`lumos contracts` 查同一篇沒有登記合約。沒查出新的牴觸。
+
+## 驗收條款
+
+編號說明:S1–S13 沿用原草稿;原 S14–S18 不在這份(見〈不做〉第一點)。新條款從 S19 起編,免得跟工作二十五報告引用的舊編號混淆。
+
+- [S1] [scope:1] 當以小資料檔加手寫期望值跑 `arch-template android` 時,四段輸出 應 與期望值逐位元組相同。 [test:t_arch_template_android_output_unchanged]
+- [S2] [scope:1] 當跑 `arch-template csharp --root Shop --scope src/Shop.Domain --scope src/Shop.Application --scope src/Shop.Infrastructure --scope src/Shop.Api`(四層各一個範圍)並明給四個開關(`--modules multi --legacy all --ddd full --events outbox`)時,`--print node`、`--print targets`、`--print test` 三段 應 各以 rc 0 印出(`--legacy all` 沒有舊檔清單這一段),且測試段 應 不含 Kotlin 關鍵字;當不帶 `--print` 時 應 印四段預覽,舊檔清單那段標明不產;當不給 `--node` 時,節點名 應 是 `Systems/CSharp目標架構`。 [test:t_arch_template_csharp_basic]
+- [S3] [scope:1] 當對 csharp 給 `--ui-state`、`--usecase` 或 `--interfaces` 時,應 以 rc 2 擋下並列出 csharp 收的開關;當對 android 給 `--events` 時 應 同樣擋下;當對 csharp 給 `--modules single` 時 應 以 rc 2 擋下並說 csharp 的 `--modules` 只收 multi,當對 android 給 `--modules single` 時 應 照收。 [test:t_arch_template_csharp_rejects_android_switches]
+- [S4] [scope:3] 當對 8 組 csharp 開關組合逐一產出時,節點的規則數 應 等於測試段扣掉不對應規則的那幾支(A00,new-only 另有 L00)之後的測試方法數,且每條 RULE 的 `[test:]` 名 應 出現在測試段;資料檔 應 沒有 `modules=single` 的塊。 [test:t_arch_template_csharp_all_combos]
+- [S5] [scope:2] 當 `arch-template android` 的範圍底下有 `.cs`、沒有 `.kt` 與 `.java` 時,應 以 rc 2 擋下並建議改用 csharp;當 `arch-template csharp` 的範圍底下有 `.kt`、沒有 `.cs` 時 應 擋下並建議改用 android;當範圍底下只有文件、只有資源檔(`.xml`、`.png`)、只有專案檔(`.csproj`、`.props`)、只有 `.kts` 或只有 `.py` 時,兩個棧的硬套防呆 應 都放行(csharp 走指令時另要給齊四層,那是 S30);當範圍是 `.java` 檔時 android 應 放行。 [test:t_arch_template_stack_scope_mismatch]
+- [S6] [scope:4] 當 `--legacy new-only` 時,測試段每條交給 ArchUnitNET 的規則式 應 主詞帶「不在舊檔清單上」的條件、並帶 `.WithoutRequiringPositiveResults()`,且 應 多印 `LegacyList.cs` 與 L00;當 `--legacy all` 時測試段 應 完全不碰舊檔清單(沒有 `LegacyList`、沒有 L00);兩種模式 應 都有 A00。 [test:t_arch_template_csharp_legacy_shape]
+- [S7] [scope:4] 當 `--print legacy` 且範圍含 `.cs` 檔時,清單 應 列出範圍內全部 `.cs`(含路徑像測試的)與架構對齊會審的每支檔(專案檔在內;不是文件副檔名、路徑不像測試的檔都算,不只專案檔);範圍內路徑像測試的 `.kt` 應 不被收進 C# 的清單(Kotlin 專屬的判法不套到 C#)。 [test:t_arch_template_csharp_legacy_modes]
+- [S8] [scope:1] 當讀安裝清單時,`scripts/templates/csharp-arch-target.md` 應 在 `_VENDORED_TREE_FILES` 裡。 [test:t_arch_target_csharp_template_vendored]
+- [S9] [scope:4] 當把 `--legacy new-only` 的產出存進 C# DDD 範本複本、清單列入全部既有檔時,架構測試 應 全綠;當再編入一支不在清單的違規檔時,對應規則 應 紅;當把那支檔列進清單時 應 回到全綠。 [manual:在範本複本(不含 bin/obj、原 tests/ 移開)照文件步驟拆檔存檔後跑 dotnet test,帶三個環境變數;輸出存進 Verification]
+- [S10] [scope:4] 當 partial 類別只有舊的那半在清單上、違規在新的那半時,對應規則 應 紅;當兩半都列時 應 綠。 [manual:同上複本,加一支 partial 的新檔]
+- [S11] [scope:4] 當移開 `.lumos/arch-legacy.json` 時,用到清單的規則 應 紅並印出清單檔完整路徑。 [manual:同上複本]
+- [S12] [scope:5] 當文件列出 csharp 的開關時,它 應 與 `_ARCH_TPL_STACKS` 的 csharp 列一致。 [test:t_arch_template_csharp_doc_matches_switches]
+- [S13] [scope:5] 當目標節點 summary 沒有有效 RULE 行時,`lumos doctor` 應 印出照鄰居審的警告(既有行為,主線既有測試已釘住,不另開)。 [test:t_arch_target_doctor_soft_warnings]
+- [S19] [scope:1] 當資料檔的同名 frag 塊在某組開關下有兩塊同時成立、或資料檔用到的 frag 佔位字在某組開關下沒有任何一塊成立時,產生器 應 拒絕並說原因;當 frag 的名字帶數字、或 frag 的內文裡還有佔位字時,產生器 應 同樣拒絕;當把含 U+0085、U+2028、U+2029 的文字交給 `_csharp_str_lit` 時,它 應 把這三個字元跳脫成 `\uXXXX`。 [test:t_arch_template_csharp_data_file_guards]
+- [S20] [scope:3] 當 `--events none` 時,產出 應 沒有 T02、T03、G07;當 `--ddd lite` 時 應 沒有 G01–G07;八組產出 應 都有 N03 與 P01–P03。 [test:t_arch_template_csharp_all_combos]
+- [S21] [scope:4] 當清單上的檔含逐字字串、原始字串或字元字面值、而且同一行後面還有型別宣告時,那個型別 應 被抽到;當一支檔有巢狀或並列的命名空間區塊時,每個型別 應 各自算出正確的全名(巢狀累加前綴),泛型型別的名字 應 帶個數尾巴;當一支檔的型別全名判不出來(兩個以上命名空間宣告而且大括號對不起來)時,讀取 應 不丟例外、把那支檔收進判不出來的清單,L00 的訊息 應 依那支檔在不在舊檔清單上講不同的處置。 [test:t_arch_template_csharp_legacy_shape]
+- [S22] [scope:4] 當某一層一個型別都沒載到時,兩種舊檔模式的 A00 都 應 紅並點名那一層。 [manual:同 S9 複本,把那一層的定義改成對不到任何型別,all 與 new-only 各跑一次]
+- [S23] [scope:4] 當把 G03 的違反檔列進舊檔清單時,G03 應 照紅(反射類不豁免)。 [manual:同 S9 複本]
+- [S24] [scope:3] 當 `Anchors` 要找的型別在組件裡不存在時,用到它的規則 應 紅,訊息 應 點名型別全名並叫人改 `Layers.cs` 的 `Anchors`。 [manual:同 S9 複本,把 IUnitOfWork 改名後跑]
+- [S25] [scope:3] 當以八種開關組合各產出並存進 C# DDD 範本複本時,基線 應 全綠。 [manual:在範本複本(不含 bin/obj、原 tests/ 移開)八種組合各拆檔存檔後跑 dotnet test,帶三個環境變數;輸出存進 Verification]
+- [S26] [scope:5] 當讀 C# 採用文件時,它 應 寫明拆檔、移開重複套件、改 `Anchors` 三個步驟,並 應 寫明 G03–G05 不豁免。 [test:t_arch_template_csharp_doc_adoption_steps]
+- [S27] [scope:1] 當從指令列跑 `lumos arch-template csharp --root Shop` 加四層各一個 `--scope`(同 S2)而不給 `--node` 時,argparse 應 收下 csharp(位置參數的選項來自 `_ARCH_TPL_STACKS`)、以 rc 0 結束,宣告段的節點名 應 是 `Systems/CSharp目標架構`;當棧別不在 `_ARCH_TPL_STACKS` 時 應 以 rc 2 擋下。 [test:t_arch_template_csharp_basic]
+- [S28] [scope:1] 當從指令列跑 `lumos arch-template android …` 而不給 `--node` 時,節點名 應 仍是 `Systems/Android目標架構`;當跑 `lumos arch-template --help` 時,位置參數 應 列出 android 與 csharp,用途說明 應 同時有 android 與 csharp 兩句用法、不含「目前只有 android」,每個開關旗標 應 寫明哪個棧收。 [test:t_arch_template_cli_stack_table]
+- [S29] [scope:5] 當讀 `06-代碼審與推送.md` 的 `arch_targets` 那一列與 `skills/lumos-project-notes/SKILL.md` 時,它們 應 指到 `commands/target-arch-csharp-template.md`。 [test:t_arch_target_csharp_template_linked_from_usage]
+- [S30] [scope:2] 當 `arch-template csharp` 給的範圍底下少了任何一支層專案檔(`<根>.Domain.csproj`、`<根>.Application.csproj`、`<根>.Infrastructure.csproj`、`<根>.Api.csproj`)時,應 以 rc 2 擋下、點名缺的那幾支並叫人一層一個 `--scope`(`--print legacy` 與預覽也擋);當同一支層專案檔在範圍底下有兩支時 應 擋下並說找到幾支;當四層之外多給範圍時 應 照收;當範圍只有一段時,csharp 應 擋下並說這一版不支援專案目錄直接放在 repo 根;android 應 不受這道檢查影響(單一範圍照收)。 [test:t_arch_template_csharp_scope_layers]
+- [S31] [scope:1] 當 csharp 的 `--root` 有任何一段是 C# 保留關鍵字時,應 以 rc 2 擋下並點名那個字;當 `--root` 超過 200 個字時 應 擋下並說上限;當 android 的 `--root` 是 `com.class.string` 這類時 應 照舊收下。 [test:t_arch_template_csharp_basic]
+- [S32] [scope:1] 當 `--node` 給空字串時,兩個棧 應 都以 rc 2 擋下,不靜默換成預設節點。 [test:t_arch_template_android_rejects_bad_input,t_arch_template_csharp_basic]
+- [S33] [scope:3] 當印 csharp 的預覽時,架構測試那段的存放說明 應 寫明 `dotnet sln add` 與「確認測試數不是零」;產出專案檔的註解 應 寫明加進方案檔、中央套件管理時拿掉 Version。 [test:t_arch_template_csharp_basic]
+- [S34] [scope:3] 當 `--ddd lite` 時,產出 應 不提 AggregateRoot、Entity、IValueObject;當 `--events none` 時,產出 應 不提 IDomainEvent、IDomainEventHandler、IMessagePublisher,節點的規則行 應 不講事件處理與 outbox;每組產出的 `Anchors` 定義的名字 應 剛好是那組規則用到的那幾個。 [test:t_arch_template_csharp_rule_shapes]
+- [S35] [scope:3] 當規則比對名字結尾時,產出 應 一律經過 `NameEndsWith`、不直接用以名稱結尾的比對;`NameEndsWith("Request|Response|Dto")` 的樣式 應 比中 `` PagedResponse`1 `` 與 `OrderDto`、不中 `DtoFactory`。 [test:t_arch_template_csharp_rule_shapes]
+- [S36] [scope:3] 當產出 P02、P03 時,專案參考 應 以差集比(只准清單內的、可以少),規則文字 應 講明可以少不可以多;框架前綴清單 應 比中 `Npgsql`、`Dapper`、`MongoDB.Driver` 這類、不中 `Dapperish`,A05、A06、P02 的規則文字 應 講明認的是清單、專案要自己補;當 `--legacy new-only` 時 P01–P03 應 在專案檔列在舊檔清單上時跳過,`--legacy all` 時 應 不看清單。 [test:t_arch_template_csharp_rule_shapes]
+- [S37] [scope:3] 當產出各條規則時,主詞是某一類型別的規則式(T03、G01、G02、G06、G07、D01、N01、N02、N03 的 API 那條、N04)兩種舊檔模式 應 都帶 `.WithoutRequiringPositiveResults()`;主詞是整層的規則式(A01–A06、T01、T02、D02、N03 其餘三條)應 只在 `--legacy new-only` 帶;兩種模式 應 都有 A00。 [test:t_arch_template_csharp_rule_shapes]
+- [S38] [scope:3] 當產出掃範圍目錄的程式時,它 應 不用會跟進連結的整棵樹走訪、應 跳過 `bin`、`obj`、`node_modules`、點開頭的目錄與連結目錄,範圍 應 只走一次、專案檔規則與舊檔清單 應 都從那一份結果找。 [test:t_arch_template_csharp_legacy_shape]
+- [S39] [scope:5] 當讀 C# 採用文件時,它 應 寫明範圍 5 第一輪折入的八項(四層各一個範圍與不支援 repo 根、加進方案檔並確認測試數不是零、中央套件管理、測試專案放 `tests/`、框架前綴清單自己補、名字結尾類規則會空轉、L00 紅怎麼處理、有事件不走 outbox 時選 outbox 再拿掉 T02 與 T03)。 [test:t_arch_template_csharp_doc_adoption_steps]
+- [S40] [scope:4] 當把 `--legacy new-only` 的產出存進 C# DDD 範本複本、而且清單上的專案檔加了套件參考時,P01 應 綠,把那支專案檔移出清單後 應 紅;當清單上的泛型型別違規、清單外另有同名不同泛型個數的型別時,架構測試 應 全綠;當清單上的檔有巢狀加並列的命名空間時,架構測試 應 全綠,移出清單後 應 只紅對應那條;當有檔用 `#if` 包兩個命名空間宣告時,應 只有 L00 紅。 [manual:同 S9 複本;腳本 scen.py 的 i2、b4、c5 各情境]
+- [S41] [scope:3] 當把 `--legacy all` 的產出存進 C# DDD 範本複本、而且專案沒有 `Domain.Services` 命名空間時,架構測試 應 全綠;當有名字帶泛型參數的違規時,應 紅在對應規則;當基礎設施專案只參考應用專案時,P03 應 綠,應用專案多一條清單外的參考時 應 紅;當應用專案掛 Dapper 時,A06 與 P02 應 紅;當開關是 lite 加 none 而專案沒有值物件標記與事件型別時,架構測試 應 全綠。 [manual:同 S9 複本;腳本 scen.py 的 c1、c3、c4、c6、c7 各情境]
+
+## 預期值表
+
+| 條款 | 輸入 | 預期 | 來源 |
+|---|---|---|---|
+| S1 | 小資料檔 | 逐位元組相同 | 工作二十五(實作前後都綠);另 320 份主線新舊比對全同(一次性) |
+| S2 | `csharp --root Shop` 加四層各一個 `--scope`、四個開關 | 三段各 rc 0 | 實測 2026-12-08:第一輪折入後 `t_arch_template_csharp_basic` 綠(修訂版四的單一範圍指令現在 rc 2,見 S30)。主線現況是 rc 2(argparse 不收 csharp) |
+| S3 | `csharp … --ui-state single` | rc 2 | 工作二十五(當時改壞 M01–M07 是對舊實作做的,之後沒重跑);2026-12-08 第一輪折入後 `t_arch_template_csharp_rejects_android_switches` 綠 |
+| S3 | `csharp … --modules single` | rc 2,訊息含「csharp 的 --modules 只收 multi」 | 實測 2026-12-08:改程式前 rc 0(紅),改後綠 |
+| S4 | 8 組 | 規則數等於測試數扣掉 A00(new-only 再扣 L00);資料檔沒有 `modules=single` | 實測 2026-12-08:第一輪折入後重跑綠(公式改了) |
+| S5 | `android --scope src/Shop.Domain`(有 `.cs`、`.csproj`、`.md`) | rc 2,建議 csharp | 工作二十五(當時的改壞 M08–M13 是對改成副檔名判斷之前的實作做的,之後沒重跑);2026-12-08 第一輪折入後 `t_arch_template_stack_scope_mismatch` 綠。主線現況是 rc 0 印 Kotlin |
+| S5 | 兩個棧各對 `tools/gen`(只有 `.py`)、`mobile/res`(`.xml`、`.png`)、`infra/proj`(`.csproj`、`.props`)、`build/logic`(`.kts`):直接呼叫 `_arch_tpl_stack_mismatch` 只給那一個範圍;走指令時 android 單給那個範圍、csharp 給四層加那個範圍 | 防呆八種都回放行;指令八種都 rc 0 | 實測 2026-12-08:原型八種都 rc 2(紅),改後綠 |
+| S6 | `--legacy new-only` | 每條規則式的主詞帶「不在舊檔清單上」、帶 `.WithoutRequiringPositiveResults()`;多 `LegacyList.cs` 與 L00;A00 兩種模式都有 | 實測 2026-12-08:第一輪折入後重跑綠;第一輪折入的逐道改壞(卷證 r1-intake.md 末段) |
+| S7 | 範本四個範圍 | 56 支(52 支 `.cs` 加 4 支專案檔;範本只有這兩種檔,別的專案的清單還會有架構對齊會審的其他檔) | 工作二十五 C1。原草稿的「兩個範圍 38 支」沒重現同一組輸入,換掉 |
+| S8 | 讀 `scripts/lumos` 的 `_VENDORED_TREE_FILES` | 含 `scripts/templates/csharp-arch-target.md` 一列 | 工作二十五原型;2026-12-08 重跑綠 |
+| S9 | 56 支全列 | 27 過(25 條加 A00、L00);違反檔不列進清單時紅在對應規則 | 實測 2026-12-08:〈實測〉F13、F14(new-only 的違反樣本都沒列進清單)。「列入後回到全綠、拿掉又紅」是工作二十五 C3a–c 的結果(當時 26 過),這次沒重跑那一段 |
+| S10 | partial 只列舊半 / 兩半都列 | A04 紅 / 全綠 | 工作二十五 C4a、C4b(當時 26 過);對照 C4c。第一輪折入後沒重跑(全綠的過數現在會是 27) |
+| S11 | 清單檔移開 | 用到清單的規則紅,訊息「找不到舊檔清單 <完整路徑>」 | 工作二十五 C3g(當時 19 紅 7 過);編排者抽驗一致。第一輪折入後沒重跑,紅與過的數字會變(多了 L00,P01–P03 也讀清單) |
+| S12 | 文件開關表 | 與棧別表一致 | 未實跑,推定(文件還沒寫) |
+| S13 | 節點沒有有效 RULE 行(含 summary 寫成 YAML 清單) | doctor 印「沒有有效 RULE 行…會照鄰居」 | 原草稿實測 T16;主線既有 `t_arch_target_doctor_soft_warnings` 斷言這一行,`t_arch_target_rules_shared_parser` 守反例(單行 summary 不准誤報) |
+| S19 | frag 兩塊同時成立 / 用到的佔位字沒有成立的塊 | 拒絕 | 工作二十五;改壞 M17–M24、M34 |
+| S19 | frag 名字 `TAIL2`;frag 內文是產生器的佔位字或另一個 frag 的佔位字 | 都拒絕(塊頭看不懂;內文裡還有佔位字) | 實測 2026-12-08:修前兩種都收下、佔位字原樣漏進產出;〈實測〉F12 |
+| S19 | `_csharp_str_lit("a\u0085b\u2028c\u2029d")` | `"a\u0085b\u2028c\u2029d"`(三個字元都寫成跳脫) | 工作二十五;2026-12-08 重跑綠 |
+| S20 | full/outbox | 25 條 | 工作二十五 C1;2026-12-08 R7 |
+| S20 | lite/none | 16 條(少 G01–G07、T02、T03) | 工作二十五 C6;2026-12-08 R7 |
+| S20 | full/none | 22 條(少 T02、T03、G07) | 實測 2026-12-08:〈實測〉F13(修訂版四是 23 條,G07 當時不看 `events`) |
+| S20 | lite/outbox | 18 條(少 G01–G07) | 實測 2026-12-08:R5、R7 |
+| S21 | 字元字面值與宣告同一行 | 抽得到 | 工作二十五;改壞 D10 第一輪沒紅,案例改成同一行後紅 |
+| S21 | `namespace Shop.Application { namespace Old { class ADto {} } class BDto {} } namespace Shop.Application.Other { class CDto {} }` | `Shop.Application.Old.ADto`、`Shop.Application.BDto`、`Shop.Application.Other.CDto` | 實測 2026-12-08:這列是 dotnet 那邊的輸入(〈實測〉F5 的對照,移出清單後 D01 的訊息列出這三個全名);測試用同一個形狀的 `A`、`B`、`C.D` 案例,把產出的正規式抽出來在 Python 照同一個算法走 |
+| S21 | `interface IMap<in TKey, out TValue>`;`class Order`、`class Order<T>`、`class Order<T, U>` | `` IMap`2 ``;`Order`、`` Order`1 ``、`` Order`2 `` 三個名字 | 實測 2026-12-08:同上;第一輪折入的逐道改壞(卷證 r1-intake.md 末段) |
+| S21 | `#if A` `namespace X {` `#else` `namespace Y {` `#endif` `class C {} }` | 判不出來(不丟例外),L00 紅;在清單上的訊息含「移出舊檔清單」,不在清單上的不含 | 實測 2026-12-08:〈實測〉F5(修前 19 紅);測試用同形的 `One`、`Two` 案例驗「判不出來」 |
+| S22 | 基礎設施層的定義改成對不到任何型別,`legacy=all` | A00 紅並點名基礎設施層;N03 也紅 | 實測 2026-12-08:〈實測〉F1(修前只有 N03 紅)。new-only 是工作二十五 C5b(A00 與 A03 紅),這次沒重跑 |
+| S23 | G03 違反檔列進清單 | 照紅 | 工作二十五 C3f |
+| S24 | IUnitOfWork 改名 | 用到它的規則紅,訊息含「專案裡叫別的名字就改 Layers.cs 的 Anchors」 | 未實跑,推定(訊息字樣讀補丁;C5b 的 A03 是同一條路徑的旁證) |
+| S25 | 八種組合 | 八種都 rc 0;all 是 26、23、19、17 過,new-only 是 27、24、20、18 過 | 實測 2026-12-08:〈實測〉F13(R7 的數字是折入前的) |
+| S26 | 採用文件 | 三步驟都在 | 未實跑,推定 |
+| S27 | 指令列 `csharp --root Shop` 加四層各一個 `--scope`,不給 `--node` | rc 0,宣告段節點名 `Systems/CSharp目標架構` | 工作二十五原型 `t_arch_template_csharp_basic` 的「指令列收 csharp,不給 --node 用 Systems/CSharp目標架構」那條斷言;主線現況 rc 2「at_stack 只收這幾個:android」(2026-12-06 實跑,`/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/w47/out/probe-arch-template-csharp-main.txt`) |
+| S27 | 指令列棧別給 `swift` | rc 2,訊息「at_stack 只收這幾個:android, csharp」 | 實測 2026-12-08:在範本複本實跑(argparse 那層擋);原型的 `swift` 測試案例是直接呼叫函式 |
+| S28 | 指令列 `android …` 不給 `--node` | 節點名 `Systems/Android目標架構` | 實測 2026-12-08:在只有一支 `.kt` 的臨時 repo 實跑 `--print targets`;還沒有測試守 |
+| S28 | `arch-template --help` | 列出 `{android,csharp}`;用途說明有 android 與 csharp 各一句用法、沒有「目前只有 android」;開關說明帶「android 收」「csharp 收」,`--modules` 那行另有「csharp 只收 multi」 | 實測 2026-12-08:實跑 `--help` 讀輸出;還沒有測試守(最後一項在 S3 的測試裡驗了) |
+| S29 | 06 那一列與 `SKILL.md` | 都提到 `target-arch-csharp-template.md` | 未實跑,推定(文件與測試都還沒寫;比照主線 `t_arch_target_android_template_linked_from_usage`) |
+| S30 | `csharp --root Shop --scope src/Shop.Domain` | rc 2,訊息點名 `Shop.Application.csproj`、`Shop.Infrastructure.csproj`、`Shop.Api.csproj`,含「一層一個 --scope」 | 實測 2026-12-08:修前 rc 0(紅),修後綠;〈實測〉F2 |
+| S30 | 四層都給,另加 `tools/gen` | rc 0,宣告多一條 `tools/gen/**` | 實測 2026-12-08 |
+| S30 | 三層加 `infra/proj`(裡面只有 `Shop.Empty.csproj`) | rc 2,點名 `Shop.Api.csproj` | 實測 2026-12-08 |
+| S30 | `csharp --scope Shop.Domain`(一段) | rc 2,訊息含「這一版不支援專案目錄直接放在 repo 根」、不含「模組或套件」 | 實測 2026-12-08:修前訊息是 Android 的說法 |
+| S30 | `android --scope app`(一段);android 給一個兩段的範圍 | 前者 rc 2,訊息含「一段的範圍太寬,寫到模組或套件那層」(不變;這條斷言在 `t_arch_template_android_rejects_bad_input`);後者 rc 0 | 實測 2026-12-08 |
+| S31 | `--root class`、`--root Shop.string` | 擋下,「--root 有一段是保留字…「class」」「…「string」」(測試直接呼叫 `_arch_tpl_args_error` 看訊息;走指令是 rc 2) | 實測 2026-12-08:修前 rc 0;〈實測〉F11 |
+| S31 | `--root` 201 個字 / 200 個字 | 擋下並說上限 200 / 照收(同上,直接呼叫) | 實測 2026-12-08 |
+| S31 | android `--root com.class.string`、300 個字的 `--root` | 照收(不變) | 實測 2026-12-08 |
+| S32 | 兩個棧各給 `--node ''` | rc 2 | 實測 2026-12-08:修前 rc 0 印預設節點;主線是 rc 2;〈實測〉F10 |
+| S33 | csharp 預覽 | 存放說明含「dotnet sln add」「測試數不是零」;專案檔註解含「dotnet sln add」「測試數不是零」「Directory.Packages.props」與其後的「Version」 | 實測 2026-12-08;為什麼要寫見〈實測〉F7 |
+| S34 | lite/none 的產出 | 不含 `AggregateRoot`、`Entity`、`IValueObject`、`IDomainEvent`、`IDomainEventHandler`、`IMessagePublisher` | 實測 2026-12-08:修前 N02、N04 仍引用;〈實測〉F3 |
+| S35 | `NameEndsWith("Request\|Response\|Dto")` 對 `` PagedResponse`1 ``、`OrderDto`、`DtoFactory` | 中、中、不中 | 實測 2026-12-08;dotnet 那邊是〈實測〉F4 |
+| S36 | 前綴清單對 `Npgsql`、`Dapper`、`MongoDB.Driver`、`Dapperish` | 中、中、中、不中 | 實測 2026-12-08;dotnet 那邊是〈實測〉F6 |
+| S36 | P03 的專案參考是 `{Shop.Application}`(少一條) / 多一條 `Shop.Api` | 過 / 紅 | 實測 2026-12-08:〈實測〉F6 |
+| S37 | all 模式的產出 | T03、G01、G02、G06、G07、D01、N01(2 條)、N02(2 條)、N03 的 API 那條、N04 帶 `.WithoutRequiringPositiveResults()`;A01–A06、T01、T02、D02、N03 另三條不帶 | 實測 2026-12-08:修前 all 一條都不帶;〈實測〉F1 |
+| S38 | 產出的 `Layers.cs`、`LegacyList.cs`、`ArchitectureRules.cs` | 整份沒有 `SearchOption.AllDirectories`;`WalkScopes` 判 `bin`、`obj`、`node_modules`、點開頭與 `ReparsePoint` | 實測 2026-12-08;dotnet 那邊是〈實測〉F8(5 秒 → 396 毫秒) |
+| S39 | 採用文件 | 八項都在 | 未實跑,推定(文件還沒寫) |
+| S40 | 清單上的專案檔加套件參考 / 移出清單 | 27 過 / P01 紅 | 實測 2026-12-08:〈實測〉F6 |
+| S40 | 清單上的 `Weight<T>` 違規、清單外有 `Weight<T,TUnit>` / 把舊檔移出清單 | 27 過 / G06 紅 | 實測 2026-12-08:〈實測〉F4 |
+| S41 | all:沒有 `Domain.Services` | 26 過 | 實測 2026-12-08:〈實測〉F1 |
+| S41 | all:五個帶泛型參數的違規 | D01、D02、G04、N01、N02 紅 | 實測 2026-12-08:〈實測〉F4 |
+
+## 回退
+
+- **相依順序**:這份跟地基(第 4 層之 1)、資安(第 4 層之 2)、第 2 層都沒有程式相依,先撤後撤都可以;不依賴 `_RULEPACK_SAMPLE_RE`、`node_home.ignore` 的 `.cs`,也不依賴 `configs/ast-grep/` 底下地基計劃新開的 C# 規則包目錄。唯一的先後:`Systems/android-arch-template` 那篇兩邊共用,整份回退時它最後改回。
+- **整份回退:以反向還原那個功能提交為主**(`git revert <功能提交>`,帳本提交一併還原)。功能提交把程式、資料檔、測試、圖譜、`governance/anchor-baseline.json` 放在一起,反向還原一次到位;還原後要重新 `anchor approve`(測試檔變了)。下面的清單是還原後拿來核對有沒有殘留用的,不是照著手改的步驟:
+  - `scripts/lumos`:產生器一族回到主線的樣子——沒有 `_ARCH_TPL_STACKS`、`_ARCH_TPL_CSHARP`、`_ARCH_TPL_FRAG_RE`、`_ARCH_TPL_NUM`、`_ARCH_TPL_CS_LAYERS`、`_arch_tpl_stack_mismatch`、`_arch_tpl_scope_fit`、`_arch_tpl_layers_csharp`、`_arch_tpl_root_error`、`_arch_tpl_test_where`、`_arch_tpl_test_where_csharp`、`_arch_tpl_legacy_file_csharp`、`_csharp_str_lit`、`_arch_tpl_switch_flags`;`_ARCH_TPL_SWITCHES`、`_ARCH_TPL_TEST_FUN_RE`、`_ARCH_TPL_ROOT_RE` 是獨立常數;`_arch_tpl_args_error`、`_arch_tpl_blocks`(沒有 frag 塊頭的解析)、`_arch_tpl_compose`、`_arch_tpl_scope_error`(沒有第二個參數)、`_arch_tpl_scopes`、`_arch_tpl_legacy`、`_arch_tpl_render`(沒有 `ROOT_RE` 佔位字與字串字面值欄)、`_arch_tpl_print_preview`、`cmd_arch_template` 只吃 android;argparse 的 `at_stack` 選項是 `["android"]`、`--node` 預設是 `Systems/Android目標架構`,子指令說明、`--root` 與每個開關旗標的說明、用途說明、那句資料檔錯誤訊息都是原文;`_VENDORED_TREE_FILES` 沒有 C# 資料檔那一列。
+  - 沒有 `scripts/templates/csharp-arch-target.md`、`skills/lumos-project-notes/commands/target-arch-csharp-template.md`;`06-代碼審與推送.md` 的 `arch_targets` 那一列、`skills/lumos-project-notes/SKILL.md`、範圍 5 列的另外三處文件是原文。
+  - `scripts/test_lumos.py`:沒有本計劃加的測試(工作樹現有 11 支:撤除清單那 10 支加 `t_arch_template_android_output_unchanged`;範圍 5 落地後另有四支文件測試)與測試輔助(`_ARCH_TPL_CS_*` 五個常數——`_ARCH_TPL_CS_CONVENTIONS` 在這支測試檔裡、不在 `scripts/lumos`——`_arch_tpl_cs_*` 六支函式、`_arch_tpl_fake_android_data`);`_arch_tpl_call` 沒有 `stack=` 參數;`t_arch_template_android_doc_matches_switches` 是原樣(主線斷言 `len(helped) == 6`);`t_arch_template_android_rejects_bad_input` 沒有 S30、S32 那三條斷言(S32 兩條、S30 對照一條)。
+  - `governance/anchor-baseline.json` 回到還原前那一筆(反向還原會帶回;之後重新 `anchor approve`)。
+  - 圖譜:沒有 `Systems/csharp-arch-template`;`Systems/android-arch-template` 沒有 SEE 裡的 C# 連結與兩行 WHY(查表、防呆),`responsibility` 是原句。
+- 已採用的專案手上的測試專案與舊檔清單是它自己的檔,不受影響、照常能跑(回滾席實測:新版產出的節點、宣告、舊檔清單交給主線版的 `lumos lint` 與 `lumos doctor` 都讀得懂)。
+- 只想撤 C#、留按棧別查表:照 RETIRE-IF 的撤除清單做。那份清單 2026-12-08 在工作樹副本實做過一次(〈實測〉F9):撤完硬套防呆不再擋任何東西、它的測試要一起拿掉,這兩點寫在清單裡。
+
+## 附錄
+
+**A. 原型位置**
+- 補丁:`/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/w25/w25-csharp-arch-guard.patch`(1519 行;基底 51b8c7b11。2026-12-08 在主線 b8434b27a 之上的工作樹 `git apply --3way` 套用 rc 0、沒有衝突,裁定的改動疊在上面)
+- 工作二十五報告:`/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/w25/W25-report.md`(第八節 = 原草稿不成立或沒講清楚的 13 點,附錄 C 逐點列著落)。工作 N = 編排者第 N 次派工的原型實驗,產物在 `/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/w<N>/`;工作十六 = 重讀另一份計劃的設計審卷證(`/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/w16/`)。
+- C# DDD 範本:`/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/ddd-template/`(.NET 9 示範方案,含 README、`arch-violations/` 與原本的 `tests/`;不是 git repo、沒有版本號)。
+- 代號:M01–M36 = 產生器(`scripts/lumos`)改壞、D01–D22 = 資料檔改壞,合計 58 道,見 `mut.out`;V-<規則> = C# DDD 範本 `arch-violations/` 裡故意違反那條規則的樣本(例:V-A03、V-N03);C1–C7 = 工作二十五在範本複本的實跑步驟(報告第五節)。
+- 實跑輸出:`/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/w25/out/`(129 個檔)
+- 改壞:`/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/w25/mut.py`、`/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/w25/mut.out`
+- 原草稿附錄 A 的手寫 `LegacyList.cs` 由資料檔裡的版本取代;差別是去註解正規式多三種。
+- 2026-12-08 的輸出:`/private/tmp/claude-501/s/775841488459/scratchpad/l4arch/`(三個子集的輸出 `k-arch_template.out`、`k-arch_target.out`、`k-arch.out`;dotnet 八種組合在 `dotnet/`;改測試、改程式、組這份稿的腳本 `edit_tests.py`、`edit_code.py`、`mk_plan.py`)。
+
+**B. 對主線的對照(主線 = b8434b27a;工作樹已套原型,下面「主線已有/沒有」講的是沒套補丁的主線)**
+- 主線已有:`_ARCH_TPL_ANDROID`、`_ARCH_TPL_SWITCHES`、`_ARCH_TPL_TEST_FUN_RE`、`_ARCH_TPL_ROOT_RE`、`_arch_tpl_blocks`、`_arch_tpl_fill`、`_arch_tpl_compose`、`_arch_tpl_scope_error(scope)`、`_arch_tpl_test_path`、`_arch_tpl_args_error`、`_arch_tpl_scopes`、`_arch_tpl_konsist_test`、`_arch_tpl_legacy_file`、`_arch_tpl_legacy`、`_arch_tpl_print_preview`、`_kotlin_str_lit`、`_arch_tpl_render`、`cmd_arch_template`(`node` 預設寫死 `Systems/Android目標架構`)、`_arch_code_file`、`_VENDORED_TREE_FILES`;argparse 的 `arch-template` 段也寫死兩處:`at_stack` 的 `choices=["android"]`、`--node` 的 `default="Systems/Android目標架構"`(派發一律傳 `node=args.at_node`)。
+- 主線沒有、原型新增(`scripts/lumos`):`_ARCH_TPL_STACKS`、`_ARCH_TPL_CSHARP`、`_ARCH_TPL_FRAG_RE`、`_ARCH_TPL_NUM`、`_arch_tpl_stack_mismatch`、`_arch_tpl_legacy_file_csharp`、`_csharp_str_lit`、`_arch_tpl_switch_flags`;第一輪折入再加 `_ARCH_TPL_CS_LAYERS`、`_arch_tpl_layers_csharp`、`_arch_tpl_scope_fit`、`_arch_tpl_root_error`、`_arch_tpl_test_where`、`_arch_tpl_test_where_csharp`。`_ARCH_TPL_CS_CONVENTIONS` 是測試檔 `scripts/test_lumos.py` 裡的常數(修訂版四誤列在這裡)。
+- 原草稿說要改名或加參數的 `_arch_tpl_konsist_test`、`_arch_tpl_test_path`:原型沒改名,留給 android 那列用。
+- 細項:「主線已有」那 20 個名字在主線 `scripts/lumos` 各有一個定義(`cmd_arch_template` 的簽章是 `node="Systems/Android目標架構"`);「主線沒有」那幾個名字主線零筆(修訂版四查的是其中 7 個)。`_arch_code_file` 是「不是測試路徑、有副檔名、不在 `_PITFALL_DIFF_SKIP_EXT`」。`_arch_tpl_scopes` 對沒有已追蹤檔的範圍回「底下沒有任何 git 已追蹤的檔」。主線 `_VENDORED_TREE_FILES` 只有 `scripts/templates/android-arch-target.md` 一列。
+- 測試:主線已有 `t_arch_target_doctor_soft_warnings`、`t_arch_target_rules_shared_parser`、`t_arch_target_android_template_linked_from_usage`、`t_arch_template_android_doc_matches_switches`(主線斷言 `len(doc) == 6 and len(helped) == 6`)、`t_arch_template_android_rejects_bad_input`(比對「剛好一支」)。本計劃綁的 15 支新測試:工作樹已有 11 支(原型帶的 7 支 C# 加 `t_arch_template_android_output_unchanged`、`t_arch_template_stack_scope_mismatch`,第一輪折入再加 `t_arch_template_csharp_scope_layers`、`t_arch_template_csharp_rule_shapes`);還沒寫的 4 支是 `t_arch_template_csharp_doc_matches_switches`、`t_arch_template_csharp_doc_adoption_steps`、`t_arch_target_csharp_template_linked_from_usage`、`t_arch_template_cli_stack_table`(文件與 `--help` 那半,範圍 5 落地時寫)。
+- 文件:`06-代碼審與推送.md` 的 `arch_targets` 那一列與 `skills/lumos-project-notes/SKILL.md` 都指到現有三份範本(`target-arch-ddd-template.md`、`target-arch-android-template.md`、前端那份),`INDEX.md` 沒有;`commands/` 底下沒有 `target-arch-csharp-template.md`。
+- 圖譜:`Systems/android-arch-template` 在(有稿裡引的 WHY 與 PITFALL、`REVISIT:2027-01-31`);`Systems/csharp-arch-template` 2026-12-08 在工作樹新開;`Issues/架構對齊席與棧別檢核題可能相反`、`Projects/DDD目標架構範本_計劃`、`Projects/CSharp選擇點回指_計劃` 都在。
+- 跟地基實作中的改動有沒有撞:地基的工作樹沒改 `scripts/lumos`、沒改 `skills/lumos-project-notes/` 底下任何檔(2026-12-07 `git status`);兩邊共同會改的只有 `scripts/test_lumos.py`。
+
+**C. 工作二十五第八節 13 點的著落**
+
+| 點 | 改草稿哪一句 | 改成什麼 |
+|---|---|---|
+| 1 | 範圍 2 標題「硬套防呆(`_arch_tpl_scope_error`)」 | 另開 `_arch_tpl_stack_mismatch`,在算出範圍底下的檔之後叫 |
+| 2 | 範圍 2「範圍是空的或還不存在 → 放行」;S5 後半「範圍為空目錄時應放行」 | 照既有行為擋;S5 改驗「只有文件的範圍放行」。列要人裁第 1 項 |
+| 3 | 範圍 3「`--events outbox\|none`:控制 P 組」 | `events` 控 T02、T03;P01–P03 與 N03 掛 `modules=multi`。新增 S20 |
+| 4 | 範圍 4「層定義用組件名載入,不用 `typeof`」 | 補寫 9 個型別集中在 `Anchors` 用全名找;新增 S24。列要人裁第 2 項 |
+| 5 | 範圍 3「`--print test` 印整個測試專案的多支檔」 | 補寫專案檔內容是猜的;範圍 5 加「移開重複套件」步驟;實務隱患加一條。列要人裁第 5 項 |
+| 6 | S7「清單應只列範圍內非測試的 `.cs` 路徑」;預期值「38 支」 | 列全部 `.cs` 加專案檔;預期值換成四個範圍 56 支 |
+| 7 | 範圍 4 第一個補丁;實務隱患 partial 那條 | 補寫「只掃範圍目錄」與 `Compile Include` 後門;加回頭條件。列要人裁第 4 項 |
+| 8 | 範圍 4「每支檔去註解與字串後抽…」;附錄 A 的正規式 | 補逐字字串、原始字串、字元字面值;寫明 `delegate` 抽不到;新增 S21 |
+| 9 | 〈不做〉「反射類規則…不豁免(沒實測怎麼接)」 | 改成實測確認(C3f)並寫後果;新增 S23 與回頭條件。列要人裁第 3 項 |
+| 10 | S1「任一組合法開關…與改動前逐位元組相同」;實務隱患「加一支新舊輸出比對」 | 改成小資料檔加手寫期望值;320 份比對列為一次性證據 |
+| 11 | 範圍 1 欄位清單;範圍 3 | 補 frag 塊、`ROOT_RE`、預設節點名 `Systems/CSharp目標架構`;新增 S19。節點名列要人裁第 6 項 |
+| 12 | 範圍 1「android 的輸出逐位元組不變」 | 補一句唯一變動的 Android 錯誤訊息。列要人裁第 7 項 |
+| 13 | 範圍 3 `--modules single` | 原補寫「專案參考與組件名是猜的、S25 要求不手改重跑」;2026-12-08 照編排者裁定改成第一版不出 |
+
+**D. 沒做、沒查到**
+- 範圍 5 與 S12、S26、S29 沒有原型;S13 綁主線既有測試;S28 的 android 預設節點與 `--help` 字樣沒有原型測試(`--help` 的 modules 那行 2026-12-08 在 S3 的測試裡驗了「csharp 只收 multi」)。
+- 工作二十五的 58 道改壞(M01–M36、D01–D22)與 320 份 Android 新舊比對沒重跑;裁定改到的兩處(防呆、選項檢查)只各做了「先紅後綠」。第一輪折入新加的檢查另外逐道改壞了 42 道(〈實測〉F15;代號跟工作二十五的 M、D 重複,指的是 `/private/tmp/claude-501/s/775841488459/scratchpad/l4arch-fold/mut.py` 裡那一份)。
+- 25 種違反第一輪折入後八種組合都重跑了(〈實測〉F14);partial(S10)、清單檔移開(S11)、G03 違反檔列進清單(S23)、Anchors 改名(S24)沒重跑,是工作二十五在 51b8c7b11 的結果或推定。
+- 整合席的「測試專案放 `src/` 底下會被每支檔有家擋」(i6)這次沒重跑,照席位的實跑結果寫進範圍 5。
+- ArchUnitNET 的 `FreezingArchRule` 只讀了官方文件,沒有實跑。
+- 回滾席比過的 Android 輸出(七組開關、錯誤訊息、範圍放行)第一輪折入後沒有再跟主線逐一比;靠 `t_arch_template_android_output_unchanged` 與既有 Android 測試照綠。
+- C# 畢業流程(舊檔改到符合後從清單移除)沒實跑。
+- 範本原 `tests/` 留著時重複掛套件會怎樣沒測。
+- 產出的 RULE 行綁的測試,用主線內建指令(`dotnet test --filter FullyQualifiedName~{method} -- RunConfiguration.TreatNoTestsAsError=true`)跑不跑得到,沒驗。
+- 工作二十五的範本複本 `/private/tmp/claude-501/s/634972713162/scratchpad/w25/run/ddd` 只在舊暫存區還有(重開機會清);要重建複本從 `/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/ddd-template/` 起(2026-12-08 的 R7 就是這樣重建的)。
+- 改到 `scripts/test_lumos.py`,`anchor approve` 沒處理(編排者做)。
+
+**E. 首輪前掃(2026-12-08)改掉的六句**
+
+| 位置 | 改前 | 改後 | 讀到什麼 |
+|---|---|---|---|
+| S2 | 指令只寫 `--root` 與 `--scope`、說「印出四段」 | 明給四個開關;三段各 rc 0,預覽才是四段 | `_arch_tpl_args_error` 少給開關就 rc 2;`--legacy all` 時 `--print legacy` 也是 rc 2 |
+| S7 | 「當棧是 android 時收檔規則應不變」 | 「路徑像測試的 `.kt` 不被收進 C# 的清單」 | 綁的測試 `t_arch_template_csharp_legacy_modes` 沒有跑 android;它驗的是 Kotlin 的判法沒套到 C# |
+| S19、範圍 1 | 「同名 frag 沒有任何一塊成立就拒絕」 | 「資料檔用到的佔位字沒有任何一塊成立才拒絕」 | `_arch_tpl_compose` 只在填佔位字時發現表外名字;沒被用到的 frag 名字不查 |
+| S19、範圍 1 | 「範圍路徑含 U+0085 等字元時字面值要跳脫」 | 「交給 `_csharp_str_lit` 時要跳脫」 | 這三個字元在 `_arch_tpl_scope_error` 就以「有控制字元」擋下(2026-12-08 實跑三個都擋) |
+| 範圍 3、依據來源 | 「編號 A/G/T/N/P」 | 「A、T、G、D、N、P 六組」 | 資料檔 25 條 RULE 的 `[test:]` 名有 D01、D02;範本 README 也有 D 組 |
+
+| S28 | 「`--help` 的說明不含『六個開關』」 | 「用途說明同時有 android 與 csharp 兩句用法、不含『目前只有 android』」 | 實跑 `--help`:用途說明裡 Android 那句仍是「問人六個開關」(對 Android 是對的);拿掉的只是子指令那一行說明裡的「照訪談的六個開關」 |
+
+另:S20 綁的 `t_arch_template_csharp_all_combos` 原本只照公式數條數,數不出「少的是不是 T02、T03」;2026-12-08 補了逐組比對規則編號的斷言(〈實測〉R6)。
+
+## 要人裁
+
+1. **沒有已追蹤檔的範圍要不要放行(第八節 2)。** 建議不放行。既有測試釘著「一律擋」,放行等於翻既有行為;新專案先建第一支檔並 `git add` 再跑產生器,成本很低。
+2. **`Anchors` 的型別名(最多 9 個,第一輪折入後按開關只列用得到的)要不要做成參數(第八節 4)。** 建議第一版不做:9 個參數會讓指令很難用,而且還沒有第二個命名風格的樣本。靠訊息點名加文件步驟,由 2027-02-05 那條回頭條件看實際手改量。
+3. **G03–G05 第一版要不要接舊檔豁免(第八節 9)。** 建議不接、文件明寫「有舊帳選 `ddd=lite`」。接法看起來不難,但沒做、沒驗;沒驗的豁免比沒有豁免危險(可能變成全豁免)。
+4. **partial 補丁的 `Compile Include` 後門(第八節 7)。** 建議第一版記成 PITFALL 不補。要補得讀專案檔的編譯項目,等於在產出的測試裡再寫一段 MSBuild 解析。
+5. **專案檔內容用猜的(第八節 5、13)。** 建議維持猜測加註解加文件步驟,不加參數。single 那一半已照裁定不出。
+6. **C# 預設節點名 `Systems/CSharp目標架構`(第八節 11)。** 建議照用,跟 Android 那篇對稱。
+7. **那句 Android 錯誤訊息改成通用說法(第八節 12)。** 建議接受。只有改資料檔的人看得到,四段輸出不含它。
+8. **開關維持四個。** 已裁(編排者 2026-12-07):`modules=single` 第一版不出。`events` 的意義已經改正。
+9. **舊檔清單收專案檔與路徑像測試的 `.cs`(第八節 6)。** 建議照原型。請設計審確認跟 Android 那列的教訓是同一件事。
+10. **條款編號從 S19 起跳。** 建議落地時看條款 lint 要不要連號;要的話重編,附新舊對照。
+11. **跟別份計劃的先後(2026-12-08 查證後改寫)。** 方法名樣式已在主線,不用等。內建指令那半在 `[[Projects/CSharp綁定測試讀結果檔_計劃]]`(`status: todo`),它沒合之前內建指令還帶 `TreatNoTestsAsError` 尾巴。建議本計劃先合(產生器只印不寫),採用文件寫明「綁定測試閘跑不跑得到這批測試還沒驗」。
+12. **硬套防呆的「程式檔」怎麼判。** 已裁(編排者 2026-12-07):只看原始碼副檔名。代價寫在範圍 2:完全沒有任何棧原始碼的範圍這道防呆不擋(csharp 第一輪折入後另有 S30 的四層檢查會擋)。
+13. **硬套防呆留不留在這份。** 它是新的擋下點、跟「平移 C#」不是同一件事;留在這份的理由是加了 csharp 之後選錯棧才變成常見錯誤。編排者裁了它的判法(第 12 項),本稿照留。
+14. **csharp 的 `--modules` 開關留著只收 multi,還是整個拿掉(2026-12-08 實作裁定時冒出來的)。** 本稿照「留著」做:四個開關都要明給、節點上的開關註記照寫 `modules=multi`,日後補 single 不用改既有指令。另一個做法是 csharp 這一列先不要 `modules`(三個開關),補 single 時再加;好處是不用回答一題只有一個答案的問題,壞處是日後加開關會讓既有指令少給一個開關而被擋。
+15. **「不收的選項」那道檢查留不留(2026-12-08)。** 它是照第 14 項「留著」才需要的;對 Android 沒有行為變動(android 每個開關收的就是指令列的全部選項)。第 14 項改成「拿掉」的話這道檢查可以不加。
+16. **存量要不要改用 ArchUnitNET 自己的 `FreezingArchRule`(第一輪修前查世界時查到的)。** 建議不改。它把當下的違規存成自己的清單、之後只報新增的,是官方做法;但它記的是違規、不是檔案路徑,跟架構對齊共用的 `.lumos/arch-legacy.json` 接不上(同一支舊檔兩邊要各記一次,畢業也要改兩處),自己寫的反射類與專案檔規則它也凍不了。沒有實跑過它。
+17. **有事件但不走 outbox 的專案怎麼辦(第一輪把 `events=none` 定義成「沒有領域事件機制」之後冒出來的)。** 本稿不加第三個選項,文件教人選 outbox 後自己拿掉 T02、T03。加選項要多一組沒有樣本可驗的產出。
+18. **只撤 C# 之後留在程式裡、沒有東西會走到的那幾段(硬套防呆、不收的選項、frag 塊)要不要一起撤。** 本稿留著、寫了回頭條件(RETIRE-IF 底下那條)。一起撤的話撤除清單更長,但不留沒有測試守的程式。
+19. **各棧共用的產生器脈絡放在名字叫 android 的那篇筆記裡,要不要另抽一篇或改名(架構對齊席第一輪標「交編排者」,不在它的三條發現裡)。** 本稿不動:另開一篇會把同一支 `scripts/lumos` 的家拆成兩半,改名要動到所有指到它的連結;現在靠那篇的 `responsibility` 講明共用部分在它那裡。第三個棧要來時再裁。
+
+## 審計修正紀錄
+
+- 首輪前掃(2026-12-08,一席):改掉六句寫得比程式寬的話,逐條在〈附錄〉E 與卷證 `governance/review-reports/CSharp架構守衛/r1-preflight.md`。
+- r1(2026-12-08,六席):35 條/blocking 13/30 條折入、5 條放行,沒有重現不到的(30 條重跑過、5 條照席位的實跑結果收)。設計只在範本複本那一種專案長相上成立:乾淨專案缺一類型別就紅、範圍少給一層就紅、泛型名字漏報、一支檔兩個命名空間整組紅、沒加進方案檔整份不跑;另有一條做不到的退路。折法:產生器在 csharp 那列多兩道檢查(範圍涵蓋四層、`--root` 保留字與長度),兩個棧共用的部分補 frag 兩個洞(名字帶數字、內文還有佔位字)並把 `--node ''` 改回照擋;資料檔逐條決定哪些規則不要求有對象、開關拿掉用不到的型別、名字比對讓過泛型尾巴、命名空間照大括號算、專案參考改成可以少不可以多、專案檔看舊檔清單、掃目錄剪枝;〈回退〉與撤除清單改寫。行為例子(輸入→預期)在預期值表 S30–S41 與〈實測〉第四張表。
+- r1 卷證:`governance/review-reports/CSharp架構守衛/`(六份席報告 `r1-<席名>-sonnet.md`、`r1-intake.md`(先查世界、重現表、出處清單)、`r1-fold-diff.md`(這一輪改了哪些段、函式、測試)、`r1-repro.txt`(重現與改壞的原始輸出)、`r1-snapshot.md`、`r1-preflight.md`)。
+- r1 新增的東西各自為什麼不能不加(細節在〈範圍〉對應那一點):範圍涵蓋四層的檢查(只寫文件的話,修訂版四自己的示範指令就踩到,存檔後兩條規則丟例外);`--root` 保留字與長度(不查的話產出編不過的命名空間,錯要到存檔編譯才出現);L00 這支測試(判不出來的檔若只是默默照新檔檢查,清單上的舊檔悄悄失去豁免、人看不出原因)。其餘折入都是改既有的檢查或文字,沒有新旗標、新設定鍵、新帳欄。
+- r1 放行的 5 條與理由:
+  - r3(資源 F3):預覽不截斷;清單收到非 C# 的檔。跟 Android 那列既有行為一致(預覽順序、清單收架構對齊會審的檔),--print <段名> 取單段就繞得過;清單也給架構對齊用,只收 .cs 會讓兩邊不一致。寫進〈不做〉;S7 文字照 c9 改對。
+  - r4(資源 F4):違規很多時失敗訊息逐筆列出。ArchUnitNET 的行為;截斷要包一層自訂的斷言,是新機制,而最小解(把輸出導到檔案)就夠。寫進〈實務隱患〉誤報那一段。
+  - k4(回滾 4):重產沒有機械防線、產出沒有版本註記。主線 Android 那列就是這樣(產生器只印不寫、靠預覽那句「採用之後不要重產」);要擋得讓產生器去讀既有的清單檔,是新機制,兩個棧要一起設計。寫進〈不做〉並加 REVISIT 2027-03-05。
+  - a2(架構對齊 2):--modules 在 csharp 只收一個選項卻要明給。編排者已裁(要人裁第 14、15 項):留著只收 multi,日後補 single 時既有指令不用改。
+  - a3(架構對齊 3):硬套防呆的副檔名沒有重用既有常數。語意不同:那兩份日後各自加語言,共用會連帶改到棧別判定。理由寫進表上方註解與範圍 2,不改程式。
+- r1 逐條去向(編號照各席報告裡的順序:正確性 c、邊界 b、整合 i、資源 r、回滾 k、架構對齊 a):
+
+| 編號 | 席位原編號 | 嚴重度 | 去向 | 一句 |
+|---|---|---|---|---|
+| c1 | 正確性 F1 | major | 折 | 逐條決定哪些規則式不要求有對象、兩種模式一致(範圍 3 逐條表、S37);A00 兩種模式都有。修後 26 過;整層空時 A00 與 N03 紅 |
+| c2 | 正確性 F2 | major | 折 | 產生器擋:四支層專案檔沒全落在範圍底下就 rc 2 並點名(範圍 2、S30);S2、S27 改四個範圍。修後 rc 2 |
+| c3 | 正確性 F3 | major | 折 | lite 的 N04 改排除 record、none 的 N02 只留控制器、G07 改成要 events=outbox、G03 在 none 不算領域事件;Anchors 只列用得到的(範圍 3、S34)。修後 17 過 |
+| c4 | 正確性 F4 | major | 折 | 名字比對一律經 NameEndsWith(讓過反引號加個數的尾巴),G04 去尾巴再比(範圍 3、S35)。修後 D01、D02、G04、N01、N02 紅;誤紅那例 26 過 |
+| c5 | 正確性 F5 | major | 折 | 照大括號算命名空間(巢狀累加、並列各算),判不出來的逐檔收集、由 L00 一次報(範圍 4、S21)。修後 27 過 |
+| c6 | 正確性 F6 | major | 折 | 專案參考改成差集比(可以少、不可以多),規則文字照寫(範圍 3、S36)。修後 26 過;對照 c6_extra(多一條清單外的)P02 紅 |
+| c7 | 正確性 F7 | major | 折 | 前綴清單補到十二個(含 Npgsql、MySqlConnector、MongoDB.Driver、Dapper 等),規則文字與採用文件講明是清單、專案自己補(範圍 3、5,S36)。修後 A06、P02 紅 |
+| c8 | 正確性 F8 | minor | 折 | 資料檔檔頭改成「被用到、卻沒有任何一塊成立才拒絕(沒被用到的名字不查)」 |
+| c9 | 正確性 F9 | minor | 折 | S7、預期值表 S7、範圍 5 改寫成實際收的範圍;收檔行為不改(見 r3) |
+| b1 | 邊界 1 | minor | 折 | csharp 那列加保留字集合與長度上限 200(範圍 1、S31);android 不變。修後都 rc 2 |
+| b2 | 邊界 2 | minor | 折 | frag 名字只收大寫字母與底線、內文不得含佔位字(範圍 1、S19)。修後兩種都拒絕 |
+| b3 | 邊界 3 | minor | 折 | 同 c5;L00 的訊息依在不在清單上分開講 |
+| b4 | 邊界 4 | minor | 折 | 跟 c4 同一個修法的另一面:抽型別名時帶個數、判舊檔時不抹掉(範圍 4、S21)。修後 27 過;對照(舊檔移出清單)G06 紅 |
+| b5 | 邊界 5 | minor | 折 | 同 c2 |
+| b6 | 邊界 6 | minor | 折 | none 定義成「沒有領域事件機制」寫進範圍 3 與資料檔檔頭;規則數 full/none 改 22。修後 23 過 |
+| i1 | 整合 F1 | major | 折 | 存放說明與產出專案檔註解寫明 dotnet sln add 並確認測試數不是零(S33);採用文件要寫(範圍 5、S39) |
+| i2 | 整合 F2 | major | 折 | new-only 時專案檔列在舊檔清單上就跳過那一條(範圍 4、S36、S40);〈不做〉那句改掉。修後 27 過;對照(移出清單)P01 紅 |
+| i3 | 整合 F3 | major | 折 | 同 c2 |
+| i4 | 整合 F4 | minor | 折 | csharp 的訊息改成「這一版不支援專案目錄直接放在 repo 根…」,寫進〈不做〉與範圍 5;android 字樣不變(S30) |
+| i5 | 整合 F5 | minor | 折 | 產出專案檔註解與採用文件寫明拿掉 Version(S33、範圍 5) |
+| i6 | 整合 F6 | minor | 折 | 採用文件寫明放 tests/ 底下(範圍 5、S39);附錄 D 記這條沒重跑 |
+| i7 | 整合 F7 | minor | 折 | 撤除清單、〈回退〉、附錄 B 都改成寫在測試檔底下 |
+| i8 | 整合 F8 | minor | 折 | 三處列進範圍 5 的同步清單;預期值表 S3、S5 的來源改寫成「當時的改壞是對舊實作做的、之後沒重跑」 |
+| r1 | 資源 F1 | major | 折 | WalkScopes 只走一次、跳過 bin/obj/node_modules/點開頭/連結目錄(範圍 3、S38)。修後 27 過;396 毫秒 |
+| r2 | 資源 F2 | major | 折 | 同 c5 |
+| r3 | 資源 F3 | minor | 放行 | 跟 Android 那列既有行為一致(預覽順序、清單收架構對齊會審的檔),--print <段名> 取單段就繞得過;清單也給架構對齊用,只收 .cs 會讓兩邊不一致。寫進〈不做〉;S7 文字照 c9 改對 |
+| r4 | 資源 F4 | minor | 放行 | ArchUnitNET 的行為;截斷要包一層自訂的斷言,是新機制,而最小解(把輸出導到檔案)就夠。寫進〈實務隱患〉誤報那一段 |
+| r5 | 資源 F5 | minor | 折 | 〈驗證深度〉加規模一條(標明哪些是席位的數字、哪些是這次量的),加 REVISIT 2027-03-05 |
+| k1 | 回滾 1 | major | 折 | 撤除清單改寫並在副本實做一次:防呆的測試一起撤、留在程式裡但走不到的幾段明列、加回頭條件(RETIRE-IF、〈回退〉、〈實測〉F9) |
+| k2 | 回滾 2 | minor | 折 | 〈回退〉改成以反向還原功能提交為主,清單降成核對用並補齊 |
+| k3 | 回滾 3 | minor | 折 | 改成只有 None 才補預設(範圍 1、S32),Android 與 C# 各一條測試。修後都 rc 2 |
+| k4 | 回滾 4 | minor | 放行 | 主線 Android 那列就是這樣(產生器只印不寫、靠預覽那句「採用之後不要重產」);要擋得讓產生器去讀既有的清單檔,是新機制,兩個棧要一起設計。寫進〈不做〉並加 REVISIT 2027-03-05 |
+| a1 | 架構對齊 1 | minor | 折 | 席位講兩點、只折後一點:欄位一律放具名函式(_arch_tpl_test_where、_arch_tpl_test_where_csharp);命名慣例寫進表上方註解與範圍 1。Android 既有函式不補字尾(改名動到主線測試與筆記,換不到行為) |
+| a2 | 架構對齊 2 | minor | 放行 | 編排者已裁(要人裁第 14、15 項):留著只收 multi,日後補 single 時既有指令不用改 |
+| a3 | 架構對齊 3 | minor | 放行 | 語意不同:那兩份日後各自加語言,共用會連帶改到棧別判定。理由寫進表上方註解與範圍 2,不改程式 |
