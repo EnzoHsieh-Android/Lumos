@@ -636,7 +636,7 @@ M3 推翻了原草稿的一句推定(「規則搬進 `rules/` 共用自檢不會
      - `t_csharp_rulepack_unwired_dir`、`t_csharp_rulepack_ignores_filename_only` 沒有寫死條數,都是對 `_CSPACK_LEVELS` 逐條跑,所以上面第一項改完它們就會涵蓋 11 條新規則、不用另改期望(讀碼加暫存區模擬,〈實測〉九;落地時實跑確認)。第 5 層的 SGC-4 也會改同一批期望,後合的那邊重對。
    - 行為測試範本在範本檔裡的節編號是 T1;SEC00–SEC03 是那一節裡四支檢查印在失敗訊息上的標籤,不是規則包的告警代號。
    - 不加新機制:這一項用的全是地基已有的東西。
-3. **端點授權行為測試範本**(只改文件:新檔 `skills/csharp-idioms/test-templates.md`(新增),一節 `## T1 端點授權`;程式碼是工作二十七報告 (a) 節那一份改三處,全文在證據目錄 `r2fold/T1範本全文_r2.cs.txt`。設計審第一輪後改:原本放在另一支總表檔的附錄;第二輪改端點的識別字)
+3. **端點授權行為測試範本**(只改文件:新檔 `skills/csharp-idioms/test-templates.md`(新增),一節 `## T1 端點授權`;程式碼是工作二十七報告 (a) 節那一份改三處,全文在證據目錄 `r2fold/T1範本全文_r2.cs.txt`(2026-12-09 補注:技能檔現在的 T1 程式碼比這一份多一行 `using Xunit;`,逐字比對的測試改比 `governance/review-reports/CSharp資安靜態檢查/evidence/realrun/T1範本全文_補using.cs.txt`;這一份原樣留著。原因與範圍見 [[Projects/CSharp分析器配方_計劃]] 範圍 3)。設計審第一輪後改:原本放在另一支總表檔的附錄;第二輪改端點的識別字)
    - **放法比照 Kotlin**(架構對齊席第 2 條):Kotlin 的行為測試範本在 `skills/kotlin-idioms/test-templates.md`,一組範本一節、標題 `## T<n> <名稱>`,型錄寫「範本 T<n>」指過去。C# 照做:檔名相同、節標題 `## T1 端點授權`,型錄〈資安涵蓋〉節的「誰抓」欄寫「範本 T1」。之後再有 C# 的行為測試範本就接著編 T2。
    - **不接共用自檢的範本節核對,改用測試守指路**:共用自檢的 `template_problems` 讀的是 Kotlin 主型錄的十欄表與它自己的範本清單常數,告警包那條路沒有對應的欄位(〈實測〉十讀碼);要接上得加命令列參數與型錄欄位,違反〈不做〉第 9 條。所以由測試守兩件事(S24):範本檔有 `## T1` 這一節(用共用自檢現成的 `template_sections` 認節)、節裡有四支檢查的標籤;型錄〈資安涵蓋〉節每一個「範本 T<n>」都對得到範本檔的一節。
    - 四支檢查:
@@ -1302,7 +1302,7 @@ rule:
 
 ### D. 行為測試範本
 
-落地時寫進 `skills/csharp-idioms/test-templates.md`(新增) 的 `## T1 端點授權` 一節(範圍 3)。**程式碼全文用 `governance/review-reports/CSharp資安靜態檢查/evidence/r2fold/T1範本全文_r2.cs.txt`**(副檔名加了 `.txt`;類別 `EndpointAuthConventionTests`,方法 `SEC01_每個端點都有授權中繼資料或明講匿名`、`SEC02_匿名端點都在白名單裡`、`SEC03_白名單沒有過期項目`,SEC00 在共用的 `Endpoints()` 裡)。它是工作二十七報告 (a) 節那一份(`governance/review-reports/CSharp資安靜態檢查/evidence/w27/EndpointAuthConventionTests.cs.txt`)改三處(設計審第二輪):`Endpoints()` 濾掉不參與請求比對的端點;`Keys()` 對控制器動作多接「 [控制器.動作]」;SEC02 先查「含匿名端點的識別字被兩個以上端點共用」。範例白名單跟著變成 `GET /health` 與 `GET /api/public/version [Public.Version]`。這份全文是從小專案的測試原始碼(`governance/review-reports/CSharp資安靜態檢查/evidence/r2fold/authtpl/tests_Api.Tests_EndpointAuthConventionTests.New.cs.txt`)拿掉跑變體用的條件編譯得到的——沒定義任何符號時編出來的就是它,也就是 clean 那一次實跑的版本。小專案(方案檔、專案檔、被測程式、跑變體的小程式、21 次實跑的輸出)在 `governance/review-reports/CSharp資安靜態檢查/evidence/r2fold/authtpl/`;第一輪複製的九種變體版本在 `governance/review-reports/CSharp資安靜態檢查/evidence/r1fold/authtpl/`。
+落地時寫進 `skills/csharp-idioms/test-templates.md`(新增) 的 `## T1 端點授權` 一節(範圍 3)。**程式碼全文用 `governance/review-reports/CSharp資安靜態檢查/evidence/r2fold/T1範本全文_r2.cs.txt`**(副檔名加了 `.txt`;類別 `EndpointAuthConventionTests`,方法 `SEC01_每個端點都有授權中繼資料或明講匿名`、`SEC02_匿名端點都在白名單裡`、`SEC03_白名單沒有過期項目`,SEC00 在共用的 `Endpoints()` 裡)(2026-12-09 補注:技能檔現在的 T1 程式碼比這一份多一行 `using Xunit;`,逐字比對的測試改比 `governance/review-reports/CSharp資安靜態檢查/evidence/realrun/T1範本全文_補using.cs.txt`;這一份原樣留著。原因與範圍見 [[Projects/CSharp分析器配方_計劃]] 範圍 3)。它是工作二十七報告 (a) 節那一份(`governance/review-reports/CSharp資安靜態檢查/evidence/w27/EndpointAuthConventionTests.cs.txt`)改三處(設計審第二輪):`Endpoints()` 濾掉不參與請求比對的端點;`Keys()` 對控制器動作多接「 [控制器.動作]」;SEC02 先查「含匿名端點的識別字被兩個以上端點共用」。範例白名單跟著變成 `GET /health` 與 `GET /api/public/version [Public.Version]`。這份全文是從小專案的測試原始碼(`governance/review-reports/CSharp資安靜態檢查/evidence/r2fold/authtpl/tests_Api.Tests_EndpointAuthConventionTests.New.cs.txt`)拿掉跑變體用的條件編譯得到的——沒定義任何符號時編出來的就是它,也就是 clean 那一次實跑的版本。小專案(方案檔、專案檔、被測程式、跑變體的小程式、21 次實跑的輸出)在 `governance/review-reports/CSharp資安靜態檢查/evidence/r2fold/authtpl/`;第一輪複製的九種變體版本在 `governance/review-reports/CSharp資安靜態檢查/evidence/r1fold/authtpl/`。
 
 ### E. 沒做、沒查到
 

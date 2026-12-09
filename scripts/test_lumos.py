@@ -145811,7 +145811,9 @@ def _cssec_template_problems(tpl, cat):
 def t_csharp_test_templates_sections():
     """[S24] skills/csharp-idioms/test-templates.md 有標題以 ## T1 開頭的一節(放法比照 Kotlin 的範本檔),節裡有 SEC00 到 SEC03 四個標籤、
     四個使用前提(寫在範本程式碼之前)與「工具不檢查它在不在、有沒有人跑」那一句;型錄〈資安涵蓋〉節每一個「範本 T<n>」都對得到範本檔的一節。
-    範本的程式碼要跟設計審實跑過的那一份(卷證 r2fold/T1範本全文_r2.cs.txt)逐字相同。預期值:計劃範圍 3、附錄 D 與預期值表 S24。
+    範本的程式碼要跟卷證 realrun/T1範本全文_補using.cs.txt 逐字相同(設計審實跑過的 r2fold/T1範本全文_r2.cs.txt 加一行 using Xunit;——
+    原版在沒有全域 using 的測試專案照貼編不過,2026-12-08 真實專案實跑發現)。預期值:節與標籤那一半照 [[Projects/CSharp資安靜態檢查_計劃]] 範圍 3 與預期值表 S24;
+    逐字比對那一半的來源改照 [[Projects/CSharp分析器配方_計劃]] 範圍 3 與條款 S4(舊計劃範圍 3 與附錄 D 的句尾已補括號指到這裡)。
     翻紅釘:T1 的標題改成「## 端點授權」→ 紅;型錄寫範本檔沒有的「範本 T9」→ 點名 T9;拿掉一個標籤或一個前提 → 各點名。"""
     print("t_csharp_test_templates_sections")
     repo = _cspack_repo()
@@ -145822,7 +145824,7 @@ def t_csharp_test_templates_sections():
     got = _cssec_template_problems(tpl, cat)
     check("S24 真範本檔與型錄 0 個問題", got == [], str(got)[:600])
     check("S24 T1 的標題是「## T1 端點授權」", "\n## T1 端點授權\n" in tpl, "")
-    ev = repo / "governance" / "review-reports" / "CSharp資安靜態檢查" / "evidence" / "r2fold" / "T1範本全文_r2.cs.txt"
+    ev = repo / "governance" / "review-reports" / "CSharp資安靜態檢查" / "evidence" / "realrun" / "T1範本全文_補using.cs.txt"
     code = ev.read_text(encoding="utf-8").strip() if ev.is_file() else None
     check("S24 範本程式碼跟卷證裡實跑過的那一份逐字相同(類別 EndpointAuthConventionTests)", code is not None and "class EndpointAuthConventionTests" in code
           and ("```csharp\n" + code + "\n```") in tpl, "卷證檔不在" if code is None else "範本檔的 csharp 圍欄跟卷證全文不同")
@@ -149011,8 +149013,8 @@ def t_csharp_idioms_scan_reference_split():
     scans = _csperf_skill_text(_CSSCAN_NAME)
     check("★前置★ 參考檔在(skills/csharp-idioms/security-scans.md)", bool(scans), "")
     head = body.split("\n## ", 1)[0]
-    check("S30 本體開頭列出三支參考檔、講明掃描的完整做法在哪一支",
-          all(f"[`{n}`]({n})" in head for n in (_CSSCAN_NAME, "test-templates.md", "checks-catalog.md")) and "**參考檔**" in head, "")
+    check("S30 本體開頭列出四支參考檔、講明掃描的完整做法在哪一支",
+          all(f"[`{n}`]({n})" in head for n in (_CSSCAN_NAME, "analyzer-recipe.md", "test-templates.md", "checks-catalog.md")) and "**參考檔**" in head, "")
     n_lines = len(body.splitlines())
     check(f"S30 本體行數不超過上限({_CSSECDOC_BODY_MAX_LINES})", 0 < n_lines <= _CSSECDOC_BODY_MAX_LINES, str(n_lines))
     top = scans.split("\n## ", 1)[0]
@@ -149048,6 +149050,396 @@ def t_csharp_idioms_scan_reference_split():
     check("S30 本體沒有任何正向對照的可執行區塊(mktemp、複製 repo 都只在參考檔)", "mktemp" not in body and "checkout-index" not in body
           and scans.count("tmp=$(mktemp -d)") == 2, str(scans.count("tmp=$(mktemp -d)")))
     check("S30 個資那一節照裁定留在本體、沒有搬進參考檔", "\n## 個資與外洩\n" in body and "## 個資與外洩" not in scans, "")
+
+
+_CSAR_NAME = "analyzer-recipe.md"   # 分析器配方的完整內容放這支參考檔,本體〈機檢接線〉只留硬規則與指路
+_CSAR_PACKAGES = (   # (套件名, 釘的版本);兩種寫法(PackageReference、GlobalPackageReference)都要是這個版本
+    ("Microsoft.CodeAnalysis.BannedApiAnalyzers", "5.6.0"),
+    ("Microsoft.VisualStudio.Threading.Analyzers", "18.12.1"),
+    ("AsyncFixer", "2.1.0"),
+    ("Meziantou.Analyzer", "3.0.323"),
+)
+_CSAR_CONDITION = "<ItemGroup Condition=\"'$(MSBuildProjectExtension)' == '.csproj'\">"
+_CSAR_WARNING_RULES = ("RS0030", "MA0245", "CA1305", "CA1309", "CA1310", "CA1311", "CA2016", "VSTHRD002", "VSTHRD100", "VSTHRD101",
+                       "VSTHRD110", "VSTHRD114", "AsyncFixer02", "AsyncFixer03", "AsyncFixer04", "MA0100", "CA1849", "CA1851", "CA2012")
+_CSAR_DEMOTED = (("VSTHRD200", "suggestion"), ("VSTHRD111", "none"), ("VSTHRD103", "suggestion"),
+                 ("AsyncFixer01", "suggestion"), ("MA0032", "suggestion"))
+_CSAR_DEMOTED_ROWS = ("MA0004", "VSTHRD111", "VSTHRD200", "VSTHRD103", "AsyncFixer01", "MA0032")   # 〈降掉哪些〉表每列開頭的規則代號
+_CSAR_BODY_HARD_RULE = ("- **硬規則**:套件版本釘死,不寫浮動版本(`*`);Meziantou.Analyzer 釘 3.0.323(3.0.324 起只支援 SDK 10 的編譯器,"
+                        "在 SDK 9 以下整包不作用而且沒有任何警告);等級一律 `warning`,不設 `error`(專案開了警告當錯誤時另把規則代號列進 `WarningsNotAsErrors`);"
+                        "套件那一組帶「只套 `.csproj`」的條件;接完照參考檔〈接完自己驗一次〉驗,沒驗就算沒接。")
+_CSAR_PROBE = "double x = 0.1; var d = (decimal)x + DateTime.Now.Day;"
+_CSAR_CONDITION_VALUE = "'$(MSBuildProjectExtension)' == '.csproj'"
+_CSAR_BANNED_INCLUDE = "$(MSBuildThisFileDirectory)BannedSymbols.txt"
+# 配方的專案檔片段裡不准出現的屬性:任何一個都會把警告升成建置錯誤(使用者裁:分析器等級一律只提醒)
+_CSAR_FORBIDDEN_PROPS = ("TreatWarningsAsErrors", "MSBuildTreatWarningsAsErrors", "CodeAnalysisTreatWarningsAsErrors", "WarningsAsErrors")
+_CSAR_PROBE_ROWS = (   # (哪一列, 那一列的開頭, 那一列要有的字樣);〈接完自己驗一次〉的四種判讀
+    ("兩條都有", "| `RS0030` 與 `MA0245` 都有 |", ("接好了",)),
+    ("只有 RS0030", "| 只有 `RS0030` |", ("漏了 `[*.cs]` 那一行", "Meziantou 沒有載入")),
+    ("只有 MA0245", "| 只有 `MA0245` |", ("`AdditionalFiles`", "禁用清單沒接上")),
+    ("兩條都沒有", "| 兩條都沒有 |", ("套件沒套到這個專案",)),
+)
+
+
+def _csar_texts():
+    """(本體〈機檢接線〉一節裡第一個小節之前的那一段, 參考檔全文);讀檔與取節走效能證據那幾支共用的函式,不在的回空字串。
+    只取到第一個小節之前:同一節底下的〈回合結束檢查〉是另一件事(它有自己的 json 圍欄與測試)。"""
+    return _csperf_skill_section("## 機檢接線（不設等於沒裝）").split("\n### ", 1)[0], _csperf_skill_text(_CSAR_NAME)
+
+
+def _csar_package_problems(body_sec, ref):
+    """套件那一組的問題清單(空 = 沒問題):本體與參考檔所有 xml 圍欄裡的套件參照都釘三段數字的版本、四個套件兩種寫法各恰好一條且版本對、
+    含套件參照的 ItemGroup 都帶只套 .csproj 的條件;整份(含散文)不准出現 Version="*" 這種浮動寫法。"""
+    import re as _re
+    out = []
+    blocks = _csperf_fences(body_sec, "xml") + _csperf_fences(ref, "xml")
+    refs = []   # (標籤, 套件名, 版本)
+    for b in blocks:
+        for mt in _re.finditer(r"<(PackageReference|GlobalPackageReference)\b([^>]*)>", b):
+            inc = _re.search(r'Include="([^"]*)"', mt.group(2))
+            ver = _re.search(r'Version="([^"]*)"', mt.group(2))
+            refs.append((mt.group(1), inc.group(1) if inc else "", ver.group(1) if ver else None))
+        for grp in _re.finditer(r"<ItemGroup\b[^>]*>.*?</ItemGroup>", b, _re.S):
+            if "PackageReference" in grp.group(0) and not grp.group(0).startswith(_CSAR_CONDITION):
+                out.append("有一組套件參照的 ItemGroup 沒帶只套 .csproj 的條件")
+        if "PackageReference" in b and "<ItemGroup" not in b:
+            out.append("有套件參照寫在 ItemGroup 外面(看不出有沒有帶條件)")
+    for tag, name, ver in refs:
+        if ver is None or not _re.fullmatch(r"\d+\.\d+\.\d+", ver):
+            out.append(f"{tag} {name} 的版本不是釘死的三段數字: {ver!r}")
+    for name, want in _CSAR_PACKAGES:
+        for tag in ("PackageReference", "GlobalPackageReference"):
+            got = [v for t, n, v in refs if t == tag and n == name]
+            if got != [want]:
+                out.append(f"{tag} {name} 應恰好一條、版本 {want},實際 {got}")
+    if _re.search(r'Version\s*=\s*"[^"]*\*[^"]*"', body_sec + "\n" + ref):
+        out.append("出現浮動版本(Version 裡有 *)")
+    return out
+
+
+def _csar_wiring_problems(ref):
+    """專案檔片段接線的問題清單(空 = 沒問題;代碼審 r1 通才 a3):參考檔每段 xml 圍欄都是合法的 XML;完整的 Directory.Build.props 恰好兩段
+    (沒用、有用中央套件管理),每一段都有 Meziantou 整包先關、都在帶「只套 .csproj」條件的那一組裡把禁用清單接成 AdditionalFiles;
+    每條 PackageReference 都帶 PrivateAssets="all";任何一段都不准出現把警告當錯誤打開的屬性。"""
+    import xml.etree.ElementTree as _et
+    out, props = [], 0
+    for i, b in enumerate(_csperf_fences(ref, "xml"), 1):
+        whole = "<Project>" in b
+        try:
+            root = _et.fromstring(b if whole else "<Project>" + b + "</Project>")
+        except _et.ParseError as e:
+            out.append(f"第 {i} 段專案檔片段不是合法的 XML: {e}")
+            continue
+        for el in root.iter():
+            if el.tag in _CSAR_FORBIDDEN_PROPS:
+                out.append(f"第 {i} 段專案檔片段出現 {el.tag}(配方不准把警告當錯誤)")
+        for el in root.iter("PackageReference"):
+            if el.get("PrivateAssets") != "all":
+                out.append(f"第 {i} 段的 PackageReference {el.get('Include')} 沒帶 PrivateAssets=\"all\"")
+        if not whole:
+            continue
+        props += 1
+        modes = [(g.get("Condition"), m.text) for g in root.findall("PropertyGroup") for m in g.findall("MeziantouAnalysisMode")]
+        if modes != [(None, "None")]:
+            out.append(f"第 {i} 段(完整的 Directory.Build.props)沒有恰好一個不帶條件的 MeziantouAnalysisMode=None")
+        wired = [(g.get("Condition"), a.get("Include")) for g in root.findall("ItemGroup") for a in g.findall("AdditionalFiles")]
+        if wired != [(_CSAR_CONDITION_VALUE, _CSAR_BANNED_INCLUDE)]:
+            out.append(f"第 {i} 段(完整的 Directory.Build.props)沒有在只套 .csproj 的那一組把 BannedSymbols.txt 接成 AdditionalFiles")
+    if props != 2:
+        out.append(f"完整的 Directory.Build.props 範例應恰好兩段(沒用、有用中央套件管理),實際 {props}")
+    return out
+
+
+def _csar_ini_problems(body_sec, ref):
+    """嚴重度片段結構上的問題清單(空 = 沒問題;代碼審 r1 通才 a3):參考檔恰好一段 ini 圍欄;第一個非註解行是 [*.cs] 區段標頭、整段只有這一個標頭
+    (沒有標頭的設定行不會套到 .cs 檔);標頭之後每一行都只能是「dotnet_diagnostic.<規則>.severity = warning|suggestion|none」
+    (整批設定 dotnet_analyzer_diagnostic、樣式選項的 :error 尾碼都進不來);另外本體那一段與參考檔所有圍欄裡,任何一行的值都不准是 error。"""
+    import re as _re
+    out = []
+    blocks = _csperf_fences(ref, "ini")
+    if len(blocks) != 1:
+        out.append(f"參考檔的嚴重度片段應恰好一段 ini 圍欄,實際 {len(blocks)}")
+    for b in blocks:
+        lines = [ln.split("#", 1)[0].strip() for ln in b.splitlines()]
+        lines = [ln for ln in lines if ln]
+        if not lines or lines[0] != "[*.cs]":
+            out.append("嚴重度片段第一個非註解行不是 [*.cs] 區段標頭")
+        if sum(1 for ln in lines if ln.startswith("[")) != 1:
+            out.append("嚴重度片段應恰好一個區段標頭")
+        for ln in lines:
+            if not ln.startswith("[") and not _re.fullmatch(r"dotnet_diagnostic\.[A-Za-z0-9]+\.severity\s*=\s*(warning|suggestion|none)", ln):
+                out.append(f"嚴重度片段有配方以外的設定行: {ln}")
+    fenced = [ln for lang in ("xml", "ini", "text") for b in _csperf_fences(ref, lang) for ln in b.splitlines()]
+    for ln in fenced + body_sec.splitlines():
+        if _re.search(r"(?i)(=|:|>)\s*\"?error\b", ln.split("#", 1)[0]) and "不設 `error`" not in ln:
+            out.append(f"有一行把值設成 error: {ln.strip()[:80]}")
+    return out
+
+
+def _csar_body_rule_mention_problems(body):
+    """技能檔本體各條規則(〈機檢接線〉之前)提到的分析器規則代號,跟配方對不對得上(空 = 沒問題;代碼審 r1 通才 a1):
+    配方開成 warning 的可以直接寫;配方降掉的那一行要寫明「配方降」;配方沒點名的(整包先關後不會報)那一行要寫明「配方沒點名」。
+    編譯器自己的 CS 開頭不管。AF 加兩位數是 AsyncFixer 的縮寫;「MA0079/80」這種斜線寫法兩個都算。"""
+    import re as _re
+    out = []
+    warn, demoted = set(_CSAR_WARNING_RULES), {r for r, _ in _CSAR_DEMOTED} | {"MA0004"}
+    for ln in body.split("\n## 機檢接線", 1)[0].splitlines():
+        ids = []
+        for mt in _re.finditer(r"(?<![A-Za-z0-9])(MA|VSTHRD|AsyncFixer|AF|CA|RS)(\d{2,4})((?:/\d{2,4})*)", ln):
+            pre, num = ("AsyncFixer" if mt.group(1) == "AF" else mt.group(1)), mt.group(2)
+            ids.append(pre + num)
+            for tail in mt.group(3).split("/")[1:]:
+                ids.append(pre + num[:len(num) - len(tail)] + tail)
+        for rid in ids:
+            if rid in warn:
+                continue
+            if rid in demoted and "配方降" not in ln:
+                out.append(f"{rid} 被配方降掉了,提到它的那一行沒寫「配方降」: {ln.strip()[:50]}")
+            elif rid not in demoted and "配方沒點名" not in ln:
+                out.append(f"{rid} 不在配方點名的清單裡,提到它的那一行沒寫「配方沒點名」: {ln.strip()[:50]}")
+    return out
+
+
+def _csar_severity_lines(text):
+    """文字裡所有 dotnet_diagnostic.<規則>.severity = <等級> 的 (規則, 等級) 清單(照出現順序;等級只取第一個詞)。"""
+    import re as _re
+    return _re.findall(r"^\s*dotnet_diagnostic\.([A-Za-z0-9]+)\.severity\s*=\s*([A-Za-z]+)", text, _re.M)
+
+
+def t_csharp_idioms_analyzer_recipe_packages():
+    """[S1] csharp-idioms 的分析器配方(參考檔 analyzer-recipe.md 與本體〈機檢接線〉):套件版本一律釘死、不寫浮動版本;四個套件兩種寫法
+    (有沒有用中央套件管理)各恰好一條、版本是實跑過的那一組;Meziantou 釘 3.0.323 並寫明 3.0.324 起在 SDK 9 以下整包不作用、沒有警告;
+    含套件參照的那一組都帶只套 .csproj 的條件。預期值:計劃 [[Projects/CSharp分析器配方_計劃]] 範圍 1 與預期值表 S1。
+    翻紅釘(改文字副本):版本改成 *、Meziantou 改成 3.0.344、拿掉條件、拿掉理由句 → 各自紅。"""
+    print("t_csharp_idioms_analyzer_recipe_packages")
+    body_sec, ref = _csar_texts()
+    check("★前置★ 參考檔在(skills/csharp-idioms/analyzer-recipe.md)而且本體有〈機檢接線〉一節", bool(ref) and bool(body_sec), "")
+    got = _csar_package_problems(body_sec, ref)
+    check("S1 套件那一組 0 個問題(版本釘死、四個套件兩種寫法各一條、都帶只套 .csproj 的條件)", bool(ref) and got == [], str(got)[:600])
+    why = _csperf_skill_section("## 為什麼這樣配", ref)
+    for label, needle in (("Meziantou 3.0.324 起只支援 SDK 10 的編譯器", "Meziantou.Analyzer 從 3.0.324 起只支援 SDK 10 帶的編譯器"),
+                          ("裝新版在舊 SDK 整包不作用、沒有任何警告", "它整包不作用,建置照樣成功、沒有任何警告或錯誤訊息"),
+                          ("3.0.323 兩邊都能用", "3.0.323 兩邊都能用"),
+                          ("中央套件管理不收浮動版本(NU1011)", "NU1011"),
+                          ("非 C# 專案沒帶條件時還原失敗(NU1105)", "NU1105")):
+        check(f"S1 參考檔〈為什麼這樣配〉寫了理由——{label}", needle in why, needle)
+    # 改壞:各拿文字副本改一處,問題清單要各自點名
+    mz = '<PackageReference Include="Meziantou.Analyzer" Version="3.0.323"'
+    got = _csar_package_problems(body_sec, ref.replace(mz, mz.replace("3.0.323", "*"), 1))
+    check("★改壞★ Meziantou 的版本改成 * → 點名浮動版本與版本不對", any("出現浮動版本" in p for p in got)
+          and any("不是釘死的三段數字" in p for p in got), str(got)[:300])
+    got = _csar_package_problems(body_sec, ref.replace(mz, mz.replace("3.0.323", "3.0.344"), 1))
+    check("★改壞★ Meziantou 改成 3.0.344 → 只點名那一條版本不對",
+          got == ["PackageReference Meziantou.Analyzer 應恰好一條、版本 3.0.323,實際 ['3.0.344']"], str(got)[:300])
+    gz = '<GlobalPackageReference Include="AsyncFixer" Version="2.1.0" />'
+    got = _csar_package_problems(body_sec, ref.replace(gz, gz.replace("2.1.0", "2.*"), 1))
+    check("★改壞★ 中央套件管理那一組的 AsyncFixer 改成 2.* → 點名浮動版本", any("出現浮動版本" in p for p in got), str(got)[:300])
+    def drop_condition(nth):
+        parts = ref.split(_CSAR_CONDITION)
+        return _CSAR_CONDITION.join(parts[:nth]) + "<ItemGroup>" + _CSAR_CONDITION.join(parts[nth:]) if len(parts) > nth else ref
+    for nth in (1, 3):   # 參考檔三組帶條件的 ItemGroup:第 1、3 組有套件參照(沒用、有用中央套件管理),第 2 組只接禁用清單(歸下面接線那一道)
+        got = _csar_package_problems(body_sec, drop_condition(nth))
+        check(f"★改壞★ 第 {nth} 組(有套件參照)拿掉只套 .csproj 的條件 → 點名", got == ["有一組套件參照的 ItemGroup 沒帶只套 .csproj 的條件"], str(got)[:300])
+    got = _csar_package_problems(body_sec, ref.replace('    <PackageReference Include="AsyncFixer" Version="2.1.0" PrivateAssets="all" />\n', "", 1))
+    check("★改壞★ 拿掉一條套件參照 → 點名少了哪一條", got == ["PackageReference AsyncFixer 應恰好一條、版本 2.1.0,實際 []"], str(got)[:300])
+    # 代碼審 r1(通才 a3):套件之外的接線——禁用清單要接成 AdditionalFiles、分析器套件不外流、片段是合法 XML、不准把警告當錯誤
+    got = _csar_wiring_problems(ref)
+    check("S1 專案檔片段的接線 0 個問題(合法 XML、兩段完整檔都接了禁用清單與整包先關、PrivateAssets、沒有警告當錯誤)", bool(ref) and got == [], str(got)[:600])
+    add = '    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" />\n'
+    for nth, seg in ((1, 1), (2, 2)):   # 兩段完整的 Directory.Build.props 各拿掉一次
+        parts = ref.split(add)
+        broken = add.join(parts[:nth]) + add.join(parts[nth:]) if len(parts) == 3 else ref
+        got = _csar_wiring_problems(broken)
+        check(f"★改壞★ 第 {seg} 段完整檔拿掉 AdditionalFiles 那一行 → 點名禁用清單沒接上", len(got) == 1 and f"第 {seg} 段" in got[0] and "接成 AdditionalFiles" in got[0], str(got)[:300])
+    got = _csar_wiring_problems(drop_condition(2))
+    check("★改壞★ 只接禁用清單的那一組拿掉只套 .csproj 的條件 → 點名", len(got) == 1 and "第 2 段" in got[0] and "接成 AdditionalFiles" in got[0], str(got)[:300])
+    got = _csar_wiring_problems(ref.replace("BannedSymbols.txt\" />", "Banned.txt\" />", 1))
+    check("★改壞★ AdditionalFiles 指到別的檔名 → 點名", len(got) == 1 and "接成 AdditionalFiles" in got[0], str(got)[:300])
+    got = _csar_wiring_problems(ref.replace('Version="2.1.0" PrivateAssets="all" />', 'Version="2.1.0" />', 1))
+    check("★改壞★ 一條 PackageReference 拿掉 PrivateAssets → 點名", got == ['第 1 段的 PackageReference AsyncFixer 沒帶 PrivateAssets="all"'], str(got)[:300])
+    for prop in _CSAR_FORBIDDEN_PROPS:
+        got = _csar_wiring_problems(ref.replace("<PropertyGroup>\n", f"<PropertyGroup>\n    <{prop}>true</{prop}>\n", 1))
+        check(f"★改壞★ 專案檔片段加 {prop} → 點名", got == [f"第 1 段專案檔片段出現 {prop}(配方不准把警告當錯誤)"], str(got)[:300])
+    got = _csar_wiring_problems(ref.replace("  </PropertyGroup>\n", "", 1))
+    check("★改壞★ 專案檔片段少一個結尾標籤 → 點名不是合法的 XML", len(got) >= 1 and "不是合法的 XML" in got[0], str(got)[:300])
+    got = _csar_wiring_problems(ref.replace("    <MeziantouAnalysisMode>None</MeziantouAnalysisMode>\n", "", 2).replace("</Project>", "<PropertyGroup><MeziantouAnalysisMode>None</MeziantouAnalysisMode></PropertyGroup></Project>", 1))
+    check("★改壞★ 第 2 段完整檔拿掉整包先關 → 點名第 2 段", len(got) == 1 and "第 2 段" in got[0] and "MeziantouAnalysisMode=None" in got[0], str(got)[:300])
+
+
+def _csar_severity_problems(body_sec, ref):
+    """嚴重度那一組的問題清單(空 = 沒問題):本體與參考檔所有嚴重度設定行的等級只准 warning、suggestion、none(不准 error);
+    設成 warning 的規則恰好是實跑過的那 19 條;降掉的 5 條等級各自對;專案檔範例有 Meziantou 整包先關(每一段各有一個由接線那一道守);
+    〈降掉哪些〉表七列都在(六個點名代號各一列,加「Meziantou 其餘預設開的規則」一列)。"""
+    out = []
+    sev = _csar_severity_lines(body_sec) + _csar_severity_lines(ref)
+    for rule, level in sev:
+        if level not in ("warning", "suggestion", "none"):
+            out.append(f"{rule} 的等級是 {level}(只准 warning、suggestion、none)")
+    warn = [r for r, lv in sev if lv == "warning"]
+    if sorted(warn) != sorted(_CSAR_WARNING_RULES):
+        diff = sorted(set(warn) ^ set(_CSAR_WARNING_RULES)) or ["有重複"]
+        out.append(f"設成 warning 的規則跟實跑過的 19 條不同: {diff}")
+    for rule, level in _CSAR_DEMOTED:
+        got = [lv for r, lv in sev if r == rule]
+        if got != [level]:
+            out.append(f"降掉的 {rule} 應恰好一行、等級 {level},實際 {got}")
+    if "<MeziantouAnalysisMode>None</MeziantouAnalysisMode>" not in "\n".join(_csperf_fences(ref, "xml")):
+        out.append("專案檔範例沒有 Meziantou 整包先關(MeziantouAnalysisMode=None)")
+    table = _csperf_skill_section("## 降掉哪些", ref)
+    for rule in _CSAR_DEMOTED_ROWS:
+        if not any(ln.startswith(f"| {rule}(") or ln.startswith(f"| {rule} |") for ln in table.splitlines()):
+            out.append(f"〈降掉哪些〉表沒有 {rule} 那一列")
+    # 代碼審 r1(架構對齊 a4):表是七列——上面六個點名代號各一列,加「Meziantou 其餘預設開的規則」一列
+    rows = [ln for ln in table.splitlines() if ln.startswith("| ") and not ln.startswith("| 規則 |") and not ln.startswith("|---")]
+    if not any(ln.startswith("| Meziantou 其餘預設開的規則") for ln in rows):
+        out.append("〈降掉哪些〉表沒有「Meziantou 其餘預設開的規則」那一列")
+    if len(rows) != len(_CSAR_DEMOTED_ROWS) + 1:
+        out.append(f"〈降掉哪些〉表應恰好 {len(_CSAR_DEMOTED_ROWS) + 1} 列,實際 {len(rows)}")
+    return out
+
+
+def t_csharp_idioms_analyzer_recipe_severity():
+    """[S2] 分析器配方的嚴重度:所有嚴重度設定行只准 warning、suggestion、none,不准出現 error(使用者裁:分析器等級一律只提醒);
+    設成 warning 的恰好是實跑過的 19 條;降掉的 5 條(VSTHRD200、VSTHRD111、VSTHRD103、AsyncFixer01、MA0032)等級各自對、
+    〈降掉哪些〉表七列都在(條款寫的「六列」是六個點名代號各一列:五條降掉的加 MA0004;第七列是「Meziantou 其餘預設開的規則」);
+    嚴重度片段的 [*.cs] 標頭在、標頭後只有逐條的嚴重度行、整份配方沒有任何值是 error;Meziantou 整包先關;寫明專案開了警告當錯誤時要列進 WarningsNotAsErrors。
+    預期值:計劃 [[Projects/CSharp分析器配方_計劃]] 範圍 1 與預期值表 S2。翻紅釘(改文字副本):任一條改成 error、降掉的改回 warning、
+    拿掉一條 warning、拿掉整包先關、拿掉表的一列 → 各自紅。"""
+    print("t_csharp_idioms_analyzer_recipe_severity")
+    body_sec, ref = _csar_texts()
+    check("★前置★ 參考檔在而且有嚴重度設定行", len(_csar_severity_lines(ref)) >= len(_CSAR_WARNING_RULES), str(len(_csar_severity_lines(ref))))
+    got = _csar_severity_problems(body_sec, ref)
+    check("S2 嚴重度那一組 0 個問題(沒有 error、19 條 warning、5 條降級、整包先關、表七列)", bool(ref) and got == [], str(got)[:600])
+    why = _csperf_skill_section("## 為什麼這樣配", ref)
+    for label, needle in (("等級一律 warning、不設 error", "**等級一律 warning,不設 error。**"),
+                          ("設成 error 既有違規會讓專案編不過", "既有程式只要有一條違規那個專案就編不過"),
+                          ("警告當錯誤時列進 WarningsNotAsErrors", "列進 `<WarningsNotAsErrors>`"),
+                          ("CodeAnalysisTreatWarningsAsErrors 只管 CA 開頭、不夠", "`CodeAnalysisTreatWarningsAsErrors=false` 只管 CA 開頭的,不夠")):
+        check(f"S2 參考檔〈為什麼這樣配〉寫了——{label}", needle in why, needle)
+    one = "dotnet_diagnostic.VSTHRD100.severity = warning"
+    got = _csar_severity_problems(body_sec, ref.replace(one, one.replace("warning", "error"), 1))
+    check("★改壞★ VSTHRD100 改成 error → 點名等級、也點名 warning 清單少一條", any("VSTHRD100 的等級是 error" in p for p in got)
+          and any("19 條不同" in p and "VSTHRD100" in p for p in got), str(got)[:300])
+    got = _csar_severity_problems(body_sec + "\ndotnet_diagnostic.CA9999.severity = error\n", ref)
+    check("★改壞★ 本體〈機檢接線〉多一行 error → 點名", got == ["CA9999 的等級是 error(只准 warning、suggestion、none)"], str(got)[:300])
+    for rule, level in _CSAR_DEMOTED:
+        line = f"dotnet_diagnostic.{rule}.severity = {level}"
+        got = _csar_severity_problems(body_sec, ref.replace(line, line.replace(level, "warning"), 1))
+        check(f"★改壞★ 降掉的 {rule} 改回 warning → 點名", any(f"降掉的 {rule} 應恰好一行" in p for p in got), str(got)[:300])
+    got = _csar_severity_problems(body_sec, ref.replace("dotnet_diagnostic.RS0030.severity = warning\n", "", 1))
+    check("★改壞★ 拿掉 RS0030 那一行 → 點名 warning 清單不同", len(got) == 1 and "RS0030" in got[0], str(got)[:300])
+    got = _csar_severity_problems(body_sec, ref.replace("<MeziantouAnalysisMode>None</MeziantouAnalysisMode>", ""))
+    check("★改壞★ 兩段完整檔都拿掉 Meziantou 整包先關 → 點名(只拿掉一段歸接線那一道)", got == ["專案檔範例沒有 Meziantou 整包先關(MeziantouAnalysisMode=None)"], str(got)[:300])
+    got = _csar_severity_problems(body_sec, ref.replace("| MA0032(", "| MA0099(", 1))
+    check("★改壞★ 〈降掉哪些〉表拿掉 MA0032 那一列 → 點名", got == ["〈降掉哪些〉表沒有 MA0032 那一列"], str(got)[:300])
+    got = _csar_severity_problems(body_sec, ref.replace("| Meziantou 其餘預設開的規則", "| 其他規則", 1))
+    check("★改壞★ 〈降掉哪些〉表拿掉「Meziantou 其餘預設開的規則」那一列 → 點名", got == ["〈降掉哪些〉表沒有「Meziantou 其餘預設開的規則」那一列"], str(got)[:300])
+    # 代碼審 r1(通才 a3):等級那一條改成看結構——區段標頭在、標頭後只准逐條的嚴重度行、任何圍欄裡任何一行的值都不准是 error
+    got = _csar_ini_problems(body_sec, ref)
+    check("S2 嚴重度片段結構 0 個問題([*.cs] 標頭在最前、只有逐條的嚴重度行、整份配方沒有任何值是 error)", bool(ref) and got == [], str(got)[:600])
+    got = _csar_ini_problems(body_sec, ref.replace("[*.cs]\n", "", 1))
+    check("★改壞★ 拿掉 [*.cs] 區段標頭 → 點名", got[:2] == ["嚴重度片段第一個非註解行不是 [*.cs] 區段標頭", "嚴重度片段應恰好一個區段標頭"], str(got)[:300])
+    got = _csar_ini_problems(body_sec, ref.replace("[*.cs]\n", "[*.vb]\n", 1))
+    check("★改壞★ 區段標頭改成別的副檔名 → 點名", got == ["嚴重度片段第一個非註解行不是 [*.cs] 區段標頭"], str(got)[:300])
+    for extra, want in (("dotnet_analyzer_diagnostic.severity = error", 2), ("dotnet_analyzer_diagnostic.category-Style.severity = warning", 1),
+                        ("csharp_style_var_elsewhere = false:error", 2), ("dotnet_diagnostic.CA9999.severity = error", 2)):
+        got = _csar_ini_problems(body_sec, ref.replace("[*.cs]\n", "[*.cs]\n" + extra + "\n", 1))
+        check(f"★改壞★ 嚴重度片段加一行「{extra}」→ 點名", len(got) == want and got[0] == f"嚴重度片段有配方以外的設定行: {extra}", str(got)[:300])
+    got = _csar_ini_problems(body_sec, ref.replace("<MeziantouAnalysisMode>None</MeziantouAnalysisMode>", "<AnalysisLevel>latest</AnalysisLevel><X>error</X>", 1))
+    check("★改壞★ 專案檔片段裡有一個值是 error → 點名", len(got) == 1 and got[0].startswith("有一行把值設成 error"), str(got)[:300])
+
+
+def t_csharp_idioms_analyzer_recipe_body_rule_mentions():
+    """[代碼審 r1 通才 a1] 技能檔本體各條規則(〈機檢接線〉之前)提到的分析器規則代號要跟配方對得上:配方開成 warning 的照寫;
+    配方降掉的那一行要寫「配方降」;配方沒點名的(Meziantou 整包先關後不會報)那一行要寫「配方沒點名」。判準來源:配方的點名清單與降級清單
+    (本檔 _CSAR_WARNING_RULES、_CSAR_DEMOTED),實跑見 [[Verification/2026-12-09_CSharp分析器配方實跑]]〈六〉。
+    翻紅釘:拿掉任一行的「配方沒點名」或「配方降」、在某一條的機檢欄加一個配方沒有的代號 → 各自紅。"""
+    print("t_csharp_idioms_analyzer_recipe_body_rule_mentions")
+    body = _csperf_skill_text()
+    rules_part = body.split("\n## 機檢接線", 1)[0]
+    check("★前置★ 本體〈機檢接線〉之前提到配方沒點名與配方降掉的規則(MA0040、VSTHRD103)", "MA0040" in rules_part and "VSTHRD103" in rules_part, "")
+    got = _csar_body_rule_mention_problems(body)
+    check("a1 本體各條提到的規則代號都跟配方對得上 0 個問題", bool(body) and got == [], str(got)[:600])
+    marked = [ln for ln in rules_part.splitlines() if "配方沒點名" in ln and "MA0" in ln]
+    check("a1 標了「配方沒點名」的行至少三行(R3、R4、R5 的機檢欄)", len(marked) >= 3, str(len(marked)))
+    for ln in marked:
+        got = _csar_body_rule_mention_problems(body.replace(ln, ln.replace("配方沒點名", "沒開"), 1))
+        check(f"★改壞★ 拿掉這一行的「配方沒點名」→ 點名:{ln.strip()[:24]}", len(got) >= 1 and all("沒寫「配方沒點名」" in p for p in got), str(got)[:300])
+    down = [ln for ln in rules_part.splitlines() if "VSTHRD103" in ln]
+    got = _csar_body_rule_mention_problems(body.replace(down[0], down[0].replace("配方降", "已降"), 1)) if down else []
+    check("★改壞★ 提到 VSTHRD103 的那一行拿掉「配方降」→ 點名", len(got) == 1 and "VSTHRD103 被配方降掉了" in got[0], str(got)[:300])
+    got = _csar_body_rule_mention_problems(body.replace("- 機檢：CA1851", "- 機檢：MA0099、AF09、VSTHRD200/201、CA1851", 1))
+    check("★改壞★ 某一條的機檢欄加配方沒有的代號(含縮寫與斜線寫法)→ 逐個點名",
+          sorted(p.split(" ", 1)[0] for p in got) == ["AsyncFixer09", "MA0099", "VSTHRD200", "VSTHRD201"], str(got)[:400])
+
+
+def t_csharp_idioms_analyzer_recipe_selfcheck():
+    """[S3] 分析器配方的「接完自己驗一次」與本體指路:參考檔有〈接完自己驗一次〉一節,寫明必做、給那一行會同時觸發兩條規則的探針、
+    判讀表四種情況各一列(兩條都有、只有 RS0030、只有 MA0245、兩條都沒有;代碼審 r1 通才 a2);禁用清單三行都在;本體〈機檢接線〉指到參考檔、沒有圍欄、
+    硬規則整行沒被動過;本體開頭的參考檔清單列了這一支;參考檔開頭有目錄。預期值:計劃 [[Projects/CSharp分析器配方_計劃]] 範圍 1、2 與預期值表 S3。
+    翻紅釘:見函式尾的逐項改壞。"""
+    print("t_csharp_idioms_analyzer_recipe_selfcheck")
+    body = _csperf_skill_text()
+    body_sec, ref = _csar_texts()
+    check("★前置★ 參考檔在而且本體有〈機檢接線〉一節", bool(ref) and bool(body_sec), "")
+
+    def problems(sec, ref_text, head):
+        out = []
+        chk = _csperf_skill_section("### 接完自己驗一次", ref_text)
+        if not chk:
+            out.append("參考檔沒有〈接完自己驗一次〉一節")
+        for label, needle in (("必做", "**必做。**"), ("探針那一行", _CSAR_PROBE), ("要同時看到兩條警告", "要同時看到 `RS0030` 與 `MA0245` 兩條警告")):
+            if chk and needle not in chk:
+                out.append(f"〈接完自己驗一次〉少了:{label}")
+        for label, start, needles in _CSAR_PROBE_ROWS:   # 代碼審 r1(通才 a2):判讀表四種情況各一列
+            rows = [ln for ln in chk.splitlines() if ln.startswith(start)]
+            if chk and (len(rows) != 1 or not all(n in rows[0] for n in needles)):
+                out.append(f"〈接完自己驗一次〉的判讀表少了「{label}」那一列或那一列少了關鍵字")
+        banned = "\n".join(_csperf_fences(_csperf_skill_section("### 二、禁用清單", ref_text), "text"))
+        for sym in ("P:System.DateTime.Now;", "P:System.DateTime.Today;", "P:System.DateTimeOffset.Now;"):
+            if sum(1 for ln in banned.splitlines() if ln.startswith(sym)) != 1:
+                out.append(f"禁用清單沒有恰好一行 {sym}")
+        top = ref_text.split("\n## ", 1)[0]
+        for h in ("配方", "為什麼這樣配", "抓得到與抓不到", "降掉哪些"):
+            if f"- 〈{h}〉" not in top or not _csperf_skill_section("## " + h, ref_text):
+                out.append(f"參考檔開頭的目錄或正文少了〈{h}〉")
+        if "```" in sec:
+            out.append("本體〈機檢接線〉有圍欄(配方內容只准放參考檔)")
+        if f"[`{_CSAR_NAME}`]({_CSAR_NAME})" not in sec or "- **什麼時候讀**:" not in sec:
+            out.append("本體〈機檢接線〉沒有指到參考檔或沒講什麼時候讀")
+        hard = [ln for ln in sec.splitlines() if ln.startswith("- **硬規則**:")]
+        if hard != [_CSAR_BODY_HARD_RULE]:
+            out.append("本體〈機檢接線〉的硬規則整行被動過")
+        if f"[`{_CSAR_NAME}`]({_CSAR_NAME})" not in head:
+            out.append("本體開頭的參考檔清單沒列這一支")
+        return out
+
+    head = body.split("\n## ", 1)[0]
+    got = problems(body_sec, ref, head)
+    check("S3 接完自己驗一次、禁用清單、目錄與本體指路 0 個問題", bool(ref) and got == [], str(got)[:600])
+    kept = [ln for ln in body_sec.splitlines()[1:] if ln.strip()]
+    check("S3 本體〈機檢接線〉只剩一小段指路(第一個小節之前不超過 5 行)", 0 < len(kept) <= 5, str(len(kept)))
+    for label, old, new, want in (
+            ("拿掉探針那一行", _CSAR_PROBE, "…", "〈接完自己驗一次〉少了:探針那一行"),
+            ("拿掉「必做」", "**必做。**", "", "〈接完自己驗一次〉少了:必做"),
+            ("判讀表拿掉兩條都有那一列", "| `RS0030` 與 `MA0245` 都有 |", "| 都有 |", "〈接完自己驗一次〉的判讀表少了「兩條都有」那一列或那一列少了關鍵字"),
+            ("判讀表只有 RS0030 那一列拿掉區段標頭的說法", "漏了 `[*.cs]` 那一行", "漏貼", "〈接完自己驗一次〉的判讀表少了「只有 RS0030」那一列或那一列少了關鍵字"),
+            ("判讀表只有 RS0030 那一列拿掉 Meziantou 沒載入", "或 Meziantou 沒有載入", "", "〈接完自己驗一次〉的判讀表少了「只有 RS0030」那一列或那一列少了關鍵字"),
+            ("判讀表拿掉只有 MA0245 那一列", "| 只有 `MA0245` |", "| 其他 |", "〈接完自己驗一次〉的判讀表少了「只有 MA0245」那一列或那一列少了關鍵字"),
+            ("判讀表拿掉兩條都沒有那一列", "| 兩條都沒有 |", "| 其他 |", "〈接完自己驗一次〉的判讀表少了「兩條都沒有」那一列或那一列少了關鍵字"),
+            ("小節標題改名", "### 接完自己驗一次", "### 驗證", "參考檔沒有〈接完自己驗一次〉一節"),
+            ("禁用清單拿掉 Today", "P:System.DateTime.Today;", "P:System.DateTime.Tomorrow;", "禁用清單沒有恰好一行 P:System.DateTime.Today;"),
+            ("目錄拿掉〈降掉哪些〉", "- 〈降掉哪些〉", "- 降掉哪些", "參考檔開頭的目錄或正文少了〈降掉哪些〉")):
+        got = problems(body_sec, ref.replace(old, new, 1), head)
+        check(f"★改壞★ 參考檔{label} → 點名", got == [want], str(got)[:300])
+    for label, sec2, head2, want in (
+            ("本體硬規則拿掉「不設 `error`」", body_sec.replace(",不設 `error`", "", 1), head, "本體〈機檢接線〉的硬規則整行被動過"),
+            ("本體硬規則拿掉接完要驗那一句", body_sec.replace(";接完照參考檔〈接完自己驗一次〉驗,沒驗就算沒接", "", 1), head, "本體〈機檢接線〉的硬規則整行被動過"),
+            ("本體把配方的圍欄寫回來", body_sec + "\n```ini\n[*.cs]\n```\n", head, "本體〈機檢接線〉有圍欄(配方內容只准放參考檔)"),
+            ("本體拿掉指到參考檔的連結", body_sec.replace(f"[`{_CSAR_NAME}`]({_CSAR_NAME})", "參考檔", 1), head, "本體〈機檢接線〉沒有指到參考檔或沒講什麼時候讀"),
+            ("本體開頭的參考檔清單拿掉這一支", body_sec, head.replace(f"[`{_CSAR_NAME}`]({_CSAR_NAME})", "", 1), "本體開頭的參考檔清單沒列這一支")):
+        got = problems(sec2, ref, head2)
+        check(f"★改壞★ {label} → 點名", got == [want], str(got)[:300])
 
 
 def t_hookshared_move_keeps_graph_sync():
@@ -172260,14 +172652,14 @@ def t_cs_choice_r1fix_skill_docs():
           len(blocks) >= 2 and not bad and any('"test_profile"' in b for b in blocks) and any('"platforms"' in b for b in blocks), str(bad)[:400])
     kg = root / "docs/lumos-toolchain-knowledge"
     dangling = []
-    for fn in ("SKILL.md", "checks-catalog.md", "security-scans.md", "test-templates.md"):   # 資料夾裡帶筆記連結的說明檔都掃(代碼審 -std r1 架構對齊 a1)
+    for fn in sorted(p.name for p in (root / "skills/csharp-idioms").glob("*.md")):   # 資料夾裡帶筆記連結的說明檔都掃(代碼審 -std r1 架構對齊 a1;改成掃整個資料夾,新增參考檔不用回來補名單)
         # 圍欄裡的不算連結:設定檔範例會出現同樣的雙中括號(例:TOML 的表格陣列標頭),那不是筆記連結
         # 剝圍欄用工具既有的那一支(不自寫成對正則:收尾縮排的圍欄會錯配、把後面的散文吞掉;代碼審 r1 架構對齊 a1)
         prose = _load_lumos_inproc()._strip_fences_text((root / "skills/csharp-idioms" / fn).read_text(encoding="utf-8"))
         for lk in re.findall(r"\[\[([^\]|#]+)", prose):
             if not (kg / f"{lk.strip()}.md").is_file():
                 dangling.append(f"{fn}: {lk}")
-    check("r1fix i2 csharp-idioms 資料夾裡四支說明檔的 [[連結]] 都指到存在的筆記", dangling == [], str(dangling))
+    check("r1fix i2 csharp-idioms 資料夾裡每支說明檔的 [[連結]] 都指到存在的筆記(至少五支)", dangling == [] and len(list((root / "skills/csharp-idioms").glob("*.md"))) >= 5, str(dangling))
 
 
 def t_cs_choice_fix5_gc_heap_limit():
