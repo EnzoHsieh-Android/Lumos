@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-02
-updated: 2026-12-07
+updated: 2026-12-09
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/082e219ba898
 related:
@@ -40,6 +40,7 @@ summary: |-
   PITFALL:設定檔形狀壞掉(profile 寫成清單或物件、巢狀過深)時宣告判斷丟例外,純 Kotlin 專案原本正常的選擇點入口改印堆疊 [出處:[[Projects/CSharp選擇點回指_計劃]] 實作階段獨立找錯(次要)] [根因:宣告判斷只接不是合法 JSON 與讀不了兩種例外,而 Kotlin 的手動入口與推送前那一圈現在都先問這一支] [修法:拿去查表會丟的型別錯誤與巢狀過深也當沒宣告] [test:t_cs_choice_fix_config_bad_shapes]
   WHY:「專案有沒有明寫某個 profile 的平台」是平台載入旁的一支共用判斷,誠實層與選擇點的要求判定都呼叫它、兩層不互相呼叫;platforms 裡有一個平台的 profile 名打錯就整份不算宣告 [出處:[[Projects/CSharp選擇點回指_計劃]]〈用詞〉與範圍 3] [因:平台載入在沒設定、打錯時退回 csharp-xunit 預設,有沒有宣告不能看它的回傳;原本的方向是誠實層讀選擇點層,反過來呼叫會變成兩層互相依賴] [不選:各層各寫一份宣告判斷] [test:t_cs_choice_requirement]
   WHY:C# 綁定測試的存在性檢查(TEST_METHOD_RE)認 xunit、NUnit、MSTest 三家的官方測試屬性與名字以 Fact、Theory 結尾的,不認自訂屬性(出口是專案自設 test.method_regex);剝字串用照 C# 語法寫的 csharp+strings,自設正則被採用時退回 c-style [出處:[[Projects/CSharp測試屬性共用清單_計劃]] 範圍 1、2 與設計審] [因:只認 xunit 時 NUnit、MSTest 專案綁的測試一律判偽證據被擋;Java 那種一般 C 式剝法不認 @$"…" 與三個以上引號的原始字串,字串裡的假測試照收、字串外的真測試反被吃掉;自設正則可能從字串取名,連字串一起剝會全取不到] [不選:另案只驗 xunit;照抄 Java 的 c-style+strings;用 Roslyn 認測試方法(要裝 .NET SDK)] [test:t_bound_tests_cs_test_method_re_frameworks,t_bound_tests_cs_test_method_re_negatives,t_bound_tests_cs_custom_regex_keeps_strings]
+  WHY:平台測試索引多掛一個「測試原文裡有定義的名字」查詢入口,集合由建索引的函式自己記(照平台各一份)、掛在取測試原文的函式上,判讀端只讀 [出處:2026-12-09 [[Projects/體檢變慢_計劃]]] [因:條款綁的測試名找不到時要分「寫錯」或「設定認不到」,原本每個名字各拿一條正則掃整份測試原文,體檢一次七千多次約 16 秒] [不選:索引多加一個回傳值(加回傳值漏改消費點的錯出過三次);判讀端自己掛快取(索引的快取會有兩套寫法)] [test:t_doctor_scans_do_not_grow_with_note_count]
 aliases:
   - 多平台合約測試綁定
 about_code:

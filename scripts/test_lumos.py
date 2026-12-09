@@ -65347,6 +65347,332 @@ def t_delguard_excludes_prose_dirs():
     check("delguard/行為: 一般程式刪掉的符號照樣抽(不是整個關掉)",
           "zzzRealCodeSymbol" in toks, str(toks)[:200])
 
+def t_doctor_scans_do_not_grow_with_note_count():
+    """體檢(doctor)裡兩段會掃整個專案的工作,次數不隨筆記數量增加:
+    ①「計劃條款寫的測試名找不找得到」整段共用一份測試索引(原本每篇計劃各建一份,每份都把專案的測試檔重掃一遍);
+    ②「帶重算標記的數字」整段只走一次專案資料夾(原本每個標記各走一遍);
+    ⑤條款綁的測試名找不到時,要分辨「寫錯」還是「設定認不到」得看測試檔裡有沒有那個函式定義——整份測試原文只掃一次記成名字集合
+    (原本每個找不到的名字各拿一條正則把整份原文掃一遍);
+    ⑥逃逸紀錄沒寫計劃風險時要回審查帳查那條迴圈的門——審查帳只讀一次(原本每筆逃逸各讀一遍、整本逐行解析)。
+    做法:同一個假專案分別放 2 組與 8 組(計劃、標記、逃逸紀錄),數掃測試檔、走專案根目錄、掃函式定義、讀審查帳的次數,兩次要一樣;
+    輸出照樣點出懸空的計劃、對不上的數字、逃逸按風險分的筆數。
+    翻紅釘:條款那段改回每篇各建索引 → ①紅;數字那段改回每個標記各走一遍 → ②紅;共用索引時把懸空判成找得到、或少算檔案 → ③④紅;
+    函式定義改回逐名掃 → ⑤紅;名字集合每個名字各重掃一次 → ⑤紅;名字集合把有定義的判成沒有 → ⑦⑨紅;門改回逐筆讀帳 → ⑥紅;門查錯迴圈、讓沒帶門的留痕蓋掉前面的、或迴圈名不先統一字形就比 → ⑧紅;檔案清單不跳過套件與建置資料夾 → ④紅;
+    沒有名字集合的取原文函式不退回逐名比 → ⑩紅;迴圈不在帳裡不回風險不明 → ⑪⑫紅;給了表還回頭讀帳 → ⑬紅;不認舊欄位或不篩留痕種類 → ⑭⑧紅;
+    帳不存在時去開檔、帳有壞位元組時照嚴格解碼 → ⑮紅與整支丟例外;名字集合不分平台 → ⑯紅。"""
+    print("t_doctor_scans_do_not_grow_with_note_count")
+    import contextlib, io, os
+    import re as _re
+    m = _load_lumos_inproc()
+
+    def build(n):
+        marks = "\n".join(f"第 {i} 個:{3 if i else 5} 處 <!--lumos:count={3 if i else 5} re=NEEDLE in=**/*.cs-->" for i in range(n))
+        root, v = _n_repo(marks, {"src/a.cs": "NEEDLE NEEDLE\n", "src/b.cs": "NEEDLE\n",
+                                  # 不掃的資料夾(套件、建置產物)裡也有同樣的字:共用的檔案清單照樣要跳過它們,實測才會還是 3
+                                  "node_modules/pkg/x.cs": "NEEDLE NEEDLE NEEDLE\n", "build/out/y.cs": "NEEDLE\n",
+                                  # 假專案沒有 .git,條款那段把 docs/ 當專案根,測試檔要放在它底下才掃得到
+                                  "docs/tests/ATests.cs": "public class ATests {\n    [Fact]\n    public void Alpha_Works() { }\n}\n",
+                                  # 這個設定認不到的寫法(Python 的 def):綁它的條款要判成「設定認不到」而不是「寫錯」
+                                  "docs/tests/helper.py": "def helper_defined():\n    pass\n"})
+        for i in range(n):
+            # 偶數篇綁不存在的名字(寫錯),奇數篇綁得到;另有一篇綁「檔裡有定義但設定認不到」的名字
+            name = "Alpha_Works" if i % 2 else "Missing_One"
+            (v / "Projects" / f"計劃{i}_計劃.md").write_text(
+                "---\ntype: project\nstatus: doing\ncreated: 2026-12-09\n---\n\n# 計劃\n\n## 驗收條款\n\n"
+                f"- [S1] 做一件事 [test:{name}]\n", encoding="utf-8")
+        (v / "Projects" / "認不到_計劃.md").write_text(
+            "---\ntype: project\nstatus: doing\ncreated: 2026-12-09\n---\n\n# 計劃\n\n## 驗收條款\n\n"
+            "- [S1] 做一件事 [test:helper_defined]\n", encoding="utf-8")
+        # 審查帳:甲迴圈最後一次判風險低、乙迴圈風險高;逃逸紀錄都沒寫計劃風險,要回審查帳查
+        # 迴圈名帶濁音假名:同一個名字有「合成一個字」與「拆成兩個字」兩種寫法,審查帳與逃逸紀錄各用一種(甲、乙方向相反),
+        # 查門要當成同一條迴圈
+        import unicodedata as _ud
+        la_c, la_d = _ud.normalize("NFC", "審查-ガ"), _ud.normalize("NFD", "審查-ガ")
+        lb_c, lb_d = _ud.normalize("NFC", "審查-ゲ"), _ud.normalize("NFD", "審查-ゲ")
+        assert la_c != la_d and lb_c != lb_d   # ★前置★:兩種寫法真的不一樣
+        (root / "docs" / ".canary-log.jsonl").write_bytes((
+            '{"kind":"spec-gate","loop":"%s","plan_risk":"high","ts":"2026-12-01T00:00:00+08:00"}\n'
+            '{"kind":"spec-gate","loop":"%s","plan_risk":"low","ts":"2026-12-02T00:00:00+08:00"}\n'
+            # 之後再一筆沒帶門的留痕:不能蓋掉前面判的風險低
+            '{"kind":"spec-gate","loop":"%s","ts":"2026-12-03T00:00:00+08:00"}\n'
+            # 不是規格閘留痕的列就算寫了風險也不算門
+            '{"kind":"review","loop":"%s","plan_risk":"high","ts":"2026-12-04T00:00:00+08:00"}\n'
+            '{"kind":"spec-gate","loop":"%s","plan_risk":"high","ts":"2026-12-02T00:00:00+08:00"}\n' % (la_d, la_d, la_d, la_d, lb_c)).encode("utf-8")
+            # 帳裡有不是 UTF-8 的位元組(整行壞掉的、字串裡夾一個壞位元組的):照樣讀得完,不丟例外
+            + b'\xff\xfe not json\n{"kind":"spec-gate","loop":"bad\xff","plan_risk":"high"}\n')
+        (root / "docs" / ".escape-log.jsonl").write_text("".join(
+            '{"token":"ESC-%04d","loop":"%s","stage":"CI","severity":"minor","desc":"x","sha":"%040d"}\n'
+            % (i, la_c if i % 2 == 0 else lb_d, i) for i in range(n))
+            # 另一筆逃逸的迴圈在審查帳裡找不到:要分到風險不明,不能併進風險低或風險高
+            + '{"token":"ESC-9999","loop":"帳上沒有的迴圈","stage":"CI","severity":"minor","desc":"x","sha":"%040d"}\n' % 9999
+            # 逃逸紀錄自己寫了風險的照它自己的(不回審查帳查):甲迴圈在帳上是風險低,這兩筆自己寫風險高,各換一個階段名好認
+            + '{"token":"ESC-9998","loop":"%s","stage":"自帶","severity":"minor","desc":"x","sha":"%040d","plan_risk":"high"}\n' % (la_c, 9998)
+            + '{"token":"ESC-9997","loop":"%s","stage":"自帶舊","severity":"minor","desc":"x","sha":"%040d","door":"one-way"}\n' % (la_c, 9997), encoding="utf-8")
+        return root, v
+
+    def measure(n):
+        root, v = build(n)
+        rr = os.path.realpath(root)
+        cnt = {"discover": 0, "walk": 0, "defscan": 0, "ledger": 0}
+        o_disc, o_walk, o_search, o_read, o_findall = m.discover_test_methods, os.walk, _re.search, m.Path.read_text, _re.findall
+        o_open = m.Path.open
+        ledger = os.path.realpath(str(root / "docs" / ".canary-log.jsonl"))
+
+        def search(pat, *a, **k):
+            # 只數掃真的測試原文的(不建索引的呼叫端給的是空字串,那不是重活)
+            if isinstance(pat, str) and pat.startswith("^[ \\t]*def\\s+") and a and a[0]:
+                cnt["defscan"] += 1
+            return o_search(pat, *a, **k)
+
+        def findall(pat, *a, **k):
+            # 記成名字集合的那一掃也算:改成每個名字各掃一次集合,次數一樣會隨篇數長
+            if isinstance(pat, str) and pat.startswith("^[ \\t]*def\\s+") and a and a[0]:
+                cnt["defscan"] += 1
+            return o_findall(pat, *a, **k)
+
+        def read_text(self, *a, **k):
+            if os.path.realpath(str(self)) == ledger:
+                cnt["ledger"] += 1
+            return o_read(self, *a, **k)
+
+        def p_open(self, *a, **k):
+            # 審查帳的共用讀法是開檔逐行讀,不經 read_text;兩種讀法都算一次讀帳
+            if os.path.realpath(str(self)) == ledger:
+                cnt["ledger"] += 1
+            return o_open(self, *a, **k)
+
+        def disc(*a, **k):
+            cnt["discover"] += 1
+            return o_disc(*a, **k)
+
+        def walk(top, *a, **k):
+            if os.path.realpath(str(top)) == rr:
+                cnt["walk"] += 1
+            return o_walk(top, *a, **k)
+        m.discover_test_methods, os.walk, _re.search, m.Path.read_text, _re.findall = disc, walk, search, read_text, findall
+        m.Path.open = p_open
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                m.run_doctor(m.Env(v), False, False, verbose=True)
+        finally:
+            m.discover_test_methods, os.walk, _re.search, m.Path.read_text, _re.findall = o_disc, o_walk, o_search, o_read, o_findall
+            m.Path.open = o_open
+        return cnt, buf.getvalue()
+    c2, out2 = measure(2)
+    c8, out8 = measure(8)
+    assert c2["discover"] >= 1 and c2["walk"] >= 1, c2   # ★前置★:兩段都真的有跑到(不然次數相等沒有意義)
+    check("①條款綁定那段:掃測試檔的次數不隨計劃篇數增加", c8["discover"] == c2["discover"], f"2 篇 {c2['discover']} 次 / 8 篇 {c8['discover']} 次")
+    check("②數字重算那段:走專案根目錄的次數不隨標記個數增加", c8["walk"] == c2["walk"], f"2 個 {c2['walk']} 次 / 8 個 {c8['walk']} 次")
+    for n, out in ((2, out2), (8, out8)):
+        check(f"③{n} 篇:綁到不存在的測試那篇照樣被點出,綁得到的不點", "計劃0_計劃.md (1 條:S1)" in out and "計劃1_計劃.md (" not in out, out[-600:])
+        check(f"④{n} 個標記:對不上的那個照樣報宣稱與實測,對得上的不報", out.count("宣稱 5 / 實測 **3**") == 1 and "宣稱 3 /" not in out, out[-600:])
+        row = next((ln for ln in out.splitlines() if "認不到_計劃.md" in ln), "")
+        check(f"⑦{n} 篇:檔裡有定義但設定認不到的名字,不跟寫錯的混在一起", row != "" and "計劃0_計劃.md" not in row, out[-900:])
+        lines = [ln.strip() for ln in out.splitlines()]   # 整行比:筆數多一筆少一筆都要看得出來
+        check(f"⑧{n} 筆逃逸:沒寫風險的照審查帳最後一次的門分到風險低與風險高",
+              f"逃逸(風險低計劃)按階段:CI {n // 2}" in lines and f"逃逸(風險高計劃)按階段:CI {n // 2}、自帶 1、自帶舊 1" in lines, out[-900:])
+        check(f"⑪{n} 筆逃逸之外那一筆:迴圈不在審查帳裡的分到風險不明", "逃逸(風險不明)按階段:CI 1" in lines, out[-900:])
+    assert c2["defscan"] >= 1, c2   # ★前置★:真的有掃過函式定義(不然零等於零,守不住)
+    check("⑤函式定義那一掃:次數不隨綁錯名字的計劃篇數增加", c8["defscan"] == c2["defscan"], f"2 篇 {c2['defscan']} 次 / 8 篇 {c8['defscan']} 次")
+    # 名字集合的邊界:縮排的定義算、名字只對到前半或後半不算、帶點號的名字照舊逐名比;平台索引給的那支(查集合)
+    # 跟隨手給的函式(逐名用正則比)兩條路答案要一樣
+    hay = "def top():\n    def inner (x):\n        pass\ndefx nope():\nclass K:\n    def K.m():\ndef bare\n"
+    root, _v = _n_repo("x", {"docs/tests/h.py": hay})
+    idx_hay = m._platform_test_index(root / "docs")[4]
+    plat = m.load_platforms(root / "docs")["default_platform"]
+    full = idx_hay(plat)
+    names = ("top", "inner", "to", "op", "nope", "K.m", "K.x", "bare")
+    assert hay in full and hasattr(idx_hay, "def_names"), (len(full), dir(idx_hay))   # ★前置★:索引真的讀到這支檔、真的帶名字集合
+    got = [m._hay_has_def(idx_hay, plat, n_, full) for n_ in names]
+    check("⑨函式定義的認法(查集合那條路):縮排的算、只對到一半的不算、帶點號的照舊逐名比、後面沒接括號的不算", got == [True, True, False, False, False, True, False, False], got)
+    got2 = [m._hay_has_def(lambda _p: full, plat, n_, full) for n_ in names]
+    check("⑩隨手給的取原文函式(沒有名字集合)照舊逐名比,答案一樣", got2 == got, got2)
+    assert c2["ledger"] >= 1, c2   # ★前置★:真的有回審查帳查
+    check("⑥查門那段:讀審查帳的次數不隨逃逸筆數增加", c8["ledger"] == c2["ledger"], f"2 筆 {c2['ledger']} 次 / 8 筆 {c8['ledger']} 次")
+    # 查門的邊界(直接叫):迴圈不在帳裡、給了讀好的表就用那張表、舊欄位 door 照認、帳不存在
+    import unicodedata as _ud2
+    root, v = build(2)
+    env = m.Env(v)
+    la = _ud2.normalize("NFC", "審查-ガ")
+    led = root / "docs" / ".canary-log.jsonl"
+    check("⑫查門(直接叫):帳上有的照最後一次帶門的留痕、帳上沒有的是風險不明;沒給表與給了現讀的表答案一樣",
+          [m._door_for_loop(env, x) for x in (la, "帳上沒有的迴圈")] == ["low", "unknown"]
+          and [m._door_for_loop(env, x, m._door_map(env)) for x in (la, "帳上沒有的迴圈")] == ["low", "unknown"],
+          (m._door_map(env),))
+    check("⑬查門:給了讀好的表就照那張表答(不再回頭讀帳),表裡沒有的是風險不明",
+          m._door_for_loop(env, la, {la: "high"}) == "high" and m._door_for_loop(env, la, {}) == "unknown")
+    led.write_text('{"kind":"spec-gate","loop":"舊甲","door":"two-way"}\n{"kind":"spec-gate","loop":"舊乙","door":"one-way"}\n'
+                   '{"kind":"spec-gate","loop":"新丙","plan_risk":"low"}\n', encoding="utf-8")
+    check("⑭查門:只寫舊欄位 door 的留痕照認,只寫新欄位的也認", m._door_map(env) == {"舊甲": "low", "舊乙": "high", "新丙": "low"}, m._door_map(env))
+    led.unlink()
+    check("⑮審查帳不存在:門的表是空的、每條迴圈都是風險不明,不丟例外", m._door_map(env) == {} and m._door_for_loop(env, la) == "unknown")
+    # 多平台:名字集合各平台各記各的(甲平台的測試檔裡有的名字,不能在乙平台也算有)
+    root, _v = _n_repo("x", {"docs/pa/t_a.py": "def only_a():\n    pass\ndef both():\n    pass\n",
+                             "docs/pb/t_b.py": "def only_b():\n    pass\ndef both():\n    pass\n",
+                             "docs/.lumos/config.json": '{"default_platform":"a","platforms":{"a":{"profile":"python","root":"pa"},'
+                                                        '"b":{"profile":"python","root":"pb"}}}'})
+    hf = m._platform_test_index(root / "docs")[4]
+    assert "only_a" in hf("a") and "only_b" in hf("b") and "only_b" not in hf("a") and hasattr(hf, "def_names"), (hf("a"), hf("b"))   # ★前置★:兩個平台各讀到各的檔
+    # 先問乙再問甲、再回頭問乙:第一個被問的平台的集合不能被拿去答別的平台
+    got = [(p_, n_, m._hay_has_def(hf, p_, n_, hf(p_))) for p_, n_ in (("b", "only_a"), ("b", "only_b"), ("a", "only_a"), ("a", "only_b"), ("b", "both"), ("a", "both"), ("b", "only_b"))]
+    check("⑯多平台:名字集合各平台各記各的", [g[2] for g in got] == [False, True, True, False, True, True, True], got)
+
+
+def t_notelines_range_batches_git_calls():
+    """筆記形狀擋逐提交抽「這個提交自己新寫的筆記行」時,問 git 的次數不隨提交數增加:每個提交跟上一版的改名清單與差異,
+    整段各用一次批次呼叫問完(原本每個提交各開兩次 git;體檢的事後掃描一次看兩百個提交,就是四百多次)。
+    批次拿到的內容要跟逐個問的一樣,而且批次問不成時退回逐個問、結果不變。
+    翻紅釘:改回逐提交各問 → ①紅;批次結果少收最後一個提交、或把甲提交的差異算到乙提交 → ②③紅;
+    改名不往後帶 → ④紅;批次問不成時不退回 → ⑤紅;提交重複或冒出沒問的編號還照收 → ⑥⑦紅;不驗編號形狀 → ⑧紅;改名清單只批次問第一個上一版 → ⑩紅;不查輸出結尾、不擋第一段前的雜訊、不看編號順序 → ⑪⑫⑭紅;
+    沒動筆記的提交被當成批次沒問到 → ①紅。"""
+    print("t_notelines_range_batches_git_calls")
+    m = _load_lumos_inproc()
+    vr = "docs/kg-knowledge"
+
+    def run_range(root, base, tip):
+        calls, o = [], m._lens_git
+
+        def spy(r, *a, **k):
+            calls.append(a[0])
+            return o(r, *a, **k)
+        m._lens_git = spy
+        try:
+            res = m._notelines_range_added(root, base, tip, vr, exclude_remote=False)
+        finally:
+            m._lens_git = o
+        return len(calls), res
+
+    def linear(n):
+        root = _ns_repo()
+        base = _na_head(root)
+        for i in range(n):
+            _ns_note(root, body="\n".join(f"第 {j} 句新寫的話" for j in range(i + 1)))
+            _nh_commit(root, f"c{i}")
+            # 夾一個沒動筆記的提交:它在批次的輸出裡沒有自己的一段,照樣算問過(不能因此退回逐個問)
+            _nh_file(root, "src/a.py", f"x = {i}\n")
+            _nh_commit(root, f"code{i}")
+        return root, base, _na_head(root)
+    c3, r3 = run_range(*linear(3))
+    lin9 = linear(9)
+    c9, r9 = run_range(*lin9)
+    check("①問 git 的次數不隨提交數增加", c3 == c9, f"3 個提交 {c3} 次 / 9 個提交 {c9} 次")
+    key = m.nfc(vr + "/Systems/A.md")
+    check("②每個提交各自新寫的行都收到(含最後一個提交)", r9 is not None and {f"第 {j} 句新寫的話" for j in range(9)} <= r9[0].get(key, set()),
+          r9 and sorted(r9[0].get(key, ())))
+    check("③3 個提交那份沒有多收別的提交的行", r3 is not None and "第 3 句新寫的話" not in r3[0].get(key, set()), r3 and sorted(r3[0].get(key, ())))
+    # 這段歷史夾著只改程式檔的提交:批次問也只能問圖譜資料夾底下的,不能把別的檔的差異帶進來
+    check("㉑夾著只改程式檔的提交:收到的只有筆記的路徑", r9 is not None and set(r9[0]) == {key}, r9 and sorted(r9[0]))
+    lin_commits = [ln.split() for ln in _nh_git(lin9[0], "rev-list", "--parents", f"{lin9[1]}..{lin9[2]}").stdout.splitlines()]
+    lren, lpat = m._notelines_prefetch(lin9[0], lin_commits, vr)
+    assert len(lpat) == len(lin_commits) == 18 and len(lren) == 18, (len(lpat), len(lren), len(lin_commits))   # ★前置★:每個提交都先問到了
+    check("㉒先問好的兩張表,每一格都跟逐個問的位元組一樣(含只改程式檔的提交:那一格是空的)",
+          all(v == m._ns_diff(lin9[0], pa, c, "--", vr) for (pa, c), v in lpat.items())
+          and all(v == m._ns_git(lin9[0], "diff", *m._NS_RENAME_ARGS, pa, c, "--", vr) for (pa, c), v in lren.items())
+          and sum(1 for v in lpat.values() if v == b"") == 9 and sum(1 for v in lren.values() if v == b"") == 9,
+          {k: v[:60] for k, v in list(lpat.items())[:4]})
+    # 複雜一點的歷史:改名、側分支合併、從第一個提交算起(沒有上一版)
+    root = _ns_repo()
+    base = _na_head(root)
+    _ns_note(root, body="改名前寫的一句")
+    _nh_commit(root, "before-rename")
+    _nh_git(root, "mv", vr + "/Systems/A.md", vr + "/Systems/B.md")
+    (root / vr / "Systems" / "B.md").write_text((root / vr / "Systems" / "B.md").read_text(encoding="utf-8") + "改名同一個提交加的一句\n", encoding="utf-8")
+    _nh_commit(root, "rename")
+    main_br = _nh_git(root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    _nh_git(root, "checkout", "-q", "-b", "side")
+    _nh_node(root, "C", body="側分支寫的一句")
+    _nh_commit(root, "side")
+    _nh_git(root, "checkout", "-q", main_br)
+    _nh_node(root, "D", body="主線同時寫的一句")
+    _nh_commit(root, "main")
+    _nh_git(root, "merge", "-q", "--no-ff", "--no-verify", "-m", "merge", "side")
+    tip = _na_head(root)
+    cb, rb = run_range(root, base, tip)
+    kb = m.nfc(vr + "/Systems/B.md")
+    # 這段歷史有一個合併提交:它對第一個、第二個上一版的改名清單都該在批次裡問完,不該再有逐個問的改名清單
+    solo, o_git = [], m._lens_git
+
+    def spy_ren(r, *a, **k):
+        if a and a[0] == "diff" and "--name-status" in a:
+            solo.append(a)
+        return o_git(r, *a, **k)
+    m._lens_git = spy_ren
+    try:
+        r_again = m._notelines_range_added(root, base, tip, vr, exclude_remote=False)
+    finally:
+        m._lens_git = o_git
+    check("⑩含合併提交的歷史:改名清單(對第一個、第二個上一版)都在批次裡問完,沒有逐個問的", r_again == rb and solo == [], solo)
+    check("④改名前寫的行跟著帶到新檔名", rb is not None and {"改名前寫的一句", "改名同一個提交加的一句"} <= rb[0].get(kb, set()) and key not in rb[0],
+          rb and {k: sorted(v) for k, v in rb[0].items()})
+    o_batch = m._ns_batch_diffs
+    m._ns_batch_diffs = lambda *a, **k: None
+    try:
+        cf, rf = run_range(root, base, tip)
+        cf0, rf0 = run_range(root, None, tip)
+    finally:
+        m._ns_batch_diffs = o_batch
+    cb0, rb0 = run_range(root, None, tip)
+    check("⑤批次問不成時退回逐個問,結果一樣(含從第一個提交算起)", rb is not None and rb == rf and rb0 is not None and rb0 == rf0 and cf > cb,
+          (cb, cf, rb == rf, rb0 == rf0))
+    shas = [ln.split() for ln in _nh_git(root, "rev-list", "--parents", "--first-parent", f"{base}..{tip}").stdout.splitlines()]
+    one = [(c[0], c[1]) for c in shas]
+    args = ("--no-ext-diff", "--name-status", "-z", "-M", "--", vr)
+    got = m._ns_batch_diffs(root, one, b"\0", *args)
+    want = {c: _nh_git(root, "-c", "core.quotePath=false", "diff", *args[:4], pa, c, "--", vr).stdout.encode() for c, pa in one}
+    check("⑥批次的每一段跟逐個問的位元組一樣(沒有差異的提交不在表裡)", got is not None and all(got.get(c, b"") == want[c] for c in want)
+          and set(got) <= set(want), (got, want))
+    pargs = (*m._NS_DIFF_ARGS, "--", vr)
+    gotp = m._ns_batch_diffs(root, one, b"\n", "-p", *pargs)
+    wantp = {c: m._ns_diff(root, pa, c, "--", vr) for c, pa in one}
+    assert any(wantp.values()), wantp   # ★前置★:真的有補丁可比
+    check("⑨補丁那一批也一樣:每一段跟逐個問的位元組一樣", gotp is not None and all(gotp.get(c, b"") == wantp[c] for c in wantp)
+          and set(gotp) <= set(wantp), (gotp, wantp))
+    check("⑦提交重複:整批不收", m._ns_batch_diffs(root, one + one[:1], b"\0", *args) is None)
+    # 批次輸出的形狀對不上:直接餵假的 git 輸出(真的 git 不會這樣印,但守衛面的切段不能靠「不會發生」)
+    assert len(one) >= 2, one
+    (ca, pa_), (cb_, pb_) = one[0], one[1]
+    ea, eb = ca.encode(), cb_.encode()
+    other = b"f" * 40 if ca != "f" * 40 and cb_ != "f" * 40 else b"e" * 40
+
+    def fake(out):
+        o_ns = m._ns_git
+        m._ns_git = lambda *a, **k: out
+        try:
+            return m._ns_batch_diffs(root, [one[0], one[1]], b"\n", "-p")
+        finally:
+            m._ns_git = o_ns
+    check("⑪批次輸出不是以分隔字元結尾(被截斷):整批不收", fake(ea + b"\n+x") is None)
+    check("⑫第一段前面沒有提交編號:整批不收", fake(b"+x\n" + ea + b"\n+y\n") is None)
+    check("⑬正常兩段:各歸各的,結尾的分隔字元留著", fake(ea + b"\n+x\n" + eb + b"\n+y\n+z\n") == {ca: b"+x\n", cb_: b"+y\n+z\n"})
+    check("⑭編號順序倒著來(乙的後面才冒出甲的編號):後面那行只當成乙的內容,不開新的一段",
+          fake(eb + b"\n+y\n" + ea + b"\n+x\n") == {cb_: b"+y\n" + ea + b"\n+x\n"})
+    check("⑮不在這批裡的完整編號只當成內容", fake(ea + b"\n" + other + b"\n") == {ca: other + b"\n"})
+    check("⑯git 沒回東西(問不成):整批不收;回空的(都沒有差異):空表", fake(None) is None and fake(b"") == {})
+    check("⑰只有編號行、後面沒有內容的一段:那個提交記成空的,不多出一個分隔字元", fake(ea + b"\n" + eb + b"\n+y\n") == {ca: b"", cb_: b"+y\n"})
+    asked, o_ns0 = [], m._ns_git
+    m._ns_git = lambda *a, **k: asked.append(a) or o_ns0(*a, **k)
+    try:
+        empty = m._ns_batch_diffs(root, [], b"\n", "-p")
+    finally:
+        m._ns_git = o_ns0
+    check("⑱一組都沒有:不問 git,直接回空表", empty == {} and asked == [], (empty, asked))
+    check("⑲同一個編號在自己那一段裡又出現一次:只當成內容,不重開一段把前面的蓋掉",
+          fake(ea + b"\n+x\n" + ea + b"\n+y\n") == {ca: b"+x\n" + ea + b"\n+y\n"})
+    # 先批次問好的那兩張表:補丁只替單一上一版的提交問(合併提交的補丁沒有人會來拿,問了是白問)
+    full = [ln.split() for ln in _nh_git(root, "rev-list", "--parents", f"{base}..{tip}").stdout.splitlines()]
+    merges = {c[0] for c in full if len(c) > 2}
+    assert merges, full   # ★前置★:這段歷史真的有合併提交
+    pren_, ppat_ = m._notelines_prefetch(root, full, vr)
+    check("⑳先問好的補丁表只有單一上一版的提交;合併提交只在改名清單那張表裡(兩個上一版都有)",
+          ppat_ and not any(c in merges for _pa, c in ppat_) and all(sum(1 for _pa, c in pren_ if c == mc) == 2 for mc in merges),
+          (sorted(ppat_), sorted(pren_)))
+    # 不是完整編號的(分支名、解碼壞掉的字、夾了換行想多塞一行的)整批不收,而且不能丟例外
+    odd = [("HEAD", one[0][1]), ("\ufffd" * 40, one[0][1]), (one[0][0], one[0][1] + "\n" + one[0][0]), (one[0][0] + "0" * 24, one[0][1])]
+    got = [m._ns_batch_diffs(root, [x], b"\0", *args) for x in odd]
+    check("⑧編號不是 40 個十六進位字元:整批不收、不丟例外", got == [None] * len(odd), got)
+
+
 def t_doctor_summary_admits_soft_reminders():
     """doctor 收尾行不得比正文樂觀(2026-09-06 全 repo 審視第二批;五個鏡頭各自撞到同一件事)。
 
