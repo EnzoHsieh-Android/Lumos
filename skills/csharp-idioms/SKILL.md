@@ -7,16 +7,16 @@ description: 寫或審 C#/.NET（ASP.NET Core Web API）代碼前必讀——通
 
 **寫或審 C# 業務寫法之前先看型錄**：[`checks-catalog.md`](checks-catalog.md) 是業務情境與改動選擇點的單一來源。先看型錄裡的〈情境決策表〉一節（`D-1` 到 `D-16`）認出這段程式屬於哪個情境，再照那一列的標準寫法與「不適用時」寫；業務寫法的選擇點在型錄〈選擇點表〉的 `CS-48` 起，各列「對應決策表」欄指回重疊的 `D-` 列。情境決策表目前只給審查參考、不接閘（推送前不出題、不擋）；16 種情境的內容只放在型錄，這份不抄。
 
-**參考檔**(同資料夾;本體只留規則與指路,長的做法放這幾支):[`security-scans.md`](security-scans.md) 是四段資安掃描的完整做法(套件弱點稽核的正向對照、相依掃描、秘密掃描、CodeQL),要跑掃描或登記資安證據時讀;[`test-templates.md`](test-templates.md) 是行為測試範本(也放〈照假設檔寫查詢預算〉的例子與指令細節);[`checks-catalog.md`](checks-catalog.md) 是型錄。
+**參考檔**(同資料夾;本體只留規則與指路,長的做法放這幾支):[`security-scans.md`](security-scans.md) 是四段資安掃描的完整做法(套件弱點稽核的正向對照、相依掃描、秘密掃描、CodeQL),要跑掃描或登記資安證據時讀;[`analyzer-recipe.md`](analyzer-recipe.md) 是分析器配方(照抄用的三支檔、接完怎麼驗、抓得到與抓不到什麼),要替專案接分析器時讀;[`test-templates.md`](test-templates.md) 是行為測試範本(也放〈照假設檔寫查詢預算〉的例子與指令細節);[`checks-catalog.md`](checks-catalog.md) 是型錄。
 
 **這份文件治的病**：AI 寫出「正確但笨」的 C#——串聯了本該 `Task.WhenAll` 的查詢、CancellationToken 半路斷鏈、`Task.Run` 捕獲請求物件、singleton 偷抱 scoped 依賴。這些不炸在測試上，炸在負載、關機、和使用者按下取消的那一刻。
 
 **分層原則**：只寫不隨框架選擇改變的原則。EF Core 還是 Dapper、哪家 DI 容器——查該專案的知識圖譜與 CLAUDE.md。
 
-**機檢欄縮寫**：CA＝Roslyn 內建、AF＝AsyncFixer、VSTHRD＝VS Threading Analyzers、MA＝Meziantou、CS＝編譯器警告。⚠ 多數關鍵規則**預設不開或僅 suggestion**——見文末接線表，不升級嚴重度等於沒裝。
+**機檢欄縮寫**：CA＝Roslyn 內建、AF＝AsyncFixer、VSTHRD＝VS Threading Analyzers、MA＝Meziantou、CS＝編譯器警告。⚠ 多數關鍵規則**預設不開或僅 suggestion**——見〈機檢接線〉與參考檔 `analyzer-recipe.md` 的配方，不升級嚴重度等於沒裝。
 
-> **核對邊界（未核對）**：本文件的規則名、「預設開／關」、版本門檻與規則條數是網搜與官方文件整理，**尚未用本機工具逐條核對**；接入時以該工具當前的規則清單為準，核對後把日期與工具版本補在這裡。
-> REVISIT:2026-10-25 補上核對日期或標明仍未核對。
+> **核對邊界（部分已核對）**：〈機檢接線〉配方點名的規則（19 條設成 warning、5 條降掉）已於 2026-12-08 用 .NET SDK 9.0.117 與 10.0.302 套進真實專案與最小專案實跑過；其中 CA1849、CA1851、CA2012、VSTHRD110、AsyncFixer02 五條沒有專門的壞例、AsyncFixer04 對自己的壞例沒報，套件版本與逐條結果見參考檔 `analyzer-recipe.md`〈抓得到與抓不到〉。R1–R12 機檢欄其餘提到的規則（各欄標了配方沒有點名的那幾條）與它們的「預設開／關」仍是網搜與官方文件整理，**尚未用本機工具逐條核對**；接入時以該工具當前的規則清單為準。
+> REVISIT:2027-06-09 R3–R5 機檢欄那幾條配方沒有點名的規則：實跑核對後收進配方，或從機檢欄拿掉。
 
 ---
 
@@ -39,7 +39,7 @@ await Task.WhenAll(tUser, tOrders);
 - 依據：[MS Learn async scenarios](https://learn.microsoft.com/en-us/dotnet/csharp/asynchronous-programming/async-scenarios)、[ASP.NET Core best practices](https://learn.microsoft.com/en-us/aspnet/core/fundamentals/best-practices)
 
 ### R2. async 全鏈到底 ⚠ 架構性，不可機檢
-入口（controller／endpoint／handler）回 `Task`，中途任何一層不得同步化再包回。局部症狀交機檢：禁 `.Result`/`.Wait()`/`GetAwaiter().GetResult()`（VSTHRD002、CA1849、AF02——死鎖與執行緒池飢餓）；禁 `async void`（AF03、VSTHRD100——未捕捉例外直接砸掉 process，唯一例外是事件處理器）；有 async 版 API 就用 async 版（CA1849、VSTHRD103）。
+入口（controller／endpoint／handler）回 `Task`，中途任何一層不得同步化再包回。局部症狀交機檢：禁 `.Result`/`.Wait()`/`GetAwaiter().GetResult()`（VSTHRD002、CA1849、AF02——死鎖與執行緒池飢餓）；禁 `async void`（AF03、VSTHRD100——未捕捉例外直接砸掉 process，唯一例外是事件處理器）；有 async 版 API 就用 async 版（CA1849；VSTHRD103 報同一件事，配方降成建議級、不擋）。
 - 依據：[David Fowler AsyncGuidance](https://github.com/davidfowl/AspNetCoreDiagnosticScenarios/blob/master/AsyncGuidance.md)——「Asynchrony is viral」
 
 ### R3. 不忽略 Task；fire-and-forget 要走正門
@@ -50,11 +50,11 @@ _ = Task.Run(() => NotifyAsync(HttpContext.User));
 // ✓ 交給 hosted service / 背景佇列;先複製純資料再入列
 _queue.Enqueue(new NotifyJob(userId));
 ```
-- 機檢：CS4014、VSTHRD110、MA0134 抓「忘了 await」；「捕獲 HttpContext」見 R7
+- 機檢：CS4014 抓「忘了 await」（實跑有報）；VSTHRD110 管同一件事，實跑那一份壞例是 CS4014 報的、它沒報，沒有專門驗過（MA0134 也管這件事，但配方沒點名：Meziantou 整包先關後不會報，要用得在 `.editorconfig` 自己加一行，見參考檔 `analyzer-recipe.md`〈抓得到與抓不到〉）；「捕獲 HttpContext」見 R7
 - 不用 `Task.Run` 把同步 API 假裝成 async（`需自訂`）
 
 ### R4. ValueTask 只能消費一次且直接 await；Task 方法禁回 null
-- 機檢：CA2012（升 warning）、VSTHRD114、MA0022
+- 機檢：CA2012、VSTHRD114（配方都開成 warning）；MA0022 配方沒點名（不會報，要用同 R3 的說明自己加開）
 
 ## 二、取消與資源
 
@@ -67,7 +67,7 @@ public async Task<T> Get(CancellationToken ct) => await _repo.QueryAsync();
 // ✓ 收了就轉發
 public async Task<T> Get(CancellationToken ct) => await _repo.QueryAsync(ct);
 ```
-- 機檢：CA2016／MA0040 抓「方法內有 token 沒轉發」；**「簽名根本沒收 token」抓不到**——靠本條＋審查。`await foreach` 配 `.WithCancellation(ct)`（MA0079/80）。自建 CTS（timeout/linked）必 `using`。
+- 機檢：CA2016 抓「方法內有 token 沒轉發」（MA0040 報同一件事，配方沒點名）；**「簽名根本沒收 token」抓不到**——靠本條＋審查。`await foreach` 配 `.WithCancellation(ct)`（MA0079/80，配方沒點名；這一行三條都不會報，要用同 R3 的說明自己加開）。自建 CTS（timeout/linked）必 `using`。
 
 ### R6. 資源釋放紀律
 有 async 釋放能力的（交易、連線、writer）用 `await using`；Stream 類 Dispose 前先 `FlushAsync`（否則 Dispose 內同步阻塞）；**別在一個運算式裡巢狀建構要釋放的物件**（`new StreamWriter(new FileStream(...))`：外層建構拋例外時內層不會被釋放——各自宣告成獨立的 using）；請求路徑不 new/dispose `HttpClient`（socket 耗盡，用注入的工廠／共享 client 能力）。
@@ -90,7 +90,7 @@ singleton 建構子不得持有 scoped/transient 依賴（scoped 被抓住＝變
 
 ### R10. `IEnumerable<T>` 是延遲執行
 會消費兩次以上就先 `ToList()/ToArray()` 物化（來源是 DB 查詢時重複列舉＝重跑查詢）；用 LINQ 產生 Task 集合**立刻物化再 WhenAll**（否則 task 根本沒啟動）。
-- 機檢：CA1851（**預設關，要開**）
+- 機檢：CA1851（原廠預設關，配方開成 warning）
 
 ### R11. 大結果集分頁；過濾聚合下推到資料層
 不回傳同步列舉的大 `IEnumerable` 給 serializer（OOM／執行緒池飢餓級）；只取當次需要的欄位與列；避免抓全量進記憶體再 LINQ、避免 N+1。
@@ -103,23 +103,11 @@ singleton 建構子不得持有 scoped/transient 依賴（scoped 被抓住＝變
 
 ## 機檢接線（不設等於沒裝）
 
-```xml
-<!-- csproj:三包分析器合起來才蓋滿 async smell(Cezary Piątek 跨工具對照結論) -->
-<PackageReference Include="AsyncFixer" Version="*" PrivateAssets="all" />
-<PackageReference Include="Meziantou.Analyzer" Version="*" PrivateAssets="all" />
-<PackageReference Include="Microsoft.VisualStudio.Threading.Analyzers" Version="*" PrivateAssets="all" />
-```
-```ini
-# .editorconfig 嚴重度升級(預設 suggestion/關閉 = 名存實亡)
-dotnet_diagnostic.VSTHRD002.severity = error   # 同步阻塞
-dotnet_diagnostic.VSTHRD100.severity = error   # async void
-dotnet_diagnostic.AsyncFixer02.severity = error
-dotnet_diagnostic.AsyncFixer03.severity = error
-dotnet_diagnostic.CA1849.severity  = warning   # 有 async 版就用
-dotnet_diagnostic.CA1851.severity  = warning   # 重複列舉
-dotnet_diagnostic.CA2016.severity  = warning   # token 轉發
-dotnet_diagnostic.CA2012.severity  = warning   # ValueTask
-```
+照抄就能用的配方(套件、禁用清單、嚴重度三支檔,加一步接完自己驗)在參考檔 [`analyzer-recipe.md`](analyzer-recipe.md):四個分析器套件(BannedApiAnalyzers、VS Threading Analyzers、AsyncFixer、Meziantou.Analyzer)、禁本地時鐘的清單、19 條設成 `warning` 的規則與 5 條降掉的規則,2026-12-08 在兩種專案形狀、.NET SDK 9 與 10 實跑過。
+
+- **什麼時候讀**:替專案接這組分析器、升分析器或 SDK 版本、某條規則該報沒報、或想知道哪些壞寫法沒有規則抓的時候。
+- **硬規則**:套件版本釘死,不寫浮動版本(`*`);Meziantou.Analyzer 釘 3.0.323(3.0.324 起只支援 SDK 10 的編譯器,在 SDK 9 以下整包不作用而且沒有任何警告);等級一律 `warning`,不設 `error`(專案開了警告當錯誤時另把規則代號列進 `WarningsNotAsErrors`);套件那一組帶「只套 `.csproj`」的條件;接完照參考檔〈接完自己驗一次〉驗,沒驗就算沒接。
+
 要讓這些規則在推送前真的擋,照〈檢查閘接法〉那一節接;只調嚴重度不接閘,等於只有 IDE 與 CI 看得到。
 
 ### 回合結束檢查
@@ -161,7 +149,7 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一�
 接的時候要知道的事:
 
 - **先更新工具再加宣告**:舊版工具(本機、專案內附的 `scripts/lumos`、CI 任一處)不認得這支檔,會整支忽略、不報錯也不跑。內附的是舊版時 `lumos lint-check` 會印一則 N3 提醒。
-- **建議級(`suggestion`,報告裡是 note)不擋**:`dotnet build` 的輸出本來也不印這些。要讓某條規則進閘,照上面的 `.editorconfig` 把嚴重度調成 `warning` 以上。
+- **建議級(`suggestion`,報告裡是 note)不擋**:`dotnet build` 的輸出本來也不印這些。要讓某條規則進閘,照〈機檢接線〉的配方在 `.editorconfig` 把嚴重度調成 `warning` 以上。
 - **測試檔預設不掃**:測試路徑底下的檔,告警不算新增;編譯錯誤照算,只改測試檔的推送也會跑建置。要掃就在 `.lumos/config.json` 寫 `{"lint_new": {"include_test_paths": ["cs"]}}`。
 - **「測試路徑」目前只認資料夾名 `tests/`、`test/`、`__tests__/` 與 `test_` 開頭、`_test.`、`.test.`、`.spec.` 這幾種檔名**:C# 慣用的 `Shop.Tests/` 資料夾與 `FooTests.cs` 檔名不在內,會當正式碼掃(偏嚴、不漏)。
 - **沒有檔案位置的編譯錯誤也擋**:找不到原始檔(CS2001)、沒有進入點(CS5001)這類,檔名欄會寫「(專案層級,沒有檔案位置)」。
