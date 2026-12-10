@@ -39540,6 +39540,7 @@ def _stack_guess():
     return out
 
 
+_CS_BLAME_HANG_ARGS = " --blame-hang-timeout 120s --blame-hang-dump-type none"
 _SKELETON_RUN_CMD = {
     # 骨架裡先給一個「形狀對」的指令當起點——★重點是形狀,不是它在你機器上跑得動★。
     # xcodebuild 那條刻意寫滿三段(target/類別/方法):少寫一段會讓過濾條件對不到任何測試,
@@ -39556,7 +39557,9 @@ _SKELETON_RUN_CMD = {
     # 原本靠它讓「篩選對不到測試」回非零(2026-09-09 dotnet 9.0.117 實測:沒有它時印「No test matches」然後回 0);
     # 但多測試專案的方案裡,篩選對不到的那個專案也回 1,綁的那支通過照樣判紅。合約測試閘現在改讀結果檔判綁的那支有沒有跑過且通過
     # (_bound_cs_judge),對不到測試時結果檔裡沒有那一筆、判沒證據,不需要這段尾巴。
-    "csharp-xunit": "dotnet test --filter FullyQualifiedName~{method}",
+    # 帶 --blame-hang-timeout 與 --blame-hang-dump-type none(2026-12-10 C# 實驗:骨架跟 csharp-idioms〈選擇點〉「強烈建議」說法不一):
+    # 壞法讓測試掛住時由測試平台在 120 秒收掉、不寫傾印檔;選擇點開跑前檢查要求兩個一起而且傾印型別是 none
+    "csharp-xunit": "dotnet test --filter FullyQualifiedName~{method}" + _CS_BLAME_HANG_ARGS,
     "python": "python3 -m pytest -k {method}",
     # jest 沒有對應的旗標(29.x 實測:-t 對不到任何測試仍回 0,--passWithNoTests=false 也一樣)——
     # 這條靠下面的「跑過的證據」比對摘要行,不靠退出碼。
@@ -39585,6 +39588,16 @@ def _stack_scan_skip(name):
     return name in _STACK_SCAN_SKIP or name.endswith("-knowledge")
 
 
+_DOTNET_PROJ_EXTS = (".csproj", ".fsproj", ".vbproj")
+
+
+def _dotnet_output_dir(name, siblings):
+    """跟 .NET 專案檔同一層的 obj/、bin/ 是建置產物(產生的 .cs、編好的組件),不算專案的原始碼。
+    ★只在同層有專案檔時跳★:別的技術棧的 bin/ 可能是原始碼(Dart 的 bin/main.dart),不放進共用略過名單。
+    2026-12-10 C# 實驗:init 說看到 69 個 .cs,其中 13 支在 obj/ 底下(受版控的只有 56 支)。"""
+    return name in ("obj", "bin") and any(f.lower().endswith(_DOTNET_PROJ_EXTS) for f in siblings)
+
+
 def _stack_ext_counts(root):
     """數 repo 裡各種程式碼副檔名各有幾個檔。回 {ext: n}。
 
@@ -39604,7 +39617,7 @@ def _stack_ext_counts(root):
     # 工具鏈本體那裡 scripts/lumos 就是產品,一支都不跳;消費專案只跳「內容跟安裝時一模一樣」的工具檔
     _skip = frozenset() if _is_toolchain_repo(root) else _vendored_state(root)[0]
     for dirpath, dirnames, filenames in _os.walk(_base):
-        dirnames[:] = [d for d in dirnames if not _stack_scan_skip(d)]
+        dirnames[:] = [d for d in dirnames if not _stack_scan_skip(d) and not _dotnet_output_dir(d, filenames)]
         rd = _os.path.relpath(dirpath, _base)
         for fn in filenames:
             ext = _os.path.splitext(fn)[1].lower()
@@ -39746,7 +39759,7 @@ _ANDROID_SKELETON_NOTE = ("偵測到 Android 專案:run_cmd 的 YOUR_MODULE 換�
 # 說明列出候選(2026-12-08 eShopOnWeb 實跑:根目錄 eShopOnWeb.sln、Everything.sln、docker-compose.dcproj,預設指令 0.1 秒必死;
 # Issues/測試指令跑不起來被規格閘當成紅)。做法同 Android 的 YOUR_MODULE。
 _CS_SKELETON_PLACEHOLDER = "YOUR_SOLUTION_OR_PROJECT"
-_CS_SKELETON_AMBIG_RUN_CMD = "dotnet test " + _CS_SKELETON_PLACEHOLDER + " --filter FullyQualifiedName~{method}"
+_CS_SKELETON_AMBIG_RUN_CMD = "dotnet test " + _CS_SKELETON_PLACEHOLDER + " --filter FullyQualifiedName~{method}" + _CS_BLAME_HANG_ARGS
 _CS_SKELETON_AMBIG_NOTE = ("根目錄有不只一支方案檔或專案檔({cands}),`dotnet test` 不帶路徑會死在 MSB1011、一支測試都跑不到:"
                            "run_cmd 的 " + _CS_SKELETON_PLACEHOLDER + " 換成要跑的那一支(方案檔或測試專案檔,路徑相對平台根)。")
 
@@ -50781,6 +50794,20 @@ def _pa_open(root):
     return "ok", obj
 
 
+_PA_ENGINE_NOT_CHECKED = "engine-not-checked"
+
+
+def _pa_engine_note(eng):
+    """engine 不是 postgresql 時的說明:這一版只支援 PostgreSQL,其他資料庫沒有查詢預算檢查(沒檢查到,不是格式錯)。"""
+    return (f"這一版只支援 PostgreSQL,其他資料庫(這份寫的是 {_pa_name(eng)})目前沒有查詢預算檢查"
+            "——這是沒檢查到,不是格式錯;engine 照實寫就好,不要為了過檢查改成 postgresql")
+
+
+def _pa_not_checked(findings):
+    """findings 裡有「引擎不支援、沒檢查到」那一筆 → 那一筆;沒有回 None。"""
+    return next((f for f in findings if f.get("code") == _PA_ENGINE_NOT_CHECKED), None)
+
+
 def _pa_validate(obj, today):
     """驗假設檔的內容 → findings(level 是 error 格式錯、remind 提醒)。訊息自己帶主詞;端點鍵不合寫法或不是樣板時
     主詞只寫「第幾個端點」,任何訊息都不印鍵的原文。"""
@@ -50823,8 +50850,13 @@ def _pa_validate(obj, today):
 
     top = "假設檔"
     unknown(obj, "top", top)
-    if obj.get("engine") != "postgresql":
-        add("error", "engine-unsupported", top, "engine 缺了或不是 postgresql(這版只認這一家)")
+    eng = obj.get("engine")
+    if not isinstance(eng, str) or not eng.strip():
+        add("error", "engine-unsupported", top, "engine 缺了或不是字串(這一版只支援 postgresql)")
+    elif eng != "postgresql":
+        # 照實寫別家資料庫(例:mongodb)不是格式錯,是這一版沒有那家的查詢預算檢查;歸「沒檢查到」,
+        # 由 _pa_check_cmd/_pa_need 回 3(同新增告警閘「沒檢查到」的結束碼)。2026-12-10 C# 實驗 Mongo 專案照實寫被判格式錯
+        add("note", _PA_ENGINE_NOT_CHECKED, top, _pa_engine_note(eng))
     if not _pa_num(obj.get("engine_major"), True):
         add("error", "number-invalid", top, "engine_major 缺了或不是整數")
     if "calibrate_ratio" in obj and not (_pa_num(obj["calibrate_ratio"]) and obj["calibrate_ratio"] > 1):
@@ -50987,9 +51019,18 @@ def _pa_need(root, kind, as_json, basis=None, to_stderr=False):
     if st == "block":
         _say_block(v)
         return None, 2
-    if kind != "check" and any(f["level"] == "error" for f in _pa_validate(v, _dt.date.today())):
-        _say_block("效能假設檔有格式錯,先跑 lumos perf-assume check 看是哪幾筆")
-        return None, 2
+    if kind != "check":
+        F = _pa_validate(v, _dt.datetime.now().astimezone().date())   # 本地日期(跟 date.today() 同值;帶時區寫法過 DTZ011)
+        if any(f["level"] == "error" for f in F):
+            _say_block("效能假設檔有格式錯,先跑 lumos perf-assume check 看是哪幾筆")
+            return None, 2
+        nc = _pa_not_checked(F)
+        if nc is not None:   # 別家資料庫:沒檢查到,回 3(不是格式錯)
+            if to_stderr:
+                print(nc["message"], file=sys.stderr)
+            else:
+                _pa_emit(kind, [nc], as_json, basis)
+            return None, 3
     return v, None
 
 
@@ -51000,7 +51041,7 @@ def _pa_check_cmd(root, as_json):
         return rc
     F = _pa_validate(obj, _dt.date.today())
     _pa_emit("check", F, as_json)
-    return 2 if any(f["level"] == "error" for f in F) else 0
+    return 2 if any(f["level"] == "error" for f in F) else 3 if _pa_not_checked(F) else 0
 
 
 def _pa_jsonable(v):
@@ -93060,7 +93101,7 @@ HELP_WHEN = {
     "compose-metrics": "Compose 可組合指標有沒有比 baseline 退步。",
     "macrobench": "Android 專案跑完 Macrobenchmark 後:啟動時間、滑動每幀耗時有沒有比基準變慢(只提醒,不擋)。",
     "perf-assume": "還沒有正式環境的資料時:把「資料表多大、流量多少、每個端點准查幾次」寫成假設檔,照它做只提醒的檢查(不擋推送;結果都是依假設成立,不能當效能證據)。",
-    "perf-assume check": "寫完或改完 .lumos/perf-assumptions.json:驗格式(上下界、來源、確認日期、路由樣板),並提醒放太久的假設。格式錯回 2,其餘回 0。",
+    "perf-assume check": "寫完或改完 .lumos/perf-assumptions.json:驗格式(上下界、來源、確認日期、路由樣板),並提醒放太久的假設。格式錯回 2;engine 不是 postgresql 時回 3(這一版只支援 PostgreSQL,其他資料庫沒檢查到,不是格式錯);其餘回 0。",
     "perf-assume profile": "要一份統一形狀的流量輪廓(JSON)時:--source assumptions 把假設檔轉成輪廓,--window-seconds 給時間窗秒數(沒給當一天)。",
     "perf-assume budget": "專案的測試寫出每個端點兩種資料量的查詢次數(結果檔)之後:對假設檔的上限、看次數有沒有隨資料量增加;只提醒,每則提醒帶「依假設成立」。",
     "android-e2e": "Android 專案改了畫面或功能、推送之前,在真機上整套驗收(建置、安裝、UI flow、截圖、穩定性、效能)。平常跑專案裡的 scripts/templates/android-e2e-run.sh,它最後會叫這支判讀。",

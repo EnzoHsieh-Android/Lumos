@@ -147253,7 +147253,7 @@ def t_perf_assume_check_number_and_date_validity():
             return _pa_check(td, a)
     bad = [("列數預期 -5", T + ("rows",), "expected", -5), ("校正門檻是 1", (), "calibrate_ratio", 1),
            ("確認日期 2026-02-30", E, "confirmed", "2026-02-30"), ("確認日期是後天", E, "confirmed", _pa_day(2)),
-           ("引擎是 mysql", (), "engine", "mysql"), ("種類數 1.5", C, "distinct", 1.5), ("空值比例 7", C, "null_frac", 7),
+           ("引擎是空字串", (), "engine", ""), ("種類數 1.5", C, "distinct", 1.5), ("空值比例 7", C, "null_frac", 7),
            ("尖峰小於平常預期", E, "peak_rps", 5), ("列數是布林", T + ("rows",), "expected", True),
            ("上限是字串", E, "max_queries_per_request", "2"), ("上限是小數", E, "max_queries_per_request", 2.5),
            ("讀寫別不認得", E, "rw", "both"), ("偏斜清單是空的", C, "skew", {"kind": "top", "top": []}),
@@ -147282,6 +147282,9 @@ def t_perf_assume_check_number_and_date_validity():
         r = _pa_run(td, "check", "--json")
         check("S28 每秒次數寫成 1e999999 → 格式錯、回 2、沒有錯誤堆疊", r.returncode == 2 and "Traceback" not in r.stderr
               and '"error"' in r.stdout, r.stdout + r.stderr)
+    rc, f, out = run((), "engine", "mysql", top=True)
+    check("S28 引擎是 mysql → 一行說明只支援 PostgreSQL、不是格式錯、回 3", rc == 3 and _pa_codes(f) == ["engine-not-checked"]
+          and "只支援 PostgreSQL" in f[0].get("message", ""), out)
     rc, f, out = run(E, "confirmed", _pa_day(1))
     check("S28 確認日期是明天 → 一行提醒、回 0", rc == 0 and _pa_codes(f) == ["confirmed-tomorrow"], out)
     rc, f, out = run(E, "owner", "team-a")
@@ -147689,7 +147692,7 @@ def t_perf_assume_check_shape_and_boundary_edges():
         ("calibrate_ratio 是字串", lambda a: put(a, "calibrate_ratio", "x"), ERR_N),
         ("calibrate_ratio 是布林", lambda a: put(a, "calibrate_ratio", True), ERR_N),
         ("表與端點都空", lambda a: (put(a, "tables", {}), put(a, "endpoints", {})), [("remind", "empty")]),
-        ("都空但另有格式錯 → 不再說它是空的", lambda a: (put(a, "tables", {}), put(a, "endpoints", {}), put(a, "engine", "mysql")),
+        ("都空但另有格式錯 → 不再說它是空的", lambda a: (put(a, "tables", {}), put(a, "endpoints", {}), put(a, "engine", "")),
          [("error", "engine-unsupported")]),
         ("只有表是空的", lambda a: put(a, "tables", {}), []),
         ("只有端點是空的", lambda a: put(a, "endpoints", {}), []),
@@ -148001,7 +148004,7 @@ def t_perf_assume_r1_small_edges():
     print("t_perf_assume_r1_small_edges")
     F = _pa_v({"version": 1, "engine": "postgresql", "engine_major": 18, "foo": 1})
     check("S28 表與端點都沒有、另有不認得的鍵 → 兩則提醒都出現", sorted(x[1] for x in F) == ["empty", "unknown-key"], str(F))
-    F = _pa_v({"version": 1, "engine": "mysql", "engine_major": 18})
+    F = _pa_v({"version": 1, "engine": "", "engine_major": 18})
     check("S28 表與端點都沒有、另有格式錯 → 只報格式錯,不疊「是空的」", [x[1] for x in F] == ["engine-unsupported"], str(F))
     a = _pa_sample(latency_budget_ms=None)
     F = _pa_v(a)
@@ -182656,7 +182659,8 @@ def t_bound_tests_cs_skeleton_run_cmd_multi_project():
     應抓到的錯:只改文件沒改內建指令、修法提示還在教加尾巴、內建指令的篩選傳不到 dotnet。"""
     m = _load_lumos_inproc()
     skel = m._SKELETON_RUN_CMD["csharp-xunit"]
-    check("S2 C# 內建測試指令是 `dotnet test --filter FullyQualifiedName~{method}`(不帶尾巴)", skel == "dotnet test --filter FullyQualifiedName~{method}", skel)
+    check("S2 C# 內建測試指令是 `dotnet test --filter FullyQualifiedName~{method}` 加掛住收掉的兩個參數(不帶尾巴)",
+          skel == "dotnet test --filter FullyQualifiedName~{method} --blame-hang-timeout 120s --blame-hang-dump-type none", skel)
     spec = m._RAN_EVIDENCE["csharp-xunit"]
     check("S2 跑過證據 C# 那一列的修法提示不再教人加 TreatNoTestsAsError", "TreatNoTestsAsError" not in spec["fix_hint"], spec["fix_hint"])
     check("S2 跑過證據 C# 那一列沒有 read_results 這類旗標(走判定表只看語言表那一列);保尾巴的樣式照留",
@@ -183936,7 +183940,7 @@ def t_init_csharp_ambiguous_solution():
 
     def cmd(d):
         return (d.get("test") or {}).get("run_cmd")
-    check("佔位字樣不含 shell 會解讀的字元(角括號是轉向)", ph == "YOUR_SOLUTION_OR_PROJECT" and m._CS_SKELETON_AMBIG_RUN_CMD == f"dotnet test {ph} --filter FullyQualifiedName~{{method}}", ph)
+    check("佔位字樣不含 shell 會解讀的字元(角括號是轉向)", ph == "YOUR_SOLUTION_OR_PROJECT" and m._CS_SKELETON_AMBIG_RUN_CMD == f"dotnet test {ph} --filter FullyQualifiedName~{{method}} --blame-hang-timeout 120s --blame-hang-dump-type none", ph)
     d, out = _rrf_init({**cs, "eShopOnWeb.sln": "", "Everything.sln": "", "docker-compose.dcproj": ""})
     note = d.get("_請先確認", "")
     check("兩支方案檔加一支專案檔(eShopOnWeb 的根目錄)→ run_cmd 留佔位、不是必死的預設指令",
@@ -183959,6 +183963,71 @@ def t_init_csharp_ambiguous_solution():
     d, out = _rrf_init({f"app/K{n}.kt": "x\n" for n in range(4)} | {"A.sln": "", "B.sln": ""})
     check("不是 C# 專案(Kotlin)根目錄剛好有兩支方案檔 → 不換、不提醒", ph not in str(d) and ph not in out, str(d)[:400])
     print("  ✓ t_init_csharp_ambiguous_solution")
+
+
+def t_csharp_lab_fixes_batch1():
+    """[C# 實驗小修第一批 C/A/E/F] 2026-12-10 C# 全流程實驗(ASP.NET Core + MongoDB)踩到的四件:
+    C 架構範本的框架前綴漏了 MongoDB.Bson(領域實體掛 [BsonId] 抓不到);
+    A 效能假設檔照實寫 mongodb 被判格式錯 rc2——改成「這一版只支援 PostgreSQL、沒檢查到」回 3,check/profile/budget 三支一致,engine 缺了照舊格式錯;
+    E init 給 C# 的測試指令沒帶 csharp-idioms 建議的掛住收掉參數(兩邊說法不一);
+    F init 數 .cs 把 obj/、bin/ 的建置產物算進去(只在同層有專案檔時跳,Dart 的 bin/ 照算)。
+    應抓到的錯:前綴只加 Driver;別家資料庫仍判格式錯或回 0 當作檢查過;engine 缺了也被放行;骨架與歧義骨架只改一條;
+    obj/bin 全域略過把 Dart 的 bin/main.dart 也丟掉、或完全沒跳。"""
+    import re as _re
+    m = _load_lumos_inproc()
+    # C:範本的 FrameworkNamespaces(C# 正規式的這段寫法跟 Python 相同)
+    tpl = (Path(GRAPHCTL).resolve().parent / "templates" / "csharp-arch-target.md").read_text(encoding="utf-8")
+    pat = _re.search(r'FrameworkNamespaces = @"([^"]+)"', tpl).group(1)
+    for ns in ("MongoDB.Bson", "MongoDB.Bson.Serialization.Attributes", "MongoDB.Driver", "Microsoft.EntityFrameworkCore"):
+        check(f"C 框架前綴認得 {ns}", _re.search(pat, ns) is not None, pat)
+    for ns in ("MongoDBX.Bson", "Shop.Domain.Bson", "MongoDB"):
+        check(f"C 框架前綴不誤認 {ns}", _re.search(pat, ns) is None, pat)
+    # A:三支子指令
+    root = Path(tempfile.mkdtemp(prefix="gctl-csfix1-"))
+    try:
+        a = _pa_sample()
+        a["engine"] = "mongodb"
+        rc, f, out = _pa_check(root, a)
+        nc = [x for x in (f or []) if x.get("code") == "engine-not-checked"]
+        check("A check:mongodb → 回 3、不是格式錯、說明講只支援 PostgreSQL 與沒檢查到",
+              rc == 3 and not _pa_codes(f, "error") and len(nc) == 1 and nc[0]["level"] == "note"
+              and "只支援 PostgreSQL" in nc[0]["message"] and "沒檢查到" in nc[0]["message"] and "mongodb" in nc[0]["message"], f"{rc} {out[-400:]}")
+        _pa_write(root, a)
+        r = _pa_run(root, "check")
+        check("A check 文字輸出不帶「格式錯:」前綴", r.returncode == 3 and not r.stdout.startswith("格式錯:") and "只支援 PostgreSQL" in r.stdout, r.stdout + r.stderr)
+        r = _pa_run(root, "profile", "--source", "assumptions")
+        check("A profile:mongodb → 回 3、不擋下、說明走錯誤輸出、標準輸出是空的",
+              r.returncode == 3 and not r.stdout.strip() and "只支援 PostgreSQL" in r.stderr and "擋下" not in r.stderr, f"{r.returncode} {r.stdout[-200:]} {r.stderr[-300:]}")
+        rr, f2 = _pa_budget(root, _pa_results([]))
+        check("A budget:mongodb → 回 3、findings 只有沒檢查到那一筆", rr.returncode == 3 and _pa_codes(f2) == ["engine-not-checked"], f"{rr.returncode} {rr.stdout[-300:]} {rr.stderr[-200:]}")
+        a["engine_major"] = "x"
+        rc, f, out = _pa_check(root, a)
+        check("A mongodb 另有格式錯 → 照舊回 2", rc == 2 and "number-invalid" in _pa_codes(f, "error"), f"{rc} {out[-300:]}")
+        for bad in ("", None, 5):
+            b = _pa_sample()
+            if bad is None:
+                b.pop("engine")
+            else:
+                b["engine"] = bad
+            rc, f, out = _pa_check(root, b)
+            check(f"A engine 寫成 {bad!r} → 照舊格式錯回 2", rc == 2 and "engine-unsupported" in _pa_codes(f, "error"), f"{rc} {out[-300:]}")
+        rc, f, out = _pa_check(root, _pa_sample())
+        check("A postgresql 照舊回 0、沒有沒檢查到那一筆", rc == 0 and "engine-not-checked" not in _pa_codes(f), f"{rc} {out[-300:]}")
+    finally:
+        _ksp_sh.rmtree(root, ignore_errors=True)
+    # E:兩條骨架都帶,而且過得了選擇點開跑前的掛住參數檢查
+    want = " --blame-hang-timeout 120s --blame-hang-dump-type none"
+    check("E 預設骨架帶掛住收掉的兩個參數", m._SKELETON_RUN_CMD["csharp-xunit"].endswith(want), m._SKELETON_RUN_CMD["csharp-xunit"])
+    check("E 根目錄挑不出方案檔時的佔位骨架也帶", m._CS_SKELETON_AMBIG_RUN_CMD.endswith(want), m._CS_SKELETON_AMBIG_RUN_CMD)
+    # F:init 骨架的計數
+    files = {f"src/App/C{n}.cs": "x\n" for n in range(3)} | {"src/App/App.csproj": "<Project/>\n"}
+    files |= {f"src/App/obj/Debug/G{n}.cs": "x\n" for n in range(9)} | {f"src/App/bin/Debug/B{n}.cs": "x\n" for n in range(9)}
+    d, out = _rrf_init(files)
+    check("F obj/、bin/ 跟專案檔同層 → 不算,說看到 3 個 .cs", "看到 3 個 .cs" in d.get("_推測", ""), str(d)[:400])
+    files = {f"lib/L{n}.dart": "x\n" for n in range(2)} | {f"bin/M{n}.dart": "x\n" for n in range(3)} | {"pubspec.yaml": "name: a\n"}
+    d, out = _rrf_init(files)
+    check("F 沒有專案檔的 bin/(Dart)照算,說看到 5 個 .dart", "看到 5 個 .dart" in d.get("_推測", ""), str(d)[:400])
+    print("  ✓ t_csharp_lab_fixes_batch1")
 
 
 if __name__ == "__main__":
