@@ -71155,8 +71155,8 @@ def t_roster_code_high_has_security_seat():
     vault, repo, spec, rec, disp = _mk_roster_fixture()
     for orch in ("claude", "codex"):
         r = run(vault, "loop", "next", f"code-secn-{orch}-{_M1U}", "--tier", "high", "--orchestrator", orch)
-        check(f"roster:loop next({orch} 編排)印出資安席、派工要求是「必派(問閘會擋)」",
-              "應派: 資安" in r.stdout and "必派(問閘會擋)" in r.stdout, r.stdout[:800])
+        check(f"roster:loop next({orch} 編排)印出資安席、派工要求是「必派;問閘會擋」",
+              "應派: 資安" in r.stdout and "必派;問閘會擋" in r.stdout, r.stdout[:800])
     # 席位對帳:同門 6 席(五個找問題+架構對齊)的 high 迴圈,不因加了資安席冒出席數不夠
     # (2026-09-30 外家改條件席、原外家 finder 名額由鏡頭5 補;之前的形狀是同門 5+外家 2)
     lid = f"code-secroster-{_M1U}"
@@ -184169,6 +184169,199 @@ def t_csharp_lab_fixes_batch3():
     check("J 接入清單指的參考檔都存在(至少一支)", refs and not missing, f"{refs} 缺 {missing}")
     print("  ✓ t_csharp_lab_fixes_batch3")
 
+
+def t_csharp_lab_fixes2_merge_msg():
+    """[C# 實驗小修第二批 21] C# 的 choice-kill 從來不合併(合併快篩只認 Gradle 單元測試任務),原本只印「指令形狀不支援」,
+    讓人以為改 run_cmd 就能合併。C# 平台(profile_name csharp-xunit)那行照舊是 `⚠ <平台>:這次不合併(指令形狀不支援),照逐支跑`,
+    後面接一句講明只認 Gradle、改 run_cmd 也不會合併;mg.plats 的原因字串不變(固定字串清單,選擇點變異加速第二段 S10)。
+    非 C# 的同一種情形(kotlin-junit 平台寫 python 指令)照舊只印原句。
+    應抓到的錯:C# 沒加那句、加到非 C# 平台、改了 mg.plats 的原因字串。"""
+    import contextlib
+    import io
+    import shutil
+    m = _load_lumos_inproc()
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm2-"))
+    old_cs = m._BOUND_CS_PROFILES
+    m._BOUND_CS_PROFILES = old_cs | {"csharp-mstest-lf2"}   # 代碼審 r1 架構對齊:「算不算 C#」只在 _bound_is_cs 判,新平台名要跟著它
+    try:
+        cs_pentry = {"root": str(tmp), "profile": {"name_filter": "ident", "scaffold_ext": ".cs"}, "profile_name": "csharp-xunit"}
+        for label, kw, want_note in (("C# 平台", {"plat": "shop", "run_cmd": "dotnet test --filter FullyQualifiedName~{method}", "pentry": cs_pentry}, True),
+                                     ("另一個 C# 平台名(走 _bound_is_cs,不比字面)", {"plat": "shop", "run_cmd": "dotnet test --filter FullyQualifiedName~{method}",
+                                                                              "pentry": dict(cs_pentry, profile_name="csharp-mstest-lf2")}, True),
+                                     ("Kotlin 平台寫非 Gradle 指令", {"run_cmd": "{python} tests/run.py {method}"}, False)):
+            mg = m._KillMerge(_ckm_time.monotonic() + 10 ** 6)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                got = m._kill_merge_ready(mg, _ckm_ready_ctx(tmp, **kw), ["aCase", "bCase"])
+            plat = kw.get("plat", "app")
+            line = err.getvalue()
+            check(f"21 {label} → 不合併、原因字串照舊", got is None and mg.plats == {plat: (False, "指令形狀不支援")}, f"{got} {mg.plats}")
+            check(f"21 {label} → 那行開頭照舊", line.startswith(f"⚠ {plat}:這次不合併(指令形狀不支援),照逐支跑") and line.count("\n") == 1, repr(line))
+            has = "只認 Gradle" in line and "改 run_cmd 也不會合併" in line
+            check(f"21 {label} → {'有' if want_note else '沒有'}「只認 Gradle、改 run_cmd 也不會合併」", has == want_note, repr(line))
+    finally:
+        m._BOUND_CS_PROFILES = old_cs
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("  ✓ t_csharp_lab_fixes2_merge_msg")
+
+
+def t_csharp_lab_fixes2_next_cmd():
+    """[C# 實驗小修第二批 20] ①spec-gate 判風險高時結尾的「接著走」原本只印 `lumos loop next`,不帶編號與 --tier、--orchestrator、--spec,
+    照貼會被擋「少了必須要給的 loop_id」——改成印完整一行(編號照 _loop_id_for_plan、--tier standard、--spec 給 repo 相對路徑),照貼跑得起來、
+    給得出記帳範本。②loop next 列的「鏡頭1–5」原本沒講各審什麼:每個鏡頭席那行註明審什麼(代碼審 high 的鏡頭5 是通才、設計審是回滾),
+    另印一行指到派工詞所在(templates.md §7.7);沒有鏡頭席的分級(code standard)不印那行。
+    應抓到的錯:接著走那行少參數、照貼跑不起來;鏡頭沒註明、代碼審與設計審的鏡頭5 弄反、沒有鏡頭席也印指路行。"""
+    import json as _j
+    import shlex as _sh
+    import subprocess as _sp
+    import sys as _sy
+    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "lf2-20")
+    _sg_plan2(kg, "甲", ["- [S1] 系統應回 200 [test:t_green]"], body="會動 pre-push hook。")
+    r = run(kg, "spec-gate", "Projects/甲_計劃")
+    cmd = next((x.strip() for x in r.stdout.splitlines() if x.strip().startswith("lumos loop next")), "")
+    argv = _sh.split(cmd) if cmd else []
+    check("20① 風險高印出完整一行 loop next(帶 --tier standard、--orchestrator、--spec)",
+          "風險高" in r.stdout and all(k in argv for k in ("--tier", "standard", "--orchestrator", "--spec")) and len(argv) > 3
+          and not argv[3].startswith("-"), r.stdout[-600:])
+    nx = _sp.run([_sy.executable, GRAPHCTL, "--vault", str(kg), *argv[1:], "--json"], capture_output=True, text=True, cwd=str(d), check=False) if argv else None
+    out = _j.loads(nx.stdout.strip().splitlines()[-1]) if nx and nx.stdout.strip().startswith("{") else {}
+    # 帶 --spec 時 loop next 兼問處置閘,新迴圈還沒審就回 1(既有行為);照貼跑得起來的判準是參數沒被擋、列得出派誰與記帳範本
+    check("20① 照貼跑得起來(參數沒被擋、列得出這輪派誰、給記帳範本)", nx is not None and nx.returncode in (0, 1) and (out.get("roster") or {}).get("seats")
+          and out.get("record_cmd") and "少了必須要給的" not in nx.stderr,
+          (nx.returncode, nx.stderr[-300:]) if nx else "沒有指令")
+    vault = mkvault()
+    for loop, tier, want5 in (("code-lf2", "high", "通才"), ("design-lf2", "high", "回滾")):
+        _rc, lines, _js = _lens_next(vault, loop, "--tier", tier)
+        seat = {ln.split("應派: ")[1][:3]: ln for ln in lines if ln.startswith("  應派: 鏡頭")}
+        check(f"20② {loop} 鏡頭1 註明正確性、鏡頭5 註明{want5}", "正確性" in seat.get("鏡頭1", "") and want5 in seat.get("鏡頭5", ""), "\n".join(lines[:12]))
+        check(f"20② {loop} 有一行指到 templates.md §7.7", any("templates.md" in ln and "§7.7" in ln for ln in lines), "\n".join(lines[:14]))
+    _rc, lines, _js = _lens_next(vault, "code-lf2s", "--tier", "standard")
+    check("20② code standard 沒有鏡頭席 → 不印指路行", not any("templates.md" in ln and "§7.7" in ln for ln in lines), "\n".join(lines[:12]))
+    print("  ✓ t_csharp_lab_fixes2_next_cmd")
+
+
+def t_csharp_lab_fixes2_cs_count():
+    """[C# 實驗小修第二批 26] spec-gate 跑 C# 綁定測試時每條都印「這棧還讀不出支數,只印有沒有跑過」——C# 的紅綠本來就讀結果檔,
+    結果檔裡數得出綁的那支執行了幾筆。改成:_bt_cs_ran_count 從結果檔數綁的那支「不是被跳過」的筆數(比法同 _choice_cs_bound_hit);
+    _spec_gate_judge_items 在 C# 判綠、沒有支數時改印「結果檔裡綁的那支執行了 N 筆」(紅的照舊:紅列的說明欄不會被印出來),判定不變。
+    非 C# 平台照舊。應抓到的錯:把被跳過的也算進去、算到別支、判定被改、非 C# 也換字。真實流程有沒有把筆數填進去由 t_csharp_lab_fixes2_cs_ran_wiring 守。"""
+    m = _load_lumos_inproc()
+    res = {"files": 1, "ran": 4, "skipped": 1, "limits": {}, "rows": [
+        ("Shop.Tests.OrderTests", "Total_IsSum(a: 1)", "Passed"), ("Shop.Tests.OrderTests", "Total_IsSum", "Passed"),
+        ("Shop.Tests.OrderTests", "Total_IsSum", "Passed"), ("Shop.Tests.OrderTests", "Total_IsSum", "NotExecuted"),
+        ("Shop.Tests.OrderTests", "Other", "Passed")]}
+    check("26 數綁的那支執行過的筆數(跳過與別支不算)", m._bt_cs_ran_count(res, "OrderTests.Total_IsSum", "csharp-xunit") == 2,
+          str(m._bt_cs_ran_count(res, "OrderTests.Total_IsSum", "csharp-xunit")))
+    check("26 沒有結果檔 → None", m._bt_cs_ran_count(None, "OrderTests.Total_IsSum", "csharp-xunit") is None, "")
+    saved = m._run_bound_tests
+
+    def fake(rr, items, tails=None, reasons=None):
+        out = []
+        for node, plat, meth, verdict, detail in (("S1", "shop", "OrderTests.A", "green", ""), ("S2", "shop", "OrderTests.B", "red", "結果檔記綁的那支沒通過(X)"),
+                                                  ("S3", "py", "t_c", "green", "")):
+            tails[(node, plat, meth)] = ""
+            if plat == "shop":
+                tails.cs_ran[(node, plat, meth)] = 3
+            out.append((node, plat, meth, verdict, detail, 0.1))
+        return out, None
+    m._run_bound_tests = fake
+    try:
+        rows, err = m._spec_gate_judge_items(None, [], lambda pl: "csharp-xunit" if pl == "shop" else "nosuch", lambda pl: [])
+    finally:
+        m._run_bound_tests = saved
+    got = {r[0]: (r[3], r[4]) for r in rows or []}
+    check("26 C# 綠 → 照判綠、印執行了 3 筆", got.get("S1") == ("green", "結果檔裡綁的那支執行了 3 筆"), str(got))
+    # 代碼審 r2:紅的那列消費端(規格閘逐條輸出、推送前、留痕)都不印說明欄,只印紅與失敗細節,筆數寫進去也看不到——紅的照舊不改
+    check("26 C# 紅 → 照判紅、說明欄照舊(不寫看不到的筆數)", got.get("S2") == ("red", m._SG_NO_COUNT_WHY), str(got))
+    check("26 非 C# 讀不出支數 → 照舊那句", got.get("S3") == ("green", "這棧還讀不出支數,只印有沒有跑過"), str(got))
+    print("  ✓ t_csharp_lab_fixes2_cs_count")
+
+
+def t_csharp_lab_fixes2_keeps_all_at_once():
+    """[C# 實驗小修第二批 27] 風險低的 [keeps] 有兩條規則(計劃要先提交;keeps 只給計劃建立前就存在的測試),原本計劃沒提交時只講第一條,
+    提交了才講第二條,實驗折返 3 輪。改成計劃還沒進歷史時,順便看 keeps 綁的測試在目前已提交的樹(HEAD)裡有沒有:沒有的一起點名
+    (提交計劃之後一樣會擋)。綁的測試已提交的不點名。應抓到的錯:沒一起講、把已提交的測試也點名、計劃已提交時多印這句。"""
+    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "lf2-27")
+    tx = d / "tests" / "test_x.py"
+    tx.write_text(tx.read_text() + "\ndef t_fresh27():\n    pass\n")
+    _sg_plan2(kg, "甲", ["- [S1] 系統應回 200 [test:t_green] [keeps]", "- [S2] 系統應存檔 [test:t_fresh27] [keeps]", "- [S3] 系統應記帳 [test:t_red]"])
+    r = run(kg, "spec-gate", "Projects/甲_計劃", "--no-run")
+    out = r.stdout
+    check("27 計劃沒提交 → 照舊擋、講先提交計劃", r.returncode == 1 and "還沒進 git 歷史" in out, out[-800:])
+    line = next((ln for ln in out.splitlines() if "t_fresh27" in ln), "")
+    check("27 同一次就點名沒提交的 keeps 測試、講新測試別標", line and "S2" in line and "別標" in line, out[-800:])
+    check("27 已提交的 t_green 不被點名", "t_green" not in line, line)
+    _sg_commit(d, "plan")   # 代碼審 r2:計劃提交之後只走既有那條擋(計劃前不存在),不再多印「另外這幾條」
+    r2 = run(kg, "spec-gate", "Projects/甲_計劃", "--no-run")
+    check("27 計劃已提交 → 照舊擋 t_fresh27、不多印「另外這幾條」", r2.returncode == 1 and "t_fresh27" in r2.stdout and "另外這幾條" not in r2.stdout, r2.stdout[-800:])
+    print("  ✓ t_csharp_lab_fixes2_keeps_all_at_once")
+
+
+def t_csharp_lab_fixes2_requirement_label():
+    """[C# 實驗小修第二批 18] loop next 印「派工要求:required」,實驗的 AI 以為缺席會擋(實際只有 required-gated 那一種問閘會擋,
+    其他 required 只提醒、席位對帳只轉述)。人讀輸出改印實話:required → 必派;缺席只提醒,處置閘不擋;conditional → 條件席;
+    required-gated 印「必派;問閘會擋」;--json 照舊給原值。應抓到的錯:required 還印英文原值或說成會擋、json 被換成中文。"""
+    vault = mkvault()
+    m_lbl = lambda: _load_lumos_inproc()._REQUIREMENT_LABEL
+    _rc, lines, js = _lens_next(vault, "code-lf2r", "--tier", "standard")
+    seats = [ln for ln in lines if ln.startswith("  應派:")]
+    one = next((ln for ln in seats if "單reviewer" in ln), "")
+    ext = next((ln for ln in seats if "外家否決" in ln), "")
+    check("18 required 印成「必派;缺席只提醒,處置閘不擋」(代碼審 r2:舊 panel 閘迴圈會數席,只講得準處置閘)", "派工要求:必派;缺席只提醒,處置閘不擋" in one and "required" not in one.split("派工要求:")[1], one)
+    check("18 conditional 印成條件席", "派工要求:條件席" in ext, ext)
+    # 代碼審 r1:loop next 與 pitfalls 的分級說明都把標籤包在括號裡,標籤自己再帶括號就成了括號套括號
+    check("18 標籤本身不帶括號(兩個呼叫端都把它包在括號裡)", not any(c in v for v in m_lbl().values() for c in "()()"), str(m_lbl()))
+    reqs = {s["slot"]: s["requirement"] for s in (js.get("roster") or {}).get("seats", [])}
+    check("18 --json 照舊給原值", reqs.get("單reviewer") == "required" and reqs.get("外家否決") == "conditional", str(reqs))
+    print("  ✓ t_csharp_lab_fixes2_requirement_label")
+
+
+
+def t_csharp_lab_fixes2_new_project():
+    """[C# 實驗小修第二批 33] lumos new project 原本只寫標題,實驗的 AI 跑去讀工具鏈 repo 別人的計劃當範本。
+    現在正文預留規格閘讀的幾節(範圍、驗收條款、依據來源表頭、實務隱患、回退)。應抓到的錯:骨架少了任一節;
+    提示句寫成會被讀成已填的格式(行首已排除、PRIOR-ART/RETIRE-IF 加冒號、條款行),讓照抄沒改的骨架被判成風險低;
+    提示句點名風險類(金流、送出、不可逆)讓填完內容卻忘了刪提示句的計劃一直被關鍵字判風險高;骨架讓 lint 報錯。"""
+    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "lf2np")
+    run(kg, "new", "project", "骨架_計劃", expect_rc=0)
+    txt = read(kg / "Projects" / "骨架_計劃.md")
+    body = txt.split("\n---\n", 1)[1]
+    for h in ("## 範圍", "## 驗收條款", "## 依據來源", "| 機制 | 依據 | 出處 |", "## 實務隱患", "## 回退"):
+        check(f"33 骨架有「{h}」", h in body, body)
+    check("33 骨架提示句不帶連結語法(代碼審 r1:提示裡的 [[Systems/X]] 會被 doctor 當成壞連結)", "[[" not in body, body)
+    lines = body.splitlines()
+    check("33 骨架沒有會被讀成已填的行(已排除:、PRIOR-ART:、RETIRE-IF:、條款行)",
+          not any(ln.lstrip("- ").startswith(("已排除:", "PRIOR-ART:", "RETIRE-IF:", "[S")) for ln in lines), body)
+    r = run(kg, "spec-gate", "Projects/骨架_計劃", "--no-run")
+    risk = next((ln for ln in r.stdout.splitlines() if "計劃風險" in ln), "")
+    check("33 空骨架判風險高(照抄不改不能當風險低)", "計劃風險: 高" in risk, r.stdout + r.stderr)
+    check("33 骨架提示句不踩風險關鍵字(高只因為缺已排除行)", "關鍵字" not in risk, risk)
+    rl = run(kg, "lint", "Projects/骨架_計劃")
+    check("33 骨架 lint 不報錯", rl.returncode == 0, rl.stdout + rl.stderr)
+    print("  ✓ t_csharp_lab_fixes2_new_project")
+
+
+def t_csharp_lab_fixes2_cs_ran_wiring():
+    """[C# 實驗小修第二批 26,代碼審 r2] 真實的 _run_bound_tests(只把假指令換成寫結果檔)跑一條 C# 綁定,tails.cs_ran 要填上綁的那支
+    「不是被跳過」的筆數,鍵是 (節點, 平台, 綁定名)。原本只有假的 _run_bound_tests 自己往 cs_ran 填值,接線整段刪掉測試照綠。
+    應抓到的錯:沒接線、鍵少了節點或平台、把被跳過或名字只是子字串相符的筆也算進去、不是規格閘旁路(一般 dict)時去碰 cs_ran。"""
+    P, N = _BCS_P, _BCS_N
+    root = _bcs_repo()
+    try:
+        items = [("Systems/Pay.md", "csharp-xunit", "M5", "real")]
+
+        def go(m, plain=False):
+            t = {} if plain else m._BtTails()
+            res, err = m._run_bound_tests(Path(root), items, tails=t)
+            return res, err, (None if plain else dict(t.cs_ran))
+        beh = {"M5": {"trx": [[["Ns.T", "M5", P], ["Ns.T", "M5", P], ["Ns.T", "M5", N], ["Ns.T", "M50", P]]], "rc": 0}}
+        (res, err, ran), _o, _e, _log = _bcs_inproc(root, go, beh=beh)
+        check("26 真實流程填 cs_ran:綁的 M5 兩筆通過、一筆跳過、M50 不算 → 2", ran == {("Systems/Pay.md", "csharp-xunit", "M5"): 2}, f"{ran} {err} {res}")
+        (res2, err2, _r), _o, _e, _log = _bcs_inproc(root, lambda m: go(m, plain=True), beh=beh)
+        check("26 tails 是一般 dict(合約測試閘那條路)→ 照跑、不碰 cs_ran", err2 is None and res2 and res2[0][3] == "green", f"{res2} {err2}")
+    finally:
+        _ck_cleanup(root.parent)
+    print("  ✓ t_csharp_lab_fixes2_cs_ran_wiring")
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -15975,8 +15975,13 @@ def _spec_gate_sources_part(env, rel, text):
 
 def _test_exists_before(rr, commit, name):
     """計劃建立前的樹(那個提交的上一個)裡整字找得到這個測試名;沒有上一個提交=樹是空的=不存在。"""
+    return _test_name_in_rev(rr, commit + "^", name)
+
+
+def _test_name_in_rev(rr, rev, name):
+    """rev 那一版的提交樹裡整字找得到這個測試名;rev 不存在(例:還沒有任何提交的 HEAD)=不存在。"""
     try:
-        r = subprocess.run(["git", "-C", str(rr), "rev-parse", "-q", "--verify", commit + "^"], capture_output=True, text=True, errors="replace")
+        r = subprocess.run(["git", "-C", str(rr), "rev-parse", "-q", "--verify", rev], capture_output=True, text=True, errors="replace")
         if r.returncode != 0:
             return False
         g = subprocess.run(["git", "-C", str(rr), "grep", "-q", "-w", "-e", name, r.stdout.strip(), "--"], capture_output=True, text=True, errors="replace")
@@ -16005,6 +16010,11 @@ def _spec_gate_twoway_static(text, clauses, names, rr, plan_repo_rel, ruled=froz
         first = _plan_first_commit(rr, plan_repo_rel)
         if first is None:
             out.append(f"{P} ✗ — 標了 [keeps] 的條款要驗「測試在計劃建立前就存在」,但這份計劃還沒進 git 歷史,驗不了;先提交計劃再跑")
+            # 第二條規則一起講(C# 實驗小修第二批 27):計劃之後才提交,keeps 的測試現在已提交的樹裡沒有,提交計劃之後一樣會擋
+            late = [f"{b['id']} {nm}" for b in clauses if b["id"] in keeps for nm in names.get(b["id"], []) if not _test_name_in_rev(rr, "HEAD", nm)]
+            if late:
+                out.append(f"{P} 另外這幾條標了 [keeps] 的測試在目前已提交的樹裡沒有:{'、'.join(late)}——keeps 只給計劃建立前就存在的綠測試,"
+                           "新測試就別標(提交計劃之後一樣會擋)")
             return out, True
         bad = [f"{b['id']} {nm}" for b in clauses if b["id"] in keeps for nm in names.get(b["id"], []) if not _test_exists_before(rr, first, nm)]
         if bad:
@@ -16485,6 +16495,12 @@ def _nogo_light_cmd(env, rel, std=False):
     完整設計審:編號加 -std、--tier standard(設計審手冊的 light 升級規則;代碼審 r7 換形狀)。
     編號與路徑加 shell 引號(代碼審 r4 邊1:檔名含空白、引號或分號,照貼會被拆成多個參數或多跑一條指令;走既有的 _sh_quote,中文名字也會加單引號)。"""
     lid, tier = (_loop_id_for_plan(rel) + "-std", "standard") if std else (_loop_id_for_plan(rel), "light")
+    return _design_loop_cmd(env, rel, tier, lid=lid)
+
+
+def _design_loop_cmd(env, rel, tier, lid=None):
+    """印給人照貼的設計審開迴圈指令(編號預設 _loop_id_for_plan;編號與路徑加 shell 引號)。不做清單輕量審與風險高的「接著走」共用(C# 實驗小修第二批 20)。"""
+    lid = _loop_id_for_plan(rel) if lid is None else lid
     return f"lumos loop next {_sh_quote(lid)} --tier {tier} --orchestrator claude --spec {_nogo_spec_arg(env, rel)}"
 
 
@@ -16846,6 +16862,9 @@ def _spec_gate_declared(method, methods):
     return sum(1 for nm in methods if m in str(nm))
 
 
+_SG_NO_COUNT_WHY = "這棧還讀不出支數,只印有沒有跑過"
+
+
 def _spec_gate_verdict(n, skipped, verdict, detail, declared=None):
     """一支測試的規格閘判定:回 (red|green|weak, 為什麼)。支數 N 先於退出碼看。"""
     # declared == 1:只宣告了一支、卻收集到好幾個案例 → 同一支測試的多組輸入,一起跑全綠才算過
@@ -16860,7 +16879,7 @@ def _spec_gate_verdict(n, skipped, verdict, detail, declared=None):
     if verdict in ("no-cmd", "unproven") or n == 0:
         return "weak", "弱證據:一支都沒跑到(匯入錯、檔名錯、環境缺?)"
     if n is None:
-        return ("red" if verdict == "red" else "green"), "這棧還讀不出支數,只印有沒有跑過"
+        return ("red" if verdict == "red" else "green"), _SG_NO_COUNT_WHY
     if verdict == "red":
         return "red", detail
     return "green", ""
@@ -16916,6 +16935,11 @@ def _spec_gate_judge_items(rr, items, per_prof, loose_for):
             # 測試指令自己沒跑起來(結束碼非 0、沒有任何測試結果):不是「新行為還沒做」的紅,判弱證據、說明帶指令與輸出尾巴
             # (Issues/測試指令跑不起來被規格閘當成紅;共用這支的規格閘條款、相依回歸、推送前、修正關卡第 4 項一起生效)
             v, why = "weak", nores[(node_id, plat, method)]
+        k = tails.cs_ran.get((node_id, plat, method))
+        if n is None and k is not None and v == "green" and why.startswith(_SG_NO_COUNT_WHY):
+            # C# 的紅綠讀結果檔,支數也從結果檔數(C# 實驗小修第二批 26)。只改綠的:紅列的說明欄消費端都不印(只印紅與失敗細節),
+            # 寫進去也看不到(代碼審 r2);比法照同檔「標記開頭 + startswith」的慣例
+            why = f"結果檔裡綁的那支執行了 {k} 筆"
         env_why = _env_missing_why(per_prof(plat), tail) if v == "red" else None
         if env_why:
             v, why = "weak", env_why     # 沒接裝置:驗不了、不是新行為的紅,也不是下游抓到的洞(做法 3)
@@ -17294,7 +17318,10 @@ def cmd_spec_gate(env, node, no_run=False):
         else:
             print("[spec-gate] PASS(風險低):直接實作,不派審。條款的測試做綠了才推得上去(推送閘會跑留痕裡的每一支;改了條款要重跑這裡)")
     else:
-        print("    紅=新行為還沒做、綠=既有行為或已做完,兩種都合法;風險高只印不擋。接著走:\n    lumos loop next")
+        # 接著走印完整一行、照貼跑得起來(C# 實驗小修第二批 20:原本只印 lumos loop next,照貼被擋少了 loop_id);
+        # 編號與 --spec 跟不做清單輕量審同一支組法,分級給完整設計審的 standard
+        print("    紅=新行為還沒做、綠=既有行為或已做完,兩種都合法;風險高只印不擋。接著走(完整設計審):\n    "
+              + _design_loop_cmd(env, rel, "standard"))
     _spec_gate_record(env, rel, judged, text, rows_b, clauses, names, keeps, counts, redbase=redbase, refs=refs if split else None)
     note = " ".join(f"{cid}={verdicts[cid][0]}" for cid in sorted(verdicts, key=lambda x: int(x[1:]))) or "no-run"
     _append_governance_log(env.vault, [{"gate": "spec-gate", "kind": "spec-gate-run", "hard": False, "nodes": [rel],
@@ -23828,6 +23855,20 @@ def _rseat(slot, family, occ, req, note=None):
     return d
 
 
+# 鏡頭席各審什麼(C# 實驗小修第二批 20:loop next 原本只列「鏡頭1 到 5」,不講各審什麼、派工詞去哪拿)。
+# 順序照 lumos-design-loop templates.md §7「鏡頭各異」那串;代碼審 high 的鏡頭5 是通才(§7.9),設計審的鏡頭5 是回滾。
+_LENS_SLOT_TOPICS = {"鏡頭1": "正確性/邏輯", "鏡頭2": "邊界可執行", "鏡頭3": "整合與知識同步", "鏡頭4": "資源併發(工具鏈代碼審改資源)"}
+_LENS_SLOT_GUIDE_LINE = ("  鏡頭的立場、預設姿態與派工詞:lumos-design-loop 的 templates.md §7.7(立場表)、§7(平行派工);"
+                         "派工詞本體代碼審用 §3、設計審用 §1")
+
+
+def _lens_slot_topic(loop_id, slot):
+    """loop next 每個鏡頭席那行要註明的「審什麼」;不是鏡頭席回空字串。"""
+    if slot == "鏡頭5":
+        return "通才(八角度,§7.9)" if str(loop_id).startswith("code-") else "回滾"
+    return _LENS_SLOT_TOPICS.get(slot, "")
+
+
 _TIER_ROSTER = {
     ("design", "light"): {"mode": "single", "seats": [
         _rseat("通才", "claude", True, "required"),
@@ -26541,13 +26582,16 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
             if out.get("roster"):
                 for s in out["roster"]["seats"]:
                     _fam = ("同門[" + out.get("orchestrator", "claude") + "]") if s['family'] == "claude" else ("外家(不是 " + out.get("orchestrator", "claude") + " 那一家)" if s['family'] == "external" else s['family'])
-                    print(f"  應派: {s['slot']}(家族 {_fam},"
+                    _topic = _lens_slot_topic(loop_id, s['slot'])
+                    print(f"  應派: {s['slot']}{'【' + _topic + '】' if _topic else ''}(家族 {_fam},"
                           f"{'算' if s['occupies_w'] else '不算'}進人數,派工要求:{_REQUIREMENT_LABEL.get(s['requirement'], s['requirement'])})"
                           + (f" 備註:{s['note']}" if s.get("note") else ""))
             elif out.get("roster_note"):
                 print(f"  應派: 目前算不出該派誰——{out['roster_note']}")
             if out.get("lens_scope") == "toolchain":   # 跟派席放在一起,不排到最後的附加提示區
                 print(_LENS_SCOPE_TOOLCHAIN_LINE.format(root=_LENS_SCOPE_ROOT_LABEL[out["lens_scope_root"]]))
+            if any(_lens_slot_topic(loop_id, s["slot"]) for s in (out.get("roster") or {}).get("seats", [])):
+                print(_LENS_SLOT_GUIDE_LINE)
             # ★在審什麼★:排在席位之後、其他雜項之前——接手的人下一步就是去讀那份材料。
             if "reviewed_spec" in out:
                 _rs = out["reviewed_spec"]
@@ -32015,7 +32059,7 @@ def _choice_cov_parse(raw, cand, idx):
     return hits, {back[i] for i in doc["nolines"] if type(i) is int and i in back}, ""
 
 
-def _kill_merge_off(mg, plat, why, need=None, quiet=False):
+def _kill_merge_off(mg, plat, why, need=None, quiet=False, note=""):
     """這個平台組這次不合併(Projects/選擇點變異加速第二段_計劃 做法 3):原因記進 mg.plats[平台] = (False, 原因)(一處,run 的 merge_off 由它算;
     代碼審 r1 a1);印一行到標準錯誤,quiet 由呼叫端決定(合併基準不乾淨的那行 _kill_merge_base 照既有字樣印過、中斷與時限到接著就停,這幾處傳 quiet;r1 a2)。
     need=(缺基準的支數, 約需秒數) 給了就同一行接要帶多大的 --max-seconds(缺 0 支時只說合併基準約需幾秒,不說要量基準;Projects/實驗回饋小修第一批_計劃 範圍 1):剩 = max(剩下的總時限, 0) 取整數;X = (從 t0 到現在已花的秒數 + 約需 + 60) 無條件進位到百。"""
@@ -32030,6 +32074,8 @@ def _kill_merge_off(mg, plat, why, need=None, quiet=False):
         lead = f"合併要先量齊 {n} 支基準,連同合併基準約需" if n else "合併基準約需"
         hint = (f";{lead} {math.ceil(est)} 秒,剩 {int(max(mg.remaining(), 0))} 秒;"
                 f"要合併請帶 --max-seconds {x}")
+    if note:   # 原因字串照固定清單記進 mg.plats,補充只接在印出那行後面(C# 實驗小修第二批 21)
+        hint += f";{note}"
     print(f"⚠ {_kill_esc(plat)}:這次不合併({why}),照逐支跑{hint}", file=sys.stderr)
 
 
@@ -32041,8 +32087,10 @@ def _kill_merge_ready(mg, c, methods):
     if c.flaky or c.node_dirty:
         return _kill_merge_off(mg, c.plat, "平台不穩或筆記未提交")
     shape = _choice_merge_shape(c.run_cmd)
-    if shape is None:
-        return _kill_merge_off(mg, c.plat, "指令形狀不支援")
+    if shape is None:   # C# 平台從來不合併:講明只認 Gradle,免得以為改 run_cmd 就能合併(C# 實驗小修第二批 21)
+        cs = _bound_is_cs((c.pentry or {}).get("profile_name"))   # 「算不算 C#」只在 _bound_is_cs 判(代碼審 r1 架構對齊)
+        return _kill_merge_off(mg, c.plat, "指令形狀不支援",
+                               note="合併快篩只認 Gradle 單元測試任務,C# 平台一律逐支跑,改 run_cmd 也不會合併" if cs else "")
     pre, why = _kill_merge_pre(c, shape, methods)
     if pre is None:
         return _kill_merge_off(mg, c.plat, why)
@@ -37291,6 +37339,23 @@ TEMPLATES = {
 # Issue 正文四段(紀律:症狀/根因/怎麼繞/修好條件);2026-10-12 前骨架沒有,寫的人常漏根因
 _ISSUE_BODY_SKELETON = "\n## 症狀\n\n## 根因\n\n## 現在怎麼繞\n\n## 什麼條件算修好\n"
 
+# 計劃正文骨架(C# 實驗小修第二批 33:原本只有標題,實驗的 AI 跑去讀工具鏈 repo 別人的計劃當範本)。
+# 節名照規格閘讀的那幾節(範圍、驗收條款、依據來源表頭、實務隱患、回退);★提示句一律寫成散文、不寫成會被讀成「已填」的格式★:
+# 條款範例不放行首、已排除不寫冒號格式也不點名四類(類名本身是風險關鍵字,忘了刪提示句會一直判風險高)、PRIOR-ART 與 RETIRE-IF 不帶冒號——照抄沒改的骨架不能被判成風險低或已填。
+_PROJECT_BODY_SKELETON = (
+    "\n> 骨架:每節底下的提示句填好就刪掉;用不到的節整節刪。寫法細節看 lumos-project-notes 技能與 lumos-design-loop 技能。\n"
+    "\n## 為什麼\n\n要解決什麼、誰會用到。動筆前先問世界(最小解在哪一層、世界解過沒),另起一行用 PRIOR-ART 加冒號開頭記查了什麼、"
+    "借用或不採的理由;再起一行用 RETIRE-IF 加冒號開頭,講看到什麼就該把這個機制撤掉。\n"
+    "\n## 範圍\n\n這次要做的事,一條一件,各寫落在哪支檔或哪篇筆記;開頭欄位的 lands_in 列出落點筆記(lumos append <本篇> lands_in Systems/<名稱>)。\n"
+    "\n## 驗收條款\n\n一條一行、寫成清單項目,行首是方括號包住的 S 加編號,句子用「系統應……」,句尾方括號寫 test 冒號加測試名;"
+    "靠人驗的句尾改寫 manual 冒號加怎麼驗,既有行為另加 keeps。跑 lumos spec-gate <本篇> 看格式對不對。\n"
+    "\n## 依據來源\n\n每個機制一列:機制是什麼、依據什麼(官方文件、業界做法、實測)、出處網址或檔案。\n\n"
+    "| 機制 | 依據 | 出處 |\n|---|---|---|\n"
+    "\n## 實務隱患\n\n真的會踩的坑一條一行。要讓規格閘判風險低,照 lumos spec-gate <本篇> 印出的四類風險,"
+    "每類各寫一行「已排除」加冒號、類名加冒號、再寫理由;碰得到的那類不要寫已排除。\n"
+    "\n## 回退\n\n做壞了怎麼退回上一版、資料要不要救。\n"
+)
+
 # new 後印出的「寫入當下教學」:符號行怎麼填 + 合約鏈,讓正確格式在執行 CLI 的此刻就在 context。
 NEW_HINT = {
     "system": [
@@ -37403,7 +37468,7 @@ def cmd_new(env, ntype, name, today, plan=None, systems=None, code=None, respons
             _el_near_sibs = []
     path.parent.mkdir(parents=True, exist_ok=True)
     fm = tmpl.format(today=today)
-    _write_lf(path, f"---\n{fm}\n---\n# {name}\n" + (_ISSUE_BODY_SKELETON if ntype == "issue" else ""))
+    _write_lf(path, f"---\n{fm}\n---\n# {name}\n" + {"issue": _ISSUE_BODY_SKELETON, "project": _PROJECT_BODY_SKELETON}.get(ntype, ""))
     self_rel = f"{folder}/{name}.md"
     # 跟下面回掛那兩段同一套:被擋或寫入鎖逾時(丟例外)也要講「筆記建好了」、其餘項目照做完、最後彙總(代碼審 r1 架構席)
     rc_own = 0
@@ -41159,7 +41224,10 @@ def _quote_rows_legacy(rtext, stext):
 
 # ═══ 處置閘「資安席」一步(Projects/代碼審資安席_計劃,2026-09-11 Enzo 裁 d6)═══
 # 高風險代碼審一律必派一席資安;編制表上 requirement=required-gated 的席,出席與否由這一步硬擋。
-_REQUIREMENT_LABEL = {"required-gated": "必派(問閘會擋)"}   # loop next 人讀輸出用;--json 仍給原值
+# loop next 人讀輸出用;--json 仍給原值。只有 required-gated 問閘會擋,其他 required 只提醒(席位對帳只轉述)——照實印,
+# 不印英文原值讓人以為缺席會擋(C# 實驗小修第二批 18)
+_REQUIREMENT_LABEL = {"required-gated": "必派;問閘會擋", "required": "必派;缺席只提醒,處置閘不擋",
+                      "conditional": "條件席;需要時才派,不派不擋"}   # 標籤不帶括號:loop next 與 pitfalls 兩個呼叫端都把它包在括號裡
 # 席名怎麼認:用連字號切段,任一段完全等於席位名或別名即算(英文不分大小寫)。只有人裁能加一個 required-gated 席。
 _GATED_SEAT_ALIASES = {"資安": ("資安", "security")}
 
@@ -80189,6 +80257,11 @@ def _bound_is_cs(profile):
     return _cs_lang_row(profile) is not None or profile in _BOUND_CS_PROFILES
 
 
+def _bound_cs_name(bound):
+    """綁定名比對結果檔前的寫法:巢狀類別的 + 換成 .(_choice_cs_bound_hit 切綁定名只用 .);_bound_cs_judge 與 _bt_cs_ran_count 共用。"""
+    return str(bound).replace("+", ".")
+
+
 def _bound_cs_fix(code, res, has_method):
     """判定表的原因碼 → 修法那一句(放在說明前段:修正關卡把說明截成 200 字,修法在前才看得到)。"""
     if code == "over-limit":
@@ -80221,7 +80294,7 @@ def _bound_cs_judge(reader_ok, row, res, bound, profile, has_method):
     if row is None:
         return "unproven", "no-reader", _BOUND_CS_NO_READER_ROW
     res = res or {"files": 0, "rows": [], "ran": 0, "skipped": 0, "limits": {}}
-    name = str(bound).replace("+", ".")
+    name = _bound_cs_name(bound)
     hits = [(cls, nm, oc) for cls, nm, oc in res["rows"] if _choice_cs_bound_hit(name, profile, cls, nm)]
     bad = [h for h in hits if h[2] not in _CHOICE_TRX_NOT_FAILED]
     if bad:
@@ -80634,6 +80707,15 @@ class _BtTails(dict):
     def __init__(self):
         super().__init__()
         self.noresult = {}
+        self.cs_ran = {}   # C# 那幾支:結果檔裡綁的那支執行過幾筆(規格閘印支數用;C# 實驗小修第二批 26)
+
+
+def _bt_cs_ran_count(res, method, profile):
+    """C# 結果檔裡綁的那支「不是被跳過」的筆數(比法同 _choice_cs_bound_hit,綁定名的 + 換成 .);沒有結果檔回 None。"""
+    if not res:
+        return None
+    name = _bound_cs_name(method)
+    return sum(1 for cls, nm, oc in res.get("rows") or [] if oc != "NotExecuted" and _choice_cs_bound_hit(name, profile, cls, nm))
 
 
 def _run_bound_tests(repo_root, items, tails=None, reasons=None):
@@ -80778,6 +80860,10 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
                 results.append((node, plat, method, "green", "whole-suite" if whole else "", secs))
         if reasons is not None and _cs and _code:
             reasons[(node, plat, method)] = _code
+        if _cs and getattr(tails, "cs_ran", None) is not None:
+            _k = _bt_cs_ran_count(res, method, _prof)
+            if _k is not None:
+                tails.cs_ran[(node, plat, method)] = _k
     if results and all(r[3] == "no-cmd" for r in results):
         return None, _no_run_cmd_reason(repo_root, pdata.get("multiplatform"), {r[1] for r in results})
     return results, None
@@ -93285,7 +93371,7 @@ def cmd_python_path():
     return 0
 
 
-_TEST_QUALITY_BUNDLE_DIGESTS = {'test_quality_semgrep.py': 'cad1b274463f63f03c2e694ef4f8574178e1adff4b9973cef205b7ff78942290', 'test_quality_scan.py': 'f67967665d3276e8babfba851b2c1d2e76b8da104ca70ddce9ac795017891435', 'test_quality.py': '91ec7f41e892271d2ef5c8feec30923cb65c5d00154db7548312b80a79af0477'}
+_TEST_QUALITY_BUNDLE_DIGESTS = {'test_quality_semgrep.py': 'fe3ad6472731b5de87eccff87dd639feb3c1d358cc94ae574feff24b3346e9af', 'test_quality_scan.py': 'f8186514a07fd369b936bd11a70c540431e2f13ca3d626337edebfbe22d2b08a', 'test_quality.py': '91ec7f41e892271d2ef5c8feec30923cb65c5d00154db7548312b80a79af0477'}
 
 
 # 載入順序=依賴順序:轉接器頂層 import 共用 runner,被依賴者要先從已驗 bytes 登記,
