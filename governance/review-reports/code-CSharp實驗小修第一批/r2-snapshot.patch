@@ -1,0 +1,1699 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/效能假設檔與查詢預算_計劃.md b/docs/lumos-toolchain-knowledge/Projects/效能假設檔與查詢預算_計劃.md
+index 5ca552241..98e0a0967 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/效能假設檔與查詢預算_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/效能假設檔與查詢預算_計劃.md
+@@ -10,20 +10,27 @@ tags:
+ lands_in:
+   - Systems/效能假設檔
+   - Systems/csharp規則包
+ related:
+   - "[[Projects/CSharp後端平移總路線_計劃]]"
+   - "[[Projects/CSharp效能證據_計劃]]"
+   - "[[Projects/CSharp_OpenTelemetry指標條款_計劃]]"
+   - "[[Projects/併發與效能表態要合約背書_計劃]]"
+   - "[[Projects/Macrobenchmark退步提醒_計劃]]"
+   - "[[Projects/效能假設檔直接取數與校正_計劃]]"
++decisions:
++  - content: engine 照實寫 postgresql 以外的資料庫時不算格式錯,三支子指令印「這一版只支援 PostgreSQL」並回 3(沒檢查到);engine 缺了或不是字串照舊格式錯回 2
++    id: d1
++    context: C# 實驗的 Mongo 專案照實寫 mongodb 整份判格式錯 rc2,文件沒講只認一家;為了過檢查改成 postgresql 會讓讀檔的人以為資料庫是 PostgreSQL
++    why_chosen: 另一會談轉來的小修第一批 A 最小解(使用者原話「可以修的直接交代另一個session進行」);結束碼 3 跟新增告警閘「沒檢查到」同義;支援 Mongo 另案
++    decided: 2026-12-10
++    valid: true
+ ---
+ # 效能假設檔與查詢預算_計劃(C# 後端平移第 5 層效能底下,暫名)
+ 
+ (第一階段已實作、代碼審中;各階段做到哪以開頭的 status 與程式為準。`lands_in` 第一項 `Systems/效能假設檔` 是這份計劃落地時新開的節點;第二項已存在。)
+ 
+ ## 摘要
+ 
+ - **做一件事。** 還沒有正式環境的資料時,先讓專案把「資料表有多大、流量有多少、每個端點准查幾次」寫成一份假設檔;工具照假設檔做只提醒的檢查,等有實測數字再回來校正(校正那一步在拆出去的另一篇)。
+ - **這份只留只讀檔的兩個階段(2026-12-08 審後拆出)。** 原本的第三階段(工具直接連資料庫取數、匯出檔轉接、校正比對)搬到 [[Projects/效能假設檔直接取數與校正_計劃]],那一篇實作前要單獨過一次完整設計審。拆法是編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核。
+ - **機制 4 個,分兩階段:**
+@@ -94,21 +101,21 @@ RETIRE-IF: 第一階段上線滿 8 週,接了 Lumos 的 C# 專案裡沒有任何
+        "GET /orders/{id}": {
+          "rps": {"low": 5, "expected": 20, "high": 60}, "peak_rps": 120,
+          "latency_budget_ms": {"p50": 30, "p95": 120},
+          "max_queries_per_request": 2, "rw": "read",
+          "source": "assumed", "confirmed": "2026-12-08"
+        }
+      }
+    }
+    ```
+ 
+-   - 全域:`version`(必填,目前只認整數 1)、`engine`(必填,目前只認 `postgresql`,別的值是格式錯)、`engine_major`(必填,整數;現在沒有規則用它,給人看與日後的轉接用)、`calibrate_ratio`(選填,要大於 1;它是校正比對用的門檻,這份計劃只驗格式,預設值與用法在 [[Projects/效能假設檔直接取數與校正_計劃]])。`tables`、`endpoints` 都選填,有寫就要是物件;兩個都沒有或都是空的,`check` 印一行提醒「假設檔是空的」。
++   - 全域:`version`(必填,目前只認整數 1)、`engine`(必填,目前只認 `postgresql`;缺了或不是字串是格式錯,照實寫別家資料庫回 3「這一版只支援 PostgreSQL、沒檢查到」,見決策 d1)、`engine_major`(必填,整數;現在沒有規則用它,給人看與日後的轉接用)、`calibrate_ratio`(選填,要大於 1;它是校正比對用的門檻,這份計劃只驗格式,預設值與用法在 [[Projects/效能假設檔直接取數與校正_計劃]])。`tables`、`endpoints` 都選填,有寫就要是物件;兩個都沒有或都是空的,`check` 印一行提醒「假設檔是空的」。
+    - 每張表(鍵是「結構描述名.表名」,跟資料庫系統目錄裡的寫法逐字相同;不替大小寫或引號做任何轉換):`rows` 的 `low`、`expected`、`high` 三個都必填,而且 `low` ≤ `expected` ≤ `high`;`growth_per_month`、`avg_row_bytes` 選填。
+    - 每個欄位(放在那張表的 `columns` 底下,選填,不填視為均勻):`distinct`(寫成不小於 1 的整數代表有幾種值;寫成大於 0、小於 1 的小數代表佔列數的比例;其他寫法是格式錯)、`skew`(`{"kind": "uniform"}`,或 `{"kind": "top", "top": [前幾名各占的比例]}`——清單不可以是空的,每個值在 0 到 1 之間,加起來不超過 1)、`null_frac`(0 到 1 之間)、`correlated_with`(同一張表的欄位名清單,要成對宣告)。
+    - 每個端點(鍵是「方法 路由樣板」,方法是大寫、中間一個空白、路由不是空的也不含空白):`rps` 的 `low`、`expected`、`high`(平常每秒次數,三個都必填,順序同表)、`peak_rps`(尖峰每秒次數,必填;小於 `rps.expected` 是格式錯)、`latency_budget_ms` 的 `p50`、`p95`(選填)、`error_rate`(選填,0 到 1 之間)、`max_queries_per_request`(選填)、`max_pages_per_request`(選填,第二階段才用)、`rw`(`read` 或 `write`,選填)。
+    - **每一筆(表、欄位、端點)都必填 `source` 與 `confirmed`**:`source` 三態 `assumed`(假設)、`estimated`(估算,例如照類似系統推)、`measured`(實測);`confirmed` 是 `YYYY-MM-DD`,要剛好十個字(四位數字、連字號、兩位數字、連字號、兩位數字;`20261208` 與週曆寫法都不收),而且是日曆上存在的日子(年份太接近西元 1 年或 9999 年的也算寫錯);比執行當天(本機時區)晚超過一天的是格式錯,剛好晚一天的只提醒(假設檔是大家共用的檔,不同時區的人與 CI 之間本來就會差一天,不該因此整份被擋)。
+    - 路由只收樣板(例 `/orders/{id}`),不收原始路徑:先把路由裡成對大括號包住的樣板段整段拿掉(例 `{id}`、`{id?}`、`{id:int}`——框架的樣板本來就可以在大括號裡寫問號表示可選參數),剩下的字裡還有 `?`、`@` 或 `%` 就判格式錯(`%` 是網址編碼過的原始路徑會有的字元)。這份計劃後面各範圍說「路由含這三個字元」,都是指拿掉大括號樣板段之後。端點鍵在假設檔、結果檔、輪廓三處是逐字比對(方法先轉大寫);尾端斜線、參數名、參數約束寫法不同就是不同端點。技能節教專案三處都直接抄框架回報的路由樣板。路由裡有純數字的路徑段、或路由不是以 `/` 開頭,不算格式錯,只提醒(範圍 2)。
+    - 數字一律要是有限、不小於 0 的數(列數、每請求查詢次數上限、每請求頁數上限要是整數;每秒次數與比例可以是小數;整數怎麼判、數字怎麼比見範圍 14);布林、字串、負數、非有限值都是格式錯。
+    - 不認得的鍵:略過,並在 `check` 印一行提醒列出鍵名(同一個格式版本底下日後加選填欄位時,舊版工具讀新檔不會壞)。來源三態要改值、或必填欄位要改,就得把 `version` 加一。
+ 2. **檢查指令 `lumos perf-assume check`。** 讀假設檔,分三種結果:
+    - **擋下(結束碼 2,訊息印到錯誤輸出、開頭「擋下:」)**:檔案讀不了(不是合法 JSON、同一層有重複的鍵、超過大小上限、解析時出任何例外;讀檔的規矩見範圍 14)、最外層不是物件、`version` 缺或不是 1(訊息寫明「這版工具只認版本 1」)。
+    - **格式錯(逐筆列出,結束碼 2)**:必填缺、上下界順序錯、`source` 或 `confirmed` 不合法、數字不合法、`calibrate_ratio` 不大於 1、相關欄位沒成對或指到不存在的欄位、端點鍵不合寫法。
+@@ -240,21 +247,21 @@ REVISIT:2027-03-08 SQL Server 與 MySQL:有接了 Lumos 的專案用這兩家之
+ 12. 假設性索引放在第二階段的技能節當選用做法、不做成指令(編排者請起草者評估放哪;起草者的理由:它要裝在資料庫裡,而 Lumos 不在資料庫裡裝東西;實驗顯示它只適合篩選與排序,不能出數字)。另一個選項是整個留在〈不做〉。
+ 13. **第一輪審查後起草者自己定的細節(未經使用者)**:
+     - 假設檔轉接的時間窗沒給時當成 86400 秒(一天)。
+     - 端點流量從一個數改成下界、預期、上界三個值,另加必填的尖峰每秒。
+     - 指令的結束碼只用 0 與 2。
+     - 不認得的鍵略過並提醒,不當格式錯。
+     - 這份計劃的指令不寫治理帳,所以撤除條件與升擋條件的佐證要人到專案的 CI 紀錄去看。
+ 14. **第二輪審查後起草者自己定的細節(未經使用者)**:
+     - 本機指標檔轉接不讀也不輸出查詢文字,查詢統計那張表不填;只填端點流量與每請求查詢數。
+     - 確認日期比今天晚一天只提醒,晚超過一天才是格式錯。
+-    - 路由不以斜線開頭只提醒;路由含 `%` 是格式錯;`engine` 只認 `postgresql`。
++    - 路由不以斜線開頭只提醒;路由含 `%` 是格式錯;`engine` 只認 `postgresql`(別家回 3、沒檢查到)。
+     - 大小上限:假設檔、結果檔、基線檔 4 MiB,本機指標檔 256 MiB。
+     - `--json` 的形狀;提醒才帶「依假設成立」、說明行不帶。
+     - 回退時不留「已退役」的空殼指令,改成先通知專案。
+ 15. **第三輪審查後起草者自己定的細節,與審查席交給人裁的事(未經使用者)**:
+     - 數字絕對值上限 10 的 15 次方;相異端點上限 5000;本機指標檔的尖峰用一秒一格、百分位用最近序位法、狀態碼 500 以上算錯誤。
+     - `--json` 時提醒只放進 JSON、不另外印到錯誤輸出;代號清單留到實作時定。
+     - 架構對齊席指出三種檔的版本鍵原本叫 format,而工具鏈既有的檔用的是別的名字、那個字在別處又是「格式種類」的意思。第三輪當時附理由放行;**審後已改名成 `version`**(編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核;見〈審計修正紀錄〉)。
+     - 架構對齊席另交的事(原本三件;「碰對外連線,工具鏈自己的 repo 要不要登記資安護欄」與匯出檔放哪跟著搬到 [[Projects/效能假設檔直接取數與校正_計劃]]):PostgreSQL 專屬的技能節(〈造一個有鑑別力的測試資料庫〉)放在 C# 通用技能檔裡合不合適(Android 的效能證據是獨立技能);結果檔與輪廓檔的建議位置要不要沿用既有的產物資料夾。
+ 16. **拆階段與不開第四輪(編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核)**:三輪設計審的條數沒有明顯收斂(64、65、53),被打到的集中在直接取數那一段。編排者裁定不開第四輪,把原本的第三階段拆成 [[Projects/效能假設檔直接取數與校正_計劃]](實作前單獨過完整設計審),這份只留只讀檔的兩個階段、先落第一階段。第二階段留在這份是起草者判的:它只讀檔、不連資料庫,而且是在第一階段的 `budget` 與 `profile` 上加欄位與來源,跟直接取數沒有相依。
+ 17. **代碼審第一輪留下的出入與自定值(起草者自定或沒改,待使用者複核;2026-12-09)**:
+@@ -349,21 +356,21 @@ REVISIT:2027-03-08 SQL Server 與 MySQL:有接了 Lumos 的專案用這兩家之
+ - [[Projects/併發與效能表態要合約背書_計劃]]:推送前只收次數。這份計劃的讀取頁數檢查不進推送前的證據,只提醒;要升成擋得另開計劃(〈之後才能升成擋〉)。
+ - 起草時用「效能、毫秒、基準、流量、假資料」幾個詞掃過 `lumos rejections` 的輸出,沒有看到否決「假設檔」或「查詢預算」的紀錄;沒有逐筆讀完七百多筆。
+ 
+ ## 驗收條款
+ 
+ - [S1] [scope:1] 當假設檔的表缺列數上下界、或下界大於預期、或預期大於上界時,`lumos perf-assume check` 應 列出那張表與原因並回結束碼 2。 [test:t_perf_assume_check_rows_bounds]
+ - [S2] [scope:1] 當假設檔任何一筆表、欄位或端點缺來源或確認日期、或來源不是三態之一、或日期不是 `YYYY-MM-DD` 時,`lumos perf-assume check` 應 列出那一筆並回結束碼 2。 [test:t_perf_assume_check_source_required]
+ - [S3] [scope:1] 當假設檔的端點鍵含 `?`、`@` 或 `%` 時(大括號樣板段裡的不算),`lumos perf-assume check` 應 判成格式錯,而且這個鍵觸發的每一則訊息 應 都不含鍵的原文。 [test:t_perf_assume_check_route_template_only]
+ - [S4] [scope:1] 當欄位宣告跟另一欄相關而對方沒有回指、或指到不存在的欄位時,`lumos perf-assume check` 應 列出這一對並回結束碼 2。 [test:t_perf_assume_check_correlation_pairs]
+ - [S27] [scope:2] 當假設檔不是合法 JSON、同一層有重複的鍵、或 `version` 不是 1 時,`lumos perf-assume` 需要假設檔的每一支子指令 應 印「擋下:」開頭的一行並回結束碼 2,不丟例外。 [test:t_perf_assume_format_version_and_broken_json]
+-- [S28] [scope:1] 當假設檔的數字是負數、布林或非有限值、`calibrate_ratio` 不大於 1、`engine` 不是 `postgresql`、`distinct` 或比例類的值超出範圍、尖峰每秒次數小於平常的預期值、確認日期是日曆上不存在的日子或比今天晚超過一天時,`lumos perf-assume check` 應 把那一筆列成格式錯並回結束碼 2;有不認得的鍵、路由有純數字的路徑段或不以 `/` 開頭、確認日期剛好比今天晚一天時 應 只印提醒並回 0。 [test:t_perf_assume_check_number_and_date_validity]
++- [S28] [scope:1] 當假設檔的數字是負數、布林或非有限值、`calibrate_ratio` 不大於 1、`engine` 缺了或不是字串、`distinct` 或比例類的值超出範圍、尖峰每秒次數小於平常的預期值、確認日期是日曆上不存在的日子或比今天晚超過一天時,`lumos perf-assume check` 應 把那一筆列成格式錯並回結束碼 2;有不認得的鍵、路由有純數字的路徑段或不以 `/` 開頭、確認日期剛好比今天晚一天時 應 只印提醒並回 0。`engine` 是 `postgresql` 以外的字串時 應 印一行「這一版只支援 PostgreSQL」、不算格式錯並回 3。 [test:t_perf_assume_check_number_and_date_validity]
+ - [S5] [scope:2] 當假設檔格式全對而有一筆來源是假設、確認日期距今超過 90 天時,`lumos perf-assume check` 應 印一行過期提醒並回 0;剛好 90 天、或來源是實測的同樣日期 應 不提醒。 [test:t_perf_assume_check_stale_reminder]
+ - [S20] [scope:14] 當 `check`、`profile --source assumptions`、`budget` 在沒有假設檔的專案執行時,它們 應 印一行「這個專案沒有效能假設檔」並回 0,不丟例外。 [test:t_perf_assume_no_file_quiet]
+ - [S6] [scope:3] 當用假設檔轉接輸出輪廓時,端點流量 應 每個端點一列、請求數等於 `rps.expected` 乘時間窗秒數、分位數來源是 `assumed_budget`、每列 `basis` 是 `assumed`;查詢統計與表大小 應 是空的而且 `gaps` 有說明;時間窗不是正整數、或假設檔有格式錯時 應 回結束碼 2 而且標準輸出是空的。 [test:t_perf_assume_profile_from_assumptions]
+ - [S7] [scope:3] 當假設檔沒有宣告錯誤率時,輪廓的錯誤數 應 是空值而不是 0,`gaps` 應 有一筆說明。 [test:t_perf_assume_profile_gap_not_zero]
+ - [S8] [scope:4] 當結果檔某端點量到的查詢次數大於假設檔上限時,`lumos perf-assume budget` 應 印一行帶「依假設成立」的提醒並回 0;等於上限時 應 不提醒。 [test:t_perf_assume_budget_over_limit_reminds]
+ - [S9] [scope:4] 當結果檔同一端點 `large` 的次數大於 `small` 時,`lumos perf-assume budget` 應 印「次數隨資料量增加」的提醒;兩次相同時 應 不印;只有一種資料量時 應 印「只量了一種資料量」而不是當成通過。 [test:t_perf_assume_budget_grows_with_data]
+ - [S10] [scope:4] 當假設檔有宣告上限的端點不在結果檔時,`lumos perf-assume budget` 應 列出「這個端點沒量到」而不是當成通過。 [test:t_perf_assume_budget_missing_endpoint]
+ - [S29] [scope:4] 當結果檔的 `version` 不是 1 或不是合法 JSON 時,`lumos perf-assume budget` 應 回結束碼 2;同一端點同一種資料量有兩列時 應 取次數大的那列並印一行說有重複;結果檔有而假設檔沒宣告的端點 應 被列成「假設檔沒宣告」。 [test:t_perf_assume_budget_results_format]
+ - [S11] [scope:5] 當讀技能檔〈照假設檔寫查詢預算〉一節時,它 應 有這一階段的三支指令、寫明依假設成立的結果不能當條款背書、端點鍵三處要逐字相同,並指到範本檔的〈T3 照假設檔寫查詢預算〉;範本檔那一節 應 有最小假設檔例、結果檔的最小例與寫結果檔的測試範例。 [test:t_csharp_idioms_perf_assume_section]
+ - [S12] [scope:6] 當用本機指標檔轉接讀一份含請求、命令與路由對照的量測檔時,輪廓端點流量表的每端點請求數 應 等於 `metric` 行數出來的值、每請求查詢數的平均與最大 應 等於照 `trace_id` 數出來的值,查詢統計表 應 是空的,輸出 應 不含原始路徑、查詢字串與命令文字;讀不懂的行與找不到請求的命令行 應 被略過並計進 `gaps`。 [test:t_perf_assume_profile_local_metrics]
+@@ -397,21 +404,22 @@ REVISIT:2027-03-08 SQL Server 與 MySQL:有接了 Lumos 的專案用這兩家之
+ | S27 | `version` 是 2 | 一行「擋下:」說只認版本 1、結束碼 2 | 設計:這份計劃範圍 2 寫的規則 |
+ | S27 | `tables` 底下同一個表名出現兩次 | 一行「擋下:」說有重複的鍵、結束碼 2 | 設計:這份計劃範圍 2 寫的規則 |
+ | S28 | 列數預期 -5 | 格式錯、結束碼 2 | 設計:這份計劃範圍 1 寫的規則 |
+ | S28 | `calibrate_ratio` 是 1 | 格式錯、結束碼 2 | 設計:這份計劃範圍 1 寫的規則 |
+ | S28 | 確認日期 `2026-02-30` | 格式錯、結束碼 2 | 設計:這份計劃範圍 1 寫的規則 |
+ | S28 | 確認日期是明天 | 一行提醒、結束碼 0 | 設計:這份計劃範圍 1 寫的規則(第二輪邊界席指出不同時區會差一天) |
+ | S28 | 確認日期是後天 | 格式錯、結束碼 2 | 設計:這份計劃範圍 1 寫的規則 |
+ | S2 | 確認日期寫成 `20261208`;另一份寫成 `2026-W50-1` | 都是格式錯、結束碼 2 | 設計:這份計劃範圍 1 寫的規則(第三輪邊界席實跑:內建的日期讀法會收這兩種寫法) |
+ | S28 | `skew.top` 是 `[0.2, 0.4, 0.07, 0.33]` | 沒有格式錯(加起來剛好是 1) | 設計:這份計劃範圍 14 寫的規則(第三輪邊界席實跑:用浮點數逐項加會比 1 大一點點) |
+ | S28 | `rps.expected` 寫成 `1e999999` | 格式錯、結束碼 2,沒有錯誤堆疊 | 設計:這份計劃範圍 14 寫的規則 |
+-| S28 | `engine` 是 `mysql` | 格式錯、結束碼 2 | 設計:這份計劃範圍 1 寫的規則 |
++| S28 | `engine` 是 `mysql` | 一行說明「這一版只支援 PostgreSQL」、不是格式錯、結束碼 3;profile 與 budget 也回 3 | 實測 2026-12-10:C# 實驗 Mongo 專案照實寫被判格式錯(使用者委託另一會談轉來的小修第一批 A) |
++| S28 | `engine` 是空字串或缺了 | 格式錯、結束碼 2 | 設計:這份計劃範圍 1 寫的規則 |
+ | S28 | `distinct` 是 1.5;另一欄 `null_frac` 是 7 | 兩筆格式錯、結束碼 2 | 設計:這份計劃範圍 1 寫的規則 |
+ | S28 | `distinct` 是 1 | 沒有格式錯(一種值) | 設計:這份計劃範圍 1 寫的規則 |
+ | S28 | 端點 `rps.expected` 20、`peak_rps` 5 | 格式錯、結束碼 2 | 設計:這份計劃範圍 1 寫的規則 |
+ | S28 | 端點鍵 `GET orders/{id}` | 一行提醒說路由不以斜線開頭、結束碼 0 | 設計:這份計劃範圍 2 寫的規則 |
+ | S28 | 端點多一個鍵 `owner` | 一行提醒列出 `owner`、結束碼 0 | 設計:這份計劃範圍 1 寫的規則 |
+ | S28 | 端點鍵 `GET /orders/12345` | 一行提醒說路由有純數字的路徑段、結束碼 0 | 設計:這份計劃範圍 2 寫的規則 |
+ | S5 | 來源 `assumed`、確認日期是 91 天前 | 一行過期提醒、結束碼 0 | 設計(90 天是起草者定的) |
+ | S5 | 來源 `assumed`、確認日期是 90 天前 | 不提醒 | 設計:這份計劃範圍 2 寫的規則 |
+ | S5 | 來源 `measured`、確認日期是 91 天前 | 不提醒 | 設計:這份計劃範圍 2 寫的規則 |
+ | S20 | 沒有假設檔的專案跑 `check`、`profile --source assumptions`、`budget` | 各一行說明、結束碼 0 | 設計:這份計劃範圍 14 寫的規則 |
+diff --git a/docs/lumos-toolchain-knowledge/Systems/csharp-arch-template.md b/docs/lumos-toolchain-knowledge/Systems/csharp-arch-template.md
+index 404500d41..c72d58b9b 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/csharp-arch-template.md
++++ b/docs/lumos-toolchain-knowledge/Systems/csharp-arch-template.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-12-08
+-updated: 2026-12-08
++updated: 2026-12-10
+ responsibility: C# 目標架構的開關資料檔(25 條規則與 ArchUnitNET 架構測試專案的唯一來源)為什麼長這樣:型別怎麼認、舊檔清單怎麼從路徑轉成型別名;不管產生器本體與各棧共用的查表(那在 android-arch-template),也不管舊檔清單與畢業的判定(那是架構對齊鏡頭的事)
+ aliases: []
+ about_code:
+   - scripts/templates/csharp-arch-target.md
+ tags:
+   - type/system
+   - status/doing
+   - scope/stack-knowledge
+ summary: |-
+   WHY:層用組件名載入、規則要認的型別(最多九個,照開關只列用得到的)集中在 Anchors 用全名找,不用 typeof [出處:[[Projects/CSharp架構守衛_計劃]]] [因:產生器不知道專案裡有哪些型別,typeof 寫死的名字對不上整份就編不過;用全名找,找不到時只有用到它的規則紅並點名型別全名] [不選:把九個型別名做成產生器參數] [代價:專案的命名跟 C# DDD 範本不同時要手改 Anchors] [test:t_arch_template_csharp_basic]
+@@ -26,20 +26,21 @@ summary: |-
+   PITFALL:方案統一掛 xunit v3 時照產出存檔會編不過(兩套 Assert 撞名,CS0433) [出處:2026-12-08 設計審第二輪,整合席;同日在夾具重現] [根因:產出只有 xunit v2 的寫法,v2 版的 ArchUnitNET 擴充會把 xunit v2 的斷言帶進來] [修法:產出專案檔的註解、預覽與節點寫明 v3 要四處一起換(兩個套件、OutputType、一行 using)] [test:t_arch_template_csharp_basic]
+   PITFALL:專案檔根元素帶 xmlns、或一條 Include 用分號列多個參考時,專案檔規則一條都讀不到、靜默全過 [出處:2026-12-08 設計審第二輪,邊界席] [根因:照元素名字連 XML 命名空間一起找,而且把整條 Include 當成一個名字] [修法:只比元素的本地名字、Include 用分號拆開逐個算;Directory.Build.props 與匯入檔加進來的參考仍然看不到] [test:t_arch_template_csharp_rule_shapes]
+   PITFALL:值物件的公開成員用 ImmutableArray、FrozenSet 這類不可變集合的乾淨專案,G03 把它們當成可變集合報出來 [出處:2026-12-08 設計審第三輪,正確性席;同日在夾具重現] [根因:判法是「實作了 ICollection 而且型別名不以 ReadOnly 開頭」,不可變集合也實作那個介面、名字又不是那個開頭] [修法:不看名字——陣列與可變的集合介面(IList、ICollection 這類)照算;其餘看公開面有沒有就地修改的成員(回 void 或 bool 的 Add、Remove、Clear,或索引子 setter)。不可變與唯讀的集合把修改成員做成明確介面實作,公開面沒有] [test:t_arch_template_csharp_rule_shapes]
+   PITFALL:根命名空間有一段、或專案裡有個命名空間跟測試碼用到的名字同名(Types、Shop.Types、Shop.Assert、Shop.System)時,產出的測試專案編不過 [出處:2026-12-08 設計審第三輪,邊界席;同日在夾具重現 CS0118、CS0234] [根因:寫在檔頭的 using 排在外層命名空間之後才被找到,不帶 global:: 的全名會先對到專案自己的命名空間] [修法:每支檔的 using 寫在 namespace 那一行之後、命名空間一律帶 global::,內文的全名也帶;不靠擋根名字] [test:t_arch_template_csharp_rule_shapes]
+   PITFALL:範圍底下有 node_modules 這類大目錄或指回上層的連結時,架構測試光掃目錄就要好幾秒,連結繞圈時可能跑不完 [出處:2026-12-08 設計審第一輪,資源席] [根因:.NET 的整棵樹走訪會跟進目錄連結,而且原本三處各走一次] [修法:範圍只走一次,跳過專案根的 bin 與 obj、node_modules、點開頭的目錄與連結目錄;巢狀的 bin、obj 照走(SDK 照編,設計審第三輪資源席實測)] [test:t_arch_template_csharp_legacy_shape]
+   PITFALL:partial 型別的新半邊從範圍外用 Compile Include 編進來時,新半邊的違規被當成舊檔放過 [出處:2026-12-05 原型實跑後讀產出] [根因:「同名型別在清單外也宣告過就不算舊」那一步只掃 ScopeDirs 底下的檔] [repro:在 C# DDD 範本複本把 partial 的新半邊放在範圍外、專案檔用 Compile Include 編入、只把舊半邊列進清單後跑 dotnet test]
+   PITFALL:Program.cs 用頂層敘述、在裡面直接建基礎設施型別(例:new 一個 DbContext),A03 不紅 [出處:2026-12-08 設計審第三輪,正確性席;同日用探針查] [根因:ArchUnitNET 0.13.5 載入後 Program 這個型別在,但頂層敘述編成的那支進入點方法的本體相依沒算進來(同步、非同步都一樣;控制器的方法本體看得到);函式庫內部哪一步略過沒查] [repro:在夾具展開的專案把 src/Shop.Api/Program.cs 的頂層敘述加一行 new Shop.Infrastructure.Persistence.ShopDbContext(null!) 後跑架構測試,26 過]
+   PITFALL:產出的 ArchUnitNET 測試專案在工具鏈 repo 裡編譯不到,C# 寫錯或 ArchUnitNET API 用錯,這裡的測試全綠也看不出來 [出處:2026-12-08 實作] [根因:預設的測試只比對產出文字;用 dotnet 實跑的那一半要設環境變數才跑,CI 不跑] [repro:LUMOS_ARCH_DOTNET=1 LUMOS_TEST_TIMEOUT=0 python3.14 scripts/test_lumos.py -k arch_template_csharp_fixture]
+   SEE:[[Systems/android-arch-template]] [[Systems/arch-alignment-lens]]
+   PITFALL:實體與聚合根的基底是泛型的專案,G03 與 G05 靜默漏報、G04 連合規的倉儲也報,測試數不是零也沒有警告 [出處:2026-12-08 照採用文件實走的對照實驗] [根因:反射的 IsAssignableFrom 對開放泛型一律回否,聚合根名單變空、G03 的對象被篩光] [修法:認實體與聚合根一律走 Anchors.IsA,錨點是開放泛型時沿基底鏈與介面比泛型定義] [test:t_arch_template_csharp_fixture_scenarios]
++  WHY:框架前綴收 MongoDB.Bson(與 Driver 同列) [出處:2026-12-10 C# 實驗小修第一批 C] [因:Mongo 專案最常見的領域層污染是實體掛 BsonId、BsonElement,這些型別在 MongoDB.Bson 底下,只收 Driver 時 A05、A06 抓不到] [不選:只寫進文件請專案自己加] [test:t_csharp_lab_fixes_batch1]
+ ---
+ # csharp-arch-template
+ 
+ > 白話:C# 後端專案採用「分層加 DDD」目標架構時,用產生器 `lumos arch-template csharp` 照四個開關組出規則節點、`arch_targets` 宣告、舊檔清單與一整個 ArchUnitNET 測試專案。規則與測試的原文都放在 `scripts/templates/csharp-arch-target.md` 這支開關資料檔裡;這篇講這支檔為什麼長這樣。產生器本體、各棧共用的查表與硬套防呆在 [[Systems/android-arch-template]],宣告、舊檔清單與畢業怎麼判在 [[Systems/arch-alignment-lens]]。設計全文在 [[Projects/CSharp架構守衛_計劃]]。
+ 
+ ## 開關與規則數
+ 
+ - 四個開關:`modules`(第一版只收 multi)、`legacy`(all、new-only)、`ddd`(full、lite)、`events`(outbox、none),合起來八種組合。
+ - 規則 25 條分六組(A 相依方向 6、T 交易與訊息 3、G 聚合 7、D 資料傳輸物件 2、N 命名與命名空間 4、P 專案檔 3)。12 條共通;`modules=multi` 多 N03 與 P01–P03;`ddd=full` 多 G01–G06;`events=outbox` 多 T02、T03;兩個都成立再多 G07。四種規則數:full/outbox 25、full/none 22、lite/outbox 18、lite/none 16。
+ - `ddd=lite` 是「不做聚合、實體、值物件這套」,`events=none` 是「沒有領域事件機制」:產出不提用不到的型別(N04 在 lite 改用「不是 record」排除純資料;N02 在 none 只留控制器那半、測試名也不同)。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+index c3fc3fd85..1a1daaa6c 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-12-05
+-updated: 2026-12-09
++updated: 2026-12-10
+ responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條、第一批資安 11 條、指標規則 1 條,資安與指標那 12 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉)、技能文件的〈資安分析器配方〉〈套件弱點稽核〉〈相依套件弱點掃描當資安證據〉〈秘密掃描〉〈污點分析(CodeQL)當資安證據〉(這四段掃描的完整做法在參考檔 `skills/csharp-idioms/security-scans.md`,技能檔本體只留設定配方、硬規則與指路)〈資安自寫規則〉〈指標當驗收證據〉〈效能證據怎麼留〉〈照假設檔寫查詢預算〉〈個資與外洩〉與測試範本(T1 端點授權、T2 資源擁有者,含 T2 的〈再收一種:破壞測試證據〉;T3 照假設檔寫查詢預算,是技能檔那一節的例子與指令細節、不是資安範本) `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(只給審查參考、不接閘);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)、不負責讀效能假設檔與對查詢次數上限的指令本身(在 效能假設檔)
+ aliases: []
+ about_code:
+   - skills/csharp-idioms/checks-catalog.md
+   - skills/csharp-idioms/SKILL.md
+   - configs/ast-grep/csharp-choice/rules-arid/arid.yml
+   - configs/ast-grep/csharp-choice/rules-choice/aor.yml
+   - configs/ast-grep/csharp-choice/rules-choice/api.yml
+   - configs/ast-grep/csharp-choice/rules-choice/lcr.yml
+   - configs/ast-grep/csharp-choice/rules-choice/nul.yml
+@@ -137,20 +137,21 @@ summary: |-
+   PITFALL:複合指派右邊只要是 `new` 就當委派讓開,值型別的累加(`deadline += new TimeSpan(0, 5, 0)`、`total += new Money(5)`)整行沒有壞法可問 [出處:2026-12-09 代碼審第一輪正確性席] [根因:規則只看右邊是不是物件建立,沒看建的是不是委派] [修法:只認委派建立的形狀(恰好一個引數,是 lambda、匿名方法或沒被呼叫的名字);唯一引數是名字的 `new Money(amount)` 看結構跟委派建立分不出來,留在不挑、寫進型錄已知限制] [test:t_cs_choice_b3_samples]
+   PITFALL:複合指派 `CS-82`、`CS-83` 的掃描時間在幾千個方法的類別、幾千支的 else-if 鏈上平方成長,超過推送前 15 秒預算時那支檔記成沒驗到(只提醒、不擋) [出處:2026-12-09 代碼審第一輪邊界席;折入時重現] [根因:認事件接線的兩個條件每一條都要把整個型別的成員看一遍;else-if 鏈在語法樹上一層包一層,往外找迴圈與型別的成本跟深度成正比] [修法:沒有便宜的改法(那幾個條件拿掉會把事件接線挑回來);量到的數與超過預算的規模寫在 [[Projects/CSharp選擇點第三批_計劃]]〈實務隱患〉] [repro:一個類別 4000 個方法各一行 `total += x;`,只跑 `CS-82` 約 8 秒;4000 支沒大括號的 else-if 每支 `x += step;` 整包約 18 秒]
+   WHY:C# 分析器配方(四個套件、禁本地時鐘的清單、19 條 warning 與 5 條降掉的規則)寫成照抄用的三支檔,放技能資料夾的參考檔 `skills/csharp-idioms/analyzer-recipe.md`,技能檔本體〈機檢接線〉只留一段指路(什麼時候讀、一行硬規則);套件版本一律釘死、等級一律 warning、Meziantou 整包先關只開點名的、接完要用一行探針自己驗一次 [出處:[[Projects/CSharp分析器配方_計劃]]〈為什麼〉與〈依據來源〉;使用者 2026-12-09 裁定分析器等級一律只提醒] [因:舊配方(版本寫浮動、四條設成會讓建置失敗的等級、Meziantou 全開)在真實專案對同一段藏了十個毛病的改動報 13 條、真的只有 3 條,而且在三種專案形狀下不是還原失敗就是裝了沒作用;新配方同一段改動報 5 條、5 條都是真的] [不選:照舊寫永遠用最新版;關鍵規則設成會讓建置失敗的等級——既有程式一條違規整個方案就編不過,新增告警閘沒有報告可比;配方全文留在本體——本體有 700 行上限] [代價:釘的版本會過期,要定期重驗;真實專案接上後既有告警多 45 條、一次建置多五六秒;讀者要多開一支檔] [test:t_csharp_idioms_analyzer_recipe_severity]
+   PITFALL:Meziantou.Analyzer 3.0.324 以後的版本裝在 .NET SDK 9 以下的專案,整包不作用:建置成功、一條 MA 開頭的告警都沒有,也沒有任何載入失敗的訊息 [出處:[[Verification/2026-12-09_CSharp分析器配方實跑]]〈結果〉二;官方 3.0.324 發行說明] [根因:3.0.324 起套件裡只剩給新編譯器(Roslyn 5)用的分析器(逐版下載套件看內容:3.0.323 還帶舊編譯器用的那幾份),SDK 9 帶的是舊編譯器;為什麼連一則訊息都沒有,沒查] [觸發:版本寫浮動或升到最新版,而專案還在 SDK 9 以下] [修法:配方釘 3.0.323(兩邊都能用);確定只用 SDK 10 以上才換新版;換完照參考檔〈接完自己驗一次〉看兩條警告是不是都在] [test:t_csharp_idioms_analyzer_recipe_packages]
+   PITFALL:把分析器的套件參照寫進根目錄的 Directory.Build.props 或中央套件管理檔時,方案裡只要有非 C# 的專案(例如 docker-compose 的專案檔),整個方案還原失敗 [出處:[[Verification/2026-12-09_CSharp分析器配方實跑]]〈結果〉二] [根因:根目錄的設定會套到方案裡每一個專案,非 C# 的專案沒有目標框架、吃到套件參照就還原不了(SDK 9 報 Invalid restore input,SDK 10 另外還報 NU1105)] [修法:套件那一組加上只套副檔名是 .csproj 的專案的條件;中央套件管理另外不收浮動版本(NU1011),版本要釘死] [test:t_csharp_idioms_analyzer_recipe_packages]
+   PITFALL:專案開了警告當錯誤時,照分析器配方接上後配方點名的每一條警告都變成建置錯誤(最小方案 23 個);只設 CodeAnalysisTreatWarningsAsErrors=false 救不回來 [出處:[[Verification/2026-12-09_CSharp分析器配方實跑]]〈結果〉二] [根因:警告當錯誤不分來源一律升級;那個只管程式碼分析的開關只認 CA 開頭的規則,VSTHRD、MA、AsyncFixer 的照樣是錯] [修法:把配方點名的規則代號列進不當錯誤的清單(帶上既有值)] [同族:套件稽核開全部模式時的同一個坑(本篇另一行 PITFALL)] [test:t_csharp_idioms_analyzer_recipe_severity]
+   PITFALL:想用 Meziantou 的 MA0032(呼叫時沒給取消權杖就報)補「方法或端點自己沒收取消權杖」這個洞,拿來當閘會擋到一堆合理的寫法、又漏掉真的 [出處:[[Verification/2026-12-09_CSharp分析器配方實跑]] 所附草稿報告第三節;[[Projects/CSharp分析器配方_計劃]]〈不做〉] [根因:它不看手上有沒有權杖可傳,啟動程式、種子資料、前端互通這些本來就沒有權杖的地方都會中(真實專案既有程式 96 條:正式碼 28、測試碼 68);而新寫的「端點沒收權杖、裡面呼叫兩個收得了權杖的方法」它一條都沒報,原因沒查出來,只觀察到漏的兩處都是泛型方法上的選填權杖參數] [修法:配方把它降成建議級,不進閘;這個洞照技能檔 R5 靠審查] [test:t_csharp_idioms_analyzer_recipe_severity]
+   PITFALL:分析器配方的嚴重度片段貼進專案的 .editorconfig 時漏了開頭的區段標頭那一行,整段設定對 C# 檔不生效而且沒有任何訊息;接完自驗的探針只剩 RS0030,看起來跟 Meziantou 沒載入一模一樣 [出處:代碼審第一輪通才席 a2;[[Verification/2026-12-09_CSharp分析器配方實跑]]〈六〉] [根因:EditorConfig 的設定行要在區段標頭底下才套得到檔案;RS0030 原廠預設就是警告所以照報,MA0245 要靠這一段才開] [修法:參考檔〈接完自己驗一次〉改成四列判讀表並寫明怎麼分(標頭漏掉時 CA 開頭的規則也不報、降掉的 VSTHRD200 反而以警告出現;Meziantou 沒載入時其他規則照常)] [同族:禁用清單沒接上時探針只剩 MA0245(本篇下一行)] [test:t_csharp_idioms_analyzer_recipe_severity]
+   PITFALL:分析器配方的專案檔少了把禁用清單接成 AdditionalFiles 的那一行時,本地時鐘的禁用清單整個不作用,建置照樣成功、沒有任何訊息 [出處:代碼審第一輪通才席 a2、a3;[[Verification/2026-12-09_CSharp分析器配方實跑]]〈六〉] [根因:BannedApiAnalyzers 只讀以 AdditionalFiles 加進專案的清單檔,清單檔只是放在根目錄不算;第一版的測試只看套件參照與禁用清單的三行字,沒看這一行,而且用中央套件管理的那一份專案檔原本只有一句散文、沒有範例可以守] [修法:參考檔補上中央套件管理那一份專案檔的完整範例;測試守兩段完整範例各有一行接線且在只套 C# 專案的那一組裡;判讀表寫明只看到 MA0245 代表這個] [test:t_csharp_idioms_analyzer_recipe_packages]
+   PITFALL:技能檔各條規則的機檢欄提到的分析器規則,有幾條不在配方點名的清單裡(Meziantou 整包先關後不會報)或被配方降成建議級,讀的人會以為那件事有規則擋著而不再人工看 [出處:代碼審第一輪通才席 a1;[[Verification/2026-12-09_CSharp分析器配方實跑]]〈六〉] [根因:配方改成整包先關、點名才開,各條的機檢欄是更早寫的、沒有人回頭對;兩邊沒有東西綁在一起] [修法:機檢欄照實寫(配方沒點名的寫明不會報與怎麼自己加開,降掉的寫明不擋);那五條不收進配方,因為真實專案的雜訊沒量過] [影響:測試只看同一行有沒有寫明,同一行提到兩條沒點名的規則而只漏標一條時抓不到] [test:t_csharp_idioms_analyzer_recipe_body_rule_mentions]
++  WHY:SKILL.md 開頭加〈接入清單〉一節,只按順序指路到既有各節與參考檔、不重抄做法 [出處:2026-12-10 C# 全流程實驗發現 G、J] [因:接入步驟散在分析器配方、檢查閘、資安掃描、選擇點各節,探針照紀律區塊找不到 C# 指路,init 也不產〈架構參考 Skills〉] [不選:init 自動改寫消費專案 CLAUDE.md(紀律區塊由安裝流程管,另寫一節會跟它搶)] [test:t_csharp_lab_fixes_batch3]
+ verified_by:
+   - "[[Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門]]"
+   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
+   - "[[Verification/2026-12-08_CSharp停放規則樣本外量測]]"
+   - "[[Verification/2026-12-08_CSharp_OpenTelemetry指標條款_落地]]"
+   - "[[Verification/2026-12-08_CSharp掃描工具實跑與實餵資安證據閘]]"
+   - "[[Verification/2026-12-08_CSharp個資補強實跑]]"
+   - "[[Verification/2026-12-08_CSharp選擇點第三批_開工前硬門]]"
+   - "[[Verification/2026-12-09_CSharp分析器配方實跑]]"
+ ---
+diff --git a/docs/lumos-toolchain-knowledge/Systems/delguard.md b/docs/lumos-toolchain-knowledge/Systems/delguard.md
+index a39175179..2be7e3777 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/delguard.md
++++ b/docs/lumos-toolchain-knowledge/Systems/delguard.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-08-11
+-updated: 2026-09-30
++updated: 2026-12-10
+ about_code_stamp: batch-2026-08-23/2026-08-23/20d0869a4d67
+ aliases: []
+ self_audit: sonnet/2026-08-21
+ tags:
+   - type/system
+   - status/done
+   - risk/守衛面
+   - scope/guards-gates
+ related:
+   - "[[code側刪除傳播守衛_計劃]]"
+@@ -23,20 +23,21 @@ summary: |-
+   KEY:advisory 恆 rc0——crash(`|| true`+except Exception)/timeout(python 內建 deadline,env LUMOS_DELGUARD_DEADLINE,預設 ★15.0s★)/git diff rc≠0 皆降級放行,降級訊息走 stdout;--json 含 tokens/hits/fake_sync/degraded
+   KEY:快照契約=staged index(git grep --cached;diff 帶 -M 與 -c core.quotePath=off -c diff.noprefix=false -c diff.mnemonicPrefix=false);vault-only repo(graph_root=".")靜默 return 0
+   KEY:先驗值 cap=40(DELGUARD_TOKEN_CAP)/top-10(DELGUARD_TOP_N),超 cap 保留高信心逐條+統計行不清零;replay 校準後以數據取代
+   KEY:天花板=只抓「符號消失」型;死碼盲區(符號在、機制停用=存在性比對放行)/行為反轉/純語意矛盾不響——見 [[code側刪除傳播守衛_計劃]] 天花板節能力邊界表;v2 候選=呼叫點判定
+   KEY:排除域與 pre-commit should_exclude 對齊(7 目錄+lock 三檔名),漂移由 t_precommit_whitelist_drift_guard 釘第三份清單;S3 問句同步在 lumos-project-notes skill 退場段(無 delguard 的 repo 靠自律)
+   KEY:★2026-09-05 成功也記帳★([[Projects/第二輪審視六修_計劃]] d3):之前只記 degraded,治理帳 63/63 全是超時,外部稽核誤判成「從沒守到」;實測一般 commit 0.4 秒跑完、近 30 天 646 commit 只 63 次超時;現在跑完記 kind=ok(tokens/hits/secs)
+   KEY:[2026-09-06]★逾時降級的真因是命中行數,不是 token 數★——帳上 30% 執行是逾時降級(守衛在半盲狀態下擋人)。原以為跟 token 數有關,量出來是:6 token/835 命中=9.7 秒、10 token/1615 命中=14 秒(預算 15 秒)、6 token/0 命中=0.3 秒。真因是 git grep 掃進了審查卷證與治理帳:四個常用詞(doctor/lumos/check/node)全 repo 命中 75587 行、7.17 秒,排除 governance/ 與 docs/ 後 7336 行、0.47 秒(15 倍)。★修法第一版是 blocker,已改★:我為了滿足既有漂移守衛,把兩夾一起抄進 pre-commit 的 should_exclude,結果 governance/ 底下 28 支真程式全部從「改 code 沒動圖譜就擋」的硬閘掉出去(審查席在乾淨 clone 實測重現:帶著改動可以直接提交,還原就擋)。★兩份清單語意根本不同★——delguard 那份是「哪裡不算活著的程式」,pre-commit 那份是「哪些檔改了不必配圖譜」。定案:拆成 `_DELGUARD_EXCLUDE_DIRS`(建置產物,與 pre-commit 對齊)與 `_DELGUARD_PROSE_DIRS`(散文帳本,delguard 專用、明令不得複製到 pre-commit),並在測試裡釘死這條。散文清單★只認 repo 根★,不認任何深度——消費專案的 `src/docs/parser.py`、`packages/governance/rules.py` 很可能是真程式(外家席)。★語意也更準★:那兩夾是「講程式的文字」不是程式本身,符號被審查報告提到不代表它還活著 [test:t_delguard_excludes_prose_dirs]。★用罕見詞量不會重現★——第一次我用 cmd_doctor 之類量到 0.75 秒就差點判「已經不慢了」
+   WHY:[2026-09-30 [[Projects/漂移修法補強_計劃]] 第 5 節,代碼審第三輪撤掉]消費專案提交時照樣從工具自裝檔抽被刪名稱、不跳過任何檔:試過讓它跳過「原封不動的工具檔」,三輪代碼審每輪錯一種位置(只比檔名、讀工作目錄、只看改之後、兩態判斷新增行刪除行不對稱),同一類第三次整類拿掉;工具更新造成的誤報照舊,重做前先看 [[Issues/刪除守衛在消費專案把工具更新刪掉的名稱當成專案的]] [test:t_delguard_scans_vendored_files_in_consumer]
+   DEP:[[Systems/cochange-guard]](同型 advisory 前例,Gate CC 鄰位)｜scripts/hooks/pre-commit Gate DG｜find_vault/_cochange_repo_root 共用 helper
+   TEST:t_delguard(scripts/test_lumos.py,85 條:S1 抽取/信心/掃描/S2/S3/fail-open/deadline/邊界輸入/鑑別力翻紅驗證)+t_precommit_whitelist_drift_guard 擴充;全量 2515/0@95c4224
++  WHY:JSON 檔被刪的行只把鍵名當識別字,字串值不抽 [出處:2026-12-10 C# 實驗小修第一批 K] [因:刪掉 .lumos/config.json 裡 init 寫的說明字串(內含 lumos init),被報成被刪符號 lumos 還在筆記裡被提到] [不選:整支 JSON 檔不抽(改名的設定鍵還在筆記裡被提到也值得提醒)] [test:t_csharp_lab_fixes_batch2]
+ verified_by:
+   - "[[Verification/2026-08-11_delguard落地]]"
+   - "[[Verification/2026-08-21_L4交叉審計30節點清帳]]"
+   - "[[Verification/2026-08-21_工具鏈體檢修復批]]"
+ about_code:
+   - scripts/hooks/pre-commit
+   - scripts/lumos
+ ---
+ # delguard — code 側刪除傳播守衛（S1+S2+S3）
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/lint-declaration-health.md b/docs/lumos-toolchain-knowledge/Systems/lint-declaration-health.md
+index 676d16f5b..a2160bb1a 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/lint-declaration-health.md
++++ b/docs/lumos-toolchain-knowledge/Systems/lint-declaration-health.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-07-17
+-updated: 2026-12-06
++updated: 2026-12-10
+ self_audit: sonnet/2026-07-27
+ about_code_stamp: batch-2026-08-23/2026-08-23/4921126118e5
+ tags:
+   - type/system
+   - status/done
+   - risk/守衛面
+   - scope/stack-knowledge
+ related:
+   - "[[Systems/pitfalls-lint-adapter]]"
+   - "[[Systems/lint-version-watch]]"
+@@ -27,20 +27,21 @@ summary: |-
+   KEY:設計哲學=宣告即契約需對帳——lint.json/lint-watch.json/test-layers.json 三個宣告檔都吃「宣告了不存在/跑不動的東西沒人知道」風險;lint-check 是 lint.json 這條的對帳器,同族收口
+   DEP:scripts/lumos cmd_lint_check + _lintcheck_validate｜復用 _lint_run_and_parse(smoke)
+   TEST:t_lintcheck_validate(格式校驗含 value 非 list 誤植案例)+t_lintcheck_cli(無檔rc0/空殼rc1/格式對rc0/smoke抓跑不動rc1/smoke真產SARIF rc0/非JSON rc2);全套 1236 passed
+   WHY:lint-check 與健檢 F 段對 detekt 宣告照指令字面印「實際會怎樣」的提醒(型別資訊缺、等號寫法、Gradle 純 detekt 任務、推送只記錄不擋、多檔拒跑),只提醒不改退出碼;「推送閘接不接得住」改由新增告警閘、風險分級、本判定共用同一支小函式 [出處:[[Projects/Android的detekt規則說實話_計劃]] 設計審 r1] [因:這些落差 detekt 本身不報錯,沒人說就以為有在檢查;Android 專案目前沒有修法,擋了只會訓練人繞過] [不選:記成宣告問題讓 CI 變紅(沒出口的紅);冒煙探針實跑驗規則(改到推送前真的擋那案)] [test:t_lint_detekt_advice_table] [test:t_lintcheck_detekt_advice_output] [test:t_doctor_lint_detekt_advice]
+   WHY:detekt 宣告提醒跟著逗號佔位符改:帶 {LINT_FILES_CSV} 的不印 P1、P2,P2 只看舊 {LINT_FILES} 並指向 {LINT_FILES_CSV},T1 指向 CI 型別檢查範本,新增 T4(宣告有 detekt 而 .github/workflows/ 沒有 detekt<變體> 任務字樣就印型別規則哪裡都沒擋);冒煙取樣跳過分隔字元路徑;{LINT_FILES_CSV} 單獨被引號包住記成格式問題 [出處:2026-11-06 [[Projects/Android的detekt推送前真的擋_計劃]] 範圍 4、5] [因:推送前只擋不用型別的規則,型別規則改由消費專案 CI 擋,沒接的要講出來不讓人以為有在擋;引號疊兩層讓含空白的路徑多出字面引號] [不選:T4 改退出碼(先提醒,REVISIT 2027-02-01 看有沒有人接);叫 T3(代號已被等號寫法用掉)] [test:t_lint_detekt_advice_csv_and_ci] [test:t_lintcheck_smoke_csv]
+   WHY:Android 現成檢查的三則提醒(A1 CI 設定檔裡找不到 Android Lint 的跡象、A2 用 Compose 卻一套 Compose 規則都沒接、A3 宣告的外掛檔不在)另起一則(lint-check 的 --json 仍與 detekt 提醒共用同一個 advisories 字串清單,A 系列條目以 [CI] A1:、[kt 第 N 條] A3: 開頭可分)、不放進 detekt 那支函式與標題 [出處:2026-11-06 Projects/Android現成檢查接上CI與推送前_計劃 設計審 r1] [因:T4 要求宣告裡有 detekt 命令,這三則只要 kt 棧加 Android 專案;混在 detekt 標題底下會誤導] [不選:沿用 T4 只看 .github/workflows/(GitLab、Bitrise 等專案會永遠誤印)] [test:t_lint_android_ci_advice]
+   WHY:A1 用證據模型——CI 設定檔都找不到 Android Lint 跡象(lint 任務名、跟 gradlew 或 gradle 寫在同一邏輯行的 check/build、Azure tasks/gradle action arguments/Bitrise gradle_task 三個欄位值裡的 check/build;CircleCI 的 command 是通用欄位、不收)才提醒,不判斷「有沒有接」;建置檔的 lint 區塊與 lint-baseline.xml 不算跡象 [出處:2026-11-06 code-android現成檢查 r2、r3、r4、r5] [因:設計審 r1、代碼審 r1、r2 三次被字面判斷打穿;OpenSSF Scorecard 官方檢查文件同樣只找已知名字、承認會漏] [不選:逐條解析 Gradle 命令(各寫特例、連輪被打穿);整檔有 gradle 字樣就認 check/build(needs: build、stage: build 讓沒接的專案靜默,r3 三席);建置檔設定當證據(範本第 1、2 步的痕跡,正是沒做第 3 步該提醒的狀態)] [代價:寫了字樣卻沒真的跑也算有跡象,少印提醒] [test:t_lint_android_ci_advice]
+   WHY:lint-check 與健檢把兩支宣告檔一起驗:lint-project.json 的命令必須含 {LINT_SARIF_DIR}、lint.json 的命令不准含它;冒煙不跑整專案命令 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:兩種佔位符寫錯檔會讓命令在錯的模式下跑,結果不是沒報告就是報告沒人讀;冒煙跑完整建置太貴] [test:t_cs_gate_project_decl_validate]
+   WHY:宣告形狀提醒兩則(只提醒不擋):lint.json 裡寫了 dotnet build 而整專案宣告沒有那個副檔名;專案內附的工具太舊不認得整專案宣告檔 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:第一種是舊教法留下的寫法,閘跑起來一定回沒檢查;第二種是推送掛鉤讀專案自己那份工具,宣告寫了也不會生效] [test:t_cs_gate_advisory_and_messages]
+   WHY:Kotlin 專案沒有 kt 宣告時,init 收尾印「Kotlin 規則包與 detekt 沒接」加樣板位置與 lumos doctor,健檢 F 段開頭判一次、成立就印同一句加可貼範本(ast-grep 規則包與 detekt 推送前那條,設定檔指這支 lumos 的工具鏈;沒宣告、有宣告、根目錄另有 eslint 設定都印,沒宣告時取代通用的沒有接 linter);兩邊共用 _KT_LINT_UNWIRED 一組常數與 _kt_lint_unwired 一支判斷,看兩支宣告檔有沒有 kt 鍵,工具鏈本體與壞宣告不印 [出處:[[Issues/新Android專案init不講Kotlin規則沒接]] 2026-12-03 新 Android 小專案全流程實驗] [因:原本只有 eslint 有提醒,Kotlin 專案 init 後一條 Kotlin 規則都沒跑、健檢只說通用的沒接 linter] [不選:init 自動寫 lint.json(工具沒裝時宣告會讓健檢一直唸,[[Projects/消費專案接入靜默失效_計劃]] 的既定裁決);把 Kotlin 塞進 _LINTER_CONFIG_MARKERS(那張表看根目錄的 linter 設定檔,新 Android 專案根本沒有 detekt 設定檔可看)] [test:t_init_kotlin_lint_hint] [test:t_doctor_lint_kotlin_hint] [test:t_doctor_lint_templates_pass_lint_check]
++  WHY:doctor [F]「沒接 linter」第①步照設定檔宣告的技術棧講該接什麼並指到該棧的慣例技能(多平台每個棧各一句);沒有設定檔、讀不了或認不得才給通用清單 [出處:2026-12-10 C# 實驗小修第一批 H] [因:C# 專案被建議 eslint、detekt、ruff,看不出該接 lint.json 與 lint-project.json] [不選:沒設定檔時照相容預設當 C#(那是相容用的預設,不是專案說的)] [test:t_csharp_lab_fixes_batch2]
+ aliases:
+   - lint 宣告健康檢查
+ about_code:
+   - scripts/lumos
+ verified_by:
+   - "[[Verification/2026-08-26_lint接線收口落地]]"
+ ---
+ # lint-declaration-health——lint 宣告健康檢查(收「宣告了跑不動的東西」破口)
+ 
+ > **緣起**:2026-07-17 收窄 lint-watch 後盤點消費專案,使用者指出「宣告了跑不動的東西,也要是被檢測出來的一環」——這正是 lint-watch 空轉([[Issues/lint-watch空轉假綠]])的同病根:**宣告與現實脫鉤,沒有機制逼對帳**。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md b/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md
+index 291ac27bc..27214ec4d 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md
++++ b/docs/lumos-toolchain-knowledge/Systems/lumos-cli-lifecycle.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-06-26
+-updated: 2026-12-08
++updated: 2026-12-10
+ self_audit: sonnet/2026-08-21
+ about_code_stamp: batch-2026-08-23/2026-08-23/de8e7c27fa36
+ responsibility: 負責 lumos 的安裝、更新、初始化與拆除(install、uninstall、update、bootstrap、init、deinit、teardown)以及把工具檔複製進消費專案,連同安裝入口腳本;不負責掛鉤本身的檢查邏輯、也不負責找 3.14 的做法(那是 Systems/python直譯器選擇)
+ tags:
+   - type/system
+   - status/done
+   - risk/不可逆
+   - scope/platform
+ summary: |-
+   WHY:update --dry-run 用目前的工具來源預覽、不拉來源、不寫任何檔,結尾教人帶 --source 與 --no-pull 套用同一份 [出處:[[Projects/update預覽規範檔變更_計劃]]] [因:rtb 規定規範檔改動要先經使用者同意;預覽若先拉來源,會跑拉之前載入的舊程式算、且換掉全機共用工具] [不選:預覽時拉來源再算;每次 update 停下來問] [test:t_update_dry_run_writes_nothing]
+@@ -46,20 +46,24 @@ summary: |-
+   WHY:四支安裝腳本內嵌的找 python 段(跟三支 git 掛鉤逐字相同)取到的不是絕對路徑就當找不到、印原因:安裝腳本自己不洗 PATH,PATH 有空項時 command -v 會回 ./python3.14 這種相對路徑 [出處:governance/review-reports/code-android寫法回合結束檢查/r6-資安-sonnet.md F1] [因:信任邊界見 [[Systems/hook信任邊界]]] [test:t_r6sh_launcher_relative]
+   WHY:紀律範本〈設計與排查〉的 PRIOR-ART 那句後面只接一個短子句「每個機制的依據另寫進計劃〈依據來源〉表(新計劃規格閘與推送前會擋)」,機制定義、出處五種、三處分工寫進 lumos-project-notes skill 第 2 節;消費專案照既有重新注入流程拿到 [出處:[[Projects/計劃依據來源必填_計劃]] 範圍 4] [因:範本每回合注入、已超過瘦身門檻,細節搬進 skill] [test:t_graph_discipline_sources_line]
+   WHY:init 的設定骨架判斷是 Android 專案(建置檔剝完註解後認得 Android 外掛宣告,跟 Android 現成檢查提醒同一套)時,kotlin-junit 與 java-junit 的 run_cmd 給 ./gradlew :YOUR_MODULE:testDebugUnitTest --tests '*{method}',_請先確認 多一句(YOUR_MODULE 換成測試所在模組、有 flavor 時任務名是 test<Flavor>DebugUnitTest、用 ./gradlew tasks --all 看實際名稱);單平台與多平台兩條骨架路徑都改,不是 Android 照舊;佔位用 YOUR_MODULE 不用角括號(在 shell 是轉向) [出處:[[Projects/人裁殺傷力在真實Android專案跑得起來_計劃]] 範圍 3] [因:Android 的頂層 test 不收 --tests,原本的骨架在 Android 專案跑不了單支測試、人裁殺傷力一定失敗] [不選:工具推模組與任務名(任務是每模組、每 flavor 各一條,AGP 9 起只建受測建置類型的任務,會猜錯)] [代價:佔位沒改的話人裁跑殺傷力前會擋下,要人照專案實際填] [test:t_init_android_run_cmd]
+   WHY:install 結尾看目前目錄,在還沒接上的 git 專案裡(沒圖譜,或有圖譜但缺 vendored scripts/lumos、掛鉤目錄 scripts/hooks、CLAUDE.md 任一樣;判準見同行後段)多印一句(走 stderr)叫人在專案根跑 lumos init;enforcement 在專案層沒接上且兩道 git 掛鉤都 inactive 時改建議 init,不再叫人 install --force;兩處共用 _project_wire_cmd 一個判準,有圖譜但缺工具檔、掛鉤目錄 scripts/hooks 或 CLAUDE.md 時給 lumos init --force(不帶 --force 的 init 在既有圖譜上只刷紀律區塊,只建圖譜的專案照做會原地打轉;根目錄本身就是圖譜的獨立圖譜 repo 不算沒接上;bootstrap 中間態與開場掛鉤提醒也照同一判準) [出處:[[Issues/新專案跑install不會提示要init]]] [因:install 只裝機器層、照 install --force 做專案仍接不上,新手繞一圈才知道要 init] [不選:install 自動跑 init(會在沒問的情況下動專案,bootstrap 才有確認步驟);非 git 目錄也提示(不是專案就不猜)] [test:t_install_hints_init_in_uninit_repo,t_enforcement_suggests_init_when_project_unwired,t_enforcement_suggestion_follows_each_condition,t_wire_suggestion_actually_wires_half_project,t_wire_judgment_counts_missing_hooks_dir,t_bootstrap_vendored_project_missing_only_claude_md]
+   WHY:vendor 結尾那圈逐檔複製是唯一的工具檔複製步驟,訊息分三種:專案裡還沒有工具本體 scripts/lumos 時說「裝入工具檔 N 支」(撞到專案自己的同路徑檔另講蓋掉了哪幾支)、既有專案缺檔說「補齊缺的」、內容不同說「換新」,不再說「補齊 installer 漏的檔」 [出處:[[Issues/init印installer漏檔讓人以為安裝出錯]]] [因:舊字樣是 bash 安裝器時代的說法,第一次 init 必然印、看起來像安裝器壞了一半] [不選:只改字樣不分新裝與補檔(既有專案補檔時就看不出缺了哪支)] [test:t_vendor_message_first_init_vs_refill]
+   WHY:按副檔名數技術棧時(init 骨架推測、doctor 技術棧對照、筆記內容審派工詞共用),檔名以 .gradle.kts 結尾的 Gradle 建置腳本不算;一般 .kts 腳本照算 [出處:[[Issues/doctor把gradle建置腳本算成掃不到的測試檔]]] [因:小 Android 專案只有三支建置腳本就過門檻,doctor 唸「有 3 個 .kts 掃不到測試」,那三支不是程式碼也不含測試] [不選:整個 .kts 副檔名不數(一般 Kotlin 腳本會真的漏);只在 doctor 那段排(init 推測與派工詞照樣被灌水)] [test:t_doctor_stack_skips_gradle_build_scripts]
+   PITFALL:取 git 根用 strip()/rstrip("\n") 會把目錄名自己結尾的空白或換行吃掉,同一目錄在 init、bootstrap、deinit、teardown、install 提示算出不同的根(init 會在旁邊另建一整棵、teardown 的來源 repo 守衛比不出相等) [出處:[[Issues/接上判準與取git根的剩餘小毛病]]] [根因:git rev-parse 印路徑原樣加一個換行,各取用點各自去尾] [修法:scripts/lumos 取 git 根一律過 _git_line(只去一個換行);_wt_changed_nofilter 跟收工點名鉤子是逐字複本,兩份留同語意手寫去尾;掛鉤檔另見 [[Issues/取git路徑去尾寫法剩餘不一致]]] [test:t_git_toplevel_keeps_dir_name_trailing_newline]
+   WHY:圖譜資料夾名與 slug 的轉換只走 `_vault_rel`/`_slug_of_vault` 這一對,舊名 docs/knowledge 對到空字串 slug;init 在既有圖譜(非獨立圖譜 repo 根)上一律沿用它的 slug,update 與 doctor 的紀律區塊檢查也走同一對 [出處:[[Issues/舊名圖譜佈局docs-knowledge該移除支援或修init]]] [因:原本 init 只沿用 -knowledge 結尾的名稱、update 與 doctor 各自去尾碼,舊名專案照提示跑 init --force 另長 docs/<repo 目錄名>-knowledge、update 拼成 docs/knowledge-knowledge,原筆記被空圖譜遮住] [不選:移除 docs/knowledge 舊名支援(還在用舊名的專案會直接失效;常用目錄找不到不等於世界上沒有);拿 knowledge 當舊名 slug(既有 docs/knowledge-knowledge 專案會被誤指到 docs/knowledge)] [代價:空字串 slug 是約定,新寫的程式拼圖譜路徑要走 _vault_rel,自己拼 docs/<slug>-knowledge 會在舊名專案上拼錯;手建的 docs/-knowledge 去尾碼也是空的,_slug_of_vault 對它回 None、init 與 update 擋下、doctor 紀律區塊檢查明講推不出(代碼審 r2)] [test:t_wire_suggestion_keeps_legacy_docs_knowledge_vault,t_vault_slug_round_trip_rejects_bare_dash_knowledge]
+   WHY:git 印路徑的旗標(--show-toplevel、--git-common-dir、--absolute-git-dir、--git-path、--show-prefix)輸出一律只去 git 加的那一個換行,連目前結尾固定是 .git 或狀態檔名、strip 結果相同的取用點也統一(scripts/lumos 走 _git_line、掛鉤檔匯入不到就各自 removesuffix);守衛只掃 scripts/lumos 與 Claude 掛鉤 .py,已知沒統一的:危險指令確認掛鉤的 _git_out 包裝函式對所有輸出 strip(守衛看不到包裝函式內部;那處 --git-common-dir 只拿來判在不在暫存根底下、結尾固定是 .git,沒有行為差)、情境探針 scripts/scenario_probe.py 不在掃描範圍(strip 那處取 --absolute-git-dir、結尾固定是 .git 沒有行為差;splitlines 那處讀工具自建的暫存副本)、shell 掛鉤與腳本的命令替換(見 [[Issues/shell掛鉤取git根吃掉結尾換行]]) [出處:[[Issues/取git路徑去尾寫法剩餘不一致]]] [因:兩套寫法並存時新取用點會照抄錯的那套;結構守衛用 ast 在作用域內做污染追蹤(照 Semgrep taint mode),掃 scripts/lumos 與 Claude 掛鉤檔,指派右邊整棵子樹有來源就算,認單雙引號、splitlines、split、不限行距] [不選:逐處判斷有沒有行為差再決定改不改(守衛分不出哪處安全)] [test:t_git_path_strip_guard_cases]
+   PITFALL:lumos init 給 C# 專案的預設測試指令 `dotnet test --filter …` 在根目錄有不只一支方案檔或專案檔時必死(MSB1011),一支測試都跑不到 [出處:2026-12-08 eShopOnWeb 實跑] [根因:設定骨架不看根目錄有幾支方案檔、專案檔] [修法:挑不出來時 run_cmd 留佔位 YOUR_SOLUTION_OR_PROJECT、_請先確認 列候選、印一行提醒(_init_cs_ambiguous;同 Android 的 YOUR_MODULE);恰好一支或同名的方案檔加專案檔照舊] [test:t_init_csharp_ambiguous_solution] [[Issues/測試指令跑不起來被規格閘當成紅]]
++  WHY:init 給 C# 的兩條測試指令骨架都帶 --blame-hang-timeout 120s --blame-hang-dump-type none [出處:2026-12-10 C# 實驗小修第一批 E] [因:csharp-idioms〈選擇點〉強烈建議兩個一起帶,骨架不帶兩邊說法不一;傾印型別要 none 才過得了選擇點開跑前檢查] [test:t_csharp_lab_fixes_batch1]
++  WHY:數技術棧副檔名時,跟 .NET 專案檔(.csproj、.fsproj、.vbproj)同層的 obj、bin 不進去;沒有專案檔的 bin 照算 [出處:2026-12-10 C# 實驗小修第一批 F] [因:init 說看到 69 個 .cs,13 支是 obj 底下的產生檔;Dart 的 bin/main.dart 是原始碼,不能放進共用略過名單] [不選:把 obj、bin 加進共用略過名單] [test:t_csharp_lab_fixes_batch1]
++  WHY:doctor [D] 的紀律範本長度提醒只在工具鏈本體印 [出處:2026-12-10 C# 實驗小修第一批 I] [因:消費專案的範本是 init 裝進來的副本,瘦身提醒與它指的計劃在那邊修不了] [test:t_doctor_discipline_size_reminder]
++  WHY:init 骨架宣告了選擇點涵蓋的語言(Kotlin、C#)就印一行預告:第一個功能先開計劃寫 lands_in,不然推送前擋「無規格」;C# 另指到接入清單 [出處:2026-12-10 C# 全流程實驗發現 X] [因:照規則擋是對的,但探針第一個功能就撞上、init 與 CLAUDE.md 一句都沒講] [不選:只對 C# 預告(Kotlin 走同一道擋)] [test:t_csharp_lab_fixes_batch3]
+ decisions:
+   - content: 機器層 vs 專案層二分:install/uninstall/bootstrap 動機器共用項(~/.local/bin 全域 lumos、~/.claude skills+hooks);init/update/deinit 只動本 repo
+     id: d1
+     context: 同事 onboarding 與多 repo 使用需要分清「一輩子裝一次的機器設定」與「每個 repo 各自要做的」;deinit 反安裝若誤碰機器共用項會傷到其他 repo
+     why_chosen: bootstrap 一鍵把機器層全裝(clone Lumos+全域+skills+repo hooks);init/deinit 對稱只在本 repo 增刪,deinit 明確不碰 ~/.claude,降低反安裝爆炸半徑
+     decided: 2026-06-26
+     valid: true
+   - content: 全域 lumos 與 skills 用 symlink/junction 指向來源 clone(非 copy),graph-discipline.md 則 per-project 注入
+     id: d2
+     context: 工具更新如何傳到夥伴機器;若全 copy 則每次更新都要重裝
+diff --git a/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md b/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
+index f5ef17d85..b032809c6 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
++++ b/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-07-04
+-updated: 2026-12-05
++updated: 2026-12-10
+ self_audit: sonnet/2026-07-24
+ responsibility: 負責新增告警閘的檢查工具那一半:讀 .lumos/lint.json、lint-project.json 與 lint-deps.json 的宣告、檔案命令在改動前後兩份快照各跑一次、整專案命令在兩版各整棵取出的工作樹各跑一次、SARIF 解析合併、指紋與差集、放行檔與 lint-waive、自寫規則的出口閘(rule-check、rule-gap)與四支 SARIF 轉接(含 dotnet-sarif);不負責作弊比對的規則與它接進閘的那一層(test-guard)、閘在代碼審檢查裡的順序與擋下訊息的組法(pitfalls-code-loop)
+ tags:
+   - type/system
+   - status/doing
+   - scope/stack-knowledge
+ related:
+   - "[[pitfalls-code-loop]]"
+   - "[[lumos-refcheck]]"
+   - "[[pitfalls-lint-integration_計劃]]"
+@@ -39,20 +39,21 @@ summary: |-
+   WHY:被程式內註記關掉的告警(SARIF 的 suppressions)與 note 級只在整專案命令這條路分出來:新增的已抑制告警只提醒不擋,note 級不算 [出處:Projects/CSharp檢查閘真的擋_計劃;使用者 2026-12-05 裁「只提醒」] [因:dotnet 的報告會把 pragma 關掉的也列出來,當成告警會誤擋,完全不看又讓人用註記繞過閘] [test:t_cs_gate_suppressed_and_levels]
+   WHY:dotnet 接法由 lumos dotnet-sarif 轉接:它替每個專案指定各自的報告檔並寫涵蓋清單,宣告裡不要自己寫 -p:ErrorLog(工具不擋;寫了會蓋掉轉接指令替每個專案指定的報告檔) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:多個專案寫同一個報告檔會互相蓋掉,實測 5 個專案的方案只留最後一個的結果] [test:t_cs_gate_dotnet_sarif_bridge]
+   PITFALL:整專案命令跑到一半被 Ctrl-C 或關掉終端,取出的兩棵工作樹與建置子程序要收乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 設計審] [根因:建置工具會留常駐程序,工作樹沒登記移除下次建樹會撞名] [修法:第一個訊號溫和收尾並提示再按一次強制結束,建樹被打斷時補跑移除與 prune] [test:t_cs_gate_project_interrupt_cleanup]
+   PITFALL:編譯器對找不到原始檔、沒有進入點這類錯誤不給檔案位置,整專案命令的解析原本把它整條丟掉,編不過的提交被判成乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第一輪兩席各自用本機 dotnet 9 重現] [根因:解析共用檔案命令那一套,取不到位置就略過;假建置工具每條結果都帶位置,測試沒走到] [修法:整專案路徑把沒有位置的 error 收成專案層級的一條,訊息裡取出樹的路徑先拿掉再比] [test:t_cs_gate_project_locless_errors]
+   PITFALL:整專案命令的連帶編譯錯誤原本逐情況判「比不比得出來」,錯誤落在 .cshtml 這類別的副檔名、起點是空樹、改動前沒有報告時都被丟掉,編不過的提交判成乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第二輪三席各自重現,其中一席用 .NET 9 Razor Pages] [根因:每加一種「不比」的條件就多一種漏掉的情況,上一輪補了沒位置的錯誤、這一輪又從另外三種情況漏] [修法:現在那一版的 error 一律進比對,改動前的報告有同一條才抵掉] [test:t_cs_gate_project_error_unified]
+   WHY:連帶的編譯錯誤不看涵蓋清單、副檔名、起點,證明不了改動前就在的一律算新增 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第二輪] [因:error 級代表現在編不過,判錯的代價從「漏擋」換成「多擋一次、可逐筆放行」] [不選:繼續逐情況列出哪些能比——同一類問題連兩輪被打穿] [代價:上游專案改動前編不過時,修好後下游原有的錯誤會被算成新增] [test:t_cs_gate_project_error_unified]
+   PITFALL:方案裡某個專案在編譯器跑之前就失敗(建置前的自訂步驟報錯、外部命令失敗),只要別的專案有交報告,轉接指令就回成功、閘判乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第三輪邊界席用 .NET 9 重現] [根因:建置工具自己的錯誤不寫進編譯器的報告,而轉接指令只數報告份數、不看建置的離開碼] [修法:另叫建置工具寫一份只記錯誤的紀錄檔,把編譯器報告裡沒有的錯誤合成一份報告;離開碼不是 0 而沒有任何 error 時補一條通用的;只算這次寫出的報告] [test:t_cs_gate_dotnet_build_errors]
+   PITFALL:建置紀錄裡看不懂格式的錯誤行留著行首的節點編號,同一條建置錯誤兩次建置編號不同、被當成這次新增,放行的指紋也每次不同 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第四輪整合席、邊界席用 .NET 9 重現] [根因:節點編號只在認得標準格式的那條正則裡去掉,認不得的行整行原樣收進訊息] [修法:解析前一律先去掉行首的節點編號] [test:t_cs_gate_dotnet_build_errors]
+   PITFALL:改到的檔沒被任何報告涵蓋時,落在它上面的 error 跟著整批丟掉,只回沒檢查到而放行 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第四輪資安席用 .NET 9 重現] [根因:涵蓋核對把沒被涵蓋的檔兩邊的結果不分等級全部略過,建置前步驟把錯誤報在改到的檔上、專案沒編到時剛好落進去] [修法:沒被涵蓋的檔上 error 級的結果改進連帶錯誤的比對,warning 級照舊略過] [test:t_cs_gate_project_cross_file_errors]
+   WHY:整專案命令的觸發看這次所有改到與刪掉的檔,連不掃的測試檔也算 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第一輪] [因:連帶的編譯錯誤連測試路徑都算,只改測試檔卻不跑建置的話,測試專案編不過會被判成沒有要檢查的檔] [不選:只看要掃的檔——省一次建置,但文件說照算的錯誤實際上沒人看] [代價:只改測試檔的推送也要等兩次建置] [test:t_cs_gate_project_cross_file_errors]
++  WHY:推送前與記通過前的新增告警那一步乾淨通過時記一筆 lint-new passed,只進本機帳(在本機帳分流白名單) [出處:2026-12-10 C# 實驗小修第一批 Y] [因:帳裡只有放行與擋下,看帳以為從沒跑過,要手跑才證明有跑] [不選:寫進版控帳(每次推送都改版控檔,推完工作目錄就髒)] [test:t_csharp_lab_fixes_batch2]
+ verified_by:
+   - "[[Verification/2026-07-04_pitfalls-lint-adapter]]"
+   - "[[Verification/2026-07-05_csharp-landmark-verify]]"
+   - "[[Verification/2026-09-13_社群規則庫可行性實測]]"
+   - "[[Verification/2026-12-05_CSharp檢查閘實機驗收]]"
+ about_code:
+   - scripts/lumos
+ ---
+ # pitfalls-lint-adapter
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/效能假設檔.md b/docs/lumos-toolchain-knowledge/Systems/效能假設檔.md
+index c46a6d692..581a56ea5 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/效能假設檔.md
++++ b/docs/lumos-toolchain-knowledge/Systems/效能假設檔.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-12-08
+-updated: 2026-12-09
++updated: 2026-12-10
+ responsibility: 負責 lumos perf-assume 的三支子指令:check 驗專案的效能假設檔(.lumos/perf-assumptions.json)格式與過期、profile 把假設檔的端點流量整理成輪廓 JSON、budget 拿專案測試寫的結果檔對每請求查詢次數上限,全部只提醒;不負責連資料庫或監控取數與校正比對(另一篇計劃,還沒做)、不擋推送、不跑專案的測試、不替專案產生假設檔的數字,技能檔那一節的內容歸 Systems/csharp規則包
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/system
+   - status/doing
+   - scope/stack-knowledge
+ summary: |-
+   WHY:三支子指令都只提醒不擋推送,對上限那支(budget)的提醒開頭帶「依假設成立」(驗格式那支的提醒與說明行不帶),結果不能寫進條款的 `[test:]` 當背書 [出處:[[Projects/效能假設檔與查詢預算_計劃]] 範圍 4 與〈之後才能升成擋〉] [因:沒有正式環境資料前假設檔的數字是估的,拿估的數字擋推送,擋到的可能是假設本身] [不選:超過上限就擋推送] [test:t_perf_assume_budget_over_limit_reminds]
+@@ -18,18 +18,20 @@ summary: |-
+   WHY:相關回指查的是集合(每個被指到的欄位只轉一次),對上限那支(budget)的發現套同一個 1000 則上限、要砍時先留提醒 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第二輪] [因:逐次線性掃對方的清單,一個欄位列出九萬個對象就要 47 秒;結果檔六萬個不同路由會印出十幾 MB] [不選:只靠 4 MiB 的大小上限] [test:t_perf_assume_r2_linear_shapes]
+   WHY:偏斜比例的加總開到 1000 位有效數字算,一有進位或捨去就當寫錯 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第二輪] [因:預設的 28 位精度會把超過 1 的加總進位成剛好 1 而放行;不設位數上限則一個指數極小的值就能要走極大的記憶體] [不選:只把精度調高(仍是先進位再比)] [代價:小數位數極多的比例會被當寫錯] [test:t_perf_assume_r2_small_edges]
+   WHY:假設檔所在的目錄進不去時算讀不了、回 2,不當成沒有假設檔 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第二輪] [因:標準庫問存不存在的函式遇到沒有權限也答不存在,檔明明在卻安靜回 0] [不選:沿用問存不存在的函式] [test:t_perf_assume_r2_small_edges]
+   WHY:端點鍵與結果檔路由帶推送前記逃逸帳的那兩串字也算格式錯 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第三輪] [因:印名字的清理函式會把這兩串字拆開,放行的話印出來的鍵跟檔裡的不一樣] [不選:只照單一字元判斷(第二輪這樣改、漏了要好幾個字才成立的情形)] [test:t_perf_assume_r3_small_edges]
+   WHY:問不到假設檔在不在時,沒有權限與其他原因分兩句講,其他原因附系統回報的代號 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第三輪] [因:連結繞圈、路徑太長也會問不到,一律講沒有權限會把人導去查權限] [不選:一句話涵蓋所有原因] [test:t_perf_assume_r3_small_edges]
+   WHY:直接連資料庫取數與校正比對不在這裡,拆成另一篇計劃,實作前要單獨過一次完整設計審 [出處:[[Projects/效能假設檔直接取數與校正_計劃]] 開頭(編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁 2026-12-08,待使用者複核)] [因:連線、寫死的查詢文字、角色檢查那一段三輪設計審都還有重要發現,只讀檔的部分已經收斂] [不選:開第四輪把兩段一起審完]
+   SEE:[[Projects/效能假設檔與查詢預算_計劃]] [[Projects/效能假設檔直接取數與校正_計劃]] [[Systems/csharp規則包]]
+   WHY:假設檔與結果檔只讀一般檔案(跟隨連結),用不等待的方式開、開到之後才判種類,管道、目錄、裝置一律「擋下:」回 2 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第一輪] [因:單純開檔遇到沒有寫入端的具名管道會一直等,大小上限擋不到;先查種類再開中間有時間差] [不選:開檔前先查檔案種類] [test:t_perf_assume_not_regular_file_blocked]
+   WHY:端點鍵與結果檔路由帶控制碼、方向控制字元、零寬字元、孤立代理字元或超過 120 字,整類當格式錯(結果檔是那一列略過),原文不印;三支子指令寫 JSON 走同一個出口,這類字元一律跳脫 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第一輪] [因:輪廓原樣帶出端點鍵,孤立代理字元會讓輸出丟例外、方向控制字元會原樣進終端;逐欄位清理下一輪會從別的欄位被打穿] [不選:只在輪廓那支清理路由(清過的路由跟假設檔的鍵對不起來)] [test:t_perf_assume_dirty_endpoint_keys]
+   WHY:一次最多列 1000 則發現,超過的只算數、最後一則講還有幾則,沒列出的裡面有格式錯時那一則就是格式錯;相關宣告同一個名字只看一次、跟自己相關算沒成對 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第一輪] [因:4 MiB 以內的檔實測可以印出七十幾 MB、或讓比對跑成平方級;只去重擋不住名字都不同的清單] [不選:只去重不設上限] [代價:第 1000 則之後的發現要修掉前面的再跑才看得到] [test:t_perf_assume_correlation_scale_and_cap]
++  WHY:engine 照實寫別家資料庫歸「沒檢查到」回 3,不當格式錯;check 照樣列其他格式錯(有格式錯仍回 2),profile 與 budget 先判格式錯再判沒檢查到 [出處:[[Projects/效能假設檔與查詢預算_計劃]] 2026-12-10 決策] [因:C# 實驗的 Mongo 專案照實寫被判格式錯,誘導人改成 postgresql 說謊] [不選:放行當作檢查過回 0(會讓人以為查詢預算有在看)] [test:t_csharp_lab_fixes_batch1]
++  WHY:engine 寫成 PostgreSQL 的別種拼法(大小寫、postgres、pg、前後空白)判格式錯回 2、教人寫成 postgresql;只有真的別家資料庫才歸沒檢查到回 3 [出處:2026-12-10 代碼審 code-CSharp實驗小修第一批 r1 正確性席] [因:一律歸沒檢查到時,真的 PostgreSQL 專案寫成大寫就永遠不跑查詢預算檢查,訊息還叫人別改] [不選:接受各種拼法自動正規化(其他讀 engine 的地方要跟著改,同類設定也只認一個小寫名)] [test:t_csharp_lab_fixes_batch1]
+ ---
+ # 效能假設檔
+ 
+ 白話:專案把「這張表大概多大、這個端點流量多少、一次請求最多准查幾次資料庫」寫成一份假設檔,`lumos perf-assume` 讀它:檢查寫得對不對、整理成一份給人或 AI 寫查詢前先讀的輪廓、再拿專案測試量到的查詢次數對上限。只讀檔、只提醒;不連資料庫、不跑專案的測試。怎麼在專案裡用,寫在 [[Systems/csharp規則包]] 管的技能檔〈照假設檔寫查詢預算〉一節。
+ 
+ ## 給程式讀的輸出是對外介面
+ 
+ 加 `--json` 時每則結果帶一個代號,讀它的程式會照代號分流,所以**代號改名或挪級別等於破壞相容**,要改就升版本鍵。代號清單不抄在這裡(以程式為準),守它們的測試是各條款綁的 `t_perf_assume_*`。輪廓 JSON 的欄位同理:給不出的值填空值並列進缺口,不補 0——補 0 會被讀成「量到是 0」。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/筆記內容閘.md b/docs/lumos-toolchain-knowledge/Systems/筆記內容閘.md
+index 88a681fe1..8e2acbde9 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/筆記內容閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/筆記內容閘.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-09-27
+-updated: 2026-12-09
++updated: 2026-12-10
+ responsibility: 管筆記內容的機械擋:提交前與推送前擋新寫的程式行號引用、沒寫來源的現況描述(note-shape),以及兩層共用的「範圍裡新寫、終點還在的筆記行」抽取與行判定(區塊、小標題、結構行、內容編號);另管提交前只提醒不擋的否定現況句提醒與它的量測程式、新寫句子寫法提醒(數量句沒掛標記、更正括號指位置);不管程式檔歸屬(那是每支檔有家)、不管推送前判定者怎麼判(那是筆記內容審)
+ aliases: []
+ about_code:
+   - scripts/lumos
+   - scripts/hooks/pre-commit
+   - scripts/hooks/pre-push
+   - .github/workflows/ci.yml
+   - governance/eval/negation-revisit/neg_revisit_measure.py
+ tags:
+   - type/system
+@@ -47,20 +47,22 @@ summary: |-
+   PITFALL:[2026-09-27 設計審 r3 邊界席]共用抽取器回給既有使用者一定要維持兩欄,每支檔有家三處用兩欄拆,多一欄當場出錯 [test:t_node_code_ref_tokens_defaults_unchanged_and_pin_parsed]
+   PITFALL:[2026-09-28 筆記內容審代碼審 r1 外家席]略過開關用「有值就略過」判,設成 0 想表示不略過也會整道跳過;LUMOS_SKIP_NOTE_SHAPE 改成只認 1,跟 LUMOS_SKIP_BOUND_TESTS 等鄰居一致 [test:t_note_audit_code_review_r1_regressions]
+   PITFALL:[2026-09-28 筆記內容審代碼審 r2 兩席]範圍終點找不到原本放行,等於範圍寫錯時整道沒跑;改成跟筆記內容審、每支檔有家一致回 rc2(全 0=刪分支照跳過)。doctor 看 CI 有沒有抓完整歷史要看呼叫那一步的同一個工作項目,整份設定裡有任一處 fetch-depth: 0 會被騙過;切工作項目要認行尾註解與加引號的名字(r3 兩席) [test:t_note_audit_code_review_r2_regressions,t_note_audit_code_review_r3_regressions]
+   PITFALL:[2026-09-28 筆記內容審代碼審收尾,已記漏網]推送範圍那段用了 zip(..., strict=False),專案宣告支援的 Python 3.9 沒有這個參數,跑到就 TypeError;py_compile 抓不到(語法合法),要靜態掃。根因:ruff 沒設目標版本時當 3.10 以上,B905 要求 zip 寫 strict;.lumos/lint.json 已補 --target-version py39 [test:t_lumos_no_zip_strict_for_py39]。2026-09-29 最低版本改成 3.14 之後這條禁令照留:scripts/lumos 要維持 3.9 能解析(開頭的版本檢查才跑得到),ruff 目標版本也維持 py39([[Projects/最低Python版本改3.14_計劃]])
+   PITFALL:[2026-09-30 否定現況句提醒代碼審 r1 外家否決席]新測試讀 skills/ 或本 repo 的注入區塊,消費專案(沒有 skill、注入的是自己的 slug)更新後全套會紅;來源 repo 專用的斷言拆出來掛 _need_src,再用 vendored 檔案集合搭一個消費端跑一次;那支模擬測試在子程序裡不遞迴自己的分支要 raise _SrcOnly,直接 return 會被零斷言守衛擋(推送前全套才會紅) [test:t_negation_hint_consumer_sim,t_no_zero_assertion_return_paths]
+   WHY:[2026-10-15 [[Projects/筆記指令健檢與規格閘小修_計劃]]]否定現況句提醒升到第四版:否定字眼落在條件或時序子句就不唸,只認三個語法記號(收尾括號跳過不停、時與前後面接標點空白行尾或應該須、所在小段以若如果一旦等條件詞開頭且先比 _TRIGGER_STOPWORDS),不加狀態詞白名單 [出處:web 示範把還沒回來時應顯示、還沒重繪前這類畫面時序句唸成現況] [因:使用者要一條收斂得住的規則、不要逐詞白名單;150 行人工判定重跑判真行 0 行被丟] [不選:收當、這時、此時(當前還沒有測試、這時間點還沒有資料是現況句)] [test:t_note_shape_negation_condition_clause]
+   WHY:[2026-10-15 代碼審 code-筆記指令健檢與規格閘小修 r2]否定現況句第四版的子句記號回到統一規則:「時」「前」後面接任何 Unicode 標點都算,只扣並列詞用的斜線、連字號類、底線;「只要」「等到」要配後面的就、才才算條件開頭;量測程式同步 [出處:代碼審 r2 邊界、通才席:明列清單漏了半形句點、引號、括號] [因:逐個列標點會漏,扣掉少數並列符號才收斂] [test:t_note_shape_negation_clause_punct_unicode]
+   WHY:[2026-10-15 代碼審 code-筆記指令健檢與規格閘小修 r3]「只要/等到」的配對字往後找到句末(句號、分號、問驚嘆號或行尾),逗號括號不切;否定句掃描的切段、句末與引號範圍整行先算一次再二分查,一行數千個否定字眼不再二次方;note-shape 判 git 工作目錄改用共用 _is_git_worktree [出處:代碼審 r3 正確性、邊界、通才、資源席] [因:最常見的「只要…,就…」被逗號切斷;每個命中從行首重掃] [test:t_note_shape_negation_paired_across_comma]
+   WHY:提交時的筆記前綴提醒跳過冒號後是空的 RULE: 骨架行,跟 lint 那條路 context_marker_warnings 同一判法;有寫內容的 RULE 行照查 [出處:[[Issues/new-system範本一建好就被提交提醒唸]]] [因:lumos new 範本留空 RULE:,lint 不唸、提交才唸,兩條路判法不一致,照擋下訊息建節點的人一提交就被唸] [不選:範本拿掉空 RULE: 行(範本留空前綴是提示作者有這一類可寫)] [test:t_newsys_template_placeholder_rule_not_hinted_at_commit]
+   WHY:逐提交抽「這個提交自己新寫的筆記行」時,每個提交對上一版的改名清單(第一個、第二個上一版各一批)與只有一個上一版的提交的差異(一批)用 git diff-tree --stdin 批次問完,問不成(git 失敗、輸出形狀不對、提交重複、編號不是 40 個十六進位字元)就整批不收、退回逐個問;取差異的旗標組只留一份常數,逐個問與批次問共用(關外部差異程式的那個旗標例外:照上面那條 PITFALL 直接寫在每一處呼叫的位置,第一版把它收進常數,線上全套測試的守衛紅了才改回) [出處:2026-12-09 [[Projects/體檢變慢_計劃]]] [因:體檢的事後掃描一次看兩百個提交,逐個問是四百多個 git 行程約 24 秒;這個 repo 最近 600 個提交批次與逐個問逐位元組比對零筆不一致] [不選:只讓體檢那條路批次(推送前、線上檢查就會跟體檢走兩套取差異的寫法);照編號以外的線索切段(補丁內容行一定帶前綴字元、改名清單的路徑都在圖譜資料夾底下,只有完整編號行不會撞)] [代價:合併提交只算合併本身新寫的行那一步、第三個以後的上一版、沒有上一版的第一個提交照舊逐個問,問 git 的次數仍隨合併提交數增加] [test:t_notelines_range_batches_git_calls]
++  WHY:doctor S16 不數冒號後是空的 RULE: 骨架行,跟提交時筆記格子那條同一判法 [出處:2026-12-10 C# 實驗小修第一批 M] [因:照 doctor 建議用 lumos new system 開四篇,範本留的空白 RULE: 被唸成 4 條有效 RULE 沒寫 confirmed] [test:t_csharp_lab_fixes_batch2]
++  WHY:RULE 的 [retire:when-symbol:] 路徑帶明確不是 Python 的副檔名時,lint 與提交時的 RULE 生命週期提醒當下就講改用 when-file 或 when-test;沒副檔名的檔不唸 [出處:2026-12-10 C# 實驗小修第一批 T] [因:when-symbol 只認 Python 定義,C# 只看名字出現、寫下去當下就成立;原本只在否定現況句提醒順帶一句] [不選:不是 .py 就唸(工具鏈主程式是沒副檔名的 Python 腳本,會誤報)] [test:t_csharp_lab_fixes_batch2]
+ verified_by:
+   - "[[Verification/2026-09-27_筆記形狀擋落地]]"
+ ---
+ # 筆記內容閘
+ 
+ 白話:筆記裡只留程式碼推不出來的東西。這道閘在提交前與推送前,擋下兩種一看就知道是「程式碼推得出來、而且會過期」的新寫法:指向程式某一行的行號引用,以及沒寫出程式碼答不了之來源的現況描述(FACT/FLOW/DEP 摘要行);掛鉤帶 `--slots` 時,另擋新寫的摘要行缺了必有的格子(筆記格子缺漏)。舊筆記不回頭清,只看這次新寫的行。
+ 
+ 設計、條款、三輪設計審的處置見 [[Projects/筆記形狀擋_計劃]];問題來源與裁定見 [[Issues/筆記把程式現況寫進脈絡而漂移_rtb實測回饋]]。治理帳寫入沒上鎖的問題不在這裡處理,見 [[Issues/治理帳多個寫入者都沒上鎖]]。
+ 
+ 這篇管 `scripts/lumos` 裡的 note-shape 子指令(提交前 `--staged`、推送前與 CI `--diff`)、doctor 開頭那幾行筆記形狀擋提醒(開關、CI 接線、事後掃描,含格子那幾行),以及為它加的共用零件:共用抽取器的三個選項與釘版本解析、refcheck 對釘版本改用那個提交驗、摘要行前綴規則表的來源判定。範圍、上線點、合併的算法本身的家是 [[Systems/每支檔有家]]。另外管三處呼叫它的地方:`scripts/hooks/pre-commit` 裡的筆記形狀擋那一段、`scripts/hooks/pre-push` 裡推送範圍那一次呼叫(2026-10-14 起擋下改成記下、跑完其他閘才在全套之前統一擋,見 [[Projects/推送前一次列出全部擋下原因_計劃]])、`.github/workflows/ci.yml` 的 note-shape 那一步(`--no-verify` 繞過時的後盾;這三支檔的其餘部分各有各的家)。
+diff --git a/scripts/lumos b/scripts/lumos
+index 4797866d3..9f722dc30 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -1631,21 +1631,22 @@ def _gate_event_build(repo_root, gate, kind, note, *, hard=False, head_sha=None,
+ # 新增的閘或種類沒加進來就照舊進版控帳——分錯只會偏吵,不會偏丟(設計審 r2 四席指出黑名單會漏)。
+ # ★code-loop、fix-check、design-loop 永遠不准出現在這裡★:判定類讀者只讀版控帳,讀不到就擋推或判錯迴圈狀態。
+ GOV_LOG_NAME = ".governance-log.jsonl"          # 版控帳(新碼用;舊碼的字面值照留)
+ GOV_LOG_REL = "docs/" + GOV_LOG_NAME            # 版控帳的 repo 相對路徑:要拼「repo 根 + 版控帳」的一律用它(代碼審 code-審查收斂規則 r3 G6、r4 G5)
+ GOV_LOCAL_LOG_NAME = ".governance-local.jsonl"
+ USAGE_LOCAL_LOG_NAME = ".usage-local.jsonl"
+ _LOCAL_LOG_IGNORE_LINES = (GOV_LOCAL_LOG_NAME, USAGE_LOCAL_LOG_NAME)
+ _GOV_LOCAL_PAIRS = frozenset(
+     [("doctor-run", "ran"), ("ledger-growth", "fast"),
+      ("nodehome-check", "passed"), ("drift-check", "passed"),
+-     ("note-shape", "hinted"), ("delguard", "ok"), ("spec-gate", "spec-gate-run"), ("room-guard", "passed")]
++     ("note-shape", "hinted"), ("delguard", "ok"), ("spec-gate", "spec-gate-run"), ("room-guard", "passed"),
++     ("lint-new", "passed")]
+     + [("daily-wrapper", k) for k in ("unreadable", "stale", "step-failed", "watchdog-absent", "watchdog-stale")]
+     + [("note-reread", k) for k in ("reminded", "covered", "none")]
+     # doctor 各段真的會寫 warned 的 check-* 閘(照 run_doctor 的寫入點逐一列,不用前綴比對;
+     # check-j 只寫 shallow-skip 與擋人,不列)
+     + [(g, "warned") for g in ("check-cascade", "check-e1", "check-e2", "check-e3", "check-k",
+                               "check-lint-decl", "check-p2", "check-p2s", "check-p2t", "check-r", "check-revisit",
+                               "check-s", "check-s2", "check-s3", "check-s4", "check-s5", "check-s6",
+                               "check-s7", "check-s8", "check-s9", "check-s10", "check-s11", "check-s16")])
+ 
+ 
+@@ -3858,21 +3859,23 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
+                 _d_bytes = _d_eff.stat().st_size
+                 if _d_bytes > 32768 * 0.75:
+                     warn([f"{_d_eff.name} 有 {_d_bytes} bytes,Codex 整鏈 AGENTS 檔上限 32768、超過會靜默截掉後面——把非必要內容搬走或縮短"],
+                          f"{_d_eff.name} 單這一層就佔整鏈上限 {_d_bytes * 100 // 32768}%(>75%;全域與子目錄另計):",
+                          "縮短該檔或把長內容移到圖譜筆記")
+                 else:
+                     print(f"  {_d_eff.name} {_d_bytes} bytes=整鏈上限 32768 的 {_d_bytes * 100 // 32768}%(只算 repo 根這一層;全域 ~/.codex/AGENTS.md 與子目錄另計,超過靜默截斷)")
+             # 常駐紀律範本長回來要看得見([[Projects/skills提示工程優化_計劃]] S4):07-29 瘦身後 5.1KB,
+             # 09-11 量到 8.2KB 才發現——中間沒有任何一處印過。只在範本所在的來源 repo 印;只提醒、不擋、不進 issues。
+             _d_tpl = repo_root / "scripts" / "templates" / "graph-discipline.md"
+-            if _d_tpl.exists():
++            # 只在工具鏈本體印:消費專案的範本是 init 裝進來的副本,瘦身是工具鏈的事、那邊修不了
++            # (2026-12-10 C# 實驗:新接入的專案健檢 [D] 印了工具鏈的瘦身提醒與它的計劃名)
++            if _is_toolchain_repo(repo_root) and _d_tpl.exists():
+                 _d_tb = _d_tpl.stat().st_size
+                 _d_pct = _d_tb * 100 // _DISCIPLINE_SLIM_BASELINE_BYTES
+                 if _d_tb > _DISCIPLINE_SLIM_BASELINE_BYTES * 1.5:
+                     warn_soft([f"紀律範本 scripts/templates/graph-discipline.md 現在 {_d_tb} bytes,"
+                                f"是上次瘦身後({_DISCIPLINE_SLIM_BASELINE_BYTES} bytes)的 {_d_pct}%"],
+                               "常駐的紀律範本長回五成以上了——它每回合都注入每個專案的 CLAUDE.md/AGENTS.md:",
+                               "再瘦一次:細節搬進 skill 參考檔、範本只留指路(搬家不刪義);見 Projects/skills提示工程優化_計劃")
+                 else:
+                     print(f"  紀律範本 {_d_tb} bytes,是上次瘦身後({_DISCIPLINE_SLIM_BASELINE_BYTES} bytes)的 {_d_pct}%(超過 150% 才提醒)")
+     print()
+@@ -4233,22 +4236,22 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
+                      "接法三步:①裝 @microsoft/eslint-formatter-sarif(eslint 輸出 SARIF 用)②把下面這份存成 .lumos/lint.json "
+                      "③跑 lumos lint-check --smoke 驗它真的跑得動。範本:\n" + _tpl)
+         elif not _lfv["declared"] and _kt_unwired:
+             pass   # 上面 Kotlin 那則已講具體的哪兩樣沒接與範本,不再疊通用的「沒有接 linter」
+         elif not _lfv["declared"]:
+             # ★2026-08-29 誠實化★:原本這裡印綠勾「未宣告跳過」——等於恭喜你沒接 linter。
+             # 沒接的後果是實的:代碼審完全看不到任何 linter 告警,那些本來最便宜就能抓到的
+             # 問題只能靠審查員肉眼。空轉要說出來,而且要說得出下一步,別的 repo 才知道去裝。
+             warn([], "這個 repo 沒有接 linter(.lumos/lint.json 不存在)——代碼審看不到任何 linter 告警,"
+                      "那類最便宜就能抓的問題目前全靠審查員肉眼:",
+-                 "要接的話三步:①先在這個專案裝一個 linter(如 eslint / detekt / ruff / stylelint,"
+-                 "看技術棧)②建 .lumos/lint.json 宣告它怎麼跑、輸出 SARIF 到哪 "
++                 "要接的話三步:①先在這個專案裝一個 linter(" + _lint_stack_advice(_vault_repo_root(env)) + ")"
++                 "②建 .lumos/lint.json 宣告它怎麼跑、輸出 SARIF 到哪 "
+                  "③跑 lumos lint-check --smoke 驗它真的跑得動;接好之後 pitfalls 就會把它的告警"
+                  "帶進審查鏡頭。不打算接也可以,但這是選擇不是預設健康")
+         elif _lfv["bad"]:
+             warn([f"{_lfv['bad'][0]}:{_lfv['bad'][1]}"],
+                  f"{_lfv['bad'][0]} 不是合法 JSON——宣告壞掉=橋整條斷,審查吃不到 lint 告警:",
+                  "修好 JSON;格式規範與真跑驗證:lumos lint-check --smoke")
+             gov_events.append({"gate": "check-lint-decl", "kind": "warned", "hard": False,
+                                "nodes": [], "note": "lint.json parse error"})
+         elif _lfv["problems"]:
+             _fl = [f"[{pr['stack']}] {pr['issue']}" for pr in _lfv["problems"]]
+@@ -4505,21 +4508,23 @@ def _doctor_stale_rules(notes, today=None):
+     舊行也列;superseded 不列。抽成一支是為了測得到去重(代碼審 code-筆記格子第0步 r3 正確性席)。"""
+     import datetime as _dt
+     today = today or _dt.datetime.now(_dt.timezone.utc).astimezone().date()   # 本機日期
+     lines, seen, stems = [], set(), []
+     for rel, n in sorted(notes.items()):
+         if not isinstance(n.fields.get("summary"), str):
+             continue
+         # 續行接回、單行 summary 照判(同 S17 到 S19 的 _note_summary_entries;代碼審 code-筆記格子第3步 r1、r2:
+         # 原本逐實體行判,欄位寫在續行的 RULE 被判成沒寫 [confirmed:])
+         for t in _note_summary_entries(n).values():
+-            if not t.startswith("RULE:"):
++            # 冒號後什麼都沒寫的骨架行(lumos new 範本留的空 RULE:)不是規則,不算(同提交時筆記格子那條的判法;
++            # 2026-12-10 C# 實驗:照 doctor 建議開了四篇 Systems,S16 唸「4 條有效的 RULE 沒寫 [confirmed:]」)
++            if not t.startswith("RULE:") or not t[len("RULE:"):].strip():
+                 continue
+             f = parse_rule_fields(t[len("RULE:"):])
+             if (f.get("status") or "active").lower() == "superseded":
+                 continue
+             sk = _rule_stale_keys(f, today)
+             why = ("[until:] 已過期" if "until" in sk else
+                    "沒寫 [confirmed:](沒有挑戰程式碼的效力)" if not f.get("confirmed") else
+                    f"超過 {_RULE_CONFIRM_STALE_DAYS} 天沒確認" if "confirmed" in sk else None)
+             if why:
+                 lines.append(_esc_clean(f"{rel}:{why}:{(slot_parse(t[5:])['core'] or t[5:])[:40]}", _DOCTOR_LINE_MAX))   # 列句子,欄位常佔滿 40 字;清控制字元(r2 資安席)
+@@ -4923,40 +4928,58 @@ def _doctor_fact_recheck_lines(env, today=None):
+         days = int(m.group(1)) * _FACT_RECHECK_UNIT_DAYS[m.group(2)] if m else \
+             _FACT_RECHECK_DEFAULT_DAYS.get((_slot_vals(sp, "來源") or [""])[0])
+         if rc and not m:
+             out.append(_esc_clean(f"{rel}:{no}:[recheck:{rc[:20]}] 寫不成週期(N天/N週/N月),照來源預設"
+                                   + (f" {days} 天" if days else "(來源也沒寫,不判)"), _DOCTOR_LINE_MAX))
+         if days and (today - conf).days > days:
+             out.append(_esc_clean(f"{rel}:{no}:{pf} 上次確認 {conf.isoformat()},超過 {days} 天:{sp['core'][:40]}", _DOCTOR_LINE_MAX))
+     return out
+ 
+ 
++def _rule_when_symbol_non_py(rest):
++    """[retire:when-symbol:路徑::名稱] 的路徑不是 .py → 寫入當下就提醒改用 when-file 或 when-test。
++    when-symbol 只認 Python 定義,其他語言只看名字有沒有出現,寫下去當下多半就成立(那條 RULE 立刻被判該撤)。
++    原本只在提交時的否定現況句提醒裡帶一句;2026-12-10 C# 實驗:退款 RULE 寫了 C# 的 when-symbol,lint 與 summary-add 都沒講。"""
++    out = []
++    for k, v, _e in slot_parse(rest)["fields"]:
++        if k != "retire" or not v.startswith("when-symbol:"):
++            continue
++        path = v[len("when-symbol:"):].rsplit("::", 1)[0].strip()
++        ext = Path(path).suffix.lower() if path else ""
++        # 只在有副檔名而且不是 Python 時唸:沒副檔名的檔可能是 Python 腳本(工具鏈自己的主程式就是),判 Python 要讀內容,寫入當下不讀
++        if ext and ext not in (".py", ".pyi", ".pyw"):
++            out.append(f"[retire:{v[:60]}] 的路徑不是 Python:when-symbol 只認 Python 的函式或類別定義,其他語言只看名字有沒有出現,"
++                       "寫下去當下多半就成立、這條 RULE 立刻被判該撤——改用 [retire:when-file:路徑] 或 [retire:when-test:路徑::測試名]")
++    return out
++
++
+ def rule_lifecycle_warnings(rest, today=None):
+     """一條 RULE: 行的生命週期檢查,回傳警告清單(不擋)。"""
+     f = parse_rule_fields(rest)
+     out = []
+     # 同一行塞兩條 RULE:,後面那條沒填欄位也會借用前面的(2026-09-21 通才席 F4)
+     if rest.count("RULE:") >= 1:
+         out.append("一行只放一條 RULE:——同一行寫兩條時欄位會混在一起算,"
+                    f"沒填欄位的那條會借用旁邊的而被判過關:{rest.strip()[:40]}")
+     new = slot_is_new(rest)
+     if not new:      # 新文法的截斷與缺鍵由 slot_check 唸(筆記格子),這裡只管舊寫法
+         out += _rule_legacy_shape_warnings(rest, f)
+     st = (f.get("status") or "active").lower()
+     if st == "superseded":
+         if not new:    # 新文法的行([被取代:] 只有新文法才有)由 slot_check 唸,不重複
+             out.append("這條 RULE 標了 [status:superseded],已經沒有挑戰程式碼的效力;"
+                        "留著並寫 [被取代:…](改看哪個節點或決策 節點路徑#dN;沒有接手的寫 [被取代:無 <理由>]),"
+                        "讀的人才知道該去哪裡看"
+                        f":{rest.strip()[:40]}")
+     elif st != "active":
+         out.append(f"[status:{st}] 不是認得的值(只收 active / superseded):{rest.strip()[:40]}")
++    out += _rule_when_symbol_non_py(rest)
+     import datetime as _dt
+     today = today or _dt.date.today()
+     for key, label in (("since", "立的日期"), ("until", "到期日"), ("confirmed", "最後確認")):
+         v = f.get(key)
+         if v and _rule_date(v) is None and not new:
+             out.append(f"[{key}:{v}] 不是合法日期({label}要寫成 YYYY-MM-DD):{rest.strip()[:40]}")
+     stale = _rule_stale_keys(f, today) if st == "active" else []
+     if "until" in stale:
+         out.append(f"這條 RULE 的 [until:{f['until']}] 已經過期({today} 了)還標著 active——"
+                    "確認還要不要留:要留就往後延並補 [confirmed:],不留就刪掉或標 superseded"
+@@ -38712,20 +38735,59 @@ def _diff_range_ends(root, diff_range):
+                                 cwd=str(root), timeout=_disp_git_timeout())
+             return (mb.stdout.strip() or a), b
+         except (OSError, subprocess.TimeoutExpired):
+             return a, b
+     if ".." in r:
+         a, b = r.split("..", 1)
+         return (a or "HEAD"), (b or "HEAD")
+     return r, None
+ 
+ 
++# doctor [F]「沒接 linter」第①步照專案宣告的技術棧講該接什麼(2026-12-10 C# 實驗:C# 專案被建議 eslint/detekt/ruff)。
++# 鍵是 test_profile 名的開頭(node-jest、node-vitest 都對到 node);一句只指路到該棧的慣例技能,不重抄接法
++_LINT_STACK_ADVICE = {
++    "csharp": "C# 接兩支:.lumos/lint.json 跑 ast-grep 規則包(回合結束檢查)、.lumos/lint-project.json 跑 lumos dotnet-sarif(推送前);"
++              "照 csharp-idioms 技能〈回合結束檢查〉〈檢查閘接法〉",
++    "python": "Python 用 ruff 輸出 SARIF;照 python-idioms 技能的接線表",
++    "node": "Node/TS 用 eslint 加 @microsoft/eslint-formatter-sarif;照 node-idioms 技能",
++    "playwright": "Node/TS 用 eslint 加 @microsoft/eslint-formatter-sarif;照 node-idioms 技能",
++    "swift": "Swift 用 SwiftLint --reporter sarif;照 swift-idioms 技能",
++    "dart": "Dart 用 dart analyze 加 lumos dart-sarif;照 dart-idioms 技能",
++    "java": "Java 用 PMD 或 Checkstyle;照 java-idioms 技能",
++    "kotlin": "Kotlin 用 detekt 加 ast-grep 規則包;照 kotlin-idioms 技能",
++}
++_LINT_STACK_ADVICE_GENERIC = "如 eslint / detekt / ruff / stylelint,看技術棧"
++
++
++def _lint_stack_advice(repo_root):
++    """專案 .lumos/config.json 宣告了技術棧 → 那幾個棧該接的 linter 與指路(多平台用「;」接);
++    沒有設定檔、讀不了、沒宣告或平台名打錯 → 舊的通用說法。讀設定走 _platform_decl_cfg(誠實層與選擇點判「有沒有宣告」的同一支;
++    不用 load_platforms:它沒設定時退回 C# 預設,那是相容用的預設,不是專案說的;代碼審 r1 架構對齊)。"""
++    try:
++        cfg = _platform_decl_cfg(repo_root)
++    except (ValueError, OSError, TypeError, RecursionError):   # 例外種類照 _platform_declares
++        return _LINT_STACK_ADVICE_GENERIC
++    if cfg is None:
++        return _LINT_STACK_ADVICE_GENERIC
++    plats = cfg.get("platforms")
++    if isinstance(plats, dict) and plats:
++        names = [spec.get("profile") for spec in plats.values() if isinstance(spec, dict)]
++    else:
++        names = [cfg.get("test_profile")]
++    out = []
++    for n in names:
++        tip = _LINT_STACK_ADVICE.get(str(n or "").split("-")[0]) if n else None
++        if tip and tip not in out:
++            out.append(tip)
++    return ";".join(out) or _LINT_STACK_ADVICE_GENERIC
++
++
+ def _is_toolchain_repo(root):
+     """這個 repo 是不是工具鏈本體(那裡 scripts/lumos 就是產品,不能當成外來的跳過)。
+ 
+     ★判別鍵沿用既有慣例★(見 `_self_repo_origin`):skills/lumos-project-notes/SKILL.md
+     是 user-scope skill 的唯一源,永遠不會被複製進消費專案。"""
+     try:
+         return (Path(root) / "skills" / "lumos-project-notes" / "SKILL.md").is_file()
+     except Exception:
+         return False
+ 
+@@ -39533,37 +39595,40 @@ def _stack_guess():
+         # 反查因此會把一個以 Vue/SQL/PowerShell 為主的專案猜成 symbol_profile csharp——
+         # 值合法、所有檢查都不唸,等於把 r1 修掉的「猜錯沒人知道」換成更隱蔽的版本。
+         # weak=True 表示「這個 profile 不是為這個副檔名而生的,只是碰巧收了它」。
+         weak = bool(sp) and sp != pick
+         out[ext] = {"test": tp_by_ext.get(ext, ""), "symbol": sp,
+                     "human": _STACK_HUMAN.get(ext, ext), "symbol_weak": weak}
+     _STACK_GUESS_CACHE = out
+     return out
+ 
+ 
++_CS_BLAME_HANG_ARGS = " --blame-hang-timeout 120s --blame-hang-dump-type none"
+ _SKELETON_RUN_CMD = {
+     # 骨架裡先給一個「形狀對」的指令當起點——★重點是形狀,不是它在你機器上跑得動★。
+     # xcodebuild 那條刻意寫滿三段(target/類別/方法):少寫一段會讓過濾條件對不到任何測試,
+     # 而那正是 2026-09-09 在第一個 iOS 專案上抓到的假綠來源。
+     # ★也刻意不帶 -quiet★(2026-09-09 r1 折入,實測):-quiet 會把「Executed N tests」那行藏起來,
+     # 而那行是這道閘唯一能證明「真的跑了東西」的證據——帶了 -quiet,跑 1 支跟跑 0 支的輸出一模一樣。
+     "swift-xctest": "xcodebuild test -scheme <你的 scheme> -destination 'platform=iOS Simulator,name=<模擬器名>' -only-testing:<測試 target>/<測試類別>/{method}",
+     "kotlin-junit": "./gradlew test --tests '*{method}'",
+     # Java 專案分 Gradle 與 Maven 兩種建置,骨架先給 Gradle 形(跟 kotlin-junit 同一條,
+     # 混編專案直接沿用);Maven 專案自己換成 `mvn -Dtest='<測試類別>#{method}' test`。
+     # ★本機沒裝 gradle/mvn,這兩條指令沒有實跑核對過★,只保證形狀對(要能只跑一支測試)。
+     "java-junit": "./gradlew test --tests '*{method}'",
+     # ★不帶 `-- RunConfiguration.TreatNoTestsAsError=true` 那段尾巴★(2026-12-07 翻案,Projects/CSharp綁定測試讀結果檔_計劃):
+     # 原本靠它讓「篩選對不到測試」回非零(2026-09-09 dotnet 9.0.117 實測:沒有它時印「No test matches」然後回 0);
+     # 但多測試專案的方案裡,篩選對不到的那個專案也回 1,綁的那支通過照樣判紅。合約測試閘現在改讀結果檔判綁的那支有沒有跑過且通過
+     # (_bound_cs_judge),對不到測試時結果檔裡沒有那一筆、判沒證據,不需要這段尾巴。
+-    "csharp-xunit": "dotnet test --filter FullyQualifiedName~{method}",
++    # 帶 --blame-hang-timeout 與 --blame-hang-dump-type none(2026-12-10 C# 實驗:骨架跟 csharp-idioms〈選擇點〉「強烈建議」說法不一):
++    # 壞法讓測試掛住時由測試平台在 120 秒收掉、不寫傾印檔;選擇點開跑前檢查要求兩個一起而且傾印型別是 none
++    "csharp-xunit": "dotnet test --filter FullyQualifiedName~{method}" + _CS_BLAME_HANG_ARGS,
+     "python": "python3 -m pytest -k {method}",
+     # jest 沒有對應的旗標(29.x 實測:-t 對不到任何測試仍回 0,--passWithNoTests=false 也一樣)——
+     # 這條靠下面的「跑過的證據」比對摘要行,不靠退出碼。
+     "node-jest": "npx jest -t {method}",
+     # Vite 專案(根目錄有 vite/vitest 設定或依賴 vitest)給這條(2026-10-15 [[Projects/前端框架從vue分出_計劃]] F1);
+     # vitest 對不到測試名一樣回 0(5.0.4 實測),靠 _RAN_EVIDENCE 的摘要行判跑過。
+     "node-vitest": "npx vitest run -t {method}",
+     "dart": "flutter test --plain-name {method}",
+     "playwright": "npx playwright test -g {method}",
+ }
+@@ -39575,43 +39640,55 @@ _SKELETON_RUN_CMD = {
+ # 合併時特意★把 scripts 從名單裡拿掉★:它原本只在健檢那份裡,而那是普通的原始碼目錄
+ # ——照舊略過的話,本 repo 自己的 Python 全在 scripts/ 底下,健檢就再也抓不到
+ # 「這個 repo 從沒設 symbol_profile、一直吃 C# 預設」那一條真的問題(實測會從 1 條變 0 條)。
+ # vault 用「目錄名結尾 -knowledge」認,不整個 docs/ 略過(專案可能在 docs/ 放範例程式)。
+ _STACK_SCAN_SKIP = {"node_modules", ".git", "build", "DerivedData", "dist", "vendor",
+                     "Pods", ".venv", "venv", ".gradle", ".build", "target",
+                     "governance", ".lumos"}
+ 
+ 
+ def _stack_scan_skip(name):
++    """數副檔名時一律略過的資料夾(不看鄰居);要看同層有沒有 .NET 專案檔才略過的 obj/、bin/ 另由 _dotnet_output_dir 判
++    (別的技術棧的 bin/ 可能是原始碼,所以不放進這張共用清單;代碼審 r1 架構對齊)。"""
+     return name in _STACK_SCAN_SKIP or name.endswith("-knowledge")
+ 
+ 
++_DOTNET_PROJ_EXTS = (".csproj", ".fsproj", ".vbproj")
++
++
++def _dotnet_output_dir(name, siblings):
++    """跟 .NET 專案檔同一層的 obj/、bin/ 是建置產物(產生的 .cs、編好的組件),不算專案的原始碼。
++    ★只在同層有專案檔時跳★:別的技術棧的 bin/ 可能是原始碼(Dart 的 bin/main.dart),不放進共用略過名單。
++    2026-12-10 C# 實驗:init 說看到 69 個 .cs,其中 13 支在 obj/ 底下(受版控的只有 56 支)。"""
++    return name in ("obj", "bin") and any(f.lower().endswith(_DOTNET_PROJ_EXTS) for f in siblings)
++
++
+ def _stack_ext_counts(root):
+     """數 repo 裡各種程式碼副檔名各有幾個檔。回 {ext: n}。
+ 
+     ★用 os.walk 就地剪枝,不是 rglob 之後再過濾★(r1 單reviewer f5,實測):
+     rglob 會先把 node_modules 底下 2000 個檔全部走過一遍才被丟掉——略過名單對它想排除的
+     正是最大的那幾個目錄完全沒省到。健檢每次都跑這段,大型專案會隨依賴目錄大小線性變慢。"""
+     import os as _os
+     counts = {}
+     known = _stack_guess()
+     # ★lumos 自己安裝進來的檔不算這個專案的技術棧★(2026-09-10,一個小 Vue 專案上實撞):
+     # init 會把 CLI、自己的測試檔和五支 hook 複製到消費專案的 scripts/ 底下,那是八個 .py。
+     # 那個專案自己只有六個 .js,於是健檢反過來唸「你有 8 個 .py,測試設定卻只認 .js」——
+     # 舉的證據全是 lumos 自己的檔,而且專案愈小愈容易被唸,正好唸在剛接入的人臉上。
+     # ★只跳過工具確實安裝的那幾支檔(精確檔名,見 _VENDORED_ALL)★,同目錄底下專案自己的檔照樣算
+     # ——第一版照目錄前綴跳過,代碼審 r1 抓到專案自己的 hook 程式也被一起跳過。
+     _base = _os.path.abspath(str(root))
+     # 工具鏈本體那裡 scripts/lumos 就是產品,一支都不跳;消費專案只跳「內容跟安裝時一模一樣」的工具檔
+     _skip = frozenset() if _is_toolchain_repo(root) else _vendored_state(root)[0]
+     for dirpath, dirnames, filenames in _os.walk(_base):
+-        dirnames[:] = [d for d in dirnames if not _stack_scan_skip(d)]
++        dirnames[:] = [d for d in dirnames if not _stack_scan_skip(d) and not _dotnet_output_dir(d, filenames)]
+         rd = _os.path.relpath(dirpath, _base)
+         for fn in filenames:
+             ext = _os.path.splitext(fn)[1].lower()
+             if ext not in known:
+                 continue
+             # Gradle 建置腳本(build.gradle.kts、settings.gradle.kts)是建置設定,不是程式碼也不含測試——
+             # 算進來會讓小 Android 專案被唸「有 3 個 .kts 掃不到」(Issues/doctor把gradle建置腳本算成掃不到的測試檔)。
+             # 只排 *.gradle.kts,一般 .kts 腳本照算
+             if fn.lower().endswith(".gradle.kts"):
+                 continue
+@@ -39739,21 +39816,21 @@ def _init_test_profile(tp, root):
+ # 骨架給格式、模組用 YOUR_MODULE 佔位(不用角括號:在 shell 是轉向),說明裡講 flavor 與 tasks --all(Projects/人裁殺傷力在真實Android專案跑得起來_計劃 範圍 3)
+ _ANDROID_SKELETON_RUN_CMD = "./gradlew :YOUR_MODULE:testDebugUnitTest --tests '*{method}'"
+ _ANDROID_SKELETON_NOTE = ("偵測到 Android 專案:run_cmd 的 YOUR_MODULE 換成測試所在模組(例 app、feature:search);"
+                           "有 product flavor 時任務名是 test<Flavor>DebugUnitTest,用 ./gradlew tasks --all 看實際名稱。")
+ 
+ 
+ # C# 專案根目錄的方案檔、專案檔讓 `dotnet test` 不帶路徑時挑不出來(MSB1011)→ 工具不猜是哪一支:骨架留佔位(不用角括號:在 shell 是轉向)、
+ # 說明列出候選(2026-12-08 eShopOnWeb 實跑:根目錄 eShopOnWeb.sln、Everything.sln、docker-compose.dcproj,預設指令 0.1 秒必死;
+ # Issues/測試指令跑不起來被規格閘當成紅)。做法同 Android 的 YOUR_MODULE。
+ _CS_SKELETON_PLACEHOLDER = "YOUR_SOLUTION_OR_PROJECT"
+-_CS_SKELETON_AMBIG_RUN_CMD = "dotnet test " + _CS_SKELETON_PLACEHOLDER + " --filter FullyQualifiedName~{method}"
++_CS_SKELETON_AMBIG_RUN_CMD = "dotnet test " + _CS_SKELETON_PLACEHOLDER + " --filter FullyQualifiedName~{method}" + _CS_BLAME_HANG_ARGS
+ _CS_SKELETON_AMBIG_NOTE = ("根目錄有不只一支方案檔或專案檔({cands}),`dotnet test` 不帶路徑會死在 MSB1011、一支測試都跑不到:"
+                            "run_cmd 的 " + _CS_SKELETON_PLACEHOLDER + " 換成要跑的那一支(方案檔或測試專案檔,路徑相對平台根)。")
+ 
+ 
+ def _init_cs_ambiguous(root):
+     """C# 專案根目錄(不往下找)讓 `dotnet test` 不帶路徑時挑不出來的方案檔、專案檔 → 排序過的檔名清單;挑得出來(或一支都沒有)回 []。
+     dotnet 9.0.117 實測(2026-12-08):兩支 .sln、兩支 .csproj、不同名的 .sln 加 .csproj 都回 MSB1011;同名的 .sln 加 .csproj 選方案檔;
+     一支都沒有是另一種錯(MSB1003),不在這裡管。專案檔照 MSBuild 的認法:副檔名以 proj 結尾(.csproj、.fsproj、.dcproj…);方案檔收 .sln 與 .slnx。"""
+     try:
+         names = sorted(e.name for e in os.scandir(root) if e.is_file())
+@@ -39788,20 +39865,37 @@ def _init_cs_note(body, cs_ambig):
+     more = f" 等 {len(cands)} 支" if len(cands) > 8 else ""
+     return _CS_SKELETON_AMBIG_NOTE.format(cands="、".join(_kill_esc(n)[:80] for n in cands[:8]) + more)
+ 
+ 
+ def _init_cs_warn(cs_note, cfg_path):
+     """init 印的那一行提醒:C# 的測試指令留了佔位、要人指定跑哪一支;沒留佔位(cs_note 是空的)不印。"""
+     if cs_note:
+         print(f"  ⚠ C# 的測試指令要你指定跑哪一支:{cs_note}(改 {cfg_path} 的 run_cmd)")
+ 
+ 
++# 平台有自己的接入清單時,init 預告那一行多指一句(C# 實驗 G/J:CLAUDE.md 紀律區塊沒有 C# 指路,接入步驟散在技能文件各節)。
++# 不併進 _CHOICE_LANGS:那張是選擇點的執行設定,這裡只是給人看的指路字串(代碼審 r1 架構對齊)
++_INIT_ONBOARD_HINT = {"csharp-xunit": ";接入步驟看 csharp-idioms 技能的〈接入清單〉一節"}
++
++
++def _init_choice_preview(body):
++    """init 骨架宣告了選擇點涵蓋的語言(_CHOICE_LANGS 的 profile;單平台看 test_profile、多平台看 platforms 各段的 profile)→ 每個語言印一行預告:
++    第一個功能改到正式碼之前要先開計劃寫 lands_in,不然推送前選擇點會擋「無規格」(_choice_push_no_plan)。
++    為什麼要預告:照規則擋是對的,但 2026-12-10 C# 全流程實驗的探針第一個功能就撞上、init 與 CLAUDE.md 一句都沒講(實驗發現 X)。"""
++    plats = body.get("platforms") if isinstance(body.get("platforms"), dict) else {}
++    profs = {body.get("test_profile")} | {p.get("profile") for p in plats.values() if isinstance(p, dict)}
++    for row in _CHOICE_LANGS.values():
++        if row["profile"] in profs:
++            print(f"  ⚠ {row['label']} 的第一個功能:改到 {row['scan_ext']} 正式碼之前,先開計劃(lumos new project <主題>_計劃)並寫 lands_in 指到被改檔的家"
++                  f"——不然推送前選擇點會擋「無規格」{_INIT_ONBOARD_HINT.get(row['profile'], '')}")
++
++
+ def _init_run_cmd(tp, android, cs_ambig=None):
+     """骨架的 run_cmd:kotlin-junit、java-junit 而且是 Android 專案(android() 判,只在用得到時才掃建置檔)→ Android 格式;
+     csharp-xunit 而且根目錄挑不出方案檔(cs_ambig() 回非空,_init_cs_ambiguous)→ 留佔位的那一條;其餘照 _SKELETON_RUN_CMD。"""
+     if tp in ("kotlin-junit", "java-junit") and android():
+         return _ANDROID_SKELETON_RUN_CMD
+     if tp == "csharp-xunit" and cs_ambig is not None and cs_ambig():
+         return _CS_SKELETON_AMBIG_RUN_CMD
+     return _SKELETON_RUN_CMD.get(tp, "")
+ 
+ 
+@@ -39880,20 +39974,21 @@ def _init_config_skeleton(root):
+                     "symbol_profile": guess[ranked[0][0]]["symbol"]}
+     cfg_path.parent.mkdir(parents=True, exist_ok=True)
+     if _ANDROID_SKELETON_RUN_CMD in _j.dumps(body, ensure_ascii=False):   # 有平台給了 Android 格式:說明多一句
+         note += _ANDROID_SKELETON_NOTE
+     cs_note = _init_cs_note(body, cs_ambig)   # 有平台留了 C# 方案檔佔位:說明多一句、列候選(沒有就是空字串)
+     note += cs_note
+     body = {"_請先確認": note, **body}
+     _write_lf(cfg_path, _j.dumps(body, ensure_ascii=False, indent=2) + "\n")
+     print(f"  ✓ 設定骨架 {cfg_path}(★技術棧是推測的,請開檔確認★——猜錯會讓測試掃描與符號檢查靜默失效)")
+     _init_cs_warn(cs_note, cfg_path)
++    _init_choice_preview(body)
+ 
+ 
+ _GLOBAL_CLAUDE_HOOKS = ("check-graph-sync.py", "impact-hook.py", "ci-status-hook.py", "lumos-entry-hook.py", "dispatch-lens-hook.py",
+                         "memory-sweep.py", "bypass-ask-hook.py",
+                         # 收工寫法檢查與它跟收工點名共用的模組:少了 _hookshared.py,安裝副本的收工點名也會匯入失敗而靜默放行;
+                         # 放在下面那段註解之前,因為 t_hook_copy_list_completeness 的正規式讀到第一個半形右括號就停
+                         "stop-lint-hook.py", "_hookshared.py",
+                         # ★共用模組也要複製★(2026-09-08 code-enforcement-obs r1 外家席 blocker):
+                         # 五支 hook 都 `from _hookevent import guard`。沒複製它 → 安裝副本 import 失敗
+                         # → 退回不記事件 → enforcement 對那五列永遠 unknown。★裝了等於沒裝★,
+@@ -50774,20 +50869,35 @@ def _pa_open(root):
+     obj, why = _pa_load(path)
+     if why:
+         return "block", f"效能假設檔讀不了:{why}"
+     if not isinstance(obj, dict):
+         return "block", "效能假設檔讀不了:最外層不是物件"
+     if type(obj.get("version")) is not int or obj["version"] != 1:
+         return "block", "效能假設檔的 version 缺了或不是 1:這版工具只認版本 1"
+     return "ok", obj
+ 
+ 
++_PA_ENGINE_NOT_CHECKED = "engine-not-checked"
++_PA_PG_SPELLINGS = frozenset({"postgresql", "postgres", "pg", "pgsql"})   # 去空白轉小寫後算 PostgreSQL 的拼法
++
++
++def _pa_engine_note(eng):
++    """engine 不是 postgresql 時的說明:這一版只支援 PostgreSQL,其他資料庫沒有查詢預算檢查(沒檢查到,不是格式錯)。"""
++    return (f"這一版只支援 PostgreSQL,其他資料庫(這份寫的是 {_pa_name(eng)})目前沒有查詢預算檢查"
++            "——這是沒檢查到,不是格式錯;engine 照實寫就好,不要為了過檢查改成 postgresql")
++
++
++def _pa_not_checked(findings):
++    """findings 裡有「引擎不支援、沒檢查到」那一筆 → 那一筆;沒有回 None。"""
++    return next((f for f in findings if f.get("code") == _PA_ENGINE_NOT_CHECKED), None)
++
++
+ def _pa_validate(obj, today):
+     """驗假設檔的內容 → findings(level 是 error 格式錯、remind 提醒)。訊息自己帶主詞;端點鍵不合寫法或不是樣板時
+     主詞只寫「第幾個端點」,任何訊息都不印鍵的原文。"""
+     import datetime as _dt
+     F, dropped = [], {"error": 0, "remind": 0}
+ 
+     def add(level, code, subject, msg):
+         if len(F) >= _PA_FINDINGS_MAX:
+             dropped[level] += 1
+             return
+@@ -50816,22 +50926,31 @@ def _pa_validate(obj, today):
+             add("error", code, subject, f"{label} 的 low、expected、high 三個都要有,而且是不小於 0 的" + ("整數" if integer else "數"))
+             return False
+         if not d["low"] <= d["expected"] <= d["high"]:
+             add("error", code, subject, f"{label} 要 low ≤ expected ≤ high")
+             return False
+         unknown(d, "rows", subject)
+         return True
+ 
+     top = "假設檔"
+     unknown(obj, "top", top)
+-    if obj.get("engine") != "postgresql":
+-        add("error", "engine-unsupported", top, "engine 缺了或不是 postgresql(這版只認這一家)")
++    eng = obj.get("engine")
++    if not isinstance(eng, str) or not eng.strip():
++        add("error", "engine-unsupported", top, "engine 缺了或不是字串(這一版只支援 postgresql)")
++    elif eng != "postgresql" and eng.strip().lower() in _PA_PG_SPELLINGS:
++        # PostgreSQL 的別種拼法(大小寫、postgres、前後空白)不是別家資料庫:照舊判格式錯、教人寫成唯一認得的 postgresql
++        # (代碼審 r1:不擋的話會歸「沒檢查到」、還叫人別改;業界同類設定也只認一個小寫名,例 SQLFluff 的 dialect = postgres)
++        add("error", "engine-unsupported", top, f"engine 寫成 {_pa_name(eng)}——PostgreSQL 請寫成 postgresql(全小寫、不帶空白)")
++    elif eng != "postgresql":
++        # 照實寫別家資料庫(例:mongodb)不是格式錯,是這一版沒有那家的查詢預算檢查;歸「沒檢查到」,
++        # 由 _pa_check_cmd/_pa_need 回 3(同新增告警閘「沒檢查到」的結束碼)。2026-12-10 C# 實驗 Mongo 專案照實寫被判格式錯
++        add("note", _PA_ENGINE_NOT_CHECKED, top, _pa_engine_note(eng))
+     if not _pa_num(obj.get("engine_major"), True):
+         add("error", "number-invalid", top, "engine_major 缺了或不是整數")
+     if "calibrate_ratio" in obj and not (_pa_num(obj["calibrate_ratio"]) and obj["calibrate_ratio"] > 1):
+         add("error", "number-invalid", top, "calibrate_ratio 要是大於 1 的數")
+     tables, endpoints = obj.get("tables", {}), obj.get("endpoints", {})
+     if not isinstance(tables, dict):
+         add("error", "value-invalid", top, "tables 要是物件")
+         tables = {}
+     if not isinstance(endpoints, dict):
+         add("error", "value-invalid", top, "endpoints 要是物件")
+@@ -50980,34 +51099,43 @@ def _pa_need(root, kind, as_json, basis=None, to_stderr=False):
+     st, v = _pa_open(root)
+     if st == "none":
+         if to_stderr:
+             print(_PA_NO_FILE, file=sys.stderr)
+         else:
+             _pa_emit(kind, [_pa_note("no-assumptions", "假設檔", _PA_NO_FILE)], as_json, basis)
+         return None, 0
+     if st == "block":
+         _say_block(v)
+         return None, 2
+-    if kind != "check" and any(f["level"] == "error" for f in _pa_validate(v, _dt.date.today())):
+-        _say_block("效能假設檔有格式錯,先跑 lumos perf-assume check 看是哪幾筆")
+-        return None, 2
++    if kind != "check":
++        F = _pa_validate(v, _dt.datetime.now(_dt.timezone.utc).astimezone().date())   # 本地日期,寫法照同檔其他處
++        if any(f["level"] == "error" for f in F):
++            _say_block("效能假設檔有格式錯,先跑 lumos perf-assume check 看是哪幾筆")
++            return None, 2
++        nc = _pa_not_checked(F)
++        if nc is not None:   # 別家資料庫:沒檢查到,回 3(不是格式錯)
++            if to_stderr:
++                print(nc["message"], file=sys.stderr)
++            else:
++                _pa_emit(kind, [nc], as_json, basis)
++            return None, 3
+     return v, None
+ 
+ 
+ def _pa_check_cmd(root, as_json):
+     import datetime as _dt
+     obj, rc = _pa_need(root, "check", as_json)
+     if obj is None:
+         return rc
+     F = _pa_validate(obj, _dt.date.today())
+     _pa_emit("check", F, as_json)
+-    return 2 if any(f["level"] == "error" for f in F) else 0
++    return 2 if any(f["level"] == "error" for f in F) else 3 if _pa_not_checked(F) else 0
+ 
+ 
+ def _pa_jsonable(v):
+     """精確數寫進 JSON:是整數值就寫整數,不然寫小數。"""
+     from decimal import Decimal
+     if isinstance(v, Decimal):
+         return int(v) if v == v.to_integral_value() else float(v)
+     raise TypeError(type(v).__name__)
+ 
+ 
+@@ -69978,20 +70106,32 @@ DELGUARD_TOP_N = 10  # CLI 文字輸出逐條列出上限,其餘併入「另有
+ 
+ 
+ def _delguard_is_diff_header(ln):
+     """True=這行是 unified diff 的檔頭行(--- a/… / +++ b/… / …/dev/null),不是內容行。
+     ★不可寫成 startswith(("---","+++"))★——被刪的 SQL/Lua 註解行 `-- x` 在 diff 裡長成
+     `--- x`,那樣會被當檔頭吃掉、整行 token 靜默漏抽(2026-08-11 code-loop r1 s5 F6)。"""
+     return (ln.startswith("--- a/") or ln.startswith("+++ b/")
+             or ln.startswith("--- /dev/null") or ln.startswith("+++ /dev/null"))
+ 
+ 
++_DELGUARD_JSON_KEY_RE = re.compile(r'"((?:[^"\\]|\\.)*)"\s*:')
++
++
++def _delguard_code_part(path, ln):
++    """這一行裡算「識別字」的部分:JSON 檔只看鍵名,字串值是說明文字或資料、不是符號(其他檔整行照舊)。
++    2026-12-10 C# 實驗:刪掉 .lumos/config.json 裡 init 寫的說明字串(內含「lumos init」),
++    被報成「被刪符號 lumos 還在筆記裡被提到」。"""
++    if not str(path or "").lower().endswith(".json"):
++        return ln
++    return " ".join(_DELGUARD_JSON_KEY_RE.findall(ln))
++
++
+ def _delguard_parse_diff(diff_text, graph_root):
+     """從 staged diff 抽被刪識別字(token)＋vault(graph_root 下 .md)的 +/- 行分流。
+     規則:只吃 `-` 行(跳過檔頭/hunk 頭/binary 檔段);token regex [A-Za-z_][A-Za-z0-9_]{2,};
+     出現在**同一檔** `+` 行的 token 剔除(檔內改名/搬行即刻回收,降誤報;
+     ★per-file 而非全 diff★——否則 CHANGELOG/文件檔提一句就把 code 檔真刪除滅聲,
+     2026-08-11 code-loop r1 C);stopword 表剔除;
+     vault 與排除路徑(node_modules/ bin/ obj/ dist/ build/ __pycache__/ .git/,
+     ★路徑段比對★:`src/robin/` 不得撞 `bin/`)、
+     以及 lockfile(package-lock.json/yarn.lock/pnpm-lock.yaml,與 pre-commit should_exclude 對齊)的檔案不抽 token,
+     vault .md 的 diff 行另收進 vault_diffs 供 S2 純連結欄位判定用。
+@@ -70026,21 +70166,21 @@ def _delguard_parse_diff(diff_text, graph_root):
+             cur, is_v, is_e = _flags(ln)
+             skip = (cur is None) or is_v or is_e or cur.endswith(".md")
+             in_binary = False
+             continue
+         if ln.startswith("Binary files"):
+             in_binary = True
+             continue
+         if skip or in_binary:
+             continue
+         if ln.startswith("+") and not _delguard_is_diff_header(ln):
+-            added.setdefault(cur, set()).update(tok_re.findall(ln))
++            added.setdefault(cur, set()).update(tok_re.findall(_delguard_code_part(cur, ln)))
+     # 第二遍:抽被刪 token(回收表只查同檔)＋vault diff 分流
+     tokens, seen = [], set()
+     vault_diffs, cur, is_vault, is_excl, in_binary = {}, None, False, False, False
+     for ln in lines:
+         if ln.startswith("diff --git"):
+             cur, is_vault, is_excl = _flags(ln)
+             in_binary = False
+             continue
+         if ln.startswith("Binary files"):
+             in_binary = True
+@@ -70050,21 +70190,21 @@ def _delguard_parse_diff(diff_text, graph_root):
+         if is_vault and (ln.startswith("+") or ln.startswith("-")) and not _delguard_is_diff_header(ln):
+             vault_diffs.setdefault(cur, []).append(ln)
+             continue
+         # ★兩遍對稱★:第一遍收 `+` 行(回收表)時非 vault 的 .md 也跳過(見上 skip 判定);
+         # 這裡若漏跳,非 vault .md(如 README.md)的重排 diff 會把散文詞彙當 token 抽出去
+         # (r2 code-loop 折入:N5)
+         if is_vault or is_excl or cur.endswith(".md"):
+             continue
+         if ln.startswith("-") and not _delguard_is_diff_header(ln):
+             fadd = added.get(cur) or frozenset()
+-            for t in tok_re.findall(ln):
++            for t in tok_re.findall(_delguard_code_part(cur, ln)):
+                 if t in _DELGUARD_STOP or t in fadd or t in seen:
+                     continue
+                 seen.add(t); tokens.append(t)
+     return {"tokens": tokens, "vault_diffs": vault_diffs}
+ 
+ 
+ def _delguard_confidence(tokens, repo_root, graph_root, timeout=None):
+     """回 {token: "high"|"low"}。high=staged index 全域消失(排除 vault/排除域後零命中)。
+     單次 git -c core.quotePath=off grep --cached -n -I -w -F -e t1 -e t2 ... --
+     . ':(exclude)<graph_root>' ':(exclude)node_modules' ...;rc>1 視為失敗丟 RuntimeError(上層 fail-open)。
+@@ -91245,20 +91385,24 @@ def _codeloop_lint_new_step(repo_root, diff_range, tier):
+             _gate_event_or_warn(repo_root, _LINT_NEW_GATE_NAME, _kind, str(_note)[:120], hard=False)
+         lv["ai_pending"] = _lint_waivers_ai_pending(repo_root)
+         lv["ai_pending_situation"] = _lint_waivers_ai_pending(repo_root, situation=True)
+         lv["ai_pending_choice"] = _lint_waivers_ai_pending(repo_root, choice=True)
+         if lv.get("autopass"):
+             _gate_failopen(repo_root, "lint-new", lv.get("autopass_reason") or "有檢查命令跑不動")
+         if lv.get("blocked"):
+             return {"blocked": True, "reason_kind": "lint_new",
+                     "reason": lv.get("reason") or "有新增的告警",
+                     "tier": tier, "lint_new": lv}
++        if lv.get("status") == "clean":
++            # 乾淨通過也留一筆(本機帳,_GOV_LOCAL_PAIRS 分流、不進版控帳),看帳才分得出「跑過、乾淨」與「沒跑」
++            # (2026-12-10 C# 實驗:帳裡 lint-new 只有放行那筆,手跑才證明其實每次推送都有跑)
++            _gate_event_or_warn(repo_root, _LINT_NEW_GATE_NAME, "passed", "沒有新增的告警", hard=False)
+     return None
+ 
+ 
+ def _codeloop_pitfalls_tier(repo_root, diff_range):
+     """code-loop check 判定的第 3 步:跑 pitfalls --diff <range> --no-lint --json 取分級 → (pitfalls 的資料, tier, pf_fail)。
+     pf_fail 不是 None 表示 pitfalls 失敗(回非零、沒有 JSON、例外),內容是 fail-open 的那個放行 dict,並已記一筆 fail-open 帳。"""
+     import json as _json
+     import subprocess as _sp
+     import sys as _sys
+     try:
+@@ -93053,21 +93197,21 @@ HELP_WHEN = {
+     "dispatch-lens": "代碼審派工詞的固定席鏡頭:Claude 側 hook 自動叫;Codex 編排時派工前一刻敲 `--arm <base>..<head> --seats N`(子代理開場各領一席,10 分 TTL),派完 `--disarm`。手動看內容給 <base>..<head>(從 base 讀,合約行原文附上、隱藏字元轉成看得見的寫法;base 不在主線→rc4 放行)。",
+     "verify": "比對驗證器檔案指紋與基準線,不符 rc1。",
+     "approve": "刻意改了驗證器,重算指紋寫回基準線並留理由。",
+     "quote-check": "審查報告的引句是不是真的在凍結快照裡;錨不到的不採信。",
+     "link-candidates": "哪些 code 沒有任何筆記連到它,列候選;要不要補由人裁。",
+     "seat-check": "派工單要查的材料,審查報告有沒有都碰到;引句有沒有超出範圍。",
+     "lint-watch": "專案依賴版本落後 registry 最新版了嗎。",
+     "compose-metrics": "Compose 可組合指標有沒有比 baseline 退步。",
+     "macrobench": "Android 專案跑完 Macrobenchmark 後:啟動時間、滑動每幀耗時有沒有比基準變慢(只提醒,不擋)。",
+     "perf-assume": "還沒有正式環境的資料時:把「資料表多大、流量多少、每個端點准查幾次」寫成假設檔,照它做只提醒的檢查(不擋推送;結果都是依假設成立,不能當效能證據)。",
+-    "perf-assume check": "寫完或改完 .lumos/perf-assumptions.json:驗格式(上下界、來源、確認日期、路由樣板),並提醒放太久的假設。格式錯回 2,其餘回 0。",
++    "perf-assume check": "寫完或改完 .lumos/perf-assumptions.json:驗格式(上下界、來源、確認日期、路由樣板),並提醒放太久的假設。格式錯回 2;engine 不是 postgresql 時回 3(這一版只支援 PostgreSQL,其他資料庫沒檢查到,不是格式錯);其餘回 0。",
+     "perf-assume profile": "要一份統一形狀的流量輪廓(JSON)時:--source assumptions 把假設檔轉成輪廓,--window-seconds 給時間窗秒數(沒給當一天)。",
+     "perf-assume budget": "專案的測試寫出每個端點兩種資料量的查詢次數(結果檔)之後:對假設檔的上限、看次數有沒有隨資料量增加;只提醒,每則提醒帶「依假設成立」。",
+     "android-e2e": "Android 專案改了畫面或功能、推送之前,在真機上整套驗收(建置、安裝、UI flow、截圖、穩定性、效能)。平常跑專案裡的 scripts/templates/android-e2e-run.sh,它最後會叫這支判讀。",
+     "android-e2e select": "按功能與使用情境挑這次要跑的 flow、截圖、效能測試與記憶體情境,印成 JSON;範本腳本 --changed、--feature、--case 時會叫它,也可以自己跑來看會挑到什麼。",
+     "android-e2e history": "看本機檢測總表:每次跑驗收(整套或按功能)的時間、版本、挑了哪些情境、哪幾項沒過、證據在哪;可照 --feature、--case 篩。",
+     "android-e2e judge": "範本腳本跑完後判過不過、寫查證紀錄 .lumos/e2e-records/<指紋>.json;只想重判同一份結果時單獨跑。回 0 通過、1 有一段沒過、2 沒寫紀錄。",
+     "android-e2e waive": "推送前的 Android 端到端驗收擋下、確定是誤擋時放行那一版(照擋下訊息印的那一行跑,要寫理由);--list 看所有放行,--ack 把 AI 放行標成看過。",
+     "android-e2e check": "推之前想先知道推送前那道 Android 端到端驗收會不會擋、為什麼擋;印成 JSON,不寫任何東西。",
+     "android-e2e coverage": "補完功能對照表、或改了程式想知道推送時會不會被要求整套跑:列出沒歸屬到任何功能的程式檔、沒有會判情境的功能、沒人用的流程檔與截圖畫面。",
+     "home": "每支程式檔有沒有一篇管它的節點、寫回有沒有落在改到那支檔的那一篇(提交前與推送前擋新違規)。",
+diff --git a/scripts/templates/csharp-arch-target.md b/scripts/templates/csharp-arch-target.md
+index 6d8d61af2..ada1d4686 100644
+--- a/scripts/templates/csharp-arch-target.md
++++ b/scripts/templates/csharp-arch-target.md
+@@ -218,21 +218,21 @@ internal static class Layers
+     public static readonly IObjectProvider<IType> ApplicationLayer = Types().That().ResideInAssembly(ApplicationAssembly).As("應用層");
+     public static readonly IObjectProvider<IType> InfrastructureLayer = Types().That().ResideInAssembly(InfrastructureAssembly).As("基礎設施層");
+     public static readonly IObjectProvider<IType> ApiLayer = Types().That().ResideInAssembly(ApiAssembly).As("API 層");
+ === code *
+ 
+     /// <summary>領域層的命名空間(含底下各層)。</summary>
+     public const string DomainNamespace = @"^{{ROOT_RE}}\.Domain(\.|$)";
+ 
+     /// <summary>不准出現在領域層與應用層的框架(EF Core、ASP.NET Core、資料庫驅動與資料存取套件)。這是一份前綴清單,不是偵測:
+     /// 只認得列在這裡的幾家,專案用別的 ORM 或驅動要自己加。命名空間(A05、A06)與套件名(P02)都拿這一條比。</summary>
+-    public const string FrameworkNamespaces = @"^(Microsoft\.(EntityFrameworkCore|AspNetCore|Data\.Sqlite|Data\.SqlClient)|System\.Data\.SqlClient|Npgsql|MySql\.Data|MySqlConnector|Oracle\.ManagedDataAccess|MongoDB\.Driver|Pomelo\.EntityFrameworkCore|Dapper)(\.|$)";
++    public const string FrameworkNamespaces = @"^(Microsoft\.(EntityFrameworkCore|AspNetCore|Data\.Sqlite|Data\.SqlClient)|System\.Data\.SqlClient|Npgsql|MySql\.Data|MySqlConnector|Oracle\.ManagedDataAccess|MongoDB\.(Driver|Bson)|Pomelo\.EntityFrameworkCore|Dapper)(\.|$)";
+ 
+     /// <summary>「型別名以這幾個字之一結尾」的正規式(用 | 分開)。泛型型別在組件裡的名字帶反引號加個數的尾巴(PagedResponse`1),
+     /// 先讓過那段尾巴再比結尾;直接用 HaveNameEndingWith("Response") 看不到泛型型別。</summary>
+     public static string NameEndsWith(string alternatives) => "(" + alternatives + @")(`[0-9]+)?$";
+ === code legacy=new-only
+ 
+     /// <summary>規則主詞用的條件:不在舊檔清單上(舊檔照舊鄰居審,這裡跳過;被相依的對象照整層算,不扣)。</summary>
+     public static bool NotLegacy(IType type) => !LegacyList.IsLegacy(type.FullName);
+ === code *
+ 
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index c8147f433..81e04376c 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -71887,37 +71887,43 @@ def t_templates_no_stopped_canary_phrases():
+     check("設計審參考檔「護欄」段沒有停用前的 canary 口徑", bool(sec) and not live_lines(sec), "\n".join(live_lines(sec))[:400])
+     pnr = (root / "skills" / "lumos-project-notes" / "reference.md").read_text(encoding="utf-8")
+     check("查圖譜參考檔開頭不寫入口頁行數(會漂)", not _re.search(r"SKILL\.md(（|\()\d+ 行", "\n".join(pnr.splitlines()[:5])), "")
+ 
+ 
+ def t_doctor_discipline_size_reminder():
+     """[skills提示工程優化 S4] doctor 紀律區塊那段印「紀律範本現在幾 bytes、是上次瘦身基線的幾 %」;
+     超過 150% 印成提醒(warn_soft:不擋、不進 issues);範本不在(消費專案)就不印。
+     翻紅釘:把門檻判斷改成恆 False → ①翻紅;把整段拿掉 → ①②翻紅。"""
+     import subprocess as _sp
+-    def mk(tpl_bytes):
++    def mk(tpl_bytes, toolchain=True):
+         root = Path(tempfile.mkdtemp(prefix="gctl-dsz-"))
+         v = root / "docs" / "t-knowledge"
+         for sub in ("Systems", "MOC"):
+             (v / sub).mkdir(parents=True)
+         (v / "MOC" / "idx.md").write_text("---\ntype: moc\n---\n# idx\n", encoding="utf-8")
+         if tpl_bytes:
+             (root / "scripts" / "templates").mkdir(parents=True)
+             (root / "scripts" / "templates" / "graph-discipline.md").write_text("x" * tpl_bytes, encoding="utf-8")
++        if toolchain:   # 工具鏈本體的判別鍵(_is_toolchain_repo)
++            (root / "skills" / "lumos-project-notes").mkdir(parents=True)
++            (root / "skills" / "lumos-project-notes" / "SKILL.md").write_text("x\n", encoding="utf-8")
+         return v
+     def doc(v):
+         r = _sp.run([sys.executable, GRAPHCTL, "--vault", str(v), "doctor"], capture_output=True, text=True)
+         return r, r.stdout + r.stderr
+     r_big, o_big = doc(mk(9000))
+     check("①範本長回五成以上 → 印提醒,講出現在大小與基線", "長回五成以上" in o_big and "9000 bytes" in o_big and "5256 bytes" in o_big, o_big[-1200:])
+     r_ok, o_ok = doc(mk(5000))
+     check("②沒超過 → 只印一行大小,不提醒", "紀律範本 5000 bytes" in o_ok and "長回五成以上" not in o_ok, o_ok[-1200:])
++    _r_cs, o_cs = doc(mk(9000, toolchain=False))
++    check("②之二 消費專案(範本是 init 裝進來的副本)→ 不印瘦身提醒,也不印範本大小那行",
++          "長回五成以上" not in o_cs and "紀律範本" not in o_cs, o_cs[-1200:])
+     check("③提醒不算 issues:兩種情況的收尾 issues 數相同",
+           [l for l in o_big.splitlines() if "issues" in l and "圖譜" in l][-1:] == [l for l in o_ok.splitlines() if "issues" in l and "圖譜" in l][-1:],
+           o_big[-300:] + "\n----\n" + o_ok[-300:])
+     r_no, o_no = doc(mk(0))
+     check("④沒有範本(消費專案)→ 不印這段", "紀律範本" not in o_no, o_no[-600:])
+ 
+ 
+ def _lens_mod():
+     """載入 governance/eval/lens-utilization/recount.py(檔名不是合法模組名,用 SourceFileLoader)。"""
+     import importlib.util
+@@ -147246,21 +147252,21 @@ def t_perf_assume_check_number_and_date_validity():
+     def run(path, key, val, top=False):
+         a = _pa_sample()
+         d = a
+         for p in ([] if top else path):
+             d = d[p]
+         d[key] = val
+         with tempfile.TemporaryDirectory(prefix="gctl-pa-") as td:
+             return _pa_check(td, a)
+     bad = [("列數預期 -5", T + ("rows",), "expected", -5), ("校正門檻是 1", (), "calibrate_ratio", 1),
+            ("確認日期 2026-02-30", E, "confirmed", "2026-02-30"), ("確認日期是後天", E, "confirmed", _pa_day(2)),
+-           ("引擎是 mysql", (), "engine", "mysql"), ("種類數 1.5", C, "distinct", 1.5), ("空值比例 7", C, "null_frac", 7),
++           ("引擎是空字串", (), "engine", ""), ("種類數 1.5", C, "distinct", 1.5), ("空值比例 7", C, "null_frac", 7),
+            ("尖峰小於平常預期", E, "peak_rps", 5), ("列數是布林", T + ("rows",), "expected", True),
+            ("上限是字串", E, "max_queries_per_request", "2"), ("上限是小數", E, "max_queries_per_request", 2.5),
+            ("讀寫別不認得", E, "rw", "both"), ("偏斜清單是空的", C, "skew", {"kind": "top", "top": []}),
+            ("偏斜加起來超過 1", C, "skew", {"kind": "top", "top": [0.7, 0.4]}), ("錯誤率 1.5", E, "error_rate", 1.5),
+            ("引擎主版本是字串", (), "engine_major", "18")]
+     for why, path, key, val in bad:
+         rc, f, out = run(path, key, val, top=(path == ()))
+         check(f"S28 {why} → 格式錯、回 2", rc == 2 and len(_pa_codes(f, "error")) >= 1, out)
+     rc, f, out = run(C, "null_frac", 7)
+     a = _pa_sample()
+@@ -147275,20 +147281,23 @@ def t_perf_assume_check_number_and_date_validity():
+         rc, f, out = run(path, key, val, top=(path == ()))
+         check(f"S28 {why} → 沒有格式錯", rc == 0 and _pa_codes(f, "error") == [], out)
+     with tempfile.TemporaryDirectory(prefix="gctl-pa-") as td:
+         import json
+         txt = json.dumps(_pa_sample()).replace('"expected": 20', '"expected": 1e999999')
+         check("★前置★ 換進了超大指數", "1e999999" in txt, "")
+         _pa_write(td, txt)
+         r = _pa_run(td, "check", "--json")
+         check("S28 每秒次數寫成 1e999999 → 格式錯、回 2、沒有錯誤堆疊", r.returncode == 2 and "Traceback" not in r.stderr
+               and '"error"' in r.stdout, r.stdout + r.stderr)
++    rc, f, out = run((), "engine", "mysql", top=True)
++    check("S28 引擎是 mysql → 一行說明只支援 PostgreSQL、不是格式錯、回 3", rc == 3 and _pa_codes(f) == ["engine-not-checked"]
++          and "只支援 PostgreSQL" in f[0].get("message", ""), out)
+     rc, f, out = run(E, "confirmed", _pa_day(1))
+     check("S28 確認日期是明天 → 一行提醒、回 0", rc == 0 and _pa_codes(f) == ["confirmed-tomorrow"], out)
+     rc, f, out = run(E, "owner", "team-a")
+     check("S28 端點多一個鍵 owner → 一行提醒列出 owner、回 0", rc == 0 and _pa_codes(f) == ["unknown-key"]
+           and "owner" in f[0].get("message", ""), out)
+     for key, code in (("GET orders/{id}", "route-no-leading-slash"), ("GET /orders/12345", "route-numeric-segment")):
+         a = _pa_sample()
+         a["endpoints"][key] = a["endpoints"].pop("GET /orders/{id}")
+         with tempfile.TemporaryDirectory(prefix="gctl-pa-") as td:
+             rc, f, out = _pa_check(td, a)
+@@ -147682,21 +147691,21 @@ def t_perf_assume_check_shape_and_boundary_edges():
+         ("最小例", lambda a: None, []),
+         ("rows 少了 low", lambda a: T(a)["rows"].pop("low"), [("error", "rows-bounds")]),
+         ("rows 不是物件", lambda a: put(T(a), "rows", 5), [("error", "rows-bounds")]),
+         ("rows 裡有不認得的鍵", lambda a: put(T(a)["rows"], "mid", 1), UNK),
+         ("rows 上界剛好 10 的 15 次方", lambda a: put(T(a)["rows"], "high", 10 ** 15), []),
+         ("rows 上界超過 10 的 15 次方", lambda a: put(T(a)["rows"], "high", 10 ** 15 + 1), [("error", "rows-bounds")]),
+         ("engine_major 是小數", lambda a: put(a, "engine_major", 18.5), ERR_N),
+         ("calibrate_ratio 是字串", lambda a: put(a, "calibrate_ratio", "x"), ERR_N),
+         ("calibrate_ratio 是布林", lambda a: put(a, "calibrate_ratio", True), ERR_N),
+         ("表與端點都空", lambda a: (put(a, "tables", {}), put(a, "endpoints", {})), [("remind", "empty")]),
+-        ("都空但另有格式錯 → 不再說它是空的", lambda a: (put(a, "tables", {}), put(a, "endpoints", {}), put(a, "engine", "mysql")),
++        ("都空但另有格式錯 → 不再說它是空的", lambda a: (put(a, "tables", {}), put(a, "endpoints", {}), put(a, "engine", "")),
+          [("error", "engine-unsupported")]),
+         ("只有表是空的", lambda a: put(a, "tables", {}), []),
+         ("只有端點是空的", lambda a: put(a, "endpoints", {}), []),
+         ("growth_per_month 是負數", lambda a: put(T(a), "growth_per_month", -1), ERR_N),
+         ("growth_per_month 是負的小數", lambda a: put(T(a), "growth_per_month", -0.5), ERR_N),
+         ("avg_row_bytes 是負數", lambda a: put(T(a), "avg_row_bytes", -1), ERR_N),
+         ("兩個選填數字是合法小數", lambda a: (put(T(a), "growth_per_month", 1.5), put(T(a), "avg_row_bytes", 120.5)), []),
+         ("tables 不是物件", lambda a: put(a, "tables", []), ERR_V),
+         ("endpoints 不是物件", lambda a: put(a, "endpoints", []), ERR_V),
+         ("一張表的宣告不是物件", lambda a: put(a["tables"], "public.orders", 5), ERR_V),
+@@ -147994,21 +148003,21 @@ def t_perf_assume_correlation_scale_and_cap():
+         rc, f, out = _pa_check(td, a)
+         check("S45 上限之後才出現格式錯時 check 回 2", rc == 2 and f is not None and len(f) == cap + 1, f"{rc} {out[-200:]}")
+ 
+ 
+ def t_perf_assume_r1_small_edges():
+     """[S28][S1][S3][S6][S20][S45] 代碼審第一輪補的小邊界:只有不認得的鍵時照樣提醒假設檔是空的、選填欄位寫成 null 一律算寫錯、
+     巢狀大括號的樣板段整段拿掉、時間窗的訊息講明上限、嚴格 JSON 讀法不給參數時小數照舊讀成浮點數、文件講 --json 的話對得上程式。"""
+     print("t_perf_assume_r1_small_edges")
+     F = _pa_v({"version": 1, "engine": "postgresql", "engine_major": 18, "foo": 1})
+     check("S28 表與端點都沒有、另有不認得的鍵 → 兩則提醒都出現", sorted(x[1] for x in F) == ["empty", "unknown-key"], str(F))
+-    F = _pa_v({"version": 1, "engine": "mysql", "engine_major": 18})
++    F = _pa_v({"version": 1, "engine": "", "engine_major": 18})
+     check("S28 表與端點都沒有、另有格式錯 → 只報格式錯,不疊「是空的」", [x[1] for x in F] == ["engine-unsupported"], str(F))
+     a = _pa_sample(latency_budget_ms=None)
+     F = _pa_v(a)
+     check("S1 latency_budget_ms 寫成 null → 格式錯(跟其他選填欄位一致)", [(x[0], x[1]) for x in F] == [("error", "number-invalid")], str(F))
+     for key, ok in (("GET /a/{x{y?}}", True), ("GET /a/{x?{y}}", True), ("GET /a/{x{y}}?z", False), ("GET /a/{{x}?", False)):
+         a = _pa_sample()
+         a["endpoints"] = {key: a["endpoints"]["GET /orders/{id}"]}
+         F = _pa_v(a)
+         check(f"S3 巢狀大括號 {key} → {'放行' if ok else '格式錯'}", (F == []) if ok else [x[1] for x in F] == ["route-not-template"], str(F)[:300])
+     import tempfile
+@@ -182649,21 +182658,22 @@ def t_bound_tests_cs_trx_bracket_names():
+         _ck_cleanup(root.parent)
+ 
+ 
+ def t_bound_tests_cs_skeleton_run_cmd_multi_project():
+     """[CSharp綁定測試讀結果檔 S2] C# 的內建測試指令與跑過證據那一列的修法提示不再教人加 TreatNoTestsAsError;那一列不另帶 read_results 旗標。
+     另跑一次:內建指令照字面交給假的 dotnet(兩個測試專案、篩選只對到一個:一份結果檔有綁的那支 Passed、一份零筆、結束碼 0)→ 綠;
+     同一個方案帶舊尾巴(假的 dotnet 照工作十的實測回 1)→ 紅。判準來源:計劃〈預期值表〉S2(工作十實測)。
+     應抓到的錯:只改文件沒改內建指令、修法提示還在教加尾巴、內建指令的篩選傳不到 dotnet。"""
+     m = _load_lumos_inproc()
+     skel = m._SKELETON_RUN_CMD["csharp-xunit"]
+-    check("S2 C# 內建測試指令是 `dotnet test --filter FullyQualifiedName~{method}`(不帶尾巴)", skel == "dotnet test --filter FullyQualifiedName~{method}", skel)
++    check("S2 C# 內建測試指令是 `dotnet test --filter FullyQualifiedName~{method}` 加掛住收掉的兩個參數(不帶尾巴)",
++          skel == "dotnet test --filter FullyQualifiedName~{method} --blame-hang-timeout 120s --blame-hang-dump-type none", skel)
+     spec = m._RAN_EVIDENCE["csharp-xunit"]
+     check("S2 跑過證據 C# 那一列的修法提示不再教人加 TreatNoTestsAsError", "TreatNoTestsAsError" not in spec["fix_hint"], spec["fix_hint"])
+     check("S2 跑過證據 C# 那一列沒有 read_results 這類旗標(走判定表只看語言表那一列);保尾巴的樣式照留",
+           "read_results" not in spec and "reads_trx" not in spec and spec["re"] == r"Passed:\s*[1-9]", str(sorted(spec)))
+     root = _bcs_repo(cfg=_bcs_cfg(skel))
+     fake = root.parent / "fakebin"
+     fake.mkdir()
+     # 假的 dotnet:從 `FullyQualifiedName~<名>` 取測試名交給假的測試指令;參數帶 TreatNoTestsAsError=true 時回 1(工作十:篩選對不到的那個專案回 1)
+     (fake / "dotnet").write_text(f"#!{sys.executable}\nimport os, subprocess, sys\n"
+                                  "name = next((a.split('~', 1)[1] for a in sys.argv if a.startswith('FullyQualifiedName~')), '')\n"
+@@ -183929,21 +183939,21 @@ def t_init_csharp_ambiguous_solution():
+     run_cmd 留佔位 YOUR_SOLUTION_OR_PROJECT、_請先確認 多一句列出候選、init 印一行提醒;挑得出來的(恰好一支,或一支方案檔加同名的一支專案檔)照舊。
+     判準來源:dotnet 9.0.117 實測(2026-12-08:兩支 .sln、兩支 .csproj、不同名的 .sln 加 .csproj 都回 MSB1011;同名的 .sln 加 .csproj 選方案檔);
+     eShopOnWeb 根目錄是 eShopOnWeb.sln、Everything.sln 加 docker-compose.dcproj。
+     應抓到的錯:多支時照舊給必死的指令、多支時亂挑一支、恰好一支也換成佔位、只改單平台那條路。"""
+     m = _load_lumos_inproc()
+     skel, ph = m._SKELETON_RUN_CMD["csharp-xunit"], m._CS_SKELETON_PLACEHOLDER
+     cs = {f"src/App/C{n}.cs": "class C {}\n" for n in range(4)}
+ 
+     def cmd(d):
+         return (d.get("test") or {}).get("run_cmd")
+-    check("佔位字樣不含 shell 會解讀的字元(角括號是轉向)", ph == "YOUR_SOLUTION_OR_PROJECT" and m._CS_SKELETON_AMBIG_RUN_CMD == f"dotnet test {ph} --filter FullyQualifiedName~{{method}}", ph)
++    check("佔位字樣不含 shell 會解讀的字元(角括號是轉向)", ph == "YOUR_SOLUTION_OR_PROJECT" and m._CS_SKELETON_AMBIG_RUN_CMD == f"dotnet test {ph} --filter FullyQualifiedName~{{method}} --blame-hang-timeout 120s --blame-hang-dump-type none", ph)
+     d, out = _rrf_init({**cs, "eShopOnWeb.sln": "", "Everything.sln": "", "docker-compose.dcproj": ""})
+     note = d.get("_請先確認", "")
+     check("兩支方案檔加一支專案檔(eShopOnWeb 的根目錄)→ run_cmd 留佔位、不是必死的預設指令",
+           d.get("test_profile") == "csharp-xunit" and cmd(d) == m._CS_SKELETON_AMBIG_RUN_CMD, str(d)[:600])
+     check("_請先確認 多一句:點名佔位、列出三支候選", ph in note and all(x in note for x in ("eShopOnWeb.sln", "Everything.sln", "docker-compose.dcproj")), note)
+     check("init 印一行提醒要人指定(含佔位字樣)", ph in out and "run_cmd" in out, out)
+     for label, files in (("兩支 .csproj", {"A.csproj": "", "B.csproj": ""}), ("不同名的 .sln 加 .csproj", {"A.sln": "", "B.csproj": ""}),
+                          ("兩支 .slnx", {"A.slnx": "", "B.slnx": ""})):
+         d, out = _rrf_init({**cs, **files})
+         check(f"{label} → 留佔位", cmd(d) == m._CS_SKELETON_AMBIG_RUN_CMD and ph in d.get("_請先確認", ""), str(d)[:400])
+@@ -183954,12 +183964,210 @@ def t_init_csharp_ambiguous_solution():
+     d, out = _rrf_init({**cs, **{f"ios/V{n}.swift": "x\n" for n in range(4)}, "A.sln": "", "B.sln": ""})
+     cp = (d.get("platforms") or {}).get("csharp") or {}
+     check("多平台骨架的 csharp 平台一樣留佔位、_請先確認 多那一句;swift 平台照舊",
+           cp.get("run_cmd") == m._CS_SKELETON_AMBIG_RUN_CMD and ph in d.get("_請先確認", "")
+           and ((d.get("platforms") or {}).get("swift") or {}).get("run_cmd") == m._SKELETON_RUN_CMD["swift-xctest"], str(d)[:600])
+     d, out = _rrf_init({f"app/K{n}.kt": "x\n" for n in range(4)} | {"A.sln": "", "B.sln": ""})
+     check("不是 C# 專案(Kotlin)根目錄剛好有兩支方案檔 → 不換、不提醒", ph not in str(d) and ph not in out, str(d)[:400])
+     print("  ✓ t_init_csharp_ambiguous_solution")
+ 
+ 
++def t_csharp_lab_fixes_batch1():
++    """[C# 實驗小修第一批 C/A/E/F] 2026-12-10 C# 全流程實驗(ASP.NET Core + MongoDB)踩到的四件:
++    C 架構範本的框架前綴漏了 MongoDB.Bson(領域實體掛 [BsonId] 抓不到);
++    A 效能假設檔照實寫 mongodb 被判格式錯 rc2——改成「這一版只支援 PostgreSQL、沒檢查到」回 3,check/profile/budget 三支一致,engine 缺了照舊格式錯;
++    E init 給 C# 的測試指令沒帶 csharp-idioms 建議的掛住收掉參數(兩邊說法不一);
++    F init 數 .cs 把 obj/、bin/ 的建置產物算進去(只在同層有專案檔時跳,Dart 的 bin/ 照算)。
++    應抓到的錯:前綴只加 Driver;別家資料庫仍判格式錯或回 0 當作檢查過;engine 缺了也被放行;骨架與歧義骨架只改一條;
++    obj/bin 全域略過把 Dart 的 bin/main.dart 也丟掉、或完全沒跳。"""
++    import re as _re
++    m = _load_lumos_inproc()
++    # C:範本的 FrameworkNamespaces(C# 正規式的這段寫法跟 Python 相同)
++    tpl = (Path(GRAPHCTL).resolve().parent / "templates" / "csharp-arch-target.md").read_text(encoding="utf-8")
++    pat = _re.search(r'FrameworkNamespaces = @"([^"]+)"', tpl).group(1)
++    for ns in ("MongoDB.Bson", "MongoDB.Bson.Serialization.Attributes", "MongoDB.Driver", "Microsoft.EntityFrameworkCore"):
++        check(f"C 框架前綴認得 {ns}", _re.search(pat, ns) is not None, pat)
++    for ns in ("MongoDBX.Bson", "Shop.Domain.Bson", "MongoDB"):
++        check(f"C 框架前綴不誤認 {ns}", _re.search(pat, ns) is None, pat)
++    # A:三支子指令
++    root = Path(tempfile.mkdtemp(prefix="gctl-csfix1-"))
++    try:
++        a = _pa_sample()
++        a["engine"] = "mongodb"
++        rc, f, out = _pa_check(root, a)
++        nc = [x for x in (f or []) if x.get("code") == "engine-not-checked"]
++        check("A check:mongodb → 回 3、不是格式錯、說明講只支援 PostgreSQL 與沒檢查到",
++              rc == 3 and not _pa_codes(f, "error") and len(nc) == 1 and nc[0]["level"] == "note"
++              and "只支援 PostgreSQL" in nc[0]["message"] and "沒檢查到" in nc[0]["message"] and "mongodb" in nc[0]["message"], f"{rc} {out[-400:]}")
++        _pa_write(root, a)
++        r = _pa_run(root, "check")
++        check("A check 文字輸出不帶「格式錯:」前綴", r.returncode == 3 and not r.stdout.startswith("格式錯:") and "只支援 PostgreSQL" in r.stdout, r.stdout + r.stderr)
++        r = _pa_run(root, "profile", "--source", "assumptions")
++        check("A profile:mongodb → 回 3、不擋下、說明走錯誤輸出、標準輸出是空的",
++              r.returncode == 3 and not r.stdout.strip() and "只支援 PostgreSQL" in r.stderr and "擋下" not in r.stderr, f"{r.returncode} {r.stdout[-200:]} {r.stderr[-300:]}")
++        rr, f2 = _pa_budget(root, _pa_results([]))
++        check("A budget:mongodb → 回 3、findings 只有沒檢查到那一筆", rr.returncode == 3 and _pa_codes(f2) == ["engine-not-checked"], f"{rr.returncode} {rr.stdout[-300:]} {rr.stderr[-200:]}")
++        # 代碼審 r1:PostgreSQL 的別種拼法(大小寫、postgres、前後空白)不是別家資料庫——照舊判格式錯、教人寫成 postgresql
++        for spell in ("PostgreSQL", "postgres", "postgresql ", " Postgres "):
++            b = dict(a, engine=spell)
++            rc, f, out = _pa_check(root, b)
++            err = [x for x in (f or []) if x.get("level") == "error" and x.get("code") == "engine-unsupported"]
++            check(f"A engine 寫成 {spell!r} → 格式錯回 2、教人寫成 postgresql、不歸沒檢查到",
++                  rc == 2 and len(err) == 1 and "postgresql" in err[0]["message"] and not _pa_codes(f, "note"), f"{rc} {out[-300:]}")
++        a["engine_major"] = "x"
++        rc, f, out = _pa_check(root, a)
++        check("A mongodb 另有格式錯 → 照舊回 2", rc == 2 and "number-invalid" in _pa_codes(f, "error"), f"{rc} {out[-300:]}")
++        for bad in ("", None, 5):
++            b = _pa_sample()
++            if bad is None:
++                b.pop("engine")
++            else:
++                b["engine"] = bad
++            rc, f, out = _pa_check(root, b)
++            check(f"A engine 寫成 {bad!r} → 照舊格式錯回 2", rc == 2 and "engine-unsupported" in _pa_codes(f, "error"), f"{rc} {out[-300:]}")
++        rc, f, out = _pa_check(root, _pa_sample())
++        check("A postgresql 照舊回 0、沒有沒檢查到那一筆", rc == 0 and "engine-not-checked" not in _pa_codes(f), f"{rc} {out[-300:]}")
++    finally:
++        _ksp_sh.rmtree(root, ignore_errors=True)
++    # E:兩條骨架都帶,而且過得了選擇點開跑前的掛住參數檢查
++    want = " --blame-hang-timeout 120s --blame-hang-dump-type none"
++    check("E 預設骨架帶掛住收掉的兩個參數", m._SKELETON_RUN_CMD["csharp-xunit"].endswith(want), m._SKELETON_RUN_CMD["csharp-xunit"])
++    check("E 根目錄挑不出方案檔時的佔位骨架也帶", m._CS_SKELETON_AMBIG_RUN_CMD.endswith(want), m._CS_SKELETON_AMBIG_RUN_CMD)
++    # F:init 骨架的計數
++    files = {f"src/App/C{n}.cs": "x\n" for n in range(3)} | {"src/App/App.csproj": "<Project/>\n"}
++    files |= {f"src/App/obj/Debug/G{n}.cs": "x\n" for n in range(9)} | {f"src/App/bin/Debug/B{n}.cs": "x\n" for n in range(9)}
++    d, out = _rrf_init(files)
++    check("F obj/、bin/ 跟專案檔同層 → 不算,說看到 3 個 .cs", "看到 3 個 .cs" in d.get("_推測", ""), str(d)[:400])
++    files = {f"lib/L{n}.dart": "x\n" for n in range(2)} | {f"bin/M{n}.dart": "x\n" for n in range(3)} | {"pubspec.yaml": "name: a\n"}
++    d, out = _rrf_init(files)
++    check("F 沒有專案檔的 bin/(Dart)照算,說看到 5 個 .dart", "看到 5 個 .dart" in d.get("_推測", ""), str(d)[:400])
++    # 代碼審 r1:講 perf-assume 結束碼的說明都要講到回 3(沒檢查到)
++    sk = Path(GRAPHCTL).resolve().parent.parent / "skills"
++    for rel in ("lumos-project-notes/reference.md", "lumos-project-notes/commands/04-自檢與健康.md", "csharp-idioms/SKILL.md"):
++        lines = [x for x in (sk / rel).read_text(encoding="utf-8").splitlines() if "perf-assume" in x and "回 2" in x]
++        check(f"A 文件 {rel} 講 check 結束碼的那一行也講回 3", lines and all("回 3" in x for x in lines), str([x[:160] for x in lines]))
++    print("  ✓ t_csharp_lab_fixes_batch1")
++
++
++def t_csharp_lab_fixes_batch2():
++    """[C# 實驗小修第一批 H/K/M/T/Y] 2026-12-10 C# 全流程實驗踩到的:
++    H doctor [F]「沒接 linter」第①步不看技術棧(C# 專案被建議 eslint/detekt/ruff)——照設定檔宣告的棧指路;沒設定檔照舊通用說法;
++    K 刪掉 .lumos/config.json 裡的說明字串(內含 lumos)被報成「被刪符號 lumos」——JSON 檔只把鍵名當識別字;
++    M lumos new system 範本留的空白 RULE: 被 S16 算成「有效 RULE 沒寫 confirmed」;
++    T RULE 的 [retire:when-symbol:] 路徑是 C# 時寫入當下(lint 那條路)就提醒改用 when-file/when-test,沒副檔名的 Python 腳本不唸;
++    Y 新增告警閘乾淨通過時記一筆 passed,只進本機帳。(I 在 t_doctor_discipline_size_reminder ②之二)
++    應抓到的錯:建議照舊通用、多平台只講一個棧;JSON 值照舊抽 token、鍵名或 .py 檔的刪除也一起不抽;
++    空白骨架與有內容的 RULE 一起不數;.cs 不唸或 scripts/lumos 也唸;乾淨不記、記進版控帳、或沒檢查到(工具跑不起來)也記 passed。"""
++    import datetime as _dt
++    import json as _j
++    m = _load_lumos_inproc()
++    # H
++    for cfg, want, label in ((None, "eslint / detekt / ruff", "沒設定檔"),
++                             ({"test_profile": "csharp-xunit"}, "csharp-idioms", "C#"),
++                             ({"test_profile": "python"}, "ruff", "Python"),
++                             ({"default_platform": "csharp", "platforms": {"csharp": {"profile": "csharp-xunit", "root": "."},
++                                                                          "web": {"profile": "node-vitest", "root": "web"}}}, "node-idioms", "多平台")):
++        files = {} if cfg is None else {".lumos/config.json": _j.dumps(cfg)}
++        _root, vault = _lint_hint_repo(files)
++        _r, f = _doctor_f_section(vault)
++        check(f"H {label}:[F] 沒接 linter 的第①步講 {want}", "沒有接 linter" in f and want in f, f[:600])
++        if cfg is not None:
++            check(f"H {label}:不再給通用的 eslint / detekt / ruff 清單", "eslint / detekt / ruff" not in f, f[:600])
++        if label == "多平台":
++            check("H 多平台:兩個棧都講", "csharp-idioms" in f and "node-idioms" in f, f[:600])
++    # 代碼審 r1 架構對齊:讀設定改走 _platform_decl_cfg——平台名打錯、設定檔壞掉都算沒宣告,退回通用說法(不猜成 C#)
++    for raw, label in ((_j.dumps({"test_profile": "csharp-xunt"}), "平台名打錯"), ("{not json", "設定檔壞掉")):
++        _root, vault = _lint_hint_repo({".lumos/config.json": raw})
++        _r, f = _doctor_f_section(vault)
++        check(f"H {label}:退回通用說法、不講 csharp-idioms", "eslint / detekt / ruff" in f and "csharp-idioms" not in f, f[:600])
++    # K
++    diff = ("diff --git a/.lumos/config.json b/.lumos/config.json\n--- a/.lumos/config.json\n+++ b/.lumos/config.json\n@@ -1,3 +1,2 @@\n"
++            '-  "_請先確認": "這份是 lumos init 產出的骨架",\n'
++            '-  "old_key_name": 1,\n'
++            '   "test_profile": "csharp-xunit"\n'
++            "diff --git a/app/x.py b/app/x.py\n--- a/app/x.py\n+++ b/app/x.py\n@@ -1,2 +1,1 @@\n-def removed_func(): return lumos_helper()\n")
++    toks = m._delguard_parse_diff(diff, "docs/t-knowledge")["tokens"]
++    check("K JSON 檔被刪的字串值不抽(lumos、init 不算被刪符號)", "lumos" not in toks and "init" not in toks, toks)
++    check("K JSON 檔被刪的鍵名照抽", "old_key_name" in toks, toks)
++    check("K 程式檔照舊整行抽", "removed_func" in toks and "lumos_helper" in toks, toks)
++    # M
++    notes = {"Systems/N.md": m._note_from_text("Systems/N.md", "---\ntype: system\nstatus: doing\nsummary: |-\n  WHY:\n  RULE:\n  PITFALL:\n  SEE:\n---\n# N\n", 0),
++             "Systems/R.md": m._note_from_text("Systems/R.md", "---\ntype: system\nstatus: doing\nsummary: |-\n  RULE:[since:2026-01-01][retire:x]甲沒寫確認\n---\n# R\n", 0)}
++    lines, stems = m._doctor_stale_rules(notes, _dt.date(2026, 12, 10))
++    check("M 範本留的空白 RULE: 不算,有內容的照列", len(lines) == 1 and "甲" in lines[0] and stems == ["R"], (lines, stems))
++    # T
++    base = "[依據:人] [since:2026-12-10] [confirmed:2026-12-10] [retire:when-symbol:{}]"
++    for path, want in (("src/Shop.Infrastructure/PaymentRepository.cs::TryReserveRefundAsync", True), ("app/B.kt::g", True),
++                       ("scripts/lumos::cmd_doctor", False), ("scripts/a.py::f", False)):
++        w = m.rule_lifecycle_warnings("退款上限 " + base.format(path))
++        hit = any("when-symbol 只認 Python" in x and "when-file" in x for x in w)
++        check(f"T when-symbol 路徑 {path.split('::')[0]} → {'提醒' if want else '不提醒'}", hit == want, w)
++    v = mkvault()
++    (Path(v) / "Systems" / "退款.md").write_text("---\ntype: system\nstatus: doing\nsummary: |-\n  RULE:退款上限 "
++                                                + base.format("src/A.cs::F") + "\n---\n# 退款\n", encoding="utf-8")
++    r = run(v, "lint", "Systems/退款")
++    check("T lint 那條路寫入當下就印", "when-symbol 只認 Python" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-600:])
++    # Y
++    root, commit = _tqg_gate_repo()
++    helper = Path(tempfile.mkdtemp(prefix="gctl-csfix2-lint-"))
++    try:
++        _lng_declare(root, [_lng_fake_linter(helper, "fake.py", [["NEVER_MATCHES", "R1", "x"]])], ext="kt")
++        A = "app/src/main/java/x/A.kt"
++        commit({".lumos/lint.json": (root / ".lumos" / "lint.json").read_text(encoding="utf-8"), A: "package x\nfun a() = 1\n"})
++        mb = _e2e_tgit(root, "rev-parse", "HEAD").strip()
++        h = commit({A: "package x\nfun a() = 2\n"})
++        blk, lv = _tqg_step(root, f"{mb}..{h}")
++        check("★前置★ 這次判定是乾淨", blk is None and lv and lv.get("status") == "clean", lv and lv.get("status"))
++        loc = root / "docs" / ".governance-local.jsonl"
++        rows = [_j.loads(x) for x in loc.read_text(encoding="utf-8").splitlines() if x.strip().startswith("{")] if loc.is_file() else []
++        check("Y 乾淨通過在本機帳記一筆 lint-new passed", any(r.get("gate") == "lint-new" and r.get("kind") == "passed" for r in rows), rows[-3:])
++        check("Y 版控帳沒有 passed", not _tqg_ledger(root, "passed"), _tqg_ledger(root))
++        # 代碼審 r1:反向——檢查工具跑不起來(狀態 env-unavailable,不是乾淨)時不記 passed
++        n_passed = sum(1 for r in rows if r.get("gate") == "lint-new" and r.get("kind") == "passed")
++        _lng_declare(root, [_lng_fake_linter(helper, "fake.py", [["NEVER_MATCHES", "R1", "x"]]).replace("fake.py", "沒有這支.py")], ext="kt")
++        blk, lv = _tqg_step(root, f"{mb}..{h}")
++        check("★前置★ 工具跑不起來 → 狀態不是乾淨、沒擋", blk is None and lv and lv.get("status") == "env-unavailable", lv and lv.get("status"))
++        rows = [_j.loads(x) for x in loc.read_text(encoding="utf-8").splitlines() if x.strip().startswith("{")] if loc.is_file() else []
++        check("Y 沒檢查到時不記 lint-new passed", sum(1 for r in rows if r.get("gate") == "lint-new" and r.get("kind") == "passed") == n_passed, rows[-3:])
++    finally:
++        _ksp_sh.rmtree(helper, ignore_errors=True)
++    print("  ✓ t_csharp_lab_fixes_batch2")
++
++
++def t_csharp_lab_fixes_batch3():
++    """[C# 實驗小修第一批 G/J/X] 2026-12-10 C# 全流程實驗踩到的:
++    X 宣告 C# 平台後第一個功能改 .cs 正式碼必撞推送前「無規格」,init 一句都沒預告——init 偵測到選擇點涵蓋的語言(_CHOICE_LANGS 的 profile)
++      就印一行:先開計劃、寫 lands_in,不然推送前會擋;單平台與多平台兩條路都要印,選擇點沒涵蓋的語言(Python)不印;
++    G/J 沒有 C# 接入清單、CLAUDE.md 沒有〈架構參考 Skills〉指路——csharp-idioms 加〈接入清單〉一節,C# 的那一行預告指到它。
++    應抓到的錯:只在單平台印、Python 也印、預告沒講 lands_in 或沒講會擋、清單裡指的參考檔不存在。"""
++    import re as _re
++    root = Path(__file__).resolve().parent.parent
++    cs = {f"src/App/C{n}.cs": "x\n" for n in range(3)} | {"App.csproj": "<Project/>\n"}
++    _, out = _rrf_init(cs)
++    check("X C# 單平台:印預告(講無規格、lands_in、開計劃的指令)",
++          "無規格" in out and "lands_in" in out and "lumos new project" in out, out)
++    check("G/J C# 的預告指到接入清單", "csharp-idioms" in out and "接入清單" in out, out)
++    kt = {f"app/src/main/K{n}.kt": "x\n" for n in range(3)}
++    _, out = _rrf_init(kt)
++    check("X Kotlin 也是選擇點涵蓋的語言:印預告", "無規格" in out and "Kotlin" in out, out)
++    check("X Kotlin 沒有 C# 接入清單:不指到 csharp-idioms", "csharp-idioms" not in out, out)
++    py = {f"pkg/m{n}.py": "x\n" for n in range(3)}
++    _, out = _rrf_init(py)
++    check("X Python 不是選擇點涵蓋的語言:不印預告", "無規格" not in out, out)
++    mixed = {f"src/C{n}.cs": "x\n" for n in range(3)} | {f"web/m{n}.py": "x\n" for n in range(3)}
++    d, out = _rrf_init(mixed)
++    check("X 多平台路也印(設定是多平台格式、預告講 C#)", "platforms" in d and "無規格" in out and "C#" in out, out + str(d)[:300])
++    # J:接入清單一節存在、講到該講的幾件事、指的參考檔都在
++    skill = (root / "skills/csharp-idioms/SKILL.md").read_text(encoding="utf-8")
++    m = _re.search(r"^## 接入清單\n(.*?)(?=^## )", skill, _re.S | _re.M)
++    body = m.group(1) if m else ""
++    check("J SKILL.md 有〈接入清單〉一節", bool(m), "")
++    for w in ("test_profile", "lands_in", "架構參考 Skills", "analyzer-recipe.md", "lumos new project"):
++        check(f"J 接入清單講到 {w}", w in body, body[:600])
++    refs = set(_re.findall(r"\]\(([\w./-]+\.md)\)", body))
++    missing = [r for r in refs if not (root / "skills/csharp-idioms" / r).exists()]
++    check("J 接入清單指的參考檔都存在(至少一支)", refs and not missing, f"{refs} 缺 {missing}")
++    print("  ✓ t_csharp_lab_fixes_batch3")
++
++
+ if __name__ == "__main__":
+     sys.exit(main())
+diff --git a/skills/csharp-idioms/SKILL.md b/skills/csharp-idioms/SKILL.md
+index 900785638..5fbeed5f7 100644
+--- a/skills/csharp-idioms/SKILL.md
++++ b/skills/csharp-idioms/SKILL.md
+@@ -13,20 +13,30 @@ description: 寫或審 C#/.NET（ASP.NET Core Web API）代碼前必讀——通
+ 
+ **分層原則**：只寫不隨框架選擇改變的原則。EF Core 還是 Dapper、哪家 DI 容器——查該專案的知識圖譜與 CLAUDE.md。
+ 
+ **機檢欄縮寫**：CA＝Roslyn 內建、AF＝AsyncFixer、VSTHRD＝VS Threading Analyzers、MA＝Meziantou、CS＝編譯器警告。⚠ 多數關鍵規則**預設不開或僅 suggestion**——見〈機檢接線〉與參考檔 `analyzer-recipe.md` 的配方，不升級嚴重度等於沒裝。
+ 
+ > **核對邊界（部分已核對）**：〈機檢接線〉配方點名的規則（19 條設成 warning、5 條降掉）已於 2026-12-08 用 .NET SDK 9.0.117 與 10.0.302 套進真實專案與最小專案實跑過；其中 CA1849、CA1851、CA2012、VSTHRD110、AsyncFixer02 五條沒有專門的壞例、AsyncFixer04 對自己的壞例沒報，套件版本與逐條結果見參考檔 `analyzer-recipe.md`〈抓得到與抓不到〉。R1–R12 機檢欄其餘提到的規則（各欄標了配方沒有點名的那幾條）與它們的「預設開／關」仍是網搜與官方文件整理，**尚未用本機工具逐條核對**；接入時以該工具當前的規則清單為準。
+ > REVISIT:2027-06-09 R3–R5 機檢欄那幾條配方沒有點名的規則：實跑核對後收進配方，或從機檢欄拿掉。
+ 
+ ---
+ 
++## 接入清單
++
++新的 C# 專案接 lumos 照這個順序走；每一步的做法在後面各節或參考檔，這裡只指路。
++
++1. **跑 `lumos init`，打開 `.lumos/config.json` 確認**：`test_profile` 是 `csharp-xunit`、`run_cmd` 指得到你的方案檔（根目錄有好幾支方案檔時 init 會留佔位要你填）。寫了 `test_profile` 就算宣告 C# 平台，選擇點從此生效。
++2. **在專案 CLAUDE.md 末尾加〈架構參考 Skills〉一節**，寫一行「寫或審 C# 前先讀 csharp-idioms」；init 不會替你產這一節。
++3. **接分析器**：照 [`analyzer-recipe.md`](analyzer-recipe.md) 抄那三支檔；不升級嚴重度等於沒裝（見〈機檢接線〉）。
++4. **接檢查閘與資安掃描**：見〈檢查閘接法〉與 [`security-scans.md`](security-scans.md)。
++5. **第一個功能先開計劃再動 `.cs` 正式碼**：`lumos new project <主題>_計劃`，並寫 `lands_in` 指到被改檔的家；不然推送前選擇點會擋「無規格」（見〈選擇點〉）。
++
+ ## 一、並行與 async 紀律
+ 
+ > **審查時機管道**:本文標「⚠ 不可機檢」的效能/適用性條目,其載重問已由 lumos 效能檢核機制在三時機自動推送(動手前 impact hook 注入/push 前 pitfalls advisory/終審 code-loop 鏡頭;內容源=lumos-toolchain 圖譜 Systems/效能檢核目錄,雙向同步義務)——可機檢條目歸 linter/analyzer,勿靠人記。
+ 
+ ### R1. 互不依賴的等待必須並行 ⚠ 不可機檢，頭號條款
+ ```csharp
+ // ✗ 笨（延遲相加）
+ var user   = await GetUserAsync(id);
+ var orders = await GetOrdersAsync(id);
+ 
+@@ -414,21 +424,21 @@ exit $rc
+ - **寫死次數但只跑一種資料量。** 斷言「恰好 4 次」而測試資料剛好 3 筆,逐筆寫法(1 加 3)一樣是 4。
+ 
+ ## 照假設檔寫查詢預算
+ 
+ 上一節教怎麼數「這支查詢送了幾道命令」。這一節多做一步:把「這張表大概多大、這個端點一次請求最多准查幾次」寫成一份**假設檔**,測試把量到的次數寫成**結果檔**,工具拿兩份對一對,超過就提醒。像先寫下「這趟最多搬三箱」,搬完再對一次,而不是事後憑印象說差不多。
+ 
+ - **假設檔放 `.lumos/perf-assumptions.json`**,跟著專案進版控。數字還沒有正式環境的資料可對時先照估的寫,每一筆都要標來源(`assumed` 憑經驗假設、`estimated` 有依據的估算、`measured` 量過)與確認日期;來源是假設或估算的,確認日期超過 90 天工具會提醒回頭看(量過的不提醒)。
+ - **工具只提醒、不擋推送。** 只有對上限那一支(第三支)的提醒以「依假設成立」開頭(檢查假設檔格式與過期的提醒不帶):假設檔的數字本身可能就是錯的,所以這個結果**不能寫進條款的 `[test:]` 當背書**。要當背書的是上一節那支「資料量放大、次數不變」的測試本身。
+ - **為什麼要有這份檔**(2026-12-08 本機實驗,一個模型、每種材料各判三次):**只給查詢文字**讓 AI 判讀效能,答對 62%,而且同一題三次答案常常不一樣,判讀**不穩**;給了表結構與量級(假設檔的內容)之後答案**變穩**(三次一致的題數從 18 題變 28 題),答對 68%,**沒有明顯變準**。所以假設檔的用處是讓判讀站在同一組數字上、可以重現,不是讓 AI 變聰明;準不準還是要靠量。
+ - **例子與每支指令的細節在範本檔**:[`test-templates.md`](test-templates.md)〈T3 照假設檔寫查詢預算〉有最小假設檔例、把次數寫成結果檔的測試、結果檔長相與每支指令會印什麼;要動手寫時讀它。
+-- **三支指令**:`lumos perf-assume check` 檢查假設檔自己寫得對不對(有格式錯回 2);`lumos perf-assume profile --source assumptions` 把端點流量整理成輪廓(JSON);`lumos perf-assume budget --results <結果檔>` 拿測試寫的結果檔對上限。第一支和第三支可以加 `--json`;第二支本來就只印 JSON,加了反而會被擋下回 2。
++- **三支指令**:`lumos perf-assume check` 檢查假設檔自己寫得對不對(有格式錯回 2);`lumos perf-assume profile --source assumptions` 把端點流量整理成輪廓(JSON);`lumos perf-assume budget --results <結果檔>` 拿測試寫的結果檔對上限。第一支和第三支可以加 `--json`;第二支本來就只印 JSON,加了反而會被擋下回 2。**這一版只支援 PostgreSQL**:`engine` 照實寫別家(例 `mongodb`)時三支都印一句「這一版只支援 PostgreSQL」並回 3,意思是沒檢查到、不是格式錯;不要為了過檢查改成 `postgresql`。PostgreSQL 本身要寫成全小寫的 `postgresql`,寫成 `PostgreSQL`、`postgres` 或帶空白算格式錯、回 2。
+ - **端點鍵要逐字相同。** 假設檔的鍵、結果檔的方法加路由、工具整理出的輪廓,三處是逐字比對(方法會先轉大寫);尾端多一條斜線、參數名不同、參數約束寫法不同,都會被當成不同端點。三處都直接抄框架回報的路由樣板。
+ 
+ ## 個資與外洩
+ 
+ 個資流出去的路常常不是被攻破,是程式自己送出去的:回應多帶了欄位、記錄檔印了信箱與身分證字號、甲拿乙的編號就讀得到。這三條路掃描工具幾乎看不出來——程式裡沒有任何「危險寫法」,只是多給了或少比了一句。這一節講前兩條怎麼寫,加上請求那一側(多收了不該由使用者改的欄位);第三條(資源擁有者)用測試範本 T2 驗。
+ 
+ **裝了掃描工具不等於個資安全。** 下表是每條路現在誰在顧;最常見的那一條(讀到別人的資料),沒有哪一份掃描報告能當證據:CodeQL 查詢組裡有兩支相關的查詢,但只是啟發式的線索(`security-scans.md`〈這份證據沒涵蓋什麼〉有實測)。
+ 
+ | 外洩的路 | 誰顧 | 機器還是人 |
+ |---|---|---|
+diff --git a/skills/csharp-idioms/test-templates.md b/skills/csharp-idioms/test-templates.md
+index 0543bc3ec..78bfd9eb9 100644
+--- a/skills/csharp-idioms/test-templates.md
++++ b/skills/csharp-idioms/test-templates.md
+@@ -411,20 +411,22 @@ lumos test-quality check evidence/own/baseline evidence/own/fault evidence/own/r
+ 實測(2026-12-08,.NET SDK 9、xUnit 2.9.2、JunitXml.TestLogger 6.1.0,最小 API 專案,測試專案裡另放了一支本來就紅的無關測試):照上面的指令收三份,核對結果 `detected`;登記後資安證據閘對破壞測試證據判合格(專案放 repo 根與放子資料夾兩種都試過)。另試填錯的情形——實作檔不在家節點、目標少填、收證後又改檔、少一份紀錄、改壞那份其實沒改、報告檔沒刪——都被擋。
+ 
+ 沒試過的:真的資料庫、殺傷力配方那一種格式、審查那一種證據。工具清單裡測試品質工具那一筆怎麼填,照 `commands/10-資安護欄.md`;這次用的是合成專案的預設值。
+ 
+ ## T3 照假設檔寫查詢預算
+ 
+ 技能檔 [`SKILL.md`](SKILL.md)〈照假設檔寫查詢預算〉講為什麼要有假設檔與硬規則;這一節放動手時要抄的東西:假設檔最小例、把次數寫成結果檔的測試、三支指令各印什麼。這一節不是資安檢查,型錄的〈資安涵蓋〉不會指過來。
+ 
+ ### 假設檔最小例
+ 
++**這一版只支援 PostgreSQL**:`engine` 只認 `postgresql`。照實寫別家資料庫(例 `mongodb`)時,三支指令都印一句「這一版只支援 PostgreSQL,其他資料庫目前沒有查詢預算檢查」並回 3(沒檢查到,不是格式錯);`engine` 缺了或寫成空字串才是格式錯、回 2。
++
+ ```json
+ {
+   "version": 1,
+   "engine": "postgresql",
+   "engine_major": 18,
+   "tables": {
+     "public.orders": {
+       "rows": {"low": 600000, "expected": 2000000, "high": 6000000},
+       "source": "assumed",
+       "confirmed": "2026-12-08"
+@@ -483,15 +485,15 @@ public async Task Orders_with_lines_writes_budget_results()
+ - 這支測試只負責把數字寫出來,不下斷言;守住次數的還是技能檔〈效能證據怎麼留〉那支好例。
+ 
+ ### 三支指令
+ 
+ ```
+ lumos perf-assume check
+ lumos perf-assume profile --source assumptions
+ lumos perf-assume budget --results <測試輸出目錄>/budget-results.json
+ ```
+ 
+-- 第一支檢查假設檔自己寫得對不對(低 ≤ 預期 ≤ 高、來源與日期有沒有填、路由是不是樣板、有沒有過期)。有格式錯就逐筆列出來、回 2,後兩支也會先擋下叫你回來跑這支;沒有格式錯時其餘只提醒、回 0。
++- 第一支檢查假設檔自己寫得對不對(低 ≤ 預期 ≤ 高、來源與日期有沒有填、路由是不是樣板、有沒有過期)。有格式錯就逐筆列出來、回 2,後兩支也會先擋下叫你回來跑這支;`engine` 不是 `postgresql` 時三支都回 3(沒檢查到);其餘只提醒、回 0。
+ - 第二支把假設檔的端點流量整理成一份「輪廓」(每個端點在時間窗內的請求數、尖峰每秒請求數與查詢次數上限)印成 JSON,給人或 AI 寫查詢前先讀。這個來源給不出的東西(實際延遲、查詢統計、表大小)填空值並列在缺口裡,不會補成 0。
+ - 第三支拿結果檔對假設檔:次數超過上限、或大資料量比小資料量多,各提醒一則;假設檔有宣告上限但結果檔沒量到的端點也會列出來。
+ - 第一支和第三支可以加 `--json` 給程式讀;第二支本來就只印 JSON,加了反而會被擋下回 2。專案沒有假設檔時三支都安靜回 0,只說一句這個專案沒有效能假設檔。
+ - 假設檔與結果檔都要是一般檔案(可以是連結),不收管道;端點鍵整個不超過 120 字、不含看不見的字元。
+diff --git a/skills/lumos-project-notes/commands/04-自檢與健康.md b/skills/lumos-project-notes/commands/04-自檢與健康.md
+index 2142b8d39..789f7f96a 100644
+--- a/skills/lumos-project-notes/commands/04-自檢與健康.md
++++ b/skills/lumos-project-notes/commands/04-自檢與健康.md
+@@ -13,16 +13,16 @@
+ | 「照清單把一筆過期的句子改掉」 | `lumos drift fix <節點> <行號> --kind <c1..c6 或 count> [--dry-run]`;count 把標籤與句子裡恰好一個舊數字改成現值(句子裡找不到或不只一個就擋下、請手改),c1 可加 `--date`、c2 `--close --status <結案值> --reason "…"` 或 `--keep --reason "…"`(結案時摘要的 DECISION: 行還寫待定會擋下,加 `--decision "<結論>"` 換成「[今天] 結論」;還有沒結案的回頭條件也擋下,逐行加 `[closed:日期 理由]`,或確定結案後還要回頭量的加 `--keep-revisits "<理由>"` 照常結案)、c6 `--settled "<結論>" [--by <節點>] [--date YYYY-MM-DD]`(在待定子句結尾補「(已裁定:日期 結論,見 [[…]])」;待定子句連到好幾篇時要 `--by`;表格行請手改)、c3 `--status <值> [--by <節點>] [--reason "…"]`(`--reason` 選填,接在補的那一行最後;要新版工具,消費專案先 `lumos update`)、c4 只列證據(這篇第一次被提交的提交、卷證目錄——同一個提交加進來的與計劃名比對到的都列、標來源)、範本句與一條預填好的 `lumos set <節點> valid_under …`(把 `<整項新內容>` 換成改寫後的整句、範本句的 `<卷證>` 換成從清單挑的目錄再貼;c4 不自己寫檔、不進修復帳,set 改完先提交再對同一篇跑別的 drift fix)、c5 不帶參數 | 那篇要在版控裡而且乾淨(或只有工具自己的改動);改完寫修復帳 `governance/drift-fixes.jsonl`,跟筆記一起提交;驗證失敗照訊息 `git checkout --` 還原,工具不自動還原 | 手改容易漏句、改錯日期 |
+ | 「程式改了(函式、類別、旗標、程式檔被刪或改名),筆記還在講舊名稱嗎?」 | 推送時自動跑;手動 `lumos drift check --diff <起點>..<終點>`(舊句檢查 m1,跟 c1–c5 同一支指令) | 結論行一行(「這次推送消失了 N 個名稱,筆記裡還在講的——要處理 A 筆、只列出 B 筆」或「沒有名稱消失」、「沒跑完」…);要處理=這次改到的程式檔的家筆記或摘要行,其他只列出;每筆後面印改法:改成歷史說法或刪掉,照留就貼那條 `drift ack … --kind m1 --name=…`。開關 `.lumos/config.json` 的 `drift_check.old_sentence`(block/warn/off,沒寫就照總開關 `drift_check.gate`:沒寫 gate 是 block 擋、gate 寫 warn 只提醒、gate 寫 off 這項也不跑;明寫的值不受 gate 影響,例如 gate=off 加 old_sentence=block 照跑照擋;設定檔讀不成 JSON 或不是物件一律照預設 block);只看 Python 的定義名與旗標,其他語言只看被刪的路徑;`drift scan`、doctor、考試都不跑它 | 刪掉或改名的東西,筆記還叫人去找 |
+ | 「這一行確定照留」 | 表態前先看 `lumos drift scan` 有沒有在那條底下印「寫下時就已成立」:被標了就改成真的會發生的條件或刪掉;真的排進某篇了才照留,並用 `--tracked-in <Issue 或計劃>` 綁那篇(推送時這次新寫就已成立的只認綁了去處的照留;表態後標記照印,不會因表態消失);回頭條件與撤除條件的照留沒綁去處 30 天後失效、綁的那篇收尾也失效,drift scan 與 doctor 會重新列;`lumos drift ack <節點> <行號> --kind <種類> --reason "…"`;RULE 撤除條件(retire)的行號給擋下訊息列的那個(那一條的第一行,欄位寫在續行也一樣,給續行會被擋);舊句檢查(m1)要再帶觸發的名稱,一個名稱一個 `--name=<名稱>`(一律等號寫法,旗標名稱像 `--name=--restore` 才不會被當成選項;直接貼 check 印的那條,把 `<為什麼照留>` 換成真理由);回頭重讀判定點出的規則類條目(RULE:、★INVARIANT★、帶測試綁定的摘要條目)用 `--kind reread`,行號給那一條的開頭行(擋下訊息列的那個;單行 summary 給 `summary:` 那一行),工作目錄要有點出它的判定紀錄,細節見 `06-代碼審與推送.md` | 表態要提交才算;回頭條件與撤除條件的照留記期限或綁的那篇;c2、c3 會記下當時連著的已收尾計劃,之後多了新的就重新列出;m1 記名稱清單,同一行分幾次表態的名稱會合起來算,之後同一行又有新名稱消失就重新列出 | 推送閘每次都唸同一筆 |
+ | 「一份文件前後寫的數字/設定對不對得上?」 | `lumos fold-check <md>` | value-drift=前後不一致;reverse-omission=只寫一邊 | — |
+ | 「文件裡引的 檔案:行號 還對嗎?」 | `lumos refcheck <md> [--repo …]` | ok/missing/out_of_range | 引用過期沒人知道 |
+ | 「.lumos/lint.json 與 .lumos/lint-project.json 宣告的 linter 寫得對嗎、真的跑得動嗎?」 | `lumos lint-check [--smoke]` | 兩支宣告檔都驗;宣告了跑不動會紅。整專案命令(lint-project.json,例:C# 的 dotnet 建置)冒煙不跑,用 `lumos lint-new --diff <起點>..HEAD` 驗;dotnet 建置還寫在 lint.json、或專案內附的工具是看不懂 lint-project.json 的舊版,會印提醒(N2、N3) | — |
+ | 「專案依賴版本落後了嗎?」 | `lumos lint-watch` | 對比 registry 最新版 | — |
+ | 「Compose 可組合指標退步了嗎?」 | `lumos compose-metrics` | 對 baseline 比 | — |
+ | 「Android 啟動或滑動比上次慢了嗎?有沒有達驗收門檻?」 | `lumos macrobench` | 讀 Macrobenchmark 結果檔對基準比;有 `.lumos/macrobench-thresholds.json` 時另判人裁門檻;都只提醒 | — |
+ | 「這個 Android 畫面開開關關會不會漏記憶體、有沒有崩潰?」 | `lumos macrobench --stability <stability.json>` | 對收集腳本(`scripts/templates/android-stability-collect.sh`)寫的結果檔判門檻檔裡寫了 `check` 的條目:原生沒人指著的記憶體、Java 類別增長、SDK 實例數、官方記憶體上限、崩潰與 ANR、StrictMode、凍結幀;只提醒 | `--check-config` 只驗設定與門檻檔 |
+-| 「這個端點一次請求查了幾次資料庫?有沒有超過專案自己寫下的上限、會不會跟著資料量長?」 | `lumos perf-assume check` / `profile --source assumptions` / `budget --results <結果檔>` | 讀專案的效能假設檔(`.lumos/perf-assumptions.json`:表多大、端點流量多少、每請求最多查幾次):`check` 驗假設檔自己(有格式錯回 2)、`profile` 把端點流量整理成輪廓 JSON、`budget` 拿測試寫的結果檔對上限(它的提醒以「依假設成立」開頭);都不擋推送,不能當條款背書;專案沒有假設檔時安靜回 0。寫法見 csharp-idioms〈照假設檔寫查詢預算〉 | `--json` 給程式讀(只有 `check`、`budget` 收;`profile` 本來就印 JSON);`--repo <專案根>` |
++| 「這個端點一次請求查了幾次資料庫?有沒有超過專案自己寫下的上限、會不會跟著資料量長?」 | `lumos perf-assume check` / `profile --source assumptions` / `budget --results <結果檔>` | 讀專案的效能假設檔(`.lumos/perf-assumptions.json`:表多大、端點流量多少、每請求最多查幾次):`check` 驗假設檔自己(有格式錯回 2;`engine` 寫別家資料庫時三支都回 3=沒檢查到,這一版只支援 PostgreSQL、要寫成全小寫 `postgresql`)、`profile` 把端點流量整理成輪廓 JSON、`budget` 拿測試寫的結果檔對上限(它的提醒以「依假設成立」開頭);都不擋推送,不能當條款背書;專案沒有假設檔時安靜回 0。寫法見 csharp-idioms〈照假設檔寫查詢預算〉 | `--json` 給程式讀(只有 `check`、`budget` 收;`profile` 本來就印 JSON);`--repo <專案根>` |
+ | 「Android 改了畫面或功能,推之前在真機上整套驗收過了嗎?」 | 專案根 `sh scripts/templates/android-e2e-run.sh`(`lumos update` 裝進專案的範本;先 `--preflight` 只驗設定與裝置;開發中按功能跑加 `--changed`(看改到的檔挑 `e2e.features` 的功能)、`--feature <功能>` 或 `--case <功能.情境>`,可再加 `--no-perf`、`--no-memory`(這兩個只能配挑法)。按功能跑不要求工作目錄乾淨、不寫整套的紀錄;開跑時與跑完都乾淨、HEAD 沒換時,按情境的結果寫進這一版紀錄的 `feature_runs`,要提交它。每次都記進本機總表(擋下沒寫紀錄的那次也記),`lumos android-e2e history` 看);判讀單獨重跑是 `lumos android-e2e judge <結果目錄>`,按功能跑的目錄要加 `--no-record` | 讀 `.lumos/macrobench.json` 的 `e2e` 段,依序建置、安裝、Maestro UI flow(失敗重跑一次)、截圖比對、穩定性收集、Macrobenchmark,寫查證紀錄 `.lumos/e2e-records/<指紋>.json`;整套跑:0=通過、1=有一段沒過、2=沒寫紀錄(設定不合格、工作目錄有未提交改動、跑到一半 HEAD 變了),改動要先提交再跑;按功能跑:0=挑到的都過、1=有沒過或沒判完(一個會判的項目都沒有也算沒判完)、2=挑不到、設定不合格或被中斷,有沒有寫進紀錄看終端最後那行(開跑時有改動就只記總表) | 推送前檢查與放行指令在第二批,現在不會擋推送 |
+ | 「測試檔/hook 有沒有被動過?」 | `lumos anchor verify`;刻意改了就 `lumos anchor approve --note "<理由>"` | 不符 rc1 | pre-push 擋 |
+ | 「現在到底有幾層防護真的生效?」 | `lumos enforcement` | 各層 active/inactive/degraded/unknown + N/M | 唯讀,不擋 |
+ 
+ doctor 各段怎麼讀:段名已經是人話;`[X]` 只是段碼。紅的段落先修,提醒段有空再清。筆記格子的過期提醒在 S17(作廢行的 `[被取代:]` 指不到或也作廢了)、S18(RULE 的度量式撤除條件成立,或寫法不合)、S19(FACT/FLOW/DEP 超過確認週期),三段都不計入問題數;S20 列全庫指不到真測試的 `[test:]`、作廢條目還掛活測試、佔位字、寫錯的 `[test-gone:]`,也不計入問題數(推送時只查碰到的那幾篇,擋不擋看 `note_shape.test_refs`:沒設是 warn、設 block 才擋);S20 另列一類散文撤除候選「條款仍掛 `[test:]` 或還沒寫成已撤除的 `[manual:]`,而下一層寫了撤除」:真的撤除就標 `[status:superseded]`、把綁定改寫成 `[manual:已撤除,見 …]`;P2 列殺傷力配方的原文對不上程式(找不到或不只一處)、原文對得上而最近一次真跑卻判 survived 的、以及配方驗的測試不在合約的測試清單上的,只提醒不擋,怎麼修見 06 的「配方的原文在程式裡找不到或不只一處」「P2 段說有配方最近一次真跑判 survived」「配方驗的測試不在合約的測試清單上」三列;S17、S18 要讀本機帳,`--ci` 不跑。
+diff --git a/skills/lumos-project-notes/reference.md b/skills/lumos-project-notes/reference.md
+index 91eef34ad..8b4a393f4 100644
+--- a/skills/lumos-project-notes/reference.md
++++ b/skills/lumos-project-notes/reference.md
+@@ -79,21 +79,21 @@ lumos 提供圖譜感知能力（backlinks、links、orphans、contracts、合
+ | **spec 指涉宣稱機械核對(vault-free)** | `lumos refcheck <md檔> [--repo <root>] [--json]` — 抽 inline-code 檔路徑/行號、核對存在性/行號範圍、輸出證據 manifest(含行內容摘錄);design-loop 審計前先跑,存在性查證不靠 LLM。rc:全 ok=0/有 missing 或超界=1/參數錯=2 |
+ | **實務隱患掃描(vault-free，三模式)** | `lumos pitfalls <md>` — 輸出提問清單(spec 潛在隱患);`lumos pitfalls <md> --check` — 缺「## 實務隱患」節 rc 1(逼補節);`lumos pitfalls --diff <merge-base>..HEAD` — 代碼變更風險 manifest + 尾行 `tier: high\|standard`(`tier: high` → 調用 `lumos-code-loop` 做對抗代碼審)。**專案配 `.lumos/lint.json`(一棧一組指令、各輸出 SARIF)則 `--diff` 自動吃社群 linter**:偵測 diff 涉及棧→跑 lint→解析合併 SARIF→過濾到 diff 觸及行→併進 manifest(claim 帶 `source:"lint:<driver>"`);無宣告則 regex-only 分毫不變。lumos 只解 SARIF、不內建棧規則。`--no-lint`:`--diff` 只跑快的 regex 層(不跑專案 lint 指令)。**pre-push hook 單點把關(blocking)**(2026-07-06 ADR:撤除每回合 Stop nag——太擾民,push 才是把關時點):push 前跑 `--diff --no-lint`,tier=high 且無有效 pass/skip 留痕 → rc1 **硬擋 push**;提示三路(跑 lumos-code-loop / `lumos code-loop skip --note` / `git push --no-verify`);tier≠high 不誤傷 |
+ | **code-loop 收斂留痕(vault-free;留痕=逐筆 append 的持久紀錄檔,pre-push 讀它判放行)** | `lumos code-loop pass --loop <編號> --note "<收斂理由>"`(有審查帳就必帶編號,先凍結判定)/ `lumos code-loop skip --note "<理由>"`(留痕綁當下版本,寫 `governance/code-loop/<branch>.json`)/ `lumos code-loop check`——check 的判定項目與順序見 `commands/06-代碼審與推送.md`。**tier=high 分支收斂後必須 `lumos code-loop pass --loop <編號>` 再 push,否則 pre-push 硬擋** |
+ | **受波及合約測試(vault-free;2026-09-07 從 code-loop check 裡拆出來)** | `lumos bound-tests --diff <範圍> [--advisory] [--from-json <已算好的波及結果>] [--json]` — 跑「這次改動碰到的硬合約」綁的那些測試,回 green / red / 沒東西可跑。**紅了是要修測試,不是補審查留痕**——這是拆出來的整個理由:以前紅了會讓 `code-loop check` 回 rc1,而 pre-push 把所有 rc1 一律解讀成「還沒審查」,叫人去跑 `code-loop pass`,而補留痕修不好一支紅掉的測試。★人裁 2026-09-07★:低風險推送也跑,紅了印出來、記帳,但 `--advisory` 不擋;高風險照舊擋。`--from-json` 吃 pre-push 算好的那份波及結果(一次推送只算一次)。帳的類別:green / red-advisory / red-blocked / skipped-flag / skipped-env / no-config / no-pins / no-bound / range-unavailable / whole-suite-deferred |
+ | **錨點完整性(vault-free)** | `lumos anchor verify [--repo] [--json]`/`lumos anchor approve --note "<理由>"` — 測試 runner+把關 hooks 的 sha256 baseline(`governance/anchor-baseline.json`);verify 不符 rc=1(pre-push/自主 loop 入口擋)、approve=改錨點合法路徑(治理帳留痕)。改測試 runner/hooks 後記得 approve |
+ | **派工鏡頭(vault-free)** | `lumos dispatch-lens <base>..<head> [--json] [--role-cards]` — 代碼審派工詞的固定席(Claude 側 hook 看 `LUMOS-IMPACT:` 自動叫;派工詞另有 `LUMOS-ROLE-CARDS: on` 時多附前端/後端角色鏡頭卡,圖譜段失敗也照附;派工前先手敲一次暖 20 分快取,大範圍 45 秒會超時、超時會附一行說明);`lumos dispatch-lens --spec <計劃.md>` — 設計審用,從計劃提到的程式檔與直接連結節點算(hook 看 `LUMOS-SPEC:`;2026-09-05);`--spec` 也收 `<完整提交編號>:<計劃路徑>`(在會談 repo 從物件庫讀那個提交裡的計劃,計劃只在別的工作樹也讀得到;只對 Claude 編排有效),這一行由 `lumos spec-freeze` 產生(設計審派工前先 spec-freeze;席位材料、rN-snapshot、--reviewed 都用它產生的那份;派工單記 spec_commit。計劃在會談目錄時 `lumos spec-freeze <計劃> --out governance/review-reports/<編號>/rN-snapshot.md`;計劃在別的工作樹時先在那裡跑 `lumos spec-freeze <計劃>`(不帶 `--out`:只建不掛分支的提交、印那一行,不在那裡留檔),再回會談目錄跑 `lumos spec-freeze <完整提交編號>:<路徑> --out governance/review-reports/<編號>/rN-snapshot.md` 寫快照;不動分支與 index;`--out` 只收執行所在 repo 的 `governance/review-reports/` 底下、已存在而且內容不同就拒絕,`--json` 失敗印 `freeze_fail`);`--arm/--claim/--disarm/--status` Codex 編排用 |
+ | **linter→SARIF 橋接(vault-free)** | `lumos sqlfluff-sarif`(T-SQL,吃 `sqlfluff … --format json`)/ `lumos stylelint-sarif`(CSS/SCSS/.vue,吃 `stylelint … --formatter json`)/ `lumos dart-sarif`(Dart/Flutter,吃 `dart analyze --format=json`;★讀不懂就 rc2 不寫檔★,dart 沒裝時閘判「跑不動」而不是乾淨)—— 這三款無原生 SARIF,轉 SARIF v2.1 進 lint-adapter(專案 `.lumos/lint.json` 對應棧 pipe;`... \| python3 scripts/lumos <bridge> --out {LINT_SARIF_OUT}`)。**原生吐 SARIF 的不用橋接**:detekt/**ESLint(`@microsoft/eslint-formatter-sarif`)** 直接接。**C#(Roslyn)要整個專案一起編,不寫在 `.lumos/lint.json`**:改寫進 `.lumos/lint-project.json`,命令用第四支轉接指令 `lumos dotnet-sarif --project <方案檔> --out-dir {LINT_SARIF_DIR}`(每個專案各交一份報告與涵蓋清單;接法見 csharp-idioms〈檢查閘接法〉)。Landmark 真機:sqlfluff 65 .sql、ESLint 148 .vue 都驗過。盲區:Dapper 寫在 C# 字串的 SQL 非 .sql 檔 |
+ | **linter 版本偵測(vault-free)** | `lumos lint-watch [--repo <root>] [--json]` — 讀專案 `.lumos/lint-watch.json`(`[{name,registry,current}]`,registry=`pypi:`/`npm:`/`maven:g:a`/`google-maven:g:a`(Android/AGP/AndroidX,dl.google.com)/`nuget:PackageId`(C#/.NET)/`github:o/r`),機械查各 registry 最新**穩定**版 vs 鎖定版 → 落後產候選 manifest(`{candidates,checked,failed}`)。純數字 tuple 比較 + 等段數守衛、prerelease 一律排除、fail-open(網路失敗不升 rc)。rc:成功=0(含缺/空清單)/清單格式壞=2。治理排程 `governance/lint-watch-check.sh`(掛 daily wrapper 第3步)吃它 → seen-ledger 去重 → 新候選暫存 `governance/lint-upgrades/` + LINE 通知 → 人放行(bump `current`) |
+ | **Compose 重組效能(vault-free)** | `lumos compose-metrics [--repo <root>] [--json] [--update-baseline] [--audit]` — 讀專案 `.lumos/compose-metrics.json`(宣告 metrics/reports 目錄)+ `.lumos/compose-baseline.json`,比對 Compose Compiler Metrics(專案 build 產出)現況 vs baseline → 退步 manifest(新增 non-skippable composable + skippable 比率退步/unstable 上升)。`--update-baseline`=放行(只寫成功解析模組)。**`--audit`=盤點模式:無視 baseline、列出當下全部 non-skippable composable(+unstable 原因)——初次採用/看既有問題點全景(補 delta-only 看不到既有債的洞)**。baseline+delta(metrics 整模組快照無 file:line)。rc:成功=0/宣告壞=2。**⚠ metrics 要用完整 build(非 incremental——incremental 只出部分檔)**;需專案 build 時給 Compose 編譯器 `metricsDestination`/`reportsDestination` 旗標(lumos 只讀不 build) |
+ | **Android 啟動與滑動效能(vault-free)** | `lumos macrobench [--repo <root>] [--json] [--update-baseline] [--stability <stability.json>] [--check-config]` — 讀專案 `.lumos/macrobench.json`(`results_dirs`:結果目錄清單,有 `stability` 段時可以不填;`--stability` 對收集腳本寫的結果檔判門檻檔裡寫了 `check` 的記憶體與穩定性條目,寫法見 lumos-android-evidence 的 reference.md;選填 `tolerance_pct` 預設 10、`abs_tolerance` 容差下限預設 1(容差取基準絕對值×百分比與下限兩者較大的,接近 0 的指標才不會被正常抖動誤報)、`higher_is_better`、`ignore_metrics`)指到的目錄底下所有 `*-benchmarkData.json`(Macrobenchmark 結果檔,檔名裡套件名的點會變底線,所以用掃的),跟 `.lumos/macrobench-baseline.json` 比,只報變慢:啟動類要中位數慢超過容差而且超出基準最大值;滑動類 P50/P90 過容差算退步、P99 只列出;每幀超時從準時變成掉幀不看差幅;換了裝置整項不比。`--update-baseline`=放行(讀不了的檔跳過,舊項目保留;基準檔讀不了時不覆寫)。另有 `.lumos/macrobench-thresholds.json` 時判人裁的驗收門檻(每條 `scenario`/`metric`/`stat`/`max` 或 `min`/選填 `device_model`/`contract` 指回功能節點的合約行/`decided_by`/`decided_at`),跟基準無關、沒基準也照判,輸出 `threshold_failures`/`threshold_passed`/`threshold_skipped`。rc:有沒有退步或沒達門檻都 0、設定或門檻檔壞=2。lumos 只讀結果檔,不跑 Gradle、不接裝置 |
+-| **效能假設檔與查詢次數預算(vault-free)** | `lumos perf-assume <check/profile/budget> [--repo <root>] [--json] [--source assumptions] [--window-seconds <秒>] [--results <結果檔>]` — 旗標各有歸屬(`--json` 只給 check 與 budget;profile 必給 `--source`、可給 `--window-seconds`;budget 必給 `--results`),給了用不到的回 2。讀專案 `.lumos/perf-assumptions.json`(表量級、端點流量、每請求查詢次數上限,每筆帶來源與確認日期)。`check` 驗假設檔(格式錯逐筆列、回 2;過期 90 天等只提醒);`profile --source assumptions` 把端點流量整理成輪廓 JSON(給不出的填空值、列在缺口);`budget --results` 拿專案測試寫的結果檔對上限(超過、或次數隨資料量增加各提醒一則,這兩種提醒以「依假設成立」開頭)。全部不擋推送、不能當條款背書;沒有假設檔安靜回 0。寫法見 csharp-idioms〈照假設檔寫查詢預算〉 |
++| **效能假設檔與查詢次數預算(vault-free)** | `lumos perf-assume <check/profile/budget> [--repo <root>] [--json] [--source assumptions] [--window-seconds <秒>] [--results <結果檔>]` — 旗標各有歸屬(`--json` 只給 check 與 budget;profile 必給 `--source`、可給 `--window-seconds`;budget 必給 `--results`),給了用不到的回 2。讀專案 `.lumos/perf-assumptions.json`(表量級、端點流量、每請求查詢次數上限,每筆帶來源與確認日期)。`check` 驗假設檔(格式錯逐筆列、回 2;`engine` 寫別家資料庫時三支都回 3=沒檢查到,這一版只支援 PostgreSQL、要寫成全小寫 `postgresql`;過期 90 天等只提醒);`profile --source assumptions` 把端點流量整理成輪廓 JSON(給不出的填空值、列在缺口);`budget --results` 拿專案測試寫的結果檔對上限(超過、或次數隨資料量增加各提醒一則,這兩種提醒以「依假設成立」開頭)。全部不擋推送、不能當條款背書;沒有假設檔安靜回 0。寫法見 csharp-idioms〈照假設檔寫查詢預算〉 |
+ | **影響幅度偵測(關聯節點自動修復地基,vault-free)** | `lumos impact --file <code路徑> [--repo <root>] [--json] [--depth N]` — 算「改這支 code 波及哪些圖譜節點」:①直接(body inline-code 反查,不掃 core_refs)②間接(多源 BFS hop 1..depth,related/verified_by/plan_refs/body-wikilink 雙向,cycle guard)③相關事故(節點 `pitfall_when` glob/content-regex 命中被碰檔;去重:既結構又 trigger 命中只列 incidents)。標 direction/contract/combo。**已掛 PreToolUse hook(v1.1 降噪版,2026-07-11 goldset §6 全過轉正)**:Claude Edit/Write/MultiEdit code 時動手前自動注入「必看(合約/事故固定席)+相關 top-8(帶分數,改動內容當查詢詞)」——從全量 40+ 行縮到數行;TTL 20min 冷卻窗內走 `--incidents-only` 快速路(事故安全面每次看)。據此判受影響節點需不需同步。rc:0/3(vault 缺)。**`lumos impact --diff <base>..HEAD [--json]`(2026-07-11 橋接)**:聚合整段 diff 各改動檔的 ranked impact(query=該檔 hunk)成受影響功能面 manifest(固定席全保+非固定 top-8+來源檔標注)——code-loop 派 reviewer 前跑,**固定席逐條貼進每席派工詞**(2026-08-29 起每席都附;★不是給 manifest 路徑——那條經兩輪設計審否決,見 [[Projects/impact鏡頭機械化_計劃]]★);advisory 人判;--diff 聚合版不接 hook——單檔版已轉正接 hook,見 impact 行)。**`--sync-check`(落成核對)**:同 range 的預期受影響節點 vs 實際動過節點 → 未同步清單(code-loop 收斂後、pass 留痕前跑) |
+ | **共改漏改守衛(知識同步散落的機械守衛,vault-free)** | `lumos cochange rules [--all] [--repo] [--json]` / `lumos cochange check [--staged\|--diff <A..B>] [--repo] [--json]` — git 歷史挖「改 A 歷史 X% 同改 B」規則(ROSE 非對稱 confidence,conf≥0.8/support≥3/排>20檔 commit/預設排除治理帳與生成檔),check 對變更集列漏改警告。**pre-commit Gate CC 已接線(advisory 恆不擋)**:改了機制文件漏掉歷史上總同改的列舉表會在 commit 時提醒。rc:正常 0(含空/zero-commit)/git 失敗 2。設計見 `Projects/cochange守衛_計劃` |
+ | **折入漂移守衛(design-loop 折入後查一致性)** | `lumos fold-check <spec路徑> [--json]` — 列鏡像段(summary/json fence/審計紀錄/天花板)逼逐段複查 + value-drift(全文域同識別詞不同值,如 `2..depth` vs `1..depth`)+ reverse-omission(高訊號 token `--flag`/★MARKER★/檔名 某段缺)。**design-loop skill step7 折入後強制跑**;排除審計紀錄段/placeholder/FENCE。rc:有 flag=1(訊號非 abort)/無=0 |
+ | 鄰域樹狀展開／畫圖 | `map <筆記名> --depth 2`／`export --folders Systems Projects` |
+ 
+ **寫入**：
+ 
+ | 操作 | 指令 | 說明 |
+ |---|---|---|
+ | 改純量 status/updated/created/type | `lumos set <note> <key> <value>` | 行級手術，構造性最小 diff（只改該行，其餘原樣）；日期 bare 不加引號 |

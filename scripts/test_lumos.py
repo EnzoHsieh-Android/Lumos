@@ -184006,6 +184006,13 @@ def t_csharp_lab_fixes_batch1():
               r.returncode == 3 and not r.stdout.strip() and "只支援 PostgreSQL" in r.stderr and "擋下" not in r.stderr, f"{r.returncode} {r.stdout[-200:]} {r.stderr[-300:]}")
         rr, f2 = _pa_budget(root, _pa_results([]))
         check("A budget:mongodb → 回 3、findings 只有沒檢查到那一筆", rr.returncode == 3 and _pa_codes(f2) == ["engine-not-checked"], f"{rr.returncode} {rr.stdout[-300:]} {rr.stderr[-200:]}")
+        # 代碼審 r1:PostgreSQL 的別種拼法(大小寫、postgres、前後空白)不是別家資料庫——照舊判格式錯、教人寫成 postgresql
+        for spell in ("PostgreSQL", "postgres", "postgresql ", " Postgres "):
+            b = dict(a, engine=spell)
+            rc, f, out = _pa_check(root, b)
+            err = [x for x in (f or []) if x.get("level") == "error" and x.get("code") == "engine-unsupported"]
+            check(f"A engine 寫成 {spell!r} → 格式錯回 2、教人寫成 postgresql、不歸沒檢查到",
+                  rc == 2 and len(err) == 1 and "postgresql" in err[0]["message"] and not _pa_codes(f, "note"), f"{rc} {out[-300:]}")
         a["engine_major"] = "x"
         rc, f, out = _pa_check(root, a)
         check("A mongodb 另有格式錯 → 照舊回 2", rc == 2 and "number-invalid" in _pa_codes(f, "error"), f"{rc} {out[-300:]}")
@@ -184033,6 +184040,11 @@ def t_csharp_lab_fixes_batch1():
     files = {f"lib/L{n}.dart": "x\n" for n in range(2)} | {f"bin/M{n}.dart": "x\n" for n in range(3)} | {"pubspec.yaml": "name: a\n"}
     d, out = _rrf_init(files)
     check("F 沒有專案檔的 bin/(Dart)照算,說看到 5 個 .dart", "看到 5 個 .dart" in d.get("_推測", ""), str(d)[:400])
+    # 代碼審 r1:講 perf-assume 結束碼的說明都要講到回 3(沒檢查到)
+    sk = Path(GRAPHCTL).resolve().parent.parent / "skills"
+    for rel in ("lumos-project-notes/reference.md", "lumos-project-notes/commands/04-自檢與健康.md", "csharp-idioms/SKILL.md"):
+        lines = [x for x in (sk / rel).read_text(encoding="utf-8").splitlines() if "perf-assume" in x and "回 2" in x]
+        check(f"A 文件 {rel} 講 check 結束碼的那一行也講回 3", lines and all("回 3" in x for x in lines), str([x[:160] for x in lines]))
     print("  ✓ t_csharp_lab_fixes_batch1")
 
 
@@ -184044,7 +184056,7 @@ def t_csharp_lab_fixes_batch2():
     T RULE 的 [retire:when-symbol:] 路徑是 C# 時寫入當下(lint 那條路)就提醒改用 when-file/when-test,沒副檔名的 Python 腳本不唸;
     Y 新增告警閘乾淨通過時記一筆 passed,只進本機帳。(I 在 t_doctor_discipline_size_reminder ②之二)
     應抓到的錯:建議照舊通用、多平台只講一個棧;JSON 值照舊抽 token、鍵名或 .py 檔的刪除也一起不抽;
-    空白骨架與有內容的 RULE 一起不數;.cs 不唸或 scripts/lumos 也唸;乾淨不記、記進版控帳或擋下時也記 passed。"""
+    空白骨架與有內容的 RULE 一起不數;.cs 不唸或 scripts/lumos 也唸;乾淨不記、記進版控帳、或沒檢查到(工具跑不起來)也記 passed。"""
     import datetime as _dt
     import json as _j
     m = _load_lumos_inproc()
@@ -184062,6 +184074,11 @@ def t_csharp_lab_fixes_batch2():
             check(f"H {label}:不再給通用的 eslint / detekt / ruff 清單", "eslint / detekt / ruff" not in f, f[:600])
         if label == "多平台":
             check("H 多平台:兩個棧都講", "csharp-idioms" in f and "node-idioms" in f, f[:600])
+    # 代碼審 r1 架構對齊:讀設定改走 _platform_decl_cfg——平台名打錯、設定檔壞掉都算沒宣告,退回通用說法(不猜成 C#)
+    for raw, label in ((_j.dumps({"test_profile": "csharp-xunt"}), "平台名打錯"), ("{not json", "設定檔壞掉")):
+        _root, vault = _lint_hint_repo({".lumos/config.json": raw})
+        _r, f = _doctor_f_section(vault)
+        check(f"H {label}:退回通用說法、不講 csharp-idioms", "eslint / detekt / ruff" in f and "csharp-idioms" not in f, f[:600])
     # K
     diff = ("diff --git a/.lumos/config.json b/.lumos/config.json\n--- a/.lumos/config.json\n+++ b/.lumos/config.json\n@@ -1,3 +1,2 @@\n"
             '-  "_請先確認": "這份是 lumos init 產出的骨架",\n'
@@ -184104,6 +184121,13 @@ def t_csharp_lab_fixes_batch2():
         rows = [_j.loads(x) for x in loc.read_text(encoding="utf-8").splitlines() if x.strip().startswith("{")] if loc.is_file() else []
         check("Y 乾淨通過在本機帳記一筆 lint-new passed", any(r.get("gate") == "lint-new" and r.get("kind") == "passed" for r in rows), rows[-3:])
         check("Y 版控帳沒有 passed", not _tqg_ledger(root, "passed"), _tqg_ledger(root))
+        # 代碼審 r1:反向——檢查工具跑不起來(狀態 env-unavailable,不是乾淨)時不記 passed
+        n_passed = sum(1 for r in rows if r.get("gate") == "lint-new" and r.get("kind") == "passed")
+        _lng_declare(root, [_lng_fake_linter(helper, "fake.py", [["NEVER_MATCHES", "R1", "x"]]).replace("fake.py", "沒有這支.py")], ext="kt")
+        blk, lv = _tqg_step(root, f"{mb}..{h}")
+        check("★前置★ 工具跑不起來 → 狀態不是乾淨、沒擋", blk is None and lv and lv.get("status") == "env-unavailable", lv and lv.get("status"))
+        rows = [_j.loads(x) for x in loc.read_text(encoding="utf-8").splitlines() if x.strip().startswith("{")] if loc.is_file() else []
+        check("Y 沒檢查到時不記 lint-new passed", sum(1 for r in rows if r.get("gate") == "lint-new" and r.get("kind") == "passed") == n_passed, rows[-3:])
     finally:
         _ksp_sh.rmtree(helper, ignore_errors=True)
     print("  ✓ t_csharp_lab_fixes_batch2")

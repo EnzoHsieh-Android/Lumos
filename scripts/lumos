@@ -38760,16 +38760,14 @@ _LINT_STACK_ADVICE_GENERIC = "如 eslint / detekt / ruff / stylelint,看技術�
 
 def _lint_stack_advice(repo_root):
     """專案 .lumos/config.json 宣告了技術棧 → 那幾個棧該接的 linter 與指路(多平台用「;」接);
-    沒有設定檔、讀不了或認不得 → 舊的通用說法。★沒設定檔時不信 load_platforms 的 C# 預設★:那是相容用的預設,不是專案說的。"""
-    import json as _j
-    cfg_path = Path(repo_root) / ".lumos" / "config.json"
+    沒有設定檔、讀不了、沒宣告或平台名打錯 → 舊的通用說法。讀設定走 _platform_decl_cfg(誠實層與選擇點判「有沒有宣告」的同一支;
+    不用 load_platforms:它沒設定時退回 C# 預設,那是相容用的預設,不是專案說的;代碼審 r1 架構對齊)。"""
     try:
-        cfg = _j.loads(cfg_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        cfg = _platform_decl_cfg(repo_root)
+    except (ValueError, OSError, TypeError, RecursionError):   # 例外種類照 _platform_declares
         return _LINT_STACK_ADVICE_GENERIC
-    if not isinstance(cfg, dict):
+    if cfg is None:
         return _LINT_STACK_ADVICE_GENERIC
-    names = []
     plats = cfg.get("platforms")
     if isinstance(plats, dict) and plats:
         names = [spec.get("profile") for spec in plats.values() if isinstance(spec, dict)]
@@ -39649,6 +39647,8 @@ _STACK_SCAN_SKIP = {"node_modules", ".git", "build", "DerivedData", "dist", "ven
 
 
 def _stack_scan_skip(name):
+    """數副檔名時一律略過的資料夾(不看鄰居);要看同層有沒有 .NET 專案檔才略過的 obj/、bin/ 另由 _dotnet_output_dir 判
+    (別的技術棧的 bin/ 可能是原始碼,所以不放進這張共用清單;代碼審 r1 架構對齊)。"""
     return name in _STACK_SCAN_SKIP or name.endswith("-knowledge")
 
 
@@ -39872,7 +39872,8 @@ def _init_cs_warn(cs_note, cfg_path):
         print(f"  ⚠ C# 的測試指令要你指定跑哪一支:{cs_note}(改 {cfg_path} 的 run_cmd)")
 
 
-# 平台有自己的接入清單時,init 預告那一行多指一句(C# 實驗 G/J:CLAUDE.md 紀律區塊沒有 C# 指路,接入步驟散在技能文件各節)
+# 平台有自己的接入清單時,init 預告那一行多指一句(C# 實驗 G/J:CLAUDE.md 紀律區塊沒有 C# 指路,接入步驟散在技能文件各節)。
+# 不併進 _CHOICE_LANGS:那張是選擇點的執行設定,這裡只是給人看的指路字串(代碼審 r1 架構對齊)
 _INIT_ONBOARD_HINT = {"csharp-xunit": ";接入步驟看 csharp-idioms 技能的〈接入清單〉一節"}
 
 
@@ -50876,6 +50877,7 @@ def _pa_open(root):
 
 
 _PA_ENGINE_NOT_CHECKED = "engine-not-checked"
+_PA_PG_SPELLINGS = frozenset({"postgresql", "postgres", "pg", "pgsql"})   # 去空白轉小寫後算 PostgreSQL 的拼法
 
 
 def _pa_engine_note(eng):
@@ -50934,6 +50936,10 @@ def _pa_validate(obj, today):
     eng = obj.get("engine")
     if not isinstance(eng, str) or not eng.strip():
         add("error", "engine-unsupported", top, "engine 缺了或不是字串(這一版只支援 postgresql)")
+    elif eng != "postgresql" and eng.strip().lower() in _PA_PG_SPELLINGS:
+        # PostgreSQL 的別種拼法(大小寫、postgres、前後空白)不是別家資料庫:照舊判格式錯、教人寫成唯一認得的 postgresql
+        # (代碼審 r1:不擋的話會歸「沒檢查到」、還叫人別改;業界同類設定也只認一個小寫名,例 SQLFluff 的 dialect = postgres)
+        add("error", "engine-unsupported", top, f"engine 寫成 {_pa_name(eng)}——PostgreSQL 請寫成 postgresql(全小寫、不帶空白)")
     elif eng != "postgresql":
         # 照實寫別家資料庫(例:mongodb)不是格式錯,是這一版沒有那家的查詢預算檢查;歸「沒檢查到」,
         # 由 _pa_check_cmd/_pa_need 回 3(同新增告警閘「沒檢查到」的結束碼)。2026-12-10 C# 實驗 Mongo 專案照實寫被判格式錯
@@ -51101,7 +51107,7 @@ def _pa_need(root, kind, as_json, basis=None, to_stderr=False):
         _say_block(v)
         return None, 2
     if kind != "check":
-        F = _pa_validate(v, _dt.datetime.now().astimezone().date())   # 本地日期(跟 date.today() 同值;帶時區寫法過 DTZ011)
+        F = _pa_validate(v, _dt.datetime.now(_dt.timezone.utc).astimezone().date())   # 本地日期,寫法照同檔其他處
         if any(f["level"] == "error" for f in F):
             _say_block("效能假設檔有格式錯,先跑 lumos perf-assume check 看是哪幾筆")
             return None, 2
