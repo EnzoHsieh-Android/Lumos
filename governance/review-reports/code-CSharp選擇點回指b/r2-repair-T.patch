@@ -1,0 +1,421 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index b054dfd4ea02575c01bd68633a5cf30f2b4adac2..2c32e8de4bcdccc3a2dd9b1b367eb67f1e935b10 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -149539,22 +149539,22 @@ def t_choice_scan_batch_budget():
+         st, res = scan(root, fake, _KT_SIT_BUDGET=8.0)
+         n = sum(1 for x in res["lines"] if x["status"] == "mutant")
+         check("H3 推送前那一圈:1400 支小檔(加 Vm.kt)在時限內判得到(整批一次掃)", st == "ok" and n == 1401 and not res["unverified"],
+               f"{st} {n} {res['unverified'][:2]}")
+     finally:
+         _ck_cleanup(root, fake)
+     root, fake = _ckp_repo_src(small, hits)
+     try:
+         real_scan = _load_lumos_inproc()._choice_scan
+ 
+-        def slow_scan(rr, texts, timeout):
+-            r = real_scan(rr, texts, timeout)
++        def slow_scan(rr, texts, timeout, lang="kotlin"):   # 掃描一律帶語言參數(代碼審 code-CSharp選擇點回指 r1 a5)
++            r = real_scan(rr, texts, timeout, lang=lang)
+             _t.sleep(timeout + 0.3)   # 掃描把推送時限用光(timeout 是掃描拿到的剩餘時間)
+             return r
+         st, res = scan(root, fake, _KT_SIT_BUDGET=5.0, _choice_scan=slow_scan)
+         check("H3 掃描用光推送時限 → 掃完的檔照判(挑壞法有自己的時限)", st == "ok" and any(x["status"] == "mutant" for x in res["lines"])
+               and not res["unverified"], f"{st} {res['unverified'][:2]}")
+     finally:
+         _ck_cleanup(root, fake)
+ 
+ 
+ def t_choice_test_blobs_name_shape():
+@@ -164674,20 +164674,391 @@ def t_cs_choice_fix2_bound_skipped():
+         got = {r["test"]: r for r in rows}
+         check("修2 M1 整套一起跑:同一條基準指令,綁 alphaCase 的照常判(存活),綁 bravoCase 的(被跳過)記基準不綠、原因講綁定的測試沒有被執行",
+               got.get("alphaCase", {}).get("verdict") == "survived" and got.get("bravoCase", {}).get("verdict") == "abort" and want in got["bravoCase"]["detail"],
+               f"rc={rc} {str(rows)[:600]}\n{err[-300:]}")
+     finally:
+         for b in boxes:
+             b.close()
+         _ck_cleanup(*roots)
+ 
+ 
++def _r1fix_langs_saved(m):
++    """語言表每一列的淺複本(測試改表之後原樣放回用)。"""
++    return {k: dict(r) for k, r in m._CHOICE_LANGS.items()}
++
++
++def _r1fix_langs_restore(m, saved):
++    for k, r in saved.items():
++        m._CHOICE_LANGS[k].clear()
++        m._CHOICE_LANGS[k].update(r)
++
++
++def _r1fix_kill_env(files):
++    """_mk_kill_env 再加幾支檔(檔名 → 位元組)並提交 → (root, vault)。"""
++    kroot, v = _mk_kill_env()
++    for fn, b in files.items():
++        (kroot / fn).write_bytes(b)
++    subprocess.run(["git", "-C", str(kroot), "add", "-A"], capture_output=True, check=False)
++    subprocess.run(["git", "-C", str(kroot), "commit", "-qm", "extra"], capture_output=True, check=False)
++    return kroot, v
++
++
++def _r1fix_guard_kill(m, v, recipes):
++    """行程內跑一般的 guard kill(不開選擇點跑法、不傳選用參數)→ (例外名或空字串, 逐條結果列, stderr)。"""
++    import contextlib
++    import io
++    res_out, err = {}, io.StringIO()
++    try:
++        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
++            m.cmd_guard_kill(m.Env(v), "Systems/Limit", recipes_override=recipes, result_out=res_out)
++        boom = ""
++    except UnicodeDecodeError as e:
++        boom = f"UnicodeDecodeError {e}"
++    return boom, res_out.get("rows") or [], err.getvalue()
++
++
++def t_cs_choice_r1fix_strict_utf8_table():
++    """[代碼審 code-CSharp選擇點回指 r1 a1] 一般的 guard kill 讀目標檔遇到解不了的位元組時接不接住,看語言表的 strict_utf8 欄,不寫死語言名:
++    把 Kotlin 那一列改成 True 時,Big5 的 .kt 記 drifted「編碼不是 UTF-8」、不丟例外;把 C# 那一列改成 False 時,Big5 的 .cs 照舊往外丟;
++    表照原樣時 .cs 接住、.kt 往外丟(既有行為)。翻紅釘:讀檔處改回寫死 "csharp" → 前兩條紅。"""
++    m = _load_lumos_inproc()
++    big5 = 'class Svc { val s = "中文"; fun f(a: Int, b: Int) = a > b }\n'.encode("big5")
++    kroot, v = _r1fix_kill_env({"Svc.kt": big5, "Svc.cs": big5})
++    o_env, saved = dict(_os_mod.environ), _r1fix_langs_saved(m)
++    rec = lambda fn: [{"invariant": "甲", "test": "TestLimitFive", "file": fn, "old": "a > b", "new": "a >= b", "note": ""}]
++    try:
++        _os_mod.environ["LUMOS_KILL_TIMEOUT_FLOOR"] = "5"
++        m._CHOICE_LANGS["kotlin"]["strict_utf8"] = True
++        boom, rows, err = _r1fix_guard_kill(m, v, rec("Svc.kt"))
++        check("r1fix a1 語言表 Kotlin 列 strict_utf8 改成 True:Big5 的 .kt → 不丟例外、記 drifted「編碼不是 UTF-8」",
++              boom == "" and [r["verdict"] for r in rows] == ["drifted"] and "編碼不是 UTF-8" in rows[0]["detail"], f"{boom} {rows} {err[-300:]}")
++        _r1fix_langs_restore(m, saved)
++        m._CHOICE_LANGS["csharp"]["strict_utf8"] = False
++        boom, rows, err = _r1fix_guard_kill(m, v, rec("Svc.cs"))
++        check("r1fix a1 語言表 C# 列 strict_utf8 改成 False:Big5 的 .cs → 照非嚴格語言的既有行為往外丟 UnicodeDecodeError", boom.startswith("UnicodeDecodeError"),
++              f"{boom} {rows} {err[-300:]}")
++        _r1fix_langs_restore(m, saved)
++        boom, rows, err = _r1fix_guard_kill(m, v, rec("Svc.cs"))
++        check("r1fix a1 ★對照★ 表照原樣:Big5 的 .cs 記 drifted", boom == "" and [r["verdict"] for r in rows] == ["drifted"], f"{boom} {rows}")
++        boom, rows, err = _r1fix_guard_kill(m, v, rec("Svc.kt"))
++        check("r1fix a1 ★對照★ 表照原樣:Big5 的 .kt 照舊往外丟", boom.startswith("UnicodeDecodeError"), f"{boom} {rows}")
++    finally:
++        _r1fix_langs_restore(m, saved)
++        _os_mod.environ.clear()
++        _os_mod.environ.update(o_env)
++        _ksp_sh.rmtree(kroot, ignore_errors=True)
++
++
++def t_cs_choice_r1fix_lang_table_sites():
++    """[代碼審 r1 a1 掃描] 選擇點鏈上依語言分流的幾處都查語言表、不寫死語言名:把語言表的 legacy 欄(Kotlin 照改動前的讀法與訊息)對調、
++    ref_last_dot 欄(綁定名用最後一個點切方法段)對調、Kotlin 的 label 換掉,各處的行為跟著表走。
++    逐處:讀表(_choice_lang_tables)、表壞訊息(_choice_table_bad_text)、沒宣告平台的原因(_choice_requirement_langs)、只問要不要的原因(_choice_requirement)、
++    無規格出口句(_choice_nospec_exits)、缺紀錄處置句(_choice_push_fix)、取方法段(_test_ref_method)、沒看提醒的「只看哪些語言」(_unseen_choice_lines)。
++    翻紅釘:任一處改回寫死 "kotlin"/"csharp"/"Kotlin" → 那一條紅。"""
++    m = _load_lumos_inproc()
++    saved = _r1fix_langs_saved(m)
++    keep = {k: getattr(m, k) for k in ("_choice_tables", "_choice_requirement_langs", "load_platforms", "_choice_lang_declared")}
++    try:
++        m._CHOICE_LANGS["kotlin"]["legacy"], m._CHOICE_LANGS["csharp"]["legacy"] = False, True
++        c, k = m._choice_table_bad_text("csharp", "壞", push=True), m._choice_table_bad_text("kotlin", "壞")
++        check("r1fix 表壞訊息:legacy 對調後 C# 那一句是照舊的短句(不附出口句)、Kotlin 那一句附型錄與規則包位置",
++              c.startswith("C# 型錄的選擇點表壞") and saved["csharp"]["hint_exit"] not in c and "規則包 " in k, f"{c!r} {k!r}")
++        m._choice_tables = lambda: ("SENTINEL", None, False)
++        got = m._choice_lang_tables("csharp")
++        check("r1fix 讀表:legacy 對調後 C# 走照舊的讀表函式", got == ("SENTINEL", None, False), str(got)[:200])
++        m._choice_tables = keep["_choice_tables"]
++        m._choice_requirement_langs = lambda *a, **kw: ((), {"kotlin": "K 原因", "csharp": "C 原因"}, {})
++        got = m._choice_requirement(Path("."), "a..b", "x")
++        check("r1fix 只問要不要:都不要求時原因取 legacy 那一列(對調後是 C#)", got == (False, "C 原因"), str(got))
++        m._choice_requirement_langs = keep["_choice_requirement_langs"]
++        m.load_platforms = lambda rr: {"platforms": {}}
++        m._choice_lang_declared = lambda rr, lang, pdata=None: False
++        got = m._choice_requirement_langs(Path("."), "a..b", "x")
++        check("r1fix 沒宣告平台的原因:legacy 那一列(對調後是 C#)講「專案沒有 <profile> 平台」,其餘講「沒有宣告 <語言> 測試平台」",
++              got[1] == {"kotlin": "沒有宣告 Kotlin 測試平台", "csharp": "專案沒有 csharp-xunit 平台"}, str(got))
++        m.load_platforms, m._choice_lang_declared = keep["load_platforms"], keep["_choice_lang_declared"]
++        kt, cs = [{"file": "app/X.kt", "fp": "a"}], [{"file": "src/X.cs", "fp": "b"}]
++        check("r1fix 無規格出口句:legacy 對調後 .kt 的行附 Kotlin 的出口句、.cs 的行不附",
++              "LUMOS_CHOICE_SINCE" in m._choice_nospec_exits(kt) and m._choice_nospec_exits(cs) == "", f"{m._choice_nospec_exits(kt)!r} {m._choice_nospec_exits(cs)!r}")
++        fk, fc = m._choice_push_fix("缺紀錄", kt, None), m._choice_push_fix("缺紀錄", cs, None)
++        check("r1fix 缺紀錄處置句:legacy 對調後 .kt 附「Kotlin 的建置環境」、.cs 不附", "Kotlin 的建置環境" in fk and "C# 的建置環境" not in fc, f"{fk!r} {fc!r}")
++        m._CHOICE_LANGS["kotlin"]["ref_last_dot"], m._CHOICE_LANGS["csharp"]["ref_last_dot"] = True, False
++        f = m._test_ref_method
++        check("r1fix 取方法段:ref_last_dot 對調後 Kotlin 平台的 OrderTests.計算總額 取 計算總額、C# 平台照 dotted 的既有做法整串",
++              f("OrderTests.計算總額", "kotlin-junit") == "計算總額" and f("OrderTests.計算總額", "csharp-xunit") == "OrderTests.計算總額",
++              f"{f('OrderTests.計算總額', 'kotlin-junit')} {f('OrderTests.計算總額', 'csharp-xunit')}")
++        m._CHOICE_LANGS["kotlin"]["label"] = "KOTX"
++        lines = m._unseen_choice_lines({"error": None, "files": [("a/x.py", ".py", "main")], "skip_dirs": []})
++        check("r1fix 沒看提醒:「只看哪些語言」由語言表衍生(Kotlin 的 label 換成 KOTX 就印 KOTX)", any("選擇點只看 KOTX" in x for x in lines), str(lines))
++        _r1fix_langs_restore(m, saved)
++        check("r1fix ★對照★ 表照原樣:C# 的表壞訊息附出口句、Kotlin 照舊短句;C# 取方法段取最後一段",
++              saved["csharp"]["hint_exit"] in m._choice_table_bad_text("csharp", "壞") and m._choice_table_bad_text("kotlin", "壞") == "Kotlin 型錄的選擇點表壞"
++              and f("OrderTests.計算總額", "csharp-xunit") == "計算總額" and f("OrderTests.計算總額", "kotlin-junit") == "OrderTests.計算總額", "")
++    finally:
++        for kk, vv in keep.items():
++            setattr(m, kk, vv)
++        _r1fix_langs_restore(m, saved)
++
++
++def t_cs_choice_r1fix_crlf_shared_write():
++    """[代碼審 r1 a2+i5] 共用寫檔保留整檔 CRLF 對所有語言生效:不開選擇點跑法的一般 guard kill,對整檔 CRLF 的 Kotlin 檔套壞法,寫進去的那一版仍是 CRLF
++    (只差壞法那幾個字),還原後的位元組跟原檔相同;兩條配方都一樣。判準來源:計劃範圍 5、Systems/guard-kill 統一後的 WHY。
++    翻紅釘:_kill_src_write 改回一律寫 LF → 壞法那一版的兩條紅。"""
++    m = _load_lumos_inproc()
++    orig = b"class Svc {\r\n    fun f(a: Int, b: Int) = a > b\r\n    fun g(a: Int, b: Int) = a < b\r\n}\r\n"
++    kroot, v = _r1fix_kill_env({"Svc.kt": orig})
++    o_env = dict(_os_mod.environ)
++    seen, reverted = [], []
++    real_run, real_rev = m._kill_run, m._kill_revert
++
++    def run(cmd, cwd, timeout, *a, **kw):
++        p = Path(cwd) / "Svc.kt"
++        seen.append(p.read_bytes() if p.is_file() else None)
++        return real_run(cmd, cwd, timeout, *a, **kw)
++
++    def rev(wt, wt_real, target, mstate):
++        out = real_rev(wt, wt_real, target, mstate)
++        reverted.append(Path(target).read_bytes())
++        return out
++    ov = [{"invariant": "甲", "test": "TestLimitFive", "file": "Svc.kt", "old": "a > b", "new": "a >= b", "note": ""},
++          {"invariant": "乙", "test": "TestLimitFive", "file": "Svc.kt", "old": "a < b", "new": "a <= b", "note": ""}]
++    try:
++        _os_mod.environ["LUMOS_KILL_TIMEOUT_FLOOR"] = "5"
++        m._kill_run, m._kill_revert = run, rev
++        boom, rows, err = _r1fix_guard_kill(m, v, ov)
++        check("r1fix a2 一般 guard kill:兩條配方都跑了(基準一次、壞法兩次)", boom == "" and len(rows) == 2 and len(seen) == 3, f"{boom} {rows} {len(seen)} {err[-300:]}")
++        check("r1fix a2 基準那一次看到的是原檔位元組", seen[:1] == [orig], str(seen[:1]))
++        check("r1fix a2 第一條壞法寫進去的那一版仍是整檔 CRLF(只差 > 換成 >=)", seen[1:2] == [orig.replace(b"a > b", b"a >= b")], str(seen[1:2]))
++        check("r1fix a2 第二條壞法寫進去的那一版仍是整檔 CRLF(只差 < 換成 <=)", seen[2:3] == [orig.replace(b"a < b", b"a <= b")], str(seen[2:3]))
++        check("r1fix a2 兩次還原後的位元組都跟原檔相同", reverted == [orig, orig], str(reverted))
++    finally:
++        m._kill_run, m._kill_revert = real_run, real_rev
++        _os_mod.environ.clear()
++        _os_mod.environ.update(o_env)
++        _ksp_sh.rmtree(kroot, ignore_errors=True)
++
++
++def t_cs_choice_r1fix_single_defs():
++    """[代碼審 r1 a4 a5] 同一件事只有一份:①規則包樣本的排除 _RULEPACK_SAMPLE_RE 在模組裡只定義一次(依語言表衍生那一份),.cs、.kt、.kts 都排除;
++    ②掃描那一行不為 Kotlin 另開一支不帶語言的呼叫(_choice_scan 的語言一律由參數傳)。翻紅釘:前面那份舊定義放回去 → ①紅;多餘分支放回去 → ②紅。"""
++    import re
++    src = Path(GRAPHCTL).read_text(encoding="utf-8")
++    defs = re.findall(r"^_RULEPACK_SAMPLE_RE\s*=", src, re.M)
++    m = _load_lumos_inproc()
++    rx = m._RULEPACK_SAMPLE_RE
++    check("r1fix a4 _RULEPACK_SAMPLE_RE 只定義一次", len(defs) == 1, f"{len(defs)} 份")
++    check("r1fix a4 ★對照★ 唯一那份排除 .cs、.kt、.kts 樣本、不排除同目錄的 .py",
++          all(rx.match(f"configs/ast-grep/p/samples/a{e}") for e in (".cs", ".kt", ".kts")) and not rx.match("configs/ast-grep/p/samples/a.py"), rx.pattern)
++    check("r1fix a5 掃描處沒有 `if lang == \"kotlin\" else _choice_scan(` 這種只差預設值的分支", 'if lang == "kotlin" else _choice_scan(' not in src, "")
++
++
++def t_cs_choice_r1fix_quoted_dump_type():
++    """[代碼審 r1 c1] `--blame-hang-dump-type` 的值帶引號(單、雙引號,空白或 = 分隔)時照樣擋(多擋方向不變),訊息講值不要加引號、
++    寫成 `--blame-hang-dump-type none`,不再說「(沒有值)」。對照:沒有值、值是 full、值是 none 照舊。翻紅釘:引號那一支拿掉 → 前三條紅。"""
++    m = _load_lumos_inproc()
++    f = m._choice_cs_cmd_problem
++    base = "dotnet test --filter FullyQualifiedName~{method} --blame-hang-timeout 5m "
++    for tail in ('--blame-hang-dump-type "none"', "--blame-hang-dump-type 'none'", '--blame-hang-dump-type="none"'):
++        w = f(base + tail)
++        check(f"r1fix c1 {tail} → 擋一條;訊息講值不要加引號、寫成 `--blame-hang-dump-type none`,不說(沒有值)",
++              len(w) == 1 and "不要加引號" in w[0] and "`--blame-hang-dump-type none`" in w[0] and "(沒有值)" not in w[0], str(w))
++    w = f(base + "--blame-hang-dump-type")
++    check("r1fix c1 ★對照★ 沒有值 → 照舊講(沒有值)", len(w) == 1 and "(沒有值)" in w[0] and "引號" not in w[0], str(w))
++    w = f(base + "--blame-hang-dump-type full")
++    check("r1fix c1 ★對照★ 值是 full → 照舊講 `full`", len(w) == 1 and "`full`" in w[0] and "引號" not in w[0], str(w))
++    check("r1fix c1 ★對照★ 值是 none(不帶引號)→ 不擋", f(base + "--blame-hang-dump-type none") == [], "")
++
++
++_R1FIX_OLD_CS_CODE_STOP = r'//|/\*|[$@]*"|\''
++
++
++def t_cs_choice_r1fix_strip_linear():
++    """[代碼審 r1 e1] C# 字串剝除對一長串 $ 或 @(後面沒有引號)是線性的:6 萬個各在 1 秒內(改動前約 7 秒);剝出來的區段跟改動前的樣式逐一相同
++    (固定種子的隨機短字串 3000 份、加一組手寫的字串形狀)。翻紅釘:樣式改回 `[$@]*"` → 前兩條紅(平方時間)。"""
++    import random
++    m = _load_lumos_inproc()
++    for ch in "@$":
++        t0 = _time_slow.monotonic()
++        m._cs_strip_spans(ch * 60000)
++        el = _time_slow.monotonic() - t0
++        check(f"r1fix e1 {ch!r} 連續 6 萬個 → 1 秒內剝完(線性)", el < 1.0, f"{el:.2f}s")
++    rnd = random.Random(20261206)
++    corpus = ['$"a{b}"', '@"x""y"', '$@"q"', '@$"q"', '$$"""r{x}"""', "x = '\"';", '"a\\"b"', "$$$", '@@"z"', 'a$@"s"', '// c\n$"x"', '/* $ */"y"',
++              "'@'\"k\"", '$ "x"', 'x$"y"@"z"', '"""a""""', '@"multi\nline"', "$'a'", "'\\u0041'@\"q\""]
++    corpus += ["".join(rnd.choice('$@"\'/*\n ab{}\\') for _ in range(rnd.randint(0, 30))) for _ in range(3000)]
++    new_pat = m._CS_CODE_STOP
++    diffs = []
++    try:
++        for s in corpus:
++            m._CS_CODE_STOP = new_pat
++            a = m._cs_strip_spans(s)
++            m._CS_CODE_STOP = _R1FIX_OLD_CS_CODE_STOP
++            b = m._cs_strip_spans(s)
++            if a != b:
++                diffs.append((s, a, b))
++    finally:
++        m._CS_CODE_STOP = new_pat
++    check(f"r1fix e1 剝出來的區段跟改動前的樣式逐一相同({len(corpus)} 份)", diffs == [], str(diffs[:3]))
++
++
++def t_cs_choice_r1fix_test_helper_dirs():
++    """[代碼審 r1 e2] C# 測試檔的額外判法:路徑段用 `.` 切開後任一分段以 Test/Tests 結尾,或是常見測試輔助字樣(Testing、TestUtilities、TestUtils、
++    TestHelpers、TestCommon、TestSupport、TestFixtures)就算測試檔。反例:MyApp.Testimonials、Latest.cs、Contest/。翻紅釘:點分段拿掉 → 前兩條紅;
++    輔助字樣拿掉 → TestUtilities 那幾條紅;改成「段含 Test 就算」→ Testimonials 那條紅。"""
++    m = _load_lumos_inproc()
++    f = m._cs_choice_test_name
++    yes = ["src/MyApp.Tests.Common/Builders.cs", "MyApp.Test.Common/X.cs", "MyApp.TestUtilities/Fakes.cs", "MyApp.Testing/X.cs", "MyApp.TestUtils/X.cs",
++           "MyApp.TestHelpers/X.cs", "MyApp.TestCommon/X.cs", "MyApp.TestSupport/X.cs", "MyApp.TestFixtures/X.cs", "MyApp.UnitTests/X.cs", "src/OrderServiceTest.cs"]
++    no = ["MyApp.Testimonials/X.cs", "src/Latest.cs", "Contest/Foo.cs", "MyApp.Attestation/X.cs", "src/MyApp/Testable.cs", "MyApp.TestingTools2/X.cs"]
++    for p in yes:
++        check(f"r1fix e2 {p} 算測試檔", f(p) is True, str(f(p)))
++    for p in no:
++        check(f"r1fix e2 ★反例★ {p} 不算測試檔", f(p) is False, str(f(p)))
++
++
++def t_cs_choice_r1fix_trx_symlink():
++    """[代碼審 r1 s1] 讀結果資料夾時略過符號連結:一個指向暫存外的 x.trx 連結不被讀(份數與筆數只算真的那份)。翻紅釘:列檔不排除連結 → 紅。"""
++    m = _load_lumos_inproc()
++    d = _csr_trx_dir([[("Shop.T", "alphaCase", "Passed")]])
++    outside = _csr_trx_dir([[("Evil.T", "a", "Failed"), ("Evil.T", "b", "Failed")]])
++    try:
++        _os_mod.symlink(str(outside / "r0.trx"), str(d / "x.trx"))
++        res = m._choice_trx_read(str(d))
++        check("r1fix s1 結果資料夾裡指到外面的 x.trx 符號連結不讀:只有 1 份、1 筆、沒有 Evil.T",
++              res["files"] == 1 and len(res["rows"]) == 1 and not any(r[0] == "Evil.T" for r in res["rows"]), str(res)[:300])
++    finally:
++        _ksp_sh.rmtree(d, ignore_errors=True)
++        _ksp_sh.rmtree(outside, ignore_errors=True)
++
++
++def t_cs_choice_r1fix_stop_between_runs():
++    """[代碼審 r1 r1] 選擇點的 C# 跑法:暖身與基準之間、基準之後套壞法之前各查一次要不要停(should_stop 回真就走既有的停在配方之間那條路)。
++    ①直接量基準、停止旗標一開始就真:dotnet 只跑暖身那一次(不是暖身加基準兩次),丟 _KillHalt。②經執行核心、暖身與基準跑完才變真:不套壞法
++    (測試指令共 2 次、沒有壞法那一次)。翻紅釘:暖身後那一次拿掉 → ①紅;基準後那一次拿掉 → ②紅。"""
++    m = _load_lumos_inproc()
++    calls = []
++    keep = {k: getattr(m, k) for k in ("_kill_run", "_choice_cs_no_result")}
++    try:
++        m._kill_run = lambda cmd, cwd, timeout, *a, **kw: (calls.append(cmd), (0, "", 1.0, False))[1]
++        m._choice_cs_no_result = lambda *a, **kw: ""
++        hk = m._KillHooks(None, None, lambda: True, [], [], False)
++        cr = m._ChoiceCsRun(m._CHOICE_LANGS["csharp"], None, None, None)
++        try:
++            cr.baseline("dotnet test x", ".", 600.0, hk)
++            halted = False
++        except m._KillHalt:
++            halted = True
++        check("r1fix r1 ① 停止旗標一開始就真:量基準只跑暖身那一次 dotnet、丟 _KillHalt", halted and len(calls) == 1, f"halted={halted} calls={len(calls)}")
++    finally:
++        for k, v in keep.items():
++            setattr(m, k, v)
++    roots, boxes = [], []
++    try:
++        root, fake = _csr_repo(1)
++        roots += [root, fake]
++        boxes.append(_CsrBox())
++        b = boxes[-1]
++        rc, rows, _o, err = _csr_gk(root, fake, b, _csr_recipes((1,)), patch={"_kill_run": b.spy(m)}, should_stop=lambda: len(b.calls) >= 2)
++        check("r1fix r1 ② 暖身與基準跑完才要停:不套壞法(測試指令共 2 次、沒有壞法那一次、沒有列)",
++              len(b.calls) == 2 and not any(e["mut"] for e in b.log()) and rows == [], f"calls={len(b.calls)} rows={rows} {err[-300:]}")
++    finally:
++        for bx in boxes:
++            bx.close()
++        _ck_cleanup(*roots)
++
++
++def t_cs_choice_r1fix_old_plans_reminder():
++    """[代碼審 r1 a1 掃描] 推送前那一圈:宣告了 C# 平台、已生效、改到 .cs 正式碼,碰到的進行中計劃卻都早於 C# 的生效日 → 不要求,但印一行提醒
++    「碰到的進行中計劃都早於 C# 選擇點的生效日」;印不印看語言表的 legacy 欄(legacy 那一列照改動前不印),不寫死語言名。
++    翻紅釘:那一處改回 `lang != "kotlin"` → legacy 對調那條紅;提醒整句拿掉 → 對照那條紅。"""
++    m = _load_lumos_inproc()
++    src, hits = _cs_cmp(1)
++    fake = _cs_fake_sg({src: hits})
++    root = _cs_repo({_CS_MAIN: src}, created="2026-01-10", commit_day="2026-01-10")
++    saved = _r1fix_langs_saved(m)
++    env, want = {"LUMOS_CHOICE_SINCE_CSHARP": "2026-06-01"}, "碰到的進行中計劃都早於 C# 選擇點的生效日"
++    try:
++        bad, out, err, _f = _cs_push(root, fake, env=env, today="2026-12-06")
++        check("r1fix ★對照★ 計劃日期 2026-01-10、C# 生效日 2026-06-01、今天 2026-12-06:不擋,印一行「碰到的進行中計劃都早於 C# 選擇點的生效日」",
++              bad == [] and want in out, f"{bad} {out[-400:]} {err[-300:]}")
++        m._CHOICE_LANGS["kotlin"]["legacy"], m._CHOICE_LANGS["csharp"]["legacy"] = False, True
++        bad, out, err, _f = _cs_push(root, fake, env=env, today="2026-12-06")
++        check("r1fix 同上、語言表 legacy 對調(C# 變成照改動前的那個語言)→ 不印那一行", want not in out, f"{out[-400:]}")
++    finally:
++        _r1fix_langs_restore(m, saved)
++        _ck_cleanup(root, fake)
++
++
++def _r1fix_line_of(src, off):
++    return src.encode("utf-8")[:off].count(b"\n") + 1
++
++
++def t_cs_choice_r1fix_serilog_arid():
++    """[代碼審 r1 g1] 乾節點 CA-1 認 Serilog 的記錄呼叫:接收者 Log、Log.Logger、Serilog.Log、logger、log(可帶底線、this.、?.)的
++    Verbose、Debug、Information、Warning、Error、Fatal、Write。反例:Log.CloseAndFlush、接收者不是 log 的 Error。翻紅釘:那條樣式拿掉 → HIT 那幾行紅。"""
++    m = _load_lumos_inproc()
++    lines = ["class A { void F(int count) {",
++             'Log.Information("count {Count}", count);', '_logger.Warning("w");', 'Log.Logger.Error("e");', 'Serilog.Log.Fatal("f");',
++             'this.log?.Debug("d");', '_logger.Verbose("v");', 'Log.Write(LogEventLevel.Information, "x");',
++             "Log.CloseAndFlush();", 'report.Error("x");', "} }", ""]
++    src = "\n".join(lines)
++    scan = _cse_real_scan(m, src)
++    if scan is None:
++        print("  ⚠ 沒裝 ast-grep,r1fix g1 沒驗到")
++        return
++    arid = {_r1fix_line_of(src, a) for a, _z in scan["arid"]}   # 乾節點命中只帶位置;這份原文裡只有 CA-1 會中(沒有 Throw 輔助與 nameof)
++    for ln in range(2, 9):
++        check(f"r1fix g1 第 {ln} 行 {lines[ln - 1]} 命中 CA-1", ln in arid, str(sorted(arid)))
++    for ln in (9, 10):
++        check(f"r1fix g1 ★反例★ 第 {ln} 行 {lines[ln - 1]} 不命中 CA-1", ln not in arid, str(sorted(arid)))
++
++
++def t_cs_choice_r1fix_named_out_arg():
++    """[代碼審 r1 g2] syntax-error 規則的 out 引數排除容許具名引數前綴:`Foo(x: out List<int> z)` 不命中;對照 `F(a < b, c > d)` 照舊命中。
++    翻紅釘:排除改回 `^out\\s` → 第一條紅。"""
++    m = _load_lumos_inproc()
++    lines = ["class A { void F() {", "var q = Foo(x: out List<int> z);", "var p = Foo(out List<int> w);", "var r = F(a < b, c > d);", "} }", ""]
++    src = "\n".join(lines)
++    scan = _cse_real_scan(m, src)
++    if scan is None:
++        print("  ⚠ 沒裝 ast-grep,r1fix g2 沒驗到")
++        return
++    err_lines = {_r1fix_line_of(src, s) for s, _e in scan["error"]}
++    check("r1fix g2 具名引數加 out 加泛型型別 `Foo(x: out List<int> z)` 不命中 syntax-error", 2 not in err_lines, str(sorted(err_lines)))
++    check("r1fix g2 ★對照★ `Foo(out List<int> w)` 不命中、`F(a < b, c > d)` 命中", 3 not in err_lines and 4 in err_lines, str(sorted(err_lines)))
++
++
++def t_cs_choice_r1fix_skill_docs():
++    """[代碼審 r1 i2 i4] csharp-idioms 的兩支說明檔:①設定範例的 json 區塊每一塊都讀得過 json.loads(lumos 讀 .lumos/config.json 用 json.loads,
++    範例裡有 `//` 註解照抄會讀不了);②每個 [[連結]] 都指到圖譜裡存在的筆記。翻紅釘:範例放回 `//` 註解 → ①紅;型錄放回還沒開的計劃連結 → ②紅。"""
++    import json as _j
++    import re
++    root = Path(_REPO_ROOT_FOR_CS)
++    skill = (root / "skills/csharp-idioms/SKILL.md").read_text(encoding="utf-8")
++    blocks = re.findall(r"```json\n(.*?)```", skill, re.S)
++    bad = []
++    for b in blocks:
++        try:
++            _j.loads(b)
++        except ValueError as e:
++            bad.append(f"{b[:60]!r}: {e}")
++    check("r1fix i4 SKILL.md 的 json 區塊(至少單平台、多平台兩塊)每一塊都讀得過 json.loads",
++          len(blocks) >= 2 and not bad and any('"test_profile"' in b for b in blocks) and any('"platforms"' in b for b in blocks), str(bad)[:400])
++    kg = root / "docs/lumos-toolchain-knowledge"
++    dangling = []
++    for fn in ("SKILL.md", "checks-catalog.md"):
++        for lk in re.findall(r"\[\[([^\]|#]+)", (root / "skills/csharp-idioms" / fn).read_text(encoding="utf-8")):
++            if not (kg / f"{lk.strip()}.md").is_file():
++                dangling.append(f"{fn}: {lk}")
++    check("r1fix i2 csharp-idioms 兩支說明檔的 [[連結]] 都指到存在的筆記", dangling == [], str(dangling))
++
++
+ def t_cs_choice_fix3_same_name_skipped():
+     """綁定名在結果檔裡對到兩個以上類別(只綁方法名而兩個類別有同名測試,或綁 `類別.方法` 而兩個命名空間有同名類別)時,分不出哪一支是綁定的那支:
+     對到的那幾筆只要有一筆被跳過,就不算綁定的那支有被執行(壞法那一次記跑不出結果、基準那一次記基準不綠),原因講對到幾個類別並建議改綁 `類別.方法`;
+     對到的全部都執行過才照常判。只對到一個類別時照舊(有一筆執行過就算,參數化的一筆被跳過不影響)。
+     另兩處:choice-kill 印「跑不出結果」那一行的原因跟治理帳同長度(_CHOICE_REASON_MAX,不再截在 160 字,「全部是被跳過的」那句看得到);
+     基準那一次離開碼 0、只因沒有結果記基準不綠時,摘錄不接建置輸出的尾巴(綠燈那次的輸出沒有失敗可摘)。
+     判準來源:對方會談工作五十四(乙4:VoucherRepositoryTests 的 SkippableFact 被跳過、OtherTests 的同名 [Fact] 通過,三筆判存活;小毛病 (a)(b))。
+     翻紅釘:「對到兩個以上類別」的條件拿掉或改成 >=3 → 前兩條紅;改成全部都要執行過(不分類別數)→ 參數化對照紅;主控台照舊截 160 → 印出那條紅;
+     綠燈基準照接摘錄 → 摘錄那條紅。"""
+     m = _load_lumos_inproc()

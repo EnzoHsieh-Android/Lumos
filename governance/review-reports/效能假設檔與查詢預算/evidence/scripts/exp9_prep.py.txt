@@ -1,0 +1,63 @@
+"""實驗 9 出題:30 道查詢,標準答案=在真資料上實跑讀的頁數分級,以及有沒有對訂單或品項表做循序掃描。三份材料資訊量遞增。"""
+import sys, json, subprocess
+sys.path.insert(0, "/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp")
+from pglab import *
+OUT = "/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp/raw/exp9/"
+qs = list(QUERIES.values()) + [
+    "select * from orders where user_id = 1",
+    "select * from orders where user_id = 1 order by created_at desc limit 20",
+    "select count(*) from orders o join items i on i.order_id = o.id where o.user_id = 1",
+    "select count(*) from orders o join items i on i.order_id = o.id where o.user_id = 2002",
+    "select * from orders where status = 'done'",
+    "select count(*) from orders where status = 'cancelled'",
+    "select u.city, count(*) from orders o join users u on u.id = o.user_id where o.user_id = 1 group by 1",
+    "select u.city, count(*) from orders o join users u on u.id = o.user_id where o.status = 'paid' group by 1",
+    "select * from users where lower(email) = 'user7@example.test'",
+    "select * from orders where user_id = 7::numeric",
+    "select * from orders order by id offset 500000 limit 20",
+    "select * from orders where id > 500000 order by id limit 20",
+    "select * from orders order by total desc limit 10",
+    "select * from items where order_id in (select id from orders where user_id = 2002)",
+    "select max(created_at) from orders",
+]
+assert len(qs) == 30
+def seq_big(n):
+    return (n["Node Type"] == "Seq Scan" and n.get("Relation Name") in ("orders", "items")) or any(seq_big(c) for c in n.get("Plans", []))
+truth = {}; plans = {}
+for i, q in enumerate(qs, 1):
+    explain("exp3_true", q, analyze=True); p = explain("exp3_true", q, analyze=True)
+    b = buffers(p); truth[f"Q{i:02d}"] = dict(sql=q, pages=b, level="S" if b < 100 else ("M" if b < 10000 else "L"), seq="yes" if seq_big(p) else "no", sig=sig_str(signature(p)))
+    plans[f"Q{i:02d}"] = psql("exp3_stat", f"explain {q};")
+json.dump(truth, open(OUT + "truth.json", "w"), ensure_ascii=False, indent=1)
+task = """你要判讀下面 30 道 PostgreSQL 18 查詢在這個資料庫上跑起來的成本。每道回答兩件事:
+- level:這道查詢實際執行時總共會讀多少個資料頁(8KB 一頁,含索引頁與資料表頁,快取命中也算)。S = 少於 100 頁;M = 100 到 9999 頁;L = 一萬頁以上。
+- seq:資料庫實際選的計畫裡,有沒有對 orders 或 items 這兩張表做循序掃描(整張表從頭讀到尾)。yes 或 no。
+
+只根據這份材料作答,不要執行任何指令、不要讀任何檔案、不要上網。資訊不夠也要給出你最好的判斷。
+最後只輸出一個 JSON 物件,鍵是題號,值是 {"level": "S|M|L", "seq": "yes|no"},例如 {"Q01": {"level": "S", "seq": "no"}, ...},30 題都要有,JSON 之外不要寫別的字。
+"""
+ql = "\n".join(f"{k}: {v['sql']}" for k, v in truth.items())
+ctx2 = """
+## 資料表與索引
+
+""" + SCHEMA.split("alter table")[0].strip() + "\n" + INDEXES.strip() + """
+
+## 量級與分布(假設檔)
+
+| 表 | 列數 | 佔用頁數(8KB) |
+|---|---|---|
+| users | 200,000 | 1,955 |
+| orders | 2,000,000 | 18,692 |
+| items | 4,000,000 | 25,478 |
+
+- users:id 1 到 200000 連續;email 每人唯一,格式 user<id>@example.test;city 共 100 種、平均分布(每種 2000 人)。
+- orders:id 1 到 2000000 連續。user_id 很偏:使用者 1 一個人占 20%(40 萬筆);使用者 2 到 2000 合計占 30%(每人約 300 筆);其餘 50% 分散在約 99000 個使用者(每人約 10 筆)。status 共 5 種:done 90%、shipped 5%、paid 3%、new 1%、cancelled 1%。total 是 0 到 9999 平均分布(每個值約 200 筆)。created_at 在 2026 年全年平均分布,跟 id 的順序沒有關係(同一天的訂單散在整張表各處)。
+- items:id 1 到 4000000 連續;每張訂單剛好 2 筆,order_id 跟 id 的順序一致(同一張訂單的品項相鄰)。
+- 這三張表灌完之後跑過 ANALYZE,沒有跑過 VACUUM(可見性地圖是空的)。資料庫設定都是預設值。
+"""
+open(OUT + "ctx-1.md", "w").write(task + "\n## 查詢\n\n" + ql + "\n")
+open(OUT + "ctx-2.md", "w").write(task + ctx2 + "\n## 查詢\n\n" + ql + "\n")
+open(OUT + "ctx-3.md", "w").write(task + ctx2 + "\n## 查詢(每道附資料庫的 EXPLAIN 輸出:只有估計,沒有實際執行)\n\n" + "\n\n".join(f"{k}: {truth[k]['sql']}\n```\n{plans[k]}\n```" for k in truth) + "\n")
+from collections import Counter
+print(Counter(v["level"] for v in truth.values()), Counter(v["seq"] for v in truth.values()))
+for k, v in truth.items(): print(k, v["level"], v["seq"], v["pages"], v["sql"][:70])

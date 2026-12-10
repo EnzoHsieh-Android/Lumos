@@ -1,0 +1,27 @@
+# 停放級(2026-12-06 從 C# 選擇點型錄移來:換成 Suppress 不是兩邊都合法的業務選擇,歸靜態規則包)。
+# 抓 async 方法(或 async 區域函式、async lambda(含 static async)、async 匿名委派 async delegate { … })裡明寫 TransactionScopeAsyncFlowOption.Suppress。
+# 依據:官方 API 頁說 Suppress 是「交易不跨執行緒續跑流動」、而且是不給選項時的預設;實測(net9.0)跨 await 用 Suppress,
+# 50 次有 16 次在 Dispose 丟 InvalidOperationException,Enabled 0 次——丟不丟看續跑落在哪條執行緒,不是每次都丟。
+# 已知漏:沒寫選項(預設就是 Suppress)抓不到;只看寫在 async 本體裡,不看 using 範圍內到底有沒有 await。
+# 已知誤報形狀:async 方法裡的同步區域函式明寫 Suppress、而且裡面沒有 await(本來沒事)。沒量過樣本外誤報,所以停放。
+id: cs-transactionscope-suppress-in-async
+language: csharp
+severity: warning
+message: "[SGC-5]async 裡的 TransactionScope 用 Suppress:交易不跨 await 流動,續跑換執行緒時 Dispose 丟例外;改成 TransactionScopeAsyncFlowOption.Enabled"
+# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
+# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
+ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
+rule:
+  kind: member_access_expression
+  regex: '^(?:(?:global::)?System\.Transactions\.)?TransactionScopeAsyncFlowOption\.Suppress$'
+  inside:
+    stopBy: end
+    any:
+      - kind: method_declaration
+        has: { kind: modifier, regex: '^async$' }
+      - kind: local_function_statement
+        has: { kind: modifier, regex: '^async$' }
+      - kind: lambda_expression              # async 是 modifier 子節點:static async () => …、async static x => … 都認(原本比文字開頭,static 在前就漏)
+        has: { kind: modifier, regex: '^async$' }
+      - kind: anonymous_method_expression    # async delegate { … }
+        has: { kind: modifier, regex: '^async$' }

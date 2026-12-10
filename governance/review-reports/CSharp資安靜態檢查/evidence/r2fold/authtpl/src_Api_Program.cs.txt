@@ -1,0 +1,60 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddControllers();
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
+#if FALLBACK || V1FB || V4AFB || CONVDUMPFB
+// 對照:設了後備政策,裸端點也會被擋在門外
+builder.Services.AddAuthorization(o => o.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
+#else
+builder.Services.AddAuthorization();
+#endif
+
+var app = builder.Build();
+app.UseAuthentication();
+app.UseAuthorization();
+
+#if CONV || CONVDUMP || CONVDUMPFB
+// 傳統路由的 MVC 專案
+app.MapControllerRoute("default", "{controller=Home}/{action=Index}/{id?}");
+#elif !NOEP
+// 例一:最小 API,自己掛授權
+app.MapGet("/me", () => "me").RequireAuthorization();
+
+// 例三:群組掛授權,底下的端點不用各自掛
+var orders = app.MapGroup("/orders").RequireAuthorization();
+orders.MapGet("/", () => "orders");
+orders.MapPost("/{id:int}/pay", (int id) => $"paid {id}");
+
+// 例四:明講匿名(要在測試的白名單裡)
+app.MapGet("/health", () => "ok").AllowAnonymous();
+
+// 例二:控制器
+app.MapControllers();
+
+#if V1 || V1FB
+// 違規一:最小 API 沒掛授權
+app.MapGet("/naked", () => "naked");
+#endif
+#if V3
+// 違規三:本來該寫 orders.MapDelete,寫成 app.MapDelete,漏在群組外
+app.MapDelete("/orders/{id:int}", (int id) => $"deleted {id}");
+#endif
+#if V4B
+// 違規四乙:授權群組裡的端點被 AllowAnonymous 打開,不在白名單
+orders.MapGet("/export", () => "all orders").AllowAnonymous();
+#endif
+#if DUP
+// 同方法同樣板的第二個匿名端點(例:靠標頭分版本的 API,兩個端點註冊在同一條路由)
+app.MapGet("/health", () => "ok v2").AllowAnonymous();
+#endif
+#if DUPAUTH
+// 同方法同樣板的兩個端點,都掛授權(識別字相同但沒有匿名的)
+app.MapGet("/me", () => "me v2").RequireAuthorization();
+#endif
+#endif
+
+app.Run();
+
+public partial class Program { }

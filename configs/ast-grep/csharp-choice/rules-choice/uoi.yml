@@ -1,0 +1,74 @@
+# 一元運算子(論文表 1 UOI):拿掉前綴 !;寫法同 ror.yml(s! 是後綴,不中)
+id: CS-9
+language: csharp
+severity: hint
+message: 前綴否定 !(論文表 1 UOI)
+rule:
+  pattern:
+    context: 'class C { void M() { var x = !$B; } }'
+    selector: prefix_unary_expression
+---
+# 第三批(CS-76 起):條件裡沒有 ! 的地方加上否定(同 Kotlin 型錄 C-17)
+id: CS-81
+language: csharp
+severity: hint
+message: if 與三元條件裡沒有 ! 的識別字、成員存取或呼叫加上邏輯否定(論文表 1 UOI 的 b → !b)
+rule:
+  # 子條件的先後是量過的(2026-12-08;計劃 Projects/CSharp選擇點第三批_計劃〈實務隱患〉效能那一條,t_cs_choice_b3_deep_nesting_scan 守):語法樹工具取一個節點的父節點要從樹根往下找,成本跟巢狀深度成正比,
+  # 這條規則又是每個識別字、成員存取、呼叫都要問一次。所以「在不在條件位置」只問一次父節點(兩種位置併成一個 inside),排在最前面;
+  # 要往下掃整棵子樹的檢查(有沒有二元運算式、前綴的 !)排在它後面,只有真的坐在條件位置上的節點才會掃。
+  # 原本的寫法(先掃子樹、各種位置各問一次父節點、if 沒有別的運算式時連 else 那一串都掃)在長的 else-if 鏈與很深的呼叫鏈上是巢狀深度的平方再乘上好幾倍
+  all:
+    - any:
+        - kind: identifier
+        - kind: member_access_expression
+        - kind: invocation_expression
+    # 直接坐在 if 或 ? : 的條件位置上(父節點就是它);!x 的 x 父節點是前綴運算式,不中(那個 ! 由 CS-9 收);
+    # &&、|| 的運算元不收(同一行一定有 CS-7、CS-8)。
+    # while、do-while 的迴圈條件整類不收(看結構就確定:取反之後迴圈不是一次都不跑、就是不會結束;一次都不跑等於拿掉迴圈本體,
+    # 不結束的要等到逾時、記成「跑不出結果」逐行放行——兩種都不是「成立時才做還是不成立時才做」這個業務題)。
+    # 每個位置另外要求「條件那一行沒有既有運算子列會命中的東西」(既有列優先;既有的前綴列只有 CS-9 的 !,所以前綴只看 !,-x、~x 不算):
+    # if:第一行以 ) 或 { 結尾(本體在下一行),或「本體裡沒有二元運算式與 !,而且第一行沒有 else、不然 else 那一邊也沒有」
+    #    (else 寫在後面幾行時不看它:那幾行不是條件這一行,而且 else-if 長鏈每一層都往下掃到底會是平方);
+    # ? ::整個條件運算式、包住它的運算式、包住它的那一句都沒有
+    # 包兩層 not(邏輯上等於直接寫 inside):直接寫的話,語法樹工具會把比對到的父節點整段原文當成「次要標籤」附在每一筆命中的輸出裡,
+    # else-if 長鏈每一筆都帶著後面整串,2000 條就是 156MB 的輸出(8000 條約 2.5GB);包在 not 裡的比對不輸出標籤
+    - not:
+        not:
+          inside:
+            field: condition
+            any:
+              - kind: if_statement
+                any:
+                  - regex: '^[^\n]*[){][ \t]*(//[^\n]*)?\r?\n'
+                  - all:
+                      - not: {has: {field: consequence, has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression, regex: '^!'}]}}}
+                      - any:
+                          - not: {regex: '^[^\n]*\belse\b'}
+                          - not: {has: {field: alternative, has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression, regex: '^!'}]}}}
+              - kind: conditional_expression
+                all:
+                  - not: {has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression, regex: '^!'}]}}
+                  - not: {inside: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression, regex: '^!'}]}}
+                  - not: {inside: {stopBy: end, any: [{kind: expression_statement}, {kind: return_statement}, {kind: local_declaration_statement}, {kind: field_declaration}, {kind: arrow_expression_clause}, {kind: throw_statement}, {kind: yield_statement}], has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression, regex: '^!'}]}}}
+    # 既有列優先:節點自己裡面(引數、lambda)有二元運算式或前綴的 ! 的不收(那一行既有的運算子列會命中)
+    - not: {has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression, regex: '^!'}]}}
+    # 排除只留看結構就講得死的(靠名字猜「這是功能旗標還是記錄器」的不排,寧可多問):
+    # ①記錄等級守衛:叫 IsEnabled 而且引數是 LogLevel 的成員(logger.IsEnabled(LogLevel.Debug);同乾節點 CA-1 的理由:取反之後沒有測試會在意)。
+    #   其他的 IsEnabled(…)(功能旗標 flags.IsEnabled("beta")、沒有引數的)照收
+    - not:
+        kind: invocation_expression
+        all:
+          - has: {field: function, regex: '(^|\.)IsEnabled$'}
+          - has: {field: arguments, has: {kind: argument, regex: '^(Microsoft\s*\.\s*Extensions\s*\.\s*Logging\s*\.\s*)?LogLevel\s*\.'}}
+    # ②主機環境檢查:有接收者、沒有引數的 IsDevelopment()、IsProduction()、IsStaging(),與有接收者的 IsEnvironment(…)。這四個是框架 IHostEnvironment 擴充方法的固定名字;
+    #   規則看不到型別,所以不分接收者(自訂型別上同名、同形狀的方法也一起讓開,是少問的方向);沒有接收者的、帶引數的前三個照收
+    - not:
+        kind: invocation_expression
+        any:
+          - all:
+              - has: {field: function, kind: member_access_expression, has: {field: name, regex: '^(IsDevelopment|IsProduction|IsStaging)$'}}
+              - has: {field: arguments, regex: '^\(\s*\)$'}
+          - has: {field: function, kind: member_access_expression, has: {field: name, regex: '^IsEnvironment$'}}
+    # ③釋放樣式 Dispose(bool disposing) 的 if (disposing)(參數名是樣式固定的)
+    - not: {kind: identifier, regex: '^disposing$'}

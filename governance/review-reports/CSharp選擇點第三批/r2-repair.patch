@@ -1,0 +1,1539 @@
+diff --git a/README.en.md b/README.en.md
+index d6b94e2cb..553eb5e49 100644
+--- a/README.en.md
++++ b/README.en.md
+@@ -342,7 +342,7 @@ This currently supports Kotlin (Android) and C# (.NET, xUnit) projects, and it a
+ 
+ - **Live**: the main flow has been enforced since 2026-11-16, and has gone through the full "blocked → add a test → allowed" cycle on a real Android project.
+ - **71 rows in the Kotlin alternatives table**: the first batch covers comparison, logical and arithmetic operators, statement deletion, and API sibling methods. The second batch (2026-11-17) adds common misuses such as null handling, scope functions and Compose keys. The third batch (2026-11-22) adds business-scenario forms such as coroutine scopes, number parsing and `singleOrNull`. The fifth batch (2026-12-01) adds Android framework business choices: whether screen state survives process death (`rememberSaveable`), Room primary-key conflict strategy, navigation back stack, WorkManager unique-work policy, and whether a failed Worker retries.
+-- **C# first version (2026-12)**: C# has its own alternatives table: 47 rows in the first batch plus 22 in the second (69 in total). The first batch covers comparison, logical and arithmetic operators, null handling, statement deletion, and API sibling methods for LINQ, strings, numbers and time (for example `First` versus `FirstOrDefault`). The second batch covers backend business forms: rounding in reconciliation and culture formatting, EF Core queries and relations, transaction boundaries, resilience of outgoing calls, authorization roles, and concurrency versions. Idempotency, compensation, message redelivery and cache consistency cannot be picked as a single line, so they are written as review scenarios in the catalog's situation decision table (for reviewers only, not wired to any gate). To decide which test failed, Lumos reads the result file (trx) written by the test platform itself, not the console text. When an alternative does not compile, Kotlin automatically moves to the next candidate on the same line; this C# version does not, and leaves it to a person. The merged quick screen and choosing tests by coverage described below exist only for Kotlin (Gradle). Setup and caveats are in the choice points section of `skills/csharp-idioms/SKILL.md`.
++- **C# first version (2026-12)**: C# has its own alternatives table: 47 rows in the first batch, 22 in the second and 45 in the third (114 in total). The first batch covers comparison, logical and arithmetic operators, null handling, statement deletion, and API sibling methods for LINQ, strings, numbers and time (for example `First` versus `FirstOrDefault`). The second batch covers backend business forms: rounding in reconciliation and culture formatting, EF Core queries and relations, transaction boundaries, resilience of outgoing calls, authorization roles, and concurrency versions. The third batch covers sibling swaps in everyday business code: a duration's total versus its single component (`TotalMinutes` versus `Minutes`), rounding with no mode given, the direction of a secondary sort, last versus first, sum versus max, dropping a de-duplication or a left join, the left or right side of a string, adding versus subtracting (`+=` versus `-=`), and negating a condition. When a line already has an operator form from the first two batches to pick, the new add-or-subtract and negation rows step aside and leave that line alone. Idempotency, compensation, message redelivery and cache consistency cannot be picked as a single line, so they are written as review scenarios in the catalog's situation decision table (for reviewers only, not wired to any gate). To decide which test failed, Lumos reads the result file (trx) written by the test platform itself, not the console text. When an alternative does not compile, Kotlin automatically moves to the next candidate on the same line; this C# version does not, and leaves it to a person. The merged quick screen and choosing tests by coverage described below exist only for Kotlin (Gradle). Setup and caveats are in the choice points section of `skills/csharp-idioms/SKILL.md`.
+ - **In progress: speed** (Kotlin): each choice point used to take about 6 minutes, so a branch with about 200 of them took 17 to 20 hours. The first three speed-up stages screen with all tests merged into a single call, run the likely-failing tests first, and recover automatically from occasional failures. A rerun of 142 choice points on the experiment project then took about 3.9 hours, 100 seconds each on average and 3.6 times faster, though still short of the estimate. The fourth stage (2026-11-26) has Gradle report when each test starts and finishes, so when a screen cannot finish, the search starts from the tests that already failed or hung; the estimate for the same 142 is 1.5 to 2 hours, not yet measured.
+ - **Choosing tests by coverage is live**: it shipped together with pointing survivors back to requirements; when the platform has coverage on, lines no clause test executes are not run.
+ - **Not done yet**: running several copies in parallel; the current bottleneck is measuring each test's baseline one by one before starting, which is being measured now.
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/aor.yml b/configs/ast-grep/csharp-choice/rules-choice/aor.yml
+index 5382f1088..922f6d789 100644
+--- a/configs/ast-grep/csharp-choice/rules-choice/aor.yml
++++ b/configs/ast-grep/csharp-choice/rules-choice/aor.yml
+@@ -57,18 +57,49 @@ rule:
+     any:
+       # for 的初始式、條件、更新式(迴圈步進不是業務上的加減)
+       - inside: {kind: for_statement}
+-      # 事件訂閱與委派組合:右邊是 lambda、匿名方法、new 出來的委派,或名字像事件處理器(On 開頭接大寫、Handle 開頭、Handler/Callback/Listener 結尾)
++      # while、do-while 的游標步進(左邊那個名字出現在包住它的迴圈條件裡,例:while (offset < total) { …; offset += pageSize; }):
++      # 換了方向迴圈不會結束,壞法只會跑到逾時、記成「跑不出結果」(同上面 for 的理由)
++      - inside:
++          stopBy: end
++          any: [{kind: while_statement}, {kind: do_statement}]
++          has: {field: condition, any: [{pattern: $A}, {has: {stopBy: end, pattern: $A}}]}
++      # 事件訂閱與委派組合,只看結構、不看名字(原本靠「名字像事件、像處理器」的字表,真實語料 10 行事件接線漏掉 5 行;計劃 Projects/CSharp選擇點第三批_計劃〈實務隱患〉):
++      # ①右邊是 lambda、匿名方法、new 出來的委派;
++      # ②右邊是沒被呼叫的名字(識別字,或成員存取的最後一段),而且包住這一行的型別裡宣告了同名的方法、或包住它的區塊裡有同名的區域函式——
++      #   那是方法群組(把方法當值交出去),不是數值;
++      # ③左邊的名字(識別字,或成員存取的最後一段)是包住這一行的型別裡用 event 宣告的成員。
++      # 認不出來、照收的:處理器與事件都宣告在別的檔(基底類別、partial 的另一半、別的型別的事件接別的物件的方法)、委派變數相加(cb += act)
+       - has:
+           field: right
+           any: [{kind: lambda_expression}, {kind: anonymous_method_expression}, {kind: object_creation_expression}, {kind: implicit_object_creation_expression}]
+-      - has:
+-          field: right
+-          any: [{kind: identifier}, {kind: member_access_expression}]
+-          regex: '(^|\.)(On[A-Z]\w*|Handle\w*|\w*(Handler|Callback|Listener))$'
+-      # 左邊的名字像事件(Changed、Clicked、Completed 這類結尾)而且右邊是識別字或成員存取(方法群組):當事件訂閱,不收
+       - all:
+-          - has: {field: left, regex: '(^|\.)\w*(Changed|Changing|Click|Clicked|Completed|Closed|Closing|Loaded|Unloaded|Received|Raised|Event|Elapsed|Tick|Pressed|Released|Invoked|Occurred|Started|Stopped|Updated|Created|Deleted|Disposed|Selected|Opened|Exited|Fired)$'}
+-          - has: {field: right, any: [{kind: identifier}, {kind: member_access_expression}]}
++          - has: {field: right, kind: identifier}
++          - inside:
++              stopBy: end
++              any:
++                - kind: declaration_list
++                  has: {kind: method_declaration, has: {field: name, pattern: $B}}
++                - kind: block
++                  has: {kind: local_function_statement, has: {field: name, pattern: $B}}
++      - all:
++          - has: {field: right, kind: member_access_expression, has: {field: name, pattern: $HANDLER}}
++          - inside:
++              stopBy: end
++              kind: declaration_list
++              has: {kind: method_declaration, has: {field: name, pattern: $HANDLER}}
++      - all:
++          - has:
++              field: left
++              any:
++                - {kind: identifier, pattern: $EVENT}
++                - {kind: member_access_expression, has: {field: name, pattern: $EVENT}}
++          - inside:
++              stopBy: end
++              kind: declaration_list
++              has:
++                any:
++                  - {kind: event_field_declaration, has: {kind: variable_declaration, has: {kind: variable_declarator, has: {field: name, pattern: $EVENT}}}}
++                  - {kind: event_declaration, has: {field: name, pattern: $EVENT}}
+       # 既有列優先(新列不搶既有列原本會挑的行):指派裡有二元或前綴運算式的不收(total += a * b 那一行既有的算術列會命中);
+       # 自己是 if、while、foreach 這類沒大括號的本體、而那個陳述裡有二元或前綴運算式的不收(if (a > b) x += y; 寫在同一行);
+       # 不是獨立一句(寫在引數、lambda 本體、初始式裡)而且包住它的那一句有二元或前綴運算式的不收
+@@ -94,18 +125,49 @@ rule:
+     any:
+       # for 的初始式、條件、更新式(迴圈步進不是業務上的加減)
+       - inside: {kind: for_statement}
+-      # 事件訂閱與委派組合:右邊是 lambda、匿名方法、new 出來的委派,或名字像事件處理器(On 開頭接大寫、Handle 開頭、Handler/Callback/Listener 結尾)
++      # while、do-while 的游標步進(左邊那個名字出現在包住它的迴圈條件裡,例:while (offset < total) { …; offset += pageSize; }):
++      # 換了方向迴圈不會結束,壞法只會跑到逾時、記成「跑不出結果」(同上面 for 的理由)
++      - inside:
++          stopBy: end
++          any: [{kind: while_statement}, {kind: do_statement}]
++          has: {field: condition, any: [{pattern: $A}, {has: {stopBy: end, pattern: $A}}]}
++      # 事件訂閱與委派組合,只看結構、不看名字(原本靠「名字像事件、像處理器」的字表,真實語料 10 行事件接線漏掉 5 行;計劃 Projects/CSharp選擇點第三批_計劃〈實務隱患〉):
++      # ①右邊是 lambda、匿名方法、new 出來的委派;
++      # ②右邊是沒被呼叫的名字(識別字,或成員存取的最後一段),而且包住這一行的型別裡宣告了同名的方法、或包住它的區塊裡有同名的區域函式——
++      #   那是方法群組(把方法當值交出去),不是數值;
++      # ③左邊的名字(識別字,或成員存取的最後一段)是包住這一行的型別裡用 event 宣告的成員。
++      # 認不出來、照收的:處理器與事件都宣告在別的檔(基底類別、partial 的另一半、別的型別的事件接別的物件的方法)、委派變數相加(cb += act)
+       - has:
+           field: right
+           any: [{kind: lambda_expression}, {kind: anonymous_method_expression}, {kind: object_creation_expression}, {kind: implicit_object_creation_expression}]
+-      - has:
+-          field: right
+-          any: [{kind: identifier}, {kind: member_access_expression}]
+-          regex: '(^|\.)(On[A-Z]\w*|Handle\w*|\w*(Handler|Callback|Listener))$'
+-      # 左邊的名字像事件(Changed、Clicked、Completed 這類結尾)而且右邊是識別字或成員存取(方法群組):當事件訂閱,不收
+       - all:
+-          - has: {field: left, regex: '(^|\.)\w*(Changed|Changing|Click|Clicked|Completed|Closed|Closing|Loaded|Unloaded|Received|Raised|Event|Elapsed|Tick|Pressed|Released|Invoked|Occurred|Started|Stopped|Updated|Created|Deleted|Disposed|Selected|Opened|Exited|Fired)$'}
+-          - has: {field: right, any: [{kind: identifier}, {kind: member_access_expression}]}
++          - has: {field: right, kind: identifier}
++          - inside:
++              stopBy: end
++              any:
++                - kind: declaration_list
++                  has: {kind: method_declaration, has: {field: name, pattern: $B}}
++                - kind: block
++                  has: {kind: local_function_statement, has: {field: name, pattern: $B}}
++      - all:
++          - has: {field: right, kind: member_access_expression, has: {field: name, pattern: $HANDLER}}
++          - inside:
++              stopBy: end
++              kind: declaration_list
++              has: {kind: method_declaration, has: {field: name, pattern: $HANDLER}}
++      - all:
++          - has:
++              field: left
++              any:
++                - {kind: identifier, pattern: $EVENT}
++                - {kind: member_access_expression, has: {field: name, pattern: $EVENT}}
++          - inside:
++              stopBy: end
++              kind: declaration_list
++              has:
++                any:
++                  - {kind: event_field_declaration, has: {kind: variable_declaration, has: {kind: variable_declarator, has: {field: name, pattern: $EVENT}}}}
++                  - {kind: event_declaration, has: {field: name, pattern: $EVENT}}
+       # 既有列優先(新列不搶既有列原本會挑的行):指派裡有二元或前綴運算式的不收(total += a * b 那一行既有的算術列會命中);
+       # 自己是 if、while、foreach 這類沒大括號的本體、而那個陳述裡有二元或前綴運算式的不收(if (a > b) x += y; 寫在同一行);
+       # 不是獨立一句(寫在引數、lambda 本體、初始式裡)而且包住它的那一句有二元或前綴運算式的不收
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/api.yml b/configs/ast-grep/csharp-choice/rules-choice/api.yml
+index 9d746e2d7..2dcdeb846 100644
+--- a/configs/ast-grep/csharp-choice/rules-choice/api.yml
++++ b/configs/ast-grep/csharp-choice/rules-choice/api.yml
+@@ -915,7 +915,9 @@ rule:
+                       context: 'class C { void M() { var x = Math.Round($A, $B, MidpointRounding.$M); } }'
+                       selector: invocation_expression
+ ---
+-# 第三批(CS-76 起,2026-12-08,常見業務寫法的兄弟互換):照類別接在這支檔尾端;規則寫法同上面各列(被呼叫的成員名同 CS-19、列舉成員同 CS-41、整個呼叫同 CS-64、運算元起始同 CS-73)
++# 第三批(CS-76 起,2026-12-08,常見業務寫法的兄弟互換):照類別接在這支檔尾端。被呼叫的成員名(CS-90 等)同 CS-19、列舉成員(CS-88 等)同 CS-41、
++# 整個呼叫(CS-104、CS-105)同 CS-64、運算元起始(CS-84 等)同 CS-73。沒被呼叫的成員名(CS-76 到 CS-80、CS-101)是這一批才有的形狀,寫法跟 CS-19 不同:
++# CS-19 要的是「被呼叫的方法名」,用兩層否定排掉不在呼叫裡的;這幾列要的是「沒被呼叫的屬性名」,直接正面寫「在成員存取或成員綁定的 name 欄」再排掉被呼叫與指派左邊的
+ id: CS-76
+ language: csharp
+ severity: hint
+@@ -938,6 +940,19 @@ rule:
+         inside:
+           kind: member_access_expression
+           inside: {kind: assignment_expression, field: left}
++    # 直接當 Math.Round 的引數、而且那個呼叫寫了捨入模式的不收:兄弟寫法是整數,Math.Round(整數, MidpointRounding.…) 在 double 與 decimal 兩個多載之間
++    # 模稜兩可,編不過(CS0121)。沒寫模式的 Math.Round 那一行由 CS-84、CS-85 先挑,不受影響
++    - not:
++        inside:
++          kind: member_access_expression
++          inside:
++            kind: argument
++            inside:
++              kind: argument_list
++              regex: 'MidpointRounding'
++              inside:
++                kind: invocation_expression
++                has: {field: function, regex: '^(System\s*\.\s*)?Math\s*\.\s*Round$'}
+ ---
+ id: CS-77
+ language: csharp
+@@ -961,6 +976,19 @@ rule:
+         inside:
+           kind: member_access_expression
+           inside: {kind: assignment_expression, field: left}
++    # 直接當 Math.Round 的引數、而且那個呼叫寫了捨入模式的不收:兄弟寫法是整數,Math.Round(整數, MidpointRounding.…) 在 double 與 decimal 兩個多載之間
++    # 模稜兩可,編不過(CS0121)。沒寫模式的 Math.Round 那一行由 CS-84、CS-85 先挑,不受影響
++    - not:
++        inside:
++          kind: member_access_expression
++          inside:
++            kind: argument
++            inside:
++              kind: argument_list
++              regex: 'MidpointRounding'
++              inside:
++                kind: invocation_expression
++                has: {field: function, regex: '^(System\s*\.\s*)?Math\s*\.\s*Round$'}
+ ---
+ id: CS-78
+ language: csharp
+@@ -984,6 +1012,19 @@ rule:
+         inside:
+           kind: member_access_expression
+           inside: {kind: assignment_expression, field: left}
++    # 直接當 Math.Round 的引數、而且那個呼叫寫了捨入模式的不收:兄弟寫法是整數,Math.Round(整數, MidpointRounding.…) 在 double 與 decimal 兩個多載之間
++    # 模稜兩可,編不過(CS0121)。沒寫模式的 Math.Round 那一行由 CS-84、CS-85 先挑,不受影響
++    - not:
++        inside:
++          kind: member_access_expression
++          inside:
++            kind: argument
++            inside:
++              kind: argument_list
++              regex: 'MidpointRounding'
++              inside:
++                kind: invocation_expression
++                has: {field: function, regex: '^(System\s*\.\s*)?Math\s*\.\s*Round$'}
+ ---
+ id: CS-79
+ language: csharp
+@@ -1007,6 +1048,19 @@ rule:
+         inside:
+           kind: member_access_expression
+           inside: {kind: assignment_expression, field: left}
++    # 直接當 Math.Round 的引數、而且那個呼叫寫了捨入模式的不收:兄弟寫法是整數,Math.Round(整數, MidpointRounding.…) 在 double 與 decimal 兩個多載之間
++    # 模稜兩可,編不過(CS0121)。沒寫模式的 Math.Round 那一行由 CS-84、CS-85 先挑,不受影響
++    - not:
++        inside:
++          kind: member_access_expression
++          inside:
++            kind: argument
++            inside:
++              kind: argument_list
++              regex: 'MidpointRounding'
++              inside:
++                kind: invocation_expression
++                has: {field: function, regex: '^(System\s*\.\s*)?Math\s*\.\s*Round$'}
+ ---
+ id: CS-80
+ language: csharp
+@@ -1030,6 +1084,19 @@ rule:
+         inside:
+           kind: member_access_expression
+           inside: {kind: assignment_expression, field: left}
++    # 直接當 Math.Round 的引數、而且那個呼叫寫了捨入模式的不收:兄弟寫法是整數,Math.Round(整數, MidpointRounding.…) 在 double 與 decimal 兩個多載之間
++    # 模稜兩可,編不過(CS0121)。沒寫模式的 Math.Round 那一行由 CS-84、CS-85 先挑,不受影響
++    - not:
++        inside:
++          kind: member_access_expression
++          inside:
++            kind: argument
++            inside:
++              kind: argument_list
++              regex: 'MidpointRounding'
++              inside:
++                kind: invocation_expression
++                has: {field: function, regex: '^(System\s*\.\s*)?Math\s*\.\s*Round$'}
+ ---
+ id: CS-84
+ language: csharp
+@@ -1184,12 +1251,19 @@ rule:
+         inside:
+           kind: member_access_expression
+           inside: {kind: assignment_expression, field: left}
+-    # 寫在 [JsonIgnore(Condition = …)] 引數裡的不收(2026-12-08 經引擎實跑):參考型別與可空值型別的屬性上兩個成員等價(預設值就是 null),
+-    # 不可空值型別的屬性上換成 WhenWritingNull 是執行期直接丟例外,兩種都問不出業務問題;只收全域選項(DefaultIgnoreCondition)與其他位置
++    # 寫在屬性層級的 [JsonIgnore(Condition = …)] 引數裡的不收(2026-12-08 經引擎實跑):參考型別與可空值型別的屬性上兩個成員等價(預設值就是 null),
++    # 不可空值型別的屬性上換成 WhenWritingNull 是執行期直接丟例外,兩種都問不出業務問題。只排 JsonIgnore 這一個標註:
++    # [JsonSourceGenerationOptions(DefaultIgnoreCondition = …)] 是原始碼產生器的全域設定(同 JsonSerializerOptions.DefaultIgnoreCondition),照收
+     - not:
+         inside:
+           kind: member_access_expression
+-          inside: {kind: attribute_argument}
++          inside:
++            kind: attribute_argument
++            inside:
++              kind: attribute_argument_list
++              inside:
++                kind: attribute
++                has: {field: name, regex: '(^|\.)JsonIgnore(Attribute)?$'}
+ ---
+ id: CS-93
+ language: csharp
+@@ -1210,12 +1284,19 @@ rule:
+         inside:
+           kind: member_access_expression
+           inside: {kind: assignment_expression, field: left}
+-    # 寫在 [JsonIgnore(Condition = …)] 引數裡的不收(2026-12-08 經引擎實跑):參考型別與可空值型別的屬性上兩個成員等價(預設值就是 null),
+-    # 不可空值型別的屬性上換成 WhenWritingNull 是執行期直接丟例外,兩種都問不出業務問題;只收全域選項(DefaultIgnoreCondition)與其他位置
++    # 寫在屬性層級的 [JsonIgnore(Condition = …)] 引數裡的不收(2026-12-08 經引擎實跑):參考型別與可空值型別的屬性上兩個成員等價(預設值就是 null),
++    # 不可空值型別的屬性上換成 WhenWritingNull 是執行期直接丟例外,兩種都問不出業務問題。只排 JsonIgnore 這一個標註:
++    # [JsonSourceGenerationOptions(DefaultIgnoreCondition = …)] 是原始碼產生器的全域設定(同 JsonSerializerOptions.DefaultIgnoreCondition),照收
+     - not:
+         inside:
+           kind: member_access_expression
+-          inside: {kind: attribute_argument}
++          inside:
++            kind: attribute_argument
++            inside:
++              kind: attribute_argument_list
++              inside:
++                kind: attribute
++                has: {field: name, regex: '(^|\.)JsonIgnore(Attribute)?$'}
+ ---
+ id: CS-94
+ language: csharp
+@@ -1264,6 +1345,12 @@ message: Truncate(兄弟寫法 Floor)
+ rule:
+   kind: identifier
+   regex: '^Truncate$'
++  # 只收接收者是 Math、decimal、Decimal(可帶 System. 開頭)的:自訂的 Truncate 擴充方法(字串截斷、時間截到整秒)沒有 Floor 這個兄弟,換了編不過(CS1061)
++  # (2026-12-08 用 .NET 9 建置重現);寫法同本檔其他限定型別名的列
++  inside:
++    kind: member_access_expression
++    field: name
++    has: {field: expression, regex: '^((System\s*\.\s*)?(Math|Decimal)|decimal)$'}
+   not:
+     any:
+       # 只認「被呼叫的成員名」(寫法同 CS-19):宣告處的同名識別字、泛型方法名、沒有接收者的裸呼叫都不中
+@@ -1696,6 +1783,18 @@ rule:
+         inside:
+           kind: member_access_expression
+           inside: {kind: assignment_expression, field: left}
++    # 寫在 switch 的 case 標籤或分支樣式上、而且同一個 switch 裡也寫了兄弟成員 EntityState.Unchanged 的不收:換了兩個標籤相同,編不過
++    # (switch 陳述 CS0152、switch 運算式 CS8510)。只有這一個成員的 switch 照收
++    - not:
++        inside:
++          kind: member_access_expression
++          inside:
++            stopBy: end
++            kind: constant_pattern
++            inside:
++              stopBy: end
++              any: [{kind: switch_statement}, {kind: switch_expression}]
++              regex: 'EntityState\s*\.\s*Unchanged\b'
+ ---
+ id: CS-119
+ language: csharp
+@@ -1716,6 +1815,18 @@ rule:
+         inside:
+           kind: member_access_expression
+           inside: {kind: assignment_expression, field: left}
++    # 寫在 switch 的 case 標籤或分支樣式上、而且同一個 switch 裡也寫了兄弟成員 EntityState.Modified 的不收:換了兩個標籤相同,編不過
++    # (switch 陳述 CS0152、switch 運算式 CS8510)。只有這一個成員的 switch 照收
++    - not:
++        inside:
++          kind: member_access_expression
++          inside:
++            stopBy: end
++            kind: constant_pattern
++            inside:
++              stopBy: end
++              any: [{kind: switch_statement}, {kind: switch_expression}]
++              regex: 'EntityState\s*\.\s*Modified\b'
+ ---
+ id: CS-120
+ language: csharp
+diff --git a/configs/ast-grep/csharp-choice/rules-choice/uoi.yml b/configs/ast-grep/csharp-choice/rules-choice/uoi.yml
+index c7b64116e..6e672c936 100644
+--- a/configs/ast-grep/csharp-choice/rules-choice/uoi.yml
++++ b/configs/ast-grep/csharp-choice/rules-choice/uoi.yml
+@@ -14,42 +14,52 @@ language: csharp
+ severity: hint
+ message: 條件裡沒有 ! 的識別字、成員存取或呼叫加上邏輯否定(論文表 1 UOI 的 b → !b)
+ rule:
++  # 子條件的先後是量過的(2026-12-08;計劃 Projects/CSharp選擇點第三批_計劃〈實務隱患〉效能那一條,t_cs_choice_b3_deep_nesting_scan 守):語法樹工具取一個節點的父節點要從樹根往下找,成本跟巢狀深度成正比,
++  # 這條規則又是每個識別字、成員存取、呼叫都要問一次。所以「在不在條件位置」只問一次父節點(四種位置併成一個 inside),排在最前面;
++  # 要往下掃整棵子樹的檢查(有沒有二元、前綴運算式)排在它後面,只有真的坐在條件位置上的節點才會掃。
++  # 原本的寫法(先掃子樹、四種位置各問一次父節點、if 沒有別的運算式時連 else 那一串都掃)在長的 else-if 鏈與很深的呼叫鏈上是巢狀深度的平方再乘上好幾倍
+   all:
+     - any:
+         - kind: identifier
+         - kind: member_access_expression
+         - kind: invocation_expression
+-    # 既有列優先:節點自己裡面(引數、lambda)有二元運算式或前綴運算式的不收(那一行既有的運算子列會命中)
+-    - not: {has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}
+     # 直接坐在 if、while、do-while 或 ? : 的條件位置上(父節點就是它);!x 的 x 父節點是前綴運算式,不中(那個 ! 由 CS-9 收);
+-    # &&、|| 的運算元不收(同一行一定有 CS-7、CS-8)。每個位置另外要求「條件那一行沒有既有運算子列會命中的東西」:
+-    # if、while:第一行以 ) 或 { 結尾(本體在下一行),或整個陳述裡沒有二元、前綴運算式;do-while:最後一行只有 } while (…);,或整個陳述沒有;
++    # &&、|| 的運算元不收(同一行一定有 CS-7、CS-8)。每個位置另外要求「條件那一行沒有既有運算子列會命中的東西」(既有列優先):
++    # if:第一行以 ) 或 { 結尾(本體在下一行),或「本體裡沒有二元、前綴運算式,而且第一行沒有 else、不然 else 那一邊也沒有」
++    #    (else 寫在後面幾行時不看它:那幾行不是條件這一行,而且 else-if 長鏈每一層都往下掃到底會是平方);
++    # while:第一行以 ) 或 { 結尾,或整個陳述沒有;do-while:最後一行只有 } while (…);,或整個陳述沒有;
+     # ? ::整個條件運算式、包住它的運算式、包住它的那一句都沒有
+-    - any:
+-        - inside:
+-            kind: if_statement
+-            field: condition
+-            any:
+-              - regex: '^[^\n]*[){][ \t]*(//[^\n]*)?\r?\n'
+-              - not: {has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}
+-        - inside:
+-            kind: while_statement
++    # 包兩層 not(邏輯上等於直接寫 inside):直接寫的話,語法樹工具會把比對到的父節點整段原文當成「次要標籤」附在每一筆命中的輸出裡,
++    # else-if 長鏈每一筆都帶著後面整串,2000 條就是 156MB 的輸出(8000 條約 2.5GB);包在 not 裡的比對不輸出標籤
++    - not:
++        not:
++          inside:
+             field: condition
+             any:
+-              - regex: '^[^\n]*[){][ \t]*(//[^\n]*)?\r?\n'
+-              - not: {has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}
+-        - inside:
+-            kind: do_statement
+-            field: condition
+-            any:
+-              - regex: '\n[ \t]*\}?[ \t]*while[^\n]*$'
+-              - not: {has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}
+-        - inside:
+-            kind: conditional_expression
+-            field: condition
+-            all:
+-              - not: {has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}
+-              - not: {inside: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}
+-              - not: {inside: {stopBy: end, any: [{kind: expression_statement}, {kind: return_statement}, {kind: local_declaration_statement}, {kind: field_declaration}, {kind: arrow_expression_clause}, {kind: throw_statement}, {kind: yield_statement}], has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}}
+-    # 記錄等級守衛(logger.IsEnabled(…))不收:取反只會讓 log 少印或多印,沒有測試會在意(同乾節點 CA-1 的理由)
+-    - not: {kind: invocation_expression, has: {field: function, regex: '(^|\.)IsEnabled$'}}
++              - kind: if_statement
++                any:
++                  - regex: '^[^\n]*[){][ \t]*(//[^\n]*)?\r?\n'
++                  - all:
++                      - not: {has: {field: consequence, has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}}
++                      - any:
++                          - not: {regex: '^[^\n]*\belse\b'}
++                          - not: {has: {field: alternative, has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}}
++              - kind: while_statement
++                any:
++                  - regex: '^[^\n]*[){][ \t]*(//[^\n]*)?\r?\n'
++                  - not: {has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}
++              - kind: do_statement
++                any:
++                  - regex: '\n[ \t]*\}?[ \t]*while[^\n]*$'
++                  - not: {has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}
++              - kind: conditional_expression
++                all:
++                  - not: {has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}
++                  - not: {inside: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}
++                  - not: {inside: {stopBy: end, any: [{kind: expression_statement}, {kind: return_statement}, {kind: local_declaration_statement}, {kind: field_declaration}, {kind: arrow_expression_clause}, {kind: throw_statement}, {kind: yield_statement}], has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}}
++    # 既有列優先:節點自己裡面(引數、lambda)有二元運算式或前綴運算式的不收(那一行既有的運算子列會命中)
++    - not: {has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}
++    # 測試翻不了的條件不收(取反之後沒有測試會在意,只會多一筆要人放行的存活):記錄等級守衛 logger.IsEnabled(…)(同乾節點 CA-1 的理由)、
++    # 釋放樣式 Dispose(bool disposing) 的 if (disposing)、主機環境檢查 env.IsDevelopment() 一族(IHostEnvironment 的四個框架方法)
++    - not: {kind: invocation_expression, has: {field: function, regex: '(^|\.)(IsEnabled|IsDevelopment|IsProduction|IsStaging|IsEnvironment)$'}}
++    - not: {kind: identifier, regex: '^disposing$'}
+diff --git a/configs/ast-grep/csharp-choice/samples/choice-batch3.cs b/configs/ast-grep/csharp-choice/samples/choice-batch3.cs
+index e2c727790..39c8a55c9 100644
+--- a/configs/ast-grep/csharp-choice/samples/choice-batch3.cs
++++ b/configs/ast-grep/csharp-choice/samples/choice-batch3.cs
+@@ -215,3 +215,137 @@ public class Queries
+         db.Entry(xs[0]).State = EntityState.Added; // MISS CS-118 CS-119
+     }
+ }
++
++// ── 設計審第一輪補的形狀(2026-12-08)。接在檔尾,不動上面各行的行號與上下文 ──
++
++// 事件接線只看結構:右邊是同一個型別裡宣告的方法(方法群組)、或左邊是同一個型別裡用 event 宣告的成員,就不挑。
++// 前五行是真實語料(eShopOnWeb 的 BlazorComponent、ToastComponent)裡被舊的名字字表漏掉的形狀
++public class Toasts : IDisposable
++{
++    private readonly ToastHub hub;
++    private int offset, total, pageSize, sum;
++    public int Step { get; set; }
++    public event Action Closed;
++
++    public void Wire(RefreshBroadcast refresh, Action<int> cb, Action<int> act, Row item)
++    {
++        refresh.RefreshRequested += DoRefresh; // MISS CS-82
++        hub.OnShow += ShowToast; // MISS CS-82
++        hub.OnHide += HideToast; // MISS CS-82
++        hub.OnShow -= ShowToast; // MISS CS-83
++        hub.Tick += this.HideToast; // MISS CS-82
++        hub.Tick -= this.HideToast; // MISS CS-83
++        // 右邊是 lambda、匿名方法、new 出來的委派(左邊不是這個型別的事件、右邊也不是這個型別的方法,只靠右邊的形狀認)
++        hub.Tick += () => sum = 0; // MISS CS-82
++        hub.Tick -= delegate { }; // MISS CS-83
++        hub.Tick += new Action(Elsewhere.Handle); // MISS CS-82
++        // 左邊是這個型別用 event 宣告的成員(右邊的處理器在別的型別,只靠左邊認)
++        Closed += Elsewhere.Handle; // MISS CS-82
++        this.Closed -= Elsewhere.Handle; // MISS CS-83
++        // 數值累加照收:右邊是成員存取或大寫開頭的屬性,但同一個型別裡沒有同名的方法
++        sum += item.Price; // HIT CS-82
++        sum -= item.Price; // HIT CS-83
++        sum += Step; // HIT CS-82
++        // 已知認不出來、照挑的事件形狀:委派變數相加、處理器宣告在別的型別
++        cb += act; // HIT CS-82
++        hub.OnShow += Elsewhere.Handle; // HIT CS-82
++        // while、do-while 的游標步進(左邊的名字在迴圈條件裡):換方向迴圈不會結束,不挑
++        while (offset < total)
++        {
++            offset += pageSize; // MISS CS-82
++        }
++        do
++        {
++            total -= pageSize; // MISS CS-83
++        } while (total > 0);
++        while (hub.Next())
++        {
++            sum += pageSize; // HIT CS-82
++        }
++    }
++
++    protected virtual void Dispose(bool disposing, IHostEnvironment env, bool ok)
++    {
++        // 測試翻不了的條件不挑:釋放樣式的 disposing、主機環境檢查
++        if (disposing) // MISS CS-81
++        {
++            hub.Close();
++        }
++        if (env.IsDevelopment()) // MISS CS-81
++        {
++            hub.Verbose();
++        }
++        // else 寫在後面幾行時不看它(那不是條件這一行);else 接在同一行而且裡面有運算式時不挑
++        if (ok) { sum = 1; } // HIT CS-81
++        else { sum = sum + 1; }
++        if (ok) { sum = 1; } else { sum = sum + 1; } // MISS CS-81
++    }
++
++    public void Dispose() { }
++    private void DoRefresh() { }
++    private void ShowToast(int id) { }
++    private void HideToast(int id) { }
++}
++
++public class Round1
++{
++    public int Run(string text, DateTime stamp, double x, TimeSpan ts, EntityState st)
++    {
++        // 自訂的 Truncate 擴充方法沒有 Floor 這個兄弟,不挑;接收者是 Math、decimal 才挑
++        var a = text.Truncate(10); // MISS CS-96
++        var b = stamp.Truncate(TimeSpan.FromSeconds(1)); // MISS CS-96
++        var c = System.Math.Truncate(x); // HIT CS-96
++        // 直接當 Math.Round 的引數、那個呼叫又寫了捨入模式:換成整數會模稜兩可(CS0121),不挑
++        var d = Math.Round(ts.TotalMinutes, MidpointRounding.AwayFromZero); // MISS CS-78
++        var e = Math.Round(ts.TotalSeconds, 2, MidpointRounding.ToEven); // MISS CS-79
++        var e2 = Math.Round(ts.TotalDays, MidpointRounding.ToEven); // MISS CS-76
++        var e3 = Math.Round(ts.TotalHours, 1, MidpointRounding.AwayFromZero); // MISS CS-77
++        var e4 = Math.Round(ts.TotalMilliseconds, MidpointRounding.ToEven); // MISS CS-80
++        // 不是直接當引數的照挑(換了還是小數、編得過);這一行只用既有列時挑捨入模式(CS-43),加了第三批改挑左邊的 CS-77(同下面 Chains 那一段的已知行為)
++        var f = Math.Round(ts.TotalHours / 2.0, MidpointRounding.ToEven); // HIT CS-77
++        // switch 的標籤或分支樣式上、兄弟成員也在同一個 switch:換了兩個標籤相同(CS0152、CS8510),不挑
++        switch (st)
++        {
++            case EntityState.Modified: return 1; // MISS CS-118
++            case EntityState.Unchanged: return 2; // MISS CS-119
++        }
++        var g = st switch
++        {
++            EntityState.Modified => "dirty", // MISS CS-118
++            EntityState.Unchanged => "clean", // MISS CS-119
++            _ => "",
++        };
++        var h = st switch { EntityState.Modified => 1, _ => 0 }; // HIT CS-118
++        var i = st is EntityState.Unchanged; // HIT CS-119
++        return 0;
++    }
++}
++
++// 原始碼產生器的全域設定是屬性標註的引數,但不是屬性層級的 [JsonIgnore]:照挑
++[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)] // HIT CS-92
++[JsonSerializable(typeof(Dto))]
++public partial class DtoContext : JsonSerializerContext { }
++
++[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault)] // HIT CS-93
++[JsonSerializable(typeof(Dto2))]
++public partial class Dto2Context : JsonSerializerContext { }
++
++public class Dto2
++{
++    [System.Text.Json.Serialization.JsonIgnoreAttribute(Condition = JsonIgnoreCondition.WhenWritingDefault)] // MISS CS-93
++    public int Count { get; set; }
++}
++
++// 同一行有新舊兩個呼叫類的列時,挑錨點在左邊的那一個:下面五行只用既有列時挑右邊的既有列,加了第三批改挑左邊的新列
++// (已知行為,計劃〈既有列優先〉;t_cs_choice_b3_existing_rows_first 逐行釘住新舊各挑哪一列)
++public class Chains
++{
++    public void Run(List<Row> items, List<int> ids, List<int> done, List<string> names)
++    {
++        var t = items.Sum(i => Math.Max(i.A, 0)); // HIT CS-102
++        var u = ids.Except(done).First(); // HIT CS-112
++        var v = items.TakeWhile(q => q.Ok).FirstOrDefault(); // HIT CS-113
++        var w = names.Distinct().OrderBy(n => n).ToList(); // HIT CS-104
++        var b = items.Where(i => i.A > 0).Distinct().ToList().Single(); // HIT CS-104
++    }
++}
+diff --git a/docs/lumos-toolchain-knowledge/Projects/CSharp型錄與業務選擇點_計劃.md b/docs/lumos-toolchain-knowledge/Projects/CSharp型錄與業務選擇點_計劃.md
+index 393160890..9fad990ce 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/CSharp型錄與業務選擇點_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/CSharp型錄與業務選擇點_計劃.md
+@@ -47,6 +47,12 @@ decisions:
+     why_chosen: 這份已完成、預期值表簽過核,改條款或預期值表會讓簽核失效;用一筆決策指路成本最低。不選:改條款重簽。代價:讀條款的人要先看這筆決策。編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁,待使用者複核
+     decided: 2026-12-08
+     valid: true
++  - content: d3 的補充:條款 S5 的「CS-48 起的列類別只有 API、SBR」也由 [[Projects/CSharp選擇點第三批_計劃]] 取代(改讀成 CS-48 到 CS-75 這 22 列;第三批的 CS-81 是 UOI、CS-82 與 CS-83 是 AOR);這份的條款文字與簽過核的預期值表照舊不改
++    id: d4
++    context: d3 列被取代的條款時只寫了 S1、S2、S7、S8 與預期值表「全文沒有 CS-76」,漏了 S5;綁在 S5 上的測試 t_cs_choice_biz_no_new_vocab 已經改成只看 CS-48 到 CS-75,條款字面沒有任何地方說明
++    why_chosen: 已記的決策不回頭改字,補一筆指回 d3(第三批設計審第一輪整合席與架構對齊席指出)。不選:改 d3 原文;改條款 S5 重簽。代價:讀 d3 的人要連這一筆一起看。編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁,待使用者複核
++    decided: 2026-12-08
++    valid: true
+ ---
+ preflight-4: ran
+ # CSharp型錄與業務選擇點_計劃
+diff --git a/docs/lumos-toolchain-knowledge/Projects/CSharp選擇點第三批_計劃.md b/docs/lumos-toolchain-knowledge/Projects/CSharp選擇點第三批_計劃.md
+index 53aa4d65e..d93e49a1c 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/CSharp選擇點第三批_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/CSharp選擇點第三批_計劃.md
+@@ -22,7 +22,7 @@ C# 的「選擇點表」是一張「這種寫法換成它的兄弟寫法,測試
+ 
+ 做法跟第二批一樣:每一列先在真的 .NET 小專案上,用工具自己挑、自己換、建置、跑測試,確認換了之後測試會紅,才收。這一步在寫這份計劃之前已經做完(原型先行),計劃是把結果、取捨與驗收方式定下來。
+ 
+-這一批多了一條原則:**新列不准搶走既有列原本會挑的行**。工具一行只挑一個壞法;新列加進來之後,如果同一行原本挑的是舊列、現在改挑新列,已經用舊列跑過的專案就會被換題。所以新加的「加上去換扣掉」與「條件取反」只在那一行沒有舊列可挑的時候才出場。
++這一批多了一條原則:**新列不准搶走既有列原本會挑的行**。工具一行只挑一個壞法;新列加進來之後,同一行原本挑舊列的、可能改挑新列。處置紀錄只認那一行的原文、不認是哪個壞法,所以已經放行或殺掉過的行不會重問:舊的放行理由會蓋在一個沒人看過的新壞法上;還沒處置的行則是原本那一題不再出場。為了不讓這種事發生在跟舊列同一級的新列上,新加的「加上去換扣掉」與「條件取反」只在那一行沒有舊列可挑的時候才出場。呼叫類的新列照工具既有的等級排在前面,這一層沒有讓開,量到的行數與理由在〈既有列優先〉。
+ 
+ ## 為什麼
+ 
+@@ -30,7 +30,12 @@ C# 的「選擇點表」是一張「這種寫法換成它的兄弟寫法,測試
+ 
+ PRIOR-ART: ①同 repo:收列標準(兩種寫法都合法、編得過、測試分得出,哪一個對取決於業務,每列寫要問作者的業務問題)與「每列先經引擎實跑才收」那一道,照 [[Projects/CSharp型錄與業務選擇點_計劃]](第二批)與 Kotlin 型錄第三批的定案;錨點、特殊動作、類別與等級表全部沿用,不加新詞。條件取反照 Kotlin 型錄 `C-17` 的做法(認條件位置上的識別字、成員存取、呼叫,本來就帶 `!` 的歸前綴否定那一列);C# 這一版另外不收 `&&`、`||` 的運算元(Kotlin 的 `C-17` 收),因為那一行一定有 `CS-7`、`CS-8`。②外部:候選來自 Stryker.NET 的壞法清單(字串方法、LINQ 方法、指派陳述、更新運算子幾節)與 SQL 變異運算子(Tuya 等 2007,經 Derezińska 2009 表一轉引),網址在〈依據來源〉。③沒有現成輪子可借的部分:「新列不搶既有列」是這個引擎一行只挑一個的挑法特有的問題,外部工具一行可以有多個壞法、沒有這個問題;最小解在規則這一層(新列自己讓開),不動引擎。
+ 
+-RETIRE-IF:(範圍 1,型錄 45 列)上線滿八週讀各個宣告了 C# 的消費專案治理帳的選擇點段〈依列號〉(取法照 [[Projects/CSharp型錄與業務選擇點_計劃]]〈用詞〉「C# 消費專案的帳」):某一列的壞法有 10 個以上、而且「跑不出結果(壞法編不過)」超過一半 → 那一列撤掉(撤號行加那個號、列號不重用);某一列的放行有 5 筆以上而且全是「等價」或「不適用」→ 那一列撤掉。
++RETIRE-IF:(範圍 1,型錄 45 列)上線滿八週那天(2027-02-02;上線日暫填 2026-12-08,這份合進主線那次推送核對,晚幾天下面的日期與各 REVISIT 就順延幾天;臨時關掉 C# 選擇點的天數也順延)讀各消費專案的帳。讀法照 [[Projects/CSharp型錄與業務選擇點_計劃]]〈用詞〉「C# 消費專案的帳」:choice-kill 事件記在各消費專案自己的治理帳,工具鏈 repo 沒有 C# 事件;到每個宣告了 C# 的消費專案各跑一次 `lumos gov --stats --since <上線日到執行日的天數加 7>`(不用預設的 90 天,不然最早的事件會掉出窗口),讀選擇點段〈依列號〉`CS-76` 到 `CS-120` 各列的「壞法」「殺掉」「存活」「跑不出結果」「放行」,逐專案相加,加總表寫進 [[Verification/2026-12-08_CSharp選擇點第三批_開工前硬門]]〈撤除判讀〉段。〈依列號〉的「跑不出結果」不分原因,要另外讀各專案治理帳那些事件的原因欄,只數「壞法編不過」的。判法:
++
++- 某一列「壞法」加總 10 個以上、而且壞法編不過的超過一半 → 那一列撤掉(照〈回退〉只退某一列;撤號行加那個號、列號不重用)。
++- 某一列的放行有 5 筆以上而且全是「等價」或「不適用」→ 那一列撤掉。
++- 沒有任何消費專案有 C# 的 choice-kill 事件(含基準不綠沒跑的)→ 這次不判、順延八週,在〈審計修正紀錄〉記一行。零事件不算健康。
++- 有事件、但某一列「壞法」加總不到 10 個 → 那一列這次不判,八週後再讀。上線滿二十四週(2027-05-25)還不到 10 個的列改用小樣本判:壞法 3 個以上而且全部編不過 → 撤;一個壞法都沒有 → 留著(沒有人寫到這種寫法,不花成本),在〈撤除判讀〉段記「零事件」。
+ 
+ RETIRE-IF:(範圍 2,既有列優先的收窄)引擎有了「列的優先序」或「一行可以挑多個壞法」之後 → 拿掉 `CS-81`、`CS-82`、`CS-83` 規則裡「那一行有二元或前綴運算式就不收」的排除,以及守它的 `t_cs_choice_b3_existing_rows_first` 裡對這三列的斷言;那時搶不搶由引擎決定,規則不必再用漏挑去換。
+ 
+@@ -50,56 +55,74 @@ RETIRE-IF:(範圍 3、4,測試期望與文件同步)對應的列或機制撤掉
+ 
+ | 設定 | 標了正例或邊界例的行 | 挑到這批的列 | 反例行 | 誤挑 | 殺掉 | 存活 | 編不過 |
+ |---|---|---|---|---|---|---|---|
+-| 一般 | 115 | 114 | 65 | 0 | 106 | 0 | 8 |
+-| 嚴格變體 | 115 | 114 | 65 | 0 | 102 | 0 | 12 |
+-
+-兩種設定都是定稿規則包全部重跑的實跑數(一般設定 114 個壞法、嚴格變體 114 個壞法;各含 EF 組)。沒挑到的那 1 行在字串內插的洞裡(引擎既有行為:洞裡不挑)。
+-
+-- 編不過的 8 個(一般設定):樣式比對帶小數常數的 `t.TotalMinutes is > 45.5`(CS0266)、自訂型別的同名成員 `r.TotalMinutes`(CS1061)與 `c.Sum(1, 2)`(CS1501)、左邊是字串變數的 `Log += s`(CS0019)、`Math.Round(x, mode)`(CS1503)、`IList<int>.IndexOf`(CS1929)、switch 運算式分支樣式上的 `EntityState` 成員兩個(CS8510)。嚴格變體另外多 4 個,全是 `CS-117`(`GetValueOrDefault()` 換 `.Value`,CS8629)。引擎把編不過記成「跑不出結果」,不算殺掉也不算存活。
+-- 存活:0。原型第一階段有 2 個存活,都在 `[JsonIgnore(Condition = …)]` 標在可空屬性上(兩個成員等價),規則收窄成不挑屬性標註之後消失。
++| 一般 | 115 | 112 | 65 | 0 | 106 | 0 | 6 |
++| 嚴格變體 | 115 | 112 | 65 | 0 | 102 | 0 | 10 |
++
++這張表怎麼來的:設計審第一輪之前,兩種設定都用當時的規則包全部重跑過一次(各 114 個壞法,含 EF 組;殺掉 106 與 102、編不過 8 與 12)。第一輪之後規則收窄了幾處(見〈審計修正紀錄〉),探針上重新挑一次,跟收窄前逐行比:只少了 2 行,就是 switch 運算式分支樣式上的 `EntityState` 成員那 2 個(原本編不過 CS8510,現在規則不挑),其餘 112 行挑到的列與換出來的壞法都相同,所以它們的實跑結果沿用;規則有改而探針上有命中的 EF 組(`CS-99`、`CS-100`、`CS-118`、`CS-119` 共 9 個壞法)兩種設定各重跑一次,9 個都殺掉。沒挑到的 3 行:1 行在字串內插的洞裡(引擎既有行為:洞裡不挑),2 行是上面那兩個 switch 分支樣式。
++
++- 編不過的 6 個(一般設定):樣式比對帶小數常數的 `t.TotalMinutes is > 45.5`(CS0266)、自訂型別的同名成員 `r.TotalMinutes`(CS1061)與 `c.Sum(1, 2)`(CS1501)、左邊是字串變數的 `Log += s`(CS0019)、`Math.Round(x, mode)`(CS1503)、`IList<int>.IndexOf`(CS1929)。嚴格變體另外多 4 個,全是 `CS-117`(`GetValueOrDefault()` 換 `.Value`,CS8629)。引擎把編不過記成「跑不出結果」,不算殺掉也不算存活;跑不出結果會擋推送,每一筆都要人放行(〈實務隱患〉)。
++- 探針沒有涵蓋、設計審第一輪用 .NET 9 建置查到的編不過形狀(這份又各重現一次):
++  - 兄弟寫法回整數、下游把它交給 `Math.Round`、`Math.Ceiling`、`Math.Floor`:`var m = ts.TotalMinutes;` 之後 `Math.Ceiling(m)`,或 `var avg = xs.Average();` 之後 `Math.Round(avg, 2)`,換了之後模稜兩可(CS0121;`CS-76` 到 `CS-80`、`CS-103`)。規則只看得到那一行,排除不了。直接寫在帶捨入模式的 `Math.Round(…, MidpointRounding.…)` 引數裡的那一種,規則已排除。
++  - `+=` 左右都是字串變數或回字串的呼叫(`msg += name;`、`msg += svc.GetName();`,CS0019):型別前提只擋得到字串字面值與字串樣板。
++  - 嚴格變體不只多 `CS-117`:探針的守衛只有值型別的 `int.TryParse`,沒有帶可空註記的守衛。真實專案上 `CS-81` 把 `if (d.TryGetValue(k, out var v)) { … v.Length … }` 取反之後,`v` 變成可能是 null(CS8602);語料的真實專案裡 `CS-81` 挑到 107 行,其中 7 行是 `TryGetValue`。
++  - 已由規則排除、不再編不過的兩種:自訂的 `Truncate` 擴充方法(沒有 `Floor` 這個兄弟,CS1061;`CS-96` 現在只收 `Math`、`decimal`、`Decimal` 的)、switch 的 `case` 標籤或分支樣式上兄弟成員也在同一個 switch 的 `EntityState`(CS0152、CS8510;`CS-118`、`CS-119` 現在不收)。
++  - `.UtcDateTime` 換 `.DateTime`(`CS-101`)放進帶捨入模式的 `Math.Round` 不在此列:兩個都是 `DateTime`,沒有數值多載可撞,實測兩種設定都編得過。
++- 存活:0。原型第一階段有 2 個存活,都在 `[JsonIgnore(Condition = …)]` 標在可空屬性上(兩個成員等價),規則收窄成不挑 `[JsonIgnore]` 標註之後消失。存活 0 是探針上的數:探針每一行都配了專門的測試,不能代表真實專案的殺掉比例(〈實務隱患〉`CS-81` 那一條)。
+ - 耗時:每個壞法在「每組綁十幾支測試、逐支跑到殺掉」時中位數 43 秒、最長 144 秒(一般設定全部重跑那一次,機器很忙);每組只綁一支彙總測試時中位數 5 秒。時間花在一個壞法要跑幾支綁定測試,不在挑選與套用。
+-- 原始輸出、探針原始碼的打包檔、跑法腳本存在卷證 `governance/review-reports/CSharp選擇點第三批/evidence/`,整理在 [[Verification/2026-12-08_CSharp選擇點第三批_開工前硬門]]。
++- 原始輸出、探針原始碼的打包檔、跑法腳本存在卷證 `governance/review-reports/CSharp選擇點第三批/evidence/`(第一輪之後的重挑比對與 EF 組重跑輸出在其下的 `r1-fold/`),整理在 [[Verification/2026-12-08_CSharp選擇點第三批_開工前硬門]]。
+ 
+ ## 既有列優先
+ 
+ **原則(編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁,2026-12-08,待使用者複核):新列不准搶走既有列原本會挑的行。**
+ 
+-量法:818 支 C# 檔的語料(dotnet-architecture/eShopOnWeb 提交 4da8212、dotnet/eShop 提交 f75cb1d、探針原始碼、規則包樣本),新舊規則包各跑一次 `choice-points`,數「舊包挑到既有列、新包改挑第三批的列」的行。
+-
+-| | 搶行數 | 其中第 3 級的三列 | 其中 API 類 |
+-|---|---|---|---|
+-| 收窄前(原型) | 64 | 25(`CS-81` 20、`CS-82` 5) | 39 |
+-| 收窄後(定稿) | 39 | 0 | 39(搶比較 16、空值 11、算術 8、刪陳述 4) |
+-
+-語料上舊包有壞法的行 2019、新包 2311(多出來的 292 行是舊包沒有壞法的行);沒有行因為加了第三批而變成沒壞法,也沒有行從一個既有列換成另一個既有列。
+-
+-- 第 3 級的三列(`CS-81`、`CS-82`、`CS-83`)收窄後是 0。做法是規則自己讓開:複合指派那兩列,指派裡有二元或前綴運算式的不收(`total += a * b`)、自己是沒大括號的 `if`/`while`/`foreach` 本體而那個陳述裡有二元或前綴運算式的不收(`if (a > b) x += y;`)、不是獨立一句而包住它的那一句有的也不收;條件取反那一列不收 `&&`、`||` 的運算元,而且要求條件那一行沒有二元或前綴運算式(`if`/`while` 的第一行以 `)` 或 `{` 結尾,或整個陳述沒有;`do`-`while` 的最後一行只有 `} while (…);`,或整個陳述沒有;`? :` 整句沒有)。
+-- API 類的 42 列沒有收窄,語料上還有 39 行。這 39 行全部是「新的 API 列排在較低等級的既有列之前」(搶的是比較、算術、空值、刪陳述的列),沒有一行是 API 搶 API。這是等級表「兄弟寫法先」的既有設計,第二批加進來時也是這樣(第二批計劃〈實務隱患〉「一行只挑一個」那一條已經承認並排了回頭條件)。規則層做不到讓它歸零:要讓開就得把 `if (t.TotalMinutes > 30)` 這種行整個讓給比較運算子,等於這些列在最有業務意義的行上都不出場;要保留又不搶,只能改引擎(給列加優先序),那會動到推送閘用的挑法,不在這份範圍。**代裁:接受**(編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁,2026-12-08,待使用者複核)。理由:引擎本來就讓 API 類最先挑,既有的 API 列也是這樣蓋過比較、空值、算術的列,第三批沒有引入新的優先規則;界線由測試釘住(API 只准搶較低等級的列,`CS-81`、`CS-82`、`CS-83` 一行不准搶)。
+-- 規則語言認不得「同一行」,只能用語法結構近似。已知漏網的形狀(語料上 0 行):大括號本體寫完後同一行又接著開 `else` 大括號的 `if (flag) { n = n + 1; } else {`(單獨一行的 `if (flag) { n = n + 1; }` 不漏:整個陳述只有一行又有二元運算式,規則不中)、同一行前面還有別的陳述(`n = n + 1; if (flag)`)、`? :` 寫在 `if` 的條件裡(`if (flag ? true : false) n = n + 1;`)。
+-
+-REVISIT:2027-03-08 照〈用詞〉搶行的量法,對一個接入的真實 C# 專案新舊規則包各跑一次 `choice-points`;`CS-81`、`CS-82`、`CS-83` 搶到任何一行就補排除形狀,API 類搶行超過有壞法行數的 3% 就開計劃評估引擎加列的優先序。
++量法:818 支 C# 檔的語料(dotnet-architecture/eShopOnWeb 提交 4da8212、dotnet/eShop 提交 f75cb1d、探針原始碼、規則包樣本),舊規則包(主線提交 1de82654f 的 `configs/ast-grep/csharp-choice`,69 列)與新規則包各跑一次 `choice-points`,數「舊包挑到既有列、新包改挑第三批的列」的行。下表是設計審第一輪修補後重量的數(2026-12-08)。
++
++| 來源 | 舊包有壞法的行 | 新包有壞法的行 | 搶行數 | 其中第 3 級的三列 | 其中 API 類 |
++|---|---|---|---|---|---|
++| 真實專案(eShop、eShopOnWeb) | 1647 | 1766(多 7.2%) | 11(舊包的 0.67%) | 0 | 11(搶空值 4、刪陳述 3、算術 3、比較 1) |
++| 探針原始碼與規則包樣本(為新列造的) | 389 | 551 | 28 | 0 | 28 |
++| 合計 | 2036 | 2317(多 13.8%) | 39(1.9%) | 0 | 39(搶比較 16、空值 11、算術 8、刪陳述 4) |
++
++對消費專案有參考價值的是第一列;合計那一列混了專為新列造的檔,新增比例與搶行比例都偏高。原型(收窄前)合計搶行 64 行,其中第 3 級的三列 25 行(`CS-81` 20、`CS-82` 5)。兩種來源都沒有行因為加了第三批而變成沒壞法,也沒有行從一個既有列換成另一個既有列;既有列的命中逐筆相同(dotnet/eShop 547 支檔 3404 個命中,修補前後一樣)。合計的行數跟原型卷證 `steal/` 的 2019、2311 不同,是語料裡的規則包樣本後來加了行;真實專案的 1647 兩次相同。
++
++- **第 3 級的三列(`CS-81`、`CS-82`、`CS-83`)收窄後是 0**。做法是規則自己讓開:複合指派那兩列,指派裡有二元或前綴運算式的不收(`total += a * b`)、自己是沒大括號的 `if`/`while`/`foreach` 本體而那個陳述裡有二元或前綴運算式的不收(`if (a > b) x += y;`)、不是獨立一句而包住它的那一句有的也不收;條件取反那一列不收 `&&`、`||` 的運算元,而且要求條件那一行沒有二元或前綴運算式(`if` 的第一行以 `)` 或 `{` 結尾,或本體(與寫在同一行的 `else` 那一邊)裡沒有;`while` 的第一行以 `)` 或 `{` 結尾,或整個陳述沒有;`do`-`while` 的最後一行只有 `} while (…);`,或整個陳述沒有;`? :` 整句沒有)。
++- **API 類的 42 列沒有收窄,有兩種換掉既有列的情形。**
++  - 排在較低等級的既有列之前:真實專案 11 行、合計 39 行,搶的是比較、算術、空值、刪陳述的列。這是等級表「兄弟寫法先」的既有設計,第二批加進來時也是這樣(第二批計劃〈實務隱患〉「一行只挑一個」那一條已經承認並排了回頭條件)。規則層做不到讓它歸零:要讓開就得把 `if (t.TotalMinutes > 30)` 這種行整個讓給比較運算子,等於這些列在最有業務意義的行上都不出場;要保留又不搶,只能改引擎(給列加優先序),那會動到推送閘用的挑法,不在這份範圍。
++  - 新的 API 列換掉既有的 API 列:同一類別照錨點由左到右挑,同一行有新舊兩個 API 列、新列的錨點在左邊時,既有的 API 列會被換掉。語料與探針上 0 行,但普通的 LINQ 鏈就構造得出,不是規則保證的 0:`items.Sum(i => Math.Max(i.A, 0))`(`CS-30` 換成 `CS-102`)、`ids.Except(done).First()`(`CS-19` 換成 `CS-112`)、`items.TakeWhile(q => q.Ok).FirstOrDefault()`(`CS-20` 換成 `CS-113`)、`names.Distinct().OrderBy(n => n).ToList()`(`CS-27` 換成 `CS-104`)、`items.Where(i => i.A > 0).Distinct().ToList().Single()`(`CS-21` 換成 `CS-104`)、`Math.Round(ts.TotalHours / 2.0, MidpointRounding.ToEven)`(`CS-43` 換成 `CS-77`)。這六行放進樣本 `choice-batch3.cs`,`t_cs_choice_b3_existing_rows_first` 逐行釘住新舊各挑哪一列,多一行少一行都紅。不讓新 API 列讓開的理由:要讓開,42 條新規則每一條都得帶一份「同一行右邊有哪些既有 API 列的名字」的名單,既有列一增減名單就漂移,而語料上的得益是 0 行。
++  - **代裁:兩種都接受**(編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁,2026-12-08,待使用者複核)。理由:引擎本來就讓 API 類最先挑、同類別挑最左邊,既有的 API 列彼此之間也是這樣,第三批沒有引入新的優先規則;界線由測試釘住(`CS-81`、`CS-82`、`CS-83` 一行不准搶;API 換 API 只准是樣本那六行)。
++- **已經處置過的行會怎樣**(引擎既有行為,[[Projects/改動選擇點都要有需求守住_計劃]] 的 S24;這份沒改它)。處置紀錄用行指紋對回去,行指紋只算檔名加那一行與前後各兩行的原文,不含列號、也不含壞法:
++  - 放行過的行:放行原樣沿用,新壞法不會在那一行跑。當年針對舊壞法寫的放行理由(例如「等價」)就蓋在一個沒人看過的新壞法上。
++  - 殺掉過、而且殺掉它的測試還被條款綁著的行:照舊算殺掉,新壞法不會跑。
++  - 存活的行(不是依覆蓋判的):帳上的壞法跟這次挑到的不同,當成沒紀錄,用新壞法重跑。
++  - 跑不出結果的行:一律重跑。
++  - 所以對已經用舊包處置完的專案,搶行的實際後果不是「被換題」,而是「新壞法在放行與殺掉的行上不出場、舊的處置繼續算數」;只有還沒處置、存活或跑不出結果的行才會遇到新壞法。回退時方向相反、機制相同(〈回退〉「消費專案帳上的舊處置」)。
++- **規則語言認不得「同一行」,只能用語法結構近似。已知漏網的形狀不只下面這幾種**(語料上都是 0 行):
++  - 新列搶了既有列(違反原則的方向):大括號本體寫完後同一行又接著開 `else` 大括號的 `if (flag) { n = n + 1; } else {`(單獨一行的 `if (flag) { n = n + 1; }` 不漏:整個陳述只有一行又有二元運算式,規則不中);同一行前面還有別的陳述(`n = n + 1; if (flag)`);同一行兩個陳述、複合指派在前(`total += a; x = b * c;` 挑 `CS-82`,對調成 `x = b * c; total += a;` 才挑 `CS-12`);`? :` 寫在 `if` 的條件裡(`if (flag ? true : false) n = n + 1;`);沒大括號的陳述兩層以上巢狀(`if (items.Length > 0) while (ok) total -= a;` 舊包挑 `CS-1`、新包挑 `CS-83`:規則只看直接包住它的那一句)。
++  - 該挑沒挑(讓得太多的方向):本體沒大括號、寫在下一行的複合指派,只要外層那個 `if`/`while`/`for`/`foreach` 陳述裡有二元或前綴運算式就不挑(`if (a > b)` 換行接 `total += 1;`、`foreach (var x in xs.Where(o => o > 0))` 換行接 `total += x;`),雖然那一行自己沒有既有列可挑。
++
++REVISIT:2027-03-08 照〈用詞〉搶行的量法,對一個接入的真實 C# 專案用舊規則包(主線提交 1de82654f 的 `configs/ast-grep/csharp-choice`;或拿當時規則包的掃描結果去掉 `CS-76` 起的命中再挑一次,既有列的規則段有雜湊釘住,兩種取法相同)與當時的規則包各跑一次 `choice-points`:`CS-81`、`CS-82`、`CS-83` 搶到任何一行就補排除形狀;API 類搶行(排在較低等級之前的與 API 換 API 的都算)超過舊包有壞法行數的 3%,或 API 換 API 單獨超過 10 行,就開計劃評估引擎加列的優先序。
+ 
+ ## 範圍
+ 
+-1. **型錄與規則包加 45 列**。型錄 `skills/csharp-idioms/checks-catalog.md`〈選擇點表〉加 `CS-76` 到 `CS-120`(連號),檔頭列數改 114,表前加「第三批」說明段(收列標準、既有列優先、試過沒收的五種、已知會編不過的形狀);〈不收〉那句把不帶引數的 `Distinct()` 拿掉改成已收。規則照類別放:API 類 42 條進 `api.yml`、複合指派 2 條進 `aor.yml`、條件取反 1 條進 `uoi.yml`。樣本新開一支 `choice-batch3.cs`,每列至少一個命中與一個不中,不插進既有樣本(行指紋看前後各兩行,插進去會動到既有標記)。
+-2. **既有列優先**。`CS-81`、`CS-82`、`CS-83` 的規則照〈既有列優先〉收窄;樣本與測試各有「同一行有既有列時不挑」的反例。
+-3. **測試**。新增五支(列的形狀、樣本、不引新詞且不動第二批、既有列優先、文件同步);既有七支測試(`t_cs_choice_lang_table`、`t_cs_choice_catalog_isolated`、`t_cs_choice_catalog_selfcheck`、`t_cs_choice_biz_rows_wellformed`、`t_cs_choice_biz_samples`、`t_cs_choice_biz_no_new_vocab`、`t_cs_situations_content_only`)裡釘死「69 列」「第二批是最後一批」的期望改成 114 列與「`CS-48` 到 `CS-75`」這個範圍(自檢測試 `t_cs_choice_catalog_selfcheck` 只換假號,不動列數);自檢測試裡拿來當「型錄沒有的列號」的假號改成遠大於現有列號的 `CS-9998`、`CS-9999`。第二批計劃條款 S1、S2、S7、S8 字面上的「69 列」與預期值表「全文沒有 `CS-76`」、條款 S5「`CS-48` 起的列類別只有 API、SBR」由這份取代(那份計劃 S14 的「自檢 69 列」是第二批落地當時的歷史紀錄,不取代)(那份計劃的條款文字與簽過的預期值表這次不改,見〈實務隱患〉)。
+-4. **文件同步**。README 的 C# 那一段改成三批的列數;[[Systems/csharp規則包]] 補第三批的 WHY 與 PITFALL、about_code 加新樣本。
++1. **型錄與規則包加 45 列**。型錄 `skills/csharp-idioms/checks-catalog.md`〈選擇點表〉加 `CS-76` 到 `CS-120`(連號),檔頭列數改 114,撤號行之前加「第三批」說明三段(起頭段帶計劃連結、收列標準與試過沒收的五種;跟既有列的分工;已知限制與處置),寫法照第二批;出處欄指到驗證筆記;〈不收〉那句把不帶引數的 `Distinct()` 拿掉改成已收。規則照類別放:API 類 42 條進 `api.yml`、複合指派 2 條進 `aor.yml`、條件取反 1 條進 `uoi.yml`。樣本新開一支 `choice-batch3.cs`,每列至少一個命中與一個不中,不插進既有樣本(行指紋看前後各兩行,插進去會動到既有標記)。
++2. **既有列優先**。`CS-81`、`CS-82`、`CS-83` 的規則照〈既有列優先〉收窄;樣本與測試各有「同一行有既有列時不挑」的反例;新的 API 列換掉既有 API 列的六行放進樣本、由測試逐行釘住。
++3. **測試**。新增七支(列的形狀、樣本、不引新詞且不動第二批、既有列優先、候選欄與實際換出來的那一行、深層巢狀的掃描成本、文件同步);既有七支測試(`t_cs_choice_lang_table`、`t_cs_choice_catalog_isolated`、`t_cs_choice_catalog_selfcheck`、`t_cs_choice_biz_rows_wellformed`、`t_cs_choice_biz_samples`、`t_cs_choice_biz_no_new_vocab`、`t_cs_situations_content_only`)裡釘死「69 列」「第二批是最後一批」的期望改成 114 列與「`CS-48` 到 `CS-75`」這個範圍(自檢測試 `t_cs_choice_catalog_selfcheck` 只換假號,不動列數);自檢測試裡拿來當「型錄沒有的列號」的假號改成遠大於現有列號的 `CS-9998`、`CS-9999`。第二批計劃條款 S1、S2、S7、S8 字面上的「69 列」與預期值表「全文沒有 `CS-76`」、條款 S5「`CS-48` 起的列類別只有 API、SBR」由這份取代(那份計劃 S14 的「自檢 69 列」是第二批落地當時的歷史紀錄,不取代)(那份計劃的條款文字與簽過的預期值表這次不改,見〈實務隱患〉)。
++4. **文件同步**。`README.md` 與英文版 `README.en.md` 的 C# 那一段改成三批的列數;[[Systems/csharp規則包]] 補第三批的 WHY 與 PITFALL、about_code 加新樣本。
+ 5. **驗證筆記**。開 [[Verification/2026-12-08_CSharp選擇點第三批_開工前硬門]],把探針原始碼的打包檔、每列的引擎輸出、新舊規則包搶行比對的輸出存進卷證 `governance/review-reports/CSharp選擇點第三批/evidence/`(2026-12-08 已開、已存)。
+ 
+ ## 型錄列一覽
+ 
+ | 列號 | 寫法 | 壞法 | 類別 |
+ |---|---|---|---|
+-| CS-76 到 CS-80 | `TotalDays`、`TotalHours`、`TotalMinutes`、`TotalSeconds`、`TotalMilliseconds` | 換成 `Days`、`Hours`、`Minutes`、`Seconds`、`Milliseconds`(單方向) | API |
+-| CS-81 | 條件位置上沒有 `!` 的識別字、成員存取、呼叫 | 前面加 `!` | UOI |
+-| CS-82、CS-83 | `$A += $B`、`$A -= $B` | 換成 `-=`、`+=` | AOR |
++| CS-76 到 CS-80 | `TotalDays`、`TotalHours`、`TotalMinutes`、`TotalSeconds`、`TotalMilliseconds`(直接當帶捨入模式的 `Math.Round` 引數的不收) | 換成 `Days`、`Hours`、`Minutes`、`Seconds`、`Milliseconds`(單方向) | API |
++| CS-81 | 條件位置上沒有 `!` 的識別字、成員存取、呼叫(記錄等級守衛、`disposing`、主機環境檢查不收) | 前面加 `!` | UOI |
++| CS-82、CS-83 | `$A += $B`、`$A -= $B`(迴圈游標、認得出來的事件接線不收) | 換成 `-=`、`+=` | AOR |
+ | CS-84 到 CS-87 | `Math.Round`、`decimal.Round` 沒寫捨入模式(一個或兩個引數) | 補 `MidpointRounding.AwayFromZero` | API |
+ | CS-88、CS-89 | `StringComparer.Ordinal`、`OrdinalIgnoreCase` | 互換 | API |
+ | CS-90、CS-91 | `ThenBy`、`ThenByDescending` | 互換;`ThenBy` 另可換 `OrderBy` | API |
+-| CS-92、CS-93 | `JsonIgnoreCondition.WhenWritingNull`、`WhenWritingDefault`(不在屬性標註裡的) | 互換 | API |
++| CS-92、CS-93 | `JsonIgnoreCondition.WhenWritingNull`、`WhenWritingDefault`(不在 `[JsonIgnore]` 標註裡的) | 互換 | API |
+ | CS-94、CS-95 | `StringSplitOptions.RemoveEmptyEntries`、`None` | 互換 | API |
+-| CS-96 | `Truncate` | 換成 `Floor`(單方向) | API |
++| CS-96 | `Math.Truncate`、`decimal.Truncate`(接收者限 `Math`、`decimal`、`Decimal`) | 換成 `Floor`(單方向) | API |
+ | CS-97 到 CS-100 | `Last`、`LastOrDefault`、`LastAsync`、`LastOrDefaultAsync` | 換成 `First` 一族(單方向) | API |
+ | CS-101 | `.UtcDateTime` | 換成 `.DateTime`(單方向) | API |
+ | CS-102、CS-103 | `Sum`、`Average` | 換成 `Max`、`Min`(單方向) | API |
+@@ -108,7 +131,7 @@ REVISIT:2027-03-08 照〈用詞〉搶行的量法,對一個接入的真實 C# 
+ | CS-112 | `Except` | 換成 `Intersect`(單方向) | API |
+ | CS-113 到 CS-116 | `TakeWhile`/`SkipWhile`、`MaxBy`/`MinBy` | 各自互換 | API |
+ | CS-117 | `GetValueOrDefault()`(不帶引數) | 換成 `.Value` | API |
+-| CS-118、CS-119 | `EntityState.Modified`、`Unchanged` | 互換 | API |
++| CS-118、CS-119 | `EntityState.Modified`、`Unchanged`(兄弟成員也在同一個 switch 的標籤與分支樣式不收) | 互換 | API |
+ | CS-120 | `AddMonths` | 換成 `AddDays`(單方向) | API |
+ 
+ ## 不做
+@@ -124,26 +147,43 @@ REVISIT:2027-03-08 替 `OfType`↔`Cast`、`GetService`↔`GetRequiredService` 
+ - **`ThenBy(…)` 整個呼叫拿掉、`Take($N)` 換 `Take($N + 1)`、`Contains` 換 `StartsWith` 不收**(代裁確認)。前兩種跟同批或既有的列命中同一個呼叫、引擎一行只挑一個,永遠蓋掉別人或永遠輪不到;`Contains` 分不出集合與字串,7 個形狀 4 個編不過(CS1929),收窄到帶 `StringComparison` 引數又只會蓋掉同一行的比較方式列。
+ - **`First` 換 `Last` 的方向不收**:`First` 一族是第一批 `CS-19` 到 `CS-22` 的命中點,加候選要改既有列的列文與規則,會動到第一批的雜湊釘子。
+ - **照派工不做、只列出**:`Forbid`↔`Unauthorized`(403 與 401 的語意要人裁;第二批計劃排了回頭條件,當時寫「收成 `CS-76`」,現在 `CS-76` 已經用掉,另案時用新號)、整個 `.Where(…)` 拿掉(偏故障注入、不是容易誤用的寫法,調研列為要人裁,這份不做)、`WhenAll`↔`WhenAny` 與 `Add`↔`TryAdd`(第二批計劃已排回頭條件)、`Now`↔`UtcNow`(第二批緩收)。
++- **新的 API 列不替既有的 API 列讓開**(代裁接受,見〈既有列優先〉):語料上 0 行,讓開要 42 條規則各帶一份會漂移的既有 API 名單。
++- **不靠名字字表認事件**:事件接線只看結構,認不出來的兩種照挑、釘成已知行為(〈實務隱患〉)。
+ - **不改引擎**:`scripts/lumos` 一行不動;不加新的錨點、類別、特殊動作。
+ 
+ ## 實務隱患
+ 
+-- **`CS-82`、`CS-83` 是借運算子錨點做的**(代裁照收)。運算子記號表不認得 `+=`;候選欄寫 `$A - $B`,引擎在兩個運算元中間找到 `+` 那一個字元換掉、後面的 `=` 留著,實際換出來是 `-=`。型錄規則欄已經寫明實際換出來的樣子。引擎哪天改成整個運算子記號比對,這兩列會變成換不出東西(自檢不會紅,因為自檢只核命中、不核套用)。回頭條件併在〈不做〉`++` 那一條。
+-- **`CS-117` 在警告當錯誤加可空的專案等於沒有**(代裁留著)。4 個形狀全部 CS8629;每個點白花約 4 秒並多一筆「跑不出結果」。列文已註明。
+-- **API 類新列在 39 行上換掉了原本的壞法**(代裁接受)。818 支 C# 檔的語料上,舊規則包有壞法的行 2019、新規則包 2311;其中 39 行原本由較低等級的既有列挑(比較 16、空值 11、算術 8、刪陳述 4),現在改由第三批的 API 列挑。一行只挑一個,所以這 39 行是原本的壞法換成 API 壞法,不是多一個:原本那個比較、空值、算術或刪陳述的壞法在這些行上不再出場。佔舊規則包有壞法行數的 1.9%。回頭條件在〈既有列優先〉的 REVISIT。
+-- **既有列優先讓 `total += a * b` 這種行挑不到累加方向的壞法**。這是原則的代價:那一行由既有的算術列挑。
+-- **第二批計劃的條款文字還寫 69 列**(代裁:不改)。那份計劃已完成、預期值表簽過核,條款與預期值表不動;改成在那份記一筆決策「列數與『不得出現 `CS-76`』兩條由第三批計劃取代」並連到這份,它〈不做〉裡 `Forbid` 那條回頭條件的「收成 `CS-76`」改成新編號。讀那份條款的人要先看那筆決策,不然會以為 69 列還是現況。
++- **`CS-82`、`CS-83` 是借運算子錨點做的**(代裁照收)。運算子記號表不認得 `+=`;候選欄寫 `$A - $B`,引擎在兩個運算元中間找到 `+` 那一個字元換掉、後面的 `=` 留著,實際換出來是 `-=`。型錄規則欄已經寫明實際換出來的樣子。引擎哪天改成整個運算子記號比對,這兩列會變成換不出東西;自檢只核命中、不核套用,所以另由 `t_cs_choice_b3_candidates` 釘住這兩列實際換出來的那一行(換不出東西或換成別的,那支測試紅)。回頭條件併在〈不做〉`++` 那一條。
++- **壞法編不過的每一筆都會擋推送,要人逐行放行**。引擎把編不過記成「跑不出結果」,推送閘把跑不出結果跟缺紀錄、存活一樣算成沒過;出路只有逐行放行,理由寫「不適用:…」(至少 10 個實字)。探針上一般設定 112 個壞法有 6 個編不過(5%),嚴格變體 10 個(9%);已知會編不過的形狀列在〈開工前硬門〉與型錄「第三批已知限制與處置」。C# 沒有「編不過自動換同一行下一個候選」(第二批計劃排了回頭條件 `REVISIT:2027-03-05`),這份不另開。
++- **`CS-117` 在警告當錯誤加可空的專案,每一點都編不過(CS8629)**。這種專案改到 `GetValueOrDefault()` 的每一行都要人放行一次,不是多花幾秒(探針 4 個形狀全部 CS8629;沒有消費專案的 `GetValueOrDefault()` 密度可估頻率)。**編排者代裁:這一列保留**(編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁,2026-12-08,待使用者複核)。理由:一般設定的專案上 4 個形狀都殺掉,問的是「沒有值的時候要當 0 還是要報錯」這個真的業務題。不選:撤列(一般設定的專案失去這一題);讓嚴格設定的專案自動略過(引擎要讀專案的建置設定,這份不改引擎)。列文已寫明「這種專案每一行都要放行一次」。撤除條件要等八週、10 個壞法才判,第一週就被擋的人等不到,所以另排一條早期訊號:
++
++REVISIT:2027-01-05 上線四週先看一次 `CS-117`(不等八週、不等 10 個):照〈為什麼〉RETIRE-IF 範圍 1 的讀法到各消費專案讀〈依列號〉`CS-117`,任一專案「跑不出結果」有 3 筆以上、原因都是壞法編不過(CS8629)、而且那個專案 `CS-117` 沒有任何一筆殺掉 → 開小計劃撤 `CS-117`(照〈回退〉只退某一列);沒有任何事件就併到 2027-02-02 那一次。
++
++- **事件接線(`x.Changed += OnChanged;`)規則只認得出一部分**。`+=`、`-=` 用在事件上是訂閱與取消訂閱,換方向編得過但沒有業務題可問(訂閱變取消等於刪掉那一行,是 `CS-15` 的事;取消變訂閱多半藏在釋放資源的程式裡,測試看不到)。原型的規則靠「名字像事件、像處理器」的字表排除,真實專案 10 行 `CS-82`、`CS-83` 命中裡有 5 行是事件接線、全漏。現在改成只看結構、不看名字:右邊是 lambda、匿名方法、`new` 出來的委派;右邊的名字(或成員存取的最後一段)是同一個型別裡宣告的方法或區域函式;左邊的名字是同一個型別裡用 `event` 宣告的成員。修補後真實專案那 5 行事件接線都不挑,真的累加 4 行照挑(另 1 行是迴圈游標,見下一條)。認不出來、照挑的形狀:處理器與事件都宣告在別的檔(基底類別、partial 的另一半、別的型別的事件接別的物件的方法,例 `hub.OnShow += Elsewhere.Handle;`)、委派變數相加(`cb += act;`)。這兩種已放進樣本標成命中,釘成已知行為。不擴名字字表:同類工具也沒有靠名字認事件的(Stryker.NET 的指派陳述壞法只跳過字串字面值,事件的 `+=` 照換;來源見〈依據來源〉)。
++- **迴圈游標的 `+=`、`-=` 不挑**。`for` 的更新式原本就不收;現在 `while`、`do`-`while` 也一樣:左邊的名字出現在包住它的迴圈條件裡(`while (offset < total) { …; offset += pageSize; }`)就不收,換了方向迴圈不會結束,壞法只會跑到逾時。`foreach` 裡的累加、條件裡沒有那個名字的 `while` 照挑。
++- **`CS-81` 遇到測試翻不了的條件會必然存活**。已排除三種寫法固定的:記錄等級守衛 `logger.IsEnabled(…)`、釋放樣式的 `if (disposing)`、主機環境檢查 `IsDevelopment()`、`IsProduction()`、`IsStaging()`、`IsEnvironment(…)`(真實專案上少 8 行:`disposing` 3 行、環境檢查 5 行)。專案自訂的環境旗標(例如 eShop 的 `IsBuild()`)認不出來,照挑。
++- **`CS-81` 在真實專案上殺得掉幾成,沒有數據**。真實專案上第三批挑到的 130 行裡 `CS-81` 佔 107 行(八成),它的存活比決定第三批整體的處置負擔;探針上 8 個都殺掉,但探針每一行都配了專門的測試。回頭條件併在下面 `REVISIT:2027-02-02` 那一條(讀〈依列號〉`CS-81` 的存活與放行)。
++- **編譯器看不到的程式也會被挑**(引擎既有限制,第三批沿用):`#if` 沒啟用的分支裡的 `total += 1;`、`t.TotalMinutes`、`if (ok)` 照挑,壞法必然存活,只能放行。LINQ 查詢語法的 `orderby o.A descending, o.B` 沒有任何列管(`CS-90`、`CS-91` 只認方法呼叫式)。`nameof(TimeSpan.TotalMinutes)` 不受影響:語法樹工具的規則會命中,但引擎既有的乾節點規則已經把 `nameof(…)` 整個略過,實跑新舊三個規則包在這種行上都沒有壞法。
++- **API 類新列換掉了一些行原本的壞法**(代裁接受)。數字見〈既有列優先〉的表:真實專案 1647 行裡 11 行(0.67%),含探針與樣本合計 39 行(1.9%)。一行只挑一個,所以這些行是原本的壞法換成 API 壞法,不是多一個;同一行有新舊兩個 API 列時,新列在左邊也會換掉既有的 API 列(語料 0 行、構造得出)。已經放行或殺掉過的行不會重問(〈既有列優先〉「已經處置過的行會怎樣」)。回頭條件在〈既有列優先〉的 REVISIT。
++- **既有列優先讓 `total += a * b` 這種行挑不到累加方向的壞法**。這是原則的代價:那一行由既有的算術列挑。本體沒大括號、寫在下一行的複合指派也可能該挑沒挑(〈既有列優先〉已知漏網)。
++- **第二批計劃的條款文字還寫 69 列**(代裁:不改)。那份計劃已完成、預期值表簽過核,條款與預期值表不動;改成在那份記兩筆決策(d3:條款 S1、S2、S7、S8 的「69 列」與預期值表「全文沒有 `CS-76`」;d4:條款 S5 的「`CS-48` 起的列類別只有 API、SBR」)說明由第三批計劃取代、並連到這份,它〈不做〉裡 `Forbid` 那條回頭條件的「收成 `CS-76`」改成新編號。讀那份條款的人要先看那筆決策,不然會以為 69 列還是現況。
+ - **出處網址有五個不在調研報告裡**:`CS-76`、`CS-77`、`CS-79`、`CS-80`、`CS-117` 的微軟文件網址是照同族網址補的。2026-12-08 逐頁讀過,頁面內容支持列文(對照表在驗證筆記);讀的時候發現 `CS-76` 的列文把 `Days` 寫成「超過進位就歸零重數」是錯的(天是最大的一格,只差小數),已改。
+ 
+ - 已排除:金流:這份只加型錄列、規則與樣本,不碰任何算錢、扣款、入帳的程式;列裡有捨入與累加的寫法,是拿來問作者業務問題的壞法樣板,不在正式程式上執行
+ - 已排除:對外送出:不加任何對外呼叫、通知、訊息或檔案上傳;壞法只套在本機暫存的工作副本上跑測試
+ - 已排除:不可逆:沒有資料搬遷、刪除或格式變更;整批可照〈回退〉逐項刪回,列號不重用靠撤號行記
+-- **守衛面有碰到,不排除**:新列會進推送前選擇點的挑選結果(每行挑哪個壞法、要處置幾行),39 行原本的壞法被換掉(上一條);這份沒有改引擎與閘的程式,但改了閘吃的資料。所以這份照風險高走設計審。
++- **守衛面有碰到,不排除**:這份沒有改引擎與閘的程式,但改了閘吃的資料——新列會進推送前選擇點的挑選結果(每行挑哪個壞法、要處置幾行)。對既有處置的影響照引擎既有的對帳規則:放行與殺掉過的行原樣沿用、新壞法不在那些行上跑;存活的行用新壞法重跑;跑不出結果的行一律重跑(〈既有列優先〉「已經處置過的行會怎樣」)。所以這份照風險高走設計審。
+ 
+ - **併發、資源**:無。型錄、規則、樣本是靜態資料,這份不加任何執行期的程式,沒有共用狀態、連線或鎖。
+-- **效能**:規則多 45 條。818 支 C# 檔的語料整包掃描加挑選,舊規則包 7 秒、新規則包 8 秒(2026-12-08 單次量測)。真正花時間的是跑壞法:新增有壞法的行每行多一次建置加測試(探針上每個壞法中位數 43 秒),語料上有壞法的行從 2019 變 2311(多 14%)。
++- **效能**(數字都是 2026-12-08 在同一台機器上量的,機器同時有別的工作在跑,看倍數不看絕對值):
++  - 一般大小的專案:掃描不是瓶頸。dotnet/eShop 547 支檔(約 2.7 萬行)語法樹工具整包掃一次,舊包(69 列)0.13 秒(CPU 0.61 秒)、新包(114 列)0.14 秒(CPU 0.81 秒,多三成;修補前是 0.97 秒,多六成);818 支檔的語料整個 `choice-points`(掃描加挑選)舊包約 7 秒、新包約 8 秒。絕對值很小。
++  - 真正花時間的是跑壞法,而且 C# 沒有任何省時機制:合併快篩只認 Gradle 的單元測試任務,C# 每個壞法都是一次建置加一次測試(探針上忙的時候中位數 43 秒、閒的時候約 5 秒)。真實專案上有壞法的行多 7.2%(1647 變 1766)。審查席拿 eShop 隨機抽改動區塊估:改 500 行的推送原本約 70 個壞法,第三批平均多 3 個(第 95 百分位 7 個)。基數本身就已經超過 `choice-kill` 一趟的上限(30 個壞法、1800 秒),要連跑好幾趟;第三批沒有讓推送突然變得不能等,但也沒有任何東西讓它變快。
++  - 深層巢狀的大檔:語法樹工具取一個節點的父節點要從樹根往下找,成本跟巢狀深度成正比(來源見〈依據來源〉);`CS-81` 又是每個識別字、成員存取、呼叫都要問一次「坐在不坐在條件位置上」。原型的寫法在這種檔上是深度的平方再乘上好幾倍:1000 節的方法鏈單跑 `CS-81` 要 7.0 秒,2000 條的 else-if 鏈 3.2 秒、輸出 156MB,8000 條 54.6 秒、輸出 2.5GB。查到三個各自獨立的原因並改掉:①要掃整棵子樹的檢查排在最前面,每個節點都掃(改成先問父節點、只有坐在條件位置上的才掃);②`if` 的排除沒有別的運算式時連後面整串 `else` 都往下掃(改成只看本體,`else` 在同一行才看它);③父節點的比對直接寫時,語法樹工具把比對到的父節點整段原文附在每一筆命中的輸出裡(改成包兩層否定,不輸出)。改完同樣的輸入是 0.85 秒、0.56 秒與 1.3MB、9.3 秒與 50MB,等於「同三種節點各問一次父節點」這種規則做得到的下限(0.84 秒、0.55 秒)。`t_cs_choice_b3_deep_nesting_scan` 守這三處:各改回原寫法各紅一條。整包一起掃(同一次量測):1000 節的方法鏈舊包 0.07 秒、修補前 7.2 秒、現在 0.94 秒;2000 條的 else-if 鏈舊包 1.1 秒、修補前 4.4 秒與 156MB、現在 1.6 秒與 1.3MB;8000 條舊包 18 秒、修補前 119 秒與 2.5GB、現在 47 秒與 5MB(分開量:`CS-81` 約 11 到 14 秒、第三批其餘 44 列合計 0.2 秒、既有列 23 到 30 秒;機器負載在變,幾個數互相對不齊,看量級)。
++  - 改不掉的殘餘:每個節點問一次父節點本身就是深度的總和,所以方法鏈再深還是會慢(2000 節約 3.7 秒、5000 節約 38 秒);舊包在 else-if 長鏈上本來也是平方(刪陳述的 `CS-15`:2000 條 0.87 秒、8000 條 14 秒)。推送前的挑選有 15 秒預算,掃描超時只提醒、那支檔記成沒驗到,不擋推送——是靜默少檢查,不是當掉。工具產生的檔(`Migrations`、`.g.cs`、`.Designer.cs`、帶 `<auto-generated` 檔頭的)在掃描前就略過;會碰到的是手寫的、單一運算式深上千層的檔。
++
++REVISIT:2027-02-02 上線滿八週(上線日暫填 2026-12-08,合併晚幾天就順延幾天):照〈為什麼〉RETIRE-IF 範圍 1 到各消費專案讀帳、逐列判撤不撤,加總表寫進驗證筆記〈撤除判讀〉段;同一次另外看三件:①看有沒有真實 C# 消費專案跑過 `choice-kill`,有的話看一次推送因為 `CS-76` 起的列多跑了幾個壞法、多花多久,多出來的超過原本的三成就開計劃評估關掉命中量最大的 `CS-81`(能減少耗時的只有少跑壞法:關列,或臨時關整個 C# 選擇點;回報上限與 `choice-kill` 每趟上限只是把同樣的工作切成幾趟,減不了總時間);②讀〈依列號〉`CS-81` 的存活與放行,存活加放行超過它「壞法」的一半就開計劃評估再收窄或撤;③有人回報 C# 檔的選擇點「算不出來、只提醒」而原因是掃描超時,就查是哪一條規則,是 `CS-81` 就開計劃評估改引擎(父節點查詢快取)或撤列。沒有任何 C# 事件、或還有列的「壞法」不到 10 個沒判完,就把這一行的日期改成八週後再讀一次。
+ 
+-REVISIT:2027-02-08 上線約兩個月時看有沒有真實 C# 消費專案跑過 `choice-kill`;有的話看一次推送因為 `CS-76` 起的列多跑了幾個壞法、多花多久,多出來的超過原本的三成就開計劃評估(關掉命中量最大的 `CS-81`,或調每趟上限)。
++REVISIT:2027-05-25 上線滿二十四週:〈為什麼〉RETIRE-IF 範圍 1 裡「壞法」加總還不到 10 個的列,照那一條的小樣本判法判一次(3 個以上全部編不過就撤;一個都沒有就留著、在驗證筆記〈撤除判讀〉段記零事件)。
+ 
+ - **誤擋的逃生口與留痕(自我治理面)**:新列會讓推送前的選擇點多出要處置的行。逃生口跟既有的列相同:逐行放行要附理由、記進治理帳;整個關掉用〈回退〉的環境變數,那個不記帳,所以關的人要在這份筆記記起訖日(同第二批的約定)。這份沒有新增任何擋法,也沒有新增繞過的路。
+ 
+@@ -172,6 +212,12 @@ REVISIT:2027-02-08 上線約兩個月時看有沒有真實 C# 消費專案跑過
+ | 一行只挑一個、等級與打亂的挑法 | 引擎現況 | [[Projects/選擇點挑法易混淆寫法優先_計劃]] |
+ | 每列的殺得掉與編不過的形狀 | 探針實跑 | 實測 2026-12-08:自建 .NET 9 加 xUnit、EF Core 9 加 SQLite 的探針上,經引擎 `choice-points` 挑、`choice-kill` 套壞法、建置、跑測試(數字在〈開工前硬門〉) |
+ | 既有列優先的量法與數字 | 新舊規則包比對 | 實測 2026-12-08:818 支 C# 檔的語料新舊規則包各跑一次 `choice-points`,比挑到的列(數字在〈既有列優先〉) |
++| 已經處置過的行怎麼對回去(放行與殺掉沿用、存活比壞法、跑不出結果重跑) | 引擎現況 | [[Projects/改動選擇點都要有需求守住_計劃]] 條款 S24;同類工具沒有對應做法可借:Stryker.NET 的基準比對文件沒有講新增壞法種類之後舊結果怎麼處理 https://stryker-mutator.io/docs/stryker-net/configuration/ |
++| 事件接線只看結構、不擴名字字表 | 同類工具都不處理事件的 `+=`:Stryker.NET 的指派陳述壞法只用語法跳過字串字面值;cargo-mutants 的 `+=` 換 `-=` 不看型別 | https://github.com/stryker-mutator/stryker-net/blob/master/src/Stryker.Core/Stryker.Core/Mutators/AssignmentStatementMutator.cs ; https://mutants.rs/mutants.html ;實測 2026-12-08:真實專案 10 行命中裡 5 行事件接線,結構判斷後 0 行 |
++| 逐列釘候選欄與實際換出來的那一行 | Stryker.NET 自己的壞法測試就是逐個釘換出來的文字(`a += b` 換成 `a -= b`) | https://github.com/stryker-mutator/stryker-net/blob/master/src/Stryker.Core/Stryker.Core.UnitTest/Mutators/AssignmentStatementMutatorTests.cs |
++| `CS-81` 子條件的先後與「先問父節點、再掃子樹」 | 語法樹工具取父節點的成本跟深度成正比(底層的語法樹不存父節點指標,要從樹根往下找) | https://github.com/ast-grep/ast-grep/pull/1924 ; https://github.com/tree-sitter/tree-sitter/issues/3714 ;關係規則文件沒有講成本 https://ast-grep.github.io/guide/rule-config/relational-rule.html ;實測 2026-12-08(數字在〈實務隱患〉效能) |
++| 撤列分兩步(先看數、再照〈回退〉逐項撤,列號不重用)與零事件順延 | 第二批定案;外部同類做法:typescript-eslint 撤規則也是先標記、下一個大版本才刪 | [[Projects/CSharp型錄與業務選擇點_計劃]]〈為什麼〉RETIRE-IF 範圍 1、〈回退〉; https://typescript-eslint.io/maintenance/issues/rule-deprecations-and-deletions/ |
++| 上一批計劃簽過的條款不改、用新決策指路與翻案 | 決策紀錄只增不改、被取代時另記一筆並連回去 | https://martinfowler.com/bliki/ArchitectureDecisionRecord.html ; https://learn.microsoft.com/en-us/azure/well-architected/architect-role/architecture-decision-record |
+ 
+ ## 舊否決比對
+ 
+@@ -184,29 +230,37 @@ REVISIT:2027-02-08 上線約兩個月時看有沒有真實 C# 消費專案跑過
+ | 「照收再靠放行處置」不選(JWT 旗標、`[Authorize]` 拿掉等歸靜態告警) | 沒有合法的另一邊 | 沒撞:這批沒有收「拿掉保護」類的寫法;`Forbid`↔`Unauthorized` 不做 |
+ | `UtcNow` 與 `Now` 互換緩收(第二批〈不做〉) | UTC 的 CI 上多半存活 | 沒撞:不做;`CS-101`(`.UtcDateTime` 換 `.DateTime`)不看機器時區,探針 3 個正例都殺掉 |
+ | 草 77 `Forbid` 另案「過了再收成 `CS-76`」(第二批〈不做〉的回頭條件) | 當時 `CS-76` 是下一個空號 | 撞號:`CS-76` 這份用掉了,那個另案要用新號(寫在〈不做〉) |
+-| 第二批〈實務隱患〉「一行只挑一個:舊列被擠掉」承認並排回頭條件 | 等級表與錨點位置決定誰被挑 | 這份對同一級的三列改成不准擠(代裁);API 類照舊(代裁接受,見〈既有列優先〉) |
+-| 第一批「型別敏感、實測會編不過的互換先不收」([[Projects/CSharp選擇點回指_計劃]]〈不做〉) | C# 不做合批編譯,編不過每筆都要人處置 | 同一把尺:`Contains`↔`StartsWith`、`++`↔`--` 因編不過比例高不收;收的列裡已知會編不過的形狀列在〈開工前硬門〉 |
++| 第二批〈實務隱患〉「一行只挑一個:舊列被擠掉」承認並排回頭條件 | 等級表與錨點位置決定誰被挑 | 這份對同一級的三列改成不准擠(代裁);API 類照舊,含新 API 列換掉既有 API 列的情形(代裁接受,見〈既有列優先〉) |
++| 第一批「型別敏感、實測會編不過的互換先不收」([[Projects/CSharp選擇點回指_計劃]]〈不做〉) | C# 不做合批編譯,編不過每筆都要人處置 | 同一把尺:`Contains`↔`StartsWith`、`++`↔`--` 因編不過比例高不收;收的列裡已知會編不過的形狀列在〈開工前硬門〉,每一筆都要人放行(〈實務隱患〉) |
+ 
+ ## 驗收條款
+ 
+-- [S1] [scope:1] 當讀 C# 型錄〈選擇點表〉時,檔頭列數 應 等於表裡的列數(114);表裡與規則包 `CS-76` 起的列號 應 恰好是 `CS-76` 到 `CS-120` 連號 45 個;每列的規則檔 應 照類別(API 在 `api.yml`、AOR 在 `aor.yml`、UOI 在 `uoi.yml`),非 API 的 應 只有 `CS-81`(UOI)與 `CS-82`、`CS-83`(AOR);45 列的「為什麼行為不同」欄 應 以「問」開頭、出處欄 應 含網址;說明段 應 有「第三批(`CS-76` 起」開頭的一段並含「既有列優先」「試過、沒收」;撤號行 應 仍是第二批那一行;`CS-82`、`CS-83` 的規則欄 應 寫明實際換出來的樣子、`CS-117` 的列文 應 含 CS8629 [test:t_cs_choice_b3_rows_wellformed]
+-- [S2] [scope:1] 當用真的語法樹工具掃樣本 `choice-batch3.cs` 時,45 列每一列 應 至少有一個命中標記與一個不中標記、每個標記 應 對得上;自檢 應 回報 114 列、問題 0 個;把一個命中標記改成不中時 應 回報那一列的問題 [test:t_cs_choice_b3_samples]
++- [S1] [scope:1] 當讀 C# 型錄〈選擇點表〉時,檔頭列數 應 等於表裡的列數(114)、檔頭的批次 應 照時間序;表裡與規則包 `CS-76` 起的列號 應 恰好是 `CS-76` 到 `CS-120` 連號 45 個;每列的規則檔 應 照類別(API 在 `api.yml`、AOR 在 `aor.yml`、UOI 在 `uoi.yml`),非 API 的 應 只有 `CS-81`(UOI)與 `CS-82`、`CS-83`(AOR);45 列的「為什麼行為不同」欄 應 以「問」開頭、出處欄 應 含網址並指到驗證筆記;第三批的說明 應 照第二批切成三段(「第三批(`CS-76` 起」開頭並帶計劃連結與「試過、沒收」的起頭段、含「既有列優先」的分工段、已知限制與處置段)而且都排在撤號行之前;已知限制段 應 講到編不過的每一筆都擋推送、CS0121、CS8602、事件接線認不出來的形狀、迴圈游標與 `#if`;撤號行 應 仍是第二批那一行;`CS-82`、`CS-83` 的規則欄 應 寫明實際換出來的樣子、`CS-82` 的規則欄 應 寫明型別前提只擋得到字串字面值;`CS-117` 的列文 應 含 CS8629 與「每一行都要放行一次」 [test:t_cs_choice_b3_rows_wellformed]
++- [S2] [scope:1] 當用真的語法樹工具掃樣本 `choice-batch3.cs` 時,45 列每一列 應 至少有一個命中標記與一個不中標記、每個標記 應 對得上;預期值表 S2「不該挑」各行 應 標不中、「該挑」各行 應 標命中;自檢 應 回報 114 列、問題 0 個;把一個命中標記改成不中時 應 回報那一列的問題 [test:t_cs_choice_b3_samples]
+ - [S3] [scope:1] 當讀 `CS-76` 起的列時,類別 應 只有 API、AOR、UOI,錨點 應 只有方法名、整個呼叫、運算元起始、運算子,特殊動作 應 只有拿掉呼叫;第二批 22 列的列文與 22 條規則段 應 跟第三批實作時釘下的雜湊相同 [test:t_cs_choice_b3_no_new_vocab]
+-- [S4] [scope:2] 當改動行是 `total += a * b;`、`total -= a - b;`、`if (ok && done) n = 1;`、`if (ok) n = n + 1;`、`var u = ok ? n + 1 : 2;`、`if (a > b) total += a;` 時,挑到的列 應 跟只用既有列時相同(`CS-12`、`CS-11`、`CS-7`、`CS-10`、`CS-10`、`CS-1`);是 `total += a;`、`total -= a;`、本體在下一行的 `if (ok)` 時 應 挑 `CS-82`、`CS-83`、`CS-81`;當逐行比規則包每一支樣本時,只用既有列挑得到壞法的行 不得 被 `CS-81`、`CS-82`、`CS-83` 改挑,其餘換了列的行 應 都是新的 API 列排在較低等級的既有列之前 [test:t_cs_choice_b3_existing_rows_first]
+-- [S5] [scope:4] 當讀 README 的 C# 那一段時,應 寫第一批 47 列、第二批 22 列、第三批 45 列、共 114 列,不得 留著「共 69 列」;新樣本 `configs/ast-grep/csharp-choice/samples/choice-batch3.cs` 應 有守檔節點([[Systems/csharp規則包]] 的 about_code 列了它) [test:t_cs_choice_b3_docs_synced]
++- [S4] [scope:2] 當改動行是 `total += a * b;`、`total -= a - b;`、`if (ok && done) n = 1;`、`if (ok) n = n + 1;`、`var u = ok ? n + 1 : 2;`、`if (a > b) total += a;` 時,挑到的列 應 跟只用既有列時相同(`CS-12`、`CS-11`、`CS-7`、`CS-10`、`CS-10`、`CS-1`);是 `total += a;`、`total -= a;`、本體在下一行的 `if (ok)` 時 應 挑 `CS-82`、`CS-83`、`CS-81`;當逐行比規則包每一支樣本時,只用既有列挑得到壞法的行 不得 被 `CS-81`、`CS-82`、`CS-83` 改挑;新的 API 列換掉既有 API 列的行 應 恰好是預期值表 S4 列的那六行;其餘換了列的行 應 都是新的 API 列排在較低等級的既有列之前 [test:t_cs_choice_b3_existing_rows_first]
++- [S5] [scope:4] 當讀 `README.md` 與 `README.en.md` 的 C# 那一段時,應 寫第一批 47 列、第二批 22 列、第三批 45 列、共 114 列,不得 留著「共 69 列」或「69 in total」;新樣本 `configs/ast-grep/csharp-choice/samples/choice-batch3.cs` 應 有守檔節點([[Systems/csharp規則包]] 的 about_code 列了它) [test:t_cs_choice_b3_docs_synced]
+ - [S6] [scope:3] 當用真的 C# 型錄與規則包讀表時,選擇點表 應 是 114 列而且全部以 `CS-` 開頭 [test:t_cs_choice_lang_table]
+ - [S7] [scope:3] 當型錄副本多一列 `CS-9999`、或規則包副本多一條 `CS-9998` 時,自檢 應 回報問題 [test:t_cs_choice_catalog_selfcheck]
+ - [S8] [scope:5] 當讀驗證筆記時,45 列每一列 應 對得到至少一個「編得過、被測試殺掉」的引擎輸出,編不過的形狀 應 各有一筆輸出,新舊規則包搶行比對的輸出 應 在卷證裡 [manual:落地時把會談暫存區的探針打包檔與輸出搬進卷證,開 Verification/2026-12-08_CSharp選擇點第三批_開工前硬門 整理;CI 沒有 .NET SDK 驗不到]
++- [S9] [scope:1] 當讀 `CS-76` 起各列的「候選壞法」欄與特殊動作時,應 等於預期值表 S9 釘的值;當用真的語法樹工具掃樣本、由引擎對每一列的一個命中行實際套用那一列的全部候選時,換出來的那一行 應 恰好是預期值表 S9 釘的文字(`CS-82` 應 換出 `-=`、`CS-83` 應 換出 `+=`) [test:t_cs_choice_b3_candidates]
++- [S10] [scope:1] 當用真的語法樹工具只跑 `CS-81` 掃 1000 節的方法鏈與 2000 條的 else-if 鏈時,耗時 不得 超過「同三種節點各問一次父節點」的對照規則的 2 倍加 0.3 秒;else-if 那一支的輸出 應 小於 10MB [test:t_cs_choice_b3_deep_nesting_scan]
+ 
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+-| S1 | 讀實作後的 C# 型錄 | 檔頭寫 114 列、表裡 114 列;`CS-76` 起恰好是 `CS-76` 到 `CS-120` | 範圍 1;重編成連號是〈裁定紀錄〉第 6 項 |
++| S1 | 讀實作後的 C# 型錄 | 檔頭寫 114 列、表裡 114 列;`CS-76` 起恰好是 `CS-76` 到 `CS-120` | 範圍 1;重編成連號是〈審計修正紀錄〉代裁第 6 項 |
+ | S1 | 讀 `CS-76` 起各列的類別與規則檔 | `CS-81` 是 UOI、在 `uoi.yml`;`CS-82`、`CS-83` 是 AOR、在 `aor.yml`;其餘 42 列是 API、在 `api.yml` | 本計劃範圍 1:型錄與規則包加 45 列 |
+ | S1 | 型錄拿掉 `CS-100` 那一列 | 不過:讀表自檢先報「`CS-100` 規則在型錄沒有對應的列」(表壞,測試在讀表那一步就紅,連列號集合那條都沒輪到跑) | 本計劃範圍 1:型錄與規則包加 45 列 |
++| S1 | 型錄「第三批已知限制與處置」那一段改名,或拿掉裡面的「CS8602」 | 不過:三段那一條、已知限制關鍵詞那一條紅 | 範圍 1(說明段照第二批切三段);〈開工前硬門〉查到的編不過形狀 |
++| S1 | 型錄任一列的出處改回寫工作樹名 `choice-b2` | 不過:出處那一條紅 | 範圍 1(出處指到驗證筆記,不寫 repo 裡指不到的名字) |
+ | S2 | 樣本 `Balance += amount; // HIT CS-82` 改成 `// MISS CS-82` | 自檢回報 `CS-82` 的問題 | 自檢核標記的既有行為 |
+ | S2 | 樣本 `other.Stock += qty * 2;`、`if (flag && job.Done) n = 4;`、`[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]` | 分別標 MISS `CS-82`、`CS-81`、`CS-92`,而且真掃不中 | 〈既有列優先〉;〈開工前硬門〉存活那一條 |
++| S2 | 事件接線 `refresh.RefreshRequested += DoRefresh;`、`hub.OnShow += ShowToast;`、`hub.OnShow -= ShowToast;`、`hub.Tick += () => sum = 0;`、`Closed += Elsewhere.Handle;` | 標 MISS `CS-82`(`-=` 的標 `CS-83`),真掃不中 | 〈實務隱患〉事件接線(前三行是 eShopOnWeb 真實程式的形狀) |
++| S2 | 迴圈游標 `while (offset < total) { offset += pageSize; }`;測試翻不了的條件 `if (disposing)`、`if (env.IsDevelopment())` | 標 MISS `CS-82`、`CS-81`,真掃不中 | 〈實務隱患〉迴圈游標、`CS-81` 測試翻不了的條件 |
++| S2 | `var a = text.Truncate(10);`;`var d = Math.Round(ts.TotalMinutes, MidpointRounding.AwayFromZero);`;`case EntityState.Modified: return 1;`(同一個 switch 也有 `Unchanged`) | 標 MISS `CS-96`、`CS-78`、`CS-118`,真掃不中 | 〈開工前硬門〉已由規則排除的編不過形狀 |
++| S2 | 該挑(收窄沒有關過頭):`sum += item.Price;`、`cb += act;`、`hub.OnShow += Elsewhere.Handle;`、`if (ok) { sum = 1; }`、`var c = System.Math.Truncate(x);`、`[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]` | 分別標 HIT `CS-82`、`CS-82`、`CS-82`、`CS-81`、`CS-96`、`CS-92`,真掃命中 | 〈實務隱患〉事件接線認不出來的兩種;`[JsonSourceGenerationOptions]` 是全域設定、不是屬性層級的 `[JsonIgnore]` |
+ | S3 | 讀 `CS-76` 起 45 列的類別與錨點 | 類別恰好 API、AOR、UOI;錨點恰好方法名、整個呼叫、運算元起始、運算子 | 本計劃範圍 1(不加新的類別、錨點、特殊動作) |
+ | S3 | 改第二批任一列一個字 | 不過:列文雜湊對不上 | 本計劃範圍 1(加第三批不動既有列) |
+ | S4 | `total += a * b;` | 只用既有列挑 `CS-12`,加第三批還是 `CS-12` | 〈既有列優先〉;語料 eShopOnWeb 的 `total += item.UnitPrice * item.Units;` 同形 |
+@@ -216,39 +270,86 @@ REVISIT:2027-02-08 上線約兩個月時看有沒有真實 C# 消費專案跑過
+ | S4 | `var u = ok ? n + 1 : 2;` | `CS-10` | 〈既有列優先〉 |
+ | S4 | `if (a > b) total += a;` | `CS-1` | 〈既有列優先〉 |
+ | S4 | `total += a;`、`total -= a;`、本體在下一行的 `if (ok)` | `CS-82`、`CS-83`、`CS-81`(只用既有列時這三行沒有壞法) | 〈開工前硬門〉各列的正例形狀 |
+-| S4 | 規則包每一支樣本逐行 | `CS-81`、`CS-82`、`CS-83` 搶 0 行;其餘換列的行都是 API 排在較低等級之前 | 〈既有列優先〉收窄後的表 |
++| S4 | 規則包每一支樣本逐行 | `CS-81`、`CS-82`、`CS-83` 搶 0 行;新的 API 列排在較低等級的既有列之前的行有出現;除此之外只有下一列那六行 | 〈既有列優先〉的表 |
++| S4 | 樣本 `choice-batch3.cs` 的六行:`var t = items.Sum(i => Math.Max(i.A, 0));`、`var u = ids.Except(done).First();`、`var v = items.TakeWhile(q => q.Ok).FirstOrDefault();`、`var w = names.Distinct().OrderBy(n => n).ToList();`、`var b = items.Where(i => i.A > 0).Distinct().ToList().Single();`、`var f = Math.Round(ts.TotalHours / 2.0, MidpointRounding.ToEven);` | 只用既有列依序挑 `CS-30`、`CS-19`、`CS-20`、`CS-27`、`CS-21`、`CS-43`;加了第三批依序挑 `CS-102`、`CS-112`、`CS-113`、`CS-104`、`CS-104`、`CS-77` | 〈既有列優先〉「新的 API 列換掉既有的 API 列」(前五行是設計審第一輪兩席各自實跑出來的,第六行是修補時量到的) |
++| S4 | 樣本多一行 `var z = ids.Except(done).Single();` | 不過:六行那一條紅(多了一行沒釘的 API 換 API) | 〈既有列優先〉「新的 API 列換掉既有的 API 列」(多一行少一行都要有人看過) |
+ | S4 | `CS-82` 的規則拿掉「指派裡有二元或前綴運算式的不收」 | 不過:`total += a * b;` 改挑 `CS-82` | 〈既有列優先〉收窄前的 5 行 |
+-| S5 | README 的 C# 那一段 | 有「第一批 47 列」「第二批 22 列」「第三批 45 列」「共 114 列」,沒有「共 69 列」 | 本計劃範圍 4:文件同步 |
++| S5 | `README.md` 的 C# 那一段 | 有「第一批 47 列」「第二批 22 列」「第三批 45 列」「共 114 列」,沒有「共 69 列」 | 本計劃範圍 4:文件同步 |
++| S5 | `README.en.md` 的 C# 那一段 | 有「47 rows in the first batch」「22 in the second」「45 in the third」「114 in total」,沒有「69 in total」 | 本計劃範圍 4:文件同步(英文版原本漏改) |
+ | S6 | 真的型錄與規則包讀表 | 114 列 | 本計劃範圍 3:既有測試的列數期望改 114 |
+ | S7 | 型錄副本多一列 `CS-9999`;規則包副本多一條 `CS-9998` | 各回報一個問題 | 範圍 3(原本用的 `CS-98`、`CS-99` 現在是真的列) |
+-| S8 | 讀驗證筆記裡 `CS-76` 到 `CS-120` 各列的引擎輸出 | 每列至少一筆「殺掉」;編不過的 8 種形狀(嚴格變體另加 `CS-117` 的 CS8629)各有一筆「跑不出結果:壞法編不過」;搶行比對輸出寫「第 3 級三列 0 行、API 類 39 行」 | 〈開工前硬門〉與〈既有列優先〉的表(手動:CI 沒有 .NET SDK) |
++| S8 | 讀驗證筆記裡 `CS-76` 到 `CS-120` 各列的引擎輸出 | 每列至少一筆「殺掉」;編不過的 6 種形狀(嚴格變體另加 `CS-117` 的 CS8629)各有一筆「跑不出結果:壞法編不過」;搶行比對輸出寫「第 3 級三列 0 行、API 類 39 行(真實專案 11 行)」 | 〈開工前硬門〉與〈既有列優先〉的表(手動:CI 沒有 .NET SDK) |
++| S9 | 型錄 `CS-76` 到 `CS-120` 各列的候選壞法欄 | 逐列等於〈型錄列一覽〉寫的兄弟寫法:`CS-76` 到 `CS-80` 是 `Days`、`Hours`、`Minutes`、`Seconds`、`Milliseconds`;`CS-81` 是 `!$X`;`CS-82`、`CS-83` 是 `$A - $B`、`$A + $B`;`CS-84` 到 `CS-87` 是補上 `MidpointRounding.AwayFromZero` 的四種呼叫;`CS-90` 是 `ThenByDescending` 與 `OrderBy` 兩個;`CS-104`、`CS-105` 候選欄空、特殊動作是拿掉呼叫;其餘各列是一覽表寫的那一個兄弟名 | 〈型錄列一覽〉;各列的兄弟寫法出自〈依據來源〉的微軟文件與 Stryker.NET 壞法清單 |
++| S9 | 樣本 `Balance += amount;`、`other.Stock -= qty;` | 引擎換出 `Balance -= amount;`、`other.Stock += qty;` | 〈實務隱患〉借運算子錨點那一條(候選欄寫 `$A - $B`,實際只換記號的第一個字元) |
++| S9 | 樣本 `var a = xs.OrderBy(o => o.Total).ThenBy(o => o.Id).ToList();` | `CS-90` 換出兩行:`….ThenByDescending(o => o.Id).ToList();` 與 `….OrderBy(o => o.Id).ToList();` | 〈型錄列一覽〉`CS-90`(換方向、換成新的主排序) |
++| S9 | 樣本 `var m = ids.Distinct().Count();`、`var a = Math.Round(x, 2);`、`var e3 = p.Limit.GetValueOrDefault();` | `var m = ids.Count();`、`var a = Math.Round(x, 2, MidpointRounding.AwayFromZero);`、`var e3 = p.Limit.Value;` | 〈型錄列一覽〉`CS-104`、`CS-84`、`CS-117` |
++| S9 | 型錄 `CS-97` 的候選從 `First` 改成 `Single` | 不過:候選欄那一條與換出來那一條都紅 | 設計審第一輪正確性席實跑:改壞候選欄時原本五支測試全綠 |
++| S10 | 1000 節的方法鏈(`.Where(x => x.Ok).Select(y => y)` 重複 1000 次),只跑 `CS-81` | 耗時不超過對照規則的 2 倍加 0.3 秒 | 〈實務隱患〉效能:修好的寫法 0.85 秒、對照規則 0.84 秒;原寫法 7.0 秒、子樹檢查排回最前面 4.7 秒 |
++| S10 | 2000 條的 else-if 鏈,只跑 `CS-81` | 耗時不超過對照規則的 2 倍加 0.3 秒;輸出小於 10MB、不是空的 | 〈實務隱患〉效能:修好的寫法 0.56 秒、1.3MB,對照規則 0.55 秒;`if` 改回掃整個陳述 2.3 秒;拿掉兩層否定輸出 156MB |
++| S10 | `CS-81` 的規則把「坐在條件位置上」那一段的兩層否定拿掉 | 不過:輸出那一條紅 | 〈實務隱患〉效能:父節點比對直接寫時每筆命中都帶著父節點整段原文,2000 條輸出 156MB |
+ 
+ ## 回退
+ 
+-- **臨時關**:同第二批,把 `LUMOS_CHOICE_SINCE_CSHARP` 設成未來日期(會連前兩批一起關;沒有只關第三批的開關)。
+-- **整批退回**:逐項刪,不要把型錄整支還原。
+-  - 型錄刪掉 `CS-76` 到 `CS-120` 的列與「第三批」說明段,檔頭列數改回 69,〈不收〉那句的 `Distinct` 改回原樣;撤號行加上 `CS-76` 到 `CS-120` 共 45 個列號(逐一列出、用「、」分隔,不用省略號)。列號不重用。
+-  - `api.yml`、`aor.yml`、`uoi.yml` 刪掉 `CS-76` 起的規則;刪 `configs/ast-grep/csharp-choice/samples/choice-batch3.cs`。
+-  - 測試總檔刪掉 `t_cs_choice_b3_rows_wellformed`、`t_cs_choice_b3_samples`、`t_cs_choice_b3_no_new_vocab`、`t_cs_choice_b3_existing_rows_first`、`t_cs_choice_b3_docs_synced` 與它們的常數;既有七支測試的列數與範圍期望改成 69 加撤號後的樣子(撤號行那一條的期望跟著改)。
+-  - README 的 C# 那一段改回兩批;[[Systems/csharp規則包]] 拿掉第三批的 WHY、PITFALL,about_code 拿掉 `choice-batch3.cs`。
+-- **只退某一列**:型錄刪那一列、撤號行加那個號、規則刪掉、樣本拿掉標那一列的行,測試的列號集合與列數跟著改。
+-
+-## 裁定紀錄
+-
+-以下都是編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核:
+-
+-1. `+=`、`-=` 照借運算子錨點的做法收,不動引擎;規則欄寫明實際換出來的樣子。
+-2. `++`、`--` 不收、不擴引擎,排回頭條件。
+-3. `CS-117`(原型時的 `CS-119`)留,列文註明可空警告當錯誤的專案會編不過。
+-4. 新列不准搶走既有列原本會挑的行(原型的第 4、5 項合成這一條);條件取反在原則滿足後不另外收窄。
+-5. `ThenBy` 收換方向與換 `OrderBy`、不收整個拿掉;`Contains` 換 `StartsWith`、`Take` 加 1 不收。
+-6. 落地時重編成連號(還沒推、沒有外部釘子)。
+-7. `JsonIgnoreCondition` 兩列不挑屬性標註、只挑設定值。
+-8. 批次名稱叫「第三批」。
+-9. 帶泛型引數的方法名這次不擴,排回頭條件。
+-
+-10. API 類新列照等級表排在較低等級的既有列之前(語料上 39 行):接受,不算違反第 4 項。引擎本來就讓 API 類最先挑,第三批沒有引入新的優先規則;測試釘住界線。
+-11. 開工前硬門的一般設定全部重跑,表格用實跑數、不用合併數。
+-12. 第二批計劃的條款與預期值表不改;在那份記一筆決策指到這份,`Forbid` 那條回頭條件改成新編號。
+-13. 補的五個微軟文件網址逐頁讀過對照列文;驗收條款 S8 的驗證筆記在硬門重跑後開。
+-14. `t_cs_choice_fix_decl_long_class` 的計時斷言在機器忙時會紅(量的是既有的修補函式,這份沒動它):不改。
++- **臨時關**:同第二批,把 `LUMOS_CHOICE_SINCE_CSHARP` 設成未來日期(會連前兩批一起關;沒有只關第三批的開關)。環境變數不記帳:關的人在這份〈審計修正紀錄〉記起訖日,〈為什麼〉撤除條件與各 REVISIT 的日期順延同樣天數。
++- **整批退回**:逐項刪,不要把型錄、規則檔或測試總檔整支還原成舊版。
++  - 型錄:刪掉 `CS-76` 到 `CS-120` 的列與「第三批」三段說明(起頭段、跟既有列的分工、已知限制與處置);檔頭列數改回 69,檔頭括號裡「2026-12-08 第三批 `CS-76` 到 `CS-120` 共 45 列」那一句刪掉(自檢不查這一句,要自己刪);〈不收〉那句的 `Distinct` 改回原樣;撤號行加上 `CS-76` 到 `CS-120` 共 45 個列號(逐一列出、用「、」分隔,不用省略號)。列號不重用。
++  - 規則與樣本:`api.yml`、`aor.yml`、`uoi.yml` 刪掉 `CS-76` 起的規則與檔頭講第三批的註解;刪 `configs/ast-grep/csharp-choice/samples/choice-batch3.cs`。
++  - 測試總檔:刪掉七支 `t_cs_choice_b3_rows_wellformed`、`t_cs_choice_b3_samples`、`t_cs_choice_b3_no_new_vocab`、`t_cs_choice_b3_existing_rows_first`、`t_cs_choice_b3_candidates`、`t_cs_choice_b3_deep_nesting_scan`、`t_cs_choice_b3_docs_synced` 與 `_CSC_` 開頭的常數、`_csc_` 開頭的輔助函式;既有七支測試裡寫死的 114 改回 69、「`CS-48` 到 `CS-75`」的範圍改回「`CS-48` 起」。不能把那幾支測試整支還原成舊版:舊版 `t_cs_choice_biz_rows_wellformed` 斷言撤號行恰好六個號,退回後撤號行是 51 個號,那一條要改成 51 個;自檢測試的假號 `CS-9998`、`CS-9999` 留著不用換回。改測試總檔要先取得測試檔簽章(`lumos anchor approve`,要使用者核可)。
++  - 文件:`README.md` 與 `README.en.md` 的 C# 那一段改回兩批(共 69 列);[[Systems/csharp規則包]] 拿掉第三批的 WHY 與 PITFALL、about_code 拿掉 `choice-batch3.cs`、related 拿掉驗證筆記,正文裡寫到「114 列」「第三批」「`choice-batch3.cs`」「樣本分八支」的各處逐一改回(用這幾個詞各搜一次,不要只改摘要)。
++  - 消費專案帳上的舊處置:殺掉與放行以(檔, 行指紋)沿用、不看列號,是既有限制([[Projects/改動選擇點都要有需求守住_計劃]] 的 S24;〈既有列優先〉「已經處置過的行會怎樣」)。撤列後,原本挑第三批的列、已經放行過的行會改挑同一行的別的列而沿用舊放行,等於新挑到的那一列的業務題沒人問(例:嚴格設定的專案替 `CS-117` 寫的「編不過」放行,撤列後繼續蓋住同一行改挑到的別的列)。所以放行要複核:照 [[Projects/CSharp型錄與業務選擇點_計劃]]〈用詞〉「C# 消費專案的帳」到各消費專案讀治理帳,找出放行事件裡 `row` 是 `CS-76` 到 `CS-120` 的那些行(不看理由字樣),到該專案的 `.lumos/lint-waivers.json` 刪掉對應的那一筆(key 是 `choice:<檔>:<行指紋>`,對放行事件的 `file`、`fp`;沒有撤銷指令),下次推送重挑。放行檔不是簿記檔:它的修改要排在那個專案代碼審通過之前,通過之後再改會讓留痕對不上。殺掉的紀錄不用動(殺掉它的測試還綁著就繼續算數);存活與跑不出結果的行下次推送自己會重跑。
++  - 這份計劃自身:狀態用 `lumos set` 改成作廢(`superseded`),用 `lumos decision-add` 記一筆為什麼退;撤除條件與 REVISIT 全部標作廢或刪。作廢之後 `lumos doctor` 不再核這份條款的測試綁定(它跳過作廢的計劃),所以「刪七支測試」與「計劃作廢」要在同一個提交,不然條款的 `[test:t_cs_choice_b3_*]` 會指到不存在的測試、doctor 報找不到。〈不做〉兩條跟列無關的回頭條件(`++` 與 `--`、帶泛型引數的方法名,都是 `REVISIT:2027-03-08`)先搬到 [[Projects/CSharp後端平移總路線_計劃]] 再作廢這份。預期值表跟著計劃作廢,不用重簽。
++  - 驗證筆記 [[Verification/2026-12-08_CSharp選擇點第三批_開工前硬門]]:不刪,狀態改成作廢,探針打包檔與輸出留在卷證(重收時還用得到);[[Systems/csharp規則包]] 引到它的地方依上一條拿掉。
++  - 上一批計劃 [[Projects/CSharp型錄與業務選擇點_計劃]]:它的決策 d3 與 d4(條款 S1、S2、S5、S7、S8 與預期值表的幾處由第三批計劃取代)退回後不成立,用 `lumos decision-add` 在那份記一筆翻案(69 列、「全文沒有 `CS-76`」、「`CS-48` 起的列類別只有 API、SBR」恢復成現況),不改那份的條款文字;那份〈不做〉`REVISIT:2027-02-05` 括號裡的「`CS-76` 已由第三批用掉」改成「`CS-76` 到 `CS-120` 已由第三批用過並撤號」(列號不重用,另案仍要用新號)。
++  - 整批退回後重上:上線日重設為重上那天,撤除條件與回頭條件的日期一起重算。
++- **只退某一列**:
++  - 型錄刪那一列、檔頭列數減一、撤號行加那個號(第三批第一次撤號時,撤號行從六個號變七個,`t_cs_choice_b3_rows_wellformed` 與 `t_cs_choice_biz_rows_wellformed` 的撤號行斷言跟著改);型錄三段說明與計劃〈型錄列一覽〉裡提到那一列的句子一起改。規則刪掉那一條。
++  - 樣本:從標記行拿掉那個列號;整行只剩它一個列號才刪那一行。不能把標了那一列的行整行刪掉:樣本有十幾行把兄弟列標在同一行,19 列的不中標記只出現在共用行上。實跑(規則包副本,2026-12-08):退 `CS-84` 時把含 `CS-84` 的行整行刪掉,自檢報「`CS-85`: 樣本沒有這一列的 MISS」、問題 1 個;改成只從標記拿掉 `CS-84`,自檢 113 列、問題 0 個。
++  - 測試:`_CSC_NEW` 從連號改成「號的範圍減掉撤的號」(同第二批處理空號的寫法),條款 S1 字面的「連號 45 個」跟著改;寫死的 114(`t_cs_choice_lang_table`、`t_cs_choice_catalog_isolated`、`t_cs_choice_biz_rows_wellformed`、`t_cs_choice_biz_samples`、`t_cs_situations_content_only` 與第三批七支裡,約 12 處)與 45 逐處減一;`_CSC_CANDS`、`_CSC_S2_MISS`、`_CSC_S2_HIT`、`_CSC_API_OVER_API` 裡那一列的項目拿掉;`README.md` 與 `README.en.md` 的列數減一。改測試總檔要先取得測試檔簽章。
++  - 計劃:條款與預期值表裡提到那一列的地方改掉;預期值表一改指紋就變,要重跑 `lumos signoff <計劃> --expected` 重簽,不然推送被擋。
++  - 消費專案帳上的舊處置:同整批那一條,範圍是撤掉的那一個列號。
++  - 只退 `CS-81` 另外要動:條款 S4 與預期值表「本體在下一行的 `if (ok)` 挑 `CS-81`」那一句與 `t_cs_choice_b3_existing_rows_first` 的同一條斷言;條款 S10、預期值表 S10 各列、`t_cs_choice_b3_deep_nesting_scan` 與 `_CSC_FLOOR_RULE` 整個拿掉;〈為什麼〉RETIRE-IF 範圍 2 裡的 `CS-81`;型錄說明段「`CS-81` 跟 `CS-9` 不會挑到同一點」那一句與已知限制裡講 `CS-81` 的兩條;[[Systems/csharp規則包]] 那條講掃描成本的 PITFALL。
++  - 只退 `CS-82` 或 `CS-83` 另外要動:條款 S4 與預期值表裡 `total += a;`、`total -= a;` 那一句;型錄說明段講「實際換出來是 `-=`、`+=`」與事件接線的句子(兩列都退才整句刪)。
++
++## 審計修正紀錄
++
++- 設計審前的代裁(2026-12-08,沒有席位審)。以下都是編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核:
++  1. `+=`、`-=` 照借運算子錨點的做法收,不動引擎;規則欄寫明實際換出來的樣子。
++  2. `++`、`--` 不收、不擴引擎,排回頭條件。
++  3. `CS-117`(原型時的 `CS-119`)留,列文註明可空警告當錯誤的專案會編不過。(r1 之後照實補寫代價與早期訊號,見〈實務隱患〉;保留的裁定不變。)
++  4. 新列不准搶走既有列原本會挑的行(原型的第 4、5 項合成這一條);條件取反在原則滿足後不另外收窄。(r1 之後條件取反另外排除了測試翻不了的兩種條件,理由不是搶行,見〈實務隱患〉。)
++  5. `ThenBy` 收換方向與換 `OrderBy`、不收整個拿掉;`Contains` 換 `StartsWith`、`Take` 加 1 不收。
++  6. 落地時重編成連號(還沒推、沒有外部釘子)。
++  7. `JsonIgnoreCondition` 兩列不挑屬性標註、只挑設定值。(r1 之後收窄成只不挑 `[JsonIgnore]` 這一個標註:`[JsonSourceGenerationOptions(DefaultIgnoreCondition = …)]` 是全域設定值,照收。)
++  8. 批次名稱叫「第三批」。
++  9. 帶泛型引數的方法名這次不擴,排回頭條件。
++  10. API 類新列照等級表排在較低等級的既有列之前(真實專案 11 行、含探針與樣本合計 39 行):接受,不算違反第 4 項。引擎本來就讓 API 類最先挑,第三批沒有引入新的優先規則。(r1 之後補:同一行有新舊兩個 API 列時,新列的錨點在左邊會換掉既有的 API 列,語料 0 行但構造得出;照實寫成已知行為、樣本與測試釘六行,不改規則,見〈既有列優先〉。原句「測試釘住界線」當時不成立——樣本沒有這種行——現在才成立。)
++  11. 開工前硬門的一般設定全部重跑,表格用實跑數、不用合併數。
++  12. 第二批計劃的條款與預期值表不改;在那份記一筆決策指到這份,`Forbid` 那條回頭條件改成新編號。
++  13. 補的五個微軟文件網址逐頁讀過對照列文;驗收條款 S8 的驗證筆記在硬門重跑後開。
++  14. `t_cs_choice_fix_decl_long_class` 的計時斷言在機器忙時會紅(量的是既有的修補函式,這份沒動它):不改。
++
++- r1(2026-12-08,6 席):38 條/blocking 11/規則與測試有四處會讓實作者做錯(事件接線靠名字認漏一半、`CS-81` 在深層巢狀平方退化、候選欄沒有測試釘、自訂 `Truncate` 編不過),回退與撤除條件缺到照字面做不完,既有處置與「沒有 API 搶 API」兩處說法跟引擎行為不符;全部折入,沒有放行的。
++  席報告:`governance/review-reports/CSharp選擇點第三批/`(`r1-正確性-sonnet.md`、`r1-邊界-sonnet.md`、`r1-整合-sonnet.md`、`r1-回滾-sonnet.md`、`r1-資源-sonnet.md`、`r1-架構對齊-sonnet.md`);逐條重現與去向在同目錄 `r1-intake.md`。
++  - 新增的機制,以及不加它的最小解為什麼不夠:
++    - 事件接線改看結構(規則):最小解是「照實寫認不出事件」不改規則。不夠:真實專案一半的複合指派命中是事件接線,每筆都要人放行,這兩列等於雜訊;結構判斷是現有規則語言做得到的,不加新詞、不動引擎。
++    - 迴圈游標、`disposing`、環境檢查、`Truncate` 的接收者、帶捨入模式的 `Math.Round` 引數、switch 標籤上的 `EntityState`(規則排除):最小解是只列進已知限制。不夠:這幾種的寫法固定、規則認得出來,每一筆不是跑到逾時就是編不過或必然存活,都要人放行;認不出來的形狀(下游才交給 `Math.Ceiling`、字串變數的 `+=`、可空守衛)才只列清單。
++    - `t_cs_choice_b3_candidates`(條款 S9):最小解是沿用開工前硬門的人工實跑。不夠:審查席把三列的候選欄改壞,原本五支測試全綠;硬門只跑一次,之後改型錄沒有東西會紅。
++    - `t_cs_choice_b3_deep_nesting_scan`(條款 S10):最小解是只在〈實務隱患〉記數字。不夠:三個退化原因都是規則裡子條件的寫法與先後,看起來等價的改寫就會退回去(審查席自己試了兩種改法都沒解決),要有會紅的東西守。比倍數不比秒數,免得機器忙時誤紅。
++    - 早期訊號 `REVISIT:2027-01-05`(`CS-117`):最小解是等八週的撤除條件。不夠:嚴格設定的專案第一週就每行被擋,撤除條件又要 10 個壞法才判。
++  - 改了什麼(依根因):
++    - 說法跟引擎行為不符:〈白話〉、〈既有列優先〉、〈實務隱患〉守衛面改成照行指紋的對帳規則寫(放行與殺掉沿用、新壞法不跑;存活重跑;跑不出結果一律重跑);「沒有 API 搶 API」改成「語料與探針 0 行、構造得出」並釘六行;搶行與新增比例拆成真實專案與為新列造的檔兩列;已知漏網清單補三種並分成兩個方向。
++    - 規則認錯或認不出:`CS-82`、`CS-83` 事件接線改看結構、加迴圈游標排除;`CS-81` 加兩種測試翻不了的條件;`CS-96` 限定接收者;`CS-76` 到 `CS-80` 不收直接當帶捨入模式的 `Math.Round` 引數的;`CS-92`、`CS-93` 的排除收窄成只排 `[JsonIgnore]`;`CS-118`、`CS-119` 不收兄弟成員也在同一個 switch 的標籤與分支樣式。改完語料上既有列的命中逐筆不變,第三批的命中 410 變 394(少的都是上面排除的形狀)。
++    - 掃描成本:`CS-81` 的子條件重排、`if` 的排除只看本體、父節點比對包兩層否定(〈實務隱患〉效能)。
++    - 測試沒釘到:新增 S9、S10 兩支;S1、S2、S4、S5 補斷言(三段說明、已知限制關鍵詞、該挑的對照行、API 換 API 六行、英文版 README)。
++    - 回退與撤除條件照字面做不完:〈回退〉照第二批的完整度重寫(消費專案舊放行的清理、計劃自身與簽核、上一批決策翻案、樣本只拿掉列號不刪行、只退 `CS-81` 的連動);撤除條件補上線日、指令、逐專案加總、零事件順延、冷門列的下限,回頭條件日期對齊 2027-02-02、舊規則包釘提交、拿掉「調每趟上限」。
++    - 跟前兩批的寫法不一致:型錄出處欄改指驗證筆記、第三批說明照第二批切三段並移到撤號行之前、檔頭批次改時間序;〈裁定紀錄〉一節併進本節(代裁內容照舊,一條沒少);規則檔頭註解改成照實講 `CS-76` 到 `CS-80` 判成員名位置的寫法跟其他列不同與原因;上一批計劃補一筆決策(d4)把條款 S5 也列進被取代的清單;英文版 README 補改。
++  - 沒照審查席建議的寫法做、或不改的(都有折,只是折法不同):
++    - 正確性 F1 建議二選一,選「照實寫並釘住」,不選「新 API 列自己讓開」(理由在〈既有列優先〉)。
++    - 邊界 F8 的 `nameof`:重現時語法樹工具的規則確實命中,但引擎層沒有壞法(既有的乾節點規則已略過 `nameof(…)`),不加規則,只在〈實務隱患〉寫明。
++    - 邊界 F2 提到的 `CS-101`:實測放進帶捨入模式的 `Math.Round` 兩種設定都編得過,不列為編不過形狀。
++    - 邊界 F6「該挑沒挑」、整合 3 兩層巢狀:不改規則(語料 0 行,改了要再放寬「同一行」的近似),列進已知漏網。
++    - 資源 6 建議另開 REVISIT 查根因:這次直接查到並改掉,殘餘的部分(每個節點問一次父節點的固有成本)寫進〈實務隱患〉並併入 `REVISIT:2027-02-02`。
++    - 架構對齊 5(`_csc_line_picks` 跟 `_csb_pick` 像第二種做法):保留。`_csb_pick` 一次問一行,每問一次都走一趟引擎的挑選入口、還把那一行的全部候選各套一次;整包樣本逐行比要問上千行,改用它慢很多。`_csc_line_picks` 一次把整支檔每一行的挑法取回,走的是同一個引擎入口,沒有另寫挑法。
++  - 架構對齊席兩個判不準的,各記一句:
++    - 第 3 級的三列讓位、API 類不讓位,算不算兩種做法:算一個原則的兩面。原則是「新列不搶既有列」;第 3 級跟既有運算子列同級、誰贏由行指紋打亂決定,只有規則讓開才守得住;API 類贏過較低等級是等級表既有的規定,第二批也沒有讓。用文字正則認「條件那一行」是規則語言沒有「同一行」這個概念下的近似,已知漏網列在〈既有列優先〉。
++    - C# 的 `CS-81` 不收 `&&`、`||` 的運算元而 Kotlin 的 `C-17` 收:是刻意的差異,理由在〈為什麼〉PRIOR-ART(那一行一定有 `CS-7`、`CS-8`);複合指派在 Kotlin 沒有對應列,沒有既有做法可對。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+index 065d39a35..936e756e5 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+@@ -88,10 +88,13 @@ summary: |-
+   WHY:第 5 層的效能只在技能檔寫〈效能證據怎麼留〉一節,不建 BenchmarkDotNet 或 k6 的比對工具 [出處:[[Projects/CSharp效能證據_計劃]]〈為什麼〉與〈已裁定〉1(編排者依使用者授權代裁,待使用者複核)] [因:推送前證據不收毫秒只收次數的裁定仍成立;後端沒有固定的量測機器,共用 CI 上的時間不可比;最常見的效能事故 N+1 能用查詢次數寫成一般測試] [不選:仿 Android 的基準比對指令做一支讀 BenchmarkDotNet 結果檔的比對] [test:t_csharp_idioms_perf_evidence_section]
+   PITFALL:只斷言查詢結果的測試,把一道批次查詢改回逐筆(N+1)照樣全綠 [出處:[[Projects/CSharp效能證據_計劃]]〈實測〉一] [根因:兩種寫法回傳的資料一模一樣,只有送出的命令數不同] [修法:測試掛命令攔截器數命令,同一支跑兩種資料量並斷言次數相同] [test:t_csharp_idioms_perf_evidence_examples]
+   WHY:第三批(`CS-76` 到 `CS-120`,45 列)收常見業務寫法的兄弟互換,收列標準與「每列先經引擎實跑」那一道同第二批;規則照類別進 `api.yml`、`aor.yml`、`uoi.yml`,樣本一支 `choice-batch3.cs` [出處:[[Projects/CSharp選擇點第三批_計劃]]〈為什麼〉、〈開工前硬門〉] [因:第一、二批沒有時間長度、次要排序、累加累減、條件取反這幾類日常業務寫法的壞法可挑;候選來自 2026-12-08 調研的 60 項主表] [不選:60 項全收;沒經引擎實跑就收] [test:t_cs_choice_b3_rows_wellformed]
+-  WHY:新列不准搶走既有列原本會挑的行:跟既有運算子列同一級的新列(條件取反 `CS-81`、複合指派 `CS-82`、`CS-83`)把規則收窄到「那一行沒有二元或前綴運算式」的形狀,`total += a * b`、`if (a && b)` 這種行留給既有列 [出處:編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核;[[Projects/CSharp選擇點第三批_計劃]]〈既有列優先〉] [因:引擎一行只挑一個,同一級的類別照行指紋打亂、同類別照錨點由左到右,沒有「先來的列優先」這種順序可設;不收窄時 818 支 C# 檔的語料上有 25 行從既有列改挑到這三列,既有計劃在這些行上已經跑過的壞法會換成另一個] [不選:改引擎加一欄列的優先序(要動推送閘用的挑法、另開高風險審查);照原型不收窄] [代價:`total += a * b` 這種最像業務計算的累加行,累加方向的壞法挑不到] [test:t_cs_choice_b3_existing_rows_first]
++  WHY:新列不准搶走既有列原本會挑的行:跟既有運算子列同一級的新列(條件取反 `CS-81`、複合指派 `CS-82`、`CS-83`)把規則收窄到「那一行沒有二元或前綴運算式」的形狀,`total += a * b`、`if (a && b)` 這種行留給既有列 [出處:編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核;[[Projects/CSharp選擇點第三批_計劃]]〈既有列優先〉] [因:引擎一行只挑一個,同一級的類別照行指紋打亂、同類別照錨點由左到右,沒有「先來的列優先」這種順序可設;不收窄時 818 支 C# 檔的語料上有 25 行從既有列改挑到這三列,這些行上既有列的業務題會被擠掉(已經放行或殺掉的行不重問,還沒處置的行換成新列的題)] [不選:改引擎加一欄列的優先序(要動推送閘用的挑法、另開高風險審查);照原型不收窄] [代價:`total += a * b` 這種最像業務計算的累加行,累加方向的壞法挑不到] [test:t_cs_choice_b3_existing_rows_first]
+   WHY:第三批原型試過五種壞法沒收、不佔列號:`ThenBy(…)` 整個拿掉、`Take($N)` 加 1、`Contains` 換 `StartsWith`、`++` 與 `--` 互換兩種 [出處:[[Projects/CSharp選擇點第三批_計劃]]〈不做〉;2026-12-08 探針實跑] [因:前兩種跟既有列或同批的列命中同一個呼叫,引擎一行只挑一個、永遠輪不到或永遠蓋掉別人;`Contains` 分不出集合與字串,7 個形狀 4 個編不過(CS1929);`++`、`--` 整個節點換樣板時引擎會加括號,`(x--);` 不是合法陳述,9 個形狀 4 個編不過(CS0201)] [不選:照收再靠「編不過記跑不出結果」吸收]
+-  PITFALL:新加的運算子級列會把既有列原本挑的行搶走(同一行改挑新列,舊壞法的帳對不上) [出處:2026-12-08 第三批原型,新舊規則包對同一份語料各跑一次挑選比出來] [根因:挑法同一級內照行指紋打亂類別、同類別照錨點位置,新列的錨點在前或類別排前就贏,跟列號先後無關] [修法:新列的規則自己排除「那一行已有既有運算子列會命中」的形狀;API 類的新列排在較低等級之前是等級表既有的設計,不在此列] [test:t_cs_choice_b3_existing_rows_first]
+-  WHY:第三批的 API 類新列照等級表排在較低等級的既有列之前(語料 818 支 C# 檔上 39 行原本由比較、空值、算術、刪陳述的列挑,改由 API 列挑),接受、不收窄 [出處:編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核;[[Projects/CSharp選擇點第三批_計劃]]〈既有列優先〉、〈實務隱患〉] [因:引擎本來就讓 API 類最先挑,既有的 API 列也是這樣蓋過比較、空值、算術的列,第三批沒有引入新的優先規則] [不選:把 42 條 API 規則收窄到整句沒有既有列會命中的形狀(這些列在最有業務意義的行上都不出場);改引擎加列的優先序] [代價:這 39 行原本的壞法換成 API 壞法,不是多一個] [test:t_cs_choice_b3_existing_rows_first]
++  PITFALL:新加的運算子級列會把既有列原本挑的行搶走(同一行改挑新列:放行與殺掉過的行不會重問,舊的放行理由蓋在沒人看過的新壞法上;還沒處置、存活或跑不出結果的行換成新壞法) [出處:2026-12-08 第三批原型,新舊規則包對同一份語料各跑一次挑選比出來] [根因:挑法同一級內照行指紋打亂類別、同類別照錨點位置,新列的錨點在前或類別排前就贏,跟列號先後無關] [修法:新列的規則自己排除「那一行已有既有運算子列會命中」的形狀;API 類的新列排在較低等級之前是等級表既有的設計,不在此列] [test:t_cs_choice_b3_existing_rows_first]
++  WHY:第三批的 API 類新列照等級表排在較低等級的既有列之前(真實專案 eShop 與 eShopOnWeb 舊包有壞法的 1647 行裡 11 行、含為新列造的探針與樣本合計 39 行,原本由比較、空值、算術、刪陳述的列挑,改由 API 列挑);同一行有新舊兩個 API 列、新列的錨點在左邊時也會換掉既有的 API 列(語料 0 行、構造得出,樣本釘六行);兩種都接受、不收窄 [出處:編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核;[[Projects/CSharp選擇點第三批_計劃]]〈既有列優先〉、〈實務隱患〉] [因:引擎本來就讓 API 類最先挑,既有的 API 列也是這樣蓋過比較、空值、算術的列,第三批沒有引入新的優先規則] [不選:把 42 條 API 規則收窄到整句沒有既有列會命中的形狀(這些列在最有業務意義的行上都不出場);改引擎加列的優先序] [代價:這些行原本的壞法換成 API 壞法,不是多一個;已經放行或殺掉過的行不重問] [test:t_cs_choice_b3_existing_rows_first]
++  WHY:複合指派 `CS-82`、`CS-83` 認事件接線只看結構、不看名字:右邊是 lambda、匿名方法、new 出來的委派,右邊的名字是同一個型別裡宣告的方法或區域函式,或左邊是同一個型別裡用 event 宣告的成員,就不收;處理器與事件都宣告在別的檔、委派變數相加這兩種認不出來,照挑並在樣本釘成已知行為 [出處:[[Projects/CSharp選擇點第三批_計劃]]〈實務隱患〉;2026-12-08 設計審第一輪在 eShop、eShopOnWeb 上量到] [因:原本靠「名字像事件、像處理器」的字表,真實專案 10 行複合指派命中裡 5 行是事件接線、全漏;訂閱換成取消訂閱編得過但沒有業務題可問,每筆都要人放行] [不選:擴名字字表(詞太多、同類工具 Stryker.NET 也不靠名字);只在已知限制寫認不出事件] [test:t_cs_choice_b3_samples]
++  PITFALL:條件取反 `CS-81` 的規則在深層巢狀的大檔會慢到掃描超時、輸出上百 MB(1000 節的方法鏈單跑 7 秒;2000 條的 else-if 鏈 3 秒、輸出 156MB) [出處:2026-12-08 設計審第一輪資源席實測,修補時二分到三個原因] [根因:語法樹工具取父節點要從樹根往下找、成本跟深度成正比,而這條規則每個識別字、成員存取、呼叫都要問;原寫法把掃整棵子樹的檢查排在最前面、if 的排除連後面整串 else 都掃、父節點比對直接寫會把父節點整段原文附在每一筆輸出裡] [修法:先問一次父節點(四種條件位置併成一個)、坐在條件位置上的才掃子樹;if 只看本體;父節點比對包兩層否定] [影響:改寫這條規則時看起來等價的寫法就會退回去,改完要跑那支測試] [test:t_cs_choice_b3_deep_nesting_scan]
++  PITFALL:型錄「候選壞法」欄改錯了,自檢與列的形狀測試都不會紅(自檢只核規則命中哪裡,不核換成什麼) [出處:2026-12-08 設計審第一輪正確性席把三列的候選欄改壞,當時五支測試全綠] [根因:換成什麼只寫在型錄的候選欄,原本只靠開工前硬門人工實跑一次] [修法:第三批 45 列逐列釘候選欄,並由引擎對樣本實際套用、釘換出來的那一行] [test:t_cs_choice_b3_candidates]
+ verified_by:
+   - "[[Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門]]"
+   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
+diff --git a/docs/lumos-toolchain-knowledge/Verification/2026-12-08_CSharp選擇點第三批_開工前硬門.md b/docs/lumos-toolchain-knowledge/Verification/2026-12-08_CSharp選擇點第三批_開工前硬門.md
+index 9b645e80b..e99bf823b 100644
+--- a/docs/lumos-toolchain-knowledge/Verification/2026-12-08_CSharp選擇點第三批_開工前硬門.md
++++ b/docs/lumos-toolchain-knowledge/Verification/2026-12-08_CSharp選擇點第三批_開工前硬門.md
+@@ -18,8 +18,9 @@ plan_refs:
+ 一句話:第三批 45 列(`CS-76` 到 `CS-120`)每一列都有「引擎自己挑、自己套壞法、編得過、被某支測試殺掉」的實跑紀錄;存活 0、誤挑 0。
+ 
+ - **45 列全部對到**(〈45 列對照〉),沒對到的列 0 個。
+-- **新列搶既有列的行**:條件取反與複合指派三列收窄後 0 行;API 類 39 行(代裁接受,見計劃〈既有列優先〉)。
+-- **`CS-117` 在把可空警告當錯誤的專案 4 個形狀全部編不過**(CS8629),列文已註明。
++- **新列搶既有列的行**:條件取反與複合指派三列收窄後 0 行;API 類在真實專案(eShop、eShopOnWeb)1647 行裡 11 行,含探針與樣本合計 39 行(代裁接受,見計劃〈既有列優先〉)。同一行有新舊兩個 API 列時新列會換掉既有的 API 列,語料上 0 行、構造得出(樣本釘六行)。
++- **`CS-117` 在把可空警告當錯誤的專案 4 個形狀全部編不過**(CS8629);編不過的每一筆都會擋推送、要人放行,列文已註明。
++- **設計審第一輪之後規則收窄了幾處**,探針上重挑只少 2 行,規則有改而探針上有命中的 EF 組兩種設定重跑 9 個壞法全殺掉(〈第一輪修補後的重驗〉)。
+ - **補的五個微軟文件網址逐頁讀過**,內容支持列文;讀的時候改掉 `CS-76` 列文一處錯(〈微軟文件對照〉)。
+ 
+ 以下證據路徑都相對於卷證 `governance/review-reports/CSharp選擇點第三批/evidence/`。
+@@ -38,8 +39,10 @@ plan_refs:
+ | 一般 | 115 | 114 | 65 | 0 | 106 | 0 | 8 |
+ | 嚴格變體 | 115 | 114 | 65 | 0 | 102 | 0 | 12 |
+ 
++這張表是設計審第一輪之前那一版規則包的實跑數。第一輪修補後的現況是挑到 112、編不過 6 與 10(殺掉、存活、誤挑不變),差的 2 個見〈第一輪修補後的重驗〉;計劃〈開工前硬門〉的表寫的是修補後的數。
++
+ - 沒挑到的 1 行在字串內插的洞裡(引擎既有行為:洞裡不挑)。
+-- 編不過的 8 個(兩種設定都有):`CS-78` 樣式比對帶小數常數(CS0266)與自訂型別的同名成員(CS1061)、`CS-82` 左邊是字串變數的 `Log += s`(CS0019)、`CS-84` `Math.Round(x, mode)`(CS1503)、`CS-102` 自訂型別的 `c.Sum(1, 2)`(CS1501)、`CS-108` `IList<int>.IndexOf`(CS1929)、`CS-118` 與 `CS-119` switch 運算式分支樣式上的 `EntityState` 成員(CS8510 各一)。嚴格變體多的 4 個全是 `CS-117`(CS8629)。
++- 編不過的 8 個(兩種設定都有):`CS-78` 樣式比對帶小數常數(CS0266)與自訂型別的同名成員(CS1061)、`CS-82` 左邊是字串變數的 `Log += s`(CS0019)、`CS-84` `Math.Round(x, mode)`(CS1503)、`CS-102` 自訂型別的 `c.Sum(1, 2)`(CS1501)、`CS-108` `IList<int>.IndexOf`(CS1929)、`CS-118` 與 `CS-119` switch 運算式分支樣式上的 `EntityState` 成員(CS8510 各一)。嚴格變體在探針上多的 4 個全是 `CS-117`(CS8629);探針的守衛只有值型別的 `int.TryParse`,真實專案的嚴格設定另有 `CS-81` 取反帶可空註記的守衛(`TryGetValue`)會編不過(CS8602),見〈第一輪修補後的重驗〉。
+ - 引擎把編不過記成「跑不出結果:壞法編不過」,不算殺掉也不算存活。
+ 
+ ## 45 列對照
+@@ -101,7 +104,7 @@ plan_refs:
+ | 收窄前(`steal/steal-before.txt`) | 64 | 20 | 5 | 0 | 39 |
+ | 定稿(`steal/steal-after.txt`) | 39 | 0 | 0 | 0 | 39 |
+ 
+-定稿的 39 行:API 列搶比較 16、空值 11、算術 8、刪陳述 4;沒有 API 搶 API。舊包有壞法的行 2019、新包 2311;舊包有而新包沒有的行 0;兩邊都挑既有列但換了一列的 0。
++定稿的 39 行:API 列搶比較 16、空值 11、算術 8、刪陳述 4;語料上沒有 API 搶 API(不是規則保證:同一行有新舊兩個 API 列、新列在左邊就會換掉既有的 API 列,構造得出)。舊包有壞法的行 2019、新包 2311;舊包有而新包沒有的行 0;兩邊都挑既有列但換了一列的 0。按來源拆、以及第一輪修補後重量的數見〈第一輪修補後的重驗〉。
+ 
+ ## 測試改壞一次
+ 
+@@ -126,6 +129,39 @@ plan_refs:
+ | M5b | 守檔筆記 about_code 拿掉新樣本 | 同上 |
+ | M6a | 自檢測試的假號換回真的列號 `CS-98` | `t_cs_choice_catalog_selfcheck` |
+ 
++## 第一輪修補後的重驗
++
++設計審第一輪(2026-12-08)之後規則改了七處:`CS-82`、`CS-83` 事件接線改看結構並加迴圈游標排除;`CS-81` 加 `disposing` 與主機環境檢查兩種排除、子條件重排;`CS-96` 限定接收者;`CS-76` 到 `CS-80` 不收直接當帶捨入模式的 `Math.Round` 引數的;`CS-92`、`CS-93` 的排除收窄成只排 `[JsonIgnore]`;`CS-118`、`CS-119` 不收兄弟成員也在同一個 switch 的標籤與分支樣式。重驗的輸出在卷證 `r1-fold/`。
++
++- **既有列的命中逐筆不變**:818 支檔的語料上既有列與乾節點、語法錯誤規則的命中修補前後逐筆相同(既有列 5397 個;其中 dotnet/eShop 547 支檔 3404 個)。比對輸出 `r1-fold/hits-diff.txt`。
++- **第三批的命中 410 變 394**:`CS-81` 192 變 184(少 3 行 `disposing`、5 行環境檢查,沒有多出來的);`CS-82` 25 變 20(4 行事件接線、1 行 `while` 游標 `currentPosition += 4`);`CS-83` 10 變 9(1 行事件接線);`CS-118` 7 變 6、`CS-119` 4 變 3(探針 EF 組 switch 運算式的兩個分支樣式)。其餘各列不變。
++- **搶行按來源拆**(`r1-fold/steal-split.txt`):
++
++  | 來源 | 舊包有壞法的行 | 新包有壞法的行 | 搶行 | 第 3 級三列 | API 換 API |
++  |---|---|---|---|---|---|
++  | 真實專案(eShop、eShopOnWeb) | 1647 | 1766 | 11 | 0 | 0 |
++  | 探針原始碼與規則包樣本 | 389 | 551 | 28 | 0 | 0 |
++  | 合計 | 2036 | 2317 | 39 | 0 | 0 |
++
++  合計的行數跟上面〈新舊規則包搶行比對〉的 2019、2311 不同,是這次語料裡的規則包樣本用了後來加過行的版本;真實專案的 1647 兩次相同。真實專案上事件接線的 `CS-82`、`CS-83` 命中修補前 5 行、修補後 0 行,真的累加 4 行照挑。
++- **硬門表的現況**:探針上用修補後的規則包重挑,跟修補前逐行比,只少 `src/Ef/Shop.cs` 第 91、92 行(switch 運算式分支樣式上的 `EntityState` 成員,原本是編不過的 2 個),其餘 112 行挑到的列與壞法都相同。所以挑到 114 變 112、編不過 一般 8 變 6、嚴格 12 變 10,殺掉 106 與 102 不變。EF 組(`CS-99`、`CS-100`、`CS-118`、`CS-119`)兩種設定各重跑一次:9 個壞法、殺掉 9、存活 0、跑不出結果 0(`r1-fold/ck-h-Shop-r1.stdout.txt`、`r1-fold/ck-y-Shop-r1.stdout.txt`)。
++- **審查席查到、這次各重現一次的編不過形狀**(.NET 9 類別庫,一般設定與加 `TreatWarningsAsErrors` 的嚴格設定各建置一次;`r1-fold/repro-build.txt`):自訂的 `Truncate` 擴充方法換 `Floor`(CS1061,規則已排除);`Math.Round(t.TotalMinutes, MidpointRounding.AwayFromZero)` 換 `Minutes`(CS0121,規則已排除);`var m = ts.TotalMinutes;` 之後 `Math.Ceiling(m)`(CS0121,排除不了);`case EntityState.Modified:` 與 `case EntityState.Unchanged:` 同一個 switch(CS0152,規則已排除);`msg += name;` 字串變數(CS0019,排除不了);嚴格設定下 `if (d.TryGetValue(k, out var v)) { … v.Length … }` 取反(CS8602,排除不了);嚴格設定下 `GetValueOrDefault()` 換 `.Value`(CS8629)。沒重現的一項:`.UtcDateTime` 換 `.DateTime` 放進帶捨入模式的 `Math.Round`,兩種設定都編得過。
++- **`nameof(TimeSpan.TotalMinutes)`**:語法樹工具的規則命中,但引擎既有的乾節點規則把 `nameof(…)` 整個略過,舊包、修補前、修補後三個規則包在這一行都沒有壞法。
++- **`CS-81` 的掃描成本**(單跑這一條,取兩次較短的;機器同時有別的工作):
++
++  | 輸入 | 修補前 | 修補後 | 對照規則(同三種節點各問一次父節點) |
++  |---|---|---|---|
++  | 1000 節的方法鏈 | 7.0 秒 | 0.85 秒 | 0.84 秒 |
++  | 2000 條的 else-if 鏈 | 3.2 秒、輸出 156MB | 0.56 秒、輸出 1.3MB | 0.55 秒 |
++  | 8000 條的 else-if 鏈 | 54.6 秒、輸出 2.5GB | 9.3 秒、輸出 50MB | — |
++
++  三個原因各改回去一次量到的數:父節點比對不包兩層否定,2000 條的 else-if 鏈輸出 156MB;掃子樹的檢查排回最前面,1000 節的方法鏈 4.7 秒;`if` 的排除改回掃整個陳述,2000 條的 else-if 鏈 2.3 秒。
++- **測試改壞一次(第一輪新增與補的斷言)**:規則裡每一道新加或改過的排除各拿掉一次(27 項)、型錄與樣本與英文版 README 各改壞一次(14 項),共 41 項全部紅;明細 `r1-fold/mutations-r1.txt`。
++
++## 撤除判讀
++
++(還沒有資料。計劃〈為什麼〉RETIRE-IF 範圍 1 到期那天,把各消費專案 `lumos gov --stats` 選擇點段〈依列號〉`CS-76` 到 `CS-120` 的加總表、編不過的原因核對與每列的判定寫在這裡;零事件也記一行。)
++
+ ## 微軟文件對照
+ 
+ 型錄出處欄有五個網址不在調研報告裡,2026-12-08 逐頁讀過:
+@@ -140,6 +176,6 @@ plan_refs:
+ 
+ 對照時改了一處:`CS-76` 的列文原本跟其他四列一樣寫 `Days`「超過進位就歸零重數」,但天是 `TimeSpan` 最大的一格、不會歸零,頁面範例 3 天 16 小時多的 `Days` 是 3、`TotalDays` 是 3.69636,差的只有小數;列文改成「只有整數天(不滿一天的部分丟掉;天是最大的一格,不會歸零重數)」。`Hours`、`Seconds`、`Milliseconds` 的「歸零重數」頁面沒有直接寫成一句話,是從範例要把上面幾格換算再相加才湊得出總量讀出來的。
+ 
+-FACT:第三批 45 列在一般設定的探針上 115 個正例與邊界例行挑到 114、殺掉 106、存活 0、編不過 8,嚴格變體殺掉 102、編不過 12;65 個反例行誤挑 0 [來源:人工] [confirmed:2026-12-08] [查:卷證 general/summary-g4.tsv 與 strict/summary-strict3.tsv]
+-FACT:818 支 C# 檔的語料上,定稿規則包讓 39 行從既有列改挑第三批的 API 列,條件取反與複合指派三列 0 行 [來源:人工] [confirmed:2026-12-08] [查:卷證 steal/steal-after.txt]
++FACT:第三批 45 列在一般設定的探針上 115 個正例與邊界例行,設計審第一輪修補後挑到 112、殺掉 106、存活 0、編不過 6,嚴格變體殺掉 102、編不過 10;65 個反例行誤挑 0(修補前那一版全部實跑是挑到 114、編不過 8 與 12,差的 2 個是規則後來排除的 switch 分支樣式) [來源:人工] [confirmed:2026-12-08] [查:卷證 general/summary-g4.tsv、strict/summary-strict3.tsv 與 r1-fold/ 的重挑比對]
++FACT:818 支 C# 檔的語料上,第三批讓 39 行從既有列改挑第三批的 API 列(真實專案 eShop 與 eShopOnWeb 佔 11 行,其餘 28 行在為新列造的探針與樣本),條件取反與複合指派三列 0 行,API 換 API 0 行 [來源:人工] [confirmed:2026-12-08] [查:卷證 steal/steal-after.txt 與 r1-fold/steal-split.txt]
+ FACT:一般設定全部重跑(硬門表 114 個壞法;逐個耗時的統計樣本是其中 105 個)加挑選的牆鐘時間是 3250 秒(兩組同時跑,機器負載平均約 42 到 111);每個壞法中位數 43 秒、最長 144 秒,編不過的中位數 4 秒 [來源:人工] [confirmed:2026-12-08] [查:卷證 general/g4-all.log 與各組治理帳]
+diff --git a/governance/anchor-baseline.json b/governance/anchor-baseline.json
+index 0653c0914..64927b2f7 100644
+--- a/governance/anchor-baseline.json
++++ b/governance/anchor-baseline.json
+@@ -1,7 +1,7 @@
+ {
+   "version": 1,
+   "anchors": {
+-    "scripts/test_lumos.py": "ec9c49b39bad15fde89ca90305b4edfa73880410f57e704ae8d9e50cf08ef79c",
++    "scripts/test_lumos.py": "32828ae15785ab3d77f2363dba5174ac5f8c54073017a40e7535efe8029856fb",
+     "scripts/test_autonomous_loop.py": "d7f2b030e6c54d4061b39bf3e185c78691c6b4ab1dc7b933439fc841a7f95052",
+     "scripts/hooks/pre-commit": "fe862788786f29c8272c59599cc626f9c1be40ebec40abe8af8222432cfc9208",
+     "scripts/hooks/pre-push": "5028288abd0b870ec5224b0d4add1457885d5a5de27a9bea0a0f2ff227778d20",
+@@ -17,6 +17,6 @@
+     "scripts/hooks/claude/stop-lint-hook.py": "947aa26417e3108e261960637c48957d2aa98cf4f859b1d309c3278faad4a9d3",
+     "scripts/hooks/claude/_hookshared.py": "057d332803d0098ff552e7bd56566e226d9ed1de44e0945c2ac53bcee3a12a5c"
+   },
+-  "approved_at": "2026-12-08T18:53:30+08:00",
+-  "note": "C# 選擇點第三批:七處列數期望 69 改 114、第二批釘子收窄、自檢假號改 9999,新增五支 t_cs_choice_b3_* 測試。編排者依使用者「無人值守,你代簽」「無人值守,你幫我做最佳判斷」授權代簽,待使用者複核"
++  "approved_at": "2026-12-08T20:35:23+08:00",
++  "note": "第三批選擇點設計審第一輪折入:改四支 b3 測試、新增候選壞法釘值與深巢狀掃描兩支測試及輔助。使用者原話:「無人值守,你代簽」「無人值守,你幫我做最佳判斷」;編排者代簽,待使用者複核"
+ }
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 56fd8fcb6..b45870f58 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -172480,7 +172480,102 @@ _CSC_S2_MISS = (
+     ("[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]", "CS-92"), ("[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]", "CS-93"),
+     ("var n = ids.Distinct(EqualityComparer<int>.Default).Count();", "CS-104"), ("var q = ids.DefaultIfEmpty(0).Max();", "CS-105"),
+     ("var f3 = maybe.GetValueOrDefault(5);", "CS-117"), ("db.Entry(xs[0]).State = EntityState.Added;", "CS-118"),
++    # 設計審第一輪補的形狀:事件接線只看結構(前五行是真實語料漏掉的形狀)、迴圈游標、測試翻不了的條件、自訂 Truncate、
++    # 帶捨入模式的 Math.Round 引數、switch 標籤上兄弟成員同在、屬性層級的 JsonIgnore
++    ("refresh.RefreshRequested += DoRefresh;", "CS-82"), ("hub.OnShow += ShowToast;", "CS-82"), ("hub.OnHide += HideToast;", "CS-82"),
++    ("hub.OnShow -= ShowToast;", "CS-83"), ("hub.Tick += this.HideToast;", "CS-82"), ("Changed += Record;", "CS-82"),
++    ("offset += pageSize;", "CS-82"), ("total -= pageSize;", "CS-83"),
++    ("if (disposing)", "CS-81"), ("if (env.IsDevelopment())", "CS-81"), ("if (ok) { sum = 1; } else { sum = sum + 1; }", "CS-81"),
++    ("var a = text.Truncate(10);", "CS-96"), ("var b = stamp.Truncate(TimeSpan.FromSeconds(1));", "CS-96"),
++    ("var d = Math.Round(ts.TotalMinutes, MidpointRounding.AwayFromZero);", "CS-78"),
++    ("var e = Math.Round(ts.TotalSeconds, 2, MidpointRounding.ToEven);", "CS-79"),
++    ("case EntityState.Modified: return 1;", "CS-118"), ("case EntityState.Unchanged: return 2;", "CS-119"),
++    ('EntityState.Modified => "dirty",', "CS-118"), ('EntityState.Unchanged => "clean",', "CS-119"),
++    ("[System.Text.Json.Serialization.JsonIgnoreAttribute(Condition = JsonIgnoreCondition.WhenWritingDefault)]", "CS-93"),
+ )
++# S2 預期值表「該挑」各列(設計審第一輪補的對照:收窄沒有把該挑的形狀一起關掉):(樣本那一行的程式碼, 標 HIT 的列號)
++_CSC_S2_HIT = (
++    ("sum += item.Price;", "CS-82"), ("sum -= item.Price;", "CS-83"), ("sum += Step;", "CS-82"), ("sum += pageSize;", "CS-82"),
++    ("cb += act;", "CS-82"), ("hub.OnShow += Elsewhere.Handle;", "CS-82"),
++    ("if (ok) { sum = 1; }", "CS-81"), ("var c = System.Math.Truncate(x);", "CS-96"),
++    ("var f = Math.Round(ts.TotalHours / 2.0, MidpointRounding.ToEven);", "CS-77"),
++    ("var h = st switch { EntityState.Modified => 1, _ => 0 };", "CS-118"), ("var i = st is EntityState.Unchanged;", "CS-119"),
++    ("[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]", "CS-92"),
++)
++# S4 釘值:樣本 choice-batch3.cs 裡同一行有新舊兩個呼叫類(API)列的六行 → (程式碼, 只用既有列挑到的列, 加了第三批挑到的列)。
++# 已知行為:同一類別挑錨點最左邊的,新列的錨點在左邊時既有的呼叫類列會被換掉(計劃〈既有列優先〉;真實語料與探針 0 行、構造得出)
++_CSC_API_OVER_API = (
++    ("var t = items.Sum(i => Math.Max(i.A, 0));", "CS-30", "CS-102"),
++    ("var u = ids.Except(done).First();", "CS-19", "CS-112"),
++    ("var v = items.TakeWhile(q => q.Ok).FirstOrDefault();", "CS-20", "CS-113"),
++    ("var w = names.Distinct().OrderBy(n => n).ToList();", "CS-27", "CS-104"),
++    ("var b = items.Where(i => i.A > 0).Distinct().ToList().Single();", "CS-21", "CS-104"),
++    ("var f = Math.Round(ts.TotalHours / 2.0, MidpointRounding.ToEven);", "CS-43", "CS-77"),
++)
++# S9 釘值:45 列各自的 (型錄「候選壞法」欄, 特殊動作, 樣本 choice-batch3.cs 裡標 HIT 的那一行程式碼, 引擎實際換出來的那一行——候選有幾個就有幾行)。
++# 換出來的那一行是照型錄列文「為什麼行為不同」講的兄弟寫法手寫的(不是抄引擎輸出):CS-82、CS-83 的候選欄寫 `$A - $B`、`$A + $B`,
++# 引擎只換運算子記號的第一個字元,所以實際要是 `-=`、`+=`
++_CSC_CANDS = {
++    "CS-76": (("Days",), None, "var a = ts.TotalDays;", ("var a = ts.Days;",)),
++    "CS-77": (("Hours",), None, "var b = (job.End - job.Start).TotalHours;", ("var b = (job.End - job.Start).Hours;",)),
++    "CS-78": (("Minutes",), None, "var c = ts.TotalMinutes;", ("var c = ts.Minutes;",)),
++    "CS-79": (("Seconds",), None, "var d = maybe?.TotalSeconds;", ("var d = maybe?.Seconds;",)),
++    "CS-80": (("Milliseconds",), None, "var e = job.Elapsed.TotalMilliseconds;", ("var e = job.Elapsed.Milliseconds;",)),
++    "CS-81": (("!$X",), None, "if (job.IsReady()) n = 3;", ("if (!job.IsReady()) n = 3;",)),
++    "CS-82": (("$A - $B",), None, "Balance += amount;", ("Balance -= amount;",)),
++    "CS-83": (("$A + $B",), None, "other.Stock -= qty;", ("other.Stock += qty;",)),
++    "CS-84": (("Math.Round($A, $B, MidpointRounding.AwayFromZero)",), None, "var a = Math.Round(x, 2);",
++              ("var a = Math.Round(x, 2, MidpointRounding.AwayFromZero);",)),
++    "CS-85": (("Math.Round($A, MidpointRounding.AwayFromZero)",), None, "var c = Math.Round(x);", ("var c = Math.Round(x, MidpointRounding.AwayFromZero);",)),
++    "CS-86": (("decimal.Round($A, $B, MidpointRounding.AwayFromZero)",), None, "var d = decimal.Round(v, 2);",
++              ("var d = decimal.Round(v, 2, MidpointRounding.AwayFromZero);",)),
++    "CS-87": (("decimal.Round($A, MidpointRounding.AwayFromZero)",), None, "var f = decimal.Round(v);",
++              ("var f = decimal.Round(v, MidpointRounding.AwayFromZero);",)),
++    "CS-88": (("OrdinalIgnoreCase",), None, "var a = new Dictionary<string, int>(StringComparer.Ordinal);",
++              ("var a = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);",)),
++    "CS-89": (("Ordinal",), None, "var b = names.Distinct(StringComparer.OrdinalIgnoreCase);", ("var b = names.Distinct(StringComparer.Ordinal);",)),
++    "CS-90": (("ThenByDescending", "OrderBy"), None, "var a = xs.OrderBy(o => o.Total).ThenBy(o => o.Id).ToList();",
++              ("var a = xs.OrderBy(o => o.Total).ThenByDescending(o => o.Id).ToList();", "var a = xs.OrderBy(o => o.Total).OrderBy(o => o.Id).ToList();")),
++    "CS-91": (("ThenBy",), None, "var b = xs.OrderBy(o => o.Total).ThenByDescending(o => o.Id).ToList();",
++              ("var b = xs.OrderBy(o => o.Total).ThenBy(o => o.Id).ToList();",)),
++    "CS-92": (("WhenWritingDefault",), None, "public JsonSerializerOptions Opt = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };",
++              ("public JsonSerializerOptions Opt = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault };",)),
++    "CS-93": (("WhenWritingNull",), None, "o.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault;",
++              ("o.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;",)),
++    "CS-94": (("None",), None, "var e = s.Split(',', StringSplitOptions.RemoveEmptyEntries);", ("var e = s.Split(',', StringSplitOptions.None);",)),
++    "CS-95": (("RemoveEmptyEntries",), None, "var f = s.Split(',', StringSplitOptions.None);", ("var f = s.Split(',', StringSplitOptions.RemoveEmptyEntries);",)),
++    "CS-96": (("Floor",), None, "var l = decimal.Truncate(v);", ("var l = decimal.Floor(v);",)),
++    "CS-97": (("First",), None, "var d = xs.Last();", ("var d = xs.First();",)),
++    "CS-98": (("FirstOrDefault",), None, "var e = xs.LastOrDefault(o => o.Total > 0);", ("var e = xs.FirstOrDefault(o => o.Total > 0);",)),
++    "CS-99": (("FirstAsync",), None, "var f = await db.Orders.OrderBy(o => o.Id).LastAsync();", ("var f = await db.Orders.OrderBy(o => o.Id).FirstAsync();",)),
++    "CS-100": (("FirstOrDefaultAsync",), None, "var g = await db.Orders.OrderBy(o => o.Id).LastOrDefaultAsync();",
++               ("var g = await db.Orders.OrderBy(o => o.Id).FirstOrDefaultAsync();",)),
++    "CS-101": (("DateTime",), None, "var l = job.Maybe?.UtcDateTime;", ("var l = job.Maybe?.DateTime;",)),
++    "CS-102": (("Max",), None, "var j = xs.Sum(o => o.Total);", ("var j = xs.Max(o => o.Total);",)),
++    "CS-103": (("Min",), None, "var k = xs.Average(o => o.Total);", ("var k = xs.Min(o => o.Total);",)),
++    "CS-104": ((), "drop_call", "var m = ids.Distinct().Count();", ("var m = ids.Count();",)),
++    "CS-105": ((), "drop_call", "from y in g2.DefaultIfEmpty()", ("from y in g2",)),
++    "CS-106": (("TrimEnd",), None, "var i = s.TrimStart('0');", ("var i = s.TrimEnd('0');",)),
++    "CS-107": (("TrimStart",), None, "var j = s.TrimEnd('/');", ("var j = s.TrimStart('/');",)),
++    "CS-108": (("LastIndexOf",), None, "var l = s.IndexOf('.');", ("var l = s.LastIndexOf('.');",)),
++    "CS-109": (("IndexOf",), None, "var m = s.LastIndexOf('.');", ("var m = s.IndexOf('.');",)),
++    "CS-110": (("PadRight",), None, "var n = s.PadLeft(8, '0');", ("var n = s.PadRight(8, '0');",)),
++    "CS-111": (("PadLeft",), None, "var o = s.PadRight(8);", ("var o = s.PadLeft(8);",)),
++    "CS-112": (("Intersect",), None, "var w = ids.Except(ids).ToList();", ("var w = ids.Intersect(ids).ToList();",)),
++    "CS-113": (("SkipWhile",), None, "var y2 = ids.TakeWhile(z => z > 0).ToList();", ("var y2 = ids.SkipWhile(z => z > 0).ToList();",)),
++    "CS-114": (("TakeWhile",), None, "var z2 = ids.SkipWhile(z => z > 0).ToList();", ("var z2 = ids.TakeWhile(z => z > 0).ToList();",)),
++    "CS-115": (("MinBy",), None, "var a3 = xs.MaxBy(z => z.Total);", ("var a3 = xs.MinBy(z => z.Total);",)),
++    "CS-116": (("MaxBy",), None, "var b3 = xs.MinBy(z => z.Total);", ("var b3 = xs.MaxBy(z => z.Total);",)),
++    "CS-117": (("$A.Value",), None, "var e3 = p.Limit.GetValueOrDefault();", ("var e3 = p.Limit.Value;",)),
++    "CS-118": (("Unchanged",), None, "db.Entry(xs[0]).State = EntityState.Modified;", ("db.Entry(xs[0]).State = EntityState.Unchanged;",)),
++    "CS-119": (("Modified",), None, "db.Entry(xs[0]).State = EntityState.Unchanged;", ("db.Entry(xs[0]).State = EntityState.Modified;",)),
++    "CS-120": (("AddDays",), None, "var due = job.Start.AddMonths(1);", ("var due = job.Start.AddDays(1);",)),
++}
++# S10:CS-81 的掃描成本對照用的「下限規則」——三種節點各問一次父節點。語法樹工具取父節點要從樹根往下找、成本跟巢狀深度成正比,
++# 所以這是「每個識別字、成員存取、呼叫都要看一次坐在哪裡」的規則做得到的最低成本;CS-81 跟它比倍數,機器忙的時候兩邊一起慢、比值不變
++_CSC_FLOOR_RULE = ("id: FLOOR\nlanguage: csharp\nseverity: hint\nmessage: floor\nrule:\n  all:\n    - any:\n        - kind: identifier\n"
++                   "        - kind: member_access_expression\n        - kind: invocation_expression\n"
++                   "    - not: {not: {inside: {kind: if_statement, field: condition}}}\n")
+ 
+ 
+ def _csc_sample():
+@@ -172490,9 +172585,12 @@ def _csc_sample():
+ def t_cs_choice_b3_rows_wellformed():
+     """[CSharp選擇點第三批 S1] C# 型錄第三批的列:檔頭列數等於表裡列數(114);表裡與規則包 CS-76 起的列號恰好是 CS-76 到 CS-120 連號 45 個(沒有空號、
+     沒有多出的);規則檔照類別(API→api.yml、AOR→aor.yml、UOI→uoi.yml),只有 CS-81 是 UOI、CS-82 與 CS-83 是 AOR、其餘 API;45 列「為什麼行為不同」
+-    以「問」開頭、出處有網址;說明段有「第三批(`CS-76` 起」開頭的一段,寫了「既有列優先」與「試過、沒收」;撤號行仍是第二批那一行(第三批不新增撤號);
+-    CS-82、CS-83 的規則欄寫明實際換出來是 `-=`、`+=`;CS-117 的列文寫了 CS8629。判準來源:計劃預期值表 S1 各列與條款 S1。
+-    翻紅釘:拿掉 CS-100 那一列 → 列號集合那條紅;某列「為什麼」不以問開頭 → 問開頭那條紅;說明段拿掉「既有列優先」→ 說明段那條紅。"""
++    以「問」開頭、出處有網址而且指到驗證筆記(不寫工作樹名);第三批的說明照第二批切三段(「第三批(`CS-76` 起」開頭、帶計劃連結與「試過、沒收」的起頭段,
++    含「既有列優先」的分工段,已知限制與處置段),都排在撤號行之前;已知限制段講到編不過的每一筆都擋推送、CS0121、CS8602、事件接線認不出來的形狀、
++    迴圈游標與 `#if`;檔頭的批次照時間序;撤號行仍是第二批那一行(第三批不新增撤號);CS-82、CS-83 的規則欄寫明實際換出來是 `-=`、`+=`,
++    CS-82 另寫明型別前提只擋得到字串字面值;CS-117 的列文寫了 CS8629 與「每一行都要放行一次」。判準來源:計劃預期值表 S1 各列與條款 S1。
++    翻紅釘:拿掉 CS-100 那一列 → 列號集合那條紅;某列「為什麼」不以問開頭 → 問開頭那條紅;分工段拿掉「既有列優先」→ 起頭段與分工段那條紅;
++    已知限制段改名或拿掉「CS8602」→ 三段、已知限制那兩條紅;出處改回工作樹名 → 出處那條紅。"""
+     m, t = _cse_tables()
+     mod, why = m._kt_pack_check()
+     assert mod is not None, why
+@@ -172520,20 +172618,33 @@ def t_cs_choice_b3_rows_wellformed():
+     i0 = text.find("\n## 選擇點表")
+     intro = text[i0:text.find("\n| 列號 |", i0)] if i0 >= 0 else ""
+     para = next((ln for ln in intro.split("\n") if ln.startswith("第三批(`CS-76` 起")), "")
+-    check("S1 說明段有「第三批(`CS-76` 起」開頭的一段", bool(para), "")
+-    check("S1 第三批那一段寫了「既有列優先」與「試過、沒收」", "既有列優先" in para and "試過、沒收" in para, para[:120])
++    check("S1 說明段有「第三批(`CS-76` 起」開頭的一段,帶計劃連結", bool(para) and "[[Projects/CSharp選擇點第三批_計劃]]" in para, para[:120])
++    heads = [ln for ln in intro.split("\n") if ln.startswith("第三批")]
++    check("S1 第三批的說明照第二批切三段(起頭段、跟既有列的分工、已知限制),都排在撤號行之前",
++          len(heads) == 3 and heads[1].startswith("第三批跟既有列的分工") and heads[2].startswith("第三批已知限制與處置")
++          and intro.find(heads[2]) < intro.find("已撤列號"), str([h[:20] for h in heads]))
++    check("S1 起頭段寫了「試過、沒收」、分工那一段寫了「既有列優先」", "試過、沒收" in para and len(heads) > 1 and "既有列優先" in heads[1], para[:120])
++    limits = intro[intro.find("第三批已知限制與處置"):intro.find("已撤列號")] if len(heads) == 3 else ""
++    check("S1 已知限制那一段講到:編不過的每一筆都擋推送要人放行、CS0121、CS8602、事件接線認不出來的形狀、迴圈游標、`#if`",
++          all(w in limits for w in ("都會擋推送", "CS0121", "CS8602", "事件接線認不出來", "迴圈游標", "`#if`")), limits[:200])
++    head3 = text.split("\n")[2] if text.count("\n") > 2 else ""
++    check("S1 檔頭的批次照時間序(第一批、第二批、第三批)", 0 <= head3.find("第一批") < head3.find("第二批") < head3.find("第三批"), head3[:160])
++    src_bad = [i for i in new if "Verification/2026-12-08_CSharp選擇點第三批_開工前硬門" not in rows[i]["source"]]
++    check("S1 45 列的出處都指到驗證筆記(不寫工作樹名)", not src_bad and "choice-b2" not in text, str(src_bad))
+     retired = [ln for ln in text.split("\n") if "已撤列號" in ln]
+     check("S1 撤號行仍恰好一行、就是第二批那六個號(第三批是連號,不新增撤號)", retired == ["已撤列號:CS-49、CS-57、CS-66、CS-69、CS-70、CS-71"], str(retired))
+     lines = {i: next((ln for ln in text.split("\n") if ln.startswith(f"| {i} |")), "") for i in ("CS-82", "CS-83", "CS-117")}
+     check("S1 CS-82、CS-83 的規則欄寫明實際換出來是 `$A -= $B`、`$A += $B`", "實際換出來是 `$A -= $B`" in lines["CS-82"] and "實際換出來是 `$A += $B`" in lines["CS-83"], "")
+-    check("S1 CS-117 的列文寫了可空警告當錯誤時編不過(CS8629)", "CS8629" in lines["CS-117"], "")
++    check("S1 CS-117 的列文寫了可空警告當錯誤時編不過(CS8629)、這種專案每一行都要放行一次", "CS8629" in lines["CS-117"] and "每一行都要放行一次" in lines["CS-117"], "")
++    check("S1 CS-82 的規則欄寫明型別前提只擋得到字面值(字串變數照挑、CS0019)", "只擋得到字串字面值" in lines["CS-82"] and "CS0019" in lines["CS-82"], "")
+ 
+ 
+ def t_cs_choice_b3_samples():
+-    """[CSharp選擇點第三批 S2] 第三批樣本 choice-batch3.cs:45 列每列至少一個 HIT、至少一個 MISS 標記;預期值表「不該挑」各行都在而且標了 MISS;
++    """[CSharp選擇點第三批 S2] 第三批樣本 choice-batch3.cs:45 列每列至少一個 HIT、至少一個 MISS 標記;預期值表「不該挑」各行都在而且標了 MISS、
++    「該挑」各行(收窄沒有關過頭的對照:數值累加、認不出來的兩種事件形狀、Math 的 Truncate、原始碼產生器的全域設定…)都在而且標了 HIT;
+     真的語法樹工具掃整包:每個標記對得上,自檢 114 列、問題 0 個(命令列離開碼 0);把 CS-82 一個命中標記改成不中 → 自檢回報 CS-82 的問題。
+-    判準來源:計劃預期值表 S2 各列。翻紅釘:樣本少一行 MISS → 那一列的「不該挑」紅;規則漏排除(例:CS-82 不排除事件訂閱)→ 整包 0 問題那條紅;
+-    自檢不核標記 → 改標記那條紅。"""
++    判準來源:計劃預期值表 S2 各列。翻紅釘:樣本少一行 MISS → 那一列的「不該挑」紅;規則漏排除(例:CS-82 拿掉「右邊是同一個型別的方法」那一種
++    事件接線排除)→ 整包 0 問題那條紅;規則排除過頭(例:CS-92 的排除放寬回所有標註)→ 整包 0 問題那條紅;自檢不核標記 → 改標記那條紅。"""
+     m, _t = _cse_tables()
+     mod, why = m._kt_pack_check()
+     assert mod is not None, why
+@@ -172552,6 +172663,9 @@ def t_cs_choice_b3_samples():
+     for snip, rid in _CSC_S2_MISS:
+         check(f"S2 不該挑 {rid}:樣本有 `{snip}` 那一行、標 MISS {rid}",
+               any(snip in code and kind == "MISS" and rid in rs for _k, code, kind, rs in marks), "")
++    for snip, rid in _CSC_S2_HIT:
++        check(f"S2 該挑 {rid}(收窄的對照):樣本有 `{snip}` 那一行、標 HIT {rid}",
++              any(code == snip and kind == "HIT" and rid in rs for _k, code, kind, rs in marks), "")
+     sg = _ktpack_sg()
+     if not sg:
+         raise _SrcOnly("沒裝 ast-grep,S2 真掃那一半沒驗到")
+@@ -172618,9 +172732,11 @@ def t_cs_choice_b3_existing_rows_first():
+     """[CSharp選擇點第三批 S4] 新列不搶既有列原本會挑的行。小樣本:`total += a * b;` 挑 CS-12(不是 CS-82)、`total -= a - b;` 挑 CS-11(不是 CS-83)、
+     `if (ok && done) n = 1;` 挑 CS-7、`if (ok) n = n + 1;` 挑 CS-10、`var u = ok ? n + 1 : 2;` 挑 CS-10、`if (a > b) total += a;` 挑 CS-1
+     (都不是 CS-81、CS-82);對照:`total += a;` 挑 CS-82、`total -= a;` 挑 CS-83、本體在下一行的 `if (ok)` 挑 CS-81(收窄沒有把新列整個關掉)。
+-    整包樣本(samples/ 每一支 .cs)逐行比:只用既有列挑得到壞法的行,加了第三批之後挑到的還是同一列——唯一的例外是新的 API 列排在較低等級的既有列之前
+-    (等級表:兄弟寫法先,引擎既有的挑法);跟既有運算子列同一級的 CS-81、CS-82、CS-83 一行都不准搶。判準來源:計劃預期值表 S4 各列、條款 S4。
+-    翻紅釘:CS-82 的規則拿掉「指派裡有二元或前綴運算式的不收」→ `total += a * b;` 那條與整包那條紅;CS-81 加回 &&、|| 運算元 → `if (ok && done)` 那條紅。"""
++    整包樣本(samples/ 每一支 .cs)逐行比:只用既有列挑得到壞法的行,加了第三批之後挑到的還是同一列——例外只有兩種:新的 API 列排在較低等級的既有列之前
++    (等級表:兄弟寫法先,引擎既有的挑法),以及同一行有新舊兩個 API 列、新列的錨點在左邊(同類別挑最左邊;已知行為,樣本 choice-batch3.cs 的六行逐行釘住
++    新舊各挑哪一列,多一行少一行都紅);跟既有運算子列同一級的 CS-81、CS-82、CS-83 一行都不准搶。判準來源:計劃預期值表 S4 各列、條款 S4。
++    翻紅釘:CS-82 的規則拿掉「指派裡有二元或前綴運算式的不收」→ `total += a * b;` 那條與整包那條紅;CS-81 加回 &&、|| 運算元 → `if (ok && done)` 那條紅;
++    樣本多一行 `var z = ids.Except(done).Single();` → 六行已知行為那條紅。"""
+     m, t = _cse_tables()
+     if not _ktpack_sg():
+         raise _SrcOnly("沒驗到:本機沒裝 ast-grep,S4 略過")
+@@ -172650,9 +172766,10 @@ def t_cs_choice_b3_existing_rows_first():
+     tier = (m._kt_pack_check()[0]).CHOICE_TIERS
+     cat_of = {r["id"]: r["category"] for r in t["choice"]}
+     files = sorted((_csb_paths()[1] / "samples").glob("*.cs"))
+-    stolen, same_tier, seen = [], [], 0
++    stolen, same_tier, api_api, lower, seen = [], [], [], 0, 0
+     for f in files:
+         s = f.read_text(encoding="utf-8")
++        code = s.split("\n")
+         sc = m._choice_scan(Path(_REPO_ROOT_FOR_CS), {"a.cs": s}, 120, lang="csharp")[0]["a.cs"]
+         fu, ol = _csc_line_picks(m, t, s, sc), _csc_line_picks(m, t, s, _csc_old_only(sc))
+         for ln, rid in ol.items():
+@@ -172662,22 +172779,112 @@ def t_cs_choice_b3_existing_rows_first():
+                 continue
+             if got in _CSC_SAME_TIER or got is None or _csb_num(got) < 76:
+                 same_tier.append((f.name, ln, rid, got))
+-            elif not (cat_of[got] == "API" and tier[cat_of[rid]] > tier["API"]):
++            elif cat_of[got] == "API" and tier[cat_of[rid]] > tier["API"]:
++                lower += 1
++            elif cat_of[got] == "API" and cat_of[rid] == "API":
++                api_api.append((f.name, code[ln - 1].split("//")[0].strip(), rid, got))
++            else:
+                 stolen.append((f.name, ln, rid, got))
+     check("S4 整包樣本有夠多行可比(只用既有列挑得到壞法的行超過 100 行、樣本至少 5 支)", seen > 100 and len(files) >= 5, f"{seen} {len(files)}")
+     check("S4 整包樣本:CS-81、CS-82、CS-83 沒有搶走任何一行既有列原本挑的(也沒有行因為加了第三批而沒壞法或換成別的既有列)", not same_tier, str(same_tier)[:400])
+-    check("S4 整包樣本:其餘換了列的行,都是新的 API 列排在較低等級的既有列之前(沒有 API 搶 API)", not stolen, str(stolen)[:400])
++    check("S4 整包樣本:新的 API 列排在較低等級的既有列之前的行有出現(等級表的既有挑法,這一種不算搶)", lower > 0, str(lower))
++    check("S4 整包樣本:新的 API 列換掉既有 API 列的行,恰好是 choice-batch3.cs 那六行已知行為(同類別挑錨點最左邊;逐行釘新舊各挑哪一列)",
++          sorted(api_api) == sorted(("choice-batch3.cs",) + x for x in _CSC_API_OVER_API), str(sorted(api_api))[:600])
++    check("S4 整包樣本:除了上面兩種,沒有別種換列", not stolen, str(stolen)[:400])
++
++
++def t_cs_choice_b3_candidates():
++    """[CSharp選擇點第三批 S9] 第三批 45 列逐列釘:型錄「候選壞法」欄與特殊動作等於釘值;每一列在樣本 choice-batch3.cs 挑一個標 HIT 的行,真掃之後用引擎
++    實際套用、取那一列的全部候選,換出來的那一行文字等於釘值(候選有兩個的列兩行都要對)。釘值照型錄「為什麼行為不同」講的兄弟寫法手寫:CS-82、CS-83 的候選欄
++    寫 `$A - $B`、`$A + $B`,實際要換出 `-=`、`+=`。判準來源:計劃預期值表 S9、條款 S9。
++    翻紅釘:型錄 CS-97 的候選 `First` 改成 `Single` → 那一列的候選欄與換出來的那一行兩條紅;CS-82 的候選改成 `$A * $B` → 換出 `*=`,兩條紅;
++    CS-104 拿掉「(拿掉呼叫)」→ 特殊動作那條紅。"""
++    m, t = _cse_tables()
++    rows = {r["id"]: r for r in t["choice"]}
++    check("S9 釘值涵蓋第三批 45 列(一列不多一列不少)", sorted(_CSC_CANDS, key=_csb_num) == list(_CSC_NEW), str(sorted(set(_CSC_NEW) ^ set(_CSC_CANDS))))
++    for rid in _CSC_NEW:
++        cands, special, _code, _want = _CSC_CANDS[rid]
++        r = rows.get(rid) or {}
++        check(f"S9 {rid} 型錄的候選壞法欄是 {list(cands)}、特殊動作是 {special}",
++              tuple(r.get("candidates") or ()) == cands and r.get("special") == special, f"{r.get('candidates')} {r.get('special')}")
++    src = _csc_sample().read_text(encoding="utf-8")
++    marks = _csb_marks(src)
++    scan = _cse_real_scan(m, src)
++    if scan is None:
++        raise _SrcOnly("沒裝 ast-grep,S9 引擎實際套用那一半沒驗到")
++    for rid in _CSC_NEW:
++        _cands, _special, code, want = _CSC_CANDS[rid]
++        lns = [k for k, c, kind, rs in marks if c == code and kind == "HIT" and rid in rs]
++        check(f"S9 {rid} 樣本有恰好一行 `{code}` 標 HIT {rid}", len(lns) == 1, str(lns))
++        if len(lns) != 1:
++            continue
++        got = [(r, new.split("//")[0].strip()) for r, _tpl, new, _f in _cse_cands(m, t, src, scan["choice"], lns[0], errors=scan["error"])]
++        check(f"S9 {rid} `{code}`:引擎用這一列換出來的那一行恰好是釘值(共 {len(want)} 行;同一行別的列的候選不算)",
++              sorted(n for r, n in got if r == rid) == sorted(want), str([x for x in got if x[0] == rid])[:300])
++
++
++def _csc_sg_cost(sg, cfg, flt, target):
++    """用真的語法樹工具掃 target、只跑 id 符合 flt 的規則 → (兩次裡較短的秒數, 輸出位元組數);輸出寫檔不進記憶體。"""
++    import time as _time
++    best, size = None, 0
++    for _ in range(2):
++        with tempfile.TemporaryFile() as out:
++            t0 = _time.monotonic()
++            subprocess.run([sg, "scan", "--config", str(cfg), "--filter", flt, "--json=stream", str(target)], stdout=out, stderr=subprocess.DEVNULL,
++                           check=False, timeout=600)
++            el = _time.monotonic() - t0
++            size = out.tell()
++        best = el if best is None or el < best else best
++    return best, size
++
++
++def t_cs_choice_b3_deep_nesting_scan():
++    """[CSharp選擇點第三批 S10] CS-81 在深層巢狀的大檔掃得完、輸出不爆:自造兩支檔(1000 節的方法鏈;2000 條的 else-if 鏈),只跑 CS-81,
++    跟「下限規則」(同三種節點各問一次父節點——這種規則做得到的最低成本)比:時間不超過下限的 2 倍加 0.3 秒,else-if 那支的輸出小於 10MB。
++    比倍數不比絕對秒數:機器忙的時候兩邊一起慢。判準來源:計劃預期值表 S10、條款 S10(門檻的來歷在計劃〈效能〉:修好的寫法約等於下限,
++    三種原寫法各是下限的 4 倍以上或輸出上百 MB)。
++    翻紅釘:CS-81 的 `not: {not: {inside…}}` 改回直接 `inside` → 輸出那條紅(命中帶整條鏈的原文);「子樹裡沒有二元或前綴運算式」排回最前面 →
++    方法鏈那條紅;if 的排除改回掃整個陳述 → else-if 那條紅。"""
++    sg = _ktpack_sg()
++    if not sg:
++        raise _SrcOnly("沒裝 ast-grep,S10 沒驗到")
++    _cat, pack, _b2 = _csb_paths()
++    tmp = Path(tempfile.mkdtemp(prefix="gctl-csc-"))
++    try:
++        (tmp / "floor" / "r").mkdir(parents=True)
++        (tmp / "floor" / "sgconfig.yml").write_text("ruleDirs:\n  - r\n", encoding="utf-8")
++        (tmp / "floor" / "r" / "floor.yml").write_text(_CSC_FLOOR_RULE, encoding="utf-8")
++        chain = "        var r = xs" + "".join(f"\n            .Where(x{i} => x{i}.Ok).Select(y{i} => y{i})" for i in range(1000)) + ";\n"
++        elseif = "        if (a0) { n = 0; }\n" + "".join(f"        else if (a{i}) {{ n = {i}; }}\n" for i in range(1, 2000))
++        res = {}
++        for name, body in (("chain", chain), ("elseif", elseif)):
++            (tmp / name).mkdir()
++            (tmp / name / "a.cs").write_text("class C {\n    void M() {\n" + body + "    }\n}\n", encoding="utf-8")
++            res[name] = (_csc_sg_cost(sg, pack / "sgconfig.yml", "^CS-81$", tmp / name), _csc_sg_cost(sg, tmp / "floor" / "sgconfig.yml", "^FLOOR$", tmp / name))
++        (ct, _cn), (cf, _cfn) = res["chain"]
++        (et, en), (ef, efn) = res["elseif"]
++        check("S10 對照有效:下限規則在 else-if 那支有命中(規則真的載入、真的在問父節點;方法鏈那支沒有 if,本來就 0 命中)", efn > 0, str(efn))
++        check("S10 else-if 鏈 2000 條:CS-81 的條件都有命中(輸出不是空的)、輸出小於 10MB(命中不帶外層整條鏈的原文)", 0 < en < 10_000_000, str(en))
++        check("S10 方法鏈 1000 節:CS-81 的時間不超過下限規則的 2 倍加 0.3 秒", ct <= 2 * cf + 0.3, f"CS-81 {ct:.2f} 秒、下限 {cf:.2f} 秒")
++        check("S10 else-if 鏈 2000 條:CS-81 的時間不超過下限規則的 2 倍加 0.3 秒", et <= 2 * ef + 0.3, f"CS-81 {et:.2f} 秒、下限 {ef:.2f} 秒")
++    finally:
++        _ck_cleanup(tmp)
+ 
+ 
+ def t_cs_choice_b3_docs_synced():
+-    """[CSharp選擇點第三批 S5] 文件跟型錄同步:README 的 C# 那一段寫了三批的列數(47、22、45,共 114);skills/csharp-idioms/SKILL.md 不必改;
+-    choice-batch3.cs 有守檔節點(Systems/csharp規則包 的 about_code 列了它)。判準來源:計劃條款 S5。
+-    翻紅釘:README 留著「共 69 列」→ README 那條紅;守檔節點沒列樣本檔 → 守檔那條紅。"""
++    """[CSharp選擇點第三批 S5] 文件跟型錄同步:README 與英文版 README.en.md 的 C# 那一段都寫了三批的列數(47、22、45,共 114);
++    skills/csharp-idioms/SKILL.md 不必改;choice-batch3.cs 有守檔節點(Systems/csharp規則包 的 about_code 列了它)。判準來源:計劃條款 S5。
++    翻紅釘:README 留著「共 69 列」→ README 那條紅;英文版留著「69 in total」→ 英文版那條紅;守檔節點沒列樣本檔 → 守檔那條紅。"""
+     root = Path(_REPO_ROOT_FOR_CS)
+     readme = (root / "README.md").read_text(encoding="utf-8")
+     para = next((ln for ln in readme.split("\n") if "C# 第一版" in ln), "")
+     check("S5 README 的 C# 那一段寫了第一批 47 列、第二批 22 列、第三批 45 列、共 114 列,沒有留著「共 69 列」",
+           all(w in para for w in ("第一批 47 列", "第二批 22 列", "第三批 45 列", "共 114 列")) and "共 69 列" not in readme, para[:160])
++    readme_en = (root / "README.en.md").read_text(encoding="utf-8")
++    para_en = next((ln for ln in readme_en.split("\n") if "C# first version" in ln), "")
++    check("S5 英文版 README 的 C# 那一段寫了三批的列數(47、22、45,共 114),沒有留著「69 in total」",
++          all(w in para_en for w in ("47 rows in the first batch", "22 in the second", "45 in the third", "114 in total")) and "69 in total" not in readme_en,
++          para_en[:200])
+     note = (root / "docs" / "lumos-toolchain-knowledge" / "Systems" / "csharp規則包.md").read_text(encoding="utf-8")
+     head = note.split("\n---\n", 1)[0]
+     check("S5 Systems/csharp規則包 的 about_code 列了 configs/ast-grep/csharp-choice/samples/choice-batch3.cs",
+diff --git a/skills/csharp-idioms/checks-catalog.md b/skills/csharp-idioms/checks-catalog.md
+index a29481ae3..60bc89ac0 100644
+--- a/skills/csharp-idioms/checks-catalog.md
++++ b/skills/csharp-idioms/checks-catalog.md
+@@ -1,6 +1,6 @@
+ # C#/.NET 改動選擇點型錄
+ 
+-選擇點表:114 列;乾節點規則:3 列(2026-12-08 第三批 CS-76 到 CS-120 共 45 列;2026-12-05 第一批 CS-1 到 CS-47;2026-12-07 第二批 CS-48 到 CS-75 共 22 列,6 個空號見〈選擇點表〉的撤號行;用 `configs/ast-grep/kotlin-android/check.py` 的 choice_tables 重數,`--choice-pack` 自檢時核對)
++選擇點表:114 列;乾節點規則:3 列(2026-12-05 第一批 CS-1 到 CS-47;2026-12-07 第二批 CS-48 到 CS-75 共 22 列,6 個空號見〈選擇點表〉的撤號行;2026-12-08 第三批 CS-76 到 CS-120 共 45 列;用 `configs/ast-grep/kotlin-android/check.py` 的 choice_tables 重數,`--choice-pack` 自檢時核對)
+ 
+ 這支檔有五張表:改動選擇點要讀的〈選擇點表〉與〈乾節點規則〉([[Projects/CSharp選擇點回指_計劃]] 範圍 4),給審查參考的〈情境決策表〉([[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 6;這一版不接閘:推送前的情境題閘只讀 Kotlin 型錄,這張表不出題、不擋),加上 C# 告警規則包(`configs/ast-grep/csharp/`)各條代號對照的〈告警型錄〉([[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 5),以及回答「哪種資安錯法誰抓、哪些沒檢查」的〈資安涵蓋〉([[Projects/CSharp資安靜態檢查_計劃]] 範圍 4;最後一節,只給人查,共用自檢不讀它);寫法慣例在同資料夾的 `SKILL.md`。前三張的格式、欄位、詞表跟 Kotlin 型錄(`skills/kotlin-idioms/checks-catalog.md`)的同名三節相同,讀表與自檢是同一套程式(`configs/ast-grep/kotlin-android/check.py` 的 choice_tables、choice_pack_problems),列號前綴不同:選擇點 `CS-`、乾節點 `CA-`(Kotlin 是 `C-`、`A-`,不重疊)。後端業務寫法第二批(`CS-48` 起)收了對帳捨入與文化格式、EF Core 查詢與關聯、交易邊界、外呼韌性、授權角色、併發版本這幾類([[Projects/CSharp型錄與業務選擇點_計劃]]);冪等、補償、訊息重送、快取一致挑不出單行選擇點,JWT 驗證旗標歸靜態告警,這一版不收成選擇點列(計劃〈不做〉)。
+ 
+@@ -63,9 +63,20 @@ CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=`
+ - 等價會存活、放行理由寫「等價」的:`CS-62` 在外面沒有交易時(最外層);`CS-50` 換 `SingleOrDefaultAsync`、`CS-67` 換 `SingleAsync` 用在主鍵查詢時。
+ - 使用提醒(外部副作用):壞法是套到使用者的程式再跑他們的測試。測試只打假處理器、臨時庫時沒有副作用;測試打真沙盒端點或共用資料庫時,`CS-54`(POST 被自動重送)、`CS-55`(失去逾時與斷路)的壞法會真的送出請求,放行前每趟重跑都會再來一次。
+ 
+-已撤列號:CS-49、CS-57、CS-66、CS-69、CS-70、CS-71
++第三批(`CS-76` 起,2026-12-08,[[Projects/CSharp選擇點第三批_計劃]]):常見業務寫法的兄弟互換 `CS-76` 到 `CS-120` 共 45 列(連號,沒有空號),候選來源是 2026-12-08 的調研(主表 60 項與查詢語句 Q1 到 Q17),收列標準同第二批。每列都在 2026-12-08 經引擎實跑:`choice-points` 列出、`choice-kill` 套上壞法、建置、跑測試(.NET 9 類別庫加 xUnit、EF Core 9 加 SQLite,另有一份「警告當錯誤加可空啟用」的變體;計劃〈開工前硬門〉、驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」)。規則照類別放:API 類進 `api.yml`、複合指派進 `aor.yml`、條件取反進 `uoi.yml`;樣本是 `samples/choice-batch3.cs`。只做單方向的列(`TotalMinutes` 一族、`Truncate`、`UtcDateTime`、`AddMonths`、`Sum`、`Average`、`Except`、`Last` 一族、捨入補模式、`GetValueOrDefault()`)反方向要型別資訊或要動既有列,不收。試過、沒收的五種壞法(不佔列號):`ThenBy(…)` 整個呼叫拿掉(跟 `CS-90` 命中同一個錨點、永遠蓋掉它)、`Take($N)` 換 `Take($N + 1)`(同一行一定有 `CS-26` 的 `Take`、錨點在前,永遠挑不到)、`Contains` 換 `StartsWith`(集合的 `Contains` 沒有 `StartsWith`,實跑 7 個形狀 4 個編不過,CS1929)、`++` 與 `--` 互換兩種(引擎把整個節點換成樣板時會加括號,`(x--);` 不是合法陳述,CS0201,實跑 9 個形狀 4 個編不過)。`CS-82`、`CS-83` 的候選寫 `$A - $B`、`$A + $B`:引擎在兩個運算元中間只認得 `+` 或 `-` 那一個字元,換掉它、後面的 `=` 留著,實際換出來是 `-=`、`+=`(`t_cs_choice_b3_candidates` 逐列釘住每一列實際換出來的那一行)。
++
++第三批跟既有列的分工(既有列優先:新列不搶既有列原本會挑的行):`CS-81`(條件取反)、`CS-82`、`CS-83`(複合指派)跟既有的運算子列同一級,同一行兩邊都命中時引擎照類別打亂與錨點位置決定、新列會搶走既有列原本挑的行,所以這三列的規則收窄到「那一行沒有二元或前綴運算式」的形狀(`total += a * b`、`if (a && b)` 這種行仍由既有列挑)。API 類的新列照等級表本來就排在運算子、空值、刪陳述各列之前(同第二批),這一層不另外收窄;同一行有新舊兩個 API 列時照上面「一行只挑一個」挑錨點最左邊的,所以 `ids.Except(done).First()` 原本挑 `First`(`CS-19`)、加了第三批改挑 `Except`(`CS-112`),`names.Distinct().OrderBy(…)` 原本挑 `OrderBy`(`CS-27`)、改挑拿掉 `Distinct()`(`CS-104`)——真實語料與探針上 0 行,但普通的 LINQ 鏈構造得出,樣本 `choice-batch3.cs` 有六行(`Chains` 那一段五行,加上 `Math.Round(ts.TotalHours / 2.0, MidpointRounding.ToEven)` 原本挑捨入模式 `CS-43`、改挑 `TotalHours` 的 `CS-77`)、測試逐行釘住新舊各挑哪一列。已經處置過的行不受這些影響:行指紋只看那一行與前後各兩行的原文、不含列號,放行與殺掉的紀錄原樣沿用、新壞法不會在那一行再跑;存活的行會用新壞法重跑,跑不出結果的行一律重跑。`CS-81` 跟 `CS-9` 不會挑到同一點:`CS-81` 只認直接坐在條件位置上的識別字、成員存取、呼叫,`!x` 坐在條件位置上的是前綴運算式(`CS-9` 的事)。
+ 
+-第三批(`CS-76` 起,2026-12-08):常見業務寫法的兄弟互換 `CS-76` 到 `CS-120` 共 45 列,候選來源是 2026-12-08 的調研(主表 60 項與查詢語句 Q1 到 Q17),收列標準同第二批。每列都在 2026-12-08 經引擎實跑(`choice-points` 列出、`choice-kill` 套上壞法、建置、跑測試;.NET 9 類別庫加 xUnit、EF Core 9 加 SQLite,另有一份「警告當錯誤加可空啟用」的變體)。規則照類別放:API 類進 `api.yml`、複合指派進 `aor.yml`、條件取反進 `uoi.yml`;樣本是 `samples/choice-batch3.cs`。只做單方向的列(`TotalMinutes` 一族、`Truncate`、`UtcDateTime`、`AddMonths`、`Sum`、`Average`、`Except`、`Last` 一族、捨入補模式、`GetValueOrDefault()`)反方向要型別資訊或要動既有列,不收。既有列優先:`CS-81`(條件取反)、`CS-82`、`CS-83`(複合指派)跟既有的運算子列同一級,同一行兩邊都命中時引擎照類別打亂與錨點位置決定、新列會搶走既有列原本挑的行,所以這三列的規則收窄到「那一行沒有二元或前綴運算式」的形狀(`total += a * b`、`if (a && b)` 這種行仍由既有列挑);API 類的新列照等級表本來就排在運算子、空值、刪陳述各列之前(同第二批),這一層不另外收窄。試過、沒收的五種壞法(不佔列號):`ThenBy(…)` 整個呼叫拿掉(跟 `CS-90` 命中同一個錨點、永遠蓋掉它)、`Take($N)` 換 `Take($N + 1)`(同一行一定有 `CS-26` 的 `Take`、錨點在前,永遠挑不到)、`Contains` 換 `StartsWith`(集合的 `Contains` 沒有 `StartsWith`,實跑 7 個形狀 4 個編不過,CS1929)、`++` 與 `--` 互換兩種(引擎把整個節點換成樣板時會加括號,`(x--);` 不是合法陳述,CS0201,實跑 9 個形狀 4 個編不過)。已知會編不過的特殊寫法(實跑):自訂型別有同名成員卻沒有兄弟(`r.TotalMinutes`,CS1061;`c.Sum(1, 2)`,CS1501)、樣式比對帶小數常數(`t.TotalMinutes is > 45.5`,CS0266)、`+=` 左邊是字串變數而右邊看不出是字串(CS0019)、`Math.Round(x, mode)` 第二個引數是捨入模式的變數(CS1503)、`IList<T>.IndexOf`(介面沒有 `LastIndexOf`,CS1929)、switch 運算式分支樣式上的 `EntityState` 成員(CS8510)。專案把警告當錯誤又啟用可空時,`GetValueOrDefault()` 換 `.Value` 那一列每一點都編不過(CS8629),其餘各列跟一般設定的結果一樣。`CS-82`、`CS-83` 的候選寫 `$A - $B`、`$A + $B`:引擎在兩個運算元中間只認得 `+` 或 `-` 那一個字元,換掉它、後面的 `=` 留著,實際換出來是 `-=`、`+=`。`CS-81` 跟 `CS-9` 不會挑到同一點:`CS-81` 只認直接坐在條件位置上的識別字、成員存取、呼叫,`!x` 坐在條件位置上的是前綴運算式(`CS-9` 的事)。
++第三批已知限制與處置(規則改了要重跑計劃〈開工前硬門〉;完整清單與量到的數字在計劃〈實務隱患〉):
++- 壞法編不過的形狀。每一筆都記成「壞法編不過」、都會擋推送,要人逐行放行(理由寫「不適用」),不只是多花幾秒:自訂型別有同名成員卻沒有兄弟(`r.TotalMinutes`,CS1061;`c.Sum(1, 2)`,CS1501)、樣式比對帶小數常數(`t.TotalMinutes is > 45.5`,CS0266)、`+=` 左右都是字串變數(`msg += other`,CS0019;型別前提只擋得到字面值)、`Math.Round(x, mode)` 第二個引數是捨入模式的變數(CS1503)、`IList<T>.IndexOf`(介面沒有 `LastIndexOf`,CS1929)、兄弟寫法回整數而下游把它交給 `Math.Round`、`Math.Ceiling`、`Math.Floor`(`var m = ts.TotalMinutes;` 之後 `Math.Ceiling(m)`、`var avg = xs.Average();` 之後 `Math.Round(avg, 2)`,CS0121;`CS-76` 到 `CS-80`、`CS-103`。直接寫在帶捨入模式的 `Math.Round` 引數裡的那一種,規則已經排除)。
++- 專案啟用可空又把警告當錯誤時另外多兩種:`CS-117`(`GetValueOrDefault()` 換 `.Value`)每一點都編不過(CS8629),這種專案改到這種寫法的每一行都要放行一次;`CS-81` 取反之後,原本靠條件保證非空的變數變成可能是 null(`if (d.TryGetValue(k, out var v)) { … v.Length … }`,CS8602)。
++- 一定存活、要人放行的形狀:`#if` 沒啟用的分支裡的程式(引擎照挑,編譯器看不到那一段);`CS-81` 遇到測試翻不了的自訂環境或功能旗標檢查(規則只讓開 `IsEnabled`、`disposing` 與 `IsDevelopment` 一族)。
++- 事件接線認不出來、照挑的形狀(`CS-82`、`CS-83` 只看結構):處理器與事件都宣告在別的檔(基底類別、partial 的另一半、別的型別的事件接別的物件的方法)、兩個委派變數相加(`cb += act`)。反方向會漏挑的:數值累減的右邊剛好跟同一個型別裡某個方法同名(`total -= item.Count`,而這個類別自己有 `Count()` 方法)。
++- 迴圈游標認不出來、壞法會跑到逾時的形狀:游標不在 `for` 的更新式、名字也不在 `while`/`do`-`while` 的條件裡(條件是 `HasMore()` 這種呼叫,游標在別處加)。
++- 既有列優先的已知漏網(規則認不得「同一行」,只能用語法結構近似;真實語料上 0 行,不只這幾種):`if (flag) { n = n + 1; } else {`、`n = n + 1; if (flag)`、`if (flag ? true : false) n = n + 1;`(`CS-81` 搶到算術列的行)、`total += a; x = b * c;`(兩句寫在同一行,`CS-82` 搶到)、`if (xs.Length > 0) while (ok) total -= a;`(兩層沒大括號的巢狀)。反方向該挑沒挑的:沒大括號的本體寫在下一行、而外層陳述裡有二元運算式(`if (a > b)` 換行接 `total += 1;`)。
++- 沒有列可挑的:LINQ 查詢語法的 `orderby … descending`(`CS-90`、`CS-91` 只認方法呼叫式)。
++
++已撤列號:CS-49、CS-57、CS-66、CS-69、CS-70、CS-71
+ 
+ | 列號 | 類別 | ast-grep 規則 | 錨點 | 候選壞法 | 型別前提 | 需補的 import | 對應決策表 | 為什麼行為不同 | 出處 |
+ |---|---|---|---|---|---|---|---|---|---|
+@@ -138,51 +149,51 @@ CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=`
+ | CS-73 | API | `api.yml` `Math.Round($A, $B, MidpointRounding.$M)`(`$M` 只收 `ToZero`、`ToNegativeInfinity`、`ToPositiveInfinity`;`ToEven` 拿掉等價、`AwayFromZero` 歸 CS-44) | 運算元起始 | `Math.Round($A, $B)` | (無) | (無) | D-15 | 問「這個數字是一律捨去(或一律進位),還是就近取整?」:拿掉捨入模式後變成就近取整(四捨六入五成雙),尾數在另一邊的結果不同(CS-59 的 `Math.Round` 版) | 微軟 MidpointRounding 文件 https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding ;計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(五種模式各拿掉一次,結果跟 CS-59 逐項相同——`ToEven` 存活、`AwayFromZero` 只被中點測試殺、三種無條件模式被中點與「尾數在另一邊」的一般值測試殺;`double` 多載的 `AwayFromZero` 也只被中點測試殺) |
+ | CS-74 | API | `api.yml` 成員存取 `CultureInfo.InvariantCulture` 的成員名 | 方法名 | `CurrentCulture` | (無) | (無) | — | 問「這個字串是寫檔、送外部系統、拿去簽章的,還是給當地使用者看的?」:千分位與小數點從固定格式變成照機器的地區設定 | 計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(測試把文化設成 de-DE 時紅——格式化出來變 1.234,50、讀回 1,234.50 丟格式錯;設成 en-US 與不設文化的照綠;CS-60 的反方向) |
+ | CS-75 | API | `api.yml` 成員存取 `MidpointRounding.ToZero`、`ToNegativeInfinity`、`ToPositiveInfinity` 的成員名(寫在三個引數的 `decimal.Round`、`Math.Round` 裡的不收,歸 CS-59、CS-73) | 方法名 | `AwayFromZero` | (無) | (無) | D-15 | 問「一律捨去(或一律進位),還是四捨五入?」:無條件捨去或進位對上四捨五入,尾數在另一邊的結果不同 | 微軟 MidpointRounding 文件 https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding ;計劃〈實測〉〈開工前硬門〉與驗證筆記「Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門」(兩個引數的 `Math.Round`、`decimal.Round`、`double` 多載三種寫法各換一次,都被「尾數在另一邊」的一般值測試殺掉,尾數在同一邊與整數結果的照綠;三個引數的寫法也實測過會被殺,但那裡跟 CS-59、CS-73 問同一題,所以排除) |
+-| CS-76 | API | `api.yml` 沒被呼叫的成員名 `TotalDays`(`$R.TotalDays`、`$R?.TotalDays`;指派左邊、被呼叫的不收) | 方法名 | `Days` | (無) | (無) | — | 問「要的是換算成同一個單位的總量,還是時分秒裡的那一格?」:`TotalDays` 是整段時間換算的總量(帶小數),`Days` 只有整數天(不滿一天的部分丟掉;天是最大的一格,不會歸零重數);只做這個方向 | 微軟 TimeSpan 文件 https://learn.microsoft.com/en-us/dotnet/api/system.timespan.totaldays ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-77 | API | `api.yml` 沒被呼叫的成員名 `TotalHours`(`$R.TotalHours`、`$R?.TotalHours`;指派左邊、被呼叫的不收) | 方法名 | `Hours` | (無) | (無) | — | 問「要的是換算成同一個單位的總量,還是時分秒裡的那一格?」:`TotalHours` 是整段時間換算的總量(帶小數),`Hours` 只是拆開後那一格的整數(超過進位就歸零重數);只做這個方向 | 微軟 TimeSpan 文件 https://learn.microsoft.com/en-us/dotnet/api/system.timespan.totalhours ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-78 | API | `api.yml` 沒被呼叫的成員名 `TotalMinutes`(`$R.TotalMinutes`、`$R?.TotalMinutes`;指派左邊、被呼叫的不收) | 方法名 | `Minutes` | (無) | (無) | — | 問「要的是換算成同一個單位的總量,還是時分秒裡的那一格?」:`TotalMinutes` 是整段時間換算的總量(帶小數),`Minutes` 只是拆開後那一格的整數(超過進位就歸零重數);只做這個方向 | 微軟 TimeSpan 文件 https://learn.microsoft.com/en-us/dotnet/api/system.timespan.totalminutes ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-79 | API | `api.yml` 沒被呼叫的成員名 `TotalSeconds`(`$R.TotalSeconds`、`$R?.TotalSeconds`;指派左邊、被呼叫的不收) | 方法名 | `Seconds` | (無) | (無) | — | 問「要的是換算成同一個單位的總量,還是時分秒裡的那一格?」:`TotalSeconds` 是整段時間換算的總量(帶小數),`Seconds` 只是拆開後那一格的整數(超過進位就歸零重數);只做這個方向 | 微軟 TimeSpan 文件 https://learn.microsoft.com/en-us/dotnet/api/system.timespan.totalseconds ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-80 | API | `api.yml` 沒被呼叫的成員名 `TotalMilliseconds`(`$R.TotalMilliseconds`、`$R?.TotalMilliseconds`;指派左邊、被呼叫的不收) | 方法名 | `Milliseconds` | (無) | (無) | — | 問「要的是換算成同一個單位的總量,還是時分秒裡的那一格?」:`TotalMilliseconds` 是整段時間換算的總量(帶小數),`Milliseconds` 只是拆開後那一格的整數(超過進位就歸零重數);只做這個方向 | 微軟 TimeSpan 文件 https://learn.microsoft.com/en-us/dotnet/api/system.timespan.totalmilliseconds ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-81 | UOI | `uoi.yml` if/while/do-while 條件、`? :` 的條件位置上的簡單識別字、成員存取或呼叫(本來就帶 `!` 的由 CS-9 收;`&&`、`\|\|` 的運算元不收;條件那一行另有二元或前綴運算式的不收,讓既有的運算子列先挑) | 運算元起始 | `!$X` | (無) | (無) | — | 問「這個條件成立時才做,還是不成立時才做?」:加上否定,條件整個反過來(該放行的擋下、該擋的放行) | 論文表 1 UOI(b → !b);Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ ;同 Kotlin 型錄 C-17;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-82 | AOR | `aor.yml` `$A += $B`(`for` 更新式、右邊是 lambda、匿名方法、`new …`、名字像事件處理器的不收;指派裡或同一句另有二元、前綴運算式的不收,讓既有的運算子列先挑)。候選欄的 `$A - $B` 實際換出來是 `$A -= $B` | 運算子 | `$A - $B` | 運算元是字串 | (無) | — | 問「這裡是加上去還是扣掉?」:累加變成累減(餘額、庫存、累計的方向反了);候選寫 `$A - $B` 是引擎只換運算子記號的第一個字元,`+=` 變 `-=` | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Assignment Statements);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-83 | AOR | `aor.yml` `$A -= $B`(排除同 CS-82)。候選欄的 `$A + $B` 實際換出來是 `$A += $B` | 運算子 | `$A + $B` | 運算元是字串 | (無) | — | 問「這裡是扣掉還是加上去?」:累減變成累加;候選寫 `$A + $B` 的理由同 CS-82 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Assignment Statements);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-84 | API | `api.yml` `Math.Round($A, $B)`沒寫捨入模式(第二個引數本身是 `MidpointRounding.…` 的不收) | 運算元起始 | `Math.Round($A, $B, MidpointRounding.AwayFromZero)` | (無) | (無) | D-15 | 問「剛好一半時怎麼進位?」:沒寫模式吃框架預設的四捨六入五成雙(2.5 變 2),補上 `AwayFromZero` 是一般說的四捨五入(2.5 變 3) | 微軟 Math.Round 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.round ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-85 | API | `api.yml` `Math.Round($A)`沒寫捨入模式(第二個引數本身是 `MidpointRounding.…` 的不收) | 運算元起始 | `Math.Round($A, MidpointRounding.AwayFromZero)` | (無) | (無) | D-15 | 問「剛好一半時怎麼進位?」:沒寫模式吃框架預設的四捨六入五成雙(2.5 變 2),補上 `AwayFromZero` 是一般說的四捨五入(2.5 變 3) | 微軟 Math.Round 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.round ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-86 | API | `api.yml` `decimal.Round($A, $B)`(`Decimal.Round` 同)沒寫捨入模式(第二個引數本身是 `MidpointRounding.…` 的不收) | 運算元起始 | `decimal.Round($A, $B, MidpointRounding.AwayFromZero)` | (無) | (無) | D-15 | 問「剛好一半時怎麼進位?」:沒寫模式吃框架預設的四捨六入五成雙(2.5 變 2),補上 `AwayFromZero` 是一般說的四捨五入(2.5 變 3) | 微軟 Math.Round 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.round ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-87 | API | `api.yml` `decimal.Round($A)`(`Decimal.Round` 同)沒寫捨入模式(第二個引數本身是 `MidpointRounding.…` 的不收) | 運算元起始 | `decimal.Round($A, MidpointRounding.AwayFromZero)` | (無) | (無) | D-15 | 問「剛好一半時怎麼進位?」:沒寫模式吃框架預設的四捨六入五成雙(2.5 變 2),補上 `AwayFromZero` 是一般說的四捨五入(2.5 變 3) | 微軟 Math.Round 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.round ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-88 | API | `api.yml` 成員存取 `StringComparer.Ordinal` 的成員名 | 方法名 | `OrdinalIgnoreCase` | (無) | (無) | — | 問「當鍵或去重時,大小寫不同算不算同一個?」:分大小寫對上不分大小寫(字典鍵、`Distinct`、`Contains` 的比較器) | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-89 | API | `api.yml` 成員存取 `StringComparer.OrdinalIgnoreCase` 的成員名 | 方法名 | `Ordinal` | (無) | (無) | — | 問「當鍵或去重時,大小寫不同算不算同一個?」:不分大小寫對上分大小寫(字典鍵、`Distinct`、`Contains` 的比較器) | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-90 | API | `api.yml` 被呼叫的成員名 `ThenBy`(`$R.ThenBy(…)`、`$R?.ThenBy(…)`) | 方法名 | `ThenByDescending`、`OrderBy` | (無) | (無) | — | 問「同分時次要排序是由小到大還是由大到小?這個鍵是次要還是要蓋掉前面的排序?」:次鍵方向相反;換成 `OrderBy` 會變成新的主排序、前面排好的順序作廢 | 微軟 Enumerable.ThenBy 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.thenby ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-91 | API | `api.yml` 被呼叫的成員名 `ThenByDescending`(`$R.ThenByDescending(…)`、`$R?.ThenByDescending(…)`) | 方法名 | `ThenBy` | (無) | (無) | — | 問「同分時次要排序是由大到小還是由小到大?」:次鍵方向相反 | 微軟 Enumerable.ThenBy 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.thenby ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-92 | API | `api.yml` 成員存取 `JsonIgnoreCondition.WhenWritingNull` 的成員名(寫在屬性 `[JsonIgnore(Condition = …)]` 引數裡的不收) | 方法名 | `WhenWritingDefault` | (無) | (無) | — | 問「值是 0、false 的欄位要不要輸出?」:只略過 null 對上連 0、false 這種預設值也略過(對方收不到欄位) | 微軟 System.Text.Json 略過屬性 https://learn.microsoft.com/en-us/dotnet/standard/serialization/system-text-json/ignore-properties ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-93 | API | `api.yml` 成員存取 `JsonIgnoreCondition.WhenWritingDefault` 的成員名(寫在屬性 `[JsonIgnore(Condition = …)]` 引數裡的不收) | 方法名 | `WhenWritingNull` | (無) | (無) | — | 問「值是 0、false 的欄位要不要輸出?」:連 0、false 也略過對上只略過 null | 微軟 System.Text.Json 略過屬性 https://learn.microsoft.com/en-us/dotnet/standard/serialization/system-text-json/ignore-properties ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-94 | API | `api.yml` 成員存取 `StringSplitOptions.RemoveEmptyEntries` 的成員名 | 方法名 | `None` | (無) | (無) | — | 問「連續分隔符或頭尾分隔符切出來的空字串要不要留?」:丟掉空字串對上留著(欄位位置會位移) | 微軟 StringSplitOptions 文件 https://learn.microsoft.com/en-us/dotnet/api/system.stringsplitoptions ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-95 | API | `api.yml` 成員存取 `StringSplitOptions.None` 的成員名 | 方法名 | `RemoveEmptyEntries` | (無) | (無) | — | 問「連續分隔符或頭尾分隔符切出來的空字串要不要留?」:留著空字串對上丟掉 | 微軟 StringSplitOptions 文件 https://learn.microsoft.com/en-us/dotnet/api/system.stringsplitoptions ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-96 | API | `api.yml` 被呼叫的成員名 `Truncate`(`$R.Truncate(…)`;`Math.Truncate`、`decimal.Truncate` 都算) | 方法名 | `Floor` | (無) | (無) | — | 問「負數(退款、沖銷)去掉小數時往零靠還是往下?」:正數兩者相同,負數差 1(-2.5 去尾是 -2、無條件捨去是 -3);只做這個方向 | 微軟 Math.Truncate 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.truncate ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-97 | API | `api.yml` 被呼叫的成員名 `Last`(`$R.Last(…)`、`$R?.Last(…)`) | 方法名 | `First` | (無) | (無) | — | 問「要的是排序後最後一筆(最新)還是第一筆(最舊)?」:取到另一頭那一筆 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ:Last → First);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-98 | API | `api.yml` 被呼叫的成員名 `LastOrDefault`(`$R.LastOrDefault(…)`、`$R?.LastOrDefault(…)`) | 方法名 | `FirstOrDefault` | (無) | (無) | — | 問「要的是排序後最後一筆(最新)還是第一筆(最舊)?」:取到另一頭那一筆 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ:Last → First);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-99 | API | `api.yml` 被呼叫的成員名 `LastAsync`(`$R.LastAsync(…)`、`$R?.LastAsync(…)`) | 方法名 | `FirstAsync` | (無) | (無) | — | 問「要的是排序後最後一筆(最新)還是第一筆(最舊)?」:取到另一頭那一筆 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ:Last → First);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-100 | API | `api.yml` 被呼叫的成員名 `LastOrDefaultAsync`(`$R.LastOrDefaultAsync(…)`、`$R?.LastOrDefaultAsync(…)`) | 方法名 | `FirstOrDefaultAsync` | (無) | (無) | — | 問「要的是排序後最後一筆(最新)還是第一筆(最舊)?」:取到另一頭那一筆 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ:Last → First);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-101 | API | `api.yml` 沒被呼叫的成員名 `UtcDateTime`(`$R.UtcDateTime`、`$R?.UtcDateTime`;指派左邊不收) | 方法名 | `DateTime` | (無) | (無) | — | 問「存下來、拿去比的是換算成 UTC 的時刻,還是對方當地的牆上時間?」:`.DateTime` 不看時差、直接丟掉(同一刻、不同時差會得到不同值);不看機器時區;只做這個方向 | 微軟 DateTimeOffset.DateTime 文件 https://learn.microsoft.com/en-us/dotnet/api/system.datetimeoffset.datetime ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-102 | API | `api.yml` 被呼叫的成員名 `Sum`(`$R.Sum(…)`、`$R?.Sum(…)`) | 方法名 | `Max` | (無) | (無) | — | 問「要的是加總還是其中最大的一筆?空的時候算 0 還是算錯誤?」:加總變成取最大;空集合時 `Sum` 回 0、`Max` 對不可空值型別丟例外 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ:Sum → Max);微軟 Enumerable.Sum 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.sum ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-103 | API | `api.yml` 被呼叫的成員名 `Average`(`$R.Average(…)`、`$R?.Average(…)`) | 方法名 | `Min` | (無) | (無) | — | 問「要的是平均還是其中最小的一筆?」:平均變成取最小 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ:Average → Min);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-104 | API | `api.yml` `$A.Distinct()`(不帶引數) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「重複的要不要去掉?」:少了去重,同一筆出現多次(筆數、加總跟著變;要有重複的測試資料才分得出) | SQL 變異運算子 SEL(Tuya 等 2007,轉引 Derezińska 2009 表一 https://archive.fedcsis.org/proceedings/2009/PTI/pliks/178.pdf );2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-105 | API | `api.yml` `$A.DefaultIfEmpty()`(不帶引數) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「沒有對應資料的主檔(沒下過單的客戶)要不要出現在結果裡?」:少了它,左連接變內連接、沒有對應的那幾列不見;單獨用時空集合不再補一筆預設值 | SQL 變異運算子 JOI(同 CS-104 出處);微軟 EF Core 複雜查詢 https://learn.microsoft.com/en-us/ef/core/querying/complex-query-operators ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-106 | API | `api.yml` 被呼叫的成員名 `TrimStart`(`$R.TrimStart(…)`、`$R?.TrimStart(…)`) | 方法名 | `TrimEnd` | (無) | (無) | — | 問「要去掉的是開頭還是結尾的字元?」:去掉的那一邊不同 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-107 | API | `api.yml` 被呼叫的成員名 `TrimEnd`(`$R.TrimEnd(…)`、`$R?.TrimEnd(…)`) | 方法名 | `TrimStart` | (無) | (無) | — | 問「要去掉的是開頭還是結尾的字元?」:去掉的那一邊不同 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-108 | API | `api.yml` 被呼叫的成員名 `IndexOf`(`$R.IndexOf(…)`、`$R?.IndexOf(…)`) | 方法名 | `LastIndexOf` | (無) | (無) | — | 問「同一個字出現多次時,要第一個還是最後一個?」:找到的位置不同(副檔名、分隔符取哪一個) | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-109 | API | `api.yml` 被呼叫的成員名 `LastIndexOf`(`$R.LastIndexOf(…)`、`$R?.LastIndexOf(…)`) | 方法名 | `IndexOf` | (無) | (無) | — | 問「同一個字出現多次時,要最後一個還是第一個?」:找到的位置不同 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-110 | API | `api.yml` 被呼叫的成員名 `PadLeft`(`$R.PadLeft(…)`、`$R?.PadLeft(…)`) | 方法名 | `PadRight` | (無) | (無) | — | 問「補字元補在左邊(數字靠右)還是右邊?」:補的那一邊不同 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-111 | API | `api.yml` 被呼叫的成員名 `PadRight`(`$R.PadRight(…)`、`$R?.PadRight(…)`) | 方法名 | `PadLeft` | (無) | (無) | — | 問「補字元補在右邊還是左邊?」:補的那一邊不同 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-112 | API | `api.yml` 被呼叫的成員名 `Except`(`$R.Except(…)`、`$R?.Except(…)`) | 方法名 | `Intersect` | (無) | (無) | — | 問「要的是扣掉這一批之後剩下的,還是兩邊都有的?」:差集變成交集(排除名單變成只留名單) | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-113 | API | `api.yml` 被呼叫的成員名 `TakeWhile`(`$R.TakeWhile(…)`、`$R?.TakeWhile(…)`) | 方法名 | `SkipWhile` | (無) | (無) | — | 問「條件成立的那一段是要留還是要跳過?」:留前段對上跳過前段 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-114 | API | `api.yml` 被呼叫的成員名 `SkipWhile`(`$R.SkipWhile(…)`、`$R?.SkipWhile(…)`) | 方法名 | `TakeWhile` | (無) | (無) | — | 問「條件成立的那一段是要跳過還是要留?」:跳過前段對上留前段 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-115 | API | `api.yml` 被呼叫的成員名 `MaxBy`(`$R.MaxBy(…)`、`$R?.MaxBy(…)`) | 方法名 | `MinBy` | (無) | (無) | — | 問「要的是這個鍵最大的那一筆還是最小的?」:取到另一頭那一筆 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-116 | API | `api.yml` 被呼叫的成員名 `MinBy`(`$R.MinBy(…)`、`$R?.MinBy(…)`) | 方法名 | `MaxBy` | (無) | (無) | — | 問「要的是這個鍵最小的那一筆還是最大的?」:取到另一頭那一筆 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ);2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-117 | API | `api.yml` `$A.GetValueOrDefault()`(不帶引數;`$A?.…` 與帶預設值、帶鍵的不收)。把可空警告當錯誤的專案換上去會編不過(CS8629),這一列在那種專案等於沒有 | 運算元起始 | `$A.Value` | (無) | (無) | — | 問「沒有值的時候當 0(或 false)算下去,還是當錯誤?」:沒值時從默默用預設值變成丟例外 | 微軟 Nullable<T>.GetValueOrDefault 文件 https://learn.microsoft.com/en-us/dotnet/api/system.nullable-1.getvalueordefault ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-118 | API | `api.yml` 成員存取 `EntityState.Modified` 的成員名 | 方法名 | `Unchanged` | (無) | (無) | — | 問「這個接回來的實體,存檔時要不要把它的欄位寫回資料庫?」:標成已修改(整筆寫回)對上標成沒變(不寫) | 微軟 EF Core 斷線實體 https://learn.microsoft.com/en-us/ef/core/saving/disconnected-entities ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-119 | API | `api.yml` 成員存取 `EntityState.Unchanged` 的成員名 | 方法名 | `Modified` | (無) | (無) | — | 問「這個接回來的實體,存檔時要不要把它的欄位寫回資料庫?」:標成沒變(不寫)對上標成已修改(整筆寫回、會蓋掉別人的更新) | 微軟 EF Core 斷線實體 https://learn.microsoft.com/en-us/ef/core/saving/disconnected-entities ;2026-12-08 經引擎實跑(探針 choice-b2) |
+-| CS-120 | API | `api.yml` 被呼叫的成員名 `AddMonths`(`$R.AddMonths(…)`、`$R?.AddMonths(…)`) | 方法名 | `AddDays` | (無) | (無) | — | 問「期限是照月份算(下個月同一天、月底會對齊),還是固定天數?」:加幾個月變成加幾天(差約 30 倍);只做這個方向 | 微軟 DateTime.AddMonths 文件 https://learn.microsoft.com/en-us/dotnet/api/system.datetime.addmonths ;2026-12-08 經引擎實跑(探針 choice-b2) |
++| CS-76 | API | `api.yml` 沒被呼叫的成員名 `TotalDays`(`$R.TotalDays`、`$R?.TotalDays`;指派左邊、被呼叫的不收;直接當寫了捨入模式的 `Math.Round(…, MidpointRounding.…)` 引數的不收:換成整數會模稜兩可,CS0121) | 方法名 | `Days` | (無) | (無) | — | 問「要的是換算成同一個單位的總量,還是時分秒裡的那一格?」:`TotalDays` 是整段時間換算的總量(帶小數),`Days` 只有整數天(不滿一天的部分丟掉;天是最大的一格,不會歸零重數);只做這個方向 | 微軟 TimeSpan 文件 https://learn.microsoft.com/en-us/dotnet/api/system.timespan.totaldays ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-77 | API | `api.yml` 沒被呼叫的成員名 `TotalHours`(`$R.TotalHours`、`$R?.TotalHours`;指派左邊、被呼叫的不收;直接當寫了捨入模式的 `Math.Round(…, MidpointRounding.…)` 引數的不收:換成整數會模稜兩可,CS0121) | 方法名 | `Hours` | (無) | (無) | — | 問「要的是換算成同一個單位的總量,還是時分秒裡的那一格?」:`TotalHours` 是整段時間換算的總量(帶小數),`Hours` 只是拆開後那一格的整數(超過進位就歸零重數);只做這個方向 | 微軟 TimeSpan 文件 https://learn.microsoft.com/en-us/dotnet/api/system.timespan.totalhours ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-78 | API | `api.yml` 沒被呼叫的成員名 `TotalMinutes`(`$R.TotalMinutes`、`$R?.TotalMinutes`;指派左邊、被呼叫的不收;直接當寫了捨入模式的 `Math.Round(…, MidpointRounding.…)` 引數的不收:換成整數會模稜兩可,CS0121) | 方法名 | `Minutes` | (無) | (無) | — | 問「要的是換算成同一個單位的總量,還是時分秒裡的那一格?」:`TotalMinutes` 是整段時間換算的總量(帶小數),`Minutes` 只是拆開後那一格的整數(超過進位就歸零重數);只做這個方向 | 微軟 TimeSpan 文件 https://learn.microsoft.com/en-us/dotnet/api/system.timespan.totalminutes ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-79 | API | `api.yml` 沒被呼叫的成員名 `TotalSeconds`(`$R.TotalSeconds`、`$R?.TotalSeconds`;指派左邊、被呼叫的不收;直接當寫了捨入模式的 `Math.Round(…, MidpointRounding.…)` 引數的不收:換成整數會模稜兩可,CS0121) | 方法名 | `Seconds` | (無) | (無) | — | 問「要的是換算成同一個單位的總量,還是時分秒裡的那一格?」:`TotalSeconds` 是整段時間換算的總量(帶小數),`Seconds` 只是拆開後那一格的整數(超過進位就歸零重數);只做這個方向 | 微軟 TimeSpan 文件 https://learn.microsoft.com/en-us/dotnet/api/system.timespan.totalseconds ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-80 | API | `api.yml` 沒被呼叫的成員名 `TotalMilliseconds`(`$R.TotalMilliseconds`、`$R?.TotalMilliseconds`;指派左邊、被呼叫的不收;直接當寫了捨入模式的 `Math.Round(…, MidpointRounding.…)` 引數的不收:換成整數會模稜兩可,CS0121) | 方法名 | `Milliseconds` | (無) | (無) | — | 問「要的是換算成同一個單位的總量,還是時分秒裡的那一格?」:`TotalMilliseconds` 是整段時間換算的總量(帶小數),`Milliseconds` 只是拆開後那一格的整數(超過進位就歸零重數);只做這個方向 | 微軟 TimeSpan 文件 https://learn.microsoft.com/en-us/dotnet/api/system.timespan.totalmilliseconds ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-81 | UOI | `uoi.yml` if/while/do-while 條件、`? :` 的條件位置上的簡單識別字、成員存取或呼叫(本來就帶 `!` 的由 CS-9 收;`&&`、`\|\|` 的運算元不收;條件那一行另有二元或前綴運算式的不收,讓既有的運算子列先挑;測試翻不了的條件不收:`logger.IsEnabled(…)`、釋放樣式的 `if (disposing)`、主機環境檢查 `IsDevelopment()`、`IsProduction()`、`IsStaging()`、`IsEnvironment(…)`) | 運算元起始 | `!$X` | (無) | (無) | — | 問「這個條件成立時才做,還是不成立時才做?」:加上否定,條件整個反過來(該放行的擋下、該擋的放行) | 論文表 1 UOI(b → !b);Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ ;同 Kotlin 型錄 C-17;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-82 | AOR | `aor.yml` `$A += $B`(迴圈游標不收:`for` 的更新式、左邊的名字出現在包住它的 `while`/`do`-`while` 條件裡;事件接線只看結構、不看名字,不收:右邊是 lambda、匿名方法、`new …`,右邊是同一個型別裡宣告的方法或區域函式的名字(方法群組),左邊是同一個型別裡用 `event` 宣告的成員;指派裡或同一句另有二元、前綴運算式的不收,讓既有的運算子列先挑)。型別前提只擋得到字串字面值與字串樣板:左右都是字串變數的 `msg += other` 照挑,換了編不過(CS0019)。候選欄的 `$A - $B` 實際換出來是 `$A -= $B` | 運算子 | `$A - $B` | 運算元是字串 | (無) | — | 問「這裡是加上去還是扣掉?」:累加變成累減(餘額、庫存、累計的方向反了);候選寫 `$A - $B` 是引擎只換運算子記號的第一個字元,`+=` 變 `-=` | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Assignment Statements);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-83 | AOR | `aor.yml` `$A -= $B`(排除同 CS-82)。候選欄的 `$A + $B` 實際換出來是 `$A += $B` | 運算子 | `$A + $B` | 運算元是字串 | (無) | — | 問「這裡是扣掉還是加上去?」:累減變成累加;候選寫 `$A + $B` 的理由同 CS-82 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (Assignment Statements);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-84 | API | `api.yml` `Math.Round($A, $B)`沒寫捨入模式(第二個引數本身是 `MidpointRounding.…` 的不收) | 運算元起始 | `Math.Round($A, $B, MidpointRounding.AwayFromZero)` | (無) | (無) | D-15 | 問「剛好一半時怎麼進位?」:沒寫模式吃框架預設的四捨六入五成雙(2.5 變 2),補上 `AwayFromZero` 是一般說的四捨五入(2.5 變 3) | 微軟 Math.Round 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.round ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-85 | API | `api.yml` `Math.Round($A)`沒寫捨入模式(第二個引數本身是 `MidpointRounding.…` 的不收) | 運算元起始 | `Math.Round($A, MidpointRounding.AwayFromZero)` | (無) | (無) | D-15 | 問「剛好一半時怎麼進位?」:沒寫模式吃框架預設的四捨六入五成雙(2.5 變 2),補上 `AwayFromZero` 是一般說的四捨五入(2.5 變 3) | 微軟 Math.Round 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.round ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-86 | API | `api.yml` `decimal.Round($A, $B)`(`Decimal.Round` 同)沒寫捨入模式(第二個引數本身是 `MidpointRounding.…` 的不收) | 運算元起始 | `decimal.Round($A, $B, MidpointRounding.AwayFromZero)` | (無) | (無) | D-15 | 問「剛好一半時怎麼進位?」:沒寫模式吃框架預設的四捨六入五成雙(2.5 變 2),補上 `AwayFromZero` 是一般說的四捨五入(2.5 變 3) | 微軟 Math.Round 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.round ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-87 | API | `api.yml` `decimal.Round($A)`(`Decimal.Round` 同)沒寫捨入模式(第二個引數本身是 `MidpointRounding.…` 的不收) | 運算元起始 | `decimal.Round($A, MidpointRounding.AwayFromZero)` | (無) | (無) | D-15 | 問「剛好一半時怎麼進位?」:沒寫模式吃框架預設的四捨六入五成雙(2.5 變 2),補上 `AwayFromZero` 是一般說的四捨五入(2.5 變 3) | 微軟 Math.Round 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.round ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-88 | API | `api.yml` 成員存取 `StringComparer.Ordinal` 的成員名 | 方法名 | `OrdinalIgnoreCase` | (無) | (無) | — | 問「當鍵或去重時,大小寫不同算不算同一個?」:分大小寫對上不分大小寫(字典鍵、`Distinct`、`Contains` 的比較器) | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-89 | API | `api.yml` 成員存取 `StringComparer.OrdinalIgnoreCase` 的成員名 | 方法名 | `Ordinal` | (無) | (無) | — | 問「當鍵或去重時,大小寫不同算不算同一個?」:不分大小寫對上分大小寫(字典鍵、`Distinct`、`Contains` 的比較器) | 微軟字串比較最佳做法 https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-90 | API | `api.yml` 被呼叫的成員名 `ThenBy`(`$R.ThenBy(…)`、`$R?.ThenBy(…)`) | 方法名 | `ThenByDescending`、`OrderBy` | (無) | (無) | — | 問「同分時次要排序是由小到大還是由大到小?這個鍵是次要還是要蓋掉前面的排序?」:次鍵方向相反;換成 `OrderBy` 會變成新的主排序、前面排好的順序作廢 | 微軟 Enumerable.ThenBy 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.thenby ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-91 | API | `api.yml` 被呼叫的成員名 `ThenByDescending`(`$R.ThenByDescending(…)`、`$R?.ThenByDescending(…)`) | 方法名 | `ThenBy` | (無) | (無) | — | 問「同分時次要排序是由大到小還是由小到大?」:次鍵方向相反 | 微軟 Enumerable.ThenBy 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.thenby ;Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-92 | API | `api.yml` 成員存取 `JsonIgnoreCondition.WhenWritingNull` 的成員名(寫在屬性層級的 `[JsonIgnore(Condition = …)]` 引數裡的不收;原始碼產生器的全域設定 `[JsonSourceGenerationOptions(DefaultIgnoreCondition = …)]` 照收) | 方法名 | `WhenWritingDefault` | (無) | (無) | — | 問「值是 0、false 的欄位要不要輸出?」:只略過 null 對上連 0、false 這種預設值也略過(對方收不到欄位) | 微軟 System.Text.Json 略過屬性 https://learn.microsoft.com/en-us/dotnet/standard/serialization/system-text-json/ignore-properties ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-93 | API | `api.yml` 成員存取 `JsonIgnoreCondition.WhenWritingDefault` 的成員名(寫在屬性層級的 `[JsonIgnore(Condition = …)]` 引數裡的不收;原始碼產生器的全域設定 `[JsonSourceGenerationOptions(DefaultIgnoreCondition = …)]` 照收) | 方法名 | `WhenWritingNull` | (無) | (無) | — | 問「值是 0、false 的欄位要不要輸出?」:連 0、false 也略過對上只略過 null | 微軟 System.Text.Json 略過屬性 https://learn.microsoft.com/en-us/dotnet/standard/serialization/system-text-json/ignore-properties ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-94 | API | `api.yml` 成員存取 `StringSplitOptions.RemoveEmptyEntries` 的成員名 | 方法名 | `None` | (無) | (無) | — | 問「連續分隔符或頭尾分隔符切出來的空字串要不要留?」:丟掉空字串對上留著(欄位位置會位移) | 微軟 StringSplitOptions 文件 https://learn.microsoft.com/en-us/dotnet/api/system.stringsplitoptions ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-95 | API | `api.yml` 成員存取 `StringSplitOptions.None` 的成員名 | 方法名 | `RemoveEmptyEntries` | (無) | (無) | — | 問「連續分隔符或頭尾分隔符切出來的空字串要不要留?」:留著空字串對上丟掉 | 微軟 StringSplitOptions 文件 https://learn.microsoft.com/en-us/dotnet/api/system.stringsplitoptions ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-96 | API | `api.yml` 被呼叫的成員名 `Truncate`,接收者是 `Math`、`decimal`、`Decimal`(可帶 `System.`)才收(`Math.Truncate(…)`、`decimal.Truncate(…)`;自訂的 `Truncate` 擴充方法沒有 `Floor` 這個兄弟,不收) | 方法名 | `Floor` | (無) | (無) | — | 問「負數(退款、沖銷)去掉小數時往零靠還是往下?」:正數兩者相同,負數差 1(-2.5 去尾是 -2、無條件捨去是 -3);只做這個方向 | 微軟 Math.Truncate 文件 https://learn.microsoft.com/en-us/dotnet/api/system.math.truncate ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-97 | API | `api.yml` 被呼叫的成員名 `Last`(`$R.Last(…)`、`$R?.Last(…)`) | 方法名 | `First` | (無) | (無) | — | 問「要的是排序後最後一筆(最新)還是第一筆(最舊)?」:取到另一頭那一筆 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ:Last → First);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-98 | API | `api.yml` 被呼叫的成員名 `LastOrDefault`(`$R.LastOrDefault(…)`、`$R?.LastOrDefault(…)`) | 方法名 | `FirstOrDefault` | (無) | (無) | — | 問「要的是排序後最後一筆(最新)還是第一筆(最舊)?」:取到另一頭那一筆 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ:Last → First);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-99 | API | `api.yml` 被呼叫的成員名 `LastAsync`(`$R.LastAsync(…)`、`$R?.LastAsync(…)`) | 方法名 | `FirstAsync` | (無) | (無) | — | 問「要的是排序後最後一筆(最新)還是第一筆(最舊)?」:取到另一頭那一筆 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ:Last → First);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-100 | API | `api.yml` 被呼叫的成員名 `LastOrDefaultAsync`(`$R.LastOrDefaultAsync(…)`、`$R?.LastOrDefaultAsync(…)`) | 方法名 | `FirstOrDefaultAsync` | (無) | (無) | — | 問「要的是排序後最後一筆(最新)還是第一筆(最舊)?」:取到另一頭那一筆 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ:Last → First);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-101 | API | `api.yml` 沒被呼叫的成員名 `UtcDateTime`(`$R.UtcDateTime`、`$R?.UtcDateTime`;指派左邊不收) | 方法名 | `DateTime` | (無) | (無) | — | 問「存下來、拿去比的是換算成 UTC 的時刻,還是對方當地的牆上時間?」:`.DateTime` 不看時差、直接丟掉(同一刻、不同時差會得到不同值);不看機器時區;只做這個方向 | 微軟 DateTimeOffset.DateTime 文件 https://learn.microsoft.com/en-us/dotnet/api/system.datetimeoffset.datetime ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-102 | API | `api.yml` 被呼叫的成員名 `Sum`(`$R.Sum(…)`、`$R?.Sum(…)`) | 方法名 | `Max` | (無) | (無) | — | 問「要的是加總還是其中最大的一筆?空的時候算 0 還是算錯誤?」:加總變成取最大;空集合時 `Sum` 回 0、`Max` 對不可空值型別丟例外 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ:Sum → Max);微軟 Enumerable.Sum 文件 https://learn.microsoft.com/en-us/dotnet/api/system.linq.enumerable.sum ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-103 | API | `api.yml` 被呼叫的成員名 `Average`(`$R.Average(…)`、`$R?.Average(…)`) | 方法名 | `Min` | (無) | (無) | — | 問「要的是平均還是其中最小的一筆?」:平均變成取最小 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ:Average → Min);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-104 | API | `api.yml` `$A.Distinct()`(不帶引數) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「重複的要不要去掉?」:少了去重,同一筆出現多次(筆數、加總跟著變;要有重複的測試資料才分得出) | SQL 變異運算子 SEL(Tuya 等 2007,轉引 Derezińska 2009 表一 https://archive.fedcsis.org/proceedings/2009/PTI/pliks/178.pdf );2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-105 | API | `api.yml` `$A.DefaultIfEmpty()`(不帶引數) | 整個呼叫 | (拿掉呼叫) | (無) | (無) | — | 問「沒有對應資料的主檔(沒下過單的客戶)要不要出現在結果裡?」:少了它,左連接變內連接、沒有對應的那幾列不見;單獨用時空集合不再補一筆預設值 | SQL 變異運算子 JOI(同 CS-104 出處);微軟 EF Core 複雜查詢 https://learn.microsoft.com/en-us/ef/core/querying/complex-query-operators ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-106 | API | `api.yml` 被呼叫的成員名 `TrimStart`(`$R.TrimStart(…)`、`$R?.TrimStart(…)`) | 方法名 | `TrimEnd` | (無) | (無) | — | 問「要去掉的是開頭還是結尾的字元?」:去掉的那一邊不同 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-107 | API | `api.yml` 被呼叫的成員名 `TrimEnd`(`$R.TrimEnd(…)`、`$R?.TrimEnd(…)`) | 方法名 | `TrimStart` | (無) | (無) | — | 問「要去掉的是開頭還是結尾的字元?」:去掉的那一邊不同 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-108 | API | `api.yml` 被呼叫的成員名 `IndexOf`(`$R.IndexOf(…)`、`$R?.IndexOf(…)`) | 方法名 | `LastIndexOf` | (無) | (無) | — | 問「同一個字出現多次時,要第一個還是最後一個?」:找到的位置不同(副檔名、分隔符取哪一個) | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-109 | API | `api.yml` 被呼叫的成員名 `LastIndexOf`(`$R.LastIndexOf(…)`、`$R?.LastIndexOf(…)`) | 方法名 | `IndexOf` | (無) | (無) | — | 問「同一個字出現多次時,要最後一個還是第一個?」:找到的位置不同 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-110 | API | `api.yml` 被呼叫的成員名 `PadLeft`(`$R.PadLeft(…)`、`$R?.PadLeft(…)`) | 方法名 | `PadRight` | (無) | (無) | — | 問「補字元補在左邊(數字靠右)還是右邊?」:補的那一邊不同 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-111 | API | `api.yml` 被呼叫的成員名 `PadRight`(`$R.PadRight(…)`、`$R?.PadRight(…)`) | 方法名 | `PadLeft` | (無) | (無) | — | 問「補字元補在右邊還是左邊?」:補的那一邊不同 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (String Methods);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-112 | API | `api.yml` 被呼叫的成員名 `Except`(`$R.Except(…)`、`$R?.Except(…)`) | 方法名 | `Intersect` | (無) | (無) | — | 問「要的是扣掉這一批之後剩下的,還是兩邊都有的?」:差集變成交集(排除名單變成只留名單) | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-113 | API | `api.yml` 被呼叫的成員名 `TakeWhile`(`$R.TakeWhile(…)`、`$R?.TakeWhile(…)`) | 方法名 | `SkipWhile` | (無) | (無) | — | 問「條件成立的那一段是要留還是要跳過?」:留前段對上跳過前段 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-114 | API | `api.yml` 被呼叫的成員名 `SkipWhile`(`$R.SkipWhile(…)`、`$R?.SkipWhile(…)`) | 方法名 | `TakeWhile` | (無) | (無) | — | 問「條件成立的那一段是要跳過還是要留?」:跳過前段對上留前段 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-115 | API | `api.yml` 被呼叫的成員名 `MaxBy`(`$R.MaxBy(…)`、`$R?.MaxBy(…)`) | 方法名 | `MinBy` | (無) | (無) | — | 問「要的是這個鍵最大的那一筆還是最小的?」:取到另一頭那一筆 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-116 | API | `api.yml` 被呼叫的成員名 `MinBy`(`$R.MinBy(…)`、`$R?.MinBy(…)`) | 方法名 | `MaxBy` | (無) | (無) | — | 問「要的是這個鍵最小的那一筆還是最大的?」:取到另一頭那一筆 | Stryker.NET 壞法清單 https://stryker-mutator.io/docs/stryker-net/mutations/ (LINQ);2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-117 | API | `api.yml` `$A.GetValueOrDefault()`(不帶引數;`$A?.…` 與帶預設值、帶鍵的不收)。啟用可空又把警告當錯誤的專案換上去每一點都編不過(CS8629):這種設定的專案,改到這種寫法的每一行都要放行一次(理由寫「不適用」) | 運算元起始 | `$A.Value` | (無) | (無) | — | 問「沒有值的時候當 0(或 false)算下去,還是當錯誤?」:沒值時從默默用預設值變成丟例外 | 微軟 Nullable<T>.GetValueOrDefault 文件 https://learn.microsoft.com/en-us/dotnet/api/system.nullable-1.getvalueordefault ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-118 | API | `api.yml` 成員存取 `EntityState.Modified` 的成員名(寫在 switch 的 `case` 標籤或分支樣式上、同一個 switch 裡也寫了 `EntityState.Unchanged` 的不收:換了兩個標籤相同,CS0152、CS8510) | 方法名 | `Unchanged` | (無) | (無) | — | 問「這個接回來的實體,存檔時要不要把它的欄位寫回資料庫?」:標成已修改(整筆寫回)對上標成沒變(不寫) | 微軟 EF Core 斷線實體 https://learn.microsoft.com/en-us/ef/core/saving/disconnected-entities ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-119 | API | `api.yml` 成員存取 `EntityState.Unchanged` 的成員名(寫在 switch 的 `case` 標籤或分支樣式上、同一個 switch 裡也寫了 `EntityState.Modified` 的不收) | 方法名 | `Modified` | (無) | (無) | — | 問「這個接回來的實體,存檔時要不要把它的欄位寫回資料庫?」:標成沒變(不寫)對上標成已修改(整筆寫回、會蓋掉別人的更新) | 微軟 EF Core 斷線實體 https://learn.microsoft.com/en-us/ef/core/saving/disconnected-entities ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
++| CS-120 | API | `api.yml` 被呼叫的成員名 `AddMonths`(`$R.AddMonths(…)`、`$R?.AddMonths(…)`) | 方法名 | `AddDays` | (無) | (無) | — | 問「期限是照月份算(下個月同一天、月底會對齊),還是固定天數?」:加幾個月變成加幾天(差約 30 倍);只做這個方向 | 微軟 DateTime.AddMonths 文件 https://learn.microsoft.com/en-us/dotnet/api/system.datetime.addmonths ;2026-12-08 經引擎實跑(計劃〈開工前硬門〉與驗證筆記「Verification/2026-12-08_CSharp選擇點第三批_開工前硬門」) |
+ 
+ ## 乾節點規則
+ 

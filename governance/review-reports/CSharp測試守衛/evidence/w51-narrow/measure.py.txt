@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""量「期望值字面值被改」收窄到期望值位置後會漏多少。
+重用工作三十六 v3c 原型的 sig/split_args/NU_EQ/LIT(唯讀載入),對 hist3b 的 expected-changed(字面值那種)逐筆重算
+「不同的是第幾個引數、斷言頭是什麼」,再對照人工判讀。只讀語料(git show),輸出寫到本目錄。"""
+import sys, json, re, subprocess, collections, glob, os
+W36 = "/private/tmp/claude-501/s/634972713162/scratchpad/w36"
+sys.path.insert(0, W36 + "/tools")
+import common as c
+P = c.load_proto(W36 + "/tools/cs_tg_v3c.py")
+OUTD = os.path.dirname(os.path.abspath(__file__))
+def git(root, *a):
+    return subprocess.run(["git", "-C", root, *a], capture_output=True).stdout.decode("utf-8-sig", "replace").lstrip("﻿")
+EQ_HEAD = re.compile(r"(?:^|\.)(?:Equal|NotEqual|StrictEqual|NotStrictEqual|AreEqual|AreNotEqual|Same|NotSame|AreSame|AreNotSame|Equivalent|AreEquivalent|AreNotEquivalent|StartsWith|EndsWith|Contains|DoesNotContain|Matches|DoesNotMatch)(?:<[^>]*>)?$")
+SHOULD_HEAD = re.compile(r"\.Should(?:\(\))?\.\w+$|\.ShouldBe\w*$|\.ShouldEqual$")
+STRINGASSERT = re.compile(r"(?:^|\.)StringAssert\.\w+$")
+def position_kind(head, idx, nargs, nunit_inner):
+    # 期望值位置的定義(照稿 A 要人裁二的文字):xunit 與 MSTest 是第一個引數、NUnit 是 Is.EqualTo 裡面;訊息引數不算。
+    if nunit_inner: return "expected"
+    if STRINGASSERT.search(head):   # MSTest StringAssert.Contains(value, substring):期望的子字串在第二個
+        return "expected" if idx == 1 else "other"
+    if EQ_HEAD.search(head): return "expected" if idx == 0 and nargs >= 2 else ("message" if idx >= 2 else "actual")
+    if SHOULD_HEAD.search(head): return "expected" if idx == 0 else "message"
+    return "other"
+def analyze(rec):
+    root = os.path.join(c.CORPUS, rec["proj"]); h = rec["commit"]
+    old = git(root, "show", f"{h}^:{rec['old']}"); new = git(root, "show", f"{h}:{rec['file']}")
+    o, n = P.sig(old), P.sig(new); o.pop("\0unparsable", None); n.pop("\0unparsable", None)
+    k = rec["key"]; b = n.get(k); a = o.get(k)
+    if a is None and b is not None:
+        a = next((v for v in o.values() if v.get("bsig") == b.get("bsig")), None)
+    if a is None or b is None: return [dict(err="key-not-found")]
+    out = []
+    rem = list((collections.Counter(a["stm"]) - collections.Counter(b["stm"])).elements())
+    add = list((collections.Counter(b["stm"]) - collections.Counter(a["stm"])).elements())
+    for r in rem:
+        hr, ar = P.split_args(r)
+        for ad in add:
+            ha, aa = P.split_args(ad)
+            if ha == hr and len(aa) == len(ar):
+                d = [(i, x, y) for i, (x, y) in enumerate(zip(ar, aa)) if x != y]
+                if len(d) == 1:
+                    i, x, y = d[0]; mx, my = P.NU_EQ.match(x), P.NU_EQ.match(y); inner = False
+                    if mx and my and mx.group(1) == my.group(1) and mx.group(3) == my.group(3): x, y = mx.group(2), my.group(2); inner = True
+                    if P.LIT.match(x) or P.LIT.match(y):
+                        out.append(dict(head=hr, idx=i, nargs=len(ar), inner=inner, x=x[:80], y=y[:80], pos=position_kind(hr, i, len(ar), inner)))
+    return out or [dict(err="no-literal-pair-recomputed")]
+recs = []
+for f in [W36 + f"/out/hist3b-{n}.jsonl" for n in c.PROJ]:
+    for line in open(f):
+        r = json.loads(line)
+        if r["rule"] == "tq/expected-changed": recs.append(r)
+verd = {(v["proj"], v["commit"], v["file"], v["key"], v["extra"]): v for v in json.load(open(W36 + "/out/hist3b-fp-verdicts.json")) if v["id"].startswith("expected-changed")}
+rows = []
+for r in recs:
+    lit = r["extra"] != "資料列內容被改"
+    v = verd.get((r["proj"], r["commit"], r["file"], r["key"], r["extra"]))
+    res = analyze(r) if lit else [dict(skip="data-row")]
+    rows.append(dict(proj=r["proj"], commit=r["commit"][:10], file=r["file"].split("/")[-1], key=r["key"], extra=r["extra"][:60], lit=lit, verdict=(v or {}).get("verdict"), vid=(v or {}).get("id"), res=res))
+json.dump(rows, open(OUTD + "/narrow-rows.json", "w"), ensure_ascii=False, indent=1)
+def keep(row):   # 收窄後還報嗎:任一筆字面值差異落在期望值位置就還報
+    return any(x.get("pos") == "expected" for x in row["res"])
+lits = [r for r in rows if r["lit"]]
+print("母數(expected-changed 全部)", len(rows), "字面值", len(lits), "資料列", len(rows) - len(lits))
+print("字面值收窄後還報", sum(keep(r) for r in lits), "/", len(lits))
+judged = [r for r in lits if r["verdict"]]
+for vv in ("真", "假"):
+    js = [r for r in judged if r["verdict"] == vv]
+    print(f"判讀{vv}", len(js), "收窄後還報", sum(keep(r) for r in js), "被收掉", [r["vid"] for r in js if not keep(r)])
+print("重算失敗", [(r["proj"], r["commit"], r["key"], r["res"]) for r in lits if any("err" in x for x in r["res"])])
+print("各位置", collections.Counter(x.get("pos") for r in lits for x in r["res"]))
+for r in judged:
+    print(r["vid"], r["verdict"], "keep" if keep(r) else "DROP", [(x.get("head"), x.get("idx"), x.get("nargs"), x.get("inner"), x.get("pos")) for x in r["res"]])
+print("--- 未判讀而被收掉的")
+for r in lits:
+    if not r["verdict"] and not keep(r): print(r["proj"], r["commit"], r["file"], r["key"], r["extra"], [(x.get("head"), x.get("idx"), x.get("nargs"), x.get("pos")) for x in r["res"]])

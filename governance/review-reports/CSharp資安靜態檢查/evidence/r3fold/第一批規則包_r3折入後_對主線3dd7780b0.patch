@@ -1,0 +1,1052 @@
+diff --git a/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-addauthorization-without-fallbackpolicy.yml b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-addauthorization-without-fallbackpolicy.yml
+new file mode 100644
+index 0000000..407b5df
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-addauthorization-without-fallbackpolicy.yml
+@@ -0,0 +1,16 @@
++# 停放級(不接閘)。★清單型★(嚴重度 info):列出每一處 AddAuthorization、AddAuthorizationBuilder 呼叫本身沒提到 FallbackPolicy 的地方,給人看、本身不一定是錯。
++# 已知誤報:後備政策設在別處——AddAuthorizationBuilder().SetFallbackPolicy(…)(只比 AddAuthorizationBuilder() 那一節的文字)、
++# 另一個語句的 Configure<AuthorizationOptions>;形狀留在 samples/good/…/review-fp-*.cs。專案刻意不設後備政策、每個端點都明講時也會列出來。
++# 已知漏(文字比對的限制,跟 SGC-15 同一條):「沒提到 FallbackPolicy」比的是整個呼叫的文字,註解、字串、識別字片段都算——
++# 呼叫裡有一行註解 // TODO: set FallbackPolicy、或政策名字串 "FallbackPolicyX",這一處就不列出來。
++id: cs-auth-addauthorization-without-fallbackpolicy
++language: csharp
++severity: info
++message: "[SGC-11]清單:這裡註冊授權但沒設後備政策,沒掛授權的端點預設公開;改成設 FallbackPolicy,或確認每個端點都明講"
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
++rule:
++  kind: invocation_expression
++  has: { field: function, regex: '\.(AddAuthorization|AddAuthorizationBuilder)$' }
++  not: { regex: 'FallbackPolicy' }
+diff --git a/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-cert-validation-disabled.yml b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-cert-validation-disabled.yml
+new file mode 100644
+index 0000000..c2dfd26
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-cert-validation-disabled.yml
+@@ -0,0 +1,22 @@
++# 停放級(不接閘)。抓 ServerCertificateCustomValidationCallback 指定成一律回 true 的 lambda,與任何提到 DangerousAcceptAnyServerCertificateValidator 的地方。
++# 分析器 CA5359 的官方說明只寫 ServicePointManager.ServerCertificateValidationCallback 一律回 true(2026-12-08 開頁),
++# 它報不報 HttpClientHandler 這兩種形狀沒實跑,所以不當成重疊。
++# lambda 可以跨行(等號後換行、參數列後換行都認;(?s) 讓 . 跨行,2026-12-08 設計審 r2 補)。
++# 規則本體 2026-12-08 改過(多認跨行),工作九的樣本外量測對這一條只能當下限,升級前重量。
++# 已知漏:回呼是具名方法、區塊 lambda({ return true; })或匿名委派(delegate { return true; })、回傳值不是字面 true(=> (true)、=> !false)、
++# ServicePointManager 的全域回呼、RemoteCertificateValidationCallback、用 += 累加回呼(名稱後要緊接 =)。
++# 已知誤報(2026-12-08 設計審 r3 實跑):測試專案裡給自簽憑證用的一律回 true(規則不分測試碼與產品碼)、
++# nameof(HttpClientHandler.DangerousAcceptAnyServerCertificateValidator)、拿 DangerousAcceptAny… 做 == 或 != 比較的守衛寫法。
++id: cs-auth-cert-validation-disabled
++language: csharp
++severity: warning
++message: "[SGC-8]伺服器憑證驗證被關掉(回呼一律回 true 或用 DangerousAcceptAny…),中間人攔得到流量;改成只信指定憑證或預設驗證"
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
++rule:
++  any:
++    - kind: assignment_expression
++      regex: '(?s)ServerCertificateCustomValidationCallback\s*=.*=>\s*true$'
++    - kind: member_access_expression
++      regex: 'DangerousAcceptAnyServerCertificateValidator$'
+diff --git a/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-config-flag-false.yml b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-config-flag-false.yml
+new file mode 100644
+index 0000000..1938da7
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-config-flag-false.yml
+@@ -0,0 +1,14 @@
++# 停放級(不接閘)。只認三個旗標設成 false:RequireHttpsMetadata、UsePkce、HttpOnly(指定式與物件初始化式都抓)。
++# ★不涵蓋關簽章驗證★(RequireSignedTokens、ValidateIssuerSigningKey 不在樣式裡,計劃〈沒檢查的〉)。
++# 已知誤報:開發環境分支裡刻意關 RequireHttpsMetadata(官方說只有開發環境可關,形狀看不出在哪個分支);
++# 刻意給前端腳本讀的 Cookie 關 HttpOnly(例:防偽造權杖寫進 Cookie 讓前端讀出來放標頭,new CookieOptions { HttpOnly = false, Secure = true })。已知漏:= !flag、三元運算、設定檔裡的開關。
++id: cs-auth-config-flag-false
++language: csharp
++severity: warning
++message: "[SGC-7]把 RequireHttpsMetadata、UsePkce 或 HttpOnly 設成 false 等於關掉一道保護;改成 true,只有開發環境、或 Cookie 本來就要給前端腳本讀才關"
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
++rule:
++  kind: assignment_expression
++  regex: '^(\w+\.)*(RequireHttpsMetadata|UsePkce|HttpOnly)\s*=\s*false$'
+diff --git a/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-cors-any-origin-with-credentials.yml b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-cors-any-origin-with-credentials.yml
+new file mode 100644
+index 0000000..73ee207
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-cors-any-origin-with-credentials.yml
+@@ -0,0 +1,26 @@
++# 停放級(不接閘)。抓同一條鏈式呼叫裡 AllowCredentials() 配「判斷函式一律回 true」的 SetIsOriginAllowed:
++# 運算式 lambda(_ => true、(origin) => true、(string origin) => true、static _ => true)、區塊 lambda({ return true; })、匿名委派(delegate { return true; })。
++# ★不抓 AllowAnyOrigin() 配 AllowCredentials()★:框架建政策時就丟 InvalidOperationException、應用程式起不來,WithOrigins("*") 配 AllowCredentials() 也一樣
++# (2026-12-08 net9.0 實跑);這兩種上不了線,抓了只會讓樣本外的命中數虛胖(設計審 r1)。SetIsOriginAllowed 一律回 true 那一種建得起來、而且真的對任何來源回帶憑證的標頭(同一次實跑)。
++# 政策鏈後面直接接 .Build()(new CorsPolicyBuilder()….Build())也認:命中的是 .Build 前面那一段鏈;鏈尾是
++# SetIsOriginAllowedToAllowWildcardSubdomains() 也認(2026-12-08 設計審 r2 補)。
++# 已知漏:兩個呼叫拆成兩個語句、判斷函式是具名方法或方法群組、回傳值不是字面 true(=> (true)、=> !false)、判斷函式放行太寬但不是一律回 true、
++# 不經 CorsPolicyBuilder 而是直接 new CorsPolicy 設 IsOriginAllowed。
++# 規則本體 2026-12-08 改過兩次(r1:拿掉 AllowAnyOrigin 那一支、多認三種 lambda 寫法;r2:多認鏈尾 .Build() 與萬用子網域那個方法),工作九的樣本外量測對這一條不算數,要重量。
++id: cs-auth-cors-any-origin-with-credentials
++language: csharp
++severity: warning
++message: "[SGC-10]SetIsOriginAllowed 的判斷一律回 true 又帶憑證,等於任何網站都能帶著使用者的登入狀態呼叫;改用 WithOrigins 列出可信來源"
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
++rule:
++  kind: invocation_expression
++  all:
++    - regex: 'AllowCredentials\s*\(\s*\)'
++    - any:
++        - regex: 'SetIsOriginAllowed\s*\(\s*(static\s+)?(\w+|\(\s*([\w\.\?]+\s+)?\w+\s*\))\s*=>\s*true\s*\)'
++        - regex: 'SetIsOriginAllowed\s*\(\s*(static\s+)?(\w+|\(\s*([\w\.\?]+\s+)?\w+\s*\))\s*=>\s*\{\s*return\s+true\s*;\s*\}\s*\)'
++        - regex: 'SetIsOriginAllowed\s*\(\s*(static\s+)?delegate\s*(\([^)]*\))?\s*\{\s*return\s+true\s*;\s*\}\s*\)'
++  not: { inside: { kind: member_access_expression, not: { regex: '\.\s*Build$' } } }
++  has: { field: function, regex: '\.(Allow\w+|SetIsOriginAllowed\w*|With\w+|SetPreflightMaxAge)$' }
+diff --git a/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-http-endpoint-literal.yml b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-http-endpoint-literal.yml
+new file mode 100644
+index 0000000..bb71b17
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-http-endpoint-literal.yml
+@@ -0,0 +1,14 @@
++# 停放級(不接閘)。抓 Authority、MetadataAddress 或名字以 Endpoint 結尾的屬性指定成 http:// 開頭的字面字串。
++# 已知誤報:本機開發網址(http://localhost);內網主機名的 http 端點(容器或服務名,例 ServiceEndpoint = "http://minio.internal:9000"、
++# Endpoint = "http://otel-collector:4317"——名字以 Endpoint 結尾就中,跟登入無關的物件儲存、遙測端點也算;2026-12-08 設計審 r3 實跑)。已知漏:網址從設定讀、字串內插、Uri 物件、逐字字串(@"http://…")、
++# 大寫的 "HTTP://…"、讀設定再用 ?? 接寫死的後備值(cfg["Authority"] ?? "http://idp")。
++id: cs-auth-http-endpoint-literal
++language: csharp
++severity: warning
++message: "[SGC-12]Authority、MetadataAddress 或端點寫成明文 http 網址,傳輸內容會被竊聽;改用 https"
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
++rule:
++  kind: assignment_expression
++  regex: '^[\w\.]*(Authority|MetadataAddress|\w*Endpoint)\s*=\s*"http://'
+diff --git a/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-minimal-endpoint-without-authorization.yml b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-minimal-endpoint-without-authorization.yml
+new file mode 100644
+index 0000000..a977068
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-minimal-endpoint-without-authorization.yml
+@@ -0,0 +1,25 @@
++# 停放級(不接閘)。抓單獨成一個語句的 MapGet、MapPost、MapPut、MapDelete、MapPatch、MapMethods、Map 呼叫,整個呼叫的文字裡沒有
++# Authorize、AllowAnonymous、RequireAuthorization 字樣。
++# ★天生誤報★:授權掛在群組(MapGroup(…).RequireAuthorization())或後備政策時,端點本身沒有字樣(形狀留在 samples/good/…/review-fp-*.cs);
++# 真正擋「端點沒掛授權」的是計劃範圍 3 的行為測試 SEC01。已知漏:端點對應的結果被存進變數或丟棄指定(_ = app.MapGet(…))、
++# 後面接了別的鏈式呼叫(.WithName(…)、.WithTags(…)、.WithOpenApi() 這類真實專案常串的都算,所以樣本外可能幾乎不中)、
++# 路由字串或處理方法名剛好含 Authorize 字樣("/connect/Authorize"、AuthorizeHelper.Handle:整個呼叫的文字做子字串比對)。
++# 處理函式本體用命令式授權(AuthorizeAsync)時也不中。
++# 文字比對的限制(跟 SGC-11 同一條):那三個字樣比的是整個呼叫的文字,註解、字串、識別字片段都算——處理函式本體回 "Authorized"、
++# 呼叫 GetAuthorizedUsers()、或有一行註解提到 RequireAuthorization,整條就不中。
++# 已知誤報(只比方法名):中介軟體分支 app.Map("/admin", branch => …)(IApplicationBuilder.Map,不是端點)、
++# 物件對映 _mapper.Map(src, dest) 這類同名方法。UseEndpoints 裡的 endpoints.MapGet(…) 也會中(它是端點,只是不在最上層)。
++# 已知限制(掃描秒數,2026-12-08 設計審 r3 實測):「沒有那三個字樣」比的是每一層呼叫的整段文字,單一語句的呼叫鏈越長、
++# 每一層的文字越長,秒數隨鏈長平方成長(單句 1 萬層約 5 秒、2 萬層約 22 秒;平坦的 3 萬行各自成句約 1.4 秒)。升級前要拿單句長鏈量。
++id: cs-auth-minimal-endpoint-without-authorization
++language: csharp
++severity: warning
++message: "[SGC-15]這個 Map 類呼叫看不到授權宣告(掛在群組或後備政策的看不出來,中介軟體分支與物件對映的 Map 也會中);是端點就改成明寫 RequireAuthorization 或 AllowAnonymous"
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
++rule:
++  kind: invocation_expression
++  inside: { kind: expression_statement }
++  has: { field: function, regex: '\.(MapGet|MapPost|MapPut|MapDelete|MapPatch|MapMethods|Map)$' }
++  not: { regex: '(Authorize|AllowAnonymous|RequireAuthorization)' }
+diff --git a/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-open-redirect-nonliteral.yml b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-open-redirect-nonliteral.yml
+new file mode 100644
+index 0000000..3caa58a
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-open-redirect-nonliteral.yml
+@@ -0,0 +1,17 @@
++# 停放級(不接閘)。抓 Redirect、RedirectPermanent 的引數不是單一字面字串。
++# 已知誤報:目的地已經用 Url.IsLocalUrl 檢查過、或來自 Url.Action 這類站內產生的網址(形狀留在 samples/good/…/review-fp-*.cs);
++# 引數是字面字串但不是「單一個一般字串」:逐字字串 Redirect(@"/home")、多引數 Redirect("/home", true)、具名引數 Redirect(u: "x");
++# 以固定站內路徑開頭的串接 Redirect("/x?u=" + u)。
++# HttpResponse.Redirect(context.Response.Redirect(u),中介軟體與 Razor 頁常見)也會中;那裡沒有 LocalRedirect 可換,訊息另給做法。
++# 已知漏:RedirectToAction 帶外部輸入的參數、new RedirectResult(u)、RedirectPreserveMethod(u)、Response.Redirect 以外自己寫 Location 標頭。分析器 CA3007 用資料流才分得出。
++id: cs-auth-open-redirect-nonliteral
++language: csharp
++severity: warning
++message: "[SGC-18]Redirect 的目的地不是字面字串,可能被帶去外站;控制器裡改用 LocalRedirect 或先用 Url.IsLocalUrl 檢查,Response.Redirect 先比對站內路徑或允許清單"
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
++rule:
++  kind: invocation_expression
++  has: { field: function, regex: '(^|\.)(Redirect|RedirectPermanent)$' }
++  not: { has: { field: arguments, regex: '^\(\s*"[^"]*"\s*\)$' } }
+diff --git a/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-read-token-no-validation.yml b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-read-token-no-validation.yml
+new file mode 100644
+index 0000000..82c3041
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-read-token-no-validation.yml
+@@ -0,0 +1,14 @@
++# 停放級(不接閘)。抓呼叫 ReadJwtToken、ReadJsonWebToken、ReadToken:這三支只解析、不驗簽章與有效期。
++# 已知誤報:權杖已經被驗證中介軟體驗過、這裡只是再讀一次宣告(形狀看不出前面驗過沒);任何同名方法都會中(只比方法名),
++# 例如詞法分析器、SQL 解析器的 lexer.ReadToken()。已知漏:自己切字串解 Base64。
++# 樣本外(2026-12-05,四個開源專案 1973 支 .cs)沒達升級條件;入包改 id、拆檔後沒重量。
++id: cs-auth-read-token-no-validation
++language: csharp
++severity: warning
++message: "[SGC-6]ReadJwtToken、ReadToken 只解析、不驗簽章與有效期,讀到的內容不能信;改用 ValidateToken 驗過再取宣告"
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
++rule:
++  kind: invocation_expression
++  has: { field: function, regex: '(^|\.)(ReadJwtToken|ReadJsonWebToken|ReadToken)$' }
+diff --git a/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-signature-validator-returns-token.yml b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-signature-validator-returns-token.yml
+new file mode 100644
+index 0000000..cf386d9
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-signature-validator-returns-token.yml
+@@ -0,0 +1,14 @@
++# 停放級(不接閘)。抓 SignatureValidator 指定的委派裡直接 new JwtSecurityToken(…) 或 new JsonWebToken(…)。
++# 已知誤報:委派裡先自己驗過簽章才建權杖物件(形狀看不出前面驗過沒)。已知漏:委派是具名方法、經工廠方法建權杖、
++# 型別寫全名(new Microsoft.IdentityModel.JsonWebTokens.JsonWebToken(…))、目標型別推斷(=> new(t))。
++id: cs-auth-signature-validator-returns-token
++language: csharp
++severity: warning
++message: "[SGC-14]SignatureValidator 直接回新建的權杖,等於跳過簽章驗證;改成拿掉這個委派,讓函式庫用金鑰驗簽"
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
++rule:
++  kind: assignment_expression
++  regex: '^([A-Za-z_.]+\.)?SignatureValidator\s*='
++  has: { stopBy: end, kind: object_creation_expression, regex: '^new\s+(JwtSecurityToken|JsonWebToken)\s*\(' }
+diff --git a/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-tvp-literal-signing-key.yml b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-tvp-literal-signing-key.yml
+new file mode 100644
+index 0000000..0721e3f
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-tvp-literal-signing-key.yml
+@@ -0,0 +1,16 @@
++# 停放級(不接閘)。抓 new SymmetricSecurityKey(…) 的引數裡出現任何字面字串。
++# 已知誤報:字面字串是設定鍵名而不是金鑰本身(Configuration["Jwt:Key"]),形狀留在 samples/good/…/review-fp-*.cs;
++# 環境變數名也是同一類(Environment.GetEnvironmentVariable("JWT_KEY"))。
++# 已知漏:金鑰先存進變數或常數再傳進來、逐字字串(@"…")與原始字串、內插字串($"…")、位元組陣列字面值、
++# 型別寫全名(new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(…))、目標型別推斷(SymmetricSecurityKey k = new(…))。
++id: cs-auth-tvp-literal-signing-key
++language: csharp
++severity: warning
++message: "[SGC-13]簽章金鑰用字面字串建立,等於寫死在原始碼;改成從設定或秘密儲存讀取"
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
++rule:
++  kind: object_creation_expression
++  regex: '^new\s+SymmetricSecurityKey\s*\('
++  has: { stopBy: end, kind: string_literal }
+diff --git a/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-useauthorization-without-prior-useauthentication.yml b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-useauthorization-without-prior-useauthentication.yml
+new file mode 100644
+index 0000000..77e3f1b
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/rules-unwired/cs-auth-useauthorization-without-prior-useauthentication.yml
+@@ -0,0 +1,26 @@
++# 停放級(不接閘)。抓 UseAuthorization() 那個語句前面(同一層、往前找到底)沒有任何含 UseAuthentication() 的語句;
++# 最上層語句用 global_statement、一般方法用 expression_statement(最上層語句的誤報 2026-12-05 修過)。
++# ★天生誤報★:WebApplication(最小主機)在有註冊驗證服務時會自動補 UseAuthentication,只寫 UseAuthorization 是對的
++# (形狀留在 samples/good/…/review-fp-*.cs)。UseAuthentication 寫在 UseAuthorization 後面(順序反了)會中(2026-12-08 實跑)。
++# 已知誤報(2026-12-08 設計審 r3 實跑;只認字面的 UseAuthentication()):認證註冊包在專案自己的擴充方法裡
++# (app.UseSecurityPipeline(); app.UseAuthorization();)、UseAuthorization() 本身寫在擴充方法本體裡(認證由呼叫端先掛)。
++# 已知漏:鏈式寫法 app.UseRouting().UseAuthorization()(語句開頭的 [\w\.]* 跨不過括號)、不比對變數(別的 app 變數呼叫過 UseAuthentication() 也算「前面有」)、
++# 條件式註冊(if (…) { app.UseAuthentication(); } 也算「前面有」)。
++id: cs-auth-useauthorization-without-prior-useauthentication
++language: csharp
++severity: warning
++message: "[SGC-17]UseAuthorization 前面沒看到 UseAuthentication(最小主機會自動補,可能誤報);改成先呼叫 UseAuthentication"
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
++rule:
++  any:
++    - kind: global_statement
++    - kind: expression_statement
++      not: { inside: { kind: global_statement } }
++  regex: '^[\w\.]*UseAuthorization\s*\(\s*\)'
++  not:
++    follows:
++      stopBy: end
++      any: [{ kind: expression_statement }, { kind: global_statement }]
++      regex: 'UseAuthentication\s*\(\s*\)'
+diff --git a/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-addauthorization-without-fallbackpolicy/AddAuthorizationNoFallback.cs b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-addauthorization-without-fallbackpolicy/AddAuthorizationNoFallback.cs
+new file mode 100644
+index 0000000..820c440
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-addauthorization-without-fallbackpolicy/AddAuthorizationNoFallback.cs
+@@ -0,0 +1,16 @@
++using Microsoft.Extensions.DependencyInjection;
++
++namespace Samples.Bad;
++
++public static class AddAuthorizationNoFallback
++{
++    public static void Plain(IServiceCollection services)
++    {
++        services.AddAuthorization();                                                             // 列出:沒設後備政策
++    }
++
++    public static void PolicyOnly(IServiceCollection services)
++    {
++        services.AddAuthorization(o => o.AddPolicy("admin", p => p.RequireRole("admin")));       // 列出:只加具名政策
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-cert-validation-disabled/CertValidationDisabled.cs b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-cert-validation-disabled/CertValidationDisabled.cs
+new file mode 100644
+index 0000000..f27f520
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-cert-validation-disabled/CertValidationDisabled.cs
+@@ -0,0 +1,35 @@
++using System.Net.Http;
++
++namespace Samples.Bad;
++
++public class CertValidationDisabled
++{
++    public HttpClientHandler AcceptAll()
++    {
++        return new HttpClientHandler { ServerCertificateCustomValidationCallback = (message, cert, chain, errors) => true };   // BAD
++    }
++
++    public HttpClientHandler Dangerous()
++    {
++        var handler = new HttpClientHandler();
++        handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;      // BAD
++        return handler;
++    }
++
++    public HttpClientHandler AcceptAllWrapped()
++    {
++        var handler = new HttpClientHandler();
++        handler.ServerCertificateCustomValidationCallback =                                                                      // BAD:等號後換行(自動排版常見)
++            (message, cert, chain, errors) => true;
++        return handler;
++    }
++
++    public HttpClientHandler AcceptAllArrowWrapped()
++    {
++        return new HttpClientHandler
++        {
++            ServerCertificateCustomValidationCallback = (message, cert, chain, errors)                                           // BAD:參數列後換行
++                => true,
++        };
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-config-flag-false/ConfigFlagFalse.cs b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-config-flag-false/ConfigFlagFalse.cs
+new file mode 100644
+index 0000000..34fb42a
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-config-flag-false/ConfigFlagFalse.cs
+@@ -0,0 +1,19 @@
++using Microsoft.AspNetCore.Authentication.JwtBearer;
++using Microsoft.AspNetCore.Authentication.OpenIdConnect;
++using Microsoft.AspNetCore.Http;
++
++namespace Samples.Bad;
++
++public class ConfigFlagFalse
++{
++    public void Configure(JwtBearerOptions jwt, OpenIdConnectOptions oidc)
++    {
++        jwt.RequireHttpsMetadata = false;                    // BAD:中繼資料走明文
++        oidc.UsePkce = false;                                // BAD:關掉 PKCE
++    }
++
++    public CookieOptions Cookie()
++    {
++        return new CookieOptions { HttpOnly = false };       // BAD:腳本讀得到 Cookie
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-cors-any-origin-with-credentials/CorsAnyOriginWithCredentials.cs b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-cors-any-origin-with-credentials/CorsAnyOriginWithCredentials.cs
+new file mode 100644
+index 0000000..266e294
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-cors-any-origin-with-credentials/CorsAnyOriginWithCredentials.cs
+@@ -0,0 +1,46 @@
++using Microsoft.AspNetCore.Cors.Infrastructure;
++
++namespace Samples.Bad;
++
++public class CorsAnyOriginWithCredentials
++{
++    public void AlwaysAllowed(CorsPolicyBuilder policy)
++    {
++        policy.SetIsOriginAllowed(_ => true).AllowCredentials();                          // BAD:判斷函式一律回 true,等於任何來源
++    }
++
++    public void ParenthesizedLambda(CorsPolicyBuilder policy)
++    {
++        policy.SetIsOriginAllowed((origin) => true).AllowAnyHeader().AllowCredentials();  // BAD:括號參數、中間隔著別的呼叫
++    }
++
++    public void TypedStaticLambda(CorsPolicyBuilder policy)
++    {
++        policy.AllowCredentials().SetIsOriginAllowed(static (string origin) => true);     // BAD:帶型別與 static、順序反過來
++    }
++
++    public void BlockLambda(CorsPolicyBuilder policy)
++    {
++        policy.SetIsOriginAllowed(origin => { return true; }).AllowCredentials();         // BAD:區塊 lambda
++    }
++
++    public void AnonymousDelegate(CorsPolicyBuilder policy)
++    {
++        policy.SetIsOriginAllowed(delegate { return true; }).AllowCredentials();          // BAD:匿名委派
++    }
++
++    public CorsPolicy BuiltDirectly()
++    {
++        return new CorsPolicyBuilder().SetIsOriginAllowed(_ => true).AllowCredentials().Build();   // BAD:直接建政策,鏈尾是 Build()
++    }
++
++    public void WildcardSubdomainsTail(CorsPolicyBuilder policy)
++    {
++        policy.AllowCredentials().SetIsOriginAllowed(_ => true).SetIsOriginAllowedToAllowWildcardSubdomains();   // BAD:鏈尾是萬用子網域那個方法
++    }
++
++    public void InsideAddPolicy(CorsOptions options)
++    {
++        options.AddPolicy("spa", b => b.SetIsOriginAllowed(_ => true).AllowCredentials());        // BAD:包在 AddPolicy 裡,只算裡面那一處
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-http-endpoint-literal/HttpEndpointLiteral.cs b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-http-endpoint-literal/HttpEndpointLiteral.cs
+new file mode 100644
+index 0000000..aa2985c
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-http-endpoint-literal/HttpEndpointLiteral.cs
+@@ -0,0 +1,18 @@
++using Microsoft.AspNetCore.Authentication.JwtBearer;
++using Microsoft.AspNetCore.Authentication.OAuth;
++
++namespace Samples.Bad;
++
++public class HttpEndpointLiteral
++{
++    public void Jwt(JwtBearerOptions o)
++    {
++        o.Authority = "http://idp.internal";                                               // BAD
++        o.MetadataAddress = "http://idp.internal/.well-known/openid-configuration";        // BAD
++    }
++
++    public void OAuth(OAuthOptions o)
++    {
++        o.TokenEndpoint = "http://idp.internal/connect/token";                             // BAD
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-minimal-endpoint-without-authorization/Program.cs b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-minimal-endpoint-without-authorization/Program.cs
+new file mode 100644
+index 0000000..023d147
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-minimal-endpoint-without-authorization/Program.cs
+@@ -0,0 +1,15 @@
++var builder = WebApplication.CreateBuilder(args);
++var app = builder.Build();
++app.MapGet("/open", () => "hi");                                  // BAD:看不到授權宣告
++app.MapPost("/orders", (Order order) => Results.Ok(order));       // BAD
++app.Run();
++
++public record Order(int Id);
++
++public static class Routes
++{
++    public static void Map(WebApplication app)
++    {
++        app.MapDelete("/orders/{id:int}", (int id) => Results.NoContent());   // BAD:一般方法裡也抓
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-open-redirect-nonliteral/OpenRedirect.cs b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-open-redirect-nonliteral/OpenRedirect.cs
+new file mode 100644
+index 0000000..3040097
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-open-redirect-nonliteral/OpenRedirect.cs
+@@ -0,0 +1,19 @@
++using Microsoft.AspNetCore.Mvc;
++
++namespace Samples.Bad;
++
++[Authorize]
++public class LoginController : Controller
++{
++    public IActionResult Done(string returnUrl)
++    {
++        return Redirect(returnUrl);                    // BAD:目的地來自請求
++    }
++
++    public IActionResult Moved(string next)
++    {
++        return RedirectPermanent(next);                // BAD
++    }
++
++    public IResult Minimal(string returnUrl) => Results.Redirect(returnUrl);   // BAD
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-read-token-no-validation/ReadTokenNoValidation.cs b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-read-token-no-validation/ReadTokenNoValidation.cs
+new file mode 100644
+index 0000000..5108483
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-read-token-no-validation/ReadTokenNoValidation.cs
+@@ -0,0 +1,18 @@
++using System.IdentityModel.Tokens.Jwt;
++using Microsoft.IdentityModel.JsonWebTokens;
++
++namespace Samples.Bad;
++
++public class ReadTokenNoValidation
++{
++    public string Subject(string token)
++    {
++        return new JwtSecurityTokenHandler().ReadJwtToken(token).Subject;   // BAD:只解析,簽章與有效期都沒驗
++    }
++
++    public string Issuer(JsonWebTokenHandler handler, string token)
++    {
++        var jwt = handler.ReadJsonWebToken(token);                          // BAD
++        return jwt.Issuer;
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-signature-validator-returns-token/SignatureValidatorReturnsToken.cs b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-signature-validator-returns-token/SignatureValidatorReturnsToken.cs
+new file mode 100644
+index 0000000..020a6d4
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-signature-validator-returns-token/SignatureValidatorReturnsToken.cs
+@@ -0,0 +1,21 @@
++using System.IdentityModel.Tokens.Jwt;
++using Microsoft.IdentityModel.JsonWebTokens;
++using Microsoft.IdentityModel.Tokens;
++
++namespace Samples.Bad;
++
++public class SignatureValidatorReturnsToken
++{
++    public TokenValidationParameters Initializer()
++    {
++        return new TokenValidationParameters
++        {
++            SignatureValidator = (token, parameters) => new JwtSecurityToken(token),   // BAD:沒驗簽就當成驗過
++        };
++    }
++
++    public void Assign(TokenValidationParameters p)
++    {
++        p.SignatureValidator = (token, _) => new JsonWebToken(token);                  // BAD
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-tvp-literal-signing-key/LiteralSigningKey.cs b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-tvp-literal-signing-key/LiteralSigningKey.cs
+new file mode 100644
+index 0000000..65cd788
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-tvp-literal-signing-key/LiteralSigningKey.cs
+@@ -0,0 +1,15 @@
++using System.Text;
++using Microsoft.IdentityModel.Tokens;
++
++namespace Samples.Bad;
++
++public class LiteralSigningKey
++{
++    public TokenValidationParameters Build()
++    {
++        return new TokenValidationParameters
++        {
++            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes("0123456789abcdef0123456789abcdef")),   // BAD:金鑰寫死
++        };
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-useauthorization-without-prior-useauthentication/Program.cs b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-useauthorization-without-prior-useauthentication/Program.cs
+new file mode 100644
+index 0000000..466c879
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-useauthorization-without-prior-useauthentication/Program.cs
+@@ -0,0 +1,5 @@
++var builder = WebApplication.CreateBuilder(args);
++var app = builder.Build();
++app.UseRouting();
++app.UseAuthorization();                 // BAD(可能誤報):前面沒有 UseAuthentication
++app.Run();
+diff --git a/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-useauthorization-without-prior-useauthentication/Startup.cs b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-useauthorization-without-prior-useauthentication/Startup.cs
+new file mode 100644
+index 0000000..d34e4a0
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/bad/cs-auth-useauthorization-without-prior-useauthentication/Startup.cs
+@@ -0,0 +1,13 @@
++using Microsoft.AspNetCore.Builder;
++
++namespace Samples.Bad;
++
++public class Startup
++{
++    public void Configure(IApplicationBuilder app)
++    {
++        app.UseRouting();
++        app.UseAuthorization();         // BAD:一般主機不會自動補 UseAuthentication
++        app.UseEndpoints(e => e.MapControllers());
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-addauthorization-without-fallbackpolicy/AddAuthorizationWithFallback.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-addauthorization-without-fallbackpolicy/AddAuthorizationWithFallback.cs
+new file mode 100644
+index 0000000..4d7e670
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-addauthorization-without-fallbackpolicy/AddAuthorizationWithFallback.cs
+@@ -0,0 +1,15 @@
++using Microsoft.AspNetCore.Authorization;
++using Microsoft.Extensions.DependencyInjection;
++
++namespace Samples.Good;
++
++public static class AddAuthorizationWithFallback
++{
++    public static void Register(IServiceCollection services)
++    {
++        services.AddAuthorization(o =>
++        {
++            o.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
++        });
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-addauthorization-without-fallbackpolicy/review-fp-BuilderSetFallback.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-addauthorization-without-fallbackpolicy/review-fp-BuilderSetFallback.cs
+new file mode 100644
+index 0000000..e46c6c5
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-addauthorization-without-fallbackpolicy/review-fp-BuilderSetFallback.cs
+@@ -0,0 +1,21 @@
++using Microsoft.AspNetCore.Authorization;
++using Microsoft.Extensions.DependencyInjection;
++
++namespace Samples.Good;
++
++// ★已知誤報★:這支有設後備政策,卻會被停放級的 cs-auth-addauthorization-without-fallbackpolicy 命中——
++// 規則只比 AddAuthorizationBuilder() 那一節呼叫自己的文字,後面鏈上的 SetFallbackPolicy 與另一個語句的 Configure 它看不到。
++// 留著當「這條為什麼不接閘」的證據;自檢(--fp-must-hit)要求它一定被停放級命中、而且不被接閘與覆核級命中。
++public static class KnownFalsePositiveFallback
++{
++    public static void Builder(IServiceCollection services, AuthorizationPolicy policy)
++    {
++        services.AddAuthorizationBuilder().SetFallbackPolicy(policy);
++    }
++
++    public static void Elsewhere(IServiceCollection services, AuthorizationPolicy policy)
++    {
++        services.AddAuthorization();
++        services.Configure<AuthorizationOptions>(o => o.FallbackPolicy = policy);
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-cert-validation-disabled/CertValidationKept.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-cert-validation-disabled/CertValidationKept.cs
+new file mode 100644
+index 0000000..854c9d0
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-cert-validation-disabled/CertValidationKept.cs
+@@ -0,0 +1,21 @@
++using System.Net.Http;
++using System.Net.Security;
++
++namespace Samples.Good;
++
++public class CertValidationKept
++{
++    public HttpClientHandler Default()
++    {
++        return new HttpClientHandler();                      // 不設回呼就是預設驗證
++    }
++
++    public HttpClientHandler Pinned(string thumbprint)
++    {
++        return new HttpClientHandler
++        {
++            ServerCertificateCustomValidationCallback = (message, cert, chain, errors) =>
++                errors == SslPolicyErrors.None && cert != null && cert.Thumbprint == thumbprint,
++        };
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-config-flag-false/ConfigFlagTrue.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-config-flag-false/ConfigFlagTrue.cs
+new file mode 100644
+index 0000000..6f6a212
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-config-flag-false/ConfigFlagTrue.cs
+@@ -0,0 +1,20 @@
++using Microsoft.AspNetCore.Authentication.JwtBearer;
++using Microsoft.AspNetCore.Authentication.OpenIdConnect;
++using Microsoft.AspNetCore.Http;
++using Microsoft.Extensions.Hosting;
++
++namespace Samples.Good;
++
++public class ConfigFlagTrue
++{
++    public void Configure(JwtBearerOptions jwt, OpenIdConnectOptions oidc, IHostEnvironment env)
++    {
++        jwt.RequireHttpsMetadata = !env.IsDevelopment();     // 只有開發環境才關
++        oidc.UsePkce = true;
++    }
++
++    public CookieOptions Cookie()
++    {
++        return new CookieOptions { HttpOnly = true, Secure = true };
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-cors-any-origin-with-credentials/CorsNamedOrigins.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-cors-any-origin-with-credentials/CorsNamedOrigins.cs
+new file mode 100644
+index 0000000..94863e2
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-cors-any-origin-with-credentials/CorsNamedOrigins.cs
+@@ -0,0 +1,33 @@
++using Microsoft.AspNetCore.Cors.Infrastructure;
++
++namespace Samples.Good;
++
++public class CorsNamedOrigins
++{
++    private static readonly HashSet<string> Trusted = new() { "https://app.example" };
++
++    public void TrustedOrigins(CorsPolicyBuilder policy)
++    {
++        policy.WithOrigins("https://app.example").AllowAnyHeader().AllowCredentials();
++    }
++
++    public void PublicNoCredentials(CorsPolicyBuilder policy)
++    {
++        policy.AllowAnyOrigin().AllowAnyHeader();                                   // 任何來源但不帶憑證
++    }
++
++    public void RealPredicate(CorsPolicyBuilder policy)
++    {
++        policy.SetIsOriginAllowed(origin => Trusted.Contains(origin)).AllowCredentials();   // 判斷函式真的在比來源
++    }
++
++    public void AlwaysTrueNoCredentials(CorsPolicyBuilder policy)
++    {
++        policy.SetIsOriginAllowed(_ => true).AllowAnyHeader();                      // 一律回 true 但不帶憑證
++    }
++
++    public CorsPolicy BuiltWithoutCredentials()
++    {
++        return new CorsPolicyBuilder().SetIsOriginAllowed(_ => true).AllowAnyHeader().Build();   // 鏈尾 Build(),一律回 true 但不帶憑證
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-cors-any-origin-with-credentials/FrameworkRejectsAnyOrigin.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-cors-any-origin-with-credentials/FrameworkRejectsAnyOrigin.cs
+new file mode 100644
+index 0000000..4ef6779
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-cors-any-origin-with-credentials/FrameworkRejectsAnyOrigin.cs
+@@ -0,0 +1,20 @@
++using Microsoft.AspNetCore.Cors.Infrastructure;
++
++namespace Samples.Good;
++
++// 這支不是推薦寫法:放在好例是為了釘住「規則不抓這兩個形狀」。
++// AllowAnyOrigin() 或 WithOrigins("*") 配 AllowCredentials(),框架建政策時就丟 InvalidOperationException
++// (The CORS protocol does not allow specifying a wildcard (any) origin and credentials at the same time;
++// 2026-12-08 net9.0 實跑),應用程式起不來,所以不算「上線後的漏洞」。規則若又把它抓回來,共用自檢會報好例被命中。
++public class FrameworkRejectsAnyOrigin
++{
++    public void AnyOrigin(CorsPolicyBuilder policy)
++    {
++        policy.AllowAnyOrigin().AllowAnyHeader().AllowCredentials();
++    }
++
++    public void WildcardString(CorsPolicyBuilder policy)
++    {
++        policy.WithOrigins("*").AllowCredentials();
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-http-endpoint-literal/HttpsEndpoint.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-http-endpoint-literal/HttpsEndpoint.cs
+new file mode 100644
+index 0000000..42195f4
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-http-endpoint-literal/HttpsEndpoint.cs
+@@ -0,0 +1,19 @@
++using Microsoft.AspNetCore.Authentication.JwtBearer;
++using Microsoft.AspNetCore.Authentication.OAuth;
++using Microsoft.Extensions.Configuration;
++
++namespace Samples.Good;
++
++public class HttpsEndpoint
++{
++    public void Jwt(JwtBearerOptions o, IConfiguration config)
++    {
++        o.Authority = "https://idp.example";
++        o.MetadataAddress = config["Auth:MetadataAddress"]!;
++    }
++
++    public void OAuth(OAuthOptions o)
++    {
++        o.TokenEndpoint = "https://idp.example/connect/token";
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-minimal-endpoint-without-authorization/Program.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-minimal-endpoint-without-authorization/Program.cs
+new file mode 100644
+index 0000000..590e22c
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-minimal-endpoint-without-authorization/Program.cs
+@@ -0,0 +1,9 @@
++var builder = WebApplication.CreateBuilder(args);
++var app = builder.Build();
++app.MapGet("/me", () => "hi").RequireAuthorization();
++app.MapPost("/orders", (Order order) => Results.Ok(order)).RequireAuthorization("orders.write");
++app.MapGet("/health", () => "ok").AllowAnonymous();          // 公開端點明講匿名
++app.MapGet("/admin", [Authorize(Roles = "admin")] () => "admin");
++app.Run();
++
++public record Order(int Id);
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-minimal-endpoint-without-authorization/review-fp-GroupAuthorized.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-minimal-endpoint-without-authorization/review-fp-GroupAuthorized.cs
+new file mode 100644
+index 0000000..95af39f
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-minimal-endpoint-without-authorization/review-fp-GroupAuthorized.cs
+@@ -0,0 +1,10 @@
++var builder = WebApplication.CreateBuilder(args);
++var app = builder.Build();
++
++// ★已知誤報★:授權掛在群組上,底下的端點是受保護的,卻會被停放級的 cs-auth-minimal-endpoint-without-authorization 命中——
++// 規則只看端點那一個語句的文字,看不到群組或後備政策。
++// 留著當「這條為什麼不接閘」的證據;自檢(--fp-must-hit)要求它一定被停放級命中、而且不被接閘與覆核級命中。
++var orders = app.MapGroup("/orders").RequireAuthorization();
++orders.MapGet("/", () => "list");
++orders.MapDelete("/{id:int}", (int id) => Results.NoContent());
++app.Run();
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-open-redirect-nonliteral/LocalRedirectOnly.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-open-redirect-nonliteral/LocalRedirectOnly.cs
+new file mode 100644
+index 0000000..58643ff
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-open-redirect-nonliteral/LocalRedirectOnly.cs
+@@ -0,0 +1,19 @@
++using Microsoft.AspNetCore.Mvc;
++
++namespace Samples.Good;
++
++[Authorize]
++public class LoginController : Controller
++{
++    public IActionResult Done(string returnUrl)
++    {
++        return LocalRedirect(returnUrl);               // 只准站內路徑,外站網址會丟例外
++    }
++
++    public IActionResult Home()
++    {
++        return Redirect("/home");                      // 字面字串
++    }
++
++    public IResult Minimal(string returnUrl) => Results.LocalRedirect(returnUrl);
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-open-redirect-nonliteral/review-fp-CheckedWithIsLocalUrl.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-open-redirect-nonliteral/review-fp-CheckedWithIsLocalUrl.cs
+new file mode 100644
+index 0000000..f0167cc
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-open-redirect-nonliteral/review-fp-CheckedWithIsLocalUrl.cs
+@@ -0,0 +1,24 @@
++using Microsoft.AspNetCore.Mvc;
++
++namespace Samples.Good;
++
++// ★已知誤報★:目的地先用 Url.IsLocalUrl 檢查過(規則訊息自己建議的改法之一)、或是 Url.Action 產生的站內網址,
++// 卻會被停放級的 cs-auth-open-redirect-nonliteral 命中——規則只看引數是不是字面字串,不看前面檢查過沒。
++// 留著當「這條為什麼不接閘」的證據;自檢(--fp-must-hit)要求它一定被停放級命中、而且不被接閘與覆核級命中。
++[Authorize]
++public class KnownFalsePositiveRedirect : Controller
++{
++    public IActionResult Done(string returnUrl)
++    {
++        if (!Url.IsLocalUrl(returnUrl))
++        {
++            return Redirect("/home");
++        }
++        return Redirect(returnUrl);
++    }
++
++    public IActionResult ToIndex()
++    {
++        return Redirect(Url.Action("Index", "Home")!);
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-read-token-no-validation/ValidateToken.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-read-token-no-validation/ValidateToken.cs
+new file mode 100644
+index 0000000..3e4a772
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-read-token-no-validation/ValidateToken.cs
+@@ -0,0 +1,21 @@
++using System.IdentityModel.Tokens.Jwt;
++using System.Security.Claims;
++using System.Threading.Tasks;
++using Microsoft.IdentityModel.JsonWebTokens;
++using Microsoft.IdentityModel.Tokens;
++
++namespace Samples.Good;
++
++public class ValidateToken
++{
++    public ClaimsPrincipal Principal(JwtSecurityTokenHandler handler, string token, TokenValidationParameters parameters)
++    {
++        return handler.ValidateToken(token, parameters, out _);
++    }
++
++    public async Task<string?> SubjectAsync(JsonWebTokenHandler handler, string token, TokenValidationParameters parameters)
++    {
++        var outcome = await handler.ValidateTokenAsync(token, parameters);
++        return outcome.IsValid ? outcome.ClaimsIdentity.Name : null;
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-signature-validator-returns-token/DefaultSignatureValidation.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-signature-validator-returns-token/DefaultSignatureValidation.cs
+new file mode 100644
+index 0000000..6530737
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-signature-validator-returns-token/DefaultSignatureValidation.cs
+@@ -0,0 +1,15 @@
++using Microsoft.IdentityModel.Tokens;
++
++namespace Samples.Good;
++
++public class DefaultSignatureValidation
++{
++    public TokenValidationParameters Build(SecurityKey key)
++    {
++        return new TokenValidationParameters
++        {
++            ValidateIssuerSigningKey = true,
++            IssuerSigningKey = key,                          // 不給 SignatureValidator,讓函式庫用金鑰驗簽
++        };
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-tvp-literal-signing-key/KeyFromBytes.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-tvp-literal-signing-key/KeyFromBytes.cs
+new file mode 100644
+index 0000000..a712f20
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-tvp-literal-signing-key/KeyFromBytes.cs
+@@ -0,0 +1,15 @@
++using Microsoft.IdentityModel.Tokens;
++
++namespace Samples.Good;
++
++public class KeyFromBytes
++{
++    public TokenValidationParameters Build(byte[] keyBytes)
++    {
++        return new TokenValidationParameters
++        {
++            ValidateIssuerSigningKey = true,
++            IssuerSigningKey = new SymmetricSecurityKey(keyBytes),   // 金鑰從秘密儲存讀好、以位元組傳進來
++        };
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-tvp-literal-signing-key/review-fp-ConfigKeyName.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-tvp-literal-signing-key/review-fp-ConfigKeyName.cs
+new file mode 100644
+index 0000000..bb4cde7
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-tvp-literal-signing-key/review-fp-ConfigKeyName.cs
+@@ -0,0 +1,16 @@
++using System.Text;
++using Microsoft.Extensions.Configuration;
++using Microsoft.IdentityModel.Tokens;
++
++namespace Samples.Good;
++
++// ★已知誤報★:金鑰是從設定讀的,卻會被停放級的 cs-auth-tvp-literal-signing-key 命中——
++// 規則只看引數裡有沒有字面字串,分不出那個字串是金鑰本身還是設定鍵名。
++// 留著當「這條為什麼不接閘」的證據;自檢(--fp-must-hit)要求它一定被停放級命中、而且不被接閘與覆核級命中。
++public class KnownFalsePositiveConfigKey
++{
++    public SymmetricSecurityKey Build(IConfiguration config)
++    {
++        return new SymmetricSecurityKey(Encoding.UTF8.GetBytes(config["Jwt:SigningKey"]!));
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-useauthorization-without-prior-useauthentication/Program.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-useauthorization-without-prior-useauthentication/Program.cs
+new file mode 100644
+index 0000000..455ecf8
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-useauthorization-without-prior-useauthentication/Program.cs
+@@ -0,0 +1,6 @@
++var builder = WebApplication.CreateBuilder(args);
++var app = builder.Build();
++app.UseRouting();
++app.UseAuthentication();
++app.UseAuthorization();
++app.Run();
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-useauthorization-without-prior-useauthentication/Startup.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-useauthorization-without-prior-useauthentication/Startup.cs
+new file mode 100644
+index 0000000..13edf89
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-useauthorization-without-prior-useauthentication/Startup.cs
+@@ -0,0 +1,14 @@
++using Microsoft.AspNetCore.Builder;
++
++namespace Samples.Good;
++
++public class Startup
++{
++    public void Configure(IApplicationBuilder app)
++    {
++        app.UseRouting();
++        app.UseAuthentication();
++        app.UseAuthorization();
++        app.UseEndpoints(e => e.MapControllers());
++    }
++}
+diff --git a/pack3/configs/ast-grep/csharp/samples/good/cs-auth-useauthorization-without-prior-useauthentication/review-fp-MinimalHostAutoAdds.cs b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-useauthorization-without-prior-useauthentication/review-fp-MinimalHostAutoAdds.cs
+new file mode 100644
+index 0000000..587e3fd
+--- /dev/null
++++ b/pack3/configs/ast-grep/csharp/samples/good/cs-auth-useauthorization-without-prior-useauthentication/review-fp-MinimalHostAutoAdds.cs
+@@ -0,0 +1,9 @@
++var builder = WebApplication.CreateBuilder(args);
++builder.Services.AddAuthentication().AddJwtBearer();
++
++// ★已知誤報★:WebApplication(最小主機)在有註冊驗證服務、使用者沒自己呼叫時會自動補 UseAuthentication,
++// 所以只寫 UseAuthorization 是對的,卻會被停放級的 cs-auth-useauthorization-without-prior-useauthentication 命中。
++// 留著當「這條為什麼不接閘」的證據;自檢(--fp-must-hit)要求它一定被停放級命中、而且不被接閘與覆核級命中。
++var app = builder.Build();
++app.UseAuthorization();
++app.Run();
+diff --git a/pack3/skills/csharp-idioms/SKILL.md b/pack3/skills/csharp-idioms/SKILL.md
+index c08cda3..03b67cc 100644
+--- a/pack3/skills/csharp-idioms/SKILL.md
++++ b/pack3/skills/csharp-idioms/SKILL.md
+@@ -132,7 +132,7 @@ AI 每回合收工時,工具只對這一回合改過、還沒提交的檔跑 ast
+ - 檔案清單照寫 `{LINT_FILES}`(空白分隔,ast-grep 一次收多支檔),不要換成 `{LINT_FILES_CSV}`。
+ - 只宣告 `sgconfig.yml`(接閘級)。同目錄的 `sgconfig-review.yml`、`sgconfig-unwired.yml` 是覆核級與停放級,誤報還沒量夠,不要接;白名單只看目錄,接錯了不會被擋。
+ - 接閘級目前只有 `cs-empty-catch`(型錄代號 SGC-1):接住所有例外(沒寫型別,或型別是 `Exception`、`System.Exception`)又沒有 `when` 篩選的空 catch,區塊只有註解也算空。改法是記錄後重拋,或只接處理得了的型別;補一行註解不算改。確定是誤報時照擋下訊息裡印的 `lumos lint-waive …` 放行。已知抓不到:區塊裡只有 `;`、巢狀空區塊、只有 `#if` 指示詞的區塊。
+-- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)有三條:`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
++- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)通用的有三條(另有 11 條資安規則,列在〈檢查閘接法〉節尾的〈資安自寫規則〉):`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
+ - **先決條件**:專案要有 `.gitignore` 排除 `obj/`、`bin/`(`dotnet new gitignore` 產得出來)。沒有的話建置產物會被算進這回合的改動,下一條的 50 支上限被吃掉,整回合不檢查。建置資料夾只靠這份 `.gitignore` 擋:規則只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾;大小寫要一樣),不看資料夾名——照資料夾名略過的話,專案放在叫 `bin` 或 `obj` 的目錄底下時整條規則會失效。
+ - 這回合改的檔(不分語言,`.md`、`.json` 這類除外)超過 50 支就不檢查,留給推送前。
+ - 只改 `.csproj`、`Directory.Build.props`、`.editorconfig` 的回合不會檢查(沒有 `.cs` 可量)。
+@@ -177,6 +177,13 @@ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一
+ - `.lumos/lint.json` 的 `cs` 可以同時放〈回合結束檢查〉的 ast-grep 命令與原本的 `dotnet build` 命令(後者留給風險掃描用;回合結束只自動執行 ast-grep 那條,`dotnet build` 那條記成沒跑);它跟這支 `lint-project.json` 並存、互不取代。整專案宣告還沒有 `cs` 時 `lumos lint-check` 會印一則 N2 提醒。
+ - 驗接好沒:`lumos lint-check`(看格式),再開一個分支加一條沒用到的變數,跑 `lumos lint-new --diff main..HEAD` 應該擋下那一條。
+ 
++### 資安自寫規則
++
++規則包裡另有 11 條自寫的資安規則,全部在停放級:消費專案照〈回合結束檢查〉只宣告 `sgconfig.yml` 時不會載到它們,回合結束與推送前都不擋。它們只看寫法的形狀、分不出對錯的情形多(授權掛在群組、最小主機自動補中介軟體、字面字串其實是設定鍵名),要量過樣本外誤報才會升級;真正會擋的資安檢查是要建置的 Roslyn 分析器(上面的 `lint-project.json` 那條路)。
++
++- 這 11 條:`cs-auth-read-token-no-validation`(型錄代號 SGC-6);`cs-auth-config-flag-false`(型錄代號 SGC-7);`cs-auth-cert-validation-disabled`(型錄代號 SGC-8);`cs-auth-cors-any-origin-with-credentials`(型錄代號 SGC-10);`cs-auth-addauthorization-without-fallbackpolicy`(型錄代號 SGC-11)——清單型,只列出來給人看;`cs-auth-http-endpoint-literal`(型錄代號 SGC-12);`cs-auth-tvp-literal-signing-key`(型錄代號 SGC-13);`cs-auth-signature-validator-returns-token`(型錄代號 SGC-14);`cs-auth-minimal-endpoint-without-authorization`(型錄代號 SGC-15);`cs-auth-useauthorization-without-prior-useauthentication`(型錄代號 SGC-17);`cs-auth-open-redirect-nonliteral`(型錄代號 SGC-18)。各條抓什麼、已知漏與誤報、出處列在型錄 `checks-catalog.md` 的〈告警型錄〉。
++- 關簽章驗證(`RequireSignedTokens = false`、`ValidateIssuerSigningKey = false`)這 11 條都不抓,分析器 CA5404 也不管;目前沒有任何機檢。
++
+ ## 選擇點
+ 
+ 「改動選擇點」這道檢查([[Projects/改動選擇點都要有需求守住_計劃]]):改到的每一行,工具挑一個「長得很像、編得過、行為卻不同」的壞寫法換上去(例:`>` 換成 `>=`、`First` 換成 `FirstOrDefault`),跑這次碰到的計劃條款綁的測試。測試紅了表示有需求守住這一行;照綠表示沒有需求在看,推送前要人處置。操作流程(`choice-points` → `choice-kill` → 存活判讀與處置)跟 Kotlin 同一套,寫在 lumos-code-loop 講「改動選擇點」的那一段;這一節只寫 C# 專屬的部分([[Projects/CSharp選擇點回指_計劃]])。C# 的選擇點表在同資料夾的 `checks-catalog.md`(列號 `CS-` 開頭,乾節點 `CA-` 開頭)。
+diff --git a/pack3/skills/csharp-idioms/checks-catalog.md b/pack3/skills/csharp-idioms/checks-catalog.md
+index da61d28..46c1c27 100644
+--- a/pack3/skills/csharp-idioms/checks-catalog.md
++++ b/pack3/skills/csharp-idioms/checks-catalog.md
+@@ -149,7 +149,7 @@ CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=`
+ 
+ ## 告警型錄
+ 
+-C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這裡的代號(`[SGC-n]`),規則 id 是 `cs-` 開頭的檔名;代號前綴用 `SGC-`,不跟〈選擇點表〉的 `CS-` 列號、微軟編譯器與分析器的 `CS`、`CA` 代號混。代號只准往後加、不重用;SGC-4 保留給第 5 層計劃的指標規則。級別:接閘 = `rules/`(消費專案的 `lint.json` 宣告這一級,回合結束與推送前會擋);停放 = `rules-unwired/`(不接閘,量夠誤報才升)。自檢:`configs/ast-grep/kotlin-android/check.py --alert-pack`(跑法見那支檔的 `alert_pack_main`),會比對每條代號在這張表有一列、每列欄位數跟表頭一樣、「規則 id」是規則檔裡那條規則(訊息開頭的代號就是這一列的代號)、「級別」等於規則所在目錄、出處欄不空;這一節不在也算問題。每條規則都帶同一份規則層 `ignores`,只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾),不用資料夾名;建置資料夾 `obj/`、`bin/` 靠消費專案的 `.gitignore`(`SKILL.md`〈回合結束檢查〉的先決條件)。
++C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這裡的代號(`[SGC-n]`),規則 id 是 `cs-` 開頭的檔名;代號前綴用 `SGC-`,不跟〈選擇點表〉的 `CS-` 列號、微軟編譯器與分析器的 `CS`、`CA` 代號混。代號只准往後加、不重用;SGC-4 保留給第 5 層計劃的指標規則。SGC-6 起是資安規則(`cs-auth-` 開頭,全部停放);其中 SGC-9、SGC-16、SGC-19 到 SGC-25 編過號但沒入包(SGC-16 由分析器 ASP0001 涵蓋、不入包;其餘延後或等第二批補樣本),這幾個代號保留、不拿去編別的規則。級別:接閘 = `rules/`(消費專案的 `lint.json` 宣告這一級,回合結束與推送前會擋);停放 = `rules-unwired/`(不接閘,量夠誤報才升)。自檢:`configs/ast-grep/kotlin-android/check.py --alert-pack`(跑法見那支檔的 `alert_pack_main`),會比對每條代號在這張表有一列、每列欄位數跟表頭一樣、「規則 id」是規則檔裡那條規則(訊息開頭的代號就是這一列的代號)、「級別」等於規則所在目錄、出處欄不空;這一節不在也算問題。每條規則都帶同一份規則層 `ignores`,只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾),不用資料夾名;建置資料夾 `obj/`、`bin/` 靠消費專案的 `.gitignore`(`SKILL.md`〈回合結束檢查〉的先決條件)。
+ 
+ | 代號 | 規則 id | 級別 | 抓什麼 | 已知漏與誤報 | 出處 |
+ |---|---|---|---|---|---|
+@@ -157,3 +157,14 @@ C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這
+ | SGC-2 | `cs-async-void` | 停放 | 方法宣告形式的 `async void`(`override` 與事件簽章放行) | 漏:區域函式、lambda、匿名委派;誤報:自訂委派簽章的事件處理器;參數名叫 `sender` 的非事件方法被放過 | async void 的例外呼叫端接不到 https://learn.microsoft.com/en-us/archive/msdn-magazine/2013/march/async-await-best-practices-in-asynchronous-programming |
+ | SGC-3 | `cs-task-result` | 停放 | `.Result` 結尾的成員存取 | 漏:`GetAwaiter().GetResult()`、`.Wait()`、`?.Result`;誤報:`ActionResult<T>.Result` 這類同名屬性(分析器 VSTHRD002 才分得出) | https://microsoft.github.io/vs-threading/analyzers/VSTHRD002.html |
+ | SGC-5 | `cs-transactionscope-suppress-in-async` | 停放 | async 方法、async 區域函式、async lambda(含 `static async`)、async 匿名委派(`async delegate { … }`)裡明寫 `TransactionScopeAsyncFlowOption.Suppress` | 漏:沒寫選項(預設也是 Suppress);誤報:async 方法裡同步區域函式明寫 Suppress | https://learn.microsoft.com/en-us/dotnet/api/system.transactions.transactionscopeasyncflowoption ;2026-12-06 net9.0 跨 await 用 Suppress 50 次丟例外 16 次、Enabled 0 次 |
++| SGC-6 | `cs-auth-read-token-no-validation` | 停放 | 呼叫 `ReadJwtToken`、`ReadJsonWebToken`、`ReadToken`(只解析、不驗簽章與有效期) | 漏:自己切字串解 Base64;誤報:權杖已被驗證中介軟體驗過、這裡只是再讀宣告;任何同名方法都會中(只比方法名,例分詞器的 `lexer.ReadToken()`) | API 頁原句「The token is NOT validated and no security decisions should be made about the contents」 https://learn.microsoft.com/en-us/dotnet/api/system.identitymodel.tokens.jwt.jwtsecuritytokenhandler.readjwttoken ;OWASP JSON Web Token Cheat Sheet https://cheatsheetseries.owasp.org/cheatsheets/JSON_Web_Token_Cheat_Sheet.html |
++| SGC-7 | `cs-auth-config-flag-false` | 停放 | `RequireHttpsMetadata`、`UsePkce`、`HttpOnly` 設成 `false`(指定式與物件初始化式) | 漏:關簽章驗證的 `RequireSignedTokens`、`ValidateIssuerSigningKey` 不在樣式裡;`= !flag`、三元運算、設定檔裡的開關;誤報:開發環境分支裡刻意關 `RequireHttpsMetadata`;刻意給前端腳本讀的 Cookie 關 `HttpOnly`(例:防偽造權杖寫進 Cookie 給前端讀,`new CookieOptions { HttpOnly = false, Secure = true }`) | `RequireHttpsMetadata` API 頁「This should be disabled only in development environments」 https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.authentication.jwtbearer.jwtbeareroptions.requirehttpsmetadata ;`UsePkce` 預設 true https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.authentication.openidconnect.openidconnectoptions.usepkce ;`HttpOnly`:OWASP「browsers that support it keep the cookie out of JavaScript APIs such as `document.cookie`」 https://community.owasp.org/HttpOnly (分析器 CA5396 只管舊 ASP.NET 的 `System.Web.HttpCookie.HttpOnly`,這條抓的 ASP.NET Core 寫法不在它的範圍 https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5396 ) |
++| SGC-8 | `cs-auth-cert-validation-disabled` | 停放 | `ServerCertificateCustomValidationCallback` 指定成一律回 `true` 的 lambda(等號後或參數列後換行也認);任何提到 `DangerousAcceptAnyServerCertificateValidator` 的地方 | 漏:回呼是具名方法、區塊 lambda 或匿名委派(`delegate { return true; }`)、回傳值不是字面 `true`(`=> (true)`、`=> !false`)、`ServicePointManager` 的全域回呼、`RemoteCertificateValidationCallback`、用 `+=` 累加回呼;誤報:測試專案裡給自簽憑證用的一律回 `true`(不分測試碼與產品碼)、`nameof(…DangerousAcceptAnyServerCertificateValidator)`、拿它做 `==` 或 `!=` 比較的守衛寫法 | CA5359「Do not disable certificate validation」(官方說明只寫 `ServicePointManager` 的全域回呼,這條抓的 `HttpClientHandler` 形狀它報不報沒實跑) https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5359 ;Sonar S4830(2026-12-05 工作二十七實跑:SonarAnalyzer.CSharp 10.38 對物件初始化式裡 `ServerCertificateCustomValidationCallback = (_, _, _, _) => true` 會報;`DangerousAcceptAny…` 那種沒實跑) |
++| SGC-10 | `cs-auth-cors-any-origin-with-credentials` | 停放 | 同一條鏈式呼叫裡 `AllowCredentials()` 配判斷函式一律回 `true` 的 `SetIsOriginAllowed`(運算式 lambda `_ => true`、`(origin) => true`,區塊 lambda `{ return true; }`,匿名委派);鏈尾直接接 `.Build()` 或 `SetIsOriginAllowedToAllowWildcardSubdomains()` 也認;不抓 `AllowAnyOrigin()` 或 `WithOrigins("*")` 配 `AllowCredentials()`(框架建政策時丟例外、應用程式起不來) | 漏:兩個呼叫拆成兩個語句、判斷函式是具名方法、回傳值不是字面 `true`(`=> (true)`、`=> !false`)、判斷函式放行太寬但不是一律回 `true`、直接 `new CorsPolicy` 設 `IsOriginAllowed` | 微軟 CORS 文件「Bypassing the built-in checks by using `SetIsOriginAllowed(_ => true)` together with `AllowCredentials` is also an insecure configuration」 https://learn.microsoft.com/en-us/aspnet/core/security/cors ;2026-12-08 net9.0 實跑:`AllowAnyOrigin` 配 `AllowCredentials` 啟動就丟 `InvalidOperationException`,`SetIsOriginAllowed(_ => true)` 配 `AllowCredentials` 啟動成功、對任意來源回帶憑證的標頭 |
++| SGC-11 | `cs-auth-addauthorization-without-fallbackpolicy` | 停放 | 清單型(嚴重度 info):`AddAuthorization`、`AddAuthorizationBuilder` 呼叫本身沒提到 `FallbackPolicy` 的每一處 | 誤報:後備政策設在別處(`AddAuthorizationBuilder().SetFallbackPolicy(…)`、另一個語句的 `Configure<AuthorizationOptions>`);專案刻意不設後備政策也會列出來;漏(文字比對的限制,同 SGC-15):「沒提到 `FallbackPolicy`」比的是整個呼叫的文字,註解(`// TODO: set FallbackPolicy`)、字串(政策名 `"FallbackPolicyX"`)、識別字片段都算,有就不列 | 沒有授權中繼資料的端點不套預設政策,除非設後備政策 https://learn.microsoft.com/en-us/aspnet/core/security/authorization/simple ;沒有對應的分析器規則 |
++| SGC-12 | `cs-auth-http-endpoint-literal` | 停放 | `Authority`、`MetadataAddress` 或名字以 `Endpoint` 結尾的屬性指定成 `http://` 開頭的字面字串 | 漏:網址從設定讀、字串內插、`Uri` 物件、逐字字串(`@"http://…"`)、大寫 `"HTTP://…"`、`??` 接寫死的後備值(`cfg["Authority"] ?? "http://idp"`);誤報:本機開發網址;內網主機名的 http 端點(容器或服務名,例 `ServiceEndpoint = "http://minio.internal:9000"`、`Endpoint = "http://otel-collector:4317"`,跟登入無關的物件儲存、遙測端點也中) | Sonar S5332「Clear-text protocols should not be used」;`RequireHttpsMetadata` API 頁(同 SGC-7) https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.authentication.jwtbearer.jwtbeareroptions.requirehttpsmetadata |
++| SGC-13 | `cs-auth-tvp-literal-signing-key` | 停放 | `new SymmetricSecurityKey(…)` 的引數裡出現任何字面字串 | 漏:金鑰先存進變數或常數、逐字字串與原始字串、內插字串(`$"…"`)、位元組陣列字面值、型別寫全名(`new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(…)`)、目標型別推斷(`SymmetricSecurityKey k = new(…)`);誤報:字面字串是設定鍵名(`Configuration["Jwt:Key"]`)或環境變數名(`Environment.GetEnvironmentVariable("JWT_KEY")`) | Sonar S6781「JWT secret keys should not be disclosed」、S6418(兩條只核過代號與標題,沒實跑);分析器 CA5390「Do not hard-code encryption key」的官方說明只列 `AesCcm`、`AesGcm` 建構式與 `SymmetricAlgorithm` 的金鑰,沒有 `SymmetricSecurityKey`,不當成涵蓋 https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5390 |
++| SGC-14 | `cs-auth-signature-validator-returns-token` | 停放 | `SignatureValidator` 指定的委派裡直接 `new JwtSecurityToken(…)` 或 `new JsonWebToken(…)` | 漏:委派是具名方法、經工廠方法建權杖、型別寫全名(`new Microsoft.IdentityModel.JsonWebTokens.JsonWebToken(…)`)、目標型別推斷(`=> new(t)`);誤報:委派裡先自己驗過簽章才建權杖 | API 頁原句「If set, this delegate will be called to validate the signature of the token, instead of default processing」 https://learn.microsoft.com/en-us/dotnet/api/microsoft.identitymodel.tokens.tokenvalidationparameters.signaturevalidator ;沒有對應的分析器規則 |
++| SGC-15 | `cs-auth-minimal-endpoint-without-authorization` | 停放 | 單獨成一個語句的 `MapGet`、`MapPost`、`MapPut`、`MapDelete`、`MapPatch`、`MapMethods`、`Map` 呼叫,文字裡沒有 `Authorize`、`AllowAnonymous`、`RequireAuthorization` | 漏:端點對應的結果存進變數或丟棄指定(`_ = app.MapGet(…)`);後面接了別的鏈式呼叫(`.WithName(…)`、`.WithTags(…)`、`.WithOpenApi()` 都算,真實專案常串,樣本外可能幾乎不中);路由字串或處理方法名含 `Authorize` 字樣(`"/connect/Authorize"`、`AuthorizeHelper.Handle`);處理函式本體用 `AuthorizeAsync` 時也不中;文字比對的限制(同 SGC-11):那三個字樣比的是整個呼叫的文字,註解、字串、識別字片段都算(本體回 `"Authorized"`、呼叫 `GetAuthorizedUsers()`、註解提到 `RequireAuthorization` 都讓整條不中);誤報(天生):授權掛在群組或後備政策;誤報(只比方法名):中介軟體分支 `app.Map("/admin", branch => …)`、物件對映 `_mapper.Map(src, dest)`;`UseEndpoints` 裡的 `endpoints.MapGet(…)` 也會中(它是端點);限制(掃描秒數):單一語句的呼叫鏈越長秒數隨鏈長平方成長(單句 1 萬層約 5 秒),升級前拿單句長鏈量 | 微軟最小 API 的驗證與授權 https://learn.microsoft.com/en-us/aspnet/core/fundamentals/minimal-apis/security ;沒有授權中繼資料的端點不套預設政策 https://learn.microsoft.com/en-us/aspnet/core/security/authorization/simple |
++| SGC-17 | `cs-auth-useauthorization-without-prior-useauthentication` | 停放 | `UseAuthorization()` 那個語句前面(同一層往前找)沒有任何含 `UseAuthentication()` 的語句 | 誤報(天生):`WebApplication` 最小主機在有註冊驗證服務時自動補 `UseAuthentication`;`UseAuthentication` 寫在後面(順序反了)會中;誤報(只認字面的 `UseAuthentication()`):認證註冊包在專案自己的擴充方法裡(`app.UseSecurityPipeline(); app.UseAuthorization();`)、`UseAuthorization()` 本身寫在擴充方法本體裡;漏:鏈式寫法 `app.UseRouting().UseAuthorization()`、不比對變數(別的 app 變數呼叫過 `UseAuthentication()` 也算前面有)、條件式註冊(`if (…) { app.UseAuthentication(); }` 也算前面有) | 微軟文件「UseAuthentication is added immediately after UseRouting, if user code didn't already call UseAuthentication and if IAuthenticationSchemeProvider can be detected in the service provider」 https://learn.microsoft.com/en-us/aspnet/core/fundamentals/minimal-apis/webapplication ;中介軟體順序 https://learn.microsoft.com/aspnet/core/fundamentals/middleware ;沒有對應的分析器規則 |
++| SGC-18 | `cs-auth-open-redirect-nonliteral` | 停放 | `Redirect`、`RedirectPermanent` 的引數不是單一字面字串 | 漏:`RedirectToAction` 帶外部輸入、`new RedirectResult(u)`、`RedirectPreserveMethod(u)`、自己寫 `Location` 標頭;誤報:目的地先用 `Url.IsLocalUrl` 檢查過、或來自 `Url.Action`;逐字字串 `Redirect(@"/home")`、多引數 `Redirect("/home", true)`、具名引數 `Redirect(u: "x")`、固定站內路徑開頭的串接 `Redirect("/x?u=" + u)`;`HttpResponse.Redirect`(`context.Response.Redirect(u)`)也會中,那裡沒有 `LocalRedirect`,要自己比對站內路徑或允許清單 | CA3007「Review code for open redirect vulnerabilities」(資料流分析、預設不啟用) https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca3007 ;微軟「Prevent open redirect attacks in ASP.NET Core」 https://learn.microsoft.com/en-us/aspnet/core/security/preventing-open-redirects |

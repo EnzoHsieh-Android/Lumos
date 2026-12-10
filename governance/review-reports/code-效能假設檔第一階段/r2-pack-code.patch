@@ -1,0 +1,630 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index fa31e6c02..4f7097d35 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -7684,35 +7684,36 @@ def _secinv_select_vault(vault_arg, cwd):
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+-def _secinv_json_loads(s):
+-    """標準庫嚴格解析:重複鍵、NaN/Infinity 都拒絕。"""
++def _secinv_json_loads(s, parse_float=None):
++    """標準庫嚴格解析:重複鍵、NaN/Infinity 都拒絕。parse_float 選用:帶小數點或指數的數字交給它讀(效能假設檔也在用這支,
++    它要把小數直接讀成十進位精確數、不先經過浮點數)。"""
+     import json as _json
+ 
+     def pairs(kv):
+         d = {}
+         for k, v in kv:
+             if k in d:
+                 raise _SecinvDupKey(k)
+             d[k] = v
+         return d
+ 
+     def const(c):
+         raise ValueError(f"不收非標準常數 {c}")
+-    return _json.loads(s, object_pairs_hook=pairs, parse_constant=const)
++    return _json.loads(s, object_pairs_hook=pairs, parse_constant=const, **({"parse_float": parse_float} if parse_float else {}))
+ 
+ 
+ class _SecinvDupKey(ValueError):
+     pass
+ 
+ 
+ def _secinv_body(text):
+     """全文 → (正文行, 正文第一行在全文的索引)。跟 split_frontmatter 同一個切法:開頭 --- 之後第一個獨立 --- 之後是正文。"""
+     lines = text.split("\n")
+     if text.startswith("---"):
+@@ -22857,21 +22858,21 @@ def _esc_clean(v, limit=200):
+                           or "\ud800" <= ch <= "\udfff") else ch for ch in str(v))
+     return out if len(out) <= limit else out[:limit] + "…"
+ 
+ 
+ 
+ _PREPUSH_ESCAPE_MARKERS = ("受波及合約的測試沒過", "tier=high 且")   # pre-push 拿來判要不要記逃逸帳的兩串字(t_android_e2e_say_single_exit 盯兩邊一樣)
+ 
+ 
+ def _out_clean(v, limit=4000):
+     """擋下訊息與判定結果裡的外來文字(設定值、紀錄鍵名、檔名)→ _esc_clean 之外再清換行類(U+2028/2029)、方向標記與 BOM,
+-    並拆開 pre-push 記逃逸帳的兩串字。★底層共用★:macrobench 與 Android 端到端驗收都用(代碼審 code-e2e-gate r5 架構對齊席:
++    並拆開 pre-push 記逃逸帳的兩串字。★底層共用★:macrobench、Android 端到端驗收與效能假設檔(perf-assume)都用(代碼審 code-e2e-gate r5 架構對齊席:
+     原本是 e2e 專屬函式、macrobench 往上呼叫它);e2e 區不准自己再印「擋下:」(t_android_e2e_say_single_exit 掃語法樹)。"""
+     t = re.sub("[\u2028\u2029\u200e\u200f\ufeff]", " ", _esc_clean(str(v), limit))
+     for mk in _PREPUSH_ESCAPE_MARKERS:
+         t = t.replace(mk, mk[:2] + " " + mk[2:])
+     return t
+ 
+ 
+ def _say_block(msg):
+     """「擋下:」那一行:訊息常帶外來文字,印之前一律過 _out_clean(單一出口)。"""
+     print(f"擋下:{_out_clean(msg, 2000)}", file=sys.stderr)
+@@ -25315,28 +25316,28 @@ def _retro_parse(raw):
+         return None, f"不是 UTF-8(第 {e.start} 個位元組讀不動)"
+     try:
+         data = _j.loads(text)
+     except (ValueError, RecursionError) as e:
+         return None, f"不是合法 JSON({e.__class__.__name__})"
+     if not isinstance(data, dict):
+         return None, f"的根不是物件(要是 {{…}},現在是 {type(data).__name__})"
+     return data, None
+ 
+ 
+-def _json_text_escaped(obj, indent=2):
++def _json_text_escaped(obj, indent=2, default=None):
+     """json.dumps(ensure_ascii=False) 的文字,再把共用 _PATH_SPECIAL_CATS 類別的字元(C0/C1、雙向覆寫與零寬、行段分隔、孤立代理字元)
+     換成 JSON 的 \\uXXXX(超出 BMP 的用代理對)——讀回來值不變,印到終端或 cat 檔都不會被當成控制序列執行。
+     中文照原樣(不用 ensure_ascii=True:骨架要給人與起草代理讀)。結構用的換行(indent)保留:字串裡的 C0 json.dumps 本來就跳脫,
+     原樣的 \\n 只會是排版。★為什麼不用 _kill_esc★:它把換行也跳脫(排版會壞),超出 BMP 的字寫成 \\u 加五位數,不是合法 JSON 跳脫。
+     跑滿回顧 --template 的標準輸出與 --write 建的檔共用(代碼審 code-審查跑滿回顧 r3 資安席)。"""
+     import json as _j
+-    text = _j.dumps(obj, ensure_ascii=False, indent=indent)
++    text = _j.dumps(obj, ensure_ascii=False, indent=indent, default=default)   # default 不給=照舊(perf-assume 給它寫十進位精確數)
+     return _json_special_re().sub(lambda m: _j.dumps(m.group())[1:-1], text)
+ 
+ 
+ _JSON_SPECIAL_RE = None
+ 
+ 
+ def _json_special_re():
+     """_json_text_escaped 要跳脫的字元(_PATH_SPECIAL_CATS 類別、換行除外)編成一個正則,第一次用時掃一次碼位表建好。
+     原本逐字元查 unicodedata.category,12.8MB 的 security list 輸出要 4 秒多;結果逐字相同(t_seclist_g2_output_contract 用獨立參考寫法比對)。"""
+     global _JSON_SPECIAL_RE
+@@ -50621,20 +50622,451 @@ def _macrobench_mode(repo, as_json, update_baseline, stability_path=None, check_
+     res.update(judged)
+     if as_json:
+         print(json.dumps(dict(res, configured=True, files=n_files), ensure_ascii=False))
+     else:
+         _macrobench_print(res, cfg)
+         _macrobench_print_thresholds(res)
+         _macrobench_native_print(res["native_retained"])
+     return 0
+ 
+ 
++# ── 效能假設檔與查詢預算(lumos perf-assume;不需要圖譜、只讀專案產生的檔、只提醒不擋推送) ──────────
++# 單源 Projects/效能假設檔與查詢預算_計劃(第一階段:check、profile 的假設檔來源、budget)。照假設判出來的結果一律標「依假設成立」。
++_PA_FILE = (".lumos", "perf-assumptions.json")
++_PA_CAP = 4 * 1024 * 1024            # 假設檔、結果檔的大小上限
++_PA_NUM_MAX = 10 ** 15               # 數字絕對值上限(精確數底下 1e999999 是合法的有限數,不擋的話一乘就溢位)
++_PA_NAME_LEN = 120                   # 印名字前截到這麼長(清理函式截斷時另補一個省略符號)
++_PA_FINDINGS_MAX = 1000              # 一次最多列這麼多則發現,超過的只算數(一份 4 MiB 內的檔不至於印出幾十 MB)
++_PA_STALE_DAYS = 90
++_PA_WINDOW_DEFAULT = 86400
++_PA_NO_FILE = "這個專案沒有效能假設檔"
++_PA_SOURCES = ("assumed", "estimated", "measured")
++_PA_KEYS = {"top": {"version", "engine", "engine_major", "calibrate_ratio", "tables", "endpoints"},
++            "table": {"rows", "growth_per_month", "avg_row_bytes", "columns", "source", "confirmed"},
++            "rows": {"low", "expected", "high"},
++            "column": {"distinct", "skew", "null_frac", "correlated_with", "source", "confirmed"},
++            "endpoint": {"rps", "peak_rps", "latency_budget_ms", "error_rate", "max_queries_per_request", "max_pages_per_request",
++                         "rw", "source", "confirmed"},
++            "latency": {"p50", "p95"}}
++
++
++def _pa_name(v):
++    """外來的名字(表名、欄位名、端點鍵、鍵名)印進訊息前一律過既有的清理函式。"""
++    return _out_clean(v, _PA_NAME_LEN)
++
++
++def _pa_dirty(s):
++    """端點鍵與路由不收的寫法:清理函式會改掉或截斷的(控制碼、方向控制字元、孤立代理字元、超過印名字的長度),
++    以及零寬與其他看不見的格式字元(跟 JSON 跳脫用同一組類別)。整類當格式錯,輸出就不必猜哪些字要留。"""
++    return _pa_name(s) != s or _json_special_re().search(s) is not None
++
++
++def _pa_print_json(obj):
++    """三個子指令寫 JSON 的單一出口:一行,中文照原樣,控制碼、方向控制與零寬字元、孤立代理字元跳脫成 \\uXXXX(讀回來值不變)。"""
++    print(_json_text_escaped(obj, indent=None, default=_pa_jsonable))
++
++
++def _pa_load(path, cap=_PA_CAP):
++    """照讀檔的規矩讀一份 JSON → (內容, None) 或 (None, 讀不了的原因)。只讀一般檔案(跟隨連結;管道、目錄、裝置不讀)、
++    UTF-8、略過檔頭的位元組順序記號、同層重複鍵與非有限值都拒絕、小數直接讀成十進位精確數;解析時丟的任何例外
++    (巢狀太深、位數太多)都歸成讀不了。"""
++    from decimal import Decimal
++    fd = _regular_own_fd(path, os.O_RDONLY, require_owner=False, follow=True)   # 非阻塞開、開到之後才判種類:具名管道不會卡住
++    if fd is None:
++        return None, "檔案讀不了(不存在、沒有權限,或不是一般檔案)"
++    try:
++        try:
++            raw = _read_fd_capped(fd, cap)   # 最多讀上限多一個位元組,超過沒有看長度就知道
++        finally:
++            os.close(fd)
++        if len(raw) > cap:
++            return None, f"超過大小上限({cap // (1024 * 1024)} MiB)"
++        text = raw.decode("utf-8")
++        return _secinv_json_loads(text[1:] if text.startswith("﻿") else text, parse_float=Decimal), None
++    except _SecinvDupKey as e:
++        return None, f"同一層有重複的鍵「{_pa_name(e.args[0] if e.args else '')}」"
++    except OSError:
++        return None, "檔案讀不了"
++    except UnicodeDecodeError:
++        return None, "不是 UTF-8"
++    except Exception:                 # 巢狀太深丟 RecursionError、位數太多丟 ValueError,都不是「JSON 格式錯」那一種
++        return None, "不是合法的 JSON"
++
++
++def _pa_num(v, integer=False):
++    """不小於 0、不超過上限的數(嚴格讀法已經拒絕非有限值);integer 時只收寫成不帶小數點與指數的數字(布林不算)。"""
++    from decimal import Decimal
++    if type(v) is int:
++        return 0 <= v <= _PA_NUM_MAX
++    return (not integer) and isinstance(v, Decimal) and 0 <= v <= _PA_NUM_MAX
++
++
++def _pa_frac(v):
++    return _pa_num(v) and v <= 1
++
++
++def _pa_route_unsafe(route):
++    """路由拿掉成對大括號包住的樣板段之後還有 ? @ % → 是原始路徑不是樣板(樣板段裡的問號是可選參數,合法)。"""
++    prev = None
++    while prev != route:              # 巢狀的從最內層一層層拿;呼叫端先擋過長度,層數有限
++        prev, route = route, re.sub(r"\{[^{}]*\}", "", route)
++    return any(ch in route for ch in "?@%")
++
++
++def _pa_open(root):
++    """讀專案的假設檔 → ("none", None) 沒有檔;("block", 原因) 讀不了或版本不對;("ok", 內容)。"""
++    path = os.path.join(str(root), *_PA_FILE)
++    if not os.path.lexists(path):
++        return "none", None
++    obj, why = _pa_load(path)
++    if why:
++        return "block", f"效能假設檔讀不了:{why}"
++    if not isinstance(obj, dict):
++        return "block", "效能假設檔讀不了:最外層不是物件"
++    if type(obj.get("version")) is not int or obj["version"] != 1:
++        return "block", "效能假設檔的 version 缺了或不是 1:這版工具只認版本 1"
++    return "ok", obj
++
++
++def _pa_validate(obj, today):
++    """驗假設檔的內容 → findings(level 是 error 格式錯、remind 提醒)。訊息自己帶主詞;端點鍵不合寫法或不是樣板時
++    主詞只寫「第幾個端點」,任何訊息都不印鍵的原文。"""
++    import datetime as _dt
++    F, dropped = [], {"error": 0, "remind": 0}
++
++    def add(level, code, subject, msg):
++        if len(F) >= _PA_FINDINGS_MAX:
++            dropped[level] += 1
++            return
++        F.append({"level": level, "code": code, "subject": subject, "message": f"{subject}:{msg}"})
++
++    def unknown(d, kind, subject):
++        extra = sorted(k for k in d if k not in _PA_KEYS[kind])
++        if extra:
++            add("remind", "unknown-key", subject, "有不認得的鍵(略過):" + "、".join(_pa_name(k) for k in extra))
++
++    def stamp(d, subject):
++        src, d0 = d.get("source"), _secinv_date(d.get("confirmed"))
++        if src not in _PA_SOURCES:
++            add("error", "source-invalid", subject, "source 缺了或不是 assumed、estimated、measured 之一")
++        if d0 is None:
++            add("error", "confirmed-invalid", subject, "confirmed 缺了或不是日曆上存在的 YYYY-MM-DD")
++        elif d0 > today + _dt.timedelta(days=1):
++            add("error", "confirmed-invalid", subject, "confirmed 比今天晚超過一天")
++        elif d0 > today:
++            add("remind", "confirmed-tomorrow", subject, "confirmed 比今天晚一天(時區不同會這樣,不當格式錯)")
++        elif src in ("assumed", "estimated") and (today - d0).days > _PA_STALE_DAYS:
++            add("remind", "stale", subject, f"來源是假設或估算,確認日期距今超過 {_PA_STALE_DAYS} 天,該回頭看一次")
++
++    def bounds(d, subject, code, label, integer):
++        if not isinstance(d, dict) or not all(_pa_num(d.get(k), integer) for k in ("low", "expected", "high")):
++            add("error", code, subject, f"{label} 的 low、expected、high 三個都要有,而且是不小於 0 的" + ("整數" if integer else "數"))
++            return False
++        if not d["low"] <= d["expected"] <= d["high"]:
++            add("error", code, subject, f"{label} 要 low ≤ expected ≤ high")
++            return False
++        unknown(d, "rows", subject)
++        return True
++
++    top = "假設檔"
++    unknown(obj, "top", top)
++    if obj.get("engine") != "postgresql":
++        add("error", "engine-unsupported", top, "engine 缺了或不是 postgresql(這版只認這一家)")
++    if not _pa_num(obj.get("engine_major"), True):
++        add("error", "number-invalid", top, "engine_major 缺了或不是整數")
++    if "calibrate_ratio" in obj and not (_pa_num(obj["calibrate_ratio"]) and obj["calibrate_ratio"] > 1):
++        add("error", "number-invalid", top, "calibrate_ratio 要是大於 1 的數")
++    tables, endpoints = obj.get("tables", {}), obj.get("endpoints", {})
++    if not isinstance(tables, dict):
++        add("error", "value-invalid", top, "tables 要是物件")
++        tables = {}
++    if not isinstance(endpoints, dict):
++        add("error", "value-invalid", top, "endpoints 要是物件")
++        endpoints = {}
++    if not tables and not endpoints and not any(f["level"] == "error" for f in F):
++        add("remind", "empty", top, "假設檔是空的(沒有任何表或端點)")
++    for tname, t in tables.items():
++        subj = _pa_name(tname)
++        if not isinstance(t, dict):
++            add("error", "value-invalid", subj, "這張表的宣告要是物件")
++            continue
++        unknown(t, "table", subj)
++        bounds(t.get("rows"), subj, "rows-bounds", "rows", True)
++        for k in ("growth_per_month", "avg_row_bytes"):
++            if k in t and not _pa_num(t[k]):
++                add("error", "number-invalid", subj, f"{k} 要是不小於 0 的數")
++        stamp(t, subj)
++        cols = t.get("columns", {})
++        if not isinstance(cols, dict):
++            add("error", "value-invalid", subj, "columns 要是物件")
++            continue
++        for cname, c in cols.items():
++            csubj = f"{subj} 的欄位 {_pa_name(cname)}"
++            if not isinstance(c, dict):
++                add("error", "value-invalid", csubj, "這一欄的宣告要是物件")
++                continue
++            unknown(c, "column", csubj)
++            if "distinct" in c:
++                v = c["distinct"]
++                if not ((type(v) is int and 1 <= v <= _PA_NUM_MAX) or (_pa_num(v) and type(v) is not int and 0 < v < 1)):
++                    add("error", "number-invalid", csubj, "distinct 要是不小於 1 的整數(幾種值),或大於 0、小於 1 的小數(佔列數的比例)")
++            if "skew" in c:
++                sk = c["skew"]
++                tops = sk.get("top") if isinstance(sk, dict) else None
++                good = isinstance(sk, dict) and (
++                    (sk.get("kind") == "uniform" and set(sk) == {"kind"})
++                    or (sk.get("kind") == "top" and set(sk) == {"kind", "top"} and isinstance(tops, list) and len(tops) > 0
++                        and all(_pa_num(x) for x in tops) and sum(tops) <= 1))
++                if not good:
++                    add("error", "value-invalid", csubj, "skew 要是 {\"kind\": \"uniform\"},或 {\"kind\": \"top\", \"top\": [前幾名各占的比例]}"
++                        "(清單不可以是空的、每個值在 0 到 1 之間、加起來不超過 1)")
++            if "null_frac" in c and not _pa_frac(c["null_frac"]):
++                add("error", "number-invalid", csubj, "null_frac 要在 0 到 1 之間")
++            corr = c.get("correlated_with", [])
++            if not isinstance(corr, list) or not all(isinstance(x, str) for x in corr):
++                add("error", "value-invalid", csubj, "correlated_with 要是同一張表的欄位名清單")
++                corr = []
++            me = _pa_name(cname)
++            for other in dict.fromkeys(corr):         # 同一個名字寫幾次都只看一次;名字各清理一次,不在迴圈裡重掃很長的欄位名
++                it = _pa_name(other)
++                if other == cname:
++                    add("error", "correlation-unpaired", csubj, f"宣告跟自己({me})相關:相關要寫另一個欄位")
++                    continue
++                oc = cols.get(other)
++                back = oc.get("correlated_with") if isinstance(oc, dict) else None
++                if not isinstance(back, list) or cname not in back:
++                    add("error", "correlation-unpaired", csubj, f"宣告跟 {it} 相關,但 {it} "
++                        + ("沒有回指" if isinstance(oc, dict) else "這一欄不存在") + f"(相關要成對宣告:{me} 與 {it})")
++            stamp(c, csubj)
++    for n, (key, ep) in enumerate(endpoints.items(), 1):
++        anon = f"第 {n} 個端點"
++        m = None if _pa_dirty(key) else re.fullmatch(r"([A-Z]+) (\S+)", key)
++        if not m:
++            subj = anon
++            add("error", "endpoint-key-invalid", subj, f"端點鍵要寫成「方法 路由樣板」:方法大寫、中間一個空白、路由不含空白,"
++                f"整個鍵不超過 {_PA_NAME_LEN} 字、不含控制碼與看不見的字元(鍵的原文不印)")
++        elif _pa_route_unsafe(m.group(2)):
++            subj = anon
++            add("error", "route-not-template", subj, "路由要寫樣板(例 /orders/{id}),不收原始路徑:大括號樣板段以外不可以有 ?、@、%(鍵的原文不印)")
++        else:
++            subj = _pa_name(key)
++            route = m.group(2)
++            if not route.startswith("/"):
++                add("remind", "route-no-leading-slash", subj, "路由不是以 / 開頭")
++            if any(seg.isdigit() for seg in route.split("/")):
++                add("remind", "route-numeric-segment", subj, "路由裡有純數字的路徑段,看起來像把識別碼寫死了")
++        if not isinstance(ep, dict):
++            add("error", "value-invalid", subj, "這個端點的宣告要是物件")
++            continue
++        unknown(ep, "endpoint", subj)
++        rps_ok = bounds(ep.get("rps"), subj, "rps-bounds", "rps", False)
++        if not _pa_num(ep.get("peak_rps")):
++            add("error", "number-invalid", subj, "peak_rps 缺了或不是不小於 0 的數")
++        elif rps_ok and ep["peak_rps"] < ep["rps"]["expected"]:
++            add("error", "peak-below-expected", subj, "peak_rps 不可以小於 rps.expected")
++        if "latency_budget_ms" in ep:
++            lat = ep["latency_budget_ms"]
++            if not isinstance(lat, dict) or not all(_pa_num(v) for k, v in lat.items() if k in _PA_KEYS["latency"]):
++                add("error", "number-invalid", subj, "latency_budget_ms 要是物件,p50、p95 是不小於 0 的數")
++            else:
++                unknown(lat, "latency", subj)
++        if "error_rate" in ep and not _pa_frac(ep["error_rate"]):
++            add("error", "number-invalid", subj, "error_rate 要在 0 到 1 之間")
++        for k in ("max_queries_per_request", "max_pages_per_request"):
++            if k in ep and not _pa_num(ep[k], True):
++                add("error", "number-invalid", subj, f"{k} 要是不小於 0 的整數")
++        if "rw" in ep and ep["rw"] not in ("read", "write"):
++            add("error", "value-invalid", subj, "rw 只收 read 或 write")
++        stamp(ep, subj)
++    if dropped["error"] or dropped["remind"]:
++        n = dropped["error"] + dropped["remind"]      # 這一則不走 add:沒列出的裡面有格式錯,級別就是格式錯,結束碼才不會變 0
++        F.append({"level": "error" if dropped["error"] else "remind", "code": "truncated", "subject": top,
++                  "message": f"{top}:發現太多,只列前 {_PA_FINDINGS_MAX} 則,還有 {n} 則沒列(其中格式錯 {dropped['error']} 則);先修前面的再跑一次"})
++    return F
++
++
++def _pa_emit(kind, findings, as_json, basis=None):
++    """結果只走標準輸出:加了 --json 是一份 JSON(提醒與說明都在 findings),沒加就一行一筆文字。"""
++    if as_json:
++        _pa_print_json({"version": 1, "kind": kind, "basis": basis, "findings": findings})
++        return
++    for f in findings:
++        msg = f["message"]
++        print(("格式錯:" + msg) if f["level"] == "error" else msg if (f["level"] == "note" or msg.startswith("依假設成立")) else "提醒:" + msg)
++
++
++def _pa_note(code, subject, msg):
++    return {"level": "note", "code": code, "subject": subject, "message": msg}
++
++
++def _pa_need(root, kind, as_json, basis=None, to_stderr=False):
++    """需要假設檔的子指令共用的開場 → (內容, None) 可以繼續;(None, 結束碼) 已經印完該印的。
++    沒有假設檔印一行說明回 0;讀不了或有格式錯走「擋下:」回 2(先叫人跑 check;check 自己不走這支)。"""
++    import datetime as _dt
++    st, v = _pa_open(root)
++    if st == "none":
++        if to_stderr:
++            print(_PA_NO_FILE, file=sys.stderr)
++        else:
++            _pa_emit(kind, [_pa_note("no-assumptions", "假設檔", _PA_NO_FILE)], as_json, basis)
++        return None, 0
++    if st == "block":
++        _say_block(v)
++        return None, 2
++    if kind != "check" and any(f["level"] == "error" for f in _pa_validate(v, _dt.date.today())):
++        _say_block("效能假設檔有格式錯,先跑 lumos perf-assume check 看是哪幾筆")
++        return None, 2
++    return v, None
++
++
++def _pa_check_cmd(root, as_json):
++    import datetime as _dt
++    obj, rc = _pa_need(root, "check", as_json)
++    if obj is None:
++        return rc
++    F = _pa_validate(obj, _dt.date.today())
++    _pa_emit("check", F, as_json)
++    return 2 if any(f["level"] == "error" for f in F) else 0
++
++
++def _pa_jsonable(v):
++    """精確數寫進 JSON:是整數值就寫整數,不然寫小數。"""
++    from decimal import Decimal
++    if isinstance(v, Decimal):
++        return int(v) if v == v.to_integral_value() else float(v)
++    raise TypeError(type(v).__name__)
++
++
++def _pa_profile_cmd(root, source, window):
++    """輪廓介面的假設檔轉接:標準輸出是一份 JSON(輪廓)或空的;說明走錯誤輸出。"""
++    import datetime as _dt
++    if source is None:
++        _say_block("perf-assume profile 要給 --source(這一版只有 assumptions)")
++        return 2
++    if source != "assumptions":
++        _say_block("perf-assume profile 這一版只有 assumptions 這個來源")
++        return 2
++    if window is None:
++        secs = _PA_WINDOW_DEFAULT
++    elif re.fullmatch(r"[0-9]{1,9}", window) and int(window) > 0:
++        secs = int(window)
++    else:
++        _say_block("--window-seconds 要是 1 到 999999999 的整數(秒)")
++        return 2
++    obj, rc = _pa_need(root, "profile", False, to_stderr=True)
++    if obj is None:
++        return rc
++    rows, budgets, no_err = [], [], 0
++    for key, ep in (obj.get("endpoints") or {}).items():
++        method, route = key.split(" ", 1)
++        requests = ep["rps"]["expected"] * secs
++        lat = ep.get("latency_budget_ms") or {}
++        no_err += "error_rate" not in ep
++        rows.append({"method": method, "route": route, "window_start": None, "window_end": None, "window_seconds": secs,
++                     "requests": requests, "peak_rps": ep["peak_rps"], "peak_granularity_seconds": None,
++                     "errors": requests * ep["error_rate"] if "error_rate" in ep else None,
++                     "latency_ms": {"p50": lat.get("p50"), "p95": lat.get("p95"), "p99": None}, "quantile_source": "assumed_budget",
++                     "sampling_restored": None, "queries_per_request": {"avg": None, "max": None},
++                     "source": "assumptions", "basis": "assumed"})
++        if "max_queries_per_request" in ep:
++            budgets.append({"method": method, "route": route, "max_queries_per_request": ep["max_queries_per_request"]})
++    gaps = [{"what": "queries", "reason": "假設檔沒有查詢統計,整張空"}, {"what": "tables", "reason": "這個來源不填表大小,整張空"},
++            {"what": "window", "reason": "假設沒有真的時間,時間窗起訖是空值"},
++            {"what": "latency_p99", "reason": "假設檔只宣告第 50、95 百分位的預算"},
++            {"what": "queries_per_request", "reason": "每請求查詢數要量測才有;上限另放在 budgets"}]
++    if no_err:
++        gaps.append({"what": "errors", "reason": f"{no_err} 個端點沒有宣告 error_rate,錯誤數給空值(不是 0)"})
++    out = {"version": 1, "kind": "profile", "captured_at": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
++           "source": "assumptions", "gaps": gaps, "endpoints": rows, "queries": [], "queries_truncated": False,
++           "tables": [], "tables_truncated": False, "budgets": budgets}
++    _pa_print_json(out)
++    return 0
++
++
++def _pa_budget_cmd(root, results, as_json):
++    """每請求查詢次數預算:拿專案測試寫的結果檔對假設檔,只提醒。每一則提醒開頭帶「依假設成立」,說明行不帶。"""
++    if results is None:
++        _say_block("perf-assume budget 要給 --results <結果檔>")
++        return 2
++    obj, rc = _pa_need(root, "budget", as_json, basis="assumed")
++    if obj is None:
++        return rc
++    res, why = _pa_load(results)
++    if why is None and not (isinstance(res, dict) and type(res.get("version")) is int and res["version"] == 1
++                            and res.get("kind") == "budget-results" and isinstance(res.get("rows"), list)):
++        why = "最外層要是物件,version 是 1、kind 是 budget-results、rows 是清單"
++    if why:
++        _say_block(f"結果檔讀不了:{why}")
++        return 2
++    seen, dup, skipped = {}, set(), 0
++    for r in res["rows"]:
++        ok = (isinstance(r, dict) and isinstance(r.get("method"), str) and re.fullmatch(r"[A-Za-z]+", r["method"])
++              and isinstance(r.get("route"), str) and re.fullmatch(r"\S+", r["route"])
++              and not _pa_dirty(f"{r['method']} {r['route']}") and not _pa_route_unsafe(r["route"])
++              and r.get("size") in ("small", "large") and _pa_num(r.get("queries"), True))
++        if not ok:
++            skipped += 1
++            continue
++        key = f"{r['method'].upper()} {r['route']}"
++        sizes = seen.setdefault(key, {})
++        if r["size"] in sizes:
++            dup.add(key)
++        sizes[r["size"]] = max(sizes.get(r["size"], 0), r["queries"])
++    declared = obj.get("endpoints") or {}
++    F = []
++    for key, sizes in seen.items():
++        subj = _pa_name(key)
++        if key in dup:
++            F.append(_pa_note("duplicate-rows", subj, f"{subj}:同一種資料量有重複列,次數取最大的那一列"))
++        if key not in declared:
++            F.append(_pa_note("undeclared", subj, f"{subj}:假設檔沒宣告這個端點"))
++        limit = declared.get(key, {}).get("max_queries_per_request")
++        worst = max(sizes.values())
++        if limit is not None and worst > limit:
++            F.append({"level": "remind", "code": "over-limit", "subject": subj,
++                      "message": f"依假設成立:{subj} 每請求量到 {worst} 道查詢,超過假設檔的上限 {limit}"})
++        if len(sizes) == 2:
++            if sizes["large"] > sizes["small"]:
++                F.append({"level": "remind", "code": "grows-with-data", "subject": subj,
++                          "message": f"依假設成立:{subj} 次數隨資料量增加(小資料 {sizes['small']} 道、大資料 {sizes['large']} 道)"})
++        else:
++            F.append(_pa_note("single-size", subj, f"{subj}:只量了一種資料量,沒辦法判次數會不會隨資料量增加"))
++    for key, ep in declared.items():
++        if "max_queries_per_request" in ep and key not in seen:
++            subj = _pa_name(key)
++            F.append(_pa_note("not-measured", subj, f"{subj}:假設檔有宣告上限,結果檔裡這個端點沒量到"))
++    if skipped:
++        F.append(_pa_note("rows-skipped", "結果檔", f"結果檔略過了 {skipped} 列(缺欄位、值不合法,或路由不是樣板)"))
++    _pa_emit("budget", F, as_json, basis="assumed")
++    return 0
++
++
++def _perf_assume_dispatch(args):
++    """lumos perf-assume 的子指令分派(check、profile、budget)。旗標給了這個子指令用不到的一律「擋下:」回 2,不默默略過。"""
++    given = {"--source": args.pa_source is not None, "--window-seconds": args.pa_window is not None,
++             "--results": args.pa_results is not None, "--json": args.pa_json}
++    allowed = {"check": {"--json"}, "profile": {"--source", "--window-seconds"}, "budget": {"--results", "--json"}}[args.pacmd]
++    extra = sorted(k for k, on in given.items() if on and k not in allowed)
++    if extra:
++        _say_block(f"perf-assume {args.pacmd} 用不到 {'、'.join(extra)}")
++        return 2
++    try:
++        if args.pacmd == "check":
++            return _pa_check_cmd(args.pa_repo, args.pa_json)
++        if args.pacmd == "profile":
++            return _pa_profile_cmd(args.pa_repo, args.pa_source, args.pa_window)
++        return _pa_budget_cmd(args.pa_repo, args.pa_results, args.pa_json)
++    except ArithmeticError:           # 精確數算不出來(溢位之類)一律歸擋下,不印錯誤堆疊
++        _say_block("效能假設檔或結果檔裡的數字算不出來(超出範圍)")
++        return 2
++
++
+ # ── Android 端到端驗收(lumos android-e2e;單源 Projects/Android端到端驗收_計劃,家 Systems/android-e2e-acceptance)──
+ # 範本腳本 scripts/templates/android-e2e-run.sh 碰裝置、寫 steps.json;這裡只判定與寫紀錄(lumos 不碰裝置)。
+ E2E_SCHEMA = 1              # steps.json(範本腳本寫)的格式版本:judge 要求完全相等;範本腳本寫死 1,所以這個數字不跟著查證紀錄升
+ E2E_RECORD_SCHEMA = 2       # 查證紀錄的格式版本:收 1 到這個數字,讀到比這新的就擋(請人更新 lumos);寫紀錄一律寫這個數字。
+                             # 2=UI 那塊每支 flow 多 checks 欄(Projects/UI流程驗收句與檢查對照_計劃〈做法〉4:跟 steps.json 的版本拆開,
+                             # 只升 E2E_SCHEMA 會讓還沒更新範本腳本的專案驗收整條失效)
+ E2E_RECORDS_DIR = ".lumos/e2e-records"
+ E2E_MATERIAL_DIRS = (".maestro",)   # 驗收素材目錄:驗收 flow、共用 flow、config.yaml、toolkit 腳本與基準圖
+ E2E_THRESHOLDS = ".lumos/macrobench-thresholds.json"
+ E2E_STAB_CHECKS = ("native_unreachable", "java_growth", "instances", "peak_vitals", "exits", "strictmode")   # 預設要求的記憶體 check
+@@ -92484,20 +92916,24 @@ HELP_WHEN = {
+     "spec-freeze": "設計審派工前凍結計劃:計劃在會談目錄時敲 `lumos spec-freeze <計劃> --out governance/review-reports/<編號>/rN-snapshot.md`;計劃在別的工作樹時,先在那裡敲 `lumos spec-freeze <計劃>`(不帶 --out,只建不掛分支的提交、印那一行),再回會談目錄敲 `lumos spec-freeze <完整提交編號>:<路徑> --out governance/review-reports/<編號>/rN-snapshot.md`。印的那行 `LUMOS-SPEC: <完整提交編號>:<路徑>` 貼進派工詞(只對 Claude 編排有效)。不動分支、ref 與 index;--out 只收執行所在 repo 的 governance/review-reports/ 底下,已存在而且內容不同就拒絕。",
+     "dispatch-lens": "代碼審派工詞的固定席鏡頭:Claude 側 hook 自動叫;Codex 編排時派工前一刻敲 `--arm <base>..<head> --seats N`(子代理開場各領一席,10 分 TTL),派完 `--disarm`。手動看內容給 <base>..<head>(從 base 讀,合約行原文附上、隱藏字元轉成看得見的寫法;base 不在主線→rc4 放行)。",
+     "verify": "比對驗證器檔案指紋與基準線,不符 rc1。",
+     "approve": "刻意改了驗證器,重算指紋寫回基準線並留理由。",
+     "quote-check": "審查報告的引句是不是真的在凍結快照裡;錨不到的不採信。",
+     "link-candidates": "哪些 code 沒有任何筆記連到它,列候選;要不要補由人裁。",
+     "seat-check": "派工單要查的材料,審查報告有沒有都碰到;引句有沒有超出範圍。",
+     "lint-watch": "專案依賴版本落後 registry 最新版了嗎。",
+     "compose-metrics": "Compose 可組合指標有沒有比 baseline 退步。",
+     "macrobench": "Android 專案跑完 Macrobenchmark 後:啟動時間、滑動每幀耗時有沒有比基準變慢(只提醒,不擋)。",
++    "perf-assume": "還沒有正式環境的資料時:把「資料表多大、流量多少、每個端點准查幾次」寫成假設檔,照它做只提醒的檢查(不擋推送;結果都是依假設成立,不能當效能證據)。",
++    "perf-assume check": "寫完或改完 .lumos/perf-assumptions.json:驗格式(上下界、來源、確認日期、路由樣板),並提醒放太久的假設。格式錯回 2,其餘回 0。",
++    "perf-assume profile": "要一份統一形狀的流量輪廓(JSON)時:--source assumptions 把假設檔轉成輪廓,--window-seconds 給時間窗秒數(沒給當一天)。",
++    "perf-assume budget": "專案的測試寫出每個端點兩種資料量的查詢次數(結果檔)之後:對假設檔的上限、看次數有沒有隨資料量增加;只提醒,每則提醒帶「依假設成立」。",
+     "android-e2e": "Android 專案改了畫面或功能、推送之前,在真機上整套驗收(建置、安裝、UI flow、截圖、穩定性、效能)。平常跑專案裡的 scripts/templates/android-e2e-run.sh,它最後會叫這支判讀。",
+     "android-e2e select": "按功能與使用情境挑這次要跑的 flow、截圖、效能測試與記憶體情境,印成 JSON;範本腳本 --changed、--feature、--case 時會叫它,也可以自己跑來看會挑到什麼。",
+     "android-e2e history": "看本機檢測總表:每次跑驗收(整套或按功能)的時間、版本、挑了哪些情境、哪幾項沒過、證據在哪;可照 --feature、--case 篩。",
+     "android-e2e judge": "範本腳本跑完後判過不過、寫查證紀錄 .lumos/e2e-records/<指紋>.json;只想重判同一份結果時單獨跑。回 0 通過、1 有一段沒過、2 沒寫紀錄。",
+     "android-e2e waive": "推送前的 Android 端到端驗收擋下、確定是誤擋時放行那一版(照擋下訊息印的那一行跑,要寫理由);--list 看所有放行,--ack 把 AI 放行標成看過。",
+     "android-e2e check": "推之前想先知道推送前那道 Android 端到端驗收會不會擋、為什麼擋;印成 JSON,不寫任何東西。",
+     "android-e2e coverage": "補完功能對照表、或改了程式想知道推送時會不會被要求整套跑:列出沒歸屬到任何功能的程式檔、沒有會判情境的功能、沒人用的流程檔與截圖畫面。",
+     "home": "每支程式檔有沒有一篇管它的節點、寫回有沒有落在改到那支檔的那一篇(提交前與推送前擋新違規)。",
+     "note-shape": "筆記新寫的程式行號引用、沒寫來源的現況描述,提交前與推送前擋下(筆記只留程式碼推不出來的東西);推送時碰到的筆記整篇的 [test:] 要指得到真測試(note_shape.test_refs,預設只提醒)。",
+     "note-audit": "推送前派判定者逐行判新寫的筆記是不是程式碼推得出來:prepare 出清單、record 記判定、check 擋沒涵蓋的、skip 留理由略過;reread-* 三個是回頭重讀守檔筆記(本機推送前擋)。",
+@@ -93711,20 +94147,31 @@ def main():
+     p = sub.add_parser("macrobench", help="Macrobenchmark 退步提醒(vault-free):讀 .lumos/macrobench.json 指的結果目錄,跟基準比,只報變慢")
+     p.add_argument("--repo", dest="macrobench_repo", default=".", help="repo 根目錄(含 .lumos/macrobench.json 的資料夾,預設 .)")
+     p.add_argument("--json", action="store_true", dest="as_json", help="輸出 JSON")
+     p.add_argument("--update-baseline", action="store_true", help="用這次的結果更新基準(讀不了的檔跳過,它們原本的項目保留)")
+     p.add_argument("--stability", dest="stability_path", default=None,
+                    help="收集腳本寫的 stability.json(記憶體與穩定性);門檻檔裡寫了 check 的條目對它判")
+     p.add_argument("--check-config", action="store_true", help="只驗 .lumos/macrobench.json 與門檻檔的格式,合格回 0、不合格回 2")
+     p.add_argument("--results-dir", dest="results_dir", default=None,
+                    help="這次只讀這個目錄底下的結果檔(端到端驗收用;不讀 results_dirs,基準與門檻照舊用專案的)")
+ 
++    pa = sub.add_parser("perf-assume", help="效能假設檔與查詢預算(不需要圖譜、只讀檔、只提醒):讀 .lumos/perf-assumptions.json(單源 Projects/效能假設檔與查詢預算_計劃)")
++    pasub = pa.add_subparsers(dest="pacmd", required=True)
++    for _name, _help in (("check", "驗假設檔的格式,提醒放太久的假設"), ("profile", "把假設檔轉成統一形狀的輪廓(JSON)"),
++                         ("budget", "拿測試寫的結果檔對每請求查詢次數上限")):
++        _p = pasub.add_parser(_name, help=_help)       # 四個旗標每支都收,用不到的由分派函式統一「擋下:」回 2(不讓 argparse 吐英文)
++        _p.add_argument("--repo", dest="pa_repo", default=".", help="專案根目錄(預設 .)")
++        _p.add_argument("--json", dest="pa_json", action="store_true", help="check、budget:輸出一份 JSON(提醒與說明都在 findings)")
++        _p.add_argument("--source", dest="pa_source", default=None, help="profile:輪廓的來源(這一版只有 assumptions)")
++        _p.add_argument("--window-seconds", dest="pa_window", default=None, help="profile:時間窗秒數(正整數,沒給是 86400)")
++        _p.add_argument("--results", dest="pa_results", default=None, help="budget:專案測試寫出的結果檔")
++
+     ae = sub.add_parser("android-e2e", help="Android 端到端驗收:判範本腳本跑出的結果、寫查證紀錄(單源 Projects/Android端到端驗收_計劃)")
+     aesub = ae.add_subparsers(dest="e2ecmd", required=True)
+     aej = aesub.add_parser("judge", help="讀 <run 目錄>/steps.json 與四塊輸出,判過不過,寫 .lumos/e2e-records/<指紋>.json")
+     aej.add_argument("e2e_run_dir", nargs="?", default=None, help="範本腳本的 run 目錄(.lumos/artifacts/android/<run-id>)")
+     aej.add_argument("--repo", dest="e2e_repo", default=".", help="專案根目錄(預設 .)")
+     aej.add_argument("--no-record", dest="e2e_no_record", action="store_true",
+                      help="按功能跑的判讀(範本腳本 --changed、--feature、--case 時用它;單獨重判按功能跑的目錄也要帶):讀工作目錄的設定,"
+                           "不寫整套的 runs;開跑時與現在工作目錄都乾淨、HEAD 沒換時,按情境的結果寫進這一版紀錄的 feature_runs")
+     aej.add_argument("--history", dest="e2e_history", action="store_true",
+                      help="另把這次結果記進本機總表 .lumos/artifacts/android/history.jsonl(範本腳本每次都帶)")
+@@ -94151,20 +94598,22 @@ def main():
+                           prune=args.ev_prune, days=args.ev_days)
+     if args.cmd == "enforcement":
+         return cmd_enforcement(repo=args.enf_repo, as_json=args.enf_json)
+     if args.cmd == "lint-watch":
+         return _lint_watch_mode(args.lint_watch_repo, args.as_json)
+     if args.cmd == "compose-metrics":
+         return _compose_metrics_mode(args.compose_metrics_repo, args.as_json, args.update_baseline, args.audit)
+     if args.cmd == "macrobench":
+         return _macrobench_mode(args.macrobench_repo, args.as_json, args.update_baseline, args.stability_path, args.check_config,
+                                 args.results_dir)
++    if args.cmd == "perf-assume":
++        return _perf_assume_dispatch(args)
+     if args.cmd == "android-e2e":
+         return _android_e2e_dispatch(args)
+     if args.cmd == "cochange":
+         if args.cccmd == "rules":
+             return cmd_cochange_rules(repo=args.coch_repo, show_all=args.coch_all,
+                                       as_json=args.coch_json)
+         return cmd_cochange_check(repo=args.coch_repo, staged=args.coch_staged,
+                                   diff_range=args.coch_diff, as_json=args.coch_json)
+     if args.cmd == "home":
+         # 兩個同給=用法錯誤(rc2),不靜默選邊(第二輪外家席);寫法同 loop status 的 --light/--panel——

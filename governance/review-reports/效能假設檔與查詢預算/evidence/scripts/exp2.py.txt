@@ -1,0 +1,40 @@
+"""實驗 2:空表注入統計後,估計列數被實際頁數縮放得多嚴重;把表墊到宣告頁數能不能繞。"""
+import sys
+sys.path.insert(0, "/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp")
+from pglab import *
+DUMP = open("/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp/raw/exp1-stats-only-dump.sql").read()
+TARGET = {"users": 1955, "orders": 18692, "items": 25478}   # 真灌那個庫的頁數
+PADCOL = {"users": ("email", "g, repeat('x',1900), 'pad', 'pad', now()"), "orders": ("note", "g, 1, 'pad', 0, now(), repeat('x',1900)"), "items": ("sku", "g, 1, repeat('x',1900), 1")}
+
+def build(name, frac, dead=False):
+    make_db(name)   # 空表+索引
+    for t, (col, vals) in PADCOL.items():
+        psql(name, f"alter table {t} alter column {col} set storage plain;")
+        pages = int(TARGET[t] * frac)
+        if pages:
+            # 每頁約 4 列(每列約 1.9KB);多灌一點再量,不夠就補
+            psql(name, f"insert into {t} select {vals} from generate_series(1000000001, 1000000000 + {pages}*4) g;")
+            if dead:
+                psql(name, f"delete from {t};")
+    psql(name, DUMP)
+
+if "--build" in sys.argv:
+    build("exp2_p0", 0); build("exp2_p1", 0.01); build("exp2_p10", 0.1); build("exp2_p100", 1.0); build("exp2_dead", 1.0, dead=True)
+DBS = ["exp_a", "exp2_p0", "exp2_p1", "exp2_p10", "exp2_p100", "exp2_dead"]
+print("| 環境 | orders 實際頁數/宣告頁數 | 活的列數 | q02 估計列(真 10) | q04 估計列(真 99 萬) | q06 估計列(真 2 萬) | 跟真灌計畫一致的查詢數 |")
+print("|---|---|---|---|---|---|---|")
+base = {n: signature(explain("exp_a", q)) for n, q in QUERIES.items()}
+detail = {}
+for db in DBS:
+    pg = psql(db, "select pg_relation_size('orders')/8192")
+    live = psql(db, "select count(*) from orders")
+    same = 0; diff = []
+    for n, q in QUERIES.items():
+        s = signature(explain(db, q))
+        if s == base[n]: same += 1
+        else: diff.append(f"{n.split()[0]}→{sig_str(s)}")
+    detail[db] = diff
+    e = lambda k: explain(db, QUERIES[k])["Plan Rows"]
+    print(f"| {db} | {pg}/18692 | {live} | {e('q02 外鍵等值')} | {e('q04 寬範圍')} | {e('q06 兩表連接')} | {same}/15 |")
+for db, d in detail.items():
+    if d: print(f"\n{db} 不同的:", " ;; ".join(d))

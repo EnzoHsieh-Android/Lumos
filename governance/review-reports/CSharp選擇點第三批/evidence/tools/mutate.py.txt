@@ -1,0 +1,60 @@
+# 新測試各改壞一次:備份 → 改壞 → 清 __pycache__ → 跑那支測試 → 記紅的斷言 → 還原
+import subprocess, shutil, os, re, sys
+W = "<工作樹上層>/lumos-csharp-choice-b2"; B = "/private/tmp/claude-501/s/775841488459/scratchpad/choice-b2"
+CAT = W + "/skills/csharp-idioms/checks-catalog.md"; SAM = W + "/configs/ast-grep/csharp-choice/samples/choice-batch3.cs"
+AOR = W + "/configs/ast-grep/csharp-choice/rules-choice/aor.yml"; UOI = W + "/configs/ast-grep/csharp-choice/rules-choice/uoi.yml"
+API = W + "/configs/ast-grep/csharp-choice/rules-choice/api.yml"; RD = W + "/README.md"; NOTE = W + "/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md"
+def sub1(a, b):
+    def f(t):
+        assert t.count(a) == 1, (a, t.count(a)); return t.replace(a, b)
+    return f
+def drop_line(pred):
+    def f(t):
+        ls = t.split("\n"); idx = [i for i, l in enumerate(ls) if pred(l)]
+        assert len(idx) == 1, idx; del ls[idx[0]]; return "\n".join(ls)
+    return f
+def first_only(a, b):
+    def f(t):
+        assert a in t; return t.replace(a, b, 1)
+    return f
+T3 = "      - has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}"
+M = [
+ ("M1a 型錄拿掉 CS-100 那一列", CAT, drop_line(lambda l: l.startswith("| CS-100 |")), "cs_choice_b3_rows_wellformed"),
+ ("M1b CS-90 的「為什麼」不以問開頭", CAT, sub1("| 問「同分時次要排序是由小到大還是由大到小?", "| 想想「同分時次要排序是由小到大還是由大到小?"), "cs_choice_b3_rows_wellformed"),
+ ("M1c 說明段拿掉「既有列優先」", CAT, sub1("不收。既有列優先:", "不收。"), "cs_choice_b3_rows_wellformed"),
+ ("M1d CS-82 規則欄拿掉實際換出來的說明", CAT, sub1("實際換出來是 `$A -= $B`", "是借運算子記號"), "cs_choice_b3_rows_wellformed"),
+ ("M2a 樣本拿掉 `if (flag) n = n + 1;` 那一行 MISS", SAM, drop_line(lambda l: "if (flag) n = n + 1; // MISS CS-81" in l), "cs_choice_b3_samples"),
+ ("M2b CS-82 規則拿掉 for 更新式的排除", AOR, first_only("      - inside: {kind: for_statement}\n", ""), "cs_choice_b3_samples"),
+ ("M2c 樣本拿掉 CS-120 唯一的 MISS 行", SAM, drop_line(lambda l: "// MISS CS-120" in l), "cs_choice_b3_samples"),
+ ("M3a 第二批 CS-48 列文改一個字", CAT, lambda t: (lambda ls: "\n".join(l.replace("問", "請問", 1) if l.startswith("| CS-48 |") else l for l in ls))(t.split("\n")), "cs_choice_b3_no_new_vocab"),
+ ("M3b 第三批 CS-120 的錨點改成陳述起始", CAT, lambda t: "\n".join(l.replace("| 方法名 |", "| 陳述起始 |", 1) if l.startswith("| CS-120 |") else l for l in t.split("\n")), "cs_choice_b3_no_new_vocab"),
+ ("M3c 第二批 CS-48 的規則段改一個字", API, lambda t: (lambda i: t[:i] + t[i:].replace("ThenInclude", "ThenIncludeX", 1))(t.index("id: CS-48")), "cs_choice_b3_no_new_vocab"),
+ ("M4a CS-82 規則拿掉「指派裡有二元或前綴運算式的不收」", AOR, first_only(T3 + "\n", ""), "cs_choice_b3_existing_rows_first"),
+ ("M4b CS-81 規則加回 &&、|| 運算元", UOI, sub1("    - any:\n        - inside:\n            kind: if_statement", "    - any:\n        - inside: {kind: binary_expression, has: {field: operator, regex: '^(&&|\\|\\|)$'}}\n        - inside:\n            kind: if_statement"), "cs_choice_b3_existing_rows_first"),
+ ("M4c CS-81 規則拿掉「節點自己裡面有二元或前綴運算式的不收」與 if 那一支的讓開條件", UOI, lambda t: sub1("            kind: if_statement\n            field: condition\n            any:\n              - regex: '^[^\\n]*[){][ \\t]*(//[^\\n]*)?\\r?\\n'\n              - not: {has: {stopBy: end, any: [{kind: binary_expression}, {kind: prefix_unary_expression}]}}\n", "            kind: if_statement\n            field: condition\n")(t), "cs_choice_b3_existing_rows_first"),
+ ("M5a README 改回「共 69 列」", RD, sub1("第三批 45 列（共 114 列）", "（共 69 列）"), "cs_choice_b3_docs_synced"),
+ ("M5b 守檔節點 about_code 拿掉新樣本", NOTE, drop_line(lambda l: l.strip() == "- configs/ast-grep/csharp-choice/samples/choice-batch3.cs"), "cs_choice_b3_docs_synced"),
+ ("M6a(改過的既有測試)自檢不回報型錄沒有的規則:把假號換回真的列號 CS-98", W + "/scripts/test_lumos.py", lambda t: t.replace('"id: CS-9998"', '"id: CS-98"'), "cs_choice_catalog_selfcheck"),
+]
+only = sys.argv[1:]
+out = []
+for name, path, fn, key in M:
+    if only and not any(name.startswith(o) for o in only): continue
+    bak = B + "/gen/mut-backup.tmp"; shutil.copy(path, bak)
+    try:
+        t = open(path, encoding="utf-8").read(); t2 = fn(t); assert t2 != t, name
+        open(path, "w", encoding="utf-8").write(t2)
+        for d in (W + "/scripts/__pycache__", W + "/configs/ast-grep/kotlin-android/__pycache__"):
+            if os.path.isdir(d): shutil.rmtree(d)
+        env = {k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}
+        r = subprocess.run(["python3.14", "scripts/test_lumos.py", "-k", key], cwd=W, capture_output=True, text=True, env=env)
+        red = [l.strip()[:150] for l in r.stdout.splitlines() if l.strip().startswith("✗") and "FAILED" not in l]
+        tmp = re.findall(r"暫存現場留著沒刪[^:]*:(\S+)", r.stdout)
+        m = re.search(r"(\d+) passed, (\d+) failed", r.stdout)
+        out.append((name, key, r.returncode, m.group(0) if m else r.stdout[-200:] + r.stderr[-300:], red, tmp))
+    finally:
+        shutil.copy(bak, path); os.remove(bak)
+with open(B + "/out/mutations.txt", "a", encoding="utf-8") as f:
+    for name, key, rc, summ, red, tmp in out:
+        f.write(f"## {name}\n  測試 {key}:rc={rc} {summ}\n" + "".join(f"    {x}\n" for x in red) + "".join(f"  現場 {x}\n" for x in tmp))
+        print(f"{'紅' if rc else '★沒紅★'}  {name}  ({summ};紅 {len(red)} 條)")

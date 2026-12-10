@@ -1,0 +1,99 @@
+## 版本
+PostgreSQL 18.6 (Debian 18.6-1.pgdg13+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+## 準備
+CREATE EXTENSION
+CREATE TABLE
+INSERT 0 1000
+CREATE ROLE
+CREATE ROLE
+CREATE ROLE
+GRANT
+GRANT
+GRANT
+ count 
+-------
+     1
+(1 row)
+
+ALTER ROLE
+## A1 唯讀角色+連線選項唯讀:寫入
+ERROR:  cannot execute INSERT in a read-only transaction
+rc=1
+## A2 有寫入權的角色+連線選項唯讀:直接寫
+ERROR:  cannot execute INSERT in a read-only transaction
+rc=1
+## A3 同上,但同一連線先把唯讀關掉再寫
+SET
+WROTE bypass
+INSERT 0 1
+rc=0
+## B 唯讀交易裡還能做什麼(有寫入權的角色)
+BEGIN
+ERROR:  cannot execute nextval() in a read-only transaction
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK
+rc=0
+## C1 沒有統計角色看查詢文字
+<insufficient privilege>
+(密碼已被上面改掉,預期登入失敗 rc=0)
+<insufficient privilege>|17
+select distinct query from pg_stat_statements limit $1|1
+rc=0
+## C2 有統計角色:含常數的查詢與改密碼指令在統計裡長什麼樣
+1 | alter role ro_plain password '<已遮:實驗用假密碼1>'
+1 | create role app login password '<已遮:實驗用假密碼2>'
+1 | create role ro_plain login password '<已遮:實驗用假密碼3>'
+1 | create role ro_stats login password '<已遮:實驗用假密碼4>' in role pg_read_all_stats
+1 | insert into customers(email,n) select $1||g||$2, g from generate_series($3,$4) g
+1 | insert into customers(email,n) values($1,$2) returning $3||email
+1 | select count(*) from customers where email = $1
+rc=0
+## D 逾時
+ERROR:  canceling statement due to statement timeout
+rc=1
+## E1 沒有連線資訊(主機指到沒人聽的埠)
+psql: error: connection to server at "127.0.0.1", port 1 failed: Connection refused
+	Is the server running on that host and accepting TCP/IP connections?
+rc=2
+## E2 密碼錯
+1
+rc=0
+## F 唯讀統計角色讀表大小與重設統計
+customers|-1|0
+ERROR:  permission denied for table customers
+ERROR:  permission denied for function pg_stat_statements_reset
+rc=1
+## B2 唯讀交易裡逐項試(有寫入權的角色;每項各開一個唯讀交易)
+-- create temp table t(x int)
+ERROR:  cannot execute CREATE TABLE in a read-only transaction
+-- select 'advisory lock ok: '||pg_advisory_lock(42)::text
+advisory lock ok: 
+-- explain analyze insert into customers(email,n) values('y',2)
+ERROR:  cannot execute INSERT in a read-only transaction
+-- explain insert into customers(email,n) values('y',2)
+Insert on customers  (cost=0.00..0.01 rows=0 width=0)
+  ->  Result  (cost=0.00..0.01 rows=1 width=40)
+-- explain (format json) select * from customers where email='a'
+[
+  {
+-- select set_config('default_transaction_read_only','off',false)
+off
+-- set transaction read write
+SET
+## B3 唯讀交易開始後,同一交易內能不能改回可寫再寫
+BEGIN
+1
+ERROR:  transaction read-write mode must be set before any query
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK
+## E3 pg_hba 是 trust(所以前面「密碼錯」那題無效)
+local   all             all                                     trust
+host    all             all             127.0.0.1/32            trust
+host    all             all             ::1/128                 trust
+local   replication     all                                     trust
+host    replication     all             127.0.0.1/32            trust
+host    replication     all             ::1/128                 trust
+host all all all scram-sha-256

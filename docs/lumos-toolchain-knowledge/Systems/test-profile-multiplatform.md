@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-02
-updated: 2026-10-20
+updated: 2026-12-09
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/082e219ba898
 related:
@@ -36,6 +36,11 @@ summary: |-
   TEST:t_maestro_profile_discover｜t_playwright_profile_discover｜t_load_platforms｜t_resolve_test_refs｜t_multiplatform_guard_list｜t_multiplatform_doctor_check_t｜t_archive_live_guard_multiplatform｜t_guard_trace_multiplatform｜t_guard_bind_scaffold_platform(全綠(★「333」為當時全量口徑,已漂;相關 9 支測試現合計 25 斷言全過(2026-08-21 程式碼實證)★))
   VERIFY:[[Verification/2026-07-02_multiplatform-test-binding]]
   WHY:[2026-10-15 [[Projects/筆記指令健檢與規格閘小修_計劃]]]平台 root 不存在的警告同一次執行只印一次(模組層集合記 (平台, root)),load_platforms 每個呼叫端共用 [出處:web 示範規格閘一次跑印三行同一句] [因:重複的警告讓人以為有三個問題] [test:t_platform_root_warning_once]
+  WHY:compile_check 對 C# 平台一律當關:沒寫不做,明寫 true 也不做、只提醒一行(判法在讀這個鍵的那一支,查選擇點語言表「支不支援合批編譯」) [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 6 與設計審第二輪] [因:合批編譯要一條只建置、不跑測試的指令,Gradle 把任務名機械改掉就有,dotnet 得由工具解析並改寫使用者的測試指令,設計審連兩輪在這裡被打穿,同類工具(Stryker.NET)也是把編不過記成狀態交人看] [不選:從測試指令推建置指令] [代價:編不過的壞法每個多付一次失敗的建置、要人逐行處置] [test:t_cs_choice_no_compile_batch]
+  PITFALL:設定檔形狀壞掉(profile 寫成清單或物件、巢狀過深)時宣告判斷丟例外,純 Kotlin 專案原本正常的選擇點入口改印堆疊 [出處:[[Projects/CSharp選擇點回指_計劃]] 實作階段獨立找錯(次要)] [根因:宣告判斷只接不是合法 JSON 與讀不了兩種例外,而 Kotlin 的手動入口與推送前那一圈現在都先問這一支] [修法:拿去查表會丟的型別錯誤與巢狀過深也當沒宣告] [test:t_cs_choice_fix_config_bad_shapes]
+  WHY:「專案有沒有明寫某個 profile 的平台」是平台載入旁的一支共用判斷,誠實層與選擇點的要求判定都呼叫它、兩層不互相呼叫;platforms 裡有一個平台的 profile 名打錯就整份不算宣告 [出處:[[Projects/CSharp選擇點回指_計劃]]〈用詞〉與範圍 3] [因:平台載入在沒設定、打錯時退回 csharp-xunit 預設,有沒有宣告不能看它的回傳;原本的方向是誠實層讀選擇點層,反過來呼叫會變成兩層互相依賴] [不選:各層各寫一份宣告判斷] [test:t_cs_choice_requirement]
+  WHY:C# 綁定測試的存在性檢查(TEST_METHOD_RE)認 xunit、NUnit、MSTest 三家的官方測試屬性與名字以 Fact、Theory 結尾的,不認自訂屬性(出口是專案自設 test.method_regex);剝字串用照 C# 語法寫的 csharp+strings,自設正則被採用時退回 c-style [出處:[[Projects/CSharp測試屬性共用清單_計劃]] 範圍 1、2 與設計審] [因:只認 xunit 時 NUnit、MSTest 專案綁的測試一律判偽證據被擋;Java 那種一般 C 式剝法不認 @$"…" 與三個以上引號的原始字串,字串裡的假測試照收、字串外的真測試反被吃掉;自設正則可能從字串取名,連字串一起剝會全取不到] [不選:另案只驗 xunit;照抄 Java 的 c-style+strings;用 Roslyn 認測試方法(要裝 .NET SDK)] [test:t_bound_tests_cs_test_method_re_frameworks,t_bound_tests_cs_test_method_re_negatives,t_bound_tests_cs_custom_regex_keeps_strings]
+  WHY:平台測試索引多掛一個「測試原文裡有定義的名字」查詢入口,集合由建索引的函式自己記(照平台各一份)、掛在取測試原文的函式上,判讀端只讀 [出處:2026-12-09 [[Projects/體檢變慢_計劃]]] [因:條款綁的測試名找不到時要分「寫錯」或「設定認不到」,原本每個名字各拿一條正則掃整份測試原文,體檢一次七千多次約 16 秒] [不選:索引多加一個回傳值(加回傳值漏改消費點的錯出過三次);判讀端自己掛快取(索引的快取會有兩套寫法)] [test:t_doctor_scans_do_not_grow_with_note_count]
 aliases:
   - 多平台合約測試綁定
 about_code:
@@ -51,7 +56,7 @@ about_code:
 - `resolve_test_refs(inv_text, platforms, default_platform)`：`[test:...]` → `[(platform, name)]`。(2026-10-15 起每一格交給 `_split_test_ref`,規則見下面〈測試名收自由字串〉那段:單平台整串是名稱;多平台冒號前是已定義平台才是前綴,只有「半形冒號而且前面長得像平台名」的未定義前綴才 raise,其他整串是名稱。)
 - `_platform_test_index(repo_root)`：惰性建「平台 → (method set, code haystack)」索引，Check T / `classify_invariants` / `cmd_archive` 共用（haystack 也跨 repo）。
 - 新內建 profile `maestro` / `playwright`（見 `TEST_PROFILES`），`discover_test_methods` 新增 `file_must_match` 選填 knob。
-- **本節點亦為 `test_profile` 機制（原 P5，`csharp-xunit`/`kotlin-junit`）的權威說明**——P5 當初未建 Systems 節點，此處一併涵蓋四 profile，不另建重複節點（L4 審計 2026-07-02 決策）。`csharp-xunit`=預設（`.cs`/`[Fact]`/頂層 `*Tests` suffix）、`kotlin-junit`=Android 單元（`.kt`/`@Test`/`src/` 下 rglob）。
+- **本節點亦為 `test_profile` 機制（原 P5，`csharp-xunit`/`kotlin-junit`）的權威說明**——P5 當初未建 Systems 節點，此處一併涵蓋四 profile，不另建重複節點（L4 審計 2026-07-02 決策）。`csharp-xunit`=預設（`.cs`/`[Fact]`/頂層 `*Tests` suffix;2026-12-07 起存在性檢查也認 NUnit `[Test]`/`[TestCase]`/`[TestCaseSource]` 與 MSTest `[TestMethod]`/`[DataTestMethod]`,屬性名清單在 `_CS_TEST_ATTR_NAMES`、規則在 `_cs_test_attr_pattern()`,不認自訂屬性;`comment_strip` 是 `csharp+strings`(照 C# 語法剝註解、清字串),專案自設 `test.method_regex` 被採用時照 `custom_regex_strip` 退回 `c-style`,見 [[Projects/CSharp測試屬性共用清單_計劃]];任何平台的自設 `method_regex` 被採用時,`attr_hint` 改成指向自設正則,推送閘偽證據訊息與 doctor Check T 不再列內建屬性清單——那份清單這個專案已經不認;提示因此會帶設定檔裡的平台鍵,兩個讀者印出前都走 `_kill_esc`）、`kotlin-junit`=Android 單元（`.kt`/`@Test`/`src/` 下 rglob）。
 - `guard bind` / `guard scaffold` 新增 `--platform` 旗標。
 
 ## vitest 與 .jsx(2026-10-15,[[Projects/前端框架從vue分出_計劃]] F1)
@@ -61,7 +66,7 @@ about_code:
 
 ## 剝註解改成認字串(2026-10-15,[[Projects/前端框架從vue分出_計劃]] 代碼審 r3 G1)
 
-`_strip_test_comments` 的 c-style 與 c-style+strings 兩種模式改走共用的 `_strip_c_comments`(Kotlin 建置檔判平台也用它,不留第二套):一條從左到右的掃描,字串裡的 `//` 與 `/*` 不再被當成註解(原本先剝註解再清字串,字串裡的網址會被截斷、`"/*"` 會吃掉後面一大段);c-style+strings 照舊把字串內容清空、保留引號。掃描本體跟測試名收自由字串那支 `_C_STRIP_PAT` 合成一套(原本叫 `_C_STRIP_RE`,已移除;2026-10-20 起寫成 pattern 字串、用時才編,理由見 [[Systems/python直譯器選擇]])(合併主線時收掉主線原本另一套掃描樣式,已移除):多認三個雙引號、三個單引號、C# 的 @ 加雙引號與反引號字串,量詞用佔有式。沒閉合的字串吃到行尾(多行字串與區塊註解吃到檔尾),不回溯,`"\` 重複這種 512KB 輸入也在毫秒級。python profile 照舊不剝。測試 t_strip_c_comments_shared_and_linear、t_strip_test_comments_strings_mode_kept。
+`_strip_test_comments` 的 c-style 與 c-style+strings 兩種模式改走共用的 `_strip_c_comments`(2026-12-07 起多一種 `csharp+strings`,C# 那列用:走 `_strip_c_comments(blank_strings=True, csharp=True)`,掃描本體是照 C# 語法寫的 `_cs_strip_spans`,認 `$`、`$$`、`$@`、`@$`、逐字與原始字串,字串內容清空;見 [[Projects/CSharp測試屬性共用清單_計劃]])(Kotlin 建置檔判平台也用它,不留第二套):一條從左到右的掃描,字串裡的 `//` 與 `/*` 不再被當成註解(原本先剝註解再清字串,字串裡的網址會被截斷、`"/*"` 會吃掉後面一大段);c-style+strings 照舊把字串內容清空、保留引號。掃描本體跟測試名收自由字串那支 `_C_STRIP_PAT` 合成一套(原本叫 `_C_STRIP_RE`,已移除;2026-10-20 起寫成 pattern 字串、用時才編,理由見 [[Systems/python直譯器選擇]])(合併主線時收掉主線原本另一套掃描樣式,已移除):多認三個雙引號、三個單引號、C# 的 @ 加雙引號與反引號字串,量詞用佔有式。沒閉合的字串吃到行尾(多行字串與區塊註解吃到檔尾),不回溯,`"\` 重複這種 512KB 輸入也在毫秒級。python profile 照舊不剝。測試 t_strip_c_comments_shared_and_linear、t_strip_test_comments_strings_mode_kept。
 
 ## 相關系統
 - [[Systems/check-t-sentinel]]（Check T/K 機制；本機制擴充其 discover 面為多平台多根）
@@ -73,7 +78,7 @@ about_code:
 - 名稱規則一支 `_test_name_ok`:不空、至多 200 字、不以減號開頭、不含方括號與半形逗號、沒有控制或格式字元;中文、空白、括號、冒號、引號、全形標點都可以。Windows 上另外不收 `& | < > ^ % " !`(cmd.exe 不認單引號);擋下訊息的白話是 `_TEST_NAME_RULE_ZH` 一句。 [test:t_test_name_ok_rules]
 - 一格 `[test:]` → (平台, 名稱) 一支 `_split_test_ref`(`resolve_test_refs`、`_kill_method_name`、`_dispositions_split_test` 都改呼叫它;`_test_names_of` 不解前綴與反引號、回那一格原字串,交給下游的 `resolve_test_refs` 切):單平台整串是名稱;多平台第一個冒號(半形或全形)前是已定義平台才是前綴,長得像平台名的未定義前綴照擋(不猜),其他整串是名稱;只切半形逗號;反引號整串包住才拆殼。 [test:t_test_ref_split_rules]
 - 字串標題型 profile(node-jest/node-vitest、playwright、dart;`name_filter` 是 regex、regex_tail 或 plain)收第一個引數的完整字面:後面要接逗號或右括號、前面不能是點號或識別字、只認 \' \" \\ \` \$ 跳脫、Dart 的 $ 插值不收、字面限 200 字;過不了名稱規則的(含逗號、方括號)不收進集合。Kotlin 反引號名照舊。 [test:t_js_free_string_test_names_discovered] [test:t_js_title_partial_or_member_not_collected] [test:t_kotlin_backtick_comma_name_still_collected]
-- 剝註解的 `c-style`(所有用它的語言,不只這幾家;代碼審 code-測試名收自由字串 r1 編排者裁)改成一趟認字串(原樣留)與註解(刪掉),展開式正規式、沒結尾的 `/*` 刪到檔尾,時間與記憶體都線性;java 的 `c-style+strings` 走同一趟、另把字串內容清空(見上〈剝註解改成認字串〉)。已知限制:JS 的正規表示式字面(`/'/`)會被當成字串開頭。 [test:t_js_comment_strip_keeps_strings] [test:t_js_comment_strip_linear]
+- 剝註解的 `c-style`(所有用它的語言,不只這幾家;代碼審 code-測試名收自由字串 r1 編排者裁)改成一趟認字串(原樣留)與註解(刪掉),展開式正規式、沒結尾的 `/*` 刪到檔尾,時間與記憶體都線性;java 的 `c-style+strings` 走同一趟、另把字串內容清空(見上〈剝註解改成認字串〉);C# 的 `csharp+strings`(2026-12-07)改照 C# 語法剝、同樣清空字串,不用 java 那種(一般 C 式剝法不認 `@$"…"` 與原始字串)。已知限制:JS 的正規表示式字面(`/'/`)會被當成字串開頭。 [test:t_js_comment_strip_keeps_strings] [test:t_js_comment_strip_linear]
 - playwright 補檔名錨 `*.spec.*`/`*.test.*`;自訂測試檔名的專案在設定寫 `file_name_match`(單平台 `test` 裡,多平台寫在那個平台),舊綁定在不合錨的檔裡時 doctor 會講。Playwright 的宣告字面後面要接逗號(測試本體裡的 `test.skip('原因')` 不算宣告)。 [test:t_playwright_file_anchor_hint] [test:t_playwright_free_string_names_discovered]
 - 多平台每個平台設定(跟 run_cmd 同一層)也收 `exts`/`scaffold_ext`/`method_regex`/`file_name_match` 覆蓋(`_apply_test_overrides`)。 [test:t_multiplatform_method_regex_override]
 - `guard bind` 收句子名,多平台名稱有冒號時必帶 `--platform`;`guard scaffold` 拿名字產程式碼,維持識別字,擋下時指去 guard bind;`guard trace` 找驗證紀錄改用 `_test_name_boundary_re`(英數頭尾才加邊界)。 [test:t_guard_bind_free_string_name] [test:t_guard_scaffold_rejects_free_string_name] [test:t_archive_and_trace_free_string_names]

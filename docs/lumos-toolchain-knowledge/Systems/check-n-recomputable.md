@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-08-12
-updated: 2026-08-21
+updated: 2026-12-09
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/218f8f8ea2cd
 tags:
@@ -26,6 +26,7 @@ summary: |-
   KEY:軟提醒不擋 CI——數字漂了是「提示你更新」不是「你錯了」;真正該擋的是合約(Check T),不是計數
   DEP:[[Systems/lumos-cli-read]]
   TEST:6 條牙齒測試(含壞正則不炸、glob 真的縮範圍、軟提醒不影響 rc)
+  WHY:重算標記那段,專案的檔案清單整段只走一次(存完整路徑、相對路徑、檔名,順序與跳過的資料夾照舊),每個標記的檔數與位元組上限照舊從頭數 [出處:2026-12-09 [[Projects/體檢變慢_計劃]]] [因:原本每個標記各把整個專案資料夾走一遍,這個 repo 約 19 秒] [不選:每個標記照自己的比對式只走相關資料夾(比對式可以寫任意萬用字元,算不出該走哪幾個資料夾)] [代價:清單先走完才開始數,原本「數到上限就不再往下走」的提早結束沒了,多走的只有那一次;清單整段留在記憶體] [test:t_doctor_scans_do_not_grow_with_note_count]
 verified_by:
   - "[[Verification/2026-08-12_CheckN_可重算數字宣稱]]"
   - "[[Verification/2026-08-21_L4交叉審計30節點清帳]]"

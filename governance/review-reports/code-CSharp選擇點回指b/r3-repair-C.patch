@@ -1,0 +1,64 @@
+diff --git a/configs/ast-grep/csharp-choice/rules-arid/arid.yml b/configs/ast-grep/csharp-choice/rules-arid/arid.yml
+index 1aaca3fc0..4510021a7 100644
+--- a/configs/ast-grep/csharp-choice/rules-arid/arid.yml
++++ b/configs/ast-grep/csharp-choice/rules-arid/arid.yml
+@@ -5,22 +5,25 @@ language: csharp
+ severity: hint
+ message: 記錄與除錯輸出(論文附錄 A.1.1)
+ utils:
+   log-call:
+     kind: invocation_expression
+     any:
+       # ILogger 的擴充方法(名字夠特別,不看接收者):x.LogInformation(…)、x?.LogError(…)
+       - regex: '^[^(]*[.]\s*Log(Trace|Debug|Information|Warning|Error|Critical)\s*\('
+       # 接收者叫 logger、log(可帶底線與 this.)的 Log(…)、BeginScope 不收
+       - regex: '^(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)\s*\??\s*\.\s*Log\s*\('
+-      # Serilog 的等級方法(Verbose…Fatal 與帶等級參數的 Write;靜態 Log 與 ILogger 介面同名):接收者照上一行的字表,另認 Log.Logger、Serilog.Log
+-      - regex: '^(Serilog\s*\.\s*)?(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)(\s*\.\s*Logger)?\s*\??\s*\.\s*(Verbose|Debug|Information|Warning|Error|Fatal|Write)\s*\('
++      # Serilog 的等級方法(Verbose…Fatal;靜態 Log 與 ILogger 介面同名):接收者照上一行的字表,另認 Log.Logger、Serilog.Log,
++      # 接收者後面可以接 ForContext…(…) 的呼叫鏈(引數可再含一層括號):Log.ForContext<A>().Information(…)、_log.ForContext("k", v).Warning(…)。
++      # Write 只在第一個引數以 LogEventLevel. 開頭時才算(Serilog 的 Write 多載第一個參數是等級;log.Write(stream) 這類寫檔呼叫不算)。
++      # 規則包只有語法樹、沒有型別資訊(SerilogAnalyzer 靠 Roslyn 型別認,這裡做不到),所以靠字面收窄(代碼審 code-CSharp選擇點回指b r2 p1、p2)
++      - regex: '^(Serilog\s*\.\s*)?(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)(\s*\.\s*Logger)?(\s*\??\s*\.\s*ForContext\s*(<[^>(]*>)?\s*\(([^();]|\([^();]*\))*\))*\s*\??\s*\.\s*((Verbose|Debug|Information|Warning|Error|Fatal)\s*\(|Write\s*\(\s*LogEventLevel\s*\.)'
+       - regex: '^(System\s*\.\s*)?Console\s*\.\s*((Error|Out)\s*\.\s*)?Write(Line)?\s*\('
+       - regex: '^(System\s*\.\s*Diagnostics\s*\.\s*)?(Debug|Trace)\s*\.\s*\w+\s*\('
+ rule:
+   any:
+     - matches: log-call
+     - kind: expression_statement
+       has: {matches: log-call}
+ ---
+ id: CA-2
+ language: csharp
+diff --git a/configs/ast-grep/csharp-choice/samples/arid.cs b/configs/ast-grep/csharp-choice/samples/arid.cs
+index 389ed2da6..51f93adfd 100644
+--- a/configs/ast-grep/csharp-choice/samples/arid.cs
++++ b/configs/ast-grep/csharp-choice/samples/arid.cs
+@@ -31,20 +31,27 @@ public class Arid
+         System.Console.Write(name); // HIT CA-1
+         Debug.Assert(count > 0); // HIT CA-1
+         Trace.TraceInformation(name); // HIT CA-1
+         Log.Information("count {Count}", count); // HIT CA-1
+         _logger.Warning("w"); // HIT CA-1
+         Log.Logger.Error("e"); // HIT CA-1
+         Serilog.Log.Fatal("f"); // HIT CA-1
+         this.logger?.Debug("d"); // HIT CA-1
+         _logger.Verbose("v"); // HIT CA-1
+         Log.Write(LogEventLevel.Information, "x"); // HIT CA-1
++        Log.ForContext<Arid>().Information("x"); // HIT CA-1
++        _log.ForContext("k", count).Warning("w"); // HIT CA-1
++        Log.ForContext("k", Save2(name)).Error("e"); // HIT CA-1
++        log.Write(stream); // MISS CA-1
++        writer.Write("x"); // MISS CA-1
++        _logger.Write(name); // MISS CA-1
++        Log.ForContext("k", count).Enrich("e"); // MISS CA-1
+         Log.CloseAndFlush(); // MISS CA-1
+         Validator.Error(name); // MISS CA-1
+         var scope = _logger.BeginScope("s"); // MISS CA-1
+         var text = Console.ReadLine(); // MISS CA-1
+         var log = Math.Log(count); // MISS CA-1
+         var enabled = _logger.IsEnabled(LogLevel.Debug); // MISS CA-1
+         Save(name); // MISS CA-1 CA-2 CA-3
+ 
+         ArgumentNullException.ThrowIfNull(arg); // HIT CA-2
+         ArgumentException.ThrowIfNullOrEmpty(name); // HIT CA-2

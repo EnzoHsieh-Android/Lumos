@@ -1,0 +1,63 @@
+#!/bin/bash
+# 實驗 16:重現設計審第三輪的實跑發現(PostgreSQL 18,拋棄式容器 lumos-perf-exp16,不對外開埠)
+C=lumos-perf-exp16
+P() { docker exec -i -e PGPASSWORD=pw $C psql -X -q -t -A -F, -v ON_ERROR_STOP=1 "$@"; }
+h() { echo; echo "## $1"; }
+docker run -d --name $C -e POSTGRES_PASSWORD=pw postgres:latest -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.max=1000 >/dev/null
+for i in $(seq 1 40); do docker exec $C pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done; sleep 2
+P -U postgres -c "select version()"
+P -U postgres -c "create extension pg_stat_statements; create table orders(id int primary key, email text); insert into orders select g,'u'||g from generate_series(1,1000) g; analyze orders;
+create role ro_inh login password 'pw'; grant pg_read_all_stats to ro_inh;
+create role ro_noinh login password 'pw' noinherit; grant pg_read_all_stats to ro_noinh;
+create table ev(id int, d int) partition by range(d); create table ev_1 partition of ev for values from (0) to (10); insert into ev select g,1 from generate_series(1,20000) g; analyze ev; create table emptyt(id int); analyze emptyt;"
+P -U postgres -c "select count(*) from orders where id=42" >/dev/null
+
+h "A1 角色檢查兩種問法(成員 vs 有沒有繼承到)"
+for u in ro_inh ro_noinh; do echo "-- $u"; P -U $u -d postgres -c "select 'role', pg_has_role(current_user,'pg_read_all_stats','member'), pg_has_role(current_user,'pg_read_all_stats','usage'); select 'others_visible', count(*) filter (where queryid is not null and userid <> (select oid from pg_roles where rolname=current_user)), count(*) filter (where queryid is null) from pg_stat_statements;"; echo "rc=$?"; done
+
+h "B1 逾時設定不帶 LOCAL:提交後還在不在"
+P -U ro_inh -d postgres -c "begin transaction read only; set statement_timeout='5s'; commit; show statement_timeout;"
+h "B2 帶 LOCAL"
+P -U ro_inh -d postgres -c "begin transaction read only; set local statement_timeout='5s'; commit; show statement_timeout;"
+
+h "C1 取第一個字的比對式(原本的寫法)"
+P -U postgres -c "select lower(substring('/* a */ select id /* b */ from x where y=\$1' from '^\s*(?:/\*.*?\*/\s*)*([A-Za-z]+)'));"
+h "C2 改成不靠貪婪度的寫法"
+P -U postgres <<'SQL'
+select t, lower(substring(t from '^\s*(?:/\*(?:[^*]|\*+[^*/])*\*+/\s*)*([A-Za-z]+)')) from (values
+ ('/* a */ select id /* b */ from x where y=$1'),
+ ('select 1'),
+ ('  /* a *//* b **/ update t set a=1'),
+ ('(select 1) union (select 2)'),
+ ('-- tag' || chr(10) || 'select 1'),
+ ('/* unterminated select 1')) v(t);
+SQL
+
+h "D1 記號放在分號前與分號後,累計統計留下的文字"
+P -U postgres -c "select pg_stat_statements_reset();" >/dev/null
+P -U postgres -c "select abs(1) /* lumos-perf-assume */; select ceil(5.5); /* lumos-perf-assume */" >/dev/null
+P -U postgres -c "select query from pg_stat_statements where query like 'select abs%' or query like 'select ceil%' order by 1;"
+
+h "E1 錯誤輸出的形狀(冒號後幾個空白)與已有部分輸出時的樣子"
+docker exec -i -e PGPASSWORD=pw $C psql -X -q -t -A -F, -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate -U ro_inh -d postgres -c "select 'role',1; select * from nonexist; select 'end';" 2>&1 | cat -A; echo "rc=${PIPESTATUS[0]}"
+
+h "F1 分割母表頁數 -1 照頁數由大到小排在哪"
+P -U postgres -c "select 'tbl', n.nspname||'.'||c.relname, c.relkind, c.reltuples::bigint, c.relpages from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind in ('r','p') and n.nspname='public' order by c.relpages desc, 2;"
+h "F2 改成母表排前面(頁數 -1 當最大)"
+P -U postgres -c "select 'tbl', n.nspname||'.'||c.relname, c.relkind, c.reltuples::bigint, c.relpages from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind in ('r','p') and n.nspname='public' order by (c.relkind='p') desc, c.relpages desc, 2;"
+
+h "G1 統計裝滿時工具那一段第一次、第二次、第三次各擠掉多少"
+P -U postgres -c "select pg_stat_statements_reset();" >/dev/null
+( for i in $(seq 1 996); do printf 'select %s' 1; for j in $(seq 1 $((i % 40 + 1))); do printf ',%s' "$j"; done; [ $((i/40)) -gt 0 ] && printf ' from (select 1) s%s' $((i/40)); echo ';'; done ) > /tmp/fill.sql
+P -U postgres -f - < /tmp/fill.sql >/dev/null 2>&1
+P -U postgres -c "select 'before', count(*), (select dealloc from pg_stat_statements_info) from pg_stat_statements;"
+TOOL="begin transaction read only; set local statement_timeout='5s'; set local lock_timeout='1s'; set local transaction_timeout='10s'; select 'role', pg_has_role(current_user,'pg_read_all_stats','usage') /* lumos-perf-assume */; select 'info', dealloc from pg_stat_statements_info /* lumos-perf-assume */; select 'stmt', count(*) from pg_stat_statements where queryid is not null /* lumos-perf-assume */; select 'end' /* lumos-perf-assume */; commit;"
+for n in 1 2 3; do P -U ro_inh -d postgres -c "$TOOL" >/dev/null; echo "rc=$?"; P -U postgres -c "select 'after$n', count(*), (select dealloc from pg_stat_statements_info) from pg_stat_statements;"; done
+h "G2 工具那一段留下的條目(哪幾筆帶記號)"
+P -U postgres -c "select calls, left(query,70) from pg_stat_statements s join pg_roles r on r.oid=s.userid where r.rolname='ro_inh' order by 2;"
+
+h "H1 擴充裝在別的結構描述、搜尋路徑看不到時的錯誤碼"
+P -U postgres -c "create database d2;" ; P -U postgres -d d2 -c "create schema ext; create extension pg_stat_statements schema ext;"
+docker exec -i -e PGPASSWORD=pw $C psql -X -q -t -A -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate -U ro_inh -d d2 -c "select count(*) from pg_stat_statements_info;" 2>&1; echo "rc=$?"
+
+docker rm -f $C >/dev/null; echo; echo "容器已移除:$(docker ps -a --format '{{.Names}}' | grep -c lumos-perf-exp16)"

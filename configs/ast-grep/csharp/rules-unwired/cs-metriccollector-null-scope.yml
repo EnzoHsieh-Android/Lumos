@@ -1,0 +1,53 @@
+# 停放級(不接閘)。抓測試裡 MetricCollector 的 meterScope 寫成 null:這樣只聽得到整個程序共用的靜態 Meter,
+# 平行測試會量到彼此的數字(重建實驗 2026-12-05:兩個測試類別各加一次,各自看到 2 筆,連跑 3 次都紅),也聽不到 IMeterFactory 建的 Meter(實測 0 筆)。
+# 還沒有樣本外的命中數,所以停放;官方允許「刻意聽靜態全域 Meter 時傳 null、但那批測試不能平行」,規則分不出這種正當用法,這是不接閘的另一個原因。
+# 這條只對測試碼有意義,而回合結束檢查預設不掃 tests/ 這類路徑:它只當停放級提醒,不為它改路徑規則。
+# ★已知漏兩種★(規則只看語法、不追值;樣本 samples/bad/cs-metriccollector-null-scope/known-miss-VariableAndDefault.cs,測試釘成目前不報):
+#   1. scope 是值為 null 的變數:`object? scope = null; new MetricCollector<long>(scope, "X", "y")`
+#   2. scope 寫 default:`new MetricCollector<long>(default, "X", "y")`
+# 探針另外看到四種漏(樣本 samples/bad/cs-metriccollector-null-scope/known-miss-AssignCastCommentDefaultT.cs,同樣釘成目前不報):
+#   指派式的目標型別 new(`_c = new(null, …)`)、轉型的 null(`(IMeterFactory?)null`)、註解擋在 null 前面、`default(IMeterFactory)`。
+# ★已知誤報一種★(樣本 samples/good/cs-metriccollector-null-scope/review-fp-WrappedNew.cs,自檢 --fp-must-hit 要求它一定被停放級命中):
+#   宣告成 MetricCollector 的變數、初始值裡面包著別的 `new(null, …)`——往外找宣告時沒限定只隔一層。
+# 這些漏與誤報這一版都不修,先照實釘住。
+# 不用 pattern 寫法(`new MetricCollector<$T>(null, $$$)`):它只抓得到基本款,具名參數、完整命名空間、目標型別 new 都漏,所以按語法節點比對。
+# 改法:工廠從測試主機拿 `factory.Services.GetRequiredService<IMeterFactory>()`;舊碼真的用靜態 Meter、只能傳 null 時,那批測試要設成不平行。
+# (這句寫在檔頭、不另開 note 欄位:這個 repo 的規則都把改法寫在訊息與檔頭,自檢只讀訊息。)
+id: cs-metriccollector-null-scope
+language: csharp
+severity: warning
+message: "[SGC-4]MetricCollector 的 meterScope 傳 null 只聽得到靜態全域 Meter,平行測試會互相汙染、也聽不到 IMeterFactory 建的;改成傳這支測試那台主機的 IMeterFactory"
+# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
+# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
+ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
+utils:
+  nullish:
+    any:
+      - kind: null_literal
+      - kind: postfix_unary_expression   # null!
+        has: { kind: null_literal }
+  null-scope-args:
+    kind: argument_list
+    has:
+      kind: argument
+      any:
+        - all:                            # 第一個位置參數是 null
+            - nthChild: 1
+            - not: { has: { field: name, kind: identifier } }
+            - has: { matches: nullish }
+        - all:                            # 具名 meterScope: null,不論排第幾
+            - has: { field: name, regex: '^meterScope$' }
+            - has: { matches: nullish }
+rule:
+  any:
+    - kind: object_creation_expression    # new MetricCollector<T>(null, ...)
+      all:
+        - has: { field: type, regex: '^(\w+\.)*MetricCollector<' }
+        - has: { field: arguments, matches: null-scope-args }
+    - kind: implicit_object_creation_expression   # MetricCollector<T> x = new(null, ...)
+      all:
+        - has: { matches: null-scope-args }
+        - inside:
+            kind: variable_declaration
+            stopBy: end
+            has: { field: type, regex: '^(\w+\.)*MetricCollector<' }

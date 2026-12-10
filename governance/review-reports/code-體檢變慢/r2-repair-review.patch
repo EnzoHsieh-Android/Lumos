@@ -1,0 +1,419 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/體檢在功能分支上事後掃描逐檔向git讀內容.md b/docs/lumos-toolchain-knowledge/Issues/體檢在功能分支上事後掃描逐檔向git讀內容.md
+new file mode 100644
+index 000000000..95fcff64d
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Issues/體檢在功能分支上事後掃描逐檔向git讀內容.md
+@@ -0,0 +1,36 @@
++---
++type: issue
++status: open
++created: 2026-12-09
++updated: 2026-12-09
++aliases: []
++about_code: []
++related:
++  - "[[Projects/體檢變慢_計劃]]"
++  - "[[Systems/筆記內容閘]]"
++tags:
++  - type/issue
++  - status/open
++  - scope/platform
++summary: |-
++  PITFALL:工作目錄的頭提交不是遠端主線最新提交時(功能分支、主線落後或超前),體檢的筆記形狀事後掃描多二十幾秒 [出處:2026-12-09 [[Projects/體檢變慢_計劃]] 代碼審期間用 cProfile 量到] [根因:候選筆記的內容只有在「要讀的版本就是頭提交」時才直接讀磁碟,否則每支檔各開一次 git 讀那個版本的內容,這個 repo 一次一千多支] [repro:在比遠端主線多一個本機提交的工作樹跑 python3.14 -m cProfile -o 輸出檔 scripts/lumos doctor,看筆記形狀事後掃描底下讀檔那支函式的呼叫次數與累計秒數] [修法:候選路徑一次交給既有的批次讀檔(一個 git 行程讀很多個物件),讀不到的再逐支讀] [影響:主線上跑體檢不受影響;功能分支上從三十幾秒變成約六十秒,仍遠低於單支測試 180 秒上限]
++---
++# 體檢在功能分支上事後掃描逐檔向git讀內容
++
++## 症狀
++
++同一份程式,在主線的工作樹跑 `lumos doctor` 約 36 秒;在多了一個本機提交、還沒推的功能分支工作樹跑約 60 秒(2026-12-09 本機,機器同時有別的會談在跑)。`doctor --ci` 不受影響(約 27 秒),因為 `--ci` 不跑事後掃描。
++
++## 根因
++
++體檢的筆記形狀事後掃描要讀「遠端主線最新提交」那一版的候選筆記全文。讀檔的那支函式只有在「要讀的版本就是工作目錄的頭提交」時,才拿磁碟上沒改過的檔直接讀;版本對不上就每支檔各開一次 git 行程讀那個版本的內容。這個 repo 的候選筆記有一千多篇,2026-12-09 量到 1066 次、累計約 24 秒。
++
++這是「同一件重活逐個重做」的同一類問題,但位置跟體檢變慢那份計劃修的五段不同,而且只在頭提交不是遠端主線最新提交時才出現,所以那次在主線上的剖析沒看到。
++
++## 現在怎麼繞
++
++不用繞:功能分支上約 60 秒,對真實 repo 跑體檢的那兩支測試上限是 180 秒。要量體檢本身的速度時,在主線的工作樹量,或看 `doctor --ci`。
++
++## 什麼條件算修好
++
++在比遠端主線多一個本機提交的工作樹跑體檢,事後掃描讀候選筆記內容開的 git 行程數不隨候選篇數增加(批次讀一次),輸出跟修前逐位元組相同。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/體檢變慢_計劃.md b/docs/lumos-toolchain-knowledge/Projects/體檢變慢_計劃.md
+index 526a7d5db..3d69824a5 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/體檢變慢_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/體檢變慢_計劃.md
+@@ -22,20 +22,22 @@ related:
+ 白話:`lumos doctor`(體檢)對這個 repo 跑一次要兩分多鐘,有兩支測試(查結論行對不對得上正文的那支、核對紀律區塊跟範本一致的那支)就是「對整個 repo 真跑一次體檢」,單支上限 180 秒,機器忙的時候會超時——2026-12-09 主線合併後的線上檢查就因此紅過一次(重跑才綠)。慢的原因不是筆記變多,是體檢裡有五段把同一件重活重做了幾百次。這份計劃把那五段改成「同一次體檢只做一次」,輸出一個字都不變;再補兩支數次數的測試,免得以後又有人把重活放回迴圈裡。
+ 
+ ## 基準(修前,主線 01ddaf540,本機 macOS、Python 3.14,機器同時有別的會談在跑)
+ 
+ | 跑法 | 修前 | 修後 |
+ |---|---|---|
+ | `doctor` | 137.6 秒 | 36.3 秒 |
+ | `doctor --verbose` | 135.3 秒 | 36.4 秒 |
+ | `doctor --ci`(那兩支測試之一跑的就是這個) | 115.6 秒 | 27.1 秒 |
+ 
++上表是在主線的工作樹量的;功能分支上修後約 60 秒,原因見〈不做〉最後一項。
++
+ 修前用 cProfile 量到的五段(剖析器本身讓總時間膨脹到約 200 秒,下面是剖析器底下的累計秒數):
+ 
+ | 哪一段 | 修前 | 重做了什麼 |
+ |---|---|---|
+ | 計劃條款綁的測試找不找得到 | 106 秒 | 465 篇計劃各建一份測試索引,每份都把專案的測試檔重掃一遍(掃測試檔 228 次、走資料夾一百萬次) |
+ | 帶重算標記的數字 | 約 19 秒 | 每個標記各把整個專案資料夾走一遍 |
+ | 找不到的測試名是「寫錯」還是「設定認不到」 | 約 16 秒 | 每個名字各拿一條正則把 6MB 的測試原文掃一遍(七千多次) |
+ | 筆記形狀擋的事後掃描 | 約 24 秒 | 最近兩百個提交,每個提交各開兩次 git(改名清單、差異),共四百多個行程 |
+ | 逃逸紀錄回審查帳查計劃風險 | 約 8 秒 | 每筆逃逸各把整本審查帳重讀、逐行解析一遍(66 次、五十四萬行次) |
+ 
+@@ -58,64 +60,65 @@ related:
+ 4. 風險低計劃放行那段:沒寫計劃風險的逃逸紀錄要回審查帳查門時,審查帳只讀一次。
+ 5. 筆記形狀擋逐提交抽「這個提交自己新寫的筆記行」:每個提交對上一版的改名清單(對第一個、第二個上一版各一批)與只有一個上一版的提交的差異(一批)改用 `git diff-tree --stdin` 批次問完,這三批的批數固定、不隨提交數增加;批次問不成(git 失敗、輸出形狀不對)就退回逐個問。合併提交另外那一步(只算合併本身新寫的行)照舊每個合併各自問,見〈不做〉。推送前、線上檢查與體檢的事後掃描走這一支,所以一起變快;提交前只取一次暫存區的差異,本來就不經這裡。
+ 6. 守衛:兩支對真實 repo 跑體檢的測試原樣保留、上限不動;另補兩支在假專案上數次數的測試,規模放大三到四倍(2 對 8、3 對 9)時掃描次數要一樣。
+ 
+ ## 不做
+ 
+ - 兩支真實 repo 體檢測試的 180 秒上限照舊,測試內容一行都沒動。
+ - 體檢的輸出與離開碼不變;任何一段的判定規則都沒改,只改「算幾次」。
+ - 剩下的三十幾秒分散在二十幾段(逐行可見性判斷、筆記 lint、每支檔有家的帳),每段兩到六秒,這次不追。
+ - 體檢事後掃描「最多看兩百個提交」的上限不動。
++- 工作目錄的頭提交不是遠端主線最新提交時(功能分支上),事後掃描讀候選筆記內容會改成每支檔各開一次 git,多二十幾秒(代碼審期間量到 1066 次、約 24 秒;主線上沒有這段)。這是另一處、而且設計審收斂後才發現,這次不動,記在 [[Issues/體檢在功能分支上事後掃描逐檔向git讀內容]]。
+ - 合併提交「只算合併本身新寫的行」那一步不改:每個合併提交照舊各問一次改到哪些檔、各讀一次檔案內容,第三個以後的上一版的改名清單也照舊逐個問,所以這部分問 git 的次數仍隨合併提交數增加(設計審邊界席實測:3 個合併 11 次、9 個合併 23 次,每個合併多 2 次;這個 repo 最近兩百個提交約四十個合併)。這一步要拿合併結果跟每一個上一版的檔案內容逐檔比,不是一條差異指令能批次問完的形狀;修後整支體檢已在目標內,這次不動。
+ 
+ ## 做法
+ 
+ PRIOR-ART:①同一次執行內把重複的結果記起來共用——本 repo 的平台測試索引本來就在單次呼叫內快取,這次只是把共用範圍從「一篇計劃」拉到「一次體檢」;②批次問 git——本 repo 讀很多個檔案內容時已經用 `git cat-file --batch` 一個行程讀完(每支檔有家的合併判定,當時量到逐支讀 200 支衝突檔 13.5 秒、批次 1.4 秒),差異這邊照同一個形狀改用 git 官方的 `git diff-tree --stdin`:標準輸入一行寫「提交 上一版」,文件寫明後面的提交「當成第一個提交的上一版」,每個有差異的提交先印一行自己的編號;③效能守衛數次數不量秒數——Django 測試工具的 `assertNumQueries` 就是斷言「這段程式執行了幾次資料庫查詢」,不看時間。採用這三個既有形狀,沒有新依賴。
+ RETIRE-IF:體檢改成只算變動過的筆記、或拆成多支指令各自執行(這裡守的「整段掃描只做一次」不再存在),就拿掉兩支數次數的測試;`git diff-tree --stdin` 的輸出在某個 git 版本跟逐個問的 `git diff` 出現不一致(測試的逐位元組比對會紅),就拿掉批次、回到逐個問。
+ REVISIT:2027-06-09 在本機對這個 repo 再量一次 `doctor` 與 `doctor --ci` 的秒數;超過 60 秒就再跑一次 cProfile,看是哪一段又把重活放回迴圈、或是哪一段隨筆記數成長
+ 
+ - 共用索引(範圍 1):條款綁定的共用入口多收一個「回索引的函式」(參數名寫明是取索引的函式,跟鄰居那些收現成表的參數分開叫,免得同名一個收值、一個收函式);體檢那段給它一個只建一次的。別的呼叫端(spec-trace、接手視圖、處置閘)一次只判一篇,照舊自己建。
+ - 檔案清單(範圍 2):清單存「完整路徑、相對路徑、檔名」,順序照原本走資料夾的順序、照舊跳過不掃的資料夾;每個標記照舊從頭數到自己的上限。原本走到上限就停,現在是清單先走完再數——多走的只有那一次。
+ - 名字集合(範圍 3):集合由建索引的那支函式自己擁有——跟它既有的測試原文快取放在一起、照平台各記一份,再掛成「取測試原文」函式上的一個查詢入口(索引裡查平台設定的入口也是由建索引的函式自己掛在它回傳的另一支函式上,同一個形狀),判讀的那一端只讀不存。拿到的取原文函式不帶這個入口時(不是這支索引建的)照舊逐名用正則比,兩條路答案一樣。認定義的寫法跟原本的正則同一條,只是把「名字」那格改成抓出來。
+-- 查門(範圍 4):一次讀帳做成「迴圈 → 最後一次帶門的留痕的門」的表(沒帶門的留痕不蓋掉前面的,跟原本逐筆查的規則一樣);單筆查詢的那支照舊可用(自動記逃逸在用),多一個選填參數收這張表。
++- 查門(範圍 4):走審查帳既有的共用逐行讀法,一次讀帳做成「迴圈 → 最後一次帶門的留痕的門」的表(沒帶門的留痕不蓋掉前面的,跟原本逐筆查的規則一樣);單筆查詢的那支照舊可用(自動記逃逸在用),多一個選填參數收這張表。
+ - 批次差異(範圍 5):旗標組只留一份常數,逐個問與批次問共用,兩邊輸出才會一樣。批次輸出照「編號行」切段;認編號行的條件是完整 40 字元編號、在這批裡、順序在上一個之後——補丁的內容行一定帶前綴字元、改名清單的路徑都在圖譜資料夾底下,不會跟編號行撞。合併提交對第一個、第二個上一版各問一批(同一批裡提交不重複才分得出哪段是誰的);沒有上一版的第一個提交、第三個以後的上一版照舊逐個問。提交重複、編號不是 40 個小寫十六進位字元(含 64 字元的 sha256 編號)一律整批不收、退回逐個問。「不收」有兩層,不能混:批次問的那支回「沒問成」(None),跟「問成了、這批沒有任何差異」(空表)是相反的意思;預先批次問的那支把沒問成的那一批留成空的查表,呼叫端查不到那個提交才逐個問——查得到空內容代表問過了、確實沒差異,不再問。
+ 
+ ## 條款
+ 
+ - [S1] 當體檢判很多篇計劃的條款綁定時,掃專案測試檔的次數應不隨計劃篇數增加,綁到不存在測試的計劃應照樣被點出 [test:t_doctor_scans_do_not_grow_with_note_count] [scope:1]
+ - [S2] 當體檢重算很多個帶重算標記的數字時,走專案資料夾的次數應不隨標記個數增加,對不上的數字應照樣報宣稱與實測 [test:t_doctor_scans_do_not_grow_with_note_count] [scope:2]
+ - [S3] 當條款綁的測試名找不到、而且名字是單一識別字時,判「寫錯」或「設定認不到」掃測試原文的次數應不隨名字個數增加,而且檔裡有定義的名字應照樣判成設定認不到 [test:t_doctor_scans_do_not_grow_with_note_count] [scope:3]
+ - [S4] 當體檢替沒寫計劃風險的逃逸紀錄回審查帳查門時,讀審查帳的次數應不隨逃逸筆數增加,每筆應照那條迴圈最後一次帶門的留痕分類 [test:t_doctor_scans_do_not_grow_with_note_count] [scope:4]
+ - [S5] 當筆記形狀擋逐提交抽新寫的筆記行、而且每個提交只有一個上一版時,問 git 的次數應不隨提交數增加,而且批次拿到的改名清單與補丁每一段應跟逐個問的位元組一樣 [test:t_notelines_range_batches_git_calls] [scope:5]
+ - [S6] 當批次問差異問不成、或提交編號不是完整編號時,筆記形狀擋應退回逐個問,結果應跟批次問得成時一樣 [test:t_notelines_range_batches_git_calls] [scope:5]
+ - [S7] 當對這個 repo 真跑一次體檢時,結論行與提醒段數應照舊對得上 [test:t_doctor_summary_admits_soft_reminders] [scope:6]
+ 
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+ | S1 | 假專案放 2 篇與 8 篇進行中的計劃,各綁一支測試名 | 兩次體檢掃測試檔的次數相等;綁到不存在名字的那篇被點出、綁得到的不點 | 實測 2026-12-09:修前 2 篇 3 次、8 篇 9 次(假專案另有一篇綁認不到名字的計劃,所以各多一次),修後相等;改回每篇各建索引時翻紅 |
+-| S2 | 假專案放 2 個與 8 個重算標記,第一個宣稱 5、實際 3 | 兩次體檢走專案資料夾的次數相等;「宣稱 5 / 實測 3」恰報一次、對得上的不報 | 實測 2026-12-09:修前 2 個 4 次、8 個 10 次,修後相等;改回每個標記各走時翻紅 |
++| S2 | 假專案放 2 個與 8 個重算標記,第一個宣稱 5、實際 3;不掃的資料夾(套件、建置產物)裡另放同樣的字 | 兩次體檢走專案資料夾的次數相等;「宣稱 5 / 實測 3」恰報一次、對得上的不報 | 實測 2026-12-09:修前 2 個 4 次、8 個 10 次,修後相等;改回每個標記各走、或檔案清單不跳過那些資料夾時翻紅 |
+ | S3 | 同一個假專案,偶數篇計劃綁不存在的名字、另一篇綁「檔裡有 def 但設定認不到」的名字 | 掃函式定義的次數至少 1 次而且兩種規模相等(逐名比與整份抓名字兩種掃法都算進次數);認不到的那篇不跟寫錯的那篇列在同一行 | 實測 2026-12-09:修前 2 篇 2 次、8 篇 5 次,修後相等;改回逐名掃、或拿掉集合的快取時翻紅 |
+ | S3 | 測試原文含頂格定義、縮排定義、`defx nope(`、帶點號的名字;查 top、inner、to、op、nope、K.m、K.x | 真、真、假、假、假、真、假;索引建的取原文函式(查集合)與隨手給的取原文函式(逐名比)兩條路答案一樣 | 設計:跟原本那條正則(行首可縮排的 def、名字、可有空白、左括號)同義 |
+-| S4 | 審查帳:甲迴圈先高後低、之後再一筆沒帶門的留痕,乙迴圈高;逃逸 2 筆與 8 筆,甲乙各半、都沒寫風險 | 讀審查帳的次數相等;風險低與風險高各報一半的筆數 | 實測 2026-12-09:修前 2 筆 5 次、8 筆 17 次,修後相等;取第一筆、不分迴圈、或讓沒帶門的留痕蓋掉前面的時翻紅 |
++| S4 | 審查帳:甲迴圈先高後低、之後再一筆沒帶門的留痕,乙迴圈高;逃逸 2 筆與 8 筆,甲乙各半、都沒寫風險;迴圈名帶濁音假名,審查帳與逃逸紀錄一邊寫合成的字、一邊寫拆開的字(甲乙方向相反) | 讀審查帳的次數相等;風險低與風險高各報一半的筆數 | 實測 2026-12-09:修前 2 筆 5 次、8 筆 17 次,修後相等;取第一筆、不分迴圈、讓沒帶門的留痕蓋掉前面的、或迴圈名不先統一字形就比時翻紅 |
+ | S5 | 假專案 3 個與 9 個改筆記的提交,每個後面夾一個只改程式的提交 | 問 git 的次數相等;每個提交新寫的行都收到、3 個提交那份沒有第 4 個提交才寫的那句 | 實測 2026-12-09:修前 3 個 14 次、9 個 38 次,修後相等 |
+-| S5 | 含改名、側分支合併的歷史,沿第一個上一版的每一組 | 批次拿到的改名清單每一段、補丁每一段都跟逐個問的位元組一樣;改名前寫的行歸到新檔名 | 實測 2026-12-09:這個 repo 600 個提交零筆不一致 |
++| S5 | 含改名、側分支合併的歷史,沿第一個上一版的每一組 | 批次拿到的改名清單每一段、補丁每一段都跟逐個問的位元組一樣;改名前寫的行歸到新檔名;合併提交對第一個、第二個上一版的改名清單都在批次裡問完,沒有逐個問的 | 實測 2026-12-09:這個 repo 600 個提交零筆不一致 |
+ | S6 | 同一段歷史,把批次那支換成一律問不成;另從第一個提交算起 | 兩種起點的結果都跟批次問得成時完全一樣,問 git 的次數變多 | 設計:退回路徑就是修前的逐個問 |
+-| S6 | 提交重複;編號是分支名、解碼壞掉的字、夾換行、64 字元 | 批次問的那支一律回「沒問成」(None,不是空表)、不丟例外 | 設計:分不出哪一段是誰的就不猜;空表的意思是「問成了、沒有任何提交有差異」,回空表會讓每個提交都被當成沒新寫筆記行 |
++| S6 | 提交重複;編號是分支名、解碼壞掉的字、夾換行、64 字元;另直接餵假的批次輸出:沒有以分隔字元結尾、第一段前面沒有提交編號 | 批次問的那支一律回「沒問成」(None,不是空表)、不丟例外 | 設計:分不出哪一段是誰的就不猜;空表的意思是「問成了、沒有任何提交有差異」,回空表會讓每個提交都被當成沒新寫筆記行 |
+ | S7 | 這個 repo 真跑一次體檢 | 結論行在、提醒段數跟正文對得上、離開碼照舊 | 實測 2026-12-09:主線版程式與修後程式對同一份 repo 內容各跑三種跑法,完整輸出逐位元組相同 |
+ 
+ ## 驗證
+ 
+ - 輸出不變:修前把 `doctor`、`doctor --verbose`、`doctor --ci` 對這個 repo 的完整輸出各存一份,修的過程中比了三次(最後一次是五段全修完;前兩次是修到一半時比的,沒有逐段留紀錄),三種跑法都逐位元組相同(`cmp`)。設計審折入之後 repo 內容已經多了這份計劃與審查帳,存的那份不能再比,改拿主線版程式與修後程式對同一份內容各跑三種跑法再比一次,同樣逐位元組相同(這一次量到主線版 136.0、134.9、115.8 秒,修後 36.1、36.1、27.1 秒;〈基準〉表是先前另一次量的)。
+ - 批次差異:拿這個 repo 最近 600 個提交,批次問與逐個問的改名清單、補丁逐位元組比對,對第一個上一版 600 組、對第二個上一版 110 組,零筆不一致;批次 0.3 秒、逐個問 22 秒。
+-- 改壞驗證:十八種以上的改壞(設計審折入後再加「拿掉名字集合的快取」等三種;每段改回逐次重做、名字集合判反、門取第一筆、沒帶門的留痕也蓋掉前面的、門不分迴圈、批次少收最後一段、鍵放反、不驗編號、批次問不成不退回等),每一種都至少一條斷言翻紅。
++- 改壞驗證:二十七種改壞(最後一次程式改動之後整批重跑,二十七種都有斷言翻紅;設計審折入後加「拿掉名字集合的快取」等三種,代碼審後再加七種:迴圈名不統一字形兩種、檔案清單不跳過套件資料夾、改名清單只批次問第一個上一版、不查批次輸出結尾、不擋第一段前的雜訊、不看編號順序;每段改回逐次重做、名字集合判反、門取第一筆、沒帶門的留痕也蓋掉前面的、門不分迴圈、批次少收最後一段、鍵放反、不驗編號、批次問不成不退回等),每一種都至少一條斷言翻紅。
+ - 同一個根因的另一支:核對紀律區塊跟範本一致的那支測試跑的是 `doctor --ci`,115.6 秒降到 27.1 秒,不另外處理。
+ 
+ ## 實務隱患
+ 
+ - 已排除:金流:只改體檢與筆記形狀擋「算幾次」,不碰付款
+ - 已排除:對外送出:只多一種本機 git 指令,不連網路
+ - 已排除:不可逆:沒有寫任何檔、沒有改資料格式;還原提交就回到逐次重做
+ - 守衛面:筆記形狀擋是提交前與推送前會擋人的閘,這次改了推送前(以及線上檢查、體檢事後掃描)逐提交取差異的方式;提交前那條路只取一次暫存區差異,取法與輸出都沒變,只是旗標組改成跟批次共用同一份常數。風險是批次切段切錯,把甲提交的行算到乙提交、或漏掉最後一個提交,造成該擋的沒擋。對策三層:切段只認「在這批裡、順序往後」的完整編號行,對不上就整批不收、退回原本逐個問的路;測試在含改名、合併、沒動筆記的提交的歷史上比對批次與逐個問的結果要完全一樣;600 個真實提交逐位元組比對零筆不一致。
+ - 併發(不適用):體檢與筆記形狀擋都是單一行程依序跑,共用的索引與表只活在一次呼叫裡,不跨行程、不落地
+ - 資源:含很多合併提交的歷史,問 git 的次數仍隨合併數增加(見〈不做〉);這一步跟修前一樣,改名清單那部分已經進批次,整體沒有變差。檔案清單與名字集合整段留在記憶體:這個 repo 的清單約兩萬五千筆,設計審邊界席量到約 38 MB(每筆約 1.5 KB);檔案多一個量級的專案(十萬檔)估約 150 MB,只在體檢那一次呼叫裡、跑完就放掉。名字集合約六千五百個名字,沒另外量。批次差異的輸出一次進記憶體,而且留到這段範圍抽完:體檢事後掃描最多兩百個提交、約幾 MB;推送前的範圍沒有兩百個的上限,邊界席拿這個 repo 的完整歷史(四千多個提交)量到補丁約 28 MB、尖峰記憶體 206 MB(不用批次時 114 MB)、批次三次共 0.87 秒。git 子程序沿用既有的 20 秒上限,逾時就退回逐個問。
+@@ -125,20 +128,21 @@ REVISIT:2027-06-09 在本機對這個 repo 再量一次 `doctor` 與 `doctor --c
+ 還原這個提交即回到每段逐次重做;沒有資料要搬,沒有設定要改。只想關掉批次差異而保留其他四段時,把預先批次問的那支改成回兩張空表即可(呼叫端查不到就逐個問,測試 [S6] 守的就是這條路)。
+ 
+ ## 要人裁
+ 
+ - 大輸入守衛用「數次數」不用「量秒數」:編排者原本的要求是「造一個兩三倍大的假專案,量到線性而不是平方」。量秒數在忙的機器上會抖,這正是這次紅的原因;改成假專案放大三到四倍、斷言掃描次數相等,同樣守「不隨規模重做」而且不看時間。起草者自定,待使用者複核。
+ - 剩下的三十幾秒不追:已經低於 60 秒的目標,剩下的是二十幾段各幾秒,逐段改的風險大過省下的時間。起草者自定,待使用者複核。
+ - 這份計劃的起因與方向來自編排者會談轉述(「修根因,不是把測試改鬆」「輸出逐位元組不變」「修後本機 60 秒內」);編排者依使用者「無人值守，你幫我做最佳判斷」授權代裁(2026-12-09),待使用者複核。
+ 
+ ## 審計修正紀錄
+ 
++- 代碼審 r1(2026-12-09,2 席:正確性、架構對齊):5 條/blocking 2。兩條 major 都是「改壞了測試照綠」:迴圈名統一字形那一步、檔案清單跳過套件與建置資料夾那一步,測試的假專案都沒有會分出對錯的輸入——補輸入後兩處改壞都翻紅。另補合併提交第二個上一版走批次的斷言、批次輸出形狀不對的四種假輸出;讀審查帳改走既有的共用逐行讀法。新參數名跟鄰居不同那一條放行(名字照內容取,理由在卷證)。程式行為沒有改,只有讀帳換了讀法;換完後主線版與修後程式對同一份內容再比一次,三種跑法輸出逐位元組相同。
+ - r2(2026-12-09,4 席:通才、正確性、邊界、架構對齊;看修訂稿):4 條/blocking 0/全部折入;通才席乾淨。預期值表三列的修前次數是舊版假專案量的,照現在的測試重量後更正;「整批不收」寫明回的是沒問成而不是空表;資源段的記憶體數字改用審查席的實測並補上推送範圍沒有上限;落點補上平台測試索引那一篇。
+ - r1(2026-12-09,4 席:通才、正確性、邊界、架構對齊):13 條(去掉重複是 10 件)/blocking 1/全部折入。唯一的 major 是名字集合的快取該由建索引的函式擁有、不該由判讀端自己掛;其餘是條款沒寫前提(單一識別字、只有一個上一版、帶門的留痕)、守衛比條款弱(次數零等於零、補丁批次沒逐位元組比)、敘述對不上(比對次數、提交前不經批次、現況落點少列一篇)。不加新機制。
+ - 席報告與收貨紀錄在審查卷證的「體檢變慢」資料夾(r1 開頭的檔)。
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | 一次體檢共用一份測試索引、檔案清單、名字集合、門的表 | 剖析數字:五段重做的次數與秒數(本篇〈基準〉) | 實測 2026-12-09:主線 01ddaf540 在本機用 cProfile 跑一次體檢,讀各段累計秒數與呼叫次數 |
+ | 批次問差異用 `git diff-tree --stdin`,一行「提交 上一版」 | git 官方文件:標準輸入一行給多個提交時,其餘的當成第一個提交的上一版;比提交時先印第一個提交的編號 | https://git-scm.com/docs/git-diff-tree |
+diff --git a/scripts/lumos b/scripts/lumos
+index 938060083..560eeff0e 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -22967,28 +22967,23 @@ def _plan_for_loop(env, loop_id):
+             return f"Projects/{q.name}"
+     return None
+ 
+ 
+ def _door_map(env):
+     """規格閘留痕裡每條迴圈(NFC)最後一次判的門 {迴圈: 門};一次讀完整本審查帳。一次要查很多條迴圈的呼叫端(體檢)先拿這張表。"""
+     path = env.vault.parent / ".canary-log.jsonl"
+     doors = {}
+     if not path.exists():
+         return doors
+-    for ln in _ledger_lines(path.read_text(encoding="utf-8", errors="replace")):
+-        if not ln.strip():
+-            continue
+-        try:
+-            d = json.loads(ln)
+-        except (ValueError, RecursionError):   # 自動記逃逸會走到這裡,它答應不炸(code-逃逸帳 r3 邊界席)
+-            continue
+-        if isinstance(d, dict) and d.get("kind") == "spec-gate" and (d.get("plan_risk") or d.get("door")):
++    # 逐行讀走審查帳的共用核心(壞行、超深巢狀行、不是物件的行都跳過——自動記逃逸會走到這裡,它答應不炸;code-逃逸帳 r3 邊界席)
++    for d in _canary_ledger_rows(path, errors="replace"):
++        if d.get("kind") == "spec-gate" and (d.get("plan_risk") or d.get("door")):
+             doors[nfc(str(d.get("loop", "")))] = _rec_plan_risk(d)
+     return doors
+ 
+ 
+ def _door_for_loop(env, loop_id, doors=None):
+     """規格閘留痕裡這條迴圈最後一次判的門;沒有就 unknown(規格閘上線前一律 unknown)。doors=_door_map 已讀好的表。"""
+     return (_door_map(env) if doors is None else doors).get(nfc(loop_id), "unknown")
+ 
+ 
+ def _auto_escape(env, stage, severity, desc, loops, sha, source, extra=None):
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index f8003bd3e..d16b2e207 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -65350,94 +65350,111 @@ def t_delguard_excludes_prose_dirs():
+ def t_doctor_scans_do_not_grow_with_note_count():
+     """體檢(doctor)裡兩段會掃整個專案的工作,次數不隨筆記數量增加:
+     ①「計劃條款寫的測試名找不找得到」整段共用一份測試索引(原本每篇計劃各建一份,每份都把專案的測試檔重掃一遍);
+     ②「帶重算標記的數字」整段只走一次專案資料夾(原本每個標記各走一遍);
+     ⑤條款綁的測試名找不到時,要分辨「寫錯」還是「設定認不到」得看測試檔裡有沒有那個函式定義——整份測試原文只掃一次記成名字集合
+     (原本每個找不到的名字各拿一條正則把整份原文掃一遍);
+     ⑥逃逸紀錄沒寫計劃風險時要回審查帳查那條迴圈的門——審查帳只讀一次(原本每筆逃逸各讀一遍、整本逐行解析)。
+     做法:同一個假專案分別放 2 組與 8 組(計劃、標記、逃逸紀錄),數掃測試檔、走專案根目錄、掃函式定義、讀審查帳的次數,兩次要一樣;
+     輸出照樣點出懸空的計劃、對不上的數字、逃逸按風險分的筆數。
+     翻紅釘:條款那段改回每篇各建索引 → ①紅;數字那段改回每個標記各走一遍 → ②紅;共用索引時把懸空判成找得到、或少算檔案 → ③④紅;
+-    函式定義改回逐名掃 → ⑤紅;名字集合每個名字各重掃一次 → ⑤紅;名字集合把有定義的判成沒有 → ⑦⑨紅;門改回逐筆讀帳 → ⑥紅;門查錯迴圈、或讓沒帶門的留痕蓋掉前面的 → ⑧紅;
++    函式定義改回逐名掃 → ⑤紅;名字集合每個名字各重掃一次 → ⑤紅;名字集合把有定義的判成沒有 → ⑦⑨紅;門改回逐筆讀帳 → ⑥紅;門查錯迴圈、讓沒帶門的留痕蓋掉前面的、或迴圈名不先統一字形就比 → ⑧紅;檔案清單不跳過套件與建置資料夾 → ④紅;
+     沒有名字集合的取原文函式不退回逐名比 → ⑩紅。"""
+     print("t_doctor_scans_do_not_grow_with_note_count")
+     import contextlib, io, os
+     import re as _re
+     m = _load_lumos_inproc()
+ 
+     def build(n):
+         marks = "\n".join(f"第 {i} 個:{3 if i else 5} 處 <!--lumos:count={3 if i else 5} re=NEEDLE in=**/*.cs-->" for i in range(n))
+         root, v = _n_repo(marks, {"src/a.cs": "NEEDLE NEEDLE\n", "src/b.cs": "NEEDLE\n",
++                                  # 不掃的資料夾(套件、建置產物)裡也有同樣的字:共用的檔案清單照樣要跳過它們,實測才會還是 3
++                                  "node_modules/pkg/x.cs": "NEEDLE NEEDLE NEEDLE\n", "build/out/y.cs": "NEEDLE\n",
+                                   # 假專案沒有 .git,條款那段把 docs/ 當專案根,測試檔要放在它底下才掃得到
+                                   "docs/tests/ATests.cs": "public class ATests {\n    [Fact]\n    public void Alpha_Works() { }\n}\n",
+                                   # 這個設定認不到的寫法(Python 的 def):綁它的條款要判成「設定認不到」而不是「寫錯」
+                                   "docs/tests/helper.py": "def helper_defined():\n    pass\n"})
+         for i in range(n):
+             # 偶數篇綁不存在的名字(寫錯),奇數篇綁得到;另有一篇綁「檔裡有定義但設定認不到」的名字
+             name = "Alpha_Works" if i % 2 else "Missing_One"
+             (v / "Projects" / f"計劃{i}_計劃.md").write_text(
+                 "---\ntype: project\nstatus: doing\ncreated: 2026-12-09\n---\n\n# 計劃\n\n## 驗收條款\n\n"
+                 f"- [S1] 做一件事 [test:{name}]\n", encoding="utf-8")
+         (v / "Projects" / "認不到_計劃.md").write_text(
+             "---\ntype: project\nstatus: doing\ncreated: 2026-12-09\n---\n\n# 計劃\n\n## 驗收條款\n\n"
+             "- [S1] 做一件事 [test:helper_defined]\n", encoding="utf-8")
+         # 審查帳:甲迴圈最後一次判風險低、乙迴圈風險高;逃逸紀錄都沒寫計劃風險,要回審查帳查
++        # 迴圈名帶濁音假名:同一個名字有「合成一個字」與「拆成兩個字」兩種寫法,審查帳與逃逸紀錄各用一種(甲、乙方向相反),
++        # 查門要當成同一條迴圈
++        import unicodedata as _ud
++        la_c, la_d = _ud.normalize("NFC", "審查-ガ"), _ud.normalize("NFD", "審查-ガ")
++        lb_c, lb_d = _ud.normalize("NFC", "審查-ゲ"), _ud.normalize("NFD", "審查-ゲ")
++        assert la_c != la_d and lb_c != lb_d   # ★前置★:兩種寫法真的不一樣
+         (root / "docs" / ".canary-log.jsonl").write_text(
+-            '{"kind":"spec-gate","loop":"loop-a","plan_risk":"high","ts":"2026-12-01T00:00:00+08:00"}\n'
+-            '{"kind":"spec-gate","loop":"loop-a","plan_risk":"low","ts":"2026-12-02T00:00:00+08:00"}\n'
++            '{"kind":"spec-gate","loop":"%s","plan_risk":"high","ts":"2026-12-01T00:00:00+08:00"}\n'
++            '{"kind":"spec-gate","loop":"%s","plan_risk":"low","ts":"2026-12-02T00:00:00+08:00"}\n'
+             # 之後再一筆沒帶門的留痕:不能蓋掉前面判的風險低
+-            '{"kind":"spec-gate","loop":"loop-a","ts":"2026-12-03T00:00:00+08:00"}\n'
+-            '{"kind":"spec-gate","loop":"loop-b","plan_risk":"high","ts":"2026-12-02T00:00:00+08:00"}\n', encoding="utf-8")
++            '{"kind":"spec-gate","loop":"%s","ts":"2026-12-03T00:00:00+08:00"}\n'
++            '{"kind":"spec-gate","loop":"%s","plan_risk":"high","ts":"2026-12-02T00:00:00+08:00"}\n' % (la_d, la_d, la_d, lb_c), encoding="utf-8")
+         (root / "docs" / ".escape-log.jsonl").write_text("".join(
+             '{"token":"ESC-%04d","loop":"%s","stage":"CI","severity":"minor","desc":"x","sha":"%040d"}\n'
+-            % (i, "loop-a" if i % 2 == 0 else "loop-b", i) for i in range(n)), encoding="utf-8")
++            % (i, la_c if i % 2 == 0 else lb_d, i) for i in range(n)), encoding="utf-8")
+         return root, v
+ 
+     def measure(n):
+         root, v = build(n)
+         rr = os.path.realpath(root)
+         cnt = {"discover": 0, "walk": 0, "defscan": 0, "ledger": 0}
+         o_disc, o_walk, o_search, o_read, o_findall = m.discover_test_methods, os.walk, _re.search, m.Path.read_text, _re.findall
++        o_open = m.Path.open
+         ledger = os.path.realpath(str(root / "docs" / ".canary-log.jsonl"))
+ 
+         def search(pat, *a, **k):
+             # 只數掃真的測試原文的(不建索引的呼叫端給的是空字串,那不是重活)
+             if isinstance(pat, str) and pat.startswith("^[ \\t]*def\\s+") and a and a[0]:
+                 cnt["defscan"] += 1
+             return o_search(pat, *a, **k)
+ 
+         def findall(pat, *a, **k):
+             # 記成名字集合的那一掃也算:改成每個名字各掃一次集合,次數一樣會隨篇數長
+             if isinstance(pat, str) and pat.startswith("^[ \\t]*def\\s+") and a and a[0]:
+                 cnt["defscan"] += 1
+             return o_findall(pat, *a, **k)
+ 
+         def read_text(self, *a, **k):
+             if os.path.realpath(str(self)) == ledger:
+                 cnt["ledger"] += 1
+             return o_read(self, *a, **k)
+ 
++        def p_open(self, *a, **k):
++            # 審查帳的共用讀法是開檔逐行讀,不經 read_text;兩種讀法都算一次讀帳
++            if os.path.realpath(str(self)) == ledger:
++                cnt["ledger"] += 1
++            return o_open(self, *a, **k)
++
+         def disc(*a, **k):
+             cnt["discover"] += 1
+             return o_disc(*a, **k)
+ 
+         def walk(top, *a, **k):
+             if os.path.realpath(str(top)) == rr:
+                 cnt["walk"] += 1
+             return o_walk(top, *a, **k)
+         m.discover_test_methods, os.walk, _re.search, m.Path.read_text, _re.findall = disc, walk, search, read_text, findall
++        m.Path.open = p_open
+         buf = io.StringIO()
+         try:
+             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                 m.run_doctor(m.Env(v), False, False, verbose=True)
+         finally:
+             m.discover_test_methods, os.walk, _re.search, m.Path.read_text, _re.findall = o_disc, o_walk, o_search, o_read, o_findall
++            m.Path.open = o_open
+         return cnt, buf.getvalue()
+     c2, out2 = measure(2)
+     c8, out8 = measure(8)
+     assert c2["discover"] >= 1 and c2["walk"] >= 1, c2   # ★前置★:兩段都真的有跑到(不然次數相等沒有意義)
+     check("①條款綁定那段:掃測試檔的次數不隨計劃篇數增加", c8["discover"] == c2["discover"], f"2 篇 {c2['discover']} 次 / 8 篇 {c8['discover']} 次")
+     check("②數字重算那段:走專案根目錄的次數不隨標記個數增加", c8["walk"] == c2["walk"], f"2 個 {c2['walk']} 次 / 8 個 {c8['walk']} 次")
+     for n, out in ((2, out2), (8, out8)):
+         check(f"③{n} 篇:綁到不存在的測試那篇照樣被點出,綁得到的不點", "計劃0_計劃.md (1 條:S1)" in out and "計劃1_計劃.md (" not in out, out[-600:])
+         check(f"④{n} 個標記:對不上的那個照樣報宣稱與實測,對得上的不報", out.count("宣稱 5 / 實測 **3**") == 1 and "宣稱 3 /" not in out, out[-600:])
+         row = next((ln for ln in out.splitlines() if "認不到_計劃.md" in ln), "")
+@@ -65461,21 +65478,21 @@ def t_doctor_scans_do_not_grow_with_note_count():
+     check("⑩隨手給的取原文函式(沒有名字集合)照舊逐名比,答案一樣", got2 == got, got2)
+     assert c2["ledger"] >= 1, c2   # ★前置★:真的有回審查帳查
+     check("⑥查門那段:讀審查帳的次數不隨逃逸筆數增加", c8["ledger"] == c2["ledger"], f"2 筆 {c2['ledger']} 次 / 8 筆 {c8['ledger']} 次")
+ 
+ 
+ def t_notelines_range_batches_git_calls():
+     """筆記形狀擋逐提交抽「這個提交自己新寫的筆記行」時,問 git 的次數不隨提交數增加:每個提交跟上一版的改名清單與差異,
+     整段各用一次批次呼叫問完(原本每個提交各開兩次 git;體檢的事後掃描一次看兩百個提交,就是四百多次)。
+     批次拿到的內容要跟逐個問的一樣,而且批次問不成時退回逐個問、結果不變。
+     翻紅釘:改回逐提交各問 → ①紅;批次結果少收最後一個提交、或把甲提交的差異算到乙提交 → ②③紅;
+-    改名不往後帶 → ④紅;批次問不成時不退回 → ⑤紅;提交重複或冒出沒問的編號還照收 → ⑥⑦紅;不驗編號形狀 → ⑧紅;
++    改名不往後帶 → ④紅;批次問不成時不退回 → ⑤紅;提交重複或冒出沒問的編號還照收 → ⑥⑦紅;不驗編號形狀 → ⑧紅;改名清單只批次問第一個上一版 → ⑩紅;不查輸出結尾、不擋第一段前的雜訊、不看編號順序 → ⑪⑫⑭紅;
+     沒動筆記的提交被當成批次沒問到 → ①紅。"""
+     print("t_notelines_range_batches_git_calls")
+     m = _load_lumos_inproc()
+     vr = "docs/kg-knowledge"
+ 
+     def run_range(root, base, tip):
+         calls, o = [], m._lens_git
+ 
+         def spy(r, *a, **k):
+             calls.append(a[0])
+@@ -65516,20 +65533,33 @@ def t_notelines_range_batches_git_calls():
+     _nh_git(root, "checkout", "-q", "-b", "side")
+     _nh_node(root, "C", body="側分支寫的一句")
+     _nh_commit(root, "side")
+     _nh_git(root, "checkout", "-q", main_br)
+     _nh_node(root, "D", body="主線同時寫的一句")
+     _nh_commit(root, "main")
+     _nh_git(root, "merge", "-q", "--no-ff", "--no-verify", "-m", "merge", "side")
+     tip = _na_head(root)
+     cb, rb = run_range(root, base, tip)
+     kb = m.nfc(vr + "/Systems/B.md")
++    # 這段歷史有一個合併提交:它對第一個、第二個上一版的改名清單都該在批次裡問完,不該再有逐個問的改名清單
++    solo, o_git = [], m._lens_git
++
++    def spy_ren(r, *a, **k):
++        if a and a[0] == "diff" and "--name-status" in a:
++            solo.append(a)
++        return o_git(r, *a, **k)
++    m._lens_git = spy_ren
++    try:
++        r_again = m._notelines_range_added(root, base, tip, vr, exclude_remote=False)
++    finally:
++        m._lens_git = o_git
++    check("⑩含合併提交的歷史:改名清單(對第一個、第二個上一版)都在批次裡問完,沒有逐個問的", r_again == rb and solo == [], solo)
+     check("④改名前寫的行跟著帶到新檔名", rb is not None and {"改名前寫的一句", "改名同一個提交加的一句"} <= rb[0].get(kb, set()) and key not in rb[0],
+           rb and {k: sorted(v) for k, v in rb[0].items()})
+     o_batch = m._ns_batch_diffs
+     m._ns_batch_diffs = lambda *a, **k: None
+     try:
+         cf, rf = run_range(root, base, tip)
+         cf0, rf0 = run_range(root, None, tip)
+     finally:
+         m._ns_batch_diffs = o_batch
+     cb0, rb0 = run_range(root, None, tip)
+@@ -65542,20 +65572,40 @@ def t_notelines_range_batches_git_calls():
+     want = {c: _nh_git(root, "-c", "core.quotePath=false", "diff", *args[:4], pa, c, "--", vr).stdout.encode() for c, pa in one}
+     check("⑥批次的每一段跟逐個問的位元組一樣(沒有差異的提交不在表裡)", got is not None and all(got.get(c, b"") == want[c] for c in want)
+           and set(got) <= set(want), (got, want))
+     pargs = (*m._NS_DIFF_ARGS, "--", vr)
+     gotp = m._ns_batch_diffs(root, one, b"\n", "-p", *pargs)
+     wantp = {c: m._ns_diff(root, pa, c, "--", vr) for c, pa in one}
+     assert any(wantp.values()), wantp   # ★前置★:真的有補丁可比
+     check("⑨補丁那一批也一樣:每一段跟逐個問的位元組一樣", gotp is not None and all(gotp.get(c, b"") == wantp[c] for c in wantp)
+           and set(gotp) <= set(wantp), (gotp, wantp))
+     check("⑦提交重複:整批不收", m._ns_batch_diffs(root, one + one[:1], b"\0", *args) is None)
++    # 批次輸出的形狀對不上:直接餵假的 git 輸出(真的 git 不會這樣印,但守衛面的切段不能靠「不會發生」)
++    assert len(one) >= 2, one
++    (ca, pa_), (cb_, pb_) = one[0], one[1]
++    ea, eb = ca.encode(), cb_.encode()
++    other = b"f" * 40 if ca != "f" * 40 and cb_ != "f" * 40 else b"e" * 40
++
++    def fake(out):
++        o_ns = m._ns_git
++        m._ns_git = lambda *a, **k: out
++        try:
++            return m._ns_batch_diffs(root, [one[0], one[1]], b"\n", "-p")
++        finally:
++            m._ns_git = o_ns
++    check("⑪批次輸出不是以分隔字元結尾(被截斷):整批不收", fake(ea + b"\n+x") is None)
++    check("⑫第一段前面沒有提交編號:整批不收", fake(b"+x\n" + ea + b"\n+y\n") is None)
++    check("⑬正常兩段:各歸各的,結尾的分隔字元留著", fake(ea + b"\n+x\n" + eb + b"\n+y\n+z\n") == {ca: b"+x\n", cb_: b"+y\n+z\n"})
++    check("⑭編號順序倒著來(乙的後面才冒出甲的編號):後面那行只當成乙的內容,不開新的一段",
++          fake(eb + b"\n+y\n" + ea + b"\n+x\n") == {cb_: b"+y\n" + ea + b"\n+x\n"})
++    check("⑮不在這批裡的完整編號只當成內容", fake(ea + b"\n" + other + b"\n") == {ca: other + b"\n"})
++    check("⑯git 沒回東西(問不成):整批不收;回空的(都沒有差異):空表", fake(None) is None and fake(b"") == {})
+     # 不是完整編號的(分支名、解碼壞掉的字、夾了換行想多塞一行的)整批不收,而且不能丟例外
+     odd = [("HEAD", one[0][1]), ("\ufffd" * 40, one[0][1]), (one[0][0], one[0][1] + "\n" + one[0][0]), (one[0][0] + "0" * 24, one[0][1])]
+     got = [m._ns_batch_diffs(root, [x], b"\0", *args) for x in odd]
+     check("⑧編號不是 40 個十六進位字元:整批不收、不丟例外", got == [None] * len(odd), got)
+ 
+ 
+ def t_doctor_summary_admits_soft_reminders():
+     """doctor 收尾行不得比正文樂觀(2026-09-06 全 repo 審視第二批;五個鏡頭各自撞到同一件事)。
+ 
+     出身:實跑當天上面列了 5 件回訪逾期、5 份驗證引用被翻案的決策、1 張零判定的連鎖單、1 條失效

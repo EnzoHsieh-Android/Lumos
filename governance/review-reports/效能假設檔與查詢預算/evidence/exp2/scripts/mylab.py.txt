@@ -1,0 +1,76 @@
+"""實驗 10 共用:走容器裡的 mysql 用戶端、建表、灌合成資料、取計畫。"""
+import subprocess
+
+C = "lumos-perf-exp2-mysql"
+PW = "<已遮:拋棄式容器的假密碼>"   # 拋棄式容器的合成資料密碼,不是秘密
+
+
+def my(sql, db="", check=True):
+    r = subprocess.run(["docker", "exec", "-i", "-e", f"MYSQL_PWD={PW}", C, "mysql", "-uroot", "-B", "--raw"] + ([db] if db else []),
+                       input=sql, capture_output=True, text=True)
+    if check and r.returncode:
+        raise RuntimeError(r.stderr[-1500:])
+    return r.stdout.rstrip("\n")
+
+
+def rows(sql, db=""):
+    out = my(sql, db)
+    if not out:
+        return []
+    lines = out.split("\n")
+    head = lines[0].split("\t")
+    return [dict(zip(head, l.split("\t"))) for l in lines[1:]]
+
+
+SCHEMA = """
+create table users (id int primary key, email varchar(64) not null, city varchar(16) not null, zip varchar(16) not null, created_at datetime not null,
+  key users_email(email), key users_city(city)) engine=innodb;
+create table orders (id int primary key, user_id int not null, status varchar(16) not null, total int not null, created_at datetime not null, note varchar(32),
+  key orders_user_id(user_id), key orders_created_at(created_at), key orders_status(status)) engine=innodb;
+create table items (id int primary key, order_id int not null, sku varchar(16) not null, qty int not null,
+  key items_order_id(order_id)) engine=innodb;
+"""
+
+
+def load_sql(U, O):
+    """偏斜分布同前一批實驗三:一個使用者占 20% 訂單、接著約兩千人合占 30%、其餘均分;狀態 90% 是 done。"""
+    hot = max(U // 100, 2)
+    return f"""
+set session cte_max_recursion_depth = {O*2+10};
+insert into users with recursive s(g) as (select 1 union all select g+1 from s where g < {U})
+  select g, concat('user',g,'@example.test'), concat('city',g%100), concat('z',g%100,'-',g%10), timestamp('2025-01-01') + interval (g%365) day from s;
+insert into orders with recursive s(g) as (select 1 union all select g+1 from s where g < {O})
+  select g, case when g%5=0 then 1 when g%10 in (1,2,3) then 2 + (g*7919) % {hot-1} else {hot+1} + (g*7919) % {U-hot} end,
+    case when g%100<90 then 'done' when g%100<95 then 'shipped' when g%100<98 then 'paid' when g%100<99 then 'new' else 'cancelled' end,
+    (g*31)%10000, timestamp('2026-01-01') + interval ((g*17)%525600) minute, concat('note ',g) from s;
+insert into items with recursive s(g) as (select 1 union all select g+1 from s where g < {O*2})
+  select g, (g+1) div 2, concat('sku',(g*13)%5000), 1+g%5 from s;
+"""
+
+
+def make_db(name, U=0, O=0):
+    my(f"drop database if exists {name}; create database {name};")
+    my(SCHEMA, name)
+    if O:
+        my(load_sql(U, O), name)
+        my("analyze table users, orders, items;", name)
+
+
+def explain(db, sql, pre=""):
+    """回每張表一列的 dict(table,type,key,rows,filtered,Extra)。"""
+    return rows(f"{pre}explain {sql};", db)
+
+
+def sig(plan):
+    return tuple((p["table"], p["type"], p["key"]) for p in plan)
+
+
+def sig_str(plan):
+    return " > ".join(f"{p['table']}:{p['type']}" + (f"({p['key']})" if p["key"] != "NULL" else "") for p in plan)
+
+
+def est(plan, table):
+    for p in plan:
+        if p["table"] == table:
+            return f"{p['rows']}×{p['filtered']}%"
+    return "-"

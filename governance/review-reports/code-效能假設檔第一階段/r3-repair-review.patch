@@ -1,0 +1,1107 @@
+# 審查用的修補差異(衍生材料,不含卷證與帳本)。兩段之間隔著一次接主線的合併(別人的改動,不是修補),所以分兩段給:
+# 第一段 b2a99a697 -> ea3e31a15:第二輪修補本身(程式、測試、技能檔、筆記)。
+# 第二段 f4d0ec6c7 -> d06de493b:接主線之後把技能檔的長例子搬到範本檔、兩支測試與計劃條款跟著改。
+# 原始完整差異在 r3-repair.patch。
+
+# ── 第一段 ──
+diff --git a/docs/lumos-toolchain-knowledge/Projects/效能假設檔與查詢預算_計劃.md b/docs/lumos-toolchain-knowledge/Projects/效能假設檔與查詢預算_計劃.md
+index 557832462..ea54aec11 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/效能假設檔與查詢預算_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/效能假設檔與查詢預算_計劃.md
+@@ -98,39 +98,39 @@ RETIRE-IF: 第一階段上線滿 8 週,接了 Lumos 的 C# 專案裡沒有任何
+          "source": "assumed", "confirmed": "2026-12-08"
+        }
+      }
+    }
+    ```
+ 
+    - 全域:`version`(必填,目前只認整數 1)、`engine`(必填,目前只認 `postgresql`,別的值是格式錯)、`engine_major`(必填,整數;現在沒有規則用它,給人看與日後的轉接用)、`calibrate_ratio`(選填,要大於 1;它是校正比對用的門檻,這份計劃只驗格式,預設值與用法在 [[Projects/效能假設檔直接取數與校正_計劃]])。`tables`、`endpoints` 都選填,有寫就要是物件;兩個都沒有或都是空的,`check` 印一行提醒「假設檔是空的」。
+    - 每張表(鍵是「結構描述名.表名」,跟資料庫系統目錄裡的寫法逐字相同;不替大小寫或引號做任何轉換):`rows` 的 `low`、`expected`、`high` 三個都必填,而且 `low` ≤ `expected` ≤ `high`;`growth_per_month`、`avg_row_bytes` 選填。
+    - 每個欄位(放在那張表的 `columns` 底下,選填,不填視為均勻):`distinct`(寫成不小於 1 的整數代表有幾種值;寫成大於 0、小於 1 的小數代表佔列數的比例;其他寫法是格式錯)、`skew`(`{"kind": "uniform"}`,或 `{"kind": "top", "top": [前幾名各占的比例]}`——清單不可以是空的,每個值在 0 到 1 之間,加起來不超過 1)、`null_frac`(0 到 1 之間)、`correlated_with`(同一張表的欄位名清單,要成對宣告)。
+    - 每個端點(鍵是「方法 路由樣板」,方法是大寫、中間一個空白、路由不是空的也不含空白):`rps` 的 `low`、`expected`、`high`(平常每秒次數,三個都必填,順序同表)、`peak_rps`(尖峰每秒次數,必填;小於 `rps.expected` 是格式錯)、`latency_budget_ms` 的 `p50`、`p95`(選填)、`error_rate`(選填,0 到 1 之間)、`max_queries_per_request`(選填)、`max_pages_per_request`(選填,第二階段才用)、`rw`(`read` 或 `write`,選填)。
+-   - **每一筆(表、欄位、端點)都必填 `source` 與 `confirmed`**:`source` 三態 `assumed`(假設)、`estimated`(估算,例如照類似系統推)、`measured`(實測);`confirmed` 是 `YYYY-MM-DD`,要剛好十個字(四位數字、連字號、兩位數字、連字號、兩位數字;`20261208` 與週曆寫法都不收),而且是日曆上存在的日子;比執行當天(本機時區)晚超過一天的是格式錯,剛好晚一天的只提醒(假設檔是大家共用的檔,不同時區的人與 CI 之間本來就會差一天,不該因此整份被擋)。
++   - **每一筆(表、欄位、端點)都必填 `source` 與 `confirmed`**:`source` 三態 `assumed`(假設)、`estimated`(估算,例如照類似系統推)、`measured`(實測);`confirmed` 是 `YYYY-MM-DD`,要剛好十個字(四位數字、連字號、兩位數字、連字號、兩位數字;`20261208` 與週曆寫法都不收),而且是日曆上存在的日子(年份太接近西元 1 年或 9999 年的也算寫錯);比執行當天(本機時區)晚超過一天的是格式錯,剛好晚一天的只提醒(假設檔是大家共用的檔,不同時區的人與 CI 之間本來就會差一天,不該因此整份被擋)。
+    - 路由只收樣板(例 `/orders/{id}`),不收原始路徑:先把路由裡成對大括號包住的樣板段整段拿掉(例 `{id}`、`{id?}`、`{id:int}`——框架的樣板本來就可以在大括號裡寫問號表示可選參數),剩下的字裡還有 `?`、`@` 或 `%` 就判格式錯(`%` 是網址編碼過的原始路徑會有的字元)。這份計劃後面各範圍說「路由含這三個字元」,都是指拿掉大括號樣板段之後。端點鍵在假設檔、結果檔、輪廓三處是逐字比對(方法先轉大寫);尾端斜線、參數名、參數約束寫法不同就是不同端點。技能節教專案三處都直接抄框架回報的路由樣板。路由裡有純數字的路徑段、或路由不是以 `/` 開頭,不算格式錯,只提醒(範圍 2)。
+    - 數字一律要是有限、不小於 0 的數(列數、每請求查詢次數上限、每請求頁數上限要是整數;每秒次數與比例可以是小數;整數怎麼判、數字怎麼比見範圍 14);布林、字串、負數、非有限值都是格式錯。
+    - 不認得的鍵:略過,並在 `check` 印一行提醒列出鍵名(同一個格式版本底下日後加選填欄位時,舊版工具讀新檔不會壞)。來源三態要改值、或必填欄位要改,就得把 `version` 加一。
+ 2. **檢查指令 `lumos perf-assume check`。** 讀假設檔,分三種結果:
+    - **擋下(結束碼 2,訊息印到錯誤輸出、開頭「擋下:」)**:檔案讀不了(不是合法 JSON、同一層有重複的鍵、超過大小上限、解析時出任何例外;讀檔的規矩見範圍 14)、最外層不是物件、`version` 缺或不是 1(訊息寫明「這版工具只認版本 1」)。
+    - **格式錯(逐筆列出,結束碼 2)**:必填缺、上下界順序錯、`source` 或 `confirmed` 不合法、數字不合法、`calibrate_ratio` 不大於 1、相關欄位沒成對或指到不存在的欄位、端點鍵不合寫法。
+    - **提醒(結束碼 0)**:`source` 是 `assumed` 或 `estimated` 而且確認日期距今超過 90 天(剛好 90 天不提醒);有不認得的鍵;路由裡有純數字的路徑段(看起來像把識別碼寫死);路由不是以 `/` 開頭;確認日期剛好比今天晚一天;假設檔是空的。
+    - 專案沒有假設檔時印一行「這個專案沒有效能假設檔」、結束碼 0。
+    - 這支指令不接推送前的閘。
+    - 卷證裡原型期的樣本假設檔(`iface/assumptions.sample.json`)用的是舊的鍵名與來源值,不合這一版格式;以這裡的最小例為準。
+ 3. **輪廓介面與假設檔轉接 `lumos perf-assume profile --source assumptions [--window-seconds N]`。** 不管來源,輪廓一律是同一個 JSON 形狀:最外層 `version`(1)、`kind`(`profile`)、`captured_at`(這份資料取得的時間,UTC:假設檔的輪廓是工具執行當下;本機指標檔的輪廓是量測裡最晚的那個時間;[[Projects/效能假設檔直接取數與校正_計劃]] 的來源在那一篇定)、`source`、`gaps`,加三張表:
+    - 端點流量 `endpoints`:時間窗起訖與秒數、路由樣板、方法、請求數、尖峰每秒與量尖峰用的粒度、錯誤數、延遲第 50/95/99 百分位、分位數怎麼來的、有沒有取樣還原(量測只抽樣一部分請求時,請求數有沒有照抽樣率乘回去)、每請求查詢數的平均與最大(只有本機指標檔轉接填,範圍 6)、來源。
+    - 查詢統計 `queries`(這份計劃的兩個轉接都不填,整張空;由 [[Projects/效能假設檔直接取數與校正_計劃]] 的轉接填):時間窗起訖、資料庫種類與名稱、查詢識別碼(資料庫給的編號)、正規化查詢文字(常數已換成參數符號的版本)、低基數摘要(第一個字加它後面第一個 `FROM`、`INTO` 或 `UPDATE` 之後的名字,例「SELECT orders」;拆不出來就留空)、執行次數、總耗時/平均/最大、第 95/99 百分位、回傳列數、是哪個端點發的、來源;輪廓最外層另有一個旗標記這張表有沒有被截斷(整張一個,跟表大小那個旗標同一種形狀;這份計劃的兩個轉接兩個旗標都固定輸出「沒有」)。摘要只是給人看的資訊欄,沒有任何規則用它;取法很粗(函式裡的 `FROM`、`UPDATE` 開頭的語句、`WITH` 都可能取錯或取不到),不拿來當依據。
+    - 表大小 `tables`:結構描述名.表名、估計列數、頁數、來源(這份計劃的兩個轉接都不填,整張空;由 [[Projects/效能假設檔直接取數與校正_計劃]] 的表大小轉接填);輪廓最外層另有一個旗標記這張表有沒有被截斷(整張一個)。上面三張表各欄在 JSON 裡的鍵名這份計劃不逐一定,第一個落地它的階段定下來並寫進 [[Systems/效能假設檔]],之後的階段照用。
+    - 填不出來的欄位給空值,並在 `gaps` 寫原因;不准拿別的東西頂替。
+    - 「分位數怎麼來的」的列舉加一個值 `assumed_budget`,表示這是預算不是量測。
+    - 每列另帶 `basis`:假設檔來的一律是 `assumed`。
+-   - 假設檔轉接:時間窗秒數由 `--window-seconds` 給(要是正整數,不是就回 2),沒給就是 86400;時間窗起訖填空值(假設沒有真的時間);請求數 = `rps.expected` × 時間窗秒數(可以是小數);尖峰填 `peak_rps`;延遲填預算;錯誤數有宣告錯誤率才填(= 請求數 × 錯誤率);查詢統計與表大小兩張整張空(原因寫進 `gaps`)。每請求查詢次數上限不進這三張表,另放在輸出的 `budgets`。假設檔有格式錯(範圍 2 那些)時,這個來源跟 `budget` 一樣印「擋下:」回 2,不輸出輪廓。
++   - 假設檔轉接:時間窗秒數由 `--window-seconds` 給(要是 1 到 999999999 的整數、不收前面補零,不是就回 2),沒給就是 86400;時間窗起訖填空值(假設沒有真的時間);請求數 = `rps.expected` × 時間窗秒數(可以是小數);尖峰填 `peak_rps`;延遲填預算;錯誤數有宣告錯誤率才填(= 請求數 × 錯誤率);查詢統計與表大小兩張整張空(原因寫進 `gaps`)。每請求查詢次數上限不進這三張表,另放在輸出的 `budgets`。假設檔有格式錯(範圍 2 那些)時,這個來源跟 `budget` 一樣印「擋下:」回 2,不輸出輪廓。
+ 4. **每請求查詢次數預算 `lumos perf-assume budget --results <結果檔>`。** 結果檔由專案自己的測試產生(Lumos 不起資料庫、不跑測試),是一份 JSON:最外層 `version`(1)、`kind`(`budget-results`)、`rows`;每列 `method`、`route`、`size`(`small` 或 `large`)、`queries`(這次請求發了幾道查詢,整數)。規則,都只提醒:
+    - 假設檔有宣告 `max_queries_per_request` 的端點:量到的次數大於上限就提醒。
+    - 結果檔裡每一個端點(不管假設檔有沒有宣告上限):`large` 那列的次數大於 `small` 那列就提醒「次數隨資料量增加」;只有其中一種資料量時印一行「只量了一種資料量,沒辦法判」,不當成通過。
+    - 同一個端點同一種資料量有多列:次數取各列的最大值(第二階段的頁數也是各自取最大,範圍 7),並印一行說有重複列。跟每請求查詢次數上限比的,是那個端點所有資料量裡次數最大的那個數。
+    - 假設檔有宣告上限、結果檔沒有那個端點 → 列「這個端點沒量到」;結果檔有、假設檔沒宣告的端點 → 列「假設檔沒宣告」。
+    - 結果檔讀不了(不是合法 JSON、`version` 不是 1、`kind` 不對、`rows` 不是清單)回 2 並印「擋下:」;個別列缺欄位或值不合法、或路由含 `?`、`@`、`%`,那一列略過並計數,最後印一行略過了幾列。列裡不認得的鍵略過。
+    - 假設檔本身讀不了或有格式錯時,這支指令同樣回 2(先叫人跑 `check`)。其餘情況結束碼 0。**每一則提醒(超過上限、次數隨資料量增加、頁數那幾種)開頭都帶「依假設成立」字樣**;說明性質的行(沒量到、假設檔沒宣告、略過幾列、只量了一種資料量、沒有假設檔)不帶。加 `--json` 時最外層有 `basis` 是 `assumed`(範圍 14)。
+ 5. **技能檔 [[Systems/csharp規則包]] 加一小節〈照假設檔寫查詢預算〉**(接在〈效能證據怎麼留〉之後,用跟它同一級的標題——既有測試取那一節是取到下一個同級標題為止,用低一級的標題會被併進去):假設檔長怎樣(範圍 1 那個最小例)、測試怎麼把每個端點兩種資料量的查詢次數寫成結果檔(沿用上一節的命令攔截器,附結果檔的最小例)、這一階段的三支指令怎麼跑、「依假設成立」的結果不能寫進條款的 `[test:]` 背書、端點鍵三處要逐字相同。一支讀技能檔原文的測試守住這一節。後面階段加了指令或旗標時,那個階段的提交同時更新這一節的指令清單。
+ 
+ ### 第二階段
+@@ -156,26 +156,26 @@ RETIRE-IF: 第一階段上線滿 8 週,接了 Lumos 的 C# 專案裡沒有任何
+    - 空表只搬統計:不可用。
+    - 墊檔後搬統計:把每張表撐到目標頁數、刪光、再搬統計(含每欄的常見值與分布);可用。附一段 SQL 範例與「怎麼確認墊對了」(問一道已知答案的查詢看估計列數)。
+    - 怎麼收讀的頁數:開 `auto_explain`(含 buffers、JSON 格式),或對單道查詢跑帶 buffers 的執行計畫。
+    - 限制照實寫:墊檔的磁碟用量跟真資料同級;欄位相關要另外宣告延伸統計;估計計畫錯的時候照它判讀也會錯。
+    - **選用:想知道一個還沒建的索引會不會被用**,可以在測試資料庫裝假設性索引的擴充(HypoPG)問一次。技能節只教三件事:它說「會用」的可以信;多個候選索引可以照它估的成本降幅排先後,但降幾倍不能信、不寫進任何結論;三種情況不能信——運算式索引、兩個計畫成本很接近、以及「會用」不等於「有用」(用了但讀的頁數幾乎沒少)。決定建不建,仍要真建後量讀的頁數。Lumos 不裝、不呼叫這個擴充。
+ 
+ ### 兩個階段都適用
+ 
+ 11. **推到 AI 眼前的東西要標明可信度。** 這份計劃不新增自動推送。〈照假設檔寫查詢預算〉那一節(第一階段)寫明兩件事:只給查詢文字時判讀不穩;給假設檔讓答案變穩但沒有明顯變準。〈造一個有鑑別力的測試資料庫〉那一節(第二階段)寫明第三件:要判「會不會整表掃」得附資料庫的估計計畫,而估計計畫本身錯時判讀會跟著錯——所以照估計計畫下的結論同樣是「依假設成立」。
+ 14. **指令的共通規矩(照既有同類指令)。**
+-    - 程式放進主程式那一支,寫法照既有那支有巢狀子指令的端到端驗收指令(一個分派函式、各子指令各一個函式),跟兩支效能轉接一樣在找圖譜之前就分派——沒有圖譜的專案也跑得起來;各子指令都收 `--repo`(預設目前目錄),`check`、`budget` 收 `--json`(`profile` 本來就只輸出 JSON)。這一條的規矩第一階段就落地;後面階段才有的子指令、來源與旗標,在它落地的那個階段才登記進指令說明表(第一階段不替還不存在的來源與旗標寫說明;[[Projects/效能假設檔直接取數與校正_計劃]] 的子指令在那一篇落地時才登記),由那個階段的條款驗。主程式有一支測試拿文件裡寫的頂層指令數對實際數、另一支禁止某些對外文件寫死這個數;第一階段照這兩支紅的地方改,不新增寫死的總數。
++    - 程式放進主程式那一支,寫法照既有那支有巢狀子指令的端到端驗收指令(一個分派函式、各子指令各一個函式),跟兩支效能轉接一樣在找圖譜之前就分派——沒有圖譜的專案也跑得起來;各子指令都收 `--repo`(預設目前目錄),`check`、`budget` 收 `--json`(`profile` 本來就只輸出 JSON)。每支子指令只登記自己用得到的旗標,用不到的由主程式的解析器照全專案同一句話擋下(「擋下:不認得這幾個參數」),分派函式不另判一次。這一條的規矩第一階段就落地;後面階段才有的子指令、來源與旗標,在它落地的那個階段才登記進指令說明表(第一階段不替還不存在的來源與旗標寫說明;[[Projects/效能假設檔直接取數與校正_計劃]] 的子指令在那一篇落地時才登記),由那個階段的條款驗。主程式有一支測試拿文件裡寫的頂層指令數對實際數、另一支禁止某些對外文件寫死這個數;第一階段照這兩支紅的地方改,不新增寫死的總數。
+     - **結果走標準輸出;「擋下:」一律走錯誤輸出。** `profile` 的標準輸出是一份 JSON(輪廓),它的提醒與說明走錯誤輸出。`check`、`budget` 沒加 `--json` 時,提醒與說明的文字走標準輸出;加了 `--json` 時,提醒與說明都放進那份 JSON 的 `findings`(不另外印到錯誤輸出),標準輸出只有那一份 JSON。「擋下:」不管哪種情況都走錯誤輸出,這時標準輸出是空的。沒有假設檔時:沒加 `--json` 印那一行說明;加了 `--json` 輸出一份 `findings` 只有一筆說明(`code` 是 `no-assumptions`)的 JSON;`profile --source assumptions` 標準輸出是空的、那一行走錯誤輸出。這樣把 `profile` 的輸出導進檔案再交給下一步(例如 [[Projects/效能假設檔直接取數與校正_計劃]] 的校正比對)才不會壞。
+     - **`--json` 的形狀**(兩支相同):最外層 `version`(1)、`kind`(`check` 或 `budget`)、`basis`(`budget` 固定是 `assumed`;`check` 是空值)、`findings`(清單);每一筆 `level`(`error` 格式錯、`remind` 提醒、`note` 說明)、`code`(固定的英文代號,一種情況一個)、`subject`(哪張表或哪個端點,照下面的規矩清過)、`message`。`code` 的清單在各階段實作時定,第一階段的列在這一篇〈審計修正紀錄〉的「代號定案」(現行清單以程式為準)。這個外殼是新的形狀(既有兩支效能轉接輸出的是一份平的結果),新開的理由是這幾支都要回「多筆、分等級」的結果。
+     - 結束碼只有兩種:0,以及 2(讀不了、格式錯、旗標組合不對;訊息走既有的「擋下:」單一出口)。**旗標給了這個子指令或這個來源用不到的**(例:`--window-seconds` 配 `check` 或配假設檔以外的來源、`--file` 配假設檔來源)一律回 2,不默默略過。
+     - **讀檔的規矩(假設檔、結果檔、基線檔、本機指標檔都一樣)。** 用 UTF-8 讀,檔頭有位元組順序記號就略過(C# 寫檔常帶);JSON 用既有那支嚴格的讀法(主程式裡給資安盤點用的那一支:同一層有重複的鍵、`NaN` 與無限大的字面都拒絕;它不管巢狀深度與檔案大小,這兩樣由這裡的規矩補);解析時丟出的任何例外——包括巢狀太深、數字位數太多這類不是「JSON 格式錯」的例外——都歸成讀不了,不讓它變成一長串錯誤堆疊。大小上限:假設檔、結果檔、基線檔各 4 MiB,本機指標檔 256 MiB(單行 1 MiB,超過的那一行當成讀不懂);超過上限回 2。
+-    - **數字怎麼判、怎麼比。** 「整數」指 JSON 裡寫成不帶小數點、不帶指數的數字(`5.0`、`2e6` 不算整數)。檔案裡帶小數點或指數的數字在讀檔時直接讀成十進位精確數,不先經過浮點數(先變浮點數再轉,0.7 就已經不是 0.7 了);既有那支嚴格讀法沒有這個選項,落地時替它加一個選用參數,不另寫一支。加減乘除與大小比較一律用十進位精確數(`skew.top` 的加總也是)。數字的絕對值上限是 10 的 15 次方:假設檔裡超過的是格式錯,其他檔裡超過的那一列略過並計數(寫成 `1e999999` 這種值在精確數底下是合法的有限數,不擋的話後面一乘就溢位)。算的時候丟出的任何算術例外一律歸成「擋下:」回 2,不印錯誤堆疊。
++    - **數字怎麼判、怎麼比。** 「整數」指 JSON 裡寫成不帶小數點、不帶指數的數字(`5.0`、`2e6` 不算整數)。檔案裡帶小數點或指數的數字在讀檔時直接讀成十進位精確數,不先經過浮點數(先變浮點數再轉,0.7 就已經不是 0.7 了);既有那支嚴格讀法沒有這個選項,落地時替它加一個選用參數,不另寫一支。大小比較一律用十進位精確數。`skew.top` 的加總開到 1000 位有效數字算,一有進位或捨去就當寫錯(不會先四捨五入再比;小數位數多到算不出精確加總的不收)。輪廓裡的乘法(請求數、錯誤數)用精確數算、有效數字照預設的 28 位,寫進 JSON 時整數值寫成整數、其餘寫成浮點數。數字的絕對值上限是 10 的 15 次方:假設檔裡超過的是格式錯,其他檔裡超過的那一列略過並計數(寫成 `1e999999` 這種值在精確數底下是合法的有限數,不擋的話後面一乘就溢位)。算的時候丟出的任何算術例外一律歸成「擋下:」回 2,不印錯誤堆疊。
+     - **印名字的規矩。** 凡是從假設檔、結果檔、量測檔來的名字(表名、欄位名、端點鍵、路由、不認得的鍵名)要印進訊息或放進 `--json` 的 `subject` 時,一律先過既有那支「把控制字元換掉、拆掉掛鉤記號」的清理函式(就是「擋下:」出口自己用的那一支),長度給 120;那支函式截斷時會補一個省略符號,所以印出來最長 121 個字。端點鍵或路由含 `?`、`@` 或 `%` 的,任何訊息都不印它的原文,改印「第幾個端點」。
+     - 哪些子指令需要假設檔:`check`、`profile --source assumptions`、`budget`。這幾支在沒有假設檔的專案印一行「這個專案沒有效能假設檔」(走哪個輸出照上面那一條)、結束碼 0。`profile` 的其他來源不需要假設檔,照常跑(先量、之後才寫假設,是正常用法)。
+     - 三種檔(假設檔、結果檔、輪廓檔)的 `version` 各自獨立。這份計劃只有版本 1;日後哪一份計劃要把哪一種升到 2,由那份計劃定新工具怎麼讀舊檔。
+     - 這份計劃的指令不寫治理帳、不登記成任何一道閘。
+ 
+ ## 之後才能升成擋
+ 
+ 每一條都是「只提醒」起步;下列條件成立才另開計劃改成擋,不在這份計劃裡做:
+ 
+ REVISIT:2027-03-08 次數預算:有至少一個接了 Lumos 的 C# 專案連續 4 週每次推送都產生結果檔,而且這段期間「超過上限」的提醒人看過沒有一筆是誤報(佐證是那個專案的 CI 紀錄與留下的結果檔,工具不寫帳) → 可以開計劃把「次數超過上限」接進新增告警閘;不滿足就再延一季。
+@@ -255,20 +255,27 @@ REVISIT:2027-03-08 SQL Server 與 MySQL:有接了 Lumos 的專案用這兩家之
+     - 數字絕對值上限 10 的 15 次方;相異端點上限 5000;本機指標檔的尖峰用一秒一格、百分位用最近序位法、狀態碼 500 以上算錯誤。
+     - `--json` 時提醒只放進 JSON、不另外印到錯誤輸出;代號清單留到實作時定。
+     - 架構對齊席指出三種檔的版本鍵原本叫 format,而工具鏈既有的檔用的是別的名字、那個字在別處又是「格式種類」的意思。第三輪當時附理由放行;**審後已改名成 `version`**(編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核;見〈審計修正紀錄〉)。
+     - 架構對齊席另交的事(原本三件;「碰對外連線,工具鏈自己的 repo 要不要登記資安護欄」與匯出檔放哪跟著搬到 [[Projects/效能假設檔直接取數與校正_計劃]]):PostgreSQL 專屬的技能節(〈造一個有鑑別力的測試資料庫〉)放在 C# 通用技能檔裡合不合適(Android 的效能證據是獨立技能);結果檔與輪廓檔的建議位置要不要沿用既有的產物資料夾。
+ 16. **拆階段與不開第四輪(編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁(2026-12-08),待使用者複核)**:三輪設計審的條數沒有明顯收斂(64、65、53),被打到的集中在直接取數那一段。編排者裁定不開第四輪,把原本的第三階段拆成 [[Projects/效能假設檔直接取數與校正_計劃]](實作前單獨過完整設計審),這份只留只讀檔的兩個階段、先落第一階段。第二階段留在這份是起草者判的:它只讀檔、不連資料庫,而且是在第一階段的 `budget` 與 `profile` 上加欄位與來源,跟直接取數沒有相依。
+ 17. **代碼審第一輪留下的出入與自定值(起草者自定或沒改,待使用者複核;2026-12-09)**:
+     - 沒有假設檔又沒給 `--results` 時,`budget` 回 2(必給的旗標先查);預期值表 S20 那一列講的是有給 `--results` 的情況。要不要改成沒有假設檔時一律安靜回 0。
+     - `--repo` 指到不存在的目錄時視同沒有假設檔、回 0;要不要改成擋下。
+     - 一次最多列 1000 則發現、多的只報數量(新代號 `truncated`);端點鍵整個不超過 120 字、帶控制碼或看不見的字元算格式錯;`--results` 只收一般檔案(不收標準輸入與行程替換)。
+     - 表名與欄位名裡的零寬字元在文字輸出照印(既有清理函式的邊界;`--json` 會跳脫)。
++18. **代碼審第二輪留下的出入與自定值(起草者自定或沒改,待使用者複核;2026-12-09)**:
++    - 用不到的旗標改由主程式的解析器擋下,訊息從「用不到 …」變成全專案同一句「不認得這幾個參數:…」(結束碼照樣 2);第一輪放行的「每支都收、分派再擋」因此作廢。
++    - 時間窗不收前面補零(`05` 會被擋);`skew.top` 的加總精度取 1000 位有效數字,超過的當寫錯。兩個都是起草者定的。
++    - `budget` 的發現也套 1000 則上限;要砍的時候先留提醒(超限、隨資料量增加)、說明排後面,沒超過上限時順序不變。
++    - 假設檔所在的目錄進不去時擋下回 2;專案目錄不存在、或 `.lumos` 是一支檔時照舊當沒有假設檔回 0。
++    - 沒修、放行的一條:變體選擇符、標籤字元以外的幾種看不見或空白樣子的字(例:U+3164、U+2800)放在端點鍵或表名裡不會被擋,文字輸出與輪廓照樣帶出。理由是工具鏈的威脅模型(單人自用、外來文字回顯放行),而且看得見的字本來就能寫同樣的內容;要擋得動全專案共用的那組字元類別,不在這支指令裡另寫一份清單。
++    - 審查席順帶列、目前都不報的寫法:表名是空字串、路由帶 `#`、連續兩個斜線、空的大括號;上標或全形數字的路徑段會被當成純數字段而提醒。要不要收緊留給人裁。
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | 先用假設打底、之後校正 | 使用者的方向 | 使用者 2026-12-08:「我現在沒有辦法有正式環境的資料，如果我想定下標準，我們先用mock的方式把這些功能打底出來，之後再正式使用的時候再來校正？」(編排者轉述,起草者沒有直接看到) |
+ | 流量來源做成介面、每家一個轉接 | 使用者的方向 | 使用者 2026-12-08:「可以寫成interface，日後看是用哪個監控，就接過去」(編排者轉述,起草者沒有直接看到) |
+ | 可以用安全的第三方工具,優先能用命令列拿資料的 | 使用者的方向 | 使用者 2026-12-08:「更正，允許使用安全的第三方工具」(編排者轉述,起草者沒有直接看到);編排者說這句已記成 [[Projects/CSharp後端平移總路線_計劃]] 的決策,但那筆在還沒合併的分支上,主線這一版查不到 |
+ | 假設檔每筆帶上下界、來源、確認日期 | 軟體效能工程的做法(先估、帶上下界、量到就替換) | 實測 2026-12-08:實驗 6、7 用上下界與預期值問計畫,輸出存卷證 `raw/exp67-output.md`;欄位清單照調研報告 5-1 節(卷證 `research/report.md`);寫法同本 repo 筆記既有的來源與確認日期欄位 |
+ | 欄位偏斜要能宣告,而且要細到前幾名各占多少 | 實驗 3:只給均勻統計時熱門值 8 題對 2、中間 8 題全對、冷門 8 題對 6;搬完整統計 24 題對 23;選錯最貴多讀 197 倍 | 實測 2026-12-08:本機實驗,輸出存卷證 `raw/exp3-output.md`;Leis 等 https://www.vldb.org/pvldb/vol9/p204-leis.pdf (⚠ 這次沒重開原文,照調研報告引) |
+@@ -297,20 +304,24 @@ REVISIT:2027-03-08 SQL Server 與 MySQL:有接了 Lumos 的專案用這兩家之
+ | 端點流量要有下界、預期、上界三個值 | 設計審第一輪指出:端點只有一個數時,日後拿實測來對沒有東西可比(校正怎麼建議修改那一半在 [[Projects/效能假設檔直接取數與校正_計劃]]) | 設計審第一輪的席報告 `governance/review-reports/效能假設檔與查詢預算/r1-正確性-sonnet.md`、`governance/review-reports/效能假設檔與查詢預算/r1-邊界-sonnet.md`;做法是設計,沒有實驗 |
+ | 清外來文字、「擋下:」單一出口都用既有的 | 既有程式已有這兩支函式,告警檢查與其他指令都這樣用 | 同 repo:主程式 `scripts/lumos`(在主線 1de82654f 上核對過都在;當時一起核對的找外部工具那一支,現在只有 [[Projects/效能假設檔直接取數與校正_計劃]] 用);設計審第一輪架構對齊席的報告 `governance/review-reports/效能假設檔與查詢預算/r1-架構對齊-sonnet.md` |
+ | 路由先拿掉大括號樣板段再查那三個字元 | 框架的路由樣板在大括號裡用問號表示可選參數;第三輪兩席各自指出原本的規則會擋掉這種合法樣板 | https://learn.microsoft.com/en-us/aspnet/core/fundamentals/routing?view=aspnetcore-9.0 (第三輪整合席引的原句,編排者沒有重開這一頁;框架回報的路由標籤是不是原樣帶問號沒有實跑,規則兩種都接得住) |
+ | 小數讀檔時直接讀成精確數、數字有上限 | 先讀成浮點數再轉精確數,0.7 乘 3 仍比 2.1 小;寫成很大指數的值在精確數底下一乘就溢位 | 設計審第三輪邊界席與整合席各自實跑;Python 內建讀法有讓小數直接讀成別種數字的選項 https://docs.python.org/3/library/json.html |
+ | 本機指標檔不輸出查詢文字 | 應用程式端的命令文字裡參數是 `@` 開頭的名字,沒有經過資料庫換掉常數,給資料庫累計統計用的那套文字規則(在 [[Projects/效能假設檔直接取數與校正_計劃]])前提不成立 | 實測 2026-12-08:實驗 12 的命令文字,輸出存卷證 `raw/12-builtin-summary.md` |
+ | 結果只走標準輸出;輪廓的提醒走錯誤輸出、加了 `--json` 的提醒放進那份 JSON(第三輪定的,範圍 14);嚴格的 JSON 讀法用既有的 | 命令列介面的通用準則:主要輸出走標準輸出、訊息走錯誤輸出、加旗標給 JSON( https://clig.dev/ );JSON 規格允許讀的一方略過檔頭的位元組順序記號、不允許非有限值( https://www.rfc-editor.org/rfc/rfc8259 ),而 Python 內建讀法遇到這個記號會丟錯、重複的鍵只留最後一個( https://docs.python.org/3/library/json.html )。輪廓要能導進檔案再交給下一步;既有程式已有拒絕重複鍵與非有限值的讀法 | 同 repo:主程式 `scripts/lumos`(設計審第二輪架構對齊席點名的既有函式,在主線 1de82654f 上核對過都在);席報告 `governance/review-reports/效能假設檔與查詢預算/r2-架構對齊-sonnet.md` |
+ | 推送前只收次數、不收毫秒 | 2026-10-01 裁定 | [[Projects/併發與效能表態要合約背書_計劃]] |
+ | 只做 PostgreSQL 一家 | 計畫類的實驗只有 PostgreSQL 18(實驗 5 另加 17)做全;MySQL 只做了實驗 10,結果是要另一套做法(上一列);SQL Server 沒做 | 實測 2026-12-08:十六個實驗裡除了實驗 10(MySQL)都只在 PostgreSQL 上跑,限制寫在實驗報告第 11、12 節(卷證 `report.md`) |
+ | 讀檔不等待地開、開到之後才判是不是一般檔案 | Python 開檔遇到沒有寫入端的具名管道會一直等;先查再開有時間差 | 官方郵件列表 https://www.python.org/pipermail/python-list/2018-December/888998.html 與錯誤追蹤 https://mail.python.org/pipermail/python-bugs-list/2008-June/053582.html(2026-12-09 查);實測:代碼審第一輪資源席重現卡死,卷證 `governance/review-reports/code-效能假設檔第一階段/r1-資源-sonnet.md` |
+ | 相關宣告去重、發現上限 1000 則 | 演算法複雜度弱點的標準修法是換成不重複的集合;檢查工具預設只列前幾則 | MITRE CWE-407 https://cwe.mitre.org/data/definitions/407 、Rome 的診斷上限 https://tessl.io/registry/tessl/npm-rome/11.0.0/files/docs/linting.md(2026-12-09 查);上限取 1000 是起草者自定,待使用者複核 |
++| 相關回指改查集合(每欄清單只轉一次) | 清單的「在不在裡面」是線性掃、集合是平均固定時間;輸入大小上限擋不住上限以內的平方級,要連演算法一起換 | Python 官方時間複雜度表 https://docs.python.org/3/library/time-complexity.html 、MITRE CWE-407 https://cwe.mitre.org/data/definitions/407(2026-12-09 查);實測:代碼審第二輪資源席與邊界席各自重現(4 MiB 內 47 到 148 秒),卷證 `governance/review-reports/code-效能假設檔第一階段/r2-資源-sonnet.md`、`governance/review-reports/code-效能假設檔第一階段/r2-邊界-sonnet.md` |
++| 比例加總開足位數、算不準就當寫錯 | 精確數的運算精度只在算的時候生效,預設 28 位會把超出的位數進位掉;官方文件寫明可以用「算不準就丟例外」強制精確 | https://docs.python.org/3/library/decimal.html(2026-12-09 查);位數取 1000 是起草者自定,待使用者複核 |
++| 問檔案在不在時分開「不存在」與「問不到」 | 標準庫問存不存在的函式遇到任何系統錯誤都答不存在,目錄進不去時分不出來;做法是自己問檔案狀態、分開接兩種錯誤 | Python 錯誤追蹤 https://bugs.python.org/issue25481 與 https://github.com/python/cpython/issues/69667(2026-12-09 查) |
++| 每支子指令只登記自己的旗標 | 標準庫的子指令解析器本來就是每個子指令各自登記參數,不認得的由解析器報錯;本專案的解析器已把那句錯誤改成中文的「擋下:」 | https://docs.python.org/3/library/argparse.html#sub-commands(2026-12-09 查);同 repo 主程式解析器的錯誤處理(代碼審第二輪架構對齊席點名),卷證 `governance/review-reports/code-效能假設檔第一階段/r2-架構對齊-sonnet.md` |
+ | 端點鍵髒字整類當格式錯、JSON 單一出口跳脫 | 借用工具鏈既有的 JSON 跳脫函式與清理函式;逐欄位清理在別的迴圈連輪被打穿 | 本 repo [[Systems/loop-retro]] 管的跳脫函式;卷證 `governance/review-reports/code-實驗回饋小修第二批/cap-retro.json` |
+ 
+ ## 實驗證據存哪
+ 
+ 已經存好(2026-12-08),位置是這份計劃的審查卷證資料夾底下的 `evidence/`:`governance/review-reports/效能假設檔與查詢預算/evidence/`。這篇其他地方寫「卷證 `raw/…`」「卷證 `report.md`」這類相對路徑的,都是相對這個資料夾;資料夾裡的 `README.md` 有一樣的說明。
+ 
+ - 實驗報告 `report.md`、安裝清單 `installed.md`(實驗 1–9、12 與介面原型那一批)。
+ - 各實驗的輸出:`raw/12-builtin-summary.md`、`raw/12-otel-summary.md`、`raw/02-otel-1.21-on-net9-crash.txt`、`raw/exp1-output.md`、`raw/exp2-output.md`、`raw/exp3-output.md`、`raw/exp4-output.md`、`raw/exp5-output.md`、`raw/exp5-big-output.md`、`raw/exp67-output.md`、`raw/exp8-output.md`、`raw/exp9-output.md`、`raw/iface-output.md`、`raw/exp9/`(三份材料、九份作答、標準答案)。
+ - 實驗腳本放 `scripts/`,副檔名加 `.txt`(卷證資料夾不放可執行的腳本):`pglab.py.txt`、`exp1.py.txt`、`exp2.py.txt`、`exp3.py.txt`、`exp4.py.txt`、`exp5.py.txt`、`exp67.py.txt`、`analyze8.py.txt`、`exp9_prep.py.txt`、實驗 8 小程式 `exp8-Program.cs.txt`。
+ - 介面原型:`iface/assumptions.sample.json`、`iface/profile_iface.py.txt`、三份轉接輸出。
+@@ -540,17 +551,29 @@ r3(2026-12-08,6 席,全新的審查席審第三版,最後一輪):53 條/blocking
+ - **讀檔只收一般檔案**:假設檔與結果檔改用工具鏈既有的「不等待地開、開到之後才判種類」那支加有界讀,管道、目錄、裝置一律擋下回 2(跟隨連結)。不加它的最小解為什麼不夠:大小上限在開檔之後才生效,擋不到開檔那一步就卡住的管道。`--results` 因此不收標準輸入與行程替換。
+ - **端點鍵與結果檔路由的髒字整類當格式錯**:控制碼、方向控制字元、零寬字元、孤立代理字元,或整個鍵超過 120 字,端點鍵算格式錯(原文不印)、結果檔那一列略過。三支子指令寫 JSON 改走同一個出口,這類字元一律跳脫。原本結果檔路由是「清掉並截短後照用」,現在是略過(清過的路由本來就對不上任何宣告的端點)。
+ - **相關宣告**:同一個名字只看一次;跟自己相關算沒成對(代號沿用 `correlation-unpaired`)。
+ - **發現上限 1000 則**:超過的只算數,最後一則代號 `truncated`,講還有幾則沒列;沒列出的裡面有格式錯時那一則是格式錯(結束碼照樣 2)。不加它的最小解為什麼不夠:去重只擋得住重複的名字,名字都不同的清單在 4 MiB 內仍能放大成幾十 MB。代號清單因此多一個 `truncated`(格式錯或提醒)。起草者自定,待使用者複核。
+ - **小邊界**:表與端點都沒有時,只要沒有格式錯就提醒「假設檔是空的」(原本有任何其他提醒就不出);`latency_budget_ms` 寫成 null 算寫錯(跟其他選填欄位一致);巢狀大括號的樣板段從最內層一層層拿掉;時間窗的擋下訊息講明範圍是 1 到 999999999;確認日期改用安全證據那支既有的日期判讀(差別:西元 1 年與 9998 年之後的日期一律算寫錯)。
+ - **程式位置**:新指令那一段從 compose 兩支函式中間搬到 Android 端到端驗收區之前,不再把別人的函式群拆開。
+ - **文件**:技能檔、參考表、自檢手冊、系統筆記四處改成「只有對上限那支的提醒帶依假設成立」「`--json` 只有 check 與 budget 收」;參考表補上時間窗旗標與各旗標歸屬;指令索引補上新指令(索引有 4500 字上限,同一列的幾個指令改用間隔號並列省字)。
+ - **沒改、照實記的出入**(待使用者複核):沒有假設檔又沒給 `--results` 時 `budget` 回 2(必給的旗標先查),預期值表 S20 那一列講的是給了 `--results` 的情況;`--repo` 指到不存在的目錄視同沒有假設檔、回 0;零寬字元出現在表名或欄位名時文字輸出照印(既有清理函式的邊界,`--json` 會跳脫)。
+ - **改壞驗證**:這一輪新加的判斷逐道改壞 24 處,24 處都有測試翻紅。大輸入:審查席報的三種最壞形狀(清單兩邊各 25 萬項、60 萬個相同名字、欄位名一百萬字)修補後都在 2 秒內、輸出不到 0.1 MB。
+ 
++代碼審 r2(2026-12-09,7 席,審第一輪的修補):15 條/blocking 4/重要的是——相關回指的檢查在兩種新形狀下仍是平方級(一個欄位列出九萬個對象要 47 秒、很多欄位指向同一個長清單要 148 秒)、偏斜比例的加總在預設精度下把超過 1 的算成合格、用不到的旗標另寫一層擋是專案裡的第二種做法。14 條折掉、1 條附理由放行(幾種看不見的字放行,見〈要人裁〉第 18 項)。
++席報告、派工單、凍結材料與收貨紀錄在 `governance/review-reports/code-效能假設檔第一階段/`,檔名以 `r2-` 開頭。
++
++- **相關回指改查集合**:同一張表裡每個被指到的欄位,它的相關清單只轉一次集合再查。第一輪只做了去重與名字不重掃,沒有動「對方清單逐次線性掃」這一步,所以換個形狀又被打到;這次把驗證函式裡每一處「在不在清單裡」都看過,只剩這一處。
++- **對上限那支也套則數上限**:跟驗格式那支同一個 1000 則;要砍時先留提醒,最後一則說明講還有幾則沒列(代號 `truncated`,這裡是說明級別)。輪廓那支的輸出是每個端點一列、跟輸入成正比,不是發現,沒有套。
++- **比例加總算精確**:開到 1000 位有效數字、算不準就當寫錯。不加它的最小解為什麼不夠:只把精度調高仍是「先進位再比」,位數再多一點又錯;不設位數上限則一個指數極小的值就能要走上億位數的記憶體。
++- **旗標各自登記**:三支子指令只登記自己的旗標,分派函式裡那段「給了用不到的就擋」拿掉;第一輪對這一條的放行作廢。
++- **髒字判斷改用既有謂詞**:端點鍵與結果檔路由的髒字判斷改成「超過 120 字,或帶專案共用的那組路徑特殊字元」,不再自己組;全部碼位逐一比過,新舊判斷沒有差別。文字輸出因此不用先建那張字元表(加了 `--json` 與輪廓照舊走共用的跳脫函式,第一次用時建表約 0.3 秒)。
++- **提醒的前綴照級別與子指令決定**:不再看訊息開頭的字,名字寫成「依假設成立」的表不會讓提醒少掉前綴。
++- **小邊界**:假設檔所在的目錄進不去算讀不了(原本被當成沒有假設檔);時間窗不收前面補零(原本補四個零收、補九個零擋);確認日期年份太極端時的訊息講明這種也不收;技能檔講明過期提醒只對假設與估算。
++- **改壞驗證**:這一輪新加的判斷逐道改壞 32 處,32 處都有測試翻紅(先跑出兩處沒紅,補了剛好到上限與多一則兩條斷言)。大輸入:兩席報的形狀(星形九萬欄、一萬八千欄指向重複六十五萬次的清單)修補後各 1 秒內;加總一百萬項 0.3 秒內。
++
+ ## 對不上
+ 
+ - 編排者派工時寫「實驗 5、8:完整計畫形狀會因調校誤紅、讀頁數不會」。實驗量到的是:讀頁數在調校時也會紅(140 次裡 4 次),但那 4 次頁數都真的變多了(實驗沒量時間,不能說是變慢;其中 2 次是調成本參數造成的)。計劃照實驗寫。
+ - 調研報告預期「加假設檔讓 AI 判讀提升 20 個百分點」,實驗量到的是 6 個百分點;計劃照實驗寫成設計限制(範圍 11)。
+ - 調研報告預期假設性索引「估計成本降幅與實際降幅相關性弱」,實驗 11 量到的是強相關(0.80–0.88)但個別題倍數差很多;計劃寫成「排先後可信、倍數不可信」。
+ - 調研報告預期 MySQL 若採用假統計會是「三家裡最容易做的」,實驗 10 量到的是不採用;計劃把 MySQL 留在〈不做〉並寫明要另一套做法。
+ - 調研報告建議來源四態(猜測、類似系統、壓測、正式環境),使用者講的是三態;計劃用三態(〈要人裁〉第 2 項)。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/效能假設檔.md b/docs/lumos-toolchain-knowledge/Systems/效能假設檔.md
+index 2c722d00c..679b5a7f9 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/效能假設檔.md
++++ b/docs/lumos-toolchain-knowledge/Systems/效能假設檔.md
+@@ -7,21 +7,24 @@ responsibility: 負責 lumos perf-assume 的三支子指令:check 驗專案的
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/system
+   - status/doing
+   - scope/stack-knowledge
+ summary: |-
+   WHY:三支子指令都只提醒不擋推送,對上限那支(budget)的提醒開頭帶「依假設成立」(驗格式那支的提醒與說明行不帶),結果不能寫進條款的 `[test:]` 當背書 [出處:[[Projects/效能假設檔與查詢預算_計劃]] 範圍 4 與〈之後才能升成擋〉] [因:沒有正式環境資料前假設檔的數字是估的,拿估的數字擋推送,擋到的可能是假設本身] [不選:超過上限就擋推送] [test:t_perf_assume_budget_over_limit_reminds]
+   WHY:帶小數點或指數的數字讀檔時直接讀成十進位精確數,絕對值上限 10 的 15 次方,算的時候丟出的算術例外歸成「擋下:」回 2 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈兩個階段都適用〉與設計審第三輪] [因:先讀成浮點數再轉,0.7 乘 3 仍比 2.1 小;1e999999 在精確數底下是合法的有限數,不擋的話一乘就溢位] [不選:另寫一支讀檔函式(改成替既有的嚴格讀法加一個選用參數)] [test:t_perf_assume_check_number_and_date_validity] [test:t_perf_assume_io_edges]
+-  WHY:四個旗標每支子指令都收,這支子指令或這個來源用不到的由分派那一層印「擋下:」回 2 [出處:[[Projects/效能假設檔與查詢預算_計劃]] 條款 S49] [因:不寫時各種旗標組合實作者各有讀法,靜靜忽略會讓人以為旗標生效了] [test:t_perf_assume_unused_flag_rejected]
++  WHY:每支子指令只登記自己用得到的旗標,用不到的由主程式的解析器照全專案同一句「擋下:不認得這幾個參數」回 2 [出處:[[Projects/效能假設檔與查詢預算_計劃]] 條款 S49 與〈審計修正紀錄〉代碼審第二輪] [因:靜靜忽略會讓人以為旗標生效了;每支都收、分派再擋是專案裡的第二種做法,訊息也跟別的指令不同] [不選:四個旗標每支都收、由分派那一層擋(第一輪的做法)] [test:t_perf_assume_unused_flag_rejected]
++  WHY:相關回指查的是集合(每個被指到的欄位只轉一次),對上限那支(budget)的發現套同一個 1000 則上限、要砍時先留提醒 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第二輪] [因:逐次線性掃對方的清單,一個欄位列出九萬個對象就要 47 秒;結果檔六萬個不同路由會印出十幾 MB] [不選:只靠 4 MiB 的大小上限] [test:t_perf_assume_r2_linear_shapes]
++  WHY:偏斜比例的加總開到 1000 位有效數字算,一有進位或捨去就當寫錯 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第二輪] [因:預設的 28 位精度會把超過 1 的加總進位成剛好 1 而放行;不設位數上限則一個指數極小的值就能要走極大的記憶體] [不選:只把精度調高(仍是先進位再比)] [代價:小數位數極多的比例會被當寫錯] [test:t_perf_assume_r2_small_edges]
++  WHY:假設檔所在的目錄進不去時算讀不了、回 2,不當成沒有假設檔 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第二輪] [因:標準庫問存不存在的函式遇到沒有權限也答不存在,檔明明在卻安靜回 0] [不選:沿用問存不存在的函式] [test:t_perf_assume_r2_small_edges]
+   WHY:直接連資料庫取數與校正比對不在這裡,拆成另一篇計劃,實作前要單獨過一次完整設計審 [出處:[[Projects/效能假設檔直接取數與校正_計劃]] 開頭(編排者依使用者「無人值守,你幫我做最佳判斷」授權代裁 2026-12-08,待使用者複核)] [因:連線、寫死的查詢文字、角色檢查那一段三輪設計審都還有重要發現,只讀檔的部分已經收斂] [不選:開第四輪把兩段一起審完]
+   SEE:[[Projects/效能假設檔與查詢預算_計劃]] [[Projects/效能假設檔直接取數與校正_計劃]] [[Systems/csharp規則包]]
+   WHY:假設檔與結果檔只讀一般檔案(跟隨連結),用不等待的方式開、開到之後才判種類,管道、目錄、裝置一律「擋下:」回 2 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第一輪] [因:單純開檔遇到沒有寫入端的具名管道會一直等,大小上限擋不到;先查種類再開中間有時間差] [不選:開檔前先查檔案種類] [test:t_perf_assume_not_regular_file_blocked]
+   WHY:端點鍵與結果檔路由帶控制碼、方向控制字元、零寬字元、孤立代理字元或超過 120 字,整類當格式錯(結果檔是那一列略過),原文不印;三支子指令寫 JSON 走同一個出口,這類字元一律跳脫 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第一輪] [因:輪廓原樣帶出端點鍵,孤立代理字元會讓輸出丟例外、方向控制字元會原樣進終端;逐欄位清理下一輪會從別的欄位被打穿] [不選:只在輪廓那支清理路由(清過的路由跟假設檔的鍵對不起來)] [test:t_perf_assume_dirty_endpoint_keys]
+   WHY:一次最多列 1000 則發現,超過的只算數、最後一則講還有幾則,沒列出的裡面有格式錯時那一則就是格式錯;相關宣告同一個名字只看一次、跟自己相關算沒成對 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈審計修正紀錄〉代碼審第一輪] [因:4 MiB 以內的檔實測可以印出七十幾 MB、或讓比對跑成平方級;只去重擋不住名字都不同的清單] [不選:只去重不設上限] [代價:第 1000 則之後的發現要修掉前面的再跑才看得到] [test:t_perf_assume_correlation_scale_and_cap]
+ ---
+ # 效能假設檔
+ 
+ 白話:專案把「這張表大概多大、這個端點流量多少、一次請求最多准查幾次資料庫」寫成一份假設檔,`lumos perf-assume` 讀它:檢查寫得對不對、整理成一份給人或 AI 寫查詢前先讀的輪廓、再拿專案測試量到的查詢次數對上限。只讀檔、只提醒;不連資料庫、不跑專案的測試。怎麼在專案裡用,寫在 [[Systems/csharp規則包]] 管的技能檔〈照假設檔寫查詢預算〉一節。
+ 
+diff --git a/scripts/lumos b/scripts/lumos
+index 4f7097d35..aee319e86 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -50628,43 +50628,44 @@ def _macrobench_mode(repo, as_json, update_baseline, stability_path=None, check_
+         _macrobench_native_print(res["native_retained"])
+     return 0
+ 
+ 
+ # ── 效能假設檔與查詢預算(lumos perf-assume;不需要圖譜、只讀專案產生的檔、只提醒不擋推送) ──────────
+ # 單源 Projects/效能假設檔與查詢預算_計劃(第一階段:check、profile 的假設檔來源、budget)。照假設判出來的結果一律標「依假設成立」。
+ _PA_FILE = (".lumos", "perf-assumptions.json")
+ _PA_CAP = 4 * 1024 * 1024            # 假設檔、結果檔的大小上限
+ _PA_NUM_MAX = 10 ** 15               # 數字絕對值上限(精確數底下 1e999999 是合法的有限數,不擋的話一乘就溢位)
+ _PA_NAME_LEN = 120                   # 印名字前截到這麼長(清理函式截斷時另補一個省略符號)
+-_PA_FINDINGS_MAX = 1000              # 一次最多列這麼多則發現,超過的只算數(一份 4 MiB 內的檔不至於印出幾十 MB)
++_PA_FINDINGS_MAX = 1000              # 一次最多列這麼多則發現,超過的只算數(一份 4 MiB 內的檔不至於印出幾十 MB);check 與 budget 同一個上限
++_PA_SUM_PREC = 1000                  # 偏斜比例加總用的有效位數:這麼多位以內算得出精確值,超過的當寫錯(不四捨五入後再比)
+ _PA_STALE_DAYS = 90
+ _PA_WINDOW_DEFAULT = 86400
+ _PA_NO_FILE = "這個專案沒有效能假設檔"
+ _PA_SOURCES = ("assumed", "estimated", "measured")
+ _PA_KEYS = {"top": {"version", "engine", "engine_major", "calibrate_ratio", "tables", "endpoints"},
+             "table": {"rows", "growth_per_month", "avg_row_bytes", "columns", "source", "confirmed"},
+             "rows": {"low", "expected", "high"},
+             "column": {"distinct", "skew", "null_frac", "correlated_with", "source", "confirmed"},
+             "endpoint": {"rps", "peak_rps", "latency_budget_ms", "error_rate", "max_queries_per_request", "max_pages_per_request",
+                          "rw", "source", "confirmed"},
+             "latency": {"p50", "p95"}}
+ 
+ 
+ def _pa_name(v):
+     """外來的名字(表名、欄位名、端點鍵、鍵名)印進訊息前一律過既有的清理函式。"""
+     return _out_clean(v, _PA_NAME_LEN)
+ 
+ 
+ def _pa_dirty(s):
+-    """端點鍵與路由不收的寫法:清理函式會改掉或截斷的(控制碼、方向控制字元、孤立代理字元、超過印名字的長度),
+-    以及零寬與其他看不見的格式字元(跟 JSON 跳脫用同一組類別)。整類當格式錯,輸出就不必猜哪些字要留。"""
+-    return _pa_name(s) != s or _json_special_re().search(s) is not None
++    """端點鍵與路由不收的寫法:超過印名字的長度,或帶專案共用的那組路徑特殊字元(控制碼、方向控制與零寬等看不見的格式字元、
++    分行字元、孤立代理字元;_path_special_chars 同一個謂詞)。整類當格式錯,輸出就不必猜哪些字要留。"""
++    return len(s) > _PA_NAME_LEN or _path_special_chars(s)
+ 
+ 
+ def _pa_print_json(obj):
+     """三個子指令寫 JSON 的單一出口:一行,中文照原樣,控制碼、方向控制與零寬字元、孤立代理字元跳脫成 \\uXXXX(讀回來值不變)。"""
+     print(_json_text_escaped(obj, indent=None, default=_pa_jsonable))
+ 
+ 
+ def _pa_load(path, cap=_PA_CAP):
+     """照讀檔的規矩讀一份 JSON → (內容, None) 或 (None, 讀不了的原因)。只讀一般檔案(跟隨連結;管道、目錄、裝置不讀)、
+     UTF-8、略過檔頭的位元組順序記號、同層重複鍵與非有限值都拒絕、小數直接讀成十進位精確數;解析時丟的任何例外
+@@ -50708,22 +50709,26 @@ def _pa_route_unsafe(route):
+     """路由拿掉成對大括號包住的樣板段之後還有 ? @ % → 是原始路徑不是樣板(樣板段裡的問號是可選參數,合法)。"""
+     prev = None
+     while prev != route:              # 巢狀的從最內層一層層拿;呼叫端先擋過長度,層數有限
+         prev, route = route, re.sub(r"\{[^{}]*\}", "", route)
+     return any(ch in route for ch in "?@%")
+ 
+ 
+ def _pa_open(root):
+     """讀專案的假設檔 → ("none", None) 沒有檔;("block", 原因) 讀不了或版本不對;("ok", 內容)。"""
+     path = os.path.join(str(root), *_PA_FILE)
+-    if not os.path.lexists(path):
++    try:
++        os.lstat(path)
++    except (FileNotFoundError, NotADirectoryError):
+         return "none", None
++    except OSError:                   # 檔在不在都問不到(例:所在的目錄進不去)不算「沒有」:lexists 會把這種也答成不存在
++        return "block", "效能假設檔讀不了:沒有權限看它在不在(所在的目錄進不去)"
+     obj, why = _pa_load(path)
+     if why:
+         return "block", f"效能假設檔讀不了:{why}"
+     if not isinstance(obj, dict):
+         return "block", "效能假設檔讀不了:最外層不是物件"
+     if type(obj.get("version")) is not int or obj["version"] != 1:
+         return "block", "效能假設檔的 version 缺了或不是 1:這版工具只認版本 1"
+     return "ok", obj
+ 
+ 
+@@ -50742,21 +50747,21 @@ def _pa_validate(obj, today):
+     def unknown(d, kind, subject):
+         extra = sorted(k for k in d if k not in _PA_KEYS[kind])
+         if extra:
+             add("remind", "unknown-key", subject, "有不認得的鍵(略過):" + "、".join(_pa_name(k) for k in extra))
+ 
+     def stamp(d, subject):
+         src, d0 = d.get("source"), _secinv_date(d.get("confirmed"))
+         if src not in _PA_SOURCES:
+             add("error", "source-invalid", subject, "source 缺了或不是 assumed、estimated、measured 之一")
+         if d0 is None:
+-            add("error", "confirmed-invalid", subject, "confirmed 缺了或不是日曆上存在的 YYYY-MM-DD")
++            add("error", "confirmed-invalid", subject, "confirmed 缺了或不是日曆上存在的 YYYY-MM-DD(年份太接近西元 1 年或 9999 年的也不收)")
+         elif d0 > today + _dt.timedelta(days=1):
+             add("error", "confirmed-invalid", subject, "confirmed 比今天晚超過一天")
+         elif d0 > today:
+             add("remind", "confirmed-tomorrow", subject, "confirmed 比今天晚一天(時區不同會這樣,不當格式錯)")
+         elif src in ("assumed", "estimated") and (today - d0).days > _PA_STALE_DAYS:
+             add("remind", "stale", subject, f"來源是假設或估算,確認日期距今超過 {_PA_STALE_DAYS} 天,該回頭看一次")
+ 
+     def bounds(d, subject, code, label, integer):
+         if not isinstance(d, dict) or not all(_pa_num(d.get(k), integer) for k in ("low", "expected", "high")):
+             add("error", code, subject, f"{label} 的 low、expected、high 三個都要有,而且是不小於 0 的" + ("整數" if integer else "數"))
+@@ -50792,55 +50797,58 @@ def _pa_validate(obj, today):
+         unknown(t, "table", subj)
+         bounds(t.get("rows"), subj, "rows-bounds", "rows", True)
+         for k in ("growth_per_month", "avg_row_bytes"):
+             if k in t and not _pa_num(t[k]):
+                 add("error", "number-invalid", subj, f"{k} 要是不小於 0 的數")
+         stamp(t, subj)
+         cols = t.get("columns", {})
+         if not isinstance(cols, dict):
+             add("error", "value-invalid", subj, "columns 要是物件")
+             continue
++        backs = {}                    # 這張表裡被指到的欄位 → 它的相關清單(集合;不是清單的記 None)
+         for cname, c in cols.items():
+             csubj = f"{subj} 的欄位 {_pa_name(cname)}"
+             if not isinstance(c, dict):
+                 add("error", "value-invalid", csubj, "這一欄的宣告要是物件")
+                 continue
+             unknown(c, "column", csubj)
+             if "distinct" in c:
+                 v = c["distinct"]
+                 if not ((type(v) is int and 1 <= v <= _PA_NUM_MAX) or (_pa_num(v) and type(v) is not int and 0 < v < 1)):
+                     add("error", "number-invalid", csubj, "distinct 要是不小於 1 的整數(幾種值),或大於 0、小於 1 的小數(佔列數的比例)")
+             if "skew" in c:
+                 sk = c["skew"]
+                 tops = sk.get("top") if isinstance(sk, dict) else None
+                 good = isinstance(sk, dict) and (
+                     (sk.get("kind") == "uniform" and set(sk) == {"kind"})
+                     or (sk.get("kind") == "top" and set(sk) == {"kind", "top"} and isinstance(tops, list) and len(tops) > 0
+-                        and all(_pa_num(x) for x in tops) and sum(tops) <= 1))
++                        and all(_pa_num(x) for x in tops) and _pa_sum_le_one(tops)))
+                 if not good:
+                     add("error", "value-invalid", csubj, "skew 要是 {\"kind\": \"uniform\"},或 {\"kind\": \"top\", \"top\": [前幾名各占的比例]}"
+-                        "(清單不可以是空的、每個值在 0 到 1 之間、加起來不超過 1)")
++                        f"(清單不可以是空的、每個值在 0 到 1 之間、加起來不超過 1;小數位數多到 {_PA_SUM_PREC} 位有效數字內算不出精確加總的也不收)")
+             if "null_frac" in c and not _pa_frac(c["null_frac"]):
+                 add("error", "number-invalid", csubj, "null_frac 要在 0 到 1 之間")
+             corr = c.get("correlated_with", [])
+             if not isinstance(corr, list) or not all(isinstance(x, str) for x in corr):
+                 add("error", "value-invalid", csubj, "correlated_with 要是同一張表的欄位名清單")
+                 corr = []
+             me = _pa_name(cname)
+             for other in dict.fromkeys(corr):         # 同一個名字寫幾次都只看一次;名字各清理一次,不在迴圈裡重掃很長的欄位名
+                 it = _pa_name(other)
+                 if other == cname:
+                     add("error", "correlation-unpaired", csubj, f"宣告跟自己({me})相關:相關要寫另一個欄位")
+                     continue
+                 oc = cols.get(other)
+-                back = oc.get("correlated_with") if isinstance(oc, dict) else None
+-                if not isinstance(back, list) or cname not in back:
++                if other not in backs:                # 對方的清單只轉一次集合:每次都線性掃的話,很多欄位指向同一個長清單就是平方級
++                    back = oc.get("correlated_with") if isinstance(oc, dict) else None
++                    backs[other] = frozenset(x for x in back if isinstance(x, str)) if isinstance(back, list) else None
++                if backs[other] is None or cname not in backs[other]:
+                     add("error", "correlation-unpaired", csubj, f"宣告跟 {it} 相關,但 {it} "
+                         + ("沒有回指" if isinstance(oc, dict) else "這一欄不存在") + f"(相關要成對宣告:{me} 與 {it})")
+             stamp(c, csubj)
+     for n, (key, ep) in enumerate(endpoints.items(), 1):
+         anon = f"第 {n} 個端點"
+         m = None if _pa_dirty(key) else re.fullmatch(r"([A-Z]+) (\S+)", key)
+         if not m:
+             subj = anon
+             add("error", "endpoint-key-invalid", subj, f"端點鍵要寫成「方法 路由樣板」:方法大寫、中間一個空白、路由不含空白,"
+                 f"整個鍵不超過 {_PA_NAME_LEN} 字、不含控制碼與看不見的字元(鍵的原文不印)")
+@@ -50877,28 +50885,43 @@ def _pa_validate(obj, today):
+         if "rw" in ep and ep["rw"] not in ("read", "write"):
+             add("error", "value-invalid", subj, "rw 只收 read 或 write")
+         stamp(ep, subj)
+     if dropped["error"] or dropped["remind"]:
+         n = dropped["error"] + dropped["remind"]      # 這一則不走 add:沒列出的裡面有格式錯,級別就是格式錯,結束碼才不會變 0
+         F.append({"level": "error" if dropped["error"] else "remind", "code": "truncated", "subject": top,
+                   "message": f"{top}:發現太多,只列前 {_PA_FINDINGS_MAX} 則,還有 {n} 則沒列(其中格式錯 {dropped['error']} 則);先修前面的再跑一次"})
+     return F
+ 
+ 
++def _pa_sum_le_one(tops):
++    """幾個 0 到 1 之間的精確數加起來有沒有超過 1。預設的運算精度(28 位)會把超出的位數進位掉再比,這裡開足位數、
++    一有算不準就丟例外:算得出精確值才照它比,算不出的(小數位數極多)一律答否。"""
++    import decimal as _d
++    ctx = _d.Context(prec=_PA_SUM_PREC, traps=[_d.Inexact, _d.InvalidOperation, _d.Overflow])
++    total = _d.Decimal(0)
++    try:
++        for x in tops:
++            total = ctx.add(total, x)
++    except _d.DecimalException:
++        return False
++    return total <= 1
++
++
+ def _pa_emit(kind, findings, as_json, basis=None):
+     """結果只走標準輸出:加了 --json 是一份 JSON(提醒與說明都在 findings),沒加就一行一筆文字。"""
+     if as_json:
+         _pa_print_json({"version": 1, "kind": kind, "basis": basis, "findings": findings})
+         return
+     for f in findings:
+         msg = f["message"]
+-        print(("格式錯:" + msg) if f["level"] == "error" else msg if (f["level"] == "note" or msg.startswith("依假設成立")) else "提醒:" + msg)
++        # 前綴照級別與哪一支決定,不看訊息開頭的字(主詞是外來的名字):budget 的提醒自己帶「依假設成立」,不再加「提醒:」
++        print(("格式錯:" + msg) if f["level"] == "error" else msg if (f["level"] == "note" or kind == "budget") else "提醒:" + msg)
+ 
+ 
+ def _pa_note(code, subject, msg):
+     return {"level": "note", "code": code, "subject": subject, "message": msg}
+ 
+ 
+ def _pa_need(root, kind, as_json, basis=None, to_stderr=False):
+     """需要假設檔的子指令共用的開場 → (內容, None) 可以繼續;(None, 結束碼) 已經印完該印的。
+     沒有假設檔印一行說明回 0;讀不了或有格式錯走「擋下:」回 2(先叫人跑 check;check 自己不走這支)。"""
+     import datetime as _dt
+@@ -50940,21 +50963,21 @@ def _pa_profile_cmd(root, source, window):
+     """輪廓介面的假設檔轉接:標準輸出是一份 JSON(輪廓)或空的;說明走錯誤輸出。"""
+     import datetime as _dt
+     if source is None:
+         _say_block("perf-assume profile 要給 --source(這一版只有 assumptions)")
+         return 2
+     if source != "assumptions":
+         _say_block("perf-assume profile 這一版只有 assumptions 這個來源")
+         return 2
+     if window is None:
+         secs = _PA_WINDOW_DEFAULT
+-    elif re.fullmatch(r"[0-9]{1,9}", window) and int(window) > 0:
++    elif re.fullmatch(r"[1-9][0-9]{0,8}", window):      # 不收前面補零:同一個值不會因為補幾個零有的收有的擋
+         secs = int(window)
+     else:
+         _say_block("--window-seconds 要是 1 到 999999999 的整數(秒)")
+         return 2
+     obj, rc = _pa_need(root, "profile", False, to_stderr=True)
+     if obj is None:
+         return rc
+     rows, budgets, no_err = [], [], 0
+     for key, ep in (obj.get("endpoints") or {}).items():
+         method, route = key.split(" ", 1)
+@@ -51029,33 +51052,31 @@ def _pa_budget_cmd(root, results, as_json):
+                 F.append({"level": "remind", "code": "grows-with-data", "subject": subj,
+                           "message": f"依假設成立:{subj} 次數隨資料量增加(小資料 {sizes['small']} 道、大資料 {sizes['large']} 道)"})
+         else:
+             F.append(_pa_note("single-size", subj, f"{subj}:只量了一種資料量,沒辦法判次數會不會隨資料量增加"))
+     for key, ep in declared.items():
+         if "max_queries_per_request" in ep and key not in seen:
+             subj = _pa_name(key)
+             F.append(_pa_note("not-measured", subj, f"{subj}:假設檔有宣告上限,結果檔裡這個端點沒量到"))
+     if skipped:
+         F.append(_pa_note("rows-skipped", "結果檔", f"結果檔略過了 {skipped} 列(缺欄位、值不合法,或路由不是樣板)"))
++    if len(F) > _PA_FINDINGS_MAX:     # 跟 check 同一個則數上限;要砍時先留提醒(超限、隨資料量增加),說明排後面,沒超過就不動順序
++        n = len(F) - _PA_FINDINGS_MAX
++        F = sorted(F, key=lambda f: f["level"] != "remind")[:_PA_FINDINGS_MAX]
++        F.append(_pa_note("truncated", "結果檔", f"結果檔:發現太多,只列前 {_PA_FINDINGS_MAX} 則(提醒排前面),還有 {n} 則沒列"))
+     _pa_emit("budget", F, as_json, basis="assumed")
+     return 0
+ 
+ 
+ def _perf_assume_dispatch(args):
+-    """lumos perf-assume 的子指令分派(check、profile、budget)。旗標給了這個子指令用不到的一律「擋下:」回 2,不默默略過。"""
+-    given = {"--source": args.pa_source is not None, "--window-seconds": args.pa_window is not None,
+-             "--results": args.pa_results is not None, "--json": args.pa_json}
+-    allowed = {"check": {"--json"}, "profile": {"--source", "--window-seconds"}, "budget": {"--results", "--json"}}[args.pacmd]
+-    extra = sorted(k for k, on in given.items() if on and k not in allowed)
+-    if extra:
+-        _say_block(f"perf-assume {args.pacmd} 用不到 {'、'.join(extra)}")
+-        return 2
++    """lumos perf-assume 的子指令分派(check、profile、budget)。每支只登記自己的旗標:給了用不到的,解析器照全專案的講法
++    「擋下:不認得這幾個參數」回 2,這裡不另判一次。"""
+     try:
+         if args.pacmd == "check":
+             return _pa_check_cmd(args.pa_repo, args.pa_json)
+         if args.pacmd == "profile":
+             return _pa_profile_cmd(args.pa_repo, args.pa_source, args.pa_window)
+         return _pa_budget_cmd(args.pa_repo, args.pa_results, args.pa_json)
+     except ArithmeticError:           # 精確數算不出來(溢位之類)一律歸擋下,不印錯誤堆疊
+         _say_block("效能假設檔或結果檔裡的數字算不出來(超出範圍)")
+         return 2
+ 
+@@ -94151,26 +94172,29 @@ def main():
+     p.add_argument("--stability", dest="stability_path", default=None,
+                    help="收集腳本寫的 stability.json(記憶體與穩定性);門檻檔裡寫了 check 的條目對它判")
+     p.add_argument("--check-config", action="store_true", help="只驗 .lumos/macrobench.json 與門檻檔的格式,合格回 0、不合格回 2")
+     p.add_argument("--results-dir", dest="results_dir", default=None,
+                    help="這次只讀這個目錄底下的結果檔(端到端驗收用;不讀 results_dirs,基準與門檻照舊用專案的)")
+ 
+     pa = sub.add_parser("perf-assume", help="效能假設檔與查詢預算(不需要圖譜、只讀檔、只提醒):讀 .lumos/perf-assumptions.json(單源 Projects/效能假設檔與查詢預算_計劃)")
+     pasub = pa.add_subparsers(dest="pacmd", required=True)
+     for _name, _help in (("check", "驗假設檔的格式,提醒放太久的假設"), ("profile", "把假設檔轉成統一形狀的輪廓(JSON)"),
+                          ("budget", "拿測試寫的結果檔對每請求查詢次數上限")):
+-        _p = pasub.add_parser(_name, help=_help)       # 四個旗標每支都收,用不到的由分派函式統一「擋下:」回 2(不讓 argparse 吐英文)
++        _p = pasub.add_parser(_name, help=_help)       # 每支只登記自己的旗標:用不到的由解析器統一「擋下:不認得這幾個參數」回 2
+         _p.add_argument("--repo", dest="pa_repo", default=".", help="專案根目錄(預設 .)")
+-        _p.add_argument("--json", dest="pa_json", action="store_true", help="check、budget:輸出一份 JSON(提醒與說明都在 findings)")
+-        _p.add_argument("--source", dest="pa_source", default=None, help="profile:輪廓的來源(這一版只有 assumptions)")
+-        _p.add_argument("--window-seconds", dest="pa_window", default=None, help="profile:時間窗秒數(正整數,沒給是 86400)")
+-        _p.add_argument("--results", dest="pa_results", default=None, help="budget:專案測試寫出的結果檔")
++        if _name != "profile":
++            _p.add_argument("--json", dest="pa_json", action="store_true", help="輸出一份 JSON(提醒與說明都在 findings)")
++        if _name == "profile":
++            _p.add_argument("--source", dest="pa_source", default=None, help="輪廓的來源(這一版只有 assumptions)")
++            _p.add_argument("--window-seconds", dest="pa_window", default=None, help="時間窗秒數(1 到 999999999 的整數、不補零,沒給是 86400)")
++        if _name == "budget":
++            _p.add_argument("--results", dest="pa_results", default=None, help="專案測試寫出的結果檔")
+ 
+     ae = sub.add_parser("android-e2e", help="Android 端到端驗收:判範本腳本跑出的結果、寫查證紀錄(單源 Projects/Android端到端驗收_計劃)")
+     aesub = ae.add_subparsers(dest="e2ecmd", required=True)
+     aej = aesub.add_parser("judge", help="讀 <run 目錄>/steps.json 與四塊輸出,判過不過,寫 .lumos/e2e-records/<指紋>.json")
+     aej.add_argument("e2e_run_dir", nargs="?", default=None, help="範本腳本的 run 目錄(.lumos/artifacts/android/<run-id>)")
+     aej.add_argument("--repo", dest="e2e_repo", default=".", help="專案根目錄(預設 .)")
+     aej.add_argument("--no-record", dest="e2e_no_record", action="store_true",
+                      help="按功能跑的判讀(範本腳本 --changed、--feature、--case 時用它;單獨重判按功能跑的目錄也要帶):讀工作目錄的設定,"
+                           "不寫整套的 runs;開跑時與現在工作目錄都乾淨、HEAD 沒換時,按情境的結果寫進這一版紀錄的 feature_runs")
+     aej.add_argument("--history", dest="e2e_history", action="store_true",
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 867c3282c..c0ab38cc8 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -147703,20 +147703,147 @@ def t_perf_assume_r1_small_edges():
+               and "每則提醒開頭帶" not in blob, blob[:300])
+     with tempfile.TemporaryDirectory(prefix="gctl-pa-") as td:
+         _pa_write(td, _pa_sample())
+         r = _pa_run(td, "profile", "--source", "assumptions", "--json")
+         check("S49 輪廓加 --json → 擋下回 2(文件要照這個寫)", r.returncode == 2, r.stderr[:200])
+     ref = [ln for ln in docs["參考表"].splitlines() if "lumos perf-assume <check/profile/budget>" in ln]
+     check("S49 參考表那一列四個旗標都列出、講明輪廓必給 --source", len(ref) == 1 and all(k in ref[0] for k in ("--json", "--source", "--window-seconds", "--results"))
+           and "必給" in ref[0], str(ref)[:300])
+ 
+ 
++def t_perf_assume_r2_linear_shapes():
++    """[S45][S4] 代碼審第二輪補的最壞形狀:一個欄位列出幾萬個對象(各自回指它)、很多欄位指向同一個清單很長的欄位,
++    都不會是平方級;回指照樣要對得上。對上限那一支的發現也套同一個則數上限,超過時先留提醒、再留說明。"""
++    print("t_perf_assume_r2_linear_shapes")
++    import datetime as _dt, json, tempfile, time
++    mod = _load_lumos_inproc()
++    col = lambda corr: {"correlated_with": corr, "source": "measured", "confirmed": _pa_day()}
++
++    def run(cols):
++        a = _pa_sample()
++        a["tables"]["public.orders"]["columns"] = cols
++        t0 = time.monotonic()
++        F = mod._pa_validate(a, _dt.date.today())
++        return F, time.monotonic() - t0
++
++    n = 40000
++    cols = {"x": col([f"c{i}" for i in range(n)])}
++    cols.update({f"c{i}": col(["x"]) for i in range(n)})
++    F, dt = run(cols)
++    check("S45 一個欄位列出四萬個對象、各自回指它 → 3 秒內驗完、沒有發現", dt < 3 and F == [], f"{dt:.2f}s {len(F)}")
++    cols["c7"] = col([])
++    F, dt = run(cols)
++    check("S4 同一個形狀裡有一欄沒回指 → 恰一則沒成對", [x["code"] for x in F] == ["correlation-unpaired"] and "c7" in F[0]["message"], str(F)[:300])
++    k, rep = 3000, 300000
++    cols = {"B": col(["zz"] * rep)}
++    cols.update({f"k{i}": col(["B"]) for i in range(k)})
++    F, dt = run(cols)
++    check("S45 三千個欄位指向同一欄、那一欄的清單把同一個名字重複三十萬次 → 3 秒內驗完", dt < 3 and len(F) == mod._PA_FINDINGS_MAX + 1, f"{dt:.2f}s {len(F)}")
++    F, _ = run({"a": col(["b"]), "b": col(["a", 5])})
++    check("S4 對方的清單裡混了不是字串的值 → 對方自己報寫錯,回指照樣認得", [x["code"] for x in F] == ["value-invalid"], str(F)[:300])
++    cap = mod._PA_FINDINGS_MAX
++    with tempfile.TemporaryDirectory(prefix="gctl-pa-") as td:
++        a = _pa_sample()
++        a["endpoints"]["GET /late"] = dict(a["endpoints"]["GET /orders/{id}"], max_queries_per_request=1)
++        _pa_write(td, a)
++        rows = []
++        for i in range(cap + 300):
++            rows += _pa_rows(f"/u{i}", small=1)
++        rows += _pa_rows("/late", small=9, large=9)
++        r, f = _pa_budget(td, _pa_results(rows))
++        rt = _pa_run(td, "budget", "--results", str(Path(td) / "results.json"))
++        lines = rt.stdout.splitlines()
++        check("S45 對上限的發現超過上限 → 文字只列到上限多一行,超限的提醒留著,最後一行講還有幾則沒列",
++              rt.returncode == 0 and len(lines) == cap + 1 and any(x.startswith("依假設成立:GET /late") for x in lines)
++              and f"還有 {2 * (cap + 300) + 2 - cap} 則沒列" in lines[-1] and not lines[-1].startswith(("提醒:", "依假設成立")),
++              f"{rt.returncode} {len(lines)} {lines[-1:]} {rt.stderr[:200]}")
++        check("S45 對上限加 --json → 則數同樣到上限多一則,最後一則是說明、代號 truncated",
++              r.returncode == 0 and f is not None and len(f) == cap + 1 and f[-1]["code"] == "truncated" and f[-1]["level"] == "note"
++              and "over-limit" in _pa_codes(f), f"{r.returncode} {len(f or [])} {(f or [None])[-1]}")
++        half = (cap - 2) // 2                          # 每個沒宣告的路由兩則說明,加 /late 的超限一則、範例端點沒量到一則
++        rows = [x for i in range(half) for x in _pa_rows(f"/u{i}", small=1)]
++        r, f = _pa_budget(td, _pa_results(rows + _pa_rows("/late", small=9, large=9)))
++        check("S45 對上限的發現剛好到上限 → 全列、沒有 truncated", f is not None and len(f) == cap and "truncated" not in _pa_codes(f), f"{len(f or [])}")
++        r, f = _pa_budget(td, _pa_results(rows + _pa_rows("/late", small=9)))
++        check("S45 對上限的發現比上限多一則 → 列到上限,最後一則講還有 1 則沒列",
++              f is not None and len(f) == cap + 1 and f[-1]["code"] == "truncated" and "還有 1 則沒列" in f[-1]["message"], f"{len(f or [])} {(f or [None])[-1]}")
++        few = _pa_rows("/u1", small=1) + _pa_rows("/late", small=9, large=9)
++        r, f = _pa_budget(td, _pa_results(few))
++        check("S45 沒超過上限時順序照舊(照結果檔出現的順序)、沒有 truncated",
++              _pa_codes(f)[:3] == ["undeclared", "single-size", "over-limit"] and "truncated" not in _pa_codes(f), r.stdout[:400])
++
++
++def t_perf_assume_r2_small_edges():
++    """[S1][S2][S6][S49][S37] 代碼審第二輪補的小邊界:偏斜比例逐項要在 0 到 1 之間、加總用精確算(算不準的不收);
++    假設檔所在的目錄進不去算讀不了、不算沒有;時間窗不收前面補零;年份太極端的確認日期訊息講明;用不到的旗標走解析器的統一訊息;
++    名字寫成「依假設成立」不會讓提醒少掉前綴;技能檔講明過期提醒只對假設與估算。"""
++    print("t_perf_assume_r2_small_edges")
++    import json, os, tempfile, time
++    today = _pa_day()
++
++    def skew(tops):
++        a = json.dumps(_pa_sample())
++        return a.replace('"skew": {"kind": "top", "top": [0.6, 0.2]}', '"skew": {"kind": "top", "top": [%s]}' % tops)
++
++    with tempfile.TemporaryDirectory(prefix="gctl-pa-") as td:
++        for tops, ok in (("0.5, 0.5000000000000000000000000000001", False), ("1.0000000000000000000000000000000000001", False),
++                         ("0.2,0.4,0.07,0.33", True), ("0.5, 0.4999999999999999999999999999999999", True), ("0.5, 1e-400", True),
++                         ("0.5, 1e-999999999", False), ("0.5, 0.5", True)):
++            assert '[%s]' % tops in skew(tops)
++            t0 = time.monotonic()
++            rc, f, out = _pa_check(td, skew(tops))
++            dt = time.monotonic() - t0
++            check(f"S1 偏斜比例 [{tops}] → {'放行' if ok else '格式錯'}(10 秒內)",
++                  dt < 10 and ((rc == 0 and f == []) if ok else (rc == 2 and _pa_codes(f) == ["value-invalid"])), f"{rc} {dt:.1f}s {out[:300]}")
++        _pa_write(td, _pa_sample())
++        for w, ok in (("5", True), ("05", False), ("00005", False), ("0000000005", False), ("999999999", True)):
++            r = _pa_run(td, "profile", "--source", "assumptions", "--window-seconds", w)
++            check(f"S6 時間窗 {w} → {'收' if ok else '擋下(不收前面補零)'}", (r.returncode == 0) if ok else (r.returncode == 2 and "擋下:" in r.stderr and r.stdout == ""), r.stderr[:200])
++        r = _pa_run(td, "check", "--window-seconds", "60")
++        check("S49 用不到的旗標走解析器的統一訊息(不另寫一套)", r.returncode == 2 and r.stderr.startswith("擋下:不認得這幾個參數:--window-seconds 60"), r.stderr[:200])
++        a = _pa_sample()
++        a["tables"]["public.orders"].update(source="assumed", confirmed="0001-01-01")
++        rc, f, out = _pa_check(td, a)
++        check("S1 確認日期 0001-01-01 → 格式錯,訊息講明年份太極端的也不收",
++              rc == 2 and _pa_codes(f) == ["confirmed-invalid"] and "西元" in f[0]["message"], out[:300])
++        a = _pa_sample()
++        a["tables"] = {"依假設成立": dict(a["tables"]["public.orders"], source="assumed", confirmed=_pa_day(-200), columns={})}
++        _pa_write(td, a)
++        r = _pa_run(td, "check")
++        check("S37 表名寫成「依假設成立」→ 過期提醒照樣帶「提醒:」前綴", r.returncode == 0 and r.stdout.startswith("提醒:依假設成立:"), r.stdout[:200])
++    if hasattr(os, "geteuid") and os.geteuid() != 0:
++        with tempfile.TemporaryDirectory(prefix="gctl-pa-") as td:
++            _pa_write(td, _pa_sample())
++            d = os.path.join(td, ".lumos")
++            os.chmod(d, 0)
++            try:
++                for c in (("check",), ("profile", "--source", "assumptions")):
++                    r = _pa_run(td, *c)
++                    check(f"S2 假設檔所在的目錄進不去({c[0]})→ 擋下回 2,不當成沒有假設檔",
++                          r.returncode == 2 and "擋下:" in r.stderr and "沒有效能假設檔" not in r.stdout + r.stderr, f"{r.returncode} {r.stdout[:100]} {r.stderr[:200]}")
++            finally:
++                os.chmod(d, 0o700)
++    with tempfile.TemporaryDirectory(prefix="gctl-pa-") as td:
++        r = _pa_run(os.path.join(td, "nope"), "check")
++        check("S2 專案目錄本身不存在 → 照舊當沒有假設檔、回 0", r.returncode == 0 and "沒有效能假設檔" in r.stdout, r.stdout + r.stderr)
++        (Path(td) / ".lumos").write_text("x", encoding="utf-8")
++        r = _pa_run(td, "check")
++        check("S2 .lumos 是一支檔不是目錄 → 照舊當沒有假設檔、回 0", r.returncode == 0 and "沒有效能假設檔" in r.stdout, r.stdout + r.stderr)
++    mod = _load_lumos_inproc()
++    bad = [hex(cp) for cp in (0x1b, 0x0a, 0x7f, 0x85, 0xad, 0x200b, 0x202e, 0x2028, 0xfeff, 0xd800, 0xe0041) if not mod._pa_dirty("GET /a" + chr(cp))]
++    check("S37 端點鍵的髒字判斷跟專案既有的路徑特殊字元判斷同一組(控制碼、看不見的格式字元、分行字元、孤立代理字元)", bad == [], str(bad))
++    check("S37 剛好 120 字不算髒、121 字算、一般中文不算", not mod._pa_dirty("G" * 120) and mod._pa_dirty("G" * 121) and not mod._pa_dirty("GET /訂單/{編號}"), "")
++    sec = _csperf_skill_text()
++    ln = [x for x in sec.splitlines() if "90 天" in x]
++    check("技能檔講過期提醒時寫明只對假設與估算(量測來的不提醒)", bool(ln) and all("假設或估算" in x and "量過的不提醒" in x for x in ln), str(ln)[:300])
++
++
+ def t_csharp_idioms_perf_assume_section():
+     """[S11][S19] csharp-idioms 技能檔〈照假設檔寫查詢預算〉:最小假設檔例、結果檔最小例、寫結果檔的測試範例、三支指令、
+     依假設成立不能當背書、端點鍵三處逐字相同;另寫明只給查詢文字判讀不穩、給假設檔變穩但沒有明顯變準(實驗量到 62%、68%)。
+     翻紅釘:拿掉任一個例子、任一支指令、任一句 → 各自紅;標題用低一級會被併進上一節 → 紅。"""
+     print("t_csharp_idioms_perf_assume_section")
+     import json
+     skill = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
+     sec = _cssec_md_section(skill, "## 照假設檔寫查詢預算") or ""
+     check("★前置★ 技能檔有〈照假設檔寫查詢預算〉一節(跟〈效能證據怎麼留〉同一級)", bool(sec), "")
+     check("S11 沒有被併進〈效能證據怎麼留〉那一節", "照假設檔寫查詢預算" not in _csperf_skill_section(), "")
+diff --git a/skills/csharp-idioms/SKILL.md b/skills/csharp-idioms/SKILL.md
+index 603cedcb8..f5d56bc5b 100644
+--- a/skills/csharp-idioms/SKILL.md
++++ b/skills/csharp-idioms/SKILL.md
+@@ -422,21 +422,21 @@ exit $rc
+ - **EF Core 內建的查詢累計計數器(EF Core 9 起,Meter 名 `Microsoft.EntityFrameworkCore`)是整個程序共用的累計值。** 平行測試會量到彼此的查詢,跟上一節靜態 Meter 是同一個坑;測試裡數查詢用掛在自己 `DbContext` 上的攔截器,那個計數器留給營運觀測。
+ - **共用 CI 機器上的時間不可比。** 同一版程式兩次執行可能落在不同的機器上;常見的基準比對工具預設要差到兩倍才告警。在這種機器上拿毫秒設門檻,擋到的多半是機器不是程式。
+ - **配置位元組的基準,升 SDK 或執行階段之後要重存。** 它不受機器忙不忙影響,但會跟著執行階段版本變;版本不同的兩份結果不要直接比。
+ - **只攔了一條路。** 計數器只覆寫同步或只覆寫非同步的那一支,另一條路送出的命令數不到,測試會在次數其實變多時照綠。上面的計數器兩支都攔;寫入類命令(非查詢、純量)要數的話再各加一對。
+ - **寫死次數但只跑一種資料量。** 斷言「恰好 4 次」而測試資料剛好 3 筆,逐筆寫法(1 加 3)一樣是 4。
+ 
+ ## 照假設檔寫查詢預算
+ 
+ 上一節教怎麼數「這支查詢送了幾道命令」。這一節多做一步:把「這張表大概多大、這個端點一次請求最多准查幾次」寫成一份**假設檔**,測試把量到的次數寫成**結果檔**,工具拿兩份對一對,超過就提醒。像先寫下「這趟最多搬三箱」,搬完再對一次,而不是事後憑印象說差不多。
+ 
+-- **假設檔放 `.lumos/perf-assumptions.json`**,跟著專案進版控。數字還沒有正式環境的資料可對時先照估的寫,每一筆都要標來源(`assumed` 憑經驗假設、`estimated` 有依據的估算、`measured` 量過)與確認日期;確認日期超過 90 天工具會提醒回頭看。
++- **假設檔放 `.lumos/perf-assumptions.json`**,跟著專案進版控。數字還沒有正式環境的資料可對時先照估的寫,每一筆都要標來源(`assumed` 憑經驗假設、`estimated` 有依據的估算、`measured` 量過)與確認日期;來源是假設或估算的,確認日期超過 90 天工具會提醒回頭看(量過的不提醒)。
+ - **工具只提醒、不擋推送。** 只有對上限那一支(第三支)的提醒以「依假設成立」開頭(檢查假設檔格式與過期的提醒不帶):假設檔的數字本身可能就是錯的,所以這個結果**不能寫進條款的 `[test:]` 當背書**。要當背書的是上一節那支「資料量放大、次數不變」的測試本身。
+ - **為什麼要有這份檔**(2026-12-08 本機實驗,一個模型、每種材料各判三次):**只給查詢文字**讓 AI 判讀效能,答對 62%,而且同一題三次答案常常不一樣,判讀**不穩**;給了表結構與量級(假設檔的內容)之後答案**變穩**(三次一致的題數從 18 題變 28 題),答對 68%,**沒有明顯變準**。所以假設檔的用處是讓判讀站在同一組數字上、可以重現,不是讓 AI 變聰明;準不準還是要靠量。
+ 
+ ### 假設檔最小例
+ 
+ ```json
+ {
+   "version": 1,
+   "engine": "postgresql",
+   "engine_major": 18,
+
+# ── 第二段 ──
+diff --git a/docs/lumos-toolchain-knowledge/Projects/效能假設檔與查詢預算_計劃.md b/docs/lumos-toolchain-knowledge/Projects/效能假設檔與查詢預算_計劃.md
+index ea54aec11..8c6f0f095 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/效能假設檔與查詢預算_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/效能假設檔與查詢預算_計劃.md
+@@ -124,21 +124,21 @@ RETIRE-IF: 第一階段上線滿 8 週,接了 Lumos 的 C# 專案裡沒有任何
+    - 「分位數怎麼來的」的列舉加一個值 `assumed_budget`,表示這是預算不是量測。
+    - 每列另帶 `basis`:假設檔來的一律是 `assumed`。
+    - 假設檔轉接:時間窗秒數由 `--window-seconds` 給(要是 1 到 999999999 的整數、不收前面補零,不是就回 2),沒給就是 86400;時間窗起訖填空值(假設沒有真的時間);請求數 = `rps.expected` × 時間窗秒數(可以是小數);尖峰填 `peak_rps`;延遲填預算;錯誤數有宣告錯誤率才填(= 請求數 × 錯誤率);查詢統計與表大小兩張整張空(原因寫進 `gaps`)。每請求查詢次數上限不進這三張表,另放在輸出的 `budgets`。假設檔有格式錯(範圍 2 那些)時,這個來源跟 `budget` 一樣印「擋下:」回 2,不輸出輪廓。
+ 4. **每請求查詢次數預算 `lumos perf-assume budget --results <結果檔>`。** 結果檔由專案自己的測試產生(Lumos 不起資料庫、不跑測試),是一份 JSON:最外層 `version`(1)、`kind`(`budget-results`)、`rows`;每列 `method`、`route`、`size`(`small` 或 `large`)、`queries`(這次請求發了幾道查詢,整數)。規則,都只提醒:
+    - 假設檔有宣告 `max_queries_per_request` 的端點:量到的次數大於上限就提醒。
+    - 結果檔裡每一個端點(不管假設檔有沒有宣告上限):`large` 那列的次數大於 `small` 那列就提醒「次數隨資料量增加」;只有其中一種資料量時印一行「只量了一種資料量,沒辦法判」,不當成通過。
+    - 同一個端點同一種資料量有多列:次數取各列的最大值(第二階段的頁數也是各自取最大,範圍 7),並印一行說有重複列。跟每請求查詢次數上限比的,是那個端點所有資料量裡次數最大的那個數。
+    - 假設檔有宣告上限、結果檔沒有那個端點 → 列「這個端點沒量到」;結果檔有、假設檔沒宣告的端點 → 列「假設檔沒宣告」。
+    - 結果檔讀不了(不是合法 JSON、`version` 不是 1、`kind` 不對、`rows` 不是清單)回 2 並印「擋下:」;個別列缺欄位或值不合法、或路由含 `?`、`@`、`%`,那一列略過並計數,最後印一行略過了幾列。列裡不認得的鍵略過。
+    - 假設檔本身讀不了或有格式錯時,這支指令同樣回 2(先叫人跑 `check`)。其餘情況結束碼 0。**每一則提醒(超過上限、次數隨資料量增加、頁數那幾種)開頭都帶「依假設成立」字樣**;說明性質的行(沒量到、假設檔沒宣告、略過幾列、只量了一種資料量、沒有假設檔)不帶。加 `--json` 時最外層有 `basis` 是 `assumed`(範圍 14)。
+-5. **技能檔 [[Systems/csharp規則包]] 加一小節〈照假設檔寫查詢預算〉**(接在〈效能證據怎麼留〉之後,用跟它同一級的標題——既有測試取那一節是取到下一個同級標題為止,用低一級的標題會被併進去):假設檔長怎樣(範圍 1 那個最小例)、測試怎麼把每個端點兩種資料量的查詢次數寫成結果檔(沿用上一節的命令攔截器,附結果檔的最小例)、這一階段的三支指令怎麼跑、「依假設成立」的結果不能寫進條款的 `[test:]` 背書、端點鍵三處要逐字相同。一支讀技能檔原文的測試守住這一節。後面階段加了指令或旗標時,那個階段的提交同時更新這一節的指令清單。
++5. **技能檔 [[Systems/csharp規則包]] 加一小節〈照假設檔寫查詢預算〉**(接在〈效能證據怎麼留〉之後,用跟它同一級的標題——既有測試取那一節是取到下一個同級標題為止,用低一級的標題會被併進去):假設檔長怎樣(範圍 1 那個最小例)、測試怎麼把每個端點兩種資料量的查詢次數寫成結果檔(沿用上一節的命令攔截器,附結果檔的最小例)、這一階段的三支指令怎麼跑、「依假設成立」的結果不能寫進條款的 `[test:]` 背書、端點鍵三處要逐字相同。最小例、測試範例與每支指令的細節放在同資料夾的範本檔(〈T3 照假設檔寫查詢預算〉),技能節只留硬規則、三支指令與指路——技能檔本體有 700 行上限,長例子照既有做法放參考檔。一支讀技能檔與範本檔原文的測試守住這兩處。後面階段加了指令或旗標時,那個階段的提交同時更新這一節的指令清單。
+ 
+ ### 第二階段
+ 
+ 6. **本機指標檔轉接 `--source local-metrics --file <檔>`。** 讀應用程式自己寫出的逐筆量測,一行一個 JSON 物件,三種:
+    - `{"kind": "metric", "name": "http.server.request.duration", "ts": 秒, "value": 秒, "tags": {"http.route": 路由樣板, "http.request.method": 方法, "http.response.status_code": 狀態碼}}`
+    - `{"kind": "dbcmd", "trace_id": 字串, "ts": 秒, "duration": 秒}`
+    - `{"kind": "req", "trace_id": 字串, "route": 路由樣板, "method": 方法}`
+    - **只填端點流量那一張表;每列的 `basis` 是 `measured`**(審後核對補的:原本只寫了假設檔來的列是 `assumed`,量測來的列沒寫值)。 請求數、延遲、錯誤數只數名字是 `http.server.request.duration` 的 `metric` 行(別的名字的 `metric` 行不讀);沒有路由標籤的那一行略過並計數。`req` 行只用來把 `trace_id` 對回端點,不拿來數請求。時間窗是這些 `metric` 行裡最早與最晚的時間;輪廓的 `captured_at` 用最晚的那個時間(三週前量的檔今天才轉,日期仍是三週前)。錯誤數是狀態碼 500 以上的行數。尖峰每秒是把時間切成一秒一格(從最早那一行的時間起算)後最滿的那一格,粒度欄寫 1 秒。延遲的三個百分位用最近序位法(排序後取第 ⌈百分比 × 筆數⌉ 筆),分位數來源寫 `measured`。「有沒有取樣還原」這個來源一律填「沒有取樣」(逐筆量測,不抽樣)。相異的端點超過 5000 個時回 2(多半是路由沒有樣板化,原始路徑一路長出來)。
+    - **每請求查詢數**(範圍 3 端點流量表的那一欄):對每一個有 `req` 行的 `trace_id`,數它底下有幾行 `dbcmd`(一行都沒有就是 0);每個端點給平均與最大兩個數。行的先後順序不拘(應用程式通常先寫 `dbcmd`、請求結束才寫 `req`),所以要整份讀完才對得起來;記憶體裡留的是每個 `trace_id` 一個計數,不是整份檔(編號很多時這張表本身可以到幾百 MB,256 MiB 的檔案上限同時就是它的上限)。找不到對應 `req` 的 `dbcmd` 不算,在 `gaps` 記幾行。`trace_id` 是空字串或全是零、或同一個 `trace_id` 有兩行以上的 `req`(上游帶同一個追蹤編號進來時會這樣)的,那個編號底下的 `dbcmd` 分不出是哪個請求的,整個編號不算進每請求查詢數,在 `gaps` 記有幾個這種編號。
+    - **這個來源不讀、不輸出任何查詢文字**,查詢統計那張表整張空(原因寫進 `gaps`)。理由:應用程式端的命令文字沒有經過資料庫把常數換掉,參數的寫法也跟資料庫那頭不同(實驗 12 量到的文字裡參數是 `@` 開頭的名字),[[Projects/效能假設檔直接取數與校正_計劃]] 給資料庫累計統計用的那套文字規則,前提在這裡不成立。量測行裡就算帶了命令文字的欄位,工具也不讀。
+@@ -351,21 +351,21 @@ REVISIT:2027-03-08 SQL Server 與 MySQL:有接了 Lumos 的專案用這兩家之
+ - [S27] [scope:2] 當假設檔不是合法 JSON、同一層有重複的鍵、或 `version` 不是 1 時,`lumos perf-assume` 需要假設檔的每一支子指令 應 印「擋下:」開頭的一行並回結束碼 2,不丟例外。 [test:t_perf_assume_format_version_and_broken_json]
+ - [S28] [scope:1] 當假設檔的數字是負數、布林或非有限值、`calibrate_ratio` 不大於 1、`engine` 不是 `postgresql`、`distinct` 或比例類的值超出範圍、尖峰每秒次數小於平常的預期值、確認日期是日曆上不存在的日子或比今天晚超過一天時,`lumos perf-assume check` 應 把那一筆列成格式錯並回結束碼 2;有不認得的鍵、路由有純數字的路徑段或不以 `/` 開頭、確認日期剛好比今天晚一天時 應 只印提醒並回 0。 [test:t_perf_assume_check_number_and_date_validity]
+ - [S5] [scope:2] 當假設檔格式全對而有一筆來源是假設、確認日期距今超過 90 天時,`lumos perf-assume check` 應 印一行過期提醒並回 0;剛好 90 天、或來源是實測的同樣日期 應 不提醒。 [test:t_perf_assume_check_stale_reminder]
+ - [S20] [scope:14] 當 `check`、`profile --source assumptions`、`budget` 在沒有假設檔的專案執行時,它們 應 印一行「這個專案沒有效能假設檔」並回 0,不丟例外。 [test:t_perf_assume_no_file_quiet]
+ - [S6] [scope:3] 當用假設檔轉接輸出輪廓時,端點流量 應 每個端點一列、請求數等於 `rps.expected` 乘時間窗秒數、分位數來源是 `assumed_budget`、每列 `basis` 是 `assumed`;查詢統計與表大小 應 是空的而且 `gaps` 有說明;時間窗不是正整數、或假設檔有格式錯時 應 回結束碼 2 而且標準輸出是空的。 [test:t_perf_assume_profile_from_assumptions]
+ - [S7] [scope:3] 當假設檔沒有宣告錯誤率時,輪廓的錯誤數 應 是空值而不是 0,`gaps` 應 有一筆說明。 [test:t_perf_assume_profile_gap_not_zero]
+ - [S8] [scope:4] 當結果檔某端點量到的查詢次數大於假設檔上限時,`lumos perf-assume budget` 應 印一行帶「依假設成立」的提醒並回 0;等於上限時 應 不提醒。 [test:t_perf_assume_budget_over_limit_reminds]
+ - [S9] [scope:4] 當結果檔同一端點 `large` 的次數大於 `small` 時,`lumos perf-assume budget` 應 印「次數隨資料量增加」的提醒;兩次相同時 應 不印;只有一種資料量時 應 印「只量了一種資料量」而不是當成通過。 [test:t_perf_assume_budget_grows_with_data]
+ - [S10] [scope:4] 當假設檔有宣告上限的端點不在結果檔時,`lumos perf-assume budget` 應 列出「這個端點沒量到」而不是當成通過。 [test:t_perf_assume_budget_missing_endpoint]
+ - [S29] [scope:4] 當結果檔的 `version` 不是 1 或不是合法 JSON 時,`lumos perf-assume budget` 應 回結束碼 2;同一端點同一種資料量有兩列時 應 取次數大的那列並印一行說有重複;結果檔有而假設檔沒宣告的端點 應 被列成「假設檔沒宣告」。 [test:t_perf_assume_budget_results_format]
+-- [S11] [scope:5] 當讀技能檔〈照假設檔寫查詢預算〉一節時,它 應 有最小假設檔例、結果檔的最小例與寫結果檔的測試範例、這一階段的三支指令,並寫明依假設成立的結果不能當條款背書、端點鍵三處要逐字相同。 [test:t_csharp_idioms_perf_assume_section]
++- [S11] [scope:5] 當讀技能檔〈照假設檔寫查詢預算〉一節時,它 應 有這一階段的三支指令、寫明依假設成立的結果不能當條款背書、端點鍵三處要逐字相同,並指到範本檔的〈T3 照假設檔寫查詢預算〉;範本檔那一節 應 有最小假設檔例、結果檔的最小例與寫結果檔的測試範例。 [test:t_csharp_idioms_perf_assume_section]
+ - [S12] [scope:6] 當用本機指標檔轉接讀一份含請求、命令與路由對照的量測檔時,輪廓端點流量表的每端點請求數 應 等於 `metric` 行數出來的值、每請求查詢數的平均與最大 應 等於照 `trace_id` 數出來的值,查詢統計表 應 是空的,輸出 應 不含原始路徑、查詢字串與命令文字;讀不懂的行與找不到請求的命令行 應 被略過並計進 `gaps`。 [test:t_perf_assume_profile_local_metrics]
+ - [S13] [scope:7] 當結果檔的讀取頁數大於基線 1.1 倍而且多出來的頁數不小於 10 時,`lumos perf-assume budget` 應 印提醒;多不到 10 頁、或沒超過 1.1 倍時 應 不印頁數提醒;同一端點同一種資料量有多列時 應 用各列頁數的最大值來比。 [test:t_perf_assume_budget_pages_tolerance]
+ - [S30] [scope:7] 當這次或基線任一邊的 `db_kind` 是 `small`、任一邊沒寫、或兩邊不同時,`lumos perf-assume budget` 應 不印頁數提醒,只印一行說明為什麼不判;當 `--baseline` 指到不存在的檔時 應 印一行「沒有基線檔」並回 0。 [test:t_perf_assume_budget_baseline_db_kind]
+ - [S14] [scope:7] 當結果檔附的計畫簽名與基線不同而讀取頁數沒有超過容差時,`lumos perf-assume budget` 應 只列一行簽名變了的提醒,而且三張表以上的連接 應 加註估計不可靠。 [test:t_perf_assume_budget_signature_note_only]
+ - [S15] [scope:8] 當照技能檔〈造一個有鑑別力的測試資料庫〉的步驟在 PostgreSQL 18 上做一遍時,空表只搬統計那份對已知查詢的估計列數 應 接近 1,墊檔後搬統計那份 應 接近宣告值。 [manual:照技能節的 SQL 在拋棄式容器各建一份並問同一道外鍵等值查詢,讀兩份的估計列數,連同指令與輸出存進 Verification]
+ - [S21] [scope:8] 當讀技能檔〈造一個有鑑別力的測試資料庫〉一節時,它 應 寫明空表只搬統計不可用、墊檔後搬統計可用、估計計畫錯時照它判讀也會錯,假設性索引那段 應 寫明只當篩選與排序、不報倍數,並列出運算式索引、成本接近、會用不等於有用三種不可信的情況。 [test:t_csharp_idioms_perf_testdb_section]
+ - [S49] [scope:14] 當給了這個子指令或這個來源用不到的旗標時,`lumos perf-assume` 應 印「擋下:」並回結束碼 2。 [test:t_perf_assume_unused_flag_rejected]
+ - [S19] [scope:11] 當讀技能檔〈照假設檔寫查詢預算〉一節時,它 應 寫明只給查詢文字判讀不穩、給假設檔讓答案變穩但沒有明顯變準這兩件事。 [test:t_csharp_idioms_perf_assume_section]
+ - [S37] [scope:14] 當假設檔或結果檔裡的表名、欄位名、端點鍵含控制字元或超過 120 個字時,`lumos perf-assume` 印出的訊息 應 不含那些控制字元而且名字被截短;含 `@` 的端點鍵在 `budget` 的訊息裡 應 也不出現原文。 [test:t_perf_assume_messages_cleaned]
+ - [S45] [scope:14] 當假設檔或結果檔開頭有位元組順序記號時,指令 應 照常讀;當檔案巢狀深到解析時丟例外、含非有限值或位數多到轉不了的整數、或超過大小上限時,指令 應 印「擋下:」並回結束碼 2,不丟例外;當要整數的欄位寫成 `5.0` 或 `2e6` 時 `check` 應 列成格式錯。 [test:t_perf_assume_file_reading_rules]
+@@ -417,21 +417,21 @@ REVISIT:2027-03-08 SQL Server 與 MySQL:有接了 Lumos 的專案用這兩家之
+ | S8 | 假設上限 2、結果檔量到 11 | 一行提醒、含「依假設成立」、結束碼 0 | 實測 2026-12-08:原型比出「上限 2、量測 11.0、超過」 |
+ | S8 | 假設上限 1、量到 1 | 不提醒 | 實測 2026-12-08:原型其餘五個端點 |
+ | S9 | 小資料 11 道、大資料 301 道 | 提醒次數隨資料量增加 | 實測 2026-12-08:實驗 8 逐筆查的變慢版 |
+ | S9 | 小資料 1 道、大資料 1 道 | 不印 | 實測 2026-12-08:實驗 8 的原版 |
+ | S9 | 小資料 2 道、大資料 2 道(拆開查) | 不印這一條;上限是 1 時由 S8 那條提醒 | 實測 2026-12-08:實驗 8 拆開查 |
+ | S9 | 只有小資料 11 道那一列 | 一行「只量了一種資料量」 | 設計:這份計劃範圍 4 寫的規則 |
+ | S10 | 假設檔六個端點、結果檔只有五個 | 列出缺的那一個「沒量到」 | 設計:這份計劃範圍 4 寫的規則 |
+ | S29 | 結果檔 `version` 是 2 | 一行「擋下:」、結束碼 2 | 設計:這份計劃範圍 4 寫的規則 |
+ | S29 | 同一端點小資料兩列:1 道與 11 道 | 用 11 道判;一行說有重複列 | 設計:這份計劃範圍 4 寫的規則 |
+ | S29 | 結果檔多一個假設檔沒有的端點 | 一行「假設檔沒宣告」 | 設計:這份計劃範圍 4 寫的規則 |
+-| S11 | 技能節 | 最小假設檔例、結果檔最小例、測試範例、三支指令、不能當背書、端點鍵逐字相同的句子都在 | 設計:這份計劃範圍 5 寫的規則 |
++| S11 | 技能節與它指到的範本檔 T3 | 技能節:三支指令、不能當背書、端點鍵逐字相同的句子、指到範本檔;範本檔 T3:最小假設檔例、結果檔最小例、測試範例 | 設計:這份計劃範圍 5 寫的規則 |
+ | S12 | 一份量測檔:六個端點各 800、150、60、30、30、15 行 `metric`,每個請求一行 `req`,第三個端點每個請求 11 行 `dbcmd`、其餘 1 行 | 六個端點請求數 800、150、60、30、30、15;每請求查詢數的平均與最大依序都是 1、1、11、1、1、1;查詢統計 0 列 | 實測 2026-12-08:實驗 12 的量測就是這組數(卷證 `raw/12-builtin-summary.md`);量測原始檔沒存,測試照這組數自己造輸入 |
+ | S12 | 同上,另加一筆路由是 `/customers/lookup/user301@example.test` 的請求、一行壞掉的 JSON、一行找不到請求的 `dbcmd`、一個沒有任何 `dbcmd` 的請求,而且每行 `dbcmd` 多帶一個命令文字欄位 | 輸出找不到 `example.test`、找不到命令文字;`gaps` 記沒收 1 筆路由、略過 1 行、1 行命令找不到請求;那個端點每請求查詢數的平均被那個 0 拉低 | 設計:這份計劃範圍 6 寫的規則(實驗 12 的量測有 30 筆這種路徑) |
+ | S12 | 同上,另加一行超過 1 MiB 的行(測試把單行上限調小) | 那一行被略過、`gaps` 的略過行數加 1,其餘數字不變 | 設計:這份計劃範圍 6、14 寫的規則 |
+ | S12 | 第一份量測檔改成每個請求的 `dbcmd` 行都排在它的 `req` 行前面 | 數字跟第一列完全一樣 | 設計:這份計劃範圍 6 寫的規則(第三輪兩席指出單趟讀法會把先出現的命令行全當成找不到請求) |
+ | S12 | 同一個 `trace_id` 有兩行 `req`(路由不同)與三行 `dbcmd` | 那個編號不算進任何端點的每請求查詢數;`gaps` 記 1 個這種編號 | 設計:這份計劃範圍 6 寫的規則 |
+ | S12 | 第一份量測檔的時間全是 2026-11-17 | 輪廓的 `captured_at` 是 2026-11-17 那個最晚的時間,不是執行當下 | 設計:這份計劃範圍 6 寫的規則 |
+ | S13 | 基線 127 頁、這次 5517 頁、兩邊都是墊檔後搬統計 | 提醒 | 實測 2026-12-08:實驗 5 的一筆 |
+ | S13 | 基線 4 頁、這次 9 頁、兩邊都是真資料 | 不提醒(超過 1.1 倍但只多 5 頁) | 實測 2026-12-08:實驗 8 跳頁式分頁量到的頁數 |
+ | S13 | 基線 18692 頁、這次 18712 頁、兩邊都是真資料 | 不提醒(不到 1.1 倍) | 設計:這份計劃範圍 7 寫的規則 |
+ | S13 | 基線 100 頁、這次 110 頁、兩邊都是真資料 | 不提醒(剛好 1.1 倍) | 設計:這份計劃範圍 7 寫的規則 |
+@@ -561,19 +561,20 @@ r3(2026-12-08,6 席,全新的審查席審第三版,最後一輪):53 條/blocking
+ 代碼審 r2(2026-12-09,7 席,審第一輪的修補):15 條/blocking 4/重要的是——相關回指的檢查在兩種新形狀下仍是平方級(一個欄位列出九萬個對象要 47 秒、很多欄位指向同一個長清單要 148 秒)、偏斜比例的加總在預設精度下把超過 1 的算成合格、用不到的旗標另寫一層擋是專案裡的第二種做法。14 條折掉、1 條附理由放行(幾種看不見的字放行,見〈要人裁〉第 18 項)。
+ 席報告、派工單、凍結材料與收貨紀錄在 `governance/review-reports/code-效能假設檔第一階段/`,檔名以 `r2-` 開頭。
+ 
+ - **相關回指改查集合**:同一張表裡每個被指到的欄位,它的相關清單只轉一次集合再查。第一輪只做了去重與名字不重掃,沒有動「對方清單逐次線性掃」這一步,所以換個形狀又被打到;這次把驗證函式裡每一處「在不在清單裡」都看過,只剩這一處。
+ - **對上限那支也套則數上限**:跟驗格式那支同一個 1000 則;要砍時先留提醒,最後一則說明講還有幾則沒列(代號 `truncated`,這裡是說明級別)。輪廓那支的輸出是每個端點一列、跟輸入成正比,不是發現,沒有套。
+ - **比例加總算精確**:開到 1000 位有效數字、算不準就當寫錯。不加它的最小解為什麼不夠:只把精度調高仍是「先進位再比」,位數再多一點又錯;不設位數上限則一個指數極小的值就能要走上億位數的記憶體。
+ - **旗標各自登記**:三支子指令只登記自己的旗標,分派函式裡那段「給了用不到的就擋」拿掉;第一輪對這一條的放行作廢。
+ - **髒字判斷改用既有謂詞**:端點鍵與結果檔路由的髒字判斷改成「超過 120 字,或帶專案共用的那組路徑特殊字元」,不再自己組;全部碼位逐一比過,新舊判斷沒有差別。文字輸出因此不用先建那張字元表(加了 `--json` 與輪廓照舊走共用的跳脫函式,第一次用時建表約 0.3 秒)。
+ - **提醒的前綴照級別與子指令決定**:不再看訊息開頭的字,名字寫成「依假設成立」的表不會讓提醒少掉前綴。
+ - **小邊界**:假設檔所在的目錄進不去算讀不了(原本被當成沒有假設檔);時間窗不收前面補零(原本補四個零收、補九個零擋);確認日期年份太極端時的訊息講明這種也不收;技能檔講明過期提醒只對假設與估算。
++- **技能檔長例子搬到範本檔**:接主線後發現技能檔本體 770 行、超過既有的 700 行上限(那支測試不在效能假設檔這一組,之前只跑自己那一組沒看到)。照資安掃描那幾節的做法,最小例、測試範例與指令細節搬到範本檔〈T3 照假設檔寫查詢預算〉,本體留硬規則、三支指令與指路(693 行);條款 S11 與它的預期值列跟著改成兩處各該有什麼。
+ - **改壞驗證**:這一輪新加的判斷逐道改壞 32 處,32 處都有測試翻紅(先跑出兩處沒紅,補了剛好到上限與多一則兩條斷言)。大輸入:兩席報的形狀(星形九萬欄、一萬八千欄指向重複六十五萬次的清單)修補後各 1 秒內;加總一百萬項 0.3 秒內。
+ 
+ ## 對不上
+ 
+ - 編排者派工時寫「實驗 5、8:完整計畫形狀會因調校誤紅、讀頁數不會」。實驗量到的是:讀頁數在調校時也會紅(140 次裡 4 次),但那 4 次頁數都真的變多了(實驗沒量時間,不能說是變慢;其中 2 次是調成本參數造成的)。計劃照實驗寫。
+ - 調研報告預期「加假設檔讓 AI 判讀提升 20 個百分點」,實驗量到的是 6 個百分點;計劃照實驗寫成設計限制(範圍 11)。
+ - 調研報告預期假設性索引「估計成本降幅與實際降幅相關性弱」,實驗 11 量到的是強相關(0.80–0.88)但個別題倍數差很多;計劃寫成「排先後可信、倍數不可信」。
+ - 調研報告預期 MySQL 若採用假統計會是「三家裡最容易做的」,實驗 10 量到的是不採用;計劃把 MySQL 留在〈不做〉並寫明要另一套做法。
+ - 調研報告建議來源四態(猜測、類似系統、壓測、正式環境),使用者講的是三態;計劃用三態(〈要人裁〉第 2 項)。
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 5e3743e53..478a52281 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -147685,21 +147685,21 @@ def t_perf_assume_r1_small_edges():
+         check(f"S3 巢狀大括號 {key} → {'放行' if ok else '格式錯'}", (F == []) if ok else [x[1] for x in F] == ["route-not-template"], str(F)[:300])
+     import tempfile
+     with tempfile.TemporaryDirectory(prefix="gctl-pa-") as td:
+         _pa_write(td, _pa_sample())
+         r = _pa_run(td, "profile", "--source", "assumptions", "--window-seconds", "1000000000")
+         check("S6 時間窗超過九位數 → 擋下,訊息講明範圍上限", r.returncode == 2 and "999999999" in r.stderr, r.stderr[:200])
+     mod = _load_lumos_inproc()
+     v = mod._secinv_json_loads('{"a": 1.5}')
+     check("嚴格 JSON 讀法不給小數讀法參數 → 小數照舊是浮點數", type(v["a"]) is float and v["a"] == 1.5, str(type(v["a"])))
+     root = Path(GRAPHCTL).resolve().parent.parent
+-    docs = {"技能檔": _csperf_skill_text(), "參考表": (root / "skills/lumos-project-notes/reference.md").read_text(encoding="utf-8"),
++    docs = {"技能檔": _csperf_skill_text() + "\n" + _csperf_skill_text("test-templates.md"), "參考表": (root / "skills/lumos-project-notes/reference.md").read_text(encoding="utf-8"),
+             "自檢手冊": (root / "skills/lumos-project-notes/commands/04-自檢與健康.md").read_text(encoding="utf-8"),
+             "系統筆記": (root / "docs/lumos-toolchain-knowledge/Systems/效能假設檔.md").read_text(encoding="utf-8")}
+     for name, text in docs.items():
+         lines = [ln for ln in text.splitlines() if "perf-assume" in ln or "依假設成立" in ln or "--json" in ln and "三支" in ln]
+         blob = "\n".join(lines)
+         check(f"S46 {name}不說三支都能加 --json(輪廓那支不收)", "三支都可以加 `--json`" not in blob, blob[:200])
+         check(f"S46 {name}不說每則提醒都帶「依假設成立」(只有對上限那支的提醒帶)", "每一則提醒都以" not in blob and "提醒都以「依假設成立」開頭" not in blob
+               and "每則提醒開頭帶" not in blob, blob[:300])
+     with tempfile.TemporaryDirectory(prefix="gctl-pa-") as td:
+         _pa_write(td, _pa_sample())
+@@ -147831,60 +147831,66 @@ def t_perf_assume_r2_small_edges():
+     mod = _load_lumos_inproc()
+     bad = [hex(cp) for cp in (0x1b, 0x0a, 0x7f, 0x85, 0xad, 0x200b, 0x202e, 0x2028, 0xfeff, 0xd800, 0xe0041) if not mod._pa_dirty("GET /a" + chr(cp))]
+     check("S37 端點鍵的髒字判斷跟專案既有的路徑特殊字元判斷同一組(控制碼、看不見的格式字元、分行字元、孤立代理字元)", bad == [], str(bad))
+     check("S37 剛好 120 字不算髒、121 字算、一般中文不算", not mod._pa_dirty("G" * 120) and mod._pa_dirty("G" * 121) and not mod._pa_dirty("GET /訂單/{編號}"), "")
+     sec = _csperf_skill_text()
+     ln = [x for x in sec.splitlines() if "90 天" in x]
+     check("技能檔講過期提醒時寫明只對假設與估算(量測來的不提醒)", bool(ln) and all("假設或估算" in x and "量過的不提醒" in x for x in ln), str(ln)[:300])
+ 
+ 
+ def t_csharp_idioms_perf_assume_section():
+-    """[S11][S19] csharp-idioms 技能檔〈照假設檔寫查詢預算〉:最小假設檔例、結果檔最小例、寫結果檔的測試範例、三支指令、
+-    依假設成立不能當背書、端點鍵三處逐字相同;另寫明只給查詢文字判讀不穩、給假設檔變穩但沒有明顯變準(實驗量到 62%、68%)。
++    """[S11][S19] csharp-idioms 技能檔〈照假設檔寫查詢預算〉:三支指令、依假設成立不能當背書、端點鍵三處逐字相同,並指到範本檔 T3;
++    範本檔 T3 有最小假設檔例、結果檔最小例、寫結果檔的測試範例(長例子放範本檔,技能檔本體有行數上限);
++    另寫明只給查詢文字判讀不穩、給假設檔變穩但沒有明顯變準(實驗量到 62%、68%)。
+     翻紅釘:拿掉任一個例子、任一支指令、任一句 → 各自紅;標題用低一級會被併進上一節 → 紅。"""
+     print("t_csharp_idioms_perf_assume_section")
+     import json
+     skill = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
+     sec = _cssec_md_section(skill, "## 照假設檔寫查詢預算") or ""
+     check("★前置★ 技能檔有〈照假設檔寫查詢預算〉一節(跟〈效能證據怎麼留〉同一級)", bool(sec), "")
+     check("S11 沒有被併進〈效能證據怎麼留〉那一節", "照假設檔寫查詢預算" not in _csperf_skill_section(), "")
+     check("S11 接在〈效能證據怎麼留〉之後", 0 < skill.find("\n## 效能證據怎麼留") < skill.find("\n## 照假設檔寫查詢預算"), "")
+-    blocks = _kt_fence_blocks(_ktpack(), sec, "json")
++    tpl = _cssec_md_section(_csperf_skill_text("test-templates.md"), "## T3 照假設檔寫查詢預算") or ""
++    check("★前置★ 範本檔有〈T3 照假設檔寫查詢預算〉一節", bool(tpl), "")
++    check("S11 技能檔那一節指到範本檔的 T3、本體不放圍欄(長例子不寫回本體)",
++          "[`test-templates.md`](test-templates.md)〈T3 照假設檔寫查詢預算〉" in sec and "```" not in sec, "")
++    blocks = _kt_fence_blocks(_ktpack(), tpl, "json")
+     objs = []
+     for b in blocks:
+         try:
+             objs.append(json.loads(b))
+         except ValueError:
+             objs.append(None)
+     check("S11 兩段 JSON 例子都是合法 JSON", len(objs) == 2 and all(isinstance(o, dict) for o in objs), str(len(objs)))
+     a = next((o for o in objs if isinstance(o, dict) and "endpoints" in o), {})
+     check("S11 最小假設檔例:版本 1、PostgreSQL、有表有端點、每筆有來源與確認日期、有每請求查詢次數上限",
+           a.get("version") == 1 and a.get("engine") == "postgresql" and bool(a.get("tables")) and bool(a.get("endpoints"))
+           and all("source" in v and "confirmed" in v for v in list(a.get("tables", {}).values()) + list(a.get("endpoints", {}).values()))
+           and any("max_queries_per_request" in v for v in a.get("endpoints", {}).values()), str(a)[:200])
+     b = next((o for o in objs if isinstance(o, dict) and o.get("kind") == "budget-results"), {})
+     check("S11 結果檔最小例:版本 1、種類 budget-results、列有方法、路由、資料量、次數,小大兩種都有",
+           b.get("version") == 1 and bool(b.get("rows")) and all({"method", "route", "size", "queries"} <= set(r) for r in b.get("rows", []))
+           and {r.get("size") for r in b.get("rows", [])} == {"small", "large"}, str(b)[:200])
+     check("S11 兩個例子的端點鍵對得起來(結果檔的方法加路由就是假設檔的鍵)",
+           bool(b.get("rows")) and all(f"{r.get('method')} {r.get('route')}" in a.get("endpoints", {}) for r in b.get("rows", [])), "")
+-    cs = _kt_fence_blocks(_ktpack(), sec, "csharp")
++    cs = _kt_fence_blocks(_ktpack(), tpl, "csharp")
+     check("S11 有寫結果檔的測試範例(沿用上一節的計數器、寫出 budget-results)", len(cs) >= 1 and any("budget-results" in c and "CommandCounter" in c for c in cs), str(len(cs)))
+     for cmd in ("lumos perf-assume check", "lumos perf-assume profile --source assumptions", "lumos perf-assume budget --results"):
+-        check(f"S11 指令在:{cmd}", cmd in sec, "")
++        check(f"S11 指令在(技能檔與範本檔都有):{cmd}", cmd in sec and cmd in tpl, "")
+     check("S11 寫明依假設成立的結果不能當條款背書", "依假設成立" in sec and "[test:]" in sec and "背書" in sec, "")
+     check("S11 寫明端點鍵三處要逐字相同", "逐字相同" in sec and "假設檔" in sec and "結果檔" in sec, "")
+     check("S11 寫明假設檔放哪", ".lumos/perf-assumptions.json" in sec, "")
+     check("S19 寫明只給查詢文字判讀不穩,附量到的 62%", "只給查詢文字" in sec and "不穩" in sec and "62%" in sec, "")
+     check("S19 寫明給假設檔變穩但沒有明顯變準,附量到的 68%", "變穩" in sec and "沒有明顯變準" in sec and "68%" in sec, "")
+     pay = __import__("re").findall(r"(?i)pay|付款|收費|扣款|金流", sec)
+-    check("S11 整節不出現收費字眼", bool(sec) and pay == [], str(pay))
++    pay += __import__("re").findall(r"(?i)pay|付款|收費|扣款|金流", tpl)
++    check("S11 整節與範本檔那一節不出現收費字眼", bool(sec) and bool(tpl) and pay == [], str(pay))
+ 
+ 
+ _CSSCAN_NAME = "security-scans.md"   # 設計審 r3(架構對齊 1):四段資安掃描的完整做法搬到這支參考檔,本體只留指路
+ 
+ 
+ def _csperf_skill_text(name=None):
+     """技能檔本體的原文;給檔名時讀同資料夾的那一支(參考檔、範本檔),不在回空字串(前置檢查會紅在「有那一節」)。"""
+     p = _cspack_repo() / _CSSKILL_REL
+     if name is not None:
+         p = p.parent / name
+diff --git a/skills/csharp-idioms/SKILL.md b/skills/csharp-idioms/SKILL.md
+index f5d56bc5b..3a46fe36b 100644
+--- a/skills/csharp-idioms/SKILL.md
++++ b/skills/csharp-idioms/SKILL.md
+@@ -1,20 +1,20 @@
+ ---
+ name: csharp-idioms
+ description: 寫或審 C#/.NET（ASP.NET Core Web API）代碼前必讀——通用不變量層的慣例規則：Task.WhenAll 並行、CancellationToken 全鏈、背景工作陷阱、DI 生命週期、資源釋放。每條附壞例→好例與分析器對照。另含資安掃描（套件弱點稽核、相依掃描、秘密掃描、CodeQL）怎麼跑、怎麼讀、哪些算沒檢查，以及個資外洩的寫法（回應不多給欄位、請求不綁實體、記錄遮罩）。框架選擇（EF Core/Dapper、DI 容器等）不在此裁——查該專案圖譜。
+ ---
+ 
+ # C#/.NET 慣例（通用不變量層）
+ 
+ **寫或審 C# 業務寫法之前先看型錄**：[`checks-catalog.md`](checks-catalog.md) 是業務情境與改動選擇點的單一來源。先看型錄裡的〈情境決策表〉一節（`D-1` 到 `D-16`）認出這段程式屬於哪個情境，再照那一列的標準寫法與「不適用時」寫；業務寫法的選擇點在型錄〈選擇點表〉的 `CS-48` 起，各列「對應決策表」欄指回重疊的 `D-` 列。情境決策表目前只給審查參考、不接閘（推送前不出題、不擋）；16 種情境的內容只放在型錄，這份不抄。
+ 
+-**參考檔**(同資料夾;本體只留規則與指路,長的做法放這幾支):[`security-scans.md`](security-scans.md) 是四段資安掃描的完整做法(套件弱點稽核的正向對照、相依掃描、秘密掃描、CodeQL),要跑掃描或登記資安證據時讀;[`test-templates.md`](test-templates.md) 是行為測試範本;[`checks-catalog.md`](checks-catalog.md) 是型錄。
++**參考檔**(同資料夾;本體只留規則與指路,長的做法放這幾支):[`security-scans.md`](security-scans.md) 是四段資安掃描的完整做法(套件弱點稽核的正向對照、相依掃描、秘密掃描、CodeQL),要跑掃描或登記資安證據時讀;[`test-templates.md`](test-templates.md) 是行為測試範本(也放〈照假設檔寫查詢預算〉的例子與指令細節);[`checks-catalog.md`](checks-catalog.md) 是型錄。
+ 
+ **這份文件治的病**：AI 寫出「正確但笨」的 C#——串聯了本該 `Task.WhenAll` 的查詢、CancellationToken 半路斷鏈、`Task.Run` 捕獲請求物件、singleton 偷抱 scoped 依賴。這些不炸在測試上，炸在負載、關機、和使用者按下取消的那一刻。
+ 
+ **分層原則**：只寫不隨框架選擇改變的原則。EF Core 還是 Dapper、哪家 DI 容器——查該專案的知識圖譜與 CLAUDE.md。
+ 
+ **機檢欄縮寫**：CA＝Roslyn 內建、AF＝AsyncFixer、VSTHRD＝VS Threading Analyzers、MA＝Meziantou、CS＝編譯器警告。⚠ 多數關鍵規則**預設不開或僅 suggestion**——見文末接線表，不升級嚴重度等於沒裝。
+ 
+ > **核對邊界（未核對）**：本文件的規則名、「預設開／關」、版本門檻與規則條數是網搜與官方文件整理，**尚未用本機工具逐條核對**；接入時以該工具當前的規則清單為準，核對後把日期與工具版本補在這裡。
+ > REVISIT:2026-10-25 補上核對日期或標明仍未核對。
+ 
+@@ -425,100 +425,23 @@ exit $rc
+ - **只攔了一條路。** 計數器只覆寫同步或只覆寫非同步的那一支,另一條路送出的命令數不到,測試會在次數其實變多時照綠。上面的計數器兩支都攔;寫入類命令(非查詢、純量)要數的話再各加一對。
+ - **寫死次數但只跑一種資料量。** 斷言「恰好 4 次」而測試資料剛好 3 筆,逐筆寫法(1 加 3)一樣是 4。
+ 
+ ## 照假設檔寫查詢預算
+ 
+ 上一節教怎麼數「這支查詢送了幾道命令」。這一節多做一步:把「這張表大概多大、這個端點一次請求最多准查幾次」寫成一份**假設檔**,測試把量到的次數寫成**結果檔**,工具拿兩份對一對,超過就提醒。像先寫下「這趟最多搬三箱」,搬完再對一次,而不是事後憑印象說差不多。
+ 
+ - **假設檔放 `.lumos/perf-assumptions.json`**,跟著專案進版控。數字還沒有正式環境的資料可對時先照估的寫,每一筆都要標來源(`assumed` 憑經驗假設、`estimated` 有依據的估算、`measured` 量過)與確認日期;來源是假設或估算的,確認日期超過 90 天工具會提醒回頭看(量過的不提醒)。
+ - **工具只提醒、不擋推送。** 只有對上限那一支(第三支)的提醒以「依假設成立」開頭(檢查假設檔格式與過期的提醒不帶):假設檔的數字本身可能就是錯的,所以這個結果**不能寫進條款的 `[test:]` 當背書**。要當背書的是上一節那支「資料量放大、次數不變」的測試本身。
+ - **為什麼要有這份檔**(2026-12-08 本機實驗,一個模型、每種材料各判三次):**只給查詢文字**讓 AI 判讀效能,答對 62%,而且同一題三次答案常常不一樣,判讀**不穩**;給了表結構與量級(假設檔的內容)之後答案**變穩**(三次一致的題數從 18 題變 28 題),答對 68%,**沒有明顯變準**。所以假設檔的用處是讓判讀站在同一組數字上、可以重現,不是讓 AI 變聰明;準不準還是要靠量。
+-
+-### 假設檔最小例
+-
+-```json
+-{
+-  "version": 1,
+-  "engine": "postgresql",
+-  "engine_major": 18,
+-  "tables": {
+-    "public.orders": {
+-      "rows": {"low": 600000, "expected": 2000000, "high": 6000000},
+-      "source": "assumed",
+-      "confirmed": "2026-12-08"
+-    }
+-  },
+-  "endpoints": {
+-    "GET /orders": {
+-      "rps": {"low": 5, "expected": 20, "high": 60},
+-      "peak_rps": 120,
+-      "max_queries_per_request": 1,
+-      "source": "assumed",
+-      "confirmed": "2026-12-08"
+-    }
+-  }
+-}
+-```
+-
+-- 表的鍵是「結構描述名.表名」,照資料庫裡的寫法抄;列數與每秒請求數都寫低、預期、高三個值;資料庫主版本(`engine_major`)與尖峰每秒請求數(`peak_rps`,不能比預期值小)必填。
+-- 端點的鍵是「方法、一個空白、路由樣板」。路由只寫樣板(`/orders/{id}`),不寫帶實際編號的路徑。
+-
+-### 測試把次數寫成結果檔
+-
+-```csharp
+-// 寫結果檔:沿用上一節的 CommandCounter(RunAsync 裡掛的那個),兩種資料量各量一次
+-[Fact]
+-public async Task Orders_with_lines_writes_budget_results()
+-{
+-    var (small, _) = await RunAsync(10);
+-    var (large, _) = await RunAsync(100);
+-    var rows = new[]
+-    {
+-        new { method = "GET", route = "/orders", size = "small", queries = small },
+-        new { method = "GET", route = "/orders", size = "large", queries = large },
+-    };
+-    var json = JsonSerializer.Serialize(new { version = 1, kind = "budget-results", rows });
+-    await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "budget-results.json"), json);
+-}
+-```
+-
+-它寫出來的結果檔長這樣(`size` 只收 `small` 與 `large`,同一個端點兩種都要有,工具才判得出次數會不會跟著資料量長):
+-
+-```json
+-{
+-  "version": 1,
+-  "kind": "budget-results",
+-  "rows": [
+-    {"method": "GET", "route": "/orders", "size": "small", "queries": 1},
+-    {"method": "GET", "route": "/orders", "size": "large", "queries": 1}
+-  ]
+-}
+-```
+-
+-實測(2026-12-08,.NET SDK 9.0.117、EF Core 9.0.0 的 SQLite 提供者、xUnit 2.9.2):這支測試接在上一節的最小專案裡編過、跑過,寫出的檔交給下面第三支指令讀得進去。
+-
++- **例子與每支指令的細節在範本檔**:[`test-templates.md`](test-templates.md)〈T3 照假設檔寫查詢預算〉有最小假設檔例、把次數寫成結果檔的測試、結果檔長相與每支指令會印什麼;要動手寫時讀它。
++- **三支指令**:`lumos perf-assume check` 檢查假設檔自己寫得對不對(有格式錯回 2);`lumos perf-assume profile --source assumptions` 把端點流量整理成輪廓(JSON);`lumos perf-assume budget --results <結果檔>` 拿測試寫的結果檔對上限。第一支和第三支可以加 `--json`;第二支本來就只印 JSON,加了反而會被擋下回 2。
+ - **端點鍵要逐字相同。** 假設檔的鍵、結果檔的方法加路由、工具整理出的輪廓,三處是逐字比對(方法會先轉大寫);尾端多一條斜線、參數名不同、參數約束寫法不同,都會被當成不同端點。三處都直接抄框架回報的路由樣板。
+-- 這支測試只負責把數字寫出來,不下斷言;守住次數的還是上一節那支好例。
+-
+-### 三支指令
+-
+-```
+-lumos perf-assume check
+-lumos perf-assume profile --source assumptions
+-lumos perf-assume budget --results <測試輸出目錄>/budget-results.json
+-```
+-
+-- 第一支檢查假設檔自己寫得對不對(低 ≤ 預期 ≤ 高、來源與日期有沒有填、路由是不是樣板、有沒有過期)。有格式錯就逐筆列出來、回 2,後兩支也會先擋下叫你回來跑這支;沒有格式錯時其餘只提醒、回 0。
+-- 第二支把假設檔的端點流量整理成一份「輪廓」(每個端點在時間窗內的請求數、尖峰每秒請求數與查詢次數上限)印成 JSON,給人或 AI 寫查詢前先讀。這個來源給不出的東西(實際延遲、查詢統計、表大小)填空值並列在缺口裡,不會補成 0。
+-- 第三支拿結果檔對假設檔:次數超過上限、或大資料量比小資料量多,各提醒一則;假設檔有宣告上限但結果檔沒量到的端點也會列出來。
+-- 第一支和第三支可以加 `--json` 給程式讀;第二支本來就只印 JSON,加了反而會被擋下回 2。專案沒有假設檔時三支都安靜回 0,只說一句這個專案沒有效能假設檔。
+-- 假設檔與結果檔都要是一般檔案(可以是連結),不收管道;端點鍵整個不超過 120 字、不含看不見的字元。
+ 
+ ## 個資與外洩
+ 
+ 個資流出去的路常常不是被攻破,是程式自己送出去的:回應多帶了欄位、記錄檔印了信箱與身分證字號、甲拿乙的編號就讀得到。這三條路掃描工具幾乎看不出來——程式裡沒有任何「危險寫法」,只是多給了或少比了一句。這一節講前兩條怎麼寫,加上請求那一側(多收了不該由使用者改的欄位);第三條(資源擁有者)用測試範本 T2 驗。
+ 
+ **裝了掃描工具不等於個資安全。** 下表是每條路現在誰在顧;最常見的那一條(讀到別人的資料),沒有哪一份掃描報告能當證據:CodeQL 查詢組裡有兩支相關的查詢,但只是啟發式的線索(`security-scans.md`〈這份證據沒涵蓋什麼〉有實測)。
+ 
+ | 外洩的路 | 誰顧 | 機器還是人 |
+ |---|---|---|
+ | 別人的資料我也讀得到(資源層級授權) | 測試範本 T2(`test-templates.md`);資安護欄「物件授權」類的行為證據 | 測試(人寫、機器跑);掃描工具只有啟發式線索、只認控制器,不能當證據 |
+diff --git a/skills/csharp-idioms/test-templates.md b/skills/csharp-idioms/test-templates.md
+index 0faf55a18..a011bf4ee 100644
+--- a/skills/csharp-idioms/test-templates.md
++++ b/skills/csharp-idioms/test-templates.md
+@@ -401,10 +401,94 @@ lumos test-quality check evidence/own/baseline evidence/own/fault evidence/own/r
+ - **OWN00 在改壞後要維持綠**,它紅了算目標外的失敗。
+ - **OWN05 也不列進目標。** 拿掉擁有者比對時它維持綠(實測);它守的是另一種錯(請求直接綁實體)。要替它收破壞測試證據得另收一組,改壞的是把輸入型別換回實體,這裡沒試。
+ - **紅掉的每一支都要被認成斷言失敗**——所以範本的斷言只用閘認得的寫法(見上面〈斷言為什麼…〉那一段)。
+ - **收證之後再改那支實作檔,證據就過期**(`receipt_source_changed`),要重收。順序是:程式定稿 → 收三份 → 一起提交。
+ - **專案放在 repo 的子資料夾時,在那個子資料夾裡收證,而且收證時那一層的資料夾名要跟 repo 裡的一樣。** 閘靠收據記的執行目錄尾端去對 repo 裡的資料夾;實測:在名叫 `proj` 的資料夾裡收、repo 裡也叫 `proj/` 判合格,repo 裡改叫 `backend/` 就判對不到(`receipt_source_unmapped`)。在別處的複本收證時要留意這一點。
+ - **收據與主控台輸出裡有這台機器的絕對路徑**,會跟著提交進版控;介意的話在不含個人資訊的路徑底下收。
+ 
+ 實測(2026-12-08,.NET SDK 9、xUnit 2.9.2、JunitXml.TestLogger 6.1.0,最小 API 專案,測試專案裡另放了一支本來就紅的無關測試):照上面的指令收三份,核對結果 `detected`;登記後資安證據閘對破壞測試證據判合格(專案放 repo 根與放子資料夾兩種都試過)。另試填錯的情形——實作檔不在家節點、目標少填、收證後又改檔、少一份紀錄、改壞那份其實沒改、報告檔沒刪——都被擋。
+ 
+ 沒試過的:真的資料庫、殺傷力配方那一種格式、審查那一種證據。工具清單裡測試品質工具那一筆怎麼填,照 `commands/10-資安護欄.md`;這次用的是合成專案的預設值。
++
++## T3 照假設檔寫查詢預算
++
++技能檔 [`SKILL.md`](SKILL.md)〈照假設檔寫查詢預算〉講為什麼要有假設檔與硬規則;這一節放動手時要抄的東西:假設檔最小例、把次數寫成結果檔的測試、三支指令各印什麼。這一節不是資安檢查,型錄的〈資安涵蓋〉不會指過來。
++
++### 假設檔最小例
++
++```json
++{
++  "version": 1,
++  "engine": "postgresql",
++  "engine_major": 18,
++  "tables": {
++    "public.orders": {
++      "rows": {"low": 600000, "expected": 2000000, "high": 6000000},
++      "source": "assumed",
++      "confirmed": "2026-12-08"
++    }
++  },
++  "endpoints": {
++    "GET /orders": {
++      "rps": {"low": 5, "expected": 20, "high": 60},
++      "peak_rps": 120,
++      "max_queries_per_request": 1,
++      "source": "assumed",
++      "confirmed": "2026-12-08"
++    }
++  }
++}
++```
++
++- 表的鍵是「結構描述名.表名」,照資料庫裡的寫法抄;列數與每秒請求數都寫低、預期、高三個值;資料庫主版本(`engine_major`)與尖峰每秒請求數(`peak_rps`,不能比預期值小)必填。
++- 端點的鍵是「方法、一個空白、路由樣板」。路由只寫樣板(`/orders/{id}`),不寫帶實際編號的路徑。
++
++### 測試把次數寫成結果檔
++
++```csharp
++// 寫結果檔:沿用技能檔〈效能證據怎麼留〉的 CommandCounter(RunAsync 裡掛的那個),兩種資料量各量一次
++[Fact]
++public async Task Orders_with_lines_writes_budget_results()
++{
++    var (small, _) = await RunAsync(10);
++    var (large, _) = await RunAsync(100);
++    var rows = new[]
++    {
++        new { method = "GET", route = "/orders", size = "small", queries = small },
++        new { method = "GET", route = "/orders", size = "large", queries = large },
++    };
++    var json = JsonSerializer.Serialize(new { version = 1, kind = "budget-results", rows });
++    await File.WriteAllTextAsync(Path.Combine(AppContext.BaseDirectory, "budget-results.json"), json);
++}
++```
++
++它寫出來的結果檔長這樣(`size` 只收 `small` 與 `large`,同一個端點兩種都要有,工具才判得出次數會不會跟著資料量長):
++
++```json
++{
++  "version": 1,
++  "kind": "budget-results",
++  "rows": [
++    {"method": "GET", "route": "/orders", "size": "small", "queries": 1},
++    {"method": "GET", "route": "/orders", "size": "large", "queries": 1}
++  ]
++}
++```
++
++實測(2026-12-08,.NET SDK 9.0.117、EF Core 9.0.0 的 SQLite 提供者、xUnit 2.9.2):這支測試接在技能檔〈效能證據怎麼留〉的最小專案裡編過、跑過,寫出的檔交給下面第三支指令讀得進去。
++
++- **端點鍵要逐字相同。** 假設檔的鍵、結果檔的方法加路由、工具整理出的輪廓,三處是逐字比對(方法會先轉大寫);尾端多一條斜線、參數名不同、參數約束寫法不同,都會被當成不同端點。三處都直接抄框架回報的路由樣板。
++- 這支測試只負責把數字寫出來,不下斷言;守住次數的還是技能檔〈效能證據怎麼留〉那支好例。
++
++### 三支指令
++
++```
++lumos perf-assume check
++lumos perf-assume profile --source assumptions
++lumos perf-assume budget --results <測試輸出目錄>/budget-results.json
++```
++
++- 第一支檢查假設檔自己寫得對不對(低 ≤ 預期 ≤ 高、來源與日期有沒有填、路由是不是樣板、有沒有過期)。有格式錯就逐筆列出來、回 2,後兩支也會先擋下叫你回來跑這支;沒有格式錯時其餘只提醒、回 0。
++- 第二支把假設檔的端點流量整理成一份「輪廓」(每個端點在時間窗內的請求數、尖峰每秒請求數與查詢次數上限)印成 JSON,給人或 AI 寫查詢前先讀。這個來源給不出的東西(實際延遲、查詢統計、表大小)填空值並列在缺口裡,不會補成 0。
++- 第三支拿結果檔對假設檔:次數超過上限、或大資料量比小資料量多,各提醒一則;假設檔有宣告上限但結果檔沒量到的端點也會列出來。
++- 第一支和第三支可以加 `--json` 給程式讀;第二支本來就只印 JSON,加了反而會被擋下回 2。專案沒有假設檔時三支都安靜回 0,只說一句這個專案沒有效能假設檔。
++- 假設檔與結果檔都要是一般檔案(可以是連結),不收管道;端點鍵整個不超過 120 字、不含看不見的字元。

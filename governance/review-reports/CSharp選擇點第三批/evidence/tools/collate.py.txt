@@ -1,0 +1,39 @@
+# 用法: collate.py <探針根> <choice-points 輸出> [<choice-kill 輸出>]
+# 把原始碼行尾標記(P/N/E:CS-n)跟引擎挑到的列對起來
+import sys, re, os, json, collections
+root, pts = sys.argv[1], sys.argv[2]
+tags = {}   # (rel, line) -> (kind, [ids], note)
+for d, _, fs in os.walk(root + "/src"):
+    for f in fs:
+        if not f.endswith(".cs"): continue
+        rel = os.path.relpath(os.path.join(d, f), root)
+        for i, ln in enumerate(open(os.path.join(d, f), encoding="utf-8").read().split("\n"), 1):
+            m = re.search(r"// ([PNE]):((?:CS-\d+ ?)+)(.*)$", ln)
+            if m: tags[(rel, i)] = (m.group(1), m.group(2).split(), m.group(3).strip())
+picks = {}
+for ln in open(pts, encoding="utf-8"):
+    m = re.match(r"\s+(\S+?):(\d+)\s+(CS-\d+|CA-\d+|\S+)\s+(\w+)?\s", ln)
+    if m and "→" in ln:
+        picks[(m.group(1), int(m.group(2)))] = (m.group(3), ln.strip())
+    else:
+        m2 = re.match(r"\s+(\S+?):(\d+)\s+(.*)$", ln)
+        if m2: picks.setdefault((m2.group(1), int(m2.group(2))), ("-", ln.strip()))
+rows = collections.defaultdict(lambda: collections.Counter())
+detail = []
+for (rel, line), (kind, ids, note) in sorted(tags.items()):
+    got = picks.get((rel, line), ("(沒挑)", ""))[0]
+    for rid in ids:
+        if kind == "N":
+            rows[rid]["N"] += 1
+            if got == rid: rows[rid]["N_picked"] += 1; detail.append(("誤挑", rid, rel, line, note))
+        else:
+            rows[rid][kind] += 1
+            if got == rid: rows[rid][kind + "_picked"] += 1
+            else: rows[rid][kind + "_other"] += 1; detail.append((f"{kind} 沒被這列挑到(挑到 {got})", rid, rel, line, note))
+json.dump({"tags": {f"{k[0]}:{k[1]}": v for k, v in tags.items()}, "picks": {f"{k[0]}:{k[1]}": v[0] for k, v in picks.items()}}, open(pts + ".json", "w"), ensure_ascii=False)
+print("列\tP\tP挑到\tE\tE挑到\tN\tN被挑")
+for rid in sorted(rows, key=lambda x: int(x[3:])):
+    c = rows[rid]
+    print(f"{rid}\t{c['P']}\t{c['P_picked']}\t{c['E']}\t{c['E_picked']}\t{c['N']}\t{c['N_picked']}")
+print()
+for d in detail: print(*d, sep="\t")

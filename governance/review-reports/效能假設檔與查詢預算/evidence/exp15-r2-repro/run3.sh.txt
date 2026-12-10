@@ -1,0 +1,22 @@
+#!/bin/sh
+# 實驗 15 第三支:折入後打算寫進計劃的兩段固定文字,實跑一次
+P="psql -X -w -q -At --csv -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate"
+export PGUSER=postgres PGDATABASE=postgres PGHOST=/var/run/postgresql
+psql -X -q -c "create extension if not exists pg_stat_statements" -c "create table orders(id int primary key, email text)" -c "insert into orders select g,'u'||g from generate_series(1,1000) g" -c "analyze orders" -c "create role ro_stats login" -c "grant pg_read_all_stats to ro_stats" -c "create role ro_plain login" -c "select pg_stat_statements_reset()" >/dev/null
+psql -X -q -At -c "select count(*) from orders where id=7" -c "/* a */ /* b */ select id from orders where id=8 limit 1" -c "DISCARD ALL" -c "(select 1) union (select 2)" -c "update orders set email='x' where id=9" -c "with t as (select 1) select * from t" -c "select id from orders where email='k' /* traceparent=00-abc */" >/dev/null
+printf -- '-- lead\nselect id from orders where id=10;\n' > /tmp/lead.sql; psql -X -q -At -f /tmp/lead.sql >/dev/null
+PRE="BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='1s'; SET LOCAL transaction_timeout='10s';"
+ROLE="select 'role', pg_has_role(current_user,'pg_read_all_stats','member'), (select rolsuper from pg_roles where rolname=current_user), exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind in ('r','p') and n.nspname not in ('pg_catalog','information_schema') and has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')) /* lumos-perf-assume */;"
+INFO="select 'info', dealloc, stats_reset, now() from pg_stat_statements_info /* lumos-perf-assume */;"
+stmt() { echo "select 'stmt', queryid, sum(calls)::bigint, sum(total_exec_time), max(max_exec_time), sum(rows)::bigint, lower(substring(min(query) from '^\s*(?:/\*.*?\*/\s*)*([A-Za-z]+)')), bool_or(query like '%lumos-perf-assume%'), $1 from pg_stat_statements where dbid=(select oid from pg_database where datname=current_database()) and queryid is not null group by queryid order by 4 desc limit 5000 /* lumos-perf-assume */;"; }
+END="select 'end' /* lumos-perf-assume */; COMMIT;"
+echo "## J1 累計統計那一段,不帶文字(postgres)"
+$P -c "$PRE $ROLE $INFO $(stmt "''") $END"; echo "rc=$?"
+echo "## J2 同一段,帶文字(截 2000 字)(ro_stats)"
+PGUSER=ro_stats $P -c "$PRE $ROLE $INFO $(stmt "left(min(query),2000)") $END" | cut -c1-230; echo "rc=$?"
+echo "## J3 沒有統計角色的帳號跑同一段(ro_plain)"
+PGUSER=ro_plain $P -c "$PRE $ROLE $INFO $(stmt "''") $END" | head -8; echo "rc=$?"
+echo "## J4 再跑一次,看工具自己那幾道有沒有被標出來(postgres)"
+$P -c "$PRE $ROLE $INFO $(stmt "''") $END" | grep -c ',t,$'; echo "rc=$?"
+echo "## J5 表大小那一段(ro_plain,沒有任何業務表權限)"
+PGUSER=ro_plain $P -c "$PRE select 'tbl', n.nspname||'.'||c.relname, c.reltuples::bigint, c.relpages from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind in ('r','p') and n.nspname not in ('pg_catalog','information_schema') and n.nspname not like 'pg_toast%' and n.nspname not like 'pg_temp%' order by c.relpages desc, 2 limit 2000 /* lumos-perf-assume */; $END"; echo "rc=$?"

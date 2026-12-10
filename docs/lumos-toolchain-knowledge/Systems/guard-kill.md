@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-10
-updated: 2026-12-05
+updated: 2026-12-07
 self_audit: gpt-5.6-sol/2026-10-07
 about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
 responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯與感染觀測四處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
@@ -86,12 +86,25 @@ summary: |-
   WHY:觀測時窗不為觀測預留總時限:取 min(--max-seconds 剩下的秒數, 600),不到 60 秒不觀測、每次編譯與合併呼叫前餘額不到 60 秒也不開跑,被時窗上限砍掉的呼叫記時間不夠(不記編不過或跑不乾淨);依觀測測試集合分批、一批一次合併呼叫、最多 6 次,讀觀測檔只算這一批的編號(一個存活的結果只來自它自己的守衛測試) [出處:[[Projects/選擇點存活分得開的輸入_計劃]]〈用詞〉觀測時窗、歸因] [因:預留會讓判殺掉少跑壞法;時間與環境類的 unobserved 不算進 RETIRE-IF] [不選:為觀測預留時間] [test:t_choice_infect_window]
   WHY:感染觀測幾支函式照複雜度上限拆成有名字的小步驟、行為不變:_InfectPrep 的 _apply 拆出 _compile_why(一次編譯的結果對應原因)與 _solo(依錯誤行列嫌疑、逐個單獨確認),_batches 拆出 _batch_gate(unsure、呼叫次數、時窗三道)與 _present(重讀觀測字樣),_call 拆出 _call_gate(開跑前的上限、清結果資料夾、截空觀測檔);_ChoiceKillRun._infect_run 拆出 _infect_eligible、_infect_req、_infect_guard;choice-kill 收尾的觀測呼叫點拆成 _choice_kill_infect;gov 計數拆出 _gov_choice_count_killed [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 實作後 lint-new 的 C901] [因:新增告警閘不放行新的複雜度超標,用拆函式而不是放行] [test:t_choice_infect_compile_drop]
   PITFALL:套觀測式那一次因時窗餘額不到 60 秒沒跑時,存活原本被記成「平台組沒進準備」 [出處:代碼審 code-選擇點存活分得開的輸入 r1 資源 R1、通才 G2] [根因:apply_compile 沒跑回 (None, {}, …),_apply 先看空的 ranges 就回傳、沒回報,落到 _infect_run 結尾的補記] [修法:每次 apply_compile 回來先判 None、還沒定案的記時間不夠] [test:t_choice_infect_apply_out_of_time]
-  PITFALL:感染觀測與合批編譯讀寫目標檔時若保留原換行(newline=""),CRLF 檔上以 \n 相接的多行身分 old 會對不上、被記成跟其他觀測重疊;單獨 \r(舊 Mac 換行)的檔照文字模式讀會被轉成 \n、而身分 old 仍帶 \r,屬已知不支援、記套不上 [出處:代碼審 code-選擇點存活分得開的輸入 r1 邊界 B1(誤判)、r2 正確性 C1 與邊界 B1、B2、r3 測試合約 T1 T5] [根因:_kt_sit_read_many 只把 \r\n 正規化成 \n 再算身分,目標檔要用同樣的文字模式讀才對得上] [修法:_KillCompileCore 讀寫、還原與 _choice_file_text 照 _kill_merge_apply 用文字模式] [test:t_choice_infect_crlf_apply]
+  PITFALL:感染觀測與合批編譯讀寫目標檔時若保留原換行(newline=""),CRLF 檔上以 \n 相接的多行身分 old 會對不上、被記成跟其他觀測重疊;單獨 \r(舊 Mac 換行)的檔照文字模式讀會被轉成 \n、而身分 old 仍帶 \r,屬已知不支援、記套不上 [出處:代碼審 code-選擇點存活分得開的輸入 r1 邊界 B1(誤判)、r2 正確性 C1 與邊界 B1、B2、r3 測試合約 T1 T5] [根因:_kt_sit_read_many 只把 \r\n 正規化成 \n 再算身分,目標檔要用同樣的文字模式讀才對得上] [修法:_KillCompileCore 讀寫、還原與 _choice_file_text 照 _kill_merge_apply 用文字模式] [防回歸:無 已作廢;換行改由本篇「套壞法寫回檔案時保留原檔的換行」那條 WHY 管,t_choice_infect_crlf_apply 移到那條] [status:superseded] [被取代:[[Projects/CSharp選擇點回指_計劃]]]
   WHY:_situation_rule_signals 多一個選用參數 debounce(秒,預設 0 行為不變):給了時跟上一個記下的訊號同號、在 debounce 秒內(monotonic)到的不記進 st.got、不叫回呼;choice-kill 平行的主程序給 2.0 [出處:[[Projects/選擇點變異平行_計劃]] 範圍 5;GNU coreutils timeout.c] [因:timeout 到期先送被監看的程序再送整個群組,主程序幾毫秒內收到兩個同號 SIGTERM,不該當成使用者再按一次而強制離開] [不選:主程序一律忽略第二個訊號(使用者真的再按一次時要能強制離開)] [代價:2 秒內真的連按兩次同一個訊號只算一次] [test:t_choice_kill_parallel_interrupt]
   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]壞法那一次逾時的結果列多帶 timeout_s(逾時上限 max(基準秒數×5, LUMOS_KILL_TIMEOUT_FLOOR) 無條件進位的整數秒,下限帶小數如 4.2 也進位成 5)、detail 以「逾時:壞版測試跑超過時限 N 秒」開頭;這一欄進三處白名單(on_row 交的列、result_out 的列、殺傷力帳本那筆,共用 _kill_timeout_field,沒逾時不帶);是不是 Gradle 不進這層的列(只有 choice-kill 的提示用得到,由它自己判)。還沒標成合約行的不變式:逾時仍是弱證據——verdict 照舊 timed_out_weak、choice-kill 記 no_result 不算殺掉、rc 2,訊息與 reason 字樣怎麼改都不動 verdict 與 rc [出處:2026-12-03 新 Android 小專案實驗 T14;設計審 design-選擇點變異回報修補 r1 架構對齊席] [因:原本只記 timed_out_weak,看不出是逾時、上限幾秒] [不選:把 gradle 欄放進共用層(只有一個讀者);逾時算殺掉(PIT、Stryker 算偵測到,但整條命令逾時可能是環境,選擇點變異加速第四段計劃也否決過)] [test:t_guard_kill_timeout_detail_secs]
   PITFALL:程式裡把選項名寫成帶引號的 diff 字樣(例如選項表的鍵)會被「取差異內容要帶防護旗標」的掃描測試當成 git 差異呼叫 [出處:2026-12-05 PR 260 CI 第 15–16 份紅;同型 2026-12-04 PR 253] [根因:掃描只看該行與後 3 行有沒有帶引號的 diff 字樣] [修法:選項鍵改名 diff_range] [防回歸:無 已作廢] [status:superseded] [被取代:[[Issues/防護掃描把字典鍵diff當成git取差異呼叫]]]
   WHY:共用的隔離工作樹在建樹途中被打斷時多補一次強制移除與 prune(新增告警閘的整專案命令也用這個工作樹,靠原本就有的目錄前綴與清掃對象參數分開自己的殘骸) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:git 建樹到一半被砍會留下登記但不完整的工作樹,下一次同名建樹會失敗] [test:t_cs_gate_project_interrupt_cleanup]
   WHY:scripts/lumos 每一處 git diff 都帶 --no-ext-diff(完整一個參數、直接寫在同一份清單或呼叫的位置參數、排在 diff 之後、在 -- 與 --end-of-options 之前、後面沒有 --ext-diff),只取檔名/統計的也不例外;掃描測試用語法樹找 diff,只排除字典鍵、下標、get/pop/setdefault 參數、比較式(含 in 右邊的清單),範圍取最內層那份清單或那次呼叫的位置參數 [出處:[[Issues/防護掃描把字典鍵diff當成git取差異呼叫]] 2026-12-05 三輪審查] [因:只取檔名的豁免靠列舉會輸出完整差異的旗標,實測 --stat -p、--unified=3、--binary、-pw 都會跑外部驅動器,連兩輪被繞;旗標對只取檔名的呼叫沒有副作用] [不選:補完整的危險旗標清單(同類第二次被打穿)] [代價:39 處呼叫多一個參數] [test:t_lumos_content_diffs_all_disable_external_drivers]
+  WHY:C# 專屬的跑法(關常駐編譯、打開結果檔與設記憶體上限的六個環境變數、暖身、壞法逾時改算、期限、讀結果檔歸因、開跑前檢查)只在「選擇點的兩個呼叫端明確打開」而且「專案宣告了 C# 平台」時生效,由 choice_run 參數傳進執行核心;一般的破壞測試指令與 Kotlin 平台除了兩處共用改動之外不變(合約測試閘 2026-12-07 起不在此列:它帶其中五個環境變數(不帶記憶體上限 DOTNET_GCHeapHardLimit:那是替跑壞法設的,合約測試跑正常程式,帶了只多一種假紅)、讀結果檔,見 [[Systems/bound-tests-gate]]〈C# 讀結果檔〉;它依 profile 名判 C#、含舊式預設,跟這行否決的「依平台名一律套用」不同——合約測試閘本來就以 profile 名查跑過證據、舊式預設的專案早就照 C# 判,這次只換證據來源、不擴大套用的專案;破壞測試指令原本沒有任何依 profile 分的行為,依 profile 名套用才會改到不相干的專案):寫檔保留換行(下面那條 WHY)、讀不了 UTF-8 的 .cs 目標記 drifted 不丟例外(查語言表 strict_utf8,下面那條 PITFALL) [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3 與設計審第三輪] [因:這幾段程式是一般破壞測試指令也共用的,而且沒宣告測試平台的專案預設就被當成 C# 平台,寫成「對 C# 平台」會改到不相干的專案] [不選:依平台名一律套用] [test:t_cs_choice_run_env]
+  WHY:選擇點那批的 _ChoiceCsRun.run 改走共用的 _cs_trx_run、_choice_run_row 的取列改走 _cs_lang_row、TreatNoTestsAsError 的偵測改用 _cs_treat_no_tests_on(值是 true 才講,=false 不再提醒);合約測試閘是 _choice_trx_read、_choice_cs_bound_hit、_choice_cs_no_result 與共用的 _cs_trx_run 的第二個使用者(讀法、比對與跑一次都共用,差異只在參數) [出處:[[Projects/CSharp綁定測試讀結果檔_計劃]] 範圍 1 與〈落地順序〉] [因:兩邊各寫一份跑法會各自漂;原本用子字串偵測,=false 也提醒是誤報] [不選:合約測試閘自己另寫一份建夾與讀檔] [test:t_bound_tests_cs_result_dir_per_run] [test:t_bound_tests_cs_treat_no_tests_hint] [test:t_cs_choice_run_env]
+  WHY:選擇點的 C# 跑法判「哪支測試紅了」讀測試平台自己產生的結構化結果檔(trx),用環境變數打開、不改寫使用者的指令;判的順序是逾時、編不過、沒有結果、歸因;只綁方法名而基準那次同名方法跑到兩個以上類別時算弱證據 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3 與設計審第三輪] [因:讀主控台文字連三輪被語系、安靜輸出、自訂顯示名稱、巢狀類別各打穿一次] [不選:掃主控台結果行、強制英文輸出] [test:t_cs_choice_attribution]
+  WHY:選擇點的 C# 跑法另帶 GC 堆積上限 `DOTNET_GCHeapHardLimit=100000000`(十六進位 4GB);使用者環境已經設了這個變數、它的 Percent 或 COMPlus_ 舊前綴的寫法(共四個名字,代碼審 r3 m1)任一個有值就不蓋(值是空白不算:.NET 當成沒設,code-CSharp型錄與業務選擇點 r1 c1),其餘幾個變數照舊以工具帶的為準(_CHOICE_RUN_ENV_USER_FIRST) [出處:代碼審 code-CSharp選擇點回指b r2 資源席;.NET 官方 GC 設定文件 https://learn.microsoft.com/dotnet/core/runtime-config/garbage-collector] [因:刪陳述類壞法可以讓測試一路吃記憶體(實測每秒約 1.7GB)直到逾時,同類工具 Stryker.NET 只靠逾時;使用者為大型方案自己調大的上限蓋掉會讓本來編得過的建置被砍] [不選:設低上限(會讓編譯失敗被誤判成壞法編不過)、新增設定鍵] [test:t_cs_choice_fix5_gc_heap_limit]
+  PITFALL:結果檔裡全是被跳過的測試(例如連線字串沒設定時的 SkippableFact)會被當成「有結果、沒有紅」而判存活 [出處:2026-12-06 實作階段對真實專案的盤點,190 支測試有 163 支是可跳過的] [根因:被跳過的結果也是一筆結果列,而且結果檔的計數欄把它寫成 0,不能信] [修法:被跳過的不算有結果,筆數自己數結果列;全部被跳過記跑不出結果並在原因列出筆數] [test:t_cs_choice_trx_corpus]
+  WHY:套壞法寫回檔案時保留原檔的換行(整檔 CRLF 的檔寫回仍是 CRLF),這是共用寫檔的改動,對一般的破壞測試指令也生效 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 5] [因:Windows 上寫的 C# 檔多半是 CRLF,寫回變 LF 會讓整支檔在差異裡每行都變、也讓編譯警告與行號對照失準] [不選:只在 C# 路徑保留、加開關讓一般破壞測試指令照舊寫 LF(換行保留跟語言無關,哪個語言的 CRLF 檔寫回變 LF 都一樣是錯)] [test:t_cs_choice_newlines,t_cs_choice_r1fix_crlf_shared_write,t_choice_infect_crlf_apply]
+  PITFALL:選擇點的 C# 跑法一個配方要跑暖身、基準、壞法三次 dotnet,停止檢查原本只在配方之間,按一次中斷後要等三次各自的上限才停 [出處:代碼審 code-CSharp選擇點回指 r1 資源席] [根因:暖身與基準在 _ChoiceCsRun.baseline 裡連著跑、基準之後直接套壞法,中間沒有問 should_stop] [修法:_choice_cs_stop_check 在暖身與基準之間、基準之後套壞法之前各問一次,回真就丟 _KillHalt 走既有停在配方之間的路;第二個訊號照舊由 choice-kill 的處理器強制結束] [test:t_cs_choice_r1fix_stop_between_runs]
+  PITFALL:不是 UTF-8 的 C# 原始檔(Big5、UTF-16)在套壞法時讀檔會丟例外讓整批中斷 [出處:[[Projects/CSharp選擇點回指_計劃]] 條款 S16 與 2026-12-06 實作回歸] [根因:C# 編譯器吃得下這些編碼,掃描之後才被換掉編碼的檔會走到讀檔] [修法:只對 C# 檔接住、記成對不上並說明編碼不是 UTF-8;其他語言的檔照舊往外丟,既有行為不變] [test:t_cs_choice_scan_scope]
+  PITFALL:開跑前檢查用列舉符號當選項名的邊界時,選項後面緊接右括號、分號、直線、&& 就放行(例 (dotnet test --no-build)、--blame-crash; true) [出處:2026-12-06 實作後第二次獨立找錯] [根因:邊界只列了空白、引號、等號、冒號] [修法:前後一個字不是英文字母、數字、底線、連字號就算邊界,前面是 ~ 例外;掛住傾印的值只要有一個不是 none 就擋] [test:t_cs_choice_fix2_cmd_boundaries]
+  PITFALL:綁定的測試被跳過、同一次有別支測試通過時,選擇點的 C# 跑法判成存活,實際是那支測試根本沒執行 [出處:2026-12-06 實作後第二次獨立找錯,真 .NET 9 專案重現] [根因:只在整次全部被跳過時才算沒有結果] [修法:看綁定的那一支有沒有一筆非跳過的結果;沒有時,離開碼不是 0 且有別支失敗照舊是弱證據,其餘記跑不出結果] [test:t_cs_choice_fix2_bound_skipped]
+  PITFALL:綁定名對到兩個以上類別的同名測試時,一個被跳過、另一個通過,選擇點的 C# 跑法判成存活 [出處:2026-12-06 另一個會談的最小 .NET 專案重現] [根因:看綁定那支有沒有被執行時,只要對到的任一筆跑過就算,同名的另一個類別替被跳過的那支頂了] [修法:對到兩個以上類別時要全部執行過才算;有一筆被跳過記跑不出結果並建議改綁 類別.方法] [test:t_cs_choice_fix3_same_name_skipped]
+  WHY:人裁(situation-rule)殺傷力沒過時,判定字樣經對照表不露內部字(error 寫跑不出結果、abort 寫基準不綠),下一步建議依判定分開講,原因句取逐列結果的 cs_why(殺傷力的 result_out 為此多帶 cs_why 與 compile_error) [出處:[[Projects/CSharp選擇點回指_計劃]] 實作階段補充 (j)] [因:原本一律講補強測試或帶 {method},跟被跳過、同名、編不過、等價對不上,照做會補錯地方] [test:t_cs_choice_fix4_wording]
+  PITFALL:外部語法樹工具對一支檔的輸出隨行數平方成長(長鏈式運算式、沒收尾的原始字串),兩萬行可吃到約 8GB [出處:2026-12-06 獨立找錯順帶挖到,主線就有] [根因:它把整支檔的全部命中先組在記憶體才寫出,每個命中帶一份節點原文] [修法:等它時監看子程序記憶體,超過約 1GB 收掉、那支檔照沒檢查到回報] [test:t_choice_scan_mem_cap]
 related:
   - "[[Projects/guard殺傷力驗證_計劃]]"
   - "[[Systems/check-t-sentinel]]"
@@ -126,6 +139,7 @@ verified_by:
   - "[[Verification/2026-11-26_選擇點變異加速第四段實驗專案實測]]"
   - "[[Verification/選擇點感染觀測式Kotlin實跑_2026-12-03]]"
   - "[[Verification/2026-12-03_選擇點平行前置量測]]"
+  - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
 about_code:
   - scripts/lumos
 ---
@@ -159,7 +173,7 @@ about_code:
 |---|---|---|
 | ok | 套上壞法、還原得回去,照常判殺得掉或沒殺掉 | 原文恰好一次 |
 | hits | drifted「old 命中 N 次」 | 原文 0 次或好幾次 |
-| undecodable | 讀檔時程式出錯、回傳碼 1 | 讀不成 UTF-8 |
+| undecodable | 讀檔時程式出錯、回傳碼 1;目標是語言表標嚴格 UTF-8 的語言(C# 的 `.cs`)時改記 drifted「編碼不是 UTF-8」([[Projects/CSharp選擇點回指_計劃]]) | 讀不成 UTF-8 |
 | malformed | error「test 名不合法」或程式出錯 | 不是物件、platform 是清單或物件、test 轉成字串後過不了名稱規則(`_test_name_ok`;2026-10-15 前是白名單)、file 不是字串或含 NUL(平台與 test 都過了才判);old 不是字串(讀得到檔時)、old 或 new 沒寫、new 不是字串或含寫不成 UTF-8 的替身字元(原文恰好一次時) |
 | path | 不預測 | 不是提交裡的正式路徑 |
 

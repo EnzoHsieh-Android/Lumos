@@ -6,6 +6,7 @@
 另外有一棵「祖先目錄叫 test 的正式碼」樣本,只該掃測試碼的規則對它不准命中。
 
 用法:python3 check.py [--sg <ast-grep 執行檔>] [--json]
+別的語言的參數模式:--choice-pack(選擇點型錄與規則包,見 choice_pack_main)、--alert-pack(告警規則包,見 alert_pack_main)。
 退出碼:0 全過、1 有問題、2 找不到 ast-grep。零依賴(只用標準庫)。
 """
 import hashlib
@@ -13,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +34,12 @@ MSG_MAX = 120          # 新增告警閘解析 SARIF 時把訊息截在 120 字
 REVIEW_FP_PREFIX = "review-fp-"   # 好例樣本裡記「語意覆核級或不接閘規則已知會誤報」的檔名開頭,改規則形狀時拿來對照
 CROSS_PREFIX = "cross-"          # 好例樣本裡放「別條規則的壞寫法、用來證明本條不重複報」的檔名開頭;好例的跨規則檢查略過它,但它一定要被別條規則命中
 SCAN_TIMEOUT = 120     # 一次掃描的上限(秒);正常不到一秒,卡住時不要拖到外層測試逾時
+ALERT_KT_ID_PREFIX = "kt-"   # 規則 id 前綴:Kotlin 現行,也是 --alert-pack 的 --id-prefix 預設(見檔尾 alert_pack_main)
+
+
+def _alert_code_re(code_prefix):
+    """訊息開頭的型錄代號樣式:code_prefix 是 None 時照 Kotlin 現行(任何大寫主題加數字,例 [API-15]);有給就只認那個前綴加數字(例 [SGC-1])。"""
+    return re.compile(r"\[([A-Z]+-\d+)\]" if code_prefix is None else r"\[(" + re.escape(code_prefix) + r"\d+)\]")
 # 好例「一段」= 頂格開頭的宣告(函式、類別、物件、介面、帶註記的宣告)
 _DECL_RE = re.compile(r"^(?:@|fun |suspend fun |private |internal |public |class |data class |object |interface |abstract |open |sealed |enum |val |var |inline )")
 # 檢查會談暫存區路徑(型錄落地時要拿掉)
@@ -64,13 +72,38 @@ def _files_block_is_test_only(doc):
     return bool(re.search(r"src/(test|androidTest|testFixtures)", block)) and "src/main" not in block
 
 
-def load_rules():
-    """讀四個規則目錄 → [{id, severity, message, dir, file, test_only, ignores}];同一檔多份文件以 --- 分隔。
-    ignores 是那份文件 `ignores:` 用引號括住的路徑清單,單行 `[...]` 與多行 `- '...'` 兩種寫法都讀(沒寫就是空清單)。"""
+def _read_rule_file(f, who, errors):
+    """讀一支規則檔的全文。errors 是 None 時讀不了就讓例外往上丟(Kotlin 整套與選擇點包的原行為);
+    是清單時記一筆 (who, 問題) 並回 None:不是一般檔的(具名管道這類)不去開,不是 UTF-8、讀不到的各記原因。"""
+    try:
+        if errors is not None and not stat.S_ISREG(os.stat(f).st_mode):   # 具名管道、裝置、資料夾:去讀會卡住或讀不了,不讀
+            errors.append((who, "規則檔不是一般檔(具名管道、裝置、資料夾這類不讀)"))
+            return None
+        return f.read_text(encoding="utf-8")
+    except UnicodeDecodeError as e:
+        if errors is None:
+            raise
+        errors.append((who, f"規則檔不是 UTF-8:第 {e.start} 個位元組讀不了({e.reason})"))
+    except OSError as e:
+        if errors is None:
+            raise
+        errors.append((who, f"讀不到規則檔({e.__class__.__name__}:{e.strerror or e})"))
+    return None
+
+
+def _load_rule_dirs(root, levels, errors=None):
+    """讀 root 底下各級規則目錄 → [{id, severity, message, dir, config, file, test_only, ignores}];同一檔多份文件以 --- 分隔。
+    ignores 是那份文件 `ignores:` 用引號括住的路徑清單,單行 `[...]` 與多行 `- '...'` 兩種寫法都讀(沒寫就是空清單)。
+    Kotlin 整套(load_rules)與 --alert-pack(alert_load_rules)共用這一套讀法,規則檔的寫法規矩只有一份。
+    errors 不傳(None)時行為跟原本一樣:讀不了就讓例外往上丟。傳一個清單時(只有 --alert-pack 傳):讀不了、不是 UTF-8 的檔
+    記一筆 (級別目錄/檔名, 問題) 後跳過;不是一般檔的(具名管道這類)也記一筆、不去開。這裡認不到的規則(別的副檔名、子資料夾、id 寫法不同)由 _alert_loaded_problems 向掃描工具對。"""
     rules = []
-    for d, cfg in CONFIGS:
-        for f in sorted((HERE / d).glob("*.yml")):
-            for doc in re.split(r"^---\s*$", f.read_text(encoding="utf-8"), flags=re.M):
+    for d, cfg in levels:
+        for f in sorted((root / d).glob("*.yml")):
+            whole = _read_rule_file(f, f"{d}/{f.name}", errors)
+            if whole is None:
+                continue
+            for doc in re.split(r"^---\s*$", whole, flags=re.M):
                 m = re.search(r"^id:\s*(\S+)", doc, re.M)
                 if not m:
                     continue
@@ -86,6 +119,11 @@ def load_rules():
                               "test_only": _files_block_is_test_only(doc),
                               "ignores": re.findall(r"['\"]([^'\"]+)['\"]", ign.group(1)) if ign else []})
     return rules
+
+
+def load_rules():
+    """讀 Kotlin 包四個規則目錄(_load_rule_dirs)。"""
+    return _load_rule_dirs(HERE, CONFIGS)
 
 
 def catalog_ids():
@@ -241,7 +279,8 @@ _DT_ROW_RE = r"^\|\s*D-\d+\s*\|"
 def section_table(text, title, id_re, need, label, tag):
     """型錄依節名讀一張表 → (表頭 {欄名: 位置} 或 None, [(列號, 格子清單)], 問題 [(列號或 tag, 原因)])。
     節從「## <title>」到下一個「## 」(_section 同一套);表頭照 _table_header 依欄名取欄(欄位順序可以換);資料列是 id_re 對得上的行,
-    欄位數跟表頭不同的列報出來、不收。情境決策表(dt_table)、〈選擇點表〉與〈乾節點規則〉(choice_tables)都走這一支
+    欄位數跟表頭不同的列報出來、不收。情境決策表(dt_table)、〈選擇點表〉與〈乾節點規則〉(choice_tables)、
+    --alert-pack 的〈告警型錄〉(alert_catalog_problems)都走這一支
     ([[Projects/改動選擇點都要有需求守住_計劃]]〈用詞〉讀表:dt_table 一般化成依節名讀,決策表行為不變)。"""
     sec = _section(text, title)
     if sec is None:
@@ -1408,9 +1447,21 @@ TEMPLATE_HEADING_RE = re.compile(r"^## (T\d+)(?:[ \t]|$)")   # 範本檔一組�
 # 照 Google 差異式變異測試(論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 ):每列一條 ast-grep 規則
 # (`configs/ast-grep/kotlin-choice/`,規則 id 就是列號),選擇點表每列是論文表 1 那種一對一機械壞法,乾節點規則照論文 3.1、附錄 A。
 # scripts/lumos 經 _kt_pack_check 借 choice_tables 讀表(讀表只有這一套,同 dt_table)。
+# 兩個語言共用這一套讀表與核對([[Projects/CSharp選擇點回指_計劃]] 範圍 4「型錄自檢」):Kotlin 是預設值(下面的 CHOICE、列號前綴 C-/A-、樣本副檔名 .kt、
+# CHOICE_FIRST_CAND);別的語言由呼叫端把型錄路徑、規則包目錄、列號前綴、樣本副檔名、「排第一」對照表當參數傳進來(choice_tables、choice_pack_problems),
+# 那些值放在 scripts/lumos 的語言表,不放這支檔。模組載入時只定義常數與函式,不讀任何型錄(別的語言的型錄壞了不影響載入,情境決策表也經這支讀)。
 CHOICE = Path(__file__).resolve().parent.parent / "kotlin-choice"   # 照這支檔的真實位置找(規則包複本只換 HERE,選擇點規則照讀真的那份)
 CHOICE_TITLE, ARID_TITLE = "選擇點表", "乾節點規則"
-_CHOICE_ROW_RE, _ARID_ROW_RE = r"^\|\s*C-\d+\s*\|", r"^\|\s*A-\d+\s*\|"
+CHOICE_PREFIX, ARID_PREFIX, CHOICE_SAMPLE_EXT = "C-", "A-", ".kt"   # Kotlin 的列號前綴與樣本副檔名(各函式的預設值)
+
+
+def _choice_row_re(prefix):
+    """列號前綴 → 那張表資料列的正規式(行首 `| <前綴><數字> |`);`C-` 不會對到 `CS-1`(前綴後面要直接接數字)。"""
+    return r"^\|\s*" + re.escape(prefix) + r"\d+\s*\|"
+
+
+_CHOICE_ROW_RE, _ARID_ROW_RE = _choice_row_re(CHOICE_PREFIX), _choice_row_re(ARID_PREFIX)
+_CHOICE_ANY_ID_ROW_RE = re.compile(r"^\|\s*([A-Za-z]+-[0-9]+)\s*\|")   # 長得像資料列(任何前綴);前綴不是預設值的表拿它抓「列號前綴用錯」的列
 _CHOICE_HEADER = ("列號", "類別", "ast-grep 規則", "錨點", "候選壞法", "型別前提", "需補的 import", "對應決策表", "為什麼行為不同", "出處")
 _ARID_HEADER = ("列號", "ast-grep 規則", "乾的範圍", "論文對應節", "為什麼沒用", "加入日期與依據")
 # 論文表 1 的五個運算子 + API 兄弟寫法 + 第二批的 null-safety 運算子(NUL);順序也是 lumos 洗牌前的基準順序(NUL 加在尾端,不動第一版的相對順序)
@@ -1435,6 +1486,10 @@ CHOICE_KILL_HINTS = {
 }
 # 「整個呼叫」是第三批([[Projects/選擇點表第三批業務情境寫法_計劃]]〈用詞〉):樣式命中整個呼叫、$A 是接收者;加在尾端,不動既有順序
 CHOICE_ANCHORS = ("運算子", "運算元起始", "陳述起始", "方法名", "安全呼叫符", "引數", "整個呼叫")
+# 「條件存取符」([[Projects/CSharp選擇點回指_計劃]] 範圍 5):規則命中整個條件存取運算式(從接收者開頭起算)、`$A` 是接收者,錨點是 `$A` 結尾往後跳過空白
+# (含換行)的第一個 `?.`,壞法把這兩個字元原地換成 `!.`。錨點詞表兩個語言共用(_choice_row 認 CHOICE_ANCHORS 加這一組);
+# 另放一個常數、不直接接在 CHOICE_ANCHORS 尾端,是因為既有測試釘住 CHOICE_ANCHORS 恰好是上面七個值
+CHOICE_ANCHORS_MORE = ("條件存取符",)
 _CHOICE_RETIRED_RE = re.compile(r"^已撤列號[:\uff1a](.*)$")   # 〈選擇點表〉說明段一行(半形或全形冒號):撤掉的列號不准再出現在表或規則 id(列號不重用)
 CHOICE_PRECONDITIONS = ("(無)", "運算元有 null 字面值", "運算元是字串")   # 論文 3.2.1 事前擋編不過的壞法;語法樹沒有型別,只能用語法情境近似
 CHOICE_SPECIALS = {"(刪掉)": "delete", "(拿掉呼叫)": "drop_call"}
@@ -1476,8 +1531,9 @@ def _choice_row(rid, get):
     cat, anchor, pre = get("類別"), get("錨點"), get("型別前提")
     if cat not in CHOICE_CATEGORIES:
         probs.append(f"類別要是 {'、'.join(CHOICE_CATEGORIES)} 之一,這裡是「{cat}」")
-    if anchor not in CHOICE_ANCHORS:
-        probs.append(f"錨點要是 {'、'.join(CHOICE_ANCHORS)} 之一,這裡是「{anchor}」")
+    anchors = CHOICE_ANCHORS + CHOICE_ANCHORS_MORE
+    if anchor not in anchors:
+        probs.append(f"錨點要是 {'、'.join(anchors)} 之一,這裡是「{anchor}」")
     if pre not in CHOICE_PRECONDITIONS:
         probs.append(f"型別前提要是 {'、'.join(CHOICE_PRECONDITIONS)} 之一,這裡是「{pre}」")
     cands, special, why = _choice_candidates(get("候選壞法"))
@@ -1530,25 +1586,34 @@ def _choice_rules_match(rows, rules_dir, sub, tag):
     return out
 
 
-def choice_tables(text, rules_dir=None):
+def choice_tables(text, rules_dir=None, *, choice_prefix=CHOICE_PREFIX, arid_prefix=ARID_PREFIX, first_cand=None, first_required=False,
+                  import_free=False):
     """型錄全文 → ({"choice": [選擇點列], "arid": [乾節點列]}, 問題 [(列號或 <選擇點表>/<乾節點規則>, 原因)])。
     兩節都依節名讀(section_table);列號不是半形數字不帶前導零(C-<n>、A-<n>)、列號重複、欄位壞、類別/錨點/型別前提不在固定詞表、候選空白都報;給了 rules_dir
-    (預設 CHOICE)再核列號跟規則檔對得上。scripts/lumos 讀到任何問題就整張表不用(表壞要擋並指出哪一列,S23)。"""
+    (預設 CHOICE)再核列號跟規則檔對得上。scripts/lumos 讀到任何問題就整張表不用(表壞要擋並指出哪一列,S23)。
+    別的語言([[Projects/CSharp選擇點回指_計劃]] 範圍 4;不傳就是 Kotlin,結果跟加參數前相同):choice_prefix、arid_prefix 是兩張表的列號前綴(C# 是 `CS-`、`CA-`);
+    first_cand 是「排第一」對照表 {列號: 樣板}(不傳用 CHOICE_FIRST_CAND);first_required 為真時每個比較列(類別 ROR、候選不只一個)都要在對照表裡有項目;
+    import_free 為真時「需補的 import」欄不是「(無)」的列報問題。前綴不是預設值時,節裡長得像資料列、前綴卻不是這張表的列(例如 C# 表裡寫 `C-7`)也報
+    (預設前綴的表照舊不看這種行)。類別、錨點、型別前提的詞表與等級、提示兩張表兩個語言共用。"""
     rules_dir = CHOICE if rules_dir is None else rules_dir
     out = {"choice": [], "arid": [], "categories": list(CHOICE_CATEGORIES), "tiers": dict(CHOICE_TIERS), "hints": dict(CHOICE_KILL_HINTS)}
     probs = _choice_tier_problems() + _choice_hint_problems()
-    for key, title, id_re, need, mk, sub in (("choice", CHOICE_TITLE, _CHOICE_ROW_RE, _CHOICE_HEADER, _choice_row, "rules-choice"),
-                                             ("arid", ARID_TITLE, _ARID_ROW_RE, _ARID_HEADER, _arid_row, "rules-arid")):
+    foreign = (choice_prefix, arid_prefix) != (CHOICE_PREFIX, ARID_PREFIX)
+    for key, title, prefix, need, mk, sub in (("choice", CHOICE_TITLE, choice_prefix, _CHOICE_HEADER, _choice_row, "rules-choice"),
+                                             ("arid", ARID_TITLE, arid_prefix, _ARID_HEADER, _arid_row, "rules-arid")):
         tag = f"<{title}>"
+        id_re = _choice_row_re(prefix)
         hdr, cells, p = section_table(text, title, id_re, need, title, tag)
         probs += p
         if hdr is None:
             continue
+        if foreign:
+            probs += _choice_foreign_rows(text, title, id_re, prefix)
         seen = set()
         for rid, c in cells:
             # 列號只認半形數字、不帶前導零,同撤號那一行(列號比對靠字串相等,C-040、全形數字跟 C-40 比不上,規則 id 跟著寫就繞過撤號;代碼審 r4 g1)
-            if not re.fullmatch(r"[CA]-[1-9][0-9]*", rid):
-                probs.append((rid, f"列號要寫成 {rid[:2]}<n>(半形數字、不帶前導零),這裡是「{rid}」"))
+            if not re.fullmatch(re.escape(prefix) + r"[1-9][0-9]*", rid):
+                probs.append((rid, f"列號要寫成 {prefix}<n>(半形數字、不帶前導零),這裡是「{rid}」"))
                 continue
             if rid in seen:
                 probs.append((rid, "列號重複"))
@@ -1556,33 +1621,51 @@ def choice_tables(text, rules_dir=None):
             seen.add(rid)
             row, rp = mk(rid, lambda name, c=c, hdr=hdr: c[hdr[name]])
             probs += [(rid, x) for x in rp]
+            if row and import_free and row.get("import") is not None:
+                probs.append((rid, f"需補的 import 這張表一律寫「(無)」(這個語言沒有補 import 的做法),這裡是「{row['import']}」"))
             if row:
                 out[key].append(row)
         if not cells:
             probs.append((tag, f"〈{title}〉一列都沒有"))
         if rules_dir is not False:
             probs += _choice_rules_match(out[key], rules_dir, sub, tag)
-    probs += _choice_retired_problems(text, out["choice"], rules_dir)
-    first, fp = _choice_first_cand(out["choice"])
+    probs += _choice_retired_problems(text, out["choice"], rules_dir, choice_prefix)
+    first, fp = _choice_first_cand(out["choice"], first_cand, first_required)
     out["first"] = first
     probs += fp
     return out, probs
 
 
-def _choice_first_cand(rows):
+def _choice_foreign_rows(text, title, id_re, prefix):
+    """前綴不是預設值的表:節裡長得像資料列(`| <字母>-<數字> |`)、前綴卻不是這張表的列 → 問題清單(列號前綴用錯;不報的話那一列會被靜默略過)。"""
+    sec = _section(text, title) or ""
+    return [(m.group(1), f"〈{title}〉的列號前綴要是 {prefix},這裡是「{m.group(1)}」")
+            for m in (_CHOICE_ANY_ID_ROW_RE.match(ln) for ln in sec.splitlines() if not re.match(id_re, ln)) if m]
+
+
+def _choice_first_cand(rows, first_cand=None, required=False):
     """CHOICE_FIRST_CAND 對讀好的列 → (起作用的 {列號: 樣板}, 問題 [(<選擇點表>, 原因)])(Projects/選擇點變異回報修補_計劃〈做法〉4)。
     只看表裡有、類別是 ROR 的列號:值不在那一列候選裡報問題(整張表判壞,同 CHOICE_TIERS);表裡沒有或不是 ROR 的鍵不起作用、不回報
-    (撤列與只帶別類的合成型錄不連帶判壞)。要看解析後的列,所以放在讀完列之後。"""
+    (撤列與只帶別類的合成型錄不連帶判壞)。要看解析後的列,所以放在讀完列之後。
+    first_cand 有傳時改用它(別的語言的對照表,鍵是那個語言的列號;不是 {字串: 字串} 報問題、當成空的);required 為真時每個比較列
+    (類別 ROR、候選不只一個:`==`、`!=` 只有一個候選不算)都要有項目,沒有就報([[Projects/CSharp選擇點回指_計劃]] 範圍 4)。"""
     tag, out, probs = f"<{CHOICE_TITLE}>", {}, []
     by = {r["id"]: r for r in rows}
-    for rid, tpl in CHOICE_FIRST_CAND.items():
+    src, name = (CHOICE_FIRST_CAND, "CHOICE_FIRST_CAND") if first_cand is None else (first_cand, "「排第一」對照表")
+    if first_cand is not None and (not isinstance(src, dict) or any(type(k) is not str or type(v) is not str for k, v in src.items())):
+        probs.append((tag, f"{name}要是 {{列號: 樣板}}(兩邊都是字串),這裡是 {src!r}"))
+        src = {}
+    for rid, tpl in src.items():
         row = by.get(rid)
         if row is None or row["category"] != "ROR":
             continue
         if tpl not in row["candidates"]:
-            probs.append((tag, f"CHOICE_FIRST_CAND 的 {rid} 是 {tpl!r},不在那一列的候選裡({'、'.join(row['candidates'])})"))
+            probs.append((tag, f"{name} 的 {rid} 是 {tpl!r},不在那一列的候選裡({'、'.join(row['candidates'])})"))
             continue
         out[rid] = tpl
+    if required:
+        probs += [(tag, f"比較列 {r['id']} 在{name}裡沒有項目(邊界互換要排第一;對照表以列號為鍵,別的語言的對照表不生效)")
+                  for r in rows if r["category"] == "ROR" and len(r["candidates"]) > 1 and r["id"] not in src]
     return out, probs
 
 
@@ -1618,10 +1701,11 @@ def _choice_hint_problems():
     return out
 
 
-def _choice_retired(text):
+def _choice_retired(text, prefix=CHOICE_PREFIX):
     """〈選擇點表〉說明段的「已撤列號:」那一行 → (撤掉的列號集合, 問題或 None)。這一節沒有提到「已撤列號」視同空;寫「(無)」是空;
     其餘只准列號(C-<n>,半形數字、不帶前導零)與「、」「,」空白分隔。這一節裡提到「已撤列號」的行只准恰好一行、而且頂格寫成 `已撤列號:…`(冒號半形全形都認),
-    多一行、前面帶清單符號或粗體都報看不懂——認不出來時不當成沒有,免得撤列守衛靜默失效(代碼審 code-選擇點第二批 r1 b2 g1)。"""
+    多一行、前面帶清單符號或粗體都報看不懂——認不出來時不當成沒有,免得撤列守衛靜默失效(代碼審 code-選擇點第二批 r1 b2 g1)。
+    prefix 是這張表的列號前綴(預設 Kotlin 的 C-;別的語言傳自己的,例如 CS-)。"""
     i = text.find(f"\n## {CHOICE_TITLE}")
     if i < 0:
         return set(), None
@@ -1631,22 +1715,23 @@ def _choice_retired(text):
         return set(), None
     m = _CHOICE_RETIRED_RE.match(lines[0].strip()) if len(lines) == 1 and lines[0] == lines[0].lstrip() else None
     if not m:
-        return set(), ("〈選擇點表〉提到「已撤列號」的行要恰好一行、頂格寫成「已撤列號:(無)」或「已撤列號:C-<n>、C-<n>」,"
+        return set(), (f"〈選擇點表〉提到「已撤列號」的行要恰好一行、頂格寫成「已撤列號:(無)」或「已撤列號:{prefix}<n>、{prefix}<n>」,"
                        f"這裡是:{' / '.join(ln.strip()[:60] for ln in lines[:3])}")
     val = m.group(1).strip()
     if val == "(無)":
         return set(), None
     # 列號只認半形數字、不帶前導零(\d 也收全形數字,C-040 跟表裡的 C-40 字串比不上,撤號守衛會靜默漏擋;代碼審 r3 b1)
-    ids = re.findall(r"C-[1-9][0-9]*", val)
-    if not ids or re.sub(r"C-[1-9][0-9]*|[、,,\s]", "", val):
-        return set(), f"已撤列號那一行要寫「(無)」或列號(C-<n>,用「、」分隔),這裡是「{val}」"
+    one = re.escape(prefix) + r"[1-9][0-9]*"
+    ids = re.findall(one, val)
+    if not ids or re.sub(one + r"|[、,,\s]", "", val):
+        return set(), f"已撤列號那一行要寫「(無)」或列號({prefix}<n>,用「、」分隔),這裡是「{val}」"
     return set(ids), None
 
 
-def _choice_retired_problems(text, rows, rules_dir):
+def _choice_retired_problems(text, rows, rules_dir, prefix=CHOICE_PREFIX):
     """列號不重用(第二批計劃範圍 4;ESLint 停用的規則留著不另作他用 https://eslint.org/docs/v8.x/use/rule-deprecation ):
     已撤列號出現在表裡或 rules-choice/ 的規則 id → 擋並指出列號。rules_dir 是 False 時不看規則檔。"""
-    retired, why = _choice_retired(text)
+    retired, why = _choice_retired(text, prefix)
     out = [(f"<{CHOICE_TITLE}>", why)] if why else []
     out += [(r["id"], f"{r['id']} 已撤(說明段「已撤列號:」那一行),列號不准重用") for r in rows if r["id"] in retired]
     if rules_dir is not False and retired:
@@ -1655,10 +1740,10 @@ def _choice_retired_problems(text, rows, rules_dir):
     return out
 
 
-def _choice_sample_marks(samples_dir):
-    """樣本檔的行尾標記 → [(檔名, 行號, HIT/MISS, 規則 id)]。"""
+def _choice_sample_marks(samples_dir, ext=CHOICE_SAMPLE_EXT):
+    """樣本檔的行尾標記 → [(檔名, 行號, HIT/MISS, 規則 id)]。ext 是樣本副檔名(預設 Kotlin 的 .kt;C# 傳 .cs)。"""
     out = []
-    for f in sorted(Path(samples_dir).glob("*.kt")):
+    for f in sorted(Path(samples_dir).glob("*" + ext)):
         for i, ln in enumerate(f.read_text(encoding="utf-8").split("\n"), 1):
             m = _CHOICE_SAMPLE_MARK.search(ln)
             if m:
@@ -1666,36 +1751,45 @@ def _choice_sample_marks(samples_dir):
     return out
 
 
-def choice_sample_mark_problems(tables, rules_dir=None):
+def choice_sample_mark_problems(tables, rules_dir=None, ext=CHOICE_SAMPLE_EXT):
     """樣本行尾標記(HIT 或 MISS)指向表裡沒有的列號 → 問題清單(第二批計劃範圍 4)。不用 ast-grep:撤列時漏拿的 MISS 標記
     在 choice_sample_problems 裡兩邊都判「沒命中」不會報,要在這裡單獨查。"""
     rules_dir = Path(CHOICE if rules_dir is None else rules_dir)
     known = {r["id"] for r in tables.get("choice", [])} | {r["id"] for r in tables.get("arid", [])} | {CHOICE_SYNTAX_RULE}
-    return [(rid, f"樣本 {f} 第 {ln} 行標 {kind} {rid},表裡沒有這一列") for f, ln, kind, rid in _choice_sample_marks(rules_dir / "samples")
+    return [(rid, f"樣本 {f} 第 {ln} 行標 {kind} {rid},表裡沒有這一列") for f, ln, kind, rid in _choice_sample_marks(rules_dir / "samples", ext)
             if rid not in known]
 
 
-def choice_sample_problems(sg, tables, rules_dir=None):
+def choice_sample_problems(sg, tables, rules_dir=None, ext=CHOICE_SAMPLE_EXT, strict=False):
     """選擇點與乾節點規則對樣本跑一次(計劃〈範圍〉6)→ 問題清單。樣本在 <rules_dir>/samples/*.kt,行尾 `// HIT <列號…>` 要有那條規則的節點
     從這一行開始、`// MISS <列號…>` 要沒有;每個選擇點列至少一個 HIT、每個乾節點列至少一個 HIT 與一個 MISS。sg 是 None(沒裝 ast-grep)
-    回一筆「沒檢查到」。"""
+    回一筆「沒檢查到」。
+    ext 是樣本副檔名(ast-grep 靠它認語言)。strict 為真時多三項([[Projects/CSharp選擇點回指_計劃]] 範圍 4、5;C# 開,Kotlin 預設不開、結果不變):
+    每個選擇點列也要有一個 MISS;需要運算元的列每個命中都要帶回後設變數(_choice_operand_problems);「條件存取符」那一列每個標 HIT 的位置都要定位得到 `?.`。"""
     rules_dir = Path(CHOICE if rules_dir is None else rules_dir)
     if not sg:
         return [("<choice-samples>", "選擇點規則樣本沒檢查到(沒裝 ast-grep)")]
     samples = rules_dir / "samples"
-    got = _choice_scan_lines(sg, rules_dir / "sgconfig.yml", samples)
+    hits = _choice_scan_hits(sg, rules_dir / "sgconfig.yml", samples) if strict else None
+    got = _choice_scan_lines(sg, rules_dir / "sgconfig.yml", samples) if hits is None else {(Path(h["file"]).name, h["rule"], h["line"]) for h in hits}
     if got is None:
         return [("<choice-samples>", "選擇點規則掃樣本跑不起來(掃描逾時或 ast-grep 跑不起來)")]
-    marks = _choice_sample_marks(samples)
+    marks = _choice_sample_marks(samples, ext)
     out = [(rid, f"樣本 {f} 第 {ln} 行標 {kind}," + ("規則沒有節點從這一行開始" if kind == "HIT" else "規則卻有節點從這一行開始"))
            for f, ln, kind, rid in marks if (kind == "HIT") != ((f, rid, ln) in got)]
     for r in tables.get("choice", []):
-        if not any(k == "HIT" and x == r["id"] for _f, _l, k, x in marks):
-            out.append((r["id"], "樣本沒有這一列的 HIT"))
+        for k in ("HIT", "MISS") if strict else ("HIT",):
+            if not any(kk == k and x == r["id"] for _f, _l, kk, x in marks):
+                out.append((r["id"], f"樣本沒有這一列的 {k}"))
     for r in tables.get("arid", []):
         for k in ("HIT", "MISS"):
             if not any(kk == k and x == r["id"] for _f, _l, kk, x in marks):
                 out.append((r["id"], f"樣本沒有這一列的 {k}"))
+    if strict:
+        if hits is None:
+            out.append(("<choice-samples>", "選擇點規則掃樣本讀不到後設變數(運算元與條件存取符兩項沒檢查到)"))
+        else:
+            out += _choice_operand_problems(hits, tables, marks, samples)
     return out
 
 
@@ -1703,6 +1797,132 @@ def _choice_scan_lines(sg, cfg, target):
     """跑一次選擇點設定 → {(檔名, 規則 id, 節點起始行(1 起))} 或 None(跑不起來、逾時、輸出讀不懂)。"""
     got = scan_ranges(sg, None, target, config_path=cfg)
     return None if got is None else {(Path(f).name, rid, a) for rid, f, a, _b in got}
+
+
+def _choice_scan_hits(sg, cfg, target):
+    """跑一次選擇點設定、連後設變數一起讀 → [{"rule", "file", "line"(1 起), "s", "e"(UTF-8 位元組位移), "mv": {名: (起, 迄)}}] 或 None
+    (跑不起來、逾時、輸出讀不懂;同 scan_ranges 的判法)。讀法跟 scripts/lumos 的 _choice_scan_parse 看的是同一批欄位:引擎拿得到什麼,這裡就核什麼。"""
+    if _TIMED_OUT[0]:
+        return None
+    try:
+        r = subprocess.run([sg, "scan", "--config", str(cfg), "--json=stream", str(target)], capture_output=True, text=True, cwd=str(HERE),
+                           timeout=SCAN_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        _TIMED_OUT[0] = True
+        return None
+    except OSError:
+        return None
+    if r.returncode not in (0, 1):
+        return None
+    out = []
+    for ln in r.stdout.splitlines():
+        if not ln.strip():
+            continue
+        try:
+            d = json.loads(ln)
+            rg = d["range"]
+            out.append({"rule": str(d["ruleId"]), "file": str(d["file"]), "line": int(rg["start"]["line"]) + 1,
+                        "s": int(rg["byteOffset"]["start"]), "e": int(rg["byteOffset"]["end"]),
+                        "mv": {k: (int(v["range"]["byteOffset"]["start"]), int(v["range"]["byteOffset"]["end"]))
+                               for k, v in ((d.get("metaVariables") or {}).get("single") or {}).items()}})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+    return out
+
+
+CHOICE_COND_ANCHOR = "條件存取符"
+
+
+def _choice_row_needs(row):
+    """這一列的壞法要規則帶回哪幾個後設變數 → 集合。候選樣板寫到的 `$A`、`$B`;錨點是運算子的二元列(類別不是 UOI)一定要 `$A`、`$B`
+    (運算子靠兩個運算元中間那一段找);條件存取符與整個呼叫要 `$A`(接收者)。只寫節點種類加正則的規則命中位置一樣、卻不回傳運算元,引擎沒東西可換。"""
+    need = {k for k in ("A", "B") if any("$" + k in t for t in row["candidates"])}
+    if row["anchor"] == "運算子" and row["category"] != "UOI":
+        need |= {"A", "B"}
+    if row["anchor"] in (CHOICE_COND_ANCHOR, "整個呼叫"):
+        need.add("A")
+    return need
+
+
+def choice_cond_access_at(b, hit):
+    """「條件存取符」錨點的定位(計劃範圍 5):命中範圍內,從 `$A` 的結尾往後跳過空白(含換行),第一個 `?.` 的位元組位移;
+    沒有 `$A`、或跳過空白之後不是 `?.`(中間夾了註解、`a?[0]` 索引形式)回 None。b 是樣本檔的位元組、hit 是 _choice_scan_hits 的一筆。"""
+    a = hit["mv"].get("A")
+    if a is None:
+        return None
+    k = a[1]
+    while k < hit["e"] and b[k:k + 1] in (b" ", b"\t", b"\r", b"\n", b"\f", b"\v"):
+        k += 1
+    return k if b[k:k + 2] == b"?." and k + 2 <= hit["e"] else None
+
+
+def _choice_operand_problems(hits, tables, marks, samples):
+    """strict 的兩項 → 問題清單:①需要運算元的列(_choice_row_needs),樣本裡每個命中都要帶回那幾個後設變數;②錨點是條件存取符的列,
+    每個標 HIT 的那一行上,那條規則的每個命中都要定位得到 `?.`(choice_cond_access_at)。同一列同一行只報一次。"""
+    rows = {r["id"]: r for r in tables.get("choice", [])}
+    out, seen, cache = [], set(), {}
+    hit_lines = {(f, ln, rid) for f, ln, kind, rid in marks if kind == "HIT"}
+    for h in hits:
+        row = rows.get(h["rule"])
+        if row is None:
+            continue
+        name = Path(h["file"]).name
+        miss = sorted(_choice_row_needs(row) - set(h["mv"]))
+        if miss and (h["rule"], name, h["line"], "mv") not in seen:
+            seen.add((h["rule"], name, h["line"], "mv"))
+            why = (f"樣本 {name} 第 {h['line']} 行的命中沒有帶回 {'、'.join('$' + k for k in miss)}"
+                   "(需要運算元的列要用帶外框程式的樣式加選擇器寫;只寫節點種類加正則拿不到運算元)")
+            out.append((h["rule"], why))
+        if row["anchor"] == CHOICE_COND_ANCHOR and (name, h["line"], h["rule"]) in hit_lines and (h["rule"], name, h["line"], "at") not in seen:
+            if name not in cache:
+                try:
+                    cache[name] = (Path(samples) / name).read_bytes()
+                except OSError:
+                    cache[name] = b""
+            if choice_cond_access_at(cache[name], h) is None:
+                seen.add((h["rule"], name, h["line"], "at"))
+                out.append((h["rule"], f"樣本 {name} 第 {h['line']} 行標 HIT,但從 $A 結尾往後跳過空白找不到 ?.(條件存取符定位不到:中間夾了註解,或規則沒帶回 $A)"))
+    return out
+
+
+_CHOICE_HEAD_COUNT_RE = re.compile(r"^(?:[-*]\s*)?選擇點表[::](\d+) 列[;;]乾節點規則[::](\d+) 列", re.MULTILINE)
+
+
+def choice_header_problems(text, tables):
+    """型錄檔頭(第一個「## 」標題之前)那一行「選擇點表:N 列;乾節點規則:M 列」要等於表裡重數的列數 → 問題清單;找不到那一行也報
+    (Kotlin 型錄的同一行在〈統計〉節,由 stats_problems 核;這一支給只有選擇點兩節的型錄用)。"""
+    i = text.find("\n## ")
+    m = _CHOICE_HEAD_COUNT_RE.search(text[:i if i >= 0 else len(text)])
+    if not m:
+        return [("<catalog>", "檔頭(第一個 ## 之前)找不到「選擇點表:N 列;乾節點規則:M 列」那一行")]
+    want = (len(tables.get("choice", [])), len(tables.get("arid", [])))
+    got = (int(m.group(1)), int(m.group(2)))
+    return [] if got == want else [("<catalog>", f"檔頭寫選擇點表 {got[0]} 列、乾節點規則 {got[1]} 列,表裡重數是 {want[0]}、{want[1]}")]
+
+
+def choice_pack_problems(sg, catalog, rules_dir, *, choice_prefix, arid_prefix, sample_ext, first_cand=None, first_required=True, import_free=True,
+                         strict=True, header=True):
+    """Kotlin 以外的語言:一個語言的選擇點型錄加規則包的整套自檢 → (表, 問題清單)([[Projects/CSharp選擇點回指_計劃]] 範圍 4、S7、S8)。
+    讀表(choice_tables 帶這個語言的前綴與對照表)、列號跟規則檔一一對上、樣本標記指向表裡有的列、真的 ast-grep 掃樣本(sg 是 None 時這一項不做,
+    由呼叫端另講「沒檢查到」,同 catalog_problems)、檔頭列數。catalog 是型錄檔路徑、rules_dir 是規則包目錄(裡面有 sgconfig.yml、rules-choice/、
+    rules-arid/、samples/);這個語言的值(路徑、前綴、副檔名、對照表)放 scripts/lumos 的語言表,由呼叫端傳進來。
+    Kotlin 不走這一支(照舊 catalog_problems);這一支也不讀 Kotlin 的型錄,任何一邊的表壞了不影響另一邊。"""
+    try:
+        text = Path(catalog).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return {"choice": [], "arid": []}, [("<catalog>", f"讀不到型錄 {catalog}({e.__class__.__name__})")]
+    tables, probs = choice_tables(text, rules_dir=rules_dir, choice_prefix=choice_prefix, arid_prefix=arid_prefix, first_cand=first_cand,
+                                  first_required=first_required, import_free=import_free)
+    probs = list(probs)
+    if Path(rules_dir, "samples").is_dir():
+        probs += choice_sample_mark_problems(tables, rules_dir, sample_ext)
+        if sg:
+            probs += choice_sample_problems(sg, tables, rules_dir, sample_ext, strict=strict)
+    else:
+        probs.append(("<choice-samples>", f"找不到樣本目錄 {Path(rules_dir, 'samples')}"))
+    if header:
+        probs += choice_header_problems(text, tables)
+    return tables, probs
 
 
 
@@ -1839,22 +2059,26 @@ def template_problems(rows=None):
     return problems + [(rid, f"範本檔沒有 {g} 節") for rid, g in refs if g not in have]
 
 
-def message_problems(rules, cat_ids):
-    """每條規則的 id、severity、放哪個目錄、message 格式(計劃 S2)。不需要 ast-grep。"""
+def message_problems(rules, cat_ids, id_prefix=ALERT_KT_ID_PREFIX, code_prefix=None):
+    """每條規則的 id、severity、放哪個目錄、message 格式(計劃 S2)。不需要 ast-grep。
+    id_prefix、code_prefix 是 --alert-pack 給別的語言用的(預設就是 Kotlin 現行:kt-、任何大寫主題加數字);
+    cat_ids 是 None 時不比「編號在不在型錄主表」(--alert-pack 的型錄比對另走 alert_catalog_problems)。"""
     problems = []
+    code_re = _alert_code_re(code_prefix)
     for r in rules:
         rid, msg = r["id"], r["message"]
-        if not rid.startswith("kt-"):
-            problems.append((rid, "id 要用 kt- 前綴"))
+        if not rid.startswith(id_prefix):
+            problems.append((rid, f"id 要用 {id_prefix} 前綴"))
         if r["severity"] not in SEVERITIES:
             problems.append((rid, f"severity 只能是 {'/'.join(SEVERITIES)}"))
         if r["severity"] not in _DIR_SEVERITY.get(r["dir"], ()):
             problems.append((rid, f"{r['dir']}/ 只收 {'/'.join(_DIR_SEVERITY.get(r['dir'], ()))} 級(hint 放 rules-hints/、info 放 rules-review/、還沒量過或出處不全的放 rules-unwired/)"))
-        m = re.match(r"\[([A-Z]+-\d+)\]", msg)
+        m = code_re.match(msg)
         if not m:
-            problems.append((rid, "message 要以 [型錄編號] 開頭"))
-        elif m.group(1) not in cat_ids:
+            problems.append((rid, "message 要以 [型錄編號] 開頭" if code_prefix is None else f"message 要以 [{code_prefix}數字] 型錄代號開頭"))
+        elif cat_ids is not None and m.group(1) not in cat_ids:
             problems.append((rid, f"message 的編號 {m.group(1)} 不在型錄主表"))
+        # 數的是規則檔裡的原文字數;訊息有跳脫字元(例 \\")時比掃描工具實際印出來的長,所以這道上限偏嚴、不會放過太長的訊息
         if len(msg) > MSG_MAX:
             problems.append((rid, f"message {len(msg)} 字,超過 {MSG_MAX}"))
         if ";" not in msg or not ("改用" in msg or "改成" in msg):
@@ -1945,11 +2169,41 @@ def loaded_count(sg, cfg):
     return (int(m.group(1)), int(m.group(2))) if m else (None, None)
 
 
-def _sample_owner(f, kind):
-    """命中檔屬於哪條規則的樣本:samples/<kind>/<規則 id>/…;只看規則包底下那一段,祖先目錄叫什麼都不影響。"""
-    p = Path(f)
+def loaded_rule_ids(sg, config_path):
+    """問掃描工具這份設定實際載入哪些規則 → (id 集合, None);問不到回 (None, 原因)。原因分四種:先前已逾時沒再問、這次逾時、
+    跑不起來(例外類別名)、有跑但讀不出清單(帶結束碼與掃描工具標準錯誤的頭兩行——規則檔寫壞時它會點名是哪一支)。
+    掃的對象是設定檔自己(不是任何語言的原始碼,零支檔被掃),只取 stderr 的規則清單;條數要跟摘要行的 effectiveRuleCount 對得上才算數。"""
+    if _TIMED_OUT[0]:
+        return None, "前面的掃描已經逾時,這一份沒再問"
     try:
-        p = p.resolve().relative_to(HERE.resolve()) if p.is_absolute() else p
+        r = subprocess.run([sg, "scan", "--config", str(config_path), "--inspect", "entity", str(config_path)],
+                           capture_output=True, text=True, cwd=str(HERE), timeout=SCAN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        _TIMED_OUT[0] = True
+        return None, f"掃描逾時({SCAN_TIMEOUT} 秒)"
+    except OSError as e:
+        return None, f"ast-grep 跑不起來({e.__class__.__name__})"
+    m = re.search(r"effectiveRuleCount=(\d+),skippedRuleCount=(\d+)", r.stderr)
+    live = set(re.findall(r"^sg: entity\|rule\|([^:\s]+): finalSeverity=", r.stderr, re.M))   # 嚴重度 off 的規則掃描工具不列(只算進 skippedRuleCount)
+    if not m or int(m.group(1)) != len(live):
+        said = []   # 掃描工具標準錯誤裡不是 --inspect 列印的頭兩行:終端色碼拿掉、其餘控制字元換成空白、每行截到 240 字
+        for ln in r.stderr.splitlines():
+            ln = "".join(ch if ch.isprintable() else " " for ch in re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", ln)).strip()
+            if ln and not ln.startswith("sg: ") and len(said) < 2:
+                said.append(ln if len(ln) <= 240 else ln[:240] + "…")
+        return None, f"ast-grep 結束碼 {r.returncode}," + (f"它說:{' / '.join(said)}" if said else "沒有印出規則清單")
+    return live, None
+
+
+def _sample_owner(f, kind, root=None):
+    """命中檔屬於哪條規則的樣本:samples/<kind>/<規則 id>/…;只看規則包底下那一段,祖先目錄叫什麼都不影響。
+    root 是規則包目錄:不給就是 HERE(Kotlin 整套,行為照舊);--alert-pack 給別的語言的包目錄,
+    那時相對路徑先接上掃描時的工作目錄 HERE(ast-grep 回報的相對路徑以它為基準,同 _sample_abs)再對 root 取相對位置。"""
+    p = Path(f)
+    if root is not None and not p.is_absolute():
+        p = HERE / p
+    try:
+        p = p.resolve().relative_to(Path(HERE if root is None else root).resolve()) if p.is_absolute() else p
     except ValueError:
         return ""
     parts = p.parts
@@ -2088,11 +2342,390 @@ def sg_arg(argv):
     return argv[i + 1], None
 
 
+_PACK_USAGE = ("用法:check.py --choice-pack --catalog <型錄檔> --rules <規則包目錄> --choice-prefix <前綴> --arid-prefix <前綴> --sample-ext <副檔名> "
+               "[--first '<列號>=<樣板>' …] [--sg <ast-grep 路徑>] [--json]")
+
+
+def _argv_values(argv, name):
+    """命令列裡每個 `<name> <值>` 的值 → (清單, 錯誤或 None);name 後面沒有值報錯。"""
+    out = []
+    for i, a in enumerate(argv):
+        if a == name:
+            if i + 1 >= len(argv):
+                return [], f"{name} 後面要給值"
+            out.append(argv[i + 1])
+    return out, None
+
+
+def choice_pack_main(argv, sg):
+    """--choice-pack:Kotlin 以外的語言的選擇點型錄與規則包自檢(choice_pack_problems)。這個語言的值全部從命令列給,這支檔不放別的語言的資料;
+    C# 的跑法(在工具鏈根目錄):
+      check.py --choice-pack --catalog skills/csharp-idioms/checks-catalog.md --rules configs/ast-grep/csharp-choice --choice-prefix CS- --arid-prefix CA-
+        --sample-ext .cs --first 'CS-1=$A >= $B' --first 'CS-2=$A <= $B' --first 'CS-3=$A > $B' --first 'CS-4=$A < $B'
+    離開碼:0 沒問題、1 有問題、2 參數錯。樣本實掃要真的 ast-grep(帶 --sg 用它,沒帶找 PATH);沒裝只印「沒檢查到」,不算問題(同 --catalog-only)。"""
+    vals = {}
+    for name in ("--catalog", "--rules", "--choice-prefix", "--arid-prefix", "--sample-ext"):
+        got, err = _argv_values(argv, name)
+        if err or len(got) != 1:
+            print(err or f"{name} 要給恰好一次\n{_PACK_USAGE}", file=sys.stderr)
+            return 2
+        vals[name] = got[0]
+    firsts, err = _argv_values(argv, "--first")
+    if err or any("=" not in x or not x.split("=", 1)[0] or not x.split("=", 1)[1] for x in firsts):
+        print(err or f"--first 要寫成 '<列號>=<樣板>'\n{_PACK_USAGE}", file=sys.stderr)
+        return 2
+    first = dict(x.split("=", 1) for x in firsts)
+    if (vals["--choice-prefix"], vals["--arid-prefix"]) == (CHOICE_PREFIX, ARID_PREFIX):
+        print("--choice-pack 是給 Kotlin 以外的語言用的;Kotlin 的型錄用 --catalog-only 或不帶參數的整套自檢", file=sys.stderr)
+        return 2
+    sg_c = sg if sg and os.access(sg, os.X_OK) else (None if sg else shutil.which("ast-grep"))
+    tables, probs = choice_pack_problems(sg_c, Path(vals["--catalog"]), Path(vals["--rules"]).resolve(), choice_prefix=vals["--choice-prefix"],
+                                         arid_prefix=vals["--arid-prefix"], sample_ext=vals["--sample-ext"], first_cand=first)
+    if "--json" in argv:
+        print(json.dumps({"choice": len(tables["choice"]), "arid": len(tables["arid"]), "samples_checked": bool(sg_c), "problems": probs},
+                         ensure_ascii=False))
+        return 1 if probs else 0
+    if not sg_c:
+        print(f"選擇點規則樣本:沒檢查到(--sg 給的 {sg} 不能執行)" if sg else "選擇點規則樣本:沒檢查到(沒裝 ast-grep)")
+    for rid, why in probs:
+        print(f"{rid}: {why}")
+    print(f"選擇點表 {len(tables['choice'])} 列,乾節點規則 {len(tables['arid'])} 列,問題 {len(probs)} 個")
+    return 1 if probs else 0
+
+
+# ── 告警規則包參數模式(--alert-pack)──────────────────────────────────────────
+# [[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 1:Kotlin 以外語言的告警規則包(三級:rules 接閘、rules-review 覆核、rules-unwired 停放;
+# 不開提示級)共用這支自檢,不另寫一支(兩份判準會漂,[[Systems/csharp規則包]] 的 WHY)。這個語言的值全部從命令列給;
+# 不帶 --alert-pack 時這一段一行都不跑,Kotlin 整套自檢與 --choice-pack 不變(S21)。C# 的跑法(在工具鏈根目錄):
+#   check.py --alert-pack --rules configs/ast-grep/csharp --id-prefix cs- --code-prefix SGC- --catalog skills/csharp-idioms/checks-catalog.md
+#     --catalog-section 告警型錄 --skill skills/csharp-idioms/SKILL.md --fp-must-hit --require-ignores
+ALERT_LEVELS = (("rules", "sgconfig.yml"), ("rules-review", "sgconfig-review.yml"), ("rules-unwired", "sgconfig-unwired.yml"))
+ALERT_UNWIRED = "rules-unwired"
+# --require-ignores 要每個規則檔的規則層 ignores 至少有這八項:.NET 產生碼的檔名不送掃(計劃 S22;規則層 ignores 見
+# https://ast-grep.github.io/reference/yaml.html)。★只用檔名、不用目錄名★(代碼審 r1 c1):ast-grep 拿整條路徑比 glob,回合結束檢查傳的是絕對路徑,
+# **/obj/**、**/bin/** 會被任何一層祖先目錄命中——專案放在叫 bin 或 obj 的目錄底下時整條規則靜默失效。建置資料夾改靠消費專案的 .gitignore
+# (技能文件〈回合結束檢查〉的先決條件)。清單:Roslyn 認產生碼的檔名慣例(GeneratedCodeUtilities.IsGeneratedCodeFile:TemporaryGeneratedFile_ 開頭,
+# .designer、.generated、.g、.g.i 結尾;https://github.com/dotnet/roslyn/blob/main/src/Compilers/Core/Portable/SourceGeneration/GeneratedCodeUtilities.cs),
+# 加 .NET SDK 固定寫進 obj/ 的 <專案>.AssemblyInfo.cs、<目標框架>.AssemblyAttributes.cs。ast-grep 的 glob 分大小寫(Roslyn 不分;0.51.2 實跑),
+# 所以 designer 列兩種常見寫法;其他大小寫(例 .Generated.cs、.G.cs)不略過。
+ALERT_REQUIRED_IGNORES = ("**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs",
+                          "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs")
+ALERT_LEVEL_NAMES = {"rules": "接閘", "rules-review": "覆核", "rules-unwired": "停放"}   # 型錄「級別」欄與結果那一行的用詞
+_ALERT_USAGE = ("用法:check.py --alert-pack --rules <規則包目錄> [--id-prefix <規則 id 前綴>] [--code-prefix <型錄代號前綴>] "
+                "[--catalog <型錄檔> --catalog-section <節名>] [--skill <技能文件>] [--fp-must-hit] [--require-ignores] [--sg <ast-grep 路徑>] [--json]")
+_ALERT_VALUED = ("--rules", "--id-prefix", "--code-prefix", "--catalog", "--catalog-section", "--skill")
+_ALERT_FLAGS = ("--alert-pack", "--fp-must-hit", "--require-ignores", "--json")
+
+
+def alert_load_rules(pack, errors=None):
+    """告警規則包三級目錄的規則(讀法跟 Kotlin 整套同一套 _load_rule_dirs);errors 轉傳給它。"""
+    return _load_rule_dirs(Path(pack), ALERT_LEVELS, errors)
+
+
+def alert_rule_code(rule, code_prefix):
+    """規則訊息開頭的型錄代號(例 SGC-1);沒有回空字串。"""
+    m = _alert_code_re(code_prefix).match(rule.get("message", ""))
+    return m.group(1) if m else ""
+
+
+def alert_rule_problems(rules, id_prefix, code_prefix):
+    """不需要 ast-grep 的那幾件:id 不重複、檔名等於 id(一條規則一個檔),加上跟 Kotlin 同一支 message_problems
+    (id 前綴、嚴重度對目錄、訊息開頭的代號、MSG_MAX、分號與改用/改成、不含 $)。"""
+    probs = []
+    ids = [r["id"] for r in rules]
+    dup = sorted({i for i in ids if ids.count(i) > 1})
+    if dup:
+        probs.append(("<pack>", "id 重複:" + ", ".join(dup)))
+    for r in rules:
+        if r.get("file") != r["id"] + ".yml":
+            probs.append((r["id"], f"檔名 {r.get('file')} 跟 id 不同(一條規則一個檔、檔名等於 id)"))
+    return probs + message_problems(rules, None, id_prefix, code_prefix)
+
+
+def alert_ignores_problems(rules):
+    """--require-ignores:每條規則的規則層 ignores 缺 ALERT_REQUIRED_IGNORES 哪幾項。"""
+    probs = []
+    for r in rules:
+        miss = [g for g in ALERT_REQUIRED_IGNORES if g not in r.get("ignores", ())]
+        if miss:
+            probs.append((r["id"], "規則層 ignores 缺:" + "、".join(miss)))
+    return probs
+
+
+def alert_catalog_problems(rules, text, section, code_prefix):
+    """型錄〈section〉節的表對規則 → [(誰, 問題)]。讀表走共用的 section_table(切節、依欄名取欄、欄位數跟表頭不同的列報出來;
+    代碼審 r1 a1:原本自己切一遍、短列被吞掉),表頭要有「代號」「規則 id」「級別」「出處」四欄,資料列是代號欄以 code_prefix 加數字開頭的列。
+    沒有那一節算問題(--catalog-section 是呼叫端明給的,節名打錯不該靜默放行;r1 c3)。逐列:規則 id 要是規則檔裡有的、而且那條規則訊息開頭的
+    代號就是這一列的代號;級別要等於規則所在目錄對應的級(ALERT_LEVEL_NAMES);出處不空(r1 c5)。每條規則的代號要有一列。"""
+    row_re = r"^\|\s*" + re.escape(code_prefix or "") + (r"\d+\s*\|" if code_prefix else r"[A-Z]+-\d+\s*\|")
+    hdr, rows, probs = section_table(text, section, row_re, ("代號", "規則 id", "級別", "出處"), section, "<catalog>")
+    if hdr is None:
+        return probs
+    have = {code for code, _c in rows} | {code for code, _why in probs}   # 欄位數不對的列 section_table 已經報了(誰=代號),不再重報「沒有這一列」
+    by_id = {r["id"]: r for r in rules}
+    code_of = {r["id"]: alert_rule_code(r, code_prefix) for r in rules}
+    for code, c in rows:
+        rid = c[hdr["規則 id"]].strip("`")
+        if rid not in by_id:
+            probs.append(("<catalog>", f"型錄 {code} 那一列寫的規則 id `{rid}` 規則檔裡沒有"))
+        elif code_of[rid] != code:
+            probs.append((rid, f"型錄 {code} 那一列寫的規則是 `{rid}`,但這條規則訊息開頭的代號是 {code_of[rid] or '(沒有代號)'}"))
+        else:
+            want, got = ALERT_LEVEL_NAMES[by_id[rid]["dir"]], c[hdr["級別"]]
+            if got != want:
+                probs.append((rid, f"型錄 {code} 那一列的級別寫「{got}」,規則檔在 {by_id[rid]['dir']}/(應為「{want}」)"))
+        if not c[hdr["出處"]]:
+            probs.append((rid if rid in by_id else "<catalog>", f"型錄 {code} 那一列的出處欄是空的"))
+    for r in rules:
+        if code_of[r["id"]] not in have:
+            probs.append((r["id"], f"型錄〈{section}〉沒有 {code_of[r['id']] or '(沒有代號)'} 這一列"))
+    return probs
+
+
+def skill_problems(rules, text, id_prefix, code_prefix):
+    """技能文件寫的型錄代號對規則檔 → [(誰, 問題)]。計劃 S17:
+    文件裡出現的代號(code_prefix 加數字)集合,要等於文件用「`規則 id`(型錄代號 X)」標註的那些規則在規則檔裡的代號集合;
+    標註的 id 要存在、標註的 X 要等於那條規則訊息開頭的代號。括號全形半形都認;X 照原樣取(寫成舊前綴或打錯字才比得出來)。
+    沒標註是哪條規則的零散舊前綴(例 CS-48,選擇點型錄的列號)不算多寫的代號。
+    規則包裡每一條規則都要有標註(代碼審 r1 c5、t3:原本只比有標註的,整段標註拿掉也照過)。"""
+    code_of = {r["id"]: alert_rule_code(r, code_prefix) for r in rules}
+    pair_re = re.compile(r"`(" + re.escape(id_prefix) + r"[\w-]+)`[(\uff08]型錄代號[ \t]*([^)\uff09\s]+)[)\uff09]")
+    code_re = re.compile(r"(?<![A-Za-z0-9-])(" + (re.escape(code_prefix) + r"\d+" if code_prefix else r"[A-Z]+-\d+") + r")(?![\w-])")
+    probs, expect, tagged = [], set(), set()
+    for rid, code in pair_re.findall(text):
+        if rid not in code_of:
+            probs.append(("<skill>", f"寫了 `{rid}`(型錄代號 {code}),規則檔沒有這個 id"))
+            continue
+        tagged.add(rid)
+        expect.add(code_of[rid])
+        if code != code_of[rid]:
+            probs.append((rid, f"技能文件寫的型錄代號是 {code},規則訊息開頭是 {code_of[rid] or '(沒有代號)'}"))
+    # 「標註了的規則的代號都寫在文件裡」那一半不另查:標註的代號等於規則代號(上面那條)就一定寫在文件裡,另查是等價分支
+    for code in sorted(set(code_re.findall(text)) - expect):
+        probs.append(("<skill>", f"寫了 {code},但沒有一條規則被標成「`規則 id`(型錄代號 {code})」、或規則檔沒有這個代號"))
+    for rid in code_of:
+        if rid not in tagged:
+            probs.append((rid, f"技能文件沒有「`{rid}`(型錄代號 {code_of[rid] or '…'})」這個標註(規則包每條規則都要寫進技能文件)"))
+    return probs
+
+
+def alert_scan(sg, pack, cfg, target):
+    """用告警規則包某一級的設定掃 target(檔或目錄)→ [(規則 id, 檔案路徑, 起始行)];掃描失敗回 None(不當成 0 命中)。"""
+    got = scan_ranges(sg, cfg, target, config_path=Path(pack) / cfg)
+    return None if got is None else [(rid, f, a) for rid, f, a, _b in got]
+
+
+def _alert_files(d):
+    """樣本目錄底下的檔(不含點開頭的,例 .gitkeep);目錄不在回空清單。"""
+    return sorted(f for f in Path(d).rglob("*") if f.is_file() and not f.name.startswith(".")) if Path(d).is_dir() else []
+
+
+def _alert_bad_good_present(sg, pack, rules):
+    """每條規則有壞例、用它那一級的設定掃至少命中一處;有好例(review-fp- 開頭的不算)。"""
+    probs = []
+    cfg_of = dict(ALERT_LEVELS)
+    bad, good = Path(pack) / "samples" / "bad", Path(pack) / "samples" / "good"
+    for r in rules:
+        rid, cfg = r["id"], cfg_of[r["dir"]]
+        got = alert_scan(sg, pack, cfg, bad / rid) if _alert_files(bad / rid) else False
+        if got is False:
+            probs.append((rid, "缺壞例樣本 samples/bad/" + rid))
+        elif got is None:
+            probs.append((rid, f"{cfg} 掃壞例跑不起來"))
+        elif not any(h[0] == rid for h in got):
+            probs.append((rid, "壞例沒命中(用它那一級的設定掃,這條規則一筆都沒有)"))
+        if not [f for f in _alert_files(good / rid) if not f.name.startswith(REVIEW_FP_PREFIX)]:
+            probs.append((rid, f"缺好例樣本 samples/good/{rid}({REVIEW_FP_PREFIX} 開頭的不算)"))
+    return probs
+
+
+def _alert_fp_exempt(d, fp_must_hit):
+    """review-fp- 檔被 d 這一級命中算不算豁免:--fp-must-hit 下只有停放級(而且要記成命中過);沒帶時照 Kotlin,覆核與停放級都豁免。"""
+    return d == ALERT_UNWIRED if fp_must_hit else d in ("rules-review", ALERT_UNWIRED)
+
+
+def _alert_good_problems(sg, pack, fp_must_hit):
+    """好例三級都 0 命中;review-fp- 開頭的檔是停放級規則已知的誤報形狀,--fp-must-hit 下一定要被停放級命中、不准被接閘或覆核級命中。"""
+    probs, fp_hit = [], set()
+    good = Path(pack) / "samples" / "good"
+    if not good.is_dir():
+        return probs
+    for d, cfg in ALERT_LEVELS:
+        got = alert_scan(sg, pack, cfg, good)
+        if got is None:
+            probs.append(("<pack>", f"{cfg} 掃 samples/good 跑不起來"))
+            continue
+        for rid, f, line in got:
+            p = Path(_sample_abs(f))
+            if p.name.startswith(REVIEW_FP_PREFIX) and _alert_fp_exempt(d, fp_must_hit):
+                fp_hit.add(p)
+                continue
+            probs.append((_sample_owner(f, "good", pack) or "<pack>", f"好例 {p.name} 第 {line} 行被 {rid} 命中({cfg})"))
+    for f in _alert_files(good) if fp_must_hit else ():
+        if f.name.startswith(REVIEW_FP_PREFIX) and f.resolve() not in fp_hit:
+            probs.append((_sample_owner(f, "good", pack) or "<pack>", f"{f.name} 以 {REVIEW_FP_PREFIX} 開頭卻沒被停放級命中(誤報修好了就改回一般好例的檔名)"))
+    return probs
+
+
+def _alert_level_problems(sg, pack, rules):
+    """各級設定掃全部壞例,只能出現自己那一級目錄裡的規則(接閘設定不會載到停放級)。"""
+    probs = []
+    bad = Path(pack) / "samples" / "bad"
+    by_dir = {d: {r["id"] for r in rules if r["dir"] == d} for d, _cfg in ALERT_LEVELS}
+    for d, cfg in ALERT_LEVELS:
+        got = alert_scan(sg, pack, cfg, bad) if bad.is_dir() else []
+        if got is None:
+            probs.append(("<pack>", f"{cfg} 掃 samples/bad 跑不起來"))
+            continue
+        extra = sorted({h[0] for h in got} - by_dir[d])
+        if extra:
+            probs.append((cfg, f"載到不屬於 {d}/ 的規則:{'、'.join(extra)}"))
+    return probs
+
+
+def _alert_loaded_problems(sg, pack, rules):
+    """各級設定實際載入的規則 id 要跟自檢從那一級目錄讀到的一樣(兩個方向都比)。自檢的每一道檢查都從「讀到的規則清單」出發,
+    掃描工具載了、自檢卻沒讀到的規則一道都不經過(.yaml 副檔名、子資料夾、--- 後面帶註解的第二份文件、檔頭 BOM、id 冒號前有空白)。
+    不猜檔名與寫法,直接問掃描工具;問不到算問題、不當成一樣,問題裡帶這一次問不到的原因。"""
+    probs = []
+    for d, cfg in ALERT_LEVELS:
+        mine = {r["id"] for r in rules if r["dir"] == d}
+        got, why = loaded_rule_ids(sg, Path(pack) / cfg)
+        if got is None:
+            probs.append(("<pack>", f"{cfg} 問不到實際載入的規則清單({why};常見原因:規則檔寫壞、掃描逾時、ast-grep 跑不起來,或這一版沒有 --inspect entity)"
+                                    ":沒核對到,不算檢查過"))
+            continue
+        if got - mine:
+            probs.append((cfg, f"掃描工具載入了自檢沒讀到的規則:{'、'.join(sorted(got - mine))}"
+                               f"(規則檔要直接放在 {d}/ 底下、副檔名 .yml、一檔一條、id: 頂格寫且冒號前不留空白、檔頭不帶 BOM)"))
+        if mine - got:
+            probs.append((cfg, f"自檢讀到、掃描工具卻沒載入的規則:{'、'.join(sorted(mine - got))}"))
+    return probs
+
+
+def alert_sample_problems(sg, pack, rules, fp_must_hit):
+    """要 ast-grep 的那幾件(壞例好例在不在、壞例命中、好例不命中與 review-fp- 規矩、各級設定載到的規則跟目錄一致)。"""
+    return [*_alert_loaded_problems(sg, pack, rules), *_alert_bad_good_present(sg, pack, rules), *_alert_good_problems(sg, pack, fp_must_hit),
+            *_alert_level_problems(sg, pack, rules)]
+
+
+def _alert_read(path, tag, what):
+    """讀 --catalog、--skill 明給的檔 → (全文, None) 或 (None, (tag, 問題))。明給卻不在、不是 UTF-8 都算問題(代碼審 r1 c3、c4:
+    原本技能文件不在只印「沒比對」放行,非 UTF-8 噴 traceback);報法照 template_problems 讀範本檔那一段。"""
+    try:
+        mode = os.stat(path).st_mode          # 跟著符號連結走;壞連結在這裡就是不在
+        if stat.S_ISDIR(mode):
+            return None, (tag, f"{what}是資料夾、不是檔:{path}")
+        if not stat.S_ISREG(mode):             # 具名管道、裝置、socket:去讀會卡住或讀不完,不讀
+            return None, (tag, f"{what}不是一般檔(具名管道、裝置這類不讀):{path}")
+        return Path(path).read_text(encoding="utf-8"), None
+    except FileNotFoundError:
+        return None, (tag, f"{what}不在:{path}")
+    except UnicodeDecodeError as e:
+        return None, (tag, f"{what}不是 UTF-8:第 {e.start} 個位元組讀不了({e.reason})")
+    except OSError as e:
+        return None, (tag, f"讀不到{what}({e.__class__.__name__}:{e.strerror or e}):{path}")
+
+
+def alert_pack_problems(sg, pack, *, id_prefix, code_prefix, catalog=None, section=None, skill=None, fp_must_hit=False, require_ignores=False):
+    """--alert-pack 整包自檢 → (規則清單, [(誰, 問題)], {"catalog": 比對了沒, "skill": 比對了沒})。
+    catalog、skill 不給就不比那一邊;明給了卻比不成(檔不在、不是 UTF-8、型錄沒有 section 那一節)算問題,不是「沒比對」放行。"""
+    _TIMED_OUT[0] = False
+    read_errors = []
+    rules = alert_load_rules(pack, read_errors)
+    probs = [] if rules else [("<pack>", "一條規則都沒讀到(rules/、rules-review/、rules-unwired/ 都是空的?)")]
+    probs += read_errors
+    probs += alert_rule_problems(rules, id_prefix, code_prefix)
+    if require_ignores:
+        probs += alert_ignores_problems(rules)
+    probs += alert_sample_problems(sg, pack, rules, fp_must_hit)
+    compared = {"catalog": False, "skill": False}   # 真的比到了才是 True:沒給、檔不在、讀不了、型錄沒有那一節都是 False(後三種同時算問題)
+    if catalog is not None:
+        text, err = _alert_read(catalog, "<catalog>", "型錄檔")
+        if err:
+            probs.append(err)
+        else:
+            probs += alert_catalog_problems(rules, text, section, code_prefix)
+            compared["catalog"] = _section(text, section) is not None
+    if skill is not None:
+        text, err = _alert_read(skill, "<skill>", "技能文件")
+        if err:
+            probs.append(err)
+        else:
+            probs += skill_problems(rules, text, id_prefix, code_prefix)
+            compared["skill"] = True
+    uniq = list(dict.fromkeys(probs))
+    return rules, uniq, compared
+
+
+def _alert_args(argv):
+    """--alert-pack 的參數 → ({參數: 值}, None) 或 (None, 錯誤訊息)。缺 --rules、同一個參數給兩次、前綴組合等於 Kotlin 預設、
+    --catalog 與 --catalog-section 沒成對、規則包目錄不在、跟 --choice-pack 一起給都算錯。"""
+    vals = {}
+    for name in _ALERT_VALUED:
+        got, err = _argv_values(argv, name)
+        if err or len(got) > 1:
+            return None, err or name + " 只能給一次"
+        vals[name] = got[0] if got else None
+    dup = [f for f in _ALERT_FLAGS if argv.count(f) > 1]
+    vals["--id-prefix"] = ALERT_KT_ID_PREFIX if vals["--id-prefix"] is None else vals["--id-prefix"]
+    why = next((w for bad, w in (
+        (bool(dup), "、".join(dup) + " 只能給一次"),
+        ("--choice-pack" in argv, "--alert-pack 與 --choice-pack 不能一起給"),
+        (vals["--rules"] is None, "--rules 要給(規則包目錄)"),
+        ((vals["--id-prefix"], vals["--code-prefix"]) == (ALERT_KT_ID_PREFIX, None),
+         "--alert-pack 是給 Kotlin 以外的語言用的(--id-prefix、--code-prefix 至少一個跟 Kotlin 預設不同);Kotlin 用不帶參數的整套自檢"),
+        ((vals["--catalog"] is None) != (vals["--catalog-section"] is None), "--catalog 與 --catalog-section 要一起給"),
+    ) if bad), None)
+    if why is None and not Path(vals["--rules"]).is_dir():
+        why = f"--rules 指的目錄不在:{vals['--rules']}"
+    return (None, why) if why else (vals, None)
+
+
+def _alert_report(argv, rules, probs, compared):
+    """印 --alert-pack 的結果 → 離開碼(0 通過、1 有問題)。"""
+    counts = {d: sum(1 for r in rules if r["dir"] == d) for d, _cfg in ALERT_LEVELS}
+    if "--json" in argv:
+        print(json.dumps({"rules": len(rules), "levels": counts, "compared": compared, "problems": probs}, ensure_ascii=False))
+        return 1 if probs else 0
+    for who, why in probs:
+        print(f"{who}: {why}")
+    if probs:
+        print(f"問題 {len(probs)} 個")
+        return 1
+    lv = "、".join(f"{ALERT_LEVEL_NAMES[d]} {counts[d]}" for d, _cfg in ALERT_LEVELS)
+    print(f"告警規則包自檢通過:{len(rules)} 條規則({lv})")
+    return 0
+
+
+def alert_pack_main(argv, sg):
+    """--alert-pack 的命令列:參數驗證(_alert_args,錯了 → 2 並印用法)、找 ast-grep(找不到 → 2,不印通過)、跑 alert_pack_problems。
+    離開碼:0 通過、1 有問題(含掃描失敗)、2 參數錯或沒裝 ast-grep。"""
+    vals, why = _alert_args(argv)
+    if why:
+        print(f"{why}\n{_ALERT_USAGE}", file=sys.stderr)
+        return 2
+    sg_c = sg or shutil.which("ast-grep")   # 不退去找 sg:Linux 上 sg 是切換群組的系統工具
+    if not sg_c or not os.access(sg_c, os.X_OK):
+        print("找不到 ast-grep(帶 --sg <路徑>,或裝 ast-grep 0.51 以上):樣本沒驗到,不算檢查過", file=sys.stderr)
+        return 2
+    rules, probs, compared = alert_pack_problems(
+        sg_c, Path(vals["--rules"]).resolve(), id_prefix=vals["--id-prefix"], code_prefix=vals["--code-prefix"], catalog=vals["--catalog"],
+        section=vals["--catalog-section"], skill=vals["--skill"], fp_must_hit="--fp-must-hit" in argv, require_ignores="--require-ignores" in argv)
+    return _alert_report(argv, rules, probs, compared)
+
+
+_PACK_MODES = (("--alert-pack", alert_pack_main), ("--choice-pack", choice_pack_main))   # 別的語言的參數模式;--alert-pack 先認(兩個一起給由它報錯)
+
+
 def main(argv):
     sg, err = sg_arg(argv)
     if err:
         print(err, file=sys.stderr)
         return 2
+    mode = next((fn for flag, fn in _PACK_MODES if flag in argv), None)
+    if mode:
+        return mode(argv, sg)
     if "--catalog-only" in argv:
         rules = load_rules()
         lumos, why = load_lumos()

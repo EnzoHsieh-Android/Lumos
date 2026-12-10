@@ -1,0 +1,21 @@
+export PGUSER=postgres
+h() { echo; echo "## $*"; }
+q() { psql -X -Atq "$@"; }
+FIX='-X -w -q -At --csv -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate'
+PRE="BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='1s'; SET LOCAL transaction_timeout='10s';"
+h "H1 彙總版:同一個查詢編號跨使用者合成一列,只留目前資料庫,照總耗時取前 N(ro_stats)"
+AGG="select s.queryid, sum(s.calls), sum(s.rows), min(s.query) from pg_stat_statements s where s.dbid = (select oid from pg_database where datname = current_database()) and s.queryid is not null group by s.queryid order by sum(s.total_exec_time) desc limit 5000 /* lumos-perf-assume */"
+PGUSER=ro_stats psql $FIX -d app -c "$PRE $AGG; COMMIT;" | grep -iv '^[-0-9]*,[0-9]*,[0-9]*,"\?\(set\|show\|begin\|commit\|discard\)'; echo "rc=${PIPESTATUS[0]}"
+h "H2 同一道,各資料庫各自跑,other 庫看不看得到 app 庫的查詢文字"
+PGUSER=ro_stats psql $FIX -d other -c "$PRE $AGG; COMMIT;" | grep -c orders
+h "H3 查詢文字含換行與逗號時 csv 的樣子"
+q -d app -c "select id,
+ email from orders where id = 1 and email <> 'a,b'" >/dev/null
+PGUSER=ro_stats psql $FIX -d app -c "$PRE select s.query from pg_stat_statements s where s.query like '%email from orders where id%' and s.query not like '%pg_stat_statements%' limit 1; COMMIT;"
+h "F2 用戶端被殺:殺之前、殺後 1 秒、殺後 7 秒,伺服器那頭還在跑的數量(語句逾時 5 秒)"
+psql $FIX -d app -c "BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout='5s'; select pg_sleep(30) /* killme2 */; COMMIT;" >/dev/null 2>&1 &
+P=$!; sleep 1
+cnt() { q -d app -c "select count(*) from pg_stat_activity where query like '%killme2%' and state='active' and pid<>pg_backend_pid()"; }
+echo "殺之前:$(cnt)"; kill -9 $P; sleep 1; echo "殺後 1 秒:$(cnt)"; sleep 6; echo "殺後 7 秒:$(cnt)"
+h "I 沒有任何連線環境變數時 psql 預設連去哪(容器內以 root 身分)"
+env -u PGUSER -u PGHOST -u PGDATABASE -u PGSERVICE psql $FIX -c "select current_user" 2>&1 | head -2; echo "rc=${PIPESTATUS[0]}"

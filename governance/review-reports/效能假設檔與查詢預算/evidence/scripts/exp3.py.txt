@@ -1,0 +1,52 @@
+"""實驗 3:資料偏斜時,只有列數與相異值數的「均勻」統計會選錯多少;選錯的代價。"""
+import sys, subprocess, json
+sys.path.insert(0, "/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp")
+from pglab import *
+import exp2
+U, O = 200_000, 2_000_000
+if "--build" in sys.argv:
+    psql("postgres", "drop database if exists exp3_true;"); psql("postgres", "create database exp3_true;")
+    psql("exp3_true", SCHEMA)
+    sql = load_sql(U, O).replace(f"1 + (g::bigint*7919) % {U}",
+        f"case when g%5=0 then 1 when g%10 in (1,2,3) then 2 + (g::bigint*7919) % 1999 else 2001 + (g::bigint*7919) % {U-2000} end")
+    psql("exp3_true", sql); psql("exp3_true", INDEXES); psql("exp3_true", "analyze;")
+    dump = subprocess.run(["docker", "exec", C, "pg_dump", "-U", "postgres", "--statistics-only", "exp3_true"], capture_output=True, text=True).stdout
+    open("/private/tmp/claude-501/s/775841488459/scratchpad/peer-reports/perf-assumption-exp/raw/exp3-stats-only-dump.sql", "w").write(dump)
+    exp2.DUMP = dump
+    exp2.TARGET = {r.split("|")[0]: int(r.split("|")[1]) for r in psql("exp3_true", "select relname, relpages from pg_class where relname in ('users','orders','items')").split("\n")}
+    exp2.build("exp3_stat", 1.0, dead=True)       # 墊頁後刪光+真統計(含常見值與直方圖)
+    exp2.build("exp3_unif", 1.0, dead=True)       # 同上,但 user_id、status 兩欄改成只有相異值數
+    for col, nd in (("user_id", 200000), ("status", 5)):
+        psql("exp3_unif", f"select pg_clear_attribute_stats('public','orders','{col}',false);")
+        psql("exp3_unif", f"select pg_restore_attribute_stats('schemaname','public','relname','orders','attname','{col}','inherited',false,'null_frac',0::real,'avg_width',{4 if col=='user_id' else 5},'n_distinct',{nd}::real);")
+print("真資料 user_id 分布:", psql("exp3_true", "select user_id, count(*) from orders where user_id in (1,100,2002) group by 1 order by 1").replace("\n", " ; "))
+print("均勻庫的欄位統計:", psql("exp3_unif", "select attname, n_distinct, most_common_vals is null as 無常見值, histogram_bounds is null as 無直方圖 from pg_stats where tablename='orders' and attname in ('user_id','status')").replace("\n", " ; "))
+SHAPES = {
+    "等值": "select * from orders where {c} = {v}",
+    "等值+排序取 20": "select * from orders where {c} = {v} order by created_at desc limit 20",
+    "連接品項": "select count(*) from orders o join items i on i.order_id = o.id where o.{c} = {v}",
+    "連接使用者": "select u.city, count(*) from orders o join users u on u.id = o.user_id where o.{c} = {v} group by 1",
+}
+PARAMS = [("user_id", "1", "熱門(占 20%)"), ("user_id", "100", "中間(約 300 筆)"), ("user_id", "2002", "冷門(10 筆)"),
+          ("status", "'done'", "熱門(占 90%)"), ("status", "'paid'", "中間(占 3%)"), ("status", "'new'", "冷門(占 1%)")]
+_force = force
+def force(sql, want): return _force("exp3_true", sql, want)
+print("\n| 欄位與參數 | 查詢形狀 | 真資料的計畫 | 搬真統計 | 均勻統計 | 均勻估計列/真統計估計列 | 選錯的代價(讀的頁數:錯的/對的) |")
+print("|---|---|---|---|---|---|---|")
+tot = {"stat": [0, 0], "unif": [0, 0]}; by = {}
+for c, v, lab in PARAMS:
+    for sn, tmpl in SHAPES.items():
+        sql = tmpl.format(c=c, v=v)
+        pt = explain("exp3_true", sql); st = signature(pt)
+        ps, pu = explain("exp3_stat", sql), explain("exp3_unif", sql)
+        ss, su = signature(ps), signature(pu)
+        tot["stat"][0] += ss == st; tot["stat"][1] += 1; tot["unif"][0] += su == st; tot["unif"][1] += 1
+        k = lab.split("(")[0]; by.setdefault(k, [0, 0]); by[k][0] += su == st; by[k][1] += 1
+        cost = ""
+        if su != st:
+            pa = explain("exp3_true", sql, analyze=True); good = buffers(pa)
+            bad, _ = force(sql, su)
+            cost = f"{bad}/{good}" + (f"({bad/max(good,1):.1f} 倍)" if bad else "(強制不出那個計畫,沒量)")
+        print(f"| {c}={v} {lab} | {sn} | {sig_str(st)} | {'同' if ss==st else '**不同**:'+sig_str(ss)} | {'同' if su==st else '**不同**:'+sig_str(su)} | {est_rows(pu,'orders')}/{est_rows(ps,'orders')} | {cost} |")
+print(f"\n搬真統計:一致 {tot['stat'][0]}/{tot['stat'][1]};均勻統計:一致 {tot['unif'][0]}/{tot['unif'][1]}")
+print("均勻統計依參數冷熱:", {k: f"{a}/{b}" for k, (a, b) in by.items()})

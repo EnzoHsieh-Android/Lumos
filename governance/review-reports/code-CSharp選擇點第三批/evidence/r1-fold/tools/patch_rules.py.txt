@@ -1,0 +1,102 @@
+# 用法: patch_rules.py <規則包根(含 rules-choice/)>  → 把代碼審第一輪的規則改動套上去(對修補前的規則檔做字面替換;每一處替換次數都斷言)
+import sys, re
+pack = sys.argv[1]
+def rw(fn, f):
+    p = f"{pack}/rules-choice/{fn}"; t = open(p, encoding="utf-8").read(); n = f(t); assert n != t, fn; open(p, "w", encoding="utf-8").write(n)
+def sub(t, old, new, count):
+    assert t.count(old) == count, (old[:60], t.count(old), count); return t.replace(old, new)
+
+SIB = {"TotalDays": "Days", "TotalHours": "Hours", "TotalMinutes": "Minutes", "TotalSeconds": "Seconds", "TotalMilliseconds": "Milliseconds"}
+MATH_FN = r"'^((global\s*::\s*)?System\s*\.\s*)?Math\s*\.\s*(Round|Ceiling|Floor|Truncate)$'"
+INT = r"'^[\s\d()+\-*/%]+$'"
+def math_block(name):
+    T = f"{{kind: member_access_expression, has: {{field: name, regex: '^{name}$'}}}}"
+    IS_INT = f"any: [{{kind: integer_literal}}, {{regex: {INT}}}]"
+    return f"""    # 寫在 Math.Round、Math.Ceiling、Math.Floor、Math.Truncate 的引數裡(往外找到的第一層引數就是它們的),而且整個引數只由
+    # 「這個成員存取、整數常數、二元運算式、括號、前綴的一元運算(正負號)」組成的,不收——看結構就確定編不過:
+    # Math.Ceiling(ts.{name})、Math.Round(ts.{name} / 60)、Math.Round(ts.{name} * 100 / 60 + 1)、Math.Round((ts.{name} + 5) * -2)。
+    # 這四個方法只有 double 與 decimal 的多載,兄弟寫法 {SIB[name]} 是整數,整數跟整數常數怎麼算都還是整數,交進去在兩個多載之間模稜兩可,編不過
+    # (CS0121;2026-12-08、12-09 用 .NET 9 逐形狀建置過,計劃 Projects/CSharp選擇點第三批_計劃〈排除條件〉)。
+    # 寫法:第一項認「在這四個方法的引數裡」;第二項從這個識別字往外走到引數為止,路上只要出現下面任何一種節點就照收——
+    # (a) 不是這個成員存取本身、二元運算式、括號、前綴一元運算、引數的節點(別的呼叫、三元、轉型、?. 與 ??…:經過它們型別就不一定是整數了);
+    # (b) 兩邊都不是整數常數的二元運算式(整數常數 = 單一個整數常數,或只有數字、括號與 + - * / % 的算式;這個成員存取那一邊一定不是,
+    #     所以這一條就是「另一邊不是整數常數」:另一邊是變數、小數常數、呼叫、另一個 {name},是小數就編得過,而且正是要問的業務題)。
+    # 照收但換了還是編不過的(另一邊是整數變數、經過 Math.Max 或 Math.Abs、三元的另一支是整數、lambda 回傳值)列在型錄已知限制
+    - not:
+        all:
+          - inside:
+              stopBy: {{kind: argument}}
+              kind: argument
+              inside:
+                kind: argument_list
+                inside:
+                  kind: invocation_expression
+                  has: {{field: function, regex: {MATH_FN}}}
+          - not:
+              inside:
+                stopBy: {{kind: argument}}
+                any:
+                  - not: {{any: [{T}, {{kind: binary_expression}}, {{kind: parenthesized_expression}}, {{kind: prefix_unary_expression}}, {{kind: argument}}]}}
+                  - kind: binary_expression
+                    all:
+                      - not: {{has: {{field: left, {IS_INT}}}}}
+                      - not: {{has: {{field: right, {IS_INT}}}}}
+"""
+def api(t):
+    # 架a3:檔頭補第三批
+    t = sub(t, "# CS-67、CS-68、CS-73 到 CS-75);CS-49、CS-57、CS-66、CS-69、CS-70、CS-71 是空號(型錄撤號行)。",
+            "# CS-67、CS-68、CS-73 到 CS-75);CS-49、CS-57、CS-66、CS-69、CS-70、CS-71 是空號(型錄撤號行)。第三批(CS-76 起,[[Projects/CSharp選擇點第三批_計劃]])的\n"
+            "# API 類 CS-76 到 CS-80、CS-84 到 CS-120 接在第二批後面(說明在 CS-76 前面那一段)。", 1)
+    # 正a1、架a2:CS-76 到 CS-80 的 Math 引數排除
+    for name in SIB:
+        key = "              - {kind: member_access_expression, has: {field: name, regex: '^" + name + "$'}}\n"
+        assert t.count(key) == 1, name
+        k = t.index(key); s = t.rfind("    # 寫在 Math.Round、Math.Ceiling、Math.Floor、Math.Truncate 的引數裡", 0, k)
+        endkey = "(Round|Ceiling|Floor|Truncate)$'}\n"; e = t.index(endkey, k) + len(endkey)
+        ms = [t[s:e]]; assert ms[0].count("\n---\n") == 0 and ms[0].count("    - not:\n") == 1, name
+        t = t.replace(ms[0], math_block(name))
+    # 邊a3:列舉成員的接收者補 global::
+    for typ, pre, members in (("StringComparer", r"System\s*\.\s*", ("Ordinal", "OrdinalIgnoreCase")), ("StringSplitOptions", r"System\s*\.\s*", ("RemoveEmptyEntries", "None")),
+                              ("JsonIgnoreCondition", r"System\s*\.\s*Text\s*\.\s*Json\s*\.\s*Serialization\s*\.\s*", ("WhenWritingNull", "WhenWritingDefault")),
+                              ("EntityState", r"Microsoft\s*\.\s*EntityFrameworkCore\s*\.\s*", ("Modified", "Unchanged"))):
+        for mem in members:
+            t = sub(t, f"regex: '^({pre})?{typ}\\s*\\.\\s*{mem}$'", f"regex: '^((global\\s*::\\s*)?{pre})?{typ}\\s*\\.\\s*{mem}$'", 1)
+            head = pre.replace(r"\s*\.\s*", ".")
+            t = sub(t, f"只認成員存取 {typ}.{mem} 的成員名位置(可帶 {head} 開頭)", f"只認成員存取 {typ}.{mem} 的成員名位置(可帶 {head}、global::{head} 開頭)", 1)
+    # 正a2、邊a4:CS-108、CS-109 的存在性檢查
+    old_c = ("      # 存在性檢查不收(看結構就確定等價):呼叫的結果直接拿去跟 0 或 -1 比,只問「有沒有出現」(>= 0、< 0、!= -1、== -1、> -1、<= -1),\n"
+             "      # 找第一個還是最後一個答案都一樣,測試不可能分得出來;而且會蓋掉同一行殺得掉的比較運算子列。位置拿去用的(== 0、> 0、存進變數)照收\n"
+             "      - inside:\n          kind: member_access_expression\n          inside:\n            kind: invocation_expression\n            inside:\n              kind: binary_expression\n              any:\n"
+             "                - all: [{has: {field: operator, regex: '^(>=|<)$'}}, {has: {field: right, regex: '^0$'}}]\n"
+             "                - all: [{has: {field: operator, regex: '^(!=|==|>|<=)$'}}, {has: {field: right, regex: '^-\\s*1$'}}]\n")
+    new_c = ("      # 存在性檢查不收(看結構就確定等價):呼叫的結果直接拿去跟 0 或 -1 比,只問「有沒有出現」(>= 0、< 0、!= -1、== -1、> -1、<= -1),\n"
+             "      # 找第一個還是最後一個答案都一樣,測試不可能分得出來;而且會蓋掉同一行殺得掉的比較運算子列。位置拿去用的(== 0、> 0、存進變數)照收。\n"
+             "      # 三個界線(2026-12-09 用 .NET 9 實跑,計劃〈排除條件〉):①只在呼叫恰好一個引數、或第二個引數是 StringComparison.… 成員(可帶 System.、global::System.;框架的多載裡它一定是最後一個)時成立——\n"
+             "      #   帶起點(與長度)的多載兩個方向掃的範圍不同(\"xxa\".IndexOf(\"a\", 1) 找得到、LastIndexOf(\"a\", 1) 找不到;字元多載也一樣),不等價,照收;\n"
+             "      #   ②呼叫外面包幾層括號一樣算((s.IndexOf(x)) >= 0);③常數寫在左邊的對調寫法連比較方向一起對(0 <= …、0 > …、-1 != …、-1 == …、-1 < …、-1 >= …)\n"
+             "      - inside:\n          kind: member_access_expression\n          inside:\n            kind: invocation_expression\n"
+             "            has:\n              kind: argument_list\n              any:\n"
+             "                - not: {has: {kind: argument, nthChild: 2}}\n"
+             "                - has: {kind: argument, nthChild: 2, has: {kind: member_access_expression, regex: '^((global\\s*::\\s*)?System\\s*\\.\\s*)?StringComparison\\s*\\.\\s*\\w+$'}}\n"
+             "            inside:\n              stopBy: {not: {kind: parenthesized_expression}}\n              kind: binary_expression\n              any:\n"
+             "                - all: [{has: {field: operator, regex: '^(>=|<)$'}}, {has: {field: right, regex: '^0$'}}]\n"
+             "                - all: [{has: {field: operator, regex: '^(!=|==|>|<=)$'}}, {has: {field: right, regex: '^-\\s*1$'}}]\n"
+             "                - all: [{has: {field: operator, regex: '^(<=|>)$'}}, {has: {field: left, regex: '^0$'}}]\n"
+             "                - all: [{has: {field: operator, regex: '^(!=|==|<|>=)$'}}, {has: {field: left, regex: '^-\\s*1$'}}]\n")
+    t = sub(t, old_c, new_c, 2)
+    return t
+def aor(t):
+    old = ("            - kind: object_creation_expression\n            - kind: implicit_object_creation_expression\n")
+    new = ("            - any: [{kind: object_creation_expression}, {kind: implicit_object_creation_expression}]\n"
+           "              has:\n                kind: argument_list\n                all:\n"
+           "                  - has: {kind: argument, nthChild: 1, has: {any: [{kind: lambda_expression}, {kind: anonymous_method_expression}, {kind: identifier}, {kind: member_access_expression}, {kind: generic_name}]}}\n"
+           "                  - not: {has: {kind: argument, nthChild: 2}}\n")
+    t = sub(t, old, new, 2)
+    oldc = "      # ①右邊是 lambda、匿名方法、new 出來的委派,或帶泛型引數卻沒被呼叫的名字(OnClick<int>、this.OnClick<int>:帶泛型引數的名字當值用只可能是方法群組);\n"
+    newc = ("      # ①右邊是 lambda、匿名方法、委派建立的形狀,或帶泛型引數卻沒被呼叫的名字(OnClick<int>、this.OnClick<int>:帶泛型引數的名字當值用只可能是方法群組)。\n"
+            "      #   委派建立的形狀 = new 恰好一個引數,而且那個引數是 lambda、匿名方法或沒被呼叫的名字(new EventHandler(OnClick)、new(this.OnClick));\n"
+            "      #   引數是常數、呼叫、或不只一個的 new(deadline += new TimeSpan(0, 5, 0)、total += new Money(5))是值的累加,照收。\n"
+            "      #   new Money(amount) 這種唯一引數是變數的值型別看結構跟委派建立分不出來,不收(已知限制,型錄「第三批已知限制與處置」);\n")
+    t = sub(t, oldc, newc, 2)
+    return t
+rw("api.yml", api); rw("aor.yml", aor); print("ok")

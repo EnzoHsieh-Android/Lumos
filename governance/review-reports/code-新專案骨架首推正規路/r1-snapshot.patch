@@ -1,0 +1,2118 @@
+diff --git a/configs/ast-grep/kotlin-choice/rules-choice/sbr.yml b/configs/ast-grep/kotlin-choice/rules-choice/sbr.yml
+index aaf57b47f..4cdc7a7ff 100644
+--- a/configs/ast-grep/kotlin-choice/rules-choice/sbr.yml
++++ b/configs/ast-grep/kotlin-choice/rules-choice/sbr.yml
+@@ -10,20 +10,23 @@ utils:
+       any:
+         - kind: line_comment
+         - kind: multiline_comment
+   value-pos:
+     # 值被拿去用的運算式:父節點不是陳述清單,或它是 lambda 的最後一個陳述
+     any:
+       - not: {inside: {kind: statements}}
+       - all:
+           - nthChild: {position: 1, reverse: true, ofRule: {matches: code}}
+           - inside: {kind: statements, inside: {kind: lambda_literal}}
++  override-fn:
++    # 帶 override 修飾的函式宣告(Android 框架必要呼叫那兩支用)
++    has: {kind: modifiers, has: {kind: member_modifier, regex: '^override$'}}
+ rule:
+   kind: call_expression
+   not:
+     any:
+       # 父節點不是陳述清單(= 只收陳述清單的直接子節點)。寫成「不在非陳述清單裡」的雙重否定:正面寫 inside: {kind: statements}
+       # 時 ast-grep 會把整個外層陳述清單當次要標記與後設變數塞進每個命中,長函式的輸出變成命中數乘函式大小
+       # (1500 條呼叫的函式超過讀取上限;代碼審 code-改動選擇點 r1 r1)。命中集合在樣本與真實專案上逐筆比對過相同。
+       - inside: {not: {kind: statements}}
+       # lambda 的最後一個陳述是 lambda 的值(論文附錄 A.1.12 不可刪)
+       - all:
+@@ -37,10 +40,32 @@ rule:
+               any:
+                 - inside: {kind: control_structure_body, inside: {kind: if_expression, matches: value-pos}}
+                 - inside: {kind: control_structure_body, inside: {kind: when_entry, inside: {kind: when_expression, matches: value-pos}}}
+                 - inside: {kind: try_expression, matches: value-pos}
+                 - inside: {kind: catch_block, inside: {kind: try_expression, matches: value-pos}}
+       # 只有一個陳述的函式本體
+       - all:
+           - nthChild: {position: 1, ofRule: {matches: code}}
+           - nthChild: {position: 1, reverse: true, ofRule: {matches: code}}
+           - inside: {kind: statements, inside: {kind: function_body}}
++      # Android 框架必要呼叫(Projects/新專案骨架首推正規路_計劃 範圍 2):只停用「刪掉這個呼叫」,引數與 lambda 裡面照掃。
++      # 父鏈只看直接父層(不加 stopBy: end):覆寫函式裡的區域函式、lambda 裡的同名呼叫不排除。
++      # ①直接寫在覆寫函式本體裡的 super.on<大寫開頭>(…)
++      - all:
++          - has:
++              kind: navigation_expression
++              all:
++                - has: {kind: super_expression}
++                - has: {kind: navigation_suffix, has: {kind: simple_identifier, regex: '^on[A-Z]\w*$'}}
++          - inside: {kind: statements, inside: {kind: function_body, inside: {kind: function_declaration, matches: override-fn}}}
++      # ②直接寫在覆寫的 onCreate 本體裡、沒有接收者的 setContent / setContentView / enableEdgeToEdge
++      - all:
++          - has: {kind: simple_identifier, regex: '^(setContent|setContentView|enableEdgeToEdge)$'}
++          - inside:
++              kind: statements
++              inside:
++                kind: function_body
++                inside:
++                  kind: function_declaration
++                  all:
++                    - matches: override-fn
++                    - has: {kind: simple_identifier, regex: '^onCreate$'}
+diff --git a/configs/ast-grep/kotlin-choice/samples/android-boilerplate.kt b/configs/ast-grep/kotlin-choice/samples/android-boilerplate.kt
+new file mode 100644
+index 000000000..29ca6bfc1
+--- /dev/null
++++ b/configs/ast-grep/kotlin-choice/samples/android-boilerplate.kt
+@@ -0,0 +1,42 @@
++// Android 框架必要呼叫樣本(新專案骨架首推正規路_計劃 範圍 2):行尾 `// HIT <列號…>` = 那條規則有節點從這一行開始;`// MISS <列號…>` = 沒有節點從這一行開始。
++// 直接寫在覆寫函式本體的 super.on<大寫開頭>(…)、覆寫 onCreate 本體裡沒有接收者的 setContent/setContentView/enableEdgeToEdge 不產生 C-18 刪除壞法;
++// 呼叫的引數與 lambda 裡面照掃。新檔不插進既有樣本(既有樣本的行號被挑法釘值測試釘住)。
++package sample
++
++class MainActivity : ComponentActivity() {
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState) // MISS C-18
++        enableEdgeToEdge() // MISS C-18
++        setContent { // MISS C-18
++            if (count > limit) save(count) // HIT C-1
++            save(count) // HIT C-18
++            Greeting("Android")
++        }
++        this.setContent { Foo() } // HIT C-18
++        super.save() // HIT C-18
++        view.setContent(x) // HIT C-18
++        finishSetup()
++    }
++
++    override fun onStart() {
++        super.onStart() // MISS C-18
++        setContent(text) // HIT C-18
++        view.onResume() // HIT C-18
++        fun local() {
++            super.onDestroy() // HIT C-18
++            log2()
++        }
++        local()
++    }
++
++    fun onCreate(x: Int) {
++        setContentView(x) // HIT C-18
++        done()
++    }
++
++    fun other() {
++        super.onCreate(null) // HIT C-18
++        setContent(text) // HIT C-18
++        done()
++    }
++}
+diff --git a/docs/.canary-log.jsonl b/docs/.canary-log.jsonl
+index 5167f57c4..dcd26ebdb 100644
+--- a/docs/.canary-log.jsonl
++++ b/docs/.canary-log.jsonl
+@@ -7662,10 +7662,19 @@
+ {"ts": "2026-12-06T13:02:36+08:00", "kind": "none", "auditor": "正確性-sonnet", "token": "CANARY-f0c50699", "note": "", "loop": "code-代碼審收尾順序-r2修訂", "round": "r1", "severity": "minor", "findings": 1, "result_sha256": "df21afc2b54f3fd0d139e2598b3f67cc32c50594e81b9af241f8d8ef64b54433", "reviewed_sha256": "df21afc2b54f3fd0d139e2598b3f67cc32c50594e81b9af241f8d8ef64b54433", "spec_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r1-snapshot.patch", "wallclock_min": 11, "scope_lines": 1647, "tier": "standard", "orchestrator": "claude", "reported": 1, "report_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r1-正確性-sonnet.md", "report_sha256": "1fba5618e50d11e46e58f2af462dd11e615800336302b9a63ebd9f818c91b9c8", "snapshot_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r1-pack-code.patch", "snapshot_sha256": "f93cafcd72e6a7562505040a9b0382473c73cce9e37bc7650ef52863b43afad9"}
+ {"ts": "2026-12-06T13:02:44+08:00", "kind": "none", "auditor": "架構對齊-sonnet", "token": "CANARY-b1feecdf", "note": "", "loop": "code-代碼審收尾順序-r2修訂", "round": "r1", "severity": "major", "findings": 3, "result_sha256": "df21afc2b54f3fd0d139e2598b3f67cc32c50594e81b9af241f8d8ef64b54433", "reviewed_sha256": "df21afc2b54f3fd0d139e2598b3f67cc32c50594e81b9af241f8d8ef64b54433", "spec_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r1-snapshot.patch", "wallclock_min": 2, "scope_lines": 1647, "tier": "standard", "orchestrator": "claude", "findings_set": ["c1", "a1", "a2", "a3"], "folded_set": ["c1", "a1", "a2"], "accepted_set": ["a3"], "refuted_set": [], "accept_reasons": {"a3": "失敗方向相反是刻意的、兩處註解互指,鄰居本來就三種寫法,收成共用函式要動範圍外三個呼叫點,不修"}, "finding_seats": {"c1": ["正確性-sonnet"], "a1": ["架構對齊-sonnet"], "a2": ["架構對齊-sonnet"], "a3": ["架構對齊-sonnet"]}, "finding_sources": {"c1": ["governance/review-reports/code-代碼審收尾順序-r2修訂/r1-正確性-sonnet.md#1"], "a1": ["governance/review-reports/code-代碼審收尾順序-r2修訂/r1-架構對齊-sonnet.md#1"], "a2": ["governance/review-reports/code-代碼審收尾順序-r2修訂/r1-架構對齊-sonnet.md#2"], "a3": ["governance/review-reports/code-代碼審收尾順序-r2修訂/r1-架構對齊-sonnet.md#3"]}, "reported": 3, "quote_rule": "legacy", "report_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r1-架構對齊-sonnet.md", "report_sha256": "58716ef021e45bf2013faf59555343996300059e637fba4eb6921c700008a115", "snapshot_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r1-pack-code.patch", "snapshot_sha256": "f93cafcd72e6a7562505040a9b0382473c73cce9e37bc7650ef52863b43afad9", "intake_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r1-intake.md", "intake_sha256": "b304e7eb5b8438e2e9eab6f1e999ed32fd4748675fd69d4a504c609e3c117539"}
+ {"ts": "2026-12-06T13:23:45+08:00", "kind": "none", "auditor": "正確性-sonnet", "token": "CANARY-beb2e69f", "note": "", "loop": "code-代碼審收尾順序-r2修訂", "round": "r2", "severity": "clean", "findings": 0, "result_sha256": "e4706b08c3ce17e50eb41209e0c2218016d64fe47467b81a63f7e66db55d2474", "reviewed_sha256": "e4706b08c3ce17e50eb41209e0c2218016d64fe47467b81a63f7e66db55d2474", "spec_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r2-snapshot.patch", "wallclock_min": 12, "scope_lines": 1194, "tier": "standard", "orchestrator": "claude", "reported": 0, "report_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r2-正確性-sonnet.md", "report_sha256": "c632ac5dbc62be7fa0676821d689f4df3e847b933cc37d6357efdd0a1ca388c1", "snapshot_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r2-pack-correctness.patch", "snapshot_sha256": "f7453f40daa578332bddd30bf6bf26592974c57239cebaf71faddfbbb42bb245"}
+ {"ts": "2026-12-06T13:23:54+08:00", "kind": "none", "auditor": "架構對齊-sonnet", "token": "CANARY-18b53608", "note": "", "loop": "code-代碼審收尾順序-r2修訂", "round": "r2", "severity": "minor", "findings": 2, "result_sha256": "e4706b08c3ce17e50eb41209e0c2218016d64fe47467b81a63f7e66db55d2474", "reviewed_sha256": "e4706b08c3ce17e50eb41209e0c2218016d64fe47467b81a63f7e66db55d2474", "spec_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r2-snapshot.patch", "wallclock_min": 1, "scope_lines": 544, "tier": "standard", "orchestrator": "claude", "regression_set": ["r2a1"], "findings_set": ["r2a1", "r2a2"], "folded_set": [], "accepted_set": ["r2a1", "r2a2"], "refuted_set": [], "accept_reasons": {"r2a1": "全寫或全不寫是刻意的:盲判仲裁留半份會多一筆撤不掉的帳,遙測帳略過壞筆是另一類目的,不修", "r2a2": "修前就並存且註解互指,合併要改範圍外的 pass/skip 寫帳路徑,不修"}, "finding_seats": {"r2a1": ["架構對齊-sonnet"], "r2a2": ["架構對齊-sonnet"]}, "reported": 2, "quote_rule": "legacy", "report_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r2-架構對齊-sonnet.md", "report_sha256": "6f8c4db90ed284d49a5a673a71964c51e8f8f5933719b9b32603dc87573f4023", "snapshot_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r2-repair-review.patch", "snapshot_sha256": "df90f024a6cc4249722198e5bb5e4a5f7111d68a87845ee7d7dbd0664fc4d2be", "intake_path": "governance/review-reports/code-代碼審收尾順序-r2修訂/r2-intake.md", "intake_sha256": "d4279fe6f0652ce6f0d7fd0edfbe7de32c2c0e69ad068837264fd27d84d5cbaa"}
+ {"ts": "2026-12-06T03:39:39+08:00", "kind": "none", "auditor": "架構對齊-sonnet", "token": "CANARY-2e81ac0f", "note": "", "loop": "code-舊名圖譜沿用不另長", "round": "r1", "severity": "minor", "findings": 1, "result_sha256": "c3bb9653dd083ccb8e68c87343977cc2d725a59edaafe09426985b62610951ca", "reviewed_sha256": "c3bb9653dd083ccb8e68c87343977cc2d725a59edaafe09426985b62610951ca", "spec_path": "governance/review-reports/code-舊名圖譜沿用不另長/r1-snapshot.patch", "tokens": 81035, "wallclock_min": 1, "scope_lines": 433, "tier": "standard", "orchestrator": "claude", "reported": 1, "report_path": "governance/review-reports/code-舊名圖譜沿用不另長/r1-架構對齊-sonnet.md", "report_sha256": "73f28a210c3d021311767cc00f403dbd8978d4c00f1cc1a3450773942dcf90da", "snapshot_path": "governance/review-reports/code-舊名圖譜沿用不另長/r1-snapshot.patch", "snapshot_sha256": "c3bb9653dd083ccb8e68c87343977cc2d725a59edaafe09426985b62610951ca"}
+ {"ts": "2026-12-06T03:39:45+08:00", "kind": "none", "auditor": "正確性-sonnet", "token": "CANARY-1edffdff", "note": "", "loop": "code-舊名圖譜沿用不另長", "round": "r1", "severity": "minor", "findings": 1, "result_sha256": "c3bb9653dd083ccb8e68c87343977cc2d725a59edaafe09426985b62610951ca", "reviewed_sha256": "c3bb9653dd083ccb8e68c87343977cc2d725a59edaafe09426985b62610951ca", "spec_path": "governance/review-reports/code-舊名圖譜沿用不另長/r1-snapshot.patch", "tokens": 107439, "wallclock_min": 3, "scope_lines": 433, "tier": "standard", "orchestrator": "claude", "findings_set": ["e1", "e2"], "folded_set": ["e1"], "accepted_set": ["e2"], "refuted_set": [], "accept_reasons": {"e2": "空字串是舊名佈局的合法 slug 不是沒有;改 None 會讓所有把 slug 當字串用的下游多判一次且印出 None;鄰居 _vault_slug_of 的 None 意思是不是圖譜,語意不同;代價已寫進 WHY 並有 RETIRE-IF"}, "finding_kinds": {"e1": "code", "e2": "code"}, "finding_seats": {"e1": ["正確性-sonnet"], "e2": ["架構對齊-sonnet"]}, "reported": 1, "quote_rule": "legacy", "report_path": "governance/review-reports/code-舊名圖譜沿用不另長/r1-正確性-sonnet.md", "report_sha256": "a49091706f4e04b5f7944a80620646ebc62f61a9e44a9f16b6905cb9b5d0ad54", "snapshot_path": "governance/review-reports/code-舊名圖譜沿用不另長/r1-snapshot.patch", "snapshot_sha256": "c3bb9653dd083ccb8e68c87343977cc2d725a59edaafe09426985b62610951ca", "intake_path": "governance/review-reports/code-舊名圖譜沿用不另長/r1-intake.md", "intake_sha256": "77823e5b2dc7790c96f7536da30df056935838d480690d9144db216424816c39"}
+ {"ts": "2026-12-06T04:13:13+08:00", "kind": "none", "auditor": "架構對齊-sonnet", "token": "CANARY-9035cf0c", "note": "", "loop": "code-舊名圖譜沿用不另長", "round": "r2", "severity": "minor", "findings": 2, "result_sha256": "1cac2bec05d0f00b35a179c2f84790379fe61ea0ba4e107f5bab15b11d43d37a", "reviewed_sha256": "1cac2bec05d0f00b35a179c2f84790379fe61ea0ba4e107f5bab15b11d43d37a", "spec_path": "governance/review-reports/code-舊名圖譜沿用不另長/r2-snapshot.patch", "tokens": 83731, "wallclock_min": 1, "scope_lines": 449, "tier": "standard", "orchestrator": "claude", "reported": 2, "report_path": "governance/review-reports/code-舊名圖譜沿用不另長/r2-架構對齊-sonnet.md", "report_sha256": "74eba159a63f7d83785fc8b296f2cffded263109f48a92cee0d90353bf3aac81", "snapshot_path": "governance/review-reports/code-舊名圖譜沿用不另長/r2-snapshot.patch", "snapshot_sha256": "1cac2bec05d0f00b35a179c2f84790379fe61ea0ba4e107f5bab15b11d43d37a"}
+ {"ts": "2026-12-06T04:13:15+08:00", "kind": "none", "auditor": "正確性-sonnet", "token": "CANARY-e2e96d3f", "note": "", "loop": "code-舊名圖譜沿用不另長", "round": "r2", "severity": "minor", "findings": 1, "result_sha256": "1cac2bec05d0f00b35a179c2f84790379fe61ea0ba4e107f5bab15b11d43d37a", "reviewed_sha256": "1cac2bec05d0f00b35a179c2f84790379fe61ea0ba4e107f5bab15b11d43d37a", "spec_path": "governance/review-reports/code-舊名圖譜沿用不另長/r2-snapshot.patch", "tokens": 112053, "wallclock_min": 6, "scope_lines": 449, "tier": "standard", "orchestrator": "claude", "regression_set": [], "findings_set": ["e3", "e4", "e5"], "folded_set": ["e3", "e5"], "accepted_set": ["e4"], "refuted_set": [], "accept_reasons": {"e4": "_vault_rel 跟三個帶前綴的函式不是同一族:那三支吃 repo 根加提交從 git 樹找資料夾,這支只做 slug 到相對路徑的字串轉換、是 _slug_of_vault 的反向;命名比照 _vault_in、_slugify_vault 無前綴;改名只換名字不改行為"}, "finding_kinds": {"e3": "code", "e4": "code", "e5": "code"}, "finding_seats": {"e3": ["正確性-sonnet"], "e4": ["架構對齊-sonnet"], "e5": ["架構對齊-sonnet"]}, "reported": 1, "quote_rule": "legacy", "report_path": "governance/review-reports/code-舊名圖譜沿用不另長/r2-正確性-sonnet.md", "report_sha256": "be109240215093391eed263112d9057947c1201ae77635ca029e416c11c654eb", "snapshot_path": "governance/review-reports/code-舊名圖譜沿用不另長/r2-snapshot.patch", "snapshot_sha256": "1cac2bec05d0f00b35a179c2f84790379fe61ea0ba4e107f5bab15b11d43d37a", "intake_path": "governance/review-reports/code-舊名圖譜沿用不另長/r2-intake.md", "intake_sha256": "f476d128b08d429680d83d89fe2066002f0fad65dbb7db1318f2cbbbbc967894"}
+ {"ts": "2026-12-06T08:04:09+08:00", "kind": "none", "auditor": "架構對齊-sonnet", "token": "CANARY-d81572f2", "note": "", "loop": "code-舊名圖譜沿用不另長", "round": "r3", "severity": "minor", "findings": 2, "result_sha256": "5b1941697f2ac20a309e11b684621afb6419a1362b0ed1508edb63e1be967706", "reviewed_sha256": "5b1941697f2ac20a309e11b684621afb6419a1362b0ed1508edb63e1be967706", "spec_path": "governance/review-reports/code-舊名圖譜沿用不另長/r3-snapshot.patch", "tokens": 86688, "wallclock_min": 1, "scope_lines": 512, "tier": "standard", "orchestrator": "claude", "reported": 2, "report_path": "governance/review-reports/code-舊名圖譜沿用不另長/r3-架構對齊-sonnet.md", "report_sha256": "da8f55b67f9cc6d2457f7941872347fb50a822e1e5d09eadc041bfd22719b8ea", "snapshot_path": "governance/review-reports/code-舊名圖譜沿用不另長/r3-snapshot.patch", "snapshot_sha256": "5b1941697f2ac20a309e11b684621afb6419a1362b0ed1508edb63e1be967706"}
+ {"ts": "2026-12-06T08:05:08+08:00", "kind": "none", "auditor": "正確性-sonnet", "token": "CANARY-98b81932", "note": "", "loop": "code-舊名圖譜沿用不另長", "round": "r3", "severity": "clean", "findings": 0, "result_sha256": "5b1941697f2ac20a309e11b684621afb6419a1362b0ed1508edb63e1be967706", "reviewed_sha256": "5b1941697f2ac20a309e11b684621afb6419a1362b0ed1508edb63e1be967706", "spec_path": "governance/review-reports/code-舊名圖譜沿用不另長/r3-snapshot.patch", "tokens": 113036, "wallclock_min": 224, "scope_lines": 512, "tier": "standard", "orchestrator": "claude", "regression_set": [], "findings_set": ["e6", "e7"], "folded_set": [], "accepted_set": ["e6", "e7"], "refuted_set": [], "accept_reasons": {"e6": "擋下訊息文字已集中在共用常數,剩下 print 到 stderr 再 return 2 是專案逐處手寫的慣例,再包一支兩行函式反而跟鄰居不一致", "e7": "_vault_slug_of 吃 git 樹路徑回資料夾全名,_slug_of_vault 回拼路徑用的 slug,差別已寫進說明;改名只換名字不改行為,架構席判結構對"}, "finding_kinds": {"e6": "code", "e7": "code"}, "finding_seats": {"e6": ["架構對齊-sonnet"], "e7": ["架構對齊-sonnet"]}, "reported": 0, "quote_rule": "legacy", "report_path": "governance/review-reports/code-舊名圖譜沿用不另長/r3-正確性-sonnet.md", "report_sha256": "da37918eac67631243dce83aca043a210081a057d9df5126062782b652b78a24", "snapshot_path": "governance/review-reports/code-舊名圖譜沿用不另長/r3-snapshot.patch", "snapshot_sha256": "5b1941697f2ac20a309e11b684621afb6419a1362b0ed1508edb63e1be967706", "intake_path": "governance/review-reports/code-舊名圖譜沿用不另長/r3-intake.md", "intake_sha256": "ff3fe4436c35c4b61bb146c8b71d0c054808527f7650e1aec2f391299fd8febc"}
++{"ts": "2026-12-06T15:04:45+08:00", "kind": "spec-gate", "token": "SPEC-31beaae1", "loop": "新專案骨架首推正規路", "plan": "Projects/新專案骨架首推正規路_計劃.md", "plan_risk": "high", "door_rule": 17, "clause_sha": "0d72b7c55bd1147c7ff4c2d0791e5035f09a0a85966a5f2a48cbe3b301618427", "tests": ["t_choice_points_batch2_stable", "t_nodehome_check_message_groups_and_truncates", "t_skelpush_catalog_mentions_framework_calls", "t_skelpush_empty_activity_no_choice_points", "t_skelpush_first_push_all_waived_passes", "t_skelpush_first_push_partial_waive_counts_rest", "t_skelpush_manual_waive_not_no_plan", "t_skelpush_nodehome_build_script_candidate_home", "t_skelpush_nodehome_build_scripts_one_command", "t_skelpush_nodehome_printed_command_passes", "t_skelpush_pass_site_reads_waivers_first", "t_skelpush_sbr_framework_calls_sample", "t_skelpush_waiver_unreadable_before_no_plan", "t_spec_gate_push_choice_no_plan"], "n_clauses": 14, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "nogo_skipped_n": 0, "nogo_skipped": [], "inputs_sha": "1805be96988154cad614217a3057629d45171e62c3d983f83c52287d94061c89", "needs_light_review": false, "signals": ["關鍵字「notify」(第 133 行,對外送出)", "關鍵字「production」(第 177 行,不可逆)"]}
++{"ts": "2026-12-06T15:11:04+08:00", "kind": "spec-gate", "token": "SPEC-fb92c2e8", "loop": "新專案骨架首推正規路", "plan": "Projects/新專案骨架首推正規路_計劃.md", "plan_risk": "high", "door_rule": 17, "clause_sha": "e9caa6b48bde43b08f35c51b07436789f8b172b92647bb5f3c1c90bbe00b449c", "tests": ["t_choice_points_batch2_stable", "t_nodehome_check_message_groups_and_truncates", "t_skelpush_catalog_mentions_framework_calls", "t_skelpush_empty_activity_no_choice_points", "t_skelpush_first_push_all_waived_passes", "t_skelpush_first_push_partial_waive_counts_rest", "t_skelpush_manual_waive_not_no_plan", "t_skelpush_nodehome_build_script_candidate_home", "t_skelpush_nodehome_build_scripts_one_command", "t_skelpush_nodehome_printed_command_passes", "t_skelpush_pass_site_reads_waivers_first", "t_skelpush_sbr_framework_calls_sample", "t_skelpush_waiver_unreadable_before_no_plan", "t_spec_gate_push_choice_no_plan"], "n_clauses": 14, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "nogo_skipped_n": 0, "nogo_skipped": [], "inputs_sha": "1805be96988154cad614217a3057629d45171e62c3d983f83c52287d94061c89", "needs_light_review": false, "signals": ["關鍵字「notify」(第 133 行,對外送出)", "關鍵字「production」(第 178 行,不可逆)"]}
++{"ts": "2026-12-06T15:20:59+08:00", "kind": "spec-gate", "token": "SPEC-33371147", "loop": "新專案骨架首推正規路", "plan": "Projects/新專案骨架首推正規路_計劃.md", "plan_risk": "high", "door_rule": 17, "clause_sha": "536cae2d8e9e7d3316f33d1a47620ca1831c3d82e7cc8fd03729ae6252cf587f", "tests": ["t_choice_points_batch2_stable", "t_nodehome_check_message_groups_and_truncates", "t_skelpush_catalog_mentions_framework_calls", "t_skelpush_empty_activity_no_choice_points", "t_skelpush_first_push_all_waived_passes", "t_skelpush_first_push_partial_waive_counts_rest", "t_skelpush_manual_waive_not_no_plan", "t_skelpush_nodehome_build_script_candidate_home", "t_skelpush_nodehome_build_scripts_one_command", "t_skelpush_nodehome_printed_command_passes", "t_skelpush_pass_site_reads_waivers_first", "t_skelpush_sbr_framework_calls_sample", "t_skelpush_waiver_unreadable_before_no_plan", "t_spec_gate_push_choice_no_plan"], "n_clauses": 14, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "nogo_skipped_n": 0, "nogo_skipped": [], "inputs_sha": "1805be96988154cad614217a3057629d45171e62c3d983f83c52287d94061c89", "needs_light_review": false, "signals": ["關鍵字「notify」(第 142 行,對外送出)", "關鍵字「production」(第 190 行,不可逆)"]}
++{"ts": "2026-12-06T15:24:07+08:00", "kind": "spec-gate", "token": "SPEC-7eddeb86", "loop": "新專案骨架首推正規路", "plan": "Projects/新專案骨架首推正規路_計劃.md", "plan_risk": "high", "door_rule": 17, "clause_sha": "e5221c840f0d363c33ca8e01a6ccff5b72d54a014fb4d49f5b620170bd762991", "tests": ["t_choice_points_batch2_stable", "t_nodehome_check_message_groups_and_truncates", "t_skelpush_catalog_mentions_framework_calls", "t_skelpush_empty_activity_no_choice_points", "t_skelpush_first_push_all_waived_passes", "t_skelpush_first_push_partial_waive_counts_rest", "t_skelpush_manual_waive_not_no_plan", "t_skelpush_nodehome_build_script_candidate_home", "t_skelpush_nodehome_build_scripts_one_command", "t_skelpush_nodehome_printed_command_passes", "t_skelpush_pass_site_reads_waivers_first", "t_skelpush_sbr_framework_calls_sample", "t_skelpush_waiver_unreadable_before_no_plan", "t_spec_gate_push_choice_no_plan"], "n_clauses": 14, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "nogo_skipped_n": 0, "nogo_skipped": [], "inputs_sha": "1805be96988154cad614217a3057629d45171e62c3d983f83c52287d94061c89", "needs_light_review": false, "signals": ["關鍵字「notify」(第 142 行,對外送出)", "關鍵字「production」(第 190 行,不可逆)"]}
++{"ts": "2026-12-06T15:24:27+08:00", "kind": "none", "auditor": "正確性-sonnet", "token": "CANARY-ae858a39", "note": "", "loop": "新專案骨架首推正規路", "round": "r1", "severity": "minor", "findings": 3, "result_sha256": "dcc2955dbc0f11da632e85482edc3457973dc33e29d6349b78b2b453ddb284e6", "reviewed_sha256": "47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c", "spec_path": "docs/lumos-toolchain-knowledge/Projects/新專案骨架首推正規路_計劃.md", "scope_lines": 195, "tier": "standard", "orchestrator": "claude", "reported": 3, "report_path": "governance/review-reports/新專案骨架首推正規路/r1-正確性-sonnet.md", "report_sha256": "c1025a5246e85ba26eb2cc4a266e069020964e17f1897b10368f099975269a1f", "snapshot_path": "governance/review-reports/新專案骨架首推正規路/r1-snapshot.md", "snapshot_sha256": "47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c"}
++{"ts": "2026-12-06T15:24:36+08:00", "kind": "none", "auditor": "整合-sonnet", "token": "CANARY-7aa33116", "note": "", "loop": "新專案骨架首推正規路", "round": "r1", "severity": "major", "findings": 3, "result_sha256": "dcc2955dbc0f11da632e85482edc3457973dc33e29d6349b78b2b453ddb284e6", "reviewed_sha256": "47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c", "spec_path": "docs/lumos-toolchain-knowledge/Projects/新專案骨架首推正規路_計劃.md", "scope_lines": 195, "tier": "standard", "orchestrator": "claude", "reported": 3, "report_path": "governance/review-reports/新專案骨架首推正規路/r1-整合-sonnet.md", "report_sha256": "7973d4dbf1982eeed7d206106610983146120b4b2780b0e8e6b997c3d8d6315d", "snapshot_path": "governance/review-reports/新專案骨架首推正規路/r1-snapshot.md", "snapshot_sha256": "47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c"}
++{"ts": "2026-12-06T15:24:37+08:00", "kind": "none", "auditor": "架構對齊-sonnet", "token": "CANARY-91c4fa61", "note": "", "loop": "新專案骨架首推正規路", "round": "r1", "severity": "major", "findings": 6, "result_sha256": "dcc2955dbc0f11da632e85482edc3457973dc33e29d6349b78b2b453ddb284e6", "reviewed_sha256": "47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c", "spec_path": "docs/lumos-toolchain-knowledge/Projects/新專案骨架首推正規路_計劃.md", "scope_lines": 195, "tier": "standard", "orchestrator": "claude", "reported": 6, "report_path": "governance/review-reports/新專案骨架首推正規路/r1-架構對齊-sonnet.md", "report_sha256": "106d8c6cd4011b8a37fa914947e31d67215e818730bfbf8172b908efef5797c6", "snapshot_path": "governance/review-reports/新專案骨架首推正規路/r1-snapshot.md", "snapshot_sha256": "47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c"}
++{"ts": "2026-12-06T15:24:51+08:00", "kind": "none", "auditor": "邊界-sonnet", "token": "CANARY-97ab6cfd", "note": "", "loop": "新專案骨架首推正規路", "round": "r1", "severity": "major", "findings": 6, "result_sha256": "dcc2955dbc0f11da632e85482edc3457973dc33e29d6349b78b2b453ddb284e6", "reviewed_sha256": "47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c", "spec_path": "docs/lumos-toolchain-knowledge/Projects/新專案骨架首推正規路_計劃.md", "scope_lines": 195, "tier": "standard", "orchestrator": "claude", "findings_set": ["c1", "c2", "c3", "b1", "b2", "b3", "b4", "b5", "b6", "g1", "g2", "g3", "a1", "a2", "a3", "a4", "a5", "a6"], "folded_set": ["c1", "c2", "c3", "b1", "b2", "b3", "b4", "b5", "b6", "g1", "g2", "g3", "a1", "a2", "a5", "a6"], "accepted_set": ["a3", "a4"], "refuted_set": [], "accept_reasons": {"a3": "正規路要一條照抄就能跑的指令,負責範圍那句對 Gradle 建置腳本本來就成立,同名節點時 new 會自己拒建", "a4": "建置腳本沒有現成表可推導,手寫常數是單一來源;測試前綴照計劃主題命名在本 repo 已有 t_sgfix_ 先例"}, "finding_kinds": {"c1": "spec", "c2": "spec", "c3": "spec", "b1": "spec", "b2": "spec", "b3": "spec", "b4": "spec", "b5": "spec", "b6": "spec", "g1": "spec", "g2": "spec", "g3": "spec", "a1": "spec", "a2": "spec", "a3": "spec", "a4": "spec", "a5": "spec", "a6": "spec"}, "reported": 6, "quote_rule": "legacy", "report_path": "governance/review-reports/新專案骨架首推正規路/r1-邊界-sonnet.md", "report_sha256": "87ee52f85d8a7ca09fa328bbbc6e1124b5c9aaed9d39e6b6d720e8afc62c5137", "snapshot_path": "governance/review-reports/新專案骨架首推正規路/r1-snapshot.md", "snapshot_sha256": "47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c", "intake_path": "governance/review-reports/新專案骨架首推正規路/r1-intake.md", "intake_sha256": "2ea53ecbf1dd08c3a93089abe084907ea0e9b1fb7855e4272de4b017c5427742"}
++{"ts": "2026-12-06T15:51:32+08:00", "kind": "spec-gate", "token": "SPEC-3efca058", "loop": "新專案骨架首推正規路", "plan": "Projects/新專案骨架首推正規路_計劃.md", "plan_risk": "high", "door_rule": 17, "clause_sha": "e5221c840f0d363c33ca8e01a6ccff5b72d54a014fb4d49f5b620170bd762991", "tests": ["t_choice_points_batch2_stable", "t_nodehome_check_message_groups_and_truncates", "t_skelpush_catalog_mentions_framework_calls", "t_skelpush_empty_activity_no_choice_points", "t_skelpush_first_push_all_waived_passes", "t_skelpush_first_push_partial_waive_counts_rest", "t_skelpush_manual_waive_not_no_plan", "t_skelpush_nodehome_build_script_candidate_home", "t_skelpush_nodehome_build_scripts_one_command", "t_skelpush_nodehome_printed_command_passes", "t_skelpush_pass_site_reads_waivers_first", "t_skelpush_sbr_framework_calls_sample", "t_skelpush_waiver_unreadable_before_no_plan", "t_spec_gate_push_choice_no_plan"], "n_clauses": 14, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "nogo_skipped_n": 0, "nogo_skipped": [], "inputs_sha": "1805be96988154cad614217a3057629d45171e62c3d983f83c52287d94061c89", "needs_light_review": false, "signals": ["關鍵字「notify」(第 142 行,對外送出)", "關鍵字「production」(第 190 行,不可逆)"]}
+diff --git a/docs/.governance-log.jsonl b/docs/.governance-log.jsonl
+index 7f0a8f873..e54f43723 100644
+--- a/docs/.governance-log.jsonl
++++ b/docs/.governance-log.jsonl
+@@ -127181,10 +127181,21 @@
+ {"ts": "2026-12-06T13:41:25+08:00", "commit": "9cfd94de9", "gate": "delguard", "kind": "degraded", "hard": false, "nodes": [], "note": "reason=timeout tokens=10"}
+ {"ts": "2026-12-06T13:43:28+08:00", "commit": "4f6878a48", "gate": "anchor-approve", "kind": "approved", "hard": false, "nodes": ["scripts/test_lumos.py"], "note": "無人值守授權代簽(使用者 2026-12-04「無人值守」;範圍 1 依使用者 2026-12-06「直接放行」):代碼審收尾順序 r2 修訂——test_lumos.py 新增 S21–S29 九支與 t_blind_judge_arbiter_split_write_all_or_nothing、t_gov_situation_counts_paired_arbiter,照計劃改既有三處斷言/註解;代碼審 code-代碼審收尾順序-r2修訂 兩輪過;合入主線 eab8b93c0"}
+ {"ts": "2026-12-06T13:45:59+08:00", "commit": "4f6878a48", "gate": "bound-tests", "kind": "green", "hard": false, "nodes": ["Systems/bound-tests-gate.md", "Systems/canary-audit.md", "Systems/design-loop.md", "Systems/guard-kill.md", "Systems/lumos-cli-lifecycle.md", "Systems/lumos-cli-read.md", "Systems/slim-get-一行安裝.md", "Systems/slim-install-安裝器.md", "Systems/slim-uninstall-一行卸載.md", "Systems/授權與歸屬.md", "Systems/測試假綠形態.md", "Systems/節點範圍與索引守衛.md"], "note": "59 綠", "secs": 94.4, "secs_kind": "wall", "calc_secs": 52.88}
+ {"ts": "2026-12-06T13:56:10+08:00", "commit": "2940d5ebe", "gate": "bound-tests", "kind": "green", "hard": false, "nodes": ["Systems/bound-tests-gate.md", "Systems/canary-audit.md", "Systems/design-loop.md", "Systems/guard-kill.md", "Systems/lumos-cli-lifecycle.md", "Systems/lumos-cli-read.md", "Systems/slim-get-一行安裝.md", "Systems/slim-install-安裝器.md", "Systems/slim-uninstall-一行卸載.md", "Systems/授權與歸屬.md", "Systems/測試假綠形態.md", "Systems/節點範圍與索引守衛.md"], "note": "59 綠", "secs": 93.0, "secs_kind": "wall", "calc_secs": 0.57}
+ {"ts": "2026-12-06T13:56:17+08:00", "commit": "2940d5e", "gate": "drift-check", "kind": "warned", "hard": false, "nodes": [], "note": "RULE 撤除條件成立 0 條、判不了 1 項(只列出)", "detail": "RULE 撤除條件成立 0 條、判不了 1 項(只列出)", "attempt_id": "20261206T054620Z-31008", "head_sha": "2940d5ebee7aa4087ed2e609c7a22472edfdd617", "check": "retire", "handle": 0, "listed": 1, "base_sha": "0185a4a9b19c4d78e8d3b0719962f1f6a6ad040a"}
+ {"ts": "2026-12-06T13:56:23+08:00", "commit": "2940d5e", "gate": "note-reread", "kind": "blocked", "hard": true, "nodes": ["docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md"], "note": "沒對照 0 篇、已對照 2 篇;規則類條目要處理 2 條;範圍終點 2940d5ebee7aa4087ed2e609c7a22472edfdd617;來源 hook", "detail": "沒對照 0 篇、已對照 2 篇;規則類條目要處理 2 條;範圍終點 2940d5ebee7aa4087ed2e609c7a22472edfdd617;來源 hook", "attempt_id": "20261206T054620Z-31008", "head_sha": "2940d5ebee7aa4087ed2e609c7a22472edfdd617", "layer1": 0, "rejudge": 0, "late": 0, "layer2_notes": 1, "layer2_rows": 2, "rows": [{"path": "docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md", "line": 53, "quote": "WHY:表態那道在 `code-loop pass` 記通過之前也跑(推送檢查同一支判定、同一個適用範圍),表態過期或不完整就不留痕、rc2(例外:一個遠端都沒", "verdicts": ["0e75a95c66cc67c2"]}, {"path": "docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md", "line": 67, "quote": "WHY:情境題多一道盲判核對(在表態那一道裡、跟 tier 無關):lumos code-loop blind-judge --template 印不含任何表態", "verdicts": ["38966341562b30ef"]}], "layer1_fps": [], "branch": "refs/heads/finish-order-r2-2026-12", "fp_counts": {"v2": 2, "v1": 0, "v1_why": {}}, "covered_by": {"v1": 0, "v2": 2}, "v2_only": [{"path": "docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md", "v1": "55dec82d66f937e6", "v2": "6663c5cbc49909a6"}, {"path": "docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md", "v1": "e20f2770bb450927", "v2": "0e75a95c66cc67c2"}]}
+ {"ts": "2026-12-06T13:56:25+08:00", "commit": "2940d5e", "gate": "prepush-summary", "kind": "blocked", "hard": true, "nodes": [], "note": "推送前擋下 1 筆(1 道閘)", "detail": "推送前擋下 1 筆(1 道閘)", "attempt_id": "20261206T054620Z-31008", "head_sha": "2940d5ebee7aa4087ed2e609c7a22472edfdd617", "blocks": 1, "gates_n": 1, "gates": ["reread"], "refs": 1}
+ {"ts": "2026-12-06T13:56:57+08:00", "commit": "2940d5e", "gate": "note-reread", "kind": "blocked", "hard": true, "nodes": ["docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md"], "note": "沒對照 0 篇、已對照 2 篇;規則類條目要處理 2 條;範圍終點 2940d5ebee7aa4087ed2e609c7a22472edfdd617;來源 hook", "detail": "沒對照 0 篇、已對照 2 篇;規則類條目要處理 2 條;範圍終點 2940d5ebee7aa4087ed2e609c7a22472edfdd617;來源 hook", "head_sha": "2940d5ebee7aa4087ed2e609c7a22472edfdd617", "layer1": 0, "rejudge": 0, "late": 0, "layer2_notes": 1, "layer2_rows": 2, "rows": [{"path": "docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md", "line": 53, "quote": "WHY:表態那道在 `code-loop pass` 記通過之前也跑(推送檢查同一支判定、同一個適用範圍),表態過期或不完整就不留痕、rc2(例外:一個遠端都沒", "verdicts": ["0e75a95c66cc67c2"]}, {"path": "docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md", "line": 67, "quote": "WHY:情境題多一道盲判核對(在表態那一道裡、跟 tier 無關):lumos code-loop blind-judge --template 印不含任何表態", "verdicts": ["38966341562b30ef"]}], "layer1_fps": [], "branch": "refs/heads/finish-order-r2-2026-12", "fp_counts": {"v2": 2, "v1": 0, "v1_why": {}}, "covered_by": {"v1": 0, "v2": 2}, "v2_only": [{"path": "docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md", "v1": "55dec82d66f937e6", "v2": "6663c5cbc49909a6"}, {"path": "docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md", "v1": "e20f2770bb450927", "v2": "0e75a95c66cc67c2"}]}
+ {"ts": "2026-12-06T13:57:19+08:00", "commit": "2940d5e", "gate": "drift-check", "kind": "acked", "hard": false, "nodes": [], "note": "Systems/棧別提問表態閘.md:53 reread:照留:判定指出缺『一個遠端都沒有時 pass 兩道不判』的例外,這行已補上同一段括號例外並指向計劃範圍 1;被引的前半句本身仍成立", "detail": "Systems/棧別提問表態閘.md:53 reread:照留:判定指出缺『一個遠端都沒有時 pass 兩道不判』的例外,這行已補上同一段括號例外並指向計劃範圍 1;被引的前半句本身仍成立", "head_sha": "2940d5ebee7aa4087ed2e609c7a22472edfdd617"}
+ {"ts": "2026-12-06T13:57:20+08:00", "commit": "2940d5e", "gate": "drift-check", "kind": "acked", "hard": false, "nodes": [], "note": "Systems/棧別提問表態閘.md:67 reread:照留:判定指出捷徑擋與 spec-differ 例外沒寫,這行已補『例外見情境題引出處那行 WHY…spec-differ』;被引的『不出提醒、不叫作者改碼』在", "detail": "Systems/棧別提問表態閘.md:67 reread:照留:判定指出捷徑擋與 spec-differ 例外沒寫,這行已補『例外見情境題引出處那行 WHY…spec-differ』;被引的『不出提醒、不叫作者改碼』在", "head_sha": "2940d5ebee7aa4087ed2e609c7a22472edfdd617"}
++{"ts": "2026-12-06T15:03:55+08:00", "commit": "46bc14c", "gate": "spec-gate", "kind": "sources-missing", "hard": true, "nodes": ["Projects/新專案骨架首推正規路_計劃.md"], "note": "Projects/新專案骨架首推正規路_計劃.md:第 174 行:先讀放行再判:出處欄沒有讀者查得到的出處(網址、repo 內存在的檔、存在的節點連結、「使用者 YYYY-MM-DD:「原話」」、「實測 YYYY-MM-DD:做了什麼」至少一種)", "detail": "Projects/新專案骨架首推正規路_計劃.md:第 174 行:先讀放行再判:出處欄沒有讀者查得到的出處(網址、repo 內存在的檔、存在的節點連結、「使用者 YYYY-MM-DD:「原話」」、「實測 YYYY-MM-DD:做了什麼」至少一種)", "head_sha": "46bc14c54a5a66469da08b8364d77708b3c3451a", "plan": "Projects/新專案骨架首推正規路_計劃.md", "cells": "`_choice_push_waivers` 說明", "fp": "a12b1df703e8eecda46c411a472969c06c197bd8a31db6bbe97199be9e70020d"}
++{"ts": "2026-12-06T15:04:45+08:00", "commit": "46bc14c", "gate": "spec-gate", "kind": "spec-gate-record", "hard": false, "nodes": ["Projects/新專案骨架首推正規路_計劃.md"], "note": "規格閘留痕 SPEC-31beaae1", "detail": "規格閘留痕 SPEC-31beaae1", "ref": "skeleton-push-2026-12", "head_sha": "46bc14c54a5a66469da08b8364d77708b3c3451a", "token": "SPEC-31beaae1", "loop": "新專案骨架首推正規路", "plan": "Projects/新專案骨架首推正規路_計劃.md", "plan_risk": "high", "door_rule": 17, "clause_sha": "0d72b7c55bd1147c7ff4c2d0791e5035f09a0a85966a5f2a48cbe3b301618427", "tests": ["t_choice_points_batch2_stable", "t_nodehome_check_message_groups_and_truncates", "t_skelpush_catalog_mentions_framework_calls", "t_skelpush_empty_activity_no_choice_points", "t_skelpush_first_push_all_waived_passes", "t_skelpush_first_push_partial_waive_counts_rest", "t_skelpush_manual_waive_not_no_plan", "t_skelpush_nodehome_build_script_candidate_home", "t_skelpush_nodehome_build_scripts_one_command", "t_skelpush_nodehome_printed_command_passes", "t_skelpush_pass_site_reads_waivers_first", "t_skelpush_sbr_framework_calls_sample", "t_skelpush_waiver_unreadable_before_no_plan", "t_spec_gate_push_choice_no_plan"], "n_clauses": 14, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "nogo_skipped_n": 0, "nogo_skipped": [], "inputs_sha": "1805be96988154cad614217a3057629d45171e62c3d983f83c52287d94061c89", "needs_light_review": false, "signals": ["關鍵字「notify」(第 133 行,對外送出)", "關鍵字「production」(第 177 行,不可逆)"]}
++{"ts": "2026-12-06T15:11:04+08:00", "commit": "46bc14c", "gate": "spec-gate", "kind": "spec-gate-record", "hard": false, "nodes": ["Projects/新專案骨架首推正規路_計劃.md"], "note": "規格閘留痕 SPEC-fb92c2e8", "detail": "規格閘留痕 SPEC-fb92c2e8", "ref": "skeleton-push-2026-12", "head_sha": "46bc14c54a5a66469da08b8364d77708b3c3451a", "token": "SPEC-fb92c2e8", "loop": "新專案骨架首推正規路", "plan": "Projects/新專案骨架首推正規路_計劃.md", "plan_risk": "high", "door_rule": 17, "clause_sha": "e9caa6b48bde43b08f35c51b07436789f8b172b92647bb5f3c1c90bbe00b449c", "tests": ["t_choice_points_batch2_stable", "t_nodehome_check_message_groups_and_truncates", "t_skelpush_catalog_mentions_framework_calls", "t_skelpush_empty_activity_no_choice_points", "t_skelpush_first_push_all_waived_passes", "t_skelpush_first_push_partial_waive_counts_rest", "t_skelpush_manual_waive_not_no_plan", "t_skelpush_nodehome_build_script_candidate_home", "t_skelpush_nodehome_build_scripts_one_command", "t_skelpush_nodehome_printed_command_passes", "t_skelpush_pass_site_reads_waivers_first", "t_skelpush_sbr_framework_calls_sample", "t_skelpush_waiver_unreadable_before_no_plan", "t_spec_gate_push_choice_no_plan"], "n_clauses": 14, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "nogo_skipped_n": 0, "nogo_skipped": [], "inputs_sha": "1805be96988154cad614217a3057629d45171e62c3d983f83c52287d94061c89", "needs_light_review": false, "signals": ["關鍵字「notify」(第 133 行,對外送出)", "關鍵字「production」(第 178 行,不可逆)"]}
++{"ts": "2026-12-06T15:20:59+08:00", "commit": "46bc14c", "gate": "spec-gate", "kind": "spec-gate-record", "hard": false, "nodes": ["Projects/新專案骨架首推正規路_計劃.md"], "note": "規格閘留痕 SPEC-33371147", "detail": "規格閘留痕 SPEC-33371147", "ref": "skeleton-push-2026-12", "head_sha": "46bc14c54a5a66469da08b8364d77708b3c3451a", "token": "SPEC-33371147", "loop": "新專案骨架首推正規路", "plan": "Projects/新專案骨架首推正規路_計劃.md", "plan_risk": "high", "door_rule": 17, "clause_sha": "536cae2d8e9e7d3316f33d1a47620ca1831c3d82e7cc8fd03729ae6252cf587f", "tests": ["t_choice_points_batch2_stable", "t_nodehome_check_message_groups_and_truncates", "t_skelpush_catalog_mentions_framework_calls", "t_skelpush_empty_activity_no_choice_points", "t_skelpush_first_push_all_waived_passes", "t_skelpush_first_push_partial_waive_counts_rest", "t_skelpush_manual_waive_not_no_plan", "t_skelpush_nodehome_build_script_candidate_home", "t_skelpush_nodehome_build_scripts_one_command", "t_skelpush_nodehome_printed_command_passes", "t_skelpush_pass_site_reads_waivers_first", "t_skelpush_sbr_framework_calls_sample", "t_skelpush_waiver_unreadable_before_no_plan", "t_spec_gate_push_choice_no_plan"], "n_clauses": 14, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "nogo_skipped_n": 0, "nogo_skipped": [], "inputs_sha": "1805be96988154cad614217a3057629d45171e62c3d983f83c52287d94061c89", "needs_light_review": false, "signals": ["關鍵字「notify」(第 142 行,對外送出)", "關鍵字「production」(第 190 行,不可逆)"]}
++{"ts": "2026-12-06T15:24:07+08:00", "commit": "46bc14c", "gate": "spec-gate", "kind": "spec-gate-record", "hard": false, "nodes": ["Projects/新專案骨架首推正規路_計劃.md"], "note": "規格閘留痕 SPEC-7eddeb86", "detail": "規格閘留痕 SPEC-7eddeb86", "ref": "skeleton-push-2026-12", "head_sha": "46bc14c54a5a66469da08b8364d77708b3c3451a", "token": "SPEC-7eddeb86", "loop": "新專案骨架首推正規路", "plan": "Projects/新專案骨架首推正規路_計劃.md", "plan_risk": "high", "door_rule": 17, "clause_sha": "e5221c840f0d363c33ca8e01a6ccff5b72d54a014fb4d49f5b620170bd762991", "tests": ["t_choice_points_batch2_stable", "t_nodehome_check_message_groups_and_truncates", "t_skelpush_catalog_mentions_framework_calls", "t_skelpush_empty_activity_no_choice_points", "t_skelpush_first_push_all_waived_passes", "t_skelpush_first_push_partial_waive_counts_rest", "t_skelpush_manual_waive_not_no_plan", "t_skelpush_nodehome_build_script_candidate_home", "t_skelpush_nodehome_build_scripts_one_command", "t_skelpush_nodehome_printed_command_passes", "t_skelpush_pass_site_reads_waivers_first", "t_skelpush_sbr_framework_calls_sample", "t_skelpush_waiver_unreadable_before_no_plan", "t_spec_gate_push_choice_no_plan"], "n_clauses": 14, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "nogo_skipped_n": 0, "nogo_skipped": [], "inputs_sha": "1805be96988154cad614217a3057629d45171e62c3d983f83c52287d94061c89", "needs_light_review": false, "signals": ["關鍵字「notify」(第 142 行,對外送出)", "關鍵字「production」(第 190 行,不可逆)"]}
++{"ts": "2026-12-06T15:24:58+08:00", "commit": "46bc14c54", "gate": "design-loop", "kind": "converged", "hard": false, "nodes": ["新專案骨架首推正規路"], "note": "disposal gate PASS"}
++{"ts": "2026-12-06T15:28:30+08:00", "commit": "c856a7169", "gate": "design-loop", "kind": "converged", "hard": false, "nodes": ["新專案骨架首推正規路"], "note": "disposal gate PASS"}
++{"ts": "2026-12-06T15:29:23+08:00", "commit": "647a12b", "gate": "signoff", "kind": "expected-signed", "hard": false, "nodes": ["Projects/新專案骨架首推正規路_計劃.md"], "note": "無人值守授權代簽(使用者 2026-12-04「無人值守」):15 列,設計審第 1 輪過閘;AI 自定三列(放行檔壞掉擋讀不了、enableEdgeToEdge 算框架必要呼叫、候選家寫法)編排者採納", "detail": "無人值守授權代簽(使用者 2026-12-04「無人值守」):15 列,設計審第 1 輪過閘;AI 自定三列(放行檔壞掉擋讀不了、enableEdgeToEdge 算框架必要呼叫、候選家寫法)編排者採納", "head_sha": "647a12bcb2beb30899a5e65b86d01bbae2133f79", "plan": "Projects/新專案骨架首推正規路_計劃.md", "table_sha": "6769f0b3aac7ab03de345b130f65a7e600d251970ac5bc26080e52598624355d", "row_count": 15, "origin": "ai", "who": "ai", "token": "EXP-fed18c0a"}
++{"ts": "2026-12-06T15:51:32+08:00", "commit": "694c17d", "gate": "spec-gate", "kind": "spec-gate-record", "hard": false, "nodes": ["Projects/新專案骨架首推正規路_計劃.md"], "note": "規格閘留痕 SPEC-3efca058", "detail": "規格閘留痕 SPEC-3efca058", "ref": "skeleton-push-2026-12", "head_sha": "694c17dc0a374a9a7d42556b1531eadb3464941b", "token": "SPEC-3efca058", "loop": "新專案骨架首推正規路", "plan": "Projects/新專案骨架首推正規路_計劃.md", "plan_risk": "high", "door_rule": 17, "clause_sha": "e5221c840f0d363c33ca8e01a6ccff5b72d54a014fb4d49f5b620170bd762991", "tests": ["t_choice_points_batch2_stable", "t_nodehome_check_message_groups_and_truncates", "t_skelpush_catalog_mentions_framework_calls", "t_skelpush_empty_activity_no_choice_points", "t_skelpush_first_push_all_waived_passes", "t_skelpush_first_push_partial_waive_counts_rest", "t_skelpush_manual_waive_not_no_plan", "t_skelpush_nodehome_build_script_candidate_home", "t_skelpush_nodehome_build_scripts_one_command", "t_skelpush_nodehome_printed_command_passes", "t_skelpush_pass_site_reads_waivers_first", "t_skelpush_sbr_framework_calls_sample", "t_skelpush_waiver_unreadable_before_no_plan", "t_spec_gate_push_choice_no_plan"], "n_clauses": 14, "n_red": 0, "n_keeps": 0, "n_manual": 0, "manual_only": false, "small_change_rule": null, "nogo_skipped_n": 0, "nogo_skipped": [], "inputs_sha": "1805be96988154cad614217a3057629d45171e62c3d983f83c52287d94061c89", "needs_light_review": false, "signals": ["關鍵字「notify」(第 142 行,對外送出)", "關鍵字「production」(第 190 行,不可逆)"]}
++{"ts": "2026-12-06T17:02:38+08:00", "commit": "694c17d", "gate": "nodehome-check", "kind": "blocked", "hard": true, "nodes": ["scripts/lumos", "scripts/test_lumos.py"], "note": "這次提交:新違規 1 條", "detail": "這次提交:新違規 1 條", "head_sha": "694c17dc0a374a9a7d42556b1531eadb3464941b", "pairs": [["scripts/lumos", "Systems/kotlin規則包.md"], ["scripts/test_lumos.py", "Systems/kotlin規則包.md"]], "notes": ["Systems/kotlin規則包.md"]}
++{"ts": "2026-12-06T17:37:31+08:00", "commit": "f590ad5", "gate": "note-shape", "kind": "warned", "hard": false, "nodes": ["docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md"], "note": "這次提交:新違規 0 條、測試綁定 3 條(warn 模式不擋)", "detail": "這次提交:新違規 0 條、測試綁定 3 條(warn 模式不擋)", "head_sha": "f590ad58047f3e2418c247db1ca13e1a1b54f376", "test_refs": {"mode": "warn", "blocked": false, "n": 3, "items": [{"name": "t_skelpush_sbr_framework_calls_sample", "reason": "指不到真測試(dangling)", "note": "docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md", "new": true}, {"name": "t_skelpush_empty_activity_no_choice_points", "reason": "指不到真測試(dangling)", "note": "docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md", "new": true}, {"name": "t_skelpush_catalog_mentions_framework_calls", "reason": "指不到真測試(dangling)", "note": "docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md", "new": true}]}, "check": "test_refs"}
+diff --git a/docs/lumos-toolchain-knowledge/Issues/新專案骨架提交與首推沒有正規路.md b/docs/lumos-toolchain-knowledge/Issues/新專案骨架提交與首推沒有正規路.md
+index 4e7fe8dee..1a039ee63 100644
+--- a/docs/lumos-toolchain-knowledge/Issues/新專案骨架提交與首推沒有正規路.md
++++ b/docs/lumos-toolchain-knowledge/Issues/新專案骨架提交與首推沒有正規路.md
+@@ -1,39 +1,44 @@
+ ---
+ type: issue
+ status: open
+ created: 2026-12-04
+-updated: 2026-12-04
++updated: 2026-12-06
+ aliases: []
+ about_code:
+   - scripts/lumos
+-  - configs/ast-grep/kotlin-choice/rules-choice/ror.yml
++  - configs/ast-grep/kotlin-choice/rules-choice/sbr.yml
+ tags:
+   - type/issue
+   - status/open
+   - scope/guards-gates
+ summary: |-
+   FLAG:TECHNICAL
+-  PITFALL:新 Android 專案的骨架提交被每支檔有家擋、首推被選擇點無規格擋,手冊給的逐行放行也放不掉 [出處:2026-12-03 新 Android 小專案全流程實驗,工具毛病紀錄 T6、T7] [根因:_choice_push_round 先判範圍沒碰到進行中計劃就擋,讀放行檔 _choice_push_read 在那之後,放行永遠輪不到;Kotlin 規則包的乾節點規則沒收 Activity 的 super.onXxx 與 setContent] [repro:新 Android 專案 lumos init 後提交 MainActivity、gradlew、build.gradle.kts,再 lumos lint-waive choice:檔:行 --diff 後推到空遠端]
++  PITFALL:新 Android 專案的骨架提交被每支檔有家擋、首推被選擇點無規格擋,手冊給的逐行放行也放不掉 [出處:2026-12-03 新 Android 小專案全流程實驗,工具毛病紀錄 T6、T7] [根因:_choice_push_round 先判範圍沒碰到進行中計劃就擋,讀放行檔 _choice_push_read 在那之後,放行永遠輪不到;刪陳述規則 C-18 沒排除 Android 框架必要呼叫(覆寫函式裡的 super.onXxx、onCreate 裡的 setContent);每支檔有家的擋下訊息依資料夾分組,建置腳本要分開建好幾篇] [repro:新 Android 專案 lumos init 後提交 MainActivity、gradlew、build.gradle.kts,再 lumos lint-waive choice:檔:行 --diff 後推到空遠端]
+ ---
+ # 新專案骨架提交與首推沒有正規路
+ 
+ ## 症狀
+ 
+ - 提交:gradlew、根目錄與 app/ 的 .kts、MainActivity.kt 都要先有 Systems 節點;擋下訊息先教建節點,`--no-verify` 排最後(紀錄裡說排第一,現在版本不成立)。除了逐支建節點,沒有給骨架的正規路。
+-- 首推:`super.onCreate(...)` 與 `setContent { }` 被當成選擇點,擋「無規格 2 行」,效能檢核表態另擋 3 題。
++- 首推:`super.onCreate(...)` 與 `setContent { }` 被當成選擇點,擋「無規格 2 行」,效能檢核表態另擋 3 題(表態 3 題是另一個根因:棧別提問依改動內容觸發,正規路是 `code-loop dispositions` 答 na 附理由,見計劃〈根因〉4)。
+ - 照 `06-代碼審與推送.md` 寫的「新專案第一次推送」用 `lumos lint-waive choice:<檔>:<行> --diff …` 逐行放行、提交後重推,照擋。
+-- 首推到空遠端時,表態要帶 `--branch main`,擋下訊息的逃生路沒講。
++- 首推到空遠端時,表態要帶 `--branch main`,擋下訊息的逃生路沒講(現行擋下訊息已含這條逃生路,實驗用的版本可能較舊,見計劃〈根因〉5)。
+ 
+ ## 根因
+ 
+ - `_choice_push_round` 判「範圍沒碰到進行中計劃」在讀放行檔之前,放行檔永遠讀不到。
+-- Kotlin 規則包〈乾節點規則〉沒收 Android 框架樣板(生命週期的 `super.onXxx`、`setContent`)。
+-- 「每支檔有家」對建置腳本與 gradlew 一視同仁。
++- 刪陳述規則 C-18 沒排除 Android 框架必要呼叫(覆寫函式本體裡的 `super.onXxx(…)`、覆寫 `onCreate` 裡的 `setContent`),不是乾節點規則的問題:乾節點範圍會連 lambda 內部一起判乾。
++- 「每支檔有家」對建置腳本與 gradlew 一視同仁;擋下訊息依資料夾分組,骨架會被建議開好幾篇建置節點、名稱與負責範圍要自己想。
+ 
+ ## 現在怎麼繞
+ 
+ 等計劃寫好、lands_in 連到骨架檔後一起推;骨架提交逐支建節點。
+ 
+ ## 什麼條件算修好
+ 
+ 照手冊逐行放行之後首推放行(有測試從空遠端首推跑到放行);框架樣板不產生選擇點;骨架提交有一條不必逐檔建節點的路(例如 init 建一篇建置設定節點)。
++
++## 進度
++
++- 2026-12-06:計劃 [[Projects/新專案骨架首推正規路_計劃]] 寫好、過設計審(這一步只寫計劃)。讀程式後的更正寫在計劃〈根因〉:第一條相符;第二條實際是刪陳述規則 C-18 沒排除框架必要呼叫,不是乾節點規則;第三條擋下訊息其實有一條多檔指令,問題是依資料夾分組;表態 3 題是棧別提問依內容觸發(另一個根因,答 na 就是正規路);`--branch main` 的逃生路現行擋下訊息已有。
++- 2026-12-06:照計劃 [[Projects/新專案骨架首推正規路_計劃]] 實作三處:無規格前先扣逐行放行、C-18 不刪框架必要呼叫、建置腳本合成一組印一條 `lumos new system 建置設定` 指令。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/改動選擇點都要有需求守住_計劃.md b/docs/lumos-toolchain-knowledge/Projects/改動選擇點都要有需求守住_計劃.md
+index 004e6c030..902027ac0 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/改動選擇點都要有需求守住_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/改動選擇點都要有需求守住_計劃.md
+@@ -20,20 +20,26 @@ decisions:
+     context: 先前提的兩個後續案:讀 PIT 報告只留改動行的存活壞法;寫 PIT 外掛在位元碼層換 API 兄弟函式,解 import 跟不上與跨語言共用
+     why_chosen: 本計劃已在改動行做反向檢查;API 兄弟寫法在選擇點表 API 類、檔頭只 import 原名時補兄弟 import(沿用人裁零件);跨語言靠 ast-grep 各語言規則包;Google 論文(https://arxiv.org/pdf/2102.11378 §2–§4)也是原始碼層產壞法;PIT 對 Kotlin 協程雜訊多、Kotlin 支援要付費的 ArcMutate 外掛(https://central.sonatype.com/artifact/com.arcmutate/pitest-kotlin-plugin,2026-11-14 再查未變)。代價:源碼層換寫法編不過時記成跑不出結果,位元碼層不會
+     decided: 2026-11-14
+     valid: true
+   - content: 選擇點的壞法用來往回指向事先依規格寫好的測試(TDD 先行),把存活分成「不需要」或「沒想到」,不是無腦把所有變異產生出來;目的是選擇點都對上規格後,人審 code 不必再逐行確認語法寫得對不對
+     id: d2
+     context: 使用者 2026-11-23 對話:「但我們的初衷,是先以列出這份規格測試的方式 (TDD),在實作完成後,用語法樹挑出變異寫法,再讓他往回指向那些測試,看到底是不需要、還是沒想到,不是無腦把所有變異產生出來」;同日:「程式語言中,語法畢竟是需求的產物,如果選擇點可以對應需求規格,就不會做出偏離規格的產物,那review就可以不用針對語法,省了這個工夫去確定到底有沒有寫對」;2026-11-25:「以第一性原理拆解語法,他終歸是對應某種需求的產物,只要需求能夠對齊,就能蓋下正確性的圖章,用這種方式順帶去釐清需求是否完備,也能減少AI為了完成任務隨意產出的機會」。這三段原本只在對話裡,2026-11-26 補記
+     why_chosen: 語法是需求的產物:需求對齊就能替正確性背書,省掉人審語法的工夫;同時反過來暴露規格寫不全的地方,並擋下 AI 為交差隨意寫出、對不上需求的程式
+     decided: 2026-11-23
+     valid: true
++  - content: 範圍沒碰到任何進行中計劃時,逐行放行過的行不算無規格;全部放行過就放行,還有沒放行的照擋無規格(S17 沒規格照擋不翻,只扣掉人已逐行判過的行)
++    id: d3
++    context: 新專案首推照手冊逐行放行照擋:推送閘先判無規格就回頭,放行檔讀不到([[Issues/新專案骨架提交與首推沒有正規路]])
++    why_chosen: 放行本身要人逐行寫理由、AI 放的會一直被列到人 ack;實作與條款見 [[Projects/新專案骨架首推正規路_計劃]] 範圍 1
++    decided: 2026-12-06
++    valid: true
+ ---
+ # 改動選擇點都要有需求守住_計劃
+ 
+ ## 白話
+ 
+ 改動裡「換一種寫法照樣編得過、行為卻不同」的地方(選擇點),是寫的人做了一個決定,背後應該有一條需求。這份計劃照 Google 的差異式變異測試(論文〈Practical Mutation Testing at Scale〉,以下稱「論文」)做:用 ast-grep(tree-sitter 的 Kotlin 語法樹)找出改動行上的語法節點,每一行挑一個壞法(把節點換成另一種寫法),批次跑計劃條款綁的測試:
+ - 測試紅了(殺掉) → 記下是哪條條款守住這一行的選擇;
+ - 測試沒紅(存活) → 這個選擇沒有需求守著:規格沒寫、測試太弱、或換了其實一樣 → 推送前擋下交人裁;人裁寫回規格並綁一支會紅的測試,或判「換了一樣/不是需求/壞法不適用」留帳。
+ 
+ 不是每一行:log、斷言、時間、樣板方法這類「乾節點」(論文的 arid node)不產生壞法;一行只產生一個壞法(論文 4.1);要人處置的存活有上限「改到的檔數 × 7」(論文 2.3)。哪些節點產生什麼壞法、哪些節點是乾的,由 Kotlin 型錄的〈選擇點表〉與〈乾節點規則〉列出,每列對應一條 ast-grep 規則;乾節點規則由人照回饋手動增補(論文 3.1)。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/新專案骨架首推正規路_計劃.md b/docs/lumos-toolchain-knowledge/Projects/新專案骨架首推正規路_計劃.md
+new file mode 100644
+index 000000000..d6100b2fa
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/新專案骨架首推正規路_計劃.md
+@@ -0,0 +1,212 @@
++---
++type: project
++status: doing
++created: 2026-12-06
++updated: 2026-12-06
++tags:
++  - type/project
++  - status/doing
++  - scope/guards-gates
++lands_in:
++  - Systems/規格閘
++  - Systems/kotlin規則包
++  - Systems/每支檔有家
++related:
++  - "[[Issues/新專案骨架提交與首推沒有正規路]]"
++  - "[[Projects/改動選擇點都要有需求守住_計劃]]"
++  - "[[Projects/每支檔有家_計劃]]"
++---
++# 新專案骨架首推正規路_計劃
++
++## 白話
++
++2026-12-03 拿一個新的 Android 小專案從頭走一次全流程,第一個提交(Android Studio 產的骨架)和第一次推送卡了三處,議題 [[Issues/新專案骨架提交與首推沒有正規路]] 記了症狀。這份計劃把三處各修出一條正規路:
++
++1. 手冊教「第一次推送被選擇點擋下時,逐行放行」,照做了照擋——因為推送閘先判「沒有計劃」就擋,還沒輪到看放行紀錄。
++2. 骨架裡 `super.onCreate(...)`、`setContent { }` 這種 Android 規定一定要寫的呼叫,被當成「刪掉它算不算需求改變」的選擇點,要人逐行交代。(範本產生、但含真分支的主題檔不在此列,修好後仍要逐行放行或寫計劃。)
++3. 骨架提交要替 gradlew、三支 .kts 建置腳本各找家;擋下訊息依資料夾分組,建議開好幾篇節點。
++
++好比新房子交屋:①屋主簽了「這面牆不用驗」,驗收員卻先說「沒有設計圖不驗」就退件,簽名根本沒被看到;②驗收單把「大門要裝門框」也列成要屋主決定的項目;③水電管線每一段都要求各開一張保固卡,其實一張「水電系統」保固卡就夠。
++
++## 既有刻意決定(先列出,改法不默默翻案)
++
++| 決定 | 出處 | 這份怎麼處理 |
++|---|---|---|
++| 推送範圍有選擇點、沒碰到任何進行中計劃 → 擋「無規格」 | [[Projects/改動選擇點都要有需求守住_計劃]] S17(使用者 2026-11-13 裁:沒規格就照擋) | **不翻**:沒放行的行照擋無規格;只把「人已逐行判過不是需求/等價/不適用」的行先扣掉,扣完還有行照擋 |
++| 判「不是需求」的放行不自動推廣到同形狀,要一行一行放 | `skills/lumos-project-notes/commands/06-代碼審與推送.md` 選擇點存活那列;同上計劃〈不做〉 | **不翻**:範圍 1 只讓已存在的逐行放行被讀到,不新增按形狀放行 |
++| 乾節點與不可刪的陳述由人照回饋增補(論文 3.1、3.2.5),`gov --stats` 列候選給人決定 | `skills/kotlin-idioms/checks-catalog.md`〈乾節點規則〉說明段 | **照走**:範圍 2 就是人決定增補的那一次,這份計劃是決定紀錄;新增的是刪陳述規則 C-18 的不刪清單,不是新乾節點列(理由見範圍 2) |
++| 每支程式檔要有家;建置夾、測試檔、`node_home.ignore` 之外不豁免 | [[Projects/每支檔有家_計劃]] 決策 d2 與 [[Systems/每支檔有家]] KEY「需要家的檔」 | **不翻**:建置腳本照樣要家,只把擋下訊息改成一條指令開一篇 |
++
++## 範圍
++
++1. 推送前選擇點那一道(推送與 `code-loop pass` 預判共用)在範圍沒碰到任何進行中計劃、要擋「無規格」的那一刻,先讀被推版本的放行檔,放行過的行不算;全部都放行過 → 這一道放行;還有沒放行的 → 照擋無規格,行數只算沒放行的。其他判定路徑不變。
++2. Kotlin 選擇點規則包的刪陳述規則 C-18 不再對 Android 框架規定一定要呼叫的陳述產生壞法:直接寫在覆寫函式本體裡的 `super.on<大寫開頭>(…)` 呼叫陳述,以及直接寫在覆寫的 `onCreate` 本體裡、沒有接收者的 `setContent`、`setContentView`、`enableEdgeToEdge` 呼叫陳述;這些呼叫的引數與尾隨 lambda 裡面的程式照舊產生壞法。這裡的「框架樣板」只指這幾種框架規定要呼叫的陳述;範本產生、但含真分支的程式(例:空白 Activity 範本的 `ui/theme/Theme.kt` 依深色模式與動態配色選配色)不算,照舊產生選擇點,首推時走範圍 1 的逐行放行或寫計劃。
++3. 每支檔有家的擋下訊息把沒家的 Gradle 建置腳本(檔名 `gradlew`,或檔名以 `.gradle.kts` 結尾)合成一組、印一條開一篇的指令(預填節點名與負責範圍);快照裡已有別的建置腳本的家時,候選家列那篇並給加進它的指令(候選只認還在檔案樹裡的建置腳本的家,新開一篇的指令照印)。判定(哪些檔要家、什麼算違規)不變。
++4. 手冊與議題:`06-代碼審與推送.md` 那一列補一句「範圍沒碰到計劃時,放行過的行不算無規格」;議題〈根因〉照程式更正兩處、〈進度〉指向本計劃。
++
++## 根因(以程式碼為準,讀過的函式寫在括號)
++
++1. **放行檔讀不到——跟議題相符**。`_choice_push_round` 的順序是:範圍(`_choice_push_range`)→ 掃描(`_choice_push_scan`,為了跳過集合在這一步已讀好被推版本的治理帳)→ `_choice_needs_disposition` → 碰到的計劃(`_choice_guard`,算不出來只提醒放行)→ `guard["live"]` 是空的就記 blocked、回「無規格 N 行」→ `guard["tests"]` 是空的印「只能人驗」放行 → 之後才 `_choice_push_read` 讀放行檔(`_choice_push_waivers`;帳用掃描那步讀好的)→ `_choice_push_verdict`/`_choice_push_judge` 才扣掉放行過的行。新專案第一次推送沒有任何進行中計劃,每次都在第五步回頭,放行檔永遠讀不到。N 是掃描結果裡狀態為 mutant 或 not_unique 的行數,也沒扣放行。
++2. **框架樣板產生選擇點——議題的根因要更正**。議題寫「乾節點規則沒收 `super.onXxx` 與 `setContent`」;實際產生壞法的是刪陳述規則 C-18(`configs/ast-grep/kotlin-choice/rules-choice/sbr.yml`):它對陳述清單的直接子節點、而且是呼叫的節點產生「刪掉」壞法,不刪的只有論文附錄 A.1.12 那幾種(lambda 最後一個陳述、當值用的區塊最後一個陳述、只有一個陳述的函式本體)。`onCreate` 有兩個以上陳述,`super.onCreate(…)` 與 `setContent { }` 都是可刪的呼叫陳述。乾節點範圍判法(`_choice_file_points` 用 `_choice_iv_cover`)是「壞法的整個節點落在某個乾節點範圍裡」,所以如果改加乾節點列,要蓋住 `setContent { … }` 這個刪陳述壞法,乾節點範圍就得是整個呼叫,連帶把 lambda 裡整棵畫面程式都判乾(見範圍 2〈不選〉)。
++3. **建置腳本逐檔找家——議題說「一視同仁」相符,但「逐檔建節點」要更正**。需要家的判定(`_nodehome_code_kind`:`.kts` 在 `_NODEHOME_CODE_EXTS`、`gradlew` 沒副檔名看首行 `#!`)對建置腳本跟產品程式一樣;擋下訊息(`_nodehome_render`)其實已給一條「`lumos new system <名>` 帶多個 `--code`」的指令,但依資料夾分組(根目錄一組、`app/` 一組),骨架會被建議開兩篇建置節點,名稱與負責範圍要自己想;候選家(`_nodehome_candidates`)只看同資料夾其他檔的家,或全文寫出這支檔路徑、反引號寫出它檔名的節點;建置腳本分在各模組資料夾,根目錄那篇建置節點沒寫出 `build.gradle.kts` 字樣時,`app/build.gradle.kts` 看不到它;候選家旁的指令也只印 `lumos append <節點> about_code <第一支檔>`,沒填真的節點名。
++4. **效能檢核表態另擋 3 題——不同根因,列不做**。那 3 題是棧別提問表態(`_STACK_QUESTION_SPECS["kt"]` 依改動內容的觸發詞:`@Composable`→kt-compose、`\bActivity\b`/`Context`→kt-leaks、`onCreate\(`→kt-startup),跟選擇點無關;正規路已存在:`code-loop dispositions` 答 `na` 附理由。
++5. **「首推到空遠端表態要帶 `--branch main`、擋下訊息沒講」——現行程式已講,列不做**。`_dispositions_verdict` 缺表態紀錄時的訊息是「分支 'main' 還沒有表態記錄(推 HEAD:別名 時表態要帶 --branch main …)」,已含逃生路;實驗用的版本可能較舊,實驗私有目錄不在這次可讀範圍,重現不了當時的訊息。
++
++## 做法
++
++### 範圍 1:判無規格時先扣掉放行過的行
++
++- 只改 `_choice_push_round` 裡 `guard["live"]` 是空的那一支(現在直接擋無規格的地方),其他路徑(計劃算不出來、沒有可守的測試、有計劃時的判定)不動、也不提早讀放行檔:
++  - 在那一支裡呼叫 `_choice_push_waivers(rr, at_sha)` 讀被推版本的放行檔。回 unverified(時限用完)→ 走現行 `_choice_push_unverified` 只提醒、記 unverified;回 block(放行檔讀不了)→ 擋「放行檔讀不了」(訊息與事件照 `_choice_push_read` 現行那一句)。
++  - 拿到放行集合後,把掃描結果裡狀態為 mutant 或 not_unique、而且 `(檔, 行指紋)` 不在放行集合裡的行數當 N;N 是 0 → 印一行「選擇點 M 行都已逐行放行(範圍沒碰到進行中計劃),這一道放行」並回空清單,不記事件(M 是放行掉的行數;跟現在「沒有要處置的行」同樣靜默放行,多那一行是讓人看到放行生效)。
++  - N 不是 0 → 照現行擋無規格,行數用 N。
++- 不另寫第二份:放行檔讀取錯誤的處置抽成一支小函式,`_choice_push_read` 與這一支共用(訊息與事件一處);「這一行放行過沒」也抽成一支判斷(`(檔, 行指紋)` 在放行集合裡),`_choice_push_judge` 與這一支共用。
++- `code-loop pass` 預判(site="pass")走同一支,行為一起改;放行檔照現行從被推版本(預判是頂端提交)讀,沒提交的放行不算。
++- `lint-waive choice:` 讀 HEAD 版算那一行,所以順序是:程式先提交 → 放行 → 放行檔再提交(第二個提交或併進前一個)→ 推。手冊已是這個順序。
++
++### 範圍 2:刪陳述規則不刪框架必要呼叫
++
++- `sbr.yml`(C-18)的 `not: any:` 加兩支:
++  - 呼叫的被呼叫部分是 `super` 開頭的 navigation_expression、方法名符合 `on[A-Z]\w*`,而且呼叫陳述的父鏈恰好是「statements → function_body → 帶 `override` 修飾的 function_declaration」(不加 `stopBy: end`:覆寫函式裡的區域函式、lambda 裡的 `super.on…` 不排除;匿名物件裡的覆寫函式本身是覆寫,照排除)。
++  - 呼叫的直接子節點是 simple_identifier 而且是 `setContent`、`setContentView`、`enableEdgeToEdge` 其中之一(沒有接收者;`view.setContent {}`、`this.setContent {}` 的直接子節點是 navigation_expression,不排除),而且父鏈恰好是「statements → function_body → 帶 `override` 修飾、名字是 `onCreate` 的 function_declaration」。普通函式或別的覆寫函式裡同名的呼叫照舊產生刪除壞法。
++- 只動 C-18;其他規則(ROR、LCR、API 列…)照舊掃這些呼叫的引數與 lambda 內部。乾節點範圍判法不動。
++- 型錄 `checks-catalog.md`〈選擇點表〉C-18 那列最後一欄補「Android 框架必要呼叫不刪」與依據;〈乾節點規則〉說明段補下面〈分工規則〉那一段,含一句「框架必要呼叫放在 C-18 的不刪清單,不是乾節點列,因為乾節點範圍會連 lambda 內部一起判乾」。
++- 樣本:新增 `configs/ast-grep/kotlin-choice/samples/android-boilerplate.kt`(新增),不改既有樣本(既有樣本的行號被挑法釘值測試 `_CB2_S7_PIN` 釘住,插行會移位)。樣本每行標 HIT/MISS(行尾 `// HIT C-18` 代表有 C-18 的節點從這一行開始,`// MISS C-18` 代表沒有,格式同既有樣本檔頭):覆寫 `onCreate` 裡 `super.onCreate(savedInstanceState)` MISS C-18、`enableEdgeToEdge()` MISS C-18、`setContent {` MISS C-18、`setContent` lambda 裡的 `if (count > limit) save(count)` 照命中比較運算子那列(HIT,列號照現有挑法實跑填)、lambda 裡的非最後陳述 `save(count)` HIT C-18、`this.setContent { Foo() }` HIT C-18;覆寫 `onStart` 裡 `super.onStart()` MISS C-18、同一個 `onStart` 裡的 `setContent(text)` HIT C-18、`onStart` 裡區域函式的 `super.onDestroy()` HIT C-18;不是覆寫的函式裡 `super.onCreate(null)` HIT C-18 與 `setContent(text)` HIT C-18、覆寫函式裡 `super.save()` HIT C-18、`view.setContent(x)` HIT C-18。
++- 前置實驗(2026-12-06,ast-grep 0.51.2,在會談的暫存區試作;設計審 r1 後照折入版重跑):骨架 `MainActivity` 原本命中的 `super.onCreate`、`enableEdgeToEdge()`、`setContent {` 三行不再命中;`this.setContent`、`onStart` 裡的 `setContent(text)`、區域函式裡的 `super.onDestroy()`、非覆寫函式裡的 `super.onCreate(null)`、覆寫函式裡的 `super.save()` 照命中。
++- 分工規則(寫進型錄〈乾節點規則〉說明段與 [[Systems/kotlin規則包]] 的 WHY):靠名稱認出、而且呼叫內部(引數、lambda)也不值得變異的,放乾節點列(整個呼叫判乾,例 A-1 log、A-4 delay);靠名稱認出、但只有「刪掉這個呼叫」沒意義、內部要照掃的,放 C-18 的不刪清單。兩處各管一種乾的範圍,不是同一件事的兩種放法。
++
++**不選**:
++- 加乾節點列(A-15):乾節點範圍是整個命中節點,`setContent { … }` 要判乾就得整個呼叫判乾,lambda 裡整棵畫面程式(條件、清單、事件處理)全部不產生壞法——真分支被誤排除的量最大。`super.onXxx(…)` 單獨做乾節點列可以,但兩種樣板分兩處放,查的人要看兩個地方。
++- 只用名稱、不看覆寫:`super.onSave()` 這類自家基底類別的呼叫刪掉可能就是業務改變;要求在 `override` 函式裡、方法名 `on` 加大寫開頭,把範圍收在框架回呼慣例。
++- 判斷父類別是不是 Activity/Fragment:ast-grep 沒有型別資訊,只看得到宣告寫的父類名稱(`BaseActivity` 這種自家基底類別判不準),不採。
++- `inside` 加 `stopBy: end`(r1 原稿):會一路找到最外層的覆寫函式,覆寫函式裡區域函式的 `super.on…` 也被排除(設計審 r1 兩席實跑)。
++- `setContent` 這組只看名稱(r1 原稿):普通類別自己的 `setContent(text)` 也被排除(設計審 r1 兩席實跑);改成只認覆寫 `onCreate` 本體。
++- 擴充乾節點機制、讓某些乾節點列「只乾陳述本身」:要改 `_choice_iv_cover` 的覆蓋判法與規則檔多一種標記,多一套機制;C-18 本來就有不刪清單,最小解夠用。
++- 把範本主題檔(`Theme.kt`)也排除:那幾行是真的選擇(深色模式、動態配色、Android 12 以上才有),範本產生不等於不是需求;用 `choice.skip_dirs` 跳過整個 `ui/theme/` 又會把之後真正的主題邏輯一起藏掉。
++
++**誤排除真分支怎麼守**:①只排除陳述本身的刪除壞法,引數與 lambda 內部照掃(樣本 HIT 行釘住);②兩支都要「陳述直接在覆寫函式本體」加名稱才排除,`setContent` 這組再限 `onCreate`(樣本 MISS/HIT 對照行釘住);③剩下的誤排除(自家基底類別的覆寫函式剛好呼叫 `super.onXxx`、或自家類別覆寫 `onCreate` 又自訂了 `setContent` 方法,而刪掉它是業務改變)寫進〈實務隱患〉並綁回頭條件。
++
++### 範圍 3:建置腳本一條指令開一篇
++
++- 新常數 `_NODEHOME_BUILD_SCRIPT_RE`(單一來源):檔名(路徑最後一段)等於 `gradlew`,或以 `.gradle.kts` 結尾。
++- `_nodehome_render` 印「這幾支程式檔沒有家」時,先把符合的檔挑出來成一組「Gradle 建置腳本」,排在資料夾分組前面:
++  - 候選家照舊由 `_nodehome_candidates` 算,在它裡面多一條來源:這支檔是建置腳本時,快照(被檢查那一版的檔案樹與節點:提交前是提交索引、推送前是被推提交,`_NodehomeSide`)裡其他「還在檔案樹裡」的建置腳本的家也算候選(about_code 列了但檔已刪的不算);上限照舊 3 篇。
++  - 有候選家 → 列出全部候選,另印「加進第一個候選」的指令,每支檔一行 `lumos append <第一個候選的真名> about_code <檔>`(要加進別篇就換掉節點名);同時照樣印下面那條新開一篇的指令當另一條路(跟現行「新開一篇/或加進確實在講它的那篇」兩條路同形)。
++  - 新開一篇的指令一律印: `lumos new system 建置設定 --code <檔1> --code <檔2> … --responsibility "負責 Gradle 建置腳本(模組清單、相依版本、SDK 與編譯設定、gradlew);不負責產品程式與測試"`。檔數超過訊息上限 `_NODEHOME_MSG_CAP` 時指令只帶前 10 支、另印還有幾支(跟現行截斷同一句)。
++  - 其餘沒家的檔照現行依資料夾分組;兩邊合計仍受同一個 10 支上限(建置腳本超過 10 支時資料夾分組這一輪可能印不到,照現行「還有 N 支沒列」,補完再提交會看到下一批)。
++- 不改 `_nodehome_evaluate` 等判定:哪些檔要家、什麼算違規、擋不擋都照舊;新開的節點不論管幾支檔都要負責範圍(`_nodehome_evaluate` 的 new-node-resp),所以指令一定帶 `--responsibility`(至少 10 字有實字就合格,`_nodehome_resp_ok`)。候選家那條路:加進既有那篇後它管的檔超過 `node_home.max_files`(預設 3)而那篇還沒有負責範圍,會被 over-limit-resp 擋;所以這時候候選家下面多印一行(對第一個候選)`lumos set <那篇> responsibility "<負責什麼、不負責什麼>"`(那篇已有合格負責範圍就不印)。
++
++**不選**:
++- 每支檔有家豁免建置腳本:翻 d2;建置腳本裡有 minSdk、相依版本這類決策,改它時推不出筆記就少了脈絡;而且會悄悄改變所有既有專案的判定(新加的建置腳本從此不必有家)。不想管的專案已有 `node_home.ignore` 可自己設。
++- `lumos init` 建一篇建置設定節點:只蓋得到 init 當下已存在的檔,骨架常在 init 之後才提交或之後才加模組;還要判既有專案重跑 init 時別多建一篇。擋下訊息在任何時間點都會出現,一條指令就夠。
++- 擋下訊息只改成「全部沒家的檔合成一條指令」:會把產品程式和建置腳本塞進同一篇,違反每支檔有家想防的「一篇包全部」。
++
++**對既有專案的影響**:只改擋下訊息的排版與候選家,不改判定;已經替建置腳本建好家的專案下一次加建置腳本時,候選家會指到那篇(比現在只看同資料夾、寫出檔名多認得一種)。不回溯、不追改既有節點。
++
++### 範圍 4:手冊與議題
++
++- `06-代碼審與推送.md` 選擇點存活那列(「在主線上(新專案第一次推送)加 `--diff`」那句後)補:「範圍沒碰到任何進行中計劃時,放行過的行不算無規格,全部放行就放行(Android 範本的主題檔這類含真分支的範本程式會照舊列出,逐行放行或寫計劃)」。
++- 議題摘要那行 PITFALL 的 `[根因:]` 用 `lumos summary-line` 改成跟〈根因〉同一說法(C-18 沒排除框架必要呼叫、擋下訊息依資料夾分組),about_code 的 `configs/ast-grep/kotlin-choice/rules-choice/ror.yml` 用指令換成 `sbr.yml`;議題〈根因〉第二條改寫成「刪陳述規則 C-18 沒排除框架必要呼叫」;第三條補「擋下訊息依資料夾分組」;〈症狀〉表態 3 題與 `--branch main` 兩句各註明歸屬(見根因 4、5);〈進度〉加一句指向本計劃。
++
++## 不做
++
++- 效能檢核表態那 3 題(根因 4):不同根因,正規路是 `code-loop dispositions` 答 `na` 附理由;觸發詞(kt-startup 的 `onCreate\(` 也被 Activity 觸發)要不要收窄,不在這份,回頭條件見下一行。
++REVISIT:2027-03-31 數治理帳裡 kt-startup 題答 na、理由提到 Activity 或骨架的表態筆數;≥ 3 筆就開案把 kt-startup 的 `onCreate\(` 觸發收窄成 Application
++- 範本產生但含真分支的程式(空白 Activity 範本的 `ui/theme/Theme.kt` 等):照舊產生選擇點,理由見範圍 2〈不選〉;首推照範圍 1 逐行放行。
++- 擋下訊息補 `--branch main`(根因 5):現行訊息已含。
++- 按形狀放行、讓「不是需求」自動推廣:照既有刻意決定不做。
++- 其他棧的建置腳本(`vite.config.ts`、`Package.swift`…):這次只有 Android 骨架的實證。範圍 2 的 `super.on…` 排除不看父類別,Service、Application、Fragment 的覆寫函式一律適用;但不為它們另寫樣本、驗收與型錄說明。
++- `lumos init` 產生建置設定節點(理由見範圍 3〈不選〉)。
++
++## 驗收條款
++
++- [S1] [scope:1] 當新專案在主線上(程式一個提交、放行檔另一個提交)、Kotlin 改動有 2 行選擇點、兩行都用 `lumos lint-waive choice:<檔>:<行> --diff 4b825dc..HEAD` 放行並提交放行檔、推到空的遠端時,推送前選擇點那一道應回空的擋下清單、印「都已逐行放行」那一行、不記 blocked 事件 [test:t_skelpush_first_push_all_waived_passes]
++- [S2] [scope:1] 當同樣情境只放行其中 1 行時,應擋無規格、行數寫 1,blocked 事件的 reasons 應是 `[{"reason": "無規格", "lines": 1}]` [test:t_skelpush_first_push_partial_waive_counts_rest]
++- [S3] [scope:1] 當被推版本的放行檔格式壞掉、範圍沒碰到計劃時,應擋「放行檔讀不了」而不是無規格;範圍碰到計劃、但條款都是 [manual:](沒有可守的測試)時,放行檔壞掉應照舊印「只能人驗」放行 [test:t_skelpush_waiver_unreadable_before_no_plan]
++- [S4] [scope:1] 當 `code-loop pass` 預判遇到 S1 的情境時,應同樣放行、不記 site=pass 的 blocked 事件 [test:t_skelpush_pass_site_reads_waivers_first]
++- [S5] [scope:1] [keeps] 當推送範圍有選擇點、沒放行、沒碰到任何進行中計劃時,應照舊擋無規格並記 blocked [test:t_spec_gate_push_choice_no_plan]
++- [S6] [scope:2] 當掃描 `samples/android-boilerplate.kt` 時,每個 HIT 行應有 C-18 或標的那列的節點從那一行開始、每個 MISS 行應沒有 [test:t_skelpush_sbr_framework_calls_sample]
++- [S7] [scope:2] 當新專案只新增一支 `MainActivity.kt`(Android Studio 空白 Activity 範本那支:覆寫 `onCreate` 裡 `super.onCreate`、`enableEdgeToEdge()`、`setContent { 主題 { Greeting(…) } }`)時,`lumos choice-points` 應沒有任何狀態為 mutant 或 not_unique 的行 [test:t_skelpush_empty_activity_no_choice_points]
++- [S8] [scope:2] [keeps] 當既有樣本照挑法掃描時,`_CB2_S7_PIN` 釘的每一行的狀態、列號、樣板與 new_sha 應照舊 [test:t_choice_points_batch2_stable]
++- [S9] [scope:2] 當讀型錄時,〈選擇點表〉C-18 那列應含「框架必要呼叫」與 `setContent`,〈乾節點規則〉說明段應含「不是乾節點列」那一句與分工句(乾節點列「整個呼叫判乾」、C-18 不刪清單「只停用刪除」兩個詞都在) [test:t_skelpush_catalog_mentions_framework_calls]
++- [S10] [scope:3] 當提交一個沒有任何 Systems 節點的 Android 骨架(`gradlew` 首行 `#!`、`build.gradle.kts`、`settings.gradle.kts`、`app/build.gradle.kts`、`app/src/main/java/x/MainActivity.kt`)時,每支檔有家應擋下,訊息應恰好一行 `lumos new system 建置設定` 而且帶齊四支建置腳本的 `--code` 與 `--responsibility`,`MainActivity.kt` 應在另一個資料夾分組裡 [test:t_skelpush_nodehome_build_scripts_one_command]
++- [S11] [scope:3] 當照 S10 印的建置設定指令建節點、另替 `MainActivity.kt` 建一篇節點後再檢查時,每支檔有家應放行 [test:t_skelpush_nodehome_printed_command_passes]
++- [S12] [scope:3] 當快照裡根目錄 `build.gradle.kts` 已有家 `Systems/建置`、這次新增 `feature/build.gradle.kts` 時,訊息的候選家應列 `建置` 並給 `lumos append Systems/建置 about_code feature/build.gradle.kts`,也應照樣印 `lumos new system 建置設定` 那條;另有 `Systems/建置2` 也管一支建置腳本時兩篇都列進候選、append 指令只用第一個候選;`Systems/建置` 的 about_code 只列了已刪掉的 `old/build.gradle.kts` 時應不列它當候選 [test:t_skelpush_nodehome_build_script_candidate_home]
++- [S13] [scope:3] [keeps] 當新增沒家的一般程式檔時,訊息應照舊依資料夾分組、附候選家與指令樣板、最多列 10 支 [test:t_nodehome_check_message_groups_and_truncates]
++- [S14] [scope:4] 當讀手冊 `06-代碼審與推送.md` 時,選擇點存活那列應含「放行過的行不算無規格」 [test:t_skelpush_manual_waive_not_no_plan]
++
++## 預期值表
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | 主線第一個提交 `Calc.kt` 新增 `if (a > b) save(a)` 與 `notify()` 兩行選擇點;兩行都 lint-waive `不是需求:…` 帶 `--diff 4b825dc..HEAD`,第二個提交放行檔;遠端是空的 bare repo;沒有任何計劃 | `_choice_push_round` 回 `[]`;stdout 含「都已逐行放行」;治理帳沒有新的 choice-kill blocked | 議題〈什麼條件算修好〉「照手冊逐行放行之後首推放行(有測試從空遠端首推跑到放行)」 |
++| S2 | 同 S1 但只放行 `if (a > b)` 那行 | 擋下一條,文字含「無規格 1 行」;blocked 事件 reasons=`[{"reason":"無規格","lines":1}]` | [[Projects/改動選擇點都要有需求守住_計劃]] S17:沒規格照擋(使用者 2026-11-13 裁) |
++| S3 | 同 S1 但被推版本的 `.lumos/lint-waivers.json` 內容是 `{` | 擋下文字含「放行檔讀不了」,不含「無規格」 | `_choice_push_waivers` 的既有約定:讀不了不可以當成沒有放行(AI 自定順序,2026-12-06) |
++| S3 | 範圍碰到一份條款全是 [manual:] 的進行中計劃,被推版本的放行檔內容是 `{` | 印「只能人驗」、回 `[]`,不含「放行檔讀不了」 | 本計劃範圍 1:只改無規格那一支,其他路徑不變(前掃 2026-12-06 指出提早讀會改到這條) |
++| S12 | `Systems/建置` 的 about_code 只列 `old/build.gradle.kts`(檔已從樹上刪掉),新增 `feature/build.gradle.kts` | 候選家不含「建置」 | 本計劃範圍 3:候選只認還在檔案樹裡的建置腳本的家(設計審 r1 正確性席) |
++| S6 | 樣本裡覆寫 `onStart` 本體的 `setContent(text)`、`onStart` 裡區域函式的 `super.onDestroy()` | 兩行 C-18 都命中 | 本計劃範圍 2:`setContent` 只認覆寫 `onCreate` 本體、super 只認直接在覆寫函式本體(設計審 r1 邊界、正確性席實跑) |
++| S4 | S1 的 repo,在頂端跑 `code-loop pass` 走到選擇點預判 | 預判回 `[]`;治理帳沒有 site=pass 的 choice-kill blocked | 推送與 pass 預判共用同一支判定([[Projects/改動選擇點都要有需求守住_計劃]] 代碼審通過前自動跑選擇點那段) |
++| S9 | 讀 `skills/kotlin-idioms/checks-catalog.md` | C-18 列含「框架必要呼叫」與 `setContent`;〈乾節點規則〉說明段含「不是乾節點列」、「整個呼叫判乾」、「只停用刪除」 | 本計劃範圍 2:型錄是規則的單一來源([[Systems/kotlin規則包]] WHY) |
++| S11 | S10 的 repo,照印出的建置設定指令建節點、`lumos new system 主畫面 --code app/src/main/java/x/MainActivity.kt --responsibility …` 後重新暫存 | `home check --staged` rc 0 | 議題〈什麼條件算修好〉:印出的路要走得通 |
++| S14 | 讀 `skills/lumos-project-notes/commands/06-代碼審與推送.md` | 選擇點存活那列含「放行過的行不算無規格」 | 議題〈症狀〉:照手冊做照擋,手冊要講清楚 |
++| S7 | `MainActivity.kt` 內容為 Android Studio 空白 Activity 範本(含 `enableEdgeToEdge()`) | choice-points 的 mutant 與 not_unique 行數都是 0 | 議題〈什麼條件算修好〉「框架樣板不產生選擇點」;`enableEdgeToEdge` 依 Android 官方空白 Activity 範本(AI 自定納入,2026-12-06) |
++| S6 | 樣本裡非覆寫函式的 `super.onCreate(null)` | C-18 命中 | 本計劃範圍 2:要覆寫才排除(AI 自定,2026-12-06) |
++| S6 | 樣本裡 `setContent { … }` lambda 內非最後陳述 `save(count)` | C-18 命中 | 本計劃範圍 2:lambda 內部照掃 |
++| S10 | 上述五支檔、沒有 Systems 節點,`lumos home check --staged` | rc 1;恰好一行含 `lumos new system 建置設定`,同一行有 `--code gradlew`、`--code build.gradle.kts`、`--code settings.gradle.kts`、`--code app/build.gradle.kts` 與 `--responsibility` | 議題〈什麼條件算修好〉「骨架提交有一條不必逐檔建節點的路」 |
++| S12 | `Systems/建置` 管 `build.gradle.kts`,新增 `feature/build.gradle.kts` | 訊息含「候選家:建置」與 `lumos append Systems/建置 about_code feature/build.gradle.kts`,也含 `lumos new system 建置設定` | 本計劃範圍 3(AI 自定,2026-12-06) |
++
++## 實務隱患
++
++- 範圍 1 只在要擋無規格的那一刻讀放行檔:那條路上放行檔讀失敗,擋下原因從「無規格」變成「放行檔讀不了」(S3 釘);計劃算不出來、沒有可守的測試這兩條既有放行路徑不讀放行檔、行為不變(S3 第二段釘)。讀檔走既有時限 `_CHOICE_GOV_BUDGET`。
++- 範圍 1 讓「全部放行」在沒計劃時放行:放行本身要人逐行寫理由(至少 10 實字、標等價/不是需求/不適用),沒有互動終端時記成 AI 放的,推送前小結與健檢會一直列到人在終端 `--ack --all`(既有機制),所以 AI 自己放行繞過無規格看得到。
++- 範圍 2 的殘留誤排除:自家基底類別的覆寫函式裡直接呼叫的 `super.onXxx()`、自家類別覆寫 `onCreate` 裡沒有接收者的自訂 `setContent`,刪掉它若是業務改變,現在不再產生壞法。
++REVISIT:2027-03-31 看 `lumos loop escape --list` 與 `gov --stats` 的「乾節點候選」,有沒有一筆漏網是自家基底類別的 `super.on…` 被刪、或覆寫 `onCreate` 裡自訂的 `setContent` 被刪;有就把 C-18 的框架排除改成只認框架類別名單
++- 範圍 2 的樣本只在有 ast-grep 的機器上真跑(本機沒有時只核標記,CI 裝了照跑);新樣本放新檔,不移動既有樣本行號。
++- 範圍 3 的建置腳本判定只看檔名;有人把非建置用途的檔取名 `xxx.gradle.kts` 會被歸進建置組(只影響訊息排版,不影響判定)。
++- 範圍 3 的指令預填節點名「建置設定」:專案已有同名節點時 `lumos new system` 會拒建,訊息照現行由 new 自己講;不另判。
++- 超大輸入:範圍 3 只在擋下訊息多一次檔名比對,範圍 1 多一次集合扣除,都是線性。
++
++已排除:金流:只改推送前檢查、規則包與擋下訊息,不碰付款或帳務
++已排除:對外送出:全部本機執行,不發對外請求
++已排除:不可逆:程式、規則與筆記都能 git revert;不新增治理帳欄位
++守衛面:範圍 1 改推送前選擇點閘的放行條件、範圍 3 改提交前檢查的訊息,這一類不排除
++
++## 落點
++
++- [[Systems/規格閘]]:推送前選擇點那一道先讀放行檔(範圍 1),寫回一行 WHY(先讀放行再判無規格,不翻 S17)。
++- [[Projects/改動選擇點都要有需求守住_計劃]]:〈範圍〉4「範圍沒碰到任何進行中計劃 → 擋無規格」與 S17 字面不改(沒放行照擋仍成立),用 `lumos decision-add` 記一筆補充決策「範圍沒碰到計劃時,逐行放行過的行不算無規格」並連回本計劃,讀那份的人才看得到例外。
++- [[Systems/kotlin規則包]]:C-18 不刪清單、新樣本、型錄兩處(範圍 2),寫回 WHY(乾節點列與 C-18 不刪清單的分工規則)。新樣本在 `.lumos/config.json` 的 `node_home.ignore`(`configs/ast-grep/*/samples/*.kt`)範圍內,不用加進 about_code。
++- [[Systems/每支檔有家]]:擋下訊息建置腳本合組(範圍 3),寫回 WHY(不豁免、只改訊息)。
++- `skills/lumos-project-notes/commands/06-代碼審與推送.md` 與議題(範圍 4);.md 不需要家。
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 框架必要呼叫不當選擇點 | Google 差異式變異測試:不產生沒人要補測試的壞法,不可刪的節點照附錄 A.1.12;啟發式會同時壓掉相關節點,是已知取捨 | https://arxiv.org/pdf/2102.11378 |
++| 框架必要呼叫不當選擇點 | PIT 的 `avoidCallsTo`:列出的方法所在那一行不產生壞法,是變異測試工具排除框架呼叫的既有做法 | https://groups.google.com/g/pitusers/c/TpfMvwYUZb4 |
++| `super.onXxx` 一定要呼叫 | Android 覆寫生命週期不呼叫 super 會在執行時丟 `SuperNotCalledException`;`@CallSuper` 標記與 lint 的 MissingSuperCall 檢查 | https://stkent.github.io/2020/06/21/two-ways-to-avoid-skipping-super.html 、https://errorprone.info/bugpattern/MissingSuperCall |
++| 建置腳本一篇管、不豁免 | CODEOWNERS 用預設擁有者加路徑規則,讓每支檔(含根目錄建置檔)都有擁有者;沒擁有者的路徑任何人都能改 | https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners |
++| 建置腳本一篇管、不豁免 | monorepo 治理範例對根目錄 `package.json` 這類建置設定另立擁有者 | https://vercel.com/academy/production-monorepos/code-governance |
++| C-18 只排除刪除、不排除內部 | StrykerJS 的忽略外掛會連同子節點一起忽略,另有逐個變異運算子的停用註解(只停用某一種壞法);兩種範圍在同一工具裡並存 | https://stryker-mutator.io/docs/stryker-js/disable-mutants/ |
++| C-18 只排除刪除、不排除內部 | Stryker.NET 的 ignore-methods 忽略的是方法呼叫裡面的變異(整個呼叫的範圍),跟我們的乾節點列同形 | https://stryker-mutator.io/docs/stryker-net/ignore-mutations |
++| 先讀放行再判 | 放行檔讀不了不當成沒放行也不當成全放行(`_choice_push_waivers` 的說明) | `scripts/lumos` |
++
++PRIOR-ART:(範圍 2)PIT 的 `avoidCallsTo` 與 Google 論文的不可刪節點清單:排除「呼叫本身」的刪除壞法,不排除整段範圍;我們放在刪陳述規則的不刪清單(跟附錄 A.1.12 同一支規則;A.1.12 靠位置判斷,這次靠名稱加語法父鏈),兩種乾的範圍並存的業界做法見〈依據來源〉Stryker 兩列
++RETIRE-IF:(範圍 2)Kotlin 選擇點改成有型別資訊的分析(能判父類別是框架類別),或 C-18 的框架排除被記到一筆逃逸 → 改成框架類別名單或撤掉這兩支
++PRIOR-ART:(範圍 3)CODEOWNERS 的預設擁有者加路徑規則:每支檔都要有擁有者,建置檔集中給一個擁有者;不採豁免
++RETIRE-IF:(範圍 3)每支檔有家改成依檔案種類自動歸家,或連續 120 天沒有一次擋下訊息印出建置設定那組 → 拆掉合組、回到純資料夾分組
++PRIOR-ART:(範圍 1)本 repo 選擇點閘既有的「放行過的行不算」判定(`_choice_push_judge`),只把它提早到判無規格之前;沒查到需要另立形狀的外部做法
++RETIRE-IF:(範圍 1)無規格改成可按形狀放行或撤掉無規格這條擋 → 這個提早讀檔不再需要
++
++## 回退
++
++- 範圍 1:還原提交即可;沒有新帳欄位。
++- 範圍 2:還原 `sbr.yml`、型錄與新樣本;已記的 choice-kill 帳照留(行指紋不變,還原後那幾行重新要處置)。
++- 範圍 3、4:只改訊息與文字,還原提交即可。
++- 推送前掛鉤沒有改到,不用重簽;消費專案要 `lumos update` 才拿到新版或還原版。
++
++## 審計修正紀錄
++
++- r1(2026-12-06,4 席:正確性、邊界、整合、架構對齊):18 條/blocking 3/範本主題檔還會出選擇點、議題摘要的錯誤根因沒列進要改的地方、名稱式排除放進 C-18 被質疑是第二種做法;改成「框架樣板」只指框架規定要呼叫的陳述(主題檔走逐行放行)、議題摘要與 about_code 列進範圍 4、型錄寫明乾節點列與 C-18 不刪清單的分工;排除條件改成陳述直接在覆寫函式本體、`setContent` 只認覆寫 `onCreate`;候選家改在 `_nodehome_candidates` 裡算、只認還在樹上的檔、照印新開一篇。例:`override fun onStart() { setContent(text) }` → C-18 照命中;空白範本 `Theme.kt` 的 `if (darkTheme)` → 照列選擇點、首推逐行放行。另折入:放行讀取與判斷抽共用函式、kt-startup 觸發詞的回頭條件、母計劃補一筆決策、`this.setContent` 照命中寫進樣本;建置腳本超過 10 支只寫明行為、不另加上限。16 條折入、2 條附理由放行(預填節點名與負責範圍:正規路要一條照抄能跑的指令;手寫建置腳本常數與測試前綴:沒有現成表可推導,主題前綴 repo 有先例)。
++- 席報告與收貨紀錄在 `governance/review-reports/新專案骨架首推正規路/`(r1-*.md、r1-intake.md)。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+index 16ed9567b..8a84fc7a4 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-11-05
+-updated: 2026-12-05
++updated: 2026-12-06
+ responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
+ aliases: []
+ about_code:
+   - configs/ast-grep/kotlin-android/check.py
+   - configs/ast-grep/kotlin-android/sgconfig.yml
+   - configs/ast-grep/kotlin-android/sgconfig-hints.yml
+   - skills/kotlin-idioms/checks-catalog.md
+   - configs/ast-grep/kotlin-android/sgconfig-review.yml
+   - skills/kotlin-idioms/test-templates.md
+   - configs/ast-grep/kotlin-android/sgconfig-unwired.yml
+@@ -104,20 +104,21 @@ summary: |-
+   PITFALL:第二批規則正面寫 inside(父節點是 navigation_expression、帶尾隨 lambda 的 call_suffix)時,ast-grep 把外層整條鏈或整個尾隨 lambda 當次要標記塞進每個命中,巢狀 remember 與長 ?. 鏈的輸出平方成長、撞 64MB 上限整支檔記驗不了 [出處:代碼審 code-選擇點第二批 r1 r1 r2;ast-grep 0.51.2 實測] [根因:關聯規則命中的節點被記成次要標記] [修法:改寫成 not inside not X 的雙重否定,命中集合不變] [同族:C-18 正面寫 inside statements;第三批的作用域 C-38、C-39(has 加 precedes 配對)、C-50 LAZY 的 await/join 排除、C-48、C-49 replay 的外層呼叫限定、C-51、C-52 DROP_* 的型別名限定、C-53 NonCancellable 的 withContext 唯一引數限定;第五批 16 條全部(都用到 has),其中 C-60、C-61 往上 stopBy: end 找 popUpTo、C-70、C-71 往上找最近一層 doWork 函式;形狀判準見下一條 WHY] [repro:巢狀 300 層 remember(k) 正寫 444MB、雙重否定 0.44MB;作用域規則巢狀 100 層正寫 46MB、雙重否定 77KB;C-48 巢狀 200 層正寫 73MB、雙重否定 194KB;C-53 巢狀 200 層正寫 90MB、雙重否定 197KB] [test:t_choice_scope_rule_output]
+   WHY:第三批的關聯規則照一條判準選雙重否定的形狀:規則用到往下找(has/precedes)或 inside 往上超過兩層的(C-38、C-39、C-48~C-53;第五批 C-56~C-71 全部),整條關聯規則外包一層 not: {not: …};只往上兩層、不往下找的(C-40~C-47)照第一版 C-19~C-31 一字不差正面寫 inside,不包雙重否定。C-18 與第二批 C-34~C-37 是既有的「把 not 放進關聯規則裡」(not: {inside: {not: X}})寫法,其中 C-36、C-37 也往下 has、往上超過兩層,是這條判準之前就有的既有例外,不追改 [出處:代碼審 code-選擇點第三批 r1 a2、r2 a2] [因:往下找或多層鏈逐層把 not 塞進去要每層各自證等價、容易寫錯,整條外包只多一層否定、命中集合不變;只往上兩層的跟第一版同形,不另立第二種寫法] [代價:正面寫的方法名列遇到巢狀帶尾隨 lambda 時輸出平方成長(巢狀 200 層 C-40 約 23.8MB、第一版 C-19 同形輸入 23.5MB,包雙重否定約 0.14MB);兩個真實專案最大檔只多約 3KB 與 2KB] [不選:方法名各列也包雙重否定(跟第一版兩種寫法並存、寫明的條件對不上實況,代碼審 r2 a2);第三批改成第一種形狀(多層鏈改不等價)] [test:t_choice_rule_shape_batch3]
+   WHY:選擇點表第三批收「業務情境寫法」(兩種寫法都合法、編得過、單元測試分得出,哪一個對看業務需求,每列「為什麼行為不同」欄寫要詰問的業務問題),並翻案把 coroutineScope/supervisorScope 從「不收」清單拿出來改收 [出處:[[Projects/選擇點表第三批業務情境寫法_計劃]];使用者 2026-11-21 選「前五名加中段四條」] [因:2026-11-21 調研用 runTest 實測 async 形狀兩種寫法結果不同、沒有掛住;等價只發生在大括號裡少於兩個子協程時,由規則排除] [不選:永遠只有一邊對的寫法(歸靜態告警);collectLatest 照舊不收] [test:t_choice_samples_batch3]
+   PITFALL:選擇點樣本測試只照列號與檔名篩 choice_sample_problems 的問題時,規則寫壞到 ast-grep 整批跑不起來,回報的列號是 <choice-samples>、被篩掉,測試靜默變綠 [出處:2026-11-22 第三批實作自我改壞(C-53 的 finally 排除改成未知節點種類,t_choice_samples_batch3 照綠)] [根因:篩選條件沒收 <choice-samples> 那一筆] [修法:篩選另收列號是 <choice-samples> 的問題] [同族:t_choice_samples_batch2 的 _cb2_s6_filter 同樣沒收,回頭條件見下一行] [test:t_choice_samples_batch3]
+   REVISIT:2026-12-22 補 t_choice_samples_batch2 在 ast-grep 整批跑不起來時會靜默綠的洞(改成列號不是 C- 開頭的那筆也算紅,同 t_choice_samples_batch3 的做法)
+   WHY:選擇點的等級表 CHOICE_TIERS 寫死在 check.py、緊鄰 CHOICE_CATEGORIES,choice_tables 交出的表多一個 tiers 鍵,自檢(鍵兩邊一一對上、值只准 int 1 到 3,布林值與字串都算錯)跟「列的類別不在詞表內」同一個慣例、有問題整張表判壞 [出處:[[Projects/選擇點挑法易混淆寫法優先_計劃]] 設計審 r1、r2 邊界席] [因:類別與等級要互擋,值壞了那一類會靜默掉到別級;型錄加等級欄等於第二個等級來源] [不選:型錄表格加等級欄] [test:t_choice_tables_tier_mismatch_reported]
+   WHY:選擇點表第五批(Android 業務寫法,C-56~C-71)收 Android 框架的業務選擇——rememberSaveable 換 remember、Room OnConflictStrategy、popUpTo/popBackStack 的 inclusive、launchSingleTop、WorkManager 同名工作政策(一次性與週期各三列)、doWork 裡 Result.retry() 與 Result.failure() 互換——只收 2026-12-01 調研分級高、在 Robolectric 本機測試實測兩種寫法都編得過且分得出的 7 組;同時翻案第二批「remember 與 rememberSaveable 單元測試分不出」的不收理由(StateRestorationTester 分得出),只收 rememberSaveable → remember 方向(反方向存不進 Bundle 的型別會在儲存時崩潰);規則都用到 has,全部外包雙重否定(inclusive 巢狀 200 層正寫約 66MB、包了 192450 位元組;doWork 500 行正寫約 23MB、包了 284476 位元組(2026-12-01 代碼審 r1 後用真規則重量)) [出處:[[Projects/選擇點表Android業務寫法_計劃]]] [因:分帳本 Android 實驗最常碰到的業務決定(畫面狀態要不要存、主鍵衝突、返回堆疊)表裡一列都沒有,AI 自己做的選擇測試守不住也沒人問] [不選:MDroid+ 那類故障注入算子(拿掉權限、塞 null 不是兩邊都合法的業務選擇);調研分級中低的 14 組(REVISIT 再看)] [test:t_choice_samples_batch5]
+   WHY:TEST-27 改由推送前 test-guard 的 tq/no-assertion 守、撤掉提示級 kt-test-no-assertion;TEST-39~42 通電批次寫推送前 test-guard,check.py 的 tq_wiring_problems 驗規則 id 在 _TG_WHY [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:提示級規則預設不接任何閘,test-guard 推送前會擋]
+   WHY:CHOICE_KILL_HINTS(存活提示「怎麼殺掉它」每類一句)跟 CHOICE_TIERS 同一種寫法:鍵跟 CHOICE_CATEGORIES 一一對上、值是非空字串,choice_tables 自檢(_choice_hint_problems)對不上就把整張選擇點表判壞、choice-points 與 choice-kill 照既有慣例擋下;choice_tables 多輸出 hints,lumos 讀表同 tiers 那條路 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 1] [因:提示表壞了不該靜默少印一類] [test:t_choice_kill_hints_table]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]check.py 的 CHOICE_FIRST_CAND({列號: 那一列某個候選樣板},現在是 C-1 到 C-4 的邊界互換)經 choice_tables 交出 first;自檢(_choice_first_cand)放在讀完列之後,只對「表裡有、類別是 ROR」的鍵驗值要是那一列候選之一,不是就整張表判壞(同 CHOICE_TIERS);表裡沒有(撤列、合成型錄)或不是 ROR 的鍵不起作用、不回報;型錄〈選擇點表〉說明段補一句指到常數 [出處:設計審 design-選擇點變異回報修補 r1 邊界、通才席] [因:只看常數本身的自檢會讓撤列或只帶別類的合成型錄整張表判壞] [不選:型錄表格加一欄(要動全部列與 section_table 欄位)] [test:t_choice_tables_first_cand_problems]
++  WHY:[2026-12-06 [[Projects/新專案骨架首推正規路_計劃]]]刪陳述規則 C-18(sbr.yml)的不刪清單多兩支:直接寫在覆寫函式本體的 super.on<大寫開頭>(…),以及直接寫在覆寫 onCreate 本體裡、沒有接收者的 setContent、setContentView、enableEdgeToEdge;父鏈只看直接父層(statements → function_body → 帶 override 的 function_declaration),區域函式、lambda 裡的同名呼叫、非覆寫的同名 onCreate 裡的 setContentView、覆寫函式裡帶接收者的 x.onResume() 照產生刪除壞法(樣本逐行釘),引數與 lambda 內部照掃。分工規則:靠名稱認出、呼叫內部也不值得變異的放乾節點列(整個呼叫判乾),只有刪掉這個呼叫沒意義、內部要照掃的放 C-18 不刪清單(只停用刪除);型錄〈乾節點規則〉說明段寫明。樣本 samples/android-boilerplate.kt [出處:2026-12-03 新 Android 小專案實驗 T7;設計審 design-新專案骨架首推正規路 r1] [因:空白 Activity 範本的 super.onCreate、enableEdgeToEdge、setContent 被當成選擇點要人逐行交代] [不選:加乾節點列(setContent 整個呼叫判乾會連 lambda 裡整棵畫面程式不產生壞法);只看名稱不看覆寫;inside 加 stopBy: end(區域函式的 super.on… 也被排除);排除範本主題檔 Theme.kt(含真分支)] [test:t_skelpush_sbr_framework_calls_sample] [test:t_skelpush_empty_activity_no_choice_points] [test:t_skelpush_catalog_mentions_framework_calls]
+ verified_by:
+   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
+   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"
+   - "[[Verification/2026-11-06_Android儀器測試範本與架構測試實跑]]"
+   - "[[Verification/2026-11-09_Android型錄待查證列逐列核對]]"
+   - "[[Verification/2026-11-09_Android型錄出處不全列重查]]"
+   - "[[Verification/2026-11-12_情境決策點窮舉實作驗證]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-22_選擇點第三批上線前實測]]"
+   - "[[Verification/2026-12-01_選擇點第五批上線前實測]]"
+diff --git a/docs/lumos-toolchain-knowledge/Systems/每支檔有家.md b/docs/lumos-toolchain-knowledge/Systems/每支檔有家.md
+index fdab401f0..4fd083563 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/每支檔有家.md
++++ b/docs/lumos-toolchain-knowledge/Systems/每支檔有家.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-09-11
+-updated: 2026-12-04
++updated: 2026-12-06
+ responsibility: 程式檔歸屬與寫回落點的提交前、推送前檢查與健檢舊帳三段;不管節點內容好壞,也不管設計審出口(那在 design-loop)
+ aliases: []
+ about_code:
+   - scripts/lumos
+   - scripts/hooks/pre-commit
+   - scripts/hooks/pre-push
+   - governance/eval/home_audit.py
+ tags:
+   - type/system
+   - status/doing
+@@ -37,20 +37,21 @@ summary: |-
+   KEY:★測試資料夾的豁免範圍會隨「測試棧對照表」長大★(2026-09-12 Java 補棧實例)——豁免不是寫死的清單,是從 TEST_PROFILES 推出來的;java-junit profile 一加進表裡,Java 寫的 androidTest 輔助檔就自動跟 Kotlin 同待遇、不再被要求有家。原本釘住「Java 輔助檔照舊要家」那條測試的理由是「對照表沒有 Java 棧」,前提變了期望值就要跟著變——★這是前提改變,不是守衛被放寬★ [test:t_nodehome_stack_test_dirs_not_required]
+   KEY:[2026-09-18]「需要有家的程式檔」判定(_nodehome_code_kind + 首行 #! 檢查,包成 _is_code_file)多了兩個消費者:小改動閘的擴散/落點(只算程式檔)與改動風險分級的 light(沒程式檔就 light)——判定改了要一起想這兩處(代碼審 r1 架構席:借用的要登記)
+   DEP:`scripts/lumos`(判定、指令、健檢三段)｜`scripts/hooks/pre-commit`(Gate H)｜`scripts/hooks/pre-push`(整段比)｜設計審出口的落點那一步看 [[Systems/design-loop]]｜合約條數提醒看 [[Systems/節點範圍與索引守衛]]｜改檔前推筆記把確認過的家當入口(翻了「只認反引號路徑」的舊裁定)見 [[Projects/推筆記認家_計劃]]
+   TEST:t_nodehome_* 75 支、t_doctor_nodehome_* 5 支(2026-10-19 機械數;2026-10-05 記 61 `grep -c '^def t_nodehome_'`;原記 42 與 5 是 2026-09-11 的數;`python3 scripts/test_lumos.py -k nodehome`,2026-09-11 代碼審折完後機械數)+ t_precommit_runs_home_check、t_prepush_runs_home_check、t_new_system_with_code_and_responsibility、t_doctor_nodehome_*
+   PITFALL:[2026-09-28 筆記內容審代碼審 r2 兩席]推送範圍終點找不到原本放行(fail-open),等於範圍寫錯時整道沒跑;改成跟筆記形狀擋、筆記內容審一致回 rc2,全 0(刪分支)照跳過 [test:t_note_audit_code_review_r2_regressions]
+   WHY:[2026-09-29 [[Projects/最低Python版本改3.14_計劃]]]pre-commit 找不到 Python 3.14 時,只提醒的閘(co-change、刪除傳播)跳過,會擋的閘(L、H、NS)在前面的 Gate PY 擋下,不退回舊版;找直譯器的做法見 [[Systems/python直譯器選擇]] [test:t_hooks_block_without_python314]
+   WHY:[2026-10-15 [[Projects/筆記指令健檢與規格閘小修_計劃]]]提交前「它的家這次沒動」那句提醒,把這次改了 about_code 或負責範圍的家也算動過;寫回落點(S13、S13b)用的「內容有變」不變,只改簿記不算寫說明 [出處:web 示範後端代理改了 about_code 與負責範圍仍被說家沒動] [因:那句提醒是叫人去看家,人已經在改家的歸屬就不用再叫] [test:t_nodehome_nudge_counts_bookkeeping_edit]
+   WHY:[2026-10-15 [[Projects/筆記指令健檢與規格閘小修_計劃]]]健檢 S8 段把工作目錄裡還沒提交的 Systems 節點(未追蹤、有改)也當家看:只靠它們才有家的檔不列成沒家、另列一行家還沒提交;需要家的檔照舊從索引算,工作目錄已刪的那篇略過;home check 不帶範圍照 --staged [出處:web 示範新節點還沒提交前健檢一直唸沒家、home check 不帶參數就擋] [因:健檢是寫到一半時看的,提交前檢查才是擋的那一道] [test:t_doctor_s8_sees_worktree_home]
+   WHY:pre-commit 與 pre-push 開頭先把 PATH 濾成只剩絕對項、找 python 只認絕對路徑,之後每道閘的 git 與 python 不會解到 repo 根的同名檔 [出處:governance/review-reports/code-android寫法回合結束檢查/r6-資安-sonnet.md F1] [因:信任邊界見 [[Systems/hook信任邊界]]] [test:t_r6sh_path_verbatim]
+   WHY:提交前「多管了某檔但摘要和正文都沒提到」的提醒,不對這次才新建、而且還是範本空殼(正文只有標題、摘要只有空前綴)的節點唸;新節點寫了內容就照查,健檢的舊帳段照列 [出處:[[Issues/new-system範本一建好就被提交提醒唸]]] [因:新節點的 about_code 是照擋下訊息用 new system --code 在出生時宣告、同時寫了負責範圍,不是隨手塞檔進舊篇;正文還是範本空殼,提交當下唸只是噪音] [不選:new system 自動把檔名寫進正文(自動寫出的路徑會讓這篇變成「確認過的家」,繞過 [S2] 要人在正文寫出路徑才保送的設計);豁免所有新節點(手寫了正文卻沒提到檔的新節點也會被放掉)] [test:t_newsys_code_not_hinted_unmentioned_at_commit]
++  WHY:[2026-12-06 [[Projects/新專案骨架首推正規路_計劃]]]擋下訊息把沒家的 Gradle 建置腳本(_NODEHOME_BUILD_SCRIPT_RE:檔名 gradlew 或以 .gradle.kts 結尾)合成一組排在資料夾分組前面,印一條預填好的 lumos new system 建置設定 --code … --responsibility "…"(_nodehome_render_build);_nodehome_candidates 對建置腳本多認快照裡其他還在檔案樹上的建置腳本的家,有候選時另印加進第一個候選的 append 指令(加進後超過 max_files 而那篇沒合格負責範圍時多印 set)。判定(哪些檔要家、擋不擋)不變 [出處:2026-12-03 新 Android 小專案實驗 T6、[[Issues/新專案骨架提交與首推沒有正規路]]] [因:骨架依資料夾分組會被建議開好幾篇建置節點、名稱與負責範圍要自己想] [不選:豁免建置腳本(翻每支程式檔都要有家的決定,建置腳本裡有 minSdk、相依版本這類決策);lumos init 建一篇建置設定節點(只蓋得到 init 當下已存在的檔);全部沒家的檔合成一條指令(產品程式和建置腳本塞進同一篇)] [test:t_skelpush_nodehome_build_scripts_one_command] [test:t_skelpush_nodehome_printed_command_passes] [test:t_skelpush_nodehome_build_script_candidate_home] [test:t_skelpush_nodehome_build_candidate_edges]
+ plan_refs:
+   - "[[Projects/每支檔有家_計劃]]"
+   - "[[Projects/已宣告測試家的同次寫回_計劃]]"
+ verified_by:
+   - "[[Verification/2026-09-11_每支檔有家落地]]"
+   - "[[Verification/2026-09-12_推筆記認家落地]]"
+   - "[[Verification/2026-10-06_附件種子修復獨立驗收]]"
+   - "[[Verification/2026-10-06_審查附件影響修復主線CI]]"
+   - "[[Verification/2026-10-06_已宣告測試家寫回驗證]]"
+   - "[[Verification/2026-10-07_額外測試證據固定索引來源]]"
+diff --git a/docs/lumos-toolchain-knowledge/Systems/規格閘.md b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+index c97c4e690..d391fcfbb 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/規格閘.md
++++ b/docs/lumos-toolchain-knowledge/Systems/規格閘.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-09-17
+-updated: 2026-12-05
++updated: 2026-12-06
+ responsibility: 規格閘:判門(單向/雙向,機械、預設單向)、條款句式/綁定/回退節的擋、風險高計劃的預期值表格式檢查與推送前查簽(lumos signoff --expected 的簽核寫入也在這篇)、綁的測試真跑、相依回歸、風險低放行條件與審查帳留痕、規格閘紅燈版的寫入與判綠觀測(格式的單一來源在這篇)、推送前讀留痕跑測試(--push-check)、doctor S12/S14、改動選擇點的語法樹掃描與每行挑壞法(choice-points)、choice-kill 的準備物件(逐測試覆蓋、依覆蓋選測試、reach 記帳與 --reach-only、合批編譯換候選與跳過集合、覆蓋抽查)、存活判讀(choice-layer 的判讀材料、判讀記錄與驗證、判讀狀態與撤回,choice-points、存活清單、推送閘子原因與 gov 選擇點段的層)、spec-trace(條款綁定、範圍回指與每個範圍項的條款清單)、範圍覆蓋(規格閘與推送前)與選擇點存活的範圍提示;不負責逃逸帳的寫入語意(逃逸自動記_計劃)、不負責處置閘其他步驟(design-loop)、不負責紅燈版的比對(test-guard)、不負責業務確認簽核(signoff 不帶 --expected)、不負責判讀本身(由編排者派全新代理)
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/system
+   - status/doing
+   - scope/guards-gates
+ summary: |-
+   WHY:[2026-10-02 Projects/代碼審修正關卡第0步_計劃]條款測試、相依回歸、推送前三處手寫的「跑一批 → _ran_count/_spec_gate_declared/_spec_gate_verdict 逐支判」抽成 `_spec_gate_judge_items`(修正關卡第 4 項也用);聚合、印出、跑不起來的處理留在三個呼叫端,印出字面不變
+@@ -157,20 +157,21 @@ summary: |-
+   WHY:choice-kill 平行時每一份是一個子程序,跑的就是帶 --only 的現行 choice-kill(_choice_shard_parent 挑行、輪流分疊、開子程序、加 [k/N] 前綴轉印、補印子程序看不到的不唯一、帶過去、截掉三種行,用同一支 _choice_kill_rc 合成整次回傳碼);預設關,專案 .lumos/config.json 寫 choice_kill.parallel(2–16)才開,份數再受截斷後的壞法數與可用核數 ÷ choice_kill.share_cpus(預設 5)限制,環境帶 LUMOS_CHOICE_SHARD 的一律不再往下開 [出處:[[Projects/選擇點變異平行_計劃]] 設計審 r1–r4;[[Verification/2026-12-03_選擇點平行前置量測]]] [因:同一程序多執行緒的上一版 19 條發現有 12 條出在共用狀態;子程序走已上線的單份路徑,共用的只剩治理帳追加與覆蓋續跑快取] [不選:同一程序多執行緒;共用基準表(基準加合併基準只 59 秒);動態工作佇列] [代價:前置檢查與基準每份各做一次;同批多筆 run 由 gov --stats 的 _gov_choice_merge_batches 依 batch 合成] [test:t_choice_kill_parallel_matches_single] [test:t_choice_kill_parallel_default_off]
+   WHY:choice-kill 平行的停止用 RUN 標記:主程序開子程序前在 lumos-ckshard- 暫存資料夾建 RUN、收到第一個訊號只刪它(不轉送任何訊號,同號訊號 2 秒內去抖),子程序模式的監看執行緒每秒看 RUN 在不在、getppid 是不是主程序交進來的編號,任一成立就叫跟第一個訊號相同的 _ChoiceKillRun._on_first(準備階段與合併快篩當場收)並設看過停止;終端 Ctrl-C 直接到每一份、照單份規則 [出處:[[Projects/選擇點變異平行_計劃]] 設計審 r3、r4 停止流程兩組] [因:照次數轉送與主程序多段停止連三輪被審出 major——主程序分不出訊號是群組送的還是只送它;刪檔不需要磁碟空間、資料夾整個被刪也算停,getppid 變了是 POSIX 通用的父程序死了判法] [不選:照次數轉送;停止檔只在配方之間看] [代價:每份多一條每秒醒一次的執行緒,喊停到察覺最多晚 1 秒] [test:t_choice_kill_parallel_stop_file_only_parent] [test:t_choice_kill_parallel_interrupt] [test:t_choice_kill_parallel_parent_killed]
+   WHY:choice-kill 平行的監看比的是主程序開子程序時放進環境的自己 pid(LUMOS_CHOICE_SHARD_PARENT),不是子程序啟動當下記的 getppid;子程序模式另要四個變數都齊,沒帶主程序編號、或一開始 RUN 就不在而主程序也不是父程序,當成殼裡殘留的 LUMOS_CHOICE_SHARD_*、印原因照單份跑 [出處:[[Projects/選擇點變異平行_計劃]] 代碼審 r2 正確性 A1、資源 R1、邊界 E1] [因:主程序在子程序載入 lumos 的那幾秒被 SIGKILL 時,啟動當下記到的已是接手者,監看永遠看不出主程序不在,那份會沒人看管跑到時限;殘留的三個變數會讓一般 choice-kill 約 1 秒後無聲自停] [不選:RUN 一開始不在就一律不當子程序——主程序剛喊停時正好開出的那份(S32)會被當成單份跑完全部] [代價:子程序環境多一個變數] [test:t_choice_kill_parallel_parent_killed] [test:t_choice_kill_shard_no_recursion]
+   WHY:choice-kill 子程序開測試程序與檢查工具(_kill_run、_lint_spawn 兩種開法)時,環境一律用 _choice_shard_scrub_env 去掉 LUMOS_CHOICE_SHARD 開頭的變數,測試裡再叫一次 lumos 是全新的呼叫、跟單份時相同 [出處:[[Projects/選擇點變異平行_計劃]] 代碼審 r3 資安 S1、正確性 C2、規格符合 X1] [因:測試程序繼承了這組變數時,巢狀 choice-kill 在 RUN 還在時被當成子程序、監看第一秒就停、還會用別份的結果檔路徑;子程序自己仍帶著它,防遞迴照舊只看 LUMOS_CHOICE_SHARD 在不在] [不選:子程序一進來就從 os.environ 拿掉——防遞迴讀的就是 os.environ,拿掉會讓子程序再往下開;子程序模式改成只看 getppid——RUN 被刪而主程序已死的份分不出來] [代價:兩個開程序的地方各多複製一次環境] [test:t_choice_kill_shard_env_not_inherited] [test:t_choice_kill_parallel_deadline_env]
+   WHY:choice-points 對宣告的程式語言裡選擇點看不懂的檔(只認 _KT_SIT_EXTS)先印沒看提醒,rc 不變 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:C# 專案改了 if 與比較運算回「改到的行 0」,看起來像檢查過] [test:t_honest_choice_points_names_unseen_cs]
+   WHY:[2026-12-05 [[Projects/規格閘四個卡點修補_計劃]] 範圍 4]風險低實作後才跑、沒過的全是已綠又沒有相符留痕時,補法第 3 步後多一行 _STUB_VALUE_HINT「空殼的回傳值要避開每一條的預期值」(回 0、空字串、空清單、false 常剛好等於某條預期而綠;換表裡與測試裡都沒出現的值;布林換不出就改 plan_risk: high),第 4 步後多一句換空殼仍綠時先查空殼值、再查測試有沒有走到那支檔、都不是就改測試;推送前那份空殼補法用同一常數;這條分支擋下時記一筆 gate=spec-gate、kind=low-after-impl、hard 為真的治理事件(走 _gate_event_or_warn,記帳失敗不改判定),其他原因的擋下不記 [出處:2026-12-03 新 Android 小專案全流程實驗,空殼回 0 剛好等於兩條預期而綠,議題 [[Issues/規格閘先紅證據的補跑說明太繞]]] [因:照補法做仍白跑一趟;這條路原本不寫 spec-gate-run 也不寫留痕,回頭條件數不到] [不選:建議空殼丟例外(紅在例外不在斷言上,證明不了斷言抓得到錯)] [test:t_sgfix_low_not_red_stub_value_hint] [test:t_spec_gate_record_keeps_platform]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]choice-layer 四種模式(撤回、取份、出材料、記判讀)互斥:主模式照先後取排最前的,給了主模式不讀的選項(含其餘模式開關)一律 rc 2、點名那個選項、不寫帳不印材料(_choice_layer_mode_conflict 與 _CHOICE_LAYER_READS 一張表);給結果檔又帶 --part 明講「--part 是印材料用」;取份照手冊帶著出材料那次的 --template/--diff/--branch/--redo 照清單取份,另帶 --diff/--branch/--redo 時在標準錯誤講「這次的 --diff/--branch/--redo 不看」。還沒標成合約行的不變式:每個給了而主模式不讀的選項要嘛擋下點名、要嘛明講不看,不准再靜默忽略;每個模式帶齊表上它讀的選項(含 --branch)不擋 [出處:2026-12-03 新 Android 小專案實驗 T13;設計審 design-選擇點變異回報修補 r1] [因:先命中先走時多帶 --part 整份沒記又 rc 0] [不選:照記並忽略 --part(讓人以為 --part 有作用);argparse 互斥群組(不認結果檔這個位置參數與選項的組合);取份把出材料選項也擋(手冊照抄下法會被擋)] [test:t_choice_layer_mode_conflict]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]choice-kill 壞法逾時的跑不出結果那句:「壞版測試跑超過時限:上限 N 秒:輸出摘錄:<摘錄>」,冒號前段固定是常數 _CHOICE_TIMEOUT_WHY(放在 _CHOICE_BASE_RED 旁,判定與治理帳「跑不出結果原因」統計同一個鍵,秒數放冒號後);_choice_kill_judge 多回判成逾時的那一列,摘錄只用它的 fail_excerpt、不退回 detail(detail 已帶逾時字樣,退回會講兩遍),空的寫「(沒有輸出)」;列沒帶 timeout_s 時不寫秒數(_choice_kill_reason);逾時那一列的平台 run_cmd 拆段後有 Gradle 段(_choice_timeout_gradle,`cd app && ./gradlew test` 也算)就多印一行「如果是 Android 的 Compose 或 Espresso…IdlingPolicies…LUMOS_KILL_TIMEOUT_FLOOR」。還沒標成合約行的不變式:逾時 reason 冒號前段恆等於 _CHOICE_TIMEOUT_WHY;舊帳的「測試掛住」照舊統計成另一個鍵、不改舊帳 [出處:2026-12-03 新 Android 小專案實驗 T14;設計審 design-選擇點變異回報修補 r1] [因:原本「測試掛住」加 Gradle 結尾輸出像編譯問題] [不選:秒數放冒號前段(統計鍵會依秒數拆開);摘錄退回 detail;純 JVM 也判不出的 Android 專案偵測(提示用「如果是」開頭不當結論)] [test:t_choice_kill_timeout_reason_secs] [test:t_choice_kill_timeout_gradle_hint]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]choice-kill 真跑過的存活印「存活:跑了 N 支守的測試都沒抓到這個壞法」(N 是 p["order"] 扣掉基準不綠拿掉的,開覆蓋時就是經過那一行的子集),依覆蓋判的存活照舊「沒有條款綁的測試經過這一行」,兩句分得開「有測試經過但抓不到」與「沒有測試經過」;帳上 verdict 不變 [出處:2026-12-03 新 Android 小專案實驗 T15] [因:原本一律「沒有測試守著」,讀的人以為要補新測試] [不選:列出跑過的測試名清單(太長,RETIRE-IF 寫在計劃)] [test:t_choice_kill_survived_ran_n_tests]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]挑壞法時比較運算四列(C-1 到 C-4,類別 ROR)的邊界互換排第一(> 換 >=、< 換 <=、>= 換 >、<= 換 <,照 PIT CONDITIONALS_BOUNDARY):_choice_pick_iter 與 _choice_pick 多 first 參數(_choice_file_points 的 partial 帶 tables 的 first),那個候選換上去帶得出唯一的一段才排第一、其餘照舊用行指紋打亂;類別三級先後不動、一行仍一個壞法。還沒標成合約行的不變式:①first 是 None 或空字典時挑法跟改前逐項相同;②優先候選不製造不唯一(帶不出唯一就整列照舊打亂,行狀態不從有壞法變成不唯一);③殺掉而測試仍綁、放行的行壞法換了也不重跑、推送閘不判缺紀錄(依測試雜湊判的存活判沒紀錄重跑;依覆蓋判的存活推送閘照舊算存活、覆蓋指紋含 new_sha 所以 choice-kill 重跑) [出處:2026-12-03 新 Android 小專案實驗 T22(`if (daySum > CAP)` 抽到 true 被殺,>= 的漏洞到代碼審才抓到)] [因:同一類候選用行指紋打亂,邊界互換只有五分之一機會排第一] [不選:比較運算固定多試一次邊界互換(要動一行一個壞法的資料形狀、批 4a 約多 11 到 13 分鐘,留給人裁);讓 ROR 類別提前(動 11-27 使用者裁的三級挑法)] [test:t_choice_pick_ror_boundary_first] [test:t_choice_pick_boundary_first_keeps_disposed]
++  WHY:[2026-12-06 [[Projects/新專案骨架首推正規路_計劃]]]推送前選擇點那一道在範圍沒碰到任何進行中計劃、要擋無規格的那一刻,先讀被推版本的放行檔(_choice_push_no_plan),逐行放行過的行不算;全部放行過就印一行「都已逐行放行」放行、不記事件,還有沒放行的照擋無規格、行數只算沒放行的;放行檔讀不了或時限用完走 _choice_push_read 同一支處置(_choice_push_read_fail),判一行放行過沒跟 _choice_push_judge 共用 _choice_line_waived;計劃算不出來、沒有可守的測試兩條路不提早讀放行檔。code-loop pass 預判走同一支 [出處:2026-12-03 新 Android 小專案實驗 T6、[[Issues/新專案骨架提交與首推沒有正規路]]] [因:原本無規格在讀放行檔之前就回頭,新專案首推照手冊逐行放行永遠讀不到] [不選:提早到計劃判定前讀放行檔(放行檔壞掉會改到計劃算不出來、只能人驗兩條放行路);按形狀放行(不翻選擇點不自動推廣的決定)] [test:t_skelpush_first_push_all_waived_passes] [test:t_skelpush_first_push_partial_waive_counts_rest] [test:t_skelpush_waiver_unreadable_before_no_plan] [test:t_skelpush_pass_site_reads_waivers_first] [test:t_skelpush_no_plan_counts_unwaived_unit]
+ related:
+   - "[[Projects/規格閘不把不做節的詞算進風險_計劃]]"
+ verified_by:
+   - "[[Verification/2026-11-15_改動選擇點真實Android端到端驗收]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-28_選擇點挑法三級實驗專案重算]]"
+   - "[[Verification/2026-12-02_一行多決定第二段量測]]"
+ ---
+ # 規格閘
+ 
+diff --git a/governance/replay/新專案骨架首推正規路/verdict.json b/governance/replay/新專案骨架首推正規路/verdict.json
+new file mode 100644
+index 000000000..4204671d3
+--- /dev/null
++++ b/governance/replay/新專案骨架首推正規路/verdict.json
+@@ -0,0 +1,46 @@
++{
++ "loop": "新專案骨架首推正規路",
++ "round": "r1",
++ "engine_rev": "d5-2026-08-25",
++ "frozen_at": "2026-12-06T15:28:06+08:00",
++ "spec_path": "docs/lumos-toolchain-knowledge/Projects/新專案骨架首推正規路_計劃.md",
++ "spec_sha": "dcc2955dbc0f11da632e85482edc3457973dc33e29d6349b78b2b453ddb284e6",
++ "rows": [
++  "{\"ts\": \"2026-12-06T15:24:27+08:00\", \"kind\": \"none\", \"auditor\": \"正確性-sonnet\", \"token\": \"CANARY-ae858a39\", \"note\": \"\", \"loop\": \"新專案骨架首推正規路\", \"round\": \"r1\", \"severity\": \"minor\", \"findings\": 3, \"result_sha256\": \"dcc2955dbc0f11da632e85482edc3457973dc33e29d6349b78b2b453ddb284e6\", \"reviewed_sha256\": \"47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c\", \"spec_path\": \"docs/lumos-toolchain-knowledge/Projects/新專案骨架首推正規路_計劃.md\", \"scope_lines\": 195, \"tier\": \"standard\", \"orchestrator\": \"claude\", \"reported\": 3, \"report_path\": \"governance/review-reports/新專案骨架首推正規路/r1-正確性-sonnet.md\", \"report_sha256\": \"c1025a5246e85ba26eb2cc4a266e069020964e17f1897b10368f099975269a1f\", \"snapshot_path\": \"governance/review-reports/新專案骨架首推正規路/r1-snapshot.md\", \"snapshot_sha256\": \"47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c\"}",
++  "{\"ts\": \"2026-12-06T15:24:36+08:00\", \"kind\": \"none\", \"auditor\": \"整合-sonnet\", \"token\": \"CANARY-7aa33116\", \"note\": \"\", \"loop\": \"新專案骨架首推正規路\", \"round\": \"r1\", \"severity\": \"major\", \"findings\": 3, \"result_sha256\": \"dcc2955dbc0f11da632e85482edc3457973dc33e29d6349b78b2b453ddb284e6\", \"reviewed_sha256\": \"47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c\", \"spec_path\": \"docs/lumos-toolchain-knowledge/Projects/新專案骨架首推正規路_計劃.md\", \"scope_lines\": 195, \"tier\": \"standard\", \"orchestrator\": \"claude\", \"reported\": 3, \"report_path\": \"governance/review-reports/新專案骨架首推正規路/r1-整合-sonnet.md\", \"report_sha256\": \"7973d4dbf1982eeed7d206106610983146120b4b2780b0e8e6b997c3d8d6315d\", \"snapshot_path\": \"governance/review-reports/新專案骨架首推正規路/r1-snapshot.md\", \"snapshot_sha256\": \"47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c\"}",
++  "{\"ts\": \"2026-12-06T15:24:37+08:00\", \"kind\": \"none\", \"auditor\": \"架構對齊-sonnet\", \"token\": \"CANARY-91c4fa61\", \"note\": \"\", \"loop\": \"新專案骨架首推正規路\", \"round\": \"r1\", \"severity\": \"major\", \"findings\": 6, \"result_sha256\": \"dcc2955dbc0f11da632e85482edc3457973dc33e29d6349b78b2b453ddb284e6\", \"reviewed_sha256\": \"47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c\", \"spec_path\": \"docs/lumos-toolchain-knowledge/Projects/新專案骨架首推正規路_計劃.md\", \"scope_lines\": 195, \"tier\": \"standard\", \"orchestrator\": \"claude\", \"reported\": 6, \"report_path\": \"governance/review-reports/新專案骨架首推正規路/r1-架構對齊-sonnet.md\", \"report_sha256\": \"106d8c6cd4011b8a37fa914947e31d67215e818730bfbf8172b908efef5797c6\", \"snapshot_path\": \"governance/review-reports/新專案骨架首推正規路/r1-snapshot.md\", \"snapshot_sha256\": \"47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c\"}",
++  "{\"ts\": \"2026-12-06T15:24:51+08:00\", \"kind\": \"none\", \"auditor\": \"邊界-sonnet\", \"token\": \"CANARY-97ab6cfd\", \"note\": \"\", \"loop\": \"新專案骨架首推正規路\", \"round\": \"r1\", \"severity\": \"major\", \"findings\": 6, \"result_sha256\": \"dcc2955dbc0f11da632e85482edc3457973dc33e29d6349b78b2b453ddb284e6\", \"reviewed_sha256\": \"47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c\", \"spec_path\": \"docs/lumos-toolchain-knowledge/Projects/新專案骨架首推正規路_計劃.md\", \"scope_lines\": 195, \"tier\": \"standard\", \"orchestrator\": \"claude\", \"findings_set\": [\"c1\", \"c2\", \"c3\", \"b1\", \"b2\", \"b3\", \"b4\", \"b5\", \"b6\", \"g1\", \"g2\", \"g3\", \"a1\", \"a2\", \"a3\", \"a4\", \"a5\", \"a6\"], \"folded_set\": [\"c1\", \"c2\", \"c3\", \"b1\", \"b2\", \"b3\", \"b4\", \"b5\", \"b6\", \"g1\", \"g2\", \"g3\", \"a1\", \"a2\", \"a5\", \"a6\"], \"accepted_set\": [\"a3\", \"a4\"], \"refuted_set\": [], \"accept_reasons\": {\"a3\": \"正規路要一條照抄就能跑的指令,負責範圍那句對 Gradle 建置腳本本來就成立,同名節點時 new 會自己拒建\", \"a4\": \"建置腳本沒有現成表可推導,手寫常數是單一來源;測試前綴照計劃主題命名在本 repo 已有 t_sgfix_ 先例\"}, \"finding_kinds\": {\"c1\": \"spec\", \"c2\": \"spec\", \"c3\": \"spec\", \"b1\": \"spec\", \"b2\": \"spec\", \"b3\": \"spec\", \"b4\": \"spec\", \"b5\": \"spec\", \"b6\": \"spec\", \"g1\": \"spec\", \"g2\": \"spec\", \"g3\": \"spec\", \"a1\": \"spec\", \"a2\": \"spec\", \"a3\": \"spec\", \"a4\": \"spec\", \"a5\": \"spec\", \"a6\": \"spec\"}, \"reported\": 6, \"quote_rule\": \"legacy\", \"report_path\": \"governance/review-reports/新專案骨架首推正規路/r1-邊界-sonnet.md\", \"report_sha256\": \"87ee52f85d8a7ca09fa328bbbc6e1124b5c9aaed9d39e6b6d720e8afc62c5137\", \"snapshot_path\": \"governance/review-reports/新專案骨架首推正規路/r1-snapshot.md\", \"snapshot_sha256\": \"47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c\", \"intake_path\": \"governance/review-reports/新專案骨架首推正規路/r1-intake.md\", \"intake_sha256\": \"2ea53ecbf1dd08c3a93089abe084907ea0e9b1fb7855e4272de4b017c5427742\"}"
++ ],
++ "all_row_shas": [
++  "8bac70ed8520faaeb14cb79f67f1858daa630e59ceed7d6a09bda42fda4efa83",
++  "9154fd87f252782e5677ad11c0ccd11736efe7d95dc668e74a3fd4919e9e065a",
++  "cb7c49bd1da9889c3c54343fd254442e53caf49d7a51902c5995a5ec4d533913",
++  "fe16f6a5919558fb585f115b545390999fff4a42c2ffce95b88d908e11bb25b1"
++ ],
++ "files": {
++  "governance/review-reports/新專案骨架首推正規路/r1-正確性-sonnet.md": {
++   "sha256": "c1025a5246e85ba26eb2cc4a266e069020964e17f1897b10368f099975269a1f",
++   "git_blob": "a0484f96c64b76814a11ef2dace43947164dc50a"
++  },
++  "governance/review-reports/新專案骨架首推正規路/r1-snapshot.md": {
++   "sha256": "47f104fdebd2cc0643d61bad4e34876fd572288785f9a770f963702c0916fd6c",
++   "git_blob": "fa05156f3e6e9184f2c6999b9350bc351e8473a7"
++  },
++  "governance/review-reports/新專案骨架首推正規路/r1-整合-sonnet.md": {
++   "sha256": "7973d4dbf1982eeed7d206106610983146120b4b2780b0e8e6b997c3d8d6315d",
++   "git_blob": "e412306aadc2b3b93e1a23651178d462209abcf9"
++  },
++  "governance/review-reports/新專案骨架首推正規路/r1-架構對齊-sonnet.md": {
++   "sha256": "106d8c6cd4011b8a37fa914947e31d67215e818730bfbf8172b908efef5797c6",
++   "git_blob": "6147eccbe22f562d7cf3745de4cec61eb234153d"
++  },
++  "governance/review-reports/新專案骨架首推正規路/r1-邊界-sonnet.md": {
++   "sha256": "87ee52f85d8a7ca09fa328bbbc6e1124b5c9aaed9d39e6b6d720e8afc62c5137",
++   "git_blob": "44587abf8368ac8f0809fbe6a7f9730a176c1fb6"
++  }
++ },
++ "verdict": {
++  "rc": 0,
++  "fails": []
++ }
++}
+\ No newline at end of file
+diff --git a/governance/review-reports/新專案骨架首推正規路/contract-candidates.md b/governance/review-reports/新專案骨架首推正規路/contract-candidates.md
+new file mode 100644
+index 000000000..aa308c97f
+--- /dev/null
++++ b/governance/review-reports/新專案骨架首推正規路/contract-candidates.md
+@@ -0,0 +1,5 @@
++# 合約候選(設計審過後自問「改了就壞」級;候選不等於已標,蓋章走 guard scaffold → bind → audit,不確定不標)
++
++1. 範圍沒碰到進行中計劃時,只有「每一行都逐行放行過」才放行;還有一行沒放行就照擋無規格(S1、S2、S5)。改壞的樣子:放行一行就整批放掉,或放行檔讀不了當成全放行(S3)。
++2. C-18 的框架排除只停用「刪掉這個呼叫」,呼叫的引數與 lambda 內部照舊產生壞法(S6 樣本 HIT 行)。改壞的樣子:有人改成乾節點列,`setContent { }` 裡整棵畫面程式不再產生壞法。
++3. 每支檔有家的判定不因建置腳本合組而放寬:沒家的建置腳本照擋(S10 rc 1)。
+diff --git a/governance/review-reports/新專案骨架首推正規路/r1-dispatch.json b/governance/review-reports/新專案骨架首推正規路/r1-dispatch.json
+new file mode 100644
+index 000000000..fc5376d56
+--- /dev/null
++++ b/governance/review-reports/新專案骨架首推正規路/r1-dispatch.json
+@@ -0,0 +1,69 @@
++{
++ "round": "r1",
++ "spec_commit": "cc69cb680fa099882c3ac6282ea882a919feb360",
++ "seats": [
++  {
++   "round": "r1",
++   "seat": "正確性-sonnet",
++   "lens": "正確性/邏輯",
++   "materials": [
++    "governance/review-reports/新專案骨架首推正規路/r1-snapshot.md",
++    "scripts/lumos",
++    "configs/ast-grep/kotlin-choice/rules-choice/sbr.yml",
++    "skills/kotlin-idioms/checks-catalog.md",
++    "skills/lumos-project-notes/commands/06-代碼審與推送.md"
++   ],
++   "auditor": "sonnet",
++   "spec_commit": "cc69cb680fa099882c3ac6282ea882a919feb360"
++  },
++  {
++   "round": "r1",
++   "seat": "邊界-sonnet",
++   "lens": "邊界可執行",
++   "materials": [
++    "governance/review-reports/新專案骨架首推正規路/r1-snapshot.md",
++    "scripts/lumos",
++    "configs/ast-grep/kotlin-choice/rules-choice/sbr.yml",
++    "skills/kotlin-idioms/checks-catalog.md",
++    "skills/lumos-project-notes/commands/06-代碼審與推送.md"
++   ],
++   "auditor": "sonnet",
++   "spec_commit": "cc69cb680fa099882c3ac6282ea882a919feb360"
++  },
++  {
++   "round": "r1",
++   "seat": "整合-sonnet",
++   "lens": "整合/知識同步",
++   "materials": [
++    "governance/review-reports/新專案骨架首推正規路/r1-snapshot.md",
++    "scripts/lumos",
++    "configs/ast-grep/kotlin-choice/rules-choice/sbr.yml",
++    "skills/kotlin-idioms/checks-catalog.md",
++    "skills/lumos-project-notes/commands/06-代碼審與推送.md"
++   ],
++   "auditor": "sonnet",
++   "spec_commit": "cc69cb680fa099882c3ac6282ea882a919feb360"
++  },
++  {
++   "round": "r1",
++   "seat": "架構對齊-sonnet",
++   "lens": "架構對齊",
++   "materials": [
++    "governance/review-reports/新專案骨架首推正規路/r1-snapshot.md",
++    "scripts/lumos",
++    "configs/ast-grep/kotlin-choice/rules-choice/sbr.yml",
++    "skills/kotlin-idioms/checks-catalog.md",
++    "skills/lumos-project-notes/commands/06-代碼審與推送.md"
++   ],
++   "auditor": "sonnet",
++   "spec_commit": "cc69cb680fa099882c3ac6282ea882a919feb360"
++  }
++ ],
++ "materials": [
++  "governance/review-reports/新專案骨架首推正規路/r1-snapshot.md",
++  "scripts/lumos",
++  "configs/ast-grep/kotlin-choice/rules-choice/sbr.yml",
++  "skills/kotlin-idioms/checks-catalog.md",
++  "skills/lumos-project-notes/commands/06-代碼審與推送.md"
++ ]
++}
+\ No newline at end of file
+diff --git a/governance/review-reports/新專案骨架首推正規路/r1-intake.md b/governance/review-reports/新專案骨架首推正規路/r1-intake.md
+new file mode 100644
+index 000000000..83c32e9b9
+--- /dev/null
++++ b/governance/review-reports/新專案骨架首推正規路/r1-intake.md
+@@ -0,0 +1,69 @@
++preflight-4: ran
++
++# r1 前掃與收貨紀錄
++
++## 開案前
++
++- `lumos rejections`(703 筆)按概念比對:相關的兩筆都不撞——[[Systems/規格閘]]「讀工作目錄的帳與放行檔」被否決,本計劃照讀被推版本;[[Systems/每支檔有家]]「new system 自動把檔名寫進正文」被否決,本計劃範圍 3 只改擋下訊息、不寫正文。
++- 機械排乾:refcheck 5 條(4 ok、1 將新增);prose-lint 0;pitfalls --check 有節(命中三類已逐類寫已排除,守衛面不排除)。
++- 規格閘判風險高(守衛面、關鍵字 notify/production 是誤命中但守衛面本來就成立),走 standard 完整迴圈。
++
++## 先查世界(寫計劃前,2026-12-06)
++
++- PRIOR-ART:PIT 變異測試的 `avoidCallsTo`:列出的方法所在那一行不產生壞法(https://groups.google.com/g/pitusers/c/TpfMvwYUZb4 )——採「排除呼叫本身」的形狀。
++- PRIOR-ART:Google〈Practical Mutation Testing at Scale〉乾節點啟發式與附錄 A.1.12 不可刪節點,論文自認會連帶壓掉相關節點(https://arxiv.org/pdf/2102.11378 )——所以不用乾節點列(會連 lambda 內部判乾)。
++- PRIOR-ART:Android 覆寫生命週期不呼叫 super 丟 SuperNotCalledException、`@CallSuper`/MissingSuperCall(https://stkent.github.io/2020/06/21/two-ways-to-avoid-skipping-super.html 、https://errorprone.info/bugpattern/MissingSuperCall )——刪 super 呼叫不是業務選擇。
++- PRIOR-ART:CODEOWNERS 預設擁有者加路徑規則讓每支檔都有擁有者(https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners 、https://vercel.com/academy/production-monorepos/code-governance )——建置檔集中一個擁有者,不豁免。
++- 排除:detekt/spotless 對 `.kts` 的處理(搜尋結果只有社群討論、沒有官方預設清單)不拿來當依據。
++- 前置實驗(ast-grep 0.51.2,會談暫存區):試作 sbr.yml 兩支排除,骨架 `MainActivity` 的 `super.onCreate`、`enableEdgeToEdge()`、`setContent {` 不再命中,非覆寫函式的 `super.onCreate(null)`、`save(1)` 照命中。
++
++## 前掃(2026-12-06,sonnet 一席,固定清單四項)
++
++前掃回報 11 條(未定義 3、壞引用 2、範圍矛盾 2、語意 4)。定義、引用類直接修;以下逐條記語意與矛盾類修改前→後(編排者已開檔核對 p1、p2、p5)。
++
++| # | 修改前 | 修改後 | 證據 |
++|---|---|---|---|
++| p1 | 根因 1:「→ `guard[\"live\"]` 是空的就記 blocked … → 之後才 `_choice_push_read` 讀帳與放行檔」 | 補上掃描那步已讀好帳、`_choice_guard` 算不出來只提醒、`guard[\"tests\"]` 空就只能人驗放行兩步;`_choice_push_read` 只讀放行檔 | `_choice_push_scan` 的 `cache["ck_ledger"]`;`_choice_push_round` 的 `if why:` 與 `if not guard["tests"]:` |
++| p2 | 範圍 1 做法:在 `_choice_guard` 之前提早讀放行檔、`_choice_push_read` 加參數 | 只在 `guard["live"]` 空的那一支讀放行檔;其他路徑不動、不加參數;S3 補「有計劃沒可守測試時放行檔壞掉照舊放行」、預期值表多一列 | 提早讀會讓「計劃算不出來」「沒有可守的測試」兩條現行放行路徑因放行檔壞掉而擋下 |
++| p3 | 根因 3:候選家「只看同資料夾的家」 | 「同資料夾其他檔的家,或全文寫出路徑、反引號寫出檔名的節點」;另補現行指令只印 `<節點>` 佔位 | `_nodehome_candidates` 第二個迴圈 |
++| p4 | 範圍 3:「max_files 超過上限,所以一定帶 --responsibility」 | 新開節點一律要負責範圍(new-node-resp);候選家路徑加進後超過 max_files 而沒負責範圍時多印 `lumos set … responsibility` | `_nodehome_evaluate` 的 new-node-resp 與 over-limit-resp 兩支 |
++| p5 | 決策引用「[[Projects/每支檔有家_計劃]] 決策 d1」 | d2(每支程式檔都要有家);d1 是「新違規當場擋、舊帳提醒」 | 該計劃 decisions |
++| p6 | 「不改 `_nodehome_check` 等判定」 | `_nodehome_evaluate` | 程式沒有 `_nodehome_check` |
++| p7 | 不做:「Application.onCreate 以外的 Service、BroadcastReceiver 骨架」 | super 排除不看父類別,一律適用;只是不另寫樣本與驗收 | 前掃實驗:覆寫 `onStart` 的 `super.onStart()` 也被排除 |
++| p8 | S1「主線上只有一個提交 … 提交放行檔」 | 程式一個提交、放行檔另一個提交;做法補順序 | `lint-waive choice:` 讀 HEAD 版 |
++| p9 | REVISIT「選擇點逃逸帳」 | `lumos loop escape --list` 與乾節點候選 | 程式沒有選擇點逃逸帳 |
++| p10 | 「快照」未定義;樣本 HIT/MISS 未說明 | 補定義(`_NodehomeSide`)與樣本標記說明 | — |
++
++## r1 收貨(2026-12-06,4 席)
++
++收貨三道:四份 quote-check 全錨定、refcheck 0 缺、seat-check 只有未提及材料的觀測提醒。邊界、整合兩份的嚴重度原本寫在列表項或粗體裡,只把宣告搬成獨立行(值不變)。四席都沒動 git(reflog 收貨前後相同:HEAD@{0} 仍是 46bc14c54 reset: moving to HEAD)。
++
++發現編號:正確性 c1–c3、邊界 b1–b6、整合 g1–g3、架構對齊 a1–a6(照各報告順序)。
++
++### 機械重現
++
++| id | 命令 | 結果 | 判 |
++|---|---|---|---|
++| b1 c2 | 空白 Activity 範本的 `Theme.kt` 對 `rules-choice/*.yml` 逐支 `ast-grep scan` | C-17、C-3、C-9 在第 8 行,C-17 在第 10 行,C-18 在第 15 行(`MaterialTheme(...)`) | HIT,採信(兩席獨立一致) |
++| c1 b2 | 原稿兩支排除寫進 sbr.yml 副本,掃 `fun other() { setContent(text); save(1) }` | 原稿 `setContent(text)` 不命中;折入版(限覆寫 onCreate 本體)命中 | HIT,採信 |
++| c1 b3 | 同上掃 `override fun onStart() { fun local() { super.onDestroy(); log2() } }` | 原稿(stopBy: end)不命中;折入版命中 | HIT,採信 |
++| b4 | 同上掃 `this.setContent { Foo() }` | 原稿與折入版都命中 | HIT,採信(折成樣本釘住) |
++| g1 | 讀議題開頭欄位 summary 與 about_code | PITFALL 的根因寫乾節點規則、about_code 是 ror.yml | HIT,採信 |
++| g2 | grep `Systems/棧別提問表態閘.md` 的 REVISIT 行 | 沒有一行講 kt-startup 觸發詞 | HIT,採信 |
++| c3 | 讀 `_nodehome_homes`、`_home_map_from_notes` | 家對照表只從 about_code 建,不比對檔案樹 | HIT,採信 |
++| a5 | 讀 `arid.yml` A-4 與型錄 A-4 列「SBR 不刪 delay」 | 屬實:專案已用乾節點列處理名稱式不刪 | 觀察採信,判準見下 |
++
++a5 判讀:觀察對(名稱式的不刪原本只在乾節點列),但「C-18 不刪清單是第二種做法」的判準不成立:兩處管的是不同的乾範圍(整個呼叫 vs 只有刪除),現行機制表達不了後者;折入方式是把分工規則寫成型錄明文,不是改用乾節點列(那會把 lambda 內部判乾)。
++
++### 處置
++
++- 折入 16 條:c1 c2 c3 b1 b2 b3 b4 b5 b6 g1 g2 g3 a1 a2 a5 a6。
++- 放行 2 條:a3(擋下訊息預填節點名與負責範圍:正規路的重點就是一條照抄能跑的指令,負責範圍那句對 Gradle 建置腳本本來就成立;同名節點時 new 會自己拒建);a4(建置腳本沒有現成的表可推導,手寫常數是單一來源;測試前綴照計劃主題命名在本 repo 已有先例 t_sgfix_)。
++
++## 先查世界(r1 修補前)
++
++- PRIOR-ART:(範圍 2 排除的形狀,a5 c1 b2 b3 b4)StrykerJS 同時有「忽略外掛」(連子節點一起忽略)與「逐個變異運算子停用」(只停用某一種壞法),https://stryker-mutator.io/docs/stryker-js/disable-mutants/ ;Stryker.NET 的 ignore-methods 忽略呼叫內部的變異(整個呼叫範圍),https://stryker-mutator.io/docs/stryker-net/ignore-mutations ——採:兩種乾範圍並存是業界常態,我們的乾節點列對應整個呼叫、C-18 不刪清單對應只停用刪除;排除:Stryker.NET 有已知漏洞是巢狀呼叫排除不乾淨,我們不靠名稱傳遞,改用語法父鏈。
++- 方向:對 — 名稱式只停用某一種壞法、不碰子節點,Stryker 兩套工具都有對應做法(上面兩個網址)。
++- PRIOR-ART:(範本主題檔,b1 c2)PIT 的 excludedClasses 用來排除建置時產生的程式(generated 套件),https://groups.google.com/g/pitusers/c/TpfMvwYUZb4 與 https://pitest.org/quickstart/maven ——採不排除:`Theme.kt` 是範本產生一次、之後歸專案自己維護的程式,不是每次建置重產的檔,業界排除的是後者。
++- PRIOR-ART:(候選家與訊息,c3 b5 b6 a3 a6 a4)沿用 CODEOWNERS 預設擁有者加路徑規則(寫計劃時已查);候選只認還在樹上的檔是本 repo `_nodehome_candidates` 原有的同資料夾規則延伸,沒另查。
++- PRIOR-ART:(文件同步,g1 g2 g3)本 repo 鐵則 4(回頭條件要可回頭)與節點裡「不留兩種說法」的慣例,不需外部來源。
+diff --git a/governance/review-reports/新專案骨架首推正規路/r1-snapshot.md b/governance/review-reports/新專案骨架首推正規路/r1-snapshot.md
+new file mode 100644
+index 000000000..fa05156f3
+--- /dev/null
++++ b/governance/review-reports/新專案骨架首推正規路/r1-snapshot.md
+@@ -0,0 +1,195 @@
++---
++type: project
++status: doing
++created: 2026-12-06
++updated: 2026-12-06
++tags:
++  - type/project
++  - status/doing
++  - scope/guards-gates
++lands_in:
++  - Systems/規格閘
++  - Systems/kotlin規則包
++  - Systems/每支檔有家
++related:
++  - "[[Issues/新專案骨架提交與首推沒有正規路]]"
++  - "[[Projects/改動選擇點都要有需求守住_計劃]]"
++  - "[[Projects/每支檔有家_計劃]]"
++---
++# 新專案骨架首推正規路_計劃
++
++## 白話
++
++2026-12-03 拿一個新的 Android 小專案從頭走一次全流程,第一個提交(Android Studio 產的骨架)和第一次推送卡了三處,議題 [[Issues/新專案骨架提交與首推沒有正規路]] 記了症狀。這份計劃把三處各修出一條正規路:
++
++1. 手冊教「第一次推送被選擇點擋下時,逐行放行」,照做了照擋——因為推送閘先判「沒有計劃」就擋,還沒輪到看放行紀錄。
++2. 骨架裡 `super.onCreate(...)`、`setContent { }` 這種 Android 規定一定要寫的呼叫,被當成「刪掉它算不算需求改變」的選擇點,要人逐行交代。
++3. 骨架提交要替 gradlew、三支 .kts 建置腳本各找家;擋下訊息依資料夾分組,建議開好幾篇節點。
++
++好比新房子交屋:①屋主簽了「這面牆不用驗」,驗收員卻先說「沒有設計圖不驗」就退件,簽名根本沒被看到;②驗收單把「大門要裝門框」也列成要屋主決定的項目;③水電管線每一段都要求各開一張保固卡,其實一張「水電系統」保固卡就夠。
++
++## 既有刻意決定(先列出,改法不默默翻案)
++
++| 決定 | 出處 | 這份怎麼處理 |
++|---|---|---|
++| 推送範圍有選擇點、沒碰到任何進行中計劃 → 擋「無規格」 | [[Projects/改動選擇點都要有需求守住_計劃]] S17(使用者 2026-11-13 裁:沒規格就照擋) | **不翻**:沒放行的行照擋無規格;只把「人已逐行判過不是需求/等價/不適用」的行先扣掉,扣完還有行照擋 |
++| 判「不是需求」的放行不自動推廣到同形狀,要一行一行放 | `skills/lumos-project-notes/commands/06-代碼審與推送.md` 選擇點存活那列;同上計劃〈不做〉 | **不翻**:範圍 1 只讓已存在的逐行放行被讀到,不新增按形狀放行 |
++| 乾節點與不可刪的陳述由人照回饋增補(論文 3.1、3.2.5),`gov --stats` 列候選給人決定 | `skills/kotlin-idioms/checks-catalog.md`〈乾節點規則〉說明段 | **照走**:範圍 2 就是人決定增補的那一次,這份計劃是決定紀錄;新增的是刪陳述規則 C-18 的不刪清單,不是新乾節點列(理由見範圍 2) |
++| 每支程式檔要有家;建置夾、測試檔、`node_home.ignore` 之外不豁免 | [[Projects/每支檔有家_計劃]] 決策 d2 與 [[Systems/每支檔有家]] KEY「需要家的檔」 | **不翻**:建置腳本照樣要家,只把擋下訊息改成一條指令開一篇 |
++
++## 範圍
++
++1. 推送前選擇點那一道(推送與 `code-loop pass` 預判共用)在範圍沒碰到任何進行中計劃、要擋「無規格」的那一刻,先讀被推版本的放行檔,放行過的行不算;全部都放行過 → 這一道放行;還有沒放行的 → 照擋無規格,行數只算沒放行的。其他判定路徑不變。
++2. Kotlin 選擇點規則包的刪陳述規則 C-18 不再對 Android 框架規定一定要呼叫的陳述產生壞法:覆寫函式裡 `super.on<大寫開頭>(…)` 的呼叫陳述、沒有接收者的 `setContent`、`setContentView`、`enableEdgeToEdge` 呼叫陳述;這些呼叫的引數與尾隨 lambda 裡面的程式照舊產生壞法。
++3. 每支檔有家的擋下訊息把沒家的 Gradle 建置腳本(檔名 `gradlew`,或檔名以 `.gradle.kts` 結尾)合成一組、印一條開一篇的指令(預填節點名與負責範圍);快照裡已有別的建置腳本的家時,候選家列那篇並給加進它的指令。判定(哪些檔要家、什麼算違規)不變。
++4. 手冊與議題:`06-代碼審與推送.md` 那一列補一句「範圍沒碰到計劃時,放行過的行不算無規格」;議題〈根因〉照程式更正兩處、〈進度〉指向本計劃。
++
++## 根因(以程式碼為準,讀過的函式寫在括號)
++
++1. **放行檔讀不到——跟議題相符**。`_choice_push_round` 的順序是:範圍(`_choice_push_range`)→ 掃描(`_choice_push_scan`,為了跳過集合在這一步已讀好被推版本的治理帳)→ `_choice_needs_disposition` → 碰到的計劃(`_choice_guard`,算不出來只提醒放行)→ `guard["live"]` 是空的就記 blocked、回「無規格 N 行」→ `guard["tests"]` 是空的印「只能人驗」放行 → 之後才 `_choice_push_read` 讀放行檔(`_choice_push_waivers`;帳用掃描那步讀好的)→ `_choice_push_verdict`/`_choice_push_judge` 才扣掉放行過的行。新專案第一次推送沒有任何進行中計劃,每次都在第五步回頭,放行檔永遠讀不到。N 是掃描結果裡狀態為 mutant 或 not_unique 的行數,也沒扣放行。
++2. **框架樣板產生選擇點——議題的根因要更正**。議題寫「乾節點規則沒收 `super.onXxx` 與 `setContent`」;實際產生壞法的是刪陳述規則 C-18(`configs/ast-grep/kotlin-choice/rules-choice/sbr.yml`):它對陳述清單的直接子節點、而且是呼叫的節點產生「刪掉」壞法,不刪的只有論文附錄 A.1.12 那幾種(lambda 最後一個陳述、當值用的區塊最後一個陳述、只有一個陳述的函式本體)。`onCreate` 有兩個以上陳述,`super.onCreate(…)` 與 `setContent { }` 都是可刪的呼叫陳述。乾節點範圍判法(`_choice_file_points` 用 `_choice_iv_cover`)是「壞法的整個節點落在某個乾節點範圍裡」,所以如果改加乾節點列,要蓋住 `setContent { … }` 這個刪陳述壞法,乾節點範圍就得是整個呼叫,連帶把 lambda 裡整棵畫面程式都判乾(見範圍 2〈不選〉)。
++3. **建置腳本逐檔找家——議題說「一視同仁」相符,但「逐檔建節點」要更正**。需要家的判定(`_nodehome_code_kind`:`.kts` 在 `_NODEHOME_CODE_EXTS`、`gradlew` 沒副檔名看首行 `#!`)對建置腳本跟產品程式一樣;擋下訊息(`_nodehome_render`)其實已給一條「`lumos new system <名>` 帶多個 `--code`」的指令,但依資料夾分組(根目錄一組、`app/` 一組),骨架會被建議開兩篇建置節點,名稱與負責範圍要自己想;候選家(`_nodehome_candidates`)只看同資料夾其他檔的家,或全文寫出這支檔路徑、反引號寫出它檔名的節點;建置腳本分在各模組資料夾,根目錄那篇建置節點沒寫出 `build.gradle.kts` 字樣時,`app/build.gradle.kts` 看不到它;候選家旁的指令也只印 `lumos append <節點> about_code <第一支檔>`,沒填真的節點名。
++4. **效能檢核表態另擋 3 題——不同根因,列不做**。那 3 題是棧別提問表態(`_STACK_QUESTION_SPECS["kt"]` 依改動內容的觸發詞:`@Composable`→kt-compose、`\bActivity\b`/`Context`→kt-leaks、`onCreate\(`→kt-startup),跟選擇點無關;正規路已存在:`code-loop dispositions` 答 `na` 附理由。
++5. **「首推到空遠端表態要帶 `--branch main`、擋下訊息沒講」——現行程式已講,列不做**。`_dispositions_verdict` 缺表態紀錄時的訊息是「分支 'main' 還沒有表態記錄(推 HEAD:別名 時表態要帶 --branch main …)」,已含逃生路;實驗用的版本可能較舊,實驗私有目錄不在這次可讀範圍,重現不了當時的訊息。
++
++## 做法
++
++### 範圍 1:判無規格時先扣掉放行過的行
++
++- 只改 `_choice_push_round` 裡 `guard["live"]` 是空的那一支(現在直接擋無規格的地方),其他路徑(計劃算不出來、沒有可守的測試、有計劃時的判定)不動、也不提早讀放行檔:
++  - 在那一支裡呼叫 `_choice_push_waivers(rr, at_sha)` 讀被推版本的放行檔。回 unverified(時限用完)→ 走現行 `_choice_push_unverified` 只提醒、記 unverified;回 block(放行檔讀不了)→ 擋「放行檔讀不了」(訊息與事件照 `_choice_push_read` 現行那一句)。
++  - 拿到放行集合後,把掃描結果裡狀態為 mutant 或 not_unique、而且 `(檔, 行指紋)` 不在放行集合裡的行數當 N;N 是 0 → 印一行「選擇點 M 行都已逐行放行(範圍沒碰到進行中計劃),這一道放行」並回空清單,不記事件(M 是放行掉的行數;跟現在「沒有要處置的行」同樣靜默放行,多那一行是讓人看到放行生效)。
++  - N 不是 0 → 照現行擋無規格,行數用 N。
++- `code-loop pass` 預判(site="pass")走同一支,行為一起改;放行檔照現行從被推版本(預判是頂端提交)讀,沒提交的放行不算。
++- `lint-waive choice:` 讀 HEAD 版算那一行,所以順序是:程式先提交 → 放行 → 放行檔再提交(第二個提交或併進前一個)→ 推。手冊已是這個順序。
++
++### 範圍 2:刪陳述規則不刪框架必要呼叫
++
++- `sbr.yml`(C-18)的 `not: any:` 加兩支:
++  - 呼叫的被呼叫部分是 `super` 開頭的 navigation_expression、方法名符合 `on[A-Z]\w*`,而且這個呼叫在某個帶 `override` 修飾的 function_declaration 裡(ast-grep `inside` 加 `stopBy: end`)。
++  - 呼叫的直接子節點是 simple_identifier 而且是 `setContent`、`setContentView`、`enableEdgeToEdge` 其中之一(沒有接收者;`view.setContent {}` 的直接子節點是 navigation_expression,不排除)。
++- 只動 C-18;其他規則(ROR、LCR、API 列…)照舊掃這些呼叫的引數與 lambda 內部。乾節點範圍判法不動。
++- 型錄 `checks-catalog.md`〈選擇點表〉C-18 那列最後一欄補「Android 框架必要呼叫不刪」與依據;〈乾節點規則〉說明段補一句「框架必要呼叫放在 C-18 的不刪清單,不是乾節點列,因為乾節點範圍會連 lambda 內部一起判乾」。
++- 樣本:新增 `configs/ast-grep/kotlin-choice/samples/android-boilerplate.kt`(新增),不改既有樣本(既有樣本的行號被挑法釘值測試 `_CB2_S7_PIN` 釘住,插行會移位)。樣本每行標 HIT/MISS(行尾 `// HIT C-18` 代表有 C-18 的節點從這一行開始,`// MISS C-18` 代表沒有,格式同既有樣本檔頭):覆寫 `onCreate` 裡 `super.onCreate(savedInstanceState)` MISS C-18、`enableEdgeToEdge()` MISS C-18、`setContent {` MISS C-18、`setContent` lambda 裡的 `if (count > limit) save(count)` 照命中比較運算子那列(HIT,列號照現有挑法實跑填)、lambda 裡的非最後陳述 `save(count)` HIT C-18;不是覆寫的函式裡 `super.onCreate(null)` HIT C-18、覆寫函式裡 `super.save()` HIT C-18、`view.setContent(x)` HIT C-18。
++- 前置實驗(2026-12-06,ast-grep 0.51.2,在會談的暫存區試作):照上面兩支改的 sbr.yml 掃一支骨架 `MainActivity`,原本命中的 `super.onCreate`、`enableEdgeToEdge()`、`setContent {` 三行不再命中;同檔非覆寫函式裡的 `super.onCreate(null)` 與 `save(1)` 照命中。
++
++**不選**:
++- 加乾節點列(A-15):乾節點範圍是整個命中節點,`setContent { … }` 要判乾就得整個呼叫判乾,lambda 裡整棵畫面程式(條件、清單、事件處理)全部不產生壞法——真分支被誤排除的量最大。`super.onXxx(…)` 單獨做乾節點列可以,但兩種樣板分兩處放,查的人要看兩個地方。
++- 只用名稱、不看覆寫:`super.onSave()` 這類自家基底類別的呼叫刪掉可能就是業務改變;要求在 `override` 函式裡、方法名 `on` 加大寫開頭,把範圍收在框架回呼慣例。
++- 判斷父類別是不是 Activity/Fragment:ast-grep 沒有型別資訊,只看得到宣告寫的父類名稱(`BaseActivity` 這種自家基底類別判不準),不採。
++
++**誤排除真分支怎麼守**:①只排除陳述本身的刪除壞法,引數與 lambda 內部照掃(樣本 HIT 行釘住);②覆寫加名稱兩個條件同時成立才排除(樣本 MISS/HIT 對照行釘住);③剩下的誤排除(自家基底類別剛好叫 `onXxx` 且刪掉 super 呼叫是業務改變)寫進〈實務隱患〉並綁回頭條件。
++
++### 範圍 3:建置腳本一條指令開一篇
++
++- 新常數 `_NODEHOME_BUILD_SCRIPT_RE`(單一來源):檔名(路徑最後一段)等於 `gradlew`,或以 `.gradle.kts` 結尾。
++- `_nodehome_render` 印「這幾支程式檔沒有家」時,先把符合的檔挑出來成一組「Gradle 建置腳本」,排在資料夾分組前面:
++  - 快照(被檢查那一版的檔案樹與節點:提交前是提交索引、推送前是被推提交,`_NodehomeSide`)裡有任何建置腳本已經有家 → 候選家列那幾篇(最多 3 篇,同 `_nodehome_candidates` 上限),每支檔一行 `lumos append <那篇真名> about_code <檔>`。
++  - 沒有 → 印一條 `lumos new system 建置設定 --code <檔1> --code <檔2> … --responsibility "負責 Gradle 建置腳本(模組清單、相依版本、SDK 與編譯設定、gradlew);不負責產品程式與測試"`。檔數超過訊息上限 `_NODEHOME_MSG_CAP` 時指令只帶前 10 支、另印還有幾支(跟現行截斷同一句)。
++  - 其餘沒家的檔照現行依資料夾分組;兩邊合計仍受同一個 10 支上限。
++- 不改 `_nodehome_evaluate` 等判定:哪些檔要家、什麼算違規、擋不擋都照舊;新開的節點不論管幾支檔都要負責範圍(`_nodehome_evaluate` 的 new-node-resp),所以指令一定帶 `--responsibility`(至少 10 字有實字就合格,`_nodehome_resp_ok`)。候選家那條路:加進既有那篇後它管的檔超過 `node_home.max_files`(預設 3)而那篇還沒有負責範圍,會被 over-limit-resp 擋;所以這時候候選家下面多印一行 `lumos set <那篇> responsibility "<負責什麼、不負責什麼>"`(那篇已有合格負責範圍就不印)。
++
++**不選**:
++- 每支檔有家豁免建置腳本:翻 d2;建置腳本裡有 minSdk、相依版本這類決策,改它時推不出筆記就少了脈絡;而且會悄悄改變所有既有專案的判定(新加的建置腳本從此不必有家)。不想管的專案已有 `node_home.ignore` 可自己設。
++- `lumos init` 建一篇建置設定節點:只蓋得到 init 當下已存在的檔,骨架常在 init 之後才提交或之後才加模組;還要判既有專案重跑 init 時別多建一篇。擋下訊息在任何時間點都會出現,一條指令就夠。
++- 擋下訊息只改成「全部沒家的檔合成一條指令」:會把產品程式和建置腳本塞進同一篇,違反每支檔有家想防的「一篇包全部」。
++
++**對既有專案的影響**:只改擋下訊息的排版與候選家,不改判定;已經替建置腳本建好家的專案下一次加建置腳本時,候選家會指到那篇(比現在只看同資料夾多認得一種)。不回溯、不追改既有節點。
++
++### 範圍 4:手冊與議題
++
++- `06-代碼審與推送.md` 選擇點存活那列(「在主線上(新專案第一次推送)加 `--diff`」那句後)補:「範圍沒碰到任何進行中計劃時,放行過的行不算無規格,全部放行就放行」。
++- 議題〈根因〉第二條改寫成「刪陳述規則 C-18 沒排除框架必要呼叫」;第三條補「擋下訊息依資料夾分組」;〈症狀〉表態 3 題與 `--branch main` 兩句各註明歸屬(見根因 4、5);〈進度〉加一句指向本計劃。
++
++## 不做
++
++- 效能檢核表態那 3 題(根因 4):不同根因,正規路是 `code-loop dispositions` 答 `na` 附理由;觸發詞要不要分 Application 與 Activity 的 `onCreate`,另看 [[Systems/棧別提問表態閘]] 的回頭條件,不在這份。
++- 擋下訊息補 `--branch main`(根因 5):現行訊息已含。
++- 按形狀放行、讓「不是需求」自動推廣:照既有刻意決定不做。
++- 其他棧的建置腳本(`vite.config.ts`、`Package.swift`…):這次只有 Android 骨架的實證。範圍 2 的 `super.on…` 排除不看父類別,Service、Application、Fragment 的覆寫函式一律適用;但不為它們另寫樣本、驗收與型錄說明。
++- `lumos init` 產生建置設定節點(理由見範圍 3〈不選〉)。
++
++## 驗收條款
++
++- [S1] [scope:1] 當新專案在主線上(程式一個提交、放行檔另一個提交)、Kotlin 改動有 2 行選擇點、兩行都用 `lumos lint-waive choice:<檔>:<行> --diff 4b825dc..HEAD` 放行並提交放行檔、推到空的遠端時,推送前選擇點那一道應回空的擋下清單、印「都已逐行放行」那一行、不記 blocked 事件 [test:t_skelpush_first_push_all_waived_passes]
++- [S2] [scope:1] 當同樣情境只放行其中 1 行時,應擋無規格、行數寫 1,blocked 事件的 reasons 應是 `[{"reason": "無規格", "lines": 1}]` [test:t_skelpush_first_push_partial_waive_counts_rest]
++- [S3] [scope:1] 當被推版本的放行檔格式壞掉、範圍沒碰到計劃時,應擋「放行檔讀不了」而不是無規格;範圍碰到計劃、但條款都是 [manual:](沒有可守的測試)時,放行檔壞掉應照舊印「只能人驗」放行 [test:t_skelpush_waiver_unreadable_before_no_plan]
++- [S4] [scope:1] 當 `code-loop pass` 預判遇到 S1 的情境時,應同樣放行、不記 site=pass 的 blocked 事件 [test:t_skelpush_pass_site_reads_waivers_first]
++- [S5] [scope:1] [keeps] 當推送範圍有選擇點、沒放行、沒碰到任何進行中計劃時,應照舊擋無規格並記 blocked [test:t_spec_gate_push_choice_no_plan]
++- [S6] [scope:2] 當掃描 `samples/android-boilerplate.kt` 時,每個 HIT 行應有 C-18 或標的那列的節點從那一行開始、每個 MISS 行應沒有 [test:t_skelpush_sbr_framework_calls_sample]
++- [S7] [scope:2] 當新專案的 Android Studio 空白 Activity 骨架(覆寫 `onCreate` 裡 `super.onCreate`、`enableEdgeToEdge()`、`setContent { 主題 { Greeting(…) } }`)整支是新增時,`lumos choice-points` 應沒有任何狀態為 mutant 或 not_unique 的行 [test:t_skelpush_empty_activity_no_choice_points]
++- [S8] [scope:2] [keeps] 當既有樣本照挑法掃描時,`_CB2_S7_PIN` 釘的每一行的狀態、列號、樣板與 new_sha 應照舊 [test:t_choice_points_batch2_stable]
++- [S9] [scope:2] 當讀型錄時,〈選擇點表〉C-18 那列應含「框架必要呼叫」與 `setContent`,〈乾節點規則〉說明段應含「不是乾節點列」那一句 [test:t_skelpush_catalog_mentions_framework_calls]
++- [S10] [scope:3] 當提交一個沒有任何 Systems 節點的 Android 骨架(`gradlew` 首行 `#!`、`build.gradle.kts`、`settings.gradle.kts`、`app/build.gradle.kts`、`app/src/main/java/x/MainActivity.kt`)時,每支檔有家應擋下,訊息應恰好一行 `lumos new system 建置設定` 而且帶齊四支建置腳本的 `--code` 與 `--responsibility`,`MainActivity.kt` 應在另一個資料夾分組裡 [test:t_skelpush_nodehome_build_scripts_one_command]
++- [S11] [scope:3] 當照 S10 印的建置設定指令建節點、另替 `MainActivity.kt` 建一篇節點後再檢查時,每支檔有家應放行 [test:t_skelpush_nodehome_printed_command_passes]
++- [S12] [scope:3] 當快照裡根目錄 `build.gradle.kts` 已有家 `Systems/建置`、這次新增 `feature/build.gradle.kts` 時,訊息的候選家應列 `建置` 並給 `lumos append Systems/建置 about_code feature/build.gradle.kts` [test:t_skelpush_nodehome_build_script_candidate_home]
++- [S13] [scope:3] [keeps] 當新增沒家的一般程式檔時,訊息應照舊依資料夾分組、附候選家與指令樣板、最多列 10 支 [test:t_nodehome_check_message_groups_and_truncates]
++- [S14] [scope:4] 當讀手冊 `06-代碼審與推送.md` 時,選擇點存活那列應含「放行過的行不算無規格」 [test:t_skelpush_manual_waive_not_no_plan]
++
++## 預期值表
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | 主線第一個提交 `Calc.kt` 新增 `if (a > b) save(a)` 與 `notify()` 兩行選擇點;兩行都 lint-waive `不是需求:…` 帶 `--diff 4b825dc..HEAD`,第二個提交放行檔;遠端是空的 bare repo;沒有任何計劃 | `_choice_push_round` 回 `[]`;stdout 含「都已逐行放行」;治理帳沒有新的 choice-kill blocked | 議題〈什麼條件算修好〉「照手冊逐行放行之後首推放行(有測試從空遠端首推跑到放行)」 |
++| S2 | 同 S1 但只放行 `if (a > b)` 那行 | 擋下一條,文字含「無規格 1 行」;blocked 事件 reasons=`[{"reason":"無規格","lines":1}]` | [[Projects/改動選擇點都要有需求守住_計劃]] S17:沒規格照擋(使用者 2026-11-13 裁) |
++| S3 | 同 S1 但被推版本的 `.lumos/lint-waivers.json` 內容是 `{` | 擋下文字含「放行檔讀不了」,不含「無規格」 | `_choice_push_waivers` 的既有約定:讀不了不可以當成沒有放行(AI 自定順序,2026-12-06) |
++| S3 | 範圍碰到一份條款全是 [manual:] 的進行中計劃,被推版本的放行檔內容是 `{` | 印「只能人驗」、回 `[]`,不含「放行檔讀不了」 | 本計劃範圍 1:只改無規格那一支,其他路徑不變(前掃 2026-12-06 指出提早讀會改到這條) |
++| S4 | S1 的 repo,在頂端跑 `code-loop pass` 走到選擇點預判 | 預判回 `[]`;治理帳沒有 site=pass 的 choice-kill blocked | 推送與 pass 預判共用同一支判定([[Projects/改動選擇點都要有需求守住_計劃]] 代碼審通過前自動跑選擇點那段) |
++| S9 | 讀 `skills/kotlin-idioms/checks-catalog.md` | C-18 列含「框架必要呼叫」與 `setContent`;〈乾節點規則〉說明段含「不是乾節點列」 | 本計劃範圍 2:型錄是規則的單一來源([[Systems/kotlin規則包]] WHY) |
++| S11 | S10 的 repo,照印出的建置設定指令建節點、`lumos new system 主畫面 --code app/src/main/java/x/MainActivity.kt --responsibility …` 後重新暫存 | `home check --staged` rc 0 | 議題〈什麼條件算修好〉:印出的路要走得通 |
++| S14 | 讀 `skills/lumos-project-notes/commands/06-代碼審與推送.md` | 選擇點存活那列含「放行過的行不算無規格」 | 議題〈症狀〉:照手冊做照擋,手冊要講清楚 |
++| S7 | `MainActivity.kt` 內容為 Android Studio 空白 Activity 範本(含 `enableEdgeToEdge()`) | choice-points 的 mutant 與 not_unique 行數都是 0 | 議題〈什麼條件算修好〉「框架樣板不產生選擇點」;`enableEdgeToEdge` 依 Android 官方空白 Activity 範本(AI 自定納入,2026-12-06) |
++| S6 | 樣本裡非覆寫函式的 `super.onCreate(null)` | C-18 命中 | 本計劃範圍 2:要覆寫才排除(AI 自定,2026-12-06) |
++| S6 | 樣本裡 `setContent { … }` lambda 內非最後陳述 `save(count)` | C-18 命中 | 本計劃範圍 2:lambda 內部照掃 |
++| S10 | 上述五支檔、沒有 Systems 節點,`lumos home check --staged` | rc 1;恰好一行含 `lumos new system 建置設定`,同一行有 `--code gradlew`、`--code build.gradle.kts`、`--code settings.gradle.kts`、`--code app/build.gradle.kts` 與 `--responsibility` | 議題〈什麼條件算修好〉「骨架提交有一條不必逐檔建節點的路」 |
++| S12 | `Systems/建置` 管 `build.gradle.kts`,新增 `feature/build.gradle.kts` | 訊息含「候選家:建置」與 `lumos append Systems/建置 about_code feature/build.gradle.kts` | 本計劃範圍 3(AI 自定,2026-12-06) |
++
++## 實務隱患
++
++- 範圍 1 只在要擋無規格的那一刻讀放行檔:那條路上放行檔讀失敗,擋下原因從「無規格」變成「放行檔讀不了」(S3 釘);計劃算不出來、沒有可守的測試這兩條既有放行路徑不讀放行檔、行為不變(S3 第二段釘)。讀檔走既有時限 `_CHOICE_GOV_BUDGET`。
++- 範圍 1 讓「全部放行」在沒計劃時放行:放行本身要人逐行寫理由(至少 10 實字、標等價/不是需求/不適用),沒有互動終端時記成 AI 放的,推送前小結與健檢會一直列到人在終端 `--ack --all`(既有機制),所以 AI 自己放行繞過無規格看得到。
++- 範圍 2 的殘留誤排除:自家基底類別的覆寫函式裡 `super.onXxx()`,刪掉它若是業務改變,現在不再產生壞法。
++REVISIT:2027-03-31 看 `lumos loop escape --list` 與 `gov --stats` 的「乾節點候選」,有沒有一筆漏網是自家基底類別的 `super.on…` 被刪;有就把 C-18 的 super 排除改成只認框架類別名單
++- 範圍 2 的樣本只在有 ast-grep 的機器上真跑(本機沒有時只核標記,CI 裝了照跑);新樣本放新檔,不移動既有樣本行號。
++- 範圍 3 的建置腳本判定只看檔名;有人把非建置用途的檔取名 `xxx.gradle.kts` 會被歸進建置組(只影響訊息排版,不影響判定)。
++- 範圍 3 的指令預填節點名「建置設定」:專案已有同名節點時 `lumos new system` 會拒建,訊息照現行由 new 自己講;不另判。
++- 超大輸入:範圍 3 只在擋下訊息多一次檔名比對,範圍 1 多一次集合扣除,都是線性。
++
++已排除:金流:只改推送前檢查、規則包與擋下訊息,不碰付款或帳務
++已排除:對外送出:全部本機執行,不發對外請求
++已排除:不可逆:程式、規則與筆記都能 git revert;不新增治理帳欄位
++守衛面:範圍 1 改推送前選擇點閘的放行條件、範圍 3 改提交前檢查的訊息,這一類不排除
++
++## 落點
++
++- [[Systems/規格閘]]:推送前選擇點那一道先讀放行檔(範圍 1),寫回一行 WHY(先讀放行再判無規格,不翻 S17)。
++- [[Systems/kotlin規則包]]:C-18 不刪清單、新樣本、型錄兩處(範圍 2),寫回 WHY(框架必要呼叫放 C-18 不放乾節點的理由)。
++- [[Systems/每支檔有家]]:擋下訊息建置腳本合組(範圍 3),寫回 WHY(不豁免、只改訊息)。
++- `skills/lumos-project-notes/commands/06-代碼審與推送.md` 與議題(範圍 4);.md 不需要家。
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 框架必要呼叫不當選擇點 | Google 差異式變異測試:不產生沒人要補測試的壞法,不可刪的節點照附錄 A.1.12;啟發式會同時壓掉相關節點,是已知取捨 | https://arxiv.org/pdf/2102.11378 |
++| 框架必要呼叫不當選擇點 | PIT 的 `avoidCallsTo`:列出的方法所在那一行不產生壞法,是變異測試工具排除框架呼叫的既有做法 | https://groups.google.com/g/pitusers/c/TpfMvwYUZb4 |
++| `super.onXxx` 一定要呼叫 | Android 覆寫生命週期不呼叫 super 會在執行時丟 `SuperNotCalledException`;`@CallSuper` 標記與 lint 的 MissingSuperCall 檢查 | https://stkent.github.io/2020/06/21/two-ways-to-avoid-skipping-super.html 、https://errorprone.info/bugpattern/MissingSuperCall |
++| 建置腳本一篇管、不豁免 | CODEOWNERS 用預設擁有者加路徑規則,讓每支檔(含根目錄建置檔)都有擁有者;沒擁有者的路徑任何人都能改 | https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners |
++| 建置腳本一篇管、不豁免 | monorepo 治理範例對根目錄 `package.json` 這類建置設定另立擁有者 | https://vercel.com/academy/production-monorepos/code-governance |
++| 先讀放行再判 | 放行檔讀不了不當成沒放行也不當成全放行(`_choice_push_waivers` 的說明) | `scripts/lumos` |
++
++PRIOR-ART:(範圍 2)PIT 的 `avoidCallsTo` 與 Google 論文的不可刪節點清單:排除「呼叫本身」的刪除壞法,不排除整段範圍;我們放在刪陳述規則的不刪清單,跟附錄 A.1.12 同一處
++RETIRE-IF:(範圍 2)Kotlin 選擇點改成有型別資訊的分析(能判父類別是框架類別),或 C-18 的框架排除被記到一筆逃逸 → 改成框架類別名單或撤掉這兩支
++PRIOR-ART:(範圍 3)CODEOWNERS 的預設擁有者加路徑規則:每支檔都要有擁有者,建置檔集中給一個擁有者;不採豁免
++RETIRE-IF:(範圍 3)每支檔有家改成依檔案種類自動歸家,或連續 120 天沒有一次擋下訊息印出建置設定那組 → 拆掉合組、回到純資料夾分組
++PRIOR-ART:(範圍 1)本 repo 選擇點閘既有的「放行過的行不算」判定(`_choice_push_judge`),只把它提早到判無規格之前;沒查到需要另立形狀的外部做法
++RETIRE-IF:(範圍 1)無規格改成可按形狀放行或撤掉無規格這條擋 → 這個提早讀檔不再需要
++
++## 回退
++
++- 範圍 1:還原提交即可;沒有新帳欄位。
++- 範圍 2:還原 `sbr.yml`、型錄與新樣本;已記的 choice-kill 帳照留(行指紋不變,還原後那幾行重新要處置)。
++- 範圍 3、4:只改訊息與文字,還原提交即可。
++- 推送前掛鉤沒有改到,不用重簽;消費專案要 `lumos update` 才拿到新版或還原版。
++
++## 審計修正紀錄
+diff --git a/governance/review-reports/新專案骨架首推正規路/r1-整合-sonnet.md b/governance/review-reports/新專案骨架首推正規路/r1-整合-sonnet.md
+new file mode 100644
+index 000000000..e412306aa
+--- /dev/null
++++ b/governance/review-reports/新專案骨架首推正規路/r1-整合-sonnet.md
+@@ -0,0 +1,68 @@
++severity: major
++
++我覆核了前掃(r1-intake.md),逐節讀完快照,並用 grep 和 read 查證。查證範圍有 `scripts/lumos` 的 `_choice_push_round`、`_choice_push_waivers`、`_nodehome_render`、`_nodehome_candidates`,型錄、規則檔、樣本檢查碼 `check.py`,`test_lumos.py` 的相關測試,以及圖譜節點。
++
++發現 1
++
++severity: major
++
++blocking: 是。判準:計劃留下一句錯的現況描述,還會讓人走回它自己否決的方案(見下方失敗場景)。
++- 段落:〈範圍〉4 與〈落點〉(議題〈根因〉)。
++- 問題:範圍 4 只改議題正文的〈根因〉第二條。議題 frontmatter 的 summary 有一行 PITFALL,把同一個錯誤根因再寫了一次,而且 `about_code` 指向 `ror.yml`。計劃自己的〈根因〉2 已判定這個說法是錯的。
++- 失敗場景:三個月後有人用 `lumos search "乾節點 setContent"` 或 `lumos impact` 撈到這行 PITFALL,以為該加乾節點列。他可能照做 A-15,那正是計劃〈不選〉明列、會把整個 `setContent { }` lambda 判乾的方案。
++- 引句:「議題〈根因〉第二條改寫成「刪陳述規則 C-18 沒排除框架必要呼叫」;第三條補「擋下訊息依資料夾分組」;〈症狀〉表態 3 題與 `--branch main` 兩句各註明歸屬(見根因 4、5);〈進度〉加一句指向本計劃。」
++- file: `docs/lumos-toolchain-knowledge/Issues/新專案骨架提交與首推沒有正規路.md:16` 的 summary PITFALL 寫著「[根因:…Kotlin 規則包的乾節點規則沒收 Activity 的 super.onXxx 與 setContent]」。
++- file: 同檔 frontmatter 的 `about_code` 列的是 `scripts/lumos` 和 `configs/ast-grep/kotlin-choice/rules-choice/ror.yml`。範圍 2 要改的是 `sbr.yml`,不是 `ror.yml`。
++- 計劃的〈範圍〉4 與〈落點〉都沒列 summary 那一行,也沒列 `about_code`。
++
++發現 2
++
++severity: minor
++
++blocking: 否。判準:引用的回頭條件並不存在,只是少一個回頭點,不影響本計劃的行為。
++- 段落:〈不做〉第一條(效能檢核表態 3 題)。
++- 問題:這一條說「觸發詞要不要分 Application 與 Activity 的 `onCreate`,另看 [[Systems/棧別提問表態閘]] 的回頭條件」,但該節點沒有這個回頭條件。
++- 引句:「觸發詞要不要分 Application 與 Activity 的 `onCreate`,另看 [[Systems/棧別提問表態閘]] 的回頭條件,不在這份。」
++- file: `docs/lumos-toolchain-knowledge/Systems/棧別提問表態閘.md:52,58,65,66,79,81` 的 REVISIT 行都在講背書提醒、情境段升擋、pass/skip 留痕等,沒有一行講 `kt-startup` 的 `onCreate\(` 觸發詞要不要分。
++- file: 同檔 196 行只說 `android_only` 旗標會把這三題在伺服端檔案裡排除。
++- 影響:新 Android 專案首推仍會多擋 3 題。計劃把它推給一個不存在的回頭點,按 CLAUDE.md 鐵則 4,這句話沒有人會回頭看。
++
++發現 3
++
++severity: minor
++
++blocking: 否。判準:是舊計劃在敘述層的失真,不是程式矛盾,測試也不紅。
++- 段落:〈既有刻意決定〉第一列與〈落點〉的 `Systems/規格閘`。
++- 問題:母計劃有兩處把「範圍沒碰到進行中計劃 → 擋無規格」寫成無條件,範圍 1 之後都變成不精確。
++- 引句:「**不翻**:沒放行的行照擋無規格;只把「人已逐行判過不是需求/等價/不適用」的行先扣掉,扣完還有行照擋」
++- file: `docs/lumos-toolchain-knowledge/Projects/改動選擇點都要有需求守住_計劃.md:132` 寫「範圍沒碰到任何進行中計劃 → 擋 reason「無規格」」,同檔 218 行的 S17 條款句同樣是無條件擋。
++- file: `docs/lumos-toolchain-knowledge/Systems/規格閘.md:77` 的 WHY 描述選擇點一圈的讀取順序。
++- 計劃只說在規格閘新增一行 WHY,沒要求在母計劃 132 行補一句「已逐行放行者不算」。
++- 另一個已讀過的有關檔:`skills/lumos-project-notes/commands/06-代碼審與推送.md:22` 的選擇點存活那列,範圍 4 有處理。
++
++**實務隱患逐類**
++- 並行與時限:範圍 1 在 `guard["live"]` 為空那一支多讀一次放行檔,用既有的 `_CHOICE_GOV_BUDGET`。放行檔逾時或讀不了的分支已寫明,無新增隱患。
++- 效能與記憶體(範圍 2):新的 `inside … stopBy: end` 放在 `not: any:` 裡面。這符合 `Systems/kotlin規則包.md` 第 101 行 PITFALL 的修法:否定裡的關聯規則不記次要標記,輸出不會爆。既有的 `t_choice_scan_per_file`(`scripts/test_lumos.py:148972`)用真 ast-grep 跑 1500 條呼叫,會擋住退步。無新增隱患。
++- 守衛面(範圍 1):是新的放行出口。〈實務隱患〉已說明 AI 自放行會被既有的 `--ack --all` 機制列出來,我看過 `_choice_push_verdict`(`scripts/lumos:87304`),它不印小結,所以小結是在別處印的。這一點無法在計劃的路徑上證明。⚠ 我沒有追到實際印小結的位置。
++- 金流、對外送出、不可逆:無。計劃已排除,我也沒找到反例。
++
++**既有測試與合約是否被弄紅**
++- `t_spec_gate_push_choice_no_plan`(`scripts/test_lumos.py:148543`):它的場景沒有放行檔。`_choice_push_waivers` 對缺檔回空集合(`scripts/lumos:87035`),所以仍回「無規格」。不紅。
++- `t_choice_samples_batch2`(`scripts/test_lumos.py:152510`):它釘的是 `api.yml` 的 C-34 與 `sbr.yml` 的 C-18 兩處 `value-pos` 區塊要一字不差。範圍 2 只動 `rule.not.any`,不動 `utils.value-pos`。不紅。
++- `_CB2_S7_PIN`:既有樣本不改,新樣本放新檔。不紅。
++- 樣本與型錄檢查(`check.py:1658-1700`):`choice_sample_problems` 會掃整個 `samples/*.kt`,新樣本的每個 HIT/MISS 都要實測吻合。〈實務隱患〉已承認「只在有 ast-grep 的機器上真跑」。
++- 型錄 C-18 列:`scripts/test_lumos.py` 沒有逐字釘 C-18 列。我 grep `checks-catalog` 的引用只看到路徑常數,沒有 C-18 字面釘。
++- `t_nodehome_check_message_groups_and_truncates`(`scripts/test_lumos.py:73238`):它用 `.py` 和 `.vue` 檔,不會落進新的 Gradle 建置組。不紅。
++- 每支檔有家 KEY「需要家的檔」:把建置腳本合成一組只改訊息排版,不碰判定。該 KEY 與 d2 不受影響。計劃〈既有刻意決定〉第四列提到的「建置夾」指的是 build 輸出資料夾,和 `*.gradle.kts` 建置腳本是兩回事。
++- 新樣本的「每支檔有家」:本 repo 的 `.lumos/config.json:38` 的 `node_home.ignore` 已排除 `configs/ast-grep/*/samples/*.kt`,所以新樣本不需要家。
++- `scripts/lumos:3514` doctor 的舊帳訊息仍是 `lumos new system <名> --code <檔>`。計劃已寫「不回溯」,這是已承認的範圍,不報。
++
++**逐節結論**
++- 白話:已讀,無 finding。
++- 既有刻意決定:有 finding 3。
++- 範圍 1 到 4 與根因 1 到 5:根因 1 到 3 對程式的描述與我讀到的相符(順序、`_nodehome_candidates`、`_NODEHOME_CODE_EXTS`、`_STACK_QUESTION_SPECS["kt"]`、`_dispositions_verdict` 的 `--branch` 提示)。範圍 4 有 finding 1。
++- 做法、不做:不做有 finding 2。
++- 驗收條款與預期值表:已讀,無 finding。
++- 實務隱患、落點、依據來源、回退:落點有 finding 1 與 3。其餘已讀,無 finding。
++
++最嚴重 severity: major,blocking 共 1 條(finding 1);另有 2 條 minor(finding 2 和 3)。
+diff --git a/governance/review-reports/新專案骨架首推正規路/r1-架構對齊-sonnet.md b/governance/review-reports/新專案骨架首推正規路/r1-架構對齊-sonnet.md
+new file mode 100644
+index 000000000..6147eccbe
+--- /dev/null
++++ b/governance/review-reports/新專案骨架首推正規路/r1-架構對齊-sonnet.md
+@@ -0,0 +1,93 @@
++severity: major
++
++我只做靜態比對:讀了被審快照和 `scripts/lumos` 裡對應的函式、`sbr.yml`、`arid.yml`、型錄與三篇 Systems 筆記,沒有跑任何實驗,也沒有改動任何檔案。
++
++## 1. 分層與依賴方向:大致對齊,有兩處小偏差
++
++範圍 1 只改 `_choice_push_round` 裡 `guard["live"]` 為空的那一支,呼叫既有的 `_choice_push_waivers`,依賴方向跟鄰居一樣。範圍 3 改 `_nodehome_render`,不碰 `_nodehome_evaluate` 的判定,也對得上。有兩處偏差。
++
++**finding 1.1**
++severity: minor
++blocking: 否
++引句:「在那一支裡呼叫 `_choice_push_waivers(rr, at_sha)` 讀被推版本的放行檔。回 unverified(時限用完)→ 走現行 `_choice_push_unverified` 只提醒、記 unverified;回 block(放行檔讀不了)→ 擋「放行檔讀不了」(訊息與事件照 `_choice_push_read` 現行那一句)。」
++file: `scripts/lumos:87260`(`_choice_push_read`)
++- 現行做法是讀放行檔、處理 unverified 和 block 兩種結果,全部集中在 `_choice_push_read`,round 本身不碰。
++- 計劃在 round 裡另寫一份處理,訊息和事件只能照抄。
++- 這是同一段錯誤處理的第二個站點,日後改一邊容易漏另一邊。
++- 結構沒壞,所以不到 major。建議抽成共用小函式,或讓 `_choice_push_read` 多收一個「只讀放行檔」的呼叫方式。
++
++**finding 1.2**
++severity: minor
++blocking: 否
++引句:「拿到放行集合後,把掃描結果裡狀態為 mutant 或 not_unique、而且 `(檔, 行指紋)` 不在放行集合裡的行數當 N」
++file: `scripts/lumos:87060`(`_choice_push_judge` 內 `if key in waived: continue`)
++- 「放行過的行不算」的扣除,現行只在 `_choice_push_judge` 這一處做。
++- 計劃在 round 裡另寫一次集合扣除。
++- 計劃自己的 PRIOR-ART 寫「只把它提早到判無規格之前」,但實作是複製一份判定,不是提早呼叫同一支。
++- 兩處的鍵都是 `(檔, 行指紋)`,目前語意一致。這一條只是提醒,別讓兩處日後分叉。
++
++## 2. 命名與錯誤處理:大致對齊
++
++**finding 2.1**
++severity: minor
++blocking: 否
++引句:「`lumos new system 建置設定 --code <檔1> --code <檔2> … --responsibility "負責 Gradle 建置腳本(模組清單、相依版本、SDK 與編譯設定、gradlew);不負責產品程式與測試"`」
++file: `scripts/lumos:53650`(`_nodehome_render`)
++- 現行擋下訊息一律印 `<名>`、`<負責什麼、不負責什麼>` 這種待填樣板,沒有任何預填的節點名或負責範圍文字。
++- 新做法預填了節點名「建置設定」和一整句負責範圍。
++- 這是訊息風格上的新做法,結構沒壞。「專案已有同名節點會被 `lumos new` 拒建」那條計劃已自己列為隱患。
++
++**finding 2.2**
++severity: minor
++blocking: 否
++引句:「新常數 `_NODEHOME_BUILD_SCRIPT_RE`(單一來源):檔名(路徑最後一段)等於 `gradlew`,或以 `.gradle.kts` 結尾。」
++file: `scripts/lumos:52557`(`_NODEHOME_STACK_TEST_DIRS`、`_nodehome_stack_test_dirs`)、`scripts/lumos:52442`(`_NODEHOME_CODE_EXTS`)
++- 鄰居「依檔案種類另認」的例子是從 `TEST_PROFILES` 推導,註解寫「不另寫清單」,並有漂移守衛釘住。
++- 計劃是手寫一組字串常數,沒有推導來源,也沒提漂移守衛。
++- 建置腳本不在 `TEST_PROFILES` 裡,沒有現成表可推導,所以只算命名和單一來源慣例的小差異。
++- 測試名前綴 `t_skelpush_` 是以這份計劃的主題命名,鄰居用 `t_choice_*`、`t_nodehome_*`、`t_spec_gate_*` 這種按功能區命名,也算小偏差。
++
++錯誤與放行分法(擋下、提醒、unverified)沿用現行,只有 1.1 提到的複製問題。
++
++## 3. 第二種做法:有兩處
++
++**finding 3.1(對應你問的「放 C-18 不刪清單、不放乾節點列」)**
++severity: major
++blocking: 是
++⚠ 交編排者:這條有真實的技術理由,但仍引入了專案原本沒有的放法,請裁。
++引句:「加乾節點列(A-15):乾節點範圍是整個命中節點,`setContent { … }` 要判乾就得整個呼叫判乾,lambda 裡整棵畫面程式(條件、清單、事件處理)全部不產生壞法——真分支被誤排除的量最大。」
++引句:「PRIOR-ART:(範圍 2)PIT 的 `avoidCallsTo` 與 Google 論文的不可刪節點清單:排除「呼叫本身」的刪除壞法,不排除整段範圍;我們放在刪陳述規則的不刪清單,跟附錄 A.1.12 同一處」
++file: `configs/ast-grep/kotlin-choice/rules-choice/sbr.yml:22-46`(`not: any:` 現有項目全是位置或結構判斷:lambda 最後陳述、當值用的區塊最後陳述、只有一個陳述的函式本體,沒有一項靠名稱)
++file: `skills/kotlin-idioms/checks-catalog.md:1757`(〈乾節點規則〉)
++- 現行分工是兩條路:
++  - 結構性的不可刪(A.1.12)放在 C-18 的 `not` 清單,靠位置判斷。
++  - 靠名稱認的呼叫(`Log`、`Timber`、`require`、`delay`、`close` 等)放乾節點列。這類列的乾範圍是整個呼叫。
++- A-4 的「乾的範圍」欄明寫「陳述本身也乾,SBR 不刪 delay」,代表專案已用乾節點列處理「這個名稱的呼叫陳述不要產生刪除壞法」。
++- 計劃把靠名稱認的 `setContent`、`setContentView`、`enableEdgeToEdge`、`super.on*` 放進 sbr.yml 的 `not` 清單。這是第二個放靠名稱排除的地方。
++- 計劃說「跟附錄 A.1.12 同一處」只對了一半:放的位置同一個檔,但判斷方式(名稱對位置)不同。
++- 現行機制確實表達不了「只排除刪除、保留引數與 lambda 內部」。乾範圍是整個命中節點,`_choice_iv_cover` 又要求壞法整個節點落在乾範圍內。
++- 計劃已看到這一點,並在型錄〈乾節點規則〉說明段補一句「不是乾節點列」。這個緩解有用,但「查的人要看兩個地方」這個代價(計劃自己列在不選理由裡)並沒有消掉。
++- 兩種處理:
++  - 接受這是新增的第二種做法,在 Systems/kotlin規則包 與型錄把「靠名稱的僅刪除排除」立成正式類別。
++  - 或擴充乾節點機制,支援「只乾陳述本身、不乾內部」。
++
++**finding 3.2**
++severity: minor
++blocking: 否
++⚠ 判不準,交編排者:算不算第二種「歸屬判定」。
++引句:「快照(被檢查那一版的檔案樹與節點:提交前是提交索引、推送前是被推提交,`_NodehomeSide`)裡有任何建置腳本已經有家 → 候選家列那幾篇(最多 3 篇,同 `_nodehome_candidates` 上限),每支檔一行 `lumos append <那篇真名> about_code <檔>`。」
++file: `scripts/lumos:53636`(`_nodehome_candidates`:只看同資料夾其他檔的家,或全文寫出檔路徑或反引號寫出檔名的節點)
++- 計劃在 `_nodehome_render` 裡另寫一套「按檔案種類找候選家」,沒有擴充 `_nodehome_candidates`,同一個函式裡會有兩套候選規則。
++- 它只影響訊息排版,不影響判定(`_nodehome_evaluate` 不動),所以不算「另一種歸屬判定」。
++- 但這是同一件事(替沒家的檔找候選家)的兩套邏輯。更對齊的寫法是在 `_nodehome_candidates` 加一條「同種類(建置腳本)其他檔的家」。
++
++放行檔的讀取沒有第二條路:範圍 1 用的仍是 `_choice_push_waivers`,沒有另寫讀檔的路。
++
++## 4. 落點:合理,不必另開
++
++- `Systems/規格閘`(`updated: 2026-12-05`,299 行)已大量涵蓋 `_choice_push_*`,檔內 `_choice_` 出現約 87 次,放範圍 1 的 WHY 合適。
++- `Systems/kotlin規則包`(166 行)已管 `sbr.yml`、型錄和 `samples/*.kt`。`about_code` 列了既有樣本,新樣本 `android-boilerplate.kt` 要記得補進這份 `about_code`(每支檔有家)。計劃只寫「新樣本」,沒明說補 `about_code`,是小疏漏。
++- `Systems/每支檔有家`(120 行)是 `_nodehome_*` 的家,放範圍 3 合適。
++- 若採 3.1 的「正式立類別」處置,`Systems/kotlin規則包` 與型錄要補一段說明,落點不用變。
++
++不對齊共 6 條,其中 major 1 條。
+diff --git a/governance/review-reports/新專案骨架首推正規路/r1-正確性-sonnet.md b/governance/review-reports/新專案骨架首推正規路/r1-正確性-sonnet.md
+new file mode 100644
+index 000000000..a0484f96c
+--- /dev/null
++++ b/governance/review-reports/新專案骨架首推正規路/r1-正確性-sonnet.md
+@@ -0,0 +1,71 @@
++severity: minor
++
++我假設實作後會在某個輸入下出錯,結果只找到三條 minor。範圍 1 的程式路徑核對後成立:`guard["live"]` 為空那一支確實在 `_choice_push_read` 之前,放行檔讀取時限也夠用。
++
++**Finding 1**
++severity: minor
++blocking: 否(判準:誤排除只造成漏報,spec 已有同類殘留的回頭條件,擋不擋的判定不變)
++- 位置:範圍 2「誤排除真分支怎麼守」第②點,與第二支排除(`setContent`、`setContentView`、`enableEdgeToEdge`)。
++- 問題:②宣稱「覆寫加名稱兩個條件同時成立才排除」,但這句只對 `super.on…` 那支成立。第二支只看名稱、沒有接收者,不要求在 override 或 Activity 裡。
++- 失敗輸入:
++  - 普通類別裡的 `setContent(item.text)` 加上後面另一個陳述。
++  - `ComposeView(ctx).apply { setContent { Foo() } ... }`。
++  - 這兩個刪掉都會讓畫面少一塊,卻會被排除,不再產生壞法。
++- 實測:我在暫存區把 spec 描述的兩支排除寫進 `sbr.yml` 的 `not: any:`,用 ast-grep 0.51.2 掃。原版 C-18 命中這兩行;改後都不命中。
++- 同一份實測還顯示:`override fun onFoo()` 裡的匿名物件、其非 override 的 `helper()` 裡的 `super.onBar()` 也被排除。原因是 `inside` 加 `stopBy: end` 會穿過函式邊界去找外層的 override。這與樣本計劃的「不是覆寫的函式裡 `super.onCreate(null)` HIT」相衝。
++- 〈實務隱患〉與 REVISIT 只寫了「自家基底類別的 `super.onXxx`」,沒提這兩種殘留。
++- 引句:「覆寫加名稱兩個條件同時成立才排除(樣本 MISS/HIT 對照行釘住)」
++- file: `configs/ast-grep/kotlin-choice/rules-choice/sbr.yml:1` 現行規則沒有任何框架呼叫排除,spec 要新增的兩支都是在這裡。
++
++**Finding 2**
++severity: minor
++blocking: 否(判準:範圍 1 的放行路仍可用,只是 S7 的涵蓋面比宣稱窄)
++- 位置:S7 與預期值表 S7、白話 2、〈什麼條件算修好〉的「框架樣板不產生選擇點」。
++- 問題:S7 只測 `MainActivity.kt` 一支,但標題寫「新專案的 Android Studio 空白 Activity 骨架整支是新增」。
++- 實測:我把目前 Compose 範本常見的 `ui/theme/Theme.kt` 寫入暫存區再掃。
++  - 內容含 `dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S`、`if (darkTheme)`、`MaterialTheme(...)`。
++  - 即使套用 spec 的兩支排除,仍命中 C-9、C-3、C-17 和 C-18(`MaterialTheme(...)` 前面有 `val`,不在不刪清單)。
++- 後果:首推仍會有幾行選擇點,要逐行放行,只是現在放得掉(範圍 1)。
++- ⚠ 2026-12-03 的實驗只記到 2 行,可能當時的骨架沒有 Theme.kt,我無法重現。
++- 引句:「`lumos choice-points` 應沒有任何狀態為 mutant 或 not_unique 的行」
++- file: `docs/lumos-toolchain-knowledge/Issues/新專案骨架提交與首推沒有正規路.md` 在凍結提交 `cc69cb680fa` 裡,症狀只寫「2 行」。
++
++**Finding 3**
++severity: minor
++blocking: 否(判準:只影響候選家的建議是否貼切,不影響判定)
++- 位置:範圍 3 第一個子項「快照裡有任何建置腳本已經有家 → 候選家列那幾篇」。
++- 問題一:`homes` 由 `about_code` 建成(`_nodehome_homes` 只靠 `side.notes`),不核對那支檔現在還在不在快照樹裡。節點 `about_code` 列了已刪或已改名的 `build.gradle.kts` 時,候選家仍會列它。spec 沒說要與 `N.files` 取交集;問題二的條件從缺。
++- 問題二:一旦出現任何一組候選家,就只印 `lumos append`,不再印 `lumos new system`。若該候選是大型產品節點,使用者在這則訊息裡看不到另開節點的路。
++- 引句:「候選家列那幾篇(最多 3 篇,同 `_nodehome_candidates` 上限),每支檔一行 `lumos append <那篇真名> about_code <檔>`」
++- file: `scripts/lumos:52983` `_nodehome_homes` 只看 `side.notes`。
++- file: `scripts/lumos:53636` `_nodehome_candidates` 現行寫法。
++
++**逐節結果**
++- 白話、既有刻意決定、根因 1 到 5、做法的範圍 1、範圍 4、不做、驗收條款、預期值表、回退、依據來源:已讀,無 finding。
++- 交叉引用與函式名:逐項核對過,都存在。
++  - 函式與常數:`_choice_push_round`、`_choice_push_waivers`、`_choice_push_read`、`_choice_push_judge`、`_choice_waived_keys`、`_nodehome_render`、`_nodehome_candidates`、`_nodehome_evaluate`、`_nodehome_resp_ok`、`_NODEHOME_MSG_CAP`、`_CHOICE_GOV_BUDGET`、`_CB2_S7_PIN`、`_STACK_QUESTION_SPECS`。
++  - 既有測試:`t_spec_gate_push_choice_no_plan`、`t_choice_points_batch2_stable`、`t_nodehome_check_message_groups_and_truncates`。
++  - 型錄的〈選擇點表〉與〈乾節點規則〉兩節。
++  - 手冊第 22 列的「新專案第一次推送」。
++  - 表態訊息「推 HEAD:別名 時表態要帶 --branch」。
++  - `.lumos/config.json` 的 `node_home.ignore` 已含 `configs/ast-grep/*/samples/*.kt`,所以新增的樣本檔不需要家,spec 沒提也不出錯。
++- 範圍 1 的反證嘗試:
++  - 時限用完才走 unverified:`_residual_blob_at` 單次上限 20 秒小於 `_CHOICE_GOV_BUDGET` 的 29 秒,實務上走不到。
++  - 放行檔缺檔回 `set()`,仍擋無規格,與 S5 一致。
++  - 事件去重只含名稱、不含行數,但 head sha 變了就會重記。
++  - 結論:承認它對。
++
++**資料狀態五問**
++- 新舊互讀:放行檔格式與 `_choice_waived_keys` 都沒改,舊放行檔照讀。新版 lumos 讀舊消費專案的帳,行為只多一個提早讀取。
++- 寫一半:放行檔寫了沒提交時,推送端讀被推版本,該行仍算沒放行,擋「無規格」。手冊的先提交再放行順序有寫,擋下訊息本身沒提這個原因,但不構成錯判。
++- 衍生資料:放行鍵是 `(檔, 行指紋)`,改了那一行就失效,這是設計本意。M 與 N 都由同一次掃描算出,不另存。
++- 時間:放行檔讀取共用 30 秒時限,見上方反證。
++- 不可逆:不新增帳欄位,範圍 1 全放行時不記事件,還原提交即可。
++
++**實務隱患逐類**
++- 守衛面:範圍 1 讓「全部逐行放行」可繞過無規格。spec 已揭露,且有 `lint-waive --ack` 的待看清單可查(`scripts/lumos:46088` 附近)。
++- 效能:無。範圍 1 多一次單檔 `git show`,範圍 3 只多一次檔名比對,範圍 2 只在規則裡加條件。
++- 相容:有影響,即 Finding 1 和 3。範圍 3 的判定不變,既有專案只受訊息排版影響。
++- 資安:無。全部本機執行,放行理由仍需至少 10 個實字。
++
++最嚴重 severity: minor;blocking 共 0 條。
+diff --git a/governance/review-reports/新專案骨架首推正規路/r1-邊界-sonnet.md b/governance/review-reports/新專案骨架首推正規路/r1-邊界-sonnet.md
+new file mode 100644
+index 000000000..44587abf8
+--- /dev/null
++++ b/governance/review-reports/新專案骨架首推正規路/r1-邊界-sonnet.md
+@@ -0,0 +1,83 @@
++severity: major
++
++我讀完整份 spec 並跑了實驗。實驗在臨時目錄複製 `sbr.yml` 照 spec 改寫,用 ast-grep 0.51.2 掃,也用真的 `lumos choice-points` 掃了一個仿 Android Studio 空白 Activity 的暫時 repo。臨時目錄已刪。
++
++**固定席節點判定**
++- 〈Systems/規格閘〉:範圍 1 只改 `guard["live"]` 為空的那一支,不翻 S17(沒規格照擋)。對照 `scripts/lumos:87239`,其他路徑沒動,不影響。
++- 〈Systems/kotlin規則包〉:`sbr.yml` 的 `value-pos` 區塊沒動,而 `scripts/test_lumos.py:152531` 比對的是 `value-pos`,所以不影響。既有樣本沒有 `setContent`、`super.on`、`enableEdgeToEdge`(grep 過),`_CB2_S7_PIN` 不受影響。
++- 〈Systems/每支檔有家〉:只改訊息排版,判定函式沒動,不影響。
++- 〈Systems/棧別提問表態閘〉:列不做,不影響。
++- 〈Issues/…沒有正規路〉:計劃只更正兩處根因。這份 Issue 是引用目標,但會談目錄還沒有,見下面第 1 條。
++
++**各節**
++- 白話、既有刻意決定、根因 4 與 5、不做、回退:已讀,無 finding。
++- 範圍 1(`_choice_push_round`):邏輯與 `scripts/lumos:87239` 對得上,無 finding。
++
++發現 1
++
++severity: major
++   blocking: 是(S7 與議題「框架樣板不產生選擇點」的修好條件,實作完仍達不成)
++   - 位置:範圍 2、驗收 S7、預期值表 S7。
++   - 問題:S7 只驗 `MainActivity.kt`。同一份 Empty Activity 骨架的 `ui/theme/Theme.kt` 也會產生選擇點,而且不是 C-18 的不刪清單能擋的。
++   - 實驗:我用 Android Studio 空白專案範本的 Theme.kt(含 `dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S`、`if (darkTheme) dynamicDarkColorScheme(context) else …`、結尾 `MaterialTheme(…)`)掃出 3 行:
++     - 17 行 C-9 LCR
++     - 19 行 C-17 UOI
++     - 26 行 C-18 SBR
++   - 影響:新專案首推仍有 3 行無規格要逐行放行,議題第二條「框架樣板不產生選擇點」沒修好。計劃沒把 Theme.kt 列入範圍或「不做」,也沒說 S7 為什麼只看 MainActivity。
++   - 引句:「框架樣板不產生選擇點」
++   - 引句:「`MainActivity.kt` 內容為 Android Studio 空白 Activity 範本(含 `enableEdgeToEdge()`)」
++   - 佐證:實跑 `lumos choice-points --diff 4b825dc..HEAD`。MainActivity 3 行是 C-18;Theme.kt 3 行(17、19、26 行)是選擇點。
++   - file: `scripts/lumos:87239` 無規格那一支,N 仍會算上 Theme.kt 的行。
++
++發現 2
++
++severity: minor
++   blocking: 否(誤排除範圍比 spec 寫的大,屬可由實務隱患記錄吸收的殘留風險)
++   - 位置:範圍 2 第二支排除與〈實務隱患〉。
++   - 問題:「沒有接收者的 `setContent`、`setContentView`、`enableEdgeToEdge`」只看名字,不看是不是框架的。使用者自己類別的方法也會被排除。
++   - 實驗:`fun render() { setContent(text); log() }` 裡的 `setContent(text)` 被排除,刪掉它是業務改變。
++   - 實務隱患只記了 `super.onXxx` 的殘留誤排除,REVISIT 也只追 super,沒涵蓋這一條。
++   - 引句:「呼叫的直接子節點是 simple_identifier 而且是 `setContent`、`setContentView`、`enableEdgeToEdge` 其中之一」
++   - 佐證:試作的規則掃描中,非 onCreate 的 `setContent(text)` 沒有 C-18 命中。
++
++發現 3
++
++severity: minor
++   blocking: 否(只放過少數罕見寫法)
++   - 位置:範圍 2 第一支排除的 `inside` 加 `stopBy: end`。
++   - 問題:`stopBy: end` 會一路找到最外層的 override 函式。override 函式裡的非覆寫 local fun、匿名物件方法,裡面的 `super.onX()` 也被排除。
++   - 實驗:`override fun onStart() { fun local() { super.onDestroy(); log2() } … }` 裡的 `super.onDestroy()` 沒有命中。spec 寫「覆寫函式裡」,沒交代巢狀怎麼算,樣本也沒釘這個邊界。
++   - 引句:「而且這個呼叫在某個帶 `override` 修飾的 function_declaration 裡(ast-grep `inside` 加 `stopBy: end`)」
++
++發現 4
++
++severity: minor
++   blocking: 否(明確寫成命中是刻意的,只是樣本沒釘)
++   - 位置:範圍 2 與樣本清單。
++   - 問題:`this.setContent { }`(Compose Activity 常見寫法)與 `super.setContentView(…)` 會照命中 C-18,因為前者有接收者、後者方法名不符 `on[A-Z]`。樣本只釘 `view.setContent(x)`,沒釘 `this.` 與 `super.setContentView`。
++   - 實驗:`this.setContent { Greeting() }` 掃出 C-18。這些寫法要不要排除,spec 沒表態。
++   - 佐證:試作掃描 `this.setContent` 那行有命中。
++
++發現 5
++
++severity: minor
++   blocking: 否(訊息可讀性問題,不影響判定)
++   - 位置:範圍 3 候選家那條路。
++   - 問題:候選家最多 3 篇,又說「每支檔一行 `lumos append <那篇真名> about_code <檔>`」。候選有 2 到 3 篇時,每支檔對應哪一篇沒講,可能每檔印多行,或只印第一篇。S12 只測一篇候選。
++   - 引句:「候選家列那幾篇(最多 3 篇,同 `_nodehome_candidates` 上限),每支檔一行 `lumos append <那篇真名> about_code <檔>`」
++
++發現 6
++
++severity: minor
++   blocking: 否(多模組專案要走多輪,最後仍能走通)
++   - 位置:範圍 3 的 10 支上限。
++   - 問題:建置腳本超過 10 支的多模組專案,指令只帶前 10 支。建置組佔滿 10 支,資料夾分組一支都不印,只剩「還有 N 支沒列」。使用者要跑三輪以上才走完,第二輪起還會因 `max_files` 另需 `lumos set … responsibility`。S10 只驗 4 支,沒測超過上限。
++   - 引句:「兩邊合計仍受同一個 10 支上限」
++
++7. 已讀無 finding 的項目:
++   - 〈實務隱患〉的超大輸入:範圍 1 只多一次集合扣除,範圍 3 只多一次檔名比對,是線性。範圍 2 只在 `not.any` 加兩支,未重引入 `sbr.yml` 註解寫的「正面寫 `inside: statements`」輸出膨脹問題。
++   - 檔名大小寫與 NFD:`_nodehome_code_kind` 本來就大小寫敏感,`gradlew` 比對與它一致。
++   - 註解夾在中間、多行呼叫、`super<Foo>.onStart()`:試作規則都正確排除。
++   - 非覆寫函式的 `super.onCreate(null)` 照命中,與 spec 預期一致。
++
++最嚴重 severity:major;blocking 共 1 條(第 1 條)。
+diff --git a/scripts/lumos b/scripts/lumos
+index 1ab4de92d..e32e12eba 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -52445,20 +52445,25 @@ _NODEHOME_CODE_EXTS = {".cs", ".vue", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cj
+ #   t_code_exts_lists_agree 釘五份一致 [S1]。不借 CODE_EXTS_T:那份是符號查核用的,內容不同。
+ _NODEHOME_EXCLUDE_GLOBS = ("docs/*", "*/node_modules/*", "*/bin/*", "*/obj/*", "*/.git/*",
+                            "*/dist/*", "*/build/*", "*/__pycache__/*")
+ # ↑ 跟提交前掛鉤 should_exclude 的目錄排除同一份(t_nodehome_required_files_definition 逐字比對)
+ _NODEHOME_HOME_STATUSES = ("doing", "done", "stale")   # [S2] planned/deferred 還不是現況、rejected/superseded 已不是
+ _NODEHOME_GATE_VALUES = ("on", "warn", "off")          # [S37]
+ _NODEHOME_MAX_FILES_DEFAULT = 3                        # [S18] 跟開新節點提示的「0~3 支」一致
+ _NODEHOME_RESP_MIN_CHARS = 10                          # [S16]
+ _NODEHOME_MSG_CAP = 10                                 # [S6] 跟「改程式沒動圖譜」那道擋下訊息同一個上限
+ _NODEHOME_GOLIVE_MARK = "home check --staged"          # [S39] 提交前掛鉤裡有這串=這道檢查上線了
++# Gradle 建置腳本(Projects/新專案骨架首推正規路_計劃 範圍 3,單一來源):檔名(路徑最後一段)是 gradlew 或以 .gradle.kts 結尾。
++# 只影響擋下訊息的排版與候選家(合成一組、印一條開一篇的指令),不影響哪些檔要家、擋不擋。
++_NODEHOME_BUILD_SCRIPT_RE = re.compile(r"(?:\A|/)(?:gradlew|[^/]*\.gradle\.kts)\Z")
++_NODEHOME_BUILD_NODE = "建置設定"
++_NODEHOME_BUILD_RESP = "負責 Gradle 建置腳本(模組清單、相依版本、SDK 與編譯設定、gradlew);不負責產品程式與測試"
+ 
+ 
+ def _nodehome_config(repo_root, text=None, from_snapshot=False):
+     """讀 node_home 設定。回 {mode: on|warn|off, max_files: int, ignore: [str], warnings: [str]};壞值一律退回預設並留一句。
+     from_snapshot=True:text 是被檢查那個版本裡 .lumos/config.json 的內容(None=那個版本沒有這支檔)——
+     ★提交前讀提交索引、推送前讀終點那個提交★,不讀工作目錄(工作目錄裡沒暫存的「關掉」不得關掉提交索引的檢查)。
+     from_snapshot=False:直讀工作目錄(健檢開頭那一行用;同 _stack_questions_config 慣例)。
+     ★鍵叫 mode 不叫 gate★:治理閘名的漂移掃描會把 gate 鍵的字面值當閘名(同 _stack_questions_config)。"""
+     cfg = {"mode": "on", "max_files": _NODEHOME_MAX_FILES_DEFAULT, "ignore": [], "warnings": []}
+     if from_snapshot:
+@@ -53627,56 +53632,87 @@ def _nodehome_is_skeleton(text):
+         t = ln.strip()
+         if not t:
+             continue
+         m = SYMBOL_RE.match(t)
+         if not m or t[len(m.group(1)) + 1:].strip():
+             return False
+     return all(not ln.strip() or ln.lstrip().startswith("# ") for ln in (body or "").splitlines())
+ 
+ 
+ def _nodehome_candidates(f, homes, side):
+-    """[S6] 候選家:同資料夾其他檔的家、正文用反引號提到它的節點。"""
++    """[S6] 候選家:同資料夾其他檔的家、(建置腳本)快照裡其他還在檔案樹上的建置腳本的家、正文用反引號提到它的節點。"""
+     d = f.rsplit("/", 1)[0] if "/" in f else ""
+     cand = []
+     for g, hs in sorted(homes.items()):
+         if g != f and (g.rsplit("/", 1)[0] if "/" in g else "") == d:
+             cand.extend(h for h in hs if h not in cand)
++    if _NODEHOME_BUILD_SCRIPT_RE.search(f):
++        # 新專案骨架首推正規路_計劃 範圍 3:about_code 列了但檔已從樹上刪掉的不算(家對照表只看 about_code,不比對檔案樹)
++        build = {h for g, hs in homes.items() if g != f and g in side.files and _NODEHOME_BUILD_SCRIPT_RE.search(g) for h in hs}
++        cand.extend(h for h in sorted(build) if h not in cand)
+     base = f.rsplit("/", 1)[-1]
+     for rel, n in sorted(side.notes.items()):
+         if rel not in cand and (f in n["text"] or f"`{base}`" in n["text"]):
+             cand.append(rel)
+     return cand[:3]
+ 
+ 
++def _nodehome_render_build(L, build, homes, side, cfg):
++    """沒家的 Gradle 建置腳本合成一組(Projects/新專案骨架首推正規路_計劃 範圍 3),排在資料夾分組前面;印進 L,回印了幾支(跟資料夾分組合計受
++    _NODEHOME_MSG_CAP 上限)。有候選家 → 列全部候選、給「加進第一個候選」每支一行的指令(加進後超過 max_files 而那篇沒有合格負責範圍時多印一行 set);
++    新開一篇的指令一律印(預填節點名與負責範圍,照抄就能跑)。"""
++    take = build[:_NODEHOME_MSG_CAP]
++    if not take:
++        return 0
++    cand = _nodehome_candidates(take[0], homes, side)
++    short = [c.rsplit("/", 1)[-1][:-3] if c.endswith(".md") else c for c in cand]
++    L.append("  Gradle 建置腳本:" + "、".join(take) + (f"(候選家:{'、'.join(short)})" if cand else ""))
++    if cand:
++        first = cand[0][:-3] if cand[0].endswith(".md") else cand[0]
++        L.append("    加進第一個候選(每支一行;要加進別篇就換掉節點名):")
++        L.extend(f"      lumos append {first} about_code {x}" for x in take)
++        note = side.notes.get(cand[0]) or {}
++        if len(note.get("about") or []) + len(take) > cfg["max_files"] and not _nodehome_resp_ok(note.get("resp")):
++            L.append(f"      lumos set {first} responsibility \"<負責什麼、不負責什麼>\"")
++        L.append("    或新開一篇:")
++    else:
++        L.append("    新開一篇(一條指令管全部建置腳本):")
++    L.append(f"      lumos new system {_NODEHOME_BUILD_NODE} " + " ".join(f"--code {x}" for x in take)
++             + f" --responsibility \"{_NODEHOME_BUILD_RESP}\"")
++    return len(take)
++
++
+ def _nodehome_render(res, homes, side, cfg, mode_word):
+     """把判定結果印成白話(發生什麼→為何在意→指令獨立一行)。回印出的行(list)。"""
+     L = []
+     B = res["blocks"]
+     cap = _NODEHOME_MSG_CAP
+ 
+     def stem(rel):
+         return rel[:-3] if rel.endswith(".md") else rel
+ 
+     by = {}
+     for kind, item in B:
+         by.setdefault(kind, []).append(item)
+     if B:
+         L.append(f"擋下:{mode_word}有 {len(B)} 條「每支檔有家」的新違規。")
+         L.append("每支程式檔要有一篇管它的節點(about_code 列了它);沒有家的檔,改它時工具推不出該看的筆記,寫回也不知道該落哪——兩個專案就是這樣長出一篇包全部的節點。")
+     homeless = sorted(set(by.get("new-homeless", []) + by.get("write-back-homeless", [])))
+     if homeless:
+         L.append("")
+         L.append(f"■ 這幾支程式檔沒有家({len(homeless)} 支)——新增的檔、或這次要寫說明卻還沒家的檔:")
++        build = [f for f in homeless if _NODEHOME_BUILD_SCRIPT_RE.search(f)]
++        shown = _nodehome_render_build(L, build, homes, side, cfg)
+         groups = {}
+         for f in homeless:
+-            groups.setdefault(f.rsplit("/", 1)[0] if "/" in f else "(根目錄)", []).append(f)
+-        shown = 0
++            if f not in build:
++                groups.setdefault(f.rsplit("/", 1)[0] if "/" in f else "(根目錄)", []).append(f)
+         for d, fs in sorted(groups.items()):
+             if shown >= cap:
+                 break
+             take = fs[:cap - shown]
+             shown += len(take)
+             cand = _nodehome_candidates(take[0], homes, side)
+             L.append(f"  {d}/:" + "、".join(x.rsplit("/", 1)[-1] for x in take)
+                      + (f"(候選家:{'、'.join(stem(c) for c in cand)})" if cand else ""))
+             L.append("    新開一篇:")
+             L.append("      lumos new system <名> " + " ".join(f"--code {x}" for x in take) + " --responsibility \"<負責什麼、不負責什麼>\"")
+@@ -87065,21 +87101,21 @@ def _choice_push_judge(lines, idx, waived, bound, cap, aux=None):
+     aux(_choice_ledger_aux 加上每鍵的 seg):抽中的存活依判讀拆成子原因(_choice_push_sub);不給時全部是存活·未判讀。擋不擋、回報上限不看層。"""
+     by = {r: [] for r in _CHOICE_PUSH_REASONS}
+     survivors, ever = [], set()
+     for x in lines:
+         if x["status"] not in ("mutant", "not_unique"):
+             continue
+         key = (x["file"], x["fp"])
+         evs = idx.get(key) or []
+         if any(e.get("verdict") == "survived" for e in evs):
+             ever.add(key)
+-        if key in waived:
++        if _choice_line_waived(x, waived):
+             continue
+         if x["status"] == "not_unique":
+             by["不唯一"].append(x)
+             continue
+         disp = _choice_disposition(evs, False, bound, new_sha=_choice_x_new_sha(x))
+         if disp == "killed":
+             continue
+         if disp == "survived":
+             survivors.append(x)
+             continue
+@@ -87230,52 +87266,78 @@ def _choice_push_round(env, rr, git_range, push=None, site="push"):
+         return got or []
+     res, cache = got
+     _choice_push_part_unverified(rr, at_sha, res["unverified"], site=site)
+     if not _choice_needs_disposition(res["lines"]):
+         return []
+     n_need = sum(1 for x in res["lines"] if x["status"] in ("mutant", "not_unique"))
+     guard, why = _choice_guard(rr, rng, at_sha, cache=cache)   # 碰到的計劃吃判要不要求時的快取(_choice_push_scan)
+     if why:
+         return _choice_push_unverified(rr, at_sha, f"碰到的計劃算不出來:{why}", site=site)
+     if not guard["live"]:
+-        _choice_push_event(rr, at_sha, "blocked", [("無規格", n_need)], f"選擇點推送前擋下:無規格({n_need} 行)", site=site)
+-        return [_choice_bad(f"無規格 {n_need} 行:這次改動有選擇點,但範圍沒碰到任何進行中計劃——沒規格就判不了選擇點要哪條需求守;"
+-                            "若計劃存在但沒連到被改檔的家,補 lands_in 或連結", n_need)]
++        return _choice_push_no_plan(rr, at_sha, res["lines"], n_need, site=site)
+     if not guard["tests"]:
+         print(f"{P} 選擇點:這次的選擇點沒有測試守,只能人驗(碰到的計劃條款都是 [manual:]、[keeps],或綁的測試不在 kotlin-junit 平台)")
+         return []
+     got = _choice_push_read(rr, at_sha, n_need, site=site, pre=cache.get("ck_ledger"))
+     if isinstance(got, list):
+         return got
+     idx, waived, aux = got
+     return _choice_push_verdict(rr, at_sha, rng, how, res, guard, idx, waived, site=site, aux=aux)
+ 
+ 
++def _choice_push_no_plan(rr, at_sha, lines, n_need, site="push"):
++    """範圍沒碰到任何進行中計劃的那一支(Projects/新專案骨架首推正規路_計劃 範圍 1):先讀 B 版放行檔(_choice_push_waivers),逐行放行過的行不算;
++    全部放行過 → 印一行、放行(不記事件);還有沒放行的 → 照擋無規格(S17 不翻),行數只算沒放行的。放行檔讀不了或時限用完照 _choice_push_read 同一套處置。
++    只有這一支讀放行檔:計劃算不出來、沒有可守的測試兩條放行路徑不提早讀(放行檔壞掉不改它們的判定)。"""
++    waived, werr = _choice_push_waivers(rr, at_sha)
++    if werr:
++        return _choice_push_read_fail(rr, at_sha, werr, n_need, site=site)
++    need = [x for x in lines if x["status"] in ("mutant", "not_unique")]
++    n = sum(1 for x in need if not _choice_line_waived(x, waived))
++    if not n:
++        print(f"[spec-gate 推送前] 選擇點 {len(need)} 行都已逐行放行(範圍沒碰到進行中計劃),這一道放行")
++        return []
++    _choice_push_event(rr, at_sha, "blocked", [("無規格", n)], f"選擇點推送前擋下:無規格({n} 行)", site=site)
++    return [_choice_bad(f"無規格 {n} 行:這次改動有選擇點,但範圍沒碰到任何進行中計劃——沒規格就判不了選擇點要哪條需求守;"
++                        "若計劃存在但沒連到被改檔的家,補 lands_in 或連結", n)]
++
++
++def _choice_line_waived(x, waived):
++    """這一行放行過沒:(檔, 行指紋) 在放行集合裡(_choice_push_judge 與無規格那一支共用)。"""
++    return (x["file"], x["fp"]) in waived
++
++
++def _choice_push_read_fail(rr, at_sha, err, n_need, site="push"):
++    """B 版帳或放行檔讀取失敗的處置(_choice_push_read 與無規格那一支共用,訊息與事件一處):時限用完 → 只提醒、記 unverified;
++    其餘 → 擋、記 blocked。err:("block" | "unverified", 原因)。"""
++    if err[0] == "unverified":
++        return _choice_push_unverified(rr, at_sha, err[1], site=site)
++    _choice_push_event(rr, at_sha, "blocked", [(err[1], n_need)], f"選擇點推送前擋下:{err[1]}", site=site)
++    return [_choice_bad(f"{err[1]}:被推版本 {at_sha[:12]} 的{'治理帳' if '帳' in err[1] else '放行檔'}"
++                        f"{'不存在' if err[1] == '帳不在' else '讀不出來'},判不了 {n_need} 行選擇點有沒有處置——修好再推(帳要提交)", n_need)]
++
++
+ def _choice_push_part_unverified(rr, at_sha, bad, site="push"):
+     """幾支檔算不出來:只提醒、記 unverified;其他檔照常判擋(代碼審 code-改動選擇點 r1 r1)。bad 是 [(檔, 原因)…],空的什麼都不做。"""
+     if bad:
+         _choice_push_unverified(rr, at_sha, "語法樹掃描算不出來的檔:" + "、".join(f"{f}({w})" for f, w in bad[:5])
+                                 + (f" 另 {len(bad) - 5} 支" if len(bad) > 5 else ""), part=True, site=site)
+ 
+ 
+ def _choice_push_read(rr, at_sha, n_need, site="push", pre=None):
+     """B 版治理帳與放行檔 → (帳索引, 放行的 (檔, 行指紋), 附帶事件 _choice_ledger_aux) 或擋下/提醒的結果清單:時限用完只提醒、記 unverified;帳不在、讀不出擋。
+     pre:_choice_push_scan 為了跳過集合已讀過的 _choice_push_ledger 結果(給了就不再讀)。"""
+     evs, err = pre if pre is not None else _choice_push_ledger(rr, at_sha, site=site)
+     waived, werr = (None, None) if err else _choice_push_waivers(rr, at_sha)
+     err = err or werr
+-    if err and err[0] == "unverified":
+-        return _choice_push_unverified(rr, at_sha, err[1], site=site)
+     if err:
+-        _choice_push_event(rr, at_sha, "blocked", [(err[1], n_need)], f"選擇點推送前擋下:{err[1]}", site=site)
+-        return [_choice_bad(f"{err[1]}:被推版本 {at_sha[:12]} 的{'治理帳' if '帳' in err[1] else '放行檔'}"
+-                            f"{'不存在' if err[1] == '帳不在' else '讀不出來'},判不了 {n_need} 行選擇點有沒有處置——修好再推(帳要提交)", n_need)]
++        return _choice_push_read_fail(rr, at_sha, err, n_need, site=site)
+     return _choice_ledger_index(evs), waived, _choice_ledger_aux(evs)
+ 
+ 
+ def _choice_push_segs(rr, at_sha, res, guard, aux, blobs):
+     """推送閘的判讀與覆蓋分類(〈範圍〉9、11):每個挑到壞法的行的 seg(_choice_seg_fill;判讀檔從 B 版的樹讀)填進 aux 那一鍵 → aux。"""
+     xs = [x for x in res["lines"] if x["status"] == "mutant" and (x.get("mutant") or {}).get("identity")]
+     sc = {"rr": rr, "at_sha": at_sha, "guard": guard, "aux": aux, "blobs": blobs}
+     ctx = _choice_layer_ctx_at(rr, at_sha, guard, blobs, time.monotonic() + _CHOICE_GOV_BUDGET)
+     for k, seg in _choice_seg_fill(sc, _choice_nsha(xs), ctx).items():
+         aux.setdefault(k, {"reach": None, "layer": None, "invalid": [], "audit": []})["seg"] = seg
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index afe5a326d..3907dbef4 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -166722,12 +166722,457 @@ def t_cs_gate_r3_output_and_counts():
+     err = {"file": "Lib/Bar.cs", "rule": "CS0246", "level": "error", "message": "Old not found", "line": 1}
+     root, base, head, cmd, log = _csg_case(lib, {"Lib/Foo.cs": "class Foo {\n    int f;\n}\n"}, base={"extra": [err]}, head={"extra": [err, dict(err, line=2)]})
+     lv, left = _csg_verdict(m, root, f"{base}..{head}")
+     check("S15 沒改的檔上同一條 error 改動前 1 條、現在 2 條:擋下、新增恰好 1 條", lv["status"] == "blocked" and [(c["file"], c["rule"]) for c in lv["new"]] == [("Lib/Bar.cs", "CS0246")],
+           (lv["status"], lv["new"]))
+     root, base, head, cmd, log = _csg_case(lib, {"Lib/Foo.cs": "class Foo {\n    int f;\n}\n"}, base={"extra": [err, dict(err, line=2)]}, head={"extra": [err]})
+     lv, left = _csg_verdict(m, root, f"{base}..{head}")
+     check("S15 同一條 error 改動前 2 條、現在 1 條:不算新增、狀態乾淨", lv["new"] == [] and lv["status"] == "clean", (lv["status"], lv["new"]))
+ 
+ 
++# ── 新專案骨架首推正規路(Projects/新專案骨架首推正規路_計劃):範圍 1 無規格前先扣放行、範圍 2 C-18 不刪框架必要呼叫、範圍 3 建置腳本合組 ──
++# 判準來源:計劃〈預期值表〉各列(輸入照抄、預期照抄)。範圍 1、2 的情境用真 ast-grep(CI 裝了一定跑,本機沒裝印一行跳過)。
++
++_SKP_CALC = "app/src/main/java/x/Calc.kt"
++_SKP_CALC_SRC = "package x\n\nclass Calc {\n    fun run(a: Int, b: Int) {\n        if (a > b) save(a)\n        notify()\n    }\n}\n"
++_SKP_WAIVE_NOTE = "不是需求:骨架示範用的比較與通知不代表業務規則"
++
++
++def _skp_env(**kw):
++    e = dict(_os_mod.environ)
++    e.update({"LUMOS_KT_CATALOG": str(_choice_real_cat()), "LUMOS_CHOICE_SINCE": "2000-01-01", "LUMOS_TTY": "/nonexistent-tty",
++              "LUMOS_SKIP_CHOICE_INFECT": "1"})
++    e.update(kw)
++    return e
++
++
++def _skp_repo(waive_lines, plan=None, waiver_raw=None):
++    """新專案在主線上(S1 預期值表):第一個提交 Calc.kt(第 5 行 `if (a > b) save(a)`、第 6 行 `notify()` 兩行選擇點)與它的家;
++    waive_lines 每一行照手冊 lint-waive choice:<檔>:<行> --diff 4b825dc..HEAD 放行,第二個提交只提交放行檔(waiver_raw 給了就改寫成這個內容);
++    遠端是空的 bare repo。plan 給了就是第一個提交裡多一份計劃(連到 Calc.kt 的家)。→ root(遠端在 root 旁的 remote.git)。"""
++    tmp = Path(tempfile.mkdtemp(prefix="gctl-skp-"))
++    root = tmp / "w"
++    root.mkdir()
++    def g(*a):
++        return subprocess.run(["git", *a], cwd=root, capture_output=True, text=True)
++    for a in (("init", "-q", "-b", "main"), ("config", "user.email", "t@t.t"), ("config", "user.name", "t")):
++        g(*a)
++    subprocess.run(["git", "init", "-q", "--bare", str(tmp / "remote.git")], capture_output=True)
++    g("remote", "add", "origin", str(tmp / "remote.git"))
++    files = {".lumos/config.json": '{"test_profile": "kotlin-junit", "test": {"run_cmd": "true"}}', _SKP_CALC: _SKP_CALC_SRC,
++             f"{_KSP_V}/Systems/選擇.md": _KSP_HOME.format(code=_SKP_CALC)}
++    if plan is not None:
++        files[f"{_KSP_V}/Projects/選擇_計劃.md"] = plan
++    for rel, txt in files.items():
++        (root / rel).parent.mkdir(parents=True, exist_ok=True)
++        (root / rel).write_text(txt, encoding="utf-8")
++    g("add", "-A")
++    g("commit", "-qm", "程式")
++    for ln in waive_lines:
++        r = subprocess.run([sys.executable, GRAPHCTL, "--vault", str(root / _KSP_V), "lint-waive", f"choice:{_SKP_CALC}:{ln}", "--diff", "4b825dc..HEAD",
++                            "--note", _SKP_WAIVE_NOTE], cwd=root, capture_output=True, text=True, env=_skp_env(), stdin=subprocess.DEVNULL)
++        assert r.returncode == 0, r.stdout + r.stderr
++    if waiver_raw is not None:
++        (root / ".lumos").mkdir(exist_ok=True)
++        (root / ".lumos" / "lint-waivers.json").write_text(waiver_raw, encoding="utf-8")
++    g("add", ".lumos")
++    g("commit", "-qm", "放行", "--allow-empty")
++    return root
++
++
++def _skp_round(root, site="push"):
++    """行程內跑推送前選擇點那一道(推到空遠端:範圍 空樹..頂端、被推 ref 是 main;同推送前掛鉤給的輸入)→ (擋下清單, stdout)。"""
++    tip = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
++    rng = f"4b825dc642cb6eb9a060e54bf8d69288fbee4904..{tip}"
++    return _ckp_inproc(root, root, lambda m: m._choice_push_round(None, Path(root), rng, ("origin", "refs/heads/main"), site=site))
++
++
++def _skp_no_sg():
++    if _ktpack_sg():
++        return False
++    print("  (本機沒有 ast-grep,這支跳過;CI 裝了 0.51.1 會跑)")
++    return True
++
++
++def t_skelpush_first_push_all_waived_passes():
++    """[新專案骨架首推 S1] 新專案主線首推到空遠端,兩行選擇點都逐行放行並提交放行檔、沒有任何計劃 → 推送前選擇點那一道回空清單、印「都已逐行放行」、
++    不記 blocked。判準來源:計劃預期值表 S1(議題〈什麼條件算修好〉)。翻紅釘:無規格那一支不讀放行檔 → 擋無規格 2 行,這支紅。"""
++    if _skp_no_sg():
++        return
++    root = _skp_repo([5, 6])
++    try:
++        bad, out = _skp_round(root)
++        check("S1 兩行都放行、沒有計劃 → 回空的擋下清單", bad == [], f"{bad}\n{out[-800:]}")
++        check("S1 印「都已逐行放行」那一行(行數 2)", "選擇點 2 行都已逐行放行" in out, out[-800:])
++        check("S1 治理帳沒有新的 choice-kill blocked", not _ck_gov(root, kind="blocked"), str(_ck_gov(root, kind="blocked"))[:300])
++    finally:
++        _ck_cleanup(root.parent)
++
++
++def t_skelpush_first_push_partial_waive_counts_rest():
++    """[新專案骨架首推 S2] 同 S1 但只放行 `if (a > b)` 那行 → 擋無規格、行數寫 1、blocked 的 reasons 是 [{無規格, 1}]。
++    判準來源:計劃預期值表 S2([[Projects/改動選擇點都要有需求守住_計劃]] S17 沒規格照擋)。翻紅釘:行數不扣放行 → 寫成 2,這支紅;全放行判法寫成「有任一行放行」→ 不擋,這支紅。"""
++    if _skp_no_sg():
++        return
++    root = _skp_repo([5])
++    try:
++        bad, out = _skp_round(root)
++        check("S2 只放行 1 行 → 擋一條、文字含「無規格 1 行」", len(bad) == 1 and "無規格 1 行" in bad[0], f"{bad}\n{out[-800:]}")
++        bl = _ck_gov(root, kind="blocked")
++        check("S2 blocked 事件的 reasons 是 [{無規格, 1}]", len(bl) == 1 and bl[0].get("reasons") == [{"reason": "無規格", "lines": 1}], str(bl)[:300])
++    finally:
++        _ck_cleanup(root.parent)
++
++
++def t_skelpush_waiver_unreadable_before_no_plan():
++    """[新專案骨架首推 S3] 範圍沒碰到計劃、被推版本的放行檔是 `{` → 擋「放行檔讀不了」、不說無規格;範圍碰到一份條款全是 [manual:] 的進行中計劃時,
++    放行檔壞掉照舊印「只能人驗」放行。判準來源:計劃預期值表 S3 兩列。翻紅釘:讀不了當沒放行 → 第一條變無規格而紅;放行檔提早到計劃判定前讀 → 第二條紅。"""
++    if _skp_no_sg():
++        return
++    roots = []
++    try:
++        root = _skp_repo([], waiver_raw="{")
++        roots.append(root)
++        bad, out = _skp_round(root)
++        check("S3 沒碰計劃、放行檔壞掉 → 擋「放行檔讀不了」、不含無規格", len(bad) == 1 and "放行檔讀不了" in bad[0] and "無規格" not in bad[0],
++              f"{bad}\n{out[-800:]}")
++        plan = _CK_PLAN.format(status="doing", clauses="- [S1] 當使用者開啟頁面,系統 應 顯示輸入框 [manual:打開頁面看有沒有輸入框]\n")
++        r2 = _skp_repo([], plan=plan, waiver_raw="{")
++        roots.append(r2)
++        bad, out = _skp_round(r2)
++        check("S3 碰到條款全是 [manual:] 的計劃、放行檔壞掉 → 印只能人驗、回空清單、不提放行檔讀不了", bad == [] and "只能人驗" in out
++              and "放行檔讀不了" not in out, f"{bad}\n{out[-800:]}")
++    finally:
++        _ck_cleanup(*[r.parent for r in roots])
++
++
++def t_skelpush_pass_site_reads_waivers_first():
++    """[新專案骨架首推 S4] code-loop pass 預判(site=pass)遇到 S1 的情境 → 同樣放行、不記 site=pass 的 blocked。
++    判準來源:計劃預期值表 S4(推送與 pass 預判共用同一支判定)。翻紅釘:pass 那條路另寫一份、沒讀放行檔 → 這支紅。"""
++    if _skp_no_sg():
++        return
++    root = _skp_repo([5, 6])
++    try:
++        tip = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
++        ok, out = _ckp_inproc(root, root, lambda m: m._codeloop_pass_choice(Path(root), tip, "main"))
++        check("S4 pass 預判放行、印「都已逐行放行」", ok is True and "都已逐行放行" in out, out[-800:])
++        check("S4 治理帳沒有 site=pass 的 choice-kill blocked", not [e for e in _ck_gov(root, kind="blocked") if e.get("site") == "pass"],
++              str(_ck_gov(root, kind="blocked"))[:300])
++    finally:
++        _ck_cleanup(root.parent)
++
++
++_SKP_SAMPLE = "android-boilerplate.kt"
++_SKP_S6_MARKS = (("MISS", "C-18", "super.onCreate(savedInstanceState)"), ("MISS", "C-18", "enableEdgeToEdge()"), ("MISS", "C-18", "setContent {"),
++                 ("HIT", "C-1", "if (count > limit) save(count)"), ("HIT", "C-18", "save(count)"), ("HIT", "C-18", "this.setContent { Foo() }"),
++                 ("MISS", "C-18", "super.onStart()"), ("HIT", "C-18", "setContent(text)"), ("HIT", "C-18", "super.onDestroy()"),
++                 ("HIT", "C-18", "super.onCreate(null)"), ("HIT", "C-18", "super.save()"), ("HIT", "C-18", "view.setContent(x)"))
++
++
++def t_skelpush_sbr_framework_calls_sample():
++    """[新專案骨架首推 S6] 真規則掃 samples/android-boilerplate.kt:每個 HIT 行有那一列的節點從那一行開始、每個 MISS 行沒有。
++    判準來源:計劃預期值表 S6 三列與〈做法〉範圍 2 的樣本清單。翻紅釘:拿掉 super 那支 → super.onCreate 的 MISS 紅;拿掉 setContent 那支 → setContent { 的 MISS 紅;
++    super 那支加 stopBy: end → 區域函式的 super.onDestroy HIT 紅;setContent 那支不限 onCreate → onStart 的 setContent(text) HIT 紅;不看有沒有接收者 → this./view. 那兩行紅。"""
++    kp = _ktpack()
++    smp = kp.CHOICE / "samples" / _SKP_SAMPLE
++    check("S6 樣本檔在", smp.is_file(), str(smp))
++    if not smp.is_file():
++        return
++    lines = smp.read_text(encoding="utf-8").split("\n")
++    for kind, rid, snip in _SKP_S6_MARKS:
++        hit = [ln for ln in lines if ln.split("//", 1)[0].strip() == snip]   # 比對整行程式(註解前那段),同一段出現兩次時每行都要標
++        check(f"S6 樣本有 {snip!r} 並標 {kind} {rid}", bool(hit) and all(_re_mod.search(rf"//\s*{kind}\b[^\n]*\b{_re_mod.escape(rid)}\b", h)
++                                                                     for h in hit), str(hit))
++    sg = _ktpack_sg()
++    if not sg:
++        print("  (本機沒有 ast-grep,樣本只核了標記;CI 裝了 0.51.1 會跑真規則)")
++        return
++    tables, probs = kp.choice_tables(_choice_real_cat().read_text(encoding="utf-8"))
++    check("S6 真型錄讀得懂", not probs, str(probs)[:300])
++    bad = [x for x in kp.choice_sample_problems(sg, tables) if _SKP_SAMPLE in x[1] or x[0] == "<choice-samples>"]
++    check("S6 樣本每個 HIT 都中、每個 MISS 都沒中", bad == [], str(bad)[:600])
++
++
++_SKP_ACTIVITY = """package x
++
++import android.os.Bundle
++import androidx.activity.ComponentActivity
++import androidx.activity.compose.setContent
++import androidx.activity.enableEdgeToEdge
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.padding
++import androidx.compose.material3.Scaffold
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.tooling.preview.Preview
++import x.ui.theme.MyApplicationTheme
++
++class MainActivity : ComponentActivity() {
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        enableEdgeToEdge()
++        setContent {
++            MyApplicationTheme {
++                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
++                    Greeting(
++                        name = "Android",
++                        modifier = Modifier.padding(innerPadding)
++                    )
++                }
++            }
++        }
++    }
++}
++
++@Composable
++fun Greeting(name: String, modifier: Modifier = Modifier) {
++    Text(
++        text = "Hello $name!",
++        modifier = modifier
++    )
++}
++
++@Preview(showBackground = true)
++@Composable
++fun GreetingPreview() {
++    MyApplicationTheme {
++        Greeting("Android")
++    }
++}
++"""
++
++
++def t_skelpush_empty_activity_no_choice_points():
++    """[新專案骨架首推 S7] 新專案只新增 Android Studio 空白 Activity 範本那支 MainActivity.kt → lumos choice-points 沒有 mutant 或 not_unique 的行。
++    判準來源:計劃預期值表 S7(議題〈什麼條件算修好〉「框架樣板不產生選擇點」)。翻紅釘:C-18 不排除框架必要呼叫 → super.onCreate、enableEdgeToEdge、setContent 三行冒出來。"""
++    if _skp_no_sg():
++        return
++    rel = "app/src/main/java/x/MainActivity.kt"
++    res, root = _choice_real({}, {rel: _SKP_ACTIVITY})
++    try:
++        need = [(x["file"], x["line"], (x.get("mutant") or {}).get("row")) for x in res["lines"] if x["status"] in ("mutant", "not_unique")]
++        check("S7 空白 Activity 範本:mutant 與 not_unique 行數都是 0", need == [] and not res["unverified"], str(need) + str(res["unverified"]))
++        r = _choice_cli(root)
++        check("S7 lumos choice-points 統計「有壞法的行 0」", r.returncode == 0 and "有壞法的行 0" in r.stdout, r.stdout[-600:] + r.stderr[-300:])
++    finally:
++        _ck_cleanup(root)
++
++
++def t_skelpush_catalog_mentions_framework_calls():
++    """[新專案骨架首推 S9] 型錄〈選擇點表〉C-18 那列含「框架必要呼叫」與 `setContent`;〈乾節點規則〉說明段含「不是乾節點列」與分工句(「整個呼叫判乾」、「只停用刪除」)。
++    判準來源:計劃預期值表 S9(型錄是規則的單一來源)。翻紅釘:型錄只改規則檔沒寫說明 → 這支紅。"""
++    text = _choice_real_cat().read_text(encoding="utf-8")
++    row = next((ln for ln in text.splitlines() if ln.startswith("| C-18 |")), "")
++    check("S9 C-18 那列含「框架必要呼叫」與 setContent", "框架必要呼叫" in row and "setContent" in row, row[-300:])
++    i = text.find("\n## 乾節點規則")
++    j = text.find("\n|", i)
++    intro = text[i:j] if i >= 0 and j > i else ""
++    for w in ("不是乾節點列", "整個呼叫判乾", "只停用刪除"):
++        check(f"S9 〈乾節點規則〉說明段含「{w}」", w in intro, intro[-400:])
++
++
++_SKP_GRADLE = {"gradlew": "#!/bin/sh\nexec java -jar gradle/wrapper/gradle-wrapper.jar \"$@\"\n", "build.gradle.kts": "plugins { }\n",
++               "settings.gradle.kts": "include(\":app\")\n", "app/build.gradle.kts": "android { compileSdk = 35 }\n",
++               "app/src/main/java/x/MainActivity.kt": "package x\n\nclass MainActivity\n"}
++
++
++def _skp_new_line(out):
++    return [ln for ln in out.splitlines() if "lumos new system 建置設定" in ln]
++
++
++def t_skelpush_nodehome_build_scripts_one_command():
++    """[新專案骨架首推 S10] 提交沒有任何 Systems 節點的 Android 骨架 → 每支檔有家擋下,恰好一行 `lumos new system 建置設定`、帶齊四支建置腳本的 --code
++    與 --responsibility;MainActivity.kt 在另一個資料夾分組。判準來源:計劃預期值表 S10。翻紅釘:建置腳本不挑出來 → 照資料夾分兩組、沒有建置設定那一行而紅。"""
++    print("t_skelpush_nodehome_build_scripts_one_command")
++    root = _nh_repo()
++    try:
++        for rel, txt in _SKP_GRADLE.items():
++            _nh_file(root, rel, txt)
++        _nh_git(root, "add", "-A")
++        rc, out = _nh_check(root)
++        lines = _skp_new_line(out)
++        check("S10 擋下(rc 1)", rc == 1, out[-600:])
++        check("S10 恰好一行 lumos new system 建置設定、帶齊四支 --code 與 --responsibility", len(lines) == 1
++              and all(f"--code {x}" in lines[0] for x in ("gradlew", "build.gradle.kts", "settings.gradle.kts", "app/build.gradle.kts"))
++              and "--responsibility" in lines[0] and "MainActivity" not in lines[0], out[:1500])
++        check("S10 MainActivity.kt 在另一個資料夾分組", "app/src/main/java/x/:MainActivity.kt" in out, out[:1500])
++        check("S10 資料夾分組那幾行不再列建置腳本(建置腳本只在建置設定那一組)", not [ln for ln in out.splitlines() if "lumos new system <名>" in ln and "gradle" in ln]
++              and "(根目錄)/:" not in out, out[:1500])
++    finally:
++        _ck_cleanup(root)
++
++
++def t_skelpush_nodehome_printed_command_passes():
++    """[新專案骨架首推 S11] 照 S10 印的建置設定指令建節點、另替 MainActivity.kt 建一篇節點後重新暫存 → home check --staged rc 0。
++    判準來源:計劃預期值表 S11(印出的路要走得通)。翻紅釘:指令沒帶 --responsibility 或少帶一支 --code → 照擋而紅。"""
++    import shlex
++    print("t_skelpush_nodehome_printed_command_passes")
++    root = _nh_repo()
++    try:
++        for rel, txt in _SKP_GRADLE.items():
++            _nh_file(root, rel, txt)
++        _nh_git(root, "add", "-A")
++        _rc, out = _nh_check(root)
++        lines = _skp_new_line(out)
++        check("S11 前提:有一行建置設定指令", len(lines) == 1, out[:1200])
++        if len(lines) != 1:
++            return
++        vault = ["--vault", str(root / "docs" / "kg-knowledge")]
++        cmds = [shlex.split(lines[0].strip())[1:],
++                ["new", "system", "主畫面", "--code", "app/src/main/java/x/MainActivity.kt", "--responsibility", "負責主畫面的進入點與畫面組裝,不負責建置設定"]]
++        for c in cmds:
++            r = subprocess.run([sys.executable, GRAPHCTL, *vault, *c], cwd=root, capture_output=True, text=True, stdin=subprocess.DEVNULL)
++            check(f"S11 指令跑得起來:lumos {' '.join(c[:3])}", r.returncode == 0, (r.stdout + r.stderr)[-500:])
++        _nh_git(root, "add", "-A")
++        rc, out = _nh_check(root)
++        check("S11 照印出的指令建好節點後 home check --staged rc 0", rc == 0, out[-1200:])
++    finally:
++        _ck_cleanup(root)
++
++
++def t_skelpush_nodehome_build_script_candidate_home():
++    """[新專案骨架首推 S12] 快照裡根目錄 build.gradle.kts 的家是 Systems/建置、新增 feature/build.gradle.kts → 候選家列 建置、給 append 指令,也照印建置設定那條;
++    另有 Systems/建置2 也管一支建置腳本 → 兩篇都列、append 只用第一個候選;建置 的 about_code 只列已刪掉的 old/build.gradle.kts → 不列它。
++    候選那篇沒有負責範圍、加進後超過 max_files → 多印一行 lumos set。判準來源:計劃預期值表 S12 三列(第四項是範圍 3 那一句的分支)。
++    翻紅釘:候選不看建置腳本的家 → 第一條紅;不比對檔案樹 → 刪檔那條紅;set 那行不看負責範圍 → 對照那條紅。"""
++    print("t_skelpush_nodehome_build_script_candidate_home")
++    roots = []
++    try:
++        root = _nh_repo()
++        roots.append(root)
++        _nh_file(root, "build.gradle.kts", "plugins { }\n")
++        _nh_node(root, "建置", about=["build.gradle.kts"])
++        _nh_commit(root, "init")
++        _nh_file(root, "feature/build.gradle.kts", "android { }\n")
++        _nh_git(root, "add", "-A")
++        rc, out = _nh_check(root)
++        check("S12 候選家列 建置、給 append 指令、也照印建置設定那條", rc == 1 and "候選家:建置" in out
++              and "lumos append Systems/建置 about_code feature/build.gradle.kts" in out and "lumos new system 建置設定" in out, out[:1500])
++        check("S12 ★對照★ 候選那篇已有合格負責範圍 → 不印 lumos set", "lumos set Systems/建置 responsibility" not in out, out[:1500])
++        _nh_git(root, "rm", "-q", "--cached", "feature/build.gradle.kts")   # 上一段只暫存沒提交:拿掉,這一段重新新增
++        (root / "feature" / "build.gradle.kts").unlink()
++        _nh_file(root, "settings.gradle.kts", "include(\":app\")\n")
++        _nh_node(root, "建置2", about=["settings.gradle.kts"])
++        _nh_git(root, "add", "-A")
++        _nh_commit(root, "二")
++        _nh_file(root, "feature/build.gradle.kts", "android { }\n")
++        _nh_git(root, "add", "-A")
++        rc, out = _nh_check(root)
++        check("S12 兩篇都管建置腳本 → 候選家列 建置、建置2,append 只用第一個候選", "候選家:建置、建置2" in out
++              and "lumos append Systems/建置 about_code feature/build.gradle.kts" in out and "lumos append Systems/建置2" not in out, out[:1500])
++        r2 = _nh_repo()
++        roots.append(r2)
++        _nh_file(r2, "old/build.gradle.kts", "plugins { }\n")
++        _nh_node(r2, "建置", about=["old/build.gradle.kts"])
++        _nh_commit(r2, "init")
++        _nh_git(r2, "rm", "-q", "old/build.gradle.kts")
++        _nh_commit(r2, "刪")
++        _nh_file(r2, "feature/build.gradle.kts", "android { }\n")
++        _nh_git(r2, "add", "-A")
++        rc, out = _nh_check(r2)
++        check("S12 建置 只管已刪掉的 old/build.gradle.kts → 候選家不含 建置、照印建置設定那條", rc == 1 and "候選家" not in out
++              and "lumos new system 建置設定" in out, out[:1500])
++        r3 = _nh_repo()
++        roots.append(r3)
++        for rel in ("build.gradle.kts", "settings.gradle.kts", "app/build.gradle.kts"):
++            _nh_file(r3, rel, "x\n")
++        _nh_node(r3, "建置", about=["build.gradle.kts", "settings.gradle.kts", "app/build.gradle.kts"], resp=None)
++        _nh_commit(r3, "init")
++        _nh_file(r3, "feature/build.gradle.kts", "android { }\n")
++        _nh_git(r3, "add", "-A")
++        rc, out = _nh_check(r3)
++        check("S12 候選那篇沒有負責範圍、加進後管 4 支超過上限 3 → 多印 lumos set Systems/建置 responsibility", rc == 1
++              and "lumos set Systems/建置 responsibility" in out, out[:1500])
++    finally:
++        _ck_cleanup(*roots)
++
++
++def t_skelpush_no_plan_counts_unwaived_unit():
++    """[新專案骨架首推 S1/S2 單元] 無規格那一支(_choice_push_no_plan)只算狀態是 mutant 或 not_unique、而且 (檔, 行指紋) 沒放行的行;
++    沒有壞法、乾節點的行不算。判準來源:計劃〈做法〉範圍 1「掃描結果裡狀態為 mutant 或 not_unique、而且 (檔, 行指紋) 不在放行集合裡的行數當 N」。
++    翻紅釘:not_unique 不算 → 第一條擋 0 行而紅;none/arid 也算 → 第二條擋下而紅;放行只看檔不看指紋 → 第三條不擋而紅。"""
++    import io as _io, contextlib as _cl
++    m = _load_lumos_inproc()
++    lines = [{"file": "a.kt", "fp": "f1", "status": "mutant"}, {"file": "a.kt", "fp": "f2", "status": "not_unique"},
++             {"file": "a.kt", "fp": "f3", "status": "none"}, {"file": "a.kt", "fp": "f4", "status": "arid"}]
++    evs = []
++    saved = (m._choice_push_waivers, m._choice_push_event)
++    def run(waived):
++        m._choice_push_waivers = lambda rr, sha: (set(waived), None)
++        buf = _io.StringIO()
++        with _cl.redirect_stdout(buf):
++            bad = m._choice_push_no_plan(Path("/nonexistent-skp"), "0" * 40, lines, 2)
++        return bad, buf.getvalue()
++    try:
++        m._choice_push_event = lambda rr, sha, kind, reasons, msg, site="push": evs.append((kind, reasons))
++        bad, out = run({("a.kt", "f1")})
++        check("無規格單元:mutant 那行放行、not_unique 那行沒放行 → 擋無規格 1 行", len(bad) == 1 and "無規格 1 行" in bad[0]
++              and evs == [("blocked", [("無規格", 1)])], f"{bad} {evs}")
++        evs.clear()
++        bad, out = run({("a.kt", "f1"), ("a.kt", "f2")})
++        check("無規格單元:兩行都放行(沒有壞法、乾節點的行不算)→ 放行、印 2 行都已逐行放行、不記事件", bad == [] and "選擇點 2 行都已逐行放行" in out
++              and evs == [], f"{bad} {evs} {out}")
++        bad, out = run({("a.kt", "f9"), ("b.kt", "f2")})
++        check("無規格單元:放行集合同檔不同指紋、同指紋不同檔 → 都不算放行、擋無規格 2 行", len(bad) == 1 and "無規格 2 行" in bad[0], f"{bad}")
++    finally:
++        m._choice_push_waivers, m._choice_push_event = saved
++
++
++def t_skelpush_nodehome_build_candidate_edges():
++    """[新專案骨架首推 S12 邊界] 候選家只認建置腳本的家:同快照裡別的資料夾的一般程式檔的家不列;「加進後超過 max_files 而那篇沒有合格負責範圍」才多印 set:
++    剛好等於上限不印、有合格負責範圍也超過上限不印;建置腳本判定看檔名整段(`mygradlew` 不算)。判準來源:計劃〈做法〉範圍 3 兩句與 `_nodehome_evaluate` 的 over-limit-resp
++    (超過上限才要負責範圍)。翻紅釘:候選不看是不是建置腳本 → 第一條紅;set 那行用 >= → 第二條紅;不看負責範圍 → 第三條紅;正則不錨開頭 → 第四條紅。"""
++    print("t_skelpush_nodehome_build_candidate_edges")
++    roots = []
++    try:
++        root = _nh_repo()
++        roots.append(root)
++        _nh_file(root, "lib/Foo.kt", "class Foo\n")
++        _nh_node(root, "程式", about=["lib/Foo.kt"])
++        _nh_commit(root, "init")
++        _nh_file(root, "feature/build.gradle.kts", "android { }\n")
++        _nh_git(root, "add", "-A")
++        rc, out = _nh_check(root)
++        check("邊界:快照裡只有一般程式檔的家(別的資料夾)→ 不列候選家、照印建置設定那條", rc == 1 and "候選家" not in out
++              and "lumos new system 建置設定" in out, out[:1500])
++        r2 = _nh_repo()
++        roots.append(r2)
++        for rel in ("build.gradle.kts", "settings.gradle.kts"):
++            _nh_file(r2, rel, "x\n")
++        _nh_node(r2, "建置", about=["build.gradle.kts", "settings.gradle.kts"], resp=None)
++        _nh_commit(r2, "init")
++        _nh_file(r2, "feature/build.gradle.kts", "android { }\n")
++        _nh_git(r2, "add", "-A")
++        rc, out = _nh_check(r2)
++        check("邊界:候選那篇沒有負責範圍、加進後管 3 支剛好等於上限 3 → 列候選、不印 lumos set", "候選家:建置" in out
++              and "lumos set Systems/建置 responsibility" not in out, out[:1500])
++        r3 = _nh_repo()
++        roots.append(r3)
++        for rel in ("build.gradle.kts", "settings.gradle.kts", "app/build.gradle.kts"):
++            _nh_file(r3, rel, "x\n")
++        _nh_node(r3, "建置", about=["build.gradle.kts", "settings.gradle.kts", "app/build.gradle.kts"])
++        _nh_commit(r3, "init")
++        _nh_file(r3, "feature/build.gradle.kts", "android { }\n")
++        _nh_git(r3, "add", "-A")
++        rc, out = _nh_check(r3)
++        check("邊界:候選那篇已有合格負責範圍、加進後管 4 支超過上限 → 列候選、不印 lumos set", "候選家:建置" in out
++              and "lumos set Systems/建置 responsibility" not in out, out[:1500])
++    finally:
++        _ck_cleanup(*roots)
++    rx = _load_lumos_inproc()._NODEHOME_BUILD_SCRIPT_RE
++    got = {p: bool(rx.search(p)) for p in ("gradlew", "a/gradlew", "app/build.gradle.kts", "build.gradle.kts", "tools/mygradlew", "mygradlew",
++                                           "gradlew.bat", "build.gradle", "a/build.gradle.kts/x.kt")}
++    check("邊界:建置腳本判定看檔名整段(gradlew、*.gradle.kts 算;mygradlew、gradlew.bat、build.gradle、資料夾名不算)",
++          got == {"gradlew": True, "a/gradlew": True, "app/build.gradle.kts": True, "build.gradle.kts": True, "tools/mygradlew": False,
++                  "mygradlew": False, "gradlew.bat": False, "build.gradle": False, "a/build.gradle.kts/x.kt": False}, str(got))
++
++
++def t_skelpush_manual_waive_not_no_plan():
++    """[新專案骨架首推 S14] 手冊 06-代碼審與推送.md 選擇點存活那列含「放行過的行不算無規格」。判準來源:計劃預期值表 S14。翻紅釘:手冊沒補那句 → 紅。"""
++    p = Path(GRAPHCTL).resolve().parents[1] / "skills" / "lumos-project-notes" / "commands" / "06-代碼審與推送.md"
++    row = next((ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.startswith("| 「選擇點存活:換了一樣")), "")
++    check("S14 選擇點存活那列含「放行過的行不算無規格」", "放行過的行不算無規格" in row, row[:400])
++
++
+ if __name__ == "__main__":
+     sys.exit(main())
+diff --git a/skills/kotlin-idioms/checks-catalog.md b/skills/kotlin-idioms/checks-catalog.md
+index 73517a10b..9829431b5 100644
+--- a/skills/kotlin-idioms/checks-catalog.md
++++ b/skills/kotlin-idioms/checks-catalog.md
+@@ -1692,21 +1692,21 @@ C-1 到 C-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=` 
+ | C-8 | ROR | `ror.yml` `$A !== $B` | 運算子 | `$A === $B` | 運算元有 null 字面值 | (無) | — | 相等與不相等對調,判斷結果整個反過來 | 論文附錄 A.1.23(只換對應的否定);A.1.10(跟 null 比較不產生) |
+ | C-9 | LCR | `lcr.yml` `$A && $B` | 運算子 | `$A \|\| $B`、`$A`、`$B`、`true`、`false` | (無) | (無) | — | 兩個條件要同時成立還是成立一個就好,或只看其中一個 | 論文表 1 LCR |
+ | C-10 | LCR | `lcr.yml` `$A \|\| $B` | 運算子 | `$A && $B`、`$A`、`$B`、`true`、`false` | (無) | (無) | — | 兩個條件要同時成立還是成立一個就好,或只看其中一個 | 論文表 1 LCR |
+ | C-11 | AOR | `aor.yml` `$A + $B` | 運算子 | `$A - $B`、`$A * $B`、`$A / $B`、`$A % $B`、`$A`、`$B` | 運算元是字串 | (無) | — | 算出來的數值不同 | 論文表 1 AOR;3.2.1(字串串接換成別的運算編不過,事前擋) |
+ | C-12 | AOR | `aor.yml` `$A - $B` | 運算子 | `$A + $B`、`$A * $B`、`$A / $B`、`$A % $B`、`$A`、`$B` | 運算元是字串 | (無) | — | 算出來的數值不同 | 論文表 1 AOR;3.2.1(字串串接換成別的運算編不過,事前擋) |
+ | C-13 | AOR | `aor.yml` `$A * $B` | 運算子 | `$A + $B`、`$A - $B`、`$A / $B`、`$A % $B`、`$A`、`$B` | 運算元是字串 | (無) | — | 算出來的數值不同 | 論文表 1 AOR;3.2.1(字串串接換成別的運算編不過,事前擋) |
+ | C-14 | AOR | `aor.yml` `$A / $B` | 運算子 | `$A + $B`、`$A - $B`、`$A * $B`、`$A % $B`、`$A`、`$B` | 運算元是字串 | (無) | — | 算出來的數值不同 | 論文表 1 AOR;3.2.1(字串串接換成別的運算編不過,事前擋) |
+ | C-15 | AOR | `aor.yml` `$A % $B` | 運算子 | `$A + $B`、`$A - $B`、`$A * $B`、`$A / $B`、`$A`、`$B` | 運算元是字串 | (無) | — | 算出來的數值不同 | 論文表 1 AOR;3.2.1(字串串接換成別的運算編不過,事前擋) |
+ | C-16 | UOI | `uoi.yml` `!$B` | 運算子 | `$B` | (無) | (無) | — | 拿掉否定,條件整個反過來 | 論文表 1 UOI(b → !b 的反向) |
+ | C-17 | UOI | `uoi.yml` if/while/do-while 條件或 `&&`/`\|\|` 運算元裡的簡單識別字、屬性或呼叫 | 運算元起始 | `!$X` | (無) | (無) | — | 加上否定,條件整個反過來 | 論文表 1 UOI(b → !b;a++/a-- 不做,Kotlin 多半是 val) |
+-| C-18 | SBR | `sbr.yml` 陳述清單的直接子節點、而且是呼叫 | 陳述起始 | (刪掉) | (無) | (無) | — | 少做一件事(呼叫的副作用不見了) | 論文表 1 SBR;附錄 A.1.12(lambda 最後一個陳述、當值用的區塊最後一個陳述、只有一個陳述的函式本體不刪) |
++| C-18 | SBR | `sbr.yml` 陳述清單的直接子節點、而且是呼叫 | 陳述起始 | (刪掉) | (無) | (無) | — | 少做一件事(呼叫的副作用不見了) | 論文表 1 SBR;附錄 A.1.12(lambda 最後一個陳述、當值用的區塊最後一個陳述、只有一個陳述的函式本體不刪);Android 框架必要呼叫不刪(直接寫在覆寫函式本體的 `super.on<大寫開頭>(…)`、直接寫在覆寫 `onCreate` 本體裡沒有接收者的 `setContent`、`setContentView`、`enableEdgeToEdge`;只停用刪除,引數與 lambda 裡面照掃;依據 Android 覆寫生命週期不呼叫 super 會丟 SuperNotCalledException、PIT 的 avoidCallsTo;[[Projects/新專案骨架首推正規路_計劃]] 範圍 2) |
+ | C-19 | API | `api.yml` `$R.filter` 後接呼叫 | 方法名 | `filterNot` | (無) | `kotlinx.coroutines.flow.filterNot` | — | 留下的元素正好相反 | MutApi(API 兄弟寫法改寫表);Mutant-Kraken(Kotlin 集合 any/all/none 互換);論文2.2(在語法樹上產生) |
+ | C-20 | API | `api.yml` `$R.filterNot` 後接呼叫 | 方法名 | `filter` | (無) | `kotlinx.coroutines.flow.filter` | — | 留下的元素正好相反 | MutApi(API 兄弟寫法改寫表);Mutant-Kraken(Kotlin 集合 any/all/none 互換);論文2.2(在語法樹上產生) |
+ | C-21 | API | `api.yml` `$R.any` 後接呼叫 | 方法名 | `none` | (無) | (無) | — | 有一個符合對上沒有一個符合 | MutApi(API 兄弟寫法改寫表);Mutant-Kraken(Kotlin 集合 any/all/none 互換);論文2.2(在語法樹上產生) |
+ | C-22 | API | `api.yml` `$R.all` 後接呼叫 | 方法名 | `any` | (無) | (無) | — | 全部符合對上有一個符合 | MutApi(API 兄弟寫法改寫表);Mutant-Kraken(Kotlin 集合 any/all/none 互換);論文2.2(在語法樹上產生) |
+ | C-23 | API | `api.yml` `$R.none` 後接呼叫 | 方法名 | `any` | (無) | (無) | — | 沒有一個符合對上有一個符合 | MutApi(API 兄弟寫法改寫表);Mutant-Kraken(Kotlin 集合 any/all/none 互換);論文2.2(在語法樹上產生) |
+ | C-24 | API | `api.yml` `$R.sortedBy` 後接呼叫 | 方法名 | `sortedByDescending` | (無) | (無) | — | 排序方向相反 | MutApi(API 兄弟寫法改寫表);Mutant-Kraken(Kotlin 集合 any/all/none 互換);論文2.2(在語法樹上產生) |
+ | C-25 | API | `api.yml` `$R.sortedByDescending` 後接呼叫 | 方法名 | `sortedBy` | (無) | (無) | — | 排序方向相反 | MutApi(API 兄弟寫法改寫表);Mutant-Kraken(Kotlin 集合 any/all/none 互換);論文2.2(在語法樹上產生) |
+ | C-26 | API | `api.yml` `$R.minByOrNull` 後接呼叫 | 方法名 | `maxByOrNull` | (無) | (無) | — | 取到最小對上最大 | MutApi(API 兄弟寫法改寫表);Mutant-Kraken(Kotlin 集合 any/all/none 互換);論文2.2(在語法樹上產生) |
+ | C-27 | API | `api.yml` `$R.maxByOrNull` 後接呼叫 | 方法名 | `minByOrNull` | (無) | (無) | — | 取到最大對上最小 | MutApi(API 兄弟寫法改寫表);Mutant-Kraken(Kotlin 集合 any/all/none 互換);論文2.2(在語法樹上產生) |
+ | C-28 | API | `api.yml` `$R.flatMapLatest` 後接呼叫 | 方法名 | `flatMapConcat` | (無) | `kotlinx.coroutines.flow.flatMapConcat` | D-4 | 新值來時取消前一個對上每一個都做完(搜尋框只要最新一次) | MutApi(API 兄弟寫法改寫表);Mutant-Kraken(Kotlin 集合 any/all/none 互換);論文2.2(在語法樹上產生) |
+@@ -1751,20 +1751,22 @@ C-1 到 C-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=` 
+ | C-67 | API | `api.yml` `ExistingPeriodicWorkPolicy.KEEP` 的 `.KEEP` 那一段 | 方法名 | `UPDATE` | (無) | (無) | — | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名週期工作還在時從沿用舊的排程設定變成套用新的設定(要 WorkManager 2.8 以上) | WorkManager ExistingPeriodicWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingPeriodicWorkPolicy ;UPDATE、CANCEL_AND_REENQUEUE 在 2.8.0-alpha03 加入 https://developer.android.com/jetpack/androidx/releases/work;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-68 | API | `api.yml` `ExistingPeriodicWorkPolicy.UPDATE` 的 `.UPDATE` 那一段 | 方法名 | `KEEP` | (無) | (無) | — | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名週期工作還在時從套用新的設定變成沿用舊的 | WorkManager ExistingPeriodicWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingPeriodicWorkPolicy ;UPDATE、CANCEL_AND_REENQUEUE 在 2.8.0-alpha03 加入 https://developer.android.com/jetpack/androidx/releases/work;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-69 | API | `api.yml` `ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE` 的 `.CANCEL_AND_REENQUEUE` 那一段 | 方法名 | `UPDATE` | (無) | (無) | — | 問「同一件工作還在排隊或還在跑時又被觸發,要沿用舊的、取消舊的重來,還是排在後面?」:同名週期工作還在時從取消舊的重新排程(下一次執行時間重算)變成就地更新設定(要 WorkManager 2.8 以上) | WorkManager ExistingPeriodicWorkPolicy API 文件 https://developer.android.com/reference/kotlin/androidx/work/ExistingPeriodicWorkPolicy ;UPDATE、CANCEL_AND_REENQUEUE 在 2.8.0-alpha03 加入 https://developer.android.com/jetpack/androidx/releases/work;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-70 | API | `api.yml` `Result.retry()` 的 `.retry` 那一段,接收者是 `Result` 識別字、往上第一個函式是 `doWork`(區域函式、`startWork`/`createWork`、完整限定的 `ListenableWorker.Result` 不收) | 方法名 | `failure` | (無) | (無) | D-11 | 問「這個錯是暫時的還是永久的?」:Worker 失敗時從照退避策略稍後重試變成直接放棄。永久錯誤照 DATA-36 判 | WorkManager ListenableWorker.Result API 文件 https://developer.android.com/reference/kotlin/androidx/work/ListenableWorker.Result;第五批調研 2026-12-01 Robolectric 實測 |
+ | C-71 | API | `api.yml` 不帶引數的 `Result.failure()` 的 `.failure` 那一段,接收者與函式限定同 C-70(帶引數的 `Result.failure(data)` 不收:`retry()` 不收引數) | 方法名 | `retry` | (無) | (無) | D-11 | 問「這個錯是暫時的還是永久的?」:Worker 失敗時從直接放棄變成照退避策略稍後重試 | WorkManager ListenableWorker.Result API 文件 https://developer.android.com/reference/kotlin/androidx/work/ListenableWorker.Result;第五批調研 2026-12-01 Robolectric 實測 |
+ 
+ ## 乾節點規則
+ 
+ 論文 3.1 的乾節點(arid node):命中節點的範圍內(含跨行引數與尾隨 lambda)不產生壞法。每列對應 `configs/ast-grep/kotlin-choice/rules-arid/` 裡 id 等於列號的規則。乾節點規則由人照回饋手動增補(論文 3.1、3.2.5:有用比例從 15% 提到 89%);`lumos gov --stats` 列「乾節點候選」(同形狀放行 3 次以上)給人決定要不要加新列。論文 3.1 公式 1 的「複合節點所有子節點都乾才乾」不做遞迴(ast-grep 規則不能遞迴),乾的範圍就是規則命中的節點;這一版收附錄 A.1.1–A.1.5、A.1.10、A.1.11、A.1.15、A.1.20–A.1.22、A.1.24、A.3.2。
+ 
++分工(兩處各管一種乾的範圍,不是同一件事的兩種放法):靠名稱認出、而且呼叫內部(引數、lambda)也不值得變異的,放乾節點列,整個呼叫判乾(例 A-1 log、A-4 delay);靠名稱認出、但只有「刪掉這個呼叫」沒意義、內部要照掃的,放刪陳述規則 C-18 的不刪清單,只停用刪除。Android 框架必要呼叫(`super.onCreate(…)`、`setContent { }` 這類)放在 C-18 的不刪清單,不是乾節點列,因為乾節點範圍會連 lambda 內部一起判乾(整棵畫面程式都不產生壞法)。
++
+ | 列號 | ast-grep 規則 | 乾的範圍 | 論文對應節 | 為什麼沒用 | 加入日期與依據 |
+ |---|---|---|---|---|---|
+ | A-1 | `arid.yml` 呼叫鏈的根接收者是 `Log`、`Timber`、`logger`、`log` 的呼叫(含 `Timber.tag(T).d(…)`),或裸呼叫 `println`、`print`、`.printStackTrace()` | 整個呼叫(含跨行引數與尾隨 lambda) | 論文附錄 A.1.1 | log 內容換了沒有測試會在意,改它只會產生沒人要補測試的存活 | 2026-11-14 第一版;依據論文 3.1 與附錄 A.1.1 |
+ | A-2 | `arid.yml` 沒有接收者的 `require`、`check`、`assert`、`requireNotNull`、`checkNotNull`、`error` 呼叫 | 整個呼叫 | 論文附錄 A.1.5 | 斷言與前置條件本身是給開發者的檢查,換掉它不代表功能需求少了 | 2026-11-14 第一版;依據論文 3.1 與附錄 A.1.5 |
+ | A-3 | `arid.yml` `BuildConfig.DEBUG` 這個引用本身;條件恰好就是 `BuildConfig.DEBUG` 的整個 `if` | 那個引用;或那整個 if | 論文附錄 A.1.5(除錯碼) | 除錯專用的程式只在除錯版跑,測試不該為它寫 | 2026-11-14 第一版;依據論文 3.1 與附錄 A.1.5(除錯碼) |
+ | A-4 | `arid.yml` `delay(…)`、`withTimeout(…)`、`withTimeoutOrNull(…)` 呼叫 | 整個呼叫(陳述本身也乾,SBR 不刪 delay) | 論文附錄 A.1.4 | 時間長短的壞法多半只讓測試變慢或掛住,單元測試分不出 | 2026-11-14 第一版;依據論文 3.1 與附錄 A.1.4 |
+ | A-5 | `arid.yml` 根接收者是 `Trace`、`FirebaseAnalytics`、`FirebaseCrashlytics`、`analytics` 的呼叫 | 整個呼叫 | 論文附錄 A.1.3 | 監控與追蹤不影響功能,測試不驗它 | 2026-11-14 第一版;依據論文 3.1 與附錄 A.1.3 |
+ | A-6 | `arid.yml` `ArrayList`、`HashMap`、`StringBuilder` 建構呼叫只有一個引數、而且是整數字面值或算術式時的那個引數 | 那個引數 | 論文附錄 A.1.2 | 容量預配只影響效能,換了行為一樣 | 2026-11-14 第一版;依據論文 3.1 與附錄 A.1.2 |
+ | A-7 | `arid.yml` `override fun equals`、`hashCode`、`toString` 的函式本體 | 整個函式本體 | 論文附錄 A.1.21 | 樣板方法多半是機械寫法,存活多是等價 | 2026-11-14 第一版;依據論文 3.1 與附錄 A.1.21 |
+ | A-8 | `arid.yml` 一邊是 `null` 字面值的相等比較 | 整個比較 | 論文附錄 A.1.10 | 跟 null 比較換掉多半編不過(破壞智慧轉型)或只是防呆 | 2026-11-14 第一版;依據論文 3.1 與附錄 A.1.10 |
+diff --git a/skills/lumos-project-notes/commands/06-代碼審與推送.md b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+index 6ba7a0848..81c3b8ec1 100644
+--- a/skills/lumos-project-notes/commands/06-代碼審與推送.md
++++ b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+@@ -12,21 +12,21 @@
+ | 「資安護欄的例外、變弱或改成只提醒,要人核可才算數」 | 產生要簽的那一筆 `lumos security approvals payload <type> <target> --signer <principal> --expires-on YYYY-MM-DD --out <檔>`(釘金鑰另帶 `--key <principal>=<公鑰檔>`;例外、人審、修訂、考量、工具清單的內容從 HEAD 那個提交算,要先提交;target:例外 `<護欄 id>#<排序後的 covers_kinds>`、人審 `<護欄 id>#<種類>`、修訂 `<護欄 id>\|<decision_ref>`;考量另帶 `--outcome risk_accepted\|not_applicable`(到期上限照它分 30／180 天)、壓制另帶 `--reason`、內容不從提交算的可用 `--content-file <JSON 檔>`、`--commit <sha>` 改用別的提交算)→ 自己用 `ssh-keygen -Y sign -n lumos-security` 簽 → **在你自己的終端機** `lumos code-loop security-approval-add <檔>` 接進核可鏈(要照抄當場的確認碼);驗整條鏈 `lumos security approvals verify` | 追加前用同一支驗證函式驗過「整條鏈加這一筆」才寫入;非互動或只有一端是終端一律擋(只管這一支指令);鏈跟主線分岔、金鑰已撤或過期、核可日早於前面的筆都不算數 | 手改例外內容(雜湊對不上)閘門照樣不認;繞過這支指令直接把自己簽的一行寫進核可檔,閘門分不出來——依信賴原則屬範圍外(計劃 d19),不要這樣做;把 payload 輸出轉存成檔會多結尾換行、簽章對不上(用 `--out`) |
+ | 「資安護欄靠故障翻紅當證據,要寫背書」 | 先照 `guard kill` 那一列跑過殺傷力配方,再 `lumos code-loop security-backing <護欄 id> [--supersede]` 把這一版的背書寫進 `docs/.security-backing.jsonl` 並一起提交 | 背書綁程式版本;背書後再改程式就失效、要重跑 | 故障證據判 `backing_missing`,推不上去 |
+ | 「送審或記通過前,先看這次改動帶進哪些新告警」 | `lumos lint-new --diff <merge-base>..HEAD`(`--all` 列全部) | 跟推送前新增告警閘同一套判定、不寫治理帳;退出碼 1 擋、0 乾淨或刻意不查(狀態 no-config=專案沒宣告檢查工具,沒有任何類別被機器檢查,派審時照 3 在派工詞寫明,不套用「機械已查的類別席位不報」)、3 沒檢查到(不算乾淨;原因可能是工具沒裝,也可能是改到的檔沒被任何報告涵蓋——整專案宣告檔 `.lumos/lint-project.json` 的命令(例:C# 建置)交了涵蓋清單而那支檔不在裡面,輸出與 `--json` 的 `uncovered` 會點名);`--json` 另有 `suppressed_new`(這次新增、被程式內註記關掉的告警,只提醒不擋);`code-loop pass` 記通過前也會跑這道 | 送審或記通過之後才在推送前被新增告警閘擋下,改完要重審、重記通過 |
+ | 「表態裡有 Android 情境題(kt-situation),推送前說要盲判」 | `lumos code-loop blind-judge --template --missing > /tmp/<分支>-bj-1.json`(只印還缺第一盲判的段;超過 30 段分份,其餘份用 `lumos code-loop blind-judge --template --missing --part 2 > /tmp/<分支>-bj-2.json`…、每份各自的檔,先把每一份都印出來、全部收回才逐份寫回;作者與盲判對不上時改用 `lumos code-loop blind-judge --template --disagreements > /tmp/<分支>-bj-arb-1.json` 印仲裁材料,分份同樣先全部印出來、其餘份用 `lumos code-loop blind-judge --template --disagreements --part 2 > /tmp/<分支>-bj-arb-2.json`…,全部收回才逐份用 `--arbiter` 寫入) | 印不含任何表態的段材料給沒看過表態的代理判 `{applies, followed}`,材料頂層附這次對應計劃的驗收條款(`specs`),判適用的列依它填 `spec`、引不到留空;判完記回治理帳;推送前表態那一道會核盲判紀錄,作者答不適用而盲判引到存在的條款判適用就擋(依那條重答或段放行),兩邊出處不同只提醒 | 表態說照做、程式其實沒照做,只有作者自己說了算;答不適用就不用引規格變成捷徑 |
+ | 「情境題答適用卻引不到計劃條款,推送前擋下要人裁」 | 先在對話裡把要寫回的條款講給使用者,同意後 `lumos situation-rule --seg <段> --row D-<n> --plan Projects/<計劃名> --clause "<條款>" --test <測試> --file <檔> --old "<原文>" --new "<壞法>" --consent "<使用者原話>"`(擋下訊息印好骨架;殺傷力要真跑測試,放背景跑;換成兄弟寫法要多一行 import 才編譯得過就加 `--import "import <套件>.<名稱>"`(可重複,工具不猜套件);repo 算不出主線分岔點時加 `--diff <起點>..HEAD`;Android 的 `run_cmd` 要是 `./gradlew :<模組>:test<Variant>UnitTest --tests '*{method}'`,頂層 `test` 或 `YOUR_MODULE` 佔位會在跑之前被擋) | 把這一段換成同一列另一種寫法、綁的測試必須在斷言上紅(沒有弱證據)才把條款寫回計劃〈驗收條款〉並記治理帳;之後提交計劃、重答那一列引新條款、重跑表態(`--carry`)與代碼審留痕 | 規格沒寫的需求被 AI 用常識猜掉,人的決定沒進規格、也沒有會紅的測試守住 |
+ | 「Kotlin 改動裡的選擇(換一種寫法照樣編得過、行為不同)有沒有需求守著?」 | `lumos choice-points [--diff <A..B>]`(唯讀;沒給範圍跟推送前那一道同一套) | 每一行改到的行最多挑一個壞法(論文 4.1;ast-grep 語法樹,乾節點如 log、斷言、時間不挑)與帳上狀態(沒跑、殺掉 by `<平台:測試>`、存活、存活(合併快篩判)、已放行、不唯一、跑不出結果、過期);rc 3 是 ast-grep 不在、或有檔算不出來(其他檔照列,stderr 說哪幾支沒檢查到);主線版 `.lumos/config.json` 的 `choice.skip_dirs`(`[{"dir": "<模組路徑>/src/<source set>", "why": "<理由,至少 10 實字>"}]`,只收 source set 資料夾、不收 main、以 Main 結尾的 KMP 正式 source set(commonMain、androidMain…)與測試 source set,有一項壞整個鍵不用、全挑、stderr 警告)列的只在除錯版的資料夾不挑(比對照 `<dir>/**`,`app/src/debug` 不吃 `app/src/debugger`),統計行多印「略過(只在除錯版的資料夾):N 支有改動的檔」,推送前那一道也印一行;設定讀範圍起點跟主線分叉點那一版,分支上才加的要先進主線才生效(新分支首推也是全挑);測試平台宣告了其他程式語言(例如 csharp-xunit)時,範圍裡選擇點看不懂的 `.cs` 這類檔在最前面印一行沒看提醒(「提醒:這次改到 N 支 .cs 正式碼,選擇點只看 Kotlin,沒看過它們」),rc 不變([[Projects/CSharp誠實層_沒檢查要講_計劃]]) | 推送前規格閘才發現一堆行沒處置,要回頭跑 choice-kill、再提交帳 |
+ | 「跑選擇點的壞法、記帳」 | `lumos choice-kill [--diff <A..HEAD>] [--only <檔>:<行> …] [--max-mutants N] [--max-seconds S] [--no-merge] [--no-cov] [--reach-only] [--no-compile-check] [--cov-audit N] [--no-infect]`(工作目錄除簿記檔外要乾淨;真跑測試,放背景跑) | 對還沒有有效處置的行,批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),逐筆記治理帳;`--only` 可給多次(補完一批測試就一次驗那幾行、驗出殺掉直接記帳:每行都不受「守的測試沒變不重跑」限制,同一行給兩次只跑一次;先全驗,有一行不是有選擇點的改到的行、是乾節點、沒有壞法或候選壞法用完、那支檔算不出或在 `choice.skip_dirs` 裡就全部列出並寫原因、rc 2、一個壞法都不跑;已放行的行印一行不重跑、其餘照跑;壞法數超過 `--max-mutants` 照截、stderr 印截掉幾個與要帶多大的 `--max-mutants`);平台設定 `coverage: true` 時先在同一棵隔離樹逐支掛 JaCoCo 量基準(只支援 `test<變體>UnitTest` 任務),每個壞法只跑經過那一行的條款測試、沒有條款經過的行不跑直接記存活(via cov),每行記一筆覆蓋分類(reach,choice-points 在存活後面印「<分類> 未判讀」或「未分類」);`--no-cov` 這次關掉、`--reach-only` 只對存活還沒有有效分類的行補分類(不跑壞法,不能跟 `--no-cov`、`--only`、`--max-mutants`、`--no-merge` 同給);覆蓋判「沒有條款經過」的行每次抽 `--cov-audit N` 行(預設 2,0 關;另抽 1 行經過條款的)照跑全部守的測試,抽到的被殺掉印「覆蓋判錯」、其餘照跑,那個版本之後不再依覆蓋判沒有條款經過;Android 平台(平台設定 `compile_check`,預設 Android 開)跑測試前先在同一棵樹編一次原樹與這批壞法(只花總時限四分之一),確認編不過的壞法記 invalid、換同一行下一個候選,候選用完的行印「沒有可用壞法」、不跑也不擋(檔改了從第一個候選重驗;choice-points、推送前、situation-rule --point 挑同一個候選),`--no-compile-check` 這次關掉;run_cmd 是帶模組的 Gradle 單元測試任務(`./gradlew :app:testDebugUnitTest --tests '*{method}'`)時(一個壞法、`--only` 單點也算),預設先把單支基準綠的測試合成一次呼叫當「全部存活」的快篩(只判存活;有失敗時逐支先跑合併結果裡紅的那幾支,不乾淨就照原順序逐支跑;開跑先量齊單支基準與合併基準,時限不夠量齊就不合併);某個平台組這次不合併時標準錯誤會印一行原因(時限不夠會講要帶多大的 `--max-seconds`),`--no-merge` 或 `LUMOS_SKIP_CHOICE_MERGE=1` 關掉回到逐支;**驗合併判的存活**:`lumos choice-points` 找印「存活(合併快篩判)」的行,逐行 `lumos choice-kill --no-merge --only <檔>:<行>` 重判(已放行的行要先改 .lumos/lint-waivers.json 撤放行,`--only` 碰到會提醒),新紀錄以最新一筆為準;判完全部壞法之後預設對存活的運算子類壞法做**感染觀測**(另開一棵隔離樹,在那一點同時算原版與壞版的值、照原版往下走;只觀測推得出編譯與合併指令的平台組;時窗取總時限剩下的秒數、最多 600 秒,不到 60 秒不觀測——要觀測得帶大 `--max-seconds` 或用 `--only <檔>:<行>` 補),每個存活記一筆 infect 事件(沒求值到、求值到但相同、觸發了差異、沒有觀測附原因),choice-points 與存活清單在存活底下印「怎麼殺掉它:…」與「觀測:…」,`--no-infect` 或 `LUMOS_SKIP_CHOICE_INFECT=1` 只關這一次;rc 0 全處置、1 有存活、2 有跑不出結果、不唯一、沒跑完、有檔算不出選擇點(那幾支這次不跑)或跑之前的檢查不過(沒規格、沒有可守的測試、run_cmd 沒 {method});之後**提交治理帳** | 推送前規格閘擋「缺紀錄」 |
+ | 「選擇點存活要分層:規格沒寫、正文寫了條款沒收、條款寫了測試沒驗到、還是等價」 | ①`lumos choice-layer --template [--diff <A..B>] [--redo <檔>:<行>]` 出判讀材料(stdout 第 1 份、stderr 清單編號與份數;其他份 `--part <n> --list <編號>`)②派**全新代理**,派工詞只放材料與作答格式(不放你的結論),拿不準一律歸第 1 層 ③結果存成 JSON 後 `lumos choice-layer <結果.json> --list <編號>` ④提交治理帳與 `governance/choice-layers/`;判錯撤回 `lumos choice-layer --withdraw <檔>:<行> --reason "<至少 10 實字>"` | 材料只含條款、預期值表、分段正文、壞法前後與覆蓋分類,不含已記的層與處置;記錄先整份驗(引句要逐字出自它標的條款或段,第 3 層要引有綁測試的條款、第 2 層的引句不能也在條款裡),一筆不合整份拒收;依據變了標「⚠ 計劃改過、待複核」照樣顯示,一批處置完再重跑 --template 複核 | 判讀只改提示文字:擋不擋、回報上限、放行鍵都不看層;第 4 層建議等價照樣要人放行(放行前先反證,見下一列) |
+ | 「選擇點存活判第 4 層(建議等價),放行之前」 | **先反證**:這一批第 4 層、還沒放行的存活交給**一個**代理(不逐個派)①`git worktree add ../<repo>-equiv -b equiv-<日期>` 開獨立工作樹與暫用分支(主工作目錄不動)②在那裡替每一行寫候選測試,在那棵樹的計劃為它加一條暫用條款綁測試(choice-kill 只跑計劃綁的測試),提交 ③`lumos choice-kill --only <檔>:<行> --only <檔>:<行> …` 一次驗 ④**殺掉的**:那支測試帶回主工作目錄照補測試的流程走,那一行 `lumos choice-layer --template --redo <檔>:<行>` 重判層(照規格有沒有寫、寫在哪判第 1、2 或 3 層,不固定第 3 層:殺得掉只證明行為不同,不證明條款排除它)⑤**殺不掉的**:才照等價放行,`lumos lint-waive choice:<檔>:<行> --note "等價:反證未果:<試了什麼>"` ⑥收尾把暫用分支與工作樹整個刪掉(暫用分支不推) | 只靠提示的語言模型判等價只有五成多準(Meta ACH 加反證才到九成五,https://arxiv.org/html/2501.12862v1);判讀材料的作答說明也寫了「第 4 層會被反證」 | 把其實殺得掉的存活當等價放行,需求缺口一起放過去 |
+ | 「選擇點存活:規格沒寫」 | 先在對話裡把要寫回的條款講給使用者,同意後 `lumos situation-rule --point <檔>:<行> --plan Projects/<計劃名> --clause "<條款>" --test <測試> --consent "<使用者原話>"`(壞法與要補的 import 由那一行算出來,不帶 --old/--new;跟 --seg 互斥) | 套上那個壞法、綁的測試紅了才寫回條款,記人裁事件(帶 point)與一筆 choice-kill killed;條款文字與測試已存在就把既有條款記給這一行;**會改計劃**,排在 `code-loop pass` 之前 | 沒有出處的選擇照樣推上去(論文 2.3 的存活交人處置) |
+-| 「選擇點存活:換了一樣、不是需求、壞法不適用(或不唯一、跑不出結果)」 | `lumos lint-waive choice:<檔>:<行> --note "<等價\|不是需求\|不適用>:<理由,至少 10 實字>"`;在主線上(新專案第一次推送)加 `--diff <A..B>`,起點照抄推送閘印的(空樹 `4b825dc` 縮寫也收) | 放行檔記那一行的行指紋(rebase 不失效);帶 `--diff` 的放行事件多記 `diff` 欄;`--diff` 只給 `choice:` 用、不跟 `--list`/`--ack`/`--all` 併用;推送前那一道從被推版本讀放行檔;`gov --stats` 依 (列號, 外層宣告) 列乾節點候選(同形狀放行 3 次以上,人決定要不要加〈乾節點規則〉,論文 3.1) | 判「不是需求」不會自動推廣,同形狀要一行一行放 |
++| 「選擇點存活:換了一樣、不是需求、壞法不適用(或不唯一、跑不出結果)」 | `lumos lint-waive choice:<檔>:<行> --note "<等價\|不是需求\|不適用>:<理由,至少 10 實字>"`;在主線上(新專案第一次推送)加 `--diff <A..B>`,起點照抄推送閘印的(空樹 `4b825dc` 縮寫也收);範圍沒碰到任何進行中計劃時,放行過的行不算無規格,全部放行就放行(Android 範本的主題檔這類含真分支的範本程式會照舊列出,逐行放行或寫計劃) | 放行檔記那一行的行指紋(rebase 不失效);帶 `--diff` 的放行事件多記 `diff` 欄;`--diff` 只給 `choice:` 用、不跟 `--list`/`--ack`/`--all` 併用;推送前那一道從被推版本讀放行檔;`gov --stats` 依 (列號, 外層宣告) 列乾節點候選(同形狀放行 3 次以上,人決定要不要加〈乾節點規則〉,論文 3.1) | 判「不是需求」不會自動推廣,同形狀要一行一行放 |
+ | 「推送被『選擇點 N 行沒有有效處置』擋下」 | 照每種原因後面的指令:缺紀錄 → `choice-kill` 後提交帳;存活(回報上限抽中的,上限是有增行的檔數 × 7,論文 2.3;拆成 存活·第1層 到 存活·第4層 與 存活·未判讀,各自一句處置)→ 第 1 層問人後 situation-rule --point、第 2 層照正文補條款與邊界測試、第 3 層在那條條款補測試、第 4 層先反證(見上面「放行之前」那列)、殺不掉才 lint-waive choice: --note "等價:反證未果:…"、未判讀先跑 choice-layer --template 判讀;過期(殺掉它的測試沒有條款綁了)→ 重綁或重跑;無規格 → 計劃補 lands_in 或連結 | 推送閘只讀被推送版本(B)的治理帳、放行檔與計劃;ast-grep 不在、掃描逾時、讀檔失敗只提醒記 unverified;帳在 B 不存在或讀不出才擋;掛鉤認得時帶 `--push-remote/--pushed-ref`,功能分支的改到的行從主線分岔點算 | 帳沒提交就推,B 版看不到紀錄 = 缺紀錄 |
+ | 「新增告警閘擋下來,那條是誤報」 | `lumos lint-waive <指紋> --note "<為什麼放行>"`;看放行過什麼 `--list`(標出 AI 放的、還沒人看過的);人看過之後 `--ack --all` | 理由去掉空白至少 10 個字;放行時在終端問一句是不是本人確認,答 y 記成人放的、答 n 不放行,沒有互動終端記成 AI 放的(推送前小結與健檢會一直列,直到人在終端 `--ack --all`)。放行綁指紋不綁版本,寫進 `.lumos/lint-waivers.json`(要一起提交)並記一筆治理帳 | 不放行就推不上去;健檢會數這個專案放行了幾條 |
+ | 「新增告警閘列了作弊候選(`tq/` 開頭)」 | 照擋下訊息每條的「該確認」看那個改動是不是需求要的:是就照印好的放行指令放行、理由寫為什麼是需求要的;不是就改回去。手動看一段範圍 `lumos test-guard --diff <起點>..<終點> [--json]` | 從跟主線的分岔點起算;宣告的程式語言裡作弊比對不認得的檔(只認 Kotlin/Java)在候選清單前印沒看提醒並列檔名,`--json` 多一個 `unseen` 欄位(`{files:[{path,kind}],error}`);刪測試、加跳過標記、斷言變少變弱、預期值被改、沒斷言的新測試、try 沒 fail 或 catch 吞掉斷言、逾時調大、基準圖有變、正式程式偵測測試環境,新測試相對規格閘紅燈版被改弱(`tq/redbase-weakened`)、紅燈版的測試不見了(`tq/redbase-unmatched`)、紅燈版讀不到或沒提交(`tq/redbase-unreadable`,沒提交就 `git add` 那支 `governance/redbase/` 底下的檔),都只是候選不是定罪。比對工具自己出錯時擋下(訊息寫「作弊比對沒跑完」),單次出口 `LUMOS_SKIP_LINT_NEW=1`(留帳)。設成 warn 只報不擋、off 時比對照樣在背後跑、有候選或比對出錯時留帳;同一次推送把閘放寬照放寬前判 | 測試被改成不會紅,壞掉的程式照樣過推送 |
+ | 「把一個坑固化成每次提交都會跑的規則」 | 規則放 `.lumos/rules/`、會被它抓到的樣本放 `.lumos/rules/samples/`,登記進 `index.json`,再 `lumos rule-check` | 每條規則都要有一支真的翻紅的樣本;沒樣本或樣本不翻紅 rc1 | 沒有會翻紅的樣本的規則可能是死的,跟沒有規則一樣 |
+ | 「漏網的問題本來哪條規則該抓」 | 記逃逸帳時帶 `--rule <規則id\|none>`;看待辦 `lumos rule-gap` | 列出「標了該抓、但規則還沒寫」的,附漏過幾次 | 逃逸帳只記漏掉了,不標規則就不會長出新守衛 |
+ | 「這次改動有沒有打破哪條硬合約?」 | `lumos bound-tests --diff <範圍> [--advisory]` | green / red / 沒東西可跑。**紅了是要修測試,不是補審查留痕** | ★2026-09-07 起低風險推送也跑★,紅了印出來記帳但不擋;高風險照舊擋。預設一支一支跑;要同時跑見安裝維運的 `bound_tests.parallel` |
+ | 「受波及合約的測試真的跑不了(外部 DB 不在)」 | `lumos code-loop check … --skip-bound-tests --note "<為什麼>"` 或 `lumos bound-tests --skip --note "<為什麼>"`;CI 用環境變數 `LUMOS_SKIP_BOUND_TESTS=1` | 留痕進治理帳,被統計(旗標記 `skipped-flag`、環境變數記 `skipped-env`,分開數) | 沒理由拒絕 |
+ | 「合約綁測試的狀態」 | `lumos guard list` | 真綁/懸空/偽證據/裸/未審 | doctor [T] 擋裸合約 |
+ | 「幫合約產一個測試骨架」 | `lumos guard scaffold <節點> "<KEY 片段>" --method <名> [--platform …]` | 預設紅燈 stub,斷言留 TODO | — |
+ | 「把寫好的測試綁回合約」 | `lumos guard bind <節點> "<KEY 片段>" <測試名>` | 寫回 [test:] | 裸合約擋推 |

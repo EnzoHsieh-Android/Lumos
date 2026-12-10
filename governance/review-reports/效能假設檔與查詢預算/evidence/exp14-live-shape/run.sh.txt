@@ -1,0 +1,71 @@
+export PGUSER=postgres
+h() { echo; echo "## $*"; }
+q() { psql -X -Atq "$@"; }
+h "準備"
+q -c "create database app" -c "create database other"
+q -d app -c "create extension pg_stat_statements" -c "create table orders(id int primary key, email text)" -c "insert into orders select g, 'u'||g||'@x.test' from generate_series(1,1000) g" -c "create table parted(id int) partition by range(id)" -c "create table parted_1 partition of parted for values from (0) to (1000)" -c "insert into parted select generate_series(1,500)" -c "create table fresh(id int)" -c "create role ro_stats login in role pg_read_all_stats" -c "create role ro_plain login" -c "create role app_rw login" -c "grant all on orders to app_rw"
+q -d other -c "create extension pg_stat_statements" -c "create table secret_other(x int)" -c "select count(*) from secret_other where x = 42"
+q -d app -c "select pg_stat_statements_reset()" >/dev/null
+q -d app -c "select count(*) from orders where email = 'u7@x.test'" -c "/* lead route=/c/a@b.test */ select id from orders where id = 5" -c "select id from orders where id = 6 /* trail traceparent='00-abc',user_token='tok_fake' */" -c "SELECT 1 FROM orders WHERE id = 7" -c "set statement_timeout = 0" -c "discard all" >/dev/null
+q -d other -c "select count(*) from secret_other where x = 43" >/dev/null
+
+h "A1 重現:psqlrc 蓋掉 PGOPTIONS 的唯讀(沒帶 -X)"
+printf 'set default_transaction_read_only=off;\nset statement_timeout=0;\n' > /tmp/rc
+PSQLRC=/tmp/rc PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' psql -Atq -d app -c "show default_transaction_read_only" -c "show statement_timeout"; echo "rc=$?"
+h "A2 重現:服務檔 options 蓋掉 PGOPTIONS(帶 -X)"
+printf '[svc]\nhost=/var/run/postgresql\ndbname=app\nuser=app_rw\noptions=-c default_transaction_read_only=off -c statement_timeout=0\n' > /tmp/svc.conf
+PGSERVICEFILE=/tmp/svc.conf PGSERVICE=svc PGUSER= PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' psql -X -Atq -c "show default_transaction_read_only" -c "show statement_timeout"; echo "rc=$?"
+
+FIX='-X -w -q -At --csv -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate'
+PRE="BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='1s'; SET LOCAL transaction_timeout='10s';"
+hostile() { PSQLRC=/tmp/rc PGSERVICEFILE=/tmp/svc.conf PGSERVICE=svc PGUSER= PGOPTIONS='-c default_transaction_read_only=off' psql $FIX "$@"; }
+h "B1 新形狀:敵意環境(psqlrc 關唯讀+服務檔關唯讀+PGOPTIONS 關唯讀,角色有寫入權)下,交易內實際生效值"
+hostile -c "$PRE show transaction_read_only; show statement_timeout; show lock_timeout; show transaction_timeout; COMMIT;"; echo "rc=$?"
+h "B2 新形狀:同上環境試寫入"
+hostile -c "$PRE insert into orders values (99999,'x'); COMMIT;"; echo "rc=$?"
+h "B3 新形狀:交易內先查一道再試著改回可寫"
+hostile -c "$PRE select 1; set transaction read write; insert into orders values (99998,'x'); COMMIT;"; echo "rc=$?"
+h "B4 對照:沒帶 -X 時 psqlrc 的輸出會不會混進結果"
+printf 'set default_transaction_read_only=off;\n\\echo RC-RAN\n\\timing on\n' > /tmp/rc2
+PSQLRC=/tmp/rc2 psql -w -q -At --csv -d app -c "select 1"; echo "--- 帶 -X:"; PSQLRC=/tmp/rc2 psql -X -w -q -At --csv -d app -c "select 1"
+
+h "C1 分類:擴充沒建(postgres 庫)"
+psql $FIX -d postgres -c "$PRE select count(*) from pg_stat_statements; COMMIT;"; echo "rc=$?"
+h "C2 分類:語句逾時"
+psql $FIX -d app -c "BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout='1s'; select pg_sleep(3); COMMIT;"; echo "rc=$?"
+h "C3 分類:交易總逾時(兩道各 0.8 秒,總限 1 秒)"
+psql $FIX -d app -c "BEGIN TRANSACTION READ ONLY; SET LOCAL transaction_timeout='1s'; select pg_sleep(0.8); select pg_sleep(0.8); COMMIT;"; echo "rc=$?"
+h "C4 分類:權限不足(ro_plain 讀業務表)"
+PGUSER=ro_plain psql $FIX -d app -c "$PRE select count(*) from orders; COMMIT;"; echo "rc=$?"
+h "C5 分類:連不上(沒人聽的埠)"
+PGCONNECT_TIMEOUT=5 psql $FIX -h 127.0.0.1 -p 1 -d app -c "select 1"; echo "rc=$?"
+h "C6 分類:要密碼而環境沒給(-w;走容器對外位址,那條線要驗密碼)"
+IP=$(hostname -i | awk '{print $1}'); psql $FIX -h "$IP" -U ro_stats -d app -c "select 1" </dev/null 2>&1 | sed "s/$IP/<容器位址>/g"; echo "rc=${PIPESTATUS[0]}"
+h "C7 分類:資料庫不存在"
+psql $FIX -d nosuchdb -c "select 1"; echo "rc=$?"
+
+h "D1 累計統計:不篩資料庫時看得到幾個資料庫的列(ro_stats)"
+PGUSER=ro_stats q -d app -c "select count(*), count(distinct dbid) from pg_stat_statements"
+h "D2 累計統計:只篩目前資料庫,查詢文字原樣(看註解、大小寫、工具自己的查詢)"
+MAIN="select s.queryid, s.toplevel, s.calls, s.rows, s.query from pg_stat_statements s where s.dbid = (select oid from pg_database where datname = current_database()) order by s.total_exec_time desc limit 500 /* lumos-perf-assume */"
+PGUSER=ro_stats psql $FIX -d app -c "$PRE $MAIN; COMMIT;" >/dev/null
+PGUSER=ro_stats psql $FIX -d app -c "$PRE $MAIN; COMMIT;"; echo "rc=$?"
+h "D3 沒有統計角色的帳號看到什麼(ro_plain)"
+PGUSER=ro_plain psql $FIX -d app -c "$PRE select pg_has_role(current_user,'pg_read_all_stats','member'), (select rolsuper from pg_roles where rolname=current_user); select s.calls, s.query from pg_stat_statements s where s.dbid = (select oid from pg_database where datname = current_database()) limit 3; COMMIT;"; echo "rc=$?"
+h "D4 角色檢查(ro_stats、app_rw、postgres):是不是統計角色成員、超級使用者、對任何一般表有沒有寫入權"
+for u in ro_stats app_rw postgres; do PGUSER=$u psql $FIX -d app -c "$PRE select current_user, pg_has_role(current_user,'pg_read_all_stats','member'), (select rolsuper from pg_roles where rolname=current_user), exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind in ('r','p') and n.nspname not in ('pg_catalog','information_schema') and (has_table_privilege(c.oid,'INSERT') or has_table_privilege(c.oid,'UPDATE') or has_table_privilege(c.oid,'DELETE'))); COMMIT;"; done
+h "D5 統計資訊:重設時間與被擠掉的筆數"
+PGUSER=ro_stats psql $FIX -d app -c "$PRE select dealloc, stats_reset is not null from pg_stat_statements_info; COMMIT;"; echo "rc=$?"
+
+h "E1 表大小:一般表、分割母表、分割區、剛建沒統計的表(analyze 前)"
+TS="select n.nspname, c.relname, c.relkind, c.reltuples, c.relpages from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind in ('r','p') and n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_' order by 1,2 limit 2000"
+PGUSER=ro_stats psql $FIX -d app -c "$PRE $TS; COMMIT;"
+h "E2 表大小:analyze 之後"
+q -d app -c "analyze" ; PGUSER=ro_stats psql $FIX -d app -c "$PRE $TS; COMMIT;"
+
+h "F 用戶端被殺之後,伺服器那頭的查詢還在不在(語句逾時 5 秒、睡 30 秒、1 秒後殺用戶端)"
+( psql $FIX -d app -c "BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout='5s'; select pg_sleep(30) /* killme */; COMMIT;" >/dev/null 2>&1 & echo $! > /tmp/pid ); sleep 1; kill -9 $(cat /tmp/pid); sleep 1
+echo "殺掉後 1 秒:$(q -d app -c "select count(*) from pg_stat_activity where query like '%killme%' and state='active' and pid<>pg_backend_pid()")"; sleep 5
+echo "殺掉後 6 秒:$(q -d app -c "select count(*) from pg_stat_activity where query like '%killme%' and state='active' and pid<>pg_backend_pid()")"
+h "G 寫入有沒有發生(orders 應該還是 1000 列)"
+q -d app -c "select count(*) from orders"

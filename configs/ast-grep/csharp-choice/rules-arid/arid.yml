@@ -1,0 +1,125 @@
+# 乾節點規則(論文 3.1、附錄 A):命中節點的範圍內不產生壞法;列號對應 C# 型錄〈乾節點規則〉。
+# 刪陳述那一列(CS-15)命中的是整個陳述(含分號),比裡面的呼叫大一圈,所以乾的呼叫單獨成一句時,連那一整句一起算乾。
+id: CA-1
+language: csharp
+severity: hint
+message: 記錄與除錯輸出(論文附錄 A.1.1)
+utils:
+  # Serilog 的接收者:叫 logger、log(可帶底線、this.、大寫開頭),另認 Log.Logger、Serilog.Log
+  sl-base:
+    any:
+      - {kind: identifier, regex: '^_?([Ll]ogger|[Ll]og)$'}
+      - {kind: member_access_expression, regex: '^(Serilog\s*\.\s*)?(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)(\s*\.\s*Logger)?$'}
+  # 接收者後面接的 ForContext…(…) 呼叫鏈(含 ?. 寫法):看語法樹的欄位,不看字面,所以巢狀泛型、多層括號、引數字串裡的 ; 或 )、
+  # 鏈中間的註解都認得(代碼審 code-CSharp選擇點回指b r3 b3)。最多四段 ForContext:層數寫死、不用遞迴——遞迴的工具規則在 500 段以上的鏈
+  # 會讓 ast-grep 0.51.2 堆疊溢位整批掃描失敗(2026-12-07 實測);超過四段不算乾,方向是多挑(多一個要人放行的存活)
+  sl-fc1:
+    kind: invocation_expression
+    has:
+      field: function
+      any:
+        - kind: member_access_expression
+          all:
+            - has: {field: name, regex: '^ForContext\b'}
+            - has: {field: expression, matches: sl-base}
+        - kind: conditional_access_expression
+          all:
+            - has: {kind: member_binding_expression, has: {field: name, regex: '^ForContext\b'}}
+            - has: {field: condition, matches: sl-base}
+  sl-fc2:
+    kind: invocation_expression
+    has:
+      field: function
+      any:
+        - kind: member_access_expression
+          all:
+            - has: {field: name, regex: '^ForContext\b'}
+            - has: {field: expression, any: [{matches: sl-base}, {matches: sl-fc1}]}
+        - kind: conditional_access_expression
+          all:
+            - has: {kind: member_binding_expression, has: {field: name, regex: '^ForContext\b'}}
+            - has: {field: condition, any: [{matches: sl-base}, {matches: sl-fc1}]}
+  sl-fc3:
+    kind: invocation_expression
+    has:
+      field: function
+      any:
+        - kind: member_access_expression
+          all:
+            - has: {field: name, regex: '^ForContext\b'}
+            - has: {field: expression, any: [{matches: sl-base}, {matches: sl-fc2}]}
+        - kind: conditional_access_expression
+          all:
+            - has: {kind: member_binding_expression, has: {field: name, regex: '^ForContext\b'}}
+            - has: {field: condition, any: [{matches: sl-base}, {matches: sl-fc2}]}
+  sl-fc4:
+    kind: invocation_expression
+    has:
+      field: function
+      any:
+        - kind: member_access_expression
+          all:
+            - has: {field: name, regex: '^ForContext\b'}
+            - has: {field: expression, any: [{matches: sl-base}, {matches: sl-fc3}]}
+        - kind: conditional_access_expression
+          all:
+            - has: {kind: member_binding_expression, has: {field: name, regex: '^ForContext\b'}}
+            - has: {field: condition, any: [{matches: sl-base}, {matches: sl-fc3}]}
+  # Serilog 的記錄呼叫:成員名是六個等級方法之一,或是 Write 而第一個引數是 LogEventLevel 的成員(可帶命名空間與 global::,
+  # 例:Serilog.Events.LogEventLevel.Debug;代碼審 r3 u1)。Write(level, …) 傳變數、Write(logEvent) 傳事件物件的,語法樹分不出是不是 Serilog,
+  # 不收(已知漏挑,方向是多挑;log.Write(stream) 這類寫檔呼叫也因此不算)。規則包只有語法樹、沒有型別資訊(SerilogAnalyzer 靠 Roslyn 型別認)
+  serilog-call:
+    kind: invocation_expression
+    all:
+      - has:
+          field: function
+          any:
+            - kind: member_access_expression
+              all:
+                - has: {field: name, kind: identifier, regex: '^(Verbose|Debug|Information|Warning|Error|Fatal|Write)$'}
+                - has: {field: expression, any: [{matches: sl-base}, {matches: sl-fc4}]}
+            - kind: conditional_access_expression
+              all:
+                - has: {kind: member_binding_expression, has: {field: name, kind: identifier, regex: '^(Verbose|Debug|Information|Warning|Error|Fatal|Write)$'}}
+                - has: {field: condition, any: [{matches: sl-base}, {matches: sl-fc4}]}
+      - any:
+          - has: {field: function, regex: '(Verbose|Debug|Information|Warning|Error|Fatal)$'}
+          - has: {field: arguments, regex: '^\(\s*(global\s*::\s*)?(\w+\s*\.\s*)*LogEventLevel\s*\.'}
+  log-call:
+    kind: invocation_expression
+    any:
+      # ILogger 的擴充方法(名字夠特別,不看接收者):x.LogInformation(…)、x?.LogError(…)
+      - regex: '^[^(]*[.]\s*Log(Trace|Debug|Information|Warning|Error|Critical)\s*\('
+      # 接收者叫 logger、log(可帶底線與 this.)的 Log(…)、BeginScope 不收
+      - regex: '^(this\s*\.\s*)?_?([Ll]ogger|[Ll]og)\s*\??\s*\.\s*Log\s*\('
+      # Serilog 的等級方法(Verbose…Fatal;靜態 Log 與 ILogger 介面同名)與 Write:用語法樹結構認(serilog-call),不用整段字面
+      - matches: serilog-call
+      - regex: '^(System\s*\.\s*)?Console\s*\.\s*((Error|Out)\s*\.\s*)?Write(Line)?\s*\('
+      - regex: '^(System\s*\.\s*Diagnostics\s*\.\s*)?(Debug|Trace)\s*\.\s*\w+\s*\('
+rule:
+  any:
+    - matches: log-call
+    - kind: expression_statement
+      has: {matches: log-call}
+---
+id: CA-2
+language: csharp
+severity: hint
+message: 引數檢查的丟例外輔助(論文附錄 A.1.5)
+utils:
+  throw-helper:
+    kind: invocation_expression
+    regex: '^([A-Za-z_]\w*\s*\.\s*)*\w*Exception\s*\.\s*Throw\w*\s*(<[^>(]*>\s*)?\('
+rule:
+  any:
+    - matches: throw-helper
+    - kind: expression_statement
+      has: {matches: throw-helper}
+---
+id: CA-3
+language: csharp
+severity: hint
+message: nameof(只拿名字,不是行為)
+rule:
+  kind: invocation_expression
+  regex: '^nameof\s*\('

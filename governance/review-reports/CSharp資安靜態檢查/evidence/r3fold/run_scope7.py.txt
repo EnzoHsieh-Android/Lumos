@@ -1,0 +1,107 @@
+# 範圍 7 原型 r3 實跑:每種情況把規則包、型錄、技能文件複製一份再動手腳,主線、r2 原型、r3 原型三版 check.py 各跑一次(每次上限 15 秒)。
+import importlib.util, os, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+S = Path(sys.argv[1]); out = Path(sys.argv[2])
+VERS = [("主線", S / "clean"), ("r2 原型", S / "vr2"), ("r3 原型", S / "work")]
+SRC = S / "work"
+WR = S / "scripts"
+L = []
+def emit(s=""):
+    L.append(s); print(s)
+def run_case(name, mutate, sg=None, env_path=None, cat=None, note=None):
+    emit(f"## {name}")
+    if note: emit(f"({note})")
+    for vn, vroot in VERS:
+        tmp = Path(tempfile.mkdtemp(prefix="s7-", dir=str(S / "out")))
+        try:
+            pack = tmp / "csharp"; shutil.copytree(SRC / "configs/ast-grep/csharp", pack)
+            sk = tmp / "idioms"; shutil.copytree(SRC / "skills/csharp-idioms", sk)
+            extra = mutate(pack, sk, tmp) if mutate else None
+            cmd = [sys.executable, str(vroot / "configs/ast-grep/kotlin-android/check.py"), "--alert-pack", "--rules", str(pack), "--id-prefix", "cs-", "--code-prefix", "SGC-",
+                   "--catalog", str(extra if (cat and extra) else sk / "checks-catalog.md"), "--catalog-section", "告警型錄", "--skill", str(sk / "SKILL.md"), "--fp-must-hit", "--require-ignores"]
+            if sg: cmd += ["--sg", str(sg)]
+            env = dict(os.environ); env.pop("FORCE_COLOR", None)
+            if env_path is not None: env["PATH"] = env_path
+            t = time.monotonic()
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=15, env=env)
+                rc, txt = r.returncode, (r.stdout + r.stderr)
+            except subprocess.TimeoutExpired as e:
+                rc, txt = "15 秒沒結束(強制結束)", ((e.stdout or b"").decode("utf-8", "replace") + (e.stderr or b"").decode("utf-8", "replace"))
+            dt = time.monotonic() - t
+            txt = txt.replace(str(tmp), "<場地>")
+            lines = [x for x in txt.splitlines() if x.strip()]
+            tb = any("Traceback" in x for x in lines); ok = any("通過" in x for x in lines)
+            noise = [x for x in lines if "掃壞例跑不起來" in x]
+            keep = [x for x in lines if "掃壞例跑不起來" not in x]
+            emit(f"- {vn}:rc={rc},{dt:.2f} 秒,輸出 {len(lines)} 行(其中「掃壞例跑不起來」{len(noise)} 行),Traceback {'有' if tb else '無'},印「通過」{'有' if ok else '無'}")
+            for x in (keep[:8] if not tb else keep[-2:]):
+                emit(f"    {x[:520]}")
+            if len(keep) > 8 and not tb: emit(f"    …(其餘 {len(keep) - 8} 行略)")
+        finally:
+            for p in tmp.rglob("*"):
+                try:
+                    if not p.is_symlink(): os.chmod(p, 0o755 if p.is_dir() else 0o644)
+                except OSError: pass
+            shutil.rmtree(tmp, ignore_errors=True)
+    emit()
+HEAD = 'id: cs-zz-bad\nlanguage: csharp\nseverity: warning\nmessage: "[SGC-99]x;改用 y"\n'
+def w(rel, text):
+    def m(pack, sk, tmp): (pack / rel).write_text(text, encoding="utf-8")
+    return m
+def dup(pack, sk, tmp): shutil.copy(pack / "rules-unwired/cs-auth-config-flag-false.yml", pack / "rules-unwired/cs-zz-copy.yml")
+def fifo(rel):
+    def m(pack, sk, tmp): os.mkfifo(pack / rel)
+    return m
+def mkdir(rel):
+    def m(pack, sk, tmp): (pack / rel).mkdir()
+    return m
+def perm000(pack, sk, tmp): os.chmod(pack / "rules-unwired/cs-auth-config-flag-false.yml", 0)
+def badutf(pack, sk, tmp):
+    with open(pack / "rules-unwired/cs-auth-config-flag-false.yml", "ab") as f: f.write(b"\xff\xfe")
+def catfifo(pack, sk, tmp):
+    p = tmp / "catalog-fifo.md"; os.mkfifo(p); return p
+emit("# 範圍 7 原型 r3 實跑(2026-12-08;ast-grep " + subprocess.run(["ast-grep", "--version"], capture_output=True, text=True).stdout.strip() + ";python " + sys.version.split()[0] + ")")
+emit("三版:主線 3dd7780b0 的 check.py、r2 原型(evidence/r2fold/範圍7原型_r2_check.py.diff.txt)、r3 原型(evidence/r3fold/範圍7原型_r3_check.py.diff.txt)。規則包都是 r3 補丁那一份。")
+emit("每次上限 15 秒;<場地> 是每種情況各自的臨時目錄。「掃壞例跑不起來」的行只數不印。")
+emit()
+run_case("情況 0:什麼都不動(基準)", None)
+run_case("情況 1:停放級多一支規則檔,rule: 打成 rulez:(c1、i4)", w("rules-unwired/cs-zz-bad.yml", HEAD + "rulez:\n  pattern: foo()\n"))
+run_case("情況 2:停放級多一支規則檔,正規式括號不成對(c1)", w("rules-unwired/cs-zz-bad.yml", HEAD + "rule:\n  kind: invocation_expression\n  regex: 'foo(bar'\n"))
+run_case("情況 3:停放級多一支規則檔,缺 language(r1)", w("rules-unwired/cs-zz-bad.yml", HEAD.replace("language: csharp\n", "") + "rule:\n  pattern: foo()\n"))
+run_case("情況 4:停放級兩支檔同一個 id(c1、r1)", dup)
+run_case("情況 5:接閘級多一支規則檔,rule: 打成 rulez:(只有接閘那一份設定問不到)", w("rules/cs-zz-bad.yml", HEAD + "rulez:\n  pattern: foo()\n"))
+run_case("情況 6:停放級的 cs-zz-fifo.yml 是具名管道(b1)", fifo("rules-unwired/cs-zz-fifo.yml"))
+run_case("情況 7:接閘級的 cs-zz-fifo.yml 是具名管道(b1)", fifo("rules/cs-zz-fifo.yml"))
+run_case("情況 8:停放級有一個叫 cs-zz-dir.yml 的資料夾", mkdir("rules-unwired/cs-zz-dir.yml"))
+run_case("情況 9:規則檔權限 000(改法二原有的一種,確認沒變)", perm000, note="執行身分不是 root")
+run_case("情況 10:規則檔尾補 0xFF 0xFE(改法二原有的一種,確認沒變)", badutf)
+run_case("情況 11:接閘級放 cs-zz-yaml.yaml(改法三原有的一種,確認沒變)", w("rules/cs-zz-yaml.yaml", 'id: cs-zz-yaml\nlanguage: csharp\nseverity: error\nmessage: "[SGC-99]x;改用 y"\nrule:\n  pattern: foo()\n'))
+run_case("情況 12:--sg 指到不認得 --inspect 的替身", None, sg=WR / "sg_no_inspect.sh")
+run_case("情況 13:--sg 指到只會失敗的腳本", None, sg=WR / "sg_fail.sh")
+run_case("情況 14:--sg 指到不存在的路徑", None, sg=WR / "no-such-sg")
+run_case("情況 15:路徑上沒有 ast-grep、不帶 --sg", None, env_path="/usr/bin:/bin")
+run_case("情況 16:--catalog 指到具名管道(改法一原有的一種,確認沒變)", catfifo, cat=True)
+# 函式層:只有 --inspect entity 卡住,把逾時調成 3 秒直接呼叫
+emit("## 情況 17(函式層):只有 --inspect entity 卡住的替身,SCAN_TIMEOUT 臨時設成 3 秒,直接呼叫 r3 原型的 _alert_loaded_problems")
+spec = importlib.util.spec_from_file_location("chk3", S / "work/configs/ast-grep/kotlin-android/check.py"); chk = importlib.util.module_from_spec(spec); spec.loader.exec_module(chk)
+chk.SCAN_TIMEOUT = 3; chk._TIMED_OUT[0] = False
+pack = S / "work/configs/ast-grep/csharp"; rules = chk.alert_load_rules(pack)
+t = time.monotonic(); probs = chk._alert_loaded_problems(str(WR / "sg_inspect_hang.sh"), pack, rules)
+emit(f"- {time.monotonic() - t:.2f} 秒,{len(probs)} 個問題:")
+for who, p in probs: emit(f"    {who}: {p}")
+emit()
+emit("## 情況 18(函式層):替身的標準錯誤帶終端色碼、響鈴字元、一行 300 字、共三行,直接呼叫 r3 原型的 loaded_rule_ids")
+chk.SCAN_TIMEOUT = 120; chk._TIMED_OUT[0] = False
+got, why = chk.loaded_rule_ids(str(WR / "sg_noisy.sh"), pack / "sgconfig.yml")
+emit(f"    回傳 ({got!r}, 原因 {len(why)} 字)")
+emit("    " + repr(why))
+emit()
+emit("## 情況 19(函式層):直接呼叫 r3 原型的 _load_rule_dirs 不傳 errors,規則目錄裡有具名管道以外的讀不了(權限 000)")
+tmp = Path(tempfile.mkdtemp(prefix="s7f-", dir=str(S / "out"))); pk = tmp / "csharp"; shutil.copytree(pack, pk); os.chmod(pk / "rules-unwired/cs-auth-config-flag-false.yml", 0)
+try:
+    chk._load_rule_dirs(pk, chk.ALERT_LEVELS); emit("    沒有丟例外(不符預期)")
+except Exception as e:
+    emit(f"    丟 {e.__class__.__name__}(跟主線一樣往上丟)")
+os.chmod(pk / "rules-unwired/cs-auth-config-flag-false.yml", 0o644); shutil.rmtree(tmp)
+out.write_text("\n".join(L) + "\n", encoding="utf-8")

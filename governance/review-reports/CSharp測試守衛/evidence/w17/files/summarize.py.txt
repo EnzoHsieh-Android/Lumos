@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""從樣本庫機械產生 summary.tsv:每份 trx 一列;沒有 trx 的情況也佔一列。只讀,不改任何 trx。"""
+import os, re, sys, collections
+import xml.etree.ElementTree as ET
+
+LIB = os.path.dirname(os.path.abspath(__file__)) + "/lib"
+SUMMARY_RE = re.compile(r"^\s*(Passed!|Failed!|Skipped!|已通過!|失敗!|已略過!|略過!|Test Run Aborted|測試回合已中止|Build FAILED|建置失敗)")
+ERROR_RE = re.compile(r"(: error |error run failed)")
+
+def local(tag):
+    return tag.rsplit("}", 1)[-1]
+
+def esc(s):
+    return (s or "").replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
+
+def meta(path):
+    d = {}
+    try:
+        for line in open(path, encoding="utf-8"):
+            m = re.match(r"^([a-z_]+): (.*)$", line.rstrip("\n"))
+            if m and m.group(1) not in d:
+                d[m.group(1)] = m.group(2)
+    except OSError:
+        pass
+    return d
+
+def console_summary(path):
+    try:
+        lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+    except OSError:
+        return "(無 console.txt)"
+    hits = [l.strip() for l in lines if SUMMARY_RE.match(l)]
+    if not hits:
+        errs = [l.strip() for l in lines if ERROR_RE.search(l)]
+        if errs:
+            hits = ["[無摘要行;最後一行 error] " + errs[-1]]
+        else:
+            nonempty = [l.strip() for l in lines if l.strip()]
+            hits = ["[無摘要行;最後一行] " + (nonempty[-1] if nonempty else "")]
+    return " ⏎ ".join(h[:400] for h in hits)
+
+def parse_trx(path):
+    r = collections.OrderedDict()
+    try:
+        root = ET.parse(path).getroot()
+    except ET.ParseError as e:
+        r["xml_ok"] = "PARSE_ERROR: %s" % e
+        return r
+    r["xml_ok"] = "ok"
+    results, tests = [], {}
+    summary = None
+    for el in root.iter():
+        t = local(el.tag)
+        if t == "UnitTestResult":
+            results.append(el)
+        elif t == "UnitTest":
+            tm = next((c for c in el if local(c.tag) == "TestMethod"), None)
+            tests[el.get("id")] = (el.get("name"), tm)
+        elif t == "ResultSummary":
+            summary = el
+    dist = collections.Counter(x.get("outcome", "(無 outcome 屬性)") for x in results)
+    r["n_results"] = str(len(results))
+    r["outcome_dist"] = ",".join("%s=%d" % kv for kv in sorted(dist.items())) or "-"
+    r["n_unittest_defs"] = str(len(tests))
+    if summary is not None:
+        r["summary_outcome"] = summary.get("outcome", "")
+        c = next((x for x in summary if local(x.tag) == "Counters"), None)
+        r["counters"] = " ".join("%s=%s" % kv for kv in c.attrib.items()) if c is not None else "(無 Counters)"
+        infos = [x for x in summary.iter() if local(x.tag) == "RunInfo"]
+        texts = []
+        for i in infos:
+            txt = "".join(i.itertext()).strip()
+            texts.append("[%s] %s" % (i.get("outcome", ""), txt))
+        joined = " || ".join(texts)
+        r["runinfo_count"] = str(len(infos))
+        r["runinfo_total_chars"] = str(len(joined))
+        r["runinfo_first300"] = esc(joined[:300]) if infos else "(無)"
+        r["has_collector_attachments"] = "yes" if any(local(x.tag) == "UriAttachment" for x in summary.iter()) else "no"
+    else:
+        r["summary_outcome"] = "(無 ResultSummary)"
+    # 代表一筆:優先挑第一筆 outcome 不是 Passed 的結果,否則第一筆
+    pick = next((x for x in results if x.get("outcome") != "Passed"), results[0] if results else None)
+    if pick is not None:
+        r["sample_result_testName"] = esc(pick.get("testName", ""))
+        r["sample_result_outcome"] = pick.get("outcome", "(無)")
+        name, tm = tests.get(pick.get("testId"), (None, None))
+        r["sample_UnitTest_name"] = esc(name) if name is not None else "(對不到 UnitTest)"
+        if tm is not None:
+            r["sample_TestMethod_className"] = esc(tm.get("className", ""))
+            r["sample_TestMethod_name"] = esc(tm.get("name", ""))
+            r["sample_TestMethod_adapter"] = esc(tm.get("adapterTypeName", ""))
+    return r
+
+COLS = ["case", "exit_code", "elapsed_seconds", "trx_count", "other_files_in_trx_dirs", "trx_file", "trx_bytes", "xml_ok",
+        "n_results", "outcome_dist", "n_unittest_defs", "summary_outcome", "counters", "runinfo_count",
+        "runinfo_total_chars", "runinfo_first300", "has_collector_attachments", "sample_result_testName",
+        "sample_result_outcome", "sample_UnitTest_name", "sample_TestMethod_className", "sample_TestMethod_name",
+        "sample_TestMethod_adapter", "console_summary_lines", "command"]
+
+def main():
+    rows = []
+    for case in sorted(os.listdir(LIB)):
+        cdir = os.path.join(LIB, case)
+        if not os.path.isdir(cdir):
+            continue
+        m = meta(os.path.join(cdir, "meta.txt"))
+        trxs, others = [], []
+        for sub in ("trx", "trx-user-dir"):
+            for dp, _, fns in os.walk(os.path.join(cdir, sub)):
+                for fn in sorted(fns):
+                    p = os.path.join(dp, fn)
+                    (trxs if fn.endswith(".trx") else others).append(os.path.relpath(p, cdir))
+        trxs.sort(); others.sort()
+        base = {"case": case, "exit_code": m.get("exit_code", "?"), "elapsed_seconds": m.get("elapsed_seconds", "?"),
+                "trx_count": str(len(trxs)), "other_files_in_trx_dirs": " ; ".join(others) or "-",
+                "console_summary_lines": esc(console_summary(os.path.join(cdir, "console.txt"))),
+                "command": esc(m.get("command", "?"))}
+        if not trxs:
+            row = dict(base); row["trx_file"] = "(沒有 trx)"; rows.append(row)
+        for t in trxs:
+            row = dict(base); row["trx_file"] = t
+            row["trx_bytes"] = str(os.path.getsize(os.path.join(cdir, t)))
+            row.update(parse_trx(os.path.join(cdir, t)))
+            rows.append(row)
+    out = os.path.join(LIB, "summary.tsv")
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("\t".join(COLS) + "\n")
+        for row in rows:
+            f.write("\t".join(row.get(c, "-") for c in COLS) + "\n")
+    print("wrote %s rows=%d cases=%d" % (out, len(rows), len({r["case"] for r in rows})))
+
+if __name__ == "__main__":
+    main()

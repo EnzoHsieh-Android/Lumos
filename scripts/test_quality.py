@@ -250,11 +250,15 @@ class _JUnitStream:
 
 def junit(raw):
     """JUnit XML → 案例清單。邊解析邊數深度(超過 JUNIT_MAX_DEPTH 層立刻停),每個案例處理完就清掉元素,
-    不先建整棵樹;拒收訊息與優先序跟整棵樹讀法相同(語法錯先丟,其餘檢查照原順序在讀完後判)。"""
+    不先建整棵樹;拒收訊息與優先序跟整棵樹讀法相同(語法錯先丟,其餘檢查照原順序在讀完後判)。
+    檔頭宣告不認得的編碼轉成 report_unparseable 的拒收,在這一處轉、不靠各呼叫端各自接 LookupError(代碼審 code-CSharp選擇點回指b r3 a1)。"""
     st = _JUnitStream()
     parser = ET.XMLParser(target=st)
-    parser.feed(raw)
-    parser.close()
+    try:
+        parser.feed(raw)
+        parser.close()
+    except LookupError as exc:   # 檔頭宣告不認得的編碼(encoding="foo"、"rot13"):解析器丟 LookupError,不是 ValueError,各呼叫端接不到
+        raise JUnitRejected('report_unparseable', f'unknown XML encoding: {exc}') from exc
     if st.root_tag not in {'testsuites', 'testsuite'}:
         raise JUnitRejected('report_malformed', 'expected JUnit testsuite(s)')
     if st.missing_name:

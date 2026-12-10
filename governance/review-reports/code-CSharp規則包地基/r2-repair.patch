@@ -1,0 +1,1492 @@
+diff --git a/configs/ast-grep/csharp/rules-unwired/cs-async-void.yml b/configs/ast-grep/csharp/rules-unwired/cs-async-void.yml
+index cc0ead20b..19e775f84 100644
+--- a/configs/ast-grep/csharp/rules-unwired/cs-async-void.yml
++++ b/configs/ast-grep/csharp/rules-unwired/cs-async-void.yml
+@@ -1,15 +1,17 @@
+ # 停放級(不接閘)。只管方法宣告形式的 async void;區域函式、lambda、匿名委派裡的 async void 抓不到(已知漏)。
+ # 參數名叫 sender 或參數型別以 EventArgs 結尾的當成事件處理器放行:名叫 sender 的非事件方法會被放過、自訂委派簽章的事件處理器會誤報。
+ # 樣本外實測(2026-12-05,同一批語料):排除 override 與事件簽章後剩 2 筆,還沒逐筆判真假。
+ id: cs-async-void
+ language: csharp
+ severity: warning
+ message: "[SGC-2]async void 的例外呼叫端接不到、會直接砸掉程序;改成回傳 Task(事件處理器是唯一例外)"
+-ignores: ["**/obj/**", "**/bin/**", "**/*.g.cs", "**/*.Designer.cs"]   # 建置產物與產生碼不送掃(每條 C# 規則都帶;--require-ignores 守)
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
+ rule:
+   kind: method_declaration
+   all:
+     - has: { field: returns, regex: '^void$' }
+     - has: { kind: modifier, regex: '^async$' }
+     - not: { has: { kind: modifier, regex: '^override$' } }
+     - not: { has: { field: parameters, regex: '\bsender\b|EventArgs\b' } }
+diff --git a/configs/ast-grep/csharp/rules-unwired/cs-task-result.yml b/configs/ast-grep/csharp/rules-unwired/cs-task-result.yml
+index 4126b6bfe..876bf1644 100644
+--- a/configs/ast-grep/csharp/rules-unwired/cs-task-result.yml
++++ b/configs/ast-grep/csharp/rules-unwired/cs-task-result.yml
+@@ -1,12 +1,14 @@
+ # 停放級(不接閘)。★形狀分不出 Task.Result 與同名屬性★:只比對「.Result 結尾的成員存取」,
+ # ActionResult<T>.Result、context.Result 這類同名屬性一樣命中(樣本外 26 筆抽 14 筆幾乎全誤報,2026-12-05)。
+ # 已知誤報的形狀留在 samples/good/cs-task-result/review-fp-*.cs 當證據(自檢 --fp-must-hit 要求它一定被停放級命中)。
+ # 已知漏:GetAwaiter().GetResult()、.Wait()、?.Result(條件存取不是成員存取)。要分得出得靠型別資訊(分析器 VSTHRD002)。
+ id: cs-task-result
+ language: csharp
+ severity: warning
+ message: "[SGC-3]只抓 .Result:同步等 Task 可能死結或卡住執行緒池;改用 await(只比名字,分不出同名屬性;GetResult()、.Wait() 抓不到)"
+-ignores: ["**/obj/**", "**/bin/**", "**/*.g.cs", "**/*.Designer.cs"]   # 建置產物與產生碼不送掃(每條 C# 規則都帶;--require-ignores 守)
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
+ rule:
+   kind: member_access_expression
+   regex: '\.Result$'
+diff --git a/configs/ast-grep/csharp/rules-unwired/cs-transactionscope-suppress-in-async.yml b/configs/ast-grep/csharp/rules-unwired/cs-transactionscope-suppress-in-async.yml
+index bc6dd4852..67db5d26f 100644
+--- a/configs/ast-grep/csharp/rules-unwired/cs-transactionscope-suppress-in-async.yml
++++ b/configs/ast-grep/csharp/rules-unwired/cs-transactionscope-suppress-in-async.yml
+@@ -1,23 +1,27 @@
+ # 停放級(2026-12-06 從 C# 選擇點型錄移來:換成 Suppress 不是兩邊都合法的業務選擇,歸靜態規則包)。
+-# 抓 async 方法(或 async 區域函式、async lambda)裡明寫 TransactionScopeAsyncFlowOption.Suppress。
++# 抓 async 方法(或 async 區域函式、async lambda(含 static async)、async 匿名委派 async delegate { … })裡明寫 TransactionScopeAsyncFlowOption.Suppress。
+ # 依據:官方 API 頁說 Suppress 是「交易不跨執行緒續跑流動」、而且是不給選項時的預設;實測(net9.0)跨 await 用 Suppress,
+ # 50 次有 16 次在 Dispose 丟 InvalidOperationException,Enabled 0 次——丟不丟看續跑落在哪條執行緒,不是每次都丟。
+ # 已知漏:沒寫選項(預設就是 Suppress)抓不到;只看寫在 async 本體裡,不看 using 範圍內到底有沒有 await。
+ # 已知誤報形狀:async 方法裡的同步區域函式明寫 Suppress、而且裡面沒有 await(本來沒事)。沒量過樣本外誤報,所以停放。
+ id: cs-transactionscope-suppress-in-async
+ language: csharp
+ severity: warning
+ message: "[SGC-5]async 裡的 TransactionScope 用 Suppress:交易不跨 await 流動,續跑換執行緒時 Dispose 丟例外;改成 TransactionScopeAsyncFlowOption.Enabled"
+-ignores: ["**/obj/**", "**/bin/**", "**/*.g.cs", "**/*.Designer.cs"]   # 建置產物與產生碼不送掃(每條 C# 規則都帶;--require-ignores 守)
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
+ rule:
+   kind: member_access_expression
+   regex: '^(?:(?:global::)?System\.Transactions\.)?TransactionScopeAsyncFlowOption\.Suppress$'
+   inside:
+     stopBy: end
+     any:
+       - kind: method_declaration
+         has: { kind: modifier, regex: '^async$' }
+       - kind: local_function_statement
+         has: { kind: modifier, regex: '^async$' }
+-      - kind: lambda_expression
+-        regex: '^async\b'
++      - kind: lambda_expression              # async 是 modifier 子節點:static async () => …、async static x => … 都認(原本比文字開頭,static 在前就漏)
++        has: { kind: modifier, regex: '^async$' }
++      - kind: anonymous_method_expression    # async delegate { … }
++        has: { kind: modifier, regex: '^async$' }
+diff --git a/configs/ast-grep/csharp/rules/cs-empty-catch.yml b/configs/ast-grep/csharp/rules/cs-empty-catch.yml
+index c01a91c64..9aadb9056 100644
+--- a/configs/ast-grep/csharp/rules/cs-empty-catch.yml
++++ b/configs/ast-grep/csharp/rules/cs-empty-catch.yml
+@@ -1,18 +1,20 @@
+ # 接閘級。只抓「接住所有例外」的空 catch:沒寫型別(catch { })或型別是 Exception / System.Exception(有無變數名),
+ # 而且沒有 when 篩選條件;具體型別(例 OperationCanceledException)與帶 when 的不抓(CA1031 只抓一般型別;取消例外官方建議用 when 篩選)。
+ # 區塊「空」= 只有空白與註解(補一行註解不算改);區塊註解吃得下連續星號(/***/、/* a **/、/** x **/)。
+ # 已知漏、不處理:區塊裡只有 ;、巢狀空區塊 { { } }、只有 #if 指示詞的區塊。
+ # 舊規則樣本外實測(2026-12-05,四個開源專案 1973 支 .cs)調參後 12 筆;r1 改成只抓一般型別後要重量(計劃 REVISIT 2027-03-05)。
+ id: cs-empty-catch
+ language: csharp
+ severity: warning
+ message: "[SGC-1]接住所有例外的空 catch 把錯誤吞掉;改成記錄後重拋,或只接處理得了的型別"
+-ignores: ["**/obj/**", "**/bin/**", "**/*.g.cs", "**/*.Designer.cs"]   # 建置產物與產生碼不送掃(每條 C# 規則都帶;--require-ignores 守)
++# 產生碼的檔名不送掃(每條 C# 規則都帶同一份;共用自檢 --require-ignores 守)。只用檔名、不用目錄名:ast-grep 拿整條絕對路徑比 glob,
++# **/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效;建置資料夾靠專案的 .gitignore(技能文件〈回合結束檢查〉的先決條件)。
++ignores: ["**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs", "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs"]
+ rule:
+   kind: catch_clause
+   all:
+     - has: { field: body, kind: block, regex: '^\{(\s|//[^\n]*|/\*([^*]|\*+[^*/])*\*+/)*\}$' }
+     - not: { has: { kind: catch_filter_clause } }
+     - any:
+         - not: { has: { kind: catch_declaration } }
+         - has: { kind: catch_declaration, has: { field: type, regex: '^(System\.)?Exception$' } }
+diff --git a/configs/ast-grep/csharp/samples/bad/cs-transactionscope-suppress-in-async/SuppressInAsync.cs b/configs/ast-grep/csharp/samples/bad/cs-transactionscope-suppress-in-async/SuppressInAsync.cs
+index 1762ce3a4..0ea6c1654 100644
+--- a/configs/ast-grep/csharp/samples/bad/cs-transactionscope-suppress-in-async/SuppressInAsync.cs
++++ b/configs/ast-grep/csharp/samples/bad/cs-transactionscope-suppress-in-async/SuppressInAsync.cs
+@@ -20,11 +20,31 @@ public class OrderService
+ 
+     public void Register()
+     {
+         System.Func<Task> work = async () =>
+         {
+             using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress);
+             await Task.Delay(1);
+             scope.Complete();
+         };
+     }
++
++    public void RegisterStatic()
++    {
++        System.Func<Task> work = static async () =>
++        {
++            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress);
++            await Task.Delay(1);
++            scope.Complete();
++        };
++    }
++
++    public void RegisterDelegate()
++    {
++        System.Func<Task> work = async delegate
++        {
++            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress);
++            await Task.Delay(1);
++            scope.Complete();
++        };
++    }
+ }
+diff --git a/configs/ast-grep/csharp/samples/good/cs-transactionscope-suppress-in-async/EnabledInAsync.cs b/configs/ast-grep/csharp/samples/good/cs-transactionscope-suppress-in-async/EnabledInAsync.cs
+index 137c7b125..d45031c63 100644
+--- a/configs/ast-grep/csharp/samples/good/cs-transactionscope-suppress-in-async/EnabledInAsync.cs
++++ b/configs/ast-grep/csharp/samples/good/cs-transactionscope-suppress-in-async/EnabledInAsync.cs
+@@ -8,11 +8,41 @@ public class OrderService
+         using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
+         await Task.Delay(1);
+         scope.Complete();
+     }
+ 
+     public void PlaceSync()
+     {
+         using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress);
+         scope.Complete();
+     }
++
++    public void RegisterStatic()
++    {
++        System.Func<Task> work = static async () =>
++        {
++            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
++            await Task.Delay(1);
++            scope.Complete();
++        };
++    }
++
++    public void RegisterDelegate()
++    {
++        System.Func<Task> work = async delegate
++        {
++            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
++            await Task.Delay(1);
++            scope.Complete();
++        };
++        System.Action sync = delegate
++        {
++            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress);
++            scope.Complete();
++        };
++        System.Action syncStatic = static () =>
++        {
++            using var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress);
++            scope.Complete();
++        };
++    }
+ }
+diff --git a/configs/ast-grep/kotlin-android/check.py b/configs/ast-grep/kotlin-android/check.py
+index 2bd1e536d..491fd6a09 100644
+--- a/configs/ast-grep/kotlin-android/check.py
++++ b/configs/ast-grep/kotlin-android/check.py
+@@ -247,21 +247,22 @@ def _dt_header(dt):
+     """決策表表頭 → {欄名: 位置};缺欄回 (None, 問題)。"""
+     return _table_header(dt, _DT_ROW_RE, _DT_HEADER, "決策表")
+ 
+ 
+ _DT_ROW_RE = r"^\|\s*D-\d+\s*\|"
+ 
+ 
+ def section_table(text, title, id_re, need, label, tag):
+     """型錄依節名讀一張表 → (表頭 {欄名: 位置} 或 None, [(列號, 格子清單)], 問題 [(列號或 tag, 原因)])。
+     節從「## <title>」到下一個「## 」(_section 同一套);表頭照 _table_header 依欄名取欄(欄位順序可以換);資料列是 id_re 對得上的行,
+-    欄位數跟表頭不同的列報出來、不收。情境決策表(dt_table)、〈選擇點表〉與〈乾節點規則〉(choice_tables)都走這一支
++    欄位數跟表頭不同的列報出來、不收。情境決策表(dt_table)、〈選擇點表〉與〈乾節點規則〉(choice_tables)、
++    --alert-pack 的〈告警型錄〉(alert_catalog_problems)都走這一支
+     ([[Projects/改動選擇點都要有需求守住_計劃]]〈用詞〉讀表:dt_table 一般化成依節名讀,決策表行為不變)。"""
+     sec = _section(text, title)
+     if sec is None:
+         return None, [], [(tag, f"找不到〈{title}〉節")]
+     hdr, herr = _table_header(sec, id_re, need, label)
+     if herr:
+         return None, [], [(tag, herr)]
+     rows, probs = [], []
+     for ln in sec.splitlines():
+         if not re.match(id_re, ln):
+@@ -2135,25 +2136,29 @@ def loaded_count(sg, cfg):
+                            capture_output=True, text=True, cwd=str(HERE), timeout=SCAN_TIMEOUT)
+     except subprocess.TimeoutExpired:
+         _TIMED_OUT[0] = True
+         return (None, None)
+     except OSError:
+         return (None, None)
+     m = re.search(r"effectiveRuleCount=(\d+),skippedRuleCount=(\d+)", r.stderr)
+     return (int(m.group(1)), int(m.group(2))) if m else (None, None)
+ 
+ 
+-def _sample_owner(f, kind):
+-    """命中檔屬於哪條規則的樣本:samples/<kind>/<規則 id>/…;只看規則包底下那一段,祖先目錄叫什麼都不影響。"""
++def _sample_owner(f, kind, root=None):
++    """命中檔屬於哪條規則的樣本:samples/<kind>/<規則 id>/…;只看規則包底下那一段,祖先目錄叫什麼都不影響。
++    root 是規則包目錄:不給就是 HERE(Kotlin 整套,行為照舊);--alert-pack 給別的語言的包目錄,
++    那時相對路徑先接上掃描時的工作目錄 HERE(ast-grep 回報的相對路徑以它為基準,同 _sample_abs)再對 root 取相對位置。"""
+     p = Path(f)
++    if root is not None and not p.is_absolute():
++        p = HERE / p
+     try:
+-        p = p.resolve().relative_to(HERE.resolve()) if p.is_absolute() else p
++        p = p.resolve().relative_to(Path(HERE if root is None else root).resolve()) if p.is_absolute() else p
+     except ValueError:
+         return ""
+     parts = p.parts
+     return parts[2] if len(parts) > 2 and parts[0] == "samples" and parts[1] == kind else ""
+ 
+ 
+ def good_cases(path):
+     n = 0
+     for f in Path(path).rglob("*.kt"):
+         if f.name.startswith((REVIEW_FP_PREFIX, CROSS_PREFIX)):
+@@ -2337,23 +2342,30 @@ def choice_pack_main(argv, sg):
+ 
+ 
+ # ── 告警規則包參數模式(--alert-pack)──────────────────────────────────────────
+ # [[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 1:Kotlin 以外語言的告警規則包(三級:rules 接閘、rules-review 覆核、rules-unwired 停放;
+ # 不開提示級)共用這支自檢,不另寫一支(兩份判準會漂,[[Systems/csharp規則包]] 的 WHY)。這個語言的值全部從命令列給;
+ # 不帶 --alert-pack 時這一段一行都不跑,Kotlin 整套自檢與 --choice-pack 不變(S21)。C# 的跑法(在工具鏈根目錄):
+ #   check.py --alert-pack --rules configs/ast-grep/csharp --id-prefix cs- --code-prefix SGC- --catalog skills/csharp-idioms/checks-catalog.md
+ #     --catalog-section 告警型錄 --skill skills/csharp-idioms/SKILL.md --fp-must-hit --require-ignores
+ ALERT_LEVELS = (("rules", "sgconfig.yml"), ("rules-review", "sgconfig-review.yml"), ("rules-unwired", "sgconfig-unwired.yml"))
+ ALERT_UNWIRED = "rules-unwired"
+-# --require-ignores 要每個規則檔的規則層 ignores 至少有這四項:.NET 的建置產物與產生碼不送掃(計劃 S22;
+-# 依據 https://ast-grep.github.io/reference/yaml.html 規則層 ignores;消費專案沒排除 obj/、bin/ 時它們會被當成改動送進來)
+-ALERT_REQUIRED_IGNORES = ("**/obj/**", "**/bin/**", "**/*.g.cs", "**/*.Designer.cs")
++# --require-ignores 要每個規則檔的規則層 ignores 至少有這八項:.NET 產生碼的檔名不送掃(計劃 S22;規則層 ignores 見
++# https://ast-grep.github.io/reference/yaml.html)。★只用檔名、不用目錄名★(代碼審 r1 c1):ast-grep 拿整條路徑比 glob,回合結束檢查傳的是絕對路徑,
++# **/obj/**、**/bin/** 會被任何一層祖先目錄命中——專案放在叫 bin 或 obj 的目錄底下時整條規則靜默失效。建置資料夾改靠消費專案的 .gitignore
++# (技能文件〈回合結束檢查〉的先決條件)。清單:Roslyn 認產生碼的檔名慣例(GeneratedCodeUtilities.IsGeneratedCodeFile:TemporaryGeneratedFile_ 開頭,
++# .designer、.generated、.g、.g.i 結尾;https://github.com/dotnet/roslyn/blob/main/src/Compilers/Core/Portable/SourceGeneration/GeneratedCodeUtilities.cs),
++# 加 .NET SDK 固定寫進 obj/ 的 <專案>.AssemblyInfo.cs、<目標框架>.AssemblyAttributes.cs。ast-grep 的 glob 分大小寫(Roslyn 不分;0.51.2 實跑),
++# 所以 designer 列兩種常見寫法;其他大小寫(例 .Generated.cs、.G.cs)不略過。
++ALERT_REQUIRED_IGNORES = ("**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs",
++                          "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs")
++ALERT_LEVEL_NAMES = {"rules": "接閘", "rules-review": "覆核", "rules-unwired": "停放"}   # 型錄「級別」欄與結果那一行的用詞
+ _ALERT_USAGE = ("用法:check.py --alert-pack --rules <規則包目錄> [--id-prefix <規則 id 前綴>] [--code-prefix <型錄代號前綴>] "
+                 "[--catalog <型錄檔> --catalog-section <節名>] [--skill <技能文件>] [--fp-must-hit] [--require-ignores] [--sg <ast-grep 路徑>] [--json]")
+ _ALERT_VALUED = ("--rules", "--id-prefix", "--code-prefix", "--catalog", "--catalog-section", "--skill")
+ _ALERT_FLAGS = ("--alert-pack", "--fp-must-hit", "--require-ignores", "--json")
+ 
+ 
+ def alert_load_rules(pack):
+     """告警規則包三級目錄的規則(讀法跟 Kotlin 整套同一套 _load_rule_dirs)。"""
+     return _load_rule_dirs(Path(pack), ALERT_LEVELS)
+ 
+@@ -2382,89 +2394,87 @@ def alert_ignores_problems(rules):
+     """--require-ignores:每條規則的規則層 ignores 缺 ALERT_REQUIRED_IGNORES 哪幾項。"""
+     probs = []
+     for r in rules:
+         miss = [g for g in ALERT_REQUIRED_IGNORES if g not in r.get("ignores", ())]
+         if miss:
+             probs.append((r["id"], "規則層 ignores 缺:" + "、".join(miss)))
+     return probs
+ 
+ 
+ def alert_catalog_problems(rules, text, section, code_prefix):
+-    """型錄〈section〉節的表對規則 → [(規則 id, 問題)];沒有那一節回 None(沒比對)。表頭要有「代號」「出處」兩欄(依欄名取欄),
+-    資料列是代號欄以 code_prefix 加數字開頭的列;每條規則的代號要有一列、那一列的出處欄不空。"""
+-    sec = _section(text or "", section)
+-    if sec is None:
+-        return None
++    """型錄〈section〉節的表對規則 → [(誰, 問題)]。讀表走共用的 section_table(切節、依欄名取欄、欄位數跟表頭不同的列報出來;
++    代碼審 r1 a1:原本自己切一遍、短列被吞掉),表頭要有「代號」「規則 id」「級別」「出處」四欄,資料列是代號欄以 code_prefix 加數字開頭的列。
++    沒有那一節算問題(--catalog-section 是呼叫端明給的,節名打錯不該靜默放行;r1 c3)。逐列:規則 id 要是規則檔裡有的、而且那條規則訊息開頭的
++    代號就是這一列的代號;級別要等於規則所在目錄對應的級(ALERT_LEVEL_NAMES);出處不空(r1 c5)。每條規則的代號要有一列。"""
+     row_re = r"^\|\s*" + re.escape(code_prefix or "") + (r"\d+\s*\|" if code_prefix else r"[A-Z]+-\d+\s*\|")
+-    hdr, herr = _table_header(sec, row_re, ("代號", "出處"), f"〈{section}〉")
+-    if herr:
+-        return [("<catalog>", herr)]
+-    src = {}
+-    for ln in sec.splitlines():
+-        if re.match(row_re, ln):
+-            c = _cells(ln)
+-            src.setdefault(c[hdr["代號"]], c[hdr["出處"]] if hdr["出處"] < len(c) else "")
+-    probs = []
++    hdr, rows, probs = section_table(text, section, row_re, ("代號", "規則 id", "級別", "出處"), section, "<catalog>")
++    if hdr is None:
++        return probs
++    have = {code for code, _c in rows} | {code for code, _why in probs}   # 欄位數不對的列 section_table 已經報了(誰=代號),不再重報「沒有這一列」
++    by_id = {r["id"]: r for r in rules}
++    code_of = {r["id"]: alert_rule_code(r, code_prefix) for r in rules}
++    for code, c in rows:
++        rid = c[hdr["規則 id"]].strip("`")
++        if rid not in by_id:
++            probs.append(("<catalog>", f"型錄 {code} 那一列寫的規則 id `{rid}` 規則檔裡沒有"))
++        elif code_of[rid] != code:
++            probs.append((rid, f"型錄 {code} 那一列寫的規則是 `{rid}`,但這條規則訊息開頭的代號是 {code_of[rid] or '(沒有代號)'}"))
++        else:
++            want, got = ALERT_LEVEL_NAMES[by_id[rid]["dir"]], c[hdr["級別"]]
++            if got != want:
++                probs.append((rid, f"型錄 {code} 那一列的級別寫「{got}」,規則檔在 {by_id[rid]['dir']}/(應為「{want}」)"))
++        if not c[hdr["出處"]]:
++            probs.append((rid if rid in by_id else "<catalog>", f"型錄 {code} 那一列的出處欄是空的"))
+     for r in rules:
+-        code = alert_rule_code(r, code_prefix)
+-        if code not in src:
+-            probs.append((r["id"], f"型錄〈{section}〉沒有 {code or '(沒有代號)'} 這一列"))
+-        elif not src[code]:
+-            probs.append((r["id"], f"型錄 {code} 那一列的出處欄是空的"))
++        if code_of[r["id"]] not in have:
++            probs.append((r["id"], f"型錄〈{section}〉沒有 {code_of[r['id']] or '(沒有代號)'} 這一列"))
+     return probs
+ 
+ 
+ def skill_problems(rules, text, id_prefix, code_prefix):
+-    """技能文件寫的型錄代號對規則檔 → [(誰, 問題)];文件文字是 None 回 None(沒比對)。計劃 S17:
++    """技能文件寫的型錄代號對規則檔 → [(誰, 問題)]。計劃 S17:
+     文件裡出現的代號(code_prefix 加數字)集合,要等於文件用「`規則 id`(型錄代號 X)」標註的那些規則在規則檔裡的代號集合;
+     標註的 id 要存在、標註的 X 要等於那條規則訊息開頭的代號。括號全形半形都認;X 照原樣取(寫成舊前綴或打錯字才比得出來)。
+-    沒標註是哪條規則的零散舊前綴(例 CS-48,選擇點型錄的列號)不算多寫的代號。"""
+-    if text is None:
+-        return None
++    沒標註是哪條規則的零散舊前綴(例 CS-48,選擇點型錄的列號)不算多寫的代號。
++    規則包裡每一條規則都要有標註(代碼審 r1 c5、t3:原本只比有標註的,整段標註拿掉也照過)。"""
+     code_of = {r["id"]: alert_rule_code(r, code_prefix) for r in rules}
+     pair_re = re.compile(r"`(" + re.escape(id_prefix) + r"[\w-]+)`[(\uff08]型錄代號[ \t]*([^)\uff09\s]+)[)\uff09]")
+     code_re = re.compile(r"(?<![A-Za-z0-9-])(" + (re.escape(code_prefix) + r"\d+" if code_prefix else r"[A-Z]+-\d+") + r")(?![\w-])")
+-    probs, expect = [], set()
++    probs, expect, tagged = [], set(), set()
+     for rid, code in pair_re.findall(text):
+         if rid not in code_of:
+             probs.append(("<skill>", f"寫了 `{rid}`(型錄代號 {code}),規則檔沒有這個 id"))
+             continue
++        tagged.add(rid)
+         expect.add(code_of[rid])
+         if code != code_of[rid]:
+             probs.append((rid, f"技能文件寫的型錄代號是 {code},規則訊息開頭是 {code_of[rid] or '(沒有代號)'}"))
+     # 「標註了的規則的代號都寫在文件裡」那一半不另查:標註的代號等於規則代號(上面那條)就一定寫在文件裡,另查是等價分支
+     for code in sorted(set(code_re.findall(text)) - expect):
+         probs.append(("<skill>", f"寫了 {code},但沒有一條規則被標成「`規則 id`(型錄代號 {code})」、或規則檔沒有這個代號"))
++    for rid in code_of:
++        if rid not in tagged:
++            probs.append((rid, f"技能文件沒有「`{rid}`(型錄代號 {code_of[rid] or '…'})」這個標註(規則包每條規則都要寫進技能文件)"))
+     return probs
+ 
+ 
+ def alert_scan(sg, pack, cfg, target):
+     """用告警規則包某一級的設定掃 target(檔或目錄)→ [(規則 id, 檔案路徑, 起始行)];掃描失敗回 None(不當成 0 命中)。"""
+     got = scan_ranges(sg, cfg, target, config_path=Path(pack) / cfg)
+     return None if got is None else [(rid, f, a) for rid, f, a, _b in got]
+ 
+ 
+ def _alert_files(d):
+     """樣本目錄底下的檔(不含點開頭的,例 .gitkeep);目錄不在回空清單。"""
+     return sorted(f for f in Path(d).rglob("*") if f.is_file() and not f.name.startswith(".")) if Path(d).is_dir() else []
+ 
+ 
+-def _alert_owner(f, good):
+-    """命中檔 → (絕對路徑, 它屬於哪條規則的好例:samples/good/<規則 id>/…)。ast-grep 報的路徑相對於掃描時的工作目錄(HERE)。"""
+-    p = Path(f)
+-    p = (p if p.is_absolute() else HERE / p).resolve()
+-    try:
+-        return p, p.relative_to(Path(good).resolve()).parts[0]
+-    except (ValueError, IndexError):
+-        return p, "<pack>"
+-
+-
+ def _alert_bad_good_present(sg, pack, rules):
+     """每條規則有壞例、用它那一級的設定掃至少命中一處;有好例(review-fp- 開頭的不算)。"""
+     probs = []
+     cfg_of = dict(ALERT_LEVELS)
+     bad, good = Path(pack) / "samples" / "bad", Path(pack) / "samples" / "good"
+     for r in rules:
+         rid, cfg = r["id"], cfg_of[r["dir"]]
+         got = alert_scan(sg, pack, cfg, bad / rid) if _alert_files(bad / rid) else False
+         if got is False:
+             probs.append((rid, "缺壞例樣本 samples/bad/" + rid))
+@@ -2487,28 +2497,28 @@ def _alert_good_problems(sg, pack, fp_must_hit):
+     probs, fp_hit = [], set()
+     good = Path(pack) / "samples" / "good"
+     if not good.is_dir():
+         return probs
+     for d, cfg in ALERT_LEVELS:
+         got = alert_scan(sg, pack, cfg, good)
+         if got is None:
+             probs.append(("<pack>", f"{cfg} 掃 samples/good 跑不起來"))
+             continue
+         for rid, f, line in got:
+-            p, owner = _alert_owner(f, good)
++            p = Path(_sample_abs(f))
+             if p.name.startswith(REVIEW_FP_PREFIX) and _alert_fp_exempt(d, fp_must_hit):
+                 fp_hit.add(p)
+                 continue
+-            probs.append((owner, f"好例 {p.name} 第 {line} 行被 {rid} 命中({cfg})"))
++            probs.append((_sample_owner(f, "good", pack) or "<pack>", f"好例 {p.name} 第 {line} 行被 {rid} 命中({cfg})"))
+     for f in _alert_files(good) if fp_must_hit else ():
+         if f.name.startswith(REVIEW_FP_PREFIX) and f.resolve() not in fp_hit:
+-            probs.append((_alert_owner(f, good)[1], f"{f.name} 以 {REVIEW_FP_PREFIX} 開頭卻沒被停放級命中(誤報修好了就改回一般好例的檔名)"))
++            probs.append((_sample_owner(f, "good", pack) or "<pack>", f"{f.name} 以 {REVIEW_FP_PREFIX} 開頭卻沒被停放級命中(誤報修好了就改回一般好例的檔名)"))
+     return probs
+ 
+ 
+ def _alert_level_problems(sg, pack, rules):
+     """各級設定掃全部壞例,只能出現自己那一級目錄裡的規則(接閘設定不會載到停放級)。"""
+     probs = []
+     bad = Path(pack) / "samples" / "bad"
+     by_dir = {d: {r["id"] for r in rules if r["dir"] == d} for d, _cfg in ALERT_LEVELS}
+     for d, cfg in ALERT_LEVELS:
+         got = alert_scan(sg, pack, cfg, bad) if bad.is_dir() else []
+@@ -2519,41 +2529,56 @@ def _alert_level_problems(sg, pack, rules):
+         if extra:
+             probs.append((cfg, f"載到不屬於 {d}/ 的規則:{'、'.join(extra)}"))
+     return probs
+ 
+ 
+ def alert_sample_problems(sg, pack, rules, fp_must_hit):
+     """要 ast-grep 的那幾件(壞例好例在不在、壞例命中、好例不命中與 review-fp- 規矩、各級設定載到的規則跟目錄一致)。"""
+     return [*_alert_bad_good_present(sg, pack, rules), *_alert_good_problems(sg, pack, fp_must_hit), *_alert_level_problems(sg, pack, rules)]
+ 
+ 
++def _alert_read(path, tag, what):
++    """讀 --catalog、--skill 明給的檔 → (全文, None) 或 (None, (tag, 問題))。明給卻不在、不是 UTF-8 都算問題(代碼審 r1 c3、c4:
++    原本技能文件不在只印「沒比對」放行,非 UTF-8 噴 traceback);報法照 template_problems 讀範本檔那一段。"""
++    if not Path(path).is_file():
++        return None, (tag, f"{what}不在:{path}")
++    try:
++        return Path(path).read_text(encoding="utf-8"), None
++    except UnicodeDecodeError as e:
++        return None, (tag, f"{what}不是 UTF-8:第 {e.start} 個位元組讀不了({e.reason})")
++
++
+ def alert_pack_problems(sg, pack, *, id_prefix, code_prefix, catalog=None, section=None, skill=None, fp_must_hit=False, require_ignores=False):
+-    """--alert-pack 整包自檢 → (規則清單, [(誰, 問題)], {"catalog": 比對了沒, "skill": 比對了沒})。"""
++    """--alert-pack 整包自檢 → (規則清單, [(誰, 問題)], {"catalog": 比對了沒, "skill": 比對了沒})。
++    catalog、skill 不給就不比那一邊;明給了卻比不成(檔不在、不是 UTF-8、型錄沒有 section 那一節)算問題,不是「沒比對」放行。"""
+     _TIMED_OUT[0] = False
+     rules = alert_load_rules(pack)
+     probs = [] if rules else [("<pack>", "一條規則都沒讀到(rules/、rules-review/、rules-unwired/ 都是空的?)")]
+     probs += alert_rule_problems(rules, id_prefix, code_prefix)
+     if require_ignores:
+         probs += alert_ignores_problems(rules)
+     probs += alert_sample_problems(sg, pack, rules, fp_must_hit)
+-    compared = {"catalog": False, "skill": False}
++    compared = {"catalog": False, "skill": False}   # 真的比到了才是 True:沒給、檔不在、讀不了、型錄沒有那一節都是 False(後三種同時算問題)
+     if catalog is not None:
+-        if not Path(catalog).is_file():
+-            probs.append(("<catalog>", f"型錄檔不在:{catalog}"))
++        text, err = _alert_read(catalog, "<catalog>", "型錄檔")
++        if err:
++            probs.append(err)
+         else:
+-            cp = alert_catalog_problems(rules, Path(catalog).read_text(encoding="utf-8"), section, code_prefix)
+-            compared["catalog"] = cp is not None
+-            probs += cp or []
++            probs += alert_catalog_problems(rules, text, section, code_prefix)
++            compared["catalog"] = _section(text, section) is not None
+     if skill is not None:
+-        sp = skill_problems(rules, Path(skill).read_text(encoding="utf-8") if Path(skill).is_file() else None, id_prefix, code_prefix)
+-        compared["skill"] = sp is not None
+-        probs += sp or []
++        text, err = _alert_read(skill, "<skill>", "技能文件")
++        if err:
++            probs.append(err)
++        else:
++            probs += skill_problems(rules, text, id_prefix, code_prefix)
++            compared["skill"] = True
+     uniq = list(dict.fromkeys(probs))
+     return rules, uniq, compared
+ 
+ 
+ def _alert_args(argv):
+     """--alert-pack 的參數 → ({參數: 值}, None) 或 (None, 錯誤訊息)。缺 --rules、同一個參數給兩次、前綴組合等於 Kotlin 預設、
+     --catalog 與 --catalog-section 沒成對、規則包目錄不在、跟 --choice-pack 一起給都算錯。"""
+     vals = {}
+     for name in _ALERT_VALUED:
+         got, err = _argv_values(argv, name)
+@@ -2568,55 +2593,51 @@ def _alert_args(argv):
+         (vals["--rules"] is None, "--rules 要給(規則包目錄)"),
+         ((vals["--id-prefix"], vals["--code-prefix"]) == (ALERT_KT_ID_PREFIX, None),
+          "--alert-pack 是給 Kotlin 以外的語言用的(--id-prefix、--code-prefix 至少一個跟 Kotlin 預設不同);Kotlin 用不帶參數的整套自檢"),
+         ((vals["--catalog"] is None) != (vals["--catalog-section"] is None), "--catalog 與 --catalog-section 要一起給"),
+     ) if bad), None)
+     if why is None and not Path(vals["--rules"]).is_dir():
+         why = f"--rules 指的目錄不在:{vals['--rules']}"
+     return (None, why) if why else (vals, None)
+ 
+ 
+-def _alert_report(argv, vals, rules, probs, compared):
++def _alert_report(argv, rules, probs, compared):
+     """印 --alert-pack 的結果 → 離開碼(0 通過、1 有問題)。"""
+     counts = {d: sum(1 for r in rules if r["dir"] == d) for d, _cfg in ALERT_LEVELS}
+     if "--json" in argv:
+         print(json.dumps({"rules": len(rules), "levels": counts, "compared": compared, "problems": probs}, ensure_ascii=False))
+         return 1 if probs else 0
+     for who, why in probs:
+         print(f"{who}: {why}")
+-    if vals["--catalog"] is not None and not compared["catalog"] and Path(vals["--catalog"]).is_file():
+-        print(f"(型錄沒有〈{vals['--catalog-section']}〉節:代號對型錄沒比對)")
+-    if vals["--skill"] is not None and not compared["skill"]:
+-        print("(技能文件不在:代號對技能文件沒比對)")
+     if probs:
+         print(f"問題 {len(probs)} 個")
+         return 1
+-    lv = "、".join(f"{name} {counts[d]}" for name, (d, _cfg) in zip(("接閘", "覆核", "停放"), ALERT_LEVELS, strict=True))
++    lv = "、".join(f"{ALERT_LEVEL_NAMES[d]} {counts[d]}" for d, _cfg in ALERT_LEVELS)
+     print(f"告警規則包自檢通過:{len(rules)} 條規則({lv})")
+     return 0
+ 
+ 
+ def alert_pack_main(argv, sg):
+     """--alert-pack 的命令列:參數驗證(_alert_args,錯了 → 2 並印用法)、找 ast-grep(找不到 → 2,不印通過)、跑 alert_pack_problems。
+     離開碼:0 通過、1 有問題(含掃描失敗)、2 參數錯或沒裝 ast-grep。"""
+     vals, why = _alert_args(argv)
+     if why:
+         print(f"{why}\n{_ALERT_USAGE}", file=sys.stderr)
+         return 2
+     sg_c = sg or shutil.which("ast-grep")   # 不退去找 sg:Linux 上 sg 是切換群組的系統工具
+     if not sg_c or not os.access(sg_c, os.X_OK):
+         print("找不到 ast-grep(帶 --sg <路徑>,或裝 ast-grep 0.51 以上):樣本沒驗到,不算檢查過", file=sys.stderr)
+         return 2
+     rules, probs, compared = alert_pack_problems(
+         sg_c, Path(vals["--rules"]).resolve(), id_prefix=vals["--id-prefix"], code_prefix=vals["--code-prefix"], catalog=vals["--catalog"],
+         section=vals["--catalog-section"], skill=vals["--skill"], fp_must_hit="--fp-must-hit" in argv, require_ignores="--require-ignores" in argv)
+-    return _alert_report(argv, vals, rules, probs, compared)
++    return _alert_report(argv, rules, probs, compared)
+ 
+ 
+ _PACK_MODES = (("--alert-pack", alert_pack_main), ("--choice-pack", choice_pack_main))   # 別的語言的參數模式;--alert-pack 先認(兩個一起給由它報錯)
+ 
+ 
+ def main(argv):
+     sg, err = sg_arg(argv)
+     if err:
+         print(err, file=sys.stderr)
+         return 2
+diff --git a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+index d5a4fb161..7fe9c6802 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/csharp規則包.md
+@@ -52,54 +52,56 @@ summary: |-
+   PITFALL:條件存取那一列沿用 Kotlin 的錨點時產不出任何候選,而且沒有警告 [出處:[[Projects/CSharp選擇點回指_計劃]] 設計審第三輪] [根因:C# 的規則命中的是整個條件存取運算式,沒法直接命中問號加點那兩個字元] [修法:另立「條件存取符」錨點,從接收者結尾往後找第一個問號加點、原地換掉;中間夾註解時定位不到、不產生候選,自檢會回報] [test:t_cs_choice_edits]
+   PITFALL:專案把警告或分析器升成錯誤時,幾種形狀的壞法編不過:可空警告當錯誤時 CS-50、CS-51、CS-67、CS-68 各一個候選(CS8619、CS8602);`q = q.Include(x => x.L);` 拿掉剩 `q = q;`(CS1717),同形有 CS-48、CS-64、CS-65、CS-52 [出處:[[Projects/CSharp型錄與業務選擇點_計劃]]〈不做〉第二條,cf 探針實測] [根因:C# 這一版不做合批編譯、不自動換候選,挑到會編不過的候選就整行跑不出結果] [修法:記成「壞法編不過」交人放行,不改規則;型錄說明段寫明「警告當錯誤」的形狀與放行寫法] [test:t_cs_choice_biz_rows_wellformed]
+   PITFALL:列舉成員寫在 switch 的標籤或分支樣式上、兄弟成員也在同一個 switch 時,CS-61、CS-62、CS-63、CS-75 換了會編不過(CS8510;重複的 case 標籤是 CS0152) [出處:[[Projects/CSharp型錄與業務選擇點_計劃]]〈不做〉第三條,cf 探針實測 CS8510] [根因:規則只認成員存取、不看是不是在 switch 標籤裡;要收窄得連同族的第一批 CS-41 到 CS-44 一起改] [修法:寫進型錄已知限制,記成壞法編不過交人] [test:t_cs_choice_biz_rows_wellformed]
+   PITFALL:等價的壞法會存活:CS-62 在外面沒有交易時(最外層)、CS-50 換 `SingleOrDefaultAsync` 與 CS-67 換 `SingleAsync` 用在主鍵查詢時,行為跟原寫法相同 [出處:[[Projects/CSharp型錄與業務選擇點_計劃]]〈實務隱患〉等價與存活的處置成本] [根因:語法樹沒有型別與執行情境,分不出外層有沒有交易、查詢條件是不是主鍵] [修法:放行理由寫「等價」;型錄那幾列「為什麼行為不同」欄寫明] [test:t_cs_choice_biz_rows_wellformed]
+   WHY:乾節點 CA-1 認 Serilog 記錄呼叫看語法樹欄位(成員名、接收者、最多四段 ForContext 呼叫鏈,`Write` 要第一個引數是 `LogEventLevel` 的成員,可帶命名空間),不用整段字面正則;`Write(level, …)`、`Write(logEvent)`、五段以上的鏈不收,方向是多挑 [出處:代碼審 code-CSharp選擇點回指b r3 u1、b3(governance/review-reports/code-CSharp選擇點回指b/r3-intake.md);取捨與事故經過的 PITFALL 依認家規則放在 [[Systems/規格閘]]] [因:字面正則對巢狀泛型、兩層括號、字串裡的分號與右括號、鏈中間的註解都會漏;語法樹沒有型別,分不出變數等級的 Write 是不是 Serilog] [不選:遞迴的工具規則(500 段以上的鏈讓 ast-grep 0.51.2 堆疊溢位、整批掃描失敗,2026-12-07 實測);把 Write 一律算記錄(會蓋掉 log.Write(stream) 這類寫檔呼叫)] [test:t_cs_choice_fix6_serilog_arid_structure]
+   SEE:[[Projects/CSharp選擇點回指_計劃]] [[Systems/kotlin規則包]] [[Systems/規格閘]] [[Systems/guard-kill]] [[Systems/test-profile-multiplatform]]
+   RULE:C# 告警規則包的停放級或覆核級規則,樣本外誤報一成以下而且判到 10 處以上才升接閘;接閘級量到誤報超過一成就降回停放 [依據:審計] [since:2026-12-07] [retire:when-gone:configs/ast-grep/csharp/sgconfig.yml] [confirmed:2026-12-07] [applies:configs/ast-grep/csharp/] [出處:[[Projects/規則包覆核兩級接新增告警閘_計劃]] d3;[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 3]
+   WHY:C# 告警規則包首批四條只把 cs-empty-catch(SGC-1)放接閘,async void(SGC-2)、.Result(SGC-3)、交易 Suppress(SGC-5)三條停放 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 3、要人裁第 2 項 A 案] [因:空 catch 是唯一在樣本外量過、調參後命中都是真空 catch 的;另三條不是誤報多(.Result 抽 14 筆幾乎全是同名屬性)、就是還沒量過] [不選:四條全接閘(冤枉人);四條全停放(第一版接上卻一條都不擋)] [代價:新版空 catch 規則只抓一般型別,落地後要重量(REVISIT 2027-03-05)] [test:t_csharp_rulepack_samples]
+   PITFALL:規則包某一級的設定指到不存在的規則目錄時,ast-grep 報錯結束(rc 6)、整次掃描沒有結果;目錄在、沒有規則檔才回 0 筆 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]]〈實測〉P4] [根因:ast-grep 0.51 的 ruleDirs 要目錄存在,git 又不留空目錄,新 clone 的覆核級目錄會不見] [修法:空的級別目錄放 .gitkeep(rules-review/.gitkeep);自檢把掃描失敗當問題、不當 0 命中] [test:t_csharp_rulepack_unwired_dir]
+   PITFALL:消費專案 lint.json 宣告 C# 包的 sgconfig-unwired.yml 或 sgconfig-review.yml 也會通過回合結束的白名單,停放級規則就被接上閘 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 4、要人裁第 5 項] [根因:白名單只看 --config 在工具鏈 configs/ast-grep/ 底下,不看是哪一份設定(Kotlin 包也一樣)] [修法:技能檔範本只給 sgconfig.yml、文件寫明不要接另兩份;改閘要兩包一起,現況由測試釘住] [test:t_lint_new_allowlist_csharp_same_dir_configs]
++  PITFALL:規則層 ignores 用目錄名(**/obj/**、**/bin/**)時,專案放在祖先目錄叫 bin 或 obj 的地方,整條規則一筆都不報、閘靜默放行 [出處:代碼審 code-CSharp規則包地基 r1 c1(governance/review-reports/code-CSharp規則包地基/r1-intake.md)] [根因:ast-grep 拿整條路徑比 glob,回合結束檢查傳的是絕對路徑,每一層祖先目錄都會被比] [修法:ignores 只列產生碼的檔名(Roslyn 認產生碼的檔名慣例加 SDK 寫進 obj/ 的兩種),建置資料夾靠消費專案的 .gitignore;ast-grep 的 glob 分大小寫,designer 兩種寫法都列] [test:t_csharp_rulepack_ignores_filename_only]
++  REVISIT:2027-06-07 C# 告警包規則數破百時,自檢改成每級掃一次整個樣本目錄再按規則分組(現在每條規則各開一次 ast-grep,300 條 39 秒)
+ verified_by:
+   - "[[Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門]]"
+   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
+ ---
+ # csharp規則包
+ 
+ > 白話:改動選擇點([[Projects/改動選擇點都要有需求守住_計劃]])對 C# 用的兩樣東西——一張「這種寫法可以換成哪幾種壞寫法」的表(型錄),與一包用語法樹找出這些寫法在哪裡的規則(規則包)。這一篇另外說明工具裡那張「語言表」:選擇點對每個語言各自怎麼做,都查它。來源計劃:[[Projects/CSharp選擇點回指_計劃]]。
+ 
+ ## 檔案與分工
+ 
+ - `skills/csharp-idioms/checks-catalog.md`:型錄,有選擇點要讀的兩節〈選擇點表〉〈乾節點規則〉,給審查參考、不接閘的〈情境決策表〉(`D-1` 到 `D-16`,業務情境;第二批各列的「對應決策表」欄指到重疊的 `D-` 列),加上告警規則包各條代號對照的〈告警型錄〉(`SGC-` 代號,見下面告警規則包那條)。壞法(候選樣板、型別前提、錨點)以它為單一來源;列號只准往後加,撤掉的列號記在表格前面那一行「已撤列號」。
+ - `configs/ast-grep/csharp-choice/sgconfig.yml`(設定檔)、`configs/ast-grep/csharp-choice/rules-choice/` 底下依類別分檔的選擇點規則(`ror.yml` 比較與相等、`lcr.yml` 邏輯、`uoi.yml` 前綴否定、`aor.yml` 算術、`sbr.yml` 刪陳述、`nul.yml` 空值處理、`api.yml` API 兄弟寫法;第二批 `CS-48` 起的業務寫法也照類別放,API 類進 `api.yml`、SBR 類 `CS-53`、`CS-54`、`CS-72` 進 `sbr.yml`,不另開業務主題的檔,新樣本是 `choice-batch2.cs`)、`configs/ast-grep/csharp-choice/rules-arid/arid.yml`(乾節點)、`configs/ast-grep/csharp-choice/rules-syntax/error.yml`(語法錯誤):規則包。規則只負責「命中哪個語法節點、帶回哪些運算元」,規則 id 等於型錄列號;換成什麼不寫在規則裡。語法錯誤規則另收語法樹會剖錯的形狀,命中範圍內的選擇點略過(少檢查的方向)。
+ - `configs/ast-grep/csharp-choice/samples/`:樣本。每一列至少一筆命中與一筆不中,標記寫在行尾註解裡,自檢拿真的語法樹工具掃過核對。分七支:`choice-batch2.cs`(第二批 CS-48 起的業務寫法各列,資料存取、外呼韌性、權限、金額、交易、快取等形狀,見 [[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 1–4)、`choice.cs`(運算子、空值、刪陳述各列)、`api.cs`(API 兄弟寫法)、`api-guards.cs`(API 列的位置限定,逐列各放)、`arid.cs`(乾節點)、`error.cs`(語法樹會剖錯的形狀)、`broken.cs`(文法不認得的語法;故意編不過,另放一支免得剖壞別的樣本)。樣本只求剖得出語法樹,不求編得過。
+ - `skills/csharp-idioms/SKILL.md`:C# 慣例 skill。跟型錄同資料夾所以歸這一篇管;它的〈選擇點〉節是給消費專案看的設定與注意事項,內容變了(開跑前檢查擋什麼、哪些情形記跑不出結果、哪些檔不挑)要跟著改。
+-- `configs/ast-grep/csharp/`:C# 告警規則包([[Projects/CSharp規則包地基與回合結束檢查_計劃]]),消費專案在 `.lumos/lint.json` 的 `cs` 鍵宣告它,回合結束檢查與推送前的新增告警閘會擋新增的告警(接法寫在 `skills/csharp-idioms/SKILL.md` 的〈回合結束檢查〉)。三級各一份設定:`sgconfig.yml` 只載 `rules/`(接閘,首批只有 `configs/ast-grep/csharp/rules/cs-empty-catch.yml`)、`sgconfig-review.yml` 載 `rules-review/`(覆核,目前空的,放 `.gitkeep` 讓目錄存在)、`sgconfig-unwired.yml` 載 `rules-unwired/`(停放:`configs/ast-grep/csharp/rules-unwired/cs-async-void.yml`、`configs/ast-grep/csharp/rules-unwired/cs-task-result.yml`、`configs/ast-grep/csharp/rules-unwired/cs-transactionscope-suppress-in-async.yml`)。一條規則一個檔、id 等於檔名、id 用 `cs-` 開頭;訊息開頭是型錄〈告警型錄〉的代號 `[SGC-n]`,不超過 120 字;每個規則檔都帶規則層 `ignores`(`obj/`、`bin/`、`.g.cs`、`.Designer.cs`)。樣本放 `samples/bad|good/<規則 id>/`,好例裡 `review-fp-` 開頭的檔是停放級已知誤報的形狀,一定要被停放級命中;樣本照第 2 層的樣本排除不當產品碼掃、不用有家。這個目錄不放自檢程式。
++- `configs/ast-grep/csharp/`:C# 告警規則包([[Projects/CSharp規則包地基與回合結束檢查_計劃]]),消費專案在 `.lumos/lint.json` 的 `cs` 鍵宣告它,回合結束檢查與推送前的新增告警閘會擋新增的告警(接法寫在 `skills/csharp-idioms/SKILL.md` 的〈回合結束檢查〉)。三級各一份設定:`sgconfig.yml` 只載 `rules/`(接閘,首批只有 `configs/ast-grep/csharp/rules/cs-empty-catch.yml`)、`sgconfig-review.yml` 載 `rules-review/`(覆核,目前空的,放 `.gitkeep` 讓目錄存在)、`sgconfig-unwired.yml` 載 `rules-unwired/`(停放:`configs/ast-grep/csharp/rules-unwired/cs-async-void.yml`、`configs/ast-grep/csharp/rules-unwired/cs-task-result.yml`、`configs/ast-grep/csharp/rules-unwired/cs-transactionscope-suppress-in-async.yml`)。一條規則一個檔、id 等於檔名、id 用 `cs-` 開頭;訊息開頭是型錄〈告警型錄〉的代號 `[SGC-n]`,不超過 120 字;每個規則檔都帶同一份規則層 `ignores`,只列產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`、`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾),不列 `obj/`、`bin/` 這種資料夾名(原因見摘要的 PITFALL);建置資料夾靠消費專案的 `.gitignore`。樣本放 `samples/bad|good/<規則 id>/`,好例裡 `review-fp-` 開頭的檔是停放級已知誤報的形狀,一定要被停放級命中;樣本照第 2 層的樣本排除不當產品碼掃、不用有家。這個目錄不放自檢程式。
+ - 讀表與自檢的程式不在這裡:兩個語言共用 [[Systems/kotlin規則包]] 的那支自檢程式(選擇點走 `--choice-pack`、告警規則包走 `--alert-pack` 兩種參數模式),這一篇不另有一份。掃描、挑壞法、要不要求的判定在 [[Systems/規格閘]];跑壞法的執行核心與 C# 專屬的跑法在 [[Systems/guard-kill]]。
+ 
+ ## 自檢
+ 
+ 改型錄或規則包之後跑這一條,要「問題 0 個」(2026-12-06 實跑:選擇點表 69 列,乾節點規則 3 列,問題 0 個):
+ 
+ ```
+ python3.14 configs/ast-grep/kotlin-android/check.py --choice-pack --catalog skills/csharp-idioms/checks-catalog.md --rules configs/ast-grep/csharp-choice --choice-prefix CS- --arid-prefix CA- --sample-ext .cs --first 'CS-1=$A >= $B' --first 'CS-2=$A <= $B' --first 'CS-3=$A > $B' --first 'CS-4=$A < $B'
+ ```
+ 
+ `--first` 那四項是「比較列挑到時哪個候選排第一」的對照表(邊界互換),正式的值放在語言表 C# 那一列;手跑自檢時要照抄一份傳進去,兩邊不一致時以語言表為準、把這裡的命令改掉。要裝 ast-grep。
+ 
+ 改告警規則包(`configs/ast-grep/csharp/`)、型錄〈告警型錄〉或技能檔提到規則代號的地方之後跑這一條,要印「告警規則包自檢通過」(2026-12-07 實跑:4 條規則,接閘 1、覆核 0、停放 3):
+ 
+ ```
+ python3.14 configs/ast-grep/kotlin-android/check.py --alert-pack --rules configs/ast-grep/csharp --id-prefix cs- --code-prefix SGC- --catalog skills/csharp-idioms/checks-catalog.md --catalog-section 告警型錄 --skill skills/csharp-idioms/SKILL.md --fp-must-hit --require-ignores
+ ```
+ 
+-它查:id 不重複、`cs-` 開頭、等於檔名;嚴重度對目錄(`rules/` 只收 error、warning,`rules-review/` 只收 info,`rules-unwired/` 各級);訊息以 `[SGC-n]` 開頭、有分號與「改用/改成」、不超過 120 字;每條規則壞例至少中一處、好例三級都不中(`review-fp-` 的規矩見上);三級設定載到的規則跟目錄一致;規則層 `ignores` 帶齊;型錄〈告警型錄〉每條代號有一列、出處不空;技能檔寫的「`規則 id`(型錄代號 SGC-n)」跟規則檔一致。沒裝 ast-grep 以 2 結束、掃描失敗以 1 結束,都不印通過。
++它查:id 不重複、`cs-` 開頭、等於檔名;嚴重度對目錄(`rules/` 只收 error、warning,`rules-review/` 只收 info,`rules-unwired/` 各級);訊息以 `[SGC-n]` 開頭、有分號與「改用/改成」、不超過 120 字;每條規則壞例至少中一處、好例三級都不中(`review-fp-` 的規矩見上);三級設定載到的規則跟目錄一致;規則層 `ignores` 八項檔名帶齊;型錄〈告警型錄〉每條代號有一列、每列欄位數跟表頭一樣、「規則 id」就是規則檔裡那條規則、「級別」等於規則所在目錄、出處不空;技能檔寫的「`規則 id`(型錄代號 SGC-n)」跟規則檔一致,而且規則包每條規則都要有這個標註。`--catalog`、`--skill` 明給的檔不在或不是 UTF-8、`--catalog-section` 明給的節型錄裡沒有,都算問題(以 1 結束),不會印「沒比對」放行。沒裝 ast-grep 以 2 結束、掃描失敗以 1 結束,都不印通過。
+ 
+ ## 語言表各欄位為什麼這樣分
+ 
+ 語言表(`_CHOICE_LANGS`,在選擇點程式旁;家是 [[Systems/規格閘]])以語言為鍵,Kotlin 一列、C# 一列,是選擇點這條鏈唯一的語言來源。欄位的值看程式;這裡記的是分組的理由。
+ 
+ | 組 | 放什麼 | 為什麼放語言表 |
+ |---|---|---|
+ | 身分與宣告 | 對應的測試平台 profile 名、訊息裡的語言名、宣告怎麼判、手動入口是不是無條件算 | 選擇點的語言跟「哪個測試平台守它」是一對一;C# 要專案明寫才算宣告、Kotlin 照舊無條件,這個差別是語言的屬性,不是各入口各寫一次的條件 |
+ | 型錄與規則包 | 型錄路徑與覆寫用的環境變數、規則包設定檔、選擇點與乾節點的列號前綴、排第一對照表、要不要每個比較列都有對照項、候選能不能補匯入 | 一次語法樹呼叫只能帶一個規則包,所以每個語言各掃一次;掃描輸出靠列號前綴歸類,前綴不屬於這個語言就算表壞 |
+ | 掃描讀檔 | 暫存檔副檔名、剝註解與字串的做法、要不要嚴格照 UTF-8 解、不算改到的行首樣式、測試檔的額外判法、自動產生的檔的判法、判讀材料的宣告樣式與圍欄語言名、外層宣告的取法 | 這些是「這個語言的原始檔長什麼樣」;寫成欄位,Kotlin 那一列填現況的值就逐字不變 |
+diff --git a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+index 81abe5a68..3afb27d4c 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/kotlin規則包.md
+@@ -107,20 +107,21 @@ summary: |-
+   PITFALL:選擇點樣本測試只照列號與檔名篩 choice_sample_problems 的問題時,規則寫壞到 ast-grep 整批跑不起來,回報的列號是 <choice-samples>、被篩掉,測試靜默變綠 [出處:2026-11-22 第三批實作自我改壞(C-53 的 finally 排除改成未知節點種類,t_choice_samples_batch3 照綠)] [根因:篩選條件沒收 <choice-samples> 那一筆] [修法:篩選另收列號是 <choice-samples> 的問題] [同族:t_choice_samples_batch2 的 _cb2_s6_filter 同樣沒收,回頭條件見下一行] [test:t_choice_samples_batch3]
+   REVISIT:2026-12-22 補 t_choice_samples_batch2 在 ast-grep 整批跑不起來時會靜默綠的洞(改成列號不是 C- 開頭的那筆也算紅,同 t_choice_samples_batch3 的做法)
+   WHY:選擇點的等級表 CHOICE_TIERS 寫死在 check.py、緊鄰 CHOICE_CATEGORIES,choice_tables 交出的表多一個 tiers 鍵,自檢(鍵兩邊一一對上、值只准 int 1 到 3,布林值與字串都算錯)跟「列的類別不在詞表內」同一個慣例、有問題整張表判壞 [出處:[[Projects/選擇點挑法易混淆寫法優先_計劃]] 設計審 r1、r2 邊界席] [因:類別與等級要互擋,值壞了那一類會靜默掉到別級;型錄加等級欄等於第二個等級來源] [不選:型錄表格加等級欄] [test:t_choice_tables_tier_mismatch_reported]
+   WHY:選擇點表第五批(Android 業務寫法,C-56~C-71)收 Android 框架的業務選擇——rememberSaveable 換 remember、Room OnConflictStrategy、popUpTo/popBackStack 的 inclusive、launchSingleTop、WorkManager 同名工作政策(一次性與週期各三列)、doWork 裡 Result.retry() 與 Result.failure() 互換——只收 2026-12-01 調研分級高、在 Robolectric 本機測試實測兩種寫法都編得過且分得出的 7 組;同時翻案第二批「remember 與 rememberSaveable 單元測試分不出」的不收理由(StateRestorationTester 分得出),只收 rememberSaveable → remember 方向(反方向存不進 Bundle 的型別會在儲存時崩潰);規則都用到 has,全部外包雙重否定(inclusive 巢狀 200 層正寫約 66MB、包了 192450 位元組;doWork 500 行正寫約 23MB、包了 284476 位元組(2026-12-01 代碼審 r1 後用真規則重量)) [出處:[[Projects/選擇點表Android業務寫法_計劃]]] [因:分帳本 Android 實驗最常碰到的業務決定(畫面狀態要不要存、主鍵衝突、返回堆疊)表裡一列都沒有,AI 自己做的選擇測試守不住也沒人問] [不選:MDroid+ 那類故障注入算子(拿掉權限、塞 null 不是兩邊都合法的業務選擇);調研分級中低的 14 組(REVISIT 再看)] [test:t_choice_samples_batch5]
+   WHY:TEST-27 改由推送前 test-guard 的 tq/no-assertion 守、撤掉提示級 kt-test-no-assertion;TEST-39~42 通電批次寫推送前 test-guard,check.py 的 tq_wiring_problems 驗規則 id 在 _TG_WHY [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:提示級規則預設不接任何閘,test-guard 推送前會擋]
+   WHY:CHOICE_KILL_HINTS(存活提示「怎麼殺掉它」每類一句)跟 CHOICE_TIERS 同一種寫法:鍵跟 CHOICE_CATEGORIES 一一對上、值是非空字串,choice_tables 自檢(_choice_hint_problems)對不上就把整張選擇點表判壞、choice-points 與 choice-kill 照既有慣例擋下;choice_tables 多輸出 hints,lumos 讀表同 tiers 那條路 [出處:[[Projects/選擇點存活分得開的輸入_計劃]] 範圍 1] [因:提示表壞了不該靜默少印一類] [test:t_choice_kill_hints_table]
+   WHY:[2026-12-05 [[Projects/選擇點變異回報修補_計劃]]]check.py 的 CHOICE_FIRST_CAND({列號: 那一列某個候選樣板},現在是 C-1 到 C-4 的邊界互換)經 choice_tables 交出 first;自檢(_choice_first_cand)放在讀完列之後,只對「表裡有、類別是 ROR」的鍵驗值要是那一列候選之一,不是就整張表判壞(同 CHOICE_TIERS);表裡沒有(撤列、合成型錄)或不是 ROR 的鍵不起作用、不回報;型錄〈選擇點表〉說明段補一句指到常數 [出處:設計審 design-選擇點變異回報修補 r1 邊界、通才席] [因:只看常數本身的自檢會讓撤列或只帶別類的合成型錄整張表判壞] [不選:型錄表格加一欄(要動全部列與 section_table 欄位)] [test:t_choice_tables_first_cand_problems]
+   WHY:型錄自檢程式的讀表函式改成收參數(型錄路徑、列號前綴、規則包目錄、排第一對照表),Kotlin 與 C# 共用同一個引擎,C# 的規則與型錄另放一個目錄;Kotlin 不帶參數時的結果不變,模組載入時不讀 C# 型錄 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 4] [因:C# 型錄的列號前綴、樣本副檔名與額外檢查(需補的 import 一律是無)跟 Kotlin 不同,但表格格式與自檢項目相同,另寫一支會兩邊漂] [不選:替 C# 另寫一支自檢程式] [test:t_cs_choice_catalog_isolated]
+   WHY:[2026-12-06 [[Projects/新專案骨架首推正規路_計劃]]]刪陳述規則 C-18(sbr.yml)的不刪清單多兩支:直接寫在覆寫函式本體的 super.on<大寫開頭>(…),以及直接寫在覆寫 onCreate 本體裡、沒有接收者的 setContent、setContentView、enableEdgeToEdge;父鏈只看直接父層(statements → function_body → 帶 override 的 function_declaration),區域函式、lambda 裡的同名呼叫、非覆寫的同名 onCreate 裡的 setContentView、覆寫函式裡帶接收者的 x.onResume() 照產生刪除壞法(樣本逐行釘),引數與 lambda 內部照掃。分工規則:靠名稱認出、呼叫內部也不值得變異的放乾節點列(整個呼叫判乾),只有刪掉這個呼叫沒意義、內部要照掃的放 C-18 不刪清單(只停用刪除);型錄〈乾節點規則〉說明段寫明。樣本 samples/android-boilerplate.kt [出處:2026-12-03 新 Android 小專案實驗 T7;設計審 design-新專案骨架首推正規路 r1] [因:空白 Activity 範本的 super.onCreate、enableEdgeToEdge、setContent 被當成選擇點要人逐行交代] [不選:加乾節點列(setContent 整個呼叫判乾會連 lambda 裡整棵畫面程式不產生壞法);只看名稱不看覆寫;inside 加 stopBy: end(區域函式的 super.on… 也被排除);排除範本主題檔 Theme.kt(含真分支)] [test:t_skelpush_sbr_framework_calls_sample] [test:t_skelpush_empty_activity_no_choice_points] [test:t_skelpush_catalog_mentions_framework_calls]
+   WHY:自檢程式 check.py 另有 --alert-pack 參數模式,給 Kotlin 以外語言的告警規則包用(跟 --choice-pack 並列;第一個用的是 C# 包 configs/ast-grep/csharp/,家在 [[Systems/csharp規則包]]):規則包目錄、id 前綴、代號前綴、型錄節名、技能文件從命令列給,讀規則檔與訊息格式的判準跟 Kotlin 整套共用同一套;不帶它時 Kotlin 整套與 --choice-pack 的輸出一字不變 [出處:[[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 1(設計審 r1 a1)] [因:另寫一支自檢兩份判準會漂;別的語言的資料不寫進這支檔] [不選:替 C# 另寫一支自檢程式;C# 告警包不自檢] [test:t_kotlin_rulepack_check_unchanged_by_alert_pack]
++  WHY:--alert-pack 讀型錄〈告警型錄〉走共用的 section_table、命中檔歸屬走共用的 _sample_owner(加根目錄參數,不給就是 Kotlin 現行),不另寫一套;--catalog、--skill 明給的檔不在或不是 UTF-8、--catalog-section 明給的節不在都算問題,不印「沒比對」放行 [出處:代碼審 code-CSharp規則包地基 r1 a1、a2、c3、c4(governance/review-reports/code-CSharp規則包地基/r1-intake.md)] [因:兩套讀表的欄位規則會漂(短列被吞、多一格照過);路徑或節名打錯時文件對規則那半邊檢查會靜默消失] [不選:保留「沒比對」放行;另寫 _alert_owner] [test:t_csharp_rulepack_catalog_table_checks]
+ verified_by:
+   - "[[Verification/2026-11-05_Kotlin規則包真專案實測]]"
+   - "[[Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑]]"
+   - "[[Verification/2026-11-06_Android儀器測試範本與架構測試實跑]]"
+   - "[[Verification/2026-11-09_Android型錄待查證列逐列核對]]"
+   - "[[Verification/2026-11-09_Android型錄出處不全列重查]]"
+   - "[[Verification/2026-11-12_情境決策點窮舉實作驗證]]"
+   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
+   - "[[Verification/2026-11-22_選擇點第三批上線前實測]]"
+   - "[[Verification/2026-12-01_選擇點第五批上線前實測]]"
+diff --git a/skills/csharp-idioms/SKILL.md b/skills/csharp-idioms/SKILL.md
+index b8f43dc76..f1e857b97 100644
+--- a/skills/csharp-idioms/SKILL.md
++++ b/skills/csharp-idioms/SKILL.md
+@@ -124,22 +124,23 @@ dotnet_diagnostic.CA2012.severity  = warning   # ValueTask
+ 
+ AI 每回合收工時,工具只對這一回合改過、還沒提交的檔跑 ast-grep 規則包(約兩三秒),新增的告警當場擋下。上面那組 Roslyn 分析器要建置、太慢,不放這一道,照〈檢查閘接法〉走推送前與 CI。宣告寫在專案的 `.lumos/lint.json`(不是〈檢查閘接法〉那支 `.lumos/lint-project.json`;兩支並存、互不取代):
+ 
+ ```json
+ {"cs": ["ast-grep scan --config $HOME/harness/lumos-toolchain/configs/ast-grep/csharp/sgconfig.yml --format sarif {LINT_FILES} > {LINT_SARIF_OUT}"]}
+ ```
+ 
+ - 路徑照工具鏈實際裝的位置寫:範本是預設的 `$HOME/harness/lumos-toolchain`,工具鏈裝在別處(`LUMOS_HOME`)時換成你的路徑;路徑寫錯會被判環境不可用、自動放行(不擋也沒查)。`--config` 只准指到工具鏈 `configs/ast-grep/` 底下,指到別處那條命令不會被執行。
+ - 檔案清單照寫 `{LINT_FILES}`(空白分隔,ast-grep 一次收多支檔),不要換成 `{LINT_FILES_CSV}`。
+ - 只宣告 `sgconfig.yml`(接閘級)。同目錄的 `sgconfig-review.yml`、`sgconfig-unwired.yml` 是覆核級與停放級,誤報還沒量夠,不要接;白名單只看目錄,接錯了不會被擋。
+-- 接閘級目前只有 `cs-empty-catch`(型錄代號 SGC-1):接住所有例外(沒寫型別,或型別是 `Exception`、`System.Exception`)又沒有 `when` 篩選的空 catch,區塊只有註解也算空。改法是記錄後重拋,或只接處理得了的型別;補一行註解不算改。確定是誤報時照擋下訊息裡印的 `lumos lint-waive …` 放行。已知抓不到:區塊裡只有 `;`、巢狀空區塊、只有 `#if` 指示詞的區塊。停放級各條與代號列在型錄 `checks-catalog.md` 的〈告警型錄〉。
+-- **先決條件**:專案要有 `.gitignore` 排除 `obj/`、`bin/`(`dotnet new gitignore` 產得出來)。沒有的話建置產物會被算進這回合的改動,下一條的 50 支上限被吃掉,整回合不檢查。
++- 接閘級目前只有 `cs-empty-catch`(型錄代號 SGC-1):接住所有例外(沒寫型別,或型別是 `Exception`、`System.Exception`)又沒有 `when` 篩選的空 catch,區塊只有註解也算空。改法是記錄後重拋,或只接處理得了的型別;補一行註解不算改。確定是誤報時照擋下訊息裡印的 `lumos lint-waive …` 放行。已知抓不到:區塊裡只有 `;`、巢狀空區塊、只有 `#if` 指示詞的區塊。
++- 停放級(不接閘、回合結束與推送前都不會擋,誤報量夠才升)有三條:`cs-async-void`(型錄代號 SGC-2)、`cs-task-result`(型錄代號 SGC-3)、`cs-transactionscope-suppress-in-async`(型錄代號 SGC-5)。各條抓什麼、已知漏與誤報列在型錄 `checks-catalog.md` 的〈告警型錄〉;規則包每條規則都要在這份文件寫成「`規則 id`(型錄代號)」,自檢會比對。
++- **先決條件**:專案要有 `.gitignore` 排除 `obj/`、`bin/`(`dotnet new gitignore` 產得出來)。沒有的話建置產物會被算進這回合的改動,下一條的 50 支上限被吃掉,整回合不檢查。建置資料夾只靠這份 `.gitignore` 擋:規則只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾;大小寫要一樣),不看資料夾名——照資料夾名略過的話,專案放在叫 `bin` 或 `obj` 的目錄底下時整條規則會失效。
+ - 這回合改的檔(不分語言,`.md`、`.json` 這類除外)超過 50 支就不檢查,留給推送前。
+ - 只改 `.csproj`、`Directory.Build.props`、`.editorconfig` 的回合不會檢查(沒有 `.cs` 可量)。
+ - 測試路徑(`tests/`、`test/` 等)預設不掃;但 `Shop.Tests/` 資料夾、`FooTests.cs` 這類 C# 慣用名不算測試路徑,會被掃。
+ - `lint.json` 要先提交才會在回合結束自動跑;宣告檔還沒提交或有改動的那一回合不檢查。寫成 `"cs": []` 時回合結束靜默不查(`lumos lint-check` 會報),要停用就把整個 `cs` 鍵刪掉。
+ - 先更新工具鏈再加宣告:工具鏈還沒有 C# 包時那條命令跑不起來,會被判環境不可用、自動放行。
+ 
+ ## 檢查閘接法
+ 
+ C# 的告警要整個專案一起編才跑得出來,所以它的宣告另寫一支檔 `.lumos/lint-project.json`(不是 `.lumos/lint.json`——那支檔的命令只收到改動的那幾支檔,`dotnet build` 在那裡不是不跑、就是只編到一個專案)。推送前的新增告警閘會把改動前、現在兩個版本各整棵取出來、各建置一次,只擋這次新增的告警。這支跟〈回合結束檢查〉那支 `.lumos/lint.json`(ast-grep 規則包,回合結束與推送前都跑)兩條並存、互不取代:`lint.json` 管單檔就量得出的寫法,`lint-project.json` 管要整專案建置才跑得出的分析器告警與編譯錯誤。
+ 
+diff --git a/skills/csharp-idioms/checks-catalog.md b/skills/csharp-idioms/checks-catalog.md
+index 0d982f93e..da61d288a 100644
+--- a/skills/csharp-idioms/checks-catalog.md
++++ b/skills/csharp-idioms/checks-catalog.md
+@@ -142,18 +142,18 @@ CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=`
+ 論文 3.1 的乾節點(arid node):命中節點的範圍內(含跨行引數)不產生壞法。每列對應 `configs/ast-grep/csharp-choice/rules-arid/` 裡 id 等於列號的規則。乾的呼叫單獨成一句時,連那一整句(含分號)一起算乾:刪陳述那一列(CS-15)命中的是整句,比裡面的呼叫大一圈,只把呼叫算乾擋不到它。
+ 
+ | 列號 | ast-grep 規則 | 乾的範圍 | 論文對應節 | 為什麼沒用 | 加入日期與依據 |
+ |---|---|---|---|---|---|
+ | CA-1 | `arid.yml` 記錄與除錯輸出的呼叫:成員名是 `LogTrace`、`LogDebug`、`LogInformation`、`LogWarning`、`LogError`、`LogCritical`(`ILogger` 的擴充方法,不看接收者);接收者叫 `logger`、`log`(可帶底線、`this.`、大寫開頭)的 `Log(…)`;Serilog 的 `Verbose`、`Debug`、`Information`、`Warning`、`Error`、`Fatal`,以及第一個引數是 `LogEventLevel` 成員(可帶命名空間與 `global::`,例 `Serilog.Events.LogEventLevel.Debug`)的 `Write`(接收者同上那一組,另認 `Log.Logger`、`Serilog.Log`;接收者後面可以接最多四段 `ForContext…(…)` 呼叫鏈,含 `?.`;看語法樹結構,巢狀泛型、多層括號、引數字串、鏈中間的註解都不影響);已知漏挑(語法樹分不出,不收,方向是多挑):`Write(level, …)` 第一個引數是變數、`Write(logEvent)`、五段以上的 `ForContext` 鏈、接收者不叫 logger 或 log 的;`Console.Write`、`Console.WriteLine`(含 `Console.Error`、`Console.Out`);`Debug.*`、`Trace.*` | 整個呼叫(含跨行引數);單獨成一句時連那一整句 | 論文附錄 A.1.1 | log 內容換了沒有測試會在意,改它只會產生沒人要補測試的存活 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.1、計劃範圍 4;2026-12-06 補 Serilog 的等級方法(依據 Serilog 文件的六個等級與 `Write`);2026-12-07 Serilog 改看語法樹結構、`Write` 只認第一個引數是等級(代碼審 code-CSharp選擇點回指b r2 p1 p2、r3 u1 b3) |
+ | CA-2 | `arid.yml` 型別名以 `Exception` 結尾的靜態 `Throw*` 呼叫(`ArgumentNullException.ThrowIfNull`、`ArgumentException.ThrowIfNullOrEmpty`、`ArgumentOutOfRangeException.ThrowIfNegative`、`ObjectDisposedException.ThrowIf` 這一類) | 整個呼叫;單獨成一句時連那一整句 | 論文附錄 A.1.5 | 引數檢查是給開發者的防呆,換掉它不代表功能需求少了 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.5、計劃範圍 4 |
+ | CA-3 | `arid.yml` `nameof(…)` | 整個 `nameof(…)` | 論文沒有對應節(C# 特有;計劃範圍 4 列入) | 只是把識別字變成字串(多半拿去當例外或記錄的參數名),換掉裡面的東西不是行為上的選擇 | 2026-12-05 第一批;依據計劃範圍 4 |
+ 
+ ## 告警型錄
+ 
+-C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這裡的代號(`[SGC-n]`),規則 id 是 `cs-` 開頭的檔名;代號前綴用 `SGC-`,不跟〈選擇點表〉的 `CS-` 列號、微軟編譯器與分析器的 `CS`、`CA` 代號混。代號只准往後加、不重用;SGC-4 保留給第 5 層計劃的指標規則。級別:接閘 = `rules/`(消費專案的 `lint.json` 宣告這一級,回合結束與推送前會擋);停放 = `rules-unwired/`(不接閘,量夠誤報才升)。自檢:`configs/ast-grep/kotlin-android/check.py --alert-pack`(跑法見那支檔的 `alert_pack_main`),會比對每條代號在這張表有一列、出處欄不空。
++C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這裡的代號(`[SGC-n]`),規則 id 是 `cs-` 開頭的檔名;代號前綴用 `SGC-`,不跟〈選擇點表〉的 `CS-` 列號、微軟編譯器與分析器的 `CS`、`CA` 代號混。代號只准往後加、不重用;SGC-4 保留給第 5 層計劃的指標規則。級別:接閘 = `rules/`(消費專案的 `lint.json` 宣告這一級,回合結束與推送前會擋);停放 = `rules-unwired/`(不接閘,量夠誤報才升)。自檢:`configs/ast-grep/kotlin-android/check.py --alert-pack`(跑法見那支檔的 `alert_pack_main`),會比對每條代號在這張表有一列、每列欄位數跟表頭一樣、「規則 id」是規則檔裡那條規則(訊息開頭的代號就是這一列的代號)、「級別」等於規則所在目錄、出處欄不空;這一節不在也算問題。每條規則都帶同一份規則層 `ignores`,只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾),不用資料夾名;建置資料夾 `obj/`、`bin/` 靠消費專案的 `.gitignore`(`SKILL.md`〈回合結束檢查〉的先決條件)。
+ 
+ | 代號 | 規則 id | 級別 | 抓什麼 | 已知漏與誤報 | 出處 |
+ |---|---|---|---|---|---|
+ | SGC-1 | `cs-empty-catch` | 接閘 | 接住所有例外(沒寫型別,或型別是 `Exception`、`System.Exception`)又沒有 `when` 篩選的空 catch,區塊只有空白或註解 | 漏:區塊只有 `;`、巢狀空區塊、只有 `#if` 指示詞的區塊 | CA1031 只抓一般例外型別 https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1031 ;取消例外用 `when` 篩選 https://docs.particular.net/nservicebus/cancellation-and-catching-exceptions |
+ | SGC-2 | `cs-async-void` | 停放 | 方法宣告形式的 `async void`(`override` 與事件簽章放行) | 漏:區域函式、lambda、匿名委派;誤報:自訂委派簽章的事件處理器;參數名叫 `sender` 的非事件方法被放過 | async void 的例外呼叫端接不到 https://learn.microsoft.com/en-us/archive/msdn-magazine/2013/march/async-await-best-practices-in-asynchronous-programming |
+ | SGC-3 | `cs-task-result` | 停放 | `.Result` 結尾的成員存取 | 漏:`GetAwaiter().GetResult()`、`.Wait()`、`?.Result`;誤報:`ActionResult<T>.Result` 這類同名屬性(分析器 VSTHRD002 才分得出) | https://microsoft.github.io/vs-threading/analyzers/VSTHRD002.html |
+-| SGC-5 | `cs-transactionscope-suppress-in-async` | 停放 | async 方法、async 區域函式、async lambda 裡明寫 `TransactionScopeAsyncFlowOption.Suppress` | 漏:沒寫選項(預設也是 Suppress);誤報:async 方法裡同步區域函式明寫 Suppress | https://learn.microsoft.com/en-us/dotnet/api/system.transactions.transactionscopeasyncflowoption ;2026-12-06 net9.0 跨 await 用 Suppress 50 次丟例外 16 次、Enabled 0 次 |
++| SGC-5 | `cs-transactionscope-suppress-in-async` | 停放 | async 方法、async 區域函式、async lambda(含 `static async`)、async 匿名委派(`async delegate { … }`)裡明寫 `TransactionScopeAsyncFlowOption.Suppress` | 漏:沒寫選項(預設也是 Suppress);誤報:async 方法裡同步區域函式明寫 Suppress | https://learn.microsoft.com/en-us/dotnet/api/system.transactions.transactionscopeasyncflowoption ;2026-12-06 net9.0 跨 await 用 Suppress 50 次丟例外 16 次、Enabled 0 次 |
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 5066978b9..a944d52a4 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -142365,21 +142365,27 @@ def t_stop_lint_hook_registration():
+ # 走共用的 configs/ast-grep/kotlin-android/check.py --alert-pack(參數模式);判準住在那支檔,這裡只呼叫它。
+ # 預期值來自計劃的驗收條款 S1 到 S26 與預期值表(分級表、T1 到 T6 的實測、附錄 A 的形狀),不照實作抄。
+ # 回合結束那幾條用真的 ast-grep 與真的規則包跑(假 ast-grep 只認 Kotlin 的 GlobalScope);本機沒裝時只跑不靠 ast-grep 的那半,CI 一定要有(_ktpack_sg)。
+ 
+ _CSPACK_REL = Path("configs") / "ast-grep" / "csharp"
+ _CSCAT_REL = Path("skills") / "csharp-idioms" / "checks-catalog.md"
+ _CSSKILL_REL = Path("skills") / "csharp-idioms" / "SKILL.md"
+ # 計劃範圍 3 的分級表:接閘只有 cs-empty-catch(要人裁第 2 項 A 案),交易規則從選擇點型錄移來、停放
+ _CSPACK_LEVELS = {"cs-empty-catch": "rules", "cs-async-void": "rules-unwired", "cs-task-result": "rules-unwired",
+                   "cs-transactionscope-suppress-in-async": "rules-unwired"}
+-_CSPACK_IGNORES = ("**/obj/**", "**/bin/**", "**/*.g.cs", "**/*.Designer.cs")   # 計劃範圍 3、S22
++# 計劃範圍 3、S22(代碼審 r1 c1 改):規則層 ignores 只用檔名、不用目錄名——ast-grep 拿整條絕對路徑比 glob,**/bin/** 會被祖先目錄命中。
++# 清單來源:Roslyn 認產生碼的檔名慣例(GeneratedCodeUtilities.IsGeneratedCodeFile:TemporaryGeneratedFile_ 開頭,
++# .designer、.generated、.g、.g.i 結尾;https://github.com/dotnet/roslyn/blob/main/src/Compilers/Core/Portable/SourceGeneration/GeneratedCodeUtilities.cs),
++# 加 .NET SDK 固定寫進 obj/ 的 *.AssemblyInfo.cs、*.AssemblyAttributes.cs。ast-grep 的 glob 分大小寫,所以 designer 兩種寫法都列。
++_CSPACK_IGNORES = ("**/*.g.cs", "**/*.g.i.cs", "**/*.generated.cs", "**/*.designer.cs", "**/*.Designer.cs",
++                   "**/TemporaryGeneratedFile_*", "**/*.AssemblyInfo.cs", "**/*.AssemblyAttributes.cs")
++_CSPACK_LEVEL_NAMES = {"rules": "接閘", "rules-review": "覆核", "rules-unwired": "停放"}   # 型錄〈告警型錄〉「級別」欄的用詞(型錄節首那段)
+ _CSWT_OLD = ("namespace App;\npublic class Svc\n{\n"
+              "    public int Old() { try { return 1; } catch (System.Exception) { } return 0; }\n}\n")
+ _CSWT_NEW = ("public class NewSvc\n{\n"
+              "    public void A() { try { System.Console.WriteLine(1); } catch { } }\n"
+              "    public async void B() { await System.Threading.Tasks.Task.Delay(1); }\n}\n")
+ _CSWT_FILES = {"src/App/Svc.cs": _CSWT_OLD, "src/App/App.csproj": '<Project Sdk="Microsoft.NET.Sdk"></Project>\n',
+                "tests/App.Tests/SvcTests.cs": "namespace App.Tests;\npublic class SvcTests { }\n"}
+ 
+ 
+ def _cspack_repo():
+@@ -142420,23 +142426,33 @@ def _cspack_lines(m, sg, cfg, text, rule=None, name="Shape.cs"):
+     try:
+         f = d / name
+         f.parent.mkdir(parents=True, exist_ok=True)
+         f.write_text(text, encoding="utf-8")
+         got = m.alert_scan(sg, _cspack_repo() / _CSPACK_REL, cfg, f)
+         return None if got is None else sorted(ln for rid, _p, ln in got if rule is None or rid == rule)
+     finally:
+         _sh.rmtree(d, ignore_errors=True)
+ 
+ 
+-def _cswt_repo(cmds=None, files=None):
+-    """臨時 C# repo:docs/ 在、.lumos/lint.json 宣告 cs 用 cmds(預設工具鏈 C# 包的接閘設定)、基準提交 files → (root, git)。"""
+-    root, git = _lng_repo("gctl-cswt-")
++def _cswt_repo(cmds=None, files=None, under=None):
++    """臨時 C# repo:docs/ 在、.lumos/lint.json 宣告 cs 用 cmds(預設工具鏈 C# 包的接閘設定)、基準提交 files → (root, git)。
++    under 有給時 repo 建在臨時目錄底下的那段子路徑(例 "bin/app":看祖先目錄叫 bin 時規則還中不中);清理要刪 root.parents[段數-1]。"""
++    if not under:
++        root, git = _lng_repo("gctl-cswt-")
++    else:
++        import subprocess as _sp
++        root = Path(tempfile.mkdtemp(prefix="gctl-cswt-")) / under
++        root.mkdir(parents=True)
++
++        def git(*a, _root=root):
++            return _sp.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=_root, capture_output=True, text=True, check=False)
++        git("init")
+     git("checkout", "-q", "-b", "main")
+     (root / "docs").mkdir()
+     _lng_declare(root, cmds if cmds is not None else [_lwt_sg_cmd(_cspack_repo() / _CSPACK_REL / "sgconfig.yml")], ext="cs")
+     for f, t in (files if files is not None else _CSWT_FILES).items():
+         p = root / f
+         p.parent.mkdir(parents=True, exist_ok=True)
+         p.write_text(t, encoding="utf-8")
+     git("add", "-A")
+     git("commit", "-qm", "base", "--no-verify")
+     return root, git
+@@ -142710,23 +142726,24 @@ def t_csharp_rulepack_task_result_shape():
+            "  int? D(Task<int>? x) => x?.Result;\n"                     # 6 不命中(已知漏)
+            "}\n")
+     got = _cspack_lines(m, sg, "sgconfig-unwired.yml", src, "cs-task-result")
+     check("S26 x.Result 命中(第 2、3 行)", got is not None and {2, 3} <= set(got), str(got))
+     check("S26 GetAwaiter().GetResult()、.Wait()、?.Result 不命中(第 4 到 6 行)", got is not None and not ({4, 5, 6} & set(got)), str(got))
+     check("S26 接閘設定掃同一段 0 筆(停放級不進閘)", _cspack_lines(m, sg, "sgconfig.yml", src) == [], "")
+ 
+ 
+ def t_csharp_rulepack_messages_cite_catalog():
+     """[S11] 每條規則訊息以 [SGC-n] 型錄代號開頭、id 以 cs- 開頭且等於檔名(共用 check.py 的 alert_rule_problems);型錄〈告警型錄〉節
+-    每條代號有一列、出處欄不空(alert_catalog_problems);型錄沒有那一節時共用自檢印「沒比對」、rc0。
++    每條代號有一列、出處欄不空(alert_catalog_problems);--catalog-section 明給的那一節型錄裡沒有 → 算問題、rc1
++    (代碼審 r1 c3:原本印「沒比對」放行,節名打錯時「文件對規則」這半邊檢查會靜默消失)。
+     翻紅釘:不查代號 → cs-a 紅;代號只認 [A-Z]+- → cs-b、cs-c 紅;不查前綴 → x-g 紅;不查檔名 → cs-d 紅;不查型錄那一列 → SGC-9 紅;
+-    不查出處欄 → SGC-2 紅;沒有那一節當通過不提 → 沒比對那條紅。"""
++    不查出處欄 → SGC-2 紅;沒有那一節當通過 → 找不到節那兩條紅。"""
+     print("t_csharp_rulepack_messages_cite_catalog")
+     import shutil as _sh
+     m = _ktpack()
+     rules = m.alert_load_rules(_cspack_repo() / _CSPACK_REL)
+     probs = m.alert_rule_problems(rules, "cs-", "SGC-")
+     check("S11 真規則包的訊息與 id 全過", probs == [], str(probs[:5]))
+     codes = sorted(m.alert_rule_code(r, "SGC-") for r in rules)
+     check("S11 四條規則的型錄代號是 SGC-1、2、3、5(不重複)", codes == ["SGC-1", "SGC-2", "SGC-3", "SGC-5"], str(codes))
+     fake = [
+         {"id": "cs-a", "dir": "rules", "file": "cs-a.yml", "severity": "warning", "message": "沒有代號;改成 await"},
+@@ -142735,43 +142752,51 @@ def t_csharp_rulepack_messages_cite_catalog():
+         {"id": "x-g", "dir": "rules", "file": "x-g.yml", "severity": "warning", "message": "[SGC-1]前綴不對;改成 await"},
+         {"id": "cs-d", "dir": "rules", "file": "other.yml", "severity": "warning", "message": "[SGC-1]檔名跟 id 不同;改成 await"},
+         {"id": "cs-ok", "dir": "rules", "file": "cs-ok.yml", "severity": "warning", "message": "[SGC-1]沒問題;改成 await"},
+     ]
+     got = m.alert_rule_problems(fake, "cs-", "SGC-")
+     for rid, key in {"cs-a": "SGC-", "cs-b": "SGC-", "cs-c": "SGC-", "x-g": "cs-", "cs-d": "檔名"}.items():
+         check(f"★改壞★ {rid} 要被抓到({key})", any(a == rid and key in b for a, b in got), str([p for p in got if p[0] == rid]))
+     check("★對照★ 合格的假規則不報", not any(a == "cs-ok" for a, _b in got), str(got))
+     cat = ("# 型錄\n\n## 告警型錄\n\n| 代號 | 規則 id | 級別 | 出處 |\n|---|---|---|---|\n"
+            "| SGC-1 | cs-one | 接閘 | CA1031 |\n| SGC-2 | cs-two | 停放 |  |\n\n## 別的節\n\n| SGC-9 | x | x | 別節的不算 |\n")
+-    fr = [{"id": "cs-one", "message": "[SGC-1]x"}, {"id": "cs-two", "message": "[SGC-2]x"}, {"id": "cs-nine", "message": "[SGC-9]x"}]
++    fr = [{"id": "cs-one", "dir": "rules", "message": "[SGC-1]x"}, {"id": "cs-two", "dir": "rules-unwired", "message": "[SGC-2]x"},
++          {"id": "cs-nine", "dir": "rules-unwired", "message": "[SGC-9]x"}]
+     cp = m.alert_catalog_problems(fr, cat, "告警型錄", "SGC-")
+     check("S11 型錄有那一列、出處不空 → 不報", cp is not None and not any(a == "cs-one" for a, _b in cp), str(cp))
+     check("★改壞★ 型錄那一列出處欄是空的 → 報", cp is not None and any(a == "cs-two" and "出處" in b for a, b in cp), str(cp))
+     check("★改壞★ 代號只出現在別的節 → 報型錄沒有這一列", cp is not None and any(a == "cs-nine" and "SGC-9" in b for a, b in cp), str(cp))
+-    check("S11 型錄沒有〈告警型錄〉節 → 不比對、回 None", m.alert_catalog_problems(fr, "# 型錄\n\n## 別的\n", "告警型錄", "SGC-") is None, "")
++    nosec = m.alert_catalog_problems(fr, "# 型錄\n\n## 別的\n", "告警型錄", "SGC-")
++    check("S11 型錄沒有明給的〈告警型錄〉節 → 算問題(不是回 None 當沒比對)", nosec == [("<catalog>", "找不到〈告警型錄〉節")], str(nosec))
+     real = m.alert_catalog_problems(rules, (_cspack_repo() / _CSCAT_REL).read_text(encoding="utf-8"), "告警型錄", "SGC-")
+     check("S11 真型錄有〈告警型錄〉節、四條代號各有一列且出處不空", real == [], str(real))
+     sg = _ktpack_sg()
+     if not sg:
+         print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
+         return
+     rc, o = _cspack_cli(_cspack_repo(), sg)
+     check("S16 真型錄補上節之後共用自檢不再印「沒比對」", rc == 0 and "沒比對" not in o, o[-400:])
+     root = _cspack_copy()
+     try:
+         cp_ = root / _CSCAT_REL
+         t = cp_.read_text(encoding="utf-8")
+         i = t.find("\n## 告警型錄")
+         j = t.find("\n## ", i + 1)
+         cp_.write_text(t[:i] + (t[j:] if j >= 0 else "\n"), encoding="utf-8")
+         rc, o = _cspack_cli(root, sg)
+-        check("S11 型錄沒有〈告警型錄〉節 → 共用自檢印「沒比對」一行、rc0", i >= 0 and rc == 0 and "沒比對" in o, f"rc={rc} {o[-400:]}")
++        check("S11 型錄沒有明給的〈告警型錄〉節 → 共用自檢報「找不到〈告警型錄〉節」、rc1、不印通過",
++              i >= 0 and rc == 1 and "<catalog>: 找不到〈告警型錄〉節" in o and "通過" not in o, f"rc={rc} {o[-400:]}")
++        rc, o = _cspack_cli(root, sg, "--json")
++        import json as _json
++        jo = _json.loads(o) if o.strip().startswith("{") else {}
++        check("S11 同一個複本 --json → rc1、problems 有那一筆、compared.catalog 是 false",
++              rc == 1 and ["<catalog>", "找不到〈告警型錄〉節"] in (jo.get("problems") or []) and (jo.get("compared") or {}).get("catalog") is False, f"rc={rc} {o[-400:]}")
+     finally:
+         _sh.rmtree(root, ignore_errors=True)
+ 
+ 
+ def t_csharp_rulepack_message_length():
+     """[S20] 規則訊息超過 120 字時共用自檢要報出那條、字數與上限(新增告警閘解析 SARIF 與擋下訊息輸出都截在 120 字);剛好 120 字不報;
+     上限就是共用 check.py 的 MSG_MAX(同一個常數、不另寫一份);真規則包每條訊息都在 120 字以內(SGC-5 剛好 120)。
+     翻紅釘:拿掉長度檢查 → 121 字那條紅;--alert-pack 另寫一份上限 → 「改 MSG_MAX 會跟著變」那條紅;真規則超過 120 → 真規則那條紅。"""
+     print("t_csharp_rulepack_message_length")
+     import re as _re
+@@ -142793,51 +142818,69 @@ def t_csharp_rulepack_message_length():
+     old = m.MSG_MAX
+     try:
+         m.MSG_MAX = 100
+         got2 = m.alert_rule_problems(fake[1:], "cs-", "SGC-")
+     finally:
+         m.MSG_MAX = old
+     check("S20 上限讀的是共用的 MSG_MAX(把它改成 100,120 字那條就被報)", any(a == "cs-edge" and "100" in b for a, b in got2), str(got2))
+ 
+ 
+ def t_csharp_rulepack_transactionscope_suppress_shape():
+-    """[S18] async 方法、async 區域函式、async lambda 裡明寫 TransactionScopeAsyncFlowOption.Suppress(含完整命名空間)→ 停放設定命中;
+-    寫 Enabled、同步方法裡寫 Suppress、別的列舉(含名字只是結尾相同的)→ 不報;接閘設定 0 筆。壞例樣本停放設定恰好 3 筆(第 8、15、25 行)。
+-    ★已知漏釘現況★:沒寫選項(預設就是 Suppress)不報。預期值:計劃範圍 3 與預期值表 S18。翻紅釘:拿掉 inside → 第 10 行紅;
+-    regex 拿掉命名空間前綴 → 第 6 行紅;拿掉頭錨 → 第 11 行紅;拿掉 lambda 分支 → 第 7 行紅;拿掉區域函式分支 → 第 8 行紅。"""
++    """[S18] async 方法、async 區域函式、async lambda(含前面還有 static 的 static async lambda)、async 匿名委派(async delegate { … })裡
++    明寫 TransactionScopeAsyncFlowOption.Suppress(含完整命名空間)→ 停放設定命中;寫 Enabled、同步方法裡寫 Suppress、同步的 static lambda 與
++    同步匿名委派裡寫 Suppress、別的列舉(含名字只是結尾相同的)→ 不報;接閘設定 0 筆。壞例樣本停放設定恰好 5 筆(第 8、15、25、35、45 行)。
++    ★已知漏釘現況★:沒寫選項(預設就是 Suppress)不報。預期值:計劃範圍 3 與預期值表 S18;static async lambda 與 async delegate 是代碼審 r1 c6 補的
++    (lambda 與匿名委派的 async 都是 modifier 子節點,2026-12-07 用 ast-grep 0.51.2 實跑確認)。翻紅釘:拿掉 inside → 第 10 行紅;
++    regex 拿掉命名空間前綴 → 第 6 行紅;拿掉頭錨 → 第 11 行紅;拿掉 lambda 分支 → 第 7、13 行紅;拿掉區域函式分支 → 第 8 行紅;
++    lambda 改回只認開頭是 async 的文字 → 第 13 行紅;拿掉匿名委派分支 → 第 14 行紅;lambda 或匿名委派不查 async → 第 15、16 行紅。"""
+     print("t_csharp_rulepack_transactionscope_suppress_shape")
+     sg = _ktpack_sg()
+     if not sg:
+         print("  (本機沒有 ast-grep,這支整支要真的 ast-grep;CI 裝了 0.51.1 會跑)")
+         return
+     m = _ktpack()
+     rid = "cs-transactionscope-suppress-in-async"
+     pack = _cspack_repo() / _CSPACK_REL
+     src = ("using System.Threading.Tasks;\nusing System.Transactions;\nclass S\n{\n"
+            "    async Task A() { using var s = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress); await Task.Delay(1); }\n"   # 5 報
+            "    async Task B() { using var s = new TransactionScope(TransactionScopeOption.Required, System.Transactions.TransactionScopeAsyncFlowOption.Suppress); await Task.Delay(1); }\n"   # 6 報
+            "    void C() { System.Func<Task> f = async () => { using var s = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress); await Task.Delay(1); }; }\n"   # 7 報
+            "    void D() { async Task L() { using var s = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress); await Task.Delay(1); } }\n"   # 8 報
+            "    async Task E() { using var s = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled); await Task.Delay(1); }\n"   # 9 不報
+            "    void F() { using var s = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress); }\n"   # 10 不報:同步方法
+            "    async Task G() { var x = MyTransactionScopeAsyncFlowOption.Suppress; var y = TransactionScopeOption.Suppress; await Task.Delay(1); }\n"   # 11 不報
+            "    async Task H() { using var s = new TransactionScope(); await Task.Delay(1); }\n"   # 12 已知漏:沒寫選項
++           "    void I() { System.Func<Task> f = static async () => { using var s = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress); await Task.Delay(1); }; }\n"   # 13 報
++           "    void J() { System.Func<Task> f = async delegate { using var s = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress); await Task.Delay(1); }; }\n"   # 14 報
++           "    void K() { System.Action f = static () => { using var s = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress); }; }\n"   # 15 不報:同步 lambda
++           "    void L() { System.Action f = delegate { using var s = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress); }; }\n"   # 16 不報:同步匿名委派
++           "    void N() { System.Func<int, Task> f = async static x => { using var s = new TransactionScope(TransactionScopeAsyncFlowOption.Suppress); await Task.Delay(x); }; }\n"   # 17 報
+            "}\n")
+     got = _cspack_lines(m, sg, "sgconfig-unwired.yml", src, rid)
+     check("S18 async 方法、完整命名空間、async lambda、async 區域函式裡的 Suppress 都報(第 5 到 8 行)", got is not None and {5, 6, 7, 8} <= set(got), str(got))
+     check("S18 Enabled、同步方法、別的列舉的 Suppress 不報(第 9 到 11 行)", got is not None and not ({9, 10, 11} & set(got)), str(got))
+     check("★已知漏★ 沒寫選項(預設 Suppress)目前不報(第 12 行)", got is not None and 12 not in got, str(got))
++    check("S18 static async lambda、async static lambda 裡的 Suppress 報(第 13、17 行)", got is not None and {13, 17} <= set(got), str(got))
++    check("S18 async 匿名委派(async delegate)裡的 Suppress 報(第 14 行)", got is not None and 14 in got, str(got))
++    check("S18 同步的 static lambda、同步匿名委派裡的 Suppress 不報(第 15、16 行)", got is not None and not ({15, 16} & set(got)), str(got))
++    check("S18 恰好七筆(第 5 到 8、13、14、17 行)", got == [5, 6, 7, 8, 13, 14, 17], str(got))
+     check("S18 接閘設定掃同一段 0 筆", _cspack_lines(m, sg, "sgconfig.yml", src) == [], "")
+     smp = pack / "samples" / "bad" / rid / "SuppressInAsync.cs"
+     hit = {cfg: m.alert_scan(sg, pack, cfg, smp) for cfg in ("sgconfig.yml", "sgconfig-review.yml", "sgconfig-unwired.yml")}
+-    check("S18 壞例樣本:停放設定 3 筆(第 8、15、25 行)、接閘與覆核 0 筆",
+-          [h[2] for h in hit["sgconfig-unwired.yml"] or []] == [8, 15, 25] and hit["sgconfig.yml"] == [] and hit["sgconfig-review.yml"] == [], str(hit))
++    check("S18 壞例樣本:停放設定 5 筆(第 8、15、25、35、45 行;後兩筆是 static async lambda 與 async delegate)、接閘與覆核 0 筆",
++          [h[2] for h in hit["sgconfig-unwired.yml"] or []] == [8, 15, 25, 35, 45] and hit["sgconfig.yml"] == [] and hit["sgconfig-review.yml"] == [], str(hit))
++    gtxt = (pack / "samples" / "good" / rid / "EnabledInAsync.cs").read_text(encoding="utf-8")
++    check("S18 好例含對應的形狀:static async lambda 與 async delegate 用 Enabled、同步匿名委派用 Suppress",
++          "static async () =>" in gtxt and "async delegate" in gtxt and gtxt.count("TransactionScopeAsyncFlowOption.Enabled") >= 3
++          and "System.Action sync = delegate" in gtxt, gtxt[-600:])
++    ghit = m.alert_scan(sg, pack, "sgconfig-unwired.yml", pack / "samples" / "good" / rid)
++    check("S18 好例樣本停放設定 0 筆", ghit == [], str(ghit))
+     rule = next((r for r in m.alert_load_rules(pack) if r["id"] == rid), {})
+     check("S18 規則放停放級、訊息帶型錄代號 SGC-5", rule.get("dir") == "rules-unwired" and m.alert_rule_code(rule, "SGC-") == "SGC-5", str(rule))
+ 
+ 
+ def t_csharp_idioms_skill_codes_match_rules():
+     """[S17] csharp-idioms 技能文件寫的型錄代號要跟規則檔一致:文件裡出現的 SGC-n 集合,等於文件用「`規則 id`(型錄代號 SGC-n)」
+     標註的那些規則在規則檔裡的代號集合;每個標註的代號等於那條規則訊息開頭的代號,標註的 id 要存在。判準住在共用 check.py 的
+     skill_problems,--alert-pack --skill 會跑到。預期值的來源是規則檔本身:不在測試裡寫死代號,改壞的文件都從真文件換字產生。
+     翻紅釘:只比數量 → 「換成另一條規則的代號」紅;不比標註的代號 → 舊前綴、另一條規則的代號、不存在的代號三條紅;
+     不比文件多寫的代號 → 「多寫一個沒標註的代號」紅;不查標註的 id 存不存在 → 不存在 id 那條紅;--alert-pack 沒接 → 複本自檢那條紅。"""
+@@ -142872,72 +142915,356 @@ def t_csharp_idioms_skill_codes_match_rules():
+     untagged = sorted(set(code_of.values()) - {code for _r, code, _t in tagged}) or ["SGC-999"]
+     got = m.skill_problems(rules, text + f"\n另見 {untagged[0]}。\n", "cs-", "SGC-")
+     check(f"★改壞★ 文件多寫一個沒標註是哪條規則的代號 {untagged[0]} → 報", any(untagged[0] in b for _a, b in got), str(got))
+     got = m.skill_problems(rules, text + "\n`cs-no-such-rule`(型錄代號 SGC-1)\n", "cs-", "SGC-")
+     check("★改壞★ 標註的規則 id 在規則檔裡沒有 → 報", any("cs-no-such-rule" in b for _a, b in got), str(got))
+     for rid, code, tag in tagged:
+         fw = f"`{rid}`\uff08型錄代號 {code}\uff09"
+         got = m.skill_problems(rules, text.replace(tag, fw), "cs-", "SGC-")
+         check(f"★對照★ {rid} 的標註改用全形括號 → 一樣認得(0 個問題)", got == [], str(got))
+     check("★對照★ 文件裡零散的 CS-數字(選擇點列號)不算多寫的代號", m.skill_problems(rules, text + "\n見 CS-48。\n", "cs-", "SGC-") == [], "")
+-    check("★對照★ 沒寫任何代號的文件 → 不報;文件不在 → 不比對(None)",
+-          m.skill_problems(rules, "# x\n\n沒有代號\n", "cs-", "SGC-") == [] and m.skill_problems(rules, None, "cs-", "SGC-") is None, "")
++    none = m.skill_problems(rules, "# x\n\n沒有代號\n", "cs-", "SGC-")
++    check("★改壞★ 沒寫任何代號的文件 → 每條規則各報一筆「沒有標註」(涵蓋不到;代碼審 r1 t3)",
++          sorted(a for a, b in none if "沒有" in b and "標註" in b) == sorted(code_of), str(none))
+     sg = _ktpack_sg()
+     if not sg:
+         print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
+         return
+     rid, code, tag = tagged[0]
+     root = _cspack_copy()
+     try:
+         (root / _CSSKILL_REL).write_text(text.replace(tag, tag.replace(code, code.replace("SGC-", "CS-"))), encoding="utf-8")
+         rc, o = _cspack_cli(root, sg)
+         check("★改壞★ 複本的技能文件寫回舊前綴 → 共用自檢報出來、rc1(--skill 有接)", rc == 1 and f"{rid}: 技能文件寫的型錄代號是" in o, o[:500])
+     finally:
+         _sh.rmtree(root, ignore_errors=True)
+ 
+ 
+ def t_csharp_rulepack_rules_have_ignores():
+-    """[S22] 每條 C# 告警規則檔都帶規則層 ignores,至少含 **/obj/**、**/bin/**、**/*.g.cs、**/*.Designer.cs(建置產物與產生碼不送掃);
+-    --require-ignores 下缺一項自檢要報出那條規則並 rc1,不帶這個參數時不查(Kotlin 不變);而且 ignores 真的生效:obj/、bin/、.g.cs、
+-    .Designer.cs 底下的同一段空 catch 不報、src/ 底下的照報。翻紅釘:拿掉 --require-ignores 的判斷 → 改壞那條紅;規則拿掉 ignores → 生效那條紅。"""
++    """[S22] 每條 C# 告警規則檔都帶規則層 ignores,而且只用檔名、不用目錄名(代碼審 r1 c1):清單是 _CSPACK_IGNORES 那八項產生碼檔名
++    (Roslyn 的檔名慣例加 SDK 寫進 obj/ 的兩種);--require-ignores 下缺任何一項自檢要報出那條規則並 rc1(八項逐項拿掉各驗一次),
++    不帶這個參數時不查(Kotlin 不變);規則檔不准再有 /obj/、/bin/ 這種目錄名 glob。
++    翻紅釘:拿掉 --require-ignores 的判斷 → 改壞那條紅;必備清單少一項 → 那一項的「逐項」紅、「跟計劃一致」紅;規則檔放回 **/bin/** → 目錄名那條紅。"""
+     print("t_csharp_rulepack_rules_have_ignores")
+     import shutil as _sh
+     m = _ktpack()
+     rules = m.alert_load_rules(_cspack_repo() / _CSPACK_REL)
+     miss = {r["id"]: [g for g in _CSPACK_IGNORES if g not in r.get("ignores", [])] for r in rules}
+-    check("S22 真規則包每個規則檔都帶齊四項 ignores", rules != [] and not any(miss.values()), str(miss))
+-    check("S22 共用 check.py 要求的四項跟計劃一致", tuple(m.ALERT_REQUIRED_IGNORES) == _CSPACK_IGNORES, str(m.ALERT_REQUIRED_IGNORES))
++    check("S22 真規則包每個規則檔都帶齊八項檔名 ignores", rules != [] and not any(miss.values()), str(miss))
++    check("S22 共用 check.py 要求的清單跟計劃一致(八項、同順序)", tuple(m.ALERT_REQUIRED_IGNORES) == _CSPACK_IGNORES, str(m.ALERT_REQUIRED_IGNORES))
++    dirglob = {r["id"]: [g for g in r.get("ignores", []) if "/obj/" in g or "/bin/" in g or g.rstrip("*").endswith("/")] for r in rules}
++    check("S22 規則檔的 ignores 沒有目錄名 glob(**/obj/**、**/bin/** 會被祖先目錄命中、整條規則靜默失效)", not any(dirglob.values()), str(dirglob))
++    check("S22 必備清單本身也沒有目錄名 glob", not [g for g in m.ALERT_REQUIRED_IGNORES if "/obj/" in g or "/bin/" in g], str(m.ALERT_REQUIRED_IGNORES))
++    full = {"id": "cs-full", "ignores": list(_CSPACK_IGNORES)}
++    check("★對照★ 八項帶齊的假規則不報", m.alert_ignores_problems([full]) == [], str(m.alert_ignores_problems([full])))
++    for g in _CSPACK_IGNORES:
++        got = m.alert_ignores_problems([{"id": "cs-less", "ignores": [x for x in _CSPACK_IGNORES if x != g]}])
++        check(f"★改壞★ 逐項:ignores 少了 {g} → 報那條規則、點名缺的那一項", got == [("cs-less", "規則層 ignores 缺:" + g)], str(got))
++    got = m.alert_ignores_problems([{"id": "cs-old", "ignores": ["**/obj/**", "**/bin/**", "**/*.g.cs", "**/*.Designer.cs"]}])
++    check("★改壞★ 還在用舊的四項(含目錄名)→ 報缺另外六項", len(got) == 1 and got[0][0] == "cs-old" and got[0][1].count("、") == 5
++          and "**/*.g.i.cs" in got[0][1] and "**/TemporaryGeneratedFile_*" in got[0][1], str(got))
+     sg = _ktpack_sg()
+     if not sg:
+         print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
+         return
+     root = _cspack_copy()
+-    d = Path(tempfile.mkdtemp(prefix="gctl-csign-"))
+     try:
+         f = root / _CSPACK_REL / "rules" / "cs-empty-catch.yml"
+         t = f.read_text(encoding="utf-8")
+-        f.write_text(t.replace('"**/obj/**", ', ""), encoding="utf-8")
+-        check("前置:改壞的規則檔真的少了 **/obj/**", "**/obj/**" not in f.read_text(encoding="utf-8"), "")
++        f.write_text(t.replace('"**/*.g.i.cs", ', ""), encoding="utf-8")
++        check("前置:改壞的規則檔真的少了 **/*.g.i.cs", t != f.read_text(encoding="utf-8") and "**/*.g.i.cs" not in f.read_text(encoding="utf-8"), "")
+         rc, o = _cspack_cli(root, sg)
+-        check("★改壞★ --require-ignores 下缺 **/obj/** → 報那條規則、rc1", rc == 1 and "cs-empty-catch: 規則層 ignores 缺:**/obj/**" in o, o[:500])
++        check("★改壞★ --require-ignores 下缺 **/*.g.i.cs → 報那條規則、rc1", rc == 1 and "cs-empty-catch: 規則層 ignores 缺:**/*.g.i.cs" in o, o[:500])
+         rc2, o2 = _cspack_cli(root, sg, flags=False)
+         check("★對照★ 不帶 --require-ignores(預設關)→ 不查 ignores、rc0", rc2 == 0 and "ignores" not in o2, f"rc={rc2} {o2[:500]}")
+-        body = "class A { void M() { try { F(); } catch { } } }\n"
+-        for rel in ("src/A.cs", "obj/Debug/A.cs", "bin/A.cs", "src/A.g.cs", "src/Form.Designer.cs"):
+-            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+-            (d / rel).write_text(body, encoding="utf-8")
+-        got = m.alert_scan(sg, _cspack_repo() / _CSPACK_REL, "sgconfig.yml", d)
+-        files = sorted(str(Path(h[1]).resolve().relative_to(d.resolve())) for h in got or [])
+-        check("S22 ignores 生效:只有 src/A.cs 被報,obj/、bin/、.g.cs、.Designer.cs 不送掃", files == ["src/A.cs"], str(got)[:400])
+     finally:
+         _sh.rmtree(root, ignore_errors=True)
++
++
++def t_csharp_rulepack_ignores_filename_only():
++    """[S22](代碼審 r1 c1)規則層 ignores 只認產生碼的檔名、不認目錄名:
++    ① 專案放在祖先目錄叫 bin 或 obj 的地方,用接閘設定、絕對路徑掃(回合結束檢查就是傳絕對路徑)照樣命中——舊的 **/bin/**、**/obj/** 會讓整條規則 0 筆;
++    ② 每一種產生碼檔名(.g.cs、.g.i.cs、.generated.cs、.designer.cs、.Designer.cs、TemporaryGeneratedFile_ 開頭、.AssemblyInfo.cs、
++       .AssemblyAttributes.cs)被略過,放在一般目錄或 obj/ 底下都一樣;名字只是像的(AssemblyInfo.cs、g.cs、Designer.cs、Bg.cs)照報;
++    ③ 專案自己的 obj/、bin/ 底下一般檔名的 .cs 會被報——建置資料夾不靠規則擋,靠專案 .gitignore(技能文件的先決條件),這裡釘現況;
++    ④ 四條規則都一樣(停放級三條各拿自己的壞例放進 bin 祖先與產生碼檔名驗);
++    ⑤ 整條回合結束的路走一次:repo 建在 …/bin/app 底下,lint-new --worktree 照樣擋新增的空 catch。
++    檔名用不同的主檔名(macOS 檔案系統不分大小寫,同名不同大小寫會是同一支檔)。
++    翻紅釘:規則檔放回 **/bin/**、**/obj/** → ①④⑤紅、③紅;八項檔名 glob 任拿掉一項 → ② 那一種檔名紅。"""
++    print("t_csharp_rulepack_ignores_filename_only")
++    import shutil as _sh
++    import time as _t
++    sg = _ktpack_sg()
++    if not sg:
++        print("  (本機沒有 ast-grep,這支整支要真的 ast-grep 與真的 C# 規則包;CI 裝了 0.51.1 會跑)")
++        return
++    m = _ktpack()
++    pack = _cspack_repo() / _CSPACK_REL
++    body = "class A { void M() { try { F(); } catch { } } }\n"
++    gen = ("Api.g.cs", "Xaml.g.i.cs", "Model.generated.cs", "Form1.designer.cs", "Form2.Designer.cs", "TemporaryGeneratedFile_036C0B5B.cs",
++           "App.AssemblyInfo.cs", ".NETCoreApp,Version=v8.0.AssemblyAttributes.cs")
++    plain = ("Z.cs", "AssemblyInfo.cs", "g.cs", "Designer.cs", "Bg.cs", "Generated.cs")
++    check("前置:八種產生碼檔名各對到必備清單的一項(一項一種、不多不少)", len(gen) == len(_CSPACK_IGNORES) == 8, str(_CSPACK_IGNORES))
++    d = Path(tempfile.mkdtemp(prefix="gctl-csign-")).resolve()
++    try:
++        for base in ("ok/app/src", "bin/app/src", "obj/app2/src", "ok/app/obj/Debug/net8.0", "ok/app/bin/Debug"):
++            (d / base).mkdir(parents=True)
++            for n in (*gen, *plain):
++                (d / base / n).write_text(body, encoding="utf-8")
++
++        def hit(base, names):
++            """用接閘設定、逐檔絕對路徑掃 base 底下的 names → 命中的檔名(排序);掃描失敗回 None。"""
++            out = []
++            for n in names:
++                got = m.alert_scan(sg, pack, "sgconfig.yml", d / base / n)
++                if got is None:
++                    return None
++                out += [n for h in got if h[0] == "cs-empty-catch"]
++            return sorted(out)
++        check("★對照★ 一般目錄:一般檔名六支都報", hit("ok/app/src", plain) == sorted(plain), str(hit("ok/app/src", plain)))
++        check("S22① 祖先目錄叫 bin:絕對路徑掃,一般檔名六支照樣都報(不是 0 筆)", hit("bin/app/src", plain) == sorted(plain), str(hit("bin/app/src", plain)))
++        check("S22① 祖先目錄叫 obj:絕對路徑掃,一般檔名六支照樣都報(不是 0 筆)", hit("obj/app2/src", plain) == sorted(plain), str(hit("obj/app2/src", plain)))
++        for n in gen:
++            got = [hit(b, (n,)) for b in ("ok/app/src", "bin/app/src", "ok/app/obj/Debug/net8.0")]
++            check(f"S22② 產生碼檔名 {n} 被略過(一般目錄、bin 祖先、專案 obj/ 底下都 0 筆)", got == [[], [], []], str(got))
++        check("S22③ 專案自己的 obj/、bin/ 底下一般檔名照報(建置資料夾靠 .gitignore、不靠規則;釘現況)",
++              hit("ok/app/obj/Debug/net8.0", ("Z.cs",)) == ["Z.cs"] and hit("ok/app/bin/Debug", ("Z.cs",)) == ["Z.cs"], "")
++        whole = m.alert_scan(sg, pack, "sgconfig.yml", d / "bin")
++        names = sorted(Path(h[1]).name for h in whole or [])
++        check("S22① 整個目錄掃 …/bin/(目錄當目標):報的正好是一般檔名六支、八種產生碼都不在", names == sorted(plain), str(names))
++        for rid, lvl in _CSPACK_LEVELS.items():
++            cfg = dict(m.ALERT_LEVELS)[lvl]
++            src = sorted((pack / "samples" / "bad" / rid).glob("*.cs"))[0].read_text(encoding="utf-8")
++            for sub in ("bin/app/src", "obj/app2/src"):
++                (d / sub / "Rule.cs").write_text(src, encoding="utf-8")
++                (d / sub / "Rule.g.cs").write_text(src, encoding="utf-8")
++                a = m.alert_scan(sg, pack, cfg, d / sub / "Rule.cs")
++                b = m.alert_scan(sg, pack, cfg, d / sub / "Rule.g.cs")
++                check(f"S22④ {rid}:祖先目錄 {sub.split('/')[0]} 底下的一般檔名照中、.g.cs 略過",
++                      bool(a) and {h[0] for h in a} == {rid} and b == [], f"{a} | {b}")
++    finally:
++        _sh.rmtree(d, ignore_errors=True)
++    helper = Path(tempfile.mkdtemp(prefix="gctl-cswth-"))
++    root, _git = _cswt_repo(under="bin/app")
++    try:
++        check("前置:臨時 repo 的祖先目錄真的有一層叫 bin", "bin" in root.resolve().parts[:-1], str(root))
++        since = _t.time()
++        _lwt_put(root, "src/App/Svc.cs", _CSWT_OLD + _CSWT_NEW, since + 5)
++        _lwt_put(root, "src/App/Gen.g.cs", _CSWT_NEW.replace("NewSvc", "GenSvc"), since + 5)
++        r = _lwt_run(root, helper, "--worktree", "--since", str(since), "--json", path=_cswt_real_path(sg))
++        j = _lwt_json(r)
++        new = [(c.get("file"), c.get("line"), c.get("rule")) for c in j.get("new") or []]
++        check("S22⑤ repo 在 …/bin/app 底下:回合內新增的空 catch 照樣擋(blocked、rc1)",
++              j.get("status") == "blocked" and r.returncode == 1, f"rc={r.returncode} {(r.stdout + r.stderr)[-800:]}")
++        check("S22⑤ 只列 src/App/Svc.cs 那一處;同回合新增的 Gen.g.cs(產生碼檔名)不列", new == [("src/App/Svc.cs", 8, "cs-empty-catch")], str(new))
++    finally:
++        _sh.rmtree(helper, ignore_errors=True)
++        _sh.rmtree(root.parents[1], ignore_errors=True)
++
++
++def t_csharp_rulepack_catalog_table_checks():
++    """[S11](代碼審 r1 a1、c5、c3、c4)型錄〈告警型錄〉那張表對規則檔:
++    讀表走共用的 section_table(跟情境決策表、選擇點表同一支),所以欄位數跟表頭不同的列會報;「規則 id」欄的 id 要是規則檔裡有的、
++    而且那條規則訊息開頭的代號就是這一列的代號;「級別」欄要等於規則所在目錄對應的級(rules=接閘、rules-review=覆核、rules-unwired=停放);
++    --catalog 的檔不是 UTF-8 → 報成一行「<catalog>: …」、rc1、不噴 traceback。預期值來源:型錄節首那段對級別的定義、規則檔所在目錄。
++    翻紅釘:讀表不走 section_table(自己切格)→ 多一格那條紅、「同一支」那條紅;不比規則 id → ②③紅;不比級別 → ④紅;不接 UnicodeDecodeError → ⑥紅。"""
++    print("t_csharp_rulepack_catalog_table_checks")
++    import inspect as _inspect
++    import json as _json
++    import shutil as _sh
++    m = _ktpack()
++    rules = m.alert_load_rules(_cspack_repo() / _CSPACK_REL)
++    real = (_cspack_repo() / _CSCAT_REL).read_text(encoding="utf-8")
++    check("前置:真型錄對真規則包 0 個問題", m.alert_catalog_problems(rules, real, "告警型錄", "SGC-") == [], "")
++    check("a1 alert_catalog_problems 讀表走共用的 section_table(不自己切節、取表頭、切格)",
++          "section_table(" in _inspect.getsource(m.alert_catalog_problems) and "_cells(" not in _inspect.getsource(m.alert_catalog_problems)
++          and "_table_header(" not in _inspect.getsource(m.alert_catalog_problems), "")
++    row = {r["id"]: next((ln for ln in real.splitlines() if ln.startswith("| ") and f"`{r['id']}`" in ln and ln.split("|")[1].strip().startswith("SGC-")), "")
++           for r in rules}
++    check("前置:真型錄四條規則各找得到自己那一列", all(row.values()) and len(set(row.values())) == len(rules) == 4, str(row)[:300])
++    lvl_of = {r["id"]: _CSPACK_LEVEL_NAMES[r["dir"]] for r in rules}
++    check("前置:真型錄每列的級別欄就是規則所在目錄對應的級", all(f"| {lvl_of[rid]} |" in ln for rid, ln in row.items()), str(lvl_of))
++
++    def probs(text):
++        return m.alert_catalog_problems(rules, text, "告警型錄", "SGC-")
++    ln2 = row["cs-async-void"]
++    got = probs(real.replace(ln2, ln2 + " 多餘欄 |"))
++    check("★改壞★① SGC-2 那一列多塞一格 → 報欄位數 7、應為 6", ("SGC-2", "告警型錄欄位數 7,應為 6") in got, str(got))
++    check("★改壞★① 欄位數不對的那一列只報這一筆(不再重報「沒有 SGC-2 這一列」)", got == [("SGC-2", "告警型錄欄位數 7,應為 6")], str(got))
++    got = probs(real.replace(ln2, ln2.rsplit("|", 2)[0] + "|"))
++    check("★改壞★① SGC-2 那一列少一格 → 報欄位數 5、應為 6(短列不再被吞掉)", ("SGC-2", "告警型錄欄位數 5,應為 6") in got, str(got))
++    ln1 = row["cs-empty-catch"]
++    got = probs(real.replace(ln1, ln1.replace("`cs-empty-catch`", "`cs-nonexistent`")))
++    check("★改壞★② SGC-1 那一列的規則 id 改成規則檔沒有的 → 報、點名那個 id", any("cs-nonexistent" in b and "SGC-1" in b for _a, b in got), str(got))
++    got = probs(real.replace(ln1, ln1.replace("`cs-empty-catch`", "`cs-async-void`")))
++    check("★改壞★③ SGC-1 那一列的規則 id 改成別條規則(存在、但代號是 SGC-2)→ 報兩邊對不上",
++          any(a == "cs-async-void" and "SGC-1" in b and "SGC-2" in b for a, b in got), str(got))
++    for rid, ln in row.items():
++        wrong = "停放" if lvl_of[rid] == "接閘" else "接閘"
++        bad = ln.replace(f"| {lvl_of[rid]} |", f"| {wrong} |", 1)
++        got = probs(real.replace(ln, bad))
++        check(f"★改壞★④ {rid} 那一列級別改成「{wrong}」→ 報這條規則、寫出應該是「{lvl_of[rid]}」",
++              bad != ln and any(a == rid and "級別" in b and wrong in b and lvl_of[rid] in b for a, b in got), str(got))
++    got = probs(real.replace(ln1, ln1.replace("| 接閘 |", "| 覆核 |", 1)))
++    check("★改壞★④ 接閘的規則型錄寫成「覆核」也報(不是只分接閘與停放)", any(a == "cs-empty-catch" and "級別" in b for a, b in got), str(got))
++    moved = [dict(r, dir="rules-review") if r["id"] == "cs-task-result" else r for r in rules]
++    got = m.alert_catalog_problems(moved, real, "告警型錄", "SGC-")
++    check("★改壞★④ 規則搬到覆核級、型錄還寫停放 → 報(預期值跟著規則所在目錄走)", any(a == "cs-task-result" and "覆核" in b for a, b in got), str(got))
++    got = probs(real.replace(ln1, ln1.replace("`cs-empty-catch`", "`cs-nonexistent`").rsplit("|", 2)[0] + "|  |"))
++    check("★改壞★② 規則 id 不存在、出處又是空的那一列 → 出處那筆歸到 <catalog>(沒有規則可歸)",
++          ("<catalog>", "型錄 SGC-1 那一列的出處欄是空的") in got and any(a == "<catalog>" and "cs-nonexistent" in b for a, b in got)
++          and ("cs-empty-catch", "型錄〈告警型錄〉沒有 SGC-1 這一列") not in got, str(got))
++    got = probs(real.replace(ln1 + "\n", ""))
++    check("★改壞★ 整列拿掉 → 報那條規則「型錄沒有 SGC-1 這一列」、只這一筆", got == [("cs-empty-catch", "型錄〈告警型錄〉沒有 SGC-1 這一列")], str(got))
++    got = probs(real.replace("| 代號 | 規則 id | 級別 |", "| 代號 | 規則 | 級別 |"))
++    check("★改壞★⑤ 表頭缺「規則 id」欄 → 報表頭缺欄", any(a == "<catalog>" and "表頭缺欄" in b and "規則 id" in b for a, b in got), str(got))
++    got = probs(real.replace("| 代號 | 規則 id | 級別 |", "| 代號 | 規則 id | 等級 |"))
++    check("★改壞★⑤ 表頭缺「級別」欄 → 報表頭缺欄", any(a == "<catalog>" and "表頭缺欄" in b and "級別" in b for a, b in got), str(got))
++    sg = _ktpack_sg()
++    if not sg:
++        print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
++        return
++    roots = [_cspack_copy() for _ in range(4)]
++    try:
++        ra, rb, rc_, rd = roots
++        (ra / _CSCAT_REL).write_text(real.replace(ln2, ln2 + " 多餘欄 |"), encoding="utf-8")
++        code, o = _cspack_cli(ra, sg)
++        check("★改壞★① 整包:型錄某列多塞一格 → 報欄位數、rc1、不印通過", code == 1 and "SGC-2: 告警型錄欄位數 7,應為 6" in o and "通過" not in o, f"rc={code} {o[:500]}")
++        (rb / _CSCAT_REL).write_text(real.replace(ln1, ln1.replace("`cs-empty-catch`", "`cs-nonexistent`").replace("| 接閘 |", "| 停放 |", 1)), encoding="utf-8")
++        code, o = _cspack_cli(rb, sg)
++        check("★改壞★② 整包:席位重現的那一列(| SGC-1 | `cs-nonexistent` | 停放 |)→ rc1、不印通過", code == 1 and "cs-nonexistent" in o and "通過" not in o, f"rc={code} {o[:500]}")
++        (rc_ / _CSCAT_REL).write_text(real.replace(ln1, ln1.replace("| 接閘 |", "| 停放 |", 1)), encoding="utf-8")
++        code, o = _cspack_cli(rc_, sg)
++        check("★改壞★④ 整包:接閘的規則型錄寫成停放 → 報那條規則、rc1", code == 1 and "cs-empty-catch: 型錄 SGC-1 那一列的級別" in o, f"rc={code} {o[:500]}")
++        (rd / _CSCAT_REL).write_bytes(real.encode("utf-8") + b"\xff\xfe\n")
++        code, o = _cspack_cli(rd, sg)
++        check("★改壞★⑥ 整包:型錄檔不是 UTF-8 → 報成一行「<catalog>: 型錄檔不是 UTF-8…」、rc1、沒有 traceback、不印通過",
++              code == 1 and "<catalog>: 型錄檔不是 UTF-8" in o and "Traceback" not in o and "通過" not in o, f"rc={code} {o[-500:]}")
++        code, o = _cspack_cli(rd, sg, "--json")
++        jo = _json.loads(o) if o.strip().startswith("{") else {}
++        check("★改壞★⑥ --json 同樣接得住:rc1、problems 有 <catalog> 那一筆、compared.catalog 是 false",
++              code == 1 and any(a == "<catalog>" and "UTF-8" in b for a, b in jo.get("problems") or []) and (jo.get("compared") or {}).get("catalog") is False,
++              f"rc={code} {o[-400:]}")
++    finally:
++        for x in roots:
++            _sh.rmtree(x, ignore_errors=True)
++
++
++def t_csharp_idioms_skill_covers_all_rules():
++    """[S17](代碼審 r1 c5 後半、t3、c3、c4)技能文件要涵蓋規則包裡每一條規則:每條規則都要有「`規則 id`(型錄代號 X)」標註,
++    整段標註拿掉、或只拿掉其中一條的,共用自檢要報出缺的那條並 rc1;--skill 明給但檔不在 → 算問題、rc1(跟 --catalog 檔不在一致,
++    不再印「沒比對」放行);--skill 的檔不是 UTF-8 → 報成一行「<skill>: …」、rc1、不噴 traceback。預期值的來源是規則檔清單本身。
++    翻紅釘:不查涵蓋 → 逐條拿掉那幾條紅;檔不在當沒比對 → 檔不在那條紅;不接 UnicodeDecodeError → 非 UTF-8 那條紅。"""
++    print("t_csharp_idioms_skill_covers_all_rules")
++    import json as _json
++    import re as _re
++    import shutil as _sh
++    m = _ktpack()
++    rules = m.alert_load_rules(_cspack_repo() / _CSPACK_REL)
++    code_of = {r["id"]: m.alert_rule_code(r, "SGC-") for r in rules}
++    text = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
++    tags = {rid: f"`{rid}`(型錄代號 {code})" for rid, code in code_of.items()}
++    check("前置:真技能文件四條規則的標註各出現恰好一次", len(tags) == 4 and all(text.count(tg) == 1 for tg in tags.values()),
++          str({rid: text.count(tg) for rid, tg in tags.items()}))
++    check("S17 真技能文件涵蓋每一條規則(0 個問題)", m.skill_problems(rules, text, "cs-", "SGC-") == [], str(m.skill_problems(rules, text, "cs-", "SGC-")))
++    for rid, tg in tags.items():
++        cut = text.replace(tg, f"`{rid}`")                       # 標註拿掉、代號也不留(留著會先被「多寫的代號」那條報,看不出涵蓋有沒有查)
++        got = m.skill_problems(rules, cut, "cs-", "SGC-")
++        check(f"★改壞★ 拿掉 {rid} 的標註 → 報這條規則沒有標註、而且只報它", [a for a, b in got if "沒有" in b and "標註" in b] == [rid]
++              and all(a == rid for a, _b in got), str(got))
++    cut_all = _re.sub(r"[((]型錄代號 SGC-\d+[))]", "", text)
++    got = m.skill_problems(rules, cut_all, "cs-", "SGC-")
++    check("★改壞★ 整份文件的標註全拿掉 → 四條規則各報一筆", sorted(a for a, b in got if "標註" in b) == sorted(code_of), str(got))
++    extra = [*rules, {"id": "cs-new-rule", "dir": "rules-unwired", "file": "cs-new-rule.yml", "severity": "warning", "message": "[SGC-77]新規則;改成 x"}]
++    got = m.skill_problems(extra, text, "cs-", "SGC-")
++    check("★改壞★ 規則包多一條規則、文件沒跟著寫 → 報那條新規則", [a for a, b in got if "標註" in b] == ["cs-new-rule"], str(got))
++    sg = _ktpack_sg()
++    if not sg:
++        print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
++        return
++    roots = [_cspack_copy() for _ in range(3)]
++    try:
++        ra, rb, rc_ = roots
++        rid = "cs-task-result"
++        (ra / _CSSKILL_REL).write_text(text.replace(tags[rid], f"`{rid}`"), encoding="utf-8")
++        code, o = _cspack_cli(ra, sg)
++        check("★改壞★ 整包:技能文件拿掉一條停放級規則的標註 → 報那條、rc1、不印通過",
++              code == 1 and f"{rid}: 技能文件沒有" in o and "通過" not in o, f"rc={code} {o[:500]}")
++        (rb / _CSSKILL_REL).unlink()
++        code, o = _cspack_cli(rb, sg)
++        check("★改壞★ 整包:--skill 明給但檔不在 → 報「<skill>: 技能文件不在」、rc1、不印通過、不印沒比對",
++              code == 1 and "<skill>: 技能文件不在" in o and "通過" not in o and "沒比對" not in o, f"rc={code} {o[:500]}")
++        code, o = _cspack_cli(rb, sg, "--json")
++        jo = _json.loads(o) if o.strip().startswith("{") else {}
++        check("★改壞★ --json:檔不在 → rc1、problems 有 <skill> 那一筆、compared.skill 是 false",
++              code == 1 and any(a == "<skill>" and "不在" in b for a, b in jo.get("problems") or []) and (jo.get("compared") or {}).get("skill") is False,
++              f"rc={code} {o[-400:]}")
++        (rc_ / _CSSKILL_REL).write_bytes(text.encode("utf-8") + b"\xff\xfe\n")
++        code, o = _cspack_cli(rc_, sg)
++        check("★改壞★ 整包:技能文件不是 UTF-8 → 報成一行「<skill>: 技能文件不是 UTF-8…」、rc1、沒有 traceback、不印通過",
++              code == 1 and "<skill>: 技能文件不是 UTF-8" in o and "Traceback" not in o and "通過" not in o, f"rc={code} {o[-500:]}")
++        code, o = _cspack_cli(_cspack_repo(), sg, "--json")
++        jo = _json.loads(o) if o.strip().startswith("{") else {}
++        check("★對照★ 真包 --json:rc0、兩邊都比對了(compared 兩個都是 true)", code == 0 and jo.get("compared") == {"catalog": True, "skill": True}, f"rc={code} {o[-300:]}")
++    finally:
++        for x in roots:
++            _sh.rmtree(x, ignore_errors=True)
++
++
++def t_kotlin_rulepack_sample_owner_root():
++    """(代碼審 r1 a2)「命中檔屬於哪條規則的樣本」只有 _sample_owner 一支:Kotlin 整套不給根目錄(預設就是自檢程式所在的規則包),
++    --alert-pack 給規則包目錄;不再另有 _alert_owner。Kotlin 的判法不變:相對路徑照 samples/<kind>/<規則 id>/… 取,絕對路徑要在規則包底下,
++    祖先目錄叫 samples 不影響;給了根目錄時絕對路徑以那個根為準,不在它底下的回空字串。
++    翻紅釘:預設根不是 HERE → Kotlin 那幾條紅;給了根卻還拿 HERE 比 → C# 那幾條紅;不比 kind → kind 那條紅;又另寫一支 → 只有一支那條紅。"""
++    print("t_kotlin_rulepack_sample_owner_root")
++    import shutil as _sh
++    m = _ktpack()
++    src = (_cspack_repo() / _KTPACK_REL / "check.py").read_text(encoding="utf-8")
++    check("a2 沒有另寫的 _alert_owner,歸屬只有 _sample_owner 一支", "_alert_owner" not in src and src.count("def _sample_owner(") == 1, "")
++    here = m.HERE
++    check("Kotlin 預設:相對路徑 samples/bad/<id>/x.kt → <id>", m._sample_owner("samples/bad/kt-x/A.kt", "bad") == "kt-x", "")
++    check("Kotlin 預設:kind 不同 → 空字串", m._sample_owner("samples/bad/kt-x/A.kt", "good") == "", "")
++    check("Kotlin 預設:絕對路徑在規則包底下 → <id>", m._sample_owner(str(here / "samples" / "good" / "kt-y" / "sub" / "B.kt"), "good") == "kt-y", "")
++    check("Kotlin 預設:絕對路徑不在規則包底下 → 空字串", m._sample_owner("/nowhere/samples/good/kt-y/B.kt", "good") == "", "")
++    check("Kotlin 預設:路徑不在 samples/ 底下 → 空字串", m._sample_owner("rules/kt-x.yml", "bad") == "" and m._sample_owner("samples/bad", "bad") == "", "")
++    d = Path(tempfile.mkdtemp(prefix="gctl-csowner-")).resolve()
++    try:
++        pack = d / "samples" / "pack"                              # 祖先目錄剛好叫 samples:只看規則包底下那一段
++        f = pack / "samples" / "good" / "cs-a" / "X.cs"
++        f.parent.mkdir(parents=True)
++        f.write_text("class X { }\n", encoding="utf-8")
++        check("給根目錄:絕對路徑在那個包底下 → <id>(祖先目錄叫 samples 不影響)", m._sample_owner(str(f), "good", pack) == "cs-a", "")
++        check("給根目錄:kind 不同 → 空字串", m._sample_owner(str(f), "bad", pack) == "", "")
++        check("給根目錄:相對路徑先接上自檢程式所在目錄(掃描時的工作目錄)再比——不在那個包底下 → 空字串(不是照字面取出 cs-a)",
++              m._sample_owner("samples/good/cs-a/X.cs", "good", pack) == "", "")
++        check("★對照★ 同一個相對路徑不給根(Kotlin 整套)→ 照字面取(現行行為)", m._sample_owner("samples/good/cs-a/X.cs", "good") == "cs-a", "")
++        check("給根目錄:同一個絕對路徑不給根(拿 HERE 比)→ 空字串(證明根目錄參數真的有用到)", m._sample_owner(str(f), "good") == "", "")
++        check("給根目錄:Kotlin 包底下的絕對路徑、根給別的包 → 空字串", m._sample_owner(str(here / "samples" / "good" / "kt-y" / "B.kt"), "good", pack) == "", "")
++    finally:
+         _sh.rmtree(d, ignore_errors=True)
++    sg = _ktpack_sg()
++    if not sg:
++        print("  (本機沒有 ast-grep,只跑了不靠 ast-grep 的那半;CI 裝了 0.51.1 會跑全部)")
++        return
++    ra, rb = _cspack_copy(), _cspack_copy()
++    try:
++        (ra / _CSPACK_REL / "samples" / "good" / "cs-async-void" / "Extra.cs").write_text("class X { void M() { try { F(); } catch { } } }\n", encoding="utf-8")
++        code, o = _cspack_cli(ra, sg)
++        check("整包:好例被別條規則命中 → 問題歸到那個好例所屬的規則(cs-async-void)、不是 <pack>",
++              code == 1 and "cs-async-void: 好例 Extra.cs 第 1 行被 cs-empty-catch 命中(sgconfig.yml)" in o and "<pack>: 好例" not in o, o[:500])
++        (rb / _CSPACK_REL / "samples" / "good" / "cs-task-result" / "review-fp-Nothing.cs").write_text("class N { }\n", encoding="utf-8")
++        code, o = _cspack_cli(rb, sg)
++        check("整包:review-fp- 檔沒被停放級命中 → 問題歸到它所屬的規則(cs-task-result)",
++              code == 1 and "cs-task-result: review-fp-Nothing.cs 以 review-fp- 開頭卻沒被停放級命中" in o, o[:500])
++    finally:
++        _sh.rmtree(ra, ignore_errors=True)
++        _sh.rmtree(rb, ignore_errors=True)
+ 
+ 
+ def t_csharp_rulepack_no_own_check_py():
+     """[S23] configs/ast-grep/csharp/ 底下不准有 check.py(或任何 .py):自檢只走共用的 kotlin-android/check.py --alert-pack,
+     兩份判準會漂(Systems/csharp規則包 的 WHY 不選「替 C# 另寫一支自檢程式」)。翻紅釘:放回原型的 csharp/check.py → 紅。"""
+     print("t_csharp_rulepack_no_own_check_py")
+     pack = _cspack_repo() / _CSPACK_REL
+     check("前置:C# 告警包目錄存在", pack.is_dir(), str(pack))
+     py = sorted(str(p.relative_to(pack)) for p in pack.rglob("*.py"))
+     check("S23 C# 告警包目錄裡沒有 check.py 或其他 .py", py == [], str(py))
+@@ -142980,21 +143307,24 @@ def t_csharp_rulepack_dir_severity():
+         _sh.rmtree(ra, ignore_errors=True)
+         _sh.rmtree(rb, ignore_errors=True)
+ 
+ 
+ def t_kotlin_rulepack_check_unchanged_by_alert_pack():
+     """[S21] 共用 check.py 加了 --alert-pack 之後,不帶它的 Kotlin 整套自檢與 --choice-pack 行為不變:新參數只在 --alert-pack 下讀,
+     多塞那些參數時輸出與離開碼逐字相同,而且兩者照舊通過;帶 --alert-pack 缺 --rules、同一個參數給兩次、前綴組合跟 Kotlin 預設完全相同、
+     --catalog 與 --catalog-section 只給一個、規則包目錄不在時以 2 結束並印用法。對照基準:加參數模式之前的輸出快照
+     (2026-12-07 實作前取:Kotlin 整套「規則 227 條,問題 0 個」rc0、--choice-pack「選擇點表 69 列,乾節點規則 3 列,問題 0 個」rc0,
+     實作後逐字比對相同,記在計劃〈實測〉);規則數會隨 Kotlin 包增減,這裡只釘「問題 0 個」與「多給參數不改輸出」。
+-    翻紅釘:主流程改看 --rules 或 --id-prefix 就進新模式 → 多塞參數那兩條紅;參數驗證拿掉 → rc2 那幾條紅。"""
++    另釘絕對錨點(代碼審 r1 t2):Kotlin 整套通過時輸出的形狀(行數、每行的樣式、--json 的鍵與型別)、規則數等於規則檔條數;
++    Kotlin 複本改壞一條規則訊息、多放一條規則時問題數不是 0、規則數多一條、rc1。
++    翻紅釘:主流程改看 --rules 或 --id-prefix 就進新模式 → 多塞參數那兩條紅;參數驗證拿掉 → rc2 那幾條紅;
++    預設路徑多印一行 → 形狀那條紅;輸出寫死「問題 0 個」或規則數寫死 → 改壞對照那條紅。"""
+     print("t_kotlin_rulepack_check_unchanged_by_alert_pack")
+     import re as _re
+     chk = _cspack_repo() / _KTPACK_REL / "check.py"
+     alert_only = ["--id-prefix", "cs-", "--code-prefix", "SGC-", "--catalog-section", "告警型錄", "--skill", str(_cspack_repo() / _CSSKILL_REL),
+                   "--fp-must-hit", "--require-ignores"]
+ 
+     def run(args):
+         r = subprocess.run([sys.executable, str(chk), *args], capture_output=True, text=True, timeout=600, check=False)
+         return r.returncode, r.stdout, r.stderr
+     pack = str(_cspack_repo() / _CSPACK_REL)
+@@ -143025,65 +143355,146 @@ def t_kotlin_rulepack_check_unchanged_by_alert_pack():
+         check("S21 --alert-pack --json 真規則包 → rc0、problems 空", rc == 0 and _json.loads(o)["problems"] == [], f"rc={rc} {o[:300]}")
+         _sh.rmtree(rj / _CSPACK_REL / "samples" / "good" / "cs-async-void")
+         rc, o = _cspack_cli(rj, sg, "--json")
+         check("★改壞★ --alert-pack --json 有問題 → rc1(不是只有文字輸出才非零)", rc == 1 and _json.loads(o)["problems"], f"rc={rc} {o[:300]}")
+     finally:
+         _sh.rmtree(rj, ignore_errors=True)
+     base = run(["--sg", sg])
+     more = run(["--sg", sg, *alert_only])
+     check("S21 Kotlin 整套自檢照舊通過(rc0、問題 0 個)", base[0] == 0 and _re.search(r"規則 \d+ 條,問題 0 個", base[1]) is not None, base[1][-300:] + base[2][-300:])
+     check("S21 Kotlin 整套自檢多塞 --alert-pack 專用參數 → 輸出與離開碼逐字相同", base == more, f"{base[1][-200:]} | {more[1][-200:]}")
++    # 絕對錨點(代碼審 r1 t2):上面那條兩邊跑的是同一份程式,預設輸出本身變了它看不出來;這裡釘整份輸出的形狀——
++    # 通過時 stdout 恰好兩行、stderr 空,每行的樣式照加參數模式之前的輸出快照(2026-12-07 取:「規則 227 條,問題 0 個」與「還沒逐列查證 N 列…(只提醒,不影響退出碼)」),
++    # 只放過會隨規則數、還沒查證的列變的部分。
++    n_rules = len(_ktpack().load_rules())
++    shape = (r"規則 (\d+) 條,問題 0 個", r"還沒逐列查證 \d+ 列(?::[^\n]+)?\(只提醒,不影響退出碼\)")
++    lines = base[1].split("\n")
++    check("S21 Kotlin 整套通過時的輸出形狀:stdout 恰好兩行(規則與問題數、還沒逐列查證的提醒)、結尾一個換行、stderr 空",
++          base[2] == "" and len(lines) == 3 and lines[2] == "" and all(_re.fullmatch(pat, ln) for pat, ln in zip(shape, lines[:2], strict=True)),
++          repr(base[1][-400:]) + repr(base[2][-200:]))
++    m0 = _re.fullmatch(shape[0], lines[0]) if lines else None
++    check("S21 第一行印的規則數就是規則檔讀到的條數(不是寫死的字)", m0 is not None and int(m0.group(1)) == n_rules and n_rules > 0, f"{lines[:1]} vs {n_rules}")
+     bj, mj = run(["--sg", sg, "--json"]), run(["--sg", sg, "--json", *alert_only])
+     check("S21 Kotlin 整套 --json 多塞參數 → 逐字相同", bj == mj and bj[0] == 0, f"{bj[1][-200:]} | {mj[1][-200:]}")
++    try:
++        jo = _json.loads(bj[1])
++    except ValueError:
++        jo = None
++    check("S21 Kotlin 整套 --json 的形狀:一行 JSON,鍵恰好是 rules、problems;rules 是整數且等於規則檔條數、problems 是空清單;stderr 空",
++          isinstance(jo, dict) and sorted(jo) == ["problems", "rules"] and type(jo["rules"]) is int and jo["rules"] == n_rules
++          and jo["problems"] == [] and bj[1].count("\n") == 1 and bj[2] == "", repr(bj[1][-300:]) + repr(bj[2][-200:]))
++    # 對照:Kotlin 規則包真的有問題時,問題數不是 0、rc1(輸出寫死「問題 0 個」會在這裡紅)。在複本改壞一條規則的訊息(拿掉開頭的型錄代號)。
++    # 複本要整棵(configs/ast-grep、Kotlin 型錄與範本、scripts/lumos 同樣的相對位置):自檢程式照自己的位置找選擇點規則包與 lumos。
++    repo = _cspack_repo()
++    kroot = Path(tempfile.mkdtemp(prefix="gctl-ktfull-"))
++    try:
++        _sh.copytree(repo / "configs" / "ast-grep", kroot / "configs" / "ast-grep", ignore=_sh.ignore_patterns("__pycache__"))
++        _sh.copytree(repo / _KTCAT_REL.parent, kroot / _KTCAT_REL.parent)
++        (kroot / "scripts").mkdir()
++        _sh.copy2(GRAPHCTL, kroot / "scripts" / "lumos")
++        kchk = kroot / _KTPACK_REL / "check.py"
++        r0 = subprocess.run([sys.executable, str(kchk), "--sg", sg], capture_output=True, text=True, timeout=600, check=False)
++        check("★前置★ 還沒改壞的複本:輸出跟真包逐字相同(rc0、問題 0 個)——接下來多出來的問題才算是改壞造成的",
++              (r0.returncode, r0.stdout, r0.stderr) == base, f"rc={r0.returncode} {r0.stdout[-400:]} {r0.stderr[-300:]}")
++        victim = sorted((kroot / _KTPACK_REL / "rules").glob("*.yml"))[0]
++        vt = victim.read_text(encoding="utf-8")
++        vm = _re.search(r'(?m)^message:\s*"\[[A-Z]+-\d+\]', vt)
++        check("前置:複本裡挑到一條訊息以型錄代號開頭的 Kotlin 會擋規則", vm is not None, f"{victim.name}: {vt[:200]}")
++        if vm is not None:
++            victim.write_text(vt[:vm.start()] + 'message: "' + vt[vm.end():], encoding="utf-8")
++            # 再多放一條規則(沒樣本、訊息沒代號):規則數要跟著變成多一條——印出來的規則數寫死成現在的數字會在這裡紅
++            (victim.parent / "kt-zz-extra-probe.yml").write_text(
++                'id: kt-zz-extra-probe' + chr(10) + 'language: kotlin' + chr(10) + 'severity: warning' + chr(10) + 'message: "多出來的探針規則"' + chr(10)
++                + 'rule:' + chr(10) + '  kind: call_expression' + chr(10) + "  regex: '^zzNeverMatchesProbe$'" + chr(10), encoding="utf-8")
++            rk = subprocess.run([sys.executable, str(kchk), "--sg", sg], capture_output=True, text=True, timeout=600, check=False)
++            kl = rk.stdout.split("\n")
++            mm = next((x for x in (_re.fullmatch(r"規則 (\d+) 條,問題 (\d+) 個", ln) for ln in kl) if x), None)
++            check("★對照★ Kotlin 複本改壞一條規則訊息、多放一條規則 → rc1、問題數不是 0、規則數多一條", rk.returncode == 1 and mm is not None
++                  and int(mm.group(2)) >= 2 and int(mm.group(1)) == n_rules + 1, f"rc={rk.returncode} {rk.stdout[-400:]} {rk.stderr[-300:]}")
++            check("★對照★ 問題行點名改壞的那條規則與多放的那條", any(ln.startswith(victim.stem + ": ") or "message" in ln for ln in kl)
++                  and any(ln.startswith("kt-zz-extra-probe: ") for ln in kl), repr(rk.stdout[-500:]))
++            check("★對照★ 問題數等於上面列出的問題行數(「誰: 原因」各一行,再接規則與問題數那一行、還沒逐列查證那一行)",
++                  mm is not None and len(kl) == int(mm.group(2)) + 3 and kl[-1] == "" and _re.fullmatch(shape[1], kl[-2]) is not None
++                  and all(": " in ln for ln in kl[:int(mm.group(2))]), repr(rk.stdout[-500:]))
++            rkj = subprocess.run([sys.executable, str(kchk), "--sg", sg, "--json"], capture_output=True, text=True, timeout=600, check=False)
++            try:
++                kj = _json.loads(rkj.stdout)
++            except ValueError:
++                kj = None
++            check("★對照★ 同一個複本 --json → rc1、rules 多一條、problems 不空、每筆是 [誰, 原因] 兩個字串、筆數等於文字輸出的問題數",
++                  rkj.returncode == 1 and isinstance(kj, dict) and sorted(kj) == ["problems", "rules"] and mm is not None and kj["rules"] == n_rules + 1
++                  and len(kj["problems"]) == int(mm.group(2)) and all(isinstance(x, list) and len(x) == 2 and all(isinstance(y, str) for y in x)
++                                                                    for x in kj["problems"]), repr(rkj.stdout[-400:]))
++    finally:
++        _sh.rmtree(kroot, ignore_errors=True)
+     cp = ["--choice-pack", "--catalog", str(_cspack_repo() / _CSCAT_REL), "--rules", str(_cspack_repo() / "configs" / "ast-grep" / "csharp-choice"),
+           "--choice-prefix", "CS-", "--arid-prefix", "CA-", "--sample-ext", ".cs", "--first", "CS-1=$A >= $B", "--first", "CS-2=$A <= $B",
+           "--first", "CS-3=$A > $B", "--first", "CS-4=$A < $B", "--sg", sg]
+     c0 = run(cp)
+     c1 = run([*cp, "--id-prefix", "cs-", "--code-prefix", "SGC-", "--catalog-section", "告警型錄", "--fp-must-hit", "--require-ignores"])
+     check("S21 --choice-pack 照舊通過(rc0、問題 0 個)", c0[0] == 0 and "問題 0 個" in c0[1], c0[1][-300:] + c0[2][-300:])
+     check("S21 --choice-pack 多塞 --alert-pack 專用參數 → 輸出與離開碼逐字相同", c0 == c1, f"{c0[1][-200:]} | {c1[1][-200:]}")
+ 
+ 
+ def t_csharp_idioms_stop_recipe_allowed():
+     """[S12] csharp-idioms 技能檔〈回合結束檢查〉的 lint.json 範本(依那個標題定位它底下第一個 json 圍欄,不靠「下一節」):合法 JSON、宣告在 cs 鍵、
+     只指到 C# 包的接閘設定(不是覆核或停放)、檔案清單佔位符是 {LINT_FILES}(不是 CSV);照範本的寫法(工具鏈裝在 $HOME/harness/lumos-toolchain)
+     能被自動執行白名單 _lint_wt_allow 判為可執行;小節要寫明只改專案檔不會檢查、.gitignore 排除 obj/ bin/ 的先決條件、Shop.Tests/ 與
+     FooTests.cs 不算測試路徑會被掃、cs: [] 靜默不查、工具鏈裝在別處(LUMOS_HOME)時換路徑。
+-    翻紅釘:範本拿掉 > {LINT_SARIF_OUT}、改指 sgconfig-unwired.yml 或改成 {LINT_FILES_CSV} → 紅;小節拿掉任一提醒 → 那條紅。"""
++    每條提醒用只在那一句出現的整句或長片語比對(整份技能檔恰好一次),檔數上限的數字從 scripts/lumos 的 _LINT_WT_MAX_FILES 讀來比。
++    翻紅釘:範本拿掉 > {LINT_SARIF_OUT}、改指 sgconfig-unwired.yml 或改成 {LINT_FILES_CSV} → 紅;小節拿掉任一提醒那一句 → 那條紅;
++    「超過 50 支」改成 500 → 上限那兩條紅;先決條件的後果說明拿掉 → 後果那條紅。"""
+     print("t_csharp_idioms_stop_recipe_allowed")
+     import json as _j
+     import os as _os
+     import re as _re
+     import shutil as _sh
+     skill = (_cspack_repo() / _CSSKILL_REL).read_text(encoding="utf-8")
+     head = "### 回合結束檢查"
+     check("★前置★ 技能檔有〈回合結束檢查〉小節(三級標題)", head in skill, "")
+     rest = skill.split(head, 1)[1] if head in skill else ""
+     sec = _re.split(r"\n#{2,3} ", rest, maxsplit=1)[0]
+     fence = _re.search(r"```json\n(.*?)```", sec, _re.S)
+     try:
+         cmds = _j.loads(fence.group(1))["cs"] if fence else []
+     except (ValueError, KeyError):
+         cmds = []
+     check("S12 小節裡的 json 範本合法、cs 鍵下恰好一條命令", isinstance(cmds, list) and len(cmds) == 1 and isinstance(cmds[0], str), str(cmds))
+     cmd = cmds[0] if cmds and isinstance(cmds[0], str) else ""
+     check("S12 範本只指到 C# 包的接閘設定 sgconfig.yml", "/configs/ast-grep/csharp/sgconfig.yml " in cmd and "sgconfig-" not in cmd, cmd)
+     check("S12 檔案清單佔位符是 {LINT_FILES}(不是 CSV)", "{LINT_FILES}" in cmd and "{LINT_FILES_CSV}" not in cmd, cmd)
+-    for what, ok in (("只改專案檔不會檢查", ".csproj" in sec and "不會檢查" in sec),
+-                     ("要有排除 obj/、bin/ 的 .gitignore", ".gitignore" in sec and "obj/" in sec and "bin/" in sec),
+-                     ("Shop.Tests/、FooTests.cs 不算測試路徑會被掃", "Shop.Tests/" in sec and "FooTests.cs" in sec),
+-                     ("cs: [] 靜默不查", '"cs": []' in sec and "不查" in sec),
+-                     ("工具鏈裝在別處(LUMOS_HOME)時換路徑", "LUMOS_HOME" in sec),
+-                     ("lint.json 要先提交", "提交" in sec),
+-                     ("超過 50 支不檢查", "50" in sec),
+-                     ("提到規則寫成 規則 id(型錄代號)", "`cs-empty-catch`(型錄代號 SGC-1)" in sec)):
+-        check(f"S12 小節寫明{what}", ok, sec[:200])
++    cap = _lng_module()._LINT_WT_MAX_FILES                      # 上限從程式讀:文件寫的數字要跟它對得上(改成 500 要紅)
++    check("前置:程式的回合檔數上限是正整數", isinstance(cap, int) and cap > 0, str(cap))
++    # 每條提醒用「只在那一句出現」的整句或長片語比(代碼審 r1 t1:原本比「提交」「50」這種短字,同節別處也有、整句拿掉或數字改錯照綠)。
++    # 每個片語在整份技能檔要恰好出現一次——出現兩次以上代表它不只在那一句,拿掉那一句測不出來。
++    phrases = (
++        ("只改專案檔不會檢查", "只改 `.csproj`、`Directory.Build.props`、`.editorconfig` 的回合不會檢查"),
++        ("先決條件:要有排除 obj/、bin/ 的 .gitignore", "專案要有 `.gitignore` 排除 `obj/`、`bin/`"),
++        ("先決條件的後果:建置產物吃掉檔數上限、整回合不檢查", f"建置產物會被算進這回合的改動,下一條的 {cap} 支上限被吃掉,整回合不檢查"),
++        ("規則只略過產生碼檔名、不擋建置資料夾", "規則只略過產生碼的檔名"),
++        ("Shop.Tests/、FooTests.cs 不算測試路徑會被掃", "`Shop.Tests/` 資料夾、`FooTests.cs` 這類 C# 慣用名不算測試路徑,會被掃"),
++        ("cs: [] 靜默不查", '寫成 `"cs": []` 時回合結束靜默不查'),
++        ("工具鏈裝在別處(LUMOS_HOME)時換路徑", "工具鏈裝在別處(`LUMOS_HOME`)時換成你的路徑"),
++        ("lint.json 要先提交才會自動跑", "`lint.json` 要先提交才會在回合結束自動跑"),
++        ("宣告檔沒提交或有改動的那一回合不檢查", "宣告檔還沒提交或有改動的那一回合不檢查"),
++        (f"超過 {cap} 支就不檢查(數字跟程式的 _LINT_WT_MAX_FILES 一致)", f"超過 {cap} 支就不檢查,留給推送前"),
++        ("白名單只看目錄的警告", "白名單只看目錄,接錯了不會被擋"),
++        ("覆核級與停放級不要接", "誤報還沒量夠,不要接"),
++        ("路徑寫錯會自動放行", "路徑寫錯會被判環境不可用、自動放行"),
++        ("先更新工具鏈再加宣告", "先更新工具鏈再加宣告"),
++        ("提到規則寫成 規則 id(型錄代號)", "`cs-empty-catch`(型錄代號 SGC-1)"),
++    )
++    for what, phrase in phrases:
++        check(f"S12 小節寫明{what}", phrase in sec, f"找不到:{phrase}")
++        check(f"S12 「{what}」那句的比對字串在整份技能檔只出現一次(只在那一句)", skill.count(phrase) == 1, f"{skill.count(phrase)} 次:{phrase}")
++    nums = _re.findall(r"(\d+) 支", sec)
++    check("S12 小節裡每個「N 支」的數字都等於程式的上限(改成 500 或別的數字都紅)", nums != [] and set(nums) == {str(cap)}, str(nums))
+     m = _lng_module()
+     base = Path(tempfile.mkdtemp(prefix="gctl-csrecipe-"))
+     home = base / "home"
+     root = home / "harness" / "lumos-toolchain"
+     cfg = root / "configs" / "ast-grep" / "csharp" / "sgconfig.yml"
+     cfg.parent.mkdir(parents=True)
+     cfg.write_text("ruleDirs:\n  - rules\n", encoding="utf-8")
+     old_home = _os.environ.get("HOME")
+     _os.environ["HOME"] = str(home)
+     try:
