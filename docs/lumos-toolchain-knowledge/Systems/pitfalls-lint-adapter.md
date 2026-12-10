@@ -47,6 +47,7 @@ summary: |-
   PITFALL:改到的檔沒被任何報告涵蓋時,落在它上面的 error 跟著整批丟掉,只回沒檢查到而放行 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第四輪資安席用 .NET 9 重現] [根因:涵蓋核對把沒被涵蓋的檔兩邊的結果不分等級全部略過,建置前步驟把錯誤報在改到的檔上、專案沒編到時剛好落進去] [修法:沒被涵蓋的檔上 error 級的結果改進連帶錯誤的比對,warning 級照舊略過] [test:t_cs_gate_project_cross_file_errors]
   WHY:整專案命令的觸發看這次所有改到與刪掉的檔,連不掃的測試檔也算 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第一輪] [因:連帶的編譯錯誤連測試路徑都算,只改測試檔卻不跑建置的話,測試專案編不過會被判成沒有要檢查的檔] [不選:只看要掃的檔——省一次建置,但文件說照算的錯誤實際上沒人看] [代價:只改測試檔的推送也要等兩次建置] [test:t_cs_gate_project_cross_file_errors]
   WHY:推送前與記通過前的新增告警那一步乾淨通過時記一筆 lint-new passed,只進本機帳(在本機帳分流白名單) [出處:2026-12-10 C# 實驗小修第一批 Y] [因:帳裡只有放行與擋下,看帳以為從沒跑過,要手跑才證明有跑] [不選:寫進版控帳(每次推送都改版控檔,推完工作目錄就髒)] [test:t_csharp_lab_fixes_batch2]
+  PITFALL:新增告警閘乾淨通過那筆 passed 若用閘名常數寫,治理帳分流守衛找不到寫入點、CI 紅 [出處:2026-12-10 PR #295 CI 第 9–10 片] [根因:t_gov_split_pairs_drift 照字面「閘名, 種類」找 _GOV_LOCAL_PAIRS 每一組的寫入點,本機 -k 子集沒涵蓋這支守衛] [修法:那一行寫成字面 lint-new 並註明原因] [test:t_gov_split_pairs_drift]
 verified_by:
   - "[[Verification/2026-07-04_pitfalls-lint-adapter]]"
   - "[[Verification/2026-07-05_csharp-landmark-verify]]"

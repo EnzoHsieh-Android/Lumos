@@ -118377,8 +118377,9 @@ def t_arch_template_csharp_rule_shapes():
         fw = re.compile(mm.group(1).replace('""', '"'))
         hit = ("Microsoft.EntityFrameworkCore", "Microsoft.EntityFrameworkCore.Sqlite", "Microsoft.AspNetCore.Mvc", "Microsoft.Data.SqlClient", "Microsoft.Data.Sqlite",
                "System.Data.SqlClient", "Npgsql", "Npgsql.EntityFrameworkCore.PostgreSQL", "MySql.Data.MySqlClient", "MySqlConnector", "Oracle.ManagedDataAccess.Client",
-               "MongoDB.Driver", "Pomelo.EntityFrameworkCore.MySql", "Dapper")
-        miss = ("System.Data", "System.Data.Common", "Microsoft.Extensions.DependencyInjection", "NpgsqlTools", "Dapperish", "Shop.Domain", "MongoDB.Bson", "Microsoft.Data")
+               "MongoDB.Driver", "MongoDB.Bson", "Pomelo.EntityFrameworkCore.MySql", "Dapper")
+        # MongoDB.Bson 2026-12-10 起改算框架(C# 實驗小修第一批 C:實體掛 BsonId 是領域層污染);只是開頭相同的 MongoDBX 照舊不中
+        miss = ("System.Data", "System.Data.Common", "Microsoft.Extensions.DependencyInjection", "NpgsqlTools", "Dapperish", "Shop.Domain", "MongoDBX.Bson", "Microsoft.Data")
         check("S36:資料庫與網頁框架的前綴清單認得常見幾家(命名空間與套件名都用這一條)", all(fw.search(x) for x in hit), str([x for x in hit if not fw.search(x)]))
         check("S36:★對照★ 清單外、或只是開頭幾個字相同的不中", not any(fw.search(x) for x in miss), str([x for x in miss if fw.search(x)]))
     # S42:樣式抽出來逐案比(判準:子命名空間算在內;只是開頭幾個字相同的兄弟命名空間不算)
