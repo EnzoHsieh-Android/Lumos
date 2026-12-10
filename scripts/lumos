@@ -1638,7 +1638,8 @@ _LOCAL_LOG_IGNORE_LINES = (GOV_LOCAL_LOG_NAME, USAGE_LOCAL_LOG_NAME)
 _GOV_LOCAL_PAIRS = frozenset(
     [("doctor-run", "ran"), ("ledger-growth", "fast"),
      ("nodehome-check", "passed"), ("drift-check", "passed"),
-     ("note-shape", "hinted"), ("delguard", "ok"), ("spec-gate", "spec-gate-run"), ("room-guard", "passed")]
+     ("note-shape", "hinted"), ("delguard", "ok"), ("spec-gate", "spec-gate-run"), ("room-guard", "passed"),
+     ("lint-new", "passed")]
     + [("daily-wrapper", k) for k in ("unreadable", "stale", "step-failed", "watchdog-absent", "watchdog-stale")]
     + [("note-reread", k) for k in ("reminded", "covered", "none")]
     # doctor 各段真的會寫 warned 的 check-* 閘(照 run_doctor 的寫入點逐一列,不用前綴比對;
@@ -3865,7 +3866,9 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
             # 常駐紀律範本長回來要看得見([[Projects/skills提示工程優化_計劃]] S4):07-29 瘦身後 5.1KB,
             # 09-11 量到 8.2KB 才發現——中間沒有任何一處印過。只在範本所在的來源 repo 印;只提醒、不擋、不進 issues。
             _d_tpl = repo_root / "scripts" / "templates" / "graph-discipline.md"
-            if _d_tpl.exists():
+            # 只在工具鏈本體印:消費專案的範本是 init 裝進來的副本,瘦身是工具鏈的事、那邊修不了
+            # (2026-12-10 C# 實驗:新接入的專案健檢 [D] 印了工具鏈的瘦身提醒與它的計劃名)
+            if _is_toolchain_repo(repo_root) and _d_tpl.exists():
                 _d_tb = _d_tpl.stat().st_size
                 _d_pct = _d_tb * 100 // _DISCIPLINE_SLIM_BASELINE_BYTES
                 if _d_tb > _DISCIPLINE_SLIM_BASELINE_BYTES * 1.5:
@@ -4240,8 +4243,8 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
             # 問題只能靠審查員肉眼。空轉要說出來,而且要說得出下一步,別的 repo 才知道去裝。
             warn([], "這個 repo 沒有接 linter(.lumos/lint.json 不存在)——代碼審看不到任何 linter 告警,"
                      "那類最便宜就能抓的問題目前全靠審查員肉眼:",
-                 "要接的話三步:①先在這個專案裝一個 linter(如 eslint / detekt / ruff / stylelint,"
-                 "看技術棧)②建 .lumos/lint.json 宣告它怎麼跑、輸出 SARIF 到哪 "
+                 "要接的話三步:①先在這個專案裝一個 linter(" + _lint_stack_advice(_vault_repo_root(env)) + ")"
+                 "②建 .lumos/lint.json 宣告它怎麼跑、輸出 SARIF 到哪 "
                  "③跑 lumos lint-check --smoke 驗它真的跑得動;接好之後 pitfalls 就會把它的告警"
                  "帶進審查鏡頭。不打算接也可以,但這是選擇不是預設健康")
         elif _lfv["bad"]:
@@ -4512,7 +4515,9 @@ def _doctor_stale_rules(notes, today=None):
         # 續行接回、單行 summary 照判(同 S17 到 S19 的 _note_summary_entries;代碼審 code-筆記格子第3步 r1、r2:
         # 原本逐實體行判,欄位寫在續行的 RULE 被判成沒寫 [confirmed:])
         for t in _note_summary_entries(n).values():
-            if not t.startswith("RULE:"):
+            # 冒號後什麼都沒寫的骨架行(lumos new 範本留的空 RULE:)不是規則,不算(同提交時筆記格子那條的判法;
+            # 2026-12-10 C# 實驗:照 doctor 建議開了四篇 Systems,S16 唸「4 條有效的 RULE 沒寫 [confirmed:]」)
+            if not t.startswith("RULE:") or not t[len("RULE:"):].strip():
                 continue
             f = parse_rule_fields(t[len("RULE:"):])
             if (f.get("status") or "active").lower() == "superseded":
@@ -4930,6 +4935,23 @@ def _doctor_fact_recheck_lines(env, today=None):
     return out
 
 
+def _rule_when_symbol_non_py(rest):
+    """[retire:when-symbol:路徑::名稱] 的路徑不是 .py → 寫入當下就提醒改用 when-file 或 when-test。
+    when-symbol 只認 Python 定義,其他語言只看名字有沒有出現,寫下去當下多半就成立(那條 RULE 立刻被判該撤)。
+    原本只在提交時的否定現況句提醒裡帶一句;2026-12-10 C# 實驗:退款 RULE 寫了 C# 的 when-symbol,lint 與 summary-add 都沒講。"""
+    out = []
+    for k, v, _e in slot_parse(rest)["fields"]:
+        if k != "retire" or not v.startswith("when-symbol:"):
+            continue
+        path = v[len("when-symbol:"):].rsplit("::", 1)[0].strip()
+        ext = Path(path).suffix.lower() if path else ""
+        # 只在有副檔名而且不是 Python 時唸:沒副檔名的檔可能是 Python 腳本(工具鏈自己的主程式就是),判 Python 要讀內容,寫入當下不讀
+        if ext and ext not in (".py", ".pyi", ".pyw"):
+            out.append(f"[retire:{v[:60]}] 的路徑不是 Python:when-symbol 只認 Python 的函式或類別定義,其他語言只看名字有沒有出現,"
+                       "寫下去當下多半就成立、這條 RULE 立刻被判該撤——改用 [retire:when-file:路徑] 或 [retire:when-test:路徑::測試名]")
+    return out
+
+
 def rule_lifecycle_warnings(rest, today=None):
     """一條 RULE: 行的生命週期檢查,回傳警告清單(不擋)。"""
     f = parse_rule_fields(rest)
@@ -4950,6 +4972,7 @@ def rule_lifecycle_warnings(rest, today=None):
                        f":{rest.strip()[:40]}")
     elif st != "active":
         out.append(f"[status:{st}] 不是認得的值(只收 active / superseded):{rest.strip()[:40]}")
+    out += _rule_when_symbol_non_py(rest)
     import datetime as _dt
     today = today or _dt.date.today()
     for key, label in (("since", "立的日期"), ("until", "到期日"), ("confirmed", "最後確認")):
@@ -38719,6 +38742,47 @@ def _diff_range_ends(root, diff_range):
     return r, None
 
 
+# doctor [F]「沒接 linter」第①步照專案宣告的技術棧講該接什麼(2026-12-10 C# 實驗:C# 專案被建議 eslint/detekt/ruff)。
+# 鍵是 test_profile 名的開頭(node-jest、node-vitest 都對到 node);一句只指路到該棧的慣例技能,不重抄接法
+_LINT_STACK_ADVICE = {
+    "csharp": "C# 接兩支:.lumos/lint.json 跑 ast-grep 規則包(回合結束檢查)、.lumos/lint-project.json 跑 lumos dotnet-sarif(推送前);"
+              "照 csharp-idioms 技能〈回合結束檢查〉〈檢查閘接法〉",
+    "python": "Python 用 ruff 輸出 SARIF;照 python-idioms 技能的接線表",
+    "node": "Node/TS 用 eslint 加 @microsoft/eslint-formatter-sarif;照 node-idioms 技能",
+    "playwright": "Node/TS 用 eslint 加 @microsoft/eslint-formatter-sarif;照 node-idioms 技能",
+    "swift": "Swift 用 SwiftLint --reporter sarif;照 swift-idioms 技能",
+    "dart": "Dart 用 dart analyze 加 lumos dart-sarif;照 dart-idioms 技能",
+    "java": "Java 用 PMD 或 Checkstyle;照 java-idioms 技能",
+    "kotlin": "Kotlin 用 detekt 加 ast-grep 規則包;照 kotlin-idioms 技能",
+}
+_LINT_STACK_ADVICE_GENERIC = "如 eslint / detekt / ruff / stylelint,看技術棧"
+
+
+def _lint_stack_advice(repo_root):
+    """專案 .lumos/config.json 宣告了技術棧 → 那幾個棧該接的 linter 與指路(多平台用「;」接);
+    沒有設定檔、讀不了或認不得 → 舊的通用說法。★沒設定檔時不信 load_platforms 的 C# 預設★:那是相容用的預設,不是專案說的。"""
+    import json as _j
+    cfg_path = Path(repo_root) / ".lumos" / "config.json"
+    try:
+        cfg = _j.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return _LINT_STACK_ADVICE_GENERIC
+    if not isinstance(cfg, dict):
+        return _LINT_STACK_ADVICE_GENERIC
+    names = []
+    plats = cfg.get("platforms")
+    if isinstance(plats, dict) and plats:
+        names = [spec.get("profile") for spec in plats.values() if isinstance(spec, dict)]
+    else:
+        names = [cfg.get("test_profile")]
+    out = []
+    for n in names:
+        tip = _LINT_STACK_ADVICE.get(str(n or "").split("-")[0]) if n else None
+        if tip and tip not in out:
+            out.append(tip)
+    return ";".join(out) or _LINT_STACK_ADVICE_GENERIC
+
+
 def _is_toolchain_repo(root):
     """這個 repo 是不是工具鏈本體(那裡 scripts/lumos 就是產品,不能當成外來的跳過)。
 
@@ -70026,6 +70090,18 @@ def _delguard_is_diff_header(ln):
             or ln.startswith("--- /dev/null") or ln.startswith("+++ /dev/null"))
 
 
+_DELGUARD_JSON_KEY_RE = re.compile(r'"((?:[^"\\]|\\.)*)"\s*:')
+
+
+def _delguard_code_part(path, ln):
+    """這一行裡算「識別字」的部分:JSON 檔只看鍵名,字串值是說明文字或資料、不是符號(其他檔整行照舊)。
+    2026-12-10 C# 實驗:刪掉 .lumos/config.json 裡 init 寫的說明字串(內含「lumos init」),
+    被報成「被刪符號 lumos 還在筆記裡被提到」。"""
+    if not str(path or "").lower().endswith(".json"):
+        return ln
+    return " ".join(_DELGUARD_JSON_KEY_RE.findall(ln))
+
+
 def _delguard_parse_diff(diff_text, graph_root):
     """從 staged diff 抽被刪識別字(token)＋vault(graph_root 下 .md)的 +/- 行分流。
     規則:只吃 `-` 行(跳過檔頭/hunk 頭/binary 檔段);token regex [A-Za-z_][A-Za-z0-9_]{2,};
@@ -70074,7 +70150,7 @@ def _delguard_parse_diff(diff_text, graph_root):
         if skip or in_binary:
             continue
         if ln.startswith("+") and not _delguard_is_diff_header(ln):
-            added.setdefault(cur, set()).update(tok_re.findall(ln))
+            added.setdefault(cur, set()).update(tok_re.findall(_delguard_code_part(cur, ln)))
     # 第二遍:抽被刪 token(回收表只查同檔)＋vault diff 分流
     tokens, seen = [], set()
     vault_diffs, cur, is_vault, is_excl, in_binary = {}, None, False, False, False
@@ -70098,7 +70174,7 @@ def _delguard_parse_diff(diff_text, graph_root):
             continue
         if ln.startswith("-") and not _delguard_is_diff_header(ln):
             fadd = added.get(cur) or frozenset()
-            for t in tok_re.findall(ln):
+            for t in tok_re.findall(_delguard_code_part(cur, ln)):
                 if t in _DELGUARD_STOP or t in fadd or t in seen:
                     continue
                 seen.add(t); tokens.append(t)
@@ -91293,6 +91369,10 @@ def _codeloop_lint_new_step(repo_root, diff_range, tier):
             return {"blocked": True, "reason_kind": "lint_new",
                     "reason": lv.get("reason") or "有新增的告警",
                     "tier": tier, "lint_new": lv}
+        if lv.get("status") == "clean":
+            # 乾淨通過也留一筆(本機帳,_GOV_LOCAL_PAIRS 分流、不進版控帳),看帳才分得出「跑過、乾淨」與「沒跑」
+            # (2026-12-10 C# 實驗:帳裡 lint-new 只有放行那筆,手跑才證明其實每次推送都有跑)
+            _gate_event_or_warn(repo_root, _LINT_NEW_GATE_NAME, "passed", "沒有新增的告警", hard=False)
     return None
 
 

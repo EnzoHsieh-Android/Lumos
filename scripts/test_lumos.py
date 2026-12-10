@@ -71894,7 +71894,7 @@ def t_doctor_discipline_size_reminder():
     超過 150% 印成提醒(warn_soft:不擋、不進 issues);範本不在(消費專案)就不印。
     翻紅釘:把門檻判斷改成恆 False → ①翻紅;把整段拿掉 → ①②翻紅。"""
     import subprocess as _sp
-    def mk(tpl_bytes):
+    def mk(tpl_bytes, toolchain=True):
         root = Path(tempfile.mkdtemp(prefix="gctl-dsz-"))
         v = root / "docs" / "t-knowledge"
         for sub in ("Systems", "MOC"):
@@ -71903,6 +71903,9 @@ def t_doctor_discipline_size_reminder():
         if tpl_bytes:
             (root / "scripts" / "templates").mkdir(parents=True)
             (root / "scripts" / "templates" / "graph-discipline.md").write_text("x" * tpl_bytes, encoding="utf-8")
+        if toolchain:   # 工具鏈本體的判別鍵(_is_toolchain_repo)
+            (root / "skills" / "lumos-project-notes").mkdir(parents=True)
+            (root / "skills" / "lumos-project-notes" / "SKILL.md").write_text("x\n", encoding="utf-8")
         return v
     def doc(v):
         r = _sp.run([sys.executable, GRAPHCTL, "--vault", str(v), "doctor"], capture_output=True, text=True)
@@ -71911,6 +71914,9 @@ def t_doctor_discipline_size_reminder():
     check("①範本長回五成以上 → 印提醒,講出現在大小與基線", "長回五成以上" in o_big and "9000 bytes" in o_big and "5256 bytes" in o_big, o_big[-1200:])
     r_ok, o_ok = doc(mk(5000))
     check("②沒超過 → 只印一行大小,不提醒", "紀律範本 5000 bytes" in o_ok and "長回五成以上" not in o_ok, o_ok[-1200:])
+    _r_cs, o_cs = doc(mk(9000, toolchain=False))
+    check("②之二 消費專案(範本是 init 裝進來的副本)→ 不印瘦身提醒,也不印範本大小那行",
+          "長回五成以上" not in o_cs and "紀律範本" not in o_cs, o_cs[-1200:])
     check("③提醒不算 issues:兩種情況的收尾 issues 數相同",
           [l for l in o_big.splitlines() if "issues" in l and "圖譜" in l][-1:] == [l for l in o_ok.splitlines() if "issues" in l and "圖譜" in l][-1:],
           o_big[-300:] + "\n----\n" + o_ok[-300:])
@@ -184028,6 +184034,79 @@ def t_csharp_lab_fixes_batch1():
     d, out = _rrf_init(files)
     check("F 沒有專案檔的 bin/(Dart)照算,說看到 5 個 .dart", "看到 5 個 .dart" in d.get("_推測", ""), str(d)[:400])
     print("  ✓ t_csharp_lab_fixes_batch1")
+
+
+def t_csharp_lab_fixes_batch2():
+    """[C# 實驗小修第一批 H/K/M/T/Y] 2026-12-10 C# 全流程實驗踩到的:
+    H doctor [F]「沒接 linter」第①步不看技術棧(C# 專案被建議 eslint/detekt/ruff)——照設定檔宣告的棧指路;沒設定檔照舊通用說法;
+    K 刪掉 .lumos/config.json 裡的說明字串(內含 lumos)被報成「被刪符號 lumos」——JSON 檔只把鍵名當識別字;
+    M lumos new system 範本留的空白 RULE: 被 S16 算成「有效 RULE 沒寫 confirmed」;
+    T RULE 的 [retire:when-symbol:] 路徑是 C# 時寫入當下(lint 那條路)就提醒改用 when-file/when-test,沒副檔名的 Python 腳本不唸;
+    Y 新增告警閘乾淨通過時記一筆 passed,只進本機帳。(I 在 t_doctor_discipline_size_reminder ②之二)
+    應抓到的錯:建議照舊通用、多平台只講一個棧;JSON 值照舊抽 token、鍵名或 .py 檔的刪除也一起不抽;
+    空白骨架與有內容的 RULE 一起不數;.cs 不唸或 scripts/lumos 也唸;乾淨不記、記進版控帳或擋下時也記 passed。"""
+    import datetime as _dt
+    import json as _j
+    m = _load_lumos_inproc()
+    # H
+    for cfg, want, label in ((None, "eslint / detekt / ruff", "沒設定檔"),
+                             ({"test_profile": "csharp-xunit"}, "csharp-idioms", "C#"),
+                             ({"test_profile": "python"}, "ruff", "Python"),
+                             ({"default_platform": "csharp", "platforms": {"csharp": {"profile": "csharp-xunit", "root": "."},
+                                                                          "web": {"profile": "node-vitest", "root": "web"}}}, "node-idioms", "多平台")):
+        files = {} if cfg is None else {".lumos/config.json": _j.dumps(cfg)}
+        _root, vault = _lint_hint_repo(files)
+        _r, f = _doctor_f_section(vault)
+        check(f"H {label}:[F] 沒接 linter 的第①步講 {want}", "沒有接 linter" in f and want in f, f[:600])
+        if cfg is not None:
+            check(f"H {label}:不再給通用的 eslint / detekt / ruff 清單", "eslint / detekt / ruff" not in f, f[:600])
+        if label == "多平台":
+            check("H 多平台:兩個棧都講", "csharp-idioms" in f and "node-idioms" in f, f[:600])
+    # K
+    diff = ("diff --git a/.lumos/config.json b/.lumos/config.json\n--- a/.lumos/config.json\n+++ b/.lumos/config.json\n@@ -1,3 +1,2 @@\n"
+            '-  "_請先確認": "這份是 lumos init 產出的骨架",\n'
+            '-  "old_key_name": 1,\n'
+            '   "test_profile": "csharp-xunit"\n'
+            "diff --git a/app/x.py b/app/x.py\n--- a/app/x.py\n+++ b/app/x.py\n@@ -1,2 +1,1 @@\n-def removed_func(): return lumos_helper()\n")
+    toks = m._delguard_parse_diff(diff, "docs/t-knowledge")["tokens"]
+    check("K JSON 檔被刪的字串值不抽(lumos、init 不算被刪符號)", "lumos" not in toks and "init" not in toks, toks)
+    check("K JSON 檔被刪的鍵名照抽", "old_key_name" in toks, toks)
+    check("K 程式檔照舊整行抽", "removed_func" in toks and "lumos_helper" in toks, toks)
+    # M
+    notes = {"Systems/N.md": m._note_from_text("Systems/N.md", "---\ntype: system\nstatus: doing\nsummary: |-\n  WHY:\n  RULE:\n  PITFALL:\n  SEE:\n---\n# N\n", 0),
+             "Systems/R.md": m._note_from_text("Systems/R.md", "---\ntype: system\nstatus: doing\nsummary: |-\n  RULE:[since:2026-01-01][retire:x]甲沒寫確認\n---\n# R\n", 0)}
+    lines, stems = m._doctor_stale_rules(notes, _dt.date(2026, 12, 10))
+    check("M 範本留的空白 RULE: 不算,有內容的照列", len(lines) == 1 and "甲" in lines[0] and stems == ["R"], (lines, stems))
+    # T
+    base = "[依據:人] [since:2026-12-10] [confirmed:2026-12-10] [retire:when-symbol:{}]"
+    for path, want in (("src/Shop.Infrastructure/PaymentRepository.cs::TryReserveRefundAsync", True), ("app/B.kt::g", True),
+                       ("scripts/lumos::cmd_doctor", False), ("scripts/a.py::f", False)):
+        w = m.rule_lifecycle_warnings("退款上限 " + base.format(path))
+        hit = any("when-symbol 只認 Python" in x and "when-file" in x for x in w)
+        check(f"T when-symbol 路徑 {path.split('::')[0]} → {'提醒' if want else '不提醒'}", hit == want, w)
+    v = mkvault()
+    (Path(v) / "Systems" / "退款.md").write_text("---\ntype: system\nstatus: doing\nsummary: |-\n  RULE:退款上限 "
+                                                + base.format("src/A.cs::F") + "\n---\n# 退款\n", encoding="utf-8")
+    r = run(v, "lint", "Systems/退款")
+    check("T lint 那條路寫入當下就印", "when-symbol 只認 Python" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-600:])
+    # Y
+    root, commit = _tqg_gate_repo()
+    helper = Path(tempfile.mkdtemp(prefix="gctl-csfix2-lint-"))
+    try:
+        _lng_declare(root, [_lng_fake_linter(helper, "fake.py", [["NEVER_MATCHES", "R1", "x"]])], ext="kt")
+        A = "app/src/main/java/x/A.kt"
+        commit({".lumos/lint.json": (root / ".lumos" / "lint.json").read_text(encoding="utf-8"), A: "package x\nfun a() = 1\n"})
+        mb = _e2e_tgit(root, "rev-parse", "HEAD").strip()
+        h = commit({A: "package x\nfun a() = 2\n"})
+        blk, lv = _tqg_step(root, f"{mb}..{h}")
+        check("★前置★ 這次判定是乾淨", blk is None and lv and lv.get("status") == "clean", lv and lv.get("status"))
+        loc = root / "docs" / ".governance-local.jsonl"
+        rows = [_j.loads(x) for x in loc.read_text(encoding="utf-8").splitlines() if x.strip().startswith("{")] if loc.is_file() else []
+        check("Y 乾淨通過在本機帳記一筆 lint-new passed", any(r.get("gate") == "lint-new" and r.get("kind") == "passed" for r in rows), rows[-3:])
+        check("Y 版控帳沒有 passed", not _tqg_ledger(root, "passed"), _tqg_ledger(root))
+    finally:
+        _ksp_sh.rmtree(helper, ignore_errors=True)
+    print("  ✓ t_csharp_lab_fixes_batch2")
 
 
 if __name__ == "__main__":

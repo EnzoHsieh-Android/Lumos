@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-17
-updated: 2026-12-06
+updated: 2026-12-10
 self_audit: sonnet/2026-07-27
 about_code_stamp: batch-2026-08-23/2026-08-23/4921126118e5
 tags:
@@ -34,6 +34,7 @@ summary: |-
   WHY:lint-check 與健檢把兩支宣告檔一起驗:lint-project.json 的命令必須含 {LINT_SARIF_DIR}、lint.json 的命令不准含它;冒煙不跑整專案命令 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:兩種佔位符寫錯檔會讓命令在錯的模式下跑,結果不是沒報告就是報告沒人讀;冒煙跑完整建置太貴] [test:t_cs_gate_project_decl_validate]
   WHY:宣告形狀提醒兩則(只提醒不擋):lint.json 裡寫了 dotnet build 而整專案宣告沒有那個副檔名;專案內附的工具太舊不認得整專案宣告檔 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:第一種是舊教法留下的寫法,閘跑起來一定回沒檢查;第二種是推送掛鉤讀專案自己那份工具,宣告寫了也不會生效] [test:t_cs_gate_advisory_and_messages]
   WHY:Kotlin 專案沒有 kt 宣告時,init 收尾印「Kotlin 規則包與 detekt 沒接」加樣板位置與 lumos doctor,健檢 F 段開頭判一次、成立就印同一句加可貼範本(ast-grep 規則包與 detekt 推送前那條,設定檔指這支 lumos 的工具鏈;沒宣告、有宣告、根目錄另有 eslint 設定都印,沒宣告時取代通用的沒有接 linter);兩邊共用 _KT_LINT_UNWIRED 一組常數與 _kt_lint_unwired 一支判斷,看兩支宣告檔有沒有 kt 鍵,工具鏈本體與壞宣告不印 [出處:[[Issues/新Android專案init不講Kotlin規則沒接]] 2026-12-03 新 Android 小專案全流程實驗] [因:原本只有 eslint 有提醒,Kotlin 專案 init 後一條 Kotlin 規則都沒跑、健檢只說通用的沒接 linter] [不選:init 自動寫 lint.json(工具沒裝時宣告會讓健檢一直唸,[[Projects/消費專案接入靜默失效_計劃]] 的既定裁決);把 Kotlin 塞進 _LINTER_CONFIG_MARKERS(那張表看根目錄的 linter 設定檔,新 Android 專案根本沒有 detekt 設定檔可看)] [test:t_init_kotlin_lint_hint] [test:t_doctor_lint_kotlin_hint] [test:t_doctor_lint_templates_pass_lint_check]
+  WHY:doctor [F]「沒接 linter」第①步照設定檔宣告的技術棧講該接什麼並指到該棧的慣例技能(多平台每個棧各一句);沒有設定檔、讀不了或認不得才給通用清單 [出處:2026-12-10 C# 實驗小修第一批 H] [因:C# 專案被建議 eslint、detekt、ruff,看不出該接 lint.json 與 lint-project.json] [不選:沒設定檔時照相容預設當 C#(那是相容用的預設,不是專案說的)] [test:t_csharp_lab_fixes_batch2]
 aliases:
   - lint 宣告健康檢查
 about_code:
