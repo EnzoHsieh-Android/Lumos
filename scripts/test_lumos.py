@@ -184109,5 +184109,41 @@ def t_csharp_lab_fixes_batch2():
     print("  ✓ t_csharp_lab_fixes_batch2")
 
 
+def t_csharp_lab_fixes_batch3():
+    """[C# 實驗小修第一批 G/J/X] 2026-12-10 C# 全流程實驗踩到的:
+    X 宣告 C# 平台後第一個功能改 .cs 正式碼必撞推送前「無規格」,init 一句都沒預告——init 偵測到選擇點涵蓋的語言(_CHOICE_LANGS 的 profile)
+      就印一行:先開計劃、寫 lands_in,不然推送前會擋;單平台與多平台兩條路都要印,選擇點沒涵蓋的語言(Python)不印;
+    G/J 沒有 C# 接入清單、CLAUDE.md 沒有〈架構參考 Skills〉指路——csharp-idioms 加〈接入清單〉一節,C# 的那一行預告指到它。
+    應抓到的錯:只在單平台印、Python 也印、預告沒講 lands_in 或沒講會擋、清單裡指的參考檔不存在。"""
+    import re as _re
+    root = Path(__file__).resolve().parent.parent
+    cs = {f"src/App/C{n}.cs": "x\n" for n in range(3)} | {"App.csproj": "<Project/>\n"}
+    _, out = _rrf_init(cs)
+    check("X C# 單平台:印預告(講無規格、lands_in、開計劃的指令)",
+          "無規格" in out and "lands_in" in out and "lumos new project" in out, out)
+    check("G/J C# 的預告指到接入清單", "csharp-idioms" in out and "接入清單" in out, out)
+    kt = {f"app/src/main/K{n}.kt": "x\n" for n in range(3)}
+    _, out = _rrf_init(kt)
+    check("X Kotlin 也是選擇點涵蓋的語言:印預告", "無規格" in out and "Kotlin" in out, out)
+    check("X Kotlin 沒有 C# 接入清單:不指到 csharp-idioms", "csharp-idioms" not in out, out)
+    py = {f"pkg/m{n}.py": "x\n" for n in range(3)}
+    _, out = _rrf_init(py)
+    check("X Python 不是選擇點涵蓋的語言:不印預告", "無規格" not in out, out)
+    mixed = {f"src/C{n}.cs": "x\n" for n in range(3)} | {f"web/m{n}.py": "x\n" for n in range(3)}
+    d, out = _rrf_init(mixed)
+    check("X 多平台路也印(設定是多平台格式、預告講 C#)", "platforms" in d and "無規格" in out and "C#" in out, out + str(d)[:300])
+    # J:接入清單一節存在、講到該講的幾件事、指的參考檔都在
+    skill = (root / "skills/csharp-idioms/SKILL.md").read_text(encoding="utf-8")
+    m = _re.search(r"^## 接入清單\n(.*?)(?=^## )", skill, _re.S | _re.M)
+    body = m.group(1) if m else ""
+    check("J SKILL.md 有〈接入清單〉一節", bool(m), "")
+    for w in ("test_profile", "lands_in", "架構參考 Skills", "analyzer-recipe.md", "lumos new project"):
+        check(f"J 接入清單講到 {w}", w in body, body[:600])
+    refs = set(_re.findall(r"\]\(([\w./-]+\.md)\)", body))
+    missing = [r for r in refs if not (root / "skills/csharp-idioms" / r).exists()]
+    check("J 接入清單指的參考檔都存在(至少一支)", refs and not missing, f"{refs} 缺 {missing}")
+    print("  ✓ t_csharp_lab_fixes_batch3")
+
+
 if __name__ == "__main__":
     sys.exit(main())

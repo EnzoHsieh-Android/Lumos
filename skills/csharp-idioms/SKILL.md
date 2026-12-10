@@ -20,6 +20,16 @@ description: 寫或審 C#/.NET（ASP.NET Core Web API）代碼前必讀——通
 
 ---
 
+## 接入清單
+
+新的 C# 專案接 lumos 照這個順序走；每一步的做法在後面各節或參考檔，這裡只指路。
+
+1. **跑 `lumos init`，打開 `.lumos/config.json` 確認**：`test_profile` 是 `csharp-xunit`、`run_cmd` 指得到你的方案檔（根目錄有好幾支方案檔時 init 會留佔位要你填）。寫了 `test_profile` 就算宣告 C# 平台，選擇點從此生效。
+2. **在專案 CLAUDE.md 末尾加〈架構參考 Skills〉一節**，寫一行「寫或審 C# 前先讀 csharp-idioms」；init 不會替你產這一節。
+3. **接分析器**：照 [`analyzer-recipe.md`](analyzer-recipe.md) 抄那三支檔；不升級嚴重度等於沒裝（見〈機檢接線〉）。
+4. **接檢查閘與資安掃描**：見〈檢查閘接法〉與 [`security-scans.md`](security-scans.md)。
+5. **第一個功能先開計劃再動 `.cs` 正式碼**：`lumos new project <主題>_計劃`，並寫 `lands_in` 指到被改檔的家；不然推送前選擇點會擋「無規格」（見〈選擇點〉）。
+
 ## 一、並行與 async 紀律
 
 > **審查時機管道**:本文標「⚠ 不可機檢」的效能/適用性條目,其載重問已由 lumos 效能檢核機制在三時機自動推送(動手前 impact hook 注入/push 前 pitfalls advisory/終審 code-loop 鏡頭;內容源=lumos-toolchain 圖譜 Systems/效能檢核目錄,雙向同步義務)——可機檢條目歸 linter/analyzer,勿靠人記。
