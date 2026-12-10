@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-12-08
-updated: 2026-12-08
+updated: 2026-12-10
 responsibility: C# 目標架構的開關資料檔(25 條規則與 ArchUnitNET 架構測試專案的唯一來源)為什麼長這樣:型別怎麼認、舊檔清單怎麼從路徑轉成型別名;不管產生器本體與各棧共用的查表(那在 android-arch-template),也不管舊檔清單與畢業的判定(那是架構對齊鏡頭的事)
 aliases: []
 about_code:
@@ -33,6 +33,7 @@ summary: |-
   PITFALL:產出的 ArchUnitNET 測試專案在工具鏈 repo 裡編譯不到,C# 寫錯或 ArchUnitNET API 用錯,這裡的測試全綠也看不出來 [出處:2026-12-08 實作] [根因:預設的測試只比對產出文字;用 dotnet 實跑的那一半要設環境變數才跑,CI 不跑] [repro:LUMOS_ARCH_DOTNET=1 LUMOS_TEST_TIMEOUT=0 python3.14 scripts/test_lumos.py -k arch_template_csharp_fixture]
   SEE:[[Systems/android-arch-template]] [[Systems/arch-alignment-lens]]
   PITFALL:實體與聚合根的基底是泛型的專案,G03 與 G05 靜默漏報、G04 連合規的倉儲也報,測試數不是零也沒有警告 [出處:2026-12-08 照採用文件實走的對照實驗] [根因:反射的 IsAssignableFrom 對開放泛型一律回否,聚合根名單變空、G03 的對象被篩光] [修法:認實體與聚合根一律走 Anchors.IsA,錨點是開放泛型時沿基底鏈與介面比泛型定義] [test:t_arch_template_csharp_fixture_scenarios]
+  WHY:框架前綴收 MongoDB.Bson(與 Driver 同列) [出處:2026-12-10 C# 實驗小修第一批 C] [因:Mongo 專案最常見的領域層污染是實體掛 BsonId、BsonElement,這些型別在 MongoDB.Bson 底下,只收 Driver 時 A05、A06 抓不到] [不選:只寫進文件請專案自己加] [test:t_csharp_lab_fixes_batch1]
 ---
 # csharp-arch-template
 

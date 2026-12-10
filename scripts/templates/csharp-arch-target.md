@@ -225,7 +225,7 @@ internal static class Layers
 
     /// <summary>不准出現在領域層與應用層的框架(EF Core、ASP.NET Core、資料庫驅動與資料存取套件)。這是一份前綴清單,不是偵測:
     /// 只認得列在這裡的幾家,專案用別的 ORM 或驅動要自己加。命名空間(A05、A06)與套件名(P02)都拿這一條比。</summary>
-    public const string FrameworkNamespaces = @"^(Microsoft\.(EntityFrameworkCore|AspNetCore|Data\.Sqlite|Data\.SqlClient)|System\.Data\.SqlClient|Npgsql|MySql\.Data|MySqlConnector|Oracle\.ManagedDataAccess|MongoDB\.Driver|Pomelo\.EntityFrameworkCore|Dapper)(\.|$)";
+    public const string FrameworkNamespaces = @"^(Microsoft\.(EntityFrameworkCore|AspNetCore|Data\.Sqlite|Data\.SqlClient)|System\.Data\.SqlClient|Npgsql|MySql\.Data|MySqlConnector|Oracle\.ManagedDataAccess|MongoDB\.(Driver|Bson)|Pomelo\.EntityFrameworkCore|Dapper)(\.|$)";
 
     /// <summary>「型別名以這幾個字之一結尾」的正規式(用 | 分開)。泛型型別在組件裡的名字帶反引號加個數的尾巴(PagedResponse`1),
     /// 先讓過那段尾巴再比結尾;直接用 HaveNameEndingWith("Response") 看不到泛型型別。</summary>
