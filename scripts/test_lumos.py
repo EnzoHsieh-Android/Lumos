@@ -184299,7 +184299,7 @@ def t_csharp_lab_fixes2_keeps_all_at_once():
 
 def t_csharp_lab_fixes2_requirement_label():
     """[C# 實驗小修第二批 18] loop next 印「派工要求:required」,實驗的 AI 以為缺席會擋(實際只有 required-gated 那一種問閘會擋,
-    其他 required 只提醒、席位對帳只轉述)。人讀輸出改印實話:required → 必派;缺席只提醒,處置閘不擋;conditional → 條件席;
+    其他 required 只提醒、席位對帳只轉述)。人讀輸出改印實話:required → 必派;缺席會提醒,處置閘不擋;conditional → 條件席;
     required-gated 印「必派;問閘會擋」;--json 照舊給原值。應抓到的錯:required 還印英文原值或說成會擋、json 被換成中文。"""
     vault = mkvault()
     m_lbl = lambda: _load_lumos_inproc()._REQUIREMENT_LABEL
@@ -184307,7 +184307,10 @@ def t_csharp_lab_fixes2_requirement_label():
     seats = [ln for ln in lines if ln.startswith("  應派:")]
     one = next((ln for ln in seats if "單reviewer" in ln), "")
     ext = next((ln for ln in seats if "外家否決" in ln), "")
-    check("18 required 印成「必派;缺席只提醒,處置閘不擋」(代碼審 r2:舊 panel 閘迴圈會數席,只講得準處置閘)", "派工要求:必派;缺席只提醒,處置閘不擋" in one and "required" not in one.split("派工要求:")[1], one)
+    check("18 required 印成「必派;缺席會提醒,處置閘不擋」(代碼審 r2:舊 panel 閘迴圈會數席,只講得準處置閘)", "派工要求:必派;缺席會提醒,處置閘不擋" in one and "required" not in one.split("派工要求:")[1], one)
+    # 標籤會印進 pitfalls 的分級說明;t_tier_lint_only_matches_codeloop_check 禁止人讀輸出出現「另外判」「只提醒」「沒有人判」「原有的告警」
+    # (那是防告警提示替閘講話),標籤用了「只提醒」就讓它在 CI 紅(第二批推送後 CI 抓到)。三個標籤都不准含這幾個詞
+    check("18 標籤不踩 pitfalls 人讀輸出的禁用詞", not any(w in v for v in m_lbl().values() for w in ("另外判", "只提醒", "沒有人判", "原有的告警")), str(m_lbl()))
     check("18 conditional 印成條件席", "派工要求:條件席" in ext, ext)
     # 代碼審 r1:loop next 與 pitfalls 的分級說明都把標籤包在括號裡,標籤自己再帶括號就成了括號套括號
     check("18 標籤本身不帶括號(兩個呼叫端都把它包在括號裡)", not any(c in v for v in m_lbl().values() for c in "()()"), str(m_lbl()))
