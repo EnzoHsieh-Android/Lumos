@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-08-22
-updated: 2026-10-15
+updated: 2026-12-10
 self_audit: sonnet/2026-08-30
 aliases:
   - 架構對齊席
@@ -19,6 +19,7 @@ summary: |-
   DEP:[[Systems/pitfalls-code-loop]]
   DEP:[[Systems/design-loop]]
   TEST:t_pitfalls_diff_arch_alignment_hints(對照組選法/排除測試檔/慣例 skill/人讀三問);roster 測試含此席
+  PITFALL:改 FrameworkNamespaces 前綴清單後 PR CI 紅在 S36 對照組 [出處:2026-12-10 PR #295 CI 第 3–4 片] [根因:t_arch_template_csharp_rule_shapes 的 S36 有一份「不該中」清單,原本放了 MongoDB.Bson,改清單時只跑了新測試沒搜既有測試] [修法:改前綴清單時先搜測試總檔裡同名命名空間的所有斷言一起改] [test:t_arch_template_csharp_rule_shapes]
 related:
   - "[[Issues/架構對齊席與棧別檢核題可能相反]]"
   - "[[Projects/兩席相反時端出張力_計劃]]"

@@ -20,6 +20,16 @@ description: 寫或審 C#/.NET（ASP.NET Core Web API）代碼前必讀——通
 
 ---
 
+## 接入清單
+
+新的 C# 專案接 lumos 照這個順序走；每一步的做法在後面各節或參考檔，這裡只指路。
+
+1. **跑 `lumos init`，打開 `.lumos/config.json` 確認**：`test_profile` 是 `csharp-xunit`、`run_cmd` 指得到你的方案檔（根目錄有好幾支方案檔時 init 會留佔位要你填）。寫了 `test_profile` 就算宣告 C# 平台，選擇點從此生效。
+2. **在專案 CLAUDE.md 末尾加〈架構參考 Skills〉一節**，寫一行「寫或審 C# 前先讀 csharp-idioms」；init 不會替你產這一節。
+3. **接分析器**：照 [`analyzer-recipe.md`](analyzer-recipe.md) 抄那三支檔；不升級嚴重度等於沒裝（見〈機檢接線〉）。
+4. **接檢查閘與資安掃描**：見〈檢查閘接法〉與 [`security-scans.md`](security-scans.md)。
+5. **第一個功能先開計劃再動 `.cs` 正式碼**：`lumos new project <主題>_計劃`，並寫 `lands_in` 指到被改檔的家；不然推送前選擇點會擋「無規格」（見〈選擇點〉）。
+
 ## 一、並行與 async 紀律
 
 > **審查時機管道**:本文標「⚠ 不可機檢」的效能/適用性條目,其載重問已由 lumos 效能檢核機制在三時機自動推送(動手前 impact hook 注入/push 前 pitfalls advisory/終審 code-loop 鏡頭;內容源=lumos-toolchain 圖譜 Systems/效能檢核目錄,雙向同步義務)——可機檢條目歸 linter/analyzer,勿靠人記。
@@ -421,7 +431,7 @@ exit $rc
 - **工具只提醒、不擋推送。** 只有對上限那一支(第三支)的提醒以「依假設成立」開頭(檢查假設檔格式與過期的提醒不帶):假設檔的數字本身可能就是錯的,所以這個結果**不能寫進條款的 `[test:]` 當背書**。要當背書的是上一節那支「資料量放大、次數不變」的測試本身。
 - **為什麼要有這份檔**(2026-12-08 本機實驗,一個模型、每種材料各判三次):**只給查詢文字**讓 AI 判讀效能,答對 62%,而且同一題三次答案常常不一樣,判讀**不穩**;給了表結構與量級(假設檔的內容)之後答案**變穩**(三次一致的題數從 18 題變 28 題),答對 68%,**沒有明顯變準**。所以假設檔的用處是讓判讀站在同一組數字上、可以重現,不是讓 AI 變聰明;準不準還是要靠量。
 - **例子與每支指令的細節在範本檔**:[`test-templates.md`](test-templates.md)〈T3 照假設檔寫查詢預算〉有最小假設檔例、把次數寫成結果檔的測試、結果檔長相與每支指令會印什麼;要動手寫時讀它。
-- **三支指令**:`lumos perf-assume check` 檢查假設檔自己寫得對不對(有格式錯回 2);`lumos perf-assume profile --source assumptions` 把端點流量整理成輪廓(JSON);`lumos perf-assume budget --results <結果檔>` 拿測試寫的結果檔對上限。第一支和第三支可以加 `--json`;第二支本來就只印 JSON,加了反而會被擋下回 2。
+- **三支指令**:`lumos perf-assume check` 檢查假設檔自己寫得對不對(有格式錯回 2);`lumos perf-assume profile --source assumptions` 把端點流量整理成輪廓(JSON);`lumos perf-assume budget --results <結果檔>` 拿測試寫的結果檔對上限。第一支和第三支可以加 `--json`;第二支本來就只印 JSON,加了反而會被擋下回 2。**這一版只支援 PostgreSQL**:`engine` 照實寫別家(例 `mongodb`)時三支都印一句「這一版只支援 PostgreSQL」並回 3,意思是沒檢查到、不是格式錯;不要為了過檢查改成 `postgresql`。PostgreSQL 本身要寫成全小寫的 `postgresql`,寫成 `PostgreSQL`、`postgres` 或帶空白算格式錯、回 2。
 - **端點鍵要逐字相同。** 假設檔的鍵、結果檔的方法加路由、工具整理出的輪廓,三處是逐字比對(方法會先轉大寫);尾端多一條斜線、參數名不同、參數約束寫法不同,都會被當成不同端點。三處都直接抄框架回報的路由樣板。
 
 ## 個資與外洩

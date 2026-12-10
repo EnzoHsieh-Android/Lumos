@@ -1,0 +1,110 @@
+diff --git a/docs/lumos-toolchain-knowledge/Systems/csharp-arch-template.md b/docs/lumos-toolchain-knowledge/Systems/csharp-arch-template.md
+index c72d58b9be44e2d28cf82662aa001d86b6e7f6c6..e7685d2411067b83705208402128fab80e122f23 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/csharp-arch-template.md
++++ b/docs/lumos-toolchain-knowledge/Systems/csharp-arch-template.md
+@@ -27,20 +27,21 @@ summary: |-
+   PITFALL:專案檔根元素帶 xmlns、或一條 Include 用分號列多個參考時,專案檔規則一條都讀不到、靜默全過 [出處:2026-12-08 設計審第二輪,邊界席] [根因:照元素名字連 XML 命名空間一起找,而且把整條 Include 當成一個名字] [修法:只比元素的本地名字、Include 用分號拆開逐個算;Directory.Build.props 與匯入檔加進來的參考仍然看不到] [test:t_arch_template_csharp_rule_shapes]
+   PITFALL:值物件的公開成員用 ImmutableArray、FrozenSet 這類不可變集合的乾淨專案,G03 把它們當成可變集合報出來 [出處:2026-12-08 設計審第三輪,正確性席;同日在夾具重現] [根因:判法是「實作了 ICollection 而且型別名不以 ReadOnly 開頭」,不可變集合也實作那個介面、名字又不是那個開頭] [修法:不看名字——陣列與可變的集合介面(IList、ICollection 這類)照算;其餘看公開面有沒有就地修改的成員(回 void 或 bool 的 Add、Remove、Clear,或索引子 setter)。不可變與唯讀的集合把修改成員做成明確介面實作,公開面沒有] [test:t_arch_template_csharp_rule_shapes]
+   PITFALL:根命名空間有一段、或專案裡有個命名空間跟測試碼用到的名字同名(Types、Shop.Types、Shop.Assert、Shop.System)時,產出的測試專案編不過 [出處:2026-12-08 設計審第三輪,邊界席;同日在夾具重現 CS0118、CS0234] [根因:寫在檔頭的 using 排在外層命名空間之後才被找到,不帶 global:: 的全名會先對到專案自己的命名空間] [修法:每支檔的 using 寫在 namespace 那一行之後、命名空間一律帶 global::,內文的全名也帶;不靠擋根名字] [test:t_arch_template_csharp_rule_shapes]
+   PITFALL:範圍底下有 node_modules 這類大目錄或指回上層的連結時,架構測試光掃目錄就要好幾秒,連結繞圈時可能跑不完 [出處:2026-12-08 設計審第一輪,資源席] [根因:.NET 的整棵樹走訪會跟進目錄連結,而且原本三處各走一次] [修法:範圍只走一次,跳過專案根的 bin 與 obj、node_modules、點開頭的目錄與連結目錄;巢狀的 bin、obj 照走(SDK 照編,設計審第三輪資源席實測)] [test:t_arch_template_csharp_legacy_shape]
+   PITFALL:partial 型別的新半邊從範圍外用 Compile Include 編進來時,新半邊的違規被當成舊檔放過 [出處:2026-12-05 原型實跑後讀產出] [根因:「同名型別在清單外也宣告過就不算舊」那一步只掃 ScopeDirs 底下的檔] [repro:在 C# DDD 範本複本把 partial 的新半邊放在範圍外、專案檔用 Compile Include 編入、只把舊半邊列進清單後跑 dotnet test]
+   PITFALL:Program.cs 用頂層敘述、在裡面直接建基礎設施型別(例:new 一個 DbContext),A03 不紅 [出處:2026-12-08 設計審第三輪,正確性席;同日用探針查] [根因:ArchUnitNET 0.13.5 載入後 Program 這個型別在,但頂層敘述編成的那支進入點方法的本體相依沒算進來(同步、非同步都一樣;控制器的方法本體看得到);函式庫內部哪一步略過沒查] [repro:在夾具展開的專案把 src/Shop.Api/Program.cs 的頂層敘述加一行 new Shop.Infrastructure.Persistence.ShopDbContext(null!) 後跑架構測試,26 過]
+   PITFALL:產出的 ArchUnitNET 測試專案在工具鏈 repo 裡編譯不到,C# 寫錯或 ArchUnitNET API 用錯,這裡的測試全綠也看不出來 [出處:2026-12-08 實作] [根因:預設的測試只比對產出文字;用 dotnet 實跑的那一半要設環境變數才跑,CI 不跑] [repro:LUMOS_ARCH_DOTNET=1 LUMOS_TEST_TIMEOUT=0 python3.14 scripts/test_lumos.py -k arch_template_csharp_fixture]
+   SEE:[[Systems/android-arch-template]] [[Systems/arch-alignment-lens]]
+   PITFALL:實體與聚合根的基底是泛型的專案,G03 與 G05 靜默漏報、G04 連合規的倉儲也報,測試數不是零也沒有警告 [出處:2026-12-08 照採用文件實走的對照實驗] [根因:反射的 IsAssignableFrom 對開放泛型一律回否,聚合根名單變空、G03 的對象被篩光] [修法:認實體與聚合根一律走 Anchors.IsA,錨點是開放泛型時沿基底鏈與介面比泛型定義] [test:t_arch_template_csharp_fixture_scenarios]
+   WHY:框架前綴收 MongoDB.Bson(與 Driver 同列) [出處:2026-12-10 C# 實驗小修第一批 C] [因:Mongo 專案最常見的領域層污染是實體掛 BsonId、BsonElement,這些型別在 MongoDB.Bson 底下,只收 Driver 時 A05、A06 抓不到] [不選:只寫進文件請專案自己加] [test:t_csharp_lab_fixes_batch1]
++  PITFALL:改 FrameworkNamespaces 前綴清單後 PR CI 紅在 S36 對照組 [出處:2026-12-10 PR #295 CI 第 3–4 片] [根因:t_arch_template_csharp_rule_shapes 的 S36 有一份「不該中」清單,原本放了 MongoDB.Bson,改清單時只跑了新測試沒搜既有測試] [修法:改前綴清單時先搜測試總檔裡同名命名空間的所有斷言一起改] [test:t_arch_template_csharp_rule_shapes]
+ ---
+ # csharp-arch-template
+ 
+ > 白話:C# 後端專案採用「分層加 DDD」目標架構時,用產生器 `lumos arch-template csharp` 照四個開關組出規則節點、`arch_targets` 宣告、舊檔清單與一整個 ArchUnitNET 測試專案。規則與測試的原文都放在 `scripts/templates/csharp-arch-target.md` 這支開關資料檔裡;這篇講這支檔為什麼長這樣。產生器本體、各棧共用的查表與硬套防呆在 [[Systems/android-arch-template]],宣告、舊檔清單與畢業怎麼判在 [[Systems/arch-alignment-lens]]。設計全文在 [[Projects/CSharp架構守衛_計劃]]。
+ 
+ ## 開關與規則數
+ 
+ - 四個開關:`modules`(第一版只收 multi)、`legacy`(all、new-only)、`ddd`(full、lite)、`events`(outbox、none),合起來八種組合。
+ - 規則 25 條分六組(A 相依方向 6、T 交易與訊息 3、G 聚合 7、D 資料傳輸物件 2、N 命名與命名空間 4、P 專案檔 3)。12 條共通;`modules=multi` 多 N03 與 P01–P03;`ddd=full` 多 G01–G06;`events=outbox` 多 T02、T03;兩個都成立再多 G07。四種規則數:full/outbox 25、full/none 22、lite/outbox 18、lite/none 16。
+ - `ddd=lite` 是「不做聚合、實體、值物件這套」,`events=none` 是「沒有領域事件機制」:產出不提用不到的型別(N04 在 lite 改用「不是 record」排除純資料;N02 在 none 只留控制器那半、測試名也不同)。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md b/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
+index b032809c6c0921d0cd74b029f213c245521cdb11..a7564152f9726259ade86935a7d3ee0e60ee8476 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
++++ b/docs/lumos-toolchain-knowledge/Systems/pitfalls-lint-adapter.md
+@@ -40,20 +40,21 @@ summary: |-
+   WHY:dotnet 接法由 lumos dotnet-sarif 轉接:它替每個專案指定各自的報告檔並寫涵蓋清單,宣告裡不要自己寫 -p:ErrorLog(工具不擋;寫了會蓋掉轉接指令替每個專案指定的報告檔) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:多個專案寫同一個報告檔會互相蓋掉,實測 5 個專案的方案只留最後一個的結果] [test:t_cs_gate_dotnet_sarif_bridge]
+   PITFALL:整專案命令跑到一半被 Ctrl-C 或關掉終端,取出的兩棵工作樹與建置子程序要收乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 設計審] [根因:建置工具會留常駐程序,工作樹沒登記移除下次建樹會撞名] [修法:第一個訊號溫和收尾並提示再按一次強制結束,建樹被打斷時補跑移除與 prune] [test:t_cs_gate_project_interrupt_cleanup]
+   PITFALL:編譯器對找不到原始檔、沒有進入點這類錯誤不給檔案位置,整專案命令的解析原本把它整條丟掉,編不過的提交被判成乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第一輪兩席各自用本機 dotnet 9 重現] [根因:解析共用檔案命令那一套,取不到位置就略過;假建置工具每條結果都帶位置,測試沒走到] [修法:整專案路徑把沒有位置的 error 收成專案層級的一條,訊息裡取出樹的路徑先拿掉再比] [test:t_cs_gate_project_locless_errors]
+   PITFALL:整專案命令的連帶編譯錯誤原本逐情況判「比不比得出來」,錯誤落在 .cshtml 這類別的副檔名、起點是空樹、改動前沒有報告時都被丟掉,編不過的提交判成乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第二輪三席各自重現,其中一席用 .NET 9 Razor Pages] [根因:每加一種「不比」的條件就多一種漏掉的情況,上一輪補了沒位置的錯誤、這一輪又從另外三種情況漏] [修法:現在那一版的 error 一律進比對,改動前的報告有同一條才抵掉] [test:t_cs_gate_project_error_unified]
+   WHY:連帶的編譯錯誤不看涵蓋清單、副檔名、起點,證明不了改動前就在的一律算新增 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第二輪] [因:error 級代表現在編不過,判錯的代價從「漏擋」換成「多擋一次、可逐筆放行」] [不選:繼續逐情況列出哪些能比——同一類問題連兩輪被打穿] [代價:上游專案改動前編不過時,修好後下游原有的錯誤會被算成新增] [test:t_cs_gate_project_error_unified]
+   PITFALL:方案裡某個專案在編譯器跑之前就失敗(建置前的自訂步驟報錯、外部命令失敗),只要別的專案有交報告,轉接指令就回成功、閘判乾淨 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第三輪邊界席用 .NET 9 重現] [根因:建置工具自己的錯誤不寫進編譯器的報告,而轉接指令只數報告份數、不看建置的離開碼] [修法:另叫建置工具寫一份只記錯誤的紀錄檔,把編譯器報告裡沒有的錯誤合成一份報告;離開碼不是 0 而沒有任何 error 時補一條通用的;只算這次寫出的報告] [test:t_cs_gate_dotnet_build_errors]
+   PITFALL:建置紀錄裡看不懂格式的錯誤行留著行首的節點編號,同一條建置錯誤兩次建置編號不同、被當成這次新增,放行的指紋也每次不同 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第四輪整合席、邊界席用 .NET 9 重現] [根因:節點編號只在認得標準格式的那條正則裡去掉,認不得的行整行原樣收進訊息] [修法:解析前一律先去掉行首的節點編號] [test:t_cs_gate_dotnet_build_errors]
+   PITFALL:改到的檔沒被任何報告涵蓋時,落在它上面的 error 跟著整批丟掉,只回沒檢查到而放行 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第四輪資安席用 .NET 9 重現] [根因:涵蓋核對把沒被涵蓋的檔兩邊的結果不分等級全部略過,建置前步驟把錯誤報在改到的檔上、專案沒編到時剛好落進去] [修法:沒被涵蓋的檔上 error 級的結果改進連帶錯誤的比對,warning 級照舊略過] [test:t_cs_gate_project_cross_file_errors]
+   WHY:整專案命令的觸發看這次所有改到與刪掉的檔,連不掃的測試檔也算 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第一輪] [因:連帶的編譯錯誤連測試路徑都算,只改測試檔卻不跑建置的話,測試專案編不過會被判成沒有要檢查的檔] [不選:只看要掃的檔——省一次建置,但文件說照算的錯誤實際上沒人看] [代價:只改測試檔的推送也要等兩次建置] [test:t_cs_gate_project_cross_file_errors]
+   WHY:推送前與記通過前的新增告警那一步乾淨通過時記一筆 lint-new passed,只進本機帳(在本機帳分流白名單) [出處:2026-12-10 C# 實驗小修第一批 Y] [因:帳裡只有放行與擋下,看帳以為從沒跑過,要手跑才證明有跑] [不選:寫進版控帳(每次推送都改版控檔,推完工作目錄就髒)] [test:t_csharp_lab_fixes_batch2]
++  PITFALL:新增告警閘乾淨通過那筆 passed 若用閘名常數寫,治理帳分流守衛找不到寫入點、CI 紅 [出處:2026-12-10 PR #295 CI 第 9–10 片] [根因:t_gov_split_pairs_drift 照字面「閘名, 種類」找 _GOV_LOCAL_PAIRS 每一組的寫入點,本機 -k 子集沒涵蓋這支守衛] [修法:那一行寫成字面 lint-new 並註明原因] [test:t_gov_split_pairs_drift]
+ verified_by:
+   - "[[Verification/2026-07-04_pitfalls-lint-adapter]]"
+   - "[[Verification/2026-07-05_csharp-landmark-verify]]"
+   - "[[Verification/2026-09-13_社群規則庫可行性實測]]"
+   - "[[Verification/2026-12-05_CSharp檢查閘實機驗收]]"
+ about_code:
+   - scripts/lumos
+ ---
+ # pitfalls-lint-adapter
+ 
+diff --git a/scripts/lumos b/scripts/lumos
+index 9f722dc30cbaf4c3e84c8a3340206834f3fa885a..68785ec872acf1fa85420fe020126164b9c62f45 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -91388,21 +91388,22 @@ def _codeloop_lint_new_step(repo_root, diff_range, tier):
+         lv["ai_pending_choice"] = _lint_waivers_ai_pending(repo_root, choice=True)
+         if lv.get("autopass"):
+             _gate_failopen(repo_root, "lint-new", lv.get("autopass_reason") or "有檢查命令跑不動")
+         if lv.get("blocked"):
+             return {"blocked": True, "reason_kind": "lint_new",
+                     "reason": lv.get("reason") or "有新增的告警",
+                     "tier": tier, "lint_new": lv}
+         if lv.get("status") == "clean":
+             # 乾淨通過也留一筆(本機帳,_GOV_LOCAL_PAIRS 分流、不進版控帳),看帳才分得出「跑過、乾淨」與「沒跑」
+             # (2026-12-10 C# 實驗:帳裡 lint-new 只有放行那筆,手跑才證明其實每次推送都有跑)
+-            _gate_event_or_warn(repo_root, _LINT_NEW_GATE_NAME, "passed", "沒有新增的告警", hard=False)
++            # 閘名寫成字面:治理帳分流守衛(t_gov_split_pairs_drift)照字面找 _GOV_LOCAL_PAIRS 每一組的寫入點,常數名它認不得
++            _gate_event_or_warn(repo_root, "lint-new", "passed", "沒有新增的告警", hard=False)
+     return None
+ 
+ 
+ def _codeloop_pitfalls_tier(repo_root, diff_range):
+     """code-loop check 判定的第 3 步:跑 pitfalls --diff <range> --no-lint --json 取分級 → (pitfalls 的資料, tier, pf_fail)。
+     pf_fail 不是 None 表示 pitfalls 失敗(回非零、沒有 JSON、例外),內容是 fail-open 的那個放行 dict,並已記一筆 fail-open 帳。"""
+     import json as _json
+     import subprocess as _sp
+     import sys as _sys
+     try:
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 81e04376caacf19140f0e39fb7f4ccfac7ed7629..c7e82957852cd0912ac56903c07a974e7e03e47e 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -118370,22 +118370,23 @@ def t_arch_template_csharp_rule_shapes():
+         for name, alt, want in (("OrderDto", "Request|Response|Dto", True), ("PagedResponse`1", "Request|Response|Dto", True), ("Pair`12", "Pair", True),
+                                 ("DtoFactory", "Request|Response|Dto", False), ("Response`1Extra", "Request|Response|Dto", False), ("OrderDto`", "Dto", False),
+                                 ("GenericRepository`1", "Repository", True), ("RepositoryBase`1", "Repository", False)):
+             check(f"S35:NameEndsWith({alt!r}) 對 {name!r} → {'中' if want else '不中'}", (re.search("(" + alt + ")" + tail, name) is not None) == want, tail)
+     mm = re.search(r'public const string FrameworkNamespaces = @"((?:[^"]|"")*)";', layers)
+     check("前置:Layers.cs 有 FrameworkNamespaces", mm is not None, "")
+     if mm:
+         fw = re.compile(mm.group(1).replace('""', '"'))
+         hit = ("Microsoft.EntityFrameworkCore", "Microsoft.EntityFrameworkCore.Sqlite", "Microsoft.AspNetCore.Mvc", "Microsoft.Data.SqlClient", "Microsoft.Data.Sqlite",
+                "System.Data.SqlClient", "Npgsql", "Npgsql.EntityFrameworkCore.PostgreSQL", "MySql.Data.MySqlClient", "MySqlConnector", "Oracle.ManagedDataAccess.Client",
+-               "MongoDB.Driver", "Pomelo.EntityFrameworkCore.MySql", "Dapper")
+-        miss = ("System.Data", "System.Data.Common", "Microsoft.Extensions.DependencyInjection", "NpgsqlTools", "Dapperish", "Shop.Domain", "MongoDB.Bson", "Microsoft.Data")
++               "MongoDB.Driver", "MongoDB.Bson", "Pomelo.EntityFrameworkCore.MySql", "Dapper")
++        # MongoDB.Bson 2026-12-10 起改算框架(C# 實驗小修第一批 C:實體掛 BsonId 是領域層污染);只是開頭相同的 MongoDBX 照舊不中
++        miss = ("System.Data", "System.Data.Common", "Microsoft.Extensions.DependencyInjection", "NpgsqlTools", "Dapperish", "Shop.Domain", "MongoDBX.Bson", "Microsoft.Data")
+         check("S36:資料庫與網頁框架的前綴清單認得常見幾家(命名空間與套件名都用這一條)", all(fw.search(x) for x in hit), str([x for x in hit if not fw.search(x)]))
+         check("S36:★對照★ 清單外、或只是開頭幾個字相同的不中", not any(fw.search(x) for x in miss), str([x for x in miss if fw.search(x)]))
+     # S42:樣式抽出來逐案比(判準:子命名空間算在內;只是開頭幾個字相同的兄弟命名空間不算)
+     rules_fo = got[("all", "full", "outbox")][1].get(base + "ArchitectureRules.cs", "")
+     g07 = re.search(r'G07_.*?ResideInNamespaceMatching\(@"((?:[^"]|"")*)"\)', rules_fo, re.S)
+     check("前置:G07 的命名空間樣式抽得出來", g07 is not None, "")
+     if g07:
+         rx = re.compile(g07.group(1).replace('""', '"'))
+         for ns, want in (("Shop.Domain.Orders.Events", True), ("Shop.Domain.Orders.Events.V2", True), ("Shop.Domain.Sales.Orders.Events", True),
+                          ("Shop.Domain.Events", False), ("Shop.Domain.Orders.EventsOld", False), ("Shop.Domain.Orders", False), ("Shop.DomainX.Orders.Events", False)):

@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-08
+updated: 2026-12-10
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/de8e7c27fa36
 responsibility: 負責 lumos 的安裝、更新、初始化與拆除(install、uninstall、update、bootstrap、init、deinit、teardown)以及把工具檔複製進消費專案,連同安裝入口腳本;不負責掛鉤本身的檢查邏輯、也不負責找 3.14 的做法(那是 Systems/python直譯器選擇)
@@ -53,6 +53,10 @@ summary: |-
   WHY:圖譜資料夾名與 slug 的轉換只走 `_vault_rel`/`_slug_of_vault` 這一對,舊名 docs/knowledge 對到空字串 slug;init 在既有圖譜(非獨立圖譜 repo 根)上一律沿用它的 slug,update 與 doctor 的紀律區塊檢查也走同一對 [出處:[[Issues/舊名圖譜佈局docs-knowledge該移除支援或修init]]] [因:原本 init 只沿用 -knowledge 結尾的名稱、update 與 doctor 各自去尾碼,舊名專案照提示跑 init --force 另長 docs/<repo 目錄名>-knowledge、update 拼成 docs/knowledge-knowledge,原筆記被空圖譜遮住] [不選:移除 docs/knowledge 舊名支援(還在用舊名的專案會直接失效;常用目錄找不到不等於世界上沒有);拿 knowledge 當舊名 slug(既有 docs/knowledge-knowledge 專案會被誤指到 docs/knowledge)] [代價:空字串 slug 是約定,新寫的程式拼圖譜路徑要走 _vault_rel,自己拼 docs/<slug>-knowledge 會在舊名專案上拼錯;手建的 docs/-knowledge 去尾碼也是空的,_slug_of_vault 對它回 None、init 與 update 擋下、doctor 紀律區塊檢查明講推不出(代碼審 r2)] [test:t_wire_suggestion_keeps_legacy_docs_knowledge_vault,t_vault_slug_round_trip_rejects_bare_dash_knowledge]
   WHY:git 印路徑的旗標(--show-toplevel、--git-common-dir、--absolute-git-dir、--git-path、--show-prefix)輸出一律只去 git 加的那一個換行,連目前結尾固定是 .git 或狀態檔名、strip 結果相同的取用點也統一(scripts/lumos 走 _git_line、掛鉤檔匯入不到就各自 removesuffix);守衛只掃 scripts/lumos 與 Claude 掛鉤 .py,已知沒統一的:危險指令確認掛鉤的 _git_out 包裝函式對所有輸出 strip(守衛看不到包裝函式內部;那處 --git-common-dir 只拿來判在不在暫存根底下、結尾固定是 .git,沒有行為差)、情境探針 scripts/scenario_probe.py 不在掃描範圍(strip 那處取 --absolute-git-dir、結尾固定是 .git 沒有行為差;splitlines 那處讀工具自建的暫存副本)、shell 掛鉤與腳本的命令替換(見 [[Issues/shell掛鉤取git根吃掉結尾換行]]) [出處:[[Issues/取git路徑去尾寫法剩餘不一致]]] [因:兩套寫法並存時新取用點會照抄錯的那套;結構守衛用 ast 在作用域內做污染追蹤(照 Semgrep taint mode),掃 scripts/lumos 與 Claude 掛鉤檔,指派右邊整棵子樹有來源就算,認單雙引號、splitlines、split、不限行距] [不選:逐處判斷有沒有行為差再決定改不改(守衛分不出哪處安全)] [test:t_git_path_strip_guard_cases]
   PITFALL:lumos init 給 C# 專案的預設測試指令 `dotnet test --filter …` 在根目錄有不只一支方案檔或專案檔時必死(MSB1011),一支測試都跑不到 [出處:2026-12-08 eShopOnWeb 實跑] [根因:設定骨架不看根目錄有幾支方案檔、專案檔] [修法:挑不出來時 run_cmd 留佔位 YOUR_SOLUTION_OR_PROJECT、_請先確認 列候選、印一行提醒(_init_cs_ambiguous;同 Android 的 YOUR_MODULE);恰好一支或同名的方案檔加專案檔照舊] [test:t_init_csharp_ambiguous_solution] [[Issues/測試指令跑不起來被規格閘當成紅]]
+  WHY:init 給 C# 的兩條測試指令骨架都帶 --blame-hang-timeout 120s --blame-hang-dump-type none [出處:2026-12-10 C# 實驗小修第一批 E] [因:csharp-idioms〈選擇點〉強烈建議兩個一起帶,骨架不帶兩邊說法不一;傾印型別要 none 才過得了選擇點開跑前檢查] [test:t_csharp_lab_fixes_batch1]
+  WHY:數技術棧副檔名時,跟 .NET 專案檔(.csproj、.fsproj、.vbproj)同層的 obj、bin 不進去;沒有專案檔的 bin 照算 [出處:2026-12-10 C# 實驗小修第一批 F] [因:init 說看到 69 個 .cs,13 支是 obj 底下的產生檔;Dart 的 bin/main.dart 是原始碼,不能放進共用略過名單] [不選:把 obj、bin 加進共用略過名單] [test:t_csharp_lab_fixes_batch1]
+  WHY:doctor [D] 的紀律範本長度提醒只在工具鏈本體印 [出處:2026-12-10 C# 實驗小修第一批 I] [因:消費專案的範本是 init 裝進來的副本,瘦身提醒與它指的計劃在那邊修不了] [test:t_doctor_discipline_size_reminder]
+  WHY:init 骨架宣告了選擇點涵蓋的語言(Kotlin、C#)就印一行預告:第一個功能先開計劃寫 lands_in,不然推送前擋「無規格」;C# 另指到接入清單 [出處:2026-12-10 C# 全流程實驗發現 X] [因:照規則擋是對的,但探針第一個功能就撞上、init 與 CLAUDE.md 一句都沒講] [不選:只對 C# 預告(Kotlin 走同一道擋)] [test:t_csharp_lab_fixes_batch3]
 decisions:
   - content: 機器層 vs 專案層二分:install/uninstall/bootstrap 動機器共用項(~/.local/bin 全域 lumos、~/.claude skills+hooks);init/update/deinit 只動本 repo
     id: d1

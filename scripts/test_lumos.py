@@ -71894,7 +71894,7 @@ def t_doctor_discipline_size_reminder():
     超過 150% 印成提醒(warn_soft:不擋、不進 issues);範本不在(消費專案)就不印。
     翻紅釘:把門檻判斷改成恆 False → ①翻紅;把整段拿掉 → ①②翻紅。"""
     import subprocess as _sp
-    def mk(tpl_bytes):
+    def mk(tpl_bytes, toolchain=True):
         root = Path(tempfile.mkdtemp(prefix="gctl-dsz-"))
         v = root / "docs" / "t-knowledge"
         for sub in ("Systems", "MOC"):
@@ -71903,6 +71903,9 @@ def t_doctor_discipline_size_reminder():
         if tpl_bytes:
             (root / "scripts" / "templates").mkdir(parents=True)
             (root / "scripts" / "templates" / "graph-discipline.md").write_text("x" * tpl_bytes, encoding="utf-8")
+        if toolchain:   # 工具鏈本體的判別鍵(_is_toolchain_repo)
+            (root / "skills" / "lumos-project-notes").mkdir(parents=True)
+            (root / "skills" / "lumos-project-notes" / "SKILL.md").write_text("x\n", encoding="utf-8")
         return v
     def doc(v):
         r = _sp.run([sys.executable, GRAPHCTL, "--vault", str(v), "doctor"], capture_output=True, text=True)
@@ -71911,6 +71914,9 @@ def t_doctor_discipline_size_reminder():
     check("①範本長回五成以上 → 印提醒,講出現在大小與基線", "長回五成以上" in o_big and "9000 bytes" in o_big and "5256 bytes" in o_big, o_big[-1200:])
     r_ok, o_ok = doc(mk(5000))
     check("②沒超過 → 只印一行大小,不提醒", "紀律範本 5000 bytes" in o_ok and "長回五成以上" not in o_ok, o_ok[-1200:])
+    _r_cs, o_cs = doc(mk(9000, toolchain=False))
+    check("②之二 消費專案(範本是 init 裝進來的副本)→ 不印瘦身提醒,也不印範本大小那行",
+          "長回五成以上" not in o_cs and "紀律範本" not in o_cs, o_cs[-1200:])
     check("③提醒不算 issues:兩種情況的收尾 issues 數相同",
           [l for l in o_big.splitlines() if "issues" in l and "圖譜" in l][-1:] == [l for l in o_ok.splitlines() if "issues" in l and "圖譜" in l][-1:],
           o_big[-300:] + "\n----\n" + o_ok[-300:])
@@ -118371,8 +118377,9 @@ def t_arch_template_csharp_rule_shapes():
         fw = re.compile(mm.group(1).replace('""', '"'))
         hit = ("Microsoft.EntityFrameworkCore", "Microsoft.EntityFrameworkCore.Sqlite", "Microsoft.AspNetCore.Mvc", "Microsoft.Data.SqlClient", "Microsoft.Data.Sqlite",
                "System.Data.SqlClient", "Npgsql", "Npgsql.EntityFrameworkCore.PostgreSQL", "MySql.Data.MySqlClient", "MySqlConnector", "Oracle.ManagedDataAccess.Client",
-               "MongoDB.Driver", "Pomelo.EntityFrameworkCore.MySql", "Dapper")
-        miss = ("System.Data", "System.Data.Common", "Microsoft.Extensions.DependencyInjection", "NpgsqlTools", "Dapperish", "Shop.Domain", "MongoDB.Bson", "Microsoft.Data")
+               "MongoDB.Driver", "MongoDB.Bson", "Pomelo.EntityFrameworkCore.MySql", "Dapper")
+        # MongoDB.Bson 2026-12-10 起改算框架(C# 實驗小修第一批 C:實體掛 BsonId 是領域層污染);只是開頭相同的 MongoDBX 照舊不中
+        miss = ("System.Data", "System.Data.Common", "Microsoft.Extensions.DependencyInjection", "NpgsqlTools", "Dapperish", "Shop.Domain", "MongoDBX.Bson", "Microsoft.Data")
         check("S36:資料庫與網頁框架的前綴清單認得常見幾家(命名空間與套件名都用這一條)", all(fw.search(x) for x in hit), str([x for x in hit if not fw.search(x)]))
         check("S36:★對照★ 清單外、或只是開頭幾個字相同的不中", not any(fw.search(x) for x in miss), str([x for x in miss if fw.search(x)]))
     # S42:樣式抽出來逐案比(判準:子命名空間算在內;只是開頭幾個字相同的兄弟命名空間不算)
@@ -147253,7 +147260,7 @@ def t_perf_assume_check_number_and_date_validity():
             return _pa_check(td, a)
     bad = [("列數預期 -5", T + ("rows",), "expected", -5), ("校正門檻是 1", (), "calibrate_ratio", 1),
            ("確認日期 2026-02-30", E, "confirmed", "2026-02-30"), ("確認日期是後天", E, "confirmed", _pa_day(2)),
-           ("引擎是 mysql", (), "engine", "mysql"), ("種類數 1.5", C, "distinct", 1.5), ("空值比例 7", C, "null_frac", 7),
+           ("引擎是空字串", (), "engine", ""), ("種類數 1.5", C, "distinct", 1.5), ("空值比例 7", C, "null_frac", 7),
            ("尖峰小於平常預期", E, "peak_rps", 5), ("列數是布林", T + ("rows",), "expected", True),
            ("上限是字串", E, "max_queries_per_request", "2"), ("上限是小數", E, "max_queries_per_request", 2.5),
            ("讀寫別不認得", E, "rw", "both"), ("偏斜清單是空的", C, "skew", {"kind": "top", "top": []}),
@@ -147282,6 +147289,9 @@ def t_perf_assume_check_number_and_date_validity():
         r = _pa_run(td, "check", "--json")
         check("S28 每秒次數寫成 1e999999 → 格式錯、回 2、沒有錯誤堆疊", r.returncode == 2 and "Traceback" not in r.stderr
               and '"error"' in r.stdout, r.stdout + r.stderr)
+    rc, f, out = run((), "engine", "mysql", top=True)
+    check("S28 引擎是 mysql → 一行說明只支援 PostgreSQL、不是格式錯、回 3", rc == 3 and _pa_codes(f) == ["engine-not-checked"]
+          and "只支援 PostgreSQL" in f[0].get("message", ""), out)
     rc, f, out = run(E, "confirmed", _pa_day(1))
     check("S28 確認日期是明天 → 一行提醒、回 0", rc == 0 and _pa_codes(f) == ["confirmed-tomorrow"], out)
     rc, f, out = run(E, "owner", "team-a")
@@ -147689,7 +147699,7 @@ def t_perf_assume_check_shape_and_boundary_edges():
         ("calibrate_ratio 是字串", lambda a: put(a, "calibrate_ratio", "x"), ERR_N),
         ("calibrate_ratio 是布林", lambda a: put(a, "calibrate_ratio", True), ERR_N),
         ("表與端點都空", lambda a: (put(a, "tables", {}), put(a, "endpoints", {})), [("remind", "empty")]),
-        ("都空但另有格式錯 → 不再說它是空的", lambda a: (put(a, "tables", {}), put(a, "endpoints", {}), put(a, "engine", "mysql")),
+        ("都空但另有格式錯 → 不再說它是空的", lambda a: (put(a, "tables", {}), put(a, "endpoints", {}), put(a, "engine", "")),
          [("error", "engine-unsupported")]),
         ("只有表是空的", lambda a: put(a, "tables", {}), []),
         ("只有端點是空的", lambda a: put(a, "endpoints", {}), []),
@@ -148001,7 +148011,7 @@ def t_perf_assume_r1_small_edges():
     print("t_perf_assume_r1_small_edges")
     F = _pa_v({"version": 1, "engine": "postgresql", "engine_major": 18, "foo": 1})
     check("S28 表與端點都沒有、另有不認得的鍵 → 兩則提醒都出現", sorted(x[1] for x in F) == ["empty", "unknown-key"], str(F))
-    F = _pa_v({"version": 1, "engine": "mysql", "engine_major": 18})
+    F = _pa_v({"version": 1, "engine": "", "engine_major": 18})
     check("S28 表與端點都沒有、另有格式錯 → 只報格式錯,不疊「是空的」", [x[1] for x in F] == ["engine-unsupported"], str(F))
     a = _pa_sample(latency_budget_ms=None)
     F = _pa_v(a)
@@ -182656,7 +182666,8 @@ def t_bound_tests_cs_skeleton_run_cmd_multi_project():
     應抓到的錯:只改文件沒改內建指令、修法提示還在教加尾巴、內建指令的篩選傳不到 dotnet。"""
     m = _load_lumos_inproc()
     skel = m._SKELETON_RUN_CMD["csharp-xunit"]
-    check("S2 C# 內建測試指令是 `dotnet test --filter FullyQualifiedName~{method}`(不帶尾巴)", skel == "dotnet test --filter FullyQualifiedName~{method}", skel)
+    check("S2 C# 內建測試指令是 `dotnet test --filter FullyQualifiedName~{method}` 加掛住收掉的兩個參數(不帶尾巴)",
+          skel == "dotnet test --filter FullyQualifiedName~{method} --blame-hang-timeout 120s --blame-hang-dump-type none", skel)
     spec = m._RAN_EVIDENCE["csharp-xunit"]
     check("S2 跑過證據 C# 那一列的修法提示不再教人加 TreatNoTestsAsError", "TreatNoTestsAsError" not in spec["fix_hint"], spec["fix_hint"])
     check("S2 跑過證據 C# 那一列沒有 read_results 這類旗標(走判定表只看語言表那一列);保尾巴的樣式照留",
@@ -183936,7 +183947,7 @@ def t_init_csharp_ambiguous_solution():
 
     def cmd(d):
         return (d.get("test") or {}).get("run_cmd")
-    check("佔位字樣不含 shell 會解讀的字元(角括號是轉向)", ph == "YOUR_SOLUTION_OR_PROJECT" and m._CS_SKELETON_AMBIG_RUN_CMD == f"dotnet test {ph} --filter FullyQualifiedName~{{method}}", ph)
+    check("佔位字樣不含 shell 會解讀的字元(角括號是轉向)", ph == "YOUR_SOLUTION_OR_PROJECT" and m._CS_SKELETON_AMBIG_RUN_CMD == f"dotnet test {ph} --filter FullyQualifiedName~{{method}} --blame-hang-timeout 120s --blame-hang-dump-type none", ph)
     d, out = _rrf_init({**cs, "eShopOnWeb.sln": "", "Everything.sln": "", "docker-compose.dcproj": ""})
     note = d.get("_請先確認", "")
     check("兩支方案檔加一支專案檔(eShopOnWeb 的根目錄)→ run_cmd 留佔位、不是必死的預設指令",
@@ -183959,6 +183970,204 @@ def t_init_csharp_ambiguous_solution():
     d, out = _rrf_init({f"app/K{n}.kt": "x\n" for n in range(4)} | {"A.sln": "", "B.sln": ""})
     check("不是 C# 專案(Kotlin)根目錄剛好有兩支方案檔 → 不換、不提醒", ph not in str(d) and ph not in out, str(d)[:400])
     print("  ✓ t_init_csharp_ambiguous_solution")
+
+
+def t_csharp_lab_fixes_batch1():
+    """[C# 實驗小修第一批 C/A/E/F] 2026-12-10 C# 全流程實驗(ASP.NET Core + MongoDB)踩到的四件:
+    C 架構範本的框架前綴漏了 MongoDB.Bson(領域實體掛 [BsonId] 抓不到);
+    A 效能假設檔照實寫 mongodb 被判格式錯 rc2——改成「這一版只支援 PostgreSQL、沒檢查到」回 3,check/profile/budget 三支一致,engine 缺了照舊格式錯;
+    E init 給 C# 的測試指令沒帶 csharp-idioms 建議的掛住收掉參數(兩邊說法不一);
+    F init 數 .cs 把 obj/、bin/ 的建置產物算進去(只在同層有專案檔時跳,Dart 的 bin/ 照算)。
+    應抓到的錯:前綴只加 Driver;別家資料庫仍判格式錯或回 0 當作檢查過;engine 缺了也被放行;骨架與歧義骨架只改一條;
+    obj/bin 全域略過把 Dart 的 bin/main.dart 也丟掉、或完全沒跳。"""
+    import re as _re
+    m = _load_lumos_inproc()
+    # C:範本的 FrameworkNamespaces(C# 正規式的這段寫法跟 Python 相同)
+    tpl = (Path(GRAPHCTL).resolve().parent / "templates" / "csharp-arch-target.md").read_text(encoding="utf-8")
+    pat = _re.search(r'FrameworkNamespaces = @"([^"]+)"', tpl).group(1)
+    for ns in ("MongoDB.Bson", "MongoDB.Bson.Serialization.Attributes", "MongoDB.Driver", "Microsoft.EntityFrameworkCore"):
+        check(f"C 框架前綴認得 {ns}", _re.search(pat, ns) is not None, pat)
+    for ns in ("MongoDBX.Bson", "Shop.Domain.Bson", "MongoDB"):
+        check(f"C 框架前綴不誤認 {ns}", _re.search(pat, ns) is None, pat)
+    # A:三支子指令
+    root = Path(tempfile.mkdtemp(prefix="gctl-csfix1-"))
+    try:
+        a = _pa_sample()
+        a["engine"] = "mongodb"
+        rc, f, out = _pa_check(root, a)
+        nc = [x for x in (f or []) if x.get("code") == "engine-not-checked"]
+        check("A check:mongodb → 回 3、不是格式錯、說明講只支援 PostgreSQL 與沒檢查到",
+              rc == 3 and not _pa_codes(f, "error") and len(nc) == 1 and nc[0]["level"] == "note"
+              and "只支援 PostgreSQL" in nc[0]["message"] and "沒檢查到" in nc[0]["message"] and "mongodb" in nc[0]["message"], f"{rc} {out[-400:]}")
+        _pa_write(root, a)
+        r = _pa_run(root, "check")
+        check("A check 文字輸出不帶「格式錯:」前綴", r.returncode == 3 and not r.stdout.startswith("格式錯:") and "只支援 PostgreSQL" in r.stdout, r.stdout + r.stderr)
+        r = _pa_run(root, "profile", "--source", "assumptions")
+        check("A profile:mongodb → 回 3、不擋下、說明走錯誤輸出、標準輸出是空的",
+              r.returncode == 3 and not r.stdout.strip() and "只支援 PostgreSQL" in r.stderr and "擋下" not in r.stderr, f"{r.returncode} {r.stdout[-200:]} {r.stderr[-300:]}")
+        rr, f2 = _pa_budget(root, _pa_results([]))
+        check("A budget:mongodb → 回 3、findings 只有沒檢查到那一筆", rr.returncode == 3 and _pa_codes(f2) == ["engine-not-checked"], f"{rr.returncode} {rr.stdout[-300:]} {rr.stderr[-200:]}")
+        # 代碼審 r1:PostgreSQL 的別種拼法(大小寫、postgres、前後空白)不是別家資料庫——照舊判格式錯、教人寫成 postgresql
+        for spell in ("PostgreSQL", "postgres", "postgresql ", " Postgres "):
+            b = dict(a, engine=spell)
+            rc, f, out = _pa_check(root, b)
+            err = [x for x in (f or []) if x.get("level") == "error" and x.get("code") == "engine-unsupported"]
+            check(f"A engine 寫成 {spell!r} → 格式錯回 2、教人寫成 postgresql、不歸沒檢查到",
+                  rc == 2 and len(err) == 1 and "postgresql" in err[0]["message"] and not _pa_codes(f, "note"), f"{rc} {out[-300:]}")
+        a["engine_major"] = "x"
+        rc, f, out = _pa_check(root, a)
+        check("A mongodb 另有格式錯 → 照舊回 2", rc == 2 and "number-invalid" in _pa_codes(f, "error"), f"{rc} {out[-300:]}")
+        for bad in ("", None, 5):
+            b = _pa_sample()
+            if bad is None:
+                b.pop("engine")
+            else:
+                b["engine"] = bad
+            rc, f, out = _pa_check(root, b)
+            check(f"A engine 寫成 {bad!r} → 照舊格式錯回 2", rc == 2 and "engine-unsupported" in _pa_codes(f, "error"), f"{rc} {out[-300:]}")
+        rc, f, out = _pa_check(root, _pa_sample())
+        check("A postgresql 照舊回 0、沒有沒檢查到那一筆", rc == 0 and "engine-not-checked" not in _pa_codes(f), f"{rc} {out[-300:]}")
+    finally:
+        _ksp_sh.rmtree(root, ignore_errors=True)
+    # E:兩條骨架都帶,而且過得了選擇點開跑前的掛住參數檢查
+    want = " --blame-hang-timeout 120s --blame-hang-dump-type none"
+    check("E 預設骨架帶掛住收掉的兩個參數", m._SKELETON_RUN_CMD["csharp-xunit"].endswith(want), m._SKELETON_RUN_CMD["csharp-xunit"])
+    check("E 根目錄挑不出方案檔時的佔位骨架也帶", m._CS_SKELETON_AMBIG_RUN_CMD.endswith(want), m._CS_SKELETON_AMBIG_RUN_CMD)
+    # F:init 骨架的計數
+    files = {f"src/App/C{n}.cs": "x\n" for n in range(3)} | {"src/App/App.csproj": "<Project/>\n"}
+    files |= {f"src/App/obj/Debug/G{n}.cs": "x\n" for n in range(9)} | {f"src/App/bin/Debug/B{n}.cs": "x\n" for n in range(9)}
+    d, out = _rrf_init(files)
+    check("F obj/、bin/ 跟專案檔同層 → 不算,說看到 3 個 .cs", "看到 3 個 .cs" in d.get("_推測", ""), str(d)[:400])
+    files = {f"lib/L{n}.dart": "x\n" for n in range(2)} | {f"bin/M{n}.dart": "x\n" for n in range(3)} | {"pubspec.yaml": "name: a\n"}
+    d, out = _rrf_init(files)
+    check("F 沒有專案檔的 bin/(Dart)照算,說看到 5 個 .dart", "看到 5 個 .dart" in d.get("_推測", ""), str(d)[:400])
+    # 代碼審 r1:講 perf-assume 結束碼的說明都要講到回 3(沒檢查到)
+    sk = Path(GRAPHCTL).resolve().parent.parent / "skills"
+    for rel in ("lumos-project-notes/reference.md", "lumos-project-notes/commands/04-自檢與健康.md", "csharp-idioms/SKILL.md"):
+        lines = [x for x in (sk / rel).read_text(encoding="utf-8").splitlines() if "perf-assume" in x and "回 2" in x]
+        check(f"A 文件 {rel} 講 check 結束碼的那一行也講回 3", lines and all("回 3" in x for x in lines), str([x[:160] for x in lines]))
+    print("  ✓ t_csharp_lab_fixes_batch1")
+
+
+def t_csharp_lab_fixes_batch2():
+    """[C# 實驗小修第一批 H/K/M/T/Y] 2026-12-10 C# 全流程實驗踩到的:
+    H doctor [F]「沒接 linter」第①步不看技術棧(C# 專案被建議 eslint/detekt/ruff)——照設定檔宣告的棧指路;沒設定檔照舊通用說法;
+    K 刪掉 .lumos/config.json 裡的說明字串(內含 lumos)被報成「被刪符號 lumos」——JSON 檔只把鍵名當識別字;
+    M lumos new system 範本留的空白 RULE: 被 S16 算成「有效 RULE 沒寫 confirmed」;
+    T RULE 的 [retire:when-symbol:] 路徑是 C# 時寫入當下(lint 那條路)就提醒改用 when-file/when-test,沒副檔名的 Python 腳本不唸;
+    Y 新增告警閘乾淨通過時記一筆 passed,只進本機帳。(I 在 t_doctor_discipline_size_reminder ②之二)
+    應抓到的錯:建議照舊通用、多平台只講一個棧;JSON 值照舊抽 token、鍵名或 .py 檔的刪除也一起不抽;
+    空白骨架與有內容的 RULE 一起不數;.cs 不唸或 scripts/lumos 也唸;乾淨不記、記進版控帳、或沒檢查到(工具跑不起來)也記 passed。"""
+    import datetime as _dt
+    import json as _j
+    m = _load_lumos_inproc()
+    # H
+    for cfg, want, label in ((None, "eslint / detekt / ruff", "沒設定檔"),
+                             ({"test_profile": "csharp-xunit"}, "csharp-idioms", "C#"),
+                             ({"test_profile": "python"}, "ruff", "Python"),
+                             ({"default_platform": "csharp", "platforms": {"csharp": {"profile": "csharp-xunit", "root": "."},
+                                                                          "web": {"profile": "node-vitest", "root": "web"}}}, "node-idioms", "多平台")):
+        files = {} if cfg is None else {".lumos/config.json": _j.dumps(cfg)}
+        _root, vault = _lint_hint_repo(files)
+        _r, f = _doctor_f_section(vault)
+        check(f"H {label}:[F] 沒接 linter 的第①步講 {want}", "沒有接 linter" in f and want in f, f[:600])
+        if cfg is not None:
+            check(f"H {label}:不再給通用的 eslint / detekt / ruff 清單", "eslint / detekt / ruff" not in f, f[:600])
+        if label == "多平台":
+            check("H 多平台:兩個棧都講", "csharp-idioms" in f and "node-idioms" in f, f[:600])
+    # 代碼審 r1 架構對齊:讀設定改走 _platform_decl_cfg——平台名打錯、設定檔壞掉都算沒宣告,退回通用說法(不猜成 C#)
+    for raw, label in ((_j.dumps({"test_profile": "csharp-xunt"}), "平台名打錯"), ("{not json", "設定檔壞掉")):
+        _root, vault = _lint_hint_repo({".lumos/config.json": raw})
+        _r, f = _doctor_f_section(vault)
+        check(f"H {label}:退回通用說法、不講 csharp-idioms", "eslint / detekt / ruff" in f and "csharp-idioms" not in f, f[:600])
+    # K
+    diff = ("diff --git a/.lumos/config.json b/.lumos/config.json\n--- a/.lumos/config.json\n+++ b/.lumos/config.json\n@@ -1,3 +1,2 @@\n"
+            '-  "_請先確認": "這份是 lumos init 產出的骨架",\n'
+            '-  "old_key_name": 1,\n'
+            '   "test_profile": "csharp-xunit"\n'
+            "diff --git a/app/x.py b/app/x.py\n--- a/app/x.py\n+++ b/app/x.py\n@@ -1,2 +1,1 @@\n-def removed_func(): return lumos_helper()\n")
+    toks = m._delguard_parse_diff(diff, "docs/t-knowledge")["tokens"]
+    check("K JSON 檔被刪的字串值不抽(lumos、init 不算被刪符號)", "lumos" not in toks and "init" not in toks, toks)
+    check("K JSON 檔被刪的鍵名照抽", "old_key_name" in toks, toks)
+    check("K 程式檔照舊整行抽", "removed_func" in toks and "lumos_helper" in toks, toks)
+    # M
+    notes = {"Systems/N.md": m._note_from_text("Systems/N.md", "---\ntype: system\nstatus: doing\nsummary: |-\n  WHY:\n  RULE:\n  PITFALL:\n  SEE:\n---\n# N\n", 0),
+             "Systems/R.md": m._note_from_text("Systems/R.md", "---\ntype: system\nstatus: doing\nsummary: |-\n  RULE:[since:2026-01-01][retire:x]甲沒寫確認\n---\n# R\n", 0)}
+    lines, stems = m._doctor_stale_rules(notes, _dt.date(2026, 12, 10))
+    check("M 範本留的空白 RULE: 不算,有內容的照列", len(lines) == 1 and "甲" in lines[0] and stems == ["R"], (lines, stems))
+    # T
+    base = "[依據:人] [since:2026-12-10] [confirmed:2026-12-10] [retire:when-symbol:{}]"
+    for path, want in (("src/Shop.Infrastructure/PaymentRepository.cs::TryReserveRefundAsync", True), ("app/B.kt::g", True),
+                       ("scripts/lumos::cmd_doctor", False), ("scripts/a.py::f", False)):
+        w = m.rule_lifecycle_warnings("退款上限 " + base.format(path))
+        hit = any("when-symbol 只認 Python" in x and "when-file" in x for x in w)
+        check(f"T when-symbol 路徑 {path.split('::')[0]} → {'提醒' if want else '不提醒'}", hit == want, w)
+    v = mkvault()
+    (Path(v) / "Systems" / "退款.md").write_text("---\ntype: system\nstatus: doing\nsummary: |-\n  RULE:退款上限 "
+                                                + base.format("src/A.cs::F") + "\n---\n# 退款\n", encoding="utf-8")
+    r = run(v, "lint", "Systems/退款")
+    check("T lint 那條路寫入當下就印", "when-symbol 只認 Python" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-600:])
+    # Y
+    root, commit = _tqg_gate_repo()
+    helper = Path(tempfile.mkdtemp(prefix="gctl-csfix2-lint-"))
+    try:
+        _lng_declare(root, [_lng_fake_linter(helper, "fake.py", [["NEVER_MATCHES", "R1", "x"]])], ext="kt")
+        A = "app/src/main/java/x/A.kt"
+        commit({".lumos/lint.json": (root / ".lumos" / "lint.json").read_text(encoding="utf-8"), A: "package x\nfun a() = 1\n"})
+        mb = _e2e_tgit(root, "rev-parse", "HEAD").strip()
+        h = commit({A: "package x\nfun a() = 2\n"})
+        blk, lv = _tqg_step(root, f"{mb}..{h}")
+        check("★前置★ 這次判定是乾淨", blk is None and lv and lv.get("status") == "clean", lv and lv.get("status"))
+        loc = root / "docs" / ".governance-local.jsonl"
+        rows = [_j.loads(x) for x in loc.read_text(encoding="utf-8").splitlines() if x.strip().startswith("{")] if loc.is_file() else []
+        check("Y 乾淨通過在本機帳記一筆 lint-new passed", any(r.get("gate") == "lint-new" and r.get("kind") == "passed" for r in rows), rows[-3:])
+        check("Y 版控帳沒有 passed", not _tqg_ledger(root, "passed"), _tqg_ledger(root))
+        # 代碼審 r1:反向——檢查工具跑不起來(狀態 env-unavailable,不是乾淨)時不記 passed
+        n_passed = sum(1 for r in rows if r.get("gate") == "lint-new" and r.get("kind") == "passed")
+        _lng_declare(root, [_lng_fake_linter(helper, "fake.py", [["NEVER_MATCHES", "R1", "x"]]).replace("fake.py", "沒有這支.py")], ext="kt")
+        blk, lv = _tqg_step(root, f"{mb}..{h}")
+        check("★前置★ 工具跑不起來 → 狀態不是乾淨、沒擋", blk is None and lv and lv.get("status") == "env-unavailable", lv and lv.get("status"))
+        rows = [_j.loads(x) for x in loc.read_text(encoding="utf-8").splitlines() if x.strip().startswith("{")] if loc.is_file() else []
+        check("Y 沒檢查到時不記 lint-new passed", sum(1 for r in rows if r.get("gate") == "lint-new" and r.get("kind") == "passed") == n_passed, rows[-3:])
+    finally:
+        _ksp_sh.rmtree(helper, ignore_errors=True)
+    print("  ✓ t_csharp_lab_fixes_batch2")
+
+
+def t_csharp_lab_fixes_batch3():
+    """[C# 實驗小修第一批 G/J/X] 2026-12-10 C# 全流程實驗踩到的:
+    X 宣告 C# 平台後第一個功能改 .cs 正式碼必撞推送前「無規格」,init 一句都沒預告——init 偵測到選擇點涵蓋的語言(_CHOICE_LANGS 的 profile)
+      就印一行:先開計劃、寫 lands_in,不然推送前會擋;單平台與多平台兩條路都要印,選擇點沒涵蓋的語言(Python)不印;
+    G/J 沒有 C# 接入清單、CLAUDE.md 沒有〈架構參考 Skills〉指路——csharp-idioms 加〈接入清單〉一節,C# 的那一行預告指到它。
+    應抓到的錯:只在單平台印、Python 也印、預告沒講 lands_in 或沒講會擋、清單裡指的參考檔不存在。"""
+    import re as _re
+    root = Path(__file__).resolve().parent.parent
+    cs = {f"src/App/C{n}.cs": "x\n" for n in range(3)} | {"App.csproj": "<Project/>\n"}
+    _, out = _rrf_init(cs)
+    check("X C# 單平台:印預告(講無規格、lands_in、開計劃的指令)",
+          "無規格" in out and "lands_in" in out and "lumos new project" in out, out)
+    check("G/J C# 的預告指到接入清單", "csharp-idioms" in out and "接入清單" in out, out)
+    kt = {f"app/src/main/K{n}.kt": "x\n" for n in range(3)}
+    _, out = _rrf_init(kt)
+    check("X Kotlin 也是選擇點涵蓋的語言:印預告", "無規格" in out and "Kotlin" in out, out)
+    check("X Kotlin 沒有 C# 接入清單:不指到 csharp-idioms", "csharp-idioms" not in out, out)
+    py = {f"pkg/m{n}.py": "x\n" for n in range(3)}
+    _, out = _rrf_init(py)
+    check("X Python 不是選擇點涵蓋的語言:不印預告", "無規格" not in out, out)
+    mixed = {f"src/C{n}.cs": "x\n" for n in range(3)} | {f"web/m{n}.py": "x\n" for n in range(3)}
+    d, out = _rrf_init(mixed)
+    check("X 多平台路也印(設定是多平台格式、預告講 C#)", "platforms" in d and "無規格" in out and "C#" in out, out + str(d)[:300])
+    # J:接入清單一節存在、講到該講的幾件事、指的參考檔都在
+    skill = (root / "skills/csharp-idioms/SKILL.md").read_text(encoding="utf-8")
+    m = _re.search(r"^## 接入清單\n(.*?)(?=^## )", skill, _re.S | _re.M)
+    body = m.group(1) if m else ""
+    check("J SKILL.md 有〈接入清單〉一節", bool(m), "")
+    for w in ("test_profile", "lands_in", "架構參考 Skills", "analyzer-recipe.md", "lumos new project"):
+        check(f"J 接入清單講到 {w}", w in body, body[:600])
+    refs = set(_re.findall(r"\]\(([\w./-]+\.md)\)", body))
+    missing = [r for r in refs if not (root / "skills/csharp-idioms" / r).exists()]
+    check("J 接入清單指的參考檔都存在(至少一支)", refs and not missing, f"{refs} 缺 {missing}")
+    print("  ✓ t_csharp_lab_fixes_batch3")
 
 
 if __name__ == "__main__":
