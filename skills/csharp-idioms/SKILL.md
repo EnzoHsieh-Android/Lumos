@@ -616,6 +616,7 @@ log.MemberLoaded(member.Id, member.Name, member.Tier);
 **`run_cmd` 怎麼寫**:
 
 - 一整條 shell 命令字串,用 `{method}` 放測試名;讓 `dotnet test` 自己還原、自己建置。工具不改寫這條指令,暖身、基準、每個壞法跑的都是它。
+- **存活寫回成子條款時父條款怎麼來**(`situation-rule --point`):C# 不做逐測試覆蓋,帳上沒有「經過這一行的條款」,所以父條款候選來自**計劃範圍**——這支檔的家節點(Systems 底下管這支檔的那篇筆記)連到計劃〈範圍〉的哪幾項、那幾項底下帶 `[scope:N]` 的條款。恰好一條就自動寫成它的子條款,兩條以上會擋下請人帶 `--parent S<n>`,範圍項沒有連到這支檔的家節點時沒有候選、寫成最後一條頂層條款(要掛在某條底下就帶 `--parent S<n>`,或在範圍項補上家節點連結)。需求缺口那一道(判讀第 1、2 層才寫、`--gap`)跟 Kotlin 相同。
 - **開跑前檢查擋四樣**(只管選擇點這條路:`choice-kill` 與 `situation-rule --point`;合約測試閘與一般的 `guard kill` 不檢查)。擋下時不跑、離開碼 2、計劃與治理帳都不動:
   1. `--no-build`:壞法編不過時會拿上一次的舊 dll 跑出綠燈。`dotnet build && dotnet test --no-build` 這種自己先建置的寫法也擋。
   2. `--no-restore`:隔離工作樹沒有 `obj`,第一次跑一定要還原套件。
