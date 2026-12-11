@@ -1,0 +1,674 @@
+diff --git a/.lumos/lint-waivers.json b/.lumos/lint-waivers.json
+index f0f3b6a42..2c9dc2b95 100644
+--- a/.lumos/lint-waivers.json
++++ b/.lumos/lint-waivers.json
+@@ -4144,13 +4144,33 @@
+     },
+     {
+       "key": "e110327993cddf12",
+       "rule": "DTZ011",
+       "file": "scripts/lumos",
+       "reason": "拿假設檔裡的確認日期跟今天比(過期 90 天、晚一天只提醒);確認日期是寫的人當地日期,用本機日期比才對,換 UTC 會在台灣早上八點前誤判(同既有兩筆 DTZ011 放行的理由)。效能假設檔會談依使用者「無人值守,你幫我做最佳判斷」放行(2026-12-08),待使用者複核",
+       "by": "enzo",
+       "ts": "2026-12-08T23:40:21+08:00",
+       "origin": "ai",
+       "acked": false
++    },
++    {
++      "key": "9283838ff7e82a3a",
++      "rule": "C901",
++      "file": "scripts/lumos",
++      "reason": "壓縮指令的收件範圍:照計劃逐條平鋪的拒絕規則(副檔名、資料夾、帳上角色、輪次、判定檔、指紋),每個分支對應計劃一條不收的情形、順序就是判斷順序;拆成小函式會把規則順序散到多處、難對照計劃。每個分支都做過逐道改壞、各有測試翻紅(同 2026-12-08 等 C901 放行先例)",
++      "by": "enzo",
++      "ts": "2026-12-11T06:17:41+08:00",
++      "origin": "ai",
++      "acked": false
++    },
++    {
++      "key": "9c1de771033d1dff",
++      "rule": "C901",
++      "file": "scripts/lumos",
++      "reason": "壓縮指令單檔處理:照計劃平鋪的步驟(讀原檔、比指紋、已有 .xz 判斷、壓縮、記憶體驗證、原子寫入、落盤、讀回驗、刪原檔),每一步失敗各有自己的離開碼與清理,拆開會讓「失敗時刪剛寫的 .xz、原檔不動」散到多處;每個分支都做過逐道改壞、各有測試翻紅(同 2026-12-08 等 C901 放行先例)",
++      "by": "enzo",
++      "ts": "2026-12-11T06:17:42+08:00",
++      "origin": "ai",
++      "acked": false
+     }
+   ]
+ }
+diff --git a/docs/lumos-toolchain-knowledge/Issues/審查快照層層包進前幾輪卷證會超過推送單檔上限.md b/docs/lumos-toolchain-knowledge/Issues/審查快照層層包進前幾輪卷證會超過推送單檔上限.md
+new file mode 100644
+index 000000000..2c3b4c921
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Issues/審查快照層層包進前幾輪卷證會超過推送單檔上限.md
+@@ -0,0 +1,43 @@
++---
++type: issue
++status: open
++created: 2026-12-11
++updated: 2026-12-11
++aliases:
++  - 快照一輪大一倍
++  - 卷證超過 100MiB 推不上去
++about_code:
++  - scripts/lumos
++  - skills/lumos-code-loop/SKILL.md
++tags:
++  - type/issue
++  - status/open
++  - scope/loop-engineering
++summary: |-
++  FLAG:TECHNICAL
++  PITFALL:代碼審每輪凍結的整條分支差異把前幾輪已暫時提交的快照整份包進去,快照一輪大一倍,第 5 輪就超過代管平台單檔 100MiB 推不上去,而帳只增不改不能換小檔 [出處:2026-12-11 另一條分支第 5 輪快照 123,776,112 位元組推送被拒] [根因:技能文件的凍結指令沒排除卷證資料夾,工具也沒有壓縮存放或大小提醒] [防回歸:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]] 條款 S13 與 S12] [test:t_code_loop_freeze_cmd_excludes_evidence_dir]
++related:
++  - "[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]"
++---
++# 審查快照層層包進前幾輪卷證會超過推送單檔上限
++
++> 白話:代碼審每一輪把「整條分支的差異」存成一份快照當卷證;上一輪的卷證已經暫時提交在分支上,所以這一輪的快照會把上一輪的快照整份包進去,像俄羅斯娃娃一樣一輪大一倍,幾輪之後單檔就超過代管平台的上限,推不上去。帳記了路徑與指紋、只增不改,事後也不能換一份小的。
++
++## 症狀
++
++- 2026-12-11:另一條分支「code-秘密掃描與套件弱點接進推送前」第 5 輪快照 123,776,112 位元組,超過代管平台單檔 100MiB 的硬上限,整條分支推不上去。
++- 主線上已經有 61MB、72MB、101MB 的卷證大檔(最大的是一份 .bundle);61MB 那份快照裡有 569 段差異其實是卷證資料夾裡的檔,來自五個以上不同迴圈的資料夾。
++
++## 根因
++
++- 技能文件(lumos-code-loop)教的凍結指令是整份 `git diff <merge-base>..HEAD -U10`,沒有排除卷證資料夾;迴圈每輪把上一輪卷證暫時提交,下一輪的差異就包含它們。
++- 處置閘與凍結判定要求判定輪全席、以及資安席那幾筆帳的報告與快照原樣在 HEAD 裡,而且照帳上 sha256 驗——所以大檔不能刪、不能換。
++- 工具沒有任何壓縮存放、大小上限或記帳時的大小提醒(乾淨代理查過 scripts/lumos、圖譜、技能文件與過去迴圈)。
++
++## 現在怎麼繞
++
++沒有正規繞法。手動可行但沒有工具支援的只有:不推那份卷證(處置閘會判留痕讀不到)、或重開一輪用排除卷證的指令重凍(前幾輪的大檔仍在帳上、仍要求在 HEAD)。
++
++## 什麼條件算修好
++
++[[Projects/卷證壓縮存放與凍結排除卷證_計劃]] 落地:讀帳列快照與凍結、回放那幾處認得「原檔不在、旁邊有 .xz」並驗解壓後的指紋;有指令把舊輪快照(帳上記成快照、而且不是那個迴圈最新一輪的)壓成 .xz;技能文件的凍結指令與修補差異指令排除卷證資料夾;記帳時大於 50 MiB 會提醒。那條分支用排除卷證的指令開出下一輪、再把第 5 輪快照壓掉之後推得上去,而且處置閘與凍結判定結果跟壓之前一樣。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/卷證壓縮存放與凍結排除卷證_計劃.md b/docs/lumos-toolchain-knowledge/Projects/卷證壓縮存放與凍結排除卷證_計劃.md
+new file mode 100644
+index 000000000..c0246633a
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/卷證壓縮存放與凍結排除卷證_計劃.md
+@@ -0,0 +1,339 @@
++---
++type: project
++status: doing
++created: 2026-12-11
++updated: 2026-12-11
++tags:
++  - type/project
++  - status/doing
++  - scope/loop-engineering
++lands_in:
++  - Systems/loop-convergence-recording
++  - Systems/pitfalls-code-loop
++related:
++  - "[[Issues/審查快照層層包進前幾輪卷證會超過推送單檔上限]]"
++  - "[[Projects/改制回測_計劃]]"
++---
++# 卷證壓縮存放與凍結排除卷證_計劃
++
++白話:代碼審每一輪都把「整條分支的差異」凍成一份快照檔存進卷證資料夾,記帳時把路徑和指紋寫進審查帳;之後處置閘、凍結判定都要求那份檔原樣留在版本庫裡。問題是快照是整條分支的差異,而上一輪的卷證(含上一輪的快照)也已經暫時提交在分支上,所以下一輪的快照把前幾輪的快照整份包進去,一輪大一倍——另一條分支第 5 輪的快照已經 123,776,112 位元組,超過代管平台單檔 100MiB 的上限,推不上去;帳只增不改,不能事後換一份小的。這份計劃做三件事:①從源頭止血——技能文件的凍結指令、審查用工作副本指令與修補差異指令不再把卷證資料夾包進去;②給已經長大的存量一條路——加一支小指令,只收「帳上記成快照、而且不是那個迴圈最新一輪」的檔,壓成 .xz、解回來指紋一致才刪原檔;讀的那一端只在「讀帳列的快照」與凍結、回放這幾處認得「原檔不在、旁邊有同名 .xz」,解壓後照舊用帳上的指紋驗(帳的格式一個字都不改);③記帳時檔太大就提醒。
++
++## 名詞
++
++- 卷證:`governance/review-reports/<迴圈編號>/` 底下的審查材料,包括每輪凍結快照(rN-snapshot.patch)、席報告、收貨紀錄。
++- 審查帳:記每一輪審查的本機帳檔;每筆帳列帶 report_path / snapshot_path / intake_path(代碼審另帶 spec_path,值多數是那一輪的快照、也有帶計劃路徑的:本 repo 代碼審有 snapshot_path 的 4404 列裡,1195 列的 spec_path 跟 snapshot_path 不同、75 列沒帶)與各自的 sha256。
++- 處置閘:`lumos loop status --disposal`,判一個迴圈能不能收;其中「留痕重驗」「資安席」兩步會驗卷證指紋,引句核對、嚴重度對帳、逐條放行等步驟也會讀卷證。
++- 凍結判定:`lumos loop replay --freeze`,把判定所需的帳與卷證指紋凍成 `governance/replay/<編號>/verdict.json`,並要求卷證已提交、記下版本庫裡那份檔的 blob 編號;回放(`--golden`)時再驗一次。
++- 判定輪:處置閘拿來下判定的那一輪(帳上最後一輪);「判定輪全席」是那一輪所有帳列。
++- 最新一輪:執行壓縮指令那一刻,某個迴圈帳上最後出現的那一輪(讀帳用 `_canary_ledger_scan` 的 by_loop,篩法跟凍結端 `_loop_review_row` 相同、篩掉規格閘留痕與結局帳,分輪照處置閘同一支 `_disposal_round_groups`;算法見〈做法〉「壓縮指令」)。
++- 舊輪快照:帳上記成 snapshot_path、引用它的帳列全都不在最新一輪、而且不是那個迴圈現行判定檔(`governance/replay/<編號>/verdict.json`)判定輪引用的那份檔。
++- 資安席:高風險代碼審必派、站攻擊者角度看改動的席,席名含「資安」;處置閘會驗它的報告與凍結 patch([[Projects/代碼審資安席_計劃]])。
++- 巢狀快照:這一輪的快照包含前幾輪快照的整份內容。
++- 原檔:帳上記的那個路徑 `<p>`;壓縮檔:同一資料夾下的 `<p>.xz`。
++- 共用解壓:核心 `_evidence_xz_stream` 把一個 xz 串流逐塊解開交給呼叫端,有輸出上限與解碼記憶體上限、只收 xz 容器、不印任何字;兩個出口都只叫它——`_evidence_xz_decompress` 回整份位元組(快照純讀用),`_evidence_xz_sha256` 邊解邊算指紋、不累積整份(壓縮指令的兩次驗證用;代碼審 r1 資源席)。
++- 快照純讀 `_snapshot_read`:新增的一支函式,只吃「路徑」與「帳上指紋」,原檔優先、原檔不存在才解 `<p>.xz`、不印任何字;`_prov_read` 的快照鍵與回放的完整性檢查都叫它。
++- 取片段輔助 `_spec_freeze_out_parts`:從 `_spec_freeze_out_path` 開頭抽出的一小段(見〈做法〉「壓縮指令」);壓縮指令的本體是 `cmd_loop_evidence_xz`。
++- 判定檔讀法:直接呼叫既有的 `_codeloop_pass_read_verdict`(`code-loop pass` 用的同一支),不抽新輔助、不改它;它是純函式、不印字,回 (判定, None) 或 (None, (代碼, 訊息行)),代碼「不存在」是 no-verdict、「不安全」與「形狀不對」都是 bad-verdict。
++
++## 現況(以程式碼為準)
++
++- 讀卷證的地方(r1、r2 各六席與編排者讀程式合起來的清單):
++  - 經 `_prov_read` 的:`_prov_check`(處置閘留痕重驗判定輪全席、全輪 intake、資安席一步每筆資安席帳列)、`_report_reader`(逐條放行讀報告)、`_nogo_snapshot_rows`(輕量審的計劃副本;它傳給 `_prov_read` 的是 resolve 過的路徑)。
++  - 直接讀檔的:`_disposal_security_step` 讀判定輪快照取檔名、對每筆過關的資安席帳列再讀一次它的快照取檔名(兩處都是 `read_text(encoding="utf-8", errors="replace")`);處置閘第四步引句核對讀判定輪載體的報告與快照;`_hash_chain_check` 對 `--spec` 算指紋(代碼審的 `--spec` 多數是判定輪快照、也有帶計劃路徑的);`_severity_check_row` 讀報告;`_retro_has_dossier` 與 `_cap_retro_check` 看報告是不是檔;`_intake_dir_status` 用檔名樣式找收貨紀錄;`seat-check` 讀報告,另讀派工單 materials 列的材料(代碼審派工單通常把 `rN-snapshot.patch` 列為材料),材料讀不到時只印「讀不到的材料」、跳過出界判定、rc0 只觀測不擋;`report-normalize` 讀報告;`_codeloop_pass_spec_arg` 與 `loop next` 的「在審材料」看最後記的 `--spec` 在不在;`cmd_quote_check` 讀使用者給的路徑;`canary record` 寫側對 --report / --snapshot / --intake 算指紋。
++  - scripts/lumos 以外:已知一支 `governance/eval/historical_case_corpus.py` 寫死讀 `governance/review-reports/code-java補棧/r1-snapshot.patch` 與它的指紋(直接 `read_text`)。那個迴圈帳上只有 r1、就是最新一輪,壓縮指令會拒;日後別的程式寫死引用某份快照時,壓縮指令看不到這種引用,要自己注意(列在〈要人裁〉)。
++  - 凍結與回放:`cmd_loop_replay` 凍結端把判定輪全席與 `_gated_seat_rows`(每一輪的資安席帳列)的報告與快照(只收這兩鍵,不收 intake)收進閉包,`_replay_git_blob` 要求 `HEAD:<p>` 存在且等於工作樹、不然擋下要你先提交;回放端 ② 逐檔 `_sha256_file` 重算閉包每份檔,③ 才逐行解析 golden 的 rows、用它重跑一次處置閘(解析失敗判紅「golden 檔內帳列解析失敗」;② 有壞檔時 ③ 不跑)。
++  - 已有判定檔時重凍要帶 `--note`,舊判定檔歸檔成 `verdict-<時間>.json`;每週回放(`governance/autonomous_loop/replay_weekly.py`)只掃 `*/verdict.json`,不掃歸檔檔。
++- 資安席一步的判法:判定輪快照的檔名減去資安席快照看過的檔名(聯集),剩下的判「資安席沒看過」;兩邊都有的檔再比每支檔的新版 blob(diff 的 index 行),不同判「之後又改過」。
++- 會讀到「舊輪快照」的只有三處:資安席一步(每一輪的資安席帳列,`_prov_check` 一次、取檔名再直接讀一次)、凍結閉包與回放(同樣來自 `_gated_seat_rows`)、`seat-check` 讀派工單材料(只是降級提示)。回放用 golden 帳列重跑處置閘時,golden 的判定輪在凍結之後可能已經不是最新一輪;但現行判定檔判定輪的快照已由壓縮指令拒絕(見〈做法〉「壓縮指令」),所以對現行判定檔回放時這一處讀到的永遠是原檔;歸檔判定檔不在這個保證裡(見〈做法〉「凍結判定」)。其他地方讀的都是判定輪(最新一輪)的檔、報告或收貨紀錄。
++- 讀帳:`_canary_ledger_scan` 是審查帳審查輪那一族的共用讀法,回 by_loop(編號 → 該編號的列,已濾掉規格閘留痕與結局帳)與 bad_by_loop(某列有 round 鍵、值卻不是字串,含 null);缺 round 鍵的列不算壞。`_disposal_round_groups` 對 round 缺鍵或為 null 的列一律每筆自成一組。
++- 判定檔:`_codeloop_pass_read_verdict` 照 `_repo_path_unsafe` → `os.path.lexists` → `_retro_read_bytes(path, limit=None)` → UTF-8 解碼與 `json.loads` → 驗 verdict.rc 是整數、verdict.fails 缺鍵或是清單、round 是非空字串、all_row_shas 是字串清單(不驗 rows);不印字,回 (判定, None) 或 (None, (代碼, 訊息行)),「不存在」的代碼是 no-verdict、其餘是 bad-verdict;第三個參數是那個迴圈的帳列,只用來組訊息裡印給人照抄的 `--spec`。`_retro_read_bytes` 不帶 limit 時預設上限是 `_RETRO_MAX_BYTES`(256 KB),這支明確帶 `limit=None`。
++- 寫的那一端:`cmd_canary` 記帳時對 --report / --snapshot / --intake 算 sha256、擋空檔,沒有大小提醒;同一支裡範圍行數超過 `_CANARY_SCOPE_SOFT_CAP_LINES` 的提醒走標準錯誤、多行。
++- 技能文件(lumos-code-loop 的 SKILL.md 與 reference.md)教的凍結指令(各一處「凍結材料」)是整份 `git -c core.quotePath=false diff <merge-base>..HEAD -U10 > governance/review-reports/<編號>/rN-snapshot.patch`,沒有排除任何資料夾;reference.md 步驟 1 另有一條寫到 /tmp 的 `git diff -U10 <merge-base>..HEAD` 審查用工作副本指令(席位讀的就是這份),同樣沒排除、同樣會一輪輪長大。lumos-design-loop 的 templates.md §3.1 第 2 步產 `rN-repair.patch` 的指令也是兩個提交之間的完整差異、不帶路徑規格,存進同一個卷證資料夾;同節第 1 步有「以固定範圍重生審材核對內容」、第 2 步有「這份差異含兩版之間全部已提交變動」兩句。`_disposal_security_step` 抓不到檔名時印的擋下訊息寫「代碼審的凍結材料應該是整條分支的 diff(git diff <merge-base>..HEAD)」。
++- 既有原子寫入 `_write_bytes_atomic`:暫存檔名 `<檔名>.<行程編號>-<8 位亂數>.tmp-wlf`、獨佔建、寫完直接 `os.replace`,沒有 fsync,任何 Python 例外都刪暫存檔;`.gitignore` 目前沒有這個樣式(有 `governance/replay/*/.verdict*.tmp`,另有只限卷證資料夾的 `governance/review-reports/**/*.err` 等幾行)。筆記寫入也用它,筆記寫入中斷的殘檔現在 `git status` 看得到。
++- 平台:scripts/lumos 有 `_IS_WIN`(工具支援 Windows 安裝);Windows 上 `os.open` 開不了資料夾。
++- 治理帳:`loop rewrite`、`loop replay --freeze` 重凍都用 `_loop_gov_mark(env, 編號, 種類, 說明)` 記一筆治理事件(寫不進去不影響判定)。擋下訊息的單一出口是 `_say_block`(標準錯誤、「擋下:」前綴、過 `_out_clean`)。
++- 讀帳壞行:處置閘(`_loop_status_read`)與 `_codeloop_pass_rows` 都把 `bad=` 清單傳給 `_canary_ledger_rows` 收壞行號,有任何一行就擋 rc2;`_canary_ledger_scan` 沒傳,壞行靜默跳過。
++- 中文正規化:scripts/lumos 已有 `nfc()`(NFC 正規化);macOS 上同一個中文路徑可能是 NFC 或 NFD。
++- 指令登記:`loop` 底下的子指令要登記三處(add_parser、分派、一行說明表);`loop compress` 已經存在,指的是審查上下文的規則式壓縮,跟這次的卷證壓縮無關。
++- 秘密掃描:scripts/lumos、scripts/hooks 與 CI 設定裡都沒有內建的秘密掃描排除設定;掃不掃卷證資料夾由各專案自己的掃描設定決定。
++- 已查:scripts/lumos、圖譜、技能文件與過去迴圈都沒有壓縮存放、拆檔、大小上限或凍結時排除卷證的做法(乾淨代理查證,編排者轉述)。
++
++## 範圍
++
++1. 共用讀法:新增共用解壓(輸出上限 `_EVIDENCE_XZ_OUT_MAX` 512 MiB、解碼記憶體上限 `_EVIDENCE_XZ_MEMLIMIT` 64 MiB、只收 xz 容器、串流後不准有多餘資料、函式內才匯入 lzma)與快照純讀;`_prov_read` 只在 key 是 snapshot_path 時改叫快照純讀,原檔不存在、`<p>.xz` 在時才讀壓縮檔,照舊用帳上 sha256 驗;回傳形狀不變。report_path、intake_path 不後援。[[Systems/loop-convergence-recording]]
++2. 讀舊輪快照的入口:`_disposal_security_step` 對每筆過關的資安席帳列取檔名時,改用 `_prov_read` 已經讀到的那份位元組、當場解碼取完檔名就丟,不再直接讀檔;其餘入口逐個寫明不改的理由(見〈做法〉「讀側入口」)。[[Systems/loop-convergence-recording]]
++3. 凍結判定與回放:凍結時閉包裡記成快照的檔原檔不在工作樹、壓縮檔在,就改對 `<p>.xz` 要求「已提交且與 HEAD 一致」,記的 git_blob 是壓縮檔的;verdict.json 的 files 鍵照舊用帳上路徑、sha256 照舊抄帳上指紋(等於解壓後內容的)。回放重算閉包裡快照的指紋改叫快照純讀。歸檔判定檔不保證可回放,寫明、不加機制。[[Systems/loop-convergence-recording]]
++4. 壓縮指令 `lumos loop evidence-xz <檔> [<檔>…] [--repo <根>]`:只收舊輪快照(不在最新一輪、也不是現行判定檔判定輪引用的快照);逐項規則見〈做法〉「壓縮指令」。判定檔直接呼叫既有的 `_codeloop_pass_read_verdict`,不改它、不改 `code-loop pass`。成功時用既有的 `_loop_gov_mark` 記治理事件。`.gitignore` 補只限卷證資料夾的 `governance/review-reports/**/*.tmp-wlf` 與 `governance/review-reports/**/*.restore-tmp`。`_write_refusal_reason` 的說明文字(現在寫「筆記與簽核帳的換檔／追加寫入共用」)一起更新,加上壓縮指令這個用途。既有測試 `t_loop_replay_freeze_race_needs_note` 用兩個參數的替身取代 `_replay_git_blob`,跟著改成收新參數。[[Systems/loop-convergence-recording]] [[Systems/pitfalls-code-loop]]
++5. 記帳提醒:`canary record` 的 --report / --snapshot / --intake 檔大於 `_CANARY_EVIDENCE_SOFT_CAP_BYTES`(50 MiB)時照記帳,另印一段提醒。[[Systems/loop-convergence-recording]]
++6. 技能文件與一句程式訊息:lumos-code-loop 的 SKILL.md 與 reference.md 兩處凍結指令、reference.md 步驟 1 寫到 /tmp 的審查用工作副本指令、lumos-design-loop templates.md §3.1 第 2 步的修補差異指令,都改成排除整個 `governance/review-reports/`(寫法 `-- ':/' ':(top,exclude)governance/review-reports/'`),並寫明為什麼;templates.md §3.1 第 1 步「以固定範圍重生審材核對內容」與第 2 步「這份差異含兩版之間全部已提交變動」兩句跟著改寫(重生時用同一組排除;差異是兩版之間排除卷證資料夾後的全部已提交變動);凍結前的人工檢查改寫(見〈做法〉技能文件第二點);SKILL.md 另寫一段「已經長大的舊輪快照怎麼壓、壓在收尾順序哪一步」。`_disposal_security_step` 那句「代碼審的凍結材料應該是整條分支的 diff」的擋下訊息改成新的排除寫法。lumos-project-notes 的 commands/06 補新指令一行。[[Systems/pitfalls-code-loop]]
++
++## 不做
++
++- 不引入 Git LFS、不拆檔、不改審查帳格式(路徑照舊記原檔、指紋照舊是原內容的)。
++- 不壓報告、收貨紀錄、最新一輪的快照、沒被帳記成快照的檔(理由見〈做法〉「範圍取捨」)。
++- 不給 `_hash_chain_check` 的 `--spec`、`canary record` 寫側、引句核對、`cmd_quote_check`、`seat-check`、`report-normalize`、`_cap_retro_check`、`_retro_has_dossier`、`_intake_dir_status`、`_codeloop_pass_spec_arg`、`loop next` 加後援(各自理由見〈做法〉「讀側入口」)。
++- 不讓壓縮指令也掃歸檔判定檔 `verdict-<時間>.json` 的判定輪(理由見〈做法〉「凍結判定」)。
++- 不回頭處理主線上已經推上去的舊大檔(61MB、72MB、101MB 那幾份);後續另開,見〈要人裁〉。
++- 不在記帳時擋大檔(理由見〈做法〉「記帳提醒」那條)。
++- 不做推送前「單檔超過 100 MiB 就擋」的閘;列在〈要人裁〉。
++- 不讓 `canary record` 直接收 .xz 路徑(記帳一律記原檔)。
++- 不另寫第二套原子寫入、不改 `_write_bytes_atomic`(落盤由壓縮指令自己那一步做)、不另寫解壓還原指令(回退用幾行標準庫程式,見〈回退〉)。
++- 不替消費專案的忽略行補 `*.tmp-wlf`(理由見〈做法〉「中斷殘檔」)。
++- 不改 `spec-freeze`(設計審的凍結是單篇計劃,不會巢狀)。
++
++## 做法
++
++PRIOR-ART:①「存壓縮檔、驗的是解壓後內容的指紋」是既有形狀:Debian 套件庫索引壓縮時也必須列出未壓縮內容的指紋,即使伺服器上沒有未壓縮的那份(https://wiki.debian.org/DebianRepository/Format);git 自己的物件庫也是內容先算雜湊、再用 zlib 壓縮存放,壓縮只是存放形式(https://git-scm.com/book/en/v2/Git-Internals-Git-Objects)。這次照同一個形狀,帳上的指紋本來就是原內容的,讀側解壓後驗。②壓縮格式用 Python 標準庫 lzma(xz):官方文件寫明 `LZMADecompressor.decompress` 的 max_length 可以限制每次吐出的位元組數、memlimit 可以限制解碼器用的記憶體(超過丟 LZMAError)、`format=FORMAT_XZ` 只收 xz 容器、串流結束後多出來的資料在 `unused_data`;xz 格式預設自帶 CRC64 檢查碼(https://docs.python.org/3/library/lzma.html)。xz 手冊:解碼記憶體由壓縮時的字典大小決定、略大於字典,preset 6 字典 8 MiB、解碼約 9 MiB,preset 9 字典 64 MiB、解碼約 65 MiB;解壓記憶體上限預設關閉,要自己開(https://manpages.debian.org/unstable/xz-utils/xz.1.en.html)。所以解壓炸彈要兩道防:輸出上限擋「小檔解成大量輸出」,記憶體上限擋「檔頭宣告大字典」。工具鏈零依賴,不採 zstd、brotli 這兩種要另裝套件的格式。③單檔上限的依據是代管平台官方文件:超過 50 MiB 警告、超過 100 MiB 擋(https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github);同一頁建議的 Git LFS 會讓卷證不在版本庫物件裡,凍結判定的「HEAD 裡那份 blob」整套前提就不成立,所以不選。④凍結時排除卷證資料夾:本 repo 已經把 `governance/review-reports/` 列在「紀錄不是碼」的簿記資料夾(scripts/lumos 的 _BOOKKEEPING_DIRS,代碼審留痕豁免與 `pitfalls --diff` 都用它),排除它跟既有分類一致;凍結前的人工檢查用 git 的檔案模式判「是不是一般檔」——git 的檔案只有 100644(一般檔)、100755(可執行)、120000(符號連結)三種模式,子模組是另一種 gitlink 項目(https://git-scm.com/book/en/v2/Git-Internals-Git-Objects ;https://git-scm.com/docs/gitsubmodules);要看每支檔的新模式用 `git diff --raw`,它每支改動的檔印一行「:舊模式 新模式 舊編號 新編號 狀態 路徑」,只改內容的檔也印;`--summary` 只印新建、刪除、改名與模式變動,只改內容的既有可執行檔與符號連結看不到(https://git-scm.com/docs/diff-format ;https://git-scm.com/docs/git-diff)。⑤刪原檔前先落盤:寫完檔要對檔與所在資料夾 fsync,名字與內容才撐得過斷電(https://lwn.net/Articles/667807/ ;https://docs.python.org/3/library/os.html#os.fsync);macOS 的 `fsync` 不保證寫到實體媒體,要 `fcntl(F_FULLFSYNC)`,SQLite 在有這個常數的平台都用它(https://bugs.python.org/issue11877 ;https://discuss.python.org/t/call-f-fullfsync-in-os-fsync-for-macos/79332);Windows 上把資料夾當檔開會丟 PermissionError,資料夾 fsync 做不到(https://bugs.python.org/issue43095)。⑥「讀者列不完就縮小會被壓的東西」沒有外部做法可查,是範圍裁量;依據是 r1 四席各自列出不同的漏網入口。借用既有形狀,不自建格式。
++RETIRE-IF:①審查材料改成不存進版本庫(例如改存外部物件庫並由帳記外部指紋)時,整套讀側後援與壓縮指令拿掉;②連續 6 個月沒有任何一份卷證被壓(`git log --since=6.months --diff-filter=A --name-only --format= -- 'governance/review-reports/**/*.xz'` 沒有輸出)、而且主線上沒有超過 50 MiB 的卷證(`git ls-tree -r -l HEAD -- governance/review-reports/ | awk '$4 > 52428800'` 沒有輸出),就拿掉記帳提醒;③凍結指令排除卷證之後,若有任何處置閘或資安席判定因為快照少了卷證而誤擋或漏擋(逃逸帳出現一筆),就回頭重議排除範圍——不含〈實務隱患〉相容①那種已知過渡(判定輪用舊指令、資安席用新指令,擋下訊息列的檔全在卷證資料夾)。
++REVISIT:2027-06-11 用 RETIRE-IF ② 那條 `git log` 指令查這 6 個月有沒有卷證被壓;有就挑一個壓過的迴圈,壓縮前後各跑一次處置閘與凍結判定、確認判定逐字相同,量一次解壓與整支處置閘的秒數寫回本篇〈實務隱患〉資源一條;沒有就照 RETIRE-IF ② 評估要不要拿掉記帳提醒
++REVISIT:2027-03-11 查有沒有消費專案把 `*.tmp-wlf` 或 `*.restore-tmp` 提交進版本庫(在各消費專案跑 `git log --diff-filter=A --name-only --format= -- '*.tmp-wlf' '*.restore-tmp'`);有就把這兩個樣式加進 lumos 替消費專案管的忽略行
++REVISIT:[when-status:Issues/凍結接受非綠判定=done|resolved][by:2027-06-11] 那篇修成「凍結遇非綠判定預設擋」時,技能文件壓縮那一段第 ② 步改成先把最後一輪處置到綠、再重凍
++REVISIT:[when-symbol:scripts/lumos::_evidence_xz_stream][by:2027-03-11] 共用解壓核心上線時把〈回退〉腳本跟它的判法逐條對一次(容器、兩道上限、串流結尾、多餘資料),之後讀側判法再改也要回頭對這段
++
++- 範圍取捨(為什麼要讀側後援、為什麼縮成舊輪快照就夠):
++  - 不加讀側後援為什麼不夠:資安席一步與凍結閉包(`_gated_seat_rows`)要求「每一輪」資安席帳列的報告與快照都原樣在 HEAD 裡、指紋對帳上。另一條分支第 5 輪那份 123,776,112 位元組的快照就是資安席帳列記過的,帳只增不改,不能刪、不能換小檔,推又推不上去——除了「換一種存放形式、讀的時候還原」,沒有別的路。r1 通才席提的「開新一輪、用排除卷證的小快照當判定輪」不夠:新一輪只換掉判定輪,第 5 輪那筆資安席帳列照樣在閉包裡、照樣要求原檔。正確的用法是兩件一起做:開新一輪讓第 5 輪變成舊輪,再把第 5 輪的快照壓掉;已經有 verdict.json、而且它的判定輪就是第 5 輪時,中間多兩步——先把新一輪卷證與第 5 輪原檔做本機暫時提交,再用 `lumos loop replay <編號> --freeze --spec <新一輪快照> --repo <根> --note "<為什麼重凍>"` 重凍到新的一輪,壓縮指令才會收第 5 輪的快照(完整順序見技能文件第四點)。
++  - 「放棄舊編號、用新編號重審」為什麼不選:新編號解決不了舊編號留下的帳與判定檔。每週回放(`governance/autonomous_loop/replay_weekly.py`)掃所有 `*/verdict.json`,已凍結過的舊迴圈,卷證一刪就判「佚失」、回放紅;不刪又推不上去。沒凍結過的舊迴圈雖然能放著,但它的帳列照樣引用那份大檔,之後任何人對它補凍或問閘都會撞上;另外整個迴圈要從頭再審一次,成本比多審一輪高。
++  - 縮成舊輪快照為什麼就夠:讀舊輪快照的只有資安席一步、凍結閉包與回放、`seat-check` 的材料提示(見〈現況〉),後援放在前兩處就蓋得住,`seat-check` 只是降級提示;其他讀卷證的地方讀的都是報告、收貨紀錄或最新一輪的檔,壓縮指令不收這些,它們就永遠讀到原檔。最新一輪不壓,是因為它多數就是 `--spec`(也有帶計劃路徑的),同輪其他席記帳、引句核對、印給人照貼的 `--spec` 還在讀那份;而凍結指令排除卷證資料夾之後,新的快照不會再巢狀,最新一輪本來就不需要壓。報告不壓,是因為報告不巢狀、不會大到需要壓。
++- 共用讀法(範圍 1):
++  - 共用解壓吃一個二進位串流(磁碟檔或包記憶體位元組的 `io.BytesIO`),建 `LZMADecompressor(format=FORMAT_XZ, memlimit=_EVIDENCE_XZ_MEMLIMIT)`,每次最多吐 1 MiB、輸入每次讀 64 KiB;累積到單一個 bytearray,總長一超過 `_EVIDENCE_XZ_OUT_MAX` 就停、丟掉已累積的、回讀不到;剛好等於上限照常讀完。結束時要求解壓器走到串流結尾、`unused_data` 是空的、輸入也沒有剩;任何多餘資料(含 xz 規格允許的四位元組補零、第二個串流)、檔尾截斷、不是 xz 容器(例如舊式 .lzma 改名)、解壓器丟的錯誤(含檔頭宣告的字典超過記憶體上限時的 LZMAError「Memory usage limit exceeded」),一律回讀不到、不丟例外。不收 xz 規格的補零與多串流,是因為壓縮指令自己產的檔一定是單一串流、沒有補零,更寬只多出不必要的情形。回傳 bytearray 本身(雜湊與解碼都收它),不轉 bytes,省一份拷貝。
++  - 兩道上限各擋一種炸彈:解碼器照檔頭宣告的字典大小配置記憶體,跟輸出多少無關——64 位元組、宣告 256 MiB 字典的檔,沒有記憶體上限時配置尖峰就是 256 MiB(編排者重現),輸出上限管不到;記憶體上限在配置前就拒絕。壓縮指令固定用 preset 6(字典 8 MiB、解碼約 9 MiB),遠低於 64 MiB;preset 9(解碼約 65 MiB)會被拒——所以壓縮檔一律由壓縮指令產,別人用更高等級手壓的檔讀側讀不到,要先解回原檔再用壓縮指令重壓。
++  - lzma 在共用解壓函式裡才匯入;匯入失敗(少數自編的 Python 沒帶 liblzma)回讀不到。共用解壓與快照純讀都不印任何字(鄰居 `_prov_read` 也不印),讀側的原因由各呼叫端現有的訊息行帶出——它們印「讀不到(`<p>.xz`)」,看得出是壓縮檔讀不到;只有壓縮指令自己那一行另講明「這個 Python 沒有 lzma 模組」。檔頭不匯入,所以缺 lzma 的環境裡其他指令照常跑。
++  - 快照純讀 `_snapshot_read(路徑, 帳上指紋)` 回 (狀態, 是否讀了壓縮檔, 位元組或 None),狀態是 ok、mismatch、unreadable 三種。判斷順序固定,`os.path.lexists`、開檔、讀取、解壓整段放在同一個 try 裡,OSError 與 ValueError(例如路徑含 NUL)都算讀不到、不丟例外:先看原檔「存不存在」(`os.path.lexists`,不存在才算;權限不足、是資料夾、斷掉的符號連結這類「在但讀不了」照舊回讀不到,不退到壓縮檔);原檔在就只讀原檔、壓縮檔一律不看;原檔不在時看 `路徑.xz` 存不存在,不在就回讀不到、「沒讀壓縮檔」;在就用 with 開檔交給共用解壓,解不開回讀不到、「讀了壓縮檔」;讀得到就算 sha256 跟帳上指紋比。`<p>.xz` 的路徑一律寫成 `Path(str(路徑) + ".xz")`,傳進來的是字串或 Path 都成立(Path 不能直接加字串)。這樣現有所有沒壓過的卷證行為一個位元組都不變,同時存在時也不必判「兩份不一致怎麼算」。
++  - `_prov_read` 的判斷順序:key 不是 snapshot_path 就跟現在一模一樣;是 snapshot_path 時,`prov_path(帳上路徑)` 的求值留在 `_prov_read` 現行那個 try 裡(OSError、ValueError 都算讀不到——輕量審入口傳的 prov_path 帶 `.resolve()`,路徑含 NUL 時 resolve 本身就丟 ValueError),求得的路徑與帳上 snapshot_sha256 再交給快照純讀——壓縮檔的位置一律由這個回傳值加 `.xz` 衍生,不另從帳上字串組。回傳形狀不變(既有測試整組比對 `("ok", 路徑, 位元組)`):ok 與 mismatch 時第二欄照舊是帳上路徑;讀不到時,只有「原檔不在而且 `<p>.xz` 存在但讀不到或解不開」第二欄放帳上路徑加 `.xz`,原檔與 `<p>.xz` 都不在時維持帳上路徑——沒壓過的卷證遺失時訊息一個字不變,壓縮檔壞掉時各入口印「讀不到(路徑)」自然講得出是壓縮檔;不加欄、不改簽名。
++  - 會 resolve 的呼叫端:`_nogo_snapshot_rows` 傳的是 resolve 過的路徑,帳上路徑是斷掉的符號連結時,快照純讀看的是連結目標與「目標加 `.xz`」;輕量審的帳列壓縮指令不收,目標旁不會有壓縮檔,結果照舊讀不到。S4 的斷鏈情形以處置閘那條不 resolve 的 prov_path 驗。
++- 讀側入口(範圍 2)逐個:
++  - 改:`_disposal_security_step` 對每筆資安席帳列,原本 `_prov_check` 讀一次驗指紋、過關後再直接讀一次取檔名;改成快照那一鍵用 `_prov_read`;只有報告與快照兩個鍵都 ok 的那一列,才把快照鍵拿到的位元組當場解碼、取出「檔名 → 新版 blob」的對照,對照掛在那一列上(跟那一列一起進 `good`);任一鍵不 ok 的列(進 `bad`)不解碼、它的檔不算看過——跟現行 `seen` 只由 `good` 累加同一個判法。位元組與解出的文字不跨列保留(只留對照),同一時間只有一份快照在記憶體。解碼跟現行 `read_text(encoding="utf-8", errors="replace")` 同義:`errors="replace"`(非 UTF-8 位元組不丟例外)、換行照 `read_text` 預設的通用換行轉換(兩種讀法對同一份快照必須取到同一組檔名與 blob)。這是唯一一處會讀到舊輪快照、又沒經過 `_prov_read` 的地方;改了之後每筆少讀一次。
++  - 不改,但自動有後援:`_prov_check` 的快照鍵(資安席一步的驗指紋、留痕重驗)與 `_nogo_snapshot_rows` 都經 `_prov_read`。輕量審的帳列不帶輪次,壓縮指令不收(見「壓縮指令」),所以 `_nogo_snapshot_rows` 實際上不會遇到壓縮檔。
++  - 不改,因為讀的是判定輪(最新一輪)的快照、壓縮指令不收:資安席一步讀判定輪快照取檔名、處置閘第四步引句核對、`_hash_chain_check` 對 `--spec` 算指紋、`_codeloop_pass_spec_arg` 印給人照貼的 `--spec`、`canary record` 同輪其他席記帳。回放用 golden 帳列重跑時,golden 的判定輪可能已經不是最新一輪——壓縮指令另外拒絕「現行 verdict.json 的判定輪」用到的快照(見「壓縮指令」),所以對現行判定檔回放時這幾處也讀不到壓縮檔。
++  - 不改,因為讀的是報告或收貨紀錄、壓縮指令不收:`_severity_check_row`、`_report_reader`、`_retro_has_dossier`、`_cap_retro_check`、`_intake_dir_status`、`report-normalize`、`_prov_check` 的報告與 intake 鍵。
++  - 不改,讀到已壓快照只是降級提示:`seat-check` 讀報告之外也讀派工單的材料;對已壓的舊輪快照跑時,那份材料列在「讀不到的材料」、這次不判出界,rc0、只觀測不擋,不影響任何閘。
++  - `--spec` 指到舊輪快照(有人對舊輪問閘,或把舊輪快照當 `--spec` 給凍結):不後援,照舊印「--spec 指的文件讀不到」、rc2。這本來就是給錯檔——沒壓之前同一條指令也會因為指紋不是最新一輪的而判「spec 於審計後被改動」擋下;擋的方向不變,只是訊息不同。以不擴大入口為優先。
++  - `loop next` 的「在審材料」:取帳上最後一筆有 spec_path 的帳列;最新一輪的帳列都帶 `--spec` 時它就是最新一輪的快照、不會被壓。只有最新一輪的帳列全沒帶 `--spec`、而前一輪帶了的少見情形,會取到已壓的舊輪快照;原本會印「這個檔案現在不在了」,代碼審 r1(通才、邊界席)改成判「在不在」跟讀側同一支 `_evidence_xz_sibling`(原檔不在、旁邊 `.xz` 在也算在),文字模式另講已壓縮存放、JSON 多一個 `compressed`。代碼審 r2(邊界席)再收緊:只看 `.xz` 在不在會把 0 位元組的 `.xz`、同名資料夾也講成已壓縮存放,改成用讀側同一支 `_evidence_xz_sha256` 逐塊解一次——讀得出來且等於帳上這份的快照指紋(帳列 `snapshot_path` 是它的 `snapshot_sha256`)才講已壓縮存放;讀不出來或指紋不符照舊判不在、照實講是哪一種;帳上沒記快照指紋時只講旁邊有 `.xz`、沒驗內容。JSON 另多一個 `xz`(ok / unverified / unreadable / mismatch)。只在原檔不在、旁邊有 `.xz` 時才解,逐塊不累積整份(100 MiB 文字實量約 0.4 秒);這只是顯示、不擋任何東西,這段自己的例外一律當讀不出來。
++  - 手動 `lumos quote-check` 指到已壓的舊輪快照:照舊讀不到;要比對舊輪就先照〈回退〉的指令解回一份。補記舊輪帳列(例如資安席名寫錯、處置閘訊息要你用正確席名「補記一筆」)時,`canary record` 寫側同樣讀不到已壓的快照,要先解回、記完再壓。
++- 凍結判定(範圍 3):`_replay_git_blob` 多一層——呼叫端告訴它這個路徑是不是帳上的快照;是快照、工作樹的原檔不存在、壓縮檔存在,就拿 `<p>.xz` 去問 `HEAD:` 與 `hash-object`;錯誤訊息講出問的是壓縮檔。「不存在」跟快照純讀同一個判法 `os.path.lexists`:原檔是斷掉的符號連結算「在」,照舊問原檔(會擋下),不改問壓縮檔。原檔已經在 HEAD 但工作樹刪掉、也沒有壓縮檔,照舊「讀不到」。files 的 sha256 照現行抄帳上的 snapshot_sha256(不重算);處置閘綠時它等於解壓後內容的指紋。
++  - 回放的完整性檢查(② 那一步):先把 golden 的 rows 逐行 `json.loads`,能解析成物件的列取出 snapshot_path 集合;files 裡在這個集合的路徑叫快照純讀(帶 files 記的 sha256;狀態 unreadable 報「佚失」、mismatch 報「內容被動」),其餘路徑(報告,以及不在任何列 snapshot_path 的路徑)一律照舊 `_sha256_file`。rows 在這一步解不出來的列(ValueError),以及元素不是字串、`json.loads` 丟 TypeError 的列,直接略過、不另判紅、不丟例外:現行 ③ 對解析失敗本來就判紅;若因少了那幾列而把已壓的快照判成佚失,② 先紅、③ 不跑——兩種情形都紅,不會變綠。③ 對元素不是字串的列怎麼處理照現行、這次不改;這裡只保證 ② 不因這種列多出一種崩潰。
++  - 凍結之後才壓縮的迴圈:解壓內容指紋對得上就不紅;這種情形被壓的只可能是凍結當時不是判定輪的那些輪(壓縮指令拒絕現行判定檔判定輪的快照);golden 裡記的 git_blob 是當時原檔的,只供回復參考、不參與判定(現在的回放本來就只用它印訊息)。
++  - 歸檔判定檔不保證可回放:重凍會把舊判定檔歸檔成 `verdict-<時間>.json`,它的判定輪可能正是之後被壓的那一輪;手動對歸檔檔 `--golden` 時,資安席一步直接讀判定輪快照會讀不到、報邏輯漂移。每週回放只掃現行 `verdict.json`,不受影響;歸檔檔只是歷史紀錄,不加機制。
++- 壓縮指令(範圍 4),逐項:
++  - 指令形狀:子指令不收迴圈編號(跟同組 replay、rewrite、escape 第一個位置參數是編號不同),因為一份快照可能被多個迴圈的帳列引用,要從帳反查全部引用它的迴圈才判得準,讓人給編號反而會漏判別的迴圈。名稱用 `evidence-xz`,不用 `compress`:`loop compress` 已經是審查上下文的規則式壓縮,語意不同。登記三處:add_parser、分派、一行說明表。
++  - 位置與連結:路徑照字面接上執行目錄,用 `spec-freeze --out` 同一支 `_spec_freeze_out_path` 判位置——找出解析後等於 repo 根的那一段,它底下要以 `governance/review-reports/` 開頭、不准有 `.git` 段,repo 根以下每一段用 `_repo_walk_lstat` 逐段 lstat、不准是符號連結;repo 根以上的段(例如 macOS 暫存目錄本身是連結)不查。輸入路徑本身以 `.xz` 結尾的一律拒絕。之後所有開檔、存在判斷、`_write_refusal_reason`、寫入與刪除,一律只用 `_spec_freeze_out_path` 回傳的那條路徑(與由它衍生的 `<p>.xz`),不用使用者原字串——它用 `os.path.normpath` 字面折疊,`a/link/../b` 原字串實際走到的檔跟檢查過的不是同一支。
++  - 兩種路徑檢查的理由:卷證檔是使用者給的路徑,要照字面接、對 repo 根以上的連結寬容、還要切出片段去比帳,所以走 `_spec_freeze_out_path` 那一支(它只查到上一層,檔本身交給 `_write_refusal_reason` 判一般檔與硬連結);判定檔的路徑是工具自己用根加固定相對路徑組的,直接交給 `code-loop pass` 同一支 `_codeloop_pass_read_verdict`(它內部用 `_repo_path_unsafe` 連檔本身一起逐層查),兩個指令對同一份判定檔才答得一樣。
++  - 相對 repo 根的路徑片段怎麼取:不對 resolve 過的根做 `relative_to`(macOS 上 `/var` 與 `/private/var` 字面不同,照字面接的路徑對解析過的根會算不出來)。照 `_spec_freeze_out_path` 內部同一段邏輯取片段:照字面接成絕對路徑、`os.path.normpath` 後按分隔字元切開,找出第一個「`os.path.realpath` 等於 `os.path.realpath(根)`」的前綴,它之後的那幾段就是片段。最小改法:把 `_spec_freeze_out_path` 開頭這段抽成一支小輔助 `_spec_freeze_out_parts`(吃根、執行目錄、路徑,回切開的各段與根那段的位置),`_spec_freeze_out_path` 改呼叫它、自己的參數與回傳一個字都不動,既有呼叫端不用改;壓縮指令也呼叫這支輔助取片段,再自己判卷證資料夾開頭、`.git` 段與逐段 lstat(判法跟 `_spec_freeze_out_path` 同一組常數與 `_repo_walk_lstat`)。
++  - 讀帳:先用處置閘與 `_codeloop_pass_rows` 同一個辦法查壞行——把 `bad=` 清單傳給 `_canary_ledger_rows(帳)` 走一趟,有任何一行讀不懂(壞 JSON、超深巢狀、不是物件)就拒絕、rc2、講出前幾個行號(壞行可能正好是最新一輪或把它記成報告的那一列,跳過會判錯;`_canary_ledger_scan` 自己不收壞行,所以多走這一趟、不改它)。再呼叫 `_canary_ledger_scan(env)`,用它的 by_loop(每個編號的審查列,已篩掉規格閘留痕與結局帳,跟凍結端每列過 `_loop_review_row` 是同一個篩法)與 bad_by_loop;帳檔就是凍結判定讀的那一份。帳讀不到(OSError)或整本不是 UTF-8 一律拒絕、rc2。以下「引用它的帳列」一律指 by_loop 裡、四個路徑欄(report_path、snapshot_path、intake_path、spec_path)任一等於這條路徑的列;規格閘留痕與結局帳不算引用、不參與判斷。
++  - 帳上比對:片段用 `/` 接成相對路徑,跟帳上字串比;比之前兩邊都過既有的 `nfc()`(中文迴圈編號在 macOS 上可能一邊 NFC、一邊 NFD,不正規化會誤判「沒被記成快照」或漏判「最新一輪引用」)(帳上路徑由 `_ledger_rel_path` 寫成 repo 根底下的相對路徑;帳上存成絕對路徑的,代表卷證在 repo 外,本來就不在收的範圍,一律判「沒被帳記成快照」)。根用 `--repo` 給的,沒給就 `_vault_repo_root`。
++  - 只收舊輪快照:這條路徑要被至少一筆帳列記成 snapshot_path;任何一筆帳列把它記成 report_path 或 intake_path 就拒絕;每個引用它的迴圈:在 bad_by_loop 裡(某列有 round 鍵、值卻不是字串,含 null)就拒絕,任何一列缺 round 鍵也拒絕(`_disposal_round_groups` 會讓這種列每筆自成一輪,判不準哪一輪最新;兩種都講「帳的輪次有問題」);最新一輪裡任何一筆帳列引用它就拒絕;那個迴圈現行判定檔的判定輪引用這條路徑,也拒絕(回放會直接讀判定輪的快照;要壓先重凍)。拒絕訊息講明是哪一條、為什麼。
++  - 怎麼算最新一輪:每個引用它的迴圈,把 by_loop 那一組丟給 `_disposal_round_groups`;它照帳上第一次出現的順序分輪,最後一組就是最新一輪。不先篩的話,帳尾一筆不帶輪次的規格閘留痕會自成一組、變成「最新一輪」,真正的最新一輪就被誤當成舊輪壓掉——by_loop 已經篩掉了。`_disposal_round_groups` 回錯誤(輪次用了工具保留的 `__` 字首、同一輪被別的輪隔開後又出現)時,整條路徑拒絕、rc2。
++  - 怎麼認判定輪:迴圈編號含 `_LOOP_ID_PATH_CHARS` 的任何一個(`/`、`\`、`..`)就拒絕、rc2(判定檔目錄以編號命名,凍結端同一條規則)。判定檔直接呼叫既有的 `_codeloop_pass_read_verdict(根, 編號, by_loop 裡這個迴圈的列)`,不抽新輔助、不改它、不改 `code-loop pass`:它已是純函式、不印字,步驟是 `_repo_path_unsafe` → `os.path.lexists` → `_retro_read_bytes(path, limit=None)`(不設 256 KB 上限:判定檔含全部帳列原文,大迴圈會超過)→ UTF-8 解碼與 `json.loads` → 驗形狀,回 (判定, None) 或 (None, (代碼, 訊息行))。「判定檔合法」只有它這一個定義。代碼是 no-verdict(判定檔不存在)——照常,只靠「不在最新一輪」那條;其他代碼(bad-verdict:不安全、讀不到、形狀不對)——一律拒絕、rc2、不壓,它回的訊息行不照印(那是 `code-loop pass` 的指引),壓縮指令自己講「判定檔判不出判定輪」。拿到判定後,壓縮指令自己再驗頂層 `rows` 是字串清單、每一列 `json.loads` 得出物件,不是就拒絕、rc2(判不出判定輪就不冒險;這條只在壓縮指令這邊,`code-loop pass` 照舊)。判定輪是頂層 `round`;判定輪的帳列是 `rows`(凍結當下這個迴圈審查列的原文字串清單)逐一解析後 `round` 等於判定輪的那幾列,四個路徑欄任一等於這條路徑就算引用,讀得懂就照上面規則判。
++  - 指紋與上限:原檔大小超過 `_EVIDENCE_XZ_OUT_MAX` 就拒絕(壓了也讀不回);每筆把它記成 snapshot_path 的帳列,snapshot_sha256 都要等於原檔現在的 sha256,不然拒絕、講「指紋不符」(壓一份已被改過的檔沒有意義,也會讓讀側永遠判不符);只用 spec_path 引用它、沒有把它記成 snapshot_path 的帳列沒有可比的快照指紋(spec_path 的指紋欄 result_sha256 記的是審查時的 spec),拒絕、訊息講「這列沒記快照指紋」。這兩項只在原檔存在時做(見下一條的順序)。
++  - 檢查順序:前面幾條(`.xz` 結尾、位置與片段、讀帳與帳上比對、只收舊輪快照、判定輪、lzma 匯入)跟原檔在不在無關,先做完;接著用 `os.path.lexists` 分別判原檔 `<p>` 與 `<p>.xz` 在不在(斷掉的符號連結算「在」,交給下一步擋),再走三條路之一。不存在的檔不算指紋、不量大小、不過 `_write_refusal_reason`。`_write_refusal_reason` 丟 WriteBlocked(lstat 本身出錯)時拒絕、rc2。
++    - 原檔在:原檔過 `_write_refusal_reason`(不是符號連結、是一般檔、沒有多重硬連結),不過就拒絕;`<p>.xz` 也在的話它也過一次。量原檔大小、超過上限拒絕;讀原檔算 sha256、跟帳上不等拒絕。`<p>.xz` 不在:走「寫入順序」。`<p>.xz` 已在:用共用解壓讀它,讀得到而且指紋等於帳上,就跳過寫入、照「寫入順序」的落盤寫法對 `<p>.xz` 與資料夾落盤一次後只刪原檔(上一次在刪原檔前中斷);讀不到或不等,拒絕、兩份都不動。
++    - 原檔不在、只剩 `<p>.xz`:`<p>.xz` 過 `_write_refusal_reason`,不過就拒絕;用共用解壓讀,讀得到而且指紋等於帳上,rc0、印「已壓過」、不動任何檔;讀不到或不等,拒絕、不動任何檔。
++    - 兩個都不在:拒絕。
++  - 寫入順序:原檔逐塊(每塊 1 MiB)讀,同一趟算指紋、旁邊沒有 `.xz` 時同時餵給 lzma 壓縮器(xz 容器、preset 6、CRC64),記憶體裡不留整份原檔;讀完指紋不等於帳上就 rc2、什麼都沒寫(壓縮的工夫白做,那是記帳後被改過的少見情形)→ 用共用解壓的指紋版把記憶體裡的壓縮位元組邊解邊算、指紋要等於帳上,不符就停、什麼都沒寫、rc1(代碼審 r1 資源席:原本整份讀進來、整份解回,原檔、壓縮結果、解回的三份同時在)→ 原檔大於 `_EVIDENCE_XZ_PROGRESS_BYTES`(50 MiB)時,真的要壓之前往標準錯誤印一行「壓縮中」(200 MiB 要兩分鐘,原本畫面沒有任何輸出;旁邊已有正確 `.xz`、只刪原檔那條不壓、不印)→ 呼叫既有的 `_write_bytes_atomic` 寫 `<p>.xz`,丟 OSError 就停(暫存檔由它自己刪)、原檔不動、rc1 → 落盤:用可寫方式開 `<p>.xz`(`os.open(…, os.O_RDWR)`;Windows 上唯讀開的檔做 fsync 會失敗),`fcntl` 有 `F_FULLFSYNC`(macOS)就 `fcntl.fcntl(fd, fcntl.F_FULLFSYNC)`、沒有就 `os.fsync`;再開所在資料夾用同一種寫法落盤,`_IS_WIN` 時略過資料夾這一步、不算失敗(Windows 開不了資料夾);`_write_bytes_atomic` 本身不改。落盤失敗就刪掉剛寫的 `<p>.xz`、原檔不動、rc1 → 從磁碟用共用解壓的指紋版再讀一次 `<p>.xz`、指紋要等於帳上,不符就刪掉剛寫的 `<p>.xz`(旁邊原本就有的 `.xz` 不刪)、原檔不動、rc1 → 落盤與讀回都過才刪原檔;刪原檔丟 OSError 時 rc1,這時原檔與正確的 `<p>.xz` 兩份都在,重跑會走「`<p>.xz` 已在、只刪原檔」那條。刪原檔之後不再 fsync 資料夾:刪除沒落盤時斷電,原檔回來、兩份都在,同樣可重跑。不另寫第二套原子寫入。刪原檔成功後(含「`<p>.xz` 已在、只刪原檔」那條),對每個引用這條路徑的迴圈用既有的 `_loop_gov_mark(env, 編號, "evidence-xz", 帳上路徑)` 記一筆治理事件,照鄰居 `loop rewrite`、重凍的做法;寫不進去不影響離開碼(它本來就 fail-open)。「已壓過、不動任何檔」不記。這種事件登記在 `LOOP_NOT_CLOSE_EVENTS`(不算關門:壓的就是還開著的迴圈的舊輪快照),`gov --stats`「審查迴圈結案方式」的分母不算只有這種事件的編號(重凍等其他不算關門的事件照原本算法,不動);讀原始碼的守衛 `t_loop_close_kinds_source_literals` 收集每一處記 design-loop 事件的種類字面值、要求都歸類(代碼審 r1 正確性、合約席:原本漏登記,第一次真用就讓讀真實治理帳的守衛紅)。
++  - 離開碼(每一種情形只有一個值):全部成功或已壓過 rc0;規則判定不收的一律 rc2——上面各條的拒絕、判定檔判不出、帳讀不到或不是 UTF-8、`_write_refusal_reason` 丟 WriteBlocked、lzma 匯入失敗(壓縮指令自己印一句「這個 Python 沒有 lzma 模組」)、帳有壞行、用法錯;照規則該收、處理時出錯的一律 rc1——讀原檔丟 OSError、壓縮時丟例外(含 MemoryError)、記憶體內驗證失敗、寫檔時 OSError、落盤失敗(Windows 略過資料夾那一步不算)、寫完從磁碟讀回驗不過、刪原檔丟 OSError。多個檔逐個處理、彼此不影響;總離開碼:有任何一個 rc1 就回 1,否則有任何一個 rc2 就回 2,否則 0(出錯比拒絕要緊,不讓「已動手但失敗」被拒絕蓋掉)。跟鄰居不同的理由:`spec-freeze` 連建提交失敗都回 rc2、`loop replay` 的 rc1 專指判定紅,它們都不會刪使用者的檔;這支會刪原檔,「已動手但失敗」(可能留下要人看的半套狀態)跟「沒動手就拒絕」要分得開,所以 rc1 改當「已動手但失敗」、多檔時 1 優先於 2。rc2(拒絕)的訊息一律走既有的單一出口 `_say_block`(標準錯誤、「擋下:」前綴、過 `_out_clean`);rc1(已動手但失敗)的訊息走 `_evidence_xz_failed`,開頭「沒壓完:」、同樣過 `_out_clean`——跟鄰居 `cap-decision` 寫不進去印「沒記到:」同一種分法,讀訊息就分得出有沒有動過檔(代碼審 r1 架構對齊席)。
++  - 中斷殘檔:`_write_bytes_atomic` 只管得到 Python 例外;被強制中斷(SIGKILL、斷電)時會留下 `<p>.xz.<行程編號>-<8 位亂數>.tmp-wlf`。`.gitignore` 補兩行、只限卷證資料夾(照既有 `governance/review-reports/**/*.err` 的先例):`governance/review-reports/**/*.tmp-wlf` 與 `governance/review-reports/**/*.restore-tmp`(〈回退〉腳本的暫存檔),卷證資料夾裡的殘檔不會被 `git add governance` 帶進提交;卷證資料夾以外(例如筆記寫入中斷)的 `*.tmp-wlf` 不忽略,照舊在 `git status` 看得到。卷證資料夾裡的殘檔 `git status` 看不到,要找就用 `find governance/review-reports -name '*.tmp-wlf' -o -name '*.restore-tmp'`;確認沒有程序開著它(`lsof`)之後用字面絕對路徑刪。指令不自動刪(分不出是不是別的程序正在寫)。消費專案的忽略行由 lumos 安裝流程管,這次不補:只有被強制砍掉才會留下暫存檔、消費專案沒有這兩行所以 `git status` 看得到、記帳時大檔提醒會唸,替消費專案寫忽略行要動安裝流程,不在這個小改動範圍;回頭條件見上面的 REVISIT。
++- 記帳提醒(範圍 5):門檻是大於 `_CANARY_EVIDENCE_SOFT_CAP_BYTES`(`50 * 1024 * 1024`,名字照鄰居 `_CANARY_SCOPE_SOFT_CAP_LINES`),跟代管平台「超過 50 MiB 警告」同一條線;剛好 50 MiB 不印。只提醒、不擋。取捨:記帳記的是原檔指紋,壓縮一定在記帳之後才做,所以記帳時擋等於「這份合法的檔永遠記不進帳」;真正會出事的是推送,而推送那一刻平台自己會擋,工具多擋一次只是提早告訴你,不防任何新的錯。它的用途是事後提示下一步(去壓縮、以及「凍結還在用沒排除卷證的舊指令」——技能文件沒更新的機器最常見),不是事前擋;放在記帳之後,是因為記帳是工具唯一經手這份檔大小的時刻,凍結指令是人照技能文件手打的 `git diff`,工具插不進去。不能只靠「超過 1800 行拆開審」:那條規則與 `--scope-lines` 軟上限管的是一席讀不讀得完、要不要拆開或分席,拆開審照樣把整份快照存進卷證,管不到「這一份檔推不推得上去」。印法照鄰居:標準錯誤、多行(「提醒:…」/「不擋你記錄…」/「接下來…」),不改離開碼、不在帳上加欄位(帳格式不動);位置在記帳成功之後(提醒的是「已記進帳的這份檔」,寫帳失敗時不該印)。內容:這份檔多大、代管平台 100 MiB 擋推送;是 --snapshot 的,說明「這一輪的快照現在不能壓,下一輪改用排除卷證資料夾的凍結指令,開出下一輪之後才能用 `lumos loop evidence-xz <路徑>` 壓,壓的時機照技能文件〈收尾順序〉那段」;是 --report 或 --intake 的,說明「報告與收貨紀錄不收壓縮,這麼大多半是貼錯檔」。
++- 技能文件與程式訊息(範圍 6):
++  - 排除整個 `governance/review-reports/`,不是只排除「這個迴圈底下的 .patch」——實測主線上那份 61MB 快照裡有 569 段差異落在卷證資料夾,來自至少五個不同迴圈的資料夾(同一條分支上的實驗與別的審查),只排這個迴圈的 .patch 擋不住;主線上 101MB 那份是 .bundle 不是 .patch。排除的寫法用 git 路徑規格的 top 與 exclude 兩個標記,在子資料夾裡執行也排得對。卷證是紀錄不是碼,不必送審。reference.md 步驟 1 寫到 /tmp 的審查用工作副本指令(`git diff -U10 <merge-base>..HEAD > /tmp/code-<topic>-diff.patch`)加同一組排除:席位讀的是這份副本,不排除的話它照樣一輪輪長大,而且跟凍結快照不是同一份材料,席位引到副本裡的卷證段落時引句會錨不到。`_disposal_security_step` 抓不到檔名時的擋下訊息改成「代碼審的凍結材料是整條分支排除卷證資料夾的 diff(`git -c core.quotePath=false diff <merge-base>..HEAD -U10 -- ':/' ':(top,exclude)governance/review-reports/'`,跟技能文件凍結那行逐字相同)」,不然照訊息重凍會被帶回舊指令。
++  - 凍結前多一步(取代原本的「紀錄類副檔名」清單):先跑 `git -c core.quotePath=false diff --raw --diff-filter=d <merge-base>..HEAD -- ':(top)governance/review-reports/'`,它對卷證資料夾裡這次新增或改動的每支檔印一行「:舊模式 新模式 … 狀態 路徑」,只改內容的既有檔也印(`--summary` 只印新建與模式變動,只改內容的既有可執行檔與符號連結看不到,所以不用它;`--diff-filter=d` 去掉刪除,刪除那行新模式是 000000)。規則兩半:①新模式不是 100644 就停下(100755 可執行、120000 符號連結、160000 子模組,含只改內容的既有可執行檔與符號連結)——這一半是機械的,看那一欄就好;②副檔名像程式就停下——這一半是人工判斷:比對不分大小寫(`X.PY` 也算),參考清單是 scripts/lumos 的內部常數 `_NODEHOME_CODE_EXTS`(「改程式要動圖譜」那道閘用的),它不含 .rb、.bat、.cmd、.zsh、.pl 這類,也認不出沒有副檔名的腳本,技能文件不內嵌複本,拿不準就當成程式。停下的處理:把它搬出卷證資料夾再凍。不另立紀錄類白名單:卷證裡合法的副檔名很多(.bundle、.diff 等都在版本庫裡),白名單會擋掉正常卷證。
++  - 修補差異 `rN-repair.patch`(templates.md §3.1 第 2 步):同樣在 `--` 後面加排除;第 5 步「純歷史卷證可歸檔不重讀,但要在 binding 逐檔列 archive_only 及理由;不能只按目錄前綴排除,更不能把卷證目錄中的可執行檔當紀錄」這句照舊成立,兩者的關係寫明:這次排除的是「審材差異裡的歷史卷證」,目的是不讓差異把前幾輪卷證整份包進去,不是把東西歸類成紀錄而免審;所以被排除的每支檔仍照第 5 步逐檔列進 binding 的 archive_only(清單用同兩個固定提交跑 `git -c core.quotePath=false diff --raw "<修前完整提交碼>" "<修後完整提交碼>" -- ':(top)governance/review-reports/'` 取,不用整條分支範圍,也不濾掉刪除——被刪的卷證檔同樣在差異裡、同樣要列),卷證資料夾裡出現上一條會叫停的檔(新模式不是 100644 或副檔名像程式;刪除那行的 000000 不算)時,那支檔不排除、照第 5 步列進必讀材料(用另一條只指那支檔、同兩個固定提交的 diff 補進材料)。同節第 1 步「以固定範圍重生審材核對內容」改成重生時用同一組排除,第 2 步「這份差異含兩版之間全部已提交變動」改成「含兩版之間排除卷證資料夾後的全部已提交變動」。代碼審的凍結快照沒有 binding,靠上一條「凍結前多一步」把關;要不要做成機械檢查列在〈要人裁〉。
++  - 壓縮那一段寫在 SKILL.md〈收尾順序〉旁:只有已經長大的進行中迴圈才需要。順序:①最後一輪記完帳——這一輪照常派席、審排除卷證之後的快照,是實質審查;不允許只為搬檔開一輪沒有實質審查的空轉輪;多開這一輪會超過分級上限時,先照跑滿上限的流程過人裁(`cap-decision` 與跑滿回顧)才能開。②已有 verdict.json、而且它的判定輪就是要壓的那一輪時(壓縮指令會 rc2 拒絕、講要先重凍):新一輪的卷證與要壓的那份舊輪原檔若還沒進 HEAD,先做本機暫時提交(不推,第 3 步壓掉;代碼審現行做法)——重凍要求閉包裡每份檔已提交且與 HEAD 一致;再 `lumos loop replay <編號> --freeze --spec <最後一輪快照> --repo <根> --note "<為什麼重凍>"` 重凍到最後一輪。沒有判定檔、或判定輪不是要壓的那一輪就跳過這步。③`lumos loop evidence-xz` 壓舊輪快照。④收尾順序第 3 步壓提交(把含原檔的本機暫時提交壓掉,不然歷史裡那個大 blob 照樣會被推);暫存時用指名路徑把 `.xz` 的新增與原檔的刪除一起暫存(`git add -- <p> <p>.xz`,對已刪的路徑 git 會暫存刪除),不用 `git add -A`,不然提交會漏掉 `.xz` 或還留著原檔。⑤第 4 步表態。⑥第 6 步凍結判定與 code-loop pass——這時判定檔已經存在,凍結要帶 `--note`,舊判定檔會再歸檔一份。大檔已經進過本機暫時提交時一定要先壓縮、再壓提交、再表態與留痕。已經留痕之後才壓的,照〈收尾順序〉節尾「只要再壓提交、沒改檔,回第 3 步」的既有規則重跑表態與留痕(把本機提交壓成一個,原本記的提交就不再是祖先,留痕必定失效)。
++- 估計改動:scripts/lumos 約 385 行(共用解壓約 50、快照純讀與 `_prov_read` 約 30、資安席一步約 15、凍結與回放約 35、壓縮指令約 205(含讀帳壞行、判定檔 rows 自驗、NFC 比對、平台落盤、治理事件與離開碼彙總)、從 `_spec_freeze_out_path` 抽出取片段的小輔助約 10、記帳提醒約 20、指令登記三處約 20,`_write_refusal_reason` 說明文字幾行),測試約 720 行(19 條條款;另改既有 `t_loop_replay_freeze_race_needs_note`:它用兩個參數的 `_race(root, rel)` 替身取代 `_replay_git_blob`,新參數加進去後要跟著收),技能文件約 60 行,`.gitignore` 2 行。`code-loop pass` 與 `_codeloop_pass_read_verdict` 不改。
++
++## 條款
++
++- [S1] 當帳上快照的原檔不存在、而同資料夾有內容正確的 `<p>.xz` 時,`_prov_read` 對快照鍵應判對得上,而且解壓後內容被改一個位元組時應判指紋不符;原檔與 `<p>.xz` 都不在時應判讀不到、第二欄照舊是帳上路徑 [test:t_evidence_xz_fallback_verifies_decompressed_sha] [scope:1]
++- [S2] 當原檔與 `<p>.xz` 同時存在時,讀卷證應只讀原檔,壓縮檔內容壞掉或不同也不影響判定 [test:t_evidence_xz_raw_wins_when_both_exist] [scope:1]
++- [S3] 當壓縮檔是輸出炸彈、檔頭宣告超過記憶體上限的字典、檔尾被截斷、串流後面多接了資料(含四位元組補零與第二個串流)、或不是 xz 容器時,讀卷證應回讀不到而不丟例外,讀不到時第二欄是 `<p>.xz` 的路徑,而且把輸出上限調成 4 MiB 時用 tracemalloc 量的配置尖峰應低於記憶體上限加輸出上限加兩塊(每塊 1 MiB)再加 1 MiB [test:t_evidence_xz_rejects_bomb_truncated_trailing] [scope:1]
++- [S4] 當原檔存在但讀不了(是資料夾、沒有讀權限或是斷掉的符號連結)時,讀卷證應回讀不到,不應改讀壓縮檔;原檔不在而 `<p>.xz` 是資料夾、或帳上路徑含 NUL(經輕量審入口那種帶 `.resolve()` 的 prov_path)時,應回讀不到而不丟例外 [test:t_evidence_xz_no_fallback_when_raw_unreadable] [scope:1]
++- [S5] 當一個有資安席的兩輪代碼審迴圈把第一輪的快照(含一個非 UTF-8 位元組與 CRLF)壓成只剩 `.xz` 時,處置閘的輸出與離開碼應跟壓縮前逐字相同、兩次都走到資安席一步的「✓」行;而且當另一筆資安席帳列的報告指紋不符時,它的快照即使涵蓋判定輪全部檔,也應判沒看過、擋下 [test:t_evidence_xz_disposal_same_verdict_as_raw] [scope:2]
++- [S6] 當報告或收貨紀錄的原檔不存在、只剩 `<p>.xz` 時,讀卷證應照舊回讀不到,後援只認快照鍵 [test:t_evidence_xz_report_intake_no_fallback] [scope:1]
++- [S7] 當凍結判定時閉包裡的舊輪快照只剩已提交的壓縮檔時,應凍結成功、files 的鍵是帳上路徑、sha256 是帳上的快照指紋(等於解壓後內容的)、git_blob 是壓縮檔在 HEAD 的編號;壓縮檔未提交或與 HEAD 不一致時應擋下;原檔是斷掉的符號連結、旁邊有已提交的壓縮檔時應擋下而不改問壓縮檔 [test:t_evidence_xz_replay_freeze_records_xz_blob] [scope:3]
++- [S8] 當凍結之後才把舊輪快照壓縮時,回放應不報卷證被動,解壓內容被改時應報被動;golden 的 rows 有一列解不出來時回放應判紅,rows 有一個元素不是字串時完整性檢查應略過它而不丟例外,files 裡不在任何列 snapshot_path 的路徑應照舊直接算指紋 [test:t_evidence_xz_replay_golden_after_compress] [scope:3]
++- [S9] 當壓縮一份舊輪快照時,應產生 `<p>.xz`、解回指紋等於帳上、原檔被刪;原檔已不在時重跑應 rc0 並印已壓過而且不動任何檔;原檔還在而 `.xz` 已正確時重跑應只刪原檔;刪了原檔的那兩次應各記一筆 evidence-xz 治理事件,已壓過那次不記 [test:t_evidence_xz_cmd_roundtrip_and_idempotent] [scope:4]
++- [S10] 當指定的檔不在卷證資料夾、repo 根以下有符號連結、有多重硬連結、以 `.xz` 結尾、沒被記成快照、被記成報告或收貨紀錄、被最新一輪引用、引用它的迴圈有不帶輪次的列、是現行判定檔的判定輪快照、判定檔判不出判定輪(是符號連結、解析失敗、缺 all_row_shas、rows 不是字串清單)、迴圈編號含路徑字元、超過解壓上限、指紋跟帳上不同、有帳列只用 spec_path 引用它而沒記快照指紋、原檔在而已有的 `.xz` 解回指紋不等、原檔不在而 `.xz` 解回指紋不等、或原檔與 `.xz` 都不在時,壓縮指令應 rc2 而且不新增、不刪也不改任何檔 [test:t_evidence_xz_cmd_rejects_out_of_scope] [scope:4]
++- [S11] 當讀原檔丟 OSError、壓縮時丟 MemoryError、記憶體裡的驗證不過、寫入丟 OSError、落盤失敗、或寫完從磁碟讀回的指紋對不上時,壓縮指令應保留原檔、不留壓縮檔、不留暫存檔而且離開碼是 1;刪原檔丟 OSError 時應離開碼 1、原檔與正確的壓縮檔都在;一次給兩個檔、一個 rc1 一個 rc2 時總離開碼應是 1;在 Windows(`_IS_WIN` 為真)略過資料夾落盤時應照常成功 [test:t_evidence_xz_cmd_keeps_raw_on_failure] [scope:4]
++- [S12] 當記帳的報告、快照或收貨紀錄大於 50 MiB 時,記帳應照常寫入而且離開碼不變,並在標準錯誤印出提醒;剛好 50 MiB 時不印 [test:t_canary_record_warns_large_evidence] [scope:5]
++- [S13] 當讀技能文件的兩處代碼審凍結指令與修補差異指令時,三處與寫到 /tmp 的審查用工作副本指令都應帶排除 `governance/review-reports/` 的路徑規格,凍結前檢查那條指令應帶 `--raw`、`<merge-base>..HEAD` 與 `-- ':(top)governance/review-reports/'`、不用 `--summary`,資安席一步抓不到檔名的擋下訊息應帶同一組排除;而且照凍結指令在含卷證提交的測試 repo 產出的快照不含卷證資料夾的檔 [test:t_code_loop_freeze_cmd_excludes_evidence_dir] [scope:6]
++- [S14] 當壓縮檔解壓後剛好等於上限時,讀卷證應讀得到;比上限多一個位元組時應回讀不到 [test:t_evidence_xz_limit_boundary] [scope:1]
++- [S15] 當執行環境匯入不了 lzma 時,讀側遇到只剩壓縮檔的快照應回讀不到、第二欄是 `<p>.xz`、讀取函式本身不印字,壓縮指令應 rc2 並講明缺 lzma,其他指令照常執行 [test:t_evidence_xz_lzma_missing_unreadable] [scope:1]
++- [S16] 當卷證資料夾裡留有原子寫入的暫存檔或回退腳本的暫存檔時,版控應忽略它;卷證資料夾以外的同樣檔名不應被忽略 [test:t_evidence_xz_tmp_ignored_by_git] [scope:4]
++- [S17] 當帳尾有一筆不帶輪次的規格閘留痕、或結局帳列時,壓縮指令算最新一輪應先篩掉它們,最新一輪的快照仍應被拒絕壓縮(rc2、不動任何檔);帳上輪次用了 `__` 字首、同一輪被隔開、或輪次是 null 時應整條拒絕 rc2;帳有一行讀不懂時也應拒絕 rc2 [test:t_evidence_xz_cmd_latest_round_ignores_spec_gate_rows] [scope:4]
++- [S18] 當現行判定檔大於 256 KB 而內容合法時,壓縮指令應照常判出判定輪,判定輪不引用的舊輪快照應壓縮成功 [test:t_evidence_xz_cmd_big_verdict_file_ok] [scope:4]
++- [S19] 當判定檔的判定輪就是要壓的那一輪時,壓縮指令應先 rc2 拒絕;照技能文件把新一輪卷證與原檔暫時提交、帶 --note 重凍到新一輪之後,壓縮應成功,而且對新判定檔回放應不報紅、回放讀到的第一輪快照是 `.xz` 那條 [test:t_evidence_xz_refreeze_then_compress_judge_round] [scope:4]
++
++## 預期值表
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | 假 repo 一筆帳列,快照原檔刪掉、旁邊放用 lzma 壓的正確 `.xz`;另一份把解壓後內容改一個位元組再壓;第三份原檔與 `.xz` 都不在 | 第一份判 ok;第二份判 mismatch;第三份判 unreadable、第二欄是帳上路徑(不帶 `.xz`) | Debian 套件庫格式:壓縮索引也要列未壓縮內容的指紋,驗的是解壓後內容(https://wiki.debian.org/DebianRepository/Format);設計:沒壓過的卷證遺失時訊息不變 |
++| S2 | 原檔內容正確、`.xz` 是隨便的位元組 | 判 ok,壓縮檔沒被開 | 設計:原檔在就只讀原檔,現有卷證行為零變化 |
++| S3 | 輸出上限常數調成 4 MiB 跑這一組(不用真的 512 MiB):1 GiB 全零用 preset 6 壓成的 `.xz`(用 LZMACompressor 分塊餵,不一次配置 1 GiB);64 位元組、檔頭宣告 256 MiB 字典的 `.xz`;正確 `.xz` 砍掉最後 100 位元組;正確 `.xz` 後接垃圾;後接四個零位元組;兩個串流串接;舊式 .lzma 改名 `.xz`。前兩份另用 tracemalloc 量(量的是 `tracemalloc.get_traced_memory()` 的尖峰,不量行程記憶體) | 七份都判 unreadable、不丟例外、第二欄是 `.xz` 路徑;前兩份尖峰都低於門檻 64 + 4 + 2 + 1 = 71 MiB(記憶體上限 + 輸出上限 + 兩塊各 1 MiB + 1 MiB;這是測試門檻、不是真實上界,見〈實務隱患〉資源);沒有上限保護時前者尖峰超過 1 GiB、後者約 256 MiB,都至少是門檻的兩倍,測試才量得出上限有沒有作用 | 編排者重現 2026-12-11:preset 6 的 64 MiB 全零、輸出上限 4 MiB、照計劃讀法尖峰 14.04 MiB(字典 8 MiB 在內);64 位元組、宣告 256 MiB 字典的檔尖峰 256.07 MiB,memlimit 64 MiB 時丟「Memory usage limit exceeded」;lzma preset 6 壓 1 GiB 全零得 156,316 位元組;r1 邊界席實測補零、雙串流、.lzma 的行為;Python 官方文件 max_length、memlimit、FORMAT_XZ、unused_data(https://docs.python.org/3/library/lzma.html) |
++| S4 | 原檔路徑是資料夾/無讀權限/斷掉的符號連結,旁邊各放正確 `.xz`;原檔不在、`<p>.xz` 是資料夾;帳上路徑含 NUL,用帶 `.resolve()` 的 prov_path(同 `_nogo_snapshot_rows` 那支)呼叫 `_prov_read` | 五種都判 unreadable、不丟例外;「無讀權限」那種先斷言原檔真的讀不了(`open` 丟 PermissionError),以 root 執行時讀得到就跳過這一種 | 設計:只有「不存在」才退到壓縮檔;prov_path 求值、開檔與解壓都在 try 裡;實測 `Path('/tmp/a\0b').resolve()` 丟 ValueError |
++| S5 | 兩輪、定錨 high、第一輪有資安席的假代碼審迴圈(第二輪是判定輪),第一輪快照裡有一行含 `\xff` 位元組、有 CRLF 換行;先跑處置閘存輸出;把第一輪快照壓成 `.xz`、刪原檔,重跑;另一份迴圈有兩筆資安席帳列:A 的快照涵蓋判定輪全部檔、報告被改過(指紋不符),B 的快照只涵蓋一半、報告正常 | 前置斷言:兩次輸出都含 `[disposal] 資安席: ✓` 那一行;第二次跑之前原檔不存在、`.xz` 存在;那筆資安席帳列的 snapshot_path 就是被壓的那份。然後兩次 `[disposal]` 各行與離開碼逐字相同、不丟例外。A、B 那份判資安席 ✗、列出 B 沒看過的檔 | 設計:讀法換了、判定不變;解碼與現行 `read_text(errors="replace")` 同義;對照只掛在報告與快照都 ok 的列上,同現行 `seen` 只由 `good` 累加 |
++| S6 | 報告原檔刪掉、旁邊放正確 `.xz`;收貨紀錄同樣做 | 兩者都判 unreadable | 設計:後援只放在快照鍵,報告與收貨紀錄的讀者太多,壓縮指令不收 |
++| S7 | 同 S5 的迴圈(第一輪有資安席帳列,所以第一輪快照在凍結閉包裡),第一輪快照壓縮後提交,跑 `loop replay --freeze`;另一份壓縮檔改動未提交;再一份原檔換成斷掉的符號連結、旁邊的 `.xz` 已提交 | 前置斷言:原檔不存在、`.xz` 存在、閉包含這條路徑。前者 rc0、files 鍵為原路徑、sha256 等於帳上 snapshot_sha256(也等於原內容)、git_blob 等於 `git rev-parse HEAD:<p>.xz`;後兩者 rc2 擋,斷鏈那份的訊息講的是原檔、不是 `.xz` | 設計;既有凍結前置「卷證要已提交且與 HEAD 一致」的規則延伸到壓縮檔;files 的 sha256 照現行抄帳上指紋;判「不存在」跟快照純讀同用 `os.path.lexists` |
++| S8 | 兩輪的迴圈、第一輪有資安席帳列(第一輪快照才在 golden 的 files 裡),先凍結(原檔都在,判定輪是第二輪),再壓第一輪快照、刪原檔,跑回放;另把解壓內容改一字再壓;再一份把 golden 的 rows 改壞一列;再一份把 rows 的一個元素改成 null;再一份在 golden 的 files 加一條不在任何列 snapshot_path 的報告路徑 | 前置斷言:golden 的 files 含第一輪快照的帳上路徑、回放時原檔不存在而 `.xz` 存在。第一份不報「凍結檔被動」;第二份報;第三份回放 rc1;第四份完整性檢查那一步不丟例外;第五份那條路徑照舊直接算指紋(不去找 `.xz`) | 設計:回放驗的是內容指紋,存放形式換了不算被動;改壞內容照舊要紅;rows 壞照現行判紅 |
++| S9 | 兩輪迴圈第一輪記過的 3 MB 文字快照;壓完再跑一次;另一份先放好正確 `.xz` 再跑 | 產生 `.xz`、解回指紋等於帳上、原檔消失;第二次 rc0、印已壓過、`.xz` 位元組不變;第三份只刪原檔;治理帳在第一次與第三份各多一筆 gate 為 design-loop、kind 為 evidence-xz、nodes 是那個迴圈編號的事件,第二次不多 | 實測 2026-12-11:主線 61,025,471 位元組的快照壓成 2,010,880 位元組、6.6 秒,解壓 0.17 秒、sha256 相同 |
++| S10 | 卷證資料夾外的檔;資料夾內經符號連結的檔;`x.patch.xz`;沒被帳記過的檔;被記成報告的檔;被記成收貨紀錄的檔;最新一輪引用的快照;引用它的迴圈有一列缺 round 鍵;現行 verdict.json 判定輪的快照;verdict.json 是符號連結;verdict.json 內容不是合法 JSON;verdict.json 缺 all_row_shas;verdict.json 的 rows 有一個元素不是字串;迴圈編號含 `/` 的帳列引用的快照;上限常數調小後超過上限的檔;帳上記過但內容已改的檔;另有一筆帳列只用 spec_path 引用它;有第二個硬連結的舊輪快照;原檔在、旁邊已有解回指紋不等的 `.xz`;原檔不在、`.xz` 解回指紋不等;原檔與 `.xz` 都不在(帳上記過的路徑) | 每一種都 rc2、資料夾內沒有新增或刪除任何檔、原檔與已有的 `.xz` 位元組不變;只用 spec_path 引用那一種訊息講「這列沒記快照指紋」 | 設計:只收讀側會後援、而且壓了讀得回來的檔;判不出判定輪、硬連結這類情形保守拒絕;判定檔合法只有既有 `_codeloop_pass_read_verdict` 那一個定義,rows 由壓縮指令自己再驗 |
++| S11 | 注入讀原檔丟 OSError;注入壓縮丟 MemoryError;注入記憶體驗證失敗;注入 `_write_bytes_atomic` 丟 OSError;注入落盤(`os.fsync` 或 `fcntl`)丟 OSError;注入「寫完從磁碟讀回」的指紋不符;另注入刪原檔丟 OSError;另一次給兩個檔,一個注入寫入 OSError、一個沒被帳記過;另一次把 `_IS_WIN` 設成真、讓開資料夾丟 PermissionError | 前六種都原檔在、沒有 `.xz`、沒有 `*.tmp-wlf`、rc1;刪原檔失敗那種 rc1、原檔與 `.xz` 都在、`.xz` 解回指紋等於帳上;兩個檔那次總離開碼 1;`_IS_WIN` 那次沒開資料夾、rc0、`.xz` 在、原檔被刪 | 設計;沿用既有原子寫入的「失敗刪暫存檔」,其餘由指令自己刪剛寫的 `.xz`;落盤做法見 https://lwn.net/Articles/667807/ ;Windows 開不了資料夾見 https://bugs.python.org/issue43095 |
++| S12 | 50 MiB 整與 50 MiB 加 1 位元組的報告各記一次 | 前者不印、後者在標準錯誤印提醒;兩次都寫進帳、離開碼相同 | 代管平台文件:超過 50 MiB 警告、超過 100 MiB 擋(https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github) |
++| S13 | 測試 repo:主線一個提交;分支提交一支程式檔與一份卷證快照,再照技能文件的凍結指令(從子資料夾執行)產快照;另讀 templates.md §3.1 第 2 步那行、reference.md 寫到 /tmp 的工作副本那行、SKILL.md 凍結前檢查那條指令、`_disposal_security_step` 抓不到檔名時的擋下訊息 | 新快照只有那支程式檔的差異段;修補差異那行、工作副本那行與擋下訊息帶同一組排除;凍結前檢查那條帶 `--raw`、範圍與卷證資料夾路徑規格,技能文件裡不再出現 `--summary` | 實測 2026-12-11:這個 repo 最近 30 個提交,不排除時 2,653 支檔、約 120 萬行新增;排除卷證資料夾後 392 支檔、約 5.6 萬行,排除後的檔名清單裡卷證資料夾 0 筆;r2 合約席實測不帶範圍的 `git diff --summary` 只看得到工作樹變動;r3 邊界席與收貨重現:`--summary` 看不到只改內容的既有 100755 檔與改指向的符號連結,`--raw` 印得出 `:100755 100755 … M` 與 `:120000 120000 … M` |
++| S14 | 上限常數調成 1 MiB;內容剛好 1 MiB 與 1 MiB 加 1 位元組的兩份 `.xz` | 前者 ok、後者 unreadable | r1 邊界席縮小版實測:剛好等於上限能讀完、加一判超限 |
++| S15 | 讓 `import lzma` 失敗(把 sys.modules 裡的 lzma 設成 None),對只剩 `.xz` 的快照跑留痕;跑壓縮指令;跑 `lumos --help` | 第一個 unreadable、第二欄是 `<p>.xz`、讀取函式本身沒有往標準錯誤印字;第二個 rc2 且訊息講明缺 lzma;第三個 rc0 | Python 官方文件:lzma 依賴編譯時的 liblzma;設計:只在函式內匯入 |
++| S16 | 在卷證資料夾放一支 `r1-snapshot.patch.xz.123-abcd1234.tmp-wlf` 與一支 `r1-snapshot.patch.restore-tmp`;在圖譜資料夾放一支 `x.md.123-abcd1234.tmp-wlf`;跑 `git check-ignore` | 卷證資料夾那兩支判被忽略;圖譜資料夾那支不被忽略 | 既有先例:`.gitignore` 已有只限卷證資料夾的 `governance/review-reports/**/*.err` |
++| S17 | 兩輪迴圈(第二輪是最新一輪),帳尾再補一筆同編號、不帶輪次的規格閘留痕(kind 是 spec-gate)與一筆結局帳列,對第二輪快照跑壓縮;另一份帳把某一輪的輪次改成 `__x`;再一份讓第一輪的列在第二輪之後又出現一筆;再一份把一列的輪次改成 null;再一份在帳中間插一行壞 JSON | 第一份 rc2、訊息講「最新一輪引用」、不動任何檔;中間三份 rc2、訊息講帳的輪次有問題;壞行那份 rc2、訊息帶壞行行號、不動任何檔 | 設計:讀帳照 `_canary_ledger_scan`(篩法同凍結端 `_loop_review_row`,輪次 null 判壞列),分輪錯誤照 `_disposal_round_groups` 的擋下;壞行照處置閘與 `_codeloop_pass_rows` 傳 `bad=` 給 `_canary_ledger_rows` 的辦法 |
++| S18 | 三輪迴圈,現行 verdict.json 判定輪是第三輪,rows 裡塞足帳列原文讓整份大於 256 KB;對第一輪快照跑壓縮 | rc0、產生 `.xz`、原檔被刪 | 編排者核對(r3 再確認):壓縮指令直接叫的 `_codeloop_pass_read_verdict` 用 `_retro_read_bytes(path, limit=None)`,預設 `_RETRO_MAX_BYTES` 是 256 KB;r2 合約席量到現有最大的判定檔 108,098 位元組 |
++| S19 | 兩輪迴圈、第一輪有資安席;只有第一輪時凍結(判定輪是第一輪)並提交;再記第二輪帳(快照用排除卷證的指令產)、不提交,對第一輪快照跑壓縮;把第二輪卷證提交後帶 `--note` 重凍;再跑壓縮;再跑回放 | 第一次壓縮 rc2、訊息講判定輪要先重凍;重凍 rc0、判定輪是第二輪;第二次壓縮 rc0;回放前斷言第一輪原檔不存在、`.xz` 存在、新判定檔的 files 含第一輪快照;回放 rc0 | r2 通才席:重凍要求閉包每份檔已提交;既有重凍要帶 `--note` 的規則 |
++
++## 實務隱患
++
++- 已排除:金流:只動審查卷證的存放與讀法,不碰付款
++- 已排除:對外送出:不連網路、不呼叫外部服務;只多讀寫本機檔與 git
++- 不可逆:壓縮指令會刪原檔。保護:只收舊輪快照;原檔超過解壓上限就不壓(壓了讀不回);記憶體驗一次、寫完落盤、再從磁碟驗一次,全部過了才刪。主要保證是「原檔在讀回驗證通過前不刪」;落盤照平台寫實:Linux 對檔與資料夾 fsync;macOS 用 `F_FULLFSYNC`(一般 `fsync` 不保證寫到實體媒體);Windows 只落盤檔本身、資料夾那一步略過,斷電時名字不保證落盤。刪之後真正的保證是壓縮檔可無損解回(〈回退〉那幾行);照收尾順序壓提交之後,含原檔的本機暫時提交只剩 reflog 找得到,不能當成保證。
++- 守衛面:處置閘與凍結判定是會擋人的閘,這次換了它們讀舊輪快照的方式。風險是後援讓「該判讀不到的」變成判得過——對策是只有快照鍵後援(S6)、原檔存在時完全不後援(S2、S4),壓縮檔解壓後照樣用帳上指紋驗(S1),截斷、炸彈、多接資料、非 xz 容器一律判讀不到(S3),整個迴圈壓縮前後判定逐字相同(S5)。誤擋的逃生口:讀側判壓縮檔讀不到時,照〈回退〉把 `.xz` 解回原檔就回到現在的行為;這次沒有新增任何可以跳過閘的旗標,也就沒有新的繞過路徑要留痕。壓縮指令本身不是閘,刪原檔前的指紋比對就是它的驗證(指紋本來就在帳上),刪了原檔另照鄰居記一筆 evidence-xz 治理事件。`code-loop pass` 與它讀判定檔的 `_codeloop_pass_read_verdict` 都不改;壓縮指令直接叫同一支,rows 的檢查只在壓縮指令這邊多做。
++- 資安:①解壓炸彈有兩種:輸出炸彈(156 KB 的 `.xz` 可以解成 1 GiB)靠 512 MiB 輸出上限與串流判斷擋;字典炸彈(幾十位元組的檔在檔頭宣告 GiB 級字典,解碼器一開始就照宣告配置)靠 64 MiB 解碼記憶體上限擋,超過時解壓器丟錯、判讀不到(S3、S14)。②壓縮檔是二進位,逐字掃描的秘密掃描看不到內容。主線目前沒有內建的秘密掃描排除設定,掃不掃卷證資料夾由各專案的掃描設定決定;舊輪快照可能含後來已從程式碼拿掉的內容,壓縮後只剩壓縮檔裡有。依工具鏈威脅模型(單人、不防 AI 刻意偽造)不另加掃描,代價列在〈要人裁〉。③壓縮指令只收 repo 內卷證資料夾、repo 根以下不跟符號連結(S10)。④`.xz` 本身是符號連結時讀側照讀,內容仍要過帳上指紋,沒有新的洩漏面。⑤凍結排除卷證之後,卷證資料夾裡夾帶的程式檔、可執行檔、符號連結、子模組不會出現在快照裡,靠技能文件「凍結前多一步」把關:`git diff --raw` 的新模式不是 100644 就停(含只改內容的既有可執行檔與符號連結),副檔名像程式就停(人工判斷、拿不準當程式);閘會讀的 JSON 被改了不再送審,列在〈要人裁〉;要不要機械化也列在〈要人裁〉。
++- 併發(不適用):壓縮指令一次一個行程處理指定檔;暫存檔名帶行程編號與亂數、獨佔建,兩個行程同時壓同一檔時後到的那個看到 `.xz` 已在會走「指紋一樣就只刪原檔」那條路
++- 資源:讀側一次解壓的配置尖峰約為「解碼記憶體上限 + 輸出上限 + 兩塊(每塊 1 MiB)」再加 bytearray 的預留:記憶體上限 64 MiB 管解碼器的字典,輸出上限 512 MiB 管累積的 bytearray(單一 bytearray、不轉 bytes,超過立刻停並丟棄)。bytearray 逐塊加長時會多預留約一成多,所以這個式子是測試門檻、不是真實上界:r3 邊界席在 512 MiB 輸出上限下實測 tracemalloc 尖峰 585 MiB,高於式子的 578 MiB;真實最壞約 600 MiB。S3 把輸出上限調成 4 MiB,以 tracemalloc 的配置尖峰驗「低於記憶體上限 + 輸出上限 + 兩塊 + 1 MiB」(不量行程記憶體,小上限下預留只差幾十 KB);實測 preset 6 尖峰 14.04 MiB,其中 8 MiB 是字典。合法的大快照之後還要解碼成文字取檔名,Python 字串只要含一個基本平面以外的字元就每字四位元組,最壞是位元組數的四倍:124 MB 那份位元組加文字最壞約 620 MB;照輸出上限算,512 MiB 位元組加最多 2 GiB 文字,最壞約 2.5 GiB——只有資安席帳列引用了接近上限的舊輪快照才會碰到;資安席一步改成每筆取完檔名就丟位元組與文字、不跨列保留,同一時間只有一份,跟現在逐筆讀原檔一樣,不是新增的。壓縮指令原檔逐塊讀、不留整份,記憶體裡只有壓縮結果一份(接成一份那一下短暫兩份)加 preset 6 壓縮器約 94 MiB,兩次驗證邊解邊算指紋、不累積整份;代碼審 r1 資源席量到原本 200 MiB 原檔峰值 706 MiB,修後重量見〈依據來源〉記憶體那一列;配置失敗(MemoryError)回 rc1、原檔不動。秒數:縮範圍後只有舊輪快照會被解壓,處置閘裡只有資安席一步會讀它——每筆引用壓縮快照的資安席帳列解壓一次(改成重用位元組後不再讀第二次;同一份快照被多筆資安席帳列引用時每筆各解一次,不快取);124 MB 那份單次約 0.3 到 0.4 秒(由 61 MB 實測 0.17 秒推估),一般迴圈只有一兩筆,處置閘多約 1 秒內;凍結跑兩趟處置閘、回放跑完整性檢查加一趟處置閘,各約兩倍。量級小,不做快取(快取要多一份失效規則,換來的不到一秒)。壓縮 124 MB 約 18 秒(編排者實測)。測試造大檔(S3 的 1 GiB 全零)用 LZMACompressor 分塊餵,不一次配置。檔案釋放:解壓與壓縮都用 with 開檔,例外時關檔。
++- 效能:處置閘與凍結判定不在熱路徑上(一次審查迴圈跑幾次);沒壓過的卷證多一次「原檔存不存在」的判斷,成本可忽略。推送前的閘若跑處置閘,最壞多約 1 秒(見資源)。
++- 相容:①技能文件改了凍結指令後,進行中的迴圈前幾輪用舊指令、後幾輪用新指令。資安席一步判的是「判定輪快照的檔名減去資安席快照看過的檔名」,另比每支檔的新版 blob。資安席用舊指令(含卷證)、判定輪用新指令(不含):判定輪的檔更少,只會讓「沒看過」更少。反過來,判定輪用舊指令、資安席用新指令(例如另一台機器的技能文件還沒更新):判定輪快照裡卷證資料夾那幾支檔會被判「資安席沒看過」、資安席一步擋下;擋下訊息列出的檔全在 `governance/review-reports/` 底下就是這種情形,處理是更新技能文件、下一輪改用新指令凍結判定輪快照。引句核對若有席位引用快照裡的卷證文字,新快照找不到那句會判不錨定——卷證是紀錄不是碼,正常不該引;遇到時那一席不當載體。②舊版 lumos 讀新卷證:安裝版的 lumos 停在本機 main 不會自己更新,舊版只讀原檔,遇到只剩 `.xz` 的舊輪快照會判讀不到、處置閘擋下。升級順序:先把含這次實作的版本合進主線、各機器跑安裝(或在工作樹用 `python3.14 scripts/lumos`),消費專案先更新它 repo 內那份 lumos(CI 與推送前的閘用的就是那份),再壓任何卷證;CI 與推送前的閘用 repo 內那支 scripts/lumos,不受安裝版影響,但那支舊了一樣讀不到。不加新提醒機制:順序錯了會被處置閘擋下、不會靜默放行。③新版讀舊卷證:沒有 `.xz` 時行為一個位元組不變。④判定檔:壓縮指令直接叫 `code-loop pass` 同一支 `_codeloop_pass_read_verdict`,「判定檔合法」仍只有那一個定義(含 fails 缺鍵算合法),`code-loop pass` 行為一個字不變;壓縮指令另外要求 rows 是字串清單,只影響壓縮指令自己(r3 合約席核對本 repo 551 份現有判定檔,rows 全是字串清單)。
++- 推送:壓縮之前的本機提交裡如果已經有大原檔,只壓工作樹不夠,歷史裡那個 blob 照樣會被推;技能文件寫明壓縮排在〈收尾順序〉第 3 步壓提交之前(見〈做法〉技能文件第四點)。
++
++## 回退
++
++還原實作提交即回到只讀原檔;帳格式沒變,沒有資料要搬。已經被壓縮的卷證在回退後會被讀側判「讀不到」,回退前要先把它們逐檔解回原檔。列出所有被壓的檔:`git ls-files -- 'governance/review-reports/**/*.xz'`;每支的帳上指紋在審查帳(`docs/.canary-log.jsonl`)裡,是 snapshot_path 等於去掉 `.xz` 那條路徑的列的 snapshot_sha256,可用 `python3 -c 'import json,sys; p=sys.argv[1]; print({d.get("snapshot_sha256") for d in map(json.loads, open("docs/.canary-log.jsonl", encoding="utf-8")) if d.get("snapshot_path") == p})' '<p>'` 取(印出的集合應只有一個值;壓縮指令只收每筆指紋都相同的檔)。解回不另做工具入口,用下面幾行標準庫程式:先刪掉自己上次中斷留下的暫存檔(可重跑),解到暫存檔、驗指紋等於帳上、原檔不存在才換上位;任何一步不符就停、不動原位置。解壓同樣帶 64 MiB 記憶體上限與 512 MiB 輸出上限。檢查一律用 `if …: sys.exit(…)`,不用 assert(`python -O` 或 `PYTHONOPTIMIZE` 會把 assert 整個拿掉)。
++
++```
++python3 - '<p>.xz' '<帳上 snapshot_sha256>' <<'EOF'
++import hashlib, lzma, os, sys
++src, want = sys.argv[1], sys.argv[2]
++if not src.endswith(".xz"):
++    sys.exit("要給 .xz 結尾的路徑")
++dst = src[:-3]
++tmp = dst + ".restore-tmp"
++if os.path.lexists(dst):
++    sys.exit("原檔位置已有東西,先確認")
++if os.path.lexists(tmp):
++    os.unlink(tmp)   # 上一次中斷留下的(只會是這段程式自己產的),先刪再來,可重跑
++d = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=64 * 1024 * 1024)
++data = bytearray()
++with open(src, "rb") as f:
++    while not d.eof:
++        chunk = f.read(64 * 1024) if d.needs_input else b""
++        if d.needs_input and not chunk:
++            break
++        data += d.decompress(chunk, max_length=1024 * 1024)
++        if len(data) > 512 * 1024 * 1024:
++            sys.exit("解出來超過上限")
++    rest = f.read(1)
++if not (d.eof and not d.unused_data and not rest):
++    sys.exit("壓縮檔不完整或後面多接資料")
++if hashlib.sha256(data).hexdigest() != want:
++    sys.exit("解回內容的指紋跟帳上不同")
++with open(tmp, "xb") as f:
++    f.write(data)
++os.replace(tmp, dst)
++EOF
++```
++
++這段跟讀側用同一種判法(只收 xz 容器、有記憶體與輸出上限、要走到串流結尾、不准多餘資料),不用 `lzma.open(...).read()`——那個寫法對檔尾垃圾靜默忽略、會把多個串流接起來,比讀側寬。這段是文件裡的手動程序,19 條條款沒有一條綁它的行為;讀側判法改動時要回頭對這段,回頭條件綁在共用解壓上(見〈做法〉開頭的 REVISIT)。確認原檔回來、指紋對上之後,再用字面絕對路徑刪 `.xz`。`.gitignore` 已忽略卷證資料夾裡的 `*.restore-tmp`,中斷殘檔不會被帶進提交。技能文件的排除指令可以單獨保留,它不依賴讀側後援。
++
++## 要人裁
++
++- 異議一(已寫進範圍 6):凍結時排除整個 `governance/review-reports/`,而不是只排除「這個迴圈資料夾底下的 .patch」。理由是實測巢狀來源跨迴圈、也有 .bundle。代價是同一條分支上別的迴圈的卷證(實驗紀錄等)也不再送審。起草者自定,待使用者複核。
++- 跟設計審範本的關係:templates.md §3.1 第 5 步說「不能只按目錄前綴排除,更不能把卷證目錄中的可執行檔當紀錄」。修補差異那邊照舊逐檔列 archive_only,碰到程式副檔名或模式不是 100644 的檔就不排除;代碼審的凍結快照沒有 binding,只靠技能文件裡「凍結前用 `git diff --raw` 列卷證資料夾這次新增或改動的檔、新模式不是 100644 或副檔名像程式就停」那一步,是人工步驟(模式那一半看欄位就好,副檔名那一半是人判斷)。要不要做成機械檢查(例如 `pitfalls --diff` 對卷證資料夾裡這兩種檔示警),待使用者裁。
++- 閘會讀的 JSON 不再送審:回顧檔(`cap-retro.json`)、修正紀錄(`rN-fix.json`)、派工單(`rN-dispatch*.json`)都放在卷證資料夾,處置閘、修正關卡、跑滿回顧會讀它們;凍結排除卷證之後,這幾支被改了不會出現在快照裡、沒人審。它們各自有閘在讀時驗形狀與指紋,依工具鏈威脅模型(單人、不防 AI 刻意偽造)這次不另加檢查;要不要在凍結前人工檢查多看這幾支,待使用者裁。
++- 寫死引用快照的程式:scripts/lumos 以外,`governance/eval/historical_case_corpus.py` 寫死讀 code-java補棧 的 r1 快照(現在是最新一輪、壓縮指令會拒)。壓縮指令只看帳、看不到這種引用;日後那個迴圈補輪、或別的程式也寫死某份舊輪快照,壓了它就會讀不到。這次不加掃描,壓之前自己 grep 那條路徑;要不要讓壓縮指令也掃 repo 裡的字面引用,待使用者裁。
++- 壓縮範圍(r1 收貨定案,編排者方向):只收舊輪快照,而且現行判定檔判定輪引用的快照也不收(要壓先重凍到新的一輪)。代價是主線上那幾份沒記帳的大檔(materials 資料夾裡的整條分支差異、.bundle)、報告、最新一輪的快照,這支指令都不收;補記舊輪帳列或手動 quote-check 舊輪快照時要先解回;歸檔判定檔不保證可回放。
++- 為了壓檔得多開一輪(r2 收貨補):事故那種「最大的快照就是最新一輪」,要先多審一整輪才能壓它;已有判定檔還要暫時提交、重凍,收尾時再凍一次(多一份歸檔判定檔)。多開這一輪會超過分級上限(high 3 輪)時,要先照跑滿上限的流程過人裁(`cap-decision` 與跑滿回顧)才能開。不允許只為搬檔開一輪沒有實質審查的空轉輪——新的一輪要照常派席審排除卷證之後的快照。編排者代裁,待使用者複核。
++- 解壓上限:輸出上限 512 MiB(現在最大的真實卷證約 124 MB,取約四倍;再大的檔本來就不該存進版本庫;也可以用 256 MiB 或 1 GiB);解碼記憶體上限 64 MiB(壓縮指令產的 preset 6 解碼約 9 MiB;代價是 preset 9 手壓的檔讀不到)。
++- 記帳提醒門檻大於 50 MiB、只提醒不擋(取捨在〈做法〉)。另一個選項是推送前對這次要推的新 blob 檢查,超過 100 MiB 就擋並印壓縮指令——平台本來就會拒,工具擋只是在整套推送前檢查跑完之前就講清楚,省幾分鐘;這次沒放進範圍。
++- 主線上已經推上去的 61MB、72MB、101MB 舊檔:不在這次;可另開一案評估要不要壓(其中有沒記帳的,要先決定讀側怎麼後援)。
++- 壓縮檔對秘密掃描不透明:主線沒有內建的秘密掃描排除設定,各專案的掃描若涵蓋卷證資料夾,壓縮後就看不到舊輪快照的內容(其中可能有已從程式碼拿掉、只留在快照裡的東西)。目前判定不另處理(理由見〈實務隱患〉資安②);若之後推送前的秘密掃描要求涵蓋卷證,再加「掃描前解壓」。
++- 這份計劃的方向(讀側後援、壓縮指令、凍結排除、不做 LFS 與拆檔)來自編排者會談轉述(2026-12-11),r1 收貨的縮範圍、r2 收貨的 48 條折入、1 條放行與 r3 收貨的 49 條折入、1 條放行(含「判定檔不抽輔助、直接叫既有函式」的回頭)也是編排者定的,待使用者複核。
++
++## 審計修正紀錄
++
++- r1(2026-12-11,6 席):44 條/blocking 10/全折、0 放行;一句結論:讀卷證的入口列不完,改成只壓舊輪快照、後援只放在讀快照與凍結回放那幾處。
++- 卷證:`governance/review-reports/卷證壓縮存放與凍結排除卷證/`(六份席報告與 r1-intake.md)。
++- 甲組(讀側入口列不完,四席各自找到不同漏網入口:`--spec` 的指紋、跑滿回顧的報告檢查、收貨紀錄的檔名樣式、記帳寫側):不逐個補入口,縮範圍——壓縮指令只收舊輪快照,後援只放在 `_prov_read` 的快照鍵與凍結、回放;資安席一步改成重用 `_prov_read` 的位元組;〈做法〉逐個寫明各入口改不改與理由,補「不加後援為什麼不夠、縮成這樣為什麼就夠」;REVISIT 不再綁另一條分支的檔名。
++- 乙組(壓縮指令行為沒定清楚):冪等三種情形、輸入以 .xz 結尾拒絕、超過解壓上限拒絕、記憶體驗→`_write_bytes_atomic` 寫→磁碟再驗→才刪原檔、`.gitignore` 補 `*.tmp-wlf`、重用 `_spec_freeze_out_path` 與 `_write_refusal_reason`、帳上路徑相對比對、指定 xz 容器與不准多餘資料、lzma 函式內匯入、`_prov_read` 回傳形狀不變、帶 `--repo` 與 `_out_clean`。
++- 丙組(數字):提醒門檻改大於 50 MiB;記憶體改成可驗的行為(單一 bytearray、超限即停,S3 用調小的上限驗),寫明上限只擋炸彈;解壓次數照縮範圍後的實際讀法重估。
++- 丁組(流程與文件):壓縮排在收尾順序壓提交之前、已留痕後才壓要重跑;修補差異指令同樣排除並寫明跟範本第 5 步的關係;相容補舊版安裝讀新卷證與升級順序;回退改成先解到暫存、驗指紋、再換上位。
++- 條款由 13 條改成 16 條:S6 改成「報告與收貨紀錄不後援」(原手動 quote-check 後援刪掉),新增 S14 上限邊界、S15 缺 lzma、S16 暫存檔被忽略;S3、S9、S10、S11、S12、S13 改寫。新增的拒絕條件「現行判定檔的判定輪快照」是縮範圍的一部分,不是新機制:不加它的話,回放用舊 golden 重跑處置閘會直接讀到已壓的判定輪快照而誤報邏輯漂移,要擋住就得再給引句核對與資安席判定輪讀法加後援,入口反而變多。
++- r1 折入後一致性核對(2026-12-11):唯讀核對員找出 10 條前後不一致,其中 4 條照字面實作會做錯,全部已補;條款由 16 條改成 17 條(新增 S17)。逐條:
++- 1:S8 原寫「凍結後再加一輪、再壓第一輪」,但凍結時第一輪就是判定輪、壓縮指令會拒;改成兩輪時凍結(判定輪是第二輪)再壓第一輪,〈做法〉凍結判定補「凍結後才壓的只可能是凍結當時不是判定輪的那些輪」。
++- 2:S3 條款與預期值表的記憶體門檻不同;統一成預期值表那個較寬的式子,寫明量 tracemalloc 的配置尖峰、不量行程記憶體。
++- 3:「拒壓現行判定檔判定輪快照」同步到〈名詞〉舊輪快照、〈範圍〉第 4 項、〈要人裁〉壓縮範圍、〈依據來源〉;〈現況〉把 golden 判定輪改寫成「已由拒壓擋掉、不需要後援」。
++- 4:〈範圍取捨〉與技能文件收尾順序補一步:判定輪就是要壓的那一輪時先 `loop replay --freeze --note` 重凍到新的一輪再壓。
++- 5:寫明怎麼認判定輪:verdict.json 頂層 `round` 配頂層 `rows`(原文字串清單、逐行解析);判定檔路徑不安全、讀不到、解析失敗或編號含路徑字元一律拒絕 rc2,不存在才照常。
++- 6:寫明最新一輪先過 `_loop_review_row` 再丟 `_disposal_round_groups`,分輪錯誤整條拒絕 rc2;新增 S17 與預期值列。
++- 7:〈做法〉檢查順序改成明列:先判原檔在不在,再分三條路;不存在的檔不算指紋、不量大小;`_write_refusal_reason` 丟 WriteBlocked 時拒絕 rc2。
++- 8:S10 條款與預期值補四種情形:原檔在而 `.xz` 解回不等、原檔不在而 `.xz` 解回不等、兩個都不在、多重硬連結。
++- 9:離開碼定成單一值:動手後出錯 rc1、拒絕沒動手 rc2;S11 預期值與〈做法〉離開碼那條一起改。
++- 10:相對 repo 根的片段不對解析過的根做 relative_to,改從 `_spec_freeze_out_path` 抽出的小輔助取,既有呼叫端簽名不動。
++- r2(2026-12-11,6 席):49 條/blocking 8/48 折入、1 放行;一句結論:解壓上限只管輸出、管不到檔頭宣告的字典,補解碼記憶體上限並把 S3 改成量得到的門檻,其餘照「重用既有函式、不加新機制」收斂。
++- 卷證:`governance/review-reports/卷證壓縮存放與凍結排除卷證/`(六份 r2 席報告與 r2-intake.md)。
++- 甲組(解壓記憶體,c1、b1、s1、s2、k4):共用解壓加 `memlimit=_EVIDENCE_XZ_MEMLIMIT`(64 MiB),字典炸彈落進「解壓器丟錯→讀不到」;壓縮指令固定 preset 6;資安①補字典炸彈;S3 門檻改成「記憶體上限 + 輸出上限 + 兩塊 + 1 MiB」、測試輸入要大到沒有上限時尖峰至少是門檻兩倍,加宣告 256 MiB 字典的小檔一列;大測試檔分塊造。
++- 乙組(判定檔讀法,a1、k1、g3):從 `_codeloop_pass_read_verdict` 抽純讀取輔助(`limit=None`),「判定檔合法」只有一個定義;新增 S18(大於 256 KB 的判定檔照常判)。
++- 丙組(讀帳,a2、b9):讀帳點名 `_canary_ledger_scan` 的 by_loop 與 bad_by_loop;缺 round 鍵與 round 為 null 都拒絕;「引用它的帳列」指篩過之後的列;只用 spec_path 引用的列訊息講「這列沒記快照指紋」。
++- 丁組(收尾流程,g1、k9、g2、k10):重凍前先把新一輪卷證與要壓的原檔本機暫時提交;重凍與第 6 步凍結都帶 `--note`;新增 S19 走完整條路;多開一輪的代價、跑滿上限先過人裁、不准空轉輪寫進〈要人裁〉。
++- 戊組(凍結前人工檢查,k2、g9、s4、k3):拿掉紀錄類副檔名白名單,改成「程式副檔名(`_NODEHOME_CODE_EXTS`)或模式不是 100644 就停」,兩條指令補範圍與路徑規格。
++- 己組(耐久與離開碼,b7、s6、g5、c3、g4、k5):刪原檔前對 `<p>.xz` 與資料夾 fsync;補齊 rc1 情形(讀原檔、壓縮例外、fsync、刪原檔);多檔總碼改成有 rc1 就回 1。
++- 庚組(讀側細節,c2、g7、b4、b5、b2、s5、g6、c6、a6、g8):抽快照純讀,`_prov_read` 與回放都叫它;第二欄只在壓縮檔存在但讀不到時放 `.xz`;lexists 與壓縮檔讀取同一個 try;資安席一步當場解碼、不跨列保留;回放 rows 解不出與非快照路徑的走法寫明。
++- 辛組(歸檔判定檔,b3、a6 後半):寫明歸檔判定檔不保證可回放、每週回放只掃現行判定檔,不加機制。
++- 壬組(文件與措辭,c5、b8、s3、k8、b6、s7、g10、g11、k6、k7、a3、a4、a5):秘密掃描那句改成照實;回退腳本可重入並帶兩道上限、`.gitignore` 補 `*.restore-tmp`;RETIRE-IF ② 改用 `git log --diff-filter=A`、REVISIT 改 2027-06-11;資安席一步擋下訊息列進範圍 6;seat-check 補進現況;相容段照實際判法補反向情形;指令形狀與登記三處、具名常數與提醒印法、兩種路徑檢查的理由各補一句。
++- 放行 c4(消費專案的忽略行沒有 `*.tmp-wlf`):只有被強制砍掉才會留下、`git status` 看得到、記帳大檔提醒會唸;改安裝流程不在這次範圍;補一行 REVISIT。
++- 條款由 17 條改成 19 條:新增 S18、S19;S1、S3、S4、S5、S8、S10、S11、S12、S13、S16、S17 改寫。
++- r3(2026-12-11,6 席):50 條/blocking 4/49 折入、1 放行;一句結論:凍結前人工檢查改看 `git diff --raw` 的新模式、判定檔改回直接叫既有函式、讀側兩處併到同一個 try 與「兩鍵都 ok 才算看過」,其餘照平台與既有做法寫實。
++- 卷證:`governance/review-reports/卷證壓縮存放與凍結排除卷證/`(六份 r3 席報告與 r3-intake.md)。
++- 落盤(g1、c1、k10、b4、g7 末段):Windows 略過資料夾落盤、不算失敗;`<p>.xz` 用可寫方式開;macOS 有 `F_FULLFSYNC` 就用;〈不可逆〉照平台寫實,主要保證是讀回驗過才刪;S11 補 Windows 一列。
++- 凍結前人工檢查(b1、s9、c7、b2):改用 `git diff --raw --diff-filter=d`,新模式不是 100644 就停(含只改內容的既有可執行檔與符號連結);副檔名那一半照實寫成人工判斷、不分大小寫、拿不準當程式;閘會讀的 JSON 不再送審補進〈要人裁〉。
++- 判定檔(g3;連帶 s10、c9、k9):撤回 r2 乙組的「抽共用輔助」——壓縮指令直接叫既有的 `_codeloop_pass_read_verdict`(no-verdict 照常、其他拒絕),rows 由壓縮指令自己驗;`code-loop pass` 不改,〈相容〉④改寫。
++- 讀側(k1、g5、k2):`prov_path` 求值留在 `_prov_read` 現行的 try 裡,S4 的 NUL 用帶 resolve 的 prov_path;資安席一步的對照只掛在報告與快照都 ok 的列上,S5 補壞報告席案例。
++- 讀帳壞行(c5、k6):比照處置閘傳 `bad=` 給 `_canary_ledger_rows`,有壞行拒絕;S17 補一列。
++- 測試前置斷言(s2、c4、k7、g4):S5、S7、S8、S19 寫明走到 `.xz` 那條的前置斷言;S5 內容加 CRLF;S4 無讀權限先斷言讀不了。
++- 忽略行(s3、g6、c9):`.gitignore` 兩行只限卷證資料夾,筆記寫入中斷的殘檔照舊看得到;S16 補卷證資料夾外不被忽略。
++- 文件與小修(其餘):壓提交用指名路徑暫存;消費專案先更新 repo 內 lumos;回退腳本改 `sys.exit`、補怎麼列被壓的檔與查指紋;帳上比對兩邊 NFC;〈資源〉照輸出上限寫實;I/O 只用驗過的路徑;spec_path 說法照帳上實數;估計改動列既有測試;修補差異清單用同兩個固定提交、範本兩句列進範圍;REVISIT 綁凍結非綠 Issue 與共用解壓;S7 的 sha256 照程式抄帳;凍結端用 lexists;工作副本指令也排除;現況補寫死引用快照的程式;S3 每塊 1 MiB;回放 ② 略過非字串元素;讀取函式不印字;離開碼與鄰居不同的理由;成功記治理事件;`_write_refusal_reason` 說明列進範圍;擋下走 `_say_block`、新函式給名字;記帳提醒的位置與 1800 行規則;RETIRE-IF 排除已知過渡並給可執行查法;〈範圍取捨〉補「放棄舊編號重審」。
++- 放行 s6(讀側開 `.xz` 沒用防 FIFO 卡住的開檔法):原檔的讀法本來就有同樣性質、不是新增的面;單人、AI 依序操作的威脅模型下不防本機刻意放 FIFO;席位自己也判放行等級。
++- 條款維持 19 條,改寫 S3、S4、S5、S7、S8、S9、S10、S11、S13、S15、S16、S17、S19。
++- 代碼審 r1(2026-12-11,7 席):15 條/major 1(兩席獨立)/14 折入、1 放行;一句結論:壓縮事件漏登記「不算關門」,補登記並加讀原始碼的守衛,其餘把訊息照實講、三處重複判法抽成一支、壓縮時不同時留三份。
++- 卷證:`governance/review-reports/code-卷證壓縮存放與凍結排除卷證/`(七份 r1 席報告與 r1-intake.md)。
++- 甲(c1、k1、c2):evidence-xz 進 `LOOP_NOT_CLOSE_EVENTS`;新守衛 `t_loop_close_kinds_source_literals` 用 ast 收集原文裡每一處 design-loop 事件的種類字面值;`gov --stats` 結案方式分母不算只有壓縮事件的編號。乙(g1、b2):`loop next` 判材料在不在認 `.xz`。丙(b1、g2、a2):資安席一步與引句檢查讀不到判定輪快照而旁邊有 `.xz` 時多講一句;回放 blob 是 xz 容器時講要解壓;rc1 訊息開頭改「沒壓完:」。丁(a3、a4、a5):抽 `_evidence_xz_sibling`、`_golden_rows_parse`、`_EVIDENCE_FREEZE_DIFF_CMD`;共用 rows 解析之後,回放重算對「合法 JSON 但不是物件」與巢狀過深的列判 golden 損壞,不再丟例外。戊(r1):原檔逐塊讀、驗證邊解邊算指紋,大檔印「壓縮中」。己(k2、k3):reference.md 不再寫 review-package 等價;補既有 `.xz` 遇落盤或讀回失敗不刪的測試。
++- 放行 a1(讀審查帳讀兩遍、嚴格解碼):嚴格解碼是條款要的行為,讀兩遍成本約 1.8 秒(9 MB 帳)、兩遍都走共用讀帳核心。
++- 條款維持 19 條,沒改條款文字(改動都在條款沒寫死的訊息與記憶體做法上);新增測試 t_loop_close_kinds_source_literals、t_gov_stats_loop_close_skips_evidence_xz、t_evidence_xz_loop_next_reviewed_spec_exists、t_evidence_xz_loop_replay_archived_verdict_hint、t_evidence_xz_loop_replay_xz_blob_hint、t_evidence_xz_cmd_existing_xz_kept_on_failure、t_evidence_xz_cmd_rc1_message_prefix、t_evidence_xz_cmd_memory_not_three_copies、t_evidence_xz_cmd_progress_hint、t_evidence_xz_golden_rows_parse_shared;逐道改壞存活後補的 t_evidence_xz_sha256_same_rules_as_reader、t_evidence_xz_replay_freeze_report_no_xz_fallback、t_evidence_xz_disposal_hint_only_when_compressed、t_evidence_xz_cmd_size_limit_boundary、t_evidence_xz_cmd_compressed_pieces_released(壓不小的資料下,接好壓縮結果後逐塊片段要放掉)。
++- 代碼審 r2(2026-12-11,7 席):11 條/major 0/6 折入、5 放行;一句結論:loop next 改用讀側同一支解壓驗過才講已壓縮存放,回放讀 blob 檔頭加逾時,筆記與計劃的回頭條件改指新的解壓核心、凍結指令寫成跟常數逐字相同。
++- 卷證:`governance/review-reports/code-卷證壓縮存放與凍結排除卷證/`(七份 r2 席報告與 r2-intake.md)。
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 存壓縮檔、驗解壓後內容的指紋(帳格式不變) | Debian 套件庫格式:索引壓縮時,未壓縮內容的指紋也必須列出;git 物件庫同樣先算內容雜湊再壓縮存放 | https://wiki.debian.org/DebianRepository/Format ;https://git-scm.com/book/en/v2/Git-Internals-Git-Objects |
++| 用 xz(標準庫 lzma)、固定 preset 6 | 工具鏈零依賴、lzma 是標準庫;實測壓縮比遠勝 gzip;preset 6 解碼約 9 MiB,落在記憶體上限內 | 實測 2026-12-11:主線 61,025,471 位元組快照用 lzma preset 6 壓成 2,010,880 位元組、6.6 秒,解壓 0.17 秒、sha256 相同;另一條分支 124 MB 那份 preset 6 剩 2.17 MB、gzip 剩 38 MB(編排者轉述);xz 手冊預設等級表(https://manpages.debian.org/unstable/xz-utils/xz.1.en.html) |
++| 解壓串流、輸出上限 512 MiB、只收 xz 容器、不准多餘資料 | 官方文件:max_length 限制每次輸出、FORMAT_XZ 只收 xz 容器、多餘資料在 unused_data;實測炸彈比例約 6,900 倍 | https://docs.python.org/3/library/lzma.html ;實測 2026-12-11:1 GiB 全零用 lzma preset 6 壓成 156,316 位元組;r1 邊界席實測補零、雙串流、.lzma 改名 |
++| 解碼記憶體上限 64 MiB(memlimit) | 解碼器照檔頭宣告的字典配置記憶體、輸出上限管不到;xz 手冊:解碼記憶體由字典大小決定、記憶體上限預設關閉;官方文件:memlimit 超過丟 LZMAError | https://docs.python.org/3/library/lzma.html ;https://manpages.debian.org/unstable/xz-utils/xz.1.en.html ;編排者重現 2026-12-11:宣告 256 MiB 字典的 64 位元組檔尖峰 256.07 MiB,memlimit 64 MiB 時丟「Memory usage limit exceeded」;preset 9 在 64 MiB 下被拒;r2 甲組 |
++| lzma 函式內才匯入 | 標準庫 lzma 依賴編譯時的 liblzma,自編 Python 可能沒有 | https://docs.python.org/3/library/lzma.html |
++| 只有快照鍵後援、原檔存在就只讀原檔;快照純讀給 `_prov_read` 與回放共用 | 現有未壓縮卷證行為零變化;報告與收貨紀錄的讀者太多,r1 四席各找到不同漏網入口;回放的 files 只有路徑與指紋、沒有帳列,共用讀法要只吃路徑與指紋 | [[Systems/loop-convergence-recording]](留痕重驗與處置閘的家);r1 收貨〈發現與處置〉甲組;r2 收貨庚組 |
++| 壓縮指令只收舊輪快照(另拒現行判定檔判定輪的快照) | 讀舊輪快照的只有資安席一步、凍結閉包與回放(seat-check 只降級提示);最新一輪還有 `--spec` 與同輪記帳在讀;回放用 golden 帳列重跑處置閘時會直接讀 golden 判定輪的快照,拒壓它就不必給那幾處加後援 | [[Systems/loop-convergence-recording]];r1 收貨〈先查世界〉甲組 |
++| 凍結判定記壓縮檔的 blob | 凍結前置原本就要求「卷證已提交且與 HEAD 一致」,blob 必須是版本庫裡真的那支檔 | [[Projects/改制回測_計劃]] |
++| 記憶體驗過再用既有原子寫入、落盤檔與資料夾、寫完從磁碟再驗;macOS 用 F_FULLFSYNC、Windows 略過資料夾 | 本 repo 既有的位元組原子寫入沒有「寫暫存後、換上位前」的插入點、也沒有 fsync;不另寫第二套,落盤寫在壓縮指令自己這一步;刪原檔前內容與名字都要落盤;macOS 的 fsync 不保證寫到實體媒體;Windows 開不了資料夾 | [[Systems/loop-convergence-recording]];做法單源是 scripts/lumos 的 _write_bytes_atomic 與 _IS_WIN;https://lwn.net/Articles/667807/ ;https://docs.python.org/3/library/os.html#os.fsync ;https://bugs.python.org/issue11877 ;https://discuss.python.org/t/call-f-fullfsync-in-os-fsync-for-macos/79332 ;https://bugs.python.org/issue43095 ;r3 收貨 |
++| 位置與符號連結判法重用 spec-freeze --out 那支;片段從它抽出的小輔助取,不對解析過的根做 relative_to | 既有「repo 根以下逐段 lstat、只收卷證資料夾」的判法,避免 macOS 暫存目錄這類 repo 外的連結誤擋;照字面接的路徑對解析過的根(`/var` 對 `/private/var`)算不出相對路徑 | [[Systems/loop-convergence-recording]];做法單源是 scripts/lumos 的 _spec_freeze_out_path、_repo_walk_lstat 與 _write_refusal_reason |
++| 讀帳用 `_canary_ledger_scan`、分輪用 `_disposal_round_groups`、分輪錯誤、壞輪次與壞行整條拒絕 | 審查輪那一族讀帳已有共用讀法,篩法跟凍結端 `_loop_review_row` 相同,另回「輪次不是字串」的壞列;壞行照處置閘與 `_codeloop_pass_rows` 傳 `bad=` 收行號、有就擋;不另寫第四份讀帳迴圈 | [[Systems/loop-convergence-recording]];做法單源是 scripts/lumos 的 _canary_ledger_scan、_canary_ledger_rows、_codeloop_pass_rows、_loop_review_row 與 _disposal_round_groups;r2 收貨丙組;r3 收貨 |
++| 判定檔直接叫既有的 `_codeloop_pass_read_verdict`、rows 由壓縮指令自己驗、判不出判定輪就拒壓(fail-closed) | 那支已是純函式、不印字、帶 `limit=None`,代碼已分 no-verdict 與 bad-verdict;直接叫它,「判定檔合法」只有一個定義、`code-loop pass` 不必改;壓縮會刪原檔,判不出就不冒險 | [[Systems/pitfalls-code-loop]];做法單源是 scripts/lumos 的 _codeloop_pass_read_verdict、_repo_path_unsafe、_retro_read_bytes 與 _LOOP_ID_PATH_CHARS;r3 收貨(撤回 r2 乙組的抽輔助) |
++| `.gitignore` 只在卷證資料夾忽略 `*.tmp-wlf` 與 `*.restore-tmp` | 強制中斷時 Python 的清理管不到,殘檔不能被一般的 `git add` 帶進提交;限在卷證資料夾,筆記寫入中斷的殘檔照舊在 `git status` 看得到 | 既有先例:`.gitignore` 的 `governance/review-reports/**/*.err` 與 `governance/replay/*/.verdict*.tmp`;r3 收貨 |
++| 記帳提醒門檻大於 50 MiB、只提醒、具名常數與印法照鄰居 | 代管平台超過 50 MiB 警告、超過 100 MiB 擋;記帳時壓縮尚不可能;同一支記帳的範圍行數提醒已有具名常數與 stderr 多行的印法 | https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github ;做法單源是 scripts/lumos 的 _CANARY_SCOPE_SOFT_CAP_LINES |
++| 不用 Git LFS | LFS 的檔不在版本庫物件裡,凍結判定記 HEAD blob 的前提不成立 | https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github |
++| 凍結指令與修補差異指令排除整個卷證資料夾 | 巢狀來源跨迴圈;卷證已被歸類為紀錄不是碼;修補差異照範本第 5 步逐檔列 archive_only | 實測 2026-12-11:主線 code-test-quality-native-push 的 r3 快照有 569 段差異落在卷證資料夾、來自五個以上迴圈;這個 repo 最近 30 個提交排除前 2,653 支檔、排除後 392 支;[[Systems/pitfalls-code-loop]];lumos-design-loop templates.md §3.1 |
++| 排除寫法用路徑規格的 top 與 exclude | 從子資料夾執行也排得對 | 實測 2026-12-11:在 scripts 子資料夾執行 `git diff --name-only <base>..HEAD -- ':/' ':(top,exclude)governance/review-reports/'`,卷證資料夾 0 筆 |
++| 凍結前人工檢查看 `git diff --raw` 的新模式加程式副檔名,不用紀錄類白名單、不用 `--summary` | 卷證裡合法副檔名很多(.bundle、.diff 等),白名單會擋正常卷證;既有程式檔清單是 `_NODEHOME_CODE_EXTS`(參考用,人判斷);git 的檔案只有 100644、100755、120000 三種模式,子模組是 gitlink;`--raw` 每支改動的檔都印新舊模式,`--summary` 只印新建與模式變動 | 編排者核對 2026-12-11:這個工作樹已追蹤的卷證有 .bundle 20 支、.diff 4 支,另有 5 支 100755 的 `.sh.txt`;r3 收貨重現(臨時 repo:只改內容的 100755 檔與改指向的符號連結,`--summary` 不印、`--raw` 印);做法單源是 scripts/lumos 的 _NODEHOME_CODE_EXTS;https://git-scm.com/docs/diff-format ;https://git-scm.com/docs/git-diff ;https://git-scm.com/book/en/v2/Git-Internals-Git-Objects ;https://git-scm.com/docs/gitsubmodules |
++| 壓縮排在收尾順序壓提交之前;重凍前先暫時提交、凍結都帶 `--note` | 壓提交或 rebase 會讓原本記的提交不再是祖先、留痕失效;凍結前置要求閉包每份檔已提交;已有判定檔時重凍沒帶 `--note` 會被擋 | lumos-code-loop SKILL.md〈收尾順序〉;[[Projects/代碼審收尾順序_計劃]];[[Projects/改制回測_計劃]] |
++| 不准為搬檔開空轉輪、超過上限先過人裁 | 審過的紀錄要代表真的審過;跑滿上限的既有流程是 `cap-decision` 加跑滿回顧 | [[Projects/審查跑滿回顧_計劃]];r2 收貨丁組 |
++| 壓縮成功記治理事件、擋下走單一出口、離開碼 rc1 當「已動手但失敗」 | 鄰居 `loop rewrite`、重凍都用 `_loop_gov_mark` 記事件;擋下訊息的單一出口是 `_say_block`;這支會刪檔,已動手的失敗要跟沒動手的拒絕分開 | [[Systems/loop-convergence-recording]];做法單源是 scripts/lumos 的 _loop_gov_mark 與 _say_block;r3 收貨 |
++| 壓縮事件登記成「不算關門」、守衛讀原始碼收集事件種類、統計分母不算只有壓縮事件的編號 | 既有守衛只讀真實治理帳,新種類要等第一次寫進帳才紅;列舉加窮舉檢查的做法(Rust 用列舉在編譯期窮舉事件種類)在 Python 字串種類上沒有編譯期檢查,改成測試用 ast 收集程式原文裡的種類字面值;統計只排除這一種、不動重凍等既有事件的算法 | 代碼審 r1 收貨甲組(正確性、合約席獨立重現);https://docs.rs/room-cli/3.3.0/room_cli/message/enum.EventType.html ;做法單源是 scripts/lumos 的 LOOP_NOT_CLOSE_EVENTS 與 gov --stats 結案方式段 |
++| 壓縮指令原檔逐塊讀、兩次驗證邊解邊算指紋;大檔印「壓縮中」 | 官方文件:`LZMACompressor.compress` 可以分塊餵、`LZMADecompressor.decompress` 的 max_length 可以分塊取輸出,解壓後內容的指紋可以邊解邊算、不必累積;xz 容器自帶 CRC64 跟對解壓後內容另算指紋是兩回事,照舊比帳上指紋 | https://docs.python.org/3.14/library/lzma.html ;代碼審 r1 收貨戊組;實量 2026-12-11(200 MiB 類 patch 文字、壓縮後 60,913,884 位元組;tracemalloc 量指令本身的配置尖峰,`/usr/bin/time -l` 量整支行程的最大常駐記憶體):修前 tracemalloc 474.6 MiB、行程 729 MiB(約 121 秒);修後 tracemalloc 153.1 MiB、行程 488 MiB(約 125 秒;同一支 lumos 只跑 --help 的行程就有 424 MiB,是載入時編譯整支檔的尖峰,不是壓縮) |
++| 已動手但失敗印「沒壓完:」 | 鄰居 `cap-decision` 寫不進去(rc1)印「沒記到:」、拒絕(rc2)才印「擋下:」;同一種印法(標準錯誤、外來文字過 `_out_clean`) | [[Systems/loop-convergence-recording]];代碼審 r1 收貨丙組 a2;做法單源是 scripts/lumos 的 cmd_loop_cap_decision 與 _say_block |
++| 讀不到判定輪快照、旁邊有 .xz 時多講一句;回放 blob 是 xz 容器時講要解壓;loop next 認 .xz | 計劃明定判定輪不壓、歸檔判定不保證可回放,只補訊息不擴大後援;判 blob 是不是壓縮檔看開頭六位元組(xz 檔案格式規格的檔頭魔術數字 FD 37 7A 58 5A 00),只讀檔頭不整份讀 | https://tukaani.org/xz/xz-file-format.txt(2.1.1.1 Header Magic Bytes);代碼審 r1 收貨乙、丙組 |
++| 讀 blob 檔頭有逾時(`_KILL_GIT_TIMEOUT`),逾時或讀夠都先 kill 再收子程序;loop next 用讀側同一支解壓驗過指紋才講已壓縮存放 | 官方文件:`Popen.communicate`/`wait` 逾時後子程序不會自己結束,要自己 kill 再收;判「已壓縮存放」跟讀側同一套驗法,不再由檔在不在推論 | https://docs.python.org/3.14/library/subprocess.html ;代碼審 r2 收貨甲、丁組;實量 2026-12-11:約 100 MiB 文字的 `.xz` 逐塊解壓算指紋約 0.42 秒 |
++| 「原檔不在、旁邊 .xz 在」、判定檔 rows 解析、排除卷證的凍結指令各只有一個來源 | 原本三處各寫一份,改規則要同步三處;技能文件引用不了常數,由測試斷言文件凍結那行含常數組出來的指令 | [[Systems/loop-convergence-recording]];[[Systems/pitfalls-code-loop]];代碼審 r1 收貨丁組;做法單源是 scripts/lumos 的 _evidence_xz_sibling、_golden_rows_parse、_EVIDENCE_EXCLUDE_PATHSPEC 與 _EVIDENCE_FREEZE_DIFF_CMD |
++| 帳上比對兩邊先 NFC、之後 I/O 只用驗過的路徑 | macOS 上同一個中文路徑可能是 NFC 或 NFD;`_spec_freeze_out_path` 用字面折疊,原字串可能走到另一支檔 | [[Systems/loop-convergence-recording]];做法單源是 scripts/lumos 的 nfc 與 _spec_freeze_out_path;r3 收貨 |
+diff --git a/docs/lumos-toolchain-knowledge/Systems/loop-convergence-recording.md b/docs/lumos-toolchain-knowledge/Systems/loop-convergence-recording.md
+index 2754c4404..afba120fb 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/loop-convergence-recording.md
++++ b/docs/lumos-toolchain-knowledge/Systems/loop-convergence-recording.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-06-26
+-updated: 2026-12-09
++updated: 2026-12-11
+ self_audit: sonnet/2026-08-26
+ about_code_stamp: claude/2026-08-30/be0e9557e400
+ tags:
+   - type/system
+   - status/done
+   - risk/守衛面
+   - scope/loop-engineering
+ verified_by:
+   - "[[Verification/2026-06-19_loop-convergence-recording]]"
+   - "[[Verification/2026-07-16_dloop提效M2_cluster帳]]"
+@@ -55,20 +55,26 @@ summary: |-
+   KEY:[2026-09-17]逃逸帳多了自動模式:lumos loop escape --auto --range a..b(碰到的計劃各記一筆、對不回不記、去重鍵=迴圈/階段/sha);三個來源自動掛——代碼審 code-<主題> 記到 major 以上、推送閘擋下(fail-open)、CI 紅(範圍=上一個綠..這次紅)。歸因守衛在自動模式放寬成「迴圈在審查帳或計劃檔存在」,帳上 attribution 標 ledger|plan-file;door 欄由規格閘留痕填、上線前一律 unknown。單源:[[Projects/規格落成可驗收條件_計劃]] 第五節
+   KEY:[2026-09-17]逃逸自動記(三來源掛勾、--auto、precision 欄、CI 步驟名判準)的單源改成 [[Projects/逃逸自動記_計劃]](從規格落成可驗收條件_計劃拆出);上一行提到的「第五節」已搬走
+   DEP:scripts/lumos cmd_canary(+loop/+severity)｜cmd_loop_status｜cmd_gov canary mapper(detail 附 loop/sev 放最前)｜.canary-log.jsonl(複用,不新增 log)
+   TEST:t_loop_status + t_canary_loop_fields;258 passed
+   VERIFY:[[Verification/2026-06-19_loop-convergence-recording]]
+   WHY:逃逸帳可以歸因到殘留:loop escape 加選填 --residual-ref <資料夾>/<節點>#dN(驗法跟 guard residual 寫標記同一支:全名、存在、沒翻案),記進 residual_ref 欄;跟 --list、撤回、--auto 一起用回 2(自動記帳沒有歸因來源);escape-stats 印歸因到殘留的列數(撤回的不算,JSON 是 totals.residual_ref) [出處:[[Projects/審查收斂規則_計劃]]〈做法〉6] [因:審查收斂規則的撤除條件靠它量——殘留裡的缺陷其實是測得到的局部退化,就撤回殘留這條出口] [test:t_loop_escape_residual_ref]
+   WHY:[2026-10-15 [[Projects/筆記指令健檢與規格閘小修_計劃]]]kind=spec-gate 留痕另外寫一份進版控治理帳(kind=spec-gate-record),審查帳那份照舊;推送閘兩本合讀取最晚一筆 [出處:消費專案的審查帳被 gitignore,乾淨 clone 推送時規格閘留痕不見] [因:推送閘讀的留痕要進 CI 讀得到的帳] [test:t_spec_gate_record_in_governance_log]
+   WHY:[2026-11-02 [[Projects/留痕驗過審查_計劃]]]`_canary_ledger_rows` 加 raw_out 交回解碼原文,閉包指紋對原文算;篩法抽成 `_loop_review_row` 給凍結與 pass 共用,light 棘輪抽成 `_light_ratcheted` 給 loop next 與 pass 共用 [出處:本案設計審 r2 架構席] [因:不另起一套讀帳] [不選:pass 自己整本 read_text 切行]
+   WHY:跑滿提示在還沒人裁、提示不是可以停時,記人裁那句前面先接 _CAP_WORLD_HINT(先上網查這條路的方向、至少兩個來源,結論附給人裁);要求情況的人裁之後,_cap_retro_fix_cmd 句尾接 _CAP_WORLD_FILL(擋下訊息、處置閘第八步、已有人裁提示、記完人裁的下一步、doctor、retro-stats 都經過它;記完人裁讀回帳上那筆判,不另讀時鐘,讀不動時照剛記的種類偏嚴判(不當成沒有人裁)——代碼審 r1 抓到另讀時鐘時今天的測試走不到要求那一支),accept-risk 與生效前的不印 [出處:[[Projects/跑滿後查世界方向_計劃]] 做法 1] [因:原本跑滿那一刻只叫人先記人裁,查方向排在人裁之後就沒有意義] [test:t_cap_hint_world_check_first] [test:t_cap_decision_world_fill_reads_ledger]
+   REVISIT:2026-12-15 cmd_loop_cap_decision 記完人裁後讀帳失敗那一支,改成印 gov-bad 的原因與修帳出口(現在只照剛記的種類偏嚴判、不印原因;代碼審 code-跑滿後查世界方向 r3 架構 a1 放行)
++  WHY:長大的舊輪快照用 `lumos loop evidence-xz` 壓成同資料夾的 <快照>.xz、解回指紋等於帳上才刪原檔;帳格式不動(路徑照舊記原檔、指紋照舊是原內容的),讀側只有快照鍵在原檔不存在時才解壓後援,報告與收貨紀錄不後援、壓縮指令也只收「不被任何迴圈最新一輪與現行判定輪引用」的舊輪快照 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:推送單檔有上限,層層包進的快照會超過;刪掉又會讓凍結過的判定回放判佚失] [不選:Git LFS(檔不在版本庫物件裡,凍結判定記 HEAD blob 的前提不成立)、拆檔、改帳格式] [test:t_evidence_xz_cmd_rejects_out_of_scope]
++  WHY:共用解壓核心 _evidence_xz_stream 有兩道上限(_evidence_xz_decompress 與 _evidence_xz_sha256 兩個出口都只叫它):輸出超過 512 MiB 立刻丟掉已累積的、解碼器記憶體 64 MiB 由 lzma 自己拒絕;串流後面不准有任何多餘資料(補零、第二個串流、垃圾,含剛好落在讀取邊界之後的),檔尾截斷與非 xz 容器一律讀不到;原檔「存在」(斷鏈、資料夾、沒讀權限都算)就只讀原檔 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:卷證是誰都能提交的檔,壓縮炸彈或後接資料不能讓閘吃光記憶體或讀到別的內容] [不選:只靠指紋擋(指紋驗之前已經解完)] [test:t_evidence_xz_rejects_bomb_truncated_trailing]
++  REVISIT:2027-06-30 查各迴圈實際最大的快照有多大:讀側(快照純讀與處置閘)把解開的快照整份解碼成文字再切行,峰值約為快照大小的 4.5 倍(代碼審 code-卷證壓縮存放與凍結排除卷證 r2 資源席實量 300 MiB 快照約 1.36 GiB),解壓上限只管解壓輸出、管不到這段放大;最大快照逼近 200 MiB 就改成逐行串流讀,否則把這行日期往後推
++  WHY:壓縮指令離開碼:0 成功、2 拒絕(什麼都沒動,訊息開頭「擋下:」)、1 已動手但失敗(可能留半套要人看,所以多檔時 1 優先於 2;訊息開頭「沒壓完:」,跟鄰居 cap-decision 寫不進去印「沒記到:」同一種分法);原檔逐塊讀、同一趟算指紋與壓縮,記憶體驗證與讀回驗證都邊解邊算指紋、不累積整份(不同時留原檔、壓縮結果、解回的三份);記憶體驗過才用原子寫入寫 .xz、檔與資料夾落盤(macOS 用 F_FULLFSYNC、Windows 略過資料夾)、再從磁碟讀回驗,全過才刪原檔,任何一步失敗刪掉剛寫的 .xz、原檔不動 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:刪原檔不可逆,主要保證是讀回驗過才刪] [不選:照鄰居指令只分 0/非 0(分不出「沒動」與「動了一半」)] [test:t_evidence_xz_cmd_keeps_raw_on_failure]
++  WHY:壓縮指令記的治理事件(gate design-loop、kind evidence-xz)歸在 LOOP_NOT_CLOSE_EVENTS「不算關門」,gov --stats 的「審查迴圈結案方式」分母也不算只有這種事件的編號;另有讀原始碼的守衛收集每一處記 design-loop 事件的種類字面值,新種類一寫進程式就要歸類 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]] 代碼審 r1 甲組] [因:壓的是還開著的迴圈的舊輪快照,算關門會把進行中的迴圈報成關了;原本只靠讀真實治理帳的守衛,第一次真用之後推送與 CI 才紅] [不選:只登記這一種(下一個新種類照樣漏);統計把所有不算關門的事件都排除(會改掉重凍事件的既有算法,另議)] [test:t_loop_close_kinds_source_literals]
++  WHY:讀側只有快照純讀會解 .xz;其他碰到舊輪快照的地方只改訊息:loop next 判「上次審的材料在不在」用同一支判法(原檔不在時,旁邊 .xz 用讀側同一支解壓讀得出來、且指紋等於帳上快照指紋才算在、講已壓縮存放;.xz 讀不出來或指紋不符照舊判不在並照實講,帳上沒記這份的快照指紋只講旁邊有 .xz、沒驗內容;代碼審 r2 邊界 C1);資安席一步與引句檢查讀不到判定輪快照而旁邊有 .xz 時多講一句「這一輪的快照已壓縮存放、歸檔的舊判定不保證可回放」;回放發現快照被動、而凍結時記的 blob 是 xz 容器時,講取回的是壓縮檔要解壓 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]] 代碼審 r1 乙、丙組] [因:原本這幾處會把壓縮存放講成「不在了」「邏輯漂移」「可從版控史回復」,誤導下一步] [不選:資安席一步與引句檢查改去讀 .xz(計劃明定判定輪不壓、歸檔判定不保證可回放,擴大後援範圍要重議)] [test:t_evidence_xz_loop_replay_archived_verdict_hint] [test:t_evidence_xz_loop_next_broken_xz_not_compressed]
+ decisions:
+   - content: 收斂用 tail-K 滑動窗(append 序最後 K 筆全 caught+clean/minor),非「每輪都得乾淨」;排序用檔案 append 序而非 ts
+     id: d1
+     context: 設計 loop r2 真 major(R2-MAJOR-1):「最後 K 輪」原文義含糊,可讀成全程乾淨;且 ts 只到秒、同秒兩輪會並列無法定序
+     why_chosen: tail-K 讓前面髒輪(早期被審計揪出的 blocker)不永久汙染收斂,符合「修了就該往前」;append 序唯一且即時間序,免 ts 秒級碰撞
+     decided: 2026-06-19
+     valid: true
+   - content: 機制定位誠實校正為「可觀測性+摩擦+一個地板」而非「機械自我終止 oracle」;severity 是忠實轉錄審計員 max finding、無寫入端驗證
+     id: d2
+     context: r1 深層 blocker(R1-BLOCKER-2):原宣稱「機械自我終止」過度;severity 自報、想早收工的編排者可記假 clean——這跟 canary「植入者忠實判定」是同一個沒閉合的迴歸
+diff --git a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+index f62d5ade1..6619afe3f 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
++++ b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-07-04
+-updated: 2026-12-06
++updated: 2026-12-11
+ self_audit: gpt-5.6-sol/2026-10-03
+ about_code_stamp: batch-2026-08-23/2026-08-23/a57f70871fa9
+ tags:
+   - type/system
+   - status/done
+   - risk/守衛面
+   - scope/loop-engineering
+ verified_by:
+   - "[[Verification/2026-07-04_pitfalls-code-loop]]"
+   - "[[Verification/2026-07-05_code-loop必用守衛]]"
+@@ -122,20 +122,21 @@ summary: |-
+   PITFALL:_CodeloopKg 這類常駐類別的方法裡直接寫到推送判定的函式名,公開精簡版就把推送判定整串收進去(精簡版多一萬行、t_slim_gen 報 _fin、_norm 懸空) [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]] 推送前全套] [根因:slim-gen 把每個類別的內容都當起點保留,類別方法引用到的函式一路展開] [修法:類別方法只收呼叫端組好的可呼叫物,函式名留在判定函式裡] [test:t_slim_gen]
+   PITFALL:測試要走「在主線上、沒有本分支自己的改動」的放行早退時,遠端還沒有 main 會改從空樹算而不走早退 [出處:2026-12-05 合併 C# 誠實層與代碼審收尾順序後 t_honest_unseen_step_edges 紅] [根因:本機不帶範圍改問推送範圍起點,遠端沒有主線時起點是空樹;一個遠端都沒有時改走放行(2026-12-06)] [修法:測試先加遠端並把 refs/remotes/origin/main 指到 HEAD] [test:t_honest_unseen_step_edges]
+   PITFALL:拿 code-loop check 輸出比對事先錄好 golden 的測試,golden 若在「主線上、沒有遠端」錄成早退,本機改問推送範圍起點後輸出不同 [出處:2026-12-05 PR 258 CI 第 13–14 份紅] [根因:合成 repo 沒有遠端主線,起點變空樹;一個遠端都沒有時改走放行(2026-12-06)] [修法:合成 repo 加遠端並把 refs/remotes/origin/main 指到 HEAD] [test:t_secev_s01_no_registration_unchanged]
+   WHY:新增告警那道的輸出多兩欄:uncovered(改到但沒被整專案報告涵蓋的檔,算沒檢查到、回 3)與 suppressed_new(這次新增的已抑制告警,只提醒) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:沒涵蓋不是乾淨,要讓推送判定與擋下訊息講得出是哪幾支檔] [test:t_cs_gate_project_coverage]
+   WHY:風險掃描的併發型樣改窄:threading 只認帶點的模組用法、global 後面接 using 不算 [出處:Projects/CSharp檢查閘真的擋_計劃] [因:C# 的 System.Threading 命名空間與 global using 每支檔都有,原型樣讓 C# 改動一律被判成碰併發] [test:t_cs_gate_threading_pattern]
+   WHY:誠實層「這次改動有哪些檔沒被看」那一格把整專案宣告算成有宣告(宣告檔讀不了時不算,那些檔照舊列成沒看) [出處:Projects/CSharp檢查閘真的擋_計劃] [因:不算的話接好整專案宣告的 C# 專案每次推送都被說成沒檢查] [test:t_cs_gate_unseen_counts_project_decl]
+   WHY:推送閘接得住的檢查工具宣告(帶檔清單佔位的命令),命中一律不算進改動風險分級,座標對齊與否都一樣;命中照樣列出,沒算進去的條數放 JSON 的 lint_not_in_tier,人讀輸出多一行只指向 lumos lint-new、不替新增告警閘講它判不判(閘的模式與掃描範圍在這裡重講,代碼審連兩輪各漏一種);對不齊時講明數字含原有告警。沒帶佔位的宣告推送閘不跑,命中照舊算進分級 [出處:2026-12-06 [[Issues/pitfalls與code-loop-check分級不一致]]] [因:code-loop check 依 d7 用 --no-lint 算分級,手跑卻在對齊時把這種命中算進去,同一段改動手跑 high、推送閘 standard;新帶進的告警本來就由新增告警閘另外判(閘設 block 才擋)] [不選:讓 check 也跑檢查工具算分級(翻掉 d7 照舊快算的裁定,推送更慢)] [代價:只改測試檔、簿記目錄或文件檔帶進的告警,新增告警閘不掃那些檔、分級也不升,兩邊都不擋;新增告警閘設成 warn 或 off 的專案,這種命中手跑也不再升 high;推送閘原本就是這樣,這次只是手跑跟上] [test:t_tier_lint_only_matches_codeloop_check]
+   REVISIT:2027-03-06 查消費專案有沒有宣告沒帶檔清單佔位的檢查工具命令:有的話那種命中手跑仍升 high、推送前的 code-loop check 看不到(手跑與推送閘分級唯一還不一致的形狀,見 [[Issues/pitfalls與code-loop-check分級不一致]]),決定要不要讓 check 也跑那類命令或要求宣告改帶佔位
+   WHY:通過代碼審前的選擇點預判,開頭從「不是 Kotlin 專案直接放行」改成「專案沒宣告選擇點語言表裡任何語言的平台才直接放行」,其餘跟推送前同一份判定 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3] [因:否則只有 C# 的專案會先記通過、推送時才被選擇點擋下;留痕綁版本,補完處置又得重審一次] [test:t_cs_choice_requirement]
+   WHY:推送判定小結的選擇點那一格維持只印支數,不加「對 C# 還沒生效」「只看哪些語言」的原因字樣;原因只印在列出選擇點的提醒行 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 7] [因:小結的格式放不下原因,不為一種語言改格式;支數本身已經跟著選擇點實際看的語言算(C# 宣告了且已生效才算看過)] [test:t_cs_choice_honest_layer]
++  WHY:代碼審凍結材料的 diff 一律排除卷證資料夾(`git -c core.quotePath=false diff <merge-base>..HEAD -U10 -- ':/' ':(top,exclude)governance/review-reports/'`),資安席一步的擋下訊息、記帳大檔提醒與手冊三處同一組排除(程式裡只有 _EVIDENCE_EXCLUDE_PATHSPEC 與 _EVIDENCE_FREEZE_DIFF_CMD 一個來源,手冊引用不了常數,由測試斷言手冊凍結那行含常數組出來的指令);審查用工作副本一律用那行排除卷證的 git diff,review-package 不排除卷證、不能當等價;凍結前先用 --raw 列卷證資料夾的改動確認只有卷證 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:每輪快照把前幾輪的卷證(含前幾輪快照)層層包進去,幾輪之後單檔超過推送上限] [不選:只排除快照檔名(報告與收貨紀錄一樣會被包進去)] [test:t_code_loop_freeze_cmd_excludes_evidence_dir]
+ decisions:
+   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
+     id: d1
+     context: 效能/併發主戰場在業務專案、治理面在 loop,擇一都缺半;純 prompt 違反 mechanical-not-motivational;全分支跑 code-loop 日常太貴
+     why_chosen: 每軸都選機械可驗+分級控總量;bug canary 驗審查層醒著、mutation 驗測試層守著,兩者正交
+     decided: 2026-07-04
+     valid: true
+   - content: 代碼 canary 用三道防污染(真代碼永不含+低耦合植入+溯源排除),不採純 mutation
+     id: d2
+     context: 使用者質疑代碼 canary 污染風險比 spec 嚴重(假 hunk 改變語意、reviewer 推導衍生幻影 findings)
+diff --git a/skills/lumos-code-loop/SKILL.md b/skills/lumos-code-loop/SKILL.md
+index e15ac1c48..2a238a999 100644
+--- a/skills/lumos-code-loop/SKILL.md
++++ b/skills/lumos-code-loop/SKILL.md
+@@ -22,22 +22,34 @@ description: '分支要推之前的代碼審查迴圈——先 lumos pitfalls --
+ 3. 壓提交或 rebase——記錄之後才壓,原本記的提交不再是祖先,內容沒變也一樣失效
+ 4. 表態(含情境題盲判;派審查前做)
+ 5. 審查迴圈與折入——折入之後回哪一步見節尾
+ 6. 凍結判定與 code-loop pass
+ 7. 只提交帳本——帳本與卷證是簿記檔,不讓前面重來
+ 8. 推送
+ 過期規則不放寬:第 2 步之後(含第 3 步解衝突、第 5 步折入)又改了非簿記檔,回第 2 步往下走(回頭重讀照範圍自己算有沒有要對照或要處理的,沒有就直接過;做過的第 4–6 步一定要重來);只要再壓提交、沒改檔,回第 3 步;過期訊息會點名是哪幾支非簿記檔害的([[Projects/代碼審收尾順序_計劃]])。
+ 
+ **合回主線再推**(功能分支合進 main 之後推 main,或把主線合進功能分支再推):推送前會擋的範圍、本機不帶範圍的 `code-loop check` 與 `code-loop blind-judge --template` 都用同一支起點算法(推送前掛鉤問 `lumos push-range`;本機 check 與盲判樣板在 lumos 裡直接叫同一支,遠端舊值改用本機的遠端舊值 `<分支>@{push}`、主線候選多加本機 main/master,所以手跑 `lumos push-range` 不一定重現本機的範圍):合過主線就從跟主線的分岔點算,主線帶進來的別人改動不算這次的;一般增量推送照舊從遠端舊值算;遠端舊值本機找不到(force-push 後沒 fetch)照舊從空樹算。推 main 而遠端還沒有這個分支時範圍從空樹算、認不了合進來那一側,在 main 上用 `lumos pitfalls --diff <範圍> --dispositions-template --carry --branch <原分支>` 帶表態——情境題那一項會寫 `carried_from: <原分支>`,main 某一格(段身分、列)沒有第一盲判時,逐格沿用原分支同一段身分那格的票;main 已有第一盲判的格照用 main 自己的。main 對原分支的第一盲判寫的仲裁照收、帳上記它判的是哪個分支的第一盲判,只配同來源(段材料改了一字就不沿用)。合主線會帶進非簿記檔,表態與留痕必定失效:照上面的順序重表態、重跑 `code-loop pass`。本機跟推送算出的範圍有兩種不同:本機主線有還沒推的提交時本機 check 比推送窄(推送前掛鉤照算,不會漏擋);功能分支推過之後本機 check 只看還沒推的提交——想看整條分支對主線的風險,帶 `--diff <分岔點>..HEAD`。一個遠端都沒有、預設起點會算成空樹時(含只在本機的 main),本機不帶範圍的 check 不判(放行、記一筆 fail-open,原因句講怎麼帶 `--diff`);盲判樣板印同一句、沒有段,盲判寫入與 `situation-rule` 要帶 `--diff`,`code-loop pass` 的兩道不判、照記通過。第一次推送時推送閘照舊從空樹整段判;有遠端(遠端還沒有主線)時本機照舊從空樹算。
+ 
++## 舊輪快照怎麼壓
++凍結指令排除卷證資料夾之後,新的快照不會再一輪大一倍;只有已經長大的進行中迴圈(某輪快照大於 50 MiB,`canary record` 記帳時會提醒)才需要這一段。`lumos loop evidence-xz <檔> [<檔>…] [--repo <根>]` 把舊輪快照壓成同資料夾的 `<p>.xz`,記憶體驗一次、寫完落盤、從磁碟再驗一次,解回指紋等於帳上才刪原檔;帳格式一個字都不改(路徑照舊記原檔、指紋照舊是原內容的),處置閘、凍結判定與回放在原檔不在時解壓再驗。它只收帳上記成快照、引用它的列全不在最新一輪、也不是現行判定檔判定輪引用的檔;報告、收貨紀錄、最新一輪的快照一律不收(最新一輪還有 `--spec`、同輪記帳在讀)。順序:
++- ① 最後一輪記完帳——這一輪照常派席、審排除卷證之後的快照,是實質審查;不准只為搬檔開一輪沒有實質審查的空轉輪;多開這一輪會超過分級上限時,先照跑滿上限的流程過人裁(`cap-decision` 與跑滿回顧)才能開。
++- ② 已有 `verdict.json`、而且它的判定輪就是要壓的那一輪時(壓縮指令會 rc2 拒絕、講要先重凍):新一輪的卷證與要壓的那份舊輪原檔若還沒進 HEAD,先做本機暫時提交(不推,第 ④ 步壓掉)——重凍要求閉包裡每份檔已提交且與 HEAD 一致;再 `lumos loop replay <編號> --freeze --spec <最後一輪快照> --repo <根> --note "<為什麼重凍>"` 重凍到最後一輪。沒有判定檔、或判定輪不是要壓的那一輪就跳過這步。
++- ③ `lumos loop evidence-xz <舊輪快照>` 壓。壓縮指令只看帳、看不到程式裡寫死的引用,壓之前先在 repo 裡搜一次那條路徑。
++- ④ 〈收尾順序〉第 3 步壓提交:把含原檔的本機暫時提交壓掉,不然歷史裡那個大 blob 照樣會被推;暫存用指名路徑把 `.xz` 的新增與原檔的刪除一起暫存(`git add -- <p> <p>.xz`,對已刪的路徑 git 會暫存刪除),不用 `git add -A`。
++- ⑤ 第 4 步表態。
++- ⑥ 第 6 步凍結判定與 `code-loop pass`——這時判定檔已經存在,凍結要帶 `--note`,舊判定檔會再歸檔一份。
++
++大檔已經進過本機暫時提交時,一定要先壓縮、再壓提交、再表態與留痕。已經留痕之後才壓的,照〈收尾順序〉節尾「只要再壓提交、沒改檔,回第 3 步」重跑表態與留痕(把本機提交壓成一個,原本記的提交就不再是祖先)。被強制中斷時卷證資料夾裡會留 `*.tmp-wlf`(版控已忽略、`git status` 看不到),找法 `find governance/review-reports -name '*.tmp-wlf' -o -name '*.restore-tmp'`,確認沒有程序開著它之後用字面絕對路徑刪。要把 `.xz` 解回原檔(例如補記舊輪帳列、手動 `quote-check` 舊輪快照、或還原這個功能)照計劃〈回退〉那幾行。
++
+ ## 一輪怎麼跑
+-1. **凍結材料**:`git -c core.quotePath=false diff <merge-base>..HEAD -U10 > governance/review-reports/<編號>/rN-snapshot.patch`(旗標讓中文檔名不被 git 跳脫成引號,同本 repo 各處 git 呼叫的慣例;處置閘資安席一步會讀這份檔的檔名與改動);超過 1800 行拆開審或分給多席。`sha256sum` 留指紋。凍結前先把手上的改動提交(之後修正關卡拿這個提交當「修正前」)。
++1. **凍結材料**:`git -c core.quotePath=false diff <merge-base>..HEAD -U10 -- ':/' ':(top,exclude)governance/review-reports/' > governance/review-reports/<編號>/rN-snapshot.patch`(旗標讓中文檔名不被 git 跳脫成引號,同本 repo 各處 git 呼叫的慣例;處置閘資安席一步會讀這份檔的檔名與改動;**排除整個卷證資料夾**:前幾輪的卷證(含前幾輪的快照)已經暫時提交在分支上,不排除的話每一輪的快照把前幾輪的快照整份包進去、一輪大一倍,超過代管平台單檔 100 MiB 就推不上去;卷證是紀錄不是碼,不必送審;`top` 標記讓從子資料夾執行也排得對,[[Projects/卷證壓縮存放與凍結排除卷證_計劃]];已經長大的舊輪快照見〈舊輪快照怎麼壓〉);超過 1800 行拆開審或分給多席。`sha256sum` 留指紋。凍結前先把手上的改動提交(之後修正關卡拿這個提交當「修正前」)。
++   **凍結前先查卷證資料夾**:`git -c core.quotePath=false diff --raw --diff-filter=d <merge-base>..HEAD -- ':(top)governance/review-reports/'` 對卷證資料夾這次新增或改動的每支檔印一行「:舊模式 新模式 … 狀態 路徑」(只改內容的既有檔也印;`--diff-filter=d` 去掉刪除)。新模式不是 100644 就停下(100755 可執行、120000 符號連結、160000 子模組,含只改內容的既有可執行檔與符號連結;看那一欄就好);副檔名像程式也停下(不分大小寫;參考 scripts/lumos 的 `_NODEHOME_CODE_EXTS`,它沒列 .rb、.bat、.cmd、.zsh、.pl 這類、也認不出沒有副檔名的腳本,這一半是人判斷,拿不準就當成程式)。停下就把那支檔搬出卷證資料夾再凍——快照排除卷證之後,夾帶在卷證裡的程式不會出現在快照裡、沒人審。不要改用只印新建與模式變動的摘要選項:它看不到只改內容的既有可執行檔與符號連結。
+    **首輪派審前先自己變異**:新功能第一次凍結材料之前,編排者對這次新寫的判斷函式逐條分支在複本上改壞一處(條件反過來、邊界差一、回傳值換掉)跑相關測試,沒翻紅的那條補斷言;介面測試的假輸入照真實輸出的形狀造(抓一次真輸出當樣本),不要用手寫的簡化形狀——這兩類漏洞留到審查席才抓,每條都多花一輪(週評通知代碼審跑滿回顧,卷證 `governance/review-reports/code-週評通知/cap-retro.json`)。改動讓某個產物檔變大一個數量級以上(例:幾十 MB 變成 GB 級)時,首輪派審前先寫明它的保存與清理規則:誰刪、什麼時候刪、有沒有被別處引用;有引用者(收據、索引)就照「年紀到了而且沒被引用」才刪,讀引用時只把「不存在、不是目錄」當成沒有,其他讀不到一律判不出、這次不刪;改了保留規則就搜所有描述它的說法一次改齊。席位點到的容量問題不用「寫進說明要人自己刪」放行(穩定性錄製代碼審:錄製檔放大到 GB 級而清理規則只認舊檔名,跑滿回顧在卷證 `governance/review-reports/code-穩定性錄製防截斷/cap-retro.json`)。
+    **靠別的工具的報告判成敗的閘,首輪前先問「報告看不到什麼」**:新功能是「讀外部工具交的報告來判乾淨或擋下」(編譯器的 SARIF、測試報告、掃描結果)時,第一次凍結材料之前,編排者先列出那個工具有哪些失敗不會寫進那份報告(工具自己起不來、上游步驟先失敗、整批都沒跑到),每一種用真工具實跑一次,確認閘不會判成乾淨;判成敗的依據優先用工具自己的離開碼與錯誤清單,報告只拿來列細節——只憑「有交報告」推斷「有跑成功」,每輪都會從另一種看不到的失敗被打穿(C# 檢查閘代碼審三輪的重大問題都是這一類,第三輪才把依據換成建置工具的錯誤清單與離開碼;跑滿回顧在卷證 `governance/review-reports/code-CSharp檢查閘真的擋/cap-retro.json`)。
+    **連兩輪測試缺口就機械式改壞一遍**:同一個迴圈連兩輪都有「改壞了測試照綠」的 major 時,下一次修補由實作者對這次新增的判斷函式有系統地逐行改壞(比較運算子換鄰居、常數加減一、條件反轉、刪一行陳述、正則改寬改窄;另加三類:`and`/`or` 拿掉其中一個運算元、`if` 條件的子句逐個拿掉;命令的離開碼與擋放行決定對調或多加一個條件;正則字元類拿掉一個字元、拿掉看得見過濾——這三類是本專案自訂的;最接近的現成運算子是 Stryker ConditionalExpression(整個條件換成常數)、LogicalOperator(且或對調)與 PIT RemoveConditionals(整個比較條件換掉),都不拿掉單邊運算元),每個擋或放行的分支都要有正向與反向案例;存活落在碰不到的分支(輸入在上游已規整或已丟例外)時刪掉那段程式,不補測試也不只寫等價理由——修補新寫輔助函式處理全形、超長這類怪輸入前,先查上游是否已處理(範圍回指代碼審 r6:新寫的排序鍵換半形那步碰不到,被報成測試缺口),每處跑相關測試,交出殺掉與存活的統計表並補齊存活、等價的寫理由,不再只補席位點名的那幾處——席位手挑每輪挑到新的,不會收斂(Google 差異式變異、cargo-mutants `--in-diff` 同此做法;範圍回指代碼審跑滿回顧,卷證 `governance/review-reports/code-條款回指範圍b/cap-retro.json`)。變異補測試的修補只要又刪改了程式(刪掉「多餘寫法」、拆函式、改判法),交回前要對這些行的修補前後差異再跑一次變異,統計表以最後一次程式改動之後那次為準——在修補前的程式上量的數字不算(同一迴圈 r4 的 3 條 major 有 2 條落在修補後刪改的行)。
+    **先表態**(收尾順序第 4 步,見〈收尾順序〉;`skip` 也要先表態):`lumos pitfalls --diff <merge-base>..HEAD --dispositions-template --carry > /tmp/disp.json`,把 status 留空的題填成:
+    - `satisfied`(附 `evidence`:`path:line` 或 `test:<名>`)
+    - `na`(附 `reason`,≥10 個中文字)
+    - `todo`(附 `issue: Issues/<名>` 與 `reason`)
+    - `tension`:這題的做法跟鄰居不同(刻意沿用既有寫法、或刻意改用建議做法),不要塞進 `na`;附 `chosen`(existing|suggested)、`existing`(既有寫法的 `path:line` 清單,1–20 項)、`hazard`(隱患)、`suggestion`(建議改法),選 suggested 再附 `evidence`。pitfalls 印了「可能撞」、或樣板那題帶 `hint`,就是在提醒你考慮這個值。合法的 tension 不擋,`check` 印成 ⚠ 讓人裁([[Projects/兩席相反時端出張力_計劃]])。
+    再 `lumos code-loop dispositions /tmp/disp.json`(推 `HEAD:別名` 時加 `--branch 別名`)。未觸發的題工具已自動記「未觸發」,不用碰。派工鏡頭會把這份表態附進派工單——審查席反駁的就是這些答案;席位若抓到「對得上某未觸發題」的問題,`lumos code-loop recall-miss <題目id> --note "<一句>"` 記一筆(累積 3 次列「觸發太窄候選」)。工具只驗證據存在(檔案/行號在被推送的樹裡、測試名在樹裡整字找得到、Issue 存在且 open/doing),不驗答案對不對。(例外:`java-concurrency`、`swift-concurrency`、`sql-transaction`、`sql-nplus1`、`cs-data`、`node-data`、`java-data` 這七題的 satisfied,寫表態時工具另在本機算「破壞測試背書」存進記錄,沒有背書就在推送前印一行提醒、不擋;補法見 lumos-project-notes 寫合約那節,[[Projects/併發與效能表態要合約背書_計劃]])
+    **Android 情境題要盲判**(表態裡有 `kt-situation` 時;跟 tier 無關,推送前那一道會核):①`lumos code-loop blind-judge --template --missing > /tmp/<分支>-bj-1.json`(只印還缺第一盲判的段;不帶 `--missing` 會連已判過的格也印。超過 30 段會分份,stderr 會說共幾份,用 `lumos code-loop blind-judge --template --missing --part 2 > /tmp/<分支>-bj-2.json`… 各印一份、每份寫到各自的檔(同一個檔名會讓後一份蓋掉前一份)——印其餘份要帶同一個模式旗標,不然分份對不上;份數照還缺的算、寫回一份後會變,所以先把每一份都印出來,全部派完、全部收回才逐份寫回)②每份派一個全新的 sonnet 代理,派工詞只放那份材料與它自帶的作答格式,寫明不得讀表態檔與 `governance/code-loop/`、不准附你自己的答案(材料已附型錄那列的出處給它當依據)③`lumos code-loop blind-judge <結果.json>`④`code-loop check` 說作者與第一盲判對不上時,`lumos code-loop blind-judge --template --disagreements > /tmp/<分支>-bj-arb-1.json`(分份時同樣先把每一份都印出來,其餘每份各自的檔:`lumos code-loop blind-judge --template --disagreements --part 2 > /tmp/<分支>-bj-arb-2.json`…)再派全新代理,全部收回才逐份用 `lumos code-loop blind-judge <結果.json> --arbiter` 寫入。缺盲判、缺仲裁會擋;兩位盲判一致判沒照做(多數判作者沒照做)與三方各異(沒有多數,要人裁)只提醒並記帳(升擋前要人抽樣,見 [[Projects/Android寫法語意情境表態與盲判_計劃]] 的 REVISIT);盲判紀錄只在治理帳,寫錯撤不掉,同一格重跑不算數(整份都是已有的格會回 2),票面要重判只能等段材料變,確定寫對就用提醒後面附的 `lint-waive kt-situation:<段身分>` 關掉那段提醒。推 `HEAD:別名` 時每步加 `--branch 別名`。**情境題要引規格**(表態寫於生效日之後):作者答適用的列 `spec` 填 `Projects/<計劃>#S<n>`、`quote` 從那條逐字引至少 10 個實字,沒出處、計劃不在對應名單、引句對不上都擋;盲判材料頂層附 `specs`(派工詞照舊只放材料),盲判判適用時依它填 `spec`、引不到留空。作者答不適用而盲判引到存在的條款判適用會擋(捷徑擋:依那條重答或段放行),兩邊出處不同只提醒。規格沒寫就交人裁:在對話裡把要寫回的條款講給使用者,使用者同意後跑擋下訊息印的 `lumos situation-rule --seg … --row … --plan Projects/<計劃名> --clause "<條款>" --test <測試> --file <檔> --old "<原文>" --new "<壞法>" --consent "<使用者原話>"`(殺傷力驗證要真跑測試,放背景跑;兄弟寫法要多一行 import 才編譯得過就加 `--import "import <套件>.<名稱>"`,算不出主線分岔點加 `--diff <起點>..HEAD`,Android 的 run_cmd 要是 `:<模組>:test<Variant>UnitTest` 變體任務);寫回後提交計劃、重答那一列引新條款、重跑表態(`--carry`)與代碼審留痕。沒有測試平台或沒有計劃的專案,出口是段放行。
+diff --git a/skills/lumos-code-loop/reference.md b/skills/lumos-code-loop/reference.md
+index e727b3527..8fcfa4d45 100644
+--- a/skills/lumos-code-loop/reference.md
++++ b/skills/lumos-code-loop/reference.md
+@@ -35,28 +35,29 @@ description: 分支終審前執行代碼對抗審計 loop——pitfalls --diff 
+   3. ~~三道防污染自檢~~ ⛔ 隨植入停用(無植入即無污染面)
+   4. 派乾淨 reviewer + 抑噪紀律 + impact 鏡頭
+   5. 判讀:辯方殺假陽性 → 存活 max severity
+   6. 記錄 `canary record none`(disposal 版模板:carrier 帶 --findings-set/--folded-set/--accepted-set/--refuted-set(2026-09-09 起必帶)與 --finding-seat(生效日 `_FINDING_SEAT_SINCE` 起新開的代碼審迴圈必帶),
+      `loop next` 已泛型吐 `disposal_cmd`——★只換閘不換記帳式,disposal 恆卡「無處置帳」★)
+      → 問收斂 `loop status --disposal --spec <凍結 diff/patch> --repo <root>`(2026-08-08 起;舊帳沿舊閘)
+   7.(可選)mutation 冒煙補機械錨
+ 
+ ### 步驟 1 — 產 diff 文字檔並複製為工作副本
+ 
+-`review-package BASE HEAD` **或等價 `git diff -U10 BASE..HEAD` 重導向單檔**(僅需原生 git;review-package 是 superpowers 外掛的 git 薄殼,消費專案無外掛時走等價命令):
++用下面這行 `git diff` 重導向單檔(僅需原生 git)。不要改用 superpowers 外掛的 `review-package BASE HEAD`:它是 git 薄殼、不排除卷證資料夾,產出的副本會把前幾輪卷證包進去,跟凍結快照不是同一份材料:
+ 
+ ```bash
+-git diff -U10 <merge-base>..HEAD > /tmp/code-<topic>-diff.patch
++git diff -U10 <merge-base>..HEAD -- ':/' ':(top,exclude)governance/review-reports/' > /tmp/code-<topic>-diff.patch
+ cp /tmp/code-<topic>-diff.patch /tmp/code-<topic>-rN.patch   # 工作副本
+ ```
+ 
+ **副本對象 = diff 文字檔**(非 checkout 原始碼樹)。植入、審查、判讀全在此副本上操作;真代碼樹不動。
++排除卷證資料夾跟凍結快照同一組路徑規格(見下方〈一輪怎麼跑〉第 1 步):席位讀的是這份副本,不排除的話它照樣一輪輪長大,而且跟凍結快照不是同一份材料,席位引到副本裡的卷證段落時引句會錨不到。
+ 
+ 
+ 
+ ### 1 · 產 diff 工作副本
+ ```bash
+ cp /tmp/code-<topic>-diff.patch /tmp/code-<topic>-rN.patch
+ ```
+ 副本對象＝diff 文字檔(非原始碼樹);植入/審查/判讀全在副本,真碼不動。座標權威＝此 `-U10` 檔(pitfalls 用 `-U3`,`@@` 位移不同)。
+ 
+ ### 步驟 2 — 植 bug canary hunk
+@@ -597,21 +598,22 @@ canary hunk 的 file:line 必須落在**真改動集之外**(合成新 hunk 於
+ 
+ 指令速查:`lumos-project-notes` 的 `commands/06-代碼審與推送.md`。派工 prompt 與席位紀律見 `reference.md`。
+ 
+ ### 什麼時候用
+ - `lumos pitfalls --diff <merge-base>..HEAD` → `tier: high` 才走完整迴圈;`standard` 派一個審查員走循序(`--tier standard`,上限 3 輪);`light`/瑣碎改動可跳(commit 註明)。★同一份輸出的 `stack_questions_applicable`(這次改動觸發到的棧別效能檢核題)**跟 tier 無關**:有題就要在推送前表態,少一題 `code-loop check` 就擋(2026-09-09 表態閘,[[Projects/棧別提問表態閘_計劃]])。★
+ - pre-push 和 CI 對每個分支 ref 都叫 `code-loop check`:有資安登記時安全證據不合格(排最前、不看 tier)、合約測試紅、有適用題表態不完整、**這次改動帶進新的告警**、high 沒有 `lumos code-loop pass --loop <編號> --note` 或 `skip --note` 留痕、有 e2e 段時 Android 端到端驗收沒過或沒紀錄,六個獨立判定各自擋、各自出訊息(缺表態≠缺審查)。推 tag 時只跑安全證據那一道(`code-loop check --security-only`)。新增告警那道跟表態一樣不看 tier,誤報走 `lumos lint-waive <指紋> --note`(留痕、會被統計);整道關掉是 `LUMOS_SKIP_LINT_NEW`,細節見 [[Projects/新增告警閘_計劃]]。留痕與表態都綁當下版本,之後再改 code(簿記檔除外)就失效,要重跑(表態用 `--carry` 只答新題)。
+ - loop 編號 = `code-<主題>`。先 `lumos loop next <編號> --tier high --orchestrator claude|codex --spec <凍結 patch>` 拿「第幾輪、幾人、記帳範本」;首輪會印「主題既有節點」——近名或已翻案的先讀再開。
+ - 可先 `lumos testmap affected --diff …` 拿建議測試清單(要先 `testmap build` 過)。
+ 
+ ### 一輪怎麼跑
+-1. **凍結材料**:`git -c core.quotePath=false diff <merge-base>..HEAD -U10 > governance/review-reports/<編號>/rN-snapshot.patch`(★旗標讓中文檔名不被 git 跳脫成引號,同本 repo 各處 git 呼叫的慣例;處置閘資安席一步會讀這份檔的檔名與改動★);超過 1800 行拆開審或分給多席。`sha256sum` 留指紋。
++1. **凍結材料**:`git -c core.quotePath=false diff <merge-base>..HEAD -U10 -- ':/' ':(top,exclude)governance/review-reports/' > governance/review-reports/<編號>/rN-snapshot.patch`(★旗標讓中文檔名不被 git 跳脫成引號,同本 repo 各處 git 呼叫的慣例;處置閘資安席一步會讀這份檔的檔名與改動★;**排除整個卷證資料夾**:前幾輪的卷證(含前幾輪的快照)已經暫時提交在分支上,不排除的話每一輪的快照把前幾輪的快照整份包進去、一輪大一倍,超過代管平台單檔 100 MiB 就推不上去;卷證是紀錄不是碼,不必送審;`top` 標記讓從子資料夾執行也排得對,[[Projects/卷證壓縮存放與凍結排除卷證_計劃]];已經長大的舊輪快照照 SKILL.md〈舊輪快照怎麼壓〉);超過 1800 行拆開審或分給多席。`sha256sum` 留指紋。
++   **凍結前先查卷證資料夾**:`git -c core.quotePath=false diff --raw --diff-filter=d <merge-base>..HEAD -- ':(top)governance/review-reports/'` 對卷證資料夾這次新增或改動的每支檔印一行「:舊模式 新模式 … 狀態 路徑」(只改內容的既有檔也印;`--diff-filter=d` 去掉刪除)。新模式不是 100644 就停下(100755 可執行、120000 符號連結、160000 子模組,含只改內容的既有可執行檔與符號連結;看那一欄就好);副檔名像程式也停下(不分大小寫;參考 scripts/lumos 的 `_NODEHOME_CODE_EXTS`,它沒列 .rb、.bat、.cmd、.zsh、.pl 這類、也認不出沒有副檔名的腳本,這一半是人判斷,拿不準就當成程式)。停下就把那支檔搬出卷證資料夾再凍——快照排除卷證之後,夾帶在卷證裡的程式不會出現在快照裡、沒人審。不要改用只印新建與模式變動的摘要選項:它看不到只改內容的既有可執行檔與符號連結。
+    **先表態**(2026-09-09 起,派審查員之前做;`skip` 也要先表態):`lumos pitfalls --diff <merge-base>..HEAD --dispositions-template --carry > /tmp/disp.json`,把 status 留空的那幾題填成 `satisfied`(附 `evidence`:`path:line` 或 `test:<名>`)/`na`(附 `reason`,≥10 個中文字)/`todo`(附 `issue: Issues/<名>` 與 `reason`)/`tension`(★張力,2026-09-09 起★:這題的做法跟鄰居不同——你刻意沿用既有寫法、或刻意改用建議做法——不要塞進 `na`;附 `chosen`(existing|suggested)、`existing`(既有寫法的 `path:line` 清單,1–20 項)、`hazard`(隱患)、`suggestion`(建議改法),選 suggested 再附 `evidence`。pitfalls 印了「可能撞」、或樣板那題帶 `hint`,就是在提醒你考慮這個值。合法的 tension 不擋,`check` 會印成 ⚠ 讓人裁;單源 [[Projects/兩席相反時端出張力_計劃]]),再 `lumos code-loop dispositions /tmp/disp.json`(推 `HEAD:別名` 時加 `--branch 別名`)。未觸發的題工具已自動記「未觸發」,不用碰。派工鏡頭會把這份表態附進派工單——審查席反駁的就是這些答案;席位若抓到「對得上某未觸發題」的問題,`lumos code-loop recall-miss <題目id> --note "<一句>"` 記一筆(累積 3 次列「觸發太窄候選」)。工具只驗證據存在(檔案/行號在被推送的樹裡、測試名在樹裡整字找得到、Issue 存在且 open/doing),不驗答案對不對。(例外:`java-concurrency`、`swift-concurrency`、`sql-transaction`、`sql-nplus1`、`cs-data`、`node-data`、`java-data` 這七題的 satisfied,寫表態時工具另在本機算「破壞測試背書」存進記錄,沒有背書就在推送前印一行提醒、不擋;補法見 lumos-project-notes 寫合約那節,[[Projects/併發與效能表態要合約背書_計劃]])
+ 2. **派審查員**:Agent、sonnet(★Codex 編排時的完整做法(點誰、唯讀怎麼開、版本差異)★:**單源見 lumos-design-loop `templates.md` §3 ④,不在此複述**——2026-09-06 起把原本抄在這裡的一整段搬走:版本行為一變就要改三處,而那正是散文載規則會漂的老問題。外家席換 `claude -p`;首輪 `lumos loop next <編號> --tier … --orchestrator codex`)。standard 循序只派一位;多席不同鏡頭(正確性 / 併發與資源 / 邊界與輸入 / 合約與圖譜一致)只在 high 的多席編制(記帳與問閘見步驟 6-7;2026-08-25 甲裁後多席也走處置閘)。**每個分級都多派一席「架構對齊」**(不佔人數):只判「這寫法跟專案既有的一不一樣」——`pitfalls --diff` 會吐同層最像的對照檔與慣例 skill,派工用 `templates.md` §7.6;引入第二種做法或跨層直呼才算 major,風格偏好不列。**high 另必派一席「資安」**(不佔人數,2026-09-11 d6):站攻擊者那邊只看能被利用的洞,派工用 `templates.md` §7.8,席名寫 `資安-<模型>`。★問閘會擋★——定錨 high 的代碼審,整個迴圈沒有資安席出席、它的報告 sha 對不上、或它看過的檔沒涵蓋最後一版的凍結 patch,`loop status --disposal` 判不過(生效日 2026-09-12;單源 [[Projects/代碼審資安席_計劃]])。★`code-loop pass` 寫入前讀這個迴圈的凍結判定,判定沒過也擋★([[Projects/留痕驗過審查_計劃]]);`loop next --tier` 要照 `pitfalls --diff` 算出的分級給——第一筆定成 standard,這個迴圈就不會要求資安席。★圖譜鏡頭(2026-08-29 起每席都附;2026-09-01 d9 截錄;★2026-09-03 起改由 hook 機器附★——手貼 0 執行的結構因是「跑指令→讀→貼」落在編排者身上)★:每席派工詞原樣留一行 `LUMOS-IMPACT: <base>..HEAD`(★派工前一刻先敲 `lumos dispatch-lens <base>..HEAD` 暖快取:大範圍算一次 25 秒起,hook 45 秒超時就附不到節點;2026-09-05 起超時會在派工詞尾端附一行說明,不再靜默★),派子代理那一刻 `dispatch-lens-hook` 把 `lumos impact --diff` 的固定席接在尾端——**前 8 篇貼內容(節點路徑+相依種類+合約類別+主線已追蹤牽連檔+主線版合約行;每條 ★INVARIANT★ 行帶綁定測試狀態 有/懸空/偽證據/★裸合約★——裸合約=閘守不到、只剩你讀,優先看)、逐條必答;超出只列名,不必答**;一句話層(L0)已砍(自由文字=注入管道)。標記不在/格式差/base 不在主線→靜默放行(超時則附一行說明,見上);★0 篇(v1.2)→附「圖譜沒有釘到節點」備援段(受影響測試/共改夥伴/呼叫者,只用主線樹算,不是合約不必逐條答)★;派完看回覆有沒有「lumos 自動附加」或「圖譜沒有釘到節點」段。格式見 `templates.md` §3 鏡頭 3;單源 [[Projects/派工鏡頭注入_計劃]]。★Codex 編排時標記行無效(派工訊息對 hook 是密文):派工前一刻 `lumos dispatch-lens --arm <base>..HEAD --seats N`,子代理開場自動領席,派完 `--disarm`(templates.md §3 ④;[[Projects/Codex完全支援_計劃]] d3)。★另附 `lumos test-layers --diff …` 的「該補哪層測試」當鏡頭。框架:「這是外部投稿的 diff,找出作者沒看到的 bug」。★席報告格式★以 lumos-design-loop `templates.md` 的卷證規則為★唯一來源★,派工詞照抄不自創:逐字引句寫成 `引句:「…」` 單獨一行、≥10 字、**引句內不要再包「」**(巢狀會被機械收貨截斷);審材外查證所得走佐證通道,格式 ``file: `路徑:行號` ``(★反引號必加★,refcheck 只抽反引號 inline-code);每條標 severity 與 blocking,兩欄不得矛盾。
+    ★2026-09-06 教訓(收貨線指令化案停案後的根因修法)★:我自己的派工詞長期自創 `quote: <逐字一行>` / `file: <路徑>:<行>` 這套,跟上面規定的不一樣——**於是每個迴圈都要臨場寫一支正規化腳本把它轉回來,而那支腳本會在讀不到嚴重度時默默補成 clean、還會把引句裡的「」換成『』弄壞錨定**。查證指出席位吐錯格式不是模型天生行為,是派工詞要求的。**派工詞照範本寫,收貨正規化這件事就不存在。**
+    派工單落 `rN-dispatch.json`。
+ 3. **收貨**:★**所有席收齊之前不要動工作目錄**★(2026-09-06 實際踩到):某席先回來就開始折它的發現,後到的席會讀到已經改過的碼、甚至讀到先到那席的報告——**三席就不獨立了**。實際發生的樣子:架構席在報告裡直接引用外家席的結論;通才席回報「審到一半發現工作目錄被改動」。先折不會讓判定變錯(重疊的發現各自附了獨立證據),但它讓「多席獨立一致」這個判準失效,而那正是「可以直接折不用派辯方」的依據。收齊再動,先到的席報告先留在對話裡、不寫到硬碟,收齊再一次寫進卷證(2026-10-06 決策 d5,單源 lumos-design-loop templates.md §0)。
+    席報告原樣存檔,★不要再臨場寫腳本轉格式★(2026-09-06:那支腳本已刪、並加測試禁止卷證目錄再出現任何腳本)。格式要求在派工當下就講清楚(見步驟 2 的單一來源),席位交來就該是對的;**真的交來格式不對,退回該席重寫,不要自己動手改它的報告**——編排者改席報告等於改證據(2026-09-09 起唯一例外=`lumos report-normalize --write` 的純格式搬移,界線見下一段;其他一律退回)。記帳寫側硬擋:審查席記帳必附報告、帳面不得低於報告宣告最高;讀不到任何 `severity:` 獨立宣告行會 rc2 擋下,那時就是退回重寫的時機。★2026-09-09 起「沒正規化」也擋(審查有沒有用記帳 S1/S4,規則三條同 design-loop 步驟 4:檔首一行檔級 severity、每條 finding 恰一行獨立 `severity: <值>`、驗收輪留舊項不留 severity 字樣;引句/blockquote/圍欄/總結句不算):`lumos report-normalize <席報告>` 不帶 --write 先看差在哪、決定要不要退回;`--write` 只准做純格式搬移(行內/標題/列表式的等級搬成獨立行、補檔級行=最高值;不補值、不改等級、不碰引句)——跟「不改證據」的界線就在這:動的是宣告放在哪一行,不是宣告了什麼;轉不了的它印行號,那就退回該席。「報了幾條」由機器從正規化後的報告數進 `reported`,`--findings` 不得多於它。★可疑席(引句大面積錨不到、答得空泛)的 findings 不准直接丟——先機械重現(跑得出來才撈回),直接丟曾兩次誤殺真問題。`lumos quote-check <席報告> --spec <凍結 patch>`、`lumos refcheck <席報告> --repo <根>`、`lumos seat-check <席報告> --dispatch <rN-dispatch.json>` 同設計迴圈;錨不到的不採信。不設 findings 上限,但泛泛而談的席報告要升級或重派。
+ 4. **判讀與辯方**:★**席位給的「觀察」和「判準」要分開驗**★(2026-09-07 實際踩到):席位常常「量到的數字對、但該怎麼算才算過這件事講錯」。實例:某席指出「同一支 hook 連打兩次預算會累加超標,7+7=14 vs 天花板 10」——**數字對**,但它給的判準「兩次相加要小於天花板」**錯**,因為那個函式回傳的是「還剩多少」不是「每段配額」(第一段拿 7 只用 3,第二段拿 4,最壞總耗 7,從不超標)。**照錯的判準硬改,會做出更複雜而且沒解決真問題的東西**——我第一版就是照它改,改完再測數字沒動。所以:先自己重現它量到的現象(那通常是對的),再自己想一遍「什麼條件才算過」,不要把它的判準當結論。
+    severity 以「會做出錯的行為 / 破壞合約 / 資料損壞」為 major 以上;存活 ≥major 的低共識條目派辯方(2026-09-30 起預設同門 opus;要另一家視角才派 Codex `codex exec --sandbox read-only`;不可用退 opus 並於 note 註記偏離。`scripts/external-seat.sh`(Gemini)只當備援、其 ≥major 不算否決票——2026-08-23 裁)反駁,要附 file:line 才能降。辯方只殺 code 層假陽性,業務層留人。**high 缺外家辯方(替補也湊不齊)**:不硬擋(Enzo 2026-08-22 裁,成本考量),但收斂結論要降級成「單家族視角下未發現」、留痕 note 寫明缺席,外家未派時問閘(`--disposal`)**不會**提醒(外家是條件席,缺席不算異常;測試釘住不印),這個措辭要編排者自己照做;問閘只在其他席位異常時轉述當輪;全史核對用 `loop status --roster`。diff 碰到綁了 `[test:]` 的 ★INVARIANT★ 節點:**那些綁定測試會被自動真跑**(2026-08-22 起機械化,不靠自律)。★2026-09-07 起分兩條路(人裁)★:高風險走 `code-loop check`,紅/懸空/方法名不合法就**擋**推送;低風險 pre-push 直接呼叫 `lumos bound-tests --advisory`,紅了**印出來、記帳,但不擋**——不選「低風險也擋」是因為擋下去最可能的結果不是人去修測試,是人改走 `--no-verify`(零留痕)。跑不了要 `--skip-bound-tests --note`(或 `bound-tests --skip --note`)留痕。★紅了是要修測試,不是補審查留痕★:補一筆 `code-loop pass` 修不好一支紅掉的測試。
+ 5. **修與釘**:真問題修進真碼;每個 bug 先寫一條「現場成立 + 翻紅」的測試再修(先紅後綠);修完可續談「發現那條的席」驗收這一條,但收斂前仍派全新席掃 delta 回歸。
+ 6. **記帳**:★多席同輪時,處置清單(--findings-set/--folded-set/--accepted-set)只掛**一席**(彙整全輪 findings),其餘席只記 --severity/--findings/--report——處置閘看到同輪兩筆帶處置清單就擋,且帳本不能撤銷,只能換編號重記(2026-08-24 第三次踩)★。`lumos canary record none --loop <編號> --round rN --auditor <席> --severity … --findings … --findings-set/--folded-set/--accepted-set/--accept-reason … --refuted-set <id=理由串|none> [--intake <rN-intake.md>] --report … --snapshot … --spec <patch> --reviewed <sha256> --scope-lines … --tokens <該席 tokens> --wallclock-min <該席分鐘>`。每個發現都有去向,blocker 只能折。★2026-09-09 起載體席必帶 `--refuted-set`(編排者機械重現不到、沒折也沒放行的;none=0 條;非 none 帶 --intake,id 要在 intake 重現表同一列整字出現並有 HIT/MISS 字樣;id 不得同時在 findings-set)——缺了 rc2,而且被擋會留 blocked 事件在治理帳★。★生效日(`_FINDING_SEAT_SINCE`)起新開的代碼審迴圈,載體另必帶 `--finding-seat <id>=<席名>`(每條發現含重現不到的各一席;席名是同輪已入帳那一席的 `--auditor`、不帶輪次,所以載體最後記)★。
+diff --git a/skills/lumos-design-loop/templates.md b/skills/lumos-design-loop/templates.md
+index 813e1063f..125114244 100644
+--- a/skills/lumos-design-loop/templates.md
++++ b/skills/lumos-design-loop/templates.md
+@@ -226,22 +226,22 @@ severity 判準（major＝會做出錯的行為、破壞合約或損壞資料；
+    - 提示要prior時仍填原兩欄且各至少十字：why_failed寫前次實際涵蓋／未涵蓋與證據界線，關係未知就具體寫缺什麼，不編造前次修錯；new_approach寫本輪具體補法與待驗／保留案例。文字過檢查不證關係或修法有效。前次問題殘留／再現不自動等於修補造成退化；regression_set仍按第6步與本節收貨規則填，不因同類就列入。類別不同或關係未判定也不降severity、不丟發現，新席照原規則獨立查證完整改動。
+    - 保留候選從固定版本的修補函式、直接呼叫者與受影響合約選：考慮正常、邊界、錯誤與相鄰呼叫路徑，只挑能指出行為來源且與修補相關的案例。每組至少留一項保留候選；無適用者留具體原因供新席核對，不捏造測試，也不表示已驗無回歸。純文字修正沿用可重放使用場景，不硬套產品測試。
+    - `preserve`確認為修前正常，須有可核對的固定修前版本成功證據；修前已失敗、未跑、不能載入或不穩定者，保留候選／未判定與原因，不能說修補回歸。修後分開記「原問題修復結果」與「各保留案例結果」，不可只因repair通過就把整組記成功。不新增自動修前執行機制，也不把 `unaffected` 的人工理由當保留成功證據；列在既有fixed路徑tests中的測試仍照原制驗修後綠。
+    - **分開驗修補與重構**：區分直接修補、必要配套與非必要清理／重構；可獨立時先保存僅修補與必要測試的完整可執行固定版本，驗repair及preserve，再保存重構版驗受影響的相同preserve。必要重構先行時先驗重構前後保留行為，再驗修補；拆不開則記原因與合看路徑，不拼混合版本，不以不能載入的半成品當回歸。每個點留完整提交、涵蓋組與本節第6步證據指標；順序不是因果證明，測試／設定／環境變更沿用未判定規則。
+    - 中間點可用暫時本機提交；推前仍按一功能一提交整理，最後可一起PR，不因此增加輪數。壓提交或換基底後按原規則重新固定派工版本與留痕，歷史中間結果不可挪成新版本通過。新席從完整改動核對作者分類，不以分類排除檔案。
+    - **高風險保留案例驗抓錯能力**：同根因反覆修補、共用邊界被改或懷疑保留斷言只報綠時，挑一項有需求／合約或已確認行為來源的相關小錯誤，記觸發與選擇理由；不每輪遍歷全程式。執行前查核實際端點斷線／替身、測試身分與可重置夾具，記非敏感證據；worktree只隔離檔案，不隔離資料庫／服務。無法安全隔離就不執行、記未判定。只在隔離副本套錯誤，錯誤版不作產品提交。
+    - 沿第6步固定完整產品與測試來源、輸入／預期／環境、實際載入證據及原文→改文指紋；固定可控亂數、時間、順序，每次重置等同夾具狀態，預先安排原版綠→錯誤版目標行為斷言紅→還原原版綠，還原後驗載入／快取，任一步不成立就未判定，不反覆重跑洗綠。語法、載入／收集失敗、超時、未跑、不穩定或無關紅燈不算有效偵測。等價／無效錯誤或未到達路徑記不適用／未判定；相關錯誤仍綠只證此案例未偵測此錯誤，不指控產品已壞或全套無效。補案例／斷言後用同一錯誤再驗上述對照，保留原結果。
+    - 有真實既有合約／配方才沿既有 `guard kill` 入口；逐筆核對版本、配方ID、測試來源、狀態、weak與真正斷言，總rc或killed標記不能代替。weak=true一律不算本次有效偵測，記原因、排除弱因後固定重驗；未提交筆記的試跑仍非正式背書。真正失敗內容取既有runner原始報告／必要完整節錄，記來源與逐筆綁定；只有截斷摘要、原始報告取不到就未判定。已有人工probe另按第6步記實際版本與錯誤，不挪為原配方執行或合約背書，不反推新合約、不新建執行器。命令與輸出只保留必要非敏感內容，保存前遮罩秘密／個資並記範圍；不能安全保留可核對證據就未判定。這只回答所驗版本與小錯誤，未證無其他回歸，不改既有閘或輪數。
+    - 新席取得待驗行為、案例與來源，不讀上輪席報告或作者因果結論；獨立核對選例是否足夠，可補案例。編排者的配對不限制新席範圍，材料仍計入原1800行總量，完整改動與上下文不被案例清單取代。
+ 
+-1. **固定兩端**：起點取上一輪派工單的 `base_commit`；終點取修補已提交後的完整提交碼。上一輪已跑 fix-check 時，用它 JSON 結果的 `base`、`head` 核對這兩端，並保留結果檔。但派工單與修正紀錄可能共用錯誤起點，兩者一致不是獨立證明；另核對上一輪凍結快照的生成範圍／版本留痕，確認起點是那一輪實際被審的提交，必要時以固定範圍重生審材核對內容。只對上檔名、快照SHA或兩份相同base不算完成。缺少可核對的版本來源時，binding 記 `before_provenance: undetermined`、保留原因與所比較的兩個實際提交，不稱已確認修前版本、不據此歸因修復回歸。派工單不完整、多份互相矛盾、結果沒有這兩欄或起點不同時，先釐清；不能猜 `HEAD~1`、改用最新分支名稱或把材料不可得當空差異。fix-check 的未執行項也一併保留，不把前置失敗說成測試已跑。
+-2. **產生兩版差異**：用已核對的兩個固定提交，執行 `git -c core.quotePath=false diff --no-ext-diff --no-textconv --no-color --no-renames --binary --full-index -U10 "<修前完整提交碼>" "<修後完整提交碼>" --`，stdout 存到下一輪的 `rN-repair.patch`。檢查命令成功才使用材料；不要以 merge-base 取代修前版本，也不要按作者的修正紀錄挑檔。這份差異含兩版之間全部已提交變動，不是自動判出的「只有修復」。
++1. **固定兩端**：起點取上一輪派工單的 `base_commit`；終點取修補已提交後的完整提交碼。上一輪已跑 fix-check 時，用它 JSON 結果的 `base`、`head` 核對這兩端，並保留結果檔。但派工單與修正紀錄可能共用錯誤起點，兩者一致不是獨立證明；另核對上一輪凍結快照的生成範圍／版本留痕，確認起點是那一輪實際被審的提交，必要時以固定範圍重生審材核對內容（重生時用第 2 步同一組排除卷證資料夾的路徑規格）。只對上檔名、快照SHA或兩份相同base不算完成。缺少可核對的版本來源時，binding 記 `before_provenance: undetermined`、保留原因與所比較的兩個實際提交，不稱已確認修前版本、不據此歸因修復回歸。派工單不完整、多份互相矛盾、結果沒有這兩欄或起點不同時，先釐清；不能猜 `HEAD~1`、改用最新分支名稱或把材料不可得當空差異。fix-check 的未執行項也一併保留，不把前置失敗說成測試已跑。
++2. **產生兩版差異**：用已核對的兩個固定提交，執行 `git -c core.quotePath=false diff --no-ext-diff --no-textconv --no-color --no-renames --binary --full-index -U10 "<修前完整提交碼>" "<修後完整提交碼>" -- ':/' ':(top,exclude)governance/review-reports/'`，stdout 存到下一輪的 `rN-repair.patch`。檢查命令成功才使用材料；不要以 merge-base 取代修前版本，也不要按作者的修正紀錄挑檔。這份差異含兩版之間排除卷證資料夾後的全部已提交變動，不是自動判出的「只有修復」。排除的是審材差異裡的歷史卷證，目的是不讓差異把前幾輪卷證（含前幾輪快照）整份包進去、一輪大一倍，不是把東西歸類成紀錄而免審：被排除的每支檔仍照第 5 步逐檔列進 binding 的 `archive_only`，清單用同兩個固定提交跑 `git -c core.quotePath=false diff --raw "<修前完整提交碼>" "<修後完整提交碼>" -- ':(top)governance/review-reports/'` 取（不用整條分支範圍，也不濾掉刪除——被刪的卷證檔同樣在差異裡、同樣要列）；卷證資料夾裡出現新模式不是 100644 或副檔名像程式的檔（刪除那行的 000000 不算）時，那支檔不排除、照第 5 步列進必讀材料（用另一條只指那支檔、同兩個固定提交的 diff 補進材料）。
+ 3. **留來源**：建立 `rN-repair-binding.json`，記 `before_commit`、`after_commit`、兩端 `git rev-parse "<提交碼>^{tree}"` 的樹碼、`patch_sha256`、上一輪派工單與 fix-check 結果檔的位置及 SHA-256（沒跑則記未執行）、`ancestry`（`git merge-base --is-ancestor` 的 rc0/rc1；其他退出碼是查詢失敗）、`attribution_limits`。指紋用讀檔 bytes 計算；派下一輪時再核對一次，版本與材料不符就重做。另在 intake 保留本輪 fixed/unaffected 路徑的說明，不能讓它代替完整差異。 squash/rebase前保存仍可取回的兩端完整來源：使用可取回的受保護ref、Git bundle或完整來源封存，記取回入口與指紋。增量bundle須記前置commit及閉包取得入口；从空物件庫、無共享物件或alternates實際取得前置後verify並fetch，核對commit、tree與必要blob。完整來源壓縮包須逐檔核對blob與mode並重建tree，不能代答提交血緣，還要有可取回的完整commit入口。版本碼、patch或單獨bundle verify不是完整來源可還原的證明；前置不可得就保持未判定，不要求每輪產巨大完整歷史封存。
+ 4. **說清歸因界線**：非祖先版本、換基底、合併其他工作或無法分離的測試／設定變更，都列在 `attribution_limits`。祖先關係成立也不表示中間只有修復；空差異只表示兩棵樹沒有內容差異，不能宣稱無回歸。這一階段不自動拼裝混合版本或推論原因。
+ 5. **供應上下文**：原始完整分支改動與完整兩版差異仍可讀。先核對完整改檔清單；產品碼、技能來源、測試、設定與決策變更都要在實際閱讀材料中。純歷史卷證、產生的測試log或二進位封存可歸檔不重讀，但要在 binding 逐檔列 `archive_only` 及理由；不能只按目錄前綴排除，更不能把卷證目錄中的可執行檔當紀錄。若另產 `rN-repair-review.patch`，其路徑、指紋與涵蓋檔也列在 binding，並保留原差異供查核。將實際必讀修補差異、完整改動、必要的固定版本完整函式／呼叫者、受影響合約、測試與設定變更列入派工單 `materials`。正文上下文用 `git show "<固定提交碼>:<檔案>"` 查，工作目錄只供找線索。沿用既有固定圖譜鏡頭；不把上一輪席報告或作者的因果結論供給新席。每席實際閱讀總量（派工词、操作規則／技能、完整改動、修補差異、必要附錄、搜尋輸出及重複補讀）超過 1800 行就拆範圍或分席，不能只計新差異，也不能把同一批全部材料原樣丟給每席卻說已拆分。資安席對最後完整快照的覆蓋規則仍照原制。
+ 
+ 
+ 6. **核對同一案例**：收貨時，每條 finding，以及三問中「原問題已修復／正常路徑仍成立」的每個行為主張，都用下列同一份證據紀錄；零 finding 也不能省略正向主張的依據。可引用同一個原始紀錄，無需複製內容。這是審查員獨立查證後的輸出，不是編排者預先提供的答案。
+    - `claim`：finding ID 或具體被驗的行為；`input`、`expected` 及合約／需求出處。兩版題目、夾具或預期不同，先說明差異，不以各自綠燈判已修好或無退化。
+    - `case_source`：實際測試、probe及夾具的固定版本或內容指紋；必要的版本適配記適配內容與界線。指紋相同只證內容相同；仍須確認斷言與輸入真的等價。
+    - `before`／`after`：各記實際命令、工作目錄、實際載入產品版本的查核方式與結果、相關環境前提、退出碼、實際執行／跳過狀態與行為觀測，連到原始輸出。命令中寫了版本、路徑或測試名稱不等於實際載入已核對；語言／工具無法證明載入來源時保留未判定。環境紀錄只留相關非秘密資訊，不抄整份環境變數。
+    - `comparison`／`attribution`：先判是否能比較，再判能否歸因。題目不同、未執行、收集失敗、缺檔、超時、環境不可比或不穩定結果都不能當產品行為失敗；寫未判定與原因，不反覆重跑直到變綠。即使有可比的綠→紅，若區間混入其他可達變更且原因未由既有中間提交或其他可核對的隔離證據釐清，只說區間出現退化，修復歸因維持未判定、不列 regression_set。不新增回退執行器，不自動回植測試或拼混合版本。
+diff --git a/skills/lumos-project-notes/commands/06-代碼審與推送.md b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+index 12a3c2b7e..d5c809c4e 100644
+--- a/skills/lumos-project-notes/commands/06-代碼審與推送.md
++++ b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+@@ -1,16 +1,17 @@
+ # 06 代碼審與推送(分支要推之前)
+ 
+ | 情境 | 指令 | 結果怎麼讀 | 不用它會怎樣 |
+ |---|---|---|---|
+ | 「這批改動風險多高?要不要過審?」 | `lumos pitfalls --diff <merge-base>..HEAD` | `tier: high` → 要過對抗代碼審(`lumos-code-loop` skill),其中必派一席資安席(templates.md §7.8,問閘會擋;工具鏈本 repo:資安席只看三類,見 templates.md §7.8〈工具鏈三類〉;消費專案照舊);standard 派一位審查員加架構對齊、每筆記帳帶 `--round`,light 只派架構對齊席(單源 `lumos-code-loop/SKILL.md`),但**同一份輸出列出的「觸發到的效能檢核題」不看 tier,推送前每題要表態**(下一列)。輸出末段「[架構對齊]」列每支改動檔同層最像的既有檔當對照,逐問三件事(分層依賴 / 命名錯誤處理 / 有沒有第二種做法)——派審查員時一併附上 | pre-push 自己會算,high 沒留痕就擋 |
+ | 「這次改動觸發了幾題效能檢核,要先交代」(〈收尾順序〉第 4 步:放行、回頭重讀、改筆記、壓提交都做完才表態) | `lumos pitfalls --diff <範圍> --dispositions-template --carry > /tmp/disp.json`(填 status 留空的題:satisfied 附 evidence `path:line`/`test:<名>`、na 附 reason、todo 附 issue+reason、tension 附 chosen/existing/hazard/suggestion——這題的做法跟鄰居不同、兩席相反時用,不擋、check 印 ⚠ 交人裁;樣板帶 `hint` 的題就是候選)→ `lumos code-loop dispositions /tmp/disp.json [--branch <推送目的分支>]` | 未觸發的題工具已自動記「未觸發」;寫入綁當下版本,改碼後重跑樣板加 `--carry` 只答新題;審查席抓到未觸發題的問題 → `lumos code-loop recall-miss <id> --note` | `code-loop check` 擋(缺表態≠缺審查,訊息分開);`.lumos/config.json` 的 `stack_questions.gate` 可設 all/high-only/off |
++| 「卷證資料夾裡某輪快照太大(記帳時提醒大於 50 MiB),推不上去」 | `lumos loop evidence-xz <舊輪快照> [--repo <根>]`(順序照 lumos-code-loop SKILL.md〈舊輪快照怎麼壓〉:多審一輪、判定輪就是那一輪時先暫時提交並帶 `--note` 重凍、壓、再壓提交) | 只收帳上記成快照、不在最新一輪、也不是現行判定檔判定輪的檔;壓成同資料夾 `<p>.xz`、解回指紋等於帳上才刪原檔;帳格式不變,處置閘與回放在原檔不在時解壓再驗;不收的一律 rc2、處理中出錯 rc1 | 新凍結指令排除整個 `governance/review-reports/`,快照不再一輪大一倍 |
+ | 「審完了/決定不審,要留痕才能推」 | 先 `lumos loop replay <編號> --freeze --spec <凍結 patch> --repo <根>`,再 `lumos code-loop pass --loop <編號> --note "<審了什麼>"`(有審查帳就必帶編號,工具驗判定;宣告了 Kotlin 或 C# 測試平台的專案記通過前會先做選擇點預判,不跑測試:缺紀錄先跑 `lumos choice-kill` 再 pass,存活先處置並提交);不審走 `lumos code-loop skip --note "<為什麼不審>"` | 留痕綁當下版本;之後再改 code(簿記檔除外)就失效,要重跑。合併請求合進主線時,主線的檢查也認合進來那一側的留痕——條件是分支合併前先跟上主線(合過主線、重記留痕)、合併提交本身不手改;不然主線那邊照擋,要補審或補記 | pre-push 與 CI 都擋 |
+ | 「我現在推得上去嗎?」 | `lumos code-loop check [--diff … --at-sha … --branch …]` | OK/BLOCKED + 原因,六個獨立判定:有資安登記時安全證據不合格(排最前、不看 tier;沒登記的專案輸出不變)→ 有 e2e 段時 Android 端到端驗收沒過或沒紀錄(不看 tier)→ 受波及合約綁的測試紅(高風險擋;低風險 pre-push 帶 `--bound-tests-advisory` 只提醒)→ 有適用效能檢核題表態不完整(不看 tier)→ 這次改動帶進新的告警(不看 tier)→ high 無審查留痕。不帶旗標是序列早退(先中的先報);帶 `--keep-going` 每一道都判完、每道擋下各印各的,最後多一行 `LUMOS-BLOCKS: <種類,…>`(`--json` 多一個 `blocks` 清單) | pre-push 對每個分支 ref 都呼叫它(2026-09-09 起無條件;2026-10-14 起認得 `--keep-going` 的版本就帶上,一次看到這個 ref 的全部原因) |
+ | 「推送被『碰到的筆記裡有指不到真測試的綁定』擋下」 | 照它印的改法修那篇筆記(改成真的測試名;測試已刪寫 `[test-gone:名稱]`;作廢的條目把綁定移走)再推;擋不擋看 `.lumos/config.json` 的 `note_shape.test_refs`(沒設是 warn 只提醒、設 block 才擋),只關這組設 warn;誤擋單次 `LUMOS_SKIP_NOTE_SHAPE=1`(留帳) | 碰到的筆記整篇都要乾淨,舊行上的也算;簽出的不是推送終點、或測試檔與設定有沒提交的改動時只提醒、交給 CI | 指不到的 `[test:]` 是假的守衛,讀的人會以為有測試守著 |
+ | 「推送被 Room 守衛擋下(Android 專案改了 Room 資料庫或 DAO)」 | 照擋下訊息每一條補:升級路徑(`Migration`/`AutoMigration`)、這一版的結構檔(重新編譯後提交 `schemas/<類別>/<版本>.json`)、升級測試(`MigrationTestHelper`)、改到的 DAO 方法用真的 Room(記憶體資料庫)寫測試;手動跑 `lumos room-guard --diff <範圍>` | 升級那半跟主線分岔點比:只存在分支上的版本怎麼改都不擋;DAO 那半只看這次改到的方法,mock 那個 DAO 的測試不算;型別轉換、判不出的升級寫法、`exportSchema = false` 只提醒。只鬆 DAO 那半設 `.lumos/config.json` 的 `room_guard.dao: warn`、整道只提醒 `room_guard.gate: warn`、純快取資料庫列進 `room_guard.allow_destructive`;確定誤擋單次 `LUMOS_SKIP_ROOM_GUARD=1`(留帳) | 升級缺路徑在使用者手機上閃退或清空資料;DAO 只用 mock 測,SQL 寫錯也照綠 |
+ | 「推送被『資安護欄的證據不合格』擋下,哪一條缺什麼?」 | `lumos security evidence [--commit <sha>] [--json]`(唯讀,跟 `code-loop check` 那一道同一支判定) | 逐條列必驗集合(active 資安護欄)的整體判定、最先要修的代碼與每份證據的判定;沒有資安登記就印「這一道不判」 | 只看到擋下不知道是哪一份證據、哪一個欄位不合格 |
+ | 「資安護欄的例外、變弱或改成只提醒,要人核可才算數」 | 產生要簽的那一筆 `lumos security approvals payload <type> <target> --signer <principal> --expires-on YYYY-MM-DD --out <檔>`(釘金鑰另帶 `--key <principal>=<公鑰檔>`;例外、人審、修訂、考量、工具清單的內容從 HEAD 那個提交算,要先提交;target:例外 `<護欄 id>#<排序後的 covers_kinds>`、人審 `<護欄 id>#<種類>`、修訂 `<護欄 id>\|<decision_ref>`;考量另帶 `--outcome risk_accepted\|not_applicable`(到期上限照它分 30／180 天)、壓制另帶 `--reason`、內容不從提交算的可用 `--content-file <JSON 檔>`、`--commit <sha>` 改用別的提交算)→ 自己用 `ssh-keygen -Y sign -n lumos-security` 簽 → **在你自己的終端機** `lumos code-loop security-approval-add <檔>` 接進核可鏈(要照抄當場的確認碼);驗整條鏈 `lumos security approvals verify` | 追加前用同一支驗證函式驗過「整條鏈加這一筆」才寫入;非互動或只有一端是終端一律擋(只管這一支指令);鏈跟主線分岔、金鑰已撤或過期、核可日早於前面的筆都不算數 | 手改例外內容(雜湊對不上)閘門照樣不認;繞過這支指令直接把自己簽的一行寫進核可檔,閘門分不出來——依信賴原則屬範圍外(計劃 d19),不要這樣做;把 payload 輸出轉存成檔會多結尾換行、簽章對不上(用 `--out`) |
+ | 「資安護欄靠故障翻紅當證據,要寫背書」 | 先照 `guard kill` 那一列跑過殺傷力配方,再 `lumos code-loop security-backing <護欄 id> [--supersede]` 把這一版的背書寫進 `docs/.security-backing.jsonl` 並一起提交 | 背書綁程式版本;背書後再改程式就失效、要重跑 | 故障證據判 `backing_missing`,推不上去 |
+ | 「送審或記通過前,先看這次改動帶進哪些新告警」 | `lumos lint-new --diff <merge-base>..HEAD`(`--all` 列全部) | 跟推送前新增告警閘同一套判定、不寫治理帳;退出碼 1 擋、0 乾淨或刻意不查(狀態 no-config=專案沒宣告檢查工具,沒有任何類別被機器檢查,派審時照 3 在派工詞寫明,不套用「機械已查的類別席位不報」)、3 沒檢查到(不算乾淨;原因可能是工具沒裝,也可能是改到的檔沒被任何報告涵蓋——整專案宣告檔 `.lumos/lint-project.json` 的命令(例:C# 建置)交了涵蓋清單而那支檔不在裡面,輸出與 `--json` 的 `uncovered` 會點名);`--json` 另有 `suppressed_new`(這次新增、被程式內註記關掉的告警,只提醒不擋);`code-loop pass` 記通過前也會跑這道 | 送審或記通過之後才在推送前被新增告警閘擋下,改完要重審、重記通過 |
+ | 「表態裡有 Android 情境題(kt-situation),推送前說要盲判」 | `lumos code-loop blind-judge --template --missing > /tmp/<分支>-bj-1.json`(只印還缺第一盲判的段;超過 30 段分份,其餘份用 `lumos code-loop blind-judge --template --missing --part 2 > /tmp/<分支>-bj-2.json`…、每份各自的檔,先把每一份都印出來、全部收回才逐份寫回;作者與盲判對不上時改用 `lumos code-loop blind-judge --template --disagreements > /tmp/<分支>-bj-arb-1.json` 印仲裁材料,分份同樣先全部印出來、其餘份用 `lumos code-loop blind-judge --template --disagreements --part 2 > /tmp/<分支>-bj-arb-2.json`…,全部收回才逐份用 `--arbiter` 寫入) | 印不含任何表態的段材料給沒看過表態的代理判 `{applies, followed}`,材料頂層附這次對應計劃的驗收條款(`specs`),判適用的列依它填 `spec`、引不到留空;判完記回治理帳;推送前表態那一道會核盲判紀錄,作者答不適用而盲判引到存在的條款判適用就擋(依那條重答或段放行),兩邊出處不同只提醒 | 表態說照做、程式其實沒照做,只有作者自己說了算;答不適用就不用引規格變成捷徑 |
+ | 「情境題答適用卻引不到計劃條款,推送前擋下要人裁」 | 先在對話裡把要寫回的條款講給使用者,同意後 `lumos situation-rule --seg <段> --row D-<n> --plan Projects/<計劃名> --clause "<條款>" --test <測試> --file <檔> --old "<原文>" --new "<壞法>" --consent "<使用者原話>"`(擋下訊息印好骨架;殺傷力要真跑測試,放背景跑;換成兄弟寫法要多一行 import 才編譯得過就加 `--import "import <套件>.<名稱>"`(可重複,工具不猜套件);repo 算不出主線分岔點時加 `--diff <起點>..HEAD`;Android 的 `run_cmd` 要是 `./gradlew :<模組>:test<Variant>UnitTest --tests '*{method}'`,頂層 `test` 或 `YOUR_MODULE` 佔位會在跑之前被擋) | 把這一段換成同一列另一種寫法、綁的測試必須在斷言上紅(沒有弱證據)才把條款寫回計劃〈驗收條款〉並記治理帳;之後提交計劃、重答那一列引新條款、重跑表態(`--carry`)與代碼審留痕 | 規格沒寫的需求被 AI 用常識猜掉,人的決定沒進規格、也沒有會紅的測試守住 |

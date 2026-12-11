@@ -1,0 +1,162 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/卷證壓縮存放與凍結排除卷證_計劃.md b/docs/lumos-toolchain-knowledge/Projects/卷證壓縮存放與凍結排除卷證_計劃.md
+index 082a4794a..536f73b36 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/卷證壓縮存放與凍結排除卷證_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/卷證壓縮存放與凍結排除卷證_計劃.md
+@@ -170,21 +170,21 @@ REVISIT:2027-06-30 把〈回退〉腳本跟共用解壓核心的判法再逐條
+ |---|---|---|---|
+ | S1 | 假 repo 一筆帳列,快照原檔刪掉、旁邊放用 lzma 壓的正確 `.xz`;另一份把解壓後內容改一個位元組再壓;第三份原檔與 `.xz` 都不在 | 第一份判 ok;第二份判 mismatch;第三份判 unreadable、第二欄是帳上路徑(不帶 `.xz`) | Debian 套件庫格式:壓縮索引也要列未壓縮內容的指紋,驗的是解壓後內容(https://wiki.debian.org/DebianRepository/Format);設計:沒壓過的卷證遺失時訊息不變 |
+ | S2 | 原檔內容正確、`.xz` 是隨便的位元組 | 判 ok,壓縮檔沒被開 | 設計:原檔在就只讀原檔,現有卷證行為零變化 |
+ | S3 | 輸出上限常數調成 4 MiB 跑這一組(不用真的 512 MiB):1 GiB 全零用 preset 6 壓成的 `.xz`(用 LZMACompressor 分塊餵,不一次配置 1 GiB);64 位元組、檔頭宣告 256 MiB 字典的 `.xz`;正確 `.xz` 砍掉最後 100 位元組;正確 `.xz` 後接垃圾;後接四個零位元組;兩個串流串接;舊式 .lzma 改名 `.xz`。前兩份另用 tracemalloc 量(量的是 `tracemalloc.get_traced_memory()` 的尖峰,不量行程記憶體) | 七份都判 unreadable、不丟例外、第二欄是 `.xz` 路徑;前兩份尖峰都低於門檻 64 + 4 + 2 + 1 = 71 MiB(記憶體上限 + 輸出上限 + 兩塊各 1 MiB + 1 MiB;這是測試門檻、不是真實上界,見〈實務隱患〉資源);沒有上限保護時前者尖峰超過 1 GiB、後者約 256 MiB,都至少是門檻的兩倍,測試才量得出上限有沒有作用 | 編排者重現 2026-12-11:preset 6 的 64 MiB 全零、輸出上限 4 MiB、照計劃讀法尖峰 14.04 MiB(字典 8 MiB 在內);64 位元組、宣告 256 MiB 字典的檔尖峰 256.07 MiB,memlimit 64 MiB 時丟「Memory usage limit exceeded」;lzma preset 6 壓 1 GiB 全零得 156,316 位元組;r1 邊界席實測補零、雙串流、.lzma 的行為;Python 官方文件 max_length、memlimit、FORMAT_XZ、unused_data(https://docs.python.org/3/library/lzma.html) |
+ | S4 | 原檔路徑是資料夾/無讀權限/斷掉的符號連結,旁邊各放正確 `.xz`;原檔不在、`<p>.xz` 是資料夾;帳上路徑含 NUL,用帶 `.resolve()` 的 prov_path(同 `_nogo_snapshot_rows` 那支)呼叫 `_prov_read` | 五種都判 unreadable、不丟例外;「無讀權限」那種先斷言原檔真的讀不了(`open` 丟 PermissionError),以 root 執行時讀得到就跳過這一種 | 設計:只有「不存在」才退到壓縮檔;prov_path 求值、開檔與解壓都在 try 裡;實測 `Path('/tmp/a\0b').resolve()` 丟 ValueError |
+ | S5 | 兩輪、定錨 high、第一輪有資安席的假代碼審迴圈(第二輪是判定輪),第一輪快照裡有一行含 `\xff` 位元組、有 CRLF 換行;先跑處置閘存輸出;把第一輪快照壓成 `.xz`、刪原檔,重跑;另一份迴圈有兩筆資安席帳列:A 的快照涵蓋判定輪全部檔、報告被改過(指紋不符),B 的快照只涵蓋一半、報告正常 | 前置斷言:兩次輸出都含 `[disposal] 資安席: ✓` 那一行;第二次跑之前原檔不存在、`.xz` 存在;那筆資安席帳列的 snapshot_path 就是被壓的那份。然後兩次 `[disposal]` 各行與離開碼逐字相同、不丟例外。A、B 那份判資安席 ✗、列出 B 沒看過的檔 | 設計:讀法換了、判定不變;解碼與現行 `read_text(errors="replace")` 同義;對照只掛在報告與快照都 ok 的列上,同現行 `seen` 只由 `good` 累加 |
+ | S6 | 報告原檔刪掉、旁邊放正確 `.xz`;收貨紀錄同樣做 | 兩者都判 unreadable | 設計:後援只放在快照鍵,報告與收貨紀錄的讀者太多,壓縮指令不收 |
+ | S7 | 同 S5 的迴圈(第一輪有資安席帳列,所以第一輪快照在凍結閉包裡),第一輪快照壓縮後提交,跑 `loop replay --freeze`;另一份壓縮檔改動未提交;再一份原檔換成斷掉的符號連結、旁邊的 `.xz` 已提交 | 前置斷言:原檔不存在、`.xz` 存在、閉包含這條路徑。前者 rc0、files 鍵為原路徑、sha256 等於帳上 snapshot_sha256(也等於原內容)、git_blob 等於 `git rev-parse HEAD:<p>.xz`;後兩者 rc2 擋,斷鏈那份的訊息講的是原檔、不是 `.xz` | 設計;既有凍結前置「卷證要已提交且與 HEAD 一致」的規則延伸到壓縮檔;files 的 sha256 照現行抄帳上指紋;判「不存在」跟快照純讀同用 `os.path.lexists` |
+ | S8 | 兩輪的迴圈、第一輪有資安席帳列(第一輪快照才在 golden 的 files 裡),先凍結(原檔都在,判定輪是第二輪),再壓第一輪快照、刪原檔,跑回放;另把解壓內容改一字再壓;再一份把 golden 的 rows 改壞一列;再一份把 rows 的一個元素改成 null;再一份在 golden 的 files 加一條不在任何列 snapshot_path 的報告路徑 | 前置斷言:golden 的 files 含第一輪快照的帳上路徑、回放時原檔不存在而 `.xz` 存在。第一份不報「凍結檔被動」;第二份報;第三份回放 rc1;第四份完整性檢查那一步不丟例外;第五份那條路徑照舊直接算指紋(不去找 `.xz`) | 設計:回放驗的是內容指紋,存放形式換了不算被動;改壞內容照舊要紅;rows 壞照現行判紅 |
+ | S9 | 兩輪迴圈第一輪記過的 3 MB 文字快照;壓完再跑一次;另一份先放好正確 `.xz` 再跑 | 產生 `.xz`、解回指紋等於帳上、原檔消失;第二次 rc0、印已壓過、`.xz` 位元組不變;第三份只刪原檔;治理帳在第一次與第三份各多一筆 gate 為 design-loop、kind 為 evidence-xz、nodes 是那個迴圈編號的事件,第二次不多 | 實測 2026-12-11:主線 61,025,471 位元組的快照壓成 2,010,880 位元組、6.6 秒,解壓 0.17 秒、sha256 相同 |
+-| S10 | 卷證資料夾外的檔;資料夾內經符號連結的檔;`x.patch.xz`;沒被帳記過的檔;被記成報告的檔;被記成收貨紀錄的檔;最新一輪引用的快照;引用它的迴圈有一列缺 round 鍵;現行 verdict.json 判定輪的快照;verdict.json 是符號連結;verdict.json 內容不是合法 JSON;verdict.json 缺 all_row_shas;verdict.json 的 rows 有一個元素不是字串;迴圈編號含 `/` 的帳列引用的快照;上限常數調小後超過上限的檔;帳上記過但內容已改的檔;另有一筆帳列只用 spec_path 引用它、result_sha256 是 64 個 0;另有一筆只用 spec_path 引用它、沒有 result_sha256;另有一筆只用 spec_path 引用它、result_sha256 是清單;有第二個硬連結的舊輪快照;原檔在、旁邊已有解回指紋不等的 `.xz`;原檔不在、`.xz` 解回指紋不等;原檔與 `.xz` 都不在(帳上記過的路徑) | 每一種都 rc2、資料夾內沒有新增或刪除任何檔、原檔與已有的 `.xz` 位元組不變;只用 spec_path 引用的三種:指紋不同那一種訊息講「材料指紋跟快照指紋不同」,沒記與不是字串兩種講「這列沒記快照指紋」 | 設計:只收讀側會後援、而且壓了讀得回來的檔;判不出判定輪、硬連結這類情形保守拒絕;判定檔合法只有既有 `_codeloop_pass_read_verdict` 那一個定義,rows 由壓縮指令自己再驗 |
++| S10 | 卷證資料夾外的檔;資料夾內經符號連結的檔;`x.patch.xz`;沒被帳記過的檔;被記成報告的檔;被記成收貨紀錄的檔;最新一輪引用的快照;引用它的迴圈有一列缺 round 鍵;現行 verdict.json 判定輪的快照;verdict.json 是符號連結;verdict.json 內容不是合法 JSON;verdict.json 缺 all_row_shas;verdict.json 的 rows 有一個元素不是字串;迴圈編號含 `/` 的帳列引用的快照;上限常數調小後超過上限的檔;帳上記過但內容已改的檔;另有一筆帳列只用 spec_path 引用它、result_sha256 是 64 個 0;另有一筆只用 spec_path 引用它、沒有 result_sha256;另有一筆只用 spec_path 引用它、result_sha256 是清單;兩筆只用 spec_path 引用它(各在另一個迴圈)、前一筆 result_sha256 對而後一筆是 64 個 0;同一輪快照列之後兩筆拆包列、前一筆對後一筆不對;同一輪兩筆拆包列、前一筆不對後一筆對;有第二個硬連結的舊輪快照;原檔在、旁邊已有解回指紋不等的 `.xz`;原檔不在、`.xz` 解回指紋不等;原檔與 `.xz` 都不在(帳上記過的路徑) | 每一種都 rc2、資料夾內沒有新增或刪除任何檔、原檔與已有的 `.xz` 位元組不變;只用 spec_path 引用的六種:指紋不同的四種(含三種「兩筆裡只有一筆不對」)訊息講「材料指紋跟快照指紋不同」,沒記與不是字串兩種講「這列沒記快照指紋」 | 設計:只收讀側會後援、而且壓了讀得回來的檔;判不出判定輪、硬連結這類情形保守拒絕;判定檔合法只有既有 `_codeloop_pass_read_verdict` 那一個定義,rows 由壓縮指令自己再驗 |
+ | S11 | 注入讀原檔丟 OSError;注入壓縮丟 MemoryError;注入記憶體驗證失敗;注入 `_write_bytes_atomic` 丟 OSError;注入落盤(`os.fsync` 或 `fcntl`)丟 OSError;注入「寫完從磁碟讀回」的指紋不符;另注入刪原檔丟 OSError;另一次給兩個檔,一個注入寫入 OSError、一個沒被帳記過;另一次把 `_IS_WIN` 設成真、讓開資料夾丟 PermissionError | 前六種都原檔在、沒有 `.xz`、沒有 `*.tmp-wlf`、rc1;刪原檔失敗那種 rc1、原檔與 `.xz` 都在、`.xz` 解回指紋等於帳上;兩個檔那次總離開碼 1;`_IS_WIN` 那次沒開資料夾、rc0、`.xz` 在、原檔被刪 | 設計;沿用既有原子寫入的「失敗刪暫存檔」,其餘由指令自己刪剛寫的 `.xz`;落盤做法見 https://lwn.net/Articles/667807/ ;Windows 開不了資料夾見 https://bugs.python.org/issue43095 |
+ | S12 | 50 MiB 整與 50 MiB 加 1 位元組的報告各記一次 | 前者不印、後者在標準錯誤印提醒;兩次都寫進帳、離開碼相同 | 代管平台文件:超過 50 MiB 警告、超過 100 MiB 擋(https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github) |
+ | S13 | 測試 repo:主線一個提交;分支提交一支程式檔與一份卷證快照,再照技能文件的凍結指令(從子資料夾執行)產快照;另讀 templates.md §3.1 第 2 步那行、reference.md 寫到 /tmp 的工作副本那行、SKILL.md 凍結前檢查那條指令、`_disposal_security_step` 抓不到檔名時的擋下訊息 | 新快照只有那支程式檔的差異段;修補差異那行、工作副本那行與擋下訊息帶同一組排除;凍結前檢查那條帶 `--raw`、範圍與卷證資料夾路徑規格,技能文件裡不再出現 `--summary` | 實測 2026-12-11:這個 repo 最近 30 個提交,不排除時 2,653 支檔、約 120 萬行新增;排除卷證資料夾後 392 支檔、約 5.6 萬行,排除後的檔名清單裡卷證資料夾 0 筆;r2 合約席實測不帶範圍的 `git diff --summary` 只看得到工作樹變動;r3 邊界席與收貨重現:`--summary` 看不到只改內容的既有 100755 檔與改指向的符號連結,`--raw` 印得出 `:100755 100755 … M` 與 `:120000 120000 … M` |
+ | S14 | 上限常數調成 1 MiB;內容剛好 1 MiB 與 1 MiB 加 1 位元組的兩份 `.xz` | 前者 ok、後者 unreadable | r1 邊界席縮小版實測:剛好等於上限能讀完、加一判超限 |
+ | S15 | 讓 `import lzma` 失敗(把 sys.modules 裡的 lzma 設成 None),對只剩 `.xz` 的快照跑留痕;跑壓縮指令;跑 `lumos --help` | 第一個 unreadable、第二欄是 `<p>.xz`、讀取函式本身沒有往標準錯誤印字;第二個 rc2 且訊息講明缺 lzma;第三個 rc0 | Python 官方文件:lzma 依賴編譯時的 liblzma;設計:只在函式內匯入 |
+ | S16 | 在卷證資料夾放一支 `r1-snapshot.patch.xz.123-abcd1234.tmp-wlf` 與一支 `r1-snapshot.patch.restore-tmp`;在圖譜資料夾放一支 `x.md.123-abcd1234.tmp-wlf`;跑 `git check-ignore` | 卷證資料夾那兩支判被忽略;圖譜資料夾那支不被忽略 | 既有先例:`.gitignore` 已有只限卷證資料夾的 `governance/review-reports/**/*.err` |
+ | S17 | 兩輪迴圈(第二輪是最新一輪),帳尾再補一筆同編號、不帶輪次的規格閘留痕(kind 是 spec-gate)與一筆結局帳列,對第二輪快照跑壓縮;另一份帳把某一輪的輪次改成 `__x`;再一份讓第一輪的列在第二輪之後又出現一筆;再一份把一列的輪次改成 null;再一份在帳中間插一行壞 JSON | 第一份 rc2、訊息講「最新一輪引用」、不動任何檔;中間三份 rc2、訊息講帳的輪次有問題;壞行那份 rc2、訊息帶壞行行號、不動任何檔 | 設計:讀帳照 `_canary_ledger_scan`(篩法同凍結端 `_loop_review_row`,輪次 null 判壞列),分輪錯誤照 `_disposal_round_groups` 的擋下;壞行照處置閘與 `_codeloop_pass_rows` 傳 `bad=` 給 `_canary_ledger_rows` 的辦法 |
+ | S18 | 三輪迴圈,現行 verdict.json 判定輪是第三輪,rows 裡塞足帳列原文讓整份大於 256 KB;對第一輪快照跑壓縮 | rc0、產生 `.xz`、原檔被刪 | 編排者核對(r3 再確認):壓縮指令直接叫的 `_codeloop_pass_read_verdict` 用 `_retro_read_bytes(path, limit=None)`,預設 `_RETRO_MAX_BYTES` 是 256 KB;r2 合約席量到現有最大的判定檔 108,098 位元組 |
+ | S19 | 兩輪迴圈、第一輪有資安席;只有第一輪時凍結(判定輪是第一輪)並提交;再記第二輪帳(快照用排除卷證的指令產)、不提交,對第一輪快照跑壓縮;把第二輪卷證提交後帶 `--note` 重凍;再跑壓縮;再跑回放 | 第一次壓縮 rc2、訊息講判定輪要先重凍;重凍 rc0、判定輪是第二輪;第二次壓縮 rc0;回放前斷言第一輪原檔不存在、`.xz` 存在、新判定檔的 files 含第一輪快照;回放 rc0 | r2 通才席:重凍要求閉包每份檔已提交;既有重凍要帶 `--note` 的規則 |
+ | S20 | 兩輪迴圈;第一輪除了把整份快照記成 snapshot_path 的一列,另有兩列各自 snapshot_path 記自己那一包、spec_path 記整份快照、result_sha256 等於整份快照的 sha256;對第一輪快照跑壓縮 | rc0;原檔不在、`.xz` 在、解回位元組等於原內容;兩份分包位元組不變、旁邊沒有 `.xz`;快照純讀用那個指紋讀回 ok | 2026-12-11 實壓秘密掃描分支第 3–5 輪快照被拒:帳上那幾輪只有資安席把整份記成快照,其餘各席是拆包審的列;技能文件〈記帳〉「拆包審時 `--snapshot` 填該席那一包、`--reviewed` 填整份」 |
+diff --git a/governance/anchor-baseline.json b/governance/anchor-baseline.json
+index db705419f..85d69e79f 100644
+--- a/governance/anchor-baseline.json
++++ b/governance/anchor-baseline.json
+@@ -1,22 +1,22 @@
+ {
+   "version": 1,
+   "anchors": {
+-    "scripts/test_lumos.py": "2f62de2d69bc73962fb4f258ed7db030035af18e6338001bce0fb6e8526731f2",
++    "scripts/test_lumos.py": "f99d12550bb9095df892b7a776400bcdfc5ace55c85d86a2659eed77e30b67ac",
+     "scripts/test_autonomous_loop.py": "d7f2b030e6c54d4061b39bf3e185c78691c6b4ab1dc7b933439fc841a7f95052",
+     "scripts/hooks/pre-commit": "fe862788786f29c8272c59599cc626f9c1be40ebec40abe8af8222432cfc9208",
+     "scripts/hooks/pre-push": "5028288abd0b870ec5224b0d4add1457885d5a5de27a9bea0a0f2ff227778d20",
+     "scripts/hooks/post-commit": "c0ec92bcab278cadce95626ddd5f1769f85a17afa7ac3842190a5a535e702f72",
+     "scripts/hooks/claude/dispatch-lens-hook.py": "d98b0885badfcb2a3faa7a591299f7f2f52d0b32570ea4354bf0efbe7fd96de9",
+     "scripts/hooks/claude/lumos-entry-hook.py": "1d706f888f4123e4877d47f65af4a90c14124aff31923e96a7726d16912fa89c",
+     "scripts/hooks/claude/impact-hook.py": "0b99f5ba558fc1429ad9e199edbc9191ceaf52e4a0003f23689739754f0bc20d",
+     "scripts/hooks/claude/check-graph-sync.py": "52ffdddec59d7fb72e9465d447b01fabe21c621b8148c26420e28a7445fb5b0c",
+     "scripts/hooks/claude/ci-status-hook.py": "df425dd105ba43e77ce07c22db3025432fd5c1dbb11cfbba4a4895f856e0ee83",
+     "scripts/hooks/claude/memory-sweep.py": "9a110293588dd05a4be535aea9ab654048663aa048a099f5ccd89e3323957d0e",
+     "scripts/hooks/claude/bypass-ask-hook.py": "656529581b2c220c97da69a5ef2de623a320452dc5393ca280df8400c35694a9",
+     "scripts/hooks/claude/_hookevent.py": "1c67b421309088c46d7b99f3f9e75c3ef4ad7207cb05894826e80dfb84e579bc",
+     "scripts/hooks/claude/stop-lint-hook.py": "947aa26417e3108e261960637c48957d2aa98cf4f859b1d309c3278faad4a9d3",
+     "scripts/hooks/claude/_hookshared.py": "057d332803d0098ff552e7bd56566e226d9ed1de44e0945c2ac53bcee3a12a5c"
+   },
+-  "approved_at": "2026-12-11T12:42:57+08:00",
+-  "note": "卷證壓縮補拆包審:test_lumos.py 改 t_evidence_xz_cmd_rejects_out_of_scope(只用 spec_path 的拒絕案例從一種拆成三種)、新增 t_evidence_xz_cmd_split_pack_spec_rows_accepted。編排者依使用者『無人值守,你代簽』『啟動無人值守』授權代簽,待使用者複核"
++  "approved_at": "2026-12-11T13:00:31+08:00",
++  "note": "卷證壓縮補拆包審代碼審第 1 輪折入:t_evidence_xz_cmd_rejects_out_of_scope 補三個「兩筆裡只有一筆不對」的拒絕案例。編排者依使用者『無人值守,你代簽』『啟動無人值守』授權代簽,待使用者複核"
+ }
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index d4bd45007..191235fe6 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -55633,21 +55633,21 @@ def t_evidence_xz_cmd_roundtrip_and_idempotent():
+     x3 = Path(str(p3) + ".xz")
+     x3.write_bytes(_evx_xz(p3.read_bytes()))
+     xb = x3.read_bytes()
+     r = run(v, "loop", "evidence-xz", str(p3), "--repo", str(root))
+     check("S9③原檔還在、.xz 已正確 → 只刪原檔(rc0、.xz 不變)",
+           r.returncode == 0 and not p3.exists() and x3.exists() and x3.read_bytes() == xb, (r.stdout + r.stderr)[-400:])
+     check("S9③只刪原檔那次也記一筆 evidence-xz 治理事件", _evx_gov_count(root, lid3) == 1, str(_evx_gov_count(root, lid3)))
+ 
+ 
+ def t_evidence_xz_cmd_rejects_out_of_scope():
+-    """[卷證壓縮 S10] 壓縮指令不收的二十三種情形一律 rc2、卷證資料夾不新增不刪不改任何檔;每種講出自己的原因。
++    """[卷證壓縮 S10] 壓縮指令不收的二十六種情形一律 rc2、卷證資料夾不新增不刪不改任何檔;每種講出自己的原因。
+     翻紅釘:逐條拿掉拒絕條件 → 那一種變 rc0 或原因字樣對不上。"""
+     import os
+     m = _load_lumos_inproc()
+     v, root = _evx_repo()
+     ev = root / "governance" / "review-reports"
+     u = _M1U
+     cases = []        # (名稱, 路徑, 原因字樣)
+ 
+     def add(name, path, why):
+         cases.append((name, path, why))
+@@ -55726,52 +55726,75 @@ def t_evidence_xz_cmd_rejects_out_of_scope():
+     s17b, _ = _evx_loop(v, f"code-evx-specn-{u}", ["r1", "r2"])
+     _evx_append(v, {"kind": "none", "loop": f"code-evx-specnx-{u}", "round": "r1", "auditor": "s9",
+                     "spec_path": str(s17b["r1"].relative_to(root))})
+     add("另有帳列只用 spec_path 引用、沒記材料指紋", s17b["r1"], "這列沒記快照指紋")
+     # 17c 只用 spec_path 引用、材料指紋欄不是字串
+     s17c, _ = _evx_loop(v, f"code-evx-specl-{u}", ["r1", "r2"])
+     _evx_append(v, {"kind": "none", "loop": f"code-evx-speclx-{u}", "round": "r1", "auditor": "s9",
+                     "spec_path": str(s17c["r1"].relative_to(root)),
+                     "result_sha256": [_evx_sha(s17c["r1"].read_bytes())]})
+     add("另有帳列只用 spec_path 引用、材料指紋不是字串", s17c["r1"], "這列沒記快照指紋")
++    # 17d 兩筆只用 spec_path 引用:第一筆材料指紋對、第二筆(另一個迴圈)不對——每一筆都要比,不能只比第一筆
++    s17d, _ = _evx_loop(v, f"code-evx-spec2-{u}", ["r1", "r2"])
++    _evx_append(v, {"kind": "none", "loop": f"code-evx-spec2xa-{u}", "round": "r1", "auditor": "s8",
++                    "spec_path": str(s17d["r1"].relative_to(root)), "result_sha256": _evx_sha(s17d["r1"].read_bytes())})
++    _evx_append(v, {"kind": "none", "loop": f"code-evx-spec2xb-{u}", "round": "r1", "auditor": "s9",
++                    "spec_path": str(s17d["r1"].relative_to(root)), "result_sha256": "0" * 64})
++    add("兩筆只用 spec_path 引用、後一筆材料指紋不同", s17d["r1"], "材料指紋跟快照指紋不同")
++    # 17e 同一個迴圈同一輪:快照列之後兩筆拆包列,前一筆對、後一筆不對
++    lid17e = f"code-evx-spec3-{u}"
++    s17e, _ = _evx_loop(v, lid17e, ["r1"])
++    for _i, _sha in ((2, _evx_sha(s17e["r1"].read_bytes())), (3, "f" * 64)):
++        _evx_append(v, {"kind": "none", "loop": lid17e, "round": "r1", "auditor": f"s{_i}",
++                        "spec_path": str(s17e["r1"].relative_to(root)), "result_sha256": _sha})
++    _evx_loop(v, lid17e, ["r2"])
++    add("同輪兩筆拆包列、後一筆材料指紋不同", s17e["r1"], "材料指紋跟快照指紋不同")
++    # 17f 同上但順序反過來:前一筆不對、後一筆對(只比最後一筆也要抓到)
++    lid17f = f"code-evx-spec4-{u}"
++    s17f, _ = _evx_loop(v, lid17f, ["r1"])
++    for _i, _sha in ((2, "f" * 64), (3, _evx_sha(s17f["r1"].read_bytes()))):
++        _evx_append(v, {"kind": "none", "loop": lid17f, "round": "r1", "auditor": f"s{_i}",
++                        "spec_path": str(s17f["r1"].relative_to(root)), "result_sha256": _sha})
++    _evx_loop(v, lid17f, ["r2"])
++    add("同輪兩筆拆包列、前一筆材料指紋不同", s17f["r1"], "材料指紋跟快照指紋不同")
+     # 18 第二個硬連結
+     s18, _ = _evx_loop(v, f"code-evx-hard-{u}", ["r1", "r2"])
+     os.link(s18["r1"], s18["r1"].parent / "hardlink-copy")
+     add("有第二個硬連結", s18["r1"], "硬連結")
+     # 19 原檔在、旁邊已有解回指紋不等的 .xz
+     s19, _ = _evx_loop(v, f"code-evx-xzbad-{u}", ["r1", "r2"])
+     Path(str(s19["r1"]) + ".xz").write_bytes(_evx_xz(b"something else\n"))
+     add("原檔在、已有的 .xz 指紋不等", s19["r1"], "指紋跟帳上不同")
+     # 20 原檔不在、.xz 解回指紋不等
+     s20, _ = _evx_loop(v, f"code-evx-xzonly-{u}", ["r1", "r2"])
+     Path(str(s20["r1"]) + ".xz").write_bytes(_evx_xz(b"something else\n"))
+     s20["r1"].unlink()
+     add("原檔不在、.xz 指紋不等", s20["r1"], "指紋跟帳上不同")
+     # 21 兩個都不在
+     s21, _ = _evx_loop(v, f"code-evx-gone-{u}", ["r1", "r2"])
+     s21["r1"].unlink()
+     add("原檔與 .xz 都不在", s21["r1"], "都不在")
+-    check("S10 前置:二十三種情形都造好", len(cases) == 23, str(len(cases)))
++    check("S10 前置:二十六種情形都造好", len(cases) == 26, str(len(cases)))
+     orig_cap = getattr(m, "_EVIDENCE_XZ_OUT_MAX", None)
+     for name, path, why in cases:
+         trees = (_evx_tree(ev), _evx_tree(root / "elsewhere"))
+         if name == "超過解壓上限":
+             m._EVIDENCE_XZ_OUT_MAX = 1000
+         try:
+             rc, out, exc = _evx_cmd(v, root, path, m=m)
+         finally:
+             if orig_cap is not None:
+                 m._EVIDENCE_XZ_OUT_MAX = orig_cap
+         check(f"S10 {name}:rc2、不動任何檔、原因講「{why}」",
+               exc is None and rc == 2 and (_evx_tree(ev), _evx_tree(root / "elsewhere")) == trees and why in out,
+               f"rc={rc} exc={exc!r} {out[-300:]}")
+-    # 規格二十三種之外的保守拒絕:另一個迴圈的帳把同一份快照記成別的指紋 → 不知道該信哪一個,不壓
++    # 規格二十六種之外的保守拒絕:另一個迴圈的帳把同一份快照記成別的指紋 → 不知道該信哪一個,不壓
+     s22, _ = _evx_loop(v, f"code-evx-twosha-{u}", ["r1", "r2"])
+     _evx_loop(v, f"code-evx-twoshax-{u}", ["r1", "r2"])
+     _evx_append(v, {"kind": "none", "loop": f"code-evx-twoshax-{u}", "round": "r1", "auditor": "s9",
+                     "snapshot_path": str(s22["r1"].relative_to(root)), "snapshot_sha256": "0" * 64})
+     trees = _evx_tree(ev)
+     rc, out, exc = _evx_cmd(v, root, s22["r1"], m=m)
+     check("S10 帳上同一份快照記了兩種指紋 → rc2、不動任何檔、講「不只一種」",
+           exc is None and rc == 2 and _evx_tree(ev) == trees and "不只一種" in out, f"rc={rc} exc={exc!r} {out[-300:]}")
+ 
+ 

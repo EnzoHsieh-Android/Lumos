@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-09
+updated: 2026-12-11
 self_audit: sonnet/2026-08-26
 about_code_stamp: claude/2026-08-30/be0e9557e400
 tags:
@@ -62,6 +62,13 @@ summary: |-
   WHY:[2026-11-02 [[Projects/留痕驗過審查_計劃]]]`_canary_ledger_rows` 加 raw_out 交回解碼原文,閉包指紋對原文算;篩法抽成 `_loop_review_row` 給凍結與 pass 共用,light 棘輪抽成 `_light_ratcheted` 給 loop next 與 pass 共用 [出處:本案設計審 r2 架構席] [因:不另起一套讀帳] [不選:pass 自己整本 read_text 切行]
   WHY:跑滿提示在還沒人裁、提示不是可以停時,記人裁那句前面先接 _CAP_WORLD_HINT(先上網查這條路的方向、至少兩個來源,結論附給人裁);要求情況的人裁之後,_cap_retro_fix_cmd 句尾接 _CAP_WORLD_FILL(擋下訊息、處置閘第八步、已有人裁提示、記完人裁的下一步、doctor、retro-stats 都經過它;記完人裁讀回帳上那筆判,不另讀時鐘,讀不動時照剛記的種類偏嚴判(不當成沒有人裁)——代碼審 r1 抓到另讀時鐘時今天的測試走不到要求那一支),accept-risk 與生效前的不印 [出處:[[Projects/跑滿後查世界方向_計劃]] 做法 1] [因:原本跑滿那一刻只叫人先記人裁,查方向排在人裁之後就沒有意義] [test:t_cap_hint_world_check_first] [test:t_cap_decision_world_fill_reads_ledger]
   REVISIT:2026-12-15 cmd_loop_cap_decision 記完人裁後讀帳失敗那一支,改成印 gov-bad 的原因與修帳出口(現在只照剛記的種類偏嚴判、不印原因;代碼審 code-跑滿後查世界方向 r3 架構 a1 放行)
+  WHY:長大的舊輪快照用 `lumos loop evidence-xz` 壓成同資料夾的 <快照>.xz、解回指紋等於帳上才刪原檔;帳格式不動(路徑照舊記原檔、指紋照舊是原內容的),讀側只有快照鍵在原檔不存在時才解壓後援,報告與收貨紀錄不後援、壓縮指令也只收「不被任何迴圈最新一輪與現行判定輪引用」的舊輪快照 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:推送單檔有上限,層層包進的快照會超過;刪掉又會讓凍結過的判定回放判佚失] [不選:Git LFS(檔不在版本庫物件裡,凍結判定記 HEAD blob 的前提不成立)、拆檔、改帳格式] [test:t_evidence_xz_cmd_rejects_out_of_scope]
+  WHY:壓縮指令遇到只用 spec_path 引用快照的帳列(拆包審:各席 snapshot_path 記自己那一包),那列的材料指紋 result_sha256 等於快照指紋才收,沒記、不是字串或不相等照舊拒絕 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]] 條款 S20;2026-12-11 實壓秘密掃描分支] [因:原本一律拒絕,拆包審的迴圈每輪只有資安席把整份記成快照,整份快照全壓不了,正好是這個功能要解的那種大檔] [不選:只用 spec_path 的列一律不管(那一席審的若是另一個版本,壓了之後沒有對得上的指紋可驗)] [test:t_evidence_xz_cmd_split_pack_spec_rows_accepted]
+  WHY:共用解壓核心 _evidence_xz_stream 有兩道上限(_evidence_xz_decompress 與 _evidence_xz_sha256 兩個出口都只叫它):輸出超過 512 MiB 立刻丟掉已累積的、解碼器記憶體 64 MiB 由 lzma 自己拒絕;串流後面不准有任何多餘資料(補零、第二個串流、垃圾,含剛好落在讀取邊界之後的),檔尾截斷與非 xz 容器一律讀不到;原檔「存在」(斷鏈、資料夾、沒讀權限都算)就只讀原檔 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:卷證是誰都能提交的檔,壓縮炸彈或後接資料不能讓閘吃光記憶體或讀到別的內容] [不選:只靠指紋擋(指紋驗之前已經解完)] [test:t_evidence_xz_rejects_bomb_truncated_trailing]
+  REVISIT:2027-06-30 查各迴圈實際最大的快照有多大:讀側(快照純讀與處置閘)把解開的快照整份解碼成文字再切行,峰值約為快照大小的 4.5 倍(代碼審 code-卷證壓縮存放與凍結排除卷證 r2 資源席實量 300 MiB 快照約 1.36 GiB),解壓上限只管解壓輸出、管不到這段放大;最大快照逼近 200 MiB 就改成逐行串流讀,否則把這行日期往後推
+  WHY:壓縮指令離開碼:0 成功、2 拒絕(什麼都沒動,訊息開頭「擋下:」)、1 已動手但失敗(可能留半套要人看,所以多檔時 1 優先於 2;訊息開頭「沒壓完:」,跟鄰居 cap-decision 寫不進去印「沒記到:」同一種分法);原檔逐塊讀、同一趟算指紋與壓縮,記憶體驗證與讀回驗證都邊解邊算指紋、不累積整份(不同時留原檔、壓縮結果、解回的三份);記憶體驗過才用原子寫入寫 .xz、檔與資料夾落盤(macOS 用 F_FULLFSYNC、Windows 略過資料夾)、再從磁碟讀回驗,全過才刪原檔,任何一步失敗刪掉剛寫的 .xz、原檔不動 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:刪原檔不可逆,主要保證是讀回驗過才刪] [不選:照鄰居指令只分 0/非 0(分不出「沒動」與「動了一半」)] [test:t_evidence_xz_cmd_keeps_raw_on_failure]
+  WHY:壓縮指令記的治理事件(gate design-loop、kind evidence-xz)歸在 LOOP_NOT_CLOSE_EVENTS「不算關門」,gov --stats 的「審查迴圈結案方式」分母也不算只有這種事件的編號;另有讀原始碼的守衛收集每一處記 design-loop 事件的種類字面值,新種類一寫進程式就要歸類 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]] 代碼審 r1 甲組] [因:壓的是還開著的迴圈的舊輪快照,算關門會把進行中的迴圈報成關了;原本只靠讀真實治理帳的守衛,第一次真用之後推送與 CI 才紅] [不選:只登記這一種(下一個新種類照樣漏);統計把所有不算關門的事件都排除(會改掉重凍事件的既有算法,另議)] [test:t_loop_close_kinds_source_literals]
+  WHY:讀側只有快照純讀會解 .xz;其他碰到舊輪快照的地方只改訊息:loop next 判「上次審的材料在不在」直接叫讀側的快照純讀 _snapshot_read(keep=False:邊解邊算指紋、不留內容),自己不開 .xz、不算指紋(原檔不在時,旁邊 .xz 讀得出來、且指紋等於帳上快照指紋才算在、講已壓縮存放;.xz 讀不出來——含不是一般檔案,例如具名管道——或指紋不符照舊判不在並照實講;帳上指紋只收非空字串,沒記或記了兩種時仍叫共用那支確認讀得出來,只講旁邊有 .xz、沒驗內容;代碼審 r2 邊界 C1、r3 架構對齊 C1 與邊界 C2)。開 .xz 來讀的地方(快照純讀、壓縮指令驗既有 .xz)都只用 _evidence_xz_open,它走既有的安全開檔函式 _regular_own_fd(不查擁有者、跟著符號連結走):不等待地開、再對開到的檔問是不是一般檔案,不是就當讀不出來(r3 邊界 C1;r4 架構對齊 C1 改走既有那支);資安席一步與引句檢查讀不到判定輪快照而旁邊有 .xz 時多講一句「這一輪的快照已壓縮存放、歸檔的舊判定不保證可回放」;回放發現快照被動、而凍結時記的 blob 是 xz 容器時,講取回的是壓縮檔要解壓 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]] 代碼審 r1 乙、丙組] [因:原本這幾處會把壓縮存放講成「不在了」「邏輯漂移」「可從版控史回復」,誤導下一步] [不選:資安席一步與引句檢查改去讀 .xz(計劃明定判定輪不壓、歸檔判定不保證可回放,擴大後援範圍要重議)] [test:t_evidence_xz_loop_replay_archived_verdict_hint] [test:t_evidence_xz_loop_next_broken_xz_not_compressed] [test:t_evidence_xz_loop_next_uses_snapshot_read] [test:t_evidence_xz_loop_next_ledger_sha_shapes] [test:t_evidence_xz_fifo_not_hang] [test:t_evidence_xz_open_uses_regular_own_fd]
 decisions:
   - content: 收斂用 tail-K 滑動窗(append 序最後 K 筆全 caught+clean/minor),非「每輪都得乾淨」;排序用檔案 append 序而非 ts
     id: d1

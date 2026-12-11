@@ -1,0 +1,182 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 170859300..b02796054 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -1323,36 +1323,48 @@ def _replay_git_blob(root, relpath, snapshot=False):
+         return None, f"{relpath} 還沒 commit 進版控"
+     work = _sp.run(["git", "-C", str(root), "hash-object", str(Path(root) / relpath)],
+                    capture_output=True, text=True, errors="replace")
+     if work.returncode != 0:
+         return None, f"{relpath} 讀不到({work.stderr.strip()[:80]})"
+     if head.stdout.strip() != work.stdout.strip():
+         return None, f"{relpath} 工作樹內容與 HEAD 不一致(先 commit 卷證再凍)"
+     return head.stdout.strip(), None
+ 
+ 
+-_XZ_MAGIC = b"\xfd7zXZ\x00"   # xz 容器檔頭六位元組(xz 檔案格式規格 2.1.1.1)
+-
+-
+ def _replay_blob_is_xz(root, blob):
+-    """回放訊息用:凍結時記的 git blob 是不是 xz 容器(看 blob 開頭六位元組)。只讀檔頭、讀完就關掉 git,大檔不整份讀進來;
+-    blob 不是字串、git 叫不起來或讀不到一律當不是(只影響訊息措辭,不影響判紅)。"""
++    """回放訊息用:凍結時記的 git blob 是不是 xz 容器(看 blob 開頭六位元組 _EVIDENCE_XZ_MAGIC)。只讀檔頭、讀完就關掉 git,大檔不整份讀進來;
++    blob 不是字串、git 叫不起來、讀不到或超過 _KILL_GIT_TIMEOUT(同檔讀 git 物件的鄰居用的逾時)一律當不是(只影響訊息措辭,不影響判紅)。
++    ★不管讀夠、逾時或出錯都先 kill 再收★(Python subprocess 文件:逾時後子程序不會自己結束;代碼審 r2 架構對齊 C1:原本沒有逾時)。"""
++    import select
+     import subprocess as _sp
+     if not isinstance(blob, str) or not re.fullmatch(r"[0-9a-f]{40,64}", blob):
+         return False
++    n, head = len(_EVIDENCE_XZ_MAGIC), b""
++    deadline = time.monotonic() + _KILL_GIT_TIMEOUT
+     try:
+         with _sp.Popen(["git", "-C", str(root), "cat-file", "blob", blob], stdout=_sp.PIPE, stderr=_sp.DEVNULL) as pr:
+-            head = pr.stdout.read(len(_XZ_MAGIC))
+-            pr.kill()
+-    except OSError:
++            try:
++                fd = pr.stdout.fileno()
++                while len(head) < n:
++                    left = deadline - time.monotonic()
++                    if left <= 0 or not select.select([fd], [], [], left)[0]:
++                        return False                  # 逾時:當不是
++                    piece = os.read(fd, n - len(head))
++                    if not piece:
++                        break
++                    head += piece
++            finally:
++                pr.kill()
++                pr.wait()
++    except (OSError, ValueError):
+         return False
+-    return head == _XZ_MAGIC
++    return head == _EVIDENCE_XZ_MAGIC
+ 
+ 
+ def _golden_rows_parse(vrows):
+     """判定檔(verdict.json / golden)的 rows → 每列解出的 dict 清單(順序不變);元素不是字串、解不出來(含巢狀過深)、解出來不是物件的列
+     放 None;rows 本身不是清單回 None。三處共用、攔同一組例外(代碼審 r1 架構對齊 C4:原本三種寫法各攔不同例外):
+     回放完整性檢查(略過 None 列)、回放重算(有 None 就判 golden 損壞)、壓縮指令判判定輪(有 None 就拒壓)。"""
+     import json as _j
+     if not isinstance(vrows, list):
+         return None
+     out = []
+@@ -1788,21 +1800,21 @@ def _evidence_xz_one(env, root, cwd, arg, by_loop, bad_by_loop):
+     if size > _EVIDENCE_XZ_OUT_MAX:
+         _say_block(f"{rel}:原檔超過解壓上限 {_EVIDENCE_XZ_OUT_MAX} 位元組,壓了讀側也讀不回來")
+         return 2
+     # 原檔逐塊讀:同一趟算指紋、(旁邊沒有 .xz 時)餵給壓縮器,記憶體裡不留整份原檔;壓縮結果先收成小塊、讀完才接成一份。
+     # 指紋不符照舊 rc2、什麼都不寫(只是壓縮的工夫白做了;那是「記帳後被改過」的少見情形)
+     import hashlib
+     h, n_raw, pieces, enc = hashlib.sha256(), 0, [], None
+     try:
+         if not has_xz:
+             if size > _EVIDENCE_XZ_PROGRESS_BYTES:
+-                print(f"壓縮中:{_out_clean(rel)}({size} 位元組,大檔要一兩分鐘,這段時間不會有別的輸出)", file=sys.stderr)
++                print(f"壓縮中:{_out_clean(rel)}({size} 位元組,大檔可能要幾分鐘,這段時間不會有別的輸出)", file=sys.stderr)
+             enc = lzma.LZMACompressor(format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64, preset=6)
+         with open(p, "rb") as f:
+             while True:
+                 chunk = f.read(1024 * 1024)
+                 if not chunk:
+                     break
+                 h.update(chunk)
+                 n_raw += len(chunk)
+                 if enc is not None:
+                     pieces.append(enc.compress(chunk))
+@@ -26839,25 +26851,42 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
+                 #  ——正好是我想避免的「遞一條死路給人」的反面)。
+                 # _vault_repo_root 是這個 repo 既有的那支(從 vault 往上找 .git),
+                 # 判定閘的卷證解析用的也是它,不另寫一份。
+                 # ★連 .resolve() 都要跟既有那支一致★(代碼審 r1 架構對齊席:
+                 # 判定閘的解析根寫的是 `Path(repo).resolve() if repo else _vault_repo_root(env)`,
+                 # 而 _vault_repo_root 自己也是回 resolve 過的。少一個 resolve 就是第二套規則。)
+                 _root = Path(repo).resolve() if repo else _vault_repo_root(env)
+                 _sp_abs = _under_root(_root, _sp)   # 共用的那一支(代碼審 code-規格閘不做節 r8 合5)
+                 # 舊輪快照可能已壓成只剩 <p>.xz(代碼審多半 spec_path 就是那一輪的快照;最新一輪沒記 spec_path 時這裡取到的是更早一輪):
+                 # 跟讀側同一支判法,原檔不在、旁邊 .xz 在也算在,文字模式另講已壓縮存放(卷證壓縮_計劃,代碼審 r1 通才 C1、邊界 C2)
+-                _sp_xz = _evidence_xz_sibling(_sp_abs) is not None
++                # ★只看 .xz 在不在不夠★(代碼審 r2 邊界 C1:0 位元組的 .xz、同名資料夾也會被講成已壓縮存放):用讀側同一支解壓
++                # _evidence_xz_sha256 驗過——讀得出來且等於帳上快照指紋(ok)才講已壓縮存放;帳上沒記這份的快照指紋(unverified)
++                # 只講旁邊有同名 .xz、沒驗內容;讀不出來(unreadable)或指紋不符(mismatch)照舊判不在。逐塊解、不累積整份
++                # (100 MiB 文字實量約 0.4 秒),只在原檔不在、旁邊有 .xz 時才跑;這段自己的例外一律當讀不出來,不拖垮整個 loop next。
++                _sp_xzp, _sp_xz = _evidence_xz_sibling(_sp_abs), None
++                if _sp_xzp is not None:
++                    try:
++                        _want = {r.get("snapshot_sha256") for r in rounds
++                                 if isinstance(r.get("snapshot_path"), str) and nfc(r["snapshot_path"]) == nfc(_sp)}
++                        _want = next(iter(_want)) if len(_want) == 1 and isinstance(next(iter(_want)), str) else None
++                        with open(_sp_xzp, "rb") as _xf:
++                            _got = _evidence_xz_sha256(_xf)
++                        _sp_xz = ("unreadable" if _got is None else "unverified" if _want is None
++                                  else "ok" if _got == _want else "mismatch")
++                    except Exception:
++                        _sp_xz = "unreadable"
+                 out["reviewed_spec"] = {"path": _sp, "round": _sp_rec.get("round"),
+-                                        "exists": _sp_abs.exists() or _sp_xz,
++                                        "exists": _sp_abs.exists() or _sp_xz in ("ok", "unverified"),
+                                         "is_latest_round": _sp_rec is rounds[-1]}
+-                if _sp_xz:
++                if _sp_xz is not None:
++                    out["reviewed_spec"]["xz"] = _sp_xz
++                if _sp_xz in ("ok", "unverified"):
+                     out["reviewed_spec"]["compressed"] = True
+         except Exception as _e:
+             # ★不要謊稱「沒記」★(代碼審 r1 外家否決席 minor):壞掉的帳(spec_path 是 list/dict)
+             # 會走到這裡,而文字模式接著會印「帳上沒記這個迴圈在審什麼」——那是假話,
+             # 使用者分不出「真的沒記」和「記了但工具讀不動」。rc 不變,但要出聲。
+             _sp_degraded = str(_e)
+         if extra:
+             out.update(extra)
+         # 跑滿上限提示(審查跑滿上限提示_計劃 S1/S10):只附加,不改 phase 與退出碼
+         try:
+@@ -26897,23 +26926,26 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
+                           f"{'算' if s['occupies_w'] else '不算'}進人數,派工要求:{_REQUIREMENT_LABEL.get(s['requirement'], s['requirement'])})"
+                           + (f" 備註:{s['note']}" if s.get("note") else ""))
+             elif out.get("roster_note"):
+                 print(f"  應派: 目前算不出該派誰——{out['roster_note']}")
+             if out.get("lens_scope") == "toolchain":   # 跟派席放在一起,不排到最後的附加提示區
+                 print(_LENS_SCOPE_TOOLCHAIN_LINE.format(root=_LENS_SCOPE_ROOT_LABEL[out["lens_scope_root"]]))
+             # ★在審什麼★:排在席位之後、其他雜項之前——接手的人下一步就是去讀那份材料。
+             if "reviewed_spec" in out:
+                 _rs = out["reviewed_spec"]
+                 _rd = f"第 {_rs['round']} 輪" if _rs.get("round") else "上一次"
++                _xzw = {"ok": "(已壓縮存放成同名 .xz,讀側會自己解壓)",
++                        "unverified": "(原檔不在,旁邊有同名 .xz、解得開;帳上沒記這份的快照指紋,沒驗內容)",
++                        "unreadable": "(旁邊的同名 .xz 讀不出來,讀側也讀不到)",
++                        "mismatch": "(旁邊的同名 .xz 解開的內容跟帳上快照指紋不符,讀側會判不符)"}.get(_rs.get("xz"), "")
+                 print(f"  帳上最後記到的審查材料({_rd}):{_rs['path']}"
+-                      + ("" if not _rs["exists"] else "(已壓縮存放成同名 .xz,讀側會自己解壓)" if _rs.get("compressed") else "")
+-                      + ("" if _rs["exists"] else "  ★這個檔案現在不在了★"))
++                      + ("" if _rs["exists"] else "  ★這個檔案現在不在了★") + _xzw)
+                 if not _rs.get("is_latest_round", True):
+                     # ★不能說「用它判上一輪」★(代碼審 r1 外家否決席判 major):
+                     # 最後一輪自己沒記材料時,這一筆是更早的輪次,拿它去判最後一輪是錯的輸入。
+                     print(f"      ★但最後一輪自己沒記材料★——這一份是{_rd}的,不是最後一輪審的東西,"
+                           "別拿它去判最後一輪")
+                 elif phase in ("plant-canary", "gate-pending"):
+                     # ★只有「還會有下一輪」的狀態才講這句★(同席 major,實測:escalate 狀態下
+                     # 會同時印「停掉這個編號」和「下一輪要自己凍一份新的」,兩句直接打架)。
+                     print("      要判上一輪過不過關就用它;★下一輪要自己凍一份新的★,不是沿用這一份")
+                 else:
+@@ -41708,20 +41740,21 @@ def _evidence_xz_decompress(f):
+ 
+ def _evidence_xz_sha256(f):
+     """共用解壓的指紋版:邊解邊算 sha256,回十六進位字串,讀不到回 None;判法跟 _evidence_xz_decompress 同一支 _evidence_xz_stream,
+     只是不累積整份。壓縮指令的記憶體驗證與寫完讀回驗證都用這支。"""
+     import hashlib
+     h = hashlib.sha256()
+     return h.hexdigest() if _evidence_xz_stream(f, h.update) else None
+ 
+ 
+ _EVIDENCE_XZ_SUFFIX = ".xz"
++_EVIDENCE_XZ_MAGIC = b"\xfd7zXZ\x00"   # xz 容器檔頭六位元組(xz 檔案格式規格 2.1.1.1);回放訊息判凍結的 blob 是不是壓縮檔用
+ 
+ 
+ def _evidence_xz_name(path):
+     """原檔 <p> 對應的壓縮檔 <p>.xz(同資料夾、原檔名後接 .xz);壓縮檔檔名只用這支或 _EVIDENCE_XZ_SUFFIX 拼。"""
+     return Path(str(path) + _EVIDENCE_XZ_SUFFIX)
+ 
+ 
+ def _evidence_xz_sibling(path):
+     """「原檔不在、旁邊 <p>.xz 在」→ 回 <p>.xz 的 Path,否則 None。不在用 os.path.lexists 判:斷掉的符號連結、資料夾、
+     讀不了的檔都算「在」,不改看壓縮檔。快照純讀、凍結判定取 blob、壓縮指令判已壓過、loop next 判材料在不在、

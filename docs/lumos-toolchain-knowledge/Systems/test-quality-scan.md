@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-10-07
-updated: 2026-10-07
+updated: 2026-12-11
 responsibility: 跨語言測試品質檢測的邊界與決策；不替代業務判準或宣稱適配器已完成
 self_audit: GPT-6-Codex-clean-agent/2026-10-08
 aliases: []
@@ -12,6 +12,7 @@ tags:
   - scope/evals
 summary: |-
   WHY: 共用規範與證據格式、檢測按語言接入 [出處:2026-10-07 使用者跨語言要求] [因:平台與斷言框架不同且未知結果不得視為乾淨]
+  WHY:掃描略過 obj 與 bin(.NET 建置輸出),只在同一層有 .csproj/.fsproj/.vbproj 時略過(MSBuild 預設把輸出放在專案檔旁),別的語言的 tests/bin 照掃;不支援的語言在文字輸出印原因,講要裝 Semgrep CE 並帶 --semgrep 才掃 [出處:C# 實驗 findings 第 24 項,2026-12-11] [因:實驗裡 C# 檔整批印 unsupported 卻沒講為什麼,還掃到建置產物]
 related:
   - "[[Systems/test-profile-multiplatform]]"
   - "[[Systems/guard-kill]]"

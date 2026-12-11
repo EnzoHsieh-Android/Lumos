@@ -97,6 +97,8 @@ def scan(path, language, executable):
         raise
     except CaptureTimeout:
         entry.update(status='timeout', reason='backend timed out')
+    except FileNotFoundError:   # 沒裝或不在 PATH:講白話,不丟 errno 原文(C# 實驗小修第二批 24)
+        entry.update(status='unavailable', reason=f'找不到 Semgrep 執行檔 {executable}(沒裝或不在 PATH)')
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, IndexError) as exc:
         entry.update(status='unavailable', reason=str(exc))
     return entry, findings
