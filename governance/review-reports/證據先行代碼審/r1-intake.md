@@ -25,3 +25,52 @@ preflight-4: ran
 | P14 | ③ | REVISIT 還寫「補驗收條款」 | 改成「設計審過了就進實作」 | 本版已有驗收條款 |
 
 前掃另報(不改):S17 的 HIT/MISS 分流是新做(現有記帳只驗 refuted-set 那列有 HIT/MISS 字樣、不分兩者、也不在處置閘);gov --stats 逐席沒用率窗口是 56 天,S12、S13 的 90 天是新窗口。兩項計劃本來就寫成新行為,不用改。
+
+## r1 收貨(六席同輪收齊後才寫進卷證)
+
+六席報告從逐字稿原樣存檔,都已是正規化格式。引句檢查:正確性、邊界、回滾、架構對齊全數錨定;整合、資源併發兩席沒照格式寫 `引句:` 行(抽不到引句),它們的發現大多跟錨定席重疊(多席一致),獨有的幾條由編排者在下面機械重現後才採信。refcheck 六份全部對得上。
+
+發現編號:正確性 c1–c10、邊界 b1–b7、整合 i1–i7、資源併發 r1–r6、回滾 k1–k5、架構對齊 a1–a6(依各席報告的 F 序號)。
+
+### 機械重現(整合、資源併發的獨有發現,以及判讀用到的現況)
+
+| id | 重現 | 結果 |
+|---|---|---|
+| i2 | csharp-sec-b 分支 `cmd_secret_scan` 交 gitleaks `--log-opts` 掃範圍內提交(第 60731 行),沒有用 head 樹 | HIT:命中帶提交,可落在 head 已刪的行 |
+| i4 | `_KNOWN_GATES`(scripts/lumos:18745)由 t_gov_stats_gate_drift 守;`--tokens` 說明寫「該輪 subagent tokens」(scripts/lumos:93599) | HIT:新閘名要登記;tokens 口徑要寫明一席一筆 |
+| r1 | `_excl_lock_try`(scripts/lumos:77951)不自動接手;`_isolated_worktree`(29485)清殘骸要傳 sweep_repo | HIT:沿用鎖會卡住,要寫接手時限 |
+| r4 | `_home_cache_write`(76673)是原子寫;計劃原文沒規定卷證 rN-evidence.json 缺檔怎麼判 | HIT |
+| r6 | `~/.cache/lumos/dispatch-lens` 現有 876 檔、7.0M,讀取端只判有效期不刪檔 | HIT |
+| i7 | 同 r1 | HIT |
+| i1、i3、i5、i6、r2、r3、r5 | 分別與 b4/c8、c4、c5/b5、b3、b4、b3、c7 同一缺口,多席一致 | 採信 |
+| 現況 | 鏡頭對「算不出來」那次不寫快取(scripts/lumos:78488 一帶的註解) | 折入時比照 |
+
+### 先查世界
+
+- PRIOR-ART: 快取失效——Bazel 不快取失敗的動作、遠端快取回傳失敗結果被當成快取壞掉(https://gitlab.com/BuildGrid/buildgrid/-/issues/151 、https://groups.google.com/g/bazel-discuss/c/kuRjYFfhDd0/m/y-Y5nfN1EAAJ );採用:有來源「沒檢查」的那次不寫快取,鍵加宣告檔與放行檔指紋。
+- PRIOR-ART: 編號撞號——SARIF 的 partialFingerprints 由消費端把多個片段與位置組成身分,GitHub 用 primaryLocationLineHash(https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support );採用:編號輸入加欄、提交、內容指紋,同包撞號加序號尾碼。查不到現成的「同行同規則兩筆」標準解法,序號尾碼是自訂。
+- PRIOR-ART: 資安誤報複核——Semgrep 自報 AI 判誤報同意率 41%,判真才 96%(https://semgrep.dev/blog/2025/building-an-appsec-ai-that-security-researchers-agree-with-96-of-the-time/ );採用:資安來源判誤報要另一席同意、不同意就回到發現。
+- 生效日與舊輪:沿用本專案 `_FINDING_SEAT_SINCE` 與 `_REPLAY_ENGINE_REV` 的既有做法,沒再上網查(專案內已有一致做法)。
+- 處置路徑:沿用既有 `--refuted-set` 與代碼審minor解綁的核對,不另開路;資安掃描沿用新增告警閘執行(架構對齊席指出的第二種做法)。
+
+### 發現與去向(全折)
+
+| 根因組 | 發現 | 折法(計劃哪裡) |
+|---|---|---|
+| 證據包快取凍住錯誤結果、沒鎖、沒清理 | c8、b4、i1、i7、r1、r2、r6、k4、a5 | 範圍 2 快取改用既有工具、鍵加宣告與放行檔、沒檢查不寫、24 小時、清 7 天舊檔、鎖檔與接手時限;S22、S25 |
+| 截斷算術做不到 | b3、r3、i6 | 範圍 2 證據包段與圖譜段各自上限、放不下只列前幾筆加筆數;S4、S19 |
+| 編號撞號 | c5、b5、i5 | 編號輸入加欄、提交、內容指紋與序號尾碼;S1 |
+| S17 走不通、HIT/MISS 分不出、第二條處置路 | c1、c2、k2、a2 | 沒依據 major 只認折入或既有 refuted-set;S17 |
+| d1 降級沒有實際效果 | b2 | 沒依據 minor 自動放行並附固定理由;S7 |
+| 依據怎麼對到發現 id、誤報行怎麼讀 | b7、a3 | 範圍 3、4 寫明以 report-normalize 序號區塊為準、誤報行行首且不在圍欄或引句;S10 |
+| 複核不分同意與否、單席輪沒出口、資安證據可被略過 | c6、b6 | 範圍 4 另一席同意、不同意回到發現、單席另派複核席、資安證據每筆要有去向;S11、S21 |
+| 生效日、舊輪、回放、凍結閉包、開關語意 | b1、k1、k3、k5、r4 | 範圍 7、範圍 1 閉包、S8 缺檔擋、S23、S24、回退節改寫 |
+| 上線日與 token 口徑 | c7、r5、i4 | 上線日改程式常數、tokens 寫明一席一筆;範圍 5、S13 |
+| file 依據不驗存在與版本 | c3 | 範圍 3 base 版樹、檔長、沒被改刪、不准絕對路徑與 `..`;S18 |
+| rule 合格集合太窄 | c4、i3 | 加 `Projects/<計劃>#S<n>`;相關性寫成天花板;S20 |
+| secret-scan 歷史命中被丟 | i2 | 範圍 6 切片取命中所在提交;S14 |
+| 資安命中缺行號被丟 | c9 | S2 資安來源缺行號照收 |
+| secret-scan 不在主線、條款沒標條件 | c10 | 範圍 6 寫明 S14、S16 密鑰部分不綁測試 |
+| 資安掃描另開宣告與執行 | a1 | 範圍 6 併進新增告警閘;S15 |
+| 開關值與既有不一致 | a4 | 改 block/warn/off |
+| 落點 | a6 | lands_in 拿掉 pitfalls-code-loop、加 loop-convergence-recording 與 convergence-evidence-gate,實作時另開 Systems/證據包 |
