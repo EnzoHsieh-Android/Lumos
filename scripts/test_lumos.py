@@ -55640,7 +55640,7 @@ def t_evidence_xz_cmd_roundtrip_and_idempotent():
 
 
 def t_evidence_xz_cmd_rejects_out_of_scope():
-    """[卷證壓縮 S10] 壓縮指令不收的二十一種情形一律 rc2、卷證資料夾不新增不刪不改任何檔;每種講出自己的原因。
+    """[卷證壓縮 S10] 壓縮指令不收的二十六種情形一律 rc2、卷證資料夾不新增不刪不改任何檔;每種講出自己的原因。
     翻紅釘:逐條拿掉拒絕條件 → 那一種變 rc0 或原因字樣對不上。"""
     import os
     m = _load_lumos_inproc()
@@ -55721,7 +55721,41 @@ def t_evidence_xz_cmd_rejects_out_of_scope():
     s17, _ = _evx_loop(v, f"code-evx-spec-{u}", ["r1", "r2"])
     _evx_append(v, {"kind": "none", "loop": f"code-evx-specx-{u}", "round": "r1", "auditor": "s9",
                     "spec_path": str(s17["r1"].relative_to(root)), "result_sha256": "0" * 64})
-    add("另有帳列只用 spec_path 引用", s17["r1"], "這列沒記快照指紋")
+    add("另有帳列只用 spec_path 引用、材料指紋跟快照不同", s17["r1"], "材料指紋跟快照指紋不同")
+    # 17b 只用 spec_path 引用、那列沒記材料指紋
+    s17b, _ = _evx_loop(v, f"code-evx-specn-{u}", ["r1", "r2"])
+    _evx_append(v, {"kind": "none", "loop": f"code-evx-specnx-{u}", "round": "r1", "auditor": "s9",
+                    "spec_path": str(s17b["r1"].relative_to(root))})
+    add("另有帳列只用 spec_path 引用、沒記材料指紋", s17b["r1"], "這列沒記快照指紋")
+    # 17c 只用 spec_path 引用、材料指紋欄不是字串
+    s17c, _ = _evx_loop(v, f"code-evx-specl-{u}", ["r1", "r2"])
+    _evx_append(v, {"kind": "none", "loop": f"code-evx-speclx-{u}", "round": "r1", "auditor": "s9",
+                    "spec_path": str(s17c["r1"].relative_to(root)),
+                    "result_sha256": [_evx_sha(s17c["r1"].read_bytes())]})
+    add("另有帳列只用 spec_path 引用、材料指紋不是字串", s17c["r1"], "這列沒記快照指紋")
+    # 17d 兩筆只用 spec_path 引用:第一筆材料指紋對、第二筆(另一個迴圈)不對——每一筆都要比,不能只比第一筆
+    s17d, _ = _evx_loop(v, f"code-evx-spec2-{u}", ["r1", "r2"])
+    _evx_append(v, {"kind": "none", "loop": f"code-evx-spec2xa-{u}", "round": "r1", "auditor": "s8",
+                    "spec_path": str(s17d["r1"].relative_to(root)), "result_sha256": _evx_sha(s17d["r1"].read_bytes())})
+    _evx_append(v, {"kind": "none", "loop": f"code-evx-spec2xb-{u}", "round": "r1", "auditor": "s9",
+                    "spec_path": str(s17d["r1"].relative_to(root)), "result_sha256": "0" * 64})
+    add("兩筆只用 spec_path 引用、後一筆材料指紋不同", s17d["r1"], "材料指紋跟快照指紋不同")
+    # 17e 同一個迴圈同一輪:快照列之後兩筆拆包列,前一筆對、後一筆不對
+    lid17e = f"code-evx-spec3-{u}"
+    s17e, _ = _evx_loop(v, lid17e, ["r1"])
+    for _i, _sha in ((2, _evx_sha(s17e["r1"].read_bytes())), (3, "f" * 64)):
+        _evx_append(v, {"kind": "none", "loop": lid17e, "round": "r1", "auditor": f"s{_i}",
+                        "spec_path": str(s17e["r1"].relative_to(root)), "result_sha256": _sha})
+    _evx_loop(v, lid17e, ["r2"])
+    add("同輪兩筆拆包列、後一筆材料指紋不同", s17e["r1"], "材料指紋跟快照指紋不同")
+    # 17f 同上但順序反過來:前一筆不對、後一筆對(只比最後一筆也要抓到)
+    lid17f = f"code-evx-spec4-{u}"
+    s17f, _ = _evx_loop(v, lid17f, ["r1"])
+    for _i, _sha in ((2, "f" * 64), (3, _evx_sha(s17f["r1"].read_bytes()))):
+        _evx_append(v, {"kind": "none", "loop": lid17f, "round": "r1", "auditor": f"s{_i}",
+                        "spec_path": str(s17f["r1"].relative_to(root)), "result_sha256": _sha})
+    _evx_loop(v, lid17f, ["r2"])
+    add("同輪兩筆拆包列、前一筆材料指紋不同", s17f["r1"], "材料指紋跟快照指紋不同")
     # 18 第二個硬連結
     s18, _ = _evx_loop(v, f"code-evx-hard-{u}", ["r1", "r2"])
     os.link(s18["r1"], s18["r1"].parent / "hardlink-copy")
@@ -55739,7 +55773,7 @@ def t_evidence_xz_cmd_rejects_out_of_scope():
     s21, _ = _evx_loop(v, f"code-evx-gone-{u}", ["r1", "r2"])
     s21["r1"].unlink()
     add("原檔與 .xz 都不在", s21["r1"], "都不在")
-    check("S10 前置:二十一種情形都造好", len(cases) == 21, str(len(cases)))
+    check("S10 前置:二十六種情形都造好", len(cases) == 26, str(len(cases)))
     orig_cap = getattr(m, "_EVIDENCE_XZ_OUT_MAX", None)
     for name, path, why in cases:
         trees = (_evx_tree(ev), _evx_tree(root / "elsewhere"))
@@ -55753,7 +55787,7 @@ def t_evidence_xz_cmd_rejects_out_of_scope():
         check(f"S10 {name}:rc2、不動任何檔、原因講「{why}」",
               exc is None and rc == 2 and (_evx_tree(ev), _evx_tree(root / "elsewhere")) == trees and why in out,
               f"rc={rc} exc={exc!r} {out[-300:]}")
-    # 規格二十一種之外的保守拒絕:另一個迴圈的帳把同一份快照記成別的指紋 → 不知道該信哪一個,不壓
+    # 規格二十六種之外的保守拒絕:另一個迴圈的帳把同一份快照記成別的指紋 → 不知道該信哪一個,不壓
     s22, _ = _evx_loop(v, f"code-evx-twosha-{u}", ["r1", "r2"])
     _evx_loop(v, f"code-evx-twoshax-{u}", ["r1", "r2"])
     _evx_append(v, {"kind": "none", "loop": f"code-evx-twoshax-{u}", "round": "r1", "auditor": "s9",
@@ -55762,6 +55796,45 @@ def t_evidence_xz_cmd_rejects_out_of_scope():
     rc, out, exc = _evx_cmd(v, root, s22["r1"], m=m)
     check("S10 帳上同一份快照記了兩種指紋 → rc2、不動任何檔、講「不只一種」",
           exc is None and rc == 2 and _evx_tree(ev) == trees and "不只一種" in out, f"rc={rc} exc={exc!r} {out[-300:]}")
+
+
+def t_evidence_xz_cmd_split_pack_spec_rows_accepted():
+    """[卷證壓縮 S20] 拆包審的帳:同一輪只有一席把整份快照記成 snapshot_path,其餘各席 snapshot_path 記自己那一包、
+    spec_path 記整份快照、result_sha256 是整份快照的指紋(工具記帳時自己算的)。這些只用 spec_path 引用的列有指紋可驗、
+    而且等於快照指紋 → 照收:rc0、原檔換成 .xz、解回等於原內容;各席自己那一包不動。
+    翻紅釘:照舊一律拒絕只用 spec_path 的列 → rc2;不比指紋就收 → 被拒絕案例(rejects_out_of_scope 17)抓到。"""
+    m = _load_lumos_inproc()
+    v, root = _evx_repo()
+    u = _M1U
+    lid = f"code-evx-split-{u}"
+    snaps, _ = _evx_loop(v, lid, ["r1"])
+    whole = snaps["r1"]
+    data = whole.read_bytes()
+    wrel = str(whole.relative_to(root))
+    parts = []
+    for i in (2, 3):
+        part = whole.parent / f"r1-part{i}.patch"
+        pdata = f"diff --git a/p{i}.py b/p{i}.py\n+part {i}\n".encode("utf-8")
+        part.write_bytes(pdata)
+        rpt = whole.parent / f"r1-s{i}.md"
+        rpt.write_text("severity: clean\n", encoding="utf-8")
+        _evx_append(v, {"ts": "2026-12-11T10:00:00+08:00", "kind": "none", "loop": lid, "round": "r1", "auditor": f"s{i}",
+                        "token": f"EVX-{lid}-r1-s{i}", "severity": "clean", "findings": 0,
+                        "report_path": str(rpt.relative_to(root)), "report_sha256": _evx_sha(rpt.read_bytes()),
+                        "snapshot_path": str(part.relative_to(root)), "snapshot_sha256": _evx_sha(pdata),
+                        "spec_path": wrel, "result_sha256": _evx_sha(data), "reviewed_sha256": _evx_sha(data)})
+        parts.append((part, pdata))
+    _evx_loop(v, lid, ["r2"])       # 第二輪排在第一輪各席之後(同一輪的列要連續),第一輪才是舊輪
+    _evx_commit(root)
+    rc, out, exc = _evx_cmd(v, root, whole, m=m)
+    xz = Path(str(whole) + ".xz")
+    check("S20 拆包審:只用 spec_path 引用的列材料指紋等於快照指紋 → rc0、原檔換成 .xz、解回等於原內容",
+          exc is None and rc == 0 and not whole.exists() and xz.is_file() and _evx_unxz(xz) == data,
+          f"rc={rc} exc={exc!r} {out[-300:]}")
+    check("S20 各席自己那一包不動、沒有多出 .xz",
+          all(p.read_bytes() == d and not Path(str(p) + ".xz").exists() for p, d in parts), out[-200:])
+    got = m._snapshot_read(whole, _evx_sha(data))
+    check("S20 壓完之後讀側用那幾列記的材料指紋讀得回原內容", got[0] == "ok" and got[2] == data, f"{got[0]!r}")
 
 
 def t_evidence_xz_cmd_keeps_raw_on_failure():

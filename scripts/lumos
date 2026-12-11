@@ -1684,10 +1684,12 @@ def _evidence_xz_refs(rows, rel):
 
 def _evidence_xz_scope(root, rel, by_loop, bad_by_loop):
     """只收舊輪快照 → (帳上指紋, 引用它的迴圈編號清單, None) 或 (None, None, 拒絕原因)。rel 已 NFC。
-    規則(計劃〈做法〉壓縮指令):至少一列記成 snapshot_path;沒有任何一列記成報告或收貨紀錄;只用 spec_path 引用、沒記快照指紋的列拒絕;
+    規則(計劃〈做法〉壓縮指令):至少一列記成 snapshot_path;沒有任何一列記成報告或收貨紀錄;只用 spec_path 引用的列(拆包審:各席
+    snapshot_path 記自己那一包、spec_path 記整份快照)要有材料指紋 result_sha256(記帳時工具自己算的)而且等於快照列記的那個指紋才收,
+    沒記、不是字串或不相等都拒絕;
     每個引用它的迴圈:輪次壞(bad_by_loop)或有列缺 round 鍵拒絕、編號含路徑字元拒絕、分輪出錯拒絕、最新一輪引用拒絕、
     現行判定檔(直接叫 code-loop pass 那支 _codeloop_pass_read_verdict)判不出判定輪或判定輪引用它都拒絕。"""
-    loops, snap_rows = [], []
+    loops, snap_rows, spec_rows = [], [], []
     for lp, rows in by_loop.items():
         refs = _evidence_xz_refs(rows, rel)
         if not refs:
@@ -1699,6 +1701,8 @@ def _evidence_xz_scope(root, rel, by_loop, bad_by_loop):
                 return None, None, f"帳上有一列把它記成報告或收貨紀錄(迴圈 {lp});報告與收貨紀錄不收壓縮,讀它們的地方太多"
             if "snapshot_path" in hit:
                 snap_rows.append(r)
+            elif isinstance(r.get("result_sha256"), str):
+                spec_rows.append((lp, r))
             else:
                 return None, None, (f"迴圈 {lp} 有一列只用 spec_path 引用它、這列沒記快照指紋,壓了之後沒有指紋可驗;"
                                     "這份檔還被當成審查材料在用,不壓")
@@ -1707,6 +1711,10 @@ def _evidence_xz_scope(root, rel, by_loop, bad_by_loop):
     shas = {r.get("snapshot_sha256") for r in snap_rows}
     if len(shas) != 1 or not isinstance(next(iter(shas)), str):
         return None, None, "帳上記它的快照指紋不只一種(或沒記),指紋不符;壓了讀側永遠判不符"
+    for lp, r in spec_rows:      # 拆包審:只用 spec_path 引用的列,材料指紋要等於快照指紋(那一席審的就是這份快照的這個版本)
+        if r["result_sha256"] != next(iter(shas)):
+            return None, None, (f"迴圈 {lp} 有一列只用 spec_path 引用它、那列記的材料指紋跟快照指紋不同"
+                                "(那一席審的不是這個版本);壓了之後那一列沒有對得上的指紋可驗,不壓")
     for lp in loops:
         rows = by_loop[lp]
         if any(ch in lp for ch in _LOOP_ID_PATH_CHARS):
