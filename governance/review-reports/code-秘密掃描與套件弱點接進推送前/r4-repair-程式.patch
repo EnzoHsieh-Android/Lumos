@@ -1,0 +1,638 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index f407e136b..e52fb5285 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -59072,21 +59072,22 @@ def cmd_room_guard(repo=None, diff_range=None, push_remote=None, pushed_ref=None
+ _SS_GATE_NAME = "secret-scan"            # 治理帳的閘名(登記在 _KNOWN_GATES);進本機帳的兩種在寫入點寫成字面(t_gov_split_pairs_drift 照字面找)
+ _SS_SKIP_ENV = "LUMOS_SKIP_SECRET_SCAN"  # 只認 1
+ _SS_CFG_REL = ".lumos/config.json"
+ _SS_CFG_KEY = "secret_scan"              # 設定檔頂層的區塊名;跟資安證據閘的證據種類同字、不同檔,不拿裸字串互比
+ _SS_WAIVE_PREFIX = "secret:"             # 放行檔裡這道閘的指紋前綴(自成一類,_lint_waivers_split 的第四份)
+ _SS_TOOL = "gitleaks"
+ _SS_MIN_VERSION = (8, 19, 0)             # 官方從這一版起才有 git 子指令
+ _SS_VERSION_TIMEOUT = 5                  # 問版本的上限秒數(逾時重試一次)
+ _SS_EXIT_HIT = 7                         # 交給工具的專屬離開碼(有命中)
+ _SS_EXIT_BAD_FLAG = 126                  # 工具不認得旗標時的離開碼(實測)
+-_SS_BUDGET_DEFAULT = 60                  # 一次推送的時間上限(秒);設定 secret_scan.budget_sec 可調
++_SS_BUDGET_DEFAULT = 60                  # 一次推送裡「叫工具」的時間合計上限(秒);設定 secret_scan.budget_sec 可調(只算要叫工具的 ref,見 _ss_scan)
++_SS_GIT_EACH = 20                        # 叫工具之前(算範圍、數提交)每一次 git 查詢各自的上限秒數(同 _lens_git、_git_timeout 的預設上限;不吃共用預算)
+ _SS_BUDGET_MAX = 86400                   # budget_sec 最多一天;再大的整數一路傳到等程序那一步會溢位(代碼審 r1 b2),超過算設定讀不懂
+ _SS_RSS_MAX = 2 * 1024 * 1024 * 1024     # 工具一次的常駐記憶體上限(位元組);超過收掉、判沒掃(代碼審 r1 r3:一支 239MB 的檔實測吃 1.3GB)
+ _SS_EXCL_MAX = 512                       # 另外排除的提交最多幾筆(約 21KB;交給工具的 --log-opts 是單一參數,Linux 單一參數上限 128KB)
+ _SS_LOOP_CHECK = 256                     # 算指紋與補掃的迴圈每這麼多筆看一次時間上限(代碼審 r1 r1)
+ _SS_LIST_MAX = 20                        # 擋下訊息最多列幾筆命中
+ _SS_U16_SHOW = 5                         # UTF-16 提醒最多列幾支檔
+ _SS_AI_SHOW = 5                          # 「AI 放的還沒人看過」最多列幾個指紋
+ _SS_FILE_MAX = _VAULT_SAFE_FILE_MAX      # 算指紋與看 UTF-16 記號時的單檔讀取上限(沿用既有的單檔上限)
+ _SS_READ_TOTAL = 64 * 1024 * 1024        # 同一次批次讀取的總量上限(命中的檔排在前面先讀)
+ _SS_ERR_READ_MAX = 4 * 1024 * 1024       # 工具的錯誤輸出最多讀這麼多(只取筆數與錯誤行)
+@@ -59094,21 +59095,20 @@ _SS_REPORT_MAX = _LINT_SARIF_MAX_BYTES    # 工具的 JSON 報告最多讀這麼
+ # --log-opts 開頭固定的 14 個參數(順序與寫法是定版,每一個擋掉一種會改掉 git log 輸出的設定;計劃〈怎麼叫工具〉的表)。
+ # 工具照單一空白切這個字串、不認引號,所以參數本身不可以有空白、組的時候只放一個空白。
+ _SS_LOG_PINS = ("--no-color", "--text", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--pretty=medium", "--date=default",
+                 "--no-abbrev-commit", "--no-show-signature", "--root", "--find-renames=50%", "-O/dev/null", "--ignore-submodules=none",
+                 "--submodule=short")
+ _SS_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+ _SS_TS_RE = re.compile(r"^\s*\d{1,2}:\d{2}\s?(?:AM|PM)\s+")       # 工具每一行開頭的時間:小時一到兩位數、不補零
+ _SS_LEVEL_ERR_RE = re.compile(r"^(?:ERR|FTL)\b")
+ _SS_SCANNED_RE = re.compile(r"(\d+)\s+commits? scanned")
+ _SS_PEM_BEGIN_RE = re.compile(rb"-----BEGIN ([A-Z0-9 ]{1,100})-----")      # 多行私鑰的開頭行(代碼審 r1 b1:工具把它報成只有一行時延伸到 END)
+-_SS_PEM_HINT_RE = re.compile(rb"-----begin", re.I)                     # 補掃的預篩:內容裡有 PEM 開頭字樣才寫暫存、叫工具(大小寫不分,同工具的私鑰規則)
+ _SS_REG_MODES = (b"100644", b"100755")   # 一般檔(符號連結、子模組不讀)
+ _SS_EMPTY_BLOBS = frozenset(("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+                              "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"))   # 空檔的物件編號(SHA-1 與 SHA-256 專案)
+ _SS_WHY_CARE = "在意的原因:推上遠端之後有讀取權的人、備份、複本都拿得到,刪檔刪不掉歷史,只能換鑰匙。"
+ _SS_STALE_NOTE = "範圍照本機的遠端追蹤資料算;很久沒抓取就先 git fetch --prune。"
+ _SS_INSTALL_NOTE = ("安裝:照 gitleaks 官方說明裝 8.19.0 以上的版本並放進 PATH(macOS 例:brew install gitleaks);lumos 不會自動安裝。"
+                     "裝好之前這道閘每次都是沒檢查。")
+ 
+ 
+ class _SsNotScanned(Exception):
+@@ -59122,50 +59122,44 @@ class _SsNotScanned(Exception):
+ 
+ class _SsUnchecked(Exception):
+     """工具沒裝、太舊或不認得旗標(沒檢查)。why 是給人看的原因;install=要不要印怎麼裝那一行。"""
+ 
+     def __init__(self, why, install=False):
+         super().__init__(why)
+         self.why, self.install = why, install
+ 
+ 
+ def _ss_late(deadline):
+-    """截止時間已經過了嗎(沒有截止時間 → 否)。git 查詢失敗時拿它分「時間用完」與「git 壞掉」(代碼審 r1 g1:_lens_git_dl 在截止時間過了之後
++    """截止時間已經過了嗎(只用在要叫工具那一段,那一段一定有截止時間;叫工具之前的 git 查詢各帶固定上限、不走這裡)。git 查詢失敗時拿它分「時間用完」與「git 壞掉」(代碼審 r1 g1:_lens_git_dl 在截止時間過了之後
+     回 None,跟 git 跑不起來同一個樣子;不分的話逾時被說成 git 壞掉、狀態檔不記逾時)。"""
+-    return deadline is not None and time.monotonic() >= deadline
++    return time.monotonic() >= deadline
+ 
+ 
+ def _ss_secs(v):
+     """秒數印成最多一位小數、不留尾巴的 0(60.0 → 60、7.64 → 7.6)。"""
+     return f"{max(0.0, float(v)):.1f}".rstrip("0").rstrip(".")
+ 
+ 
+-def _ss_cfg_near(key, known):
+-    """鍵名 key 跟已知鍵 known 很接近、卻不是它嗎(大小寫、底線、連字號不同,或只差一兩個字;代碼審 r2 s2:打錯字的鍵被無聲接受,整道閘沒開)。"""
+-    import difflib
+-    if key == known:
+-        return False
+-    a, b = re.sub(r"[-_\s]", "", key.lower()), re.sub(r"[-_\s]", "", known.lower())
+-    return a == b or difflib.SequenceMatcher(None, key.lower(), known).ratio() >= 0.75
+-
+-
+ def _ss_cfg_hint(d):
+     """讀得懂的設定物件 → 一行提醒或 None(只提醒、不擋,比照 ESLint、lint-staged 對未知設定的做法):頂層沒有 secret_scan 卻有很接近的鍵;
+-    有 secret_scan 段卻沒有 gate;段裡有跟 gate、budget_sec 很接近的鍵。"""
++    有 secret_scan 段卻沒有 gate;段裡有跟 gate、budget_sec 很接近的鍵。★「很接近」用 lint 開頭欄位鍵打錯那一支 _levenshtein_le1(只差一個字)★,
++    不另開第三套近名判準(代碼審 r3 a1、g3:第二輪自建的相似度判準連 security_scan、budget 這類不相關的鍵也出聲);比之前先把鍵名轉小寫
++    (JSON 的鍵分大小寫,secretScan、Gate 這種大小寫寫錯要抓得到;已知鍵都是小寫)。"""
+     if _SS_CFG_KEY not in d:
+-        near = sorted(k for k in d if _ss_cfg_near(k, _SS_CFG_KEY))
++        near = sorted(k for k in d if k.lower() == _SS_CFG_KEY or _levenshtein_le1(k.lower(), _SS_CFG_KEY))   # 這裡 d 沒有 secret_scan 本名
+         if near:
+             return (f"提醒:{_SS_CFG_REL} 有一個鍵叫 {_out_clean(near[0], 80)},是不是要寫 {_SS_CFG_KEY}?寫錯的鍵不算數,"
+                     "秘密掃描照沒開判")
+         return None
+     blk = d[_SS_CFG_KEY]
+-    near = sorted(f"{_out_clean(k, 80)}(是不是要寫 {want}?)" for k in blk for want in ("gate", "budget_sec") if _ss_cfg_near(k, want))
++    near = sorted(f"{_out_clean(k, 80)}(是不是要寫 {want}?)" for k in blk for want in ("gate", "budget_sec")
++                  if k != want and (k.lower() == want or _levenshtein_le1(k.lower(), want)))
+     if "gate" not in blk:
+         return (f"提醒:{_SS_CFG_REL} 的 {_SS_CFG_KEY} 段裡沒有 gate(要寫 block、warn 或 off),秘密掃描照沒開判"
+                 + (f";段裡有 {near[0]}" if near else ""))
+     if near:
+         return f"提醒:{_SS_CFG_REL} 的 {_SS_CFG_KEY} 段裡有 {near[0]};寫錯的鍵不算數"
+     return None
+ 
+ 
+ def _ss_cfg_parse(raw):
+     """某一版 .lumos/config.json 的位元組 → (值, 時間上限或 None, None, 提醒或 None) 或 (None, None, 讀不懂的原因, None)。值是 block、warn、off。
+@@ -59270,63 +59264,70 @@ def _ss_url_norm(url):
+         if colon and "/" not in head and len(head) > 1:
+             host, path = head.rsplit("@", 1)[-1], tail
+     if host is None:
+         return "local", u.rstrip("/") or u
+     path = path.lstrip("/").rstrip("/")
+     if path.endswith(".git"):
+         path = path[:-4].rstrip("/")
+     return "remote", f"{host.lower()}/{path}"
+ 
+ 
++_SS_GLOB_CHARS = "*?[\\"                    # git 的 --remotes=<樣式> 認得的萬用字元(含就不補 /*、照樣式比;代碼審 r3 q2)
++
++
+ def _ss_prefix_peer(remote, names):
+     """另一個設定過的遠端名跟這個遠端名互為「名稱加斜線」的前綴嗎(team 與 team/old,兩個方向都算)→ 那個遠端名或 None。
+     有的話 refs/remotes/team/old/x 分不出是 team 的 old/x 分支、還是 team/old 的 x 分支(代碼審 r2 s1、q2)。"""
+     for o in names:
+         if o != remote and (o.startswith(remote + "/") or remote.startswith(o + "/")):
+             return o
+     return None
+ 
+ 
+-def _ss_remote_trust(repo_root, remote, old_zero, pushed_ref, deadline, names=()):
++def _ss_remote_trust(repo_root, remote, old_zero, pushed_ref, names=()):
+     """推送前模式、遠端名是設定過的遠端 → (信不信它的遠端追蹤分支, 不信的原因, 推送位置化完的樣子)。
+-    不信的三種:推送網址跟抓取網址化完之後不同;遠端舊值全零而本機還留著同名的遠端追蹤分支(遠端說這條分支不存在);
+-    另有遠端名跟它互為「名稱加斜線」的前綴(_ss_prefix_peer;names 是 git remote 列出的全部遠端名)。"""
+-    fetch = _lens_git_dl(repo_root, "remote", "get-url", remote, deadline=deadline)
+-    push = _lens_git_dl(repo_root, "remote", "get-url", "--push", "--all", remote, deadline=deadline)
++    不信的四種:推送網址跟抓取網址化完之後不同;遠端名含 git 樣式的萬用字元(_SS_GLOB_CHARS);遠端舊值全零而本機還留著同名的遠端追蹤分支
++    (遠端說這條分支不存在);另有遠端名跟它互為「名稱加斜線」的前綴(_ss_prefix_peer;names 是 git remote 列出的全部遠端名)。
++    git 查詢各帶固定上限(_lens_git_dl 不給截止時間;不吃共用預算,見 _ss_scope)。"""
++    fetch = _lens_git_dl(repo_root, "remote", "get-url", remote)
++    push = _lens_git_dl(repo_root, "remote", "get-url", "--push", "--all", remote)
+     if fetch is None or push is None or fetch.returncode != 0 or push.returncode != 0:
+-        raise _SsNotScanned("git 問不出這個遠端的網址,算不出要掃哪些提交", timed_out=_ss_late(deadline))
++        raise _SsNotScanned("git 問不出這個遠端的網址,算不出要掃哪些提交")
+     f_norm = _ss_url_norm(fetch.stdout.strip().splitlines()[0] if fetch.stdout.strip() else "")
+     p_norms = [_ss_url_norm(ln) for ln in push.stdout.splitlines() if ln.strip()]
+     shown = _out_clean((p_norms[0] if p_norms else f_norm)[1], 200)
+     if any(p != f_norm for p in p_norms):
+         return False, "這個遠端的推送網址跟抓取網址不同(指到不同的倉庫),本機的遠端追蹤分支代表不了要推去的地方", shown
++    if any(ch in remote for ch in _SS_GLOB_CHARS):
++        return False, (f"遠端名 {_out_clean(remote, 120)} 含萬用字元(* ? [ \\ 之一),git 會把 --remotes=<遠端名> 當成樣式、"
++                       "吃到別的遠端的追蹤分支"), shown
+     peer = _ss_prefix_peer(remote, names)
+     if peer is not None:
+         return False, (f"另有一個遠端叫 {_out_clean(peer, 120)},跟 {_out_clean(remote, 120)} 互為「名稱加斜線」的前綴,"
+                        "本機的遠端追蹤分支分不出是哪一個遠端的"), shown
+     if old_zero and (pushed_ref or "").startswith("refs/heads/"):
+         ref = f"refs/remotes/{remote}/{pushed_ref[len('refs/heads/'):]}"
+-        r = _lens_git_dl(repo_root, "rev-parse", "-q", "--verify", "--end-of-options", ref, deadline=deadline)
++        r = _lens_git_dl(repo_root, "rev-parse", "-q", "--verify", "--end-of-options", ref)
+         if r is None:
+-            raise _SsNotScanned("git 查不出本機有沒有這條分支的追蹤分支,算不出要掃哪些提交", timed_out=_ss_late(deadline))
++            raise _SsNotScanned("git 查不出本機有沒有這條分支的追蹤分支,算不出要掃哪些提交")
+         if r.returncode == 0:
+             return False, ("遠端說這條分支不存在、本機卻還留著它的追蹤分支(遠端換了位置,或分支在遠端被刪了);"
+                            "如果只是遠端的分支被刪了,先 git fetch --prune"), shown
+     return True, "", shown
+ 
+ 
+-def _ss_shallow_tips(repo_root, deadline):
++def _ss_shallow_tips(repo_root):
+     """淺層版本庫的邊界提交(shallow 那支檔列的每一筆)。檔在哪用 git rev-parse --git-path shallow 問、不自己拼路徑:
+-    連結工作樹自己的 git 目錄底下沒有這支檔,它在共用的那個目錄。不是淺層回空清單。"""
+-    r = _lens_git_dl(repo_root, "rev-parse", "--git-path", "shallow", deadline=deadline)
++    連結工作樹自己的 git 目錄底下沒有這支檔,它在共用的那個目錄。不是淺層回空清單。git 查詢帶固定上限(不吃共用預算)。"""
++    r = _lens_git_dl(repo_root, "rev-parse", "--git-path", "shallow")
+     if r is None or r.returncode != 0 or not r.stdout.strip():
+-        raise _SsNotScanned("git 問不出這個版本庫是不是淺層的,算不出要掃哪些提交", timed_out=_ss_late(deadline))
++        raise _SsNotScanned("git 問不出這個版本庫是不是淺層的,算不出要掃哪些提交")
+     p = Path(r.stdout.strip())
+     if not p.is_absolute():
+         p = Path(repo_root) / p
+     try:
+         text = p.read_text(encoding="ascii", errors="replace")
+     except FileNotFoundError:
+         return []
+     except OSError:
+         raise _SsNotScanned("淺層版本庫的邊界檔讀不了,算不出要掃哪些提交") from None
+     return [ln.strip() for ln in text.splitlines() if _LENS_SHA_RE.match(ln.strip())]
+@@ -59341,87 +59342,89 @@ def _ss_extra(shallow, done_tips):
+         t = str(t)
+         if _LENS_SHA_RE.match(t) and t not in seen:
+             seen.add(t)
+             out.append(t)
+     if len(out) <= _SS_EXCL_MAX:
+         return out, []
+     return out[:_SS_EXCL_MAX], [f"提醒:要另外排除的提交有 {len(out)} 筆(這次推送前面掃完的頂端與淺層邊界),只拿前 {_SS_EXCL_MAX} 筆排除、"
+                                  "其餘照掃(參數不可以無上限地變長;多掃可能變慢)。"]
+ 
+ 
+-def _ss_scope(repo_root, tip, manual_base=None, remote=None, pushed_ref=None, old=None, done_tips=(), deadline=None):
++def _ss_scope(repo_root, tip, manual_base=None, remote=None, pushed_ref=None, old=None, done_tips=()):
+     """要掃哪些提交 → {"args": 交給 git 的範圍參數, "desc": 給人看的範圍說明, "notes": 另外要印的行}。★這道閘答的是「哪些提交第一次上這個遠端」,
+     是一個提交集合★,不是「一個起點到頂端」(既有的三套推送範圍算法回的都是起點;為什麼不沿用與之後怎麼併見
+     Issues/推送前其他閘的範圍在合過主線時會多算)。
+     - 手動模式(manual_base 給了):<終點> --not <起點>,不排除遠端已有的、不排除淺層邊界、不讀狀態檔。
+     - 推送前模式、遠端名是設定過的遠端:<被推的那一筆> --not --remotes=<遠端名>(常數長度,跟追蹤分支有幾條無關;代碼審 r2 r1:
+       第 1 輪改成逐條列追蹤分支的編號,三萬條時參數超過系統上限、每次推送都被擋);不信它的追蹤分支時(_ss_remote_trust,含遠端名互為前綴、
+-      --remotes 樣式會吃到另一個遠端的那種)改成只排除遠端舊值走得到的。
++      --remotes 樣式會吃到另一個遠端的那兩種:名稱互為前綴、名稱含萬用字元)改成只排除遠端舊值走得到的。
+     - 推送前模式、遠端名不是設定過的遠端(直接給網址):沒有東西可排除,整段走得到的歷史。
+-    推送前模式另外排除:同一次推送裡前面的 ref 已經掃完的頂端(done_tips)、淺層版本庫的邊界提交(_ss_extra:最多 _SS_EXCL_MAX 筆)。"""
++    推送前模式另外排除:同一次推送裡前面的 ref 已經掃完的頂端(done_tips)、淺層版本庫的邊界提交(_ss_extra:最多 _SS_EXCL_MAX 筆)。
++    ★這裡的每一次 git 查詢各帶固定上限、不吃共用預算★(_lens_git_dl 不給截止時間 → _git_timeout 的預設上限;代碼審 r3 乙組:沒東西要掃的 ref
++    只走到這裡與數提交,它們的時間記進共用預算時,一次推幾十個指到遠端已有提交的 tag 後段就被判沒掃;第 1 輪擔心的「上百個 tag 沒有總上限」
++    改由每一次查詢的固定上限約束)。"""
+     if manual_base is not None:
+         return {"args": [tip, "--not", manual_base], "desc": "", "notes": []}
+-    names = _lens_git_dl(repo_root, "remote", deadline=deadline)
++    names = _lens_git_dl(repo_root, "remote")
+     if names is None or names.returncode != 0:
+-        raise _SsNotScanned("git 列不出設定過的遠端,算不出要掃哪些提交", timed_out=_ss_late(deadline))
++        raise _SsNotScanned("git 列不出設定過的遠端,算不出要掃哪些提交")
+     shown_remote = _out_clean(remote, 120)
+-    extra, notes = _ss_extra(_ss_shallow_tips(repo_root, deadline), done_tips)
++    extra, notes = _ss_extra(_ss_shallow_tips(repo_root), done_tips)
+     listed = names.stdout.splitlines()
+     if remote not in listed:
+         return {"args": [tip, *(["--not", *extra] if extra else [])], "desc": "這個遠端沒有追蹤分支可比,掃了整段歷史", "notes": notes}
+     old_zero = bool(_ZERO_SHA_RE.fullmatch(old or ""))
+-    trusted, why, where = _ss_remote_trust(repo_root, remote, old_zero, pushed_ref, deadline, listed)
++    trusted, why, where = _ss_remote_trust(repo_root, remote, old_zero, pushed_ref, listed)
+     if trusted:
+         return {"args": [tip, "--not", f"--remotes={remote}", *extra], "desc": f"{shown_remote} 是 {where}", "notes": notes,
+                 "excluded_of": shown_remote}
+-    old_sha = None if old_zero else _lens_full_sha(repo_root, old or "", deadline=deadline)
++    old_sha = None if old_zero else _lens_full_sha(repo_root, old or "")
+     notes.append(f"{why}。這次不拿遠端追蹤分支排除,改成只排除遠端這條分支現在的頂端走得到的提交"
+                  + ("" if old_sha else "(遠端這條分支現在沒有頂端,或本機沒有那一筆,所以沒有東西可排除)") + "。")
+     rest = ([old_sha] if old_sha else []) + extra
+     return {"args": [tip, *(["--not", *rest] if rest else [])], "desc": f"{shown_remote} 是 {where};沒拿遠端追蹤分支排除", "notes": notes}
+ 
+ 
+-def _ss_git_gone(what, deadline):
+-    """git 沒有回結果(_lens_git 回 None:逾時,或程序開不起來)→ 要丟的 _SsNotScanned。截止時間過了才講逾時;還沒過就講開不起來
+-    (參數太長或系統資源不夠),不寫成「逾時或跑不起來」讓人猜(代碼審 r2 c1:參數太長被說成逾時,出路指錯方向)。"""
+-    if _ss_late(deadline):
+-        return _SsNotScanned(f"{what}(時間用完了)", timed_out=True)
++def _ss_git_gone(what, started):
++    """數提交的 git 沒有回結果(_lens_git 回 None:超過固定上限,或程序開不起來)→ 要丟的 _SsNotScanned。從 started 起已經過了 _SS_GIT_EACH 秒
++    才講超過上限;還沒到就講開不起來(參數太長或系統資源不夠),不寫成「逾時或跑不起來」讓人猜(代碼審 r2 c1:參數太長被說成逾時,出路指錯方向)。
++    兩種都不標逾時:這一步不吃共用預算(代碼審 r3 乙組),調高 budget_sec 救不了。"""
++    if time.monotonic() - started >= _SS_GIT_EACH:
++        return _SsNotScanned(f"{what}(git 這一步超過 {_ss_secs(_SS_GIT_EACH)} 秒沒回結果;這是每一次 git 查詢各自的上限,跟 budget_sec 無關)")
+     return _SsNotScanned(f"{what}(git 開不起來或中途失敗:參數太長、系統資源不夠,或 git 本身壞掉;不是逾時)")
+ 
+ 
+-def _ss_count(repo_root, args, deadline):
++def _ss_count(repo_root, args):
+     """lumos 自己數 → (要掃的提交數, 有內容的提交數, {提交: [(路徑位元組, 新物件編號, 新檔模式, 舊物件編號)]}, 合併提交數)。只用 git 給腳本用的底層指令:
+     git rev-list --parents 列出提交(每行第一個是提交、後面是父提交;父提交兩個以上的是合併),餵給 git diff-tree --stdin -z -r --raw …
+     (照位元組讀;不帶 --format,帶了會吃輸出編碼的設定;-z 讓檔名原樣不加引號)。
+     不用 git log:它是給人看的那一層,輸出會被設定改掉(log.showRoot=false 讓根提交消失、diff.orderFile 壞掉時數到 0)。
+     有內容的提交:至少一支檔新舊物件編號不同、新的不是全零(整支刪掉)、也不是「舊的全零而新的是空檔」(新增一支空檔);合併提交 diff-tree 不印、不算
+     (工具也不看合併的差異,所以另外數合併提交,畫面照實講那幾筆沒掃;代碼審 r1 q1)。
+-    第三個值只收新舊不同、新的不是全零的檔:算指紋(命中的提交加檔名查物件編號)、UTF-16 與含 NUL 的提醒、補掃改到的檔(舊的不是全零)都拿它查。"""
+-    def left():
+-        t = deadline - time.monotonic()
+-        if t <= 0:
+-            raise _SsNotScanned("算要掃哪些提交時時間用完了", timed_out=True)
+-        return t
+-    lst = _lens_git(repo_root, "rev-list", "--parents", *args, timeout=left())
++    第三個值只收新舊不同、新的不是全零的檔:算指紋(命中的提交加檔名查物件編號)、UTF-16 與含 NUL 的提醒、補掃改到的檔(舊的不是全零)都拿它查。
++    兩個 git 各帶固定上限 _SS_GIT_EACH 秒、不吃共用預算(沒東西要掃的 ref 走到這裡就結束;實測三萬筆提交、每筆 20 支檔兩個合計約 1 秒)。"""
++    t = time.monotonic()
++    lst = _lens_git(repo_root, "rev-list", "--parents", *args, timeout=_SS_GIT_EACH)
+     if lst is None:
+-        raise _ss_git_gone("git 列不出要掃的提交", deadline)
++        raise _ss_git_gone("git 列不出要掃的提交", t)
+     if lst.returncode != 0:
+         raise _SsNotScanned("git 算不出要掃哪些提交(範圍裡有本機找不到的提交?)")
+     rows = [ln.split() for ln in lst.stdout.splitlines() if ln.strip()]
+     shas = [r[0] for r in rows]
+     merges = sum(1 for r in rows if len(r) > 2)
+     if not shas:
+         return 0, 0, {}, 0
++    t = time.monotonic()
+     dt = _lens_git(repo_root, "diff-tree", "--stdin", "-z", "-r", "--raw", "--no-abbrev", "--root", "--no-color", "--find-renames=50%",
+-                   "-O/dev/null", binary=True, timeout=left(), data=("\n".join(shas) + "\n").encode("ascii"))
++                   "-O/dev/null", binary=True, timeout=_SS_GIT_EACH, data=("\n".join(shas) + "\n").encode("ascii"))
+     if dt is None:
+-        raise _ss_git_gone("git 算不出每一筆提交改了哪些檔", deadline)
++        raise _ss_git_gone("git 算不出每一筆提交改了哪些檔", t)
+     if dt.returncode != 0:
+         raise _SsNotScanned("git 算不出每一筆提交改了哪些檔")
+     files, content = {}, set()
+     cur, toks = None, dt.stdout.split(b"\0")
+     i, n = 0, len(toks)
+     while i < n:
+         tok = toks[i]
+         i += 1
+         if not tok.startswith(b":"):
+             if tok:
+@@ -59628,60 +59631,62 @@ def _ss_spans(ranges):
+     rs = sorted(ranges)
+     top, mx = 0, []
+     for _a, b in rs:
+         top = max(top, b)
+         mx.append(top)
+     return [a for a, _b in rs], mx
+ 
+ 
+ def _ss_overlaps(spans, s, e):
+     """索引裡有沒有任何一個區間 [a, b] 跟 [s, e] 重疊(a <= e 而且 s <= b)。spans 是 None 或空的 → 否。"""
+-    if not spans or not spans[0]:
++    if not spans:
+         return False
+     i = bisect.bisect_right(spans[0], e)
+     return i > 0 and spans[1][i - 1] >= s
+ 
+ 
+ def _ss_ml_rel(k, p):
+     """補掃時第 k 份內容在暫存資料夾 ml 底下的相對位置:<k>/<專案內相對路徑>(保留路徑,工具照路徑放行的規則才跟提交模式一樣);
+     路徑有空段、「.」「..」或是絕對路徑時退成 <k>/blob。"""
+     rel = os.fsdecode(p)
+     parts = rel.split("/")
+     if rel.startswith("/") or any(x in ("", ".", "..") for x in parts):
+         return os.path.join(str(k), "blob")
+     return os.path.join(str(k), *parts)
+ 
+ 
+ def _ss_ml_cands(files, blobs):
+-    """補掃的候選 → [(路徑位元組, 物件編號, [(提交, 舊物件編號), …])]。只收改到的一般檔(舊物件不是全零)、讀得到內容、
+-    ★內容裡有 PEM 開頭字樣★(_SS_PEM_HINT_RE,大小寫不分;補掃只認多行命中,而工具內建的多行規則是私鑰——先篩掉不可能命中的,
+-    比照 TruffleHog 的關鍵字預篩;代碼審 r2 b2)。★同一個「物件編號加路徑」只收一份★(同一支檔在歷史裡來回切換時每種內容只寫一次;
+-    代碼審 r2 r2)——路徑要一起比:工具照路徑放行,同內容放在不同路徑結果可能不同。"""
++    """補掃的候選 → [(路徑位元組, 物件編號, [(提交, 舊物件編號), …])]。只收改到的一般檔(舊物件不是全零)、讀得到內容。
++    ★外層不另做字面預篩★(代碼審 r3 g1、q1、r1:第二輪加的「只收含 PEM 開頭字樣的檔」以為工具內建的跨行規則只有私鑰,實際上 generic-api-key
++    「鍵名換行接值」、kubernetes-secret-yaml 也會跨行,被篩掉後畫面只說乾淨;每條規則該先看哪些關鍵字由工具自己的 keywords 預篩決定,
++    外層自列一份,工具改版就漏)。成本由既有的時間上限(寫檔迴圈每寫一份看一次)與讀取上限約束,逾時照實判沒掃。
++    ★同一個「物件編號加路徑」只收一份★(同一支檔在歷史裡來回切換時每種內容只寫一次;代碼審 r2 r2)——路徑要一起比:工具照路徑放行,
++    同內容放在不同路徑結果可能不同。"""
+     out, at = [], {}
+     for c, ents in files.items():
+         for p, o, mode, old in ents:
+             if mode not in _SS_REG_MODES or not old.strip("0"):
+                 continue
+             k = at.get((o, p))
+             if k is None:
+-                b = blobs["got"].get(o)
+-                if b is None or not _SS_PEM_HINT_RE.search(b):
++                if blobs["got"].get(o) is None:
+                     continue
+                 k = at[(o, p)] = len(out)
+                 out.append((p, o, []))
+             out[k][2].append((c, old))
+     return out
+ 
+ 
+ def _ss_multiline(repo_root, exe, tmp, files, blobs, hits, deadline, env_edit):
+-    """補掃改到的檔 → 補進來的命中清單。為什麼要:工具的提交模式只看差異裡新增的行(實測上下文調大也一樣),多行的規則(私鑰)要 BEGIN 到 END
+-    一整段;檔裡本來就有頭尾兩行、這次只把中間換掉時,頭尾不在差異裡、整道回乾淨(代碼審 r1 s1)。
++    """補掃改到的檔 → 補進來的命中清單。為什麼要:工具的提交模式只看差異裡新增的行(實測上下文調大也一樣),跨行的規則(私鑰的 BEGIN 到 END、
++    generic-api-key 的鍵名換行接值、kubernetes-secret-yaml 的 kind: Secret 到 data: 底下的值)要整段;檔裡本來就有其餘幾行、這次只換掉其中一行時,
++    其餘幾行不在差異裡、整道回乾淨(代碼審 r1 s1、r3 g1、q1)。
+     做法:候選(_ss_ml_cands)各寫一份內容到暫存資料夾的 ml 底下,★在暫存資料夾裡用相對路徑 ml 叫★同一支工具的資料夾模式掃一次(參數與環境照
+     提交模式那一套;不給絕對路徑:暫存區的路徑含 node_modules 這種工具內建放行的字樣時整批被放行,代碼審 r2 c2);寫檔迴圈每寫一份看一次時間上限。
+     只認多行的命中(延伸過 PEM 單行之後起訖不同),而且範圍要碰到那筆提交新增的行(沒動到的既有秘密不重報);提交模式已經報過的同一筆
+     (同提交、同檔、同規則、範圍重疊)不重複。兩種比對都查索引(_ss_spans)。讀檔讀不到(太大)的那幾支不補,由 _ss_fingerprints 照實列。
+     工具逾時、記憶體超過、離開碼不是 0 或專屬碼、輸出有錯誤行、報的檔名對不回去 → raise _SsNotScanned。"""
+     cands = _ss_ml_cands(files, blobs)
+     if not cands:
+         return []
+     base = os.path.join(tmp, "ml")
+     os.mkdir(base)
+@@ -59762,22 +59767,23 @@ def _ss_state_load(path):
+     if not isinstance(d, dict):
+         return None
+     tips, used, late = d.get("tips"), d.get("used"), d.get("timed_out")
+     if (not isinstance(tips, list) or not all(isinstance(t, str) and _LENS_SHA_RE.match(t) for t in tips)
+             or isinstance(used, bool) or not isinstance(used, (int, float)) or not 0 <= used < 1e9 or not isinstance(late, bool)):
+         return None
+     return {"tips": list(tips), "used": float(used), "timed_out": late}
+ 
+ 
+ def _ss_state_save(path, prev, elapsed, tip=None, timed_out=False):
+-    """把這一次的結果寫回狀態檔(_write_bytes_atomic);寫不進去不影響判定。tip:這一次掃完的頂端(乾淨或命中才給;沒掃的不記)。
+-    elapsed:這一次要記進共用預算的秒數(呼叫端只在真的叫了工具時給實際秒數,其餘給 0;代碼審 r1 r2)。"""
++    """把這一次的結果寫回狀態檔(_write_bytes_atomic);寫不進去不影響判定。tip:這一次掃完的頂端(乾淨、命中、沒有要掃的才給;沒掃的不記)。
++    elapsed:這一次要記進共用預算的秒數(_ss_spent:只有走到要叫工具那一步的 ref 才是實際秒數,從那一刻起算;沒東西要掃、只有合併提交的給 0;
++    代碼審 r3 乙組)。timed_out:要叫工具那一段逾時了(只有那一段會標逾時)。"""
+     import json as _j
+     if not path:
+         return
+     st = prev or {"tips": [], "used": 0.0, "timed_out": False}
+     out = {"tips": st["tips"] + ([tip] if tip and tip not in st["tips"] else []), "used": st["used"] + max(0.0, elapsed),
+            "timed_out": bool(st["timed_out"] or timed_out)}
+     try:
+         _write_bytes_atomic(Path(path), _j.dumps(out).encode("utf-8"))     # 既有的原子寫入(代碼審 r1 a1:不另寫一份)
+     except OSError:
+         pass
+@@ -59882,33 +59888,36 @@ def _ss_judge(rc, scanned, errs, last, n_content, pending):
+     if errs:
+         raise _SsNotScanned(f"工具的輸出有錯誤行({_out_clean(errs[0], 200)}),證明不了它把每一筆都掃完", hint_git=True, counts=counts)
+     if scanned is None:
+         raise _SsNotScanned("工具的輸出裡讀不到它掃了幾筆", hint_git=True, counts=counts)
+     if scanned < n_content:
+         raise _SsNotScanned(f"工具說只掃了 {scanned} 筆,比 lumos 數到的有內容提交 {n_content} 筆少", hint_git=True, counts=counts)
+ 
+ 
+ def _ss_group(hits, waivers):
+     """命中清單 → 還沒放行的 [{"key", "rule", "file", "start", "end", "commits": [...], "no_key"}]:同一個指紋合成一筆(列出每一筆提交);
+-    算不出指紋的各自一筆(不能逐筆放行)。放行檔裡有這個指紋的不算。"""
++    算不出指紋的各自一筆(不能逐筆放行)。放行檔裡有這個指紋的不算。
++    ★提交判重用集合★、清單只負責保留第一次出現的順序(代碼審 r3 r2:同一指紋跨幾萬筆提交時逐一比清單是平方級,這一段又在工具跑完之後、不看時間上限)。"""
+     out, by_key = [], {}
+     for h in hits:
+         if h["key"] is not None and h["key"] in waivers:
+             continue
+-        g = by_key.get(h["key"]) if h["key"] is not None else None
+-        if g is None:
+-            g = {"key": h["key"], "rule": h["rule"], "file": h["file"], "start": h["start"], "end": h["end"], "commits": [],
+-                 "no_key": h["no_key"]}
+-            out.append(g)
++        ent = by_key.get(h["key"]) if h["key"] is not None else None
++        if ent is None:
++            ent = ({"key": h["key"], "rule": h["rule"], "file": h["file"], "start": h["start"], "end": h["end"], "commits": [],
++                    "no_key": h["no_key"]}, set())
++            out.append(ent[0])
+             if h["key"] is not None:
+-                by_key[h["key"]] = g
+-        if h["commit"] not in g["commits"]:
++                by_key[h["key"]] = ent
++        g, seen = ent
++        if h["commit"] not in seen:
++            seen.add(h["commit"])
+             g["commits"].append(h["commit"])
+     return out
+ 
+ 
+ def _ss_say(line):
+     print(line, file=sys.stderr)
+ 
+ 
+ def _ss_say_exits(hit, budget, slow=False):
+     """擋下時的出路(命中四條、沒掃兩條);★排在命中清單前面★,清單再長也不會被擠掉。不把 --no-verify 當出路。
+@@ -60014,48 +60023,47 @@ def _ss_unchecked(repo_root, e):
+     return 3
+ 
+ 
+ def cmd_secret_scan(repo=None, diff_range=None, push_remote=None, pushed_ref=None, push_state=None):
+     """lumos secret-scan --diff A..B [--push-remote R --pushed-ref REF [--push-state 檔]](Projects/秘密掃描與套件弱點接進推送前_計劃)。
+     兩種模式:給了 --push-remote 是推送前模式(掛鉤用;A 是遠端舊值、只當設定的基準,不驗它存不存在),沒給是手動模式(只掃 B 走得到而 A 走不到的)。
+     離開碼:0 乾淨、沒有要掃的、關掉、只提醒模式、專案沒開;1 擋(命中或沒掃);3 沒檢查;2 用法錯;被訊號中止是 128 加訊號編號。
+     ★判定的順序是設計的一部分★:先知道閘有沒有開、有沒有被略過,才做任何會擋人的事(參數形狀 → 讀設定 → 環境變數 → 解提交 → 設定讀不懂 →
+     算範圍 → 時間用完 → 找工具與版本 → 叫工具 → 判讀)。lumos 自己丟例外時照同一個原則:設了略過就照略過;還不知道閘有沒有開 → 沒檢查、不擋;
+     已經算出閘開著 → 沒掃。不走「出錯就放行並記一筆」那種包法。"""
+-    t0 = time.monotonic()
+     if (push_remote is None) != (pushed_ref is None):
+         print("擋下:--push-remote 與 --pushed-ref 要一起給(掛鉤會兩個都帶;手動跑兩個都不給)", file=sys.stderr)
+         return 2
+     rng = _lens_range_ok(diff_range)
+     if rng is None:
+         print("擋下:--diff 要給 <起點>..<終點>——恰好兩個點、兩端都要有", file=sys.stderr)
+         return 2
+     if push_state is not None and push_remote is None:
+         print("擋下:--push-state 只給推送前模式用(要跟 --push-remote、--pushed-ref 一起給)", file=sys.stderr)
+         return 2
+     repo_root = _anchor_repo_root(repo)
+     if repo_root is None:
+         print("✗ secret-scan: 從目前目錄往上找不到 git repo——帶 --repo <根> 指定,或到 repo 內執行", file=sys.stderr)
+         return 2
+     ctx = {"mode": None}
+     try:
+-        return _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, t0, ctx)
++        return _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx)
+     except Exception as e:           # 最外層:照「判定的順序」末條分三種,不讓例外變成放行、也不讓沒開的專案被新功能的錯卡住
+         name = type(e).__name__
+         if os.environ.get(_SS_SKIP_ENV) == "1":
+             return _ss_say_skip_env(repo_root, f"LUMOS_SKIP_SECRET_SCAN(內部錯誤 {name})")
+         if ctx["mode"] is None:
+             return _ss_unchecked(repo_root, _SsUnchecked(f"內部錯誤:{name}(還不知道這個專案有沒有開這道閘)"))
+         return _ss_not_scanned(repo_root, ctx, _SsNotScanned(f"lumos 內部錯誤({name})"))
+ 
+ 
+-def _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, t0, ctx):
++def _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
+     """cmd_secret_scan 的本體(外層接例外;ctx["mode"] 一算出來就寫進去,外層靠它分「還不知道閘有沒有開」與「已經知道開著」)。"""
+     a, b = rng
+     push = push_remote is not None
+     # 第 1 步(續):手動模式的起點或終點解不出提交才是用法錯;推送前模式不驗遠端舊值、這一步也不看被推的那一筆是不是提交
+     tip = _lens_full_sha(repo_root, b)
+     if push:
+         base = None if _ZERO_SHA_RE.fullmatch(a) else _lens_full_sha(repo_root, a)
+     else:
+         base = _lens_full_sha(repo_root, a)
+         if tip is None or base is None:
+@@ -60088,84 +60096,84 @@ def _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, t0, ctx):
+         notes.append(ai)
+     ctx.update(notes=notes, by_main=(f"這條分支自己的設定沒開(或比較鬆),這次照遠端主線的設定({mode})判。" if cfg["by_main"] else ""))
+     state = _ss_state_load(push_state) if push else None
+     try:
+         # 第 4、5 步:被推的那一筆要是提交;被推那一版的設定讀不懂而別版都沒開 → 沒掃
+         if tip is None:
+             raise _SsNotScanned(_ss_bad_tip_why(repo_root, b))
+         if cfg["mode"] == "off":
+             raise _SsNotScanned(f"被推那一版的 {_SS_CFG_REL} 讀不懂({cfg['pushed_bad']}),而其餘各版都沒開或沒有別的版;"
+                                 "把被推那一版的設定檔修好再推就過")
+-        # 第 7 步的前半:時間。有狀態檔時 budget_sec 是整次推送的總上限
+-        avail = cfg["budget"] - (state["used"] if state else 0.0)
+-        ctx["avail"] = avail
+-        if state and (state["timed_out"] or avail <= 0):
+-            raise _SsNotScanned("這次推送的秘密掃描時間已經用完(同一次推送前面的 ref 已經逾時或把時間用光),這個 ref 沒有掃", record=False,
+-                                slow=True)
+-        deadline = t0 + avail
+-        rc = _ss_scan(repo_root, ctx, cfg, tip, a, base, push, push_remote, pushed_ref, state, deadline)
++        rc = _ss_scan(repo_root, ctx, cfg, tip, a, base, push, push_remote, pushed_ref, state)
+     except _SsUnchecked as e:
+-        _ss_state_save(push_state, state, _ss_spent(t0))
++        _ss_state_save(push_state, state, _ss_spent(ctx))
+         for ln in notes:
+             _ss_say(ln)
+         return _ss_unchecked(repo_root, e)
+     except _SsNotScanned as e:
+         if e.timed_out:
+-            e.why = f"逾時(用了 {_ss_secs(time.monotonic() - t0)} 秒、上限 {_ss_secs(ctx.get('avail', cfg['budget']))} 秒;{e.why})" \
+-                if e.why != "逾時" else f"逾時(用了 {_ss_secs(time.monotonic() - t0)} 秒、上限 {_ss_secs(ctx.get('avail', cfg['budget']))} 秒)"
+-        _ss_state_save(push_state, state, _ss_spent(t0), timed_out=e.timed_out)
++            used = _ss_secs(_ss_spent(ctx))
++            e.why = f"逾時(叫工具這一段用了 {used} 秒、上限 {_ss_secs(ctx['avail'])} 秒;{e.why})" \
++                if e.why != "逾時" else f"逾時(叫工具這一段用了 {used} 秒、上限 {_ss_secs(ctx['avail'])} 秒)"
++        _ss_state_save(push_state, state, _ss_spent(ctx), timed_out=e.timed_out)
+         return _ss_not_scanned(repo_root, ctx, e)
+     except Exception:
+-        _ss_state_save(push_state, state, _ss_spent(t0))
++        _ss_state_save(push_state, state, _ss_spent(ctx))
+         raise
+-    _ss_state_save(push_state, state, _ss_spent(t0), tip=tip)
++    _ss_state_save(push_state, state, _ss_spent(ctx), tip=tip)
+     return rc
+ 
+ 
+-def _ss_spent(t0):
+-    """這個 ref 要記進共用預算的秒數:從程序開始到現在,不論有沒有叫工具都記(代碼審 r2 r4:第 1 輪改成只記叫了工具的,追蹤分支多時每個沒東西要掃的
+-    ref 也要兩秒,一次推上百個 tag 整次推送就沒有總時間上限)。代價:一次推很多個 ref 時,後面的 ref 可能因為時間用完被判沒掃(出路印調高 budget_sec)。"""
+-    return time.monotonic() - t0
++def _ss_spent(ctx):
++    """這個 ref 要記進共用預算的秒數:★只算要叫工具的 ref,從走到叫工具那一步(_ss_scan 記下 ctx["t_tool"])起算★;沒走到那一步的(沒東西要掃、
++    只有合併提交、算範圍或數提交時就失敗)是 0。為什麼兩種上限分開:「沒叫工具的要不要記」在第 1、2 輪來回改了兩次——不記時擔心上百個 tag
++    沒有總上限、全記時沒東西要掃的 tag 推到幾十個就被判沒掃(代碼審 r3 b1、c2、r5、g2);改成叫工具的時間吃共用預算、叫工具之前的每一次 git 查詢
++    各帶固定上限 _SS_GIT_EACH(比照 ggshield 的推送前掛鉤限的是工作量、不是把每個 ref 的牆鐘時間加總)。"""
++    t = ctx.get("t_tool")
++    return time.monotonic() - t if t is not None else 0.0
+ 
+ 
+ def _ss_bad_tip_why(repo_root, rev):
+     """被推的那一筆解不出提交時的原因句。指到樹或檔案物件(例:指到樹的附註 tag)要講清楚:那種物件裡可能就有秘密、這道閘只掃提交,
+     所以照擋,出路是改推指到提交的標籤(代碼審 r1 b3);本機沒有它或 git 讀不出就照舊講解不出。"""
+     r = _lens_git(repo_root, "cat-file", "-t", f"{rev}^{{}}", timeout=20)
+     kind = r.stdout.strip() if r is not None and r.returncode == 0 else ""
+     word = {"tree": "樹(tree)", "blob": "檔案物件(blob)"}.get(kind)
+     if word is None:
+         return "被推的那一筆解不出提交(本機沒有它,或 git 讀不出)"
+     return (f"被推的那一筆不是提交:它(或它指到的標籤)是{word};樹或檔案物件裡可能就有秘密,這道閘只掃提交,所以照擋——"
+             "出路是改推指到提交的標籤,或這一次整道略過")
+ 
+ 
+-_SS_UNREAD_TAIL = "多行補掃、UTF-16、NUL 判斷都沒做(提交模式照樣看了它們新增的行);整段私鑰藏在裡面只換中間幾行的話這道閘不會講話"
++_SS_UNREAD_TAIL = "多行補掃、UTF-16、NUL 判斷都沒做(提交模式照樣看了它們新增的行);跨行的秘密(私鑰、鍵名換行接值)藏在裡面只換其中一行的話這道閘不會講話"
+ 
+ 
+ def _ss_files_line(paths, what, tail="秘密掃描看不到裡面的字;裡面有金鑰的話這道閘不會講話"):
+     """「這幾支檔 <what>,<tail>」那一行提醒(UTF-16、含 NUL、沒看內容共用;最多列 _SS_U16_SHOW 支)→ 一行或 None。"""
+     if not paths:
+         return None
+     return (f"提醒:這 {len(paths)} 支檔{what},{tail}:"
+             + "、".join(_out_clean(p, 200) for p in paths[:_SS_U16_SHOW]) + (f" 等(共 {len(paths)} 支)" if len(paths) > _SS_U16_SHOW else ""))
+ 
+ 
+-def _ss_scan(repo_root, ctx, cfg, tip, old, base, push, push_remote, pushed_ref, state, deadline):
+-    """判定順序第 6 步之後:算範圍、數提交、叫工具、判讀、印結果與記帳 → 離開碼。沒掃與沒檢查用例外往外交(_SsNotScanned、_SsUnchecked)。"""
++def _ss_scan(repo_root, ctx, cfg, tip, old, base, push, push_remote, pushed_ref, state):
++    """判定順序第 6 步之後:算範圍、數提交、叫工具、判讀、印結果與記帳 → 離開碼。沒掃與沒檢查用例外往外交(_SsNotScanned、_SsUnchecked)。
++    ★兩種上限分開★(代碼審 r3 乙組):叫工具之前(算範圍、數提交)的每一次 git 查詢各帶固定上限 _SS_GIT_EACH、不吃共用預算;確定要叫工具了才看
++    共用預算(budget_sec 減掉同一次推送前面要叫工具的 ref 已經用掉的),從那一刻起算截止時間,結束時記進狀態檔的也只有這一段(_ss_spent)。
++    所以沒東西要掃的 ref 不論推幾個都不會因為時間用完被擋;要叫工具的 ref 把時間用完之後,後面要叫工具的照判沒掃。"""
+     mode, notes = ctx["mode"], ctx["notes"]
+     scope = _ss_scope(repo_root, tip, manual_base=None if push else base, remote=push_remote, pushed_ref=pushed_ref, old=old,
+-                      done_tips=state["tips"] if state else (), deadline=deadline)
+-    n, n_content, files, merges = _ss_count(repo_root, scope["args"], deadline)
++                      done_tips=state["tips"] if state else ())
++    n, n_content, files, merges = _ss_count(repo_root, scope["args"])
+     desc = scope["desc"]
+     if scope.get("excluded_of"):
+-        tot = _lens_git(repo_root, "rev-list", "--count", tip, timeout=max(1.0, min(20.0, deadline - time.monotonic())))
++        tot = _lens_git(repo_root, "rev-list", "--count", tip, timeout=_SS_GIT_EACH)
+         if tot is not None and tot.returncode == 0 and tot.stdout.strip().isdigit():
+             desc = f"排除了 {max(0, int(tot.stdout.strip()) - n)} 筆 {scope['excluded_of']} 已有的" \
+                    + ("或這次推送前面已經掃過的" if state and state["tips"] else "") + f";{desc}"
+     what = f"這次要{'推' if push else '掃'}的 {n} 筆提交"
+     ctx["what"] = f"{what};{desc}" if desc else what
+     notes = notes + scope["notes"]
+     ctx["notes"] = notes
+     # 合併提交:工具不看合併的差異,解衝突時寫進去的內容沒掃——畫面照實講(代碼審 r1 q1、s2;要不要多付代價去掃仍在計劃〈要人裁〉第 5 項)
+     merge_line = (f"提醒:{what}裡有 {merges} 筆合併提交;合併解衝突時寫進去的內容秘密掃描看不到,這 {merges} 筆沒掃。") if merges else None
+     if n == 0 or (n_content == 0 and not merges):
+@@ -60175,20 +60183,28 @@ def _ss_scan(repo_root, ctx, cfg, tip, old, base, push, push_remote, pushed_ref,
+         _ss_record_passed(repo_root, "沒有要掃的", tip, {"commits": n, "content_commits": 0})
+         return 0
+     if n_content == 0:               # 只有合併提交:不說「沒有要掃的」,工具也沒有東西可看
+         for ln in notes:
+             _ss_say(ln)
+         _ss_say(f"秘密掃描:只有合併提交——{what}(有內容的 0 筆、合併提交 {merges} 筆" + (f";{desc}" if desc else "") + "),這次沒有叫工具。"
+                 + (_SS_STALE_NOTE if push else ""))
+         _ss_say(merge_line)
+         _ss_record_passed(repo_root, "只有合併提交", tip, {"commits": n, "content_commits": 0, "merges": merges})
+         return 0
++    # 要叫工具了:從這裡起才吃共用預算。有狀態檔時 budget_sec 是整次推送「叫工具」的合計上限
++    avail = cfg["budget"] - (state["used"] if state else 0.0)
++    ctx["avail"] = avail
++    if state and (state["timed_out"] or avail <= 0):
++        raise _SsNotScanned("這次推送的秘密掃描時間已經用完(同一次推送前面要叫工具的 ref 已經逾時或把時間用光),這個 ref 沒有掃", record=False,
++                            slow=True)
++    ctx["t_tool"] = time.monotonic()
++    deadline = ctx["t_tool"] + avail
+     exe, why = _lint_wt_resolve_tool(_SS_TOOL, repo_root)
+     if exe is None:
+         raise _SsUnchecked(f"這台機器找不到可用的 gitleaks({why})", install=True)
+     gd = _lens_git_dl(repo_root, "rev-parse", "--absolute-git-dir", deadline=deadline)
+     if gd is None or gd.returncode != 0 or not gd.stdout.strip():
+         raise _SsNotScanned("git 問不出這個版本庫的 git 目錄", timed_out=_ss_late(deadline))
+     import tempfile
+     own = _LINT_WT_REG is None
+     if own:
+         _lint_wt_begin(abort_msg="秘密掃描:沒掃:被中止(收到訊號,已收掉工具與暫存資料夾)")

@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-07-04
-updated: 2026-12-10
+updated: 2026-12-11
 self_audit: sonnet/2026-07-24
 responsibility: 負責新增告警閘的檢查工具那一半:讀 .lumos/lint.json、lint-project.json 與 lint-deps.json 的宣告、檔案命令在改動前後兩份快照各跑一次、整專案命令在兩版各整棵取出的工作樹各跑一次、SARIF 解析合併、指紋與差集、放行檔與 lint-waive、自寫規則的出口閘(rule-check、rule-gap)與四支 SARIF 轉接(含 dotnet-sarif);不負責作弊比對的規則與它接進閘的那一層(test-guard)、閘在代碼審檢查裡的順序與擋下訊息的組法(pitfalls-code-loop)
 tags:
@@ -48,6 +48,7 @@ summary: |-
   WHY:整專案命令的觸發看這次所有改到與刪掉的檔,連不掃的測試檔也算 [出處:Projects/CSharp檢查閘真的擋_計劃 代碼審第一輪] [因:連帶的編譯錯誤連測試路徑都算,只改測試檔卻不跑建置的話,測試專案編不過會被判成沒有要檢查的檔] [不選:只看要掃的檔——省一次建置,但文件說照算的錯誤實際上沒人看] [代價:只改測試檔的推送也要等兩次建置] [test:t_cs_gate_project_cross_file_errors]
   WHY:推送前與記通過前的新增告警那一步乾淨通過時記一筆 lint-new passed,只進本機帳(在本機帳分流白名單) [出處:2026-12-10 C# 實驗小修第一批 Y] [因:帳裡只有放行與擋下,看帳以為從沒跑過,要手跑才證明有跑] [不選:寫進版控帳(每次推送都改版控檔,推完工作目錄就髒)] [test:t_csharp_lab_fixes_batch2]
   PITFALL:新增告警閘乾淨通過那筆 passed 若用閘名常數寫,治理帳分流守衛找不到寫入點、CI 紅 [出處:2026-12-10 PR #295 CI 第 9–10 片] [根因:t_gov_split_pairs_drift 照字面「閘名, 種類」找 _GOV_LOCAL_PAIRS 每一組的寫入點,本機 -k 子集沒涵蓋這支守衛] [修法:那一行寫成字面 lint-new 並註明原因] [test:t_gov_split_pairs_drift]
+  WHY:放行檔的分類多一類——指紋 secret: 開頭的是秘密掃描的放行,_lint_waivers_split 多回第四份,健檢條數、AI 放的還沒人看過、推送前小結都跟新增告警分開數;lint-waive --ack --all 跳過這一類、結束時印還有幾筆要逐筆標 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 3、設計審 r3 整合席與架構席] [因:秘密放行防的事不可逆,不可以跟著一句話整批標成看過;混在新增告警那一類的話,小結提示的 --ack --all 又跳過它,照提示做了那一行也不會消失] [不選:另開一支函式再切一次(同一個前綴分類會有兩層)] [test:t_secret_scan_waiver_bucket] [test:t_lint_waive_ack_all_skips_secret]
 verified_by:
   - "[[Verification/2026-07-04_pitfalls-lint-adapter]]"
   - "[[Verification/2026-07-05_csharp-landmark-verify]]"

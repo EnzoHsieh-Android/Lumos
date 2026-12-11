@@ -99,7 +99,7 @@ jobs:
           echo "graph=$graph" >> "$GITHUB_OUTPUT"
           echo "測試範圍:$suite($why)"
       # 文件子集裡也有要外部工具的測試(例:t_detekt_compose_rules_shared_config),CI 上沒裝會判紅(2026-11-08 純文件推送第一次撞到,
-      # Systems/bound-tests-gate)。下面三步照 shards 工作的同名三步抄(工作之間不共用機器,每個工作都要自己裝),只多一行 if;
+      # Systems/bound-tests-gate)。下面四步(含 2026-12-11 加的 gitleaks)照 shards 工作的同名四步抄(工作之間不共用機器,每個工作都要自己裝),只多一行 if;
       # 兩處除了 if 逐字相同,升版時兩處一起改,t_ci_yml_test_tools_in_sync 守
       - name: 裝釘版本的 ast-grep
         if: steps.suite.outputs.suite == 'docs'
@@ -143,6 +143,29 @@ jobs:
           done
           echo "${COMPOSE_RULES_SHA256}  $j" | sha256sum -c -
           echo "LUMOS_DETEKT_COMPOSE_JAR=$j" >> "$GITHUB_ENV"
+      # 秘密掃描的測試有一批要真的 gitleaks(沒裝時那幾支算跳過,CI 規定跳過零支、會判紅;2026-12-11 第一次推就撞到)。釘 8.30.1:
+      # 照 detekt 那步同一個做法,下載 GitHub 發布檔 → 比對寫死的 sha256(跟官方發布頁的 checksums 檔同一個值,2026-12-11 核對)→ 放進 PATH。
+      - name: 裝釘版本的 gitleaks
+        if: steps.suite.outputs.suite == 'docs'
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          d="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$d/bin"
+          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          # 同 detekt 那步:帶 token 下載、最多 5 次
+          for i in 1 2 3 4 5; do
+            gh release download "v${GITLEAKS_VERSION}" -R gitleaks/gitleaks -p "$f" -O "$d/$f" --clobber && break
+            [ "$i" = 5 ] && exit 1
+            sleep $((i * 15))
+          done
+          echo "${GITLEAKS_SHA256}  $d/$f" | sha256sum -c -
+          tar -xzf "$d/$f" -C "$d/bin" gitleaks
+          echo "$d/bin" >> "$GITHUB_PATH"
+          "$d/bin/gitleaks" version
       - name: 純文件推送的文件子集
         if: steps.suite.outputs.suite == 'docs'
         env:
@@ -239,6 +262,28 @@ jobs:
           done
           echo "${COMPOSE_RULES_SHA256}  $j" | sha256sum -c -
           echo "LUMOS_DETEKT_COMPOSE_JAR=$j" >> "$GITHUB_ENV"
+      # 秘密掃描的測試有一批要真的 gitleaks(沒裝時那幾支算跳過,CI 規定跳過零支、會判紅;2026-12-11 第一次推就撞到)。釘 8.30.1:
+      # 照 detekt 那步同一個做法,下載 GitHub 發布檔 → 比對寫死的 sha256(跟官方發布頁的 checksums 檔同一個值,2026-12-11 核對)→ 放進 PATH。
+      - name: 裝釘版本的 gitleaks
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          d="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$d/bin"
+          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          # 同 detekt 那步:帶 token 下載、最多 5 次
+          for i in 1 2 3 4 5; do
+            gh release download "v${GITLEAKS_VERSION}" -R gitleaks/gitleaks -p "$f" -O "$d/$f" --clobber && break
+            [ "$i" = 5 ] && exit 1
+            sleep $((i * 15))
+          done
+          echo "${GITLEAKS_SHA256}  $d/$f" | sha256sum -c -
+          tar -xzf "$d/$f" -C "$d/bin" gitleaks
+          echo "$d/bin" >> "$GITHUB_PATH"
+          "$d/bin/gitleaks" version
       - name: 全套的這幾份(${{ matrix.shards }} / 共 ${{ env.SHARD_TOTAL }} 份)
         env:
           MY_SHARDS: ${{ matrix.shards }}

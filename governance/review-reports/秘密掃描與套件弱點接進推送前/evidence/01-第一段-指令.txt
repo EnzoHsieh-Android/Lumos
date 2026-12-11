@@ -1,0 +1,107 @@
+#!/bin/bash
+# 重跑草稿的關鍵實測(gitleaks);假權杖執行時亂數產生,不寫進任何檔名或卷證。
+# 用法:bash run.sh <空的暫存資料夾>
+set -u
+W="$1"
+G() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+TOK="ghp_$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 36)"
+TOK2="ghp_$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 36)"
+say() { printf '\n### %s\n' "$*"; }
+scrub() { sed -e "s|$W|<暫存>|g" -e "s|$TOK|<假權杖一>|g" -e "s|$TOK2|<假權杖二>|g"; }
+sha() { shasum -a 256 "$1" | cut -c1-16; }
+
+say "E0 版本"
+gitleaks version
+
+# ---------- 臨時 repo:c1 乾淨、c2 加權杖、c3 刪掉、c4 乾淨 ----------
+R="$W/r1"; mkdir -p "$R/conf"; G -C "$R" init -q -b main
+echo "a=1" > "$R/a.txt"; G -C "$R" add -A; G -C "$R" commit -q -m c1
+C1=$(G -C "$R" rev-parse HEAD)
+echo "token=$TOK" > "$R/conf/app.env"; G -C "$R" add -A; G -C "$R" commit -q -m c2
+C2=$(G -C "$R" rev-parse HEAD)
+G -C "$R" rm -q conf/app.env; G -C "$R" commit -q -m c3
+echo "b=2" > "$R/b.txt"; G -C "$R" add -A; G -C "$R" commit -q -m c4
+C4=$(G -C "$R" rev-parse HEAD)
+
+say "E1a 掃提交範圍(中途加了又刪),不帶 --exit-code"
+gitleaks git --no-banner --redact --log-opts="$C1..$C4" -f json -r "$W/e1a.json" "$R" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"
+say "E1b 同上,帶 --exit-code 7"
+gitleaks git --no-banner --redact --exit-code 7 --log-opts="$C1..$C4" -f json -r "$W/e1b.json" "$R" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"
+say "E1c 設定檔不存在(出錯),帶 --exit-code 7"
+gitleaks git --no-banner --redact --exit-code 7 -c "$W/no-such.toml" --log-opts="$C1..$C4" "$R" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"
+say "E1d 報告欄位與遮罩(E1b 的報告;秘密本體有沒有出現)"
+python3 - "$W/e1b.json" "$TOK" <<'PY' | scrub
+import json,sys
+d=json.load(open(sys.argv[1])); raw=open(sys.argv[1]).read()
+print("筆數",len(d)); print("欄位",sorted(d[0].keys()))
+for k in ("RuleID","File","StartLine","Secret","Match","Fingerprint"): print(k,"=",d[0][k])
+print("報告全文含假權杖:", sys.argv[2] in raw)
+PY
+
+say "E2a 範圍的起點提交不存在"
+gitleaks git --no-banner --redact --exit-code 7 --log-opts="0123456789abcdef0123456789abcdef01234567..$C4" -f json -r "$W/e2a.json" "$R" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"
+say "E2b 乾淨範圍(c3..c4)"
+gitleaks git --no-banner --redact --exit-code 7 --log-opts="$C4~1..$C4" -f json -r "$W/e2b.json" "$R" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"
+echo "報告雜湊 起點不存在=$(sha "$W/e2a.json") 乾淨=$(sha "$W/e2b.json")"
+
+# ---------- 掃資料夾:指紋含絕對路徑 ----------
+mkdir -p "$W/snapA/src" "$W/snapB/src"
+echo "key = \"$TOK\"" > "$W/snapA/src/a.py"; cp "$W/snapA/src/a.py" "$W/snapB/src/a.py"
+say "E3 同一支檔放兩個資料夾各掃一次(gitleaks dir)"
+for s in snapA snapB; do
+  gitleaks dir --no-banner --redact --exit-code 7 -f json -r "$W/e3-$s.json" "$W/$s" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"
+  python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print('指紋',[x['Fingerprint'] for x in d])" "$W/e3-$s.json" | scrub
+done
+say "E3b 資料夾不存在"
+gitleaks dir --no-banner --redact --exit-code 7 "$W/no-such-dir" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"
+
+# ---------- 工具自己的兩條放行路能不能關掉 ----------
+R2="$W/r2"; mkdir -p "$R2"; G -C "$R2" init -q -b main
+echo "x=1" > "$R2/x.txt"; G -C "$R2" add -A; G -C "$R2" commit -q -m base
+B=$(G -C "$R2" rev-parse HEAD)
+printf 'k1 = "%s" # gitleaks:allow\n' "$TOK" > "$R2/inline.py"
+printf 'k2 = "%s"\n' "$TOK2" > "$R2/ign.py"
+G -C "$R2" add -A; G -C "$R2" commit -q -m leak
+H=$(G -C "$R2" rev-parse HEAD)
+echo "$H:ign.py:github-pat:1" > "$R2/.gitleaksignore"
+mkdir -p "$W/empty-ignore"
+cnt() { python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print('命中',len(d),sorted(x['File'] for x in d))" "$1"; }
+say "E4a 行內放行註解加忽略檔,預設旗標"
+gitleaks git --no-banner --redact --exit-code 7 --log-opts="$B..$H" -f json -r "$W/e4a.json" "$R2" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"; cnt "$W/e4a.json"
+say "E4b 加 --ignore-gitleaks-allow"
+gitleaks git --no-banner --redact --exit-code 7 --ignore-gitleaks-allow --log-opts="$B..$H" -f json -r "$W/e4b.json" "$R2" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"; cnt "$W/e4b.json"
+say "E4c 再加 -i 指到一個空資料夾"
+gitleaks git --no-banner --redact --exit-code 7 --ignore-gitleaks-allow -i "$W/empty-ignore" --log-opts="$B..$H" -f json -r "$W/e4c.json" "$R2" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"; cnt "$W/e4c.json"
+
+# ---------- 推送範圍:排除遠端已有的提交 ----------
+O="$W/origin.git"; G init -q --bare -b main "$O"
+R3="$W/r3"; G clone -q "$O" "$R3" 2>/dev/null
+echo "m=1" > "$R3/m.txt"; G -C "$R3" add -A; G -C "$R3" commit -q -m main1; G -C "$R3" push -q origin main
+G -C "$R3" checkout -q -b other
+printf 'old = "%s"\n' "$TOK" > "$R3/old.py"; G -C "$R3" add -A; G -C "$R3" commit -q -m other-leak
+G -C "$R3" push -q origin other
+G -C "$R3" checkout -q -b mine main
+echo "n=1" > "$R3/n.txt"; G -C "$R3" add -A; G -C "$R3" commit -q -m mine1
+G -C "$R3" merge -q --no-ff -m merge-other other
+printf 'new = "%s"\n' "$TOK2" > "$R3/new.py"; G -C "$R3" add -A; G -C "$R3" commit -q -m mine-leak
+G -C "$R3" rm -q new.py; G -C "$R3" commit -q -m mine-remove
+T=$(G -C "$R3" rev-parse HEAD)
+say "E5a 讀法一:遠端主線..本機頭(git 數到的提交數與工具掃的筆數)"
+echo "git 數到 $(G -C "$R3" rev-list --count origin/main..$T) 筆(不含合併 $(G -C "$R3" rev-list --count --no-merges origin/main..$T))"
+gitleaks git --no-banner --redact --exit-code 7 --log-opts="origin/main..$T" -f json -r "$W/e5a.json" "$R3" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"; cnt "$W/e5a.json"
+say "E5b 讀法二:本機頭、排除這個遠端已有的提交(--not --remotes=origin)"
+echo "git 數到 $(G -C "$R3" rev-list --count $T --not --remotes=origin) 筆(不含合併 $(G -C "$R3" rev-list --count --no-merges $T --not --remotes=origin))"
+gitleaks git --no-banner --redact --exit-code 7 --log-opts="$T --not --remotes=origin" -f json -r "$W/e5b.json" "$R3" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"; cnt "$W/e5b.json"
+say "E5c 讀法二加 --first-parent(中途加了又刪的還看不看得到)"
+gitleaks git --no-banner --redact --exit-code 7 --log-opts="--first-parent $T --not --remotes=origin" -f json -r "$W/e5c.json" "$R3" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"; cnt "$W/e5c.json"
+say "E5d 讀法二,全部都已在遠端(0 筆要掃)"
+G -C "$R3" push -q origin mine
+echo "git 數到 $(G -C "$R3" rev-list --count $T --not --remotes=origin) 筆"
+gitleaks git --no-banner --redact --exit-code 7 --log-opts="$T --not --remotes=origin" -f json -r "$W/e5d.json" "$R3" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"
+
+# ---------- 掃資料夾:專案設定檔要不要自己帶 ----------
+say "E6a 快照裡沒有設定檔,專案根有放行整類路徑的設定(不帶 -c):快照照預設規則掃"
+mkdir -p "$W/proj"; printf '[extend]\nuseDefault = true\n[[allowlists]]\npaths = [".*\\\\.py$"]\n' > "$W/proj/.gitleaks.toml"
+gitleaks dir --no-banner --redact --exit-code 7 -f json -r "$W/e6a.json" "$W/snapA" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"
+say "E6b 同一份快照,-c 指到那份設定"
+gitleaks dir --no-banner --redact --exit-code 7 -c "$W/proj/.gitleaks.toml" -f json -r "$W/e6b.json" "$W/snapA" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"

@@ -1,0 +1,58 @@
+
+### 第 2 條:主程式入口已經設的兩個變數,對嫁接檔與替換物件各自的效果(定版叫法)
+  嫁接檔在、兩個變數都不設:
+    ERR [git] hint: Support for <GIT_DIR>/info/grafts is deprecated ERR [git] hint: and will be removed in a future Git version. ERR [git] hint:  ERR [git] hint: Please use "git replace --convert-graft-file" ERR [git] hint: to convert the grafts into replace refs. ERR [git] hint:  ERR [git] hint: Turn this message off by running ERR [git] hint: "git config advice.graftFileDeprecated false" ERR error="stderr is not empty" INF 0 commits scanned. INF no leaks found 離開碼=0 
+  嫁接檔在、GIT_GRAFT_FILE 指到不存在的路徑(主程式入口設的值:空裝置底下的一個名字):
+    INF 3 commits scanned. WRN leaks found: 1 離開碼=7 
+  main() 開頭有沒有這一句: os.environ["GIT_NO_REPLACE_OBJECTS"] = "1" → 有
+  main() 開頭有沒有這一句: os.environ["GIT_GRAFT_FILE"] = os.path.join(os.devnull, "lumos-no-grafts") → 有
+
+### 第 6 條:_nodehome_reader 對『沒有這支檔』與『git 讀不出』回的一樣不一樣;_residual_blob_at 的三態
+  有這支檔: _nodehome_reader → 位元組 35 個;_residual_blob_at → ok
+  那一版沒有這支檔: _nodehome_reader → None;_residual_blob_at → missing
+  版本編號不存在: _nodehome_reader → None;_residual_blob_at → unreadable
+  檔的物件被刪掉(物件遺失): _nodehome_reader → None;_residual_blob_at → unreadable
+
+### 第 6 條:解碼口徑——同族 _rg_config 的寬鬆解(壞位元組換掉)對嚴格解
+  合法 UTF-8: 寬鬆 → 解得出;secret_scan 鍵在;嚴格 → 解得出;secret_scan 鍵在
+  開頭帶位元組順序記號: 寬鬆 → 解得出;secret_scan 鍵在;嚴格 → 解得出;secret_scan 鍵在
+  別的鍵的字串值裡有一個壞位元組: 寬鬆 → 解得出;secret_scan 鍵在;嚴格 → 解不出(UnicodeDecodeError)
+  secret_scan 這個鍵名裡有一個壞位元組: 寬鬆 → 解得出;secret_scan 鍵不在;嚴格 → 解不出(UnicodeDecodeError)
+  UTF-16 小端帶記號: 寬鬆 → 解不出(JSONDecodeError);嚴格 → 解不出(UnicodeDecodeError)
+
+### 第 4 條:網址化成同一種寫法,順序寫死之後逐例的結果
+  https://example.invalid/Team/Repo.git  對  git@example.invalid:Team/Repo.git
+      → 遠端 example.invalid/Team/Repo  /  遠端 example.invalid/Team/Repo  → 同一個
+  https://example.invalid/Team/Repo.git/  對  https://example.invalid/Team/Repo
+      → 遠端 example.invalid/Team/Repo  /  遠端 example.invalid/Team/Repo  → 同一個
+  https://example.invalid/Team/Repo/.git  對  https://example.invalid/Team/Repo
+      → 遠端 example.invalid/Team/Repo  /  遠端 example.invalid/Team/Repo  → 同一個
+  https://user:pw@Example.INVALID/Team/Repo  對  ssh://git@example.invalid/Team/Repo.git
+      → 遠端 example.invalid/Team/Repo  /  遠端 example.invalid/Team/Repo  → 同一個
+  https://example.invalid:8443/Team/Repo  對  https://example.invalid:9443/Team/Repo
+      → 遠端 example.invalid:8443/Team/Repo  /  遠端 example.invalid:9443/Team/Repo  → 不同(不信追蹤分支)
+  https://example.invalid:443/Team/Repo  對  https://example.invalid/Team/Repo
+      → 遠端 example.invalid:443/Team/Repo  /  遠端 example.invalid/Team/Repo  → 不同(不信追蹤分支)
+  https://example.invalid/Team/Repo  對  git@example.invalid:team/repo.git
+      → 遠端 example.invalid/Team/Repo  /  遠端 example.invalid/team/repo  → 不同(不信追蹤分支)
+  C:/work/repo.git  對  C:/work/repo.git/
+      → 本機 C:/work/repo.git  /  本機 C:/work/repo.git  → 同一個
+  C:/work/repo  對  c:repo
+      → 本機 C:/work/repo  /  本機 c:repo  → 不同(不信追蹤分支)
+  ../mirror.git  對  ../mirror.git/
+      → 本機 ../mirror.git  /  本機 ../mirror.git  → 同一個
+  ../mirror.git  對  ../mirror
+      → 本機 ../mirror.git  /  本機 ../mirror  → 不同(不信追蹤分支)
+  /srv/git/repo.git  對  file:///srv/git/repo.git
+      → 本機 /srv/git/repo.git  /  本機 /srv/git/repo.git  → 同一個
+  /srv/git/repo.git  對  example.invalid:/srv/git/repo.git
+      → 本機 /srv/git/repo.git  /  遠端 example.invalid/srv/git/repo  → 不同(不信追蹤分支)
+  host.invalid:repo  對  ./host.invalid:repo
+      → 遠端 host.invalid/repo  /  本機 ./host.invalid:repo  → 不同(不信追蹤分支)
+
+### 第 5 條:搬倉庫時『先推主線』之後,舊位置留下的其他追蹤分支還在,新分支帶的舊提交被當成已在遠端
+  改指、先推主線之後,本機還在的 origin 追蹤分支:origin/main origin/old-feature 
+  新分支 topic(從 old-feature 切出、多一筆):整段 3 筆;集合差(--not --remotes=origin)1 筆;帶權杖的那一筆在不在集合差裡:0
+  兩種不信的情形:推送網址與抓取網址相同;origin/topic 追蹤分支不在 → 都不成立
+  新位置裡有沒有帶權杖的那一筆:沒有
+  git fetch --prune 之後還在的 origin 追蹤分支:origin/main ;集合差 2 筆

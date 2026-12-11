@@ -1,0 +1,73 @@
+#!/bin/bash
+# 第二段:工具說的「掃了幾筆」到底數什麼、忽略檔關不關得掉、合併解衝突裡的權杖。
+# 用法:bash run2.sh <空的暫存資料夾>
+set -u
+W="$1"
+G() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+TOK="ghp_$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 36)"
+TOK2="ghp_$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 36)"
+say() { printf '\n### %s\n' "$*"; }
+scrub() { sed -e "s|$W|<暫存>|g" -e "s|$TOK|<假權杖一>|g" -e "s|$TOK2|<假權杖二>|g" -e $'s/\x1b\\[[0-9;]*m//g' -e 's/^[0-9:]*[AP]M //'; }
+cnt() { python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print('命中',len(d),sorted((x['File'],x['Commit'][:0] or ('有提交' if x['Commit'] else '無提交')) for x in d))" "$1"; }
+GL() { gitleaks "$@" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"; }
+echo "git 版本:$(git --version)"
+
+# ---------- F1:各種提交,工具各數不數 ----------
+R="$W/f1"; mkdir -p "$R"; G -C "$R" init -q -b main
+printf 'l1\nl2\nl3\n' > "$R/a.txt"; printf '#!/bin/sh\n' > "$R/s.sh"; G -C "$R" add -A; G -C "$R" commit -q -m base
+one() { # $1=說明;掃最後一筆提交
+  local h; h=$(G -C "$R" rev-parse HEAD)
+  local added; added=$(G -C "$R" log --numstat --format= "$h~1..$h" | awk '$1 ~ /^[0-9]+$/ {s+=$1} END{print s+0}')
+  say "F1 $1(git 的 numstat 加總新增行數=$added)"
+  GL git --no-banner --redact --exit-code 7 --log-opts="$h~1..$h" "$R"
+}
+printf 'l1\nl3\n' > "$R/a.txt"; G -C "$R" commit -q -am del-only; one "只刪行的提交"
+G -C "$R" commit -q --allow-empty -m empty; one "空提交"
+chmod +x "$R/s.sh"; G -C "$R" commit -q -am mode; one "只改檔案權限的提交"
+head -c 300 /dev/urandom > "$R/blob.bin"; G -C "$R" add -A; G -C "$R" commit -q -m bin; one "只加一支二進位檔的提交"
+G -C "$R" mv a.txt b.txt; G -C "$R" commit -q -m rename; one "只改檔名的提交"
+printf 'l1\nl3\nl4\n' > "$R/b.txt"; G -C "$R" commit -q -am add; one "加一行文字的提交"
+
+# ---------- F2:忽略檔與行內註解,把來源指到空資料夾、用 GIT_DIR 指版本庫 ----------
+R2="$W/f2"; mkdir -p "$R2"; G -C "$R2" init -q -b main
+echo "x=1" > "$R2/x.txt"; G -C "$R2" add -A; G -C "$R2" commit -q -m base
+B=$(G -C "$R2" rev-parse HEAD)
+printf 'k1 = "%s" # gitleaks:allow\n' "$TOK" > "$R2/inline.py"
+printf 'k2 = "%s"\n' "$TOK2" > "$R2/ign.py"
+G -C "$R2" add -A; G -C "$R2" commit -q -m leak
+H=$(G -C "$R2" rev-parse HEAD)
+echo "$H:ign.py:github-pat:1" > "$R2/.gitleaksignore"
+printf '[extend]\nuseDefault = true\n[[allowlists]]\npaths = [".*\\\\.py$"]\n' > "$R2/.gitleaks.toml"
+mkdir -p "$W/empty-src"
+say "F2a 來源是專案根(有忽略檔、有放行整類路徑的設定檔、有行內註解),只帶 --ignore-gitleaks-allow"
+GL git --no-banner --redact --exit-code 7 --ignore-gitleaks-allow --log-opts="$B..$H" -f json -r "$W/f2a.json" "$R2"; cnt "$W/f2a.json"
+say "F2b 來源指到空資料夾,環境變數 GIT_DIR 指版本庫,帶 --ignore-gitleaks-allow(不帶 -c)"
+GIT_DIR="$R2/.git" gitleaks git --no-banner --redact --exit-code 7 --ignore-gitleaks-allow --log-opts="$B..$H" -f json -r "$W/f2b.json" "$W/empty-src" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"; cnt "$W/f2b.json"
+python3 -c "import json,sys;print('指紋',[x['Fingerprint'][41:] for x in json.load(open(sys.argv[1]))])" "$W/f2b.json"
+say "F2c 同 F2b,另用 -c 明講設定檔(放行整類路徑那一份)"
+GIT_DIR="$R2/.git" gitleaks git --no-banner --redact --exit-code 7 --ignore-gitleaks-allow -c "$R2/.gitleaks.toml" --log-opts="$B..$H" -f json -r "$W/f2c.json" "$W/empty-src" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"; cnt "$W/f2c.json"
+say "F2d 同 F2b,從另一個連結工作樹的版本庫位置跑"
+G -C "$R2" worktree add -q "$W/f2-wt" -b side "$H" 2>/dev/null
+WGD=$(G -C "$W/f2-wt" rev-parse --absolute-git-dir)
+echo "工作樹的 git 目錄:$WGD" | scrub
+GIT_DIR="$WGD" gitleaks git --no-banner --redact --exit-code 7 --ignore-gitleaks-allow --log-opts="$B..$H" -f json -r "$W/f2d.json" "$W/empty-src" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}"; cnt "$W/f2d.json"
+
+# ---------- F3:只存在合併解衝突裡的權杖 ----------
+R3="$W/f3"; mkdir -p "$R3"; G -C "$R3" init -q -b main
+echo "v=0" > "$R3/c.txt"; G -C "$R3" add -A; G -C "$R3" commit -q -m base
+B3=$(G -C "$R3" rev-parse HEAD)
+G -C "$R3" checkout -q -b side; echo "v=side" > "$R3/c.txt"; printf 'big1\nbig2\n' > "$R3/side.txt"; G -C "$R3" add -A; G -C "$R3" commit -q -m side
+G -C "$R3" checkout -q main; echo "v=main" > "$R3/c.txt"; G -C "$R3" commit -q -am main2
+G -C "$R3" merge -q side >/dev/null 2>&1
+printf 'v="%s"\n' "$TOK" > "$R3/c.txt"; G -C "$R3" add -A; G -C "$R3" commit -q -m merge-resolved
+H3=$(G -C "$R3" rev-parse HEAD)
+for opt in "" "-m" "--remerge-diff"; do
+  say "F3 合併解衝突時寫進權杖,--log-opts 前面加 [${opt}]"
+  GL git --no-banner --redact --exit-code 7 --log-opts="${opt:+$opt }$B3..$H3" -f json -r "$W/f3.json" "$R3"; cnt "$W/f3.json"
+done
+
+# ---------- F4:工具自己的逾時旗標 ----------
+say "F3b 範圍字串前面多一個空白(git 收到一個空參數)"
+GL git --no-banner --redact --exit-code 7 --log-opts=" $B3..$H3" "$R3"
+say "F4 --timeout 1 掃一個小範圍(確認旗標認得、正常結束)"
+GL git --no-banner --redact --exit-code 7 --timeout 1 --log-opts="$B3..$H3" "$R3"

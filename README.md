@@ -240,10 +240,10 @@ Lumos 不保證品質或安全，也不取代工程判斷：筆記可能過時�
 
 - **威脅表涵蓋**：物件授權、身分驗證、注入、流程濫用、資料外洩、對外連線、秘密管理、供應鏈、稽核紀錄等，對照 STRIDE、OWASP ASVS 5.0.0、WSTG、API Top 10。表的核可與改版由 Claude 與 Codex 兩家各自獨立審、意見一致才升版。
 - **盤點還列什麼**：`lumos security list` 也列出每條護欄的證據核對到哪；`--questions` 依沒蓋到的格子出候選題。結果固定標 `not_assessed`。
-- **證據種類**：每條護欄依類別要求最低證據種類：JUnit 測試、故障注入（guard kill）、k6 壓測與並發摘要、SARIF 掃描結果（例如 Semgrep、OSV-Scanner、ZAP；gitleaks 的報告目前登記不了，閘認得的覆蓋證明沒有一種適用於它）。掃描類另要一份「真的有掃到東西」的覆蓋證明。報告綁版本與雜湊。`lumos security evidence` 和推送時的證據檢查用的是同一套判定程式。
+- **證據種類**：每條護欄依類別要求最低證據種類：JUnit 測試、故障注入（guard kill）、k6 壓測與並發摘要、SARIF 掃描結果（例如 Semgrep、OSV-Scanner、ZAP；gitleaks 的報告目前登記不了，閘認得的覆蓋證明沒有一種適用於它；推送前直接掃秘密是另一道 `lumos secret-scan`，跟資安證據分開，專案在 `.lumos/config.json` 開 `secret_scan.gate` 才跑）。掃描類另要一份「真的有掃到東西」的覆蓋證明。報告綁版本與雜湊。`lumos security evidence` 和推送時的證據檢查用的是同一套判定程式。
 - **推送閘的範圍**：凡是接了 lumos 的專案，pre-push 與 CI 的 `code-loop check` 都會判，tag 推送也判。
 - **核可紀錄**：記在只追加的 `.lumos/security-approvals.jsonl`。
-- **工具核可**：工具裝在導入 Lumos 的專案裡，由那個專案執行，並把輸出存進版控；lumos 本身維持零依賴。k6、OSV-Scanner、Semgrep、ZAP 這類要登記成證據的工具，每個專案要用之前由使用者逐項核可安裝來源、釘版本、時間預算與准打目標；gitleaks 同樣要使用者核可才裝，但它的報告目前登記不了，先不要列進專案的工具清單（列了那條護欄會被判證據不足）。
+- **工具核可**：工具裝在導入 Lumos 的專案裡，由那個專案執行，並把輸出存進版控；lumos 本身維持零依賴。k6、OSV-Scanner、Semgrep、ZAP 這類要登記成證據的工具，每個專案要用之前由使用者逐項核可安裝來源、釘版本、時間預算與准打目標；gitleaks 同樣要使用者核可才裝，但它的報告目前登記不了，先不要列進專案的工具清單（列了那條護欄會被判證據不足）；推送前掃秘密的 `lumos secret-scan` 直接用這台機器上裝好的 gitleaks，不看工具清單，沒裝只講一句、不擋。
 
 </details>
 

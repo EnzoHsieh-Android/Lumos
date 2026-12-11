@@ -1,0 +1,36 @@
+#!/bin/bash
+# 設計審第一輪折入:機械重現(第五段)。不認得的旗標、文字轉換過濾器、只動子模組指標。用法:bash lab5.txt <空的暫存資料夾>
+set -u
+W="$1"
+G() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c protocol.file.allow=always "$@"; }
+rnd() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1"; }
+say() { printf '\n### %s\n' "$*"; }
+scrub() { sed -e "s|$W|<暫存>|g" -e 's/^[0-9:]*[AP]M //'; }
+mkdir -p "$W/empty-src"; : > "$W/empty-ignore-file"; printf '[extend]\nuseDefault = true\n' > "$W/default.toml"
+RUN() { # $1=git 目錄 $2=完整 log-opts
+  ( cd "$W/empty-src" && GIT_DIR="$1" gitleaks git --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow -c "$W/default.toml" -i "$W/empty-ignore-file" \
+      --log-opts="$2" -f json -r "$W/n.json" "$W/empty-src" 2>&1 | scrub | grep -E 'commits scanned|leaks|ERR|FTL'; echo "離開碼=${PIPESTATUS[0]}" )
+}
+R="$W/n"; mkdir -p "$R"; G -C "$R" init -q -b main
+echo base > "$R/base.txt"; G -C "$R" add -A; G -C "$R" commit -q -m base
+B=$(G -C "$R" rev-parse HEAD)
+printf 'key = "ghp_%s"\n' "$(rnd 36)" > "$R/app.cfg"; G -C "$R" add -A; G -C "$R" commit -q -m cfg
+H=$(G -C "$R" rev-parse HEAD)
+say "N1 工具不認得的旗標:離開碼"
+( cd "$W/empty-src" && GIT_DIR="$R/.git" gitleaks git --no-banner --no-color --no-such-flag --log-opts="$B..$H" "$W/empty-src" >/dev/null 2>&1; echo "離開碼=$?" )
+say "N2 版本庫自己的設定掛了文字轉換過濾器(info/attributes 寫 *.cfg diff=hide,設定 diff.hide.textconv 把內容換成空的),log-opts 只帶 --text"
+mkdir -p "$R/.git/info"; printf '*.cfg diff=hide\n' > "$R/.git/info/attributes"
+G -C "$R" config diff.hide.textconv 'sh -c "echo hidden"'
+RUN "$R/.git" "--text $B..$H"
+say "N3 同 N2,log-opts 帶 --text --no-textconv"
+RUN "$R/.git" "--text --no-textconv $B..$H"
+say "N4 同 N2,log-opts 帶 --text --no-textconv --no-ext-diff,寫成集合差(<頂端> --not <起點>)"
+RUN "$R/.git" "--text --no-textconv --no-ext-diff $H --not $B"
+say "N5 只動子模組指標的提交:lumos 預估與工具說的"
+mkdir -p "$W/subsrc"; G -C "$W/subsrc" init -q -b main; echo s > "$W/subsrc/s"; G -C "$W/subsrc" add -A; G -C "$W/subsrc" commit -q -m s
+R2="$W/n2"; mkdir -p "$R2"; G -C "$R2" init -q -b main; echo b > "$R2/b"; G -C "$R2" add -A; G -C "$R2" commit -q -m base
+G -C "$R2" submodule --quiet add "$W/subsrc" sub >/dev/null 2>&1; G -C "$R2" commit -q -m addsub
+echo s2 >> "$W/subsrc/s"; G -C "$W/subsrc" commit -q -am s2
+G -C "$R2/sub" pull -q >/dev/null 2>&1; G -C "$R2" add sub; G -C "$R2" commit -q -m bump
+echo "git log --raw 那一列:$(G -C "$R2" log --raw --no-abbrev --format= HEAD~1..HEAD | cut -c1-20)…"
+RUN "$R2/.git" "--text --no-textconv HEAD~1..HEAD"

@@ -1,0 +1,33 @@
+#!/bin/bash
+# 設計審第一輪折入:機械重現(第四段)。來源直接指專案根、只靠 -c 與 -i 明指,擋不擋得住專案自己的忽略檔。用法:bash lab4.txt <空的暫存資料夾>
+set -u
+W="$1"
+G() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+rnd() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1"; }
+say() { printf '\n### %s\n' "$*"; }
+scrub() { sed -e "s|$W|<暫存>|g" -e 's/^[0-9:]*[AP]M //'; }
+mkdir -p "$W/empty-src"; : > "$W/empty-ignore-file"; printf '[extend]\nuseDefault = true\n' > "$W/default.toml"
+R="$W/m"; mkdir -p "$R/sub"; G -C "$R" init -q -b main
+echo "x=1" > "$R/x.txt"; G -C "$R" add -A; G -C "$R" commit -q -m base
+B=$(G -C "$R" rev-parse HEAD)
+printf 'k2 = "ghp_%s"\n' "$(rnd 36)" > "$R/ign.py"; G -C "$R" add -A; G -C "$R" commit -q -m leak
+H=$(G -C "$R" rev-parse HEAD)
+echo "$H:ign.py:github-pat:1" > "$R/.gitleaksignore"
+printf '[extend]\nuseDefault = true\n[[allowlists]]\npaths = [".*\\\\.py$"]\n' > "$R/.gitleaks.toml"
+run() { # $1=工作目錄 $2=來源 $3..=額外環境(用 env 帶)
+  local cwd="$1" src="$2"; shift 2
+  ( cd "$cwd" && env "$@" gitleaks git --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow -c "$W/default.toml" -i "$W/empty-ignore-file" \
+      --log-opts="--text $B..$H" -f json -r "$W/m.json" "$src" 2>&1 | scrub | grep -E 'commits scanned|leaks|ERR|FTL'; echo "離開碼=${PIPESTATUS[0]}" )
+}
+say "M1 來源=專案根、-c 與 -i 都明指、工作目錄=暫存空資料夾"
+run "$W/empty-src" "$R" X=1
+say "M2 來源=專案根、-c 與 -i 都明指、工作目錄=專案根"
+run "$R" "$R" X=1
+say "M3 只把專案根的設定檔拿掉(忽略檔留著),來源=專案根"
+mv "$R/.gitleaks.toml" "$W/toml.bak"; run "$W/empty-src" "$R" X=1; mv "$W/toml.bak" "$R/.gitleaks.toml"
+say "M4 只把專案根的忽略檔拿掉(設定檔留著),來源=專案根"
+mv "$R/.gitleaksignore" "$W/ign.bak"; run "$W/empty-src" "$R" X=1; mv "$W/ign.bak" "$R/.gitleaksignore"
+say "M5 來源=暫存空資料夾、GIT_DIR 指版本庫(定版叫法),工作目錄依序是暫存空資料夾、專案根、專案的子資料夾"
+run "$W/empty-src" "$W/empty-src" GIT_DIR="$R/.git"
+run "$R" "$W/empty-src" GIT_DIR="$R/.git"
+run "$R/sub" "$W/empty-src" GIT_DIR="$R/.git"
