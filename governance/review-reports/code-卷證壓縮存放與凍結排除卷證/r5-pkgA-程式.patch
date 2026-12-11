@@ -1,0 +1,1155 @@
+diff --git a/.gitignore b/.gitignore
+index 4c6a90d58..252a2ca26 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -21,20 +21,24 @@ governance/eval/ablation-lumos-first/
+ 
+ # 外家席逐字稿(2026-09-06 全 repo 審視 quick win):.err/.raw/stderr 是 Codex 的完整逐字稿,
+ # 單檔可達 2MB、37 檔共 13MB,佔追蹤卷證四成且沒有任何消費端;結論檔(.md)照樣進版控。
+ # ★規則只認副檔名,不認「是不是逐字稿」★:任何 .err / .raw / *-stderr.txt 都會被靜默略過(含直接放在
+ # review-reports 底下的、以及多層子目錄的——gitignore 的 ** 是「零或多層」)。所以結論一律存 .md。
+ # 之後收貨改用 codex exec --output-last-message 直接拿結論,不再存全程。
+ governance/review-reports/**/*.err
+ governance/review-reports/**/*.raw
+ governance/review-reports/**/*-stderr.txt
+ governance/review-reports/**/*.stderr
++# 卷證壓縮指令(lumos loop evidence-xz)被強制中斷時原子寫入留下的暫存檔、與回退腳本(解回原檔)的暫存檔;只限卷證資料夾,
++# 筆記寫入中斷的 *.tmp-wlf 照舊在 git status 看得到(Projects/卷證壓縮存放與凍結排除卷證_計劃)
++governance/review-reports/**/*.tmp-wlf
++governance/review-reports/**/*.restore-tmp
+ # loop replay --freeze 的暫存檔:正常會被換上位或清掉,舊版擋下時會留下(2026-10-07 修)
+ governance/replay/*/.verdict*.tmp
+ 
+ # 測試 runner 的失敗快取(--ff 用;每輪重寫,不進版控)
+ .lumos/test-cache*.json
+ .lumos/test-durations-run*.json
+ governance/runtime/
+ # 推播漏網週跑的零命中查詢字串:agent 當下打的自由文字,只留本機、不進公開 repo(Projects/推播miss量測_計劃 S4)
+ governance/eval/lens-utilization/local/
+ 
+diff --git a/scripts/lumos b/scripts/lumos
+index 68785ec87..07ada801c 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -1302,37 +1302,122 @@ def _replay_write_verdict(tmp, target, vdir, verdict, note=None):
+     try:
+         os.replace(tmp, target)
+     except OSError as e:
+         print(f"擋下:新 verdict 換上位失敗({e})——舊檔"
+               + (f"已歸檔 {refroze},此刻這個 loop 沒有現行 verdict,修好磁碟後重跑 --freeze" if refroze else "未動")
+               , file=sys.stderr)
+         return 2, refroze
+     return 0, refroze
+ 
+ 
+-def _replay_git_blob(root, relpath):
++def _replay_git_blob(root, relpath, snapshot=False):
+     """--freeze 前置:檔案已 commit 且與 HEAD 一致才記 blob id(r3 delta d-f2:hash-object 不落
+-    物件、-w 落懸空 blob 兩週可被 GC——取 HEAD 的 blob 保證被 tree 引用)。回 (blob_id, err)。"""
++    物件、-w 落懸空 blob 兩週可被 GC——取 HEAD 的 blob 保證被 tree 引用)。回 (blob_id, err)。
++    snapshot=True(呼叫端說這條是帳上的快照):工作樹原檔不存在、旁邊 `<p>.xz` 存在時改問壓縮檔(已提交且與 HEAD 一致、記它的 blob),
++    訊息裡的路徑就是 .xz 那條;「不存在」跟快照純讀同一支 _evidence_xz_sibling——原檔是斷掉的符號連結算「在」,照舊問原檔(卷證壓縮_計劃)。"""
+     import subprocess as _sp
++    if snapshot and _evidence_xz_sibling(Path(root) / relpath) is not None:
++        relpath = f"{relpath}{_EVIDENCE_XZ_SUFFIX}"     # 照字面接(帳上路徑原字串),不經 Path 正規化
+     head = _sp.run(["git", "-C", str(root), "rev-parse", f"HEAD:{relpath}"],
+                    capture_output=True, text=True, errors="replace")
+     if head.returncode != 0:
+         return None, f"{relpath} 還沒 commit 進版控"
+     work = _sp.run(["git", "-C", str(root), "hash-object", str(Path(root) / relpath)],
+                    capture_output=True, text=True, errors="replace")
+     if work.returncode != 0:
+         return None, f"{relpath} 讀不到({work.stderr.strip()[:80]})"
+     if head.stdout.strip() != work.stdout.strip():
+         return None, f"{relpath} 工作樹內容與 HEAD 不一致(先 commit 卷證再凍)"
+     return head.stdout.strip(), None
+ 
+ 
++def _replay_blob_is_xz(root, blob):
++    """回放訊息用:凍結時記的 git blob 是不是 xz 容器(看 blob 開頭六位元組 _EVIDENCE_XZ_MAGIC)。只讀檔頭、讀完就關掉 git,大檔不整份讀進來;
++    blob 不是字串、git 叫不起來、讀不到或超過 _KILL_GIT_TIMEOUT(同檔讀 git 物件的鄰居用的逾時)一律當不是(只影響訊息措辭,不影響判紅)。
++    ★不管讀夠、逾時或出錯都先 kill 再收★(Python subprocess 文件:逾時後子程序不會自己結束;代碼審 r2 架構對齊 C1:原本沒有逾時)。"""
++    import select
++    import subprocess as _sp
++    if not isinstance(blob, str) or not re.fullmatch(r"[0-9a-f]{40,64}", blob):
++        return False
++    n, head = len(_EVIDENCE_XZ_MAGIC), b""
++    deadline = time.monotonic() + _KILL_GIT_TIMEOUT
++    try:
++        with _sp.Popen(["git", "-C", str(root), "cat-file", "blob", blob], stdout=_sp.PIPE, stderr=_sp.DEVNULL) as pr:
++            try:
++                fd = pr.stdout.fileno()
++                while len(head) < n:
++                    left = deadline - time.monotonic()
++                    if left <= 0 or not select.select([fd], [], [], left)[0]:
++                        return False                  # 逾時:當不是
++                    piece = os.read(fd, n - len(head))
++                    if not piece:
++                        break
++                    head += piece
++            finally:
++                pr.kill()
++                pr.wait()
++    except (OSError, ValueError):
++        return False
++    return head == _EVIDENCE_XZ_MAGIC
++
++
++def _golden_rows_parse(vrows):
++    """判定檔(verdict.json / golden)的 rows → 每列解出的 dict 清單(順序不變);元素不是字串、解不出來(含巢狀過深)、解出來不是物件的列
++    放 None;rows 本身不是清單回 None。三處共用、攔同一組例外(代碼審 r1 架構對齊 C4:原本三種寫法各攔不同例外):
++    回放完整性檢查(略過 None 列)、回放重算(有 None 就判 golden 損壞)、壓縮指令判判定輪(有 None 就拒壓)。"""
++    import json as _j
++    if not isinstance(vrows, list):
++        return None
++    out = []
++    for x in vrows:
++        d = None
++        if isinstance(x, str):
++            try:
++                d = _j.loads(x)
++            except (ValueError, RecursionError):
++                d = None
++        out.append(d if isinstance(d, dict) else None)
++    return out
++
++
++def _replay_file_integrity(root, g):
++    """回放第 ② 步:golden 的 files 每份檔重算指紋 → [壞檔說明…](空=完好)。files 裡是某列 snapshot_path 的路徑走快照純讀
++    (原檔不在時讀 `<p>.xz`、解壓後照 files 記的 sha256 驗;卷證壓縮_計劃),其餘照舊直接算指紋。rows 解不出來的列、
++    元素不是字串的列直接略過(解析共用 _golden_rows_parse):③ 對解析失敗本來就判紅,少了那幾列害已壓的快照判成佚失時 ② 先紅,兩種都不會變綠。"""
++    snaps = set()
++    for d in _golden_rows_parse(g.get("rows") or []) or []:
++        if d is not None and isinstance(d.get("snapshot_path"), str):
++            snaps.add(d["snapshot_path"])
++    file_bad = []
++    for rp, meta in (g.get("files") or {}).items():
++        fp = Path(root) / rp
++        if rp in snaps:
++            st, _used, _raw = _snapshot_read(fp, meta.get("sha256"))
++            if st == "unreadable":
++                file_bad.append(f"{rp}(佚失)")
++            elif st == "mismatch" and _replay_blob_is_xz(root, meta.get("git_blob")):
++                # 凍結時原檔已不在、記的是壓縮檔的 blob:照「可從版控史回復」取回的是壓縮後的位元組(代碼審 r1 通才 C2)
++                file_bad.append(f"{rp}(內容被動;git blob {str(meta.get('git_blob'))[:10]} 是壓縮檔 {rp}{_EVIDENCE_XZ_SUFFIX} 的,"
++                                "從版控史取回的是壓縮後的位元組,要照卷證壓縮計劃〈回退〉解壓才是原內容)")
++            elif st == "mismatch":
++                file_bad.append(f"{rp}(內容被動;git blob {str(meta.get('git_blob'))[:10]} 可從版控史回復)")
++            continue
++        try:
++            cur = _sha256_file(fp)
++        except OSError:
++            file_bad.append(f"{rp}(佚失)")
++            continue
++        if cur != meta.get("sha256"):
++            file_bad.append(f"{rp}(內容被動;git blob {str(meta.get('git_blob'))[:10]} 可從版控史回復)")
++    return file_bad
++
++
+ def cmd_loop_replay(env, loop_id, golden=None, freeze=False, spec=None, note=None, repo=None):
+     """改制回測 [S1/S2](2026-08-26):gate 判定回放。
+     凍結模式(--freeze --spec):對 loop 現帳跑唯讀判定,產 governance/replay/<id>/verdict.json
+     =完整輸入閉包(全列原文+逐行 sha 集+spec sha+檔案 sha/blob+engine_rev)。
+     回放模式(--golden):對閉包重算,差異四分類——邏輯漂移/帳被動=紅 rc1;
+     帳本長大/golden 過期=列出不紅。唯讀:治理帳零寫入、不跑觀測尾巴。
+     範圍=d5 處置帳形狀;panel 舊制 rc2 指路 loop status --gate --panel(語意重算既有,不入 golden)。
+     rc:0=無異狀 / 1=紅(漂移或資料完整性) / 2=用法或帳形狀錯。"""
+     import json
+     import hashlib
+@@ -1420,21 +1505,21 @@ def cmd_loop_replay(env, loop_id, golden=None, freeze=False, spec=None, note=Non
+         _closure += [r for r in _gated_seat_rows(parsed, loop_id) if r not in _closure]
+         for r in _closure:
+             for k in ("report", "snapshot"):
+                 rp = r.get(k + "_path")
+                 if not rp or rp in files:
+                     continue
+                 if Path(rp).is_absolute():
+                     print(f"擋下:卷證在 repo 外(帳面存絕對路徑 {rp})——無法版控錨定,不入 golden;"
+                           "git 的 HEAD:<path> 不吃絕對路徑,這不是「沒 commit」的問題(cb3 s2-f5)", file=sys.stderr)
+                     return 2
+-                blob, err = _replay_git_blob(root, rp)
++                blob, err = _replay_git_blob(root, rp, snapshot=(k == "snapshot"))
+                 if err:
+                     print(f"擋下:凍結前置檢查沒過——{err};先把卷證 commit 進版控再凍", file=sys.stderr)
+                     return 2
+                 files[rp] = {"sha256": r.get(k + "_sha256"), "git_blob": blob}
+         spec_sha = spec_sha_frozen
+         _spr = Path(spec).resolve()
+         try:
+             spec_rel = str(_spr.relative_to(root))
+         except ValueError:
+             spec_rel = str(_spr)
+@@ -1497,67 +1582,320 @@ def cmd_loop_replay(env, loop_id, golden=None, freeze=False, spec=None, note=Non
+         return 2
+     live = {_sha(l) for l in raw}
+     frozen = set(g.get("all_row_shas", []))
+     missing = frozen - live
+     extra = live - frozen
+     if missing:
+         red.append(f"帳被動:凍結時的 {len(missing)} 列帳在現帳裡消失或被改(append-only 帳不該少東西)")
+     if extra:
+         print(f"  帳本長大:凍結後同 loop 合法多了 {len(extra)} 列(常態,不紅)")
+     # ② 凍結卷證檔完整性(sha 先驗;壞了不硬算,不誤報成邏輯漂移——r2 ext-f4)
+-    file_bad = []
+-    for rp, meta in (g.get("files") or {}).items():
+-        fp = Path(root) / rp
+-        try:
+-            cur = _sha256_file(fp)
+-        except OSError:
+-            file_bad.append(f"{rp}(佚失)")
+-            continue
+-        if cur != meta.get("sha256"):
+-            file_bad.append(f"{rp}(內容被動;git blob {str(meta.get('git_blob'))[:10]} 可從版控史回復)")
++    file_bad = _replay_file_integrity(root, g)
+     if file_bad:
+         red.append("凍結檔被動/佚失:" + ";".join(file_bad))
+     if _engine_stale:
+         import shlex as _shlex   # 代碼審 r3 資安 G1:印給人照抄的指令,編號與帳上的路徑都加引號
+         _gsp = g.get("spec_path")
+         print(f"  golden 過期(制度已演進:{g.get('engine_rev')} → {_REPLAY_ENGINE_REV})——"
+               f"重算跳過;完整性檢查照上;確認新制合理後重凍:"
+               f"lumos loop replay {_rf_qloop(loop_id)} --freeze --spec {_shlex.quote(str(_gsp)) if _gsp else '<計劃>'} --note <理由>")
+     # ③ 對凍結閉包重算(卷證檔壞了就不硬算;制度過期不硬算)
+     if not file_bad and not _engine_stale:
+-        rows = []
+-        for line in g.get("rows", []):
+-            try:
+-                rows.append(json.loads(line))
+-            except ValueError:
+-                red.append("golden 檔內帳列解析失敗(golden 自身損壞)")
+-                rows = None
+-                break
++        rows = _golden_rows_parse(g.get("rows", []))
++        if rows is None or any(d is None for d in rows):
++            # 有一列解不出來、不是字串或不是物件(rows 本身不是清單也算):判 golden 損壞,不拿殘缺的帳重算
++            red.append("golden 檔內帳列解析失敗(golden 自身損壞)")
++            rows = None
+         if rows is not None:
+             out = {}
+             rc = _loop_status_disposal(rows, loop_id, None, 0, root, env=env, repo=repo,
+                                        readonly=True, spec_sha_override=g.get("spec_sha"),
+                                        result_out=out, retro_skip=True)
+             want = g.get("verdict") or {}
+             if rc == 2:
+                 red.append("邏輯漂移:凍結輸入現在連判定都進不了(當時判得了)——讀側行為變了")
+             elif rc != want.get("rc") or sorted(out.get("fails", [])) != sorted(want.get("fails", [])):
+                 red.append(f"邏輯漂移:同一份凍結輸入重算判定不同——當時 rc={want.get('rc')}"
+                            f" fails={want.get('fails')},現在 rc={rc} fails={out.get('fails')}")
+     if red:
+         for r in red:
+             print(f"⛔ {r}")
+         return 1
+     print(f"✓ 回放一致:{loop_id} 輪 {g.get('round')} 同輸入同判定,凍結帳與卷證完好")
+     return 0
+ 
+ 
++_EVIDENCE_XZ_PATH_KEYS = ("report_path", "snapshot_path", "intake_path", "spec_path")   # 帳列「引用」一份卷證的四個路徑欄
++
++
++def _evidence_xz_sync(path):
++    """壓縮指令刪原檔前的落盤:`<p>.xz` 用可寫方式開(Windows 上唯讀開的檔 fsync 會失敗)、所在資料夾用唯讀開,
++    有 F_FULLFSYNC(macOS:一般 fsync 不保證寫到實體媒體)就用它、沒有就 os.fsync;Windows 開不了資料夾,略過資料夾那一步。
++    失敗丟 OSError 給呼叫端(它會刪掉剛寫的 .xz、原檔不動)。"""
++    try:
++        import fcntl as _fc
++    except ImportError:          # Windows 沒有 fcntl
++        _fc = None
++
++    def _flush(fd):
++        if _fc is not None and hasattr(_fc, "F_FULLFSYNC"):
++            _fc.fcntl(fd, _fc.F_FULLFSYNC)
++        else:
++            os.fsync(fd)
++    fd = os.open(path, os.O_RDWR)
++    try:
++        _flush(fd)
++    finally:
++        os.close(fd)
++    if _IS_WIN:
++        return
++    dfd = os.open(os.path.dirname(os.fspath(path)), os.O_RDONLY)
++    try:
++        _flush(dfd)
++    finally:
++        os.close(dfd)
++
++
++def _evidence_xz_ledger(env):
++    """壓縮指令讀帳 → (by_loop, bad_by_loop, 擋下訊息或 None)。先照處置閘與 code-loop pass 的辦法把 bad= 傳給 _canary_ledger_rows 查壞行
++    (壞行可能正好是最新一輪或把這份檔記成報告的那一列,跳過會判錯;_canary_ledger_scan 自己不收壞行),再用審查輪那一族的共用讀法
++    _canary_ledger_scan(篩掉規格閘留痕與結局帳,同凍結端 _loop_review_row)。帳讀不到、不是 UTF-8 一律不壓。"""
++    ledger = env.vault.parent / ".canary-log.jsonl"
++    bad = []
++    try:
++        for _d in _canary_ledger_rows(ledger, bad=bad):
++            pass
++        by_loop, bad_by_loop, dec = _canary_ledger_scan(env)
++    except OSError as e:
++        return None, None, f"審查帳讀不到({e.__class__.__name__}),判不出這份檔是不是舊輪快照:{ledger}"
++    except UnicodeDecodeError:
++        dec = "x"
++    if dec is not None:
++        return None, None, "審查帳不是 UTF-8,判不出這份檔是不是舊輪快照;修好帳再壓"
++    if bad:
++        return None, None, (f"審查帳第 {'、'.join(str(n) for n in bad[:5])} 行讀不懂——壞行可能正好是最新一輪"
++                            "或把這份檔記成報告的那一列,跳過會判錯;修好那幾行再壓")
++    return by_loop, bad_by_loop, None
++
++
++def _evidence_xz_refs(rows, rel):
++    """這幾列裡引用 rel(四個路徑欄任一,兩邊先 NFC)的列。"""
++    return [r for r in rows if any(isinstance(r.get(k), str) and nfc(r[k]) == rel for k in _EVIDENCE_XZ_PATH_KEYS)]
++
++
++def _evidence_xz_scope(root, rel, by_loop, bad_by_loop):
++    """只收舊輪快照 → (帳上指紋, 引用它的迴圈編號清單, None) 或 (None, None, 拒絕原因)。rel 已 NFC。
++    規則(計劃〈做法〉壓縮指令):至少一列記成 snapshot_path;沒有任何一列記成報告或收貨紀錄;只用 spec_path 引用、沒記快照指紋的列拒絕;
++    每個引用它的迴圈:輪次壞(bad_by_loop)或有列缺 round 鍵拒絕、編號含路徑字元拒絕、分輪出錯拒絕、最新一輪引用拒絕、
++    現行判定檔(直接叫 code-loop pass 那支 _codeloop_pass_read_verdict)判不出判定輪或判定輪引用它都拒絕。"""
++    loops, snap_rows = [], []
++    for lp, rows in by_loop.items():
++        refs = _evidence_xz_refs(rows, rel)
++        if not refs:
++            continue
++        loops.append(lp)
++        for r in refs:
++            hit = {k for k in _EVIDENCE_XZ_PATH_KEYS if isinstance(r.get(k), str) and nfc(r[k]) == rel}
++            if hit & {"report_path", "intake_path"}:
++                return None, None, f"帳上有一列把它記成報告或收貨紀錄(迴圈 {lp});報告與收貨紀錄不收壓縮,讀它們的地方太多"
++            if "snapshot_path" in hit:
++                snap_rows.append(r)
++            else:
++                return None, None, (f"迴圈 {lp} 有一列只用 spec_path 引用它、這列沒記快照指紋,壓了之後沒有指紋可驗;"
++                                    "這份檔還被當成審查材料在用,不壓")
++    if not snap_rows:
++        return None, None, "這份檔沒被帳記成快照(snapshot_path);只收審查帳記過的舊輪快照"
++    shas = {r.get("snapshot_sha256") for r in snap_rows}
++    if len(shas) != 1 or not isinstance(next(iter(shas)), str):
++        return None, None, "帳上記它的快照指紋不只一種(或沒記),指紋不符;壓了讀側永遠判不符"
++    for lp in loops:
++        rows = by_loop[lp]
++        if any(ch in lp for ch in _LOOP_ID_PATH_CHARS):
++            return None, None, f"迴圈編號含路徑字元({lp!r}):判定檔目錄以編號命名,判不出判定輪"
++        if lp in bad_by_loop or any("round" not in r for r in rows):
++            return None, None, (f"迴圈 {lp} 帳的輪次有問題:"
++                                + (bad_by_loop.get(lp) or "有一列沒帶輪次,判不出哪一輪是最新的"))
++        groups, gerr = _disposal_round_groups(rows)
++        if gerr:
++            return None, None, f"迴圈 {lp} 帳的輪次有問題:{gerr.removeprefix('擋下:')}"
++        latest = next(reversed(groups))
++        if _evidence_xz_refs(groups[latest], rel):
++            return None, None, f"迴圈 {lp} 的最新一輪({latest})引用它;最新一輪還有人在讀(--spec、同輪記帳),不壓"
++        verdict, refusal = _codeloop_pass_read_verdict(root, lp, rows)
++        if verdict is None:
++            if refusal[0] == "no-verdict":
++                continue
++            return None, None, f"迴圈 {lp} 的判定檔判不出判定輪(不存在以外的問題:不安全、讀不到或形狀不對);修好判定檔再壓"
++        parsed = _golden_rows_parse(verdict.get("rows"))
++        if parsed is None or any(d is None for d in parsed):
++            return None, None, f"迴圈 {lp} 的判定檔判不出判定輪(rows 不是帳列原文的字串清單);修好判定檔再壓"
++        judge = verdict["round"]
++        if _evidence_xz_refs([d for d in parsed if d.get("round") == judge], rel):
++            return None, None, (f"迴圈 {lp} 現行判定檔的判定輪({judge})引用它,回放會直接讀它;要壓先開新一輪、暫時提交、"
++                                f"帶 --note 重凍到新的一輪(lumos-code-loop SKILL.md〈舊輪快照怎麼壓〉)")
++    return next(iter(shas)), loops, None
++
++
++_EVIDENCE_XZ_PROGRESS_BYTES = 50 * 1024 * 1024   # 原檔大於這個,真的要壓之前往標準錯誤印一行「壓縮中」(200 MiB 實量要兩分鐘,原本畫面沒有任何輸出)
++
++
++def _evidence_xz_failed(msg):
++    """壓縮指令「已動手但失敗」(rc1)那一行:開頭「沒壓完:」,跟拒絕(rc2)的「擋下:」分開,讀訊息就分得出有沒有動過檔
++    (鄰居 cap-decision 寫不進去印「沒記到:」同一種印法;代碼審 r1 架構對齊 C2)。外來文字照 _say_block 一樣先過 _out_clean。"""
++    print(f"沒壓完:{_out_clean(msg, 2000)}", file=sys.stderr)
++
++
++def _evidence_xz_one(env, root, cwd, arg, by_loop, bad_by_loop):
++    """壓一份 → 離開碼:0 成功或已壓過、2 規則判定不收(沒動任何檔,印「擋下:」)、1 照規則該收但處理時出錯(已動手但失敗,印「沒壓完:」)。
++    記憶體(代碼審 r1 資源 R1):原檔逐塊讀、不留整份;壓縮結果一份(接起來那一下短暫兩份);兩次驗證(記憶體裡壓好的、寫完從磁碟讀回的)
++    都用 _evidence_xz_sha256 邊解邊算指紋,不累積整份解壓結果。"""
++    import io
++    if str(arg).endswith(_EVIDENCE_XZ_SUFFIX):
++        _say_block(f"{arg} 以 .xz 結尾——給原檔路徑(帳上記的那條),壓縮檔由指令自己產")
++        return 2
++    p = _spec_freeze_out_path(root, cwd, str(arg))
++    parts, k = _spec_freeze_out_parts(root, cwd, str(arg))
++    if p is None or k is None:
++        _say_block(f"{arg} 要在這個 repo 的 governance/review-reports/ 底下,repo 根以下每一段都不能是符號連結、不能有 .git 段")
++        return 2
++    rel = nfc("/".join(parts[k:]))
++    want, loops, why = _evidence_xz_scope(root, rel, by_loop, bad_by_loop)
++    if why:
++        _say_block(f"{rel}:{why}")
++        return 2
++    try:
++        import lzma
++    except ImportError:
++        _say_block("這個 Python 沒有 lzma 模組(編譯時沒帶 liblzma),壓不了也驗不了;換一個帶 lzma 的 Python 再跑")
++        return 2
++    xz = _evidence_xz_name(p)
++    has_raw, has_xz = os.path.lexists(p), os.path.lexists(xz)
++    if not has_raw and not has_xz:
++        _say_block(f"{rel}:原檔與壓縮檔都不在,沒東西可壓")
++        return 2
++    try:
++        for cand in ((p, xz) if has_raw and has_xz else (p,) if has_raw else (xz,)):
++            refuse = _write_refusal_reason(cand)
++            if refuse:
++                _say_block(f"{rel}:{refuse}")
++                return 2
++    except WriteBlocked as e:
++        _say_block(f"{rel}:{e}")
++        return 2
++
++    def _xz_matches():
++        with _evidence_xz_open(xz) as f:            # 不是一般檔案(含寫入前檢查之後才被換成具名管道)丟 OSError → 當讀不到
++            return _evidence_xz_sha256(f) == want
++
++    if _evidence_xz_sibling(p) is not None:
++        try:
++            ok = _xz_matches()
++        except OSError:
++            ok = False
++        if ok:
++            print(f"已壓過:{_out_clean(rel)}(只剩 .xz、解回指紋等於帳上),沒動任何檔")
++            return 0
++        _say_block(f"{rel}:原檔不在,壓縮檔讀不到或解回來的指紋跟帳上不同;兩份都不動")
++        return 2
++    size = os.lstat(p).st_size
++    if size > _EVIDENCE_XZ_OUT_MAX:
++        _say_block(f"{rel}:原檔超過解壓上限 {_EVIDENCE_XZ_OUT_MAX} 位元組,壓了讀側也讀不回來")
++        return 2
++    # 原檔逐塊讀:同一趟算指紋、(旁邊沒有 .xz 時)餵給壓縮器,記憶體裡不留整份原檔;壓縮結果先收成小塊、讀完才接成一份。
++    # 指紋不符照舊 rc2、什麼都不寫(只是壓縮的工夫白做了;那是「記帳後被改過」的少見情形)
++    import hashlib
++    h, n_raw, pieces, enc = hashlib.sha256(), 0, [], None
++    try:
++        if not has_xz:
++            if size > _EVIDENCE_XZ_PROGRESS_BYTES:
++                print(f"壓縮中:{_out_clean(rel)}({size} 位元組,大檔可能要幾分鐘,這段時間不會有別的輸出)", file=sys.stderr)
++            enc = lzma.LZMACompressor(format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64, preset=6)
++        with open(p, "rb") as f:
++            while True:
++                chunk = f.read(1024 * 1024)
++                if not chunk:
++                    break
++                h.update(chunk)
++                n_raw += len(chunk)
++                if enc is not None:
++                    pieces.append(enc.compress(chunk))
++        if enc is not None:
++            pieces.append(enc.flush())
++    except OSError as e:
++        _evidence_xz_failed(f"{rel}:讀原檔失敗({e.__class__.__name__}),沒動任何檔")
++        return 1
++    except Exception as e:     # 含 MemoryError(配置失敗也算「照規則該收、處理時出錯」)
++        _evidence_xz_failed(f"{rel}:壓縮失敗({e.__class__.__name__}),沒動任何檔")
++        return 1
++    enc = None
++    if h.hexdigest() != want:
++        _say_block(f"{rel}:原檔現在的指紋跟帳上記的不同(指紋不符)——記帳之後被改過,壓了讀側永遠判不符")
++        return 2
++    if has_xz:
++        try:
++            ok = _xz_matches()
++        except OSError:
++            ok = False
++        if not ok:
++            _say_block(f"{rel}:旁邊已有的 .xz 讀不到或解回來的指紋跟帳上不同;兩份都不動,先查清楚那份 .xz 是哪來的")
++            return 2
++    else:
++        comp = b"".join(pieces)
++        pieces = None
++        if _evidence_xz_sha256(io.BytesIO(comp)) != want:
++            _evidence_xz_failed(f"{rel}:記憶體裡壓好的內容解回來對不上帳上指紋,沒寫任何檔")
++            return 1
++        try:
++            _write_bytes_atomic(xz, comp)
++        except OSError as e:
++            _evidence_xz_failed(f"{rel}:寫 .xz 失敗({e.__class__.__name__}),原檔沒動")
++            return 1
++    try:
++        _evidence_xz_sync(xz)
++        ok = _xz_matches()
++        stage = "從磁碟讀回的指紋跟帳上不同"
++    except OSError as e:
++        ok, stage = False, f"落盤或讀回失敗({e.__class__.__name__})"
++    if not ok:
++        if not has_xz:
++            try:
++                os.unlink(xz)
++            except OSError:
++                pass
++        _evidence_xz_failed(f"{rel}:{stage};" + ("剛寫的 .xz 已刪、" if not has_xz else "旁邊原本就有的 .xz 沒動、") + "原檔沒動")
++        return 1
++    try:
++        os.unlink(p)
++    except OSError as e:
++        _evidence_xz_failed(f"{rel}:刪原檔失敗({e.__class__.__name__})——原檔與正確的 .xz 兩份都在,修好後重跑會只刪原檔")
++        return 1
++    for lp in loops:
++        _loop_gov_mark(env, lp, "evidence-xz", rel)
++    print(f"✓ 已壓縮 {_out_clean(rel)} → .xz(原檔 {n_raw} 位元組" + ("" if has_xz else f",壓縮後 {len(comp)} 位元組")
++          + ";解回指紋等於帳上,原檔已刪)")
++    return 0
++
++
++def cmd_loop_evidence_xz(env, files, repo=None):
++    """lumos loop evidence-xz <檔> [<檔>…] [--repo <根>](Projects/卷證壓縮存放與凍結排除卷證_計劃):把已經長大的舊輪快照壓成同資料夾的 <p>.xz、
++    解回指紋等於帳上才刪原檔;帳格式不動(路徑照舊記原檔、指紋照舊是原內容的),讀側(_snapshot_read)在原檔不在時解壓再驗。
++    只收舊輪快照(規則在 _evidence_xz_scope);不收迴圈編號參數:一份快照可能被多個迴圈引用,要從帳反查全部。
++    離開碼:有任何一個「已動手但失敗」回 1(可能留下要人看的半套狀態,所以優先),否則有任何一個拒絕回 2,否則 0。"""
++    root = Path(repo).resolve() if repo else _vault_repo_root(env)
++    by_loop, bad_by_loop, why = _evidence_xz_ledger(env)
++    if why:
++        _say_block(why)
++        return 2
++    rcs = [_evidence_xz_one(env, root, os.getcwd(), f, by_loop, bad_by_loop) for f in files]
++    return 1 if 1 in rcs else 2 if 2 in rcs else 0
++
++
+ def cmd_loop_rewrite(env, loop_id, successor, note):
+     """人裁「整份重寫」的收尾記帳(設計審收斂重定義 d3 帳面件的寫入端;2026-08-25 第一次真實
+     rewrite 事件時補建)。寫 gate=design-loop kind=rewrite 事件到治理帳,note 機械帶血緣
+     (prev=舊編號;successor=新編號)——「連續兩次判重寫→強制攤人,不得三開」靠沿 note 鏈查,
+     本指令寫入前自動查一跳:若本編號自己就是某次 rewrite 的 successor,印強制攤人警告(advisory)。"""
+     if not successor or successor.strip() == loop_id.strip():
+         print("擋下:--successor 要給新開的迴圈編號,而且不能跟舊編號一樣——重寫=換新編號載新版,同號沒有「重寫」可言", file=sys.stderr)
+         return 2
+     # 血緣一跳查詢:這個編號是不是已經是上一次重寫的產物?
+     chain_prev = None
+@@ -19510,21 +19848,23 @@ def _render_gov_stats(rows, ded, loaded, since_days, cutoff, node, repo_root, es
+             _d = lambda r: str(r.get("detail", "") or r.get("note", ""))
+             # 四格互斥:先判 note 開頭是不是 quote-rule:(引句判準擋下,note 裡可能引到別的字樣),其餘照原本的包含判斷
+             _rq = [r for r in _rej if _d(r).startswith("quote-rule:")]
+             _rest = [r for r in _rej if not _d(r).startswith("quote-rule:")]
+             _rn = sum(1 for r in _rest if "report-not-normalized" in _d(r))
+             _rf = sum(1 for r in _rest if "findings-over-reported" in _d(r))
+             print(f"    記帳被寫側擋下 {len(_rej)} 次(報告沒正規化 {_rn} / 缺 refuted-set {len(_rest) - _rn - _rf} / findings 多於 reported {_rf} / 引句判準 {len(_rq)});擋下後有沒有補記,對照上面 K 看")
+         print()
+     # 設計迴圈結案方式(工具鏈補強十件 #6):達上限卻從沒過關的審查編號 = 人裁放行。
+     # 只看 gate=design-loop 的事件(2026-08-22 起才記;之前的迴圈沒帳,算不出來,這裡如實講)。
+-    dl = [r for r in ded if r.get("gate") == "design-loop"]
++    # 壓縮卷證(kind=evidence-xz)不是結案方式、迴圈還開著也會記,不讓「只壓過檔」的編號進分母(卷證壓縮_計劃,代碼審 r1 正確性 C2);
++    # 其他不算關門的事件(例如重凍)照原本的算法計入,這裡不動
++    dl = [r for r in ded if r.get("gate") == "design-loop" and r.get("kind") != "evidence-xz"]
+     if dl:
+         by = {}
+         for r in dl:
+             for nd_ in (r.get("nodes") or []):
+                 by.setdefault(nd_, set()).add(r.get("kind"))
+         conv = sum(1 for k in by.values() if "converged" in k)
+         capped = sum(1 for k in by.values() if "cap-reached" in k and "converged" not in k and "rewrite" not in k)
+         rewrote = sum(1 for k in by.values() if "rewrite" in k and "converged" not in k)
+         print(f"  審查迴圈結案方式(只算有記帳的 {len(by)} 個編號):閘過了 {conv} 個、跑滿上限沒過關(人裁放行) {capped} 個、人裁判整份重寫收尾 {rewrote} 個"
+               + (f"——人裁放行率 {capped / len(by):.0%}" if by else ""))
+@@ -21417,20 +21757,21 @@ def cmd_canary(env, kind, auditor=None, token=None, note=None, loop=None, severi
+                     print("  載體是整輪的記帳憑據,引句錨不回審材就等於憑據對不上;規矩是**挑每句都錨得到的那一席當載體**。", file=sys.stderr)
+                     print("  帳本只進不出——真讓它寫進去,處置閘照樣會擋,那時就只能換迴圈編號把整輪重記一次。", file=sys.stderr)
+                     print("  先看看哪幾句對不上:", file=sys.stderr)
+                     print(f"      lumos quote-check {report} --spec {snapshot}", file=sys.stderr)
+                     print("  常見情況:引的是既有程式碼(用來說明「專案本來就有這個做法」),它不在只含改動的快照裡", file=sys.stderr)
+                     print("  ——這種引句不算編造,但那一席就不適合當載體;換一席全錨的來帶處置清單。", file=sys.stderr)
+                     return 2
+             rec["quote_rule"] = _qrule_w   # 判準章跟帳在同一行一次寫入;處置閘與回放照章重算(引句錨定整段比對 d1)
+     # --intake 選配(intake守衛 T3,2026-08-30 d1):給了就走同款四行為,不給不擋。
+     # 讀側重驗在處置閘③(★全輪掃——intake_path 掛 r1 帳列而判定輪多為 r2+,只掃判定輪=常態空轉,r3-F3★)。
++    _big_evidence = []   # 大於 _CANARY_EVIDENCE_SOFT_CAP_BYTES 的留痕:寫帳成功之後才提醒(卷證壓縮_計劃〈做法〉記帳提醒)
+     for _flag, _p in (("--report", report), ("--snapshot", snapshot), ("--intake", intake)):
+         if _p is None:
+             continue
+         try:
+             _h = _sha256_file(_p)
+         except OSError as e:
+             print(f"擋下:{_flag} 指的檔案讀不到: {e}", file=sys.stderr)
+             return 2
+         if _flag in _validated_sha and _h != _validated_sha[_flag]:
+             print(f"擋下:{_flag} 材料在驗證後發生變動；尚未寫入 canary 帳，請凍結材料後重驗。", file=sys.stderr)
+@@ -21438,20 +21779,23 @@ def cmd_canary(env, kind, auditor=None, token=None, note=None, loop=None, severi
+         import os as _os
+         if _os.path.getsize(_p) == 0:
+             print(f"擋下:{_flag} 指的是空檔,留痕最少要有內容({_p})", file=sys.stderr)
+             return 2
+         _k = _flag.lstrip("-")
+         # [r1 終審修+r2 修] 落帳路徑正規化:repo root 底下存相對路徑、之外存絕對——
+         # 原樣存呼叫者字串=相對 cwd,換目錄跑 gate 留痕假失蹤(合法 loop 永久 FAIL)。
+         # root 判定=_vault_repo_root(向上找 .git;r2 否決席:vault.parent 在 docs/ 兩層
+         # 布局=docs/ 非 repo root,governance/ 留痕永遠落絕對路徑,可攜性假賣點)。
+         rec[_k + "_path"], rec[_k + "_sha256"] = _ledger_rel_path(_p, _vault_repo_root(env)), _h
++        _sz = _os.path.getsize(_p)
++        if _sz > _CANARY_EVIDENCE_SOFT_CAP_BYTES:
++            _big_evidence.append((_flag, _p, _sz))
+     # ── 讀帳一次(記帳與迴圈工具小修_計劃;代碼審 r1 資源 1、r2 資源 1 到 3、r3 架構 3):參數都驗過才讀,只留這個編號的列,
+     #    讀到的這一份照鄰居的 rows=/rows_err= 形狀往下傳給跑滿回顧、輪次規則、編排者對帳、regression 第一輪檢查、載體最後記、定錨留痕 ──
+     _lrows, _lerr, _lwhole = _loop_records_checked_ex(env, loop) if loop else ([], None, False)
+     # 審查跑滿回顧〈三〉1:人裁之後再記新一輪——要記的列輪次不在帳上而且這個迴圈要回顧時才讀治理帳;沒有人裁紀錄的迴圈放行(行為不變)
+     if loop and round_id:
+         _crb = _cap_retro_record_block(env, loop, round_id, rows=_lrows, rows_err=_lerr)
+         if _crb:
+             if _crb[0] != "cap-gov-bad":   # 治理帳本身不能碰(捷徑、管線…)時不往裡寫擋下事件(代碼審 code-審查跑滿回顧 r3 資安席)
+                 _gate_event_or_warn(_vault_repo_root(env), "canary", "blocked", f"{_crb[0]} loop={loop} id={uuid.uuid4().hex[:8]}", hard=True)
+             for _ln in _crb[1]:
+@@ -21547,20 +21891,30 @@ def cmd_canary(env, kind, auditor=None, token=None, note=None, loop=None, severi
+     rc = _jsonl_append_verified(path, rec, "token", token)
+     if rc != 0:
+         return rc
+     print(f"✓ 這筆審查結果({kind})記下來了,憑證 {token}" + (f" (審查員 {auditor})" if auditor else "")
+           + f"\n    寫入 {path.resolve()}")
+     # 記帳與迴圈工具小修_計劃 第 5 節:帶指紋入帳的留痕,記完提醒之後別改(改一個字處置閘就判不過);只提醒、不改回傳碼
+     _fp = [Path(str(v)).name for v in (report, snapshot, intake) if v]
+     if _fp:
+         print(f"提醒:{'、'.join(_esc_clean(n, 80) for n in _fp)} 的指紋已經寫進帳,之後改一個字處置閘就判不過;"
+               "要更正請另開一份檔(例如 rN-intake-更正.md)放在卷證裡,不要改這幾份", file=sys.stderr)
++    for _flag, _p, _sz in _big_evidence:
++        print(f"提醒:{_flag} 那份 {_esc_clean(Path(str(_p)).name, 80)} 有 {_sz} 位元組,大於 50 MiB;代管平台超過 50 MiB 警告、"
++              "超過 100 MiB 直接擋推送。", file=sys.stderr)
++        print("  不擋你記錄,這筆已經照常寫進帳。", file=sys.stderr)
++        if _flag == "--snapshot":
++            print("  接下來:這一輪的快照現在不能壓;下一輪改用排除卷證資料夾的凍結指令"
++                  f"({_EVIDENCE_FREEZE_DIFF_CMD}),開出下一輪之後才能用 "
++                  f"lumos loop evidence-xz {_codeloop_path_arg(_p, '<路徑>')} 壓,壓的時機照 lumos-code-loop SKILL.md〈收尾順序〉旁的〈舊輪快照怎麼壓〉", file=sys.stderr)
++        else:
++            print("  接下來:報告與收貨紀錄不收壓縮,這麼大多半是貼錯檔(例如把整份差異貼進報告);確認內容再決定要不要重記", file=sys.stderr)
+     # 逃逸自動記(規格落成可驗收條件_計劃 第五節):代碼審(code-<主題>)記到 major 以上,
+     # 對回 <主題> 那條設計迴圈/計劃就記一筆。永遠不影響審查帳本身(任何失敗只印一行)。
+     _kinds = rec.get("finding_kinds") if isinstance(rec.get("finding_kinds"), dict) else None
+     _sevs = rec.get("finding_severities") if isinstance(rec.get("finding_severities"), dict) else None
+     if _sevs is not None:
+         # 逐條判(r2 回滾席):code 型那條自己要是 major 以上;沒標型別的那條當分不出、保守算
+         _hit = any(v in ("major", "blocker") and (_kinds is None or _kinds.get(k) == "code") for k, v in _sevs.items())
+         _precision = "finding" if _kinds is not None else "round"   # 沒標型別=分不出是不是 code 型,不能謊報成逐條精度(r3 邊界席)
+     else:
+         _has_code = (_kinds is None) or any(str(v) == "code" for v in _kinds.values())   # 沒標型別=分不出,保守記;標了就只收 code 型
+@@ -22281,20 +22635,24 @@ def cmd_loop_compress(file, as_json=False):
+ LOOP_CLOSE_EVENTS = {("design-loop", "converged"), ("design-loop", "cap-reached"),
+                      ("design-loop", "rewrite")}
+ # code-loop 這組:pass 帶 --loop 的事件編號在 nodes(留痕驗過審查_計劃);舊事件與 skip 只能從自由文字的 detail 認編號。
+ # ★detail 那條是啟發式,不是保證★:失效方式=編號沒寫在 detail 裡 → 那個迴圈會被報成沒關門(偏保守,不會反過來誤報成關了)。
+ LOOP_CLOSE_EVENTS_BY_DETAIL = {("code-loop", "passed"), ("code-loop", "skipped")}
+ # ★這兩組以外的 (gate, kind) 都要在下面這張表裡分類過★——新增一種收工事件卻忘了歸類,
+ # 守衛會翻紅(t_loop_close_kinds_classified)。沒有這道,新的 kind 只會被靜默當成「沒關門」。
+ LOOP_NOT_CLOSE_EVENTS = {
+     ("design-loop", "replay-refreeze"),   # 已凍結的判定重新凍一次,是基準更新不是收斂;
+                                           # 而且重凍在判定 FAIL 時也會發生,當成關門會製造新洞
++    # 卷證壓縮(Projects/卷證壓縮存放與凍結排除卷證_計劃):把舊輪快照換成 .xz 存放,只是換存放形式,迴圈還開著也能壓
++    # (壓的就是「不是最新一輪」的快照),算關門會把進行中的迴圈報成關了。守衛另有讀原始碼那支 t_loop_close_kinds_source_literals,
++    # 不必等這種事件第一次寫進真實帳才紅(代碼審 r1 正確性、合約席:本來漏登記,第一次真用就讓讀真實帳的守衛紅)
++    ("design-loop", "evidence-xz"),
+     # 2026-09-08 #19:閘擋人時由做判定的子命令自己落 kind=blocked 的 hard 帳。
+     # ★擋人不是關門★——那是一次推送被擋下,迴圈本身沒有任何狀態變化。
+     # 同族的 skipped-env / fail-open 在真實帳上出現第一筆時,守衛 t_loop_close_kinds_classified
+     # 會再提醒;那時同樣歸這裡(★不得歸「算關門」★)。表裡只列真的出現過的(守衛的反向條件)。
+     ("code-loop", "blocked"),
+     # 棧別提問表態閘(2026-09-09):表態記錄與 recall-miss 帳都是陳述,不是關門(r2 接手席 H1:忘了登記守衛翻紅)。
+     ("code-loop", "dispositions"),
+     ("code-loop", "recall-miss"),
+     # 2026-11-06 情境題證據樣式提醒(Projects/Android寫法語意情境表態與盲判_計劃,代碼審 r3 通才 F2):只提醒的觀察,不是關門
+     ("code-loop", "warned"),
+@@ -23803,20 +24161,21 @@ _TIER_PARAMS = {"light": (1, 2), "standard": (3, 3), "high": (5, 3), "legacy": (
+ #   ② 之後跑了★兩次刻意設計的對照實驗★(見圖譜 [[Projects/審查規模對照實驗]] 與
+ #      [[Projects/審查規模對照實驗二_Landmark真缺陷]]),★都不支持「量大→漏看」★:
+ #      命中率沒掉。實驗二甚至 7/7 全中,撞到天花板。
+ #   ③ 反而浮出另一個假說:量大影響的可能不是「有沒有看到」而是★判斷的自信度★——
+ #      大 payload 的席位會★有把握地宣稱有缺陷的地方沒問題★(見 [[Projects/規模影響判斷力假說]],
+ #      3/3 大 payload 席位講反、1/1 小 payload 席位找到)。★該假說 n=4、觀察性、
+ #      編碼者=提出者,尚未閉合 maker≠checker,★不得據以動 gate★。
+ # 門檻取 1800 行 ≈ 30K token,是★借用已發表的 32K 起點取略保守整數★,不是本專案量出來的。
+ # 這是軟上限:超過不擋(輪已經跑完才記帳,擋也來不及),但★記進帳並要求收斂宣稱講小★。
+ _CANARY_SCOPE_SOFT_CAP_LINES = 1800
++_CANARY_EVIDENCE_SOFT_CAP_BYTES = 50 * 1024 * 1024   # 記帳的報告/快照/收貨紀錄大於這個就提醒(代管平台超過 50 MiB 警告、超過 100 MiB 擋推送);只提醒不擋
+ 
+ _CANARY_TYPES = ("a", "b", "c", "d")   # 壞交叉引用/未定義旗標/未定義欄位常數/未定義產物裸檔名
+ 
+ 
+ # ── 派工編制資料化(Projects/派工編制資料化_計劃):編制宣告表+對帳原語 ──
+ # 編制數字單源=本表(skill 散文降解說);數值逐條抄自 lumos-design-loop/lumos-code-loop SKILL 現值。
+ # code/standard(循序)於 2026-08-18 循序codeloop-tier錨定案補列(v1 曾因 tier↔格式守衛誤擋而不入表,守衛已修)。
+ _ROSTER_EXTERNAL_KEYS = ("codex", "gemini", "qwen", "gpt")
+ _ROSTER_CLAUDE_KEYS = ("sonnet", "opus", "haiku", "claude")
+ 
+@@ -26490,23 +26849,47 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
+                 # (2026-09-07 代碼審 r1 外家否決席判 major,實測屬實:從 governance/ 底下
+                 #  不帶 --repo 呼叫,會對一個★確實存在★的檔案印「這個檔案現在不在了」
+                 #  ——正好是我想避免的「遞一條死路給人」的反面)。
+                 # _vault_repo_root 是這個 repo 既有的那支(從 vault 往上找 .git),
+                 # 判定閘的卷證解析用的也是它,不另寫一份。
+                 # ★連 .resolve() 都要跟既有那支一致★(代碼審 r1 架構對齊席:
+                 # 判定閘的解析根寫的是 `Path(repo).resolve() if repo else _vault_repo_root(env)`,
+                 # 而 _vault_repo_root 自己也是回 resolve 過的。少一個 resolve 就是第二套規則。)
+                 _root = Path(repo).resolve() if repo else _vault_repo_root(env)
+                 _sp_abs = _under_root(_root, _sp)   # 共用的那一支(代碼審 code-規格閘不做節 r8 合5)
++                # 舊輪快照可能已壓成只剩 <p>.xz(代碼審多半 spec_path 就是那一輪的快照;最新一輪沒記 spec_path 時這裡取到的是更早一輪):
++                # 原檔不在、旁邊 .xz 在時,讀不讀得出來、內容對不對全交給讀側同一支快照純讀 _snapshot_read(keep=False:
++                # 邊解邊算指紋、不把整份放進記憶體),這裡自己不開 .xz、不算指紋(卷證壓縮_計劃;代碼審 r3 架構對齊 C1)。
++                # 這裡只做查下一步自己的兩件事:①取帳上指紋——只收跟在審材料同一路徑的列、而且是非空字串(清單、數字、空字串、
++                # null、缺欄位都當沒記),恰好一種才拿去驗;②沒記或記了兩種時仍叫共用那支確認讀得出來,讀得出來講
++                # unverified(旁邊有同名 .xz、沒驗內容),讀不出來照舊 unreadable。ok 與 unverified 算在、文字講已壓縮存放;
++                # unreadable(含 .xz 不是一般檔案)與 mismatch 照舊判不在。只在原檔不在、旁邊有 .xz 時才跑;
++                # 這段自己的例外一律當讀不出來,不拖垮整個 loop next。
++                _sp_xzp, _sp_xz = _evidence_xz_sibling(_sp_abs), None
++                if _sp_xzp is not None:
++                    try:
++                        _want = {r["snapshot_sha256"] for r in rounds
++                                 if isinstance(r.get("snapshot_path"), str) and nfc(r["snapshot_path"]) == nfc(_sp)
++                                 and isinstance(r.get("snapshot_sha256"), str) and r["snapshot_sha256"]}
++                        _want = next(iter(_want)) if len(_want) == 1 else None
++                        _sp_xz = _snapshot_read(_sp_abs, _want, keep=False)[0]
++                        if _want is None and _sp_xz != "unreadable":
++                            _sp_xz = "unverified"
++                    except Exception:
++                        _sp_xz = "unreadable"
+                 out["reviewed_spec"] = {"path": _sp, "round": _sp_rec.get("round"),
+-                                        "exists": _sp_abs.exists(),
++                                        "exists": _sp_abs.exists() or _sp_xz in ("ok", "unverified"),
+                                         "is_latest_round": _sp_rec is rounds[-1]}
++                if _sp_xz is not None:
++                    out["reviewed_spec"]["xz"] = _sp_xz
++                if _sp_xz in ("ok", "unverified"):
++                    out["reviewed_spec"]["compressed"] = True
+         except Exception as _e:
+             # ★不要謊稱「沒記」★(代碼審 r1 外家否決席 minor):壞掉的帳(spec_path 是 list/dict)
+             # 會走到這裡,而文字模式接著會印「帳上沒記這個迴圈在審什麼」——那是假話,
+             # 使用者分不出「真的沒記」和「記了但工具讀不動」。rc 不變,但要出聲。
+             _sp_degraded = str(_e)
+         if extra:
+             out.update(extra)
+         # 跑滿上限提示(審查跑滿上限提示_計劃 S1/S10):只附加,不改 phase 與退出碼
+         try:
+             _ch = _cap_hint(rounds)
+@@ -26545,22 +26928,26 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
+                           f"{'算' if s['occupies_w'] else '不算'}進人數,派工要求:{_REQUIREMENT_LABEL.get(s['requirement'], s['requirement'])})"
+                           + (f" 備註:{s['note']}" if s.get("note") else ""))
+             elif out.get("roster_note"):
+                 print(f"  應派: 目前算不出該派誰——{out['roster_note']}")
+             if out.get("lens_scope") == "toolchain":   # 跟派席放在一起,不排到最後的附加提示區
+                 print(_LENS_SCOPE_TOOLCHAIN_LINE.format(root=_LENS_SCOPE_ROOT_LABEL[out["lens_scope_root"]]))
+             # ★在審什麼★:排在席位之後、其他雜項之前——接手的人下一步就是去讀那份材料。
+             if "reviewed_spec" in out:
+                 _rs = out["reviewed_spec"]
+                 _rd = f"第 {_rs['round']} 輪" if _rs.get("round") else "上一次"
++                _xzw = {"ok": "(已壓縮存放成同名 .xz,讀側會自己解壓)",
++                        "unverified": "(原檔不在,旁邊有同名 .xz、解得開;帳上沒記這份的快照指紋,沒驗內容)",
++                        "unreadable": "(旁邊的同名 .xz 讀不出來,讀側也讀不到)",
++                        "mismatch": "(旁邊的同名 .xz 解開的內容跟帳上快照指紋不符,讀側會判不符)"}.get(_rs.get("xz"), "")
+                 print(f"  帳上最後記到的審查材料({_rd}):{_rs['path']}"
+-                      + ("" if _rs["exists"] else "  ★這個檔案現在不在了★"))
++                      + ("" if _rs["exists"] else "  ★這個檔案現在不在了★") + _xzw)
+                 if not _rs.get("is_latest_round", True):
+                     # ★不能說「用它判上一輪」★(代碼審 r1 外家否決席判 major):
+                     # 最後一輪自己沒記材料時,這一筆是更早的輪次,拿它去判最後一輪是錯的輸入。
+                     print(f"      ★但最後一輪自己沒記材料★——這一份是{_rd}的,不是最後一輪審的東西,"
+                           "別拿它去判最後一輪")
+                 elif phase in ("plant-canary", "gate-pending"):
+                     # ★只有「還會有下一輪」的狀態才講這句★(同席 major,實測:escalate 狀態下
+                     # 會同時印「停掉這個編號」和「下一輪要自己凍一份新的」,兩句直接打架)。
+                     print("      要判上一輪過不過關就用它;★下一輪要自己凍一份新的★,不是沿用這一份")
+                 else:
+@@ -34965,21 +35352,21 @@ def decisions_items(fm_lines, key="decisions"):
+ class WriteBlocked(ValueError, RuntimeError):
+     """寫入被拒的唯一信號；雙重繼承保留既有 ValueError/RuntimeError 呼叫端的分工(各分派照原本寫法接、印「擋下」)。
+     ★訊息在建立時就清洗★(代碼審 r8 合約、通才、架構席:清洗放在接住處,接住的地方有二十幾處,guard 子指令就印出了
+     檔名裡的原始 ESC);所以不論誰接、怎麼印,控制字元都進不了終端。"""
+ 
+     def __init__(self, msg=""):
+         super().__init__(_esc_clean(str(msg), 4000))
+ 
+ 
+ def _write_refusal_reason(path):
+-    """筆記與簽核帳的換檔／追加寫入共用(其他帳檔各有自己的守衛,不在此列):符號連結、不是一般檔、多重硬連結都不寫,
++    """筆記與簽核帳的換檔／追加寫入、卷證壓縮指令(loop evidence-xz)寫 .xz 與刪原檔前的檢查共用(其他帳檔各有自己的守衛,不在此列):符號連結、不是一般檔、多重硬連結都不寫,
+     避免目標分岔或寫穿。用 lstat 一次判完,不跟著連結走(代碼審 r8 通才席:目錄的 nlink 本來就大於 1,原本誤報成硬連結)。"""
+     import stat as _stat
+     name = _esc_clean(path.name, 160)
+     try:
+         st = path.lstat()
+     except FileNotFoundError:
+         return None
+     except OSError as exc:
+         raise WriteBlocked(f"檢查寫入目標 {name} 的連結狀態失敗:{exc};檔案沒動") from exc
+     if _stat.S_ISLNK(st.st_mode):
+@@ -41298,29 +41685,184 @@ def _patch_file_changes(text, headers=True, lf_only=False, hunk_tag=None):
+             if ln.startswith("rename to "):
+                 cur["rename"] = _git_unquote_path(ln[len("rename to "):])
+         elif ln.startswith("+++ ") and ln[4:].strip() != "/dev/null":
+             cur["plus"] = _strip(ln[4:], "b/")
+         elif ln.startswith("--- ") and ln[4:].strip() != "/dev/null":
+             cur["minus"] = _strip(ln[4:], "a/")
+     _flush()
+     return files
+ 
+ 
++_EVIDENCE_EXCLUDE_PATHSPEC = "-- ':/' ':(top,exclude)governance/review-reports/'"   # 代碼審凍結材料排除整個卷證資料夾的路徑規格(卷證壓縮_計劃)
++# 印給人照抄的凍結指令(跟 lumos-code-loop SKILL.md、reference.md〈凍結材料〉那行同一條;技能文件引用不了常數,由 t_code_loop_freeze_cmd_excludes_evidence_dir 斷言文件裡含這條)
++_EVIDENCE_FREEZE_DIFF_CMD = f"git -c core.quotePath=false diff <merge-base>..HEAD -U10 {_EVIDENCE_EXCLUDE_PATHSPEC}"
++_EVIDENCE_XZ_OUT_MAX = 512 * 1024 * 1024    # 卷證壓縮檔解回的輸出上限:超過就判讀不到(擋輸出炸彈;壓縮指令也拒收超過它的原檔)
++_EVIDENCE_XZ_MEMLIMIT = 64 * 1024 * 1024    # 解碼器記憶體上限:檔頭宣告的字典超過就判讀不到(擋字典炸彈;壓縮指令固定 preset 6,解碼約 9 MiB)
++
++
++def _evidence_xz_stream(f, sink):
++    """共用解壓核心(Projects/卷證壓縮存放與凍結排除卷證_計劃):把一個 xz 串流(開好的二進位檔或 io.BytesIO)逐塊解開,每塊交給 sink,
++    讀得完回 True、讀不到回 False;不丟例外、不印字。只收 xz 容器;兩道上限:輸出累計超過 _EVIDENCE_XZ_OUT_MAX 立刻停
++    (剛好等於照常讀完),解碼器記憶體超過 _EVIDENCE_XZ_MEMLIMIT 由解壓器自己拒絕;串流要走到結尾、後面不准有任何多餘資料
++    (含規格允許的四位元組補零與第二個串流——壓縮指令產的檔一定是單一串流);檔尾截斷、不是 xz 容器、解壓器丟錯一律讀不到。
++    lzma 在這裡才匯入:少數自編的 Python 沒帶 liblzma,檔頭匯入會讓所有指令起不來。
++    兩個出口都只叫這一支:要整份位元組的(快照純讀)用 _evidence_xz_decompress,只要指紋的(壓縮指令的兩次驗證)用 _evidence_xz_sha256
++    ——邊解邊算、不累積整份,壓縮時記憶體裡不必同時留原檔、壓縮結果、解回的整份三份(代碼審 r1 資源席實量 200 MiB 峰值 706 MiB)。
++    sink 丟例外不在這裡攔(它是呼叫端自己的程式)。"""
++    try:
++        import lzma
++    except ImportError:
++        return False
++    try:
++        d = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=_EVIDENCE_XZ_MEMLIMIT)
++        total = 0
++        while not d.eof:
++            chunk = b""
++            if d.needs_input:
++                chunk = f.read(64 * 1024)
++                if not chunk:
++                    return False                      # 檔尾截斷:解壓器還要輸入,檔已經讀完
++            piece = d.decompress(chunk, max_length=1024 * 1024)
++            total += len(piece)
++            if total > _EVIDENCE_XZ_OUT_MAX:
++                return False
++            sink(piece)
++        if d.unused_data or f.read(1):
++            return False                              # 串流後面還有東西(補零、第二個串流、垃圾)
++        return True
++    except (lzma.LZMAError, EOFError, OSError, ValueError):
++        return False
++
++
++def _evidence_xz_decompress(f):
++    """共用解壓:把一個 xz 串流解成 bytearray,讀不到回 None、不丟例外、不印字;判法全在 _evidence_xz_stream。
++    快照純讀用這支(要整份位元組接著取檔名、驗指紋)。"""
++    out = bytearray()
++    return out if _evidence_xz_stream(f, out.extend) else None
++
++
++def _evidence_xz_sha256(f):
++    """共用解壓的指紋版:邊解邊算 sha256,回十六進位字串,讀不到回 None;判法跟 _evidence_xz_decompress 同一支 _evidence_xz_stream,
++    只是不累積整份。壓縮指令的記憶體驗證與寫完讀回驗證都用這支。"""
++    import hashlib
++    h = hashlib.sha256()
++    return h.hexdigest() if _evidence_xz_stream(f, h.update) else None
++
++
++_EVIDENCE_XZ_SUFFIX = ".xz"
++_EVIDENCE_XZ_MAGIC = b"\xfd7zXZ\x00"   # xz 容器檔頭六位元組(xz 檔案格式規格 2.1.1.1);回放訊息判凍結的 blob 是不是壓縮檔用
++
++
++def _evidence_xz_name(path):
++    """原檔 <p> 對應的壓縮檔 <p>.xz(同資料夾、原檔名後接 .xz);壓縮檔檔名只用這支或 _EVIDENCE_XZ_SUFFIX 拼。"""
++    return Path(str(path) + _EVIDENCE_XZ_SUFFIX)
++
++
++def _evidence_xz_sibling(path):
++    """「原檔不在、旁邊 <p>.xz 在」→ 回 <p>.xz 的 Path,否則 None。不在用 os.path.lexists 判:斷掉的符號連結、資料夾、
++    讀不了的檔都算「在」,不改看壓縮檔。快照純讀、凍結判定取 blob、壓縮指令判已壓過、loop next 判材料在不在、
++    資安席一步與引句檢查讀不到快照時的提示,都只用這一支判(代碼審 r1 架構對齊 C3:原本三處各寫一份)。"""
++    xz = _evidence_xz_name(path)
++    if os.path.lexists(path) or not os.path.lexists(xz):
++        return None
++    return xz
++
++
++def _evidence_xz_open(path):
++    """開壓縮檔來讀 → 二進位檔物件(呼叫端用 with 關);開不了或開到的不是一般檔案(具名管道、裝置、資料夾…)丟 OSError,
++    呼叫端照舊當讀不出來。開檔與判型別走既有的安全開檔 _regular_own_fd(不等待地開、再對開到的那個檔問型別,CWE-367),
++    這裡只把它回的檔案代號包成檔物件,不另寫一套(代碼審 r4 架構對齊 C1、世界 C1)。
++    require_owner=False:只讀不寫,卷證可能是別的帳號 checkout 的,不是自己的檔也要讀得到;
++    follow=True:符號連結照舊跟著走,指到一般 .xz 照常讀(卷證壓縮_計劃〈依據來源〉,代碼審 r3 邊界 C1)。
++    這個功能所有「開 .xz 來讀」的地方都只用這支:快照純讀 _snapshot_read、壓縮指令驗既有 .xz。
++    包成檔物件分兩步:建原始檔物件失敗時代號還在自己手上、自己關;建好之後只經它關一次(不雙重關閉、不外洩)。"""
++    import io
++    fd = _regular_own_fd(path, os.O_RDONLY, require_owner=False, follow=True)
++    if fd is None:
++        raise OSError(f"{path} 開不了或不是一般檔案")
++    try:
++        raw = io.FileIO(fd, "rb")
++    except BaseException:
++        os.close(fd)
++        raise
++    try:
++        return io.BufferedReader(raw)
++    except BaseException:
++        raw.close()
++        raise
++
++
++_EVIDENCE_XZ_JUDGE_HINT = ("這一輪的快照已壓縮存放(原檔不在、旁邊只剩同名 .xz);這一步照計劃只讀原檔,判定輪的快照不收壓縮,"
++                           "歸檔的舊判定不保證可回放——不是邏輯漂移(Projects/卷證壓縮存放與凍結排除卷證_計劃)")
++
++
++def _evidence_xz_compressed_hint(prov_path, rel):
++    """資安席一步、引句檢查讀不到判定輪快照時:那份快照是不是「原檔不在、旁邊 .xz 在」(只為了多印 _EVIDENCE_XZ_JUDGE_HINT 那一句,
++    不改判定、不去讀 .xz;代碼審 r1 邊界 C1)。prov_path 解析丟錯一律當不是。"""
++    try:
++        return _evidence_xz_sibling(prov_path(rel)) is not None
++    except (OSError, ValueError):
++        return False
++
++
++def _snapshot_read(path, want_sha, keep=True):
++    """快照純讀:帳上快照路徑與帳上指紋 → (狀態, 是否讀了壓縮檔, 位元組或 None);狀態 ok / mismatch / unreadable,不丟例外、不印字。
++    原檔「存在」(os.path.lexists;斷掉的符號連結、資料夾、沒有讀權限都算在)就只讀原檔、讀不了就是讀不到,壓縮檔一律不看;
++    原檔不存在才看 `<p>.xz`(用 _evidence_xz_open 開:不是一般檔案就是讀不到),用共用解壓讀,讀得到照帳上指紋驗
++    (帳上記的本來就是原內容的指紋)。沒壓過的卷證行為一個位元組都不變。
++    keep=False 是「只要狀態、不留內容」的用法:.xz 走 _evidence_xz_sha256 邊解邊算指紋、不把整份放進記憶體,第三欄一律 None;
++    兩種用法走同一段判斷、同樣的三態與例外處理。_prov_read 的快照鍵與回放的完整性檢查叫 keep=True,
++    loop next 講上次審的材料在不在叫 keep=False(代碼審 r3 架構對齊 C1:原本 loop next 另寫一套)。"""
++    used, raw = False, None
++    try:
++        xz = _evidence_xz_sibling(path)
++        if xz is None:
++            raw = Path(path).read_bytes()             # 原檔在就只讀原檔;兩份都不在時這裡丟 FileNotFoundError → 讀不到、第二欄不帶 .xz
++            sha = _sha256_bytes(raw)
++        else:
++            used = True
++            with _evidence_xz_open(xz) as f:
++                if keep:
++                    raw = _evidence_xz_decompress(f)
++                    sha = None if raw is None else _sha256_bytes(raw)
++                else:
++                    sha = _evidence_xz_sha256(f)
++            if sha is None:
++                return "unreadable", True, None
++    except (OSError, ValueError):
++        return "unreadable", used, None
++    if sha != want_sha:
++        return "mismatch", used, None
++    return "ok", used, (raw if keep else None)
++
++
+ def _prov_read(r, key, prov_path):
+     """_prov_check 的本體,多回讀到的位元組:回 (狀態, 路徑, 位元組或 None)。要接著用內容的呼叫端(輕量審的凍結快照)用這支,
+-    同一份位元組既驗指紋又拿來用,不必再讀一次(代碼審 code-規格閘不做節 r6 併2);雜湊走共用的 _sha256_bytes(r7 架4)。"""
++    同一份位元組既驗指紋又拿來用,不必再讀一次(代碼審 code-規格閘不做節 r6 併2);雜湊走共用的 _sha256_bytes(r7 架4)。
++    快照鍵(snapshot_path)交給快照純讀 _snapshot_read:原檔不在、旁邊有 `<p>.xz` 才解壓,照舊用帳上指紋驗(卷證壓縮_計劃);
++    回傳形狀不變,只有「原檔不在、`<p>.xz` 在但讀不到或解不開」時第二欄放帳上路徑加 .xz,各入口印「讀不到(…)」自然講得出是壓縮檔。
++    報告與收貨紀錄不後援:讀它們的地方太多,壓縮指令也不收。"""
+     pth = r.get(key)
+     if not pth:
+         return "missing", None, None
+     try:
+-        raw = Path(prov_path(pth)).read_bytes()
+-    except (OSError, ValueError):   # ValueError:手改帳的路徑含 NUL(代碼審 code-規格閘不做節 r5 通1、邊2),當成讀不到、不崩
++        pp = prov_path(pth)
++    except (OSError, ValueError):   # ValueError:手改帳的路徑含 NUL(代碼審 code-規格閘不做節 r5 通1、邊2;輕量審入口的 resolve 也丟),當成讀不到、不崩
++        return "unreadable", pth, None
++    if key == "snapshot_path":
++        st, used_xz, raw = _snapshot_read(pp, r.get("snapshot_sha256"))
++        if st == "unreadable":
++            return "unreadable", (f"{pth}.xz" if used_xz else pth), None
++        return st, pth, raw
++    try:
++        raw = Path(pp).read_bytes()
++    except (OSError, ValueError):
+         return "unreadable", pth, None
+     if _sha256_bytes(raw) != r.get(key.replace("_path", "_sha256")):
+         return "mismatch", pth, None
+     return "ok", pth, raw
+ 
+ 
+ def _prov_check(r, key, prov_path):
+     """單一帳列的一份留痕(key=report_path/snapshot_path/intake_path)還對不對得上。
+     回 (狀態, 路徑):ok / missing(帳上沒帶)/ unreadable(讀不到)/ mismatch(sha 與帳面不符=事後被改)。
+     處置閘的留痕重驗與資安席一步共用這一支,不各抄一份(r1 前掃 ④b);本體在 _prov_read。"""
+@@ -41416,43 +41958,56 @@ def _disposal_security_step(rounds, rid, loop_id, prov_path):
+                   + ("——編號 code 開頭卻不是 code-,看不出是哪一種審查,照最嚴的當代碼審" if _odd_id else ""))
+             print(f"  帳上出現過的席名:{'、'.join(seen) if seen else '(無)'}——席名要有一段是「{slot}」,例如 {slot}-sonnet")
+             print("  在意的原因:高風險代碼審一律要有一席站在攻擊者那邊看過這份改動(2026-09-11 人裁);沒有它,能被利用的洞沒人負責找。")
+             print("  接下來:派一席資安(派工用 lumos-design-loop templates.md §7.8);已經審過、只是席名寫錯的,用正確席名把同一份報告補記一筆:")
+             print(f"    lumos canary record none --loop {_rf_qloop(loop_id)} --round <那一輪> --auditor {slot}-<模型> --severity <最高> "
+                   "--findings <條數> --report <報告> --snapshot <那一輪凍結 patch> --spec <那一輪凍結 patch> --reviewed <sha256>")
+             verdict = "fail"
+             continue
+         good, bad = [], []
+         for r in rows:
+-            probs = []
++            probs, snap_raw = [], None
+             for label, key in (("報告", "report_path"), ("凍結 patch", "snapshot_path")):
+-                pst, pth = _prov_check(r, key, prov_path)
++                pst, pth, raw = _prov_read(r, key, prov_path)
+                 if pst != "ok":
+                     probs.append({"missing": f"{label}沒記", "unreadable": f"{label}讀不到({pth})",
+                                   "mismatch": f"{label} sha256 與帳面不符(事後被改)"}[pst])
+-            (bad if probs else good).append((r, probs))
++                elif key == "snapshot_path":
++                    snap_raw = raw
++            # 快照取檔名重用 _prov_read 已經讀到的那份位元組(壓縮過的舊輪快照也就讀得到),只有報告與快照兩鍵都 ok 的列才解碼;
++            # 當場取完「檔名 → 改動指紋」就丟位元組與文字,不跨列保留(卷證壓縮_計劃〈做法〉讀側入口)。
++            # 解碼跟原本的 read_text(encoding="utf-8", errors="replace") 同義:通用換行(\r\n、\r 都變 \n),兩種讀法取到同一組檔名
++            # (換行轉換對下游是多餘的:_patch_file_changes 預設用 splitlines 切行,\r\n、\r 本來就當換行;留著是讓文字跟舊讀法逐字相同)
++            if probs:
++                bad.append((r, probs))
++                continue
++            good.append((r, _patch_file_changes(snap_raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n"))))
++            snap_raw = None
+         if not good:
+             print(f"[disposal] 資安席: ✗ — 「{slot}」席的帳在,但留痕對不上:"
+                   + ";".join(f"{r.get('round')} {r.get('auditor')} {'、'.join(p)}" for r, p in bad))
+             print("  在意的原因:報告不在或事後被改,就證明不了那一席真的看過、看的是哪一版。")
+             print("  接下來:找回原檔;找不回就重派一席資安再記帳。")
+             verdict = "fail"
+             continue
+         if junread or not jfiles:
+             print("[disposal] 資安席: ✗ — 判定輪的凍結 patch 讀不到或抓不到任何檔名"
+                   + (f"({'、'.join(junread)})" if junread else "") + ",沒辦法確認資安席看過的檔有沒有涵蓋最後一版;看不懂就不放行")
+-            print("  在意的原因:代碼審的凍結材料應該是整條分支的 diff(git diff <merge-base>..HEAD);抓不到檔名多半是材料放錯了。")
++            if any(_evidence_xz_compressed_hint(prov_path, sp) for sp in junread):
++                print(f"  {_EVIDENCE_XZ_JUDGE_HINT}")
++            print("  在意的原因:代碼審的凍結材料是整條分支排除卷證資料夾的 diff"
++                  f"({_EVIDENCE_FREEZE_DIFF_CMD});抓不到檔名多半是材料放錯了。")
+             verdict = "fail"
+             continue
+         seen = {}
+-        for r, _p in good:
+-            for f, h in _patch_file_changes(prov_path(r["snapshot_path"]).read_text(encoding="utf-8", errors="replace")).items():
++        for _r, chg in good:
++            for f, h in chg.items():
+                 seen.setdefault(f, set()).add(h)
+         unseen = sorted(f for f in jfiles if f not in seen)
+         changed = sorted(f for f in jfiles if f in seen and jchg[f] not in seen[f])
+         if unseen or changed:
+             parts = []
+             if changed:
+                 parts.append(f"{len(changed)} 支的內容跟資安席看的不一樣(之後又改過):" + "、".join(changed[:10])
+                              + ("…" if len(changed) > 10 else ""))
+             if unseen:
+                 parts.append(f"{len(unseen)} 支資安席沒看過:" + "、".join(unseen[:10]) + ("…" if len(unseen) > 10 else ""))
+@@ -41952,20 +42507,22 @@ def _loop_status_disposal(rounds, loop_id, spec, n_badlines=0, root=None, bad_li
+                     _qdiag = ("[disposal]     診斷:報告或快照路徑含控制字元或過長,不印可照貼的指令;自己用 lumos quote-check <報告> --spec <快照> --rule " + _qrule
+                               if any(_path_special_chars(x) or len(x) > 1000 for x in _qps) else
+                               f"[disposal]     診斷:lumos quote-check {_drift_sh(_qps[0], node=True)} --spec {_drift_sh(_qps[1], node=True)} --rule {_qrule}")
+                     rows, _qbad = None, False
+                     try:
+                         _rtext_q = _prov_path(rp).read_text(encoding="utf-8")
+                         _stext_q = _prov_path(sp).read_text(encoding="utf-8")
+                     except (OSError, UnicodeDecodeError) as e:
+                         # sha 讀二進位過了,text 讀可炸(非 UTF-8)——FAIL 不 traceback(r1 s4 席)
+                         print(f"[disposal] quote-check: ✗ — 報告/快照讀不成文字({e.__class__.__name__})")
++                        if _evidence_xz_compressed_hint(_prov_path, sp):
++                            print(f"[disposal]     {_EVIDENCE_XZ_JUDGE_HINT}")
+                         print(_qdiag)
+                         fails.append("quote")
+                         _qbad = True
+                     else:
+                         try:
+                             rows = _quote_rows(_rtext_q, _stext_q, rule=_qrule)
+                         except MemoryError:      # 資源不足不是判準的錯,照常往外丟(代碼審 r1 資源席:否則會被當成判準丟例外凍成判失敗)
+                             raise
+                         except Exception as e:   # ★判準本身丟例外 → 判失敗、不 traceback★:回放因此算出跟凍結時不同的判定,週跑報邏輯漂移
+                             print(f"[disposal] quote-check: ✗ — 引句判準 {_qrule} 丟例外:{e.__class__.__name__}:{str(e)[:120]}")
+@@ -79319,30 +79876,37 @@ def _spec_freeze_lstat(root, rel):
+     ok, st = _repo_walk_lstat(root, rel.split("/"))   # 上層逐段不准是符號連結(跟 --out、圖譜資料夾共用)
+     if not ok or st is None or not _st.S_ISREG(st.st_mode):   # lstat 的結果:最後一段是符號連結就不是 S_ISREG
+         return None
+     try:
+         (Path(root) / rel).resolve().relative_to(Path(root).resolve())
+     except (OSError, ValueError):
+         return None
+     return st
+ 
+ 
++def _spec_freeze_out_parts(root, cwd, out):
++    """照字面接成絕對路徑、os.path.normpath 後按分隔字元切開 → (各段, 第一個「解析後等於 repo 根」的前綴長度或 None)。
++    不對解析過的根做 relative_to(macOS 上 /var 與 /private/var 字面不同)。spec-freeze --out 的位置判法與卷證壓縮指令取帳上相對路徑共用這一段。"""
++    raw = out if os.path.isabs(out) else os.path.join(str(cwd), out)
++    parts = os.path.normpath(raw).split(os.sep)
++    real_root = os.path.realpath(str(root))
++    k = next((i for i in range(1, len(parts) + 1) if os.path.realpath(os.sep.join(parts[:i]) or os.sep) == real_root), None)
++    return parts, k
++
++
+ def _spec_freeze_out_path(root, cwd, out):
+     """--out 的位置。照字面接成絕對路徑、去掉 . 與 ..(不跟符號連結),找出路徑裡解析後等於 repo 根(執行所在的 repo)的那一段;
+     它底下要以 governance/review-reports/ 開頭、底下至少還有一段,不准有 .git 段(大小寫不拘),每一段上層已存在的都要是資料夾、
+     不准是符號連結(逐段檢查跟計劃路徑共用 _repo_walk_lstat)。回要寫的路徑,不合回 None。
+     代碼審 code-派工鏡頭可指定目標repo r1 資安2:原本寫得到任何位置(自動建多層目錄、寫進 .git、跟著符號連結上層走);
+     r2 資安3:repo 裡任何還不存在的位置都建得出來(.lumos/、.claude/settings.json),改成只收卷證資料夾。"""
+-    raw = out if os.path.isabs(out) else os.path.join(str(cwd), out)
+-    parts = os.path.normpath(raw).split(os.sep)
+-    real_root = os.path.realpath(str(root))
+-    k = next((i for i in range(1, len(parts) + 1) if os.path.realpath(os.sep.join(parts[:i]) or os.sep) == real_root), None)
++    parts, k = _spec_freeze_out_parts(root, cwd, out)
+     segs = parts[k:] if k is not None else []
+     if (len(segs) <= len(_SPEC_FREEZE_OUT_DIR) or tuple(segs[:len(_SPEC_FREEZE_OUT_DIR)]) != _SPEC_FREEZE_OUT_DIR
+             or any(sg.lower() == ".git" for sg in segs)):
+         return None
+     ok, _st_last = _repo_walk_lstat(os.sep.join(parts[:k]), segs)
+     if not ok:
+         return None   # --out 本身是符號連結或不是一般檔,交給 _spec_freeze_out_ok 回 out_conflict(照原本)
+     return Path(os.sep.join(parts))
+ 
+ 
+@@ -93088,20 +93652,21 @@ HELP_WHEN = {
+     "severity-check": "懷疑某席帳面嚴重度跟報告對不上(低報)時,對單筆帳列機械對帳;歷史帳 advisory、新帳抓到=寫側 bug 開 Issue。",
+     "decision-refs": "decision_refs 自動養成 T3:AI 回填舊筆記背書哪條決策。backlog 列該補的、candidates 列候選、add-ai 寫 AI 欄、promote 人工蓋章升級。",
+     "backlog": "列該跑 suggest 的節點(結構可達候選還沒填完的)。回填一批的起點。",
+     "candidates": "列某節點的候選決策(它 typed 邊指到的節點的決策),Claude 讀內容判實作哪條。",
+     "add-ai": "把 Claude 判定的 decision_ref 寫進 decision_refs_ai(標 by:ai;E3 生效、抑制不了 E2)。",
+     "promote": "人抽查後把 AI 填的 ref 蓋章升進正欄(升級成可抑制 E2);dangling 拒、印覆蓋提醒。",
+     "handoff": "接手別人做到一半的計劃:計劃點名的檔各是什麼 git 狀態、上一輪在動什麼、使用者最後說了什麼——從工作樹與逐字稿讀,不造帳、不判做到哪。",
+     "loop": "審查迴圈的查詢:list 先看有哪些編號開著、next 問下一步、status 問過不過、verify-progress 只讀帳本、canary-stats 看歷史抓漏率。",
+     "status": "這個審查編號過關了沒。多人審加 --panel,嚴格處置閘加 --disposal,單人 --light,結清模式 --settle。",
+     "compress": "長跑的審查上下文太長,規則式壓成三欄。",
++    "evidence-xz": "卷證資料夾裡已經長大的舊輪快照要推上去之前:壓成同資料夾的 .xz、解回指紋等於帳上才刪原檔;只收舊輪快照,時機照 lumos-code-loop〈舊輪快照怎麼壓〉。",
+     "verify-progress": "不看散文,只從帳本結構欄位看審到哪了(防被報告措辭帶風向)。",
+     "fix-check": "代碼審修完、派下一輪前(或到上限要推之前)跑:驗修正紀錄、紀錄裡的測試在修正後是綠的、受波及合約測試全綠。約 5 分鐘,在背景跑;--record-template 產紀錄骨架。",
+     "next": "每輪開頭問:第幾輪、要幾人、派誰、怎麼記帳。第一次一定帶 --tier。",
+     "loop list": "先看有哪些審查編號還開著——next/status/verify-progress 都要編號,這支給你編號。",
+     "canary-stats": "各審查員歷史抓到/漏掉比率。觀測用,不影響過不過。",
+     "replay": "收斂後把判定凍成標準答案(--freeze),或懷疑判定邏輯/帳被動過時對閉包重算比對(--golden)。週跑自動抽查也走它。",
+     "capture-counts": "多個找錯工具的結果合併估漏網,吐給 record --capture-counts。",
+     "guard": "合約綁測試那一套:list 看狀態、scaffold 產骨架、bind 綁上、audit 留審計、residual 記殘留、trace 看證據鏈、kill 驗殺傷力。",
+     "decision-refs list": "看某篇的 decision_refs:人填的正欄與 AI 填的那欄分開列;核對或撤誤填前先看這個。",
+     "guard list": "每條合約綁測試的狀態:真綁 / 懸空 / 偽證據 / 裸 / 未審。",
+@@ -93676,20 +94241,24 @@ def main():
+     ls.add_argument("--min-seats", type=int, dest="min_seats",
+                     help="M1包 席數下限:判定輪相異 auditor 數<N 即 FAIL(同席重複 append 不計;不帶=行為不變)")
+     ls.add_argument("--roster", action="store_true",
+                     help="[派工編制資料化] 編制對帳觀測(advisory 恆不影響 rc):應派(_TIER_ROSTER)vs 實派"
+                          "(rN-dispatch*.json)逐輪分桶比;與所有模式相容,建議配 --repo。"
+                          "全史觀測/回放用——問閘 --disposal 偵測到席位異常會自動轉述當輪,"
+                          "同帶本旗標時尾端不重複(詳 Projects/roster對帳併入問閘_計劃)")
+     lc = lsub.add_parser("compress", help="[S2] 結構化壓縮:長跑上下文規則式三欄(白名單壓不掉/證據/未結)")
+     lc.add_argument("compress_file", metavar="檔")
+     lc.add_argument("--json", dest="compress_json", action="store_true")
++    lex = lsub.add_parser("evidence-xz", help="舊輪快照壓成同資料夾的 .xz(解回指紋等於帳上才刪原檔;只收帳上記成快照、不在最新一輪、"
++                                               "也不是現行判定檔判定輪的檔)")
++    lex.add_argument("ex_files", nargs="+", metavar="檔", help="帳上記的快照原檔路徑(governance/review-reports/ 底下)")
++    lex.add_argument("--repo", dest="ex_repo", help="repo root(預設向上找 .git)")
+     lv = lsub.add_parser("verify-progress", help="[S3] 獨立進度驗證器:直讀帳只吃結構欄位,散文注入免疫")
+     lv.add_argument("vp_loop_id", metavar="loop_id")
+     lv.add_argument("--settle", dest="vp_settle", metavar="清單檔")
+     lv.add_argument("--json", dest="vp_json", action="store_true")
+     lr = lsub.add_parser("rewrite", help="人裁「整份重寫」收尾:記 rewrite 事件+血緣 note(prev/successor),自動查「連續兩次」")
+     lr.add_argument("rw_loop_id", metavar="loop_id")
+     lr.add_argument("--successor", dest="rw_successor", required=True, help="接手的新迴圈編號")
+     lr.add_argument("--note", dest="rw_note", default="", help="一句為什麼判重寫(人裁依據)")
+     lfc = lsub.add_parser("fix-check", help="代碼審修正關卡:派下一輪前驗這一輪的修正紀錄(紀錄完整、測試存在、修正後是綠的、受波及合約測試全綠);只提醒不擋")
+     lfc.add_argument("fc_loop_id", metavar="loop_id")
+@@ -95160,20 +95729,22 @@ def main():
+                                   write=args.rt_write)
+         if args.lcmd == "retro-stats":
+             return cmd_loop_retro_stats(env, as_json=args.rs_json, repo=args.rs_repo)
+         if args.lcmd == "status":
+             return cmd_loop_status(env, args.loop_id, args.need,
+                                    gate=args.gate, spec=args.gate_spec, repo=args.gate_repo,
+                                    panel=args.panel, light=args.light, min_seats=args.min_seats,
+                                    settle=args.settle, disposal=args.disposal, roster=args.roster)
+         if args.lcmd == "compress":
+             return cmd_loop_compress(args.compress_file, as_json=args.compress_json)
++        if args.lcmd == "evidence-xz":
++            return cmd_loop_evidence_xz(env, args.ex_files, repo=args.ex_repo)
+         if args.lcmd == "verify-progress":
+             return cmd_loop_verify_progress(env, args.vp_loop_id, settle=args.vp_settle,
+                                             as_json=args.vp_json)
+         if args.lcmd == "replay":
+             return cmd_loop_replay(env, args.rp_loop_id, golden=args.rp_golden, freeze=args.rp_freeze,
+                                    spec=args.rp_spec, note=args.rp_note, repo=args.rp_repo)
+         if args.lcmd == "rewrite":
+             return cmd_loop_rewrite(env, args.rw_loop_id, args.rw_successor, args.rw_note)
+         if args.lcmd == "escape":
+             try:   # 寫入鎖拿不到會拋 RuntimeError;照其他寫入指令一樣印「擋下」,不讓例外直接冒出來

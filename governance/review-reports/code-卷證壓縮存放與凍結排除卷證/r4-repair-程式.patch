@@ -1,0 +1,165 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index b02796054..276217e18 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -1776,21 +1776,21 @@ def _evidence_xz_one(env, root, cwd, arg, by_loop, bad_by_loop):
+         for cand in ((p, xz) if has_raw and has_xz else (p,) if has_raw else (xz,)):
+             refuse = _write_refusal_reason(cand)
+             if refuse:
+                 _say_block(f"{rel}:{refuse}")
+                 return 2
+     except WriteBlocked as e:
+         _say_block(f"{rel}:{e}")
+         return 2
+ 
+     def _xz_matches():
+-        with open(xz, "rb") as f:
++        with _evidence_xz_open(xz) as f:            # 不是一般檔案(含寫入前檢查之後才被換成具名管道)丟 OSError → 當讀不到
+             return _evidence_xz_sha256(f) == want
+ 
+     if _evidence_xz_sibling(p) is not None:
+         try:
+             ok = _xz_matches()
+         except OSError:
+             ok = False
+         if ok:
+             print(f"已壓過:{_out_clean(rel)}(只剩 .xz、解回指紋等於帳上),沒動任何檔")
+             return 0
+@@ -26850,35 +26850,37 @@ def cmd_loop_next(env, loop_id, tier=None, as_json=False, need=2, spec=None, rep
+                 #  不帶 --repo 呼叫,會對一個★確實存在★的檔案印「這個檔案現在不在了」
+                 #  ——正好是我想避免的「遞一條死路給人」的反面)。
+                 # _vault_repo_root 是這個 repo 既有的那支(從 vault 往上找 .git),
+                 # 判定閘的卷證解析用的也是它,不另寫一份。
+                 # ★連 .resolve() 都要跟既有那支一致★(代碼審 r1 架構對齊席:
+                 # 判定閘的解析根寫的是 `Path(repo).resolve() if repo else _vault_repo_root(env)`,
+                 # 而 _vault_repo_root 自己也是回 resolve 過的。少一個 resolve 就是第二套規則。)
+                 _root = Path(repo).resolve() if repo else _vault_repo_root(env)
+                 _sp_abs = _under_root(_root, _sp)   # 共用的那一支(代碼審 code-規格閘不做節 r8 合5)
+                 # 舊輪快照可能已壓成只剩 <p>.xz(代碼審多半 spec_path 就是那一輪的快照;最新一輪沒記 spec_path 時這裡取到的是更早一輪):
+-                # 跟讀側同一支判法,原檔不在、旁邊 .xz 在也算在,文字模式另講已壓縮存放(卷證壓縮_計劃,代碼審 r1 通才 C1、邊界 C2)
+-                # ★只看 .xz 在不在不夠★(代碼審 r2 邊界 C1:0 位元組的 .xz、同名資料夾也會被講成已壓縮存放):用讀側同一支解壓
+-                # _evidence_xz_sha256 驗過——讀得出來且等於帳上快照指紋(ok)才講已壓縮存放;帳上沒記這份的快照指紋(unverified)
+-                # 只講旁邊有同名 .xz、沒驗內容;讀不出來(unreadable)或指紋不符(mismatch)照舊判不在。逐塊解、不累積整份
+-                # (100 MiB 文字實量約 0.4 秒),只在原檔不在、旁邊有 .xz 時才跑;這段自己的例外一律當讀不出來,不拖垮整個 loop next。
++                # 原檔不在、旁邊 .xz 在時,讀不讀得出來、內容對不對全交給讀側同一支快照純讀 _snapshot_read(keep=False:
++                # 邊解邊算指紋、不把整份放進記憶體),這裡自己不開 .xz、不算指紋(卷證壓縮_計劃;代碼審 r3 架構對齊 C1)。
++                # 這裡只做查下一步自己的兩件事:①取帳上指紋——只收跟在審材料同一路徑的列、而且是非空字串(清單、數字、空字串、
++                # null、缺欄位都當沒記),恰好一種才拿去驗;②沒記或記了兩種時仍叫共用那支確認讀得出來,讀得出來講
++                # unverified(旁邊有同名 .xz、沒驗內容),讀不出來照舊 unreadable。ok 與 unverified 算在、文字講已壓縮存放;
++                # unreadable(含 .xz 不是一般檔案)與 mismatch 照舊判不在。只在原檔不在、旁邊有 .xz 時才跑;
++                # 這段自己的例外一律當讀不出來,不拖垮整個 loop next。
+                 _sp_xzp, _sp_xz = _evidence_xz_sibling(_sp_abs), None
+                 if _sp_xzp is not None:
+                     try:
+-                        _want = {r.get("snapshot_sha256") for r in rounds
+-                                 if isinstance(r.get("snapshot_path"), str) and nfc(r["snapshot_path"]) == nfc(_sp)}
+-                        _want = next(iter(_want)) if len(_want) == 1 and isinstance(next(iter(_want)), str) else None
+-                        with open(_sp_xzp, "rb") as _xf:
+-                            _got = _evidence_xz_sha256(_xf)
+-                        _sp_xz = ("unreadable" if _got is None else "unverified" if _want is None
+-                                  else "ok" if _got == _want else "mismatch")
++                        _want = {r["snapshot_sha256"] for r in rounds
++                                 if isinstance(r.get("snapshot_path"), str) and nfc(r["snapshot_path"]) == nfc(_sp)
++                                 and isinstance(r.get("snapshot_sha256"), str) and r["snapshot_sha256"]}
++                        _want = next(iter(_want)) if len(_want) == 1 else None
++                        _sp_xz = _snapshot_read(_sp_abs, _want, keep=False)[0]
++                        if _want is None and _sp_xz != "unreadable":
++                            _sp_xz = "unverified"
+                     except Exception:
+                         _sp_xz = "unreadable"
+                 out["reviewed_spec"] = {"path": _sp, "round": _sp_rec.get("round"),
+                                         "exists": _sp_abs.exists() or _sp_xz in ("ok", "unverified"),
+                                         "is_latest_round": _sp_rec is rounds[-1]}
+                 if _sp_xz is not None:
+                     out["reviewed_spec"]["xz"] = _sp_xz
+                 if _sp_xz in ("ok", "unverified"):
+                     out["reviewed_spec"]["compressed"] = True
+         except Exception as _e:
+@@ -41758,54 +41760,78 @@ def _evidence_xz_name(path):
+ def _evidence_xz_sibling(path):
+     """「原檔不在、旁邊 <p>.xz 在」→ 回 <p>.xz 的 Path,否則 None。不在用 os.path.lexists 判:斷掉的符號連結、資料夾、
+     讀不了的檔都算「在」,不改看壓縮檔。快照純讀、凍結判定取 blob、壓縮指令判已壓過、loop next 判材料在不在、
+     資安席一步與引句檢查讀不到快照時的提示,都只用這一支判(代碼審 r1 架構對齊 C3:原本三處各寫一份)。"""
+     xz = _evidence_xz_name(path)
+     if os.path.lexists(path) or not os.path.lexists(xz):
+         return None
+     return xz
+ 
+ 
++def _evidence_xz_open(path):
++    """開壓縮檔來讀 → 二進位檔物件(呼叫端用 with 關);開到的不是一般檔案(具名管道、裝置、資料夾…)丟 OSError,呼叫端照舊當讀不出來。
++    先用不等待的方式開(O_NONBLOCK:沒有寫入端的具名管道,一般開檔會一直等),再對「開到的那個檔」問型別;不先問路徑再開——
++    兩步之間檔案可能被換掉(CWE-367)。符號連結照舊跟著走,指到一般 .xz 照常讀。這個功能所有「開 .xz 來讀」的地方都只用這支:
++    快照純讀 _snapshot_read、壓縮指令驗既有 .xz(卷證壓縮_計劃〈依據來源〉,代碼審 r3 邊界 C1)。"""
++    import stat as _stat
++    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
++    try:
++        if not _stat.S_ISREG(os.fstat(fd).st_mode):
++            raise OSError(f"{path} 不是一般檔案")
++        return os.fdopen(fd, "rb")
++    except BaseException:
++        os.close(fd)
++        raise
++
++
+ _EVIDENCE_XZ_JUDGE_HINT = ("這一輪的快照已壓縮存放(原檔不在、旁邊只剩同名 .xz);這一步照計劃只讀原檔,判定輪的快照不收壓縮,"
+                            "歸檔的舊判定不保證可回放——不是邏輯漂移(Projects/卷證壓縮存放與凍結排除卷證_計劃)")
+ 
+ 
+ def _evidence_xz_compressed_hint(prov_path, rel):
+     """資安席一步、引句檢查讀不到判定輪快照時:那份快照是不是「原檔不在、旁邊 .xz 在」(只為了多印 _EVIDENCE_XZ_JUDGE_HINT 那一句,
+     不改判定、不去讀 .xz;代碼審 r1 邊界 C1)。prov_path 解析丟錯一律當不是。"""
+     try:
+         return _evidence_xz_sibling(prov_path(rel)) is not None
+     except (OSError, ValueError):
+         return False
+ 
+ 
+-def _snapshot_read(path, want_sha):
++def _snapshot_read(path, want_sha, keep=True):
+     """快照純讀:帳上快照路徑與帳上指紋 → (狀態, 是否讀了壓縮檔, 位元組或 None);狀態 ok / mismatch / unreadable,不丟例外、不印字。
+     原檔「存在」(os.path.lexists;斷掉的符號連結、資料夾、沒有讀權限都算在)就只讀原檔、讀不了就是讀不到,壓縮檔一律不看;
+-    原檔不存在才看 `<p>.xz`,用共用解壓讀,讀得到照帳上指紋驗(帳上記的本來就是原內容的指紋)。沒壓過的卷證行為一個位元組都不變。
+-    _prov_read 的快照鍵與回放的完整性檢查都叫它。"""
+-    used = False
++    原檔不存在才看 `<p>.xz`(用 _evidence_xz_open 開:不是一般檔案就是讀不到),用共用解壓讀,讀得到照帳上指紋驗
++    (帳上記的本來就是原內容的指紋)。沒壓過的卷證行為一個位元組都不變。
++    keep=False 是「只要狀態、不留內容」的用法:.xz 走 _evidence_xz_sha256 邊解邊算指紋、不把整份放進記憶體,第三欄一律 None;
++    兩種用法走同一段判斷、同樣的三態與例外處理。_prov_read 的快照鍵與回放的完整性檢查叫 keep=True,
++    loop next 講上次審的材料在不在叫 keep=False(代碼審 r3 架構對齊 C1:原本 loop next 另寫一套)。"""
++    used, raw = False, None
+     try:
+         xz = _evidence_xz_sibling(path)
+         if xz is None:
+             raw = Path(path).read_bytes()             # 原檔在就只讀原檔;兩份都不在時這裡丟 FileNotFoundError → 讀不到、第二欄不帶 .xz
++            sha = _sha256_bytes(raw)
+         else:
+             used = True
+-            with open(xz, "rb") as f:
+-                raw = _evidence_xz_decompress(f)
+-            if raw is None:
++            with _evidence_xz_open(xz) as f:
++                if keep:
++                    raw = _evidence_xz_decompress(f)
++                    sha = None if raw is None else _sha256_bytes(raw)
++                else:
++                    sha = _evidence_xz_sha256(f)
++            if sha is None:
+                 return "unreadable", True, None
+     except (OSError, ValueError):
+         return "unreadable", used, None
+-    if _sha256_bytes(raw) != want_sha:
++    if sha != want_sha:
+         return "mismatch", used, None
+-    return "ok", used, raw
++    return "ok", used, (raw if keep else None)
+ 
+ 
+ def _prov_read(r, key, prov_path):
+     """_prov_check 的本體,多回讀到的位元組:回 (狀態, 路徑, 位元組或 None)。要接著用內容的呼叫端(輕量審的凍結快照)用這支,
+     同一份位元組既驗指紋又拿來用,不必再讀一次(代碼審 code-規格閘不做節 r6 併2);雜湊走共用的 _sha256_bytes(r7 架4)。
+     快照鍵(snapshot_path)交給快照純讀 _snapshot_read:原檔不在、旁邊有 `<p>.xz` 才解壓,照舊用帳上指紋驗(卷證壓縮_計劃);
+     回傳形狀不變,只有「原檔不在、`<p>.xz` 在但讀不到或解不開」時第二欄放帳上路徑加 .xz,各入口印「讀不到(…)」自然講得出是壓縮檔。
+     報告與收貨紀錄不後援:讀它們的地方太多,壓縮指令也不收。"""
+     pth = r.get(key)
+     if not pth:
