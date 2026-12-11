@@ -58,3 +58,7 @@ preflight-4: ran
 ## 折入
 
 25 條全折。分組:①折入數改用 `_cap_hint_round`(乾淨輪算 0)②去重沿用 `_review_yield_round` 的鍵、先挑有效 tokens 再去重 ③窗口:上線後從切點到今天、一輪以最早一筆時間只歸一段 ④中位數整數算、tokens 上限 ⑤新段獨立函式、節點縮限時不印 ⑥代碼審只認 `_roster_kind == "code"`、round 只收字串、evidence_path 要非空字串 ⑦取鍵函式與開關 warnings ⑧落點改 Systems/loop-convergence-recording、型別表旁加註解、帳量數字更正。
+
+## 鏡像核對
+
+- 結果:25 條都找得到對應處理;另找出 evidence_path 型別登記跟前置計劃衝突、為什麼節仍把無指紋誤去重列為要補的洞、每輪與每迴圈折入數口徑、S5 折入數前提缺、取鍵函式名寫成既有、review_basis off 的反向偏差沒寫。全部修進計劃(第二次提交)。
