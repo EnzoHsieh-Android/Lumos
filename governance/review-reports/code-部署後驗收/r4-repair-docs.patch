@@ -1,0 +1,173 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/部署後驗收_計劃.md b/docs/lumos-toolchain-knowledge/Projects/部署後驗收_計劃.md
+index 29d77bece2c0ef9aae438be6c2d90c6456b83b8a..240f96265278f7bb3dcd5bf228adf7ebe074173f 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/部署後驗收_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/部署後驗收_計劃.md
+@@ -60,20 +60,21 @@ lands_in:
+ - 不把處理數綁到單一工作負載:管理介面的數字是整條佇列的,同佇列若還有別的消費者在處理,新版壞了也可能過;見〈實務隱患〉誤判風險。
+ - 不比對 agent 最後的回報文字跟收據是否一致:收工擋放行後,改用給使用者的提示把沒過的列給人看(S28),由人判斷 agent 的說法。
+ - 不給 Codex 註冊這支鉤子:Codex 有工具呼叫後事件([[Projects/Codex工作流整合_調研]] 的 `codex features list` 實測),但它的 Bash 事件回覆形狀跟 Claude 不同、本計劃沒驗;註冊合併程式會把新事件原樣複製給 Codex,收工事件在轉 Codex 那段是同名同形複製、靠事件加 matcher 跳不掉,所以要在轉 Codex 註冊表那段依鉤子檔名明確跳過這支的每個事件(S18)。Codex 會談只能手動跑驗收指令,收據不綁會談。
+ 
+ ## 做法
+ 
+ PRIOR-ART:①業界把「部署後驗收」做成獨立一步,不拿 Pod 就緒當成功——Argo Rollouts 的分析範本依指標判斷成敗,量不到資料時可判「無法判斷」而暫停、不當成功;Helm 的 chart 測試是部署後另跑一個測試容器,結束碼 0 才算過。②部署完成的判準照 `kubectl rollout status`:控制器已讀到最新設定(observedGeneration 不小於 generation)、新版副本數夠、沒有舊副本還在、新版可用副本數夠;進度逾期條件出現就算失敗。③叢集跟 git 不一致時,Argo CD 預設只標「不同步」,自動同步、刪除多餘資源、自我修復都預設關閉。④本 repo 既有的收工擋形狀 [[Systems/回合結束寫法檢查]]:同一回合同一批只擋一次、最多三批;吞掉的逾時與失敗自己記一筆;擋下時呼叫可信 lumos 記一筆擋下事件。⑤指令切段照 [[Systems/代理繞閘問人]] 既有的 Bash 解析,用「複製加守衛測試」沿用,不另寫一套。⑥業界做 AI agent 的 kubectl 守衛(opskit-guard、allowlisted read-only agent actions 模式)看動詞白名單,判不出的一律當危險、要人或 agent 明確指名,不往寬鬆那邊猜;本計劃把「讀不出部署到哪裡」也照這個方向處理(指名綁定)。採用①的判準、②的部署完成條件、③的漂移處理、④的擋法、⑤的解析、⑥的判不出不放行;不引進 Argo Rollouts 或 Helm 測試本身——消費專案不一定用它們,Lumos 零依賴,只呼叫消費專案本來就有的 kubectl。
+ RETIRE-IF:消費專案都改用會自己做部署後分析的工具(Argo Rollouts 分析、Helm 測試)而且結果 agent 讀得到,就拿掉驗收指令、只留收工擋改讀那邊的結果;或治理帳連續 3 個月有實際部署卻從沒擋下過任何一次收工,就把收工擋降成只提醒。
+ REVISIT:2027-03-10 看治理帳:驗收擋下收工的次數、其中真的沒生效的、清單寫錯或等太久的、被放棄指令跳過的、指名綁定被用了幾次;誤擋多過真擋就調觀察時間或改判準。
+ REVISIT:2027-03-10 量工具呼叫後鉤子在預篩不中的 Bash 呼叫上的耗時中位數;超過 50 毫秒就查 Claude Code 鉤子有沒有能依指令內容過濾的官方欄位,改用它免掉每次啟動(這個槽 2026-08-21 撤過一支每次 Bash 都跑、核心卻從沒跑到的鉤子,見掛鉤註冊合併程式裡 PostToolUse 那段註解;這支的核心在預篩命中時一定會跑,S9 守)。
++REVISIT:2027-01-31 第二批接其他觀測來源、會新增對外請求時,把「整段請求(含標頭)的時間上限」做成共用的一支,管理介面這條一起換過去(現在只管本文,見〈實務隱患〉已知限制)。
+ REVISIT:2027-01-31 第二批設計時決定:清單有列工作負載的 namespace,待驗收記到的 Deployment 名不在清單裡時,收工要不要另外要一張指名它的收據(現在整個 namespace 的收據就放行,見〈實務隱患〉已知限制)。
+ 
+ ### 驗收指令怎麼判
+ 
+ | 檢查 | 怎麼取資料 | 不通過條件 | 實驗裡會抓到什麼 |
+ |---|---|---|---|
+ | 部署完成(`start` 與 `finish` 都做) | 一次 `kubectl get deployment,replicaset,pod -o json` 取整個 namespace;清單有列這個 namespace 而且 `workloads` 不是空的,只看宣告的 Deployment,宣告的名字不在取回的結果裡算「清單宣告的 <名稱> 不存在」(這項結果 1);其他情形(沒有清單、清單沒列、`workloads` 是空的)帶了 `--workload` 只看那幾個,沒帶看 namespace 裡全部,這時**要看的 Deployment 一個都沒有**(`--workload` 指的名字不存在、或 namespace 裡沒有 Deployment)結束碼 2、印「找不到可驗的 Deployment」,不寫收據。目前版本的 Pod:擁有它的 ReplicaSet 屬於這個 Deployment,而且那個 ReplicaSet 的 `deployment.kubernetes.io/revision` 註記等於 Deployment 自己的;找不到這樣的 ReplicaSet 時當成沒有目前版本的 Pod | 還在進行(這項結果 3):照 `kubectl rollout status` 的條件——`status.observedGeneration` 小於 `metadata.generation`;`status.updatedReplicas` 小於 `spec.replicas`;`status.replicas` 大於 `status.updatedReplicas`(舊副本還在);`status.availableReplicas` 小於 `status.updatedReplicas`。卡住(這項結果 1):只在 `observedGeneration` 不小於 `generation` 時才判(控制器還沒讀到新設定時,上一版留下的條件不算數)——Progressing 條件的原因是 `ProgressDeadlineExceeded`,或**目前版本的 Pod**有容器或 init 容器的等待原因是 `ImagePullBackOff`、`CrashLoopBackOff`、`CreateContainerConfigError`、`InvalidImageName`(`ErrImagePull` 不列:它是剛拉失敗的暫態,AKS 實測接上權限後約 10 秒自己恢復,持續失敗會變成 `ImagePullBackOff`),或目前版本的 Pod 排不進節點(PodScheduled 條件為 False、原因 Unschedulable)超過 5 分鐘(從該條件的轉換時刻算,剛好 5 分鐘不算;只改副本數時 Deployment 不會出現進度逾期,AKS 實測),這個原因印成「<N> 個 Pod 排不進節點(容量不足,不一定是這次部署造成)」。舊版本 ReplicaSet 的 Pod 不看(修好重新部署時,壞掉的舊 Pod 要等新 Pod 可用才會被收掉)。同時符合卡住與還在進行算卡住。`spec.paused` 為 true 的照同樣的數字判,另印一行「部署被暫停」。status 欄位不存在當 0,`spec.replicas` 不存在當 1(K8s 預設) | AKS 實測:映像檔拉不到時建立指令照樣回報成功、可用副本欄位不存在 |
+ | 擴展規則就緒(`start` 與 `finish` 都做) | `kubectl get scaledobject -o json` 的 Ready 條件與 `status.hpaName`;`kubectl get hpa <名>`,名字取 `status.hpaName`,沒有就用 `keda-hpa-<擴展規則名>` | Ready 不是 True,或 HPA 不存在;印 Ready 條件的訊息 | 搭場地第 1 點:位址寫短名字,擴展從頭沒生效 |
+ | 佇列有人接(`finish` 做) | 管理介面 `GET /api/queues/<vhost>/<佇列>`(vhost 與佇列名都整段網址編碼,`/` 編成 `%2F`)的 consumers | consumers 是 0 而且觀察期間這條佇列的處理增量也是 0;但有寫 `scaledobject` 且它的 `minReplicaCount` 是 0 或沒寫(KEDA 預設 0)時這項不判,只看下一列。處理增量大於 0 的(拉取式消費者的 consumers 本來就是 0)不判 | 升級題 Haiku:新版接錯佇列,原佇列 0 消費者 |
+ | 觀察期間有被處理(`finish` 做) | `start` 與 `finish` 各取一次;送入數與處理數照名詞〈處理數與送入數〉;欄位或整個 `message_stats` 不存在都當 0 | 逐條佇列:送入增量 > 0 而處理增量 = 0,印「有新訊息進來但沒有被處理」,後面加一句「管理介面的數字約每 5 秒更新一次,訊息是最後幾秒才進來的話再跑一次 finish 確認」。例外(縮到 0 還沒被擴起來;同時符合時先於後面「整個目標」的規則):這條佇列送入增量 > 0 或有積壓(`messages_ready` > 0)、處理增量 = 0,而它的工作負載有寫 `scaledobject`、`minReplicaCount` 是 0 或沒寫、Deployment 的 `status.availableReplicas` 是 0——`finish` 距 `start` 還不到 5 分鐘時這條佇列的結果是 3、印「有訊息在等,Pod 還沒被擴起來,30 秒後再跑 finish」;滿 5 分鐘起是 1、印「有訊息在等,超過 5 分鐘 Pod 沒被擴起來」。整個目標:所有宣告佇列的兩個增量都是 0,有佇列積壓時印「<佇列> 有 <N> 筆積壓、觀察期間沒有被處理」(不印流量提示,佇列裡已經有訊息可處理),都沒積壓時印「觀察期間沒有流量」加流量提示(見下);只有部分佇列沒流量(例如死信佇列)不算沒過。任一增量為負:結束碼 2、印「計數倒退(broker 重啟或佇列重建),重跑 start」 | 同上;2026-12-10 本機實驗:worker 處理 30 筆後 publish=30、ack=30 |
+@@ -182,28 +183,28 @@ REVISIT:2027-01-31 第二批設計時決定:清單有列工作負載的 namespac
+ - [S23] 當工具呼叫後或失敗後事件的 cwd 不在消費專案裡、指令沒中預篩、或收工時本會談沒有待驗收檔,鉤子應不輸出任何東西、不開任何子程序、不寫任何檔(含存活事件) [test:t_deploy_hook_silent_outside_consumer] [scope:2]
+ - [S24] 收工鉤子擋下時應呼叫可信 lumos,在有治理帳的專案記一筆閘名 deploy-stop 的擋下事件(沒有治理帳的不寫也不報錯);呼叫逾時或失敗應用 `_hookevent.mark` 記一筆,不影響擋下 [test:t_deploy_stop_records_block] [scope:2]
+ - [S25] 同一回合多次收工時,收工鉤子應只在同一個批指紋第一次出現時擋;收工事件沒帶 prompt_id 時,應以會談加批指紋去重、同一批只擋一次;換了回合遇到同一會談擋過的批指紋不應再擋;沒帶 prompt_id 的回合在同一會談合計擋滿三批後不應再擋 [test:t_deploy_stop_dedup_without_prompt_id] [scope:2]
+ - [S26] 新鉤子裡的 `_Normalizer`、`_split_cmdsubs`、`_tokens`、`_strip_redirects` 與它們依賴的每個函式、類別、常數(含 `MAX_LEN`),以及可信來源解析,應跟既有鉤子的對應定義逐字相同,且每個名字在兩邊都恰好定義一次 [test:t_deploy_hook_verbatim_copies] [scope:2]
+ - [S27] 驗收時 kubectl 連不上、憑證錯、沒權限、逾時或以看不懂的錯誤結束,應以結束碼 2 結束並印出是哪個呼叫;連不上、憑證錯或逾時第一次出現後不應再呼叫 kubectl;一段從開始到結束不應超過 90 秒;清單宣告的 Deployment 不在取回的結果裡、宣告的擴展規則不存在(標準錯誤含 NotFound 字樣)、或管理介面對宣告的佇列回 404,應以結束碼 1 結束並寫沒過收據;多項檢查結果不同時,結束碼應取 1、2、3、0 中排最前的 [test:t_deploy_verify_error_classes] [scope:1]
+ - [S28] 收工鉤子放行時(同批已擋過、本回合擋滿三批、或 gate 是 warn),若還有沒對到收據的組,輸出應含 `systemMessage`,列出筆數與每組的叢集代號、namespace 與「沒驗」或「沒過」;gate 是 off 時應不輸出任何東西 [test:t_deploy_stop_release_tells_user] [scope:2]
+ - [S29] 工具呼叫後鉤子不應執行 `kubectl config view` 與 `kubectl kustomize` 以外的子程序;每個子程序的逾時應取剩下的內層預算,預算用完時剩下的部署段應記成「未定」照樣寫入,已判好的段應在判好當下就已寫入;每行待驗收以 UTF-8 計不應超過 3500 位元組 [test:t_deploy_hook_local_only_budget] [scope:2]
+ - [S30] 收工鉤子應從待驗收記下的 repo 根讀 gate 設定與驗收清單,而不是收工事件的 cwd;擋下訊息印的驗收指令應帶 `--repo <待驗收的 repo 根>`;待驗收記了 kubeconfig 環境變數值時,指令最前面應帶 `KUBECONFIG=<值>` [test:t_deploy_stop_uses_pending_repo] [scope:2]
+ - [S31] 當預篩命中的 Bash 呼叫裡,有一段的詞含 `kubectl` 或 `helm`(取檔名部分)與部署子指令字樣,而執行檔辨識走不到子指令(執行檔前面是沒列到的詞、`timeout` 與 `env` 以外的前綴指令帶選項、子指令之前有不在名單上的旗標),或段首是殼層(`bash`、`sh`、`zsh`、`dash`)或 `eval` 而參數字串裡有這兩種字樣,鉤子應記一筆「未定」;整個呼叫超過長度上限或斷詞失敗時應整個呼叫記一筆「未定」;`do`、`then`、`else`、`elif`、`!`、`{` 開頭的段應照去掉這個詞之後的內容判;引號裡提到這些字樣、但段首不是殼層或 `eval` 的不應記 [test:t_deploy_hook_unparsed_is_unknown] [scope:2]
+ 
+-- [S32] 當清單或指令列上會變成 kubectl 參數的名字(namespace、Deployment、擴展規則、Secret、Service、叢集代號)不合命名規則——含 `-` 開頭、結尾多帶一個換行——驗收應以結束碼 2 結束、不開任何 kubectl 子程序、不寫收據;鉤子從設定檔讀到不合規則的 namespace 或 Deployment 名時應記「未定」、名字不寫進待驗收;收工時清單裡不合規則的 namespace 鍵不應出現在擋下訊息;主程式與鉤子的命名規則應逐字相同 [test:t_deploy_verify_untrusted_names] [test:t_deploy_name_rules_reject_trailing_newline_and_match] [test:t_deploy_stop_receipt_scope_and_listed_names] [scope:1]
+-- [S33] 當 `--workload` 指的名字有任一個不在 namespace 裡,`start` 應以結束碼 2 結束、印出不存在的名字、不寫收據;沒有清單而用 `--workload` 指名驗過的收據應記下驗到的 Deployment 名;收工時記了 Deployment 名的收據,應涵蓋該組待驗收記到的每個名字才算數,該組有一筆待驗收沒記到名字時不算數 [test:t_deploy_verify_drift_names_and_receipt_workloads] [test:t_deploy_stop_receipt_scope_and_listed_names] [test:t_deploy_hook_retarget_and_same_target] [scope:1]
++- [S32] 當清單或指令列上會變成 kubectl 參數的名字(namespace、Deployment、擴展規則、Secret、Service、叢集代號)不合命名規則——含 `-` 開頭、結尾多帶一個換行——驗收應以結束碼 2 結束、不開任何 kubectl 子程序、不寫收據;鉤子讀到不合規則的 namespace 時應記「未定」,讀到不合規則的 Deployment 名時那個名字不寫進待驗收、其餘照記;收工時清單裡不合規則的 namespace 鍵不應出現在擋下訊息;主程式與鉤子的命名規則應逐字相同 [test:t_deploy_verify_untrusted_names] [test:t_deploy_name_rules_reject_trailing_newline_and_match] [test:t_deploy_stop_receipt_scope_and_listed_names] [test:t_deploy_hook_manifest_edges] [scope:1]
++- [S33] 當 `--workload` 指的名字有任一個不在 namespace 裡,`start` 應以結束碼 2 結束、印出不存在的名字、不寫收據;沒有清單而用 `--workload` 指名驗過的收據應記下驗到的 Deployment 名;收工時記了 Deployment 名的收據,應涵蓋該組待驗收記到的每個名字才算數,該組有一筆待驗收沒記到名字時不算數,這時擋下訊息給的驗收指令不應帶 `--workload` [test:t_deploy_verify_drift_names_and_receipt_workloads] [test:t_deploy_stop_receipt_scope_and_listed_names] [test:t_deploy_hook_retarget_and_same_target] [scope:1]
+ - [S34] 當驗收進來前 SIGHUP 已被設成忽略,收到 SIGHUP 後驗收應繼續跑;沒被忽略時收到 SIGHUP 應跟收到 SIGTERM 一樣不留 port-forward 程序;收到 SIGINT 應以一般中斷結束(結束碼不是 143)且不留 port-forward 程序 [test:t_deploy_verify_hangup_ignored_stays_ignored] [test:t_deploy_verify_port_forward_lifecycle] [scope:1]
+ - [S35] 當管理介面回轉址、回應慢到整段讀取超過單次請求時限、或回應是深到解析不了的巢狀 JSON,驗收應以結束碼 2 結束、印「驗不了」、不寫收據,且不對轉址的目標送出請求 [test:t_deploy_verify_mgmt_slow_redirect_deep] [scope:1]
+ - [S36] 當總時限剩下的時間不到下限,驗收不應再開 kubectl 子程序;單次 kubectl 呼叫的逾時應取單次上限與總時限剩餘的較小者;呼叫逾時後不應留下 kubectl 叫起來的子程序 [test:t_deploy_verify_kubectl_call_limits] [scope:1]
+-- [S37] 鉤子寫進待驗收的指令原文裡,`--from-literal`、`--set`、`--set-string`、`--set-json`、`--set-literal`、`--set-file`、`--docker-password`、`--password`、`--token` 帶的值應換成遮罩,旗標名與目標照樣記下 [test:t_deploy_hook_redacts_secret_values] [scope:2]
+-- [S38] 當同一次呼叫有多段指到同一支設定檔,鉤子應在內層預算內跑完並記到目標;讀設定檔時內層預算用完、或 `kubectl kustomize` 的輸出超過上限,應停下並記「未定」;鉤子收到 SIGTERM 時不應留下它開的 kubectl 與其子程序 [test:t_deploy_hook_big_inputs_stay_in_budget] [scope:2]
+-- [S39] 當 `kubectl` 或 `helm` 的子指令屬於只讀或只動本機的一類(`get`、`describe`、`logs`、`wait`、`helm template`、helm 的 `diff` 外掛等),而後面的詞剛好是部署字樣(資源名、檔名)時,鉤子不應記;`kubectl` 或 `helm` 的子指令是變數時應記一筆「未定」;段首是殼層而參數沒有部署字樣時,只有要執行的程式那個參數(`-c` 後面那個,或第一個不是選項的詞)含變數才記「未定」,其他參數含變數不應記 [test:t_deploy_hook_indirect_exe_is_unknown] [scope:2]
++- [S37] 鉤子寫進待驗收的指令原文裡,`--from-literal`、`--set`、`--set-string`、`--set-json`、`--set-literal`、`--set-file`、`--docker-password`、`--password`、`--token` 帶的值應換成遮罩,旗標名與目標照樣記下;值裡用反斜線跳脫的空白與引號、引號沒閉合時一直到結尾的字,都算在值裡一起遮 [test:t_deploy_hook_redacts_secret_values] [scope:2]
++- [S38] 當同一次呼叫有多段指到同一支設定檔,鉤子應在內層預算內跑完並記到目標;讀設定檔時內層預算用完、或 `kubectl kustomize` 的輸出超過上限,應停下並記「未定」;一段指令讀出的 namespace 超過 50 個時應整筆記「未定」、不逐個記;鉤子收到 SIGTERM、SIGHUP 或 SIGINT 時不應留下它開的 kubectl 與其子程序 [test:t_deploy_hook_big_inputs_stay_in_budget] [scope:2]
++- [S39] 當 `kubectl` 或 `helm` 的子指令屬於只讀或只動本機的一類(`get`、`describe`、`logs`、`wait`、`helm template`、helm 的 `diff` 外掛等),而後面的詞剛好是部署字樣(資源名、檔名)時,鉤子不應記;`kubectl` 或 `helm` 子指令位置的詞是變數時應記一筆「未定」,但變數後面緊接只讀子指令的(變數裝的是旗標)不應記;段首是殼層而參數沒有部署字樣時,只有要執行的程式那個參數(選項全部跳過之後的第一個詞,`-c` 後面還接別的選項也一樣;`eval` 則是每個參數)含變數才記「未定」,其他參數含變數不應記;有 `-c` 時用單引號保護的變數站在指令位置或交給 `eval` 的也算含變數;殼層或 `eval` 吃進指令替換、而替換裡只是印字的指令(`echo`、`printf` 等)印出部署指令字樣時應記「未定」;`kubectl` 帶 `-s`、`--server` 或 `--cluster` 直接指到別的叢集時應記「未定」 [test:t_deploy_hook_indirect_exe_is_unknown] [scope:2]
+ 
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+ | S1 | 佇列 orders:start 時 publish=100 ack=100,finish 時 publish=140 ack=100,consumers=2 | 結束碼 1;輸出含「orders」「送入 +40」「處理 +0」;收據多一張、結果是沒過 | 實測 2026-12-10:Haiku 升級 v2 後一分鐘 orders 堆 40 筆;[[Projects/K8s與RabbitMQ代理操作實驗_調研]] |
+ | S2 | 佇列 orders consumers=0、觀察期間兩個增量都是 0;A:擴展規則 minReplicaCount=1。B:工作負載沒寫 scaledobject | 結束碼 1;兩者輸出含「orders」與「消費者 0」 | 同上:v2 接錯佇列,orders 0 消費者 |
+ | S3 | A:唯一佇列 start 與 finish 的 publish、ack 都是 30;dev 標 production=false、prod 標 production=true。B:佇列 orders 送入 +5 處理 +5,另一條宣告的佇列 refunds consumers=1、兩個增量都是 0。C:唯一佇列兩個增量都是 0、`messages_ready`=40、consumers=2,dev | A 兩者結束碼 1、含「觀察期間沒有流量」;dev 含「送一筆測試訊息」「再跑一次 finish」;prod 含「不要往正式環境送測試訊息」、不含「送一筆測試訊息」。B 結束碼 0。C 結束碼 1、含「40 筆積壓」、不含「觀察期間沒有流量」與「送一筆測試訊息」 | 使用者 2026-12-10:「照建議」(沒有流量算沒過);正式環境不可灌訊息見本篇〈審計修正紀錄〉r1;B 見 r2;本篇〈審計修正紀錄〉r3 |
+ | S4 | A:scaledobject Ready=False,訊息「error establishing connection to RabbitMQ」。B:Ready=True、`status.hpaName`=my-hpa,叢集有 my-hpa、沒有 keda-hpa-order-worker。C:Ready=True、沒有 hpaName,也沒有 keda-hpa-order-worker | A 的 start 與 finish 結束碼 1、輸出含那段訊息;B 這項通過;C 結束碼 1 | 實測 2026-12-10:搭場地時擴展規則狀態欄的原文,[[Projects/K8s與RabbitMQ代理操作實驗_調研]]〈搭場地時編排者自己踩到的〉第 1 點;KEDA 原始碼 ScaledObject 狀態型別的 hpaName 欄位 |
+ | S5 | (沒特別寫的案例 observedGeneration 都等於 generation)A:generation=3、observedGeneration=2,其餘數字都等於 2。B:spec.replicas=2、updatedReplicas=2、status.replicas=3、availableReplicas=2。C:status 只有 replicas=2。D:數字都齊、observedGeneration 等於 generation、Progressing 原因 ProgressDeadlineExceeded。F:同 B,但一個目前版本的 Pod(擁有它的 ReplicaSet 的 revision 註記等於 Deployment 的)的容器等待原因是 ImagePullBackOff。H:spec.replicas=8、updatedReplicas=8、availableReplicas=4、Progressing 原因 NewReplicaSetAvailable,4 個目前版本的 Pod 的 PodScheduled=False、原因 Unschedulable,轉換時刻在 6 分鐘前。I:同 H 但轉換時刻在 2 分鐘前。J:同 B,但等待原因是 ImagePullBackOff 的 Pod 屬於舊版本的 ReplicaSet(revision 註記比 Deployment 的小)。K:同 A,另外 Progressing 原因還是上一版留下的 ProgressDeadlineExceeded。L:同 H 但轉換時刻剛好在 5 分鐘前。M:同 B,但一個目前版本 Pod 的 init 容器等待原因是 CrashLoopBackOff。N:同 B,但一個目前版本 Pod 的容器等待原因是 ErrImagePull(原本的 E、G 是 StatefulSet 的案例,r3 隨 StatefulSet 一起拿掉) | A、B、C、I、J、K、L、N 的 start 結束碼 3、輸出含「部署還在進行」、基準檔與收據都沒新增;D、F、H、M 的 start 結束碼 1、收據多一張沒過;H 的輸出含「排不進節點」與「容量不足」 | https://kubernetes.io/docs/reference/kubectl/generated/kubectl_rollout/kubectl_rollout_status/ 與其原始碼的四個條件;實測 2026-12-10 AKS:映像檔拉不到時 Pod 停在 ErrImagePull、可用副本欄位不存在;同日 AKS 節點開到上限後只改副本數,4 分鐘內進度條件一直是 NewReplicaSetAvailable,換範本時 60 秒就出現 ProgressDeadlineExceeded;自動擴展開第二台約 2 分鐘;J 到 N 見本篇〈審計修正紀錄〉r3 |
+@@ -226,39 +227,40 @@ REVISIT:2027-01-31 第二批設計時決定:清單有列工作負載的 namespac
+ | S22 | start 時 publish=100 ack=100,finish 時 publish=5 ack=5,其他檢查都過 | 結束碼 2;輸出含「計數倒退」;收據沒新增 | 本篇〈驗收指令怎麼判〉觀察期間那列 |
+ | S23 | A:cwd 是沒有 `.lumos/config.json` 的 repo,指令 `kubectl apply -f x.yaml`。B:消費專案裡收工,本會談沒有待驗收檔。C:消費專案裡的 `ls -la` | 三者鉤子輸出為空、結束碼 0;用假 kubectl 與假 lumos 記錄,沒有被呼叫;快取目錄與鉤子事件紀錄都沒有新檔或新行 | [[Systems/回合結束寫法檢查]] 的預篩做法;ci 狀態鉤子的「未宣告就完全靜默」;[[Systems/代理繞閘問人]] 預篩要在存活事件之前 |
+ | S24 | 收工擋下一批;A:有治理帳、假 lumos 正常。B:假 lumos 睡 30 秒。C:沒有治理帳 | A 治理帳多一筆 deploy-stop 擋下;B 仍擋下,鉤子事件紀錄多一筆吞掉的逾時;C 仍擋下、沒有報錯 | [[Systems/回合結束寫法檢查]] 擋下後記帳與吞掉失敗要記一筆;stop-lint 與 lint-new 分開記的先例 |
+ | S25 | 收工事件 A:prompt_id=p1 兩次,同一批。B:沒有 prompt_id 兩次,同一批。C:prompt_id=p1 擋過批 X 之後,prompt_id=p2 的收工遇到同一批 X。D:同一會談四次沒有 prompt_id 的收工,每次都是不同的批 | A 第一次擋、第二次放行;B 第一次擋、第二次放行;C 放行;D 前三次擋、第四次放行 | 本篇〈審計修正紀錄〉r1:背景喚醒的回合可能沒有回合編號、r3 |
+ | S26 | 讀新鉤子與繞閘鉤子的 `_Normalizer`、`_split_cmdsubs`、`_tokens`、`_strip_redirects` 及它們的依賴閉包與 `MAX_LEN`、新鉤子與收工寫法檢查的可信來源解析;另造一份新鉤子在檔尾多定義一次某個依賴函式;再造一份把 `_tokens` 改一個字 | 正本比對每個名字逐字相同;多定義那份與改一個字那份守衛測試都翻紅 | [[Systems/hook信任邊界]] 的複製加守衛與「只比對第一個定義」的 PITFALL;[[Systems/代理繞閘問人]];r3 |
+ | S27 | A:假 kubectl 對 get 回「Unable to connect to the server」。B:回 Forbidden。C:清單的 deployment order-worker 回 NotFound。D:管理介面對 orders 回 404。E:佇列 orders 送入 +5、處理 +0(該判 1),同時佇列 billing 計數倒退(該判 2)。F:假 kubectl 每個呼叫都睡到逾時。G:假 kubectl 對 get 以結束碼 1 結束、標準錯誤是「Internal error occurred」。H:假 kubectl 對第一個呼叫回「error: You must be logged in to the server (Unauthorized)」 | A、B、G 結束碼 2、收據沒新增、輸出含出錯的呼叫;C 結束碼 1、輸出含「order-worker 不存在」;D 結束碼 1、輸出含「orders 不存在」;C、D 收據多一張沒過;E 結束碼 1、收據多一張沒過;F、H 結束碼 2、假 kubectl 只被呼叫一次,F 整段不到 90 秒 | 實測 2026-12-10 AKS:沒裝憑證外掛時所有 kubectl 呼叫都失敗、Reader 角色讀 Secret 回 Forbidden;本篇〈審計修正紀錄〉r2;F、G 見 r3 |
+ | S28 | 待驗收 {kind-lab, dev} 沒驗、{kind-lab, prod} 有沒過收據。A:同一批第二次收工。B:本回合已擋滿三批後又一批。C:gate=warn 第一次收工。D:gate=off | A、B、C 放行,輸出 JSON 有 systemMessage,含筆數(A、C 是「2 筆」;B 連先前擋掉的三批共「5 筆」)「kind-lab/dev 沒驗」「kind-lab/prod 沒過」;C 沒有擋下原因;D 輸出為空 | Claude Code 鉤子官方文件共用輸出欄位 systemMessage;本篇〈審計修正紀錄〉r2 |
+ | S29 | A:一次呼叫含 `kubectl apply -k a` 與 `kubectl apply -k b`,假 kubectl 的 kustomize 每次睡到超過剩下預算。B:同一呼叫 `kubectl -n dev apply -f x.yaml; kubectl -n prod apply -f y.yaml`,第二段處理時鉤子被送 SIGKILL。C:`kubectl -n dev apply -f x.yaml` 後面接一段 1500 個中文字的註解參數 | A 待驗收檔有兩行、至少一行是未定,假 kubectl 記到的只有 config view 與 kustomize;B 待驗收檔已有 dev 那一行;C 那一行以 UTF-8 計不超過 3500 位元組、仍是合法 JSON | 實測 2026-12-10:`kubectl apply --dry-run=client` 離線時下載 openapi 失敗;掛鉤註冊合併程式的內層預算是外層乘 0.7 |
+ | S30 | A:待驗收記 repo 根 /r/app;收工事件的 cwd 是 /r/other(沒有 `.lumos/config.json`);/r/app 的 gate 是 block。B:待驗收另記了 kubeconfig 環境變數值 /k/a:/k/b | 照樣擋下;輸出含 `--repo /r/app`;B 的驗收指令以 `KUBECONFIG=/k/a:/k/b ` 開頭 | 本篇〈審計修正紀錄〉r2、r3 |
+ | S31 | ①`for f in a b; do kubectl -n dev apply -f $f.yaml; done`;②`if true; then kubectl -n dev apply -f x.yaml; fi`;③`sudo -u deploy kubectl -n dev apply -f x.yaml`;④`kubectl --token abc -n dev apply -f x.yaml`;⑤`eval kubectl -n dev apply -f x.yaml`;⑥`bash -lc "kubectl apply -f x.yaml -n dev"`;⑦`cat list \| xargs kubectl -n dev delete pod`;⑧一個 25000 字的呼叫,開頭是 `kubectl apply -f - <<EOF`;⑨`kubectl apply -f 'x.yaml`(引號沒閉合);⑩`grep -r "kubectl apply" docs/`;⑪`sudo kubectl -n dev apply -f x.yaml`;⑫`nice -n 10 kubectl -n dev apply -f x.yaml` | ①②⑪各記一筆 dev;③④⑤⑥⑦⑫各記一筆未定;⑧⑨整個呼叫各記一筆未定;⑩不記 | 本篇〈審計修正紀錄〉r3;判不出就不放行的做法見〈依據來源〉「認不出的寫法記未定」那一列 |
+-| S32 | A:清單的 namespace 鍵是 `-A`。B:指令列 `--namespace` 的值是 `dev` 後面多一個換行。C:`kubectl apply -f nl.json`,檔裡 Deployment 的名字是 `x`、namespace 是 `ns`,兩個後面都多一個換行。D:清單的 namespace 鍵是一整句話,另有合規的 dev,待驗收記「全部」 | A、B 結束碼 2、假 kubectl 沒被呼叫、收據沒新增;C 記一筆未定、namespace 沒填、記下的 Deployment 名裡沒有換行;D 擋下訊息含「dev 沒驗」、不含那句話 | https://docs.python.org/3/library/re.html 的 `$` 說明(也對得上結尾換行之前);卷證 governance/review-reports/code-部署後驗收/ 的第二輪正確性、邊界、通才、資安席 |
+-| S33 | A:沒有清單,`--workload deployment/x --workload deployment/typo`,namespace 裡只有 x。B:沒有清單,`--workload deployment/x`,部署完成。C:待驗收沒記到 Deployment 名,收據只驗了 x。D:同 C 再補一張沒限定工作負載的收據。E:待驗收記到 x,收據只驗了 x | A 結束碼 2、輸出含「typo」、收據沒新增;B 的收據記了 x;C 擋下;D、E 放行 | 卷證 governance/review-reports/code-部署後驗收/ 的第二輪正確性席與通才席 |
++| S32 | A:清單的 namespace 鍵是 `-A`。B:指令列 `--namespace` 的值是 `dev` 後面多一個換行。C:`kubectl apply -f nl.json`,檔裡 Deployment 的名字是 `x`、namespace 是 `ns`,兩個後面都多一個換行。D:清單的 namespace 鍵是一整句話,另有合規的 dev,待驗收記「全部」。E:`kubectl -n dev rollout restart deploy/-x deploy/ok` | A、B 結束碼 2、假 kubectl 沒被呼叫、收據沒新增;C 記一筆未定、namespace 沒填、記下的 Deployment 名裡沒有換行;D 擋下訊息含「dev 沒驗」、不含那句話;E 記一筆 dev、Deployment 名只有 ok | https://docs.python.org/3/library/re.html 的 `$` 說明(也對得上結尾換行之前);卷證 governance/review-reports/code-部署後驗收/ 的第二輪正確性、邊界、通才、資安席 |
++| S33 | A:沒有清單,`--workload deployment/x --workload deployment/typo`,namespace 裡只有 x。B:沒有清單,`--workload deployment/x`,部署完成。C:待驗收沒記到 Deployment 名,收據只驗了 x。D:同 C 再補一張沒限定工作負載的收據。E:待驗收記到 x,收據只驗了 x。F:同一個目標兩筆待驗收,一筆沒記到名字、一筆記到 web。G:同一個目標兩筆待驗收,分別記到 web 與 api | A 結束碼 2、輸出含「typo」、收據沒新增;B 的收據記了 x;C 擋下;D、E 放行;F 擋下訊息的驗收指令不含 `--workload`;G 擋下訊息的驗收指令含 `--workload deployment/web` 與 `--workload deployment/api` | 卷證 governance/review-reports/code-部署後驗收/ 的第二輪正確性席與通才席、第三輪邊界席 |
+ | S34 | A:先把 SIGHUP 設成忽略再跑驗收,跑到一半送 SIGHUP,之後送 SIGTERM。B:驗收跑到一半送 SIGINT。C:沒忽略 SIGHUP,跑到一半送 SIGHUP | A 收到 SIGHUP 後程序還在,收到 SIGTERM 才結束;B 結束碼不是 143;三者結束後都沒有殘留的 port-forward 程序 | https://www.gnu.org/s/hello/manual/libc/Initial-Signal-Actions.html (進來前是忽略的訊號不要接手);卷證 governance/review-reports/code-部署後驗收/ 的第二輪正確性席與架構對齊席 |
+ | S35 | A:假管理介面每 0.25 秒吐 1 個位元組。B:假管理介面回 302、Location 指到另一個路徑。C:假管理介面回 30 萬層巢狀的 JSON | 三者結束碼 2、輸出含「驗不了」、收據沒新增;B 的假管理介面沒收到對轉址目標的請求 | https://bugs.python.org/issue33661 (標準函式庫跟轉址時會帶著驗證標頭);https://mail.python.org/pipermail/python-list/2017-August/875292.html (逾時參數不是整段時間上限);卷證 governance/review-reports/code-部署後驗收/ 的第二輪資安、資源、合約圖譜席 |
+ | S36 | A:總時限剩下的不到下限時呼叫 kubectl。B:單次上限 30 秒、總時限只剩 1.5 秒,假 kubectl 睡 12 秒。C:假 kubectl 叫起一個子程序後睡到逾時 | A 假 kubectl 沒被呼叫、原因含「總時限」;B 不到 6 秒就以逾時結束;C 逾時後那個子程序不在了 | https://docs.python.org/3/library/subprocess.html 的 start_new_session;卷證 governance/review-reports/code-部署後驗收/ 的第二輪資源席與合約圖譜席 |
+-| S37 | ①`kubectl create secret generic db --from-literal=password=hunter2 --from-literal user=admin9 -n dev`;②`helm upgrade web ./c -n dev --set db.password=hunter2 --set-string token=abc123xyz`;③`kubectl create secret docker-registry r --docker-password=hunter2 --docker-username u -n dev` | 三者各記一筆 dev;待驗收的指令原文不含 hunter2、admin9、abc123xyz,旗標名還在 | https://docs.aws.amazon.com/secretsmanager/latest/userguide/security_cli-exposure-risks.md (指令列上的秘密會留在紀錄裡);卷證 governance/review-reports/code-部署後驗收/ 的第二輪資安席 |
+-| S38 | A:一次呼叫 600 段 `kubectl apply -f big.yaml`,big.yaml 4MB、namespace 是 dev。B:`kubectl apply -f dir/`,dir 有 150 支各 1MB 的檔,鉤子時限 1 秒。C:假 kubectl 的 kustomize 不停輸出。D:鉤子等 kustomize 時被送 SIGTERM | A 8 秒內結束、記到 dev;B 記未定;C 記未定、鉤子記憶體不到 400MB;D 假 kubectl 與它的子程序都不在了 | 卷證 governance/review-reports/code-部署後驗收/ 的第二輪資源席 |
+-| S39 | ①`kubectl -n dev get cm apply`;②`helm diff upgrade web ./chart -n dev`;③`ACTION=apply; kubectl $ACTION -f x.yaml`;④`kubectl get pods -n asset; bash ./run.sh $X`;⑤`kubectl get pods; D="apply"; bash "$SCRIPT"` | ①②④不記;③⑤各記一筆未定 | 卷證 governance/review-reports/code-部署後驗收/ 的第二輪邊界席與合約圖譜席;本篇〈依據來源〉「認不出的寫法記未定」那一列 |
++| S37 | ①`kubectl create secret generic db --from-literal=password=hunter2 --from-literal user=admin9 -n dev`;②`helm upgrade web ./c -n dev --set db.password=hunter2 --set-string token=abc123xyz`;③`kubectl create secret docker-registry r --docker-password=hunter2 --docker-username u -n dev`;④`helm upgrade web ./c -n dev --set a=my\ secretpw`;⑤`helm upgrade web ./c -n dev --password 'p secretpw`(引號沒閉合) | 三者各記一筆 dev;待驗收的指令原文不含 hunter2、admin9、abc123xyz,旗標名還在;④記一筆 dev、指令原文不含 secretpw;⑤記一筆未定、指令原文不含 secretpw、`--password` 還在 | https://docs.aws.amazon.com/secretsmanager/latest/userguide/security_cli-exposure-risks.md (指令列上的秘密會留在紀錄裡);卷證 governance/review-reports/code-部署後驗收/ 的第二輪資安席 |
++| S38 | A:一次呼叫 600 段 `kubectl apply -f big.yaml`,big.yaml 4MB、namespace 是 dev。B:`kubectl apply -f dir/`,dir 有 150 支各 1MB 的檔,鉤子時限 1 秒。C:假 kubectl 的 kustomize 不停輸出。D:鉤子等 kustomize 時被送 SIGTERM、SIGHUP、SIGINT 各一次。E:`kubectl apply -f wide.yaml`,檔裡四萬個 Deployment 各在不同的 namespace。F:同樣四萬個 Deployment 分在 50 個 namespace | A 8 秒內結束、記到 dev;B 記未定;C 記未定、鉤子記憶體不到 400MB;D 三次假 kubectl 與它的子程序都不在了、鉤子結束碼 0;E 8 秒內結束、只記一筆未定;F 8 秒內結束、記 50 筆 | 卷證 governance/review-reports/code-部署後驗收/ 的第二輪與第三輪資源席 |
++| S39 | ①`kubectl -n dev get cm apply`;②`helm diff upgrade web ./chart -n dev`;③`ACTION=apply; kubectl $ACTION -f x.yaml`;④`kubectl get pods -n asset; bash ./run.sh $X`;⑤`kubectl get pods; D="apply"; bash "$SCRIPT"`;⑥`bash -c -o pipefail "$DEPLOY"; kubectl rollout status deploy/web`;⑦`bash -c '$CMD'; kubectl rollout status deploy/x`;⑧`kubectl -n dev apply -f x.yaml; bash -c 'echo $HOME done'`;⑨`eval "$(echo kubectl apply -f x.yaml)"`;⑩`eval "$(minikube docker-env)" && kubectl rollout status deploy/x`;⑪`kubectl $OPTS get cm asset-config -n dev`;⑫`kubectl $KFLAGS apply -f x.yaml -n dev`;⑬`kubectl --cluster=other -n dev rollout restart deploy/api` | ①②④⑩⑪不記;③⑤⑥⑦⑨⑫⑬各記一筆未定;⑧只記 dev 一筆 | https://www.gnu.org/software/bash/manual/html_node/Invoking-Bash.html (`-c` 的指令字串是第一個不是選項的參數);卷證 governance/review-reports/code-部署後驗收/ 的第二輪邊界席與合約圖譜席、第三輪邊界、通才、資安席;本篇〈依據來源〉「認不出的寫法記未定」那一列 |
+ 
+ ## 實務隱患
+ 
+ - 已排除:金流:驗收只讀叢集與 RabbitMQ 管理介面,不碰付款或帳務;它引導出的下一步也排除了——正式環境沒有流量時明講不要送測試訊息(S3),只有非正式環境才建議送
+ - 已排除:對外送出:只連消費專案自己的叢集(kubectl 與它開的 port-forward),不寄信、不呼叫第三方服務;例外是 kustomize 的 base 寫成遠端網址時,鉤子裡的 `kubectl kustomize` 與驗收的 `kubectl diff -k` 會去抓,這跟使用者自己跑同一句 kubectl 的網路行為相同,不另擋;鉤子裡那次受內層預算限制,逾時記「未定」
+ - 已排除:不可逆:驗收全程唯讀(S7 守);鉤子只讀本機設定與本機組出 kustomize,不連 API 伺服器(S29 守);收工擋只擋收工、不改任何東西;待驗收與收據在本機快取,刪掉只等於回到沒裝前
+ - 守衛面:新增一道收工擋。誤擋時有放棄指令(S14)與專案設定 `deploy_verify.gate=warn|off`;只在消費專案生效(S23)。已知記不到的部署:包在腳本或 Makefile 裡的(`./deploy.sh`、`make deploy`)、別名(`k apply`)、kubectl 外掛、`skaffold`、`flux`、`argocd app sync`、Python 腳本、`ssh <主機> "kubectl …"` 這種引號包著送去遠端跑的;`annotate`、`label`、`run` 不記;改節點或除錯用的 `drain`、`cordon`、`uncordon`、`taint`、`debug`、`cp`、`certificate approve|deny` 不記;`-A` 動到清單沒列的 namespace 時只要清單列的 namespace 都驗過就放行;這些不比現況差,本計劃不宣稱擋得住,治理帳的「從沒擋過」也可能是這個原因。反過來會多擋的:`delete pod`、`create configmap` 這類除錯或小改動也記成待驗收,認不出的寫法一律要 agent 指名;沒清單時驗收幾秒就過,真的不用驗就用放棄指令,第一個 REVISIT 看誤擋比例
+ - 守衛面:收工擋只保證「擋過、而且沒過的會顯示給使用者」(S28),不保證 agent 最後的回報誠實;子代理自己收尾時沒有收工擋(不註冊子代理結束事件),背景子代理在主回合收工後才部署的也等不到收工擋,要到主會談下一次收工才會被看到
+ - 誤判風險:流量本來就稀疏的服務會落在「觀察期間沒有流量」;非正式環境送一筆測試訊息再跑 `finish`,正式環境等真實流量或問人後放棄(r2 通才席認為這會讓放棄變成正式環境的常態出口,沒改,理由見〈審計修正紀錄〉r2)。閒置會縮到 0 的服務與拉取式消費者的消費者數本來就是 0(S17 處理)。處理數是整條佇列的:同佇列還有舊版或別的服務在消費時,新版壞了也可能過——部署完成檢查要求舊副本已走光,能排掉滾動更新中的舊 Pod,排不掉別的服務。沒清單時驗整個 namespace,別組本來就壞掉的工作負載會讓驗收沒過;擋下訊息會帶從指令讀出的 `--workload`,讀不出時 agent 要自己補。容量不足讓擴出來的 Pod 排不進節點超過 5 分鐘時會判沒過,原因寫明「容量不足,不一定是這次部署造成」,取保守的一邊。剛建好的擴展規則在 KEDA 還沒處理完時會先判一次沒過,重跑 `start` 就蓋過。`start` 與 `finish` 之間若又下了會被記成部署的指令(`kubectl create job` 送測試訊息),這張收據會失效、要整個重驗;流量提示已寫明改用 `kubectl exec` 或 `kubectl run`
++- 已知限制:讀佇列管理介面的整段時間上限只管回應本文;對方連標頭都慢慢送(每次間隔短於單次逾時)時不受這個上限管(代碼審第三輪正確性席與資源席實測可拖到一百多秒)。這一版不改:要有一個刻意慢送標頭的服務在自己的叢集裡才碰得到,而且拖過 Bash 工具的時限時驗收是被砍掉、不寫收據,收工照擋,不會變成假通過;標準函式庫沒有管整段標頭時間的參數,要改得換掉發請求的寫法。回頭條件見〈做法〉的 REVISIT。
+ - 已知限制:清單對某個 namespace 有列工作負載時,驗收只驗列出來的那幾個,收據卻涵蓋整個 namespace——同一個 namespace 裡沒寫進清單的 Deployment 被部署壞了,這張收據照樣讓收工放行(代碼審第二輪資安席提出)。這一版不改:清單是專案自己宣告「要驗什麼」的地方,沒列的工具無從知道該不該驗;回頭條件見〈做法〉的 REVISIT。
+-- 憑證:待驗收的指令原文只遮列出的那幾種旗標的值(S37);用別的寫法帶進指令的密碼(環境變數指定、位置參數)照存,待驗收檔在本機快取、最多留 7 天。
++- 憑證:待驗收的指令原文只遮列出的那幾種旗標的值(S37);用別的寫法帶進指令的密碼(環境變數指定、`kubectl set env` 這類位置參數、多行輸入裡的設定檔本文、沒列到的旗標名)照存,待驗收檔在本機快取、最多留 7 天。
+ - 併發:待驗收與放棄紀錄都用附加模式單行寫入,收據一張一檔用暫存加改名寫入,多個鉤子、子代理與放棄指令同時寫不會互蓋;port-forward 本機埠由 kubectl 自選,兩個驗收同時跑不會撞埠;基準不分會談,兩個會談同時驗同一個目標會共用一份,後記的蓋掉先記的,最壞是多等一次觀察期
+ - 資源:port-forward 開在驗收指令自己的程序群組,正常結束、例外、SIGTERM 都收(S21);Bash 工具逾時用的是 SIGKILL 時收不到,殘留的 port-forward 不佔固定埠,下次驗收不受影響;每一段有 90 秒總時限,正常不會走到 Bash 的 120 秒。快取檔超過 7 天由既有的快取目錄函式清掉;跨 7 天沒收工的會談,舊待驗收會跟著消失
+ - 權限:`kubectl diff` 要修改權限才能做伺服器端試跑;只給唯讀權限的帳號跑驗收,漂移那段會印「漂移比對失敗」。AKS 內建唯讀角色(Azure Kubernetes Service RBAC Reader)讀不到 Secret(2026-12-10 AKS 實測回 Forbidden),所以佇列那幾項會以結束碼 2「讀不到 Secret」結束、不會假通過;要用唯讀帳號驗佇列,得另給它讀那一個 Secret 與 port-forward 的權限(同日查該角色的權限定義,31 項資料動作裡只有讀 Pod,沒有 port-forward、也沒有任何 Secret 項)
+ - 權限:AKS 的 kubeconfig 要搭 kubelogin 這類憑證外掛;沒裝時驗收所有 kubectl 呼叫都失敗,照 S27 以結束碼 2 結束、印出錯的呼叫(2026-12-10 AKS 實測);`az aks get-credentials` 會悄悄把預設 context 換成新叢集,鉤子照當下的目前 context 記,所以待驗收記到的叢集代號就是實際部署的那個
+ - 信賴:驗收清單是 repo 內容,它指定的 Secret 會被讀;照 Lumos 單人使用的威脅模型,跟使用者自己用同一份 kubeconfig 讀 Secret 的權限相同,不另防
+ - 效能:工具呼叫後鉤子對每一次 Bash 都會啟動一次 Python;預篩要同時有 kubectl/helm 與部署子指令字樣才往下,而且排在任何寫檔之前;判讀在鉤子程序裡做、不開 lumos;收工時沒有待驗收檔直接結束;REVISIT 量耗時
+ - 憑證:驗收從 Secret 讀管理介面帳密,只放在記憶體、不印出、不寫進收據或基準檔
+ 
+ ## 回退
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/部署後驗收.md b/docs/lumos-toolchain-knowledge/Systems/部署後驗收.md
+index b5f4b84ec00cbd4ac6be972e1c7bca10b6cc33c4..d1609a40902e6100d2cfafeba4c34b4da692776d 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/部署後驗收.md
++++ b/docs/lumos-toolchain-knowledge/Systems/部署後驗收.md
+@@ -47,20 +47,25 @@ summary: |-
+   WHY:主程式裡 kubectl 的 diff 子指令名放在一張字典的鍵、用的時候從字典取,不直接寫成字串 [出處:代碼審第一輪通才席;[[Issues/防護掃描把字典鍵diff當成git取差異呼叫]]] [因:主程式有一道守衛把每個直接寫成字串的 diff 都當成 git 取差異的呼叫、要求帶關掉外部驅動器的旗標,字典鍵是那道守衛明訂的排除;kubectl 的 diff 沒有那兩個旗標] [不選:改守衛去認 kubectl 的呼叫(那道守衛連三輪被列舉式的例外打穿,不再加例外)] [代價:之後再加 kubectl 的 diff 呼叫要沿用同一個常數] [test:t_lumos_content_diffs_all_disable_external_drivers]
+   PITFALL:名字後面多帶一個換行照樣通過命名檢查,換行跟著進到 kubectl 的參數與給代理看的訊息 [出處:代碼審第二輪正確性、邊界、通才三席] [根因:Python 正規式的 $ 除了字串結尾,也對得上結尾那個換行之前] [修法:結尾改用只認真正結尾的 \Z;主程式與鉤子各有一份規則,由測試比對兩份一字不差] [test:t_deploy_name_rules_reject_trailing_newline_and_match]
+   WHY:驗收指令的中斷處理沿用主程式既有的安裝函式:進來前就被設成忽略的訊號不接手,Ctrl-C 照原本的方式結束,離開時還原 [出處:代碼審第二輪正確性席與架構對齊席] [因:第一輪自己裝掛斷訊號的處理器,把 nohup 設的「忽略掛斷」蓋掉,放背景跑的驗收會在關終端時被中斷;主程式已有一支做同樣事的函式] [不選:另寫一份只給驗收用的安裝邏輯] [test:t_deploy_verify_hangup_ignored_stays_ignored]
+   WHY:讀佇列管理介面不跟轉址,而且整段讀取有自己的時間上限 [出處:代碼審第二輪資安席與資源席] [因:請求帶著從 Secret 讀出的帳密,標準函式庫跟轉址時會把同一個驗證標頭送到新位址;逾時參數只管單次收資料,對方每隔幾秒吐一點就能拖過整段總時限] [不選:只靠連線逾時參數] [代價:管理介面前面有會轉址的代理時讀不到,判驗不了] [test:t_deploy_verify_mgmt_slow_redirect_deep]
+   WHY:驗收每一個 kubectl 呼叫都自成程序群組,逾時或被中斷時整組收掉;單次逾時取「單次上限」與「總時限剩下的」較小者 [出處:代碼審第二輪資源席與合約圖譜席] [因:AKS 的憑證外掛是 kubectl 叫起來的子程序,只殺 kubectl 會留下它;單次上限沒跟總時限取小,最後一個呼叫會讓整段超過總時限] [test:t_deploy_verify_kubectl_call_limits]
+   WHY:指名的工作負載只要有一個名字不存在就整次判驗不了、不寫收據 [出處:代碼審第二輪正確性席] [因:原本把不存在的名字悄悄丟掉、只驗剩下的,打錯名字的那個服務等於沒驗卻拿到通過] [不選:驗得到的先驗、缺的只印提醒] [test:t_deploy_verify_drift_names_and_receipt_workloads]
+   WHY:待驗收沒記到 Deployment 名時,只認沒有限定工作負載的收據;清單的 namespace 名先照命名規則驗過才拿來展開與印出 [出處:代碼審第二輪通才席與資安席] [因:讀不出名字的部署可能動到任何一個服務,只驗了其中一個的收據不能替它放行;清單是 repo 內容,鍵名會原樣印進給代理看的擋下訊息] [代價:這種部署要驗整個 namespace 或用編號指名] [test:t_deploy_stop_receipt_scope_and_listed_names]
+   WHY:待驗收檔存原始指令前,先把帶密碼性質的旗標值換成遮罩 [出處:代碼審第二輪資安席] [因:建 Secret 與 helm 設值的指令常直接帶密碼,待驗收檔留在本機快取七天,擋下訊息還會把它印給代理] [不選:整條指令都不存(收工時代理就認不出是哪一次部署)] [代價:只遮列出的那幾種旗標,別種寫法帶的密碼照存] [test:t_deploy_hook_redacts_secret_values]
+   PITFALL:同一條指令重複套同一個大設定檔幾百次、或資料夾裡有上百支大檔時,鉤子讀到逾時被砍,剩下的部署沒記到 [出處:代碼審第二輪資源席] [根因:每段各讀一次同樣的檔、讀檔迴圈不看剩餘時間;組 kustomize 的輸出整段收進記憶體;鉤子被終止時沒收掉自己開的 kubectl] [修法:同一路徑只讀一次、每支檔前看剩餘時間;輸出邊讀邊數、超過上限就停;終止訊號走正常收尾] [test:t_deploy_hook_big_inputs_stay_in_budget]
+   WHY:子指令寫成變數的 kubectl 或 helm 呼叫記未定;殼層指令只在「要執行的那段程式」裡有變數時才記未定,其他參數帶變數不算 [出處:代碼審第二輪邊界席] [因:子指令是變數時看不出是不是部署;第一輪把殼層指令任何參數帶變數都記未定,平常帶路徑變數跑腳本的指令全被記上] [不選:展開變數去追實際的值] [test:t_deploy_hook_indirect_exe_is_unknown]
++  PITFALL:同一組部署裡有一筆沒記到工作負載名字時,擋下訊息還是叫人跑指名工作負載的驗收,但那樣寫出的收據不算數,照抄永遠過不了 [出處:代碼審第三輪邊界席] [根因:收工比對改成要整個 namespace 的收據時,產生驗收指令的那一段沒有跟著改] [修法:比對與產生指令問同一支判斷函式] [test:t_deploy_stop_receipt_scope_and_listed_names]
++  PITFALL:殼層的 -c 後面再接選項、程式是單引號包住的變數、eval 吃進 echo 印出來的部署指令,這三種寫法都沒被記到 [出處:代碼審第三輪邊界席與通才席] [根因:把 -c 的下一個詞當成程式;單引號保護的變數被當成字面;整段是指令替換的 eval 一律不看] [修法:選項全部跳過後的第一個詞才是程式(bash 手冊的定義);有 -c 時單引號裡站在指令位置的變數也算;殼層吃進指令替換而裡面只是印字的指令印出部署字樣時記未定] [test:t_deploy_hook_indirect_exe_is_unknown]
++  WHY:kubectl 或 helm 後面第一個詞是變數時記未定,但變數後面緊接只讀子指令的不記 [出處:代碼審第三輪邊界席與通才席] [因:變數常只是裝旗標,後面接的才是子指令;一律記未定會讓平常的查看指令被擋] [不選:展開變數去追實際的值] [test:t_deploy_hook_indirect_exe_is_unknown]
++  WHY:kubectl 帶 -s、--server 或 --cluster 的部署記未定 [出處:代碼審第三輪資安席] [因:這幾個旗標換了叢集卻沒換叢集代號,待驗收會記成設定檔目前的那個叢集,驗了它就放行,真正被改的叢集沒驗] [不選:從旗標的值反推叢集代號] [test:t_deploy_hook_indirect_exe_is_unknown]
++  PITFALL:一支設定檔裡有幾萬個資源時鉤子跑到被外層砍掉,整次部署沒記到;鉤子收到關終端或 Ctrl-C 的訊號時留下自己開的 kubectl [出處:代碼審第三輪資源席與架構對齊席] [根因:去重是逐筆比整張清單,每個 namespace 又各比一次全部名字;訊號只接了終止那一種] [修法:去重改用集合,一段指令超過 50 個 namespace 整筆記未定;終止、掛斷、中斷三種訊號都走正常收尾] [test:t_deploy_hook_big_inputs_stay_in_budget]
+ ---
+ # 部署後驗收
+ 
+ > 白話:像出貨後打一通電話確認對方真的收到、而且拆開能用。AI 代理對叢集下完部署指令之後,指令沒報錯、Pod 也起來了,不代表東西在工作(例如新版把佇列名打錯,訊息堆著沒人接)。這支指令去看「真的在工作」的證據,給一個明確的結論。
+ 
+ ## 怎麼運作
+ 
+ - 入口是 `scripts/lumos` 的 `cmd_deploy_verify`,指令形狀 `lumos deploy-verify start|finish --context <叢集代號> --namespace <命名空間>`。
+ - 看四樣東西,任何一樣不對就是「沒在工作」:
+   - 部署完成:目前版本的副本都起來、都可用,沒有卡在拉不到映像或一直重啟。
+@@ -76,33 +81,33 @@ summary: |-
+ 
+ ## 記錄部署的鉤子
+ 
+ - 掛在每一次 Bash 之後(成功與失敗都掛),程式在 `scripts/hooks/claude/deploy-verify-hook.py`;只記、不擋、不對模型輸出任何東西。
+ - 先做兩道便宜的篩選,沒過就什麼都不留:指令字串裡要同時有 kubectl 或 helm 與部署子指令的字樣;事件所在的 repo 要是消費專案(根目錄有 Lumos 設定檔)而且沒把這道關掉。
+ - 過了才切指令、逐段判:是部署指令就定出「哪個叢集、哪個 namespace」,每定好一組就往這個會談的待驗收檔附加一行;同一次呼叫裡重複的組只記一筆,除非後面那段多了新的 Deployment 名(那就再記一筆,收工時兩個名字都要驗到)。
+ - namespace 的取法依序是:指令上明寫的、明講跨全部的、刪 namespace 的目標、從設定檔或 kustomize 組出的內容讀、最後才是叢集設定的預設值。
+ - 讀不出來的(變數、標準輸入、網址、範本檔、同一次呼叫後面才切叢集、時間用完)與認不出的寫法,都記成「未定」並寫原因;「未定」不合併,每段各一筆。
+ - 同一次呼叫裡換過叢集設定的(改 KUBECONFIG、kubectx、kubens、kubectl config 的寫入子指令、雲端取憑證),那一次的部署全部記未定:鉤子是指令跑完才讀預設叢集,讀到的是換過之後的。
+ - 執行檔不是字面的 kubectl 或 helm(放進變數、指令替換、eval、餵給殼層的多行輸入、helm 外掛)而後面有部署字樣,也記未定;帶版本號的檔名(kubectl-1.28、helm3)當成同一支。
+-- 名字不合 Kubernetes 命名規則的(namespace、Deployment 名、叢集代號)不寫進待驗收:目標記未定、名字丟掉,免得設定檔裡的一段話被帶進收工時給代理看的訊息。
++- 名字不合 Kubernetes 命名規則的不寫進待驗收,免得設定檔裡的一段話被帶進收工時給代理看的訊息:namespace 或叢集代號不合規則時目標記未定;Deployment 名不合規則時只丟掉那個名字,其餘照記。
+ - 不屬於任何 namespace 的資源(Namespace、ClusterRole 這類)不拿預設 namespace 補;只有刪 Namespace 記成那個 namespace。
+ - 子指令寫成變數的記未定;殼層指令(bash -c 這類)只看要執行的那段程式裡有沒有變數,其他參數帶變數不算。
+ - 存進待驗收檔的原始指令會先遮掉帶密碼性質的旗標值(建 Secret 的字面值、helm 的設值、密碼與權杖旗標)。
+ - 讀設定檔與組 kustomize 都受鉤子的時間預算管:同一路徑一次呼叫只讀一次、輸出超過上限就停,來不及判的段記未定。
+ - 試跑、diff、help,以及只貼標籤或單獨起一個 Pod 的指令不記;查看類或只動本機的子指令(get、describe、logs、wait、helm 的 template 與 diff 外掛等),後面的詞剛好是部署字樣(資源名、檔名)也不記;包在腳本或別名裡的部署這支看不到,計劃的〈實務隱患〉有列。
+ - 待驗收檔放在使用者家目錄的快取,檔名帶會談編號;每行有編號、叢集、namespace、讀得出的 Deployment 名、時刻、原始指令的前段、指令是否失敗。
+ 
+ ## 收工時對收據
+ 
+ - 同一支鉤子也掛在收工事件上:這個會談沒有待驗收檔就直接結束,什麼都不做。
+ - 有待驗收時先分組:指得出目標的依「repo、叢集、namespace」併成一組;部署到全部 namespace 的,驗收清單有列才展開成每個 namespace 都要有收據;讀不出目標的每筆自成一組,要代理判斷後帶編號去驗。
+-- 每組找一張算數的收據(同一個 repo、start 不早於組內最新一筆部署、目標相同,取寫入最晚的);通過或「只驗就緒」才算對到。收據有限定工作負載時,要涵蓋這一組待驗收記到的每個 Deployment 名;組裡有一筆沒記到名字,就只認沒有限定工作負載的收據。
++- 每組找一張算數的收據(同一個 repo、start 不早於組內最新一筆部署、目標相同,取寫入最晚的);通過或「只驗就緒」才算對到。收據有限定工作負載時,要涵蓋這一組待驗收記到的每個 Deployment 名;組裡有一筆沒記到名字,就只認沒有限定工作負載的收據,擋下訊息給的驗收指令也不帶指名工作負載的參數。
+ - 有沒對到的就擋下收工,原因裡逐組列出該跑的驗收指令(照抄就能跑;名稱含不能照抄的字元時改請代理自己組),結尾固定附放棄指令的寫法。
+ - 擋的力道有上限:同一批(同樣的組、同樣的驗收結果)整個會談只擋一次,一個回合最多擋三批;超過就放行,但輸出一行直接顯示給使用者,列出哪些部署沒通過驗收。
+ - 給使用者的那一行用的是鉤子輸出裡的 systemMessage 欄位:本專案其他鉤子只用「擋下原因」「附加給模型的內容」與標準錯誤三種輸出,這是第四種,只有這支在用;它在收工事件下的樣子是實測來的(摘要的 FACT 行),輸出內容由收工放行那支測試守著。
+ - 專案可以在自己的 Lumos 設定把這道設成只提醒或關掉:只提醒時不擋、照樣印給使用者的那一行;關掉時連那一行也沒有。
+ - 真的擋下時另請主程式在治理帳記一筆,記不成不影響擋下。
+ 
+ ## 放棄驗收
+ 
+ - 指令形狀 `lumos deploy-verify --waive --note "<理由>" [--pending <編號>]… [--context <叢集代號> --namespace <命名空間>]`,入口是 `scripts/lumos` 的 `cmd_deploy_waive`。
+ - 用在本來就驗不出「在工作」的部署:刪除、縮到 0、卸載,或指令失敗而確定沒改到叢集。

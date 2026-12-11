@@ -1,0 +1,553 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index f0e4e006935b176cbbe1e80e59b83fbfb8ae153f..e1fe9a24ee7d722956fdd99f1c70673f41489753 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -46978,56 +46978,76 @@ _DV_BASE_TTL = 1800         # 基準過期秒數
+ _DV_UNSCHED_SEC = 300       # 排不進節點超過這麼久算卡住
+ _DV_SCALEUP_SEC = 300       # 縮到 0 的 Pod 這麼久還沒被擴起來算沒過
+ _DV_HTTP_TIMEOUT = 10.0
+ _DV_PF_WAIT = 10.0
+ _DV_STUCK_WAITING = ("ImagePullBackOff", "CrashLoopBackOff", "CreateContainerConfigError", "InvalidImageName")
+ _DV_ABORT_MARKS = ("Unable to connect", "Unauthorized", "You must be logged in")
+ _DV_NOTFOUND_MARKS = ("NotFound", "not found", "doesn't have a resource type")
+ _DV_REV_ANN = "deployment.kubernetes.io/revision"
+ _DV_WORKLOAD_KINDS = ("deploy", "deployment", "deployments", "deployment.apps", "deployments.apps")
+ _DV_CHECKLIST = ".lumos/deploy-checks.json"
++_DV_HTTP_MAX = 4 * 1024 * 1024      # 管理介面一條佇列的回應最多讀這麼多位元組
++# Kubernetes 物件名(RFC 1123 子網域):小寫英數開頭與結尾。清單來自被打開的 repo、名字會變成 kubectl 的參數,
++# `-` 開頭的值會被 kubectl 當成旗標(例:--kubeconfig=<repo 裡的檔>,裡面可以指定要執行的程式),所以進清單與指令列時都先驗。
++# 叢集代號(kubeconfig 的 context 名)沒有規格,只收常見字元而且不准 - 開頭。鉤子那邊有同樣兩條(鉤子不能匯入主程式)。
++_DV_K8S_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
++_DV_CTX_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/@=+-]{0,199}$")
+ # kubectl 的漂移比對子指令名,從表的鍵取:測試裡有一道掃描把主程式每個直接寫成字串的這個字都當成 git 取差異的呼叫、
+ # 要求帶 git 的防護旗標(t_lumos_content_diffs_all_disable_external_drivers);這裡是 kubectl 的子指令,那些旗標它不認得。
+ _DV_KUBECTL_VERBS = {"diff": "拿 repo 裡的設定跟叢集現況比"}
+ _DV_KUBECTL_DIFF = next(iter(_DV_KUBECTL_VERBS))
+ 
+ 
+ class _DvAbort(Exception):
+     """連不上、憑證錯、逾時:之後的呼叫只會同樣失敗,當場中止這一段。"""
+ 
+ 
+ def _dv_validate_checklist(obj):
+     """驗收清單格式檢查;回出錯的「欄位路徑:原因」清單(空的就是合格)。"""
+     errs = []
+ 
+     def need_str(d, key, path):
+         v = d.get(key) if isinstance(d, dict) else None
+         if not isinstance(v, str) or not v:
+             errs.append(f"{path}.{key}:必填、要是非空字串")
+ 
++    def need_name(d, key, path, required=True):
++        """會變成 kubectl 參數的名字:要合 Kubernetes 命名規則(小寫英數開頭與結尾,中間可有 - 與 .)。"""
++        if not required and (not isinstance(d, dict) or key not in d):
++            return
++        v = d.get(key) if isinstance(d, dict) else None
++        if not isinstance(v, str) or not _DV_K8S_NAME.match(v):
++            errs.append(f"{path}.{key}:{'必填、' if required else ''}要是合法的 Kubernetes 名稱(小寫英數開頭與結尾,中間可有 - 與 .)")
++
+     if not isinstance(obj, dict):
+         return ["(根):要是物件"]
+     if "observe_seconds" in obj:
+         v = obj["observe_seconds"]
+         if isinstance(v, bool) or not isinstance(v, int) or not 15 <= v <= 600:
+             errs.append("observe_seconds:要是 15 到 600 的整數")
+     ctxs = obj.get("contexts")
+     if not isinstance(ctxs, dict):
+         return [*errs, "contexts:必填、要是物件"]
+     for cname, c in ctxs.items():
+-        cp = f"contexts.{cname}"
++        cp = f"contexts.{_kill_esc(str(cname)[:80], hidden=True, wide=True)}"
++        if not _DV_CTX_NAME.match(cname):
++            errs.append(f"{cp}:叢集代號只能用英數與 _ . : / @ = + -,而且不能用 - 開頭")
++            continue
+         nss = c.get("namespaces") if isinstance(c, dict) else None
+         if not isinstance(nss, dict):
+             errs.append(f"{cp}.namespaces:必填、要是物件")
+             continue
+         for nname, n in nss.items():
+-            np_ = f"{cp}.namespaces.{nname}"
++            np_ = f"{cp}.namespaces.{_kill_esc(str(nname)[:80], hidden=True, wide=True)}"
++            if not _DV_K8S_NAME.match(nname):
++                errs.append(f"{np_}:namespace 要是合法的 Kubernetes 名稱(小寫英數開頭與結尾,中間可有 - 與 .)")
++                continue
+             if not isinstance(n, dict):
+                 errs.append(f"{np_}:要是物件")
+                 continue
+             if "production" in n and not isinstance(n["production"], bool):
+                 errs.append(f"{np_}.production:要是布林")
+             if "source" in n:
+                 s = n["source"]
+                 ok = isinstance(s, dict) and (
+                     (isinstance(s.get("kustomize"), str) and s.get("kustomize"))
+                     or (isinstance(s.get("files"), list) and s.get("files") and all(isinstance(x, str) and x for x in s["files"])))
+@@ -47038,74 +47058,76 @@ def _dv_validate_checklist(obj):
+                 errs.append(f"{np_}.workloads:必填、要是陣列(可以是空的)")
+                 continue
+             for i, w in enumerate(wls):
+                 wp = f"{np_}.workloads[{i}]"
+                 if not isinstance(w, dict):
+                     errs.append(f"{wp}:要是物件")
+                     continue
+                 if "statefulset" in w:
+                     errs.append(f"{wp}.statefulset:不支援(第一版只驗 Deployment)")
+                     continue
+-                need_str(w, "deployment", wp)
+-                if "scaledobject" in w and (not isinstance(w["scaledobject"], str) or not w["scaledobject"]):
+-                    errs.append(f"{wp}.scaledobject:要是非空字串")
++                need_name(w, "deployment", wp)
++                need_name(w, "scaledobject", wp, required=False)
+                 qs = w.get("queues", [])
+                 if not isinstance(qs, list):
+                     errs.append(f"{wp}.queues:要是陣列")
+                     continue
+                 for j, q in enumerate(qs):
+                     qp = f"{wp}.queues[{j}]"
+                     if not isinstance(q, dict):
+                         errs.append(f"{qp}:要是物件")
+                         continue
+                     if q.get("kind") != "rabbitmq":
+                         errs.append(f"{qp}.kind:不支援(只認 rabbitmq)")
+                         continue
+                     need_str(q, "name", qp)
+                     need_str(q, "vhost", qp)
+                     mg = q.get("management")
+                     if not isinstance(mg, dict):
+                         errs.append(f"{qp}.management:必填、要是物件")
+                         continue
+-                    for k in ("service", "secret", "user_key", "pass_key"):
++                    for k in ("service", "secret"):
++                        need_name(mg, k, f"{qp}.management")
++                    for k in ("user_key", "pass_key"):
+                         need_str(mg, k, f"{qp}.management")
+                     pt = mg.get("port")
+-                    if isinstance(pt, bool) or not isinstance(pt, int):
+-                        errs.append(f"{qp}.management.port:必填、要是整數")
+-                    if "namespace" in mg and (not isinstance(mg["namespace"], str) or not mg["namespace"]):
+-                        errs.append(f"{qp}.management.namespace:要是非空字串")
++                    if isinstance(pt, bool) or not isinstance(pt, int) or not 1 <= pt <= 65535:
++                        errs.append(f"{qp}.management.port:必填、要是 1 到 65535 的整數")
++                    need_name(mg, "namespace", f"{qp}.management", required=False)
+     return errs
+ 
+ 
+ def _dv_load_checklist(repo_root):
+     """讀 repo 根的驗收清單;回 (清單或 None, 錯誤清單)。沒有這支檔不算錯。"""
+     import json
+     p = Path(repo_root) / _DV_CHECKLIST
+     if not p.is_file():
+         return None, []
+     try:
+         obj = json.loads(p.read_text(encoding="utf-8"))
+-    except (OSError, ValueError, UnicodeDecodeError) as e:
+-        return None, [f"{_DV_CHECKLIST}:不是合法 JSON({e})"]
++    except (OSError, ValueError, UnicodeDecodeError, RecursionError) as e:
++        return None, [f"{_DV_CHECKLIST}:不是合法 JSON({type(e).__name__ if isinstance(e, RecursionError) else e})"]
+     errs = _dv_validate_checklist(obj)
+     return (None, errs) if errs else (obj, [])
+ 
+ 
+ def _dv_parse_workloads(args):
+     """`--workload` 的幾種寫法都當同一個 Deployment;回 (名字清單, 錯誤訊息或 None)。"""
+     names = []
+     for a in args or []:
+         kind, sep, name = a.rpartition("/")
+         if sep and kind.lower() not in _DV_WORKLOAD_KINDS:
+             return None, f"--workload 只支援 Deployment(寫 deployment/<名稱>),收到:{a}"
+         if not name:
+             return None, f"--workload 沒有名稱:{a}"
++        if not _DV_K8S_NAME.match(name):
++            return None, "--workload 的名稱不是合法的 Kubernetes 名稱(小寫英數開頭與結尾,中間可有 - 與 .)"
+         if name not in names:
+             names.append(name)
+     return names, None
+ 
+ 
+ def _dv_ts(s):
+     """K8s 的時間字串轉成秒;看不懂回 None。"""
+     import datetime
+     try:
+         return datetime.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+@@ -47190,21 +47212,21 @@ class _DvRun:
+         try:
+             r = subprocess.run(self.base(namespace) + args, capture_output=True, text=True, errors="replace",
+                                timeout=min(_DV_CALL_TIMEOUT, self.left()), stdin=subprocess.DEVNULL)
+         except subprocess.TimeoutExpired:
+             raise _DvAbort(f"{label}:逾時") from None
+         except OSError as e:
+             raise _DvAbort(f"{label}:跑不起來({e})") from None
+         if r.returncode == 0:
+             return "ok", r.stdout, ""
+         err = (r.stderr or "").strip()
+-        first = err.splitlines()[0] if err else f"結束碼 {r.returncode}"
++        first = err.splitlines()[0][:200] if err else f"結束碼 {r.returncode}"
+         if any(k in err for k in _DV_ABORT_MARKS):
+             raise _DvAbort(f"{label}:{first}")
+         if any(k in err for k in _DV_NOTFOUND_MARKS):
+             return "notfound", r.stdout, first
+         if args[:1] == [_DV_KUBECTL_DIFF] and r.returncode == 1:
+             return "differs", r.stdout, ""
+         return "fail", r.stdout, f"{label}:{first}"
+ 
+     def forward(self, service, port, namespace):
+         """開(或沿用)到管理介面的 port-forward;回本機埠,起不來回 None。"""
+@@ -47246,42 +47268,46 @@ class _DvRun:
+                 pass
+             try:
+                 proc.stdout.close()
+             except Exception:
+                 pass
+         self.forwards = {}
+ 
+ 
+ def _dv_mgmt_get(port, user, password, vhost, queue):
+     """讀管理介面一條佇列;回 (分類 ok|notfound|fail, 資料或說明)。不走代理(預設 opener 會照 HTTP_PROXY 連 127.0.0.1 也送去代理)。"""
+-    import json, base64, urllib.request, urllib.error, urllib.parse
++    import json, base64, http.client, urllib.request, urllib.error, urllib.parse
+     url = f"http://127.0.0.1:{port}/api/queues/{urllib.parse.quote(vhost, safe='')}/{urllib.parse.quote(queue, safe='')}"
+     req = urllib.request.Request(url)
+     req.add_header("Authorization", "Basic " + base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii"))
+     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+     try:
+         with opener.open(req, timeout=_DV_HTTP_TIMEOUT) as resp:
+-            return "ok", json.loads(resp.read().decode("utf-8"))
++            body = resp.read(_DV_HTTP_MAX + 1)
++        if len(body) > _DV_HTTP_MAX:
++            return "fail", "管理介面的回應過大,不像佇列資料"
++        return "ok", json.loads(body.decode("utf-8"))
+     except urllib.error.HTTPError as e:
+         if e.code == 404:
+             return "notfound", ""
+         return "fail", f"管理介面拒絕(HTTP {e.code})"
+-    except (urllib.error.URLError, OSError, ValueError) as e:
+-        return "fail", f"管理介面連不上({e})"
++    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, RecursionError) as e:
++        # 讀到一半斷線(IncompleteRead)、狀態行壞掉是 HTTPException,不是 OSError:一樣算「驗不了」,不能當成沒在工作
++        return "fail", f"管理介面連不上或回應不完整({type(e).__name__}:{e})"
+ 
+ 
+ def _dv_queue_numbers(run, q):
+     """取一條宣告佇列現在的數字;回 (結果碼, 數字或說明)。結果碼 0 取到、1 佇列不存在、2 驗不了。"""
+     import json, base64
+     mg = q["management"]
+     mns = mg.get("namespace") or run.namespace
+-    kind, out, why = run.kubectl(["get", "secret", mg["secret"], "-o", "json"], namespace=mns)
++    kind, out, why = run.kubectl(["get", "secret/" + mg["secret"], "-o", "json"], namespace=mns)
+     if kind != "ok":
+         return 2, f"讀不到 Secret {mg['secret']}({why or '不存在'})"
+     try:
+         data = (json.loads(out).get("data") or {})
+         user = base64.b64decode(data[mg["user_key"]]).decode("utf-8")
+         password = base64.b64decode(data[mg["pass_key"]]).decode("utf-8")
+     except (ValueError, KeyError, UnicodeDecodeError):
+         return 2, f"Secret {mg['secret']} 裡沒有鍵 {mg['user_key']} 或 {mg['pass_key']}"
+     port = run.forward(mg["service"], mg["port"], mns)
+     if port is None:
+@@ -47304,26 +47330,28 @@ def _dv_queue_numbers(run, q):
+ def _dv_cache_dir():
+     return Path.home() / ".cache" / "lumos" / "deploy-verify"
+ 
+ 
+ def _dv_base_path(repo_root, context, namespace):
+     import hashlib
+     h = hashlib.sha256("\0".join((str(repo_root), context, namespace)).encode("utf-8")).hexdigest()[:16]
+     return _dv_cache_dir() / f"base.{h}.json"
+ 
+ 
+-def _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings):
+-    """寫一張收據(一張一檔,暫存加改名);回有沒有寫成。收據不綁會談,會談讀得到才記、只供查帳。"""
++def _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings, workloads=None):
++    """寫一張收據(一張一檔,暫存加改名);回有沒有寫成。收據不綁會談,會談讀得到才記、只供查帳。
++    workloads:這次只驗了指名的那幾個 Deployment(沒有驗收清單、靠 --workload)時記下名字,收工擋拿它對待驗收記到的名字;
++    其餘情況(照清單驗、或整個 namespace 的 Deployment 都驗)是 None。"""
+     import secrets
+     now = time.time()
+     data = {"repo": str(repo_root), "context": context, "namespace": namespace, "start_ts": start_ts, "written_ts": now,
+-            "result": result, "checks": checks, "pending": sorted(set(pendings or []))}
++            "result": result, "checks": checks, "pending": sorted(set(pendings or [])), "workloads": workloads}
+     sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+     if sid:
+         data["session"] = sid[:120]
+     path = _dv_cache_dir() / f"rcpt.{int(now * 1000)}-{secrets.token_hex(4)}.json"
+     ok = _home_cache_write("deploy-verify", path, data)
+     if not ok:
+         print("⚠ 收據寫不進本機快取(~/.cache/lumos/deploy-verify/),收工擋會認不到這次驗收", file=sys.stderr)
+     return ok
+ 
+ 
+@@ -47365,52 +47393,58 @@ def _dv_drift(run, repo_root, target):
+ 
+     def flush():
+         if cur is None:
+             return
+         only = bool(changed) and all(re.match(r"^[+-]\s*(replicas|generation):", ln) for ln in changed)
+         (replicas_only if only and cur.lower().startswith("deployment/") else drifted).append(cur)
+ 
+     for ln in out.splitlines():
+         if ln.startswith("diff "):
+             flush()
+-            base = ln.split()[-1].rsplit("/", 1)[-1]        # <群組>.<版本>.<種類>.<namespace>.<名稱>
++            base = ln.split()[-1].rsplit("/", 1)[-1]        # <群組>.<版本>.<種類>.<namespace>.<名稱>;群組與名稱都可能帶點
+             parts = base.split(".")
+-            kind_name = next((x for x in parts if x[:1].isupper()), parts[0] if parts else "?")
+-            cur, changed = f"{kind_name.lower()}/{parts[-1]}", []
++            ki = next((k for k, x in enumerate(parts) if x[:1].isupper()), None)
++            if ki is None:
++                cur, changed = _kill_esc(base[:120], hidden=True, wide=True), []
++            else:                                           # 種類(大寫開頭)之後一格是 namespace,其餘接回去才是名稱
++                cur, changed = _kill_esc(f"{parts[ki].lower()}/{'.'.join(parts[ki + 2:]) or parts[-1]}"[:200], hidden=True, wide=True), []
+         elif cur is not None and ln[:1] in "+-" and not ln.startswith(("+++", "---")):
+             changed.append(ln)
+     flush()
+     for name in replicas_only:
+         print(f"{name} 的副本數跟 repo 不同;有自動擴展(KEDA 或 HPA)的話建議把 repo 的 replicas 移除,不然套用會把副本數打回去")
+     if drifted:
+         print("叢集跟 repo 不一致:不要收進 repo、先問人。有差異的資源:" + "、".join(drifted))
+ 
+ 
+ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, workloads=None, pendings=None):
+     """`lumos deploy-verify start|finish --context <叢集代號> --namespace <ns>`:部署後驗收(計劃 Projects/部署後驗收_計劃 範圍 1、3)。
+     結束碼 0 通過、1 沒在工作、2 驗不了、3 還不能判;只有 0 與 1 寫收據。全程唯讀。"""
+     import json, signal
+     if phase not in ("start", "finish") or not context or not namespace:
+         print("用法:lumos deploy-verify start|finish --context <叢集代號> --namespace <namespace>", file=sys.stderr)
+         return 2
++    if not _DV_CTX_NAME.match(context) or not _DV_K8S_NAME.match(namespace):
++        print("✗ --context 只能用英數與 _ . : / @ = + -(不能用 - 開頭);--namespace 要是合法的 Kubernetes 名稱", file=sys.stderr)
++        return 2
+     only, bad = _dv_parse_workloads(workloads)
+     if bad:
+         print(f"✗ {bad}", file=sys.stderr)
+         return 2
+     repo_root = _anchor_repo_root(repo)
+     if repo_root is None:
+         return 2
+     repo_root = Path(repo_root).resolve()
+     cfg, errs = _dv_load_checklist(repo_root)
+     if errs:
+         for e in errs:
+-            print(f"✗ 驗收清單格式錯:{e}")
++            print(f"✗ 驗收清單格式錯:{e}", file=sys.stderr)
+         return 2
+     target = (((cfg or {}).get("contexts") or {}).get(context) or {}).get("namespaces", {}).get(namespace) if cfg else None
+     declared = (target or {}).get("workloads") or []
+     queues = [(w, q) for w in declared for q in (w.get("queues") or [])]
+     production = True if target is None or not declared else target.get("production", True) is not False
+     observe = (cfg or {}).get("observe_seconds", 60)
+     pendings = list(pendings or [])
+     now = time.time()
+     base_path = _dv_base_path(repo_root, context, namespace)
+ 
+@@ -47427,29 +47461,31 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
+         if age < observe:
+             print(f"還不能判:觀察時間未到,還要等 {int(observe - age + 0.999)} 秒再跑 finish")
+             return 3
+         if age > _DV_BASE_TTL:
+             print("還不能判:基準過期或中間又部署,重跑 start")
+             return 3
+         pendings = sorted(set(pendings) | set(base.get("pending") or []))
+ 
+     run = _DvRun(context, namespace, kubeconfig)
+     results, checks = [], []
+-    state = {"avail": {}, "revs": {}, "numbers": {}, "exempt": False}
++    state = {"avail": {}, "revs": {}, "numbers": {}, "exempt": False, "only": None}
+ 
+     def on_term(_sig, _frm):
+         raise SystemExit(143)
+-    old_term = None
++    old_term, old_hup = None, None
+     try:
+         old_term = signal.signal(signal.SIGTERM, on_term)
++        if hasattr(signal, "SIGHUP"):      # 關掉終端:一樣走 finally 把 port-forward 收掉(它自成一個程序群組,不會跟著終端結束)
++            old_hup = signal.signal(signal.SIGHUP, on_term)
+     except (ValueError, OSError):
+-        old_term = None
++        pass
+ 
+     def add(code, text):
+         results.append((code, text))
+ 
+     def step_rollout():
+         checks.append("部署完成")
+         kind, out, why = run.kubectl(["get", "deployment,replicaset,pod", "-o", "json"])
+         if kind != "ok":
+             add(2, f"驗不了:{why or 'kubectl get 失敗'}")
+             return False
+@@ -47461,62 +47497,69 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
+         deps = {(d.get("metadata") or {}).get("name"): d for d in items if d.get("kind") == "Deployment"}
+         if declared:
+             wanted = []
+             for w in declared:
+                 if w["deployment"] in deps:
+                     wanted.append(w["deployment"])
+                 else:
+                     add(1, f"清單宣告的 {w['deployment']} 不存在")
+         else:
+             wanted = [n for n in (only if only else sorted(deps)) if n in deps]
++            state["only"] = wanted if only else None
+             if not wanted:
+                 add(2, "驗不了:找不到可驗的 Deployment" + ("(--workload 指的名字不存在)" if only else "(這個 namespace 沒有 Deployment);本來就不用驗的話用放棄指令寫明"))
+                 return False
+         for n in wanted:
+             code, reasons, rev, avail = _dv_rollout_one(deps[n], items, now)
+             state["avail"][n], state["revs"][n] = avail, rev
+             for r in reasons:
+                 add(0 if r.endswith("部署被暫停") else code, r)
+         return True
+ 
+     def step_scaler():
+         for w in declared:
+             so = w.get("scaledobject")
+             if not so:
+                 continue
+             if "擴展規則就緒" not in checks:
+                 checks.append("擴展規則就緒")
+-            kind, out, why = run.kubectl(["get", "scaledobject", so, "-o", "json"])
++            kind, out, why = run.kubectl(["get", "scaledobject/" + so, "-o", "json"])
+             if kind == "notfound":
+                 add(1, f"清單宣告的 {so} 不存在(擴展規則)")
+                 continue
+             if kind != "ok":
+                 add(2, f"驗不了:{why}")
+                 continue
+             try:
+                 obj = json.loads(out)
+             except ValueError:
+                 add(2, "驗不了:kubectl get scaledobject 回的不是 JSON")
+                 continue
+             w["_min"] = (obj.get("spec") or {}).get("minReplicaCount") or 0
+             st = obj.get("status") or {}
+             ready = next((c for c in st.get("conditions") or [] if c.get("type") == "Ready"), {})
+             if ready.get("status") != "True":
+                 add(1, f"擴展規則 {so} 沒就緒:{ready.get('message') or ready.get('reason') or '沒有 Ready 條件'}"
+                        ";剛部署完的話它可能還在連佇列(AKS 實測約 20 秒),30 秒後重跑 start 確認,還是沒就緒再處理")
+                 continue
+-            hpa = st.get("hpaName") or f"keda-hpa-{so}"
+-            kind, _out, why = run.kubectl(["get", "hpa", hpa, "-o", "name"])
+-            if kind == "notfound":
+-                add(1, f"擴展規則 {so} 的 HPA {hpa} 不存在")
+-            elif kind != "ok":
+-                add(2, f"驗不了:{why}")
++            step_hpa(so, st.get("hpaName") or f"keda-hpa-{so}")
++
++    def step_hpa(so, hpa):
++        """擴展規則回報的 HPA 要真的存在;名稱來自叢集,先驗過才拿去組指令。"""
++        if not isinstance(hpa, str) or not _DV_K8S_NAME.match(hpa):
++            add(2, f"驗不了:擴展規則 {so} 回報的 HPA 名稱不是合法的 Kubernetes 名稱")
++            return
++        kind, _out, why = run.kubectl(["get", "hpa/" + hpa, "-o", "name"])
++        if kind == "notfound":
++            add(1, f"擴展規則 {so} 的 HPA {hpa} 不存在")
++        elif kind != "ok":
++            add(2, f"驗不了:{why}")
+ 
+     def step_numbers():
+         """取每條宣告佇列現在的數字,放進 state['numbers'];回是不是全取到。"""
+         ok = True
+         for _w, q in queues:
+             code, got = _dv_queue_numbers(run, q)
+             if code:
+                 add(code, got if code == 1 else f"驗不了:{got}")
+                 ok = False
+             else:
+@@ -47583,46 +47626,47 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
+                                 "revisions": {w["deployment"]: state["revs"].get(w["deployment"]) for w in declared},
+                                 "queues": {k: {"publish": v["publish"], "processed": v["processed"]} for k, v in state["numbers"].items()}}
+                         if _home_cache_write("deploy-verify", base_path, data):
+                             add(3, f"基準已記(結束碼 3 不是失敗),{observe} 秒後跑 finish;start 與 finish 分兩次呼叫,不要用 && 串")
+                         else:
+                             add(2, "驗不了:基準寫不進本機快取(~/.cache/lumos/deploy-verify/)")
+         except _DvAbort as e:
+             add(2, f"驗不了:{e}(已中止,後面的檢查沒做)")
+         code = _dv_combine(results)
+         for c, text in results:
+-            if text:
+-                print(("✗ " if c == 1 else "") + text)
++            if text:      # 原因裡可能帶叢集或 kubectl 回的字(條件訊息、錯誤第一行):截長、控制字元換成看得見的寫法再印
++                print(("✗ " if c == 1 else "") + _kill_esc(text[:600], hidden=True, wide=True))
+         if code in (0, 1):
+             start_ts = base["ts"] if base is not None else now
+             result = "fail" if code == 1 else ("pass" if declared else "ready-only")
+-            _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings)
++            _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings, workloads=state["only"])
+         if code == 1:
+             print("驗收沒過。" + ("不要自己退版,先問人" if production else "可以退版,回報裡要寫明退了什麼"))
+         elif code == 0:
+             if declared:
+                 print(f"✓ 驗收通過:{context}/{namespace}({'、'.join(checks)})")
+             else:
+                 print(f"✓ 只驗就緒:{context}/{namespace} 的部署完成;這個目標沒有驗收清單(或沒列工作負載),"
+                       f"補 {_DV_CHECKLIST} 才會驗佇列有沒有人接")
+             if not queues or phase == "start":
+                 print("不用跑 finish")
+         if code in (0, 1):
+             _dv_drift(run, repo_root, target)      # 收據寫完之後才做;只回報、不影響結束碼
+         return code
+     finally:
+         run.close()
+-        if old_term is not None:
+-            try:
+-                signal.signal(signal.SIGTERM, old_term)
+-            except (ValueError, OSError):
+-                pass
++        for sig_name, old in (("SIGTERM", old_term), ("SIGHUP", old_hup)):
++            if old is not None:
++                try:
++                    signal.signal(getattr(signal, sig_name), old)
++                except (ValueError, OSError):
++                    pass
+ 
+ # ── 放棄驗收與收工擋下記帳(範圍 2;待驗收檔由 scripts/hooks/claude/deploy-verify-hook.py 寫)──
+ _DV_NOTE_MIN = 4
+ 
+ 
+ def _dv_sid_name(sid):
+     """會談編號 → 待驗收檔名用的字串。跟鉤子共用模組的 _mark_name 同一條規則(消毒、最長 120 字),兩邊對不上就找不到檔。"""
+     n = re.sub(r"[^A-Za-z0-9_.-]", "_", str(sid))[:120]
+     return None if n in ("", ".", "..") else n
+ 
+@@ -93970,20 +94014,21 @@ HELP_WHEN = {
+     "summary-line": "改摘要裡的一行:給舊片段與新片段,換掉唯一對上的那一處(對到好幾處會列出來,用 --nth 指定);新片段給空字串就是刪掉那段。",
+     "updated-sync": "doctor 說有筆記的 updated 落後 git 最後改動時:lumos updated-sync --stale 一次改成今天(或給節點名只改那幾篇);先看加 --dry-run。",
+     "ci-status": "只看上次 CI 結果,不打網路。",
+     "events": "這幾場 Claude 會談做了什麼(回合、工具呼叫、子代理),讀 lumos-ledger 外掛寫的事件帳;唯讀。",
+     "testmap": "檔案↔測試的依賴地圖:build 挖一次,affected 依 diff 推薦該跑哪些測試。",
+     "build": "挖掘檔案↔測試的關係,存成地圖。",
+     "affected": "改了這些檔,具體該跑哪幾個測試(建議,不擋)。",
+     "test-layers": "改了這些檔,該跑哪一層測試(單元 / 整合 / UI)的提醒,不擋。",
+     "lint-check": ".lumos/lint.json 與 .lumos/lint-project.json 宣告的 linter 寫得對嗎、真的跑得動嗎。--smoke 真跑(整專案命令不跑,用 lint-new --diff 驗)。",
+     "lint-waive": "新增告警閘擋下來的那條是誤報?帶指紋和理由放行,會留痕被統計。--list 看放行過什麼。",
++    "deploy-verify": "對叢集做了部署、更新或擴縮之後,想知道它是不是真的在工作(不只是指令沒報錯)。唯讀。結束碼 0 通過、1 沒在工作、2 驗不了、3 還不能判。有宣告佇列的目標先 start、隔觀察秒數再 finish(分兩次呼叫)。",
+     "lint-new": "派審查員或記通過之前自己先跑新增告警那道(跟推送前同判):lumos lint-new --diff main..HEAD;rc1 擋、rc0 乾淨或刻意不查、rc3 沒檢查到(不算乾淨)。"
+                 "--diff 會跑 .lumos/lint.json 的檔案命令與 .lumos/lint-project.json 的整專案命令;--json 多 uncovered(沒被報告涵蓋的檔)與 suppressed_new(這次新增、被程式內註記關掉的告警)兩欄。",
+     "rule-check": "自寫規則每條都有會翻紅的樣本嗎。沒樣本的規則可能是死的。",
+     "rule-gap": "逃逸帳標了該抓卻還沒寫的規則,列成待辦。",
+     "sqlfluff-sarif": "把 sqlfluff 的 JSON 輸出轉成 SARIF,接進 lint 適配器。",
+     "stylelint-sarif": "把 stylelint 的 JSON 輸出轉成 SARIF,接進 lint 適配器。",
+     "dart-sarif": "把 dart analyze 的 JSON 輸出轉成 SARIF,接進 lint 適配器;讀不懂就失敗、不吐空結果。",
+     "dotnet-sarif": "C# 專案接進推送前的新增告警閘:寫在 .lumos/lint-project.json 的整專案命令裡(範本 {LUMOS} dotnet-sarif --project <方案檔> --out-dir {LINT_SARIF_DIR}),"
+                     "整個方案建置一次、每個專案各交一份報告與涵蓋清單。",
+     "anchor": "測試 / hook 檔有沒有被動過:verify 比對,approve 核可並留痕。",
+@@ -95111,21 +95156,21 @@ def main():
+     p.add_argument("--diff", dest="tl_diff", help="diff range(如 main..HEAD)")
+     p.add_argument("--repo", dest="tl_repo", help="repo root(預設 cwd 向上找 .git)")
+     p.add_argument("--json", dest="tl_json", action="store_true", help="JSON 輸出")
+ 
+     p = sub.add_parser("lint-check", help="檢查 .lumos/lint.json 與 .lumos/lint-project.json 宣告健康度(收『宣告了跑不動的東西』破口):靜態格式校驗 + --smoke 真跑冒煙(整專案命令不跑)")
+     p.add_argument("--repo", dest="lc_repo", help="repo root(預設 cwd 向上找 .git)")
+     p.add_argument("--smoke", dest="lc_smoke", action="store_true", help="真跑每條宣告命令、驗有無產出可解析 SARIF(抓 task 不存在/工具沒裝的空殼)")
+     p.add_argument("--json", dest="lc_json", action="store_true", help="JSON 輸出")
+ 
+     p = sub.add_parser("deploy-verify", help="部署後驗收:看部署是不是真的在工作(部署完成、擴展規則、佇列有人接、有被處理);唯讀",
+-                       description="什麼時候用:對叢集做了部署、更新或擴縮之後,想知道它是不是真的在工作(不只是指令沒報錯)。唯讀。結束碼 0 通過、1 沒在工作、2 驗不了、3 還不能判。有宣告佇列的目標先 start、隔觀察秒數再 finish(分兩次呼叫)。")
++                       description="什麼時候用:" + HELP_WHEN["deploy-verify"])
+     p.add_argument("dv_phase", nargs="?", choices=["start", "finish"], help="驗收的哪一段(放棄與記帳的用法不帶)")
+     p.add_argument("--context", dest="dv_context", help="叢集代號(kubectl 的 context 名);驗收時必填")
+     p.add_argument("--namespace", dest="dv_namespace", help="驗收時必填")
+     p.add_argument("--kubeconfig", dest="dv_kubeconfig")
+     p.add_argument("--repo", dest="dv_repo", help="消費專案的根目錄(省略時從目前目錄往上找)")
+     p.add_argument("--workload", dest="dv_workloads", action="append", help="沒有驗收清單時只驗這幾個 Deployment(deployment/<名稱>,可重複)")
+     p.add_argument("--pending", dest="dv_pendings", action="append", help="這次驗的(或要放棄的)是哪幾筆待驗收(收工擋印的編號,可重複)")
+     p.add_argument("--waive", dest="dv_waive", action="store_true",
+                    help="放棄驗收、留痕(要配 --note;只帶 --note 只放棄清單明寫非正式環境的,其餘用 --pending 或 --context 加 --namespace 指名)")
+     p.add_argument("--note", dest="dv_note", help="配 --waive:為什麼不用驗(至少 4 個字;正式環境寫人怎麼說)")

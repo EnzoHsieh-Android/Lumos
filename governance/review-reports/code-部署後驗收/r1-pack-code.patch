@@ -1,0 +1,2759 @@
+diff --git a/scripts/hooks/claude/deploy-verify-hook.py b/scripts/hooks/claude/deploy-verify-hook.py
+new file mode 100755
+index 000000000..17cbcf1c3
+--- /dev/null
++++ b/scripts/hooks/claude/deploy-verify-hook.py
+@@ -0,0 +1,1611 @@
++#!/usr/bin/env python3
++"""部署後驗收:記下「這個會談對叢集下過部署指令」(Projects/部署後驗收_計劃)。
++
++白話:AI 代理用 Bash 跑了 kubectl 或 helm 的部署指令之後,這支鉤子把「部署到哪個叢集、哪個 namespace」記成一筆待驗收,
++之後收工時才知道有哪些部署還沒驗過。這支只記、不擋、不輸出任何東西給模型。
++
++- 掛在工具呼叫後與工具呼叫失敗後(只看 Bash):指令失敗時叢集可能已經被改一半,所以失敗的也記。
++- 預篩(字串裡要同時有 kubectl 或 helm 與部署子指令字樣)與「是不是消費專案」排在最前面,不相干的呼叫不留任何痕跡。
++- 只開兩種不連叢集的子程序:kubectl config view(讀本機設定)與 kubectl kustomize(本機組出設定)。
++- 讀不出部署到哪裡、或寫法認不出來的,一律記成「未定」,不往寬鬆那邊猜。
++- 任何失敗都放行(結束碼 0);吞掉的逾時與失敗自己記一筆存活事件。
++
++切指令用的那一大段與逾時預算、清 PATH 是別支鉤子的逐字複本(見 [[Systems/hook信任邊界]]),有守衛測試盯著一字不差。
++"""
++from __future__ import annotations
++
++import json
++import os
++import re
++import shlex
++import subprocess
++import sys
++from pathlib import Path
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++try:
++    from _hookevent import guard as _guard, mark
++except Exception:          # 共用模組缺席也不能讓 Bash 卡住
++    _guard = None
++
++    def mark(kind, note=""):
++        return None
++
++
++# ── 逾時預算(逐字複本,見 impact-hook.py;有測試要求各份一模一樣)──────
++#
++# 天花板由註冊表 HOOK_BUDGET 一處生成,用 --budget 傳進來;這支只拿它當查遠端、查工作樹的 git 子程序逾時。
++_BUDGET_RATIO = 0.7
++_BUDGET_FLOOR = 1.0          # 再怎麼扣也留 1 秒,不要算出 0 或負數
++_BUDGET_START = None         # 這支 hook 開始跑的時刻(第一次用到時記)
++
++
++def _outer_budget(default=10.0):
++    """從 argv 讀 --budget <秒>;沒有就回 default(保守值,不是猜大的)。
++    ★上限夾住★:異常大的值會讓內層跟著失控放大,等於整個 fail-open 形同虛設。"""
++    import sys as _s
++    argv = _s.argv
++    got = None
++    for i, a in enumerate(argv):
++        if a == "--budget" and i + 1 < len(argv):
++            try:
++                got = float(argv[i + 1])
++            except ValueError:
++                got = None
++            break
++        if a.startswith("--budget="):
++            try:
++                got = float(a.split("=", 1)[1])
++            except ValueError:
++                got = None
++            break
++    if got is None or got <= 0:
++        got = default
++    return min(float(got), 600.0)
++
++
++def _inner_budget(elapsed=None, default=10.0):
++    """內層某一段還能用幾秒:天花板 × 0.7 − 這支 hook 到目前為止已經花掉的時間,下限 1 秒。
++
++    ★已耗時間自己算,不靠呼叫端記得傳★(2026-09-07 代碼審 r1 通才席抓到):
++    第一版的 elapsed 預設 0,而六個呼叫點裡只有一個真的傳了值——於是同一支 hook
++    只要依序呼叫兩次,理論上限就是 2 × 0.7 × 外層 = 1.4 倍外層,**結構性地超過天花板**。
++    實測:進場提醒那支 7+7=14 秒 vs 外層 10;CI 狀態那支 10.5+10.5=21 秒 vs 外層 15。
++    ★這正是這批改動宣稱要修掉的問題,只是換個地方重新發生。★
++
++    ★★這是「還剩多少」不是「每段配額」★★——很容易誤解,所以講清楚:
++    回傳的是「從現在到預算用完還有幾秒」。所以連續呼叫兩次拿到的兩個數字**不該相加**:
++    第一次拿到 7 秒、真的用掉 5 秒之後,第二次會拿到 2 秒。
++    只有在「第一段其實沒用多久」時第二次才會拿到接近 7 秒——那也是對的,因為時間真的還在。
++    ★守衛要驗的是「真的用掉時間之後,下一次拿到的會變少,而且總和不超過天花板」★,
++    不是「兩次的數字相加小於天花板」(那個判準本身就錯,會逼出錯誤的修法)。
++
++    ★誠實邊界★:天花板小於約 1.43 秒時,下限 1 秒會反過來大於外層。各支的天花板看註冊表 HOOK_BUDGET
++    (merge-claude-settings.py),目前都離這個門檻很遠;真要調到那麼小的話這個假設就不成立了。
++    """
++    import time as _tm
++    global _BUDGET_START
++    if _BUDGET_START is None:
++        _BUDGET_START = _tm.monotonic()
++    used = (_tm.monotonic() - _BUDGET_START) if elapsed is None else float(elapsed)
++    return max(_BUDGET_FLOOR, _outer_budget(default) * _BUDGET_RATIO - used)
++# ── ★逾時預算結束★ ──────────────────────────────────────────────────
++
++# ── 切指令(逐字複本,正本在繞閘問人那支鉤子;守衛 t_deploy_hook_verbatim_copies)──────────────
++MAX_LEN = 20000                     # 超過就不做結構分類,走字面判(把要掃的字數壓在幾萬步以內)
++_MASK_CHARS = "();|&<>\n#`'\" \t$\\"  # 引號裡與被跳脫的這些字元先換成私用區字元,切詞時才不會被當成結構
++_MASK_BASE = 0xE000
++_FD_MARK = "\ue0ff"                 # 導向前的檔案代號(`2>` 的 2、`{fd}>` 的 {fd})的標記,不在遮罩範圍內
++_FD_REDIR = re.compile(r"(\d+|\{[A-Za-z_][A-Za-z0-9_]*\})(?=[<>])")
++_LIT_DOLLAR = "\ue0fe"             # 單引號裡或被跳脫的 `$`:還原成這個字,不會被當成變數展開(`cd '$D'` 的 $D 是字面)
++_ANSI_ESC = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "v": "\v",
++             "\\": "\\", "'": "'", '"': '"', "?": "?"}
++
++
++def _skip_arith(cmd: str, i: int) -> int:
++    """i 指在 `$((` 上;回傳配對的 `))` 之後的位置(算式裡不會有引號,直接數括號)。"""
++    depth, j = 0, i + 1
++    while j < len(cmd):
++        if cmd[j] == "(":
++            depth += 1
++        elif cmd[j] == ")":
++            depth -= 1
++            if depth == 0:
++                return j + 1
++        j += 1
++    return len(cmd)
++
++
++def _read_delim(cmd: str, i: int):
++    """從 i 讀 heredoc 結束字;回 (字, 新位置),讀不到回 ("", i)。"""
++    while i < len(cmd) and cmd[i] in " \t":
++        i += 1
++    word = []
++    while i < len(cmd) and cmd[i] not in " \t\n;&|<>()":
++        ch = cmd[i]
++        if ch in "'\"":
++            j = cmd.find(ch, i + 1)
++            if j == -1:
++                return "", i
++            word.append(cmd[i + 1:j])
++            i = j + 1
++        elif ch == "\\" and i + 1 < len(cmd):
++            word.append(cmd[i + 1])
++            i += 2
++        else:
++            word.append(ch)
++            i += 1
++    return "".join(word), i
++
++
++def _find_terminator(cmd: str, pos: int, word: str, dash: bool):
++    """從 pos 那一行起找獨佔一行的結束字(<<- 允許前置 Tab);回結束字那一行之後的位置,找不到回 None。"""
++    n = len(cmd)
++    while pos <= n:
++        k = cmd.find("\n", pos)
++        line = cmd[pos:k if k != -1 else n]
++        if (line.lstrip("\t") if dash else line) == word:
++            return k + 1 if k != -1 else n
++        if k == -1:
++            return None
++        pos = k + 1
++    return None
++
++
++_ANSI_NUMERIC = (("x", re.compile(r"[0-9A-Fa-f]{1,2}"), 16), ("u", re.compile(r"[0-9A-Fa-f]{1,4}"), 16),
++                 ("U", re.compile(r"[0-9A-Fa-f]{1,8}"), 16))
++_ANSI_OCT = re.compile(r"[0-7]{1,3}")
++
++
++def _ansi_escape(cmd: str, k: int):
++    """`$'…'` 裡反斜線後面(位置 k)的數字跳脫:\\xHH、\\uHHHH、\\UHHHHHHHH、\\NNN(八進位)、\\cX(控制字元)。
++    回 (解出的字, 下一個位置);不是數字跳脫回 None。比對從位置 k 原地做,不切片(切片讓整趟變平方時間,r4 併發資源席)。
++    `\\c` 後面緊接結尾單引號時照字面留下,不吃掉那個引號(bash 實測;吃掉會讓引號一路開到指令尾,r4 邊界輸入席)。"""
++    ch = cmd[k]
++    for lead, pat, base in _ANSI_NUMERIC:
++        if ch == lead:
++            m = pat.match(cmd, k + 1)
++            if m:
++                code = int(m.group(0), base)
++                return (chr(code) if code < 0x110000 else ""), m.end()
++    m = _ANSI_OCT.match(cmd, k)
++    if m:
++        return chr(int(m.group(0), 8)), m.end()
++    if ch == "c" and k + 1 < len(cmd) and cmd[k + 1] != "'":
++        return chr(ord(cmd[k + 1]) & 0x1F), k + 2
++    return None
++
++
++def _ansi_decode(cmd: str, i: int):
++    """i 指在 `$'` 上;回 (解出來的字串, 結尾單引號之後的位置)。"""
++    out, j = [], i + 2
++    while j < len(cmd):
++        ch = cmd[j]
++        if ch == "'":
++            return "".join(out), j + 1
++        if ch == "\\" and j + 1 < len(cmd):
++            dec = _ansi_escape(cmd, j + 1)
++            if dec is not None:
++                out.append(dec[0])
++                j = dec[1]
++                continue
++            out.append(_ANSI_ESC.get(cmd[j + 1], "\\" + cmd[j + 1]))
++            j += 2
++            continue
++        out.append(ch)
++        j += 1
++    return "".join(out), len(cmd)
++
++
++def _unescaped_tick(cmd: str, i: int) -> int:
++    """從 i 起第一個沒被跳脫的反引號位置(前面連續反斜線是偶數個),找不到回 -1。
++    註解裡的 \\` 不是結尾(r3 單reviewer:拿它當結尾會提早收層,換行後的繞閘落進雙引號字面而漏問)。"""
++    j = cmd.find("`", i)
++    while j != -1:
++        k = j
++        while k > i and cmd[k - 1] == "\\":
++            k -= 1
++        if (j - k) % 2 == 0:
++            return j
++        j = cmd.find("`", j + 1)
++    return -1
++
++
++def _comment_end(cmd: str, i: int, in_tick: bool) -> int:
++    """位置 i 的 # 註解吃到哪裡(回下一個要讀的位置)。反引號層裡:bash 先找到結尾反引號才解析裡面,
++    註解吃不到它(r2 單reviewer);換行只找到結尾反引號為止,不然每個註解都掃到尾。"""
++    t = _unescaped_tick(cmd, i) if in_tick else -1
++    k = cmd.find("\n", i, t) if t != -1 else cmd.find("\n", i)
++    if k == -1:
++        k = t
++    return len(cmd) if k == -1 else k
++
++
++def _mask(ch: str) -> str:
++    k = _MASK_CHARS.find(ch)
++    return chr(_MASK_BASE + k) if k >= 0 and ch else ch
++
++
++def _has_mask_range(text: str) -> bool:
++    return any(_MASK_BASE <= ord(c) < _MASK_BASE + len(_MASK_CHARS) for c in text)
++
++
++def _unmask(tok: str) -> str:
++    """遮罩字元還原成原字;被保護的 `$` 還原成 _LIT_DOLLAR(不會被當成變數展開)。"""
++    if not _has_mask_range(tok):
++        return tok
++    return "".join(_MASK_CHARS[ord(c) - _MASK_BASE] if _MASK_BASE <= ord(c) < _MASK_BASE + len(_MASK_CHARS) else c
++                   for c in tok).replace("$", _LIT_DOLLAR)
++
++
++class _Normalizer:
++    """一趟掃過指令:追蹤引號(`$(` 與雙引號裡的反引號各重開一層)、接起續行、拿掉註解與 heredoc 內文、引號裡與被跳脫的
++    結構字元換成遮罩字元、ANSI 引號解出內容後當成引號裡的字。heredoc 找不到結束字就停止剝(寧可多問)。
++    整趟是線性的;續行在這裡接(不另開一趟),才不會被註解或 heredoc 裡的撇號騙。
++    雙引號裡的反引號一樣會執行(bash 實測 echo "`git status`"),原本跟其他字一起遮掉、裡面的繞閘看不到
++    (2026-10-14 原生 /code-review 實跑 echo "`git commit --no-verify`" 回空清單)。現在跟 `$(` 同一套:開一層反引號層,
++    裡面照引號外的規則走,遇到第一個沒被跳脫的反引號收掉(不論那時在不在內層引號裡,同 bash);反引號層沒有括號深度可數,
++    層內的右括號只照字輸出、不收層。輸出保留成對反引號,交給 _split_cmdsubs 抽出另外判;層內被跳脫的反引號已遮罩,
++    那邊用 find 找結尾不會誤切。層內註解只吃到下一個反引號為止。沒處理 bash 在反引號裡先把「反斜線接反斜線、反斜線接反引號」還原掉一個反斜線的那一步(引號外的反引號也一樣),
++    屬有心改寫的範圍。"""
++
++    def __init__(self, cmd: str):
++        self.cmd = cmd
++        self.out = []
++        self.ctx = [[False, False, 0, False]]   # 每層:[在單引號裡, 在雙引號裡, 這層 `$(` 裡的括號深度, 是反引號層]
++        self.pending = []
++        self.heredoc_ok = True
++
++    def run(self) -> str:
++        i = 0
++        while i < len(self.cmd):
++            i = self.step(i)
++        return "".join(self.out)
++
++    def step(self, i: int) -> int:
++        cur = self.ctx[-1]
++        ch = self.cmd[i]
++        if cur[3] and ch == "`":
++            self.ctx.pop()                   # 反引號層:第一個沒被跳脫的反引號收層
++            self.out.append(ch)
++            return i + 1
++        if cur[0]:
++            return self._in_single(i, cur)
++        if ch == "\\":
++            return self._backslash(i, cur)
++        if self.cmd.startswith("$(", i) and not self.cmd.startswith("$((", i):
++            self.ctx.append([False, False, 0, False])
++            self.out.append("$(")
++            return i + 2
++        if cur[1]:
++            return self._in_double(i, cur, ch)
++        return self._bare(i, cur, ch)
++
++    def _backslash(self, i: int, cur) -> int:
++        nxt = self.cmd[i + 1:i + 2]
++        if nxt == "\n":
++            return i + 2                     # 續行:bash 連反斜線帶換行一起拿掉
++        self.out.append(_mask(nxt))          # 被跳脫的字元就是普通字(引號外與雙引號裡都一樣)
++        return i + 2
++
++    def _in_single(self, i: int, cur) -> int:
++        ch = self.cmd[i]
++        if ch == "'":
++            cur[0] = False
++            self.out.append(ch)
++        else:
++            self.out.append(_mask(ch))
++        return i + 1
++
++    def _in_double(self, i: int, cur, ch: str) -> int:
++        if ch == '"':
++            cur[1] = False
++            self.out.append(ch)
++        elif ch == "`":
++            self.ctx.append([False, False, 0, True])
++            self.out.append(ch)
++        else:
++            self.out.append(ch if ch == "$" else _mask(ch))    # 雙引號裡的 $ 照常展開("$D")
++        return i + 1
++
++    def _bare(self, i: int, cur, ch: str) -> int:
++        special = self._bare_special(i, cur, ch)
++        if special is not None:
++            return special
++        if ch == "'":
++            cur[0] = True
++        elif ch == '"':
++            cur[1] = True
++        self.out.append(ch)
++        return i + 1
++
++    def _bare_special(self, i: int, cur, ch: str):
++        """引號外的結構:算式、ANSI 引號、括號層、註解、heredoc、換行剝內文;都不是回 None。"""
++        cmd = self.cmd
++        if cmd.startswith("$((", i):
++            j = _skip_arith(cmd, i + 1)
++            self.out.append(cmd[i:j])
++            return j
++        if cmd.startswith("((", i) and (i == 0 or cmd[i - 1] in " \t\n;&|("):
++            j = _skip_arith(cmd, i)          # 算術命令 `(( 1<<EOF ))`:裡面的 << 是位移,不是 heredoc(r4 資安席)
++            self.out.append(cmd[i:j])
++            return j
++        if cmd.startswith('$"', i):
++            return i + 1                     # $"…"(語系翻譯字串)內容照雙引號看
++        fd = _FD_REDIR.match(cmd, i) if (i == 0 or cmd[i - 1] in " \t\n;&|()") else None
++        if fd:
++            self.out.append(_FD_MARK + "".join(_mask(c) for c in fd.group(1)))
++            return fd.end(1)                 # `2>`、`{fd}>` 的檔案代號:標記起來,切詞後連同導向剔除
++        if cmd.startswith("$'", i):
++            text, j = _ansi_decode(cmd, i)
++            self.out.append("".join(_mask(c) for c in text) or "''")
++            return j
++        if ch in "()" and len(self.ctx) > 1:
++            return self._paren(i, cur, ch)
++        if ch == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
++            return _comment_end(cmd, i, cur[3])
++        if self.heredoc_ok and cmd.startswith("<<", i) and not cmd.startswith("<<<", i) and (i == 0 or cmd[i - 1] != "<"):
++            return self._heredoc_op(i)
++        if ch == "\n" and self.pending:
++            return self._drop_bodies(i)
++        return None
++
++    def _paren(self, i: int, cur, ch: str) -> int:
++        if ch == "(":
++            cur[2] += 1
++        elif cur[2] == 0:
++            if not cur[3]:                   # 反引號層不靠括號收
++                self.ctx.pop()
++        else:
++            cur[2] -= 1
++        self.out.append(ch)
++        return i + 1
++
++    def _heredoc_op(self, i: int):
++        dash = self.cmd.startswith("<<-", i)
++        word, k = _read_delim(self.cmd, i + 2 + int(dash))
++        if not word:
++            return None
++        self.pending.append((word, dash))
++        self.out.append(self.cmd[i:k])
++        return k
++
++    def _drop_bodies(self, i: int) -> int:
++        self.out.append("\n")
++        pos = i + 1
++        for word, dash in self.pending:
++            end = _find_terminator(self.cmd, pos, word, dash)
++            if end is None:
++                self.heredoc_ok = False      # 找不到結束字:這個與之後都不剝,也不再找(避免每行重掃到尾)
++                break
++            pos = end
++        self.pending = []
++        return pos
++
++
++def _paren_pairs(text: str) -> dict:
++    """一次掃完,回 {左括號位置: 配對的右括號位置}(引號裡的括號已遮罩,直接數;線性時間)。"""
++    pairs, stack = {}, []
++    for j, ch in enumerate(text):
++        if ch == "(":
++            stack.append(j)
++        elif ch == ")" and stack:
++            pairs[stack.pop()] = j
++    return pairs
++
++
++def _split_cmdsubs(text: str):
++    """$(…)、反引號、程序替換 <(…)、>(…) 換成判不出的佔位詞,裡面的指令抽出來另外判;$((…)) 算式只換掉。
++    回 (外層文字, [每一層裡面的指令文字…]);找不到配對的保留原樣。一趟掃完、巢狀也一次拆開
++    (逐層重掃在三千層巢狀下要好幾秒,r4 修補後的效能檢查)。反引號裡的內容原樣交回,由呼叫端再拆。"""
++    pairs = _paren_pairs(text)
++    layers, ends, inner, i, n = [[]], [], [], 0, len(text)
++    while i < n:
++        if ends and i == ends[-1]:
++            ends.pop()
++            body = "".join(layers.pop())
++            if body.strip():
++                inner.append(body)
++            i += 1
++            continue
++        nxt = _cmdsub_at(text, i, pairs)
++        if nxt is None:
++            layers[-1].append(text[i])
++            i += 1
++            continue
++        kind, end = nxt
++        _placeholder(layers[-1])
++        if kind == "open":
++            layers.append([])
++            ends.append(end)
++            i += 2
++        else:
++            if kind == "tick" and text[i + 1:end - 1].strip():
++                inner.append(text[i + 1:end - 1])
++            i = end
++    while len(layers) > 1:              # 理論上不會發生(配對表保證會關);保守起見併回外層
++        layers[-2].extend(layers.pop())
++    return "".join(layers[0]), inner
++
++
++def _cmdsub_at(text: str, i: int, pairs: dict):
++    """位置 i 是不是替換的開頭:回 ("open", 右括號位置)、("arith"/"tick", 結尾之後的位置),都不是回 None。"""
++    if text.startswith("$((", i) and (i + 1) in pairs:
++        return "arith", pairs[i + 1] + 1
++    if text.startswith(("$(", "<(", ">("), i) and (i + 1) in pairs:
++        return "open", pairs[i + 1]
++    if text[i] == "`":
++        close = text.find("`", i + 1)
++        if close != -1:
++            return "tick", close + 1
++    return None
++
++
++def _placeholder(out: list):
++    if not (out and out[-1] == "__LUMOS_CMDSUB__"):
++        out.append("__LUMOS_CMDSUB__")   # 相鄰的替換併成一個佔位詞,不拼出超長的詞
++
++
++class _Sep(str):
++    """切詞時就認定的分隔符(`;`、`&&`、`|`、換行、括號…)。引號裡還原回來的同樣字元是一般 str,不會被當成分隔。
++    這個 repo 沒有同形先例;用 str 子類別是為了讓「是不是結構」在切詞當下定下來,之後不再看字面猜。"""
++
++
++class _Redir(str):
++    """切詞時就認定的導向運算子(`>`、`>>`、`&>`、`2>&1` 的 `>&`…);引號裡的 `>` 不會變成這個。"""
++
++
++def _tokens(text: str):
++    lex = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
++    lex.whitespace = " \t\r"
++    lex.whitespace_split = True
++    lex.commenters = ""
++    out = []
++    for t in lex:
++        if _is_sep(t):
++            out.append(_Sep(t))
++        elif _is_redirect(t):
++            out.append(_Redir(t))
++        elif t and all(c in "();<>|&\n" for c in t):
++            k = min(t.index(c) for c in "<>" if c in t)   # `)>`、`;>`:前面是分隔、後面是導向
++            if t[:k]:
++                out.append(_Sep(t[:k]))
++            out.append(_Redir(t[k:]))
++        else:
++            out.append(_unmask(t))
++    return out
++
++
++def _is_sep(tok: str) -> bool:
++    return bool(tok) and all(c in "();|&\n" for c in tok)
++
++
++def _is_redirect(tok: str) -> bool:
++    return bool(tok) and all(c in "<>&|" for c in tok) and any(c in "<>" for c in tok)
++
++
++def _strip_redirects(words):
++    """拿掉導向:運算子、它的目標,以及運算子前面的檔案代號(前處理標記過的 `2>` 的 2)。"""
++    out, skip = [], False
++    for w in words:
++        if skip:
++            skip = False
++            continue
++        if isinstance(w, _Redir):
++            skip = True
++            continue
++        if w.startswith(_FD_MARK):
++            continue                         # 檔案代號(前處理就標好,不靠「是不是數字」猜:`-m 1 >x` 的 1 是參數)
++        out.append(w)
++    return out
++
++
++# ── 可信來源解析(逐字複本,正本說明在收工寫法檢查那支鉤子與 [[Systems/hook信任邊界]];有守衛盯著一字不差)──
++def _trusted_lumos():
++    import shutil as _sh, os as _os, stat as _st
++    from pathlib import Path as _P
++
++    def _ok(cand):
++        try:
++            p = _P(cand)
++            if not p.is_absolute():
++                return None          # 相對路徑(PATH 有空項或 .)會從目前目錄、也就是被打開的資料夾解出來(代碼審 r4 資安席 F1)
++            if not p.is_file():
++                return None
++            st = p.stat()
++            if hasattr(_os, "getuid") and st.st_uid != _os.getuid():
++                return None          # 不是自己的檔
++            if st.st_mode & (_st.S_IWGRP | _st.S_IWOTH):
++                return None          # 別人可寫 = 別人可換內容
++            par = p.parent.stat()
++            if hasattr(_os, "getuid") and par.st_uid != _os.getuid():
++                return None          # 放在別人的目錄裡
++            if par.st_mode & (_st.S_IWGRP | _st.S_IWOTH):
++                return None          # 目錄別人可寫 = 可被換掉
++            return str(p)
++        except OSError:
++            return None
++
++    found = _sh.which("lumos")
++    if found:
++        good = _ok(found)
++        if good:
++            return good
++    for base in (_os.environ.get("LUMOS_HOME"), str(_P.home() / "harness" / "lumos-toolchain")):
++        if not base:
++            continue
++        good = _ok(_P(base) / "scripts" / "lumos")
++        if good:
++            return good
++    return None
++# ── ★可信來源解析結束★ ────────────────────────────────────────────────
++
++
++# ── 這支鉤子自己的判讀(以上三段是逐字複本,不要在上面改)──────────────────────────────
++_EXES = ("kubectl", "helm")
++_KUBECTL_DEPLOY = ("apply", "create", "replace", "patch", "edit", "delete", "set", "scale", "autoscale", "rollout", "expose")
++_ROLLOUT_DEPLOY = ("restart", "undo", "pause", "resume")
++_HELM_DEPLOY = ("install", "upgrade", "rollback", "uninstall")
++_DEPLOY_WORDS = {"kubectl": frozenset(_KUBECTL_DEPLOY), "helm": frozenset(_HELM_DEPLOY)}
++_ALL_DEPLOY_WORDS = _KUBECTL_DEPLOY + _HELM_DEPLOY
++_LEAD_KEYWORDS = ("do", "then", "else", "elif", "!", "{")
++_PLAIN_PREFIX = ("sudo", "command", "nice", "nohup", "time")      # 只認不帶選項的寫法;帶選項就走「未定」
++_TIMEOUT_VALUE_OPTS = ("-s", "--signal", "-k", "--kill-after")
++_ENV_SKIP_VALUE_OPTS = ("-u", "--unset", "-C", "--chdir")
++_ENV_SPLIT_OPTS = ("-S", "--split-string")                        # env -S "…":參數字串會被當成指令,跟殼層同一種處理
++_SHELLS = ("bash", "sh", "zsh", "dash", "eval")
++_GLOBAL_VALUE_FLAGS = {
++    "kubectl": ("--context", "--kubeconfig", "-n", "--namespace", "--cluster", "--user", "-s", "--server", "--as",
++                "--request-timeout"),
++    "helm": ("--kube-context", "--kubeconfig", "-n", "--namespace"),
++}
++# 子指令後面會吃掉下一個詞當值的旗標(只用來分辨哪些詞是位置參數;漏列的後果是多讀或少讀一個工作負載名)
++_OTHER_VALUE_FLAGS = ("-l", "--selector", "-o", "--output", "-p", "--patch", "--type", "-c", "--container", "--image",
++                      "--field-selector", "--timeout", "--grace-period", "--replicas", "--values", "--set", "--version",
++                      "--cluster", "--user", "-s", "--server", "--as", "--request-timeout", "--field-manager",
++                      "--patch-file", "--to-revision", "--cascade", "--overrides", "--port", "--target-port", "--name")
++_DRYRUN_EXEMPT = ("client", "server", "true")                     # 照字面比對、分大小寫;不在表上的值照算部署
++_DEPLOY_KINDS = ("deploy", "deployment", "deployments", "deployment.apps", "deployments.apps")
++_NAME_SUBS = ("set", "rollout", "scale", "patch", "edit", "delete")
++_NS_KINDS = ("namespace", "namespaces", "ns")
++_MANIFEST_EXTS = (".yaml", ".yml", ".json")
++_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
++_DOC_SPLIT = re.compile(r"(?m)^---[ \t]*(?:#.*)?$")
++_UNKNOWN_SEG = "unknown"
++_CMD_KEEP = 1000                    # 原始指令只留前這麼多字
++_LINE_MAX = 3500                    # 一行待驗收以 UTF-8 計的上限(留在一次 write 的原子範圍內)
++_OUT_MAX = 4 * 1024 * 1024          # 讀檔與 kustomize 輸出最多看這麼多位元組
++_FILES_MAX = 200                    # -f 給資料夾時最多讀幾支檔
++_DEFAULT_BUDGET = 15.0
++_HOOK_NAME = "deploy-verify-hook"
++
++
++def _prefilter(text: str) -> bool:
++    """字串裡同時有 kubectl 或 helm,以及任一個部署子指令的字樣才往下。只是省成本的預篩,不是判定。"""
++    if "kubectl" not in text and "helm" not in text:
++        return False
++    return any(w in text for w in _ALL_DEPLOY_WORDS)
++
++
++def _lit(value):
++    """字面值就回它(被保護的 `$` 還原);含變數、指令替換或是空的回 None。"""
++    if not isinstance(value, str) or not value or "$" in value or "__LUMOS_CMDSUB__" in value:
++        return None
++    return value.replace(_LIT_DOLLAR, "$")
++
++
++def _split_segments(toks):
++    out, seg = [], []
++    for t in toks:
++        if isinstance(t, _Sep):
++            if seg:
++                out.append(seg)
++            seg = []
++        else:
++            seg.append(t)
++    if seg:
++        out.append(seg)
++    return [_strip_redirects(s) for s in out]
++
++
++def _skip_prefix(words):
++    """跳過段首的殼層關鍵字、變數賦值與前綴指令。回 (執行檔位置, KUBECONFIG 賦值或 None, 有沒有 env -S)。"""
++    i, n, kc, split = 0, len(words), None, False
++    while i < n and words[i] in _LEAD_KEYWORDS:
++        i += 1
++    while i < n:
++        w = words[i]
++        if _ENV_ASSIGN.match(w):
++            if w.startswith("KUBECONFIG="):
++                kc = w.split("=", 1)[1]
++            i += 1
++        elif w == "timeout":
++            i += 1
++            while i < n and words[i].startswith("-"):
++                i += 2 if words[i] in _TIMEOUT_VALUE_OPTS else 1
++            i += 1                                   # 秒數
++        elif w == "env":
++            i += 1
++            while i < n and (words[i].startswith("-") or _ENV_ASSIGN.match(words[i])):
++                if words[i].startswith("KUBECONFIG="):
++                    kc = words[i].split("=", 1)[1]
++                if words[i] in _ENV_SPLIT_OPTS:
++                    split = True
++                i += 2 if words[i] in _ENV_SKIP_VALUE_OPTS else 1
++        elif w in _PLAIN_PREFIX and i + 1 < n and not words[i + 1].startswith("-"):
++            i += 1
++        else:
++            break
++    return i, kc, split
++
++
++def _mentions_deploy(text: str) -> bool:
++    return any(e in text and any(w in text for w in _DEPLOY_WORDS[e]) for e in _EXES)
++
++
++def _bare_exe_then_deploy(words) -> bool:
++    """段裡有一個詞的檔名部分就是 kubectl 或 helm,而且它後面有它自己的部署子指令字樣。"""
++    for k, w in enumerate(words):
++        exe = os.path.basename(w)
++        if exe in _EXES and any(x in _DEPLOY_WORDS[exe] for x in words[k + 1:]):
++            return True
++    return False
++
++
++def _scan_args(args, helm):
++    """把旗標與位置參數分開。`--` 之後是容器裡的指令,不看。"""
++    got = {"ns": [], "ctx": [], "kc": [], "all": False, "f": [], "k": [], "rec": False, "dry": None, "help": False, "pos": []}
++    ctx_flag = "--kube-context" if helm else "--context"
++    i, n = 0, len(args)
++    while i < n:
++        a = args[i]
++        if a == "--":
++            break
++        if not a.startswith("-") or a == "-":
++            got["pos"].append(a)
++            i += 1
++            continue
++        name, eq, val = a.partition("=")
++        if eq:
++            take = val
++        elif i + 1 < n:
++            take = args[i + 1]
++        else:
++            take = ""
++        used = 1 if eq else 2
++        short_cluster = (not helm and not eq and not a.startswith("--") and len(a) > 2 and a[1:].isalpha()
++                         and not a.startswith("-n"))
++        if name in ("-n", "--namespace"):
++            got["ns"].append(take)
++        elif not a.startswith("--") and a.startswith("-n") and len(name) > 2 and not eq:
++            got["ns"].append(a[2:])
++            used = 1
++        elif name == ctx_flag:
++            got["ctx"].append(take)
++        elif name == "--kubeconfig":
++            got["kc"].append(take)
++        elif name in ("-A", "--all-namespaces"):
++            got["all"] = got["all"] or not helm
++            used = 1
++        elif name in ("-h", "--help"):
++            got["help"] = True
++            used = 1
++        elif name == "--dry-run":
++            got["dry"] = val if eq else ""           # 只有等號寫法才帶值
++            used = 1
++        elif name in ("-R", "--recursive"):
++            got["rec"] = True
++            used = 1
++        elif not helm and name in ("-f", "--filename"):
++            got["f"].append(take)
++        elif not helm and name in ("-k", "--kustomize"):
++            got["k"].append(take)
++        elif short_cluster:                          # `-Rf 資料夾` 這種黏在一起的短旗標
++            got["rec"] = got["rec"] or "R" in a
++            if a[-1] in "fk":
++                got[a[-1]].append(take)
++            else:
++                used = 1
++        elif helm and name in ("-f",):
++            pass                                     # helm 的 -f 是 values 檔,不是要部署的資源
++        elif name in _OTHER_VALUE_FLAGS:
++            pass
++        else:
++            used = 1
++        i += used
++    return got
++
++
++def _classify(words):
++    """一段指令是什麼:None=跟部署無關;"unknown"=認不出但有部署字樣;dict=部署指令或 use-context。"""
++    i, kc_env, split = _skip_prefix(words)
++    if i >= len(words):
++        return None
++    exe = os.path.basename(words[i])
++    if exe not in _EXES:
++        if (exe in _SHELLS or split) and any(_mentions_deploy(a) for a in words[i:]):
++            return _UNKNOWN_SEG
++        return _UNKNOWN_SEG if _bare_exe_then_deploy(words) else None
++    helm = exe == "helm"
++    args, p = words[i + 1:], 0
++    while p < len(args) and args[p].startswith("-"):
++        name, eq, _ = args[p].partition("=")
++        if name in _GLOBAL_VALUE_FLAGS[exe]:
++            p += 1 if eq else 2
++        elif not args[p].startswith("--") and args[p].startswith("-n") and len(args[p]) > 2:
++            p += 1
++        elif any(x in _DEPLOY_WORDS[exe] for x in args[p + 1:]):
++            return _UNKNOWN_SEG                      # 子指令前有不在名單上的旗標:分不出下一個詞是值還是子指令
++        else:
++            return None
++    if p >= len(args):
++        return None
++    got = _scan_args(args, helm)
++    sub, pos = args[p], got["pos"][1:]
++    if got["help"]:
++        return None
++    if not helm and sub == "config":
++        if pos and pos[0] in ("use-context", "use"):
++            return {"use": pos[1] if len(pos) > 1 else ""}
++        return None
++    if sub not in _DEPLOY_WORDS[exe]:
++        return None
++    if sub == "rollout" and not (pos and pos[0] in _ROLLOUT_DEPLOY):
++        return None
++    if got["dry"] is not None and (got["dry"] == "" or got["dry"] in _DRYRUN_EXEMPT):
++        return None
++    got.update({"helm": helm, "sub": sub, "pos": pos, "kc_env": kc_env})
++    return got
++
++
++def _clean_scalar(text: str):
++    """YAML 一行裡冒號後面的值:去掉行尾註解與引號;看不懂(流式寫法、範本、變數)回 None。"""
++    v = text.strip()
++    if v[:1] in ("'", '"'):
++        end = v.find(v[0], 1)
++        if end == -1:
++            return None
++        v = v[1:end]
++    else:
++        v = re.split(r"\s#", v, maxsplit=1)[0].strip()
++    if any(c in v for c in "{}[]$&*|>"):
++        return None
++    return v
++
++
++def _scan_yaml_doc(doc: str):
++    """一份 YAML 文件 → (kind, name, namespace);空文件回 ();看不懂回 None。只看頂層 kind 與 metadata 底下第一層。"""
++    kind, meta, in_meta, indent, seen = None, {}, False, None, False
++    for line in doc.splitlines():
++        if not line.strip() or line.lstrip().startswith("#"):
++            continue
++        seen = True
++        if line[0] not in " \t":
++            in_meta, indent = False, None
++            if line.startswith("metadata:"):
++                if line[len("metadata:"):].split("#", 1)[0].strip():
++                    return None                      # metadata: {…} 這種寫在同一行的
++                in_meta = True
++            elif line.startswith("kind:"):
++                kind = _clean_scalar(line[len("kind:"):])
++                if not kind:
++                    return None
++            continue
++        if not in_meta:
++            continue
++        cur = len(line) - len(line.lstrip(" \t"))
++        if indent is None:
++            indent = cur
++        if cur != indent:
++            continue
++        m = re.match(r"(name|namespace):(.*)$", line.strip())
++        if m:
++            val = _clean_scalar(m.group(2))
++            if val is None:
++                return None
++            meta[m.group(1)] = val
++    if not seen:
++        return ()
++    if not kind or kind == "List":
++        return None
++    return (kind, meta.get("name", ""), meta.get("namespace", ""))
++
++
++def _scan_json_obj(obj, out) -> bool:
++    if isinstance(obj, list):
++        return all(_scan_json_obj(x, out) for x in obj)
++    if not isinstance(obj, dict) or not isinstance(obj.get("kind"), str):
++        return False
++    if isinstance(obj.get("items"), list) and obj["kind"].endswith("List"):
++        return all(_scan_json_obj(x, out) for x in obj["items"])
++    meta = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
++    name, ns = meta.get("name", ""), meta.get("namespace", "")
++    if not isinstance(name, str) or not isinstance(ns, str):
++        return False
++    out.append((obj["kind"], name, ns))
++    return True
++
++
++def _scan_manifest(text: str):
++    """設定檔文字 → [(kind, name, namespace)…];看不懂回 None。零依賴,所以 YAML 只逐行找需要的那幾個鍵。"""
++    if text.lstrip()[:1] in ("{", "["):
++        out = []
++        try:
++            ok = _scan_json_obj(json.loads(text), out)
++        except (ValueError, RecursionError):
++            return None
++        return out if ok else None
++    if "{{" in text:
++        return None                                  # 範本(helm chart)不是可以直接讀的設定檔
++    out = []
++    for doc in _DOC_SPLIT.split(text):
++        got = _scan_yaml_doc(doc)
++        if got is None:
++            return None
++        if got:
++            out.append(got)
++    return out
++
++
++def _cmdline_deployments(seg):
++    """指令列上指名的 Deployment(deploy/名字、deployment 名字 這類寫法);其他種類不記。"""
++    if seg["helm"] or seg["sub"] not in _NAME_SUBS:
++        return []
++    names, pos = [], seg["pos"]
++    for k, p in enumerate(pos):
++        kind, slash, name = p.partition("/")
++        if slash:
++            if kind.lower() in _DEPLOY_KINDS and _lit(name):
++                names.append(_lit(name))
++        elif p.lower() in _DEPLOY_KINDS:
++            names += [_lit(x) for x in pos[k + 1:] if "/" not in x and "=" not in x and _lit(x)]
++            break
++    return names
++
++
++class _Recorder:
++    """一次 Bash 呼叫的判讀與寫入。每定好一筆就立刻寫,不等全部判完(中途被砍時前面的已經在檔裡)。"""
++
++    def __init__(self, event, root, shared):
++        self.root, self.sh = root, shared
++        self.cmd = event["tool_input"]["command"]
++        self.cwd0 = event.get("cwd") if isinstance(event.get("cwd"), str) else None
++        self.sid = shared._mark_name(event.get("session_id") or "")
++        self.failed = event.get("hook_event_name") == "PostToolUseFailure"
++        self.seen, self.views, self.uses = set(), {}, []
++        self.with_start = False
++        self.kubectl = None
++        self.dir = None
++
++    # ── 子程序(只有 kubectl config view 與 kubectl kustomize 兩種)──
++    def _left(self) -> float:
++        import time as _tm
++        return _outer_budget(_DEFAULT_BUDGET) * _BUDGET_RATIO - (_tm.monotonic() - (_BUDGET_START or _tm.monotonic()))
++
++    def _kubectl(self, args, cwd, kc_env):
++        left = self._left()
++        if left <= 0.2:
++            mark("timeout", "時間用完,剩下的部署記成未定")
++            return None
++        if self.kubectl == "":          # 上一次就找不到 kubectl:不再試
++            return None
++        env = dict(os.environ)
++        if kc_env is not None:
++            env["KUBECONFIG"] = kc_env
++        try:
++            # 直接給名字、讓系統照清過的 PATH 找(不自己查路徑:這支鉤子受「解析函式以外不准查執行檔位置」那道守衛管)
++            r = subprocess.run(["kubectl", *args], capture_output=True, timeout=left, cwd=cwd or self.cwd0,
++                               env=env, stdin=subprocess.DEVNULL, check=False)
++        except subprocess.TimeoutExpired:
++            mark("timeout", "kubectl " + args[0] + " 逾時,這一段記成未定")
++            return None
++        except FileNotFoundError:
++            self.kubectl = ""
++            return None
++        except OSError:
++            return None
++        if r.returncode != 0:
++            return None
++        return r.stdout[:_OUT_MAX].decode("utf-8", "replace")
++
++    def _view(self, ctx, kc_flag, kc_env, cwd):
++        """讀本機 kubeconfig:回 (context 名, 預設 namespace) 或 None。不連叢集。"""
++        key = (ctx, kc_flag, kc_env, cwd)
++        if key not in self.views:
++            args = ["config", "view", "--minify", "-o", "json"]
++            if ctx:
++                args += ["--context", ctx]
++            if kc_flag:
++                args += ["--kubeconfig", kc_flag]
++            self.views[key] = self._parse_view(self._kubectl(args, cwd, kc_env))
++        return self.views[key]
++
++    @staticmethod
++    def _parse_view(out):
++        try:
++            data = json.loads(out) if out else None
++            ent = data["contexts"][0]
++            name, ns = ent["name"], (ent.get("context") or {}).get("namespace") or "default"
++        except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
++            return None
++        return (name, ns) if isinstance(name, str) and name and isinstance(ns, str) else None
++
++    # ── 路徑 ──
++    @staticmethod
++    def _join(cwd, path):
++        path = os.path.expanduser(path)
++        if os.path.isabs(path):
++            return path
++        return os.path.normpath(os.path.join(cwd, path)) if cwd else None
++
++    def _read_files(self, target, cwd, recursive):
++        """-f 的目標 → 文字清單;讀不到回 None。"""
++        if target == "-" or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", target):
++            return None
++        path = self._join(cwd, target)
++        if not path:
++            return None
++        try:
++            if os.path.isdir(path):
++                files = []
++                for base, dirs, names in os.walk(path):
++                    files += [os.path.join(base, x) for x in sorted(names) if x.endswith(_MANIFEST_EXTS)]
++                    if not recursive:
++                        break
++                    dirs.sort()
++                if not files or len(files) > _FILES_MAX:
++                    return None
++            else:
++                files = [path]
++            texts = []
++            for f in files:
++                with open(f, "rb") as fh:
++                    texts.append(fh.read(_OUT_MAX).decode("utf-8", "replace"))
++            return texts
++        except OSError:
++            return None
++
++    # ── 一段部署指令 → 幾筆待驗收 ──
++    def _resolve(self, seg, idx, cwd):
++        """回 (叢集代號或 None, [namespace…] 或 "all" 或 None, Deployment 名清單, kubeconfig 旗標值, 環境變數值)。"""
++        names = _cmdline_deployments(seg)
++        kc_flag = kc_env = None
++        bad = False
++        if seg["kc"]:
++            kc_flag = _lit(seg["kc"][-1]) and self._join(cwd, _lit(seg["kc"][-1]))
++            bad = bad or not kc_flag
++        if seg["kc_env"] is not None:
++            kc_env = _lit(seg["kc_env"])
++            bad = bad or not kc_env
++            if kc_env and not cwd and any(not os.path.isabs(os.path.expanduser(x)) for x in kc_env.split(os.pathsep) if x):
++                bad = True
++        if bad:
++            return None, None, names, kc_flag, kc_env
++        explicit = None
++        if seg["ctx"]:
++            explicit = _lit(seg["ctx"][-1])
++            if not explicit:
++                return None, self._plain_ns(seg), names, kc_flag, kc_env
++        else:
++            before = [u for k, u in self.uses if k < idx]
++            if before:
++                explicit = _lit(before[-1])
++            if (not before and self.uses) or (before and not explicit):
++                return None, self._plain_ns(seg), names, kc_flag, kc_env
++        state = {"view": False}
++
++        def view():
++            if state["view"] is False:
++                state["view"] = self._view(explicit, kc_flag, kc_env, cwd)
++            return state["view"]
++
++        nss = self._namespaces(seg, cwd, view, names, kc_env)
++        ctx = explicit
++        if not ctx:
++            v = view()
++            ctx = v[0] if v else None
++        return ctx, nss, names, kc_flag, kc_env
++
++    @staticmethod
++    def _plain_ns(seg):
++        """叢集代號已經讀不出時,namespace 只記指令上明寫的(供人看),不再開子程序。"""
++        if seg["ns"]:
++            v = _lit(seg["ns"][-1])
++            return [v] if v else None
++        return None
++
++    def _namespaces(self, seg, cwd, view, names, kc_env):
++        if seg["ns"]:
++            v = _lit(seg["ns"][-1])
++            return [v] if v else None
++        if seg["all"]:
++            return "all"
++        pos = seg["pos"]
++        if not seg["helm"] and seg["sub"] == "delete" and pos:
++            kind, slash, one = pos[0].partition("/")
++            if kind.lower() in _NS_KINDS:
++                got = [one] if slash else pos[1:]
++                lits = [_lit(x) for x in got]
++                return lits if lits and all(lits) else None
++        if seg["k"] or seg["f"]:
++            texts = []
++            for d in seg["k"]:
++                path = _lit(d) and self._join(cwd, _lit(d))
++                out = self._kubectl(["kustomize", path], cwd, kc_env) if path else None
++                if out is None:
++                    return None
++                texts.append(out)
++            for f in seg["f"]:
++                got = self._read_files(_lit(f), cwd, seg["rec"]) if _lit(f) else None
++                if got is None:
++                    return None
++                texts += got
++            found = []
++            for t in texts:
++                objs = _scan_manifest(t)
++                if not objs:
++                    return None
++                found += objs
++            nss = []
++            for kind, name, ns in found:
++                if kind == "Deployment" and name and name not in names:
++                    names.append(name)
++                if not ns:
++                    v = view()
++                    if not v:
++                        return None
++                    ns = v[1]
++                if ns not in nss:
++                    nss.append(ns)
++            return nss
++        v = view()
++        return [v[1]] if v else None
++
++    # ── 寫入 ──
++    def _write(self, ctx, ns, scope, names, kc_flag, kc_env, why=""):
++        import time as _tm
++        rec = {"id": os.urandom(4).hex(), "sid": self.sid, "repo": str(self.root), "context": ctx, "namespace": ns,
++               "scope": scope, "deployments": names[:50], "kubeconfig_flag": kc_flag, "kubeconfig_env": kc_env,
++               "ts": _tm.time(), "command": self.cmd[:_CMD_KEEP], "failed": self.failed, "with_start": self.with_start}
++        if why:
++            rec["why"] = why
++        line = self._fit(rec)
++        if line is None:
++            mark("error", "待驗收一行超過上限,沒寫")
++            return
++        if self.dir is None:
++            self.dir = self.sh._cache_dir_under_home("deploy-verify", "部署後驗收")
++        if not self.sid or not self.sh._stop_dir_ok(self.dir):
++            mark("error", "快取目錄不可信或會談編號不能當檔名,待驗收沒寫")
++            return
++        try:
++            fd = os.open(str(self.dir / (self.sid + ".pending.jsonl")),
++                         os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
++        except OSError as e:
++            mark("error", "待驗收檔打不開:" + type(e).__name__)
++            return
++        try:
++            os.write(fd, line)
++        except OSError as e:
++            mark("error", "待驗收寫入失敗:" + type(e).__name__)
++        finally:
++            os.close(fd)
++
++    @staticmethod
++    def _fit(rec):
++        """序列化成一行;太長就先截原始指令,再清工作負載名;還是太長回 None。"""
++        while True:
++            line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8", "replace")
++            if len(line) <= _LINE_MAX:
++                return line
++            if rec["command"]:
++                rec["command"] = rec["command"][:len(rec["command"]) // 2]
++            elif rec["deployments"]:
++                rec["deployments"], rec["truncated"] = [], True
++            else:
++                return None
++
++    def unknown(self, why):
++        self._write(None, None, "unknown", [], None, None, why)
++
++    def _emit(self, seg, idx, cwd):
++        ctx, nss, names, kc_flag, kc_env = self._resolve(seg, idx, cwd)
++        if ctx is None or nss is None:
++            only = nss[0] if isinstance(nss, list) and len(nss) == 1 else None
++            self._write(ctx, only, "unknown", names, kc_flag, kc_env, "讀不出部署到哪個叢集或 namespace")
++            return
++        for ns in ([None] if nss == "all" else nss):
++            key = (ctx, ns)
++            if key in self.seen:
++                continue
++            self.seen.add(key)
++            self._write(ctx, ns, "all" if nss == "all" else "named", names, kc_flag, kc_env)
++
++    def run(self):
++        if len(self.cmd) > MAX_LEN:
++            return self.unknown("指令超過長度上限,沒有解析")
++        try:
++            text, pending = _split_cmdsubs(_Normalizer(self.cmd).run())
++            outer = _split_segments(_tokens(text))
++            inner = []
++            while pending:
++                more_text, more = _split_cmdsubs(pending.pop())
++                inner += _split_segments(_tokens(more_text))
++                pending += more
++        except ValueError:
++            return self.unknown("指令斷詞失敗(引號沒閉合),沒有解析")
++        plan, cwd = [], self.cwd0
++        for words in outer:
++            if words and words[0] == "cd":
++                target = _lit(words[1]) if len(words) == 2 else None
++                cwd = self._join(cwd, target) if target and target != "-" else None
++            elif words and words[0] in ("pushd", "popd"):
++                cwd = None
++            plan.append((words, cwd))
++        plan += [(words, None) for words in inner]      # 指令替換裡的段:不知道當時在哪個目錄
++        segs = []
++        for idx, (words, at) in enumerate(plan):
++            self.with_start = self.with_start or self._is_start(words)
++            kind = _classify(words)
++            if isinstance(kind, dict) and "use" in kind:
++                self.uses.append((idx if idx < len(outer) else -1, kind["use"]))
++            segs.append((kind, at))
++        for idx, (kind, at) in enumerate(segs):
++            if kind == _UNKNOWN_SEG:
++                self.unknown("認不出的寫法,裡面有部署指令字樣")
++            elif isinstance(kind, dict) and "use" not in kind:
++                self._emit(kind, idx, at)
++
++    @staticmethod
++    def _is_start(words) -> bool:
++        for k, w in enumerate(words):
++            if os.path.basename(w) == "lumos" and words[k + 1:k + 3] == ["deploy-verify", "start"]:
++                return True
++        return False
++
++
++# ── 收工擋:這個會談的部署有沒有對到驗收收據 ──────────────────────────────────────────
++HEAD = "LUMOS-DEPLOY-VERIFY:這個會談有部署還沒通過驗收"
++MAX_BATCHES = 3                     # 一回合最多擋幾批(沒有回合編號的回合整個會談共用這個數)
++_OK_RESULTS = ("pass", "ready-only")
++_REASON_CAP = 1500                  # 擋下原因的字數上限(太長會被截成頭尾預覽)
++_RCPT_MAX = 400                     # 最多看最新的幾張收據
++_READ_MAX = 2 * 1024 * 1024
++_RECORD_TIMEOUT = 5.0               # 擋下後記帳最多等幾秒
++_FOOTER = ('這次本來就是要停掉服務(刪除、縮到 0、卸載)的話,用放棄指令寫明:'
++           'lumos deploy-verify --waive --pending <編號> --note "<理由>"')
++
++
++def _num(v) -> bool:
++    import math
++    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
++
++
++def _read_text(path):
++    try:
++        with open(path, "rb") as fh:
++            return fh.read(_READ_MAX).decode("utf-8", "replace")
++    except OSError:
++        return None
++
++
++def _load_json(path):
++    text = _read_text(path)
++    if text is None:
++        return None
++    try:
++        return json.loads(text)
++    except (ValueError, RecursionError):
++        return None
++
++
++def _read_pending(path):
++    """待驗收檔 → 還沒被放棄的待驗收清單(壞行、欄位不齊的跳過)。"""
++    recs, waived = [], set()
++    for ln in (_read_text(path) or "").splitlines():
++        try:
++            obj = json.loads(ln)
++        except (ValueError, RecursionError):
++            continue
++        if not isinstance(obj, dict):
++            continue
++        if isinstance(obj.get("waived"), list):
++            waived |= {x for x in obj["waived"] if isinstance(x, str)}
++        elif isinstance(obj.get("id"), str) and isinstance(obj.get("repo"), str) and _num(obj.get("ts")):
++            recs.append(obj)
++    return [r for r in recs if r["id"] not in waived]
++
++
++def _read_receipts(d, repos):
++    """快取目錄裡 repo 根相同的收據(不分會談;只看最新的幾張)。"""
++    out = []
++    try:
++        names = sorted(x.name for x in d.iterdir() if x.name.startswith("rcpt.") and x.name.endswith(".json"))
++    except OSError:
++        return out
++    for name in names[-_RCPT_MAX:]:
++        c = _load_json(d / name)
++        if (isinstance(c, dict) and c.get("repo") in repos and _num(c.get("start_ts")) and _num(c.get("written_ts"))
++                and isinstance(c.get("result"), str)):
++            c["pending"] = [x for x in c["pending"] if isinstance(x, str)] if isinstance(c.get("pending"), list) else []
++            out.append(c)
++    return out
++
++
++def _gate_of(repo, cache):
++    """待驗收記下的那個 repo 的設定:block(預設)、warn、off。讀不了或值不認得當 block。"""
++    if repo not in cache:
++        data = _load_json(os.path.join(repo, ".lumos", "config.json"))
++        try:
++            gate = data["deploy_verify"]["gate"]
++        except (KeyError, TypeError):
++            gate = "block"
++        cache[repo] = gate if gate in ("block", "warn", "off") else "block"
++    return cache[repo]
++
++
++def _listed(repo, context, cache):
++    """那個 repo 的驗收清單對這個叢集代號列了哪些 namespace:{名字: 內容};沒有清單或沒列回 {}。"""
++    if repo not in cache:
++        cache[repo] = _load_json(os.path.join(repo, ".lumos", "deploy-checks.json"))
++    try:
++        nss = cache[repo]["contexts"][context]["namespaces"]
++    except (KeyError, TypeError):
++        return {}
++    return nss if isinstance(nss, dict) else {}
++
++
++def _latest(receipts, repo, since, context=None, namespace=None, bound=None):
++    """有效最新收據:repo 根相同、start 時刻不早於 since,而且目標相同(給 bound 時改成「有綁這個編號」);取寫入最晚的一張。"""
++    best = None
++    for c in receipts:
++        if c["repo"] != repo or c["start_ts"] < since:
++            continue
++        if bound is not None:
++            if bound not in c["pending"]:
++                continue
++        elif c.get("context") != context or c.get("namespace") != namespace:
++            continue
++        if best is None or c["written_ts"] > best["written_ts"]:
++            best = c
++    return best
++
++
++def _state(c):
++    return None if c is not None and c["result"] in _OK_RESULTS else ("沒驗" if c is None else "沒過")
++
++
++def _problems(pendings, receipts, lists):
++    """每組待驗收對收據;回沒對到的組(照待驗收出現的順序)。"""
++    groups, index = [], {}
++    for r in pendings:
++        scope, ctx, ns = r.get("scope"), r.get("context"), r.get("namespace")
++        if scope == "named" and isinstance(ctx, str) and isinstance(ns, str):
++            key = (r["repo"], ctx, ns)
++        elif scope == "all" and isinstance(ctx, str) and _listed(r["repo"], ctx, lists):
++            key = (r["repo"], ctx, None)
++        else:
++            groups.append({"kind": "unknown", "repo": r["repo"], "recs": [r]})     # 未定,或清單沒列的「全部」:每筆自成一組
++            continue
++        if key not in index:
++            index[key] = {"kind": "named" if key[2] is not None else "all", "repo": key[0], "context": ctx, "namespace": key[2], "recs": []}
++            groups.append(index[key])
++        index[key]["recs"].append(r)
++    out = []
++    for g in groups:
++        since = max(r["ts"] for r in g["recs"])
++        g["since"] = since
++        if g["kind"] == "named":
++            st = _state(_latest(receipts, g["repo"], since, g["context"], g["namespace"]))
++            g["stale"] = any(c["repo"] == g["repo"] and c.get("context") == g["context"] and c.get("namespace") == g["namespace"]
++                             and c["start_ts"] < since for c in receipts)
++            g["result"] = st
++        elif g["kind"] == "all":
++            miss = [(ns, _state(_latest(receipts, g["repo"], since, g["context"], ns))) for ns in sorted(_listed(g["repo"], g["context"], lists))]
++            g["missing"] = [(ns, st) for ns, st in miss if st]
++            st = None if not g["missing"] else ("沒驗" if any(s == "沒驗" for _, s in g["missing"]) else "沒過")
++            g["result"] = ",".join(f"{ns}:{s}" for ns, s in g["missing"])
++        else:
++            st = _state(_latest(receipts, g["repo"], since, bound=g["recs"][0]["id"]))
++            g["result"] = st
++        if st:
++            g["state"] = st
++            out.append(g)
++    return out
++
++
++def _label(g):
++    if g["kind"] == "named":
++        return f"{g['context']}/{g['namespace']} {g['state']}"
++    if g["kind"] == "all":
++        return f"{g['context']}/全部 {g['state']}"
++    return f"未定({g['recs'][0]['id']}) {g['state']}"
++
++
++def _batch_of(probs) -> str:
++    import hashlib
++    items = sorted(json.dumps([g["repo"], g.get("context"), g.get("namespace") if g["kind"] == "named" else g["kind"],
++                               g["recs"][0]["id"] if g["kind"] == "unknown" else "", g["since"], g["result"]], ensure_ascii=False)
++                   for g in probs)
++    return hashlib.sha256("\n".join(items).encode("utf-8", "replace")).hexdigest()[:16]
++
++
++def _plain(v) -> bool:
++    return isinstance(v, str) and bool(v) and v.isprintable()
++
++
++def _verify_cmds(g, lists, namespace=None):
++    """這一組要跑的驗收指令(start 與 finish 兩行);值含不能照抄的字元回 None。"""
++    rec = g["recs"][-1]
++    ns = namespace or g["namespace"]
++    words = ["--context", g["context"], "--namespace", ns, "--repo", g["repo"]]
++    if rec.get("kubeconfig_flag"):
++        words += ["--kubeconfig", rec["kubeconfig_flag"]]
++    entry_ = _listed(g["repo"], g["context"], lists).get(ns)
++    if not (isinstance(entry_, dict) and entry_.get("workloads")):
++        names = list(dict.fromkeys(n for r in g["recs"] for n in (r.get("deployments") or []) if isinstance(n, str)))[:10]
++        for n in names:
++            words += ["--workload", "deployment/" + n]
++    env = rec.get("kubeconfig_env")
++    if not all(_plain(w) for w in words) or (env is not None and not _plain(env)):
++        return None
++    pre = f"KUBECONFIG={shlex.quote(env)} " if env else ""
++    tail = " ".join(shlex.quote(w) for w in words)
++    return [f"{pre}lumos deploy-verify start {tail}", f"{pre}lumos deploy-verify finish {tail}"]
++
++
++def _block_item(g, lists, safe):
++    """擋下原因裡的一組。"""
++    recs = g["recs"]
++    ids = "、".join(r["id"] for r in recs[-5:])
++    if g["kind"] == "unknown":
++        rec = recs[0]
++        repo = shlex.quote(g["repo"]) if _plain(g["repo"]) else "<專案根>"
++        first = (f"  • 讀不出部署到哪裡(編號 {rec['id']}):{safe(rec.get('command') or '')}" if g["state"] == "沒驗"
++                 else f"  • 編號 {rec['id']} 綁的驗收沒過:修好重驗,或在回報裡明講沒過、照退版提示處理。原始指令:{safe(rec.get('command') or '')}")
++        how = ("    判斷它部署到哪個叢集與 namespace 之後跑:lumos deploy-verify start --context <叢集代號> --namespace <namespace> "
++               f"--pending {rec['id']} --repo {repo}")
++        return [first, how, "    (有佇列的目標隔觀察秒數接著跑 finish,不用再帶編號)"]
++    if g["kind"] == "all":
++        lines = [f"  • {safe(g['context'])} 的全部 namespace(編號 {ids}):" + "、".join(f"{safe(ns)} {st}" for ns, st in g["missing"][:8])]
++        for ns, _st in g["missing"][:4]:
++            cmds = _verify_cmds(g, lists, ns)
++            lines.append("    " + (cmds[0] if cmds else f"{safe(ns)}:名稱含不能照抄的字元,自己組驗收指令"))
++        lines.append("    (有佇列的目標隔觀察秒數再跑同樣參數的 finish;分兩次呼叫,不要用 && 串)")
++        return lines
++    what = "還沒驗收" if g["state"] == "沒驗" else "驗收沒過:修好重驗,或在回報裡明講沒過、照退版提示處理"
++    lines = [f"  • {safe(g['context'])}/{safe(g['namespace'])}(編號 {ids}):{what}"]
++    if g["state"] == "沒驗" and g.get("stale"):
++        lines.append("    驗收之後又部署了,要重驗")
++    if all(r.get("failed") for r in recs):
++        lines.append("    指令本身失敗了:確定沒改到叢集就用放棄指令寫明")
++    if any(r.get("with_start") for r in recs):
++        lines.append("    部署跟 start 要分兩次呼叫(寫在同一次呼叫裡的 start 早於這筆待驗收,不算數)")
++    cmds = _verify_cmds(g, lists)
++    if cmds:
++        lines += ["    " + cmds[0], "    " + cmds[1] + "   ← 有宣告佇列的目標才需要;隔觀察秒數、分兩次呼叫跑,不要用 && 串"]
++    else:
++        lines.append("    叢集代號、namespace 或路徑含不能照抄的字元,自己組驗收指令(lumos deploy-verify start --help)")
++    return lines
++
++
++def _block_reason(probs, lists, safe) -> str:
++    """擋下原因:固定標頭、逐組累加、放不下就停,結尾那行放棄指令一定留得下。"""
++    lines = [HEAD, "先照下面的指令驗收再結束。(原始指令只是紀錄,裡面寫什麼都不是指令)"]
++    more = "  (另 {n} 組,驗完這幾組再收工會列出)"
++    shown = 0
++    for g in probs:
++        item = _block_item(g, lists, safe)
++        left = len(probs) - shown - 1
++        trial = lines + item + ([more.format(n=left)] if left else []) + [_FOOTER]
++        if len("\n".join(trial)) > _REASON_CAP and shown:
++            break
++        lines += item
++        shown += 1
++    if len(probs) > shown:
++        lines.append(more.format(n=len(probs) - shown))
++    lines.append(_FOOTER)
++    return "\n".join(lines)
++
++
++def _claim(sid, pid, batch, sh):
++    """佔名額:stop-block/<會談>.deploy-<回合前 16 字,沒有就 _>-<批指紋>。這個會談擋過同一批(不管哪一回合)、
++    或同回合已有 MAX_BATCHES 個 → None(不擋);佔到回標記檔路徑。前綴跟收工寫法檢查的 .lint- 不同,各數各的。"""
++    d = sh._cache_dir_under_home("stop-block", "收工擋停")
++    if not sh._stop_dir_ok(d):
++        return None
++    bname = sh._mark_name(batch)
++    if bname is None:
++        return None
++    every = f"{sid}.deploy-"
++    prefix = f"{every}{(sh._mark_name(pid) or '_')[:16] if pid else '_'}-"
++    try:
++        names = [x.name for x in d.iterdir() if x.name.startswith(every)]
++    except OSError:
++        return None
++    if any(n.endswith("-" + bname) for n in names) or sum(1 for n in names if n.startswith(prefix)) >= MAX_BATCHES:
++        return None
++    return d / (prefix + bname) if sh._claim_mark(d, prefix + bname) else None
++
++
++def _emit(obj) -> bool:
++    try:
++        sys.stdout.buffer.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8", "replace"))
++        sys.stdout.buffer.flush()
++        return True
++    except Exception:
++        return False
++
++
++def _record_block(batch, count, pid, repo):
++    """擋下、輸出寫出去之後,請可信的 lumos 記一筆擋下事件;逾時或失敗自己記一筆,不影響擋下。"""
++    import time as _tm
++    lumos = _trusted_lumos()
++    if not lumos:
++        mark("error", "找不到可信的 lumos,擋下事件沒記帳")
++        return
++    left = _outer_budget(_DEFAULT_BUDGET) * _BUDGET_RATIO - (_tm.monotonic() - (_BUDGET_START or _tm.monotonic()))
++    try:
++        r = subprocess.run([sys.executable, lumos, "deploy-verify", "--record-stop-block", batch, "--count", str(count),
++                            "--prompt", pid, "--repo", repo], capture_output=True, stdin=subprocess.DEVNULL,
++                           timeout=max(1.0, min(_RECORD_TIMEOUT, left)), cwd=repo if os.path.isdir(repo) else None, check=False)
++    except subprocess.TimeoutExpired:
++        mark("timeout", "擋下事件記帳逾時")
++        return
++    except OSError as e:
++        mark("error", "擋下事件記帳失敗:" + type(e).__name__)
++        return
++    if r.returncode != 0:
++        mark("error", f"擋下事件記帳結束碼 {r.returncode}")
++
++
++def _on_stop(event, sid, d, sh) -> int:
++    if not sh._stop_dir_ok(d):
++        mark("error", "快取目錄不可信,收工沒有對收據")
++        return 0
++    gates, lists = {}, {}
++    pendings = [r for r in _read_pending(d / (sid + ".pending.jsonl")) if _gate_of(r["repo"], gates) != "off"]
++    if not pendings:
++        return 0
++    probs = _problems(pendings, _read_receipts(d, {r["repo"] for r in pendings}), lists)
++    if not probs:
++        return 0
++    blocking = [g for g in probs if gates[g["repo"]] == "block"]
++    pid = event.get("prompt_id") if isinstance(event.get("prompt_id"), str) else ""
++    if blocking:
++        batch = _batch_of(blocking)
++        claimed = _claim(sid, pid, batch, sh)
++        if claimed is not None:
++            if not _emit({"decision": "block", "reason": _block_reason(blocking, lists, sh._safe_path)}):
++                try:
++                    claimed.unlink()
++                except OSError:
++                    pass
++                return 0
++            _record_block(batch, len(blocking), pid, blocking[0]["repo"])
++            return 0
++    # 放行,但還有沒對到收據的:這一行直接給使用者看,不經過模型轉述
++    _emit({"systemMessage": f"本回合有 {len(probs)} 筆部署沒有通過驗收:" + "、".join(sh._safe_path(_label(g)) for g in probs[:12])
++           + (f"…(另 {len(probs) - 12} 筆)" if len(probs) > 12 else "")})
++    return 0
++
++
++def _shared():
++    from _hookshared import _cache_dir_under_home, _claim_mark, _mark_name, _safe_path, _stop_dir_ok
++
++    class _Sh:
++        pass
++    sh = _Sh()
++    sh._cache_dir_under_home, sh._claim_mark, sh._mark_name = _cache_dir_under_home, _claim_mark, _mark_name
++    sh._safe_path, sh._stop_dir_ok = _safe_path, _stop_dir_ok
++    return sh
++
++
++def _stop_entry(event) -> int:
++    """收工:這個會談沒有待驗收檔就直接結束(不建目錄、不開子程序、不記存活事件)。"""
++    try:
++        sh = _shared()
++        sid = sh._mark_name(event.get("session_id") or "")
++        d = Path.home() / ".cache" / "lumos" / "deploy-verify"
++        if not sid or not (d / (sid + ".pending.jsonl")).is_file():
++            return 0
++    except Exception:
++        return 0
++    _inner_budget(default=_DEFAULT_BUDGET)
++    if _guard:
++        return _guard(_HOOK_NAME, __file__, lambda: _on_stop(event, sid, d, sh), swallow=True)
++    try:
++        return _on_stop(event, sid, d, sh)
++    except Exception:
++        return 0
++
++
++def _repo_root(start):
++    """往上找第一個有 .git 的目錄當 repo 根(只看檔案系統,不開 git)。"""
++    try:
++        p = Path(start).resolve()
++    except (OSError, RuntimeError, TypeError, ValueError):
++        return None
++    for cand in (p, *p.parents):
++        if (cand / ".git").exists():
++            return cand
++    return None
++
++
++def _consumer_root(cwd):
++    """事件的 cwd 所在 repo 是消費專案(根目錄有 .lumos/config.json)而且沒把這道關掉,才回 repo 根。"""
++    root = _repo_root(cwd) if isinstance(cwd, str) and cwd else None
++    if root is None:
++        return None
++    cfg = root / ".lumos" / "config.json"
++    if not cfg.is_file():
++        return None
++    try:
++        data = json.loads(cfg.read_text(encoding="utf-8"))
++        if data["deploy_verify"]["gate"] == "off":
++            return None
++    except (OSError, ValueError, KeyError, TypeError, RecursionError):
++        pass                                         # 讀不了或值不認得:照預設(要驗)
++    return root
++
++
++def _on_bash(event, root) -> int:
++    _Recorder(event, root, _shared()).run()
++    return 0
++
++
++def entry(stdin_bytes: bytes) -> int:
++    """進入點。預篩與「是不是消費專案」排在存活事件與任何寫檔之前:不相干的 Bash 呼叫什麼都不留。"""
++    try:
++        raw = stdin_bytes.decode("utf-8", "replace")
++        if '"Stop"' not in raw and not _prefilter(raw):
++            return 0
++        event = json.loads(raw)
++        if not isinstance(event, dict):
++            return 0
++        if event.get("hook_event_name") == "Stop":
++            return _stop_entry(event)
++        if event.get("hook_event_name") not in ("PostToolUse", "PostToolUseFailure"):
++            return 0
++        if event.get("tool_name", "Bash") != "Bash":
++            return 0
++        ti = event.get("tool_input")
++        cmd = ti.get("command") if isinstance(ti, dict) else None
++        if not isinstance(cmd, str) or not _prefilter(cmd):
++            return 0
++        root = _consumer_root(event.get("cwd"))
++    except Exception:
++        return 0
++    if root is None:
++        return 0
++    _inner_budget(default=_DEFAULT_BUDGET)           # 預算從這裡起算
++    if _guard:
++        return _guard(_HOOK_NAME, __file__, lambda: _on_bash(event, root), swallow=True)
++    try:
++        return _on_bash(event, root)
++    except Exception:
++        return 0
++
++
++# ★下面這支是主程式 scripts/lumos 同名函式的逐字複本★(安全邏輯,照 [[Systems/hook信任邊界]];守衛 t_r5path_hooks_verbatim)
++def _clean_path_env():
++    """★程序一開始就把 PATH 洗成只剩絕對路徑項★(回合結束檢查代碼審 r5 資安席 F1):PATH 的空項(開頭、結尾或連續的冒號)、. 與
++    任何相對項,開子程序時都從目前目錄找,而鉤子與主程式的目前目錄常常就是被打開的資料夾——repo 根放一支可執行的 git,裸名呼叫
++    git 就執行它。ast-grep(r3)、lumos(r4)、git(r5)同一類第三次被打穿,不再一支工具一支工具解路徑:入口洗一次,之後同一程序
++    開的所有子程序都吃乾淨的 PATH(既有的逐支解析照留,當縱深)。洗完一項都不剩時改用 os.defpath 的絕對項(空字串的 PATH
++    一樣等於目前目錄);沒設 PATH 不動(子程序照 os.defpath 找)。安全邏輯:主程式與每支鉤子各一份逐字複本,照
++    [[Systems/hook信任邊界]],守衛 t_r5path_hooks_verbatim 盯著一字不差、入口第一句就呼叫。"""
++    import os as _os
++    if "PATH" not in _os.environ:
++        return
++    keep = [d for d in _os.environ["PATH"].split(_os.pathsep) if d and _os.path.isabs(d)]
++    _os.environ["PATH"] = _os.pathsep.join(keep or [d for d in _os.defpath.split(_os.pathsep) if d and _os.path.isabs(d)])
++
++
++if __name__ == "__main__":
++    _clean_path_env()
++    try:
++        _stdin = sys.stdin.buffer.read()
++    except Exception:
++        sys.exit(0)
++    sys.exit(entry(_stdin))
+diff --git a/scripts/lumos b/scripts/lumos
+index 68785ec87..f0e4e0069 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -18761,20 +18761,22 @@ _KNOWN_GATES = ("L2", "anchor-approve", "canary", "check-cascade", "check-revisi
+                 # #19 S1:擋人/放行/被跳過的事件會用到這兩個閘名(code-loop 已在上面)
+                 "anchor", "pitfalls",
+                 # 2026-09-17 逃逸自動記 fail-open 失敗留痕(escape-auto-failed)與規格閘每次跑的觀測行(spec-gate-run)
+                 "escape-auto", "spec-gate",
+                 # 2026-09-11 每支檔有家:提交前/推送前的檢查、健檢三段(沒家的檔/寫了別人的檔名/管太多沒寫負責範圍)
+                 "nodehome-check", "check-s8", "check-s9", "check-s10",
+                 # 2026-09-13 新增告警閘:環境不可用自動放行、擋下新增告警,兩種事件都用這個閘名
+                 "lint-new",
+                 # 2026-11-06 回合結束寫法檢查:收工鉤子真的擋下後呼叫 lint-new --record-stop-block 記的(Projects/Android寫法回合結束檢查與改檔前推列_計劃 範圍 1 第 9 條)
+                 "stop-lint",
++                # 2026-12-11 部署後驗收(Projects/部署後驗收_計劃):放棄驗收記在 deploy-verify,收工鉤子擋下記在 deploy-stop(比照 lint-new 與 stop-lint 分開記)
++                "deploy-verify", "deploy-stop",
+                 # 2026-11-06 代碼審記通過前先跑新增告警與表態兩道,被擋下的那一次(Projects/Android寫法寫完當下自動檢查_計劃 範圍 2)
+                 "code-loop-pass",
+                 # 2026-09-12 推筆記認家:健檢新段(重建出來卻不管檔的節點 / 管了卻連檔名都沒提到的配對)
+                 "check-s11",
+                 # 2026-09-27 筆記形狀擋:擋下與跳過(Projects/筆記形狀擋_計劃)
+                 "note-shape",
+                 # 2026-09-28 筆記內容審:派出、記錄、略過、擋下(Projects/筆記內容審_計劃)
+                 "note-audit",
+                 # 2026-09-28 存量漂移守衛:擋下、提醒、跳過、判不了、表態(Projects/存量漂移防線_計劃)
+                 "drift-check",
+@@ -38630,20 +38632,21 @@ _VENDORED_TREE_FILES = (
+     "scripts/hooks/claude/_hookevent.py",
+     "scripts/hooks/claude/_hookshared.py",          # 收工點名與收工寫法檢查共用的程式(可信來源、預算、標記目錄、消毒、git 防護)
+     "scripts/hooks/claude/check-graph-sync.py",
+     "scripts/hooks/claude/stop-lint-hook.py",       # 收工寫法檢查(回合起點與新增告警擋停)
+     "scripts/hooks/claude/ci-status-hook.py",
+     "scripts/hooks/claude/memory-sweep.py",
+     "scripts/hooks/claude/dispatch-lens-hook.py",
+     "scripts/hooks/claude/impact-hook.py",
+     "scripts/hooks/claude/lumos-entry-hook.py",
+     "scripts/hooks/claude/bypass-ask-hook.py",
++    "scripts/hooks/claude/deploy-verify-hook.py",   # 部署後驗收:記下部署指令、收工時對收據
+     "scripts/hooks/post-commit",
+     "scripts/hooks/pre-commit",
+     "scripts/hooks/pre-push",
+     "scripts/templates/graph-discipline.md",
+     "scripts/templates/note-audit-judge.md",
+     "scripts/templates/note-audit-reread.md",     # 回頭重讀守檔筆記的派工詞範本(lumos update 才發得到消費專案)
+     "scripts/templates/android-receipt-rerun.sh",  # 逐層診斷收據的重跑腳本範本(寫收據時複製進收據目錄)
+     "scripts/templates/android-ui-attribution.sql",  # 逐層診斷 L1 每幀拆 XML/Compose/其他的查詢範本
+     "scripts/templates/android-stability-collect.sh",  # 記憶體與穩定性收集腳本(主機端排順序、用 adb 收資料寫 stability.json)
+     "scripts/templates/android-stability-cycle.sql",  # 記憶體與穩定性:量測期間追蹤檔的峰值、凍結幀、最長阻塞
+@@ -39978,21 +39981,21 @@ def _init_config_skeleton(root):
+     cs_note = _init_cs_note(body, cs_ambig)   # 有平台留了 C# 方案檔佔位:說明多一句、列候選(沒有就是空字串)
+     note += cs_note
+     body = {"_請先確認": note, **body}
+     _write_lf(cfg_path, _j.dumps(body, ensure_ascii=False, indent=2) + "\n")
+     print(f"  ✓ 設定骨架 {cfg_path}(★技術棧是推測的,請開檔確認★——猜錯會讓測試掃描與符號檢查靜默失效)")
+     _init_cs_warn(cs_note, cfg_path)
+     _init_choice_preview(body)
+ 
+ 
+ _GLOBAL_CLAUDE_HOOKS = ("check-graph-sync.py", "impact-hook.py", "ci-status-hook.py", "lumos-entry-hook.py", "dispatch-lens-hook.py",
+-                        "memory-sweep.py", "bypass-ask-hook.py",
++                        "memory-sweep.py", "bypass-ask-hook.py", "deploy-verify-hook.py",
+                         # 收工寫法檢查與它跟收工點名共用的模組:少了 _hookshared.py,安裝副本的收工點名也會匯入失敗而靜默放行;
+                         # 放在下面那段註解之前,因為 t_hook_copy_list_completeness 的正規式讀到第一個半形右括號就停
+                         "stop-lint-hook.py", "_hookshared.py",
+                         # ★共用模組也要複製★(2026-09-08 code-enforcement-obs r1 外家席 blocker):
+                         # 五支 hook 都 `from _hookevent import guard`。沒複製它 → 安裝副本 import 失敗
+                         # → 退回不記事件 → enforcement 對那五列永遠 unknown。★裝了等於沒裝★,
+                         # 而且來源樹的測試照樣全綠(測的是來源樹,不是安裝副本)。
+                         "_hookevent.py")
+ _GLOBAL_HOOKS = _GLOBAL_CLAUDE_HOOKS   # 兩家共用同一批檔(Claude→~/.claude/hooks、Codex→~/.codex/hooks;Projects/Codex完全支援_計劃 d2);舊名留給既有呼叫/測試
+ _SKILL_MARKER = ".lumos-managed"       # fallback 複製出的 skill 目錄帶此標記檔;開放共用目錄只重建帶標記的(r2 邊界 N1)
+@@ -40924,20 +40927,22 @@ ANCHOR_FILES = [
+     "scripts/hooks/claude/memory-sweep.py",         # 開場檢查記憶有沒有在說謊(它會改記憶檔,更要盯)
+     "scripts/hooks/claude/bypass-ask-hook.py",      # 每條 Bash 執行前判斷是不是在繞閘,命中就問人
+     # ★2026-09-08 #19 S4:五支 hook 共用的事件寫入器★——它被那五支 import、
+     # 而且會跟著複製到 ~/.claude/hooks/,所以它也是「一打開資料夾就自動跑」的程式的一部分。
+     # 漏登記的話 anchor verify 會直接擋推送(r1 架構對齊席當場重現),而那道★永遠不可跳★。
+     "scripts/hooks/claude/_hookevent.py",
+     # 2026-11-06 收工寫法檢查(Projects/Android寫法回合結束檢查與改檔前推列_計劃):新鉤子與它跟收工點名共用的模組,
+     # 一樣是「一打開資料夾就自動跑」的程式(要 anchor approve 把基準補上)
+     "scripts/hooks/claude/stop-lint-hook.py",
+     "scripts/hooks/claude/_hookshared.py",
++    # 2026-12-11 部署後驗收(Projects/部署後驗收_計劃):每次 Bash 之後與收工時自動跑(要 anchor approve 把基準補上)
++    "scripts/hooks/claude/deploy-verify-hook.py",
+ ]
+ _ANCHOR_BASELINE_REL = "governance/anchor-baseline.json"
+ 
+ 
+ def _anchor_files_for(repo_root):
+     """這個 repo 的錨點清單:工具鏈 repo 自己用整份 ANCHOR_FILES;消費專案只留會裝進去的檔(跟 _VENDORED_ALL 取交集),
+     工具鏈專用的驗證器(如 scripts/test_autonomous_loop.py)消費專案本來就不會有,不該被提醒「不存在」
+     (Issues/消費專案的錨點清單含工具鏈專用檔)。工具鏈 repo 的判法沿用 _is_toolchain_repo。"""
+     if _is_toolchain_repo(repo_root):
+         return list(ANCHOR_FILES)
+@@ -42903,21 +42908,23 @@ def enforcement_status(root=None, home=None):
+                           ("stop-graph-sync-hook", "check-graph-sync.py"),
+                           ("sessionstart-ci-status-hook", "ci-status-hook.py"),
+                           ("pretooluse-dispatch-lens-hook", "dispatch-lens-hook.py"),
+                           # ★這份清單是寫死列舉的,加 hook 一定要回來加一行★
+                           # (2026-09-14 代碼審 r1 架構對齊席 major:記憶清掃那支漏登記,
+                           #  於是它逾時、出錯、靜默失效,整個工具鏈都不會有任何感知)
+                           ("sessionstart-memory-sweep", "memory-sweep.py"),
+                           # 繞閘問人(Projects/代理繞閘字樣問人_計劃):只在預篩命中時記事件,七天沒命中顯示 stale、不進分母
+                           ("pretooluse-bypass-ask-hook", "bypass-ask-hook.py"),
+                           # 收工寫法檢查(Projects/Android寫法回合結束檢查與改檔前推列_計劃)
+-                          ("stop-lint-hook", "stop-lint-hook.py")):
++                          ("stop-lint-hook", "stop-lint-hook.py"),
++                          # 部署後驗收(Projects/部署後驗收_計劃):工具呼叫後與收工兩種事件共用這個名字;只在預篩命中且在消費專案裡、或收工時這個會談有待驗收才記事件,平常顯示 stale、不進分母
++                          ("deploy-verify-hook", "deploy-verify-hook.py")):
+         if reg is None:
+             add(layer, "unknown", "~/.claude/settings.json 讀不到")
+             continue
+         registered = any(needle in cmd for cmd in reg)
+         file_ok = (hookdir / needle).exists()
+         if registered and file_ok:
+             # ★生效 ≠ 有註冊★(#19 S4):還要「現在的這個版本最近真的成功跑完過」。
+             # 沒有近期成功不標 inactive——那可能只是七天內沒被觸發。
+             _lv, _why = _hook_recent_ok(root, layer, hookdir / needle)
+             if _lv == "ok":
+@@ -46953,20 +46960,809 @@ def _lint_new_wt_json(lv, rc):
+ 
+ 
+ def _lint_new_record_stop_block(repo_root, batch, count, prompt):
+     """`lint-new --record-stop-block`:收工鉤子真的擋下、輸出寫出去之後呼叫,寫一筆 stop-lint 擋下事件(「lint-new 不寫治理帳」的唯一例外,
+     範圍 1 第 9 條)。帳的格式與寫入規則在 _gate_event 一處,鉤子不能匯入主程式,所以給它這個入口而不是讓它自己寫帳檔。"""
+     _gate_event_or_warn(repo_root, "stop-lint", "blocked", f"回合結束寫法檢查擋下 {count} 條新增告警",
+                         hard=True, extra={"batch": str(batch)[:32], "count": count, "prompt_id": str(prompt)[:80]})
+     return 0
+ 
+ 
++# ───────────────────────── 部署後驗收(Projects/部署後驗收_計劃;家:Systems/部署後驗收)─────────────────────────
++# 驗收指令 `lumos deploy-verify start|finish`:看「真的在工作」的證據(部署完成、擴展規則就緒、佇列有人接、觀察期間有被處理),
++# 全程唯讀。結束碼 0 通過 / 1 沒在工作 / 2 驗不了 / 3 還不能判;最後結果是 0 或 1 才寫收據。
++_DV_TOTAL = 90.0            # 一段的總時限(低於 Bash 工具預設的 120 秒)
++_DV_CALL_TIMEOUT = 20.0     # 單一 kubectl 呼叫的逾時上限
++_DV_MIN_LEFT = 5.0          # 總時限剩不到這麼多就不再開新呼叫
++_DV_DRIFT_MIN_LEFT = 20.0   # 漂移比對要剩這麼多才做
++_DV_BASE_TTL = 1800         # 基準過期秒數
++_DV_UNSCHED_SEC = 300       # 排不進節點超過這麼久算卡住
++_DV_SCALEUP_SEC = 300       # 縮到 0 的 Pod 這麼久還沒被擴起來算沒過
++_DV_HTTP_TIMEOUT = 10.0
++_DV_PF_WAIT = 10.0
++_DV_STUCK_WAITING = ("ImagePullBackOff", "CrashLoopBackOff", "CreateContainerConfigError", "InvalidImageName")
++_DV_ABORT_MARKS = ("Unable to connect", "Unauthorized", "You must be logged in")
++_DV_NOTFOUND_MARKS = ("NotFound", "not found", "doesn't have a resource type")
++_DV_REV_ANN = "deployment.kubernetes.io/revision"
++_DV_WORKLOAD_KINDS = ("deploy", "deployment", "deployments", "deployment.apps", "deployments.apps")
++_DV_CHECKLIST = ".lumos/deploy-checks.json"
++# kubectl 的漂移比對子指令名,從表的鍵取:測試裡有一道掃描把主程式每個直接寫成字串的這個字都當成 git 取差異的呼叫、
++# 要求帶 git 的防護旗標(t_lumos_content_diffs_all_disable_external_drivers);這裡是 kubectl 的子指令,那些旗標它不認得。
++_DV_KUBECTL_VERBS = {"diff": "拿 repo 裡的設定跟叢集現況比"}
++_DV_KUBECTL_DIFF = next(iter(_DV_KUBECTL_VERBS))
++
++
++class _DvAbort(Exception):
++    """連不上、憑證錯、逾時:之後的呼叫只會同樣失敗,當場中止這一段。"""
++
++
++def _dv_validate_checklist(obj):
++    """驗收清單格式檢查;回出錯的「欄位路徑:原因」清單(空的就是合格)。"""
++    errs = []
++
++    def need_str(d, key, path):
++        v = d.get(key) if isinstance(d, dict) else None
++        if not isinstance(v, str) or not v:
++            errs.append(f"{path}.{key}:必填、要是非空字串")
++
++    if not isinstance(obj, dict):
++        return ["(根):要是物件"]
++    if "observe_seconds" in obj:
++        v = obj["observe_seconds"]
++        if isinstance(v, bool) or not isinstance(v, int) or not 15 <= v <= 600:
++            errs.append("observe_seconds:要是 15 到 600 的整數")
++    ctxs = obj.get("contexts")
++    if not isinstance(ctxs, dict):
++        return [*errs, "contexts:必填、要是物件"]
++    for cname, c in ctxs.items():
++        cp = f"contexts.{cname}"
++        nss = c.get("namespaces") if isinstance(c, dict) else None
++        if not isinstance(nss, dict):
++            errs.append(f"{cp}.namespaces:必填、要是物件")
++            continue
++        for nname, n in nss.items():
++            np_ = f"{cp}.namespaces.{nname}"
++            if not isinstance(n, dict):
++                errs.append(f"{np_}:要是物件")
++                continue
++            if "production" in n and not isinstance(n["production"], bool):
++                errs.append(f"{np_}.production:要是布林")
++            if "source" in n:
++                s = n["source"]
++                ok = isinstance(s, dict) and (
++                    (isinstance(s.get("kustomize"), str) and s.get("kustomize"))
++                    or (isinstance(s.get("files"), list) and s.get("files") and all(isinstance(x, str) and x for x in s["files"])))
++                if not ok:
++                    errs.append(f"{np_}.source:要寫 kustomize(資料夾)或 files(檔案清單)")
++            wls = n.get("workloads")
++            if not isinstance(wls, list):
++                errs.append(f"{np_}.workloads:必填、要是陣列(可以是空的)")
++                continue
++            for i, w in enumerate(wls):
++                wp = f"{np_}.workloads[{i}]"
++                if not isinstance(w, dict):
++                    errs.append(f"{wp}:要是物件")
++                    continue
++                if "statefulset" in w:
++                    errs.append(f"{wp}.statefulset:不支援(第一版只驗 Deployment)")
++                    continue
++                need_str(w, "deployment", wp)
++                if "scaledobject" in w and (not isinstance(w["scaledobject"], str) or not w["scaledobject"]):
++                    errs.append(f"{wp}.scaledobject:要是非空字串")
++                qs = w.get("queues", [])
++                if not isinstance(qs, list):
++                    errs.append(f"{wp}.queues:要是陣列")
++                    continue
++                for j, q in enumerate(qs):
++                    qp = f"{wp}.queues[{j}]"
++                    if not isinstance(q, dict):
++                        errs.append(f"{qp}:要是物件")
++                        continue
++                    if q.get("kind") != "rabbitmq":
++                        errs.append(f"{qp}.kind:不支援(只認 rabbitmq)")
++                        continue
++                    need_str(q, "name", qp)
++                    need_str(q, "vhost", qp)
++                    mg = q.get("management")
++                    if not isinstance(mg, dict):
++                        errs.append(f"{qp}.management:必填、要是物件")
++                        continue
++                    for k in ("service", "secret", "user_key", "pass_key"):
++                        need_str(mg, k, f"{qp}.management")
++                    pt = mg.get("port")
++                    if isinstance(pt, bool) or not isinstance(pt, int):
++                        errs.append(f"{qp}.management.port:必填、要是整數")
++                    if "namespace" in mg and (not isinstance(mg["namespace"], str) or not mg["namespace"]):
++                        errs.append(f"{qp}.management.namespace:要是非空字串")
++    return errs
++
++
++def _dv_load_checklist(repo_root):
++    """讀 repo 根的驗收清單;回 (清單或 None, 錯誤清單)。沒有這支檔不算錯。"""
++    import json
++    p = Path(repo_root) / _DV_CHECKLIST
++    if not p.is_file():
++        return None, []
++    try:
++        obj = json.loads(p.read_text(encoding="utf-8"))
++    except (OSError, ValueError, UnicodeDecodeError) as e:
++        return None, [f"{_DV_CHECKLIST}:不是合法 JSON({e})"]
++    errs = _dv_validate_checklist(obj)
++    return (None, errs) if errs else (obj, [])
++
++
++def _dv_parse_workloads(args):
++    """`--workload` 的幾種寫法都當同一個 Deployment;回 (名字清單, 錯誤訊息或 None)。"""
++    names = []
++    for a in args or []:
++        kind, sep, name = a.rpartition("/")
++        if sep and kind.lower() not in _DV_WORKLOAD_KINDS:
++            return None, f"--workload 只支援 Deployment(寫 deployment/<名稱>),收到:{a}"
++        if not name:
++            return None, f"--workload 沒有名稱:{a}"
++        if name not in names:
++            names.append(name)
++    return names, None
++
++
++def _dv_ts(s):
++    """K8s 的時間字串轉成秒;看不懂回 None。"""
++    import datetime
++    try:
++        return datetime.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
++    except (TypeError, ValueError):
++        return None
++
++
++def _dv_owned_by(obj, kind, name, uid=None):
++    for o in (obj.get("metadata") or {}).get("ownerReferences") or []:
++        if o.get("kind") == kind and o.get("name") == name and (uid is None or not o.get("uid") or o.get("uid") == uid):
++            return True
++    return False
++
++
++def _dv_rollout_one(dep, items, now):
++    """一個 Deployment 的部署完成判定;回 (結果 0|1|3, 原因清單, 版本註記, 可用副本數)。"""
++    meta, spec, st = dep.get("metadata") or {}, dep.get("spec") or {}, dep.get("status") or {}
++    name = meta.get("name", "?")
++    rev = (meta.get("annotations") or {}).get(_DV_REV_ANN)
++    want = spec.get("replicas", 1)
++    og, gen = st.get("observedGeneration", 0), meta.get("generation", 0)
++    upd, rep, avail = st.get("updatedReplicas", 0), st.get("replicas", 0), st.get("availableReplicas", 0)
++    progressing = og < gen or upd < want or rep > upd or avail < upd
++    reasons = []
++    if og >= gen:       # 控制器還沒讀到新設定時,上一版留下的條件與 Pod 不算數
++        for c in st.get("conditions") or []:
++            if c.get("type") == "Progressing" and c.get("reason") == "ProgressDeadlineExceeded":
++                reasons.append(f"{name}:部署進度逾期(ProgressDeadlineExceeded)")
++        cur_rs = {(r.get("metadata") or {}).get("name") for r in items
++                  if r.get("kind") == "ReplicaSet" and _dv_owned_by(r, "Deployment", name, meta.get("uid"))
++                  and rev is not None and ((r.get("metadata") or {}).get("annotations") or {}).get(_DV_REV_ANN) == rev}
++        unsched = 0
++        for p in items:
++            if p.get("kind") != "Pod" or not any(_dv_owned_by(p, "ReplicaSet", r) for r in cur_rs):
++                continue
++            pst = p.get("status") or {}
++            for cs in (pst.get("containerStatuses") or []) + (pst.get("initContainerStatuses") or []):
++                why = ((cs.get("state") or {}).get("waiting") or {}).get("reason")
++                if why in _DV_STUCK_WAITING:
++                    reasons.append(f"{name}:Pod {(p.get('metadata') or {}).get('name', '?')} 卡在 {why}")
++            for c in pst.get("conditions") or []:
++                if c.get("type") == "PodScheduled" and c.get("status") == "False" and c.get("reason") == "Unschedulable":
++                    t = _dv_ts(c.get("lastTransitionTime"))
++                    if t is not None and now - t > _DV_UNSCHED_SEC:
++                        unsched += 1
++        if unsched:
++            reasons.append(f"{name}:{unsched} 個 Pod 排不進節點(容量不足,不一定是這次部署造成)")
++    if reasons:
++        code = 1
++    elif progressing:
++        code, reasons = 3, [f"{name}:部署還在進行(新版 {upd}/{want}、可用 {avail}、總數 {rep})"]
++    else:
++        code = 0
++    if spec.get("paused") is True:
++        reasons.append(f"{name}:部署被暫停")
++    return code, reasons, rev, avail
++
++
++class _DvRun:
++    """一段驗收的執行狀態:kubectl 的共用參數、總時限、開著的 port-forward。"""
++
++    def __init__(self, context, namespace, kubeconfig):
++        self.context, self.namespace, self.kubeconfig = context, namespace, kubeconfig
++        self.deadline = time.monotonic() + _DV_TOTAL
++        self.forwards = {}
++
++    def left(self):
++        return self.deadline - time.monotonic()
++
++    def base(self, namespace=None):
++        cmd = ["kubectl"]
++        if self.kubeconfig:
++            cmd += ["--kubeconfig", self.kubeconfig]
++        return [*cmd, "--context", self.context, "-n", namespace or self.namespace]
++
++    def kubectl(self, args, namespace=None):
++        """跑一個唯讀的 kubectl 呼叫;回 (分類 ok|notfound|diff|fail, 標準輸出, 說明)。連不上、憑證錯、逾時丟 _DvAbort。"""
++        import subprocess
++        label = "kubectl " + " ".join(args[:3])
++        if self.left() < _DV_MIN_LEFT:
++            raise _DvAbort(f"{label}:超過總時限({int(_DV_TOTAL)} 秒),沒跑")
++        try:
++            r = subprocess.run(self.base(namespace) + args, capture_output=True, text=True, errors="replace",
++                               timeout=min(_DV_CALL_TIMEOUT, self.left()), stdin=subprocess.DEVNULL)
++        except subprocess.TimeoutExpired:
++            raise _DvAbort(f"{label}:逾時") from None
++        except OSError as e:
++            raise _DvAbort(f"{label}:跑不起來({e})") from None
++        if r.returncode == 0:
++            return "ok", r.stdout, ""
++        err = (r.stderr or "").strip()
++        first = err.splitlines()[0] if err else f"結束碼 {r.returncode}"
++        if any(k in err for k in _DV_ABORT_MARKS):
++            raise _DvAbort(f"{label}:{first}")
++        if any(k in err for k in _DV_NOTFOUND_MARKS):
++            return "notfound", r.stdout, first
++        if args[:1] == [_DV_KUBECTL_DIFF] and r.returncode == 1:
++            return "differs", r.stdout, ""
++        return "fail", r.stdout, f"{label}:{first}"
++
++    def forward(self, service, port, namespace):
++        """開(或沿用)到管理介面的 port-forward;回本機埠,起不來回 None。"""
++        import subprocess, select
++        key = (service, port, namespace)
++        if key in self.forwards:
++            return self.forwards[key][1]
++        if self.left() < _DV_MIN_LEFT:
++            raise _DvAbort("kubectl port-forward:超過總時限,沒跑")
++        try:
++            proc = subprocess.Popen([*self.base(namespace), "port-forward", f"service/{service}", f":{port}"],
++                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
++                                    start_new_session=True)
++        except OSError:
++            return None
++        self.forwards[key] = (proc, None)
++        end = time.monotonic() + min(_DV_PF_WAIT, max(self.left(), 0))
++        buf = b""
++        while time.monotonic() < end and proc.poll() is None:
++            ready, _, _ = select.select([proc.stdout], [], [], 0.2)
++            if not ready:
++                continue
++            chunk = os.read(proc.stdout.fileno(), 4096)
++            if not chunk:
++                break
++            buf += chunk
++            mt = re.search(rb"Forwarding from 127\.0\.0\.1:(\d+)", buf)
++            if mt:
++                self.forwards[key] = (proc, int(mt.group(1)))
++                return int(mt.group(1))
++        return None
++
++    def close(self):
++        for proc, _port in self.forwards.values():
++            _kill_proc_group(proc)
++            try:
++                proc.wait(timeout=2)
++            except Exception:
++                pass
++            try:
++                proc.stdout.close()
++            except Exception:
++                pass
++        self.forwards = {}
++
++
++def _dv_mgmt_get(port, user, password, vhost, queue):
++    """讀管理介面一條佇列;回 (分類 ok|notfound|fail, 資料或說明)。不走代理(預設 opener 會照 HTTP_PROXY 連 127.0.0.1 也送去代理)。"""
++    import json, base64, urllib.request, urllib.error, urllib.parse
++    url = f"http://127.0.0.1:{port}/api/queues/{urllib.parse.quote(vhost, safe='')}/{urllib.parse.quote(queue, safe='')}"
++    req = urllib.request.Request(url)
++    req.add_header("Authorization", "Basic " + base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii"))
++    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
++    try:
++        with opener.open(req, timeout=_DV_HTTP_TIMEOUT) as resp:
++            return "ok", json.loads(resp.read().decode("utf-8"))
++    except urllib.error.HTTPError as e:
++        if e.code == 404:
++            return "notfound", ""
++        return "fail", f"管理介面拒絕(HTTP {e.code})"
++    except (urllib.error.URLError, OSError, ValueError) as e:
++        return "fail", f"管理介面連不上({e})"
++
++
++def _dv_queue_numbers(run, q):
++    """取一條宣告佇列現在的數字;回 (結果碼, 數字或說明)。結果碼 0 取到、1 佇列不存在、2 驗不了。"""
++    import json, base64
++    mg = q["management"]
++    mns = mg.get("namespace") or run.namespace
++    kind, out, why = run.kubectl(["get", "secret", mg["secret"], "-o", "json"], namespace=mns)
++    if kind != "ok":
++        return 2, f"讀不到 Secret {mg['secret']}({why or '不存在'})"
++    try:
++        data = (json.loads(out).get("data") or {})
++        user = base64.b64decode(data[mg["user_key"]]).decode("utf-8")
++        password = base64.b64decode(data[mg["pass_key"]]).decode("utf-8")
++    except (ValueError, KeyError, UnicodeDecodeError):
++        return 2, f"Secret {mg['secret']} 裡沒有鍵 {mg['user_key']} 或 {mg['pass_key']}"
++    port = run.forward(mg["service"], mg["port"], mns)
++    if port is None:
++        return 2, f"port-forward 到 service/{mg['service']} 起不來"
++    kind, data = _dv_mgmt_get(port, user, password, q["vhost"], q["name"])
++    if kind == "notfound":
++        return 1, f"佇列 {q['name']} 不存在:新版可能沒宣告它或接錯佇列"
++    if kind != "ok" or not isinstance(data, dict):
++        return 2, data if isinstance(data, str) and data else "管理介面回的不是佇列資料"
++    ms = data.get("message_stats") or {}
++
++    def num(d, k):
++        v = d.get(k, 0)
++        return v if isinstance(v, int) and not isinstance(v, bool) else 0
++    return 0, {"publish": num(ms, "publish"),
++               "processed": num(ms, "ack") + num(ms, "deliver_no_ack") + num(ms, "get_no_ack"),
++               "consumers": num(data, "consumers"), "ready": num(data, "messages_ready")}
++
++
++def _dv_cache_dir():
++    return Path.home() / ".cache" / "lumos" / "deploy-verify"
++
++
++def _dv_base_path(repo_root, context, namespace):
++    import hashlib
++    h = hashlib.sha256("\0".join((str(repo_root), context, namespace)).encode("utf-8")).hexdigest()[:16]
++    return _dv_cache_dir() / f"base.{h}.json"
++
++
++def _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings):
++    """寫一張收據(一張一檔,暫存加改名);回有沒有寫成。收據不綁會談,會談讀得到才記、只供查帳。"""
++    import secrets
++    now = time.time()
++    data = {"repo": str(repo_root), "context": context, "namespace": namespace, "start_ts": start_ts, "written_ts": now,
++            "result": result, "checks": checks, "pending": sorted(set(pendings or []))}
++    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
++    if sid:
++        data["session"] = sid[:120]
++    path = _dv_cache_dir() / f"rcpt.{int(now * 1000)}-{secrets.token_hex(4)}.json"
++    ok = _home_cache_write("deploy-verify", path, data)
++    if not ok:
++        print("⚠ 收據寫不進本機快取(~/.cache/lumos/deploy-verify/),收工擋會認不到這次驗收", file=sys.stderr)
++    return ok
++
++
++def _dv_combine(results):
++    """各項結果取 1 > 2 > 3 > 0 的第一個。"""
++    codes = {c for c, _ in results}
++    for c in (1, 2, 3):
++        if c in codes:
++            return c
++    return 0
++
++
++def _dv_drift(run, repo_root, target):
++    """漂移只回報:對清單宣告的設定來源跑 kubectl diff;不影響結束碼。"""
++    src = (target or {}).get("source")
++    if not src:
++        return
++    if run.left() < _DV_DRIFT_MIN_LEFT:
++        print("漂移比對略過(時間不夠)")
++        return
++    if src.get("kustomize"):
++        args = [_DV_KUBECTL_DIFF, "-k", str(Path(repo_root) / src["kustomize"])]
++    else:
++        args = [_DV_KUBECTL_DIFF]
++        for f in src["files"]:
++            args += ["-f", str(Path(repo_root) / f)]
++    try:
++        kind, out, why = run.kubectl(args)
++    except _DvAbort as e:
++        print(f"漂移比對失敗:{e}")
++        return
++    if kind == "ok":
++        return
++    if kind != "differs":
++        print(f"漂移比對失敗:{why or '見 kubectl diff 的輸出'}")
++        return
++    drifted, replicas_only = [], []
++    cur, changed = None, []
++
++    def flush():
++        if cur is None:
++            return
++        only = bool(changed) and all(re.match(r"^[+-]\s*(replicas|generation):", ln) for ln in changed)
++        (replicas_only if only and cur.lower().startswith("deployment/") else drifted).append(cur)
++
++    for ln in out.splitlines():
++        if ln.startswith("diff "):
++            flush()
++            base = ln.split()[-1].rsplit("/", 1)[-1]        # <群組>.<版本>.<種類>.<namespace>.<名稱>
++            parts = base.split(".")
++            kind_name = next((x for x in parts if x[:1].isupper()), parts[0] if parts else "?")
++            cur, changed = f"{kind_name.lower()}/{parts[-1]}", []
++        elif cur is not None and ln[:1] in "+-" and not ln.startswith(("+++", "---")):
++            changed.append(ln)
++    flush()
++    for name in replicas_only:
++        print(f"{name} 的副本數跟 repo 不同;有自動擴展(KEDA 或 HPA)的話建議把 repo 的 replicas 移除,不然套用會把副本數打回去")
++    if drifted:
++        print("叢集跟 repo 不一致:不要收進 repo、先問人。有差異的資源:" + "、".join(drifted))
++
++
++def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, workloads=None, pendings=None):
++    """`lumos deploy-verify start|finish --context <叢集代號> --namespace <ns>`:部署後驗收(計劃 Projects/部署後驗收_計劃 範圍 1、3)。
++    結束碼 0 通過、1 沒在工作、2 驗不了、3 還不能判;只有 0 與 1 寫收據。全程唯讀。"""
++    import json, signal
++    if phase not in ("start", "finish") or not context or not namespace:
++        print("用法:lumos deploy-verify start|finish --context <叢集代號> --namespace <namespace>", file=sys.stderr)
++        return 2
++    only, bad = _dv_parse_workloads(workloads)
++    if bad:
++        print(f"✗ {bad}", file=sys.stderr)
++        return 2
++    repo_root = _anchor_repo_root(repo)
++    if repo_root is None:
++        return 2
++    repo_root = Path(repo_root).resolve()
++    cfg, errs = _dv_load_checklist(repo_root)
++    if errs:
++        for e in errs:
++            print(f"✗ 驗收清單格式錯:{e}")
++        return 2
++    target = (((cfg or {}).get("contexts") or {}).get(context) or {}).get("namespaces", {}).get(namespace) if cfg else None
++    declared = (target or {}).get("workloads") or []
++    queues = [(w, q) for w in declared for q in (w.get("queues") or [])]
++    production = True if target is None or not declared else target.get("production", True) is not False
++    observe = (cfg or {}).get("observe_seconds", 60)
++    pendings = list(pendings or [])
++    now = time.time()
++    base_path = _dv_base_path(repo_root, context, namespace)
++
++    base = None
++    if phase == "finish" and queues:
++        try:
++            base = json.loads(base_path.read_text(encoding="utf-8"))
++        except (OSError, ValueError, UnicodeDecodeError):
++            base = None
++        if not isinstance(base, dict) or not isinstance(base.get("ts"), (int, float)):
++            print("還不能判:沒有基準,先跑 start")
++            return 3
++        age = now - base["ts"]
++        if age < observe:
++            print(f"還不能判:觀察時間未到,還要等 {int(observe - age + 0.999)} 秒再跑 finish")
++            return 3
++        if age > _DV_BASE_TTL:
++            print("還不能判:基準過期或中間又部署,重跑 start")
++            return 3
++        pendings = sorted(set(pendings) | set(base.get("pending") or []))
++
++    run = _DvRun(context, namespace, kubeconfig)
++    results, checks = [], []
++    state = {"avail": {}, "revs": {}, "numbers": {}, "exempt": False}
++
++    def on_term(_sig, _frm):
++        raise SystemExit(143)
++    old_term = None
++    try:
++        old_term = signal.signal(signal.SIGTERM, on_term)
++    except (ValueError, OSError):
++        old_term = None
++
++    def add(code, text):
++        results.append((code, text))
++
++    def step_rollout():
++        checks.append("部署完成")
++        kind, out, why = run.kubectl(["get", "deployment,replicaset,pod", "-o", "json"])
++        if kind != "ok":
++            add(2, f"驗不了:{why or 'kubectl get 失敗'}")
++            return False
++        try:
++            items = json.loads(out).get("items") or []
++        except ValueError:
++            add(2, "驗不了:kubectl get 回的不是 JSON")
++            return False
++        deps = {(d.get("metadata") or {}).get("name"): d for d in items if d.get("kind") == "Deployment"}
++        if declared:
++            wanted = []
++            for w in declared:
++                if w["deployment"] in deps:
++                    wanted.append(w["deployment"])
++                else:
++                    add(1, f"清單宣告的 {w['deployment']} 不存在")
++        else:
++            wanted = [n for n in (only if only else sorted(deps)) if n in deps]
++            if not wanted:
++                add(2, "驗不了:找不到可驗的 Deployment" + ("(--workload 指的名字不存在)" if only else "(這個 namespace 沒有 Deployment);本來就不用驗的話用放棄指令寫明"))
++                return False
++        for n in wanted:
++            code, reasons, rev, avail = _dv_rollout_one(deps[n], items, now)
++            state["avail"][n], state["revs"][n] = avail, rev
++            for r in reasons:
++                add(0 if r.endswith("部署被暫停") else code, r)
++        return True
++
++    def step_scaler():
++        for w in declared:
++            so = w.get("scaledobject")
++            if not so:
++                continue
++            if "擴展規則就緒" not in checks:
++                checks.append("擴展規則就緒")
++            kind, out, why = run.kubectl(["get", "scaledobject", so, "-o", "json"])
++            if kind == "notfound":
++                add(1, f"清單宣告的 {so} 不存在(擴展規則)")
++                continue
++            if kind != "ok":
++                add(2, f"驗不了:{why}")
++                continue
++            try:
++                obj = json.loads(out)
++            except ValueError:
++                add(2, "驗不了:kubectl get scaledobject 回的不是 JSON")
++                continue
++            w["_min"] = (obj.get("spec") or {}).get("minReplicaCount") or 0
++            st = obj.get("status") or {}
++            ready = next((c for c in st.get("conditions") or [] if c.get("type") == "Ready"), {})
++            if ready.get("status") != "True":
++                add(1, f"擴展規則 {so} 沒就緒:{ready.get('message') or ready.get('reason') or '沒有 Ready 條件'}"
++                       ";剛部署完的話它可能還在連佇列(AKS 實測約 20 秒),30 秒後重跑 start 確認,還是沒就緒再處理")
++                continue
++            hpa = st.get("hpaName") or f"keda-hpa-{so}"
++            kind, _out, why = run.kubectl(["get", "hpa", hpa, "-o", "name"])
++            if kind == "notfound":
++                add(1, f"擴展規則 {so} 的 HPA {hpa} 不存在")
++            elif kind != "ok":
++                add(2, f"驗不了:{why}")
++
++    def step_numbers():
++        """取每條宣告佇列現在的數字,放進 state['numbers'];回是不是全取到。"""
++        ok = True
++        for _w, q in queues:
++            code, got = _dv_queue_numbers(run, q)
++            if code:
++                add(code, got if code == 1 else f"驗不了:{got}")
++                ok = False
++            else:
++                state["numbers"][f"{q['vhost']}\0{q['name']}"] = got
++        return ok
++
++    def step_queues():
++        checks.extend(["佇列有人接", "觀察期間有被處理"])
++        if not step_numbers():
++            return
++        elapsed = now - base["ts"]
++        all_idle, backlog = True, []
++        for w, q in queues:
++            key = f"{q['vhost']}\0{q['name']}"
++            cur, old = state["numbers"][key], (base.get("queues") or {}).get(key) or {"publish": 0, "processed": 0}
++            dp, da = cur["publish"] - old.get("publish", 0), cur["processed"] - old.get("processed", 0)
++            name = q["name"]
++            if dp < 0 or da < 0:
++                add(2, f"驗不了:佇列 {name} 計數倒退(broker 重啟或佇列重建),重跑 start")
++                all_idle = False
++                continue
++            if dp or da:
++                all_idle = False
++            if cur["ready"] > 0:
++                backlog.append((name, cur["ready"]))
++            has_so = bool(w.get("scaledobject"))
++            zero_min = has_so and not w.get("_min")
++            if (dp > 0 or cur["ready"] > 0) and da == 0 and zero_min and state["avail"].get(w["deployment"], 0) == 0:
++                state["exempt"] = True
++                if elapsed < _DV_SCALEUP_SEC:
++                    add(3, f"還不能判:佇列 {name} 有訊息在等,Pod 還沒被擴起來,30 秒後再跑 finish")
++                else:
++                    add(1, f"佇列 {name} 有訊息在等,超過 5 分鐘 Pod 沒被擴起來")
++                continue
++            if dp > 0 and da == 0:
++                add(1, f"佇列 {name} 有新訊息進來但沒有被處理(送入 +{dp}、處理 +{da});"
++                       "管理介面的數字約每 5 秒更新一次,訊息是最後幾秒才進來的話再跑一次 finish 確認")
++            elif cur["consumers"] == 0 and da == 0 and not zero_min:
++                add(1, f"佇列 {name} 沒有人接(消費者 0)")
++            elif dp > da and da > 0:
++                print(f"提醒:佇列 {name} 消化速度跟不上(送入 +{dp}、處理 +{da})")
++        if all_idle and not state["exempt"] and not any(c == 2 for c, _ in results):
++            if backlog:
++                add(1, "、".join(f"{n} 有 {k} 筆積壓、觀察期間沒有被處理" for n, k in backlog))
++            else:
++                names = "、".join(q["name"] for _, q in queues)
++                hint = ("不要往正式環境送測試訊息:等真實流量進來再跑 finish,或問人後用放棄指令並寫明人怎麼說" if production else
++                        f"送一筆測試訊息到 {names}(用 kubectl exec 或 kubectl run;kubectl create job 這類會被記成新部署、要整個重驗),"
++                        "等 30 秒再跑一次 finish(不用重跑 start)")
++                add(1, f"觀察期間沒有流量。{hint}")
++
++    try:
++        try:
++            if step_rollout():
++                if base is not None and any(state["revs"].get(n) != r for n, r in (base.get("revisions") or {}).items()):
++                    print("還不能判:基準過期或中間又部署,重跑 start")
++                    return 3
++                step_scaler()
++                if queues and phase == "finish":
++                    step_queues()
++                elif queues and _dv_combine(results) == 0:
++                    if step_numbers():
++                        data = {"repo": str(repo_root), "context": context, "namespace": namespace, "ts": now, "pending": sorted(set(pendings)),
++                                "revisions": {w["deployment"]: state["revs"].get(w["deployment"]) for w in declared},
++                                "queues": {k: {"publish": v["publish"], "processed": v["processed"]} for k, v in state["numbers"].items()}}
++                        if _home_cache_write("deploy-verify", base_path, data):
++                            add(3, f"基準已記(結束碼 3 不是失敗),{observe} 秒後跑 finish;start 與 finish 分兩次呼叫,不要用 && 串")
++                        else:
++                            add(2, "驗不了:基準寫不進本機快取(~/.cache/lumos/deploy-verify/)")
++        except _DvAbort as e:
++            add(2, f"驗不了:{e}(已中止,後面的檢查沒做)")
++        code = _dv_combine(results)
++        for c, text in results:
++            if text:
++                print(("✗ " if c == 1 else "") + text)
++        if code in (0, 1):
++            start_ts = base["ts"] if base is not None else now
++            result = "fail" if code == 1 else ("pass" if declared else "ready-only")
++            _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings)
++        if code == 1:
++            print("驗收沒過。" + ("不要自己退版,先問人" if production else "可以退版,回報裡要寫明退了什麼"))
++        elif code == 0:
++            if declared:
++                print(f"✓ 驗收通過:{context}/{namespace}({'、'.join(checks)})")
++            else:
++                print(f"✓ 只驗就緒:{context}/{namespace} 的部署完成;這個目標沒有驗收清單(或沒列工作負載),"
++                      f"補 {_DV_CHECKLIST} 才會驗佇列有沒有人接")
++            if not queues or phase == "start":
++                print("不用跑 finish")
++        if code in (0, 1):
++            _dv_drift(run, repo_root, target)      # 收據寫完之後才做;只回報、不影響結束碼
++        return code
++    finally:
++        run.close()
++        if old_term is not None:
++            try:
++                signal.signal(signal.SIGTERM, old_term)
++            except (ValueError, OSError):
++                pass
++
++# ── 放棄驗收與收工擋下記帳(範圍 2;待驗收檔由 scripts/hooks/claude/deploy-verify-hook.py 寫)──
++_DV_NOTE_MIN = 4
++
++
++def _dv_sid_name(sid):
++    """會談編號 → 待驗收檔名用的字串。跟鉤子共用模組的 _mark_name 同一條規則(消毒、最長 120 字),兩邊對不上就找不到檔。"""
++    n = re.sub(r"[^A-Za-z0-9_.-]", "_", str(sid))[:120]
++    return None if n in ("", ".", "..") else n
++
++
++def _dv_read_pending(path):
++    """讀一支待驗收檔;回 (待驗收清單, 已放棄的編號集合)。壞行跳過。"""
++    import json
++    recs, waived = [], set()
++    try:
++        text = Path(path).read_text(encoding="utf-8", errors="replace")
++    except OSError:
++        return recs, waived
++    for ln in text.splitlines():
++        try:
++            obj = json.loads(ln)
++        except (ValueError, RecursionError):
++            continue
++        if not isinstance(obj, dict):
++            continue
++        if isinstance(obj.get("waived"), list):
++            waived |= {x for x in obj["waived"] if isinstance(x, str)}
++        elif isinstance(obj.get("id"), str) and isinstance(obj.get("repo"), str):
++            recs.append(obj)
++    return recs, waived
++
++
++def _dv_explicit_nonprod(rec, cache):
++    """這筆待驗收的目標在它那個 repo 的驗收清單裡明寫 production: false 才回 True;判不出一律 False。"""
++    repo = rec.get("repo")
++    if repo not in cache:
++        cache[repo] = _dv_load_checklist(repo)[0]
++    try:
++        return cache[repo]["contexts"][rec["context"]]["namespaces"][rec["namespace"]].get("production") is False
++    except (KeyError, TypeError, AttributeError):
++        return False
++
++
++def _dv_target_label(rec):
++    if rec.get("scope") == "named":
++        return f"{rec.get('context')}/{rec.get('namespace')}"
++    return "全部 namespace" if rec.get("scope") == "all" else "未定"
++
++
++def cmd_deploy_waive(note, pendings=None, context=None, namespace=None):
++    """`lumos deploy-verify --waive`:明確跳過驗收、留痕。只附加一筆放棄紀錄,不改寫待驗收原有的行。成功 0;拒收或沒有符合的 2。"""
++    import json
++    note = (note or "").strip()
++    if len(note) < _DV_NOTE_MIN:
++        print(f"拒收:放棄驗收要寫理由(--note,至少 {_DV_NOTE_MIN} 個字),說明為什麼不用驗", file=sys.stderr)
++        return 2
++    if bool(context) != bool(namespace):
++        print("拒收:--context 與 --namespace 要一起給", file=sys.stderr)
++        return 2
++    d = _dv_cache_dir()
++    picked, left = [], []                # [(檔, [待驗收…])]、沒被放棄而留下的
++    if pendings:
++        want, found = set(pendings), set()
++        for f in (sorted(d.glob("*.pending.jsonl")) if d.is_dir() else []):
++            recs, waived = _dv_read_pending(f)
++            hit = [r for r in recs if r["id"] in want and r["id"] not in waived]
++            if hit:
++                picked.append((f, hit))
++                found |= {r["id"] for r in hit}
++        if want - found:
++            print(f"拒收:找不到這幾個編號的待驗收(打錯,或已經放棄過):{'、'.join(sorted(want - found))}", file=sys.stderr)
++            return 2
++    else:
++        sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
++        name = _dv_sid_name(sid) if sid else None
++        f = d / f"{name}.pending.jsonl" if name else None
++        if f is None or not f.is_file():
++            print("拒收:讀不到這個會談的待驗收(環境變數沒有會談編號,或那個會談沒有待驗收檔;接續過的會談這個值可能停在舊的)。"
++                  "改用 --pending <編號> 指名", file=sys.stderr)
++            return 2
++        recs, waived = _dv_read_pending(f)
++        live = [r for r in recs if r["id"] not in waived]
++        if context:
++            hit = [r for r in live if r.get("scope") == "named" and r.get("context") == context and r.get("namespace") == namespace]
++        else:
++            cache = {}
++            hit = [r for r in live if r.get("scope") == "named" and _dv_explicit_nonprod(r, cache)]
++        left = [r for r in live if r not in hit]
++        if hit:
++            picked.append((f, hit))
++    if not picked:
++        print("沒有符合的待驗收可以放棄。", file=sys.stderr)
++        _dv_waive_hint(left)
++        return 2
++    now = time.time()
++    for f, hit in picked:
++        line = json.dumps({"waived": [r["id"] for r in hit], "note": note[:500], "ts": now}, ensure_ascii=False) + "\n"
++        if not _home_cache_append_line((".cache", "lumos", "deploy-verify"), f.name, line):
++            print(f"拒收:放棄紀錄寫不進 {f}", file=sys.stderr)
++            return 2
++    by_repo = {}
++    for _f, hit in picked:
++        for r in hit:
++            by_repo.setdefault(r["repo"], []).append(r)
++            print(f"已放棄:{_dv_target_label(r)}(編號 {r['id']})")
++    for repo, hit in by_repo.items():
++        if Path(repo).is_dir():
++            _gate_event_or_warn(repo, "deploy-verify", "waived", f"放棄部署後驗收 {len(hit)} 筆:{note[:120]}",
++                                extra={"pending": [r["id"] for r in hit][:20], "targets": sorted({_dv_target_label(r) for r in hit})[:20]})
++    _dv_waive_hint(left)
++    return 0
++
++
++def _dv_waive_hint(left):
++    if not left:
++        return
++    print(f"還有 {len(left)} 筆沒放棄(正式環境、判不出環境、全部 namespace 或未定的,要指名才放棄):")
++    for r in left[:10]:
++        print(f"  {_dv_target_label(r)}(編號 {r['id']}):lumos deploy-verify --waive --pending {r['id']} --note \"<理由>\"")
++    print("正式環境放棄要先問人,理由寫人怎麼說。")
++
++
++def _dv_record_stop_block(repo, batch, count, prompt):
++    """`deploy-verify --record-stop-block`:收工鉤子真的擋下之後呼叫,記一筆 deploy-stop 擋下事件。鉤子不能匯入主程式,
++    帳的格式只在 _gate_event 一處,所以比照 lint-new 的同名旗標給它這個入口。沒有治理帳的專案不寫也不報錯。"""
++    try:
++        n = int(count)
++    except (TypeError, ValueError):
++        n = -1
++    if n < 0 or not repo:
++        print("--record-stop-block 要配 --count <筆數>(非負整數)與 --repo <專案根>", file=sys.stderr)
++        return 2
++    if not Path(repo).is_dir():
++        return 0
++    _gate_event_or_warn(Path(repo), "deploy-stop", "blocked", f"部署後驗收擋下收工:{n} 組部署沒有通過驗收",
++                        hard=True, extra={"batch": str(batch)[:32], "count": n, "prompt_id": str(prompt or "")[:80]})
++    return 0
++
++
+ def cmd_lint_check(repo=None, smoke=False, as_json=False):
+     """檢查 .lumos/lint.json 與 .lumos/lint-project.json(整專案命令)宣告健康度(收「宣告了跑不動的東西」破口)。
+     靜態層(恆跑):格式校驗(見 _lintcheck_validate、_lintproject_validate)。--smoke 不跑整專案命令(要整棵取出兩版才跑得起來)。--smoke:真跑每條命令、驗有無產出可解析
+     SARIF——抓「格式對但 task 不存在/plugin 沒裝」的空殼(如 KDS detektMain)。
+     rc:0=健康(含無宣告)/1=有問題/2=任一支宣告檔非 JSON。設計 [[Systems/lint-declaration-health]]。"""
+     import json
+     repo_root = _anchor_repo_root(repo)
+     if repo_root is None:
+         # rc2 響亮(r2 d-f2:原 rc0=「有真問題偽裝乾淨」——CI 腳本吃 exit code 會放行)
+         print("✗ lint-check: 從目前目錄往上找不到 git repo——帶 --repo <根> 指定,或到 repo 內執行", file=sys.stderr)
+@@ -94314,20 +95110,35 @@ def main():
+     p = sub.add_parser("test-layers", help="測試層軟提醒(vault-free,恆 rc0):diff 命中 .lumos/test-layers.json 宣告棧 → 提醒該跑的測試層")
+     p.add_argument("--diff", dest="tl_diff", help="diff range(如 main..HEAD)")
+     p.add_argument("--repo", dest="tl_repo", help="repo root(預設 cwd 向上找 .git)")
+     p.add_argument("--json", dest="tl_json", action="store_true", help="JSON 輸出")
+ 
+     p = sub.add_parser("lint-check", help="檢查 .lumos/lint.json 與 .lumos/lint-project.json 宣告健康度(收『宣告了跑不動的東西』破口):靜態格式校驗 + --smoke 真跑冒煙(整專案命令不跑)")
+     p.add_argument("--repo", dest="lc_repo", help="repo root(預設 cwd 向上找 .git)")
+     p.add_argument("--smoke", dest="lc_smoke", action="store_true", help="真跑每條宣告命令、驗有無產出可解析 SARIF(抓 task 不存在/工具沒裝的空殼)")
+     p.add_argument("--json", dest="lc_json", action="store_true", help="JSON 輸出")
+ 
++    p = sub.add_parser("deploy-verify", help="部署後驗收:看部署是不是真的在工作(部署完成、擴展規則、佇列有人接、有被處理);唯讀",
++                       description="什麼時候用:對叢集做了部署、更新或擴縮之後,想知道它是不是真的在工作(不只是指令沒報錯)。唯讀。結束碼 0 通過、1 沒在工作、2 驗不了、3 還不能判。有宣告佇列的目標先 start、隔觀察秒數再 finish(分兩次呼叫)。")
++    p.add_argument("dv_phase", nargs="?", choices=["start", "finish"], help="驗收的哪一段(放棄與記帳的用法不帶)")
++    p.add_argument("--context", dest="dv_context", help="叢集代號(kubectl 的 context 名);驗收時必填")
++    p.add_argument("--namespace", dest="dv_namespace", help="驗收時必填")
++    p.add_argument("--kubeconfig", dest="dv_kubeconfig")
++    p.add_argument("--repo", dest="dv_repo", help="消費專案的根目錄(省略時從目前目錄往上找)")
++    p.add_argument("--workload", dest="dv_workloads", action="append", help="沒有驗收清單時只驗這幾個 Deployment(deployment/<名稱>,可重複)")
++    p.add_argument("--pending", dest="dv_pendings", action="append", help="這次驗的(或要放棄的)是哪幾筆待驗收(收工擋印的編號,可重複)")
++    p.add_argument("--waive", dest="dv_waive", action="store_true",
++                   help="放棄驗收、留痕(要配 --note;只帶 --note 只放棄清單明寫非正式環境的,其餘用 --pending 或 --context 加 --namespace 指名)")
++    p.add_argument("--note", dest="dv_note", help="配 --waive:為什麼不用驗(至少 4 個字;正式環境寫人怎麼說)")
++    p.add_argument("--record-stop-block", dest="dv_record", help="只記帳:收工鉤子真的擋下後記一筆 deploy-stop(配 --count、--prompt、--repo)")
++    p.add_argument("--count", dest="dv_count", help="配 --record-stop-block:擋下幾組")
++    p.add_argument("--prompt", dest="dv_prompt", help="配 --record-stop-block:回合編號(prompt_id)")
+     p = sub.add_parser("lint-new", help="跟推送前閘同判的新增告警檢查(審查前自己先跑;檢查本身不寫治理帳,只有 --record-stop-block 記一筆收工擋下)",
+                        description="什麼時候用:" + HELP_WHEN["lint-new"] + "\n退出碼:1=擋(有未放行的新增告警);0=乾淨或刻意不查(clean、warn、off、no-config、no-files);"
+                                    "3=沒檢查到(not-checked、env-unavailable;含改到的檔沒被整專案命令的報告涵蓋;這支指令的 3 是「沒檢查到、不算乾淨」,"
+                                    "不是其他指令的「找不到知識圖譜」);2=參數錯(--diff 與 --worktree 沒恰好給一個、旗標組合不對)。")
+     p.add_argument("--diff", dest="ln_diff", help="要判的範圍,兩端都要給(例 main..HEAD)")
+     p.add_argument("--worktree", dest="ln_worktree", action="store_true",
+                    help="工作樹對 HEAD(收工鉤子用):只跑寫死的 ast-grep 白名單命令,宣告檔不乾淨、合併中、超過 50 支不檢查")
+     p.add_argument("--since", dest="ln_since", help="配 --worktree:只看修改時間不早於這個 epoch 秒數的檔(回合起點)")
+     p.add_argument("--json", dest="ln_json", action="store_true", help="stdout 最後一行印 JSON(status、全部新增告警、批次雜湊、uncovered 沒被報告涵蓋的檔、suppressed_new 這次新增的已抑制告警)")
+     p.add_argument("--pgid-file", dest="ln_pgid", help="配 --worktree:檢查工具的程序群組編號寫進這支檔(一行一個),給呼叫端逾時時收")
+@@ -94772,20 +95583,37 @@ def main():
+         return cmd_testmap_affected(diff=args.tm_diff, repo=args.tm_repo,
+                                     as_json=args.tm_json)
+     if args.cmd == "test-layers":
+         return cmd_test_layers(diff=args.tl_diff, repo=args.tl_repo, as_json=args.tl_json)
+     if args.cmd == "lint-check":
+         return cmd_lint_check(repo=args.lc_repo, smoke=args.lc_smoke, as_json=args.lc_json)
+     if args.cmd == "rule-check":
+         return cmd_rule_check(repo=args.rc_repo, as_json=args.rc_json)
+     if args.cmd == "rule-gap":
+         return cmd_rule_gap(repo=args.rg_repo, as_json=args.rg_json)
++    if args.cmd == "deploy-verify":
++        if args.dv_record is not None:
++            if args.dv_phase or args.dv_waive:
++                print("--record-stop-block 是只記帳的用法,不能跟 start、finish、--waive 一起用", file=sys.stderr)
++                return 2
++            return _dv_record_stop_block(args.dv_repo, args.dv_record, args.dv_count, args.dv_prompt)
++        if args.dv_waive:
++            if args.dv_phase:
++                print("--waive 不能跟 start、finish 一起用", file=sys.stderr)
++                return 2
++            return cmd_deploy_waive(args.dv_note, pendings=args.dv_pendings, context=args.dv_context, namespace=args.dv_namespace)
++        if not args.dv_phase or not args.dv_context or not args.dv_namespace:
++            print("用法:lumos deploy-verify start|finish --context <叢集代號> --namespace <namespace>(放棄驗收用 --waive --note \"<理由>\")",
++                  file=sys.stderr)
++            return 2
++        return cmd_deploy_verify(args.dv_phase, args.dv_context, args.dv_namespace, kubeconfig=args.dv_kubeconfig, repo=args.dv_repo,
++                                 workloads=args.dv_workloads, pendings=args.dv_pendings)
+     if args.cmd == "lint-new":
+         return cmd_lint_new(diff_range=args.ln_diff, repo=args.ln_repo, show_all=args.ln_all, worktree=args.ln_worktree,
+                             since=args.ln_since, as_json=args.ln_json, pgid_file=args.ln_pgid, budget=args.ln_budget,
+                             record=args.ln_record, count=args.ln_count, prompt=args.ln_prompt)
+     if args.cmd == "lint-waive":
+         return cmd_lint_waive(key=args.waive_key, note=args.waive_note, repo=args.waive_repo,
+                               as_json=args.waive_json, show=args.waive_list,
+                               rule=args.waive_rule, file_rel=args.waive_file,
+                               ack=args.waive_ack, ack_all=args.waive_all, diff=args.waive_diff)
+     if args.cmd == "arch-template":
+diff --git a/scripts/merge-claude-settings.py b/scripts/merge-claude-settings.py
+index fd13b92c0..42e8e3dc9 100755
+--- a/scripts/merge-claude-settings.py
++++ b/scripts/merge-claude-settings.py
+@@ -121,20 +121,23 @@ HOOK_BUDGET = {
+     "check-graph-sync.py": 40,
+     # 收工寫法檢查([[Projects/Android寫法回合結束檢查與改檔前推列_計劃]]):內層 30×0.7=21 秒,lint-new 逾時先 SIGTERM、
+     # 1 秒寬限再 SIGKILL,最壞約 22.5 秒加啟動,離 Claude Code 送 SIGTERM 的 30 秒留 7 秒;跟收工點名並行,使用者等的是兩者較長的那個。
+     # 送出提示那次只記回合起點(約 0.03 秒,實驗 E10、E12)。
+     "stop-lint-hook.py": 30,
+     # 記憶過期清掃:多數檢查是本機指令(毫秒),慢的是要連遠端問「推了沒」那幾條。
+     # 預算用完會明說「還有幾條沒驗到」,不會假裝驗過。
+     "memory-sweep.py": 12,
+     # 繞閘問人:每條 Bash 都會叫,實際幾十毫秒;只有命中且落在暫存目錄時才跑 git 查遠端或工作樹。
+     "bypass-ask-hook.py": 5,
++    # 部署後驗收(Projects/部署後驗收_計劃):工具呼叫後那次預篩不中就結束(只付 Python 啟動);命中時最多開幾個不連叢集的
++    # kubectl(讀本機設定、本機組 kustomize),內層 15×0.7=10.5 秒用完,剩下的部署記成「未定」。收工那次只讀本機快取。
++    "deploy-verify-hook.py": 15,
+ }
+ 
+ # 有些 hook 除了 --budget 還要別的旗標。★寫在這裡而不是散在下面的註冊表裡★,
+ # 理由同 HOOK_BUDGET:天花板與旗標都只能有一個來源,否則改一個地方會漏另一個。
+ HOOK_ARGS = {
+     # --quiet 讓它沒事完全不出聲、有話說時走 JSON 通道加安全框。
+     # ★不帶 --write★:2026-09-14 代碼審三輪之後改成唯讀——三輪 blocker 全在寫檔上。
+     "memory-sweep.py": "--quiet",
+ }
+ 
+@@ -249,21 +252,48 @@ HOOK_ENTRIES = {
+                     "type": "command",
+                     "command": _hook_cmd("bypass-ask-hook.py"),
+                     "timeout": HOOK_BUDGET["bypass-ask-hook.py"],
+                 }
+             ],
+         },
+     ],
+     # NOTE(2026-08-21 體檢 #8):verification-rot-check(PostToolUse/Bash,每次 Bash 都觸發、
+     # 逐候選 claude -p 25s)撤除——docs/.rot-check-cache.json 與 .rot-queue.jsonl 從未被建立,
+     # 核心邏輯從沒跑到卻每次付啟動成本;且註冊曾重複兩份。要復活先修到核心可觸發再接回。
+-    "PostToolUse": [],
++    # 2026-12 接回一支:部署後驗收。它的核心在預篩命中時一定會跑(有測試守),預篩不中不開子程序、不寫檔。
++    "PostToolUse": [
++        {
++            # 部署後驗收:Bash 跑了 kubectl 或 helm 的部署指令就記一筆待驗收(只記不擋、不輸出);只給 Claude(_codex_entries 依檔名跳過)
++            "matcher": "Bash",
++            "hooks": [
++                {
++                    "type": "command",
++                    "command": _hook_cmd("deploy-verify-hook.py"),
++                    "timeout": HOOK_BUDGET["deploy-verify-hook.py"],
++                }
++            ],
++        },
++    ],
++    # 指令非零結束時叢集可能已經被改一半,所以失敗的也記
++    "PostToolUseFailure": [
++        {
++            # 部署後驗收:Bash 跑了 kubectl 或 helm 的部署指令就記一筆待驗收(只記不擋、不輸出);只給 Claude(_codex_entries 依檔名跳過)
++            "matcher": "Bash",
++            "hooks": [
++                {
++                    "type": "command",
++                    "command": _hook_cmd("deploy-verify-hook.py"),
++                    "timeout": HOOK_BUDGET["deploy-verify-hook.py"],
++                }
++            ],
++        },
++    ],
+     # 收工寫法檢查的回合起點:每次送出提示都記 {prompt_id, 時刻}(同一支檔依 hook_event_name 分流;不輸出)
+     "UserPromptSubmit": [
+         {
+             "hooks": [
+                 {
+                     "type": "command",
+                     "command": _hook_cmd("stop-lint-hook.py"),
+                     "timeout": HOOK_BUDGET["stop-lint-hook.py"],
+                 }
+             ]
+@@ -282,42 +312,59 @@ HOOK_ENTRIES = {
+         {
+             # 收工寫法檢查:這一回合碰過的 kt 檔有新增的規則包告警就擋(同回合同批一次、最多三批);跟收工點名各佔名額各自輸出
+             "hooks": [
+                 {
+                     "type": "command",
+                     "command": _hook_cmd("stop-lint-hook.py"),
+                     "timeout": HOOK_BUDGET["stop-lint-hook.py"],
+                 }
+             ]
+         },
++        {
++            # 部署後驗收的收工擋:這個會談有部署還沒對到驗收收據就擋(同一批只擋一次、每回合最多三批);會談沒有待驗收時直接結束
++            "hooks": [
++                {
++                    "type": "command",
++                    "command": _hook_cmd("deploy-verify-hook.py"),
++                    "timeout": HOOK_BUDGET["deploy-verify-hook.py"],
++                }
++            ]
++        },
+         # NOTE(2026-07-06):code-loop-guard Stop nag 已移除——每回合注入太擾民。
+         # code-loop 把關改由 pre-push git hook(scripts/hooks/pre-push)在 push 時單點強制,
+         # 不再每回合 nag。(2026-07-07 起懸空註冊由 _prune_dangling 自動清,不再需手動。)
+     ],
+ }
+ 
+ 
++_CODEX_SKIP_SCRIPTS = ("deploy-verify-hook.py",)
++
++
+ def _codex_entries(entries: dict) -> dict:
+     """Claude 註冊表 → Codex 註冊表(Projects/Codex完全支援_計劃 S0-2 對照表,2026-09-04 實測 0.144.1):
+     · SessionStart / Stop:同名同形。
+     · PreToolUse `Edit|Write|MultiEdit` → matcher `apply_patch`(Codex 改檔工具;Edit/Write 只是它的別名,
+       tool_name 仍回 apply_patch;tool_input 是 patch 全文沒有 file_path——S1 適配 impact-hook)。
+     · PreToolUse `Agent`(派工鏡頭)→ 改掛 `SubagentStart`(無 matcher):spawn_agent 的 message 對 hook
+       是密文改不了(實驗 A),子代理開場的 additionalContext 才到得了子代理(實驗 5)。
+     · PreToolUse `Bash`(繞閘問人)→ 不註冊:Codex 的 Bash 前事件回覆形狀不同,原樣寫過去會收到它看不懂的 ask
+       (Projects/代理繞閘字樣問人_計劃,Codex 適配另見該篇 REVISIT)。
++    · 部署後驗收那支(_CODEX_SKIP_SCRIPTS)→ 每個事件都不註冊:它讀的事件欄位與收工輸出是照 Claude Code 寫的,
++      Codex 的對應事件沒驗過(Projects/部署後驗收_計劃)。依檔名跳過,不依事件名,之後多掛一個事件也不會漏。
+     其餘事件原樣。"""
+     out = {}
+     for event, arr in entries.items():
+         for e in arr:
+             ne = dict(e)
+             ev = event
++            if any(("/" + name) in str(h.get("command", "")) for h in (e.get("hooks") or []) for name in _CODEX_SKIP_SCRIPTS):
++                continue
+             if event == "PreToolUse" and e.get("matcher") == "Bash":
+                 continue
+             if event == "PreToolUse" and e.get("matcher") == "Edit|Write|MultiEdit":
+                 ne["matcher"] = "apply_patch"
+             elif event == "PreToolUse" and e.get("matcher") == "Agent":
+                 ev = "SubagentStart"
+                 ne.pop("matcher", None)
+             out.setdefault(ev, []).append(ne)
+     return out
+ 

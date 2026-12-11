@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-09-05
-updated: 2026-12-06
+updated: 2026-12-11
 responsibility: 負責 lumos 的防護怎麼接到 Claude 與 Codex 兩家 CLI 上:進場提醒、改檔前推波及、派審查員附鏡頭、收工點名這四個時點的 hook 腳本,以及情境探針這支量「AI 有沒有自己去查脈絡」的儀器;不負責這些 hook 推出來的內容對不對(那是各機制自己的節點),也不負責 lumos 本體的讀寫語意
 self_audit: gpt-5.6-sol/2026-10-08
 aliases: []
@@ -21,7 +21,7 @@ tags:
 summary: |-
   KEY:[2026-09-25 prompt 稽核]進場 hook 開場白改成跟紀律範本一致:改檔前筆記會自動推、想自己查才敲 impact(拿掉「至少一行、被催也一樣」的舊補丁);對不上怎麼裁指回紀律區塊第 3 條,不再一刀切「以程式碼為準」。派工鏡頭超時說明是附在審查席派工詞上的,改成只叫它照派工詞審、★不附可照跑的補算指令★(審查席會照跑)。框外指示的規矩見 [[Systems/hook信任邊界]] [test:t_dispatch_lens_hook_timeout_notice_and_spec_marker]
   FLOW:lumos install →(Claude)~/.claude/hooks+settings.json+CLAUDE.md 區塊 /(Codex)~/.codex/hooks+hooks.json(--target codex,matcher 對照:Edit|Write→apply_patch、Agent→SubagentStart)+~/.agents/skills+AGENTS.md 同塊區塊+CODEX_HOME/agents/lumos_reviewer.toml → 使用者開一次互動 codex 按 Trust all → 之後 exec/互動兩模式 hook 都跑
-  KEY:同一批 hook 腳本兩家共用,差異全在 --harness codex 旗標與註冊表:SessionStart 入口提醒(additionalContext)、PreToolUse impact-hook 取 apply_patch 的檔、SubagentStart dispatch-lens 領席(armed token)、Stop check-graph-sync 讀 Codex 逐字稿(版本表 0.144.1/0.153.2,不在表略過不猜)
+  KEY:同一批 hook 腳本兩家共用(部署後驗收那支只註冊給 Claude,Codex 的註冊表轉換時略過,見 [[Systems/部署後驗收]]),差異全在 --harness codex 旗標與註冊表:SessionStart 入口提醒(additionalContext)、PreToolUse impact-hook 取 apply_patch 的檔、SubagentStart dispatch-lens 領席(armed token)、Stop check-graph-sync 讀 Codex 逐字稿(版本表 0.144.1/0.153.2,不在表略過不猜)
   KEY:★收工擋一次(2026-09-05,[[Projects/Codex行為精修_計劃]];同日套到 Claude,[[Projects/README審視五修_計劃]] d2)★:改了程式碼、筆記沒動 → 兩家都回 decision:block 一次讓模型續做補筆記或一句話說明——名額先佔(~/.cache/lumos/stop-block/<session_id> O_EXCL 建成才擋;目錄整條路徑不得經 symlink、owner 自己、0700)+stop_hook_active 雙護欄,LUMOS_STOP_BLOCK_OFF=1 關;reason ≤1500 字、≤10 檔、檔名消毒包反引號並標明只是檔名。f02 後測 3/3 擋到、模型皆回一句說明;天花板=逼表態不是逼寫對
   KEY:★審查席三席,點哪一席看你在審什麼(2026-09-08 Enzo 裁;★2026-09-11 Enzo 裁三席模型一律降到 gpt-5.6-sol,推理強度照舊——額度常撞上限,決策見 decisions★))★ — 散文審(設計審/文件)`lumos_reviewer`=sol+medium(預設)/ 程式碼審(一般)`lumos_reviewer_code`=sol+xhigh / 程式碼審(tier=high)`lumos_reviewer_max`=sol+xhigh。三席 developer_instructions 完全相同(框架單源),差別只在模型與推理強度。★散文審只給 medium 的理由=實測 xhigh 審 8k 字元 README 語感慢到使用者喊停;推理強度要配題目,它的成本是牆鐘時間,審查慢到讓人不想派就等於沒有這道防線★。★推翻舊宣稱「Codex 不能逐席指定模型」★——TOML 的 model / model_reasoning_effort 實測有效(反證法:指定帳號會 400 的模型→席位啟動失敗)。astra 只給高風險的理由=Plus 額度緊,全用會一輪吃光→退回沒有外家席。單源 [[Verification/2026-09-08_Codex席位可指定模型_兩席分流]]
   KEY:★三席之外還有一刀,而且可能比推理強度更重要(2026-09-08,另一 session 實測回饋)★ — 外家席跑在唯讀沙盒裡,★建不了暫存檔=造不出現場=跑不了實驗★,所以它的報告會全部標「讀碼推論,未實跑」。實例:某輪六條裡兩條 blocker 實測全中,但一條 major 它高估了——它說無上限掃描會把看門狗耗死,實際把檔案養到 68MB 跑起來只要 0.9 秒,而那個檔每天只長 1KB。★處置:席位跑不動實驗時,它的 severity 要當成「待查證」不是「已成立」,查證成本落在編排者身上★。推論:給 code 席一個可寫的沙箱,效益可能比再調高一階推理強度更大(未做,列為候選)
@@ -36,7 +36,7 @@ summary: |-
   FACT:[2026-09-21 以程式碼為準]SessionStart 進場提醒(`scripts/hooks/claude/lumos-entry-hook.py`)的開場句跟著紀律範本改定位改寫了:從「第一個工具呼叫是 lumos,不是 grep」改成「程式碼是現況的依據,圖譜補程式碼看不出的脈絡」。這句話同時硬編在八個入口檔,漏改任一處就會有兩套互斥的第一步,由 `scripts/test_lumos.py` 的 `t_entry_points_agree_with_code_first` 擋。★另有兩支既有測試把訊息文字寫死在斷言裡★(`t_entry_hook_index_and_lag`、`t_entry_hook_enforcement_failopen`):它們釘的是「核心提醒有沒有被吃掉」,所以改訊息時要一起改斷言裡那個指令名,現在釘的是 `lumos impact`。2026-09-21 就是漏跑這兩支、被推送前的全套閘擋下來才發現的。現值查:`grep -n 'msg = ' scripts/hooks/claude/lumos-entry-hook.py`
   FACT:[2026-09-21 以程式碼為準]情境探針消融組要拔掉的那一節,邊界常數跟著紀律範本改定位一起改名了(原本抓「第一個工具呼叫是 lumos」那一節,現在抓「怎麼用」到「寫筆記時」之間);拔錯範圍會讓「不帶查詢指引」那組的前提失效,所以 `scripts/scenario_probe.py` 拔不到邊界時直接停手、不跑。現值查:`grep -n 'RULE_HEAD\|RULE_END' scripts/scenario_probe.py`
   DEP:scripts/lumos(_codex_home/_sync_global_hooks/_install_codex_agent/dispatch-lens/loop next --orchestrator/enforcement Codex 列)/merge-claude-settings.py --target codex/scripts/hooks/claude/{check-graph-sync,impact-hook,dispatch-lens-hook,lumos-entry-hook}.py/scenario_probe.py --runner codex --stop-block/recount.py 讀 Codex 稿
-  TEST:t_codex_stop_block_once(23 斷言)/t_codex_s1_graph_sync_codex_transcript/t_codex_s1_r1_fixes/t_codex_s1_lens_arm_claim/t_codex_s3_probe_codex_parser/t_codex_d6_agent_toml/t_codex_sync_global_tristate(python3 scripts/test_lumos.py -k codex 共 164 案例綠)
+  TEST:t_codex_stop_block_once(23 斷言)/t_codex_s1_graph_sync_codex_transcript/t_codex_s1_r1_fixes/t_codex_s1_lens_arm_claim/t_codex_s3_probe_codex_parser/t_codex_d6_agent_toml/t_codex_sync_global_tristate(python3 scripts/test_lumos.py -k codex 全綠)
   WHY:[2026-09-29 [[Projects/代碼審前後端角色鏡頭_計劃]]]派工鏡頭掛鉤認 `LUMOS-ROLE-CARDS: on` 就多傳 --role-cards;lumos 超時或回非零碼(沒有圖譜、base 不在主線)時,回傳裡若有 role_text 照附(角色不需要圖譜,消費專案還沒建圖譜時才拿得到卡)。掛鉤是複製進使用者目錄的,舊掛鉤只在成功路徑附得到,要重跑安裝;預算:lumos 先算角色、再算圖譜,角色從掛鉤給的同一份期限裡先扣,最多 3 秒且不超過期限五分之一,最多讀 300 支檔內容(一次批次讀取),掛鉤外層上限不變
   WHY:[2026-09-29 [[Projects/最低Python版本改3.14_計劃]]]Claude/Codex 掛鉤註冊寫進設定的直譯器改成跑註冊那支程式的 sys.executable(POSIX 加 shell 引號);原本 which("python3") 常是系統內建 3.9。merge-claude-settings.py 被舊版叫起時問同目錄的 lumos python-path、改用 3.14 重跑,舊版的更新程式叫新版的它時註冊照樣寫成 3.14 [test:t_hook_cmd_uses_running_python]
   WHY:[2026-10-07 [[Projects/派工鏡頭跨repo不再靜默_計劃]]]派工鏡頭掛鉤在 lumos 回非零碼、JSON 帶認得的 lens_fail(範圍六個 commit_missing/not_git/sha_unresolved/no_mainline/base_not_mainline/empty_range;2026-10-14 起設計審計劃類加五個 spec_rev_missing/spec_missing/spec_outside_repo/spec_too_large/no_knowledge,not_git 兩邊共用,共十一個,計劃類走計劃版說明 SPEC_FAIL_NOTE、鍵集合等於 lumos 的 _LENS_FAIL_CODES)時附一行 `LUMOS-LENS:` 說明(範圍、會談專案路徑、固定原因句、繞法、終點要寫完整提交編號),角色卡接在後;範圍不合保守字元集以 `<範圍>` 代替、會談專案路徑走名字顯示規則 _spec_name_show(同計劃值與範圍值;代碼審 code-派工鏡頭可指定目標repo r7 起,原本是先過 _plain_label 再多清反引號與行段分隔);判斷住在 `_fail_note`,讀 JSON 共用 `_last_json`,主函式只多一個「或」 [出處:rtb 2026-10-07 回報四輪派工 0 份附加] [因:掛鉤用會談的專案目錄算鏡頭,會談開在別的專案時範圍找不到,原設計失敗一律靜默] [不選:讀 lumos 的錯誤輸出原文轉進派工詞(自由文字零輸出)] [test:t_dispatch_lens_hook_fail_reason_notice]
@@ -47,6 +47,7 @@ summary: |-
   PITFALL:兩個派工器同時搶用量帳最後一個名額時,搶輸的一方被誤判成時鐘回撥、停止整批派工 [出處:2026-11-09 主線 CI 自主迴圈測試時好時壞(本機十次紅兩次)] [根因:帳本交易先讀牆上時鐘再上寫鎖,等鎖期間對方記下較晚的時間] [test:t_probe_attempt_ledger_clock] [修法:沒指定時間時建檔前先驗一次時鐘(壞了不留空帳檔)、拿到寫鎖之後才讀正式時間,依據 Lomet 等人用鎖管理器選時間戳讓時間戳跟序列化順序一致]
   REVISIT:2027-02-09 處理用量帳新建時交易在提交前失敗會留下空帳檔、之後每次都判「版本或結構不可判」的整族問題(鎖後才讀到壞時鐘、建表時磁碟滿都會):提交前失敗且帳是這次新建的就刪掉空檔,補先紅後綠測試
   PITFALL:開場提醒掛鉤取 git 根原本用 strip,目錄名以換行或空白結尾的 repo 算出旁邊不存在的根、提醒靜默略過 [出處:[[Issues/取git路徑去尾寫法剩餘不一致]]] [根因:掛鉤是獨立檔、匯入不到 scripts/lumos 的 _git_line,各自寫了 strip] [修法:_repo_root 手寫只去 git 加的那一個換行,註明對照 _git_line] [test:t_hooks_git_root_keeps_dir_name_trailing_newline]
+  WHY:轉成 Codex 註冊表時依檔名跳過部署後驗收鉤子的每個事件 [出處:[[Projects/部署後驗收_計劃]] 條款 S18] [因:它讀的事件欄位與收工輸出照 Claude Code 寫,Codex 的對應事件沒驗過;依檔名跳,之後多掛事件也不會漏] [不選:依事件名跳過] [test:t_codex_entries_skip_deploy_verify]
 verified_by:
   - "[[Verification/2026-09-08_Codex席位可指定模型_兩席分流]]"
   - "[[Verification/2026-10-03_修復穩定性試行第1案]]"
@@ -97,7 +98,7 @@ related:
 | 審查席身分 | 派工詞自帶框架 | ★三席★ `CODEX_HOME/agents/` 下 `lumos_reviewer`(sol+medium,散文審,預設)、`lumos_reviewer_code`(sol+xhigh,程式碼審)、`lumos_reviewer_max`(sol+xhigh,tier=high);三席 `developer_instructions` 相同=框架單源,差別只在模型與推理強度。2026-09-08 實測 TOML 的 `model` / `model_reasoning_effort` 欄位有效 |
 | 逐字稿 | `~/.claude/projects/**/*.jsonl` | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`(首行 session_meta 帶 cli_version) |
 
-**只對 Claude 有意義的 hook 也照樣兩家都註冊**(2026-09-14,記憶過期清掃):註冊表兩家共用一份、不另開例外,Codex 那邊命令列帶 `--harness codex`,hook 進場讀到就安靜退出(記憶是 Claude Code 自己的機制)。所以當時 Codex 的 `hooks.json` 從五支變六支;代價是 Codex 每次開場多一個進場就結束的 Python 行程(之後又加了收工寫法檢查等,現在幾支以註冊表為準,收工寫法檢查那支兩家都會真的跑、不是進場就結束)。現況與設計見 [[Systems/記憶過期清掃]]。
+**只對 Claude 有意義的 hook 也照樣兩家都註冊**(2026-09-14,記憶過期清掃):註冊表兩家共用一份、當時不另開例外(2026-12 起部署後驗收那支是例外:Codex 的註冊表轉換時略過它,見 [[Systems/部署後驗收]]),Codex 那邊命令列帶 `--harness codex`,hook 進場讀到就安靜退出(記憶是 Claude Code 自己的機制)。所以當時 Codex 的 `hooks.json` 從五支變六支;代價是 Codex 每次開場多一個進場就結束的 Python 行程(之後又加了收工寫法檢查等,現在幾支以註冊表為準,收工寫法檢查那支兩家都會真的跑、不是進場就結束)。現況與設計見 [[Systems/記憶過期清掃]]。
 
 ## 收工擋一次為什麼兩家一致
 
