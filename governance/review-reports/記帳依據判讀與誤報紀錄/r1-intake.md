@@ -41,3 +41,30 @@ preflight-4: ran
 - prose-lint:沒掃到。
 - pitfalls --check:有節。
 - spec-gate:預期值表 13 列格式過;13 條測試全懸空(未實作,合法)。
+
+## 席報告收貨(四席全數交回後一次寫入)
+
+- 正確性:11 條(major 2);整合:9 條(major 1);資源併發:8 條(major 7);架構對齊:2 條(minor)。共 30 條、blocking 10。
+- report-normalize:四份都已正規化。quote-check:四份全數錨定。refcheck:missing 0(資源併發席的佐證寫成絕對路徑、機械沒抽到,下表由編排者重現)。seat-check:四份都沒提證據包計劃,只觀測不擋。
+
+## 編排者機械重現
+
+| 發現 | 指令 | 結果 |
+|---|---|---|
+| 正確性1、資源併發2、整合4:base 沒有來源 | `sed -n 24549,24570p scripts/lumos`(`_fix_dispatch_base` 只讀 `base_commit`) | HIT |
+| 正確性2、資源併發3、整合2:圍欄標記行被跳過 | `sed -n 5501,5545p scripts/lumos`(`if i == start or i == end or not keep_fenced`) | HIT |
+| 資源併發1、正確性3:git 失敗與不在都回 None | `sed -n 54211,54216p scripts/lumos`(`_nodehome_git`) | HIT |
+| 資源併發4、正確性7、整合3:空帳看本筆 | `sed -n 20874,20892p scripts/lumos`(`first = min(good) if good else (rec_k if not keys else None)`) | HIT |
+| 整合1:major 輪 accepted 要空 | `sed -n 41875,41885p scripts/lumos`;`sed -n 41530,41540p scripts/lumos` | HIT |
+| 其餘(長度、預算、密鑰清單、gov 元素、七欄口徑、格式寬嚴、總綱矛盾、留痕) | 設計推理類,讀計劃原文即可確認缺口存在 | 採信 |
+
+## 先查世界
+
+- PRIOR-ART: 檔不在與 git 失敗怎麼分——git 郵件論壇:路徑不符時 `git ls-tree` 成功但沒輸出,物件缺時非零結束(128);採用,`file:` 判法改用 `git ls-tree` 判型別並把非零結束記判不了。https://lore.kernel.org/all/xmqqr38d9ova.fsf@gitster.mtv.corp.google.com/t/ 、https://lore.kernel.org/all/1311424051-29644-1-git-send-email-jon.seymour@gmail.com/T/
+- PRIOR-ART: 圍欄邊界——CommonMark 討論與解析器實作:結尾圍欄同字元不少於開頭、沒收尾到檔尾;採用,改用既有 `_fence_regions`(本 repo 已照此實作),並限在同一條區塊內。https://talk.commonmark.org/t/a-problem-with-backtick-code-fences/1053
+- PRIOR-ART: 誤報紀錄要附理由與留痕——SARIF suppression 有 justification 欄、業界分流指南要求每筆壓制附理由、作者、狀態;沒有找到長度上限的規範,長度上限(200 字)是本計劃自定。https://nhimg.org/sast-triage-guide 、https://docs.oasis-open.org/sarif/sarif/v2.0/sarif-v2.0.html
+- 其餘各組(首筆帳、留痕事件、gov 元素檢查、原因代碼表)都有本 repo 既有做法可照抄,不另查世界。
+
+## 折入
+
+30 條全折(minor 也折)。分組:①證據包核對與判不了分類(base 祖先核對、sha256、原因代碼沿用證據包計劃表加 bad_shape、except Exception、git 失敗與型別)②repro 圍欄 ③首筆帳與留痕事件 ④帳欄長度與截斷保留順序 ⑤判讀預算與快取 ⑥密鑰清單跨輪、讀 sources 狀態、留事件 ⑦minor 提示照處置閘實際規則分三種 ⑧七欄口徑、clean、多行狀態合併、格式寬嚴 ⑨gov 元素檢查 ⑩總綱兩處凍結閉包說法改正。
