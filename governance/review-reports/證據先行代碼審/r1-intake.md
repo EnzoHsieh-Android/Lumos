@@ -47,7 +47,7 @@ preflight-4: ran
 
 ### 先查世界
 
-- PRIOR-ART: 快取失效——Bazel 不快取失敗的動作、遠端快取回傳失敗結果被當成快取壞掉(https://gitlab.com/BuildGrid/buildgrid/-/issues/151 、https://groups.google.com/g/bazel-discuss/c/kuRjYFfhDd0/m/y-Y5nfN1EAAJ );採用:有來源「沒檢查」的那次不寫快取,鍵加宣告檔與放行檔指紋。
+- PRIOR-ART: 快取失效——Bazel 不快取失敗的動作、遠端快取回傳失敗結果被當成快取壞掉(https://gitlab.com/BuildGrid/buildgrid/-/issues/151 、https://groups.google.com/g/bazel-discuss/c/kuRjYFfhDd0/m/y-Y5nfN1EAAJ );採用:有來源「沒檢查」的那次快取只留 20 分鐘並標「含沒檢查」(要讓派工詞看得到那個狀態,所以不是完全不寫),鍵加宣告檔與放行檔指紋。
 - PRIOR-ART: 編號撞號——SARIF 的 partialFingerprints 由消費端把多個片段與位置組成身分,GitHub 用 primaryLocationLineHash(https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support );採用:編號輸入加欄、提交、內容指紋,同包撞號加序號尾碼。查不到現成的「同行同規則兩筆」標準解法,序號尾碼是自訂。
 - PRIOR-ART: 資安誤報複核——Semgrep 自報 AI 判誤報同意率 41%,判真才 96%(https://semgrep.dev/blog/2025/building-an-appsec-ai-that-security-researchers-agree-with-96-of-the-time/ );採用:資安來源判誤報要另一席同意、不同意就回到發現。
 - 生效日與舊輪:沿用本專案 `_FINDING_SEAT_SINCE` 與 `_REPLAY_ENGINE_REV` 的既有做法,沒再上網查(專案內已有一致做法)。
@@ -57,7 +57,7 @@ preflight-4: ran
 
 | 根因組 | 發現 | 折法(計劃哪裡) |
 |---|---|---|
-| 證據包快取凍住錯誤結果、沒鎖、沒清理 | c8、b4、i1、i7、r1、r2、r6、k4、a5 | 範圍 2 快取改用既有工具、鍵加宣告與放行檔、沒檢查不寫、24 小時、清 7 天舊檔、鎖檔與接手時限;S22、S25 |
+| 證據包快取凍住錯誤結果、沒鎖、沒清理 | c8、b4、i1、i7、r1、r2、r6、k4、a5 | 範圍 2 快取改用既有工具、鍵加宣告與放行檔、含沒檢查的只留 20 分鐘、其餘 24 小時、清 7 天舊檔、鎖檔與接手時限;S22、S25 |
 | 截斷算術做不到 | b3、r3、i6 | 範圍 2 證據包段與圖譜段各自上限、放不下只列前幾筆加筆數;S4、S19 |
 | 編號撞號 | c5、b5、i5 | 編號輸入加欄、提交、內容指紋與序號尾碼;S1 |
 | S17 走不通、HIT/MISS 分不出、第二條處置路 | c1、c2、k2、a2 | 沒依據 major 只認折入或既有 refuted-set;S17 |
@@ -74,3 +74,7 @@ preflight-4: ran
 | 資安掃描另開宣告與執行 | a1 | 範圍 6 併進新增告警閘;S15 |
 | 開關值與既有不一致 | a4 | 改 block/warn/off |
 | 落點 | a6 | lands_in 拿掉 pitfalls-code-loop、加 loop-convergence-recording 與 convergence-evidence-gate,實作時另開 Systems/證據包 |
+
+### 鏡像核對(折完後派一個代理只看本輪改動與卷證)
+
+報 8 處對不上,已全改:白話「四個分岔」改五個、已裁標題日期、白話的降級說法補上 major 先重現、隱患節密鑰切片來源跟範圍 6 對齊、範圍 1 補編號與來源狀態、範圍 2 補消毒、S3 與 S6 預期值表來源對齊範圍項;另一處是設計缺口——「沒檢查的那次不寫快取」會讓派工詞看不到「資安沒掃到」,改成照寫、標含沒檢查、只留 20 分鐘(範圍 2、S22)。條數與 blocking 數核對相符(41/26)。
