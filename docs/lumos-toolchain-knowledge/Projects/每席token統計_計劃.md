@@ -93,4 +93,4 @@ RETIRE-IF: 證據包上線滿六個月後,這段統計的兩個數(每席 token 
 | 限定證據後 token 下降 | OpenCodeReview 限定證據與工具集後 token 少 5–15 倍 | [[Projects/靜態翻出AI隱含決定與證據先行審查_調研]] |
 | 量不受審查員控制的數 | 總綱 RETIRE-IF 推論:回指比例會被規則推高 | [[Projects/證據先行代碼審_計劃]] |
 
-REVISIT:[when-status:Projects/記帳依據判讀與誤報紀錄_計劃=done][by:2027-06-30] 依據判讀上線後才有 evidence_path 欄與 `_REVIEW_BASIS_SINCE` 常數;到時確認欄名與常數名一致再實作範圍 1–3
+REVISIT:[when-status:Projects/記帳依據判讀與誤報紀錄_計劃=done][by:2027-06-30] 依據判讀上線後才有 evidence_path 欄、`_REVIEW_BASIS_SINCE` 常數與取鍵函式;到時確認欄名、常數名與取鍵函式名(本計劃寫 `_review_basis_since_key`)以及 `_evidence_pack_config`、`_review_basis_config` 一致再實作範圍 1–3
