@@ -141,6 +141,7 @@ verified_by:
   - "[[Verification/選擇點感染觀測式Kotlin實跑_2026-12-03]]"
   - "[[Verification/2026-12-03_選擇點平行前置量測]]"
   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
+  - "[[Verification/2026-12-11_選擇點存活回指實驗專案驗收]]"
 about_code:
   - scripts/lumos
 ---
