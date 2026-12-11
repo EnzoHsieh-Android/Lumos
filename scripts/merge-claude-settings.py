@@ -128,6 +128,9 @@ HOOK_BUDGET = {
     "memory-sweep.py": 12,
     # 繞閘問人:每條 Bash 都會叫,實際幾十毫秒;只有命中且落在暫存目錄時才跑 git 查遠端或工作樹。
     "bypass-ask-hook.py": 5,
+    # 部署後驗收(Projects/部署後驗收_計劃):工具呼叫後那次預篩不中就結束(只付 Python 啟動);命中時最多開幾個不連叢集的
+    # kubectl(讀本機設定、本機組 kustomize),內層 15×0.7=10.5 秒用完,剩下的部署記成「未定」。收工那次只讀本機快取。
+    "deploy-verify-hook.py": 15,
 }
 
 # 有些 hook 除了 --budget 還要別的旗標。★寫在這裡而不是散在下面的註冊表裡★,
@@ -256,7 +259,34 @@ HOOK_ENTRIES = {
     # NOTE(2026-08-21 體檢 #8):verification-rot-check(PostToolUse/Bash,每次 Bash 都觸發、
     # 逐候選 claude -p 25s)撤除——docs/.rot-check-cache.json 與 .rot-queue.jsonl 從未被建立,
     # 核心邏輯從沒跑到卻每次付啟動成本;且註冊曾重複兩份。要復活先修到核心可觸發再接回。
-    "PostToolUse": [],
+    # 2026-12 接回一支:部署後驗收。它的核心在預篩命中時一定會跑(有測試守),預篩不中不開子程序、不寫檔。
+    "PostToolUse": [
+        {
+            # 部署後驗收:Bash 跑了 kubectl 或 helm 的部署指令就記一筆待驗收(只記不擋、不輸出);只給 Claude(_codex_entries 依檔名跳過)
+            "matcher": "Bash",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": _hook_cmd("deploy-verify-hook.py"),
+                    "timeout": HOOK_BUDGET["deploy-verify-hook.py"],
+                }
+            ],
+        },
+    ],
+    # 指令非零結束時叢集可能已經被改一半,所以失敗的也記
+    "PostToolUseFailure": [
+        {
+            # 部署後驗收:Bash 跑了 kubectl 或 helm 的部署指令就記一筆待驗收(只記不擋、不輸出);只給 Claude(_codex_entries 依檔名跳過)
+            "matcher": "Bash",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": _hook_cmd("deploy-verify-hook.py"),
+                    "timeout": HOOK_BUDGET["deploy-verify-hook.py"],
+                }
+            ],
+        },
+    ],
     # 收工寫法檢查的回合起點:每次送出提示都記 {prompt_id, 時刻}(同一支檔依 hook_event_name 分流;不輸出)
     "UserPromptSubmit": [
         {
@@ -289,11 +319,24 @@ HOOK_ENTRIES = {
                 }
             ]
         },
+        {
+            # 部署後驗收的收工擋:這個會談有部署還沒對到驗收收據就擋(同一批只擋一次、每回合最多三批);會談沒有待驗收時直接結束
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": _hook_cmd("deploy-verify-hook.py"),
+                    "timeout": HOOK_BUDGET["deploy-verify-hook.py"],
+                }
+            ]
+        },
         # NOTE(2026-07-06):code-loop-guard Stop nag 已移除——每回合注入太擾民。
         # code-loop 把關改由 pre-push git hook(scripts/hooks/pre-push)在 push 時單點強制,
         # 不再每回合 nag。(2026-07-07 起懸空註冊由 _prune_dangling 自動清,不再需手動。)
     ],
 }
+
+
+_CODEX_SKIP_SCRIPTS = ("deploy-verify-hook.py",)
 
 
 def _codex_entries(entries: dict) -> dict:
@@ -305,12 +348,16 @@ def _codex_entries(entries: dict) -> dict:
       是密文改不了(實驗 A),子代理開場的 additionalContext 才到得了子代理(實驗 5)。
     · PreToolUse `Bash`(繞閘問人)→ 不註冊:Codex 的 Bash 前事件回覆形狀不同,原樣寫過去會收到它看不懂的 ask
       (Projects/代理繞閘字樣問人_計劃,Codex 適配另見該篇 REVISIT)。
+    · 部署後驗收那支(_CODEX_SKIP_SCRIPTS)→ 每個事件都不註冊:它讀的事件欄位與收工輸出是照 Claude Code 寫的,
+      Codex 的對應事件沒驗過(Projects/部署後驗收_計劃)。依檔名跳過,不依事件名,之後多掛一個事件也不會漏。
     其餘事件原樣。"""
     out = {}
     for event, arr in entries.items():
         for e in arr:
             ne = dict(e)
             ev = event
+            if any(("/" + name) in str(h.get("command", "")) for h in (e.get("hooks") or []) for name in _CODEX_SKIP_SCRIPTS):
+                continue
             if event == "PreToolUse" and e.get("matcher") == "Bash":
                 continue
             if event == "PreToolUse" and e.get("matcher") == "Edit|Write|MultiEdit":
