@@ -1,0 +1,89 @@
+#!/bin/bash
+# 第三輪折入 第 2 段:G3 設定怎麼讀(邊1、邊5、整4、正2、架2)。第二個參數給 scripts/lumos 的路徑(只載入既有函式來看回傳值,不寫任何檔)
+W="$1"; LUMOS="$2"; . "$(dirname "$0")/common.sh"
+say "邊1:UTF-16 的設定檔,照既有讀法(位元組先照 utf-8-sig 解、再 json.loads)與『找字樣』各會怎樣"
+python3 - <<'PY'
+import json
+txt='{"secret_scan": {"gate": "block"}}\n'
+cases={"UTF-8":txt.encode(),"UTF-8 帶記號":b"\xef\xbb\xbf"+txt.encode(),"UTF-16 小端帶記號":b"\xff\xfe"+txt.encode("utf-16-le"),
+       "UTF-16 大端帶記號":b"\xfe\xff"+txt.encode("utf-16-be"),"UTF-16 小端不帶記號":txt.encode("utf-16-le"),
+       "多一個逗號":b'{"secret_scan": {"gate": "block"},}\n',"多一個逗號、沒有那個字樣":b'{"room_guard": {"gate": "warn"},}\n',
+       "空檔":b"","只有空白":b"  \n","最外層是清單":b"[]\n","合法、沒有這個鍵":b'{"room_guard": {}}\n'}
+for name,raw in cases.items():
+    try:
+        d=json.loads(raw.decode("utf-8-sig")); res="解得出來,最外層是"+type(d).__name__
+    except Exception as e:
+        res="解不出來("+type(e).__name__+")"
+    print(f"  {name}: {res};位元組裡找得到 \"secret_scan\" 字樣:{'是' if b'\"secret_scan\"' in raw else '否'};去掉空白後是空的:{'是' if not raw.strip() else '否'}")
+PY
+
+say "邊5:_nodehome_reader 讀 HEAD 那一版時,沒追蹤的設定檔讀到的是磁碟那一份;帶 from_git=True 才只讀提交"
+R="$W/r1"; G init -q -b main "$R"; echo a > "$R/a.txt"; G -C "$R" add -A; G -C "$R" commit -q -m base
+mkdir -p "$R/.lumos"; printf '{"secret_scan": {"gate": "block"}}\n' > "$R/.lumos/config.json"   # 沒有 git add
+python3 - "$LUMOS" "$R" <<'PY'
+import sys,importlib.machinery,importlib.util,subprocess
+ld=importlib.machinery.SourceFileLoader("_lumos_lab",sys.argv[1]); sp=importlib.util.spec_from_loader("_lumos_lab",ld); m=importlib.util.module_from_spec(sp); ld.exec_module(m)
+root=sys.argv[2]; head=subprocess.run(["git","-C",root,"rev-parse","HEAD"],capture_output=True,text=True).stdout.strip()
+a=m._nodehome_reader(root,head)(".lumos/config.json"); b=m._nodehome_reader(root,head,from_git=True)(".lumos/config.json")
+print("  HEAD 那一筆提交裡有沒有設定檔:", "有" if subprocess.run(["git","-C",root,"cat-file","-e",head+":.lumos/config.json"],capture_output=True).returncode==0 else "沒有")
+print("  _nodehome_reader(root, HEAD) 讀到:", a)
+print("  _nodehome_reader(root, HEAD, from_git=True) 讀到:", b)
+PY
+
+say "正2:_push_mainlines 的候選——遠端是網址、或遠端沒有 main/master 追蹤分支時,本機 main 的上游照樣算"
+O="$W/origin.git"; G init -q --bare -b main "$O"; L="$W/local"; G clone -q "$O" "$L" 2>/dev/null
+echo a > "$L/a.txt"; G -C "$L" add -A; G -C "$L" commit -q -m base; G -C "$L" push -q -u origin HEAD:main 2>/dev/null
+M="$W/mirror.git"; G init -q --bare -b trunk "$M"; G -C "$L" remote add mirror "$M"
+G -C "$L" checkout -q -b feature; echo b > "$L/b.txt"; G -C "$L" add -A; G -C "$L" commit -q -m work
+T="$W/trunkonly.git"; G init -q --bare -b trunk "$T"; L3="$W/local3"; G clone -q "$T" "$L3" 2>/dev/null
+echo a > "$L3/a.txt"; G -C "$L3" add -A; G -C "$L3" commit -q -m base; G -C "$L3" branch -M trunk; G -C "$L3" push -q -u origin trunk 2>/dev/null
+G -C "$L3" checkout -q -b feature; echo b > "$L3/b.txt"; G -C "$L3" add -A; G -C "$L3" commit -q -m work
+python3 - "$LUMOS" "$L" "$M" "$L3" <<'PY'
+import sys,importlib.machinery,importlib.util
+ld=importlib.machinery.SourceFileLoader("_lumos_lab",sys.argv[1]); sp=importlib.util.spec_from_loader("_lumos_lab",ld); m=importlib.util.module_from_spec(sp); ld.exec_module(m)
+root,url,root3=sys.argv[2],sys.argv[3],sys.argv[4]
+names=lambda r:[c for c,_ in r[0]]
+print("  本機 main 的上游是 origin/main 的版本庫:")
+print("    遠端名 mirror(沒有 main、master 追蹤分支):", names(m._push_mainlines(root,"mirror","refs/heads/feature")))
+print("    遠端是網址(掛鉤把網址當遠端名交出來):", names(m._push_mainlines(root,url,"refs/heads/feature")))
+print("    遠端名 origin:", names(m._push_mainlines(root,"origin","refs/heads/feature")))
+print("  主線叫 trunk、本機沒有 main 與 master、複製空遠端所以沒有 origin/HEAD 的版本庫:")
+print("    遠端名 origin:", names(m._push_mainlines(root3,"origin","refs/heads/feature")))
+PY
+
+say "整4:開閘前切出去的舊分支——照第二輪的規則『任何一版比被推那一版嚴就印放寬並記帳』,每次推送都成立"
+echo "  (規則是計劃的文字,沒有程式可跑;這裡只列三版各是什麼)"
+O2="$W/o2.git"; G init -q --bare -b main "$O2"; L2="$W/l2"; G clone -q "$O2" "$L2" 2>/dev/null
+echo a > "$L2/a.txt"; G -C "$L2" add -A; G -C "$L2" commit -q -m base; G -C "$L2" push -q -u origin HEAD:main 2>/dev/null
+G -C "$L2" checkout -q -b old; echo w > "$L2/w.txt"; G -C "$L2" add -A; G -C "$L2" commit -q -m w; G -C "$L2" push -q origin old 2>/dev/null
+G -C "$L2" checkout -q main; mkdir -p "$L2/.lumos"; printf '{"secret_scan": {"gate": "block"}}\n' > "$L2/.lumos/config.json"; G -C "$L2" add -A; G -C "$L2" commit -q -m gate; G -C "$L2" push -q origin main 2>/dev/null
+G -C "$L2" checkout -q old
+cfgof() { GIT_DIR="$1" git show "$2:.lumos/config.json" 2>/dev/null | tr -d '\n ' || true; }
+for n in 1 2 3; do echo c$n >> "$L2/w.txt"; G -C "$L2" commit -q -am "clean $n"
+  echo "  第 $n 次乾淨的推送:被推那一版=[$(cfgof $L2/.git old)] 基準(遠端舊值)=[$(cfgof $L2/.git origin/old)] 主線候選=[$(cfgof $L2/.git origin/main)] → 主線比被推那一版嚴;基準跟被推那一版一樣(這次推送的範圍沒有改設定)"
+  G -C "$L2" push -q origin old 2>/dev/null; done
+grep -n '"relax-deferred"' "$LUMOS" | head -3 | sed -e 's/^\([0-9]*\):.*/  scripts\/lumos 裡寫 relax-deferred 的地方(行號略)/' | sort -u
+python3 - "$LUMOS" <<'PY'
+import sys,importlib.machinery,importlib.util
+ld=importlib.machinery.SourceFileLoader("_lumos_lab",sys.argv[1]); sp=importlib.util.spec_from_loader("_lumos_lab",ld); m=importlib.util.module_from_spec(sp); ld.exec_module(m)
+print("  relax-deferred 在不在本機帳名單 _GOV_LOCAL_PAIRS:", any(k=="relax-deferred" for _g,k in m._GOV_LOCAL_PAIRS), "(不在 → 進版本控制的那一本)")
+print("  既有的嚴格度排序表 _LINT_NEW_MODE_RANK:", m._LINT_NEW_MODE_RANK)
+PY
+
+say "架2:既有新增告警閘的『放寬從下一次推送起生效』——被擋下之後再推一次,基準變不變"
+O4="$W/o4.git"; G init -q --bare -b main "$O4"; L4="$W/l4"; G clone -q "$O4" "$L4" 2>/dev/null; mkdir -p "$L4/.lumos"
+printf '{"lint_new": {"gate": "block"}}\n' > "$L4/.lumos/config.json"; G -C "$L4" add -A; G -C "$L4" commit -q -m "gate block"; G -C "$L4" push -q -u origin HEAD:main 2>/dev/null
+printf '{"lint_new": {"gate": "off"}}\n' > "$L4/.lumos/config.json"; G -C "$L4" add -A; G -C "$L4" commit -q -m "relax to off"
+python3 - "$LUMOS" "$L4" <<'PY'
+import sys,importlib.machinery,importlib.util,subprocess
+ld=importlib.machinery.SourceFileLoader("_lumos_lab",sys.argv[1]); sp=importlib.util.spec_from_loader("_lumos_lab",ld); m=importlib.util.module_from_spec(sp); ld.exec_module(m)
+root=sys.argv[2]; g=lambda *a:subprocess.run(["git","-C",root,*a],capture_output=True,text=True).stdout.strip()
+tip=g("rev-parse","HEAD")
+for n in (1,2,3):
+    old=g("rev-parse","origin/main")                       # 掛鉤拿到的遠端舊值;被擋的推送不會動它
+    start,_why=m._push_range_start(root,old,tip,"origin","refs/heads/main")
+    cfg={"mode":"off"}; out={"mode":"off","warnings":[],"events":[]}
+    m._lint_new_relax(root,start,tip,cfg,out)
+    print(f"  第 {n} 次推送(前一次被擋、遠端沒動):起點就是遠端舊值={start==old};照 {cfg['mode']} 判;提示={[w[w.index('照放寬前'):] for w in out['warnings']]};事件={[k for k,_ in out['events']]}")
+PY
+echo "  → 提示寫『放寬從下一次推送起生效』,但被擋下的推送沒上遠端,下一次的起點還是同一版,照樣照放寬前判(跟這份第二輪查到的是同一個洞)"

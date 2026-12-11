@@ -130,6 +130,7 @@ summary: |-
   WHY:通過代碼審前的選擇點預判,開頭從「不是 Kotlin 專案直接放行」改成「專案沒宣告選擇點語言表裡任何語言的平台才直接放行」,其餘跟推送前同一份判定 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3] [因:否則只有 C# 的專案會先記通過、推送時才被選擇點擋下;留痕綁版本,補完處置又得重審一次] [test:t_cs_choice_requirement]
   WHY:推送判定小結的選擇點那一格維持只印支數,不加「對 C# 還沒生效」「只看哪些語言」的原因字樣;原因只印在列出選擇點的提醒行 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 7] [因:小結的格式放不下原因,不為一種語言改格式;支數本身已經跟著選擇點實際看的語言算(C# 宣告了且已生效才算看過)] [test:t_cs_choice_honest_layer]
   WHY:代碼審凍結材料的 diff 一律排除卷證資料夾(`git -c core.quotePath=false diff <merge-base>..HEAD -U10 -- ':/' ':(top,exclude)governance/review-reports/'`),資安席一步的擋下訊息、記帳大檔提醒與手冊三處同一組排除(程式裡只有 _EVIDENCE_EXCLUDE_PATHSPEC 與 _EVIDENCE_FREEZE_DIFF_CMD 一個來源,手冊引用不了常數,由測試斷言手冊凍結那行含常數組出來的指令);審查用工作副本一律用那行排除卷證的 git diff,review-package 不排除卷證、不能當等價;凍結前先用 --raw 列卷證資料夾的改動確認只有卷證 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:每輪快照把前幾輪的卷證(含前幾輪快照)層層包進去,幾輪之後單檔超過推送上限] [不選:只排除快照檔名(報告與收貨紀錄一樣會被包進去)] [test:t_code_loop_freeze_cmd_excludes_evidence_dir]
+  WHY:_lint_spawn 多兩個選用參數(錯誤輸出寫到哪支檔、環境變數加哪幾個與拿掉哪幾個),不給時行為不變;不加工作目錄參數 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 1、設計審 r2 架構對齊席與正確性席] [因:秘密掃描要讀工具的錯誤輸出(筆數與錯誤行)、要設 GIT_DIR 並拿掉工具的兩個設定變數;另寫一支開程序的函式會少掉程序群組登記、中止時收尾與寫檔上限;第二個參數本來就是子程序的工作目錄;環境從原本交給子程序的那份增減,主程式入口設的兩個 git 保護變數才會跟著進去] [不選:另寫一支開程序的函式;加工作目錄參數] [test:t_lint_spawn_stderr_and_env_optional]
 decisions:
   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
     id: d1

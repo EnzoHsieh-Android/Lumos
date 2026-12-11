@@ -1,0 +1,36 @@
+#!/bin/bash
+# 第三段:提交範圍模式報的行號指的是哪一版的第幾行;同一行換一把權杖時工具的指紋變不變。
+# 用法:bash run3.sh <空的暫存資料夾>
+set -u
+W="$1"
+G() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+TOK="ghp_$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 36)"
+TOK2="ghp_$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 36)"
+say() { printf '\n### %s\n' "$*"; }
+scrub() { sed -e "s|$W|<暫存>|g" -e "s|$TOK|<假權杖一>|g" -e "s|$TOK2|<假權杖二>|g" -e $'s/\x1b\\[[0-9;]*m//g' -e 's/^[0-9:]*[AP]M //'; }
+show() { python3 -c "
+import json,sys
+for x in json.load(open(sys.argv[1])): print('檔',x['File'],'行',x['StartLine'],'欄',x['StartColumn'],'-',x['EndColumn'],'指紋尾',x['Fingerprint'][-28:] if x['Commit'] else x['Fingerprint'])" "$1" | scrub; }
+R="$W/g1"; mkdir -p "$R"; G -C "$R" init -q -b main
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo "line $i"; done > "$R/f.txt"
+G -C "$R" add -A; G -C "$R" commit -q -m base; B=$(G -C "$R" rev-parse HEAD)
+python3 - "$R/f.txt" "$TOK" <<'PY'
+import sys
+p,t=sys.argv[1],sys.argv[2]; L=open(p).read().splitlines(); L[8]='line 9 token = "%s"'%t; open(p,'w').write("\n".join(L)+"\n")
+PY
+G -C "$R" commit -q -am add-on-line-9; H1=$(G -C "$R" rev-parse HEAD)
+say "G1 權杖寫在原檔第 9 行(差異區塊從第 6 行開始)"
+gitleaks git --no-banner --redact --exit-code 7 --log-opts="$B..$H1" -f json -r "$W/g1.json" "$R" >/dev/null 2>&1; echo "離開碼=$?"; show "$W/g1.json"
+echo "git 讀那一版第 9 行(權杖已換掉):$(G -C "$R" show "$H1:f.txt" | sed -n 9p | scrub)"
+say "G2 掃資料夾:同一行先放權杖一、再換成權杖二,工具的指紋"
+mkdir -p "$W/snap"; echo "k = \"$TOK\"" > "$W/snap/a.py"
+gitleaks dir --no-banner --redact --exit-code 7 -f json -r "$W/g2a.json" "$W/snap" >/dev/null 2>&1; show "$W/g2a.json"
+echo "k = \"$TOK2\"" > "$W/snap/a.py"
+gitleaks dir --no-banner --redact --exit-code 7 -f json -r "$W/g2b.json" "$W/snap" >/dev/null 2>&1; show "$W/g2b.json"
+say "G3 提交範圍:改寫提交(amend 只改訊息)前後,工具的指紋"
+G -C "$R" commit -q --amend -m add-on-line-9-reworded; H2=$(G -C "$R" rev-parse HEAD)
+gitleaks git --no-banner --redact --exit-code 7 --log-opts="$B..$H2" -f json -r "$W/g3.json" "$R" >/dev/null 2>&1
+python3 -c "
+import json,sys
+a=json.load(open(sys.argv[1]))[0]['Fingerprint']; b=json.load(open(sys.argv[2]))[0]['Fingerprint']
+print('改寫前後指紋相同:', a==b, '；去掉提交編號後相同:', a.split(':',1)[1]==b.split(':',1)[1])" "$W/g1.json" "$W/g3.json"

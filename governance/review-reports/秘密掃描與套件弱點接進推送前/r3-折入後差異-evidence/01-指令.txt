@@ -1,0 +1,118 @@
+# 折入後差異驗收 的機械重現。第一個參數:空的暫存資料夾;第二個參數:scripts/lumos 的路徑(只載入既有函式看回傳值,不寫任何檔)
+set -u
+W="$1"; LUMOS="$2"
+G() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+rnd() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1"; }
+mktok() { printf 'ghp_%s' "$(rnd 36)"; }
+say() { printf '\n### %s\n' "$*"; }
+scrub() { sed -e "s|$W|<暫存>|g" -e 's/ghp_[A-Za-z0-9]\{36\}/<假權杖>/g' -e 's/^[0-9:]*[AP]M //' -e 's/[0-9a-f]\{40\}/<編號>/g'; }
+mkdir -p "$W/empty-src"; : > "$W/empty-ignore-file"
+PIN2="--no-color --text --no-textconv --src-prefix=a/ --dst-prefix=b/ --pretty=medium --date=default --no-abbrev-commit --no-show-signature --root --find-renames=50% -O/dev/null --ignore-submodules=none --submodule=short"
+SCAN() { ( cd "$W/empty-src" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML ${XENV:-} GIT_DIR="$1" gitleaks git --no-banner --no-color --redact --exit-code 7 \
+      --ignore-gitleaks-allow -i "$W/empty-ignore-file" --log-opts="$PIN2 $2" -f json -r "$W/rep.json" "$W/empty-src" 2>&1 | scrub | grep -v 'scanned ~' | cut -c1-150; echo "離開碼=${PIPESTATUS[0]}" ) | tr '\n' ' '; echo; }
+
+say "第 2 條:主程式入口已經設的兩個變數,對嫁接檔與替換物件各自的效果(定版叫法)"
+R="$W/g"; G init -q -b main "$R"
+echo base > "$R/a.txt"; G -C "$R" add -A; G -C "$R" commit -qm c1; C1=$(G -C "$R" rev-parse HEAD)
+printf 'k=%s\n' "$(mktok)" > "$R/conf.env"; G -C "$R" add -A; G -C "$R" commit -qm c2; C2=$(G -C "$R" rev-parse HEAD)
+G -C "$R" rm -q conf.env; G -C "$R" commit -qm c3; C3=$(G -C "$R" rev-parse HEAD)
+echo more >> "$R/a.txt"; G -C "$R" add -A; G -C "$R" commit -qm c4
+mkdir -p "$R/.git/info"; echo "$C3 $C1" > "$R/.git/info/grafts"     # 嫁接:第 3 筆的上一筆改成第 1 筆,藏起第 2 筆
+echo "  嫁接檔在、兩個變數都不設:"; printf '    '; SCAN "$R/.git" "main"
+echo "  嫁接檔在、GIT_GRAFT_FILE 指到不存在的路徑(主程式入口設的值:空裝置底下的一個名字):"; printf '    '; XENV="GIT_GRAFT_FILE=/dev/null/lumos-no-grafts GIT_NO_REPLACE_OBJECTS=1" SCAN "$R/.git" "main"
+python3.14 - "$LUMOS" <<'PY'
+import sys,re
+src=open(sys.argv[1],encoding='utf-8').read()
+i=src.index("\ndef main():")
+head=src[i:i+900]
+for k in ('os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"','os.environ["GIT_GRAFT_FILE"] = os.path.join(os.devnull, "lumos-no-grafts")'):
+    print("  main() 開頭有沒有這一句:",k,"→","有" if k in head else "沒有")
+PY
+
+say "第 6 條:_nodehome_reader 對『沒有這支檔』與『git 讀不出』回的一樣不一樣;_residual_blob_at 的三態"
+R2="$W/c"; G init -q -b main "$R2"; echo x > "$R2/a.txt"; G -C "$R2" add -A; G -C "$R2" commit -qm c1
+mkdir -p "$R2/.lumos"; printf '{"secret_scan": {"gate": "block"}}\n' > "$R2/.lumos/config.json"; G -C "$R2" add -A; G -C "$R2" commit -qm c2
+BL=$(G -C "$R2" rev-parse HEAD:.lumos/config.json); cp -R "$R2" "$W/c-broken"; rm -f "$W/c-broken/.git/objects/$(echo $BL | cut -c1-2)/$(echo $BL | cut -c3-)"
+python3.14 - "$LUMOS" "$R2" "$W/c-broken" <<'PY'
+import sys,importlib.util,importlib.machinery,subprocess
+ld=importlib.machinery.SourceFileLoader("_lumos_lab",sys.argv[1]); sp=importlib.util.spec_from_loader("_lumos_lab",ld); m=importlib.util.module_from_spec(sp); sys.modules["_lumos_lab"]=m; ld.exec_module(m)
+ok,broken=sys.argv[2],sys.argv[3]
+def sha(r,x): return subprocess.run(["git","-C",r,"rev-parse",x],capture_output=True,text=True).stdout.strip()
+cases=[("有這支檔",ok,sha(ok,"HEAD")),("那一版沒有這支檔",ok,sha(ok,"HEAD~1")),("版本編號不存在",ok,"0123456789abcdef0123456789abcdef01234567"),("檔的物件被刪掉(物件遺失)",broken,sha(broken,"HEAD"))]
+for name,r,rev in cases:
+    a=m._nodehome_reader(r,rev,from_git=True)(".lumos/config.json")
+    st,raw=m._residual_blob_at(r,rev,".lumos/config.json")
+    print(f"  {name}: _nodehome_reader → {'None' if a is None else '位元組 %d 個'%len(a)};_residual_blob_at → {st}")
+PY
+
+say "第 6 條:解碼口徑——同族 _rg_config 的寬鬆解(壞位元組換掉)對嚴格解"
+python3.14 - <<'PY'
+import json
+cases=[("合法 UTF-8",b'{"secret_scan": {"gate": "block"}}'),("開頭帶位元組順序記號",b'\xef\xbb\xbf{"secret_scan": {"gate": "block"}}'),
+ ("別的鍵的字串值裡有一個壞位元組",b'{"note": "caf\xff", "secret_scan": {"gate": "block"}}'),
+ ("secret_scan 這個鍵名裡有一個壞位元組",b'{"secret_sc\xffan": {"gate": "block"}}'),
+ ("UTF-16 小端帶記號",'{"secret_scan": {"gate": "block"}}'.encode("utf-16"))]
+def lax(b):
+    try:
+        d=json.loads(b.decode("utf-8-sig",errors="replace")); return "解得出;secret_scan 鍵"+("在" if isinstance(d,dict) and "secret_scan" in d else "不在")
+    except Exception as e: return "解不出("+type(e).__name__+")"
+def strict(b):
+    try:
+        d=json.loads(b.decode("utf-8-sig")); return "解得出;secret_scan 鍵"+("在" if isinstance(d,dict) and "secret_scan" in d else "不在")
+    except Exception as e: return "解不出("+type(e).__name__+")"
+for n,b in cases: print(f"  {n}: 寬鬆 → {lax(b)};嚴格 → {strict(b)}")
+PY
+
+say "第 4 條:網址化成同一種寫法,順序寫死之後逐例的結果"
+python3.14 - <<'PY'
+import re
+def norm(u):
+    """回 (種類, 化完的字串)。種類:網址 / 主機冒號路徑 / 本機路徑"""
+    def tail(p):
+        p=p.rstrip("/")
+        if p.endswith(".git"): p=p[:-4]
+        return p.rstrip("/")
+    m=re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$",u)
+    if m and m.group(1).lower()!="file":
+        rest=m.group(2); host,_,path=rest.partition("/"); host=host.rsplit("@",1)[-1].lower()
+        return "遠端", host+"/"+tail(path.lstrip("/"))
+    if m:                                   # file://
+        return "本機", m.group(2).rstrip("/") or "/"
+    colon=u.find(":"); slash=u.find("/")
+    if colon>1 and (slash==-1 or colon<slash):      # 第一個冒號之前沒有斜線,而且冒號前不只一個字(一個字母是磁碟機代號)
+        host,path=u[:colon],u[colon+1:]; host=host.rsplit("@",1)[-1].lower()
+        return "遠端", host+"/"+tail(path.lstrip("/"))
+    return "本機", u.rstrip("/") or "/"
+pairs=[("https://example.invalid/Team/Repo.git","git@example.invalid:Team/Repo.git"),
+ ("https://example.invalid/Team/Repo.git/","https://example.invalid/Team/Repo"),
+ ("https://example.invalid/Team/Repo/.git","https://example.invalid/Team/Repo"),
+ ("https://user:pw@Example.INVALID/Team/Repo","ssh://git@example.invalid/Team/Repo.git"),
+ ("https://example.invalid:8443/Team/Repo","https://example.invalid:9443/Team/Repo"),
+ ("https://example.invalid:443/Team/Repo","https://example.invalid/Team/Repo"),
+ ("https://example.invalid/Team/Repo","git@example.invalid:team/repo.git"),
+ ("C:/work/repo.git","C:/work/repo.git/"),
+ ("C:/work/repo","c:repo"),
+ ("../mirror.git","../mirror.git/"),
+ ("../mirror.git","../mirror"),
+ ("/srv/git/repo.git","file:///srv/git/repo.git"),
+ ("/srv/git/repo.git","example.invalid:/srv/git/repo.git"),
+ ("host.invalid:repo","./host.invalid:repo")]
+for a,b in pairs:
+    na,nb=norm(a),norm(b)
+    print(f"  {a}  對  {b}\n      → {na[0]} {na[1]}  /  {nb[0]} {nb[1]}  → {'同一個' if na==nb else '不同(不信追蹤分支)'}")
+PY
+
+say "第 5 條:搬倉庫時『先推主線』之後,舊位置留下的其他追蹤分支還在,新分支帶的舊提交被當成已在遠端"
+OLD="$W/old.git"; NEW="$W/new.git"; L="$W/l"; G init -q --bare -b main "$OLD"; G init -q --bare -b main "$NEW"
+G init -q -b main "$L"; G -C "$L" remote add origin "$OLD"
+echo a > "$L/a.txt"; G -C "$L" add -A; G -C "$L" commit -qm m1; G -C "$L" push -q origin main 2>/dev/null
+G -C "$L" checkout -q -b old-feature; printf 'k=%s\n' "$(mktok)" > "$L/conf.env"; G -C "$L" add -A; G -C "$L" commit -qm f1; G -C "$L" push -q origin old-feature 2>/dev/null
+G -C "$L" checkout -q main; G -C "$L" remote set-url origin "$NEW"
+G -C "$L" push -q origin main 2>/dev/null
+echo "  改指、先推主線之後,本機還在的 origin 追蹤分支:$(G -C "$L" for-each-ref --format='%(refname:short)' refs/remotes/origin | tr '\n' ' ')"
+G -C "$L" checkout -q -b topic old-feature; echo t > "$L/t.txt"; G -C "$L" add -A; G -C "$L" commit -qm t1
+echo "  新分支 topic(從 old-feature 切出、多一筆):整段 $(G -C "$L" rev-list --count topic) 筆;集合差(--not --remotes=origin)$(G -C "$L" rev-list --count topic --not --remotes=origin) 筆;帶權杖的那一筆在不在集合差裡:$(G -C "$L" rev-list topic --not --remotes=origin | grep -c "$(G -C "$L" rev-parse old-feature)")"
+echo "  兩種不信的情形:推送網址與抓取網址相同;origin/topic 追蹤分支$( G -C "$L" rev-parse -q --verify refs/remotes/origin/topic >/dev/null && echo 在 || echo 不在) → 都不成立"
+echo "  新位置裡有沒有帶權杖的那一筆:$(git --git-dir="$NEW" cat-file -e "$(G -C "$L" rev-parse old-feature)" 2>/dev/null && echo 有 || echo 沒有)"
+G -C "$L" fetch -q --prune origin
+echo "  git fetch --prune 之後還在的 origin 追蹤分支:$(G -C "$L" for-each-ref --format='%(refname:short)' refs/remotes/origin | tr '\n' ' ');集合差 $(G -C "$L" rev-list --count topic --not --remotes=origin) 筆"

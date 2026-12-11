@@ -1,0 +1,93 @@
+#!/bin/bash
+# 第二輪折入 第 4 段:G5 掃了一部分卻回報乾淨(威a1、整a2)——筆數相等的判準、時間前綴、錯誤行
+W="$1"; . "$(dirname "$0")/common.sh"
+R="$W/b"; mkdir -p "$R"; G -C "$R" init -q -b main; GD="$R/.git"
+echo base > "$R/base.txt"; printf 'l1\nl2\nl3\n' > "$R/lines.txt"; echo x > "$R/mv.txt"; printf 'm1\nm2\nm3\nm4\nm5\nm6\nm7\nm8\n' > "$R/mv2.txt"; echo d > "$R/del.txt"; echo s > "$R/sym.txt"
+G -C "$R" add -A; G -C "$R" commit -q -m base
+one() { local h; h=$(G -C "$R" rev-parse HEAD); echo "$1 | lumos 數=$(CNT2 $GD "$h~1..$h") | 第一輪的數法=$(CNT1 $GD "$h~1..$h") | 工具說=$(TOOLN $GD "$h~1..$h")"; }
+say "逐種提交各掃一次:lumos 數的有內容提交數 對 工具說的筆數"
+G -C "$R" commit -q --allow-empty -m empty; one "空提交"
+chmod +x "$R/base.txt"; G -C "$R" add -A; G -C "$R" commit -q -m mode; one "只改權限"
+G -C "$R" mv mv.txt mv-renamed.txt; G -C "$R" commit -q -m ren; one "只改檔名(內容不變)"
+G -C "$R" mv mv2.txt mv2-renamed.txt; printf 'm1\nm2\nm3\nm4\nm5\nm6\nm7\nm8\nm9 new\n' > "$R/mv2-renamed.txt"; G -C "$R" add -A; G -C "$R" commit -q -m renedit; one "改檔名又加一行"
+printf 'l1\nl3\n' > "$R/lines.txt"; G -C "$R" add -A; G -C "$R" commit -q -m dellines; one "只刪一行"
+G -C "$R" rm -q del.txt; G -C "$R" commit -q -m delfile; one "整支刪掉"
+: > "$R/emptyfile"; G -C "$R" add -A; G -C "$R" commit -q -m addempty; one "只加空檔"
+: > "$R/lines.txt"; G -C "$R" add -A; G -C "$R" commit -q -m truncate; one "把既有的檔清成空檔"
+rm "$R/sym.txt"; ln -s base.txt "$R/sym.txt"; G -C "$R" add -A; G -C "$R" commit -q -m typechange; one "一般檔換成符號連結"
+printf '\x00\x01bin\x00' > "$R/img.png"; G -C "$R" add -A; G -C "$R" commit -q -m bin; one "加含 NUL 的二進位檔"
+printf '\x00\x02bin2\x00' > "$R/img.png"; G -C "$R" add -A; G -C "$R" commit -q -m bin2; one "改那支二進位檔"
+G -C "$R" rm -q img.png; G -C "$R" commit -q -m delbin; one "刪那支二進位檔"
+SUB=$(G -C "$R" rev-parse HEAD~3)
+G -C "$R" update-index --add --cacheinfo 160000,$SUB,sub; G -C "$R" commit -q -m addsub; one "加子模組指標"
+SUB2=$(G -C "$R" rev-parse HEAD~2)
+G -C "$R" update-index --cacheinfo 160000,$SUB2,sub; G -C "$R" commit -q -m bumpsub; one "改子模組指標"
+G -C "$R" update-index --force-remove sub; G -C "$R" commit -q -m delsub; one "刪子模組指標"
+printf 'a\r\nb\r\n' > "$R/crlf.txt"; G -C "$R" add -A; G -C "$R" commit -q -m crlf; one "加 CRLF 檔"
+echo "x v1 h1:abc=" > "$R/go.sum"; G -C "$R" add -A; G -C "$R" commit -q -m gosum; one "只動工具內建放行的路徑(go.sum)"
+printf '\xff\xfet\x00o\x00k\x00' > "$R/u16.txt"; G -C "$R" add -A; G -C "$R" commit -q -m u16; one "加 UTF-16 的文字檔"
+# 合併
+BASE=$(G -C "$R" rev-parse HEAD)
+G -C "$R" checkout -q -b side; echo side > "$R/side.txt"; G -C "$R" add -A; G -C "$R" commit -q -m side
+G -C "$R" checkout -q main; echo main2 > "$R/main2.txt"; G -C "$R" add -A; G -C "$R" commit -q -m main2
+G -C "$R" merge -q --no-ff side -m "clean merge" 2>&1 | scrub; echo "乾淨的合併(範圍是合併那一筆加它帶進來的一筆旁支提交)| git rev-list --count=$(GIT_DIR=$GD git rev-list --count HEAD~1..HEAD) | lumos 數=$(CNT2 $GD HEAD~1..HEAD) | 工具說=$(TOOLN $GD HEAD~1..HEAD)"
+M1=$(G -C "$R" rev-parse HEAD)
+G -C "$R" checkout -q -b side2; printf 'conflict side\n' > "$R/c.txt"; G -C "$R" add -A; G -C "$R" commit -q -m side2
+G -C "$R" checkout -q main; printf 'conflict main\n' > "$R/c.txt"; G -C "$R" add -A; G -C "$R" commit -q -m main3
+G -C "$R" merge -q side2 -m x >/dev/null 2>&1; printf 'resolved = "%s"\n' "$(mktok)" > "$R/c.txt"; G -C "$R" add -A; G -C "$R" commit -q -m "merge with hand resolution"
+echo "解衝突時手打新內容的合併(範圍是合併那一筆加旁支一筆)| git rev-list --count=$(GIT_DIR=$GD git rev-list --count HEAD~1..HEAD) | lumos 數=$(CNT2 $GD HEAD~1..HEAD) | 工具說=$(TOOLN $GD HEAD~1..HEAD)"
+M2=$(G -C "$R" rev-parse HEAD)
+ROOTC=$(G -C "$R" rev-list --max-parents=0 HEAD)
+echo "根提交 | lumos 數=$(CNT2 $GD "$ROOTC") | 工具說=$(TOOLN $GD "$ROOTC")"
+say "整段一起掃(含根提交、兩個合併)"
+echo "git rev-list --count=$(GIT_DIR=$GD git rev-list --count HEAD) | lumos 數=$(CNT2 $GD HEAD) | 工具說=$(TOOLN $GD HEAD)"
+say "合併與子模組相關的設定:log 參數少釘最後兩個(--ignore-submodules=none --submodule=short)對全部釘著"
+SHORT="${PIN2% --ignore-submodules=none --submodule=short}"
+for kv in log.diffMerges=m log.diffMerges=c log.diffMerges=remerge diff.ignoreSubmodules=all diff.submodule=log diff.submodule=diff; do
+  G -C "$R" config "${kv%%=*}" "${kv#*=}"
+  echo "$kv | 整段 lumos 數=$(CNT2 $GD HEAD 2>&1 | tail -1) | 工具說(少釘兩個)=$(PINX="$SHORT" TOOLN $GD HEAD) | 工具說(全部釘著)=$(TOOLN $GD HEAD)"
+  G -C "$R" config --unset "${kv%%=*}"
+done
+say "真工具的輸出每一行開頭長什麼樣(時間的數字換成 hh:mm,暫存路徑、假權杖、物件編號換成英文代號;cat -v)"
+RAW2 $GD "$M1~1..$M1" "$W/r.json"
+say "有錯誤行、筆數卻至少 1、離開碼 0:把範圍裡最舊那筆(有權杖)的物件檔移走"
+R2="$W/b2"; mkdir -p "$R2"; G -C "$R2" init -q -b main; GD2="$R2/.git"
+echo base > "$R2/base.txt"; G -C "$R2" add -A; G -C "$R2" commit -q -m base; B0=$(G -C "$R2" rev-parse HEAD)
+printf 'k = "%s"\n' "$(mktok)" > "$R2/leak.env"; G -C "$R2" add -A; G -C "$R2" commit -q -m leak
+BLOB=$(G -C "$R2" rev-parse HEAD:leak.env)
+echo two > "$R2/two.txt"; G -C "$R2" add -A; G -C "$R2" commit -q -m two
+echo three > "$R2/three.txt"; G -C "$R2" add -A; G -C "$R2" commit -q -m three
+T2=$(G -C "$R2" rev-parse HEAD)
+echo "移走前 | lumos 數=$(CNT2 $GD2 "$B0..$T2") | 工具說=$(TOOLN $GD2 "$B0..$T2")"; cnt "$W/t.json"
+mkdir -p "$W/stash"; mv "$GD2/objects/${BLOB:0:2}/${BLOB:2}" "$W/stash/"
+echo "移走後 | lumos 數=$(CNT2 $GD2 "$B0..$T2" 2>/dev/null) | git rev-list --count=$(GIT_DIR=$GD2 git rev-list --count "$B0..$T2")"
+RAW2 $GD2 "$B0..$T2" "$W/r2.json"; cnt "$W/r2.json"
+say "同一份輸出:照字面用「行首是 ERR 或 FTL」比 對 先剝時間前綴再比"
+( cd "$W/empty-src" && GIT_DIR="$GD2" gitleaks git --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow -i "$W/empty-ignore-file" --log-opts="$PIN2 $B0..$T2" -f json -r "$W/r3.json" "$W/empty-src" 2>&1 ) | python3 -c "
+import sys,re
+ls=sys.stdin.read().splitlines()
+print('行首比對命中', sum(1 for l in ls if l.startswith(('ERR','FTL'))), '行')
+print('剝掉時間前綴再比命中', sum(1 for l in ls if re.match(r'^(?:\d{1,2}:\d{2}(?:AM|PM)\s+)?(?:ERR|FTL)\b', l)), '行')
+print('筆數那一行用 ^INF 錨:', sum(1 for l in ls if re.match(r'^INF \d+ commits scanned', l)), ';不錨行首:', sum(1 for l in ls if re.search(r'\b(\d+) commits scanned', l)))"
+
+# ── 第 4 段續(原本是另一支,接在後面跑) ──
+#!/bin/bash
+# 第二輪折入 第 4 段(續):「有錯誤行但筆數至少 1」能不能穩定造出來(缺物件的提交後面疊幾筆新提交,各跑 5 次)
+W="$1"; . "$(dirname "$0")/common.sh"
+for N in 2 30 200; do
+  R="$W/p$N"; mkdir -p "$R"; G -C "$R" init -q -b main; GD="$R/.git"
+  echo base > "$R/base.txt"; G -C "$R" add -A; G -C "$R" commit -q -m base; B0=$(G -C "$R" rev-parse HEAD)
+  printf 'k = "%s"\n' "$(mktok)" > "$R/leak.env"; G -C "$R" add -A; G -C "$R" commit -q -m leak
+  BLOB=$(G -C "$R" rev-parse HEAD:leak.env)
+  for i in $(seq 1 $N); do echo "line $i" > "$R/f$i.txt"; G -C "$R" add -A; G -C "$R" commit -q -m "c$i"; done
+  T=$(G -C "$R" rev-parse HEAD)
+  mkdir -p "$W/stash$N"; mv "$GD/objects/${BLOB:0:2}/${BLOB:2}" "$W/stash$N/"
+  printf '缺物件的那筆之後疊 %s 筆 | lumos 數=%s | 工具說(連跑 5 次)=' "$N" "$(CNT2 $GD "$B0..$T" 2>/dev/null)"
+  for k in 1 2 3 4 5; do
+    ( cd "$W/empty-src" && GIT_DIR="$GD" gitleaks git --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow -i "$W/empty-ignore-file" --log-opts="$PIN2 $B0..$T" -f json -r "$W/p.json" "$W/empty-src" 2>&1; echo "rc=$?" ) | python3 -c "
+import sys,re
+t=sys.stdin.read()
+m=re.search(r'(\d+) commits scanned',t); e=len(re.findall(r'(?m)^\S+ ERR ',t)); rc=re.search(r'rc=(\d+)',t).group(1)
+print('%s筆/錯誤行%d/離開碼%s'%(m.group(1) if m else '?',e,rc),end=' ')"
+  done; echo
+done

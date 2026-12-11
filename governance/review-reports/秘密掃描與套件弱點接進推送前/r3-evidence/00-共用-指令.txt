@@ -1,0 +1,24 @@
+# 共用:假權杖當場亂數產生,只存在暫存資料夾
+set -u
+G() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+rnd() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1"; }
+mktok() { printf 'ghp_%s' "$(rnd 36)"; }
+say() { printf '\n### %s\n' "$*"; }
+scrub() { sed -e "s|$W|<暫存>|g" -e 's/ghp_[A-Za-z0-9]\{36\}/<假權杖>/g' -e 's/^[0-9:]*[AP]M //'; }
+# 保留時間前綴的形狀:每個數字換成 d(看得出小時是幾位數)
+scrubt() { LC_ALL=C sed -e "s|$W|<TMP>|g" -e 's/ghp_[A-Za-z0-9]\{36\}/<TOKEN>/g' -e 's/^\([0-9]\)\([0-9]\):\([0-9][0-9]\)\([AP]M\) /dd:dd\4 /' -e 's/^\([0-9]\):\([0-9][0-9]\)\([AP]M\) /d:dd\3 /' -e 's/[0-9a-f]\{40\}/<OBJECT-ID>/g'; }
+cnt() { python3 -c "
+import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+    print('報告命中',len(d),'檔',sorted(set(x['File'] for x in d)),'規則',sorted(set(x['RuleID'] for x in d)),'起始行',[x['StartLine'] for x in d],'結束行',[x['EndLine'] for x in d])
+except Exception as e:
+    print('報告讀不出:',type(e).__name__)
+" "$1"; }
+mkdir -p "$W/empty-src"; : > "$W/empty-ignore-file"
+# 定版叫法(第二輪定案的 14 個 log 參數);XENV 可多帶環境變數
+PIN2="--no-color --text --no-textconv --src-prefix=a/ --dst-prefix=b/ --pretty=medium --date=default --no-abbrev-commit --no-show-signature --root --find-renames=50% -O/dev/null --ignore-submodules=none --submodule=short"
+NEW2() { rm -f "$3"; ( cd "$W/empty-src" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML ${XENV:-} GIT_DIR="$1" gitleaks git --no-banner --no-color --redact --exit-code 7 \
+      --ignore-gitleaks-allow -i "$W/empty-ignore-file" --log-opts="$PIN2 $2" -f json -r "$3" "$W/empty-src" 2>&1 | scrub | grep -v 'scanned ~' | cut -c1-160; echo "離開碼=${PIPESTATUS[0]}" ) | tr '\n' ' '; echo; }
+RAW2() { rm -f "$3"; ( cd "$W/empty-src" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$1" gitleaks git --no-banner --no-color --redact --exit-code 7 \
+      --ignore-gitleaks-allow -i "$W/empty-ignore-file" --log-opts="$PIN2 $2" -f json -r "$3" "$W/empty-src" 2>&1 | scrubt | cat -v | LC_ALL=C cut -c1-160; echo "離開碼=${PIPESTATUS[0]}" ); }

@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-05
+updated: 2026-12-09
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/c7db662e286f
 tags:
@@ -57,6 +57,7 @@ summary: |-
   PITFALL:新功能把欄位登記進 _GOV_FIELD_TYPES 時,另一本帳有同名但不同型的欄位,那本帳每一行都被整行跳過、gov 靜默少算 [出處:2026-11-14 主線 CI t_ci_status_and_gov 紅(改動選擇點把 run_id 登記成字串,CI 回流帳的 run_id 是整數)] [根因:七本帳共用一張型別表,新增欄位時沒對各帳逐欄核對] [修法:run_id 收字串、整數與 null(ci-wait 等不到 run 時寫 null,代碼審 code-選擇點CI紅燈 r1 c1);新增欄位前除了把各帳逐行跑過新舊兩版型別表,還要核對各帳寫端會寫的值] [test:t_ci_status_and_gov]
   WHY:_gate_event 的版控分支改成整行先編成位元組、交 _ledger_write_once(heal=True)用一次 os.write 附加並核對寫入長度(heal 時開檔改讀寫、先拿 flock 獨佔鎖,鎖內判帳尾、要補的換行加在位元組前面),短寫、開檔或寫入例外都回 (False, 原因) 不往外丟;本機帳 _local_ledger_append 也走它(opener 給 _regular_own_fd,照舊擋捷徑、管線與別人的檔) [出處:[[Projects/選擇點變異平行_計劃]] 範圍 9] [因:choice-kill 平行時多個子程序同時追加同一份帳,文字模式的緩衝層可能把一行拆成幾次 write;一次 write 加 O_APPEND 讓每行從當下檔尾整行寫出(本機 3 程序各 300 行含 9000 位元組的行實測不交錯)] [不選:其他寫入器(_append_governance_log、_codeloop_gov_log、_codeloop_gov_append、_drift_ledger_append)一起改——不在平行的路徑上,另案] [代價:Windows 上新舊混寫的帳換行會混用 \r\n 與 \n(讀側兩種都認得)] [test:t_gate_event_concurrent_append] [test:t_choice_kill_parallel_ledger_short_write]
   PITFALL:平行追加治理帳時,Linux 上帳裡多出空行(3 程序各 300 行多出 12 行空行);macOS 本機不會 [出處:2026-12-04 PR #253 CI 全套第 15–16 份 t_gate_event_concurrent_append 紅] [根因:帳尾補換行在鎖外先讀最後一個位元組,Linux 上別的程序一次寫一大行時檔長一頁頁長上去,讀到寫到一半的行就多補一個換行] [修法:_gate_event 改走 _ledger_write_once(heal=True),開檔讀寫、flock 獨佔鎖、同一個代號判帳尾再一次寫出,關檔放鎖;沒有 fcntl 的平台不拿鎖] [同族:其他鎖外判帳尾的寫入器(_append_governance_log、_codeloop_gov_log、_codeloop_gov_append、_drift_ledger_append)不在平行路徑上,沒改] [test:t_gate_event_heal_waits_for_writer]
+  WHY:本機帳名單多登記秘密掃描的兩種——沒檢查(skipped)與乾淨或沒有要掃的(passed);命中、沒掃、略過、放寬延後照舊進版控帳 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 1、設計審 r2 整合席與架構對齊席] [因:沒裝工具的機器每推一個 ref 都會記一筆,進版控帳會一直弄髒追蹤中的檔;乾淨不記就分不出掃過與沒經過這道閘] [不選:全部進版控帳;乾淨不記] [test:t_secret_scan_ledger_routing] [test:t_gov_split_pairs_drift]
 decisions:
   - content: 可逆性走自己的平行函式 extract_reversibility,完全不碰 extract_contracts 管線
     id: d1

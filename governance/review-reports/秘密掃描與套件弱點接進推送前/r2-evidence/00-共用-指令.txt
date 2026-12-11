@@ -1,0 +1,86 @@
+# 共用:假權杖當場亂數產生,只存在暫存資料夾
+set -u
+G() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+rnd() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1"; }
+mktok() { printf 'ghp_%s' "$(rnd 36)"; }
+say() { printf '\n### %s\n' "$*"; }
+scrub() { sed -e "s|$W|<暫存>|g" -e 's/ghp_[A-Za-z0-9]\{36\}/<假權杖>/g' -e 's/^[0-9:]*[AP]M //'; }
+scrubt() { LC_ALL=C sed -e "s|$W|<TMP>|g" -e 's/ghp_[A-Za-z0-9]\{36\}/<TOKEN>/g' -e 's/^[0-9]*:[0-9]*\([AP]M\) /hh:mm\1 /' -e 's/[0-9a-f]\{40\}/<OBJECT-ID>/g'; }
+cnt() { python3 -c "
+import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+    print('報告命中',len(d),'檔',sorted(set(x['File'] for x in d)),'提交欄長度',sorted(set(len(x['Commit']) for x in d)))
+except Exception as e:
+    print('報告讀不出:',type(e).__name__)
+" "$1"; }
+mkdir -p "$W/empty-src"; : > "$W/empty-ignore-file"; printf '[extend]\nuseDefault = true\n' > "$W/default.toml"
+# 舊叫法=第二輪凍結快照的定版叫法。$1=git 目錄 $2=要掃的提交(log 參數尾) $3=報告
+OLD() { rm -f "$3"; ( cd "$W/empty-src" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$1" gitleaks git --no-banner --no-color --redact --exit-code 7 \
+      --ignore-gitleaks-allow -c "$W/default.toml" -i "$W/empty-ignore-file" --log-opts="--text --no-textconv $2" -f json -r "$3" "$W/empty-src" 2>&1 | scrub | grep -v 'scanned ~' ; echo "離開碼=${PIPESTATUS[0]}" ) | tr '\n' ' '; echo; }
+# 新叫法=這一輪折入後的定版叫法(不帶 -c;log 參數開頭釘死格式)
+PIN="--no-color --no-ext-diff --text --no-textconv --src-prefix=a/ --dst-prefix=b/ --pretty=medium --date=default --no-abbrev-commit --no-show-signature --no-decorate --no-notes --no-mailmap --root --no-diff-merges --find-renames=50% -l1000 --no-relative --submodule=short --ignore-submodules=none --inter-hunk-context=0 --encoding=UTF-8"
+NEW() { rm -f "$3"; ( cd "$W/empty-src" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$1" gitleaks git --no-banner --no-color --redact --exit-code 7 \
+      --ignore-gitleaks-allow -i "$W/empty-ignore-file" --log-opts="$PIN $2" -f json -r "$3" "$W/empty-src" 2>&1 | scrub | grep -v 'scanned ~' ; echo "離開碼=${PIPESTATUS[0]}" ) | tr '\n' ' '; echo; }
+# lumos 舊數法(第一輪):git log --raw
+CNT_OLD() { GIT_DIR="$1" git log --raw --no-abbrev --format='C %H' $2 | python3 -c "
+import sys
+n=0;cur=False
+E='e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
+for l in sys.stdin:
+    l=l.rstrip('\n')
+    if l.startswith('C '):
+        n+=cur;cur=False
+    elif l.startswith(':'):
+        p=l.split()
+        if p[2]!=p[3] and set(p[3])!={'0'} and p[3]!=E: cur=True
+n+=cur
+print(n)"; }
+# lumos 新數法:rev-list 列提交 → diff-tree --stdin(底層指令、固定格式)
+CNT_NEW() { GIT_DIR="$1" git rev-list $2 | GIT_DIR="$1" git diff-tree --stdin -r --raw --no-abbrev --root --no-color --no-ext-diff --find-renames=50% -l1000 --no-relative --ignore-submodules=none --format='C %H' | python3 -c "
+import sys
+n=0;cur=False
+E='e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
+for l in sys.stdin:
+    l=l.rstrip('\n')
+    if l.startswith('C '):
+        n+=cur;cur=False
+    elif l.startswith(':'):
+        p=l.split()
+        if p[2]!=p[3] and set(p[3])!={'0'} and p[3]!=E: cur=True
+n+=cur
+print(n)"; }
+PIN2="--no-color --text --no-textconv --src-prefix=a/ --dst-prefix=b/ --pretty=medium --date=default --no-abbrev-commit --no-show-signature --root --find-renames=50% -O/dev/null --ignore-submodules=none --submodule=short"
+# 新叫法第二版(實驗一之後收斂的那一組);輸出保留時間前綴的版本另用 RAW2
+NEW2() { rm -f "$3"; ( cd "$W/empty-src" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$1" gitleaks git --no-banner --no-color --redact --exit-code 7 \
+      --ignore-gitleaks-allow -i "$W/empty-ignore-file" --log-opts="${PINX:-$PIN2} $2" -f json -r "$3" "$W/empty-src" 2>&1 | scrub | grep -v 'scanned ~' | cut -c1-140; echo "離開碼=${PIPESTATUS[0]}" ) | tr '\n' ' '; echo; }
+RAW2() { rm -f "$3"; ( cd "$W/empty-src" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$1" gitleaks git --no-banner --no-color --redact --exit-code 7 \
+      --ignore-gitleaks-allow -i "$W/empty-ignore-file" --log-opts="$PIN2 $2" -f json -r "$3" "$W/empty-src" 2>&1 | scrubt | cat -v | LC_ALL=C cut -c1-160; echo "離開碼=${PIPESTATUS[0]}" ); }
+CNT2() { GIT_DIR="$1" git rev-list $2 | GIT_DIR="$1" git diff-tree --stdin -r --raw --no-abbrev --root --no-color --find-renames=50% -O/dev/null ${CNTX:-} | python3 -c "
+import sys,re
+n=0;cur=False
+E=b'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
+for l in sys.stdin.buffer:
+    l=l.rstrip(b'\n')
+    if re.fullmatch(rb'[0-9a-f]{40}',l):
+        n+=cur;cur=False
+    elif l.startswith(b':'):
+        p=l.split()
+        if p[2]!=p[3] and set(p[3])!={ord('0')} and not (set(p[2])=={ord('0')} and p[3]==E): cur=True
+n+=cur
+print(n)"; }
+# 第一輪的數法(新的是空檔一律不算),只拿來對照
+CNT1() { GIT_DIR="$1" git rev-list $2 | GIT_DIR="$1" git diff-tree --stdin -r --raw --no-abbrev --root --no-color --find-renames=50% -O/dev/null | python3 -c "
+import sys,re
+n=0;cur=False
+E=b'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
+for l in sys.stdin.buffer:
+    l=l.rstrip(b'\n')
+    if re.fullmatch(rb'[0-9a-f]{40}',l):
+        n+=cur;cur=False
+    elif l.startswith(b':'):
+        p=l.split()
+        if p[2]!=p[3] and set(p[3])!={ord('0')} and p[3]!=E: cur=True
+n+=cur
+print(n)"; }
+TOOLN() { NEW2 "$1" "$2" "$W/t.json" | sed -n 's/.*INF \([0-9]*\) commits scanned.*/\1/p'; }

@@ -1,0 +1,49 @@
+#!/bin/bash
+# 第二輪折入 第 2 段:排序檔設定、lumos 自己數提交的寫法在惡意設定下穩不穩
+W="$1"; . "$(dirname "$0")/common.sh"
+R="$W/a"; GD="$R/.git"; TIP=$(G -C "$R" rev-parse HEAD~1)
+PIN2="--no-color --text --no-textconv --src-prefix=a/ --dst-prefix=b/ --pretty=medium --date=default --no-abbrev-commit --no-show-signature --root --find-renames=50% -O/dev/null"
+NEW2() { rm -f "$3"; ( cd "$W/empty-src" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$1" gitleaks git --no-banner --no-color --redact --exit-code 7 \
+      --ignore-gitleaks-allow -i "$W/empty-ignore-file" --log-opts="$PIN2 $2" -f json -r "$3" "$W/empty-src" 2>&1 | scrub | grep -v 'scanned ~' ; echo "離開碼=${PIPESTATUS[0]}" ) | tr '\n' ' '; echo; }
+# 新數法第二版:不帶 --format(提交那一行就是 40 個十六進位字),照位元組讀
+CNT2() { GIT_DIR="$1" git rev-list $2 | GIT_DIR="$1" git diff-tree --stdin -r --raw --no-abbrev --root --no-color --find-renames=50% -O/dev/null | python3 -c "
+import sys,re
+n=0;cur=False;c=0
+E=b'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
+for l in sys.stdin.buffer:
+    l=l.rstrip(b'\n')
+    if re.fullmatch(rb'[0-9a-f]{40}',l):
+        n+=cur;cur=False;c+=1
+    elif l.startswith(b':'):
+        p=l.split()
+        if p[2]!=p[3] and set(p[3])!={ord('0')} and p[3]!=E: cur=True
+    else:
+        print('看不懂的行',l[:40]);
+n+=cur
+print('有內容',n,'(印出標頭的提交',c,')')"; }
+say "釘死的參數換成這一組(拿掉實測沒影響的,加 -O/dev/null):$PIN2"
+say "沒有額外設定"
+echo "lumos 新數法第二版: $(CNT2 $GD $TIP)"; printf '新叫法第二版: '; NEW2 $GD "$TIP" "$W/n.json"; cnt "$W/n.json"
+say "diff.orderFile=<不存在的檔>"
+G -C "$R" config diff.orderFile "$W/no-such-order"
+echo "lumos 新數法第二版: $(CNT2 $GD $TIP 2>&1 | tail -1)"; printf '新叫法第二版: '; NEW2 $GD "$TIP" "$W/n.json"; cnt "$W/n.json"
+echo "不帶 -O 的 diff-tree(底層指令也吃這個設定): $(GIT_DIR=$GD git rev-list -1 $TIP | GIT_DIR=$GD git diff-tree --stdin -r --raw --root 2>&1 | scrub | head -1)"
+G -C "$R" config --unset diff.orderFile
+say "九個會影響的設定一起開:color.ui=always color.diff=always format.pretty=oneline log.date=relative log.abbrevCommit=true diff.noprefix=true log.showRoot=false diff.renames=false diff.orderFile=<不存在> 再加 i18n.logOutputEncoding=UTF-16"
+for kv in color.ui=always color.diff=always format.pretty=oneline log.date=relative log.abbrevCommit=true diff.noprefix=true log.showRoot=false diff.renames=false "diff.orderFile=$W/no-such-order" i18n.logOutputEncoding=UTF-16; do G -C "$R" config "${kv%%=*}" "${kv#*=}"; done
+echo "git rev-list --count = $(GIT_DIR=$GD git rev-list --count $TIP)"
+echo "lumos 舊數法: $(CNT_OLD $GD $TIP 2>&1 | tail -1)"
+echo "lumos 新數法第二版: $(CNT2 $GD $TIP 2>&1 | tail -1)"
+printf '舊叫法: '; OLD $GD "$TIP" "$W/o.json"; cnt "$W/o.json"
+printf '新叫法第二版: '; NEW2 $GD "$TIP" "$W/n.json"; cnt "$W/n.json"
+say "同上,新叫法第二版逐一拿掉一個釘死的參數(看哪一個拿掉會變)"
+for drop in "--no-color" "--src-prefix=a/ --dst-prefix=b/" "--pretty=medium" "--date=default" "--no-abbrev-commit" "--root" "--find-renames=50%" "-O/dev/null" "--no-show-signature"; do
+  P="${PIN2/$drop/}"
+  printf '拿掉 %s: ' "$drop"
+  rm -f "$W/n.json"; ( cd "$W/empty-src" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$GD" gitleaks git --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow -i "$W/empty-ignore-file" --log-opts="$P $TIP" -f json -r "$W/n.json" "$W/empty-src" 2>&1 | scrub | grep -v 'scanned ~' | grep -v 'ERR \[git\]'; echo "離開碼=${PIPESTATUS[0]}" ) | tr '\n' ' '; echo; cnt "$W/n.json"
+done
+for k in color.ui color.diff format.pretty log.date log.abbrevCommit diff.noprefix log.showRoot diff.renames diff.orderFile i18n.logOutputEncoding; do G -C "$R" config --unset $k; done
+say "git log -p 預設用不用外部差異程式(直接看 git,不經工具)"
+echo "設了 diff.external 的 git log -p 輸出行數: $(GIT_DIR=$GD git -c diff.external=$W/extdiff.sh log -p -U0 -1 $TIP | wc -l | tr -d ' ') ; 再加 --ext-diff: $(GIT_DIR=$GD git -c diff.external=$W/extdiff.sh log -p -U0 --ext-diff -1 $TIP | wc -l | tr -d ' ')"
+say "log 參數裡的值帶空白會怎樣(工具怎麼切 log 參數)"
+( cd "$W/empty-src" && GIT_DIR="$GD" gitleaks git --no-banner --no-color --redact --exit-code 7 -i "$W/empty-ignore-file" --log-opts="--no-color --format='%H x' $TIP" -f json -r "$W/n.json" "$W/empty-src" 2>&1 | scrub | grep -v 'scanned ~'; echo "離開碼=${PIPESTATUS[0]}" ) | tr '\n' ' '; echo

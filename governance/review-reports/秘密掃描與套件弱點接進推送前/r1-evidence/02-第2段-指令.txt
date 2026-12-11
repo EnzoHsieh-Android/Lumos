@@ -1,0 +1,209 @@
+#!/bin/bash
+# 設計審第一輪折入:機械重現(第二段)。用法:bash lab2.txt <空的暫存資料夾> <lumos 主程式路徑>
+set -u
+W="$1"; LUMOS="$2"
+G() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c protocol.file.allow=always "$@"; }
+rnd() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1"; }
+say() { printf '\n### %s\n' "$*"; }
+scrub() { sed -e "s|$W|<暫存>|g" -e 's/^[0-9:]*[AP]M //' -e 's/ghp_[A-Za-z0-9]\{36\}/<假權杖>/g'; }
+cnt() { python3 -c "
+import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+    print('報告命中',len(d),sorted((x['File'],x['RuleID'],x['StartLine'],x['EndLine']) for x in d))
+except Exception as e:
+    print('報告讀不出:',type(e).__name__)
+" "$1"; }
+mkdir -p "$W/empty-src"; : > "$W/empty-ignore-file"; printf '[extend]\nuseDefault = true\n' > "$W/default.toml"
+# 定版叫法:$1=git 目錄 $2=log-opts(不含 --text) $3=報告
+FIX() {
+  ( cd "$W/empty-src" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$1" gitleaks git --no-banner --no-color --redact --exit-code 7 \
+      --ignore-gitleaks-allow -c "$W/default.toml" -i "$W/empty-ignore-file" --log-opts="--text $2" -f json -r "$3" "$W/empty-src" 2>&1 | scrub
+    echo "離開碼=${PIPESTATUS[0]}" )
+}
+NOTEXT() {
+  ( cd "$W/empty-src" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$1" gitleaks git --no-banner --no-color --redact --exit-code 7 \
+      --ignore-gitleaks-allow -c "$W/default.toml" -i "$W/empty-ignore-file" --log-opts="$2" -f json -r "$3" "$W/empty-src" 2>&1 | scrub
+    echo "離開碼=${PIPESTATUS[0]}" )
+}
+# lumos 要用的「這個範圍有沒有工具看得到的內容」算法:git log --raw,數「至少有一列新舊內容不同、新內容不是空檔也不是刪除」的提交
+PRED() { # $1=git 目錄 $2..=rev 參數
+  local gd="$1"; shift
+  GIT_DIR="$gd" git log --raw --no-abbrev --format='C %H' "$@" | python3 -c "
+import sys
+EMPTY={'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'}
+n=0; cur=False
+for ln in sys.stdin:
+    if ln.startswith('C '):
+        n+=cur; cur=False
+    elif ln.startswith(':'):
+        f=ln.split()
+        old,new=f[2],f[3]
+        if new!=old and set(new)!={'0'} and new not in EMPTY: cur=True
+n+=cur
+print(n)"
+}
+
+# ---------- E:屬性寫在版本庫自己的 info/attributes 時(工作樹的 .gitattributes 之外的來源) ----------
+R="$W/e"; mkdir -p "$R"; G -C "$R" init -q -b main
+echo base > "$R/base.txt"; G -C "$R" add -A; G -C "$R" commit -q -m base
+B=$(G -C "$R" rev-parse HEAD)
+printf 'key = "ghp_%s"\n' "$(rnd 36)" > "$R/x.snap"; printf 'ok\n' > "$R/plain.txt"
+G -C "$R" add -A; G -C "$R" commit -q -m snap
+H=$(G -C "$R" rev-parse HEAD)
+say "E1 工作樹的 .gitattributes 寫 *.snap -diff(已提交),定版叫法不帶 --text"
+printf '*.snap -diff\n' > "$R/.gitattributes"; G -C "$R" add -A; G -C "$R" commit -q -m attr
+NOTEXT "$R/.git" "$B..$H" "$W/e1.json"; cnt "$W/e1.json"
+say "E2 同一條屬性改寫進版本庫的 info/attributes,不帶 --text"
+mkdir -p "$R/.git/info"; printf '*.snap -diff\n' > "$R/.git/info/attributes"
+NOTEXT "$R/.git" "$B..$H" "$W/e2.json"; cnt "$W/e2.json"
+say "E3 同 E2,帶 --text(定版叫法)"
+FIX "$R/.git" "$B..$H" "$W/e3.json"; cnt "$W/e3.json"
+say "E4 同 E2,來源改成專案根(席位量的那種叫法),不帶 --text"
+( cd "$R" && gitleaks git --no-banner --no-color --redact --exit-code 7 --log-opts="$B..$H" -f json -r "$W/e4.json" "$R" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}" ); cnt "$W/e4.json"
+
+# ---------- F:筆數的判準——lumos 用 git log --raw 預估,對工具說的筆數 ----------
+R="$W/f"; mkdir -p "$R"; G -C "$R" init -q -b main
+printf 'l1\nl2\nl3\n' > "$R/a.txt"; printf '#!/bin/sh\n' > "$R/s.sh"; printf 'gone\n' > "$R/del.txt"
+printf '\000\001old\n' > "$R/old.bin"
+G -C "$R" add -A; G -C "$R" commit -q -m base
+F0=$(G -C "$R" rev-parse HEAD)
+one() {
+  local h; h=$(G -C "$R" rev-parse HEAD)
+  local ns; ns=$(G -C "$R" log --text --numstat --format= "$h~1..$h" | tr '\t' ' ' | tr '\n' ';')
+  say "F $1 | lumos 預估有內容的提交數=$(PRED "$R/.git" "$h~1..$h") | git --text numstat:$ns"
+  FIX "$R/.git" "$h~1..$h" "$W/f.json" | grep -E 'commits scanned|離開碼|ERR|FTL'
+}
+printf 'l1\nl3\n' > "$R/a.txt"; G -C "$R" commit -q -am del-only; one "只刪行"
+G -C "$R" commit -q --allow-empty -m empty; one "空提交"
+chmod +x "$R/s.sh"; G -C "$R" commit -q -am mode; one "只改檔案權限"
+printf '\211PNG\r\n\032\n\000\000\000\rIHDR\000\000' > "$R/img.png"; head -c 300 /dev/urandom >> "$R/img.png"; G -C "$R" add -A; G -C "$R" commit -q -m bin; one "只加一支圖片(內容有 NUL 位元組)"
+HBIN=$(G -C "$R" rev-parse HEAD)
+G -C "$R" rm -q old.bin; G -C "$R" commit -q -m rmbin; one "只刪一支二進位檔"
+G -C "$R" mv a.txt b.txt; G -C "$R" commit -q -m rename; one "只改檔名"
+G -C "$R" rm -q del.txt; G -C "$R" commit -q -m rmfile; one "整支文字檔刪掉"
+: > "$R/empty.txt"; G -C "$R" add -A; G -C "$R" commit -q -m emptyfile; one "只加一支空檔"
+ln -s b.txt "$R/link"; G -C "$R" add -A; G -C "$R" commit -q -m symlink; one "只加一個符號連結"
+printf 'c1\r\nc2\r\n' > "$R/crlf.txt"; G -C "$R" add -A; G -C "$R" commit -q -m crlf; one "加一支 CRLF 換行的檔"
+mkdir -p "$W/subsrc"; G -C "$W/subsrc" init -q -b main; echo s > "$W/subsrc/s"; G -C "$W/subsrc" add -A; G -C "$W/subsrc" commit -q -m s
+G -C "$R" submodule --quiet add "$W/subsrc" sub >/dev/null 2>&1; G -C "$R" commit -q -m submodule; one "加一個子模組"
+printf 'l1\nl3\nl4\n' > "$R/b.txt"; G -C "$R" commit -q -am add; one "加一行文字"
+G -C "$R" checkout -q -b side HEAD~1; echo side > "$R/side.txt"; G -C "$R" add -A; G -C "$R" commit -q -m side
+G -C "$R" checkout -q main; G -C "$R" merge -q --no-ff -m merge side; one "合併提交(沒有衝突)"
+F1=$(G -C "$R" rev-parse HEAD)
+say "F 整段一起:git 數到的提交數、lumos 預估、工具說的"
+echo "git rev-list --count=$(G -C "$R" rev-list --count "$F0..$F1") lumos 預估=$(PRED "$R/.git" "$F0..$F1")"
+FIX "$R/.git" "$F0..$F1" "$W/f-all.json" | grep -E 'commits scanned|離開碼'
+say "F 圖片那一筆不帶 --text(席位量到的 0 筆)"
+NOTEXT "$R/.git" "$HBIN~1..$HBIN" "$W/f-np.json" | grep -E 'commits scanned|離開碼'
+say "F 用集合差的寫法當 log-opts(<頂端> --not <起點>),看工具收不收"
+FIX "$R/.git" "$F1 --not $F0" "$W/f-set.json" | grep -E 'commits scanned|離開碼|ERR'
+
+# ---------- G:多行命中的指紋(正F5、回F7)與切行(邊F8) ----------
+R="$W/g"; mkdir -p "$R"; G -C "$R" init -q -b main
+echo base > "$R/base.txt"; G -C "$R" add -A; G -C "$R" commit -q -m base
+G0=$(G -C "$R" rev-parse HEAD)
+mkkey() { python3 -c "
+import base64,os,sys
+b=base64.b64encode(os.urandom(1190)).decode()
+print('-----BEGIN RSA PRIVATE KEY-----'); [print(b[i:i+64]) for i in range(0,len(b),64)]; print('-----END RSA PRIVATE KEY-----')" > "$1"; }
+mkkey "$R/k.pem"; G -C "$R" add -A; G -C "$R" commit -q -m keyA; KA=$(G -C "$R" rev-parse HEAD)
+G -C "$R" rm -q k.pem; G -C "$R" commit -q -m rm
+mkkey "$R/k.pem"; G -C "$R" add -A; G -C "$R" commit -q -m keyB; KB=$(G -C "$R" rev-parse HEAD)
+printf 'line1\n\014line2 after formfeed\nline3 \342\200\250 after u2028\nkey = "ghp_%s"\n' "$(rnd 36)" > "$R/ff.txt"
+G -C "$R" add -A; G -C "$R" commit -q -m ff; G1=$(G -C "$R" rev-parse HEAD)
+say "G1 兩把不同的假私鑰先後放進同一個路徑,加一支在秘密行之前有換頁符與 U+2028 的檔"
+FIX "$R/.git" "$G0..$G1" "$W/g1.json"; cnt "$W/g1.json"
+python3 -c "
+import json,sys
+d=json.load(open(sys.argv[1]))
+print('報告每一筆有哪些欄:',sorted(d[0].keys()))
+print('Secret 與 Match 欄的值:',sorted(set((x['Secret'],x['Match']) for x in d)))
+" "$W/g1.json"
+FP() { # 計劃的指紋:規則名、路徑、命中範圍每一行的內容(照換行位元組切)合起來的雜湊前 16 字;mode=first 是凍結版寫的「只取起始行」
+python3 - "$1" "$2" "$3" <<'PY'
+import json,sys,subprocess,hashlib
+rep,gd,mode=sys.argv[1:4]
+for x in sorted(json.load(open(rep)),key=lambda x:(x['File'],x['Date'],x['Commit'])):
+    blob=subprocess.run(['git','--git-dir',gd,'show',x['Commit']+':'+x['File']],capture_output=True).stdout
+    lines=blob.split(b'\n')
+    s,e=x['StartLine'],x['EndLine']
+    seg=lines[s-1:s] if mode=='first' else lines[s-1:e]
+    h=hashlib.sha256(b'\0'.join([x['RuleID'].encode(),x['File'].encode(),b'\n'.join(seg)])).hexdigest()[:16]
+    py=blob.decode('utf-8','replace').splitlines()
+    same = (py[s-1].encode() == lines[s-1]) if s-1 < len(py) else False
+    print(x['File'],x['RuleID'],'行',s,'到',e,'指紋 secret:'+h,'| 用 splitlines 取到的是不是同一行:',same)
+PY
+}
+say "G2 只取起始行算指紋(凍結版的寫法)"
+FP "$W/g1.json" "$R/.git" first
+say "G3 取命中範圍每一行算指紋(折入後的寫法)"
+FP "$W/g1.json" "$R/.git" all
+say "G4 改寫提交(只改最後一筆之前那筆私鑰提交的訊息,後面的提交跟著重寫)後再掃一次,用同一個算法算指紋"
+G -C "$R" checkout -q -b rw main
+GIT_SEQUENCE_EDITOR=true G -C "$R" -c core.editor=true rebase -q --root --exec 'git -c user.name=t -c user.email=t@example.invalid commit -q --amend -m rewritten --no-edit --allow-empty' >/dev/null 2>&1
+G2=$(G -C "$R" rev-parse HEAD); G0b=$(G -C "$R" rev-list --max-parents=0 HEAD)
+echo "改寫前後頂端提交是不是同一個:$([ "$G1" = "$G2" ] && echo 是 || echo 否)"
+FIX "$R/.git" "$G0b..$G2" "$W/g4.json" | grep -E 'commits scanned|離開碼'
+FP "$W/g4.json" "$R/.git" all
+
+# ---------- H:掃不到的東西(威1 補、威2、邊F12) ----------
+R="$W/h"; mkdir -p "$R"; G -C "$R" init -q -b main
+echo base > "$R/base.txt"; G -C "$R" add -A; G -C "$R" commit -q -m base
+H0=$(G -C "$R" rev-parse HEAD)
+echo ok > "$R/ok.txt"; G -C "$R" add -A; G -C "$R" commit -q -m "note token ghp_$(rnd 36) in message"
+say "H1 假權杖只在提交訊息裡"
+FIX "$R/.git" "$H0..HEAD" "$W/h1.json"; cnt "$W/h1.json"
+H1=$(G -C "$R" rev-parse HEAD)
+G -C "$R" tag -a "v1" -m "tag note ghp_$(rnd 36)" HEAD
+G -C "$R" branch "b-ghp_$(rnd 36)" HEAD
+say "H2 假權杖在附註 tag 的說明與分支名裡(掃 tag 指到的提交)"
+FIX "$R/.git" "$H0..v1^{commit}" "$W/h2.json"; cnt "$W/h2.json"
+say "H3 模擬 LFS:工作樹的檔有假權杖,提交進去的是指標檔"
+G -C "$R" config filter.fake.clean "printf 'version https://git-lfs.github.com/spec/v1\noid sha256:0000\nsize 1\n'; cat >/dev/null"
+G -C "$R" config filter.fake.smudge cat
+printf 'conf.json filter=fake\n' > "$R/.gitattributes"
+printf '{"key": "ghp_%s"}\n' "$(rnd 36)" > "$R/conf.json"
+G -C "$R" add -A; G -C "$R" commit -q -m lfs
+echo "提交裡的 conf.json 第一行:$(G -C "$R" show HEAD:conf.json | head -1)"
+FIX "$R/.git" "$H1..HEAD" "$W/h3.json"; cnt "$W/h3.json"
+say "H4 tag 指到的不是提交(指到檔案物件)"
+BL=$(printf 'key = "ghp_%s"\n' "$(rnd 36)" | G -C "$R" hash-object -w --stdin)
+G -C "$R" tag blobtag "$BL"
+G -C "$R" rev-parse -q --verify 'blobtag^{commit}' >/dev/null 2>&1; echo "blobtag^{commit} 解不解得開:rc=$?"
+
+# ---------- I:推送範圍——主線既有的起點算法對上「這個遠端還沒有的提交」(架2、邊F11) ----------
+O="$W/i-origin.git"; M="$W/i-mirror.git"; R="$W/i"
+G init -q --bare -b main "$O"; G init -q --bare -b main "$M"; mkdir -p "$R"; G -C "$R" init -q -b main
+G -C "$R" remote add origin "$O"; G -C "$R" remote add mirror "$M"
+echo base > "$R/base.txt"; G -C "$R" add -A; G -C "$R" commit -q -m base; G -C "$R" push -q origin main 2>/dev/null
+G -C "$R" checkout -q -b other; printf 'key = "ghp_%s"\n' "$(rnd 36)" > "$R/other.txt"; G -C "$R" add -A; G -C "$R" commit -q -m "other old leak"
+G -C "$R" push -q origin other 2>/dev/null
+G -C "$R" checkout -q -b mine main; echo m1 > "$R/m1.txt"; G -C "$R" add -A; G -C "$R" commit -q -m m1; G -C "$R" push -q origin mine 2>/dev/null
+OLD=$(G -C "$R" rev-parse HEAD)
+G -C "$R" merge -q --no-ff -m "merge other" other; echo m2 > "$R/m2.txt"; G -C "$R" add -A; G -C "$R" commit -q -m m2
+TIP=$(G -C "$R" rev-parse HEAD)
+say "I1 合併別人已推上同一個遠端的分支(不是主線)後推自己的分支:主線的 push-range 算出的範圍"
+PR=$(python3.14 "$LUMOS" push-range --diff "$OLD..$TIP" --push-remote origin --pushed-ref refs/heads/mine --repo "$R" 2>"$W/i1.err"); echo "push-range 印的說明:$(cat "$W/i1.err")"
+echo "範圍裡的提交:"; G -C "$R" log --format='  %s' "$PR"
+FIX "$R/.git" "$PR" "$W/i1.json" | grep -E 'commits scanned|leaks|離開碼'
+say "I2 同一次推送,用「頂端走得到、這個遠端的追蹤分支都走不到」"
+echo "範圍裡的提交:"; G -C "$R" log --format='  %s' "$TIP" --not --remotes=origin
+FIX "$R/.git" "$TIP --not --remotes=origin" "$W/i2.json" | grep -E 'commits scanned|leaks|離開碼'
+say "I3 把同一個頂端推去另一個遠端 mirror(mirror 是空的):push-range 與集合差各算出什麼"
+PR=$(python3.14 "$LUMOS" push-range --diff "0000000000000000000000000000000000000000..$TIP" --push-remote mirror --pushed-ref refs/heads/mine --repo "$R" 2>"$W/i3.err"); echo "push-range 印的說明:$(cat "$W/i3.err")"
+echo "push-range 範圍裡的提交數:$(G -C "$R" rev-list --count "$PR" 2>/dev/null)(mirror 上一筆都沒有,真正要上去的是 $(G -C "$R" rev-list --count "$TIP") 筆)"
+echo "集合差的提交數:$(G -C "$R" rev-list --count "$TIP" --not --remotes=mirror)"
+FIX "$R/.git" "$TIP --not --remotes=mirror" "$W/i3.json" | grep -E 'commits scanned|leaks|離開碼'
+say "I4 遠端追蹤資料過期(少掃的方向):遠端的 other 已被改寫清掉,本機沒抓取,舊的 origin/other 還指著帶假權杖的提交"
+G --git-dir "$O" update-ref refs/heads/other "$(G --git-dir "$O" rev-parse main)"
+echo "遠端 other 現在走不走得到那筆舊提交:$(G --git-dir "$O" merge-base --is-ancestor "$(G -C "$R" rev-parse other)" other && echo 走得到 || echo 走不到)"
+echo "本機集合差還是把它排除,要掃的提交:"; G -C "$R" log --format='  %s' "$TIP" --not --remotes=origin
+say "I5 遠端追蹤資料過期(多掃的方向):別人已把 other2 推上遠端,本機沒抓取、直接從別處拿到那筆提交合進來"
+G -C "$R" checkout -q -b other2 main; echo o2 > "$R/o2.txt"; G -C "$R" add -A; G -C "$R" commit -q -m "other2 already on remote"
+G -C "$R" push -q "$O" other2:other2 2>/dev/null
+G -C "$R" checkout -q mine; G -C "$R" merge -q --no-ff -m "merge other2" other2
+echo "遠端有沒有 other2:$(G --git-dir "$O" rev-parse -q --verify other2 >/dev/null && echo 有 || echo 沒有);本機有沒有 origin/other2 追蹤分支:$(G -C "$R" rev-parse -q --verify refs/remotes/origin/other2 >/dev/null && echo 有 || echo 沒有)"
+echo "集合差要掃的提交:"; G -C "$R" log --format='  %s' HEAD --not --remotes=origin
+say "I6 遠端名不是設定過的遠端(直接給網址)時 --remotes=<網址> 排除了幾筆"
+echo "要掃的提交數:$(G -C "$R" rev-list --count HEAD --not --remotes="$O" 2>&1 | scrub)(整段走得到的是 $(G -C "$R" rev-list --count HEAD) 筆)"

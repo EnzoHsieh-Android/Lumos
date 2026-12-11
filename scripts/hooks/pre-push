@@ -87,7 +87,7 @@ pp_block_range_for() {
 # 回傳碼 128 以上是被訊號殺掉(多半是 Ctrl-C)——那不是工具錯誤,不能當成放行或擋下往下跑:整支掛鉤以那個回傳碼停下
 # (推送閘接漂移檢查代碼審 r2 架構對齊席:原本只有漂移那道會停)。$1=回傳碼 $2=閘名。
 # ── 判斷點之前要接 pp_stop_if_signaled 的呼叫(列舉,不逐行;t_prepush_interrupt_stops_every_gate 照這份逐支驗)──
-# 格式:中斷就停:<假 lumos 認的子命令>|<被中斷時印的閘名>|<哪一支呼叫>。10 道閘裡的 9 支 lumos 呼叫(簽名檔沒提交那道是 git)、
+# 格式:中斷就停:<假 lumos 認的子命令>|<被中斷時印的閘名>|<哪一支呼叫>。11 道閘裡的 10 支 lumos 呼叫(簽名檔沒提交那道是 git)、
 # 推送範圍起點兩處。(代碼審判定的版本探測是讀檔找字樣,不執行 lumos,不在清單上。)
 # 中斷就停:anchor|裁判簽名檢查(anchor verify)|裁判簽名 anchor verify
 # 中斷就停:push-range|推送範圍起點(push-range)|這次推送改到哪些檔(pp_touched_file 裡的 push-range)
@@ -100,6 +100,7 @@ pp_block_range_for() {
 # 中斷就停:code-loop|安全證據判定(--security-only)|推 tag 時的安全證據判定 code-loop check --security-only
 # 中斷就停:drift|存量漂移檢查|存量漂移 drift check
 # 中斷就停:room-guard|Room 守衛|Room 守衛 room-guard
+# 中斷就停:secret-scan|秘密掃描|推送前掃秘密 secret-scan
 # 中斷就停:note-audit|回頭重讀檢查|回頭重讀(帶 --gate 的那一支)
 # 刻意不接的(被中斷時它們本來就走放行,不會把擋下變成放行;中斷照樣由下一支清單上的呼叫或下面 INT/TERM 的陷阱接住):
 # 中斷不停:loop escape --auto(逃逸自動記帳)|盡力而為、後面接 || true,記帳失敗不能變成擋推送的理由
@@ -114,7 +115,7 @@ pp_stop_if_signaled() {
   fi
 }
 
-# ★擋下改成記下★(Projects/推送前一次列出全部擋下原因_計劃〈做法〉1):全套測試之前的 9 道閘擋下時不再 exit 1,改叫這一支、
+# ★擋下改成記下★(Projects/推送前一次列出全部擋下原因_計劃〈做法〉1):全套測試之前的 11 道閘擋下時不再 exit 1,改叫這一支、
 # 照原樣印完該道的說明後繼續下一道;全部跑完在判斷點統一 exit 1(承襲 pre-commit 的 Gate L 寫法)。
 # ★擋不擋只看記憶體裡的兩個純量★:先設旗標與筆數,才追加暫存檔;追加失敗(磁碟滿、暫存目錄被刪)不影響擋下,
 # 暫存檔只拿來印彙總。純量不用陣列:bash 3.2 搭 set -u 展開空陣列會出錯。$1=閘名 $2=ref 或空 $3=一句原因(寫死的,不放工具輸出)
@@ -799,6 +800,31 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
     pp_record_block room-guard "$_rref" "Room 資料庫升級或 DAO 測試有缺口(Room 守衛)" "lumos room-guard --diff $_rsha..$_lsha $_push_args"
   elif [[ "$rg_rc" -ne 0 ]]; then
     echo "Room 守衛這次沒檢查(rc=$rg_rc),放行。" >&2
+  fi
+  # 推送前掃秘密(Projects/秘密掃描與套件弱點接進推送前_計劃〈範圍〉2;家 Systems/secret-scan):專案開了 secret_scan.gate 時,用 gitleaks 掃
+  # 這次第一次上這個遠端的提交。寫法比照上面 Room 守衛那一段;這裡在分支與 tag 分岔之後,兩條路是同一個呼叫、同一套回傳碼對映。
+  # 遠端舊值與被推的那一筆原樣交出去(全零、本機找不到都不先濾:這支指令的推送前模式不驗遠端舊值);--push-state 是這次推送暫存資料夾裡的
+  # 一支檔,同一次推送的幾個 ref 之間靠它傳掃完的頂端與用掉的秒數(時間上限是整次推送合計)。沒開的專案它自己安靜放行。
+  # 它的訊息直接印在標準錯誤,這裡不接起來過濾。不把跳過整支掛鉤當出路。
+  # 回傳碼:1 → 擋(有命中,或工具在卻證明不了掃完);128 以上 → 整支掛鉤停下;其他非零(3 是工具沒裝或太舊、2 是用法錯)→ 講一句「這次沒檢查」再放行。CI 不接。
+  # 新掛鉤配舊 lumos:先讀 lumos 檔找這支指令的註冊字樣,沒有就不叫;這時被推那一版的設定檔有這道閘的鍵才提醒一句(只是提示,判定不靠它)。
+  if grep -q -- 'add_parser("secret-scan"' "$GRAPHCTL" 2>/dev/null; then
+    ss_rc=0
+    "$PY" "$GRAPHCTL" secret-scan --diff "$_rsha..$_lsha" --push-remote "$_PP_REMOTE" --pushed-ref "$_rref" \
+      --push-state "$_PP_TMP/secret-scan-state.json" --repo "$REPO_ROOT" || ss_rc=$?
+    pp_stop_if_signaled "$ss_rc" "秘密掃描"
+    if [[ "$ss_rc" -eq 1 ]]; then
+      {
+        echo ""
+        echo "逃生:照上面的訊息處理(是真的鑰匙就把那筆提交從要推的歷史裡改寫掉、鑰匙換掉;是誤報就照那一筆底下的指令逐筆放行),再推;這一次整道略過就 LUMOS_SKIP_SECRET_SCAN=1 git push(會留帳);之後想先只提醒 → .lumos/config.json 的 secret_scan.gate 設成 warn(要等這個改動上了遠端主線才算數,救不了這一次)。"
+        echo ""
+      } >&2
+      pp_record_block secret-scan "$_rref" "要推的提交裡有秘密,或秘密掃描證明不了掃完(秘密掃描)" "lumos secret-scan --diff $_rsha..$_lsha $_push_args"
+    elif [[ "$ss_rc" -ne 0 ]]; then
+      echo "秘密掃描這次沒檢查(離開碼 $ss_rc),放行。" >&2
+    fi
+  elif git cat-file blob "$_lsha:.lumos/config.json" 2>/dev/null | grep -q -- '"secret_scan"'; then
+    echo "提醒:這台機器的 lumos 沒有 secret-scan(太舊,或這一版工具鏈把它拿掉了),這次沒掃秘密。" >&2
   fi
   # 回頭重讀守檔筆記(Projects/守檔筆記對照改動_計劃〈做法〉第 4 節;轉擋見 Projects/舊句兩道轉擋_計劃〈掛鉤與 CI〉):這次改到的程式檔的家、
   # 而且這次也被改過的筆記,沒對照過這一版程式的(第一層),或判定點出的規則類條目還在又沒表態的(第二層)。★這一段帶 --gate★:
