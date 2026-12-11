@@ -48346,15 +48346,21 @@ def _lint_spawn(injected_cmd, repo_root, fail_info=None, out_path=None, argv=Non
 
 
 def _lint_spawn_mask():
-    """工作樹模式(_LINT_WT_REG 不是 None)開程序之前先擋住 SIGTERM(這次連 SIGHUP 一起接時也擋)→ 擋了哪些訊號(沒擋回空集合);
-    開出來、_lint_wt_register 登記完再交給 _lint_spawn_unmask 解除。_lint_spawn 與秘密掃描算碰到的位置那一支(_ss_touched)共用這一段
-    (代碼審 code-秘密掃描與套件弱點接進推送前 r5 a1:不另抄一份)。"""
+    """工作樹模式(_LINT_WT_REG 不是 None)開程序之前先擋住 SIGTERM,再加上 SIGINT、SIGHUP 裡「處理器是 Python 函式」的那幾個
+    (這次連 SIGHUP 一起接時也擋)→ 擋了哪些訊號(沒擋回空集合);開出來、_lint_wt_register 登記完再交給 _lint_spawn_unmask 解除。
+    ★為什麼看處理器★:Python 函式處理器會在開程序那一步回來的瞬間丟例外(Ctrl-C 的預設處理器丟 KeyboardInterrupt;證據包把三個訊號
+    都接成丟例外),那時程序已經開了、還沒登記,收尾只收登記表裡的程序,它就沒人收(代碼審 code-證據包產生與派工注入 r4 資源 R1,
+    刻意對準空窗送 SIGINT、SIGHUP 各中數次);預設動作或忽略的訊號不會丟例外,不用擋。擋住的訊號在登記完、解除時才送到。
+    _lint_spawn 與秘密掃描算碰到的位置那一支(_ss_touched)共用這一段(代碼審 code-秘密掃描與套件弱點接進推送前 r5 a1:不另抄一份)。"""
     import signal
     if _LINT_WT_REG is None or not hasattr(signal, "pthread_sigmask"):
         return set()
     sigs = {signal.SIGTERM}
     if _LINT_WT_REG.get("hup_prev"):      # 這次工作樹模式連 SIGHUP 一起接:開了沒登記的空窗也要擋住它
         sigs.add(signal.SIGHUP)
+    for s in (signal.SIGINT, signal.SIGHUP):
+        if callable(signal.getsignal(s)):
+            sigs.add(s)
     signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
     return sigs
 
@@ -81876,7 +81882,7 @@ _EVIDENCE_PACK_FAIL_CODES = frozenset({"not_git", "bad_range", "empty_range", "b
 # 新增告警閘「一條命令都沒跑到」時照原樣附的狀態;其他狀態字串(blocked/warn/clean)表示被防竄改候選改寫過,改照早退原因判
 _EVIDENCE_LINT_UNRAN = ("off", "no-config", "no-files", "not-checked", "env-unavailable")
 _EVIDENCE_PACK_HINT = "證據包:收到中斷,收掉檢查工具與暫存後結束(不寫證據包);再按一次 Ctrl-C(或再送一次終止訊號)強制結束"
-_EVIDENCE_PACK_FORCE = "證據包:強制結束(檢查工具群組已收掉;.lumos/lintbase-* 暫存目錄留給一天後的清殘骸),沒寫證據包"
+_EVIDENCE_PACK_FORCE = "證據包:強制結束(檢查工具群組已收掉;.lumos/lintbase-* 暫存目錄與系統暫存區的 lumos-lint-*.sarif 留給一天後的清殘骸),沒寫證據包"
 
 
 def _evidence_pack_fail(as_json, code, msg, rc=2):
@@ -82164,7 +82170,8 @@ def _evidence_pack_collect(repo_root, diff_range):
 
 
 def _evidence_pack_on_force():
-    """第二個中斷訊號強制結束前:收掉新增告警閘登記表裡還在跑的檢查工具群組(比照 _lint_wt_on_term;暫存目錄留給 _lint_new_clean_stale)。"""
+    """第二個中斷訊號強制結束前:收掉新增告警閘登記表裡還在跑的檢查工具群組(比照 _lint_wt_on_term 收程序那半;
+    .lumos/lintbase-* 暫存目錄與系統暫存區的 lumos-lint-*.sarif 都不刪,留給 _lint_new_clean_stale 一天後回收)。"""
     reg = _LINT_WT_REG
     for proc in list((reg or {}).get("procs", {}).values()):
         _kill_proc_group(proc)

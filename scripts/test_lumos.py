@@ -114352,6 +114352,8 @@ def t_seat_templates_carry_marker():
 _RM_LITERAL_RULE = ("刪檔一律寫成不含變數的字面絕對路徑:不准先 cd 到變數路徑再用相對路徑刪、"
                     "不准 `目錄/*` 萬用字元、不准 `\"$S/tmp\"` 這種變數接路徑")
 _RM_LITERAL_BANNED = ("先 cd 到變數路徑再用相對路徑刪", "`目錄/*` 萬用字元", "`\"$S/tmp\"` 這種變數接路徑")
+# 同一行另禁按名字殺程序(證據包代碼審 r3 跑滿回顧的改進項;r4 整合 #3:原本沒有測試守這句)
+_RM_NO_NAME_KILL = "不准用 pkill、killall 這類按名字殺程序的指令"
 
 
 def _tpl_dispatch_fences(text):
@@ -114391,7 +114393,7 @@ def _rm_literal_missing(text):
     miss = []
     for label, body in _tpl_dispatch_fences(text):
         second = body[1] if len(body) > 1 else ""
-        if _RM_LITERAL_RULE not in second or not all(b in second for b in _RM_LITERAL_BANNED):
+        if _RM_LITERAL_RULE not in second or not all(b in second for b in _RM_LITERAL_BANNED) or _RM_NO_NAME_KILL not in second:
             miss.append(label)
     return miss
 
@@ -114429,6 +114431,9 @@ def t_templates_rm_literal_absolute_path():
         gone = t[:at] + t[at:].replace(_RM_LITERAL_RULE, "", 1)
         check(f"⑥變異:拿掉 {head.strip()} 那句 → 只點名那一份", _rm_literal_missing(gone) == [l for l in labels if l.startswith(head)],
               str(_rm_literal_missing(gone)))
+    # 變異:拿掉第一份派工詞第二行的禁按名字殺程序那句 → 只點名那一份(r4 整合 #3)
+    nokill = t[:first_at] + t[first_at:].replace(_RM_NO_NAME_KILL, "", 1)
+    check("⑦變異:拿掉第一份的禁按名字殺程序 → 只點名那一份", _rm_literal_missing(nokill) == [labels[0]], str(_rm_literal_missing(nokill)))
 
 
 # ── 工具鏈代碼審資安與資源鏡頭範圍(Projects/工具鏈代碼審資安與資源鏡頭範圍_計劃 S1–S6、S10)──
@@ -191919,6 +191924,13 @@ def t_evidence_pack_stable_ids():
                       ("只差來源", [it(source="lint:A"), it(source="lint:B")])):
         got = m._evidence_pack_items(pair)
         check(f"S1 {lbl} → 兩筆、編號不同", len(got) == 2 and got[0]["id"] != got[1]["id"], str(got))
+        # 編號只由自己的六欄算、不靠撞號尾碼分開(r4 世界 #2:雜湊少算一欄時兩筆變成 E…、E…-2,只比「不同」照綠)
+        check(f"S1 {lbl} → 兩筆都是不帶尾碼的 E 加 12 字", all(__import__("re").fullmatch(r"E[0-9a-f]{12}", x["id"]) for x in got), str(got))
+        got1 = m._evidence_pack_items(pair[1:])
+        check(f"S1 {lbl} → 單獨算那筆,編號跟兩筆一起算時相同(不受排在前面的鄰居影響)",
+              len(got1) == 1 and got1[0]["id"] == got[1]["id"], f"{got1} {got}")
+    srt = m._evidence_pack_items([it(line=10), it(line=9)])
+    check("S1 同檔行號是整數 → 照數字排(9 在 10 前;r4 邊界 #3:照字串排會是 10 在前)", [x["line"] for x in srt] == [9, 10], str(srt))
     c = m._evidence_pack_items([{"source": "lint:a\x1fb", "file": "c", "rule": "", "line": ""},
                                 {"source": "lint:a", "file": "b\x1fc", "rule": "", "line": ""}])
     check("S1 欄內含分隔字元的兩組不同欄位 → 編號不同", len(c) == 2 and c[0]["id"] != c[1]["id"], str(c))
@@ -192002,6 +192014,10 @@ def t_evidence_pack_range_edges():
     r, d = _evp_pack(root, f"{side}..{head}", _EVP_OUT, "--json")
     check("S3 base 不在主線 → rc4、pack_fail base_not_mainline、沒寫檔", r.returncode == 4 and d.get("pack_fail") == "base_not_mainline"
           and not (root / _EVP_OUT).exists(), f"rc={r.returncode} {d} {r.stderr[-200:]}")
+    # 兩端是同一個不在主線的提交:先判不在主線(rc4),不是空範圍(r4 世界 #3:兩個判斷對調測試原本照綠)
+    r, d = _evp_pack(root, f"{side}..{side}", _EVP_OUT, "--json")
+    check("S3 兩端同一個不在主線的提交 → rc4、pack_fail base_not_mainline(不是 empty_range)", r.returncode == 4
+          and d.get("pack_fail") == "base_not_mainline" and not (root / _EVP_OUT).exists(), f"rc={r.returncode} {d} {r.stderr[-200:]}")
     r, d = _evp_pack(root, f"{base}..{head}", _EVP_OUT, "--json")
     doc = _evp_doc(root) if (root / _EVP_OUT).is_file() else {}
     rows = _evp_rows(doc)
@@ -192272,6 +192288,53 @@ def _evp_sigterm_once(root, base, head, sigs, pgs, pidf):
     check(f"S8 {names}:那條命令的程序群組已不在", pg is not None and not _evp_pg_alive(pg), str(pg))
     check(f"S8 {names}:沒寫證據包", not (root / _EVP_OUT).exists(), "")
     return se
+
+
+_SPAWN_WINDOW_CHILD = r"""
+import importlib.machinery, importlib.util, os, signal, subprocess, sys, time
+ld = importlib.machinery.SourceFileLoader("lumos_sw", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("lumos_sw", ld)); ld.exec_module(m)
+sig = getattr(signal, sys.argv[2])
+def raise_ki(*a): raise KeyboardInterrupt
+for s in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM): signal.signal(s, raise_ki)
+pids = []
+orig = subprocess.Popen._execute_child
+def patched(self, *a, **k):
+    orig(self, *a, **k); pids.append(self.pid); os.kill(os.getpid(), sig)
+subprocess.Popen._execute_child = patched
+m._lint_wt_begin(handler=False)
+how = "none"
+try:
+    m._lint_spawn("sleep 30", os.getcwd())
+except KeyboardInterrupt:
+    how = "ki"
+finally:
+    m._lint_wt_end(handler=False)
+subprocess.Popen._execute_child = orig
+time.sleep(0.3)
+st = subprocess.run(["ps", "-o", "stat=", "-p", str(pids[0])], capture_output=True, text=True).stdout.strip() if pids else ""
+alive = bool(st) and not st.startswith("Z")
+if alive:
+    os.killpg(pids[0], signal.SIGKILL)
+print("RESULT", how, len(pids), "alive" if alive else "gone")
+"""
+
+
+def t_evidence_pack_spawn_window_signals():
+    """[S8] 檢查工具程序剛開出來、還沒登記的那一瞬間收到 SIGINT、SIGHUP 或 SIGTERM(處理器都丟 KeyboardInterrupt,同證據包):
+    收尾之後那支程序不能還活著。開程序前要先擋住這些訊號、登記完才放開(代碼審 code-證據包產生與派工注入 r4 資源 R1:原本只擋 SIGTERM,
+    SIGINT、SIGHUP 落在空窗時程序沒登記、沒人收)。用子程序跑:把開程序那一步換成「開完立刻對自己送訊號」,確定落在空窗。
+    應抓到的錯:遮罩只擋 SIGTERM(SIGINT、SIGHUP 會留下程序)。"""
+    import signal as _sig
+    if not hasattr(_sig, "pthread_sigmask"):
+        return
+    for name in ("SIGINT", "SIGHUP", "SIGTERM"):
+        r = subprocess.run([sys.executable, "-c", _SPAWN_WINDOW_CHILD, str(Path(GRAPHCTL).resolve()), name],
+                           capture_output=True, text=True, timeout=120, cwd=tempfile.mkdtemp(prefix="gctl-evp-sw-"))
+        res = next((ln.split() for ln in r.stdout.splitlines() if ln.startswith("RESULT")), [])
+        check(f"★前置★ S8 空窗 {name}:真的開了程序、訊號送到(丟出 KeyboardInterrupt)", len(res) == 4 and res[1] == "ki" and res[2] == "1",
+              r.stdout[-300:] + r.stderr[-300:])
+        check(f"S8 空窗 {name}:收尾後那支檢查工具程序不在了", len(res) == 4 and res[3] == "gone", r.stdout[-300:] + r.stderr[-300:])
 
 
 def t_evidence_pack_sigterm_reaps():
@@ -192777,6 +192840,8 @@ def t_lens_evidence_pack_sanitized():
                      ("來源狀態列的狀態", lambda d: d["sources"][0].update(state="怪" + nl)),
                      ("來源狀態列的說明", lambda d: d["sources"][0].update(detail="x" + nl)),
                      ("條目的編號", lambda d: d["items"][0].update(id="X" + nl)),
+                     # 開頭合格式、後面接換行:格式比對要比整串,只比開頭就原樣印出(r4 邊界 #2、世界 #1)
+                     ("條目的編號(開頭合格式)", lambda d: d["items"][0].update(id="E0123456789ab" + nl)),
                      ("條目的行號(字串)", lambda d: d["items"][0].update(line="1" + nl))):
         doc = _j.loads(_j.dumps(base_doc))
         mut(doc)
@@ -192801,6 +192866,12 @@ def t_lens_evidence_pack_gate_off():
               r0.returncode == r1.returncode and r0.stdout == r1.stdout and "EVP-PAY-CONTRACT" in r1.stdout, f"{r1.stdout[:300]}")
         check(f"S19 off{'(JSON)' if mode else '(人讀)'} → 不印任何證據包字樣", "證據包" not in r1.stdout + r1.stderr
               and "evidence" not in r1.stdout, (r1.stdout + r1.stderr)[-300:])
+        # off 時標記行壞了也一樣不讀、不印(r4 邊界 #1:先讀檔再判 off 會印「證據包沒附上」,原本只餵讀得到的值)
+        for blbl, bad in (("sha256 對不上", val.rsplit("#", 1)[0] + "#" + "0" * 64),
+                          ("檔不在", "governance/review-reports/證據迴圈/不存在.json#" + "0" * 64)):
+            rb, _ = _evp_lens(root, rng, *mode, f"--evidence={bad}")
+            check(f"S19 off{'(JSON)' if mode else '(人讀)'} 標記行{blbl} → 輸出跟不帶 --evidence 逐字相同、不印證據包字樣",
+                  rb.returncode == r0.returncode and rb.stdout == r0.stdout and "證據包" not in rb.stdout + rb.stderr, (rb.stdout + rb.stderr)[-300:])
     (root / ".lumos" / "config.json").write_text(_j.dumps({}), encoding="utf-8")
     r, d = _evp_lens(root, rng, "--json", f"--evidence={val}")
     check("S19 沒設 → 當 on、附證據包段", "[證據包]" in (d.get("evidence_text") or ""), str(d)[:300])
