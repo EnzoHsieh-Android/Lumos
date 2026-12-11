@@ -161,6 +161,7 @@ _os_mod.environ.setdefault("LUMOS_PLAN_SOURCES_SINCE", "9999-12-31")   # 計劃�
 _os_mod.environ.setdefault("LUMOS_SCOPE_COVER_SINCE", "9999-12-31")   # 條款回指範圍:既有規格閘、推送前測試停在生效前(範圍覆蓋只提醒不擋);新測試用 _scope_since 改
 _os_mod.environ.setdefault("LUMOS_KT_SIT_SPEC_SINCE", "9999-12-31")   # 情境題引出處:既有情境題測試停在生效前(不要求 spec/quote);新測試用 _ksp_since 改
 _os_mod.environ.setdefault("LUMOS_FINDING_SEAT_SINCE", "9999-12-31")   # 代碼審發現記出處席位:既有造帳測試停在生效前(載體不必填 --finding-seat);新測試用 _fs_since 改
+_os_mod.environ.setdefault("LUMOS_CODELOOP_TIER_MATCH_SINCE", "9999-12-31")   # 高風險改動要高風險審查留痕:既有代碼審測試停在生效前(不比審查等級);新測試用 _tm_since 改
 
 
 def run(vault, *args, expect_rc=None):
@@ -138618,6 +138619,628 @@ def _lcp_inproc(root, subcmd, **sc):
     return rc, out.getvalue(), err.getvalue(), fk.calls, seen
 
 
+# ── 高風險改動要高風險審查留痕(Projects/高風險改動要高風險審查留痕_計劃)────────────────
+# 紀錄與治理帳事件都手寫:判準來自計劃的預期值表(分級 high 時通過紀錄要帶迴圈編號、定錨剛好 high),不呼叫被測程式算預期。
+# 規則靠環境變數設成過去的日期生效(測試總開關預設停在遠期);要比常數的那幾組用寫死在 2090 年的紀錄時間,哪一天跑都一樣。
+
+_TM_BRANCH = "feat/codeloop-guard-test"
+_TM_ON = "2020-01-01"
+_TM_TS = "2090-01-01T00:00:00+08:00"
+
+
+class _tm_since:
+    """暫時改 LUMOS_CODELOOP_TIER_MATCH_SINCE;離開時還原測試總檔的預設。"""
+    def __init__(self, val):
+        self.val = val
+
+    def __enter__(self):
+        self.old = _os_mod.environ.get("LUMOS_CODELOOP_TIER_MATCH_SINCE")
+        _os_mod.environ["LUMOS_CODELOOP_TIER_MATCH_SINCE"] = self.val
+        return self
+
+    def __exit__(self, *a):
+        if self.old is None:
+            _os_mod.environ.pop("LUMOS_CODELOOP_TIER_MATCH_SINCE", None)
+        else:
+            _os_mod.environ["LUMOS_CODELOOP_TIER_MATCH_SINCE"] = self.old
+
+
+def _tm_marker(d, drop=(), **fields):
+    """手寫一筆本機通過紀錄(綁目前 HEAD);fields 蓋掉或新增欄位,drop 列的欄位拿掉。"""
+    import json as _j
+    rec = {"head_sha": _mp_git(d, "rev-parse", "HEAD"), "status": "passed", "note": "n", "ts": _TM_TS}
+    rec.update(fields)
+    for k in drop:
+        rec.pop(k, None)
+    p = Path(d) / "governance" / "code-loop" / (_TM_BRANCH.replace("/", "__") + ".json")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(_j.dumps(rec, ensure_ascii=False), encoding="utf-8")
+
+
+def _tm_event(d, sha, kind="passed", loop=None, anchor=None, ts=_TM_TS, branch=_TM_BRANCH):
+    """手寫一筆治理帳的代碼審事件(CI 與合併那一側讀的那種)。"""
+    import json as _j
+    ev = {"ts": ts, "commit": sha[:7], "gate": "code-loop", "kind": kind, "hard": False, "nodes": [loop] if loop else [],
+          "detail": "n", "branch": branch, "head_sha": sha}
+    if anchor is not None:
+        ev["anchor_tier"] = anchor
+    p = Path(d) / "docs" / ".governance-log.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(_j.dumps(ev, ensure_ascii=False) + "\n")
+
+
+def _tm_check(d, *extra, env=None):
+    """跑一次推送檢查(不帶 --json)→ (rc, stdout+stderr, stdout, stderr)。"""
+    e = dict(_os_mod.environ)
+    e.update(env or {})
+    r = subprocess.run([sys.executable, GRAPHCTL, "code-loop", "check", "--repo", str(d), *extra], capture_output=True, text=True, env=e)
+    return r.returncode, r.stdout + r.stderr, r.stdout, r.stderr
+
+
+def _tm_high(d, **marker):
+    """高風險假專案加一筆手寫紀錄。"""
+    _make_high_tier_repo(d)
+    if marker:
+        _tm_marker(d, **marker)
+
+
+def t_codeloop_check_high_blocks_light_anchored_pass():
+    """[S1] 分級 high、通過紀錄的迴圈定錨 light → 擋下,訊息含編號、定錨分級與用新編號開 high 迴圈的指令。
+    應抓到:推送閘只看有沒有紀錄、不比審查等級(這個洞本身)。"""
+    print("t_codeloop_check_high_blocks_light_anchored_pass")
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _tm_high(d, loop="code-x", anchor_tier="light")
+        rc, out, _o, _e = _tm_check(d)
+        check("定錨 light 的通過紀錄 → 擋下", rc == 1 and "BLOCKED" in out, out[-600:])
+        check("訊息含編號、定錨分級與 -high 新編號的指令", "code-x" in out and "light" in out
+              and "lumos loop next code-x-high --tier high" in out, out[-600:])
+        _tm_marker(d, loop="code-x-high", anchor_tier="light")
+        rc, out, _o, _e = _tm_check(d)
+        check("原編號本來就以 -high 結尾 → 新編號照樣再接一次", rc == 1 and "lumos loop next code-x-high-high --tier high" in out, out[-600:])
+    print("  ✓ t_codeloop_check_high_blocks_light_anchored_pass")
+
+
+def t_codeloop_check_high_blocks_standard_anchored_pass():
+    """[S2] 分級 high、通過紀錄的迴圈定錨 standard → 擋下。應抓到:只擋 light、放過 standard(standard 編制沒有必派的資安席)。"""
+    print("t_codeloop_check_high_blocks_standard_anchored_pass")
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _tm_high(d, loop="code-x", anchor_tier="standard")
+        rc, out, _o, _e = _tm_check(d)
+        check("定錨 standard 的通過紀錄 → 擋下,講定錨分級", rc == 1 and "standard" in out and "不是 high" in out, out[-600:])
+    print("  ✓ t_codeloop_check_high_blocks_standard_anchored_pass")
+
+
+def t_codeloop_check_high_accepts_high_anchored_pass():
+    """[S3] 分級 high、通過紀錄的迴圈定錨 high → 放行。應抓到:新規則把照規矩用 high 迴圈審過的推送也擋掉。"""
+    print("t_codeloop_check_high_accepts_high_anchored_pass")
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _tm_high(d, loop="code-x", anchor_tier="high")
+        rc, out, _o, _e = _tm_check(d)
+        check("定錨 high 的通過紀錄 → 放行", rc == 0 and "有效留痕" in out, out[-600:])
+    print("  ✓ t_codeloop_check_high_accepts_high_anchored_pass")
+
+
+def t_codeloop_check_high_skip_record_still_valid():
+    """[S4] 分級 high、狀態 skipped 的紀錄照舊算數(本機紀錄一次、合併那一側的事件一次)。應抓到:新規則把帶理由跳過這個出口堵死。"""
+    print("t_codeloop_check_high_skip_record_still_valid")
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _tm_high(d, status="skipped")
+        rc, out, _o, _e = _tm_check(d)
+        check("本機 skipped 紀錄(沒有編號、沒有定錨)→ 放行", rc == 0 and "有效留痕" in out, out[-600:])
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        base, _p = _mp_feature(d, review=False)
+        _tm_event(d, _mp_git(d, "rev-parse", "HEAD"), kind="skipped")
+        _mp_commit_all(d, "chore(lumos): 記錄代碼審跳過")
+        m = _mp_merge(d)
+        rc, v, out = _mp_check(d, base, m)
+        check("合併那一側的 skipped 事件 → 放行", rc == 0 and "合進來那一側" in (v.get("reason") or ""), out[-800:])
+    print("  ✓ t_codeloop_check_high_skip_record_still_valid")
+
+
+def t_codeloop_check_high_blocks_pass_without_loop():
+    """[S5] 分級 high、通過紀錄沒帶迴圈編號 → 擋下,審查帳在不在都一樣。
+    應抓到:無編號紀錄照舊算數(消費專案的審查帳不進版控,新工作目錄不帶編號就能記通過)。"""
+    print("t_codeloop_check_high_blocks_pass_without_loop")
+    for with_ledger in (False, True):
+        with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+            _tm_high(d, note="沒帶編號")
+            if with_ledger:
+                _clp_ledger(d, _clp_lines([_clp_row("code-x")]))
+            rc, out, _o, _e = _tm_check(d)
+            tag = "有審查帳" if with_ledger else "沒有審查帳"
+            check(f"{tag}:無編號的通過紀錄 → 擋下", rc == 1 and "沒帶審查迴圈" in out, out[-600:])
+            check(f"{tag}:訊息含更新工具後重跑的指令、不宣稱專案有沒有審查帳", "lumos code-loop pass --loop" in out
+                  and "專案沒有審查帳" not in out, out[-600:])
+    print("  ✓ t_codeloop_check_high_blocks_pass_without_loop")
+
+
+def t_codeloop_check_tier_match_not_retroactive():
+    """[S6] 紀錄時間早於生效日照舊規則;剛好等於生效日照新規則。應抓到:新規則追溯既有紀錄,或邊界比成大於。"""
+    print("t_codeloop_check_tier_match_not_retroactive")
+    with tempfile.TemporaryDirectory() as d, _tm_since("2050-06-01"):
+        _tm_high(d, loop="code-x", anchor_tier="light", ts="2050-05-31T23:59:59+08:00")
+        rc, out, _o, _e = _tm_check(d)
+        check("早於生效日一秒 → 照舊規則放行", rc == 0 and "有效留痕" in out, out[-600:])
+        check("早於生效日的不印推遲提醒(時間也早於常數的才不算推遲;這筆晚於常數,所以要印)", "提醒:環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE" in _e, _e[-300:])
+        _tm_marker(d, loop="code-x", anchor_tier="light", ts="2050-06-01T00:00:00+08:00")
+        rc, out, _o, _e = _tm_check(d)
+        check("剛好等於生效日 → 照新規則擋下", rc == 1 and "不是 high" in out, out[-600:])
+        _tm_marker(d, loop="code-x", anchor_tier="light", ts="2000-01-01T00:00:00+08:00")
+        rc, out, _o, _e = _tm_check(d)
+        check("早於常數的舊紀錄 → 放行而且不印推遲提醒", rc == 0 and "LUMOS_CODELOOP_TIER_MATCH_SINCE" not in _e, _e[-300:])
+    print("  ✓ t_codeloop_check_tier_match_not_retroactive")
+
+
+def _tm_hook_forward_re():
+    """推送前掛鉤放行時轉印哪些行的那串字(從掛鉤檔讀,不抄一份)。"""
+    import re as _re
+    text = (Path(GRAPHCTL).parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+    m = _re.search(r"^_cl_ok_forward_re='([^']+)'", text, _re.M)
+    return _re.compile(m.group(1)) if m else None
+
+
+def t_codeloop_tier_match_env_disables_all():
+    """[S7] 環境變數設成遠期:推送閘比對與記通過的兩種拒絕都不生效(時間讀不動的紀錄也一樣),被認的紀錄照常數本來不算數時
+    印一行掛鉤會轉印的提醒並記事件;壞值退回常數。應抓到:開關只關一半、壞時間的紀錄關不掉、推遲靜默、提醒行被掛鉤濾掉。"""
+    print("t_codeloop_tier_match_env_disables_all")
+    import json as _j
+    fwd = _tm_hook_forward_re()
+    check("★前置★ 讀得到掛鉤放行時轉印的那串字", fwd is not None, "")
+    with tempfile.TemporaryDirectory() as d:
+        _tm_high(d, loop="code-x", anchor_tier="light")
+        for val in ("2099-01-01", "2099-01-01T00:00:00+08:00"):
+            with _tm_since(val):
+                n0 = len([e for e in _clp_events(d) if e.get("kind") == "warned"])
+                rc, out, _o, err = _tm_check(d)
+                ev = [e for e in _clp_events(d) if e.get("kind") == "warned"][n0:]
+                say = [ln for ln in err.splitlines() if "LUMOS_CODELOOP_TIER_MATCH_SINCE" in ln]
+                check(f"{val}:定錨 light 的紀錄(時間 2090)→ 放行", rc == 0 and "有效留痕" in out, out[-600:])
+                check(f"{val}:stderr 一行提醒、以「提醒:」開頭、掛鉤會轉印、不含掛鉤記逃逸帳的字", len(say) == 1 and say[0].startswith("提醒:")
+                      and fwd is not None and fwd.search(say[0]) and "tier=high 且" not in say[0], err[-400:])
+                check(f"{val}:治理帳多一筆代碼審、種類 warned、內文以 tier-match-since-overridden 開頭",
+                      len(ev) == 1 and str(ev[0].get("note") or ev[0].get("detail") or "").startswith("tier-match-since-overridden"), str(ev)[:300])
+        with _tm_since("2099-01-01"):
+            r = subprocess.run([sys.executable, GRAPHCTL, "code-loop", "check", "--json", "--repo", d], capture_output=True, text=True)
+            try:
+                ok_json = _j.loads(r.stdout).get("blocked") is False
+            except Exception:
+                ok_json = False
+            check("遠期:帶 --json 時標準輸出仍可整份解析", ok_json, r.stdout[-300:])
+            _tm_marker(d, note="沒編號沒時間", drop=("ts",))
+            rc, out, _o, _e = _tm_check(d)
+            check("遠期:沒帶編號、沒有時間欄位的紀錄也放行(壞時間拿當下比,開關對它有效)", rc == 0 and "有效留痕" in out, out[-600:])
+        _tm_marker(d, loop="code-x", anchor_tier="light")
+        for val in ("", "2099-01-01T00:00:00", "2099-02-30"):
+            with _tm_since(val):
+                rc, out, _o, _e = _tm_check(d)
+                check(f"壞值 {val!r} → 退回常數,2090 年的紀錄照新規則擋下", rc == 1 and "不是 high" in out, out[-600:])
+                bad = [ln for ln in _e.splitlines() if "LUMOS_CODELOOP_TIER_MATCH_SINCE 的值讀不動" in ln]
+                check(f"壞值 {val!r} → {'沒設不提醒' if not val else 'stderr 一行提醒值讀不動、掛鉤會轉印、不含掛鉤記逃逸帳的字'}",
+                      (bad == []) if not val else (len(bad) == 1 and bad[0].startswith("提醒:") and fwd is not None
+                                                   and fwd.search(bad[0]) and "tier=high 且" not in bad[0]), _e[-300:])
+        with _tm_since("2099-01-01"):
+            rc, out, _o, _e = _tm_check(d)
+            check("讀得動的值 → 不印值讀不動那一行", "值讀不動" not in _e, _e[-300:])
+    print("  ✓ t_codeloop_tier_match_env_disables_all")
+
+
+def t_codeloop_tier_env_key_values():
+    """[S7] 環境變數的值:取值與「值讀不動」提醒對同一個值判得一樣(逐值直接問函式,不開子程序)。
+    應抓到:長得像日期但日曆上沒有的值(2099-02-30)取值退回常數、提醒卻不響;讀得動的值被誤報;沒設也提醒。"""
+    print("t_codeloop_tier_env_key_values")
+    m = _load_lumos_inproc()
+    # 取值與提醒要對同一個值判得一樣(逐值直接問函式;長得像日期但日曆上沒有的,取值退回常數、提醒也要響)
+    import contextlib as _cl
+    import io as _io
+    const = m._loop_ts_key(m._CODELOOP_TIER_MATCH_SINCE)
+    far = m._loop_ts_key("2099-01-01T00:00:00+08:00")
+    for val, want in (("亂字", "bad"), ("2099-02-30", "bad"), ("2099-13-45", "bad"), ("0000-01-01", "bad"), ("２０９９-01-01", "bad"),
+                      ("2099-1-1", "bad"), ("2099-01-01T00:00:00", "bad"), ("2099-01-01", "ok"), (" 2099-01-01 ", "ok"),
+                      ("2099-01-01T00:00:00+08:00", "ok"), ("", "unset"), ("   ", "unset")):
+        with _tm_since(val):
+            buf = _io.StringIO()
+            with _cl.redirect_stderr(buf):
+                m._codeloop_tier_env_warn()
+            said = buf.getvalue().count("LUMOS_CODELOOP_TIER_MATCH_SINCE 的值讀不動")
+            since = m._codeloop_tier_match_since_key()
+        check(f"逐值 {val!r}:{ {'bad': '取值退回常數、提醒一行', 'ok': '取值用它、不提醒', 'unset': '取值用常數、不提醒'}[want] }",
+              (since, said) == {"bad": (const, 1), "ok": (far, 0), "unset": (const, 0)}[want], f"since={since} said={said}")
+    print("  ✓ t_codeloop_tier_env_key_values")
+
+
+def t_codeloop_tier_match_env_disables_pass():
+    """[S7 記通過那一半] 環境變數設成遠期:記通過的兩種拒絕(沒有審查帳、迴圈定錨不是 high)都不生效,照常數本來會拒絕的那次
+    印提醒並記一筆事件;值讀不動時照常數判並提醒。應抓到:開關關不到記通過、推遲放行不留帳、壞值靜默。
+    (從 t_codeloop_tier_match_env_disables_all 拆出來:合在一支,機器忙時會超過單支逾時。)"""
+    print("t_codeloop_tier_match_env_disables_pass")
+    with tempfile.TemporaryDirectory() as d, _tm_since("2099-01-01"):
+        _make_high_tier_repo(d)
+        # 記通過拿提交時間當紀錄時間;把提交時間設到 2090 年,照常數才會是「本來要拒絕、靠推遲才放行」,哪一天跑都一樣
+        subprocess.run(["git", "commit", "-q", "--amend", "--no-edit"], cwd=d, capture_output=True, text=True,
+                       env=dict(_os_mod.environ, GIT_COMMITTER_DATE=_TM_TS))
+        _answer_stack_questions(d)
+        with _tm_since("亂字"):
+            r = _clp_pass(d)
+            check("壞值:記通過照常數判(提交時間 2090 年、沒有審查帳 → 拒絕),stderr 提醒值讀不動", r.returncode == 2
+                  and "LUMOS_CODELOOP_TIER_MATCH_SINCE 的值讀不動" in r.stderr, f"rc={r.returncode} {r.stderr[-400:]}")
+        r = _clp_pass(d)
+        check("遠期:沒有審查帳的 high 改動記通過不拒絕、印提醒", r.returncode == 0 and "提醒:環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE" in r.stderr,
+              f"rc={r.returncode} {r.stderr[-400:]}")
+        w1 = [e for e in _clp_events(d) if e.get("kind") == "warned"]
+        check("遠期:沒有審查帳那次記通過,治理帳多一筆 tier-match-since-overridden", len(w1) == 1
+              and str(w1[0].get("note") or w1[0].get("detail") or "").startswith("tier-match-since-overridden"), str(w1)[:300])
+        _clp_ledger(d, _clp_lines([_clp_row("code-x", rnd=None, tier="light")]))
+        r = _clp_pass(d, "--loop", "code-x")
+        check("遠期:用定錨 light 的迴圈對 high 改動記通過不拒絕、印提醒", r.returncode == 0 and "提醒:環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE" in r.stderr,
+              f"rc={r.returncode} {r.stderr[-400:]}")
+        w2 = [e for e in _clp_events(d) if e.get("kind") == "warned"]
+        check("遠期:定錨 light 那次記通過,治理帳再多一筆 tier-match-since-overridden", len(w2) == 2
+              and str(w2[-1].get("note") or w2[-1].get("detail") or "").startswith("tier-match-since-overridden"), str(w2)[:300])
+    print("  ✓ t_codeloop_tier_match_env_disables_pass")
+
+
+def t_codeloop_check_high_blocks_pass_without_anchor_tier():
+    """[S8] 通過紀錄帶迴圈編號、沒有定錨分級(舊版工具寫的)→ 擋下,叫人更新工具後重新記通過。
+    應抓到:沒記等級的紀錄被當成 high 放行。"""
+    print("t_codeloop_check_high_blocks_pass_without_anchor_tier")
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _tm_high(d, loop="code-x")
+        rc, out, _o, _e = _tm_check(d)
+        check("有編號沒定錨 → 擋下,講沒記審查等級與重記的指令", rc == 1 and "沒記審查等級" in out
+              and "lumos code-loop pass --loop code-x" in out, out[-600:])
+    print("  ✓ t_codeloop_check_high_blocks_pass_without_anchor_tier")
+
+
+def _tm_bookkeeping_commit(d):
+    """紀錄之後多一個只動簿記檔(治理帳)的提交 → 走追尾豁免那條路。"""
+    p = Path(d) / "docs" / ".governance-log.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a", encoding="utf-8") as f:
+        f.write('{"ts": "2090-01-01T00:00:00+08:00", "gate": "other", "kind": "note"}\n')
+    _mp_git(d, "add", "-f", "docs/.governance-log.jsonl")
+    _mp_git(d, "commit", "-qm", "chore(lumos): 記錄代碼審通過")
+
+
+def t_codeloop_check_bookkeeping_tail_uses_tier_match():
+    """[S9] 紀錄之後只多簿記提交(追尾豁免)、紀錄的迴圈定錨 light → 擋下,原因是分級那一句不是留痕過時;定錨 high 照舊放行。
+    應抓到:追尾豁免那條路漏套新判定(三個認紀錄的地方漏一個)。"""
+    print("t_codeloop_check_bookkeeping_tail_uses_tier_match")
+    for anchor, want in (("light", 1), ("high", 0)):
+        with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+            _tm_high(d, loop="code-x", anchor_tier=anchor)
+            _tm_bookkeeping_commit(d)
+            rc, out, _o, _e = _tm_check(d)
+            check(f"追尾豁免、定錨 {anchor} → rc{want}", rc == want, out[-800:])
+            if want:
+                check("原因句是分級那一句,不講留痕過時", "定錨分級是 light" in out and "留痕過時" not in out and "過時" not in out, out[-800:])
+            else:
+                check("定錨 high 走追尾豁免照舊放行", "有效留痕" in out, out[-600:])
+    with tempfile.TemporaryDirectory() as d, _tm_since("2099-01-01"):
+        _tm_high(d, loop="code-x", anchor_tier="light")
+        _tm_bookkeeping_commit(d)
+        rc, out, _o, err = _tm_check(d)
+        ev = [e for e in _clp_events(d) if e.get("kind") == "warned"]
+        check("生效日被推遲、追尾豁免、定錨 light → 放行", rc == 0 and "有效留痕" in out, out[-600:])
+        check("生效日被推遲、追尾豁免 → stderr 印提醒、治理帳一筆 tier-match-since-overridden",
+              "提醒:環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE 把" in err and len(ev) == 1
+              and str(ev[0].get("note") or ev[0].get("detail") or "").startswith("tier-match-since-overridden"), f"{err[-300:]} {str(ev)[:200]}")
+    print("  ✓ t_codeloop_check_bookkeeping_tail_uses_tier_match")
+
+
+def t_codeloop_check_tier_match_from_ledger_event():
+    """[S10] 本機紀錄檔不在、只有治理帳事件(CI 的情況)→ 判定與本機一致。應抓到:從治理帳還原紀錄時沒把編號與定錨分級帶出來。"""
+    print("t_codeloop_check_tier_match_from_ledger_event")
+    for anchor, want in (("light", 1), ("high", 0)):
+        with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+            _make_high_tier_repo(d)
+            _tm_event(d, _mp_git(d, "rev-parse", "HEAD"), loop="code-x", anchor=anchor)
+            check("★前置★ 沒有本機紀錄檔", _codeloop_read(d, _TM_BRANCH) is None, "")
+            rc, out, _o, _e = _tm_check(d)
+            check(f"只有治理帳事件、定錨 {anchor} → rc{want}", rc == want and ("不是 high" in out if want else "來源 治理帳" in out), out[-800:])
+    print("  ✓ t_codeloop_check_tier_match_from_ledger_event")
+
+
+def _tm_merge_setup(d, events):
+    """主線 → 分支(高風險、沒記通過)→ 手寫治理帳事件(events:[(哪個提交, 參數)],提交寫 'C' 代表分支上那個程式提交)→ 帳本提交 → 合併。
+    回 (主線頂端, 合併提交)。"""
+    base, _p = _mp_feature(d, review=False)
+    code = _mp_git(d, "rev-parse", "HEAD")
+    for sha, kw in events:
+        _tm_event(d, code if sha == "C" else sha, **kw)
+    _mp_commit_all(d, "chore(lumos): 記錄代碼審通過")
+    return base, _mp_merge(d)
+
+
+def t_codeloop_merge_side_uses_tier_match():
+    """[S11] 合併提交認合進來那一側的紀錄也套同一條比對;較新 light、較舊 high 都有效時認較舊那筆。
+    應抓到:合併那一側漏套新判定;或較新一筆不算數就整側放棄、不試較舊的。"""
+    print("t_codeloop_merge_side_uses_tier_match")
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        base, m = _tm_merge_setup(d, [("C", {"loop": "code-l", "anchor": "light"})])
+        rc, v, out = _mp_check(d, base, m)
+        why = v.get("reason") or ""
+        check("那一側只有定錨 light 的紀錄 → 擋下,原因含定錨分級", rc == 1 and "code-l" in why and "不是 high" in why, out[-900:])
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        base, m = _tm_merge_setup(d, [("C", {"loop": "code-h", "anchor": "high"}), ("C", {"loop": "code-l", "anchor": "light"})])
+        rc, v, out = _mp_check(d, base, m)
+        why = v.get("reason") or ""
+        check("較新 light、較舊 high 都有效 → 認較舊那筆放行(不是靠補足)", rc == 0 and "合進來那一側" in why and "補足" not in why, out[-900:])
+    with tempfile.TemporaryDirectory() as d, _tm_since("2099-01-01"):
+        base, m = _tm_merge_setup(d, [("C", {"loop": "code-l", "anchor": "light"})])
+        n0 = len([e for e in _clp_events(d) if e.get("kind") == "warned"])
+        rc, v, out = _mp_check(d, base, m)
+        ev = [e for e in _clp_events(d) if e.get("kind") == "warned"][n0:]
+        check("生效日被推遲、合進來那一側只有定錨 light 的紀錄 → 放行", rc == 0 and "合進來那一側" in (v.get("reason") or ""), out[-900:])
+        check("生效日被推遲、合併那一側 → 輸出印提醒、治理帳多一筆 tier-match-since-overridden",
+              "提醒:環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE 把" in out and len(ev) == 1
+              and str(ev[0].get("note") or ev[0].get("detail") or "").startswith("tier-match-since-overridden"), f"{out[-300:]} {str(ev)[:200]}")
+    print("  ✓ t_codeloop_merge_side_uses_tier_match")
+
+
+def t_codeloop_pass_refuses_low_anchor_for_high_diff():
+    """[S12] 這段改動判 high、--loop 指的迴圈定錨不是 high → 拒絕記通過(pass-refused:tier-mismatch),印新編號 high 迴圈的指令,
+    而且排在輕量規則失效那條之前;分級不是 high 時不在這一步擋。應抓到:記通過不看當下改動的分級。"""
+    print("t_codeloop_pass_refuses_low_anchor_for_high_diff")
+    cases = (("曾抓到 major 的輕量迴圈", [_clp_row("code-x", rnd=None, tier="light", sev="major")], False),
+             ("定錨 standard、已凍結", [_clp_row("code-x", tier="standard")], True))
+    for name, rows, frozen in cases:
+        with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+            _make_high_tier_repo(d)
+            lines = _clp_lines(rows)
+            _clp_ledger(d, lines)
+            if frozen:
+                _clp_verdict(d, "code-x", lines)
+            r = _clp_pass(d, "--loop", "code-x")
+            _clp_blocked(name, d, r, "lumos loop next code-x-high --tier high", "skip")
+            check(f"{name}:不印開 standard 迴圈的指令", "code-x-std" not in r.stderr, r.stderr[-400:])
+            check(f"{name}:落帳代碼是 tier-mismatch", any(str(e.get("note", "")).startswith("pass-refused:tier-mismatch")
+                                                         for e in _clp_events(d)), str(_clp_events(d))[:300])
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _clp_repo(d, rows=[_clp_row("code-x", rnd=None, tier="light")], frozen=False)
+        r = _clp_pass(d, "--loop", "code-x")
+        check("起點等於 HEAD(分級不是算出來的 high)→ 不在這一步擋,輕量迴圈照舊記得了", r.returncode == 0, r.stderr[-400:])
+    print("  ✓ t_codeloop_pass_refuses_low_anchor_for_high_diff")
+
+
+def t_codeloop_tier_match_non_high_unchanged():
+    """[S13] 改動不是 high:推送閘與記通過印的字、結束碼跟原本一樣(規則生效中)。應抓到:新規則波及不是 high 的改動。"""
+    print("t_codeloop_tier_match_non_high_unchanged")
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _git_init_commit(d)
+        (Path(d) / "docs").mkdir()
+        rc, out, _o, _e = _tm_check(d)
+        check("不是 high、沒有任何紀錄 → 放行", rc == 0 and "BLOCKED" not in out, out[-400:])
+        r = _clp_pass(d)
+        check("沒有審查帳、不是 high → 記通過照舊成功並印沒有驗", r.returncode == 0 and "沒有驗" in r.stdout
+              and "LUMOS_CODELOOP_TIER_MATCH_SINCE" not in r.stderr, (r.stdout + r.stderr)[-400:])
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _clp_repo(d, rows=[_clp_row("code-x", rnd=None, tier="light")], frozen=False)
+        r = _clp_pass(d, "--loop", "code-x")
+        check("輕量迴圈、不是 high → 記通過照舊成功", r.returncode == 0 and "已留痕" in r.stdout, (r.stdout + r.stderr)[-400:])
+    print("  ✓ t_codeloop_tier_match_non_high_unchanged")
+
+
+def _tm_last_pass_event(d):
+    ev = [e for e in _clp_events(d) if e.get("kind") == "passed"]
+    return ev[-1] if ev else {}
+
+
+def t_codeloop_pass_writes_loop_and_anchor_tier():
+    """[S15] 記通過把迴圈編號與定錨分級寫進本機紀錄檔與治理帳事件(輕量放行那條路也要),接著推送閘放行;帳上沒記分級時只寫編號;
+    沒有審查帳、不是 high 時兩個欄位都不寫。應抓到:寫入端沒寫(那推送閘就永遠拿不到證據),或沒值時寫了空欄位。"""
+    print("t_codeloop_pass_writes_loop_and_anchor_tier")
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _make_high_tier_repo(d)
+        lines = _clp_lines([_clp_row("code-x")])
+        _clp_ledger(d, lines)
+        _clp_verdict(d, "code-x", lines)
+        r = _clp_pass(d, "--loop", "code-x")
+        rec, ev = _codeloop_read(d, _TM_BRANCH) or {}, _tm_last_pass_event(d)
+        check("定錨 high 的迴圈對 high 改動記通過 → 成功", r.returncode == 0, r.stderr[-500:])
+        check("本機紀錄檔有 loop 與 anchor_tier", rec.get("loop") == "code-x" and rec.get("anchor_tier") == "high", str(rec))
+        check("治理帳事件有 nodes 與 anchor_tier", ev.get("nodes") == ["code-x"] and ev.get("anchor_tier") == "high", str(ev)[:300])
+        rc, out, _o, _e = _tm_check(d)
+        check("接著推送閘放行", rc == 0 and "有效留痕" in out, out[-600:])
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _clp_repo(d, rows=[_clp_row("code-x", rnd=None, tier="light")], frozen=False)
+        r = _clp_pass(d, "--loop", "code-x")
+        rec, ev = _codeloop_read(d, _git_branch(d)) or {}, _tm_last_pass_event(d)
+        check("輕量放行那條路也寫 loop 與 anchor_tier(light)", r.returncode == 0 and rec.get("loop") == "code-x"
+              and rec.get("anchor_tier") == "light" and ev.get("anchor_tier") == "light", f"{r.stderr[-200:]} {rec} {str(ev)[:200]}")
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        row = _clp_row("code-x")
+        row.pop("tier")
+        lines = _clp_repo(d, rows=[row])
+        r = _clp_pass(d, "--loop", "code-x")
+        rec, ev = _codeloop_read(d, _git_branch(d)) or {}, _tm_last_pass_event(d)
+        check("帳上每一列都沒記分級 → 只寫 loop、不寫 anchor_tier", r.returncode == 0 and rec.get("loop") == "code-x"
+              and "anchor_tier" not in rec and "anchor_tier" not in ev, f"{r.stderr[-200:]} {rec} {str(ev)[:200]}")
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _git_init_commit(d)
+        (Path(d) / "docs").mkdir()
+        r = _clp_pass(d)
+        rec, ev = _codeloop_read(d, _git_branch(d)) or {}, _tm_last_pass_event(d)
+        check("沒有審查帳、不是 high → 成功,兩個欄位都沒有", r.returncode == 0 and "loop" not in rec and "anchor_tier" not in rec
+              and "anchor_tier" not in ev and ev.get("nodes") == [], f"{r.stderr[-200:]} {rec} {str(ev)[:200]}")
+        check("事件的鍵跟原本一樣(沒有多出欄位)", list(ev) == ["ts", "commit", "gate", "kind", "hard", "nodes", "detail", "branch", "head_sha"], str(list(ev)))
+    print("  ✓ t_codeloop_pass_writes_loop_and_anchor_tier")
+
+
+def t_codeloop_check_tier_match_malformed_fields():
+    """[S16] 紀錄欄位長得不對 → 一律擋下、不丟例外,各自落到對的原因句;時間長得不對拿當下比(定錨 light 的照樣擋)。
+    應抓到:畸形值讓比對丟例外,或被當成 high 放行。"""
+    print("t_codeloop_check_tier_match_malformed_fields")
+    good = {"loop": "code-x", "anchor_tier": "high"}
+    cases = (("定錨 High(大小寫不同)", dict(good, anchor_tier="High"), (), "不是 high"),
+             ("定錨前後帶空白", dict(good, anchor_tier=" high "), (), "不是 high"),
+             ("定錨是清單", dict(good, anchor_tier=["high"]), (), "沒記審查等級"),
+             ("定錨是空字串", dict(good, anchor_tier=""), (), "沒記審查等級"),
+             ("編號是空字串", dict(good, loop=""), (), "沒帶審查迴圈"),
+             ("編號只有空白", dict(good, loop="   "), (), "沒帶審查迴圈"),
+             ("編號是數字", dict(good, loop=7), (), "沒帶審查迴圈"),
+             ("編號是清單", dict(good, loop=["code-x"]), (), "沒帶審查迴圈"),
+             ("有定錨、沒有編號", dict(good), ("loop",), "沒帶審查迴圈"),
+             ("時間是空字串(定錨 light)", dict(good, anchor_tier="light", ts=""), (), "不是 high"),
+             ("沒有時間欄位(定錨 light)", dict(good, anchor_tier="light"), ("ts",), "不是 high"),
+             ("時間不帶時區(定錨 light)", dict(good, anchor_tier="light", ts="2090-01-01T00:00:00"), (), "不是 high"),
+             ("時間是數字(定錨 light)", dict(good, anchor_tier="light", ts=20900101), (), "不是 high"))
+    m = _load_lumos_inproc()
+    live = ("定錨是清單", "編號是數字", "沒有時間欄位(定錨 light)", "時間是數字(定錨 light)")
+    with _tm_since(_TM_ON):
+        base = {"status": "passed", "ts": _TM_TS}
+        check("★前置★ 判定函式:基底紀錄(帶編號、定錨 high)算數", m._codeloop_record_tier_ok(dict(base, **good), "high")[0] is True, "")
+        for name, fields, drop, want in cases:
+            rec = dict(base, **fields)
+            for k in drop:
+                rec.pop(k, None)
+            try:
+                got = m._codeloop_record_tier_ok(rec, "high")
+            except Exception as ex:
+                got = (None, repr(ex), None)
+            check(f"判定函式:{name} → 不算數、不丟例外、原因句含「{want}」", got[0] is False and want in str(got[1]), str(got)[:300])
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _make_high_tier_repo(d)
+        _tm_marker(d, **good)
+        rc, out, _o, _e = _tm_check(d)
+        check("★前置★ 實跑:基底紀錄(帶編號、定錨 high)放行,下面每一種只弄壞一個欄位", rc == 0, out[-400:])
+        for name, fields, drop, want in cases:
+            if name not in live:
+                continue
+            _tm_marker(d, drop=drop, **fields)
+            rc, out, _o, err = _tm_check(d)
+            check(f"實跑:{name} → 擋下(rc1)、沒有 Traceback、原因句含「{want}」", rc == 1 and "Traceback" not in err and want in out, out[-500:])
+        import shutil as _sh
+        _sh.rmtree(Path(d) / "governance" / "code-loop")
+        import json as _j
+        sha = _mp_git(d, "rev-parse", "HEAD")
+        with open(Path(d) / "docs" / ".governance-log.jsonl", "a", encoding="utf-8") as f:
+            f.write(_j.dumps({"ts": _TM_TS, "commit": sha[:7], "gate": "code-loop", "kind": "passed", "hard": False, "nodes": "code-x",
+                              "anchor_tier": "high", "detail": "n", "branch": _TM_BRANCH, "head_sha": sha}, ensure_ascii=False) + "\n")
+        rc, out, _o, err = _tm_check(d)
+        check("治理帳事件的 nodes 是字串 → 當沒有編號,擋下不當掉", rc == 1 and "Traceback" not in err and "沒帶審查迴圈" in out, out[-500:])
+    print("  ✓ t_codeloop_check_tier_match_malformed_fields")
+
+
+def t_codeloop_check_tier_block_env_skip_unchanged():
+    """[S17] 因分級不算數而要擋、既有的環境變數跳過開著 → 照舊放行並照舊記跳過事件(閘與種類相同、內文開頭相同,後面接新的原因句)。
+    應抓到:新的擋下繞過既有的環境變數跳過,或跳過時不留帳。"""
+    print("t_codeloop_check_tier_block_env_skip_unchanged")
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _tm_high(d, loop="code-x", anchor_tier="light")
+        rc, out, _o, _e = _tm_check(d, env={"LUMOS_SKIP_CODE_LOOP": "1"})
+        check("環境變數跳過開著 → 放行、原因是被環境變數跳過", rc == 0 and "被 env 跳過" in out, out[-600:])
+        ev = [e for e in _clp_events(d) if e.get("kind") == "skipped-env"]
+        body = str(ev[0].get("note") or ev[0].get("detail") or "") if ev else ""
+        check("記一筆 skipped-env,內文開頭照舊、後面接分級原因句", len(ev) == 1 and body.startswith("env LUMOS_SKIP_CODE_LOOP=1;原本會擋的理由:")
+              and "定錨分級是 light" in body, str(ev)[:400])
+    print("  ✓ t_codeloop_check_tier_block_env_skip_unchanged")
+
+
+def t_codeloop_pass_refuses_high_without_ledger():
+    """[S18] 改動判 high、這個工作目錄沒有審查帳 → 帶不帶 --loop 都拒絕記通過(pass-refused:high-needs-loop),訊息給三條出口;
+    專案沒有知識庫時明講開不了迴圈、只給 skip。應抓到:沒有審查帳就直接放行(新工作目錄不用審就記得了通過)。"""
+    print("t_codeloop_pass_refuses_high_without_ledger")
+    for args, extra in (((), ()), (("--loop", "code-zz"), ("code-zz",))):
+        with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+            _make_high_tier_repo(d)
+            r = _clp_pass(d, *args)
+            name = "帶 --loop" if args else "不帶 --loop"
+            _clp_blocked(name, d, r, "回那個目錄", "從那個目錄推送", "lumos loop next <編號> --tier high", "skip", *extra)
+            check(f"{name}:落帳代碼是 high-needs-loop", any(str(e.get("note", "")).startswith("pass-refused:high-needs-loop")
+                                                          for e in _clp_events(d)), str(_clp_events(d))[:300])
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _make_high_tier_repo(d)
+        import shutil as _sh
+        _sh.rmtree(Path(d) / "docs" / "demo-knowledge")
+        r = _clp_pass(d)
+        check("沒有知識庫:拒絕(rc2)、沒有 Traceback", r.returncode == 2 and "Traceback" not in r.stderr, r.stderr[-500:])
+        check("沒有知識庫:訊息明講沒有知識庫、給 skip、不叫人開迴圈", "沒有知識庫" in r.stderr and "skip" in r.stderr
+              and "loop next" not in r.stderr, r.stderr[-500:])
+    print("  ✓ t_codeloop_pass_refuses_high_without_ledger")
+
+
+def _tm_two_step(d, first, second):
+    """分兩步的分支:甲(高風險程式提交)記 first;乙(之後動一支不是簿記的檔)記 second;帳本提交後合併。
+    first、second 是 _tm_event 的參數或 None(不記)。回 (主線頂端, 合併提交)。"""
+    base, _p = _mp_feature(d, review=False)
+    a = _mp_git(d, "rev-parse", "HEAD")
+    if first is not None:
+        _tm_event(d, a, **first)
+    (Path(d) / "notes.txt").write_text("之後的小改動\n", encoding="utf-8")
+    _mp_git(d, "add", "notes.txt")
+    _mp_git(d, "commit", "-qm", "小改動")
+    b = _mp_git(d, "rev-parse", "HEAD")
+    _answer_stack_questions(d)
+    if second is not None:
+        _tm_event(d, b, **second)
+    _mp_commit_all(d, "chore(lumos): 記錄代碼審通過")
+    return base, _mp_merge(d)
+
+
+def t_codeloop_merge_side_earlier_high_review_counts():
+    """[S19] 合併那一側最新一筆有效的通過紀錄分級不算數,而那一側自己的提交上有一筆較早的 high 審查(之後動過程式也算)→ 放行並講補足;
+    較早那筆落在主線上、或那一側沒有任何有效紀錄 → 擋下。應抓到:照規矩分兩次推的分支合併後被擋;或主線上的舊 high 紀錄被拿來補。"""
+    print("t_codeloop_merge_side_earlier_high_review_counts")
+    hi = {"loop": "code-h", "anchor": "high"}
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        base, m = _tm_two_step(d, hi, {"loop": "code-l", "anchor": "light"})
+        rc, v, out = _mp_check(d, base, m)
+        why = v.get("reason") or ""
+        check("第一組:較早 high、最新 light 有效 → 放行,講補足與較早那筆的編號", rc == 0 and "補足" in why and "code-h" in why, out[-900:])
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        base, _p = _mp_feature(d, review=False)
+        _tm_event(d, base, loop="code-h", anchor="high", branch="main")
+        (Path(d) / "notes.txt").write_text("之後的小改動\n", encoding="utf-8")
+        _mp_git(d, "add", "notes.txt")
+        _mp_git(d, "commit", "-qm", "小改動")
+        _answer_stack_questions(d)
+        _tm_event(d, _mp_git(d, "rev-parse", "HEAD"), loop="code-l", anchor="light")
+        _mp_commit_all(d, "chore(lumos): 記錄代碼審通過")
+        m = _mp_merge(d)
+        rc, v, out = _mp_check(d, base, m)
+        why = v.get("reason") or ""
+        check("第二組:high 紀錄在主線上 → 擋下,只講最新那筆的分級、不講無留痕", rc == 1 and "code-l" in why and "不是 high" in why
+              and "無留痕" not in why, out[-900:])
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        base, m = _tm_two_step(d, hi, None)
+        rc, v, out = _mp_check(d, base, m)
+        check("第三組:較早 high、之後動了程式但沒有紀錄 → 擋下,原因是那一側沒有有效的紀錄", rc == 1
+              and "之後只動簿記檔的紀錄" in (v.get("reason") or ""), out[-900:])
+    for name, second in (("沒帶編號", {}), ("有編號沒定錨", {"loop": "code-old"})):
+        with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+            base, m = _tm_two_step(d, hi, second)
+            rc, v, out = _mp_check(d, base, m)
+            check(f"第四組:最新那筆{name} → 一樣由較早的 high 補足放行", rc == 0 and "補足" in (v.get("reason") or ""), out[-900:])
+    print("  ✓ t_codeloop_merge_side_earlier_high_review_counts")
+
+
+def t_codeloop_tier_reasons_keep_escape_prefix():
+    """[S20] 三種分級原因句都以推送前掛鉤記逃逸帳認的那串字開頭,擋下的輸出含那串字;生效日被推遲的提醒行不含。
+    應抓到:新原因句換了開頭,掛鉤自動記的「高風險缺審查留痕」逃逸帳靜默失效。"""
+    print("t_codeloop_tier_reasons_keep_escape_prefix")
+    m = _load_lumos_inproc()
+    mark = m._PREPUSH_ESCAPE_MARKERS[1]
+    hook = (Path(GRAPHCTL).parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+    check("★前置★ 掛鉤真的用這串字比對輸出", f'grep -q "{mark}"' in hook, mark)
+    recs = (("定錨不是 high", {"status": "passed", "loop": "code-x", "anchor_tier": "light"}),
+            ("沒記審查等級", {"status": "passed", "loop": "code-x"}),
+            ("沒帶審查迴圈", {"status": "passed"}))
+    for name, rec in recs:
+        why = m._codeloop_tier_reason(rec) or ""
+        check(f"{name}:原因句以掛鉤認的那串字開頭", why.startswith(mark), why[:80])
+    check("提醒行不含掛鉤認的那串字", mark not in m._CODELOOP_TIER_DEFER_SAY, m._CODELOOP_TIER_DEFER_SAY)
+    why = m._codeloop_tier_reason({"status": "passed", "loop": "x" + mark + "y", "anchor_tier": "light"}) or ""
+    check("迴圈編號裡剛好含那串字 → 嵌進去的值被拆開,整句只有開頭那一次", why.count(mark) == 1, why[:160])
+    with tempfile.TemporaryDirectory() as d, _tm_since(_TM_ON):
+        _make_high_tier_repo(d)
+        for name, rec in recs:
+            _tm_marker(d, **{k: v for k, v in rec.items() if k != "status"})
+            rc, out, _o, _e = _tm_check(d)
+            check(f"{name}:擋下的輸出含那串字(掛鉤會記逃逸帳)", rc == 1 and mark in out, out[-400:])
+    print("  ✓ t_codeloop_tier_reasons_keep_escape_prefix")
+
+
 def t_codeloop_pass_requires_clean_mechanical():
     """[S2] code-loop pass 從主線分岔點到 HEAD 有未放行的新增告警或表態不完整 → 不寫留痕、rc2、印擋下原因與修法、
     治理帳留一筆 code-loop-pass 擋下;pitfalls 出錯時新增告警照跑;沒有審查帳或走 light 時照樣先跑;工具沒裝照推送前閘
@@ -138734,11 +139357,17 @@ def t_codeloop_pass_requires_clean_mechanical():
         check("⑧pitfalls 出錯、新增告警乾淨 → 放行寫留痕", rc == 0 and ("lint",) in calls
               and (_codeloop_read(root, "feat") or {}).get("status") == "passed", f"rc={rc} {calls} {e[-300:]}")
 
-        # ⑨b 分級是 high、沒有留痕:pass 照樣記通過(兩道不含代碼審留痕那道,帶進來會讓 pass 自己擋自己)
+        # ⑨b 分級是 high、沒有留痕:兩道不含代碼審留痕那道(帶進來會讓 pass 自己擋自己)。審查等級比對還沒生效時照樣記通過;
+        # 生效後沒有審查帳的 high 改動拒絕記通過(Projects/高風險改動要高風險審查留痕_計劃),但原因是沒開審查、不是那兩道擋下
         root, _g = mk(None, {"app.py": "a = 2\n"})
         rc, _o, e, calls, seen = _lcp_inproc(root, "pass", tier="high")
-        check("⑨b tier=high 沒留痕 → pass 照樣 rc0、寫留痕、不記擋下", rc == 0 and (_codeloop_read(root, "feat") or {}).get("status") == "passed"
-              and _lnc_gov(root, "code-loop-pass") == [], f"rc={rc} {e[-400:]}")
+        check("⑨b tier=high 沒留痕、等級比對沒生效 → pass 照樣 rc0、寫留痕、不記擋下", rc == 0
+              and (_codeloop_read(root, "feat") or {}).get("status") == "passed" and _lnc_gov(root, "code-loop-pass") == [], f"rc={rc} {e[-400:]}")
+        root, _g = mk(None, {"app.py": "a = 2\n"})
+        with _tm_since(_TM_ON):
+            rc, _o, e, calls, seen = _lcp_inproc(root, "pass", tier="high")
+        check("⑨b tier=high 沒留痕、等級比對生效 → 拒絕(rc2)、不寫留痕、那兩道沒記擋下", rc == 2 and _codeloop_read(root, "feat") is None
+              and _lnc_gov(root, "code-loop-pass") == [] and "沒有審查帳" in e, f"rc={rc} {e[-400:]}")
 
         # ⑨ pass 與推送檢查走同一個收集模式;pass 只跑兩道,推送檢查照舊全跑
         root, _g = mk(None, {"app.py": "a = 2\n"})
@@ -158706,14 +159335,14 @@ def t_codeloop_pass_choice_skips():
         calls = []
         saved = (m._codeloop_pass_mech, m._codeloop_pass_choice)
         try:
-            m._codeloop_pass_mech = lambda *a, **k: calls.append("mech") or False
+            m._codeloop_pass_mech = lambda *a, **k: calls.append("mech") or (False, None)
             m._codeloop_pass_choice = lambda *a, **k: calls.append("choice") or True
-            ok, _node = m._codeloop_pass_gate(Path(r3), None, "a" * 40, "feat/sit")
+            ok, _node, _anchor = m._codeloop_pass_gate(Path(r3), None, "a" * 40, "feat/sit")
             check("S8 新增告警或表態那道擋下 → 不跑選擇點預判", ok is False and calls == ["mech"], str(calls))
             calls.clear()
-            m._codeloop_pass_mech = lambda *a, **k: calls.append("mech") or True
+            m._codeloop_pass_mech = lambda *a, **k: calls.append("mech") or (True, None)
             m._codeloop_pass_choice = lambda *a, **k: calls.append("choice") or False
-            ok, _node = m._codeloop_pass_gate(Path(r3), None, "a" * 40, "feat/sit")
+            ok, _node, _anchor = m._codeloop_pass_gate(Path(r3), None, "a" * 40, "feat/sit")
             check("S8 那兩道過了 → 跑選擇點預判,擋下就不放行", ok is False and calls == ["mech", "choice"], str(calls))
         finally:
             m._codeloop_pass_mech, m._codeloop_pass_choice = saved
