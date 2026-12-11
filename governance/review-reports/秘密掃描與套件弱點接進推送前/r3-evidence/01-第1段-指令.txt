@@ -1,0 +1,50 @@
+#!/bin/bash
+# 第三輪折入 第 1 段:G1 手動模式的範圍(正1、整3)、G6 時間前綴(整1)與行號 0 的命中(整2)、正3 二進位大檔
+W="$1"; . "$(dirname "$0")/common.sh"
+say "正1、整3:同一個 --diff A..B,兩種讀法數到的提交數不同"
+R="$W/r1"; G init -q -b main "$R"; GD="$R/.git"
+for i in 1 2 3 4 5; do echo "line $i" > "$R/f$i.txt"; G -C "$R" add -A; G -C "$R" commit -q -m "c$i"; done
+A=$(G -C "$R" rev-parse HEAD~3); B=$(G -C "$R" rev-parse HEAD)
+echo "〈叫法〉的讀法(終點走得到、起點走不到):$(GIT_DIR=$GD git rev-list --count $A..$B) 筆"
+echo "〈要掃哪些提交〉那一句的讀法(終點走得到的整段歷史):$(GIT_DIR=$GD git rev-list --count $B) 筆"
+echo "手動模式的範圍參數寫成『終點 --not 起點』:$(GIT_DIR=$GD git rev-list --count $B --not $A) 筆(跟兩點寫法相同)"
+printf '工具(定版叫法,範圍給 終點 --not 起點): '; NEW2 $GD "$B --not $A" "$W/r1.json"
+
+say "整1:真工具輸出的時間前綴(數字換成 d;現在的小時是 $(date +%-I | wc -c | tr -d ' ' | awk '{print $1-1}') 位數)"
+RAW2 $GD "$B --not $A" "$W/r1b.json" | head -3
+echo "這台機器現在的時間(只看形狀):$(date '+%-I:%M%p' | sed 's/[0-9]/d/g')"
+python3 - <<'PY'
+import re
+lines=["9:05AM ERR [git] fatal: unable to read 0000","12:07PM ERR [git] fatal: x","9:05AM INF 2 commits scanned."]
+for pat,name in ((r"^\d\d:\d\d[AP]M ","固定兩位數小時"),(r"^\d{1,2}:\d\d[AP]M ","一到兩位數小時")):
+    print(name, [bool(re.sub(pat,"",l).startswith(("ERR","FTL"))) for l in lines[:2]])
+PY
+
+say "整2:只照路徑報的規則——新增憑證檔時報告的行號"
+R2="$W/r2"; G init -q -b main "$R2"; GD2="$R2/.git"; echo base > "$R2/a.txt"; G -C "$R2" add -A; G -C "$R2" commit -q -m base
+B0=$(G -C "$R2" rev-parse HEAD)
+for ext in pfx p12 jks keystore pem; do head -c 300 /dev/urandom > "$R2/test.$ext"; done; head -c 300 /dev/urandom > "$R2/id_rsa"
+G -C "$R2" add -A; G -C "$R2" commit -q -m "add cert files"
+printf '工具: '; NEW2 $GD2 "HEAD --not $B0" "$W/r2.json"; cnt "$W/r2.json"
+echo "同一支 .pfx 的 blob 編號(git 自己的內容雜湊):$(GIT_DIR=$GD2 git rev-parse HEAD:test.pfx | sed 's/[0-9a-f]\{40\}/<40 碼>/')"
+B1=$(G -C "$R2" rev-parse HEAD); head -c 300 /dev/urandom > "$R2/test.pfx"; G -C "$R2" add -A; G -C "$R2" commit -q -m "replace pfx"
+echo "換一支內容不同的 .pfx 之後 blob 編號變不變:$([ "$(GIT_DIR=$GD2 git rev-parse $B1:test.pfx)" != "$(GIT_DIR=$GD2 git rev-parse HEAD:test.pfx)" ] && echo 變了 || echo 沒變)"
+printf '工具(換掉的那一筆): '; NEW2 $GD2 "HEAD --not $B1" "$W/r2b.json"; cnt "$W/r2b.json"
+python3 - "$W/r2.json" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1]))
+x=[h for h in d if h["File"].endswith(".pfx")][0]
+print("報告驗證用『有值』判(if not x['StartLine']):", "當成缺欄位" if not x["StartLine"] else "通過")
+print("報告驗證用『鍵存在而且是整數』判:", "通過" if isinstance(x.get("StartLine"),int) and isinstance(x.get("EndLine"),int) else "不過")
+PY
+
+say "正3:二進位大檔的耗時;numstat 是 - 的檔能不能不交給工具"
+R3="$W/r3"; G init -q -b main "$R3"; GD3="$R3/.git"; echo base > "$R3/a.txt"; G -C "$R3" add -A; G -C "$R3" commit -q -m base; B3=$(G -C "$R3" rev-parse HEAD)
+head -c 15000000 /dev/urandom > "$R3/big.dll"; G -C "$R3" add -A; G -C "$R3" commit -q -m "add 15MB binary"
+S=$(python3 -c 'import time;print(time.time())'); printf '工具(15 MB 亂數二進位檔): '; NEW2 $GD3 "HEAD --not $B3" "$W/r3.json"
+python3 -c "import time,sys;print('耗時 %.1f 秒'%(time.time()-float(sys.argv[1])))" $S
+B4=$(G -C "$R3" rev-parse HEAD); echo '*.snap -diff' > "$R3/.git/info/attributes"
+printf 'k = "%s"\n' "$(mktok)" > "$R3/x.snap"; printf 'img\0data\n' > "$R3/i.png"; G -C "$R3" add -A; G -C "$R3" commit -q -m "attr-hidden text and real binary"
+echo "numstat:"; GIT_DIR=$GD3 git diff-tree -r --numstat --root HEAD | tail -n +2 | sed 's/^/  /'
+printf '工具(同一筆): '; NEW2 $GD3 "HEAD --not $B4" "$W/r3b.json"; cnt "$W/r3b.json"
+echo "→ x.snap 是被屬性標成不比對文字的文字檔,numstat 也印 -,而工具帶 --text 掃得到裡面的權杖;照 numstat 是 - 就不交給工具會漏掉它"

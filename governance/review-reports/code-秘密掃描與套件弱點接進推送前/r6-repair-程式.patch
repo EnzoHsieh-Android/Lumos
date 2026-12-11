@@ -1,0 +1,429 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 26b6ff8be..b7c4de1d9 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -47562,39 +47562,33 @@ def _lint_spawn(injected_cmd, repo_root, fail_info=None, out_path=None, argv=Non
+     標準輸出接到 out_path(SARIF)、錯誤輸出丟掉;沒給 argv 就照舊把 injected_cmd 交給 shell、輸出全丟(SARIF 由命令自己寫檔)。
+     開不了程序時:系統回「參數太長」(E2BIG)→ None 並在 fail_info 寫 too_long=True;參數清單版找不到執行檔或沒權限(ENOENT、EACCES 等)
+     → None,跟 shell 版「找不到命令 → 沒產出 → 這條沒跑」同一個結果;其他錯照舊往外丟(含接 SARIF 的檔開不了,代碼審 r2 架構對齊席 F2:
+     那不是工具沒裝,不准吞成沒跑)。從 _lint_run_and_parse 抽出來([[Projects/Android的detekt推送前真的擋_計劃]] 範圍 3)。
+     工作樹模式(_LINT_WT_REG 不是 None):開程序前先擋住 SIGTERM,開出來先登記(模組層清單與鉤子給的登記檔)再解除——
+     開了沒登記的空窗收到 SIGTERM 時,處理器會等登記完才跑,那支工具照樣收得到(回合結束檢查計劃範圍 1 第 7 條)。
+     ★誠實邊界★:被擋的訊號遮罩會被子程序繼承,檢查工具因此收不到 SIGTERM;這裡收工具一律用 SIGKILL(_kill_proc_group,
+     鉤子那層對工具群組也是 SIGKILL),所以不影響收尾。收工鉤子開 lint-new 那處不能這樣做(lint-new 要靠 SIGTERM 自己收快照),改成先記下再補跑。
+     兩個選用參數(秘密掃描用;都只在參數清單版有效,不給時行為跟原本一字不差):err_path=子程序的錯誤輸出寫到哪支檔(不給就丟掉);
+     env_edit=(要加的 {名: 值}, 要拿掉的名字清單),★從原本交給子程序的那份環境增減、不另組一份★(主程式入口設的兩個 git 保護變數要跟著進去)。
+-    ★不加工作目錄參數★:第二個參數本來就是子程序的工作目錄(選擇點掃描傳的就是暫存資料夾)。"""
++    ★不加工作目錄參數★:第二個參數本來就是子程序的工作目錄(選擇點掃描傳的就是暫存資料夾)。擋訊號那一段在 _lint_spawn_mask。"""
+     import errno
+-    import signal
+     import subprocess
+     if argv is not None:
+         exe, why = _lint_wt_resolve_tool(argv[0], repo_root)
+         if exe is None:
+             if fail_info is not None:
+                 fail_info["unresolved"] = why
+             return None
+         argv = [exe, *argv[1:]]
+     fh = open(out_path, "wb") if argv is not None else None      # 開不了照樣往外丟(不是工具沒裝)
+     efh = None
+-    masked = _LINT_WT_REG is not None and hasattr(signal, "pthread_sigmask")
+-    sigs = {signal.SIGTERM}
+-    if masked and _LINT_WT_REG.get("hup_prev"):      # 這次工作樹模式連 SIGHUP 一起接:開了沒登記的空窗也要擋住它
+-        sigs.add(signal.SIGHUP)
+-    if masked:
+-        signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
++    sigs = _lint_spawn_mask()
+     try:
+         if argv is not None:
+             env = _choice_shard_scrub_env()
+             if env_edit is not None:
+                 env.update(env_edit[0])
+                 for _name in env_edit[1]:
+                     env.pop(_name, None)
+             if err_path is not None:
+                 efh = open(err_path, "wb")
+             proc = subprocess.Popen(argv, shell=False, cwd=repo_root, start_new_session=True, env=env,
+@@ -47613,22 +47607,42 @@ def _lint_spawn(injected_cmd, repo_root, fail_info=None, out_path=None, argv=Non
+                 fail_info["too_long"] = True
+             return None
+         if argv is not None and e.errno in (errno.ENOENT, errno.EACCES, errno.ENOEXEC, errno.ENOTDIR, errno.EPERM):
+             return None
+         raise
+     finally:
+         if fh is not None:
+             fh.close()
+         if efh is not None:
+             efh.close()
+-        if masked:
+-            signal.pthread_sigmask(signal.SIG_UNBLOCK, sigs)
++        _lint_spawn_unmask(sigs)
++
++
++def _lint_spawn_mask():
++    """工作樹模式(_LINT_WT_REG 不是 None)開程序之前先擋住 SIGTERM(這次連 SIGHUP 一起接時也擋)→ 擋了哪些訊號(沒擋回空集合);
++    開出來、_lint_wt_register 登記完再交給 _lint_spawn_unmask 解除。_lint_spawn 與秘密掃描算碰到的位置那一支(_ss_touched)共用這一段
++    (代碼審 code-秘密掃描與套件弱點接進推送前 r5 a1:不另抄一份)。"""
++    import signal
++    if _LINT_WT_REG is None or not hasattr(signal, "pthread_sigmask"):
++        return set()
++    sigs = {signal.SIGTERM}
++    if _LINT_WT_REG.get("hup_prev"):      # 這次工作樹模式連 SIGHUP 一起接:開了沒登記的空窗也要擋住它
++        sigs.add(signal.SIGHUP)
++    signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
++    return sigs
++
++
++def _lint_spawn_unmask(sigs):
++    """解除 _lint_spawn_mask 擋住的訊號(空集合不動)。"""
++    if sigs:
++        import signal
++        signal.pthread_sigmask(signal.SIG_UNBLOCK, sigs)
+ 
+ 
+ def _lint_wait(proc, timeout, poll=None, poll_every=0.2):
+     """等 _lint_spawn 開出來的程序結束 → (離開碼或 None, 是不是被回呼中止)。四件事在這一支(選擇點掃描與秘密掃描共用,從 _choice_sg_run 抽出來):
+     等到結束或時間上限;逾時收掉整個程序群組(_kill_proc_group)、回 (None, False);等的期間丟例外(含 Ctrl-C)也收;最後從登記表取消登記。
+     poll(選用):每隔 poll_every 秒叫一次 poll(proc),回真就收掉整組、回 (None, True)(選擇點掃描拿它看常駐記憶體);不給就只等時間上限。"""
+     end = time.monotonic() + timeout
+     stopped = late = False
+     try:
+         while True:
+@@ -59074,21 +59088,24 @@ _SS_SKIP_ENV = "LUMOS_SKIP_SECRET_SCAN"  # 只認 1
+ _SS_CFG_REL = ".lumos/config.json"
+ _SS_CFG_KEY = "secret_scan"              # 設定檔頂層的區塊名;跟資安證據閘的證據種類同字、不同檔,不拿裸字串互比
+ _SS_WAIVE_PREFIX = "secret:"             # 放行檔裡這道閘的指紋前綴(自成一類,_lint_waivers_split 的第四份)
+ _SS_TOOL = "gitleaks"
+ _SS_MIN_VERSION = (8, 19, 0)             # 官方從這一版起才有 git 子指令
+ _SS_VERSION_TIMEOUT = 5                  # 問版本的上限秒數(逾時重試一次)
+ _SS_EXIT_HIT = 7                         # 交給工具的專屬離開碼(有命中)
+ _SS_EXIT_BAD_FLAG = 126                  # 工具不認得旗標時的離開碼(實測)
+ _SS_BUDGET_DEFAULT = 60                  # 一次推送裡「叫工具」的時間合計上限(秒);設定 secret_scan.budget_sec 可調(只算要叫工具的 ref,見 _ss_scan)
+ _SS_GIT_EACH = 20                        # 叫工具之前(算範圍、數提交)每一次 git 查詢上限的下限秒數;實際上限是它跟 budget_sec 取大的(_ss_git_each;不吃共用預算)
+-_SS_ML_CTX = 64                          # 補掃交給工具時「碰到的位置」前後各留幾行、其餘換成空行(_ss_ml_window);要蓋得住 4096 位元 RSA 私鑰的 PEM(52 行)
++_SS_ML_CTX = 256                         # 補掃交給工具時「碰到的位置」前後各留幾行、其餘換成空行(_ss_ml_window);要蓋得住常見的最長私鑰區塊——
++                                         # 每行 64 字(RFC 7468、RFC 4880 6.3 節):8192 位元 RSA 約 100 行、4096 位元主鑰加副鑰的 PGP 私鑰區塊一百多行
++                                         # (代碼審 r5 b1、s1:64 行時這兩種只改一端或中段就漏)
++_SS_TOUCH_CHUNK = 1 << 20                # 算碰到的位置時一次讀 git 輸出多少位元組(跨段的半行接到下一段;見 _ss_touched)
+ _SS_TOUCH_HEAD = 256                     # 算碰到的位置時 git 差異的每一行只留開頭這麼多位元組(要的只有 index 行與 @@ 行;見 _ss_touched)
+ _SS_BUDGET_MAX = 86400                   # budget_sec 最多一天;再大的整數一路傳到等程序那一步會溢位(代碼審 r1 b2),超過算設定讀不懂
+ _SS_RSS_MAX = 2 * 1024 * 1024 * 1024     # 工具一次的常駐記憶體上限(位元組);超過收掉、判沒掃(代碼審 r1 r3:一支 239MB 的檔實測吃 1.3GB)
+ _SS_EXCL_MAX = 512                       # 另外排除的提交最多幾筆(約 21KB;交給工具的 --log-opts 是單一參數,Linux 單一參數上限 128KB)
+ _SS_LOOP_CHECK = 256                     # 算指紋與補掃的迴圈每這麼多筆看一次時間上限(代碼審 r1 r1)
+ _SS_LIST_MAX = 20                        # 擋下訊息最多列幾筆命中
+ _SS_U16_SHOW = 5                         # UTF-16 提醒最多列幾支檔
+ _SS_AI_SHOW = 5                          # 「AI 放的還沒人看過」最多列幾個指紋
+ _SS_FILE_MAX = _VAULT_SAFE_FILE_MAX      # 算指紋與看 UTF-16 記號時的單檔讀取上限(沿用既有的單檔上限)
+ _SS_READ_TOTAL = 64 * 1024 * 1024        # 同一次批次讀取的總量上限(命中的檔排在前面先讀)
+@@ -59137,36 +59154,39 @@ def _ss_late(deadline):
+ 
+ 
+ def _ss_secs(v):
+     """秒數印成最多一位小數、不留尾巴的 0(60.0 → 60、7.64 → 7.6)。"""
+     return f"{max(0.0, float(v)):.1f}".rstrip("0").rstrip(".")
+ 
+ 
+ def _ss_cfg_hint(d):
+     """讀得懂的設定物件 → 一行提醒或 None(只提醒、不擋,比照 ESLint、lint-staged 對未知設定的做法):頂層沒有 secret_scan 卻有近名的鍵;
+     有 secret_scan 段卻沒有 gate;段裡有跟 gate、budget_sec 近名的鍵。★近名:兩邊先轉小寫、拿掉底線與連字號,再判「相同、只差一個字、
+-    或一方是另一方開頭而且較短的一方至少 5 個字」★(代碼審 r4 q2、b2、q3:只認只差一個字時 GitHub 的功能名 secret_scanning、少寫一截的 budget 無聲;
++    或開頭比對(較短的一方至少 5 個字)」;開頭比對分位置:頂層只在使用者寫的鍵比較長時算(secret_scanning、secretscanner),
++    secret_scan 段裡兩個方向都算(budget、budget_seconds)★(代碼審 r5 g2、b3:頂層也比兩個方向時 secret、secrets 這種常見鍵被當成打錯;
++    代碼審 r4 q2、b2、q3:只認只差一個字時 GitHub 的功能名 secret_scanning、少寫一截的 budget 無聲;
+     正規化比照 Spring Boot relaxed binding 把 secret-scan、secret_scan、secretScan 當同一鍵)。「只差一個字」用 lint 開頭欄位鍵打錯那一支
+     _levenshtein_le1,不另開第三套近名判準(代碼審 r3 a1、g3:第二輪自建的相似度判準連 security_scan 這類不相干的鍵也出聲);
+     開頭比對要較短的一方至少 5 個字,gatekeeper、secr 這種只共用四個字的不出聲。"""
+     flat = lambda k: k.lower().replace("_", "").replace("-", "")    # noqa: E731 — 只在這一支裡用的正規化
+-    near_to = lambda k, want: (flat(k) == flat(want) or _levenshtein_le1(flat(k), flat(want))   # noqa: E731
+-                               or (min(len(flat(k)), len(flat(want))) >= 5 and (flat(k).startswith(flat(want)) or flat(want).startswith(flat(k)))))
++    near_to = lambda k, want, both: (flat(k) == flat(want) or _levenshtein_le1(flat(k), flat(want))   # noqa: E731
++                                     or (min(len(flat(k)), len(flat(want))) >= 5
++                                         and (flat(k).startswith(flat(want)) or (both and flat(want).startswith(flat(k))))))
+     if _SS_CFG_KEY not in d:
+-        near = sorted(k for k in d if near_to(k, _SS_CFG_KEY))   # 這裡 d 沒有 secret_scan 本名
++        near = sorted(k for k in d if near_to(k, _SS_CFG_KEY, False))   # 這裡 d 沒有 secret_scan 本名;頂層只認使用者的鍵比較長
+         if near:
+             return (f"提醒:{_SS_CFG_REL} 有一個鍵叫 {_out_clean(near[0], 80)},是不是要寫 {_SS_CFG_KEY}?寫錯的鍵不算數,"
+                     "秘密掃描照沒開判")
+         return None
+     blk = d[_SS_CFG_KEY]
+     near = sorted(f"{_out_clean(k, 80)}(是不是要寫 {want}?)" for k in blk for want in ("gate", "budget_sec")
+-                  if k != want and near_to(k, want))
++                  if k != want and near_to(k, want, True))
+     if "gate" not in blk:
+         return (f"提醒:{_SS_CFG_REL} 的 {_SS_CFG_KEY} 段裡沒有 gate(要寫 block、warn 或 off),秘密掃描照沒開判"
+                 + (f";段裡有 {near[0]}" if near else ""))
+     if near:
+         return f"提醒:{_SS_CFG_REL} 的 {_SS_CFG_KEY} 段裡有 {near[0]};寫錯的鍵不算數"
+     return None
+ 
+ 
+ def _ss_cfg_parse(raw):
+     """某一版 .lumos/config.json 的位元組 → (值, 時間上限或 None, None, 提醒或 None) 或 (None, None, 讀不懂的原因, None)。值是 block、warn、off。
+@@ -59290,49 +59310,54 @@ def _ss_git_each(budget):
+ 
+ def _ss_prefix_peer(remote, names):
+     """另一個設定過的遠端名跟這個遠端名互為「名稱加斜線」的前綴嗎(team 與 team/old,兩個方向都算)→ 那個遠端名或 None。
+     有的話 refs/remotes/team/old/x 分不出是 team 的 old/x 分支、還是 team/old 的 x 分支(代碼審 r2 s1、q2)。"""
+     for o in names:
+         if o != remote and (o.startswith(remote + "/") or remote.startswith(o + "/")):
+             return o
+     return None
+ 
+ 
+-def _ss_remote_trust(repo_root, remote, old_zero, pushed_ref, names, each):
+-    """推送前模式、遠端名是設定過的遠端 → (信不信它的遠端追蹤分支, 不信的原因, 推送位置化完的樣子)。
+-    不信的四種:推送網址跟抓取網址化完之後不同;遠端名含 git 樣式的萬用字元(_SS_GLOB_CHARS);遠端舊值全零而本機還留著同名的遠端追蹤分支
+-    (遠端說這條分支不存在);另有遠端名跟它互為「名稱加斜線」的前綴(_ss_prefix_peer;names 是 git remote 列出的全部遠端名)。
++def _ss_remote_trust(repo_root, remote, old, pushed_ref, names, each):
++    """推送前模式、遠端名是設定過的遠端 → (信不信它的遠端追蹤分支, 不信的原因, 推送位置化完的樣子)。old:掛鉤給的遠端舊值。
++    不信的五種:推送網址跟抓取網址化完之後不同;遠端名含 git 樣式的萬用字元(_SS_GLOB_CHARS);另有遠端名跟它互為「名稱加斜線」的前綴
++    (_ss_prefix_peer;names 是 git remote 列出的全部遠端名);推的是分支時,遠端舊值全零而本機還留著同名的遠端追蹤分支(遠端說這條分支不存在),
++    或遠端舊值不是全零、本機的同名追蹤分支卻不存在或不等於舊值(遠端這條分支被推過或改寫過、本機沒抓取;代碼審 r5 q1:過期的追蹤分支還指著
++    已被清掉的秘密提交時,把它當成遠端已有而排除、畫面說乾淨;遠端舊值是遠端當下說的,比本機記的新,比照 git push --force-with-lease 防的那一種)。
+     git 查詢各帶上限 each 秒(_ss_git_each;不吃共用預算,見 _ss_scope)。"""
++    old_zero = bool(_ZERO_SHA_RE.fullmatch(old or ""))
+     fetch = _lens_git(repo_root, "remote", "get-url", remote, timeout=each)
+     push = _lens_git(repo_root, "remote", "get-url", "--push", "--all", remote, timeout=each)
+     if fetch is None or push is None or fetch.returncode != 0 or push.returncode != 0:
+         raise _SsNotScanned("git 問不出這個遠端的網址,算不出要掃哪些提交")
+     f_norm = _ss_url_norm(fetch.stdout.strip().splitlines()[0] if fetch.stdout.strip() else "")
+     p_norms = [_ss_url_norm(ln) for ln in push.stdout.splitlines() if ln.strip()]
+     shown = _out_clean((p_norms[0] if p_norms else f_norm)[1], 200)
+     if any(p != f_norm for p in p_norms):
+         return False, "這個遠端的推送網址跟抓取網址不同(指到不同的倉庫),本機的遠端追蹤分支代表不了要推去的地方", shown
+     if any(ch in remote for ch in _SS_GLOB_CHARS):
+         return False, (f"遠端名 {_out_clean(remote, 120)} 含萬用字元(* ? [ \\ 之一),git 會把 --remotes=<遠端名> 當成樣式、"
+                        "吃到別的遠端的追蹤分支"), shown
+     peer = _ss_prefix_peer(remote, names)
+     if peer is not None:
+         return False, (f"另有一個遠端叫 {_out_clean(peer, 120)},跟 {_out_clean(remote, 120)} 互為「名稱加斜線」的前綴,"
+                        "本機的遠端追蹤分支分不出是哪一個遠端的"), shown
+-    if old_zero and (pushed_ref or "").startswith("refs/heads/"):
++    if (pushed_ref or "").startswith("refs/heads/"):
+         ref = f"refs/remotes/{remote}/{pushed_ref[len('refs/heads/'):]}"
+         r = _lens_git(repo_root, "rev-parse", "-q", "--verify", "--end-of-options", ref, timeout=each)
+         if r is None:
+             raise _SsNotScanned("git 查不出本機有沒有這條分支的追蹤分支,算不出要掃哪些提交")
+-        if r.returncode == 0:
++        if old_zero and r.returncode == 0:
+             return False, ("遠端說這條分支不存在、本機卻還留著它的追蹤分支(遠端換了位置,或分支在遠端被刪了);"
+                            "如果只是遠端的分支被刪了,先 git fetch --prune"), shown
++        if not old_zero and r.stdout.strip() != old:     # 查不到時 -q --verify 什麼都不印,也算不等於
++            return False, "遠端這條分支現在的位置跟本機記的不一樣(有人推過或改寫過);先 git fetch 再推", shown
+     return True, "", shown
+ 
+ 
+ def _ss_shallow_tips(repo_root, each):
+     """淺層版本庫的邊界提交(shallow 那支檔列的每一筆)。檔在哪用 git rev-parse --git-path shallow 問、不自己拼路徑:
+     連結工作樹自己的 git 目錄底下沒有這支檔,它在共用的那個目錄。不是淺層回空清單。git 查詢帶上限 each 秒(_ss_git_each;不吃共用預算)。"""
+     r = _lens_git(repo_root, "rev-parse", "--git-path", "shallow", timeout=each)
+     if r is None or r.returncode != 0 or not r.stdout.strip():
+         raise _SsNotScanned("git 問不出這個版本庫是不是淺層的,算不出要掃哪些提交")
+     p = Path(r.stdout.strip())
+@@ -59380,40 +59405,41 @@ def _ss_scope(repo_root, tip, manual_base=None, remote=None, pushed_ref=None, ol
+         return {"args": [tip, "--not", manual_base], "desc": "", "notes": []}
+     names = _lens_git(repo_root, "remote", timeout=each)
+     if names is None or names.returncode != 0:
+         raise _SsNotScanned("git 列不出設定過的遠端,算不出要掃哪些提交")
+     shown_remote = _out_clean(remote, 120)
+     extra, notes = _ss_extra(_ss_shallow_tips(repo_root, each), done_tips)
+     listed = names.stdout.splitlines()
+     if remote not in listed:
+         return {"args": [tip, *(["--not", *extra] if extra else [])], "desc": "這個遠端沒有追蹤分支可比,掃了整段歷史", "notes": notes}
+     old_zero = bool(_ZERO_SHA_RE.fullmatch(old or ""))
+-    trusted, why, where = _ss_remote_trust(repo_root, remote, old_zero, pushed_ref, listed, each)
++    trusted, why, where = _ss_remote_trust(repo_root, remote, old, pushed_ref, listed, each)
+     if trusted:
+         return {"args": [tip, "--not", f"--remotes={remote}", *extra], "desc": f"{shown_remote} 是 {where}", "notes": notes,
+                 "excluded_of": shown_remote}
+-    r = None if old_zero else _lens_git(repo_root, "rev-parse", "--verify", "-q", "--end-of-options", f"{old or ''}^{{commit}}", timeout=each)
+-    old_sha = r.stdout.strip() if r is not None and r.returncode == 0 and _LENS_SHA_RE.match(r.stdout.strip()) else None
++    old_sha = None if old_zero else _lens_full_sha(repo_root, old or "", timeout=each)
+     notes.append(f"{why}。這次不拿遠端追蹤分支排除,改成只排除遠端這條分支現在的頂端走得到的提交"
+                  + ("" if old_sha else "(遠端這條分支現在沒有頂端,或本機沒有那一筆,所以沒有東西可排除)") + "。")
+     rest = ([old_sha] if old_sha else []) + extra
+     return {"args": [tip, *(["--not", *rest] if rest else [])], "desc": f"{shown_remote} 是 {where};沒拿遠端追蹤分支排除", "notes": notes}
+ 
+ 
+ def _ss_git_gone(what, started, each):
+     """數提交的 git 沒有回結果(_lens_git 回 None:超過上限 each 秒,或程序開不起來)→ 要丟的 _SsNotScanned。從 started 起已經過了 each 秒
+     才講超過上限;還沒到就講開不起來(參數太長或系統資源不夠),不寫成「逾時或跑不起來」讓人猜(代碼審 r2 c1:參數太長被說成逾時,出路指錯方向)。
+-    兩種都不標逾時:這一步不吃共用預算(代碼審 r3 乙組)。超過上限的那一種原因與出路都講調高 budget_sec 可放寬(slow;上限是 _ss_git_each,
+-    代碼審 r4 c1);開不起來的那一種調了也沒用,不講。"""
++    兩種都不標逾時:這一步不吃共用預算(代碼審 r3 乙組)。超過上限的那一種原因與出路都講 budget_sec(slow;上限是 _ss_git_each,
++    代碼審 r4 c1):實際上限就是下限 _SS_GIT_EACH 時講「調到超過它才會放寬」,否則講調高(代碼審 r5 g1);開不起來的那一種調了也沒用,不講。"""
+     if time.monotonic() - started >= each:
++        way = (f"把 {_SS_CFG_KEY}.budget_sec 調到超過 {_ss_secs(_SS_GIT_EACH)} 才會放寬" if each <= _SS_GIT_EACH   # 代碼審 r5 g1:上限是下限那 20 秒時,調到 20 以下沒用
++               else "調高 budget_sec 可放寬")
+         return _SsNotScanned(f"{what}(git 這一步超過 {_ss_secs(each)} 秒沒回結果;叫工具之前每一次 git 查詢的上限是 {_ss_secs(_SS_GIT_EACH)} 秒與 "
+-                             f"{_SS_CFG_KEY}.budget_sec 取大的,調高 budget_sec 可放寬)", slow=True)
++                             f"{_SS_CFG_KEY}.budget_sec 取大的,{way})", slow=True)
+     return _SsNotScanned(f"{what}(git 開不起來或中途失敗:參數太長、系統資源不夠,或 git 本身壞掉;不是逾時)")
+ 
+ 
+ def _ss_count(repo_root, args, each):
+     """lumos 自己數 → (要掃的提交數, 有內容的提交數, {提交: [(路徑位元組, 新物件編號, 新檔模式, 舊物件編號)]}, 合併提交數)。只用 git 給腳本用的底層指令:
+     git rev-list --parents 列出提交(每行第一個是提交、後面是父提交;父提交兩個以上的是合併),餵給 git diff-tree --stdin -z -r --raw …
+     (照位元組讀;不帶 --format,帶了會吃輸出編碼的設定;-z 讓檔名原樣不加引號)。
+     不用 git log:它是給人看的那一層,輸出會被設定改掉(log.showRoot=false 讓根提交消失、diff.orderFile 壞掉時數到 0)。
+     有內容的提交:至少一支檔新舊物件編號不同、新的不是全零(整支刪掉)、也不是「舊的全零而新的是空檔」(新增一支空檔);合併提交 diff-tree 不印、不算
+     (工具也不看合併的差異,所以另外數合併提交,畫面照實講那幾筆沒掃;代碼審 r1 q1)。
+@@ -59629,80 +59655,88 @@ def _ss_fingerprints(hits, blobs, deadline):
+         elif b[:2] in (b"\xff\xfe", b"\xfe\xff"):
+             u16.update(blobs["names"].get(o, ()))
+         elif b"\0" in b and o not in seen:      # 這一份已經有命中:工具看得到裡面的字,不列進「看不到」(代碼審 r4 q4)
+             nul.update(blobs["names"].get(o, ()))
+     return sorted(u16), sorted(nul), sorted(unread)
+ 
+ 
+ _SS_INDEX_RE = re.compile(rb"index ([0-9a-f]+)\.\.([0-9a-f]+)")
+ 
+ 
+-def _ss_touched(repo_root, tmp, commits, deadline):
++def _ss_touched(repo_root, tmp, commits, deadline, want):
+     """補掃要用的「碰到的位置」→ {(舊物件編號, 新物件編號): [(起, 迄)]}(新檔那一側、1 起算、含兩端;同一對物件只算一次)。
++    ★只記 want 裡的物件對★(補掃候選那幾對;代碼審 r5 r1):其他對的 @@ 行讀過就丟,區塊字典因此受候選數與單檔讀取上限約束,
++    不跟範圍裡非候選大檔的改動數一起長。
+     碰到的位置 = 那筆提交新增的行,加上每個只刪不增的區塊在新檔裡相鄰的上下兩行(刪除點的前一行與後一行;刪在開頭只有第 1 行;代碼審 r4 q1:
+     只認新增的行時,刪掉鍵與值中間那一行湊成的跨行秘密整個不算碰到)。★交給工具的窗口(_ss_ml_window)與事後判命中算不算這次的,
+     都經 _ss_touched_at 從這裡取★,不各算一套。
+     做法:要問的提交寫進暫存資料夾、一次交給 git diff-tree --stdin -p -U0(不逐對開 git:五千筆提交、每筆二十支檔時逐對要十萬個程序;代碼審 r4 g2),
+     區塊切法用專案唯一那份釘法 _DIFF_PIN_HUNK_ARGS(含 --inter-hunk-context=0,代碼審 r2 a1)、改名判法跟數提交(_ss_count)同一個 --find-renames=50%,
+     另釘顏色、外部差異程式、文字轉換、--text、完整物件編號。★邊讀邊算、每一行只留開頭 _SS_TOUCH_HEAD 位元組★:-U0 的內容行一律以 + - \\ 開頭,
+     行首是 index 的是檔頭(給這一段是哪一對物件)、行首是 @@ 的是區塊頭(計數直接給出新增的行與刪除點),只看這兩種;內容行再長也不整行進記憶體。
+-    截止時間到了收掉 git、判逾時;git 開不起來或失敗 → raise _SsNotScanned。讀不出的提交 git diff-tree --stdin 不報錯、離開碼照樣是 0(實測),
++    一次讀 _SS_TOUCH_CHUNK 位元組,跨段的半行接到下一段。
++    開程序與收尾照共用那一套(代碼審 r5 a1):開之前擋 SIGTERM、登記完才解除(_lint_spawn_mask);讀完交給 _lint_wait 等(逾時與例外收整個程序群組、
++    取消登記)。★刻意跟共用函式不同的一處★:輸出邊讀邊算、不整份捕獲也不寫檔(共用的 _lens_git 整份捕獲、_lint_spawn 寫檔,記憶體沒有上限),
++    所以讀的期間另用一個計時器在截止時間收整個程序群組(_kill_proc_group)讓讀取結束;計時器收掉之後才等程序(沒被等過的程序編號不會被重用)。
++    截止時間到了 → 判逾時;git 開不起來或失敗 → raise _SsNotScanned。讀不出的提交 git diff-tree --stdin 不報錯、離開碼照樣是 0(實測),
+     那幾筆在結果裡沒有那一對物件,由 _ss_touched_at 的「查不到就整檔都算碰到」接住(多掃不少掃)。"""
+     import subprocess
+     import threading
+     lst = os.path.join(tmp, "touched-in")
+     with open(lst, "wb") as fh:
+         fh.write("".join(c + "\n" for c in commits).encode("ascii"))
+     argv = ["git", "-C", str(repo_root), "diff-tree", "--stdin", "-r", "-p", "-U0", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv",
+             "--text", "--find-renames=50%", "-O/dev/null", *_DIFF_PIN_HUNK_ARGS]
+     with open(lst, "rb") as fin:
++        sigs = _lint_spawn_mask()
+         try:
+             proc = subprocess.Popen(argv, stdin=fin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
++            _lint_wt_register(proc)
+         except OSError:
+             raise _SsNotScanned("補掃改到的檔時 git 開不起來,算不出改了哪幾行") from None
+-    _lint_wt_register(proc)
+-    timer = threading.Timer(max(0.0, deadline - time.monotonic()), proc.kill)
++        finally:
++            _lint_spawn_unmask(sigs)
++    timer = threading.Timer(max(0.0, deadline - time.monotonic()), _kill_proc_group, args=(proc,))
+     timer.start()
+-    out, cur, carry = {}, None, b""
++    out, cur, carry, done = {}, None, b"", False
+     try:
+-        for chunk in iter(lambda: proc.stdout.read(1 << 20), b""):
++        for chunk in iter(lambda: proc.stdout.read(_SS_TOUCH_CHUNK), b""):
+             parts = chunk.split(b"\n")
+             parts[0] = carry + parts[0][:_SS_TOUCH_HEAD]
+             carry = parts.pop()[:_SS_TOUCH_HEAD]
+             for ln in parts:
+-                cur = _ss_touch_line(out, cur, ln)
+-        _ss_touch_line(out, cur, carry)
+-        rc = proc.wait()
++                cur = _ss_touch_line(out, cur, ln, want)
++        done = True                 # git 的差異輸出一定以換行結尾,最後剩下的 carry 是空的,不用再處理
+     finally:
+         timer.cancel()
+-        proc.kill()
+-        proc.wait()
++        timer.join()
+         proc.stdout.close()
+-        _lint_wt_unregister(proc)
+-    if _ss_late(deadline):
++        rc, _stopped = _lint_wait(proc, max(0.0, deadline - time.monotonic()) if done else 0.0)
++    if _ss_late(deadline):          # _lint_wait 收掉程序(rc 是 None)只在時間到了的時候,也落在這裡
+         raise _SsNotScanned("補掃改到的檔時算改了哪幾行逾時", timed_out=True)
+     if rc != 0:
+         raise _SsNotScanned("補掃改到的檔時 git 算不出改了哪幾行")
+     return out
+ 
+ 
+-def _ss_touch_line(out, cur, ln):
+-    """_ss_touched 讀到的一行(只有開頭)→ 接下來的區塊記到哪一份清單(None=不記)。檔頭換段;index 行開一對新的物件(已經算過的那一對不再記);
++def _ss_touch_line(out, cur, ln, want):
++    """_ss_touched 讀到的一行(只有開頭)→ 接下來的區塊記到哪一份清單(None=不記)。檔頭換段;index 行:那一對在 want 裡、還沒算過 → 開一份新的清單
++    (不在 want 裡或已經算過的那一對不記);
+     @@ 區塊頭:有新增 → (新行號, 新行號 + 新增數 - 1);只刪不增 → (max(1, 新行號), 新行號 + 1)(-U0 只刪不增時新行號是刪除點前一行,刪在開頭是 0)。"""
+     if ln.startswith(b"diff --git "):
+         return None
+     if ln.startswith(b"index "):
+         m = _SS_INDEX_RE.match(ln)
+         if m is None:
+             return None
+         key = (m.group(1).decode("ascii"), m.group(2).decode("ascii"))
+-        if key in out:
++        if key in out or key not in want:
+             return None
+         out[key] = []
+         return out[key]
+     if cur is not None and ln.startswith(b"@@ "):
+         m = _NOTELINES_HUNK_RE.match(ln.decode("ascii", "replace"))
+         if m:
+             n, rn = int(m.group(3)), int(m.group(4) or 1)
+             cur.append((n, n + rn - 1) if rn else (max(1, n), n + 1))
+     return cur
+ 
+@@ -59786,21 +59820,22 @@ def _ss_multiline(repo_root, exe, tmp, files, blobs, hits, deadline, env_edit):
+     做法:先一次算出每個版本「碰到的位置」(_ss_touched);候選(_ss_ml_cands)各寫一份★窗口★到暫存資料夾的 ml 底下——只留碰到的位置前後各
+     _SS_ML_CTX 行、其餘換成空行(_ss_ml_window;同一份內容被幾筆提交用到時取聯集;代碼審 r4 r1、s1:整份交給工具時檔裡既有的單行命中乘上版本數、
+     暫存留整份專案檔),★在暫存資料夾裡用相對路徑 ml 叫★同一支工具的資料夾模式掃一次(參數與環境照提交模式那一套;不給絕對路徑:暫存區的路徑含
+     node_modules 這種工具內建放行的字樣時整批被放行,代碼審 r2 c2);寫檔迴圈每寫一份看一次時間上限。
+     只認多行的命中(延伸過 PEM 單行之後起訖不同),而且範圍要碰到那筆提交碰到的位置(跟窗口同一份,_ss_touched_at;沒動到的既有秘密不重報);
+     提交模式已經報過的同一筆(同提交、同檔、同規則、範圍重疊)不重複。兩種比對都查索引(_ss_spans)。讀檔讀不到(太大)的那幾支不補,由 _ss_fingerprints 照實列。
+     工具逾時、記憶體超過、離開碼不是 0 或專屬碼、輸出有錯誤行、報的檔名對不回去 → raise _SsNotScanned。"""
+     cands = _ss_ml_cands(files, blobs)
+     if not cands:
+         return []
+-    touched = _ss_touched(repo_root, tmp, sorted({c for _p, _o, uses in cands for c, _old in uses}), deadline)
++    touched = _ss_touched(repo_root, tmp, sorted({c for _p, _o, uses in cands for c, _old in uses}), deadline,
++                          {(old, o) for _p, o, uses in cands for _c, old in uses})
+     base = os.path.join(tmp, "ml")
+     os.mkdir(base)
+     where = {}
+     for k, (p, o, uses) in enumerate(cands):
+         if blobs["late"] or _ss_late(deadline):
+             raise _SsNotScanned("補掃改到的檔時時間用完了", timed_out=True)
+         body = blobs["got"][o]
+         n_lines = body.count(b"\n") + 1
+         body = _ss_ml_window(body, [r for _c, old in uses for r in _ss_touched_at(touched, old, o, n_lines)])
+         rel = _ss_ml_rel(k, p)
+@@ -77808,23 +77843,25 @@ def _lens_git(repo_root, *args, quote=False, binary=False, timeout=20, env=None,
+     if data is not None:
+         kw["input"] = data
+     try:
+         if binary:
+             return _sp.run(cmd + list(args), capture_output=True, timeout=timeout, check=False, **kw)
+         return _sp.run(cmd + list(args), capture_output=True, text=True, errors="replace", timeout=timeout, check=False, **kw)
+     except (OSError, ValueError, _sp.TimeoutExpired):
+         return None
+ 
+ 
+-def _lens_full_sha(repo_root, rev, deadline=None):
+-    """rev → 完整 sha 或 None。deadline 見 _lens_git_dl(None 時同 _lens_git)。"""
+-    r = _lens_git_dl(repo_root, "rev-parse", "--verify", "-q", "--end-of-options", f"{rev}^{{commit}}", deadline=deadline)   # 以 - 開頭的輸入不會被當旗標(修正關卡第0步)
++def _lens_full_sha(repo_root, rev, deadline=None, timeout=None):
++    """rev → 完整 sha 或 None。deadline 見 _lens_git_dl(None 時同 _lens_git)。timeout(選填):這一次 git 的上限秒數,給了就照它、不看 deadline
++    (秘密掃描叫工具之前的查詢各帶 _ss_git_each 秒;代碼審 r5 a2:不另內聯一份);不給時行為照舊。"""
++    argv = ("rev-parse", "--verify", "-q", "--end-of-options", f"{rev}^{{commit}}")   # 以 - 開頭的輸入不會被當旗標(修正關卡第0步)
++    r = _lens_git(repo_root, *argv, timeout=timeout) if timeout is not None else _lens_git_dl(repo_root, *argv, deadline=deadline)
+     if r is None or r.returncode != 0:
+         return None
+     sha = r.stdout.strip()
+     return sha if _LENS_SHA_RE.match(sha) else None
+ 
+ 
+ def _range_start_sha(repo_root, rev):
+     """範圍起點字串 → 完整 sha 或 None(Projects/實驗回饋小修第二批_計劃 範圍 4)。先照原本解成提交(真有提交以 4b825dc 開頭時照提交算);
+     解不到、而且轉小寫後是空樹(_EMPTY_TREE_SHA)的完整 40 碼或至少 7 碼的前綴,才回完整的空樹——新專案第一次推送時推送閘印的起點是空樹,
+     choice-points、lint-waive、test-guard 的 --diff 要收同一個字串。終點不走這裡(仍要是提交)。"""

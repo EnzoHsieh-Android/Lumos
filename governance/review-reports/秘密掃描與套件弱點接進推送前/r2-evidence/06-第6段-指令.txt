@@ -1,0 +1,62 @@
+#!/bin/bash
+# 第二輪折入 第 6 段:G3 設定讀哪一版(威a3、邊a3、回a3、正a2)、G4 掛鉤模式的起點(正a5、邊a4)、淺層庫(邊a5)
+W="$1"; . "$(dirname "$0")/common.sh"
+cfgof() { GIT_DIR="$1" git show "$2:.lumos/config.json" 2>/dev/null | tr -d '\n ' || true; }
+say "正a2、回a3:被擋的推送之後,『下一次推送』的基準還是原來那一版"
+O="$W/origin.git"; G init -q --bare -b main "$O"
+L="$W/local"; G clone -q "$O" "$L" 2>/dev/null; mkdir -p "$L/.lumos"
+printf '{"secret_scan": {"gate": "block"}}\n' > "$L/.lumos/config.json"; G -C "$L" add -A; G -C "$L" commit -q -m "enable gate"; G -C "$L" push -q origin HEAD:main 2>/dev/null
+printf '#!/bin/sh\nexit 1\n' > "$L/.git/hooks/pre-push"; chmod +x "$L/.git/hooks/pre-push"   # 模擬這道閘每次都擋
+printf '{"secret_scan": {"gate": "warn"}}\n' > "$L/.lumos/config.json"; printf 'k = "%s"\n' "$(mktok)" > "$L/leak.env"
+G -C "$L" add -A; G -C "$L" commit -q -m "relax to warn and add token"
+for n in 1 2; do
+  G -C "$L" push -q origin HEAD:main >/dev/null 2>&1; echo "第 $n 次推送的離開碼=$? ;遠端舊值那一版的設定=$(cfgof "$O" main) ;被推那一版的設定=$(cfgof "$L/.git" HEAD)"
+done
+echo "遠端 main 前後有沒有動:$(GIT_DIR=$O git rev-list --count main) 筆(一直是 1 筆)"
+rm "$L/.git/hooks/pre-push"
+
+say "威a3、邊a3:主線開閘之前切出去的分支,被推那一版與基準那一版都沒有這個鍵"
+O2="$W/origin2.git"; G init -q --bare -b main "$O2"; L2="$W/local2"; G clone -q "$O2" "$L2" 2>/dev/null
+echo a > "$L2/a.txt"; G -C "$L2" add -A; G -C "$L2" commit -q -m base; G -C "$L2" push -q origin HEAD:main 2>/dev/null
+G -C "$L2" checkout -q -b old-branch; echo w > "$L2/w.txt"; G -C "$L2" add -A; G -C "$L2" commit -q -m "work before gate"; G -C "$L2" push -q origin old-branch 2>/dev/null
+G -C "$L2" tag v-old
+G -C "$L2" checkout -q main; mkdir -p "$L2/.lumos"; printf '{"secret_scan": {"gate": "block"}}\n' > "$L2/.lumos/config.json"; G -C "$L2" add -A; G -C "$L2" commit -q -m "enable gate on main"; G -C "$L2" push -q origin main 2>/dev/null
+G -C "$L2" checkout -q old-branch; printf 'k = "%s"\n' "$(mktok)" > "$L2/leak.env"; G -C "$L2" add -A; G -C "$L2" commit -q -m "token on old branch"
+GD2="$L2/.git"
+echo "被推那一版(old-branch 頂端)的設定:[$(cfgof $GD2 old-branch)]"
+echo "基準那一版(遠端舊值 origin/old-branch)的設定:[$(cfgof $GD2 origin/old-branch)]"
+echo "跟主線的分岔點那一版的設定:[$(cfgof $GD2 "$(GIT_DIR=$GD2 git merge-base old-branch origin/main)")]"
+echo "主線候選 origin/main(本機追蹤版)的設定:[$(cfgof $GD2 origin/main)]"
+echo "refs/remotes/origin/HEAD 指到:[$(GIT_DIR=$GD2 git symbolic-ref -q refs/remotes/origin/HEAD || echo 沒有這個捷徑)](複製空的遠端時不會有;既有的主線候選找法另外會看 main、master 的上游與 origin/main、origin/master)"
+echo "對舊提交打的 tag v-old 那一版的設定:[$(cfgof $GD2 v-old)]"
+echo "這條分支要掃的提交(頂端 --not --remotes=origin):$(GIT_DIR=$GD2 git rev-list --count old-branch --not --remotes=origin) 筆;用新叫法掃:"; printf '  '; NEW2 $GD2 "old-branch --not --remotes=origin" "$W/d.json"
+
+say "正a5、邊a4:強推蓋掉本機沒有的遠端舊提交(遠端舊值本機找不到)"
+OTHER="$W/other"; G clone -q "$O2" "$OTHER" 2>/dev/null; G -C "$OTHER" checkout -q old-branch 2>/dev/null; echo o > "$OTHER/o.txt"; G -C "$OTHER" add -A; G -C "$OTHER" commit -q -m "someone else"; G -C "$OTHER" push -q origin old-branch 2>/dev/null
+RSHA=$(GIT_DIR=$O2 git rev-parse old-branch)
+echo "遠端舊值在本機:$(GIT_DIR=$GD2 git cat-file -e $RSHA 2>/dev/null && echo 找得到 || echo 找不到)"
+echo "兩點範圍 <遠端舊值>..<頂端>:$(GIT_DIR=$GD2 git rev-list --count $RSHA..old-branch 2>&1 | scrub | sed 's/[0-9a-f]\{40\}/<遠端舊值>/' | head -1)"
+echo "集合差 <頂端> --not --remotes=origin(不用遠端舊值):$(GIT_DIR=$GD2 git rev-list --count old-branch --not --remotes=origin) 筆"
+echo "全零的遠端舊值(新分支首推)當起點:$(GIT_DIR=$GD2 git rev-list --count 0000000000000000000000000000000000000000..old-branch 2>&1 | head -1 | cut -c1-80)"
+
+say "邊a5:淺層複製(--depth 1 --branch <tag>)之後加一筆提交"
+SRC="$W/src"; mkdir -p "$SRC"; G -C "$SRC" init -q -b main
+printf 'old1 = "%s"\n' "$(mktok)" > "$SRC/old1.env"; G -C "$SRC" add -A; G -C "$SRC" commit -q -m c1
+printf 'old2 = "%s"\n' "$(mktok)" > "$SRC/old2.env"; G -C "$SRC" add -A; G -C "$SRC" commit -q -m c2; G -C "$SRC" tag v1
+SH="$W/shallow"; G clone -q --depth 1 --branch v1 "file://$SRC" "$SH" 2>/dev/null; GS="$SH/.git"
+G -C "$SH" checkout -q -b work 2>/dev/null; echo new > "$SH/new.txt"; G -C "$SH" add -A; G -C "$SH" commit -q -m mine
+echo "是不是淺層庫:$(GIT_DIR=$GS git rev-parse --is-shallow-repository);遠端追蹤分支:[$(GIT_DIR=$GS git for-each-ref --format='%(refname)' refs/remotes | tr '\n' ' ')];淺層邊界檔有 $(wc -l < "$GS/shallow" | tr -d ' ') 筆"
+echo "集合差算出要掃:$(GIT_DIR=$GS git rev-list --count work --not --remotes=origin) 筆;新叫法掃:"; printf '  '; NEW2 $GS "work --not --remotes=origin" "$W/s.json"; printf '  '; cnt "$W/s.json"
+BND=$(tr '\n' ' ' < "$GS/shallow" | sed 's/ $//')
+echo "把淺層邊界檔列的提交也當成已在遠端(--not --remotes=origin <邊界提交>):$(GIT_DIR=$GS git rev-list --count work --not --remotes=origin $BND) 筆;新叫法掃:"; printf '  '; NEW2 $GS "work --not --remotes=origin $BND" "$W/s2.json"; printf '  '; cnt "$W/s2.json"
+echo "lumos 數(同一組參數)=$(CNT2 $GS "work --not --remotes=origin $BND")"
+
+say "回a2:第一次把 5 個 tag 推去新的空遠端,每個 ref 各自算出的要掃提交"
+M="$W/mig"; mkdir -p "$M"; G -C "$M" init -q -b main
+for i in 1 2 3 4 5 6 7 8; do echo $i > "$M/f$i.txt"; G -C "$M" add -A; G -C "$M" commit -q -m c$i; [ $i -ge 4 ] && G -C "$M" tag t$i; done
+G -C "$M" tag t8b
+G -C "$M" remote add mirror "$W/mirror.git"; G init -q --bare "$W/mirror.git"
+for t in t4 t5 t6 t7 t8 t8b; do printf '%s:%s筆 ' $t "$(GIT_DIR=$M/.git git rev-list --count $t --not --remotes=mirror)"; done; echo
+echo "聯集只有 $(GIT_DIR=$M/.git git rev-list --count --all) 筆;逐 ref 各掃一次合計 $(( 4+5+6+7+8+8 )) 筆"
+echo "把前面掃過的頂端也排除(t5 --not --remotes=mirror t4):$(GIT_DIR=$M/.git git rev-list --count t5 --not --remotes=mirror t4) 筆;t8b 排除 t8:$(GIT_DIR=$M/.git git rev-list --count t8b --not --remotes=mirror t8) 筆"
+G -C "$M" push -q mirror t4 2>/dev/null; echo "推完一個 tag 之後,這個遠端的追蹤分支:[$(GIT_DIR=$M/.git git for-each-ref --format='%(refname)' refs/remotes | tr '\n' ' ')](推 tag 不會產生遠端追蹤分支);t5 仍算出 $(GIT_DIR=$M/.git git rev-list --count t5 --not --remotes=mirror) 筆"
