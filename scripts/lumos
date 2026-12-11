@@ -21225,7 +21225,8 @@ _FINDING_SEAT_SINCE = "2026-11-22T00:00:00+08:00"
 
 
 def _finding_seat_since_key():
-    """生效日的可比鍵:環境變數是純日期(跟其他 *_SINCE 一樣,當台北 00:00)或帶時區的時間就用它,否則用常數。"""
+    """生效日的可比鍵:環境變數是純日期(跟其他 *_SINCE 一樣,當台北 00:00)或帶時區的時間就用它,否則用常數。
+    紀錄時間讀不動時這一條一律照新規則;_codeloop_tier_match_applies 是唯一的例外(拿當下比),原因在 Systems/pitfalls-code-loop 的決策 d10。"""
     v = os.environ.get("LUMOS_FINDING_SEAT_SINCE", "").strip()
     if _DAY_RE.fullmatch(v):
         v += "T00:00:00+08:00"
@@ -81713,9 +81714,115 @@ def _codeloop_ledger_events(text, kinds):
 
 
 def _codeloop_mark_from_event(ev):
-    """治理帳的 pass/skip 事件 → 跟 marker 檔同形的 dict。"""
-    return {"status": ev.get("kind"), "head_sha": ev.get("head_sha"),
-            "note": ev.get("detail"), "ts": ev.get("ts"), "_source": "ledger"}
+    """治理帳的 pass/skip 事件 → 跟 marker 檔同形的 dict。迴圈編號(nodes 第一項)與定錨分級有才帶
+    (Projects/高風險改動要高風險審查留痕_計劃 做法 1);形狀不對的 nodes 當沒有編號,判定那支只吃這一種形狀。"""
+    rec = {"status": ev.get("kind"), "head_sha": ev.get("head_sha"),
+           "note": ev.get("detail"), "ts": ev.get("ts"), "_source": "ledger"}
+    nodes = ev.get("nodes")
+    if isinstance(nodes, list) and nodes and isinstance(nodes[0], str) and nodes[0].strip():
+        rec["loop"] = nodes[0]
+    if "anchor_tier" in ev:
+        rec["anchor_tier"] = ev["anchor_tier"]
+    return rec
+
+
+# ── 高風險改動要高風險審查留痕(Projects/高風險改動要高風險審查留痕_計劃)────────────────
+# 分級 high 時,通過紀錄要帶迴圈編號、而且那個迴圈的定錨分級剛好是 high;skip 照舊算數。定錨分級在記通過那一刻抄進紀錄,
+# 推送閘只比紀錄欄位、不讀審查帳(消費專案的審查帳不進版控,讀它本機與 CI 會判得不一樣)。
+# 生效日比的是紀錄的 ts(被記通過那個提交的提交時間);環境變數可覆寫,設成遠期就是停用開關(推送閘比對與記通過的兩種拒絕一起停)。
+_CODELOOP_TIER_MATCH_SINCE = "2026-12-13T00:00:00+08:00"
+_CODELOOP_NO_RECORD_REASON = "tier=high 且無留痕(尚未跑 code-loop pass/skip)"
+_CODELOOP_TIER_REASON_HEAD = "tier=high 且"    # 推送前掛鉤靠這串字記逃逸帳(_PREPUSH_ESCAPE_MARKERS 第二項;t_codeloop_tier_reasons_keep_escape_prefix 盯)
+_CODELOOP_TIER_DEFER_SAY = ("提醒:環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE 把高風險審查等級比對的生效日推遲了,"
+                            "照常數這筆本來不算數;不是刻意設的就 unset 它")
+_CODELOOP_TIER_ENV_BAD_SAY = ("提醒:環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE 的值讀不動,照內建的生效日判"
+                              "(要寫成 YYYY-MM-DD,或帶時區的時間,例 2099-01-01T00:00:00+08:00)")
+
+
+def _codeloop_tier_env_key():
+    """環境變數 LUMOS_CODELOOP_TIER_MATCH_SINCE 只在這裡讀 → (可比鍵或 None, 有設但讀不動)。
+    純日期當台北 00:00、帶時區的時間照原樣;取值與「值讀不動」提醒都問這一支,兩邊不會各判各的
+    (日曆上沒有的日期如 2099-02-30 長得像純日期、補上時間後才讀不動;代碼審 r2 y1)。"""
+    v = os.environ.get("LUMOS_CODELOOP_TIER_MATCH_SINCE", "").strip()
+    if not v:
+        return None, False
+    k = _loop_ts_key(v + "T00:00:00+08:00" if _DAY_RE.fullmatch(v) else v)
+    return k, k is None
+
+
+def _codeloop_tier_match_since_key():
+    """生效日的可比鍵:環境變數讀得動就用它,否則用常數(同 _finding_seat_since_key)。"""
+    k = _codeloop_tier_env_key()[0]
+    return k if k is not None else _loop_ts_key(_CODELOOP_TIER_MATCH_SINCE)
+
+
+def _codeloop_tier_match_applies(ts):
+    """這個時間的紀錄適不適用新規則 → (適用, 照常數本來適用、是環境變數推遲才不適用)。
+    時間讀不動(空、缺、不是字串、沒帶時區)拿判定當下的時間比:現在已過生效日就往擋的方向判,環境變數設遠期時這類紀錄也一起停
+    (兩條先例是讀不動一律照新規則;這份有「開關一設所有地方一起停」的回退要求,照先例寫壞時間的紀錄會關不掉)。"""
+    import time as _t
+    k = _loop_ts_key(ts) if isinstance(ts, str) else None
+    if k is None:
+        k = _t.time()
+    since, const = _codeloop_tier_match_since_key(), _loop_ts_key(_CODELOOP_TIER_MATCH_SINCE)
+    return k >= since, (k < since and k >= const)
+
+
+def _codeloop_high_loop_step(loop):
+    """叫人另開 high 迴圈的那一句:迴圈的分級第一筆定下就不能換,所以用新編號(原編號加 -high)。"""
+    return (f"lumos loop next {_rf_qloop(_out_clean(str(loop)) + '-high')} --tier high --orchestrator <claude|codex> 開 high 迴圈審過再記通過"
+            "(這個編號已經用過就換一個沒用過的)")
+
+
+def _codeloop_tier_reason(rec):
+    """一筆通過紀錄拿不出「這是 high 審查」的證據時的原因句;拿得出回 None。欄位長得不對一律往拿不出判,不丟例外。
+    每一句都以 _CODELOOP_TIER_REASON_HEAD 開頭;嵌進去的外來值過 _out_clean(會把掛鉤認的兩串字拆開)。"""
+    loop, at = rec.get("loop"), rec.get("anchor_tier")
+    loop = loop.strip() if isinstance(loop, str) else ""
+    H = _CODELOOP_TIER_REASON_HEAD
+    repass = 'lumos code-loop pass --loop {} --note "<審了什麼>"'
+    if not loop:
+        return (f"{H}這筆通過紀錄沒帶審查迴圈——已經用 high 迴圈審過(舊版工具記的通過不帶編號)就更新工具後重跑 {repass.format('<編號>')};"
+                f"還沒審就 lumos loop next <編號> --tier high --orchestrator <claude|codex> 開 high 迴圈審過再記通過;不審走 {_CODELOOP_SKIP_CMD}")
+    q = _rf_qloop(_out_clean(loop))
+    if not (isinstance(at, str) and at):
+        return (f"{H}這筆紀錄沒記審查等級(迴圈 {q};舊版工具寫的,或迴圈帳上沒記分級)——更新工具後重跑 {repass.format(q)};"
+                "重記被拒就照它印的指令開新迴圈")
+    if at != "high":
+        return f"{H}通過紀錄的審查迴圈 {q} 定錨分級是 {_out_clean(at, 40)},不是 high——{_codeloop_high_loop_step(loop)};不審走 {_CODELOOP_SKIP_CMD}"
+    return None
+
+
+def _codeloop_record_tier_ok(rec, tier):
+    """分級 high 時這筆紀錄(marker 同形)算不算數 → (算數, 不算數的原因句或 None, 是不是靠環境變數推遲生效日才算數)。只算不印、不記事件。"""
+    if tier != "high" or rec.get("status") != "passed":
+        return True, None, False
+    why = _codeloop_tier_reason(rec)
+    if why is None:
+        return True, None, False
+    applies, deferred = _codeloop_tier_match_applies(rec.get("ts"))
+    return (False, why, False) if applies else (True, None, deferred)
+
+
+def _codeloop_tier_deferred_mark(repo_root, head_sha, branch):
+    """被認的紀錄是靠推遲才算數:立旗標(印字由 code-loop check 那一層印到 stderr),事件交給 _codeloop_tier_deferred_event 寫。一次檢查最多走到一次。"""
+    _codeloop_guard_verdict.last_tier_deferred = True
+    _codeloop_tier_deferred_event(repo_root, head_sha, branch)
+
+
+def _codeloop_tier_deferred_event(repo_root, head_sha, branch):
+    """生效日被環境變數推遲而放行的那一筆事件(推送檢查認紀錄與記通過共用這一處;不去重,每次放行各一筆)。"""
+    _gate_event_or_warn(repo_root, "code-loop", "warned",
+                        f"tier-match-since-overridden branch={_esc_clean(str(branch), 80)} sha={str(head_sha)[:8]} id={uuid.uuid4().hex[:8]}",
+                        head_sha=head_sha, ref=branch)
+
+
+def _codeloop_tier_env_warn():
+    """環境變數有設、但讀不動(不是真的日期、也不是帶時區的時間):照常數判,並往 stderr 印一行提醒。
+    退回常數是照 _finding_seat_since_key 的先例;多印這一行是因為這個變數是應急停用開關,寫壞了以為關掉、其實沒關(代碼審 r1 z4)。
+    讀不讀得動問 _codeloop_tier_env_key,跟取值同一個判法。"""
+    if _codeloop_tier_env_key()[1]:
+        print(_CODELOOP_TIER_ENV_BAD_SAY, file=sys.stderr)
 
 
 def _codeloop_disp_from_event(ev):
@@ -81789,18 +81896,22 @@ def _codeloop_print_dirty_bookkeeping(repo_root, status):
     print(f"    git commit -m '{msg}' -- {quoted}")
 
 
-def _codeloop_write(repo_root, branch, status, note, head_sha, ts):
-    """寫 governance/code-loop/<branch>.json。"""
+def _codeloop_write(repo_root, branch, status, note, head_sha, ts, loop=None, anchor_tier=None):
+    """寫 governance/code-loop/<branch>.json。loop、anchor_tier 有值才寫(沒值省略,檔案跟原本一樣)。"""
     import json
     safe = _codeloop_branch_filename(branch)
     d = Path(repo_root) / "governance" / "code-loop"
     d.mkdir(parents=True, exist_ok=True)
     rec = {"head_sha": head_sha, "status": status, "note": note, "ts": ts}
+    if loop:
+        rec["loop"] = loop
+        if anchor_tier:
+            rec["anchor_tier"] = anchor_tier
     (d / f"{safe}.json").write_text(
         json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def _codeloop_gov_log(repo_root, branch, status, note, head_sha, ts, loop=None):
+def _codeloop_gov_log(repo_root, branch, status, note, head_sha, ts, loop=None, anchor_tier=None):
     """把 code-loop 事件 append 到 docs/.governance-log.jsonl(同 bypass-log 哲學)。
     vault 找不到 / 非 git repo → 靜默跳過。loop 給了就寫進 nodes(只有驗過判定或輕量放行的 pass 會給)。"""
     import json
@@ -81820,6 +81931,8 @@ def _codeloop_gov_log(repo_root, branch, status, note, head_sha, ts, loop=None):
             "hard": False, "nodes": [loop] if loop else [],
             "detail": note, "branch": branch, "head_sha": head_sha,
         }
+        if loop and anchor_tier:      # 沒值省略:沒帶迴圈的事件位元組跟原本一樣
+            event["anchor_tier"] = anchor_tier
         line = json.dumps(event, ensure_ascii=False) + "\n"
         if _ledger_tail_needs_newline(path):   # 同 _codeloop_gov_append:帳尾沒換行先補(代碼審 code-android情境題盲判 r3 通才 F1 同族)
             line = "\n" + line
@@ -81989,39 +82102,65 @@ def _codeloop_pass_check_verdict(repo_root, loop, rows, raws, verdict):
                          f"都不適用就走 {_CODELOOP_SKIP_CMD}"), None
 
 
-def _codeloop_pass_verify(repo_root, loop):
-    """pass 寫入前的判定 → (擋下或 None, 要寫進 nodes 的編號或 None, 放行時多印的一句或 None)。"""
+def _codeloop_pass_high_needs_loop(repo_root, loop):
+    """分級 high、這個工作目錄沒有審查帳:不能直接記通過(審查帳在消費專案不進版控,新工作目錄就是沒有帳;不擋的話 high 的改動
+    在這裡不用審就記得了通過)。專案連知識庫都沒有時開不了迴圈,出口只給 skip。"""
+    why, care = "這段改動分級是 high,這個工作目錄沒有審查帳,不能直接記通過", "high 的改動要有 high 編制的審查紀錄,沒有審查帳就驗不了"
+    if _vault_in(Path(repo_root)) is None:
+        return _codeloop_refusal("high-needs-loop", why + ";這個專案沒有知識庫,開不了審查迴圈", care, f"不審走 {_CODELOOP_SKIP_CMD}")
+    q = _rf_qloop(_out_clean(str(loop))) if loop else "<編號>"
+    return _codeloop_refusal(
+        "high-needs-loop", why, care,
+        f'審查是在別的工作目錄做的:回那個目錄跑 lumos code-loop pass --loop {q} --note "<審了什麼>",並從那個目錄推送(審查帳與通過紀錄都在那裡)',
+        "還沒審:lumos loop next <編號> --tier high --orchestrator <claude|codex> 開 high 迴圈審過再記通過",
+        f"不審走 {_CODELOOP_SKIP_CMD}")
+
+
+def _codeloop_pass_verify(repo_root, loop, tier=None, ts=None):
+    """pass 寫入前的判定 → (擋下或 None, 要寫進 nodes 的編號或 None, 放行時多印的一句或 None, 這個迴圈的定錨分級或 None)。
+    tier 是這段改動算出來的分級、ts 是即將寫進紀錄的時間:分級 high 而且這個時間適用新規則時多擋兩種(沒有審查帳、迴圈定錨不是 high)。"""
+    high_on = tier == "high" and _codeloop_tier_match_applies(ts)[0]
     ledger = Path(repo_root) / "docs" / ".canary-log.jsonl"
     if not os.path.lexists(ledger):        # vault-free 專案的相容邊界:沒有帳就沒有東西可驗,nodes 不寫,非空才代表驗過
-        return None, None, "這個專案沒有審查帳,沒有驗"
+        if high_on:
+            return _codeloop_pass_high_needs_loop(repo_root, loop), None, None, None
+        return None, None, "這個專案沒有審查帳,沒有驗", None
     refused = _codeloop_pass_precheck(loop)
     if refused:
-        return refused, None, None
+        return refused, None, None, None
     rows, raws, refused = _codeloop_pass_rows(ledger, loop)
     if refused:
-        return refused, None, None
+        return refused, None, None, None
+    anchor = _loop_anchor_tier(rows)
+    anchor = anchor if isinstance(anchor, str) and anchor else None
+    if high_on and anchor != "high":       # 排在輕量形狀之前:那邊的擋下會叫人開 standard 迴圈,在 high 的改動上照做又會被這條拒絕
+        return _codeloop_refusal(
+            "tier-mismatch", f"這段改動分級是 high,迴圈 {_rf_qloop(loop)} 的定錨分級是 {_out_clean(anchor, 40) if anchor else '沒有記'},不是 high",
+            "high 的改動要用 high 編制審(五個審查角度加資安席),別的等級開的迴圈不算",
+            _codeloop_high_loop_step(loop), f"不審走 {_CODELOOP_SKIP_CMD}"), None, None, None
     refused, light = _codeloop_pass_shape(rows, loop)
     if refused or light:
-        return refused, None if refused else loop, None
+        return refused, None if refused else loop, None, None if refused else anchor
     verdict, refused = _codeloop_pass_read_verdict(repo_root, loop, rows)
     if refused:
-        return refused, None, None
+        return refused, None, None, None
     refused, say = _codeloop_pass_check_verdict(repo_root, loop, rows, raws, verdict)
-    return refused, None if refused else loop, say
+    return refused, None if refused else loop, say, None if refused else anchor
 
 
 def _codeloop_pass_mech(repo_root, head_sha, branch):
-    """code-loop pass 記通過之前先跑新增告警與表態兩道(Projects/Android寫法寫完當下自動檢查_計劃 範圍 2)→ 放不放行。
+    """code-loop pass 記通過之前先跑新增告警與表態兩道(Projects/Android寫法寫完當下自動檢查_計劃 範圍 2)→ (放不放行, 這段改動的分級)。
     判法是推送檢查那支判定函式的收集模式加「只跑兩道」(mech_only),範圍跟 code-loop check 不帶 --diff 時相同(分岔點..HEAD)。
     擋下:每道印推送前同一段擋下訊息,再印 pass 自己的出口;治理帳記一筆 code-loop-pass 擋下(撤除條件數這個)。
     分岔點等於 HEAD、算不出分岔點、工具沒裝的放行與記帳都由判定函式照推送檢查的規則處理,這裡不另判。"""
     v = _codeloop_guard_verdict(repo_root, keep_going=True, mech_only=True)
+    tier = v.get("tier")      # 這段改動的分級(沒判到是空值或 unknown);交給留痕驗證比迴圈的定錨分級,不另算一次
     if v.get("not_judged"):
         # 一個遠端都沒有:兩道不判、照常記通過,原因句印出來(這條在沒有遠端的 repo 每次都走到,不像「判不了」是偶發;範圍 1)
         print(v.get("reason", ""), file=sys.stderr)
-        return True
+        return True, tier
     if not v.get("blocked"):
-        return True
+        return True, tier
     blocks = v.get("blocks") or []     # 收集模式擋下時一定帶 blocks(_codeloop_kg_finish)
     dv = v.get("dispositions") or getattr(_codeloop_guard_verdict, "last_dispositions", None)
     for b in blocks:
@@ -82035,7 +82174,7 @@ def _codeloop_pass_mech(repo_root, head_sha, branch):
     kinds = [b.get("reason_kind") or "?" for b in blocks]
     _gate_event_or_warn(repo_root, "code-loop-pass", "blocked", "；".join(str(b.get("reason", ""))[:120] for b in blocks)[:300],
                         hard=True, head_sha=head_sha, ref=branch, extra={"blocks": kinds})
-    return False
+    return False, tier
 
 
 def _codeloop_pass_choice(repo_root, head_sha, branch):
@@ -82075,23 +82214,30 @@ def _codeloop_pass_choice(repo_root, head_sha, branch):
     return False
 
 
-def _codeloop_pass_gate(repo_root, loop, head_sha, branch):
-    """跑判定、印訊息、擋下就落帳 → (放不放行, 要寫進 nodes 的編號或 None)。
-    ★機械檢查排在留痕驗證之前★:驗證那支有「沒有審查帳」與 light 兩條提早返回,排在後面會被它們跳過。"""
-    if not _codeloop_pass_mech(repo_root, head_sha, branch):
-        return False, None
+def _codeloop_pass_gate(repo_root, loop, head_sha, branch, ts=None):
+    """跑判定、印訊息、擋下就落帳 → (放不放行, 要寫進 nodes 的編號或 None, 這個迴圈的定錨分級或 None)。
+    ★機械檢查排在留痕驗證之前★:驗證那支有「沒有審查帳」與 light 兩條提早返回,排在後面會被它們跳過。
+    ts 是即將寫進紀錄的時間(沒給就照記通過那個分支的取法自己取),拿來判高風險審查等級比對生不生效。"""
+    ok, tier = _codeloop_pass_mech(repo_root, head_sha, branch)
+    if not ok:
+        return False, None, None
     if not _codeloop_pass_choice(repo_root, head_sha, branch):   # 選擇點預判,排在那兩道之後、留痕驗證之前(代碼審通過前自動跑選擇點_計劃)
-        return False, None
-    refused, node, say = _codeloop_pass_verify(repo_root, loop)
+        return False, None, None
+    ts = ts if ts is not None else _codeloop_git_ts(repo_root)
+    refused, node, say, anchor = _codeloop_pass_verify(repo_root, loop, tier, ts)
     if refused:
         code, lines = refused
         print("\n".join(lines), file=sys.stderr)
         _gate_event_or_warn(repo_root, "code-loop", "blocked", f"pass-refused:{code} loop={_esc_clean(str(loop or '-'), 200)}",
                             hard=True, head_sha=head_sha, ref=branch)
-        return False, None
+        return False, None, None
+    if tier == "high" and anchor != "high" and _codeloop_tier_match_applies(ts)[1]:
+        # 照常數這次記通過本來會被拒絕,是環境變數把生效日推遲才放行:不靜默
+        print(_CODELOOP_TIER_DEFER_SAY, file=sys.stderr)
+        _codeloop_tier_deferred_event(repo_root, head_sha, branch)
     if say:
         print(f"  {say}")
-    return True, node
+    return True, node, anchor
 
 
 # ── 受波及合約測試真跑閘(Projects/受波及合約測試真跑閘_計劃;design-loop bound-tests-gate-c r1 PASS)────
@@ -84070,9 +84216,53 @@ def _merge_side_ledger_cached(cache):
     return cache.get("ledger")
 
 
-def _codeloop_merge_side_record(repo_root, p1, p2, kinds, deadline, cache=None):
+def _codeloop_merge_side_earlier_high(repo_root, p1, cands, skip_ev, deadline):
+    """補足規則:候選裡有沒有一筆較早的 high 審查(通過、帶迴圈編號、定錨剛好 high),而且紀錄的提交是那一側自己的(不在主線上:
+    不是第一個母的祖先,也不等於它)。回 (事件或 None, 判不完的原因或 None)。不要求「之後只動簿記檔」:它證明的是這個分支的
+    高風險改動有人用 high 編制審過,之後的改動由最新那筆有效紀錄負責。視窗伸得進主線歷史,不限定的話主線上任何舊的 high 紀錄都能補。"""
+    for ev in reversed(cands):
+        if ev is skip_ev or ev.get("kind") != "passed" or _codeloop_tier_reason(_codeloop_mark_from_event(ev)) is not None:
+            continue
+        left = _merge_side_left(deadline)
+        a = _lens_git(repo_root, "merge-base", "--is-ancestor", ev["head_sha"], p1, timeout=left) if left else None
+        if a is None or a.returncode not in (0, 1):
+            return None, "時間不夠(或 git 出錯)判不完合進來那一側較早的 high 審查紀錄"
+        if a.returncode == 1:
+            return ev, None
+    return None, None
+
+
+def _codeloop_merge_side_cand_valid(repo_root, p1, rec, p2, deadline):
+    """合進來那一側的一筆候選紀錄版本上算不算數:紀錄那個提交包含第一個母、而且之後到第二個母只動簿記檔 → True/False;時間不夠 → None。"""
+    left = _merge_side_left(deadline)
+    a = _lens_git(repo_root, "merge-base", "--is-ancestor", p1, rec, timeout=left) if left else None
+    if a is None:
+        return None
+    if a.returncode != 0:
+        return False    # 紀錄審的版本不包含現在的主線(主線舊紀錄、或分支跟上主線前的紀錄)
+    left = _merge_side_left(deadline)
+    if left is None:
+        return None
+    return bool(_codeloop_record_valid_ex(repo_root, rec, p2, timeout=left)[0])
+
+
+def _codeloop_merge_side_tier_pick(ev, tier, tier_bad):
+    """版本有效的候選再比分級 → (認這筆的事件或 None, 目前最新一筆「版本有效、只差分級」的 (事件, 原因句) 或 None)。
+    tier 沒給(表態那一關)直接認;靠環境變數推遲才算數的事件帶 _tier_deferred。"""
+    if tier is None:
+        return ev, tier_bad
+    tok, twhy, tdef = _codeloop_record_tier_ok(_codeloop_mark_from_event(ev), tier)
+    if tok:
+        return (dict(ev, _tier_deferred=True) if tdef else ev), tier_bad
+    return None, tier_bad if tier_bad is not None else (ev, twhy)
+
+
+def _codeloop_merge_side_record(repo_root, p1, p2, kinds, deadline, cache=None, tier=None):
     """在第二個母那棵樹的治理帳裡,找 head_sha 落在第二個母往回第一母鏈 _MERGE_SIDE_WINDOW 個提交內、紀錄那個提交
-    包含第一個母、而且對第二個母有效的事件(不看分支名)。回 (事件, None) 或 (None, 為什麼找不到)。"""
+    包含第一個母、而且對第二個母有效的事件(不看分支名)。回 (事件, None) 或 (None, 為什麼找不到)。
+    tier 只有認通過紀錄的呼叫端傳(表態不傳,行為不變):分級 high 時有效的候選還要過 _codeloop_record_tier_ok,不算數就繼續試較舊的;
+    都不算數但有「版本有效、只差分級」的候選時,那一側自己的提交上有較早的 high 審查就認最新那筆有效的(補足規則,事件帶 _tier_supplement);
+    沒有就回最新那筆的分級原因句。靠環境變數推遲才算數的事件帶 _tier_deferred。"""
     cache = {} if cache is None else cache
     left = _merge_side_left(deadline)
     r = _lens_git(repo_root, "rev-list", "--first-parent", "-n", str(_MERGE_SIDE_WINDOW), p2, timeout=left) if left else None
@@ -84083,24 +84273,23 @@ def _codeloop_merge_side_record(repo_root, p1, p2, kinds, deadline, cache=None):
     if text is None:
         return None, why
     cands = [ev for ev in _codeloop_ledger_events(text, kinds) if ev["head_sha"] in window]
+    tier_bad = None
     for ev in reversed(cands):
-        rec = ev["head_sha"]
-        left = _merge_side_left(deadline)
-        a = _lens_git(repo_root, "merge-base", "--is-ancestor", p1, rec, timeout=left) if left else None
-        if a is None:
+        valid = _codeloop_merge_side_cand_valid(repo_root, p1, ev["head_sha"], p2, deadline)
+        if valid is None:
             return None, "時間不夠判不完合進來那一側的紀錄"
-        if a.returncode != 0:
-            continue    # 紀錄審的版本不包含現在的主線(主線舊紀錄、或分支跟上主線前的紀錄)
-        left = _merge_side_left(deadline)
-        if left is None:
-            return None, "時間不夠判不完合進來那一側的紀錄"
-        ok, _why, _unsure = _codeloop_record_valid_ex(repo_root, rec, p2, timeout=left)
-        if ok:
-            return ev, None
+        if not valid:
+            continue
+        hit, tier_bad = _codeloop_merge_side_tier_pick(ev, tier, tier_bad)
+        if hit is not None:
+            return hit, None
+    if tier_bad is not None:
+        early, why = _codeloop_merge_side_earlier_high(repo_root, p1, cands, tier_bad[0], deadline)
+        return (dict(tier_bad[0], _tier_supplement=early), None) if early is not None else (None, why or tier_bad[1])
     return None, f"合進來那一側 {p2[:8]} 沒有包含主線頂端、而且之後只動簿記檔的紀錄"
 
 
-def _codeloop_merge_side_lookup(repo_root, marker_sha, raw_range, kinds, cache):
+def _codeloop_merge_side_lookup(repo_root, marker_sha, raw_range, kinds, cache, tier=None):
     """審查與表態兩關共用:回 (事件, None) 或 (None, 為什麼不認;不適用時為 None)。
     ★每次呼叫自己一個 _DISP_BUDGET 期限★(代碼審 r1 併發、整合、架構、回滾四席:共用一個期限時前一關吃光,後一關一律多擋);
     合併提交的判斷與帳本全文在同一次判定裡只算一次(cache)。★任何例外都收成判不了、不認★(代碼審 r1 三席實測:
@@ -84113,19 +84302,26 @@ def _codeloop_merge_side_lookup(repo_root, marker_sha, raw_range, kinds, cache):
         side, why = cache["side"]
         if side is None:
             return None, why
-        return _codeloop_merge_side_record(repo_root, side[0], side[1], kinds, deadline, cache)
+        return _codeloop_merge_side_record(repo_root, side[0], side[1], kinds, deadline, cache, tier=tier)
     except Exception as ex:
         return None, f"判不了合進來那一側({ex.__class__.__name__}),不認"
 
 
 def _codeloop_merge_side_pass(repo_root, marker_sha, raw_range, cache, tier):
     """審查那關:認到合進來那一側的 pass/skip 就回放行 dict;認不到回 (None, 為什麼或 None)。"""
-    ev, why = _codeloop_merge_side_lookup(repo_root, marker_sha, raw_range, _CODELOOP_MARK_KINDS, cache)
+    ev, why = _codeloop_merge_side_lookup(repo_root, marker_sha, raw_range, _CODELOOP_MARK_KINDS, cache, tier=tier)
     if ev is None:
         return None, why
+    if ev.get("_tier_deferred"):
+        _codeloop_tier_deferred_mark(repo_root, marker_sha, ev.get("branch"))
+    sup = ev.get("_tier_supplement")
+    more = ""
+    if sup:      # 補足規則:講清楚分級是哪一筆補的
+        _sl = _codeloop_mark_from_event(sup).get("loop", "")
+        more = f";分級由這一側較早那筆 high 審查補足(迴圈 {_rf_qloop(_out_clean(_sl))}@{sup['head_sha'][:8]})"
     return {"blocked": False, "tier": tier,
             "reason": (f"有效留痕(合併提交:合進來那一側的留痕({_esc_clean(ev['kind'], 20)}@{ev['head_sha'][:8]},"
-                       f"分支 {_esc_clean(ev.get('branch'), 80)}))")}, None
+                       f"分支 {_esc_clean(ev.get('branch'), 80)}){more})")}, None
 
 def _codeloop_record_valid(repo_root, rec_sha, marker_sha):
     """留痕座標有效性(pass/skip 與表態共用同一套):同 sha;或 rec_sha 是 marker_sha 的祖先且中間只動簿記檔
@@ -93564,6 +93760,7 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
     _codeloop_guard_verdict.last_security = None
     _codeloop_guard_verdict.last_e2e = None
     _codeloop_guard_verdict.last_unseen = None
+    _codeloop_guard_verdict.last_tier_deferred = None
     marker_sha = at_sha or _codeloop_git_head(repo_root)
     marker_branch = branch or _codeloop_git_branch(repo_root)
     raw_range = diff_range        # 改寫全零起點之前的原值:合併提交認合進來那一側要拿它比第一個母
@@ -93731,7 +93928,11 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
     if rec is not None:
         rec_sha = rec.get("head_sha", "")
         rec_status = rec.get("status", "")
-        if rec_sha == marker_sha and rec_status in ("passed", "skipped"):
+        # 分級 high 時紀錄還要拿得出 high 審查的證據(Projects/高風險改動要高風險審查留痕_計劃);同版、追尾豁免、合併那一側三處同一支判定
+        _tok, _twhy, _tdef = _codeloop_record_tier_ok(rec, tier)
+        if rec_sha == marker_sha and rec_status in ("passed", "skipped") and _tok:
+            if _tdef:
+                _codeloop_tier_deferred_mark(repo_root, marker_sha, marker_branch)
             _src = "治理帳" if rec.get("_source") == "ledger" else "marker"
             return _fin({"blocked": False, "reason": f"有效留痕({rec_status}@{marker_sha[:8]},來源 {_src})", "tier": tier})
         # 簿記白名單豁免([[Issues/code-loop-pass自失效追尾]] 2026-08-04):pass 自己會往
@@ -93739,17 +93940,23 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
         # HEAD 前進 → pass 自失效 → 追尾。豁免=留痕 sha 之後的 commit ★只動簿記檔★
         # 且留痕 sha 是目標 sha 的★祖先★(改寫史拒認)→ 留痕仍有效。
         # 「HEAD 移動→作廢」的原意=pass 不得蓋到新★代碼★——任何非白名單檔一動照樣失效。
-        _vwhy = None
+        _vwhy, _ver_ok = None, False
         if rec_sha and rec_sha != marker_sha and rec_status in ("passed", "skipped"):
             # 祖先+簿記豁免走跟表態同一支 _codeloop_record_valid(r1 架構對齊席 f1:原本兩段逐字相同各自維護)
             _vok, _vwhy = _codeloop_record_valid(repo_root, rec_sha, marker_sha)
-            if _vok:
+            if _vok and not _tok:
+                _ver_ok = True    # 版本有效、只差分級:下面用分級那一句,不講留痕過時
+            elif _vok:
+                if _tdef:
+                    _codeloop_tier_deferred_mark(repo_root, marker_sha, marker_branch)
                 _src = "治理帳" if rec.get("_source") == "ledger" else "marker"
                 return _fin({"blocked": False,
                              "reason": f"有效留痕({rec_status}@{rec_sha[:8]},來源 {_src}+{_vwhy})",
                              "tier": tier})
-        # 留痕存在但 sha 不符或狀態不對
-        if rec_sha != marker_sha:
+        # 留痕存在但 sha 不符或狀態不對;版本對(同版或追尾豁免)而分級不算數時用分級那一句
+        if not _tok and (rec_sha == marker_sha or _ver_ok):
+            reason = _twhy
+        elif rec_sha != marker_sha:
             # ★把判有效性那支講的原因接過來★(2026-09-22 代碼審 r1 架構席):這條是推送前真正會擋的路,
             # 原本只印固定的「非純簿記增量」——壓過提交的時候那句話根本是錯的,而重來的指令也沒印出來。
             reason = (f"tier=high 且留痕過時:{_vwhy}" if _vwhy else
@@ -93759,8 +93966,7 @@ def _codeloop_guard_verdict(repo_root, diff_range=None, at_sha=None, branch=None
         return _fin(_codeloop_review_block(repo_root, marker_sha, merge_range, merge_cache, tier, reason))
 
     # 5. 無留痕
-    return _fin(_codeloop_review_block(repo_root, marker_sha, merge_range, merge_cache, tier,
-                                       "tier=high 且無留痕(尚未跑 code-loop pass/skip)"))
+    return _fin(_codeloop_review_block(repo_root, marker_sha, merge_range, merge_cache, tier, _CODELOOP_NO_RECORD_REASON))
 
 
 def _codeloop_e2e_step(repo_root, marker_sha, marker_branch, raw_range):
@@ -93949,7 +94155,10 @@ def _codeloop_review_block(repo_root, marker_sha, raw_range, merge_cache, tier, 
     ok_v, why = _codeloop_merge_side_pass(repo_root, marker_sha, raw_range, merge_cache, tier)
     if ok_v:
         return ok_v
-    reason = f"{reason};{why}" if why else reason
+    if why and why.startswith(_CODELOOP_TIER_REASON_HEAD) and reason == _CODELOOP_NO_RECORD_REASON:
+        reason = why      # 目標分支沒有紀錄、合進來那一側有紀錄但分級不算數:只講分級那一句(接在「無留痕」後面會前後矛盾)
+    else:
+        reason = f"{reason};{why}" if why else reason
     if _codeloop_marker_skipped(repo_root, reason, marker_sha):
         return {"blocked": False, "reason": "留痕要求被 env 跳過(合約測試閘照跑)", "tier": tier}
     return {"blocked": True, "reason": reason, "tier": tier, "reason_kind": "review"}
@@ -94316,13 +94525,14 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
 
     if subcmd in ("pass", "skip"):
         status = "passed" if subcmd == "pass" else "skipped"
-        node = None
+        node = anchor = None
         if subcmd == "pass":
-            ok, node = _codeloop_pass_gate(repo_root, loop, head_sha, branch)
+            _codeloop_tier_env_warn()
+            ok, node, anchor = _codeloop_pass_gate(repo_root, loop, head_sha, branch, ts=ts)
             if not ok:
                 return 2
-        _codeloop_write(repo_root, branch, status, note or "", head_sha, ts)
-        _codeloop_gov_log(repo_root, branch, status, note or "", head_sha, ts, loop=node)
+        _codeloop_write(repo_root, branch, status, note or "", head_sha, ts, loop=node, anchor_tier=anchor)
+        _codeloop_gov_log(repo_root, branch, status, note or "", head_sha, ts, loop=node, anchor_tier=anchor)
         label = "✅" if status == "passed" else "⏭"
         what = "審查通過,已留痕" if status == "passed" else "刻意跳過審查,已留痕"
         print(f"{label} code-loop {status}:{what}(分支 {branch},版本 {head_sha[:8]})" + (f"——{note}" if note else ""))
@@ -94359,6 +94569,9 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
         blocked = verdict["blocked"]
         reason = verdict["reason"]
         tier = verdict["tier"]
+        if getattr(_codeloop_guard_verdict, "last_tier_deferred", None):   # 被認的紀錄是靠推遲生效日才算數:印到 stderr(--json 的 stdout 不受影響)
+            print(_CODELOOP_TIER_DEFER_SAY, file=sys.stderr)
+        _codeloop_tier_env_warn()
         _kinds = [b.get("reason_kind") or "?" for b in verdict.get("blocks") or []] if keep_going else []
         # 合約測試狀態那幾句照「合約測試有沒有記成擋下」選(keep_going);不帶時照舊看整體 blocked,輸出一字不變
         _bt_blk = ("bound_tests" in _kinds) if keep_going else blocked
