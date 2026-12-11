@@ -192855,6 +192855,15 @@ def _dh_manifest(ns=None, kind="Deployment", name="order-worker"):
     return f"apiVersion: apps/v1\nkind: {kind}\nmetadata:\n{meta}spec:\n  replicas: 1\n"
 
 
+
+# 量單一次鉤子的記憶體高點用:這支小程序只開鉤子一個子程序,所以它的「子程序歷來最高」就是這次鉤子的
+_DH_RSS_WRAP = ("import resource, subprocess, sys\n"
+                "r = subprocess.run(sys.argv[1:], stdin=sys.stdin.buffer)\n"
+                "sys.stderr.buffer.write(b'\\nLUMOS-TEST-RSS=%d\\n' % resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n"
+                "sys.stderr.flush()\n"
+                "sys.exit(r.returncode)\n")
+
+
 class _DhLab:
     """鉤子測試場地:一個真的 git repo(消費專案)、假家目錄、假 kubectl 與假 lumos;用完 close()。"""
 
@@ -192892,14 +192901,21 @@ class _DhLab:
         return {"hook_event_name": event, "tool_name": "Bash", "tool_input": {"command": command},
                 "cwd": str(cwd or self.repo), "session_id": sid or f"s{self.n}", "tool_response": {"stdout": ""}}
 
-    def fire(self, command, budget=None, **kw):
-        """跑一次鉤子。回 (結束碼, 輸出, 這個會談的待驗收清單)。"""
+    def fire(self, command, budget=None, rss=False, **kw):
+        """跑一次鉤子。回 (結束碼, 輸出, 這個會談的待驗收清單)。rss=True 時另把這次鉤子的記憶體高點記在 last_rss(平台原始單位,量不到是 None)。"""
         ev = self.event(command, **kw)
         self.scn_path.write_text(json.dumps(self.scn), encoding="utf-8")
         argv = [sys.executable, str(_DH_HOOK)] + (["--budget", str(budget)] if budget else [])
+        if rss:     # 只量這一次鉤子(與它收掉的子程序)的記憶體高點:包一層乾淨的程序去開它,不受同一片裡別支測試開過的大程序影響
+            argv = [sys.executable, "-c", _DH_RSS_WRAP] + argv
         r = subprocess.run(argv, input=json.dumps(ev).encode("utf-8"), capture_output=True, env=self.env(),
                            cwd=ev["cwd"], timeout=60)
-        return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace"), self.pending(ev["session_id"])
+        err = r.stderr
+        if rss:
+            head, _sep, tail = err.rpartition(b"\nLUMOS-TEST-RSS=")
+            self.last_rss = int(tail.strip()) if _sep and tail.strip().isdigit() else None
+            err = head if _sep else err
+        return r.returncode, (r.stdout + err).decode("utf-8", "replace"), self.pending(ev["session_id"])
 
     def cache(self):
         return self.home / ".cache" / "lumos" / "deploy-verify"
@@ -194635,16 +194651,14 @@ def t_deploy_hook_big_inputs_stay_in_budget():
               rc == 0 and len(recs) == 50 and all(r["scope"] == "named" for r in recs) and took < 8, f"took={took:.1f} n={len(recs)}")
         lab.write("k/built.yaml", _dh_manifest("prod"))
         lab.scn["kustomize_flood"] = True
-        before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
         t0 = time.time()
-        rc, out, recs = lab.fire("kubectl apply -k k", budget=20, sid="flood")
+        rc, out, recs = lab.fire("kubectl apply -k k", budget=20, sid="flood", rss=True)
         took = time.time() - t0
-        peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
         unit = 1 if sys.platform == "darwin" else 1024      # macOS 回位元組、Linux 回 KB
-        grew = (peak - before) * unit if peak > before else 0
+        peak = lab.last_rss * unit if lab.last_rss is not None else None
         check("kustomize 輸出沒完沒了(時限 20 秒):讀到上限就停、不等到時限,記未定,鉤子的記憶體沒有跟著長到上百 MB",
-              rc == 0 and len(recs) == 1 and recs[0]["scope"] == "unknown" and took < 6 and peak * unit < 400 * 1024 * 1024,
-              f"took={took:.1f} peak={peak * unit // (1024 * 1024)}MB grew={grew // (1024 * 1024)}MB recs={recs}")
+              rc == 0 and len(recs) == 1 and recs[0]["scope"] == "unknown" and took < 6 and peak is not None and peak < 400 * 1024 * 1024,
+              f"took={took:.1f} peak={None if peak is None else peak // (1024 * 1024)}MB rc={rc} recs={recs} {out[-200:]}")
         lab.scn["kustomize_flood"] = False
         nohup = ("import signal, runpy, sys; del signal.SIGHUP; sys.argv = sys.argv[1:]; "
                  "runpy.run_path(sys.argv[0], run_name='__main__')")      # 模擬沒有 SIGHUP 的平台
