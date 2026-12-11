@@ -1,0 +1,55 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 276217e18..07ada801c 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -41761,33 +41761,41 @@ def _evidence_xz_sibling(path):
+     """「原檔不在、旁邊 <p>.xz 在」→ 回 <p>.xz 的 Path,否則 None。不在用 os.path.lexists 判:斷掉的符號連結、資料夾、
+     讀不了的檔都算「在」,不改看壓縮檔。快照純讀、凍結判定取 blob、壓縮指令判已壓過、loop next 判材料在不在、
+     資安席一步與引句檢查讀不到快照時的提示,都只用這一支判(代碼審 r1 架構對齊 C3:原本三處各寫一份)。"""
+     xz = _evidence_xz_name(path)
+     if os.path.lexists(path) or not os.path.lexists(xz):
+         return None
+     return xz
+ 
+ 
+ def _evidence_xz_open(path):
+-    """開壓縮檔來讀 → 二進位檔物件(呼叫端用 with 關);開到的不是一般檔案(具名管道、裝置、資料夾…)丟 OSError,呼叫端照舊當讀不出來。
+-    先用不等待的方式開(O_NONBLOCK:沒有寫入端的具名管道,一般開檔會一直等),再對「開到的那個檔」問型別;不先問路徑再開——
+-    兩步之間檔案可能被換掉(CWE-367)。符號連結照舊跟著走,指到一般 .xz 照常讀。這個功能所有「開 .xz 來讀」的地方都只用這支:
+-    快照純讀 _snapshot_read、壓縮指令驗既有 .xz(卷證壓縮_計劃〈依據來源〉,代碼審 r3 邊界 C1)。"""
+-    import stat as _stat
+-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
++    """開壓縮檔來讀 → 二進位檔物件(呼叫端用 with 關);開不了或開到的不是一般檔案(具名管道、裝置、資料夾…)丟 OSError,
++    呼叫端照舊當讀不出來。開檔與判型別走既有的安全開檔 _regular_own_fd(不等待地開、再對開到的那個檔問型別,CWE-367),
++    這裡只把它回的檔案代號包成檔物件,不另寫一套(代碼審 r4 架構對齊 C1、世界 C1)。
++    require_owner=False:只讀不寫,卷證可能是別的帳號 checkout 的,不是自己的檔也要讀得到;
++    follow=True:符號連結照舊跟著走,指到一般 .xz 照常讀(卷證壓縮_計劃〈依據來源〉,代碼審 r3 邊界 C1)。
++    這個功能所有「開 .xz 來讀」的地方都只用這支:快照純讀 _snapshot_read、壓縮指令驗既有 .xz。
++    包成檔物件分兩步:建原始檔物件失敗時代號還在自己手上、自己關;建好之後只經它關一次(不雙重關閉、不外洩)。"""
++    import io
++    fd = _regular_own_fd(path, os.O_RDONLY, require_owner=False, follow=True)
++    if fd is None:
++        raise OSError(f"{path} 開不了或不是一般檔案")
+     try:
+-        if not _stat.S_ISREG(os.fstat(fd).st_mode):
+-            raise OSError(f"{path} 不是一般檔案")
+-        return os.fdopen(fd, "rb")
++        raw = io.FileIO(fd, "rb")
+     except BaseException:
+         os.close(fd)
+         raise
++    try:
++        return io.BufferedReader(raw)
++    except BaseException:
++        raw.close()
++        raise
+ 
+ 
+ _EVIDENCE_XZ_JUDGE_HINT = ("這一輪的快照已壓縮存放(原檔不在、旁邊只剩同名 .xz);這一步照計劃只讀原檔,判定輪的快照不收壓縮,"
+                            "歸檔的舊判定不保證可回放——不是邏輯漂移(Projects/卷證壓縮存放與凍結排除卷證_計劃)")
+ 
+ 
+ def _evidence_xz_compressed_hint(prov_path, rel):
+     """資安席一步、引句檢查讀不到判定輪快照時:那份快照是不是「原檔不在、旁邊 .xz 在」(只為了多印 _EVIDENCE_XZ_JUDGE_HINT 那一句,
+     不改判定、不去讀 .xz;代碼審 r1 邊界 C1)。prov_path 解析丟錯一律當不是。"""
+     try:

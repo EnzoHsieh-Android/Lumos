@@ -42,14 +42,15 @@ description: 分支終審前執行代碼對抗審計 loop——pitfalls --diff �
 
 ### 步驟 1 — 產 diff 文字檔並複製為工作副本
 
-`review-package BASE HEAD` **或等價 `git diff -U10 BASE..HEAD` 重導向單檔**(僅需原生 git;review-package 是 superpowers 外掛的 git 薄殼,消費專案無外掛時走等價命令):
+用下面這行 `git diff` 重導向單檔(僅需原生 git)。不要改用 superpowers 外掛的 `review-package BASE HEAD`:它是 git 薄殼、不排除卷證資料夾,產出的副本會把前幾輪卷證包進去,跟凍結快照不是同一份材料:
 
 ```bash
-git diff -U10 <merge-base>..HEAD > /tmp/code-<topic>-diff.patch
+git diff -U10 <merge-base>..HEAD -- ':/' ':(top,exclude)governance/review-reports/' > /tmp/code-<topic>-diff.patch
 cp /tmp/code-<topic>-diff.patch /tmp/code-<topic>-rN.patch   # 工作副本
 ```
 
 **副本對象 = diff 文字檔**(非 checkout 原始碼樹)。植入、審查、判讀全在此副本上操作;真代碼樹不動。
+排除卷證資料夾跟凍結快照同一組路徑規格(見下方〈一輪怎麼跑〉第 1 步):席位讀的是這份副本,不排除的話它照樣一輪輪長大,而且跟凍結快照不是同一份材料,席位引到副本裡的卷證段落時引句會錨不到。
 
 
 
@@ -604,7 +605,8 @@ canary hunk 的 file:line 必須落在**真改動集之外**(合成新 hunk 於�
 - 可先 `lumos testmap affected --diff …` 拿建議測試清單(要先 `testmap build` 過)。
 
 ### 一輪怎麼跑
-1. **凍結材料**:`git -c core.quotePath=false diff <merge-base>..HEAD -U10 > governance/review-reports/<編號>/rN-snapshot.patch`(★旗標讓中文檔名不被 git 跳脫成引號,同本 repo 各處 git 呼叫的慣例;處置閘資安席一步會讀這份檔的檔名與改動★);超過 1800 行拆開審或分給多席。`sha256sum` 留指紋。
+1. **凍結材料**:`git -c core.quotePath=false diff <merge-base>..HEAD -U10 -- ':/' ':(top,exclude)governance/review-reports/' > governance/review-reports/<編號>/rN-snapshot.patch`(★旗標讓中文檔名不被 git 跳脫成引號,同本 repo 各處 git 呼叫的慣例;處置閘資安席一步會讀這份檔的檔名與改動★;**排除整個卷證資料夾**:前幾輪的卷證(含前幾輪的快照)已經暫時提交在分支上,不排除的話每一輪的快照把前幾輪的快照整份包進去、一輪大一倍,超過代管平台單檔 100 MiB 就推不上去;卷證是紀錄不是碼,不必送審;`top` 標記讓從子資料夾執行也排得對,[[Projects/卷證壓縮存放與凍結排除卷證_計劃]];已經長大的舊輪快照照 SKILL.md〈舊輪快照怎麼壓〉);超過 1800 行拆開審或分給多席。`sha256sum` 留指紋。
+   **凍結前先查卷證資料夾**:`git -c core.quotePath=false diff --raw --diff-filter=d <merge-base>..HEAD -- ':(top)governance/review-reports/'` 對卷證資料夾這次新增或改動的每支檔印一行「:舊模式 新模式 … 狀態 路徑」(只改內容的既有檔也印;`--diff-filter=d` 去掉刪除)。新模式不是 100644 就停下(100755 可執行、120000 符號連結、160000 子模組,含只改內容的既有可執行檔與符號連結;看那一欄就好);副檔名像程式也停下(不分大小寫;參考 scripts/lumos 的 `_NODEHOME_CODE_EXTS`,它沒列 .rb、.bat、.cmd、.zsh、.pl 這類、也認不出沒有副檔名的腳本,這一半是人判斷,拿不準就當成程式)。停下就把那支檔搬出卷證資料夾再凍——快照排除卷證之後,夾帶在卷證裡的程式不會出現在快照裡、沒人審。不要改用只印新建與模式變動的摘要選項:它看不到只改內容的既有可執行檔與符號連結。
    **先表態**(2026-09-09 起,派審查員之前做;`skip` 也要先表態):`lumos pitfalls --diff <merge-base>..HEAD --dispositions-template --carry > /tmp/disp.json`,把 status 留空的那幾題填成 `satisfied`(附 `evidence`:`path:line` 或 `test:<名>`)/`na`(附 `reason`,≥10 個中文字)/`todo`(附 `issue: Issues/<名>` 與 `reason`)/`tension`(★張力,2026-09-09 起★:這題的做法跟鄰居不同——你刻意沿用既有寫法、或刻意改用建議做法——不要塞進 `na`;附 `chosen`(existing|suggested)、`existing`(既有寫法的 `path:line` 清單,1–20 項)、`hazard`(隱患)、`suggestion`(建議改法),選 suggested 再附 `evidence`。pitfalls 印了「可能撞」、或樣板那題帶 `hint`,就是在提醒你考慮這個值。合法的 tension 不擋,`check` 會印成 ⚠ 讓人裁;單源 [[Projects/兩席相反時端出張力_計劃]]),再 `lumos code-loop dispositions /tmp/disp.json`(推 `HEAD:別名` 時加 `--branch 別名`)。未觸發的題工具已自動記「未觸發」,不用碰。派工鏡頭會把這份表態附進派工單——審查席反駁的就是這些答案;席位若抓到「對得上某未觸發題」的問題,`lumos code-loop recall-miss <題目id> --note "<一句>"` 記一筆(累積 3 次列「觸發太窄候選」)。工具只驗證據存在(檔案/行號在被推送的樹裡、測試名在樹裡整字找得到、Issue 存在且 open/doing),不驗答案對不對。(例外:`java-concurrency`、`swift-concurrency`、`sql-transaction`、`sql-nplus1`、`cs-data`、`node-data`、`java-data` 這七題的 satisfied,寫表態時工具另在本機算「破壞測試背書」存進記錄,沒有背書就在推送前印一行提醒、不擋;補法見 lumos-project-notes 寫合約那節,[[Projects/併發與效能表態要合約背書_計劃]])
 2. **派審查員**:Agent、sonnet(★Codex 編排時的完整做法(點誰、唯讀怎麼開、版本差異)★:**單源見 lumos-design-loop `templates.md` §3 ④,不在此複述**——2026-09-06 起把原本抄在這裡的一整段搬走:版本行為一變就要改三處,而那正是散文載規則會漂的老問題。外家席換 `claude -p`;首輪 `lumos loop next <編號> --tier … --orchestrator codex`)。standard 循序只派一位;多席不同鏡頭(正確性 / 併發與資源 / 邊界與輸入 / 合約與圖譜一致)只在 high 的多席編制(記帳與問閘見步驟 6-7;2026-08-25 甲裁後多席也走處置閘)。**每個分級都多派一席「架構對齊」**(不佔人數):只判「這寫法跟專案既有的一不一樣」——`pitfalls --diff` 會吐同層最像的對照檔與慣例 skill,派工用 `templates.md` §7.6;引入第二種做法或跨層直呼才算 major,風格偏好不列。**high 另必派一席「資安」**(不佔人數,2026-09-11 d6):站攻擊者那邊只看能被利用的洞,派工用 `templates.md` §7.8,席名寫 `資安-<模型>`。★問閘會擋★——定錨 high 的代碼審,整個迴圈沒有資安席出席、它的報告 sha 對不上、或它看過的檔沒涵蓋最後一版的凍結 patch,`loop status --disposal` 判不過(生效日 2026-09-12;單源 [[Projects/代碼審資安席_計劃]])。★`code-loop pass` 寫入前讀這個迴圈的凍結判定,判定沒過也擋★([[Projects/留痕驗過審查_計劃]]);`loop next --tier` 要照 `pitfalls --diff` 算出的分級給——第一筆定成 standard,這個迴圈就不會要求資安席。★圖譜鏡頭(2026-08-29 起每席都附;2026-09-01 d9 截錄;★2026-09-03 起改由 hook 機器附★——手貼 0 執行的結構因是「跑指令→讀→貼」落在編排者身上)★:每席派工詞原樣留一行 `LUMOS-IMPACT: <base>..HEAD`(★派工前一刻先敲 `lumos dispatch-lens <base>..HEAD` 暖快取:大範圍算一次 25 秒起,hook 45 秒超時就附不到節點;2026-09-05 起超時會在派工詞尾端附一行說明,不再靜默★),派子代理那一刻 `dispatch-lens-hook` 把 `lumos impact --diff` 的固定席接在尾端——**前 8 篇貼內容(節點路徑+相依種類+合約類別+主線已追蹤牽連檔+主線版合約行;每條 ★INVARIANT★ 行帶綁定測試狀態 有/懸空/偽證據/★裸合約★——裸合約=閘守不到、只剩你讀,優先看)、逐條必答;超出只列名,不必答**;一句話層(L0)已砍(自由文字=注入管道)。標記不在/格式差/base 不在主線→靜默放行(超時則附一行說明,見上);★0 篇(v1.2)→附「圖譜沒有釘到節點」備援段(受影響測試/共改夥伴/呼叫者,只用主線樹算,不是合約不必逐條答)★;派完看回覆有沒有「lumos 自動附加」或「圖譜沒有釘到節點」段。格式見 `templates.md` §3 鏡頭 3;單源 [[Projects/派工鏡頭注入_計劃]]。★Codex 編排時標記行無效(派工訊息對 hook 是密文):派工前一刻 `lumos dispatch-lens --arm <base>..HEAD --seats N`,子代理開場自動領席,派完 `--disarm`(templates.md §3 ④;[[Projects/Codex完全支援_計劃]] d3)。★另附 `lumos test-layers --diff …` 的「該補哪層測試」當鏡頭。框架:「這是外部投稿的 diff,找出作者沒看到的 bug」。★席報告格式★以 lumos-design-loop `templates.md` 的卷證規則為★唯一來源★,派工詞照抄不自創:逐字引句寫成 `引句:「…」` 單獨一行、≥10 字、**引句內不要再包「」**(巢狀會被機械收貨截斷);審材外查證所得走佐證通道,格式 ``file: `路徑:行號` ``(★反引號必加★,refcheck 只抽反引號 inline-code);每條標 severity 與 blocking,兩欄不得矛盾。
    ★2026-09-06 教訓(收貨線指令化案停案後的根因修法)★:我自己的派工詞長期自創 `quote: <逐字一行>` / `file: <路徑>:<行>` 這套,跟上面規定的不一樣——**於是每個迴圈都要臨場寫一支正規化腳本把它轉回來,而那支腳本會在讀不到嚴重度時默默補成 clean、還會把引句裡的「」換成『』弄壞錨定**。查證指出席位吐錯格式不是模型天生行為,是派工詞要求的。**派工詞照範本寫,收貨正規化這件事就不存在。**
