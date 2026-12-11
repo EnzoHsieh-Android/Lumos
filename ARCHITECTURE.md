@@ -126,7 +126,7 @@ flowchart TB
     CI --> C["ci-wait · ci-status<br/>(觀測非強制:擋不了 push/merge)"]
     WRITE --> W["set · append · remove · new · archive<br/>decision-add · decision-supersede · decision-reindex<br/>question-add · question-set · arch-template"]
     GUARD --> G["guard {list · scaffold · bind · audit · trace}<br/>(★INVARIANT★→[test:]→[audit:] 綁定鏈)"]
-    LOOP --> LP["pitfalls (--diff tier) · code-loop {pass/skip/check} · bound-tests (--advisory)<br/>canary {record · second} · loop {status·next·replay·verify-progress·…}<br/>dispatch-lens {<base>..<head> · --spec <計劃.md 或 提交:計劃> · --arm·--claim·--disarm·--status}(派工鏡頭:diff 與設計審兩模式)· spec-freeze(設計審派工前凍結計劃)<br/>交回來的驗收:fold-check · refcheck · quote-check · seat-check · severity-check"]
+    LOOP --> LP["pitfalls (--diff tier) · code-loop {pass/skip/check} · bound-tests (--advisory)<br/>canary {record · second} · loop {status·next·replay·verify-progress·…}<br/>dispatch-lens {<base>..<head> · --spec <計劃.md 或 提交:計劃> · --arm·--claim·--disarm·--status}(派工鏡頭:diff 與設計審兩模式)· spec-freeze(設計審派工前凍結計劃) · evidence-pack(代碼審凍結材料時產證據包)<br/>交回來的驗收:fold-check · refcheck · quote-check · seat-check · severity-check"]
     INTEG --> I["anchor {verify · approve}<br/>impact (影響半徑 + 事故觸發 + --sync-check)<br/>cochange · delguard · testmap {build · affected}"]
     SARIF --> ST["sqlfluff-sarif · stylelint-sarif · dart-sarif · dotnet-sarif<br/>compose-metrics · macrobench · lint-check"]
     LIFE --> L["install · uninstall · update<br/>bootstrap · init · deinit · teardown"]
