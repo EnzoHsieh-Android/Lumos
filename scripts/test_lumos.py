@@ -192956,7 +192956,7 @@ def t_evidence_pack_spawn_window_signals():
     應抓到的錯:遮罩只擋 SIGTERM(SIGINT、SIGHUP 會留下程序)。"""
     import signal as _sig
     if not hasattr(_sig, "pthread_sigmask"):
-        return
+        raise _SrcOnly("這個平台沒有 pthread_sigmask(Windows),開程序前擋訊號不適用,非失敗")
     for name in ("SIGINT", "SIGHUP", "SIGTERM"):
         r = subprocess.run([sys.executable, "-c", _SPAWN_WINDOW_CHILD, str(Path(GRAPHCTL).resolve()), name],
                            capture_output=True, text=True, timeout=120, cwd=tempfile.mkdtemp(prefix="gctl-evp-sw-"))
