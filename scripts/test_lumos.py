@@ -186675,12 +186675,20 @@ def t_evidence_pack_fields_no_snippet():
 
 
 def t_evidence_pack_range_edges():
-    """[S3] base 等於 head 回 2、pack_fail empty_range;base 是別的分支的提交回 4、pack_fail base_not_mainline;
+    """[S3] base 等於 head 回 2、pack_fail empty_range;範圍格式錯(不是 <base>..<head>、三點、- 開頭)回 2、pack_fail bad_range;
+    base 是別的分支的提交回 4、pack_fail base_not_mainline;
     範圍只改 README → 照樣寫檔、清單空、來源狀態照列。預期值:預期值表 S3。"""
     root, base = _evp_repo()
     r, d = _evp_pack(root, f"{base}..{base}", _EVP_OUT, "--json")
     check("S3 base 等於 head → rc2、pack_fail empty_range、沒寫檔", r.returncode == 2 and d.get("pack_fail") == "empty_range"
           and not (root / _EVP_OUT).exists(), f"rc={r.returncode} {d} {r.stderr[-200:]}")
+    for bad in ("abc", f"{base}...{base}"):
+        r, d = _evp_pack(root, bad, _EVP_OUT, "--json")
+        check(f"S3 範圍格式錯({bad[:12]}…)→ rc2、pack_fail bad_range(不是 git_failed)、沒寫檔", r.returncode == 2
+              and d.get("pack_fail") == "bad_range" and not (root / _EVP_OUT).exists(), f"rc={r.returncode} {d} {r.stderr[-200:]}")
+    # - 開頭的範圍在命令列會被當成選項(argparse 先擋),直接叫範圍檢查那一支
+    got = _lng_module()._evidence_pack_range(root, f"-x..{base}", lambda code, msg, rc=2: (code, rc))
+    check("S3 範圍 - 開頭 → bad_range、rc2", got == ("bad_range", 2), str(got))
     _nh_git(root, "checkout", "-qb", "side")
     side = _evp_change(root, {"side.txt": "x\n"})
     _nh_git(root, "checkout", "-q", "main")
@@ -186727,22 +186735,28 @@ def t_evidence_pack_out_guard():
 
 
 def t_evidence_pack_size_cap():
-    """[S5] 超過 1 MB:寫出的檔不超過 1 MB,來源狀態列與 2000 筆以內的密鑰命中都在,lint:* 先於 pitfalls 被刪,
-    被截的來源在自己的狀態列記另有幾筆;3000 筆密鑰時留 2000 筆、狀態列記另有 1000 筆。預期值:預期值表 S5。"""
+    """[S5] 超過 1 MB:寫出的檔不超過 1 MB(照 UTF-8 位元組量),來源狀態列都在,lint:* 先於 pitfalls、pitfalls 先於 pitfalls-stack 被刪,
+    其他來源刪光仍超過時密鑰命中也從尾端刪(絕不整份寫不出),被截的來源在自己的狀態列記另有幾筆;密鑰剛好 2000 筆全留、2001 筆留 2000 筆記另有 1 筆、
+    3000 筆留 2000 筆記另有 1000 筆;2000 筆中文 200 字檔名的密鑰命中寫得出來、檔 ≤ 1 MB、留下的加上另有的等於 2000。
+    中文照原樣寫(不變成 \\uXXXX)、控制與隱形字元照 _json_text_escaped 跳脫;鍵照字母排。預期值:預期值表 S5。"""
     import json as _j
     m = _lng_module()
     b, h = "a" * 40, "b" * 40
     rows = [{"source": "lint:*", "state": "checked", "detail": ""}, {"source": "pitfalls", "state": "checked", "detail": ""},
             {"source": "pitfalls-stack", "state": "checked", "detail": ""}, {"source": "secret-scan", "state": "checked", "detail": ""}]
+
+    def counts(doc):
+        got = {}
+        for x in doc["items"]:
+            got[x["source"]] = got.get(x["source"], 0) + 1
+        return got
     lint = [{"source": "lint:Fake", "rule": "R1", "file": f"src/m{i:05d}.py", "line": i} for i in range(20000)]
     pit = [{"source": "pitfalls", "rule": "資源", "file": f"src/p{i:05d}.py", "line": i} for i in range(20000)]
     sec = [{"source": "secret-scan", "rule": "generic-api-key", "file": f"conf/s{i}.env", "line": 1, "commit": "deadbeef",
             "fingerprint": f"fp{i}"} for i in range(3)]
     data = m._evidence_pack_build(b, h, rows, lint + pit + sec)
     doc = _j.loads(data.decode("utf-8"))
-    got = {}
-    for x in doc["items"]:
-        got[x["source"]] = got.get(x["source"], 0) + 1
+    got = counts(doc)
     rs = _evp_rows(doc)
     check("S5 寫出的檔不超過 1 MB", len(data) <= 1048576, str(len(data)))
     check("S5 來源狀態列全在", {"lint:*", "pitfalls", "pitfalls-stack", "secret-scan"} <= set(rs), str(rs))
@@ -186752,15 +186766,66 @@ def t_evidence_pack_size_cap():
     check("S5 被截的來源在自己的狀態列記另有幾筆沒寫進來",
           rs["lint:*"].get("omitted") == 20000 - got.get("lint:Fake", 0) and rs["pitfalls"].get("omitted") == 20000 - got.get("pitfalls", 0)
           and not rs["secret-scan"].get("omitted"), str(rs))
-    many = [dict(sec[0], file=f"conf/k{i:04d}.env", fingerprint=f"k{i}") for i in range(3000)]
-    data2 = m._evidence_pack_build(b, h, rows, many)
-    doc2 = _j.loads(data2.decode("utf-8"))
-    n2 = sum(1 for x in doc2["items"] if x["source"] == "secret-scan")
-    check("S5 3000 筆密鑰 → 檔內留 2000 筆、狀態列記另有 1000 筆", n2 == 2000 and _evp_rows(doc2)["secret-scan"].get("omitted") == 1000,
-          f"{n2} {_evp_rows(doc2).get('secret-scan')}")
+    # 剛好等於上限:照寫、不截、不丟例外(上限是「不超過」)
+    exact = m._evidence_pack_build(b, h, rows, sec, cap=10 ** 9)
+    check("S5 內容剛好等於上限 → 照寫、一筆不刪", m._evidence_pack_build(b, h, rows, sec, cap=len(exact)) == exact, str(len(exact)))
+    # pitfalls 先於 pitfalls-stack 被刪(小上限造,省時):上限只夠刪一部分 pitfalls → pitfalls-stack 一筆不少;再小到 pitfalls 刪光 → 才刪 pitfalls-stack
+    pit_s = [{"source": "pitfalls", "rule": "資源", "file": f"src/q{i:03d}.py", "line": i} for i in range(200)]
+    stk = [{"source": "pitfalls-stack", "rule": f"kt-{i:03d}", "file": "-", "line": "-"} for i in range(200)]
+    full = len(m._evidence_pack_build(b, h, rows, pit_s + stk, cap=10 ** 9))
+    only_stk = len(m._evidence_pack_build(b, h, rows, stk, cap=10 ** 9))
+    d4 = _j.loads(m._evidence_pack_build(b, h, rows, pit_s + stk, cap=full - 3000).decode("utf-8"))
+    g4, r4 = counts(d4), _evp_rows(d4)
+    check("S5 上限只夠刪一部分 pitfalls → pitfalls 被刪、pitfalls-stack 一筆不少",
+          0 < g4.get("pitfalls", 0) < 200 and g4.get("pitfalls-stack") == 200 and r4["pitfalls"]["omitted"] == 200 - g4["pitfalls"]
+          and not r4["pitfalls-stack"].get("omitted"), f"{g4} {r4}")
+    d5 = _j.loads(m._evidence_pack_build(b, h, rows, pit_s + stk, cap=only_stk - 3000).decode("utf-8"))
+    g5, r5 = counts(d5), _evp_rows(d5)
+    check("S5 pitfalls 刪光還不夠 → 才刪 pitfalls-stack(從尾端)、兩列各記另有幾筆",
+          g5.get("pitfalls", 0) == 0 and 0 < g5.get("pitfalls-stack", 0) < 200 and r5["pitfalls"]["omitted"] == 200
+          and r5["pitfalls-stack"]["omitted"] == 200 - g5["pitfalls-stack"]
+          and [x["rule"] for x in d5["items"]] == [f"kt-{i:03d}" for i in range(g5["pitfalls-stack"])], f"{g5} {r5}")
+    for n, keep, om in ((2000, 2000, 0), (2001, 2000, 1), (3000, 2000, 1000)):
+        many = [dict(sec[0], file=f"conf/k{i:04d}.env", fingerprint=f"k{i}") for i in range(n)]
+        dd = _j.loads(m._evidence_pack_build(b, h, rows, many).decode("utf-8"))
+        nk = sum(1 for x in dd["items"] if x["source"] == "secret-scan")
+        check(f"S5 {n} 筆密鑰 → 檔內留 {keep} 筆、狀態列記另有 {om} 筆", nk == keep and _evp_rows(dd)["secret-scan"].get("omitted") == om,
+              f"{nk} {_evp_rows(dd).get('secret-scan')}")
     longf = [dict(sec[0], file="d/" + "x" * 500 + ".env")]
     doc3 = _j.loads(m._evidence_pack_build(b, h, rows, longf).decode("utf-8"))
     check("S5 密鑰命中的檔名超過 200 字截斷", len(doc3["items"][0]["file"]) <= 201, str(len(doc3["items"][0]["file"])))
+    # 2000 筆中文 200 字檔名的密鑰命中(加 100 筆 lint):其他來源刪光仍超過 → 密鑰也從尾端刪、記另有幾筆,寫得出來
+    zh = [dict(sec[0], file="資" * 196 + f"{i:04d}", fingerprint=f"z{i}") for i in range(2000)]
+    lint_s = lint[:100]
+    try:
+        dz = m._evidence_pack_build(b, h, rows, zh + lint_s)
+        err = ""
+    except Exception as e:
+        dz, err = b"", f"{e.__class__.__name__}: {e}"
+    check("S5 2000 筆中文 200 字檔名 → 寫得出來(不丟例外)", bool(dz) and not err, err)
+    if dz:
+        docz = _j.loads(dz.decode("utf-8"))
+        gz, rz = counts(docz), _evp_rows(docz)
+        kept = [x["file"] for x in docz["items"] if x["source"] == "secret-scan"]
+        check("S5 2000 筆中文長檔名 → 檔 ≤ 1 MB、來源狀態列全在", len(dz) <= 1048576 and {"lint:*", "pitfalls", "pitfalls-stack", "secret-scan"} <= set(rz),
+              str(len(dz)))
+        check("S5 2000 筆中文長檔名 → 其他來源先刪光(lint 一筆不剩、記另有 100 筆)", gz.get("lint:Fake", 0) == 0 and rz["lint:*"]["omitted"] == 100, f"{gz} {rz}")
+        check("S5 2000 筆中文長檔名 → 密鑰從尾端刪:留下的加另有的等於 2000、留下的是排序在前的那幾筆",
+              0 < len(kept) < 2000 and rz["secret-scan"]["omitted"] == 2000 - len(kept)
+              and kept == ["資" * 196 + f"{i:04d}" for i in range(len(kept))], f"{len(kept)} {rz['secret-scan']}")
+        check("S5 中文照原樣寫進檔(每字 3 位元組 UTF-8,不是 \\uXXXX)", "資".encode("utf-8") in dz and b"\\u8cc7" not in dz, "")
+        check("S5 派工鏡頭的密鑰狀態列印「另有 N 筆沒寫進來」",
+              f"另有 {rz['secret-scan']['omitted']} 筆沒寫進來" in m._lens_evidence_text(docz), "")
+    # 控制與隱形字元照 _json_text_escaped 跳脫(讀回值不變);鍵照字母排
+    ctl = [{"source": "lint:Fake", "rule": "R\u202e1", "file": "a\x1bb.py", "line": 1}]
+    dc = m._evidence_pack_build(b, h, rows, ctl)
+    check("S5 控制與隱形字元跳脫成 \\uXXXX、讀回值不變", b"\\u202e" in dc and b"\\u001b" in dc and "\u202e".encode("utf-8") not in dc
+          and b"\x1b" not in dc and _j.loads(dc.decode("utf-8"))["items"][0]["file"] == "a\x1bb.py", dc[:300].decode("utf-8", "replace"))
+    keys = _j.loads(dc.decode("utf-8"), object_pairs_hook=lambda kv: [k for k, _v in kv])
+    top = _j.loads(dc.decode("utf-8"), object_pairs_hook=lambda kv: kv)
+    check("S5 鍵照字母排(檔頭、條目、來源狀態列)", [k for k, _v in top] == ["base", "format", "head", "items", "sources"]
+          and all(list(it) == sorted(it) for it in (dict(x) for x in dict(top)["items"]))
+          and all(list(r) == sorted(r) for r in (dict(x) for x in dict(top)["sources"])), str(keys)[:300])
 
 
 def t_evidence_pack_lint_range_mode():
@@ -186781,7 +186846,10 @@ def t_evidence_pack_lint_range_mode():
 
 def t_evidence_pack_lint_not_checked():
     """[S7] 新增告警閘一條命令都沒跑到 → 那個來源記「沒檢查」附狀態(off、no-config、env-unavailable、只有防竄改候選時附 no-config、
-    不收那筆候選);有跑到但另有一條逾時 → 「部分沒檢查」列逾時 1 條;都不寫成乾淨。預期值:預期值表 S7。"""
+    不收那筆候選;被候選或擋下改寫成 blocked/warn 時照實際情況附 env-unavailable、no-files 或沒跑到的類別與筆數,不落成 no-files);
+    有跑到但另有命令沒跑到或沒掃到 → 「部分沒檢查」逐類列筆數(環境類、預算、太長、其他、沒有檔案佔位、分隔字元拿光、檔太大、沒被涵蓋);
+    都不寫成乾淨;人工放行掉的告警另記「另有 N 筆已放行」。預期值:預期值表 S7。
+    判準來源:計劃〈範圍〉3 第①項;代碼審 code-證據包產生與派工注入 r1 f3、f4、f9、f13(每一類各一案例、斷言整句,不用會被別的字串命中的「1 條」)。"""
     m = _lng_module()
     helper = Path(tempfile.mkdtemp(prefix="gctl-evp-s7-"))
     change = {_EVP_SRC: "def pay(x):\n    BAD = 1\n    return x\n"}
@@ -186789,12 +186857,12 @@ def t_evidence_pack_lint_not_checked():
     def row_of(root, base, head):
         row, items = m._evidence_lint_source(root, f"{base}..{head}")
         return row, items
-    root, base = _evp_repo([_evp_marker_linter(helper)], cfg={"lint_new": {"gate": "off"}})
-    row, items = row_of(root, base, _evp_change(root, change))
-    check("S7 lint_new 設 off → 沒檢查、附狀態 off", row["state"] == "not_checked" and "off" in row["detail"] and not items, str(row))
-    root, base = _evp_repo()
-    row, items = row_of(root, base, _evp_change(root, change))
-    check("S7 沒有 lint.json → 沒檢查、附狀態 no-config", row["state"] == "not_checked" and "no-config" in row["detail"], str(row))
+    decl_root, base = _evp_repo([_evp_marker_linter(helper)], cfg={"lint_new": {"gate": "off"}})
+    row, items = row_of(decl_root, base, _evp_change(decl_root, change))
+    check("S7 lint_new 設 off → 沒檢查、附狀態 off", row["state"] == "not_checked" and "狀態 off" in row["detail"] and not items, str(row))
+    none_root, base = _evp_repo()
+    row, items = row_of(none_root, base, _evp_change(none_root, change))
+    check("S7 沒有 lint.json → 沒檢查、附狀態 no-config", row["state"] == "not_checked" and "狀態 no-config" in row["detail"], str(row))
     root, base = _evp_repo(["definitely-not-installed-evp-tool {LINT_SARIF_OUT} {LINT_FILES}"])
     row, items = row_of(root, base, _evp_change(root, change))
     check("S7 宣告的工具沒裝 → 沒檢查、附狀態 env-unavailable", row["state"] == "not_checked" and "env-unavailable" in row["detail"], str(row))
@@ -186805,13 +186873,57 @@ def t_evidence_pack_lint_not_checked():
     check("★前置★ S7 那次改動真的觸發一筆防竄改候選", any(not c.get("source") for c in lv.get("new") or []), str(lv.get("new"))[:300])
     row, items = m._evidence_lint_source(r2, f"{mb}..{h}")
     check("S7 沒宣告工具、只有防竄改候選 → 沒檢查、附 no-config、不收那筆候選",
-          row["state"] == "not_checked" and "no-config" in row["detail"] and items == [], f"{row} {items}")
+          row["state"] == "not_checked" and "狀態 no-config" in row["detail"] and items == [], f"{row} {items}")
     sleeper = _evp_marker_linter(helper, rule="SLOW", sleep=60)
     root, base = _evp_repo([_evp_marker_linter(helper), sleeper], cfg={"lint_new": {"budget_sec": 6, "per_cmd_floor_sec": 1}})
     row, items = row_of(root, base, _evp_change(root, change))
-    check("S7 兩條命令一條報告警、一條逾時 → 部分沒檢查、列 1 條", row["state"] == "partial" and "1 條" in row["detail"]
+    check("S7 兩條命令一條報告警、一條逾時 → 部分沒檢查、列環境類(逾時)1 條",
+          row["state"] == "partial" and row["detail"].startswith("跑了 1 條命令;跑不出結果(工具沒裝、逾時或報告讀不了) 1 條")
           and any(x["rule"] == "R1" for x in items), f"{row} {items}")
-    check("S7 五種情況都沒有寫成有檢查", True, "")
+    # 真的跑一次「命令全因預算沒跑到」(f9):預算 5 秒、單條保底 30 秒 → 一條都沒跑、狀態被改寫成 blocked;原因照實附,不落成 no-files
+    root, base = _evp_repo([_evp_marker_linter(helper)], cfg={"lint_new": {"budget_sec": 5, "per_cmd_floor_sec": 30}})
+    row, items = row_of(root, base, _evp_change(root, change))
+    check("S7 宣告的命令全因時間預算沒跑到 → 沒檢查、附「時間預算不夠沒跑到 1 條」",
+          row["state"] == "not_checked" and row["detail"] == "一條宣告的命令都沒跑到(時間預算不夠沒跑到 1 條)" and items == [], f"{row} {items}")
+    # 部分沒檢查逐類(f3):直接餵判定結果的形狀(_lint_new_verdict 的 ran/undone/report_only/sep_emptied/oversize/uncovered),整句比對
+    one = ["cmd-a"]
+    for label, extra, want in (
+            ("環境類 2 條", {"undone": [{"kind": "env"}] * 2}, "跑不出結果(工具沒裝、逾時或報告讀不了) 2 條"),
+            ("預算 3 條", {"undone": [{"kind": "budget"}] * 3}, "時間預算不夠沒跑到 3 條"),
+            ("太長 4 條", {"undone": [{"kind": "too-long"}] * 4}, "命令太長沒跑到 4 條"),
+            ("其他沒跑到 5 條", {"undone": [{"kind": "weird"}] * 5}, "其他沒跑到 5 條"),
+            ("沒有檔案佔位 6 條", {"report_only": ["x"] * 6}, "沒有檔案佔位而略過 6 條"),
+            ("分隔字元拿光 7 條", {"sep_emptied": ["x"] * 7}, "檔路徑含分隔字元全被拿掉沒跑 7 條"),
+            ("檔太大 8 支", {"oversize": [{"file": "a"}] * 8}, "檔太大沒掃 8 支"),
+            ("沒被涵蓋 9 支", {"uncovered": [{"file": "a"}] * 9}, "沒被報告涵蓋 9 支"),
+            ("環境類 1 條加檔太大 2 支", {"undone": [{"kind": "env"}], "oversize": [{}, {}]},
+             "跑不出結果(工具沒裝、逾時或報告讀不了) 1 條、檔太大沒掃 2 支")):
+        row = m._evidence_lint_row(decl_root, dict({"ran": one, "status": "blocked"}, **extra))
+        check(f"S7 部分沒檢查:{label} → 只列這一類與筆數", row["state"] == "partial" and row["detail"] == f"跑了 1 條命令;{want}", str(row))
+    row = m._evidence_lint_row(decl_root, {"ran": one, "undone": [{"kind": "guard"}], "status": "blocked"})
+    check("S7 防竄改比對自己出錯(kind=guard)不算檢查命令沒跑到 → 有檢查", row["state"] == "checked" and row["detail"] == "跑了 1 條命令", str(row))
+    row = m._evidence_lint_row(decl_root, {"ran": ["a", "b"], "status": "clean"})
+    check("S7 命令都跑到、什麼都沒漏 → 有檢查、列跑了幾條", row["state"] == "checked" and row["detail"] == "跑了 2 條命令", str(row))
+    # 一條都沒跑到、狀態被改寫成 blocked/warn(f4、f9):照實際情況附原因
+    for label, r_, v, want in (
+            ("有宣告、記了自動放行原因", decl_root, {"status": "blocked", "autopass_reason": "工具沒裝"}, "狀態 env-unavailable"),
+            ("有宣告、沒有沒跑到的命令", decl_root, {"status": "warn"}, "狀態 no-files"),
+            ("有宣告、命令全因預算沒跑到", decl_root, {"status": "blocked", "undone": [{"kind": "budget"}] * 2}, "時間預算不夠沒跑到 2 條"),
+            ("有宣告、命令太長沒跑到", decl_root, {"status": "blocked", "undone": [{"kind": "too-long"}]}, "命令太長沒跑到 1 條"),
+            ("沒宣告", none_root, {"status": "blocked"}, "狀態 no-config"),
+            ("早退狀態照附", decl_root, {"status": "not-checked", "undone": [{"kind": "budget"}]}, "狀態 not-checked")):
+        row = m._evidence_lint_row(r_, v)
+        check(f"S7 一條都沒跑到:{label} → 沒檢查附「{want}」", row["state"] == "not_checked" and row["detail"] == f"一條宣告的命令都沒跑到({want})",
+              str(row))
+    # 放行掉的告警(f13):三種狀態都帶「另有 N 筆已放行」;沒放行不帶
+    for label, v, state, want in (
+            ("有檢查", {"ran": one, "waived": 3}, "checked", "跑了 1 條命令;另有 3 筆已放行"),
+            ("部分沒檢查", {"ran": one, "waived": 2, "oversize": [{}]}, "partial", "跑了 1 條命令;檔太大沒掃 1 支;另有 2 筆已放行"),
+            ("沒檢查", {"status": "off", "waived": 1}, "not_checked", "一條宣告的命令都沒跑到(狀態 off);另有 1 筆已放行"),
+            ("沒放行", {"ran": one, "waived": 0}, "checked", "跑了 1 條命令"),
+            ("放行筆數欄位不是整數(True)當沒有", {"ran": one, "waived": True}, "checked", "跑了 1 條命令")):
+        row = m._evidence_lint_row(decl_root, v)
+        check(f"S7 放行筆數:{label} → {want}", row["state"] == state and row["detail"] == want, str(row))
 
 
 def _evp_pg_alive(pg):
@@ -186822,51 +186934,57 @@ def _evp_pg_alive(pg):
         return False
 
 
-def _evp_sigterm_once(n_sig, pgs):
-    """[S8] 一次:跑 evidence-pack、等宣告命令開起來、送 n_sig 個 SIGTERM。"""
+def _evp_sigterm_once(root, base, head, sigs, pgs, pidf):
+    """[S8] 一次:在同一個測試倉跑 evidence-pack、等宣告命令開起來、依序送 sigs 裡的訊號。子程序的 SIGINT 先還原成預設
+    (測試若從背景開、繼承到「忽略 SIGINT」,Python 不裝 Ctrl-C 處理,送了也收不到)。"""
     import signal as _sig
     import subprocess as _sp
     import time as _t
-    helper = Path(tempfile.mkdtemp(prefix="gctl-evp-s8-"))
-    pidf = helper / "pg.txt"
-    root, base = _evp_repo([_evp_marker_linter(helper, sleep=60, pid_file=pidf)])
-    head = _evp_change(root, {_EVP_SRC: "def pay(x):\n    BAD = 1\n    return x\n"})
+    names = "+".join(_sig.Signals(s).name for s in sigs)
+    pidf.unlink(missing_ok=True)
     p = _sp.Popen([sys.executable, GRAPHCTL, "evidence-pack", f"{base}..{head}", "--out", _EVP_OUT], cwd=str(root),
-                  stdout=_sp.PIPE, stderr=_sp.PIPE, text=True)
+                  stdout=_sp.PIPE, stderr=_sp.PIPE, text=True, preexec_fn=lambda: _sig.signal(_sig.SIGINT, _sig.SIG_DFL))
     t0 = _t.monotonic()
     while _t.monotonic() - t0 < 60 and not (pidf.is_file() and pidf.read_text().strip()):
         _t.sleep(0.05)
     pg = int(pidf.read_text().split()[0]) if pidf.is_file() and pidf.read_text().strip() else None
     if pg:
         pgs.append(pg)
-    check(f"★前置★ S8 送 {n_sig} 次:宣告命令開起來了", pg is not None and _evp_pg_alive(pg), "")
-    check(f"★前置★ S8 送 {n_sig} 次:lintbase 暫存目錄存在", bool(list((root / ".lumos").glob("lintbase-*"))), "")
-    p.send_signal(_sig.SIGTERM)
-    if n_sig == 2:
-        _t.sleep(0.02)
-        p.send_signal(_sig.SIGTERM)
+    check(f"★前置★ S8 {names}:宣告命令開起來了", pg is not None and _evp_pg_alive(pg), "")
+    check(f"★前置★ S8 {names}:lintbase 暫存目錄存在", bool(list((root / ".lumos").glob("lintbase-*"))), "")
+    for i, s in enumerate(sigs):
+        if i:
+            _t.sleep(0.02)
+        p.send_signal(s)
     try:
         _so, se = p.communicate(timeout=30)
     except _sp.TimeoutExpired:
         p.kill()
         _so, se = p.communicate()
     _t.sleep(0.3)
-    check(f"S8 送 {n_sig} 次:rc130", p.returncode == 130, f"rc={p.returncode} {se[-400:]}")
-    check(f"S8 送 {n_sig} 次:那條命令的程序群組已不在", pg is not None and not _evp_pg_alive(pg), str(pg))
-    check(f"S8 送 {n_sig} 次:沒寫證據包", not (root / _EVP_OUT).exists(), "")
-    return root, se
+    check(f"S8 {names}:rc130", p.returncode == 130, f"rc={p.returncode} {se[-400:]}")
+    check(f"S8 {names}:那條命令的程序群組已不在", pg is not None and not _evp_pg_alive(pg), str(pg))
+    check(f"S8 {names}:沒寫證據包", not (root / _EVP_OUT).exists(), "")
+    return se
 
 
 def t_evidence_pack_sigterm_reaps():
-    """[S8] evidence-pack 跑宣告命令期間收到第一個 SIGTERM:那條命令的程序群組收掉、.lumos/lintbase-* 刪掉、不寫證據包、rc130;
-    連送兩個:收掉程序群組後強制結束(rc130)。預期值:預期值表 S8(睡 60 秒的命令)。"""
+    """[S8] evidence-pack 跑宣告命令期間收到第一個 SIGTERM、SIGINT(Ctrl-C)或 SIGHUP:那條命令的程序群組收掉、.lumos/lintbase-* 刪掉、
+    不寫證據包、rc130;連送兩個 SIGTERM:收掉程序群組後強制結束(rc130)。預期值:預期值表 S8(睡 60 秒的命令)。
+    三種單一訊號與兩次訊號共用一個測試倉(代碼審 code-證據包產生與派工注入 r1 f7、f11);兩次那輪會留 lintbase(設計如此),排最後。"""
     import signal as _sig
     pgs = []
+    helper = Path(tempfile.mkdtemp(prefix="gctl-evp-s8-"))
+    pidf = helper / "pg.txt"
+    root, base = _evp_repo([_evp_marker_linter(helper, sleep=60, pid_file=pidf)])
+    head = _evp_change(root, {_EVP_SRC: "def pay(x):\n    BAD = 1\n    return x\n"})
     try:
-        root, _se = _evp_sigterm_once(1, pgs)
-        check("S8 送 1 次:lintbase 暫存目錄已刪", not list((root / ".lumos").glob("lintbase-*")), str(list((root / ".lumos").glob("*"))))
-        _root, se = _evp_sigterm_once(2, pgs)
-        check("S8 送 2 次:走強制結束那條(印強制結束)", "強制結束" in se, se[-400:])
+        for s in (_sig.SIGTERM, _sig.SIGINT, _sig.SIGHUP):
+            _evp_sigterm_once(root, base, head, [s], pgs, pidf)
+            check(f"S8 {_sig.Signals(s).name}:lintbase 暫存目錄已刪", not list((root / ".lumos").glob("lintbase-*")),
+                  str(list((root / ".lumos").glob("*"))))
+        se = _evp_sigterm_once(root, base, head, [_sig.SIGTERM, _sig.SIGTERM], pgs, pidf)
+        check("S8 SIGTERM+SIGTERM:走強制結束那條(印強制結束)", "強制結束" in se, se[-400:])
     finally:
         for g in pgs:
             try:
@@ -186907,6 +187025,19 @@ def t_evidence_pack_pitfalls_no_lint():
         m.cmd_pitfalls = real_p
     check("S9 棧別題只收適用的那題(kt-a),不適用的 kt-b 不收",
           [x.get("rule") for x in items if x.get("source") == "pitfalls-stack"] == ["kt-a"], str(items))
+    # pitfalls 失敗(f6):非零、JSON 壞、JSON 不是物件、丟例外 → 兩列都記沒檢查、不收條目(不寫成乾淨)
+    for label, fake, why in (("回非零", lambda **k: print("{}") or 1, "pitfalls 沒跑出結果(rc 1)"),
+                             ("JSON 壞", lambda **k: print("{壞") or 0, "pitfalls 出錯(JSONDecodeError)"),
+                             ("JSON 不是物件", lambda **k: print("[]") or 0, "pitfalls 沒跑出結果(rc 0)"),
+                             ("丟例外", lambda **k: (_ for _ in ()).throw(RuntimeError("x")), "pitfalls 出錯(RuntimeError)")):
+        m.cmd_pitfalls = fake
+        try:
+            rows_, items_ = m._evidence_pitfalls_source(root, rng)
+        finally:
+            m.cmd_pitfalls = real_p
+        check(f"S9 pitfalls {label} → 兩列都記沒檢查附原因、沒有條目",
+              [(r_["source"], r_["state"], r_["detail"]) for r_ in rows_] == [("pitfalls", "not_checked", why), ("pitfalls-stack", "not_checked", why)]
+              and items_ == [], f"{rows_} {items_}")
 
 
 def _evp_hook_fire(hm, prompt, fake_run):
@@ -187029,9 +187160,12 @@ def t_lens_hook_evidence_on_graph_fail():
 
 
 def t_lens_evidence_pack_missing_note():
-    """[S14] --evidence 指的檔不在、在 governance/review-reports/ 以外、是符號連結、超過上限、sha256 對不上、不是合法 JSON、格式版本不對、
-    檔頭範圍跟派工不同、組字丟例外 → 各附「證據包沒附上」與原因,evidence_fail 依序是九個代碼;不跑任何掃描、rc 不變;
-    代碼表與原因句表鍵集合相等。預期值:預期值表 S14。"""
+    """[S14] --evidence 指的檔不在、在 governance/review-reports/ 以外(含路徑帶 `..`、`.git` 段)、是符號連結、超過上限(1048577 位元組;
+    剛好 1048576 位元組照讀)、sha256 對不上、不是合法 JSON(含合法 JSON 但不是物件 `[]`)、格式版本不對、檔頭範圍跟派工不同
+    (head 不同、或只有 base 不同)、組字丟例外 → 各附「證據包沒附上」與原因,evidence_fail 是對應代碼;不跑任何掃描、rc 不變;
+    代碼表與原因句表鍵集合相等。預期值:預期值表 S14。
+    省時(代碼審 code-證據包產生與派工注入 r1 f7):圖譜段跟證據包無關,同一組參數只真算一次、之後重播同一份輸出與 rc
+    (派工鏡頭組字與附加段那條路照樣每次走);大檔用上限加一位元組,不寫 2 MB。"""
     import contextlib as _cl
     import hashlib as _hl
     import io as _io
@@ -187053,35 +187187,58 @@ def t_lens_evidence_pack_missing_note():
         with _cl.redirect_stdout(buf), _cl.redirect_stderr(err):
             rc = m.cmd_dispatch_lens(rng, repo=str(root), as_json=True, no_cache=True, evidence=val)
         return rc, _evp_last_json(buf.getvalue())
-    real_v, real_p = m._lint_new_verdict, m.cmd_pitfalls
+    real_v, real_p, real_g = m._lint_new_verdict, m.cmd_pitfalls, m._dispatch_lens_graph
+    memo = {}
+
+    def graph_once(diff_range, repo=None, as_json=False, *a, **k):
+        key = (diff_range, str(repo), as_json)
+        if key not in memo:
+            gb = _io.StringIO()
+            with _cl.redirect_stdout(gb):
+                memo[key] = (real_g(diff_range, repo, as_json, *a, **k), None)
+            memo[key] = (memo[key][0], gb.getvalue())
+        sys.stdout.write(memo[key][1])
+        return memo[key][0]
     m._lint_new_verdict = lambda *a, **k: scans.append("lint") or real_v(*a, **k)
     m.cmd_pitfalls = lambda *a, **k: scans.append("pitfalls") or real_p(*a, **k)
+    m._dispatch_lens_graph = graph_once
     try:
         rc0, d0 = lens(None)
+        check("★前置★ S14 沒帶證據包時圖譜段有內容", "EVP-PAY-CONTRACT" in (d0.get("text") or ""), str(d0)[:300])
         cases = []
         v = _evp_write_pack(root, good, "governance/review-reports/s14/gone.json")
         (root / "governance/review-reports/s14/gone.json").unlink()
         cases.append(("檔被刪", v, "missing"))
         tmpf = Path(tempfile.mkdtemp(prefix="gctl-evp-s14-")) / "x.json"
         tmpf.write_bytes(good)
-        cases.append(("/tmp 下的檔", f"{tmpf}#{_hl.sha256(good).hexdigest()}", "outside"))
+        gsha = _hl.sha256(good).hexdigest()
+        cases.append(("/tmp 下的檔", f"{tmpf}#{gsha}", "outside"))
         # repo 裡、內容與 sha 都對、路徑也有三段(長度那關擋不到),但不在 governance/review-reports/ 底下:只靠「要在卷證目錄」那一關擋
         cases.append(("repo 的 docs/ 下", _evp_write_pack(root, good, "docs/s14/out.json"), "outside"))
         cases.append(("governance/ 下但不在 review-reports", _evp_write_pack(root, good, "governance/s14/out.json"), "outside"))
-        cases.append(("正好是卷證目錄本身", f"governance/review-reports#{_hl.sha256(good).hexdigest()}", "outside"))
+        cases.append(("正好是卷證目錄本身", f"governance/review-reports#{gsha}", "outside"))
+        # 檔真的在、sha 也對,只有路徑段帶 `..`、`.git`:只靠路徑段檢查擋(放行的話逐段 lstat 照樣走得過去、讀得到)
+        _evp_write_pack(root, good, "governance/review-reports/s14/dd.json")
+        cases.append(("路徑帶 ..", f"governance/review-reports/s14/../s14/dd.json#{gsha}", "outside"))
+        cases.append(("路徑帶 .git 段", _evp_write_pack(root, good, "governance/review-reports/.git/g.json"), "outside"))
+        cases.append(("路徑帶 .GIT 段(大小寫不拘)", _evp_write_pack(root, good, "governance/review-reports/s14/.GIT/g.json"), "outside"))
         v = _evp_write_pack(root, good, "governance/review-reports/s14/real.json")
         _os_mod.symlink(str(root / "governance/review-reports/s14/real.json"), root / "governance/review-reports/s14/link.json")
         cases.append(("符號連結", "governance/review-reports/s14/link.json#" + v.rpartition("#")[2], "symlink"))
-        cases.append(("2 MB", _evp_write_pack(root, b" " * (2 * 1048576), "governance/review-reports/s14/big.json"), "too_large"))
+        cases.append(("1048577 位元組", _evp_write_pack(root, good + b" " * (1048577 - len(good)), "governance/review-reports/s14/big.json"),
+                      "too_large"))
         v = _evp_write_pack(root, good, "governance/review-reports/s14/sha.json")
         sha = v.rpartition("#")[2]
         cases.append(("sha 改一碼", v[:-1] + ("0" if sha[-1] != "0" else "1"), "sha_mismatch"))
         cases.append(("內容 {壞", _evp_write_pack(root, "{壞".encode("utf-8"), "governance/review-reports/s14/bad.json"), "bad_json"))
+        cases.append(("內容 [](合法 JSON 但不是物件)", _evp_write_pack(root, b"[]", "governance/review-reports/s14/arr.json"), "bad_json"))
         v0 = _j.loads(good.decode("utf-8"))
         v0["format"] = "v0"
         cases.append(("版本 v0", _evp_write_pack(root, _j.dumps(v0).encode("utf-8"), "governance/review-reports/s14/v0.json"), "bad_version"))
         r1 = m._evidence_pack_build(base, h1, [{"source": "pitfalls", "state": "checked", "detail": ""}], [])
-        cases.append(("r1 證據包配 r2 範圍", _evp_write_pack(root, r1, "governance/review-reports/s14/r1.json"), "range_mismatch"))
+        cases.append(("r1 證據包配 r2 範圍(head 不同)", _evp_write_pack(root, r1, "governance/review-reports/s14/r1.json"), "range_mismatch"))
+        rb = m._evidence_pack_build(h1, h2, [{"source": "pitfalls", "state": "checked", "detail": ""}], [])
+        cases.append(("只有 base 不同、head 相同", _evp_write_pack(root, rb, "governance/review-reports/s14/rb.json"), "range_mismatch"))
         for label, val, code in cases:
             scans.clear()
             rc, d = lens(val)
@@ -187090,6 +187247,13 @@ def t_lens_evidence_pack_missing_note():
                   and m._LENS_EVIDENCE_FAIL_REASONS.get(code, "\0") in et, f"{d.get('evidence_fail')} {et[:200]}")
             check(f"S14 {label} → 沒跑掃描、rc 不變、圖譜段照附", not scans and rc == rc0 and (d0.get("text") or "\0") in (d.get("text") or ""),
                   f"scans={scans} rc={rc}/{rc0}")
+        # 剛好 1048576 位元組(產生端允許寫出的最大檔):讀得到、照常附證據包段
+        full = good + b" " * (1048576 - len(good))
+        check("★前置★ S14 剛好 1048576 位元組", len(full) == 1048576, str(len(full)))
+        rc, d = lens(_evp_write_pack(root, full, "governance/review-reports/s14/full.json"))
+        et = d.get("evidence_text") or ""
+        check("S14 剛好 1048576 位元組 → 讀得到、附證據包段(不是 too_large)", "evidence_fail" not in d and "[證據包]" in et
+              and "證據包沒附上" not in et and rc == rc0, f"{d.get('evidence_fail')} {et[:200]}")
         real_t = m._lens_evidence_text
         m._lens_evidence_text = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
         try:
@@ -187099,7 +187263,121 @@ def t_lens_evidence_pack_missing_note():
         check("S14 組字函式丟例外 → evidence_fail internal、派工照常", d.get("evidence_fail") == "internal" and rc == rc0
               and "證據包沒附上" in (d.get("evidence_text") or ""), str(d)[:300])
     finally:
-        m._lint_new_verdict, m.cmd_pitfalls = real_v, real_p
+        m._lint_new_verdict, m.cmd_pitfalls, m._dispatch_lens_graph = real_v, real_p, real_g
+
+
+
+def t_lens_evidence_shared_read_guard():
+    """[S14 讀檔防護共用] 派工鏡頭讀證據包與 spec-freeze 讀計劃、寫 --out 共用三支:_repo_file_lstat_why(逐段 lstat、回原因)、
+    _review_reports_segs_ok(卷證資料夾路徑段)、_read_nofollow_capped(O_NOFOLLOW 加讀上限多一位元組);_spec_freeze_lstat 包第一支、行為不變。
+    判準來源:代碼審 code-證據包產生與派工注入 r1 f1(收貨紀錄〈先查世界〉:回原因的共用函式,只看成敗的呼叫端包一層)。
+    應抓到的錯:原因分錯類、_spec_freeze_lstat 對某種原因放行、讀上限差一、讀端或 spec-freeze 自己另寫一套沒叫共用函式。"""
+    import contextlib as _cl
+    import errno as _errno
+    import io as _io
+    m = _lng_module()
+    root = Path(tempfile.mkdtemp(prefix="gctl-evp-f1-"))
+    outside = Path(tempfile.mkdtemp(prefix="gctl-evp-f1o-")) / "o.txt"
+    outside.write_text("o", encoding="utf-8")
+    (root / "d").mkdir()
+    (root / "d" / "f.txt").write_text("x", encoding="utf-8")
+    (root / "plain.txt").write_text("p", encoding="utf-8")
+    _os_mod.symlink(str(root / "d" / "f.txt"), root / "d" / "lnk.txt")
+    _os_mod.symlink(str(root / "d"), root / "dlnk")
+    for label, rel, want in (("一般檔", "d/f.txt", None), ("不存在", "d/none.txt", "missing"), ("是資料夾", "d", "missing"),
+                             ("最後一段是符號連結", "d/lnk.txt", "symlink"), ("上層是符號連結", "dlnk/f.txt", "symlink"),
+                             ("上層是一般檔", "plain.txt/x", "symlink")):
+        why, st = m._repo_file_lstat_why(root, rel)
+        check(f"f1 {label} → 原因 {want}", why == want and ((st is not None) == (want is None)), f"{why} {st}")
+        check(f"f1 {label} → _spec_freeze_lstat {'回 lstat' if want is None else '回 None'}",
+              (m._spec_freeze_lstat(root, rel) is None) == (want is not None), "")
+    # resolve 後逃出 repo 根(逐段 lstat 被騙過時的最後一道):讓逐段 lstat 回「一般檔」,實際是指到 repo 外的連結
+    _os_mod.symlink(str(outside), root / "esc.txt")
+    real_w = m._repo_walk_lstat
+    m._repo_walk_lstat = lambda r, segs: (True, _os_mod.stat(outside))
+    try:
+        why, st = m._repo_file_lstat_why(root, "esc.txt")
+        sf = m._spec_freeze_lstat(root, "esc.txt")
+    finally:
+        m._repo_walk_lstat = real_w
+    check("f1 resolve 後不在 repo 根底下 → 原因 outside、_spec_freeze_lstat 回 None", why == "outside" and st is None and sf is None, f"{why}")
+    (root / "cap.bin").write_bytes(b"a" * 64)
+    (root / "cap1.bin").write_bytes(b"a" * 65)
+    d, e = m._read_nofollow_capped(root / "cap.bin", 64)
+    check("f1 剛好 cap 位元組 → 讀得到整份", d == b"a" * 64 and e is None, f"{e}")
+    d, e = m._read_nofollow_capped(root / "cap1.bin", 64)
+    check("f1 cap+1 位元組 → too_large", d is None and e == "too_large", f"{e}")
+    d, e = m._read_nofollow_capped(root / "d" / "lnk.txt", 64)
+    check("f1 符號連結 → OSError ELOOP(不跟過去讀)", d is None and getattr(e, "errno", None) == _errno.ELOOP, f"{e}")
+    d, e = m._read_nofollow_capped(root / "none.bin", 64)
+    check("f1 不存在 → OSError", d is None and isinstance(e, OSError), f"{e}")
+    ok = m._review_reports_segs_ok
+    rr_segs = ["governance", "review-reports", "a", "b.json"]
+    check("f1 段檢查:卷證資料夾底下 → 收(寬鬆與 strict 都收)", ok(rr_segs) and ok(rr_segs, strict=True), "")
+    for label, segs, loose in (("卷證資料夾本身", ["governance", "review-reports"], False), ("別的資料夾", ["governance", "x", "a.json"], False),
+                               (".git 段", ["governance", "review-reports", ".GIT", "a"], False),
+                               ("..", ["governance", "review-reports", "..", "a"], True), (".", ["governance", "review-reports", ".", "a"], True),
+                               ("空段", ["governance", "review-reports", "", "a"], True), ("反斜線", ["governance", "review-reports", "a\\b"], True),
+                               ("NUL", ["governance", "review-reports", "a\0b"], True)):
+        check(f"f1 段檢查:{label} → strict 擋", not ok(segs, strict=True), str(segs))
+        check(f"f1 段檢查:{label} → 寬鬆{'收(寫端已 normpath,不加這道)' if loose else '也擋'}", ok(segs) == loose, str(segs))
+    # 接線:讀端換掉任一支共用函式,結果跟著變(沒另寫一套)
+    rr = Path(tempfile.mkdtemp(prefix="gctl-evp-f1r-"))
+    p = rr / "governance" / "review-reports" / "x" / "a.json"
+    p.parent.mkdir(parents=True)
+    p.write_bytes(b"{}")
+    rel = "governance/review-reports/x/a.json"
+    check("★前置★ f1 讀端正常讀得到", m._lens_evidence_load(rr, rel) == (None, b"{}"), str(m._lens_evidence_load(rr, rel)))
+    for name, fake, want in (("_repo_file_lstat_why", lambda r, rl: ("outside", None), "outside"),
+                             ("_read_nofollow_capped", lambda pth, cap: (None, "too_large"), "too_large"),
+                             ("_review_reports_segs_ok", lambda segs, strict=False: False, "outside")):
+        real = getattr(m, name)
+        setattr(m, name, fake)
+        try:
+            got = m._lens_evidence_load(rr, rel)
+        finally:
+            setattr(m, name, real)
+        check(f"f1 讀端叫 {name}(換掉後回 {want})", got == (want, None), str(got))
+    # 開檔那一刻才發現(lstat 之後被換成符號連結):ELOOP 記 symlink,其他開檔錯記 missing
+    real = m._read_nofollow_capped
+    for label, err, want in (("ELOOP", OSError(_errno.ELOOP, "loop"), "symlink"), ("ENOENT", OSError(_errno.ENOENT, "gone"), "missing")):
+        m._read_nofollow_capped = lambda pth, cap, e=err: (None, e)
+        try:
+            got = m._lens_evidence_load(rr, rel)
+        finally:
+            m._read_nofollow_capped = real
+        check(f"f1 讀端開檔時 {label} → {want}", got == (want, None), str(got))
+    # spec-freeze:計劃讀檔與 --out 路徑段也叫同一組(換掉後 freeze_fail 跟著變)
+    sr = _nh_repo()
+    _nh_file(sr, "docs/kg-knowledge/Projects/甲_計劃.md", "# 甲\n")
+    _nh_commit(sr, "plan")
+    plan = "docs/kg-knowledge/Projects/甲_計劃.md"
+
+    def freeze(out=None):
+        buf, err = _io.StringIO(), _io.StringIO()
+        old = _os_mod.getcwd()
+        _os_mod.chdir(str(sr))
+        try:
+            with _cl.redirect_stdout(buf), _cl.redirect_stderr(err):
+                rc = m.cmd_spec_freeze(plan, out, as_json=True)
+        finally:
+            _os_mod.chdir(old)
+        return rc, _evp_last_json(buf.getvalue())
+    rc, d = freeze()
+    check("★前置★ f1 spec-freeze 正常凍得起來", rc == 0 and str(d.get("line", "")).startswith("LUMOS-SPEC:"), str(d))
+    for name, fake, out, want in (("_read_nofollow_capped", lambda pth, cap: (None, "too_large"), None, "spec_too_large"),
+                                  ("_read_nofollow_capped", lambda pth, cap: (None, OSError(5, "x")), None, "spec_missing"),
+                                  ("_repo_file_lstat_why", lambda r, rl: ("symlink", None), None, "spec_missing"),
+                                  ("_review_reports_segs_ok", lambda segs, strict=False: False, "governance/review-reports/f1/r1-snapshot.md",
+                                   "out_outside_repo")):
+        real = getattr(m, name)
+        setattr(m, name, fake)
+        try:
+            rc, d = freeze(out)
+        finally:
+            setattr(m, name, real)
+        check(f"f1 spec-freeze 叫 {name}(換掉後 freeze_fail {want})", rc == 2 and d.get("freeze_fail") == want, f"rc={rc} {d}")
+    check("f1 spec-freeze 被擋時沒寫 --out", not (sr / "governance/review-reports/f1/r1-snapshot.md").exists(), "")
 
 
 def _evp_big_pack(m, base, head, n_secret, n_other, rule="R1", file_fmt="s/f{i:05d}.py", src="lint:Fake"):
@@ -187136,6 +187414,15 @@ def t_lens_evidence_pack_truncate_order():
           str(len(other)))
     check("S15 圖譜段與尾端必答題跟沒有證據包時逐字相同", (d.get("text") or "") == et + "\n\n" + (d0.get("text") or "\0"),
           (d.get("text") or "")[len(et):len(et) + 200])
+    # 必答小節的界線(f5):剛好 50 筆全列、不註明另有;51 筆列 50 筆、註明另有 1 筆
+    for n_sec, note in ((50, False), (51, True)):
+        sdoc = {"sources": [{"source": "secret-scan", "state": "checked", "detail": ""}],
+                "items": [{"source": "secret-scan", "rule": "generic-api-key", "file": f"conf/k{i:03d}.env", "line": 1, "id": f"E{i:012x}"}
+                          for i in range(n_sec)]}
+        st_ = m._lens_evidence_text(sdoc)
+        nl = sum(1 for ln in st_.split("\n") if "generic-api-key" in ln)
+        check(f"S15 密鑰 {n_sec} 筆 → 必答小節列 50 筆{'、註明另有 1 筆' if note else '、不註明另有'}",
+              nl == 50 and ("(另有 1 筆,全文在證據包檔)" in st_) == note and (note or "全文在證據包檔)" not in st_), f"{nl} {st_[-200:]}")
 
 
 def t_lens_evidence_pack_sanitized():
@@ -187196,6 +187483,20 @@ def t_lens_evidence_pack_gate_off():
     check("S19 值 maybe → 附證據包段並多一行警告", "[證據包]" in (d.get("evidence_text") or "") and len(warn) == 1, r.stderr[-300:])
     cfg = m._evidence_pack_config(root)
     check("S19 讀設定的形狀同 _note_lint_config({mode, warnings})", cfg.get("mode") == "on" and len(cfg.get("warnings") or []) == 1, str(cfg))
+    # 設定檔四條警告分支(f6):捷徑檔(指到 gate off 的檔也不跟過去)、JSON 壞、整份不是物件、evidence_pack 不是物件 → 都當 on、各一條警告
+    tgt = Path(tempfile.mkdtemp(prefix="gctl-evp-s19t-")) / "real.json"
+    tgt.write_text(_j.dumps({"evidence_pack": {"gate": "off"}}), encoding="utf-8")
+    for label, setup, word in (("捷徑檔", lambda p: _os_mod.symlink(str(tgt), p), "捷徑檔"),
+                               ("JSON 壞", lambda p: p.write_text("{壞", encoding="utf-8"), "讀不了"),
+                               ("整份不是物件", lambda p: p.write_text("[]", encoding="utf-8"), "整份不是物件"),
+                               ("evidence_pack 不是物件", lambda p: p.write_text(_j.dumps({"evidence_pack": ["off"]}), encoding="utf-8"),
+                                "evidence_pack 不是物件")):
+        cr = Path(tempfile.mkdtemp(prefix="gctl-evp-s19c-"))
+        (cr / ".lumos").mkdir()
+        setup(cr / ".lumos" / "config.json")
+        c = m._evidence_pack_config(cr)
+        w = c.get("warnings") or []
+        check(f"S19 設定 {label} → 當 on、一條警告講明", c.get("mode") == "on" and len(w) == 1 and word in w[0], str(c))
 
 
 def t_csharp_lab_fixes2_merge_msg():
