@@ -22,6 +22,7 @@ summary: |-
   PITFALL:Swagger 2.0、空物件這類不是 OpenAPI 3 的文件交給 oasdiff 時它回空陣列與離開碼 0,不先認格式就判乾淨 [出處:[[Projects/CSharp介面契約差異閘_計劃]] 實測 E6] [根因:工具不認得的格式不報錯、當成沒有可比的端點] [修法:兩版都先認是 OpenAPI 3 才叫工具,認不出判沒比到] [test:t_contract_diff_not_openapi3_not_compared]
   SEE:[[Projects/CSharp介面契約差異閘_計劃]] [[Systems/secret-scan]] [[Systems/pitfalls-lint-adapter]] [[Systems/bound-tests-gate]]
   PITFALL:計劃預期值表有兩列的輸入從命令列造不出來(S11「閘是 block 但各版清單合起來是空的」、S46「PATH 第一項是 .」),照表列字面寫端到端測試會寫不出來 [出處:2026-12-11 實作第一步] [根因:block 那一版的清單驗證必帶 1 到 50 支;主程式入口先把 PATH 的相對項洗掉] [修法:這兩列改在程序內驗,S11 換掉讀設定那一支、S46 直接叫找工具那一段] [test:t_contract_diff_specs_union]
+  REVISIT:2027-01-31 把 t_contract_diff_ 開頭那批測試的合計耗時從約 11 分鐘壓到 5 分鐘內(共用建好的假 repo、減少真跑 oasdiff 與整支掛鉤的次數),然後拿掉測試總檔個別上限表裡為了它們同機變擠才加的 t_codeloop_guard_prepush
 ---
 # contract-diff
 
