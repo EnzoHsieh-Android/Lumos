@@ -159458,6 +159458,17 @@ def t_situation_rule_point_parent_csharp():
         rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, cs=True)
         check("S7 那一項底下有兩條頂層條款 → 離開碼 2、列出 S1、S2 與「範圍第 1 項」、計劃與帳不動", rc == 2 and "S1(範圍第 1 項)" in err and "S2(範圍第 1 項)" in err
               and _sub_state(root) == before, f"rc={rc}\n{out[-300:]}\n{err[-700:]}")
+        coded = "- [S1] 當使用者開啟頁面,系統 應 回 `EMPTY_PAGE` 並顯示輸入框 [test:alphaCase] [scope:1]\n"
+        root, fake = _sub_cs_repo(clauses=coded + _SUB_CS_S2 + " [scope:1]\n")
+        roots += [root, fake]
+        rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, cs=True)
+        check("S7 候選清單印條款文字時反引號裡的代碼照印(2026-12-12 實驗專案實跑:條款寫「服務應丟 `REFUND_EXCEEDS_PAID`」,清單印成「服務應丟 ,而且」,"
+              "人看不出是哪一條)", rc == 2 and "S1(範圍第 1 項)當使用者開啟頁面,系統 應 回 `EMPTY_PAGE` 並顯示輸入框" in err, f"rc={rc}\n{err[-700:]}")
+        root, fake = _sub_cs_repo(clauses=coded + _SUB_CS_S2 + "\n")
+        roots += [root, fake]
+        rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, parent="S1", cs=True)
+        check("S7 確認畫面印父條款文字時反引號裡的代碼也照印", rc == 0 and "父條款 S1(自己帶的 --parent)當使用者開啟頁面,系統 應 回 `EMPTY_PAGE` 並顯示輸入框" in out,
+              f"rc={rc}\n{out[-500:]}\n{err[-500:]}")
         root, fake = _sub_cs_repo(scope=_SUB_CS_SCOPE.replace("[[Systems/選擇]]", ""))
         roots += [root, fake]
         rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, cs=True)
