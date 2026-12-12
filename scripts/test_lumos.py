@@ -50363,13 +50363,14 @@ TIMEOUT_OVERRIDE = {"t_ci_wait": 450,          # 132.3s → 餘裕 3.4x
                     "t_prepush_feature_branch_mixed_with_main": 360,
                     # 主線 3c5697b69 的 CI 量到 157.3s;PR #306 第一次 CI 第 11、12 份超過 180s 被砍,另一次量到 163.5s
                     "t_suite_strips_git_env_from_hook_invocation": 360,
-                    # 主線 3c5697b69 的 CI 量到 113.9s;介面契約差異閘那批測試(合計約 11 分鐘)合進來後同機變擠,
-                    # 主線 a71be7b83 的 CI 第 5 份直接超過 180s、第 11 份在上面那支的子程序裡又超過一次。
-                    # 本機交替量:合併後 223s、192s,合併前主線 236s、187s(單支沒變慢,是同機負載變重)
+                    # 本機單跑就要 187 到 236s(2026-12-12 在介面契約差異閘合併前後的主線交替量,合併前也超過 180s;
+                    # 2026-12-13 代碼審正確性席在負載約 5 時單跑又逾時一次),是這支本身慢,不是別的測試擠的
                     "t_codeloop_guard_prepush": 360}
 
 
-class TestTimeout(Exception):
+# 繼承 BaseException(同 pytest 的 OutcomeException):測試在程序內叫 lumos 時,受測程式的 except Exception 不准把逾時當成自己的錯吞掉
+# (吞掉的話鬧鐘已用掉,之後真卡住就沒有上限;t_contract_diff_inproc_runner_keeps_test_timeout)。
+class TestTimeout(BaseException):
     pass
 
 
@@ -194621,12 +194622,52 @@ def _cd_env(helper=None, env=None, real=False):
     return e
 
 
+# _cd_run 預設在測試程序裡走整支命令列入口(_cli:參數解析、入口的環境清理、分派都照走),省掉每次約 1.5 秒的啟動:
+# 這批測試叫了三百多次,子程序版合計約 11 分鐘,害 CI 同機擁擠、別的測試逾時(2026-12-12 PR #306、#310)。
+# 改成 True 就全部回到子程序(對照兩種跑法結果一不一樣用);要訊號、終端這類子程序語意的案例自己用 Popen,不走這裡。
+_CD_RUN_SUBPROCESS = False
+
+
 def _cd_run(root, *args, helper=None, env=None, real=False, cwd=None):
-    """從命令列跑 lumos contract-diff → (離開碼, 標準輸出加錯誤輸出)。"""
-    import subprocess as sp
-    r = sp.run([sys.executable, GRAPHCTL, "contract-diff", *args, "--repo", str(root)], capture_output=True, text=True, errors="replace",
-               env=_cd_env(helper, env, real), cwd=str(cwd or root), timeout=600)
-    return r.returncode, r.stdout + r.stderr
+    """跑 lumos contract-diff 的命令列入口 → (離開碼, 標準輸出加錯誤輸出)。"""
+    full = ["contract-diff", *args, "--repo", str(root)]
+    if _CD_RUN_SUBPROCESS:
+        import subprocess as sp
+        r = sp.run([sys.executable, GRAPHCTL, *full], capture_output=True, text=True, errors="replace",
+                   env=_cd_env(helper, env, real), cwd=str(cwd or root), timeout=600)
+        return r.returncode, r.stdout + r.stderr
+    return _cd_cli_inproc(full, _cd_env(helper, env, real), cwd or root)
+
+
+def _cd_cli_inproc(argv, env, cwd):
+    """在測試程序裡跑 lumos 的命令列入口 → (離開碼, 輸出)。環境變數、sys.argv、工作目錄先存起來,跑完全部還原;
+    入口自己改的環境變數(GIT_NO_REPLACE_OBJECTS 等)也跟著還原,不留到下一個案例。
+    contract-diff 這條路徑不裝訊號處理函式,所以不存訊號;跟子程序跑法的差別:沒接的例外直接變成測試 EXCEPTION
+    (子程序是離開碼 1 加 traceback),標準輸出與錯誤輸出按寫出順序交錯、不是先後串接。"""
+    import contextlib
+    import io
+    import os as _os
+    m = _load_lumos_inproc()
+    saved_env, saved_argv, saved_cwd = dict(_os.environ), list(sys.argv), _os.getcwd()
+    buf = io.StringIO()
+    _os.environ.clear()
+    _os.environ.update(env)
+    sys.argv = ["lumos", *argv]
+    try:
+        _os.chdir(str(cwd))
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            try:
+                rc = m._cli()
+            except SystemExit as e:
+                rc = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+                if isinstance(e.code, str):
+                    print(e.code, file=sys.stderr)
+    finally:
+        _os.chdir(saved_cwd)
+        sys.argv = saved_argv
+        _os.environ.clear()
+        _os.environ.update(saved_env)
+    return (rc if isinstance(rc, int) else 0), buf.getvalue()
 
 
 def _cd_inproc(m, root, helper=None, env=None, **kw):
@@ -195909,6 +195950,58 @@ def t_contract_diff_tool_memory_cap():
     check("暫存資料夾沒留下", _cd_tmp_dirs() - before == set() and bool(calls) and not _os.path.exists(_cd_tmp_of(calls[0])),
           str(_cd_tmp_dirs() - before))
     check("版控帳一筆 not-scanned", len(_cd_gov(root, "not-scanned", "repo")) == 1, str(_cd_gov(root)))
+
+
+def t_contract_diff_inproc_runner_restores_state():
+    """_cd_run 在測試程序裡跑命令列入口:跑完環境變數、sys.argv、工作目錄都要還原;
+    離開碼與輸出要跟子程序跑法一致(同一個案例兩種跑法各跑一次比)。翻紅釘:拿掉還原環境變數、sys.argv、工作目錄任一處 → 前兩條之一紅;
+    把 _cli 換成不經參數解析直接回 0 → 最後一條紅。"""
+    import os as _os
+    global _CD_RUN_SUBPROCESS
+    root = _cd_repo()
+    _ss_commit(root, {_CD_SPEC: _cd_oas("v2", props=("amount",))}, "drop currency")
+    helper = _cd_helper()
+    _cd_plan(helper, rc=1, out=[_cd_item()])
+    env0, argv0, cwd0 = dict(_os.environ), list(sys.argv), _os.getcwd()
+    rc_in, out_in = _cd_run(root, "--diff", "main..feat", helper=helper)
+    check("程序內跑完環境變數原樣還原(入口自己設的 GIT_NO_REPLACE_OBJECTS 也不留)", dict(_os.environ) == env0,
+          sorted(set(_os.environ.items()) ^ set(env0.items()))[:6])
+    check("程序內跑完 sys.argv 與工作目錄還原", sys.argv == argv0 and _os.getcwd() == cwd0, f"{sys.argv} {_os.getcwd()}")
+    saved = _CD_RUN_SUBPROCESS
+    _CD_RUN_SUBPROCESS = True
+    try:
+        rc_sub, out_sub = _cd_run(root, "--diff", "main..feat", helper=helper)
+        rc_bad, out_bad = _cd_run(root, "--diff", "main")
+    finally:
+        _CD_RUN_SUBPROCESS = saved
+    rc_bad_in, out_bad_in = _cd_run(root, "--diff", "main")
+    check("同一個案例兩種跑法離開碼一樣、都抓到指紋", rc_in == rc_sub and _cd_fps(out_in) == _cd_fps(out_sub) and _cd_fps(out_in),
+          f"in={rc_in} sub={rc_sub}\n{out_in[-300:]}\n---\n{out_sub[-300:]}")
+    check("用法錯兩種跑法都回 2、都有同一句說明(參數解析與入口有走到)",
+          rc_bad == rc_bad_in == 2 and "恰好兩個點" in out_bad and "恰好兩個點" in out_bad_in, f"{rc_bad} {rc_bad_in}\n{out_bad_in[-200:]}")
+
+
+def t_contract_diff_inproc_runner_keeps_test_timeout():
+    """程序內跑時,執行器的逾時例外不准被 lumos 的「內部錯誤」接住吞掉:假工具卡 12 秒、外面套 2 秒上限 → 要拋 TestTimeout,
+    假工具的程序要被收掉。應抓到的錯:TestTimeout 繼承 Exception,contract-diff 最外層的 except Exception 把它當成沒比到回 1,
+    鬧鐘用掉了、之後真卡住就沒有上限(代碼審 code-介面比對測試程序內跑 r1 正確性席第 3 條)。"""
+    import time as _t
+    root = _cd_repo()
+    _ss_commit(root, {_CD_SPEC: _cd_oas("v2", props=("amount",))}, "drop currency")
+    helper = _cd_helper()
+    _cd_plan(helper, rc=1, out=[_cd_item()], sleep=12)
+    t0 = _t.monotonic()
+    got = None
+    try:
+        run_with_timeout(lambda: _cd_run(root, "--diff", "main..feat", helper=helper), 2)
+    except TestTimeout as e:
+        got = e
+    took = _t.monotonic() - t0
+    calls = _cd_calls(helper)
+    check("★前置★ 假工具被叫了 1 次", len(calls) == 1, str(len(calls)))
+    check("卡住的程序內跑法照樣拋 TestTimeout,沒被當成沒比到吞掉", isinstance(got, TestTimeout), repr(got))
+    check("沒等到假工具睡完(12 秒)", took < 10, f"{took:.1f}s")
+    check("假工具的程序已收掉", bool(calls) and all(_ss_pid_reaped_gone(c["pid"]) for c in calls), str([c["pid"] for c in calls]))
 
 
 def t_contract_diff_registered():
