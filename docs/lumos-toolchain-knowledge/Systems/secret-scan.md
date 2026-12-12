@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-12-09
-updated: 2026-12-11
+updated: 2026-12-12
 responsibility: 負責 lumos secret-scan 推送前掃秘密這一道:怎麼叫 gitleaks、要掃哪些提交、結果怎麼分成命中、沒掃、沒檢查、指紋與放行比對、它的設定與治理帳事件,以及推送前掛鉤裡呼叫它的那一段;不負責資安證據閘認不認 gitleaks 的報告(安全證據閘)、放行檔的讀寫與 lint-waive 指令本體(pitfalls-lint-adapter)、其他閘在掛鉤裡的順序(bound-tests-gate)、回合結束那一道與套件弱點提醒(各自的計劃)
 aliases: []
 about_code:
@@ -63,6 +63,7 @@ REVISIT:[when-status:Projects/秘密掃描與套件弱點接進推送前_計劃=
 - 指令本體:怎麼叫 gitleaks、要掃哪些提交、結果怎麼分(乾淨、命中、沒掃、沒檢查、關掉)、指紋怎麼算、跟放行檔怎麼比。
 - 它的設定(`.lumos/config.json` 的 `secret_scan` 區塊)與治理帳事件(閘名 `secret-scan`)。
 - 推送前掛鉤 `scripts/hooks/pre-push` 裡呼叫它的那一段(逐 ref 叫一次、離開碼怎麼對映成擋、放行、停下);指令本體在 `scripts/lumos`。
+- 這一組裡有幾支另有別的閘直接在叫:[[Systems/contract-diff]] 直接重用 `_ss_spawn_wait`、`_ss_tool_rc`、`_ss_read_text`、`_ss_state_load`、`_ss_state_save`、`_ss_spent`、`_ss_late`、`_ss_secs`、`_ss_git_each`、`_ss_swapped`、`_ss_say`、`_ss_say_head` 與兩個例外類別 `_SsNotScanned`、`_SsUnchecked`(不抽共用,[[Projects/CSharp介面契約差異閘_計劃]] 要人裁第 21 項);改它們的行為要一起顧到那一道。
 
 ## 它不管什麼
 

@@ -2,7 +2,7 @@
 
 選擇點表:114 列;乾節點規則:3 列(2026-12-05 第一批 CS-1 到 CS-47;2026-12-07 第二批 CS-48 到 CS-75 共 22 列,6 個空號見〈選擇點表〉的撤號行;2026-12-08 第三批 CS-76 到 CS-120 共 45 列;用 `configs/ast-grep/kotlin-android/check.py` 的 choice_tables 重數,`--choice-pack` 自檢時核對)
 
-這支檔有五張表:改動選擇點要讀的〈選擇點表〉與〈乾節點規則〉([[Projects/CSharp選擇點回指_計劃]] 範圍 4),給審查參考的〈情境決策表〉([[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 6;這一版不接閘:推送前的情境題閘只讀 Kotlin 型錄,這張表不出題、不擋),加上 C# 告警規則包(`configs/ast-grep/csharp/`)各條代號對照的〈告警型錄〉([[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 5),以及回答「哪種資安錯法誰抓、哪些沒檢查」的〈資安涵蓋〉([[Projects/CSharp資安靜態檢查_計劃]] 範圍 4;最後一節,只給人查,共用自檢不讀它);寫法慣例在同資料夾的 `SKILL.md`。前三張的格式、欄位、詞表跟 Kotlin 型錄(`skills/kotlin-idioms/checks-catalog.md`)的同名三節相同,讀表與自檢是同一套程式(`configs/ast-grep/kotlin-android/check.py` 的 choice_tables、choice_pack_problems),列號前綴不同:選擇點 `CS-`、乾節點 `CA-`(Kotlin 是 `C-`、`A-`,不重疊)。後端業務寫法第二批(`CS-48` 起)收了對帳捨入與文化格式、EF Core 查詢與關聯、交易邊界、外呼韌性、授權角色、併發版本這幾類([[Projects/CSharp型錄與業務選擇點_計劃]]);冪等、補償、訊息重送、快取一致挑不出單行選擇點,JWT 驗證旗標歸靜態告警,這一版不收成選擇點列(計劃〈不做〉)。
+這支檔有五張表:改動選擇點要讀的〈選擇點表〉與〈乾節點規則〉([[Projects/CSharp選擇點回指_計劃]] 範圍 4),給審查參考的〈情境決策表〉([[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 6;這一版不接閘:推送前的情境題閘只讀 Kotlin 型錄,這張表不出題、不擋),加上 C# 告警規則包(`configs/ast-grep/csharp/`)各條代號對照的〈告警型錄〉([[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 5),以及回答「哪種資安錯法誰抓、哪些沒檢查」的〈資安涵蓋〉([[Projects/CSharp資安靜態檢查_計劃]] 範圍 4;最後一張表,只給人查,共用自檢不讀它);〈乾節點規則〉與〈告警型錄〉之間另有一節〈介面契約差異閘〉,是推送前比 OpenAPI 文件那一道的採用說明([[Projects/CSharp介面契約差異閘_計劃]] 範圍 8;不是表,自檢不讀);寫法慣例在同資料夾的 `SKILL.md`。前三張的格式、欄位、詞表跟 Kotlin 型錄(`skills/kotlin-idioms/checks-catalog.md`)的同名三節相同,讀表與自檢是同一套程式(`configs/ast-grep/kotlin-android/check.py` 的 choice_tables、choice_pack_problems),列號前綴不同:選擇點 `CS-`、乾節點 `CA-`(Kotlin 是 `C-`、`A-`,不重疊)。後端業務寫法第二批(`CS-48` 起)收了對帳捨入與文化格式、EF Core 查詢與關聯、交易邊界、外呼韌性、授權角色、併發版本這幾類([[Projects/CSharp型錄與業務選擇點_計劃]]);冪等、補償、訊息重送、快取一致挑不出單行選擇點,JWT 驗證旗標歸靜態告警,這一版不收成選擇點列(計劃〈不做〉)。
 
 ## 情境決策表
 
@@ -204,6 +204,28 @@ CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=` 
 | CA-1 | `arid.yml` 記錄與除錯輸出的呼叫:成員名是 `LogTrace`、`LogDebug`、`LogInformation`、`LogWarning`、`LogError`、`LogCritical`(`ILogger` 的擴充方法,不看接收者);接收者叫 `logger`、`log`(可帶底線、`this.`、大寫開頭)的 `Log(…)`;Serilog 的 `Verbose`、`Debug`、`Information`、`Warning`、`Error`、`Fatal`,以及第一個引數是 `LogEventLevel` 成員(可帶命名空間與 `global::`,例 `Serilog.Events.LogEventLevel.Debug`)的 `Write`(接收者同上那一組,另認 `Log.Logger`、`Serilog.Log`;接收者後面可以接最多四段 `ForContext…(…)` 呼叫鏈,含 `?.`;看語法樹結構,巢狀泛型、多層括號、引數字串、鏈中間的註解都不影響);已知漏挑(語法樹分不出,不收,方向是多挑):`Write(level, …)` 第一個引數是變數、`Write(logEvent)`、五段以上的 `ForContext` 鏈、接收者不叫 logger 或 log 的;`Console.Write`、`Console.WriteLine`(含 `Console.Error`、`Console.Out`);`Debug.*`、`Trace.*` | 整個呼叫(含跨行引數);單獨成一句時連那一整句 | 論文附錄 A.1.1 | log 內容換了沒有測試會在意,改它只會產生沒人要補測試的存活 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.1、計劃範圍 4;2026-12-06 補 Serilog 的等級方法(依據 Serilog 文件的六個等級與 `Write`);2026-12-07 Serilog 改看語法樹結構、`Write` 只認第一個引數是等級(代碼審 code-CSharp選擇點回指b r2 p1 p2、r3 u1 b3) |
 | CA-2 | `arid.yml` 型別名以 `Exception` 結尾的靜態 `Throw*` 呼叫(`ArgumentNullException.ThrowIfNull`、`ArgumentException.ThrowIfNullOrEmpty`、`ArgumentOutOfRangeException.ThrowIfNegative`、`ObjectDisposedException.ThrowIf` 這一類) | 整個呼叫;單獨成一句時連那一整句 | 論文附錄 A.1.5 | 引數檢查是給開發者的防呆,換掉它不代表功能需求少了 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.5、計劃範圍 4 |
 | CA-3 | `arid.yml` `nameof(…)` | 整個 `nameof(…)` | 論文沒有對應節(C# 特有;計劃範圍 4 列入) | 只是把識別字變成字串(多半拿去當例外或記錄的參數名),換掉裡面的東西不是行為上的選擇 | 2026-12-05 第一批;依據計劃範圍 4 |
+
+## 介面契約差異閘
+
+這一節是推送前比介面契約那一道(`lumos contract-diff`)的採用說明,不是表,共用自檢不讀它。這道閘拿 OpenAPI 3 文件「基準那一版」跟「這次要推的那一版」交給 oasdiff 比,確定會弄壞呼叫端的改動(刪端點、刪必填回應欄位、請求加必填欄位、改型別)就擋;它不讀程式、不替專案建置,只比已經提交的文件([[Projects/CSharp介面契約差異閘_計劃]])。
+
+**接法**(照順序):
+
+1. **讓建置產出文件並提交**。.NET 9 以上加 `Microsoft.Extensions.ApiDescription.Server` 套件,`.csproj` 設 `<OpenApiGenerateDocuments>true</OpenApiGenerateDocuments>`,`<OpenApiDocumentsDirectory>` 指到 repo 裡一個固定資料夾(例 `openapi/`);建置時寫出的 JSON 要跟著程式一起提交——程式改了而文件沒重產、沒提交,這道閘看不出來。
+2. **啟動碼要能在沒有資料庫與外部設定的環境跑完**:建置時產文件會執行應用程式的啟動碼,啟動時一定要連資料庫或讀外部設定的專案產不出文件,先改啟動碼(例:設計期跳過連線)。
+3. **執行環境用官方安裝的**:Homebrew 的 `dotnet@9`(9.0.117)缺 ASP.NET 共用框架的 dll,建置時產文件會失敗(離開碼 140)。
+4. **還在用 Swashbuckle 的舊專案**用 `swagger tofile` 產文件(Swashbuckle v11 起不支援 .NET 8 與 9)。**舊版 Swashbuckle 預設產 Swagger 2.0,要先設成產 OpenAPI 3**,不然這道閘每次都判「不是 OpenAPI 3 文件」(沒比到、擋)——oasdiff 對 Swagger 2.0 比不出任何破壞,這道閘不讓它假裝乾淨。
+5. **文件產成單檔、不用外部參照**(`$ref` 指到別的檔或網址):有外部參照的文件工具一律拒絕,判沒比到。
+6. **開閘**:`.lumos/config.json` 寫 `{"contract_diff": {"gate": "block", "specs": ["openapi/Orders.Api.json"]}}`。`specs` 列 repo 相對路徑(副檔名 `.json`、`.yaml`、`.yml`);預設關,沒寫 `contract_diff.gate` 就不比。開閘那個改動要上了遠端主線才對所有分支生效(閘開不開取被推那一版、遠端舊值那一版、遠端主線三者裡最嚴的)。
+7. **機器要裝 oasdiff 1.43.0 以上**:lumos 不自動裝;沒裝時這道閘只講一句「沒檢查」、不擋。
+
+**寫介面時順手做的兩件事**:回應裡的列舉以後可能多值的,標 `x-extensible-enum`(沒標的話,回應列舉新增一個值算破壞);要求呼叫端容忍回應裡多出來的欄位(回應新增欄位這道閘不算破壞)。
+
+**被擋下時**:不小心的就把文件改回來;是刻意的(例:真的要退役一個端點)就照擋下訊息那一筆底下的 `lumos lint-waive contract:<指紋> … --note "<理由>"` 逐筆放行。這一次整道略過是 `LUMOS_SKIP_CONTRACT_DIFF=1 git push`(會留帳);想先只提醒,`contract_diff.gate` 設成 `warn`。這道閘不吃專案的 `.oasdiff.*` 設定檔與 `OASDIFF_` 開頭的環境變數,「什麼算破壞」只照 oasdiff 預設。
+
+**已知限制**:推送目標寫成網址、或遠端名在本機沒設定,而本機 main 也沒設上游時,算不出主線分岔點,這道閘印一句「沒有基準、不比」就放行——用已設定的遠端名推才比得到。整份用流式寫法的 YAML(`{openapi: 3.0.0, …}`)會被判成不是 OpenAPI 3(沒比到、擋),改成一般的區塊寫法或 JSON。剛把 Swagger 2.0 改成產 OpenAPI 3 的那一次推送,分岔點那一版沒得比,照擋下訊息用 `LUMOS_SKIP_CONTRACT_DIFF=1 git push` 單次略過,合進主線之後就比得到。
+
+**這道閘只在推送前跑**:用 `--no-verify` 推、機器沒裝掛鉤或沒裝 oasdiff 就沒有人補抓。專案有 CI 權限時,另外在 PR 上跑 oasdiff 官方的 GitHub Action 當權威那一道。
 
 ## 告警型錄
 
