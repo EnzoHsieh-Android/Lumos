@@ -50362,7 +50362,11 @@ TIMEOUT_OVERRIDE = {"t_ci_wait": 450,          # 132.3s → 餘裕 3.4x
                     # 本機同一台機器交替量:主線約 139s、多了介面契約差異閘那一步之後約 143s(每個 ref 多啟動一次 lumos)
                     "t_prepush_feature_branch_mixed_with_main": 360,
                     # 主線 3c5697b69 的 CI 量到 157.3s;PR #306 第一次 CI 第 11、12 份超過 180s 被砍,另一次量到 163.5s
-                    "t_suite_strips_git_env_from_hook_invocation": 360}
+                    "t_suite_strips_git_env_from_hook_invocation": 360,
+                    # 主線 3c5697b69 的 CI 量到 113.9s;介面契約差異閘那批測試(合計約 11 分鐘)合進來後同機變擠,
+                    # 主線 a71be7b83 的 CI 第 5 份直接超過 180s、第 11 份在上面那支的子程序裡又超過一次。
+                    # 本機交替量:合併後 223s、192s,合併前主線 236s、187s(單支沒變慢,是同機負載變重)
+                    "t_codeloop_guard_prepush": 360}
 
 
 class TestTimeout(Exception):
