@@ -7,7 +7,7 @@ description: 寫或審 C#/.NET（ASP.NET Core Web API）代碼前必讀——通
 
 **寫或審 C# 業務寫法之前先看型錄**：[`checks-catalog.md`](checks-catalog.md) 是業務情境與改動選擇點的單一來源。先看型錄裡的〈情境決策表〉一節（`D-1` 到 `D-16`）認出這段程式屬於哪個情境，再照那一列的標準寫法與「不適用時」寫；業務寫法的選擇點在型錄〈選擇點表〉的 `CS-48` 起，各列「對應決策表」欄指回重疊的 `D-` 列。情境決策表目前只給審查參考、不接閘（推送前不出題、不擋）；16 種情境的內容只放在型錄，這份不抄。
 
-**參考檔**(同資料夾;本體只留規則與指路,長的做法放這幾支):[`security-scans.md`](security-scans.md) 是四段資安掃描的完整做法(套件弱點稽核的正向對照、相依掃描、秘密掃描、CodeQL),要跑掃描或登記資安證據時讀;[`analyzer-recipe.md`](analyzer-recipe.md) 是分析器配方(照抄用的三支檔、接完怎麼驗、抓得到與抓不到什麼),要替專案接分析器時讀;[`test-templates.md`](test-templates.md) 是行為測試範本(也放〈照假設檔寫查詢預算〉的例子與指令細節);[`checks-catalog.md`](checks-catalog.md) 是型錄。
+**參考檔**(同資料夾;本體只留規則與指路,長的做法放這幾支):[`security-scans.md`](security-scans.md) 是四段資安掃描的完整做法(套件弱點稽核的正向對照、相依掃描、秘密掃描、CodeQL),要跑掃描或登記資安證據時讀;[`analyzer-recipe.md`](analyzer-recipe.md) 是分析器配方(照抄用的三支檔、接完怎麼驗、抓得到與抓不到什麼),要替專案接分析器時讀;[`test-templates.md`](test-templates.md) 是行為測試範本(也放〈照假設檔寫查詢預算〉的例子與指令細節);[`checks-catalog.md`](checks-catalog.md) 是型錄與〈介面契約差異閘〉的採用說明。
 
 **這份文件治的病**：AI 寫出「正確但笨」的 C#——串聯了本該 `Task.WhenAll` 的查詢、CancellationToken 半路斷鏈、`Task.Run` 捕獲請求物件、singleton 偷抱 scoped 依賴。這些不炸在測試上，炸在負載、關機、和使用者按下取消的那一刻。
 

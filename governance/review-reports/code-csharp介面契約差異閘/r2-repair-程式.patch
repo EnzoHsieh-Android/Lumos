@@ -1,0 +1,117 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 84e2e9f0b..c9cb52835 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -62292,21 +62292,21 @@ def _cd_tool_version(exe, tmp, env_edit):
+     if ver is None:
+         raise _SsUnchecked(f"讀不出 oasdiff 的版本(oasdiff --version 沒有印出版本號);這道閘要 {_CD_MIN_TXT} 以上", install=True)
+     if ver < _CD_MIN_VERSION:
+         raise _SsUnchecked(f"這台機器的 oasdiff 是 {m.group(0)},這道閘要 {_CD_MIN_TXT} 以上", install=True)
+     return m.group(0)
+ 
+ 
+ def _cd_is_oas3(raw):
+     """一版文件的位元組 → None(是 OpenAPI 3)或不是的原因。不引入 YAML 解析器(計劃範圍 3〈取檔〉第 7 步):
+     嚴格 UTF-8(容許 BOM);去掉 BOM 與開頭空白後第一個字是 { → JSON 解得開、最外層是物件、openapi 是以 3. 開頭的字串;
+-    否則照 YAML 判:行首沒有空白、不帶引號的 openapi: 恰好一行,值(去行尾註解與一對引號)以 3. 開頭;除了第一個實質行以外不能有 --- 或 ... 開頭的行。"""
++    否則照 YAML 判:行首沒有空白、不帶引號的 openapi: 恰好一行,值(去行尾註解——空格或 Tab 後接的 #——與一對引號)以 3. 開頭;除了第一個實質行以外不能有 --- 或 ... 開頭的行。"""
+     import json as _j
+     try:
+         text = raw.decode("utf-8-sig")
+     except UnicodeDecodeError:
+         return "這支文件不是 UTF-8 編碼,判不出是不是 OpenAPI 3"
+     body = text.lstrip()
+     if body.startswith("{"):
+         try:
+             d = _j.loads(body)
+         except (ValueError, RecursionError):
+@@ -62314,22 +62314,22 @@ def _cd_is_oas3(raw):
+         ok = isinstance(d, dict) and isinstance(d.get("openapi"), str) and d["openapi"].startswith("3.")
+         return None if ok else _CD_NOT_OAS3
+     lines = text.splitlines()
+     first = next((i for i, ln in enumerate(lines) if ln.strip() and not ln.lstrip().startswith("#")), None)
+     if any(i != first and (ln.startswith("---") or ln.startswith("...")) for i, ln in enumerate(lines)):
+         return _CD_NOT_OAS3
+     heads = [ln for ln in lines if ln.startswith("openapi:")]
+     if len(heads) != 1:
+         return _CD_NOT_OAS3
+     val = heads[0][len("openapi:"):]
+-    cut = val.find(" #")
+-    val = (val[:cut] if cut >= 0 else val).strip()
++    cut = re.search(r"[ \t]#", val)          # YAML 1.2.2 第 6.6 節:註解的 # 前面要有空白字元(空格或 Tab)分隔
++    val = (val[:cut.start()] if cut else val).strip()
+     if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
+         val = val[1:-1]
+     return None if val.startswith("3.") else _CD_NOT_OAS3
+ 
+ 
+ def _cd_parse_report(text, rc):
+     """工具離開碼 0 或 1 時的標準輸出 → (ERR 筆清單, WARN 筆清單);讀不懂或離開碼跟內容對不上 → raise _SsNotScanned。
+     每筆要有字串的 id、text 與 type(level) is int 的 1 到 3(JSON 的 true 不收);operation、path 選填。"""
+     import json as _j
+     try:
+@@ -62479,21 +62479,21 @@ def _cd_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
+         if tip is None or old is None:
+             print(f"擋下:範圍 {_out_clean(a, 80)}..{_out_clean(b, 80)} 的{'終點' if tip is None else '起點'}在本機解不出提交——範圍寫錯了?", file=sys.stderr)
+             return 2
+     # ③讀設定(三版取最嚴)
+     names = _lens_git(repo_root, "remote") if push else None
+     known = push and names is not None and names.returncode == 0 and push_remote in names.stdout.splitlines()
+     remote = push_remote if known else None
+     mainlines, ml_err = _push_mainlines(repo_root, remote, pushed_ref if push else None)
+     cfg = _cd_settings(repo_root, tip, old, mainlines, ml_err)
+     mode = cfg["mode"] if cfg["mode"] != "off" else ("block" if cfg["pushed_bad"] else "off")
+-    ctx.update(mode=None if mode == "off" else mode, tip=tip, budget=cfg["budget"])
++    ctx.update(mode=None if mode == "off" else mode, tip=tip, budget=cfg["budget"], push=push)
+     if mode == "off":
+         for ln in cfg["notes"]:
+             _ss_say(ln)
+         if not push:
+             _ss_say(f"這個專案沒開介面契約差異閘({_CD_CFG_REL} 的 {_CD_CFG_KEY}.gate),這次沒比")
+         ctx["mode"] = "off"
+         return 0
+     # ④環境變數略過
+     if os.environ.get(_CD_SKIP_ENV) == "1":
+         return _cd_say_skip_env(repo_root)
+@@ -62710,27 +62710,40 @@ def _cd_compare_in(repo_root, ctx, cfg, todo, state, res, exe, tmp, env_edit):
+         return
+     for i, (p, _b, _t, _sb, _st) in enumerate(keep):
+         rb, rt = blobs[2 * i], blobs[2 * i + 1]
+         if rb is None or rt is None:
+             res["nc"].append((p, f"這次要讀的文件合計超過 {_SS_READ_TOTAL // (1024 * 1024)} MiB,這支沒讀"))
+             continue
+         if _ss_late(deadline):
+             ctx["timed_out"], res["slow"] = True, True
+             res["nc"].append((p, late_why()))
+             continue
+-        bad = _cd_is_oas3(rb) or _cd_is_oas3(rt)
++        bad = _cd_oas3_why(ctx, rb, rt)
+         if bad:
+             res["nc"].append((p, bad))
+             continue
+         _cd_one(ctx, cfg, p, rb, rt, res, exe, tmp, env_edit, deadline, late_why)
+ 
+ 
++def _cd_oas3_why(ctx, rb, rt):
++    """兩版 → None(都是 OpenAPI 3)或沒比到的原因。被推那一版不是時照 _cd_is_oas3 的原句(基準那一版也不是時用基準那一版的);
++    只有基準那一版不是(改成產 OpenAPI 3 的那一次推送)時,原因句講清楚是哪一版、被推這一版是,並給這一次的出路——
++    沒比到沒有指紋可放行,原句「改成產 OpenAPI 3」對剛做完的人走不通(代碼審 r1)。判定不變。"""
++    wb, wt = _cd_is_oas3(rb), _cd_is_oas3(rt)
++    if not wb or wt:
++        return wb or wt
++    if ctx.get("push"):
++        return (f"用來比的基準那一版(通常是主線分岔點那一版)不是 OpenAPI 3 或讀不出格式、被推這一版是(這次推送就是改成產 OpenAPI 3 的那一次,這支沒有可比的舊版);"
++                f"這一次的出路是單次略過:{_CD_SKIP_ENV}=1 git push(會記進治理帳),合進主線之後下一次推送就比得到")
++    return "範圍起點那一版不是 OpenAPI 3、終點那一版是,這支沒有可比的舊版;把範圍起點換成已經是 OpenAPI 3 的那一版再比"
++
++
+ def _cd_one(ctx, cfg, p, rb, rt, res, exe, tmp, env_edit, deadline, late_why):
+     """一支文件:寫兩個輸入檔 → 叫工具 → 判讀;結束前刪掉兩個輸入檔(暫存裡同時最多一支的份量)。"""
+     ext = os.path.splitext(p)[1].lower()
+     fb, ft = os.path.join(tmp, "base", "openapi" + ext), os.path.join(tmp, "rev", "openapi" + ext)
+     try:
+         with open(fb, "wb") as fh:
+             fh.write(rb)
+         with open(ft, "wb") as fh:
+             fh.write(rt)
+         argv = [exe, "breaking", fb, ft, "--fail-on", "ERR", "--format", "json", "--config", os.path.join(tmp, "empty.yaml"),
