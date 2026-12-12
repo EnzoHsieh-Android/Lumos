@@ -1,0 +1,241 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/證據包截斷多刪與測試缺口.md b/docs/lumos-toolchain-knowledge/Issues/證據包截斷多刪與測試缺口.md
+index 37c48cc44..45d20582c 100644
+--- a/docs/lumos-toolchain-knowledge/Issues/證據包截斷多刪與測試缺口.md
++++ b/docs/lumos-toolchain-knowledge/Issues/證據包截斷多刪與測試缺口.md
+@@ -1,15 +1,15 @@
+ ---
+ type: issue
+ status: open
+ created: 2026-12-11
+-updated: 2026-12-11
++updated: 2026-12-12
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/issue
+   - status/open
+   - scope/loop-engineering
+ summary: |-
+   PITFALL:證據包條目超過上限很多倍時截斷刪過頭,超過約 12 倍整組來源刪光 [出處:代碼審 code-證據包產生與派工注入 r2 正確性席與資源席] [根因:_evidence_cut_tail 用單筆獨立序列化的長度估每筆位元組,比嵌在陣列裡的實際長度少約 9%] [repro:對 _evidence_pack_build 餵 100000 筆 lint 條目,輸出只剩檔頭、留 0 筆] [修法:改成照筆數二分搜尋、每次量整份實際位元組(headson 的做法)]
+   SEE:[[Systems/證據包]] [[Projects/證據包產生與派工注入_計劃]]
+@@ -18,30 +18,35 @@ summary: |-
+ 
+ ## 症狀
+ 
+ 代碼審第二輪七席交回的 minor 裡,有幾條是修補前就有、這一輪附理由放行的,集中記在這裡,排到實作計劃範圍 6(密鑰掃描接口)的分支一起修——那個分支本來就要改測試總檔、要簽名。
+ 
+ 1. **截斷刪過頭**:條目超過 1 MB 上限很多倍時,刪掉的比需要的多;60000 筆 lint 只留約 1700–3600 筆(預算容得下約 6000–7700 筆),100000 筆以上整組刪光。狀態列有照實記「另有 N 筆沒寫進來」,不會謊報,但審查席少拿到放得下的證據。
+ 2. **測試缺口**(改壞了測試照綠或沒有案例走到):
+    - 正常路徑結束時歸還子程序登記表(`_evidence_pack_run` 的 finally)沒有測試守;邊界席把它換成 pass,中斷測試照綠。
+    - `_evidence_lint_source` 在新增告警判定丟例外時記「判定出錯」那條分支沒有案例。
+    - `--out` 目標是資料夾、原子寫入丟 OSError、相對路徑算不出時的三條防線沒有案例。
+-3. **兩處沒用既有共用寫法**(代碼審 r3 架構對齊):證據包讀寫兩處的 sha256 另寫 `hashlib.sha256(...).hexdigest()`,沒用 `_sha256_bytes`;讀端失敗原因句查表前沒有「代碼要先登記」那道檢查(鄰居 `_dispatch_lens_fail`、`_spec_freeze_fail` 都有)。
++   - `_lint_new_tools` 把暫存資料夾登記進登記表那一行(`_LINT_WT_REG["work"] = work`)拿掉,中斷測試照綠(代碼審 r4 資源 R3;同族上面第一條)。
++   - `_evidence_pack_rows` 的兩條「不寫成乾淨」分支(狀態看不懂當沒檢查、條目的來源沒有狀態列時補一列沒檢查)沒有案例;現在的兩個來源都帶齊狀態列、走不到,範圍 6 接上密鑰掃描才會走到(代碼審 r4 邊界 #4)。
++3. **兩處沒用既有共用寫法**(代碼審 r3 架構對齊):證據包讀寫兩處的 sha256 另寫 `hashlib.sha256(...).hexdigest()`,沒用 `_sha256_bytes`;讀端失敗原因句查表前沒有「代碼要先登記」那道檢查(鄰居 `_dispatch_lens_fail`、`_spec_freeze_fail` 都有)。代碼審 r4 架構對齊另點兩處:`_evidence_pack_write` 的建目錄、確認在根底下、原子寫入那段跟 `_spec_freeze_finish` 逐字重複;借子程序登記表手寫一對 `_lint_wt_begin`/`_lint_wt_end`,沒用既有的 `_choice_shard_hold_lint_reg`(那支多一道「已有登記就不動」)。
++5. **超長路徑段的原因句誤導**(代碼審 r4 邊界 #5):`--evidence` 的路徑裡有一段超過檔名長度上限(macOS 255 位元組)時,逐段 lstat 丟 ENAMETOOLONG,`_repo_walk_lstat` 把所有 OSError 都當成「判不了」、`_repo_file_lstat_why` 再歸成 `symlink`,印「路徑上有符號連結」。行為是安全的(不讀檔、派工照常),只有原因句錯;這兩支是 spec-freeze 共用的。
+ 4. **混送訊號留暫存**:整專案檢查階段先 SIGTERM 再 Ctrl-C 時,內外兩層處理器各自計數,偶爾留下幾乎空的 `lumos-lintproj-*` 暫存資料夾(一天後的清殘骸會收)。
+ 
+ ## 根因
+ 
+ - 截斷:`_evidence_cut_tail` 估單筆位元組時沒算進陣列裡的縮排。
+ - 測試缺口:第一輪補測試只照被點名的守衛補,沒對整個函式逐分支改壞。
+ - 混送訊號:新增告警閘內層的處理器只接 SIGTERM 與 SIGHUP,外層接 SIGINT,「第二個訊號強制結束」被拆成兩邊計數。
++- 原因句誤導:共用的逐段 lstat 不分「不存在、太長、權限」與「是捷徑」。
+ 
+ ## 現在怎麼繞
+ 
+ - 截斷:證據包狀態列照實記另有幾筆,審查席需要全文時看新增告警閘自己的輸出。
+ - 混送訊號:殘骸交給一天後的清殘骸。
+ 
+ ## 什麼條件算修好
+ 
+ - 對 100000 筆 lint 條目,證據包留下的筆數至少是 1 MB 容得下的九成,檔仍 ≤ 1 MB。
+-- 上面三條測試缺口各有一支先紅後綠的案例,逐一改壞那段程式會翻紅。
+-- 兩處改用既有共用寫法,行為不變(既有測試照綠)。
++- 上面列的測試缺口各有一支先紅後綠的案例,逐一改壞那段程式會翻紅。
++- 上面列的幾處改用既有共用寫法,行為不變(既有測試照綠)。
++- 路徑段超長時原因句不是「符號連結」(`--evidence` 與 spec-freeze 兩邊各一個案例)。
+ - 混送 SIGTERM 與 SIGINT 時不留 `lumos-lintproj-*`,或在計劃明寫這是已知殘骸並有測試釘住清殘骸會收。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/證據包產生與派工注入_計劃.md b/docs/lumos-toolchain-knowledge/Projects/證據包產生與派工注入_計劃.md
+index 98fb81a81..677ef5489 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/證據包產生與派工注入_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/證據包產生與派工注入_計劃.md
+@@ -35,21 +35,21 @@ RETIRE-IF: 上線滿三個月,證據包有內容的代碼審迴圈裡,審查員
+ ## 範圍
+ 
+ 1. **產生證據包**:新增 `lumos evidence-pack <base>..<head> --out governance/review-reports/<編號>/rN-evidence.json`,由編排者在凍結材料那一步跑(掃描要跑一陣子,放背景跑)。範圍跟那一輪凍結 patch 相同(代碼審是 merge-base..HEAD 的完整範圍,不是修補差異)。範圍檢查照 `dispatch-lens`:base 等於 head 回 2、base 不在主線回 4。檔頭記 base 與 head 的完整提交編號、格式版本(`evidence_pack_v1`);每筆帶來源、規則代號、檔、行(工具有給時另帶欄與提交;密鑰命中另帶指紋)與編號,**不附任何程式片段、不附工具訊息**(審查席自己開檔讀;不附片段就不會把密鑰或大段程式帶進卷證與派工詞)。來源狀態列每個來源一列:有檢查、部分沒檢查(附沒跑到的項目與筆數)或沒檢查(附原因)。檔裡不放產生時間;條目依「來源、檔、行、規則、欄、提交」排序;編號是 `E` 加上這六個欄位(缺的寫空字串)用 JSON 陣列序列化後 sha256 的前 12 個十六進位字(不用分隔字元串接,免得欄內字元造成兩組欄位串成同一字串);六欄全同的條目併成一筆;六欄不同而編號撞上時,後者編號加 `-2`、`-3`。同一組輸入重跑逐位元相同。寫完印一行 `LUMOS-EVIDENCE: <repo 根起算的相對路徑>#<sha256>`(路徑一定以 `governance/` 開頭,不會以 `-` 開頭)。實作時開 `Systems/證據包` 管這支指令(`lumos new system`),節點註明它跟安全證據閘(`lumos-evidence-v1` 圍欄)、`lumos-android-evidence` 技能是不同東西。
+ 2. **寫檔規則**:沿用 `spec-freeze --out` 那一套,不另寫:路徑檢查用 `_spec_freeze_out_path`(只收執行所在 repo 的 `governance/review-reports/` 底下,逐段擋符號連結、`.git`、`..`),既有目標用 `_spec_freeze_out_ok` 比對(一般檔且內容相同算成功,即重跑;內容不同就拒絕,訊息印出刪掉舊檔的字面指令或改用下一輪的檔名,並提醒刪之前先確認沒有派工詞還引用舊的 sha256),寫入用 `_write_bytes_atomic`(暫存檔名帶程序編號與隨機字串、任何例外都刪暫存)。兩個程序同時寫同一個 `--out` 時跟 spec-freeze 一樣有比對與替換之間的空窗,最後留下的是其中一份完整內容、不會混寫(已知邊界,同 spec-freeze)。失敗代碼另立 `_EVIDENCE_PACK_FAIL_CODES`:`not_git`、`bad_range`(範圍不是 `<base>..<head>`、三點或 `-` 開頭,rc 2;不混進 `git_failed`)、`empty_range`(rc 2)、`base_not_mainline`(rc 4)、`out_outside_repo`、`out_conflict`、`git_failed`、`internal`;每種失敗(含範圍檢查的 rc 2、rc 4)在 `--json` 都印 `{"pack_fail": <代碼>}`(比照 `_SPEC_FREEZE_FAIL_CODES` 與 `freeze_fail`)。大小上限 1 MB(讀端同一上限),照寫出檔的 UTF-8 位元組量算:中文照原樣寫、控制與隱形字元照既有的 `_json_text_escaped` 跳脫(不用 `ensure_ascii`:每個中文字會變 6 位元組);鍵照字母排,重跑照樣逐位元相同。超過時依來源優先序截斷:來源狀態列永遠全寫,密鑰命中在檔內最多 2000 筆(檔名超過 200 字截斷;ASCII 檔名時密鑰部分約 600 KB,2000 筆中文 200 字檔名會超過 1 MB),其餘來源依 `lint:*`、`pitfalls`、`pitfalls-stack` 的順序先被刪(先刪光 `lint:*` 的尾端、不夠再刪 `pitfalls`、再不夠刪 `pitfalls-stack`),其他來源刪光仍超過時密鑰命中也從尾端刪(寧可少列、不可整份寫不出),各來源從自己的尾端刪,被刪的來源(含超過 2000 筆與最後被刪的密鑰)在它的狀態列記「另有 N 筆沒寫進來」。
+ 3. **第一版來源**(設計三個,第一個分支只接①與③,②排在〈範圍〉6 另開分支;都在同一個程序裡呼叫,不另開 lumos 子程序,比照 `cmd_dispatch_lens_arm` 用 `contextlib.redirect_stdout` 收 JSON):
+    - ①新增告警閘:呼叫範圍版判定 `_lint_new_verdict(repo, "<base>..<head>")`(不是 `--worktree` 模式:那個模式只看工作樹上還沒提交的檔、而且只准跑 ast-grep)。外面用 `_lint_wt_begin(handler=False)`/`_lint_wt_end` 借子程序登記表(`_lint_spawn` 在登記表有值時本來就登記子程序群組),範圍版判定開 `.lumos/lintbase-*` 暫存目錄後在登記表有值時把它寫進登記表的 `work`。只收結果裡帶 `source` 的告警(來源 `lint:<driver 名>`,規則代號與位置);測試防竄改的候選(沒有 `source`、由 `_lint_new_guard` 併進來的)不收(見〈不做〉)。來源狀態照「跑了哪些命令」判,不照判定狀態字串判:一條宣告的命令都沒跑到(off、no-config、no-files、not-checked、env-unavailable,或只有防竄改候選)記沒檢查並附狀態;有跑到但 `undone`(環境類、預算、太長)、`oversize`、`uncovered`、`sep_emptied`、沒有檔案佔位而略過的命令任一非空,記部分沒檢查並逐類列筆數;其餘記有檢查。借登記表會讓 SARIF 套 64 MB 讀取上限(推送前閘不套),超過的那條命令照環境類記成部分沒檢查(已知差異,見〈實務隱患〉)。
+    - ②密鑰掃描:呼叫 `secret-scan --json`(〈範圍〉6,另開分支接;第一個分支的證據包沒有這個來源)。
+    - ③風險分級的內建提示:`pitfalls --diff <範圍> --json --no-lint`(不帶 `--no-lint` 會再跑一輪專案 lint,跟①重複)。`claims[]` 每筆收成來源 `pitfalls`、規則代號取 `class`、檔與行照它給的;`question` 是整句文字、當工具訊息不收;`stack_questions_applicable` 每題收成來源 `pitfalls-stack`、規則代號是題目編號、檔與行寫「-」。
+    - 中斷:整個產生過程包在 `_situation_rule_signals(force_rc=130)` 裡(SIGTERM、SIGHUP、Ctrl-C 兩段式:第一個訊號轉成 `KeyboardInterrupt` 走 finally,收掉登記表的子程序群組與暫存、不寫證據包、rc 130;第二個訊號強制結束)。第二段強制結束前先收掉登記表裡的子程序群組(比照 `_lint_wt_on_term`),暫存目錄留給 `_lint_new_clean_stale` 一天後清(同 `_situation_rule_signals` 既有說明)。整專案命令那段的內層兩段式處理照舊。
+ 4. **派工注入**:派工掛鉤(`scripts/hooks/claude/dispatch-lens-hook.py`,家在 Systems/codex-harness)多認一行 `LUMOS-EVIDENCE: <路徑>#<sha256>`(值取到行尾、去掉頭尾空白,最後一個 `#` 之後是 64 個十六進位字的 sha256,路徑可含空白);值含 NUL 或不能編碼的字元時不傳(比照 `LUMOS-SPEC` 的 NUL 檢查),派工照常。轉成單一參數 `--evidence=<路徑>#<sha256>` 傳給 `lumos dispatch-lens`(一個 argv 元素,值不會被當成選項)。舊版 lumos 不認時(rc2、沒輸出)掛鉤重叫一次,重叫前拿掉以 `--evidence=` 開頭的那個元素,照舊附圖譜段。lumos 端:路徑相對 repo 根解讀、只收 `governance/review-reports/` 底下(同寫檔),讀檔跟 `spec-freeze` 叫同一組共用函式(路徑段 `_review_reports_segs_ok`、逐段 lstat 回原因的 `_repo_file_lstat_why`——`_spec_freeze_lstat` 是它只看成敗的包裝、`O_NOFOLLOW` 開檔加讀上限 1 MB 加一位元組判超長的 `_read_nofollow_capped`),比對 sha256,再解析 JSON、核對格式版本,**再核對檔頭的 base 與 head 跟這次 dispatch-lens 算出的範圍兩端相同**(貼錯輪、沿用上一輪的標記行時 sha256 照樣對得上,只有這一步擋得到)。整段讀檔與組字包在 `except Exception` 裡(比照角色段與目標架構段的寬接),任何錯誤都只附一行說明。成功時把證據包段組在輸出最前面:`_lens_emit_with_extra` 新增 `prefix` 參數,人讀輸出印在原輸出之前,JSON 輸出放 `evidence_text` 欄位、rc0 時併在 `text` 最前面,不進 `parts`、不重複;`cmd_dispatch_lens` 入口帶 `--evidence` 時也走附加段那條路。掛鉤的 `_extra_text` 多讀 `evidence_text` 並排在最前;lumos 自己逾時或 rc 不是 0 而仍有 JSON 時——跟 `role_text`、`arch_text` 一樣——證據包段照附。失敗時那一行「證據包沒附上:<原因句>」由 lumos 組好放進 `evidence_text`,JSON 另加 `evidence_fail: <代碼>`;代碼與原因句集中在 lumos 一處(`_LENS_EVIDENCE_FAIL_CODES` 對原因句的表,鍵集合相等由測試守),不併進 `_LENS_FAIL_CODES`(那一組會讓 dispatch-lens 非零結束,掛鉤的 `LENS_FAIL_REASONS` 要跟它相等),掛鉤不另立句表。代碼:`missing`、`outside`、`symlink`、`too_large`、`sha_mismatch`、`bad_json`、`bad_version`、`range_mismatch`、`internal`。掛鉤外層逾時(拿不到 lumos 任何輸出)時證據包段附不上,跟角色段、目標架構段現在一樣(見〈不做〉)。Codex 編排(SubagentStart 領席)第一版不附證據包(回頭條件見文末)。
+-5. **證據包段的內容與字數**:段內順序:來源狀態列(含「資安沒掃到」與各來源「另有 N 筆沒寫進來」)最前、再來密鑰命中「逐條必答」小節(最多 50 筆,每筆檔名超過 200 字截斷;超過 50 筆印「另有 N 筆,全文在 rN-evidence.json」)、最後其他證據。字數上限 `_LENS_TEXT_MAX` 的一半只管「其他證據」那一部分:來源狀態列與逐條必答小節一律照附(筆數與檔名長度已有上限),其他證據放不下時從尾端刪、印「另有 N 筆沒列」;不動圖譜段的上限與鏡頭快取(總長因此可能超過 `_LENS_TEXT_MAX`;角色段與目標架構段現在本來就接在上限之外)。「逐條必答」的指示句是 lumos 寫死的字,放在注入框外;規則代號、檔名、driver 名、題目編號這些外來字串放在框內,照鏡頭既有的注入框與控制字元處理。
++5. **證據包段的內容與字數**:段內順序:來源狀態列(含「資安沒掃到」與各來源「另有 N 筆沒寫進來」)最前、再來密鑰命中「逐條必答」小節(最多 50 筆,每筆檔名超過 200 字截斷;超過 50 筆印「另有 N 筆,全文在證據包檔」)、最後其他證據。字數上限 `_LENS_TEXT_MAX` 的一半只管「其他證據」那一部分:來源狀態列與逐條必答小節一律照附(筆數與檔名長度已有上限),其他證據放不下時從尾端刪、印「另有 N 筆沒列」;不動圖譜段的上限與鏡頭快取(總長因此可能超過 `_LENS_TEXT_MAX`;角色段與目標架構段現在本來就接在上限之外)。「逐條必答」的指示句是 lumos 寫死的字,放在注入框外;規則代號、檔名、driver 名、題目編號這些外來字串放在框內,照鏡頭既有的注入框與控制字元處理。
+ 6. **密鑰掃描接口**(依賴 Systems/secret-scan;`--json` 模式由這一項加):`secret-scan` 加 `--json`,一律印一個物件 `{"status": <狀態>, "hits": [...]}`,`hits` 每筆只有規則、檔、行、提交前 8 碼與指紋;狀態:`scanned`(掃完,含零命中)、`nothing`(沒有要掃的)、`off`(專案沒開)、`skipped-env`(略過環境變數)、`not-installed`、`too-old`、`timeout`、`error`。`--json` 模式**任何路徑都不寫治理帳**、也不寫掃描狀態檔,離開碼一律 0(狀態是資料不是失敗;參數錯誤這類用法錯照回 2),比照新增告警閘判定函式「檢查本身不寫帳」。證據包只把 `scanned`、`nothing` 記成有檢查,其餘一律記沒檢查並另標「資安沒掃到:<狀態>」。在同一個程序裡呼叫時,secret-scan 開的 gitleaks 群組照它既有寫法登記進登記表;暫存目錄在第二段強制結束時留給系統暫存清理(已知殘骸)。證據包的去重鍵到時要加上指紋:同一行同規則的兩把密鑰只差指紋,現在的六欄去重會把它們併成一筆、逐條必答少一題。這一項不在第一個分支實作,另開分支做(回頭條件見文末)。
+ 7. **開關**:`.lumos/config.json` 的 `evidence_pack.gate`,值 on/off,沒設時是 on;讀法照 `_note_lint_config` 的形狀(`_evidence_pack_config` 回 `{"mode","warnings"}`,看不懂的值當 on 並印一行警告)。off 時掛鉤照樣傳參數、lumos 不附證據包段也不印任何字樣。
+ 
+ ## 驗收條款
+ 
+ - [S1] 當同一個 `<base>..<head>` 在輸入不變下連跑兩次 `lumos evidence-pack`,兩份檔應逐位元相同;兩筆來源、規則、檔、行相同而欄不同時編號應不同;六欄全同的兩筆應併成一筆;欄位內含分隔字元的兩組不同欄位應得到不同編號;六欄不同而編號撞上的兩筆,排序在後的應得到 `-2` 尾碼 [scope:1] [test:t_evidence_pack_stable_ids]
+ - [S2] 當證據包寫成,檔頭應有 base 與 head 的完整提交編號與格式版本,每筆只有來源、規則、檔、行、編號(與工具有給的欄、提交,密鑰命中另有指紋),沒有任何程式片段與訊息欄位 [scope:1] [test:t_evidence_pack_fields_no_snippet]
+ - [S3] 當範圍邊界異常,`evidence-pack` 應在 base 等於 head 或範圍格式錯時回 2、base 不在主線時回 4,三者 `--json` 都印對應的 `pack_fail`(格式錯是 `bad_range`);範圍內沒有任何證據時照樣寫檔、證據清單為空、來源狀態照列 [scope:1] [test:t_evidence_pack_range_edges]
+ - [S4] 當 `--out` 不合規或目標已存在,`evidence-pack` 應在指到 `governance/review-reports/` 以外或路徑經過符號連結時拒絕並在 `--json` 印 `pack_fail`;目標已存在而內容相同應成功、內容不同應拒絕並印出刪檔的字面指令 [scope:2] [test:t_evidence_pack_out_guard]
+ - [S5] 當證據包內容超過 1 MB(照 UTF-8 位元組量),寫出的檔應不超過 1 MB,來源狀態列都在,`lint:*` 先於 `pitfalls`、`pitfalls` 先於 `pitfalls-stack` 被刪,其他來源刪光前 2000 筆以內的密鑰命中都在;其他來源刪光仍超過時密鑰命中也從尾端刪、不得整份寫不出;被截的來源在自己的狀態列記另有幾筆沒寫進來 [scope:2] [test:t_evidence_pack_size_cap]
+@@ -89,21 +89,21 @@ RETIRE-IF: 上線滿三個月,證據包有內容的代碼審迴圈裡,審查員
+ | S15 | 證據包 5000 筆,其中 80 筆密鑰命中;另 50、51 筆密鑰 | 狀態列與 50 筆密鑰小節在;其他證據被刪並註明;圖譜段與無證據包時相同;另造剛好 50 筆密鑰不註明另有、51 筆列 50 筆註明另有 1 筆 | 範圍 5:段內順序與上限 |
+ | S16 | 規則代號與檔名含偽造框線與控制字元 | 框線被拆掉、控制字元轉可見寫法;必答指示句在框外 | 範圍 5:沿用鏡頭消毒 |
+ | S17 | 測試倉提交一段多行假私鑰,開 secret-scan;另跑範圍內沒有檔、關掉、設略過變數、拿掉 gitleaks、假 gitleaks 版本過舊、逾時、gitleaks 回不認得的離開碼各一次 | 狀態依序 scanned、nothing、off、skipped-env、not-installed、too-old、timeout、error;每次都回 0、治理帳行數不變;證據包找不到假私鑰任何一行 | 總綱 d2;範圍 6 |
+ | S18 | `status` 是 not-installed;另一次是 off | 證據包與派工詞分別有「資安沒掃到:not-installed」「資安沒掃到:off」 | 範圍 6:沒掃不寫乾淨 |
+ | S19 | `evidence_pack.gate: off`,帶 `--evidence`;沒設;值 `maybe`;設定檔四種壞形狀 | off 時輸出跟不帶 `--evidence` 逐字相同;沒設時附證據包段;`maybe` 附證據包段並多一行警告;設定檔是捷徑檔(指到 off 也不跟)、JSON 壞、整份不是物件、`evidence_pack` 不是物件時都當 on、各一行警告 | 範圍 7:開關 |
+ 
+ ## 實務隱患
+ 
+ - 對外送出:證據包會進派工詞(送進模型上下文)與卷證(提交進 git)。處理:不附任何程式片段與工具訊息(S2);密鑰只收 `secret-scan --json` 的五個欄位(S17);外來字串一律過注入框(S16)。圖譜鏡頭的節點第一版不收,免得被審分支新增的節點名繞過派工鏡頭「圖譜段從 base 讀」的規矩。
+ - 守衛面:派工掛鉤是每次派子代理都會跑的路徑,改壞會讓圖譜段也附不上。處理:參數寫成單一元素、進舊版退路(S11);值含 NUL 不傳(S10);lumos 端讀檔組字整段寬接,任何錯誤只附一行說明、派工照常(S14);圖譜段失敗時證據包照附(S13)。
+-- 資源:外部掃描可能卡住或被結束。處理:借子程序登記表、兩段式中斷(S8);新增告警閘自己的預算(預設 300 秒)照用,編排者放背景跑。已知殘骸:第二段強制結束時 lintbase 暫存目錄留給一天後的清殘骸,secret-scan 的暫存目錄留給系統暫存清理。
++- 資源:外部掃描可能卡住或被結束。處理:借子程序登記表、兩段式中斷(S8);新增告警閘自己的預算(預設 300 秒)照用,編排者放背景跑。已知殘骸:第二段強制結束時 lintbase 暫存目錄與系統暫存區的 lumos-lint-*.sarif 留給一天後的清殘骸(強制結束那行訊息兩樣都講明),secret-scan 的暫存目錄留給系統暫存清理。
+ - 已知差異:借登記表讓 SARIF 套 64 MB 讀取上限,推送前閘不套;超過時證據包記部分沒檢查,推送前閘照解析,兩邊結論可能不同(證據包偏保守、不會把沒掃寫成乾淨)。
+ - 併發:兩個會談同一輪同一個 `--out`。處理:沿用 spec-freeze 的比對與原子替換,最後留下其中一份完整內容;派工端核對 sha256,被換掉的舊標記行會附「證據包沒附上」。
+ - 已排除:不可逆:只寫卷證檔,不寫任何帳;寫錯刪掉重跑。
+ - 已排除:金流:不碰付款或點數。
+ - 自我治理:這份只改審查員看到的材料,不改任何閘的判法。
+ 
+ ## 回退
+ 
+ - `evidence_pack.gate` 設 off:掛鉤照樣傳參數,lumos 端不附證據包段,輸出跟沒帶參數逐字相同(S19);要整個拿掉就還原掛鉤那支檔(掛鉤在錨點清單內,還原到已簽版本 `lumos anchor verify` 就過;新簽要 `lumos anchor approve --note`)。
+ - `lumos evidence-pack` 只寫卷證檔,不寫帳;不跑它,其他流程照舊。
+@@ -125,20 +125,21 @@ RETIRE-IF: 上線滿三個月,證據包有內容的代碼審迴圈裡,審查員
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | 證據先行、AI 最後判讀 | 使用者方向 | [[Projects/證據先行代碼審_計劃]] 〈為什麼〉 |
+ | 產物寫成卷證檔、標記行指路、掛鉤轉參數 | spec-freeze 的 --out 與 LUMOS-SPEC 標記 | [[Projects/派工鏡頭可指定目標repo_計劃]] |
+ | 寫檔與讀檔防護照抄 spec-freeze | 既有 `_spec_freeze_out_path`、`_write_bytes_atomic`、逐段 lstat 與 O_NOFOLLOW | [[Projects/派工鏡頭可指定目標repo_計劃]] |
+ | 範圍版判定借用子程序登記表 | `_lint_spawn` 在登記表有值時登記子程序群組;choice-kill 分片以 `handler=False` 借登記表 | [[Projects/選擇點變異加速_計劃]] |
+ | 中斷兩段式 | 既有 `_situation_rule_signals`(srvx、webpack-cli 等同一套) | `governance/review-reports/code-情境題引規格出處/cap-retro.json` |
++| 開程序到登記之間擋住會丟例外的訊號 | Python 的訊號處理器要等 C 呼叫回來才跑,開程序那一步回來的瞬間丟例外時程序已開、在登記之前;用 `pthread_sigmask` 擋到登記完。CPython bpo-25942 也記了 Ctrl-C 落在子程序前後會留孤兒 | https://docs.python.org/3.14/library/signal.html 、https://www.python.org/pipermail/python-checkins/2018-January/153690.html |
+ | 舊版 lumos 退路 | 掛鉤遇 rc2 空輸出時拿掉選配參數重叫 | [[Systems/codex-harness]] |
+ | 證據包綁住範圍兩端 | in-toto 驗證先核對 subject 指紋再讀內容;sigstore-ruby 漏核對造成錯配證明被當有效 | https://github.com/in-toto/attestation/blob/main/docs/validation.md 、https://osv.dev/vulnerability/GHSA-mhg6-2q2v-9h2c |
+ | 超過上限時保留高優先的結果 | GitHub code scanning 結果超過上限時只顯示優先度最高的 | https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/troubleshoot-sarif-uploads/results-exceed-limit |
+ | 沒掃與乾淨分開 | gitleaks 預設離開碼分不出命中與錯誤,業界另設離開碼區分 | https://awslabs.github.io/automated-security-helper/main/docs/plugins/builtin/gitleaks/ |
+ | 分析器結果放進審查 | Google Tricorder | https://cacm.acm.org/magazines/2018/4/226371-lessons-from-building-static-analysis-tools-at-google/pdf |
+ | 密鑰只收遮罩後欄位 | gitleaks `--redact` | https://github.com/gitleaks/gitleaks |
+ 
+ REVISIT:2027-01-31 另開分支實作範圍 6(secret-scan 加 --json),S17 與 S18 綁上測試,一併修 [[Issues/證據包截斷多刪與測試缺口]]
+ REVISIT:2027-06-30 Codex 編排的派工要不要附證據包:看到時 Codex 編排的代碼審迴圈數再判
+ REVISIT:2027-06-30 選擇點存活、Room 守衛、測試防竄改、受影響測試有了帶位置的結構化輸出就收進證據包;到期還沒有就判要不要從總綱拿掉
+diff --git a/docs/lumos-toolchain-knowledge/Systems/secret-scan.md b/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
+index 1aa86dd52..7b18223d5 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
++++ b/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
+@@ -80,21 +80,21 @@ REVISIT:[when-status:Projects/秘密掃描與套件弱點接進推送前_計劃=
+ 3. 算要掃哪些提交:這個遠端還沒有的(用常數長度的 `--not --remotes=<遠端名>` 排除;推送網址跟抓取網址不同、有互為「名稱加斜線」前綴的遠端、遠端名含萬用字元,或推的分支遠端舊值跟本機追蹤分支對不上(舊值全零而本機留著,或舊值不是全零而本機沒有或不相等)時不信追蹤分支),再扣掉同一次推送前面的 ref 掃完的、淺層邊界(最多 512 筆)。
+ 4. lumos 自己數有內容的提交與合併提交;只有合併提交時照實講那幾筆沒掃、不叫工具。
+ 5. 叫工具的提交模式掃一次;改到的檔(不另做字面預篩)先一次算出每個版本「碰到的位置」(新增的行,加上只刪不增區塊在新檔裡相鄰的兩行),同一份內容只寫一次、只寫那些位置前後各 256 行的窗口(其餘行換成空行;各提交碰到的位置先去重再展開,同一對內容被上千筆提交共用時不重複複製),在暫存資料夾裡用相對路徑再叫資料夾模式補掃,只認碰到那些位置的多行命中(窗口與事後判命中用同一份位置)。
+ 6. 算指紋、比放行檔、判乾淨或命中;工具在卻證明不了掃完(逾時、記憶體超過、少掃、錯誤行)就是沒掃。
+ 7. 印結果與出路、記帳;UTF-16、含 NUL 的檔、太大(或讀不到)沒看內容的檔、合併提交各多印一行提醒(不擋);設定鍵名打錯或缺 `gate` 時也印一行提醒。推送前模式「命中」的擋下訊息、「沒有要掃的」與「只有合併提交」那一行一律帶「範圍照本機的遠端追蹤資料算;很久沒抓取就先 git fetch --prune」(「沒掃」的擋下訊息不帶這句);「乾淨」那一行只在信追蹤分支、而且這次排除的提交裡有只靠本機其他追蹤分支才排除掉的時候帶(新分支、新 tag 排除了任何一筆;既有分支只用遠端舊值排除會多出提交),一般增量推送不帶。
+ 
+ 兩種上限分開算:`budget_sec` 是整次推送裡「叫工具」的合計上限,只有確定要叫工具的 ref 從那一刻起的秒數記進去;沒東西要掃的 ref 不看也不動它,時間用完了照樣放行。叫工具之前(第 3、4 步)的每一次 git 查詢各帶上限:20 秒與 `budget_sec` 取大的(預設就是 60 秒)。git 或工具還沒到上限就失敗時照實講參數太長或資源不夠,不講逾時;叫工具之前的 git 查詢超過上限時講超過幾秒與 `budget_sec` 怎麼調才放寬(實際上限就是 20 秒下限時要調到超過 20),不標逾時。
+ 
+ ## 刻意跟共用做法不同的一處
+ 
+-補掃算「碰到的位置」那一支 git(`_ss_touched`)不走 `_lens_git`,也不整個交給 `_lint_spawn`:它的輸出可能上 GB(範圍裡每支改到的檔的 `-U0` 差異),共用的 `_lens_git` 整份捕獲、`_lint_spawn` 寫檔,記憶體或暫存都沒有上限,所以這裡邊讀邊算、每一行只留開頭。其餘照共用那一套:開程序前先擋 SIGTERM、登記完才解除(跟 `_lint_spawn` 共用 `_lint_spawn_mask`),讀完交給 `_lint_wait` 等,逾時與例外收整個程序群組(`_kill_proc_group`)。共用層沒有「邊讀邊限時」,所以讀的期間另開一個計時器,截止時間一到就收整個程序群組讓讀取結束;計時器收掉之後主程序才等那支程序。
++補掃算「碰到的位置」那一支 git(`_ss_touched`)不走 `_lens_git`,也不整個交給 `_lint_spawn`:它的輸出可能上 GB(範圍裡每支改到的檔的 `-U0` 差異),共用的 `_lens_git` 整份捕獲、`_lint_spawn` 寫檔,記憶體或暫存都沒有上限,所以這裡邊讀邊算、每一行只留開頭。其餘照共用那一套:開程序前先擋中斷訊號(SIGTERM,加上處理器會丟例外的 SIGINT、SIGHUP)、登記完才解除(跟 `_lint_spawn` 共用 `_lint_spawn_mask`),讀完交給 `_lint_wait` 等,逾時與例外收整個程序群組(`_kill_proc_group`)。共用層沒有「邊讀邊限時」,所以讀的期間另開一個計時器,截止時間一到就收整個程序群組讓讀取結束;計時器收掉之後主程序才等那支程序。
+ 
+ REVISIT:2027-06-30 看共用層(`_lint_spawn`、`_lint_wait`、`_lens_git` 那一族)有沒有長出「邊讀邊限長、邊讀邊限時」的開程序函式:有就把 `_ss_touched` 換過去、刪掉它自己的計時器;沒有就把日期往後推半年,並記一句這段期間有沒有第二個呼叫端也需要它(有第二個就該抽成共用的)。
+ 
+ 暫存資料夾(系統暫存區、只有本人讀得到)裡有工具的報告與錯誤輸出,以及補掃寫的窗口——改動附近的明文片段,秘密就在裡面;正常結束、Ctrl-C、SIGTERM、SIGHUP 都會刪掉,SIGKILL 與斷電會留下。
+ 
+ ## 掃不到什麼
+ 
+ 清單與每一條的實測在計劃的〈照實講的限制〉;這裡不抄,免得兩邊走樣。
+ 
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Systems/證據包.md b/docs/lumos-toolchain-knowledge/Systems/證據包.md
+index f226f5e4d..fe1d2955d 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/證據包.md
++++ b/docs/lumos-toolchain-knowledge/Systems/證據包.md
+@@ -1,45 +1,46 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-12-11
+-updated: 2026-12-11
++updated: 2026-12-12
+ responsibility: 負責 lumos evidence-pack 產生代碼審證據包卷證檔(收新增告警閘與 pitfalls 結果、編號、截斷、寫檔)與派工鏡頭讀證據包附在最前面;不負責安全證據閘(lumos-evidence-v1 圍欄)、不負責 lumos-android-evidence 技能的實機驗收證據,也不判任何閘擋不擋
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/system
+   - status/doing
+   - scope/loop-engineering
+ summary: |-
+   WHY:證據包照抄 spec-freeze 的卷證檔加標記行加掛鉤轉參數形狀,寫檔、讀檔防護、中斷處理都用既有函式,不設快取與鎖 [出處:[[Projects/證據包產生與派工注入_計劃]]] [因:既有寫法審過多輪,另寫一套會重踩符號連結與中斷收尾的坑] [不選:在派工掛鉤裡跑掃描(每次派席都跑、會逾時)] [test:t_evidence_pack_out_guard]
+   SEE:[[Systems/派工鏡頭]] [[Systems/codex-harness]] [[Systems/安全證據閘]] [[Projects/證據包產生與派工注入_計劃]]
+   WHY:證據包每筆只收來源、規則、檔、行與編號,不附程式片段與工具訊息 [出處:[[Projects/證據包產生與派工注入_計劃]]] [因:證據包會提交進卷證、送進派工詞,附片段會把密鑰或大段程式帶出去] [test:t_evidence_pack_fields_no_snippet]
+   WHY:派工鏡頭讀不到證據包只附一行說明與 evidence_fail,不併進派工鏡頭失敗代碼 [出處:[[Projects/證據包產生與派工注入_計劃]]] [因:併進去會讓 dispatch-lens 非零結束、掛鉤連圖譜段都丟] [test:t_lens_evidence_pack_missing_note]
+   WHY:派工鏡頭核對證據包檔頭的 base 與 head 跟這次範圍相同 [出處:[[Projects/證據包產生與派工注入_計劃]]] [因:貼錯輪或沿用上一輪的標記行時 sha256 照樣對得上,只有這一步擋得到] [test:t_lens_evidence_pack_missing_note]
+   WHY:證據包大小照寫出檔的 UTF-8 位元組量算、中文照原樣寫,其他來源刪光仍超過時密鑰命中也從尾端刪並記另有幾筆 [出處:代碼審 code-證據包產生與派工注入 r1] [因:ensure_ascii 讓每個中文字變 6 位元組,2000 筆中文長檔名的密鑰命中撐破 1 MB、整份證據包寫不出來] [不選:密鑰永遠不刪而整份丟例外;ensure_ascii 輸出] [test:t_evidence_pack_size_cap]
+   WHY:派工鏡頭讀證據包跟 spec-freeze 叫同一組讀檔防護(路徑段、逐段 lstat 回原因、O_NOFOLLOW 加讀上限多一位元組),spec-freeze 只看成敗、讀端看原因 [出處:代碼審 code-證據包產生與派工注入 r1] [因:讀端原本把三步重寫一份,兩份會各自漂移] [不選:讀端另寫一套] [test:t_lens_evidence_shared_read_guard]
++  WHY:開檢查工具到登記完成之間,除了 SIGTERM 也擋住處理器是 Python 函式的 SIGINT、SIGHUP,登記完才解除(共用的 _lint_spawn_mask,推送前檢查與秘密掃描一起受益;當初只擋 SIGTERM 的決定記在 [[Systems/hook逾時預算]]) [出處:代碼審 code-證據包產生與派工注入 r4 資源 R1] [因:Python 函式處理器在開程序那一步回來的瞬間丟例外,程序已開而在登記之前,收尾只收登記表裡的,刻意對準空窗送 SIGINT、SIGHUP 各中數次] [不選:只在證據包那層另擋(共用開程序路徑的其他呼叫者一樣有空窗)] [test:t_evidence_pack_spawn_window_signals]
+ ---
+ # 證據包
+ 
+ ## 白話
+ 
+ 派代碼審查員之前,先把確定性工具的結果收成一份「證據包」檔放進卷證,派工詞貼一行 `LUMOS-EVIDENCE: <路徑>#<sha256>`,派工掛鉤把證據包段放在派工附加內容最前面。好比看診前先把檢驗報告放在病歷最上面。設計與驗收條款在 [[Projects/證據包產生與派工注入_計劃]]。
+ 
+ ## 不是什麼
+ 
+ - 跟安全證據閘([[Systems/安全證據閘]],`lumos-evidence-v1` 圍欄)不同:那個是資安護欄要的人工證據紀錄;這個只是代碼審派工前收的工具結果,不判任何閘。
+ - 跟 `lumos-android-evidence` 技能不同:那個是 Android 實機驗收與效能收據。
+ 
+ ## 怎麼用
+ 
+ 1. 凍結材料那一步(放背景跑):`lumos evidence-pack <base>..<head> --out governance/review-reports/<編號>/rN-evidence.json`,範圍跟那一輪凍結 patch 相同。要在開會談的那個專案目錄跑(派工掛鉤用會談的專案目錄當 `--repo` 讀證據包;在另一個工作樹產的檔,掛鉤那邊會回「證據包檔不在」)。
+-2. 印出的那行 `LUMOS-EVIDENCE: …` 原樣貼進派工詞,同一份派工詞要有 `LUMOS-IMPACT:` 行(掛鉤只在認得圖譜鏡頭標記時才處理證據包標記,沒有那行就整段不理、也不印說明;只對 Claude 編排有效;Codex 編排第一版不附)。派完看席位回覆或派工附加內容裡有沒有證據包段:掛鉤是安裝時複製進使用者目錄的,舊版掛鉤不認這一行、會靜默不附,也不印「證據包沒附上」;沒看到就重跑工具鏈的 `install.sh` 更新掛鉤再派。
++2. 印出的那行 `LUMOS-EVIDENCE: …` 原樣貼進派工詞,同一份派工詞要有 `LUMOS-IMPACT:` 行(掛鉤只在認得圖譜鏡頭標記時才處理證據包標記,沒有那行就整段不理、也不印說明;只對 Claude 編排有效;Codex 編排第一版不附)。派完看席位回覆或派工附加內容裡有沒有證據包段:掛鉤是安裝時複製進使用者目錄的,舊版掛鉤不認這一行、會靜默不附,也不印「證據包沒附上」;沒看到就重跑工具鏈的 `install.sh` 更新掛鉤再派。掛鉤叫的是安裝版 lumos(PATH 上的 `lumos`,通常是 `~/harness/lumos-toolchain/scripts/lumos`,停在那個目錄當下的版本),不是會談專案裡的那一支;安裝版還不認 `--evidence` 時,掛鉤拿掉這個參數重叫、只附圖譜段,一樣不印說明——所以也要確認安裝版 lumos 已經更新到含證據包的版本(`lumos dispatch-lens --help` 看得到 `--evidence`)。
+ 3. 不要了就設 `.lumos/config.json` 的 `evidence_pack.gate: off`:掛鉤照傳參數,派工鏡頭輸出跟沒帶一樣。
+ 
+ ## 第一版的範圍
+ 
+ - 來源只有新增告警閘(範圍版判定,來源 `lint:<driver 名>`)與 pitfalls 正規式層(`pitfalls`、`pitfalls-stack`);密鑰掃描的接口(secret-scan 加 `--json`)排在計劃範圍 6,另開分支做(計劃的 REVISIT)。截斷優先序已寫成通用:來源 `secret-scan` 的條目最多 2000 筆、最後才刪。
+ - **會執行專案宣告的檢查命令**:新增告警閘那一路跑的是 `.lumos/lint.json`、`.lumos/lint-deps.json`、`.lumos/lint-project.json` 宣告的命令,跟 `lumos lint-new` 與推送前閘同一套——宣告寫什麼就執行什麼。打開陌生 repo(別人的分支、外來的專案)跑 `evidence-pack` 之前,跟跑 lint-new 一樣先看這幾支宣告寫了什麼。
+ - 證據包借新增告警閘的子程序登記表,SARIF 因此套工作樹模式的 64 MB 讀取上限(推送前閘不套);超過時那條命令記成部分沒檢查,證據包偏保守,不會把沒掃寫成乾淨。
+ - 讀端(派工鏡頭)跟 spec-freeze 叫同一組讀檔防護(卷證資料夾路徑段、逐段 lstat 回原因、O_NOFOLLOW 加讀上限多一位元組),不另寫一套;大小上限照寫出檔的 UTF-8 位元組量,其他來源刪光仍超過時密鑰命中也從尾端刪、狀態列記另有幾筆,不會因超過上限整份寫不出(細節在計劃〈範圍〉2、4)。
+diff --git a/skills/lumos-design-loop/templates.md b/skills/lumos-design-loop/templates.md
+index 12c95eb07..6367a5b0b 100644
+--- a/skills/lumos-design-loop/templates.md
++++ b/skills/lumos-design-loop/templates.md
+@@ -170,21 +170,23 @@ repo 在 {repo 根}（可 Read/Grep 真代碼查證 diff 上下文）。
+    · 時間：時間戳與日期比大小、判過期時，拿一個具體時刻走一遍（例如台北凌晨 1 點＝UTC 的前一天）；時鐘倒退、兩台機器時間不一致呢？
+    · 不可逆：刪除、覆寫、截斷、搬移資料，會不會連帶動到不該動的？
+    · 測試：讀 lumos-project-notes 的 `commands/03-寫回圖譜.md`〈實作測試品質〉，檢查本次測試的獨立判準與實際情境；修 bug／關鍵守衛核對抓錯證據，不能用結構檢查代替行為驗證。
+    每條 finding 講清「**哪個輸入、走到哪一行**會出錯」，不是只點名詞。
+    （風格好壞與架構一致性歸架構對齊席，不在這鏡頭。）
+ 2. pitfalls manifest（{N} 條 claims）：{manifest 檔路徑}——source:"pitfalls-builtin"
+    的讀 question 欄逐條判「真隱患/誤報」（真隱患必答對應提問）；source:"lint:..."
+    的讀 message。manifest 命中位置是注意力導引，不是全部——散文外的 hunk 也要自己看。
+ 3. **圖譜鏡頭——這次改動牽連到的筆記**:
+ LUMOS-IMPACT: {base}..{head 完整提交編號}
+-   派工時 hook 會在尾端附上固定席筆記(帶硬合約或出過事故的節點)。
++LUMOS-EVIDENCE: {lumos evidence-pack 印的那一行冒號後的值;這輪沒產證據包就整行拿掉}
++   派工時 hook 會在尾端附上固定席筆記(帶硬合約或出過事故的節點);有 `LUMOS-EVIDENCE:` 行時,證據包段排在圖譜段前面
++   (機械查到的位置清單,逐條必答;讀不到只附一行「證據包沒附上」。產法見 lumos-code-loop〈一輪怎麼跑〉第 1 步)。
+    逐條判:這份 diff 會不會破壞該節點宣稱的行為或合約?**固定席必答**(可分組摘要,
+    判「不影響」也要寫一句為什麼)。這些筆記記的是「為什麼這樣設計、哪裡不能碰、以前
+    在這裡出過什麼包」——**是 code 本身讀不出來的東西**。
+    若尾端是「圖譜沒有釘到節點」備援段,那段不是合約、不必逐條答。
+    合約行帶「⚠帶殘留 N 筆」徽章的,去讀那幾筆殘留決策(合約行尾 `[residual:<節點>#dN]` 指的那幾筆):
+    那幾型壞法測試抓不到、要靠你看——這份 diff 有沒有走進其中一型,逐型答。
+    尾端有「這次新增的殘留」段的(這次推送新增了殘留或判測不到的問答;只改了存著已登記殘留決策的筆記、沒新增殘留也會附這一段),
+    對著段裡的殘留決策與問答列(編號、判定、checker、ts)逐條必答:這筆殘留的問答有沒有換編號或改字重問?第二個代理是不是另一個代理?
+    答「沒有」也寫一句憑什麼。(把關強度照實講:只保證跑一輪高風險代碼審,審查席有沒有答沒有機械核對,收貨時編排者自己看。)
+    段裡「另有 N 筆殘留起點索引不知道決策在哪篇」那一行不逐條展開,自己對照 diff 看改的是不是那幾筆的決策。

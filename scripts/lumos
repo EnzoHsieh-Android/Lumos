@@ -49279,15 +49279,21 @@ def _lint_spawn(injected_cmd, repo_root, fail_info=None, out_path=None, argv=Non
 
 
 def _lint_spawn_mask():
-    """工作樹模式(_LINT_WT_REG 不是 None)開程序之前先擋住 SIGTERM(這次連 SIGHUP 一起接時也擋)→ 擋了哪些訊號(沒擋回空集合);
-    開出來、_lint_wt_register 登記完再交給 _lint_spawn_unmask 解除。_lint_spawn 與秘密掃描算碰到的位置那一支(_ss_touched)共用這一段
-    (代碼審 code-秘密掃描與套件弱點接進推送前 r5 a1:不另抄一份)。"""
+    """工作樹模式(_LINT_WT_REG 不是 None)開程序之前先擋住 SIGTERM,再加上 SIGINT、SIGHUP 裡「處理器是 Python 函式」的那幾個
+    (這次連 SIGHUP 一起接時也擋)→ 擋了哪些訊號(沒擋回空集合);開出來、_lint_wt_register 登記完再交給 _lint_spawn_unmask 解除。
+    ★為什麼看處理器★:Python 函式處理器會在開程序那一步回來的瞬間丟例外(Ctrl-C 的預設處理器丟 KeyboardInterrupt;證據包把三個訊號
+    都接成丟例外),那時程序已經開了、還沒登記,收尾只收登記表裡的程序,它就沒人收(代碼審 code-證據包產生與派工注入 r4 資源 R1,
+    刻意對準空窗送 SIGINT、SIGHUP 各中數次);預設動作或忽略的訊號不會丟例外,不用擋。擋住的訊號在登記完、解除時才送到。
+    _lint_spawn 與秘密掃描算碰到的位置那一支(_ss_touched)共用這一段(代碼審 code-秘密掃描與套件弱點接進推送前 r5 a1:不另抄一份)。"""
     import signal
     if _LINT_WT_REG is None or not hasattr(signal, "pthread_sigmask"):
         return set()
     sigs = {signal.SIGTERM}
     if _LINT_WT_REG.get("hup_prev"):      # 這次工作樹模式連 SIGHUP 一起接:開了沒登記的空窗也要擋住它
         sigs.add(signal.SIGHUP)
+    for s in (signal.SIGINT, signal.SIGHUP):
+        if callable(signal.getsignal(s)):
+            sigs.add(s)
     signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
     return sigs
 
@@ -50543,6 +50549,8 @@ def _lint_new_tools(repo_root, diff_range, base_ref, head_ref, cfg, out, waivers
     root = Path(repo_root) / ".lumos"
     root.mkdir(parents=True, exist_ok=True)
     work = tempfile.mkdtemp(prefix="lintbase-", dir=str(root))
+    if _LINT_WT_REG is not None:   # 借登記表的呼叫端(證據包)被中斷時,_lint_wt_end 照這格刪暫存目錄(同工作樹模式)
+        _LINT_WT_REG["work"] = work
     try:
         base_dir, head_dir = Path(work) / "base", Path(work) / "head"
         base_dir.mkdir(parents=True, exist_ok=True)
@@ -50574,6 +50582,8 @@ def _lint_new_tools(repo_root, diff_range, base_ref, head_ref, cfg, out, waivers
         _lint_new_project_events(out)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        if _LINT_WT_REG is not None:
+            _LINT_WT_REG["work"] = None
     return True
 
 
@@ -81990,26 +82000,30 @@ def _lens_release_owned_lock():
 
 
 def cmd_dispatch_lens(diff_range, repo=None, as_json=False, no_cache=False, cap=8, max_lines=400, deadline=None, role_cards=False,
-                      arch_target=False):
+                      arch_target=False, evidence=None):
     """讓受託暖機的所有離場路徑共用唯一清鎖點。"""
     try:
-        return _cmd_dispatch_lens_impl(diff_range, repo, as_json, no_cache, cap, max_lines, deadline, role_cards, arch_target)
+        return _cmd_dispatch_lens_impl(diff_range, repo, as_json, no_cache, cap, max_lines, deadline, role_cards, arch_target, evidence)
     finally:
         _lens_release_owned_lock()
 
 
 def _cmd_dispatch_lens_impl(diff_range, repo=None, as_json=False, no_cache=False, cap=8, max_lines=400, deadline=None, role_cards=False,
-                            arch_target=False):
+                            arch_target=False, evidence=None):
     """派工鏡頭入口。role_cards=True(掛鉤看到派工詞有 LUMOS-ROLE-CARDS: on 才傳):先算角色段、再算圖譜那段,
     角色段接在圖譜文字之後(舊掛鉤照附得到),並另放 role_text 欄位;★圖譜那段超時或回非零碼時,
     只要角色算得出來,照樣印出帶 role_text 的 JSON★,掛鉤在失敗分支讀它(Projects/代碼審前後端角色鏡頭_計劃)。
     角色計算從同一份期限裡先扣:最多 _ROLE_BUDGET 秒、且不超過期限的五分之一。"""
     # arch_target=True(掛鉤看到 LUMOS-ARCH-TARGET: on 才傳):多附「目標架構」段,做法同角色段——接在圖譜文字之後、另放 arch_text 欄位,
     # 圖譜那段失敗時照樣印帶 arch_text 的 JSON(Projects/架構對齊可宣告目標架構_計劃)。
-    if not role_cards and not arch_target:
-        return _dispatch_lens_graph(diff_range, repo, as_json, no_cache, cap, max_lines, deadline)
+    # evidence(掛鉤看到 LUMOS-EVIDENCE: 才傳 --evidence=<路徑>#<sha256>):證據包段放在最前面(prefix),另放 evidence_text 欄位,
+    # 圖譜段失敗時照附;讀不到附一行說明與 evidence_fail;evidence_pack.gate=off 時整段當沒帶(輸出逐字相同)
+    # (Projects/證據包產生與派工注入_計劃 範圍 4)。
     import io, contextlib, time as _time
     _t0 = _time.monotonic()
+    ev_text, ev_fail = _dispatch_lens_evidence(diff_range, repo, evidence) if evidence is not None else ("", None)
+    if not role_cards and not arch_target and not ev_text:
+        return _dispatch_lens_graph(diff_range, repo, as_json, no_cache, cap, max_lines, deadline)
     role_text = _dispatch_lens_role_text(diff_range, repo, deadline) if role_cards else ""
     arch_text = _dispatch_lens_arch_text(diff_range, repo) if arch_target else ""
     if deadline and deadline > 0:
@@ -82017,20 +82031,21 @@ def _cmd_dispatch_lens_impl(diff_range, repo=None, as_json=False, no_cache=False
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         rc = _dispatch_lens_graph(diff_range, repo, as_json, no_cache, cap, max_lines, deadline)
-    return _lens_emit_with_extra(buf.getvalue(), rc, as_json, (("role_text", role_text), ("arch_text", arch_text)))
+    return _lens_emit_with_extra(buf.getvalue(), rc, as_json, (("role_text", role_text), ("arch_text", arch_text)),
+                                 prefix=("evidence_text", ev_text, {"evidence_fail": ev_fail} if ev_fail else {}))
 
 
-def _lens_emit_with_extra(out, rc, as_json, parts):
+def _lens_emit_with_extra(out, rc, as_json, parts, prefix=None):
     """把附加段(角色段、目標架構段)接在派工鏡頭原本的輸出後面印出。parts=[(JSON 欄位名, 文字)]。
     人讀:原輸出之後空一行接上;JSON:圖譜那段成功(rc0)才併進 text,另外每段放自己的欄位——圖譜段失敗時掛鉤從欄位讀。
-    代碼審派工鏡頭與設計審鏡頭的外層包裝共用(代碼審 r2 架構對齊席:原本兩處各寫一份)。"""
+    代碼審派工鏡頭與設計審鏡頭的外層包裝共用(代碼審 r2 架構對齊席:原本兩處各寫一份)。
+    prefix=(JSON 欄位名, 文字, 另加的欄位):排在原輸出之前的段(證據包段;Projects/證據包產生與派工注入_計劃 範圍 4)——人讀印在原輸出之前,
+    JSON 放自己的欄位、rc0 時併在 text 最前面;不進 parts、不重複。"""
     import json as _json
+    pkey, ptext, pfields = prefix if prefix else (None, "", {})
     extra = "\n\n".join(x for _k, x in parts if x)   # 文字內容本身已經 _kill_esc(要進派工詞,得看得見),這裡只管 JSON 傳輸
     if not as_json:
-        sys.stdout.write(out)
-        if extra:
-            print(("\n" if out.strip() else "") + extra)
-        return rc
+        return _lens_emit_human(out, rc, ptext, extra)
     # 只照換行找最後一行(r4 架構對齊席:splitlines 會在圖譜段文字裡的 U+2028 切,讀壞整段)
     lines = [ln for ln in out.split("\n") if ln.strip()]
     try:
@@ -82038,7 +82053,7 @@ def _lens_emit_with_extra(out, rc, as_json, parts):
     except (ValueError, IndexError):
         data = None
     if not isinstance(data, dict):
-        if not extra:   # ★沒東西可附、原輸出又不是 JSON 物件就原樣交回★:掛鉤靠「rc2 加空輸出」認出舊版 lumos
+        if not extra and not ptext:   # ★沒東西可附、原輸出又不是 JSON 物件就原樣交回★:掛鉤靠「rc2 加空輸出」認出舊版 lumos
             sys.stdout.write(out)
             return rc
         data = {}
@@ -82047,8 +82062,178 @@ def _lens_emit_with_extra(out, rc, as_json, parts):
     for k, x in parts:
         if x:
             data[k] = x
+    _lens_merge_prefix(data, rc, pkey, ptext, pfields)
     print(_json_text_escaped(data, indent=None))   # 傳輸層無損跳脫,同 pitfalls --json(r3 ARC3-4)
     return rc
+
+
+# ── 派工鏡頭的證據包段(Projects/證據包產生與派工注入_計劃 範圍 4、5;證據包本體見 cmd_evidence_pack)──
+# 代碼與原因句集中在這一處;★不併進 _LENS_FAIL_CODES★:那一組會讓 dispatch-lens 非零結束、掛鉤的 LENS_FAIL_REASONS 要跟它相等;
+# 證據包讀不到只附一行說明、派工照常、rc 不變。鍵集合相等由 t_lens_evidence_pack_missing_note 守(兩份故意分開寫)。
+_LENS_EVIDENCE_FAIL_CODES = frozenset({"missing", "outside", "symlink", "too_large", "sha_mismatch", "bad_json", "bad_version",
+                                       "range_mismatch", "internal"})
+_LENS_EVIDENCE_FAIL_REASONS = {
+    "missing": "證據包檔不在,或不是一般檔",
+    "outside": "路徑要是 repo 根起算、在 governance/review-reports/ 底下的相對路徑",
+    "symlink": "路徑上有符號連結",
+    "too_large": "證據包超過 1MB",
+    "sha_mismatch": "證據包的 sha256 跟標記行寫的不同(檔被換過,或標記行貼錯、少了 #<64 碼 sha256>)",
+    "bad_json": "證據包不是合法的 JSON 物件",
+    "bad_version": "證據包的格式版本不是 evidence_pack_v1",
+    "range_mismatch": "證據包檔頭的 base、head 跟這次派工的範圍不同(貼錯輪,或沿用了上一輪的標記行)",
+    "internal": "讀證據包或組字時出了未預期的錯",
+}
+_LENS_EVIDENCE_HEAD = ("[證據包] 派工前收好的確定性工具結果(全文在派工詞 LUMOS-EVIDENCE: 那行指的檔)。先逐筆判讀,再找證據沒涵蓋的問題;"
+                       "引用時把編號(E 開頭)寫進發現的「依據:」行。位置自己開檔讀過再判,工具也會報錯。")
+_LENS_EVIDENCE_MUST = "[證據包:逐條必答] 下面每一筆密鑰命中都要逐條回答:是真的密鑰還是誤報、依據是什麼;不准整批略過。"
+_LENS_EVIDENCE_OTHER = "[證據包:其他證據] 確定性工具報的位置:"
+_LENS_EVIDENCE_MUST_MAX = 50
+_LENS_EVIDENCE_STATE_LABEL = {"checked": "有檢查", "partial": "部分沒檢查", "not_checked": "沒檢查"}
+_LENS_EVIDENCE_ID_RE = re.compile(r"E[0-9a-f]{12}(-[0-9]{1,6})?")
+
+
+def _lens_evidence_fail_text(code):
+    """讀不到證據包的那一行(工具寫死的字,只帶固定原因句)。"""
+    return f"[證據包] 證據包沒附上:{_LENS_EVIDENCE_FAIL_REASONS[code]}。照派工詞審查即可。"
+
+
+def _lens_evidence_read(root, value, diff_range):
+    """--evidence=<路徑>#<sha256> → (失敗代碼 or None, 證據包物件)。路徑相對 repo 根、只收 governance/review-reports/ 底下(同寫檔);
+    讀檔照 spec-freeze 的工作樹讀檔防護(_repo_walk_lstat 逐段 lstat、O_NOFOLLOW 開檔、讀上限加一位元組判超長);
+    比對 sha256 → 解析 JSON → 核對格式版本 → ★核對檔頭 base、head 跟這次派工範圍兩端相同★(貼錯輪時 sha256 照樣對得上)。"""
+    import hashlib as _hl
+    import json as _json
+    path, sep, sha = str(value).rpartition("#")
+    if not sep or not re.fullmatch(r"[0-9a-fA-F]{64}", sha):
+        return "sha_mismatch", None
+    code, data = _lens_evidence_load(root, path)
+    if code:
+        return code, None
+    if _hl.sha256(data).hexdigest() != sha.lower():
+        return "sha_mismatch", None
+    try:
+        doc = _json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return "bad_json", None
+    if not isinstance(doc, dict):
+        return "bad_json", None
+    if doc.get("format") != _EVIDENCE_PACK_FORMAT:
+        return "bad_version", None
+    parts = _lens_range_ok(diff_range)
+    b, h = (_lens_full_sha(root, parts[0]), _lens_full_sha(root, parts[1])) if parts else (None, None)
+    if not (b and h) or doc.get("base") != b or doc.get("head") != h:
+        return "range_mismatch", None
+    return None, doc
+
+
+def _lens_evidence_load(root, path):
+    """證據包檔的位置與讀檔 → (失敗代碼 or None, 位元組)。三步都叫 spec-freeze 共用的那幾支,不另寫一套:
+    路徑段 _review_reports_segs_ok(strict)→ 逐段 lstat _repo_file_lstat_why(原因直接當失敗代碼)→ _read_nofollow_capped。"""
+    import errno
+    if not _review_reports_segs_ok(path.split("/"), strict=True):   # 絕對路徑切出來第一段是空字串,這一道就擋
+        return "outside", None
+    why, st = _repo_file_lstat_why(root, path)
+    if why:
+        return why, None
+    if st.st_size > _EVIDENCE_PACK_MAX_BYTES:
+        return "too_large", None
+    data, err = _read_nofollow_capped(Path(root) / path, _EVIDENCE_PACK_MAX_BYTES)
+    if err == "too_large":
+        return "too_large", None
+    if err is not None:
+        return ("symlink" if getattr(err, "errno", None) == errno.ELOOP else "missing"), None
+    return None, data
+
+
+def _lens_evidence_name(v, limit=200):
+    """證據包裡的外來字串(規則代號、檔名、driver 名、題目編號、狀態說明)印進派工詞:走派工鏡頭名字出口(框線字元與控制字元跳脫成看得見的寫法)。"""
+    return _lens_author_name_show("" if v is None else str(v), limit)
+
+
+def _lens_evidence_item_line(it):
+    iid = str(it.get("id") or "")
+    iid = iid if _LENS_EVIDENCE_ID_RE.fullmatch(iid) else _lens_evidence_name(iid, 40)
+    ln = it.get("line")
+    ln = str(ln) if isinstance(ln, int) and not isinstance(ln, bool) else _lens_evidence_name(ln, 20)
+    return f"- {iid} {_lens_evidence_name(it.get('source'), 80)} {_lens_evidence_name(it.get('rule'), 120)} {_lens_evidence_name(it.get('file'))}:{ln}"
+
+
+def _lens_evidence_text(doc):
+    """證據包段:來源狀態列(含各來源「另有 N 筆沒寫進來」)→ 密鑰命中逐條必答小節(最多 50 筆)→ 其他證據(只有這部分受
+    _LENS_TEXT_MAX 一半的上限,放不下從尾端刪、印「另有 N 筆沒列」)。指示句是工具寫死的字、在注入框外;外來字串都在框內、過名字出口。"""
+    rows = [r for r in doc.get("sources") or [] if isinstance(r, dict)]
+    items = [it for it in doc.get("items") or [] if isinstance(it, dict)]
+    st_lines = ["來源狀態:"]
+    for r in rows:
+        state = _LENS_EVIDENCE_STATE_LABEL.get(r.get("state")) or _lens_evidence_name(r.get("state"), 40)
+        detail = f"({_lens_evidence_name(r.get('detail'), 300)})" if r.get("detail") else ""
+        om = r.get("omitted")
+        more = f";另有 {om} 筆沒寫進來" if isinstance(om, int) and not isinstance(om, bool) and om > 0 else ""
+        st_lines.append(f"- {_lens_evidence_name(r.get('source'), 80)}:{state}{detail}{more}")
+    out = [_LENS_EVIDENCE_HEAD, _frame_injected("\n".join(st_lines))]
+    sec = [it for it in items if it.get("source") == _EVIDENCE_SECRET_SOURCE]
+    other = [it for it in items if it.get("source") != _EVIDENCE_SECRET_SOURCE]
+    if sec:
+        out += [_LENS_EVIDENCE_MUST, _frame_injected("\n".join(_lens_evidence_item_line(it) for it in sec[:_LENS_EVIDENCE_MUST_MAX]))]
+        if len(sec) > _LENS_EVIDENCE_MUST_MAX:
+            out.append(f"(另有 {len(sec) - _LENS_EVIDENCE_MUST_MAX} 筆,全文在證據包檔)")
+    if other:
+        budget, shown = _LENS_TEXT_MAX // 2, []
+        for it in other:
+            ln = _lens_evidence_item_line(it)
+            if sum(len(x) + 1 for x in shown) + len(ln) + 1 > budget:
+                break
+            shown.append(ln)
+        out.append(_LENS_EVIDENCE_OTHER)
+        if shown:
+            out.append(_frame_injected("\n".join(shown)))
+        if len(shown) < len(other):
+            out.append(f"(另有 {len(other) - len(shown)} 筆沒列,全文在證據包檔)")
+    else:
+        out.append("[證據包:其他證據] 這次沒有。")
+    return _lens_visible("\n".join(out))
+
+
+def _dispatch_lens_evidence(diff_range, repo, value):
+    """--evidence 的值 → (證據包段文字, 失敗代碼 or None)。開關 evidence_pack.gate=off → ("", None)(不印任何證據包字樣)。
+    ★整段讀檔與組字寬接 Exception★(比照角色段與目標架構段):證據包是附加材料,任何錯誤都只附一行說明、不拖垮圖譜段;不跑任何掃描。"""
+    try:
+        r = _lens_git(Path(repo) if repo else Path.cwd(), "rev-parse", "--show-toplevel")
+        if r is None or r.returncode != 0 or not _git_line(r.stdout):
+            return _lens_evidence_fail_text("missing"), "missing"
+        root = Path(_git_line(r.stdout))
+        cfg = _evidence_pack_config(root)
+        for w in cfg["warnings"]:
+            print(f"提醒:{w}", file=sys.stderr)
+        if cfg["mode"] == "off":
+            return "", None
+        code, doc = _lens_evidence_read(root, value, diff_range)
+        if code:
+            return _lens_evidence_fail_text(code), code
+        return _lens_evidence_text(doc), None
+    except Exception as e:
+        print(f"提醒:證據包段算不出來({e.__class__.__name__}),這次只附說明;圖譜那段照常", file=sys.stderr)
+        return _lens_evidence_fail_text("internal"), "internal"
+
+
+def _lens_emit_human(out, rc, ptext, extra):
+    """_lens_emit_with_extra 的人讀那半:前置段(證據包段)、原輸出、附加段依序印。"""
+    if ptext:
+        print(ptext + ("\n" if out.strip() else ""))
+    sys.stdout.write(out)
+    if extra:
+        print(("\n" if out.strip() else "") + extra)
+    return rc
+
+
+def _lens_merge_prefix(data, rc, pkey, ptext, pfields):
+    """前置段併進 JSON:放自己的欄位(另加的欄位如 evidence_fail 一起放),rc0 時併在 text 最前面(圖譜段失敗時掛鉤從欄位讀)。"""
+    if not ptext:
+        return
+    if rc == 0:
+        data["text"] = ptext + ("\n\n" + data["text"] if data.get("text") else "")
+    data[pkey] = ptext
+    data.update(pfields)
 
 
 def _dispatch_lens_arch_text(diff_range, repo):
@@ -83145,18 +83330,66 @@ def _spec_freeze_rel(top, prefix, plan):
     return prefix + plan
 
 
-def _spec_freeze_lstat(root, rel):
-    """從 repo 根往下逐段 lstat:任何一段是符號連結、最終不是一般檔、resolve() 後不在 repo 根底下都回 None;否則回最終檔的 lstat。
-    不用 Path.is_file():它與 hash-object 都跟著符號連結走,會把 repo 外的檔凍進物件庫與快照。"""
+def _repo_file_lstat_why(root, rel):
+    """工作樹讀檔防護(spec-freeze 的計劃、派工鏡頭的證據包共用):從 repo 根往下逐段 lstat → (原因 or None, 最終檔的 lstat)。
+    原因:symlink(上層某段是符號連結或不是資料夾、最後一段是符號連結)、missing(不存在、不是一般檔)、
+    outside(resolve() 後不在 repo 根底下)。不用 Path.is_file():它與 hash-object 都跟著符號連結走,會把 repo 外的檔讀進來。
+    做法同 git 的 open_nofollow、Rust path_jail:逃出範圍、不存在、符號連結分成不同原因,只看成敗的呼叫端包一層(代碼審 code-證據包產生與派工注入 r1)。"""
     import stat as _st
     ok, st = _repo_walk_lstat(root, rel.split("/"))   # 上層逐段不准是符號連結(跟 --out、圖譜資料夾共用)
-    if not ok or st is None or not _st.S_ISREG(st.st_mode):   # lstat 的結果:最後一段是符號連結就不是 S_ISREG
-        return None
+    if not ok:
+        return "symlink", None
+    if st is None:
+        return "missing", None
+    if _st.S_ISLNK(st.st_mode):
+        return "symlink", None
+    if not _st.S_ISREG(st.st_mode):
+        return "missing", None
     try:
         (Path(root) / rel).resolve().relative_to(Path(root).resolve())
     except (OSError, ValueError):
-        return None
-    return st
+        return "outside", None
+    return None, st
+
+
+def _spec_freeze_lstat(root, rel):
+    """spec-freeze 只看成敗:_repo_file_lstat_why 有任何原因都回 None,否則回最終檔的 lstat。"""
+    why, st = _repo_file_lstat_why(root, rel)
+    return None if why else st
+
+
+def _read_nofollow_capped(path, cap):
+    """O_NOFOLLOW 開檔、讀 cap 加一位元組判超長(spec-freeze 讀計劃、派工鏡頭讀證據包共用)→ (位元組 or None, 錯誤 or None):
+    超過 cap 回 (None, "too_large");開檔或讀檔出錯回 (None, 那個 OSError)。fdopen 失敗時自己關掉 fd。"""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            fh = os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with fh:
+            data = fh.read(cap + 1)
+    except OSError as e:
+        return None, e
+    if len(data) > cap:
+        return None, "too_large"
+    return data, None
+
+
+def _review_reports_segs_ok(segs, strict=False):
+    """相對 repo 根切好的各段是不是落在卷證資料夾裡(spec-freeze --out、evidence-pack --out、派工鏡頭讀證據包共用):
+    以 governance/review-reports/ 開頭、底下至少還有一段、沒有 .git 段(大小寫不拘)。strict 另擋空段、`.`、`..`、
+    反斜線與 NUL(讀端拿到的是派工詞寫的原字串、沒經過 normpath;寫端已 normpath 過,不加這幾道以免改到既有行為)。"""
+    n = len(_SPEC_FREEZE_OUT_DIR)
+    if len(segs) <= n or tuple(segs[:n]) != _SPEC_FREEZE_OUT_DIR:
+        return False
+    for sg in segs:
+        if sg.lower() == ".git":
+            return False
+        if strict and (sg in ("", ".", "..") or "\\" in sg or "\0" in sg):
+            return False
+    return True
 
 
 def _spec_freeze_out_parts(root, cwd, out):
@@ -83177,8 +83410,7 @@ def _spec_freeze_out_path(root, cwd, out):
     r2 資安3:repo 裡任何還不存在的位置都建得出來(.lumos/、.claude/settings.json),改成只收卷證資料夾。"""
     parts, k = _spec_freeze_out_parts(root, cwd, out)
     segs = parts[k:] if k is not None else []
-    if (len(segs) <= len(_SPEC_FREEZE_OUT_DIR) or tuple(segs[:len(_SPEC_FREEZE_OUT_DIR)]) != _SPEC_FREEZE_OUT_DIR
-            or any(sg.lower() == ".git" for sg in segs)):
+    if not _review_reports_segs_ok(segs):
         return None
     ok, _st_last = _repo_walk_lstat(os.sep.join(parts[:k]), segs)
     if not ok:
@@ -83342,14 +83574,11 @@ def cmd_spec_freeze(plan, out, as_json=False):
         return fail("spec_missing", "計劃不存在、不是一般檔,或路徑上有符號連結")
     if st.st_size > _LENS_SPEC_MAX_BYTES:
         return fail("spec_too_large", f"計劃超過 {_LENS_SPEC_MAX_BYTES} 位元組")
-    try:
-        fd = os.open(root / rel, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, "rb") as fh:
-            data = fh.read(_LENS_SPEC_MAX_BYTES + 1)
-    except OSError:
-        return fail("spec_missing", "計劃讀不到")
-    if len(data) > _LENS_SPEC_MAX_BYTES:
+    data, err = _read_nofollow_capped(root / rel, _LENS_SPEC_MAX_BYTES)
+    if err == "too_large":
         return fail("spec_too_large", f"計劃超過 {_LENS_SPEC_MAX_BYTES} 位元組")
+    if err is not None:
+        return fail("spec_missing", "計劃讀不到")
     outp, rc = _spec_freeze_check_out(root, cwd, out, data, fail)
     if rc is not None:
         return rc
@@ -83361,6 +83590,435 @@ def cmd_spec_freeze(plan, out, as_json=False):
     if code or blob2 != blob or got != data:
         return fail("git_failed", "從剛建的提交讀回的計劃跟工作樹上的不同")
     return _spec_freeze_finish(root, outp, out, commit, blob, rel, got, as_json, fail)
+
+
+# ── 證據包(Projects/證據包產生與派工注入_計劃;家:Systems/證據包)────────────────────────────
+# 派代碼審查員之前,把確定性工具的結果收成卷證檔 governance/review-reports/<編號>/rN-evidence.json,派工詞貼一行
+# `LUMOS-EVIDENCE: <路徑>#<sha256>`,派工掛鉤轉成 --evidence= 給 dispatch-lens,證據包段放在派工附加內容最前面。
+# 形狀照抄 spec-freeze --out 加 LUMOS-SPEC: 標記行:寫檔、讀檔防護、中斷處理都用既有的,不另寫一套。
+# 跟安全證據閘(lumos-evidence-v1 圍欄)、lumos-android-evidence 技能是不同東西(見 Systems/證據包)。
+# 第一版來源:新增告警閘(lint:<driver>)與 pitfalls 的正規式層(pitfalls、pitfalls-stack);密鑰掃描(secret-scan)的 --json 接口排在計劃範圍 6,
+# 截斷優先序先寫成通用邏輯(來源名 secret-scan 的條目最多 2000 筆、永遠最後才刪)。
+_EVIDENCE_PACK_FORMAT = "evidence_pack_v1"
+_EVIDENCE_PACK_MAX_BYTES = _LENS_SPEC_MAX_BYTES   # 1 MB;讀端(dispatch-lens --evidence)同一上限
+_EVIDENCE_SECRET_SOURCE = "secret-scan"
+_EVIDENCE_SECRET_MAX = 2000                      # 密鑰命中在檔內最多幾筆
+_EVIDENCE_SECRET_FILE_MAX = 200                  # 密鑰命中的檔名超過這麼多字截斷(ASCII 檔名時密鑰部分約 600 KB;中文長檔名會超過 1 MB,由截斷最後一步收)
+_EVIDENCE_LINT_ROW = "lint:*"                    # 新增告警閘那一列;條目來源是 lint:<driver 名>
+# 超過上限時依序從各自的尾端刪;密鑰命中排最後:其他來源刪光仍超過才刪(寧可少列、不可整份寫不出;代碼審 code-證據包產生與派工注入 r1)
+_EVIDENCE_CUT_ORDER = (_EVIDENCE_LINT_ROW, "pitfalls", "pitfalls-stack", _EVIDENCE_SECRET_SOURCE)
+_EVIDENCE_ID_FIELDS = ("source", "file", "line", "rule", "column", "commit")   # 排序與編號用的六欄
+_EVIDENCE_STATES = ("checked", "partial", "not_checked")
+_EVIDENCE_PACK_FAIL_CODES = frozenset({"not_git", "bad_range", "empty_range", "base_not_mainline", "out_outside_repo", "out_conflict",
+                                       "git_failed", "internal"})
+# 新增告警閘「一條命令都沒跑到」時照原樣附的狀態;其他狀態字串(blocked/warn/clean)表示被防竄改候選改寫過,改照早退原因判
+_EVIDENCE_LINT_UNRAN = ("off", "no-config", "no-files", "not-checked", "env-unavailable")
+_EVIDENCE_PACK_HINT = "證據包:收到中斷,收掉檢查工具與暫存後結束(不寫證據包);再按一次 Ctrl-C(或再送一次終止訊號)強制結束"
+_EVIDENCE_PACK_FORCE = "證據包:強制結束(檢查工具群組已收掉;.lumos/lintbase-* 暫存目錄與系統暫存區的 lumos-lint-*.sarif 留給一天後的清殘骸),沒寫證據包"
+
+
+def _evidence_pack_fail(as_json, code, msg, rc=2):
+    """evidence-pack 擋下:stderr 一行說明,--json 另印 {"pack_fail": 代碼}(比照 spec-freeze 的 freeze_fail)。沒登記的代碼丟 ValueError。"""
+    if code not in _EVIDENCE_PACK_FAIL_CODES:
+        raise ValueError(f"evidence-pack 失敗代碼沒登記:{code}")
+    print(f"evidence-pack:{msg}", file=sys.stderr)
+    if as_json:
+        import json as _json
+        print(_json.dumps({"pack_fail": code}, ensure_ascii=False))
+    return rc
+
+
+def _evidence_pack_config(repo_root):
+    """專案開關 evidence_pack.gate(on/off,沒設是 on):回 {"mode", "warnings"},形狀與讀法照 _note_lint_config——
+    設定檔不在用預設;捷徑檔、讀不了、JSON 壞、整份或 evidence_pack 不是物件 → 用預設並警告;值看不懂 → 當 on 並警告。"""
+    import json as _json
+    cfg = {"mode": "on", "warnings": []}
+    p = Path(repo_root) / ".lumos" / "config.json"
+    try:
+        via_link = p.is_symlink() or (p.exists() and p.resolve() != Path(repo_root).resolve() / ".lumos" / "config.json")
+    except OSError:
+        via_link = True
+    if via_link:
+        cfg["warnings"].append(".lumos/config.json(或 .lumos 資料夾)是捷徑檔,不跟過去讀,證據包開關用預設 on")
+        return cfg
+    if not p.is_file():
+        return cfg
+    try:
+        data = _json.loads(p.read_text(encoding="utf-8"))
+    except Exception as e:
+        cfg["warnings"].append(f".lumos/config.json 讀不了({e.__class__.__name__}),證據包開關用預設 on")
+        return cfg
+    if not isinstance(data, dict):
+        cfg["warnings"].append(".lumos/config.json 整份不是物件,證據包開關用預設 on")
+        return cfg
+    ep = data.get("evidence_pack")
+    if ep is None:
+        return cfg
+    if not isinstance(ep, dict):
+        cfg["warnings"].append("設定檔的 evidence_pack 不是物件,證據包開關用預設 on")
+        return cfg
+    g = ep.get("gate", "on")
+    if g in ("on", "off"):
+        cfg["mode"] = g
+    else:
+        cfg["warnings"].append(f"設定檔的 evidence_pack.gate={_kill_esc(repr(g))[:80]} 看不懂(只認 on/off),已用 on")
+    return cfg
+
+
+def _evidence_pack_hash(fields):
+    """編號用的雜湊:六欄(缺的寫空字串)序列化成 JSON 陣列後取 sha256(不用分隔字元串接,欄內字元串不出同一字串)。
+    抽成一支是為了讓測試換掉它造撞號。"""
+    import hashlib as _hl
+    import json as _json
+    return _hl.sha256(_json.dumps(list(fields), ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def _evidence_pack_fields(it):
+    return ["" if it.get(k) is None else str(it.get(k)) for k in _EVIDENCE_ID_FIELDS]
+
+
+def _evidence_sort_key(it):
+    """排序:來源、檔、行、規則、欄、提交(行與欄是整數時照數字排,其他字樣排在數字後面)。"""
+    def num(v):
+        return (0, v, "") if isinstance(v, int) and not isinstance(v, bool) else (1, 0, "" if v is None else str(v))
+    return (str(it.get("source") or ""), str(it.get("file") or ""), num(it.get("line")), str(it.get("rule") or ""),
+            num(it.get("column")), str(it.get("commit") or ""))
+
+
+def _evidence_pack_items(raw):
+    """原始條目 → 排好序、六欄全同併成一筆、配好編號的條目。每筆只留 source、rule、file、line、id(工具有給才多 column、commit,
+    密鑰命中另有 fingerprint);程式片段與工具訊息一律不收。編號 = E + 六欄雜湊前 12 字;六欄不同而撞號,後者加 -2、-3。"""
+    seen, used, out = set(), {}, []
+    for it in sorted(raw, key=_evidence_sort_key):
+        f = tuple(_evidence_pack_fields(it))
+        if f in seen:
+            continue
+        seen.add(f)
+        base = "E" + _evidence_pack_hash(f)[:12]
+        n = used.get(base, 0) + 1
+        used[base] = n
+        item = {"source": str(it.get("source") or ""), "rule": "" if it.get("rule") is None else str(it.get("rule")),
+                "file": "" if it.get("file") is None else str(it.get("file")),
+                "line": it.get("line") if isinstance(it.get("line"), int) and not isinstance(it.get("line"), bool)
+                else ("" if it.get("line") is None else str(it.get("line")))}
+        for k in ("column", "commit", "fingerprint"):
+            if it.get(k) not in (None, ""):
+                item[k] = it[k]
+        item["id"] = base if n == 1 else f"{base}-{n}"
+        out.append(item)
+    return out
+
+
+def _evidence_row_of(source):
+    """條目來源 → 它記在哪一列來源狀態(lint:<driver> 都記在 lint:* 那列)。"""
+    return _EVIDENCE_LINT_ROW if str(source).startswith("lint:") else str(source)
+
+
+def _evidence_sorted(obj):
+    """物件的鍵照字母排(遞迴);_json_text_escaped 沒有 sort_keys,先排好再交給它,輸出照樣逐位元穩定。"""
+    if isinstance(obj, dict):
+        return {k: _evidence_sorted(obj[k]) for k in sorted(obj)}
+    if isinstance(obj, list):
+        return [_evidence_sorted(x) for x in obj]
+    return obj
+
+
+def _evidence_pack_dump(doc):
+    """證據包序列化成 UTF-8 位元組:中文照原樣(ensure_ascii=True 每個中文字變 6 位元組,中文長檔名的密鑰命中會撐破 1 MB),
+    控制與隱形字元照專案既有的 _json_text_escaped 跳脫(讀回值不變)。大小一律照這份位元組量。"""
+    return (_json_text_escaped(_evidence_sorted(doc), indent=1) + "\n").encode("utf-8")
+
+
+def _evidence_pack_build(base, head, rows, raw_items, cap=None):
+    """組證據包檔的位元組(同一組輸入逐位元相同:不放產生時間、鍵排序、條目排序)。超過 cap(預設 1 MB)時依來源優先序截斷:
+    來源狀態列永遠全寫;密鑰命中在檔內最多 _EVIDENCE_SECRET_MAX 筆(不論大小,檔名超過 200 字截斷);其餘依 lint:*、pitfalls、
+    pitfalls-stack 的順序從各自的尾端刪,還超過再從密鑰命中的尾端刪;被刪的來源在它的狀態列記 omitted。大小照 UTF-8 位元組量。
+    只剩來源狀態列還超過才丟 ValueError(呼叫端記 internal;狀態列是工具自己寫的短字,實際走不到)。"""
+    cap = _EVIDENCE_PACK_MAX_BYTES if cap is None else cap
+    items = _evidence_pack_items(raw_items)
+    srows = _evidence_pack_rows(rows, items)
+    by_row = {r["source"]: r for r in srows}
+    items = _evidence_cap_secrets(items, by_row)
+    st = {"items": items}
+
+    def dump():
+        return _evidence_pack_dump({"format": _EVIDENCE_PACK_FORMAT, "base": base, "head": head,
+                                    "sources": sorted(srows, key=lambda r: r["source"]), "items": st["items"]})
+    data = dump()
+    for group in _EVIDENCE_CUT_ORDER:
+        while len(data) > cap and _evidence_cut_tail(st, by_row[group] if group in by_row else None, group, len(data) - cap):
+            data = dump()
+    if len(data) > cap:
+        raise ValueError(f"證據包刪完所有條目還是超過 {cap} 位元組")
+    return data
+
+
+def _evidence_pack_rows(rows, items):
+    """來源狀態列正規化(state 看不懂當沒檢查、omitted 轉整數);條目的來源沒有狀態列時補一列沒檢查(不憑空寫成有檢查)。"""
+    srows = [{"source": str(r.get("source") or ""), "state": r.get("state") if r.get("state") in _EVIDENCE_STATES else "not_checked",
+              "detail": str(r.get("detail") or ""), "omitted": int(r.get("omitted") or 0)} for r in rows]
+    have = {r["source"] for r in srows}
+    for rk in dict.fromkeys(_evidence_row_of(it["source"]) for it in items):
+        if rk not in have:
+            srows.append({"source": rk, "state": "not_checked", "detail": "沒有來源狀態", "omitted": 0})
+            have.add(rk)
+    return srows
+
+
+def _evidence_cap_secrets(items, by_row):
+    """密鑰命中在檔內最多 _EVIDENCE_SECRET_MAX 筆(從尾端刪、狀態列記 omitted),檔名超過 _EVIDENCE_SECRET_FILE_MAX 字截斷。"""
+    sec = [it for it in items if it["source"] == _EVIDENCE_SECRET_SOURCE]
+    if len(sec) > _EVIDENCE_SECRET_MAX:
+        drop = {id(x) for x in sec[_EVIDENCE_SECRET_MAX:]}
+        items = [it for it in items if id(it) not in drop]
+        by_row[_EVIDENCE_SECRET_SOURCE]["omitted"] += len(drop)
+    for it in items:
+        if it["source"] == _EVIDENCE_SECRET_SOURCE and len(it["file"]) > _EVIDENCE_SECRET_FILE_MAX:
+            it["file"] = it["file"][:_EVIDENCE_SECRET_FILE_MAX] + "…"
+    return items
+
+
+def _evidence_cut_tail(st, row, group, over):
+    """從 group 這個來源的尾端刪掉估計夠抵 over 位元組的筆數(每筆照它自己序列化的長度算,多留一點餘裕給 omitted 的位數),
+    記進 row 的 omitted;這個來源已經沒有條目回 False。"""
+    items = st["items"]
+    idx = [n for n, it in enumerate(items) if _evidence_row_of(it["source"]) == group]
+    if not idx or row is None:
+        return False
+    acc, cut = 0, set()
+    for n in reversed(idx):
+        cut.add(n)
+        acc += len(_evidence_pack_dump(items[n])) + 4
+        if acc >= over + 32:
+            break
+    st["items"] = [it for n, it in enumerate(items) if n not in cut]
+    row["omitted"] += len(cut)
+    return True
+
+
+def _evidence_lint_row(repo_root, v):
+    """新增告警閘的來源狀態:照「跑了哪些命令」判,不照判定狀態字串判。一條宣告的命令都沒跑到 → 沒檢查附狀態;
+    有跑到但另有命令沒跑到(環境類、預算、太長)、檔太大、沒被涵蓋、分隔字元拿光、沒有檔案佔位而略過,任一非空 → 部分沒檢查逐類列筆數;
+    其餘 → 有檢查。只有防竄改候選時(檢查工具那半早退、狀態被候選改寫成 blocked/warn)照早退原因附 no-config/env-unavailable/no-files;
+    命令全因預算、太長這類沒跑到時照實際的類別附(不落成 no-files)。人工放行掉的告警不進條目,另在詳情記「另有 N 筆已放行」。"""
+    ran = v.get("ran") or []
+    waived = v.get("waived") if isinstance(v.get("waived"), int) and not isinstance(v.get("waived"), bool) else 0
+    tail = f";另有 {waived} 筆已放行" if waived > 0 else ""
+    if not ran:
+        why = _evidence_lint_unran_status(repo_root, v)
+        why = f"狀態 {why}" if why in _EVIDENCE_LINT_UNRAN else why
+        return {"source": _EVIDENCE_LINT_ROW, "state": "not_checked", "detail": f"一條宣告的命令都沒跑到({why}){tail}"}
+    bits = _evidence_lint_partial_bits(v)
+    if bits:
+        return {"source": _EVIDENCE_LINT_ROW, "state": "partial", "detail": f"跑了 {len(ran)} 條命令;" + "、".join(bits) + tail}
+    return {"source": _EVIDENCE_LINT_ROW, "state": "checked", "detail": f"跑了 {len(ran)} 條命令{tail}"}
+
+
+def _evidence_lint_unran_status(repo_root, v):
+    """一條命令都沒跑到時附的原因:判定狀態是早退那幾種就照附;被防竄改候選或擋下改寫成 blocked/warn 時照實際情況重判——
+    沒宣告 → no-config、早退時記了自動放行原因 → env-unavailable、有沒跑到的命令(預算、太長、環境類等)→ 逐類列筆數
+    (_evidence_lint_partial_bits 的字樣)、其他 → no-files。"""
+    st = str(v.get("status") or "")
+    if st in _EVIDENCE_LINT_UNRAN:
+        return st
+    if not (_lint_new_declared(repo_root) or any(_lint_project_load(repo_root))):
+        return "no-config"
+    if v.get("autopass_reason"):
+        return "env-unavailable"
+    bits = _evidence_lint_partial_bits(v)
+    return "、".join(bits) if bits else "no-files"
+
+
+def _evidence_lint_partial_bits(v):
+    """有跑到命令時,哪幾類沒跑到或沒掃到(逐類列筆數);空清單=有檢查。防竄改比對自己出錯(kind=guard)不算檢查命令。"""
+    undone = [u for u in v.get("undone") or [] if isinstance(u, dict) and u.get("kind") != "guard"]
+    bits = []
+    for kind, label in (("env", "跑不出結果(工具沒裝、逾時或報告讀不了)"), ("budget", "時間預算不夠沒跑到"), ("too-long", "命令太長沒跑到")):
+        n = sum(1 for u in undone if u.get("kind") == kind)
+        if n:
+            bits.append(f"{label} {n} 條")
+    other = sum(1 for u in undone if u.get("kind") not in ("env", "budget", "too-long"))
+    for n, label in ((other, "其他沒跑到"), (len(v.get("report_only") or []), "沒有檔案佔位而略過"),
+                     (len(v.get("sep_emptied") or []), "檔路徑含分隔字元全被拿掉沒跑")):
+        if n:
+            bits.append(f"{label} {n} 條")
+    for n, label in ((len(v.get("oversize") or []), "檔太大沒掃"), (len(v.get("uncovered") or []), "沒被報告涵蓋")):
+        if n:
+            bits.append(f"{label} {n} 支")
+    return bits
+
+
+def _evidence_lint_source(repo_root, diff_range):
+    """①新增告警閘:範圍版判定 _lint_new_verdict(不是工作樹模式),只收帶 source 的告警(lint:<driver 名>、規則代號、位置);
+    防竄改候選(沒有 source)不收。→ (來源狀態列, 條目)。判定自己丟例外記沒檢查(KeyboardInterrupt 不接,往上走中斷收尾)。"""
+    try:
+        v = _lint_new_verdict(repo_root, diff_range)
+    except Exception as e:
+        return {"source": _EVIDENCE_LINT_ROW, "state": "not_checked", "detail": f"判定出錯({e.__class__.__name__})"}, []
+    items = [{"source": c["source"], "rule": c.get("rule"), "file": c.get("file"), "line": c.get("line"),
+              "column": c.get("column"), "commit": c.get("commit")}
+             for c in v.get("new") or [] if isinstance(c, dict) and isinstance(c.get("source"), str) and c.get("source")]
+    return _evidence_lint_row(repo_root, v), items
+
+
+def _evidence_pitfalls_source(repo_root, diff_range):
+    """③風險分級的內建提示:同一個程序裡跑 `pitfalls --diff <範圍> --json --no-lint`(不帶 --no-lint 會再跑一輪專案 lint,跟①重複),
+    用 redirect_stdout 收 JSON(比照 cmd_dispatch_lens_arm)。claims[] 收成來源 pitfalls(規則=class、檔與行照給);question 是整句文字、不收;
+    適用的棧別題收成來源 pitfalls-stack(規則=題目編號、檔與行寫「-」)。→ ([兩列來源狀態], 條目)。"""
+    import contextlib
+    import io
+    import json as _json
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc = cmd_pitfalls(diff=diff_range, repo=str(repo_root), as_json=True, no_lint=True)
+        lines = [ln for ln in buf.getvalue().split("\n") if ln.strip()]
+        data = _json.loads(lines[-1]) if rc == 0 and lines else None
+    except Exception as e:
+        data, rc = None, f"出錯({e.__class__.__name__})"
+    if not isinstance(data, dict):
+        why = f"pitfalls 沒跑出結果(rc {rc})" if not isinstance(rc, str) else f"pitfalls {rc}"
+        return [{"source": "pitfalls", "state": "not_checked", "detail": why},
+                {"source": "pitfalls-stack", "state": "not_checked", "detail": why}], []
+    items = [{"source": "pitfalls", "rule": c.get("class"), "file": c.get("file"), "line": c.get("line")}
+             for c in data.get("claims") or [] if isinstance(c, dict)]
+    app = data.get("stack_questions_applicable") or {}
+    meta = data.get("stack_questions_meta") or {}
+    for stk, rows in (meta.items() if isinstance(meta, dict) else ()):
+        qs = set(app.get(stk) or []) if isinstance(app, dict) else set()
+        for r in rows if isinstance(rows, list) else ():
+            if isinstance(r, dict) and r.get("applicable") and r.get("question") in qs:
+                items.append({"source": "pitfalls-stack", "rule": r.get("id"), "file": "-", "line": "-"})
+    n_claims = sum(1 for x in items if x["source"] == "pitfalls")
+    return [{"source": "pitfalls", "state": "checked", "detail": f"正規式層 {n_claims} 筆"},
+            {"source": "pitfalls-stack", "state": "checked", "detail": f"適用的棧別題 {len(items) - n_claims} 題"}], items
+
+
+def _evidence_pack_collect(repo_root, diff_range):
+    """在同一個程序裡跑第一版的來源 → (來源狀態列, 條目)。"""
+    lrow, litems = _evidence_lint_source(repo_root, diff_range)
+    prows, pitems = _evidence_pitfalls_source(repo_root, diff_range)
+    return [lrow, *prows], litems + pitems
+
+
+def _evidence_pack_on_force():
+    """第二個中斷訊號強制結束前:收掉新增告警閘登記表裡還在跑的檢查工具群組(比照 _lint_wt_on_term 收程序那半;
+    .lumos/lintbase-* 暫存目錄與系統暫存區的 lumos-lint-*.sarif 都不刪,留給 _lint_new_clean_stale 一天後回收)。"""
+    reg = _LINT_WT_REG
+    for proc in list((reg or {}).get("procs", {}).values()):
+        _kill_proc_group(proc)
+
+
+def _evidence_pack_rel(root, outp):
+    """寫好的證據包相對 repo 根的路徑(正斜線);兩邊都換成真實路徑再算(macOS /tmp 是 /private/tmp 的連結)。算不出回 None。"""
+    for r in (Path(root), Path(os.path.realpath(str(root)))):
+        for p in (Path(outp), Path(os.path.realpath(str(outp)))):
+            try:
+                return p.relative_to(r).as_posix()
+            except ValueError:
+                continue
+    return None
+
+
+def cmd_evidence_pack(diff_range, out, as_json=False):
+    """lumos evidence-pack <base>..<head> --out governance/review-reports/<編號>/rN-evidence.json [--json]。
+    範圍檢查照 dispatch-lens(base 不在主線 rc4、base 等於 head rc2);--out 照 spec-freeze(_spec_freeze_out_path、_spec_freeze_out_ok、
+    _write_bytes_atomic);產生過程包在兩段式中斷裡(第一個 SIGTERM/SIGHUP/Ctrl-C 收掉檢查工具與暫存、不寫檔、rc130;第二個強制結束)。
+    寫完印 `LUMOS-EVIDENCE: <repo 根起算的相對路徑>#<sha256>`。每種失敗 --json 都印 {"pack_fail": 代碼}(_EVIDENCE_PACK_FAIL_CODES)。"""
+    def fail(code, msg, rc=2):
+        return _evidence_pack_fail(as_json, code, msg, rc)
+    try:
+        return _evidence_pack_run(diff_range, out, as_json, Path.cwd(), fail)
+    except KeyboardInterrupt:
+        print("evidence-pack:被中止(已收掉檢查工具與暫存),沒寫證據包", file=sys.stderr)
+        return 130
+    except Exception as e:
+        return fail("internal", f"內部錯誤({e.__class__.__name__}),沒寫證據包")
+
+
+def _evidence_pack_run(diff_range, out, as_json, cwd, fail):
+    r = _lens_git(cwd, "rev-parse", "--show-toplevel")
+    if r is None or r.returncode != 0 or not _git_line(r.stdout):
+        return fail("not_git", "目前目錄不在 git 專案裡")
+    root = Path(_git_line(r.stdout))
+    got = _evidence_pack_range(root, diff_range, fail)
+    if isinstance(got, int):
+        return got
+    b, h = got
+    outp = _evidence_pack_out_check(root, cwd, out, fail)
+    if isinstance(outp, int):
+        return outp
+    rng = f"{b}..{h}"
+    with _situation_rule_signals(hint=_EVIDENCE_PACK_HINT, force_msg=_EVIDENCE_PACK_FORCE, force_rc=130) as st:
+        st.on_force = _evidence_pack_on_force   # 第二個訊號強制結束前先收檢查工具群組(比照 _lint_wt_on_term)
+        _lint_wt_begin(handler=False)   # 借子程序登記表:檢查工具群組與 lintbase 暫存目錄都登記,中斷時 _lint_wt_end 收
+        try:
+            rows, items = _evidence_pack_collect(root, rng)
+        finally:
+            _lint_wt_end(handler=False)
+    return _evidence_pack_write(root, outp, out, _evidence_pack_build(b, h, rows, items), as_json, fail)
+
+
+def _evidence_pack_range(root, diff_range, fail):
+    """範圍檢查照 dispatch-lens:→ (base, head) 完整提交編號,或 fail 回的 rc。base 不在主線(含找不到主線)rc4、base 等於 head rc2。"""
+    parts = _lens_range_ok(diff_range)
+    if parts is None:
+        return fail("bad_range", "範圍要長成 <base>..<head>(恰好一個 ..、兩端都有、不能是 ... 或 - 開頭)")
+    if not _git_commit_exists(root, parts[0]) or not _git_commit_exists(root, parts[1]):
+        return fail("git_failed", f"範圍 {_kill_esc(diff_range)} 有一端不是本地存在的提交")
+    b, h = _lens_full_sha(root, parts[0]), _lens_full_sha(root, parts[1])
+    if not b or not h:
+        return fail("git_failed", "範圍兩端解析不到完整提交編號")
+    ml = _mainline_ref(root)
+    anc = _lens_git(root, "merge-base", "--is-ancestor", b, ml[1]) if ml is not None else None
+    if anc is None or anc.returncode != 0:   # 找不到主線也算:base 主線可達這件事判不了(同 dispatch-lens 只信主線可達的 base)
+        return fail("base_not_mainline", f"base 不在主線{' ' + ml[0] if ml else '(找不到 main/master)'}的歷史上", 4)
+    if b == h:
+        return fail("empty_range", f"範圍 {_kill_esc(diff_range)} 是空的(起點等於終點)")
+    return b, h
+
+
+def _evidence_pack_out_check(root, cwd, out, fail):
+    """--out 位置照 spec-freeze(_spec_freeze_out_path);已存在而不是一般檔先擋(不用跑完掃描才發現)。→ 路徑或 fail 回的 rc。"""
+    import stat as _st
+    outp = _spec_freeze_out_path(root, cwd, str(out))
+    if outp is None:
+        return fail("out_outside_repo", f"{_kill_esc(str(out))} 要在這個 repo 的 governance/review-reports/ 底下,路徑上不能有符號連結或 .git"
+                    "(例如 governance/review-reports/<編號>/rN-evidence.json)")
+    try:   # 已存在而不是一般檔:不用跑完掃描才擋
+        if not _st.S_ISREG(os.lstat(outp).st_mode):
+            return fail("out_conflict", f"{_kill_esc(str(out))} 已存在而且不是一般檔")
+    except FileNotFoundError:
+        pass
+    return outp
+
+
+def _evidence_pack_write(root, outp, out, data, as_json, fail):
+    """內容比對(_spec_freeze_out_ok:同內容算重跑成功、不同就拒絕並印刪檔的字面指令)→ 原子寫入 → 印 LUMOS-EVIDENCE: 那一行。"""
+    import hashlib as _hl
+    import json as _json
+    import shlex
+    if not _spec_freeze_out_ok(outp, data):
+        return fail("out_conflict", f"{_kill_esc(str(out))} 已存在而且內容跟這次產生的不同(或不是一般檔)。要重產這一輪:先確認沒有派工詞還引用舊的 sha256,"
+                    f"再刪掉舊檔 `rm {shlex.quote(str(outp))}` 重跑;或改用下一輪的檔名(rN+1-evidence.json)")
+    try:
+        outp.parent.mkdir(parents=True, exist_ok=True)
+        outp.parent.resolve().relative_to(Path(root).resolve())
+        _write_bytes_atomic(outp, data)
+    except (OSError, ValueError):
+        return fail("out_conflict", f"{_kill_esc(str(out))} 寫不進去")
+    rel = _evidence_pack_rel(root, outp)
+    if not rel or not rel.startswith("governance/"):
+        return fail("internal", "算不出證據包相對 repo 根的路徑")
+    sha = _hl.sha256(data).hexdigest()
+    line = f"LUMOS-EVIDENCE: {rel}#{sha}"
+    n = len(_json.loads(data.decode("utf-8"))["items"])
+    print(f"證據包寫到 {_lens_name_esc(rel)}({n} 筆);把下面那行貼進派工詞(只對 Claude 編排有效)", file=sys.stderr)
+    if as_json:
+        print(_json.dumps({"line": line, "out": rel, "sha256": sha, "items": n}, ensure_ascii=False))
+    else:
+        print(line)
+    return 0
 
 
 def _codeloop_git_head(repo_root):
@@ -87814,7 +88472,14 @@ def _situation_rule_drop_lock(lock):
 
 def _situation_rule_force_exit(st):
     """第二個終止訊號:收掉還在跑的測試程序群組(_KILL_RUN_LIVE)、刪自己的寫入鎖檔(st.lock)、印 st.force_msg,os._exit(st.force_rc)。
-    不等收尾(收尾卡住時這是唯一的出口;代碼審 r3 資源 z1)。"""
+    不等收尾(收尾卡住時這是唯一的出口;代碼審 r3 資源 z1)。
+    st.on_force(選用回呼):收程序群組之前先叫一次(證據包用它收掉新增告警閘登記表裡的檢查工具群組,比照 _lint_wt_on_term;
+    Projects/證據包產生與派工注入_計劃 範圍 3)。回呼出錯不擋強制結束。"""
+    if getattr(st, "on_force", None) is not None:
+        try:
+            st.on_force()
+        except Exception:   # 回呼出錯照樣強制結束
+            pass
     for proc in list(_KILL_RUN_LIVE.values()):
         _kill_proc_group(proc)
     if _KILL_WT_LIVE:   # 留下的隔離工作樹印出來(改動選擇點計劃範圍 2:強制結束時人要知道去哪裡收)
@@ -87848,7 +88513,8 @@ def _situation_rule_signals(hint=_SITUATION_RULE_KILL_HINT, force_msg=_SITUATION
     程序群組(_KillMerge.on_signal;Projects/選擇點變異加速_計劃 做法 4)。回呼自己出錯不擋訊號處理。不設的呼叫端(人裁 situation-rule 等)行為不變。
     debounce(秒,不給是 0 = 行為不變;Projects/選擇點變異平行_計劃 範圍 5):給了時,跟上一個記下的訊號同號、而且在 debounce 秒內(monotonic)到的,
     不記進 st.got、不叫任何回呼。choice-kill 平行的主程序給 2.0:GNU timeout 到期先送被監看的程序、再送整個群組,主程序幾毫秒內收到兩個同號 SIGTERM,
-    不該當成「使用者再按一次」。"""
+    不該當成「使用者再按一次」。
+    st.on_force(選用回呼,呼叫端事後設;不設=行為不變):第二個訊號強制結束前叫一次(_situation_rule_force_exit)。"""
     import contextlib
     import signal
     import types
@@ -97639,6 +98305,7 @@ HELP_WHEN = {
     "enforcement": "各層防護現在到底有沒有生效(唯讀):hooks 註冊了嗎、pre-commit/pre-push 接了嗎、CI/anchor 在不在。",
     "arch-template": "Android 專案要採用目標架構(MVVM 加 DDD)時:先照技能文件 target-arch-android-template.md 問人六個開關,再敲 `lumos arch-template android --root <根套件> --scope <目錄> --modules … --legacy … --usecase … --ddd … --interfaces … --ui-state …` 看預覽,用 `--print node|targets|legacy|test` 取單段原文存檔。只讀,不寫任何檔。C# 後端(分層加 DDD)用 `lumos arch-template csharp --root <根命名空間> --scope <各層專案目錄> --modules … --legacy … --ddd … --events …`,架構測試那一段是 ArchUnitNET 測試專案的多支檔。",
     "spec-freeze": "設計審派工前凍結計劃:計劃在會談目錄時敲 `lumos spec-freeze <計劃> --out governance/review-reports/<編號>/rN-snapshot.md`;計劃在別的工作樹時,先在那裡敲 `lumos spec-freeze <計劃>`(不帶 --out,只建不掛分支的提交、印那一行),再回會談目錄敲 `lumos spec-freeze <完整提交編號>:<路徑> --out governance/review-reports/<編號>/rN-snapshot.md`。印的那行 `LUMOS-SPEC: <完整提交編號>:<路徑>` 貼進派工詞(只對 Claude 編排有效)。不動分支、ref 與 index;--out 只收執行所在 repo 的 governance/review-reports/ 底下,已存在而且內容不同就拒絕。",
+    "evidence-pack": "代碼審派工前(凍結材料那一步,放背景跑):`lumos evidence-pack <base>..<head> --out governance/review-reports/<編號>/rN-evidence.json`,範圍跟那一輪凍結 patch 相同。把新增告警閘與 pitfalls 的結果收成證據包(只有來源、規則、檔、行與編號,不附程式片段與工具訊息),印的那行 `LUMOS-EVIDENCE: <路徑>#<sha256>` 貼進派工詞(只對 Claude 編排有效),派工鏡頭把證據包段放在最前面。--out 已存在而且內容不同就拒絕。",
     "dispatch-lens": "代碼審派工詞的固定席鏡頭:Claude 側 hook 自動叫;Codex 編排時派工前一刻敲 `--arm <base>..<head> --seats N`(子代理開場各領一席,10 分 TTL),派完 `--disarm`。手動看內容給 <base>..<head>(從 base 讀,合約行原文附上、隱藏字元轉成看得見的寫法;base 不在主線→rc4 放行)。",
     "verify": "比對驗證器檔案指紋與基準線,不符 rc1。",
     "approve": "刻意改了驗證器,重算指紋寫回基準線並留理由。",
@@ -98673,6 +99340,15 @@ def main():
                    help="代碼審正確性席用:依改到前端或後端附角色鏡頭卡(hook 看到派工詞有 LUMOS-ROLE-CARDS: on 才傳)")
     p.add_argument("--arch-target", dest="lens_arch_target", action="store_true",
                    help="架構對齊席用:改動檔落在 .lumos/config.json arch_targets 宣告範圍內時,附目標架構節點的 RULE 行(hook 看到 LUMOS-ARCH-TARGET: on 才傳)")
+    p.add_argument("--evidence", dest="lens_evidence", default=None, metavar="<路徑>#<sha256>",
+                   help="代碼審用:附 lumos evidence-pack 寫的證據包(路徑相對 repo 根、在 governance/review-reports/ 底下;核對 sha256 與範圍兩端),"
+                        "證據包段排在最前面;讀不到附一行說明、派工照常。hook 看到 LUMOS-EVIDENCE: 標記行才傳(寫成 --evidence=<值> 一個參數)")
+    p = sub.add_parser("evidence-pack", help="代碼審派工前:把新增告警閘與 pitfalls 的結果收成證據包卷證檔,印出要貼進派工詞的 LUMOS-EVIDENCE: <路徑>#<sha256>")
+    p.add_argument("pack_range", help="範圍,恰好 <base>..<head>,跟那一輪凍結 patch 相同(代碼審是 merge-base..HEAD 的完整範圍);base 必須在主線歷史上")
+    p.add_argument("--out", dest="pack_out", required=True,
+                   help="證據包寫到哪:只收執行所在 repo 的 governance/review-reports/ 底下(例:governance/review-reports/<編號>/rN-evidence.json);"
+                        "已存在而且內容不同就拒絕")
+    p.add_argument("--json", dest="pack_json", action="store_true", help="JSON:{line,out,sha256,items};失敗印 {pack_fail}")
     p = sub.add_parser("spec-freeze", help="設計審派工前:把計劃凍成不掛分支的提交並寫出凍結快照,印出要貼進派工詞的 LUMOS-SPEC: <完整提交編號>:<路徑>")
     p.add_argument("freeze_plan", help="計劃筆記路徑(在計劃所在的工作樹跑;相對目前目錄,或以 repo 根開頭的絕對路徑;要在 docs/<名>-knowledge/ 底下、不含空白),"
                    "或 <完整提交編號>:<路徑>(在會談目錄跑,從共用物件庫讀那個提交裡的計劃、不建新提交)")
@@ -99308,12 +99984,16 @@ def main():
                                  node=args.at_node, section=args.at_print)
     if args.cmd == "spec-freeze":
         return cmd_spec_freeze(args.freeze_plan, args.freeze_out, as_json=args.freeze_json)
+    if args.cmd == "evidence-pack":
+        return cmd_evidence_pack(args.pack_range, args.pack_out, as_json=args.pack_json)
     if args.cmd == "dispatch-lens":
         _modes = [n for n, v in (("--arm", args.lens_arm), ("--claim", args.lens_claim), ("--disarm", args.lens_disarm), ("--status", args.lens_status), ("--spec", bool(args.lens_spec))) if v]
         if len(_modes) > 1:
             print(f"擋下:{'、'.join(_modes)} 一次只能給一個(給多個會靜默照固定順序做,操作者以為 arm 了其實是別的)", file=sys.stderr)
             return 2
         if args.lens_spec:
+            if args.lens_evidence is not None:
+                print("提醒:設計審(--spec)不附證據包,--evidence 不理", file=sys.stderr)
             if args.lens_arch_target:
                 return _dispatch_lens_spec_with_arch(args.lens_spec, repo=args.lens_repo, as_json=args.lens_json)
             return cmd_dispatch_lens_spec(args.lens_spec, repo=args.lens_repo, as_json=args.lens_json)
@@ -99332,7 +100012,7 @@ def main():
         _dl = None if os.environ.get(_LENS_WARM_ENV) else args.lens_deadline
         return cmd_dispatch_lens(args.lens_range, repo=args.lens_repo, as_json=args.lens_json,
                                  no_cache=args.lens_nocache, deadline=_dl, role_cards=args.lens_role_cards,
-                                 arch_target=args.lens_arch_target)
+                                 arch_target=args.lens_arch_target, evidence=args.lens_evidence)
     if args.cmd == "impact":
         if sum(1 for x in (args.impact_file, args.impact_diff, args.impact_node) if x) > 1:
             print("擋下:--file、--diff、--node 只能選一個用", file=sys.stderr)
