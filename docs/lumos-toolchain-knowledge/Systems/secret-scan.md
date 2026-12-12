@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-12-09
-updated: 2026-12-11
+updated: 2026-12-12
 responsibility: 負責 lumos secret-scan 推送前掃秘密這一道:怎麼叫 gitleaks、要掃哪些提交、結果怎麼分成命中、沒掃、沒檢查、指紋與放行比對、它的設定與治理帳事件,以及推送前掛鉤裡呼叫它的那一段;不負責資安證據閘認不認 gitleaks 的報告(安全證據閘)、放行檔的讀寫與 lint-waive 指令本體(pitfalls-lint-adapter)、其他閘在掛鉤裡的順序(bound-tests-gate)、回合結束那一道與套件弱點提醒(各自的計劃)
 aliases: []
 about_code:
@@ -51,6 +51,8 @@ summary: |-
   PITFALL:秘密掃描向 git 問路徑(淺層邊界檔、git 目錄)後用 strip 去尾,目錄名結尾的換行或空白會被一起吃掉,推送前被主線的取路徑守衛擋下 [出處:2026-12-11 推送被擋] [根因:寫的時候主線還沒有這條守衛,接主線後沒重跑它] [修法:一律走只去一個換行的 _git_line] [test:t_git_toplevel_keeps_dir_name_trailing_newline]
   PITFALL:CI 沒裝 gitleaks 時要真工具的測試全算跳過、CI 規定跳過零支所以整批紅 [出處:2026-12-11 PR 299 首次 CI] [根因:只在裝了工具的本機驗過] [修法:ci.yml 兩個工作各加一步裝釘版本的 gitleaks] [防回歸:t_ci_yml_release_downloads_authenticated]
   PITFALL:測試用 git remote add 建互為前綴的兩個遠端,新版 git 直接拒絕、前置狀態沒建起來 [出處:2026-12-11 PR 299 首次 CI] [根因:git 2.56.1 的 remote add 擋 superset/subset 名稱,本機 2.39 不擋] [修法:測試改用 git config 直接寫遠端設定] [test:t_secret_scan_remote_name_with_slash]
+  WHY:--json 模式判定流程照舊,只換出口:印一行 {status, hits}、離開碼一律 0(用法錯照回 2)、任何路徑都不寫治理帳與狀態檔也不印人讀的句子,由模組層開關 _SS_QUIET 在寫帳與印字的出口各看一次 [出處:[[Projects/證據包產生與派工注入_計劃]] 範圍 6] [因:證據包在同一個程序裡叫它,狀態是資料不是失敗;比照新增告警閘判定函式「檢查本身不寫帳」;出口集中才不會漏掉某條路徑] [不選:每個呼叫端各自判兩種模式;另寫一份 JSON 版判定] [test:t_secret_scan_json_no_ledger]
+  WHY:--json 的八種狀態從既有分類對映:沒裝 not-installed;版本低於最低或不認得旗標 too-old;問版本連兩次逾時與叫工具逾時、時間用完都是 timeout;版本讀不出、其他沒掃、內部例外都是 error;只有合併提交算 nothing [出處:[[Projects/證據包產生與派工注入_計劃]] 範圍 6 落地時定] [因:證據包只看是不是 scanned 或 nothing,其餘都記沒檢查,細分只為給人看原因] [不選:版本讀不出算 too-old(讀不出不代表舊)] [test:t_secret_scan_json_no_ledger] [test:t_evidence_pack_secret_source_states]
 ---
 # secret-scan
 
@@ -92,6 +94,12 @@ REVISIT:[when-status:Projects/秘密掃描與套件弱點接進推送前_計劃=
 REVISIT:2027-06-30 看共用層(`_lint_spawn`、`_lint_wait`、`_lens_git` 那一族)有沒有長出「邊讀邊限長、邊讀邊限時」的開程序函式:有就把 `_ss_touched` 換過去、刪掉它自己的計時器;沒有就把日期往後推半年,並記一句這段期間有沒有第二個呼叫端也需要它(有第二個就該抽成共用的)。
 
 暫存資料夾(系統暫存區、只有本人讀得到)裡有工具的報告與錯誤輸出,以及補掃寫的窗口——改動附近的明文片段,秘密就在裡面;正常結束、Ctrl-C、SIGTERM、SIGHUP 都會刪掉,SIGKILL 與斷電會留下。
+
+## --json 模式(證據包用)
+
+`lumos secret-scan --diff A..B --json`:判定順序跟上面一樣,只是不印人讀的句子、不記任何一本治理帳、不寫狀態檔,標準輸出只有一行 `{"status": …, "hits": […]}`,離開碼一律 0(範圍形狀不對這類用法錯照回 2、不印物件)。狀態八種:`scanned`、`nothing`、`off`、`skipped-env`、`not-installed`、`too-old`、`timeout`、`error`。`hits` 只在 `scanned` 時有內容,每個指紋一筆,只有規則、檔、行、提交前 8 碼與指紋(算不出指紋是 null),秘密原文與比對字串一律不帶。證據包怎麼用這個結果在 [[Systems/證據包]]。
+
+開檢查工具與算碰到位置的 git 時,子程序在 exec 之前先解除父程序為了登記空窗擋住的訊號(`_lint_spawn_preexec`),工具收得到 SIGTERM、SIGINT、SIGHUP;理由在 [[Systems/證據包]] 的摘要。
 
 ## 掃不到什麼
 
