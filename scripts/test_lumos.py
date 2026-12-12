@@ -50357,7 +50357,12 @@ TIMEOUT_OVERRIDE = {"t_ci_wait": 450,          # 132.3s → 餘裕 3.4x
                     # 本機約 93s;CI 機器慢約一倍,PR #238 的 CI 第 11、12 份連兩次超過 180s 被砍(斷言全過)
                     "t_m2_cluster_gate": 360,
                     # 本機約 107 到 110s(2026-12-05 在合併前後兩版各量一次,不是新改動拖慢的);主線 51b8c7b11 的 CI 第 13、14 份連兩次超過 180s 被砍
-                    "t_slim_gate": 360}
+                    "t_slim_gate": 360,
+                    # 掛鉤整支真跑三趟(共四個 ref);主線 3c5697b69 的 CI 量到 139.3s,PR #306 的 CI 第 5、6 份連兩次超過 180s 被砍(斷言沒跑到)。
+                    # 本機同一台機器交替量:主線約 139s、多了介面契約差異閘那一步之後約 143s(每個 ref 多啟動一次 lumos)
+                    "t_prepush_feature_branch_mixed_with_main": 360,
+                    # 主線 3c5697b69 的 CI 量到 157.3s;PR #306 第一次 CI 第 11、12 份超過 180s 被砍,另一次量到 163.5s
+                    "t_suite_strips_git_env_from_hook_invocation": 360}
 
 
 class TestTimeout(Exception):
