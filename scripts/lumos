@@ -20128,7 +20128,7 @@ _GOV_FIELD_TYPES = {
     # 選擇點變異平行(Projects/選擇點變異平行_計劃 範圍 8):run 那筆的第幾份(「k/N」)與批次編號(12 碼十六進位)
     **dict.fromkeys(("shard", "batch"), (str,)),
     # 選擇點人裁寫回的父條款與需求缺口(Projects/選擇點存活寫回成子條款_計劃〈範圍〉7)
-    **dict.fromkeys(("parent_via", "parent", "gap", "gap_via"), (str,)),
+    **dict.fromkeys(("parent_via", "parent", "gap", "gap_via", "parent_cands"), (str,)),
     "parent_listed": (bool, type(None)),
     "gap_layer": (int, type(None)),
     "gap_pending": (bool,),
@@ -31535,7 +31535,13 @@ class _KillPrep:
             print(f"⚠ {_kill_esc(c.plat)}:這次接不起逐測試覆蓋(run_cmd 要是帶模組的 test<變體>UnitTest 任務),壞法跑全部守的測試", file=sys.stderr)
             return {n: "覆蓋接不起來" for n in names}, {}, set()
         todo = cb.cached()
-        _kill_measure_singles(c, todo, cb.cmd_of(todo), self.remaining, wrap=cb.wrap, after=cb.after)
+        cmd_of = cb.cmd_of(todo)
+        # 量不完也繼續量(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉4):只在多量的存得進續跑快取時才開(資料夾拿得到、至少一支算得出快取路徑)
+        keep = self.cache is not None and any(self._cache_path(c.plat, n) for n in todo)
+        partial = _choice_cov_partial(self.remaining) if keep else None
+        had, got0 = sum(1 for n in todo if cmd_of[n] in c.baselines), len(cb.got)
+        if not _kill_measure_singles(c, todo, cmd_of, self.remaining, wrap=cb.wrap, after=cb.after, partial=partial):
+            self._short_note(c, cb, todo, cmd_of, partial, had, got0)
         cand = cb.settle()
         if not cand:
             return cb.why, {}, set()
@@ -31545,14 +31551,36 @@ class _KillPrep:
                 cb.why[n] = bad or "分析失敗"
         return cb.why, hits, nolines
 
+    def _short_note(self, c, cb, todo, cmd_of, partial, had, got0):
+        """量基準沒量完時印一行(〈範圍〉4):只看這個平台這次要量的清單——新記進基準幾支、新增幾份覆蓋資料、還差幾支。只報支數,不估秒數與還要跑幾次;
+        只有「多量的真的留在續跑快取」那一種才說再跑一次會接著量。"""
+        left = sum(1 for n in todo if cmd_of[n] not in c.baselines)
+        if not left:
+            return
+        new, kept = len(todo) - left - had, len(cb.got) - got0
+        if partial is None:
+            msg = f"這次新量 {new} 支、還差 {left} 支,調大 --max-seconds 再跑"
+        elif new <= 0:
+            msg = "這個時限連一支都量不完(第一支含編譯),調大 --max-seconds 再跑"
+        elif kept <= 0 or cb.tripped:
+            msg = f"這次量了 {new} 支,但沒有留下可以沿用的覆蓋資料(基準不綠、覆蓋沒產出或覆蓋斷路)、還差 {left} 支"
+        else:
+            msg = (f"這次新量 {new} 支、還差 {left} 支;已量的留在續跑快取(24 小時內有效),再跑一次會接著量,"
+                   "要少跑幾次就帶大一點的 --max-seconds")
+        print(f"⚠ {_kill_esc(c.plat)}:逐測試覆蓋的基準這次沒量完——{msg}", file=sys.stderr)
+
     def _analyze(self, c, shape, variant, cand, got, groups, cold=False):
         """④ 一次 Gradle 呼叫在 Gradle 程序裡用 JaCoCo 分析 API 讀 cand 的覆蓋資料檔 → ({名: 經過的 group 集合}(輸出缺那支或型別不對就不放), 沒有指令紀錄的 group 集合,
         失敗原因或空字串)。逾時照 _choice_cov_analyze_cap(cold:這次全部命中快取、沒有逐支單跑把樹編好,再加一次完整編譯上限);剩下的時間不夠「逾時加一個壞法的預估(已量基準的平均)」就不做(時間不夠;代碼審 r1 F6);
         樹上沒有類別(分析腳本回 noclasses)記分析失敗(暫時性;r1 F4);帶當場收的標記。"""
         import json
+        import math
         cap = _choice_cov_analyze_cap(len(cand), cold=cold, floor=c.floor)
         els = [b[2] for b in c.baselines.values() if isinstance(b[2], (int, float))]
-        if self.remaining() < cap + (sum(els) / len(els) if els else _CHOICE_MERGE_UNIT_SECS):
+        need, rem = cap + (sum(els) / len(els) if els else _CHOICE_MERGE_UNIT_SECS), self.remaining()
+        if rem < need:   # 這個出口原本不講(時限太小時每次都卡在這裡;Projects/選擇點寫回實跑問題修補_計劃〈範圍〉4)
+            print(f"⚠ {_kill_esc(c.plat)}:覆蓋分析這次沒做:要留約 {math.ceil(need)} 秒、只剩 {max(0, math.ceil(rem))} 秒;把 --max-seconds 調大再跑",
+                  file=sys.stderr)
             return {}, set(), "時間不夠"
         idx = {g: k for k, g in enumerate(groups)}
         out = os.path.join(c.scratch, "lumos-cov-out.json")
@@ -32743,7 +32771,7 @@ def _kill_merge_singles(mg, c, uniq, cmd_of):
     return _kill_measure_singles(c, uniq, cmd_of, mg.remaining)
 
 
-def _kill_measure_singles(c, uniq, cmd_of, remaining, wrap=None, after=None):
+def _kill_measure_singles(c, uniq, cmd_of, remaining, wrap=None, after=None, partial=None):
     """開跑量齊單支基準 → 量齊了沒(合併快篩與準備物件共用;Projects/選擇點存活回指條款_計劃〈用詞〉量齊基準)。每支之前看停止旗標
     (hk.between:訊號或總時限到就丟 _KillHalt,同逐支流程);
     ★量完一支就用實測平均重估剩下的要多久★(還沒量的支數 × 平均 × 1.5;平均不含這次量到的第一支、已量少於 2 支不判,第三段計劃做法 1),比剩下的總時限多 → 不量了、回 False(這個平台組不合併,退回逐支、用到才量),
@@ -32755,7 +32783,10 @@ def _kill_measure_singles(c, uniq, cmd_of, remaining, wrap=None, after=None):
     這些支要從頭量(代碼審 r1 g3)。
     remaining:回剩下總時限秒數的函式。wrap(測試名, 指令) → (實際要跑的指令, 當場收的標記物件或 None):準備物件拿來加覆蓋初始化腳本、開跑前刪舊的覆蓋資料檔;
     標記物件交 _kill_run 的 merge(第一個訊號當場收,S7)。after(測試名, (rc, 輸出, 秒, 逾時), 上限) → (rc, 輸出, 秒, 逾時, 實際花的秒數, 被截斷):跑完當場處理
-    (複製覆蓋資料、掛覆蓋紅就不掛重跑一次),前 4 項寫進 baselines(鍵仍是不加覆蓋的指令,壞法階段直接用);實際花的秒數(兩趟加起來)估剩下的時間用;被截斷就收手不記。兩個都不給時行為同原本的 _kill_merge_singles。"""
+    (複製覆蓋資料、掛覆蓋紅就不掛重跑一次),前 4 項寫進 baselines(鍵仍是不加覆蓋的指令,壞法階段直接用);實際花的秒數(兩趟加起來)估剩下的時間用;被截斷就收手不記。兩個都不給時行為同原本的 _kill_merge_singles。
+    partial()(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉4;準備物件在覆蓋資料存得進續跑快取時才給):兩道「估出來量不完」的收手判斷成立時,它回真就照樣量下一支、
+    回假才收手(量到的留在續跑快取,下次接著量);不給時行為不變。被剩下時限截斷的那支照舊不記、當場收手。"""
+    go_on = partial if partial is not None else (lambda: False)
     measured, full = [], max(600.0, c.floor)
     # 收手提示的支數用進入量基準之前缺的(重跑是新的一次呼叫,要從頭量這些支;Projects/實驗回饋小修第一批_計劃 範圍 1)
     cmds0, have0 = [cmd_of[m] for m in uniq], dict(c.baselines)
@@ -32768,10 +32799,10 @@ def _kill_measure_singles(c, uniq, cmd_of, remaining, wrap=None, after=None):
         rest = measured[1:]
         avg = sum(rest) / len(rest) if rest else _CHOICE_MERGE_UNIT_SECS
         c.merge_need = _kill_merge_need(have0, cmds0, avg)
-        if rest and remaining() < avg * left * _CHOICE_MERGE_BUDGET_K:
+        if rest and remaining() < avg * left * _CHOICE_MERGE_BUDGET_K and not go_on():
             return False
-        if len(measured) == 1 and remaining() < measured[0] * _CHOICE_MERGE_BUDGET_K:   # 只量了一支:照它的速度連再量一支都不夠 → 收手,
-            return False                                                                 # 別讓下一支被截斷、把時間全耗在量基準
+        if len(measured) == 1 and remaining() < measured[0] * _CHOICE_MERGE_BUDGET_K and not go_on():   # 只量了一支:照它的速度連再量一支都不夠 → 收手,
+            return False                                                                                 # 別讓下一支被截斷、把時間全耗在量基準
         cap = min(full, max(remaining(), 1.0))
         cmd, mk = wrap(m, cmd_of[m]) if wrap is not None else (cmd_of[m], None)
         got = _kill_run(cmd, c.run_dir, cap, merge=mk)
@@ -87492,6 +87523,9 @@ _SR_PARENT_RE = _KT_SIT_CID_RE                    # --parent 收的條款編號:
 _SR_GAPS = {"spec-missing": 1, "body-only": 2}    # --gap 的值 → 對應的判讀層(第 1 層規格沒寫、第 2 層正文寫了條款沒收)
 _SR_CAND_LABELS = {False: "覆蓋回指列的經過條款", True: "計劃範圍對到的條款"}   # 父條款候選的兩種來源在訊息裡的叫法(鍵:是不是計劃範圍)
 _SR_PARENT_SHOW = 60                              # 確認畫面與候選清單印父條款文字的前幾個字
+_SR_CAND_FULL = 5                                 # 候選清單排序後前幾條印完整一行(編號與條款文字);Projects/選擇點寫回實跑問題修補_計劃〈用詞〉限量顯示
+_SR_CAND_IDS = 30                                 # 其餘的只列編號、最多列幾個,超過印「…另 M 條」
+_SR_STALE_NOTE = "守的測試變動之前量的"            # 覆蓋回指過期、但程式那一半沒變時,訊息裡的叫法
 
 
 def _situation_rule_args_problem(clause, test, file, old, new, consent, parent=None, gap=None):
@@ -87823,11 +87857,14 @@ def _situation_rule_done(msg):
 
 def _situation_rule_event_sub(meta):
     """選擇點路徑人裁事件的父條款與需求缺口欄位(Projects/選擇點存活寫回成子條款_計劃〈範圍〉7):parent_via 每筆都帶;parent 有才帶;
-    parent_listed 只有人指定(flag)帶、可以是 null;gap、gap_via、gap_layer(可以是 null)重用既有條款時不帶;gap_pending 只在有判讀時帶。"""
+    parent_listed 只有人指定(flag)帶、可以是 null;gap、gap_via、gap_layer(可以是 null)重用既有條款時不帶;gap_pending 只在有判讀時帶。
+    parent_cands(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉1):寫回當時的候選狀態(ok、stale、none、no-clause、truncated、bad),重用既有條款時不帶。"""
     via = meta.get("parent_via")
     if not via:
         return {}
     out = {"parent_via": via, **({"parent": meta["parent"]} if meta.get("parent") else {})}
+    if meta.get("parent_cands"):
+        out["parent_cands"] = meta["parent_cands"]
     if via == "flag":
         out["parent_listed"] = meta.get("parent_listed")
     if meta.get("gap"):
@@ -89744,6 +89781,9 @@ def cmd_choice_points(env, diff=None, branch=None, repo=None):
     if why:
         print(f"choice-points:{why}", file=sys.stderr)
         return 2
+    head = _lens_full_sha(rr, "HEAD")
+    if head and (_lens_full_sha(rr, at_sha) or at_sha) != head:   # Projects/選擇點寫回實跑問題修補_計劃〈範圍〉5:清單與離開碼不變,只多這一行
+        print("提醒:被讀版本不是目前簽出的提交;帳上狀態讀的是目前工作目錄的治理帳與放行檔,切到那個分支再看才準", file=sys.stderr)
     # 誠實層(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 2):宣告的程式語言裡選擇點看不懂的檔,在型錄與 ast-grep 檢查之前先講;rc 不變
     for ln in _unseen_choice_lines(_unseen_files(rr, rng, _choice_seen_exts(rr), "adds", time.monotonic() + _UNSEEN_BUDGET), rr):
         print(ln, flush=True)
@@ -91043,6 +91083,16 @@ def _choice_cov_fresh(path):
         return time.time() - os.stat(path).st_mtime <= _CHOICE_COV_TTL_SECS
     except OSError:
         return False
+
+
+_CHOICE_COV_PARTIAL_FRAC = 0.5   # 逐測試覆蓋的基準量不完時,剩下的時限用掉這個比例之前照量下一支(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉4;沒有實測依據,回頭日在那份計劃)
+
+
+def _choice_cov_partial(remaining):
+    """量不完也繼續量的門檻(交給 _kill_measure_singles 的 partial):呼叫當下記住剩下的時限 R,回一個函式——剩下的時限還多於 R × _CHOICE_COV_PARTIAL_FRAC 時回真。
+    這是「開量下一支之前」的門檻,不是量基準的時間上限(一支測試掛住時照舊跑到它自己的上限)。remaining:回剩下總時限秒數的函式。"""
+    start = remaining()
+    return lambda: remaining() > start * _CHOICE_COV_PARTIAL_FRAC
 
 
 def _choice_cov_analyze_cap(n, cold=False, floor=0.0):
@@ -93962,9 +94012,9 @@ _CHOICE_PUSH_REASONS = ("缺紀錄", *_CHOICE_PUSH_SURV, "跑不出結果", "不
 _CHOICE_PUSH_FIX = {
     "缺紀錄": "跑 lumos choice-kill 記帳後提交治理帳(推送閘只讀被推送版本的帳;記得提交帳)",
     "存活·第1層": "判讀:規格沒寫 → 問人;答案用 lumos situation-rule --point <檔>:<行> --plan <計劃> --clause \"<新條款文字>\" --test <測試名> 寫回"
-                 "(寫成經過這一行的那條條款底下的子條款;父條款由工具自動帶(Kotlin 照經過的條款、C# 照計劃範圍),多條時用 --parent S<n> 指定)",
+                 "(寫成經過這一行的那條條款底下的子條款;父條款唯一時由工具自動帶(Kotlin 照經過的條款、C# 照計劃範圍),多條或沒有候選來源時擋下列出候選,用 --parent S<n> 指定、要寫成頂層明講 --parent none)",
     "存活·第2層": "判讀:正文寫了、條款沒收 → 照計劃正文〈段〉那句補一條條款與邊界測試,不用問人:lumos situation-rule --point <檔>:<行> --plan <計劃> "
-                 "--clause \"<新條款文字>\" --test <測試名>(父條款由工具自動帶(Kotlin 照經過的條款、C# 照計劃範圍),多條時用 --parent S<n> 指定)",
+                 "--clause \"<新條款文字>\" --test <測試名>(父條款唯一時由工具自動帶(Kotlin 照經過的條款、C# 照計劃範圍),多條或沒有候選來源時擋下列出候選,用 --parent S<n> 指定、要寫成頂層明講 --parent none)",
     "存活·第3層": "判讀:條款寫了、測試沒驗到 → 在條款 <計劃#SN> 補一支驗到這個邊界的測試,綁到那一條的 [test:],補完重跑 lumos choice-kill",
     "存活·第4層": "判讀建議等價:人確認後 lumos lint-waive choice:<檔>:<行> --note \"等價:<理由>\"",
     "存活·未判讀": "跑 lumos choice-layer --template,派全新代理判讀後 lumos choice-layer <結果> --list <編號> 記下、提交治理帳與 governance/choice-layers/(新增)",
@@ -94480,12 +94530,19 @@ def _situation_rule_point_events(rr, prel, ident):
     return ruled, ck, None
 
 
+def _situation_rule_clause_lines(text):
+    """計劃裡每條條款的定義行 → {條款編號: 那一行}(重複或被遮的不收);整份計劃只讀一次,要查很多條時用這支
+    (候選排序原本每條各讀一次整份計劃,360 條要十幾秒;代碼審 r1)。"""
+    lines, out = _note_lines(text), {}
+    for r in _clause_rows_noindex(text):
+        if r.get("state") not in ("duplicate", "shadowed") and r["id"] not in out:
+            out[r["id"]] = lines[r["line"] - 1] if 0 < r["line"] <= len(lines) else None
+    return out
+
+
 def _situation_rule_clause_line(text, cid):
     """計劃裡條款 cid 的定義行(沒有、重複或被遮回 None)。"""
-    lines = _note_lines(text)
-    row = next((r for r in _clause_rows_noindex(text)
-                if r["id"] == cid and r.get("state") not in ("duplicate", "shadowed")), None)
-    return lines[row["line"] - 1] if row and 0 < row["line"] <= len(lines) else None
+    return _situation_rule_clause_lines(text).get(cid)
 
 
 def _situation_rule_point_target(env, point, branch, diff):
@@ -94566,7 +94623,28 @@ def _situation_rule_point_seg(rr, head, x, branch, diff):
         out["why"] = "守的測試算不出來:逾時"
         return out
     out["seg"] = seg
+    r = out["ent"].get("reach")
+    if r is not None and not (seg and seg[2]):   # 回指無效時才多判一次(有效的用不到;Projects/選擇點寫回實跑問題修補_計劃〈範圍〉1)
+        out["src_same"] = _situation_rule_src_same(rr, head, x, r)
     return out
+
+
+def _situation_rule_src_same(rr, head, x, r):
+    """程式那一半沒變(Projects/選擇點寫回實跑問題修補_計劃〈用詞〉;五項都成立才真):帳上那筆覆蓋回指 r 的 cov_sha 是非空字串、new_sha 等於這次挑到的壞法、
+    head_sha 是完整提交編號而且讀得到、head_sha 不是現在被讀的提交、那支檔在兩個提交的 git 物件編號相同。任何一項不成立、讀 git 出錯或逾時、算的時候出例外 → 假。
+    物件編號用覆蓋指紋讀端的 _choice_tree_oids 讀(完整提交編號走帶記憶的那條路,每次 git 呼叫照既有的逾時)。"""
+    try:
+        hs, cov = r.get("head_sha"), r.get("cov_sha")
+        if not (isinstance(cov, str) and cov and r.get("new_sha") == x["mutant"]["identity"]["new_sha"]
+                and isinstance(hs, str) and _FULL_SHA_RE.match(hs) and hs != head):
+            return False
+        then, now = _choice_tree_oids(rr, hs), _choice_tree_oids(rr, head)
+        if not then or not now:
+            return False
+        a, b = then[1].get(x["file"]), now[1].get(x["file"])
+        return bool(a) and a == b
+    except Exception:   # 候選只是幫人少找一步:算不出來就當成變了、照舊指去重量
+        return False
 
 
 def _situation_rule_point_gap(info, gap):
@@ -94597,18 +94675,21 @@ def _situation_rule_point_gap(info, gap):
 def _situation_rule_cands_reach(info, prel, text):
     """Kotlin 的父條款候選:這一行最新一筆有效、經過條款、清單完整的覆蓋回指裡,屬於這份計劃的條款各自的頂層上層(去重、照條款號排序)
     → (狀態, 候選 [條款編號…], 附帶):"ok"(附帶 = 帳上經過的原文清單)、"none"(沒有可用的覆蓋回指,附帶 = 原因)、
-    "truncated"(附帶 = (記了幾條, 留下幾條))、"bad"(過期、覆蓋不明、守的測試算不出來,附帶 = 原因)。"""
+    "truncated"(附帶 = (記了幾條, 留下幾條))、"bad"(過期而程式變了、覆蓋不明、守的測試算不出來,附帶 = 原因)、
+    "stale"(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉1:過期、但程式那一半沒變(info["src_same"],由 _situation_rule_point_seg 算),照那一次列候選、
+    呼叫端不自動帶;附帶同 ok;候選可以是空的)。守的測試算不出來時就算帳上沒有回指也回 bad(不然會被當成沒有來源)。"""
     r = (info.get("ent") or {}).get("reach")
-    if r is None:
-        return "none", [], "帳上沒有這一行的覆蓋回指"
     if info.get("why"):
         return "bad", [], info["why"]
-    if not (info.get("seg") and info["seg"][2]):
+    if r is None:
+        return "none", [], "帳上沒有這一行的覆蓋回指"
+    stale = not (info.get("seg") and info["seg"][2])
+    if stale and not info.get("src_same"):
         return "bad", [], "覆蓋回指過期(量測之後守的測試或這一行變過)"
     if r.get("reach") == "unknown":
         return "bad", [], "這一行的覆蓋分類是覆蓋不明"
     if r.get("reach") != "clause":
-        return "none", [], "沒有條款經過這一行"
+        return "none", [], "沒有條款經過這一行" + (f"({_SR_STALE_NOTE})" if stale else "")
     raw, n = [str(c) for c in r.get("reach_clauses") or []], r.get("reach_n")
     if r.get("reach_clauses_truncated") or (type(n) is int and n > len(raw)):
         return "truncated", [], (n, len(raw))
@@ -94619,7 +94700,53 @@ def _situation_rule_cands_reach(info, prel, text):
             top = _clause_top_parent(parents, cid)
             if top not in cands:
                 cands.append(top)
-    return "ok", sorted(cands, key=lambda c: int(c[1:]) if c[1:].isdigit() else 0), raw
+    return ("stale" if stale else "ok"), sorted(cands, key=lambda c: int(c[1:]) if c[1:].isdigit() else 0), raw
+
+
+def _situation_rule_rank(text, cands, clause):
+    """候選排序(Projects/選擇點寫回實跑問題修補_計劃〈用詞〉文字相似度、候選排序)→ 條款編號清單:照跟這次條款文字 clause 的相似度由高到低,同分照條款號由小到大。
+    相似度:兩段文字各自先做 NFKC(全形英數變半形)、交給圖譜檢索的切詞 _rank_tokenize 轉成一組片段,算 Dice 係數(任一組是空的算 0)。
+    候選的文字取定義行去掉編號與句尾標記後的那一段(反引號裡的代碼保留)。只排序、不挑:呼叫端照樣請人指定。
+    專案另一處文字相似度(_tautology_warn 的字元三連 Jaccard)內嵌在函式裡、切法不同,這裡不共用(理由在那份計劃〈依據來源〉;Dice 與 Jaccard 排出來的順序相同)。"""
+    import unicodedata
+
+    def toks(t):
+        return set(_rank_tokenize(unicodedata.normalize("NFKC", t)))
+    want, lines = toks(clause), _situation_rule_clause_lines(text)
+
+    def score(cid):
+        line = lines.get(cid)
+        got = toks(_clause_body_of(line, keep_code=True)) if line else set()
+        return 2 * len(want & got) / (len(want) + len(got)) if want and got else 0.0
+    return sorted(cands, key=lambda c: (-score(c), int(c[1:]) if c[1:].isdigit() else 0))
+
+
+def _situation_rule_cand_list(pairs, show, text, clause):
+    """候選清單的限量顯示(〈用詞〉限量顯示)→ (清單前那一句排序說明, 清單文字):排好之後前 _SR_CAND_FULL 條每條一行(編號、範圍項號、條款文字),
+    其餘只列編號、最多 _SR_CAND_IDS 個,再多印「…另 M 條」。排序算不出來就照條款號列、說明照實講(不讓寫回整個失敗)。pairs:[(條款編號, 範圍項號或 None)…]。"""
+    ids, no = [c for c, _n in pairs], dict(pairs)
+    try:
+        order, note = _situation_rule_rank(text, ids, clause), "照跟這次條款文字的相似度排,最像的在前;只是排序,不代表就是它"
+    except Exception:
+        order, note = ids, "排序算不出來,照條款號列"
+    rows = [f"  {c}" + (f"(範圍第 {no[c]} 項)" if no.get(c) is not None else " ") + show(c) for c in order[:_SR_CAND_FULL]]
+    rest = order[_SR_CAND_FULL:]
+    if rest:
+        more = len(rest) - _SR_CAND_IDS
+        rows.append(f"  其餘 {len(rest)} 條(只列編號):{'、'.join(rest[:_SR_CAND_IDS])}" + (f"…另 {more} 條" if more > 0 else ""))
+    return note, "\n".join(rows)
+
+
+def _situation_rule_tops(text):
+    """可列的頂層條款(〈用詞〉;沒有候選來源時列給人挑的)→ [條款編號…](照條款號):不是重複定義、沒被遮住、自己就是頂層,
+    而且過得了寫回的父條款合格檢查(在〈驗收條款〉節、是清單項、縮排合格)——列出來的每一條帶 --parent 都插得進去。"""
+    sec = _h2_section_lines(text, _KT_SIT_ACCEPT_H2_RE)
+    in_sec = {no for no, _ln in sec or ()}
+    lines = _note_lines(text)
+    rows = [x for x in _clause_rows_noindex(text) if x.get("state") not in ("duplicate", "shadowed")]
+    parents = _clause_parents(text, rows)
+    tops = [x["id"] for x in rows if _situation_rule_parent_problem(lines, rows, in_sec, parents, x["id"])[0] is not None]
+    return sorted(dict.fromkeys(tops), key=lambda c: int(c[1:]) if c[1:].isdigit() else 0)
 
 
 def _situation_rule_cands_scope(env, file, text):
@@ -94651,63 +94778,88 @@ def _situation_rule_cands_scope(env, file, text):
     return "ok", sorted(cands, key=lambda c: int(c[0][1:]) if c[0][1:].isdigit() else 0), ""
 
 
-def _situation_rule_point_parent(env, info, x, prel, text, parent):
-    """選擇點路徑決定父條款(Projects/選擇點存活寫回成子條款_計劃〈範圍〉5)→ {"parent"(條款編號或 None=頂層), "parent_via"[, "parent_listed"],
-    "lines"(確認畫面多印的行)} 或 rc 2(已印)。候選來源照那一行的語言:做逐測試覆蓋的(Kotlin)用覆蓋回指,不做的(C#)用計劃範圍。
-    人指定的不在候選裡不擋、只多印一行;沒指定:唯一候選自動帶,多條或看不全就擋下請人指定,沒有候選來源才寫頂層。父條款合不合格由試插判。"""
+def _situation_rule_point_parent(env, info, x, prel, text, parent, clause=None):
+    """選擇點路徑決定父條款(Projects/選擇點存活寫回成子條款_計劃〈範圍〉5;Projects/選擇點寫回實跑問題修補_計劃〈範圍〉1、3)→ {"parent"(條款編號或 None=頂層),
+    "parent_via", "parent_cands"(寫回當時的候選狀態)[, "parent_listed"], "lines"(確認畫面多印的行)} 或 rc 2(已印)。候選來源照那一行的語言:
+    做逐測試覆蓋的(Kotlin)用覆蓋回指,不做的(C#)用計劃範圍。先算候選、再看 --parent(帶 --parent none 的也記得到當時的狀態)。
+    人指定的不在候選裡不擋、只多印一行;沒指定:有效而唯一的候選自動帶,多條、看不全、過期(stale)就擋下請人指定,沒有候選來源也擋下(列頂層條款給人挑)。
+    父條款合不合格由試插判。clause:這次的條款文字(排序用)。"""
     def show(cid):
         line = _situation_rule_clause_line(text, cid)
         return _scope_show(_clause_body_of(line, keep_code=True).strip(), _SR_PARENT_SHOW) if line else ""   # 反引號裡的代碼照印:剝掉人看不出是哪一條(2026-12-12 實驗專案實跑)
-    if parent == "none":
-        return {"parent": None, "parent_via": "none-flag", "lines": []}
     lang = _choice_lang_of(x["file"])
     scope = not (lang and _CHOICE_LANGS[lang].get("coverage"))
-    if scope:
-        st, pairs, extra = _situation_rule_cands_scope(env, x["file"], text)
-        cands = [c for c, _n in pairs]
-    else:
-        st, cands, extra = _situation_rule_cands_reach(info, prel, text)
-        pairs = [(c, None) for c in cands]
+    try:
+        if scope:
+            st, pairs, extra = _situation_rule_cands_scope(env, x["file"], text)
+        else:
+            st, cands, extra = _situation_rule_cands_reach(info, prel, text)
+            pairs = [(c, None) for c in cands]
+    except Exception as e:   # 候選只是幫人少找一步:算不出來照實講、請人指定,不讓寫回整個崩
+        st, pairs, extra = "bad", [], f"候選算不出來:{e.__class__.__name__} {_kill_esc(str(e))[:120]}"
+    cands = [c for c, _n in pairs]
+    if parent == "none":
+        return {"parent": None, "parent_via": "none-flag", "parent_cands": st, "lines": []}
     label = _SR_CAND_LABELS[scope]
     if parent is not None:
         listed = (parent in cands) if st == "ok" or (scope and st in ("none", "no-clause")) else None
-        return {"parent": parent, "parent_via": "flag", "parent_listed": listed,
+        return {"parent": parent, "parent_via": "flag", "parent_listed": listed, "parent_cands": st,
                 "lines": [f"父條款 {parent}(自己帶的 --parent){show(parent)}"]
                 + ([f"⚠ {label}是 {'、'.join(cands) or '這份計劃沒有'},不含 {parent}"] if listed is False else [])}
-    return _situation_rule_parent_auto(st, pairs, extra, scope, show)
+    measured = (info.get("ent") or {}).get("reach") is not None
+    return _situation_rule_parent_auto(st, pairs, extra, scope, show, text=text, clause=clause, measured=measured)
 
 
-def _situation_rule_parent_auto(st, pairs, extra, scope, show):
-    """沒帶 --parent 時照候選決定(從 _situation_rule_point_parent 拆出;st、pairs、extra 照兩支候選函式;scope:候選來源是計劃範圍(C#)還是覆蓋回指)。"""
+def _situation_rule_no_source(st, extra, scope, show, text, clause, measured):
+    """沒有候選來源時的擋下訊息(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉3):原因、這份計劃可列的頂層條款(照相似度排、限量顯示)、補救的路、出口。
+    measured:帳上有沒有這一行的覆蓋回指(Kotlin 沒量過才教先補量;量過而沒有條款經過的不教)。"""
+    tops = _situation_rule_tops(text)
+    parts = [f"沒有可用的範圍候選({extra})" if scope else f"沒有可用的覆蓋回指({extra})", "不自動寫成最後一條。"]
+    if tops:
+        note, rows = _situation_rule_cand_list([(c, None) for c in tops], show, text, clause)
+        parts.append(f"這份計劃的頂層條款({note}):\n{rows}\n")
+    else:
+        parts.append("這份計劃沒有可以當父條款的頂層條款。")
+    if scope:
+        parts.append("要讓工具對得到候選:" + ("在那一項底下的條款定義行補上 [scope:N]" if st == "no-clause" else "在計劃的範圍項補上這支檔的家節點連結") + ";")
+    elif not measured:
+        parts.append("平台開了逐測試覆蓋的話,先跑 lumos choice-kill --reach-only 量這一行再重跑,候選會準;"
+                     "全新複本可能要連跑幾次才量得到這一行,趕時間就直接帶 --parent;")
+    parts.append(("帶 --parent S<n> 指定,或" if tops else "") + "帶 --parent none 寫成最後一條;計劃沒動")
+    return parts[0] + "," + "".join(parts[1:])
+
+
+def _situation_rule_parent_auto(st, pairs, extra, scope, show, text="", clause=None, measured=False):
+    """沒帶 --parent 時照候選決定(從 _situation_rule_point_parent 拆出;st、pairs、extra 照兩支候選函式;scope:候選來源是計劃範圍(C#)還是覆蓋回指;
+    text、clause:計劃全文與這次的條款文字,排序與列頂層條款用)。只有「有效而且唯一」自動帶;其餘都擋下(rc 2)。"""
     say, label = _situation_rule_say, _SR_CAND_LABELS[bool(scope)]
     out = "帶 --parent S<n> 指定,或帶 --parent none 寫成最後一條;計劃沒動"
     if st in ("none", "no-clause"):
-        if scope:
-            return {"parent": None, "parent_via": "no-scope",
-                    "lines": [f"沒有可用的範圍候選({extra}),寫成〈驗收條款〉最後一條;要掛在某條底下帶 --parent S<n>,"
-                              + ("或在那一項底下的條款定義行補上 [scope:N]" if st == "no-clause" else "或在計劃的範圍項補上這支檔的家節點連結")]}
-        return {"parent": None, "parent_via": "no-reach",
-                "lines": [f"沒有可用的覆蓋回指({extra}),寫成〈驗收條款〉最後一條;要掛在某條底下帶 --parent S<n>"]}
+        return say(_situation_rule_no_source(st, extra, scope, show, text, clause, measured))
     if st == "truncated":
         return say(f"帳上經過的條款清單被截斷(記了 {extra[0]} 條、留下 {extra[1]} 條),看不全,不自動挑;{out}")
     if st == "bad":
         return say(f"父條款候選算不出來({extra}):" + ("" if scope else "先 lumos choice-kill --reach-only 重量後重跑,或") + out)
+    old = f"覆蓋回指是{_SR_STALE_NOTE}(這一行與壞法沒變);" if st == "stale" else ""
     if not pairs:
-        return say(f"帳上經過這一行的條款都不在這份計劃(或已不在):{'、'.join(_kill_esc(c) for c in extra[:8])};"
+        return say(f"{old}帳上經過這一行的條款都不在這份計劃(或已不在):{'、'.join(_kill_esc(c) for c in extra[:8])};"
                    f"--plan 換成那份計劃,或{out}")
-    if len(pairs) > 1:
-        rows = "\n".join(f"  {c}" + (f"(範圍第 {n} 項)" if n is not None else " ") + show(c) for c, n in pairs)
-        return say(f"{label}有 {len(pairs)} 條,解不出唯一的父條款:\n{rows}\n{out}")
+    if len(pairs) > 1 or st == "stale":
+        note, rows = _situation_rule_cand_list(pairs, show, text, clause)
+        if st == "stale":
+            return say(f"{old}候選照那一次、不自動帶({note}):\n{rows}\n{out}")
+        return say(f"{label}有 {len(pairs)} 條,解不出唯一的父條款({note}):\n{rows}\n{out}")
     cid, n = pairs[0]
     if scope:
-        return {"parent": cid, "parent_via": "scope",
+        return {"parent": cid, "parent_via": "scope", "parent_cands": st,
                 "lines": [f"父條款 {cid}(計劃範圍:這支檔屬於範圍第 {n} 項,那一項底下的條款都歸在這一條){show(cid)}"]}
-    return {"parent": cid, "parent_via": "reach", "lines": [f"父條款 {cid}(覆蓋回指:這份計劃裡經過這一行的條款都歸在這一條){show(cid)}"]}
+    return {"parent": cid, "parent_via": "reach", "parent_cands": st,
+            "lines": [f"父條款 {cid}(覆蓋回指:這份計劃裡經過這一行的條款都歸在這一條){show(cid)}"]}
 
 
 def _situation_rule_point_pick(env, rr, head, x, prel, text, opts, existing):
     """父條款與需求缺口一起決定 → 要放進人裁事件與確認畫面的那一包(dict)或 rc。重用既有條款(existing)時兩道都不跑:需求已經在計劃裡,
-    事件記 parent_via existing 與那條的頂層上層(有才記),給了 --parent 就講不適用。opts:{"parent", "gap", "branch", "diff"}。"""
+    事件記 parent_via existing 與那條的頂層上層(有才記),給了 --parent 就講不適用。opts:{"parent", "gap", "branch", "diff", "clause"(這次的條款文字,排序用)}。"""
     if existing is not None:
         top = _clause_top_parent(_clause_parents(text), existing)
         return {"parent_via": "existing", **({"parent": top} if top != existing else {}),
@@ -94716,7 +94868,7 @@ def _situation_rule_point_pick(env, rr, head, x, prel, text, opts, existing):
     g = _situation_rule_point_gap(info, opts.get("gap"))
     if isinstance(g, int):
         return g
-    pp = _situation_rule_point_parent(env, info, x, prel, text, opts.get("parent"))
+    pp = _situation_rule_point_parent(env, info, x, prel, text, opts.get("parent"), clause=opts.get("clause"))
     if isinstance(pp, int):
         return pp
     return {**g, **pp, "lines": pp["lines"] + g["lines"]}
@@ -94747,7 +94899,7 @@ def _situation_rule_point_check(env, point, plan, clause, test, consent, branch,
         return 2
     existing = _situation_rule_same_clause(text, clause, test)
     cid0 = existing
-    pick = _situation_rule_point_pick(env, rr, head, x, prel, text, {"parent": parent, "gap": gap, "branch": branch, "diff": diff}, existing)
+    pick = _situation_rule_point_pick(env, rr, head, x, prel, text, {"parent": parent, "gap": gap, "branch": branch, "diff": diff, "clause": clause}, existing)
     if isinstance(pick, int):
         return pick
     if existing is None:
@@ -97413,7 +97565,7 @@ HELP_WHEN = {
     "choice-layer": "選擇點存活判讀(Projects/選擇點存活回指條款_計劃):--template 對帳上存活、還沒有有效判讀的行出判讀材料(條款、預期值表、分段正文、壞法前後、覆蓋分類,不含已記的層與處置),派全新代理只看材料判四層(規格沒寫/正文寫了條款沒收/條款寫了測試沒驗到/建議等價);<結果.json> --list <編號> 整份驗過(引句要逐字出自它標的條款或段)才存判讀檔到 governance/choice-layers/ 並記治理帳;--withdraw <檔>:<行> --reason 撤回。依據變了的判讀標待複核照樣顯示。不改擋不擋。",
     "choice-kill": "選擇點有沒有需求守著:還沒處置的改到的行,把挑到的壞法批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),判殺掉、存活或跑不出結果並逐筆記治理帳;存活要人處置(需求缺口 → situation-rule --point … [--parent S<n>] 寫成那條條款底下的子條款、測試太弱 → 補測試、不是需求 → lint-waive choice:)。平台設定 coverage: true 時先逐測試掛 JaCoCo 量基準,每個壞法只跑經過那一行的條款測試、沒有測試經過的行直接記存活並記覆蓋分類(--no-cov 關;--reach-only 只補存活行的覆蓋分類;--cov-audit N 每次抽 N 行沒有條款經過的行照跑全部守的測試,預設 2)。Android 平台(設定 compile_check,預設開)跑測試前先合批編譯這批壞法,編不過的換同一行下一個候選、候選用完的行印沒有可用壞法(不跑、不擋;--no-compile-check 關);C# 平台不支援合批編譯,編不過的壞法記成壞法編不過、要人處置。判完全部壞法之後預設對存活的運算子類壞法做感染觀測(另開一棵隔離樹看守的測試有沒有求值到那個運算式、原版與壞版有沒有算出不同的值,每個存活記一筆 infect 事件;--no-infect 關)。",
     "choice-points": "看這次改動的選擇點:改到的每一行用語法樹(ast-grep)找出換一種寫法照樣編得過、行為卻不同的地方,每行最多挑一個壞法(照 Google 差異式變異測試論文 4.1),列出挑到什麼與帳上狀態;唯讀。",
-    "situation-rule": "情境題答適用卻引不到規格、人在對話裡裁定之後:當場證明「把這段換成同一列另一種寫法,綁的測試會紅」,再把條款寫回計劃〈驗收條款〉、記治理帳;沒有終端要帶 --consent 使用者原話。選擇點存活(--point)只有需求缺口才寫回,寫成經過那一行的條款底下的子條款(--parent S<n> 指定、none 寫成最後一條;不帶時有唯一候選就自動帶,解不出唯一就擋下)。",
+    "situation-rule": "情境題答適用卻引不到規格、人在對話裡裁定之後:當場證明「把這段換成同一列另一種寫法,綁的測試會紅」,再把條款寫回計劃〈驗收條款〉、記治理帳;沒有終端要帶 --consent 使用者原話。選擇點存活(--point)只有需求缺口才寫回,寫成經過那一行的條款底下的子條款(--parent S<n> 指定、none 寫成最後一條;不帶時有唯一候選就自動帶,解不出唯一或沒有候選來源就擋下並列出候選)。",
     "sync-verified-by": "驗證紀錄建了但功能筆記沒反向登記,幫你補 verified_by(紀錄寫了 system_refs 就只看它列的)。預設 dry-run,--apply 才寫。",
     "search": "進場第一步:這件事圖譜有沒有記、在哪篇。0 命中先換同義詞;--code 連程式碼一起搜。",
     "decisions": "當初為什麼這樣決定、翻案了嗎。--superseded 全庫掃被推翻的。",
@@ -98215,7 +98367,8 @@ def main():
     p.add_argument("--diff", dest="sr_diff", help="算不出主線分岔點時用的範圍 <起點>..HEAD(找得到分岔點時照分岔點算,同 code-loop check)")
     p.add_argument("--point", dest="sr_point", help="改動選擇點的定位 <檔>:<行>(choice-kill 判存活的那一行;跟 --seg/--row/--file/--old/--new/--import 互斥,壞法與 import 由那一行算)")
     p.add_argument("--parent", dest="sr_parent", help="只跟 --point 用:新條款掛在哪一條底下當子條款,S<n>;none = 寫成〈驗收條款〉最後一條頂層條款。"
-                   "不帶時不再一律寫成最後一條:有唯一候選(Kotlin 照經過這一行的條款、C# 照計劃範圍)就寫成它的子條款,解不出唯一就擋下")
+                   "不帶時不再一律寫成最後一條:有唯一候選(Kotlin 照經過這一行的條款、C# 照計劃範圍)就寫成它的子條款;解不出唯一、沒有候選來源、"
+                   "或覆蓋回指是守的測試變動之前量的,都擋下並列出候選(照跟條款文字的相似度排,前 5 條印全文、其餘只列編號)")
     p.add_argument("--gap", dest="sr_gap", help="只跟 --point 用:人裁定這個存活是哪一種需求缺口,spec-missing(規格沒寫)或 body-only(計劃正文寫了、條款沒收);"
                    "人裁定之後才帶。"
                    "〈需求缺口〉選擇點存活(--point)只有「需求確實漏掉」才寫回成條款:帳上判讀是第 1 層(規格沒寫)或第 2 層(計劃正文寫了、條款沒收)時直接寫;"
@@ -98223,7 +98376,8 @@ def main():
                    "判讀跟人的裁定不同、或還沒判讀而人已經裁定這是需求缺口時,才帶 --gap spec-missing 或 --gap body-only——它代表人的裁定,不是補上就能過的開關;"
                    "AI 代跑帶它寫回的筆數會在 lumos gov --stats 單獨統計。"
                    "行為改變(2026-12):--point 不帶 --parent 時不再一律寫成最後一條:有唯一候選就寫成它的子條款,解不出唯一就擋下請人用 --parent S<n> 指定,"
-                   "要照舊寫成最後一條頂層條款帶 --parent none。")
+                   "要照舊寫成最後一條頂層條款帶 --parent none。沒有候選來源(Kotlin 帳上沒有這一行的覆蓋回指或沒有條款經過、C# 對不到範圍項)也擋下,"
+                   "列出這份計劃的頂層條款請人指定,不再安靜寫成最後一條(2026-12 第二次改)。")
 
     p = sub.add_parser("choice-kill", help="改動選擇點:還沒處置的行把挑到的壞法批次跑碰到的進行中計劃綁的測試,判殺掉、存活或跑不出結果,逐筆記治理帳")
     p.add_argument("--diff", dest="ck_diff", help="範圍 A..B(B 要是 HEAD;不給:跟推送前那一道同一套)")
@@ -98232,7 +98386,7 @@ def main():
                    help="只跑這幾行 <檔>:<行>(可給多次;不受「守的測試沒變不重跑」限制)")
     p.add_argument("--max-mutants", dest="ck_max_mutants", type=int, default=None,
                    help="這次最多跑幾個壞法(不給就是 30;預設寫成 None 是為了分得出有沒有明給,--reach-only 同給時要擋)")
-    p.add_argument("--max-seconds", dest="ck_max_seconds", type=float, default=_CHOICE_MAX_SECONDS, help="這次的總時限秒數(預設 1800)")
+    p.add_argument("--max-seconds", dest="ck_max_seconds", type=float, default=_CHOICE_MAX_SECONDS, help="這次的總時限秒數(預設 1800);逐測試覆蓋的基準量不完時,已量的留在續跑快取(24 小時內有效),再跑一次會接著量")
     p.add_argument("--no-merge", dest="ck_no_merge", action="store_true",
                    help="不跑合併快篩,每支測試各叫一次(現在的逐支流程);全域關閉設 LUMOS_SKIP_CHOICE_MERGE=1")
     p.add_argument("--no-cov", dest="ck_no_cov", action="store_true",

@@ -141710,7 +141710,9 @@ def t_gov_situation_field_types():
             ("gap 是數字", _bjt_line(kind="warned", scope="kt-situation", seg="d" * 16, row="D-1", gap=1, note="bad")),
             ("gap_via 是清單", _bjt_line(kind="warned", scope="kt-situation", seg="d" * 16, row="D-1", gap_via=["flag"], note="bad")),
             ("gap_layer 是字串", _bjt_line(kind="warned", scope="kt-situation", seg="d" * 16, row="D-1", gap_layer="3", note="bad")),
-            ("gap_pending 是字串", _bjt_line(kind="warned", scope="kt-situation", seg="d" * 16, row="D-1", gap_pending="no", note="bad")))
+            ("gap_pending 是字串", _bjt_line(kind="warned", scope="kt-situation", seg="d" * 16, row="D-1", gap_pending="no", note="bad")),
+            # 寫回當時的候選狀態(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉1)
+            ("parent_cands 是清單", _bjt_line(kind="warned", scope="kt-situation", seg="d" * 16, row="D-1", parent_cands=["ok"], note="bad")))
     for label, bad in bads:
         root, vault = _stats_fixture("gctl-bjt-", [bad, good])
         try:
@@ -158938,9 +158940,10 @@ def t_situation_rule_point():
                                   capture_output=True, text=True, env=_ck_env(fake, floor="5"), stdin=subprocess.DEVNULL)
 
         def point(i):
-            # --gap:這份夾具沒有判讀,寫回要人裁定是需求缺口(Projects/選擇點存活寫回成子條款_計劃〈範圍〉4);沒開覆蓋 → 照舊寫成最後一條頂層
+            # --gap:這份夾具沒有判讀,寫回要人裁定是需求缺口(Projects/選擇點存活寫回成子條款_計劃〈範圍〉4);沒開覆蓋 → 沒有候選來源,
+            # 要明講 --parent none 才寫成最後一條頂層(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉3:不帶會擋下)
             return sr("--point", _ck_loc(i), "--plan", "Projects/選擇_計劃", "--clause", _CK_POINT_CLAUSE, "--test", "alphaCase",
-                      "--consent", "好,照這條寫回", "--diff", "main..HEAD", "--gap", "spec-missing")
+                      "--consent", "好,照這條寫回", "--diff", "main..HEAD", "--gap", "spec-missing", "--parent", "none")
         r = sr("--point", _ck_loc(1), "--seg", "abc", "--plan", "Projects/選擇_計劃", "--clause", _CK_POINT_CLAUSE, "--test", "alphaCase")
         check("S14 --point 與 --seg 一起給 → rc 2", r.returncode == 2 and "互斥" in r.stderr, f"rc={r.returncode} {r.stderr[-300:]}")
         r = point(1)
@@ -159295,7 +159298,8 @@ def _sub_cov_sha(root, fake, new_sha):
 
 def t_situation_rule_point_parent_from_reach():
     """[子條款 S5] Kotlin 沒帶 --parent:照這一行最新一筆有效的覆蓋回指決定父條款——唯一就自動帶、兩條擋下列出、頂層加它的子條款算一條、都在別份計劃擋下、
-    截斷擋下、過期與覆蓋不明擋下並指去重量、沒有覆蓋回指或沒有條款經過寫頂層;自己帶的 --parent 在不在候選裡照實記;鎖內父條款不在就不寫。
+    截斷擋下、過期(量測提交就是現在的提交)與覆蓋不明擋下並指去重量、沒有覆蓋回指或沒有條款經過擋下(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉3 取代了原本的寫頂層);
+    自己帶的 --parent 在不在候選裡照實記;鎖內父條款不在就不寫。
     判準來源:計劃預期值表 S5 列(〈範圍〉5、7;路線計劃第 3 步②;使用者 2026-12-11 第三題:解不出唯一就擋下)。
     翻紅釘:多條時挑第一條 → 兩條案寫了進去而紅;不歸併到頂層上層 → S1 加 S3 案被擋而紅;不看截斷 → 截斷兩案紅;不比有效 → 過期案紅。"""
     roots = []
@@ -159347,12 +159351,11 @@ def t_situation_rule_point_parent_from_reach():
               and m_parents(root).get("S4") == "S1", f"rc={rc}\n{out[-300:]}\n{err[-500:]}")
         _ckcc_commit(root, msg="寫回二")
         put(3, reach="none", reach_clauses=[], reach_n=0)
+        before3 = _sub_state(root)
         rc, out, err = sr(3)
-        e = _sub_last(root)
-        check("S5 有效的「沒有條款經過」→ 寫成最後一條頂層、印「沒有可用的覆蓋回指」、parent_via no-reach、沒有 parent 欄", rc == 0 and "沒有可用的覆蓋回指" in out
-              and e.get("parent_via") == "no-reach" and "parent" not in e and "S5" not in m_parents(root)
-              and f"- [S5] {_sub_clause_n(3)} [test:alphaCase]" in _sub_plan(root).split("\n"), f"rc={rc}\n{out[-300:]}\n{err[-500:]}\n{str(e)[:300]}")
-        _ckcc_commit(root, msg="寫回三")
+        check("S5 有效的「沒有條款經過」→ 擋下(離開碼 2)、標準錯誤印「沒有可用的覆蓋回指」、計劃與帳不動(修補計劃〈範圍〉3)", rc == 2 and "沒有可用的覆蓋回指" in err
+              and _sub_state(root) == before3, f"rc={rc}\n{out[-300:]}\n{err[-500:]}")
+        _ckcc_commit(root, msg="擋下之後")
         put(4, reach_clauses=[f"{_SUB_P}#S2"], reach_n=1)
         rc, out, err = sr(4, parent="S1")
         e = _sub_last(root)
@@ -159380,11 +159383,356 @@ def t_situation_rule_point_parent_from_reach():
         check("S5 鎖內重讀時父條款那一行已經不在 → 離開碼 2、計劃與帳不動", got == (2, None) and _sub_state(r2) == gone and "沒有 S1 這條可用的定義行" in err,
               f"{got}\n{err[-400:]}")
         ppath.write_text(orig, encoding="utf-8")
+        before2 = _sub_state(r2)
         r = _sub_sr(r2, f2, "--point", _ck_loc(1), "--gap", "spec-missing")
-        e = _sub_last(r2)
-        check("S5 帳上沒有這一行的覆蓋回指(平台沒開逐測試覆蓋)→ 寫成最後一條頂層、印「沒有可用的覆蓋回指」、parent_via no-reach", r.returncode == 0
-              and "沒有可用的覆蓋回指" in r.stdout and e.get("parent_via") == "no-reach" and _sub_plan(r2).rstrip("\n").endswith(f"- [S3] {_SUB_C} [test:alphaCase]")
-              and m._clause_parents(_sub_plan(r2)) == {}, f"rc={r.returncode}\n{r.stdout[-300:]}\n{r.stderr[-500:]}")
+        check("S5 帳上沒有這一行的覆蓋回指(平台沒開逐測試覆蓋)→ 擋下(離開碼 2)、標準錯誤印「沒有可用的覆蓋回指」、計劃與帳不動(修補計劃〈範圍〉3)", r.returncode == 2
+              and "沒有可用的覆蓋回指" in r.stderr and _sub_state(r2) == before2, f"rc={r.returncode}\n{r.stdout[-300:]}\n{r.stderr[-500:]}")
+    finally:
+        _ck_cleanup(*roots)
+
+
+# ── 選擇點寫回實跑問題修補(Projects/選擇點寫回實跑問題修補_計劃)──
+_SRF_P = "Projects/選擇點寫回實跑問題修補_計劃"
+
+
+def _srf_plan_set(root, clauses):
+    """把夾具的計劃換成指定的條款(〈驗收條款〉節整段換掉)並提交。"""
+    path = Path(root) / _KSP_V / "Projects" / "選擇_計劃.md"
+    text = path.read_text(encoding="utf-8")
+    head = text[:text.index("## 驗收條款")]
+    path.write_text(head + "## 驗收條款\n\n" + clauses, encoding="utf-8")
+    _ckcc_commit(root, msg="換條款")
+
+
+def _srf_full_rows(err):
+    """擋下訊息裡帶條款文字的候選行(兩個半形空白開頭、接條款編號)。"""
+    import re as _re
+    return [ln for ln in err.split("\n") if _re.match(r"  S\d+[ (]", ln)]
+
+
+def t_situation_rule_parent_reach_tests_changed():
+    """[選擇點寫回實跑問題修補 S1] 覆蓋回指量完之後只有守的測試所在檔被改過並提交(指紋對不上、程式那一半沒變):不帶 --parent 一律擋下、列那一次的候選、
+    不叫人重量,就算只有一條候選也不自動帶;那筆是沒有條款經過 → 照沒有來源擋下並註明是之前量的;條款都在別份計劃 → 指去 --plan;
+    正式檔也改過、壞法不同、沒有量測提交、指紋空字串、量測提交就是現在的提交 → 照舊指去 --reach-only;有效而唯一照舊自動帶;過期可列而帶 --parent 照寫。
+    事件多記 parent_cands。判準來源:計劃預期值表 S1 十案(實跑紀錄 PITFALL:新測試寫進既有測試檔後覆蓋紀錄過期、寫回被擋)。
+    翻紅釘:過期一律指去重量 → ①②③紅;過期可列時唯一候選自動帶 → ①紅(離開碼 0);五項少判任何一項 → ④到⑧對應那一案紅;事件不記 parent_cands → ⑨⑩紅。"""
+    roots = []
+    try:
+        root, fake = _ckc_repo(3, {"__cov__": {"pass": {"alphaCase": [1, 2, 3]}}})
+        roots += [root, fake]
+        _ckc_run(root, fake)
+        base = {i: (_ckc_reach(root, _ck_fp(i, 3)) or [{}])[-1] for i in range(1, 4)}
+        head0 = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+        check("S1 前置:三行都有真的覆蓋回指(經過 S1)、帶完整的量測提交與非空指紋", all(b.get("reach") == "clause" and b.get("reach_clauses") == [f"{_SUB_P}#S1"]
+              and len(str(b.get("head_sha"))) >= 40 and b.get("cov_sha") for b in base.values()), str(base)[:600])
+        _ckcc_commit(root, msg="量完先提交帳")
+        tpath = "app/src/test/java/x/MoreTest.kt"
+        _ckcc_commit(root, {tpath: (Path(root) / tpath).read_text(encoding="utf-8") + "// 加一支新測試之前的註解\n"}, "改守的測試所在檔")
+        head1 = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+        check("S1 前置:測試變動之後指紋自然對不上、量測提交不是現在的提交", _sub_cov_sha(root, fake, base[1]["new_sha"]) != base[1]["cov_sha"]
+              and base[1]["head_sha"] != head1 and head1 != head0, f"{base[1].get('cov_sha')} {head0} {head1}")
+
+        def put(i, drop=(), **kw):
+            ev = {k: v for k, v in base[i].items() if k not in drop}
+            ev.update(kw)
+            _ckc_append(root, ev)   # 帳是追加的、最新一筆算數;不提交(現在的提交不因為手放回指而變)
+
+        def sr(i, **kw):
+            return _sub_inproc(root, fake, _ck_loc(i), _sub_clause_n(i), **kw)
+        before = _sub_state(root)
+        rc, out, err = sr(1)
+        check("S1 ① 過期而程式那一半沒變、經過 S1 → 離開碼 2、訊息含「守的測試變動之前量的」「S1」「--parent」、不含「--reach-only」、計劃與帳不動",
+              rc == 2 and all(w in err for w in ("守的測試變動之前量的", "S1", "--parent")) and "--reach-only" not in err and _sub_state(root) == before,
+              f"rc={rc}\n{out[-200:]}\n{err[-600:]}")
+        for label, drop, kw, want, deny in (
+                ("② 那筆是沒有條款經過", (), {"reach": "none", "reach_clauses": [], "reach_n": 0},
+                 ("沒有可用的覆蓋回指", "守的測試變動之前量的", "--parent none", "S1"), ("--reach-only",)),
+                ("③ 經過的條款都在別份計劃", (), {"reach_clauses": ["Projects/別的_計劃#S1"], "reach_n": 1},
+                 ("別的_計劃#S1", "--plan", "守的測試變動之前量的"), ("--reach-only",)),
+                ("⑤ 那筆的壞法跟這次不同", (), {"new_sha": "f" * 16}, ("--reach-only",), ("守的測試變動之前量的",)),
+                ("⑥ 那筆沒有量測提交", ("head_sha",), {}, ("--reach-only",), ("守的測試變動之前量的",)),
+                ("⑦ 那筆的覆蓋指紋是空字串", (), {"cov_sha": ""}, ("--reach-only",), ("守的測試變動之前量的",)),
+                ("⑧ 量測提交就是現在的提交而指紋對不上", (), {"head_sha": head1, "cov_sha": "0" * 16}, ("--reach-only",), ("守的測試變動之前量的",)),
+                ("⑪ 量測提交是版本庫裡讀不到的提交編號", (), {"head_sha": "a" * 40}, ("--reach-only",), ("守的測試變動之前量的",)),
+                ("⑫ 量測提交寫成短碼(不是完整提交編號)", (), {"head_sha": head0[:12]}, ("--reach-only",), ("守的測試變動之前量的",))):
+            put(1, drop=drop, **kw)
+            before = _sub_state(root)
+            rc, out, err = sr(1)
+            check(f"S1 {label} → 離開碼 2、訊息含 {'、'.join(want)}、不含 {'、'.join(deny)}、計劃與帳不動", rc == 2 and all(w in err for w in want)
+                  and not any(w in err for w in deny) and _sub_state(root) == before, f"rc={rc}\n{out[-200:]}\n{err[-700:]}")
+        # 判「程式那一半沒變」時讀 git 出例外 → 當成變了(代碼審 r1 測試席 t1:出錯時回真會把沒把握的回指當成沒變、列出過期候選)
+        lm = _load_lumos_inproc()
+        x1 = {"file": _CHOICE_MAIN, "mutant": {"identity": {"new_sha": base[1]["new_sha"]}}}
+        orig_oids = lm._choice_tree_oids
+        try:
+            ok_before = lm._situation_rule_src_same(Path(root), head1, x1, base[1])
+
+            def boom(*_a, **_k):
+                raise RuntimeError("git 讀不到")
+            lm._choice_tree_oids = boom
+            ok_boom = lm._situation_rule_src_same(Path(root), head1, x1, base[1])
+        finally:
+            lm._choice_tree_oids = orig_oids
+        check("S1 ⑬ 現場成立:同一筆回指正常時判「沒變」;讀 git 丟例外時判「變了」", ok_before is True and ok_boom is False, f"{ok_before} {ok_boom}")
+        put(1)
+        rc, out, err = sr(1, parent="S1")
+        e = _sub_last(root)
+        check("S1 ⑩ 過期可列而帶 --parent S1 → 照寫成 S1 的子條款;事件 parent_via flag、parent_listed 是 null、parent_cands stale", rc == 0
+              and (e.get("parent"), e.get("parent_via"), e.get("parent_cands")) == ("S1", "flag", "stale") and "parent_listed" in e and e["parent_listed"] is None
+              and m_parents(root).get("S3") == "S1", f"rc={rc}\n{out[-300:]}\n{err[-500:]}\n{str(e)[:400]}")
+        _ckcc_commit(root, msg="寫回一")
+        put(2, cov_sha=_sub_cov_sha(root, fake, base[2]["new_sha"]))
+        rc, out, err = sr(2)
+        e = _sub_last(root)
+        check("S1 ⑨ 覆蓋回指有效而且只經過一條 → 照舊自動寫成那一條的子條款;事件 parent_via reach、parent_cands ok", rc == 0
+              and (e.get("parent"), e.get("parent_via"), e.get("parent_cands")) == ("S1", "reach", "ok") and m_parents(root).get("S4") == "S1",
+              f"rc={rc}\n{out[-300:]}\n{err[-500:]}\n{str(e)[:400]}")
+        _ckcc_commit(root, msg="寫回二")
+        src2 = (Path(root) / _CHOICE_MAIN).read_text(encoding="utf-8") + "// 正式檔也改過\n"
+        _ckcc_more_src(fake, src2)
+        _ckcc_commit(root, {_CHOICE_MAIN: src2}, "改正式檔")
+        before = _sub_state(root)
+        rc, out, err = sr(3)
+        check("S1 ④ 量測之後那支正式檔也改過 → 離開碼 2、訊息含 --reach-only、不含「守的測試變動之前量的」、計劃與帳不動", rc == 2 and "--reach-only" in err
+              and "守的測試變動之前量的" not in err and _sub_state(root) == before, f"rc={rc}\n{out[-200:]}\n{err[-700:]}")
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_situation_rule_rank():
+    """[選擇點寫回實跑問題修補 S2] 候選排序:照跟這次條款文字的相似度由高到低(NFKC 後交給圖譜檢索的切詞、算 Dice),同分照條款號由小到大;
+    全形英數跟半形同分;條款文字切不出任何片段時全部 0 分、照條款號。判準來源:計劃預期值表 S2 列(分數是設計審時用 _rank_tokenize 離線實算的:0.65、0.48、0)。
+    翻紅釘:照條款號不看文字 → 第一案剛好同序、第四案也同序,所以另加「最像的在最後一號」一案會紅;同分不照條款號 → 第二、三案紅;不做 NFKC → 第四案 S7 排到 S6 前而紅。"""
+    m = _load_lumos_inproc()
+
+    def plan(*rows):
+        return _SUB_HEAD + "".join(f"- [{cid}] {body} [test:t{cid[1:]}]\n" for cid, body in rows)
+    t1 = plan(("S1", "當伺服器回 409 版本已變,應 先拉回合併再重送"), ("S2", "當伺服器回 500,應 重送"), ("S3", "當使用者開啟頁面,系統 顯示輸入框"))
+    c1 = "當伺服器回 409 但原因不是版本已變,應 不拉回重送"
+    check("S2 三條:最像的 S1、次像的 S2、不相干的 S3 → [S1, S2, S3]", m._situation_rule_rank(t1, ["S3", "S2", "S1"], c1) == ["S1", "S2", "S3"],
+          str(m._situation_rule_rank(t1, ["S3", "S2", "S1"], c1)))
+    t1b = plan(("S1", "當使用者開啟頁面,系統 顯示輸入框"), ("S2", "當伺服器回 500,應 重送"), ("S3", "當伺服器回 409 版本已變,應 先拉回合併再重送"))
+    check("S2 最像的那一條條款號最大 → 照樣排第一(不是照條款號)", m._situation_rule_rank(t1b, ["S1", "S2", "S3"], c1) == ["S3", "S2", "S1"],
+          str(m._situation_rule_rank(t1b, ["S1", "S2", "S3"], c1)))
+    t2 = plan(("S4", "當伺服器回 409,應 重送"), ("S5", "當伺服器回 409,應 重送"))
+    check("S2 兩條文字完全相同 → 同分照條款號 [S4, S5]", m._situation_rule_rank(t2, ["S5", "S4"], c1) == ["S4", "S5"], str(m._situation_rule_rank(t2, ["S5", "S4"], c1)))
+    check("S2 條款文字只有標點(切不出片段)→ 全部 0 分、照條款號 [S1, S2, S3]", m._situation_rule_rank(t1, ["S3", "S1", "S2"], ",。") == ["S1", "S2", "S3"],
+          str(m._situation_rule_rank(t1, ["S3", "S1", "S2"], ",。")))
+    t5 = plan(("S1", "回 409 版本已變 而且 同一次同步同一筆最多重來三次 超過就算上傳失敗"), ("S2", "回 409 版本已變"))
+    check("S2 一條跟條款文字完全相同、另一條包含它又多寫一大段 → 完全相同的排前面(多出來的字要扣分,不是只看條款文字被涵蓋多少)",
+          m._situation_rule_rank(t5, ["S1", "S2"], "回 409 版本已變") == ["S2", "S1"], str(m._situation_rule_rank(t5, ["S1", "S2"], "回 409 版本已變")))
+    # 大計劃:整份計劃只讀一次(代碼審 r1:原本每個候選各讀一次,360 條要十幾秒)
+    big = plan(*[(f"S{i}", f"當第 {i} 種情況發生,系統 應 做第 {i} 件事") for i in range(1, 201)])
+    calls, orig_rows = [], m._clause_rows_noindex
+    try:
+        m._clause_rows_noindex = lambda t: (calls.append(1), orig_rows(t))[1]
+        got = m._situation_rule_rank(big, [f"S{i}" for i in range(1, 201)], "當第 200 種情況發生,系統 應 做第 200 件事")
+    finally:
+        m._clause_rows_noindex = orig_rows
+    check("S2 兩百條候選:最像的 S200 排第一,而且整份計劃只讀一次", got[0] == "S200" and len(got) == 200 and len(calls) == 1, f"{got[:3]} 讀了 {len(calls)} 次")
+    t4 = plan(("S6", "回 ４０９ 版本已變"), ("S7", "回 409 版本已變"), ("S8", "開啟頁面"))
+    check("S2 全形數字跟半形同分(S6 與 S7 同分、照條款號,都在 S8 之前)", m._situation_rule_rank(t4, ["S8", "S7", "S6"], "回 409 版本已變") == ["S6", "S7", "S8"],
+          str(m._situation_rule_rank(t4, ["S8", "S7", "S6"], "回 409 版本已變")))
+
+
+def t_situation_rule_parent_list_edges():
+    """[選擇點寫回實跑問題修補 S3、S5;代碼審 r1 測試席 t2、t8] 候選清單與可列頂層條款的邊界,直接呼叫函式:
+    重複定義的條款編號不列(帶 --parent 指它會被擋,列出來是叫人選一條寫不進去的);只列編號那一行剛好 30 個時不印「…另」、31 個才印「…另 1 條」;
+    排序丟例外時照給的順序列並照實講;算候選丟例外時不帶 --parent 擋下並講原因、帶了照人指定的寫而事件記 bad。
+    判準來源:計劃〈用詞〉可列的頂層條款、限量顯示,〈範圍〉1「算候選出例外時狀態一律是 bad」。
+    翻紅釘:不排除重複定義 → 第一案紅;「另」的門檻差一 → 第二案紅;排序例外不接 → 第四案丟例外而紅;算候選例外不接 → 最後兩案丟例外而紅。"""
+    import contextlib
+    import io
+    m = _load_lumos_inproc()
+    dup = _SUB_HEAD + "- [S1] 當甲時,系統 應 做甲 [test:t_a]\n- [S2] 當乙時,系統 應 做乙 [test:t_b]\n- [S1] 當丙時,系統 應 做丙 [test:t_c]\n"
+    check("S5 重複定義的 S1 不列,只列 S2", m._situation_rule_tops(dup) == ["S2"], str(m._situation_rule_tops(dup)))
+
+    def plan(n):
+        return _SUB_HEAD + "".join(f"- [S{i}] 當第 {i} 種情況發生,系統 應 做第 {i} 件事 [test:t{i}]\n" for i in range(1, n + 1))
+
+    def listed(n):
+        return m._situation_rule_cand_list([(f"S{i}", None) for i in range(1, n + 1)], lambda c: "文字", plan(n), "當第 1 種情況發生")[1].split("\n")
+    r35, r36, r5 = listed(35), listed(36), listed(5)
+    check("S3 三十五條:只列編號那一行有 30 個編號、不印「…另」", len(r35) == 6 and r35[5].startswith("  其餘 30 條(只列編號):")
+          and r35[5].count("、") == 29 and "另" not in r35[5], r35[5])
+    check("S3 三十六條:只列編號那一行 30 個編號、結尾「…另 1 條」;剛好五條時沒有「其餘」那一行", r36[5].startswith("  其餘 31 條(只列編號):")
+          and r36[5].count("、") == 29 and r36[5].endswith("…另 1 條") and len(r5) == 5 and not any("其餘" in ln for ln in r5), f"{r36[5]} | {r5}")
+    orig_rank, orig_reach = m._situation_rule_rank, m._situation_rule_cands_reach
+
+    def boom(*_a, **_k):
+        raise RuntimeError("壞掉")
+    try:
+        m._situation_rule_rank = boom
+        note, rows = m._situation_rule_cand_list([("S2", None), ("S1", None)], lambda c: "文字", plan(2), "x")
+        check("S3 排序丟例外 → 照給的順序列、說明講「排序算不出來」", "排序算不出來" in note and [ln.split()[0] for ln in rows.split("\n")] == ["S2", "S1"], f"{note} {rows}")
+    finally:
+        m._situation_rule_rank = orig_rank
+    x = {"file": _CHOICE_MAIN}
+    try:
+        m._situation_rule_cands_reach = boom
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            got = m._situation_rule_point_parent(None, {}, x, "Projects/x_計劃", plan(2), None, clause="x")
+        check("S1 算候選丟例外、沒帶 --parent → 擋下(回 2)、訊息講「候選算不出來」", got == 2 and "候選算不出來" in err.getvalue(), f"{got} {err.getvalue()}")
+        got = m._situation_rule_point_parent(None, {}, x, "Projects/x_計劃", plan(2), "S1", clause="x")
+        check("S1 算候選丟例外、帶了 --parent S1 → 照人指定的寫、事件記 bad、parent_listed 是 None",
+              isinstance(got, dict) and (got.get("parent"), got.get("parent_via"), got.get("parent_cands"), got.get("parent_listed")) == ("S1", "flag", "bad", None), str(got))
+    finally:
+        m._situation_rule_cands_reach = orig_reach
+
+
+def t_situation_rule_parent_ranked_list():
+    """[選擇點寫回實跑問題修補 S3] Kotlin 多條候選擋下時:照相似度排、前 5 條每條一行帶條款文字、其餘只列編號最多 30 個、再多印「…另 M 條」;
+    清單前講明只是排序。判準來源:計劃預期值表 S3 三案(實跑紀錄:候選 6 到 40 條、沒有排序,人挑不動)。
+    翻紅釘:不排序 → S7、S37 不在第一行而紅;不限量 → 帶文字的行多於 5 而紅;編號不限 30 → 三十七條案沒有「…另 2 條」而紅。"""
+    roots = []
+    try:
+        root, fake = _ckc_repo(1, {"__cov__": {"pass": {"alphaCase": [1]}}})
+        roots += [root, fake]
+        _ckc_run(root, fake)
+        base = (_ckc_reach(root, _ck_fp(1, 1)) or [{}])[-1]
+        _ckcc_commit(root, msg="量完先提交帳")
+        near = _sub_clause_n(1)[:-2] + "內容"   # 跟這次條款文字只差最後兩個字
+
+        def case(n, best):
+            rows = "".join(f"- [S{i}] " + (near if i == best else f"當後台收到第 {i} 號工單,客服 應 寄出通知") + f" [test:{'alphaCase' if i == 1 else 'bravoCase'}]\n"
+                           for i in range(1, n + 1))
+            _srf_plan_set(root, rows)
+            ev = dict(base, reach_clauses=[f"{_SUB_P}#S{i}" for i in range(1, n + 1)], reach_n=n)
+            ev["cov_sha"] = _sub_cov_sha(root, fake, ev["new_sha"])
+            _ckc_append(root, ev)
+            _ckcc_commit(root, msg="手放回指")
+            before = _sub_state(root)
+            rc, out, err = _sub_inproc(root, fake, _ck_loc(1), _sub_clause_n(1))
+            return rc, err, _sub_state(root) == before
+        rc, err, same = case(7, 7)
+        full = _srf_full_rows(err)
+        rest = [ln.strip() for ln in err.split("\n") if ln.strip().startswith("其餘 ")]
+        check("S3 七條候選、S7 最像 → 離開碼 2、S7 那一行排第一、帶條款文字的行恰好 5 行、有一行以「其餘 2 條(只列編號):」開頭、含「相似度」、計劃與帳不動",
+              rc == 2 and len(full) == 5 and full[0].startswith("  S7 ") and len(rest) == 1 and rest[0].startswith("其餘 2 條(只列編號):")
+              and "相似度" in err and same, f"rc={rc}\n{err[-900:]}")
+        rc, err, same = case(5, 5)
+        check("S3 五條候選 → 帶條款文字 5 行、不含「其餘」", rc == 2 and len(_srf_full_rows(err)) == 5 and "其餘" not in err, f"rc={rc}\n{err[-700:]}")
+        rc, err, same = case(37, 37)
+        full = _srf_full_rows(err)
+        rest = [ln.strip() for ln in err.split("\n") if ln.strip().startswith("其餘 ")]
+        ids = rest[0].split(":", 1)[1].split("…")[0].split("、") if rest else []
+        check("S3 三十七條候選、S37 最像 → 第一條 S37、帶文字 5 行、「其餘 32 條(只列編號):」那一行有 30 個編號而且以「…另 2 條」結尾",
+              rc == 2 and len(full) == 5 and full[0].startswith("  S37 ") and len(rest) == 1 and rest[0].startswith("其餘 32 條(只列編號):")
+              and len(ids) == 30 and rest[0].endswith("…另 2 條"), f"rc={rc}\n{err[-1200:]}")
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_situation_rule_parent_ranked_list_csharp():
+    """[選擇點寫回實跑問題修補 S4] C# 計劃範圍對到多條候選擋下時,同樣照跟這次條款文字的相似度排(範圍項號照印)。
+    判準來源:計劃預期值表 S4 列(使用者 2026-12-11:「這個選擇點回指要同樣適用於C#」;實跑紀錄:C# 一個檔對到 10 條)。
+    翻紅釘:C# 這條路沒接排序(照條款號)→ S1 排在 S3 前而紅。"""
+    roots = []
+    try:
+        near = _SUB_C[:-2] + "內容"
+        clauses = (_SUB_CS_S1 + _SUB_CS_S2 + " [scope:1]\n" + f"- [S3] {near} [test:bravoCase] [scope:1]\n")
+        root, fake = _sub_cs_repo(clauses=clauses)
+        roots += [root, fake]
+        before = _sub_state(root)
+        rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, cs=True)
+        check("S4 範圍第 1 項底下 S1、S2、S3,S3 最像 → 離開碼 2、「S3(範圍第 1 項)」排在「S1(範圍第 1 項)」之前、含「相似度」、計劃與帳不動", rc == 2
+              and "S3(範圍第 1 項)" in err and "S1(範圍第 1 項)" in err and err.index("S3(範圍第 1 項)") < err.index("S1(範圍第 1 項)")
+              and "相似度" in err and _sub_state(root) == before, f"rc={rc}\n{out[-300:]}\n{err[-700:]}")
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_situation_rule_parent_no_source_blocks():
+    """[選擇點寫回實跑問題修補 S5] Kotlin 沒有候選來源(帳上沒有這一行的覆蓋回指、或回指是沒有條款經過):不帶 --parent 擋下、列這份計劃可列的頂層條款
+    (照相似度、不列表格列形式的)、出口印 --parent none;沒量過的多教 --reach-only、量過而沒有的不教;明講 --parent none 才寫成最後一條、事件記 parent_cands none;
+    一條可列的都沒有時只教 --parent none;守的測試算不出來時候選函式回 bad、不回 none。判準來源:計劃預期值表 S5 五案(協調會談 2026-12-12 派工第 3 條:
+    「至少要明確告知或擋下」;實跑紀錄:安靜寫成頂層)。
+    翻紅釘:沒有來源照舊自動寫頂層 → ①②⑤紅(離開碼 0);列頂層條款不過合格檢查 → ①列出 S3 而紅;兩種沒有來源不分 → ①或②的 --reach-only 字樣紅;
+    守的測試算不出來先判沒有回指 → ④紅。"""
+    roots = []
+    m = _load_lumos_inproc()
+    try:
+        r1, f1 = _ck_repo(1, {"alphaCase": {"kill": [1]}})
+        roots += [r1, f1]
+        _srf_plan_set(r1, "- [S1] 當後台收到工單,客服 應 寄出通知 [test:alphaCase]\n- [S2] 當使用者連續輸入,搜尋結果 應 顯示最後一次的結果 [test:bravoCase]\n\n"
+                          f"| 條款 | 備註 |\n|---|---|\n| [S3] {_SUB_C} [test:bravoCase] | 表格列 |\n")
+        before = _sub_state(r1)
+        r = _sub_sr(r1, f1, "--point", _ck_loc(1), "--gap", "spec-missing")
+        full = _srf_full_rows(r.stderr)
+        check("S5 ① 帳上沒有這一行的覆蓋回指 → 離開碼 2、標準錯誤含「沒有可用的覆蓋回指」「--parent none」「--reach-only」、S2 那一行在 S1 之前、清單裡沒有表格列的 S3、計劃與帳不動",
+              r.returncode == 2 and all(w in r.stderr for w in ("沒有可用的覆蓋回指", "--parent none", "--reach-only"))
+              and [ln.split()[0] for ln in full] == ["S2", "S1"] and _sub_state(r1) == before, f"rc={r.returncode}\n{r.stdout[-300:]}\n{r.stderr[-900:]}")
+        r = _sub_sr(r1, f1, "--point", _ck_loc(1), "--gap", "spec-missing", "--parent", "none")
+        e = _sub_last(r1)
+        ls = _sub_plan(r1).split("\n")
+        check("S5 ③ 同一個情況明講 --parent none → 離開碼 0、新條款是〈驗收條款〉節裡最後一條清單項、事件 parent_via none-flag、parent_cands none、沒有 parent 欄",
+              r.returncode == 0 and f"- [S4] {_SUB_C} [test:alphaCase]" in ls and ls.index(f"- [S4] {_SUB_C} [test:alphaCase]") > ls.index(next(x for x in ls if x.startswith("- [S2]")))
+              and (e.get("parent_via"), e.get("parent_cands")) == ("none-flag", "none") and "parent" not in e,
+              f"rc={r.returncode}\n{r.stdout[-300:]}\n{r.stderr[-500:]}\n{str(e)[:400]}")
+        r5, f5 = _ck_repo(1, {"alphaCase": {"kill": [1]}})
+        roots += [r5, f5]
+        _srf_plan_set(r5, "| 條款 | 備註 |\n|---|---|\n| [S1] 當使用者開啟頁面,系統 應 顯示輸入框 [test:alphaCase] | 表格列 |\n"
+                          "| [S2] 當沒有結果,系統 應 顯示空狀態 [test:bravoCase] | 表格列 |\n")
+        before = _sub_state(r5)
+        r = _sub_sr(r5, f5, "--point", _ck_loc(1), "--gap", "spec-missing")
+        check("S5 ⑤ 計劃的頂層條款只有表格列 → 離開碼 2、標準錯誤含「沒有可以當父條款的頂層條款」與「--parent none」、不含「--parent S」、計劃與帳不動", r.returncode == 2
+              and "沒有可以當父條款的頂層條款" in r.stderr and "--parent none" in r.stderr and "--parent S" not in r.stderr and _sub_state(r5) == before,
+              f"rc={r.returncode}\n{r.stdout[-300:]}\n{r.stderr[-700:]}")
+        r2, f2 = _ckc_repo(1, {"__cov__": {"pass": {"alphaCase": [1]}}})
+        roots += [r2, f2]
+        _ckc_run(r2, f2)
+        ev = dict((_ckc_reach(r2, _ck_fp(1, 1)) or [{}])[-1], reach="none", reach_clauses=[], reach_n=0)
+        _ckcc_commit(r2, msg="量完先提交帳")
+        ev["cov_sha"] = _sub_cov_sha(r2, f2, ev["new_sha"])
+        _ckc_append(r2, ev)
+        _ckcc_commit(r2, msg="手放回指")
+        before = _sub_state(r2)
+        rc, out, err = _sub_inproc(r2, f2, _ck_loc(1), _sub_clause_n(1))
+        check("S5 ② 有效的覆蓋回指是沒有條款經過 → 離開碼 2、標準錯誤含「沒有可用的覆蓋回指」「--parent none」、列出頂層條款、不含「--reach-only」(量過了,結果就是沒有)、計劃與帳不動",
+              rc == 2 and "沒有可用的覆蓋回指" in err and "--parent none" in err and "--reach-only" not in err and len(_srf_full_rows(err)) == 2
+              and _sub_state(r2) == before, f"rc={rc}\n{out[-300:]}\n{err[-800:]}")
+        got = m._situation_rule_cands_reach({"ent": {}, "seg": None, "why": "守的測試算不出來:x"}, f"{_SUB_P}.md", _SUB_HEAD + _sub_cl(1) + "\n")
+        check("S5 ④ 帳上沒有這一行的覆蓋回指而守的測試算不出來 → 候選函式回 bad 與那個原因(不是 none)", got[0] == "bad" and got[1] == []
+              and "守的測試算不出來" in str(got[2]), str(got))
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_situation_rule_parent_no_source_blocks_csharp():
+    """[選擇點寫回實跑問題修補 S6] C# 沒有候選來源(計劃沒有範圍項連到這支檔的家節點、或連到的範圍項底下沒有條款):不帶 --parent 擋下、列頂層條款、
+    補救提示照留(前者教補家節點連結、後者教補範圍標記);明講 --parent none 才寫成最後一條,事件記當時的候選狀態(none 或 no-clause)。
+    判準來源:計劃預期值表 S6 四案(協調會談 2026-12-12 派工第 3 條;實跑紀錄:C# 舊計劃沒範圍連結時安靜寫成頂層)。
+    翻紅釘:C# 沒有來源照舊自動寫頂層 → ①②紅;兩種補救提示寫反 → ①②的字樣紅;--parent none 不先算候選 → ③④的 parent_cands 紅。"""
+    roots = []
+    noscope = _SUB_CS_SCOPE.replace("[[Systems/選擇]]", "")
+    noclause = _SUB_CS_S1.replace(" [scope:1]", "") + _SUB_CS_S2 + "\n"
+    try:
+        root, fake = _sub_cs_repo(scope=noscope)
+        roots += [root, fake]
+        before = _sub_state(root)
+        rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, cs=True)
+        check("S6 ① 範圍第 1 項沒有連到家節點 → 離開碼 2、標準錯誤含「沒有可用的範圍候選」「--parent none」「補上這支檔的家節點連結」、列出 S1、計劃與帳不動", rc == 2
+              and all(w in err for w in ("沒有可用的範圍候選", "--parent none", "補上這支檔的家節點連結")) and any(ln.startswith("  S1 ") for ln in _srf_full_rows(err))
+              and _sub_state(root) == before, f"rc={rc}\n{out[-300:]}\n{err[-800:]}")
+        rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, parent="none", cs=True)
+        e = _sub_last(root)
+        ls = _sub_plan(root).split("\n")
+        check("S6 ③ 同①明講 --parent none → 離開碼 0、新條款在節內最後(## 範圍 之前)、事件 parent_via none-flag、parent_cands none", rc == 0
+              and f"- [S3] {_SUB_C} [test:alphaCase]" in ls and ls.index(f"- [S3] {_SUB_C} [test:alphaCase]") < ls.index("## 範圍")
+              and (e.get("parent_via"), e.get("parent_cands")) == ("none-flag", "none") and "parent" not in e,
+              f"rc={rc}\n{out[-300:]}\n{err[-500:]}\n{str(e)[:400]}")
+        root, fake = _sub_cs_repo(clauses=noclause)
+        roots += [root, fake]
+        before = _sub_state(root)
+        rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, cs=True)
+        check("S6 ② 連到了家節點、但 S1 沒有範圍標記 → 離開碼 2、補救提示含「條款定義行補上」、不含「補上這支檔的家節點連結」、計劃與帳不動", rc == 2
+              and "沒有可用的範圍候選" in err and "條款定義行補上" in err and "補上這支檔的家節點連結" not in err and "--parent none" in err
+              and _sub_state(root) == before, f"rc={rc}\n{out[-300:]}\n{err[-800:]}")
+        rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, parent="none", cs=True)
+        e = _sub_last(root)
+        check("S6 ④ 同②明講 --parent none → 離開碼 0、事件 parent_via none-flag、parent_cands no-clause", rc == 0
+              and (e.get("parent_via"), e.get("parent_cands")) == ("none-flag", "no-clause"), f"rc={rc}\n{out[-300:]}\n{err[-500:]}\n{str(e)[:400]}")
     finally:
         _ck_cleanup(*roots)
 
@@ -159427,7 +159775,7 @@ def _sub_put_layer(root, fake, layer):
 
 def t_situation_rule_point_parent_csharp():
     """[子條款 S7] C#(csharp-xunit)的寫回:帶 --parent 寫成子條款;沒帶時照計劃範圍——這支檔的家連到的範圍項底下恰好一條條款就自動帶、兩條擋下列出、
-    沒有範圍項連到家就寫頂層;自己帶的不在候選裡照寫並記下;帳上就算有覆蓋回指也照計劃範圍算。判準來源:計劃預期值表 S7 列
+    沒有範圍項連到家就擋下(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉3 取代了原本的寫頂層);多條候選照跟這次條款文字的相似度排;自己帶的不在候選裡照寫並記下;帳上就算有覆蓋回指也照計劃範圍算。判準來源:計劃預期值表 S7 列
     (使用者 2026-12-11:「這個選擇點回指要同樣適用於C#」、「照建議」第一題;〈範圍〉5、10)。
     翻紅釘:C# 走覆蓋回指那條路 → 第二案寫成頂層、第六案掛到 S2 而紅;多條時挑第一條 → 第三案紅。"""
     roots, boxes = [], []
@@ -159450,7 +159798,7 @@ def t_situation_rule_point_parent_csharp():
         rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, cs=True)
         e = _sub_last(root)
         check("S7 沒帶 --parent、家節點連到範圍第 1 項、那一項底下恰好一條 → 自動寫成 S1 的子條款、印「計劃範圍」、parent_via scope", rc == 0
-              and "計劃範圍" in out and "範圍第 1 項" in out and m_parents(root) == {"S3": "S1"} and (e.get("parent"), e.get("parent_via")) == ("S1", "scope")
+              and "計劃範圍" in out and "範圍第 1 項" in out and m_parents(root) == {"S3": "S1"} and (e.get("parent"), e.get("parent_via"), e.get("parent_cands")) == ("S1", "scope", "ok")
               and "parent_listed" not in e, f"rc={rc}\n{out[-400:]}\n{err[-700:]}\n{str(e)[:300]}")
         root, fake = _sub_cs_repo(clauses=_SUB_CS_S1 + _SUB_CS_S2 + " [scope:1]\n")
         roots += [root, fake]
@@ -159471,12 +159819,10 @@ def t_situation_rule_point_parent_csharp():
               f"rc={rc}\n{out[-500:]}\n{err[-500:]}")
         root, fake = _sub_cs_repo(scope=_SUB_CS_SCOPE.replace("[[Systems/選擇]]", ""))
         roots += [root, fake]
+        before = _sub_state(root)
         rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, cs=True)
-        e = _sub_last(root)
-        ls = _sub_plan(root).split("\n")
-        check("S7 計劃沒有範圍項連到這支檔的家 → 寫成〈驗收條款〉最後一條頂層(在 ## 範圍 之前)、印「沒有可用的範圍候選」、parent_via no-scope", rc == 0
-              and "沒有可用的範圍候選" in out and "補上這支檔的家節點連結" in out and e.get("parent_via") == "no-scope" and "parent" not in e and f"- [S3] {_SUB_C} [test:alphaCase]" in ls
-              and ls.index(f"- [S3] {_SUB_C} [test:alphaCase]") < ls.index("## 範圍"), f"rc={rc}\n{out[-400:]}\n{err[-700:]}")
+        check("S7 計劃沒有範圍項連到這支檔的家 → 擋下(離開碼 2)、標準錯誤印「沒有可用的範圍候選」與補家節點連結的提示、計劃與帳不動(修補計劃〈範圍〉3)", rc == 2
+              and "沒有可用的範圍候選" in err and "補上這支檔的家節點連結" in err and _sub_state(root) == before, f"rc={rc}\n{out[-400:]}\n{err[-700:]}")
         root, fake = _sub_cs_repo()
         roots += [root, fake]
         rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, parent="S2", cs=True)
@@ -159496,14 +159842,15 @@ def t_situation_rule_point_parent_csharp():
         root, fake = _sub_cs_repo(clauses=s5 + _SUB_CS_S2 + " [scope:1]\n")
         roots += [root, fake]
         rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, cs=True)
-        check("S7 多條候選照條款號排序列出(S1 是 S5 的子條款、歸到 S5,不排序會是 S5 在 S2 前面;列出時 S2 在前;代碼審 r1 正確性 F3)", rc == 2 and "S2(範圍第 1 項)" in err and "S5(範圍第 1 項)" in err
-              and err.index("S2(範圍第 1 項)") < err.index("S5(範圍第 1 項)"), f"rc={rc}\n{err[-700:]}")
+        check("S7 多條候選歸到頂層上層後列出(S1 是 S5 的子條款、歸到 S5),照跟這次條款文字的相似度排:S5 那條 0.303、S2 那條 0.194,S5 在前"
+              "(修補計劃〈範圍〉2 取代了原本的照條款號;實算見設計審 r3 整合席第 2 條)", rc == 2 and "S2(範圍第 1 項)" in err and "S5(範圍第 1 項)" in err
+              and "S1(範圍第 1 項)" not in err and err.index("S5(範圍第 1 項)") < err.index("S2(範圍第 1 項)"), f"rc={rc}\n{err[-700:]}")
         root, fake = _sub_cs_repo(clauses=_SUB_CS_S1.replace(" [scope:1]", "") + _SUB_CS_S2 + "\n")
         roots += [root, fake]
+        before = _sub_state(root)
         rc, out, err = _sub_inproc(root, fake, _SUB_CS_POINT, _SUB_C, cs=True)
-        e = _sub_last(root)
-        check("S7 範圍項連到家節點、但那一項底下沒有條款寫 [scope:N] → 寫頂層、訊息教補 [scope:N] 而不是補家節點連結(代碼審 r1 正確性 F2)", rc == 0
-              and e.get("parent_via") == "no-scope" and "還沒有條款" in out and "[scope:N]" in out and "補上這支檔的家節點連結" not in out,
+        check("S7 範圍項連到家節點、但那一項底下沒有條款寫 [scope:N] → 擋下、訊息教補 [scope:N] 而不是補家節點連結(代碼審 r1 正確性 F2;修補計劃〈範圍〉3)", rc == 2
+              and "還沒有條款" in err and "[scope:N]" in err and "補上這支檔的家節點連結" not in err and _sub_state(root) == before,
               f"rc={rc}\n{out[-500:]}\n{err[-500:]}")
         root, fake = _sub_cs_repo(scope=_SUB_CS_SCOPE.replace("[[Systems/選擇]]", ""))
         roots += [root, fake]
@@ -162568,6 +162915,154 @@ def t_choice_kill_merge_budget_edge():
         check("r4 邊界 #3 剩下時限 -5 秒 → 第一支單支基準收到的上限是保底 1 秒", bool(caps) and caps[0] == 1.0, str(caps))
     finally:
         m._kill_run = orig
+
+
+def t_kill_measure_singles_partial():
+    """[選擇點寫回實跑問題修補 S7] 量基準「估出來量不完」時,給了 partial 就照量下一支,直到剩下的時限用掉一半才收手;不給 partial 行為不變。
+    假現場:假的執行函式每量一支把假時鐘往前撥它的秒數並回綠,剩下時限 = 起始值減已撥的秒數;比例在測試裡固定成 0.5(常數日後調整不讓這支翻紅)。
+    判準來源:計劃預期值表 S7 五案(手算:①量完兩支剩 3 秒、估要 6 秒,3 秒多於一半 2.5 秒照量第三支,第四支前剩 2 秒收手)。
+    翻紅釘:兩道收手判斷不看 partial → ①③紅;partial 改成永遠回真 → ①量到 6 支而紅;不給 partial 也照量 → ②④紅。"""
+    import types
+    m = _load_lumos_inproc()
+    orig, frac = m._kill_run, m._CHOICE_COV_PARTIAL_FRAC
+    try:
+        m._CHOICE_COV_PARTIAL_FRAC = 0.5
+        for label, took, start, give, n, ret in (
+                ("①六支各 1 秒、起始 5 秒、給 partial → 3 支、False", (1.0,) * 6, 5.0, True, 3, False),
+                ("②同①不給 partial → 2 支、False", (1.0,) * 6, 5.0, False, 2, False),
+                ("③三支 4、1、1 秒、起始 9 秒、給 partial → 3 支、True", (4.0, 1.0, 1.0), 9.0, True, 3, True),
+                ("④同③不給 partial → 1 支、False", (4.0, 1.0, 1.0), 9.0, False, 1, False),
+                ("⑤六支各 1 秒、起始 100 秒、給 partial → 6 支、True", (1.0,) * 6, 100.0, True, 6, True),
+                # 代碼審 r1 測試席 t7:量完兩支剩 2 秒,剛好等於起始 4 秒的一半 → 不算「還多於一半」,收手(手算:估要 1×4×1.5=6 秒 > 2 秒)
+                ("⑥六支各 1 秒、起始 4 秒、給 partial(剩下剛好一半)→ 2 支、False", (1.0,) * 6, 4.0, True, 2, False)):
+            clock, it = [0.0], iter(took)
+
+            def run(cmd, run_dir, cap, clock=clock, it=it, **_kw):
+                t = next(it)
+                clock[0] += t
+                return (0, "", t, False)
+            m._kill_run = run
+            remaining = lambda clock=clock, start=start: start - clock[0]
+            c = types.SimpleNamespace(baselines={}, floor=20.0, run_dir="/nonexistent", hk=types.SimpleNamespace(between=lambda: None),
+                                      mstate={"unsure": False})
+            uniq = [f"case{i}" for i in range(len(took))]
+            cmd_of = {x: f"run {x}" for x in uniq}
+            got = m._kill_measure_singles(c, uniq, cmd_of, remaining, partial=m._choice_cov_partial(remaining) if give else None)
+            check(f"S7 {label}", len(c.baselines) == n and got is ret, f"{got} {sorted(c.baselines)}")
+    finally:
+        m._kill_run, m._CHOICE_COV_PARTIAL_FRAC = orig, frac
+
+
+def t_choice_cov_partial_resume():
+    """[選擇點寫回實跑問題修補 S8] 準備物件量覆蓋基準:多量的存得進續跑快取(資料夾拿得到、至少一支算得出快取路徑)才把「量不完也繼續量」交給量基準;
+    量基準沒量完時印一行,只有多量的真的留下覆蓋資料那一種才說「再跑一次會接著量」;分析因為時間不夠不做時也印一行。
+    不跑 Gradle:_KillCovBase.start 換成回假物件、_kill_measure_singles 換成記下收到的 partial 並回 False 的假函式,直接呼叫 _KillPrep._measure。
+    判準來源:計劃預期值表 S8 六案。翻紅釘:不看快取資料夾就傳 partial → ③紅;不看快取路徑算不算得出 → ⑤紅;訊息不分有沒有留下覆蓋資料 → ②⑥紅;
+    沒傳 partial 也說會接著量 → ③紅;分析那個出口不印 → ④紅。"""
+    import contextlib
+    import io
+    import types
+    m = _load_lumos_inproc()
+    names = [f"n{i}" for i in range(5)]
+    plat = "kotlin-junit"
+    orig_start, orig_measure = m._KillCovBase.__dict__["start"], m._kill_measure_singles   # 從類別字典拿原本的 classmethod 物件,還原後跟原來一模一樣
+    tmp = tempfile.mkdtemp(prefix="gctl-srf-cov-")
+
+    def run(cache, nb, ng, settle=(), deadline=600.0, sig="abc123", sigs=None, tripped=False):
+        seen = []
+        cb = types.SimpleNamespace(got={}, why={n: "" for n in names}, tripped=tripped, shape=None, variant="Debug", wrap=None, after=None)
+        cb.cached = lambda: list(names)
+        cb.cmd_of = lambda todo: {n: f"run {n}" for n in todo}
+        cb.settle = lambda: list(settle)
+        c = types.SimpleNamespace(plat=plat, pentry={"root": tmp}, baselines={}, floor=3.0, scratch=tmp)
+
+        def fake(c_, todo, cmd_of, remaining, wrap=None, after=None, partial=None):
+            seen.append(partial)
+            for n in todo[:nb]:
+                c_.baselines[cmd_of[n]] = (0, "", 1.0, False, False)
+            for n in todo[:ng]:
+                cb.got[n] = "x.exec"
+            return False
+        m._KillCovBase.start = classmethod(lambda cls, prep, c_, ns, pkgs: cb)
+        m._kill_measure_singles = fake
+        prep = m._KillPrep(m.time.monotonic() + deadline, {plat}, {}, None, cache=cache, blob_of={(plat, n): (sigs or {}).get(n, sig) for n in names})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            prep._measure(c, names, [])
+        return seen, err.getvalue()
+    try:
+        more = "再跑一次會接著量"
+        seen, err = run(tmp, 3, 3)
+        check("S8 ①快取資料夾有、基準與覆蓋資料各 3 支 → partial 可呼叫、講新量 3 支、還差 2 支、再跑一次會接著量",
+              len(seen) == 1 and callable(seen[0]) and "這次新量 3 支" in err and "還差 2 支" in err and more in err, f"{seen} {err}")
+        seen, err = run(tmp, 0, 0)
+        check("S8 ②一支都沒新量成 → 講連一支都量不完、不說會接著量", "連一支都量不完" in err and more not in err, err)
+        seen, err = run(None, 3, 3)
+        check("S8 ③快取資料夾拿不到 → 不傳 partial、講新量 3 支、不說會接著量",
+              seen == [None] and "這次新量 3 支" in err and more not in err, f"{seen} {err}")
+        seen, err = run(tmp, 3, 3, settle=names[:3], deadline=1.0)
+        check("S8 ④分析因為剩下時間不夠不做 → 講覆蓋分析這次沒做", "覆蓋分析這次沒做" in err, err)
+        seen, err = run(tmp, 3, 3, sig=m._CHOICE_TESTS_UNKNOWN)
+        check("S8 ⑤每一支都算不出快取路徑 → 不傳 partial、不說會接著量", seen == [None] and more not in err, f"{seen} {err}")
+        seen, err = run(tmp, 3, 0)
+        check("S8 ⑥基準記 3 支而覆蓋資料 0 支 → 講沒有留下可以沿用的覆蓋資料、不說會接著量",
+              "沒有留下可以沿用的覆蓋資料" in err and more not in err, err)
+        # 以下三案是代碼審 r1 測試席 t3、t6 補的
+        seen, err = run(tmp, 3, 3, sigs={n: m._CHOICE_TESTS_UNKNOWN for n in names[1:]})
+        check("S8 ⑦五支裡只有一支算得出快取路徑(至少一支就算)→ 照樣傳 partial、說會接著量",
+              len(seen) == 1 and callable(seen[0]) and more in err, f"{seen} {err}")
+        seen, err = run(tmp, 3, 3, tripped=True)
+        check("S8 ⑧量了 3 支也有覆蓋資料、但覆蓋已經斷路 → 講沒有留下可以沿用的覆蓋資料、不說會接著量",
+              "沒有留下可以沿用的覆蓋資料" in err and more not in err, err)
+        seen, err = run(tmp, 5, 5)
+        check("S8 ⑨量基準回沒量完、但清單裡五支其實都有基準了(還差 0 支)→ 不印沒量完那一行", "沒量完" not in err, err)
+    finally:
+        m._KillCovBase.start, m._kill_measure_singles = orig_start, orig_measure
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def t_choice_points_other_rev_hint():
+    """[選擇點寫回實跑問題修補 S11] choice-points 讀的版本不是目前簽出的提交時,標準錯誤多一行提醒(帳上狀態讀的是目前工作目錄的帳);
+    讀的就是目前簽出的提交時不印;清單與離開碼不因為這一行改變。
+    假 Kotlin 專案:主線一個提交、功能分支上 A(基底)→ B → C(HEAD),另一條分支 other 停在 B。
+    判準來源:計劃預期值表 S11 四案;「跟沒有提示時相同」用同一個範圍在簽出 B 時再跑一次對照(那次不該有提示)。
+    翻紅釘:拿掉提醒 → ①③紅;不比對就一律印 → ②④與對照那次紅;提醒印到標準輸出 → 「清單相同」紅。"""
+    hint = "被讀版本不是目前簽出的提交"
+    body = lambda n: _choice_wrap("".join(f"        step{i}(count)\n" for i in range(n)))
+    root = _sit_repo({_CHOICE_MAIN: body(1)}, {_CHOICE_MAIN: body(2)})
+
+    def g(*a):
+        return subprocess.run(["git", *a], cwd=root, capture_output=True, text=True)
+    g("branch", "other")
+    (root / _CHOICE_MAIN).write_text(body(3), encoding="utf-8")
+    g("commit", "-qam", "c")
+    fake = _choice_fake_sg({})
+    env = dict(_os_mod.environ)
+    env["PATH"] = str(fake)
+    env["LUMOS_KT_CATALOG"] = str(_choice_real_cat())
+
+    def cli(*args):
+        return subprocess.run([sys.executable, GRAPHCTL, "choice-points", *args, "--repo", str(root)], capture_output=True, text=True, env=env, cwd=str(root))
+    try:
+        r1 = cli("--diff", "HEAD~2..HEAD~1")
+        check("S11 ①--diff A..B(B 不是簽出的提交)→ 有提醒、rc 0", r1.returncode == 0 and hint in r1.stderr and hint not in r1.stdout,
+              f"{r1.returncode} {r1.stderr[-300:]}")
+        r2 = cli("--diff", "HEAD~2..HEAD")
+        check("S11 ②--diff A..C(C 就是簽出的提交)→ 沒有提醒", r2.returncode == 0 and hint not in r2.stderr, f"{r2.returncode} {r2.stderr[-300:]}")
+        r3 = cli("--branch", "other")
+        check("S11 ③--branch other(停在 B)→ 有提醒", r3.returncode == 0 and hint in r3.stderr, f"{r3.returncode} {r3.stderr[-300:]}")
+        r4 = cli()
+        check("S11 ④站在功能分支不帶參數 → 沒有提醒", r4.returncode == 0 and hint not in r4.stderr, f"{r4.returncode} {r4.stderr[-300:]}")
+        b = g("rev-parse", "HEAD~1").stdout.strip()
+        a = g("rev-parse", "HEAD~2").stdout.strip()
+        g("checkout", "-q", "--detach", b)
+        r5 = cli("--diff", f"{a}..{b}")
+        check("S11 對照:簽出 B 再跑同一個範圍 → 沒有提醒,標準輸出與離開碼跟①相同",
+              hint not in r5.stderr and r5.returncode == r1.returncode and r5.stdout == r1.stdout and "改到的行 1" in r1.stdout,
+              f"{r5.returncode} {r5.stdout[-300:]} | {r1.stdout[-300:]}")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(fake, ignore_errors=True)
 
 
 def t_choice_kill_merge_signal_race():
