@@ -121961,20 +121961,25 @@ _CS_RESTORE_HINT = "(還原失敗多半是離線或 NuGet 連不上,不一定是
 
 
 def _cs_restore_build(d, proj, env_extra=None):
-    """還原再建置一個 C# 測試專案 → ("成功"|"還原失敗"|"編譯失敗", 輸出)。找不到 dotnet 或逾時算那一步失敗;還原失敗的輸出開頭帶提示(Projects/CSharp對帳不變量範本_計劃 範圍 3)。"""
+    """還原再建置一個 C# 測試專案 → ("成功"|"還原失敗"|"編譯失敗", 輸出)。找不到 dotnet 或逾時算那一步失敗;
+    還原失敗的每個出口都在輸出尾端帶提示(呼叫端只印尾端)(Projects/CSharp對帳不變量範本_計劃 範圍 3)。"""
+    st, out = _cs_restore_build_raw(d, proj, env_extra)
+    return st, (out + "\n" + _CS_RESTORE_HINT if st == "還原失敗" else out)
+
+
+def _cs_restore_build_raw(d, proj, env_extra=None):
     import shutil
     exe = shutil.which("dotnet")
     if not exe:
         return "還原失敗", "找不到 dotnet"
     env = _cs_dotnet_env(env_extra)
     for step, cmd in (("還原失敗", [exe, "restore", proj]), ("編譯失敗", [exe, "build", proj, "--no-restore", "-p:UseSharedCompilation=false", "--nologo"])):
-        hint = _CS_RESTORE_HINT + "\n" if step == "還原失敗" else ""
         try:
             r = subprocess.run(cmd, cwd=str(d), env=env, capture_output=True, text=True, timeout=600, check=False)
         except (OSError, subprocess.TimeoutExpired) as e:
-            return step, f"{hint}{cmd[1]} 跑不完:{type(e).__name__}"
+            return step, f"{cmd[1]} 跑不完:{type(e).__name__}"
         if r.returncode != 0:
-            return step, hint + r.stdout + "\n" + r.stderr
+            return step, r.stdout + "\n" + r.stderr
     return "成功", ""
 
 
@@ -122169,8 +122174,9 @@ def t_csharp_t4_recon_shape():
 
 
 def t_cs_restore_build_hint():
-    """[CSharp對帳不變量範本 範圍 3]還原那步失敗時,輸出要帶「多半是離線或 NuGet 連不上」的提示;編譯失敗不帶。用假的 dotnet 指令模擬。
-    翻紅:拿掉還原失敗的提示 → 第一條紅;提示改成不分步驟都加 → 第二條紅。"""
+    """[CSharp對帳不變量範本 範圍 3]還原那步失敗(含找不到 dotnet)時,輸出尾端要帶「多半是離線或 NuGet 連不上」的提示——呼叫端只印尾端 800 字;
+    編譯失敗不帶。用假的 dotnet 指令模擬,還原失敗那份吐 3000 字長輸出。
+    翻紅:拿掉還原失敗的提示 → restore 那條紅;提示改成不分步驟都加 → build 那條紅;提示放回開頭 → 長輸出尾端那條紅;找不到 dotnet 不帶提示 → 最後一條紅。"""
     import os
     import stat
     print("t_cs_restore_build_hint")
@@ -122179,16 +122185,15 @@ def t_cs_restore_build_hint():
         b.mkdir()
         for fail_on, want_st, want_hint in (("restore", "還原失敗", True), ("build", "編譯失敗", False)):
             exe = b / "dotnet"
-            exe.write_text(f'#!/bin/sh\n[ "$1" = "{fail_on}" ] && {{ echo boom; exit 1; }}\nexit 0\n', encoding="utf-8")
+            exe.write_text(f'#!/bin/sh\n[ "$1" = "{fail_on}" ] && {{ printf "%03000d\\n" 0; exit 1; }}\nexit 0\n', encoding="utf-8")
             exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
-            old = os.environ.get("PATH", "")
-            os.environ["PATH"] = str(b) + os.pathsep + old
-            try:
-                st, out = _cs_restore_build(d, "x.csproj")
-            finally:
-                os.environ["PATH"] = old
+            st, out = _with_env({"PATH": str(b) + os.pathsep + os.environ.get("PATH", "")}, lambda: _cs_restore_build(d, "x.csproj"))
             check(f"{fail_on} 失敗 → {want_st}", st == want_st, st)
-            check(f"{fail_on} 失敗 → {'帶' if want_hint else '不帶'} NuGet 提示", ("NuGet 連不上" in out) == want_hint, out[:200])
+            check(f"{fail_on} 失敗 → 長輸出尾端 800 字{'帶' if want_hint else '不帶'} NuGet 提示", ("NuGet 連不上" in out[-800:]) == want_hint, out[-200:])
+        empty = Path(d) / "empty"
+        empty.mkdir()
+        st, out = _with_env({"PATH": str(empty)}, lambda: _cs_restore_build(d, "x.csproj"))
+        check("找不到 dotnet → 還原失敗並帶提示", st == "還原失敗" and "NuGet 連不上" in out[-800:], f"{st} {out[-200:]}")
 
 
 def t_csharp_t4_recon_dotnet():
