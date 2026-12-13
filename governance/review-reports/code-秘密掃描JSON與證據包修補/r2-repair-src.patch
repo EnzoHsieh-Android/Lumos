@@ -1,0 +1,608 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index fadc2a1b1..55c86c034 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -60829,41 +60829,48 @@ _SS_REG_MODES = (b"100644", b"100755")   # 一般檔(符號連結、子模組不
+ _SS_EMPTY_BLOBS = frozenset(("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+                              "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"))   # 空檔的物件編號(SHA-1 與 SHA-256 專案)
+ _SS_WHY_CARE = "在意的原因:推上遠端之後有讀取權的人、備份、複本都拿得到,刪檔刪不掉歷史,只能換鑰匙。"
+ _SS_STALE_NOTE = "範圍照本機的遠端追蹤資料算;很久沒抓取就先 git fetch --prune。"
+ _SS_INSTALL_NOTE = ("安裝:照 gitleaks 官方說明裝 8.19.0 以上的版本並放進 PATH(macOS 例:brew install gitleaks);lumos 不會自動安裝。"
+                     "裝好之前這道閘每次都是沒檢查。")
+ 
+ 
+ class _SsNotScanned(Exception):
+     """這次證明不了掃完(沒掃)。why 是給人看的原因;timed_out=逾時(要記進這次推送的狀態檔);hint_git=多印去看 git 設定那一句;
+-    slow=原因跟時間有關、但不是這一個 ref 自己逾時(同一次推送的時間已經用完):出路要印調高 budget_sec 那一句(逾時本身也印)。"""
++    slow=原因跟時間有關、但不是這一個 ref 自己逾時(同一次推送的時間已經用完):出路要印調高 budget_sec 那一句(逾時本身也印)。
++    kind=--json 模式的狀態:跟 _SsUnchecked 一樣在建構時定(代碼審 code-秘密掃描JSON與證據包修補 r1 A3:原本在 _ss_main 的 except 現場推導,
++    狀態來源分兩處);沒給時照「跟時間有關(timed_out 或 slow)是 timeout,其他是 error」。"""
+ 
+-    def __init__(self, why, timed_out=False, hint_git=False, counts=None, record=True, slow=False):
++    def __init__(self, why, timed_out=False, hint_git=False, counts=None, record=True, slow=False, kind=None):
+         super().__init__(why)
+         self.why, self.timed_out, self.hint_git, self.counts, self.record, self.slow = why, timed_out, hint_git, counts, record, slow
++        self.kind = kind or ("timeout" if (timed_out or slow) else "error")
+ 
+ 
+ class _SsUnchecked(Exception):
+     """工具沒裝、太舊或不認得旗標(沒檢查)。why 是給人看的原因;install=要不要印怎麼裝那一行;
+     kind=--json 模式的狀態(not-installed、too-old、timeout、error 之一;Projects/證據包產生與派工注入_計劃 範圍 6)。"""
+ 
+     def __init__(self, why, install=False, kind="error"):
+         super().__init__(why)
+         self.why, self.install, self.kind = why, install, kind
+ 
+ 
+ # --json 模式(Projects/證據包產生與派工注入_計劃 範圍 6):一律印 {"status", "hits"}、離開碼 0(用法錯照回 2)、
+ # ★任何路徑都不寫治理帳與掃描狀態檔、不印人讀的句子★(比照新增告警閘判定函式「檢查本身不寫帳」)。
+ # 開關放模組層、由 cmd_secret_scan 進出時設回:寫帳與印字的出口(_ss_say、_ss_say_head、_ss_record*、_ss_state_save)各看一次,
+ # 不靠每個呼叫端記得分兩種模式。hits 每筆只有規則、檔、行、提交前 8 碼與指紋,不帶秘密原文或程式片段。
+ _SS_JSON_STATUSES = ("scanned", "nothing", "off", "skipped-env", "not-installed", "too-old", "timeout", "error")
++# unseen:人讀模式「看不到」那幾行提醒的同一份資料,只放筆數(代碼審 code-秘密掃描JSON與證據包修補 r1 S1、C1、G2、S2;比照 SARIF 把
++# 工具執行時碰到的狀況另放 toolExecutionNotifications、不靠「執行成功」推斷每支檔都看過)。utf16、nul、unread 是支數,merges 是沒掃的合併提交筆數,
++# waived 是放行檔蓋掉的命中(照指紋算)。沒走到那一步的狀態各欄都是 0。
++_SS_UNSEEN_KEYS = ("utf16", "nul", "unread", "merges", "waived")
+ _SS_QUIET = False
+ 
+ 
+ def _ss_late(deadline):
+     """截止時間已經過了嗎(只用在要叫工具那一段,那一段一定有截止時間;叫工具之前的 git 查詢各帶上限 _ss_git_each、不走這裡)。git 查詢失敗時拿它分「時間用完」與「git 壞掉」(代碼審 r1 g1:_lens_git_dl 在截止時間過了之後
+     回 None,跟 git 跑不起來同一個樣子;不分的話逾時被說成 git 壞掉、狀態檔不記逾時)。"""
+     return time.monotonic() >= deadline
+ 
+ 
+ def _ss_secs(v):
+@@ -61975,36 +61982,42 @@ def _ss_json_hits(groups):
+     """命中組 → --json 的 hits:每筆只有 rule、file、line、commit(前 8 碼)、fingerprint(算不出指紋是 null)。
+     一個組(同一指紋)只列一筆、提交取第一筆;秘密原文、比對到的字串、程式片段一律不帶。"""
+     out = []
+     for g in groups:
+         out.append({"rule": str(g["rule"]), "file": str(g["file"]),
+                     "line": g["start"] if isinstance(g["start"], int) and not isinstance(g["start"], bool) else 0,
+                     "commit": str(g["commits"][0])[:8] if g["commits"] else "", "fingerprint": g["key"]})
+     return out
+ 
+ 
++def _ss_unseen(utf16=(), nul=(), unread=(), merges=0, waived=0):
++    """unseen 那一格:各欄筆數(檔名不放)。"""
++    return {"utf16": len(utf16), "nul": len(nul), "unread": len(unread), "merges": int(merges), "waived": int(waived)}
++
++
+ def _ss_json_run(repo_root, rng, push_remote, pushed_ref, push_state):
+-    """--json 模式:靜音跑一次判定 → 標準輸出一行 {"status", "hits"}、回 0;用法錯(_ss_main 回 2 而且沒有狀態)照回 2、不印物件。
+-    進出都把 _SS_QUIET 設回原值(證據包在同一個程序裡叫)。"""
++    """--json 模式:靜音跑一次判定 → 標準輸出一行 {"status", "hits", "unseen"}、回 0;用法錯(_ss_main 回 2 而且沒有狀態)照回 2、不印物件。
++    進出都把 _SS_QUIET 設回原值(證據包在同一個程序裡叫)。unseen 只在 scanned、nothing 帶判定時記下的筆數,其他狀態各欄 0。"""
+     import json as _j
+     global _SS_QUIET
+-    ctx = {"mode": None, "status": None, "groups": []}
++    ctx = {"mode": None, "status": None, "groups": [], "unseen": None}
+     prev, _SS_QUIET = _SS_QUIET, True
+     try:
+         rc = _ss_guarded(repo_root, rng, push_remote, pushed_ref, push_state, ctx)
+     finally:
+         _SS_QUIET = prev
+     if ctx["status"] is None and rc == 2:
+         return 2
+     status = ctx["status"] if ctx["status"] in _SS_JSON_STATUSES else "error"
+     hits = _ss_json_hits(ctx["groups"]) if status == "scanned" else []
+-    print(_j.dumps({"status": status, "hits": hits}, ensure_ascii=False))
++    unseen = ctx["unseen"] if status in ("scanned", "nothing") and ctx["unseen"] else _ss_unseen()
++    print(_j.dumps({"status": status, "hits": hits, "unseen": unseen}, ensure_ascii=False))
+     return 0
+ 
+ 
+ def _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
+     """cmd_secret_scan 的本體(外層接例外;ctx["mode"] 一算出來就寫進去,外層靠它分「還不知道閘有沒有開」與「已經知道開著」)。"""
+     a, b = rng
+     push = push_remote is not None
+     # 第 1 步(續):手動模式的起點或終點解不出提交才是用法錯;推送前模式不驗遠端舊值、這一步也不看被推的那一筆是不是提交
+     tip = _lens_full_sha(repo_root, b)
+     if push:
+@@ -62050,21 +62063,21 @@ def _ss_main(repo_root, rng, push_remote, pushed_ref, push_state, ctx):
+             raise _SsNotScanned(f"被推那一版的 {_SS_CFG_REL} 讀不懂({cfg['pushed_bad']}),而其餘各版都沒開或沒有別的版;"
+                                 "把被推那一版的設定檔修好再推就過")
+         rc = _ss_scan(repo_root, ctx, cfg, tip, a, base, push, push_remote, pushed_ref, state)
+     except _SsUnchecked as e:
+         ctx["status"] = e.kind
+         _ss_state_save(push_state, state, _ss_spent(ctx))
+         for ln in notes:
+             _ss_say(ln)
+         return _ss_unchecked(repo_root, e)
+     except _SsNotScanned as e:
+-        ctx["status"] = "timeout" if (e.timed_out or e.slow) else "error"
++        ctx["status"] = e.kind
+         if e.timed_out:
+             used = _ss_secs(_ss_spent(ctx))
+             e.why = f"逾時(叫工具這一段用了 {used} 秒、上限 {_ss_secs(ctx['avail'])} 秒;{e.why})" \
+                 if e.why != "逾時" else f"逾時(叫工具這一段用了 {used} 秒、上限 {_ss_secs(ctx['avail'])} 秒)"
+         _ss_state_save(push_state, state, _ss_spent(ctx), timed_out=e.timed_out)
+         return _ss_not_scanned(repo_root, ctx, e)
+     except Exception:
+         _ss_state_save(push_state, state, _ss_spent(ctx))
+         raise
+     _ss_state_save(push_state, state, _ss_spent(ctx), tip=tip)
+@@ -62096,20 +62109,39 @@ _SS_UNREAD_TAIL = "多行補掃、UTF-16、NUL 判斷都沒做(提交模式照
+ 
+ 
+ def _ss_files_line(paths, what, tail="秘密掃描看不到裡面的字;裡面有金鑰的話這道閘不會講話"):
+     """「這幾支檔 <what>,<tail>」那一行提醒(UTF-16、含 NUL、沒看內容共用;最多列 _SS_U16_SHOW 支)→ 一行或 None。"""
+     if not paths:
+         return None
+     return (f"提醒:這 {len(paths)} 支檔{what},{tail}:"
+             + "、".join(_out_clean(p, 200) for p in paths[:_SS_U16_SHOW]) + (f" 等(共 {len(paths)} 支)" if len(paths) > _SS_U16_SHOW else ""))
+ 
+ 
++def _ss_tmp_register(tmp, own, drop=False):
++    """秘密掃描的暫存資料夾登記進子程序登記表(drop=True 是拿掉)。自己開的登記表放 work(SIGTERM 處理器照它刪);借別人的登記表(證據包)
++    放 dirs,強制結束收尾(_evidence_pack_on_force)刪得到(代碼審 code-秘密掃描JSON與證據包修補 r1 R1;第一段收尾走 _ss_scan 自己的 finally)。"""
++    reg = _LINT_WT_REG
++    if reg is None:
++        return
++    if own:
++        reg["work"] = None if drop else tmp
++    elif drop:
++        reg.get("dirs", set()).discard(tmp)
++    else:
++        reg.setdefault("dirs", set()).add(tmp)
++
++
++def _ss_waived_count(hits, waivers):
++    """被放行檔蓋掉的命中有幾個(照指紋算,同一指紋跨多筆提交算一個;--json 的 unseen.waived)。"""
++    return len({h["key"] for h in hits if h["key"] is not None and h["key"] in waivers})
++
++
+ def _ss_scan(repo_root, ctx, cfg, tip, old, base, push, push_remote, pushed_ref, state):
+     """判定順序第 6 步之後:算範圍、數提交、叫工具、判讀、印結果與記帳 → 離開碼。沒掃與沒檢查用例外往外交(_SsNotScanned、_SsUnchecked)。
+     ★兩種上限分開★(代碼審 r3 乙組):叫工具之前(算範圍、數提交)的每一次 git 查詢各帶上限 _ss_git_each(20 秒與 budget_sec 取大的)、不吃共用預算;確定要叫工具了才看
+     共用預算(budget_sec 減掉同一次推送前面要叫工具的 ref 已經用掉的),從那一刻起算截止時間,結束時記進狀態檔的也只有這一段(_ss_spent)。
+     所以沒東西要掃的 ref 不論推幾個都不會因為時間用完被擋;要叫工具的 ref 把時間用完之後,後面要叫工具的照判沒掃。"""
+     mode, notes = ctx["mode"], ctx["notes"]
+     each = _ss_git_each(cfg["budget"])
+     scope = _ss_scope(repo_root, tip, manual_base=None if push else base, remote=push_remote, pushed_ref=pushed_ref, old=old,
+                       done_tips=state["tips"] if state else (), each=each)
+     n, n_content, files, merges = _ss_count(repo_root, scope["args"], each)
+@@ -62133,21 +62165,21 @@ def _ss_scan(repo_root, ctx, cfg, tip, old, base, push, push_remote, pushed_ref,
+         _ss_record_passed(repo_root, "沒有要掃的", tip, {"commits": n, "content_commits": 0})
+         ctx["status"] = "nothing"
+         return 0
+     if n_content == 0:               # 只有合併提交:不說「沒有要掃的」,工具也沒有東西可看
+         for ln in notes:
+             _ss_say(ln)
+         _ss_say(f"秘密掃描:只有合併提交——{what}(有內容的 0 筆、合併提交 {merges} 筆" + (f";{desc}" if desc else "") + "),這次沒有叫工具。"
+                 + (_SS_STALE_NOTE if push else ""))
+         _ss_say(merge_line)
+         _ss_record_passed(repo_root, "只有合併提交", tip, {"commits": n, "content_commits": 0, "merges": merges})
+-        ctx["status"] = "nothing"      # 工具沒東西可看;合併解衝突的內容沒掃這件事人讀輸出照講,--json 只有狀態
++        ctx["status"], ctx["unseen"] = "nothing", _ss_unseen(merges=merges)   # 工具沒東西可看;合併解衝突的內容沒掃,--json 記在 unseen.merges
+         return 0
+     # 要叫工具了:從這裡起才吃共用預算。有狀態檔時 budget_sec 是整次推送「叫工具」的合計上限
+     avail = cfg["budget"] - (state["used"] if state else 0.0)
+     ctx["avail"] = avail
+     if state and (state["timed_out"] or avail <= 0):
+         raise _SsNotScanned("這次推送的秘密掃描時間已經用完(同一次推送前面要叫工具的 ref 已經逾時或把時間用光),這個 ref 沒有掃", record=False,
+                             slow=True)
+     ctx["t_tool"] = time.monotonic()
+     deadline = ctx["t_tool"] + avail
+     exe, why = _lint_wt_resolve_tool(_SS_TOOL, repo_root)
+@@ -62156,45 +62188,44 @@ def _ss_scan(repo_root, ctx, cfg, tip, old, base, push, push_remote, pushed_ref,
+     gd = _lens_git_dl(repo_root, "rev-parse", "--absolute-git-dir", deadline=deadline)
+     git_dir = _git_line(gd.stdout) if gd is not None and gd.returncode == 0 else ""
+     if not git_dir:
+         raise _SsNotScanned("git 問不出這個版本庫的 git 目錄", timed_out=_ss_late(deadline))
+     import tempfile
+     own = _LINT_WT_REG is None
+     if own:
+         _lint_wt_begin(abort_msg="秘密掃描:沒掃:被中止(收到訊號,已收掉工具與暫存資料夾)")
+     try:
+         tmp = tempfile.mkdtemp(prefix="lumos-secret-scan-")       # 系統暫存區、只有本人讀得到;裝空的來源資料夾、空的忽略檔、報告、工具輸出
+-        if own:
+-            _LINT_WT_REG["work"] = tmp
++        _ss_tmp_register(tmp, own)
+         try:
+             os.mkdir(os.path.join(tmp, "src"))
+             with open(os.path.join(tmp, "ignore"), "wb"):
+                 pass
+             rc, scanned, errs, last, report = _ss_run_tool(repo_root, exe, tmp, scope["args"], deadline, git_dir)
+             hits = _ss_report(report) if rc == _SS_EXIT_HIT else []
+             blobs = _SS_NO_BLOBS
+             if rc in (0, _SS_EXIT_HIT):
+                 blobs = _ss_read_blobs(repo_root, hits, files, deadline)
+                 hits += _ss_multiline(repo_root, exe, tmp, files, blobs, hits, deadline, _ss_env_edit(git_dir))
+         finally:
+             import shutil
+             shutil.rmtree(tmp, ignore_errors=True)
+-            if own and _LINT_WT_REG is not None:
+-                _LINT_WT_REG["work"] = None
++            _ss_tmp_register(tmp, own, drop=True)
+     finally:
+         if own:
+             _lint_wt_end()
+     u16, nul, unread = _ss_fingerprints(hits, blobs, deadline)
+     waivers, wv_err = _lint_waivers_load(repo_root)
+     groups = _ss_group(hits, {} if wv_err else waivers)
+     _ss_judge(rc, scanned, errs, last, n_content, bool(groups))
+     ctx["status"], ctx["groups"] = "scanned", groups
++    ctx["unseen"] = _ss_unseen(u16, nul, unread, merges, _ss_waived_count(hits, {} if wv_err else waivers))   # 跟下面 tails 那幾行提醒同一份資料(--json 只帶筆數)
+     counts = f"有內容的 {n_content} 筆、工具說掃了 {'(讀不到)' if scanned is None else scanned} 筆"
+     tails = [ln for ln in (merge_line, _ss_files_line(u16, "是 UTF-16 編碼"), _ss_files_line(nul, "含 NUL 位元組(二進位檔,或不帶記號的 UTF-16)"),
+                            _ss_files_line(unread, "太大(或讀不到)沒看內容", _SS_UNREAD_TAIL)) if ln]
+     if not groups:
+         for ln in notes:
+             _ss_say(ln)
+         lean = scope.get("excluded_of") and _ss_leaned_on_others(repo_root, tip, scope["old"], scope["extra"], n, excl, each)
+         _ss_say(f"秘密掃描:乾淨——{what}({counts}" + (f";{desc}" if desc else "") + ")" + (f"。{_SS_STALE_NOTE}" if lean else ""))
+         for ln in tails:
+             _ss_say(ln)
+@@ -81466,21 +81497,21 @@ def _lens_evidence_text(doc):
+ 
+ def _dispatch_lens_evidence(diff_range, repo, value):
+     """--evidence 的值 → (證據包段文字, 失敗代碼 or None)。開關 evidence_pack.gate=off → ("", None)(不印任何證據包字樣)。
+     ★整段讀檔與組字寬接 Exception★(比照角色段與目標架構段):證據包是附加材料,任何錯誤都只附一行說明、不拖垮圖譜段;不跑任何掃描。"""
+     try:
+         r = _lens_git(Path(repo) if repo else Path.cwd(), "rev-parse", "--show-toplevel")
+         if r is None or r.returncode != 0 or not _git_line(r.stdout):
+             return _lens_evidence_fail_text("missing"), "missing"
+         root = Path(_git_line(r.stdout))
+         parts = _lens_range_ok(diff_range)
+-        cfg = _evidence_pack_config(root, _lens_full_sha(root, parts[0]) if parts else None)   # 分岔點那一版的開關(第 8 項)
++        cfg = _evidence_pack_config(root, _lens_full_sha(root, parts[0]) if parts else None)   # 可信版本(分岔點)那一版的開關(第 8 項、r1 丙)
+         for w in cfg["warnings"]:
+             print(f"提醒:{w}", file=sys.stderr)
+         if cfg["mode"] == "off":
+             return "", None
+         code, doc = _lens_evidence_read(root, value, diff_range)
+         if code:
+             return _lens_evidence_fail_text(code), code
+         return _lens_evidence_text(doc), None
+     except Exception as e:
+         print(f"提醒:證據包段算不出來({e.__class__.__name__}),這次只附說明;圖譜那段照常", file=sys.stderr)
+@@ -81956,37 +81987,40 @@ def _dispatch_lens_read_spec_worktree(root, spec_value, fail):
+     # 符號連結的 *-knowledge 不算(代碼審 code-派工鏡頭可指定目標repo r2 資安1:glob 會跟著連結走,排第一的那個指到圖譜外就整個讀外面)
+     found = list((root / "docs").glob("*-knowledge")) if (root / "docs").is_dir() else []
+     slugs = sorted(p.name for p in found if p.is_dir() and not p.is_symlink())
+     if not slugs:   # 只剩符號連結的那種要講明(代碼審 code-派工鏡頭可指定目標repo r3 通才3:原本訊息看不出原因)
+         return fail("no_knowledge", 3, "擋下:repo 裡的 docs/*-knowledge 是符號連結(圖譜資料夾本身是符號連結不跟)"
+                     if any(p.is_symlink() for p in found) else "擋下:repo 裡沒有 docs/*-knowledge")
+     return {"root": root, "text": text, "spec_source": "worktree", "commit": None, "blob": None,
+             "vault_rel": f"docs/{slugs[0]}/", "rel": str(spec_value)}
+ 
+ 
+-def _repo_walk_lstat(root, segs):
++def _repo_walk_lstat(root, segs, too_long_missing=False):
+     """從 repo 根往下逐段 lstat(不跟符號連結):最後一段之前、已存在的每一段都要是資料夾而且不是符號連結,碰到第一段不存在就停。
+     回 (ok, 最後一段的 lstat;走到不存在的那段就是 None)。上層有符號連結、不是資料夾或 lstat 出錯回 (False, None);
+     最後一段本身是什麼由呼叫端判。spec-freeze 的計劃路徑與 --out、派工鏡頭的圖譜資料夾共用這一支(代碼審 code-派工鏡頭可指定目標repo r2 架構3)。
+-    ★某一段超過檔名長度上限(ENAMETOOLONG)當成不存在★:那種名字在這個檔案系統上本來就建不出來,歸「判不了」會被呼叫端說成「路徑上有符號連結」
+-    (Issues/證據包截斷多刪與測試缺口 第 5 項);其他 OSError(權限等)照舊判不了。"""
++    ★too_long_missing=True(只給讀端:--evidence 讀證據包、spec-freeze 讀計劃路徑)時某一段超過檔名長度上限(ENAMETOOLONG)當成不存在★:
++    那種名字在這個檔案系統上本來就建不出來,歸「判不了」會被呼叫端說成「路徑上有符號連結」(Issues/證據包截斷多刪與測試缺口 第 5 項)。
++    寫端(--out)與圖譜資料夾照舊判不了:寫端當不存在會放行到收集完、建完提交才寫不進去(代碼審 code-秘密掃描JSON與證據包修補 r1 I1、G1;
++    CPython bpo-22759 把 ENAMETOOLONG 當「不存在」也是讀端語意),--out 的超長段另由 _review_reports_out_too_long 在動手前擋。
++    其他 OSError(權限等)照舊判不了。"""
+     import errno
+     import stat as _st
+     cur, st = Path(root), None
+     for i, sg in enumerate(segs):
+         cur = cur / sg
+         try:
+             st = os.lstat(cur)
+         except FileNotFoundError:
+             return True, None
+         except OSError as e:
+-            if e.errno == errno.ENAMETOOLONG:
++            if too_long_missing and e.errno == errno.ENAMETOOLONG:
+                 return True, None
+             return False, None
+         if i < len(segs) - 1 and (_st.S_ISLNK(st.st_mode) or not _st.S_ISDIR(st.st_mode)):
+             return False, None
+     return True, st
+ 
+ 
+ def _vault_dir_ok(root, vault_rel):
+     """圖譜資料夾 `<root>/<vault_rel>` 本身與它在 repo 裡的每一段上層都是真的資料夾(不是符號連結)、寫法正規(沒有 . .. 空段)。"""
+     import stat as _st
+@@ -82605,21 +82639,21 @@ def _spec_freeze_rel(top, prefix, plan):
+         return plan[len(top) + 1:] if plan.startswith(top + "/") else None
+     return prefix + plan
+ 
+ 
+ def _repo_file_lstat_why(root, rel):
+     """工作樹讀檔防護(spec-freeze 的計劃、派工鏡頭的證據包共用):從 repo 根往下逐段 lstat → (原因 or None, 最終檔的 lstat)。
+     原因:symlink(上層某段是符號連結或不是資料夾、最後一段是符號連結)、missing(不存在、不是一般檔)、
+     outside(resolve() 後不在 repo 根底下)。不用 Path.is_file():它與 hash-object 都跟著符號連結走,會把 repo 外的檔讀進來。
+     做法同 git 的 open_nofollow、Rust path_jail:逃出範圍、不存在、符號連結分成不同原因,只看成敗的呼叫端包一層(代碼審 code-證據包產生與派工注入 r1)。"""
+     import stat as _st
+-    ok, st = _repo_walk_lstat(root, rel.split("/"))   # 上層逐段不准是符號連結(跟 --out、圖譜資料夾共用)
++    ok, st = _repo_walk_lstat(root, rel.split("/"), too_long_missing=True)   # 上層逐段不准是符號連結(跟 --out、圖譜資料夾共用);讀端:超長段算不存在
+     if not ok:
+         return "symlink", None
+     if st is None:
+         return "missing", None
+     if _st.S_ISLNK(st.st_mode):
+         return "symlink", None
+     if not _st.S_ISREG(st.st_mode):
+         return "missing", None
+     try:
+         (Path(root) / rel).resolve().relative_to(Path(root).resolve())
+@@ -82676,20 +82710,41 @@ def _review_reports_segs_ok(segs, strict=False):
+ def _spec_freeze_out_parts(root, cwd, out):
+     """照字面接成絕對路徑、os.path.normpath 後按分隔字元切開 → (各段, 第一個「解析後等於 repo 根」的前綴長度或 None)。
+     不對解析過的根做 relative_to(macOS 上 /var 與 /private/var 字面不同)。spec-freeze --out 的位置判法與卷證壓縮指令取帳上相對路徑共用這一段。"""
+     raw = out if os.path.isabs(out) else os.path.join(str(cwd), out)
+     parts = os.path.normpath(raw).split(os.sep)
+     real_root = os.path.realpath(str(root))
+     k = next((i for i in range(1, len(parts) + 1) if os.path.realpath(os.sep.join(parts[:i]) or os.sep) == real_root), None)
+     return parts, k
+ 
+ 
++_REVIEW_REPORTS_TOO_LONG = "路徑某段太長(超過這個檔案系統的檔名長度上限,或整條路徑太長),這個位置建不出來;換短一點的編號或檔名"
++
++
++def _review_reports_out_too_long(root, cwd, out):
++    """--out(spec-freeze、evidence-pack 共用)照字面接成絕對路徑後,有沒有一段超過檔名長度上限、或整條超過路徑長度上限(上限問 repo 根所在的
++    檔案系統,問不到用 255 與 1024)。★不靠 lstat 碰到 ENAMETOOLONG★:逐段 lstat 碰到第一段不存在就停,中段不存在時後面的超長段根本沒被碰到;
++    收集或建提交之前就擋,不等寫入失敗(代碼審 code-秘密掃描JSON與證據包修補 r1 I1、G1)。"""
++    parts, _k = _spec_freeze_out_parts(root, cwd, out)
++    try:
++        name_max = os.pathconf(str(root), "PC_NAME_MAX")
++    except (OSError, ValueError):
++        name_max = 255
++    try:
++        path_max = os.pathconf(str(root), "PC_PATH_MAX")
++    except (OSError, ValueError):
++        path_max = 1024
++    if any(len(os.fsencode(sg)) > name_max for sg in parts):
++        return True
++    return len(os.fsencode(os.sep.join(parts))) >= path_max
++
++
+ def _spec_freeze_out_path(root, cwd, out):
+     """--out 的位置。照字面接成絕對路徑、去掉 . 與 ..(不跟符號連結),找出路徑裡解析後等於 repo 根(執行所在的 repo)的那一段;
+     它底下要以 governance/review-reports/ 開頭、底下至少還有一段,不准有 .git 段(大小寫不拘),每一段上層已存在的都要是資料夾、
+     不准是符號連結(逐段檢查跟計劃路徑共用 _repo_walk_lstat)。回要寫的路徑,不合回 None。
+     代碼審 code-派工鏡頭可指定目標repo r1 資安2:原本寫得到任何位置(自動建多層目錄、寫進 .git、跟著符號連結上層走);
+     r2 資安3:repo 裡任何還不存在的位置都建得出來(.lumos/、.claude/settings.json),改成只收卷證資料夾。"""
+     parts, k = _spec_freeze_out_parts(root, cwd, out)
+     segs = parts[k:] if k is not None else []
+     if not _review_reports_segs_ok(segs):
+         return None
+@@ -82741,20 +82796,22 @@ def _spec_freeze_build(root, head, rel, mode):
+         commit = g("commit-tree", tree, "-p", head, "--no-gpg-sign", "-m", "lumos spec-freeze") if tree else None
+         return (commit, blob) if commit and _LENS_SHA_RE.match(commit) else None
+     finally:
+         _sh.rmtree(tmpd, ignore_errors=True)
+ 
+ 
+ def _spec_freeze_check_out(root, cwd, out, data, fail):
+     """--out 的兩道檢查(位置 out_outside_repo、內容 out_conflict)。回 (要寫的路徑, None) 或 (None, fail 的 rc)。out 是 None 回 (None, None)。"""
+     if out is None:
+         return None, None
++    if _review_reports_out_too_long(root, cwd, str(out)):
++        return None, fail("out_outside_repo", f"{out}:{_REVIEW_REPORTS_TOO_LONG}")
+     outp = _spec_freeze_out_path(root, cwd, str(out))
+     if outp is None:
+         return None, fail("out_outside_repo", f"{out} 要在這個 repo(執行 spec-freeze 的那個)的 governance/review-reports/ 底下,"
+                           "路徑上不能有符號連結或 .git(例如 governance/review-reports/<編號>/rN-snapshot.md;絕對路徑要以 repo 根開頭,對不上時改用相對路徑)")
+     if not _spec_freeze_out_ok(outp, data):
+         return None, fail("out_conflict", f"{out} 已存在而且內容跟要凍的計劃不同(或不是一般檔);要凍新的一輪就換新的 --out,不覆寫已凍的快照"
+                           ";這份快照還沒派給任何席的話,刪掉它再凍同一個檔名也可以")
+     return outp, None
+ 
+ 
+@@ -82896,58 +82953,67 @@ _EVIDENCE_SECRET_FILE_MAX = 200                  # 密鑰命中的檔名超過
+ _EVIDENCE_LINT_ROW = "lint:*"                    # 新增告警閘那一列;條目來源是 lint:<driver 名>
+ # 超過上限時依序從各自的尾端刪;密鑰命中排最後:其他來源刪光仍超過才刪(寧可少列、不可整份寫不出;代碼審 code-證據包產生與派工注入 r1)
+ _EVIDENCE_CUT_ORDER = (_EVIDENCE_LINT_ROW, "pitfalls", "pitfalls-stack", _EVIDENCE_SECRET_SOURCE)
+ _EVIDENCE_ID_FIELDS = ("source", "file", "line", "rule", "column", "commit")   # 排序與編號用的六欄
+ _EVIDENCE_STATES = ("checked", "partial", "not_checked")
+ _EVIDENCE_PACK_FAIL_CODES = frozenset({"not_git", "bad_range", "empty_range", "base_not_mainline", "out_outside_repo", "out_conflict",
+                                        "git_failed", "internal"})
+ # 新增告警閘「一條命令都沒跑到」時照原樣附的狀態;其他狀態字串(blocked/warn/clean)表示被防竄改候選改寫過,改照早退原因判
+ _EVIDENCE_LINT_UNRAN = ("off", "no-config", "no-files", "not-checked", "env-unavailable")
+ _EVIDENCE_PACK_HINT = "證據包:收到中斷,收掉檢查工具與暫存後結束(不寫證據包);再按一次 Ctrl-C(或再送一次終止訊號)強制結束"
+-_EVIDENCE_PACK_FORCE = ("證據包:強制結束(檢查工具群組已收掉;.lumos/lintbase-* 暫存目錄與系統暫存區的 lumos-lint-*.sarif 留給一天後的清殘骸,"
+-                        "系統暫存區的 lumos-secret-scan-* 留給系統暫存清理),沒寫證據包")
++_EVIDENCE_PACK_FORCE = ("證據包:強制結束(檢查工具群組與秘密掃描的 lumos-secret-scan-* 暫存資料夾已收掉;"
++                        ".lumos/lintbase-* 暫存目錄與系統暫存區的 lumos-lint-*.sarif 留給一天後的清殘骸),沒寫證據包")
+ 
+ 
+ def _evidence_pack_fail(as_json, code, msg, rc=2):
+     """evidence-pack 擋下:stderr 一行說明,--json 另印 {"pack_fail": 代碼}(比照 spec-freeze 的 freeze_fail)。沒登記的代碼丟 ValueError。"""
+     if code not in _EVIDENCE_PACK_FAIL_CODES:
+         raise ValueError(f"evidence-pack 失敗代碼沒登記:{code}")
+     print(f"evidence-pack:{msg}", file=sys.stderr)
+     if as_json:
+         import json as _json
+         print(_json.dumps({"pack_fail": code}, ensure_ascii=False))
+     return rc
+ 
+ 
+-def _evidence_pack_config(repo_root, ref):
++# 證據包開關讀不到可信版本時的說明(_trusted_decl_ref 的 why_text;角色鏡頭、目標架構各一份,這裡第三份)
++_TRUSTED_REF_WHY_EVIDENCE = {
++    "no-mainline": "本機找不到主線(main/master),讀不到可信版本的 evidence_pack.gate,證據包開關用預設 on",
++    "no-common-ancestor": "派工範圍起點跟主線沒有共同祖先,讀不到可信版本的 evidence_pack.gate,證據包開關用預設 on",
++    "git-failed": "算不出派工範圍起點跟主線的分岔點(git 失敗或逾時),證據包開關用預設 on",
++}
++
++
++def _evidence_pack_config(repo_root, base):
+     """專案開關 evidence_pack.gate(on/off,沒設是 on):回 {"mode", "warnings"}(形狀照 _note_lint_config)。
+-    ★讀 ref 那一版(派工範圍的起點=跟主線的分岔點)的 .lumos/config.json,不讀工作樹★(Issues/證據包截斷多刪與測試缺口 第 8 項):
+-    被審分支自己把開關改成 off 不生效,比照新增告警閘放寬前讀分岔點那一版(_lint_new_relax)與秘密掃描讀各版設定(_ss_cfg_at)。
+-    讀法用既有的 _residual_blob_at(只讀 git 物件、分得出「那一版沒有這支檔」與「git 讀不出」),不另抄一份讀磁碟的寫法。
+-    那一版沒有設定檔、ref 是 None → 預設、不警告;git 讀不出、JSON 壞、整份或 evidence_pack 不是物件 → 用預設並警告;值看不懂 → 當 on 並警告。"""
+-    import json as _json
++    ★讀可信版本那一版的 .lumos/config.json,不讀工作樹、不直接讀範圍起點★:讀哪一版走 _trusted_decl_ref(派工範圍起點跟主線的分岔點;
++    修補輪的增量範圍起點是被審分支自己的提交,照讀起點等於讓被審分支自己關掉證據包),怎麼讀走 _lumos_config_at_ref——
++    跟派工鏡頭的目標架構段、角色段同一組(代碼審 code-秘密掃描JSON與證據包修補 r1 A1、A1b;GitHub pull_request_target 從預設分支取設定也是同一個理由)。
++    所以主線上改的開關要被這條分支的分岔點帶到才生效:分支在改之前分出去的,要先把主線合進來(或 rebase)。
++    base 是 None、起點是空樹、那一版沒有設定檔 → 預設、不警告;沒有主線(不讀起點)、沒有共同祖先、git 讀不出、讀不懂(壞 JSON、整份不是物件)、
++    evidence_pack 不是物件 → 用預設並警告;值看不懂 → 當 on 並警告。"""
+     cfg = {"mode": "on", "warnings": []}
+-    if ref is None:
++    if base is None:
+         return cfg
+-    st, raw = _residual_blob_at(repo_root, ref, ".lumos/config.json", timeout=20)
+-    if st == "missing":
++    ref, note = _trusted_decl_ref(repo_root, base, no_mainline_reads_base=False, why_text=_TRUSTED_REF_WHY_EVIDENCE)
++    if ref is None:
++        if note:
++            cfg["warnings"].append(note)
+         return cfg
+-    if st != "ok":
+-        cfg["warnings"].append(".lumos/config.json 在分岔點那一版讀不出(git 讀不出),證據包開關用預設 on")
++    data, state = _lumos_config_at_ref(repo_root, ref)
++    if state == "missing":
+         return cfg
+-    try:
+-        data = _json.loads(raw.decode("utf-8"))
+-    except Exception as e:
+-        cfg["warnings"].append(f".lumos/config.json 讀不了({e.__class__.__name__}),證據包開關用預設 on")
++    if state == "git-failed":
++        cfg["warnings"].append(".lumos/config.json 在可信版本那一版 git 讀不出(失敗或逾時),證據包開關用預設 on")
+         return cfg
+-    if not isinstance(data, dict):
+-        cfg["warnings"].append(".lumos/config.json 整份不是物件,證據包開關用預設 on")
++    if state != "ok":
++        cfg["warnings"].append(".lumos/config.json 在可信版本那一版讀不懂(壞 JSON、整份不是物件或是捷徑檔),證據包開關用預設 on")
+         return cfg
+     ep = data.get("evidence_pack")
+     if ep is None:
+         return cfg
+     if not isinstance(ep, dict):
+         cfg["warnings"].append("設定檔的 evidence_pack 不是物件,證據包開關用預設 on")
+         return cfg
+     g = ep.get("gate", "on")
+     if g in ("on", "off"):
+         cfg["mode"] = g
+@@ -83192,60 +83258,85 @@ def _evidence_pitfalls_source(repo_root, diff_range):
+     for stk, rows in (meta.items() if isinstance(meta, dict) else ()):
+         qs = set(app.get(stk) or []) if isinstance(app, dict) else set()
+         for r in rows if isinstance(rows, list) else ():
+             if isinstance(r, dict) and r.get("applicable") and r.get("question") in qs:
+                 items.append({"source": "pitfalls-stack", "rule": r.get("id"), "file": "-", "line": "-"})
+     n_claims = sum(1 for x in items if x["source"] == "pitfalls")
+     return [{"source": "pitfalls", "state": "checked", "detail": f"正規式層 {n_claims} 筆"},
+             {"source": "pitfalls-stack", "state": "checked", "detail": f"適用的棧別題 {len(items) - n_claims} 題"}], items
+ 
+ 
++# secret-scan --json 的 unseen 各欄 → 證據包詳情裡的說法(順序就是詳情列的順序)
++_EVIDENCE_SECRET_UNSEEN_WORDS = (("utf16", "UTF-16 檔 {n} 支"), ("nul", "含 NUL 的檔 {n} 支"), ("unread", "太大或讀不到的檔 {n} 支"),
++                                 ("merges", "合併提交 {n} 筆沒掃"), ("waived", "已放行的命中 {n} 筆"))
++
++
++def _evidence_secret_unseen_bits(unseen):
++    """unseen → 非零那幾欄的說法清單;形狀不對(不是物件、少欄、欄不是非負整數)回 None(呼叫端記部分沒檢查,不當成全看到)。"""
++    if not isinstance(unseen, dict) or set(unseen) != set(_SS_UNSEEN_KEYS):
++        return None
++    if any(not isinstance(v, int) or isinstance(v, bool) or v < 0 for v in unseen.values()):
++        return None
++    return [w.format(n=unseen[k]) for k, w in _EVIDENCE_SECRET_UNSEEN_WORDS if unseen[k]]
++
++
+ def _evidence_secret_source(repo_root, diff_range):
+     """②密鑰掃描(範圍 6):同一個程序裡叫 `secret-scan --json`(手動模式掃 head 走得到而 base 走不到的提交),redirect_stdout 收那一行。
+-    狀態 scanned、nothing 記有檢查;其餘(off、skipped-env、not-installed、too-old、timeout、error,或讀不出狀態)一律記沒檢查、
+-    詳情寫「資安沒掃到:<狀態>」——沒掃不寫成乾淨。條目只收 hits 的規則、檔、行、提交前 8 碼與指紋(--json 本來就只給這五欄)。
++    狀態 scanned、nothing:unseen 各欄都是 0 記有檢查;任一欄非零(UTF-16、含 NUL、太大沒讀的檔、沒掃的合併提交、已放行的命中)記部分沒檢查、
++    詳情列出筆數;unseen 讀不出也記部分沒檢查(代碼審 code-秘密掃描JSON與證據包修補 r1 甲組:看不到的不寫成乾淨)。
++    其餘(off、skipped-env、not-installed、too-old、timeout、error,或讀不出狀態)一律記沒檢查、詳情寫「資安沒掃到:<狀態>」——沒掃不寫成乾淨。
++    條目只收 hits 的規則、檔、行、提交前 8 碼與指紋(--json 本來就只給這五欄)。
+     gitleaks 群組照 secret-scan 既有寫法登記進借來的登記表;KeyboardInterrupt 不接,往上走中斷收尾。→ (來源狀態列, 條目)。"""
+     import contextlib
+     import io
+     import json as _json
+     buf = io.StringIO()
+     try:
+         with contextlib.redirect_stdout(buf):
+             cmd_secret_scan(repo=str(repo_root), diff_range=diff_range, as_json=True)
+         data = _json.loads(([ln for ln in buf.getvalue().split("\n") if ln.strip()] or ["null"])[-1])
+     except Exception:
+         data = None
+     status = data.get("status") if isinstance(data, dict) else None
+     status = status if status in _SS_JSON_STATUSES else "error"
+     hits = [h for h in (data.get("hits") or [] if isinstance(data, dict) else []) if isinstance(h, dict)]
+     if status not in ("scanned", "nothing"):
+         return {"source": _EVIDENCE_SECRET_SOURCE, "state": "not_checked", "detail": f"資安沒掃到:{status}"}, []
+     items = [{"source": _EVIDENCE_SECRET_SOURCE, "rule": h.get("rule"), "file": h.get("file"), "line": h.get("line"),
+               "commit": h.get("commit"), "fingerprint": h.get("fingerprint")} for h in hits]
+     detail = "沒有要掃的提交" if status == "nothing" else f"掃完,{len(items)} 筆命中"
++    bits = _evidence_secret_unseen_bits(data.get("unseen"))
++    if bits is None:
++        return {"source": _EVIDENCE_SECRET_SOURCE, "state": "partial", "detail": f"{detail};讀不出沒看到的範圍"}, items
++    if bits:
++        return {"source": _EVIDENCE_SECRET_SOURCE, "state": "partial", "detail": f"{detail};沒看到:" + "、".join(bits)}, items
+     return {"source": _EVIDENCE_SECRET_SOURCE, "state": "checked", "detail": detail}, items
+ 
+ 
+ def _evidence_pack_collect(repo_root, diff_range):
+     """在同一個程序裡跑三個來源 → (來源狀態列, 條目)。"""
+     lrow, litems = _evidence_lint_source(repo_root, diff_range)
+     srow, sitems = _evidence_secret_source(repo_root, diff_range)
+     prows, pitems = _evidence_pitfalls_source(repo_root, diff_range)
+     return [lrow, srow, *prows], litems + sitems + pitems
+ 
+ 
+ def _evidence_pack_on_force():
+-    """第二個中斷訊號強制結束前:收掉新增告警閘登記表裡還在跑的檢查工具群組(比照 _lint_wt_on_term 收程序那半;
+-    .lumos/lintbase-* 暫存目錄與系統暫存區的 lumos-lint-*.sarif 都不刪,留給 _lint_new_clean_stale 一天後回收)。"""
++    """第二個中斷訊號強制結束前:收掉新增告警閘登記表裡還在跑的檢查工具群組(比照 _lint_wt_on_term 收程序那半),刪掉秘密掃描登記的
++    暫存資料夾(dirs;系統暫存區的 lumos-secret-scan-*,沒有一天後回收的清掃);.lumos/lintbase-* 暫存目錄與系統暫存區的 lumos-lint-*.sarif 都不刪,
++    留給 _lint_new_clean_stale 一天後回收。"""
++    import shutil
+     reg = _LINT_WT_REG
+     for proc in list((reg or {}).get("procs", {}).values()):
+         _kill_proc_group(proc)
++    for d in list((reg or {}).get("dirs") or ()):   # 秘密掃描借登記表時登記的暫存資料夾(裡面有改動附近的明文片段;代碼審 r1 R1)
++        shutil.rmtree(d, ignore_errors=True)
+ 
+ 
+ def _evidence_pack_rel(root, outp):
+     """寫好的證據包相對 repo 根的路徑(正斜線);兩邊都換成真實路徑再算(macOS /tmp 是 /private/tmp 的連結)。算不出回 None。"""
+     for r in (Path(root), Path(os.path.realpath(str(root)))):
+         for p in (Path(outp), Path(os.path.realpath(str(outp)))):
+             try:
+                 return p.relative_to(r).as_posix()
+             except ValueError:
+                 continue
+@@ -83301,31 +83392,36 @@ def _evidence_pack_range(root, diff_range, fail):
+     ml = _mainline_ref(root)
+     anc = _lens_git(root, "merge-base", "--is-ancestor", b, ml[1]) if ml is not None else None
+     if anc is None or anc.returncode != 0:   # 找不到主線也算:base 主線可達這件事判不了(同 dispatch-lens 只信主線可達的 base)
+         return fail("base_not_mainline", f"base 不在主線{' ' + ml[0] if ml else '(找不到 main/master)'}的歷史上", 4)
+     if b == h:
+         return fail("empty_range", f"範圍 {_kill_esc(diff_range)} 是空的(起點等於終點)")
+     return b, h
+ 
+ 
+ def _evidence_pack_out_check(root, cwd, out, fail):
+-    """--out 位置照 spec-freeze(_spec_freeze_out_path);已存在而不是一般檔先擋(不用跑完掃描才發現)。→ 路徑或 fail 回的 rc。"""
++    """--out 位置照 spec-freeze(_review_reports_out_too_long、_spec_freeze_out_path);已存在而不是一般檔先擋(不用跑完掃描才發現)。
++    lstat 碰到其他 OSError 回 out_conflict(代碼審 r1 I1:原本只接 FileNotFoundError,其他的漏成 internal)。→ 路徑或 fail 回的 rc。"""
+     import stat as _st
++    if _review_reports_out_too_long(root, cwd, str(out)):
++        return fail("out_outside_repo", f"{_kill_esc(str(out))}:{_REVIEW_REPORTS_TOO_LONG}")
+     outp = _spec_freeze_out_path(root, cwd, str(out))
+     if outp is None:
+         return fail("out_outside_repo", f"{_kill_esc(str(out))} 要在這個 repo 的 governance/review-reports/ 底下,路徑上不能有符號連結或 .git"
+                     "(例如 governance/review-reports/<編號>/rN-evidence.json)")
+     try:   # 已存在而不是一般檔:不用跑完掃描才擋
+         if not _st.S_ISREG(os.lstat(outp).st_mode):
+             return fail("out_conflict", f"{_kill_esc(str(out))} 已存在而且不是一般檔")
+     except FileNotFoundError:
+         pass
++    except OSError as e:
++        return fail("out_conflict", f"{_kill_esc(str(out))} 查不了這個位置({e.__class__.__name__}),沒跑收集")
+     return outp
+ 
+ 
+ def _evidence_pack_write(root, outp, out, data, as_json, fail):
+     """內容比對(_spec_freeze_out_ok:同內容算重跑成功、不同就拒絕並印刪檔的字面指令)→ 原子寫入 → 印 LUMOS-EVIDENCE: 那一行。"""
+     import json as _json
+     import shlex
+     if not _spec_freeze_out_ok(outp, data):
+         return fail("out_conflict", f"{_kill_esc(str(out))} 已存在而且內容跟這次產生的不同(或不是一般檔)。要重產這一輪:先確認沒有派工詞還引用舊的 sha256,"
+                     f"再刪掉舊檔 `rm {shlex.quote(str(outp))}` 重跑;或改用下一輪的檔名(rN+1-evidence.json)")

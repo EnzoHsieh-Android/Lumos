@@ -1,0 +1,697 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index a46980b35..8cb7ff31c 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -193677,20 +193677,22 @@ def t_evidence_pack_sigterm_reaps():
+     pidf = helper / "pg.txt"
+     root, base = _evp_repo([_evp_marker_linter(helper, sleep=60, pid_file=pidf)])
+     head = _evp_change(root, {_EVP_SRC: "def pay(x):\n    BAD = 1\n    return x\n"})
+     try:
+         for s in (_sig.SIGTERM, _sig.SIGINT, _sig.SIGHUP):
+             _evp_sigterm_once(root, base, head, [s], pgs, pidf)
+             check(f"S8 {_sig.Signals(s).name}:lintbase 暫存目錄已刪", not list((root / ".lumos").glob("lintbase-*")),
+                   str(list((root / ".lumos").glob("*"))))
+         se = _evp_sigterm_once(root, base, head, [_sig.SIGTERM, _sig.SIGTERM], pgs, pidf)
+         check("S8 SIGTERM+SIGTERM:走強制結束那條(印強制結束)", "強制結束" in se, se[-400:])
++        check("S8 SIGTERM+SIGTERM:強制結束那行講明三樣殘骸(lintbase、系統暫存區的 lumos-lint-*.sarif、lumos-secret-scan-*)",
++              ".lumos/lintbase-*" in se and "系統暫存區的 lumos-lint-*.sarif" in se and "lumos-secret-scan-*" in se, se[-400:])
+     finally:
+         for g in pgs:
+             try:
+                 _os_mod.killpg(g, _sig.SIGKILL)
+             except OSError:
+                 pass
+ 
+ 
+ def t_evidence_pack_pitfalls_no_lint():
+     """[S9] 收風險分級提示只跑 pitfalls 的正規式層(--no-lint):專案宣告的 lint 命令被執行的次數跟只跑新增告警閘時相同;
+@@ -194195,52 +194197,655 @@ def t_lens_evidence_pack_gate_off():
+         check(f"S19 off{'(JSON)' if mode else '(人讀)'} → 輸出跟不帶 --evidence 逐字相同",
+               r0.returncode == r1.returncode and r0.stdout == r1.stdout and "EVP-PAY-CONTRACT" in r1.stdout, f"{r1.stdout[:300]}")
+         check(f"S19 off{'(JSON)' if mode else '(人讀)'} → 不印任何證據包字樣", "證據包" not in r1.stdout + r1.stderr
+               and "evidence" not in r1.stdout, (r1.stdout + r1.stderr)[-300:])
+         # off 時標記行壞了也一樣不讀、不印(r4 邊界 #1:先讀檔再判 off 會印「證據包沒附上」,原本只餵讀得到的值)
+         for blbl, bad in (("sha256 對不上", val.rsplit("#", 1)[0] + "#" + "0" * 64),
+                           ("檔不在", "governance/review-reports/證據迴圈/不存在.json#" + "0" * 64)):
+             rb, _ = _evp_lens(root, rng, *mode, f"--evidence={bad}")
+             check(f"S19 off{'(JSON)' if mode else '(人讀)'} 標記行{blbl} → 輸出跟不帶 --evidence 逐字相同、不印證據包字樣",
+                   rb.returncode == r0.returncode and rb.stdout == r0.stdout and "證據包" not in rb.stdout + rb.stderr, (rb.stdout + rb.stderr)[-300:])
+-    (root / ".lumos" / "config.json").write_text(_j.dumps({}), encoding="utf-8")
+-    r, d = _evp_lens(root, rng, "--json", f"--evidence={val}")
++    # 開關讀分岔點(派工範圍起點)那一版(Issues/證據包截斷多刪與測試缺口 第 8 項):換設定要在主線上提交一版新的起點
++    def rebase_cfg(cfg_text, n):
++        _nh_file(root, ".lumos/config.json", cfg_text)
++        b2 = _evp_change(root, {"cfg.txt": f"{n}\n"}, f"cfg-{n}")
++        h2 = _evp_change(root, {_EVP_SRC: f"def pay(x):\n    return x + {n}\n"}, f"h-{n}")
++        v2 = _evp_write_pack(root, m._evidence_pack_build(b2, h2, [{"source": "pitfalls", "state": "checked", "detail": ""}],
++                                                          [{"source": "pitfalls", "rule": "資源", "file": _EVP_SRC, "line": 2}]),
++                             rel=f"governance/review-reports/證據迴圈/r{n}-evidence.json")
++        return f"{b2}..{h2}", v2, b2
++    rng2, val2, _b2 = rebase_cfg(_j.dumps({}), 11)
++    r, d = _evp_lens(root, rng2, "--json", f"--evidence={val2}")
+     check("S19 沒設 → 當 on、附證據包段", "[證據包]" in (d.get("evidence_text") or ""), str(d)[:300])
+-    (root / ".lumos" / "config.json").write_text(_j.dumps({"evidence_pack": {"gate": "maybe"}}), encoding="utf-8")
+-    r, d = _evp_lens(root, rng, "--json", f"--evidence={val}")
++    rng3, val3, b3 = rebase_cfg(_j.dumps({"evidence_pack": {"gate": "maybe"}}), 12)
++    r, d = _evp_lens(root, rng3, "--json", f"--evidence={val3}")
+     warn = [ln for ln in r.stderr.split("\n") if "evidence_pack.gate" in ln]
+     check("S19 值 maybe → 附證據包段並多一行警告", "[證據包]" in (d.get("evidence_text") or "") and len(warn) == 1, r.stderr[-300:])
+-    cfg = m._evidence_pack_config(root)
++    cfg = m._evidence_pack_config(root, b3)
+     check("S19 讀設定的形狀同 _note_lint_config({mode, warnings})", cfg.get("mode") == "on" and len(cfg.get("warnings") or []) == 1, str(cfg))
+-    # 設定檔四條警告分支(f6):捷徑檔(指到 gate off 的檔也不跟過去)、JSON 壞、整份不是物件、evidence_pack 不是物件 → 都當 on、各一條警告
++    # 設定檔的警告分支(f6):讀的是那一版的 git 物件——捷徑檔(git 存的是連結目標字串,不跟過去)、JSON 壞、整份不是物件、
++    # evidence_pack 不是物件 → 都當 on、各一條警告;.lumos 整個資料夾是捷徑 → 那一版沒有這支檔、當 on 不警告(不跟過去讀到 off)
+     tgt = Path(tempfile.mkdtemp(prefix="gctl-evp-s19t-")) / "real.json"
+     tgt.write_text(_j.dumps({"evidence_pack": {"gate": "off"}}), encoding="utf-8")
+-    for label, setup, word in (("捷徑檔", lambda p: _os_mod.symlink(str(tgt), p), "捷徑檔"),
++    for label, setup, word in (("捷徑檔", lambda p: _os_mod.symlink(str(tgt), p), "讀不了"),
+                                ("JSON 壞", lambda p: p.write_text("{壞", encoding="utf-8"), "讀不了"),
+                                ("整份不是物件", lambda p: p.write_text("[]", encoding="utf-8"), "整份不是物件"),
+                                ("evidence_pack 不是物件", lambda p: p.write_text(_j.dumps({"evidence_pack": ["off"]}), encoding="utf-8"),
+                                 "evidence_pack 不是物件")):
+-        cr = Path(tempfile.mkdtemp(prefix="gctl-evp-s19c-"))
++        cr = _nh_repo()
+         (cr / ".lumos").mkdir()
+         setup(cr / ".lumos" / "config.json")
+-        c = m._evidence_pack_config(cr)
++        _nh_commit(cr, "cfg")
++        c = m._evidence_pack_config(cr, _evp_head(cr))
+         w = c.get("warnings") or []
+         check(f"S19 設定 {label} → 當 on、一條警告講明", c.get("mode") == "on" and len(w) == 1 and word in w[0], str(c))
+-    # .lumos 整個資料夾是捷徑、指到 gate off 的設定 → 也不跟過去(代碼審 r3 邊界 F2:只測過 config.json 本身是捷徑)
+     tdir = Path(tempfile.mkdtemp(prefix="gctl-evp-s19d-"))
+     (tdir / "config.json").write_text(_j.dumps({"evidence_pack": {"gate": "off"}}), encoding="utf-8")
+-    cr = Path(tempfile.mkdtemp(prefix="gctl-evp-s19c-"))
++    cr = _nh_repo()
+     _os_mod.symlink(str(tdir), cr / ".lumos")
++    _nh_file(cr, "a.txt", "a\n")
++    _nh_commit(cr, "cfg")
+     check("★前置★ S19 捷徑資料夾裡真的是 gate off", (cr / ".lumos" / "config.json").is_file(), "")
+-    c = m._evidence_pack_config(cr)
+-    w = c.get("warnings") or []
+-    check("S19 .lumos 資料夾是捷徑(指到 off)→ 當 on、一條警告講明捷徑", c.get("mode") == "on" and len(w) == 1 and "捷徑" in w[0], str(c))
++    c = m._evidence_pack_config(cr, _evp_head(cr))
++    check("S19 .lumos 資料夾是捷徑(指到 off)→ 不跟過去、當 on", c.get("mode") == "on", str(c))
++    check("S19 沒給起點(範圍解不出)→ 預設 on、不警告", m._evidence_pack_config(cr, None) == {"mode": "on", "warnings": []}, "")
++
++
++# ---------------------------------------------------------------------------
++# 證據包範圍 6(密鑰掃描接口)與 Issues/證據包截斷多刪與測試缺口 第 1 到 8 項(2026-12-12)
++# ---------------------------------------------------------------------------
++def _ss_fake_pem():
++    """當場亂數組一段多行假私鑰(形狀照 gitleaks 內建 private-key 規則;不把像真私鑰的字面寫進這支檔)→ (全文, 內文各行)。"""
++    import base64
++    import secrets
++    body = [base64.b64encode(secrets.token_bytes(48)).decode("ascii") for _ in range(6)]
++    head, tail = "-----BEGIN " + "RSA PRIVATE" + " KEY-----", "-----END " + "RSA PRIVATE" + " KEY-----"
++    return "\n".join([head, *body, tail]) + "\n", body
++
++
++def _ss_json_run(root, *args, helper=None, env=None, real=False):
++    """跑 secret-scan --json → (離開碼, 標準輸出, 標準錯誤)。"""
++    import subprocess as sp
++    r = sp.run([sys.executable, GRAPHCTL, "secret-scan", *args, "--json", "--repo", str(root)], capture_output=True, text=True,
++               errors="replace", env=_ss_env(helper, env, real), cwd=str(root), timeout=600)
++    return r.returncode, r.stdout, r.stderr
++
++
++def _ss_books(root):
++    return (_ss_book_size(root), _ss_book_size(root, ".governance-local.jsonl"), len(_ss_gov(root)))
++
++
++def t_secret_scan_json_no_ledger():
++    """[S17] secret-scan --json 在 scanned、nothing、off、skipped-env、not-installed、too-old、timeout、error 各狀態下都印一行帶 status 的物件、
++    回 0、兩本治理帳都不變、掃描狀態檔不寫;hits 每筆只有規則、檔、行、提交前 8 碼與指紋;證據包整份文字不出現假私鑰的任何一行。預期值表 S17。
++    應抓到的錯:--json 照樣記帳或寫狀態檔、沒掃回 1 或 3、狀態分錯類、hits 帶了 Secret/Match/訊息、證據包把密鑰原文帶進卷證。"""
++    import json as _j
++    real = _ss_real()
++    pem, body = _ss_fake_pem()
++    root, helper = _ss_repo("block"), _ss_helper()
++    _ss_commit(root, {"keys/id_rsa.txt": pem}, "leak-pem")
++    base, tip = _ss_sha(root, "main"), _ss_sha(root)
++    rng = f"{base}..{tip}"
++
++    def one(label, want, args, **kw):
++        before = _ss_books(root)
++        rc, out, err = _ss_json_run(root, *args, **kw)
++        lines = [ln for ln in out.splitlines() if ln.strip()]
++        d = _j.loads(lines[0]) if len(lines) == 1 else {}
++        check(f"S17 {label}:離開碼 0、標準輸出只有一行物件、status={want}", rc == 0 and len(lines) == 1 and d.get("status") == want
++              and set(d) == {"status", "hits"}, f"rc={rc} out={out[:300]} err={err[-300:]}")
++        check(f"S17 {label}:兩本治理帳都不變(位元組與事件數)", _ss_books(root) == before, f"{before} → {_ss_books(root)}")
++        check(f"S17 {label}:沒印「擋下」、標準錯誤沒有人讀的句子", "擋下" not in out + err and not err.strip(), (out + err)[-300:])
++        return d, out + err
++    # scanned:真 gitleaks 掃多行假私鑰;沒裝時用假工具造一筆命中(狀態與欄位照驗)
++    if real:
++        d, txt = one("scanned(真工具)", "scanned", ["--diff", rng], real=True)
++    else:
++        print(f"  ⚠ {_SS_NO_REAL};scanned 改用假工具")
++        _ss_plan(helper, scanned=1, hits=[_ss_hit(tip, "keys/id_rsa.txt", 1, end=8, rule="private-key")])
++        d, txt = one("scanned(假工具)", "scanned", ["--diff", rng], helper=helper)
++    hits = d.get("hits") or []
++    check("S17 scanned:hits 至少一筆、每筆只有 rule/file/line/commit/fingerprint 五欄、提交是前 8 碼、指紋是 secret: 開頭",
++          bool(hits) and all(set(h) == {"rule", "file", "line", "commit", "fingerprint"} and len(h["commit"]) == 8 and tip.startswith(h["commit"])
++                             and str(h["fingerprint"]).startswith("secret:") for h in hits), str(hits)[:400])
++    check("S17 scanned:輸出找不到假私鑰任何一行", not any(b in txt for b in body), "")
++    # 推送前模式帶 --push-state:狀態檔不寫
++    st = Path(tempfile.mkdtemp(prefix="gctl-ss-json-st-")) / "state.json"
++    one("推送前模式 + --push-state", "scanned",
++        _ss_push(root, ref="refs/heads/feat", state=st), **({"real": True} if real else {"helper": helper}))
++    check("S17 --json 不寫掃描狀態檔", not st.exists(), str(st))
++    one("nothing(起點等於終點)", "nothing", ["--diff", f"{tip}..{tip}"], helper=helper)
++    one("skipped-env", "skipped-env", ["--diff", rng], helper=helper, env={"LUMOS_SKIP_SECRET_SCAN": "1"})
++    one("not-installed(PATH 上沒有 gitleaks)", "not-installed", ["--diff", rng])
++    _ss_plan(helper, scanned=1, version="8.18.4")
++    one("too-old(版本 8.18.4)", "too-old", ["--diff", rng], helper=helper)
++    _ss_plan(helper, rc=2, stderr=["12:07PM FTL boom"])
++    one("error(工具回不認得的離開碼 2)", "error", ["--diff", rng], helper=helper)
++    _ss_cfg_write(root, {"secret_scan": {"gate": "block", "budget_sec": 1}})
++    _ss_commit(root, {"b.txt": "b\n"}, "budget-1")
++    rng2 = f"{base}..{_ss_sha(root)}"
++    _ss_plan(helper, scanned=2, sleep=30)
++    one("timeout(工具睡 30 秒、budget_sec 1)", "timeout", ["--diff", rng2], helper=helper)
++    off_root = _ss_repo("off")
++    _ss_commit(off_root, {"a.txt": "a\n"}, "a")
++    before = _ss_books(off_root)
++    rc, out, err = _ss_json_run(off_root, "--diff", f"{_ss_sha(off_root, 'main')}..{_ss_sha(off_root)}", helper=helper)
++    check("S17 off:離開碼 0、status off、帳不變", rc == 0 and _j.loads(out.strip() or "{}").get("status") == "off" and _ss_books(off_root) == before,
++          f"rc={rc} {out[:200]} {err[-200:]}")
++    # 用法錯照回 2、不印物件
++    rc, out, err = _ss_json_run(root, "--diff", "nope")
++    check("S17 用法錯(範圍形狀不對)→ 離開碼 2、不印物件", rc == 2 and not out.strip(), f"rc={rc} {out[:200]}")
++    rc, out, err = _ss_json_run(root, "--diff", f"no-such-ref-zz..{tip}")
++    check("S17 用法錯(起點解不出提交)→ 離開碼 2、不印物件", rc == 2 and not out.strip() and "解不出提交" in err, f"rc={rc} {out[:200]} {err[-200:]}")
++    # 證據包:整份文字找不到假私鑰任何一行(真工具才有命中;沒裝時印沒驗到)
++    if real:
++        r = subprocess.run([sys.executable, GRAPHCTL, "evidence-pack", f"{base}..{tip}", "--out", _EVP_OUT], capture_output=True, text=True,
++                           cwd=str(root), env=_ss_env(real=True), timeout=600)
++        pack = (root / _EVP_OUT).read_text(encoding="utf-8") if (root / _EVP_OUT).exists() else ""
++        doc = _j.loads(pack) if pack else {}
++        sec = [it for it in doc.get("items") or [] if it.get("source") == "secret-scan"]
++        check("S17 證據包寫成、有密鑰命中而且帶指紋", r.returncode == 0 and sec and all(str(it.get("fingerprint", "")).startswith("secret:") for it in sec),
++              f"rc={r.returncode} {r.stderr[-300:]}")
++        check("S17 證據包整份文字找不到假私鑰任何一行", bool(pack) and not any(b in pack for b in body), "")
++        check("S17 證據包的 secret-scan 列是有檢查", _evp_rows(doc).get("secret-scan", {}).get("state") == "checked", str(_evp_rows(doc)))
++    else:
++        print(f"  ⚠ {_SS_NO_REAL};證據包不帶密鑰原文那一段沒驗到")
++
++
++
++def t_secret_scan_json_status_map():
++    """[S17] --json 狀態對映的其餘分支:問版本連兩次逾時 → timeout;工具回 126(不認得旗標)→ too-old;同一次推送前面已經逾時(狀態檔)→ timeout;
++    範圍裡只有合併提交 → nothing;判定流程丟例外而設了略過 → skipped-env、沒設 → error;狀態不在八種裡 → error。每次離開碼 0、帳不變。
++    應抓到的錯:分類對映漏一條(落成 error 或別的)、外層例外路徑沒帶狀態。"""
++    import json as _j
++    m = _load_lumos_module()
++    root, helper = _ss_repo("block"), _ss_helper()
++    _ss_commit(root, {"a.txt": "a\n"}, "a")
++    base, tip = _ss_sha(root, "main"), _ss_sha(root)
++    rng = f"{base}..{tip}"
++
++    def st(label, want, **kw):
++        before = _ss_books(root)
++        rc, out = _ss_inproc(m, root, helper=helper, as_json=True, **kw)
++        lines = [ln for ln in out.splitlines() if ln.strip().startswith("{")]
++        got = _j.loads(lines[-1]).get("status") if lines else None
++        check(f"S17 {label} → {want}、離開碼 0、帳不變", rc == 0 and got == want and _ss_books(root) == before, f"rc={rc} {got} {out[-300:]}")
++    m._SS_VERSION_TIMEOUT = 1
++    _ss_plan(helper, scanned=1, version_sleep=30)
++    st("問版本連兩次逾時", "timeout", diff_range=rng)
++    m._SS_VERSION_TIMEOUT = 5
++    _ss_plan(helper, rc=126, stderr=["Error: unknown flag"])
++    st("工具回 126", "too-old", diff_range=rng)
++    stf = Path(tempfile.mkdtemp(prefix="gctl-ss-json-slow-")) / "state.json"
++    stf.write_text(_j.dumps({"tips": [], "used": 0.0, "timed_out": True}), encoding="utf-8")
++    _ss_plan(helper, scanned=1)
++    st("同一次推送前面已經逾時", "timeout", diff_range=_ss_push(root)[1], push_remote="origin", pushed_ref="refs/heads/feat", push_state=str(stf))
++    check("S17 狀態檔沒被改寫", _j.loads(stf.read_text(encoding="utf-8"))["timed_out"] is True and _j.loads(stf.read_text(encoding="utf-8"))["used"] == 0.0,
++          stf.read_text(encoding="utf-8"))
++    # 只有合併提交:兩個合併提交有同一對父提交,以一個為起點、另一個為終點 → 只多一筆合併提交
++    _nh_git(root, "checkout", "-q", "-b", "side", base)
++    c2 = _ss_commit(root, {"s.txt": "s\n"}, "side")
++    _nh_git(root, "checkout", "-q", "-b", "m1", tip)
++    _nh_git(root, "merge", "-q", "--no-ff", "--no-edit", c2)
++    m1 = _ss_sha(root)
++    _nh_git(root, "checkout", "-q", "-b", "m2", tip)
++    _nh_git(root, "merge", "-q", "--no-ff", "--no-edit", "-m", "merge two", c2)
++    m2 = _ss_sha(root)
++    check("★前置★ S17 兩個合併提交不同、父提交相同", m1 != m2 and len(m1) == 40, f"{m1} {m2}")
++    st("範圍裡只有合併提交", "nothing", diff_range=f"{m1}..{m2}")
++    real_main = m._ss_main
++
++    def boom(*a, **k):
++        raise RuntimeError("x")
++    m._ss_main = boom
++    st("判定流程丟例外、沒設略過", "error", diff_range=rng)
++    st("判定流程丟例外、設了略過", "skipped-env", diff_range=rng, env={"LUMOS_SKIP_SECRET_SCAN": "1"})
++
++    def weird(repo_root, rng_, pr, pf, ps, ctx):
++        ctx["status"] = "bogus"
++        return 0
++    m._ss_main = weird
++    st("狀態不在八種裡", "error", diff_range=rng)
++    m._ss_main = real_main
++
++def t_evidence_pack_security_not_scanned():
++    """[S18] secret-scan --json 的狀態是 not-installed、另一次是 off:證據包的 secret-scan 列記沒檢查、詳情「資安沒掃到:<狀態>」,
++    派工詞(dispatch-lens 的證據包段)也印同一句,兩處都不寫乾淨。對照:狀態 nothing 記有檢查。預期值表 S18。
++    應抓到的錯:沒掃寫成有檢查或乾淨、狀態字樣沒帶進派工詞。"""
++    for gate, want in (("block", "not-installed"), ("off", "off")):
++        root, base = _evp_repo(cfg={"secret_scan": {"gate": gate}})
++        head = _evp_change(root, {_EVP_SRC: "def pay(x):\n    return x + 2\n"})
++        rng = f"{base}..{head}"
++        env = _ss_env()                     # PATH 上沒有 gitleaks
++        r, d = _evp_pack(root, rng, _EVP_OUT, "--json", env=env)
++        row = _evp_rows(_evp_doc(root)).get("secret-scan", {}) if (root / _EVP_OUT).exists() else {}
++        check(f"S18 {want}:證據包 secret-scan 列沒檢查、詳情「資安沒掃到:{want}」", r.returncode == 0 and row.get("state") == "not_checked"
++              and row.get("detail") == f"資安沒掃到:{want}", f"rc={r.returncode} {row} {r.stderr[-300:]}")
++        _rl, dl = _evp_lens(root, rng, "--json", f"--evidence={d.get('line', '').split(': ', 1)[-1]}", env=env)
++        et = dl.get("evidence_text") or ""
++        check(f"S18 {want}:派工詞印「資安沒掃到:{want}」、不印乾淨", f"資安沒掃到:{want}" in et and "乾淨" not in et, et[:500])
++    # 對照:nothing(範圍裡的提交都只有合併)→ 有檢查,不印資安沒掃到
++    m = _lng_module()
++    buf_rows = m._evidence_pack_rows([{"source": "secret-scan", "state": "checked", "detail": "沒有要掃的提交"}], [])
++    check("S18 ★對照★ 有檢查的列照原樣保留", buf_rows[0]["state"] == "checked", str(buf_rows))
++
++
++def _evp_inproc_secret(m, payload):
++    """把 m.cmd_secret_scan 換成只印 payload 的假函式 → 還原用的原函式。"""
++    orig = m.cmd_secret_scan
++
++    def fake(**kw):
++        print(payload)
++        return 0
++    m.cmd_secret_scan = fake
++    return orig
++
++
++def t_evidence_pack_secret_source_states():
++    """[S18] _evidence_secret_source 的分類:scanned、nothing 記有檢查;off 等六種與看不懂的狀態、印的不是 JSON 都記沒檢查「資安沒掃到:<狀態>」
++    (看不懂的當 error);hits 收成來源 secret-scan、帶規則、檔、行、提交、指紋,其他欄不收。
++    應抓到的錯:狀態白名單漏一種或多一種、看不懂的狀態當成有檢查、多收了 hits 裡的其他欄。"""
++    import json as _j
++    m = _lng_module()
++    hit = {"rule": "private-key", "file": "k.txt", "line": 1, "commit": "abcdef12", "fingerprint": "secret:0123456789abcdef", "Secret": "S3CR3T"}
++    for st, state, detail in (("scanned", "checked", "掃完,1 筆命中"), ("nothing", "checked", "沒有要掃的提交"),
++                              ("off", "not_checked", "資安沒掃到:off"), ("skipped-env", "not_checked", "資安沒掃到:skipped-env"),
++                              ("not-installed", "not_checked", "資安沒掃到:not-installed"), ("too-old", "not_checked", "資安沒掃到:too-old"),
++                              ("timeout", "not_checked", "資安沒掃到:timeout"), ("error", "not_checked", "資安沒掃到:error"),
++                              ("weird", "not_checked", "資安沒掃到:error")):
++        orig = _evp_inproc_secret(m, _j.dumps({"status": st, "hits": [hit] if st == "scanned" else []}))
++        try:
++            row, items = m._evidence_secret_source(Path("."), "a..b")
++        finally:
++            m.cmd_secret_scan = orig
++        check(f"S18 狀態 {st} → {state}「{detail}」", row == {"source": "secret-scan", "state": state, "detail": detail}, str(row))
++        if st == "scanned":
++            check("S18 scanned 的命中只收六欄(來源加五欄),不收 Secret", items == [{"source": "secret-scan", "rule": "private-key", "file": "k.txt", "line": 1,
++                                                                        "commit": "abcdef12", "fingerprint": "secret:0123456789abcdef"}], str(items))
++        else:
++            check(f"S18 狀態 {st} → 沒有條目", items == [], str(items))
++    orig = _evp_inproc_secret(m, "不是 JSON")
++    try:
++        row, items = m._evidence_secret_source(Path("."), "a..b")
++    finally:
++        m.cmd_secret_scan = orig
++    check("S18 印的不是 JSON → 沒檢查「資安沒掃到:error」", row["state"] == "not_checked" and row["detail"] == "資安沒掃到:error" and items == [], str(row))
++    check("S18 狀態白名單恰好八種", tuple(m._SS_JSON_STATUSES) == ("scanned", "nothing", "off", "skipped-env", "not-installed", "too-old", "timeout", "error"),
++          str(m._SS_JSON_STATUSES))
++
++
++def t_evidence_pack_secret_dedup_fingerprint():
++    """[範圍 6] 去重鍵加上指紋:同一行同規則同提交的兩把密鑰只差指紋 → 兩筆、編號不同(後者 -2);指紋也相同才併成一筆。
++    應抓到的錯:照六欄去重把兩把密鑰併成一筆(逐條必答少一題)。"""
++    m = _lng_module()
++    a = {"source": "secret-scan", "rule": "generic-api-key", "file": "c.env", "line": 3, "commit": "abcdef12", "fingerprint": "secret:aaaaaaaaaaaaaaaa"}
++    b = dict(a, fingerprint="secret:bbbbbbbbbbbbbbbb")
++    items = m._evidence_pack_items([b, a, dict(a)])
++    check("範圍 6 只差指紋的兩筆都留、相同指紋的併成一筆", len(items) == 2 and sorted(i["fingerprint"] for i in items)
++          == ["secret:aaaaaaaaaaaaaaaa", "secret:bbbbbbbbbbbbbbbb"], str(items))
++    ids = [i["id"] for i in items]
++    check("範圍 6 兩筆編號不同、第二筆帶 -2,順序照指紋排(輸入順序不影響)", len(set(ids)) == 2 and ids[1] == ids[0] + "-2"
++          and items[0]["fingerprint"] == "secret:aaaaaaaaaaaaaaaa", str(ids))
++
++
++def t_evidence_pack_cut_keeps_most():
++    """[工單 1] 條目超過 1 MB 很多倍(100000 筆 lint)時,留下的筆數至少是 1 MB 容得下的九成、檔 ≤ 1 MB,留下的加另有的等於原本筆數;
++    「容得下多少」用另一種量法估:1000 筆與 0 筆整份大小相減算每筆的位元組。另驗 60000 筆同樣成立。
++    應抓到的錯:照單筆獨立序列化的長度估每筆(少算陣列裡的縮排,刪過頭、十幾倍時整組刪光)。"""
++    import json as _j
++    import time as _t
++    m = _lng_module()
++    base, head = "a" * 40, "b" * 40
++    rows = [{"source": "lint:*", "state": "checked", "detail": "跑了 1 條命令"}]
++
++    def raw(n):
++        return [{"source": "lint:Fake", "rule": "R1", "file": f"src/f{i:06d}.py", "line": 10 + i % 7, "column": 1} for i in range(n)]
++    big = 1 << 40
++    per = (len(m._evidence_pack_build(base, head, rows, raw(1000), cap=big)) - len(m._evidence_pack_build(base, head, rows, raw(0), cap=big))) / 1000
++    hdr = len(m._evidence_pack_build(base, head, rows, raw(0), cap=big))
++    for n in (60000, 100000):
++        t0 = _t.monotonic()
++        data = m._evidence_pack_build(base, head, rows, raw(n))
++        took = _t.monotonic() - t0
++        doc = _j.loads(data.decode("utf-8"))
++        kept, om = len(doc["items"]), _evp_rows(doc)["lint:*"]["omitted"]
++        fit = (m._EVIDENCE_PACK_MAX_BYTES - hdr) / per
++        check(f"工單 1 {n} 筆:檔 ≤ 1 MB", len(data) <= m._EVIDENCE_PACK_MAX_BYTES, str(len(data)))
++        check(f"工單 1 {n} 筆:留下 {kept} 筆 ≥ 容得下的九成(估 {fit:.0f})", kept >= 0.9 * fit, f"{kept} / {fit:.0f}")
++        check(f"工單 1 {n} 筆:留下的加另有的 = {n}", kept + om == n, f"{kept}+{om}")
++        check(f"工單 1 {n} 筆:截斷在 60 秒內做完", took < 60, f"{took:.1f}s")
++
++
++def t_evidence_pack_run_returns_reg():
++    """[工單 2] evidence-pack 正常跑完(沒有中斷)也把借來的子程序登記表收掉:登記表回 None、收集時登記的程序群組被收掉、登記的暫存檔被刪。
++    應抓到的錯:正常路徑的歸還(finally)被換成 pass——登記表留著,下一個呼叫端以為自己在工作樹模式,登記的程序沒人收。"""
++    import os as _os
++    import signal as _sig
++    m = _lng_module()
++    root, base = _evp_repo()
++    head = _evp_change(root, {_EVP_SRC: "def pay(x):\n    return x + 3\n"})
++    tmpf = Path(tempfile.mkdtemp(prefix="gctl-evp-reg-")) / "temp.sarif"
++    tmpf.write_text("x", encoding="utf-8")
++    seen = {}
++
++    def fake_collect(r, rng):
++        p = subprocess.Popen(["sleep", "30"], start_new_session=True)
++        seen["pid"], seen["reg"] = p.pid, m._LINT_WT_REG is not None
++        m._lint_wt_register(p)
++        m._LINT_WT_REG["temps"].add(str(tmpf))
++        return [{"source": "pitfalls", "state": "checked", "detail": ""}], []
++    m._evidence_pack_collect = fake_collect
++    cwd = _os.getcwd()
++    _os.chdir(str(root))
++    try:
++        import contextlib
++        import io
++        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
++            rc = m.cmd_evidence_pack(f"{base}..{head}", _EVP_OUT)
++    finally:
++        _os.chdir(cwd)
++        if m._LINT_WT_REG is not None:
++            m._lint_wt_end(handler=False)
++    check("★前置★ 工單 2 收集時登記表借到了", seen.get("reg") is True, str(seen))
++    check("工單 2 正常跑完 rc0、證據包寫了", rc == 0 and (root / _EVP_OUT).exists(), str(rc))
++    check("工單 2 跑完登記表回 None", m._LINT_WT_REG is None, str(m._LINT_WT_REG)[:200])
++    check("工單 2 登記的暫存檔被刪", not tmpf.exists(), str(tmpf))
++    check("工單 2 登記的程序群組被收掉", _ss_pid_gone(seen.get("pid", 0)), str(seen))
++    try:
++        _os.killpg(seen.get("pid", 0), _sig.SIGKILL)
++    except OSError:
++        pass
++
++
++def t_evidence_lint_source_verdict_error():
++    """[工單 2] 新增告警閘判定丟例外 → 來源列記沒檢查「判定出錯(<例外名>)」、沒有條目;Ctrl-C(KeyboardInterrupt)不接、往上丟。
++    應抓到的錯:判定出錯時整支 evidence-pack 掛掉、或寫成有檢查;KeyboardInterrupt 被吞。"""
++    m = _lng_module()
++
++    def boom(*a, **k):
++        raise RuntimeError("x")
++    m._lint_new_verdict = boom
++    row, items = m._evidence_lint_source(Path("."), "a..b")
++    check("工單 2 判定出錯 → 沒檢查、詳情帶例外名、沒有條目",
++          row == {"source": "lint:*", "state": "not_checked", "detail": "判定出錯(RuntimeError)"} and items == [], str(row))
++
++    def ki(*a, **k):
++        raise KeyboardInterrupt
++    m._lint_new_verdict = ki
++    try:
++        m._evidence_lint_source(Path("."), "a..b")
++        got = "沒丟"
++    except KeyboardInterrupt:
++        got = "丟了"
++    check("工單 2 KeyboardInterrupt 往上丟", got == "丟了", got)
++
++
++def t_evidence_pack_out_write_guards():
++    """[工單 2] --out 三條防線:目標是資料夾 → 跑掃描之前就擋(out_conflict);原子寫入丟 OSError → out_conflict「寫不進去」、不留檔;
++    相對路徑算不出 → internal。應抓到的錯:資料夾要等掃完才擋、寫入失敗當成功印標記行、算不出相對路徑時印壞掉的標記行。"""
++    import contextlib
++    import io
++    import os as _os
++    m = _lng_module()
++    root, base = _evp_repo()
++    head = _evp_change(root, {_EVP_SRC: "def pay(x):\n    return x + 4\n"})
++    (root / _EVP_OUT).mkdir(parents=True)
++    calls = []
++    m._evidence_pack_collect = lambda r, rng: calls.append(1) or ([], [])
++    cwd = _os.getcwd()
++    _os.chdir(str(root))
++    out = io.StringIO()
++    try:
++        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
++            rc = m.cmd_evidence_pack(f"{base}..{head}", _EVP_OUT, as_json=True)
++    finally:
++        _os.chdir(cwd)
++    check("工單 2 --out 是資料夾 → rc2、pack_fail out_conflict、沒跑收集", rc == 2 and _evp_last_json(out.getvalue()).get("pack_fail") == "out_conflict"
++          and calls == [], f"rc={rc} {out.getvalue()} calls={calls}")
++    (root / _EVP_OUT).rmdir()
++    data = m._evidence_pack_build(base, head, [], [])
++    outp = root / _EVP_OUT
++    codes = []
++
++    def fail(code, msg, rc=2):
++        codes.append((code, msg))
++        return rc
++
++    def bad_write(p, d):
++        raise OSError("磁碟滿了")
++    real_write = m._write_bytes_atomic
++    m._write_bytes_atomic = bad_write
++    so = io.StringIO()
++    with contextlib.redirect_stdout(so), contextlib.redirect_stderr(io.StringIO()):
++        rc = m._evidence_pack_write(root, outp, _EVP_OUT, data, False, fail)
++    m._write_bytes_atomic = real_write
++    check("工單 2 原子寫入丟 OSError → out_conflict「寫不進去」、沒印標記行、沒留檔", rc == 2 and codes and codes[-1][0] == "out_conflict"
++          and "寫不進去" in codes[-1][1] and "LUMOS-EVIDENCE" not in so.getvalue() and not outp.exists(), str(codes))
++    m._evidence_pack_rel = lambda r, p: None
++    so = io.StringIO()
++    with contextlib.redirect_stdout(so), contextlib.redirect_stderr(io.StringIO()):
++        rc = m._evidence_pack_write(root, outp, _EVP_OUT, data, False, fail)
++    check("工單 2 相對路徑算不出 → internal、沒印標記行", rc == 2 and codes[-1][0] == "internal" and "LUMOS-EVIDENCE" not in so.getvalue(), str(codes))
++    # 共用寫入(_review_reports_write)最後一道:上層資料夾的真實路徑不在 repo 根底下(檢查後被換成指到外面的捷徑)→ 不寫
++    outside = Path(tempfile.mkdtemp(prefix="gctl-evp-outside-"))
++    (root / "governance" / "review-reports" / "逃出去").symlink_to(outside, target_is_directory=True)
++    ok = m._review_reports_write(root, root / "governance" / "review-reports" / "逃出去" / "r1-evidence.json", b"x")
++    check("工單 3 共用寫入:上層是指到 repo 外的捷徑 → 不寫、外面沒有檔", ok is False and not any(outside.iterdir()), str(list(outside.iterdir())))
++
++
++def t_lint_new_tools_registers_work():
++    """[工單 2] 範圍版新增告警閘在借來的登記表裡登記 lintbase 暫存目錄:處理器在中途收登記表(_lint_wt_reap,SIGTERM 處理器與強制結束走的那一步)
++    時那個目錄要被刪掉——finally 沒機會跑(os._exit)時只有這一格收得到。應抓到的錯:把 _LINT_WT_REG["work"] = work 那一行拿掉。"""
++    m = _lng_module()
++    helper = Path(tempfile.mkdtemp(prefix="gctl-evp-work-"))
++    root, base = _evp_repo([_evp_marker_linter(helper)])
++    head = _evp_change(root, {_EVP_SRC: "def pay(x):\n    BAD = 1\n    return x\n"})
++    seen = {}
++
++    def fake_extract(*a, **k):
++        reg = m._LINT_WT_REG
++        seen["work"] = reg.get("work") if reg else None
++        seen["existed"] = bool(seen["work"]) and Path(seen["work"]).is_dir()
++        m._lint_wt_reap(reg)
++        seen["after"] = bool(seen["work"]) and Path(seen["work"]).exists()
++        raise KeyboardInterrupt
++    m._lint_new_extract = fake_extract
++    m._lint_wt_begin(handler=False)
++    try:
++        try:
++            m._lint_new_verdict(root, f"{base}..{head}")
++        except KeyboardInterrupt:
++            pass
++    finally:
++        m._lint_wt_end(handler=False)
++    check("★前置★ 工單 2 走到取出快照那一步、lintbase 目錄當時存在", seen.get("existed") is True, str(seen))
++    check("工單 2 登記表的 work 指著 .lumos/lintbase-*", ".lumos" in str(seen.get("work")) and "lintbase-" in str(seen.get("work")), str(seen))
++    check("工單 2 收登記表那一步就把 lintbase 目錄刪掉", seen.get("after") is False, str(seen))
++
++
++def t_evidence_pack_rows_not_clean():
++    """[工單 2] _evidence_pack_rows 兩條「不寫成乾淨」:狀態看不懂 → 沒檢查;條目的來源沒有狀態列 → 補一列沒檢查「沒有來源狀態」(範圍 6 接上
++    密鑰掃描後走得到:secret-scan 的條目來了而列沒來)。應抓到的錯:看不懂的狀態照原樣寫、沒有狀態列的來源不補或補成有檢查。"""
++    import json as _j
++    m = _lng_module()
++    data = m._evidence_pack_build("a" * 40, "b" * 40, [{"source": "pitfalls", "state": "clean?", "detail": ""}],
++                                  [{"source": "secret-scan", "rule": "r", "file": "f", "line": 1, "fingerprint": "secret:0000000000000000"}])
++    rows = _evp_rows(_j.loads(data.decode("utf-8")))
++    check("工單 2 狀態看不懂 → not_checked", rows.get("pitfalls", {}).get("state") == "not_checked", str(rows))
++    check("工單 2 條目來源沒有狀態列 → 補一列 not_checked「沒有來源狀態」",
++          rows.get("secret-scan", {}).get("state") == "not_checked" and rows["secret-scan"].get("detail") == "沒有來源狀態", str(rows))
++
++
++def t_lens_evidence_marker_guards():
++    """[工單 2] 讀端標記行守衛:沒有 # → sha_mismatch(不落成 outside);# 後不是 64 碼 → 不讀檔直接 sha_mismatch(檔不在也一樣,不落成 missing);
++    三筆撞號編號是 E…、E…-2、E…-3 不重複;沒登記的讀取失敗代碼丟 ValueError。
++    應抓到的錯:拿掉「沒有 # 或不是 64 碼」那道守衛、撞號尾碼寫死 -2、原因句查表前沒有登記檢查。"""
++    m = _lng_module()
++    root, base = _evp_repo()
++    head = _evp_change(root, {_EVP_SRC: "def pay(x):\n    return x + 5\n"})
++    rng = f"{base}..{head}"
++    code, _d = m._lens_evidence_read(root, "governance/review-reports/證據迴圈/r1-evidence.json", rng)
++    check("工單 2 標記行沒有 # → sha_mismatch", code == "sha_mismatch", str(code))
++    code, _d = m._lens_evidence_read(root, "governance/review-reports/證據迴圈/不存在.json#abc", rng)
++    check("工單 2 # 後不是 64 碼(檔也不在)→ sha_mismatch", code == "sha_mismatch", str(code))
++    m._evidence_pack_hash = lambda fields: "f" * 64
++    items = m._evidence_pack_items([{"source": "lint:A", "rule": f"R{i}", "file": "x.py", "line": 1} for i in range(3)])
++    ids = [i["id"] for i in items]
++    check("工單 2 三筆撞號 → E…、E…-2、E…-3 不重複", ids == ["E" + "f" * 12, "E" + "f" * 12 + "-2", "E" + "f" * 12 + "-3"], str(ids))
++    try:
++        m._lens_evidence_fail_text("nope")
++        got = "沒丟"
++    except ValueError:
++        got = "ValueError"
++    check("工單 3 沒登記的讀取失敗代碼 → ValueError", got == "ValueError", got)
++    check("工單 3 每個登記的代碼都有原因句", all(m._lens_evidence_fail_text(c).startswith("[證據包] 證據包沒附上:") for c in m._LENS_EVIDENCE_FAIL_CODES), "")
++
++
++def t_evidence_too_long_segment_reason():
++    """[工單 5] 路徑裡有一段超過檔名長度上限(300 字元):--evidence 的讀取原因是 missing(不是 symlink),spec-freeze 的原因句不提符號連結。
++    應抓到的錯:逐段 lstat 把 ENAMETOOLONG 當判不了、被歸成「路徑上有符號連結」。"""
++    m = _lng_module()
++    root, base = _evp_repo()
++    head = _evp_change(root, {_EVP_SRC: "def pay(x):\n    return x + 6\n"})
++    longseg = "a" * 300
++    code, _d = m._lens_evidence_read(root, f"governance/review-reports/{longseg}/r1-evidence.json#{'0' * 64}", f"{base}..{head}")
++    check("工單 5 --evidence 路徑段超長 → missing", code == "missing", str(code))
++    r = subprocess.run([sys.executable, GRAPHCTL, "spec-freeze", f"docs/kg-knowledge/Projects/{longseg}.md"], capture_output=True, text=True,
++                       cwd=str(root))
++    check("工單 5 spec-freeze 計劃路徑段超長 → 失敗、原因句不提符號連結、講不存在", r.returncode != 0 and "符號連結" not in r.stderr
++          and "不存在" in r.stderr, f"rc={r.returncode} {r.stderr[-300:]}")
++
++
++def t_lint_project_stale_lintproj_swept():
++    """[工單 4] 混送訊號可能留下的 lumos-lintproj-* 殘骸由整專案命令下一次開工作樹時清掉:超過一天的被刪、剛建的不動
++    (計劃〈實務隱患〉記成已知殘骸)。應抓到的錯:整專案那一側開工作樹沒帶 sweep_repo(殘骸永遠沒人收)。"""
++    import os as _os
++    import time as _t
++    m = _lng_module()
++    root, _base = _evp_repo()
++    tmpd = Path(tempfile.mkdtemp(prefix="gctl-lintproj-sweep-"))
++    stale, fresh = tmpd / "lumos-lintproj-stale", tmpd / "lumos-lintproj-fresh"
++    stale.mkdir()
++    fresh.mkdir()
++    old = _t.time() - 2 * 86400
++    _os.utime(stale, (old, old))
++    m._lint_project_budget_ok = lambda *a, **k: True
++    m._lint_project_run_one = lambda *a, **k: None
++    saved = tempfile.tempdir
++    tempfile.tempdir = str(tmpd)
++    try:
++        m._lint_project_side(root, "head", "HEAD", [{"dead": False, "sides": {}}], {}, {}, {}, _t.monotonic() + 60)
++    finally:
++        tempfile.tempdir = saved
++    check("工單 4 超過一天的 lumos-lintproj-* 被清掉", not stale.exists(), str(list(tmpd.iterdir())))
++    check("工單 4 剛建的不動", fresh.is_dir(), str(list(tmpd.iterdir())))
++
++
++_SPAWN_MASK_CHILD = r"""
++import importlib.machinery, importlib.util, os, signal, subprocess, sys, tempfile, time
++ld = importlib.machinery.SourceFileLoader("lumos_mask", sys.argv[1])
++m = importlib.util.module_from_spec(importlib.util.spec_from_loader("lumos_mask", ld)); ld.exec_module(m)
++work = sys.argv[2]
++PRINT = "import signal,sys; print(' '.join(sorted(signal.Signals(s).name for s in signal.pthread_sigmask(signal.SIG_BLOCK, []))), file=open(sys.argv[1],'w'))"
++def h(*a): raise KeyboardInterrupt
++for s in (signal.SIGINT, signal.SIGHUP): signal.signal(s, h)
++m._lint_wt_begin(handler=False)
++masked = sorted(signal.Signals(s).name for s in m._lint_spawn_mask()); signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM, signal.SIGINT, signal.SIGHUP})
++a_out, s_out, t_out = os.path.join(work, "argv.txt"), os.path.join(work, "shell.txt"), os.path.join(work, "touched.txt")
++p1 = m._lint_spawn(None, work, out_path=os.path.join(work, "o.txt"), argv=[sys.executable, "-c", PRINT, a_out]); p1.wait()
++import shlex
++p2 = m._lint_spawn(shlex.join([sys.executable, "-c", PRINT, s_out]), work); p2.wait()
++orig = subprocess.Popen
++def P(argv, *a, **k):
++    if argv and argv[0] == "git" and "diff-tree" in argv:
++        argv = [sys.executable, "-c", PRINT, t_out]
++    return orig(argv, *a, **k)
++m.subprocess = subprocess; subprocess.Popen = P
++try:
++    m._ss_touched(work, work, [], time.monotonic() + 30, set())
++finally:
++    subprocess.Popen = orig
++parent = sorted(signal.Signals(s).name for s in signal.pthread_sigmask(signal.SIG_BLOCK, []))
++m._lint_wt_end(handler=False)
++print("MASKED", ",".join(masked))
++for lbl, f in (("ARGV", a_out), ("SHELL", s_out), ("TOUCHED", t_out)):
++    print(lbl, (open(f).read().strip() if os.path.exists(f) else "MISSING").replace(" ", ",") or "-")
++print("PARENT", ",".join(parent) or "-")
++"""
++
++
++def t_lint_spawn_child_mask_clean():
++    """[工單 6] 工作樹模式開檢查工具時,父程序為了登記空窗擋了 SIGTERM、SIGINT、SIGHUP;★子程序在 exec 工具之前要先解除★,
++    工具開出來的遮罩是乾淨的。三條開程序的路(_lint_spawn 參數清單版、shell 版、秘密掃描的 _ss_touched)各開一支印自己遮罩的子程序驗;
++    父程序開完也解除了。應抓到的錯:只在父程序解除(子程序繼承到被擋的三個訊號,靠 SIGINT 收孩子的工具收不掉)。"""
++    import signal as _sig
++    if not hasattr(_sig, "pthread_sigmask"):
++        raise _SrcOnly("這個平台沒有 pthread_sigmask(Windows),子程序遮罩不適用,非失敗")
++    work = tempfile.mkdtemp(prefix="gctl-spawn-mask-")
++    r = subprocess.run([sys.executable, "-c", _SPAWN_MASK_CHILD, str(Path(GRAPHCTL).resolve()), work], capture_output=True, text=True,
++                       timeout=120, cwd=work)
++    res = dict(ln.split(" ", 1) for ln in r.stdout.splitlines() if " " in ln)
++    check("★前置★ 工單 6 父程序開程序時擋了 SIGHUP、SIGINT、SIGTERM", set(res.get("MASKED", "").split(",")) >= {"SIGHUP", "SIGINT", "SIGTERM"},
++          r.stdout[-400:] + r.stderr[-400:])
++    for lbl in ("ARGV", "SHELL", "TOUCHED"):
++        got = res.get(lbl, "MISSING")
++        check(f"工單 6 {lbl}:子程序開出來時 SIGTERM、SIGINT、SIGHUP 都沒被擋", got != "MISSING"
++              and not ({"SIGTERM", "SIGINT", "SIGHUP"} & set(got.split(","))), f"{lbl}={got} {r.stderr[-300:]}")
++    check("工單 6 父程序開完也解除了", not ({"SIGTERM", "SIGINT", "SIGHUP"} & set(res.get("PARENT", "MISSING").split(","))), str(res))
++
++
++def t_evidence_marker_paste_same():
++    """[工單 7] 證據包標記行的貼法三處一致:審查派工範本、命令速查、代碼審說明都寫「印的 `LUMOS-EVIDENCE:` 那一行原樣貼」;
++    照範本把 evidence-pack 印的整行貼進佔位,派工掛鉤收到的值就是 <路徑>#<sha256>(不會變成 LUMOS-EVIDENCE: 開頭)。
++    應抓到的錯:範本那行開頭自帶 LUMOS-EVIDENCE:、又要人貼冒號後的值,照另外兩處整行貼會疊成兩層。"""
++    import json as _j
++    import re as _re
++    _need_src("skills/lumos-design-loop/templates.md", "skills/lumos-code-loop/SKILL.md", "skills/lumos-project-notes/commands/06-代碼審與推送.md")
++    sk = Path(GRAPHCTL).resolve().parent.parent / "skills"
++    phrase = "印的 `LUMOS-EVIDENCE:` 那一行原樣貼"
++    tpl = (sk / "lumos-design-loop" / "templates.md").read_text(encoding="utf-8")
++    for rel in ("lumos-design-loop/templates.md", "lumos-code-loop/SKILL.md", "lumos-project-notes/commands/06-代碼審與推送.md"):
++        txt = (sk / rel).read_text(encoding="utf-8")
++        check(f"工單 7 {rel} 有「{phrase}」", phrase in txt, "")
++    line = next((ln for ln in tpl.splitlines() if phrase in ln), "")
++    sha = "cd" * 32
++    printed = f"LUMOS-EVIDENCE: governance/review-reports/x/r1-evidence.json#{sha}"
++    pasted = _re.sub(r"\{[^{}]*\}", lambda _m: printed, line, count=1)
++    hm = _load_hook_mod("dlens_evp_paste", "dispatch-lens-hook.py")
++    seen = []
++    _evp_hook_fire(hm, f"審查。\nLUMOS-IMPACT: main..HEAD\n{pasted}\n",
++                   _evp_fake_lumos(seen, lambda argv: (0, _j.dumps({"text": "G", "shown": 1, "pinned": 1}), "")))
++    ev = [a for a in (seen[0] if seen else []) if a.startswith("--evidence")]
++    check("工單 7 照範本整行貼進佔位 → 掛鉤傳 --evidence=<路徑>#<sha256>", ev == [f"--evidence=governance/review-reports/x/r1-evidence.json#{sha}"],
++          f"pasted={pasted!r} ev={ev}")
++
++
++def t_evidence_gate_reads_fork_point():
++    """[工單 8] evidence_pack.gate 讀派工範圍起點(分岔點)那一版的設定:被審分支提交 off、工作樹也改 off → 照附證據包段;
++    分岔點那一版是 off → 不附。應抓到的錯:讀工作樹或 head 那一版的設定(被審分支自己關掉證據包)。"""
++    import json as _j
++    m = _lng_module()
++    root, base = _evp_repo()
++    _nh_file(root, ".lumos/config.json", _j.dumps({"evidence_pack": {"gate": "off"}}))
++    head = _evp_change(root, {_EVP_SRC: "def pay(x):\n    return x + 7\n"})
++    rng = f"{base}..{head}"
++    val = _evp_write_pack(root, m._evidence_pack_build(base, head, [{"source": "pitfalls", "state": "checked", "detail": ""}],
++                                                       [{"source": "pitfalls", "rule": "資源", "file": _EVP_SRC, "line": 2}]))
++    r, d = _evp_lens(root, rng, "--json", f"--evidence={val}")
++    check("工單 8 被審分支(head 與工作樹)改成 off → 照附證據包段", "[證據包]" in (d.get("evidence_text") or ""), str(d)[:300])
++    check("工單 8 _evidence_pack_config 讀 head 那一版是 off、讀 base 那一版是 on",
++          m._evidence_pack_config(root, head)["mode"] == "off" and m._evidence_pack_config(root, base)["mode"] == "on", "")
++    head2 = _evp_change(root, {_EVP_SRC: "def pay(x):\n    return x + 8\n"})
++    val2 = _evp_write_pack(root, m._evidence_pack_build(head, head2, [{"source": "pitfalls", "state": "checked", "detail": ""}], []),
++                           rel="governance/review-reports/證據迴圈/r2-evidence.json")
++    r, d = _evp_lens(root, f"{head}..{head2}", "--json", f"--evidence={val2}")
++    check("工單 8 ★對照★ 分岔點那一版就是 off → 不附證據包段", not d.get("evidence_text") and "證據包" not in r.stdout, str(d)[:300])
+ 
+ 
+ def t_csharp_lab_fixes2_merge_msg():
+     """[C# 實驗小修第二批 21] C# 的 choice-kill 從來不合併(合併快篩只認 Gradle 單元測試任務),原本只印「指令形狀不支援」,
+     讓人以為改 run_cmd 就能合併。C# 平台(profile_name csharp-xunit)那行照舊是 `⚠ <平台>:這次不合併(指令形狀不支援),照逐支跑`,
+     後面接一句講明只認 Gradle、改 run_cmd 也不會合併;mg.plats 的原因字串不變(固定字串清單,選擇點變異加速第二段 S10)。
+     非 C# 的同一種情形(kotlin-junit 平台寫 python 指令)照舊只印原句。
+     應抓到的錯:C# 沒加那句、加到非 C# 平台、改了 mg.plats 的原因字串。"""
+     import contextlib
+     import io
