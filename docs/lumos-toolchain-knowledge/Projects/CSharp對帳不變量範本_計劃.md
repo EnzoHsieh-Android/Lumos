@@ -103,7 +103,7 @@ REVISIT:2027-02-28 數兩題在接入專案的觸發與表態分布(satisfied、
    - 圍欄抽取用既有的 `_csperf_fences`(它認得未閉合的圍欄);跑 dotnet 測試用既有的 `_arch_tpl_cs_dotnet_test`,加兩個參數:專案檔路徑(預設是現在寫死的架構測試專案檔)、額外環境變數(預設不加);`--no-build` 走它既有的 `extra` 參數。預設值就是現在的行為,既有呼叫端與架構那支的子程序環境都不變;docstring 改成不限架構專用。
    - 既有輔助取失敗名已經取最後一段再切編號(`Recon.Tests.LedgerProperties.L04_…` 取得到 `L04`),不改。這支呼叫時從額外環境變數傳 `DOTNET_CLI_UI_LANGUAGE=en`:中文介面下失敗行印「失敗」不是 `Failed`,既有正則抓不到。
    - 新增一個小輔助負責還原與建置兩步(`dotnet restore`,再 `dotnet build --no-restore`),回「成功」「還原失敗」「編譯失敗」三種;任一步逾時或找不到 dotnet 算那一步失敗。
-   - 從 T4 抽出三個圍欄:①的套件行原樣放進夾具的測試專案檔;③原樣寫成 `ReconProperties.cs`;②不用,改用夾具自己的 `UnderTest.cs`(指到夾具帳本與對帳器,`Tolerance` 設 0.05 讓容差那條路有被走到)。夾具專案檔設 `<ImplicitUsings>disable</ImplicitUsings>`、`<Nullable>disable</Nullable>`、`<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`,證明 ③ 不靠專案的隱式 using 與 nullable 設定也編得過。
+   - 從 T4 的三個圍欄裡抽出①與③兩個:①的套件行原樣放進夾具的測試專案檔;③原樣寫成 `ReconProperties.cs`;②不抽,改用夾具自己的 `UnderTest.cs`(指到夾具帳本與對帳器,`Tolerance` 設 0.05 讓容差那條路有被走到)。夾具專案檔設 `<ImplicitUsings>disable</ImplicitUsings>`、`<Nullable>disable</Nullable>`、`<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`,證明 ③ 不靠專案的隱式 using 與 nullable 設定也編得過。
    - 夾具帳本與對帳器(寫在測試總檔裡的 C# 字串)是正確寫法,讀 `RECON_BUG` 換成十二種錯法之一:`noop`、`dropleg`、`resend`、`edit`、`halfrev`、`round`、`double`、`dropTheirs`、`rerun`、`swapkind`、`swapside`、`notol`(各是什麼見〈預期值表〉)。
    - 先用上面的小輔助還原與建置一次,再用 `dotnet test --no-build` 跑正確版與十二種錯法,每種核對「紅了哪幾條」跟〈預期值表〉完全相同(不是只看有沒有紅)。某一種跑出來過數是空的而且沒抓到任何紅的名稱(逾時、測試主機崩潰),算「跑不起來」、判紅,不拿去跟預期值表比。
    - 設了環境變數卻找不到 dotnet、還原失敗或編譯失敗,一律算紅,跟 `LUMOS_ARCH_DOTNET` 那支一致;訊息分開寫「還原失敗(多半是離線或 NuGet 連不上)」與「編譯失敗」,讓人知道不是範本錯。
