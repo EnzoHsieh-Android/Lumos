@@ -44604,6 +44604,15 @@ _EXTCODE_Q = ("外部回應碼:這次改動拿外部系統(金流、第三方 AP
               "特別確認『流程結束』這類碼是不是真的等於業務成功。")
 _EXTCODE_STACKS = ("kt", "cs", "vue", "react", "swift", "node", "py", "java", "dart")   # sql 不呼叫外部 API,不加
 
+# C# 多步驟流程(Saga/補償/編排)的觸發字:cs-compensate、cs-comprerun、cs-timeoutdone 三題共用(Projects/CSharp流程證據門檻_計劃 範圍 1)。
+# Saga 不加字邊界:AddSagaStateMachine 只改註冊也要亮。
+_CS_FLOW_WHEN = ("MassTransitStateMachine", "Automatonymous", "Saga", "RoutingSlip", "Compensat",
+                 "TaskOrchestrator", "OrchestrationTrigger", "DurableTask")
+# 外呼與訊息重試設定:對方可能已做完又被重做的來源(對沖重送、EF Core 提交結果不明整筆重跑、訊息重試重跑處理器)
+_CS_RETRY_WHEN = ("AddStandardResilienceHandler", "AddResilienceHandler", "AddStandardHedgingHandler", "AddHedging",
+                  r"\.AddRetry\(", r"\.Retry\(", "WaitAndRetry", "RetryAsync", "RetryForever", "MaxRetryAttempts",
+                  "DisableForUnsafeHttpMethods", "EnableRetryOnFailure", "UseMessageRetry")
+
 
 _STACK_QUESTION_SPECS = {
     "kt": [
@@ -44649,6 +44658,27 @@ _STACK_QUESTION_SPECS = {
          "when": ['IEnumerable<', '\\.Select\\(', '\\.Where\\(', 'foreach\\s*\\(', '\\.Count\\(\\)\\s*[><=]', '\\.ToArray\\(\\)\\.', '\\.ElementAt\\(']},
         {"id": "cs-connection", "q": '連線生命週期:SqlConnection 有沒有 using 包好(漏包=池名額洩漏→TimeoutException,CA2000 預設關、機器沒在抓)?迴圈內反覆開連線?交易入口 open 後、建交易前例外,連線收得回嗎?',
          "when": ['SqlConnection', 'DbConnection', 'IDbConnection', 'OpenAsync', 'BeginTransaction', 'using\\s*\\(', 'new SqlConnection\\(', '[Cc]onn\\w*\\.Open\\(\\)', '[Cc]onn\\w*\\.Close\\(\\)', 'OleDbConnection', 'OdbcConnection']},
+        # 流程證據四題(Projects/CSharp流程證據門檻_計劃):只看形狀、證據只收測試(test_evidence_only:指到程式行只證明寫了)
+        {"id": "cs-dedupe", "shape_only": True, "test_evidence_only": True,
+         "q": '收訊息的處理:同一則訊息重送時,業務副作用只發生一次嗎?測試要涵蓋三種重送:依序送兩次;兩份同時處理(鎖過期重投時前一份還在跑);處理到一半失敗後重投,不漏做也不多做。'
+              '去重標記要跟業務寫入在同一個交易、靠唯一鍵擋第二份,擋下的那一份要被當成重複確認掉(不丟例外、不進重試或死信)(型錄 D-11)。'
+              '同時處理那種要用能真的開兩條連線、會擋唯一鍵的資料庫測(EF Core InMemory、單一共用連線的 SQLite in-memory 都不算),做不到的答 todo 附 Issue。'
+              '三種通常是幾支測試:證據填最直接的一支(test:<名>),其餘寫進 reason。要真中介軟體才測得到的答 todo 附 Issue。',
+         "when": ['IConsumer\\s*<', 'ConsumeContext\\s*<', 'AddConsumer', 'IHandleMessages\\s*<', 'ICapSubscribe', '\\[CapSubscribe',
+                  '\\bWolverine\\b', '(?:Add|Use)Wolverine', 'ServiceBusProcessor', 'ServiceBusReceiver', 'ProcessMessageAsync',
+                  'ServiceBusTrigger', 'RabbitMQTrigger', 'KafkaTrigger', 'EventHubTrigger', 'QueueTrigger', 'EventProcessorClient',
+                  'BasicConsume', 'EventingBasicConsumer', 'ConsumerBuilder\\s*<', 'IIntegrationEventHandler\\s*<', 'Paramore\\.Brighter']},
+        {"id": "cs-compensate", "shape_only": True, "test_evidence_only": True,
+         "q": '多步驟流程:每一步各失敗一次,已完成的步驟都正確補償嗎?流程收到重複或亂序的事件、或兩個事件同時打到同一個流程實例時,狀態不會走錯或被後寫蓋掉嗎?'
+              '附一支測試(test:<名>)(型錄 D-3)。要真中介軟體或真資料庫才測得到的答 todo 附 Issue。',
+         "when": list(_CS_FLOW_WHEN)},
+        {"id": "cs-comprerun", "shape_only": True, "test_evidence_only": True,
+         "q": '補償重跑一次(含補償做到一半中斷後續做、補償已啟動時原步驟才遲到成功),結果跟只跑一次一樣嗎?附一支測試(test:<名>)(型錄 D-3)。要真中介軟體才測得到的答 todo 附 Issue。',
+         "when": list(_CS_FLOW_WHEN)},
+        {"id": "cs-timeoutdone", "shape_only": True, "test_evidence_only": True,
+         "q": '對方可能已經做完、這邊卻再做一次:外呼逾時後的重試或補償、並行對沖(hedging)重送的慢請求、資料庫提交結果不明時的整筆重跑、訊息重試重跑處理器——'
+              '這些情況下不會重做一次嗎?不冪等的呼叫沒有被自動重試嗎?附一支測試(test:<名>)(型錄 D-14)。要真外部服務才測得到的答 todo 附 Issue。',
+         "when": list(_CS_FLOW_WHEN) + list(_CS_RETRY_WHEN)},
     ],
     "vue": [
         {"id": "vue-parallel", "q": '互不依賴的 await 有沒有 Promise.all 並行?這個互動會不會卡主線程(INP>200ms)?',
@@ -86590,15 +86620,32 @@ def _dispositions_split_test(ev, platforms, default_platform):
 _DISP_TYPE_NAMES = {list: "清單", tuple: "清單", dict: "物件", int: "數字", float: "數字", bool: "真假值"}
 
 
-def _disp_type_err(ent, key, what="evidence"):
+def _disp_type_err(ent, key, what="evidence", fmt=None):
     """表態欄位有給、不是 None、又不是字串 → 型別錯的那句話;否則 None(記帳與迴圈工具小修_計劃 第 4 節)。
-    含 []、{}、0——原本被 `or ""` 當成「沒附」或被 str() 轉成「[…]」再切 path:line,訊息看不出是型別錯。寫側讀側共用。"""
+    含 []、{}、0——原本被 `or ""` 當成「沒附」或被 str() 轉成「[…]」再切 path:line,訊息看不出是型別錯。寫側讀側共用。
+    fmt=None 用 _DISP_EVIDENCE_FMT(常數定義在本函式之後,預設值不能直接寫它)。"""
     if key not in ent:
         return None
-    return _disp_value_type_err(ent[key], what)
+    return _disp_value_type_err(ent[key], what, fmt=fmt or _DISP_EVIDENCE_FMT)
 
 
 _DISP_EVIDENCE_FMT = ("path:line 或 test:<名>", ";多個證據挑最直接的一個,其餘寫進 reason")
+# 帶 test_evidence_only 的題(Projects/CSharp流程證據門檻_計劃 範圍 2):提示句照題講只收測試
+_DISP_TEST_EVIDENCE_FMT = ("test:<名>", ";這題只收測試,多支測試挑最直接的一支,其餘寫進 reason")
+_DISP_TEST_ONLY_MSG = "這題要指到一支測試(test:<名>);指到程式行只證明寫了,證明不了重送、失敗、逾時時的行為"
+
+
+def _disp_evidence_fmt(spec):
+    """這題的證據格式說明:帶 test_evidence_only 的題回 _DISP_TEST_EVIDENCE_FMT,其餘 None(用預設)。"""
+    return _DISP_TEST_EVIDENCE_FMT if (spec or {}).get("test_evidence_only") else None
+
+
+def _disp_test_only_err(spec, ev):
+    """這題帶 test_evidence_only、證據是非空字串卻不是 test: 開頭 → 錯誤句;其餘(含非字串、null、空字串)回 None。
+    寫側與讀側共用;只在形狀函式回空之後呼叫,同一題不出兩句錯。test: 前綴照既有寫法分大小寫比。"""
+    if not (spec or {}).get("test_evidence_only") or not isinstance(ev, str) or not ev:
+        return None
+    return None if ev.startswith("test:") else _DISP_TEST_ONLY_MSG
 
 
 def _disp_value_type_err(v, what, fmt=_DISP_EVIDENCE_FMT, none_ok=True):
@@ -86610,14 +86657,15 @@ def _disp_value_type_err(v, what, fmt=_DISP_EVIDENCE_FMT, none_ok=True):
     return f"{what} 要是一個字串({fmt[0]}),你給的是{tn}{fmt[1]}"
 
 
-def _disp_satisfied_shape(ent, platforms, default_platform):
-    """satisfied 表態的頂層 evidence 形狀 → [錯誤句…](從 _dispositions_validate 抽出來,行為不變)。"""
-    _te = _disp_type_err(ent, "evidence")
+def _disp_satisfied_shape(ent, platforms, default_platform, fmt=None):
+    """satisfied 表態的頂層 evidence 形狀 → [錯誤句…](從 _dispositions_validate 抽出來,行為不變)。fmt=None 用 _DISP_EVIDENCE_FMT。"""
+    fmt = fmt or _DISP_EVIDENCE_FMT
+    _te = _disp_type_err(ent, "evidence", fmt=fmt)
     if _te:
         return [_te]
     ev = str(ent.get("evidence") or "")
     if not ev:
-        return ["satisfied 要附 evidence(path:line 或 test:<名>)"]
+        return [f"satisfied 要附 evidence({fmt[0]})"]
     if ev.startswith("test:"):
         ok, why = _dispositions_split_test(ev, platforms or {}, default_platform)
         return [why] if ok is None else []
@@ -86644,8 +86692,11 @@ def _dispositions_validate(d, platforms=None, default_platform=None, kt_spec_rul
             errs.append(f"{qid}:status={st!r} 不合法(只認小寫 satisfied/na/todo/tension)"); continue
         if not str(ent.get("question") or "").strip():
             errs.append(f"{qid}:question 空(樣板會帶原文,別刪)")
+        _fmt = _disp_evidence_fmt(spec)
         if st == "satisfied":
-            errs.extend(f"{qid}:{e}" for e in _disp_satisfied_shape(ent, platforms, default_platform))
+            _sh = _disp_satisfied_shape(ent, platforms, default_platform, fmt=_fmt)
+            _to = None if _sh else _disp_test_only_err(spec, ent.get("evidence"))
+            errs.extend(f"{qid}:{e}" for e in (_sh or ([_to] if _to else [])))
         if st == "na" and not ent.get("auto") and not _dispositions_reason_ok(ent.get("reason")):
             errs.append(f"{qid}:na 的 reason 太短(去空白標點後 CJK ≥10 字或總長 ≥25 字)")
         if st == "todo":
@@ -86654,7 +86705,9 @@ def _dispositions_validate(d, platforms=None, default_platform=None, kt_spec_rul
             if not _dispositions_reason_ok(ent.get("reason")):
                 errs.append(f"{qid}:todo 的 reason 太短(同 na 門檻)")
         if st == "tension":
-            errs.extend(f"{qid}:{e}" for e in _dispositions_tension_shape(ent, platforms, default_platform))
+            _sh = _dispositions_tension_shape(ent, platforms, default_platform, fmt=_fmt)
+            _to = None if (_sh or ent.get("chosen") != "suggested") else _disp_test_only_err(spec, ent.get("evidence"))
+            errs.extend(f"{qid}:{e}" for e in (_sh or ([_to] if _to else [])))
     return errs
 
 
@@ -86903,7 +86956,14 @@ def _kt_sit_check(ent, segs, table=None, waived=frozenset(), deadline=None, remi
     return probs
 
 
-def _dispositions_tension_shape(ent, platforms=None, default_platform=None, check_evidence=True):
+def _disp_suggested_missing(fmt=None):
+    """tension 選 suggested 卻沒附 evidence 的那句:預設逐字照舊;帶 test_evidence_only 的題用 fmt[0] 組句。"""
+    if fmt is None:
+        return "chosen=suggested 要附 evidence(這次改動裡採新做法的那一行 path:line,或 test:<名>)"
+    return f"chosen=suggested 要附 evidence({fmt[0]})"
+
+
+def _dispositions_tension_shape(ent, platforms=None, default_platform=None, check_evidence=True, fmt=None):
     """tension 表態的形狀(寫側與讀側共用同一份規則;讀側對治理帳重建來的紀錄不信形狀,所以再驗一次):
     chosen 小寫二值;existing 1–20 項 path:line、每項 ≤300 字;hazard/suggestion 過 na 門檻且 ≤2000 字;
     chosen=suggested 要附 evidence(規則同 satisfied:path:line 或 test:)。回 [錯誤句…],空=合法;只驗形狀,存在性由讀側對 git 樹驗。"""
@@ -86935,13 +86995,14 @@ def _dispositions_tension_shape(ent, platforms=None, default_platform=None, chec
             errs.append(f"tension 的 {fld} 缺或太短(去空白標點後 CJK ≥10 字或總長 ≥25 字)")
         elif len(str(txt)) > _DISP_TEXT_MAX:
             errs.append(f"tension 的 {fld} 超過 {_DISP_TEXT_MAX} 字")
-    _te = _disp_type_err(ent, "evidence") if ch == "suggested" else None
+    # fmt=None:預設提示句逐字照舊;帶 test_evidence_only 的題傳 _DISP_TEST_EVIDENCE_FMT(Projects/CSharp流程證據門檻_計劃 範圍 2)
+    _te = _disp_type_err(ent, "evidence", fmt=fmt) if ch == "suggested" else None
     if _te:
         errs.append(_te)
     elif ch == "suggested":
         ev = str(ent.get("evidence") or "")
         if not ev:
-            errs.append("chosen=suggested 要附 evidence(這次改動裡採新做法的那一行 path:line,或 test:<名>)")
+            errs.append(_disp_suggested_missing(fmt))
         elif not check_evidence:
             pass   # 讀側:evidence 的切分與存在性交給跟 satisfied 同一條 _ev(有平台索引),這裡只驗有沒有附
         elif ev.startswith("test:"):
@@ -96529,19 +96590,27 @@ def _dispositions_verdict(repo_root, pf_data, marker_sha, marker_branch, at_sha,
             """設定檔壞掉那幾條 why 本身就是「無法驗證…」,不再外包「對不上」(code-loop r1 單reviewer R1:包了會變雙重否定)。"""
             return f"{qid} {why2}" if why2.startswith("無法驗證") else f"{qid} {prefix}:{why2}"
 
+        _spec = _stack_spec_by_id(qid)[1]
+        _fmt = _disp_evidence_fmt(_spec)
         if st == "satisfied":
-            _te = _disp_type_err(ent, "evidence")   # 讀側:治理帳重建的紀錄不信形狀(記帳與迴圈工具小修_計劃 第 4 節)
+            _te = _disp_type_err(ent, "evidence", fmt=_fmt)   # 讀側:治理帳重建的紀錄不信形狀(記帳與迴圈工具小修_計劃 第 4 節)
             if _te:
                 return f"{qid} {_te}"
+            _to = _disp_test_only_err(_spec, ent.get("evidence"))   # 讀側不信寫側(CSharp流程證據門檻_計劃 範圍 2)
+            if _to:
+                return f"{qid} {_to}"
             ok2, why2 = _ev(str(ent.get("evidence") or ""))
             if ok2:
                 _backing_warn(qid, ent)
             return None if ok2 else _ev_msg("證據對不上", why2)
         if st == "tension":
             # 形狀再驗一次(治理帳重建來的紀錄不信形狀;缺欄 → 該題無法驗證,不炸整份),再對樹驗每個 existing
-            shape = _dispositions_tension_shape(ent, check_evidence=False)
+            shape = _dispositions_tension_shape(ent, check_evidence=False, fmt=_fmt)
             if shape:
                 return f"{qid} tension 形狀不對:{shape[0]}"
+            _to = _disp_test_only_err(_spec, ent.get("evidence")) if ent.get("chosen") == "suggested" else None
+            if _to:
+                return f"{qid} {_to}"
             paths = []
             for item in ent["existing"]:
                 s = str(item)
@@ -97862,7 +97931,7 @@ def _cmd_codeloop_dispositions(repo_root, branch, head_sha, ts, disp_file):
             print(f"  - {e}", file=sys.stderr)
         if len(errs) > 10:
             print(f"  …另有 {len(errs) - 10} 處", file=sys.stderr)
-        print("  規則:status 只認小寫 satisfied/na/todo/tension;satisfied 附 evidence(path:line 或 test:<名>);na/todo 附理由(去空白標點後 CJK ≥10 字或總長 ≥25 字);todo 附 issue(Issues/<名>);"
+        print("  規則:status 只認小寫 satisfied/na/todo/tension;satisfied 附 evidence(path:line 或 test:<名>;帶 test_evidence_only 的題只收 test:);na/todo 附理由(去空白標點後 CJK ≥10 字或總長 ≥25 字);todo 附 issue(Issues/<名>);"
               f"tension 附 chosen(existing|suggested)、existing(既有寫法 path:line 清單,1–{_DISP_EXISTING_MAX} 項)、hazard、suggestion(同理由門檻,各 ≤{_DISP_TEXT_MAX} 字),選 suggested 再附 evidence", file=sys.stderr)
         return 2
     why_cf = _disp_carried_from_apply(repo_root, branch, data)
