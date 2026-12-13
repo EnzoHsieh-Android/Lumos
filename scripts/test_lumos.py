@@ -116633,6 +116633,63 @@ def t_run_cmd_windows_quoting():
         m._IS_WIN = old
 
 
+def t_run_cmd_method_inside_template_quotes():
+    """{method} 在樣板裡已經包在引號中(init 骨架 `--tests '*{method}'`)時,測試名照那層引號的規矩跳脫、不再另包一層:
+    殼層切出來的那一個參數要剛好是 `*<名字>`。含空白的 Kotlin 反引號測試名在真實專案很常見(2026-12-13 CompassKiosk 試用)。
+    應抓到的錯:照舊一律 shlex.quote → 單引號互相抵消、名字落在引號外被拆成好幾段 → ①紅;單引號裡沒處理名字自帶的單引號 → ②紅;
+    雙引號裡沒跳脫 $ ` \\ " → ③紅;樣板沒包引號時改壞成不加引號 → ④紅;合併指令那條路沒跟上 → ⑤紅。"""
+    import shlex as _sh
+    m = _load_lumos_inproc()
+    old = m._IS_WIN
+    try:
+        m._IS_WIN = False
+        names = ["兩項都有就組成 base 加店號參數", "it's ok", 'a $HOME `x` "q" \\ b', "t_plain"]
+        def arg_after_tests(cmd):
+            # 判準用真的 /bin/sh 切參數(shlex 在雙引號裡不照殼層處理 \$ 這類跳脫),印成 NUL 分隔
+            pre = "./gradlew :app:testDebugUnitTest"
+            assert cmd.startswith(pre), cmd
+            out = subprocess.run(["/bin/sh", "-c", "printf '%s\\0'" + cmd[len(pre):]], capture_output=True).stdout
+            parts = out.decode("utf-8").split("\0")[:-1]
+            i = parts.index("--tests")
+            return parts[i + 1:]
+        for nm in names:
+            got = m._run_cmd_expand("./gradlew :app:testDebugUnitTest --tests '*{method}'", nm)
+            check(f"①②單引號樣板 {nm!r} 切成一個參數", arg_after_tests(got) == ["*" + nm], got)
+            got = m._run_cmd_expand('./gradlew :app:testDebugUnitTest --tests "*{method}"', nm)
+            check(f"③雙引號樣板 {nm!r} 切成一個參數", arg_after_tests(got) == ["*" + nm], got)
+            got = m._run_cmd_expand("./gradlew :app:testDebugUnitTest --tests {method}", nm)
+            check(f"④沒包引號的樣板 {nm!r} 切成一個參數", arg_after_tests(got) == [nm], got)
+            got = m._run_cmd_expand("./gradlew :app:testDebugUnitTest --tests '*'{method}", nm)
+            check(f"④星號自己包引號的樣板 {nm!r} 切成一個參數", arg_after_tests(got) == ["*" + nm], got)
+        check("既有字面:沒空白的識別字名照舊", m._run_cmd_expand("x --tests '*{method}'", "aCase") == "x --tests '*aCase'", "")
+        for tpl, nm, want in [("printf '%s\\0' \\{method}", "a b", "\\a b"), ("printf '%s\\0' \"\\{method}\"", '"|', '\\"|'),
+                              ("printf '%s\\0' '\\{method}'", "a b", "\\a b"),
+                              ("printf '%s\\0' \\' '*{method}'", "a b", None), ("printf '%s\\0' \\\" \"*{method}\"", "a b", None)]:
+            got = m._run_cmd_expand(tpl, nm)
+            out = subprocess.run(["/bin/sh", "-c", got], capture_output=True, text=True)
+            args = out.stdout.split("\0")[:-1]
+            exp = [want] if want is not None else [tpl.split()[2][1], "*" + nm]
+            check(f"⑥反斜線緊接佔位符當字面反斜線、反斜線跳脫引號不改引號狀態:{tpl} / {nm!r}", args == exp, got + " → " + repr(out.stdout) + out.stderr[-120:])
+        _exe = m.sys.executable
+        try:
+            m.sys.executable = "/opt/my py/python3"
+            got = m._run_cmd_expand("printf '%s\\0' '{python}' \"{python}\" {python}", None)
+        finally:
+            m.sys.executable = _exe
+        out = subprocess.run(["/bin/sh", "-c", got], capture_output=True, text=True)
+        check("⑦{python} 在樣板引號裡也照引號狀態跳脫:含空白的路徑三種寫法都是一個參數",
+              out.stdout.split("\0")[:-1] == ["/opt/my py/python3"] * 3, got + " → " + repr(out.stdout))
+        tmpl = "./gradlew :app:testDebugUnitTest --tests '*{method}'"
+        shape = m._choice_merge_shape(tmpl)
+        check("⑤合併指令認得樣板", shape is not None, repr(shape))
+        if shape is not None:
+            got = m._choice_merge_cmd(tmpl, shape, ["b 兩項", "a it's"], "ident")
+            parts = _sh.split(got)
+            check("⑤合併指令每支名字各是一個參數", [parts[i + 1] for i, p in enumerate(parts) if p == "--tests"] == ["*a it's", "*b 兩項"], got)
+    finally:
+        m._IS_WIN = old
+
+
 def t_comment_strip_multiline_memory():
     """[S81] 多行字串分支不推重複狀態:8MB 的三個雙引號字串裡塞滿孤立雙引號(內嵌 JSON)、C# 逐字字串塞滿兩個雙引號、
     Dart 三個單引號塞滿孤立單引號,各自額外記憶體 < 100MB(群組加星號的寫法要 350MB 以上)。Windows 沒有 resource,不量。

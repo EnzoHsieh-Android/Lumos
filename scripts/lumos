@@ -29951,25 +29951,84 @@ def _name_filter_escape(name, name_filter):
 
 def _cmd_arg_quote(x):
     """一個字串加成殼層參數的引號:Windows 用 subprocess.list2cmdline(cmd.exe 不認單引號,有空白才包雙引號),其餘用 shlex.quote。
-    _run_cmd_expand 的 {python}、{method} 與合併指令的 --init-script 共用這一支(代碼審 code-選擇點變異加速第四段 r1 架構對齊)。"""
+    Windows 上 _run_cmd_expand 的 {python}、{method} 與合併指令的 --init-script 共用這一支(POSIX 上前兩者改照引號狀態跳脫)(代碼審 code-選擇點變異加速第四段 r1 架構對齊)。"""
     import shlex as _shlex
     import subprocess as _sp
     return _sp.list2cmdline([x]) if _IS_WIN else _shlex.quote(x)
 
 
 def _run_cmd_expand(run_cmd, method=None, name_filter="ident"):
-    """測試指令的佔位符換成實際值 → 字串。{python} = 執行中的這支 lumos 用的直譯器(依平台加引號,路徑含空白照樣可執行);
-    {method} = 測試名(照舊用 shell 引號)。讀 run_cmd 的三處(guard kill、合約測試閘本體、過濾探針)都經這一支
-    ——原本三處各自代換 {method},新佔位符漏補一處就會把字面 {python} 交給 shell(Projects/最低Python版本改3.14_計劃 做法第 6 點)。"""
+    """測試指令的佔位符換成實際值 → 字串。{python} = 執行中的這支 lumos 用的直譯器,{method} = 測試名。讀 run_cmd 的各處
+    (guard kill、合約測試閘本體、過濾探針、選擇點逐支與合併指令)都經這一支——原本三處各自代換 {method},新佔位符漏補一處
+    就會把字面 {python} 交給 shell(Projects/最低Python版本改3.14_計劃 做法第 6 點)。
+    引號規則(跑測試指令佔位符的唯一規則,代碼審 code-測試名空白引號 r3):
+    - POSIX:照佔位符在樣板裡的引號狀態跳脫(_posix_fill_in_quote_context)。不學 lint 指令 {LINT_FILES_CSV} 那套
+      「一律 shlex 引號、被引號單獨包住就警告」(_lint_csv_quoted_alone):init 骨架已把 `--tests '*{method}'` 發到各消費專案,
+      萬用前綴 * 必須跟名字在同一個詞裡,一律引號只會讓那些設定照樣拆開;lint 的佔位符是一串檔案、本來就不該放進引號。
+    - Windows:cmd.exe 不認單引號,沒有引號狀態可照,照舊整串換成 _cmd_arg_quote(list2cmdline),名稱已先擋掉 cmd.exe 特殊字元。
+    - 工具自己接在樣板外面的參數(合併指令的 --init-script、覆蓋分析的 -PlumosCov…)不在使用者樣板的引號裡,照舊用 _cmd_arg_quote。"""
     cmd = str(run_cmd)
     if "{python}" in cmd:
         exe = sys.executable or "python3"
-        cmd = cmd.replace("{python}", _cmd_arg_quote(exe))
+        if _IS_WIN:
+            cmd = cmd.replace("{python}", _cmd_arg_quote(exe))
+        else:
+            # 樣板寫 '{python}' 時再包一層引號會互相抵消、路徑空白把指令拆開(代碼審 code-測試名空白引號 r1)
+            cmd = _posix_fill_in_quote_context(cmd, "{python}", exe)
     if method is not None and "{method}" in cmd:
         esc = _name_filter_escape(method, name_filter)
-        # Windows 的 cmd.exe 不認單引號:跟 {python} 同一套 list2cmdline(有空白才包雙引號;名稱已擋掉 cmd.exe 特殊字元,代碼審 r3 邊界席)
-        cmd = cmd.replace("{method}", _cmd_arg_quote(esc))
+        if _IS_WIN:
+            # Windows 的 cmd.exe 不認單引號:跟 {python} 同一套 list2cmdline(有空白才包雙引號;名稱已擋掉 cmd.exe 特殊字元,代碼審 r3 邊界席)
+            cmd = cmd.replace("{method}", _cmd_arg_quote(esc))
+        else:
+            cmd = _posix_fill_in_quote_context(cmd, "{method}", esc)
     return cmd
+
+
+def _posix_fill_in_quote_context(cmd, token, value):
+    """把 cmd 裡每個 token 換成 value,照 token 在 POSIX 殼層的引號狀態跳脫:在單引號裡 → 名字自帶的 ' 寫成 '\\'';
+    在雙引號裡 → \\ " $ ` 前加反斜線;都不在 → shlex.quote。
+    樣板裡單引號外的反斜線緊接 token 時,當成字面反斜線(輸出 \\\\)再代換——直接接上去會吃掉值開頭的引號(代碼審 r2);
+    單引號內的反斜線本來就是字面,不特別處理。
+    為什麼:init 骨架寫 `--tests '*{method}'`,{method} 已經在單引號裡,再包一層 shlex 引號會互相抵消、名字落在引號外;
+    含空白的 Kotlin 反引號測試名就被殼層拆成好幾段,篩選失效、基準判不綠,那支測試在殺傷力與選擇點裡整個不算(2026-12-13 真實專案試用)。
+    沒空白、沒特殊字元的名字結果跟原本逐字相同。"""
+    out, i, n = [], 0, len(cmd)
+    state = None          # None / "'" / '"'
+    while i < n:
+        if cmd.startswith(token, i):
+            out.append(_shell_escape_for_quote_state(value, state))
+            i += len(token)
+            continue
+        c = cmd[i]
+        if c == "\\" and state != "'" and i + 1 < n:
+            if cmd.startswith(token, i + 1):
+                # 反斜線緊接佔位符:當成字面反斜線(寫成 \\),佔位符照常代換;直接接上去的話反斜線會吃掉值開頭的引號,
+                # 引號不成對、整條指令跑不起來(代碼審 code-測試名空白引號 r2)
+                out.append("\\\\")
+                i += 1
+                continue
+            # 單引號外的反斜線吃掉下一個字元,不改引號狀態
+            out.append(cmd[i:i + 2])
+            i += 2
+            continue
+        out.append(c)
+        if state is None and c in "'\"":
+            state = c
+        elif state is not None and c == state:
+            state = None
+        i += 1
+    return "".join(out)
+
+
+def _shell_escape_for_quote_state(value, state):
+    """_posix_fill_in_quote_context 用:value 照所在的引號狀態跳脫(單引號裡、雙引號裡、都不在)。"""
+    import shlex as _shlex
+    if state == "'":
+        return value.replace("'", "'\\''")
+    if state == '"':
+        return "".join("\\" + c if c in '\\"$`' else c for c in value)
+    return _shlex.quote(value)
 
 
 def _isolated_worktree(where, commit="", prefix="lumos-wt-", keep=False, on_keep=None, sweep_repo=None):
