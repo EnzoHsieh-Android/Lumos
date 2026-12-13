@@ -189130,10 +189130,17 @@ def t_secret_scan_old_version_unchecked():
 
 
 def _ss_pid_gone(pid, wait=5.0):
+    """程序在 wait 秒內消失回 True。被殺的若是這個測試程序自己的子程序,沒人收就是殭屍、kill(pid, 0) 照樣成功:
+    每輪先試著收一次(還活著的話 waitpid 回 0、不影響它;不是自己的子程序丟 ChildProcessError,略過)。
+    子程序還活著時 Popen 物件就被丟掉的話,它要等下一次開新程序才被收,機器忙時會等過 wait 而誤判還在(證據包修補合主線後實測)。"""
     import os as _os
     import time as _t
     t0 = _t.monotonic()
     while _t.monotonic() - t0 < wait:
+        try:
+            _os.waitpid(pid, _os.WNOHANG)
+        except ChildProcessError:
+            pass
         try:
             _os.kill(pid, 0)
         except ProcessLookupError:
@@ -191597,23 +191604,32 @@ def t_secret_scan_tool_memory_cap():
     check("S105 補掃的程序已不在", bool(dpids) and all(_ss_pid_reaped_gone(p) for p in dpids), str(dpids))
 
 
-def _ss_pid_reaped_gone(pid, wait=5.0):
-    """在測試程序裡直接叫 lumos 時,工具是這個程序的子程序:被殺掉之後沒人收就是殭屍、kill(pid, 0) 照樣成功。先試著收一次再看在不在
-    (還活著的話 waitpid 回 0、不影響它)。"""
+def t_ss_pid_gone_reaps_zombie():
+    """_ss_pid_gone 對「這個測試程序自己開、Popen 物件已丟、被殺掉」的子程序判消失(先收殭屍);還活著的子程序照判還在。
+    應抓到的錯:拿掉 waitpid 那一步——殭屍讓 kill(pid, 0) 成功,等滿 wait 判成還在(證據包測試在機器忙時偶發紅)。"""
     import os as _os
-    import time as _t
-    t0 = _t.monotonic()
-    while _t.monotonic() - t0 < wait:
+    import signal as _sig
+    p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    pid = p.pid
+    del p                                   # 還活著時丟掉 Popen,進 subprocess._active,不會自己被收
+    try:
+        check("★前置★ 子程序還活著時判還在", not _ss_pid_gone(pid, wait=0.3), str(pid))
+        _os.killpg(pid, _sig.SIGKILL)
+        check("被殺掉、沒人收的子程序判消失", _ss_pid_gone(pid, wait=3.0), str(pid))
+    finally:
         try:
-            _os.waitpid(pid, _os.WNOHANG)
-        except ChildProcessError:
+            _os.killpg(pid, _sig.SIGKILL)
+        except OSError:
             pass
         try:
-            _os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        _t.sleep(0.05)
-    return False
+            _os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+
+
+def _ss_pid_reaped_gone(pid, wait=5.0):
+    """同 _ss_pid_gone(先收殭屍再看在不在);保留這個名字給既有呼叫點。"""
+    return _ss_pid_gone(pid, wait)
 
 
 def t_secret_scan_interrupt_kills_tool():
