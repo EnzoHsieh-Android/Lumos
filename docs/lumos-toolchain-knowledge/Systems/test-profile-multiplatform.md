@@ -13,6 +13,7 @@ verified_by:
   - "[[Verification/2026-08-21_L4交叉審計30節點清帳]]"
   - "[[Verification/2026-09-08_iOS與Node補棧合成樣本測試]]"
   - "[[Verification/2026-09-12_Java補棧合成樣本測試]]"
+  - "[[Verification/選擇點寫回_真實專案試用_2026-12-13]]"
 plan_refs:
   - "[[Projects/多平台合約測試綁定_計劃]]"
 tags:
