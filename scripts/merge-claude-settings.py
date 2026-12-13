@@ -129,7 +129,8 @@ HOOK_BUDGET = {
     # 繞閘問人:每條 Bash 都會叫,實際幾十毫秒;只有命中且落在暫存目錄時才跑 git 查遠端或工作樹。
     "bypass-ask-hook.py": 5,
     # 部署後驗收(Projects/部署後驗收_計劃):工具呼叫後那次預篩不中就結束(只付 Python 啟動);命中時最多開幾個不連叢集的
-    # kubectl(讀本機設定、本機組 kustomize),內層 15×0.7=10.5 秒用完,剩下的部署記成「未定」。收工那次只讀本機快取。
+    # kubectl(讀本機設定、本機組 kustomize),內層 15×0.7=10.5 秒用完,剩下的部署記成「未定」。收工那次讀本機快取;
+    # 驗收清單開了叢集保底(cluster_fallback)的專案,收工時另外平行讀叢集上 Deployment 的版本,最多 5 秒(Projects/部署後驗收第三批_計劃)。
     "deploy-verify-hook.py": 15,
 }
 
