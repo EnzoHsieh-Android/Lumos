@@ -71399,6 +71399,7 @@ def t_stack_question_triggers():
                        "kt-springdata", "kt-springhttp",   # 2026-10-12 Kotlin 寫 Spring 後端(後端工程提問與證據擴充 S4)
                        "kt-situation",   # 2026-11-06 Android 寫法情境題(Android寫法語意情境表態與盲判_計劃 範圍 2)
                        "cs-async", "cs-data", "cs-cache", "cs-linq", "cs-connection",
+                       "cs-dedupe", "cs-compensate", "cs-comprerun", "cs-timeoutdone",   # 2026-12-13 Projects/CSharp流程證據門檻_計劃
                        "vue-parallel", "vue-lcp", "vue-bundle", "vue-watch", "vue-reactive",
                        # 2026-10-15 React 補棧(Projects/前端框架從vue分出_計劃 d1)
                        "react-effect", "react-race", "react-render", "react-key", "react-strict", "react-bundle", "react-parallel",
@@ -72140,6 +72141,177 @@ def t_codeloop_check_tension_warns():
         w(d, {"kt-coroutines": _tension_good()})   # kt-dispatchers 也適用但沒表態
         rh = chk(d, sha, js=False)
         check("⑤因別題 BLOCKED 時仍印 ⚠ 張力", rh.returncode == 1 and "表態不完整" in rh.stderr and "張力" in rh.stderr, rh.stderr[-600:])
+
+
+_CS_FLOW_QIDS = ("cs-dedupe", "cs-compensate", "cs-comprerun", "cs-timeoutdone")
+
+
+def t_cs_flow_evidence_triggers():
+    """[CSharp流程證據門檻 S1 S2]消費者寫法亮 cs-dedupe;多步驟流程寫法同時亮三題流程題;只有外呼重試設定只亮 cs-timeoutdone;
+    冪等鍵標頭、一般寫法、400 行一般寫法(超過行數門檻)四題都不亮;四題都帶 shape_only 與 test_evidence_only、其他 cs 題不帶。
+    翻紅釘:拿掉四題 → 全紅;拿掉 cs-timeoutdone 的重試設定觸發字 → ④翻紅;拿掉 shape_only → ③翻紅。"""
+    m = _load_lumos_inproc()
+    F = set(_CS_FLOW_QIDS)
+    flow3 = {"cs-compensate", "cs-comprerun", "cs-timeoutdone"}
+
+    def lit(lines, thr=300):
+        _a, mm = m._stack_applicability({"cs": lines}, thr)
+        return {r["id"] for r in mm.get("cs", []) if r["applicable"]}
+    specs = {s["id"]: s for s in m._STACK_QUESTION_SPECS["cs"]}
+    check("⓪四題都在 cs 題組、帶 shape_only 與 test_evidence_only,題目原文要求 test:<名>",
+          F <= set(specs) and all(specs[q].get("shape_only") and specs[q].get("test_evidence_only") and "test:<名>" in specs[q]["q"] for q in F),
+          str({q: (specs.get(q) or {}).get("test_evidence_only") for q in F}))
+    check("⓪其他 cs 題不帶 test_evidence_only", not any(s.get("test_evidence_only") for q, s in specs.items() if q not in F), "")
+    for ln in ("public class OrderConsumer : IConsumer<OrderPlaced>", "processor.ProcessMessageAsync += Handle;",
+               "channel.BasicConsume(queue, false, consumer);", 'public async Task Run([ServiceBusTrigger("q")] string m)'):
+        g = lit([ln])
+        check(f"①消費者寫法亮 cs-dedupe:{ln}", "cs-dedupe" in g, str(g))
+    g = lit(["var x = 1;", "await db.SaveChangesAsync();"])
+    check("②一般寫法四題都不亮、既有題照舊(cs-async 亮)", not (g & F) and "cs-async" in g, str(g))
+    g = lit(["var x = 1;"] * 400)
+    check("③400 行一般寫法:四題不因行數門檻亮;其餘非 shape_only 的五題照舊亮",
+          not (g & F) and {"cs-async", "cs-data", "cs-cache", "cs-linq", "cs-connection"} <= g, str(g))
+    for ln in ("public class OrderStateMachine : MassTransitStateMachine<OrderState>", "await CompensateAsync(ctx);",
+               "x.AddSagaStateMachine<S, T>();"):
+        g = lit([ln])
+        check(f"④流程寫法同時亮三題流程題:{ln}", flow3 <= g, str(g))
+    for ln in ("services.AddHttpClient<PayClient>().AddStandardResilienceHandler();", "options.Retry.MaxRetryAttempts = 3;"):
+        g = lit([ln])
+        check(f"④只有外呼重試設定只亮 cs-timeoutdone:{ln}", g & F == {"cs-timeoutdone"}, str(g & F))
+    g = lit(['req.Headers.Add("Idempotency-Key", key);'])
+    check("⑤冪等鍵標頭四題都不亮", not (g & F), str(g & F))
+    # ⑥觸發字逐字釘住(照計劃〈範圍〉1 的清單;代碼審 r1 單審席 F1:拿掉單一觸發字原本測試照綠),每個字各一行樣本要真的亮
+    consumer = {"IConsumer\\s*<": "class A : IConsumer<X>", "ConsumeContext\\s*<": "Task Consume(ConsumeContext<X> c)",
+                "AddConsumer": "x.AddConsumer<A>();", "IHandleMessages\\s*<": "class A : IHandleMessages<X>",
+                "ICapSubscribe": "class A : ICapSubscribe", "\\[CapSubscribe": "[CapSubscribe(q)] void H() {}",
+                "\\bWolverine\\b": "using Wolverine;", "(?:Add|Use)Wolverine": "host.UseWolverine();",
+                "ServiceBusProcessor": "ServiceBusProcessor p = c.CreateProcessor(q);", "ServiceBusReceiver": "ServiceBusReceiver r = c.CreateReceiver(q);",
+                "ProcessMessageAsync": "p.ProcessMessageAsync += H;", "ServiceBusTrigger": "void Run([ServiceBusTrigger(q)] string m) {}",
+                "RabbitMQTrigger": "void Run([RabbitMQTrigger(q)] string m) {}", "KafkaTrigger": "void Run([KafkaTrigger(b, t)] string m) {}",
+                "EventHubTrigger": "void Run([EventHubTrigger(h)] string m) {}", "QueueTrigger": "void Run([QueueTrigger(q)] string m) {}",
+                "EventProcessorClient": "var p = new EventProcessorClient(s, g, c, h);", "BasicConsume": "ch.BasicConsume(q, false, c);",
+                "EventingBasicConsumer": "var c = new EventingBasicConsumer(ch);", "ConsumerBuilder\\s*<": "var b = new ConsumerBuilder<K, V>(cfg);",
+                "IIntegrationEventHandler\\s*<": "class A : IIntegrationEventHandler<X>", "Paramore\\.Brighter": "using Paramore.Brighter;"}
+    flow = {"MassTransitStateMachine": "class S : MassTransitStateMachine<T>", "Automatonymous": "using Automatonymous;",
+            "Saga": "x.AddSagaStateMachine<S, T>();", "RoutingSlip": "var b = new RoutingSlipBuilder(id);",
+            "Compensat": "await CompensateAsync(ctx);", "TaskOrchestrator": "class O : TaskOrchestrator<I, O2>",
+            "OrchestrationTrigger": "void Run([OrchestrationTrigger] TaskOrchestrationContext c) {}", "DurableTask": "using Microsoft.DurableTask;"}
+    retry = {"AddStandardResilienceHandler": "h.AddStandardResilienceHandler();", "AddResilienceHandler": "h.AddResilienceHandler(n, b => {});",
+             "AddStandardHedgingHandler": "h.AddStandardHedgingHandler();", "AddHedging": "b.AddHedging(o);",
+             "\\.AddRetry\\(": "b.AddRetry(o);", "\\.Retry\\(": "r.Retry(3);", "WaitAndRetry": "Policy.Handle<E>().WaitAndRetry(3, f);",
+             "RetryAsync": "await Policy.Handle<E>().RetryAsync(3);", "RetryForever": "Policy.Handle<E>().RetryForever();",
+             "MaxRetryAttempts": "o.Retry.MaxRetryAttempts = 3;", "DisableForUnsafeHttpMethods": "o.Retry.DisableForUnsafeHttpMethods();",
+             "EnableRetryOnFailure": "sql.EnableRetryOnFailure();", "UseMessageRetry": "cfg.UseMessageRetry(r => r.Immediate(3));"}
+    check("⑥cs-dedupe 觸發字跟計劃清單逐字一致", set(specs["cs-dedupe"]["when"]) == set(consumer), str(set(specs["cs-dedupe"]["when"]) ^ set(consumer)))
+    check("⑥兩題補償題觸發字是流程清單", all(set(specs[q]["when"]) == set(flow) for q in ("cs-compensate", "cs-comprerun")), "")
+    check("⑥cs-timeoutdone 觸發字是流程加重試清單", set(specs["cs-timeoutdone"]["when"]) == set(flow) | set(retry),
+          str(set(specs["cs-timeoutdone"]["when"]) ^ (set(flow) | set(retry))))
+    miss = [p for p, ln in consumer.items() if "cs-dedupe" not in lit([ln])]
+    miss += [p for p, ln in flow.items() if not flow3 <= lit([ln])]
+    miss += [p for p, ln in retry.items() if "cs-timeoutdone" not in lit([ln])]
+    check("⑥每個觸發字各一行樣本都會亮它的題", not miss, str(miss))
+
+
+def t_cs_flow_evidence_test_only_write():
+    """[CSharp流程證據門檻 S3]寫側:四題 satisfied 或 tension 選 suggested 的證據指程式行 → rc2、不寫入、講「這題要指到一支測試」;
+    test: 證據照收;cs-async 收 path:line;缺 evidence 的提示句四題講 test:<名>、其他題逐字照舊;形狀已錯(型別、切不開)不再多一句;
+    共用規則行補半句。翻紅釘:拿掉 _dispositions_validate 裡的判斷 → ①翻紅;拿掉 fmt 往下傳 → ④翻紅。"""
+    import json as _j
+    with tempfile.TemporaryDirectory() as d:
+        _disp_repo(d)
+        P = Path(d); f = P / "disp.json"
+
+        def w(doc):
+            f.write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+            return _disp_run(["code-loop", "dispositions", str(f), "--repo", d])
+
+        def sat(ev=None):
+            e = {"status": "satisfied", "question": "x"}
+            if ev is not None:
+                e["evidence"] = ev
+            return e
+        for q in _CS_FLOW_QIDS:
+            r = w({q: sat("src/Order.cs:12")})
+            check(f"①{q} satisfied 證據指程式行 → rc2、講這題要指到一支測試", r.returncode == 2 and f"{q}:這題要指到一支測試(test:<名>)" in r.stderr, f"rc={r.returncode} {r.stderr[-400:]}")
+        r = w({"cs-compensate": _tension_good(chosen="suggested", evidence="src/Saga.cs:5")})
+        check("①tension 選 suggested 證據指程式行 → rc2、同一句", r.returncode == 2 and "cs-compensate:這題要指到一支測試" in r.stderr, r.stderr[-400:])
+        check("①擋下時一個都沒寫", not (P / "governance" / "code-loop").exists()
+              and '"dispositions"' not in ((P / "docs" / ".governance-log.jsonl").read_text(encoding="utf-8") if (P / "docs" / ".governance-log.jsonl").exists() else ""), "")
+        check("①共用規則行補半句", "帶 test_evidence_only 的題只收 test:" in r.stderr, r.stderr[-500:])
+        r = w({"cs-dedupe": sat("test:Dedupe_same_message_twice")})
+        check("②四題的 test: 證據照收", r.returncode == 0, r.stderr[-300:])
+        r = w({"cs-async": sat("src/Order.cs:12")})
+        check("②cs-async 的 path:line 證據照收", r.returncode == 0, r.stderr[-300:])
+        r = w({"cs-compensate": _tension_good(chosen="suggested", evidence="test:Compensate_each_step_once")})
+        check("②tension 選 suggested 的 test: 證據照收", r.returncode == 0, r.stderr[-300:])
+        r = w({"cs-dedupe": sat(), "cs-async": sat(),
+               "cs-compensate": _tension_good(chosen="suggested"), "cs-linq": _tension_good(chosen="suggested")})
+        check("③缺 evidence:四題 satisfied 講 test:<名>", "cs-dedupe:satisfied 要附 evidence(test:<名>)" in r.stderr, r.stderr[-800:])
+        check("③缺 evidence:其他題 satisfied 逐字照舊", "cs-async:satisfied 要附 evidence(path:line 或 test:<名>)" in r.stderr, r.stderr[-800:])
+        check("③缺 evidence:四題 tension 講 test:<名>", "cs-compensate:chosen=suggested 要附 evidence(test:<名>)" in r.stderr, r.stderr[-800:])
+        check("③缺 evidence:其他題 tension 逐字照舊",
+              "cs-linq:chosen=suggested 要附 evidence(這次改動裡採新做法的那一行 path:line,或 test:<名>)" in r.stderr, r.stderr[-800:])
+        check("③缺 evidence 不再多一句「這題要指到一支測試」", "這題要指到一支測試" not in r.stderr, r.stderr[-800:])
+        r = w({"cs-dedupe": sat([]), "cs-comprerun": sat("src/x")})
+        lines = [ln for ln in r.stderr.splitlines() if ln.strip().startswith("- ")]
+        check("④型別錯的句子照題講 test:<名> 與只收測試", any("cs-dedupe:" in ln and "test:<名>" in ln and "這題只收測試" in ln for ln in lines), r.stderr[-600:])
+        check("④形狀已錯的題只出一句(不再加這題要指到一支測試)",
+              sum("cs-dedupe:" in ln for ln in lines) == 1 and sum("cs-comprerun:" in ln for ln in lines) == 1 and "這題要指到一支測試" not in r.stderr, str(lines))
+        _m = _load_lumos_inproc()
+        _sp_ = _m._stack_spec_by_id("cs-dedupe")[1]
+        check("⑤共用判斷遇到空字串、null、非字串一律不出句(呼叫端的形狀函式已先講)",
+              all(_m._disp_test_only_err(_sp_, v) is None for v in ("", None, [], 0))
+              and _m._disp_test_only_err(_sp_, "src/a.cs:1") and _m._disp_test_only_err(_m._stack_spec_by_id("cs-async")[1], "src/a.cs:1") is None, "")
+        r = w({"cs-async": sat([])})
+        check("④其他題型別錯的句子逐字照舊", "evidence 要是一個字串(path:line 或 test:<名>),你給的是清單;多個證據挑最直接的一個,其餘寫進 reason" in r.stderr, r.stderr[-400:])
+
+
+def t_cs_flow_evidence_test_only_check():
+    """[CSharp流程證據門檻 S4]讀側:治理帳上四題的 satisfied 或 tension 選 suggested 證據是 path:line(檔與行都存在,繞過寫側直接寫帳)
+    → code-loop check 擋下、講「這題要指到一支測試」;存在的 test:<名> → 判過。翻紅釘:拿掉 _one 裡的判斷 → ②③翻紅。"""
+    import json as _j, subprocess as _sp
+    with tempfile.TemporaryDirectory() as d:
+        _disp_repo(d, kt_body="val n = 1\n")   # 分支上的 .kt 不觸發任何題:check 看整條分支,只留 C# 那幾題要答
+        P = Path(d)
+        (P / "src").mkdir()
+        (P / "src" / "Pay.cs").write_text("namespace P;\npublic static class Wire {\n"
+                                          "    public static void Add(IServiceCollection s) => s.AddHttpClient<PayClient>().AddStandardResilienceHandler();\n}\n", encoding="utf-8")
+        (P / "src" / "Saga.cs").write_text("namespace P;\n\n\n\npublic class OrderStateMachine : MassTransitStateMachine<OrderState> { }\n", encoding="utf-8")
+        g = lambda *a: _sp.run(["git", *a], cwd=d, capture_output=True, text=True)
+        g("add", "-A"); g("commit", "-qm", "cs flow")
+        sha = g("rev-parse", "HEAD").stdout.strip()
+        tpl = _j.loads(_disp_run(["pitfalls", "--diff", "HEAD~1..HEAD", "--dispositions-template", "--repo", d]).stdout or "{}")
+        live = {k for k, v in tpl.items() if isinstance(v, dict) and not v.get("auto")}
+        check("⓪三題流程題在這個改動裡適用", {"cs-compensate", "cs-comprerun", "cs-timeoutdone"} <= live, str(sorted(live)))
+        doc = {}
+        for k, v in tpl.items():
+            if k in live:
+                doc[k] = ({"status": "satisfied", "question": v.get("question") or "x", "evidence": "test:test_scope_cancel"} if k in _CS_FLOW_QIDS
+                          else {"status": "na", "question": v.get("question") or "x", "reason": "這次只加流程類別與外呼註冊,沒有碰到這一題問的寫法"})
+            else:
+                doc[k] = v
+        f = P / "disp.json"; f.write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        r = _disp_run(["code-loop", "dispositions", str(f), "--repo", d])
+        check("⓪合法表態寫得進去", r.returncode == 0, r.stderr[-400:])
+
+        def chk():
+            r = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--repo", d, "--json"])
+            v = _j.loads(r.stdout.strip().splitlines()[-1])
+            return r, (v.get("dispositions") or {}).get("problems") or []
+        r, pr = chk()
+        check("①四題都附存在的 test:<名> → 判過", r.returncode == 0 and not pr, str(pr)[:400] + r.stderr[-200:])
+        _disp_ledger_rewrite(d, "feat/disp", lambda dd: dd["cs-timeoutdone"].update(evidence="src/Pay.cs:3"))
+        r, pr = chk()
+        check("②帳上 satisfied 證據是存在的 path:line → 擋下、講這題要指到一支測試",
+              r.returncode == 1 and any(p.startswith("cs-timeoutdone") and "這題要指到一支測試" in p for p in pr), str(pr)[:400])
+        _disp_ledger_rewrite(d, "feat/disp", lambda dd: (dd["cs-timeoutdone"].update(evidence="test:test_scope_cancel"),
+                                                          dd.update({"cs-compensate": _tension_good(q="x", chosen="suggested", existing=["src/Saga.cs:5"], evidence="src/Saga.cs:5")})))
+        r, pr = chk()
+        check("③帳上 tension 選 suggested 證據是存在的 path:line → 擋下、同一句",
+              r.returncode == 1 and any(p.startswith("cs-compensate") and "這題要指到一支測試" in p for p in pr) and not any(p.startswith("cs-timeoutdone") for p in pr), str(pr)[:400])
+        _disp_ledger_rewrite(d, "feat/disp", lambda dd: dd["cs-compensate"].update(evidence="test:test_scope_cancel"))
+        r, pr = chk()
+        check("④tension 選 suggested 附存在的 test:<名> → 判過", r.returncode == 0 and not pr, str(pr)[:400])
 
 
 _TENS_SEQ = "class {n} {{\n    fun run() {{\n        scope.launch {{\n            val a = repo.fetch()\n            val b = repo.other()\n        }}\n    }}\n}}\n"
