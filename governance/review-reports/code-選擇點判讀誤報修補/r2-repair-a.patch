@@ -1,0 +1,66 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 707058996f191f728a1ee385497ad542d68481a3..f7c8a71caa0d28541fbb6c43e4b0db218f3459bc 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -93909,57 +93909,56 @@ def _choice_layer_plan_md(p, v, side=None):
+ _CHOICE_LAYER_SRC_HOMES = 3                      # 每支檔最多附幾篇家節點(Projects/選擇點判讀誤報修補_計劃〈用詞〉旁證)
+ _CHOICE_LAYER_SRC_COMMITS = 5                    # 每支檔最多附幾筆提交說明
+ _CHOICE_LAYER_SRC_MAX = 16 * 1024                # 每份旁證附進材料的整塊上限(UTF-8 位元組)
+ _CHOICE_LAYER_SRC_PART = 48 * 1024               # 每份材料的旁證合計上限
+ _CHOICE_LAYER_SRC_LIST = 20                      # 「沒附」那一行最多列幾個
+ _CHOICE_LAYER_SRC_CUT = "(這段截斷)"
+ _CHOICE_LAYER_SRC_TRUST = {"〈合約行〉": ("高", "合約行有綁測試與審計"), "〈決策紀錄〉": ("高", "決策紀錄有四欄理由與翻案紀錄"),
+                            "〈摘要〉": ("中", "人寫的脈絡,可能過時"), "〈提交說明〉": ("低", "作者自述,沒有人審過內容")}
+ _CHOICE_LAYER_SRC_KIND = {"home": "家節點", "commit": "提交說明"}
+ _CHOICE_LAYER_SRC_SUMMARY_RE = re.compile(r"(?:WHY|RULE|KEY|FACT|FLOW):")
+-_CHOICE_LAYER_SRC_GONE_RE = re.compile(r"\[\s*status\s*[:：]\s*superseded\s*\]", re.IGNORECASE)
+ 
+ 
+ def _choice_layer_home_secs(n):
+     """家節點 → [(段名, [條目…])…](〈用詞〉旁證·家節點):〈合約行〉(INVARIANT、CHECKPOINT、IRREVERSIBLE 三種 KEY 行)、〈決策紀錄〉(沒標 valid: false 而且有
+     content 的每筆,「編號 內容｜脈絡｜為什麼選」)、〈摘要〉(其餘 WHY、RULE、KEY、FACT、FLOW 條目)。整條條目(含續行)帶 [status:superseded] 的不收;
+     [不選:…] 整欄拿掉。摘要條目用 _note_summary_entries(續行接回)、決策用 parse_decisions。空的段不列。"""
+     contract, summ, decs = [], [], []
+     for _no, e in sorted(_note_summary_entries(n).items()):
+         s = e.strip()
+-        if _CHOICE_LAYER_SRC_GONE_RE.search(s):
++        if _ns_superseded(s):   # 筆記形狀檢查判作廢的同一支(r1 架構對齊席 #1)
+             continue
+         if any(rx.match(s) for rx in (INVARIANT_RE, CHECKPOINT_RE, IRREVERSIBLE_RE)):
+             contract.append(_slot_strip_keys(s, ("不選",))[0])
+         elif _CHOICE_LAYER_SRC_SUMMARY_RE.match(s):
+             summ.append(_slot_strip_keys(s, ("不選",))[0])
+     for d in parse_decisions(n.fm_lines):
+         content = str(d.get("content") or "").strip()
+         if str(d.get("valid", "true")).strip().lower() == "false" or not content:
+             continue
+         head = " ".join(x for x in (str(d.get("id") or "").strip(), content) if x)
+         decs.append("｜".join([head, *(str(d.get(k)).strip() for k in ("context", "why_chosen") if str(d.get(k) or "").strip())]))
+     return [(s, xs) for s, xs in (("〈合約行〉", contract), ("〈決策紀錄〉", decs), ("〈摘要〉", summ)) if xs]
+ 
+ 
+ def _choice_layer_src_homes(tenv, rel):
+-    """改到那支檔的家節點(_impact_home_map 加 _home_systems;名稱補 .md 是圖譜內路徑,讀不到的跳過)照路徑排序取前 _CHOICE_LAYER_SRC_HOMES 篇。"""
++    """改到那支檔的家節點(_impact_home_map 取圖譜內路徑,同 _choice_test_order 那一套;讀不到的跳過)照路徑排序取前 _CHOICE_LAYER_SRC_HOMES 篇。"""
+     homes, _own = _impact_home_map(tenv)
+-    return [h for h in sorted(f"{x}.md" for x in _home_systems(homes, rel)) if h in tenv.notes][:_CHOICE_LAYER_SRC_HOMES]
++    return [h for h in sorted(homes.get(_nodehome_key(rel), [])) if h in tenv.notes][:_CHOICE_LAYER_SRC_HOMES]
+ 
+ 
+ def _choice_layer_src_commits(rr, rng, rel):
+     """範圍裡改到那支檔的提交說明(〈用詞〉旁證·提交說明):最多 _CHOICE_LAYER_SRC_COMMITS 筆、由新到舊、不含合併提交、不追改名;路徑包成字面。
+     → ([(提交編號, 說明)…], None) 或 (None, 一句原因)。範圍起點是空樹(新專案第一次推送)時改讀終點以前的全部歷史。"""
+     a, _sep, z = str(rng).partition("..")
+     rev = z if a == _EMPTY_TREE_SHA else rng
+-    r = _lens_git(rr, "-c", "log.showSignature=false", "log", "--no-merges", "-z", f"-n{_CHOICE_LAYER_SRC_COMMITS}", "--format=%H%n%B", rev, "--", f":(literal){rel}")
++    r = _secev_git(rr, "--literal-pathspecs", "log", "--no-merges", "-z", f"-n{_CHOICE_LAYER_SRC_COMMITS}", "--format=%H%n%B", rev, "--", rel)
+     if r is None:
+         return None, "git log 跑不起來"
+     if r.returncode != 0:
+         tail = (r.stderr or "").strip().splitlines()
+         return None, _kill_esc(tail[-1] if tail else f"git log 離開碼 {r.returncode}")[:120]
+     out = []
+     for rec in (r.stdout or "").split("\0"):
+         sha, _nl, msg = rec.lstrip("\n").partition("\n")
+         if _LENS_SHA_RE.match(sha) and msg.strip():
+             out.append((sha, msg.strip("\n")))
