@@ -1,0 +1,117 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index e29b7351e..14d66c5ea 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -197475,20 +197475,24 @@ def t_deploy_observe_two_phase():
+     lab = _dv_ready_lab(_dv_obs_checklist([_DV_AI]))
+     try:
+         lab.clock(_DV_T0)
+         rc, out = lab.run("start")
+         check("S2 A start → 結束碼 3、含「基準已記」、基準檔存在、收據沒新增、沒有印「不用跑 finish」",
+               rc == 3 and "基準已記" in out and len(lab.bases()) == 1 and not lab.receipts() and "不用跑 finish" not in out, f"rc={rc} {out}")
+         lab.clock(_DV_T0 + 30)
+         rc, out = lab.run("finish")
+         check("S2 B 才過 30 秒跑 finish → 結束碼 3、含「還要等 30 秒」、沒有呼叫 az、收據沒新增",
+               rc == 3 and "還要等 30 秒" in out and not lab.az_calls() and not lab.receipts(), f"rc={rc} {out} az={lab.az_calls()}")
++        lab.clock(_DV_T0 + 59.9995)
++        rc, out = lab.run("finish")
++        check("S2 C 離觀察秒數不到千分之一秒跑 finish → 結束碼 3、無條件進位成還要等 1 秒(不印等 0 秒)",
++              rc == 3 and "還要等 1 秒" in out and "還要等 0 秒" not in out and not lab.az_calls(), f"rc={rc} {out}")
+     finally:
+         lab.close()
+     print("  ✓ t_deploy_observe_two_phase")
+ 
+ 
+ def t_deploy_observe_appinsights_pass():
+     """[S3] 請求夠多、失敗比例沒超過 → 結束碼 0、通過收據含觀測項;查詢帶清單的資源與角色名、路徑整段相等排除、時間是世界協調時間。"""
+     lab = _dv_ready_lab(_dv_obs_checklist([_DV_AI]))
+     old_tz = os.environ.get("TZ")
+     try:
+@@ -197620,20 +197624,27 @@ def t_deploy_observe_appinsights_unverifiable():
+         ("⑮權限不足的另一種錯誤碼", {"rc": 1, "err": "InsufficientAccessError: The provided credentials have insufficient access"},
+          ("沒有讀取權限",), ()),
+         ("⑧輸出不是 JSON", {"out": "not json"}, ("輸出不是預期的形狀",), ()),
+         ("⑨筆數是負的", {"rows": [-1, 0]}, ("輸出不是預期的形狀",), ()),
+         ("⑩失敗比總數多", {"rows": [3, 5]}, ("輸出不是預期的形狀",), ()),
+         ("兩個數都是負的", {"rows": [-1, -2]}, ("輸出不是預期的形狀",), ()),
+         ("⑪筆數是布林", {"rows": [True, 0]}, ("輸出不是預期的形狀",), ()),
+         ("⑭沒有資料表", {"out": '{"tables": []}'}, ("輸出不是預期的形狀",), ()),
+         ("⑫一天內也沒有任何請求", [{"rows": [0, 0]}, {"rows": [0, 0]}], ("一天內沒有任何請求紀錄", "背景工作"), ()),
+         ("⑬查詢式被拒", {"rc": 1, "err": "BadArgumentError: x"}, ("BadArgumentError",), ()),
++        # 失敗分類的每個比對字各自成案(只測一個字時,刪掉同一條規則的另一個字照綠)
++        ("⑯沒登入的另一種寫法(AADSTS 錯誤碼)", {"rc": 1, "err": "AADSTS70043: The refresh token has expired due to inactivity."},
++         ("az login",), ("Azure 命令列失敗",)),
++        ("⑰找不到資源群組", {"rc": 3, "err": "(ResourceGroupNotFound) Resource group 'orders-rg' could not be found."},
++         ("找不到 Application Insights 資源",), ("Azure 命令列失敗",)),
++        ("⑱被拒絕存取(Forbidden)", {"rc": 1, "err": "(Forbidden) The caller is not allowed to read this resource."},
++         ("沒有讀取權限",), ("Azure 命令列失敗",)),
+     ]
+     for label, az, need, banned in cases:
+         r = _dv_obs_case([_DV_AI], az=az)
+         check(f"S6 {label} → 結束碼 2、收據沒新增、輸出含 {'、'.join(need)}",
+               r["rc"] == 2 and not r["rcpts"] and all(x in r["out"] for x in need) and not any(x in r["out"] for x in banned), str(r))
+     old_path = os.environ.get("PATH")
+     try:
+         r = _dv_obs_case([_DV_AI], setup=no_az)
+     finally:
+         os.environ["PATH"] = old_path
+@@ -197729,20 +197740,28 @@ def t_deploy_observe_prometheus_pass():
+           sent_h.get("Authorization") == "Bearer " + token and hdrs.get("authorization") == "Bearer " + token and token not in r["out"],
+           f"{sent_h} {hdrs}")
+     tok_calls = [a for a in r["az"] if a[:2] == ["account", "get-access-token"]]
+     check("S7 C 拿權杖的指令帶代管 Prometheus 的資源網址", len(tok_calls) == 1
+           and _dv_arg(tok_calls[0], "--resource") == "https://prometheus.monitor.azure.com", str(r["az"]))
+     check("S7 C 沒有做接埠(代管不經叢集)", not any("port-forward" in c for c in r["calls"]), str(r["calls"]))
+     log = []
+     r = _dv_obs_case([_DV_PROM_EP, dict(_DV_PROM_EP, query="sum(up)")], prom=_dv_scalar("5"), setup=managed)
+     check("S7 D 同一個目標兩個代管項:權杖只拿一次、兩個查詢都送了", r["rc"] == 0 and len(r["prom"]) == 2
+           and len([a for a in r["az"] if a[:2] == ["account", "get-access-token"]]) == 1, str(r))
++
++    def no_login(lab):
++        lab.scn["az_token"] = {"rc": 1, "err": "Please run 'az login' to setup account."}
++        return _dv_http_tap(lab, [])
++    r = _dv_obs_case([_DV_PROM_EP, dict(_DV_PROM_EP, query="sum(up)")], prom=_dv_scalar("5"), setup=no_login)
++    check("S7 D 拿權杖失敗也只試一次:兩個代管項都說 az login、結束碼 2、沒有送查詢",
++          r["rc"] == 2 and r["out"].count("az login") >= 2 and not r["prom"]
++          and len([a for a in r["az"] if a[:2] == ["account", "get-access-token"]]) == 1, str(r))
+     for n in (20, 8192):
+         def edge(lab, tk="a" * n):
+             lab.scn["az_token"] = {"out": tk + "\n"}
+             return _dv_http_tap(lab, [])
+         r = _dv_obs_case([_DV_PROM_EP], prom=_dv_scalar("5"), setup=edge)
+         check(f"S7 權杖剛好 {n} 字(形狀規則的上下限)→ 收下、結束碼 0", r["rc"] == 0 and len(r["prom"]) == 1, str(r)[:400])
+     r = _dv_obs_case([dict(_DV_PROM, min_value=-2.5)], prom=_dv_scalar("-2.5"))
+     check("S7 門檻是負數、結果剛好等於門檻 → 通過", r["rc"] == 0, str(r))
+     r = _dv_obs_case([{k: v for k, v in _DV_PROM.items() if k != "namespace"}], prom=_dv_scalar("1e3"))
+     pf = [c for c in r["calls"] if "port-forward" in c]
+@@ -198006,20 +198025,30 @@ def t_deploy_observe_http_total_deadline():
+                                          ("連線被拒(不是逾時)", ConnectionRefusedError(61, "refused"), False)):
+             def boom(self, *a, _e=exc, **k):
+                 raise _e
+             urllib.request.OpenerDirector.open = boom
+             try:
+                 got = get(url("fine"), {}, 5, 4096, False)
+             finally:
+                 urllib.request.OpenerDirector.open = open0
+             ok = got[0] == "fail" and (got[2].startswith("逾時") if want_timeout else (got[2].startswith("ConnectionRefusedError") and "逾時" not in got[2]))
+             check(f"S10 K {label} → 分類失敗、{'說明以逾時開頭' if want_timeout else '說例外類別名、不說逾時'}", ok, str(got))
++        # 結果剛好在「主執行緒等到點」與「確認讀取結束」之間交回時不能丟掉:等待到點時讀取還沒完、之後才完成
++        join0, alive0 = threading.Thread.join, threading.Thread.is_alive
++        threading.Thread.join = lambda self, timeout=None: None
++        threading.Thread.is_alive = lambda self: (join0(self), False)[1]
++        try:
++            got = get(url("fine"), {}, 5, 4096, False)
++        finally:
++            threading.Thread.join, threading.Thread.is_alive = join0, alive0
++        check("S10 L 讀取在等待到點後才交回結果 → 照樣收下(分類成功、狀態 200),不說沒有交回結果",
++              got[:2] == ("ok", 200) and b'"fine"' in got[2], str(got))
+         got = get(url("missing"), {}, 5, 4096, False)
+         check("S10 I 對方回 404 → 分類是非 200、狀態 404", got[:2] == ("status", 404), str(got))
+         got = get(url("empty"), {}, 5, 4096, False)
+         check("S10 J 對方回 204 → 分類是非 200、狀態 204", got[:2] == ("status", 204), str(got))
+         sent = {}
+ 
+         def echo(h):
+             sent.update({k.lower(): v for k, v in h.headers.items()})
+             h.send_response(200); h.send_header("Content-Length", "2"); h.end_headers(); h.wfile.write(b"ok")
+         lab.queues["echo"] = echo

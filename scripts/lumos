@@ -47695,7 +47695,8 @@ def _lint_new_record_stop_block(repo_root, batch, count, prompt):
 
 
 # ───────────────────────── 部署後驗收(Projects/部署後驗收_計劃;家:Systems/部署後驗收)─────────────────────────
-# 驗收指令 `lumos deploy-verify start|finish`:看「真的在工作」的證據(部署完成、擴展規則就緒、佇列有人接、觀察期間有被處理),
+# 驗收指令 `lumos deploy-verify start|finish`:看「真的在工作」的證據(部署完成、擴展規則就緒、佇列有人接、觀察期間有被處理、
+# 清單有宣告觀測項時再看 Application Insights 與 Prometheus;第二批計劃 Projects/部署後驗收第二批_計劃),
 # 全程唯讀。結束碼 0 通過 / 1 沒在工作 / 2 驗不了 / 3 還不能判;最後結果是 0 或 1 才寫收據。
 _DV_TOTAL = 90.0            # 一段的總時限(低於 Bash 工具預設的 120 秒)
 _DV_CALL_TIMEOUT = 20.0     # 單一 kubectl 呼叫的逾時上限
@@ -47713,6 +47714,21 @@ _DV_REV_ANN = "deployment.kubernetes.io/revision"
 _DV_WORKLOAD_KINDS = ("deploy", "deployment", "deployments", "deployment.apps", "deployments.apps")
 _DV_CHECKLIST = ".lumos/deploy-checks.json"
 _DV_HTTP_MAX = 4 * 1024 * 1024      # 管理介面一條佇列的回應最多讀這麼多位元組
+# 觀測項(Projects/部署後驗收第二批_計劃):清單可以宣告去 Application Insights、Prometheus 看「有沒有在處理請求」
+_DV_GRACE = 180                     # 延遲寬限的預設秒數:觀測資料從送出到查得到有延遲
+_DV_OBSERVE_MAX = 8                 # 一個目標底下觀測項合計上限(一段的總時限裝不下更多)
+_DV_AI_EXCLUDE = ("/health", "/healthz", "/ready", "/readyz", "/live", "/livez", "/metrics")
+_DV_PROM_RESOURCE = "https://prometheus.monitor.azure.com"
+_DV_NO_TIME = "驗不了:時間不夠,這一項沒做"
+# 下面幾條都拿整個字串比對(\Z:結尾多一個換行也不收)。資源名會變成 az 的參數,不准 - 開頭;角色名會放進查詢式的字串,不收引號與反斜線。
+_DV_AZ_NAME = re.compile(r"^[A-Za-z0-9_.()][A-Za-z0-9_.()-]{0,259}\Z")
+_DV_AZ_SUB = re.compile(r"^[A-Za-z0-9_.() ][A-Za-z0-9_.() -]{0,259}\Z")
+_DV_AI_ROLE = re.compile(r"^[A-Za-z0-9_.:/ -]{1,200}\Z")
+_DV_AI_PATH = re.compile(r"^(?:/[A-Za-z0-9_.-]+)+\Z")
+# 代管 Prometheus 的查詢網址:不交給網址解析函式(它會默默丟掉換行與定位字元),直接整串比對
+_DV_PROM_ENDPOINT = re.compile(r"^https://(?:[A-Za-z0-9-]+\.)+prometheus\.monitor\.azure\.com/?\Z", re.IGNORECASE)
+_DV_PROM_NUM = re.compile(r"^-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
+_DV_TOKEN = re.compile(r"^[A-Za-z0-9._~+/=-]{20,8192}\Z")
 # Kubernetes 物件名(RFC 1123 子網域):小寫英數開頭與結尾。清單來自被打開的 repo、名字會變成 kubectl 的參數,
 # `-` 開頭的值會被 kubectl 當成旗標(例:--kubeconfig=<repo 裡的檔>,裡面可以指定要執行的程式),所以進清單與指令列時都先驗。
 # 叢集代號(kubeconfig 的 context 名)沒有規格,只收常見字元而且不准 - 開頭。鉤子那邊有同樣兩條(鉤子不能匯入主程式)。
@@ -47751,6 +47767,8 @@ def _dv_validate_checklist(obj):
         v = obj["observe_seconds"]
         if isinstance(v, bool) or not isinstance(v, int) or not 15 <= v <= 600:
             errs.append("observe_seconds:要是 15 到 600 的整數")
+    if "ingest_grace_seconds" in obj and not _dv_is_int(obj["ingest_grace_seconds"], 0, 900):
+        errs.append("ingest_grace_seconds:要是 0 到 900 的整數")
     ctxs = obj.get("contexts")
     if not isinstance(ctxs, dict):
         return [*errs, "contexts:必填、要是物件"]
@@ -47784,6 +47802,9 @@ def _dv_validate_checklist(obj):
             if not isinstance(wls, list):
                 errs.append(f"{np_}.workloads:必填、要是陣列(可以是空的)")
                 continue
+            n_obs = sum(len(w["observe"]) for w in wls if isinstance(w, dict) and isinstance(w.get("observe"), list))
+            if n_obs > _DV_OBSERVE_MAX:
+                errs.append(f"{np_}.workloads:observe 觀測項合計 {n_obs} 項,超過上限 {_DV_OBSERVE_MAX}")
             for i, w in enumerate(wls):
                 wp = f"{np_}.workloads[{i}]"
                 if not isinstance(w, dict):
@@ -47794,6 +47815,8 @@ def _dv_validate_checklist(obj):
                     continue
                 need_name(w, "deployment", wp)
                 need_name(w, "scaledobject", wp, required=False)
+                if "observe" in w:
+                    _dv_validate_observe(w["observe"], f"{wp}.observe", errs)
                 qs = w.get("queues", [])
                 if not isinstance(qs, list):
                     errs.append(f"{wp}.queues:要是陣列")
@@ -47821,6 +47844,95 @@ def _dv_validate_checklist(obj):
                         errs.append(f"{qp}.management.port:必填、要是 1 到 65535 的整數")
                     need_name(mg, "namespace", f"{qp}.management", required=False)
     return errs
+
+
+def _dv_is_int(v, lo, hi):
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def _dv_validate_observe(items, path, errs):
+    """觀測項的格式檢查:每個欄位先看型別再看內容,怪型別與超大數字都只記錯、不丟例外。"""
+    import math
+    if not isinstance(items, list):
+        errs.append(f"{path}:要是陣列")
+        return
+
+    def text(o, key, p, rx, what, required=True):
+        if key not in o:
+            if required:
+                errs.append(f"{p}.{key}:必填;{what}")
+            return
+        v = o[key]
+        if not isinstance(v, str) or not rx.match(v):
+            errs.append(f"{p}.{key}:{what}")
+
+    for i, o in enumerate(items):
+        p = f"{path}[{i}]"
+        if not isinstance(o, dict):
+            errs.append(f"{p}:要是物件")
+            continue
+        kind = o.get("kind")
+        if not isinstance(kind, str) or kind not in ("app-insights", "prometheus"):
+            errs.append(f"{p}.kind:不支援(只認 app-insights 與 prometheus)")
+            continue
+        if kind == "app-insights":
+            res = "英數、底線、連字號、點、括號,1 到 260 字,不能用連字號開頭(名稱含空白或其他字元的資源這一版不支援)"
+            text(o, "app", p, _DV_AZ_NAME, res)
+            text(o, "resource_group", p, _DV_AZ_NAME, res)
+            text(o, "subscription", p, _DV_AZ_SUB, "英數、底線、連字號、點、括號、空白,1 到 260 字,不能用連字號開頭", required=False)
+            text(o, "role", p, _DV_AI_ROLE, "英數、底線、連字號、點、冒號、斜線、空白,1 到 200 字")
+            if "min_requests" in o and not _dv_is_int(o["min_requests"], 1, 1000000):
+                errs.append(f"{p}.min_requests:要是 1 到 1000000 的整數")
+            if "max_failure_ratio" in o:
+                v = o["max_failure_ratio"]
+                ok = isinstance(v, (int, float)) and not isinstance(v, bool) and (isinstance(v, int) or math.isfinite(v)) and 0 <= v <= 1
+                if not ok:
+                    errs.append(f"{p}.max_failure_ratio:要是 0 到 1 的數字")
+            if "exclude_paths" in o:
+                v = o["exclude_paths"]
+                if not isinstance(v, list) or len(v) > 10 or not all(
+                        isinstance(x, str) and len(x) <= 100 and _DV_AI_PATH.match(x) for x in v):
+                    errs.append(f"{p}.exclude_paths:要是最多 10 個路徑的陣列;每個以斜線開頭、每段只有英數、底線、連字號、點,"
+                                "結尾不能是斜線,最長 100 字")
+            continue
+        has_svc, has_ep = "service" in o, "endpoint" in o
+        if has_svc == has_ep:
+            errs.append(f"{p}:service(叢集內)與 endpoint(Azure 代管)要寫其中一個,不能都寫或都不寫")
+        elif has_svc:
+            v = o["service"]
+            if not isinstance(v, str) or not _DV_K8S_NAME.match(v):
+                errs.append(f"{p}.service:要是合法的 Kubernetes 名稱(小寫英數開頭與結尾,中間可有 - 與 .)")
+            if not _dv_is_int(o.get("port"), 1, 65535):
+                errs.append(f"{p}.port:寫 service 時必填、要是 1 到 65535 的整數")
+            if "namespace" in o and (not isinstance(o["namespace"], str) or not _DV_K8S_NAME.match(o["namespace"])):
+                errs.append(f"{p}.namespace:要是合法的 Kubernetes 名稱(小寫英數開頭與結尾,中間可有 - 與 .)")
+        else:
+            v = o["endpoint"]
+            # 先限英文字元:比對不分大小寫時,長 s、無點 i 這類字母會被當成 s、i 而混過網域比對
+            if not isinstance(v, str) or len(v) > 300 or not v.isascii() or not _DV_PROM_ENDPOINT.match(v):
+                errs.append(f"{p}.endpoint:只收 https://<工作區>.<區域>.prometheus.monitor.azure.com 這種網址(結尾可有一個 /,其他都不能有)")
+            for k in ("port", "namespace"):
+                if k in o:
+                    errs.append(f"{p}.{k}:寫 endpoint 時不能出現")
+        q = o.get("query")
+        ok = isinstance(q, str) and 1 <= len(q) <= 2000 and not any(ord(c) < 32 or 127 <= ord(c) < 160 for c in q)
+        if ok:
+            try:
+                q.encode("utf-8")
+            except UnicodeEncodeError:
+                ok = False
+        if not ok:
+            errs.append(f"{p}.query:必填;1 到 2000 字、寫成一行(不能有控制字元)、要能編成 UTF-8")
+        if "min_value" in o:
+            v = o["min_value"]
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                ok = False
+            elif isinstance(v, int):
+                ok = abs(v) <= 10 ** 15
+            else:
+                ok = math.isfinite(v) and abs(v) <= 1e15
+            if not ok:
+                errs.append(f"{p}.min_value:要是數字(絕對值不超過 10 的 15 次方)")
 
 
 def _dv_load_checklist(repo_root):
@@ -47930,37 +48042,62 @@ class _DvRun:
             cmd += ["--kubeconfig", self.kubeconfig]
         return [*cmd, "--context", self.context, "-n", namespace or self.namespace]
 
-    def kubectl(self, args, namespace=None):
-        """跑一個唯讀的 kubectl 呼叫;回 (分類 ok|notfound|diff|fail, 標準輸出, 說明)。連不上、憑證錯、逾時丟 _DvAbort。"""
+    def spawn(self, argv):
+        """開一支外部程序並等它結束(kubectl 與 az 共用);回 (結束碼, 標準輸出, 錯誤輸出, 狀況)。
+        狀況:空字串是正常結束、timeout 是逾時(整組已收掉)、missing 是跑不起來(錯誤輸出放原因)。
+        參數用陣列、不經殼層;標準輸入接空裝置(它想問問題時直接失敗、不會停住);逾時取單次上限與總時限剩下的較小者。"""
         import subprocess
-        label = "kubectl " + " ".join(args[:3])
-        if self.left() < _DV_MIN_LEFT:
-            raise _DvAbort(f"{label}:超過總時限({int(_DV_TOTAL)} 秒),沒跑")
         try:
             # 自成一個程序群組:逾時或被中斷時連它叫起來的子程序(憑證外掛等)一起收掉
-            proc = subprocess.Popen(self.base(namespace) + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                     errors="replace", stdin=subprocess.DEVNULL, start_new_session=True)
         except OSError as e:
-            raise _DvAbort(f"{label}:跑不起來({e})") from None
+            return None, "", str(e), "missing"
         try:
             out, err = proc.communicate(timeout=min(_DV_CALL_TIMEOUT, self.left()))
         except subprocess.TimeoutExpired:
             _dv_reap(proc)
-            raise _DvAbort(f"{label}:逾時") from None
+            return None, "", "", "timeout"
         except BaseException:
             _dv_reap(proc)
             raise
-        if proc.returncode == 0:
+        return proc.returncode, out, err, ""
+
+    def kubectl(self, args, namespace=None):
+        """跑一個唯讀的 kubectl 呼叫;回 (分類 ok|notfound|diff|fail, 標準輸出, 說明)。連不上、憑證錯、逾時丟 _DvAbort。"""
+        label = "kubectl " + " ".join(args[:3])
+        if self.left() < _DV_MIN_LEFT:
+            raise _DvAbort(f"{label}:超過總時限({int(_DV_TOTAL)} 秒),沒跑")
+        rc, out, err, flag = self.spawn(self.base(namespace) + args)
+        if flag == "missing":
+            raise _DvAbort(f"{label}:跑不起來({err})")
+        if flag == "timeout":
+            raise _DvAbort(f"{label}:逾時")
+        if rc == 0:
             return "ok", out, ""
         err = (err or "").strip()
-        first = err.splitlines()[0][:200] if err else f"結束碼 {proc.returncode}"
+        first = err.splitlines()[0][:200] if err else f"結束碼 {rc}"
         if any(k in err for k in _DV_ABORT_MARKS):
             raise _DvAbort(f"{label}:{first}")
         if any(k in err for k in _DV_NOTFOUND_MARKS):
             return "notfound", out, first
-        if args[:1] == [_DV_KUBECTL_DIFF] and proc.returncode == 1:
+        if args[:1] == [_DV_KUBECTL_DIFF] and rc == 1:
             return "differs", out, ""
         return "fail", out, f"{label}:{first}"
+
+    def az(self, args):
+        """跑一個唯讀的 Azure 命令列呼叫;回 (分類 ok|fail|short, 標準輸出, 說明)。跟 kubectl 不同:逾時或失敗不中止整段,
+        只讓呼叫它的那一個觀測項驗不了;short 是總時限快用完、沒開這個呼叫。"""
+        if self.left() < _DV_MIN_LEFT:
+            return "short", "", _DV_NO_TIME
+        rc, out, err, flag = self.spawn(["az", *args])
+        if flag == "missing":
+            return "fail", "", "沒有 Azure 命令列工具(az 跑不起來)"
+        if flag == "timeout":
+            return "fail", "", "呼叫 Azure 命令列逾時"
+        if rc == 0:
+            return "ok", out, ""
+        return "fail", "", _dv_az_why(err, rc)
 
     def forward(self, service, port, namespace):
         """開(或沿用)到管理介面的 port-forward;回本機埠,起不來回 None。"""
@@ -48008,7 +48145,7 @@ class _DvRun:
 
 
 def _dv_reap(proc):
-    """收掉一支自成程序群組的 kubectl 連同它的子程序,並把它等掉(不留殭屍)。"""
+    """收掉一支自成程序群組的外部程序(kubectl、az)連同它的子程序,並把它等掉(不留殭屍)。"""
     _kill_proc_group(proc)
     try:
         proc.communicate(timeout=2)
@@ -48016,40 +48153,95 @@ def _dv_reap(proc):
         pass
 
 
-def _dv_mgmt_get(port, user, password, vhost, queue):
-    """讀管理介面一條佇列;回 (分類 ok|notfound|fail, 資料或說明)。不走代理(預設 opener 會照 HTTP_PROXY 連 127.0.0.1 也送去代理);
-    不跟轉址(帳密不能跟著送到別的位址);整段讀取不超過逾時秒數(逾時參數只管單次收資料,慢慢吐的回應要自己算)。"""
-    import json, base64, http.client, urllib.request, urllib.error, urllib.parse
+def _dv_exc_text(e):
+    """例外的說明:「類別名:訊息」,沒有訊息或訊息轉不成文字(例外自己的轉文字會出錯)就只交類別名;訊息最多 200 字。"""
+    try:
+        msg = str(e)[:200]
+    except BaseException:
+        msg = ""
+    return f"{type(e).__name__}:{msg}" if msg else type(e).__name__
+
+
+def _dv_http_fetch(url, headers, total, max_bytes, use_proxy, end):
+    """共用讀取函式在背景執行緒裡跑的本體:連線、讀本文到上限或到 end(單調時鐘),回 (分類, HTTP 狀態, 本文或說明);
+    一般例外在這裡翻成說明,其餘(結束程序那一類、翻譯時自己又丟的)由呼叫端最外層接住。"""
+    import urllib.request, urllib.error
 
     class _NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *_a, **_k):
             return None
-    url = f"http://127.0.0.1:{port}/api/queues/{urllib.parse.quote(vhost, safe='')}/{urllib.parse.quote(queue, safe='')}"
-    req = urllib.request.Request(url)
-    req.add_header("Authorization", "Basic " + base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii"))
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     try:
-        end, parts, size = time.monotonic() + _DV_HTTP_TIMEOUT, [], 0
-        with opener.open(req, timeout=_DV_HTTP_TIMEOUT) as resp:
-            while size <= _DV_HTTP_MAX:
-                if time.monotonic() > end:
-                    return "fail", f"管理介面的回應太慢(超過 {_DV_HTTP_TIMEOUT:g} 秒還沒送完)"
+        req = urllib.request.Request(url, headers=dict(headers or {}))
+        handlers = [_NoRedirect()] if use_proxy else [urllib.request.ProxyHandler({}), _NoRedirect()]
+        parts, size = [], 0
+        with urllib.request.build_opener(*handlers).open(req, timeout=max(total, 0.1)) as resp:
+            status = resp.status
+            while size <= max_bytes and time.monotonic() <= end:
                 chunk = resp.read1(65536)
                 if not chunk:
                     break
                 parts.append(chunk)
                 size += len(chunk)
-        body = b"".join(parts)
-        if len(body) > _DV_HTTP_MAX:
-            return "fail", "管理介面的回應過大,不像佇列資料"
-        return "ok", json.loads(body.decode("utf-8"))
+            else:
+                return "fail", None, "過大(回應本文超過上限)" if size > max_bytes else f"逾時(超過 {total:g} 秒還沒送完)"
+        return ("ok", 200, b"".join(parts)) if status == 200 else ("status", status, "")
     except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return "notfound", ""
-        return "fail", f"管理介面拒絕(HTTP {e.code})"
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, RecursionError) as e:
-        # 讀到一半斷線(IncompleteRead)、狀態行壞掉是 HTTPException,不是 OSError:一樣算「驗不了」,不能當成沒在工作
-        return "fail", f"管理介面連不上或回應不完整({type(e).__name__}:{e})"
+        e.close()
+        return "status", e.code, ""
+    except Exception as e:
+        # 底層連線的逾時(直接丟、或被包成 URLError)跟整段上限是同一個秒數,誰先到都說逾時;其他例外照類別名加訊息
+        if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError):
+            return "fail", None, f"逾時(超過 {total:g} 秒還沒送完)"
+        return "fail", None, f"{type(e).__name__}:{str(e)[:200]}"
+
+
+def _dv_http_get(url, headers, total, max_bytes, use_proxy):
+    """對外讀一個網址,從連線到讀完本文整段不超過 total 秒;回 (分類, HTTP 狀態, 本文或說明)。
+    分類:ok(狀態 200,附本文位元組)、status(對方回了非 200,附狀態碼;轉址不跟,也落在這裡)、fail(連不上、逾時、本文過大、
+    其他例外,附說明;等不到的說明以「逾時」開頭、本文超過上限的以「過大」開頭、例外的以類別名開頭)。
+    做法:請求放在背景執行緒跑、主執行緒最多等 total 秒——標準函式庫的逾時參數只管單次收發,對方連標頭都慢慢送時管不到。
+    use_proxy:照環境變數走代理(連 Azure 用);False 一律直連(連本機接埠用,預設的開啟器連 127.0.0.1 也會送去代理)。"""
+    import queue as _queue, threading
+
+    box, end = _queue.SimpleQueue(), time.monotonic() + total
+
+    def work():
+        # 最外層接住全部(照標準函式庫 concurrent.futures 工作執行緒的寫法):結束程序那一類例外(SystemExit 會被執行緒靜悄悄丟掉)、
+        # 以及讀取本體處理例外時自己又丟的,一律交回失敗;佇列不能空著,不然主執行緒乾等到上限、例外還事後印到錯誤輸出
+        try:
+            r = _dv_http_fetch(url, headers, total, max_bytes, use_proxy, end)
+        except BaseException as e:
+            r = ("fail", None, _dv_exc_text(e))
+        box.put(r)
+
+    # 結果從佇列拿、等到點就算逾時:不用「等完再看執行緒還在不在」——結果可能剛好在兩次檢查之間交回而被丟掉
+    threading.Thread(target=work, daemon=True).start()
+    try:
+        return box.get(timeout=max(total, 0))
+    except _queue.Empty:
+        return "fail", None, f"逾時(超過 {total:g} 秒還沒送完)"
+
+
+def _dv_mgmt_get(port, user, password, vhost, queue):
+    """讀管理介面一條佇列;回 (分類 ok|notfound|fail, 資料或說明)。走共用讀取函式:不走代理、不跟轉址(帳密不能跟著送到別的位址)、
+    整段讀取不超過逾時秒數;這裡只負責把結果翻成佇列檢查用的三種說法。"""
+    import json, base64, urllib.parse
+    url = f"http://127.0.0.1:{port}/api/queues/{urllib.parse.quote(vhost, safe='')}/{urllib.parse.quote(queue, safe='')}"
+    auth = "Basic " + base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+    limit = _DV_HTTP_TIMEOUT
+    kind, status, body = _dv_http_get(url, {"Authorization": auth}, limit, _DV_HTTP_MAX, False)
+    if kind == "status":
+        return ("notfound", "") if status == 404 else ("fail", f"管理介面拒絕(HTTP {status})")
+    if kind != "ok":
+        if body.startswith("逾時"):
+            return "fail", f"管理介面的回應太慢(超過 {limit:g} 秒還沒送完)"
+        if body.startswith("過大"):
+            return "fail", "管理介面的回應過大,不像佇列資料"
+        return "fail", f"管理介面連不上或回應不完整({body})"
+    try:
+        return "ok", json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError) as e:
+        return "fail", f"管理介面連不上或回應不完整({type(e).__name__}:{str(e)[:200]})"
 
 
 def _dv_queue_numbers(run, q):
@@ -48084,6 +48276,209 @@ def _dv_queue_numbers(run, q):
                "consumers": num(data, "consumers"), "ready": num(data, "messages_ready")}
 
 
+def _dv_clock():
+    """現在的時刻(秒);觀察窗的起訖都從這裡取。獨立成一支是為了讓測試換成固定時鐘(其他地方照舊直接用 time.time())。"""
+    return time.time()
+
+
+def _dv_az_why(err, rc):
+    """Azure 命令列失敗時的原因與下一步:看錯誤輸出,依序比對、第一個符合的算。"""
+    err = (err or "").strip()
+    if "az login" in err or "AADSTS" in err:
+        return "沒登入 Azure,人來跑 az login"
+    if "requires the extension" in err or "misspelled or not recognized" in err:
+        return "少裝 Azure 命令列的擴充套件,跑 az extension add --name application-insights"
+    if "ResourceNotFound" in err or "ResourceGroupNotFound" in err:
+        return ("找不到 Application Insights 資源,檢查清單的 app 與 resource_group;"
+                "專案還沒接 Application Insights 的話先接,或把這個觀測項從清單拿掉")
+    if "AuthorizationFailed" in err or "Forbidden" in err or "InsufficientAccessError" in err:
+        return "這個身分沒有讀取權限"
+    return "Azure 命令列失敗:" + (err.splitlines()[0][:200] if err else f"結束碼 {rc}")
+
+
+def _dv_utc(ts):
+    """秒數轉成帶偏移的世界協調時間字串(不帶偏移的時間會被服務當成世界協調時間,本機在別的時區時觀察窗會偏掉)。"""
+    import datetime
+    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def _dv_ai_query(role, exclude):
+    """Application Insights 的查詢式:這個角色名的請求加權筆數與失敗加權筆數;exclude 是要排除的路徑(整段相等、不分大小寫)。"""
+    q = f'requests | where cloud_RoleName == "{role}"'
+    if exclude:
+        q += (' | extend p = tolower(tostring(parse_url(url).Path))'
+              ' | extend p = iff(isempty(p), tolower(tostring(split(url, "?")[0])), p)'
+              ' | extend p = trim_end("/", p)'
+              ' | where p !in (' + ", ".join(f'"{x.lower()}"' for x in exclude) + ')')
+    return q + ' | summarize total=sum(itemCount), failed=sumif(itemCount, tobool(success) == false)'
+
+
+def _dv_ai_rows(out):
+    """從 az 的輸出取 (總筆數, 失敗筆數);形狀不對回 None。"""
+    import json
+    try:
+        obj = json.loads(out)
+        row = obj["tables"][0]["rows"][0]
+    except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+        return None
+    if not isinstance(row, list) or len(row) != 2 or not all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in row):
+        return None
+    return (row[0], row[1]) if row[1] <= row[0] else None
+
+
+def _dv_ai_count(run, o, start, end, exclude):
+    """查一次;回 (分類 ok|fail|short, (總筆數, 失敗筆數) 或說明)。"""
+    args = ["monitor", "app-insights", "query", "--apps", o["app"], "--resource-group", o["resource_group"]]
+    if o.get("subscription"):
+        args += ["--subscription", o["subscription"]]
+    args += ["--analytics-query", _dv_ai_query(o["role"], exclude), "--start-time", _dv_utc(start), "--end-time", _dv_utc(end),
+             "--only-show-errors", "--output", "json"]
+    kind, out, why = run.az(args)
+    if kind != "ok":
+        return kind, why
+    rows = _dv_ai_rows(out)
+    return ("ok", rows) if rows is not None else ("fail", "輸出不是預期的形狀")
+
+
+def _dv_wait_left(limit, elapsed):
+    """還要等幾秒:無條件進位(往下取會印出「還要等 0 秒」、讓代理太早重跑)。"""
+    import math
+    return math.ceil(limit - elapsed)
+
+
+def _dv_observe_ai(run, o, cx):
+    """判一個 Application Insights 觀測項;回 (結果碼, 說明)。"""
+    import math
+    name = f"{cx['workload']} 的 Application Insights({o['role']})"
+    elapsed, limit = cx["now"] - cx["base_ts"], cx["observe"] + cx["grace"]
+    end = math.ceil(cx["now"])
+    kind, got = _dv_ai_count(run, o, math.floor(cx["base_ts"]), end, o.get("exclude_paths", _DV_AI_EXCLUDE))
+    if kind == "short":
+        return 2, got
+    if kind != "ok":
+        return 2, f"驗不了:{name} {got}"
+    total, failed = got
+    need, ratio = o.get("min_requests", 1), o.get("max_failure_ratio", 0.5)
+    too_few, too_bad = total < need, total > 0 and failed / total > ratio
+    if not too_few and not too_bad:
+        return 0, f"{name}:觀察期間 {total} 筆請求、失敗 {failed} 筆"
+    if elapsed < limit:
+        return 3, (f"還不能判:{name} 資料可能還沒到齊(目前 {total} 筆請求、失敗 {failed} 筆),"
+                   f"還要等 {_dv_wait_left(limit, elapsed)} 秒再跑 finish")
+    if total == 0:
+        kind, got = _dv_ai_count(run, o, end - 86400, end, ())
+        if kind == "short":
+            return 2, "驗不了:時間不夠,過去 24 小時的對照查詢沒做"
+        if kind != "ok":
+            return 2, f"驗不了:{name} {got}"
+        if got[0] == 0:
+            return 2, (f"驗不了:{name} 這個角色名一天內沒有任何請求紀錄:多半還沒接、角色名寫錯,"
+                       "或是沒有 HTTP 入口的背景工作(內建收集不會產生請求,要程式自己加)")
+        wait = max(cx["grace"], 60)
+        hint = ("不要往正式環境打測試請求:等真實流量進來再跑 finish,或問人後用放棄指令並寫明人怎麼說" if cx["production"] else
+                f"對這個服務打一筆真實請求(不是健康檢查路徑),等大約 {wait} 秒讓資料進來,再跑一次 finish(不用重跑 start)")
+        return 1, (f"{name} 觀察期間沒有請求(健康檢查不算);沒有 HTTP 入口的背景工作不適合用請求數驗,"
+                   f"改用佇列或 Prometheus 觀測項。{hint}")
+    if too_few:
+        return 1, f"{name} 請求太少:觀察期間 {total} 筆,門檻 {need} 筆"
+    return 1, f"{name} 失敗比例過高:{total} 筆請求裡 {failed} 筆失敗,超過上限 {ratio:g}"
+
+
+def _dv_prom_value(body):
+    """讀 Prometheus 即時查詢的回應;回 (分類, 數字)。分類:value 拿到單一數字、nodata 查不到資料(0 筆或 NaN)、
+    multi 回了多筆、notjson 本文不是 JSON、bad 其他不是預期的形狀。"""
+    import json, math
+    try:
+        obj = json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return "notjson", None
+    data = obj.get("data") if isinstance(obj, dict) and obj.get("status") == "success" else None
+    if not isinstance(data, dict):
+        return "bad", None
+
+    def pair_ok(v):
+        return isinstance(v, list) and len(v) == 2 and isinstance(v[1], str)
+    res = data.get("result")
+    if data.get("resultType") == "scalar":
+        pair = res
+    elif data.get("resultType") == "vector" and isinstance(res, list):
+        if not all(isinstance(e, dict) and pair_ok(e.get("value")) for e in res):
+            return "bad", None
+        if not res:
+            return "nodata", None
+        if len(res) > 1:
+            return "multi", None
+        pair = res[0]["value"]
+    else:
+        return "bad", None
+    if not pair_ok(pair):
+        return "bad", None
+    if pair[1] == "NaN":
+        return "nodata", None
+    if not _DV_PROM_NUM.match(pair[1]):
+        return "bad", None
+    v = float(pair[1])
+    return ("value", v) if math.isfinite(v) else ("bad", None)
+
+
+def _dv_observe_prom(run, o, cx):
+    """判一個 Prometheus 觀測項;回 (結果碼, 說明)。叢集內的接埠到本機直連、不帶權杖;Azure 代管的帶權杖、照環境變數走代理。"""
+    import urllib.parse
+    headers = {}
+    if "endpoint" in o:
+        name, tok = f"{cx['workload']} 的 Prometheus(Azure 代管)", cx["token"]
+        if not tok:                 # 一次驗收只拿一次,幾個代管項共用;權杖不印、不寫檔
+            kind, out, why = run.az(["account", "get-access-token", "--resource", _DV_PROM_RESOURCE,
+                                     "--query", "accessToken", "--output", "tsv"])
+            if kind == "short":
+                return 2, why
+            if kind == "ok":
+                out = out.strip()
+                tok.update({"v": out} if _DV_TOKEN.match(out) else {"why": "拿到的權杖不是預期的形狀"})
+            else:
+                tok["why"] = why
+        if "v" not in tok:
+            return 2, f"驗不了:{name} {tok['why']}"
+        base_url, proxy = o["endpoint"].rstrip("/"), True
+        headers["Authorization"] = "Bearer " + tok["v"]
+    else:
+        name = f"{cx['workload']} 的 Prometheus({o['service']})"
+        port = run.forward(o["service"], o["port"], o.get("namespace") or run.namespace)
+        if port is None:
+            return 2, f"驗不了:{name} port-forward 到 service/{o['service']} 起不來"
+        base_url, proxy = f"http://127.0.0.1:{port}", False
+    if run.left() < _DV_MIN_LEFT:
+        return 2, _DV_NO_TIME
+    # 即時查詢的視窗是從查詢當下往前推:已過時間在送出前一刻才取,前面幾項花掉的時間才算得進去
+    elapsed, limit = _dv_clock() - cx["base_ts"], cx["observe"] + cx["grace"]
+    query = o["query"].replace("$window", f"{int(elapsed)}s")
+    url = base_url + "/api/v1/query?" + urllib.parse.urlencode({"query": query})
+    kind, status, body = _dv_http_get(url, headers, min(_DV_HTTP_TIMEOUT, max(run.left(), 0.1)), _DV_HTTP_MAX, proxy)
+    if kind == "status":
+        return 2, f"驗不了:{name} 查詢被拒(HTTP {status})"
+    if kind != "ok":
+        return 2, f"驗不了:{name} 連不上或沒讀完({body})"
+    kind, val = _dv_prom_value(body)
+    if kind == "notjson":
+        return 2, f"驗不了:{name} 回的不是 JSON"
+    if kind == "bad":
+        return 2, f"驗不了:{name} 回應不是預期的形狀"
+    if kind == "multi":
+        return 2, f"驗不了:{name} 查詢式要回單一數字,用 sum() 包起來"
+    need = o.get("min_value", 1)
+    wait = f"還要等 {_dv_wait_left(limit, elapsed)} 秒再跑 finish"
+    if kind == "nodata":
+        if elapsed < limit:
+            return 3, f"還不能判:{name} 查詢還沒有資料,{wait}"
+        return 2, (f"驗不了:{name} 查詢沒有回任何資料:指標名或標籤寫錯、這個指標還沒被抓到,或查詢視窗比抓取間隔的兩倍短"
+                   "(increase 與 rate 要視窗內至少兩個樣本;觀察秒數建議設成抓取間隔的四倍以上)")
+    if val < need:
+        if elapsed < limit:
+            return 3, f"還不能判:{name} 查詢結果 {val:g} 還小於門檻 {need:g},{wait}"
+        return 1, f"{name} 查詢結果 {val:g} 小於門檻 {need:g}"
+    return 0, f"{name}:查詢結果 {val:g}(門檻 {need:g})"
+
+
 def _dv_cache_dir():
     return Path.home() / ".cache" / "lumos" / "deploy-verify"
 
@@ -48092,6 +48487,27 @@ def _dv_base_path(repo_root, context, namespace):
     import hashlib
     h = hashlib.sha256("\0".join((str(repo_root), context, namespace)).encode("utf-8")).hexdigest()[:16]
     return _dv_cache_dir() / f"base.{h}.json"
+
+
+def _dv_base_ok(base):
+    """讀進來的基準整份形狀對不對(手動改壞或寫壞時當成沒有基準):時刻是有限數字、待處理清單只有字串、
+    佇列表每項是含兩個整數計數的表、版本表是表。一次在讀進來那一刻驗完,後面每一步才不會拿到壞值才炸。"""
+    import math
+
+    def num(v):     # 布林不算數字;整數要轉得成浮點數(超大整數讓有限檢查本身丟溢位),浮點要有限
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return False
+        return abs(v) <= 10 ** 15 if isinstance(v, int) else math.isfinite(v)
+    if not isinstance(base, dict) or not num(base.get("ts")):
+        return False
+    pend, queues, revs = base.get("pending"), base.get("queues"), base.get("revisions")
+    if pend is not None and not (isinstance(pend, list) and all(isinstance(x, str) for x in pend)):
+        return False
+    if queues is not None and not (isinstance(queues, dict) and all(
+            isinstance(v, dict) and all(isinstance(v.get(k, 0), int) and not isinstance(v.get(k, 0), bool)
+                                        for k in ("publish", "processed")) for v in queues.values())):
+        return False
+    return revs is None or isinstance(revs, dict)
 
 
 def _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings, workloads=None):
@@ -48199,24 +48615,27 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
     target = (((cfg or {}).get("contexts") or {}).get(context) or {}).get("namespaces", {}).get(namespace) if cfg else None
     declared = (target or {}).get("workloads") or []
     queues = [(w, q) for w in declared for q in (w.get("queues") or [])]
+    observes = [(w["deployment"], o) for w in declared for o in (w.get("observe") or [])]
+    two_phase = bool(queues or observes)        # 有佇列或觀測項的目標才分兩段:start 記基準、finish 過了觀察秒數才判
+    grace = (cfg or {}).get("ingest_grace_seconds", _DV_GRACE)
     production = True if target is None or not declared else target.get("production", True) is not False
     observe = (cfg or {}).get("observe_seconds", 60)
     pendings = list(pendings or [])
-    now = time.time()
+    now = _dv_clock()
     base_path = _dv_base_path(repo_root, context, namespace)
 
     base = None
-    if phase == "finish" and queues:
+    if phase == "finish" and two_phase:
         try:
             base = json.loads(base_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, UnicodeDecodeError):
             base = None
-        if not isinstance(base, dict) or not isinstance(base.get("ts"), (int, float)):
+        if not _dv_base_ok(base):
             print("還不能判:沒有基準,先跑 start")
             return 3
         age = now - base["ts"]
         if age < observe:
-            print(f"還不能判:觀察時間未到,還要等 {int(observe - age + 0.999)} 秒再跑 finish")
+            print(f"還不能判:觀察時間未到,還要等 {_dv_wait_left(observe, age)} 秒再跑 finish")
             return 3
         if age > _DV_BASE_TTL:
             print("還不能判:基準過期或中間又部署,重跑 start")
@@ -48369,6 +48788,26 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
                         "等 30 秒再跑一次 finish(不用重跑 start)")
                 add(1, f"觀察期間沒有流量。{hint}")
 
+    def step_observe():
+        """觀測項各判各的:某一項驗不了(含 Azure 命令列逾時、判讀時出現沒預料到的例外)不擋其他項。"""
+        cx = {"now": now, "base_ts": base["ts"], "observe": observe, "grace": grace, "production": production, "token": {}}
+        for dep, o in observes:
+            ai = o["kind"] == "app-insights"
+            cx["workload"] = dep        # 說明裡帶工作負載名:同一個目標幾個觀測項查同一台 Prometheus 時才分得出是誰的
+            if run.left() < _DV_MIN_LEFT:
+                add(2, _DV_NO_TIME)
+                continue
+            checks_add = "觀測:Application Insights" if ai else "觀測:Prometheus"
+            if checks_add not in checks:
+                checks.append(checks_add)
+            try:
+                code, text = (_dv_observe_ai if ai else _dv_observe_prom)(run, o, cx)
+            except _DvAbort as e:
+                code, text = 2, f"驗不了:{e}"
+            except Exception as e:      # 判讀要解析三種外部服務的回應:程式錯只算這一項驗不了,不讓指令帶著結束碼 1 崩掉
+                code, text = 2, f"驗不了:內部錯誤({type(e).__name__})"
+            add(code, text)
+
     try:
         try:
             if step_rollout():
@@ -48376,9 +48815,12 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
                     print("還不能判:基準過期或中間又部署,重跑 start")
                     return 3
                 step_scaler()
-                if queues and phase == "finish":
-                    step_queues()
-                elif queues and _dv_combine(results) == 0:
+                if two_phase and phase == "finish":
+                    if queues:
+                        step_queues()
+                    if observes:
+                        step_observe()
+                elif two_phase and _dv_combine(results) == 0:
                     if step_numbers():
                         data = {"repo": str(repo_root), "context": context, "namespace": namespace, "ts": now, "pending": sorted(set(pendings)),
                                 "revisions": {w["deployment"]: state["revs"].get(w["deployment"]) for w in declared},
@@ -48404,8 +48846,8 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
                 print(f"✓ 驗收通過:{context}/{namespace}({'、'.join(checks)})")
             else:
                 print(f"✓ 只驗就緒:{context}/{namespace} 的部署完成;這個目標沒有驗收清單(或沒列工作負載),"
-                      f"補 {_DV_CHECKLIST} 才會驗佇列有沒有人接")
-            if not queues or phase == "start":
+                      f"補 {_DV_CHECKLIST} 才會驗佇列有沒有人接、觀測系統有沒有在處理請求")
+            if not two_phase or phase == "start":
                 print("不用跑 finish")
         if code in (0, 1):
             _dv_drift(run, repo_root, target)      # 收據寫完之後才做;只回報、不影響結束碼
@@ -98442,7 +98884,7 @@ HELP_WHEN = {
     "test-layers": "改了這些檔,該跑哪一層測試(單元 / 整合 / UI)的提醒,不擋。",
     "lint-check": ".lumos/lint.json 與 .lumos/lint-project.json 宣告的 linter 寫得對嗎、真的跑得動嗎。--smoke 真跑(整專案命令不跑,用 lint-new --diff 驗)。",
     "lint-waive": "新增告警閘擋下來的那條是誤報?帶指紋和理由放行,會留痕被統計。--list 看放行過什麼。",
-    "deploy-verify": "對叢集做了部署、更新或擴縮之後,想知道它是不是真的在工作(不只是指令沒報錯)。唯讀。結束碼 0 通過、1 沒在工作、2 驗不了、3 還不能判。有宣告佇列的目標先 start、隔觀察秒數再 finish(分兩次呼叫)。",
+    "deploy-verify": "對叢集做了部署、更新或擴縮之後,想知道它是不是真的在工作(不只是指令沒報錯)。唯讀。結束碼 0 通過、1 沒在工作、2 驗不了、3 還不能判。有宣告佇列或觀測項(Application Insights、Prometheus)的目標先 start、隔觀察秒數再 finish(分兩次呼叫)。",
     "lint-new": "派審查員或記通過之前自己先跑新增告警那道(跟推送前同判):lumos lint-new --diff main..HEAD;rc1 擋、rc0 乾淨或刻意不查、rc3 沒檢查到(不算乾淨)。"
                 "--diff 會跑 .lumos/lint.json 的檔案命令與 .lumos/lint-project.json 的整專案命令;--json 多 uncovered(沒被報告涵蓋的檔)與 suppressed_new(這次新增、被程式內註記關掉的告警)兩欄。",
     "rule-check": "自寫規則每條都有會翻紅的樣本嗎。沒樣本的規則可能是死的。",
@@ -99613,7 +100055,7 @@ def main():
     p.add_argument("--smoke", dest="lc_smoke", action="store_true", help="真跑每條宣告命令、驗有無產出可解析 SARIF(抓 task 不存在/工具沒裝的空殼)")
     p.add_argument("--json", dest="lc_json", action="store_true", help="JSON 輸出")
 
-    p = sub.add_parser("deploy-verify", help="部署後驗收:看部署是不是真的在工作(部署完成、擴展規則、佇列有人接、有被處理);唯讀",
+    p = sub.add_parser("deploy-verify", help="部署後驗收:看部署是不是真的在工作(部署完成、擴展規則、佇列有人接、有被處理、觀測系統看得到請求);唯讀",
                        description="什麼時候用:" + HELP_WHEN["deploy-verify"])
     p.add_argument("dv_phase", nargs="?", choices=["start", "finish"], help="驗收的哪一段(放棄與記帳的用法不帶)")
     p.add_argument("--context", dest="dv_context", help="叢集代號(kubectl 的 context 名);驗收時必填")
