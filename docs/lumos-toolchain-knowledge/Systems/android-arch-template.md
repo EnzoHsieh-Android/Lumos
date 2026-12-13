@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-10-30
-updated: 2026-12-08
+updated: 2026-12-14
 responsibility: Android 目標架構的開關資料檔(規則與 Konsist 架構測試的唯一來源)與各棧共用的產生器 lumos arch-template 的設計脈絡(按棧別查表、硬套防呆在這篇;C# 那一列的資料檔另見 csharp-arch-template);不管舊檔清單與畢業的判定(那是架構對齊鏡頭的事),也不管 DDD 與前端兩份照抄式範本
 aliases: []
 about_code:
@@ -21,6 +21,7 @@ summary: |-
   SEE:[[Systems/arch-alignment-lens]] [[Systems/csharp-arch-template]]
   WHY:預覽裡舊檔清單那一行講明這個檔各棧共用、已經有就把 files 併進去 [出處:[[Projects/CSharp架構守衛_計劃]] 設計審第二輪] [因:清單檔只有一個、讀它的那一邊不分棧,第二個棧照預覽「存成」會把第一個棧的清單整份蓋掉] [不選:每棧一個清單檔;產生器自己讀既有清單再印合併結果] [代價:合併靠人照說明做,沒有機械防線] [test:t_arch_template_android_output_unchanged]
   PITFALL:--node 給 none 時產出一份把整個範圍的架構審關掉的宣告,預覽看起來完全正常 [出處:2026-12-08 設計審第二輪,邊界席] [根因:宣告裡 node 寫 none 是「不套目標架構」的合法值,讀宣告的函式照收] [修法:產生器先擋節點名 none(不分大小寫)並講明它的意思] [test:t_arch_template_android_rejects_bad_input]
+  WHY:--context(業務模組)不是開關,另走參數;資料檔的塊頭改用由它算出的衍生開關 bizmod 當條件,棧別表兩列都多 derived 與 context_reserved 兩欄 [出處:[[Projects/CSharp模組邊界守衛_計劃]]] [因:開關表每一格都要照訪談明給、採用文件與測試要求剛好四個開關;業務模組名是一串名字不是選項] [不選:把 bizmod 加進 switches;產生器比棧名判斷收不收] [代價:衍生開關只能是「由參數算出的有無」這一種] [test:t_arch_template_csharp_context_rejects]
 verified_by:
   - "[[Verification/2026-10-30_Android產生器在示範專案實跑]]"
 ---

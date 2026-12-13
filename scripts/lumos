@@ -75559,6 +75559,7 @@ _ARCH_TPL_BLOCK_RE = re.compile(r"^=== (node|rule|code|test) (\S+)( convention)?
 # 收了帶數字的名字,{{NAME2}} 永遠不會被換、原樣漏進產出(設計審 r1 邊界席)
 _ARCH_TPL_FRAG_RE = re.compile(r"^=== (frag) (\S+) ([A-Z][A-Z_]*)$")
 _ARCH_TPL_NUM = "零一二三四五六七八九"
+_ARCH_TPL_CONTEXT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")   # --context:單段識別字(各棧共用;只有 derived 不空的棧收 --context)
 
 
 def _arch_tpl_blocks(text, switches):
@@ -75699,8 +75700,9 @@ def _arch_tpl_test_where_csharp(scope0, root_pkg):
             f"存完跑 dotnet sln add tests/{root_pkg}.Architecture.Tests 把它加進方案檔,再跑一次 dotnet test 確認這個專案的測試數不是零)")
 
 
-def _arch_tpl_args_error(stack, root_pkg, switches, section):
-    """不碰 git 就判得出的參數錯誤 → 原因或 None。棧別的差異(收哪些開關、--root 長怎樣)查 _ARCH_TPL_STACKS。"""
+def _arch_tpl_args_error(stack, root_pkg, switches, section, contexts=()):
+    """不碰 git 就判得出的參數錯誤 → 原因或 None。棧別的差異(收哪些開關、--root 長怎樣、收不收 --context)查 _ARCH_TPL_STACKS。
+    --context 的判錯接在既有判錯之後,順序固定(Projects/CSharp模組邊界守衛_計劃 範圍 1):這個棧收不收 → 逐個名字(第一個壞的就停)→ 重複 → 個數。"""
     row = _ARCH_TPL_STACKS.get(stack)
     if row is None:
         return f"產生器只認得 {'、'.join(_ARCH_TPL_STACKS)},你給的是 {stack!r}"
@@ -75724,6 +75726,29 @@ def _arch_tpl_args_error(stack, root_pkg, switches, section):
         return f"--print 只收 {'、'.join(_ARCH_TPL_PRINTS)}"
     if section == "legacy" and switches["legacy"] == "all":
         return "--legacy all 不產舊檔清單(範圍內全部照目標審),沒有 legacy 這一段"
+    return _arch_tpl_context_error(stack, row, contexts) if contexts else None
+
+
+def _arch_tpl_context_error(stack, row, contexts):
+    """--context(業務模組名)不合法的原因或 None。個數排最後:壞名字單給時報名字的問題,不先報「至少兩個」。
+    保留字照 --root 的表(大小寫敏感,同 C# 編譯器);撞範本固定命名空間不分大小寫(Orders 跟 orders 在 Windows 的檔案系統是同一個資料夾,
+    跟範本的命名空間撞名時讀的人也分不清是模組還是技術段)。"""
+    if not row["derived"]:
+        return f"{stack} 不收 --context(業務模組的邊界檢查目前只有 csharp 有)"
+    for name in contexts:
+        if not _ARCH_TPL_CONTEXT_RE.fullmatch(name):
+            return f"--context {name!r} 不是單段識別字(英文字母或底線開頭、只有英數與底線,不帶點號)"
+        if name in row["root_reserved"]:
+            return f"--context {name!r} 是保留字,產出的命名空間樣式對不到任何型別"
+        if name.casefold() in {x.casefold() for x in row["context_reserved"]}:
+            return f"--context {name!r} 撞到範本固定的命名空間(層名、技術段、Events、SeedWork、Abstractions),規則分不出它是模組還是範本自己的位置"
+    seen = {}
+    for name in contexts:
+        if name.casefold() in seen:
+            return f"--context {name!r} 跟 {seen[name.casefold()]!r} 重複(不分大小寫)"
+        seen[name.casefold()] = name
+    if len(contexts) < 2:
+        return "--context 至少兩個,一個模組沒有別的模組可以隔開"
     return None
 
 
@@ -75748,6 +75773,10 @@ def _arch_tpl_stack_mismatch(stack, under):
 
 
 _ARCH_TPL_CSHARP_LAYERS = ("Domain", "Application", "Infrastructure", "Api")   # C# 產出的架構測試固定載入的四層(資料檔 Layers.cs 的四個組件)
+# 業務模組名不准用的名字:四個層名、五個技術段(資料檔 Layers.cs 的 MemberPattern 認的那五個)、事件與範本固定的兩個命名空間。
+# 撞到時規則分不出那是模組還是範本自己的位置(Projects/CSharp模組邊界守衛_計劃 範圍 1)
+_ARCH_TPL_CSHARP_CONTEXT_RESERVED = frozenset((
+    *_ARCH_TPL_CSHARP_LAYERS, "EventHandlers", "Services", "Persistence", "Contracts", "Controllers", "Events", "SeedWork", "Abstractions"))
 
 
 def _arch_tpl_layers_csharp(root_pkg, under):
@@ -75917,6 +75946,8 @@ _ARCH_TPL_STACKS = {
         "root_max": None,
         "scope_short": "一段的範圍太寬,寫到模組或套件那層",
         "scope_check": None,
+        "derived": {},                    # android 不收 --context(沒有衍生開關)
+        "context_reserved": frozenset(),
     },
     "csharp": {
         "data": _ARCH_TPL_CSHARP,
@@ -75954,6 +75985,10 @@ _ARCH_TPL_STACKS = {
         "scope_short": "csharp 的範圍一層一個 --scope,各寫到那一層的專案目錄,例:--scope src/<根>.Domain --scope src/<根>.Application …,"
                        "也就是 src/<根>.<層>;專案目錄直接放在 repo 根這一版不支援,要放進 src 這類上層目錄",
         "scope_check": _arch_tpl_layers_csharp,
+        # 衍生開關:不由使用者明給,由別的參數算出(bizmod:有給 --context 是 on、沒給是 off);資料檔的塊頭可以用它當條件,但不進 switches
+        # (switches 的每一格都要照訪談答案明給,採用文件的開關表也只列那四個)。Projects/CSharp模組邊界守衛_計劃 範圍 1
+        "derived": {"bizmod": ("on", "off")},
+        "context_reserved": _ARCH_TPL_CSHARP_CONTEXT_RESERVED,
     },
 }
 
@@ -75967,15 +76002,18 @@ def _arch_tpl_switch_flags():
     return out
 
 
-def _arch_tpl_render(root, row, switches, root_pkg, norm, node, sw_text):
-    """讀這個棧(row)的開關資料檔、填佔位字、照開關組出 → ((節點, 測試檔), None) 或 (None, 原因)。"""
+def _arch_tpl_render(root, row, switches, root_pkg, norm, node, sw_text, contexts=()):
+    """讀這個棧(row)的開關資料檔、填佔位字、照開關組出 → ((節點, 測試檔), None) 或 (None, 原因)。
+    衍生開關(row["derived"])併進塊頭可用的條件與組出時的開關值;contexts 已排序。"""
     import datetime as _dt
     text = _note_template_fill(root, row["data"], {})
     if text is None:
         return None, "找不到這支檔(跑一次 lumos update)"
-    blocks, why = _arch_tpl_blocks(text, row["switches"])
+    blocks, why = _arch_tpl_blocks(text, {**row["switches"], **row["derived"]})
     if blocks is None:
         return None, why
+    if "bizmod" in row["derived"]:
+        switches = {**switches, "bizmod": "on" if contexts else "off"}
     today = _dt.datetime.now(_dt.timezone.utc).astimezone().date()
     slots = {
         "FIELDS": f"[依據:人] [since:{today.isoformat()}] [retire:人裁] [until:{_arch_tpl_until(today).isoformat()}] [confirmed:{today.isoformat()}]",
@@ -75987,6 +76025,8 @@ def _arch_tpl_render(root, row, switches, root_pkg, norm, node, sw_text):
         "SCOPE_TEXT": "、".join(f"`{s}`" for s in norm),
         "NODE_TITLE": node.split("/")[-1],
         "SWITCHES": sw_text,
+        "MODULE_LIST": ", ".join(row["str_lit"](c) for c in contexts),
+        "MODULE_TEXT": "、".join(f"`{c}`" for c in contexts),
     }
     return _arch_tpl_compose(blocks, switches, slots, row["test_fun_re"])
 
@@ -76011,7 +76051,7 @@ def _arch_tpl_inputs(root, stack, row, root_pkg, scopes, node, want_legacy):
     return under, targets, legacy, None
 
 
-def cmd_arch_template(stack, root_pkg, scopes, switches, node=None, section=None):
+def cmd_arch_template(stack, root_pkg, scopes, switches, node=None, section=None, contexts=()):
     """lumos arch-template <棧>:照那個棧的開關組出目標架構節點、arch_targets、舊檔清單(new-only)、架構測試(android 是 Konsist、csharp 是 ArchUnitNET)。
     只讀不寫:--print 印單段原文(讓人重導向或用寫檔工具存),不帶印四段預覽加存放位置。拒絕一律 rc 2。node 不給用那個棧的預設節點。"""
     import json as _j
@@ -76019,9 +76059,10 @@ def cmd_arch_template(stack, root_pkg, scopes, switches, node=None, section=None
     def fail(msg):
         print(f"擋下:{msg}", file=sys.stderr)
         return 2
-    why = _arch_tpl_args_error(stack, root_pkg, switches, section)
+    why = _arch_tpl_args_error(stack, root_pkg, switches, section, contexts)
     if why:
         return fail(why)
+    contexts = sorted(contexts)   # 照序數排序:產出跟給的順序無關
     root = _lens_repo_root(None)
     if root is None:
         return fail("目前目錄不在 git 專案裡")
@@ -76031,8 +76072,8 @@ def cmd_arch_template(stack, root_pkg, scopes, switches, node=None, section=None
     if why:
         return fail(why)
     norm = list(under)
-    sw_text = "、".join(f"{k}={switches[k]}" for k in row["switches"])
-    got, why = _arch_tpl_render(root, row, switches, root_pkg, norm, node, sw_text)
+    sw_text = "、".join(f"{k}={switches[k]}" for k in row["switches"]) + ("、業務模組=" + ",".join(contexts) if contexts else "")
+    got, why = _arch_tpl_render(root, row, switches, root_pkg, norm, node, sw_text, contexts)
     if got is None:
         return fail(f"開關資料檔 {row['data']}:{why}")
     parts = {"node": got[0], "targets": _j.dumps(targets, ensure_ascii=False, indent=2) + "\n", "legacy": legacy, "test": got[1]}
@@ -100425,6 +100466,9 @@ def main():
                         if _k in _row["switches"] and tuple(_row["switches"][_k]) != tuple(_opts))
         p.add_argument("--" + _k.replace("_", "-"), dest="at_" + _k, choices=list(_opts), default=None,
                        help=f"開關 {_k}:{' / '.join(_opts)}(沒有預設值,照訪談答案明給;{_who} 收{_only})")
+    p.add_argument("--context", dest="at_context", action="append", default=[],
+                   help="業務模組名(csharp 才收;可重複、至少兩個,單段識別字):產出多 M00 到 M02,模組之間只准經對方的公開型別"
+                        "(應用層的 <模組>.Contracts、領域層的 <模組>.Events)相依。不是開關,沒給就不出模組規則")
     p.add_argument("--node", dest="at_node", default=None,
                    help="目標節點(預設:" + "、".join(f"{_s} 是 {_row['node']}" for _s, _row in _ARCH_TPL_STACKS.items()) + ")")
     p.add_argument("--print", dest="at_print", choices=list(_ARCH_TPL_PRINTS), default=None,
@@ -101044,7 +101088,7 @@ def main():
     if args.cmd == "arch-template":
         return cmd_arch_template(args.at_stack, args.at_root, args.at_scope,
                                  {k: getattr(args, "at_" + k) for k in _arch_tpl_switch_flags()},
-                                 node=args.at_node, section=args.at_print)
+                                 node=args.at_node, section=args.at_print, contexts=tuple(args.at_context))
     if args.cmd == "spec-freeze":
         return cmd_spec_freeze(args.freeze_plan, args.freeze_out, as_json=args.freeze_json)
     if args.cmd == "evidence-pack":
