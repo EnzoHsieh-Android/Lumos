@@ -47325,12 +47325,13 @@ def _lint_wt_reap_borrowed(reg):
 
 
 def _lint_wt_reap(reg):
-    """收掉登記還在的工具群組、刪掉登記的暫存 SARIF、快照目錄與借用者的暫存資料夾(SIGTERM 處理器與 _lint_wt_end 共用)。"""
+    """收掉登記還在的工具群組、刪掉登記的暫存 SARIF、快照目錄與借用者的暫存資料夾(SIGTERM 處理器與 _lint_wt_end 共用)。
+    ★先收工具群組、再刪任何暫存★(跟強制結束 _evidence_pack_on_force 同順序;工具還活著時先刪資料夾,它可能接著往裡面寫;代碼審 r3 G2)。"""
     import shutil
-    _lint_wt_reap_borrowed(reg)
     for proc in list(reg["procs"].values()):
         _kill_proc_group(proc)
     reg["procs"].clear()
+    _lint_wt_reap_borrowed(reg)
     for t in list(reg.get("temps") or ()):
         try:
             os.unlink(t)
@@ -83893,10 +83894,13 @@ def _evidence_pack_fields(it):
 
 
 def _evidence_sort_key(it):
-    """排序:來源、檔、行、規則、欄、提交(行與欄是整數時照數字排,其他字樣排在數字後面)。"""
+    """排序:來源、優先層、檔、行、規則、欄、提交(行與欄是整數時照數字排,其他字樣排在數字後面)。
+    ★優先層:同一來源裡已放行的(waived)排在沒放行的後面★。兩道截斷(_evidence_cap_secrets 的筆數上限、_evidence_cut_tail 的位元組二分)
+    都從來源的尾端刪,所以放行的先被刪、沒放行的真命中最後才刪(代碼審 code-秘密掃描JSON與證據包修補 r3 G1;做法同 GitHub code scanning
+    的 SARIF 超過上限時依嚴重度保留)。用一條排序規則而不是兩組分開計上限:兩道截斷共用同一個順序,不用各改一份、也不會只修到一道。"""
     def num(v):
         return (0, v, "") if isinstance(v, int) and not isinstance(v, bool) else (1, 0, "" if v is None else str(v))
-    return (str(it.get("source") or ""), str(it.get("file") or ""), num(it.get("line")), str(it.get("rule") or ""),
+    return (str(it.get("source") or ""), 1 if it.get("waived") is True else 0, str(it.get("file") or ""), num(it.get("line")), str(it.get("rule") or ""),
             num(it.get("column")), str(it.get("commit") or ""), str(it.get("fingerprint") or ""))
 
 
@@ -83950,7 +83954,7 @@ def _evidence_pack_dump(doc):
 def _evidence_pack_build(base, head, rows, raw_items, cap=None):
     """組證據包檔的位元組(同一組輸入逐位元相同:不放產生時間、鍵排序、條目排序)。超過 cap(預設 1 MB)時依來源優先序截斷:
     來源狀態列永遠全寫;密鑰命中在檔內最多 _EVIDENCE_SECRET_MAX 筆(不論大小,檔名超過 200 字截斷);其餘依 lint:*、pitfalls、
-    pitfalls-stack 的順序從各自的尾端刪,還超過再從密鑰命中的尾端刪;被刪的來源在它的狀態列記 omitted。大小照 UTF-8 位元組量。
+    pitfalls-stack 的順序從各自的尾端刪,還超過再從密鑰命中的尾端刪(兩道都是尾端:已放行的排在後面先刪,見 _evidence_sort_key);被刪的來源在它的狀態列記 omitted。大小照 UTF-8 位元組量。
     只剩來源狀態列還超過才丟 ValueError(呼叫端記 internal;狀態列是工具自己寫的短字,實際走不到)。"""
     cap = _EVIDENCE_PACK_MAX_BYTES if cap is None else cap
     items = _evidence_pack_items(raw_items)
@@ -83986,7 +83990,8 @@ def _evidence_pack_rows(rows, items):
 
 
 def _evidence_cap_secrets(items, by_row):
-    """密鑰命中在檔內最多 _EVIDENCE_SECRET_MAX 筆(從尾端刪、狀態列記 omitted),檔名超過 _EVIDENCE_SECRET_FILE_MAX 字截斷。"""
+    """密鑰命中在檔內最多 _EVIDENCE_SECRET_MAX 筆(從尾端刪、狀態列記 omitted;條目已照 _evidence_sort_key 排好,放行的在尾端先刪),
+    檔名超過 _EVIDENCE_SECRET_FILE_MAX 字截斷。"""
     sec = [it for it in items if it["source"] == _EVIDENCE_SECRET_SOURCE]
     if len(sec) > _EVIDENCE_SECRET_MAX:
         drop = {id(x) for x in sec[_EVIDENCE_SECRET_MAX:]}
@@ -98595,7 +98600,7 @@ HELP_WHEN = {
     "enforcement": "各層防護現在到底有沒有生效(唯讀):hooks 註冊了嗎、pre-commit/pre-push 接了嗎、CI/anchor 在不在。",
     "arch-template": "Android 專案要採用目標架構(MVVM 加 DDD)時:先照技能文件 target-arch-android-template.md 問人六個開關,再敲 `lumos arch-template android --root <根套件> --scope <目錄> --modules … --legacy … --usecase … --ddd … --interfaces … --ui-state …` 看預覽,用 `--print node|targets|legacy|test` 取單段原文存檔。只讀,不寫任何檔。C# 後端(分層加 DDD)用 `lumos arch-template csharp --root <根命名空間> --scope <各層專案目錄> --modules … --legacy … --ddd … --events …`,架構測試那一段是 ArchUnitNET 測試專案的多支檔。",
     "spec-freeze": "設計審派工前凍結計劃:計劃在會談目錄時敲 `lumos spec-freeze <計劃> --out governance/review-reports/<編號>/rN-snapshot.md`;計劃在別的工作樹時,先在那裡敲 `lumos spec-freeze <計劃>`(不帶 --out,只建不掛分支的提交、印那一行),再回會談目錄敲 `lumos spec-freeze <完整提交編號>:<路徑> --out governance/review-reports/<編號>/rN-snapshot.md`。印的那行 `LUMOS-SPEC: <完整提交編號>:<路徑>` 貼進派工詞(只對 Claude 編排有效)。不動分支、ref 與 index;--out 只收執行所在 repo 的 governance/review-reports/ 底下,已存在而且內容不同就拒絕。",
-    "evidence-pack": "代碼審派工前(凍結材料那一步,放背景跑):`lumos evidence-pack <base>..<head> --out governance/review-reports/<編號>/rN-evidence.json`,範圍跟那一輪凍結 patch 相同。把新增告警閘與 pitfalls 的結果收成證據包(只有來源、規則、檔、行與編號,不附程式片段與工具訊息),印的那行 `LUMOS-EVIDENCE: <路徑>#<sha256>` 貼進派工詞(只對 Claude 編排有效),派工鏡頭把證據包段放在最前面。--out 已存在而且內容不同就拒絕。",
+    "evidence-pack": "代碼審派工前(凍結材料那一步,放背景跑):`lumos evidence-pack <base>..<head> --out governance/review-reports/<編號>/rN-evidence.json`,範圍跟那一輪凍結 patch 相同。把三個來源——新增告警閘、pitfalls、秘密掃描(secret-scan)——的結果收成證據包(只有來源、規則、檔、行與編號,密鑰命中另帶指紋,不附程式片段與工具訊息;專案沒開秘密掃描時會有一列「資安沒掃到:off」,是照實講不是錯),印的那行 `LUMOS-EVIDENCE: <路徑>#<sha256>` 貼進派工詞(只對 Claude 編排有效),派工鏡頭把證據包段放在最前面。--out 已存在而且內容不同就拒絕。",
     "dispatch-lens": "代碼審派工詞的固定席鏡頭:Claude 側 hook 自動叫;Codex 編排時派工前一刻敲 `--arm <base>..<head> --seats N`(子代理開場各領一席,10 分 TTL),派完 `--disarm`。手動看內容給 <base>..<head>(從 base 讀,合約行原文附上、隱藏字元轉成看得見的寫法;base 不在主線→rc4 放行)。",
     "verify": "比對驗證器檔案指紋與基準線,不符 rc1。",
     "approve": "刻意改了驗證器,重算指紋寫回基準線並留理由。",
@@ -99633,7 +99638,7 @@ def main():
     p.add_argument("--evidence", dest="lens_evidence", default=None, metavar="<路徑>#<sha256>",
                    help="代碼審用:附 lumos evidence-pack 寫的證據包(路徑相對 repo 根、在 governance/review-reports/ 底下;核對 sha256 與範圍兩端),"
                         "證據包段排在最前面;讀不到附一行說明、派工照常。hook 看到 LUMOS-EVIDENCE: 標記行才傳(寫成 --evidence=<值> 一個參數)")
-    p = sub.add_parser("evidence-pack", help="代碼審派工前:把新增告警閘與 pitfalls 的結果收成證據包卷證檔,印出要貼進派工詞的 LUMOS-EVIDENCE: <路徑>#<sha256>")
+    p = sub.add_parser("evidence-pack", help="代碼審派工前:把新增告警閘、pitfalls、秘密掃描三個來源的結果收成證據包卷證檔(沒開秘密掃描時有一列「資安沒掃到:off」),印出要貼進派工詞的 LUMOS-EVIDENCE: <路徑>#<sha256>")
     p.add_argument("pack_range", help="範圍,恰好 <base>..<head>,跟那一輪凍結 patch 相同(代碼審是 merge-base..HEAD 的完整範圍);base 必須在主線歷史上")
     p.add_argument("--out", dest="pack_out", required=True,
                    help="證據包寫到哪:只收執行所在 repo 的 governance/review-reports/ 底下(例:governance/review-reports/<編號>/rN-evidence.json);"
