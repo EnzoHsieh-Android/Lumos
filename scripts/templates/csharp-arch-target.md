@@ -17,6 +17,11 @@
        {{NOT_VALUE}}(frag)N04 把純資料排除在領域服務之外的條件:ddd=full 用值物件標記,ddd=lite 沒有那個標記、改排除 record。
        {{OR_DOMAIN_EVENT}}(frag)G03 要不要把領域事件算進去:events=none 是「沒有領域事件機制」,整段不出。
        {{LEGACY_PROJECT}}(frag)專案檔規則開頭那一行:new-only 時專案檔列在舊檔清單上就跳過那一條,all 是一行註解。
+       {{MODULE_LIST}} 業務模組名的 C# 字串清單(排序過);{{MODULE_TEXT}} 同上的人讀清單;沒給 --context 時兩個都是空字串。
+     衍生開關 bizmod:不由使用者明給,有給 --context(業務模組)是 on、沒給是 off;塊頭可以寫 bizmod=on / bizmod=off 當條件,開關說明不列它
+       (有給時開關說明尾端另加「、業務模組=A,B」)。模組的成員是「某一層底下以模組名開頭」或「某一層的技術段底下以模組名開頭」的命名空間,
+       技術段是 EventHandlers、Services、Persistence、Contracts、Controllers 五個(改這五個要同步改產生器的 _ARCH_TPL_CSHARP_CONTEXT_RESERVED);
+       公開型別是應用層的 <模組>.Contracts 與領域層的 <模組>.Events(或它們底下)。Projects/CSharp模組邊界守衛_計劃。
      名字結尾的比對一律寫 HaveNameMatching(NameEndsWith("A|B")):泛型型別在組件裡叫 Name`1,直接用 HaveNameEndingWith 會漏掉。
      命名空間的比對一律是「它或它底下」:寫死的名字用 ResideInNamespaceOrBelow("X.Y"),用樣式的以 (\.|$) 收尾。不准用不帶 OrBelow 的 ResideInNamespace(名字)——
        ArchUnitNET 的這個條件是全名相等,X.Y.Z 不算;放在 Should 那邊子資料夾會誤紅,放在 That 那邊子命名空間整批沒查到(設計審 r2 正確性席;有測試擋)。
@@ -26,7 +31,8 @@
        不帶 global:: 的全名會指到專案自己的命名空間,整份編不過(設計審 r3 邊界席實跑 CS0118)。
      產生器不知道專案裡有哪些型別:各層用組件名載入(Assembly.Load),規則要認的幾個型別集中在 Anchors 用全名找,專案叫別的名字就改那幾行。
      改完跑 python3.14 scripts/test_lumos.py -k arch_template_csharp(8 種組合逐一驗 lint、規則數、測試名對得上;modules 第一版只有 multi;
-       events=none 是「沒有領域事件機制」,T02、T03、G07 與 N02 的事件處理那半都不出,規則數是 25、22、18、16);
+       events=none 是「沒有領域事件機制」,T02、T03、G07 與 N02 的事件處理那半都不出,規則數是 25、22、18、16;
+       有 --context 時多 M01、M02 兩條規則與 M00 一支防空轉,規則數是 27、24、20、18);
      C# 編不編得過、規則會不會紅,預設的測試驗不到(只比對產出文字、不跑 dotnet)。改完在裝了 .NET SDK 的機器上跑
        LUMOS_ARCH_DOTNET=1 LUMOS_TEST_TIMEOUT=0 python3.14 scripts/test_lumos.py -k arch_template_csharp_fixture(約六分鐘):把 repo 裡的 DDD 範本夾具展開,
        八種組合的基線與情境表每一列各跑一次 dotnet test,紅的規則與過數要等於表上的期望值。 -->
@@ -114,6 +120,10 @@ RULE:領域專案沒有任何套件、專案、框架參考。違反長怎樣:�
 RULE:應用專案的專案參考只准領域專案(可以少、不可以多),不掛框架參考,套件不含 EF Core、ASP.NET Core 與資料庫驅動(清單同 Layers.cs 的 FrameworkNamespaces,別家要自己補)。違反長怎樣:應用專案檔加 Microsoft.EntityFrameworkCore [test:P02_應用專案只參考領域專案_不掛資料庫與網頁框架的套件] {{FIELDS}}
 === rule modules=multi
 RULE:基礎設施專案的專案參考只准應用與領域專案(可以少、不可以多),不參考 API 專案、不掛 ASP.NET 框架。違反長怎樣:基礎設施專案檔加 FrameworkReference Microsoft.AspNetCore.App [test:P03_基礎設施專案不參考API專案_也不掛ASPNET框架] {{FIELDS}}
+=== rule bizmod=on
+RULE:業務模組之間只透過對方的公開型別相依(應用層的 Contracts、領域層的 Events),不碰對方的聚合、用例與實作。違反長怎樣:付款模組的用例直接注入訂單模組的 IOrderRepository [test:M01_業務模組之間只透過對方的公開型別相依] {{FIELDS}}
+=== rule bizmod=on
+RULE:業務模組的公開型別不相依任何模組內部的型別,別的模組拿到它不會順帶碰到內部。違反長怎樣:訂單模組 Contracts 裡的 OrderSnapshot 帶一個 Order 欄位 [test:M02_業務模組的公開型別不相依模組內部的型別] {{FIELDS}}
 === node *
 ---
 # {{NODE_TITLE}}
@@ -134,6 +144,18 @@ RULE:基礎設施專案的專案參考只准應用與領域專案(可以少、�
 - 改主意(new-only 改成 all):只從 files 拿掉這篇範圍目錄底下的路徑;別的棧的路徑留著,整個檔只有在沒有別的棧用它時才刪(別的棧的架構測試找不到清單檔會紅)。
 - 規則裡講「放在某個命名空間」一律算它或它底下:Api.Contracts.Orders 算在 Api.Contracts 裡;只是開頭幾個字相同的 Api.ContractsLegacy 不算。
 - 架構測試專案是 xunit v2 的寫法;方案用 xunit v3 的話照專案檔開頭的註解換四處(兩個套件、OutputType、一行 using)。
+=== node bizmod=on
+
+業務模組:{{MODULE_TEXT}}(由 --context 宣告)。模組之間只准經對方的公開型別相依,其餘一律當成對方的內部。
+- 模組的成員:放在某一層底下、以模組名開頭的命名空間(例:領域層的 Orders 底下),或某一層的技術段底下、以模組名開頭的命名空間(例:應用層 EventHandlers 底下的 Orders)。技術段是 EventHandlers、Services、Persistence、Contracts、Controllers。
+- 模組的公開型別:應用層該模組底下的 Contracts(放給別的模組呼叫的介面與資料形狀),與領域層該模組底下的 Events(領域事件),以及它們底下。
+- 不受模組規則管的位置:各層的根命名空間、技術段本身(沒有再分模組的那一層,例:直接放在 EventHandlers 底下的處理程式)、SeedWork、Abstractions,以及沒宣告的模組。
+- 公開型別的名字不以 Request、Response、Dto 結尾(那三種只能放 API 層的 Contracts,D01 會紅);給別的模組看的資料形狀用 Snapshot、Info 這類名字。
+- 新增或改名模組:用新的 --context 重跑產生器;手改的話,架構測試 Layers.cs 的 Modules、這一段的模組清單與開頭的開關說明三處一起改。
+- 模組名打錯、或模組還沒有任何型別時,M00 那支測試紅(不然模組規則會空轉照綠)。
+=== node bizmod=off
+
+沒宣告業務模組:模組之間的相依沒檢查;要檢查就用 --context 重跑產生器。
 === code *
 // ── 檔案:tests/{{ROOT}}.Architecture.Tests/{{ROOT}}.Architecture.Tests.csproj ──
 <Project Sdk="Microsoft.NET.Sdk">
@@ -234,6 +256,20 @@ internal static class Layers
 
     /// <summary>規則主詞用的條件:不在舊檔清單上(舊檔照舊鄰居審,這裡跳過;被相依的對象照整層算,不扣)。</summary>
     public static bool NotLegacy(IType type) => !LegacyList.IsLegacy(type.FullName);
+=== code bizmod=on
+
+    /// <summary>宣告的業務模組(lumos arch-template csharp --context;排序過)。新增或改名模組時,這裡、目標節點的模組清單與開關說明一起改。</summary>
+    public static readonly string[] Modules = { {{MODULE_LIST}} };
+
+    /// <summary>「屬於這些模組」的命名空間樣式:某一層底下以模組名開頭({{ROOT}}.Domain.Orders),或某一層的技術段底下以模組名開頭
+    /// ({{ROOT}}.Application.EventHandlers.Orders);只是開頭幾個字相同的(OrdersOld)不算。</summary>
+    public static string MemberPattern(IEnumerable<string> names) =>
+        @"^{{ROOT_RE}}\.(Domain|Application|Infrastructure|Api)\.((EventHandlers|Services|Persistence|Contracts|Controllers)\.)?(" + string.Join("|", names) + @")(\.|$)";
+
+    /// <summary>「在這些模組的公開型別裡」的命名空間樣式:應用層的 &lt;模組&gt;.Contracts 與領域層的 &lt;模組&gt;.Events,或它們底下;
+    /// 只是開頭幾個字相同的 ContractsLegacy 不算。</summary>
+    public static string PublicPattern(IEnumerable<string> names) =>
+        @"^{{ROOT_RE}}\.(Application\.(" + string.Join("|", names) + @")\.Contracts|Domain\.(" + string.Join("|", names) + @")\.Events)(\.|$)";
 === code *
 
     private static string FindRepoRoot()
@@ -834,6 +870,43 @@ public class ArchitectureRules
         Classes().That().ResideInNamespaceOrBelow("{{ROOT}}.Domain.Services"){{NOT_VALUE}}{{NEW}}
             .Should().HaveNameMatching(NameEndsWith("Policy|Service")).AndShould().BeSealed().AndShould().BeImmutable()
             .Because("領域服務是無狀態的計算;有欄位可改就變成藏狀態的地方")
+            .WithoutRequiringPositiveResults().Check(Arch);
+
+=== test bizmod=on convention
+    // 防空轉:模組規則的主詞可以合理地空(模組還沒有某一層的型別),名字打錯時 M01、M02 會整批照綠;
+    // 所以另外確認每個宣告的模組在還沒扣舊檔時至少對得到一個型別。
+    [Fact]
+    public void M00_每個宣告的業務模組在未扣舊檔時至少有一個型別()
+    {
+        var empty = Modules.Where(module => !Types().That().ResideInNamespaceMatching(MemberPattern(new[] { module })).As(module).GetObjects(Arch).Any()).ToArray();
+        Assert.True(empty.Length == 0, "這幾個宣告的業務模組一個型別都對不到,模組規則會空轉:" + string.Join("、", empty) + "(名字打錯,或模組還沒有任何型別;改 Layers.cs 的 Modules,或用正確的 --context 重跑產生器)");
+    }
+
+=== test bizmod=on
+    [Fact]
+    public void M01_業務模組之間只透過對方的公開型別相依()
+    {
+        // 一個模組一條,第一個紅的模組就停(同 N03):修好一個再看下一個
+        foreach (var module in Modules)
+        {
+            var others = Modules.Where(other => other != module).ToArray();
+            Types().That().ResideInNamespaceMatching(MemberPattern(new[] { module })){{NEW}}
+                .Should().NotDependOnAny(
+                    Types().That().ResideInNamespaceMatching(MemberPattern(others)).And().DoNotResideInNamespaceMatching(PublicPattern(others))
+                        .As("其他業務模組公開型別以外的型別"))
+                .Because("模組 " + module + " 碰到別的模組的聚合、用例或實作,兩邊就得一起改、一起部署;要用對方的東西,由對方在應用層的 Contracts 開介面,或聽它的領域事件")
+                .WithoutRequiringPositiveResults().Check(Arch);
+        }
+    }
+
+=== test bizmod=on
+    [Fact]
+    public void M02_業務模組的公開型別不相依模組內部的型別() =>
+        Types().That().ResideInNamespaceMatching(PublicPattern(Modules)){{NEW}}
+            .Should().NotDependOnAny(
+                Types().That().ResideInNamespaceMatching(MemberPattern(Modules)).And().DoNotResideInNamespaceMatching(PublicPattern(Modules))
+                    .As("業務模組公開型別以外的型別"))
+            .Because("公開型別帶著模組內部的型別,別的模組拿到它就等於碰到內部;公開型別只放識別碼與基本型別")
             .WithoutRequiringPositiveResults().Check(Arch);
 
 === code modules=multi

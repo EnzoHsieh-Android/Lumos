@@ -1,11 +1,11 @@
 ---
 type: project
-status: todo
+status: done
 created: 2026-12-05
 updated: 2026-12-08
 tags:
   - type/project
-  - status/todo
+  - status/done
   - scope/guards-gates
 lands_in:
   - Systems/csharp-arch-template

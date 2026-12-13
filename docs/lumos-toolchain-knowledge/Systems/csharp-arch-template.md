@@ -2,8 +2,8 @@
 type: system
 status: doing
 created: 2026-12-08
-updated: 2026-12-10
-responsibility: C# 目標架構的開關資料檔(25 條規則與 ArchUnitNET 架構測試專案的唯一來源)為什麼長這樣:型別怎麼認、舊檔清單怎麼從路徑轉成型別名;不管產生器本體與各棧共用的查表(那在 android-arch-template),也不管舊檔清單與畢業的判定(那是架構對齊鏡頭的事)
+updated: 2026-12-14
+responsibility: C# 目標架構的開關資料檔(25 條規則,有業務模組時 27 條,與 ArchUnitNET 架構測試專案的唯一來源)為什麼長這樣:型別怎麼認、舊檔清單怎麼從路徑轉成型別名、業務模組的成員與公開型別怎麼認;不管產生器本體與各棧共用的查表(那在 android-arch-template),也不管舊檔清單與畢業的判定(那是架構對齊鏡頭的事)
 aliases: []
 about_code:
   - scripts/templates/csharp-arch-target.md
@@ -34,6 +34,8 @@ summary: |-
   SEE:[[Systems/android-arch-template]] [[Systems/arch-alignment-lens]]
   PITFALL:實體與聚合根的基底是泛型的專案,G03 與 G05 靜默漏報、G04 連合規的倉儲也報,測試數不是零也沒有警告 [出處:2026-12-08 照採用文件實走的對照實驗] [根因:反射的 IsAssignableFrom 對開放泛型一律回否,聚合根名單變空、G03 的對象被篩光] [修法:認實體與聚合根一律走 Anchors.IsA,錨點是開放泛型時沿基底鏈與介面比泛型定義] [test:t_arch_template_csharp_fixture_scenarios]
   WHY:框架前綴收 MongoDB.Bson(與 Driver 同列) [出處:2026-12-10 C# 實驗小修第一批 C] [因:Mongo 專案最常見的領域層污染是實體掛 BsonId、BsonElement,這些型別在 MongoDB.Bson 底下,只收 Driver 時 A05、A06 抓不到] [不選:只寫進文件請專案自己加] [test:t_csharp_lab_fixes_batch1]
+  WHY:業務模組的成員除了「某一層底下以模組名開頭」,也算「某一層的技術段(EventHandlers、Services、Persistence、Contracts、Controllers)底下以模組名開頭」;公開型別是應用層的 <模組>.Contracts 加領域層的 <模組>.Events [出處:[[Projects/CSharp模組邊界守衛_計劃]] 編排者代裁] [因:既有範本把事件處理、領域服務、倉儲實作、API 合約放在技術段底下,只認第一種的話模組在這些地方的相依整批沒查;事件是模組之間本來就該用的溝通方式] [不選:只准事件、不准碰對方的同步介面;強制技術段底下再分模組] [代價:直接放在技術段底下、沒再分模組的型別不受管] [test:t_arch_template_csharp_context_shapes]
+  WHY:給了業務模組就一定同時產出防空轉的 M00,不綁 RULE 行(同 A00) [出處:[[Projects/CSharp模組邊界守衛_計劃]] 設計審第一輪] [因:M01、M02 的主詞可以合理地空,模組名打錯時兩條都靜默全綠] [不選:在 M01 裡要求有命中(模組可以合理地還沒有某一層的型別)] [test:t_arch_template_csharp_context_output]
 ---
 # csharp-arch-template
 
@@ -44,7 +46,7 @@ summary: |-
 - 四個開關:`modules`(第一版只收 multi)、`legacy`(all、new-only)、`ddd`(full、lite)、`events`(outbox、none),合起來八種組合。
 - 規則 25 條分六組(A 相依方向 6、T 交易與訊息 3、G 聚合 7、D 資料傳輸物件 2、N 命名與命名空間 4、P 專案檔 3)。12 條共通;`modules=multi` 多 N03 與 P01–P03;`ddd=full` 多 G01–G06;`events=outbox` 多 T02、T03;兩個都成立再多 G07。四種規則數:full/outbox 25、full/none 22、lite/outbox 18、lite/none 16。
 - `ddd=lite` 是「不做聚合、實體、值物件這套」,`events=none` 是「沒有領域事件機制」:產出不提用不到的型別(N04 在 lite 改用「不是 record」排除純資料;N02 在 none 只留控制器那半、測試名也不同)。
-- 兩支不對應規則行的測試:A00「每一層在未扣舊檔時不是空的」兩種舊檔模式都有;L00「範圍內每支檔的型別全名都判得出來」只有 `legacy=new-only` 有。
+- 不對應規則行的測試:A00「每一層在未扣舊檔時不是空的」兩種舊檔模式都有;L00「範圍內每支檔的型別全名都判得出來」只有 `legacy=new-only` 有;M00「每個宣告的業務模組在未扣舊檔時至少有一個型別」只在給了 `--context` 時有。
 - 哪些規則式沒有對象也算過是逐條決定的:主詞是整層的(A 組、T01、T02、D02、N03 前三條)在 all 要求有對象、new-only 不要求;主詞是某一類型別的(T03、G01、G02、G06、G07、D01、N01、N02、N03 的 API 那條、N04)兩種模式都不要求。代價是後一類在專案把那類型別取了別的名字時一直空轉。
 - 名字結尾的比對一律經 `Layers.cs` 的 `NameEndsWith`;資料庫與網頁框架靠 `FrameworkNamespaces` 一份前綴清單認(命名空間與套件名共用),清單外的專案要自己補。
 - 專案參考的規則是「只准清單內的、可以少」:SDK 樣式的專案參考會傳遞,少寫一條是合法的。讀專案檔時只比元素的本地名字(舊式專案檔帶 xmlns)、一條 Include 用分號列多個時逐個算;只讀那一支專案檔,`Directory.Build.props` 與匯入檔加進來的參考看不到。

@@ -1,0 +1,1480 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/CSharp架構守衛_計劃.md b/docs/lumos-toolchain-knowledge/Projects/CSharp架構守衛_計劃.md
+index b959e9de9..93bec56bd 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/CSharp架構守衛_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/CSharp架構守衛_計劃.md
+@@ -1,18 +1,18 @@
+ ---
+ type: project
+-status: todo
++status: done
+ created: 2026-12-05
+ updated: 2026-12-08
+ tags:
+   - type/project
+-  - status/todo
++  - status/done
+   - scope/guards-gates
+ lands_in:
+   - Systems/csharp-arch-template
+   - Systems/android-arch-template
+   - Systems/arch-alignment-lens
+ related:
+   - "[[Projects/CSharp後端平移總路線_計劃]]"
+   - "[[Projects/DDD目標架構範本_計劃]]"
+   - "[[Projects/Android目標架構開關與舊檔畢業_計劃]]"
+   - "[[Projects/架構對齊可宣告目標架構_計劃]]"
+diff --git a/docs/lumos-toolchain-knowledge/Projects/CSharp模組邊界守衛_計劃.md b/docs/lumos-toolchain-knowledge/Projects/CSharp模組邊界守衛_計劃.md
+new file mode 100644
+index 000000000..1dfcd4d3e
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Projects/CSharp模組邊界守衛_計劃.md
+@@ -0,0 +1,219 @@
++---
++type: project
++status: todo
++created: 2026-12-13
++updated: 2026-12-14
++tags:
++  - type/project
++  - status/todo
++  - scope/guards-gates
++lands_in:
++  - Systems/csharp-arch-template
++  - Systems/android-arch-template
++related:
++  - "[[Projects/CSharp架構與流程補強_調研]]"
++  - "[[Projects/CSharp架構守衛_計劃]]"
++  - "[[Projects/CSharp後端平移總路線_計劃]]"
++  - "[[Systems/csharp-arch-template]]"
++---
++# CSharp模組邊界守衛_計劃
++
++> 白話:現在的 C# 架構範本只管「層」(領域、應用、基礎設施、API 誰能碰誰),不管「業務模組」——訂單模組的程式可以直接拿付款模組的領域物件來用,沒有任何一條規則會紅。這份計劃讓產生器多收一個參數,宣告專案裡有哪些業務模組;有宣告時,產出的架構測試多三支:模組之間只准碰對方的公開型別(應用層的 Contracts 與領域層的 Events)、公開型別自己不准帶出模組內部型別、宣告的模組名在程式裡真的找得到。沒宣告就不產這三支,節點上明寫「模組之間的相依沒檢查」。有宣告時,節點也逐一列出哪些位置的型別不受模組規則管。
++
++調研 [[Projects/CSharp架構與流程補強_調研]]〈四個機制與不做清單〉第 3 個的前半(模組邊界)。後半「以違規為單位的基準線」另開一份計劃,設計前先實測 ArchUnitNET 能不能逐條列出違規的來源與目標型別。程式還沒寫。
++
++PRIOR-ART: Spring Modulith 把主套件底下的直接子套件當模組、別的模組只准碰它的 API 套件(`verify()`),模組發布的事件也是它的公開介面;kgrzybek/modular-monolith-with-ddd 用 NetArchTest 逐模組寫「不准相依其他模組的命名空間」、只放行收整合事件的處理器;ArchUnitNET 的 Slices 以葉命名空間切、切不出模組級(調研 E8 實跑),所以照 Spring Modulith 的規則形狀用 ArchUnitNET 的型別規則自己寫,不另裝套件。
++RETIRE-IF: 2027-06-30 人裁時,Enzo 手上的 C# 專案沒有任何一個用 `--context` 產過架構測試,就撤掉參數、資料檔的八塊與它們的測試;或採用的專案回報 M01 誤報(合規的寫法被判紅)多過真報。
++
++## 摘要
++
++- **宣告**:`lumos arch-template csharp … --context Orders --context Payments`(可重複,至少兩個;產出裡一律照名字排序,跟給的順序無關)。沒給 `--context` 時,產出除了節點多一行「沒宣告業務模組」之外,跟加這個功能之前一樣。
++- **模組成員**:型別的命名空間是下面兩種之一(或它底下),就屬模組 X:
++  - `<根>.<層>.<X>`:層是 Domain、Application、Infrastructure、Api 之一。例:`Shop.Domain.Orders.Order`、`Shop.Application.Orders.Handlers.PlaceOrderHandler`。
++  - `<根>.<層>.<技術段>.<X>`:技術段是範本規則把型別釘住的五個位置——`EventHandlers`(N02 規定事件處理放這裡)、`Services`(N04 規定領域服務放這裡)、`Persistence`(N01 規定倉儲實作放這裡)、`Contracts`(D01 規定 API 請求與回應放 `Api.Contracts`)、`Controllers`(N02 規定控制器放這裡)。例:`Shop.Application.EventHandlers.Orders.PaymentSucceededHandler`、`Shop.Api.Contracts.Orders.PlaceOrderRequest`。
++  - 根可以帶點號:根是 `Shop.Core` 時,模組在 `Shop.Core.Domain.<X>`。
++- **公開型別**:別的模組可以碰的,只有模組 X 的這兩處(或它底下):
++  - `<根>.Application.<X>.Contracts`:給別的模組呼叫的介面與資料型別。名稱不要以 Request、Response、Dto 結尾——D01 規定那三種結尾只能放 `Api.Contracts`;改用 View、Snapshot、Query 這類名字。
++  - `<根>.Domain.<X>.Events`:模組發布的領域事件。G07 規定領域事件放在 `Domain.<聚合>.Events`,事件經 outbox 交給別的模組的事件處理,所以事件本身就是模組的公開介面。
++- **三支測試**:
++  - `M00`(慣例,不對應 RULE 行):每個宣告的模組在未扣舊檔時至少有一個成員型別;名字打錯或放錯位置時紅,點名哪幾個。
++  - `M01`:模組 X 的成員型別不相依別的模組 Y 在公開型別以外的成員型別。
++  - `M02`:任何模組的公開型別不相依任何模組在公開型別以外的成員型別(含自己模組的)。
++- **不受模組規則管的位置**(節點逐一列出,照舊只受層規則管):共用核心(`Domain.SeedWork`、`Domain.Shared` 等不屬任何模組的命名空間);技術段底下沒再分模組的型別(例:`Shop.Application.EventHandlers.PaymentSucceededHandler`、`Shop.Domain.Services.RefundPolicy`)。要讓它們受管,就把它們搬到 `<技術段>.<模組>` 底下。
++
++## 為什麼
++
++- 新公司必備技能有「微服務、DDD、Clean Architecture」;模組化單體的模組邊界是「之後拆成微服務拆不拆得開」的前提,邊界一破就只能整包拆。
++- 現在的範本粒度固定是四層,層規則抓不到同一層裡跨模組的相依(調研第 41 行的盤點)。實例:夾具的 `Shop.Domain.Payments.Payment.StartFor` 收一個 `Order` 物件、`Shop.Application.Payments.PayOrderHandler` 注入 `IOrderRepository`,四層規則全綠。
++- 模組名只有人知道(程式看不出哪個命名空間是業務模組、哪個是技術分類),所以要宣告;沒宣告就檢查會靜默全綠,違反〈沒檢查要講〉([[Projects/CSharp誠實層_沒檢查要講_計劃]])。
++- 技術段要算進成員:範本自己的 N01、N02、N04 把事件處理、倉儲實作、領域服務釘在固定位置;只認「層之後那一段」的話,這些型別永遠不屬任何模組,跨模組牽連最常出現的地方(事件處理同時改兩個模組的聚合)整批看不到(設計審第一輪三席各自指出)。
++
++## 用詞
++
++- **層**:Domain、Application、Infrastructure、Api 四個組件,一層一個 `.csproj`(既有範本的 `modules=multi`,開關名 `modules` 已被「層=組件」佔用,所以新參數不叫 modules)。
++- **業務模組**:`--context` 宣告的名字;DDD 的限界上下文在模組化單體裡通常一個對一個模組,所以參數叫 context。
++- **技術段**:範本既有規則釘住位置的五個命名空間段:EventHandlers、Services、Persistence、Contracts、Controllers。
++- **公開型別**:模組 X 在 `Application.<X>.Contracts` 與 `Domain.<X>.Events` 底下的型別。
++- **主詞**:架構規則 `That()` 那一邊選出、被檢查的型別。
++- **夾具**:`governance/fixtures/csharp-ddd-template.json`,一份 .NET 9 DDD 示範方案的原始碼快照;測試把它展開成臨時專案再跑產生器。
++- **塊**:資料檔裡從一行 `=== <種類> <條件>`(塊頭)到下一個塊頭之間的一段;產生器照開關收或不收。
++- **舊檔清單**:`.lumos/arch-legacy.json`,`legacy=new-only` 時清單上的檔照舊鄰居審(架構對齊審查席拿同資料夾既有檔當比較基準,不套目標架構規則);模組規則的主詞一樣扣清單上的型別(既有 `{{NEW}}` 片段)。
++- **衍生開關**:不是使用者給的開關,是產生器從參數算出來、只給資料檔的條件用的值;這份新增一個 `bizmod`(`on`/`off`),`--context` 有給是 on。
++
++## 範圍
++
++1. **產生器收 `--context`**(`scripts/lumos`):
++   - 指令列:arch-template 子指令加 `--context`(`action="append"`,預設空),比照 `--scope`,不經自動產生開關旗標的那段迴圈;分派端把它傳給 `cmd_arch_template` 新增的參數 `contexts`(預設空 tuple)。`contexts` 不放進 switches 字典。
++   - 棧別表兩列都加兩欄(照既有「每列鍵一致、用不到的明填空值」):`derived`(衍生開關表;csharp 是 `{"bizmod": ("on", "off")}`,android 是空 dict)與 `context_reserved`(模組名不准用的名字;csharp 是四個層名、五個技術段、Events、SeedWork、Abstractions,android 是空)。
++   - 判錯放在 `_arch_tpl_args_error` 的新參數 `contexts`,接在既有判錯(外來開關、缺開關、選項、根)之後,順序固定:
++     1. 這個棧的 `derived` 是空的卻給了 → 「<棧> 不收 --context」(查表,不比棧名)。
++     2. 逐個名字照給的順序判:不是單段 C# 識別字(`[A-Za-z_][A-Za-z0-9_]*`)→ 點名「不是單段識別字」;是 C# 保留字(`root_reserved`,大小寫敏感)→ 點名「是保留字」;不分大小寫等於 `context_reserved` 任一個 → 點名「撞到範本固定的命名空間」。第一個壞名字就停。
++     3. 不分大小寫重複 → 點名重複的名字。
++     4. 少於兩個 → 「至少兩個,一個模組沒有別的模組可以隔開」。
++   - 名字一律照序數排序後才用(`sorted`),讓產出跟給的順序無關。
++   - `_arch_tpl_render` 對每個棧都把 `row["derived"]` 併進交給 `_arch_tpl_blocks` 驗塊頭的開關表,把算出來的衍生值(csharp 有給 `--context` 是 `bizmod=on`、沒給是 `off`)併進交給 `_arch_tpl_compose` 的開關值;衍生開關不進 `row["switches"]`(那張表的每一格都要使用者明給,且 `t_arch_template_csharp_doc_matches_switches` 要求剛好四個開關)。
++   - 開關說明文字(`{{SWITCHES}}`):有給時尾端加「、業務模組=Orders,Payments」(排序後),沒給時不變。
++   - 新佔位字:`{{MODULE_LIST}}`(C# 字串清單,用那列的 `str_lit`,同 `{{SCOPE_LIST}}`)、`{{MODULE_TEXT}}`(人讀清單,反引號包,同 `{{SCOPE_TEXT}}`)。沒給時兩個都是空字串。
++   - 新常數名照既有規矩以 `_ARCH_TPL_CSHARP` 開頭(測試掃 `dir(m)` 擋 `_ARCH_TPL_CS` 縮寫)。
++2. **資料檔加八塊**(`scripts/templates/csharp-arch-target.md`;兩塊 rule、兩塊 node、一塊 code、三塊 test):
++   - `rule bizmod=on`:M01、M02 各一行。
++   - `node bizmod=on`:一段,寫宣告了哪些模組(`{{MODULE_TEXT}}`)、成員與公開型別的兩種位置、不受模組規則管的位置(逐一列出)、公開型別的命名(避開 Request、Response、Dto 結尾)、改模組時要重跑產生器(或同步手改 Layers.cs 的 `Modules` 與這一段的模組清單與開關說明)。命名空間一律寫成「放在 `Domain`、`Orders` 底下」這種白話,不把帶點號的命名空間寫成行內程式碼(既有 S51:節點存成筆記後 doctor 會報「查無此符號」)。
++   - `node bizmod=off`:一行「沒宣告業務模組:模組之間的相依沒檢查;要檢查就用 --context 重跑產生器」。
++   - `code bizmod=on`:Layers.cs 加 `Modules` 陣列與兩支回傳正規式字串的函式:`MemberPattern(名字清單)` 回「屬於這些模組」(兩種成員位置)、`PublicPattern(名字清單)` 回「在這些模組的公開型別裡」(兩處公開位置);樣式照既有規矩以 `(\.|$)` 收尾、根命名空間用 `{{ROOT_RE}}`。
++   - `test bizmod=on convention` 的 M00、`test bizmod=on` 的 M01、M02。M01 照 N03 的既有寫法:對每個模組依序一條 `.Check(Arch)`(主詞是那個模組的成員、對象是其他模組在公開型別以外的成員),第一個紅的模組就停——跟 N03 一樣,修好一個模組再看下一個。主詞帶 `{{NEW}}` 並一律 `.WithoutRequiringPositiveResults()`(模組可以合理地還沒有某層的型別;空轉由 M00 擋)。
++   - 資料檔檔頭說明補新佔位字、衍生開關、技術段清單,以及「有 `--context` 時規則數是 27、24、20、18」。
++3. **測試**(`scripts/test_lumos.py`):
++   - 新測試 `t_arch_template_csharp_context_rejects`(S1)、`t_arch_template_csharp_context_output`(S2、S3)、`t_arch_template_csharp_context_shapes`(S8)。
++   - 測試輔助 `_arch_tpl_call`、`_arch_tpl_cs_call` 加 `contexts` 參數;夾具情境的模組清單放在每列開關改動那個 dict 的 `"contexts"` 鍵,由 `_arch_tpl_cs_fixture_install` 取出後轉交 `contexts`,情境表維持八欄、既有各列不動。
++   - `t_arch_template_csharp_rule_shapes` 每組開關另跑一次「宣告兩個模組」,S37 寬鬆次數表補 M01、M02;M00 另記在測試檔的 `_ARCH_TPL_CS_MODULE_CONVENTION`,有 `--context` 的測試把它併進 `_ARCH_TPL_CS_CONVENTIONS` 的慣例集合(既有慣例表也被不給 `--context` 的組合測試整組比對,直接補進去會讓沒給模組時也要求 M00)。
++   - 夾具情境(預設只驗步驟套得上與產生器產得出來;設 `LUMOS_ARCH_DOTNET` 時 dotnet 實跑,紅的規則與過數照預期值表):
++     - 宣告 Orders、Payments、照夾具原樣 → 只紅 M01,訊息點名 `Shop.Domain.Payments.Payment` 與 `Shop.Application.Payments.PayOrderHandler`。
++     - 宣告 Catalog、Orders,另寫 `Shop.Application.Orders.Contracts.IOrderLookup` 與只用它的 `Shop.Application.Catalog.ListCatalog` → 全綠(Payments 沒宣告,不受管)。
++     - 上一列再寫一支 `Shop.Application.Orders.Contracts.OrderSnapshot` 帶 `Shop.Domain.Orders.Order` 欄位 → 只紅 M02。
++     - 上上列再寫 `Shop.Application.EventHandlers.Catalog.CatalogOrderWatcher`:只帶 `Shop.Domain.Orders.Events.OrderPlaced` 欄位 → 全綠;改成帶 `Shop.Domain.Orders.Order` 欄位 → 只紅 M01(技術段底下的成員受管)。
++     - 第二列的 Catalog 改用 `Shop.Application.Orders.ContractsLegacy.LegacyLookup` → 只紅 M01(只是開頭相同的兄弟命名空間不算公開型別)。
++     - 宣告 Catalgo、Orders(打錯)→ 只紅 M00,訊息點名 Catalgo;宣告 Order、Payments(少一個 s)→ 只紅 M00,點名 Order。
++     - `legacy=new-only`:第二列的 Catalog 多一支直接用 `Shop.Domain.Orders.Order` 的檔,列在舊檔清單上 → 全綠;不列 → 只紅 M01。
++4. **文件與節點** [noclause:文件與狀態更正由 lint、spec-trace 與既有文件測試驗;新節字樣由 S8 一併驗]:
++   - `skills/lumos-project-notes/commands/target-arch-csharp-template.md`:〈先問人三題〉之後另起一節〈有業務模組時〉(不改原節名與「三題」字樣,`t_arch_template_csharp_doc_adoption_steps` 靠節名找段落);〈採用步驟〉第 1 步加一句「有業務模組先看〈有業務模組時〉」;新節寫要問什麼、成員與公開型別的位置、公開型別的命名、指令範例、有 `--context` 時規則數 27、24、20、18。`--context` 不列進〈開關〉表(那張表是使用者明給的四個開關,`t_arch_template_csharp_doc_matches_switches` 要求剛好四列);新節明寫「`--context` 不是開關,是另外的參數;產出的開關說明會把它一起寫上」。`t_arch_template_csharp_doc_matches_switches` 另加一條斷言:新節有 `--context` 字樣。
++   - [[Systems/csharp-arch-template]]:補模板那一半的 WHY(為什麼技術段算成員、事件算公開型別、M00 為什麼是慣例);responsibility 的規則數改寫成「25 條(有業務模組時 27 條)」。
++   - [[Systems/android-arch-template]](產生器本體與棧別表的家):補產生器那一半的 WHY(為什麼開衍生開關、`contexts` 為什麼獨立於開關表、棧別表多兩欄)。
++   - [[Projects/CSharp架構守衛_計劃]] 的 status 從 todo 更正(它的範圍已隨主線落地,改前先跑 spec-trace 確認)。
++
++## 不做
++
++- **基準線**(以違規為單位凍結既有違規):另開一份計劃。這份的漸進採用照既有舊檔清單(`legacy=new-only`)。
++- **模組之間只准走事件**(kgrzybek 的嚴格版:連對方的同步介面都不准碰):Spring Modulith 與多數模組化單體允許同步呼叫對方公開的 API;只准事件會把每個同步查詢都改成最終一致,不是範本該替專案決定的事。
++- **模組之間沒有循環**:Spring Modulith 會擋;這份的 M01 已擋掉經由內部型別的循環,只剩經由公開型別的循環(X 用 Y 的 Contracts、Y 用 X 的 Contracts)。
++- **強制技術段底下一定要再分模組**:會讓已經把事件處理平放在 `EventHandlers` 的專案(夾具就是)一宣告模組就整批紅;改成節點逐一列出不受管的位置,由人決定搬不搬。
++- **一個模組一組專案**(`Orders.Domain.csproj`、`Orders.Contracts.csproj`):既有範本固定四層四支專案檔,不支援;專案參考層級的模組守衛跟著不做。
++- **InternalsVisibleTo 後門**:這個範本裡模組共用同一層的組件,模組邊界本來就不靠 `internal`,沒有後門可堵。
++- **產生器去檢查模組名在原始碼資料夾裡存在**:資料夾跟命名空間可以不同,改由 M00 在編譯後的型別上判。
++
++REVISIT:2027-03-31 看採用的專案有沒有經由 Contracts 的模組循環;有就補一支 M03(模組之間的相依不成環),沒人採用就照 RETIRE-IF 撤
++REVISIT:2027-03-31 問 Enzo 新公司的模組是不是放在「根與層之後那一段」或「技術段之後那一段」;不是就照實際位置改成員樣式(或改成可宣告的段位)
++REVISIT:2027-03-31 基準線計劃還沒開就攤給 Enzo 排:調研機制 ③ 的後半(以違規為單位凍結既有違規),設計前先實測 ArchUnitNET 能不能逐條列出違規的來源與目標型別
++REVISIT:2027-03-31 看採用的專案技術段底下有多少型別沒再分模組;多數專案都沒分,就考慮加一支慣例測試把它們列出來(只列不紅,或在人裁後改成紅)
++
++## 實務隱患
++
++- **把型別搬出模組命名空間就躲過規則**:規則只管宣告模組的成員。審查時看到「新型別放在共用核心、根命名空間或沒分模組的技術段」要問為什麼。已排除機械擋:哪些型別該屬哪個模組程式看不出,寫成規則會一直誤報。
++- **看不到的相依**:反射、DI 字串註冊、動態 SQL、跨模組共用資料表(調研〈一、架構邊界〉同句);另外編譯期會內嵌的值也看不到——別的模組的 `const` 常數、列舉值轉成整數(設計審第一輪兩席用 ArchUnitNET 0.13.5 實跑:只回報相依 `System.Object`、`System.Int32`)。已排除:這是編譯後型別相依的本質,沒有靜態工具看得到;寫進節點的〈不受管〉段。
++- **領域層沒有合法的跨模組引用**:A01 不准領域層碰應用層,所以領域層只能碰別的模組的 Events(公開型別)。像 `Payment.StartFor(Order)` 這種寫法的改法是傳編號與需要的值,或把共用的值物件、強型別編號放進共用核心。寫進節點與採用文件。
++- **公開型別帶共用核心型別**:`Money` 這類放在 `Domain.Shared` 的值物件可以出現在公開型別(不屬任何模組)。這是刻意的:否則每個模組都要複製一份 Money。
++- **宣告成範本固定的名字**:四個層名、五個技術段、Events、SeedWork、Abstractions 一律擋(`context_reserved`),因為宣告了就會跟成員樣式或 Anchors 認型別的位置打架。其他技術分類名(例 `Shared`)不擋:它們在別的專案可能真的是業務模組;宣告錯了 M01 會點名,改宣告即可。
++- **效能**:M01 對 n 個模組評 n 次規則;第一輪邊界席實跑 18,001 個型別、30 個模組,30 次評估共 1.5 秒(每次約 50 毫秒),載入 3.3 秒。已排除平方級:對象用一條「其他模組」的樣式,不是逐對評。
++- **併發、資安**:不碰。產出是消費專案自己跑的測試碼,產生器只讀不寫;`--context` 的名字限單段 ASCII 識別字,判錯在組產出之前,進 C# 字串與正規式沒有元字元。
++已排除:金流:文中的 Payment 是夾具示範專案的模組名,這份不碰任何付款流程
++已排除:對外送出:產生器只印到終端,不送任何東西出去;「公開型別」指模組之間的型別可見範圍
++已排除:不可逆:產生器只讀不寫,產出由人存檔,刪掉就還原
++已排除:守衛面:不改任何推送閘或審查閘,只多產出消費專案自己跑的架構測試
++
++## 照實講的限制
++
++- 模組規則只管宣告過的模組、放在兩種成員位置的型別;技術段底下沒再分模組的型別不受管(節點逐一列出)。
++- 模組名改了、新增了模組,要重跑產生器;手改的話要同步三處:Layers.cs 的 `Modules`、節點裡列模組的那一段、節點的開關說明。M00 只抓「宣告了卻找不到」。
++- M01 第一個紅的模組就停,跟既有 N03 同樣;修好一個再看下一個。
++- 架構測試由消費專案自己 `dotnet test`,工具鏈不跑、不讀結果(既有範本同此)。S4 到 S7 的紅綠只有設 `LUMOS_ARCH_DOTNET` 時實跑,預設的測試只驗產出文字(S8 補了文字層的守衛)。
++
++REVISIT:2027-03-31 看採用的專案有沒有「加了新模組卻沒重跑產生器」;有就補反向檢查:領域層與應用層成員位置的命名空間都要在宣告清單或另列的非模組清單上
++
++## 舊否決比對
++
++2026-12-13 跑 `lumos rejections` 按概念比對:
++- [[Systems/csharp-arch-template]]「把九個型別名做成產生器參數」被否決、改成型別名集中在 Anchors 讓專案自己改。這份把模組名做成參數,形狀不同:型別名是「規則永遠要查、只是名字可能不同」,模組名決定「要不要產出模組規則」;做成 Layers.cs 裡預設空的陣列,沒填時三支測試只能靜默全綠或全紅,兩樣都錯。
++- [[Systems/csharp-arch-template]]「把 modules 開關從 C# 那一列整個拿掉」被否決——一致,`modules` 照留,新參數另取名。
++- [[Systems/android-arch-template]]「每個棧各寫一套產生器函式」被否決——一致,棧別表兩列各加兩欄,產生器本體照查表、不比棧名。
++
++## 依據來源
++
++| 機制 | 依據 | 出處 |
++|---|---|---|
++| 模組=根底下固定一段、只准碰對方的 API 層;事件是模組的公開介面 | Spring Modulith 模組定義與 verify() | https://docs.spring.io/spring-modulith/reference/verification.html |
++| 逐模組寫「不相依其他模組的命名空間」的架構測試 | kgrzybek/modular-monolith-with-ddd 的 ModuleTests | https://github.com/kgrzybek/modular-monolith-with-ddd/blob/master/src/Tests/ArchTests/Modules/ModuleTests.cs |
++| 不用 Slices、改寫型別規則 | ArchUnitNET Slices 以葉命名空間切,切不出模組級 | 調研 E8 實跑;https://archunitnet.readthedocs.io/en/stable/guide/ |
++| 命名空間比對用樣式並以 `(\.\|$)` 收尾 | `ResideInNamespace` 是全名相等,子命名空間會漏 | [[Projects/CSharp架構守衛_計劃]] 實測 H1、H2;調研 E8 |
++| 技術段算成員、事件算公開型別 | 範本 N01、N02、N04、G07 釘住的位置;設計審第一輪三席各自指出 | `governance/review-reports/csharp模組邊界守衛/r1-intake.md` |
++| 公開型別不准洩漏內部型別 | 調研第 65 行(推論,不是文獻) | [[Projects/CSharp架構與流程補強_調研]] |
++| 宣告的模組要找得到型別 | 空主詞會讓規則空轉照綠;既有 A00 同理 | [[Projects/CSharp架構守衛_計劃]] S22 |
++| 沒宣告要講 | 沒檢查要講的誠實層 | [[Projects/CSharp誠實層_沒檢查要講_計劃]] |
++
++## 驗收條款
++
++- [S1] [scope:1] 當 `arch-template csharp` 給的 `--context` 有問題時,產生器 應 rc 2、不印產出,照範圍 1 的固定順序只報第一個問題:單給 `Shop.Orders`、`class`、`Contracts`、`Api`、`EventHandlers` 任一個時報那個名字的問題(不報個數);`Orders` 加 `orders` 時報重複;只給 `Orders` 時報「至少兩個」;`arch-template android … --context Orders --context Payments` 時報「android 不收 --context」。 [test:t_arch_template_csharp_context_rejects]
++- [S2] [scope:1] 當 csharp 沒給 `--context` 時,產生器 應 印出跟「把資料檔裡條件含 bizmod 的塊全拿掉之後」完全相同的四段(八種組合各比一次),唯一差別是節點多 `node bizmod=off` 那一行;給了 `--context Payments --context Orders` 時,產生器 應 在節點的開關說明尾端寫「、業務模組=Orders,Payments」、在 Layers.cs 寫 `Modules = { "Orders", "Payments" }`(排序後)。 [test:t_arch_template_csharp_context_output]
++- [S3] [scope:2] 當給了 `--context` 時,產生器 應 讓八種開關組合的 RULE 行數都比沒給時多 2(M01、M02)、測試數多 3(M00、M01、M02),RULE 行綁的測試名都在測試檔裡找得到;沒給時規則數 應 照舊是 25、22、18、16。 [test:t_arch_template_csharp_context_output]
++- [S4] [scope:3] 當夾具宣告 Orders、Payments 而程式照原樣時,dotnet 實跑 應 只紅 M01,失敗訊息含 `Shop.Domain.Payments.Payment` 與 `Shop.Application.Payments.PayOrderHandler`。 [test:t_arch_template_csharp_fixture_scenarios]
++- [S5] [scope:3] 當夾具宣告 Catalog、Orders,Catalog 只用 Orders 公開型別時,dotnet 實跑 應 全綠;公開型別另帶 `Shop.Domain.Orders.Order` 欄位時 應 只紅 M02;Catalog 改用只是開頭相同的 `ContractsLegacy` 兄弟命名空間時 應 只紅 M01;技術段底下的 Catalog 成員帶 Orders 的事件時 應 全綠、帶 `Order` 時 應 只紅 M01。 [test:t_arch_template_csharp_fixture_scenarios]
++- [S6] [scope:3] 當宣告的模組名在載入的型別裡一個都對不到(Catalgo,或少一個 s 的 Order)時,dotnet 實跑 應 只紅 M00,訊息點名那個名字。 [test:t_arch_template_csharp_fixture_scenarios]
++- [S7] [scope:3] 當 `legacy=new-only` 而違反 M01 的那支檔列在舊檔清單上時,dotnet 實跑 應 全綠,不列時 應 只紅 M01。 [test:t_arch_template_csharp_fixture_scenarios]
++- [S8] [scope:2] 當給了 `--context` 時,產出 應 符合文字層的形狀(不需要 dotnet):Layers.cs 兩支樣式函式組出的樣式以 `(\.|$)` 收尾、公開位置的樣式含 `\.Contracts(\.|$)` 與 `\.Events(\.|$)`、成員樣式含五個技術段;new-only 時 M01、M02 的主詞都帶「不在舊檔清單上」的條件;節點存成筆記跑 doctor 沒有「查無此符號」;採用文件的〈有業務模組時〉含 `--context`。 [test:t_arch_template_csharp_context_shapes]
++
++## 預期值表
++
++過數來源:夾具基線過數(`_ARCH_TPL_CS_BASELINE`,all/full/outbox 是 26、new-only/full/outbox 是 27)加 3(M00、M01、M02),再減紅掉的支數。
++
++| 條款 | 輸入 | 預期 | 來源 |
++|---|---|---|---|
++| S1 | `--context Shop.Orders`(單給) | rc 2,點名 Shop.Orders 不是單段識別字,不提個數 | 範圍 1 判錯順序第 2 步先於第 4 步 |
++| S1 | `--context class`(單給) | rc 2,點名 class 是保留字 | 範圍 1:沿用 root_reserved |
++| S1 | `--context Contracts`、`--context Api`、`--context EventHandlers`(各單給) | rc 2,點名撞到範本固定的命名空間 | 範圍 1:context_reserved |
++| S1 | `--context Orders --context orders` | rc 2,點名 orders 重複 | 範圍 1:不分大小寫重複當打錯 |
++| S1 | `--context Orders`(一個) | rc 2,含「至少兩個」 | 範圍 1:一個模組沒有邊界可守 |
++| S1 | `android … --context Orders --context Payments` | rc 2,含「android 不收 --context」 | 範圍 1:查表判斷 |
++| S2 | csharp 不給 `--context`(八種組合) | 等於拿掉 bizmod 塊後的產出,只多 `node bizmod=off` 那一行 | 摘要;誠實層 |
++| S2 | `--context Payments --context Orders` | 開關說明尾端「、業務模組=Orders,Payments」;Layers.cs 有 `Modules = { "Orders", "Payments" }` | 範圍 1 排序與開關說明 |
++| S3 | 八種組合各給兩個模組 | RULE 行各多 2、測試各多 3;規則數 27、24、20、18 | 範圍 2:新增 M01、M02 與 M00 慣例 |
++| S4 | all/full/outbox、Orders+Payments | 只紅 M01,點名 Payment、PayOrderHandler;過 28 | 為什麼:夾具實例 |
++| S5 | Catalog+Orders、Catalog 只用 Orders.Contracts | 全綠;過 29 | 摘要:只准碰公開型別 |
++| S5 | 同上加公開型別帶 Order 欄位 | 只紅 M02;過 28 | 摘要:公開型別不洩漏 |
++| S5 | Catalog 改用 Orders.ContractsLegacy | 只紅 M01;過 28 | 範圍 2:樣式以 `(\.\|$)` 收尾 |
++| S5 | EventHandlers.Catalog 帶 OrderPlaced / 帶 Order | 全綠過 29 / 只紅 M01 過 28 | 摘要:技術段成員、事件是公開型別 |
++| S6 | Catalgo+Orders;Order+Payments | 只紅 M00,點名 Catalgo / Order;過 28 | 依據:空主詞空轉 |
++| S7 | new-only、違反檔在清單上 / 不在 | 全綠過 30 / 只紅 M01 過 29 | 用詞〈舊檔清單〉:清單上的檔照舊鄰居審 |
++| S8 | 給 `--context` 的產出文字 | 樣式收尾、公開與技術段字樣、new-only 主詞條件、doctor 不報、文件有字樣 | 範圍 2、範圍 4 |
++
++## 合約候選
++
++候選不等於已標;蓋章照 `guard scaffold → bind → audit` 走,不確定就不標。
++- 沒給 `--context` 時,產出等於拿掉 bizmod 塊後的產出、只多一行(S2)——消費專案重跑產生器不該因為這個功能多出測試。
++- 給了 `--context` 時一定同時產出 M00(S3)——少了它,模組名打錯時 M01、M02 靜默全綠。
++
++## 回退
++
++- **整包還原**:
++  - 產生器:拿掉 `--context` 參數與分派、`contexts` 參數與判錯、棧別表兩列的 `derived` 與 `context_reserved` 欄、render 的衍生開關併入、兩個佔位字。
++  - 資料檔:拿掉八塊,檔頭說明裡的佔位字、衍生開關、技術段清單與「27、24、20、18」那句。
++  - 測試:拿掉三支新測試、兩支輔助函式的 `contexts` 參數、夾具的模組情境、S37 表與慣例表補的項、文件測試加的那條斷言。
++  - 文件與節點:採用文件〈有業務模組時〉與採用步驟那一句、兩篇 Systems 補的 WHY 與規則數、這份計劃的條款;計劃狀態改回並寫明原因。
++  - 已用 `--context` 產過的消費專案:要自己刪掉三支測試、Layers.cs 的 `Modules` 與兩支樣式函式、節點的兩行 RULE(M01、M02,刪了測試後綁定會懸空)、列模組的那一段與開關說明尾端(產出是專案自己的檔,工具不會替它刪)。
++- **殺傷力**(S1 到 S3、S8 在預設測試就會紅;S4 到 S7 要設 `LUMOS_ARCH_DOTNET=1 LUMOS_TEST_TIMEOUT=0` 才會紅,約六分鐘以上,實作時在本機跑):判錯每一類各拿掉一次,S1 對應那列要紅;判錯順序把個數提到最前,S1 第一列要紅;排序拿掉,S2 第二列要紅;M00 整支拿掉,S3 要紅;公開樣式的 `(\.|$)` 拿掉,S8 與 S5 第三列要紅;成員樣式拿掉技術段,S8 與 S5 第四列要紅;M01 的對象拿掉「公開型別以外」那個條件,S5 第一列要紅;M02 整支拿掉,S5 第二列要紅;`{{NEW}}` 從 M01 拿掉,S8 與 S7 第一列要紅。
++
++## 要人裁
++
++- 參數名 `--context`、成員的兩種位置與五個技術段、公開型別是 Contracts 加 Events、採寬版(可碰對方 Contracts 的同步介面)而不是只准事件、不強制技術段再分模組,都是編排者依使用者「無人值守,你幫我做最佳判斷」與「先用你的建議」代裁,待使用者複核。
++
++## 審計修正紀錄
++
++- r1(2026-12-14,4 席:正確性、邊界、整合、架構對齊):major 去重後 8 組 / blocking 依席報告總結句共 12 條(正確性 5、邊界 1、整合 5、架構對齊 1)/ 全部折入:成員加技術段、公開型別加 Events、M01 改照 N03 依序檢查、判錯順序固定、預期值表補過數、S2 改成可驗的比對基準、補文字層守衛 S8、測試接線與文件落點補齊。席報告在 `governance/review-reports/csharp模組邊界守衛/`,逐條處置在 `r1-intake.md`。
++  - 例:輸入「宣告 Catalog、Orders,`Shop.Application.EventHandlers.Catalog.CatalogOrderWatcher` 帶 `Order` 欄位」→ 預期只紅 M01(修前這個位置不屬任何模組,全綠)。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/android-arch-template.md b/docs/lumos-toolchain-knowledge/Systems/android-arch-template.md
+index 3b4f6d62f..93784adb1 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/android-arch-template.md
++++ b/docs/lumos-toolchain-knowledge/Systems/android-arch-template.md
+@@ -1,33 +1,34 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-10-30
+-updated: 2026-12-08
++updated: 2026-12-14
+ responsibility: Android 目標架構的開關資料檔(規則與 Konsist 架構測試的唯一來源)與各棧共用的產生器 lumos arch-template 的設計脈絡(按棧別查表、硬套防呆在這篇;C# 那一列的資料檔另見 csharp-arch-template);不管舊檔清單與畢業的判定(那是架構對齊鏡頭的事),也不管 DDD 與前端兩份照抄式範本
+ aliases: []
+ about_code:
+   - scripts/templates/android-arch-target.md
+   - scripts/lumos
+ tags:
+   - type/system
+   - status/doing
+   - scope/stack-knowledge
+ summary: |-
+   WHY:Android 範本的規則與架構測試搬進開關資料檔、由產生器照六個開關組出,不再讓人照抄十二條再自己刪 [出處:[[Projects/Android目標架構開關與舊檔畢業_計劃]]] [因:照抄後刪了規則忘了刪對應測試、或反過來,沒有東西會抓] [不選:每個開關組合各放一份範本] [test:t_arch_template_android_all_combos]
+   WHY:產生器只讀不寫,單段原文用 --print 取、由 AI 用一般寫檔工具存 [出處:[[Projects/Android目標架構開關與舊檔畢業_計劃]]] [因:採用要人先看預覽再存;new-only 的舊檔清單採用後不能重產,lumos 自己寫檔會在換開關時把它蓋掉] [test:t_arch_template_android_scope_and_print]
+   WHY:產生器按棧別查一張表,加一個棧等於加一列加一支資料檔,產生器本體不認棧名 [出處:[[Projects/CSharp架構守衛_計劃]]] [因:照 android 那套再抄一份函式,開關檢查、佔位字、--print 的規矩之後只改一邊就會漂] [不選:每個棧各寫一套產生器函式] [test:t_arch_template_android_output_unchanged]
+   WHY:硬套防呆只看各棧登記的原始碼副檔名,其他檔一律不算 [出處:[[Projects/CSharp架構守衛_計劃]] 編排者 2026-12-07 裁定] [因:照架構對齊的程式檔判定會把資源檔、專案檔算進去,純資源的 Android 模組被誤擋而且建議不出任何棧] [不選:照架構對齊的程式檔判定] [代價:完全沒有任何棧原始碼的範圍不擋] [test:t_arch_template_stack_scope_mismatch]
+   PITFALL:產出的 Konsist 架構測試在工具鏈 repo 裡編譯不到,Kotlin 寫錯或 Konsist API 用錯,這裡的測試全綠也看不出來 [出處:2026-10-30 實作] [根因:工具鏈 repo 沒有 Kotlin 與 Gradle 建置環境,測試只比對產出文字] [repro:在 macrobench-lab 用產生器產出架構測試後跑 Gradle 單元測試]
+   SEE:[[Systems/arch-alignment-lens]] [[Systems/csharp-arch-template]]
+   WHY:預覽裡舊檔清單那一行講明這個檔各棧共用、已經有就把 files 併進去 [出處:[[Projects/CSharp架構守衛_計劃]] 設計審第二輪] [因:清單檔只有一個、讀它的那一邊不分棧,第二個棧照預覽「存成」會把第一個棧的清單整份蓋掉] [不選:每棧一個清單檔;產生器自己讀既有清單再印合併結果] [代價:合併靠人照說明做,沒有機械防線] [test:t_arch_template_android_output_unchanged]
+   PITFALL:--node 給 none 時產出一份把整個範圍的架構審關掉的宣告,預覽看起來完全正常 [出處:2026-12-08 設計審第二輪,邊界席] [根因:宣告裡 node 寫 none 是「不套目標架構」的合法值,讀宣告的函式照收] [修法:產生器先擋節點名 none(不分大小寫)並講明它的意思] [test:t_arch_template_android_rejects_bad_input]
++  WHY:--context(業務模組)不是開關,另走參數;資料檔的塊頭改用由它算出的衍生開關 bizmod 當條件,棧別表兩列都多 derived 與 context_reserved 兩欄 [出處:[[Projects/CSharp模組邊界守衛_計劃]]] [因:開關表每一格都要照訪談明給、採用文件與測試要求剛好四個開關;業務模組名是一串名字不是選項] [不選:把 bizmod 加進 switches;產生器比棧名判斷收不收] [代價:衍生開關只能是「由參數算出的有無」這一種] [test:t_arch_template_csharp_context_rejects]
+ verified_by:
+   - "[[Verification/2026-10-30_Android產生器在示範專案實跑]]"
+ ---
+ # android-arch-template
+ 
+ > 白話:Android 專案採用「MVVM 加 DDD」目標架構時,AI 先問人六個架構選擇,再用產生器 `lumos arch-template android` 照答案組出規則節點、`arch_targets` 宣告、舊檔清單與 Konsist 架構測試。規則與測試的原文都放在 `scripts/templates/android-arch-target.md` 這支開關資料檔裡,每塊標「哪些開關選項才收」;這篇講這支檔與產生器為什麼長這樣。訪談題目與採用步驟在技能文件 `target-arch-android-template.md`,宣告、舊檔清單與畢業怎麼判在 [[Systems/arch-alignment-lens]]。
+ 
+ ## 開關資料檔的形狀
+ 
+ - 每塊從一行 `=== <種類> <條件> [convention]` 開始:種類分節點框架、規則行、測試檔框架、單支測試;條件是 `*` 或 `開關=選項`(多個用逗號,全部成立才收)。開關或選項寫錯字,產生器整份拒絕,不會靜默變成「永遠不收」。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/csharp-arch-template.md b/docs/lumos-toolchain-knowledge/Systems/csharp-arch-template.md
+index c72d58b9b..4546bb2ed 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/csharp-arch-template.md
++++ b/docs/lumos-toolchain-knowledge/Systems/csharp-arch-template.md
+@@ -1,16 +1,16 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-12-08
+-updated: 2026-12-10
+-responsibility: C# 目標架構的開關資料檔(25 條規則與 ArchUnitNET 架構測試專案的唯一來源)為什麼長這樣:型別怎麼認、舊檔清單怎麼從路徑轉成型別名;不管產生器本體與各棧共用的查表(那在 android-arch-template),也不管舊檔清單與畢業的判定(那是架構對齊鏡頭的事)
++updated: 2026-12-14
++responsibility: C# 目標架構的開關資料檔(25 條規則,有業務模組時 27 條,與 ArchUnitNET 架構測試專案的唯一來源)為什麼長這樣:型別怎麼認、舊檔清單怎麼從路徑轉成型別名、業務模組的成員與公開型別怎麼認;不管產生器本體與各棧共用的查表(那在 android-arch-template),也不管舊檔清單與畢業的判定(那是架構對齊鏡頭的事)
+ aliases: []
+ about_code:
+   - scripts/templates/csharp-arch-target.md
+ tags:
+   - type/system
+   - status/doing
+   - scope/stack-knowledge
+ summary: |-
+   WHY:層用組件名載入、規則要認的型別(最多九個,照開關只列用得到的)集中在 Anchors 用全名找,不用 typeof [出處:[[Projects/CSharp架構守衛_計劃]]] [因:產生器不知道專案裡有哪些型別,typeof 寫死的名字對不上整份就編不過;用全名找,找不到時只有用到它的規則紅並點名型別全名] [不選:把九個型別名做成產生器參數] [代價:專案的命名跟 C# DDD 範本不同時要手改 Anchors] [test:t_arch_template_csharp_basic]
+   WHY:第一版只出 modules=multi,開關留著、只收這一個選項 [出處:[[Projects/CSharp架構守衛_計劃]] 編排者 2026-12-07 裁定] [因:四層同一個組件時的專案參考與組件名是猜的,只有手改六行後跑過] [不選:把 modules 開關從 C# 那一列整個拿掉] [代價:四層放在同一個組件的專案這一版用不了] [test:t_arch_template_csharp_rejects_android_switches]
+@@ -27,20 +27,22 @@ summary: |-
+   PITFALL:專案檔根元素帶 xmlns、或一條 Include 用分號列多個參考時,專案檔規則一條都讀不到、靜默全過 [出處:2026-12-08 設計審第二輪,邊界席] [根因:照元素名字連 XML 命名空間一起找,而且把整條 Include 當成一個名字] [修法:只比元素的本地名字、Include 用分號拆開逐個算;Directory.Build.props 與匯入檔加進來的參考仍然看不到] [test:t_arch_template_csharp_rule_shapes]
+   PITFALL:值物件的公開成員用 ImmutableArray、FrozenSet 這類不可變集合的乾淨專案,G03 把它們當成可變集合報出來 [出處:2026-12-08 設計審第三輪,正確性席;同日在夾具重現] [根因:判法是「實作了 ICollection 而且型別名不以 ReadOnly 開頭」,不可變集合也實作那個介面、名字又不是那個開頭] [修法:不看名字——陣列與可變的集合介面(IList、ICollection 這類)照算;其餘看公開面有沒有就地修改的成員(回 void 或 bool 的 Add、Remove、Clear,或索引子 setter)。不可變與唯讀的集合把修改成員做成明確介面實作,公開面沒有] [test:t_arch_template_csharp_rule_shapes]
+   PITFALL:根命名空間有一段、或專案裡有個命名空間跟測試碼用到的名字同名(Types、Shop.Types、Shop.Assert、Shop.System)時,產出的測試專案編不過 [出處:2026-12-08 設計審第三輪,邊界席;同日在夾具重現 CS0118、CS0234] [根因:寫在檔頭的 using 排在外層命名空間之後才被找到,不帶 global:: 的全名會先對到專案自己的命名空間] [修法:每支檔的 using 寫在 namespace 那一行之後、命名空間一律帶 global::,內文的全名也帶;不靠擋根名字] [test:t_arch_template_csharp_rule_shapes]
+   PITFALL:範圍底下有 node_modules 這類大目錄或指回上層的連結時,架構測試光掃目錄就要好幾秒,連結繞圈時可能跑不完 [出處:2026-12-08 設計審第一輪,資源席] [根因:.NET 的整棵樹走訪會跟進目錄連結,而且原本三處各走一次] [修法:範圍只走一次,跳過專案根的 bin 與 obj、node_modules、點開頭的目錄與連結目錄;巢狀的 bin、obj 照走(SDK 照編,設計審第三輪資源席實測)] [test:t_arch_template_csharp_legacy_shape]
+   PITFALL:partial 型別的新半邊從範圍外用 Compile Include 編進來時,新半邊的違規被當成舊檔放過 [出處:2026-12-05 原型實跑後讀產出] [根因:「同名型別在清單外也宣告過就不算舊」那一步只掃 ScopeDirs 底下的檔] [repro:在 C# DDD 範本複本把 partial 的新半邊放在範圍外、專案檔用 Compile Include 編入、只把舊半邊列進清單後跑 dotnet test]
+   PITFALL:Program.cs 用頂層敘述、在裡面直接建基礎設施型別(例:new 一個 DbContext),A03 不紅 [出處:2026-12-08 設計審第三輪,正確性席;同日用探針查] [根因:ArchUnitNET 0.13.5 載入後 Program 這個型別在,但頂層敘述編成的那支進入點方法的本體相依沒算進來(同步、非同步都一樣;控制器的方法本體看得到);函式庫內部哪一步略過沒查] [repro:在夾具展開的專案把 src/Shop.Api/Program.cs 的頂層敘述加一行 new Shop.Infrastructure.Persistence.ShopDbContext(null!) 後跑架構測試,26 過]
+   PITFALL:產出的 ArchUnitNET 測試專案在工具鏈 repo 裡編譯不到,C# 寫錯或 ArchUnitNET API 用錯,這裡的測試全綠也看不出來 [出處:2026-12-08 實作] [根因:預設的測試只比對產出文字;用 dotnet 實跑的那一半要設環境變數才跑,CI 不跑] [repro:LUMOS_ARCH_DOTNET=1 LUMOS_TEST_TIMEOUT=0 python3.14 scripts/test_lumos.py -k arch_template_csharp_fixture]
+   SEE:[[Systems/android-arch-template]] [[Systems/arch-alignment-lens]]
+   PITFALL:實體與聚合根的基底是泛型的專案,G03 與 G05 靜默漏報、G04 連合規的倉儲也報,測試數不是零也沒有警告 [出處:2026-12-08 照採用文件實走的對照實驗] [根因:反射的 IsAssignableFrom 對開放泛型一律回否,聚合根名單變空、G03 的對象被篩光] [修法:認實體與聚合根一律走 Anchors.IsA,錨點是開放泛型時沿基底鏈與介面比泛型定義] [test:t_arch_template_csharp_fixture_scenarios]
+   WHY:框架前綴收 MongoDB.Bson(與 Driver 同列) [出處:2026-12-10 C# 實驗小修第一批 C] [因:Mongo 專案最常見的領域層污染是實體掛 BsonId、BsonElement,這些型別在 MongoDB.Bson 底下,只收 Driver 時 A05、A06 抓不到] [不選:只寫進文件請專案自己加] [test:t_csharp_lab_fixes_batch1]
++  WHY:業務模組的成員除了「某一層底下以模組名開頭」,也算「某一層的技術段(EventHandlers、Services、Persistence、Contracts、Controllers)底下以模組名開頭」;公開型別是應用層的 <模組>.Contracts 加領域層的 <模組>.Events [出處:[[Projects/CSharp模組邊界守衛_計劃]] 編排者代裁] [因:既有範本把事件處理、領域服務、倉儲實作、API 合約放在技術段底下,只認第一種的話模組在這些地方的相依整批沒查;事件是模組之間本來就該用的溝通方式] [不選:只准事件、不准碰對方的同步介面;強制技術段底下再分模組] [代價:直接放在技術段底下、沒再分模組的型別不受管] [test:t_arch_template_csharp_context_shapes]
++  WHY:給了業務模組就一定同時產出防空轉的 M00,不綁 RULE 行(同 A00) [出處:[[Projects/CSharp模組邊界守衛_計劃]] 設計審第一輪] [因:M01、M02 的主詞可以合理地空,模組名打錯時兩條都靜默全綠] [不選:在 M01 裡要求有命中(模組可以合理地還沒有某一層的型別)] [test:t_arch_template_csharp_context_output]
+ ---
+ # csharp-arch-template
+ 
+ > 白話:C# 後端專案採用「分層加 DDD」目標架構時,用產生器 `lumos arch-template csharp` 照四個開關組出規則節點、`arch_targets` 宣告、舊檔清單與一整個 ArchUnitNET 測試專案。規則與測試的原文都放在 `scripts/templates/csharp-arch-target.md` 這支開關資料檔裡;這篇講這支檔為什麼長這樣。產生器本體、各棧共用的查表與硬套防呆在 [[Systems/android-arch-template]],宣告、舊檔清單與畢業怎麼判在 [[Systems/arch-alignment-lens]]。設計全文在 [[Projects/CSharp架構守衛_計劃]]。
+ 
+ ## 開關與規則數
+ 
+ - 四個開關:`modules`(第一版只收 multi)、`legacy`(all、new-only)、`ddd`(full、lite)、`events`(outbox、none),合起來八種組合。
+ - 規則 25 條分六組(A 相依方向 6、T 交易與訊息 3、G 聚合 7、D 資料傳輸物件 2、N 命名與命名空間 4、P 專案檔 3)。12 條共通;`modules=multi` 多 N03 與 P01–P03;`ddd=full` 多 G01–G06;`events=outbox` 多 T02、T03;兩個都成立再多 G07。四種規則數:full/outbox 25、full/none 22、lite/outbox 18、lite/none 16。
+ - `ddd=lite` 是「不做聚合、實體、值物件這套」,`events=none` 是「沒有領域事件機制」:產出不提用不到的型別(N04 在 lite 改用「不是 record」排除純資料;N02 在 none 只留控制器那半、測試名也不同)。
+diff --git a/scripts/lumos b/scripts/lumos
+index d3518a6e5..d8023b7ed 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -75552,20 +75552,21 @@ def _arch_target_vault_rel(root, ref):
+ # ── 目標架構產生器(Projects/Android目標架構開關與舊檔畢業_計劃〈做法〉1 到 4、8、9;C# 那列見 Projects/CSharp架構守衛_計劃 範圍 1 到 4)──
+ # 各棧的差別全部收在 _ARCH_TPL_STACKS(本段最後,等各棧自己的函式都定義完才組):產生器本體不認棧名,只查那張表。
+ _ARCH_TPL_ANDROID = "scripts/templates/android-arch-target.md"
+ _ARCH_TPL_CSHARP = "scripts/templates/csharp-arch-target.md"
+ _ARCH_TPL_PRINTS = ("node", "targets", "legacy", "test")
+ _ARCH_TPL_BLOCK_RE = re.compile(r"^=== (node|rule|code|test) (\S+)( convention)?$")
+ # 照開關換一段字的佔位字:=== frag <條件> <大寫名>。名字只收大寫字母與底線——填字(_NOTE_TEMPLATE_SLOT_RE)只認這種名字,
+ # 收了帶數字的名字,{{NAME2}} 永遠不會被換、原樣漏進產出(設計審 r1 邊界席)
+ _ARCH_TPL_FRAG_RE = re.compile(r"^=== (frag) (\S+) ([A-Z][A-Z_]*)$")
+ _ARCH_TPL_NUM = "零一二三四五六七八九"
++_ARCH_TPL_CONTEXT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")   # --context:單段識別字(各棧共用;只有 derived 不空的棧收 --context)
+ 
+ 
+ def _arch_tpl_blocks(text, switches):
+     """開關資料檔 → [(種類, 條件 dict 或 None(一律), 是否命名慣例(frag 塊這格放佔位字名), 內文)];格式錯回 (None, 原因)。
+     條件裡的開關與選項要在這個棧的開關表(switches)裡(資料檔寫錯字、或寫了別棧的開關,不能靜默變成永遠不收)。"""
+     blocks, cur = [], None
+     for ln in text.split("\n"):
+         if ln.startswith("==="):
+             m = _ARCH_TPL_BLOCK_RE.match(ln) or _ARCH_TPL_FRAG_RE.match(ln)
+             if not m:
+@@ -75692,22 +75693,23 @@ def _arch_tpl_test_where(scope0, root_pkg):
+ def _arch_tpl_test_where_csharp(scope0, root_pkg):
+     """預覽裡架構測試那一段的存放說明(csharp 那列)。加進方案檔那一步寫在這裡:沒加的話 dotnet test 在方案層級不跑它、也不報錯
+     (設計審 r1 整合席實跑:rc 0、零測試)。xunit 版本那句:產出只有 v2 一種寫法,方案統一掛 xunit v3 時原樣存會兩套 Assert 撞名編不過
+     (設計審 r2 整合席實跑 CS0433);要換的四處寫在產出專案檔的註解,這裡只指路。"""
+     return (f"照每支檔前面那行「// ── 檔案:<路徑> ──」拆開存到 tests/{root_pkg}.Architecture.Tests/ 底下"
+             "(那一行本身不要存進檔;位置與專案參考照方案實際的樣子改;依賴 TngTech.ArchUnitNET.xUnit,產出的是 xunit v2 的寫法,"
+             "方案用 xunit v3 的話照專案檔開頭註解換四處;"
+             f"存完跑 dotnet sln add tests/{root_pkg}.Architecture.Tests 把它加進方案檔,再跑一次 dotnet test 確認這個專案的測試數不是零)")
+ 
+ 
+-def _arch_tpl_args_error(stack, root_pkg, switches, section):
+-    """不碰 git 就判得出的參數錯誤 → 原因或 None。棧別的差異(收哪些開關、--root 長怎樣)查 _ARCH_TPL_STACKS。"""
++def _arch_tpl_args_error(stack, root_pkg, switches, section, contexts=()):
++    """不碰 git 就判得出的參數錯誤 → 原因或 None。棧別的差異(收哪些開關、--root 長怎樣、收不收 --context)查 _ARCH_TPL_STACKS。
++    --context 的判錯接在既有判錯之後,順序固定(Projects/CSharp模組邊界守衛_計劃 範圍 1):這個棧收不收 → 逐個名字(第一個壞的就停)→ 重複 → 個數。"""
+     row = _ARCH_TPL_STACKS.get(stack)
+     if row is None:
+         return f"產生器只認得 {'、'.join(_ARCH_TPL_STACKS)},你給的是 {stack!r}"
+ 
+     def flags(ks):
+         return "、".join("--" + k.replace("_", "-") for k in ks)
+     alien = [k for k, v in switches.items() if v is not None and k not in row["switches"]]
+     if alien:
+         return f"{stack} 不收 {flags(alien)};{stack} 收的開關是 {flags(row['switches'])}"
+     miss = [k for k in row["switches"] if switches.get(k) is None]
+@@ -75717,20 +75719,43 @@ def _arch_tpl_args_error(stack, root_pkg, switches, section):
+     off = [k for k in row["switches"] if switches[k] not in row["switches"][k]]
+     if off:
+         return ";".join(f"{stack} 的 {flags([k])} 只收 {'、'.join(row['switches'][k])},你給的是 {switches[k]!r}" for k in off)
+     why = _arch_tpl_root_error(row, root_pkg)
+     if why:
+         return why
+     if section is not None and section not in _ARCH_TPL_PRINTS:
+         return f"--print 只收 {'、'.join(_ARCH_TPL_PRINTS)}"
+     if section == "legacy" and switches["legacy"] == "all":
+         return "--legacy all 不產舊檔清單(範圍內全部照目標審),沒有 legacy 這一段"
++    return _arch_tpl_context_error(stack, row, contexts) if contexts else None
++
++
++def _arch_tpl_context_error(stack, row, contexts):
++    """--context(業務模組名)不合法的原因或 None。個數排最後:壞名字單給時報名字的問題,不先報「至少兩個」。
++    保留字照 --root 的表(大小寫敏感,同 C# 編譯器);撞範本固定命名空間不分大小寫(Orders 跟 orders 在 Windows 的檔案系統是同一個資料夾,
++    跟範本的命名空間撞名時讀的人也分不清是模組還是技術段)。"""
++    if not row["derived"]:
++        return f"{stack} 不收 --context(業務模組的邊界檢查目前只有 csharp 有)"
++    for name in contexts:
++        if not _ARCH_TPL_CONTEXT_RE.fullmatch(name):
++            return f"--context {name!r} 不是單段識別字(英文字母或底線開頭、只有英數與底線,不帶點號)"
++        if name in row["root_reserved"]:
++            return f"--context {name!r} 是保留字,產出的命名空間樣式對不到任何型別"
++        if name.casefold() in {x.casefold() for x in row["context_reserved"]}:
++            return f"--context {name!r} 撞到範本固定的命名空間(層名、技術段、Events、SeedWork、Abstractions),規則分不出它是模組還是範本自己的位置"
++    seen = {}
++    for name in contexts:
++        if name.casefold() in seen:
++            return f"--context {name!r} 跟 {seen[name.casefold()]!r} 重複(不分大小寫)"
++        seen[name.casefold()] = name
++    if len(contexts) < 2:
++        return "--context 至少兩個,一個模組沒有別的模組可以隔開"
+     return None
+ 
+ 
+ def _arch_tpl_stack_mismatch(stack, under):
+     """硬套防呆(Projects/CSharp架構守衛_計劃 範圍 2;實測:android 的產生器對只有 .cs 的範圍照印 Kotlin、不吭聲):
+     某個範圍底下有別的棧的原始碼檔,卻沒有任何一支檔是這個棧的原始碼副檔名 → 回原因;都對得上回 None。
+     只看各棧那一列登記的原始碼副檔名(exts);其他檔(文件、資源檔、專案檔、.kts、沒有棧認得的程式)一律不算,只有這些檔的範圍放行——
+     不照架構對齊的 _arch_code_file:它把 .xml、.png、.csproj 都算程式檔,純資源的 Android 模組會被誤擋而且建議不出任何棧。
+     這個棧的檔全是測試檔也算有(看的是「這裡是不是這個棧的專案」,不是有沒有正式程式)。
+     建議改用哪個棧:副檔名在那個範圍出現過的棧(走到這裡的範圍沒有這個棧自己的檔,所以不會建議回自己)。"""
+@@ -75741,20 +75766,24 @@ def _arch_tpl_stack_mismatch(stack, under):
+         fit = [k for k, row in _ARCH_TPL_STACKS.items() if any(f.endswith(row["exts"]) for f in files)]
+         if fit:
+             out.append(f"{s}(看起來是 " + "、".join(fit) + f" 的專案,改用 lumos arch-template {fit[0]})")
+     if not out:
+         return None
+     exts = "、".join(_ARCH_TPL_STACKS[stack]["exts"])
+     return f"這些 --scope 底下有別的棧的原始碼檔,但沒有一支是 {stack} 的原始碼檔({exts}),硬套只會產出對不上的規則與測試:" + ";".join(out)
+ 
+ 
+ _ARCH_TPL_CSHARP_LAYERS = ("Domain", "Application", "Infrastructure", "Api")   # C# 產出的架構測試固定載入的四層(資料檔 Layers.cs 的四個組件)
++# 業務模組名不准用的名字:四個層名、五個技術段(資料檔 Layers.cs 的 MemberPattern 認的那五個)、事件與範本固定的兩個命名空間。
++# 撞到時規則分不出那是模組還是範本自己的位置(Projects/CSharp模組邊界守衛_計劃 範圍 1)
++_ARCH_TPL_CSHARP_CONTEXT_RESERVED = frozenset((
++    *_ARCH_TPL_CSHARP_LAYERS, "EventHandlers", "Services", "Persistence", "Contracts", "Controllers", "Events", "SeedWork", "Abstractions"))
+ 
+ 
+ def _arch_tpl_layers_csharp(root_pkg, under):
+     """C# 的範圍有沒有涵蓋四個層專案 → 原因或 None(Projects/CSharp架構守衛_計劃 範圍 2 之二)。
+     產出的架構測試固定載入 <根>.Domain/.Application/.Infrastructure/.Api 四個組件,專案檔規則到範圍目錄底下各找一支 <根>.<層>.csproj;
+     範圍給少了,採用當天專案檔規則就丟例外、new-only 的舊檔清單漏掉整層(設計審 r1 三席各自實跑到),所以在產生器就擋:
+     每一支都要剛好一支落在給的範圍底下(git 已追蹤),缺的與重複的逐一點名。"""
+     names = [f.rsplit("/", 1)[-1] for f in {f for fs in under.values() for f in fs}]
+     want = [f"{root_pkg}.{layer}.csproj" for layer in _ARCH_TPL_CSHARP_LAYERS]
+     miss = [w for w in want if names.count(w) == 0]
+@@ -75910,20 +75939,22 @@ _ARCH_TPL_STACKS = {
+         "root_hint": "Kotlin 套件名(例:com.example.app)",
+         "exts": (".kt", ".java"),
+         "node": "Systems/Android目標架構",
+         "legacy_file": _arch_tpl_legacy_file,
+         "str_lit": _kotlin_str_lit,
+         "test_where": _arch_tpl_test_where,
+         "root_reserved": frozenset(),   # android 這列不查保留字、不設長度上限(主線既有行為,不動)
+         "root_max": None,
+         "scope_short": "一段的範圍太寬,寫到模組或套件那層",
+         "scope_check": None,
++        "derived": {},                    # android 不收 --context(沒有衍生開關)
++        "context_reserved": frozenset(),
+     },
+     "csharp": {
+         "data": _ARCH_TPL_CSHARP,
+         "switches": {
+             # 第一版只出 multi(一層一個組件):single 的專案參考與組件名是猜的、只有手改後跑過(Projects/CSharp架構守衛_計劃〈不做〉);
+             # 開關留著,補 single 時只是多一個選項,既有指令與節點上的開關註記不用變
+             "modules": ("multi",),
+             "legacy": ("all", "new-only"),
+             "ddd": ("full", "lite"),
+             "events": ("outbox", "none"),
+@@ -75947,53 +75978,62 @@ _ARCH_TPL_STACKS = {
+             "struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while "
+             "__arglist __makeref __reftype __refvalue".split()),
+         # 上限 194:編譯時 obj 底下最長的檔名是 <組件名>.GeneratedMSBuildEditorConfig.editorconfig,測試專案的組件名是 <根>.Architecture.Tests,
+         # 合計比根多 61 個位元組,檔案系統單段上限 255(--root 只收 ASCII,字數=位元組數)。原本寫 200、理由只算到專案檔名(多 26),
+         # 195 到 200 個字產得出來、dotnet 編不過(設計審 r2 邊界席實跑:194 可、196 不可)
+         "root_max": 194,
+         # 先講最常見的處境(四層都在 src 底下、隨手給了 --scope src),再講真的不支援的那一種(設計審 r3 整合席:原訊息只講後者)
+         "scope_short": "csharp 的範圍一層一個 --scope,各寫到那一層的專案目錄,例:--scope src/<根>.Domain --scope src/<根>.Application …,"
+                        "也就是 src/<根>.<層>;專案目錄直接放在 repo 根這一版不支援,要放進 src 這類上層目錄",
+         "scope_check": _arch_tpl_layers_csharp,
++        # 衍生開關:不由使用者明給,由別的參數算出(bizmod:有給 --context 是 on、沒給是 off);資料檔的塊頭可以用它當條件,但不進 switches
++        # (switches 的每一格都要照訪談答案明給,採用文件的開關表也只列那四個)。Projects/CSharp模組邊界守衛_計劃 範圍 1
++        "derived": {"bizmod": ("on", "off")},
++        "context_reserved": _ARCH_TPL_CSHARP_CONTEXT_RESERVED,
+     },
+ }
+ 
+ 
+ def _arch_tpl_switch_flags():
+     """指令列要開哪些開關旗標:各棧開關表的聯集(開關 → 選項,照第一次出現的順序);哪個棧收哪幾個由 _arch_tpl_args_error 判。"""
+     out = {}
+     for row in _ARCH_TPL_STACKS.values():
+         for k, opts in row["switches"].items():
+             out[k] = out.get(k, ()) + tuple(o for o in opts if o not in out.get(k, ()))
+     return out
+ 
+ 
+-def _arch_tpl_render(root, row, switches, root_pkg, norm, node, sw_text):
+-    """讀這個棧(row)的開關資料檔、填佔位字、照開關組出 → ((節點, 測試檔), None) 或 (None, 原因)。"""
++def _arch_tpl_render(root, row, switches, root_pkg, norm, node, sw_text, contexts=()):
++    """讀這個棧(row)的開關資料檔、填佔位字、照開關組出 → ((節點, 測試檔), None) 或 (None, 原因)。
++    衍生開關(row["derived"])併進塊頭可用的條件與組出時的開關值;contexts 已排序。"""
+     import datetime as _dt
+     text = _note_template_fill(root, row["data"], {})
+     if text is None:
+         return None, "找不到這支檔(跑一次 lumos update)"
+-    blocks, why = _arch_tpl_blocks(text, row["switches"])
++    blocks, why = _arch_tpl_blocks(text, {**row["switches"], **row["derived"]})
+     if blocks is None:
+         return None, why
++    if "bizmod" in row["derived"]:
++        switches = {**switches, "bizmod": "on" if contexts else "off"}
+     today = _dt.datetime.now(_dt.timezone.utc).astimezone().date()
+     slots = {
+         "FIELDS": f"[依據:人] [since:{today.isoformat()}] [retire:人裁] [until:{_arch_tpl_until(today).isoformat()}] [confirmed:{today.isoformat()}]",
+         "ROOT": root_pkg,
+         "ROOT_RE": root_pkg.replace(".", "\\."),   # 放進正規式用:點號跳脫(--root 只會有英數、底線與點號)
+         # JSON 字串大致就是 Kotlin 字串字面值,只差 $ 會被當樣板(代碼審 r1 正確性席 F2;跟感染觀測的觀測檔路徑共用 _kotlin_str_lit);
+         # 別的棧用自己那列的字面值函式
+         "SCOPE_LIST": ", ".join(row["str_lit"](s) for s in norm),
+         "SCOPE_TEXT": "、".join(f"`{s}`" for s in norm),
+         "NODE_TITLE": node.split("/")[-1],
+         "SWITCHES": sw_text,
++        "MODULE_LIST": ", ".join(row["str_lit"](c) for c in contexts),
++        "MODULE_TEXT": "、".join(f"`{c}`" for c in contexts),
+     }
+     return _arch_tpl_compose(blocks, switches, slots, row["test_fun_re"])
+ 
+ 
+ def _arch_tpl_inputs(root, stack, row, root_pkg, scopes, node, want_legacy):
+     """產生器動手組之前要從專案讀的三樣:範圍底下的檔、arch_targets 宣告、舊檔清單(want_legacy 才收)。
+     回 (範圍, 宣告, 舊檔清單或 None, None);任何一步不成立回 (None, None, None, 原因),順序照範圍 → 範圍合不合這個棧 → 宣告 → 舊檔清單。"""
+     under, why = _arch_tpl_scopes(root, scopes, row["scope_short"])
+     if under is None:
+         return None, None, None, why
+@@ -76004,42 +76044,43 @@ def _arch_tpl_inputs(root, stack, row, root_pkg, scopes, node, want_legacy):
+     if targets is None:
+         return None, None, None, why
+     legacy = None
+     if want_legacy:
+         legacy, why = _arch_tpl_legacy(under, row["legacy_file"])
+         if legacy is None:
+             return None, None, None, why
+     return under, targets, legacy, None
+ 
+ 
+-def cmd_arch_template(stack, root_pkg, scopes, switches, node=None, section=None):
++def cmd_arch_template(stack, root_pkg, scopes, switches, node=None, section=None, contexts=()):
+     """lumos arch-template <棧>:照那個棧的開關組出目標架構節點、arch_targets、舊檔清單(new-only)、架構測試(android 是 Konsist、csharp 是 ArchUnitNET)。
+     只讀不寫:--print 印單段原文(讓人重導向或用寫檔工具存),不帶印四段預覽加存放位置。拒絕一律 rc 2。node 不給用那個棧的預設節點。"""
+     import json as _j
+ 
+     def fail(msg):
+         print(f"擋下:{msg}", file=sys.stderr)
+         return 2
+-    why = _arch_tpl_args_error(stack, root_pkg, switches, section)
++    why = _arch_tpl_args_error(stack, root_pkg, switches, section, contexts)
+     if why:
+         return fail(why)
++    contexts = sorted(contexts)   # 照序數排序:產出跟給的順序無關
+     root = _lens_repo_root(None)
+     if root is None:
+         return fail("目前目錄不在 git 專案裡")
+     row = _ARCH_TPL_STACKS[stack]
+     node = row["node"] if node is None else node   # 只有「沒給」才用預設;空字串照舊往下走、由宣告回讀擋下(主線行為)
+     under, targets, legacy, why = _arch_tpl_inputs(root, stack, row, root_pkg, scopes, node, switches["legacy"] == "new-only")
+     if why:
+         return fail(why)
+     norm = list(under)
+-    sw_text = "、".join(f"{k}={switches[k]}" for k in row["switches"])
+-    got, why = _arch_tpl_render(root, row, switches, root_pkg, norm, node, sw_text)
++    sw_text = "、".join(f"{k}={switches[k]}" for k in row["switches"]) + ("、業務模組=" + ",".join(contexts) if contexts else "")
++    got, why = _arch_tpl_render(root, row, switches, root_pkg, norm, node, sw_text, contexts)
+     if got is None:
+         return fail(f"開關資料檔 {row['data']}:{why}")
+     parts = {"node": got[0], "targets": _j.dumps(targets, ensure_ascii=False, indent=2) + "\n", "legacy": legacy, "test": got[1]}
+     if section is not None:
+         sys.stdout.write(parts[section])
+         return 0
+     _arch_tpl_print_preview(root, parts, node, row["test_where"](norm[0], root_pkg), sw_text)
+     return 0
+ 
+ 
+@@ -100418,20 +100459,23 @@ def main():
+     p.add_argument("at_stack", choices=list(_ARCH_TPL_STACKS), help="技術棧;各棧收的開關不同,給了那個棧不收的會擋下並列出它收哪些")
+     p.add_argument("--root", dest="at_root", required=True, help="android:根套件(例:com.example.app);csharp:根命名空間(例:Shop)")
+     p.add_argument("--scope", dest="at_scope", action="append", default=[],
+                    help="套用目標架構的目錄(repo 相對、至少兩段、不收萬用字元;可重複,多模組每個模組各給一個)")
+     for _k, _opts in _arch_tpl_switch_flags().items():
+         _who = "、".join(_s for _s, _row in _ARCH_TPL_STACKS.items() if _k in _row["switches"])
+         _only = "".join(f";{_s} 只收 {' / '.join(_row['switches'][_k])}" for _s, _row in _ARCH_TPL_STACKS.items()
+                         if _k in _row["switches"] and tuple(_row["switches"][_k]) != tuple(_opts))
+         p.add_argument("--" + _k.replace("_", "-"), dest="at_" + _k, choices=list(_opts), default=None,
+                        help=f"開關 {_k}:{' / '.join(_opts)}(沒有預設值,照訪談答案明給;{_who} 收{_only})")
++    p.add_argument("--context", dest="at_context", action="append", default=[],
++                   help="業務模組名(csharp 才收;可重複、至少兩個,單段識別字):產出多 M00 到 M02,模組之間只准經對方的公開型別"
++                        "(應用層的 <模組>.Contracts、領域層的 <模組>.Events)相依。不是開關,沒給就不出模組規則")
+     p.add_argument("--node", dest="at_node", default=None,
+                    help="目標節點(預設:" + "、".join(f"{_s} 是 {_row['node']}" for _s, _row in _ARCH_TPL_STACKS.items()) + ")")
+     p.add_argument("--print", dest="at_print", choices=list(_ARCH_TPL_PRINTS), default=None,
+                    help="只印這一段的原文(node / targets / legacy / test);不帶印四段預覽加存放位置")
+     p = sub.add_parser("impact", help="動手前算出哪些知識圖譜節點會被 code 改動波及")
+     p.add_argument("--file", dest="impact_file", help="被改動的 code 檔路徑(單檔模式;與 --diff/--node 三擇一)")
+     p.add_argument("--node", dest="impact_node", help="[M4/S2] typed hop-1 第三模式:列「誰以 verified_by/plan_refs 指向該節點」(單層;與 --depth 互斥)")
+     p.add_argument("--diff", dest="impact_diff", help="diff range(如 main..HEAD):聚合各改動檔的 ranked impact 成受影響功能面 manifest(code-loop 審計鏡頭)")
+     p.add_argument("--from-json", dest="impact_from_json", default=None,
+                    help="吃一份已經算好的結果(搭 --sync-only;推送關卡一次推送只算一次)")
+@@ -101037,21 +101081,21 @@ def main():
+                             since=args.ln_since, as_json=args.ln_json, pgid_file=args.ln_pgid, budget=args.ln_budget,
+                             record=args.ln_record, count=args.ln_count, prompt=args.ln_prompt)
+     if args.cmd == "lint-waive":
+         return cmd_lint_waive(key=args.waive_key, note=args.waive_note, repo=args.waive_repo,
+                               as_json=args.waive_json, show=args.waive_list,
+                               rule=args.waive_rule, file_rel=args.waive_file,
+                               ack=args.waive_ack, ack_all=args.waive_all, diff=args.waive_diff)
+     if args.cmd == "arch-template":
+         return cmd_arch_template(args.at_stack, args.at_root, args.at_scope,
+                                  {k: getattr(args, "at_" + k) for k in _arch_tpl_switch_flags()},
+-                                 node=args.at_node, section=args.at_print)
++                                 node=args.at_node, section=args.at_print, contexts=tuple(args.at_context))
+     if args.cmd == "spec-freeze":
+         return cmd_spec_freeze(args.freeze_plan, args.freeze_out, as_json=args.freeze_json)
+     if args.cmd == "evidence-pack":
+         return cmd_evidence_pack(args.pack_range, args.pack_out, as_json=args.pack_json)
+     if args.cmd == "dispatch-lens":
+         _modes = [n for n, v in (("--arm", args.lens_arm), ("--claim", args.lens_claim), ("--disarm", args.lens_disarm), ("--status", args.lens_status), ("--spec", bool(args.lens_spec))) if v]
+         if len(_modes) > 1:
+             print(f"擋下:{'、'.join(_modes)} 一次只能給一個(給多個會靜默照固定順序做,操作者以為 arm 了其實是別的)", file=sys.stderr)
+             return 2
+         if args.lens_spec:
+diff --git a/scripts/templates/csharp-arch-target.md b/scripts/templates/csharp-arch-target.md
+index ada1d4686..90d3da625 100644
+--- a/scripts/templates/csharp-arch-target.md
++++ b/scripts/templates/csharp-arch-target.md
+@@ -10,30 +10,36 @@
+              (沒被用到的名字不查)。內文裡不能再放佔位字:frag 換進去之後不會再掃一次。
+        條件:* 是一律收;否則寫 開關=選項,多個用逗號連(全部成立才收)。開關與選項以產生器 csharp 那列的開關表為準。
+      佔位字:{{FIELDS}} 規則的必有欄位;{{ROOT}} 根命名空間;{{ROOT_RE}} 同上、點號跳脫過(放進正規式用);
+        {{SCOPE_LIST}} 範圍目錄的 C# 字串清單;{{SCOPE_TEXT}} 範圍目錄的人讀清單;{{NODE_TITLE}} 節點標題;{{SWITCHES}} 這次的開關組合;
+        {{NEW}}(frag)規則主詞「不在舊檔清單上」的條件,legacy=all 是空的;{{LENIENT}}(frag)主詞被扣光時不算失敗,legacy=all 是空的——
+          只給「主詞是整層」的規則式用;主詞可以合理地空的規則式(專案還沒有那一類型別)兩種模式都直接寫 .WithoutRequiringPositiveResults(),
+          哪條屬於哪一類照 Projects/CSharp架構守衛_計劃 範圍 3 的逐條表;整層沒載到另由 A00 紅(兩種模式都有)。
+        {{NOT_VALUE}}(frag)N04 把純資料排除在領域服務之外的條件:ddd=full 用值物件標記,ddd=lite 沒有那個標記、改排除 record。
+        {{OR_DOMAIN_EVENT}}(frag)G03 要不要把領域事件算進去:events=none 是「沒有領域事件機制」,整段不出。
+        {{LEGACY_PROJECT}}(frag)專案檔規則開頭那一行:new-only 時專案檔列在舊檔清單上就跳過那一條,all 是一行註解。
++       {{MODULE_LIST}} 業務模組名的 C# 字串清單(排序過);{{MODULE_TEXT}} 同上的人讀清單;沒給 --context 時兩個都是空字串。
++     衍生開關 bizmod:不由使用者明給,有給 --context(業務模組)是 on、沒給是 off;塊頭可以寫 bizmod=on / bizmod=off 當條件,開關說明不列它
++       (有給時開關說明尾端另加「、業務模組=A,B」)。模組的成員是「某一層底下以模組名開頭」或「某一層的技術段底下以模組名開頭」的命名空間,
++       技術段是 EventHandlers、Services、Persistence、Contracts、Controllers 五個(改這五個要同步改產生器的 _ARCH_TPL_CSHARP_CONTEXT_RESERVED);
++       公開型別是應用層的 <模組>.Contracts 與領域層的 <模組>.Events(或它們底下)。Projects/CSharp模組邊界守衛_計劃。
+      名字結尾的比對一律寫 HaveNameMatching(NameEndsWith("A|B")):泛型型別在組件裡叫 Name`1,直接用 HaveNameEndingWith 會漏掉。
+      命名空間的比對一律是「它或它底下」:寫死的名字用 ResideInNamespaceOrBelow("X.Y"),用樣式的以 (\.|$) 收尾。不准用不帶 OrBelow 的 ResideInNamespace(名字)——
+        ArchUnitNET 的這個條件是全名相等,X.Y.Z 不算;放在 Should 那邊子資料夾會誤紅,放在 That 那邊子命名空間整批沒查到(設計審 r2 正確性席;有測試擋)。
+      測試專案是多支檔:每支檔前面一行「// ── 檔案:<路徑> ──」是檔界標頭,存檔時照它拆開、那一行不存。
+      每支 .cs 的 using 一律寫在 namespace 那一行之後、命名空間一律帶 global::,內文要寫全名時也帶 global::(有測試擋):
+        根命名空間有一段跟測試碼用到的名字同名(--root Types、Shop.Assert、Shop.System)時,寫在檔頭的 using 會被那個命名空間蓋掉、
+        不帶 global:: 的全名會指到專案自己的命名空間,整份編不過(設計審 r3 邊界席實跑 CS0118)。
+      產生器不知道專案裡有哪些型別:各層用組件名載入(Assembly.Load),規則要認的幾個型別集中在 Anchors 用全名找,專案叫別的名字就改那幾行。
+      改完跑 python3.14 scripts/test_lumos.py -k arch_template_csharp(8 種組合逐一驗 lint、規則數、測試名對得上;modules 第一版只有 multi;
+-       events=none 是「沒有領域事件機制」,T02、T03、G07 與 N02 的事件處理那半都不出,規則數是 25、22、18、16);
++       events=none 是「沒有領域事件機制」,T02、T03、G07 與 N02 的事件處理那半都不出,規則數是 25、22、18、16;
++       有 --context 時多 M01、M02 兩條規則與 M00 一支防空轉,規則數是 27、24、20、18);
+      C# 編不編得過、規則會不會紅,預設的測試驗不到(只比對產出文字、不跑 dotnet)。改完在裝了 .NET SDK 的機器上跑
+        LUMOS_ARCH_DOTNET=1 LUMOS_TEST_TIMEOUT=0 python3.14 scripts/test_lumos.py -k arch_template_csharp_fixture(約六分鐘):把 repo 裡的 DDD 範本夾具展開,
+        八種組合的基線與情境表每一列各跑一次 dotnet test,紅的規則與過數要等於表上的期望值。 -->
+ === frag legacy=all NEW
+ 
+ === frag legacy=new-only NEW
+ .And().FollowCustomPredicate(NotLegacy, "不在舊檔清單上")
+ === frag legacy=all LENIENT
+ 
+ === frag legacy=new-only LENIENT
+@@ -107,40 +113,56 @@ RULE:控制器放在 API 層的 Controllers 而且密封。違反長怎樣:根
+ === rule modules=multi
+ RULE:命名空間跟著組件走,組件名就是命名空間的開頭。違反長怎樣:在領域專案裡宣告 namespace Shop.Infrastructure.Hacks,騙過以命名空間寫的規則 [test:N03_命名空間跟著組件走_組件名就是命名空間的開頭] {{FIELDS}}
+ === rule *
+ RULE:領域服務放在領域層的 Services,名稱以 Policy 或 Service 結尾、密封、沒有可變狀態。違反長怎樣:class OrderHelper { public int Calls { get; set; } } [test:N04_領域服務放在Services_名稱以Policy或Service結尾_沒有可變狀態] {{FIELDS}}
+ === rule modules=multi
+ RULE:領域專案沒有任何套件、專案、框架參考。違反長怎樣:領域專案檔加一條 PackageReference [test:P01_領域專案沒有任何套件_專案_框架參考] {{FIELDS}}
+ === rule modules=multi
+ RULE:應用專案的專案參考只准領域專案(可以少、不可以多),不掛框架參考,套件不含 EF Core、ASP.NET Core 與資料庫驅動(清單同 Layers.cs 的 FrameworkNamespaces,別家要自己補)。違反長怎樣:應用專案檔加 Microsoft.EntityFrameworkCore [test:P02_應用專案只參考領域專案_不掛資料庫與網頁框架的套件] {{FIELDS}}
+ === rule modules=multi
+ RULE:基礎設施專案的專案參考只准應用與領域專案(可以少、不可以多),不參考 API 專案、不掛 ASP.NET 框架。違反長怎樣:基礎設施專案檔加 FrameworkReference Microsoft.AspNetCore.App [test:P03_基礎設施專案不參考API專案_也不掛ASPNET框架] {{FIELDS}}
++=== rule bizmod=on
++RULE:業務模組之間只透過對方的公開型別相依(應用層的 Contracts、領域層的 Events),不碰對方的聚合、用例與實作。違反長怎樣:付款模組的用例直接注入訂單模組的 IOrderRepository [test:M01_業務模組之間只透過對方的公開型別相依] {{FIELDS}}
++=== rule bizmod=on
++RULE:業務模組的公開型別不相依任何模組內部的型別,別的模組拿到它不會順帶碰到內部。違反長怎樣:訂單模組 Contracts 裡的 OrderSnapshot 帶一個 Order 欄位 [test:M02_業務模組的公開型別不相依模組內部的型別] {{FIELDS}}
+ === node *
+ ---
+ # {{NODE_TITLE}}
+ 
+ > 白話:這篇是「照分層加 DDD 寫的 C# 後端新功能」該長什麼樣的規則清單。專案在 .lumos/config.json 的 arch_targets 宣告哪些目錄照這篇審,架構對齊審查席就改拿上面的 RULE 行當標準,不再要求新程式跟舊鄰居長得一樣;範圍外的舊碼照舊比鄰居。
+ 
+ 這篇由 `lumos arch-template csharp` 產出,開關:{{SWITCHES}}。範圍目錄:{{SCOPE_TEXT}}。
+ 
+ - 換開關:用新的開關重跑產生器,換掉這篇與架構測試專案;舊檔清單不要重產(重產會把採用後新寫的檔也凍成舊檔)。
+ - 範圍要涵蓋四個層專案(領域、應用、基礎設施、API 各一個目錄):架構測試固定載入這四層,專案檔規則也到範圍目錄底下找四支專案檔。
+ - 新增專案:`.lumos/config.json` 的 arch_targets 與架構測試 Layers.cs 裡的 `ScopeDirs` 各加一個目錄。
+ - 架構測試專案要加進方案檔(`dotnet sln add`);沒加的話在方案層級跑 `dotnet test` 不會跑到它、也不報錯。
+ - 每條規則由架構測試專案裡同名的測試守;綁測試時用類別全名加方法名,避免別的測試專案有同名方法一起被跑。
+ - 規則認得的型別(DomainException、IUnitOfWork 這幾個)集中在架構測試的 Anchors,專案裡叫別的名字就改那裡,不要改規則。
+ - 主詞可以合理地空的規則(專案還沒有領域服務、還沒有 Dto)不會因為「沒有東西可查」而紅;整層沒載到由 A00 那支測試紅。
+ - 舊檔清單逐檔列路徑,架構測試把路徑轉成型別名來扣:同一個型別只要有一份宣告(partial 的另一半)寫在清單外的檔,整個型別就不算舊。
+ - 舊檔清單 `.lumos/arch-legacy.json` 各棧共用一個檔:同一個 repo 還有別的棧(例如 Android)也採用了目標架構時,兩邊的路徑記在同一個 files 陣列;已經有這個檔就把新產的 files 併進去,不要整份覆蓋。
+ - 改主意(new-only 改成 all):只從 files 拿掉這篇範圍目錄底下的路徑;別的棧的路徑留著,整個檔只有在沒有別的棧用它時才刪(別的棧的架構測試找不到清單檔會紅)。
+ - 規則裡講「放在某個命名空間」一律算它或它底下:Api.Contracts.Orders 算在 Api.Contracts 裡;只是開頭幾個字相同的 Api.ContractsLegacy 不算。
+ - 架構測試專案是 xunit v2 的寫法;方案用 xunit v3 的話照專案檔開頭的註解換四處(兩個套件、OutputType、一行 using)。
++=== node bizmod=on
++
++業務模組:{{MODULE_TEXT}}(由 --context 宣告)。模組之間只准經對方的公開型別相依,其餘一律當成對方的內部。
++- 模組的成員:放在某一層底下、以模組名開頭的命名空間(例:領域層的 Orders 底下),或某一層的技術段底下、以模組名開頭的命名空間(例:應用層 EventHandlers 底下的 Orders)。技術段是 EventHandlers、Services、Persistence、Contracts、Controllers。
++- 模組的公開型別:應用層該模組底下的 Contracts(放給別的模組呼叫的介面與資料形狀),與領域層該模組底下的 Events(領域事件),以及它們底下。
++- 不受模組規則管的位置:各層的根命名空間、技術段本身(沒有再分模組的那一層,例:直接放在 EventHandlers 底下的處理程式)、SeedWork、Abstractions,以及沒宣告的模組。
++- 公開型別的名字不以 Request、Response、Dto 結尾(那三種只能放 API 層的 Contracts,D01 會紅);給別的模組看的資料形狀用 Snapshot、Info 這類名字。
++- 新增或改名模組:用新的 --context 重跑產生器;手改的話,架構測試 Layers.cs 的 Modules、這一段的模組清單與開頭的開關說明三處一起改。
++- 模組名打錯、或模組還沒有任何型別時,M00 那支測試紅(不然模組規則會空轉照綠)。
++=== node bizmod=off
++
++沒宣告業務模組:模組之間的相依沒檢查;要檢查就用 --context 重跑產生器。
+ === code *
+ // ── 檔案:tests/{{ROOT}}.Architecture.Tests/{{ROOT}}.Architecture.Tests.csproj ──
+ <Project Sdk="Microsoft.NET.Sdk">
+   <!-- 架構規則測試專案(lumos arch-template csharp 產出;開關:{{SWITCHES}})。
+        TargetFramework 與專案參考的路徑照方案實際的樣子改;方案已經用 Directory.Build.props 統一掛測試套件的話,刪掉這裡重複的那幾行;
+        方案用中央套件管理(Directory.Packages.props)的話,拿掉下面四條 PackageReference 的 Version、版本寫進那支檔(不然還原時報 NU1008)。
+        存完要把這個專案加進方案檔:dotnet sln add tests/{{ROOT}}.Architecture.Tests;沒加的話在方案層級跑 dotnet test 不會跑到它、也不報錯。
+        加完實際跑一次 dotnet test,確認這個專案的測試數不是零。
+        這份是 xunit v2 的寫法(套件 xunit 2.x 配 TngTech.ArchUnitNET.xUnit)。方案用 xunit v3 的話下面四處要一起換;只換或只刪其中幾行,
+        v2 版的擴充會把 xunit v2 的 Assert 帶進來跟 v3 撞名(CS0433),或找不到命名空間(CS0234),編不過:
+@@ -227,20 +249,34 @@ internal static class Layers
+     /// 只認得列在這裡的幾家,專案用別的 ORM 或驅動要自己加。命名空間(A05、A06)與套件名(P02)都拿這一條比。</summary>
+     public const string FrameworkNamespaces = @"^(Microsoft\.(EntityFrameworkCore|AspNetCore|Data\.Sqlite|Data\.SqlClient)|System\.Data\.SqlClient|Npgsql|MySql\.Data|MySqlConnector|Oracle\.ManagedDataAccess|MongoDB\.(Driver|Bson)|Pomelo\.EntityFrameworkCore|Dapper)(\.|$)";
+ 
+     /// <summary>「型別名以這幾個字之一結尾」的正規式(用 | 分開)。泛型型別在組件裡的名字帶反引號加個數的尾巴(PagedResponse`1),
+     /// 先讓過那段尾巴再比結尾;直接用 HaveNameEndingWith("Response") 看不到泛型型別。</summary>
+     public static string NameEndsWith(string alternatives) => "(" + alternatives + @")(`[0-9]+)?$";
+ === code legacy=new-only
+ 
+     /// <summary>規則主詞用的條件:不在舊檔清單上(舊檔照舊鄰居審,這裡跳過;被相依的對象照整層算,不扣)。</summary>
+     public static bool NotLegacy(IType type) => !LegacyList.IsLegacy(type.FullName);
++=== code bizmod=on
++
++    /// <summary>宣告的業務模組(lumos arch-template csharp --context;排序過)。新增或改名模組時,這裡、目標節點的模組清單與開關說明一起改。</summary>
++    public static readonly string[] Modules = { {{MODULE_LIST}} };
++
++    /// <summary>「屬於這些模組」的命名空間樣式:某一層底下以模組名開頭({{ROOT}}.Domain.Orders),或某一層的技術段底下以模組名開頭
++    /// ({{ROOT}}.Application.EventHandlers.Orders);只是開頭幾個字相同的(OrdersOld)不算。</summary>
++    public static string MemberPattern(IEnumerable<string> names) =>
++        @"^{{ROOT_RE}}\.(Domain|Application|Infrastructure|Api)\.((EventHandlers|Services|Persistence|Contracts|Controllers)\.)?(" + string.Join("|", names) + @")(\.|$)";
++
++    /// <summary>「在這些模組的公開型別裡」的命名空間樣式:應用層的 &lt;模組&gt;.Contracts 與領域層的 &lt;模組&gt;.Events,或它們底下;
++    /// 只是開頭幾個字相同的 ContractsLegacy 不算。</summary>
++    public static string PublicPattern(IEnumerable<string> names) =>
++        @"^{{ROOT_RE}}\.(Application\.(" + string.Join("|", names) + @")\.Contracts|Domain\.(" + string.Join("|", names) + @")\.Events)(\.|$)";
+ === code *
+ 
+     private static string FindRepoRoot()
+     {
+         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+         {
+             if (File.Exists(Path.Combine(dir.FullName, ".lumos", "config.json")))
+             {
+                 return dir.FullName;
+             }
+@@ -829,20 +865,57 @@ public class ArchitectureRules
+     }
+ 
+ === test *
+     [Fact]
+     public void N04_領域服務放在Services_名稱以Policy或Service結尾_沒有可變狀態() =>
+         Classes().That().ResideInNamespaceOrBelow("{{ROOT}}.Domain.Services"){{NOT_VALUE}}{{NEW}}
+             .Should().HaveNameMatching(NameEndsWith("Policy|Service")).AndShould().BeSealed().AndShould().BeImmutable()
+             .Because("領域服務是無狀態的計算;有欄位可改就變成藏狀態的地方")
+             .WithoutRequiringPositiveResults().Check(Arch);
+ 
++=== test bizmod=on convention
++    // 防空轉:模組規則的主詞可以合理地空(模組還沒有某一層的型別),名字打錯時 M01、M02 會整批照綠;
++    // 所以另外確認每個宣告的模組在還沒扣舊檔時至少對得到一個型別。
++    [Fact]
++    public void M00_每個宣告的業務模組在未扣舊檔時至少有一個型別()
++    {
++        var empty = Modules.Where(module => !Types().That().ResideInNamespaceMatching(MemberPattern(new[] { module })).As(module).GetObjects(Arch).Any()).ToArray();
++        Assert.True(empty.Length == 0, "這幾個宣告的業務模組一個型別都對不到,模組規則會空轉:" + string.Join("、", empty) + "(名字打錯,或模組還沒有任何型別;改 Layers.cs 的 Modules,或用正確的 --context 重跑產生器)");
++    }
++
++=== test bizmod=on
++    [Fact]
++    public void M01_業務模組之間只透過對方的公開型別相依()
++    {
++        // 一個模組一條,第一個紅的模組就停(同 N03):修好一個再看下一個
++        foreach (var module in Modules)
++        {
++            var others = Modules.Where(other => other != module).ToArray();
++            Types().That().ResideInNamespaceMatching(MemberPattern(new[] { module })){{NEW}}
++                .Should().NotDependOnAny(
++                    Types().That().ResideInNamespaceMatching(MemberPattern(others)).And().DoNotResideInNamespaceMatching(PublicPattern(others))
++                        .As("其他業務模組公開型別以外的型別"))
++                .Because("模組 " + module + " 碰到別的模組的聚合、用例或實作,兩邊就得一起改、一起部署;要用對方的東西,由對方在應用層的 Contracts 開介面,或聽它的領域事件")
++                .WithoutRequiringPositiveResults().Check(Arch);
++        }
++    }
++
++=== test bizmod=on
++    [Fact]
++    public void M02_業務模組的公開型別不相依模組內部的型別() =>
++        Types().That().ResideInNamespaceMatching(PublicPattern(Modules)){{NEW}}
++            .Should().NotDependOnAny(
++                Types().That().ResideInNamespaceMatching(MemberPattern(Modules)).And().DoNotResideInNamespaceMatching(PublicPattern(Modules))
++                    .As("業務模組公開型別以外的型別"))
++            .Because("公開型別帶著模組內部的型別,別的模組拿到它就等於碰到內部;公開型別只放識別碼與基本型別")
++            .WithoutRequiringPositiveResults().Check(Arch);
++
+ === code modules=multi
+     // ── 專案檔層級:編譯器會擋「沒參考的專案用不到」,這裡守的是「參考本身不准加」(加了參考還沒用到就先紅)。
+     //    專案參考比的是「只准清單內的」:可以少(靠別的專案傳遞取得),不可以多。new-only 時專案檔列在舊檔清單上就整條跳過 ──
+ 
+     /// <summary>範圍目錄底下那個專案檔的路徑(相對 repo 根);要剛好一支。</summary>
+     private static string ProjectFile(string project)
+     {
+         var found = ScopeFiles.Where(path => path == project + ".csproj" || path.EndsWith("/" + project + ".csproj", StringComparison.Ordinal)).ToArray();
+         if (found.Length != 1)
+         {
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index a2b07001a..435830b3e 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -119944,28 +119944,29 @@ def _arch_tpl_repo():
+     """產生器用的臨時 repo:兩個範圍目錄各有正式程式,另有測試目錄的檔(不該進舊檔清單)。回 (d, g, w, c)。"""
+     d, g, w, c = _role_git_repo()
+     w(f"{_ARCH_TPL_SCOPE}/domain/Order.kt", "package com.ex.app.domain\n\nclass Order\n")
+     w(f"{_ARCH_TPL_SCOPE}/presentation/CartViewModel.kt", "package com.ex.app.presentation\n\nclass CartViewModel\n")
+     w("app/src/test/java/com/ex/app/OrderTest.kt", "class OrderTest\n")
+     w(f"{_ARCH_TPL_SCOPE2}/domain/Money.kt", "package com.ex.app.domain\n\nclass Money\n")
+     c("init")
+     return d, g, w, c
+ 
+ 
+-def _arch_tpl_call(m, repo, sw, scopes=(_ARCH_TPL_SCOPE,), section=None, node="Systems/Android目標架構", root="com.ex.app", stack="android"):
+-    """在同一個程序裡叫產生器(cwd 切到 repo、收 stdout 與 stderr)→ (rc, out, err)。64 種組合各起一次子程序太慢。"""
++def _arch_tpl_call(m, repo, sw, scopes=(_ARCH_TPL_SCOPE,), section=None, node="Systems/Android目標架構", root="com.ex.app", stack="android", contexts=()):
++    """在同一個程序裡叫產生器(cwd 切到 repo、收 stdout 與 stderr)→ (rc, out, err)。64 種組合各起一次子程序太慢。
++    contexts(業務模組名)只在有給時才傳,沒給時呼叫寫法跟加這個參數之前一樣(Projects/CSharp模組邊界守衛_計劃 範圍 3)。"""
+     import contextlib, io, os
+     out, err, old = io.StringIO(), io.StringIO(), os.getcwd()
+     os.chdir(repo)
+     try:
+         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+-            rc = m.cmd_arch_template(stack, root, list(scopes), dict(sw), node=node, section=section)
++            rc = m.cmd_arch_template(stack, root, list(scopes), dict(sw), node=node, section=section, **({"contexts": tuple(contexts)} if contexts else {}))
+     finally:
+         os.chdir(old)
+     return rc, out.getvalue(), err.getvalue()
+ 
+ 
+ def _arch_tpl_kotlin_legacy_reader(test_text):
+     """從產出的 Kotlin 架構測試抽出讀舊檔清單的兩條正規式原文,編成 Python 的讀法 → 函式(文字 → 路徑集合或 None=不認)。
+     那兩條只用 Java 與 Python 意思相同的語法(資料檔註解寫明);Kotlin 那邊讀檔後原樣交給正規式(BOM 在正規式裡處理),這裡也原樣跑。
+     Java 跟 Python 在資源上的差別(重複群組遞迴)這裡看不到,另由 _arch_tpl_java_legacy_read 用真的 Java 跑。"""
+     import re
+@@ -120408,20 +120409,22 @@ def t_arch_template_csharp_doc_matches_switches():
+     判準:文件那一邊從表格原文讀;產生器那一邊讀棧別表(--help 的選項是各棧聯集,modules 會多出 csharp 不收的 single,不能拿來比)。
+     翻紅:文件改了一個選項名、多寫 csharp 不收的選項、或產生器加了開關沒寫進文件 → 兩個 dict 不等。"""
+     import re
+     _need_src(_CSHARP_ARCH_DOC)
+     text = (Path(GRAPHCTL).resolve().parent.parent / _CSHARP_ARCH_DOC).read_text(encoding="utf-8")
+     doc = _arch_doc_switch_table(text)
+     m = _load_lumos_inproc()
+     want = {f"--{k}": set(v) for k, v in m._ARCH_TPL_STACKS["csharp"]["switches"].items()}
+     check("前置:文件表與棧別表都讀到四個開關", len(doc) == 4 and len(want) == 4, f"{doc} / {want}")
+     check("S12:文件的開關與選項跟產生器棧別表的 csharp 列一致", doc == want, f"文件 {doc} ≠ 產生器 {want}")
++    # Projects/CSharp模組邊界守衛_計劃 範圍 4:--context 不是開關、不列進開關表,另寫在〈有業務模組時〉
++    check("模組邊界:--context 不在開關表、寫在〈有業務模組時〉", "--context" not in doc and "--context" in (_arch_doc_section(text, "有業務模組時") or ""), "")
+ 
+ 
+ def t_arch_template_csharp_doc_adoption_steps():
+     """[Projects/CSharp架構守衛_計劃 S26、S39] C# 採用文件寫明三個步驟與 G03–G05 不豁免(S26),以及第一輪折入的八項(S39)。
+     判準:每一項在它該在的那一節裡找那一項特有的字(指令、檔名、規則代號),不在整份文件裡找泛用字。
+     翻紅:刪掉某一步或某一項、或把它搬到別節 → 那一項自己的那一行紅。"""
+     import re
+     _need_src(_CSHARP_ARCH_DOC)
+     text = (Path(GRAPHCTL).resolve().parent.parent / _CSHARP_ARCH_DOC).read_text(encoding="utf-8")
+     fit, steps, legacy, gaps, ask = (_arch_doc_section(text, n) for n in
+@@ -120621,22 +120624,22 @@ def _arch_tpl_cs_repo():
+     w("kttests/only/gen.py", "print(1)\n")
+     w("mobile/res/values/strings.xml", "<resources />\n")
+     w("mobile/res/drawable/a.png", "x\n")
+     w("infra/proj/Shop.Empty.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />\n")
+     w("infra/proj/Directory.Build.props", "<Project />\n")
+     w("build/logic/settings.gradle.kts", "rootProject.name = \"x\"\n")
+     c("init")
+     return d, g, w, c
+ 
+ 
+-def _arch_tpl_cs_call(m, repo, sw, scopes=_ARCH_TPL_CS_SCOPES, section=None, node="Systems/CSharp目標架構", root="Shop", stack="csharp"):
+-    return _arch_tpl_call(m, repo, sw, scopes=scopes, section=section, node=node, root=root, stack=stack)
++def _arch_tpl_cs_call(m, repo, sw, scopes=_ARCH_TPL_CS_SCOPES, section=None, node="Systems/CSharp目標架構", root="Shop", stack="csharp", contexts=()):
++    return _arch_tpl_call(m, repo, sw, scopes=scopes, section=section, node=node, root=root, stack=stack, contexts=contexts)
+ 
+ 
+ def _arch_tpl_cs_funs(test_text):
+     import re
+     return re.findall(r"\[Fact\]\s+public void (\w+)\(\)", test_text)
+ 
+ 
+ def _arch_tpl_cs_files(test_text):
+     """產出的測試段照檔界標頭切開 → {路徑: 內文};標頭前面有別的字回 None。"""
+     import re
+@@ -121034,28 +121037,31 @@ def t_arch_template_csharp_rule_shapes():
+     S36 專案參考規則是「只准清單內」:比的是差集為空,不是整份相等;資料庫與網頁框架認的是一份前綴清單,規則文字講明、常見幾家都在。
+         專案檔列在舊檔清單上時(new-only)專案檔規則跳過那一條,跟型別規則與架構對齊審查的口徑一致。
+     S37 主詞可以合理地空的規則式,兩種舊檔模式都不要求有命中;主詞是整層的規則式在 all 照舊要求(整層空另由 A00 紅)。
+     翻紅:lite 的 N04 留著 Anchors.ValueObject → S34;某條規則改回 HaveNameEndingWith → S35;P03 改回 Assert.Equal → S36;all 的 N04 少了寬容 → S37。"""
+     import itertools
+     import re
+     m = _load_lumos_inproc()
+     d, _g, _w, _c = _arch_tpl_cs_repo()
+     base = "tests/Shop.Architecture.Tests/"
+     got = {}
+-    for legacy, ddd, events in itertools.product(("all", "new-only"), ("full", "lite"), ("outbox", "none")):
++    # 每組開關另跑一次「宣告兩個業務模組」:模組規則的產出也要過這裡每一條寫法檢查(Projects/CSharp模組邊界守衛_計劃 範圍 3)
++    for legacy, ddd, events, ctx in itertools.product(("all", "new-only"), ("full", "lite"), ("outbox", "none"), ((), ("Orders", "Payments"))):
+         sw = {"modules": "multi", "legacy": legacy, "ddd": ddd, "events": events}
+-        rc_n, node, _e = _arch_tpl_cs_call(m, d, sw, section="node")
+-        rc_t, test, err = _arch_tpl_cs_call(m, d, sw, section="test")
+-        check(f"前置:{legacy}/{ddd}/{events} 產得出來", rc_n == 0 and rc_t == 0, err[-200:])
+-        got[(legacy, ddd, events)] = (node, _arch_tpl_cs_files(test) or {})
+-    for (legacy, ddd, events), (node, files) in got.items():
+-        tag = f"{legacy}/{ddd}/{events}"
++        rc_n, node, _e = _arch_tpl_cs_call(m, d, sw, section="node", contexts=ctx)
++        rc_t, test, err = _arch_tpl_cs_call(m, d, sw, section="test", contexts=ctx)
++        check(f"前置:{legacy}/{ddd}/{events}{'/模組' if ctx else ''} 產得出來", rc_n == 0 and rc_t == 0, err[-200:])
++        got[(legacy, ddd, events, ctx)] = (node, _arch_tpl_cs_files(test) or {})
++    check("前置:宣告業務模組的那一半有產出 M01、M02(S37 寬鬆表那兩列有被檢查到)",
++          all(any(k.startswith(("M01_", "M02_")) for k in _arch_tpl_cs_fun_bodies(f.get(base + "ArchitectureRules.cs", ""))) for (_l, _dd, _ev, ctx), (_n, f) in got.items() if ctx), "")
++    for (legacy, ddd, events, ctx), (node, files) in got.items():
++        tag = f"{legacy}/{ddd}/{events}{'/模組' if ctx else ''}"
+         layers, rules = files.get(base + "Layers.cs", ""), files.get(base + "ArchitectureRules.cs", "")
+         both = layers + rules
+         if ddd == "lite":
+             check(f"S34:{tag} 不提值物件標記、實體與聚合根的型別", not re.search(r"IValueObject|Anchors\.(ValueObject|Entity|AggregateRoot)\b|SeedWork\.(Entity|AggregateRoot)", both), "")
+         if events == "none":
+             check(f"S34:{tag} 不提事件處理介面、領域事件與訊息發送", not re.search(r"IDomainEventHandler|IDomainEvent\b|IMessagePublisher|Anchors\.(DomainEventHandler|DomainEvent|MessagePublisher)\b", both), "")
+             check(f"S34:{tag} 節點的規則行不講事件處理與 outbox", not re.search(r"事件處理|outbox|IMessagePublisher", "\n".join(_arch_tpl_rule_lines(node))), "")
+         defined = set(re.findall(r"public static Type (\w+) =>", layers))
+         used = set(re.findall(r"Anchors\.(\w+)", rules)) - {"IsA"}   # IsA 是判斷函式不是錨點(S52);只有反射類規則用,跟著 ddd=full 出
+         check(f"S52:{tag} 判斷函式 IsA 只在有反射類規則(ddd=full)時產出", ("public static bool IsA(Type anchor, Type type)" in layers) == (ddd == "full")
+@@ -121109,77 +121115,78 @@ def t_arch_template_csharp_rule_shapes():
+             b = bodies.get(name, "")
+             check(f"S36:{tag} {name[:3]} 的專案參考比的是差集(只准清單內、可以少)", ".Except(" in b and "Assert.Equal(" not in b, b[:300])
+         for name in ("P01_領域專案沒有任何套件_專案_框架參考", "P02_應用專案只參考領域專案_不掛資料庫與網頁框架的套件", "P03_基礎設施專案不參考API專案_也不掛ASPNET框架"):
+             b = bodies.get(name, "")
+             # 整句比(含 if 與 return):只比呼叫那一段的話,條件前面多一個 ! 把方向改反照樣過(代碼審 r1 正確性席)
+             skip = "if (LegacyList.Files.Contains(ProjectFile(project))) { return; }" in b
+             check(f"S36:{tag} {name[:3]} " + ("專案檔在舊檔清單上就跳過" if legacy == "new-only" else "不看舊檔清單"), skip == (legacy == "new-only") and b, b[:200])
+         # S37:all 模式哪幾條規則式不要求有命中(判準:計劃〈範圍〉3 的逐條表——主詞是整層的照舊要求,其餘寬容)
+         lenient = {k: v.count(".WithoutRequiringPositiveResults()") for k, v in bodies.items()}
+         checks = {k: v.count(".Check(Arch)") for k, v in bodies.items()}
+-        want_all = {"T03": 1, "G01": 1, "G02": 1, "G06": 1, "G07": 1, "D01": 1, "N01": 2, "N02": 2 if events == "outbox" else 1, "N03": 1, "N04": 1}
++        want_all = {"T03": 1, "G01": 1, "G02": 1, "G06": 1, "G07": 1, "D01": 1, "N01": 2, "N02": 2 if events == "outbox" else 1, "N03": 1, "N04": 1,
++                    "M01": 1, "M02": 1}   # M01、M02 的主詞是某個模組的成員、某些模組的公開型別,模組可以合理地還沒有那一類(Projects/CSharp模組邊界守衛_計劃 範圍 2)
+         for name, n_check in checks.items():
+             rid = name.split("_", 1)[0]
+             want = n_check if legacy == "new-only" else want_all.get(rid, 0)
+             check(f"S37:{tag} {rid} 不要求有命中的規則式 {want} 條(共 {n_check} 條)", lenient[name] == want, f"得到 {lenient[name]}")
+         check(f"S37:{tag} 有防空轉的 A00", "A00_每一層在未扣舊檔時不是空的" in bodies, "")
+         # 代碼審 r1 正確性席點的兩處:拿掉這些條件原文形狀的檢查照綠,只有實跑 dotnet 才紅
+         n04 = next((v for k, v in bodies.items() if k.startswith("N04_")), "")
+         check(f"S34:{tag} N04 排除值物件的條件跟著 ddd 換(full 看標記介面、lite 看是不是 record)",
+               (".And().DoNotImplementInterface(Anchors.ValueObject)" in n04) == (ddd == "full") and (".And().AreNotRecord()" in n04) == (ddd == "lite") and n04, n04[:300])
+         if ddd == "full":
+             g05 = next((v for k, v in bodies.items() if k.startswith("G05_")), "")
+             check(f"S52:{tag} G05 不把自己算成別的聚合根、抽象的實體基底也查(欄位只看自己宣告的,跳過抽象類別會漏掉寫在基底的欄位)",
+                   "roots.Contains(inner) && inner != x.Owner" in g05 and ".Where(t => Anchors.IsA(Anchors.Entity, t))" in g05 and "IsAbstract" not in g05, g05[:400])
+     row = m._ARCH_TPL_STACKS["csharp"]
+     for root in ("Types", "Shop.Types", "Acme.Assert", "Shop.File", "Shop.System", "Xunit.Shop"):
+         check(f"S49:--root {root!r} 照收(跟測試碼用到的名字同名不擋:靠產出的寫法編得過,不靠擋名字)", m._arch_tpl_root_error(row, root) is None, str(m._arch_tpl_root_error(row, root)))
+-    layers = got[("all", "full", "outbox")][1].get(base + "Layers.cs", "")
++    layers = got[("all", "full", "outbox", ())][1].get(base + "Layers.cs", "")
+     mm = re.search(r'public static string NameEndsWith\(string \w+\) => "\(" \+ \w+ \+ @"\)((?:[^"]|"")*)";', layers)
+     check("前置:Layers.cs 有 NameEndsWith,尾巴那段抽得出來", mm is not None, layers[:200])
+     if mm:
+         tail = mm.group(1).replace('""', '"')
+         for name, alt, want in (("OrderDto", "Request|Response|Dto", True), ("PagedResponse`1", "Request|Response|Dto", True), ("Pair`12", "Pair", True),
+                                 ("DtoFactory", "Request|Response|Dto", False), ("Response`1Extra", "Request|Response|Dto", False), ("OrderDto`", "Dto", False),
+                                 ("GenericRepository`1", "Repository", True), ("RepositoryBase`1", "Repository", False)):
+             check(f"S35:NameEndsWith({alt!r}) 對 {name!r} → {'中' if want else '不中'}", (re.search("(" + alt + ")" + tail, name) is not None) == want, tail)
+     mm = re.search(r'public const string FrameworkNamespaces = @"((?:[^"]|"")*)";', layers)
+     check("前置:Layers.cs 有 FrameworkNamespaces", mm is not None, "")
+     if mm:
+         fw = re.compile(mm.group(1).replace('""', '"'))
+         hit = ("Microsoft.EntityFrameworkCore", "Microsoft.EntityFrameworkCore.Sqlite", "Microsoft.AspNetCore.Mvc", "Microsoft.Data.SqlClient", "Microsoft.Data.Sqlite",
+                "System.Data.SqlClient", "Npgsql", "Npgsql.EntityFrameworkCore.PostgreSQL", "MySql.Data.MySqlClient", "MySqlConnector", "Oracle.ManagedDataAccess.Client",
+                "MongoDB.Driver", "MongoDB.Bson", "Pomelo.EntityFrameworkCore.MySql", "Dapper")
+         # MongoDB.Bson 2026-12-10 起改算框架(C# 實驗小修第一批 C:實體掛 BsonId 是領域層污染);只是開頭相同的 MongoDBX 照舊不中
+         miss = ("System.Data", "System.Data.Common", "Microsoft.Extensions.DependencyInjection", "NpgsqlTools", "Dapperish", "Shop.Domain", "MongoDBX.Bson", "Microsoft.Data")
+         check("S36:資料庫與網頁框架的前綴清單認得常見幾家(命名空間與套件名都用這一條)", all(fw.search(x) for x in hit), str([x for x in hit if not fw.search(x)]))
+         check("S36:★對照★ 清單外、或只是開頭幾個字相同的不中", not any(fw.search(x) for x in miss), str([x for x in miss if fw.search(x)]))
+     # S42:樣式抽出來逐案比(判準:子命名空間算在內;只是開頭幾個字相同的兄弟命名空間不算)
+-    rules_fo = got[("all", "full", "outbox")][1].get(base + "ArchitectureRules.cs", "")
++    rules_fo = got[("all", "full", "outbox", ())][1].get(base + "ArchitectureRules.cs", "")
+     g07 = re.search(r'G07_.*?ResideInNamespaceMatching\(@"((?:[^"]|"")*)"\)', rules_fo, re.S)
+     check("前置:G07 的命名空間樣式抽得出來", g07 is not None, "")
+     if g07:
+         rx = re.compile(g07.group(1).replace('""', '"'))
+         for ns, want in (("Shop.Domain.Orders.Events", True), ("Shop.Domain.Orders.Events.V2", True), ("Shop.Domain.Sales.Orders.Events", True),
+                          ("Shop.Domain.Events", False), ("Shop.Domain.Orders.EventsOld", False), ("Shop.Domain.Orders", False), ("Shop.DomainX.Orders.Events", False)):
+             check(f"S42:G07 的樣式對 {ns} → {'中' if want else '不中'}", (rx.search(ns) is not None) == want, rx.pattern)
+     n03 = re.findall(r'ResideInNamespaceMatching\(@"(\^Shop\\\.(?:Application|Infrastructure|Api)[^"]*)"\)', rules_fo)
+     check("S42:N03 另三層的樣式:層本身與底下都中,開頭幾個字相同的不中", len(n03) == 3 and all(
+         re.search(p, f"Shop.{x}") and re.search(p, f"Shop.{x}.Sub.Deep") and not re.search(p, f"Shop.{x}Old")
+         for p, x in zip(n03, ("Application", "Infrastructure", "Api"))), str(n03))
+-    node = got[("all", "full", "outbox")][0]
++    node = got[("all", "full", "outbox", ())][0]
+     lines = {re.search(r"\[test:(\w+?)_", ln).group(1): ln for ln in _arch_tpl_rule_lines(node)}
+     for rid in ("A05", "A06", "P02"):
+         check(f"S36:{rid} 的規則文字講明認的是一份清單、專案要自己補", "FrameworkNamespaces" in lines.get(rid, "") and "自己補" in lines.get(rid, ""), lines.get(rid, ""))
+     check("S36:P02、P03 的規則文字講明可以少、不可以多", all("可以少" in lines.get(rid, "") for rid in ("P02", "P03")), lines.get("P03", ""))
+     check("S34:outbox 的 N02 兩半都在、none 的 N02 只講控制器(測試名也不同)",
+-          "事件處理" in lines.get("N02", "") and "N02_控制器放在API層的Controllers而且密封" in "\n".join(_arch_tpl_rule_lines(got[("all", "full", "none")][0])), "")
++          "事件處理" in lines.get("N02", "") and "N02_控制器放在API層的Controllers而且密封" in "\n".join(_arch_tpl_rule_lines(got[("all", "full", "none", ())][0])), "")
+ 
+ 
+ def _arch_tpl_cs_names_in(strip, token, src):
+     """產出的 LegacyList.NamesIn 的 Python 對照版(判準:C# 語言規則——區塊命名空間可以並列與巢狀,檔案範圍命名空間一支檔只能一個、不能跟區塊式混用;
+     泛型型別在組件裡的名字是 名字`個數;巢狀型別的全名是 外層+內層,判舊檔只看最外層)。正規式用的是從產出抽出來的原文,走法照計劃〈範圍〉4 的敘述另寫一次;
+     C# 那邊真的這樣走,由 dotnet 實跑守(計劃〈實測〉與 t_arch_template_csharp_fixture_scenarios 的實跑那一半)。
+     型別宣告到它的 { 或 ; 之間不會再有型別宣告:這段期間再看到的(where T : class where U : struct 的「class where」)不是型別、不收。
+     → 型別全名的集合,判不出來回 None。"""
+     text = strip.sub(" ", src)
+     precise, flat, declared, file_scoped, stack, balanced, pending = [], [], [], [], [], True, None
+@@ -121501,20 +121508,39 @@ def t_arch_template_cli_stack_table():
+           and m._ARCH_TPL_STACKS["android"]["scope_short"] == "一段的範圍太寬,寫到模組或套件那層", str(sig))
+     names = [n for n in dir(m) if n.startswith("_ARCH_TPL_CS")]
+     check("C# 專屬的常數一律以 _ARCH_TPL_CSHARP 開頭(不混用 CS 縮寫)", names and all(n.startswith("_ARCH_TPL_CSHARP") for n in names), str(names))
+ 
+ 
+ # ── C# 架構守衛的驗證夾具(設計審 r2 整合席:manual 條款靠的範本複本原本只在暫存區,重開機就重跑不了)──
+ # 夾具是 C# DDD 範本的原始碼快照,打成一支資料檔(路徑 → 逐行內容):不放成一棵 .cs 的樹,免得推送閘把範本裡故意違反的樣本當成新寫的產品碼掃。
+ _ARCH_TPL_CS_FIXTURE = "governance/fixtures/csharp-ddd-template.json"
+ _ARCH_TPL_CS_COMBOS = tuple((legacy, ddd, events) for legacy in ("all", "new-only") for ddd in ("full", "lite") for events in ("outbox", "none"))
+ # 基線過數(判準:計劃預期值表 S25——規則數 25、22、18、16 加 A00,new-only 再加 L00)
++# ── 模組邊界(Projects/CSharp模組邊界守衛_計劃 S4–S7):Catalog 模組只用 Orders 的公開型別;各情境在這組檔上加或改一支 ──
++_ARCH_TPL_CS_MOD_LOOKUP = ("w", "src/Shop.Application/Orders/Contracts/IOrderLookup.cs",
++                           "namespace Shop.Application.Orders.Contracts;\n\npublic interface IOrderLookup\n{\n    bool Exists(Guid orderId);\n}\n")
++_ARCH_TPL_CS_MOD_CATALOG = ("w", "src/Shop.Application/Catalog/ListCatalog.cs",
++                            "using Shop.Application.Orders.Contracts;\n\nnamespace Shop.Application.Catalog;\n\n"
++                            "public sealed class ListCatalog(IOrderLookup orders)\n{\n    public bool Has(Guid id) => orders.Exists(id);\n}\n")
++_ARCH_TPL_CS_MOD_BASE = (_ARCH_TPL_CS_MOD_LOOKUP, _ARCH_TPL_CS_MOD_CATALOG)
++
++
++def _arch_tpl_cs_mod_file(path, ns, cls, using, member):
++    """模組情境用的一支檔:namespace ns 裡一個 sealed class cls,帶一個 member 成員(using 是要加的那一行命名空間)。"""
++    return ("w", path, f"using {using};\n\nnamespace {ns};\n\npublic sealed class {cls}\n{{\n    {member}\n}}\n")
++
++
++_ARCH_TPL_CS_MOD_LEAK = ("w", "src/Shop.Application/Catalog/LegacyCatalogReader.cs",
++                         "using Shop.Domain.Orders;\n\nnamespace Shop.Application.Catalog;\n\n"
++                         "public sealed class LegacyCatalogReader\n{\n    public Order? Last { get; private set; }\n}\n")
++
++
+ _ARCH_TPL_CS_BASELINE = {("all", "full", "outbox"): 26, ("all", "full", "none"): 23, ("all", "lite", "outbox"): 19, ("all", "lite", "none"): 17,
+                          ("new-only", "full", "outbox"): 27, ("new-only", "full", "none"): 24, ("new-only", "lite", "outbox"): 20, ("new-only", "lite", "none"): 18}
+ _ARCH_TPL_CS_T = "tests/Shop.Architecture.Tests/"
+ _ARCH_TPL_CS_LEGACY_THING = "using Shop.Domain.SeedWork;\n\nnamespace Shop.Domain.Legacy;\n\npublic sealed {P}class LegacyThing : Entity\n{\n    public string X { get; set; } = \"\";\n}\n"
+ _ARCH_TPL_CS_IFDEF = "#if FOO\nnamespace Shop.Application.One\n{\n#else\nnamespace Shop.Application.Two\n{\n#endif\n    public sealed class Flip { }\n}\n"
+ _ARCH_TPL_CS_NESTED_NS = ("namespace Shop.Application\n{\n    namespace Legacy\n    {\n        public sealed class NestedOldDto { }\n    }\n\n    namespace Legacy2 { public sealed class SecondOldDto { } }\n}\n\n"
+                           "namespace Shop.Application.Side\n{\n    public sealed class SideOldDto { }\n}\n")
+ _ARCH_TPL_CS_APP_PKG = '    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.0" />'
+ _ARCH_TPL_CS_DOMAIN_REF = '    <ProjectReference Include="..\\Shop.Domain\\Shop.Domain.csproj" />\n'
+ # S48 的兩支樣本(設計審 r3 正確性席):不可變與唯讀的集合不算「可變集合」;真的改得動的照算。Queue 沒實作 ICollection<> 本來就不在 G03 的範圍,不放進來
+@@ -121673,20 +121699,52 @@ _ARCH_TPL_CS_SCENARIOS = (
+     # ── 代碼審 r1(G05 也查抽象的實體基底)──
+     ("s52_g05_abstract_holder", "S52", {}, (),
+      (("w", "src/Shop.Domain/Adv/AbsHolder.cs", "using Shop.Domain.Payments;\nusing Shop.Domain.SeedWork;\n\nnamespace Shop.Domain.Adv;\n\n"
+        "public abstract class AbsHolder : Entity\n{\n    private readonly Payment? _payment = null;\n\n    protected bool HasPayment => _payment is not null;\n}\n"),),
+      {"G05"}, 25, "all:抽象的實體基底有欄位持有別的聚合根 → G05 照紅(衍生類別只看自己宣告的欄位,基底不查就整個漏掉)"),
+     # ── 設計審後(S52:泛型基底型別)──
+     ("s52_generic_base_clean", "S52", {}, _ARCH_TPL_CS_GENERIC_PRE, _ARCH_TPL_CS_GENERIC_POST,
+      set(), 26, "all:實體與聚合根的基底是泛型、Anchors 寫成帶反引號加個數的名字 → 全綠(合規的 IOrderRepository 不被 G04 誤報)"),
+     ("s52_generic_base_violations", "S52", {}, _ARCH_TPL_CS_GENERIC_PRE, _ARCH_TPL_CS_GENERIC_POST + _ARCH_TPL_CS_GENERIC_BAD,
+      {"G03", "G04", "G05"}, 23, "all:泛型基底下,聚合根露出 List、持有別的聚合根、替聚合內實體開倉儲 → G03、G04、G05 照紅(G04 只點 IOrderLineRepository)"),
++    # ── 模組邊界(Projects/CSharp模組邊界守衛_計劃 S4–S7;過數=基線加 M00–M02 三支再減紅掉的)──
++    ("mod_orders_payments_as_is", "S4", {"contexts": ("Orders", "Payments")}, (), (),
++     {"M01"}, 28, "all:宣告 Orders、Payments,夾具照原樣 → 只紅 M01(付款聚合的工廠方法收 Order、付款用例注入訂單倉儲)"),
++    ("mod_catalog_uses_contracts", "S5", {"contexts": ("Catalog", "Orders")}, _ARCH_TPL_CS_MOD_BASE, (),
++     set(), 29, "all:宣告 Catalog、Orders,Catalog 只用 Orders 在應用層 Contracts 的介面 → 全綠(Payments 沒宣告、不受管)"),
++    ("mod_contract_leaks_aggregate", "S5", {"contexts": ("Catalog", "Orders")}, _ARCH_TPL_CS_MOD_BASE,
++     (("w", "src/Shop.Application/Orders/Contracts/OrderSnapshot.cs",
++       "using Shop.Domain.Orders;\n\nnamespace Shop.Application.Orders.Contracts;\n\npublic sealed record OrderSnapshot(Order Order);\n"),),
++     {"M02"}, 28, "all:Orders 的公開型別帶一個 Order 欄位 → 只紅 M02"),
++    ("mod_sibling_contracts_legacy", "S5", {"contexts": ("Catalog", "Orders")}, (),
++     (("w", "src/Shop.Application/Orders/ContractsLegacy/ILegacyLookup.cs",
++       "namespace Shop.Application.Orders.ContractsLegacy;\n\npublic interface ILegacyLookup\n{\n    bool Exists(Guid orderId);\n}\n"),
++      ("w", "src/Shop.Application/Catalog/ListCatalog.cs",
++       "using Shop.Application.Orders.ContractsLegacy;\n\nnamespace Shop.Application.Catalog;\n\n"
++       "public sealed class ListCatalog(ILegacyLookup orders)\n{\n    public bool Has(Guid id) => orders.Exists(id);\n}\n")),
++     {"M01"}, 28, "all:Catalog 改用只是開頭相同的 ContractsLegacy 兄弟命名空間 → 只紅 M01(那不是公開型別)"),
++    ("mod_tech_segment_event_ok", "S5", {"contexts": ("Catalog", "Orders")}, _ARCH_TPL_CS_MOD_BASE,
++     (_arch_tpl_cs_mod_file("src/Shop.Application/EventHandlers/Catalog/CatalogOrderWatcher.cs", "Shop.Application.EventHandlers.Catalog", "CatalogOrderWatcher",
++                            "Shop.Domain.Orders.Events", "public OrderPlaced? Last { get; private set; }"),),
++     set(), 29, "all:應用層 EventHandlers 底下的 Catalog 成員只帶 Orders 的領域事件 → 全綠"),
++    ("mod_tech_segment_aggregate_red", "S5", {"contexts": ("Catalog", "Orders")}, _ARCH_TPL_CS_MOD_BASE,
++     (_arch_tpl_cs_mod_file("src/Shop.Application/EventHandlers/Catalog/CatalogOrderWatcher.cs", "Shop.Application.EventHandlers.Catalog", "CatalogOrderWatcher",
++                            "Shop.Domain.Orders", "public Order? Last { get; private set; }"),),
++     {"M01"}, 28, "all:同一支改成帶 Order → 只紅 M01(技術段底下的模組成員照管)"),
++    ("mod_typo_catalgo", "S6", {"contexts": ("Catalgo", "Orders")}, _ARCH_TPL_CS_MOD_BASE, (),
++     {"M00"}, 28, "all:模組名打錯成 Catalgo → 只紅 M00,點名 Catalgo"),
++    ("mod_typo_order", "S6", {"contexts": ("Order", "Payments")}, (), (),
++     {"M00"}, 28, "all:模組名少一個 s(Order)→ 只紅 M00,點名 Order(M01 對不到任何成員、不會誤紅也不會誤報)"),
++    ("mod_new_only_listed", "S7", {"legacy": "new-only", "contexts": ("Catalog", "Orders")}, _ARCH_TPL_CS_MOD_BASE + (_ARCH_TPL_CS_MOD_LEAK,), (),
++     set(), 30, "new-only:直接用 Order 的 Catalog 檔列在舊檔清單上 → 全綠"),
++    ("mod_new_only_unlisted", "S7", {"legacy": "new-only", "contexts": ("Catalog", "Orders")}, _ARCH_TPL_CS_MOD_BASE, (_ARCH_TPL_CS_MOD_LEAK,),
++     {"M01"}, 29, "new-only:同一支檔是採用後新寫的(不在清單上)→ 只紅 M01"),
+ )
+ 
+ 
+ def _arch_tpl_cs_fixture_repo(pre=()):
+     """夾具展開成臨時 git repo(src、方案檔、Directory.Build.*、arch-violations;範本原本的 tests/ 不帶——它的 Directory.Build.props 已經掛同一批套件),
+     補 .lumos/config.json 與 .gitignore,做完 pre 的步驟後提交。回 (目錄, 夾具的檔案表)。呼叫端負責刪目錄;pre 的步驟丟例外時這裡自己刪掉再往外丟。"""
+     import json as _j
+     files = _j.loads((Path(GRAPHCTL).resolve().parent.parent / _ARCH_TPL_CS_FIXTURE).read_text(encoding="utf-8"))["files"]
+     d, _g, w, c = _role_git_repo()
+     for rel, lines in files.items():
+@@ -121737,30 +121795,32 @@ def _arch_tpl_cs_fixture_steps(d, steps):
+         elif kind == "rm":
+             assert p.is_file(), f"{rel} 不存在"
+             p.unlink()
+         else:
+             raise AssertionError(f"不認得的步驟 {kind}")
+ 
+ 
+ def _arch_tpl_cs_fixture_install(m, d, sw):
+     """照採用文件的步驟把產出存進臨時專案:測試段照檔界標頭拆檔;new-only 另存舊檔清單。回 (規則編號集合, 清單筆數或 None, 錯誤訊息或 None)。"""
+     import json as _j
+-    rc, test, err = _arch_tpl_cs_call(m, d, sw, section="test")
++    sw = dict(sw)
++    contexts = tuple(sw.pop("contexts", ()))   # 情境表把業務模組清單放在開關改動那個 dict 的 contexts 鍵(Projects/CSharp模組邊界守衛_計劃 範圍 3)
++    rc, test, err = _arch_tpl_cs_call(m, d, sw, section="test", contexts=contexts)
+     files = _arch_tpl_cs_files(test) if rc == 0 else None
+     if not files:
+         return set(), None, f"產生器 rc={rc} {err[-300:]}"
+     for rel, body in files.items():
+         (d / rel).parent.mkdir(parents=True, exist_ok=True)
+         (d / rel).write_text(body, encoding="utf-8")
+     n = None
+     if sw["legacy"] == "new-only":
+-        rc, out, err = _arch_tpl_cs_call(m, d, sw, section="legacy")
++        rc, out, err = _arch_tpl_cs_call(m, d, sw, section="legacy", contexts=contexts)
+         if rc != 0:
+             return set(), None, f"--print legacy rc={rc} {err[-300:]}"
+         (d / ".lumos" / "arch-legacy.json").write_text(out, encoding="utf-8")
+         n = len(_j.loads(out)["files"])
+     return {x.split("_", 1)[0] for x in _arch_tpl_cs_funs(test)}, n, None
+ 
+ 
+ def _arch_tpl_cs_dotnet_test(d, extra=()):
+     """在臨時專案跑架構測試專案 → (rc, 過數或 None, 紅的規則編號集合, 完整輸出)。跑不起來(逾時、找不到 dotnet)回 (None, None, set(), 原因)。"""
+     import os
+@@ -121899,30 +121959,251 @@ def t_arch_template_csharp_fixture_scenarios():
+             if want_red is None:
+                 key = {"s11_list_file_missing": "找不到舊檔清單 " + str((d / ".lumos" / "arch-legacy.json").resolve()), "s24_anchor_renamed": "專案裡叫別的名字就改 Layers.cs 的 Anchors"}[name]
+                 check(f"{clause}:實跑 {name}({note})", rc == 1 and red and key in out, f"rc={rc} 紅 {sorted(red)}\n{out[-1500:]}")
+             else:
+                 check(f"{clause}:實跑 {name}({note})", rc == (1 if want_red else 0) and red == want_red and passed == want_pass,
+                       f"rc={rc} 過 {passed}(期望 {want_pass})紅 {sorted(red)}(期望 {sorted(want_red)})\n{out[-1500:] if rc not in (0, 1) or passed is None else ''}")
+             if name == "s52_generic_base_violations":
+                 # 紅的規則編號看不出 G04 是不是連合規的倉儲也報(聚合根名單是空的時候全部倉儲都報,G04 一樣紅)
+                 check(f"{clause}:實跑 {name} G04 點 IOrderLineRepository、不點合規的 IOrderRepository",
+                       "Shop.Domain.Orders.IOrderLineRepository:" in out and "Shop.Domain.Orders.IOrderRepository:" not in out, out[-1500:])
++            if name == "mod_orders_payments_as_is":
++                check(f"{clause}:實跑 {name} M01 點名付款聚合與付款用例", "Shop.Domain.Payments.Payment" in out and "Shop.Application.Payments.PayOrderHandler" in out, out[-1500:])
++            if name in ("mod_typo_catalgo", "mod_typo_order"):
++                typo = "Catalgo" if name == "mod_typo_catalgo" else "Order"
++                check(f"{clause}:實跑 {name} M00 點名 {typo}", f"會空轉:{typo}(" in out, out[-1500:])
+             if name == "s48_mutable_collections_red":
+                 # 紅的規則編號看不出九個成員是不是每一個都被點名;陣列、自己沒宣告修改成員的集合子介面、只有索引子 setter 的型別各走 G03 判法的一條分支,
+                 # 少一條分支整條規則照樣紅(別的成員撐著),所以逐個看訊息
+                 miss = [x for x in _ARCH_TPL_CS_MUTABLE_MEMBERS if f"Shop.Domain.Adv.Bad.{x}" not in out]
+                 check(f"{clause}:實跑 {name} 九個成員各自被 G03 點名", not miss, f"沒被點名:{miss}\n{out[-1500:] if miss else ''}")
+         finally:
+             if d is not None:
+                 shutil.rmtree(d, ignore_errors=True)
+ 
+ 
++# ── C# 模組邊界守衛(Projects/CSharp模組邊界守衛_計劃 範圍 1 到 3:--context 宣告業務模組、M00 到 M02)──
++_ARCH_TPL_CS_MODULE_CONVENTION = "M00_每個宣告的業務模組在未扣舊檔時至少有一個型別"   # 判準:防空轉,不對應 RULE 行(同 A00)
++_ARCH_TPL_CS_MODULE_FUNS = ("M01_業務模組之間只透過對方的公開型別相依", "M02_業務模組的公開型別不相依模組內部的型別")
++_ARCH_TPL_CS_RULES = {("full", "outbox"): 25, ("full", "none"): 22, ("lite", "outbox"): 18, ("lite", "none"): 16}
++
++
++def _arch_tpl_cs_strip_bizmod(data):
++    """資料檔 → 拿掉條件裡有 bizmod 的塊之後的原文(塊頭以外原樣;判準:資料檔格式說明「每塊從 === 行開始到下一個 === 行為止」)。"""
++    import re
++    out, keep = [], True
++    for ln in data.split("\n"):
++        if ln.startswith("==="):
++            mm = re.match(r"^=== \w+ (\S+)", ln)
++            keep = not (mm and "bizmod=" in mm.group(1))
++        if keep:
++            out.append(ln)
++    return "\n".join(out)
++
++
++def _arch_tpl_cs_block_body(data, header):
++    """資料檔裡塊頭剛好是 header 的那一塊的內文(去頭尾空行,同產生器的切法);沒有或不只一塊回 None。"""
++    parts = data.split("\n" + header + "\n")
++    if len(parts) != 2:
++        return None
++    return parts[1].split("\n===", 1)[0].strip("\n")
++
++
++def _arch_tpl_cs_pattern_fun(layers, fun, names):
++    """從產出的 Layers.cs 抽 public static string <fun>(IEnumerable<string> names) => @"…" + string.Join("|", names) + @"…"; 那一行,
++    照 C# 的字串相接規則算出給定名字清單時的正規式(逐字字串的 "" 是一個雙引號);抽不出或有別種片段回 None。"""
++    import re
++    mm = re.search(rf"public static string {fun}\(IEnumerable<string> names\) =>\s*(.+?);\n", layers, re.S)
++    if not mm:
++        return None
++    out = []
++    for piece in re.split(r"\s*\+\s*", mm.group(1).strip()):
++        lit = re.fullmatch(r'@"((?:[^"]|"")*)"', piece)
++        if lit:
++            out.append(lit.group(1).replace('""', '"'))
++        elif piece == 'string.Join("|", names)':
++            out.append("|".join(names))
++        else:
++            return None
++    return "".join(out)
++
++
++def t_arch_template_csharp_context_rejects():
++    """[Projects/CSharp模組邊界守衛_計劃 S1] --context 有問題時 rc 2、不印產出,照固定順序只報第一個問題:
++    名字不是單段識別字、是 C# 保留字、撞到範本固定的命名空間(各自點名,不先報個數);不分大小寫重複;少於兩個;android 不收 --context(查棧別表,不比棧名)。
++    判準:計劃〈範圍〉1 的判錯順序;壞名字單給(只有一個)時報的是名字的問題,不是「至少兩個」——個數排在最後。
++    翻紅:判錯少一類 → 那一類那幾行紅;個數提到最前 → 單給壞名字那幾行看到「至少兩個」;分派沒把 --context 傳進去 → 指令列那一行 rc 0。"""
++    m = _load_lumos_inproc()
++    d, _g, _w, _c = _arch_tpl_cs_repo()
++    for name, why in (("Shop.Orders", "不是單段識別字"), ("1Orders", "不是單段識別字"), ("Or-ders", "不是單段識別字"), ("", "不是單段識別字"),
++                      ("class", "是保留字"), ("namespace", "是保留字"),
++                      ("Contracts", "撞到範本固定的命名空間"), ("Api", "撞到範本固定的命名空間"), ("EventHandlers", "撞到範本固定的命名空間"),
++                      ("events", "撞到範本固定的命名空間"), ("SEEDWORK", "撞到範本固定的命名空間"), ("Abstractions", "撞到範本固定的命名空間"),
++                      ("Domain", "撞到範本固定的命名空間"), ("Persistence", "撞到範本固定的命名空間")):
++        rc, out, err = _arch_tpl_cs_call(m, d, _ARCH_TPL_CS_DEFAULT, section="test", contexts=(name,))
++        check(f"S1:單給 --context {name!r} → rc 2、不印產出、點名它{why},不先報個數",
++              rc == 2 and not out and repr(name) in err and why in err and "至少兩個" not in err, f"rc={rc} {err[-300:]}")
++    rc, out, err = _arch_tpl_cs_call(m, d, _ARCH_TPL_CS_DEFAULT, section="test", contexts=("Orders", "class", "Api"))
++    check("S1:好幾個壞名字只報第一個", rc == 2 and "'class'" in err and "'Api'" not in err, err[-300:])
++    rc, out, err = _arch_tpl_cs_call(m, d, _ARCH_TPL_CS_DEFAULT, section="test", contexts=("Record", "Var"))
++    check("S1:★對照★ 情境關鍵字與大小寫不同的保留字當模組名照收(C# 保留字大小寫敏感)", rc == 0 and out, err[-300:])
++    rc, out, err = _arch_tpl_cs_call(m, d, _ARCH_TPL_CS_DEFAULT, section="test", contexts=("Orders", "Payments", "orders"))
++    check("S1:不分大小寫重複 → rc 2、點名重複的名字", rc == 2 and not out and "重複" in err and "'orders'" in err, err[-300:])
++    rc, out, err = _arch_tpl_cs_call(m, d, _ARCH_TPL_CS_DEFAULT, section="test", contexts=("orders", "Payments", "Orders"))
++    check("S1:小寫先給、大寫後給一樣判重複(兩種順序都要擋)", rc == 2 and not out and "重複" in err and "'Orders'" in err, err[-300:])
++    rc, out, err = _arch_tpl_cs_call(m, d, _ARCH_TPL_CS_DEFAULT, section="test", contexts=("Orders",))
++    check("S1:只給一個 → rc 2、說至少兩個", rc == 2 and not out and "至少兩個" in err, err[-300:])
++    rc, out, err = _arch_tpl_cs_call(m, d, dict(_ARCH_TPL_CS_DEFAULT, ddd="bogus"), section="test", contexts=("Orders",))
++    check("S1:既有判錯(開關選項)排在 --context 之前", rc == 2 and "至少兩個" not in err and "bogus" in err, err[-300:])
++    ad, _ag, _aw, _ac = _arch_tpl_repo()
++    sw = {"modules": "multi", "legacy": "all", "usecase": "required", "ddd": "full", "interfaces": "deep", "ui_state": "single"}
++    rc, out, err = _arch_tpl_call(m, ad, sw, section="test", contexts=("Orders", "Payments"))
++    check("S1:android 給 --context → rc 2、說 android 不收 --context", rc == 2 and not out and "android 不收 --context" in err, err[-300:])
++    check("S1:判斷查棧別表的 derived 欄,不比棧名(兩列都有那一欄,android 那列是空的)",
++          m._ARCH_TPL_STACKS["android"].get("derived") == {} and m._ARCH_TPL_STACKS["csharp"].get("derived") == {"bizmod": ("on", "off")}
++          and m._ARCH_TPL_STACKS["android"].get("context_reserved") == frozenset(), "")
++    flags = ["arch-template", "csharp", "--root", "Shop"] + [x for s in _ARCH_TPL_CS_SCOPES for x in ("--scope", s)] + \
++            [x for k, v2 in _ARCH_TPL_CS_DEFAULT.items() for x in ("--" + k, v2)]
++    r = subprocess.run([sys.executable, GRAPHCTL, *flags, "--context", "Orders", "--print", "node"], capture_output=True, text=True, cwd=str(d), check=False)
++    check("S1:指令列的 --context 有傳進產生器(單給一個照樣擋)", r.returncode == 2 and "至少兩個" in r.stderr, r.stdout[:200] + r.stderr[-300:])
++    r = subprocess.run([sys.executable, GRAPHCTL, *flags, "--context", "Payments", "--context", "Orders", "--print", "node"],
++                       capture_output=True, text=True, cwd=str(d), check=False)
++    check("S1:指令列可重複給 --context", r.returncode == 0 and "業務模組=Orders,Payments" in r.stdout, r.stderr[-300:])
++
++
++def t_arch_template_csharp_context_output():
++    """[Projects/CSharp模組邊界守衛_計劃 S2 S3] 沒給 --context 時,四段產出等於「拿掉資料檔裡條件含 bizmod 的塊」之後的產出,只多 node bizmod=off 那一段(八種組合各比一次);
++    給了時開關說明尾端寫排序後的業務模組、Layers.cs 寫排序後的 Modules;RULE 行多 2(M01、M02)、測試多 3(M00 到 M02)、每條 RULE 綁的測試都在;沒給時規則數照舊 25、22、18、16。
++    判準:對照組由另一個 repo 放專案自己的資料檔副本(優先於工具那份)產出,期望值不從產生器抄;規則數照計劃〈預期值表〉。
++    翻紅:沒給 --context 也出模組規則 → S2 不等;排序拿掉 → Modules 那一行紅;M00 整支拿掉 → 測試數只多 2。"""
++    import re
++    m = _load_lumos_inproc()
++    d, _g, _w, _c = _arch_tpl_cs_repo()
++    data = (Path(GRAPHCTL).resolve().parent / "templates" / "csharp-arch-target.md").read_text(encoding="utf-8")
++    off = _arch_tpl_cs_block_body(data, "=== node bizmod=off")
++    check("前置:資料檔有剛好一塊 node bizmod=off,而且有條件含 bizmod=on 的塊", bool(off) and "bizmod=on" in data, "")
++    off = off or "\u0000不會出現的字"
++    sd, _sg, sw_, sc = _arch_tpl_cs_repo()
++    sw_("scripts/templates/csharp-arch-target.md", _arch_tpl_cs_strip_bizmod(data))
++    sc("data")
++    test_path = "tests/Shop.Architecture.Tests/"
++    for legacy, ddd, events in _ARCH_TPL_CS_COMBOS:
++        sw = {"modules": "multi", "legacy": legacy, "ddd": ddd, "events": events}
++        tag = f"{legacy}/{ddd}/{events}"
++        secs = ("node", "targets", "test") + (("legacy",) if legacy == "new-only" else ())
++        plain = {s: _arch_tpl_cs_call(m, d, sw, section=s) for s in secs}
++        strip = {s: _arch_tpl_cs_call(m, sd, sw, section=s) for s in secs}
++        check(f"前置:{tag} 兩邊都產得出來", all(v[0] == 0 for v in list(plain.values()) + list(strip.values())),
++              str({k: v[2][-200:] for k, v in plain.items()}) + str({k: v[2][-200:] for k, v in strip.items()}))
++        node = plain["node"][1]
++        check(f"S2:{tag} 沒給 --context 時節點剛好多一段 node bizmod=off", node.count("\n" + off) == 1, node[-600:])
++        check(f"S2:{tag} 沒給 --context 時節點拿掉那一段就等於拿掉 bizmod 塊的產出", node.replace("\n" + off, "", 1) == strip["node"][1], "")
++        for s in secs[1:]:
++            check(f"S2:{tag} 沒給 --context 時 {s} 段跟拿掉 bizmod 塊的產出逐字相同", plain[s][1] == strip[s][1], "")
++        rules0 = _arch_tpl_rule_lines(node)
++        funs0 = _arch_tpl_cs_funs(plain["test"][1])
++        check(f"S3:{tag} 沒給 --context 時規則數照舊 {_ARCH_TPL_CS_RULES[(ddd, events)]} 條", len(rules0) == _ARCH_TPL_CS_RULES[(ddd, events)], str(len(rules0)))
++        got = {s: _arch_tpl_cs_call(m, d, sw, section=s, contexts=("Payments", "Orders")) for s in ("node", "test")}
++        check(f"前置:{tag} 給了 --context 產得出來", all(v[0] == 0 for v in got.values()), str({k: v[2][-200:] for k, v in got.items()}))
++        node1, test1 = got["node"][1], got["test"][1]
++        rules1, funs1 = _arch_tpl_rule_lines(node1), _arch_tpl_cs_funs(test1)
++        check(f"S3:{tag} 給了 --context RULE 行多 2 條(M01、M02)、規則數 {_ARCH_TPL_CS_RULES[(ddd, events)] + 2}",
++              len(rules1) == len(rules0) + 2 and sorted(set(rules1) - set(rules0), key=str) and
++              {re.search(r"\[test:(\w+)\]", ln).group(1) for ln in rules1 if ln not in rules0} == set(_ARCH_TPL_CS_MODULE_FUNS), str(len(rules1)))
++        check(f"S3:{tag} 給了 --context 測試多 3 支(M00 到 M02)", len(funs1) == len(funs0) + 3
++              and set(funs1) - set(funs0) == {_ARCH_TPL_CS_MODULE_CONVENTION, *_ARCH_TPL_CS_MODULE_FUNS}, str(sorted(set(funs1) - set(funs0))))
++        bound = {t for ln in rules1 for t in re.findall(r"\[test:(\w+)\]", ln)}
++        conv = _ARCH_TPL_CS_CONVENTIONS[legacy] | {_ARCH_TPL_CS_MODULE_CONVENTION}
++        check(f"S3:{tag} 每條 RULE 綁的測試都在,沒綁的只有防空轉的慣例測試", bound <= set(funs1) and set(funs1) - bound == conv, str(set(funs1) ^ (bound | conv)))
++        sw_text = "modules=multi、legacy=" + legacy + "、ddd=" + ddd + "、events=" + events + "、業務模組=Orders,Payments"
++        check(f"S2:{tag} 開關說明尾端寫排序後的業務模組(節點與測試檔開頭)", f"開關:{sw_text}。" in node1 and f"開關:{sw_text})" in test1, node1[:400])
++        layers = (_arch_tpl_cs_files(test1) or {}).get(test_path + "Layers.cs", "")
++        check(f"S2:{tag} Layers.cs 的 Modules 是排序後的兩個名字", 'public static readonly string[] Modules = { "Orders", "Payments" };' in layers, layers[:300])
++        check(f"S2:{tag} 節點列出宣告的模組", "`Orders`、`Payments`" in node1 and off not in node1, "")
++    rc, pv, err = _arch_tpl_cs_call(m, d, _ARCH_TPL_CS_DEFAULT, contexts=("Payments", "Orders"))
++    check("S2:預覽第一行的開關說明也帶業務模組", rc == 0 and pv.startswith("預覽(開關:modules=multi、legacy=all、ddd=full、events=outbox、業務模組=Orders,Payments);"), pv[:160] + err[-200:])
++
++
++def t_arch_template_csharp_context_shapes():
++    """[Projects/CSharp模組邊界守衛_計劃 S8] 給了 --context 時產出的文字形狀(行為證據是夾具情境的 dotnet 實跑,S4 到 S7):
++    Layers.cs 的兩支樣式函式組出的正規式逐案比對——成員是「某一層底下以模組名開頭」或「某一層的技術段底下以模組名開頭」,公開型別是應用層的 <模組>.Contracts
++    與領域層的 <模組>.Events,一律以「點號或結尾」收尾;new-only 時 M01、M02 的主詞帶「不在舊檔清單上」、M00 不帶(防空轉看的是未扣舊檔的型別);
++    節點存成筆記跑 doctor 沒有「查無此符號」;採用文件的〈有業務模組時〉一節有 --context。
++    判準:計劃〈用詞〉與〈範圍〉2;命名空間例子照夾具的實際命名空間。
++    翻紅:公開樣式拿掉 (\\.|$) → ContractsLegacy 那一列中;成員樣式拿掉技術段 → EventHandlers.Orders 那一列不中;M01 拿掉 {{NEW}} → new-only 那一行紅。"""
++    import re
++    m = _load_lumos_inproc()
++    d, _g, _w, _c = _arch_tpl_cs_repo()
++    test_path = "tests/Shop.Architecture.Tests/"
++    rc, test, err = _arch_tpl_cs_call(m, d, _ARCH_TPL_CS_DEFAULT, section="test", contexts=("Orders", "Payments"))
++    layers = (_arch_tpl_cs_files(test) or {}).get(test_path + "Layers.cs", "") if rc == 0 else ""
++    member = _arch_tpl_cs_pattern_fun(layers, "MemberPattern", ["Orders"])
++    public = _arch_tpl_cs_pattern_fun(layers, "PublicPattern", ["Orders"])
++    check("前置:Layers.cs 的 MemberPattern、PublicPattern 抽得出來", member is not None and public is not None, err[-300:] + layers[-600:])
++    if member and public:
++        check("S8:兩支樣式都以「點號或結尾」收尾", member.endswith(r"(\.|$)") and public.endswith(r"(\.|$)"), f"{member} / {public}")
++        check("S8:公開樣式有 Contracts 與 Events 兩處、成員樣式列了五個技術段",
++              r"\.Contracts" in public and r"\.Events" in public
++              and all(x in member for x in ("EventHandlers", "Services", "Persistence", "Contracts", "Controllers")), f"{member} / {public}")
++        mrx, prx = re.compile(member), re.compile(public)
++        for ns, want in (("Shop.Domain.Orders", True), ("Shop.Domain.Orders.Events", True), ("Shop.Application.Orders.Sub.Deep", True),
++                         ("Shop.Infrastructure.Orders", True), ("Shop.Api.Orders", True),
++                         ("Shop.Application.EventHandlers.Orders", True), ("Shop.Application.EventHandlers.Orders.X", True), ("Shop.Domain.Services.Orders", True),
++                         ("Shop.Infrastructure.Persistence.Orders", True), ("Shop.Api.Contracts.Orders", True), ("Shop.Api.Controllers.Orders", True),
++                         ("Shop.Domain.OrdersX", False), ("Shop.Domain.XOrders", False), ("Shop.Application.EventHandlers", False),
++                         ("Shop.Application.EventHandlers.X", False), ("Shop.Application.EventHandlers.OrdersOld", False),
++                         ("Shop.Domain.SeedWork", False), ("Shop.Domain.Payments", False), ("ShopX.Domain.Orders", False), ("Other.Shop.Domain.Orders", False),
++                         ("Shop.Application.Other.Orders", False)):
++            check(f"S8:成員樣式對 {ns} → {'中' if want else '不中'}", (mrx.search(ns) is not None) == want, member)
++        for ns, want in (("Shop.Application.Orders.Contracts", True), ("Shop.Application.Orders.Contracts.Sub", True), ("Shop.Domain.Orders.Events", True),
++                         ("Shop.Domain.Orders.Events.V2", True), ("Shop.Application.Orders.ContractsLegacy", False), ("Shop.Domain.Orders.EventsOld", False),
++                         ("Shop.Domain.Orders", False), ("Shop.Application.Orders", False), ("Shop.Api.Contracts.Orders", False),
++                         ("Shop.Domain.Orders.Contracts", False), ("Shop.Application.Orders.Events", False), ("Shop.Application.Payments.Contracts", False),
++                         ("Shop.Application.OrdersX.Contracts", False)):
++            check(f"S8:公開樣式對 {ns} → {'中' if want else '不中'}", (prx.search(ns) is not None) == want, public)
++        two = _arch_tpl_cs_pattern_fun(layers, "MemberPattern", ["Orders", "Payments"])
++        check("S8:兩個名字的成員樣式兩個都中、名字的前綴不中", two and re.search(two, "Shop.Domain.Payments") and re.search(two, "Shop.Domain.Orders")
++              and not re.search(two, "Shop.Domain.Pay") and not re.search(two, "Shop.Domain.PaymentsOld"), str(two))
++    rc2, root_test, err2 = _arch_tpl_cs_call(m, d, _ARCH_TPL_CS_DEFAULT, section="test", root="Shop.Core",
++                                             scopes=tuple(f"alt/Shop.Core.{x}" for x in _ARCH_TPL_CS_LAYERS), contexts=("Orders", "Payments"))
++    core = _arch_tpl_cs_pattern_fun((_arch_tpl_cs_files(root_test) or {}).get("tests/Shop.Core.Architecture.Tests/Layers.cs", ""), "MemberPattern", ["Orders"]) if rc2 == 0 else None
++    check("S8:--root 帶點號時樣式裡的點號有跳脫(ShopXCore 不中)", core is not None and re.search(core, "Shop.Core.Domain.Orders") and not re.search(core, "ShopXCore.Domain.Orders"),
++          f"{core} {err2[-200:]}")
++    for legacy in ("all", "new-only"):
++        rc, t2, err = _arch_tpl_cs_call(m, d, dict(_ARCH_TPL_CS_DEFAULT, legacy=legacy), section="test", contexts=("Orders", "Payments"))
++        bodies = _arch_tpl_cs_fun_bodies((_arch_tpl_cs_files(t2) or {}).get(test_path + "ArchitectureRules.cs", "")) if rc == 0 else {}
++        b = {k.split("_", 1)[0]: v for k, v in bodies.items()}
++        new = 'FollowCustomPredicate(NotLegacy, "不在舊檔清單上")'
++        check(f"S8:{legacy} 時 M01、M02 的主詞" + ("都帶「不在舊檔清單上」" if legacy == "new-only" else "不帶舊檔條件"),
++              all(rid in b and (b[rid].count(new) == (1 if legacy == "new-only" else 0)) for rid in ("M01", "M02")), str({k: b.get(k, "")[:300] for k in ("M01", "M02")}))
++        check(f"S8:{legacy} 時 M00 不扣舊檔、也不帶寬容(它就是防空轉那一支)", "M00" in b and new not in b["M00"] and "WithoutRequiringPositiveResults" not in b["M00"],
++              b.get("M00", "")[:300])
++        check(f"S8:{legacy} 時 M01 對每個模組各查一次(第一個紅的就停)、M02 查全部模組的公開型別",
++              "M01" in b and "foreach (var module in Modules)" in b["M01"] and "MemberPattern(new[] { module })" in b["M01"]
++              and "M02" in b and "PublicPattern(Modules)" in b["M02"], str({k: b.get(k, "")[:300] for k in ("M01", "M02")}))
++    rc, node, err = _arch_tpl_cs_call(m, d, _ARCH_TPL_CS_DEFAULT, section="node", contexts=("Orders", "Payments"))
++    yroot, yv = _y_repo("佔位", "public class Placeholder {}")
++    (yv / "Systems" / "CSharp目標架構.md").write_text(node, encoding="utf-8")
++    r = run(yv, "doctor")
++    ghosts = [ln for ln in r.stdout.splitlines() if "CSharp目標架構" in ln and "查無此符號" in ln]
++    check("S8:宣告模組的節點存進圖譜後 doctor 不報「查無此符號」", rc == 0 and not ghosts, "\n".join(ghosts)[:600] + err[-200:])
++    v = mkvault()
++    (v / "Systems" / "CSharp目標架構.md").write_text(node, encoding="utf-8")
++    r = run(v, "lint", "Systems/CSharp目標架構")
++    check("S8:宣告模組的節點 lint 0 問題", r.returncode == 0 and "0 問題" in r.stdout, r.stdout[-500:])
++    _need_src(_CSHARP_ARCH_DOC)
++    doc = (Path(GRAPHCTL).resolve().parent.parent / _CSHARP_ARCH_DOC).read_text(encoding="utf-8")
++    sec = _arch_doc_section(doc, "有業務模組時")
++    check("S8:採用文件有〈有業務模組時〉一節,寫了 --context、它不是開關、規則數 27、24、20、18",
++          sec and "--context" in sec and "不是開關" in sec and all(x in sec for x in ("27", "24", "20", "18")), (sec or "")[:300])
++
++
+ # ── Kotlin 伺服端不列 Android 題(2026-10-15,Projects/前端框架從vue分出_計劃 B10、決策 d2)──
+ _KT_SPRING_GRADLE = 'plugins {\n    id("org.springframework.boot") version "3.3.0"\n    kotlin("jvm")\n}\n'
+ _KT_ANDROID_ALIAS_GRADLE = 'plugins {\n    alias(libs.plugins.android.application)\n}\ndependencies {\n    implementation("io.ktor:ktor-client-android:2.3.0")\n}\n'
+ # 判準來源:t_stack_question_triggers 已確認過的 Spring 寫法(@Transactional 亮 kt-springdata);`val view =` 與 `init {` 不分大小寫會撞到
+ # kt-leaks 的 \bView\b 與 kt-startup 的 \binit\s*\{(2026-10-15 計劃〈現況〉B10 的實測)。
+ _KT_SPRING_SVC = ("package shop\n\nimport org.springframework.stereotype.Service\n\n@Service\nclass OrderService(private val repo: OrderRepo) {\n"
+                   "    init { require(true) }\n    @Transactional\n    fun place(id: Long): Order {\n        val view = repo.findById(id)\n        return view\n    }\n}\n")
+ _KT_ANDROID_VM = "package app\n\nclass HomeViewModel(private val repo: Repo) {\n    init { load() }\n    fun load() { val view = repo.get() }\n}\n"
+ 
+ 
+diff --git a/skills/lumos-project-notes/commands/target-arch-csharp-template.md b/skills/lumos-project-notes/commands/target-arch-csharp-template.md
+index 765d907c5..529a84a4a 100644
+--- a/skills/lumos-project-notes/commands/target-arch-csharp-template.md
++++ b/skills/lumos-project-notes/commands/target-arch-csharp-template.md
+@@ -13,34 +13,53 @@ C# 後端專案(ASP.NET Core Web API)想讓新功能照「分層加 DDD」寫(
+ - **產生器說「專案檔不在給的 --scope 底下」時先查三件事:** `--root` 的大小寫、專案檔有沒有 `git add`、專案檔是不是照「根命名空間.層名.csproj」命名。
+ 
+ ## 先問人三題
+ 
+ 採用前由 AI 逐題問人,答案直接對應產生器的旗標。每題附建議答案;拿不準就照建議。模組切法那個開關這一版只有一個選項,不用問。
+ 
+ 1. **舊程式怎麼處理?** 建議 `new-only`:範圍內現有的檔全部列進舊檔清單,照舊鄰居審,只有之後新寫的檔照目標規則審;舊檔重構時從清單刪掉它那一行,同一個分支就改照目標審。範圍內本來就是新寫的程式(或願意一次整理完)選 `all`。
+ 2. **DDD 做多深?** 業務規則多、有明確的聚合邊界(訂單、發票)選 `full`;只想要分層、倉儲與命名規矩,不用聚合根與值物件,選 `lite`。**領域層有舊帳(公開的可變集合、聚合內實體有自己的倉儲、聚合之間直接持有對方物件)又不打算馬上整理的專案,只能選 `lite`**,原因見〈舊檔清單管得到什麼〉的 G03–G05 那一條。
+ 3. **領域事件怎麼發?** 事件先寫進 outbox、由轉送程式統一發出去,選 `outbox`。專案沒有領域事件這套機制,選 `none`。**有領域事件但不走 outbox 的專案選 `outbox`,再自己拿掉 T02、T03 兩條規則與對應的兩支測試**:`none` 的意思是「沒有領域事件機制」,選它會連「領域事件是密封的 record」與事件處理的擺放規則一起拿掉。
+ 
++## 有業務模組時
++
++方案裡有好幾塊業務(訂單、付款、商品),想守住「一塊業務不直接碰另一塊的聚合、用例與實作」時,另外給 `--context`。**`--context` 不是開關,是另外的參數**:不列在下面的開關表,沒給就不出模組規則;給了之後產出的開關說明會把它一起寫上(尾端多「、業務模組=Orders,Payments」)。
++
++- **要問什麼。** 「這個方案有哪幾塊業務?每塊業務的程式放在哪個命名空間底下?」答案的名字就是 `--context` 的值(每個一次、至少兩個;單段識別字,不能是層名、技術段、Events、SeedWork、Abstractions)。拿不準就先不給,之後要加再重跑產生器。
++- **模組的成員。** 某一層底下以模組名開頭的命名空間(例:領域層的 Orders 底下、應用層的 Payments 底下),或某一層的技術段底下以模組名開頭的命名空間(例:應用層 EventHandlers 底下的 Orders)。技術段是 EventHandlers、Services、Persistence、Contracts、Controllers 五個。直接放在技術段底下、沒再分模組的型別,以及 SeedWork、Abstractions、各層的根命名空間,不受模組規則管。
++- **模組的公開型別。** 應用層該模組底下的 Contracts(給別的模組呼叫的介面與資料形狀)與領域層該模組底下的 Events(領域事件),以及它們底下。別的模組只准碰這兩處;公開型別本身也不准帶模組內部的型別(例:欄位是聚合)。
++- **公開型別的命名。** 不以 Request、Response、Dto 結尾:那三種只能放 API 層的 Contracts(D01 會紅)。給別的模組看的資料形狀用 Snapshot、Info 這類名字。
++- **多出來的規則。** M01(模組之間只經對方的公開型別相依)、M02(公開型別不帶內部型別)兩條,加一支防空轉的 M00(宣告的模組名在載入的型別裡一個都對不到就紅,擋打錯字)。四種組合的規則數變成 27、24、20、18 條。
++- **指令範例:**
++
++```
++lumos arch-template csharp --root Shop \
++  --scope src/Shop.Domain --scope src/Shop.Application --scope src/Shop.Infrastructure --scope src/Shop.Api \
++  --modules multi --legacy new-only --ddd full --events outbox --context Orders --context Payments
++```
++
++- **事先知道會紅的。** 既有的程式常有一塊業務的用例直接注入另一塊的倉儲(例:付款用例注入訂單倉儲);採用 `all` 時這類地方 M01 會紅,要嘛先在對方的 Contracts 開介面改掉,要嘛選 `new-only` 讓舊檔照舊。
++
+ ## 開關
+ 
+ | 開關 | 選項 | 影響 |
+ |---|---|---|
+ | 模組切法 `--modules` | `multi` | 一層一個專案(組件)。這一版只收這一個選項;四層放在同一個組件的專案用不了 |
+ | 舊程式處理 `--legacy` | `all` / `new-only` | all 是範圍內全部照目標審;new-only 是舊檔照舊,多產舊檔清單、架構測試專案多一支讀清單的檔與一支檢查清單判讀的測試(L00) |
+ | DDD 深度 `--ddd` | `full` / `lite` | lite 拿掉 G 組七條規則(聚合內實體、公開 set、可變集合、倉儲只給聚合根、識別碼參照、值物件、領域事件形狀)與對應的測試 |
+ | 領域事件 `--events` | `outbox` / `none` | none 是沒有領域事件機制:拿掉 T02、T03、G07,N02 換成只管控制器的版本 |
+ 
+ 四個開關沒有預設值,一律照訪談答案明給。四種組合的規則數:full 加 outbox 是 25 條,full 加 none 是 22 條,lite 加 outbox 是 18 條,lite 加 none 是 16 條。
+ 
+ ## 採用步驟
+ 
+-1. 問完三題,跑預覽給人看。`--root` 給根命名空間;**範圍一層給一個 `--scope`,四層都要給**,各寫到那一層的專案目錄:
++1. 問完三題,跑預覽給人看(有業務模組先看〈有業務模組時〉,多給 `--context`)。`--root` 給根命名空間;**範圍一層給一個 `--scope`,四層都要給**,各寫到那一層的專案目錄:
+ 
+ ```
+ lumos arch-template csharp --root Shop \
+   --scope src/Shop.Domain --scope src/Shop.Application --scope src/Shop.Infrastructure --scope src/Shop.Api \
+   --modules multi --legacy new-only --ddd full --events outbox
+ ```
+ 
+ 2. 人同意後,用 `--print <段名>` 取單段原文依序存檔(lumos 不寫檔;用重導向或寫檔工具存):
+    - `--print node` → 預覽標的節點路徑(預設 `Systems/CSharp目標架構`,預覽印的是圖譜目錄底下的路徑,專案還沒有圖譜時先照 lumos-project-notes 建好再存;`--node` 可換,但不能叫 none:那是宣告裡「這些路徑不套目標架構」的寫法)。存完跑 `lumos lint <節點>` 與 `lumos doctor`;看到「沒有有效 RULE 行」就是 summary 的寫法存壞了。
+    - `--print targets` → 併進 `.lumos/config.json` 的 `arch_targets`(已有宣告就合併成一份;第一條命中算數)。架構測試也靠這支檔認 repo 根(往上找到有它的資料夾為止,找不到整份紅),要提交。

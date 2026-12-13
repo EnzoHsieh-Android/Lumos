@@ -20,6 +20,25 @@ C# 後端專案(ASP.NET Core Web API)想讓新功能照「分層加 DDD」寫(�
 2. **DDD 做多深?** 業務規則多、有明確的聚合邊界(訂單、發票)選 `full`;只想要分層、倉儲與命名規矩,不用聚合根與值物件,選 `lite`。**領域層有舊帳(公開的可變集合、聚合內實體有自己的倉儲、聚合之間直接持有對方物件)又不打算馬上整理的專案,只能選 `lite`**,原因見〈舊檔清單管得到什麼〉的 G03–G05 那一條。
 3. **領域事件怎麼發?** 事件先寫進 outbox、由轉送程式統一發出去,選 `outbox`。專案沒有領域事件這套機制,選 `none`。**有領域事件但不走 outbox 的專案選 `outbox`,再自己拿掉 T02、T03 兩條規則與對應的兩支測試**:`none` 的意思是「沒有領域事件機制」,選它會連「領域事件是密封的 record」與事件處理的擺放規則一起拿掉。
 
+## 有業務模組時
+
+方案裡有好幾塊業務(訂單、付款、商品),想守住「一塊業務不直接碰另一塊的聚合、用例與實作」時,另外給 `--context`。**`--context` 不是開關,是另外的參數**:不列在下面的開關表,沒給就不出模組規則;給了之後產出的開關說明會把它一起寫上(尾端多「、業務模組=Orders,Payments」)。
+
+- **要問什麼。** 「這個方案有哪幾塊業務?每塊業務的程式放在哪個命名空間底下?」答案的名字就是 `--context` 的值(每個一次、至少兩個;單段識別字,不能是層名、技術段、Events、SeedWork、Abstractions)。拿不準就先不給,之後要加再重跑產生器。
+- **模組的成員。** 某一層底下以模組名開頭的命名空間(例:領域層的 Orders 底下、應用層的 Payments 底下),或某一層的技術段底下以模組名開頭的命名空間(例:應用層 EventHandlers 底下的 Orders)。技術段是 EventHandlers、Services、Persistence、Contracts、Controllers 五個。直接放在技術段底下、沒再分模組的型別,以及 SeedWork、Abstractions、各層的根命名空間,不受模組規則管。
+- **模組的公開型別。** 應用層該模組底下的 Contracts(給別的模組呼叫的介面與資料形狀)與領域層該模組底下的 Events(領域事件),以及它們底下。別的模組只准碰這兩處;公開型別本身也不准帶模組內部的型別(例:欄位是聚合)。
+- **公開型別的命名。** 不以 Request、Response、Dto 結尾:那三種只能放 API 層的 Contracts(D01 會紅)。給別的模組看的資料形狀用 Snapshot、Info 這類名字。
+- **多出來的規則。** M01(模組之間只經對方的公開型別相依)、M02(公開型別不帶內部型別)兩條,加一支防空轉的 M00(宣告的模組名在載入的型別裡一個都對不到就紅,擋打錯字)。四種組合的規則數變成 27、24、20、18 條。
+- **指令範例:**
+
+```
+lumos arch-template csharp --root Shop \
+  --scope src/Shop.Domain --scope src/Shop.Application --scope src/Shop.Infrastructure --scope src/Shop.Api \
+  --modules multi --legacy new-only --ddd full --events outbox --context Orders --context Payments
+```
+
+- **事先知道會紅的。** 既有的程式常有一塊業務的用例直接注入另一塊的倉儲(例:付款用例注入訂單倉儲);採用 `all` 時這類地方 M01 會紅,要嘛先在對方的 Contracts 開介面改掉,要嘛選 `new-only` 讓舊檔照舊。
+
 ## 開關
 
 | 開關 | 選項 | 影響 |
@@ -33,7 +52,7 @@ C# 後端專案(ASP.NET Core Web API)想讓新功能照「分層加 DDD」寫(�
 
 ## 採用步驟
 
-1. 問完三題,跑預覽給人看。`--root` 給根命名空間;**範圍一層給一個 `--scope`,四層都要給**,各寫到那一層的專案目錄:
+1. 問完三題,跑預覽給人看(有業務模組先看〈有業務模組時〉,多給 `--context`)。`--root` 給根命名空間;**範圍一層給一個 `--scope`,四層都要給**,各寫到那一層的專案目錄:
 
 ```
 lumos arch-template csharp --root Shop \
