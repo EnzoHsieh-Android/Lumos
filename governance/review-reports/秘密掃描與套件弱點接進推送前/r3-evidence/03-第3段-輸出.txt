@@ -1,0 +1,65 @@
+
+### 威1:同名遠端改指新位置之後,舊位置留下的追蹤分支原封不動,集合差算成 0 筆
+改指之後:refs/remotes/origin/main 還在=是;新位置裡的提交數=0
+計劃的規則 git rev-list main --not --remotes=origin:0 筆(整段歷史 2 筆、其中一筆有權杖)
+
+### 本機有沒有地方記著『追蹤分支是從哪個網址來的』(選項一)
+追蹤分支的 reflog:
+  <編號> refs/remotes/origin/main@{0}: update by push
+FETCH_HEAD(只推過、沒抓取過):沒有這支檔
+抓取 origin 之後的 FETCH_HEAD:
+  <編號>		branch 'main' of <暫存>/old
+再抓取另一個遠端 other 之後的 FETCH_HEAD(origin 那一行還在不在):
+  <編號>	not-for-merge	branch 'main' of <暫存>/other
+→ reflog 只記動作不記網址;FETCH_HEAD 每次抓取整支重寫、只留最後一次抓的那個遠端,而且推送不會寫它
+
+### 掛鉤實際拿到什麼:推同名分支去新位置時,遠端舊值是全零,而本機同名的追蹤分支還在
+  (推送前)掛鉤記下的:
+    參數一(遠端名)=origin
+    參數二(網址)=<暫存>/new.git
+    ref 行: 本機=refs/heads/main 遠端=refs/heads/main 遠端舊值全零=是
+  訊號『遠端說這條 ref 不存在(舊值全零),本機卻有它的追蹤分支』在這個情形成立;這時改成只排除遠端舊值走得到的 → 全零就是整段歷史:2 筆
+
+### 同一個訊號在別的情形:一般增量、正常的新分支首推、遠端分支被別人刪掉而本機沒 prune
+  一般增量(推之前 origin/main 追蹤分支在):
+    參數一(遠端名)=origin
+    參數二(網址)=<暫存>/a.git
+    ref 行: 本機=refs/heads/main 遠端=refs/heads/main 遠端舊值全零=否
+  新分支首推(推之前 origin/feat 追蹤分支不在):
+    參數一(遠端名)=origin
+    參數二(網址)=<暫存>/a.git
+    ref 行: 本機=refs/heads/feat 遠端=refs/heads/feat 遠端舊值全零=是
+  遠端的 feat 被刪、本機沒 prune 再推(推之前 origin/feat 追蹤分支在):
+    參數一(遠端名)=origin
+    參數二(網址)=<暫存>/a.git
+    ref 行: 本機=refs/heads/feat 遠端=refs/heads/feat 遠端舊值全零=是
+  → 前兩種不成立(不受影響);第三種成立,退成只排除遠端舊值 = 整段歷史(多掃;git fetch --prune 之後恢復)
+
+### 同一個訊號接不住的:改指之後第一次推的是一條本機沒有追蹤分支的新分支
+  集合差:1 筆(整段 3 筆;舊歷史裡那把權杖在被排除的那幾筆)
+  掛鉤記下的(origin/topic 追蹤分支本來就不在 → 訊號不成立):
+    參數一(遠端名)=origin
+    參數二(網址)=<暫存>/new5.git
+    ref 行: 本機=refs/heads/topic 遠端=refs/heads/topic 遠端舊值全零=是
+
+### pushurl:追蹤分支反映抓取位置,推出去的是另一個位置
+  git remote get-url origin        = <暫存>/old.git
+  git remote get-url --push origin = <暫存>/push6.git
+  集合差:0 筆;推送目的地裡的提交數=0
+  掛鉤記下的:
+    參數一(遠端名)=origin
+    參數二(網址)=<暫存>/push6.git
+    ref 行: 本機=refs/heads/main 遠端=refs/heads/main 遠端舊值全零=是
+  推完之後 origin/main 追蹤分支:已被這次推送更新成被推的那一筆
+
+### 抓取用 https、推送用 ssh 指到同一個倉庫(常見設定):兩個網址逐字不同
+  抓取網址=https://example.invalid/Team/Repo.git  推送網址=git@example.invalid:Team/Repo.git
+  設了兩個推送網址時 --push --all:
+    git@example.invalid:Team/Repo.git
+    git@backup.invalid:Team/Repo.git
+  https://example.invalid/Team/Repo.git  對  git@example.invalid:Team/Repo.git  → 正規形 example.invalid/Team/Repo / example.invalid/Team/Repo → 同一個
+  https://user@Example.invalid/Team/Repo  對  ssh://git@example.invalid:22/Team/Repo.git/  → 正規形 example.invalid/Team/Repo / example.invalid/Team/Repo → 同一個
+  https://example.invalid/Team/Repo.git  對  git@backup.invalid:Team/Repo.git  → 正規形 example.invalid/Team/Repo / backup.invalid/Team/Repo → 不同
+  https://example.invalid/Team/Repo.git  對  https://example.invalid/Team/Other.git  → 正規形 example.invalid/Team/Repo / example.invalid/Team/Other → 不同
+  /srv/git/a.git  對  /srv/git/a.git/  → 正規形 /srv/git/a.git / /srv/git/a.git → 同一個
+  /srv/git/a.git  對  /srv/git/b.git  → 正規形 /srv/git/a.git / /srv/git/b.git → 不同

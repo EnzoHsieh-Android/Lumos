@@ -1,0 +1,116 @@
+#!/bin/bash
+# 第三輪折入 第 4 段:G6 讀命中行的批次輸入(邊2)、替換物件(威3);邊3 淺層邊界檔在連結工作樹的位置
+W="$1"; . "$(dirname "$0")/common.sh"
+say "邊2:git cat-file --batch 一行一個物件名,檔名帶換行會被切成兩個查詢"
+R="$W/r1"; G init -q -b main "$R"; GD="$R/.git"; echo base > "$R/a.txt"; G -C "$R" add -A; G -C "$R" commit -q -m base; B0=$(G -C "$R" rev-parse HEAD)
+NL=$'new\nline.env'; mkdir -p "$R/目 錄"
+printf 'k1 = "%s"\n' "$(mktok)" > "$R/$NL"; printf 'k2 = "%s"\n' "$(mktok)" > "$R/sp ace.env"; printf 'k3 = "%s"\n' "$(mktok)" > "$R/目 錄/內.env"
+G -C "$R" add -A; G -C "$R" commit -q -m "three files"; H=$(G -C "$R" rev-parse HEAD)
+printf '工具: '; NEW2 $GD "$H --not $B0" "$W/r1.json"
+python3 - "$W/r1.json" "$GD" "$H" <<'PY'
+import json,sys,subprocess
+d=json.load(open(sys.argv[1])); gd,h=sys.argv[2],sys.argv[3]
+files=[x["File"] for x in d]; print("  工具回報的檔名:",sorted(files))
+env={"GIT_DIR":gd,"PATH":"/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"}
+# 做法甲(第二輪寫的):按「提交:檔名」一行一個
+q="".join(f"{h}:{f}\n" for f in sorted(files)).encode()
+out=subprocess.run(["git","cat-file","--batch-check"],input=q,capture_output=True,env=env).stdout.decode().splitlines()
+print(f"  做法甲 提交:檔名 一行一個:請求 {len(files)} 個、回應 {len(out)} 行、其中 missing {sum(1 for l in out if l.endswith('missing'))} 行")
+# 做法乙:先用 diff-tree -z 拿每支檔的新 blob 編號,再只拿編號去問
+raw=subprocess.run(["git","diff-tree","--stdin","-r","--raw","--no-abbrev","--root","--no-color","--find-renames=50%","-O/dev/null","-z"],input=(h+"\n").encode(),capture_output=True,env=env).stdout
+parts=raw.split(b"\0"); print("  diff-tree --stdin -z 的輸出切 NUL 後第一段是提交編號:", parts[0].decode()==h)
+m={}; i=1
+while i<len(parts) and parts[i]:
+    meta=parts[i].decode().split(); st=meta[4]
+    if st[0] in "RC": path=parts[i+2]; i+=3
+    else: path=parts[i+1]; i+=2
+    m[path.decode()]=meta[3]
+print("  -z 輸出解出的檔名(原樣、不加引號):",sorted(m))
+ids=[m[f] for f in sorted(files)]
+out=subprocess.run(["git","cat-file","--batch-check"],input="".join(x+"\n" for x in ids).encode(),capture_output=True,env=env).stdout.decode().splitlines()
+print(f"  做法乙 只拿 blob 編號問:請求 {len(ids)} 個、回應 {len(out)} 行、missing {sum(1 for l in out if l.endswith('missing'))} 行、種類 {sorted(set(l.split()[1] for l in out))}")
+# 做法丙:NUL 分隔的批次模式
+r=subprocess.run(["git","cat-file","--batch-check","-z"],input=b"".join(f"{h}:{f}".encode()+b"\0" for f in sorted(files)),capture_output=True,env=env)
+out=r.stdout.decode().split("\n")[:-1] if r.returncode==0 else []
+print(f"  做法丙 --batch-check -z(NUL 分隔):離開碼 {r.returncode};回應 {len(out)} 行、missing {sum(1 for l in out if l.endswith('missing'))} 行")
+PY
+echo "  本機 git 版本:$(git --version)(cat-file 的 -z 是較新的 git 才有的;做法乙不靠它)"
+say "不帶 -z 的 diff-tree 對同一批檔名(第二輪數提交用的那一種輸出)"
+GIT_DIR=$GD git rev-list -1 $H | GIT_DIR=$GD git diff-tree --stdin -r --raw --no-abbrev --root --no-color --find-renames=50% -O/dev/null | tail -n +2 | sed -e 's/^:[0-9]* [0-9]* [0-9a-f]* [0-9a-f]* /  /'
+echo "  → 帶換行、中文的檔名被加上引號與跳脫;數提交用不到檔名所以沒差,要拿檔名對工具的報告就要帶 -z"
+say "帶 -z 與不帶 -z,數到的『有內容的提交』一樣不一樣(8 筆:加檔、改檔、只改檔名、整支刪掉、空提交、只加空檔、把檔清空、合併)"
+R2="$W/r2"; G init -q -b main "$R2"; GD2="$R2/.git"
+echo 1 > "$R2/a"; G -C "$R2" add -A; G -C "$R2" commit -q -m add
+echo 2 >> "$R2/a"; G -C "$R2" commit -q -am mod
+G -C "$R2" mv a b; G -C "$R2" commit -q -m ren
+echo x > "$R2/c"; G -C "$R2" add -A; G -C "$R2" commit -q -m addc; G -C "$R2" rm -q c; G -C "$R2" commit -q -m del
+G -C "$R2" commit -q --allow-empty -m empty
+: > "$R2/e"; G -C "$R2" add -A; G -C "$R2" commit -q -m emptyfile
+: > "$R2/b"; G -C "$R2" commit -q -am truncate
+G -C "$R2" checkout -q -b side HEAD~2; echo s > "$R2/s"; G -C "$R2" add -A; G -C "$R2" commit -q -m side; G -C "$R2" checkout -q main; G -C "$R2" merge -q --no-ff -m merge side
+python3 - "$GD2" <<'PY'
+import sys,subprocess
+gd=sys.argv[1]; env={"GIT_DIR":gd,"PATH":"/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"}
+E="e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+revs=subprocess.run(["git","rev-list","main"],capture_output=True,env=env).stdout
+base=["git","diff-tree","--stdin","-r","--raw","--no-abbrev","--root","--no-color","--find-renames=50%","-O/dev/null"]
+def has(meta): p=meta.split(); return p[2]!=p[3] and set(p[3])!={"0"} and not (set(p[2])=={"0"} and p[3]==E)
+# 不帶 -z
+n=0;cur=False
+for l in subprocess.run(base,input=revs,capture_output=True,env=env).stdout.split(b"\n"):
+    if l[:1]==b":": cur=cur or has(l.decode("utf-8","replace").split("\t")[0])
+    elif l.strip(): n+=cur; cur=False
+n+=cur
+# 帶 -z
+parts=subprocess.run(base+["-z"],input=revs,capture_output=True,env=env).stdout.split(b"\0")
+n2=0;cur=False;i=0
+while i<len(parts):
+    p=parts[i]
+    if p[:1]==b":":
+        cur=cur or has(p.decode()); i+= 3 if p.decode().split()[4][0] in "RC" else 2
+    else:
+        if p: n2+=cur; cur=False
+        i+=1
+n2+=cur
+print(f"  要推的提交數 {len(revs.split())};不帶 -z 數到 {n};帶 -z 數到 {n2}")
+PY
+printf '  工具說的: '; NEW2 $GD2 "main" "$W/r2.json"
+
+say "威3:替換物件(git replace)——工具與 lumos 的數法都被換掉,筆數一致;實際送出去的是原物件"
+R3="$W/r3"; G init -q -b main "$R3"; GD3="$R3/.git"; echo base > "$R3/a.txt"; G -C "$R3" add -A; G -C "$R3" commit -q -m base; B3=$(G -C "$R3" rev-parse HEAD)
+printf 'k = "%s"\n' "$(mktok)" > "$R3/conf2.env"; G -C "$R3" add -A; G -C "$R3" commit -q -m leak; LK=$(G -C "$R3" rev-parse HEAD)
+G -C "$R3" checkout -q -b clean $B3; echo ok > "$R3/ok.txt"; G -C "$R3" add -A; G -C "$R3" commit -q -m clean; CL=$(G -C "$R3" rev-parse HEAD); G -C "$R3" checkout -q main
+G -C "$R3" replace -f $LK $CL
+cntc() { if [ -n "$1" ]; then export GIT_NO_REPLACE_OBJECTS=1; fi; GIT_DIR=$GD3 git rev-list $LK --not $B3 | GIT_DIR=$GD3 git diff-tree --stdin -r --raw --no-abbrev --root --no-color --find-renames=50% -O/dev/null | grep -c 'conf2.env'; unset GIT_NO_REPLACE_OBJECTS; }
+printf '  不帶變數:工具: '; NEW2 $GD3 "$LK --not $B3" "$W/r3.json"; echo "    lumos 的 rev-list 接 diff-tree 看不看得到 conf2.env:$(cntc "") 行"
+printf '  帶 GIT_NO_REPLACE_OBJECTS=1:工具: '; XENV="GIT_NO_REPLACE_OBJECTS=1" NEW2 $GD3 "$LK --not $B3" "$W/r3b.json"; echo "    lumos 的 rev-list 接 diff-tree 看不看得到 conf2.env:$(cntc 1) 行"
+D3="$W/dest3.git"; G init -q --bare -b main "$D3"; G -C "$R3" push -q "$D3" $B3:refs/heads/main 2>/dev/null; G -C "$R3" push -q "$D3" $LK:refs/heads/leak 2>/dev/null
+BL=$(GIT_NO_REPLACE_OBJECTS=1 GIT_DIR=$GD3 git rev-parse $LK:conf2.env)
+echo "  真的推出去之後(替換還開著),目的地有沒有 conf2.env 那個 blob:$(GIT_DIR=$D3 git cat-file -e $BL 2>/dev/null && echo 有 || echo 沒有)"
+say "嫁接檔(.git/info/grafts):這一版 git 還認不認、GIT_NO_REPLACE_OBJECTS 管不管得到"
+R4="$W/r4"; G init -q -b main "$R4"; GD4="$R4/.git"; echo base > "$R4/a.txt"; G -C "$R4" add -A; G -C "$R4" commit -q -m base; B4=$(G -C "$R4" rev-parse HEAD)
+printf 'k = "%s"\n' "$(mktok)" > "$R4/leak.env"; G -C "$R4" add -A; G -C "$R4" commit -q -m leak; echo t > "$R4/t"; G -C "$R4" add -A; G -C "$R4" commit -q -m top; T4=$(G -C "$R4" rev-parse HEAD)
+echo "$T4 $B4" > "$GD4/info/grafts"     # 假裝頂端的上一筆直接是 base,把帶權杖的那一筆藏起來
+echo "  rev-list 頂端 --not base:不帶變數 $(GIT_DIR=$GD4 git rev-list --count $T4 --not $B4 2>/dev/null) 筆;帶 GIT_NO_REPLACE_OBJECTS=1 $(GIT_NO_REPLACE_OBJECTS=1 GIT_DIR=$GD4 git rev-list --count $T4 --not $B4 2>/dev/null) 筆(沒有嫁接檔時是 2 筆)"
+echo "  git 自己有沒有講話:$(GIT_DIR=$GD4 git rev-list --count $T4 --not $B4 2>&1 >/dev/null | head -1 | cut -c1-60)"
+printf '  工具(帶變數): '; XENV="GIT_NO_REPLACE_OBJECTS=1" NEW2 $GD4 "$T4 --not $B4" "$W/r4.json"
+
+G -C "$R4" config advice.graftFileDeprecated false
+printf '  把 git 的那句提示關掉之後,工具(帶變數): '; XENV="GIT_NO_REPLACE_OBJECTS=1" NEW2 $GD4 "$T4 --not $B4" "$W/r4b.json"
+D4="$W/dest4.git"; G init -q --bare -b main "$D4"; G -C "$R4" push -q "$D4" $B4:refs/heads/main 2>/dev/null
+G -C "$R4" push "$D4" $T4:refs/heads/top >"$W/push4.txt" 2>&1; echo "  嫁接還在時真的推頂端那一筆:離開碼=$?;git 說:$(grep -v '^hint' "$W/push4.txt" | grep -i -m2 'error\|fatal\|rejected\|missing' | sed "s|$W|<暫存>|g" | tr '\n' ' ' | cut -c1-200)"
+echo "  目的地有沒有收到頂端那一筆:$(GIT_DIR=$D4 git cat-file -e $T4 2>/dev/null && echo 有 || echo 沒有);有沒有帶權杖的那支檔的 blob:$(GIT_DIR=$D4 git cat-file -e $(GIT_DIR=$GD4 git rev-parse $T4:leak.env) 2>/dev/null && echo 有 || echo 沒有)"
+echo "  有沒有不讀檔就知道嫁接檔在不在的辦法:git rev-parse --git-path info/grafts = $(GIT_DIR=$GD4 git rev-parse --git-path info/grafts | sed "s|$W|<暫存>|g")"
+
+say "邊3:淺層複製再開連結工作樹——shallow 檔在哪裡"
+SRC="$W/src"; G init -q -b main "$SRC"; for i in 1 2 3; do echo $i > "$SRC/f$i"; G -C "$SRC" add -A; G -C "$SRC" commit -q -m c$i; done
+SH="$W/shallow"; G clone -q --depth 1 "file://$SRC" "$SH" 2>/dev/null; G -C "$SH" worktree add -q "$W/wt" -b wt 2>/dev/null
+rel() { sed "s|$W|<暫存>|g"; }
+( cd "$W/wt"
+  echo "  在連結工作樹裡:git rev-parse --git-dir = $(git rev-parse --git-dir | rel)"
+  echo "  那個目錄底下有沒有 shallow:$([ -f "$(git rev-parse --git-dir)/shallow" ] && echo 有 || echo 沒有)"
+  echo "  git rev-parse --git-common-dir = $(git rev-parse --git-common-dir | rel)"
+  echo "  git rev-parse --git-path shallow = $(git rev-parse --git-path shallow | rel)(存在:$([ -f "$(git rev-parse --git-path shallow)" ] && echo 是 || echo 否))"
+  echo "  git rev-parse --is-shallow-repository = $(git rev-parse --is-shallow-repository)"
+  GDW="$(git rev-parse --absolute-git-dir)"; cd /
+  echo "  只給 GIT_DIR=<連結工作樹自己的 git 目錄>、工作目錄在別處:--git-path shallow = $(GIT_DIR="$GDW" git rev-parse --git-path shallow | rel);邊界筆數 = $(wc -l < "$(GIT_DIR="$GDW" git rev-parse --git-path shallow)" | tr -d ' ')" )

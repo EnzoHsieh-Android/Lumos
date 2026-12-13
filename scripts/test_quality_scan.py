@@ -24,6 +24,10 @@ LANGUAGES = {'.py': 'python', '.kt': 'kotlin', '.java': 'java', '.swift': 'swift
              '.jsx': 'javascript', '.tsx': 'typescript', '.mjs': 'javascript',
              '.cjs': 'javascript', '.mts': 'typescript', '.cts': 'typescript'}
 EXCLUDED = {'.git', '.venv', 'venv', 'node_modules', '__pycache__', 'build', 'dist', 'vendor', 'storage'}
+# .NET 建置產物:MSBuild 預設把 bin/、obj/ 放在專案檔旁邊(BaseOutputPath、BaseIntermediateOutputPath 的預設是相對專案目錄),
+# 所以只在同一層有專案檔時略過——別的語言的 tests/bin/ 照掃(C# 實驗小修第二批 24;代碼審 r2)
+DOTNET_OUTPUT_DIRS = {'bin', 'obj'}
+DOTNET_PROJECT_EXTS = ('.csproj', '.fsproj', '.vbproj')
 LIMIT = 10 * 1024 * 1024
 
 
@@ -213,7 +217,9 @@ def discover(paths, report):
             def error(exc):
                 report['inputs'].append({'path': str(exc.filename), 'status': 'error', 'reason': str(exc)})
             for directory, dirs, names in os.walk(path, followlinks=False, onerror=error):
-                dirs[:] = sorted(d for d in dirs if d not in EXCLUDED and not (Path(directory)/d).is_symlink())
+                dotnet = any(n.endswith(DOTNET_PROJECT_EXTS) for n in names)
+                dirs[:] = sorted(d for d in dirs if d not in EXCLUDED and not (dotnet and d in DOTNET_OUTPUT_DIRS)
+                                 and not (Path(directory)/d).is_symlink())
                 for name in sorted(names):
                     p = Path(directory) / name
                     if p.suffix in LANGUAGES and 'test' in str(p.relative_to(path)).lower():
@@ -291,7 +297,7 @@ def main(argv=None, *, args=None):
               'complete': True, 'verdict': 'not_assessed', 'inputs': [], 'implementations': [],
               'findings': [], 'limitations': ['Python assert／unittest self.assert*／明示 check helper；局部直線代入，非跨函式資料流。',
                   '不能證明業務判準、情境成立或測試抓錯能力；非 Python 適配器只含選配來源自比規則。',
-                  '目錄模式只選路徑含 test 的已知語言檔，排除 ' + ', '.join(sorted(EXCLUDED))]}
+                  '目錄模式只選路徑含 test 的已知語言檔，排除 ' + ', '.join(sorted(EXCLUDED)) + '；同一層有 .NET 專案檔時另排除 bin、obj']}
     report['tool']['adapter_source_sha256'] = hashlib.sha256(Path(__file__).with_name('test_quality_semgrep.py').read_bytes()).hexdigest()
     report['assertion_helpers'] = args.check_helper
     models = load_models(args.implementation, report)
@@ -308,7 +314,7 @@ def main(argv=None, *, args=None):
                 entry.update(backend_entry)
                 report['findings'].extend(found)
             else:
-                entry.update(status='unsupported', reason='optional Semgrep adapter not enabled')
+                entry.update(status='unsupported', reason='optional Semgrep adapter not enabled:Python 以外的語言要裝 Semgrep CE 並帶 --semgrep semgrep 才掃')
             continue
         inspect_python_file(path, entry, report, models, args.check_helper)
     if not report['inputs']:
@@ -324,7 +330,7 @@ def main(argv=None, *, args=None):
         print('掃描完成' if report['complete'] else '掃描不完整')
         print('候選不是裁決；零候選不代表測試有用。')
         for item in report['inputs']:
-            print(f"{item['status']}: {item['path']}")
+            print(f"{item['status']}: {item['path']}" + (f"({item['reason']})" if item.get('reason') else ''))   # 沒掃到的講原因(C# 實驗小修第二批 24)
         for item in report['findings']:
             print(f"{item['path']}:{item['line']} {item['test']} [{item['rule_id']}] {item['reason']}")
             print('  ' + item['verification'])

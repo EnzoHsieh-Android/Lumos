@@ -1,0 +1,95 @@
+#!/bin/bash
+# 第二輪折入 第 1 段:G1 git 設定會改掉輸出(邊a1、邊a2、威a4、整a1)。用法:存成 .sh、跟 00 那一支(存成 common.sh)放同一個資料夾,bash 它 <空的暫存資料夾>
+W="$1"; . "$(dirname "$0")/common.sh"
+echo "gitleaks $(gitleaks version) / $(git --version)"
+R="$W/a"; mkdir -p "$R/src/deep" "$R/設定"; G -C "$R" init -q -b main
+printf 'root = "%s"\n' "$(mktok)" > "$R/root.env"; G -C "$R" add -A; G -C "$R" commit -q -m "root commit with token"
+ROOT=$(G -C "$R" rev-parse HEAD)
+printf 'a = "%s"\n' "$(mktok)" > "$R/src/deep/x.env"; printf 'b = "%s"\n' "$(mktok)" > "$R/設定/金鑰.env"; printf 'c = "%s"\n' "$(mktok)" > "$R/top.env"
+G -C "$R" add -A; G -C "$R" commit -q -m "three tokens"
+C2=$(G -C "$R" rev-parse HEAD)
+G -C "$R" mv top.env moved.env; G -C "$R" commit -q -m "rename only"
+printf 'd = "%s"\n' "$(mktok)" > "$R/src/deep/y.env"; G -C "$R" add -A; G -C "$R" commit -q -m "one more"
+G -C "$R" notes add -m "note text here" HEAD
+TIP=$(G -C "$R" rev-parse HEAD)
+GD="$R/.git"
+say "基準(沒有任何額外設定):要掃的是整段 4 筆(根提交 1 把、第二筆 3 把、只改檔名、再 1 把)"
+echo "git rev-list --count = $(GIT_DIR=$GD git rev-list --count $TIP)"
+echo "lumos 舊數法(git log --raw)= $(CNT_OLD $GD $TIP) ; 新數法(rev-list + diff-tree)= $(CNT_NEW $GD $TIP)"
+printf '舊叫法: '; OLD $GD "$TIP" "$W/o.json"; cnt "$W/o.json"
+printf '新叫法: '; NEW $GD "$TIP" "$W/n.json"; cnt "$W/n.json"
+cat > "$W/extdiff.sh" <<'X'
+#!/bin/sh
+exit 0
+X
+chmod +x "$W/extdiff.sh"
+try() { # $1=說明 其餘=key value 成對
+  local label="$1"; shift
+  local keys=()
+  while [ $# -gt 0 ]; do G -C "$R" config "$1" "$2"; keys+=("$1"); shift 2; done
+  say "設定 $label"
+  echo "lumos 舊數法= $(CNT_OLD $GD $TIP 2>&1 | tail -1) ; 新數法= $(CNT_NEW $GD $TIP 2>&1 | tail -1)"
+  printf '舊叫法: '; OLD $GD "$TIP" "$W/o.json"; cnt "$W/o.json"
+  printf '新叫法: '; NEW $GD "$TIP" "$W/n.json"; cnt "$W/n.json"
+  for k in "${keys[@]}"; do G -C "$R" config --unset "$k"; done
+}
+try "color.ui=always" color.ui always
+try "color.diff=always" color.diff always
+try "format.pretty=oneline" format.pretty oneline
+try "format.pretty=fuller" format.pretty fuller
+try "format.pretty=自訂(format:%h %s)" format.pretty "format:%h %s"
+try "log.date=relative" log.date relative
+try "log.date=iso" log.date iso
+try "log.abbrevCommit=true" log.abbrevCommit true
+try "diff.noprefix=true" diff.noprefix true
+try "diff.mnemonicPrefix=true" diff.mnemonicPrefix true
+try "log.showRoot=false" log.showRoot false
+try "diff.external=<一支什麼都不印的腳本>" diff.external "$W/extdiff.sh"
+try "diff.renames=false" diff.renames false
+try "diff.renames=copies" diff.renames copies
+try "log.decorate=full" log.decorate full
+try "notes.displayRef=refs/notes/*(頂端那筆有附註)" notes.displayRef 'refs/notes/*'
+try "diff.relative=true" diff.relative true
+try "diff.context=5 加 diff.interHunkContext=10" diff.context 5 diff.interHunkContext 10
+try "diff.algorithm=histogram" diff.algorithm histogram
+try "core.quotePath=true(預設)對中文路徑" core.quotePath true
+try "core.quotePath=false" core.quotePath false
+try "i18n.logOutputEncoding=UTF-16" i18n.logOutputEncoding UTF-16
+try "diff.orderFile=<不存在的檔>" diff.orderFile "$W/no-such-order"
+try "log.diffMerges=m(這段沒有合併提交,只看收不收)" log.diffMerges m
+try "diff.wsErrorHighlight=all 加 diff.colorMoved=zebra" diff.wsErrorHighlight all diff.colorMoved zebra
+try "四個一起:color.ui=always diff.noprefix=true format.pretty=oneline log.date=relative" color.ui always diff.noprefix true format.pretty oneline log.date relative
+say "環境變數 GIT_EXTERNAL_DIFF=<同一支腳本>"
+printf '舊叫法: '; GIT_EXTERNAL_DIFF="$W/extdiff.sh" OLD $GD "$TIP" "$W/o.json"; cnt "$W/o.json"
+printf '新叫法: '; GIT_EXTERNAL_DIFF="$W/extdiff.sh" NEW $GD "$TIP" "$W/n.json"; cnt "$W/n.json"
+say "環境變數 GIT_DIFF_OPTS=--unified=9"
+printf '舊叫法: '; GIT_DIFF_OPTS="--unified=9" OLD $GD "$TIP" "$W/o.json"; cnt "$W/o.json"
+printf '新叫法: '; GIT_DIFF_OPTS="--unified=9" NEW $GD "$TIP" "$W/n.json"; cnt "$W/n.json"
+say "屬性指到外部差異驅動程式(*.env diff=drv,diff.drv.command=<同一支腳本>)"
+printf '*.env diff=drv\n' > "$GD/info/attributes"; G -C "$R" config diff.drv.command "$W/extdiff.sh"
+printf '舊叫法: '; OLD $GD "$TIP" "$W/o.json"; cnt "$W/o.json"
+printf '新叫法: '; NEW $GD "$TIP" "$W/n.json"; cnt "$W/n.json"
+rm -f "$GD/info/attributes"; G -C "$R" config --unset diff.drv.command
+
+say "簽過名的提交加 log.showSignature=true(用當場產生的 ssh 金鑰簽;沒有設允許簽署者清單)"
+ssh-keygen -q -t ed25519 -N '' -f "$W/sigkey" >/dev/null 2>&1
+printf 'e = "%s"\n' "$(mktok)" > "$R/signed.env"; G -C "$R" add -A
+G -C "$R" -c gpg.format=ssh -c user.signingkey="$W/sigkey.pub" commit -q -S -m "signed commit" 2>&1 | scrub
+STIP=$(G -C "$R" rev-parse HEAD)
+G -C "$R" config log.showSignature true
+echo "lumos 舊數法= $(CNT_OLD $GD "$TIP..$STIP" 2>/dev/null | tail -1) ; 新數法= $(CNT_NEW $GD "$TIP..$STIP" 2>/dev/null| tail -1)"
+printf '舊叫法: '; OLD $GD "$TIP..$STIP" "$W/o.json"; cnt "$W/o.json"
+printf '新叫法: '; NEW $GD "$TIP..$STIP" "$W/n.json"; cnt "$W/n.json"
+G -C "$R" config --unset log.showSignature
+
+say "只靠環境變數那一層(不釘 log 參數):GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1,版本庫設定裡有 color.ui=always"
+G -C "$R" config color.ui always
+printf '舊叫法加兩個環境變數: '; GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 OLD $GD "$TIP" "$W/o.json"; cnt "$W/o.json"
+say "只靠環境變數那一層:GIT_CONFIG_COUNT 逐鍵蓋掉(color.ui=never),版本庫設定裡有 color.ui=always"
+printf '舊叫法加 GIT_CONFIG_COUNT: '; GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=color.ui GIT_CONFIG_VALUE_0=never OLD $GD "$TIP" "$W/o.json"; cnt "$W/o.json"
+G -C "$R" config --unset color.ui
+say "色彩設定下 git log --raw 的提交標頭行長什麼樣(cat -v,提交編號換掉)"
+GIT_DIR=$GD git -c color.ui=always log --raw --no-abbrev -1 $TIP | head -1 | cat -v | sed 's/[0-9a-f]\{40\}/<提交編號>/'
+GIT_DIR=$GD git -c color.ui=always log --raw --no-abbrev --format='C %H' -1 $TIP | head -1 | cat -v | sed 's/[0-9a-f]\{40\}/<提交編號>/'
+say "色彩設定下新數法的原始輸出前兩行(cat -v)"
+GIT_DIR=$GD git rev-list -1 $TIP | GIT_DIR=$GD git -c color.ui=always -c diff.noprefix=true -c format.pretty=oneline diff-tree --stdin -r --raw --no-abbrev --root --format='C %H' | head -2 | cat -v | sed 's/[0-9a-f]\{40\}/<編號>/g'

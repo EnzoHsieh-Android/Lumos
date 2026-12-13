@@ -2,7 +2,7 @@
 
 選擇點表:114 列;乾節點規則:3 列(2026-12-05 第一批 CS-1 到 CS-47;2026-12-07 第二批 CS-48 到 CS-75 共 22 列,6 個空號見〈選擇點表〉的撤號行;2026-12-08 第三批 CS-76 到 CS-120 共 45 列;用 `configs/ast-grep/kotlin-android/check.py` 的 choice_tables 重數,`--choice-pack` 自檢時核對)
 
-這支檔有五張表:改動選擇點要讀的〈選擇點表〉與〈乾節點規則〉([[Projects/CSharp選擇點回指_計劃]] 範圍 4),給審查參考的〈情境決策表〉([[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 6;這一版不接閘:推送前的情境題閘只讀 Kotlin 型錄,這張表不出題、不擋),加上 C# 告警規則包(`configs/ast-grep/csharp/`)各條代號對照的〈告警型錄〉([[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 5),以及回答「哪種資安錯法誰抓、哪些沒檢查」的〈資安涵蓋〉([[Projects/CSharp資安靜態檢查_計劃]] 範圍 4;最後一節,只給人查,共用自檢不讀它);寫法慣例在同資料夾的 `SKILL.md`。前三張的格式、欄位、詞表跟 Kotlin 型錄(`skills/kotlin-idioms/checks-catalog.md`)的同名三節相同,讀表與自檢是同一套程式(`configs/ast-grep/kotlin-android/check.py` 的 choice_tables、choice_pack_problems),列號前綴不同:選擇點 `CS-`、乾節點 `CA-`(Kotlin 是 `C-`、`A-`,不重疊)。後端業務寫法第二批(`CS-48` 起)收了對帳捨入與文化格式、EF Core 查詢與關聯、交易邊界、外呼韌性、授權角色、併發版本這幾類([[Projects/CSharp型錄與業務選擇點_計劃]]);冪等、補償、訊息重送、快取一致挑不出單行選擇點,JWT 驗證旗標歸靜態告警,這一版不收成選擇點列(計劃〈不做〉)。
+這支檔有五張表:改動選擇點要讀的〈選擇點表〉與〈乾節點規則〉([[Projects/CSharp選擇點回指_計劃]] 範圍 4),給審查參考的〈情境決策表〉([[Projects/CSharp型錄與業務選擇點_計劃]] 範圍 6;這一版不接閘:推送前的情境題閘只讀 Kotlin 型錄,這張表不出題、不擋),加上 C# 告警規則包(`configs/ast-grep/csharp/`)各條代號對照的〈告警型錄〉([[Projects/CSharp規則包地基與回合結束檢查_計劃]] 範圍 5),以及回答「哪種資安錯法誰抓、哪些沒檢查」的〈資安涵蓋〉([[Projects/CSharp資安靜態檢查_計劃]] 範圍 4;最後一張表,只給人查,共用自檢不讀它);〈乾節點規則〉與〈告警型錄〉之間另有一節〈介面契約差異閘〉,是推送前比 OpenAPI 文件那一道的採用說明([[Projects/CSharp介面契約差異閘_計劃]] 範圍 8;不是表,自檢不讀);寫法慣例在同資料夾的 `SKILL.md`。前三張的格式、欄位、詞表跟 Kotlin 型錄(`skills/kotlin-idioms/checks-catalog.md`)的同名三節相同,讀表與自檢是同一套程式(`configs/ast-grep/kotlin-android/check.py` 的 choice_tables、choice_pack_problems),列號前綴不同:選擇點 `CS-`、乾節點 `CA-`(Kotlin 是 `C-`、`A-`,不重疊)。後端業務寫法第二批(`CS-48` 起)收了對帳捨入與文化格式、EF Core 查詢與關聯、交易邊界、外呼韌性、授權角色、併發版本這幾類([[Projects/CSharp型錄與業務選擇點_計劃]]);冪等、補償、訊息重送、快取一致挑不出單行選擇點,JWT 驗證旗標歸靜態告警,這一版不收成選擇點列(計劃〈不做〉)。
 
 ## 情境決策表
 
@@ -205,6 +205,28 @@ CS-1 到 CS-4 挑到時邊界互換排第一(`>` 換 `>=`、`<` 換 `<=`、`>=` 
 | CA-2 | `arid.yml` 型別名以 `Exception` 結尾的靜態 `Throw*` 呼叫(`ArgumentNullException.ThrowIfNull`、`ArgumentException.ThrowIfNullOrEmpty`、`ArgumentOutOfRangeException.ThrowIfNegative`、`ObjectDisposedException.ThrowIf` 這一類) | 整個呼叫;單獨成一句時連那一整句 | 論文附錄 A.1.5 | 引數檢查是給開發者的防呆,換掉它不代表功能需求少了 | 2026-12-05 第一批;依據論文 3.1 與附錄 A.1.5、計劃範圍 4 |
 | CA-3 | `arid.yml` `nameof(…)` | 整個 `nameof(…)` | 論文沒有對應節(C# 特有;計劃範圍 4 列入) | 只是把識別字變成字串(多半拿去當例外或記錄的參數名),換掉裡面的東西不是行為上的選擇 | 2026-12-05 第一批;依據計劃範圍 4 |
 
+## 介面契約差異閘
+
+這一節是推送前比介面契約那一道(`lumos contract-diff`)的採用說明,不是表,共用自檢不讀它。這道閘拿 OpenAPI 3 文件「基準那一版」跟「這次要推的那一版」交給 oasdiff 比,確定會弄壞呼叫端的改動(刪端點、刪必填回應欄位、請求加必填欄位、改型別)就擋;它不讀程式、不替專案建置,只比已經提交的文件([[Projects/CSharp介面契約差異閘_計劃]])。
+
+**接法**(照順序):
+
+1. **讓建置產出文件並提交**。.NET 9 以上加 `Microsoft.Extensions.ApiDescription.Server` 套件,`.csproj` 設 `<OpenApiGenerateDocuments>true</OpenApiGenerateDocuments>`,`<OpenApiDocumentsDirectory>` 指到 repo 裡一個固定資料夾(例 `openapi/`);建置時寫出的 JSON 要跟著程式一起提交——程式改了而文件沒重產、沒提交,這道閘看不出來。
+2. **啟動碼要能在沒有資料庫與外部設定的環境跑完**:建置時產文件會執行應用程式的啟動碼,啟動時一定要連資料庫或讀外部設定的專案產不出文件,先改啟動碼(例:設計期跳過連線)。
+3. **執行環境用官方安裝的**:Homebrew 的 `dotnet@9`(9.0.117)缺 ASP.NET 共用框架的 dll,建置時產文件會失敗(離開碼 140)。
+4. **還在用 Swashbuckle 的舊專案**用 `swagger tofile` 產文件(Swashbuckle v11 起不支援 .NET 8 與 9)。**舊版 Swashbuckle 預設產 Swagger 2.0,要先設成產 OpenAPI 3**,不然這道閘每次都判「不是 OpenAPI 3 文件」(沒比到、擋)——oasdiff 對 Swagger 2.0 比不出任何破壞,這道閘不讓它假裝乾淨。
+5. **文件產成單檔、不用外部參照**(`$ref` 指到別的檔或網址):有外部參照的文件工具一律拒絕,判沒比到。
+6. **開閘**:`.lumos/config.json` 寫 `{"contract_diff": {"gate": "block", "specs": ["openapi/Orders.Api.json"]}}`。`specs` 列 repo 相對路徑(副檔名 `.json`、`.yaml`、`.yml`);預設關,沒寫 `contract_diff.gate` 就不比。開閘那個改動要上了遠端主線才對所有分支生效(閘開不開取被推那一版、遠端舊值那一版、遠端主線三者裡最嚴的)。
+7. **機器要裝 oasdiff 1.43.0 以上**:lumos 不自動裝;沒裝時這道閘只講一句「沒檢查」、不擋。
+
+**寫介面時順手做的兩件事**:回應裡的列舉以後可能多值的,標 `x-extensible-enum`(沒標的話,回應列舉新增一個值算破壞);要求呼叫端容忍回應裡多出來的欄位(回應新增欄位這道閘不算破壞)。
+
+**被擋下時**:不小心的就把文件改回來;是刻意的(例:真的要退役一個端點)就照擋下訊息那一筆底下的 `lumos lint-waive contract:<指紋> … --note "<理由>"` 逐筆放行。這一次整道略過是 `LUMOS_SKIP_CONTRACT_DIFF=1 git push`(會留帳);想先只提醒,`contract_diff.gate` 設成 `warn`。這道閘不吃專案的 `.oasdiff.*` 設定檔與 `OASDIFF_` 開頭的環境變數,「什麼算破壞」只照 oasdiff 預設。
+
+**已知限制**:推送目標寫成網址、或遠端名在本機沒設定,而本機 main 也沒設上游時,算不出主線分岔點,這道閘印一句「沒有基準、不比」就放行——用已設定的遠端名推才比得到。整份用流式寫法的 YAML(`{openapi: 3.0.0, …}`)會被判成不是 OpenAPI 3(沒比到、擋),改成一般的區塊寫法或 JSON。剛把 Swagger 2.0 改成產 OpenAPI 3 的那一次推送,分岔點那一版沒得比,照擋下訊息用 `LUMOS_SKIP_CONTRACT_DIFF=1 git push` 單次略過,合進主線之後就比得到。
+
+**這道閘只在推送前跑**:用 `--no-verify` 推、機器沒裝掛鉤或沒裝 oasdiff 就沒有人補抓。專案有 CI 權限時,另外在 PR 上跑 oasdiff 官方的 GitHub Action 當權威那一道。
+
 ## 告警型錄
 
 C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這裡的代號(`[SGC-n]`),規則 id 是 `cs-` 開頭的檔名;代號前綴用 `SGC-`,不跟〈選擇點表〉的 `CS-` 列號、微軟編譯器與分析器的 `CS`、`CA` 代號混。代號只准往後加、不重用;SGC-4 是第 5 層計劃的指標規則(`cs-metriccollector-null-scope`,只對測試碼有意義、停放)。SGC-6 起是資安規則(`cs-auth-` 開頭,全部停放);其中 SGC-9、SGC-16、SGC-19 到 SGC-25 編過號但沒入包(SGC-16 由分析器 ASP0001 涵蓋、不入包;其餘延後或等第二批補樣本),這幾個代號保留、不拿去編別的規則。哪種資安錯法誰抓、哪些沒檢查,見本檔〈資安涵蓋〉節。級別:接閘 = `rules/`(消費專案的 `lint.json` 宣告這一級,回合結束與推送前會擋);停放 = `rules-unwired/`(不接閘,量夠誤報才升)。自檢:`configs/ast-grep/kotlin-android/check.py --alert-pack`(跑法見那支檔的 `alert_pack_main`),會比對每條代號在這張表有一列、每列欄位數跟表頭一樣、「規則 id」是規則檔裡那條規則(訊息開頭的代號就是這一列的代號)、「級別」等於規則所在目錄、出處欄不空;這一節不在也算問題。每條規則都帶同一份規則層 `ignores`,只略過產生碼的檔名(`.g.cs`、`.g.i.cs`、`.generated.cs`、`.designer.cs`/`.Designer.cs` 結尾,`TemporaryGeneratedFile_` 開頭,`.AssemblyInfo.cs`、`.AssemblyAttributes.cs` 結尾),不用資料夾名;建置資料夾 `obj/`、`bin/` 靠消費專案的 `.gitignore`(`SKILL.md`〈回合結束檢查〉的先決條件)。
@@ -256,10 +278,10 @@ C# 告警規則包(`configs/ast-grep/csharp/`)每條規則的訊息開頭是這�
 | Cookie 的 `SameSite` 設成 None | 還沒有檢查(自寫規則沒入包);分析器 CA5382、CA5383:不管(官方原文只講 `Secure`,讀原文) | 沒有檢查 | https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5382 | 讀原文,沒實跑 |
 | `UseAuthorization` 排在端點對應之後 | 還沒有檢查(自寫規則延後);分析器 ASP0001:可能,沒實跑 | 沒有檢查 | https://learn.microsoft.com/en-us/aspnet/core/diagnostics/asp0001 | 沒實跑 |
 | 匿名標註、沒掛授權的控制器(清單) | 還沒有檢查(清單型自寫規則沒入包);專案貼了範本 T1 並有人跑時由 SEC01、SEC02 擋 | 範本:專案貼了並有人跑才擋 | https://learn.microsoft.com/en-us/aspnet/core/security/authorization/simple | 範本 2026-12-08 實跑;清單型規則沒有樣本 |
-| 寫死的密碼、金鑰、`ClientSecret` | 還沒有檢查(自寫規則沒入包);分析器 Sonar S2068、S6418:可能,沒實跑(只核過代號與標題);專案自己跑 gitleaks 時抓得到一部分(見下面「金鑰、連線字串、權杖進了版控」那一列) | 工具鏈沒有檢查 | 微軟「Safe storage of app secrets」 https://learn.microsoft.com/en-us/aspnet/core/security/app-secrets | 沒實跑 |
+| 寫死的密碼、金鑰、`ClientSecret` | 還沒有檢查(自寫規則沒入包);分析器 Sonar S2068、S6418:可能,沒實跑(只核過代號與標題);專案自己跑 gitleaks 時抓得到一部分(見下面「金鑰、連線字串、權杖進了版控」那一列) | 專案開了 `secret_scan.gate` 時推送前會掃(`lumos secret-scan`),沒開就沒有檢查 | 微軟「Safe storage of app secrets」 https://learn.microsoft.com/en-us/aspnet/core/security/app-secrets | 沒實跑 |
 | 授權政策的條件一律回 `true`;OAuth 端點沒帶 state 或 PKCE | 還沒有檢查(自寫規則延後:前者依據待補,後者出處講協定、規則形狀對不上) | 沒有檢查 | OWASP Top 10:2021 A01 https://owasp.org/Top10/2021/A01_2021-Broken_Access_Control/ ;RFC 6749 https://datatracker.ietf.org/doc/html/rfc6749 ;RFC 9700 https://datatracker.ietf.org/doc/html/rfc9700 | 沒有樣本,沒實跑 |
 | 用了有已知弱點的套件(直接引用的,或別的套件帶進來的間接相依) | 工具鏈的閘不抓;專案照 `SKILL.md`〈套件弱點稽核〉開全部模式後,.NET SDK 內建的套件稽核在還原時出警告(NU1901 到 NU1904);設完要跑正向對照(`security-scans.md`〈套件弱點稽核:正向對照、排查與選用寫法〉),沒跑或沒中算沒看;要當資安證據時用 OSV-Scanner 掃鎖檔(`security-scans.md`〈相依套件弱點掃描當資安證據〉) | 套件稽核:只提醒(選用寫法才讓還原失敗),回合結束與推送前都不接;OSV-Scanner:專案核可並登記後由資安證據閘收(閘只看宣告的公告編號,報告要有人另外讀),沒裝是沒掃 | https://learn.microsoft.com/en-us/nuget/concepts/auditing-packages ;[[Projects/CSharp資安第三方掃描_計劃]] 範圍 1、2 | 2026-12-08 實跑(.NET SDK 9.0.117、OSV-Scanner 2.5.1):net9.0 專案預設不報間接相依的高風險公告,開全部模式報一條 NU1903、還原結束碼 0;乾淨專案的掃描報告餵資安證據閘判合格 |
-| 金鑰、連線字串、權杖進了版控 | 沒有檢查(工具鏈不跑秘密掃描);專案可照 `security-scans.md`〈秘密掃描:專案自己跑,目前不能登記成證據〉自己跑 gitleaks:抓有固定格式的權杖與一部分金鑰,連線字串密碼預設規則常抓不到(要自訂規則或審查) | 工具鏈沒有檢查;沒裝是沒檢查;報告目前登記不成資安證據 | https://github.com/gitleaks/gitleaks ;[[Projects/CSharp資安第三方掃描_計劃]] 範圍 4 | 2026-12-08 實跑(gitleaks 8.30.1、臨時 repo 的假權杖):帶專用結束碼掃得到;範圍寫錯時結束碼 0、掃了 0 筆提交;報告餵資安證據閘判覆蓋沒證明;四個假秘密裡兩個帶符號的連線字串密碼沒抓到,`Pwd=` 寫法的也沒抓到 |
+| 金鑰、連線字串、權杖進了版控 | 專案開了 `secret_scan.gate` 時推送前會掃(`lumos secret-scan`),沒開就沒有檢查;另外專案可照 `security-scans.md`〈秘密掃描:專案自己跑,目前不能登記成證據〉自己跑 gitleaks:抓有固定格式的權杖與一部分金鑰,連線字串密碼預設規則常抓不到(要自訂規則或審查) | 專案開了 `secret_scan.gate` 時推送前會掃(`lumos secret-scan`),沒開就沒有檢查;沒裝是沒檢查;報告目前登記不成資安證據 | https://github.com/gitleaks/gitleaks ;[[Projects/CSharp資安第三方掃描_計劃]] 範圍 4 | 2026-12-08 實跑(gitleaks 8.30.1、臨時 repo 的假權杖):帶專用結束碼掃得到;範圍寫錯時結束碼 0、掃了 0 筆提交;報告餵資安證據閘判覆蓋沒證明;四個假秘密裡兩個帶符號的連線字串密碼沒抓到,`Pwd=` 寫法的也沒抓到 |
 | 資源層級授權沒比對擁有者(甲拿乙的編號讀得到、改得到、刪得到乙的資料,列表帶出別人的資料) | 行為測試 範本 T2(OWN01 到 OWN04;請求夾帶擁有者欄位另由 OWN05 驗);掃描工具的報告當不了證據(程式裡沒有危險寫法,只是少比一句):CodeQL 查詢組裡的 `cs/web/insecure-direct-object-reference` 與 `cs/web/missing-function-level-access-control` 是啟發式查詢、只認 MVC 控制器的動作,實測掛了授權但沒比對擁有者的動作不報,只能當線索 | 專案貼了並有人跑才擋 | OWASP API 安全十大風險 2023 第一項 https://api-security.owasp.org/editions/2023/en/0x11-t10 | 2026-12-08 在 net9 最小 API 小專案實跑:端點掛了授權但沒比對擁有者時 OWN01 到 OWN04 都失敗,補上比對後五支全過;請求直接綁實體時前五支全綠、只有後來加的 OWN05 紅;只跑過最小 API,控制器寫法沒試 |
 | 記錄檔印出個資(一般的記錄寫法帶進信箱、電話、身分證字號) | 沒有能當證據的檢查;寫法見 `SKILL.md`〈個資與外洩〉的〈記錄檔遮罩〉,靠審查的人看。CodeQL `cs/exposure-of-sensitive-information`:只有啟發式線索(專案可用 CodeQL 時;靠變數與方法的名字認個資,實測參數 `email` 報、物件屬性不報),不能當證據 | 工具鏈沒有檢查;CodeQL 那一支只在 CI 或手動跑,沒宣告、閘不看 | https://learn.microsoft.com/en-us/dotnet/core/extensions/data-redaction | 2026-12-08 主控台小程式實跑(`Microsoft.Extensions.Compliance.Redaction` 9.10.0):開了遮罩,產生器寫法加分類印成遮罩後的值,一般的記錄寫法照印原文;CodeQL 2026-12-08 實跑(2.27.6、查詢包 1.11.2,控制器寫法的小樣本):名叫 `email` 的參數寫進記錄報一筆,物件屬性沒報 |
 

@@ -1,0 +1,44 @@
+
+### 邊2:git cat-file --batch 一行一個物件名,檔名帶換行會被切成兩個查詢
+工具: INF 1 commits scanned. WRN leaks found: 3 離開碼=7 
+  工具回報的檔名: ['new\nline.env', 'sp ace.env', '目 錄/內.env']
+  做法甲 提交:檔名 一行一個:請求 3 個、回應 4 行、其中 missing 2 行
+  diff-tree --stdin -z 的輸出切 NUL 後第一段是提交編號: True
+  -z 輸出解出的檔名(原樣、不加引號): ['new\nline.env', 'sp ace.env', '目 錄/內.env']
+  做法乙 只拿 blob 編號問:請求 3 個、回應 3 行、missing 0 行、種類 ['blob']
+  做法丙 --batch-check -z(NUL 分隔):離開碼 0;回應 3 行、missing 0 行
+  本機 git 版本:git version 2.39.2 (Apple Git-143)(cat-file 的 -z 是較新的 git 才有的;做法乙不靠它)
+
+### 不帶 -z 的 diff-tree 對同一批檔名(第二輪數提交用的那一種輸出)
+  A	"new\nline.env"
+  A	sp ace.env
+  A	"\347\233\256 \351\214\204/\345\205\247.env"
+  → 帶換行、中文的檔名被加上引號與跳脫;數提交用不到檔名所以沒差,要拿檔名對工具的報告就要帶 -z
+
+### 帶 -z 與不帶 -z,數到的『有內容的提交』一樣不一樣(8 筆:加檔、改檔、只改檔名、整支刪掉、空提交、只加空檔、把檔清空、合併)
+  要推的提交數 10;不帶 -z 數到 5;帶 -z 數到 5
+  工具說的: INF 5 commits scanned. INF no leaks found 離開碼=0 
+
+### 威3:替換物件(git replace)——工具與 lumos 的數法都被換掉,筆數一致;實際送出去的是原物件
+  不帶變數:工具: INF 1 commits scanned. INF no leaks found 離開碼=0 
+    lumos 的 rev-list 接 diff-tree 看不看得到 conf2.env:0 行
+  帶 GIT_NO_REPLACE_OBJECTS=1:工具: INF 1 commits scanned. WRN leaks found: 1 離開碼=7 
+    lumos 的 rev-list 接 diff-tree 看不看得到 conf2.env:1 行
+  真的推出去之後(替換還開著),目的地有沒有 conf2.env 那個 blob:有
+
+### 嫁接檔(.git/info/grafts):這一版 git 還認不認、GIT_NO_REPLACE_OBJECTS 管不管得到
+  rev-list 頂端 --not base:不帶變數 1 筆;帶 GIT_NO_REPLACE_OBJECTS=1 1 筆(沒有嫁接檔時是 2 筆)
+  git 自己有沒有講話:hint: Support for <GIT_DIR>/info/grafts is deprecated
+  工具(帶變數): ERR [git] hint: Support for <GIT_DIR>/info/grafts is deprecated ERR [git] hint: and will be removed in a future Git version. ERR [git] hint:  ERR [git] hint: Please use "git replace --convert-graft-file" ERR [git] hint: to convert the grafts into replace refs. ERR [git] hint:  ERR [git] hint: Turn this message off by running ERR [git] hint: "git config advice.graftFileDeprecated false" ERR error="stderr is not empty" INF 1 commits scanned. INF no leaks found 離開碼=0 
+  把 git 的那句提示關掉之後,工具(帶變數): INF 1 commits scanned. WRN leaks found: 1 離開碼=7 
+  嫁接還在時真的推頂端那一筆:離開碼=1;git 說:remote: error: Could not read <物件編號>         remote: fatal: revision walk setup failed         
+  目的地有沒有收到頂端那一筆:沒有;有沒有帶權杖的那支檔的 blob:沒有
+  有沒有不讀檔就知道嫁接檔在不在的辦法:git rev-parse --git-path info/grafts = <暫存>/r4/.git/info/grafts
+
+### 邊3:淺層複製再開連結工作樹——shallow 檔在哪裡
+  在連結工作樹裡:git rev-parse --git-dir = <暫存>/shallow/.git/worktrees/wt
+  那個目錄底下有沒有 shallow:沒有
+  git rev-parse --git-common-dir = <暫存>/shallow/.git
+  git rev-parse --git-path shallow = <暫存>/shallow/.git/shallow(存在:是)
+  git rev-parse --is-shallow-repository = true
+  只給 GIT_DIR=<連結工作樹自己的 git 目錄>、工作目錄在別處:--git-path shallow = <暫存>/shallow/.git/shallow;邊界筆數 = 1

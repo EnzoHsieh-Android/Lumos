@@ -1,0 +1,241 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index f3a7c23f0cdda30ba34674c92d88db5f25eedbde..1f878da23bd9962883857c33f6a6a9e6c6725d01 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -47539,22 +47539,22 @@ _DV_PF_WAIT = 10.0
+ _DV_STUCK_WAITING = ("ImagePullBackOff", "CrashLoopBackOff", "CreateContainerConfigError", "InvalidImageName")
+ _DV_ABORT_MARKS = ("Unable to connect", "Unauthorized", "You must be logged in")
+ _DV_NOTFOUND_MARKS = ("NotFound", "not found", "doesn't have a resource type")
+ _DV_REV_ANN = "deployment.kubernetes.io/revision"
+ _DV_WORKLOAD_KINDS = ("deploy", "deployment", "deployments", "deployment.apps", "deployments.apps")
+ _DV_CHECKLIST = ".lumos/deploy-checks.json"
+ _DV_HTTP_MAX = 4 * 1024 * 1024      # 管理介面一條佇列的回應最多讀這麼多位元組
+ # Kubernetes 物件名(RFC 1123 子網域):小寫英數開頭與結尾。清單來自被打開的 repo、名字會變成 kubectl 的參數,
+ # `-` 開頭的值會被 kubectl 當成旗標(例:--kubeconfig=<repo 裡的檔>,裡面可以指定要執行的程式),所以進清單與指令列時都先驗。
+ # 叢集代號(kubeconfig 的 context 名)沒有規格,只收常見字元而且不准 - 開頭。鉤子那邊有同樣兩條(鉤子不能匯入主程式)。
+-_DV_K8S_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
+-_DV_CTX_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/@=+-]{0,199}$")
++_DV_K8S_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?\Z")
++_DV_CTX_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/@=+-]{0,199}\Z")
+ # kubectl 的漂移比對子指令名,從表的鍵取:測試裡有一道掃描把主程式每個直接寫成字串的這個字都當成 git 取差異的呼叫、
+ # 要求帶 git 的防護旗標(t_lumos_content_diffs_all_disable_external_drivers);這裡是 kubectl 的子指令,那些旗標它不認得。
+ _DV_KUBECTL_VERBS = {"diff": "拿 repo 裡的設定跟叢集現況比"}
+ _DV_KUBECTL_DIFF = next(iter(_DV_KUBECTL_VERBS))
+ 
+ 
+ class _DvAbort(Exception):
+     """連不上、憑證錯、逾時:之後的呼叫只會同樣失敗,當場中止這一段。"""
+ 
+ 
+@@ -47760,37 +47760,44 @@ class _DvRun:
+             cmd += ["--kubeconfig", self.kubeconfig]
+         return [*cmd, "--context", self.context, "-n", namespace or self.namespace]
+ 
+     def kubectl(self, args, namespace=None):
+         """跑一個唯讀的 kubectl 呼叫;回 (分類 ok|notfound|diff|fail, 標準輸出, 說明)。連不上、憑證錯、逾時丟 _DvAbort。"""
+         import subprocess
+         label = "kubectl " + " ".join(args[:3])
+         if self.left() < _DV_MIN_LEFT:
+             raise _DvAbort(f"{label}:超過總時限({int(_DV_TOTAL)} 秒),沒跑")
+         try:
+-            r = subprocess.run(self.base(namespace) + args, capture_output=True, text=True, errors="replace",
+-                               timeout=min(_DV_CALL_TIMEOUT, self.left()), stdin=subprocess.DEVNULL)
+-        except subprocess.TimeoutExpired:
+-            raise _DvAbort(f"{label}:逾時") from None
++            # 自成一個程序群組:逾時或被中斷時連它叫起來的子程序(憑證外掛等)一起收掉
++            proc = subprocess.Popen(self.base(namespace) + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
++                                    errors="replace", stdin=subprocess.DEVNULL, start_new_session=True)
+         except OSError as e:
+             raise _DvAbort(f"{label}:跑不起來({e})") from None
+-        if r.returncode == 0:
+-            return "ok", r.stdout, ""
+-        err = (r.stderr or "").strip()
+-        first = err.splitlines()[0][:200] if err else f"結束碼 {r.returncode}"
++        try:
++            out, err = proc.communicate(timeout=min(_DV_CALL_TIMEOUT, self.left()))
++        except subprocess.TimeoutExpired:
++            _dv_reap(proc)
++            raise _DvAbort(f"{label}:逾時") from None
++        except BaseException:
++            _dv_reap(proc)
++            raise
++        if proc.returncode == 0:
++            return "ok", out, ""
++        err = (err or "").strip()
++        first = err.splitlines()[0][:200] if err else f"結束碼 {proc.returncode}"
+         if any(k in err for k in _DV_ABORT_MARKS):
+             raise _DvAbort(f"{label}:{first}")
+         if any(k in err for k in _DV_NOTFOUND_MARKS):
+-            return "notfound", r.stdout, first
+-        if args[:1] == [_DV_KUBECTL_DIFF] and r.returncode == 1:
+-            return "differs", r.stdout, ""
+-        return "fail", r.stdout, f"{label}:{first}"
++            return "notfound", out, first
++        if args[:1] == [_DV_KUBECTL_DIFF] and proc.returncode == 1:
++            return "differs", out, ""
++        return "fail", out, f"{label}:{first}"
+ 
+     def forward(self, service, port, namespace):
+         """開(或沿用)到管理介面的 port-forward;回本機埠,起不來回 None。"""
+         import subprocess, select
+         key = (service, port, namespace)
+         if key in self.forwards:
+             return self.forwards[key][1]
+         if self.left() < _DV_MIN_LEFT:
+             raise _DvAbort("kubectl port-forward:超過總時限,沒跑")
+         try:
+@@ -47823,30 +47830,53 @@ class _DvRun:
+                 proc.wait(timeout=2)
+             except Exception:
+                 pass
+             try:
+                 proc.stdout.close()
+             except Exception:
+                 pass
+         self.forwards = {}
+ 
+ 
++def _dv_reap(proc):
++    """收掉一支自成程序群組的 kubectl 連同它的子程序,並把它等掉(不留殭屍)。"""
++    _kill_proc_group(proc)
++    try:
++        proc.communicate(timeout=2)
++    except Exception:      # 收尾盡力而為
++        pass
++
++
+ def _dv_mgmt_get(port, user, password, vhost, queue):
+-    """讀管理介面一條佇列;回 (分類 ok|notfound|fail, 資料或說明)。不走代理(預設 opener 會照 HTTP_PROXY 連 127.0.0.1 也送去代理)。"""
++    """讀管理介面一條佇列;回 (分類 ok|notfound|fail, 資料或說明)。不走代理(預設 opener 會照 HTTP_PROXY 連 127.0.0.1 也送去代理);
++    不跟轉址(帳密不能跟著送到別的位址);整段讀取不超過逾時秒數(逾時參數只管單次收資料,慢慢吐的回應要自己算)。"""
+     import json, base64, http.client, urllib.request, urllib.error, urllib.parse
++
++    class _NoRedirect(urllib.request.HTTPRedirectHandler):
++        def redirect_request(self, *_a, **_k):
++            return None
+     url = f"http://127.0.0.1:{port}/api/queues/{urllib.parse.quote(vhost, safe='')}/{urllib.parse.quote(queue, safe='')}"
+     req = urllib.request.Request(url)
+     req.add_header("Authorization", "Basic " + base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii"))
+-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
++    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+     try:
++        end, parts, size = time.monotonic() + _DV_HTTP_TIMEOUT, [], 0
+         with opener.open(req, timeout=_DV_HTTP_TIMEOUT) as resp:
+-            body = resp.read(_DV_HTTP_MAX + 1)
++            while size <= _DV_HTTP_MAX:
++                if time.monotonic() > end:
++                    return "fail", f"管理介面的回應太慢(超過 {_DV_HTTP_TIMEOUT:g} 秒還沒送完)"
++                chunk = resp.read1(65536)
++                if not chunk:
++                    break
++                parts.append(chunk)
++                size += len(chunk)
++        body = b"".join(parts)
+         if len(body) > _DV_HTTP_MAX:
+             return "fail", "管理介面的回應過大,不像佇列資料"
+         return "ok", json.loads(body.decode("utf-8"))
+     except urllib.error.HTTPError as e:
+         if e.code == 404:
+             return "notfound", ""
+         return "fail", f"管理介面拒絕(HTTP {e.code})"
+     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, RecursionError) as e:
+         # 讀到一半斷線(IncompleteRead)、狀態行壞掉是 HTTPException,不是 OSError:一樣算「驗不了」,不能當成沒在工作
+         return "fail", f"管理介面連不上或回應不完整({type(e).__name__}:{e})"
+@@ -48020,29 +48050,26 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
+             return 3
+         if age > _DV_BASE_TTL:
+             print("還不能判:基準過期或中間又部署,重跑 start")
+             return 3
+         pendings = sorted(set(pendings) | set(base.get("pending") or []))
+ 
+     run = _DvRun(context, namespace, kubeconfig)
+     results, checks = [], []
+     state = {"avail": {}, "revs": {}, "numbers": {}, "exempt": False, "only": None}
+ 
+-    def on_term(_sig, _frm):
++    def on_term(sig, _frm):
++        if sig == signal.SIGINT:
++            raise KeyboardInterrupt
+         raise SystemExit(143)
+-    old_term, old_hup = None, None
+-    try:
+-        old_term = signal.signal(signal.SIGTERM, on_term)
+-        if hasattr(signal, "SIGHUP"):      # 關掉終端:一樣走 finally 把 port-forward 收掉(它自成一個程序群組,不會跟著終端結束)
+-            old_hup = signal.signal(signal.SIGHUP, on_term)
+-    except (ValueError, OSError):
+-        pass
++    # SIGTERM 與關掉終端的 SIGHUP:走 finally 把 port-forward 收掉(它自成一個程序群組,不會跟著終端結束);進來前就設成忽略的(nohup)不動
++    old_handlers = _situation_rule_handlers_install(on_term)
+ 
+     def add(code, text):
+         results.append((code, text))
+ 
+     def step_rollout():
+         checks.append("部署完成")
+         kind, out, why = run.kubectl(["get", "deployment,replicaset,pod", "-o", "json"])
+         if kind != "ok":
+             add(2, f"驗不了:{why or 'kubectl get 失敗'}")
+             return False
+@@ -48053,24 +48080,28 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
+             return False
+         deps = {(d.get("metadata") or {}).get("name"): d for d in items if d.get("kind") == "Deployment"}
+         if declared:
+             wanted = []
+             for w in declared:
+                 if w["deployment"] in deps:
+                     wanted.append(w["deployment"])
+                 else:
+                     add(1, f"清單宣告的 {w['deployment']} 不存在")
+         else:
+-            wanted = [n for n in (only if only else sorted(deps)) if n in deps]
++            missing = [n for n in (only or ()) if n not in deps]
++            if missing:
++                add(2, "驗不了:找不到可驗的 Deployment(--workload 指的名字不存在:" + "、".join(missing[:5]) + ")")
++                return False
++            wanted = list(only) if only else sorted(deps)
+             state["only"] = wanted if only else None
+             if not wanted:
+-                add(2, "驗不了:找不到可驗的 Deployment" + ("(--workload 指的名字不存在)" if only else "(這個 namespace 沒有 Deployment);本來就不用驗的話用放棄指令寫明"))
++                add(2, "驗不了:找不到可驗的 Deployment(這個 namespace 沒有 Deployment);本來就不用驗的話用放棄指令寫明")
+                 return False
+         for n in wanted:
+             code, reasons, rev, avail = _dv_rollout_one(deps[n], items, now)
+             state["avail"][n], state["revs"][n] = avail, rev
+             for r in reasons:
+                 add(0 if r.endswith("部署被暫停") else code, r)
+         return True
+ 
+     def step_scaler():
+         for w in declared:
+@@ -48204,26 +48235,25 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
+             else:
+                 print(f"✓ 只驗就緒:{context}/{namespace} 的部署完成;這個目標沒有驗收清單(或沒列工作負載),"
+                       f"補 {_DV_CHECKLIST} 才會驗佇列有沒有人接")
+             if not queues or phase == "start":
+                 print("不用跑 finish")
+         if code in (0, 1):
+             _dv_drift(run, repo_root, target)      # 收據寫完之後才做;只回報、不影響結束碼
+         return code
+     finally:
+         run.close()
+-        for sig_name, old in (("SIGTERM", old_term), ("SIGHUP", old_hup)):
+-            if old is not None:
+-                try:
+-                    signal.signal(getattr(signal, sig_name), old)
+-                except (ValueError, OSError):
+-                    pass
++        for sig, old in old_handlers.items():
++            try:
++                signal.signal(sig, old if old is not None else signal.SIG_DFL)
++            except (ValueError, OSError):
++                pass
+ 
+ # ── 放棄驗收與收工擋下記帳(範圍 2;待驗收檔由 scripts/hooks/claude/deploy-verify-hook.py 寫)──
+ _DV_NOTE_MIN = 4
+ 
+ 
+ def _dv_sid_name(sid):
+     """會談編號 → 待驗收檔名用的字串。跟鉤子共用模組的 _mark_name 同一條規則(消毒、最長 120 字),兩邊對不上就找不到檔。"""
+     n = re.sub(r"[^A-Za-z0-9_.-]", "_", str(sid))[:120]
+     return None if n in ("", ".", "..") else n
+ 

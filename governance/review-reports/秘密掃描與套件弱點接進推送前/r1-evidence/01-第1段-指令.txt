@@ -1,0 +1,141 @@
+#!/bin/bash
+# 設計審第一輪折入:機械重現(第一段)。用法:bash lab1.txt <空的暫存資料夾>
+# 假權杖與假私鑰都當場用亂數產生;輸出經 scrub 換掉暫存路徑與假權杖。
+set -u
+W="$1"
+G() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+rnd() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1"; }
+TOK="ghp_$(rnd 36)"
+TOK2="ghp_$(rnd 36)"
+say() { printf '\n### %s\n' "$*"; }
+scrub() { sed -e "s|$W|<暫存>|g" -e "s|$TOK|<假權杖一>|g" -e "s|$TOK2|<假權杖二>|g" -e 's/^[0-9:]*[AP]M //'; }
+cnt() { python3 -c "
+import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+    print('報告命中',len(d),sorted(set(x['File'] for x in d)))
+except Exception as e:
+    print('報告讀不出:',type(e).__name__)
+" "$1"; }
+echo "gitleaks $(gitleaks version) / $(git --version)"
+mkdir -p "$W/empty-src" "$W/empty-ign"
+: > "$W/empty-ignore-file"
+printf '[extend]\nuseDefault = true\n' > "$W/default.toml"
+# 計劃要寫的叫法(下面叫「定版叫法」):來源=空資料夾、GIT_DIR 指版本庫、-c 明指只沿用內建預設的設定、-i 明指空的忽略檔、
+# 停用行內註解、關色碼、--log-opts 帶 --text;工作目錄由第一個參數決定。
+# $1=工作目錄 $2=版本庫的 git 目錄 $3=log-opts(不含 --text) $4=報告路徑
+FIX() {
+  ( cd "$1" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$2" gitleaks git --no-banner --no-color --redact --exit-code 7 \
+      --ignore-gitleaks-allow -c "$W/default.toml" -i "$W/empty-ignore-file" --log-opts="--text $3" -f json -r "$4" "$W/empty-src" 2>&1 | scrub
+    echo "離開碼=${PIPESTATUS[0]}" )
+}
+
+# ---------- A:專案的設定檔、忽略檔、行內註解讀不讀得到(正F3) ----------
+R="$W/a"; mkdir -p "$R/sub"; G -C "$R" init -q -b main
+echo "x=1" > "$R/x.txt"; G -C "$R" add -A; G -C "$R" commit -q -m base
+B=$(G -C "$R" rev-parse HEAD)
+printf 'k1 = "%s" # gitleaks:allow\n' "$TOK" > "$R/inline.py"
+printf 'k2 = "%s"\n' "$TOK2" > "$R/ign.py"
+G -C "$R" add -A; G -C "$R" commit -q -m leak
+H=$(G -C "$R" rev-parse HEAD)
+printf '%s\n%s\n' "$H:ign.py:github-pat:1" "$H:inline.py:github-pat:1" > "$R/.gitleaksignore"
+printf '[extend]\nuseDefault = true\n[[allowlists]]\npaths = [".*\\\\.py$"]\n' > "$R/.gitleaks.toml"
+G -C "$R" add -A; G -C "$R" commit -q -m "commit ignore and config"
+H2=$(G -C "$R" rev-parse HEAD)
+say "A0 對照:席位說的叫法(來源空資料夾、GIT_DIR、不帶 -c 不帶 -i),工作目錄=專案根(專案根有忽略檔與設定檔,都已提交)"
+( cd "$R" && GIT_DIR="$R/.git" gitleaks git --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow --log-opts="$B..$H2" -f json -r "$W/a0.json" "$W/empty-src" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}" ); cnt "$W/a0.json"
+say "A0b 同 A0,工作目錄=暫存空資料夾"
+( cd "$W/empty-src" && GIT_DIR="$R/.git" gitleaks git --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow --log-opts="$B..$H2" -f json -r "$W/a0b.json" "$W/empty-src" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}" ); cnt "$W/a0b.json"
+say "A1 定版叫法,工作目錄=專案根"
+FIX "$R" "$R/.git" "$B..$H2" "$W/a1.json"; cnt "$W/a1.json"
+say "A2 定版叫法,工作目錄=專案的子資料夾"
+FIX "$R/sub" "$R/.git" "$B..$H2" "$W/a2.json"; cnt "$W/a2.json"
+say "A3 定版叫法,工作目錄=暫存空資料夾(計劃規定的工作目錄)"
+FIX "$W/empty-src" "$R/.git" "$B..$H2" "$W/a3.json"; cnt "$W/a3.json"
+say "A4 定版叫法但環境帶 GITLEAKS_CONFIG 指向專案那份放行整類路徑的設定(不拿掉環境變數),工作目錄=暫存空資料夾"
+( cd "$W/empty-src" && GITLEAKS_CONFIG="$R/.gitleaks.toml" GIT_DIR="$R/.git" gitleaks git --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow -c "$W/default.toml" -i "$W/empty-ignore-file" --log-opts="--text $B..$H2" -f json -r "$W/a4.json" "$W/empty-src" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}" ); cnt "$W/a4.json"
+say "A5 -i 指到空的資料夾(不是檔),工作目錄=專案根"
+( cd "$R" && GIT_DIR="$R/.git" gitleaks git --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow -c "$W/default.toml" -i "$W/empty-ign" --log-opts="--text $B..$H2" -f json -r "$W/a5.json" "$W/empty-src" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}" ); cnt "$W/a5.json"
+say "A6 版本指令的輸出"
+gitleaks version
+
+# ---------- B:屬性檔、二進位、壓縮檔、內建放行路徑(邊F1、威1) ----------
+R="$W/b"; mkdir -p "$R/data" "$R/node_modules/p"; G -C "$R" init -q -b main
+printf '*.snap -diff\n*.lock -diff\ndata/** binary\n' > "$R/.gitattributes"
+echo base > "$R/base.txt"; G -C "$R" add -A; G -C "$R" commit -q -m base
+B=$(G -C "$R" rev-parse HEAD)
+mk() { printf 'key = "ghp_%s"\n' "$(rnd 36)" > "$1"; }
+mk "$R/plain.txt"; mk "$R/x.snap"; mk "$R/y.lock"; mk "$R/data/conf.txt"
+mk "$R/node_modules/p/k.js"; mk "$R/package-lock.json"; mk "$R/doc.pdf"; mk "$R/go.sum"
+python3 - "$R" <<'PY'
+import os,sys,zipfile,gzip,random,string
+r=sys.argv[1]
+tok=lambda:"ghp_"+"".join(random.choice(string.ascii_letters+string.digits) for _ in range(36))
+with zipfile.ZipFile(os.path.join(r,"real.zip"),"w",zipfile.ZIP_DEFLATED) as z: z.writestr("in.txt",'key = "%s"\n'%tok())
+with gzip.open(os.path.join(r,"real.gz"),"wb") as g: g.write(('key = "%s"\n'%tok()).encode())
+open(os.path.join(r,"nul.bin"),"wb").write(b"\x00\x01\x02head\n"+('key = "%s"\n'%tok()).encode()+b"\x00tail\n")
+open(os.path.join(r,"store.p12"),"wb").write(os.urandom(200))
+PY
+G -C "$R" add -A -f; G -C "$R" commit -q -m many
+H=$(G -C "$R" rev-parse HEAD)
+say "B0 這筆提交有哪些檔、git 的 numstat(不帶 --text 與帶 --text)"
+G -C "$R" log --numstat --format= "$B..$H" | scrub
+echo "-- 帶 --text:"
+G -C "$R" log --text --numstat --format= "$B..$H" | scrub
+say "B1 不帶 --text(來源空資料夾、GIT_DIR、-c 預設、-i 空檔)"
+( cd "$W/empty-src" && GIT_DIR="$R/.git" gitleaks git --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow -c "$W/default.toml" -i "$W/empty-ignore-file" --log-opts="$B..$H" -f json -r "$W/b1.json" "$W/empty-src" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}" ); cnt "$W/b1.json"
+say "B2 定版叫法(帶 --text)"
+FIX "$W/empty-src" "$R/.git" "$B..$H" "$W/b2.json"; cnt "$W/b2.json"
+say "B3 定版叫法再加 --max-archive-depth 4"
+( cd "$W/empty-src" && GIT_DIR="$R/.git" gitleaks git --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow --max-archive-depth 4 -c "$W/default.toml" -i "$W/empty-ignore-file" --log-opts="--text $B..$H" -f json -r "$W/b3.json" "$W/empty-src" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}" ); cnt "$W/b3.json"
+say "B4 同一批檔抽到資料夾用 dir 模式掃(對照:哪些是模式的差別、哪些是內建放行)"
+mkdir -p "$W/b-dir"; G -C "$R" archive "$H" | tar -x -C "$W/b-dir"
+( cd "$W/b-dir" && gitleaks dir --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow -c "$W/default.toml" -i "$W/empty-ignore-file" -f json -r "$W/b4.json" . 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}" ); cnt "$W/b4.json"
+say "B5 dir 模式加 --max-archive-depth 4"
+( cd "$W/b-dir" && gitleaks dir --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow --max-archive-depth 4 -c "$W/default.toml" -i "$W/empty-ignore-file" -f json -r "$W/b5.json" . 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}" ); cnt "$W/b5.json"
+
+# ---------- C:各種提交,帶 --text 時工具各數不數,對 git 自己的 numstat(正F1、邊F2) ----------
+R="$W/c"; mkdir -p "$R"; G -C "$R" init -q -b main
+printf 'l1\nl2\nl3\n' > "$R/a.txt"; printf '#!/bin/sh\n' > "$R/s.sh"; printf 'gone\n' > "$R/del.txt"
+head -c 300 /dev/urandom > "$R/old.bin"
+G -C "$R" add -A; G -C "$R" commit -q -m base
+C0=$(G -C "$R" rev-parse HEAD)
+one() {
+  local h; h=$(G -C "$R" rev-parse HEAD)
+  local added; added=$(G -C "$R" log --text --numstat --format= "$h~1..$h" | awk '$1 ~ /^[0-9]+$/ {s+=$1} END{print s+0}')
+  local raw; raw=$(G -C "$R" log --text --numstat --format= "$h~1..$h" | tr '\t' ' ' | tr '\n' ';')
+  say "C $1 | git --text numstat 新增行加總=$added | 原樣:$raw"
+  FIX "$W/empty-src" "$R/.git" "$h~1..$h" "$W/c.json" | grep -E 'commits scanned|離開碼|ERR|FTL|WRN'
+}
+printf 'l1\nl3\n' > "$R/a.txt"; G -C "$R" commit -q -am del-only; one "只刪行"
+G -C "$R" commit -q --allow-empty -m empty; one "空提交"
+chmod +x "$R/s.sh"; G -C "$R" commit -q -am mode; one "只改檔案權限"
+head -c 300 /dev/urandom > "$R/img.png"; G -C "$R" add -A; G -C "$R" commit -q -m bin; one "只加一支二進位檔(圖片)"
+G -C "$R" rm -q old.bin; G -C "$R" commit -q -m rmbin; one "只刪一支二進位檔"
+G -C "$R" mv a.txt b.txt; G -C "$R" commit -q -m rename; one "只改檔名"
+G -C "$R" rm -q del.txt; G -C "$R" commit -q -m rmfile; one "整支文字檔刪掉"
+: > "$R/empty.txt"; G -C "$R" add -A; G -C "$R" commit -q -m emptyfile; one "只加一支空檔"
+printf 'l1\nl3\nl4\n' > "$R/b.txt"; G -C "$R" commit -q -am add; one "加一行文字"
+C1=$(G -C "$R" rev-parse HEAD)
+say "C 整段(九筆)一起掃:git 數到的提交數與工具說的"
+echo "git rev-list --count = $(G -C "$R" rev-list --count "$C0..$C1")"
+FIX "$W/empty-src" "$R/.git" "$C0..$C1" "$W/c-all.json" | grep -E 'commits scanned|離開碼'
+say "C 圖片那一筆不帶 --text(對照席位量到的 0 筆)"
+HP=$(G -C "$R" log --format=%H --grep='^bin$' -1)
+( cd "$W/empty-src" && GIT_DIR="$R/.git" gitleaks git --no-banner --no-color --redact --exit-code 7 -c "$W/default.toml" -i "$W/empty-ignore-file" --log-opts="$HP~1..$HP" -f json -r "$W/c-np.json" "$W/empty-src" 2>&1 | scrub | grep -E 'commits scanned|離開碼' ; echo "離開碼=${PIPESTATUS[0]}" )
+
+# ---------- D:出錯時的離開碼、輸出長相、色碼(正F2、整F6) ----------
+R="$W/c"
+say "D1 起點不存在(定版叫法):離開碼與輸出"
+FIX "$W/empty-src" "$R/.git" "0123456789012345678901234567890123456789..$C1" "$W/d1.json"; cnt "$W/d1.json"
+say "D2 設定檔壞掉(-c 指到語法錯的檔):離開碼與輸出"
+printf 'bad = [\n' > "$W/bad.toml"
+( cd "$W/empty-src" && GIT_DIR="$R/.git" gitleaks git --no-banner --no-color --redact --exit-code 7 -c "$W/bad.toml" -i "$W/empty-ignore-file" --log-opts="--text $C0..$C1" -f json -r "$W/d2.json" "$W/empty-src" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}" )
+say "D3 報告路徑寫不進去(資料夾不存在)"
+( cd "$W/empty-src" && GIT_DIR="$R/.git" gitleaks git --no-banner --no-color --redact --exit-code 7 -c "$W/default.toml" -i "$W/empty-ignore-file" --log-opts="--text $C0..$C1" -f json -r "$W/no-such-dir/x.json" "$W/empty-src" 2>&1 | scrub; echo "離開碼=${PIPESTATUS[0]}" )
+say "D4 不帶 --no-color、輸出導到檔:有沒有色碼(cat -v 看得到 ^[ 就是有)"
+( cd "$W/empty-src" && GIT_DIR="$R/.git" gitleaks git --no-banner --redact --exit-code 7 -c "$W/default.toml" -i "$W/empty-ignore-file" --log-opts="--text $C0..$C1" -f json -r "$W/d4.json" "$W/empty-src" > "$W/d4.out" 2>&1 ); cat -v "$W/d4.out" | scrub | sed 's/^[0-9:]*[AP]M //'
+say "D5 帶 --no-color、輸出導到檔"
+( cd "$W/empty-src" && GIT_DIR="$R/.git" gitleaks git --no-banner --no-color --redact --exit-code 7 -c "$W/default.toml" -i "$W/empty-ignore-file" --log-opts="--text $C0..$C1" -f json -r "$W/d5.json" "$W/empty-src" > "$W/d5.out" 2>&1 ); cat -v "$W/d5.out" | scrub
+say "D6 標準輸出與錯誤輸出各有什麼(帶 --no-color)"
+( cd "$W/empty-src" && GIT_DIR="$R/.git" gitleaks git --no-banner --no-color --redact --exit-code 7 -c "$W/default.toml" -i "$W/empty-ignore-file" --log-opts="--text $C0..$C1" -f json -r "$W/d6.json" "$W/empty-src" > "$W/d6.out" 2> "$W/d6.err" ); echo "標準輸出位元組=$(wc -c < "$W/d6.out" | tr -d ' ') 錯誤輸出行數=$(wc -l < "$W/d6.err" | tr -d ' ')"

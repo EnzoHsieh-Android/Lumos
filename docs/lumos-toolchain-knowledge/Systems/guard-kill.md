@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-10
-updated: 2026-12-07
+updated: 2026-12-12
 self_audit: gpt-5.6-sol/2026-10-07
 about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
 responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯與感染觀測四處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
@@ -68,7 +68,7 @@ summary: |-
   WHY:合併快篩帶事件初始化腳本、沒跑乾淨照事件排序、跑到測試後逾時另外數:_kill_merge_ready 算出 <scratch>/lumos-merge-events.init.gradle(scratch 是 _isolated_worktree 的上層暫存資料夾;現場沒有就不帶、Windows 路徑含 cmd.exe 特殊字元也不帶),_kill_merge_base 寫檔(寫不進去印一行、不帶)並把 --init-script 插在 --tests 段之後,帶腳本的合併基準沒產生結果檔(「找不到 JUnit 結果檔」,Gradle 拒收腳本的樣子)就不帶再跑一次(上限照剩下的總時限重算)、通過就照常合併並記 merge_init_off,其他不通過不重試;_choice_merge_events 讀頂格的 Gradle 事件行(類別 > 測試名 STARTED|PASSED|FAILED|SKIPPED),快篩沒跑乾淨時 _kill_merge_screen 把紅層放 merge_failed、掛住層加通過層放 merge_back,_kill_merge_failed_first 排成紅、未知、掛住、通過(輸出被截斷時不判掛住);_choice_merge_classify 判逾時時輸出有 STARTED 就回「逾時(跑到測試後掛住)」、不計原本的 streak,_kill_merge_breaker 另數 hang_streak,連續 _CHOICE_MERGE_HANG_BREAKER(15)次才跳開,通過或有失敗歸零;跳開與試探恢復時兩個連續計數都歸零(共用 _kill_merge_trip);_choice_merge_shape 在含 {method} 的那一段緊接殼層元字元(&、;、|、<、>)時判形狀不支援、不合併(切不出乾淨的一段) [出處:[[Projects/選擇點變異加速第四段_計劃]];2026-11-26 實驗專案重跑 142 個壞法,快篩逾時 11 個裡 10 個逐支後判殺掉、斷路器被逾時連 5 次跳開] [因:Gradle 逾時被收掉時沒有 JUnit 結果檔,只剩輸出;逾時多半是壞法讓測試掛住,但工具上限不夠時也會跑到測試才逾時,要保留煞車] [不選:讀部分結果檔(Gradle 結束才寫);跑到測試的逾時完全不計(沒有煞車);掛住的排最前(逐支遇到掛住就判跑不出結果並停)] [test:t_choice_kill_merge_events_order]
   PITFALL:Kotlin 反引號測試名含 `(` 時,事件行的身分照 `_choice_merge_fullname` 從第一個 `(` 截掉,對不到那支、落未知層,排序退回原順序(只影響順序、不改判定) [出處:[[Projects/選擇點變異加速第四段_計劃]] 代碼審 r1 邊界席] [根因:參數尾巴的截法跟 JUnit 結果檔那條路共用] [repro:_choice_merge_events("x.V > foo (bar) FAILED", ["foo (bar)"]) 回 failed 空]
   WHY:cmd_guard_kill 多兩個選用參數 prep(_KillPrep 或感染觀測的 _InfectPrep,形狀同 _KillMerge)與 prep_only:每個平台組建好隔離工作樹、跑任何配方之前呼叫 prep.run(現場) 一次,回傳這組要跑的配方(先合批編譯換候選、拿掉候選用完的行,開了覆蓋再依覆蓋選,最後依抽查排序;只開合批編譯時配方照原順序;還原不乾淨回空清單);呼叫點獨立於合併快篩(--no-merge、LUMOS_SKIP_CHOICE_MERGE=1、合併道不足 2 支都照樣呼叫);prep_only(choice-kill --reach-only 與感染觀測都會帶)做完準備就換下一組、不跑任何配方;沒傳 prep 時行為不變 [出處:[[Projects/選擇點存活回指條款_計劃]] 範圍 2、7;設計審 r3 整合、架構對齊席] [因:覆蓋基準就是合併快篩本來要先量齊的單支基準,同一棵暖樹、同一份基準快取,壞法第一次不會冷編譯;guard-kill 仍是唯一建樹與跑測試的地方] [不選:choice-kill 自建一棵樹量基準再交進去(r2 版);準備物件掛在合併那條路上] [test:t_choice_cov_baseline_once]
-  WHY:量齊單支基準抽成共用的 _kill_measure_singles(c, uniq, cmd_of, remaining, wrap=None, after=None),合併快篩的 _kill_merge_singles 只剩一行呼叫、行為不變;準備物件用 wrap 加覆蓋初始化腳本、開跑前刪 AGP 固定位置的覆蓋資料檔、回當場收的標記,after 跑完當場複製覆蓋資料檔、數專案類別、掛覆蓋紅就不掛重跑一次;基準快取的鍵仍是不加覆蓋的指令,壞法階段直接用 [出處:[[Projects/選擇點存活回指條款_計劃]]〈用詞〉量齊基準;設計審 r3 架構對齊席] [因:實測平均重估收手、被截斷那支不進基準這套規則只寫一份] [不選:準備物件另寫一個量基準迴圈] [test:t_choice_cov_baseline_once] [test:t_choice_kill_merge_budget_reestimate]
+  WHY:量齊單支基準抽成共用的 _kill_measure_singles(c, uniq, cmd_of, remaining, wrap=None, after=None, partial=None),合併快篩的 _kill_merge_singles 只剩一行呼叫、行為不變;準備物件用 wrap 加覆蓋初始化腳本、開跑前刪 AGP 固定位置的覆蓋資料檔、回當場收的標記,after 跑完當場複製覆蓋資料檔、數專案類別、掛覆蓋紅就不掛重跑一次;基準快取的鍵仍是不加覆蓋的指令,壞法階段直接用;partial(回真假的函式)給了而且回真時,兩道「估出來量不完」的收手判斷照樣量下一支,不給時行為不變(誰在什麼時候給見 [[Systems/規格閘]]) [出處:[[Projects/選擇點存活回指條款_計劃]]〈用詞〉量齊基準;設計審 r3 架構對齊席;[[Projects/選擇點寫回實跑問題修補_計劃]]〈範圍〉4] [因:實測平均重估收手、被截斷那支不進基準這套規則只寫一份] [不選:準備物件另寫一個量基準迴圈] [test:t_choice_cov_baseline_once] [test:t_choice_kill_merge_budget_reestimate]
   WHY:合併快篩對依覆蓋選過的壞法只帶子集:這個壞法的配方只剩合併道的一部分時(_kill_merge_subset),合併指令與 _choice_merge_classify 的名字都用那個子集,合併基準仍是整組那一條;配方蓋滿合併道時照原本傳進來的指令 [出處:[[Projects/選擇點存活回指條款_計劃]] 範圍 3、S23] [因:拿整組名字比會對不到結果檔裡的名字,白退回逐支] [test:t_choice_cov_subset_judge]
   PITFALL:覆蓋基準的 Gradle 呼叫照單支基準的規則等手上那支跑完,第一個中斷訊號要等一整支 Robolectric 測試才停 [出處:[[Projects/選擇點存活回指條款_計劃]] S7] [根因:_kill_measure_singles 預設不帶當場收的標記] [修法:wrap 回傳 _KillPrep 當 _kill_run 的 merge 標記,_KillPrep.on_signal 收帶標記的程序群組,after 看到 interrupted 丟 _KillHalt;choice-kill 的第一個訊號回呼同時叫合併快篩與準備物件的 on_signal] [test:t_choice_cov_interrupt]
   PITFALL:掛覆蓋紅的測試原本不進任何煞車、每支多跑一趟不掛的重跑,而且量基準的耗時預估只記不掛那趟,覆蓋設定讓測試跑不起來時會把總時限吃光 [出處:代碼審 code-選擇點存活回指條款第一段 r1 資源 s1、s2、邊界 b6] [根因:斷路器只數專案類別有紀錄數、紅的不算;_kill_measure_singles 只收 after 回傳那份的秒數] [修法:連續 3 支掛覆蓋紅不掛綠就斷路,一支掛覆蓋跑滿單支上限而不掛綠當場斷路(不掛也逾時不斷路);after 固定回 6 項,多「實際花的秒數」給預估用與「被剩下時限截斷」(代碼審 r2 改成固定形狀:不掛的重跑被截斷也不寫基準);不掛重跑那次帶當場收的標記、上限照剩下的總時限重算] [test:t_choice_cov_red_breaker]
@@ -105,6 +105,7 @@ summary: |-
   PITFALL:綁定名對到兩個以上類別的同名測試時,一個被跳過、另一個通過,選擇點的 C# 跑法判成存活 [出處:2026-12-06 另一個會談的最小 .NET 專案重現] [根因:看綁定那支有沒有被執行時,只要對到的任一筆跑過就算,同名的另一個類別替被跳過的那支頂了] [修法:對到兩個以上類別時要全部執行過才算;有一筆被跳過記跑不出結果並建議改綁 類別.方法] [test:t_cs_choice_fix3_same_name_skipped]
   WHY:人裁(situation-rule)殺傷力沒過時,判定字樣經對照表不露內部字(error 寫跑不出結果、abort 寫基準不綠),下一步建議依判定分開講,原因句取逐列結果的 cs_why(殺傷力的 result_out 為此多帶 cs_why 與 compile_error) [出處:[[Projects/CSharp選擇點回指_計劃]] 實作階段補充 (j)] [因:原本一律講補強測試或帶 {method},跟被跳過、同名、編不過、等價對不上,照做會補錯地方] [test:t_cs_choice_fix4_wording]
   PITFALL:外部語法樹工具對一支檔的輸出隨行數平方成長(長鏈式運算式、沒收尾的原始字串),兩萬行可吃到約 8GB [出處:2026-12-06 獨立找錯順帶挖到,主線就有] [根因:它把整支檔的全部命中先組在記憶體才寫出,每個命中帶一份節點原文] [修法:等它時監看子程序記憶體,超過約 1GB 收掉、那支檔照沒檢查到回報] [test:t_choice_scan_mem_cap]
+  WHY:C# 平台在合併快篩因「指令形狀不支援」被略過時(只有這一種原因、只有 C# 平台),印出那行補一句「合併快篩只認 Gradle 單元測試任務,C# 一律逐支跑,改 run_cmd 也不會合併」;原因字串照固定清單記帳,補充只接在印出那行 [出處:C# 實驗 findings 第 21 項,2026-12-11] [因:實驗的 AI 看到「指令形狀不支援」以為改 run_cmd 就能合併,白試好幾輪] [test:t_csharp_lab_fixes2_merge_msg]
 related:
   - "[[Projects/guard殺傷力驗證_計劃]]"
   - "[[Systems/check-t-sentinel]]"
@@ -140,6 +141,7 @@ verified_by:
   - "[[Verification/選擇點感染觀測式Kotlin實跑_2026-12-03]]"
   - "[[Verification/2026-12-03_選擇點平行前置量測]]"
   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
+  - "[[Verification/2026-12-11_選擇點存活回指實驗專案驗收]]"
 about_code:
   - scripts/lumos
 ---

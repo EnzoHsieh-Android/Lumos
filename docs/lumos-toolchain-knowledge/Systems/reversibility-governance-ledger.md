@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-05
+updated: 2026-12-12
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/c7db662e286f
 tags:
@@ -49,7 +49,7 @@ summary: |-
   WHY:[2026-09-29 [[Projects/最低Python版本改3.14_計劃]]]post-commit 寫跳過帳★不設 Python 版本下限★:沒有 3.14 的機器正是最常用 --no-verify 的機器,這筆帳不能因為下限寫不進去;它內嵌的「找任何版本 python」清單補上 python3.14,只裝了版本化指令的機器也寫得進去 [test:t_hooks_block_without_python314]
   WHY:[2026-10-15 [[Projects/筆記指令健檢與規格閘小修_計劃]]]治理帳多一種事件 gate=spec-gate、kind=spec-gate-record(規格閘每次留痕一筆,欄位同審查帳那筆),不在 _GOV_LOCAL_PAIRS、寫進版控那本;doctor S12 段只讀 spec-gate-run,不受影響 [出處:規格閘留痕在乾淨 clone 不見] [因:這是推送閘要讀的留痕,不是例行觀察] [test:t_gov_readers_ignore_spec_gate_record]
   WHY:[2026-11-02 [[Projects/留痕驗過審查_計劃]]]code-loop 放行事件的 nodes 只在 pass 驗過判定或輕量放行時帶編號;舊事件、skip、沒有審查帳的專案都是空的,統計要限 kind=passed [出處:本案設計審 r2] [因:nodes 非空要能代表驗過] [不選:skip 也收 --loop]
-  WHY:[2026-11-02 [[Projects/留痕驗過審查_計劃]]]pass 被擋落 `kind=blocked`、note 開頭 `pass-refused:`,會併進「硬擋 code-loop」計數且 gov 去重會折同提交連續擋下,要數就讀原檔 [出處:本案設計審 r1] [因:撤除條件要資料] [不選:新開事件種類]
+  WHY:[2026-11-02 [[Projects/留痕驗過審查_計劃]]]pass 被擋落 `kind=blocked`、note 開頭 `pass-refused:`,會併進「硬擋 code-loop」計數且 gov 去重會折同提交連續擋下,要數就讀原檔;2026-12-11 起另有兩個拒絕代碼 high-needs-loop(改動判 high、工作目錄沒有審查帳)與 tier-mismatch(迴圈定錨不是 high),同樣落 pass-refused:,算撤除條件時要分開數([[Projects/高風險改動要高風險審查留痕_計劃]]) [出處:本案設計審 r1] [因:撤除條件要資料] [不選:新開事件種類]
   WHY:[2026-11-03 [[Projects/紅燈版實跑三缺口_計劃]]]doctor 另起一段唸「治理帳被 git 忽略」(附蓋到的規則與自查指令),不併進本機帳那段,判法 _gov_ledger_ignored 放在帳檔這一區、比對工具與規格閘也呼叫它 [出處:mOrangePos 考場實跑] [因:治理帳被忽略讓 CI 讀不到代碼審留痕與表態、乾淨 clone 推送前找不到規格閘留痕,今天都靜默失效;本機帳那段的提示是叫人補忽略規則,方向相反] [不選:只在紅燈版提醒裡講(不用紅燈版的專案看不到)] [test:t_doctor_gov_ledger_ignored]
   WHY:預期值表簽核寫 signoff 閘 kind expected-signed(plan、table_sha、row_count、origin=human|ai、who、token),推送前沒簽寫 spec-gate 閘 kind expected-unsigned(hard);gov --stats 的「預期值表簽核:人 N 次、AI M 次」讀前者、「因為沒簽被擋」讀後者;plan、table_sha、origin 進欄位型別表 [出處:[[Projects/高風險測試證據加嚴_計劃]] 做法 4、5、d10] [因:不設金鑰、不防代簽,人抽離多少只能從統計看] [test:t_push_check_expected_ai_signed]
   WHY:expected-signed 事件多一個 voluntary 欄位(布林,只有自願簽寫 true)進欄位型別表與 _gov_row(跟 origin 同兩處登記);gov --stats 的「預期值表簽核:人 N 次、AI M 次」只數 voluntary 不為真的必簽,自願簽另印一行「自願簽 K 次」 [出處:[[Projects/規格閘四個卡點修補_計劃]] 範圍 3] [因:人簽/AI 簽兩個數是 [[Projects/高風險測試證據加嚴_計劃]] 撤除條件(AI 簽占比)的依據,自願簽混進去會稀釋或灌水] [不選:另立事件 kind(推送前讀簽只認 expected-signed)] [test:t_sgfix_gov_stats_voluntary_separate]
@@ -57,6 +57,8 @@ summary: |-
   PITFALL:新功能把欄位登記進 _GOV_FIELD_TYPES 時,另一本帳有同名但不同型的欄位,那本帳每一行都被整行跳過、gov 靜默少算 [出處:2026-11-14 主線 CI t_ci_status_and_gov 紅(改動選擇點把 run_id 登記成字串,CI 回流帳的 run_id 是整數)] [根因:七本帳共用一張型別表,新增欄位時沒對各帳逐欄核對] [修法:run_id 收字串、整數與 null(ci-wait 等不到 run 時寫 null,代碼審 code-選擇點CI紅燈 r1 c1);新增欄位前除了把各帳逐行跑過新舊兩版型別表,還要核對各帳寫端會寫的值] [test:t_ci_status_and_gov]
   WHY:_gate_event 的版控分支改成整行先編成位元組、交 _ledger_write_once(heal=True)用一次 os.write 附加並核對寫入長度(heal 時開檔改讀寫、先拿 flock 獨佔鎖,鎖內判帳尾、要補的換行加在位元組前面),短寫、開檔或寫入例外都回 (False, 原因) 不往外丟;本機帳 _local_ledger_append 也走它(opener 給 _regular_own_fd,照舊擋捷徑、管線與別人的檔) [出處:[[Projects/選擇點變異平行_計劃]] 範圍 9] [因:choice-kill 平行時多個子程序同時追加同一份帳,文字模式的緩衝層可能把一行拆成幾次 write;一次 write 加 O_APPEND 讓每行從當下檔尾整行寫出(本機 3 程序各 300 行含 9000 位元組的行實測不交錯)] [不選:其他寫入器(_append_governance_log、_codeloop_gov_log、_codeloop_gov_append、_drift_ledger_append)一起改——不在平行的路徑上,另案] [代價:Windows 上新舊混寫的帳換行會混用 \r\n 與 \n(讀側兩種都認得)] [test:t_gate_event_concurrent_append] [test:t_choice_kill_parallel_ledger_short_write]
   PITFALL:平行追加治理帳時,Linux 上帳裡多出空行(3 程序各 300 行多出 12 行空行);macOS 本機不會 [出處:2026-12-04 PR #253 CI 全套第 15–16 份 t_gate_event_concurrent_append 紅] [根因:帳尾補換行在鎖外先讀最後一個位元組,Linux 上別的程序一次寫一大行時檔長一頁頁長上去,讀到寫到一半的行就多補一個換行] [修法:_gate_event 改走 _ledger_write_once(heal=True),開檔讀寫、flock 獨佔鎖、同一個代號判帳尾再一次寫出,關檔放鎖;沒有 fcntl 的平台不拿鎖] [同族:其他鎖外判帳尾的寫入器(_append_governance_log、_codeloop_gov_log、_codeloop_gov_append、_drift_ledger_append)不在平行路徑上,沒改] [test:t_gate_event_heal_waits_for_writer]
+  WHY:本機帳名單多登記秘密掃描的兩種——沒檢查(skipped)與乾淨或沒有要掃的(passed);命中、沒掃、略過、放寬延後照舊進版控帳 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 1、設計審 r2 整合席與架構對齊席] [因:沒裝工具的機器每推一個 ref 都會記一筆,進版控帳會一直弄髒追蹤中的檔;乾淨不記就分不出掃過與沒經過這道閘] [不選:全部進版控帳;乾淨不記] [test:t_secret_scan_ledger_routing] [test:t_gov_split_pairs_drift]
+  WHY:本機帳名單多登記介面契約差異閘(contract-diff)的兩種——沒檢查(skipped)與乾淨或三種不比(passed,用 why 欄分 clean、on-mainline、no-base、nothing-to-compare);有破壞、沒比到、只提醒、略過、放寬延後照舊進版控帳 [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 1 與要人裁第 19 項] [因:照秘密掃描同一個理由——沒裝工具的機器每推一個 ref 都會記一筆,進版控帳會一直弄髒追蹤中的檔;閘開著時每次都記一筆,統計才分得出沒跑與跑了沒東西] [不選:全部進版控帳;只有沒有基準與新加的才記] [test:t_contract_diff_clean_passes] [test:t_contract_diff_tool_missing_unchecked] [test:t_gov_split_pairs_drift]
 decisions:
   - content: 可逆性走自己的平行函式 extract_reversibility,完全不碰 extract_contracts 管線
     id: d1

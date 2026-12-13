@@ -1,0 +1,1314 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index dcc15d9c4f7ad8785d5c2c4a9f77018e09832832..b7dc223d0cbea84cea60fd1f3e1c4e3d22e5b8ba 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -183980,33 +183980,53 @@ def val(*names):
+     for i, x in enumerate(a):
+         for n in names:
+             if x == n and i + 1 < len(a):
+                 return a[i + 1]
+             if x.startswith(n + "="):
+                 return x[len(n) + 1:]
+     return None
+ 
+ 
+ rec = {"argv": a, "mode": mode, "cwd": os.getcwd(), "env": dict(os.environ), "pid": os.getpid()}
+-rep = val("--report-path", "-r") if mode == "git" else None
++rep = val("--report-path", "-r") if mode in ("git", "dir") else None
++if mode == "dir" and a:
++    src = a[-1]
++    rec["src"] = src
++    rec["files"] = sorted(os.path.relpath(os.path.join(d, f), src) for d, _s, fs in os.walk(src) for f in fs)
+ if rep:
+     rec["report"] = rep
+     try:
+         rec["report_dir_mode"] = os.stat(os.path.dirname(rep)).st_mode & 0o777
+     except OSError:
+         rec["report_dir_mode"] = None
+ with open(os.path.join(base, "calls.jsonl"), "a", encoding="utf-8") as fh:
+     fh.write(json.dumps(rec) + "\n")
+ if mode == "version":
+     time.sleep(plan.get("version_sleep", 0))
+     print(plan.get("version", "8.30.1"))
+     sys.exit(0)
++if mode == "dir":
++    # 資料夾模式(補掃改到的檔):劇本在 plan["dir"];命中的 File 寫成資料夾裡的相對路徑,這裡換成工具真的會印的「來源加路徑」
++    dp = plan.get("dir") or {}
++    time.sleep(dp.get("sleep", 0))
++    for ln in dp.get("stderr", ["12:07PM INF scanned ~64 bytes (64 bytes) in 3.1ms", "12:07PM INF no leaks found"]):
++        sys.stderr.write(ln + "\n")
++    found = []
++    for h in dp.get("hits", []):
++        for d in sorted(os.listdir(src)):
++            if os.path.isfile(os.path.join(src, d, h["File"])):
++                found.append(dict(h, File=os.path.join(src, d, h["File"])))
++    if found and rep:
++        with open(rep, "w", encoding="utf-8") as fh:
++            fh.write(json.dumps(found))
++    rc = dp.get("rc", "HIT" if found else 0)
++    sys.exit(int(val("--exit-code")) if rc == "HIT" else rc)
+ time.sleep(plan.get("sleep", 0))
+ for ln in plan.get("stderr", []):
+     sys.stderr.write(ln + "\n")
+ body = plan.get("report")
+ if body is not None and rep:
+     with open(rep, "w", encoding="utf-8") as fh:
+         fh.write(body if isinstance(body, str) else json.dumps(body))
+ rc = plan.get("rc", 0)
+ sys.exit(int(val("--exit-code")) if rc == "HIT" else rc)
+ '''
+@@ -184362,20 +184382,28 @@ def t_secret_scan_waive_by_fingerprint():
+ def t_secret_scan_bad_tip_is_not_scanned():
+     """[S3] 專案開了秘密掃描,被推的是指到檔案物件的 tag、或被推的提交編號本機不存在 → 沒掃、離開碼 1、工具一次都沒被叫,
+     輸出沒有「乾淨」「沒有洩漏」。預期值表 S3 兩列。應抓到的錯:解不出提交時當成沒有要掃的、放行。"""
+     root, helper = _ss_repo("block"), _ss_helper()      # block 在主線候選那一版
+     _ss_commit(root, {"a.txt": "x\n"}, "x")
+     blob = _nh_git(root, "rev-parse", "HEAD:a.txt").stdout.strip()
+     _nh_git(root, "tag", "blobtag", blob)
+     rc, out = _ss_run(root, "--diff", f"{'0' * 40}..{blob}", "--push-remote", "origin", "--pushed-ref", "refs/tags/blobtag", helper=helper)
+     check("S3 推一個指到檔案物件的 tag → 沒掃、離開碼 1", rc == 1 and "沒掃" in out, f"rc={rc} {out[-400:]}")
+     check("S3 工具一次都沒被叫、輸出沒有乾淨與沒有洩漏", _ss_calls(helper, None) == [] and "乾淨" not in out and "沒有洩漏" not in out, out[-400:])
++    check("S3 訊息講明標籤指到的不是提交(是檔案物件)、出路有改推指到提交的標籤", "不是提交" in out and "是檔案物件" in out
++          and "改推指到提交的標籤" in out, out[-600:])
++    tree = _nh_git(root, "rev-parse", "HEAD^{tree}").stdout.strip()
++    _nh_git(root, "tag", "-a", "treetag", "-m", "t", tree)
++    tag_obj = _ss_sha(root, "treetag")
++    rc, out = _ss_run(root, "--diff", f"{'0' * 40}..{tag_obj}", "--push-remote", "origin", "--pushed-ref", "refs/tags/treetag", helper=helper)
++    check("S3 推一個指到樹的附註 tag → 沒掃、離開碼 1、工具沒被叫、訊息講是樹、出路有改推指到提交的標籤", rc == 1 and "沒掃" in out
++          and _ss_calls(helper, None) == [] and "是樹" in out and "改推指到提交的標籤" in out, f"rc={rc} {out[-600:]}")
+     root, helper = _ss_repo(None), _ss_helper()
+     old = _ss_commit(root, {"a.txt": "x\n"}, "cfg", cfg="block")     # block 在遠端舊值那一版
+     _nh_git(root, "push", "-q", "origin", "feat")
+     rc, out = _ss_run(root, "--diff", f"{old}..{'d' * 40}", "--push-remote", "origin", "--pushed-ref", "refs/heads/feat", helper=helper)
+     check("S3 被推的提交編號本機不存在 → 沒掃、離開碼 1、工具沒被叫", rc == 1 and "沒掃" in out and _ss_calls(helper, None) == []
+           and "乾淨" not in out, f"rc={rc} {out[-400:]}")
+ 
+ 
+ def t_secret_scan_zero_scanned_is_not_scanned():
+     """[S4] 要掃的提交有內容,工具離開碼 0 卻說掃的筆數比 lumos 數的少、讀不到筆數、或輸出有帶時間開頭的錯誤行(小時一位數與兩位數、
+@@ -185086,21 +185114,22 @@ def t_secret_scan_log_opts_pinned():
+     _ss_commit(root, {"a.txt": "one\n"}, "one")
+     tip = _ss_commit(root, {"b.txt": "two\n"}, "two")
+     _ss_plan(helper, scanned=2)
+     rc, _out = _ss_run(root, *_ss_push(root), helper=helper)
+     calls = _ss_calls(helper)
+     lo = _ss_arg(calls[0], "--log-opts") if calls else None
+     check("★前置★ S54 工具被叫了一次、有 --log-opts", rc == 0 and len(calls) == 1 and bool(lo), f"rc={rc} {calls and calls[0]['argv']}")
+     lo = lo or ""
+     check("S54 --log-opts 以釘死的 14 個參數開頭(逐字)", lo.startswith(_SS_PINS), lo[:300])
+     check("S54 整個值沒有連續兩個空白", bool(lo) and "  " not in lo, lo)
+-    check("S54 被推的那一筆的編號出現在 14 個參數之後、帶這個遠端的排除", tip in lo[len(_SS_PINS):] and "--not" in lo and "--remotes=origin" in lo, lo)
++    check("S54 被推的那一筆的編號出現在 14 個參數之後、帶這個遠端的排除(遠端追蹤分支逐一列出、不用 --remotes 樣式)", tip in lo[len(_SS_PINS):]
++          and "--not" in lo and "--remotes" not in lo and _ss_sha(root, "refs/remotes/origin/main") in lo.split(" --not ", 1)[-1], lo)
+     argv = calls[0]["argv"] if calls else []
+     check("S54 其餘固定參數:git 子指令、--no-banner、--no-color、--redact、專屬離開碼 7",
+           argv[:1] == ["git"] and all(x in argv for x in ("--no-banner", "--no-color", "--redact")) and _ss_arg(calls[0], "--exit-code") == "7"
+           if calls else False, str(argv))
+ 
+ 
+ _SS_GITCFG_ALL = (("color.ui", "always"), ("color.diff", "always"), ("format.pretty", "oneline"), ("log.date", "relative"),
+                   ("log.abbrevCommit", "true"), ("diff.noprefix", "true"), ("log.showRoot", "false"), ("diff.renames", "false"),
+                   ("diff.orderFile", "/nonexistent/lumos-ss-order-file"), ("i18n.logOutputEncoding", "UTF-16"))
+ 
+@@ -185272,21 +185301,24 @@ def t_secret_scan_gitcfg_submodule():
+         _nh_git(root, "merge", "-q", "side2", "-m", "x")
+         (root / "c.txt").write_text("resolved by hand\n", encoding="utf-8")
+         _nh_git(root, "add", "c.txt")
+         m2 = _nh_git(root, "commit", "-qm", "merge with hand resolution", "--no-verify")
+         _nh_git(root, "config", key, val)
+         n_all = _nh_git(root, "rev-list", "--count", "HEAD", "--not", "origin/main").stdout.strip()
+         n_merge = _nh_git(root, "rev-list", "--count", "--merges", "HEAD", "--not", "origin/main").stdout.strip()
+         check(f"★前置★ S66 {key}:8 筆提交、其中 2 筆是合併", m1.returncode == 0 and m2.returncode == 0 and (n_all, n_merge) == ("8", "2"),
+               f"{n_all} {n_merge} {m1.stderr} {m2.stderr}")
+         rc, out = _ss_run(root, *_ss_push(root), real=True)
+-        check(f"S66 {key}={val} → 不判沒掃(乾淨、離開碼 0)", rc == 0 and "沒掃" not in out and "秘密掃描:乾淨" in out, f"rc={rc} {out[-500:]}")
++        ml = _ss_merge_line(out)
++        rest = "\n".join(ln for ln in out.splitlines() if ln not in ml)
++        check(f"S66 {key}={val} → 不判沒掃(乾淨、離開碼 0;只有講 2 筆合併提交的那一行提到沒掃)",
++              rc == 0 and "沒掃" not in rest and "秘密掃描:乾淨" in out and len(ml) == 1 and "2 筆合併提交" in ml[0], f"rc={rc} {out[-500:]}")
+         check(f"S66 {key}={val}:lumos 數的與工具說的都是 6", _ss_content_n(out) == (6, 6), out[-400:])
+ 
+ 
+ def t_secret_scan_gitcfg_textconv():
+     """[S67] 版本庫設定替 *.env 掛一個把內容全換成固定字的文字轉換過濾器 → 照樣報出那類檔裡的字串(1 筆)。
+     應抓到的錯:沒釘 --no-textconv(工具看到的是換過的內容、0 命中)。"""
+     if not _ss_real():
+         raise _SrcOnly(_SS_NO_REAL)
+     root = _ss_repo("block")
+     (root / ".git" / "info").mkdir(exist_ok=True)
+@@ -185895,34 +185927,42 @@ def t_secret_scan_push_state_shared():
+     # 遠端參數是網址(沒有追蹤分支可比)時,前面掃完的頂端照樣排除
+     root, t1, sd = repo(10)
+     st, url = sd / "ss-state.json", str(_ss_bare())
+     _ss_plan(helper, scanned=4)
+     rc1, out1 = _ss_run(root, *_ss_push(root, ref="refs/heads/t1", tip="t1", remote=url, state=st), helper=helper)
+     _ss_plan(helper, scanned=1)
+     rc, out = _ss_run(root, *_ss_push(root, ref="refs/heads/t2", tip="t2", remote=url, state=st), helper=helper)
+     check("S74 遠端參數是網址:第一個 ref 掃整段 4 筆、第二個只掃多出來的 1 筆", rc1 == 0 and _ss_n(out1) == 4 and "整段歷史" in out1
+           and rc == 0 and _ss_n(out) == 1, f"{_ss_n(out1)} {_ss_n(out)} {out[-300:]}")
+ 
+-    # 用掉的秒數是幾次累加起來的:三個 ref,前兩個各讓工具睡 1.5 秒,第三個能用的不超過 6 減 3
+-    root, t1, sd = repo(6)
++    # 用掉的秒數是幾次累加起來的:兩個 ref 各讓工具睡 1.5 秒 → 狀態檔記的至少 3 秒、不超過兩次實際花的時間(只比狀態檔,不靠這台機器夠不夠快)
++    import json as _j
++    root, t1, sd = repo(600)
+     st = sd / "ss-state.json"
+-    _ss_commit(root, {"third.txt": "3\n"}, "third")
+-    _nh_git(root, "branch", "t3")
+     _ss_plan(helper, scanned=4, sleep=1.5)
++    t0 = _t.monotonic()
+     rc1, _o = _ss_run(root, *_ss_push(root, ref="refs/heads/t1", tip="t1", state=st), helper=helper)
+     _ss_plan(helper, scanned=1, sleep=1.5)
+     rc2, _o = _ss_run(root, *_ss_push(root, ref="refs/heads/t2", tip="t2", state=st), helper=helper)
+-    _ss_plan(helper, scanned=1, sleep=30)
+-    rc, out = _ss_run(root, *_ss_push(root, ref="refs/heads/t3", tip="t3", state=st), helper=helper)
++    wall = _t.monotonic() - t0
++    used = (_j.loads(st.read_text(encoding="utf-8")) if st.is_file() else {}).get("used") or 0
++    check("S74 兩個 ref 各讓工具睡 1.5 秒 → 狀態檔記的已用秒數至少 3、不超過兩次實際花的時間", rc1 == 0 and rc2 == 0 and 3.0 <= used <= wall,
++          f"{rc1} {rc2} used={used} wall={wall:.1f}")
++    # 能用的時間是總上限減掉狀態檔記的已用秒數:已用 4 秒、上限 6 → 這一個 ref 的上限是 2 秒(直接寫狀態檔,不靠前面的 ref 花多久)
++    root, t1, sd = repo(6)
++    st = sd / "ss-state.json"
++    st.write_text(_j.dumps({"tips": [], "used": 4.0, "timed_out": False}), encoding="utf-8")
++    _ss_plan(helper, scanned=4, sleep=30)
++    rc, out = _ss_run(root, *_ss_push(root, ref="refs/heads/t1", tip="t1", state=st), helper=helper)
+     lim = re.search(r"上限 (\d+(?:\.\d+)?) 秒", out)
+-    check("S74 第三個 ref 能用的時間不超過 3 秒(總上限 6 減掉前兩次各 1.5 秒多)", rc1 == 0 and rc2 == 0 and rc == 1 and lim is not None
+-          and 0 < float(lim.group(1)) <= 3.0, f"{rc1} {rc2} {rc} {lim and lim.group(1)} {out[:300]}")
++    check("S74 已用 4 秒、總上限 6 → 這一個 ref 逾時、訊息印的上限是 2 秒", rc == 1 and "逾時" in out and lim is not None and lim.group(1) == "2",
++          f"{rc} {lim and lim.group(1)} {out[:300]}")
+ 
+     # 前一個 ref 逾時過 → 後面的 ref 就算自己那一版的上限還很寬也不掃(逾時過這件事要傳下去,不是只比秒數)
+     root, t1, sd = repo(1)
+     st = sd / "ss-state.json"
+     _ss_commit(root, {"wide.txt": "w\n"}, "wide budget", cfg={"secret_scan": {"gate": "block", "budget_sec": 100}})
+     _nh_git(root, "branch", "t3")
+     _ss_plan(helper, scanned=4, sleep=30)
+     rc1, out1 = _ss_run(root, *_ss_push(root, ref="refs/heads/t1", tip="t1", state=st), helper=helper)
+     _ss_plan(helper, scanned=2)
+     rc, out = _ss_run(root, *_ss_push(root, ref="refs/heads/t3", tip="t3", state=st), helper=helper)
+@@ -186082,21 +186122,22 @@ def t_secret_scan_push_excludes_remote_commits():
+         _nh_git(r, "checkout", "-q", "feat")
+         _ss_commit(r, {"mine.txt": "mine\n"}, "mine")
+         m = _nh_git(r, "merge", "-q", "--no-ff", "other", "-m", "merge other")
+         assert m.returncode == 0, m.stderr
+         return r, c
+     root, c = repo(True)
+     _ss_plan(helper, scanned=1)
+     rc, out = _ss_run(root, *_ss_push(root), helper=helper)
+     lo = _ss_arg((_ss_calls(helper) or [{"argv": []}])[0], "--log-opts") or ""
+     check("S19 別人的分支已在這個遠端 → 不擋、要掃 2 筆(自己那一筆與合併)、訊息有排除了幾筆",
+-          rc == 0 and _ss_n(out) == 2 and (_ss_excluded(out) or 0) >= 1 and "--remotes=origin" in lo, f"rc={rc} {out[-400:]}")
++          rc == 0 and _ss_n(out) == 2 and (_ss_excluded(out) or 0) >= 1 and "--remotes" not in lo
++          and _ss_sha(root, "refs/remotes/origin/other") in lo.split(" --not ", 1)[-1], f"rc={rc} {lo} {out[-400:]}")
+     if _ss_real():
+         rc, out = _ss_run(root, *_ss_push(root), real=True)
+         check("S19 真 gitleaks:已在這個遠端的那一把不報、乾淨", rc == 0 and "秘密掃描:乾淨" in out, f"rc={rc} {out[-400:]}")
+     root, c = repo(False)
+     _ss_plan(helper, scanned=2, hits=[_ss_hit(c, "other.env", 1)])
+     rc, out = _ss_run(root, *_ss_push(root), helper=helper)
+     check("S19 那個分支只在本機 → 要掃 3 筆(含別人那一筆)、擋", rc == 1 and _ss_n(out) == 3 and "命中" in out, f"rc={rc} {out[:400]}")
+     if _ss_real():
+         rc, out = _ss_run(root, *_ss_push(root), real=True)
+         check("S19 真 gitleaks:只在本機的那一把報出來、擋", rc == 1 and any("other.env" in ln for ln in _ss_hit_lines(out)), f"rc={rc} {out[-400:]}")
+@@ -186104,21 +186145,22 @@ def t_secret_scan_push_excludes_remote_commits():
+     c = _ss_leak(root, "main.env")[0]
+     _nh_git(root, "push", "-q", "origin", "main")
+     _nh_git(root, "checkout", "-q", "-b", "feat")
+     _ss_commit(root, {"mine.txt": "mine\n"}, "mine")
+     _nh_git(root, "remote", "add", "mirror", str(_ss_bare()))
+     total = int(_nh_git(root, "rev-list", "--count", "HEAD").stdout.strip())
+     _ss_plan(helper, scanned=total, hits=[_ss_hit(c, "main.env", 1)])
+     rc, out = _ss_run(root, *_ss_push(root, remote="mirror"), helper=helper)
+     lo = _ss_arg((_ss_calls(helper) or [{"argv": []}])[0], "--log-opts") or ""
+     check("S19 新分支第一次推去另一個空的遠端 mirror → 整段都掃(3 筆)、擋、只排除 mirror 的追蹤分支",
+-          rc == 1 and _ss_n(out) == total == 3 and "--remotes=mirror" in lo and "--remotes=origin" not in lo, f"rc={rc} {lo} {out[:300]}")
++          rc == 1 and _ss_n(out) == total == 3 and "--remotes" not in lo and _ss_sha(root, "refs/remotes/origin/main") not in lo,
++          f"rc={rc} {lo} {out[:300]}")
+     if _ss_real():
+         rc, out = _ss_run(root, *_ss_push(root, remote="mirror"), real=True)
+         check("S19 真 gitleaks:主線歷史裡那一把報出來、擋", rc == 1 and any("main.env" in ln for ln in _ss_hit_lines(out)), f"rc={rc} {out[-400:]}")
+     else:
+         print(f"  ⚠ {_SS_NO_REAL}")
+ 
+ 
+ _SS_PPC_REG = '# 新版的樣子:原始碼裡有 add_parser("secret-scan" 這個字樣(掛鉤讀檔找它判這台機器的 lumos 有沒有這支指令)\n'
+ 
+ 
+@@ -186235,20 +186277,27 @@ def t_prepush_secret_scan_old_lumos():
+     check("S42 舊 lumos:假 lumos 沒有收到 secret-scan", _ss_ppc_calls(lines) == [], str(lines))
+     note = [ln for ln in out.splitlines() if "沒有 secret-scan" in ln]
+     check("S42 被推那一版有 secret_scan 字樣 → 印一行含「沒有 secret-scan」與「這次沒掃秘密」", len(note) == 1 and "這次沒掃秘密" in note[0], out[-400:])
+     check("S42 那一行不叫人跑 lumos update", bool(note) and "lumos update" not in note[0], str(note))
+     _ppc_cleanup(root)
+     root, base, head = _ss_ppc_repo(reg=False)
+     rc, lines, out = _ppc_run(root, f"refs/heads/main {head} refs/heads/main {base}\n", FAKE_NEW="1")
+     check("S42 被推那一版沒有設定檔 → 輸出沒有「秘密掃描」「secret-scan」字樣、也沒叫",
+           "秘密掃描" not in out and "secret-scan" not in out and _ss_ppc_calls(lines) == [], out[-400:])
+     _ppc_cleanup(root)
++    root, base, head = _ss_ppc_repo(reg=False, cfg='{"other_gate": {"gate": "block"}}\n')
++    rc, lines, out = _ppc_run(root, f"refs/heads/main {head} refs/heads/main {base}\n", FAKE_NEW="1")
++    check("★前置★ S42 被推那一版有 .lumos/config.json(但沒有 secret_scan 鍵)", _nh_git(root, "cat-file", "-e", f"{head}:.lumos/config.json").returncode == 0,
++          head)
++    check("S42 有設定檔但沒有 secret_scan 鍵 → 輸出沒有「秘密掃描」「secret-scan」字樣、也沒叫",
++          "秘密掃描" not in out and "secret-scan" not in out and _ss_ppc_calls(lines) == [], out[-400:])
++    _ppc_cleanup(root)
+     root, base, head = _ss_ppc_repo(reg=True, cfg='{"secret_scan": {"gate": "block"}}\n')
+     rc, lines, out = _ppc_run(root, f"refs/heads/main {head} refs/heads/main {base}\n", FAKE_NEW="1")
+     check("S42 ★對照★ 有註冊字樣的 lumos → 照叫、不印那一行提醒", len(_ss_ppc_calls(lines)) == 1 and "沒有 secret-scan" not in out, out[-300:])
+     _ppc_cleanup(root)
+ 
+ 
+ def t_prepush_secret_scan_shares_state():
+     """[S84] 掛鉤一次推兩個 ref → 兩次呼叫秘密掃描帶同一支狀態檔,那支檔在掛鉤自己的暫存資料夾裡、推送結束後已經不在。預期值表 S84。
+     應抓到的錯:每個 ref 各給一支(時間上限變成每個 ref 各算)、狀態檔放在專案裡或固定路徑(留到下一次推送、被別的推送讀到)。"""
+     import os as _os
+@@ -186432,20 +186481,600 @@ def t_lint_waive_ack_all_skips_secret():
+     check("S78 逐筆 --ack 一筆 secret: → 那一筆標成看過、另一筆沒動", rc == 0 and recs[s1].get("acked") is True and recs[s2].get("acked") is not True,
+           f"rc={rc} {out} {recs}")
+     check("S78 逐筆標時終端的問句含「秘密掃描」", "秘密掃描" in shown, shown[-200:])
+     _ss_wf_write(root, [(s1, "ai"), (s2, "ai")])
+     rc, out, shown = _ss_lw_pty(root, b"y\n", "--ack", "--all")
+     recs = _ss_wf_recs(root)
+     check("S78 只剩 secret: 條目時 --ack --all 一筆都不標、照樣講還有 2 筆", all(recs[k].get("acked") is not True for k in (s1, s2))
+           and any("2 筆" in ln and "--ack" in ln for ln in out.splitlines()), f"rc={rc} {out}")
+ 
+ 
++def _ss_merge_repo(push_mine):
++    """main 上 conf.txt 已在遠端;side 分支改它、也推上去;feat 也改同一支檔,合併 side 時衝突,解衝突時把一把假權杖寫進去 →
++    (root, 那把假權杖, 前置成立嗎)。push_mine:feat 合併前那一筆先推上去(這次只剩合併提交要推)。"""
++    root = _ss_repo("block", branch=None)
++    _ss_commit(root, {"conf.txt": "a = 1\n"}, "conf")
++    _nh_git(root, "push", "-q", "origin", "main")
++    _nh_git(root, "checkout", "-q", "-b", "side")
++    _ss_commit(root, {"conf.txt": "a = 2\n"}, "side")
++    _nh_git(root, "push", "-q", "origin", "side")
++    _nh_git(root, "checkout", "-q", "-b", "feat", "main")
++    _ss_commit(root, {"conf.txt": "a = 3\n"}, "mine")
++    if push_mine:
++        _nh_git(root, "push", "-q", "origin", "feat")
++    conflict = _nh_git(root, "merge", "-q", "side", "-m", "m").returncode != 0
++    tok = _ss_tok()
++    (root / "conf.txt").write_text(f'k = "{tok}"\n', encoding="utf-8")
++    _nh_git(root, "add", "conf.txt")
++    done = _nh_git(root, "commit", "-qm", "merge side", "--no-verify").returncode == 0
++    merges = _nh_git(root, "rev-list", "--count", "--merges", "HEAD", "--not", "--remotes=origin").stdout.strip()
++    return root, tok, conflict and done and merges == "1"
++
++
++def _ss_merge_line(out):
++    return [ln for ln in out.splitlines() if "合併提交" in ln and "沒掃" in ln]
++
++
++def t_secret_scan_merge_commits_said():
++    """[S95] 只有合併提交要推(解衝突時寫進一把假權杖)→ 不說「沒有要掃的」、不叫工具、離開碼 0,有一行講「1 筆合併提交」解衝突寫進去的內容沒掃;
++    合併跟一般提交一起推 → 照判乾淨、多印同一行;沒有合併 → 沒有那一行。預期值表 S95 三列。
++    應抓到的錯:畫面說「沒有要掃的」或只說「乾淨」,合併帶進的秘密照樣上遠端(代碼審 r1 q1、s2)。"""
++    helper = _ss_helper()
++    root, _tok, ok = _ss_merge_repo(True)
++    _ss_plan(helper, scanned=0)
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    ml = _ss_merge_line(out)
++    check("★前置★ S95 合併時衝突、解衝突寫進假權杖、這次只剩合併那一筆", ok and _ss_n(out) == 1, f"{ok} {out[-300:]}")
++    check("S95 只有合併提交 → 不說「沒有要掃的」、離開碼 0、不叫工具", rc == 0 and "沒有要掃的" not in out and _ss_calls(helper, None) == [],
++          f"rc={rc} {out[-400:]}")
++    check("S95 只有合併提交 → 有一行講「1 筆合併提交」沒掃", len(ml) == 1 and "1 筆合併提交" in ml[0], out[-400:])
++    ev = [e for _b, e in _ss_gov(root, "passed", "local")]
++    check("S95 只有合併提交 → 本機帳一筆 passed、記了合併筆數", len(ev) == 1 and ev[0].get("merges") == 1, str(ev))
++    root, _tok, ok = _ss_merge_repo(False)
++    _ss_plan(helper, scanned=1)
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    ml = _ss_merge_line(out)
++    check("★前置★ S95 合併前那一筆沒推:要推 2 筆", ok and _ss_n(out) == 2, f"{ok} {out[-300:]}")
++    check("S95 合併跟一般提交一起推 → 乾淨、多一行講「1 筆合併提交」沒掃", rc == 0 and "秘密掃描:乾淨" in out and len(ml) == 1
++          and "1 筆合併提交" in ml[0], f"rc={rc} {out[-400:]}")
++    root = _ss_repo("block")
++    _ss_commit(root, {"a.txt": "1\n"}, "plain")
++    _ss_plan(helper, scanned=1)
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S95 ★對照★ 沒有合併 → 乾淨、沒有講合併的那一行", rc == 0 and "秘密掃描:乾淨" in out and _ss_merge_line(out) == [], out[-300:])
++    if _ss_real():
++        for push_mine in (True, False):
++            root, _tok, ok = _ss_merge_repo(push_mine)
++            rc, out = _ss_run(root, *_ss_push(root), real=True)
++            check(f"S95 真 gitleaks({'只有合併' if push_mine else '合併加一般提交'})→ 離開碼 0、有講合併沒掃的那一行、沒有「沒有要掃的」",
++                  ok and rc == 0 and len(_ss_merge_line(out)) == 1 and "沒有要掃的" not in out, f"rc={rc} {out[-400:]}")
++    else:
++        print(f"  ⚠ {_SS_NO_REAL}")
++
++
++def t_secret_scan_nul_file_reminder():
++    """[S96] 要掃的提交加了含 NUL 位元組的檔(二進位檔、不帶記號的 UTF-16)→ 多印一行提醒列出那幾支檔,判定與離開碼不變、不多記帳;帶記號的 UTF-16
++    只在 UTF-16 那一行;一般文字檔不列。預期值表 S96 兩列。應抓到的錯:lumos 已經讀進內容、看得出裡面有 NUL,畫面卻只說乾淨(代碼審 r1 q3)。"""
++    root, helper = _ss_repo("block"), _ss_helper()
++    tok = _ss_tok()
++    _ss_commit(root, {"blob.bin": b"\0\0" + f'k = "{tok}"\n'.encode() + b"\0", "u16.txt": b"\xff\xfe" + "k".encode("utf-16-le"),
++                      "nobom.txt": 'k = "x"\n'.encode("utf-16-le"), "a.py": "x = 1\n"}, "bin")
++    _ss_plan(helper, scanned=1)
++    before = _ss_book_size(root)
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    nl = [ln for ln in out.splitlines() if "NUL" in ln]
++    check("S96 離開碼 0、照樣判乾淨", rc == 0 and "秘密掃描:乾淨" in out, f"rc={rc} {out[-400:]}")
++    check("S96 有一行含 NUL、列出 blob.bin 與 nobom.txt、不列 u16.txt 與 a.py", len(nl) == 1 and "blob.bin" in nl[0] and "nobom.txt" in nl[0]
++          and "u16.txt" not in nl[0] and "a.py" not in nl[0], str(nl))
++    check("S96 兩本治理帳沒有因這一行多記", _ss_book_size(root) == before and len(_ss_gov(root)) == 1, str(_ss_gov(root)))
++    root = _ss_repo("block")
++    _ss_commit(root, {"a.py": "x = 1\n"}, "text")
++    _ss_plan(helper, scanned=1)
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S96 ★對照★ 只有一般文字檔 → 沒有 NUL 那一行", rc == 0 and "NUL" not in out, out[-300:])
++    if _ss_real():
++        root = _ss_repo("block")
++        _ss_commit(root, {"blob.bin": b"\0\0" + f'k = "{_ss_tok()}"\n'.encode() + b"\0"}, "bin")
++        rc, out = _ss_run(root, *_ss_push(root), real=True)
++        nl = [ln for ln in out.splitlines() if "NUL" in ln]
++        check("S96 真 gitleaks:含 NUL 的檔裡的假權杖沒報、離開碼 0,有一行 NUL 提醒列出 blob.bin", rc == 0 and len(nl) == 1 and "blob.bin" in nl[0],
++              f"rc={rc} {out[-400:]}")
++    else:
++        print(f"  ⚠ {_SS_NO_REAL}")
++
++
++def _ss_pem(n=20, end=True, nl=True):
++    """一把亂數的假私鑰:BEGIN 行、n 行 64 字的亂數、END 行(end=False 不寫)、檔尾換行(nl=False 不寫)。"""
++    import base64
++    import os as _os
++    body = base64.b64encode(_os.urandom(48 * n)).decode()
++    rows = ["-----BEGIN RSA PRIVATE KEY-----"] + [body[i:i + 64] for i in range(0, len(body), 64)] + (["-----END RSA PRIVATE KEY-----"] if end else [])
++    return "\n".join(rows) + ("\n" if nl else "")
++
++
++def t_secret_scan_multiline_body_swapped():
++    """[S97] 檔裡原本有 BEGIN/END 兩行、這次只把中間換成一把私鑰(頭尾兩行沒動)→ 補掃改到的檔、報出那一筆並擋;只改了私鑰範圍外的一行 → 不重報那把
++    沒動的私鑰;提交模式已經報過的同一筆不重複;補掃工具出錯 → 沒掃;只新增檔(沒有改到的檔)→ 不補掃。預期值表 S97 五列。
++    應抓到的錯:工具的提交模式只看新增的行、多行規則看不到沒改的頭尾行,原地換掉私鑰本體時回乾淨(代碼審 r1 s1)。"""
++    helper = _ss_helper()
++    root = _ss_repo("block")
++    _ss_commit(root, {"id_rsa": "-----BEGIN RSA PRIVATE KEY-----\nPLACEHOLDER\n-----END RSA PRIVATE KEY-----\n"}, "placeholder")
++    _nh_git(root, "push", "-q", "origin", "feat")
++    key = _ss_pem(20)
++    c = _ss_commit(root, {"id_rsa": key}, "swap body")
++    n_lines = key.count("\n")
++    _ss_plan(helper, scanned=1, dir={"hits": [_ss_hit(c, "id_rsa", 1, n_lines, rule="private-key")]})
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    dc = _ss_calls(helper, "dir")
++    hl = _ss_hit_lines(out)
++    check("★前置★ S97 提交模式那一次沒有命中、補掃被叫了一次、交給它的只有 id_rsa", len(_ss_calls(helper)) == 1 and len(dc) == 1
++          and [f.split("/", 1)[1] for f in dc[0].get("files", [])] == ["id_rsa"], str(dc and dc[0].get("files")))
++    check("S97 只換私鑰本體 → 擋、報 id_rsa 第 1 到最後一行 [private-key]、有指紋", rc == 1 and len(hl) == 1 and "id_rsa" in hl[0]
++          and f"第 1 到 {n_lines} 行" in hl[0] and "private-key" in hl[0] and len(_ss_fps(out)) == 1, f"rc={rc} {out[-500:]}")
++    argv = dc[0]["argv"] if dc else []
++    check("S97 補掃的叫法:dir 子指令、--redact、--ignore-gitleaks-allow、-i 在暫存資料夾、專屬離開碼 7、沒有 -c、來源不在專案裡",
++          argv[:1] == ["dir"] and "--redact" in argv and "--ignore-gitleaks-allow" in argv and "-c" not in argv and _ss_arg(dc[0], "--exit-code") == "7"
++          and str(root) not in (_ss_arg(dc[0], "-i") or str(root)) and str(root) not in dc[0].get("src", str(root)), str(argv))
++    # 只改私鑰範圍外的一行:補掃照樣報那把沒動的私鑰,但它不碰這次新增的行 → 不算
++    root = _ss_repo("block")
++    _ss_commit(root, {"both.txt": "x = 1\n" + key}, "key already there")
++    _nh_git(root, "push", "-q", "origin", "feat")
++    c = _ss_commit(root, {"both.txt": "x = 2\n" + key}, "edit line 1")
++    _ss_plan(helper, scanned=1, dir={"hits": [_ss_hit(c, "both.txt", 2, n_lines + 1, rule="private-key")]})
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S97 只改私鑰範圍外的第 1 行 → 補掃報的那把沒動的不算、乾淨", rc == 0 and "秘密掃描:乾淨" in out and len(_ss_calls(helper, "dir")) == 1,
++          f"rc={rc} {out[-400:]}")
++    # 提交模式已經報了同一筆:補掃不重複
++    root = _ss_repo("block")
++    _ss_commit(root, {"k.pem": "x\n"}, "file")
++    _nh_git(root, "push", "-q", "origin", "feat")
++    c = _ss_commit(root, {"k.pem": key}, "whole key")
++    _ss_plan(helper, scanned=1, hits=[_ss_hit(c, "k.pem", 1, n_lines, rule="private-key")],
++             dir={"hits": [_ss_hit(c, "k.pem", 1, n_lines, rule="private-key")]})
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S97 提交模式與補掃報同一筆 → 只列一筆", rc == 1 and len(_ss_hit_lines(out)) == 1 and "有 1 筆命中" in out, f"rc={rc} {out[-400:]}")
++    _ss_plan(helper, scanned=1, hits=[_ss_hit(c, "k.pem", 2, n_lines, rule="private-key")],
++             dir={"hits": [_ss_hit(c, "k.pem", 1, n_lines, rule="private-key")]})
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S97 提交模式報第 2 到最後一行、補掃報第 1 到最後一行(範圍重疊、指紋不同)→ 只列提交模式那一筆",
++          rc == 1 and len(_ss_hit_lines(out)) == 1 and f"第 2 到 {n_lines} 行" in _ss_hit_lines(out)[0], f"rc={rc} {out[-400:]}")
++    # 補掃工具的輸出有錯誤行(離開碼照樣 0)→ 沒掃
++    _ss_plan(helper, scanned=1, dir={"rc": 0, "stderr": ["9:05AM ERR boom"]})
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S97 補掃的輸出有錯誤行、離開碼 0 → 沒掃、離開碼 1、不說乾淨", rc == 1 and "沒掃" in out and "乾淨" not in out, f"rc={rc} {out[-400:]}")
++    _ss_plan(helper, scanned=1, dir={"rc": 2})
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S97 補掃以離開碼 2 結束、沒有錯誤行 → 沒掃、離開碼 1、不說乾淨", rc == 1 and "沒掃" in out and "乾淨" not in out, f"rc={rc} {out[-400:]}")
++    # 補掃工具出錯 → 沒掃
++    _ss_plan(helper, scanned=1, dir={"rc": 2, "stderr": ["12:07PM FTL boom"]})
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S97 補掃工具以離開碼 2 結束 → 沒掃、離開碼 1、不說乾淨", rc == 1 and "沒掃" in out and "乾淨" not in out, f"rc={rc} {out[-400:]}")
++    # 只新增檔 → 不補掃
++    root = _ss_repo("block")
++    _ss_commit(root, {"new.txt": "n\n"}, "add only")
++    _ss_plan(helper, scanned=1)
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S97 ★對照★ 只新增檔 → 乾淨、補掃沒被叫", rc == 0 and "秘密掃描:乾淨" in out and _ss_calls(helper, "dir") == [], f"rc={rc} {out[-300:]}")
++    if _ss_real():
++        root = _ss_repo("block")
++        _ss_commit(root, {"id_rsa": "-----BEGIN RSA PRIVATE KEY-----\nPLACEHOLDER\n-----END RSA PRIVATE KEY-----\n"}, "placeholder")
++        _nh_git(root, "push", "-q", "origin", "feat")
++        _ss_commit(root, {"id_rsa": _ss_pem(20)}, "swap body")
++        rc, out = _ss_run(root, *_ss_push(root), real=True)
++        hl = _ss_hit_lines(out)
++        check("S97 真 gitleaks:只換私鑰本體 → 擋、報 id_rsa [private-key]", rc == 1 and len(hl) == 1 and "id_rsa" in hl[0] and "private-key" in hl[0],
++              f"rc={rc} {out[-500:]}")
++        root = _ss_repo("block")
++        _ss_commit(root, {"both.txt": "x = 1\n" + key}, "key already there")
++        _nh_git(root, "push", "-q", "origin", "feat")
++        _ss_commit(root, {"both.txt": "x = 2\n" + key}, "edit line 1")
++        rc, out = _ss_run(root, *_ss_push(root), real=True)
++        check("S97 真 gitleaks:只改私鑰範圍外的一行 → 乾淨(沒動的那把不重報)", rc == 0 and "秘密掃描:乾淨" in out, f"rc={rc} {out[-400:]}")
++    else:
++        print(f"  ⚠ {_SS_NO_REAL}")
++
++
++def t_secret_scan_pem_single_line_extended():
++    """[S98] 工具把多行私鑰報成只有第 1 行(檔尾沒換行時實測如此)→ 指紋範圍延伸到對應的 END 行:同一路徑先後兩把不同的私鑰指紋不同、訊息寫到 END 那一行;
++    找不到 END → 取到檔尾(最後一行換掉指紋就變);不是 PEM 開頭的單行命中照舊只算那一行。預期值表 S98 三列。
++    應抓到的錯:只雜湊 BEGIN 那一行,兩把不同的鑰匙同一個指紋、放行假的就放過真的(代碼審 r1 b1)。"""
++    helper = _ss_helper()
++    root = _ss_repo("block")
++    ka_body, kb_body = _ss_pem(13, nl=False), _ss_pem(13, nl=False)
++    ka = _ss_commit(root, {"k.pem": ka_body}, "key a")
++    _ss_commit(root, rm=["k.pem"], msg="drop")
++    kb = _ss_commit(root, {"k.pem": kb_body}, "key b")
++    n = ka_body.count("\n") + 1
++    _ss_plan(helper, scanned=3, hits=[_ss_hit(ka, "k.pem", 1, rule="private-key"), _ss_hit(kb, "k.pem", 1, rule="private-key")])
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    hl = _ss_hit_lines(out)
++    check("S98 兩把檔尾沒換行的私鑰、工具都報第 1 行 → 兩個不同的指紋", rc == 1 and len(_ss_fps(out)) == 2, f"rc={rc} {_ss_fps(out)} {out[-300:]}")
++    check(f"S98 訊息寫成第 1 到 {n} 行", len(hl) == 2 and all(f"第 1 到 {n} 行" in ln for ln in hl), str(hl))
++    check("S98 命中清單後面講放行檔會進版控、秘密要先撤銷或換掉(代碼審 r1 s4)", "放行檔會提交進版控" in out and "撤銷或換掉" in out, out[-400:])
++    root = _ss_repo("block")
++    head = "-----BEGIN RSA PRIVATE KEY-----\n" + "".join(f"row{i}\n" for i in range(5))
++    c1 = _ss_commit(root, {"half.pem": head + "tail-one\n"}, "no end")
++    _ss_plan(helper, scanned=1, hits=[_ss_hit(c1, "half.pem", 1, rule="private-key")])
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    f1 = _ss_fps(out)
++    c2 = _ss_commit(root, {"half.pem": head + "tail-two\n"}, "no end 2")
++    _ss_plan(helper, scanned=2, hits=[_ss_hit(c2, "half.pem", 1, rule="private-key")])
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S98 找不到 END → 取到檔尾:只換最後一行,指紋就變", len(f1) == 1 and len(_ss_fps(out)) == 1 and f1 != _ss_fps(out)
++          and "第 1 到 7 行" in "\n".join(_ss_hit_lines(out)), f"{f1} {_ss_fps(out)} {_ss_hit_lines(out)}")
++    root = _ss_repo("block")
++    c = _ss_commit(root, {"a.env": f'k = "{_ss_tok()}"\nother\n'}, "one line")
++    _ss_plan(helper, scanned=1, hits=[_ss_hit(c, "a.env", 1)])
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S98 ★對照★ 不是 PEM 開頭的單行命中 → 照舊寫第 1 行", rc == 1 and "第 1 行" in "\n".join(_ss_hit_lines(out)), out[-300:])
++    root = _ss_repo("block")
++    one = "-----BEGIN RSA PRIVATE KEY----- abc -----END RSA PRIVATE KEY-----\nmid\n" + _ss_pem(5)
++    c = _ss_commit(root, {"one.pem": one}, "one-line key then a full key")
++    _ss_plan(helper, scanned=1, hits=[_ss_hit(c, "one.pem", 1, rule="private-key")])
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    hl = _ss_hit_lines(out)
++    check("S98 ★對照★ BEGIN 與 END 在同一行 → 不往下延伸到後面那把的 END,照舊寫第 1 行",
++          rc == 1 and len(hl) == 1 and "第 1 行" in hl[0] and "第 1 到" not in hl[0], str(hl))
++    if _ss_real():
++        root = _ss_repo("block")
++        _ss_commit(root, {"k.pem": _ss_pem(13, nl=False)}, "key a")
++        _ss_commit(root, rm=["k.pem"], msg="drop")
++        _ss_commit(root, {"k.pem": _ss_pem(13, nl=False)}, "key b")
++        rc, out = _ss_run(root, *_ss_push(root), real=True)
++        check("S98 真 gitleaks:兩把檔尾沒換行的私鑰 → 兩個不同的指紋", rc == 1 and len(_ss_fps(out)) == 2, f"rc={rc} {_ss_fps(out)} {out[-400:]}")
++    else:
++        print(f"  ⚠ {_SS_NO_REAL}")
++
++
++def t_secret_scan_remote_name_with_slash():
++    """[S99] 有兩個遠端 team/old 與 team,帶假權杖的分支只推上 team/old;推同一條分支去 team → 照樣要掃那一筆、擋,log 參數裡沒有 --remotes 樣式、
++    排除的是 team 自己的追蹤分支;推去 team/old → 沒有要掃的。預期值表 S99 兩列。
++    應抓到的錯:用 --remotes=team(git 當成 refs/remotes/team/* 樣式,吃到 team/old 底下的追蹤分支)把另一個遠端已有的當成已在 team(代碼審 r1 q2)。"""
++    helper = _ss_helper()
++    root = _ss_repo("block")
++    _nh_git(root, "remote", "add", "team/old", str(_ss_bare()))
++    _nh_git(root, "remote", "add", "team", str(_ss_bare()))
++    _nh_git(root, "push", "-q", "team", "main")
++    _nh_git(root, "fetch", "-q", "team")
++    c, _tok = _ss_leak(root, "leak.env")
++    _nh_git(root, "push", "-q", "team/old", "feat")
++    _nh_git(root, "fetch", "-q", "team/old")
++    pat = _nh_git(root, "rev-list", "--count", "HEAD", "--not", "--remotes=team").stdout.strip()
++    team_main = _ss_sha(root, "refs/remotes/team/main")
++    check("★前置★ S99 git 的 --remotes=team 把 team/old 的追蹤分支也算進去(數到 0 筆)", pat == "0"
++          and _ss_sha(root, "refs/remotes/team/old/feat") == c, pat)
++    _ss_plan(helper, scanned=1, hits=[_ss_hit(c, "leak.env", 1)])
++    rc, out = _ss_run(root, *_ss_push(root, remote="team"), helper=helper)
++    lo = _ss_arg((_ss_calls(helper) or [{"argv": []}])[0], "--log-opts") or ""
++    check("S99 推去 team → 要掃那 1 筆、擋、報 leak.env", rc == 1 and _ss_n(out) == 1 and any("leak.env" in ln for ln in _ss_hit_lines(out)),
++          f"rc={rc} {out[:400]}")
++    check("S99 log 參數沒有 --remotes 樣式、排除了 team 自己的追蹤分支", "--remotes" not in lo and " --not " in lo
++          and team_main in lo.split(" --not ", 1)[1] and c not in lo.split(" --not ", 1)[1], lo)
++    _ss_plan(helper, scanned=0)
++    rc, out = _ss_run(root, *_ss_push(root, remote="team/old"), helper=helper)
++    check("S99 ★對照★ 推去 team/old(那一筆已在)→ 沒有要掃的", rc == 0 and _ss_n(out) == 0 and "沒有要掃的" in out, f"rc={rc} {out[-300:]}")
++    if _ss_real():
++        rc, out = _ss_run(root, *_ss_push(root, remote="team"), real=True)
++        check("S99 真 gitleaks:推去 team → 擋、報 leak.env", rc == 1 and any("leak.env" in ln for ln in _ss_hit_lines(out)), f"rc={rc} {out[-400:]}")
++    else:
++        print(f"  ⚠ {_SS_NO_REAL}")
++
++
++def t_secret_scan_fingerprint_linear():
++    """[S100] 算指紋的工作量跟命中數成線性:每一筆命中的檔名只轉一次位元組、每一支檔只切一次行;算指紋的途中超過時間上限 → 沒掃(逾時)。
++    預期值表 S100 三列。應抓到的錯:每筆命中都從頭掃那筆提交的整份檔案清單、每筆命中都把整支檔重切一次(一筆提交四萬支檔要九十秒,
++    超過上限照算不停;代碼審 r1 r1)。"""
++    import time as _t
++    m = _load_lumos_module()
++    calls = {"enc": 0, "split": 0}
++
++    class _S(str):
++        def encode(self, *a, **k):
++            calls["enc"] += 1
++            return str.encode(self, *a, **k)
++
++    class _B(bytes):
++        def split(self, *a, **k):
++            calls["split"] += 1
++            return bytes.split(self, *a, **k)
++    n = 3000
++    commit = "c" * 40
++    files = {commit: [(f"f{i:05d}.txt".encode(), f"{i:040x}", b"100644", "0" * 40) for i in range(n)]}
++    hits = [{"rule": "r", "file": _S(f"f{i:05d}.txt"), "start": 1, "end": 1, "commit": commit} for i in range(n)]
++    big = _B(b"".join(b"k%d = x\n" % j for j in range(n)))
++    hits += [{"rule": "r", "file": _S("f00000.txt"), "start": j + 1, "end": j + 1, "commit": commit} for j in range(n)]
++    real = m._nodehome_cat_blobs_capped
++
++    def fake(_root, specs, *a, **k):
++        return [big if s == f"{0:040x}" else _B(b"k = x\n") for s in specs]
++    m._nodehome_cat_blobs_capped = fake
++    try:
++        blobs = m._ss_read_blobs("/nonexistent", hits, files, _t.monotonic() + 600)
++        m._ss_fingerprints(hits, blobs, _t.monotonic() + 600)
++    finally:
++        m._nodehome_cat_blobs_capped = real
++    check("S100 6000 筆命中、3000 支檔:檔名轉位元組的次數不超過命中數的兩倍", calls["enc"] <= 2 * len(hits), str(calls))
++    check("S100 切行的次數不超過被命中的檔數(3000 支)", calls["split"] <= n, str(calls))
++    check("S100 每一筆都有指紋", all(h.get("key") for h in hits), str([h for h in hits if not h.get("key")][:2]))
++    real_fp = m._ss_fp
++
++    def slow_fp(*a, **k):
++        _t.sleep(0.01)
++        return real_fp(*a, **k)
++    m._ss_fp = slow_fp
++    m._nodehome_cat_blobs_capped = fake
++    few = [dict(h) for h in hits[:300]]
++    try:
++        dl = _t.monotonic() + 0.5
++        blobs = m._ss_read_blobs("/nonexistent", few, files, dl)
++        try:
++            m._ss_fingerprints(few, blobs, dl)
++            got = None
++        except m._SsNotScanned as e:
++            got = e
++    finally:
++        m._ss_fp = real_fp
++        m._nodehome_cat_blobs_capped = real
++    check("S100 算指紋途中超過時間上限(300 筆各 10 毫秒、上限 0.5 秒)→ 沒掃、標成逾時", got is not None and got.timed_out, repr(got))
++
++
++def t_secret_scan_state_counts_tool_refs_only():
++    """[S101] 同一次推送裡沒東西要掃的 ref(指到遠端已有的提交)不吃共用的時間預算:連跑 12 個之後狀態檔的已用秒數還是 0;真的叫了工具的那一個才記。
++    預期值表 S101 兩列。應抓到的錯:每個 ref 的 git 查詢時間都記進去,推一百個已在遠端的 tag 就被擋(代碼審 r1 r2)。"""
++    import json as _j
++    root, helper = _ss_repo({"secret_scan": {"gate": "block", "budget_sec": 60}}), _ss_helper()
++    for i in range(12):
++        _nh_git(root, "tag", f"t{i}", "main")
++    sd = Path(tempfile.mkdtemp(prefix="gctl-ss-state-"))
++    st = sd / "st.json"
++    outs = []
++    for i in range(12):
++        rc, out = _ss_run(root, *_ss_push(root, ref=f"refs/tags/t{i}", tip="main", state=st), helper=helper)
++        outs.append((rc, out))
++    d = _j.loads(st.read_text(encoding="utf-8")) if st.is_file() else {}
++    check("★前置★ S101 12 個 ref 都是沒有要掃的", all(rc == 0 and "沒有要掃的" in out for rc, out in outs), str([o[-200:] for _r, o in outs[:1]]))
++    check("S101 沒叫工具的 12 個 ref 跑完 → 狀態檔的已用秒數是 0", d.get("used") == 0, str(d))
++    _ss_commit(root, {"a.txt": "a\n"}, "a")
++    _ss_plan(helper, scanned=1, sleep=1)
++    rc, out = _ss_run(root, *_ss_push(root, state=st), helper=helper)
++    d = _j.loads(st.read_text(encoding="utf-8")) if st.is_file() else {}
++    check("S101 ★對照★ 叫了工具的 ref(工具睡 1 秒)→ 已用秒數至少 1", rc == 0 and (d.get("used") or 0) >= 1, f"{d} {out[-300:]}")
++    check("S101 狀態檔旁邊沒有留下暫存檔", sorted(p.name for p in sd.iterdir()) == ["st.json"], str(list(sd.iterdir())))
++
++
++def t_secret_scan_scope_timeout_is_timeout():
++    """[S102] 算要掃哪些提交的每一個 git 查詢(列遠端、問網址、查追蹤分支、列追蹤分支、問淺層邊界檔)在截止時間過了之後失敗 → 沒掃且標成逾時;
++    截止時間還沒到就失敗 → 不標逾時;一次推送前面用掉的秒數只剩不到一毫秒時,訊息講「逾時」與上限、狀態檔記逾時、治理帳的原因是 timeout。
++    預期值表 S102 三列。應抓到的錯:時間用完被說成 git 壞掉、狀態檔不記逾時,後面的 ref 照樣各試一次(代碼審 r1 g1)。"""
++    import json as _j
++    import time as _t
++    m = _load_lumos_module()
++    root = _ss_repo("block")
++    _ss_commit(root, {"a.txt": "a\n"}, "a")
++    tip = _ss_sha(root)
++    real = m._lens_git_dl
++    for key in (("remote",), ("remote", "get-url"), ("rev-parse", "-q"), ("for-each-ref",), ("rev-parse", "--git-path")):
++        for late in (True, False):
++            def fake(repo_root, *args, deadline=None, _key=key, _late=late, **kw):
++                if tuple(args[:len(_key)]) == _key and (len(_key) > 1 or len(args) == 1 or _key[0] != "remote"):
++                    if _late:
++                        while _t.monotonic() < deadline:
++                            _t.sleep(0.01)
++                    return None
++                return real(repo_root, *args, deadline=deadline, **kw)
++            m._lens_git_dl = fake
++            try:
++                m._ss_scope(str(root), tip, remote="origin", pushed_ref="refs/heads/feat", old="0" * 40, deadline=_t.monotonic() + 1.0)
++                got = None
++            except m._SsNotScanned as e:
++                got = e
++            finally:
++                m._lens_git_dl = real
++            want = "標成逾時" if late else "不標逾時"
++            check(f"S102 {' '.join(key)} {'在截止時間之後' if late else '還有時間時'}失敗 → 沒掃、{want}",
++                  got is not None and got.timed_out is late, repr(got and (got.why, got.timed_out)))
++    budget = 6
++    _ss_cfg_write(root, {"secret_scan": {"gate": "block", "budget_sec": budget}})
++    _ss_commit(root, {"b.txt": "b\n"}, "cfg")
++    sd = Path(tempfile.mkdtemp(prefix="gctl-ss-state-"))
++    st = sd / "st.json"
++    st.write_text(_j.dumps({"tips": [], "used": budget - 0.0005, "timed_out": False}), encoding="utf-8")
++    helper = _ss_helper()
++    rc, out = _ss_run(root, *_ss_push(root, state=st), helper=helper)
++    d = _j.loads(st.read_text(encoding="utf-8")) if st.is_file() else {}
++    ev = [e for _b, e in _ss_gov(root, "not-scanned", "repo")]
++    check("S102 只剩不到一毫秒 → 沒掃、離開碼 1、訊息含「逾時」與「上限」", rc == 1 and "沒掃" in out and "逾時" in out and "上限" in out,
++          f"rc={rc} {out[:400]}")
++    check("S102 狀態檔記下逾時", d.get("timed_out") is True, str(d))
++    check("S102 治理帳那一筆的原因是 timeout", len(ev) == 1 and ev[0].get("reason") == "timeout", str(ev))
++
++
++def t_secret_scan_budget_hint_only_when_slow():
++    """[S103] 沒掃的原因跟時間無關(工具輸出有錯誤行、工具以離開碼 2 結束)→ 出路不提 budget_sec;逾時、同一次推送的時間已經用完 → 才提。
++    預期值表 S103 兩列。應抓到的錯:不管什麼原因都叫人把上限調高(調了也沒用;代碼審 r1 k4)。"""
++    import json as _j
++    root, helper = _ss_repo("block"), _ss_helper()
++    _ss_commit(root, {"a.txt": "a\n"}, "a")
++    _ss_plan(helper, stderr=["9:05AM ERR boom"] + _ss_err(1), rc=0)
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("★前置★ S103 錯誤行 → 沒掃", rc == 1 and "沒掃" in out and "錯誤行" in out, f"rc={rc} {out[:300]}")
++    check("S103 工具輸出有錯誤行 → 出路沒有 budget_sec", "budget_sec" not in out, out[-500:])
++    _ss_plan(helper, scanned=1, rc=2)
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S103 工具以離開碼 2 結束 → 沒掃、出路沒有 budget_sec", rc == 1 and "沒掃" in out and "budget_sec" not in out, f"rc={rc} {out[-500:]}")
++    root = _ss_repo({"secret_scan": {"gate": "block", "budget_sec": 1}})
++    _ss_commit(root, {"a.txt": "a\n"}, "a")
++    _ss_plan(helper, scanned=1, sleep=30)
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S103 ★對照★ 逾時 → 出路有 budget_sec", rc == 1 and "逾時" in out and "budget_sec" in out, f"rc={rc} {out[-500:]}")
++    st = Path(tempfile.mkdtemp(prefix="gctl-ss-state-")) / "st.json"
++    st.write_text(_j.dumps({"tips": [], "used": 0.0, "timed_out": True}), encoding="utf-8")
++    rc, out = _ss_run(root, *_ss_push(root, state=st), helper=helper)
++    check("S103 同一次推送的時間已經用完 → 出路有 budget_sec", rc == 1 and "時間已經用完" in out and "budget_sec" in out, f"rc={rc} {out[-500:]}")
++
++
++def t_secret_scan_budget_sec_upper_bound():
++    """[S104] budget_sec 超過一天(86400 秒)→ 設定讀不懂、訊息講上限,不是 lumos 內部錯誤;剛好 86400 → 照常掃。預期值表 S104 兩列。
++    應抓到的錯:很大的整數一路傳到等待程序那一步才溢位,訊息指錯方向(代碼審 r1 b2)。"""
++    helper = _ss_helper()
++    for big in (86401, 99999999999, 10 ** 400):
++        root = _ss_repo({"secret_scan": {"gate": "block", "budget_sec": big}})
++        _ss_commit(root, {"a.txt": "a\n"}, "a")
++        _ss_plan(helper, scanned=1)
++        rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++        check(f"S104 budget_sec 是 {str(big)[:12]}… → 沒掃(設定讀不懂)、訊息有 budget_sec 與 86400、沒有「內部錯誤」",
++              rc == 1 and "budget_sec" in out and "86400" in out and "內部錯誤" not in out and _ss_calls(helper, None) == [], f"rc={rc} {out[:400]}")
++    root = _ss_repo({"secret_scan": {"gate": "block", "budget_sec": 86400}})
++    _ss_commit(root, {"a.txt": "a\n"}, "a")
++    _ss_plan(helper, scanned=1)
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S104 ★對照★ budget_sec 是 86400 → 乾淨", rc == 0 and "秘密掃描:乾淨" in out, f"rc={rc} {out[-300:]}")
++
++
++def t_secret_scan_tool_memory_cap():
++    """[S105] 工具的常駐記憶體超過上限 → 收掉工具、沒掃、離開碼 1、訊息講記憶體,不等到時間上限。預期值表 S105。
++    應抓到的錯:秘密掃描沒接等待迴圈的記憶體輪詢,大檔讓工具吃掉幾 GB(代碼審 r1 r3)。"""
++    import time as _t
++    m = _load_lumos_module()
++    root, helper = _ss_repo({"secret_scan": {"gate": "block", "budget_sec": 60}}), _ss_helper()
++    _ss_commit(root, {"a.txt": "a\n"}, "a")
++    _ss_plan(helper, scanned=1, sleep=20)
++    m._SS_RSS_MAX = 1
++    args = _ss_push(root)
++    t0 = _t.monotonic()
++    rc, out = _ss_inproc(m, root, helper=helper, diff_range=args[1], push_remote="origin", pushed_ref="refs/heads/feat")
++    took = _t.monotonic() - t0
++    pids = [c["pid"] for c in _ss_calls(helper)]
++    check("S105 記憶體上限 1 位元組 → 沒掃、離開碼 1、訊息含「記憶體」", rc == 1 and "沒掃" in out and "記憶體" in out, f"rc={rc} {out[:400]}")
++    check("S105 沒等到工具睡完(20 秒)", took < 15, f"{took:.1f}s")
++    check("S105 工具的程序已不在", bool(pids) and all(_ss_pid_reaped_gone(p) for p in pids), str(pids))
++
++
++def _ss_pid_reaped_gone(pid, wait=5.0):
++    """在測試程序裡直接叫 lumos 時,工具是這個程序的子程序:被殺掉之後沒人收就是殭屍、kill(pid, 0) 照樣成功。先試著收一次再看在不在
++    (還活著的話 waitpid 回 0、不影響它)。"""
++    import os as _os
++    import time as _t
++    t0 = _t.monotonic()
++    while _t.monotonic() - t0 < wait:
++        try:
++            _os.waitpid(pid, _os.WNOHANG)
++        except ChildProcessError:
++            pass
++        try:
++            _os.kill(pid, 0)
++        except ProcessLookupError:
++            return True
++        _t.sleep(0.05)
++    return False
++
++
++def t_secret_scan_interrupt_kills_tool():
++    """[S106] 等工具的期間被 Ctrl-C 打斷(等待迴圈裡丟 KeyboardInterrupt)→ 工具的程序被收掉、暫存資料夾已刪、例外照樣往外丟。預期值表 S106。
++    應抓到的錯:等待迴圈的例外分支沒收工具(收尾時它已經從登記表拿掉,外層收不到,變成沒人管的程序;代碼審 r1 c1)。"""
++    import os as _os
++    import time as _t
++    m = _load_lumos_module()
++    root, helper = _ss_repo({"secret_scan": {"gate": "block", "budget_sec": 60}}), _ss_helper()
++    _ss_commit(root, {"a.txt": "a\n"}, "a")
++    _ss_plan(helper, scanned=1, sleep=30)
++    real_spawn = m._lint_spawn
++
++    def spawn(*a, **k):
++        p = real_spawn(*a, **k)
++        argv = k.get("argv") or []
++        if p is not None and len(argv) > 1 and argv[1] == "git":
++            real_wait = p.wait
++            once = []
++
++            def wait(timeout=None):
++                if timeout is not None and not once:
++                    once.append(1)
++                    t0 = _t.monotonic()
++                    while not _ss_calls(helper) and _t.monotonic() - t0 < 20:
++                        _t.sleep(0.05)
++                    raise KeyboardInterrupt
++                return real_wait() if timeout is None else real_wait(timeout=timeout)
++            p.wait = wait
++        return p
++    m._lint_spawn = spawn
++    args = _ss_push(root)
++    try:
++        _ss_inproc(m, root, helper=helper, diff_range=args[1], push_remote="origin", pushed_ref="refs/heads/feat")
++        got = None
++    except KeyboardInterrupt:
++        got = "kbd"
++    finally:
++        m._lint_spawn = real_spawn
++    calls = _ss_calls(helper)
++    rep = (calls or [{}])[0].get("report") or ""
++    check("★前置★ S106 假工具開起來了、Ctrl-C 往外丟", bool(calls) and got == "kbd", f"{got} {len(calls)}")
++    check("S106 假工具的程序已不在", bool(calls) and all(_ss_pid_reaped_gone(c["pid"]) for c in calls), str([c["pid"] for c in calls]))
++    check("S106 暫存資料夾已刪", bool(rep) and not _os.path.exists(_os.path.dirname(rep)), rep)
++
++
++def t_secret_scan_sighup_restored():
++    """[S107] 工具階段結束後 SIGHUP 還原成進來之前的樣子(自訂的處理器、預設動作);進來時是忽略(用 nohup 起的)→ 不接管、出去時照樣是忽略;
++    用 nohup 起的 lumos 在掃描中收到 SIGHUP → 照常掃完。預期值表 S107 三列。
++    應抓到的錯:收尾沒還原(之後的列印階段收到 SIGHUP 變成離開碼 3、掛鉤當成沒檢查而放行)、nohup 也接管(斷線就被殺;代碼審 r1 c2、c3)。"""
++    import signal as _sig
++    import subprocess as sp
++    import time as _t
++    if not hasattr(_sig, "SIGHUP"):
++        raise _SrcOnly("沒有 SIGHUP 的平台,這段沒驗到")
++    m = _load_lumos_module()
++    saved = _sig.getsignal(_sig.SIGHUP)
++
++    def mine(_s, _f):
++        pass
++    try:
++        for label, before in (("自訂的處理器", mine), ("預設動作", _sig.SIG_DFL), ("忽略", _sig.SIG_IGN)):
++            _sig.signal(_sig.SIGHUP, before)
++            m._lint_wt_begin(abort_msg="中止")
++            during = _sig.getsignal(_sig.SIGHUP)
++            m._lint_wt_end()
++            after = _sig.getsignal(_sig.SIGHUP)
++            want_during = _sig.SIG_IGN if before is _sig.SIG_IGN else m._lint_wt_on_term
++            check(f"S107 進來時是{label} → 工具階段{'不接管' if before is _sig.SIG_IGN else '接管'}、出去時還原成{label}",
++                  during == want_during and after == before, f"{during} {after}")
++    finally:
++        _sig.signal(_sig.SIGHUP, saved)
++    root, helper = _ss_repo({"secret_scan": {"gate": "block", "budget_sec": 60}}), _ss_helper()
++    _ss_commit(root, {"a.txt": "a\n"}, "a")
++    _ss_plan(helper, scanned=1, sleep=2)
++    p = sp.Popen([sys.executable, GRAPHCTL, "secret-scan", *_ss_push(root), "--repo", str(root)], cwd=str(root), stdout=sp.PIPE, stderr=sp.PIPE,
++                 text=True, env=_ss_env(helper), preexec_fn=lambda: _sig.signal(_sig.SIGHUP, _sig.SIG_IGN))
++    t0 = _t.monotonic()
++    while _t.monotonic() - t0 < 60 and not _ss_calls(helper) and p.poll() is None:
++        _t.sleep(0.05)
++    check("★前置★ S107 假工具開起來了", bool(_ss_calls(helper)) and p.poll() is None, f"poll={p.poll()}")
++    p.send_signal(_sig.SIGHUP)
++    try:
++        so, se = p.communicate(timeout=30)
++    except sp.TimeoutExpired:
++        p.kill()
++        so, se = p.communicate()
++    check("S107 用 nohup 起的 lumos 收到 SIGHUP → 照常掃完、乾淨、離開碼 0", p.returncode == 0 and "秘密掃描:乾淨" in (so + se),
++          f"rc={p.returncode} {(so + se)[-300:]}")
++
++
++def t_secret_scan_line_out_of_range_no_key():
++    """[S108] 工具報的行號超出那支檔的行數 → 那一筆照擋、寫「算不出指紋:行號超出檔案」、不給放行指令。預期值表 S108。
++    應抓到的錯:不檢查行號範圍,拿空的那幾行算出一個指紋、印出放行指令(放行了一個什麼都沒綁的指紋;代碼審 r1 c4)。"""
++    root, helper = _ss_repo("block"), _ss_helper()
++    c = _ss_commit(root, {"one.env": f'k = "{_ss_tok()}"\n'}, "one line")
++    _ss_plan(helper, scanned=1, hits=[_ss_hit(c, "one.env", 99)])
++    rc, out = _ss_run(root, *_ss_push(root), helper=helper)
++    check("S108 行號 99、檔只有 1 行 → 擋、寫「行號超出檔案」、沒有放行指令、沒有指紋", rc == 1 and "行號超出檔案" in out
++          and "lumos lint-waive" not in out and _ss_fps(out) == [], f"rc={rc} {out[-400:]}")
++
++
+ def t_secret_scan_registered():
+     """[S46] 新頂層指令 secret-scan:已知閘名清單、--help、說明表、架構文件與指令參考的指令總數、子命令全覽、指令索引與〈代碼審與推送〉子檔都有它。
+     預期值表 S46。應抓到的錯:加了指令卻漏登記一處(讀文件的人找不到、總數對不上、治理帳的閘名被當成打錯字)。"""
+     import re
+     import subprocess as sp
+     mod = _load_lumos_module()
+     check("S46 _KNOWN_GATES 有 secret-scan", "secret-scan" in mod._KNOWN_GATES, "")
+     check("S46 本機帳名單登記了 secret-scan 的 skipped 與 passed", ("secret-scan", "skipped") in mod._GOV_LOCAL_PAIRS
+           and ("secret-scan", "passed") in mod._GOV_LOCAL_PAIRS, "")
+     h = sp.run([sys.executable, GRAPHCTL, "--help"], capture_output=True, text=True).stdout
+diff --git a/.lumos/lint-waivers.json b/.lumos/lint-waivers.json
+index b2e1ee0484dabe66b55b95bba4fe73ee3e0e8841..0c554ba9ba842d0013d5693a65594cb04c9978be 100644
+--- a/.lumos/lint-waivers.json
++++ b/.lumos/lint-waivers.json
+@@ -4204,13 +4204,33 @@
+     },
+     {
+       "key": "0e4433a8400e2917",
+       "rule": "C901",
+       "file": "scripts/lumos",
+       "reason": "這支是判定流程的主幹,分支一一對應計劃條款的判定順序(每條各有測試、改壞 213 處抓到 211);拆成小函式會把一條判定順序散到幾處、反而難對照計劃;本 repo 同類閘函式照例放行 C901。編排者依使用者「無人值守,你代簽」授權代裁,待使用者複核",
+       "by": "enzo",
+       "ts": "2026-12-09T18:10:50+08:00",
+       "origin": "ai",
+       "acked": false
++    },
++    {
++      "key": "87ba7b41d1939b6f",
++      "rule": "C901",
++      "file": "scripts/lumos",
++      "reason": "秘密掃描算指紋:分支對應計劃範圍 1〈指紋〉的幾種命中(沒有物件、行號 0、讀不到、PEM 延伸、行號超出)與時間上限,每條各有測試;拆開難對照計劃(代碼審 r1 r1 重寫後複雜度 14)",
++      "by": "enzo",
++      "ts": "2026-12-09T21:21:13+08:00",
++      "origin": "ai",
++      "acked": false
++    },
++    {
++      "key": "784a7019c200483a",
++      "rule": "C901",
++      "file": "scripts/lumos",
++      "reason": "秘密掃描補掃多行命中:分支對應計劃條款 S97 的各種判定(不補、逾時、工具出錯、錯誤行、只認多行、去重、碰到新增行),每條各有測試與改壞驗證;拆開難對照條款(代碼審 r1 s1)",
++      "by": "enzo",
++      "ts": "2026-12-09T21:21:14+08:00",
++      "origin": "ai",
++      "acked": false
+     }
+   ]
+ }
+diff --git a/docs/lumos-toolchain-knowledge/Issues/推送前其他閘的範圍在合過主線時會多算.md b/docs/lumos-toolchain-knowledge/Issues/推送前其他閘的範圍在合過主線時會多算.md
+index eba2b304207fb34dcc5be173d73cbd5f25ee5f12..2f97c985f064b54e4e9e19c90e5234653601058e 100644
+--- a/docs/lumos-toolchain-knowledge/Issues/推送前其他閘的範圍在合過主線時會多算.md
++++ b/docs/lumos-toolchain-knowledge/Issues/推送前其他閘的範圍在合過主線時會多算.md
+@@ -35,16 +35,16 @@ related:
+ 這一半結了;每支檔有家與筆記形狀擋那兩道照下面「要做的」開著。
+ 
+ ## 要做的
+ 
+ - 先重現:在臨時 repo 造「功能分支合過主線、主線上有別人新增一支沒家的程式檔或一句新的程式行號引用」,推功能分支,看這兩道會不會擋到別人的改動。
+ - 會的話,這兩道改用 `_push_range_start`(`home check`、`note-shape` 比照 `drift check` 加 `--push-remote`/`--pushed-ref`,掛鉤原樣交範圍),別在掛鉤裡另寫一份,並補同一組推送形狀的測試。
+ - 不會的話(它們的算法其實已經排除了遠端上已有的提交),在這篇寫明為什麼、結案。
+ 
+ 另一處不一致(第二輪代碼審架構對齊席 F3)**已修**:原本掛鉤裡只有漂移檢查那道把「回傳碼 128 以上」(被 Ctrl-C 或訊號殺掉)當成整支停下,每支檔有家與筆記形狀擋被中斷時會放行往下跑。提交「fix: 推送前其他閘被中斷時也停下,不再當成放行(代碼審折入)」把每支檔有家、筆記形狀擋、spec-gate、code-loop check 與漂移那道一起改走同一支 pp_stop_if_signaled,測試 `t_prepush_gates_stop_on_signal`。這篇剩下的只有範圍多算那件事。
+ 
+-## 推送前掃秘密那一道為什麼另算一個集合(2026-12-09,設計中)
++## 推送前掃秘密那一道為什麼另算一個集合(2026-12-09)
+ 
+ [[Projects/秘密掃描與套件弱點接進推送前_計劃]] 設計審第一輪架構對齊席點名它是「第四套推送範圍算法」。查過之後留著,理由:這篇講的三套回的都是「一個起點到頂端」,秘密掃描要答的是「哪些提交第一次上要推去的那個遠端」,是一個提交集合(頂端走得到、那個遠端的追蹤分支都走不到)。實測兩種推送形狀用起點算會錯:合併別人已推上同一個遠端、但不是主線的分支時,範圍含對方的舊提交;把分支第一次推去另一個遠端時,起點取在原遠端主線的分岔點,那個遠端沒有的舊歷史不在範圍裡(卷證 `governance/review-reports/秘密掃描與套件弱點接進推送前/r1-evidence/` 第二段 I1、I2 與第三段 J1、J2)。
+-之後怎麼併:那份計劃把集合算法寫成一支具名函式。收斂這篇的三套時,先問每一道要的是「起點」還是「這個遠端還沒有的提交」;要後者的(每支檔有家那一步現在找起點用的就是同一種 git 寫法)改叫那一支,不要再各寫一份。
++之後怎麼併:集合算法已寫成具名函式(`scripts/lumos` 的 `_ss_scope`;遠端追蹤分支逐一列出、不用 `--remotes=<遠端名>` 樣式,原因見 [[Systems/secret-scan]])。收斂這篇的三套時,先問每一道要的是「起點」還是「這個遠端還沒有的提交」;要後者的(每支檔有家那一步現在找起點用的就是同一種 git 寫法)改叫那一支,不要再各寫一份。
+ 
+-REVISIT:2026-10-31 還沒重現就攤給 Enzo 排
++REVISIT:[when-status:Projects/秘密掃描與套件弱點接進推送前_計劃=done][by:2027-03-31] 秘密掃描那份計劃落地後(集合算法有了現成的一支),照〈要做的〉第一條重現每支檔有家與筆記形狀擋會不會多算,再決定改叫哪一支;到期還沒重現就攤給 Enzo 排
+diff --git a/docs/lumos-toolchain-knowledge/Projects/秘密掃描與套件弱點接進推送前_計劃.md b/docs/lumos-toolchain-knowledge/Projects/秘密掃描與套件弱點接進推送前_計劃.md
+index e945470b8593cf94fe631a0b85316f4124b50493..25ae030ca49a8975652f9d0875e3fe7e1ddb6dd0 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/秘密掃描與套件弱點接進推送前_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/秘密掃描與套件弱點接進推送前_計劃.md
+@@ -249,21 +249,21 @@ RETIRE-IF: 任一段連續 12 週裡,治理帳閘名 `secret-scan`、種類 `blo
+        - 實測沒有影響、所以不釘的設定列在〈實測〉;外部差異程式不用釘(`git log -p` 預設不用它,官方文件與實測都是)。
+        - **為什麼逐一釘、不另加一層環境變數去隔離設定**:把全域設定指到空檔、不讀系統層,對版本庫自己那一層沒有用(實測);逐鍵用環境變數蓋掉有用,但同樣是一個一個列,而且會連 `safe.directory` 這種只認全域與系統層的設定一起動到。所以只用參數釘。**沒列到的設定**(之後的 git 版本新加的、這次沒試到的)靠〈怎麼判讀〉的筆數對照與錯誤行接住:會讓工具少認提交的,判沒掃、擋下,訊息多一句提示去看 git 設定。只改檔名或內容而筆數不變的那種接不住,寫在〈照實講的限制〉。
+      - **固定環境**:`GIT_DIR` 指到這個版本庫的 git 目錄(連結工作樹用它自己的那一個);**替換物件與嫁接檔沿用主程式入口既有的保護,這道閘不另設**:`scripts/lumos` 的 `main()` 一開頭就設了 `GIT_NO_REPLACE_OBJECTS=1`、把 `GIT_GRAFT_FILE` 指到一個不存在的路徑,同一個程序開的每一個 git 與外部工具都繼承(`_lint_spawn` 交給工具的環境是目前環境的複本)。這道閘要守住的只有一件事:**交給工具與 git 的環境從目前環境增減,不另組一份只列幾個變數的新環境**——另組就會把這兩個變數丟掉。為什麼需要它們:替換物件會同時改掉工具讀的 `git log` 與 lumos 的數法,兩邊筆數一致、筆數對照接不住,而真的推出去的是原物件(實測用 `git replace` 把帶權杖的提交換成乾淨的,工具 0 命中,帶了變數才報);嫁接檔沒被擋掉時 git 印淘汰提示、工具說 0 筆(實測;會被錯誤行那一條判成沒掃),入口那個變數讓 git 根本看不到它、照真的歷史掃(實測 3 筆、報出權杖);拿掉 `GITLEAKS_CONFIG` 與 `GITLEAKS_CONFIG_TOML`(工具的設定來源依序是 `-c`、這兩個環境變數、來源資料夾裡的設定檔,都沒有才用內建預設;實測兩個變數任一個留著、指到放行整類檔的設定,就 0 筆、離開碼 0);工作目錄是暫存的空資料夾,不是專案根。
+      - 每一樣為什麼要帶(都實測過,見〈實測〉):
+        - 來源指到空資料夾加 `GIT_DIR`:工具會讀來源資料夾根的忽略檔與設定檔,明指 `-i` 也擋不住忽略檔。
+        - `-i` 明指空檔、工作目錄不在專案:工具另外會讀工作目錄的忽略檔。
+        - 不帶 `-c`、清掉兩個環境變數:來源是空資料夾時工具就只剩內建預設可用。第一輪的寫法是另外產生一支「沿用內建預設」的設定檔用 `-c` 明指;那多一支檔,而且那支檔的寫法在舊版工具認不認得沒驗——寫錯一句就是「掃了幾筆、沒有洩漏、離開碼 0」(實測)。
+        - `--no-color`(工具自己的那一個):關掉大部分色碼;設定載入失敗那一行照樣帶色碼,所以 lumos 讀輸出前一律再剝一次終端色碼。
+    - **版本**:先跑 `gitleaks version`(上限 5 秒;實測約 11 毫秒)。逾時就再跑一次,兩次都逾時 → 沒檢查,訊息寫「問工具版本逾時」。這裡逾時不擋的理由:問版本不看這次推送的內容,逾時是這台機器的狀態,跟掃描逾時(這次推送的內容造成的)不是同一件事。讀不出版本、或低於 8.19.0(官方從這一版起才有 `git` 子指令;比對用既有的 `_semver_parse`)→ 沒檢查,訊息寫讀到的版本與最低要求。這道閘用到的每一個旗標與 `git` 子指令,在 8.19.0 那一版的原始碼裡都有(2026-12-09 讀原始碼核對);⚠ 沒有拿 8.19.0 的執行檔實跑過(回頭條件在〈摘要〉下面第一條)。工具不認得旗標時離開碼是 126(實測),這時也判沒檢查,訊息寫「這一版工具不認得這道閘用的旗標」。
+    - **要掃哪些提交**:
+-     - **推送前模式**,掛鉤給的遠端名是設定過的遠端(跟 `git remote` 列出的某一個逐字相同)→ 掃「被推的那一筆走得到、而且這個遠端的任何一個遠端追蹤分支都走不到」的提交(`<被推的那一筆> --not --remotes=<遠端名>`)。信任追蹤分支時(下面「什麼時候不信」的兩種情形都不成立)這個集合跟遠端舊值無關,所以下面幾種都是同一條規則:
++     - **推送前模式**,掛鉤給的遠端名是設定過的遠端(跟 `git remote` 列出的某一個逐字相同)→ 掃「被推的那一筆走得到、而且這個遠端的任何一個遠端追蹤分支都走不到」的提交(`<被推的那一筆> --not <這個遠端的每一條追蹤分支>`;追蹤分支逐一列出、剔掉屬於「名稱以這個遠端名加斜線開頭」的另一個遠端的那些——不用 git 的 `--remotes=<遠端名>` 樣式,它會把 `team/old` 的追蹤分支也算成 `team` 的)。信任追蹤分支時(下面「什麼時候不信」的兩種情形都不成立)這個集合跟遠端舊值無關,所以下面幾種都是同一條規則:
+        - 新分支首推:掃這個遠端還沒有的那幾筆,不是整段歷史。
+        - 一般增量:掃新加的那幾筆。
+        - 強推(改寫過歷史):改寫出來的提交這個遠端都沒有,全部掃。
+        - 合併主線或別人的分支進來:對方的提交已在這個遠端上就不掃;只在本機的照掃。
+        - 推 tag:tag 指到的提交照同一條規則。
+        - 推去另一個遠端:只排除「那個遠端」已有的;別的遠端有、這個遠端沒有的提交照掃。
+      - **推送前模式**,遠端名不是設定過的遠端(直接給網址)→ 沒有東西可排除,掃被推的那一筆走得到的整段歷史;訊息照實講「這個遠端沒有追蹤分支可比,掃了整段歷史」。
+      - **手動模式**不走上面兩條,範圍就是 `<終點> --not <起點>`(見〈叫法〉)。
+      - **什麼時候不信遠端追蹤分支**(推送前模式):遠端追蹤分支只代表「上次連到抓取位置時」的樣子。下面兩種情形它代表不了要推去的地方,改成**只排除掛鉤給的遠端舊值走得到的提交**(那是 git 這一刻才從實際的遠端問到的;全零或本機找不到就沒有東西可排除)。下面「另外兩種也排除」照舊。
+        1. **推送網址跟抓取網址指到不同的倉庫**:比 `git remote get-url <遠端名>` 與 `git remote get-url --push --all <遠端名>` 列出的每一個(兩個指令都已經套用網址改寫的設定)。比之前各自化成同一種寫法,任何一個推送網址化完之後跟抓取網址不同 → 不信。化法寫死,照順序:
+@@ -513,27 +513,29 @@ RETIRE-IF: 任一段連續 12 週裡,治理帳閘名 `secret-scan`、種類 `blo
+ 「沒掃」會擋的理由:工具在、卻證明不了它掃完,放過等於整道無聲失效;秘密上遠端又收不回來。逾時也算在內:逾時是這次推送的內容造成的,不是機器的狀態,而且最容易逾時的正是第一次把舊歷史推去新遠端那種推送。「沒檢查」不擋的理由:工具沒裝是機器的狀態;擋了會讓沒裝工具的人推不動,而使用者的規矩是工具由人決定裝不裝。每一種擋下都印得出留痕的出路(環境變數),所以不會把人逼去不留痕的那條路;lumos 自己出錯時這條出路也要通(〈判定的順序〉末條)。唯一沒有留痕出路的情形是掛鉤那一段自己壞掉,寫在〈回退〉。
+ 
+ **逾時在同族的新增告警閘是放行、在這裡是擋,是刻意的分歧**:那一道把工具逾時當成環境問題,它防的事(多了一條告警)上了遠端還改得回來;這一道的逾時多半是這次推送的內容造成的,後面沒有任何一道補掃,而秘密上了遠端收不回來。同族從此有兩種逾時語意,要不要統一列在〈要人裁〉。
+ 
+ ## 照實講的限制
+ 
+ 這道閘說「乾淨」只代表:工具的內建規則在這次要推的提交的文字差異裡沒有對到沒放行的東西。下面這些它看不到(括號是實測的卷證;「折入」指 `r1-evidence/`):
+ 
+ - **規則認不得的格式**:自訂格式的密碼、拆成兩段的金鑰、資料庫連線字串裡的密碼(A 的驗證紀錄)。
+ - **壓縮檔**:真的 zip、gzip 檔裡的秘密(折入第一段 B2、B3)。官方說解壓縮旗標對提交範圍模式也有效,實測這個叫法下沒報,所以不帶它、照實列成掃不到。
+-- **真二進位**:含 NUL 位元組的檔裡的秘密,帶了 `--text` 也沒報(折入第一段 B2)。
+-- **UTF-16 編碼的文字檔**:帶記號的小端、大端與不帶記號的三種都沒報(二輪第 7 段)。這不是罕見的格式:Windows PowerShell 5.1 用 `>` 與 `Out-File` 導出的檔預設就是 UTF-16 小端,.NET 專案裡把設定或金鑰導出成檔時很容易產生。帶記號的那兩種 lumos 會印一行提醒(不擋);不帶記號的看不出來、不提醒。
++- **真二進位**:含 NUL 位元組的檔裡的秘密,帶了 `--text` 也沒報(折入第一段 B2)。這種檔 lumos 會另印一行提醒、列出檔名(不擋、不記帳)。
++- **UTF-16 編碼的文字檔**:帶記號的小端、大端與不帶記號的三種都沒報(二輪第 7 段)。這不是罕見的格式:Windows PowerShell 5.1 用 `>` 與 `Out-File` 導出的檔預設就是 UTF-16 小端,.NET 專案裡把設定或金鑰導出成檔時很容易產生。帶記號的那兩種 lumos 會印一行 UTF-16 提醒;不帶記號的含 NUL 位元組,歸在 NUL 那一行提醒(都不擋)。
+ - **金鑰庫檔**:`.p12`、`.pfx` 新增時只照路徑報一筆、不看內容(行號是 0;照樣有指紋、可以放行,見範圍 1〈指紋〉);只把既有的檔改名成那種副檔名不會報(折入第一段 B2、第三段 K1)。`.jks`、`.keystore`、`.pem`、`id_rsa` 內容是亂數時都不報(三輪第 1 段)——工具內建只有這一條只看路徑的規則。
+ - **工具內建放行的路徑**:`node_modules/`、`package-lock.json`、`go.sum`、`.pdf` 等(折入第一段 B1 到 B5;完整名單在工具內建的預設設定裡,這份不抄)。
+ - **提交訊息、附註 tag 的說明、分支名、tag 名**(折入第二段 H1、H2)。
+ - **LFS**:提交裡只有指標檔,內容走另一條上傳通道(折入第二段 H3)。
+-- **合併解衝突時手打進去的內容**(落地第二段 F3);要不要多付代價去掃列在〈要人裁〉第 5 項。
++- **合併解衝突時手打進去的內容**(落地第二段 F3):要掃的提交裡有合併提交時,lumos 另印一行講有幾筆沒掃(不擋);只有合併提交時不說「沒有要掃的」。要不要多付代價去掃列在〈要人裁〉第 5 項。
++- **多行秘密的補掃有上限**:改到既有檔的提交,lumos 對那些檔的新內容另跑一次只看多行命中的補掃;超過讀取上限、讀不出內容的檔不補掃。補掃只認碰到新增行的多行命中,單行命中仍只看提交模式的新增行。
++- **遠端名跟較長的遠端名分不出來時多排除不到**:要推去 `team` 而另有遠端 `team/old` 時,`team/old/…` 底下的追蹤分支一律剔掉、不當成 `team` 的;萬一 `team` 自己真的有一條叫 `old/…` 的分支,那一條的提交會被多掃(方向是多掃)。
+ - **只改檔名、只改權限的提交**:沒有內容差異,工具不看;檔名本身像秘密檔也不會報(折入第三段 K1)。
+ - **早就在這個遠端上的秘密**:只掃這個遠端還沒有的提交。別的分支上早就外洩的、現在才合進來,這一道不講話。
+ - **遠端追蹤資料過期**:偏差雙向(折入第二段 I4、I5)。
+ - **同名遠端換了位置**:遠端追蹤分支只代表上次連到抓取位置時的樣子。推送網址跟抓取網址不同、或遠端說被推的那條分支不存在而本機留著它的追蹤分支,這兩種 lumos 看得出來,會改成不信追蹤分支(範圍 1〈要掃哪些提交〉)。**看不出來的**:`git remote set-url` 把同名遠端整個改指到新倉庫之後,第一次推的是一條本機沒有追蹤分支的新分支——舊歷史被當成已在遠端、不掃,而這正是最該掃的那種推送(三輪第 3 段)。搬完倉庫先 `git fetch --prune` 再推——只有這個做法完整(它把舊位置留下的追蹤分支全部清掉)。「先推主線」不夠:它只讓第二種情形接住同名的那一條,舊位置留下的其他追蹤分支還在,之後推的新分支如果帶著只在舊位置的提交,照樣被當成已在遠端(實測:整段 3 筆、集合差 1 筆,帶權杖的那一筆沒掃、新位置也沒有它;清過之後集合差 2 筆)。
+ - **只收 tag 的遠端每次都掃整段歷史**:推 tag 不會在本機留下遠端追蹤分支(二輪第 6 段),對這種遠端每一次推送都排除不到東西;大的版本庫會逾時、判沒掃,要用環境變數。
+ - **淺層版本庫的邊界提交不掃**:當成已在遠端(二輪第 6 段)。把淺層複製出來的版本庫推去另一個沒有那幾筆的遠端時,邊界那幾筆的內容不會被掃。
+ - **主線候選一個都沒有時設定只看兩版**:本機沒有 `main` 與 `master`(或它們沒有上游),而且要推去的遠端沒有預設分支、`main`、`master` 的追蹤分支(主線叫別的名字、又沒設遠端的預設分支)時,開閘前切出去的舊分支照樣不會被掃。反過來,本機 `main` 有上游時,推去別的遠端或直接推網址也照那個上游的設定判(方向是多擋)。本機很久沒抓取時,主線那一版也是舊的。
+ - **沒釘到的 git 設定**:log 參數只釘了實測會改掉輸出的那 13 類設定。之後的 git 新加的、或這次沒試到的設定,如果讓工具少認提交,會被筆數對照接住(判沒掃);如果只改掉檔名或行內容而筆數不變,接不住——檔名錯的話指紋讀不到那幾行、那一筆變成不能逐筆放行,行內容被改的話可能漏報。
+ - **線上檢查不跑**:提交到了線上檢查時已在遠端,擋也收不回。代價:用 `--no-verify` 推、機器沒裝掛鉤、掛鉤配到舊 lumos,都不會被補抓。
+ - **工具鏈比這道閘舊的分支不掃、也不提醒**:掛鉤與 lumos 都是版本庫裡的副本,跟著目前簽出的版本走。簽出一條在工具鏈裝進這道閘之前切出去(之後也沒合過主線)的分支來推送時,跑的是那條分支上的舊掛鉤與舊 lumos——沒有這一段、沒有這支指令。主線上的 `gate: block` 對它不存在,整條分支存活期間都推得出去,而且沒有一行字。「設定取三版裡最嚴的」只管得到工具鏈已經有這道閘的分支。要補只能靠掛鉤以外的地方(線上檢查,或改從主線那一版的工具鏈來判),這一版不做。
+@@ -676,32 +678,43 @@ REVISIT:2027-01-31 看本工具的 CI 有沒有裝 gitleaks:沒裝的話真工
+ | 設定解不成 JSON 物件一律算讀不懂;三版都從 git 物件讀、分得出沒有這支檔與讀不出;嚴格解碼;嚴格度排序 | 本工具既有的三態讀法 `_residual_blob_at`(確定沒有、讀不出分開回)與它的呼叫端 `_residual_index_read_at`(嚴格照 UTF-8 解);同族的設定讀法(失敗不當成沒寫);既有的排序表 | `scripts/lumos` 的 `_residual_blob_at`、`_residual_index_read_at`、`_secev_config`、`_rg_config`、`_LINT_NEW_MODE_RANK`;實測三輪第 2 段;折入後差異驗收的重現 |
+ | 兩種情形不信遠端追蹤分支、只排除遠端舊值 | git 官方的書:遠端追蹤分支原文「Think of them as bookmarks, to remind you where the branches in your remote repositories were the last time you connected to them.」;pre-commit 框架在推送前階段先用掛鉤給的遠端舊值(本機有的話)、沒有才退到 `--remotes=<遠端名>`,它不比網址、也不查追蹤分支過期沒有(同一個洞);`git remote get-url` 原文「Configurations for `insteadOf` and `pushInsteadOf` are expanded here.」「With `--push`, push URLs are queried rather than fetch URLs.」 | https://git-scm.com/book/en/v2/Git-Branching-Remote-Branches ;https://raw.githubusercontent.com/pre-commit/pre-commit/main/pre_commit/commands/hook_impl.py ;https://git-scm.com/docs/git-remote (2026-12-09 讀);實測三輪第 3 段 |
+ | 網址怎麼分本機路徑與 `主機:路徑`;化法的順序 | git 官方:`主機:路徑` 寫法原文「This syntax is only recognized if there are no slashes before the first colon. This helps differentiate a local path that contains a colon.」,例子是把帶冒號的本機路徑寫成 `./foo:bar`;磁碟機代號、連接埠留著、結尾三步的順序是這份自己定的,每種各算過一例 | https://git-scm.com/docs/git-clone (GIT URLS 一節,2026-12-09 讀);折入後差異驗收的重現 |
+ | 掛鉤跟著簽出版本走、管不到舊分支(寫成限制) | git 官方的書:原文「client-side hooks are not copied when you clone a repository」;要強制執行政策,原文「you'll probably want to do that on the server side」 | https://git-scm.com/book/en/v2/Customizing-Git-Git-Hooks (2026-12-09 讀);`scripts/hooks/pre-push` 裡 lumos 的路徑取自版本庫根 |
+ | 時間前綴的小時不補零 | 工具用 zerolog 的終端輸出、沒有另設時間格式;zerolog 的預設是原文 `consoleDefaultTimeFormat = time.Kitchen`;Go 官方原文 `Kitchen = "3:04PM"`,而且「A leading zero represents a zero-padded value.」(沒有前導零就是不補零) | https://raw.githubusercontent.com/gitleaks/gitleaks/v8.30.1/logging/log.go ;https://raw.githubusercontent.com/rs/zerolog/master/console.go ;https://pkg.go.dev/time (2026-12-09 讀);實測三輪第 1 段 |
+ | 行號 0 的命中用物件編號算指紋 | 工具內建的 `pkcs12-file` 規則只有路徑樣式、沒有內容樣式(內建設定裡唯一一條這樣的) | https://raw.githubusercontent.com/gitleaks/gitleaks/v8.30.1/config/gitleaks.toml (2026-12-09 讀);實測三輪第 1 段 |
+ | 讀命中那幾行只交物件編號 | git 官方:批次模式原文「will read objects from stdin, one per line」;以 NUL 分隔輸入的 `-z` 是另外的選項、官方已建議改用 `-Z`(原文「This option is deprecated in favor of `-Z`」),舊版 git 沒有,所以不靠它 | https://git-scm.com/docs/git-cat-file (2026-12-09 讀);實測三輪第 4 段 |
+ | 替換物件與嫁接檔沿用主程式入口既有的兩個環境變數(`scripts/lumos` 的 `main()`;既有測試 `t_pitfalls_residual_ignores_git_replace`、`t_pitfalls_residual_ignores_git_grafts` 守著入口那兩句) | git 官方原文「Setting and exporting this environment variable tells Git to ignore replacement refs and do not replace Git objects.」 | https://git-scm.com/docs/git (2026-12-09 讀);實測三輪第 4 段 |
+ | 淺層邊界檔的位置用 git 查 | git 官方:`GIT_COMMON_DIR` 原文「non-worktree files that are normally in $GIT_DIR will be taken from this path instead」;`--git-path` 會把這類路徑搬移算進去 | https://git-scm.com/docs/git ;https://git-scm.com/docs/git-rev-parse (2026-12-09 讀);實測三輪第 4 段 |
+ | 放行分類在既有函式多回一份 | 本工具既有(選擇點那一類當初就是這樣加的) | `scripts/lumos` 的 `_lint_waivers_split`、`_lint_waivers_ai_pending`、`_lint_waivers_doctor_bits` |
++| 合併提交照實講一行(不擋、不掃) | 平台的推送保護也照實寫掃不到的範圍:GitLab 的文件列了推送保護不掃的情形;GitHub 的推送保護文件寫了推送太大會逾時放行。這裡借的是「掃不到就講出來」,不是它們的掃法 | https://docs.gitlab.com/user/application_security/secret_detection/secret_push_protection/ ;https://docs.github.com/en/code-security/reference/secret-security/secret-scanning-detection-scope ;代碼審 r1 q1 |
++| 含 NUL 的檔印提醒 | 實測:真 gitleaks 帶 `--text` 對含 NUL 的檔裡的權杖報不出來(折入第一段 B2;代碼審 r1 S96 真工具那一列) | 實測 2026-12-09:含 NUL 的檔夾一把假權杖,gitleaks 8.30.1 帶 `--text` 掃回離開碼 0、0 筆(測試 `t_secret_scan_nul_file_reminder` 的真工具案例);代碼審 r1 q3 |
++| 改到的檔補掃一次、只認碰到新增行的多行命中 | 工具官方:提交模式看的是 `git log -p`(只有新增行);目錄模式看整支檔。detect-secrets 的 README 明寫多行秘密擋不住。實測私鑰只換中間內容時提交模式回乾淨 | https://github.com/gitleaks/gitleaks (README);https://github.com/Yelp/detect-secrets (README 的 Caveats);代碼審 r1 s1 |
++| 單行的私鑰命中延伸到結尾行 | 實測:檔尾沒換行的私鑰,兩種模式都報起訖第 1 行,兩把不同的鑰匙指紋相同 | 實測 2026-12-09:兩支檔各一把檔尾沒換行的私鑰,gitleaks 8.30.1 的提交模式與目錄模式都報 StartLine=EndLine=1,兩把算出同一個指紋;代碼審 r1 b1 |
++| 不用 `--remotes=<名>`、逐一列追蹤分支再剔掉較長的遠端名 | git 官方:`--remotes=<樣式>` 是樣式比對,會吃到 `<名>/` 底下的所有追蹤分支(帶斜線的另一個遠端也在內) | https://git-scm.com/docs/git-rev-list (`--remotes` 一節);代碼審 r1 q2 |
++| 每筆提交建一次索引、每支檔只切一次行、迴圈裡看截止時間 | 本工具既有的批次讀法(同一節「讀命中那幾行只交物件編號」);迴圈檢查截止時間的寫法比照 `_lens_git_dl` | `scripts/lumos` 的 `_ss_read_blobs`、`_ss_fingerprints`;代碼審 r1 r1 |
++| 只有叫了工具的 ref 才記時間 | 共用預算的用意是限制工具的耗時;不叫工具的 ref 只有幾個 git 查詢 | `scripts/lumos` 的 `_ss_spent`;實測 2026-12-09:12 個指到遠端已有提交的 tag 逐一帶同一支狀態檔跑,改之前已用秒數累積到 4.7 秒(測試 `t_secret_scan_state_counts_tool_refs_only`);代碼審 r1 r2 |
++| 算範圍那幾步時間用完照逾時講 | 本工具既有:`_lens_git_dl` 截止時間過了回空、呼叫端照逾時處理(`_ss_count` 已這樣做) | `scripts/lumos` 的 `_ss_count`;代碼審 r1 g1 |
++| `budget_sec` 上限一天 | Python 官方:`time.monotonic` 加一個很大的整數會溢位成例外 | https://docs.python.org/3/library/time.html ;代碼審 r1 b2 |
++| 工具的記憶體上限 | 本工具既有:選擇點掃描的記憶體輪詢 `_choice_sg_rss` 與等待迴圈的回呼 | `scripts/lumos` 的 `_choice_sg_rss`、`_lint_wait`;代碼審 r1 r3 |
++| 狀態檔原子寫入 | 本工具既有 | `scripts/lumos` 的 `_write_bytes_atomic`;代碼審 r1 a1 |
+ | 可以用第三方工具、只用子程序叫 | 使用者的裁示 | 使用者 2026-12-08:「更正，允許使用安全的第三方工具」;[[Projects/CSharp後端平移總路線_計劃]] 決策 d1 |
+ | 套件弱點只提醒(已切到另一份) | 使用者的裁示(「3」指的是套件弱點那一項是編排者的解讀) | 使用者 2026-12-08:「gitleaks要錢嗎？  免費就可以裝，新公司我還不確定情況，3先只提醒」 |
+ 
+ 網頁原文是讀網頁的工具讀回來的(它拿到的是轉成文字的頁面),引句以它回報的為準;RETIRE-IF 裡「接入的專案都開了推送保護」要逐個專案確認。
+ 
+ ## 驗收條款
+ 
+ 假工具用一支可執行腳本放在測試自己的路徑裡頂替(沿用新增告警閘測試造假工具的做法),它照測試給的劇本印輸出、寫報告、回離開碼、睡幾秒,並把收到的參數、環境變數與工作目錄記下來。S1、S10、S23、S38、S91、S92 另加一組用真 gitleaks 跑的案例;S56 到 S68 只用真 gitleaks 跑(它們驗的就是真工具在某個 git 設定下讀到什麼)。機器沒裝就跳過並印出來;同一件事不靠真工具的那一半由 S54(參數字串)與 S55(lumos 自己的數法)釘住。假工具印的每一行都照真工具的樣子帶時間開頭(例:`12:07PM INF 2 commits scanned.`),小時一位數與兩位數的案例都要有(例:`9:05AM ERR …`)。
+ 
+ - [S1] [scope:1] 當要掃的提交裡有一筆加了會命中的字串、下一筆又把它刪掉時,`lumos secret-scan` 應 判命中並回離開碼 1,訊息 應 含檔名、行號、規則名、指紋與四條出路,四條出路 應 都印在命中清單之前。 [test:t_secret_scan_range_blocks_added_then_removed]
+ - [S2] [scope:1,3] 當一筆命中的指紋已用 `lumos lint-waive` 放行並附理由時,秘密掃描 應 判乾淨並回離開碼 0。 [test:t_secret_scan_waive_by_fingerprint]
+-- [S3] [scope:1] 當專案開了秘密掃描、而被推的是指到檔案物件的 tag 或 git 算不出要掃哪些提交時,秘密掃描 應 判沒掃而且不呼叫工具,輸出 應 不出現「乾淨」或「沒有洩漏」。 [test:t_secret_scan_bad_tip_is_not_scanned]
++- [S3] [scope:1] 當專案開了秘密掃描、而被推的是指到檔案物件或樹的 tag、或 git 算不出要掃哪些提交時,秘密掃描 應 判沒掃而且不呼叫工具,輸出 應 不出現「乾淨」或「沒有洩漏」;指到檔案物件或樹時,訊息 應 講明標籤指到的不是提交、是哪一種,出路 應 有改推指到提交的標籤。 [test:t_secret_scan_bad_tip_is_not_scanned]
+ - [S4] [scope:1] 當要掃的提交裡有內容、而工具以離開碼 0 結束卻回報的筆數比 lumos 數的少、輸出讀不到筆數、或輸出有帶時間開頭的錯誤行(小時是一位數或兩位數)時,秘密掃描 應 判沒掃並回離開碼 1,訊息 應 有 lumos 數到的筆數、工具說的筆數與去看 git 設定的那一句。 [test:t_secret_scan_zero_scanned_is_not_scanned]
+ - [S5] [scope:1] 當要掃的提交是 0 筆、或沒有一筆有內容時,秘密掃描 應 判沒有要掃的、不呼叫工具、回離開碼 0;當要掃的提交只加了一支圖片而工具回報掃了 1 筆時,應 判乾淨;當工具回報的筆數比 lumos 數的多而沒有錯誤行時,應 判乾淨並印出兩個數。 [test:t_secret_scan_nothing_added_is_not_blocked]
+ - [S6] [scope:1] 當機器上找不到工具時,秘密掃描 應 判沒檢查、回離開碼 3,訊息 應 有一行怎麼裝,本機帳 應 有一筆。 [test:t_secret_scan_tool_missing_unchecked]
+ - [S7] [scope:1] 當工具以 0、專屬碼、126 以外的離開碼結束時,秘密掃描 應 判沒掃並回離開碼 1,訊息 應 帶工具的離開碼,而且 應 不當成乾淨。 [test:t_secret_scan_tool_error_is_not_scanned]
+ - [S22] [scope:1] 當工具的版本讀不出來、低於 8.19.0、問版本連兩次逾時、或工具以離開碼 126 結束時,秘密掃描 應 判沒檢查並回離開碼 3,訊息 應 有讀到的版本與最低要求。 [test:t_secret_scan_old_version_unchecked]
+ - [S36] [scope:1] 當工具跑得比時間上限久時,秘密掃描 應 收掉工具、判沒掃並回離開碼 1,訊息 應 有「逾時」、環境變數那一行與 `budget_sec`。 [test:t_secret_scan_timeout_blocks]
+ - [S37] [scope:1] 當工具以專屬碼結束而報告缺檔、不是合法 JSON、是空清單、缺欄位、或提交編號不是 40 碼時,以及 lumos 處理報告時自己丟例外時,秘密掃描 應 判沒掃並回離開碼 1,而且 應 不判乾淨。 [test:t_secret_scan_unreadable_report_blocks]
+ - [S10] [scope:1] 當同一筆命中在改寫提交前後各掃一次時,兩次的指紋 應 相同;當同一個位置換成另一把會命中的字串、或同一個路徑先後放進兩把不同的多行私鑰時,指紋 應 不同;當秘密行之前有換頁符時,指紋 應 跟著秘密行的內容變。 [test:t_secret_scan_key_stable_and_content_bound]
+ - [S23] [scope:1] 當命中那一行帶工具認得的行內放行註解、專案根有已提交的忽略檔與放行整類路徑的設定檔時,秘密掃描 應 照樣判命中;呼叫工具時參數 應 有停用行內註解的旗標、沒有 `-c`、明指的忽略檔在暫存資料夾,來源與工作目錄 應 都不是專案根,環境 應 有 `GIT_DIR`、有主程式入口設的 `GIT_NO_REPLACE_OBJECTS` 與 `GIT_GRAFT_FILE`,而且沒有工具的兩個設定用環境變數。 [test:t_secret_scan_ignores_project_config]
+ - [S38] [scope:1] 當版本庫的屬性檔把一類檔標成不比對文字、而那類檔與一支一般文字檔各有一把會命中的字串時,秘密掃描 應 兩筆都報。 [test:t_secret_scan_attr_hidden_file_scanned]
+@@ -728,31 +741,45 @@ REVISIT:2027-01-31 看本工具的 CI 有沒有裝 gitleaks:沒裝的話真工
+ - [S67] [scope:1] 當版本庫設定替一類檔掛了會把內容換掉的文字轉換過濾器時,秘密掃描 應 照樣報出那類檔裡的字串。 [test:t_secret_scan_gitcfg_textconv]
+ - [S68] [scope:1] 當要掃 201 筆有內容的提交而最舊那一筆的物件檔讀不到時,秘密掃描 應 判沒掃並回離開碼 1,而且 應 不判乾淨。 [test:t_secret_scan_partial_scan_is_not_clean]
+ - [S69] [scope:1] 當專案開了秘密掃描、設了略過的環境變數、而被推的是指到檔案物件的 tag 時,秘密掃描 應 判關掉並回離開碼 0;當專案沒開而手動執行時,它 應 印一行沒開並回離開碼 0。 [test:t_secret_scan_order_config_env_first]
+ - [S70] [scope:1] 當遠端主線在本機的追蹤版開了秘密掃描、而被推的分支與它在遠端的舊值都沒有那個鍵時,秘密掃描 應 照主線那一版的值掃;當推去的是另一個遠端而本機 `main` 的上游那一版開了秘密掃描時,它 應 照那一版掃;當主線候選一個都找不到時,它 應 只照前兩版判。 [test:t_secret_scan_gate_strictest_of_three]
+ - [S79] [scope:1,2] 當推送前模式的遠端舊值是全零、或是本機找不到的提交時,秘密掃描 應 照常掃這個遠端還沒有的提交,而且 應 不回用法錯;當手動模式的起點解不出提交時,它 應 回離開碼 2。 [test:t_secret_scan_push_mode_ignores_old_value]
+ - [S88] [scope:1] 當手動模式給 `--diff <起點>..<終點>` 時,秘密掃描 應 只掃終點走得到而起點走不到的提交,而且 應 不排除遠端已有的提交;當起點那一版的設定比終點那一版嚴時,治理帳 應 沒有 `relax-deferred`。 [test:t_secret_scan_manual_range_exact]
+ - [S89] [scope:1] 當 lumos 在算出設定之前丟例外時,秘密掃描 應 印一行沒檢查並回離開碼 3;當同一個例外發生而設了略過的環境變數時,它 應 回離開碼 0 並記一筆略過;當例外發生在算出設定是擋之後時,它 應 判沒掃並回離開碼 1。 [test:t_secret_scan_internal_error_by_phase]
+ - [S90] [scope:1] 當這個遠端的推送網址跟抓取網址指到不同的倉庫、或遠端舊值是全零而本機還留著同名的遠端追蹤分支時,秘密掃描 應 只排除遠端舊值走得到的提交,訊息 應 講明原因;當兩個網址只是協定與寫法不同而指到同一個倉庫時,它 應 照常用遠端追蹤分支排除。 [test:t_secret_scan_distrust_tracking_refs]
+ - [S91] [scope:1] 當工具報的命中起始行與結束行都是 0 時,秘密掃描 應 判命中而不是沒掃,那一筆 應 有指紋而且放行之後不再擋;當同一個路徑換成內容不同的檔時,指紋 應 不同。 [test:t_secret_scan_path_only_hit_has_fingerprint]
+ - [S92] [scope:1] 當版本庫用替換物件或嫁接檔把帶著會命中字串的提交藏起來、而秘密掃描是從命令列執行時,lumos 數的有內容提交 應 照原本的提交算,交給工具的環境 應 帶著主程式入口設的那兩個 git 變數。 [test:t_secret_scan_ignores_replace_refs]
++- [S95] [scope:1] 當要掃的提交裡有合併提交時,秘密掃描 應 另印一行講有幾筆合併提交解衝突寫進去的內容沒掃;當要掃的只有合併提交時,它 應 不說「沒有要掃的」、不呼叫工具、回離開碼 0。 [test:t_secret_scan_merge_commits_said]
++- [S96] [scope:1] 當要掃的提交加了或改了含 NUL 位元組、又不是帶記號 UTF-16 的檔(含不帶記號的 UTF-16)時,秘密掃描 應 照常判定,另印一行含 NUL 的提醒列出那些檔,治理帳 應 不因這一行多記。 [test:t_secret_scan_nul_file_reminder]
++- [S97] [scope:1] 當要掃的提交改到既有的檔、而工具對那支檔的新內容報的多行命中碰到這筆提交的新增行時,秘密掃描 應 判命中;那筆多行命中沒碰到新增行、或跟提交模式報的是同一筆時,它 應 不另報;補掃的工具出錯時,它 應 判沒掃;只新增檔時,它 應 不補掃。 [test:t_secret_scan_multiline_body_swapped]
++- [S98] [scope:1] 當工具報的命中只有一行、而那一行是私鑰開頭時,指紋 應 延伸到對應的結尾行(找不到結尾就到檔尾),訊息的行號 應 跟著寫成範圍;不是私鑰開頭的單行命中 應 照舊只算那一行。 [test:t_secret_scan_pem_single_line_extended]
++- [S99] [scope:1] 當要推去的遠端名是另一個遠端名加斜線的前綴時,秘密掃描 應 只排除要推去的那個遠端自己的追蹤分支,交給工具的 log 參數 應 不用 `--remotes=` 樣式。 [test:t_secret_scan_remote_name_with_slash]
++- [S100] [scope:1] 當命中有 6000 筆分在 3000 支檔時,算指紋 應 每支被命中的檔只切一次行、檔名轉位元組不超過命中數的兩倍;當算到一半超過時間上限時,它 應 判沒掃並標成逾時。 [test:t_secret_scan_fingerprint_linear]
++- [S101] [scope:1] 當同一次推送裡的 ref 沒有叫工具時,共用狀態檔的已用秒數 應 不增加;叫了工具的 ref 應 記進去;狀態檔旁邊 應 不留暫存檔。 [test:t_secret_scan_state_counts_tool_refs_only]
++- [S102] [scope:1] 當算要掃哪些提交的 git 查詢在截止時間過了之後失敗時,秘密掃描 應 判沒掃並標成逾時,訊息 應 講逾時與上限、不說 git 壞掉;截止時間還沒到就失敗時 應 不標逾時。 [test:t_secret_scan_scope_timeout_is_timeout]
++- [S103] [scope:1] 當沒掃的原因跟時間無關(工具輸出有錯誤行、工具出錯)時,出路 應 不提 `budget_sec`;逾時與同一次推送的時間已經用完時 應 提。 [test:t_secret_scan_budget_hint_only_when_slow]
++- [S104] [scope:1] 當 `budget_sec` 超過 86400 時,秘密掃描 應 判設定讀不懂、訊息講明上限、不呼叫工具,而且不出 lumos 內部錯誤;剛好 86400 時 應 照常掃。 [test:t_secret_scan_budget_sec_upper_bound]
++- [S105] [scope:1] 當工具的常駐記憶體超過上限時,秘密掃描 應 不等到時間上限就收掉工具、判沒掃、訊息講記憶體。 [test:t_secret_scan_tool_memory_cap]
++- [S106] [scope:1] 當等工具時被 Ctrl-C 中斷時,工具的程序 應 被收掉、暫存資料夾 應 刪掉,中斷 應 照舊往外丟。 [test:t_secret_scan_interrupt_kills_tool]
++- [S107] [scope:1] 當進來時 SIGHUP 是預設處理時,工具階段 應 接管、出去時還原;進來時是忽略(用 nohup 起的)時,它 應 不接管,收到 SIGHUP 照常掃完。 [test:t_secret_scan_sighup_restored]
++- [S108] [scope:1] 當工具報的行號超出那支檔的行數時,那一筆 應 照擋、寫「行號超出檔案」,而且不給指紋也不給放行指令。 [test:t_secret_scan_line_out_of_range_no_key]
+ - [S71] [scope:1] 當命中的檔名帶分號、`$(…)` 或反引號時,擋下訊息裡的放行指令 應 把整個檔名放在殼層引號裡,把那一行交給殼層執行 應 不產生別的檔。 [test:t_secret_scan_waive_cmd_quotes_filename]
+ - [S72] [scope:1] 當沒放行的命中有 40 筆時,擋下訊息 應 只列 20 筆並印還有幾筆沒列,四條出路 應 都在清單之前而且沒有被截。 [test:t_secret_scan_many_hits_capped]
+-- [S73] [scope:1] 當命中分散在 300 支檔時,秘密掃描讀那幾行 應 只開一個讀檔的 git 程序;當讀檔超過時間上限時,它 應 判沒掃;當命中的檔名帶換行時,每一筆的指紋 應 照樣算得出來而且跟著自己那支檔的內容變。 [test:t_secret_scan_fingerprint_batch_read]
++- [S73] [scope:1] 當命中分散在 300 支檔時,秘密掃描讀那幾行 應 只開一個讀內容的 git 程序(另一個只問大小,合計不超過兩個);當讀檔超過時間上限時,它 應 判沒掃;當命中的檔名帶換行時,每一筆的指紋 應 照樣算得出來而且跟著自己那支檔的內容變。 [test:t_secret_scan_fingerprint_batch_read]
+ - [S74] [scope:1] 當同一次推送的第二個 ref 帶著同一支狀態檔執行時,秘密掃描 應 不重掃第一個 ref 掃完的提交,能用的時間 應 是總上限減掉已經用掉的;當前一個 ref 已經逾時時,它 應 不呼叫工具並判沒掃;當狀態檔壞掉時,它 應 當成沒有。 [test:t_secret_scan_push_state_shared]
+ - [S75] [scope:1] 當版本庫是淺層的而要推的提交接在淺層邊界後面時,秘密掃描 應 不掃邊界那幾筆提交;當同一個淺層版本庫從連結工作樹推送時,結果 應 相同。 [test:t_secret_scan_shallow_boundary_excluded]
+ - [S76] [scope:1] 當要掃的提交加了一支開頭是 UTF-16 位元組順序記號的檔時,秘密掃描 應 多印一行提醒並列出那支檔,判定與離開碼 應 不變。 [test:t_secret_scan_utf16_reminder]
+ - [S77] [scope:1] 當結果是沒檢查、乾淨或沒有要掃的時,事件 應 寫進本機帳而版本控制的那一本 應 沒有新行;當結果是命中或沒掃時,事件 應 寫進版本控制的那一本,種類名 應 分別是 `blocked` 與 `not-scanned`。 [test:t_secret_scan_ledger_routing]
+ - [S19] [scope:1] 當別人已經推上這個遠端的分支帶著一筆舊秘密、合併進自己的分支後推送時,秘密掃描 應 不擋,訊息 應 有排除了幾筆;當那個分支只在本機、或只在另一個遠端時,應 擋。 [test:t_secret_scan_push_excludes_remote_commits]
+ - [S26] [scope:1,2] 當推的是新分支、改寫過歷史的強推、附註 tag、直接給網址的遠端時,秘密掃描 應 分別掃這個遠端還沒有的提交、改寫出來的提交、tag 指到的提交裡這個遠端還沒有的、整段走得到的歷史;當推的是刪除遠端分支時,掛鉤 應 不呼叫秘密掃描。 [test:t_secret_scan_push_range_shapes]
+ - [S41] [scope:2] 當推送前掛鉤叫秘密掃描而它回 1 時,推送 應 被擋、彙總 應 有一筆閘名是 `secret-scan` 的擋下,掛鉤印的出路段 應 有 `LUMOS_SKIP_SECRET_SCAN=1 git push` 與 `secret_scan.gate` 而且沒有 `--no-verify`;當它回 3 時,推送 應 照常進行並印一行沒檢查;當它被訊號結束(143 或 129)時,掛鉤 應 以那個離開碼停下;推 tag 與推分支 應 都一樣。 [test:t_prepush_secret_scan_rc_mapping]
+-- [S42] [scope:2] 當掛鉤配到沒有這支指令的舊 lumos 時,掛鉤 應 不呼叫它;被推那一版的設定有那個鍵的字樣時 應 印一行提醒,沒有時 應 一個字都不印。 [test:t_prepush_secret_scan_old_lumos]
++- [S42] [scope:2] 當掛鉤配到沒有這支指令的舊 lumos 時,掛鉤 應 不呼叫它;被推那一版的設定有那個鍵的字樣時 應 印一行提醒;沒有設定檔、或有設定檔但沒有那個鍵時 應 一個字都不印。 [test:t_prepush_secret_scan_old_lumos]
+ - [S84] [scope:2] 當推送前掛鉤一次推兩個 ref 時,兩次呼叫秘密掃描 應 帶同一支狀態檔,那支檔 應 在掛鉤自己的暫存資料夾裡、推送結束後 應 已經不在。 [test:t_prepush_secret_scan_shares_state]
+ - [S43] [scope:2] [keeps] 當加了這道閘之後,代碼審檢查產生的擋下種類與掛鉤的原因對照表 應 照舊對得上。 [test:t_prepush_cl_reason_table_matches_lumos]
+ - [S50] [scope:2] [keeps] 當代碼審檢查放行時,掛鉤轉印的樣式 應 照舊讓沒檢查的提醒行穿得過。 [test:t_honest_prepush_filter_passes_unchecked]
+ - [S49] [scope:1] 當呼叫端給了錯誤輸出檔與環境變數增減這兩個選用參數時,開程序的函式 應 把子程序的錯誤輸出寫進那支檔、環境照增減;當呼叫端不給時,錯誤輸出 應 照舊丟掉、環境 應 跟現在相同、工作目錄 應 照舊是第二個參數。 [test:t_lint_spawn_stderr_and_env_optional]
+ - [S87] [scope:1] [keeps] 當開程序的函式多了兩個選用參數之後,它 應 照舊只有一種傳法(給了參數清單就不經殼層)。 [test:t_lwt_r2_placeholder_one_core]
+ - [S51] [scope:1] [keeps] 當新增告警閘的工作目錄模式收到 SIGTERM 時,它 應 照舊收掉工具與快照。 [test:t_lint_new_worktree_sigterm]
+ - [S80] [scope:1] [keeps] 當等待迴圈從選擇點掃描抽成共用之後,選擇點掃描 應 照舊守住記憶體上限。 [test:t_choice_scan_mem_cap]
+ - [S81] [scope:1] [keeps] 當等待迴圈從選擇點掃描抽成共用之後,選擇點掃描 應 照舊守住整批的時間上限。 [test:t_choice_scan_batch_budget]
+ - [S82] [scope:1] [keeps] 當本機帳多登記秘密掃描的兩種事件之後,既有的例行事件 應 照舊進本機帳。 [test:t_gov_split_routine_goes_local]
+ - [S93] [scope:1] [keeps] 當本機帳多登記秘密掃描的兩種事件之後,名單上每一個閘名加種類 應 照舊在程式原文裡找得到寫入點。 [test:t_gov_split_pairs_drift]
+@@ -767,21 +794,22 @@ REVISIT:2027-01-31 看本工具的 CI 有沒有裝 gitleaks:沒裝的話真工
+ - [S35] [scope:1] 當照卷證 `r1-evidence/` 的五支指令檔在裝了 gitleaks 的機器重跑時,每一項的離開碼與命中筆數 應 跟〈實測〉表相同。 [manual:實作完成後在乾淨的暫存資料夾各跑一次,輸出跟卷證的五份輸出逐項對(耗時那兩項只看有沒有跑完),結果存進 Verification;機器要裝 gitleaks 8.19.0 以上;各一次]
+ - [S86] [scope:1] 當照卷證 `r2-evidence/` 的七份指令檔在裝了 gitleaks 的機器重跑時,每一項的離開碼、命中筆數與工具說的筆數 應 跟〈實測〉表相同。 [manual:實作完成後在乾淨的暫存資料夾各跑一次,輸出跟卷證的七份輸出逐項對(耗時的項只看量級;物件讀不到而只疊 2 筆、30 筆的那兩項工具說的筆數本來就不穩,只對錯誤行數與離開碼),結果存進 Verification;機器要裝 gitleaks 8.19.0 以上;各一次]
+ - [S85] [scope:1] 當照〈回退〉第一段出停用版時,開了秘密掃描的專案推送 應 看到停用那一行而且不被擋,沒開的專案 應 什麼都不印。 [manual:出停用版的那一次,在一個開了與一個沒開的暫存專案各推一次,看輸出與離開碼(開的:一行「停用」、指令離開碼 3、推送成功、本機帳多一筆 `skipped`;沒開的:輸出沒有「秘密掃描」字樣);結果存進 Verification;各一次]
+ 
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+ | S1 | 要掃三筆提交:第二筆在 `conf/app.env` 第 1 行加一把假權杖,第三筆刪掉;假工具照劇本回專屬碼與一筆報告 | 判命中、離開碼 1;訊息含 `conf/app.env`、行號 1、規則名、`secret:` 加 16 個十六進位字、「改寫」、`lumos lint-waive secret:` 開頭而且以 `--note "<為什麼放行>"` 結尾的一整行、`LUMOS_SKIP_SECRET_SCAN=1 git push`、`secret_scan.gate`、「救不了這一次」;含 `secret_scan.gate` 的那一行在含 `conf/app.env` 的那一行之前 | 本計劃範圍 1〈擋下訊息怎麼印〉〈每一種擋下都印出路〉;實測落地第一段 E1b;設計審第一輪回滾席第 5 條;設計審第二輪正確性席 a3、回滾席 a3 |
+ | S2 | S1 的版本庫,先用訊息裡的指紋放行並附 10 個字以上的理由再掃 | 判乾淨、離開碼 0 | 本計劃範圍 3;既有 `lint-waive` 的理由下限 |
+-| S3 | 設定 `gate` 是 `block`(在主線候選那一版);推一個指到檔案物件的 tag | 判沒掃、離開碼 1;假工具執行 0 次;輸出沒有「乾淨」「沒有洩漏」 | 實測折入第二段 H4 |
++| S3 | 設定 `gate` 是 `block`(在主線候選那一版);推一個指到檔案物件的 tag | 判沒掃、離開碼 1;假工具執行 0 次;輸出沒有「乾淨」「沒有洩漏」;訊息含「不是提交」「是檔案物件」與改推指到提交的標籤那條出路 | 實測折入第二段 H4;代碼審 r1 b3 |
++| S3 | 同上,推一個指到樹的附註 tag | 判沒掃、離開碼 1;假工具執行 0 次;訊息講是樹、出路有改推指到提交的標籤 | 代碼審 r1 b3 |
+ | S3 | 設定 `gate` 是 `block`(在遠端舊值那一版);被推的提交編號在版本庫裡不存在(git 回錯) | 判沒掃;假工具執行 0 次 | 本計劃範圍 1 判定順序第 4、6 步 |
+ | S4 | 兩筆各加一行文字的提交;假工具輸出 `12:07PM INF 0 commits scanned.`、離開碼 0 | 判沒掃、離開碼 1;訊息含「2」與「0」、含 `git config --show-origin` | 實測折入第一段 D1;二輪第 1 段(強制上色時就是這個樣子) |
+ | S4 | 三筆各加一行文字的提交;假工具輸出 `12:07PM INF 2 commits scanned.`、離開碼 0、沒有錯誤行 | 判沒掃、離開碼 1;訊息含「3」與「2」 | 設計審第二輪威脅席 a1、整合席 a2;實測二輪第 4 段(工具少算的方向) |
+ | S4 | 同上;假工具輸出裡沒有筆數那一行 | 判沒掃 | 本計劃範圍 1〈怎麼判讀〉 |
+ | S4 | 兩筆各加一行文字的提交;假工具輸出 `12:07PM ERR [git] fatal: unable to read 0000` 與 `12:07PM INF 2 commits scanned.`、離開碼 0 | 判沒掃、離開碼 1(錯誤行開頭是時間,照樣認得) | 設計審第二輪威脅席 a1、整合席 a2;實測二輪第 4 段:真工具每一行開頭是時間 |
+ | S4 | 同上,錯誤行前面再多一段終端色碼 | 判沒掃 | 實測折入第一段 D2 的附註:設定載入失敗那一行帶色碼 |
+ | S4 | 兩筆各加一行文字的提交;假工具輸出 `9:05AM ERR [git] fatal: unable to read 0000` 與 `9:05AM INF 2 commits scanned.`、離開碼 0 | 判沒掃、離開碼 1(小時只有一位數,照樣認得) | 設計審第三輪整合席第 1 條;實測三輪第 1 段(真工具的小時不補零) |
+ | S5 | 要掃的只有一筆空提交、一筆只改檔案權限、一筆只改檔名、一筆整支檔刪掉 | 判沒有要掃的、離開碼 0;假工具執行 0 次;輸出沒有「沒掃」 | 實測折入第二段 F:這四種 lumos 數到 0、工具也數 0 |
+ | S5 | 要掃的只有一筆加 `img.png`(內容有 NUL 位元組);假工具輸出「1 commits scanned」、離開碼 0 | 判乾淨、離開碼 0;假工具執行 1 次 | 設計審第一輪正確性席第 1 條、邊界席第 2 條;實測折入第二段 F「只加一支圖片」 |
+ | S5 | 五筆提交(三筆加文字、一筆合併、一筆空提交);假工具輸出 `12:07PM INF 3 commits scanned.`、離開碼 0 | 判乾淨,不判沒掃(lumos 數到的有內容提交也是 3) | 本計劃〈用詞〉有內容的提交;實測二輪第 4 段 |
+@@ -870,24 +898,62 @@ REVISIT:2027-01-31 看本工具的 CI 有沒有裝 gitleaks:沒裝的話真工
+ | S90 | `remote.origin.pushurl` 指到另一個空倉庫;推一條本機沒有追蹤分支的新分支,遠端舊值是 40 個 0 | 要掃的筆數等於那條分支走得到的全部提交數;訊息含「推送網址」 | 實測三輪第 3 段(抓取網址與推送網址不同、集合差 0 筆、目的地 0 筆) |
+ | S90 | 遠端的網址是 `https://example.invalid/Team/Repo.git`,設定把推送改寫成 `git@example.invalid:Team/Repo.git`;本機有 `origin/main` 追蹤分支;推一條多兩筆提交的新分支(只驗 lumos 算出的範圍,不連網) | 要掃 2 筆(照常用追蹤分支排除);訊息沒有「推送網址跟抓取網址不同」 | 實測三輪第 3 段(兩個網址化完都是 `example.invalid/Team/Repo`) |
+ | S90 | 同上,推送網址換成 `git@backup.invalid:Team/Repo.git` | 要掃的筆數等於整段走得到的提交數;訊息含「推送網址」 | 實測三輪第 3 段 |
+ | S90 | 一般的新分支首推(遠端舊值是 40 個 0、本機沒有它的追蹤分支、推送網址與抓取網址相同) | 照常用追蹤分支排除(要掃的只有新加的那幾筆) | 實測三輪第 3 段:這個形狀兩種情形都不成立 |
+ | S91 | 一筆提交新增 `test.pfx`;假工具回專屬碼與一筆報告(規則 `pkcs12-file`、起始行與結束行都是 0) | 判命中、離開碼 1(不是沒掃);清單那一筆有 `secret:` 加 16 個十六進位字;照它底下的指令放行後再掃是乾淨、離開碼 0 | 設計審第三輪整合席第 2 條;實測三輪第 1 段(真工具對 `.pfx`、`.p12` 的行號都是 0) |
+ | S91 | 同上,再一筆提交把 `test.pfx` 換成內容不同的檔;假工具照樣回行號 0 | 這一筆的指紋跟上一列不同;上一列的放行蓋不到它,判命中 | 實測三輪第 1 段(物件編號變了) |
+ | S91 | 第一列的版本庫,真 gitleaks(沒裝就跳過) | 判命中;清單有 `test.pfx` 與規則 `pkcs12-file`、有指紋 | 實測三輪第 1 段 |
+ | S92 | 基底之後一筆提交在 `conf2.env` 加一把假權杖;另有一筆乾淨的提交;`git replace -f <帶權杖的那一筆> <乾淨的那一筆>`;要掃的是帶權杖的那一筆;測試用子程序從命令列叫 `lumos secret-scan`,子程序的環境先拿掉 `GIT_NO_REPLACE_OBJECTS` 與 `GIT_GRAFT_FILE`(做法同既有的 `t_dispatch_lens_ignores_git_grafts`) | 訊息裡 lumos 數到要掃 1 筆;假工具記下的環境有 `GIT_NO_REPLACE_OBJECTS=1` 與 `GIT_GRAFT_FILE`(這個測試要抓的錯:秘密掃描另組一份新環境、把入口設的變數丟掉) | 設計審第三輪威脅席第 3 條;折入後差異驗收第 2 條;實測三輪第 4 段(不帶這個變數時 lumos 的數法看不到那支檔) |
+ | S92 | 四筆提交,第 2 筆加 `conf.env`(有假權杖)、第 3 筆刪掉它;`.git/info/grafts` 把第 3 筆的上一筆寫成第 1 筆;推整段;同樣從命令列叫、環境先拿掉那兩個變數 | 假工具記下的環境裡 `GIT_GRAFT_FILE` 是一個不存在的路徑;lumos 數的有內容提交含第 2 筆 | 折入後差異驗收第 2 條與它的重現(不設:工具 0 筆;設了:3 筆、報出權杖) |
+ | S92 | 第一列的版本庫,真 gitleaks(沒裝就跳過),從命令列叫 | 判命中、1 筆,檔名是 `conf2.env` | 實測三輪第 4 段(不帶變數:0 命中、離開碼 0;帶了:1 筆) |
++| S95 | 遠端已有兩條分支,本機把它們合併成一筆合併提交後推 | 不說「沒有要掃的」、離開碼 0、假工具執行 0 次 | 代碼審 r1 q1、s2 |
++| S95 | 同上,另加一筆一般提交一起推 | 判乾淨;多一行含「1 筆合併提交」與沒掃 | 代碼審 r1 q1、s2 |
++| S95 | 只有一般提交 | 判乾淨;沒有講合併的那一行 | 代碼審 r1 q1(對照) |
++| S96 | 一筆提交加 `blob.bin`(含 NUL)、`nobom.txt`(不帶記號的 UTF-16)、`u16.txt`(帶記號的 UTF-16)、`a.py` | 離開碼 0、判乾淨;只有一行含 NUL,列出 `blob.bin` 與 `nobom.txt`、不列另外兩支;兩本治理帳沒有多記 | 代碼審 r1 q3 |
++| S96 | 只有一般文字檔 | 輸出沒有含 NUL 的那一行 | 代碼審 r1 q3(對照) |
++| S96 | 含 NUL 的檔裡夾一把假權杖,真 gitleaks(沒裝就跳過) | 離開碼 0;有一行 NUL 提醒列出 `blob.bin` | 代碼審 r1 q3;實測工具在含 NUL 的檔報不出來 |
++| S97 | 既有檔裡有一把私鑰;一筆提交只把私鑰中間幾行換成另一把的內容、頭尾兩行不動;提交模式的假工具回 0 筆、補掃的假工具回一筆多行命中 | 判命中、離開碼 1;補掃的參數第一個是 `dir`、帶 `--redact`、`--ignore-gitleaks-allow`、`--exit-code 7`、沒有 `-c`,來源與 `-i` 都不是專案根 | 代碼審 r1 s1;實測工具的提交模式只看新增行 |
++| S97 | 只改私鑰範圍外的第 1 行,補掃照樣報那一把 | 判乾淨;補掃只叫 1 次 | 代碼審 r1 s1 |
++| S97 | 提交模式與補掃報同一筆 | 只列一筆、「有 1 筆命中」 | 代碼審 r1 s1 |
++| S97 | 提交模式報第 2 到最後一行、補掃報第 1 到最後一行(範圍重疊、指紋不同) | 只列一筆,是提交模式那一筆 | 代碼審 r1 s1;改壞測試:只靠指紋分組時這種會列兩筆 |
++| S97 | 補掃的輸出有錯誤行、離開碼 0 | 判沒掃、離開碼 1、沒有「乾淨」 | 代碼審 r1 s1 |
++| S97 | 補掃以離開碼 2 結束、沒有錯誤行 | 判沒掃、離開碼 1、沒有「乾淨」 | 代碼審 r1 s1 |
++| S97 | 補掃的假工具以離開碼 2 結束 | 判沒掃、離開碼 1、沒有「乾淨」 | 代碼審 r1 s1 |
++| S97 | 只新增檔 | 判乾淨;補掃沒被叫 | 代碼審 r1 s1(對照) |
++| S97 | 只改私鑰範圍外的一行,真 gitleaks(沒裝就跳過) | 判乾淨(沒動的那把不重報) | 代碼審 r1 s1 |
++| S98 | 兩支檔各一把檔尾沒換行的私鑰,工具都報第 1 行 | 判命中;兩個不同的指紋;訊息寫成第 1 到 N 行 | 代碼審 r1 b1;實測真 gitleaks 兩把報成同一個指紋 |
++| S98 | 私鑰沒有結尾行,只換最後一行 | 指紋變 | 代碼審 r1 b1 |
++| S98 | 不是私鑰開頭的單行命中 | 照舊寫第 1 行 | 代碼審 r1 b1(對照) |
++| S98 | 第 1 行是 BEGIN 與 END 寫在同一行的私鑰,後面另有一整把私鑰;工具報第 1 行 | 照舊寫第 1 行,不延伸到後面那把的 END | 代碼審 r1 b1(對照) |
++| S98 | 兩把檔尾沒換行的私鑰,真 gitleaks(沒裝就跳過) | 兩個不同的指紋 | 代碼審 r1 b1 |
++| S99 | 遠端 `team` 與 `team/old`,`team/old/main` 有一筆 `team` 沒有的提交;推去 `team` | log 參數沒有 `--remotes`;`--not` 之後有 `team` 自己的追蹤分支、沒有那一筆 | 代碼審 r1 q2;git 的樣式會把 `team/old` 也算進去 |
++| S99 | 同上,推去 `team/old` | 沒有要掃的 | 代碼審 r1 q2(對照) |
++| S100 | 直接叫算指紋的函式:6000 筆命中、3000 支檔 | 檔名轉位元組不超過 12000 次;切行不超過 3000 次;每一筆都有指紋 | 代碼審 r1 r1 |
++| S100 | 300 筆命中,讀每一筆時多睡 10 毫秒,上限 0.5 秒 | 判沒掃、標成逾時 | 代碼審 r1 r1 |
++| S101 | 12 個 tag 各指到遠端已有的提交,帶同一支狀態檔逐一推 | 每個都「沒有要掃的」;狀態檔的已用秒數是 0 | 代碼審 r1 r2 |
++| S101 | 再推一筆新提交,假工具睡 1 秒 | 已用秒數至少 1;狀態檔所在資料夾只有它自己 | 代碼審 r1 r2、a1 |
++| S102 | 算範圍的五種 git 查詢(列遠端、問網址、查追蹤分支、列追蹤分支、問淺層邊界檔)各自在截止時間過後失敗 | 判沒掃、標成逾時 | 代碼審 r1 g1 |
++| S102 | 同上,但截止時間還沒到就失敗 | 判沒掃、不標逾時 | 代碼審 r1 g1(對照) |
++| S102 | 狀態檔記的已用秒數只剩不到一毫秒 | 判沒掃、離開碼 1;訊息含「逾時」與「上限」;狀態檔記逾時;治理帳原因是 timeout | 代碼審 r1 g1 |
++| S103 | 假工具的輸出有錯誤行;另一例以離開碼 2 結束 | 判沒掃;出路沒有 `budget_sec` | 代碼審 r1 k4 |
++| S103 | `budget_sec` 是 1、假工具睡 30 秒;另一例狀態檔記時間已經用完 | 判沒掃;出路有 `budget_sec` | 代碼審 r1 k4(對照) |
++| S104 | `budget_sec` 是 86401、99999999999、10 的 400 次方 | 判沒掃、離開碼 1;訊息有 `budget_sec` 與 86400;沒有「內部錯誤」;假工具執行 0 次 | 代碼審 r1 b2 |
++| S104 | `budget_sec` 是 86400 | 判乾淨 | 代碼審 r1 b2(對照) |
++| S105 | 記憶體上限設成 1 位元組,假工具睡 20 秒 | 判沒掃、離開碼 1、訊息含「記憶體」;15 秒內回來;工具的程序已不在 | 代碼審 r1 r3 |
++| S106 | 等假工具時丟 Ctrl-C | 中斷往外丟;工具的程序已不在;暫存資料夾已刪 | 代碼審 r1 c1 |
++| S107 | 進來時 SIGHUP 是預設處理;另一例是忽略 | 前者工具階段接管、出去時還原成預設;後者不接管、出去時照舊是忽略 | 代碼審 r1 c2、c3 |
++| S107 | 用 nohup 起的 lumos,工具執行中送 SIGHUP | 照常掃完、判乾淨、離開碼 0 | 代碼審 r1 c3 |
++| S108 | 檔只有 1 行,假工具報第 99 行 | 判命中、離開碼 1;訊息含「行號超出檔案」;沒有放行指令、沒有指紋 | 代碼審 r1 c4 |
+ | S71 | 一筆提交加了檔名是 `x;touch PWNED;.env` 的檔、裡面有一把假權杖;假工具照實回報那個檔名 | 放行指令那一行含 `'x;touch PWNED;.env'`(單引號包住整個檔名);把那一行的 `lumos` 換成一支只記參數的腳本後交給 `sh -c` 執行,目前資料夾沒有多出 `PWNED`,腳本收到的 `--file` 值逐字等於那個檔名 | 設計審第二輪威脅席 a5;實測二輪第 7 段;既有的 `_lint_waive_cmd` |
+ | S71 | 同上,檔名是 `a$(id).env`;另一例含一個反引號 | 同上(收到的值逐字等於檔名) | 實測二輪第 7 段 |
+ | S72 | 假工具回專屬碼、報告有 40 筆不同檔的命中 | 輸出含「40」;以 `lumos lint-waive` 開頭的行剛好 20 行;有一行含「另有 20 筆」;`LUMOS_SKIP_SECRET_SCAN=1 git push` 與 `secret_scan.gate` 兩行都在第一筆命中之前;治理帳那一筆記的筆數是 40 | 設計審第二輪正確性席 a3、整合席 a8;實測二輪第 7 段(交給單一出口時兩千字就截) |
+-| S73 | 假工具回專屬碼、報告有 6000 筆命中分在 300 支檔;測試把開 git 的函式包一層計數 | 讀命中那幾行只開 1 個 `git cat-file` 程序;每一筆都有指紋 | 設計審第二輪整合席 a8;實測二輪第 7 段(逐筆讀約兩分鐘、批次 0.09 秒) |
++| S73 | 假工具回專屬碼、報告有 6000 筆命中分在 300 支檔;測試把開 git 的函式包一層計數 | 讀命中那幾行只開 1 個讀內容的 `git cat-file` 程序(另一個只問大小,合計不超過 2 個);每一筆都有指紋 | 設計審第二輪整合席 a8;實測二輪第 7 段(逐筆讀約兩分鐘、批次 0.09 秒) |
+ | S73 | 同上;`budget_sec` 是 1,測試讓讀檔那一步睡 3 秒 | 判沒掃、離開碼 1;訊息含「逾時」 | 本計劃範圍 1〈指紋〉:讀檔算進時間上限 |
+ | S73 | 一筆提交加三支檔,檔名各帶一個換行、一個空白、中文,各有一把不同的假權杖;假工具照實回報三個檔名、行號都是 1 | 三筆都有指紋、三個指紋互不相同;只把檔名帶換行那一支的權杖換掉再掃,只有那一筆的指紋變 | 設計審第三輪邊界席第 2 條;實測三輪第 4 段(按「提交:檔名」問會錯位;只拿物件編號問 3 個請求回 3 行) |
+ | S74 | `budget_sec` 是 10;新的空遠端;第一次呼叫推 `t1`(4 筆)、假工具睡 2 秒後乾淨;第二次呼叫推 `t2`(同一段歷史再多 1 筆),帶同一支狀態檔 | 第二次假工具記下的 log 參數含 `t1` 那一筆的編號(在 `--not` 之後);lumos 數到要掃 1 筆;第二次給工具的時間上限不超過 8 秒 | 設計審第二輪回滾席 a2;實測二輪第 6 段 |
+ | S74 | 同上,但第一次假工具睡 30 秒、`budget_sec` 是 1 | 第一次判沒掃(逾時);第二次假工具執行 0 次、判沒掃、離開碼 1、訊息含「時間已經用完」;版本控制的治理帳只多一筆 `not-scanned` | 設計審第二輪回滾席 a2 |
+ | S74 | 狀態檔的內容是一段不是 JSON 的字 | 照沒給狀態檔處理(掃 5 筆、上限是 `budget_sec`);不丟例外 | 本計劃範圍 1〈時間〉 |
+ | S75 | 遠端有兩筆各帶一把假權杖的提交並打了 tag;用深度 1 複製那個 tag(淺層、沒有遠端追蹤分支),加一筆乾淨的提交後推到同一個遠端 | 要掃 1 筆;判乾淨、離開碼 0 | 設計審第二輪邊界席 a5;實測二輪第 6 段(不排除邊界:掃 2 筆、報出遠端早就有的 2 把) |
+ | S75 | 同一個淺層版本庫另開一個連結工作樹,在裡面加一筆乾淨的提交後從那裡推送 | 要掃 1 筆;判乾淨、離開碼 0 | 設計審第三輪邊界席第 3 條;實測三輪第 4 段(連結工作樹自己的 git 目錄底下沒有 `shallow`) |
+ | S76 | 一筆提交加 `out.txt`(開頭兩個位元組是 `FF FE`)與 `a.py`;假工具回 0 命中、`1 commits scanned` | 離開碼 0;輸出有一行含「UTF-16」與 `out.txt`,而且不含 `a.py`;兩本治理帳沒有因這一行多記 | 設計審第二輪威脅席 a2;實測二輪第 7 段 |
+ | S76 | 同上,另有 7 支開頭是 `FE FF` 的檔 | 提醒那一行列 5 支檔名、並含「8」 | 本計劃範圍 1〈UTF-16 的檔只提醒、不擋〉 |
+ | S77 | 執行路徑裡沒有工具;另一例假工具回乾淨;另一例要掃的只有一筆空提交 | 三例都是本機帳各多一筆(種類依序 `skipped`、`passed`、`passed`);版本控制的那一本的位元組數不變 | 設計審第二輪整合席 a3、威脅席 a7、架構對齊席 a3;既有的 `_GOV_LOCAL_PAIRS` |
+@@ -904,20 +970,21 @@ REVISIT:2027-01-31 看本工具的 CI 有沒有裝 gitleaks:沒裝的話真工
+ | S26 | 改寫最後兩筆之後強推 | 要掃改寫出來的 2 筆 | 本計劃範圍 1 |
+ | S26 | 推一個指到新提交的附註 tag | 要掃那一筆 | 本計劃範圍 2:推 tag 同一條路 |
+ | S26 | 遠端參數是一個網址 | 要掃的筆數等於整段走得到的提交數;訊息含「整段歷史」 | 實測折入第二段 I6 |
+ | S26 | 刪除遠端分支 | 假 lumos 沒有收到 `secret-scan` 這個子指令 | git 官方:刪除時本機值全零;掛鉤既有的跳過 |
+ | S41 | 假 lumos 的 `secret-scan` 回 1;推一個分支 | 掛鉤回非零;彙總含 `secret-scan`;輸出含 `LUMOS_SKIP_SECRET_SCAN=1 git push` 與 `secret_scan.gate`;秘密掃描那一段出路沒有 `--no-verify` | 設計審第一輪回滾席第 5 條;[[Systems/room-guard]] 的寫法 |
+ | S41 | 同上,推一個 tag | 掛鉤回非零;彙總含 `secret-scan`;輸出含 `LUMOS_SKIP_SECRET_SCAN=1 git push`;秘密掃描那一段出路沒有 `--no-verify` | 設計審第一輪邊界席第 6 條、整合席第 5 條、回滾席第 4 條 |
+ | S41 | 假 lumos 的 `secret-scan` 回 3;推一個 tag、再推一個分支 | 兩次都沒有因這道被擋;輸出各有一行含「秘密掃描」與「沒檢查」 | 設計審第一輪邊界席第 6 條、整合席第 5 條、回滾席第 4 條 |
+ | S41 | 假 lumos 的 `secret-scan` 被訊號結束(回 143;另一例回 129) | 掛鉤以同一個離開碼結束;輸出含「被中斷」;後面的閘沒有被呼叫 | 掛鉤既有的 `pp_stop_if_signaled`;設計審第二輪整合席 a4 |
+ | S42 | 假 lumos 的原始檔沒有 `secret-scan` 的註冊字樣;被推那一版的設定有 `"secret_scan"` | 假 lumos 沒有收到 `secret-scan`;輸出有一行含「沒有 secret-scan」與「這次沒掃秘密」,而且沒有 `lumos update` | 本計劃範圍 2〈新舊版本混用〉;設計審第二輪回滾席 a5 |
+ | S42 | 同上;被推那一版沒有設定檔 | 輸出沒有「秘密掃描」「secret-scan」字樣 | 本計劃範圍 2〈新舊版本混用〉 |
++| S42 | 同上;被推那一版有設定檔但沒有 `secret_scan` 鍵 | 輸出沒有「秘密掃描」「secret-scan」字樣;假 lumos 沒有收到 `secret-scan` | 代碼審 r1 k1 |
+ | S44 | 放行檔有一條 `secret:` 開頭(AI 放、沒人看過)與一條一般新增告警的放行 | 健檢把兩條分開數;秘密掃描執行時印一行含「AI 放的」與那一條的指紋、含 `--ack` 而且沒有 `--ack --all`;用假終端跑 `lint-waive secret:…` 時問句含「秘密掃描」;放行事件的 `scope` 是 `secret-scan` | 設計審第一輪整合席第 12 條、回滾席第 10 條;設計審第二輪回滾席 a6、整合席 a5 |
+ | S44 | 放行檔只有一條 AI 放、沒人看過的 `secret:` 條目 | `_lint_waivers_ai_pending` 不帶參數時回 0、帶 `secret=True` 時回 1;代碼審檢查的推送前小結沒有「新增告警閘有」開頭的那一行 | 設計審第三輪整合席第 5 條;`scripts/lumos` 的 `_lint_waivers_ai_pending` 與推送前小結 |
+ | S46 | 實作後的 lumos 與文件 | `_KNOWN_GATES` 有 `secret-scan`;`--help` 與說明表有它;架構文件與指令參考寫的指令總數等於 `--help` 列出的數;指令索引與〈代碼審與推送〉子檔有它 | 設計審第一輪整合席第 8 條;既有的兩支登記測試 |
+ | S47 | 掃描參考檔與兩份 README | 〈秘密掃描〉有 `lumos secret-scan`、`secret_scan.gate`、「不吃」、「壓縮檔」、「提交訊息」、「UTF-16」;兩份 README 講 gitleaks 的段落有 `secret-scan`;檢查型錄搜不到「工具鏈不跑秘密掃描」,型錄〈資安涵蓋〉有 `secret-scan`;技能主檔〈秘密掃描:專案自己跑,目前不能登記成證據〉小節裡有 `lumos secret-scan`,「金鑰、連線字串進了版控」那一列也有 | 本計劃範圍 4;設計審第二輪整合席 a6;設計審第三輪整合席第 8 條 |
+ | S35 | 卷證 `r1-evidence/` 的五支指令檔各給一個空的暫存資料夾重跑 | 每一項的離開碼與命中筆數跟卷證的五份輸出相同(例:A0 離開碼 0 且 0 筆、A3 離開碼 7 且 2 筆、E2 0 筆、E3 1 筆、G3 兩把私鑰指紋不同、I1 掃出 1 筆、I2 0 筆) | 實測 2026-12-09 的五份輸出(卷證資料夾) |
+ 
+ ## 落地順序
+ 
+ 1. 範圍 1 與範圍 3(指令本體、`_lint_spawn` 與 `_lint_wt_begin` 的選用參數、等待迴圈抽共用、本機帳登記、放行分類與 `--ack --all`):不碰掛鉤,可以先做先推。
+ 2. 範圍 2(掛鉤那一段)。
+@@ -1017,20 +1084,24 @@ REVISIT:2027-01-31 看本工具的 CI 有沒有裝 gitleaks:沒裝的話真工
+ - **不信遠端追蹤分支的兩種情形(含網址化成同一種寫法)**:最小解是全寫成限制。不夠:實測改指到空倉庫後整段歷史印「沒有要掃的」放行。存狀態的那一案(記下上次的網址)沒做,列在〈要人裁〉。
+ - **行號 0 的命中用物件編號算指紋**:最小解是不給指紋。不夠:測試用憑證檔是常見誤報,不能逐筆放行就只能每次略過整道。
+ - **`GIT_NO_REPLACE_OBJECTS=1`**:折入後差異驗收訂正——這不是新增的,主程式入口既有;這道閘只要求不另組環境。
+ - **例外分兩種**:最小解是一律判沒掃。不夠:擋到沒開的專案,而且印出的出路走不通。
+ - 拿掉的:靠字樣分辨壞設定檔、另開一支放行分類函式、掛鉤「建不出來就不帶狀態檔」的分支、用兩個筆數相減量繞過次數。
+ 
+ **折入後差異驗收(1 席,沒進審查帳):7 條/blocking 1**/一位只看第三輪折入差異的新審查員交回,全部重現到、全部折入;去向與重現在卷證的 `r3-折入後差異-處理.md` 與 `r3-折入後差異-evidence/`。改了的:設定讀不懂只有被推那一版才擋、基準與主線那一版略過並印提醒(原寫法照字面推演,修好設定檔的那一推自己被擋);讀設定改用分得出「沒有」與「讀不出」的既有讀法、解碼定成嚴格 UTF-8;替換物件與嫁接檔訂正成沿用主程式入口既有的保護;兩句「跟遠端舊值無關」補前提;網址化法寫死順序、連接埠留著、三種寫法怎麼分;搬倉庫的建議只留清掉舊追蹤分支那一個;手動模式不記放寬延後;數 AI 放行的函式加一個選項。沒有新增設定鍵、帳欄、旗標或狀態檔;少了一樣(原本當成新增的那個環境變數其實既有)。
+ 
+ **落地核對(2026-12-09,對主線 51cf78eca)**:草稿落地時逐句對過主線程式、改掉 20 處,原表凍結在卷證的 `r1-snapshot.md`〈審計修正紀錄〉。其中跟留下的範圍有關、現在仍成立的三條:範圍只排除「要推去的那個遠端」已有的提交(原第 16 條);寫治理帳要先把新閘名登記進已知閘名清單(原第 17 條);不加 CI 範本的安裝步驟(原第 18 條)。其餘各條講的是已切出去或已拿掉的部分。
+ 
++**代碼審第一輪(8 席,27 條)**:處置照卷證的 `r1-intake.md`,新行為各有條款 S95 到 S108,S3、S42、S73 改了字面。白話:合併提交與含 NUL 的檔從「說乾淨」改成多印一行照實講;改到既有檔時補掃一次多行命中(私鑰只換中間內容那種);檔尾沒換行的私鑰指紋延伸到結尾;遠端名帶斜線不再多排除;大量命中算指紋從平方級改成線性並看截止時間;沒叫工具的 ref 不吃共用時間;時間用完照逾時講、只有跟時間有關才叫人調 `budget_sec`;`budget_sec` 上限一天;工具加記憶體上限;狀態檔改用既有的原子寫入。
++
++實測 2026-12-09(真 gitleaks 8.30.1,`budget_sec` 設 86400,機器同時在跑測試):一筆提交 1 萬、4 萬支檔各一把權杖 4.2、11.0 秒;單檔 7500、3 萬行各一把 3.2、9.5 秒;指到遠端已有提交的 tag 25、100 個帶同一支狀態檔逐一跑 44.6、191.0 秒(每個 ref 約 1.9 秒,是每次開一個 lumos 程序的固定成本),跑完已用秒數是 0。四組都是線性。4 萬檔與 3 萬行那兩組各少一筆:3 萬行那組直接跑工具也只報 29999 筆(少的是第 933 行),是工具自己沒報;4 萬檔那組沒另外對。
++
+ ## 要人裁
+ 
+ 每一項都是「起草者自定,待使用者複核」,除非另外註明是誰裁的。
+ 
+ **使用者已裁、這份照做的**
+ 
+ - 秘密掃描命中會擋、套件弱點只提醒:編排者對使用者原話「3先只提醒」的讀法(第 3 項=套件弱點比新增;秘密掃描命中照擋)。**待使用者確認讀法。**套件弱點那一項現在排在 [[Projects/套件弱點推送前只提醒_計劃]]。
+ - 逐專案逐工具由使用者核可、AI 不自行安裝、不替專案判斷授權:照留。
+ 
+ **編排者代裁過、待使用者複核的**
+diff --git a/docs/lumos-toolchain-knowledge/Systems/secret-scan.md b/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
+index 15b79ac4185300f8ac6a90d4c6a8dac22f38c1c0..40445b784768cd7097bb1490997a37de2d53762d 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
++++ b/docs/lumos-toolchain-knowledge/Systems/secret-scan.md
+@@ -19,43 +19,61 @@ summary: |-
+   WHY:兩種情形不信遠端追蹤分支、只排除掛鉤給的遠端舊值走得到的提交——推送網址與抓取網址化成同一種寫法後不同,或遠端舊值全零而本機還留著同名追蹤分支 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 設計審 r3 威脅席;卷證 r3-evidence 第 3 段] [因:同名遠端改指到空倉庫後舊追蹤分支原封不動,實測集合差 0 筆、整段歷史印沒有要掃的放行] [不選:在 git 目錄記下上次掃描時的網址(多一支狀態檔);從 git 的紀錄查上次的網址(實測查不到)] [代價:改指後第一次推一條沒有追蹤分支的新分支接不住;遠端分支被刪而本機沒清時整條重掃]
+   WHY:手動模式掃的就是使用者給的起點到終點,不排除遠端已有的提交;「這個遠端還沒有的」集合只有推送前模式用 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 設計審 r3 正確性席、整合席;卷證 r3-evidence 第 1 段] [因:兩種模式共用一套集合時,對已推上遠端的一段手動重掃會算成 0 筆、印沒有要掃的] [不選:兩種模式共用一套範圍算法]
+   WHY:掛鉤直接叫這支獨立指令,不塞進代碼審檢查,分支與 tag 同一個呼叫 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 設計審 r1 整合席、回滾席、邊界席] [因:推 tag 那條路只判安全證據、任何非 0 都擋,塞進去會讓沒裝工具的機器推不了 tag;獨立指令的離開碼對映跟 Room 守衛同一套] [不選:當代碼審檢查的第七道]
+   WHY:交給工具的 git log 用參數把會改掉輸出的設定逐一釘死(14 個),lumos 自己數提交只用 git 的底層指令 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 設計審 r2 邊界席、整合席、威脅席;卷證 r2-evidence 第 1 到 4 段] [因:實測 13 類 git 設定各自會讓工具掃 0 筆、少掃、提交欄空掉或檔名錯位,多數離開碼還是 0] [不選:用環境變數把 git 設定整層隔開(實測隔不掉版本庫自己那一層)] [代價:是列舉,之後的 git 新加會改輸出的設定要補]
+   WHY:工具說的筆數比 lumos 數的少才判沒掃,多的不擋 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 設計審 r2 威脅席、整合席;卷證 r2-evidence 第 4 段] [因:實測危險的不相等都是工具少算那一向(物件讀不到、根提交沒掃、子模組被忽略),多算的那一向沒有少掃] [不選:要求兩邊相等(改名偵測這類差異會多一種誤擋)]
+   WHY:讀工具輸出與算指紋照真工具實際吐的形狀寫——時間前綴的小時一到兩位數、行號 0 是合法命中並用物件編號算指紋、讀檔只交物件編號;替換物件與嫁接檔沿用主程式入口既有的兩個環境變數,交給工具的環境從目前環境增減、不另組 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 設計審 r3 整合席、邊界席、威脅席;卷證 r3-evidence 第 1、4 段] [因:實測工具的小時不補零、憑證檔規則的行號是 0、檔名帶換行時按名字問會錯位、替換物件讓工具與 lumos 兩邊一起看不到原提交] [不選:行號 0 不給指紋(測試憑證只能每次略過整道)]
+   WHY:開關取被推那一版、遠端舊值那一版、遠端主線在本機的追蹤版三者裡最嚴的,放寬要上了遠端主線才算數 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 設計審 r2 威脅席、邊界席、回滾席、正確性席;卷證 r2-evidence 第 6 段] [因:主線開閘前切出去的分支前兩版都沒有這個鍵,整道對它無聲關著;被擋的推送沒上遠端,所以「下一次推送起生效」實測不成立;設定檔不是空的卻解不成 JSON 物件就算讀不懂,不靠找字樣分辨(UTF-16 的設定檔找不到字樣);只有被推那一版讀不懂、而且其餘讀得懂的版本都沒開時才判沒掃並擋(其餘有開就照最嚴的掃),遠端舊值那一版或主線那一版讀不懂就略過並印一行提醒——那兩版推的人這一推改不到,照舊寫法修好設定檔的那一推自己會被擋] [不選:只看被推那一版與遠端舊值那一版] [代價:想關掉要等改動合進主線、各台機器抓取]
+   WHY:沒檢查與乾淨記進本機帳,沒掃另立種類 not-scanned [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 設計審 r2 整合席、架構對齊席、威脅席] [因:沒裝工具的機器每推一個 ref 都會記一筆,進版本控制的那一本會一直弄髒追蹤中的檔;乾淨不記就分不出掃過與沒經過這道閘] [不選:全部進版本控制的那一本、乾淨不記]
+   WHY:時間上限是整次推送合計,幾個 ref 之間用一支只活在這次推送的狀態檔傳掃完的頂端與用掉的秒數 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 設計審 r2 回滾席;卷證 r2-evidence 第 6 段] [因:掛鉤對每個 ref 各開一個程序;實測一次推 6 個 tag 去新遠端時重疊的歷史各掃一次、等的時間乘上 ref 數] [不選:每個 ref 各自計時]
+   SEE:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] [[Systems/安全證據閘]] [[Systems/room-guard]] [[Systems/bound-tests-gate]] [[Systems/pitfalls-lint-adapter]] [[Issues/推送前其他閘的範圍在合過主線時會多算]]
+-  WHY:算指紋時讀命中的檔沿用既有帶上限的批次讀法(先問大小、沒超過的才讀),所以開的是兩個 git cat-file(問大小一個、讀內容一個),交出去的仍然只有物件編號 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 落地時實作,計劃字面寫「只開一個」] [因:既有讀法帶單檔與總量上限,另寫一支只開一個的讀法會少掉這兩道上限,大檔會整支讀進記憶體] [不選:自己寫一支只開一個程序的讀法] [test:t_secret_scan_fingerprint_batch_read]
++  WHY:算指紋時讀命中的檔沿用既有帶上限的批次讀法(先問大小、沒超過的才讀),所以開的是兩個 git cat-file(問大小一個、讀內容一個),交出去的仍然只有物件編號 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 落地時實作;代碼審 r1 k2 起計劃的 S73 也照實寫兩個] [因:既有讀法帶單檔與總量上限,另寫一支只開一個的讀法會少掉這兩道上限,大檔會整支讀進記憶體] [不選:自己寫一支只開一個程序的讀法] [test:t_secret_scan_fingerprint_batch_read]
+   PITFALL:推上遠端之後再用全零的遠端舊值叫推送前模式,會被當成「遠端說這條分支不存在、本機卻留著追蹤分支」而整段重掃 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 落地時寫測試夾具踩到] [根因:真的推送裡遠端舊值是遠端現在的頂端;全零加上同名追蹤分支是刻意接住「同名遠端改指到別處」的訊號,不是錯] [修法:手動模擬掛鉤時遠端舊值要給遠端現在的頂端] [test:t_secret_scan_distrust_tracking_refs]
+-  WHY:沒有命中、讀檔只為了印 UTF-16 提醒時,讀檔拖過時間上限不改判,只是少印那一行;有命中要算指紋時讀檔逾時才算沒掃 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 落地時實作,計劃只寫「讀檔的時間算進同一個時間上限」] [因:工具已經在時間內證明掃完,提醒那一步慢不該把一次乾淨的推送擋下;有命中時讀不到那幾行就給不出指紋、放行不了,才是沒掃] [不選:讀檔逾時一律沒掃] [代價:這種時候 UTF-16 的檔不會被點名] [test:t_secret_scan_utf16_reminder]
++  WHY:沒有命中、讀檔只為了印 UTF-16 與含 NUL 的提醒時,讀檔拖過時間上限不改判,只是少印那幾行;有命中要算指紋、或有改到的檔要補掃時讀檔逾時才算沒掃 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 落地時實作,計劃只寫「讀檔的時間算進同一個時間上限」] [因:工具已經在時間內證明掃完,提醒那一步慢不該把一次乾淨的推送擋下;有命中時讀不到那幾行就給不出指紋、放行不了,才是沒掃] [不選:讀檔逾時一律沒掃] [代價:這種時候 UTF-16 的檔不會被點名] [test:t_secret_scan_utf16_reminder]
+   WHY:共用的 _lint_wt_begin(訊號處理的既有決策在 [[Systems/hook逾時預算]])多一個選用參數(被訊號中止時印的句子):給了就連 SIGHUP 一起接同一個處理器、離開碼是 128 加訊號編號;不給照舊只接 SIGTERM、離開碼 3 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 1、設計審 r2 整合席;卷證 r2-evidence 第 7 段] [因:實測只接 SIGTERM 時終端機一關,lumos 死、工具還活著、暫存資料夾留下;推送前掛鉤只把 128 以上當成被中斷,離開碼 3 會被當成沒檢查而放行;SIGHUP 原本被設成忽略(nohup)時不接,那是使用者要它活過斷線] [不選:改用另一套兩段式的訊號處理(它的離開碼 2 會被掛鉤當成沒檢查)] [test:t_secret_scan_sigterm_cleans_up] [test:t_lint_new_worktree_sigterm]
+-  WHY:判定主幹那幾支函式(_ss_main、_ss_scan、_ss_count、_ss_fingerprints,以及順手加參數的 _lint_spawn、_lint_waive_ack)複雜度超過 C901 門檻,逐筆放行不拆 [出處:2026-12-09 推送前掃秘密實作的新增告警閘] [因:分支一一對應計劃〈判定順序〉的步驟,拆散後難對照計劃;每條分支各有測試、改壞 213 處抓到 211] [不選:拆成小函式] [代價:放行清單多 6 條 C901]
++  WHY:判定主幹那幾支函式(_ss_main、_ss_scan、_ss_count、_ss_fingerprints、_ss_multiline(代碼審 r1 加的補掃),以及順手加參數的 _lint_spawn、_lint_waive_ack)複雜度超過 C901 門檻,逐筆放行不拆 [出處:2026-12-09 推送前掃秘密實作的新增告警閘] [因:分支一一對應計劃〈判定順序〉的步驟,拆散後難對照計劃;每條分支各有測試、改壞 213 處抓到 211] [不選:拆成小函式] [代價:放行清單多 7 條 C901;_ss_fingerprints 代碼審 r1 重寫後指紋變了、重新放行一次]
++  WHY:要掃哪些提交照舊自己算一個集合(_ss_scope),不併進既有的三套推送範圍起點;代碼審 r1 架構對齊席再點一次「第四套算法」,照設計審的裁定保留 [出處:代碼審 r1 a2;[[Issues/推送前其他閘的範圍在合過主線時會多算]]〈推送前掃秘密那一道為什麼另算一個集合〉] [因:起點到頂端表達不了「這個遠端還沒有的提交」,合併別人已推的分支、推去另一個遠端兩種形狀實測會錯] [不選:改用 _push_range_start 的起點] [代價:收斂那篇 Issue 時多一套要對照;回頭條件在那篇 Issue]
++  WHY:掛鉤叫秘密掃描之前先讀 lumos 原始碼找這支指令的註冊字樣,找不到而被推那一版的設定有 secret_scan 鍵就多印一句提醒;鄰居(Room 守衛、存量漂移)只靠離開碼對映 [出處:代碼審 r1 a4;計劃 [S42]] [因:舊 lumos 沒有這支指令時回用法錯、被對映成沒檢查放行,開了閘的專案會無聲不掃;只多印一句、判定不靠它] [不選:比照鄰居無條件叫、只靠離開碼(舊 lumos 每次推送多一行看不懂的用法錯,開了閘也不會有人發現)] [代價:測試的假 lumos 都要帶註冊字樣] [test:t_prepush_secret_scan_old_lumos]
++  WHY:改到的檔另用工具的資料夾模式補掃一次新內容,只認多行而且碰到這次新增行的命中 [出處:代碼審 r1 s1;計劃 [S97]] [因:工具的提交模式只看差異裡新增的行,私鑰這種多行規則要 BEGIN 到 END 一整段;頭尾兩行沒動、只換中間時實測回乾淨,上下文調到 100 行也一樣] [不選:調大差異上下文(實測無效);每筆提交整棵樹都掃(既有沒動的秘密會重報,而且慢)] [代價:每次有改到的檔就多叫一次工具;讀不到內容(超過讀取上限)的那幾支不補] [test:t_secret_scan_multiline_body_swapped]
++  WHY:排除遠端已有的提交時把這個遠端的追蹤分支逐一列出來(剔掉名稱以「遠端名加斜線」開頭的其他遠端底下的),不用 --remotes=<遠端名> [出處:代碼審 r1 q2] [因:git 把 --remotes=<名> 當成 refs/remotes/<名>/* 樣式、星號也吃斜線;遠端 team 與 team/old 同時存在時,只在 team/old 的提交實測被當成 team 已有的,秘密沒掃就推上 team] [不選:照 pre-commit 框架用 --remotes 樣式] [代價:追蹤分支很多時交給工具的參數變長] [test:t_secret_scan_remote_name_with_slash]
+ ---
+ # secret-scan
+ 
+-> 這一篇是 `lumos secret-scan`(推送前掃秘密)的家。這一篇在設計階段先開,設計在 [[Projects/秘密掃描與套件弱點接進推送前_計劃]];上面摘要記的是設計審定下、程式碼看不出來的「為什麼」。
++> 這一篇是 `lumos secret-scan`(推送前掃秘密)的家。程式已經落地(`scripts/lumos` 的 `cmd_secret_scan` 與 `_ss_*` 那一組、掛鉤裡 `secret-scan` 那一段);規格、驗收條款與預期值在 [[Projects/秘密掃描與套件弱點接進推送前_計劃]]。上面摘要記的是程式碼看不出來的「為什麼」——設計審與代碼審定下的取捨、否決過的做法。現況以程式碼為準。
+ 
+-REVISIT:[when-status:Projects/秘密掃描與套件弱點接進推送前_計劃=done|superseded][by:2027-06-30] 計劃落地那一次,把這一篇從設計說明改成現況說明(撤案就把這一篇刪掉、兩支檔的 about_code 一起拿掉);到期還沒落地就回頭問要不要撤。
++REVISIT:[when-status:Projects/秘密掃描與套件弱點接進推送前_計劃=superseded][by:2027-06-30] 計劃撤案就把這一篇刪掉、兩支檔的 about_code 一起拿掉;到期計劃還沒標 done 就回頭查卡在哪。
+ 
+ ## 它管什麼
+ 
+ - 指令本體:怎麼叫 gitleaks、要掃哪些提交、結果怎麼分(乾淨、命中、沒掃、沒檢查、關掉)、指紋怎麼算、跟放行檔怎麼比。
+ - 它的設定(`.lumos/config.json` 的 `secret_scan` 區塊)與治理帳事件(閘名 `secret-scan`)。
+ - 推送前掛鉤 `scripts/hooks/pre-push` 裡呼叫它的那一段(逐 ref 叫一次、離開碼怎麼對映成擋、放行、停下);指令本體在 `scripts/lumos`。
+ 
+ ## 它不管什麼
+ 
+ - 資安證據閘認不認 gitleaks 的報告:[[Systems/安全證據閘]]。兩道各判各的,這一道的結果不算資安證據。
+ - 放行檔的讀寫與 `lint-waive` 指令本體:[[Systems/pitfalls-lint-adapter]]。
+ - 其他閘在掛鉤裡的順序:[[Systems/bound-tests-gate]]。
+ - 回合結束那一道:[[Projects/回合結束掃秘密_計劃]](草稿)。套件弱點提醒:[[Projects/套件弱點推送前只提醒_計劃]](草稿)。
+ 
++## 一次推送裡它做什麼
++
++掛鉤對每個被推的 ref 叫一次(同一次推送的幾個 ref 共用一支狀態檔);每一次照這個順序走,先知道閘有沒有開、有沒有被略過,才做會擋人的事:
++
++1. 讀設定(被推那一版、遠端舊值那一版、遠端主線那一版取最嚴的);沒開就安靜結束。
++2. 看略過的環境變數。
++3. 算要掃哪些提交:這個遠端還沒有的(遠端追蹤分支逐一列出來排除,不用 `--remotes` 樣式),再扣掉同一次推送前面的 ref 掃完的、淺層邊界。
++4. lumos 自己數有內容的提交與合併提交;只有合併提交時照實講那幾筆沒掃、不叫工具。
++5. 叫工具的提交模式掃一次;有改到的檔就再用資料夾模式補掃那幾支的新內容,只認碰到新增行的多行命中。
++6. 算指紋、比放行檔、判乾淨或命中;工具在卻證明不了掃完(逾時、記憶體超過、少掃、錯誤行)就是沒掃。
++7. 印結果與出路、記帳;UTF-16、含 NUL 的檔與合併提交各多印一行提醒(不擋)。
++
++時間上限是整次推送合計,只有真的叫了工具的 ref 才記進去。
++
+ ## 掃不到什麼
+ 
+ 清單與每一條的實測在計劃的〈照實講的限制〉;這裡不抄,免得兩邊走樣。
+ 
+ 
+ ## 測試怎麼找
+ 
+ 這一道的測試在測試總檔裡名字帶 `secret_scan` 的那一組(另有三支:`t_lint_spawn_stderr_and_env_optional`、`t_lint_waive_ack_all_skips_secret`、`t_csharp_idioms_scan_reference_points_to_push_gate`);預期值來自計劃的〈預期值表〉,不是照實作抄。假工具是一支當場寫出來的腳本,照卷證裡真工具輸出的形狀吐(帶時間前綴);要真 gitleaks 的那幾支,機器上沒裝就自己略過。測試裡的假金鑰一律當場用亂數組,不把像真金鑰的字串寫進版控。
+diff --git a/skills/csharp-idioms/security-scans.md b/skills/csharp-idioms/security-scans.md
+index 7d791288528d8580b1bcb554cfcb76ce19c4678c..b064d89d1b75ae510db565c2e94b1fc2654f3d39 100644
+--- a/skills/csharp-idioms/security-scans.md
++++ b/skills/csharp-idioms/security-scans.md
+@@ -235,21 +235,21 @@ fi
+ - 沒裝 OSV-Scanner、或工具清單沒有相依掃描類的工具時,這一類是**沒掃**,照類別表走人工審查的替代路;不要寫成乾淨。
+ 
+ 實測(2026-12-08,OSV-Scanner 2.5.1):對帶一則高風險公告的鎖檔,SARIF 一筆結果、結束碼 1;乾淨專案加旗標後餵進資安證據閘判合格。同一天另測沒有鎖檔的專案(直接相依沒公告、它帶進來的間接相依有一則高風險公告):OSV-Scanner 回報找到 1 個套件、沒有問題、結束碼 0;同一專案還原後 `dotnet list package --vulnerable --include-transitive` 列出那一則,結束碼 0。同一天補測:兩個專案的方案只給一支鎖檔,報告乾淨、結束碼 0,另一個專案帶的公告沒報,兩支都給才報(結束碼 1、規則 `CVE-2021-26701`);專案檔把套件降到有公告的版本、不還原,掃舊鎖檔說沒有問題,`dotnet restore --locked-mode` 以 NU1004 失敗、結束碼 1,一般還原之後再掃才報(規則 `CVE-2024-21907`)。設計審第二輪補測(同日):把對外連線指到連不上的代理,兩道指令都回 127、兩份報告照寫、帶公告的鎖檔 SARIF 0 筆,照填法餵進閘判合格;只有專案參考的專案也產生鎖檔(裡面沒有套件),兩支都給結束碼 0、只給空的那支 128;抓取時間後第 9、14 天判定不擋,第 15 天 `stale:vulndb_stale` 擋下;主線登記後在分支拿掉證據、或把護欄降回候選,都被擋。設計審第三輪補測(同日):兩份報告各含鎖檔的絕對路徑(SARIF 4 處、JSON 1 處);工具清單照上面的鍵名與代號實餵讀清單那一層,結果如「工具清單怎麼填」所列。
+ 
+ **實測過的專案形狀**(2026-12-08,OSV-Scanner 2.5.1):單一專案、鎖檔在 repo 根;兩個專案各一支鎖檔;其中一支是沒有套件的空鎖檔;多目標框架(net8.0 與 net9.0)的鎖檔;中央套件管理加間接相依釘版的鎖檔。其他形狀沒跑過(`packages.config`、離線資料庫模式、套件只在內部來源才有的專案),這裡不替它們保證:把校準樣本用的那個有公告的套件版本放進同形狀的臨時專案掃一次,靠正向對照自己確認。
+ 
+ ### 秘密掃描:專案自己跑,目前不能登記成證據
+ 
+ 金鑰、連線字串、權杖進了版控,是外洩最直接的一條路。gitleaks 抓得到**有固定格式的權杖**(帶前綴的那種,例如 GitHub 的)與**一部分夠長夠亂的金鑰**;**資料庫連線字串裡的密碼,預設規則常常抓不到**(見下面「抓不到什麼」)。另外,**它的報告現在登記不成資安證據閘認的證據**:報告裡沒有執行紀錄那一欄,閘認得的幾種「真的有掃到東西」的證明沒有一種適用,乾淨的報告也會被判「覆蓋沒證明」。所以威脅類別「秘密管理」這一格,C# 專案照舊走類別表的人工審查替代路;下面是專案自己跑的時候怎麼跑、怎麼讀。接進推送前與讓閘收它的報告是另外兩件事:推送前那一道秘密掃描這一半已經做了(`lumos secret-scan`,計劃「秘密掃描與套件弱點接進推送前_計劃」,見下一段),套件弱點那一半切到計劃「套件弱點推送前只提醒_計劃」(草稿);讓閘收報告是 Issue「資安證據閘覆蓋證明沒綁工具」(待開)。
+ 
+-**推送前另有一道會掃:`lumos secret-scan`。** 專案在 `.lumos/config.json` 把 `secret_scan.gate` 設成 `block`(設 `warn` 只提醒;沒寫就是沒開、一個字都不印)之後,每次推送前工具鏈用這台機器上的 gitleaks 掃「這次第一次上那個遠端的提交」:有命中、或工具在卻證明不了掃完,就擋;這台機器沒裝 gitleaks(或太舊)只印一行沒檢查、不擋。跟下面手動跑的有三點不同。**一,這道閘不吃專案的 gitleaks 設定檔(`.gitleaks.toml`)、忽略檔(`.gitleaksignore`)與行內的 `gitleaks:allow`**——它們跟被審的提交一起進來,吃了就等於多一條不留理由的放行路;只用工具內建的規則,所以專案的自訂規則在這一道不生效。**二,誤報只有一條放行路**:整行照貼擋下訊息那一筆底下的 `lumos lint-waive secret:<指紋> … --note "<理由>"`,逐筆放行、會留帳;真的秘密不要放行,先換鑰匙。**三,它掃不到的照實列**:壓縮檔與含 NUL 的二進位檔裡的秘密、提交訊息與 tag 說明裡貼的秘密、UTF-16 編碼的文字檔(帶記號的會印一行提醒,不擋)、合併解衝突時手打進去的內容、早就在那個遠端上的舊秘密,以及下面「抓不到什麼」列的那幾種格式。這一道的結果不算資安證據(乾淨也不能拿去登記);下面兩道手動指令與正向對照照舊,用途是整段歷史重掃與驗專案自己的設定。
++**推送前另有一道會掃:`lumos secret-scan`。** 專案在 `.lumos/config.json` 把 `secret_scan.gate` 設成 `block`(設 `warn` 只提醒;沒寫就是沒開、一個字都不印)之後,每次推送前工具鏈用這台機器上的 gitleaks 掃「這次第一次上那個遠端的提交」:有命中、或工具在卻證明不了掃完,就擋;這台機器沒裝 gitleaks(或太舊)只印一行沒檢查、不擋。跟下面手動跑的有三點不同。**一,這道閘不吃專案的 gitleaks 設定檔(`.gitleaks.toml`)、忽略檔(`.gitleaksignore`)與行內的 `gitleaks:allow`**——它們跟被審的提交一起進來,吃了就等於多一條不留理由的放行路;只用工具內建的規則,所以專案的自訂規則在這一道不生效。**二,誤報只有一條放行路**:整行照貼擋下訊息那一筆底下的 `lumos lint-waive secret:<指紋> … --note "<理由>"`,逐筆放行、會留帳;真的秘密不要放行,先換鑰匙。**放行檔會提交進版控;秘密要先撤銷或換掉再放行,不要拿放行當處理**——放行檔裡的指紋是那幾行內容的短雜湊、沒有加鹽,真的短密碼被放行等於公開一個能離線猜的雜湊。**三,它掃不到的照實列**:壓縮檔與含 NUL 的二進位檔裡的秘密、提交訊息與 tag 說明裡貼的秘密、UTF-16 編碼的文字檔、合併解衝突時手打進去的內容、早就在那個遠端上的舊秘密,以及下面「抓不到什麼」列的那幾種格式。其中 lumos 看得出來的會多印一行提醒(不擋):帶記號的 UTF-16 檔、含 NUL 的檔(二進位檔,以及**不帶記號的 UTF-16 檔**——它照計劃接受看不到,只靠這一行點名)、這次要推的合併提交有幾筆。**工具內建設定放行的路徑與副檔名也看不到,而且不會有提醒**(2026-12-09 實測,gitleaks 8.30.1、git 模式、每支檔各放一把假的 GitHub 權杖):不報的有 `node_modules/` 底下、`package-lock.json`、`yarn.lock`、`pnpm-lock.yaml`、`go.sum`、`.pdf`、`.png`、`.jpg`、`.gif`、`.svg`、`.exe`、`.woff`、`.ttf`;照報的有 `vendor/`、`dist/`、`bin/` 底下、`.env`、`.zip`、`.jar`、`.dll`、`.mp4`、`.min.js`、`Cargo.lock` 與其他 `.lock`。完整名單在工具內建的預設設定裡,升版可能變,這裡只列實測過的。這一道的結果不算資安證據(乾淨也不能拿去登記);下面兩道手動指令與正向對照照舊,用途是整段歷史重掃與驗專案自己的設定。
+ 
+ ```bash
+ root=$(git rev-parse --show-toplevel)
+ # 第一次掃、或要掃整段歷史:不帶範圍,所有分支都掃
+ gitleaks git --log-opts="--all -m" --exit-code 7 --redact --report-format json --report-path "$root/../leaks.json" "$root"
+ # 之後只掃新進來的提交:所有分支上、上次那個提交還看不到的每一筆(上次那一筆自己不掃)
+ gitleaks git --log-opts="-m --all ^<上次掃到的提交>" --exit-code 7 --redact --report-format json --report-path "$root/../leaks.json" "$root"
+ ```
+ 
+ - **增量那一道要涵蓋所有分支,不能寫成 `<上次>..<終點>`。** `A..B` 只看終點的祖先。三種情形密鑰已經在遠端上、範圍掃描卻看不到:沒合併的分支;分支上先提交密鑰再刪掉、然後壓成一筆(squash)合併;分支刪了、只剩合併請求(PR)的 ref(實測:三種各放一個假權杖,`-m <上次>..main` 掃了 2 筆提交、沒有洩漏、結束碼 0)。改成 `--all ^<上次掃到的提交>`:所有 ref 上、上次那個提交看不到的提交都掃(實測:同一個 repo 掃了 5 筆、報出前兩種;整段歷史是 8 筆,所以不是重掃全部)。要知道三件事:

@@ -132,6 +132,54 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(out['inputs'][0]['language'], 'kotlin')
         self.assertEqual(out['inputs'][0]['status'], 'unsupported')
 
+    def test_unsupported_text_output_says_why(self):
+        """C# 實驗小修第二批 24:沒帶 --semgrep 時純文字輸出要講缺什麼、怎麼補,不能只印 unsupported。"""
+        with tempfile.TemporaryDirectory() as td:
+            test = Path(td) / 'OrderTests.cs'
+            test.write_text('public class OrderTests { [Fact] public void T() { Assert.Equal(1, 1); } }\n', encoding='utf-8')
+            run = subprocess.run([sys.executable, str(TOOL), str(test)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('unsupported', run.stdout)
+        self.assertIn('Semgrep', run.stdout)
+        self.assertIn('--semgrep', run.stdout)
+
+    def test_missing_semgrep_executable_says_not_installed(self):
+        """C# 實驗小修第二批 24:--semgrep 指到不存在的執行檔 → unavailable,原因講找不到執行檔(沒裝或不在 PATH),文字輸出也印出來。"""
+        with tempfile.TemporaryDirectory() as td:
+            test = Path(td) / 'OrderTests.cs'
+            test.write_text('public class OrderTests { [Fact] public void T() { Assert.Equal(1, 1); } }\n', encoding='utf-8')
+            run = subprocess.run([sys.executable, str(TOOL), str(test), '--semgrep', 'semgrep-not-installed-xyz'],
+                                 capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('unavailable', run.stdout)
+        self.assertIn('找不到', run.stdout)
+        self.assertIn('semgrep-not-installed-xyz', run.stdout)
+
+    def test_dotnet_build_output_dirs_are_skipped(self):
+        """C# 實驗小修第二批 24:目錄模式不掃 .NET 建置產物 obj/、bin/(裡面有產生的 *Tests*.cs);只略過旁邊有專案檔的那一層(代碼審 r2)。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for rel in ('tests/Shop.Tests/Shop.Tests.csproj', 'tests/Shop.Tests/OrderTests.cs', 'tests/Shop.Tests/obj/Debug/net9.0/Shop.Tests.AssemblyInfo.cs',
+                        'tests/Shop.Tests/bin/Debug/net9.0/GeneratedTests.cs'):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text('// x\n', encoding='utf-8')
+            run = subprocess.run([sys.executable, str(TOOL), str(root), '--json'], capture_output=True, text=True, timeout=60)
+            out = json.loads(run.stdout)
+        paths = [Path(i['path']).name for i in out['inputs']]
+        self.assertEqual(paths, ['OrderTests.cs'])
+
+    def test_bin_dir_without_project_file_is_scanned(self):
+        """代碼審 r2:Python 專案的 tests/bin/ 不是 .NET 建置產物(旁邊沒有 .csproj 這類專案檔),照掃;別的語言的測試不能被名字叫 bin、obj 的目錄吞掉。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for rel in ('tests/test_a.py', 'tests/bin/test_cli.py', 'tests/obj/test_model.py'):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text('def test_x():\n    assert 1 == 1\n', encoding='utf-8')
+            run = subprocess.run([sys.executable, str(TOOL), str(root), '--json'], capture_output=True, text=True, timeout=60)
+            out = json.loads(run.stdout)
+        paths = sorted(Path(i['path']).name for i in out['inputs'])
+        self.assertEqual(paths, ['test_a.py', 'test_cli.py', 'test_model.py'])
+
     def test_untrusted_module_is_not_executed(self):
         rc, out = self.scan('raise RuntimeError("DO NOT IMPORT")\ndef test_total():\n    assert total(3, 5) == 15\n')
         self.assertEqual(rc, 0)

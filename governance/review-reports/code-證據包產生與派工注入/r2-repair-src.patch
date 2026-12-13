@@ -1,0 +1,404 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 12fea2a8d8ecf9898a1cd31ea9d76a6f227b3156..cb5e9c0c8e15b1cfc854a3942e2ff7f1446c3df1 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -78914,50 +78914,35 @@ def _lens_evidence_read(root, value, diff_range):
+     if doc.get("format") != _EVIDENCE_PACK_FORMAT:
+         return "bad_version", None
+     parts = _lens_range_ok(diff_range)
+     b, h = (_lens_full_sha(root, parts[0]), _lens_full_sha(root, parts[1])) if parts else (None, None)
+     if not (b and h) or doc.get("base") != b or doc.get("head") != h:
+         return "range_mismatch", None
+     return None, doc
+ 
+ 
+ def _lens_evidence_load(root, path):
+-    """證據包檔的位置與讀檔(同 spec-freeze 的工作樹讀檔防護)→ (失敗代碼 or None, 位元組)。"""
++    """證據包檔的位置與讀檔 → (失敗代碼 or None, 位元組)。三步都叫 spec-freeze 共用的那幾支,不另寫一套:
++    路徑段 _review_reports_segs_ok(strict)→ 逐段 lstat _repo_file_lstat_why(原因直接當失敗代碼)→ _read_nofollow_capped。"""
+     import errno
+-    import stat as _st
+-    segs = path.split("/")
+-    if (os.path.isabs(path) or len(segs) <= len(_SPEC_FREEZE_OUT_DIR) or tuple(segs[:len(_SPEC_FREEZE_OUT_DIR)]) != _SPEC_FREEZE_OUT_DIR
+-            or any(sg in ("", ".", "..") or sg.lower() == ".git" or "\\" in sg or "\0" in sg for sg in segs)):
++    if not _review_reports_segs_ok(path.split("/"), strict=True):   # 絕對路徑切出來第一段是空字串,這一道就擋
+         return "outside", None
+-    ok, st = _repo_walk_lstat(root, segs)
+-    if not ok:
+-        return "symlink", None
+-    if st is None:
+-        return "missing", None
+-    if _st.S_ISLNK(st.st_mode):
+-        return "symlink", None
+-    if not _st.S_ISREG(st.st_mode):
+-        return "missing", None
+-    try:
+-        (Path(root) / path).resolve().relative_to(Path(root).resolve())
+-    except (OSError, ValueError):
+-        return "symlink", None
++    why, st = _repo_file_lstat_why(root, path)
++    if why:
++        return why, None
+     if st.st_size > _EVIDENCE_PACK_MAX_BYTES:
+         return "too_large", None
+-    try:
+-        fd = os.open(Path(root) / path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+-        with os.fdopen(fd, "rb") as fh:
+-            data = fh.read(_EVIDENCE_PACK_MAX_BYTES + 1)
+-    except OSError as e:
+-        return ("symlink" if e.errno == errno.ELOOP else "missing"), None
+-    if len(data) > _EVIDENCE_PACK_MAX_BYTES:
++    data, err = _read_nofollow_capped(Path(root) / path, _EVIDENCE_PACK_MAX_BYTES)
++    if err == "too_large":
+         return "too_large", None
++    if err is not None:
++        return ("symlink" if getattr(err, "errno", None) == errno.ELOOP else "missing"), None
+     return None, data
+ 
+ 
+ def _lens_evidence_name(v, limit=200):
+     """證據包裡的外來字串(規則代號、檔名、driver 名、題目編號、狀態說明)印進派工詞:走派工鏡頭名字出口(框線字元與控制字元跳脫成看得見的寫法)。"""
+     return _lens_author_name_show("" if v is None else str(v), limit)
+ 
+ 
+ def _lens_evidence_item_line(it):
+     iid = str(it.get("id") or "")
+@@ -80132,54 +80117,101 @@ def _spec_freeze_hook_lumos():
+ 
+ 
+ def _spec_freeze_rel(top, prefix, plan):
+     """把輸入轉成相對 repo 根的路徑(不正規化):絕對路徑要以 repo 根字串加 / 開頭、去掉這段;相對路徑接在 --show-prefix 後面。
+     前綴對不上回 None。"""
+     if os.path.isabs(plan):
+         return plan[len(top) + 1:] if plan.startswith(top + "/") else None
+     return prefix + plan
+ 
+ 
+-def _spec_freeze_lstat(root, rel):
+-    """從 repo 根往下逐段 lstat:任何一段是符號連結、最終不是一般檔、resolve() 後不在 repo 根底下都回 None;否則回最終檔的 lstat。
+-    不用 Path.is_file():它與 hash-object 都跟著符號連結走,會把 repo 外的檔凍進物件庫與快照。"""
++def _repo_file_lstat_why(root, rel):
++    """工作樹讀檔防護(spec-freeze 的計劃、派工鏡頭的證據包共用):從 repo 根往下逐段 lstat → (原因 or None, 最終檔的 lstat)。
++    原因:symlink(上層某段是符號連結或不是資料夾、最後一段是符號連結)、missing(不存在、不是一般檔)、
++    outside(resolve() 後不在 repo 根底下)。不用 Path.is_file():它與 hash-object 都跟著符號連結走,會把 repo 外的檔讀進來。
++    做法同 git 的 open_nofollow、Rust path_jail:逃出範圍、不存在、符號連結分成不同原因,只看成敗的呼叫端包一層(代碼審 code-證據包產生與派工注入 r1)。"""
+     import stat as _st
+     ok, st = _repo_walk_lstat(root, rel.split("/"))   # 上層逐段不准是符號連結(跟 --out、圖譜資料夾共用)
+-    if not ok or st is None or not _st.S_ISREG(st.st_mode):   # lstat 的結果:最後一段是符號連結就不是 S_ISREG
+-        return None
++    if not ok:
++        return "symlink", None
++    if st is None:
++        return "missing", None
++    if _st.S_ISLNK(st.st_mode):
++        return "symlink", None
++    if not _st.S_ISREG(st.st_mode):
++        return "missing", None
+     try:
+         (Path(root) / rel).resolve().relative_to(Path(root).resolve())
+     except (OSError, ValueError):
+-        return None
+-    return st
++        return "outside", None
++    return None, st
++
++
++def _spec_freeze_lstat(root, rel):
++    """spec-freeze 只看成敗:_repo_file_lstat_why 有任何原因都回 None,否則回最終檔的 lstat。"""
++    why, st = _repo_file_lstat_why(root, rel)
++    return None if why else st
++
++
++def _read_nofollow_capped(path, cap):
++    """O_NOFOLLOW 開檔、讀 cap 加一位元組判超長(spec-freeze 讀計劃、派工鏡頭讀證據包共用)→ (位元組 or None, 錯誤 or None):
++    超過 cap 回 (None, "too_large");開檔或讀檔出錯回 (None, 那個 OSError)。fdopen 失敗時自己關掉 fd。"""
++    try:
++        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
++        try:
++            fh = os.fdopen(fd, "rb")
++        except BaseException:
++            os.close(fd)
++            raise
++        with fh:
++            data = fh.read(cap + 1)
++    except OSError as e:
++        return None, e
++    if len(data) > cap:
++        return None, "too_large"
++    return data, None
++
++
++def _review_reports_segs_ok(segs, strict=False):
++    """相對 repo 根切好的各段是不是落在卷證資料夾裡(spec-freeze --out、evidence-pack --out、派工鏡頭讀證據包共用):
++    以 governance/review-reports/ 開頭、底下至少還有一段、沒有 .git 段(大小寫不拘)。strict 另擋空段、`.`、`..`、
++    反斜線與 NUL(讀端拿到的是派工詞寫的原字串、沒經過 normpath;寫端已 normpath 過,不加這幾道以免改到既有行為)。"""
++    n = len(_SPEC_FREEZE_OUT_DIR)
++    if len(segs) <= n or tuple(segs[:n]) != _SPEC_FREEZE_OUT_DIR:
++        return False
++    for sg in segs:
++        if sg.lower() == ".git":
++            return False
++        if strict and (sg in ("", ".", "..") or "\\" in sg or "\0" in sg):
++            return False
++    return True
+ 
+ 
+ def _spec_freeze_out_parts(root, cwd, out):
+     """照字面接成絕對路徑、os.path.normpath 後按分隔字元切開 → (各段, 第一個「解析後等於 repo 根」的前綴長度或 None)。
+     不對解析過的根做 relative_to(macOS 上 /var 與 /private/var 字面不同)。spec-freeze --out 的位置判法與卷證壓縮指令取帳上相對路徑共用這一段。"""
+     raw = out if os.path.isabs(out) else os.path.join(str(cwd), out)
+     parts = os.path.normpath(raw).split(os.sep)
+     real_root = os.path.realpath(str(root))
+     k = next((i for i in range(1, len(parts) + 1) if os.path.realpath(os.sep.join(parts[:i]) or os.sep) == real_root), None)
+     return parts, k
+ 
+ 
+ def _spec_freeze_out_path(root, cwd, out):
+     """--out 的位置。照字面接成絕對路徑、去掉 . 與 ..(不跟符號連結),找出路徑裡解析後等於 repo 根(執行所在的 repo)的那一段;
+     它底下要以 governance/review-reports/ 開頭、底下至少還有一段,不准有 .git 段(大小寫不拘),每一段上層已存在的都要是資料夾、
+     不准是符號連結(逐段檢查跟計劃路徑共用 _repo_walk_lstat)。回要寫的路徑,不合回 None。
+     代碼審 code-派工鏡頭可指定目標repo r1 資安2:原本寫得到任何位置(自動建多層目錄、寫進 .git、跟著符號連結上層走);
+     r2 資安3:repo 裡任何還不存在的位置都建得出來(.lumos/、.claude/settings.json),改成只收卷證資料夾。"""
+     parts, k = _spec_freeze_out_parts(root, cwd, out)
+     segs = parts[k:] if k is not None else []
+-    if (len(segs) <= len(_SPEC_FREEZE_OUT_DIR) or tuple(segs[:len(_SPEC_FREEZE_OUT_DIR)]) != _SPEC_FREEZE_OUT_DIR
+-            or any(sg.lower() == ".git" for sg in segs)):
++    if not _review_reports_segs_ok(segs):
+         return None
+     ok, _st_last = _repo_walk_lstat(os.sep.join(parts[:k]), segs)
+     if not ok:
+         return None   # --out 本身是符號連結或不是一般檔,交給 _spec_freeze_out_ok 回 out_conflict(照原本)
+     return Path(os.sep.join(parts))
+ 
+ 
+ def _spec_freeze_out_ok(outp, data):
+     """--out 檢查(做法 9 第 5 步):不存在可寫;已存在而且是一般檔、位元組與計劃相同視為重建同一份;其他(內容不同、不是一般檔、
+     符號連結、上層不是資料夾)都不行。"""
+@@ -80329,28 +80361,25 @@ def cmd_spec_freeze(plan, out, as_json=False):
+     prefix = g("rev-parse", "--show-prefix")
+     rel = _spec_freeze_rel(top, _git_line(prefix), str(plan)) if prefix is not None else None
+     if rel is None or _spec_commit_path_bad(rel):
+         return fail("spec_outside_repo", "計劃要在 docs/<名>-knowledge/ 底下、路徑不含空白與 . .. 段"
+                     "(絕對路徑要以 repo 根開頭;macOS /tmp 對 /private/tmp 這類連結前綴對不上時改用相對路徑)")
+     st = _spec_freeze_lstat(root, rel) if _ud.is_normalized("NFC", rel) else None
+     if st is None:
+         return fail("spec_missing", "計劃不存在、不是一般檔,或路徑上有符號連結")
+     if st.st_size > _LENS_SPEC_MAX_BYTES:
+         return fail("spec_too_large", f"計劃超過 {_LENS_SPEC_MAX_BYTES} 位元組")
+-    try:
+-        fd = os.open(root / rel, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+-        with os.fdopen(fd, "rb") as fh:
+-            data = fh.read(_LENS_SPEC_MAX_BYTES + 1)
+-    except OSError:
+-        return fail("spec_missing", "計劃讀不到")
+-    if len(data) > _LENS_SPEC_MAX_BYTES:
++    data, err = _read_nofollow_capped(root / rel, _LENS_SPEC_MAX_BYTES)
++    if err == "too_large":
+         return fail("spec_too_large", f"計劃超過 {_LENS_SPEC_MAX_BYTES} 位元組")
++    if err is not None:
++        return fail("spec_missing", "計劃讀不到")
+     outp, rc = _spec_freeze_check_out(root, cwd, out, data, fail)
+     if rc is not None:
+         return rc
+     built = _spec_freeze_build(root, head, rel, "100755" if st.st_mode & _st.S_IXUSR else "100644")
+     if built is None:
+         return fail("git_failed", "建提交時 git 失敗(可能已留下懸空物件,gc 會清)")
+     commit, blob = built
+     code, blob2, got = _spec_commit_blob(root, commit, rel, pre=_git_untrusted_c())   # 用 dispatch-lens 同一支讀法讀回
+     if code or blob2 != blob or got != data:
+         return fail("git_failed", "從剛建的提交讀回的計劃跟工作樹上的不同")
+@@ -80361,26 +80390,27 @@ def cmd_spec_freeze(plan, out, as_json=False):
+ # 派代碼審查員之前,把確定性工具的結果收成卷證檔 governance/review-reports/<編號>/rN-evidence.json,派工詞貼一行
+ # `LUMOS-EVIDENCE: <路徑>#<sha256>`,派工掛鉤轉成 --evidence= 給 dispatch-lens,證據包段放在派工附加內容最前面。
+ # 形狀照抄 spec-freeze --out 加 LUMOS-SPEC: 標記行:寫檔、讀檔防護、中斷處理都用既有的,不另寫一套。
+ # 跟安全證據閘(lumos-evidence-v1 圍欄)、lumos-android-evidence 技能是不同東西(見 Systems/證據包)。
+ # 第一版來源:新增告警閘(lint:<driver>)與 pitfalls 的正規式層(pitfalls、pitfalls-stack);密鑰掃描(secret-scan)等它進主線才接,
+ # 截斷優先序先寫成通用邏輯(來源名 secret-scan 的條目最多 2000 筆、永遠最後才刪)。
+ _EVIDENCE_PACK_FORMAT = "evidence_pack_v1"
+ _EVIDENCE_PACK_MAX_BYTES = _LENS_SPEC_MAX_BYTES   # 1 MB;讀端(dispatch-lens --evidence)同一上限
+ _EVIDENCE_SECRET_SOURCE = "secret-scan"
+ _EVIDENCE_SECRET_MAX = 2000                      # 密鑰命中在檔內最多幾筆
+-_EVIDENCE_SECRET_FILE_MAX = 200                  # 密鑰命中的檔名超過這麼多字截斷(密鑰部分最多約 600 KB)
++_EVIDENCE_SECRET_FILE_MAX = 200                  # 密鑰命中的檔名超過這麼多字截斷(ASCII 檔名時密鑰部分約 600 KB;中文長檔名會超過 1 MB,由截斷最後一步收)
+ _EVIDENCE_LINT_ROW = "lint:*"                    # 新增告警閘那一列;條目來源是 lint:<driver 名>
+-_EVIDENCE_CUT_ORDER = (_EVIDENCE_LINT_ROW, "pitfalls", "pitfalls-stack")   # 超過上限時依序從各自的尾端刪
++# 超過上限時依序從各自的尾端刪;密鑰命中排最後:其他來源刪光仍超過才刪(寧可少列、不可整份寫不出;代碼審 code-證據包產生與派工注入 r1)
++_EVIDENCE_CUT_ORDER = (_EVIDENCE_LINT_ROW, "pitfalls", "pitfalls-stack", _EVIDENCE_SECRET_SOURCE)
+ _EVIDENCE_ID_FIELDS = ("source", "file", "line", "rule", "column", "commit")   # 排序與編號用的六欄
+ _EVIDENCE_STATES = ("checked", "partial", "not_checked")
+-_EVIDENCE_PACK_FAIL_CODES = frozenset({"not_git", "empty_range", "base_not_mainline", "out_outside_repo", "out_conflict",
++_EVIDENCE_PACK_FAIL_CODES = frozenset({"not_git", "bad_range", "empty_range", "base_not_mainline", "out_outside_repo", "out_conflict",
+                                        "git_failed", "internal"})
+ # 新增告警閘「一條命令都沒跑到」時照原樣附的狀態;其他狀態字串(blocked/warn/clean)表示被防竄改候選改寫過,改照早退原因判
+ _EVIDENCE_LINT_UNRAN = ("off", "no-config", "no-files", "not-checked", "env-unavailable")
+ _EVIDENCE_PACK_HINT = "證據包:收到中斷,收掉檢查工具與暫存後結束(不寫證據包);再按一次 Ctrl-C(或再送一次終止訊號)強制結束"
+ _EVIDENCE_PACK_FORCE = "證據包:強制結束(檢查工具群組已收掉;.lumos/lintbase-* 暫存目錄留給一天後的清殘骸),沒寫證據包"
+ 
+ 
+ def _evidence_pack_fail(as_json, code, msg, rc=2):
+     """evidence-pack 擋下:stderr 一行說明,--json 另印 {"pack_fail": 代碼}(比照 spec-freeze 的 freeze_fail)。沒登記的代碼丟 ValueError。"""
+     if code not in _EVIDENCE_PACK_FAIL_CODES:
+@@ -80471,45 +80501,56 @@ def _evidence_pack_items(raw):
+         item["id"] = base if n == 1 else f"{base}-{n}"
+         out.append(item)
+     return out
+ 
+ 
+ def _evidence_row_of(source):
+     """條目來源 → 它記在哪一列來源狀態(lint:<driver> 都記在 lint:* 那列)。"""
+     return _EVIDENCE_LINT_ROW if str(source).startswith("lint:") else str(source)
+ 
+ 
++def _evidence_sorted(obj):
++    """物件的鍵照字母排(遞迴);_json_text_escaped 沒有 sort_keys,先排好再交給它,輸出照樣逐位元穩定。"""
++    if isinstance(obj, dict):
++        return {k: _evidence_sorted(obj[k]) for k in sorted(obj)}
++    if isinstance(obj, list):
++        return [_evidence_sorted(x) for x in obj]
++    return obj
++
++
+ def _evidence_pack_dump(doc):
+-    import json as _json
+-    return (_json.dumps(doc, ensure_ascii=True, sort_keys=True, indent=1) + "\n").encode("ascii")
++    """證據包序列化成 UTF-8 位元組:中文照原樣(ensure_ascii=True 每個中文字變 6 位元組,中文長檔名的密鑰命中會撐破 1 MB),
++    控制與隱形字元照專案既有的 _json_text_escaped 跳脫(讀回值不變)。大小一律照這份位元組量。"""
++    return (_json_text_escaped(_evidence_sorted(doc), indent=1) + "\n").encode("utf-8")
+ 
+ 
+ def _evidence_pack_build(base, head, rows, raw_items, cap=None):
+     """組證據包檔的位元組(同一組輸入逐位元相同:不放產生時間、鍵排序、條目排序)。超過 cap(預設 1 MB)時依來源優先序截斷:
+     來源狀態列永遠全寫;密鑰命中在檔內最多 _EVIDENCE_SECRET_MAX 筆(不論大小,檔名超過 200 字截斷);其餘依 lint:*、pitfalls、
+-    pitfalls-stack 的順序從各自的尾端刪;被刪的來源在它的狀態列記 omitted。全刪完還超過就丟 ValueError(呼叫端記 internal)。"""
++    pitfalls-stack 的順序從各自的尾端刪,還超過再從密鑰命中的尾端刪;被刪的來源在它的狀態列記 omitted。大小照 UTF-8 位元組量。
++    只剩來源狀態列還超過才丟 ValueError(呼叫端記 internal;狀態列是工具自己寫的短字,實際走不到)。"""
+     cap = _EVIDENCE_PACK_MAX_BYTES if cap is None else cap
+     items = _evidence_pack_items(raw_items)
+     srows = _evidence_pack_rows(rows, items)
+     by_row = {r["source"]: r for r in srows}
+     items = _evidence_cap_secrets(items, by_row)
+     st = {"items": items}
+ 
+     def dump():
+         return _evidence_pack_dump({"format": _EVIDENCE_PACK_FORMAT, "base": base, "head": head,
+                                     "sources": sorted(srows, key=lambda r: r["source"]), "items": st["items"]})
+     data = dump()
+     for group in _EVIDENCE_CUT_ORDER:
+         while len(data) > cap and _evidence_cut_tail(st, by_row[group] if group in by_row else None, group, len(data) - cap):
+             data = dump()
+     if len(data) > cap:
+-        raise ValueError(f"證據包刪完可刪的來源還是超過 {cap} 位元組")
++        raise ValueError(f"證據包刪完所有條目還是超過 {cap} 位元組")
+     return data
+ 
+ 
+ def _evidence_pack_rows(rows, items):
+     """來源狀態列正規化(state 看不懂當沒檢查、omitted 轉整數);條目的來源沒有狀態列時補一列沒檢查(不憑空寫成有檢查)。"""
+     srows = [{"source": str(r.get("source") or ""), "state": r.get("state") if r.get("state") in _EVIDENCE_STATES else "not_checked",
+               "detail": str(r.get("detail") or ""), "omitted": int(r.get("omitted") or 0)} for r in rows]
+     have = {r["source"] for r in srows}
+     for rk in dict.fromkeys(_evidence_row_of(it["source"]) for it in items):
+         if rk not in have:
+@@ -80545,40 +80586,48 @@ def _evidence_cut_tail(st, row, group, over):
+         if acc >= over + 32:
+             break
+     st["items"] = [it for n, it in enumerate(items) if n not in cut]
+     row["omitted"] += len(cut)
+     return True
+ 
+ 
+ def _evidence_lint_row(repo_root, v):
+     """新增告警閘的來源狀態:照「跑了哪些命令」判,不照判定狀態字串判。一條宣告的命令都沒跑到 → 沒檢查附狀態;
+     有跑到但另有命令沒跑到(環境類、預算、太長)、檔太大、沒被涵蓋、分隔字元拿光、沒有檔案佔位而略過,任一非空 → 部分沒檢查逐類列筆數;
+-    其餘 → 有檢查。只有防竄改候選時(檢查工具那半早退、狀態被候選改寫成 blocked/warn)照早退原因附 no-config/env-unavailable/no-files。"""
++    其餘 → 有檢查。只有防竄改候選時(檢查工具那半早退、狀態被候選改寫成 blocked/warn)照早退原因附 no-config/env-unavailable/no-files;
++    命令全因預算、太長這類沒跑到時照實際的類別附(不落成 no-files)。人工放行掉的告警不進條目,另在詳情記「另有 N 筆已放行」。"""
+     ran = v.get("ran") or []
++    waived = v.get("waived") if isinstance(v.get("waived"), int) and not isinstance(v.get("waived"), bool) else 0
++    tail = f";另有 {waived} 筆已放行" if waived > 0 else ""
+     if not ran:
+-        return {"source": _EVIDENCE_LINT_ROW, "state": "not_checked",
+-                "detail": f"一條宣告的命令都沒跑到(狀態 {_evidence_lint_unran_status(repo_root, v)})"}
++        why = _evidence_lint_unran_status(repo_root, v)
++        why = f"狀態 {why}" if why in _EVIDENCE_LINT_UNRAN else why
++        return {"source": _EVIDENCE_LINT_ROW, "state": "not_checked", "detail": f"一條宣告的命令都沒跑到({why}){tail}"}
+     bits = _evidence_lint_partial_bits(v)
+     if bits:
+-        return {"source": _EVIDENCE_LINT_ROW, "state": "partial", "detail": f"跑了 {len(ran)} 條命令;" + "、".join(bits)}
+-    return {"source": _EVIDENCE_LINT_ROW, "state": "checked", "detail": f"跑了 {len(ran)} 條命令"}
++        return {"source": _EVIDENCE_LINT_ROW, "state": "partial", "detail": f"跑了 {len(ran)} 條命令;" + "、".join(bits) + tail}
++    return {"source": _EVIDENCE_LINT_ROW, "state": "checked", "detail": f"跑了 {len(ran)} 條命令{tail}"}
+ 
+ 
+ def _evidence_lint_unran_status(repo_root, v):
+-    """一條命令都沒跑到時附的狀態:判定狀態是早退那幾種就照附;被防竄改候選改寫成 blocked/warn 時照早退原因重判
+-    (沒宣告 → no-config、早退時記了自動放行原因 → env-unavailable、其他 → no-files)。"""
++    """一條命令都沒跑到時附的原因:判定狀態是早退那幾種就照附;被防竄改候選或擋下改寫成 blocked/warn 時照實際情況重判——
++    沒宣告 → no-config、早退時記了自動放行原因 → env-unavailable、有沒跑到的命令(預算、太長、環境類等)→ 逐類列筆數
++    (_evidence_lint_partial_bits 的字樣)、其他 → no-files。"""
+     st = str(v.get("status") or "")
+     if st in _EVIDENCE_LINT_UNRAN:
+         return st
+     if not (_lint_new_declared(repo_root) or any(_lint_project_load(repo_root))):
+         return "no-config"
+-    return "env-unavailable" if v.get("autopass_reason") else "no-files"
++    if v.get("autopass_reason"):
++        return "env-unavailable"
++    bits = _evidence_lint_partial_bits(v)
++    return "、".join(bits) if bits else "no-files"
+ 
+ 
+ def _evidence_lint_partial_bits(v):
+     """有跑到命令時,哪幾類沒跑到或沒掃到(逐類列筆數);空清單=有檢查。防竄改比對自己出錯(kind=guard)不算檢查命令。"""
+     undone = [u for u in v.get("undone") or [] if isinstance(u, dict) and u.get("kind") != "guard"]
+     bits = []
+     for kind, label in (("env", "跑不出結果(工具沒裝、逾時或報告讀不了)"), ("budget", "時間預算不夠沒跑到"), ("too-long", "命令太長沒跑到")):
+         n = sum(1 for u in undone if u.get("kind") == kind)
+         if n:
+             bits.append(f"{label} {n} 條")
+@@ -80700,21 +80749,21 @@ def _evidence_pack_run(diff_range, out, as_json, cwd, fail):
+             rows, items = _evidence_pack_collect(root, rng)
+         finally:
+             _lint_wt_end(handler=False)
+     return _evidence_pack_write(root, outp, out, _evidence_pack_build(b, h, rows, items), as_json, fail)
+ 
+ 
+ def _evidence_pack_range(root, diff_range, fail):
+     """範圍檢查照 dispatch-lens:→ (base, head) 完整提交編號,或 fail 回的 rc。base 不在主線(含找不到主線)rc4、base 等於 head rc2。"""
+     parts = _lens_range_ok(diff_range)
+     if parts is None:
+-        return fail("git_failed", "範圍要長成 <base>..<head>(恰好一個 ..、兩端都有、不能是 ... 或 - 開頭)")
++        return fail("bad_range", "範圍要長成 <base>..<head>(恰好一個 ..、兩端都有、不能是 ... 或 - 開頭)")
+     if not _git_commit_exists(root, parts[0]) or not _git_commit_exists(root, parts[1]):
+         return fail("git_failed", f"範圍 {_kill_esc(diff_range)} 有一端不是本地存在的提交")
+     b, h = _lens_full_sha(root, parts[0]), _lens_full_sha(root, parts[1])
+     if not b or not h:
+         return fail("git_failed", "範圍兩端解析不到完整提交編號")
+     ml = _mainline_ref(root)
+     anc = _lens_git(root, "merge-base", "--is-ancestor", b, ml[1]) if ml is not None else None
+     if anc is None or anc.returncode != 0:   # 找不到主線也算:base 主線可達這件事判不了(同 dispatch-lens 只信主線可達的 base)
+         return fail("base_not_mainline", f"base 不在主線{' ' + ml[0] if ml else '(找不到 main/master)'}的歷史上", 4)
+     if b == h:
+@@ -80749,21 +80798,21 @@ def _evidence_pack_write(root, outp, out, data, as_json, fail):
+         outp.parent.mkdir(parents=True, exist_ok=True)
+         outp.parent.resolve().relative_to(Path(root).resolve())
+         _write_bytes_atomic(outp, data)
+     except (OSError, ValueError):
+         return fail("out_conflict", f"{_kill_esc(str(out))} 寫不進去")
+     rel = _evidence_pack_rel(root, outp)
+     if not rel or not rel.startswith("governance/"):
+         return fail("internal", "算不出證據包相對 repo 根的路徑")
+     sha = _hl.sha256(data).hexdigest()
+     line = f"LUMOS-EVIDENCE: {rel}#{sha}"
+-    n = len(_json.loads(data.decode("ascii"))["items"])
++    n = len(_json.loads(data.decode("utf-8"))["items"])
+     print(f"證據包寫到 {_lens_name_esc(rel)}({n} 筆);把下面那行貼進派工詞(只對 Claude 編排有效)", file=sys.stderr)
+     if as_json:
+         print(_json.dumps({"line": line, "out": rel, "sha256": sha, "items": n}, ensure_ascii=False))
+     else:
+         print(line)
+     return 0
+ 
+ 
+ def _codeloop_git_head(repo_root):
+     """取 HEAD full sha。"""

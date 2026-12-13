@@ -1,0 +1,483 @@
+diff --git a/scripts/hooks/claude/deploy-verify-hook.py b/scripts/hooks/claude/deploy-verify-hook.py
+index 1e2a7af62d72906368de649ee10d71f0efad5ea7..88efa64f389ba676cd942e4d69d92da2af586fb2 100755
+--- a/scripts/hooks/claude/deploy-verify-hook.py
++++ b/scripts/hooks/claude/deploy-verify-hook.py
+@@ -559,36 +559,41 @@ _ENV_SPLIT_OPTS = ("-S", "--split-string")                        # env -S "…"
+ _SHELLS = ("bash", "sh", "zsh", "dash", "eval")
+ # 檔名是 kubectl、helm,或後面接版本號的同一支(kubectl-1.28、helm3、kubectl.exe)
+ _EXE_ALIAS = re.compile(r"^(kubectl|helm)(?:[-_.]?v?[0-9][0-9A-Za-z_.]*|\.exe)?$")
+ # 只讀或只動本機的子指令:不在這張表、也不是部署子指令的(外掛等),後面又出現部署字樣就記未定
+ _READONLY_SUBS = {
+     "kubectl": frozenset(("get", "describe", "logs", "top", "explain", "version", "api-resources", "api-versions",
+                           "cluster-info", "config", "diff", "wait", "auth", "port-forward", "exec", "cp", "proxy", "attach",
+                           "completion", "kustomize", "plugin", "events", "options", "help")),
+     "helm": frozenset(("list", "ls", "status", "get", "history", "show", "inspect", "template", "lint", "repo", "search",
+                        "version", "env", "dependency", "dep", "pull", "fetch", "package", "plugin", "completion", "verify",
+-                       "test", "create", "help")),
++                       "test", "create", "help", "diff")),      # diff:helm-diff 外掛,只比對不改叢集
+ }
+ # 同一次呼叫裡會改「kubectl 指到哪個叢集」的東西:有就整次呼叫的部署都記未定(鉤子是事後才讀本機設定,分不出各段當時指到哪)
+ _RETARGET_EXES = ("kubectx", "kubens", "kubie")
+ _ENV_BUILTINS = ("export", "declare", "typeset", "readonly", "local", "unset")
+ _RETARGET_WORDS = ("get-credentials", "update-kubeconfig")         # az aks / gcloud container clusters / aws eks
+ _CONFIG_KEEP = ("view", "get-contexts", "current-context", "get-clusters", "get-users", "use-context", "use")
+-# Kubernetes 物件名(RFC 1123 子網域):小寫英數開頭與結尾,中間可有 - 與 .;叢集代號沒有規格,只收常見字元而且不准 - 開頭
+-_K8S_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
+-_CTX_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/@=+-]{0,199}$")
++# Kubernetes 物件名(RFC 1123 子網域):小寫英數開頭與結尾,中間可有 - 與 .;叢集代號沒有規格,只收常見字元而且不准 - 開頭。
++# 結尾用 \Z($ 會放過結尾的換行);主程式有同樣兩條,守衛 t_deploy_name_rules_reject_trailing_newline_and_match 盯著兩份相同
++_K8S_NAME = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?\Z")
++_CTX_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/@=+-]{0,199}\Z")
+ # 不屬於任何 namespace 的資源:設定檔裡沒寫 namespace 時不拿預設的來補
+ _CLUSTER_KINDS = frozenset(("Namespace", "ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition", "PersistentVolume",
+                             "StorageClass", "PriorityClass", "IngressClass", "RuntimeClass", "CSIDriver", "Node", "APIService",
+                             "ValidatingWebhookConfiguration", "MutatingWebhookConfiguration", "ClusterIssuer"))
+ _STDIN_SHELL = "stdin-shell"
+ _INERT_EXES = frozenset(("echo", "printf", "grep", "egrep", "fgrep", "rg", "man"))     # 參數只是字,不會被執行
++_SHELL_VALUE_OPTS = ("-o", "+o", "-O", "+O", "--rcfile", "--init-file")                # 殼層自己帶值的選項
++# 待驗收留的指令原文裡,這些旗標帶的值常是密碼:存之前遮掉(只留旗標名與鍵名)
++_SECRET_FLAGS = re.compile(r"(--(?:from-literal|set|set-string|set-json|set-literal|set-file|docker-password|password|token)"
++                           r"(?:=|\s+))([A-Za-z0-9_.\[\]-]+=)?(?:'[^']*'|\"[^\"]*\"|[^\s'\"])+")
+ _GLOBAL_VALUE_FLAGS = {
+     "kubectl": ("--context", "--kubeconfig", "-n", "--namespace", "--cluster", "--user", "-s", "--server", "--as",
+                 "--request-timeout"),
+     "helm": ("--kube-context", "--kubeconfig", "-n", "--namespace"),
+ }
+ # 子指令後面會吃掉下一個詞當值的旗標(只用來分辨哪些詞是位置參數;漏列的後果是多讀或少讀一個工作負載名)
+ _OTHER_VALUE_FLAGS = ("-l", "--selector", "-o", "--output", "-p", "--patch", "--type", "-c", "--container", "--image",
+                       "--field-selector", "--timeout", "--grace-period", "--replicas", "--values", "--set", "--version",
+                       "--cluster", "--user", "-s", "--server", "--as", "--request-timeout", "--field-manager",
+                       "--patch-file", "--to-revision", "--cascade", "--overrides", "--port", "--target-port", "--name")
+@@ -670,20 +675,46 @@ def _skip_prefix(words):
+ 
+ def _mentions_deploy(text: str) -> bool:
+     return any(e in text and any(w in text for w in _DEPLOY_WORDS[e]) for e in _EXES)
+ 
+ 
+ def _inner_var_deploy(arg: str) -> bool:
+     """交給殼層的一整段字裡有 `$`(就算外層用單引號保護,裡面那個殼層還是會展開)而且有部署字樣:執行檔可能是變數。"""
+     return _LIT_DOLLAR in arg and any(w in _ALL_DEPLOY_WORDS for w in arg.split())
+ 
+ 
++def _shell_code_unknown(rest) -> bool:
++    """交給殼層(bash、sh、eval…)的東西,看不看得出它會不會跑部署:任何一個參數寫著部署指令,或程式本身是變數,就回 True。
++    程式是哪個參數:-c 後面那個;沒有 -c 就是第一個不是選項的詞(eval 的程式、或腳本路徑——路徑是變數就不知道跑哪支)。
++    那之後的參數是資料,是變數也不算;整個是指令替換的(eval "$(minikube docker-env)")不算,裡面那條指令另外判。"""
++    if any(_mentions_deploy(a) or _inner_var_deploy(a) for a in rest):
++        return True
++    code, k = "", 0
++    while k < len(rest):
++        a = rest[k]
++        if a in _SHELL_VALUE_OPTS:
++            k += 2
++        elif a.startswith("--") or (a[:1] in ("-", "+") and len(a) > 1 and "c" not in a[1:]):
++            k += 1
++        elif a[:1] == "-" and len(a) > 1:            # -c、-lc、-ec:下一個詞是程式
++            code = rest[k + 1] if k + 1 < len(rest) else ""
++            break
++        else:
++            code = a
++            break
++    return "$" in code
++
++
++def _redact(cmd: str) -> str:
++    return _SECRET_FLAGS.sub(lambda m: m.group(1) + (m.group(2) or "") + "***", cmd)
++
++
+ def _exe_of(word):
+     """這個詞是不是 kubectl 或 helm(含帶版本號的檔名);是就回 "kubectl" 或 "helm"。"""
+     m = _EXE_ALIAS.match(os.path.basename(word)) if isinstance(word, str) else None
+     return m.group(1) if m else None
+ 
+ 
+ def _loose_deploy(text: str) -> bool:
+     """一段文字裡(引號內、多行輸入的本文)有沒有「kubectl 或 helm,後面接它的部署子指令」:照空白與殼層符號切開來看。"""
+     toks = [t for t in re.split(r"[\s;|&()<>\"'`=]+", text) if t]
+     for k, t in enumerate(toks):
+@@ -798,21 +829,21 @@ def _classify(words):
+     i, kc_env, split = _skip_prefix(words)
+     if i >= len(words):
+         # 整段只有變數賦值:值裡寫著部署指令(cmd="kubectl apply …",之後 eval)就記未定
+         return _UNKNOWN_SEG if any(_loose_deploy(w.split("=", 1)[1]) for w in words if _ENV_ASSIGN.match(w)) else None
+     exe = _exe_of(words[i])
+     if exe is None:
+         rest = words[i + 1:]
+         if _lit(words[i]) is None:                   # 執行檔本身是變數或指令替換($K apply、$(which kubectl) apply)
+             return _UNKNOWN_SEG if any(x in _ALL_DEPLOY_WORDS for x in rest) else None
+         if os.path.basename(words[i]) in _SHELLS or split:
+-            if any(_lit(a) is None or _mentions_deploy(a) or _inner_var_deploy(a) for a in rest):
++            if _shell_code_unknown(rest):
+                 return _UNKNOWN_SEG                  # bash -c "…部署…"、eval "$cmd"、bash -c "$K apply …"
+             if not [a for a in rest if not a.startswith("-")] and os.path.basename(words[i]) != "eval":
+                 return _STDIN_SHELL                  # 沒給腳本:指令從標準輸入來(多行輸入、管線),由呼叫端看原文決定
+         return _UNKNOWN_SEG if _bare_exe_then_deploy(words[i:]) else None
+     helm = exe == "helm"
+     args, p = words[i + 1:], 0
+     while p < len(args) and args[p].startswith("-"):
+         name, eq, _ = args[p].partition("=")
+         if name in _GLOBAL_VALUE_FLAGS[exe]:
+             p += 1 if eq else 2
+@@ -821,20 +852,22 @@ def _classify(words):
+         elif any(x in _DEPLOY_WORDS[exe] for x in args[p + 1:]):
+             return _UNKNOWN_SEG                      # 子指令前有不在名單上的旗標:分不出下一個詞是值還是子指令
+         else:
+             return None
+     if p >= len(args):
+         return None
+     got = _scan_args(args, helm)
+     sub, pos = args[p], got["pos"][1:]
+     if got["help"]:
+         return None
++    if _lit(sub) is None:
++        return _UNKNOWN_SEG                          # 子指令是變數(kubectl $ACTION -f x.yaml):不知道做什麼,預篩已確認整串有部署字樣
+     if not helm and sub == "config":
+         if pos and pos[0] in ("use-context", "use"):
+             return {"use": pos[1] if len(pos) > 1 else ""}
+         return None
+     if sub not in _DEPLOY_WORDS[exe]:
+         # 不認得的子指令(外掛,例 helm secrets upgrade)後面有部署字樣:記未定
+         return _UNKNOWN_SEG if sub not in _READONLY_SUBS[exe] and any(x in _DEPLOY_WORDS[exe] for x in pos) else None
+     if sub == "rollout" and not (pos and pos[0] in _ROLLOUT_DEPLOY):
+         return None
+     if got["dry"] is not None and (got["dry"] == "" or got["dry"] in _DRYRUN_EXEMPT):
+@@ -956,72 +989,103 @@ class _Recorder:
+         self.root, self.sh = root, shared
+         self.cmd = event["tool_input"]["command"]
+         self.cwd0 = event.get("cwd") if isinstance(event.get("cwd"), str) else None
+         self.sid = shared._mark_name(event.get("session_id") or "")
+         self.failed = event.get("hook_event_name") == "PostToolUseFailure"
+         self.seen, self.views, self.uses = {}, {}, []
+         self.retarget = False
+         self.with_start = False
+         self.kubectl = None
+         self.dir = None
++        self.scans = {}                              # (路徑, 要不要往下走) → 掃出來的物件清單或 None:同一支檔被很多段指到只讀一次
+ 
+     # ── 子程序(只有 kubectl config view 與 kubectl kustomize 兩種)──
+     def _left(self) -> float:
+         """還剩幾秒(可以是負的:用來判「時間用完」,所以不用有 1 秒下限的 _inner_budget)。"""
+         import time as _tm
+         return _outer_budget(_DEFAULT_BUDGET) * _BUDGET_RATIO - (_tm.monotonic() - (_BUDGET_START or _tm.monotonic()))
+ 
+     def _kubectl(self, args, cwd, kc_env):
+         left = self._left()
+         if left <= 0.2:
+             mark("timeout", "時間用完,剩下的部署記成未定")
+             return None
+         if self.kubectl == "":          # 上一次就找不到 kubectl:不再試
+             return None
+         env = dict(os.environ)
+         if kc_env is not None:
+             env["KUBECONFIG"] = kc_env
+-        try:
+-            # 直接給名字、讓系統照清過的 PATH 找(不自己查路徑:這支鉤子受「解析函式以外不准查執行檔位置」那道守衛管)。
+-            # 自成一個程序群組:逾時要連它叫起來的子程序(kustomize 抓遠端時的 git)一起收掉。
+-            proc = subprocess.Popen(["kubectl", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+-                                    stdin=subprocess.DEVNULL, cwd=cwd or self.cwd0, env=env, start_new_session=True)
+-        except FileNotFoundError:
+-            self.kubectl = ""
+-            return None
+-        except OSError:
++        proc = self._spawn(args, cwd, env)
++        if proc is None:
+             return None
+         try:
+-            out, _err = proc.communicate(timeout=left)
+-        except subprocess.TimeoutExpired:
++            out = self._read_capped(proc, left)
++        except (subprocess.TimeoutExpired, OverflowError):
+             self._kill_group(proc)
+-            mark("timeout", "kubectl " + args[0] + " 逾時,這一段記成未定")
++            mark("timeout", "kubectl " + args[0] + " 逾時或輸出超過上限,這一段記成未定")
+             return None
+         except BaseException:
+             self._kill_group(proc)
+             raise
++        finally:
++            try:
++                proc.stdout.close()
++            except OSError:
++                pass
+         if proc.returncode != 0:
+             return None
+-        return out[:_OUT_MAX].decode("utf-8", "replace")
++        return out.decode("utf-8", "replace")
++
++    def _spawn(self, args, cwd, env):
++        try:
++            # 直接給名字、讓系統照清過的 PATH 找(不自己查路徑:這支鉤子受「解析函式以外不准查執行檔位置」那道守衛管)。
++            # 自成一個程序群組:逾時要連它叫起來的子程序(kustomize 抓遠端時的 git)一起收掉。
++            return subprocess.Popen(["kubectl", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
++                                    stdin=subprocess.DEVNULL, cwd=cwd or self.cwd0, env=env, start_new_session=True)
++        except FileNotFoundError:
++            self.kubectl = ""                        # 找不到 kubectl:之後不再試
++        except OSError:
++            pass
++        return None
++
++    @staticmethod
++    def _read_capped(proc, left):
++        """邊讀邊數 proc 的標準輸出,不整段收進記憶體:讀完回位元組,超過上限丟 OverflowError,時間用完丟 TimeoutExpired。"""
++        import select
++        import time as _tm
++        end, parts, size, fd = _tm.monotonic() + left, [], 0, proc.stdout.fileno()
++        while True:
++            rest = end - _tm.monotonic()
++            if rest <= 0 or not select.select([fd], [], [], rest)[0]:
++                raise subprocess.TimeoutExpired("kubectl", left)
++            chunk = os.read(fd, 65536)
++            if not chunk:
++                break
++            size += len(chunk)
++            if size > _OUT_MAX:
++                raise OverflowError
++            parts.append(chunk)
++        proc.wait(timeout=max(0.1, end - _tm.monotonic()))
++        return b"".join(parts)
+ 
+     @staticmethod
+     def _kill_group(proc):
+         import signal
+         try:
+             os.killpg(proc.pid, signal.SIGKILL)
+-        except OSError:
++        except (OSError, AttributeError):            # 群組已經不在,或平台沒有 killpg:退回只殺直接子程序
+             try:
+                 proc.kill()
+             except OSError:
+                 pass
+         try:
+-            proc.communicate(timeout=2)
++            proc.wait(timeout=2)
+         except Exception:
+             pass
+ 
+     def _view(self, ctx, kc_flag, kc_env, cwd):
+         """讀本機 kubeconfig:回 (context 名, 預設 namespace) 或 None。不連叢集。"""
+         key = (ctx, kc_flag, kc_env, cwd)
+         if key not in self.views:
+             args = ["config", "view", "--minify", "-o", "json"]
+             if ctx:
+                 args += ["--context", ctx]
+@@ -1041,39 +1105,51 @@ class _Recorder:
+         return (name, ns) if isinstance(name, str) and name and isinstance(ns, str) else None
+ 
+     # ── 路徑 ──
+     @staticmethod
+     def _join(cwd, path):
+         path = os.path.expanduser(path)
+         if os.path.isabs(path):
+             return path
+         return os.path.normpath(os.path.join(cwd, path)) if cwd else None
+ 
+-    def _read_files(self, target, cwd, recursive):
+-        """-f 的目標 → 文字清單;讀不到回 None。"""
++    def _scan_files(self, target, cwd, recursive):
++        """-f 的目標 → 掃出來的物件清單 [(kind, name, namespace)…];讀不到、看不懂、時間用完回 None。同一個目標只做一次。"""
+         if target == "-" or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", target):
+             return None
+         path = self._join(cwd, target)
+         if not path:
+             return None
++        key = (path, bool(recursive))
++        if key not in self.scans:
++            self.scans[key] = self._scan_path(path, recursive)
++        return self.scans[key]
++
++    def _scan_path(self, path, recursive):
+         import stat
+         try:
+             files = self._list_files(path, recursive) if os.path.isdir(path) else [path]
+             if not files:
+                 return None
+-            texts = []
++            found = []
+             for f in files:
++                if self._left() <= 0.2:
++                    mark("timeout", "時間用完,設定檔沒讀完,這一段記成未定")
++                    return None
+                 if not stat.S_ISREG(os.stat(f).st_mode):
+                     return None                      # 管線檔、裝置檔:開了會卡住
+                 with open(f, "rb") as fh:
+-                    texts.append(fh.read(_OUT_MAX).decode("utf-8", "replace"))
+-            return texts
++                    objs = _scan_manifest(fh.read(_OUT_MAX).decode("utf-8", "replace"))
++                if not objs:
++                    return None
++                found += objs
++            return found
+         except OSError:
+             return None
+ 
+     def _list_files(self, path, recursive):
+         """資料夾裡的設定檔路徑;太多或時間快用完回 None(不硬走完整棵樹,這一段記未定)。"""
+         files, walked = [], 0
+         for base, dirs, names in os.walk(path):
+             files += [os.path.join(base, x) for x in sorted(names) if x.endswith(_MANIFEST_EXTS)]
+             walked += 1
+             if len(files) > _FILES_MAX or walked > _DIRS_MAX or self._left() <= 0.5:
+@@ -1146,31 +1222,31 @@ class _Recorder:
+                 lits = [_lit(x) for x in got]
+                 return lits if lits and all(lits) else None
+         if seg["k"] or seg["f"]:
+             texts = []
+             for d in seg["k"]:
+                 path = _lit(d) and self._join(cwd, _lit(d))
+                 out = self._kubectl(["kustomize", path], cwd, kc_env) if path else None
+                 if out is None:
+                     return None
+                 texts.append(out)
+-            for f in seg["f"]:
+-                got = self._read_files(_lit(f), cwd, seg["rec"]) if _lit(f) else None
+-                if got is None:
+-                    return None
+-                texts += got
+             found = []
+             for t in texts:
+                 objs = _scan_manifest(t)
+                 if not objs:
+                     return None
+                 found += objs
++            for f in seg["f"]:
++                objs = self._scan_files(_lit(f), cwd, seg["rec"]) if _lit(f) else None
++                if objs is None:
++                    return None
++                found += objs
+             nss = []
+             for kind, name, ns in found:
+                 if kind == "Deployment" and name and name not in names:
+                     names.append(name)
+                 if kind in _CLUSTER_KINDS:
+                     if kind != "Namespace" or seg["sub"] != "delete" or not name:
+                         continue                     # 不屬於任何 namespace 的資源:沒有工作負載可驗
+                     ns = name                        # 刪掉整個 namespace:裡面的工作負載跟著沒了,記那個 namespace
+                 if not ns:
+                     v = view()
+@@ -1181,21 +1257,21 @@ class _Recorder:
+                     nss.append(ns)
+             return nss
+         v = view()
+         return [v[1]] if v else None
+ 
+     # ── 寫入 ──
+     def _write(self, ctx, ns, scope, names, kc_flag, kc_env, why=""):
+         import time as _tm
+         rec = {"id": os.urandom(4).hex(), "sid": self.sid, "repo": str(self.root), "context": ctx, "namespace": ns,
+                "scope": scope, "deployments": names[:50], "kubeconfig_flag": kc_flag, "kubeconfig_env": kc_env,
+-               "ts": _tm.time(), "command": self.cmd[:_CMD_KEEP], "failed": self.failed, "with_start": self.with_start}
++               "ts": _tm.time(), "command": _redact(self.cmd)[:_CMD_KEEP], "failed": self.failed, "with_start": self.with_start}
+         if why:
+             rec["why"] = why
+         line = self._fit(rec)
+         if line is None:
+             mark("error", "待驗收一行超過上限,沒寫")
+             return
+         if self.dir is None:
+             self.dir = self.sh._cache_dir_under_home("deploy-verify", "部署後驗收")
+         if not self.sid or not self.sh._stop_dir_ok(self.dir):
+             mark("error", "快取目錄不可信或會談編號不能當檔名,待驗收沒寫")
+@@ -1394,36 +1470,39 @@ def _gate_of(repo, cache):
+ 
+ 
+ def _listed(repo, context, cache):
+     """那個 repo 的驗收清單對這個叢集代號列了哪些 namespace:{名字: 內容};沒有清單或沒列回 {}。"""
+     if repo not in cache:
+         cache[repo] = _load_json(os.path.join(repo, ".lumos", "deploy-checks.json"))
+     try:
+         nss = cache[repo]["contexts"][context]["namespaces"]
+     except (KeyError, TypeError):
+         return {}
+-    return nss if isinstance(nss, dict) else {}
++    if not isinstance(nss, dict):
++        return {}
++    return {k: v for k, v in nss.items() if isinstance(k, str) and _K8S_NAME.match(k)}
+ 
+ 
+-def _latest(receipts, repo, since, context=None, namespace=None, bound=None, need=()):
++def _latest(receipts, repo, since, context=None, namespace=None, bound=None, need=(), whole=False):
+     """有效最新收據:repo 根相同、start 時刻不早於 since,而且目標相同(給 bound 時改成「有綁這個編號」);取寫入最晚的一張。
+-    need:待驗收記到的 Deployment 名。收據是只驗指名工作負載的那種(沒有驗收清單、靠 --workload)時,要涵蓋這些名字才算數。"""
++    need:待驗收記到的 Deployment 名。收據是只驗指名工作負載的那種(沒有驗收清單、靠 --workload)時,要涵蓋這些名字才算數;
++    whole:有待驗收讀不出部署了誰(或部署到全部 namespace),只驗指名工作負載的收據一律不算。"""
+     best = None
+     for c in receipts:
+         if c["repo"] != repo or c["start_ts"] < since:
+             continue
+         if bound is not None:
+             if bound not in c["pending"]:
+                 continue
+         elif c.get("context") != context or c.get("namespace") != namespace:
+             continue
+-        elif c.get("workloads") is not None and any(n not in c["workloads"] for n in need):
++        elif c.get("workloads") is not None and (whole or any(n not in c["workloads"] for n in need)):
+             continue
+         if best is None or c["written_ts"] > best["written_ts"]:
+             best = c
+     return best
+ 
+ 
+ def _state(c):
+     return None if c is not None and c["result"] in _OK_RESULTS else ("沒驗" if c is None else "沒過")
+ 
+ 
+@@ -1442,26 +1521,28 @@ def _problems(pendings, receipts, lists):
+         if key not in index:
+             index[key] = {"kind": "named" if key[2] is not None else "all", "repo": key[0], "context": ctx, "namespace": key[2], "recs": []}
+             groups.append(index[key])
+         index[key]["recs"].append(r)
+     out = []
+     for g in groups:
+         since = max(r["ts"] for r in g["recs"])
+         g["since"] = since
+         if g["kind"] == "named":
+             need = {n for r in g["recs"] for n in (r.get("deployments") or []) if isinstance(n, str)}
+-            st = _state(_latest(receipts, g["repo"], since, g["context"], g["namespace"], need=need))
++            whole = any(not [n for n in (r.get("deployments") or []) if isinstance(n, str)] for r in g["recs"])
++            st = _state(_latest(receipts, g["repo"], since, g["context"], g["namespace"], need=need, whole=whole))
+             g["stale"] = any(c["repo"] == g["repo"] and c.get("context") == g["context"] and c.get("namespace") == g["namespace"]
+                              and c["start_ts"] < since for c in receipts)
+             g["result"] = st
+         elif g["kind"] == "all":
+-            miss = [(ns, _state(_latest(receipts, g["repo"], since, g["context"], ns))) for ns in sorted(_listed(g["repo"], g["context"], lists))]
++            miss = [(ns, _state(_latest(receipts, g["repo"], since, g["context"], ns, whole=True)))
++                    for ns in sorted(_listed(g["repo"], g["context"], lists))]
+             g["missing"] = [(ns, st) for ns, st in miss if st]
+             st = None if not g["missing"] else ("沒驗" if any(s == "沒驗" for _, s in g["missing"]) else "沒過")
+             g["result"] = ",".join(f"{ns}:{s}" for ns, s in g["missing"])
+         else:
+             st = _state(_latest(receipts, g["repo"], since, bound=g["recs"][0]["id"]))
+             g["result"] = st
+         if st:
+             g["state"] = st
+             out.append(g)
+     return out
+@@ -1688,20 +1769,28 @@ def _consumer_root(cwd):
+     try:
+         data = json.loads(cfg.read_text(encoding="utf-8"))
+         if data["deploy_verify"]["gate"] == "off":
+             return None
+     except (OSError, ValueError, KeyError, TypeError, RecursionError):
+         pass                                         # 讀不了或值不認得:照預設(要驗)
+     return root
+ 
+ 
+ def _on_bash(event, root) -> int:
++    import signal
++
++    def _bye(_sig, _frm):
++        raise SystemExit(0)
++    try:                                             # kubectl 開在自己的程序群組,鉤子被砍時不會跟著死:先接住訊號再收
++        signal.signal(signal.SIGTERM, _bye)
++    except (ValueError, OSError):
++        pass
+     _Recorder(event, root, _shared()).run()
+     return 0
+ 
+ 
+ def entry(stdin_bytes: bytes) -> int:
+     """進入點。預篩與「是不是消費專案」排在存活事件與任何寫檔之前:不相干的 Bash 呼叫什麼都不留。"""
+     try:
+         raw = stdin_bytes.decode("utf-8", "replace")
+         if '"Stop"' not in raw and not _prefilter(raw):
+             return 0

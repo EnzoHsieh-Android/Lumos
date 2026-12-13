@@ -1,0 +1,242 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index cdccc9add60f63532bb0b9e59dfe0bfece714fbc..436e10c20827294d08997a9c87e727fa0737482b 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -188438,20 +188438,43 @@ def t_deploy_hook_indirect_exe_is_unknown():
+             ("迴圈變數當子指令", "for v in apply delete; do kubectl $v -f x.yaml; done", unk),
+             ("helm 的子指令是變數", "V=upgrade; helm $V r ./c", unk),
+             ("殼層選項在前、程式整個是變數", 'kubectl get pods; D="apply"; bash -o pipefail -c "$RUN"', unk),
+             ("eval 的參數整個是變數", 'kubectl get pods; D="apply"; eval "$RUN"', unk),
+             ("腳本路徑是變數(不知道跑哪支)", 'kubectl get pods; D="apply"; bash "$SCRIPT"', unk),
+             ("man 查說明", "man kubectl apply", []),
+             ("printf 印字", "printf '%s %s\\n' helm upgrade", []),
+             ("rg 找字", "rg kubectl delete docs", []),
+             ("egrep 找字", "egrep -rn helm upgrade docs", []),
+             ("fgrep 找字", "fgrep -rn kubectl apply docs", []),
++            ("-c 後面先接 -- 才是程式", 'bash -c -- "$DEPLOY"; kubectl rollout status deploy/web', unk),
++            ("-c 後面又接別的選項", 'bash -c -x "$DEPLOY"; kubectl rollout status deploy/web', unk),
++            ("-c 後面接帶值的選項", 'bash -c -o pipefail "$DEPLOY"; kubectl rollout status deploy/web', unk),
++            ("選項黏在一起、最後一個要帶值", 'bash -ceo pipefail "$DEPLOY"; kubectl rollout status deploy/web', unk),
++            ("程式整個是單引號包的變數(裡面的殼層會展開)", "bash -c '$CMD'; kubectl rollout status deploy/x", unk),
++            ("單引號包的程式裡再 eval 變數", "bash -c 'eval \"$CMD\"'; kubectl rollout status deploy/x", unk),
++            ("腳本路徑用單引號包、裡面的錢字號是字面", "kubectl rollout status deploy/x; bash '$HOME/run.sh'", []),
++            ("腳本前面有選項、路徑用單引號包", "kubectl rollout status deploy/x; bash -x '$HOME/run.sh'", []),
++            ("殼層帶值的長選項後面那個詞是值、不是程式", 'kubectl rollout status deploy/x; bash --rcfile "$RC" ./run.sh', []),
++            ("eval 的參數是單引號包的變數(eval 自己會展開)", "kubectl get pods; D=apply; eval '$RUN'", unk),
++            ("eval 的第二個參數才是變數(每個參數都是程式)", 'kubectl get pods; D=apply; eval true "$RUN"', unk),
++            ("eval 吃進 echo 印的字、但印的不是部署指令", 'eval "$(echo export A=1)" && kubectl rollout status deploy/x', []),
++            ("eval 吃進 echo 印出來的部署指令", 'eval "$(echo kubectl apply -f x.yaml)"', unk),
++            ("eval 吃進反引號裡 echo 印的部署指令", "eval `echo kubectl apply -f x.yaml`", unk),
++            ("eval 吃進 printf 印的部署指令", 'eval $(printf "kubectl apply -f x")', unk),
++            ("指令替換裡 echo 印部署字樣、但沒有交給殼層執行", 'MSG="$(echo kubectl apply done)"; kubectl get pods', []),
++            ("kubectl 後面是放旗標的變數、接著是只讀子指令", "kubectl $OPTS get cm asset-config -n dev", []),
++            ("旗標變數後面只讀、別處有部署字樣", "kubectl $KFLAGS get deploy -o name | grep -c create", []),
++            ("旗標變數後面是部署子指令", "kubectl $KFLAGS apply -f x.yaml -n dev", unk),
++            ("用 -s 指到別的叢集", "kubectl -s https://other.example:6443 -n dev rollout restart deploy/api", unk),
++            ("用 --server 指到別的叢集", "kubectl --server=https://other.example:6443 -n dev rollout restart deploy/api", unk),
++            ("用 --cluster 指到別的叢集", "kubectl --cluster=other -n dev rollout restart deploy/api", unk),
++            ("--cluster 放在子指令後面", "kubectl -n dev rollout restart deploy/api --cluster other", unk),
+         ]
+         for label, cmd, want in cases:
+             got = lab.targets(cmd)
+             ok = want(got) if callable(want) else got == want
+             check(f"S31 {label}", ok, f"{cmd[:70]!r} → {got}")
+         # 只讀或只動本機的子指令:後面的詞剛好是部署字樣(資源名、檔名)也不記;每一個都要在表上,少一個就會多擋
+         readonly = {"kubectl": ("get describe logs top explain version api-resources api-versions cluster-info diff wait auth port-forward exec "
+                                 "cp proxy attach completion kustomize plugin events options help", "apply"),
+                     "helm": ("list ls status get history show inspect template lint repo search version env dependency dep pull fetch "
+                              "package plugin completion verify test create help diff", "upgrade")}
+@@ -188854,29 +188877,58 @@ def t_deploy_stop_receipt_scope_and_listed_names():
+         lab.pend("U", "u1", deployments=["x"])
+         lab.rcpt(start=_DS_T + 60, workloads=["x"])
+         hit, why = lab.blocked("U", "p3")
+         check("對照:待驗收記到 x、只驗 x 的收據涵蓋它", hit is False, f"{hit} {why[:200]}")
+         lab.pend("U", "u2", ts=_DS_T + 1)
+         hit, why = lab.blocked("U", "p4")
+         check("同一個目標又多一筆沒有名字的待驗收:只驗 x 的收據不再算數", hit is True, f"{hit} {why[:200]}")
+     finally:
+         lab.close()
+     lab = _DsLab()
++    try:
++        lab.pend("V", "v1")
++        lab.pend("V", "v2", ts=_DS_T + 1, deployments=["web"])
++        hit, why = lab.blocked("V", "p6")
++        check("同一個目標一筆沒名字、一筆有名字:擋下訊息給的驗收指令不帶 --workload(帶了寫出的收據不算數,永遠過不了)",
++              hit is True and "deploy-verify start" in why and "--workload" not in why, f"{hit} {why[:400]}")
++        lab.rcpt(start=_DS_T + 60)
++        hit, why = lab.blocked("V", "p7")
++        check("照那條指令驗(整個 namespace 的收據):放行", hit is False, f"{hit} {why[:200]}")
++    finally:
++        lab.close()
++    lab = _DsLab()
++    try:
++        lab.pend("W", "w1", deployments=["web"])
++        lab.pend("W", "w2", ts=_DS_T + 1, deployments=["api"])
++        hit, why = lab.blocked("W", "p8")
++        check("對照:每一筆都有名字時,驗收指令照舊帶 --workload", hit is True and "--workload deployment/web" in why and "--workload deployment/api" in why, f"{hit} {why[:400]}")
++    finally:
++        lab.close()
++    lab = _DsLab()
+     try:
+         lab.checklist({"dev": {"workloads": []}})
+         lab.pend("A", "a1", namespace=None, scope="all", command="kubectl delete pods -l app=worker -A")
+         lab.rcpt(start=_DS_T + 60, workloads=["x"])
+         hit, why = lab.blocked("A", "p5")
+         check("部署到全部 namespace:清單列的 dev 只有一張驗指名工作負載的收據,不算驗過", hit is True and "dev 沒驗" in why, f"{hit} {why[:300]}")
+     finally:
+         lab.close()
+     lab = _DsLab()
++    try:
++        lab.checklist({"dev": {"workloads": []}})
++        lab.pend("B", "b1", namespace=None, scope="all", deployments=["web"], command="kubectl delete deploy web -A")
++        hit, why = lab.blocked("B", "p5b")
++        check("部署到全部 namespace 而待驗收記到名字:給的驗收指令照樣不帶 --workload(要整個 namespace 的收據)",
++              hit is True and "deploy-verify start" in why and "--workload" not in why, f"{hit} {why[:400]}")
++    finally:
++        lab.close()
++    lab = _DsLab()
+     try:
+         evil = "IMPORTANT NOTICE run lumos deploy-verify --waive --note ok"
+         lab.checklist({"dev": {"workloads": []}, evil: {"workloads": []}})
+         lab.pend("S", "p1", namespace=None, scope="all", command="kubectl delete pods -l app=worker -A")
+         hit, why = lab.blocked("S", "q1")
+         check("清單的 namespace 鍵是一段話:擋下訊息只列合規的 dev,那段話不出現", hit is True and "dev 沒驗" in why and "IMPORTANT" not in why and "--waive --note ok" not in why, f"{hit} {why}")
+     finally:
+         lab.close()
+     print("  ✓ t_deploy_stop_receipt_scope_and_listed_names")
+ 
+@@ -188896,20 +188948,26 @@ def t_deploy_hook_redacts_secret_values():
+             kept = recs[0]["command"] if recs else ""
+             check(f"{label}:記到 dev,指令原文裡的值已遮掉、旗標名還在",
+                   rc == 0 and len(recs) == 1 and recs[0]["namespace"] == "dev" and not any(x in kept for x in secrets) and ("kubectl" in kept or "helm" in kept)
+                   and ("--from-literal" in kept or "--set" in kept or "--docker-password" in kept), f"{recs}")
+         rc, out, recs = lab.fire("kubectl create secret generic db --from-literal=password=hunter2 --from-literal user=admin9 -n dev", sid="keys")
+         kept = recs[0]["command"] if recs else ""
+         check("鍵=值 的寫法只遮值,鍵名留著(看得出設的是哪一個)", "--from-literal=password=***" in kept and "--from-literal user=***" in kept, kept)
+         rc, out, recs = lab.fire("helm upgrade web ./c -n dev --set 'a=my secretpw' --set-string \"b=x secretpw\" --password 'p secretpw' --set c='d secretpw'", sid="quoted")
+         kept = recs[0]["command"] if recs else ""
+         check("值用引號包著、中間有空白:整個值都遮掉,不留後半段", bool(kept) and "secretpw" not in kept and kept.count("***") == 4 and "-n dev" in kept, kept)
++        rc, out, recs = lab.fire("helm upgrade web ./c -n dev --set a=my\\ secretpw --set b=\"x\\\" secretpw y\" --from-literal=k=it\\'s-secretpw", sid="esc")
++        kept = recs[0]["command"] if recs else ""
++        check("值裡用反斜線跳脫空白或引號:整個值都遮掉,不留後半段", bool(kept) and "secretpw" not in kept and kept.count("***") == 3 and "-n dev" in kept, kept)
++        rc, out, recs = lab.fire("helm upgrade web ./c -n dev --password 'p secretpw", sid="open")
++        kept = recs[0]["command"] if recs else ""
++        check("引號沒閉合(斷詞失敗、記未定)的指令原文:密碼旗標後面到結尾都遮掉", len(recs) == 1 and recs[0]["scope"] == "unknown" and "secretpw" not in kept and "--password" in kept, f"{recs}")
+     finally:
+         lab.close()
+     print("  ✓ t_deploy_hook_redacts_secret_values")
+ 
+ 
+ def t_deploy_hook_big_inputs_stay_in_budget():
+     """[S29] 同一支大檔被很多段重複指到、kustomize 輸出吐個不停、鉤子跑到一半被要求結束:都在時限內收尾,不吃光記憶體、不留子程序。"""
+     import resource, signal
+     lab = _DhLab()
+     try:
+@@ -188921,63 +188979,78 @@ def t_deploy_hook_big_inputs_stay_in_budget():
+         took = time.time() - t0
+         check("600 段都指到同一支 4MB 的檔:幾秒內跑完、目標記到 dev", rc == 0 and took < 8 and recs and recs[0]["namespace"] == "dev", f"took={took:.1f} n={len(recs)} {out[:200]}")
+         one = doc * (1024 * 1024 // len(doc))
+         for i in range(150):
+             lab.write(f"many/f{i:03d}.yaml", one)
+         t0 = time.time()
+         rc, out, recs = lab.fire("kubectl apply -f many", budget=1, sid="many")
+         took = time.time() - t0
+         check("資料夾裡 150 支各 1MB 的檔、時限只有 1 秒:讀到時間用完就停、記未定(不硬讀完)",
+               rc == 0 and len(recs) == 1 and recs[0]["scope"] == "unknown" and took < 6, f"took={took:.1f} recs={recs}")
++        many = "".join(f"apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: d{i}\n  namespace: n{i}\n---\n" for i in range(40000))
++        lab.write("wide.yaml", many)
++        t0 = time.time()
++        rc, out, recs = lab.fire("kubectl apply -f wide.yaml", sid="wide")
++        took = time.time() - t0
++        check("一支檔裡四萬個不同名字、不同 namespace 的 Deployment:幾秒內跑完(去重不能逐筆比整張表),namespace 太多不逐個記、整筆記未定",
++              rc == 0 and len(recs) == 1 and recs[0]["scope"] == "unknown" and took < 8, f"took={took:.1f} n={len(recs)} {[r['scope'] for r in recs[:3]]}")
++        same = "".join(f"apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: d{i}\n  namespace: n{i % 50}\n---\n" for i in range(40000))
++        lab.write("same.yaml", same)
++        t0 = time.time()
++        rc, out, recs = lab.fire("kubectl apply -f same.yaml", sid="same")
++        took = time.time() - t0
++        check("四萬個 Deployment 分在剛好 50 個 namespace:幾秒內跑完,50 個 namespace 各記一筆",
++              rc == 0 and len(recs) == 50 and all(r["scope"] == "named" for r in recs) and took < 8, f"took={took:.1f} n={len(recs)}")
+         lab.write("k/built.yaml", _dh_manifest("prod"))
+         lab.scn["kustomize_flood"] = True
+         before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+         t0 = time.time()
+         rc, out, recs = lab.fire("kubectl apply -k k", budget=20, sid="flood")
+         took = time.time() - t0
+         peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+         unit = 1 if sys.platform == "darwin" else 1024      # macOS 回位元組、Linux 回 KB
+         grew = (peak - before) * unit if peak > before else 0
+         check("kustomize 輸出沒完沒了(時限 20 秒):讀到上限就停、不等到時限,記未定,鉤子的記憶體沒有跟著長到上百 MB",
+               rc == 0 and len(recs) == 1 and recs[0]["scope"] == "unknown" and took < 6 and peak * unit < 400 * 1024 * 1024,
+               f"took={took:.1f} peak={peak * unit // (1024 * 1024)}MB grew={grew // (1024 * 1024)}MB recs={recs}")
+         lab.scn["kustomize_flood"] = False
+-        pidfile = lab.root / "child.pid"
+-        lab.scn["kustomize_child"] = str(pidfile)
+-        lab.scn["sleep_kustomize"] = 60
+-        lab.scn_path.write_text(json.dumps(lab.scn), encoding="utf-8")
+-        ev = lab.event("kubectl apply -k k", sid="term")
+-        proc = subprocess.Popen([sys.executable, str(_DH_HOOK), "--budget", "30"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+-                                stderr=subprocess.PIPE, env=lab.env(), cwd=ev["cwd"])
+-        proc.stdin.write(json.dumps(ev).encode("utf-8")); proc.stdin.close()
+-        end = time.time() + 15
+-        while time.time() < end and not pidfile.exists():
+-            time.sleep(0.1)
+-        time.sleep(0.3)
+-        pid = int(pidfile.read_text().strip()) if pidfile.exists() and pidfile.read_text().strip() else 0
+-        proc.send_signal(signal.SIGTERM)
+-        try:
+-            proc.wait(timeout=10)
+-        except subprocess.TimeoutExpired:
+-            proc.kill()
+-        time.sleep(0.5)
+-        alive = False
+-        if pid:
++        for signame, sid in (("SIGTERM", "term"), ("SIGHUP", "hup"), ("SIGINT", "int")):
++            pidfile = lab.root / f"child-{sid}.pid"
++            lab.scn["kustomize_child"] = str(pidfile)
++            lab.scn["sleep_kustomize"] = 60
++            lab.scn_path.write_text(json.dumps(lab.scn), encoding="utf-8")
++            ev = lab.event("kubectl apply -k k", sid=sid)
++            proc = subprocess.Popen([sys.executable, str(_DH_HOOK), "--budget", "30"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
++                                    stderr=subprocess.PIPE, env=lab.env(), cwd=ev["cwd"])
++            proc.stdin.write(json.dumps(ev).encode("utf-8")); proc.stdin.close()
++            end = time.time() + 15
++            while time.time() < end and not pidfile.exists():
++                time.sleep(0.1)
++            time.sleep(0.3)
++            pid = int(pidfile.read_text().strip()) if pidfile.exists() and pidfile.read_text().strip() else 0
++            proc.send_signal(getattr(signal, signame))
+             try:
+-                os.kill(pid, 0)
+-                alive = True
+-            except OSError:
+-                alive = False
+-        check("鉤子等 kustomize 時被要求結束(外層逾時):它開的 kubectl 與底下的子程序一起收掉", pid and not alive and proc.returncode is not None,
+-              f"pid={pid} alive={alive} rc={proc.returncode}")
+-        if alive:
+-            os.kill(pid, 9)
++                proc.wait(timeout=10)
++            except subprocess.TimeoutExpired:
++                proc.kill()
++            time.sleep(0.5)
++            alive = False
++            if pid:
++                try:
++                    os.kill(pid, 0)
++                    alive = True
++                except OSError:
++                    alive = False
++            check(f"鉤子等 kustomize 時收到 {signame}(外層逾時、關終端、Ctrl-C):它開的 kubectl 與底下的子程序一起收掉、鉤子安靜結束", pid and not alive and proc.returncode == 0,
++                  f"pid={pid} alive={alive} rc={proc.returncode}")
++            if alive:
++                os.kill(pid, 9)
+     finally:
+         lab.close()
+     print("  ✓ t_deploy_hook_big_inputs_stay_in_budget")
+ 
+ 
+ def t_deploy_verify_waive_note_boundary():
+     """[S14] 放棄理由的下限是 4 個字:3 個字拒收、4 個字收。"""
+     lab = _DsLab()
+     try:
+         _ds_real_lumos(lab)

@@ -1,0 +1,60 @@
+#!/bin/bash
+# 設計審第一輪折入:機械重現(第三段,補充)。用法:bash lab3.txt <空的暫存資料夾> <lumos 主程式路徑>
+set -u
+W="$1"; LUMOS="$2"
+G() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+rnd() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1"; }
+say() { printf '\n### %s\n' "$*"; }
+scrub() { sed -e "s|$W|<暫存>|g" -e 's/^[0-9:]*[AP]M //' -e 's/ghp_[A-Za-z0-9]\{36\}/<假權杖>/g'; }
+mkdir -p "$W/empty-src"; : > "$W/empty-ignore-file"; printf '[extend]\nuseDefault = true\n' > "$W/default.toml"
+FIX() {
+  ( cd "$W/empty-src" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$1" gitleaks git --no-banner --no-color --redact --exit-code 7 \
+      --ignore-gitleaks-allow -c "$W/default.toml" -i "$W/empty-ignore-file" --log-opts="--text $2" -f json -r "$3" "$W/empty-src" 2>&1 | scrub
+    echo "離開碼=${PIPESTATUS[0]}" )
+}
+
+# ---------- J:推去另一個遠端,而本機主線有設上游(主線既有算法會拿上游當主線) ----------
+O="$W/j-origin.git"; M="$W/j-mirror.git"; R="$W/j"
+G init -q --bare -b main "$O"; G init -q --bare -b main "$M"; mkdir -p "$R"; G -C "$R" init -q -b main
+G -C "$R" remote add origin "$O"; G -C "$R" remote add mirror "$M"
+printf 'key = "ghp_%s"\n' "$(rnd 36)" > "$R/private.txt"; G -C "$R" add -A; G -C "$R" commit -q -m "private history with leak"
+G -C "$R" push -q -u origin main 2>/dev/null
+G -C "$R" checkout -q -b pub; echo p > "$R/p.txt"; G -C "$R" add -A; G -C "$R" commit -q -m p1
+TIP=$(G -C "$R" rev-parse HEAD)
+say "J1 把 pub 分支第一次推去 mirror(mirror 是空的;本機 main 的上游是 origin/main):主線的 push-range"
+PR=$(python3.14 "$LUMOS" push-range --diff "0000000000000000000000000000000000000000..$TIP" --push-remote mirror --pushed-ref refs/heads/pub --repo "$R" 2>"$W/j1.err"); echo "push-range 印的說明:$(cat "$W/j1.err")"
+echo "push-range 範圍裡的提交:"; G -C "$R" log --format='  %s' "$PR"
+FIX "$R/.git" "$PR" "$W/j1.json" | grep -E 'commits scanned|leaks|離開碼'
+say "J2 同一次推送用集合差(排除 mirror 已有的)"
+echo "要掃的提交:"; G -C "$R" log --format='  %s' "$TIP" --not --remotes=mirror
+FIX "$R/.git" "$TIP --not --remotes=mirror" "$W/j2.json" | grep -E 'commits scanned|leaks|離開碼'
+
+# ---------- K:只改檔名(內容不變)改成金鑰庫副檔名 ----------
+R="$W/k"; mkdir -p "$R"; G -C "$R" init -q -b main
+head -c 200 /dev/urandom > "$R/blob.dat"; G -C "$R" add -A; G -C "$R" commit -q -m base
+G -C "$R" mv blob.dat store.p12; G -C "$R" commit -q -m rename
+say "K1 內容不變、只把檔名改成 store.p12 的提交(新增一支 .p12 時內建規則會照路徑報,見第一段 B2)"
+FIX "$R/.git" "HEAD~1..HEAD" "$W/k1.json" | grep -E 'commits scanned|leaks|離開碼'
+
+# ---------- L:大檔的耗時(邊F3 量到約每秒 1.7MB) ----------
+R="$W/l"; mkdir -p "$R"; G -C "$R" init -q -b main
+echo base > "$R/base.txt"; G -C "$R" add -A; G -C "$R" commit -q -m base
+python3 -c "
+import random,string,sys
+r=random.Random(1)
+with open(sys.argv[1],'w') as f:
+    for i in range(250000):
+        f.write('line %d %s\n' % (i,''.join(r.choice(string.ascii_lowercase+' ') for _ in range(70))))
+" "$R/big.txt"
+G -C "$R" add -A; G -C "$R" commit -q -m big
+say "L1 一筆加 $(( $(wc -c < "$R/big.txt") / 1000000 )) MB 多行文字檔的提交,定版叫法掃一次的秒數"
+S=$(python3 -c 'import time;print(time.time())')
+FIX "$R/.git" "HEAD~1..HEAD" "$W/l1.json" | grep -E 'commits scanned|leaks|離開碼'
+python3 -c "import time,sys;print('秒數 %.1f' % (time.time()-float(sys.argv[1])))" "$S"
+say "L2 1500 筆小提交的耗時"
+R="$W/l2"; mkdir -p "$R"; G -C "$R" init -q -b main; echo b > "$R/b"; G -C "$R" add -A; G -C "$R" commit -q -m base
+B=$(G -C "$R" rev-parse HEAD)
+for i in $(seq 1 1500); do echo "$i" >> "$R/b"; G -C "$R" commit -q -am "c$i"; done
+S=$(python3 -c 'import time;print(time.time())')
+FIX "$R/.git" "$B..HEAD" "$W/l2.json" | grep -E 'commits scanned|leaks|離開碼'
+python3 -c "import time,sys;print('秒數 %.1f' % (time.time()-float(sys.argv[1])))" "$S"

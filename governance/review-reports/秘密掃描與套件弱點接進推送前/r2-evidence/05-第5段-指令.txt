@@ -1,0 +1,54 @@
+#!/bin/bash
+# 第二輪折入 第 5 段:G6 工具版本與設定(回a7、邊a6)
+W="$1"; . "$(dirname "$0")/common.sh"
+R="$W/c"; mkdir -p "$R/sub"; G -C "$R" init -q -b main; GD="$R/.git"
+echo "x=1" > "$R/x.txt"; G -C "$R" add -A; G -C "$R" commit -q -m base; B=$(G -C "$R" rev-parse HEAD)
+printf 'k1 = "%s" # gitleaks:allow\n' "$(mktok)" > "$R/inline.py"; printf 'k2 = "%s"\n' "$(mktok)" > "$R/ign.py"
+G -C "$R" add -A; G -C "$R" commit -q -m leak; H=$(G -C "$R" rev-parse HEAD)
+printf '%s\n%s\n' "$H:ign.py:github-pat:1" "$H:inline.py:github-pat:1" > "$R/.gitleaksignore"
+printf '[extend]\nuseDefault = true\n[[allowlists]]\npaths = [".*\\\\.py$"]\n' > "$R/.gitleaks.toml"
+G -C "$R" add -A; G -C "$R" commit -q -m "commit ignore and config"; H2=$(G -C "$R" rev-parse HEAD)
+BASE() { ( cd "$W/empty-src" && "$@" gitleaks git --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow $XC -i "$W/empty-ignore-file" --log-opts="$PIN2 $B..$H2" -f json -r "$W/c.json" "$W/empty-src" 2>&1 | scrub | grep -v 'scanned ~'; echo "離開碼=${PIPESTATUS[0]}" ) | tr '\n' ' '; echo; cnt "$W/c.json"; }
+say "回a7 的觀察:-c 指到一支沒有『沿用內建預設』那一句的設定檔(只有 title)"
+printf 'title = "x"\n' > "$W/title-only.toml"
+XC="-c $W/title-only.toml" BASE env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$GD"
+say "對照:-c 指到有那一句的設定檔(第二輪凍結快照的做法)"
+XC="-c $W/default.toml" BASE env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$GD"
+say "不帶 -c、來源是空資料夾、工作目錄是空資料夾、兩個環境變數都清掉(這一輪要改成的做法)"
+XC="" BASE env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$GD"
+say "同上,但環境留著 GITLEAKS_CONFIG=<專案那份放行所有 .py 的設定檔>(沒清)"
+XC="" BASE env -u GITLEAKS_CONFIG_TOML GITLEAKS_CONFIG="$R/.gitleaks.toml" GIT_DIR="$GD"
+say "同上,但環境留著 GITLEAKS_CONFIG_TOML=<同一份設定的內容>(沒清)"
+XC="" BASE env -u GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML="$(cat "$R/.gitleaks.toml")" GIT_DIR="$GD"
+say "不帶 -c,工作目錄換成專案根(來源仍是空資料夾;看工作目錄裡的設定檔會不會被讀)"
+( cd "$R" && env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML GIT_DIR="$GD" gitleaks git --no-banner --no-color --redact --exit-code 7 --ignore-gitleaks-allow -i "$W/empty-ignore-file" --log-opts="$PIN2 $B..$H2" -f json -r "$W/c.json" "$W/empty-src" 2>&1 | scrub | grep -v 'scanned ~'; echo "離開碼=${PIPESTATUS[0]}" ) | tr '\n' ' '; echo; cnt "$W/c.json"
+say "版本指令的耗時(連跑 5 次,毫秒)"
+python3 - <<'PY'
+import subprocess,time
+ts=[]
+for _ in range(5):
+    t=time.monotonic(); subprocess.run(["gitleaks","version"],capture_output=True); ts.append(round((time.monotonic()-t)*1000))
+print(ts)
+PY
+say "『每次真掃之前先對一個已知會中的樣本驗一次』的成本:建一個只有一筆提交的暫存版本庫(當場產生的假權杖)再用同一套叫法掃(連跑 5 次,毫秒)"
+python3 - "$W" "$PIN2" <<'PY'
+import subprocess,time,sys,os,random,string,shutil,json
+W,PIN=sys.argv[1],sys.argv[2]
+ts=[];ok=[]
+for i in range(5):
+    t=time.monotonic()
+    d=os.path.join(W,f"selfcheck{i}"); os.makedirs(d)
+    g=["git","-c","user.name=t","-c","user.email=t@example.invalid","-c","commit.gpgsign=false","-C",d]
+    subprocess.run(g+["init","-q"],check=True)
+    open(os.path.join(d,"s.txt"),"w").write('k = "ghp_%s"\n'%"".join(random.choice(string.ascii_letters+string.digits) for _ in range(36)))
+    subprocess.run(g+["add","-A"],check=True); subprocess.run(g+["commit","-q","-m","s"],check=True)
+    env={k:v for k,v in os.environ.items() if k not in("GITLEAKS_CONFIG","GITLEAKS_CONFIG_TOML")}; env["GIT_DIR"]=os.path.join(d,".git")
+    rep=os.path.join(W,f"sc{i}.json")
+    r=subprocess.run(["gitleaks","git","--no-banner","--no-color","--redact","--exit-code","7","--ignore-gitleaks-allow","-i",os.path.join(W,"empty-ignore-file"),"--log-opts="+PIN+" HEAD","-f","json","-r",rep,os.path.join(W,"empty-src")],cwd=os.path.join(W,"empty-src"),env=env,capture_output=True)
+    ok.append((r.returncode,len(json.load(open(rep)))))
+    shutil.rmtree(d)
+    ts.append(round((time.monotonic()-t)*1000))
+print("毫秒",ts,"(離開碼, 命中筆數)",ok)
+PY
+say "工具列出的旗標(gitleaks git --help 裡這道閘用到的那幾個)"
+gitleaks git --help 2>&1 | grep -E -- '--(log-opts|exit-code|report-format|report-path|gitleaks-ignore-path|redact|no-banner|no-color|ignore-gitleaks-allow|config)\b' | sed 's/  */ /g' | cut -c1-150

@@ -9,7 +9,9 @@ Codex 側掛 SubagentStart(Projects/Codex完全支援_計劃 d3,2026-09-04):叫 
 Claude 路徑只做三件事:①派工詞裡逐行找 `LUMOS-IMPACT: <base>..<head>`(有 `LUMOS-ROLE-CARDS: on` 就多傳 --role-cards;
 有 `LUMOS-ARCH-TARGET: on` 就多傳 --arch-target,`LUMOS-SPEC:` 那條路也傳)
 ②subprocess 叫 `lumos dispatch-lens` ③把回傳文字接在派工詞尾端,經 updatedInput 送給子代理(additionalContext 實測到不了子代理);
-lumos 失敗時回傳裡若有角色段(role_text)或目標架構段(arch_text)照附。
+lumos 失敗時回傳裡若有證據包段(evidence_text)、角色段(role_text)或目標架構段(arch_text)照附(證據包段在最前)。
+代碼審派工詞有 `LUMOS-EVIDENCE: <路徑>#<sha256>` 就多傳一個參數 `--evidence=<值>`(值含 NUL 或不能編碼的字元不傳;舊版 lumos 不認時拿掉重叫;
+Projects/證據包產生與派工注入_計劃 範圍 4)。讀檔、核對與組字全在 lumos 端,掛鉤不另立原因句表。
 其餘判斷(範圍文法、base 主線可達、消毒、快取)全在 lumos 端。計劃寫法(工作樹路徑或 `<完整提交編號>:<計劃路徑>`)也由 lumos 判,
 掛鉤不依值的形狀分流、不跑 git,只讀 lumos 回的 `spec_source`、`spec_commit`、`lens_fail`(Projects/派工鏡頭可指定目標repo_計劃);
 說明行裡的計劃值與範圍值照 lumos 的名字顯示規則印(包在 單角引號(U+2039、U+203A) 裡),帶這兩種值的那一句加注入框、工具寫死的指示放框外。
@@ -33,6 +35,9 @@ SPEC_RE = re.compile(r"^LUMOS-SPEC:\s*(\S+)\s*$")   # 設計審用:給計劃筆�
 ROLE_RE = re.compile(r"^LUMOS-ROLE-CARDS:\s*on\s*$")
 # 目標架構(Projects/架構對齊可宣告目標架構_計劃):只有架構對齊席的範本放這行;代碼審與設計審都認。
 ARCH_RE = re.compile(r"^LUMOS-ARCH-TARGET:\s*on\s*$")
+# 證據包(Projects/證據包產生與派工注入_計劃):值取到行尾、去頭尾空白(路徑可含空白),原樣交給 lumos 判形狀
+EVIDENCE_RE = re.compile(r"^LUMOS-EVIDENCE:(.*)$")
+EVIDENCE_FLAG = "--evidence="
 # ★2026-09-07 改寫(全 repo 審視 #14)★:舊文字教人「派工前先手跑一次暖快取」——
 # 那件事現在機器自己做了(超時不再殺子行程,它會繼續算完寫進快取)。
 # ★刻意不寫「下一席大概率就有」★:那是機率宣稱,而這個專案的規矩是機率宣稱要附
@@ -218,6 +223,27 @@ def wants_arch_target(prompt: str) -> bool:
     return any(ARCH_RE.match(line.strip()) for line in prompt.split("\n"))
 
 
+def find_evidence_marker(prompt: str) -> str | None:
+    """派工詞第一行 `LUMOS-EVIDENCE: <路徑>#<sha256>` 的值(去頭尾空白);沒有或值是空的回 None。"""
+    for line in prompt.split("\n"):
+        m = EVIDENCE_RE.match(line.strip())
+        if m:
+            return m.group(1).strip() or None
+    return None
+
+
+def _evidence_arg_ok(v: str) -> bool:
+    """值能不能當子程序參數:含 NUL 放不進參數(叫下去會丟 ValueError 崩出掛鉤,同 LUMOS-SPEC 的 NUL 檢查),
+    孤立代理字元編不成 UTF-8;兩種都不傳、派工照常。"""
+    if "\0" in v:
+        return False
+    try:
+        v.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 # ── ★注入框:把「機器附加的內容」跟系統話明確分開★ ────────────────────────
 # 單源說明在 Systems/hook信任邊界;這段在幾支 hook 與 scripts/lumos 裡是逐字相同的複本,
 # 有守衛盯著不准漂(hook 是獨立檔、複製出去後彼此 import 不到)。
@@ -381,9 +407,10 @@ def _fail_note(r, rng, repo, spec=None) -> str:
 
 
 def _extra_text(r) -> str:
-    """lumos 失敗分支(超時、沒有圖譜、base 不在主線)也會印帶 role_text / arch_text 的 JSON;讀得到就回它們(角色在前),讀不到回空字串。"""
+    """lumos 失敗分支(超時、沒有圖譜、base 不在主線)也會印帶 evidence_text / role_text / arch_text 的 JSON;讀得到就回它們
+    (證據包在最前、再來角色),讀不到回空字串。"""
     d = _last_json(r)
-    parts = [d.get(k) for k in ("role_text", "arch_text")]
+    parts = [d.get(k) for k in ("evidence_text", "role_text", "arch_text")]
     return "\n\n".join(x for x in parts if isinstance(x, str) and x)
 
 
@@ -572,16 +599,23 @@ def main() -> int:
         argv.append("--role-cards")
     if wants_arch_target(prompt):
         argv.append("--arch-target")
+    ev = find_evidence_marker(prompt) if rng else None
+    ev_at = None
+    if ev is not None and _evidence_arg_ok(ev):
+        ev_at = len(argv)
+        argv.append(EVIDENCE_FLAG + ev)   # 一個參數元素:值不會被當成選項
+    elif ev is not None:
+        _debug("LUMOS-EVIDENCE 的值含 NUL 或不能編碼的字元,不傳;派工照常")
     try:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=_run_tmo)
     except (subprocess.TimeoutExpired, OSError):
         r = None
     _opt_flags = ("--role-cards", "--arch-target")
-    if r is not None and r.returncode == 2 and not (r.stdout or "").strip() and any(f in argv for f in _opt_flags):
-        # 新掛鉤配舊 lumos:舊版不認 --role-cards / --arch-target 會回 rc2 空輸出,不重叫的話連圖譜段都丟(代碼審 r1 外家 F2)。
-        # 掛鉤是複製進使用者目錄的,兩邊版本錯開是常態;拿掉兩個選配旗標重叫一次,舊版照附圖譜段。
-        argv = [a for a in argv if a not in _opt_flags]
-        _debug("lumos 不認選配旗標(rc2、沒輸出),多半是舊版;拿掉 --role-cards/--arch-target 重叫一次")
+    if r is not None and r.returncode == 2 and not (r.stdout or "").strip() and (any(f in argv for f in _opt_flags) or ev_at is not None):
+        # 新掛鉤配舊 lumos:舊版不認 --role-cards / --arch-target / --evidence= 會回 rc2 空輸出,不重叫的話連圖譜段都丟(代碼審 r1 外家 F2)。
+        # 掛鉤是複製進使用者目錄的,兩邊版本錯開是常態;拿掉選配旗標與證據包那一個元素重叫一次,舊版照附圖譜段。
+        argv = [a for i, a in enumerate(argv) if a not in _opt_flags and i != ev_at]
+        _debug("lumos 不認選配旗標(rc2、沒輸出),多半是舊版;拿掉 --role-cards/--arch-target/--evidence= 重叫一次")
         try:
             r = subprocess.run(argv, capture_output=True, text=True, timeout=_run_tmo)
         except (subprocess.TimeoutExpired, OSError):
