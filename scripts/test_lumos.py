@@ -35687,6 +35687,204 @@ def t_guard_kill_json_purity():
              "keep-worktree")
 
 
+def t_kill_run_disables_gradle_watch():
+    """[S1][S2] _kill_run 預設在 JAVA_OPTS 與 GRADLE_OPTS 後面接關監看;nowatch=False 時兩個變數照環境原值(殺傷力驗證Gradle沿用舊編譯_計劃)。"""
+    m = _load_lumos_module()
+    import os, tempfile, shutil
+    flag = "-Dorg.gradle.vfs.watch=false"
+    d = Path(tempfile.mkdtemp(prefix="gctl-nowatch-"))
+    try:
+        _t_kill_run_disables_gradle_watch_body(m, d, flag, os)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _t_kill_run_disables_gradle_watch_body(m, d, flag, os):
+    cmd = 'printf "%s|%s" "$GRADLE_OPTS" "$JAVA_OPTS" > out.txt'
+
+    def run(env, **kw):
+        saved = {k: os.environ.get(k) for k in ("GRADLE_OPTS", "JAVA_OPTS")}
+        try:
+            for k in saved:
+                os.environ.pop(k, None)
+            os.environ.update(env)
+            m._kill_run(cmd, d, 30, **kw)
+        finally:
+            for k, val in saved.items():
+                if val is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = val
+        return (d / "out.txt").read_text()
+
+    check("S1 環境沒有兩個變數 → 兩個都恰好是關監看", run({}) == f"{flag}|{flag}", run({}))
+    got = run({"GRADLE_OPTS": "   ", "JAVA_OPTS": ""})
+    check("S1 原值只有空白或空字串 → 只放關監看、前面沒空白", got == f"{flag}|{flag}", got)
+    got = run({"GRADLE_OPTS": "-Xmx1g", "JAVA_OPTS": "-Xss1m"}, nowatch=False)
+    check("S1 nowatch=False → 兩個變數照原值", got == "-Xmx1g|-Xss1m", got)
+    got = run({"GRADLE_OPTS": "-Xmx1g"})
+    check("S2 原值 -Xmx1g → 原值接空白接關監看", got == f"-Xmx1g {flag}|{flag}", got)
+    got = run({"GRADLE_OPTS": "-Xmx1g"}, extra_env={"GRADLE_OPTS": "-Xmx2g"})
+    check("S2 呼叫端額外給的值取代環境原值再接上", got == f"-Xmx2g {flag}|{flag}", got)
+    got = run({"GRADLE_OPTS": "-Xmx1g"}, extra_env={"GRADLE_OPTS": None})
+    check("S2 呼叫端額外給 None → 當成原值沒有", got == f"{flag}|{flag}", got)
+    check("S1 呼叫後父程序環境不被改", os.environ.get("GRADLE_OPTS") != f"-Xmx1g {flag}")
+
+
+def t_kill_nowatch_only_kill_sites():
+    """[S3] 殺傷力驗證基準與壞法那次都關監看;合約測試閘(一般與 C# 兩條)、專案層程式檢查、冒煙探針明講不關;替身不收新參數也不炸。"""
+    m = _load_lumos_module()
+    import shutil, tempfile
+    tmps = []
+    try:
+        _t_kill_nowatch_only_kill_sites_body(m, tmps, tempfile)
+    finally:
+        for t in tmps:
+            shutil.rmtree(t, ignore_errors=True)
+
+
+def _t_kill_nowatch_only_kill_sites_body(m, tmps, tempfile):
+    import subprocess as sp, os, ast as _ast
+    log = Path(tempfile.mkdtemp(prefix="gctl-nowatch-log-")) / "env.log"
+    tmps.append(log.parent)
+    body = ("import os, sys, prod\n"
+            f"open({str(log)!r}, 'a').write(os.environ.get('GRADLE_OPTS', '') + '|' + os.environ.get('JAVA_OPTS', '') + '\\n')\n"
+            "sys.exit(0 if prod.LIMIT == 5 else 1)\n")
+    root, v = _mk_attr_env(body)
+    tmps.append(root)
+    e = dict(os.environ); e["LUMOS_KILL_TIMEOUT_FLOOR"] = "5"
+    e.pop("GRADLE_OPTS", None); e.pop("JAVA_OPTS", None)
+    sp.run([sys.executable, GRAPHCTL, "--vault", str(v), "guard", "kill-add", "Systems/Limit", "上限恆為5",
+            "--file", "prod.py", "--old", "LIMIT = 5", "--new", "LIMIT = 99"], capture_output=True, text=True, cwd=root, env=e)
+    r = sp.run([sys.executable, GRAPHCTL, "--vault", str(v), "guard", "kill", "Systems/Limit", "--json"],
+               capture_output=True, text=True, cwd=root, env=e)
+    lines = log.read_text().splitlines() if log.exists() else []
+    check("S3 guard kill 基準與壞法兩次都跑到", len(lines) >= 2, f"{r.returncode} {lines} {r.stdout[-200:]}")
+    check("S3 每一次兩個變數都含關監看", bool(lines) and all(l.count("vfs.watch=false") == 2 for l in lines), lines)
+
+    # 冒煙探針打真的 _kill_run:測試指令把 GRADLE_OPTS 寫進檔,寫下的值不含 vfs.watch
+    pr = Path(tempfile.mkdtemp(prefix="gctl-nowatch-probe-"))
+    tmps.append(pr)
+    saved = os.environ.get("GRADLE_OPTS")
+    os.environ["GRADLE_OPTS"] = "-Xmx1g"
+    try:
+        m._bound_tests_filter_probe(pr, 'printf "%s" "$GRADLE_OPTS" > probe.txt; exit 1 # {method}', timeout=30)
+    finally:
+        if saved is None:
+            os.environ.pop("GRADLE_OPTS", None)
+        else:
+            os.environ["GRADLE_OPTS"] = saved
+    got = (pr / "probe.txt").read_text() if (pr / "probe.txt").exists() else "<沒跑>"
+    check("S3 冒煙探針不關監看", got == "-Xmx1g", got)
+
+    # _cs_trx_run:吃預設時不把 nowatch 傳給替身;合約測試閘傳 False 時原樣轉傳
+    orig = m._kill_run
+    seen = []
+
+    def bare_kr(cmd, cwd, timeout, keep_re=None, extra_env=None):
+        return 0, "", 0.0, False
+
+    def spy_kr(cmd, cwd, timeout, **kw):
+        seen.append(kw.get("nowatch", "預設"))
+        return 0, "", 0.0, False
+    cs = Path(tempfile.mkdtemp(prefix="gctl-nowatch-cs-"))
+    tmps.append(cs)
+    try:
+        m._kill_run = bare_kr
+        try:
+            out = m._cs_trx_run("x", cs, 5, None, {"run_env": {}}, "lumos-t-", read=False)
+            ok = out[0] == 0
+        except TypeError as ex:
+            ok, out = False, ex
+        check("S3 替身不收 nowatch 時 C# 跑法照常跑完", ok, out)
+        m._kill_run = spy_kr
+        m._cs_trx_run("x", cs, 5, None, {"run_env": {}}, "lumos-t-", read=False)
+        m._cs_trx_run("x", cs, 5, None, {"run_env": {}}, "lumos-t-", read=False, nowatch=False)
+        check("S3 C# 跑法吃預設時不傳、傳 False 時轉傳", seen == ["預設", False], seen)
+    finally:
+        m._kill_run = orig
+
+    # 原始碼(語法樹,不看排版):任何呼叫帶 nowatch 關鍵字參數(含換行寫法、partial 或 lambda 包一層)都算;
+    # 值一律是字面 False,而且恰好在合約測試閘(兩條)、專案層程式檢查、冒煙探針(一般路徑合併快篩、合批編譯、覆蓋、感染觀測吃預設)
+    found = _kill_nowatch_kw_sites(Path(GRAPHCTL).read_text(encoding="utf-8"))
+    check("S3 帶 nowatch 參數的呼叫值都是字面 False", all(val == "False" for _, val in found), found)
+    check("S3 明寫不關監看的恰好是四處", sorted(fn for fn, _ in found) == sorted(
+        ["_lint_project_run_one", "_bound_tests_filter_probe", "_run_bound_tests._one", "_run_bound_tests._one"]), found)
+    fake = ("def _a():\n    r = _kill_run(cmd, cwd, t,\n                  nowatch=False)\n"
+            "def _b():\n    run = functools.partial(_kill_run, nowatch=False)\n"
+            "def _c():\n    _kill_run(cmd, cwd, t, nowatch=flag)\n"
+            "_RUN = functools.partial(_kill_run, nowatch=False)\n")
+    check("S3 掃描認得換行寫法、partial 包裝、非字面值與模組層", _kill_nowatch_kw_sites(fake) == [("_a", "False"), ("_b", "False"), ("_c", "flag"), ("<模組層>", "False")],
+          _kill_nowatch_kw_sites(fake))
+
+
+def _kill_nowatch_kw_sites(source):
+    """回 [(所在函式的完整名(外層.內層), 值的原始碼)]:每個帶 nowatch= 關鍵字參數的呼叫,依出現順序。"""
+    import ast as _ast
+    out = []
+
+    def walk(node, fn):
+        for ch in _ast.iter_child_nodes(node):
+            name = (f"{fn}.{ch.name}" if fn else ch.name) if isinstance(ch, (_ast.FunctionDef, _ast.AsyncFunctionDef)) else fn
+            if isinstance(ch, _ast.Call):
+                out.extend((name or "<模組層>", _ast.unparse(k.value)) for k in ch.keywords if k.arg == "nowatch")
+            walk(ch, name)
+    walk(_ast.parse(source), None)
+    return out
+
+
+def t_kill_nowatch_problem_is_error():
+    """[S4] 測試指令硬開監看、或兩個環境變數都改寫:工具關不掉 → 那組配方記 error;寫明關監看或只改寫一個照常跑。"""
+    m = _load_lumos_module()
+    import subprocess as sp, os, json as _json
+    blocked = ["./gradlew --watch-fs test --tests {method}",
+               "./gradlew -Dorg.gradle.vfs.watch=TRUE test",
+               "./gradlew -Dorg.gradle.vfs.watch=true test",
+               "JAVA_OPTS=-Xmx1g GRADLE_OPTS=-Xmx1g ./gradlew test",
+               'sh -c "./gradlew --watch-fs test"',
+               "./gradlew -Dorg.gradle.vfs.watch= test",
+               "./gradlew -Dorg.gradle.vfs.watch=falsex test",
+               "./gradlew --WATCH-FS test",
+               "./gradlew -Porg.gradle.vfs.watch:true test",
+               'sh -c "./gradlew -Dorg.gradle.vfs.watch=\\"true\\" test"']
+    passed = ["GRADLE_OPTS=-Xmx2g ./gradlew --no-watch-fs test --tests {method}",
+              "./gradlew -Dorg.gradle.vfs.watch=false test",
+              "sh -c \"./gradlew -Dorg.gradle.vfs.watch='false' test\"",
+              './gradlew -Dorg.gradle.vfs.watch="FALSE" test',
+              "JAVA_OPTS=-Xmx1g ./gradlew test",
+              "python3 -m pytest -k {method}",
+              "./gradlew -Dorg.gradle.vfs.watchx=true test",
+              'sh -c "./gradlew -Dorg.gradle.vfs.watch=\\"false\\" test"']
+    for c in blocked:
+        why = m._kill_nowatch_problem(c)
+        check(f"S4 擋:{c}", isinstance(why, str) and "工具關不掉" in why, why)
+    for c in passed:
+        check(f"S4 放行:{c}", m._kill_nowatch_problem(c) is None, m._kill_nowatch_problem(c))
+    why = m._kill_nowatch_problem('sh -c "./gradlew -Dorg.gradle.vfs.watch=\\"true\\" test"')
+    check("S4 跳脫引號包著的值照實印在訊息裡", isinstance(why, str) and "設成「true」" in why, why)
+    for c in ("", None, ["./gradlew", "--watch-fs"]):
+        check(f"S4 非字串或空 → None:{c!r}", m._kill_nowatch_problem(c) is None)
+    import shutil
+    root, v = _mk_attr_env("import prod, sys\nsys.exit(0 if prod.LIMIT == 5 else 1)\n")
+    try:
+        _t_kill_nowatch_problem_guard_kill(root, v, sp, os)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _t_kill_nowatch_problem_guard_kill(root, v, sp, os):
+    (root / ".lumos" / "config.json").write_text('{"test": {"run_cmd": "python3 fake_runner.py --watch-fs"}}', encoding="utf-8")
+    sp.run(["git", "-C", str(root), "add", "-A"], capture_output=True)
+    sp.run(["git", "-C", str(root), "commit", "-qm", "watch"], capture_output=True)
+    e = dict(os.environ); e["LUMOS_KILL_TIMEOUT_FLOOR"] = "5"
+    sp.run([sys.executable, GRAPHCTL, "--vault", str(v), "guard", "kill-add", "Systems/Limit", "上限恆為5",
+            "--file", "prod.py", "--old", "LIMIT = 5", "--new", "LIMIT = 99"], capture_output=True, text=True, cwd=root, env=e)
+    r = sp.run([sys.executable, GRAPHCTL, "--vault", str(v), "guard", "kill", "Systems/Limit", "--json"],
+               capture_output=True, text=True, cwd=root, env=e)
+    check("S4 guard kill 硬開監看 → rc2", r.returncode == 2, f"{r.returncode} {r.stdout[-300:]} {r.stderr[-300:]}")
+    check("S4 結果列記 error 且 detail 含工具關不掉", '"error"' in r.stdout and "工具關不掉" in r.stdout, r.stdout[-400:])
+
+
 def t_guard_kill_attribution():
     """[S3] 歸因四型 + rc 優先序 + json 純度 + 名字偽強殺反例。"""
     import subprocess as sp, json as _json, os
@@ -180585,7 +180783,7 @@ def t_cs_choice_run_env():
     """[CSharp選擇點回指 S17] 選擇點的 C# 跑法:暖身、基準、壞法的子程序都帶六個環境變數(三個關常駐編譯、兩個打開結果檔、一個設記憶體上限),結果資料夾每次新建、
     在隔離工作樹之外、讀完就不在;每個隔離工作樹只在第一條基準指令之前暖身一次(兩條基準指令共叫三次)、暖身沒過只有那一條記基準不綠、下一條再暖身;
     壞法逾時 = max(現有算法, 暖身耗時) 再跟剩下的時限取小、至少 1 秒;被期限壓小的上限截斷記成沒跑。開關沒開(一般的破壞測試指令、
-    沒有設定檔而被預設成 csharp-xunit、Kotlin 平台)時環境、次數、逾時都照改動前(合約測試閘不在此列:它帶其中五個、不帶記憶體上限,並讀結果檔,見 t_bound_tests_cs_result_dir_per_run)。判準來源:計劃預期值表 S17 各列。
+    沒有設定檔而被預設成 csharp-xunit、Kotlin 平台)時環境、次數、逾時都照改動前(只多關 Gradle 檔案監看的兩個環境變數,見 t_kill_run_disables_gradle_watch;合約測試閘不在此列:它帶其中五個、不帶記憶體上限,並讀結果檔,見 t_bound_tests_cs_result_dir_per_run)。判準來源:計劃預期值表 S17 各列。
     翻紅釘:開關不看宣告 → 沒有設定檔那幾條紅;每條都暖身 → 三次那條紅;逾時不取暖身耗時或不跟期限取小 → 秒數那幾條紅;截斷照逾時記 → 沒跑那兩條紅。"""
     import inspect
     m = _load_lumos_inproc()
