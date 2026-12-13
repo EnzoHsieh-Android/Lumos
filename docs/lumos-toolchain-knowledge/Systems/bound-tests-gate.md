@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-08-22
-updated: 2026-12-12
+updated: 2026-12-13
 about_code_stamp: batch-2026-08-23/2026-08-23/5461ed371d06
 self_audit: sonnet/2026-08-30
 responsibility: 負責推送前與 CI 跑哪些測試:合約測試閘(綁了 [test:] 的測試當場跑)、推送前掛鉤的閘順序與一次列出全部擋下原因、CI 的範圍判定與測試要的外部工具安裝;不負責各道閘自己的判定(歸各閘的家)
@@ -81,6 +81,7 @@ summary: |-
   PITFALL:跑綁定測試那一支對結束碼非 0 一律回紅,分不出「測試失敗」與「測試指令自己沒跑起來」;合約測試閘兩種都擋所以沒差,但規格閘共用它時壞指令會被當成先紅 [出處:2026-12-08 eShopOnWeb 實跑] [根因:C# 結束碼非 0 不讀結果檔、其他格式不看有沒有支數] [修法:_run_bound_tests 加 noresult 旁路(掛在 tails 旁路字典 _BtTails 上,函式簽名不變),呼叫端帶了才填、才在結束碼非 0 時讀 C# 結果檔;判定與原因碼不變,合約測試閘不帶、行為照舊] [test:t_bound_tests_no_result_side_channel] [同族:t_run_no_result_judgement] [[Issues/測試指令跑不起來被規格閘當成紅]]
   WHY:推送前掃秘密(lumos secret-scan)排在逐 ref 迴圈裡 Room 守衛之後、回頭重讀之前,分支與 tag 同一個呼叫;離開碼 1 記一筆擋下、128 以上整支停下、其他非零(3 是工具沒裝)講一句沒檢查後放行;這台機器的 lumos 沒有這支指令時不叫,被推那一版的設定有這道閘的鍵才提醒一句 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 2] [因:接在分支與 tag 分岔之後才能兩條路共用;對映照 Room 守衛那一套,沒裝工具的機器才推得出去] [不選:塞進代碼審檢查當第七道(推 tag 那條路任何非 0 都擋)] [test:t_prepush_secret_scan_rc_mapping] [test:t_prepush_secret_scan_old_lumos] [test:t_prepush_secret_scan_shares_state]
   WHY:推送前比介面契約(lumos contract-diff)排在逐 ref 迴圈裡秘密掃描之後、回頭重讀之前,分支與 tag 同一個呼叫、離開碼對映照秘密掃描那一段;CI 為了真工具的測試在 prep 與 shards 各裝一步釘版本的 oasdiff,線上檢查不跑這道閘 [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 6、9] [因:照抄秘密掃描那一段最少新東西;真工具的測試沒裝會記成跳過,全套的跳過數上限是 0,CI 不裝就紅] [不選:塞進代碼審檢查;CI 也跑這道閘(使用者對目標公司的 CI 沒有權限,計劃要人裁第 13 項)] [test:t_prepush_contract_diff_mapping] [test:t_contract_diff_ci_and_hook_wiring]
+  WHY:合約測試閘、專案層程式檢查、冒煙探針呼叫 _kill_run 時傳 nowatch=False,不關 Gradle 檔案監看 [出處:[[Projects/殺傷力驗證Gradle沿用舊編譯_計劃]]] [因:這幾處跑的是沒改壞的程式,監看沿用舊編譯不會讓結果誤判;關了只讓平常的增量建置變慢] [不選:全部一律關——改到跟殺傷力驗證無關的閘的速度與行為] [test:t_kill_nowatch_only_kill_sites]
 verified_by:
   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"
@@ -121,7 +122,7 @@ decisions:
    ★新分支首推★:起點是空樹時改用主線 tip(`_mainline_ref`),不是放棄計算、也不是跑滿全部;
    連主線都問不到才記 `range-unavailable`。
 2. 每個節點的 ★INVARIANT★ 行 `[test:…]` 用 `resolve_test_refs` 解平台前綴,再用 Check T 同一套平台真測試索引判存在(real/dangling/fake)。
-3. real 的逐支用 `.lumos/config.json` 的 run_cmd 真跑(`_kill_run`,同 kill);去重鍵=完整指令。超時:單支 `LUMOS_TEST_TIMEOUT`(預設 180s,同測試 runner),整套(run_cmd 無 {method})600s。(2026-10-13 補:設了 `bound_tests.parallel` 就同時跑,見本篇〈同時跑幾支與 secs 的意思〉)
+3. real 的逐支用 `.lumos/config.json` 的 run_cmd 真跑(`_kill_run`,同 kill,但傳 `nowatch=False`:合約測試閘跑的是沒改壞的程式,不關 Gradle 檔案監看,見 [[Systems/guard-kill]]);去重鍵=完整指令。超時:單支 `LUMOS_TEST_TIMEOUT`(預設 180s,同測試 runner),整套(run_cmd 無 {method})600s。(2026-10-13 補:設了 `bound_tests.parallel` 就同時跑,見本篇〈同時跑幾支與 secs 的意思〉)
 4. 任一紅 → check 回 BLOCKED(rc1),訊息列合約、測試、尾段輸出,並給 `--skip-bound-tests --note` 範本。
 
 ## 帳的類別(2026-09-07 拆細,不擋的都寫帳讓零觸發看得見)
@@ -212,7 +213,7 @@ WHY:推送行程的環境帶一個放了 sitecustomize 的 PYTHONPATH,就能讓�
 白話:C# 平台不再看主控台有沒有印「Passed: N」,改成每次跑讓 dotnet 寫一份結果檔,打開結果檔看「綁的那一支」有沒有跑過而且通過。
 
 - **誰走這條路:** 「算不算 C#」只有 `_bound_is_cs` 一處判;平台的測試格式在選擇點語言表裡有跑法欄位的那一列(由 `_cs_lang_row` 取,不看專案有沒有明寫宣告;沒寫設定檔而被預設成 C# 的專案也算)。語言表拿掉那一列時,靠常數 `_BOUND_CS_PROFILES` 認出是 C#、一律判沒證據(原因碼 no-reader),不退回看主控台文字。選擇點那批整批撤掉時名字不存在、會直接丟例外——這是刻意的,退的順序見計劃〈回退〉。
-- **跑一次:** 跟選擇點那批共用 `_cs_trx_run`(建結果夾、照語言表那一列填環境變數、跑、該讀時讀、刪夾),兩邊的差異全部是參數(這邊不帶記憶體上限那一個環境變數,只帶五個);合約測試閘這邊結束碼非 0 不讀(已判紅);規格閘、相依回歸、推送前與修正關卡帶 `_BtTails` 旁路進來時,結束碼非 0 也讀結果檔,用來分辨「測試真的紅」跟「指令自己沒跑起來」([[Systems/規格閘]])。讀取配套不在不讀、不暖身。選擇點那邊的說明在 [[Systems/guard-kill]]。
+- **跑一次:** 跟選擇點那批共用 `_cs_trx_run`(建結果夾、照語言表那一列填環境變數、跑、該讀時讀、刪夾),兩邊的差異全部是參數(這邊不帶記憶體上限那一個環境變數,只帶五個;這邊傳 `nowatch=False`、不關 Gradle 檔案監看);合約測試閘這邊結束碼非 0 不讀(已判紅);規格閘、相依回歸、推送前與修正關卡帶 `_BtTails` 旁路進來時,結束碼非 0 也讀結果檔,用來分辨「測試真的紅」跟「指令自己沒跑起來」([[Systems/規格閘]])。讀取配套不在不讀、不暖身。選擇點那邊的說明在 [[Systems/guard-kill]]。
 - **判定:** 只有 `_bound_cs_judge` 一個入口,順序就是原因碼的優先序:no-reader → 結果檔記綁的那支沒通過(紅)→ 綠 → over-limit → no-trx → no-match → not-executed → unclassified。「算不算執行過」只問選擇點那批的 `_choice_cs_no_result`,不另寫一份。整套跑(指令沒有方法佔位符)也走同一張表。
 - **原因碼給誰看:** 原因碼走旁路字典(`_run_bound_tests` 的 `reasons`),結果元組形狀不變,所以規格閘與修正關卡接收結果的寫法不用改(兩邊另有小改:規格閘多認結果檔開頭的說明、修正關卡多帶提醒);只有 `_bound_tests_check` 拿它組事件欄位。
 - **事件欄位的量法:** 帳本寫行時才補時間與提交編號兩欄,截斷 `cs_items` 時用同格式的佔位值補上再量(提交編號佔位 40 字,只會量大不會量小)。
