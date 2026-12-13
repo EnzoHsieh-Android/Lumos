@@ -197,7 +197,8 @@ Every finding needs an outcome: a fix, a reason for leaving it, or evidence that
 
 - **Assess risk first**: Before a push, fixed rules scan newly added code for patterns prone to problems.
 - **Choose how many AI reviewers to assign**: Ordinary changes get 1 to 2; high-risk changes get at least 7 per round: 5 look for problems, 1 checks architectural consistency, and 1 checks security. A finalized design spec adds 1 reviewer to check against it.
-- **High-risk changes need a review outcome to push**: Record a pass or a skip with a written reason before pushing; otherwise, the Git hook blocks the push.
+- **Machine findings come first in the assignment**: `lumos evidence-pack` gathers the results of the new-linter-warning check and the risk-rule scan into an evidence pack, which is placed at the very top of each reviewer's assignment, so reviewers see what the machine already found before they look for problems; it records only the rule, file and line, never code excerpts. A project can turn it off with `evidence_pack.gate: off` in `.lumos/config.json`.
+- **High-risk changes need a review outcome to push**: Record a pass or a skip with a written reason before pushing; otherwise, the Git hook blocks the push. From 2026-12-13, a pass also has to come from a review opened at the high-risk tier; a pass recorded after a lighter-tier review does not count.
 
 **Fixing a defect must also preserve behavior that already worked.** In the round after a fix, the instructions require:
 
@@ -313,7 +314,7 @@ Static scans and AI review look for mistakes in how the code is written; a decis
   </a>
 </p>
 
-This currently supports Kotlin (Android) and C# (.NET, xUnit) projects, and it adds test-running time before a push. C# support is a first version added in 2026-12: it only runs when `.lumos/config.json` explicitly declares a C# test platform, and its alternatives table so far covers only the general-purpose batch.
+This currently supports Kotlin (Android) and C# (.NET, xUnit) projects, and it adds test-running time before a push. C# support is a first version added in 2026-12: it only runs when `.lumos/config.json` explicitly declares a C# test platform, and a few features still exist only for Kotlin (see Current status below).
 
 <p align="center">
   <a href="assets/choice-points-en.svg">
@@ -337,6 +338,7 @@ This currently supports Kotlin (Android) and C# (.NET, xUnit) projects, and it a
 - **`lumos choice-kill`**: swaps in the alternatives in an isolated copy, runs the tests, and writes the results to the governance log. When the platform has coverage turned on, it first measures per-test coverage (JaCoCo), so each alternative only runs the clause tests that execute that line; a line no clause test executes is, as a rule, known to be unguarded without running anything (a few such lines are still sampled and run against all tests each time, and lines the coverage cannot map are run too).
 - **Pointing a survivor back to the requirement**: when the tests still pass, the output lists which clauses' tests run through that line. `lumos choice-layer` then produces review material for a fresh AI that has not seen the work, which sorts the survivor into one of four layers: the spec does not say (ask a person, phrased as a business question "when ..., should it be A or B"), the plan text says it but no acceptance clause covers it, a clause says it but the test does not check it, or suggested equivalent (still needs a person to approve). For plans that use scope trace, the survivor also gets a hint line: which scope item it probably belongs to, and which clauses that item has now.
 - **Pre-push check**: if a changed choice point has not been dealt with (never run, tests still pass, no result, or the record is stale), pre-push blocks. It can be resolved in two ways: add a spec clause bound to a test that fails, or have a person record "equivalent" or "not a requirement" and let it through. The review loop also makes a quick prediction before recording a pass.
+- **Added clauses become sub-clauses**: when a person decides a surviving line is a missing requirement, `lumos situation-rule --point <file>:<line>` writes the new clause under the clause whose tests execute that line, as its sub-clause (found from coverage in Kotlin and from the plan's scope links in C#), instead of adding another top-level clause. If exactly one candidate is found it is attached automatically; if there are several, no source of candidates, or the coverage record predates the test changes, it blocks and lists the candidates (ranked by text similarity to the new clause, the top 5 printed in full) and asks a person to choose one with `--parent S<n>`, or to write a top-level clause with `--parent none`. When the reading is "the clause exists, only the test is missing" or "suggested equivalent", no clause is written.
 
 **Current status (2026-12)**
 
@@ -345,6 +347,7 @@ This currently supports Kotlin (Android) and C# (.NET, xUnit) projects, and it a
 - **C# first version (2026-12)**: C# has its own alternatives table: 47 rows in the first batch, 22 in the second and 45 in the third (114 in total). The first batch covers comparison, logical and arithmetic operators, null handling, statement deletion, and API sibling methods for LINQ, strings, numbers and time (for example `First` versus `FirstOrDefault`). The second batch covers backend business forms: rounding in reconciliation and culture formatting, EF Core queries and relations, transaction boundaries, resilience of outgoing calls, authorization roles, and concurrency versions. The third batch covers sibling swaps in everyday business code: a duration's total versus its single component (`TotalMinutes` versus `Minutes`), rounding with no mode given, the direction of a secondary sort, last versus first, sum versus max, dropping a de-duplication or a left join, the left or right side of a string, adding versus subtracting (`+=` versus `-=`), and negating a condition. When a line already has an operator form from the first two batches to pick, the new add-or-subtract and negation rows step aside and leave that line alone. Idempotency, compensation, message redelivery and cache consistency cannot be picked as a single line, so they are written as review scenarios in the catalog's situation decision table (for reviewers only, not wired to any gate). To decide which test failed, Lumos reads the result file (trx) written by the test platform itself, not the console text. When an alternative does not compile, Kotlin automatically moves to the next candidate on the same line; this C# version does not, and leaves it to a person. The merged quick screen and choosing tests by coverage described below exist only for Kotlin (Gradle). Setup and caveats are in the choice points section of `skills/csharp-idioms/SKILL.md`.
 - **In progress: speed** (Kotlin): each choice point used to take about 6 minutes, so a branch with about 200 of them took 17 to 20 hours. The first three speed-up stages screen with all tests merged into a single call, run the likely-failing tests first, and recover automatically from occasional failures. A rerun of 142 choice points on the experiment project then took about 3.9 hours, 100 seconds each on average and 3.6 times faster, though still short of the estimate. The fourth stage (2026-11-26) has Gradle report when each test starts and finishes, so when a screen cannot finish, the search starts from the tests that already failed or hung; the estimate for the same 142 is 1.5 to 2 hours, not yet measured.
 - **Choosing tests by coverage is live**: it shipped together with pointing survivors back to requirements; when the platform has coverage on, lines no clause test executes are not run.
+- **Writing survivors back as sub-clauses is live (2026-12-12)**: the full flow (add a test, write the clause back, and see that line go from surviving to caught) has been run once each on a Kotlin and a C# experiment project. A 2026-12-13 trial on one real Kotlin and one real C# project completed the flow but wrote back 0 clauses: the lines with missing requirements were all in the screen, ViewModel, settings-reading or database layers, where the projects' existing test tools cannot produce a failing unit test, and a write-back must be bound to a test that fails.
 - **Not done yet**: running several copies in parallel; the current bottleneck is measuring each test's baseline one by one before starting, which is being measured now.
 - **Review in 2027-01**: two months after launch, check how often survivors are judged "not a requirement" and how long each run takes. If more than 80% are judged "not a requirement", or the median run takes over ten minutes, the pre-push check is downgraded to a reminder.
 
@@ -354,6 +357,7 @@ This currently supports Kotlin (Android) and C# (.NET, xUnit) projects, and it a
 - **One alternative per line**: other choice points on the same line are not checked if they were not picked this time. Across five batches of changes in the experiment project, about a quarter of the lines have two or more kinds of choice point; how much the unpicked kinds miss is being measured (2026-12).
 - **A failing test does not prove the right reason**: it only shows the swap is caught by a test, not that the failure is due to that requirement; judging "not a requirement" is entirely up to people.
 - **Pre-push only reads the records and does not rerun**: the records come from the developer's own runs. CI does not run this check, and nothing is checked when pushing with `--no-verify` or when ast-grep is not installed.
+- **Known problems in Kotlin multi-module projects** (found in 2026-12 trials, issues filed): each platform can have only one test command, so tests in other modules cannot run; with Gradle file watching on, a bad form that should have been caught was once judged as surviving.
 
 </details>
 
@@ -492,9 +496,36 @@ A failed UI flow is retried once; it only counts as failed if both runs fail. Sp
 
 - It only blocks local pushes: CI does not run this check, and skipping the push hooks (`git push --no-verify`) gets past it.
 - When a push passes by feature, code that other features also use but that is not listed in `shared_paths` can break those other features without the push check noticing.
+- In a multi-module project, if `app_dirs` leaves out a module, a push that changes only that module is judged as needing no acceptance run, silently (found in 2026-12 trials, issue filed).
 - Screenshot comparison catches layout shifts but not a change of a few characters; write key text into the flow file as "this text must be visible".
 - `--changed` only knows the code paths and the use cases' flow files listed in the feature map; changed files in the app folders, under `.maestro/` (flows, shared flows, screenshot material) or in the acceptance config and thresholds that match no feature are listed (ordinary docs are not), and the push check asks for a whole-app run when it sees such files. It compares against where the branch left the main line; when you work directly on main, it compares against that branch's remote counterpart, so commits you have not pushed are still seen.
 - Verified only on one tablet and one lab app.
+
+</details>
+
+## Backend: will an interface change break callers, and is the deployment actually working?
+
+Two backend problems usually slip past unit tests: an interface document changes and callers already in production break; or a deployment command finishes, every Pod looks healthy, yet no one is processing messages. Lumos has one check for each, and both take effect only when the project turns them on or registers for them.
+
+<details>
+<summary>How the two checks decide, how to turn them on, and the C# flow questions</summary>
+
+**Comparing interface documents before a push (`lumos contract-diff`).**
+
+- The project lists the committed OpenAPI 3 documents to compare under `contract_diff` in `.lumos/config.json`, and whether to block or only warn; it is off by default, so projects that do not register are unaffected.
+- Before a push, the open-source tool oasdiff compares the pushed version with the version at the branch point from the main line: changes that would break existing callers are blocked, doubtful ones only warn; if the comparison cannot finish, or cannot prove it finished, it counts as "not compared" and also blocks.
+- If oasdiff is missing or too old, the result is "not checked": one line is printed and nothing is blocked. A breaking change you mean to make is let through one finding at a time with `lumos lint-waive`; to skip the comparison just this once, use `LUMOS_SKIP_CONTRACT_DIFF=1 git push`. Both are recorded.
+- Limits: only committed documents are compared, so code that changed without regenerating the document goes unseen; only OpenAPI 3 is understood, and the first push after a document is upgraded from an older format cannot be compared and needs a one-time skip.
+
+**A deployment must be verified as actually working before the AI wraps up (`lumos deploy-verify`).**
+
+- It only applies in projects that use Lumos, under Claude Code (Codex is not wired up yet). When the AI runs a `kubectl` or `helm` deployment command against a cluster, a pending verification is recorded automatically.
+- Verification follows the project's `.lumos/deploy-checks.json`: whether the rollout finished, the scaling rules, whether queues have consumers, and whether messages are being processed; it can also declare observations, such as Application Insights request counts and failure rate, or the value of a Prometheus query. There are four results: passed, not working, cannot verify, and too early to tell; unreachable, no permission and no data all count as cannot verify, never as a pass.
+- Targets that declare a queue or observations are verified in two calls, `start` and `finish`, with an observation period in between during which test messages can be sent.
+- When the AI is about to wrap up with a deployment still unverified, it is stopped and given a verification command it can copy and run; if verification truly is not possible, `lumos deploy-verify --waive` records the reason. A project can set `deploy_verify.gate` in `.lumos/config.json` to warn only (`warn`) or turn it off (`off`).
+- Limits: recognizing deployment commands is only a hint, so deployments wrapped in scripts or a Makefile, or commands whose executable sits in a variable, are not recorded; only Deployments are verified, not other workloads such as StatefulSets; it only judges whether the service is working, not whether business results are right, and not latency.
+
+**C# questions for message handling, compensation and retries.** When a C# change touches message consumers, multi-step compensation flows (sagas and the like) or retry settings for outgoing calls and messages, the questions the AI must answer one by one before a push gain four matching ones: a redelivered message takes effect only once, every step that fails is compensated correctly, rerunning compensation gives the same result, and a request the other side may already have completed is not done again. For these four, an answer of "handled" accepts only a test as evidence (`test:<name>`); pointing at a line of code does not count. The questions and recommended practices are in `skills/csharp-idioms/SKILL.md`.
 
 </details>
 
