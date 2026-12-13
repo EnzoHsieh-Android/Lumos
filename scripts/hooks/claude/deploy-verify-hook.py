@@ -1643,13 +1643,13 @@ def _block_item(g, lists, safe):
                  else f"  • 編號 {rec['id']} 綁的驗收沒過:修好重驗,或在回報裡明講沒過、照退版提示處理。原始指令:{safe(rec.get('command') or '')}")
         how = ("    判斷它部署到哪個叢集與 namespace 之後跑:lumos deploy-verify start --context <叢集代號> --namespace <namespace> "
                f"--pending {rec['id']} --repo {repo}")
-        return [first, how, "    (有佇列的目標隔觀察秒數接著跑 finish,不用再帶編號)"]
+        return [first, how, "    (有宣告佇列或觀測項的目標隔觀察秒數接著跑 finish,不用再帶編號)"]
     if g["kind"] == "all":
         lines = [f"  • {safe(g['context'])} 的全部 namespace(編號 {ids}):" + "、".join(f"{safe(ns)} {st}" for ns, st in g["missing"][:8])]
         for ns, _st in g["missing"][:4]:
             cmds = _verify_cmds(g, lists, ns)
             lines.append("    " + (cmds[0] if cmds else f"{safe(ns)}:名稱含不能照抄的字元,自己組驗收指令"))
-        lines.append("    (有佇列的目標隔觀察秒數再跑同樣參數的 finish;分兩次呼叫,不要用 && 串)")
+        lines.append("    (有宣告佇列或觀測項的目標隔觀察秒數再跑同樣參數的 finish;分兩次呼叫,不要用 && 串)")
         return lines
     what = "還沒驗收" if g["state"] == "沒驗" else "驗收沒過:修好重驗,或在回報裡明講沒過、照退版提示處理"
     lines = [f"  • {safe(g['context'])}/{safe(g['namespace'])}(編號 {ids}):{what}"]
@@ -1661,7 +1661,7 @@ def _block_item(g, lists, safe):
         lines.append("    部署跟 start 要分兩次呼叫(寫在同一次呼叫裡的 start 早於這筆待驗收,不算數)")
     cmds = _verify_cmds(g, lists)
     if cmds:
-        lines += ["    " + cmds[0], "    " + cmds[1] + "   ← 有宣告佇列的目標才需要;隔觀察秒數、分兩次呼叫跑,不要用 && 串"]
+        lines += ["    " + cmds[0], "    " + cmds[1] + "   ← 有宣告佇列或觀測項的目標才需要;隔觀察秒數、分兩次呼叫跑,不要用 && 串"]
     else:
         lines.append("    叢集代號、namespace 或路徑含不能照抄的字元,自己組驗收指令(lumos deploy-verify start --help)")
     return lines

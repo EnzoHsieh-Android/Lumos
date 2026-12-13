@@ -1,0 +1,153 @@
+diff --git a/docs/lumos-toolchain-knowledge/Systems/部署後驗收.md b/docs/lumos-toolchain-knowledge/Systems/部署後驗收.md
+index 6663248ba..e00c9c123 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/部署後驗收.md
++++ b/docs/lumos-toolchain-knowledge/Systems/部署後驗收.md
+@@ -6,21 +6,21 @@ updated: 2026-12-12
+ responsibility: 負責:部署後驗收指令 deploy-verify(讀專案的驗收清單、唯讀查叢集與佇列、清單有宣告時查 Application Insights 與 Prometheus 這兩種觀測系統、判定結束碼、寫基準與收據、列漂移)、記錄部署的鉤子(Bash 跑了 kubectl 或 helm 的部署指令就記一筆待驗收)、收工時拿待驗收對收據並擋下、放棄驗收的指令;不負責:替專案決定要驗哪些佇列與觀測項、替專案加監控程式碼、切指令那段程式的正本(在繞閘問人那支鉤子)、佔名額與消毒路徑這些收工鉤子共用的工具(在鉤子共用模組)
+ aliases: []
+ about_code:
+   - scripts/lumos
+   - scripts/hooks/claude/deploy-verify-hook.py
+ tags:
+   - type/system
+   - status/doing
+   - scope/guards-gates
+ summary: |-
+-  WHY:有宣告佇列的目標分 start、finish 兩次呼叫,不在一次呼叫裡等觀察秒數 [出處:[[Projects/部署後驗收_計劃]] 條款 S19] [因:觀察期最長 600 秒,而每次呼叫總時限 90 秒、鉤子與代理的單次指令也有時間上限;拆開後每段都短、中間代理可以做別的] [不選:一次呼叫睡到觀察期結束] [test:t_deploy_verify_two_phase_timing]
++  WHY:有宣告佇列或觀測項的目標分 start、finish 兩次呼叫,不在一次呼叫裡等觀察秒數 [出處:[[Projects/部署後驗收_計劃]] 條款 S19] [因:觀察期最長 600 秒,而每次呼叫總時限 90 秒、鉤子與代理的單次指令也有時間上限;拆開後每段都短、中間代理可以做別的] [不選:一次呼叫睡到觀察期結束] [test:t_deploy_verify_two_phase_timing]
+   WHY:結束碼分四種(0 通過、1 沒在工作、2 驗不了、3 還不能判),多個目標合併時取 1 優先於 2 優先於 3 優先於 0,只有 0 與 1 寫收據 [出處:[[Projects/部署後驗收_計劃]] 條款 S6、S27] [因:連不上叢集與「還在滾動」不是「沒在工作」,混成同一個失敗碼會讓代理把暫時狀況當壞掉去回滾;驗不了與還不能判沒有結論,寫了收據等於替沒驗過的部署背書] [不選:只分過與不過] [test:t_deploy_verify_error_classes]
+   WHY:第一版只驗 Deployment,StatefulSet 等其他工作負載整類不收 [出處:[[Projects/部署後驗收_計劃]] 第三輪設計審收貨紀錄的代裁第二件] [因:StatefulSet 的滾動更新沒有可對照的版本註記、分段更新與逐一替換的完成條件不同,硬套 Deployment 的判法會誤報] [不選:兩種都驗、各寫一套完成條件] [代價:用 StatefulSet 跑的工作負載驗不到,清單寫了會被判清單寫錯]
+   WHY:Pod 卡住只看屬於目前版本的 Pod,而且只在控制器已經看到最新設定之後才判 [出處:[[Projects/部署後驗收_計劃]] 條款 S5] [因:滾動更新中舊版 Pod 正在被收掉,把它們的狀態算進來會把正常更新判成卡住;控制器還沒看到新設定時讀到的是上一版的狀態] [不選:看 Deployment 底下全部 Pod] [test:t_deploy_verify_rollout_incomplete]
+   WHY:叢集現況跟 repo 裡的設定檔對不上只列出來、不影響結束碼,只差副本數的不列進不一致清單、另印一行提示 [出處:[[Projects/部署後驗收_計劃]] 條款 S15] [因:自動擴縮本來就會改副本數,列了全是雜訊;其他差異可能是別人刻意熱修,工具不知道哪邊才對] [不選:有差異就判不過] [test:t_deploy_verify_drift_report_only]
+   WHY:驗收全程唯讀,要連佇列管理介面時自己開轉接、結束時連同程序群組一起收掉 [出處:[[Projects/部署後驗收_計劃]] 條款 S7、S21] [因:驗收是在代理剛動過叢集之後自動被要求跑的,自己再改叢集就分不清是誰造成的;轉接程序留著會佔住本機連接埠、下一次驗收連不上] [test:t_deploy_verify_port_forward_lifecycle]
+   PITFALL:測「卡住剛好滿 5 分鐘」的案例拿真實時間造資料,場地準備花掉的時間讓它跨過門檻、測試時紅時綠 [出處:2026-12-11 實作第一批自測] [根因:案例造在 299 秒前,準備場地再跑到判定時已超過 300 秒] [修法:邊界案例直接對判定函式給定時刻] [test:t_deploy_verify_rollout_incomplete]
+   SEE:[[Projects/部署後驗收_計劃]] [[Projects/K8s與RabbitMQ代理操作實驗_調研]] [[Systems/回合結束寫法檢查]] [[Systems/hook逾時預算]]
+   WHY:鉤子認不出的寫法只要有部署字樣就記成未定,不逐條補認得的寫法 [出處:[[Projects/部署後驗收_計劃]] 條款 S31、第三輪設計審收貨紀錄的代裁第一件] [因:前兩輪逐條補前綴指令與旗標名單,每輪都被新寫法打穿;改成漏列的後果只是多一筆要代理指名的待驗收,不會漏記] [不選:繼續擴充認得的寫法清單] [代價:sudo 帶選項、bash -c、xargs 這類寫法每次都要指名驗收] [test:t_deploy_hook_unparsed_is_unknown]
+   WHY:鉤子只開兩種不連叢集的 kubectl(讀本機設定、本機組 kustomize),不用試跑去問 namespace [出處:[[Projects/部署後驗收_計劃]] 條款 S29] [因:實測用戶端試跑也會去 API 伺服器下載 openapi、離線就失敗,AKS 的憑證外掛還可能在鉤子裡觸發登入] [不選:kubectl apply --dry-run=client -o json 讓 kubectl 自己解析] [代價:設定檔要自己逐行找 namespace,流式寫法與範本檔一律當看不懂、記未定] [test:t_deploy_hook_local_only_budget]
+   WHY:預篩與是不是消費專案排在存活事件與任何寫檔之前,判好一筆待驗收就立刻寫一筆 [出處:[[Projects/部署後驗收_計劃]] 條款 S23、S29] [因:這支掛在每一次 Bash 之後,每次都寫存活事件會把別的鉤子的紀錄擠出視窗;鉤子逾時是被直接砍掉,等全部判完才寫會整批丟失] [test:t_deploy_hook_silent_outside_consumer]
+diff --git a/scripts/lumos b/scripts/lumos
+index 9570d66f1..8c18c8362 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -47866,21 +47866,22 @@ def _dv_validate_observe(items, path, errs):
+         elif has_svc:
+             v = o["service"]
+             if not isinstance(v, str) or not _DV_K8S_NAME.match(v):
+                 errs.append(f"{p}.service:要是合法的 Kubernetes 名稱(小寫英數開頭與結尾,中間可有 - 與 .)")
+             if not _dv_is_int(o.get("port"), 1, 65535):
+                 errs.append(f"{p}.port:寫 service 時必填、要是 1 到 65535 的整數")
+             if "namespace" in o and (not isinstance(o["namespace"], str) or not _DV_K8S_NAME.match(o["namespace"])):
+                 errs.append(f"{p}.namespace:要是合法的 Kubernetes 名稱(小寫英數開頭與結尾,中間可有 - 與 .)")
+         else:
+             v = o["endpoint"]
+-            if not isinstance(v, str) or len(v) > 300 or not _DV_PROM_ENDPOINT.match(v):
++            # 先限英文字元:比對不分大小寫時,長 s、無點 i 這類字母會被當成 s、i 而混過網域比對
++            if not isinstance(v, str) or len(v) > 300 or not v.isascii() or not _DV_PROM_ENDPOINT.match(v):
+                 errs.append(f"{p}.endpoint:只收 https://<工作區>.<區域>.prometheus.monitor.azure.com 這種網址(結尾可有一個 /,其他都不能有)")
+             for k in ("port", "namespace"):
+                 if k in o:
+                     errs.append(f"{p}.{k}:寫 endpoint 時不能出現")
+         q = o.get("query")
+         ok = isinstance(q, str) and 1 <= len(q) <= 2000 and not any(ord(c) < 32 or 127 <= ord(c) < 160 for c in q)
+         if ok:
+             try:
+                 q.encode("utf-8")
+             except UnicodeEncodeError:
+@@ -48143,21 +48144,25 @@ def _dv_http_get(url, headers, total, max_bytes, use_proxy):
+                         break
+                     parts.append(chunk)
+                     size += len(chunk)
+                 else:
+                     box.append(("fail", None, "過大(回應本文超過上限)" if size > max_bytes else f"逾時(超過 {total:g} 秒還沒送完)"))
+                     return
+             box.append(("ok", 200, b"".join(parts)) if status == 200 else ("status", status, ""))
+         except urllib.error.HTTPError as e:
+             box.append(("status", e.code, ""))
+             e.close()
+-        except Exception as e:      # 背景執行緒裡的例外全部接住、交回主執行緒:不當成逾時,也不讓它事後印到錯誤輸出
++        except Exception as e:      # 背景執行緒裡的例外全部接住、交回主執行緒:不讓它事後印到錯誤輸出
++            # 底層連線的逾時(直接丟、或被包成 URLError)跟整段上限是同一個秒數,誰先到都說逾時;其他例外照類別名
++            if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError):
++                box.append(("fail", None, f"逾時(超過 {total:g} 秒還沒送完)"))
++                return
+             box.append(("fail", None, f"{type(e).__name__}:{str(e)[:200]}"))
+ 
+     th = threading.Thread(target=work, daemon=True)
+     th.start()
+     th.join(max(total, 0))
+     if box:
+         return box[0]
+     if th.is_alive():
+         return "fail", None, f"逾時(超過 {total:g} 秒還沒送完)"
+     return "fail", None, "讀取執行緒沒有交回結果"
+@@ -48211,21 +48216,21 @@ def _dv_queue_numbers(run, q):
+ 
+     def num(d, k):
+         v = d.get(k, 0)
+         return v if isinstance(v, int) and not isinstance(v, bool) else 0
+     return 0, {"publish": num(ms, "publish"),
+                "processed": num(ms, "ack") + num(ms, "deliver_no_ack") + num(ms, "get_no_ack"),
+                "consumers": num(data, "consumers"), "ready": num(data, "messages_ready")}
+ 
+ 
+ def _dv_clock():
+-    """現在的時刻(秒);觀察窗的起訖都從這裡取。"""
++    """現在的時刻(秒);觀察窗的起訖都從這裡取。獨立成一支是為了讓測試換成固定時鐘(其他地方照舊直接用 time.time())。"""
+     return time.time()
+ 
+ 
+ def _dv_az_why(err, rc):
+     """Azure 命令列失敗時的原因與下一步:看錯誤輸出,依序比對、第一個符合的算。"""
+     err = (err or "").strip()
+     if "az login" in err or "AADSTS" in err:
+         return "沒登入 Azure,人來跑 az login"
+     if "requires the extension" in err or "misspelled or not recognized" in err:
+         return "少裝 Azure 命令列的擴充套件,跑 az extension add --name application-insights"
+@@ -48275,21 +48280,23 @@ def _dv_ai_count(run, o, start, end, exclude):
+     args += ["--analytics-query", _dv_ai_query(o["role"], exclude), "--start-time", _dv_utc(start), "--end-time", _dv_utc(end),
+              "--only-show-errors", "--output", "json"]
+     kind, out, why = run.az(args)
+     if kind != "ok":
+         return kind, why
+     rows = _dv_ai_rows(out)
+     return ("ok", rows) if rows is not None else ("fail", "輸出不是預期的形狀")
+ 
+ 
+ def _dv_wait_left(limit, elapsed):
+-    return int(limit - elapsed + 0.999)
++    """還要等幾秒:無條件進位(往下取會印出「還要等 0 秒」、讓代理太早重跑)。"""
++    import math
++    return math.ceil(limit - elapsed)
+ 
+ 
+ def _dv_observe_ai(run, o, cx):
+     """判一個 Application Insights 觀測項;回 (結果碼, 說明)。"""
+     import math
+     name = f"{cx['workload']} 的 Application Insights({o['role']})"
+     elapsed, limit = cx["now"] - cx["base_ts"], cx["observe"] + cx["grace"]
+     end = math.ceil(cx["now"])
+     kind, got = _dv_ai_count(run, o, math.floor(cx["base_ts"]), end, o.get("exclude_paths", _DV_AI_EXCLUDE))
+     if kind == "short":
+@@ -48757,21 +48764,21 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
+             start_ts = base["ts"] if base is not None else now
+             result = "fail" if code == 1 else ("pass" if declared else "ready-only")
+             _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings, workloads=state["only"])
+         if code == 1:
+             print("驗收沒過。" + ("不要自己退版,先問人" if production else "可以退版,回報裡要寫明退了什麼"))
+         elif code == 0:
+             if declared:
+                 print(f"✓ 驗收通過:{context}/{namespace}({'、'.join(checks)})")
+             else:
+                 print(f"✓ 只驗就緒:{context}/{namespace} 的部署完成;這個目標沒有驗收清單(或沒列工作負載),"
+-                      f"補 {_DV_CHECKLIST} 才會驗佇列有沒有人接")
++                      f"補 {_DV_CHECKLIST} 才會驗佇列有沒有人接、觀測系統有沒有在處理請求")
+             if not two_phase or phase == "start":
+                 print("不用跑 finish")
+         if code in (0, 1):
+             _dv_drift(run, repo_root, target)      # 收據寫完之後才做;只回報、不影響結束碼
+         return code
+     finally:
+         run.close()
+         for sig, old in old_handlers.items():
+             try:
+                 signal.signal(sig, old if old is not None else signal.SIG_DFL)
