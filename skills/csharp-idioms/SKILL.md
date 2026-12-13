@@ -109,6 +109,8 @@ singleton 建構子不得持有 scoped/transient 依賴（scoped 被抓住＝變
 ### R12. `ConfigureAwait` 裁定
 可重用類庫碼加 `ConfigureAwait(false)`；ASP.NET Core 應用碼無 SynchronizationContext、不強制。一句話：library 加、app 隨意但一致。
 
+寫帳本（入帳、沖正、算餘額）或對帳程式前，讀 [`test-templates.md`](test-templates.md)〈T4 帳本與對帳的性質測試〉：對帳十題與可直接貼的性質測試範本（推送前 `cs-ledger`、`cs-recon` 兩題要它當證據）。
+
 ---
 
 ## 機檢接線（不設等於沒裝）
