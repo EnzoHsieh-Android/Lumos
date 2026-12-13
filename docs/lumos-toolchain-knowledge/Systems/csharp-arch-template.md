@@ -2,8 +2,8 @@
 type: system
 status: doing
 created: 2026-12-08
-updated: 2026-12-10
-responsibility: C# 目標架構的開關資料檔(25 條規則與 ArchUnitNET 架構測試專案的唯一來源)為什麼長這樣:型別怎麼認、舊檔清單怎麼從路徑轉成型別名;不管產生器本體與各棧共用的查表(那在 android-arch-template),也不管舊檔清單與畢業的判定(那是架構對齊鏡頭的事)
+updated: 2026-12-14
+responsibility: C# 目標架構的開關資料檔(25 條規則,有業務模組時 27 條,與 ArchUnitNET 架構測試專案的唯一來源)為什麼長這樣:型別怎麼認、舊檔清單怎麼從路徑轉成型別名、業務模組的成員與公開型別怎麼認;不管產生器本體與各棧共用的查表(那在 android-arch-template),也不管舊檔清單與畢業的判定(那是架構對齊鏡頭的事)
 aliases: []
 about_code:
   - scripts/templates/csharp-arch-target.md
@@ -34,6 +34,8 @@ summary: |-
   SEE:[[Systems/android-arch-template]] [[Systems/arch-alignment-lens]]
   PITFALL:實體與聚合根的基底是泛型的專案,G03 與 G05 靜默漏報、G04 連合規的倉儲也報,測試數不是零也沒有警告 [出處:2026-12-08 照採用文件實走的對照實驗] [根因:反射的 IsAssignableFrom 對開放泛型一律回否,聚合根名單變空、G03 的對象被篩光] [修法:認實體與聚合根一律走 Anchors.IsA,錨點是開放泛型時沿基底鏈與介面比泛型定義] [test:t_arch_template_csharp_fixture_scenarios]
   WHY:框架前綴收 MongoDB.Bson(與 Driver 同列) [出處:2026-12-10 C# 實驗小修第一批 C] [因:Mongo 專案最常見的領域層污染是實體掛 BsonId、BsonElement,這些型別在 MongoDB.Bson 底下,只收 Driver 時 A05、A06 抓不到] [不選:只寫進文件請專案自己加] [test:t_csharp_lab_fixes_batch1]
+  WHY:業務模組的成員除了「某一層底下以模組名開頭」,也算「某一層的技術段(EventHandlers、Services、Persistence、Contracts、Controllers)底下以模組名開頭」;公開型別是應用層的 <模組>.Contracts 加領域層的 <模組>.Events [出處:[[Projects/CSharp模組邊界守衛_計劃]] 編排者代裁] [因:既有範本把事件處理、領域服務、倉儲實作、API 合約放在技術段底下,只認第一種的話模組在這些地方的相依整批沒查;事件是模組之間本來就該用的溝通方式] [不選:只准事件、不准碰對方的同步介面;強制技術段底下再分模組] [代價:直接放在技術段底下、沒再分模組的型別不受管] [test:t_arch_template_csharp_context_shapes]
+  WHY:給了業務模組就一定同時產出防空轉的 M00,不綁 RULE 行(同 A00) [出處:[[Projects/CSharp模組邊界守衛_計劃]] 設計審第一輪] [因:M01、M02 的主詞可以合理地空,模組名打錯時兩條都靜默全綠] [不選:在 M01 裡要求有命中(模組可以合理地還沒有某一層的型別)] [test:t_arch_template_csharp_context_output]
 ---
 # csharp-arch-template
 
