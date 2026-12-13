@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-02
-updated: 2026-12-09
+updated: 2026-12-13
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/082e219ba898
 related:
@@ -13,6 +13,7 @@ verified_by:
   - "[[Verification/2026-08-21_L4交叉審計30節點清帳]]"
   - "[[Verification/2026-09-08_iOS與Node補棧合成樣本測試]]"
   - "[[Verification/2026-09-12_Java補棧合成樣本測試]]"
+  - "[[Verification/選擇點寫回_真實專案試用_2026-12-13]]"
 plan_refs:
   - "[[Projects/多平台合約測試綁定_計劃]]"
 tags:
@@ -41,6 +42,8 @@ summary: |-
   WHY:「專案有沒有明寫某個 profile 的平台」是平台載入旁的一支共用判斷,誠實層與選擇點的要求判定都呼叫它、兩層不互相呼叫;platforms 裡有一個平台的 profile 名打錯就整份不算宣告 [出處:[[Projects/CSharp選擇點回指_計劃]]〈用詞〉與範圍 3] [因:平台載入在沒設定、打錯時退回 csharp-xunit 預設,有沒有宣告不能看它的回傳;原本的方向是誠實層讀選擇點層,反過來呼叫會變成兩層互相依賴] [不選:各層各寫一份宣告判斷] [test:t_cs_choice_requirement]
   WHY:C# 綁定測試的存在性檢查(TEST_METHOD_RE)認 xunit、NUnit、MSTest 三家的官方測試屬性與名字以 Fact、Theory 結尾的,不認自訂屬性(出口是專案自設 test.method_regex);剝字串用照 C# 語法寫的 csharp+strings,自設正則被採用時退回 c-style [出處:[[Projects/CSharp測試屬性共用清單_計劃]] 範圍 1、2 與設計審] [因:只認 xunit 時 NUnit、MSTest 專案綁的測試一律判偽證據被擋;Java 那種一般 C 式剝法不認 @$"…" 與三個以上引號的原始字串,字串裡的假測試照收、字串外的真測試反被吃掉;自設正則可能從字串取名,連字串一起剝會全取不到] [不選:另案只驗 xunit;照抄 Java 的 c-style+strings;用 Roslyn 認測試方法(要裝 .NET SDK)] [test:t_bound_tests_cs_test_method_re_frameworks,t_bound_tests_cs_test_method_re_negatives,t_bound_tests_cs_custom_regex_keeps_strings]
   WHY:平台測試索引多掛一個「測試原文裡有定義的名字」查詢入口,集合由建索引的函式自己記(照平台各一份)、掛在取測試原文的函式上,判讀端只讀 [出處:2026-12-09 [[Projects/體檢變慢_計劃]]] [因:條款綁的測試名找不到時要分「寫錯」或「設定認不到」,原本每個名字各拿一條正則掃整份測試原文,體檢一次七千多次約 16 秒] [不選:索引多加一個回傳值(加回傳值漏改消費點的錯出過三次);判讀端自己掛快取(索引的快取會有兩套寫法)] [test:t_doctor_scans_do_not_grow_with_note_count]
+  PITFALL:測試名含空白時(Kotlin 反引號中文名),樣板寫 `--tests '*{method}'` 的跑測試指令把名字放到引號外、被殼層拆成好幾段,篩選失效、基準判不綠,那支測試在殺傷力、選擇點與合約測試閘裡整個不算,殺得掉的壞法被記成存活 [出處:2026-12-13 CompassKiosk 選擇點寫回試用,見 [[Verification/選擇點寫回_真實專案試用_2026-12-13]]] [根因:填 {method} 時一律再包一層 shlex 引號,不看樣板裡它已經在單引號中;init 骨架與手冊都是這種寫法,實驗專案測試名沒空白所以沒踩到] [修法:照 {method} 與 {python} 在樣板的引號狀態跳脫(單引號、雙引號、都不在三種;單引號外反斜線緊接佔位符當字面反斜線;Windows 照舊),一條規則涵蓋逐支、合併指令與合約測試閘] [test:t_run_cmd_method_inside_template_quotes]
+  WHY:跑測試指令的 {method}、{python} 在 POSIX 上照佔位符在樣板裡的引號狀態跳脫,是這一類佔位符的唯一規則 [出處:2026-12-13 代碼審 code-測試名空白引號 r3 架構對齊席指出跟 lint 佔位符做法不同] [因:init 骨架已把 --tests '*{method}' 發到各消費專案,萬用前綴必須跟名字在同一個詞裡,一律引號會讓既有設定照樣拆開] [不選:一律 shlex 引號加被引號單獨包住就警告(lint 的 LINT_FILES_CSV、fzf 的做法)] [代價:多一支自寫的引號狀態掃描,不認 $(...)、$'...'、反引號這類巢狀語境] [test:t_run_cmd_method_inside_template_quotes]
 aliases:
   - 多平台合約測試綁定
 about_code:

@@ -1,0 +1,122 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/秘密掃描多行測試用隨機值偶發漏報.md b/docs/lumos-toolchain-knowledge/Issues/秘密掃描多行測試用隨機值偶發漏報.md
+index 1f0d9adc0..2624513b3 100644
+--- a/docs/lumos-toolchain-knowledge/Issues/秘密掃描多行測試用隨機值偶發漏報.md
++++ b/docs/lumos-toolchain-knowledge/Issues/秘密掃描多行測試用隨機值偶發漏報.md
+@@ -1,37 +1,42 @@
+ ---
+ type: issue
+-status: open
++status: resolved
+ created: 2026-12-12
+-updated: 2026-12-12
++updated: 2026-12-13
+ aliases: []
+ about_code:
+   - scripts/test_lumos.py
+ tags:
+   - type/issue
+-  - status/open
++  - status/resolved
+   - scope/guards-gates
+ summary: |-
+   FLAG:TECHNICAL
+-  PITFALL:秘密掃描的跨行秘密測試每次隨機產生 24 字元的值,約 4% 的值 gitleaks 不認成 generic-api-key,前置斷言紅、整支測試偶發紅 [出處:2026-12-12 合併請求 #305 第一次 CI 第 1–2 片紅,本機單跑綠] [根因:t_secret_scan_multiline_delete_only_real 用 _ss_rand(24) 造值,gitleaks 的一般金鑰規則還看字串熵與樣式,部分隨機值低於門檻] [repro:用同一個造值函式產生 200 個值各掃一次,漏報 8 個]
++  PITFALL:秘密掃描的跨行秘密測試每次隨機產生 24 字元的值,約 4% 的值 gitleaks 不認成 generic-api-key,前置斷言紅、整支測試偶發紅 [出處:2026-12-12 合併請求 #305 第一次 CI 第 1–2 片紅,本機單跑綠] [根因:t_secret_scan_multiline_delete_only_real 用 _ss_rand(24) 造值,gitleaks 的一般金鑰規則還看字串熵與樣式,部分隨機值低於門檻] [repro:用同一個造值函式產生 200 個值各掃一次,漏報 8 個] [修法:2026-12-13 測試改用 _ss_real_key 先過真工具才用值] [test:t_secret_scan_multiline_delete_only_real]
+ ---
+ # 秘密掃描多行測試用隨機值偶發漏報
+ 
+ ## 症狀
+ 
+ - t_secret_scan_multiline_delete_only_real 的第一條前置斷言要求「鍵與值相鄰時,gitleaks 報 generic-api-key 第 1 到 2 行」;偶爾一筆都沒報,整支測試紅。
+ - 2026-12-12 合併請求 #305 的第一次 CI 第 1–2 片紅在這裡;同一個提交本機單跑是綠的。
+ - 測試來自主線上推送前秘密掃描那個功能,不是證據包分支的改動。
+ 
+ ## 根因
+ 
+ - 值由 `_ss_rand(24)` 每次隨機產生;gitleaks 的一般金鑰規則除了樣式還看熵,部分隨機值不會被認成秘密。
+ - 實測:用同一個造值函式產生 200 個值、各用真 gitleaks 掃一次,8 個沒報(約 4%)。
+ 
+-## 現在怎麼繞
++## 修法(2026-12-13)
+ 
+-CI 紅在這支的前置斷言時,重跑那一片。
++- 2026-12-13 主線合併提交的 CI 又紅在同一條前置斷言(第 3–4 片),所以修掉,不再靠重跑那一片。
++- 本機再量一次:2000 個隨機 24 字值,工具 8.30.1 漏報 40 個(約 2%);漏掉的多半全是字母,或碰巧含常見英文字(例如含 Task)。
++- 測試總檔新增挑值輔助函式 `_ss_real_key`:先用真工具在同一個檔名與形狀下掃一次,報得出才用,最多抽 8 次;都抽不到就回最後一個,讓前置斷言照實紅。
++- 套用在同族兩支:這支(24 字)與跨行一般金鑰那支(32 字);3000 行大檔那支要的是「乾淨」,不靠命中,不用改。
++- 沒照下面原本寫的「改用固定值」:固定的假秘密寫進測試總檔,會被本 repo 自己的推送前秘密掃描與 GitHub 的推送保護攔下;隨機但先過一次工具的值沒有這個問題。
++- 驗證:把第一次抽值釘成一個工具會漏的值 → 重抽後綠;每次都釘成會漏的值 → 照實紅;正常跑 68 支全綠;這支連跑 50 次的結果記在下一節。
+ 
+-## 什麼條件算修好
++## 原本寫的修好條件(已改用上一節的做法)
+ 
+ - 這支測試改用固定、已確認 gitleaks 一定會報的假秘密(例如事先跑過真 gitleaks 驗證的那一個值),連跑 50 次全綠。
+ - 同族用 `_ss_rand` 造值、又靠 gitleaks 一定命中的測試逐支改成固定值,或寫明為什麼隨機不影響。
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 36cf3a331..e9b3a6ad0 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -192757,27 +192757,39 @@ def _ss_real_ml(rel, before, after):
+     _ss_commit(root, {rel: after}, "change one line")
+     return _ss_run(root, *_ss_push(root), real=True)
+ 
+ 
+ def _ss_rand(n, alphabet=None):
+     import secrets
+     import string
+     return "".join(secrets.choice(alphabet or (string.ascii_letters + string.digits)) for _ in range(n))
+ 
+ 
++def _ss_real_key(n, rel, shape, rule="generic-api-key"):
++    """挑一個真 gitleaks 在這個形狀下報得出 rule 的隨機值。隨機 24 字的值約每 50 個有 1 個被工具自己的過濾吃掉
++    (全是字母、或碰巧含常見英文字),直接用會讓測試偶發紅(2026-12-13 主線 CI 實例:S128 的值整支看 0 筆)。
++    最多抽 8 次;都抽不到就回最後一個,讓測試的前置斷言照實紅,不靜默跳過。"""
++    v = ""
++    for _ in range(8):
++        v = _ss_rand(n)
++        if any(h[0] == rule for h in _ss_real_dir_hits({rel: shape(v)})):
++            return v
++    return v
++
++
+ def t_secret_scan_multiline_real_generic_key():
+     """[S120] 真 gitleaks:遠端已有 `api_key:` 換行接一個假值的設定檔,新提交只把值那一行換成一串高熵字串 → 補掃報 generic-api-key(第 2 到 3 行)、擋。
+     預期值表 S120。應抓到的錯:補掃外層只收含 PEM 開頭字樣的檔(第 2 輪加的字面預篩),工具內建的非私鑰跨行規則被整支篩掉、畫面說乾淨
+     (代碼審 r3 g1、r1)。"""
+     if not _ss_real():
+         raise _SrcOnly(_SS_NO_REAL)
+-    val = _ss_rand(32)
++    val = _ss_real_key(32, "app.yml", lambda v: f"service:\n  api_key:\n    {v}\n")
+     after = f"service:\n  api_key:\n    {val}\n"
+     whole, alone = _ss_real_dir_hits({"app.yml": after}), _ss_real_dir_hits({"only.txt": f"    {val}\n"})
+     check("★前置★ S120 整支檔看:工具報 generic-api-key 第 2 到 3 行(跨行);只看新增的那一行:0 筆", ("generic-api-key", 2, 3) in whole and alone == [],
+           f"{whole} {alone}")
+     rc, out = _ss_real_ml("app.yml", "service:\n  api_key:\n    changeme\n", after)
+     hl = _ss_hit_lines(out)
+     check("S120 只換值那一行 → 擋、報 app.yml 第 2 到 3 行 [generic-api-key]", rc == 1 and len(hl) == 1 and "app.yml" in hl[0] and "第 2 到 3 行" in hl[0]
+           and "generic-api-key" in hl[0], f"rc={rc} {out[-600:]}")
+ 
+ 
+@@ -193055,21 +193067,21 @@ def t_secret_scan_multiline_window_real():
+           str(got))
+     check("S127 50 秒內跑完", wall < 50, f"{wall:.1f}s")
+ 
+ 
+ def t_secret_scan_multiline_delete_only_real():
+     """[S128] 真 gitleaks:同一次推送裡,提交 A 新增三行(鍵、一行註解、值),提交 B 只刪掉中間那行註解(鍵與值變成相鄰)→ 擋、報 conf.py 第 1 到 2 行。
+     只刪不增的區塊,把刪除點在新檔裡相鄰的上下兩行算「碰到」。預期值表 S128。
+     應抓到的錯:只刪不增的區塊整個不算碰到,刪掉鍵與值中間一行湊成的跨行秘密畫面說乾淨、真推上遠端(代碼審 r4 q1)。"""
+     if not _ss_real():
+         raise _SrcOnly(_SS_NO_REAL)
+-    val = _ss_rand(24)
++    val = _ss_real_key(24, "conf.py", lambda v: f'api_token =\n"{v}"\n')
+     joined = f'api_token =\n"{val}"\n'
+     whole, split = _ss_real_dir_hits({"conf.py": joined}), _ss_real_dir_hits({"conf.py": f'api_token =\n# fill in below\n"{val}"\n'})
+     check("★前置★ S128 鍵與值相鄰時工具報 generic-api-key 第 1 到 2 行;中間夾一行註解時 0 筆", ("generic-api-key", 1, 2) in whole and split == [],
+           f"{whole} {split}")
+     root = _ss_repo("block")
+     _ss_commit(root, {"conf.py": f'api_token =\n# fill in below\n"{val}"\n'}, "A: key, comment, value")
+     _ss_commit(root, {"conf.py": joined}, "B: drop the comment")
+     rc, out = _ss_run(root, *_ss_push(root), real=True)
+     hl = _ss_hit_lines(out)
+     check("S128 A、B 一起推 → 擋、報 conf.py 第 1 到 2 行 [generic-api-key]", rc == 1 and len(hl) == 1 and "conf.py" in hl[0] and "第 1 到 2 行" in hl[0]
