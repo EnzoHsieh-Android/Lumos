@@ -104,7 +104,7 @@ REVISIT:2026-12-15 數一次 `grep -l spec_commit governance/review-reports/*/r*
    - **每個 git 呼叫都加 `-c core.hooksPath=/dev/null -c core.fsmonitor=false`**:指向暫存 index 時 `read-tree` 與 `update-index` 會跑 `post-index-change` 掛鉤(第四輪邊界席實測記號寫了三次),`core.fsmonitor` 也會執行外部程式;`commit-tree` 本身不跑提交掛鉤、不吃 `commit.gpgsign`(第四輪三席實測)。git 呼叫一律走 `_lens_git`:擴充它加 `env=None` 參數(跟 `os.environ` 合併後傳給子行程),用來傳 `GIT_INDEX_FILE` 與固定作者;兩個 `-c` 放在 args 最前面。不另寫 `subprocess.run`,也不另開一支寫入用的包裝。
    - **這是 lumos 第一個寫 git 物件的子命令**,而且刻意落懸空物件,跟 `_replay_git_blob`「只引用已被 tree 引用的物件(取 HEAD 的 blob),不用 `hash-object -w` 落兩週會被 gc 的懸空 blob」取向相反。理由:replay 的凍結要長期回放,設計迴圈只活一晚;要長期回放的東西不用 spec-freeze。
    - 不動任何 ref、真的 index 與分支;工作樹裡其他沒提交的改動不進這個提交(tree 只比 HEAD 多這份計劃)。
-   - 拒絕時不建提交、不寫 `--out`(第 1–5 步都在建物件之前)。失敗代碼登記在 `_SPEC_FREEZE_FAIL_CODES`(九個:`not_git`、`no_head`、`spec_rev_missing`、`spec_outside_repo`、`spec_missing`、`spec_too_large`、`out_outside_repo`、`out_conflict`、`git_failed`)。路徑含空白要擋,是因為標記文法 `\S+` 不收空白,產出的那行會被掛鉤整行略過。
+   - 拒絕時不建提交、不寫 `--out`(第 1–5 步都在建物件之前)。失敗代碼登記在 `_SPEC_FREEZE_FAIL_CODES`(十個:`not_git`、`no_head`、`spec_rev_missing`、`spec_outside_repo`、`spec_missing`、`spec_too_large`、`out_outside_repo`、`out_too_long`(`--out` 太長,上限同 [[Systems/證據包]] 的 evidence-pack)、`out_conflict`、`git_failed`)。路徑含空白要擋,是因為標記文法 `\S+` 不收空白,產出的那行會被掛鉤整行略過。
    - 全域 lumos 不同支就警告:跑時用掛鉤 `_trusted_lumos` 同一套找法(PATH 上的 `lumos`、其次 `$LUMOS_HOME`、其次 `~/harness/lumos-toolchain`,同樣的擁有者與權限檢查)找出全域那支,`resolve()` 後跟自己這支檔不是同一支,就在 stderr 印一行「這支 lumos 不是掛鉤會叫的那支(<路徑>),那支若是舊版,貼上的提交寫法會被當成工作樹路徑、靜默不附」,照常完成、rc 0。專案的 CLAUDE.md 教人敲 `python3.14 scripts/lumos`,最容易踩到這條。
    - 不掛 ref 的物件在預設 gc 兩週後才會清(`gc.pruneExpire` 預設 2.weeks.ago),設計迴圈一晚跑完,窗口夠用。
    - 派工單 rN-dispatch.json 多記 `spec_commit`(編排者照範本寫);RETIRE-IF 與 REVISIT 數的就是這個。

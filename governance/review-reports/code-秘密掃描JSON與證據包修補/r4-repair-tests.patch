@@ -1,0 +1,189 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index de15ffb03..f006094bf 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -194299,20 +194299,38 @@ def _ss_json_run(root, *args, helper=None, env=None, real=False):
+     import subprocess as sp
+     r = sp.run([sys.executable, GRAPHCTL, "secret-scan", *args, "--json", "--repo", str(root)], capture_output=True, text=True,
+                errors="replace", env=_ss_env(helper, env, real), cwd=str(root), timeout=600)
+     return r.returncode, r.stdout, r.stderr
+ 
+ 
+ def _ss_books(root):
+     return (_ss_book_size(root), _ss_book_size(root, ".governance-local.jsonl"), len(_ss_gov(root)))
+ 
+ 
++def t_secret_scan_json_usage_errors():
++    """[辰 B2] secret-scan --json 另三條用法錯也照回 2、標準輸出不印物件(錯誤輸出講原因):--push-remote 與 --pushed-ref 只給一個、
++    --push-state 沒配 --push-remote、從目前目錄找不到 git repo(不帶 --repo、在非 git 資料夾跑)。
++    應抓到的錯:--json 模式把用法錯也包成一個 status 物件回 0(證據包會當成資料吃下去)、某一條用法錯漏掉沒擋。"""
++    import subprocess as sp
++    root = _ss_repo("block")
++    rng = f"{_ss_sha(root, 'main')}..{_ss_sha(root)}"
++    nongit = Path(tempfile.mkdtemp(prefix="gctl-ss-nogit-"))
++    for lbl, args, cwd, want in (("只給 --push-remote", ["--push-remote", "origin"], root, "要一起給"),
++                                 ("只給 --pushed-ref", ["--pushed-ref", "refs/heads/feat"], root, "要一起給"),
++                                 ("--push-state 沒配 --push-remote", ["--push-state", str(nongit / "st.json")], root, "--push-state"),
++                                 ("找不到 git repo", [], nongit, "找不到 git repo")):
++        r = sp.run([sys.executable, GRAPHCTL, "secret-scan", "--diff", rng, *args, "--json"], capture_output=True, text=True,
++                   errors="replace", env=_ss_env(), cwd=str(cwd), timeout=600, check=False)
++        check(f"辰 用法錯({lbl})→ 離開碼 2、標準輸出不印物件、錯誤輸出講原因", r.returncode == 2 and not r.stdout.strip() and want in r.stderr,
++              f"rc={r.returncode} out={r.stdout[:200]} err={r.stderr[-200:]}")
++
++
+ def t_secret_scan_json_no_ledger():
+     """[S17] secret-scan --json 在 scanned、nothing、off、skipped-env、not-installed、too-old、timeout、error 各狀態下都印一行帶 status 的物件、
+     回 0、兩本治理帳都不變、掃描狀態檔不寫;hits 每筆只有規則、檔、行、提交前 8 碼與指紋;證據包整份文字不出現假私鑰的任何一行。預期值表 S17。
+     應抓到的錯:--json 照樣記帳或寫狀態檔、沒掃回 1 或 3、狀態分錯類、hits 帶了 Secret/Match/訊息、證據包把密鑰原文帶進卷證。"""
+     import json as _j
+     real = _ss_real()
+     pem, body = _ss_fake_pem()
+     root, helper = _ss_repo("block"), _ss_helper()
+     _ss_commit(root, {"keys/id_rsa.txt": pem}, "leak-pem")
+     base, tip = _ss_sha(root, "main"), _ss_sha(root)
+@@ -195293,20 +195311,102 @@ def t_secret_scan_json_quiet_restored():
+         try:
+             _ss_inproc(m, root, helper=helper, as_json=True, diff_range=rng)
+             got = "沒丟"
+         except KeyboardInterrupt:
+             got = "丟了"
+     finally:
+         m._ss_main = real_main
+     check("丁 KeyboardInterrupt 往上走、開關回 False", got == "丟了" and m._SS_QUIET is False, f"{got} {m._SS_QUIET}")
+ 
+ 
++def t_evidence_pack_help_three_sources():
++    """[寅 I2] evidence-pack 的說明(--help、`lumos --help` 的子命令列表、家節點 Systems/證據包 的職責句)寫明三個來源:新增告警閘、
++    pitfalls、secret-scan(秘密掃描),並講明專案沒開秘密掃描時會有一列「資安沒掃到:off」。
++    應抓到的錯:接上秘密掃描來源後說明仍只寫新增告警閘與 pitfalls(使用者看到「資安沒掃到」以為壞了)。"""
++    import subprocess as sp
++    r = sp.run([sys.executable, GRAPHCTL, "evidence-pack", "--help"], capture_output=True, text=True, errors="replace", timeout=120, check=False)
++    top = sp.run([sys.executable, GRAPHCTL, "--help"], capture_output=True, text=True, errors="replace", timeout=120, check=False)
++    sub = next((ln for ln in top.stdout.splitlines() if ln.strip().startswith("evidence-pack ")), "")   # 子命令列表那一行(長說明會被截短)
++    check("寅 evidence-pack --help:寫明三個來源(新增告警閘、pitfalls、秘密掃描)與資安沒掃到:off",
++          all(w in r.stdout for w in ("三個來源", "新增告警閘", "pitfalls", "secret-scan", "資安沒掃到:off")), r.stdout[:600])
++    check("寅 lumos --help 的子命令列:寫明三個來源", all(w in sub for w in ("新增告警閘", "pitfalls", "秘密掃描")), sub)
++    rel = "docs/lumos-toolchain-knowledge/Systems/證據包.md"
++    _need_src(rel)
++    node = Path(GRAPHCTL).resolve().parent.parent / rel
++    resp = next((ln for ln in node.read_text(encoding="utf-8").splitlines() if ln.startswith("responsibility:")), "")
++    check("寅 Systems/證據包 職責句寫明三個來源與資安沒掃到:off",
++          all(w in resp for w in ("新增告警閘", "pitfalls", "secret-scan", "資安沒掃到:off")), resp)
++
++
++def t_evidence_pack_cut_waived_first():
++    """[丑 G1/I1/R1] 截斷時同一個密鑰來源裡先刪已放行的、沒放行的真命中最後才刪(GitHub SARIF 超過上限時依嚴重度保留):
++    筆數上限那一道(2100 筆放行 + 3 筆真命中,真命中的檔名排在放行的後面)→ 3 筆真命中全留、留下的總數是上限、被刪的都是放行的,
++    派工詞的逐條必答還在;位元組上限那一道(二分截斷,30 筆放行 + 3 筆真命中、上限只放得下一部分)→ 3 筆真命中全留、只刪放行的。
++    應抓到的錯:放行與沒放行照檔名混排、從尾端一起刪(真命中被放行的擠出上限、逐條必答整段消失),只修了筆數上限那一道沒修二分那一道。"""
++    import json as _j
++    m = _lng_module()
++    base, head = "a" * 40, "b" * 40
++    rows = [{"source": "secret-scan", "state": "partial", "detail": "掃完"}]
++
++    def sec(i, waived, pre):
++        it = {"source": "secret-scan", "rule": "github-pat", "file": f"{pre}/f{i:05d}.env", "line": 1, "commit": "abcdef12",
++              "fingerprint": f"secret:{i:016x}"}
++        if waived:
++            it["waived"] = True
++        return it
++    real = [sec(90000 + i, False, "zz") for i in range(3)]          # 檔名排在放行的後面:照檔名排就會落在尾端
++    many = [sec(i, True, "aa") for i in range(2100)] + real
++    doc = _j.loads(m._evidence_pack_build(base, head, rows, many, cap=1 << 40).decode("utf-8"))
++    got = doc["items"]
++    kept_real = [x for x in got if not x.get("waived")]
++    check("丑 筆數上限:3 筆真命中全留", sorted(x["fingerprint"] for x in kept_real) == sorted(x["fingerprint"] for x in real), str(len(kept_real)))
++    check("丑 筆數上限:留下 2000 筆(計劃定的上限)、被刪的 103 筆都是放行的", len(got) == 2000
++          and _evp_rows(doc)["secret-scan"].get("omitted") == len(many) - 2000, f"{len(got)} {_evp_rows(doc)['secret-scan']}")
++    text = m._lens_evidence_text(doc)
++    must = text.split("[證據包:逐條必答]", 1)[-1].split("[證據包:已放行的密鑰命中]", 1)[0] if "[證據包:逐條必答]" in text else ""
++    check("丑 筆數上限:派工詞的逐條必答還在、列出 3 筆真命中", all(x["id"] in must for x in kept_real) and len(kept_real) == 3, text[:600])
++    # 位元組上限(二分截斷)
++    few = [sec(i, True, "aa") for i in range(30)] + real
++    keep_n = 8
++    probe = [sec(i, True, "aa") for i in range(keep_n)] + real
++    cap = len(m._evidence_pack_build(base, head, rows, probe, cap=1 << 40)) + 40   # 放得下真命中加大約 8 筆放行
++    data = m._evidence_pack_build(base, head, rows, few, cap=cap)
++    doc = _j.loads(data.decode("utf-8"))
++    got = doc["items"]
++    kept_real = [x for x in got if not x.get("waived")]
++    nw = sum(1 for x in got if x.get("waived"))
++    check("丑 位元組上限:3 筆真命中全留、只刪放行的、檔 ≤ 上限", len(kept_real) == 3 and 0 < nw < 30 and len(data) <= cap
++          and _evp_rows(doc)["secret-scan"].get("omitted") == 30 - nw, f"real={len(kept_real)} waived={nw} {len(data)} {cap}")
++
++
++def t_lens_evidence_waived_section_cap():
++    """[丑 B1] 已放行小節最多列 _LENS_EVIDENCE_MUST_MAX(50)筆:剛好 50 筆全列、沒有「另有」;51 筆列 50 筆、多印「另有 1 筆」;
++    逐條必答小節不受放行的筆數影響。應抓到的錯:放行小節沒有上限(幾千筆全印進派工詞)、上限差一、「另有」算錯。"""
++    m = _lng_module()
++    cap = 50   # 計劃與派工詞定的上限(跟逐條必答同一個數)
++    real = {"source": "secret-scan", "rule": "github-pat", "file": "zz/real.env", "line": 1, "fingerprint": "secret:ffffffffffffffff"}
++
++    def wv(n):
++        return [{"source": "secret-scan", "rule": "private-key", "file": f"aa/w{i:03d}.txt", "line": 1, "fingerprint": f"secret:{i:016x}",
++                 "waived": True} for i in range(n)]
++    for n, more in ((cap, None), (cap + 1, 1)):
++        items = m._evidence_pack_items([*wv(n), real])
++        text = m._lens_evidence_text({"sources": [], "items": items})
++        wsec = text.split("[證據包:已放行的密鑰命中]", 1)[-1].split("[證據包:其他證據]", 1)[0]
++        shown = sum(1 for ln in wsec.splitlines() if ln.startswith("- E"))
++        must = text.split("[證據包:逐條必答]", 1)[-1].split("[證據包:已放行的密鑰命中]", 1)[0]
++        want_more = f"(另有 {more} 筆,全文在證據包檔)" if more else None
++        check(f"丑 放行 {n} 筆 → 小節列 {min(n, cap)} 筆、{'印另有 ' + str(more) + ' 筆' if more else '沒有另有'}",
++              shown == min(n, cap) and ((want_more in wsec) if more else ("另有" not in wsec)), wsec[-300:])
++        check(f"丑 放行 {n} 筆 → 逐條必答只有那 1 筆真命中", sum(1 for ln in must.splitlines() if ln.startswith("- E")) == 1, must[-300:])
++
++
+ def t_evidence_pack_cut_exact_cap():
+     """[丁④] 截斷邊界:整份剛好等於 1 MB → 一筆都不刪;多 1 位元組 → 只刪 1 筆(留下的是放得進的最多筆)。
+     應抓到的錯:放得進的判斷寫成小於(剛好等於上限也刪)、容許量打折(多刪好幾筆)。"""
+     import json as _j
+     m = _lng_module()
+     base, head = "a" * 40, "b" * 40
+     rows = [{"source": "lint:*", "state": "checked", "detail": "跑了 1 條命令"}]
+     big = 1 << 40
+     cap = m._EVIDENCE_PACK_MAX_BYTES
+ 
+@@ -195593,20 +195693,42 @@ def t_evidence_pack_secret_tmp_on_force():
+             row, _items = m._evidence_secret_source(root, f"{base}..{head}")
+             seen["dirs_after"] = set((m._LINT_WT_REG or {}).get("borrowed_dirs") or ())
+     finally:
+         _os.environ.clear()
+         _os.environ.update(saved)
+         m._ss_run_tool = real_run
+     check("★前置★ 庚 正常跑完、掃完", row.get("state") in ("checked", "partial") and seen.get("tmp") in seen.get("dirs_during", set()), f"{row} {seen}")
+     check("庚 正常跑完 → 暫存資料夾刪掉、登記表 borrowed_dirs 也拿掉", not Path(seen.get("tmp", "/nonexistent-x")).exists() and seen.get("dirs_after") == set(), str(seen))
+ 
+ 
++def t_lint_wt_reap_kill_before_borrowed():
++    """[卯 G2] 收尾順序:第一段 _lint_wt_reap 與第二段強制結束 _evidence_pack_on_force 都先收工具程序群組、再刪借用者的暫存資料夾
++    (工具還活著時先刪資料夾,工具可能接著往裡面寫、留下新檔)。記錄兩支被呼叫的順序來判。
++    應抓到的錯:_lint_wt_reap 先刪借用資料夾再殺工具群組(跟強制結束順序相反)。"""
++    import types
++    m = _lng_module()
++    for lbl, run in (("第一段 _lint_wt_reap", lambda: m._lint_wt_reap(m._LINT_WT_REG)), ("第二段強制結束", lambda: m._evidence_pack_on_force())):
++        calls = []
++        real_kill, real_borrowed = m._kill_proc_group, m._lint_wt_reap_borrowed
++        m._lint_wt_begin(handler=False)
++        try:
++            m._LINT_WT_REG["procs"][999999991] = types.SimpleNamespace(pid=999999991)
++            m._kill_proc_group = lambda proc, _c=calls: _c.append("kill")
++            m._lint_wt_reap_borrowed = lambda reg, _c=calls: _c.append("borrowed")
++            run()
++        finally:
++            m._kill_proc_group, m._lint_wt_reap_borrowed = real_kill, real_borrowed
++            m._LINT_WT_REG["procs"].clear()
++            m._lint_wt_end(handler=False)
++        check(f"卯 {lbl}:先收工具群組、再刪借用資料夾", calls == ["kill", "borrowed"], str(calls))
++
++
+ def t_lint_wt_reap_borrowed_dirs():
+     """[辛 A1] 登記表在 _lint_wt_begin 建的時候就有「借用者的暫存資料夾」這一格(borrowed_dirs,集合);秘密掃描借別人的登記表時
+     (own=False)把暫存資料夾登記進這格,第一段收尾 _lint_wt_reap(SIGTERM 處理器與 _lint_wt_end 共用)與第二段強制結束
+     _evidence_pack_on_force 都刪得到、刪完這格清空;drop=True 拿掉登記。自己開的登記表(own=True)照舊放 work。
+     應抓到的錯:借用者另開一格只有強制結束那支看(第一段收尾漏刪)、begin 沒建這格(借用者各自 setdefault,讀者看不到)、刪完沒清空。"""
+     m = _lng_module()
+ 
+     def mk():
+         return Path(tempfile.mkdtemp(prefix="gctl-borrow-"))
+     try:
