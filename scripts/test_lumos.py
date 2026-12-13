@@ -62398,11 +62398,12 @@ def t_dispatch_lens_hook_mark_event_one_way():
 
 
 def t_spec_freeze_fail_codes_registered():
-    """[代碼審 r1 架構5] spec-freeze 的失敗代碼先登記在 _SPEC_FREEZE_FAIL_CODES(九個:原七個加 out_outside_repo、提交寫法的 spec_rev_missing),
+    """[代碼審 r1 架構5] spec-freeze 的失敗代碼先登記在 _SPEC_FREEZE_FAIL_CODES(十個:原七個加 out_outside_repo、提交寫法的 spec_rev_missing、
+    --out 超長的 out_too_long),
     印代碼的那支收到沒登記的代碼丟 ValueError。判準來源:計劃做法 9 的檢查順序列出的代碼;同 dispatch-lens 的 _LENS_FAIL_CODES 守衛。"""
     m = _load_lumos_inproc()
     want = {"not_git", "no_head", "spec_outside_repo", "spec_missing", "spec_too_large", "out_conflict", "git_failed", "out_outside_repo",
-            "spec_rev_missing"}
+            "spec_rev_missing", "out_too_long"}
     check("spec-freeze 代碼表等於做法 9 列的代碼", set(getattr(m, "_SPEC_FREEZE_FAIL_CODES", ())) == want,
           str(sorted(getattr(m, "_SPEC_FREEZE_FAIL_CODES", ()))))
     raised = False
@@ -194323,7 +194324,7 @@ def t_secret_scan_json_no_ledger():
         lines = [ln for ln in out.splitlines() if ln.strip()]
         d = _j.loads(lines[0]) if len(lines) == 1 else {}
         check(f"S17 {label}:離開碼 0、標準輸出只有一行物件、status={want}", rc == 0 and len(lines) == 1 and d.get("status") == want
-              and set(d) == {"status", "hits", "unseen"}, f"rc={rc} out={out[:300]} err={err[-300:]}")
+              and set(d) == {"status", "hits", "waived_hits", "unseen"}, f"rc={rc} out={out[:300]} err={err[-300:]}")
         check(f"S17 {label}:兩本治理帳都不變(位元組與事件數)", _ss_books(root) == before, f"{before} → {_ss_books(root)}")
         check(f"S17 {label}:沒印「擋下」、標準錯誤沒有人讀的句子", "擋下" not in out + err and not err.strip(), (out + err)[-300:])
         return d, out + err
@@ -194659,8 +194660,8 @@ def t_evidence_pack_out_write_guards():
     # 共用寫入(_review_reports_write)最後一道:上層資料夾的真實路徑不在 repo 根底下(檢查後被換成指到外面的捷徑)→ 不寫
     outside = Path(tempfile.mkdtemp(prefix="gctl-evp-outside-"))
     (root / "governance" / "review-reports" / "逃出去").symlink_to(outside, target_is_directory=True)
-    ok = m._review_reports_write(root, root / "governance" / "review-reports" / "逃出去" / "r1-evidence.json", b"x")
-    check("工單 3 共用寫入:上層是指到 repo 外的捷徑 → 不寫、外面沒有檔", ok is False and not any(outside.iterdir()), str(list(outside.iterdir())))
+    why = m._review_reports_write(root, root / "governance" / "review-reports" / "逃出去" / "r1-evidence.json", b"x")
+    check("工單 3 共用寫入:上層是指到 repo 外的捷徑 → 不寫(回 failed)、外面沒有檔", why == "failed" and not any(outside.iterdir()), str(list(outside.iterdir())))
 
 
 def t_lint_new_tools_registers_work():
@@ -194894,6 +194895,51 @@ def _ss_json_obj(out):
     return _j.loads(lines[-1]) if lines else {}
 
 
+def t_ss_group_waived_split():
+    """[子 S1] 放行與還沒放行的分組同一支(_ss_group 的 waived 參數):算不出指紋的命中只算還沒放行、不算已放行;
+    --json 的 waived_hits 只在 scanned 帶出(狀態看不懂落成 error 時不帶判定記下的),放行檔讀不了時當成沒有任何放行(waived_hits 空、命中照列在 hits)。
+    應抓到的錯:沒指紋的被當成已放行(從 hits 消失)、狀態不是 scanned 也帶出 waived_hits、放行檔讀不了還照用讀到的放行。"""
+    m = _load_lumos_module()
+
+    def h(key, commit="c1"):
+        return {"key": key, "rule": "r", "file": "f", "start": 1, "end": 1, "commit": commit, "no_key": key is None}
+    hits = [h("k1"), h("k1", "c2"), h("k2"), h(None)]
+    w = {"k1": {}}
+    un = m._ss_group(hits, w)
+    wv = m._ss_group(hits, w, waived=True)
+    check("子 還沒放行:k2 與沒指紋的那筆", [g["key"] for g in un] == ["k2", None], str(un))
+    check("子 已放行:只有 k1(兩筆提交併成一筆),沒指紋的不算", [(g["key"], g["commits"]) for g in wv] == [("k1", ["c1", "c2"])], str(wv))
+    root, helper = _ss_repo("block"), _ss_helper()
+    base = _ss_sha(root, "main")
+    t1 = _ss_commit(root, {"conf/app.env": "TOKEN=fake-token-value\n"}, "hit")
+    _ss_plan(helper, scanned=1, hits=[_ss_hit(t1, "conf/app.env", 1)])
+    rc, out = _ss_inproc(m, root, helper=helper, as_json=True, diff_range=f"{base}..{t1}")
+    d = _ss_json_obj(out)
+    fp = (d.get("hits") or [{}])[0].get("fingerprint")
+    check("★前置★ 子 命中有指紋", rc == 0 and str(fp).startswith("secret:"), out[-300:])
+    real_load = m._lint_waivers_load
+    m._lint_waivers_load = lambda *a, **k: ({fp: {"rule": "github-pat"}}, "放行檔壞了")
+    try:
+        rc, out = _ss_inproc(m, root, helper=helper, as_json=True, diff_range=f"{base}..{t1}")
+    finally:
+        m._lint_waivers_load = real_load
+    d = _ss_json_obj(out)
+    check("子 放行檔讀不了 → 當成沒有放行:命中照列在 hits、waived_hits 空、unseen.waived 0",
+          [x.get("fingerprint") for x in d.get("hits") or []] == [fp] and d.get("waived_hits") == [] and (d.get("unseen") or {}).get("waived") == 0, str(d))
+    real_main = m._ss_main
+
+    def weird(repo_root, rng_, pr, pf, ps, ctx):
+        ctx["status"], ctx["waived_groups"] = "bogus", wv
+        return 0
+    m._ss_main = weird
+    try:
+        rc, out = _ss_inproc(m, root, helper=helper, as_json=True, diff_range=f"{base}..{t1}")
+    finally:
+        m._ss_main = real_main
+    d = _ss_json_obj(out)
+    check("子 狀態看不懂 → error、waived_hits 空(不帶判定記下的)", d.get("status") == "error" and d.get("waived_hits") == [], str(d))
+
+
 def t_secret_scan_json_unseen():
     """[甲] secret-scan --json 多帶 unseen{utf16, nul, unread, merges, waived}(只有筆數):人讀模式「看不到」那幾行提醒的同一份資料。
     乾淨的 UTF-8 檔各欄是 0;UTF-16 檔、含 NUL 的檔、太大沒讀的檔、只有合併提交、已放行的命中各造一次,對應那一欄是筆數;
@@ -194906,7 +194952,8 @@ def t_secret_scan_json_unseen():
     def run(rng, label):
         rc, out = _ss_inproc(m, root, helper=helper, as_json=True, diff_range=rng)
         d = _ss_json_obj(out)
-        check(f"甲 {label}:離開碼 0、物件只有 status、hits、unseen 三鍵", rc == 0 and set(d) == {"status", "hits", "unseen"}, f"rc={rc} {out[-300:]}")
+        check(f"甲 {label}:離開碼 0、物件只有 status、hits、waived_hits、unseen 四鍵", rc == 0 and set(d) == {"status", "hits", "waived_hits", "unseen"},
+              f"rc={rc} {out[-300:]}")
         return d
     t1 = _ss_commit(root, {"ok.txt": "plain utf-8\n"}, "clean")
     _ss_plan(helper, scanned=1)
@@ -194932,11 +194979,13 @@ def t_secret_scan_json_unseen():
     d = run(f"{t4}..{t5}", "一筆命中")
     fps = [h.get("fingerprint") for h in d.get("hits") or []]
     check("★前置★ 甲 命中有指紋", d.get("status") == "scanned" and len(fps) == 1 and str(fps[0]).startswith("secret:"), str(d))
-    check("甲 還沒放行 → unseen.waived = 0", d.get("unseen") == _SS_UNSEEN_ZERO, str(d))
+    check("甲 還沒放行 → unseen.waived = 0、waived_hits 空", d.get("unseen") == _SS_UNSEEN_ZERO and d.get("waived_hits") == [], str(d))
+    hit0 = (d.get("hits") or [{}])[0]
     rc, out = _ss_waive(root, fps[0] if fps else "secret:0", file_rel="conf/app.env")
     check("★前置★ 甲 放行成功", rc == 0, out[-300:])
     d = run(f"{t4}..{t5}", "命中已放行")
     check("甲 已放行 → hits 空、unseen.waived = 1", d.get("hits") == [] and d.get("unseen") == dict(_SS_UNSEEN_ZERO, waived=1), str(d))
+    check("子 已放行 → waived_hits 列出那一筆(同 hits 五欄、內容跟放行前那筆相同)", d.get("waived_hits") == [hit0], str(d))
     # 只有合併提交 → nothing、unseen.merges = 1
     _nh_git(root, "checkout", "-q", "-b", "side2", base)
     c2 = _ss_commit(root, {"s.txt": "s\n"}, "side")
@@ -195020,8 +195069,8 @@ def t_evidence_pack_secret_unseen_partial():
 
 
 def t_evidence_pack_out_too_long():
-    """[乙] --out 有一段超過檔名長度上限(中段、末段各一):evidence-pack 與 spec-freeze 都在收集或建提交之前擋下,回 out_outside_repo、
-    原因句講「太長」;evidence-pack 的 --out 檢查碰到 lstat 的其他 OSError 回 out_conflict,不漏成 internal。
+    """[乙] --out 超長(中段超過 255 位元組、末段超過、末段留不下暫存尾巴、整條加尾巴超過 1024):evidence-pack 與 spec-freeze 都在收集或
+    建提交之前擋下,回 out_too_long、原因句講「太長」(邊界值另見 t_review_reports_out_too_long_portable);evidence-pack 的 --out 檢查碰到 lstat 的其他 OSError 回 out_conflict,不漏成 internal。
     應抓到的錯:逐段 lstat 把寫端的超長段也當不存在(收集完才說寫不進去、或內部錯誤)、原因句說成符號連結。"""
     import contextlib
     import io
@@ -195041,20 +195090,21 @@ def t_evidence_pack_out_too_long():
     _os.chdir(str(root))
     try:
         for lbl, out in (("中段", f"governance/review-reports/{longseg}/r1-evidence.json"), ("末段", f"governance/review-reports/x/{longseg}.json"),
+                         ("末段留不下暫存尾巴", "governance/review-reports/x/" + "e" * 240),
                          ("整條", "governance/review-reports/" + "/".join(["b" * 200] * 6) + "/r1-evidence.json")):
             calls.clear()
             so, se = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
                 rc = m.cmd_evidence_pack(f"{base}..{head}", out, as_json=True)
             got = _evp_last_json(so.getvalue()).get("pack_fail")
-            check(f"乙 evidence-pack --out {lbl}超長 → rc2、out_outside_repo、原因講太長、沒跑收集", rc == 2 and got == "out_outside_repo"
+            check(f"乙 evidence-pack --out {lbl}超長 → rc2、out_too_long、原因講太長、沒跑收集", rc == 2 and got == "out_too_long"
                   and "太長" in se.getvalue() and "符號連結" not in se.getvalue() and calls == [], f"rc={rc} {got} {se.getvalue()[-300:]} {calls}")
             calls.clear()
             so, se = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
                 rc = m.cmd_spec_freeze(plan_rel, out.replace("evidence.json", "snapshot.md"), as_json=True)
             got = _j.loads((so.getvalue().strip().splitlines() or ["{}"])[-1]).get("freeze_fail")
-            check(f"乙 spec-freeze --out {lbl}超長 → rc2、out_outside_repo、原因講太長、沒建提交", rc == 2 and got == "out_outside_repo"
+            check(f"乙 spec-freeze --out {lbl}超長 → rc2、out_too_long、原因講太長、沒建提交", rc == 2 and got == "out_too_long"
                   and "太長" in se.getvalue() and calls == [], f"rc={rc} {got} {se.getvalue()[-300:]} {calls}")
         # 對照:正常長度照常凍得出來(超長判斷沒有誤擋)
         calls.clear()
@@ -195072,6 +195122,108 @@ def t_evidence_pack_out_too_long():
         check("乙 --out 檢查碰到 lstat 的 OSError → out_conflict、不丟例外", got == 2 and codes == ["out_conflict"], f"{got} {codes}")
     finally:
         _os.chdir(cwd)
+
+
+def t_review_reports_out_too_long_portable():
+    """[乙 B1/B2/G1] --out 超長預檢用固定可攜上限(位元組計):每段 255、整條含 NUL 1024;最後一段與整條都先扣掉原子寫入暫存檔名的
+    最長尾巴(_WLF_TMP_TAIL_MAX)。不問本機 pathconf(把 os.pathconf 換成回很大的數也照擋、換成丟例外也照擋)。
+    邊界:中段 255 位元組放行、256 擋;中段中文 85 字(255 位元組)放行、86 字(258 位元組)擋;最後一段 255-尾巴 放行、多 1 擋;
+    整條加尾巴 1023 放行、1024 擋。暫存尾巴:pid 取最大 7 位數時 _write_bytes_atomic 真的建出的暫存檔名比目標多的長度等於常數。
+    應抓到的錯:靠本機 pathconf(Mac 1024、Linux 4096 各說各話)、照字數不照位元組、沒留暫存尾巴、邊界差一。"""
+    import os as _os
+    m = _lng_module()
+    root = Path(tempfile.mkdtemp(prefix="gctl-rr-long-"))
+    tail = getattr(m, "_WLF_TMP_TAIL_MAX", None)
+    check("乙 暫存尾巴常數存在而且是正整數", isinstance(tail, int) and tail > 0, repr(tail))
+    if not isinstance(tail, int):
+        tail = 25   # 常數還不存在時照預期值跑下去,邊界案例照樣看得出紅在哪
+    pre = "governance/review-reports/"
+
+    def blocked(rel):
+        return m._review_reports_out_too_long(root, root, pre + rel)
+
+    def whole(rel):   # 預檢看的整條(照字面接成的絕對路徑)位元組數
+        return len(_os.fsencode(_os.path.normpath(_os.path.join(str(root), pre + rel))))
+    real_pc = _os.pathconf
+    for lbl, fake in (("pathconf 回很大", lambda *a: 10 ** 6), ("pathconf 丟例外", None)):
+        def pc(*a, _f=fake):
+            if _f is None:
+                raise OSError("no pathconf")
+            return _f(*a)
+        _os.pathconf = pc
+        try:
+            check(f"乙 {lbl}:中段 255 位元組 → 放行", not blocked("a" * 255 + "/r1.json"), "")
+            check(f"乙 {lbl}:中段 256 位元組 → 擋", blocked("a" * 256 + "/r1.json"), "")
+            check(f"乙 {lbl}:中段中文 85 字(255 位元組)→ 放行", not blocked("中" * 85 + "/r1.json"), "")
+            check(f"乙 {lbl}:中段中文 86 字(258 位元組)→ 擋", blocked("中" * 86 + "/r1.json"), "")
+            check(f"乙 {lbl}:最後一段 255-尾巴 位元組 → 放行", not blocked("x/" + "b" * (255 - tail)), "")
+            check(f"乙 {lbl}:最後一段 256-尾巴 位元組 → 擋(寫入時暫存檔名會超過 255)", blocked("x/" + "b" * (256 - tail)), "")
+            check(f"乙 {lbl}:最後一段 255 位元組 → 擋(沒留尾巴會等收集完才失敗)", blocked("x/" + "b" * 255), "")
+            # 整條:中段用 200 位元組湊,最後一段補到「整條+尾巴」剛好 1023 / 1024
+            for seg, kind in (("c" * 200, "英文"), ("中" * 66, "中文")):   # 中文段 198 位元組、66 字:照字數算會差很多
+                n = 1
+                while 1023 - tail - (whole("/".join([seg] * n)) + 1) > 255 - tail:   # 暫存根目錄長短不一,中段數照算
+                    n += 1
+                mids = "/".join([seg] * n)
+                base_len = whole(mids) + 1   # 加上接最後一段的分隔字元(normpath 會吃掉結尾的 /)
+                for total, want in ((1023, False), (1024, True)):
+                    last = total - tail - base_len
+                    rel = mids + "/" + "d" * last
+                    check(f"乙 {lbl}:整條({kind}中段)加尾巴 {total} 位元組 → {'擋' if want else '放行'}", 0 < last <= 255 - tail
+                          and whole(rel) + tail == total and blocked(rel) == want, f"last={last} whole={whole(rel)}")
+        finally:
+            _os.pathconf = real_pc
+    # 暫存尾巴真的是常數那麼長:pid 取最大 7 位數(Linux PID_MAX_LIMIT 4194304)、看 _write_bytes_atomic 建出的暫存檔名
+    seen = []
+    real_pid, real_open = _os.getpid, _os.open
+    _os.getpid = lambda: 4194303
+    _os.open = lambda p, *a, **k: seen.append(str(p)) or real_open(p, *a, **k)
+    try:
+        dst = root / "tailprobe.json"
+        m._write_bytes_atomic(dst, b"{}")
+    finally:
+        _os.getpid, _os.open = real_pid, real_open
+    extra = [len(_os.fsencode(Path(p).name)) - len(b"tailprobe.json") for p in seen if Path(p).name.startswith("tailprobe.json.")]
+    check("乙 暫存檔名比目標多的長度(pid 7 位)== 常數", extra == [tail], f"{extra} tail={tail}")
+
+
+def t_review_reports_write_enametoolong():
+    """[乙] 預檢放行、寫入時檔案系統仍回 ENAMETOOLONG(最後一道):_review_reports_write 回 too_long,evidence-pack 與 spec-freeze
+    都回 out_too_long、原因句講太長;其他 OSError 照舊 out_conflict「寫不進去」。代碼都登記在各自的代碼表。
+    應抓到的錯:ENAMETOOLONG 混成 out_conflict(使用者以為內容衝突)、代碼沒登記(印代碼那支丟 ValueError)。"""
+    import errno
+    import os as _os
+    m = _lng_module()
+    root = Path(tempfile.mkdtemp(prefix="gctl-rr-wr-"))
+    outp = root / "governance" / "review-reports" / "x" / "r1.json"
+
+    def boom(code):
+        def f(path, data):
+            raise OSError(code, _os.strerror(code))
+        return f
+    check("乙 代碼表都有 out_too_long", "out_too_long" in m._SPEC_FREEZE_FAIL_CODES and "out_too_long" in m._EVIDENCE_PACK_FAIL_CODES, "")
+    real = m._write_bytes_atomic
+    try:
+        m._write_bytes_atomic = boom(errno.ENAMETOOLONG)
+        check("乙 寫入 ENAMETOOLONG → _review_reports_write 回 too_long", m._review_reports_write(root, outp, b"{}") == "too_long", "")
+        m._write_bytes_atomic = boom(errno.EACCES)
+        check("乙 寫入其他 OSError → 回 failed", m._review_reports_write(root, outp, b"{}") == "failed", "")
+        m._write_bytes_atomic = real
+        check("乙 寫成 → 回 None、檔案在", m._review_reports_write(root, outp, b"{}") is None and outp.read_bytes() == b"{}", "")
+        for code, want in ((errno.ENAMETOOLONG, "out_too_long"), (errno.EACCES, "out_conflict")):
+            m._write_bytes_atomic = boom(code)
+            got = []
+            dst = root / "governance" / "review-reports" / "y" / f"r{code}.json"
+            m._evidence_pack_write(root, dst, "o", b"{}", True, lambda c, msg, rc=2, _g=got: _g.append((c, msg)) or rc)
+            check(f"乙 evidence-pack 寫入 errno {code} → {want}", [c for c, _ in got] == [want]
+                  and (want != "out_too_long" or "太長" in got[0][1]), str(got))
+            got = []
+            m._spec_freeze_finish(root, dst.with_suffix(".md"), "o", "c" * 40, "b" * 40, "p.md", b"x", True,
+                                  lambda c, msg, rc=2, _g=got: _g.append((c, msg)) or rc)
+            check(f"乙 spec-freeze 寫入 errno {code} → {want}", [c for c, _ in got] == [want]
+                  and (want != "out_too_long" or "太長" in got[0][1]), str(got))
+    finally:
+        m._write_bytes_atomic = real
 
 
 def t_evidence_gate_trusted_ref():
@@ -195220,6 +195372,53 @@ def t_secret_scan_json_hits_edge():
     check("丁 密鑰來源 KeyboardInterrupt 往上走", got == "丟了", got)
 
 
+def t_evidence_pack_secret_waived_listed():
+    """[子 S1] 已放行的秘密命中在證據包裡列得出是哪一筆:secret-scan --json 的 waived_hits(同 hits 五欄)收成條目、標 waived;
+    派工詞把它們列在另一小節「已放行的密鑰命中」(規則、檔、行、指紋,不含原文),不混進逐條必答;沒有放行的命中就沒有那一小節。
+    waived_hits 不是清單、裡面不是物件 → 略過那幾筆,不拖垮來源。
+    應抓到的錯:放行的命中只剩筆數(審查席不知道是哪一筆)、放行的混進逐條必答、條目整理時把 waived 標記丟掉、小節沒帶指紋。"""
+    import json as _j
+    m = _lng_module()
+    root, base = _evp_repo()
+    head = _evp_change(root, {"conf/a.env": "TOKEN=x\n"}, "env")
+    hit = {"rule": "github-pat", "file": "conf/a.env", "line": 3, "commit": "abcdef12", "fingerprint": "secret:1111111111111111"}
+    wv = {"rule": "private-key", "file": "keys/k.txt", "line": 7, "commit": "12345678", "fingerprint": "secret:2222222222222222"}
+    payload = {"status": "scanned", "hits": [hit], "waived_hits": [wv], "unseen": dict(_SS_UNSEEN_ZERO, waived=1)}
+    orig = _evp_inproc_secret(m, _j.dumps(payload))
+    try:
+        row, items = m._evidence_secret_source(root, f"{base}..{head}")
+    finally:
+        m.cmd_secret_scan = orig
+    got = sorted((it.get("fingerprint"), bool(it.get("waived"))) for it in items)
+    check("子 條目:沒放行的一筆、放行的一筆標 waived", got == [(hit["fingerprint"], False), (wv["fingerprint"], True)], str(items))
+    check("子 來源列照舊:部分沒檢查、詳情講已放行 1 筆", row.get("state") == "partial" and "已放行的命中 1 筆" in str(row.get("detail")), str(row))
+    packed = m._evidence_pack_items(items)
+    check("子 條目整理後 waived 標記還在", sorted(bool(x.get("waived")) for x in packed) == [False, True], str(packed))
+    text = m._lens_evidence_text({"sources": [row], "items": packed})
+    must = text.split("[證據包:逐條必答]", 1)[-1].split("[證據包:已放行的密鑰命中]", 1)[0]
+    wsec = text.split("[證據包:已放行的密鑰命中]", 1)[-1].split("[證據包:其他證據]", 1)[0] if "[證據包:已放行的密鑰命中]" in text else ""
+    wid = next((x["id"] for x in packed if x.get("waived")), "?")
+    hid = next((x["id"] for x in packed if not x.get("waived")), "?")
+    check("子 逐條必答只有沒放行的那筆", hid in must and wid not in must, text[-800:])
+    check("子 已放行小節列出規則、檔:行、指紋", bool(wsec) and wid in wsec and "private-key" in wsec and m._lens_evidence_name("keys/k.txt") + ":7" in wsec
+          and wv["fingerprint"] in wsec, text[-800:])
+    # 沒有放行的命中:沒有那一小節
+    text0 = m._lens_evidence_text({"sources": [row], "items": [x for x in packed if not x.get("waived")]})
+    check("子 沒有放行的命中 → 沒有已放行小節", "[證據包:已放行的密鑰命中]" not in text0, text0[-400:])
+    # 只有放行的命中:有小節、沒有逐條必答
+    text1 = m._lens_evidence_text({"sources": [row], "items": [x for x in packed if x.get("waived")]})
+    check("子 只有放行的命中 → 有已放行小節、沒有逐條必答", "[證據包:已放行的密鑰命中]" in text1 and "[證據包:逐條必答]" not in text1, text1[-400:])
+    # waived_hits 形狀不對:略過,不拖垮
+    for lbl, bad in (("不是清單", "x"), ("是數字", 5), ("是物件", {"rule": "x"}), ("裡面不是物件", ["x", 3])):
+        orig = _evp_inproc_secret(m, _j.dumps(dict(payload, waived_hits=bad)))
+        try:
+            row2, items2 = m._evidence_secret_source(root, f"{base}..{head}")
+        finally:
+            m.cmd_secret_scan = orig
+        check(f"子 waived_hits {lbl} → 略過、沒放行的那筆照收", [it.get("fingerprint") for it in items2] == [hit["fingerprint"]]
+              and row2.get("state") == "partial", f"{row2} {items2}")
+
+
 def t_evidence_pack_secret_scan_interrupt():
     """[丁⑤] 證據包叫 secret-scan 期間(假 gitleaks 睡著)送一次 SIGTERM:evidence-pack 回 130、沒寫證據包、gitleaks 程序群組與
     lumos-secret-scan-* 暫存資料夾都不見(強制結束那一段在 t_evidence_pack_secret_tmp_on_force)。
@@ -195261,9 +195460,78 @@ def t_evidence_pack_secret_scan_interrupt():
             pass
 
 
+_EVP_FORCE_CHILD = r"""
+import importlib.machinery, importlib.util, os, sys, time
+ld = importlib.machinery.SourceFileLoader("lumos_ef", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("lumos_ef", ld)); ld.exec_module(m)
+mark = sys.argv[2]
+real = m._kill_proc_group
+def slow(proc):
+    r = real(proc)
+    a = getattr(proc, "args", None)
+    if not os.path.exists(mark) and isinstance(a, (list, tuple)) and len(a) > 1 and str(a[0]).endswith("gitleaks") and a[1] == "git":
+        open(mark, "w").close()
+        time.sleep(60)   # 第一段收尾卡住(收掉 gitleaks 之後、刪暫存資料夾之前),等第二個訊號
+    return r
+m._kill_proc_group = slow
+sys.exit(m.cmd_evidence_pack(sys.argv[3], sys.argv[4]))
+"""
+
+
+def t_evidence_pack_secret_scan_force():
+    """[壬 B3] 證據包叫 secret-scan 期間(假 gitleaks 睡著)送 SIGTERM,第一段收尾卡在收掉 gitleaks 之後、刪暫存資料夾之前
+    (子程序裡把 _kill_proc_group 包一層、收完 gitleaks 那次睡著,模擬收尾卡住),再送第二個 SIGTERM:走強制結束(rc130、印強制結束)、
+    沒寫證據包、gitleaks 程序不見、lumos-secret-scan-* 暫存資料夾不見(強制結束收尾 _evidence_pack_on_force 刪的)。
+    應抓到的錯:證據包沒把強制結束收尾接上(st.on_force 那行拿掉時暫存資料夾留在系統暫存區,裡面有改動附近的明文片段)。"""
+    import json as _j
+    import os as _os
+    import signal as _sig
+    import time as _t
+    helper = _ss_helper()
+    root, base = _evp_repo(cfg={"secret_scan": {"gate": "block"}})
+    head = _evp_change(root, {"conf/a.env": "TOKEN=x\n"}, "env")
+    tmpd = Path(tempfile.mkdtemp(prefix="gctl-evp-ssforce-"))
+    mark = Path(tempfile.mkdtemp(prefix="gctl-evp-ssmark-")) / "stuck"
+    _ss_plan(helper, scanned=1, sleep=60)
+    env = _ss_env(helper, {"TMPDIR": str(tmpd)})
+    p = subprocess.Popen([sys.executable, "-c", _EVP_FORCE_CHILD, str(Path(GRAPHCTL).resolve()), str(mark), f"{base}..{head}", _EVP_OUT],
+                         cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    pid, t0 = None, _t.monotonic()
+    while pid is None and _t.monotonic() - t0 < 60 and p.poll() is None:
+        for ln in (helper / "calls.jsonl").read_text(encoding="utf-8").splitlines():
+            rec = _j.loads(ln)
+            if rec.get("mode") == "git":
+                pid = rec["pid"]
+        _t.sleep(0.1)
+
+    def ss_dirs():
+        return [x.name for x in tmpd.iterdir() if x.name.startswith("lumos-secret-scan-")]
+    check("★前置★ 壬 假 gitleaks 掃描那一步開起來了、暫存資料夾在", pid is not None and bool(ss_dirs()), f"{pid} {list(tmpd.iterdir())}")
+    p.send_signal(_sig.SIGTERM)
+    t0 = _t.monotonic()
+    while not mark.exists() and _t.monotonic() - t0 < 30 and p.poll() is None:
+        _t.sleep(0.05)
+    check("★前置★ 壬 第一段收尾卡住了、暫存資料夾還在(第二個訊號是在秘密掃描階段到的)", mark.exists() and bool(ss_dirs()), str(ss_dirs()))
+    p.send_signal(_sig.SIGTERM)
+    try:
+        _o, err = p.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        _o, err = p.communicate()
+    check("壬 SIGTERM+SIGTERM → 130、走強制結束、沒寫證據包", p.returncode == 130 and "強制結束" in err and not (root / _EVP_OUT).exists(),
+          f"rc={p.returncode} {err[-300:]}")
+    check("壬 gitleaks 程序不見", pid is not None and _ss_pid_gone(pid), str(pid))
+    check("壬 強制結束後 lumos-secret-scan-* 暫存資料夾不見", not ss_dirs(), str(ss_dirs()))
+    if pid:
+        try:
+            _os.killpg(pid, _sig.SIGKILL)
+        except OSError:
+            pass
+
+
 def t_evidence_pack_secret_tmp_on_force():
     """[庚][丁⑤] 在同一個程序裡借登記表(own=False,證據包的情形)叫秘密掃描,叫工具那一步走強制結束收尾(_evidence_pack_on_force):
-    秘密掃描的 lumos-secret-scan-* 暫存資料夾被刪、經 _lint_spawn 開的工具程序被收掉;正常跑完時暫存資料夾刪掉、登記表的 dirs 也拿掉。
+    秘密掃描的 lumos-secret-scan-* 暫存資料夾被刪、經 _lint_spawn 開的工具程序被收掉;正常跑完時暫存資料夾刪掉、登記表的 borrowed_dirs 也拿掉。
     應抓到的錯:借登記表時沒登記暫存資料夾(強制結束留下改動附近的明文片段)、開程序沒登記(強制結束收不到)、正常結束留著指到已刪資料夾的登記。"""
     import os as _os
     import signal as _sig
@@ -195310,11 +195578,11 @@ def t_evidence_pack_secret_tmp_on_force():
             _os.killpg(seen["pid"], _sig.SIGKILL)
         except OSError:
             pass
-    # 正常跑完:暫存資料夾刪掉、登記表的 dirs 也拿掉(不留指到已刪資料夾的登記)
+    # 正常跑完:暫存資料夾刪掉、登記表的 borrowed_dirs 也拿掉(不留指到已刪資料夾的登記)
     seen.clear()
 
     def spy_run(repo_root, exe, tmp, *a, **k):
-        seen["dirs_during"] = set((m._LINT_WT_REG or {}).get("dirs") or ())
+        seen["dirs_during"] = set((m._LINT_WT_REG or {}).get("borrowed_dirs") or ())
         seen["tmp"] = tmp
         return real_run(repo_root, exe, tmp, *a, **k)
     m._ss_run_tool = spy_run
@@ -195323,13 +195591,58 @@ def t_evidence_pack_secret_tmp_on_force():
     try:
         with m._choice_shard_hold_lint_reg():
             row, _items = m._evidence_secret_source(root, f"{base}..{head}")
-            seen["dirs_after"] = set((m._LINT_WT_REG or {}).get("dirs") or ())
+            seen["dirs_after"] = set((m._LINT_WT_REG or {}).get("borrowed_dirs") or ())
     finally:
         _os.environ.clear()
         _os.environ.update(saved)
         m._ss_run_tool = real_run
     check("★前置★ 庚 正常跑完、掃完", row.get("state") in ("checked", "partial") and seen.get("tmp") in seen.get("dirs_during", set()), f"{row} {seen}")
-    check("庚 正常跑完 → 暫存資料夾刪掉、登記表 dirs 也拿掉", not Path(seen.get("tmp", "/nonexistent-x")).exists() and seen.get("dirs_after") == set(), str(seen))
+    check("庚 正常跑完 → 暫存資料夾刪掉、登記表 borrowed_dirs 也拿掉", not Path(seen.get("tmp", "/nonexistent-x")).exists() and seen.get("dirs_after") == set(), str(seen))
+
+
+def t_lint_wt_reap_borrowed_dirs():
+    """[辛 A1] 登記表在 _lint_wt_begin 建的時候就有「借用者的暫存資料夾」這一格(borrowed_dirs,集合);秘密掃描借別人的登記表時
+    (own=False)把暫存資料夾登記進這格,第一段收尾 _lint_wt_reap(SIGTERM 處理器與 _lint_wt_end 共用)與第二段強制結束
+    _evidence_pack_on_force 都刪得到、刪完這格清空;drop=True 拿掉登記。自己開的登記表(own=True)照舊放 work。
+    應抓到的錯:借用者另開一格只有強制結束那支看(第一段收尾漏刪)、begin 沒建這格(借用者各自 setdefault,讀者看不到)、刪完沒清空。"""
+    m = _lng_module()
+
+    def mk():
+        return Path(tempfile.mkdtemp(prefix="gctl-borrow-"))
+    try:
+        m._evidence_pack_on_force()
+        ok = True
+    except (TypeError, KeyError, AttributeError):
+        ok = False
+    check("辛 沒有登記表時強制結束收尾不丟例外", ok, "")
+    m._lint_wt_begin(handler=False)
+    try:
+        reg = m._LINT_WT_REG
+        check("辛 begin 建登記表時就有 borrowed_dirs 這一格(空集合)", reg.get("borrowed_dirs") == set(), str(sorted(reg)))
+        d1, d2 = mk(), mk()
+        m._ss_tmp_register(str(d1), own=False)
+        m._ss_tmp_register(str(d2), own=False)
+        m._ss_tmp_register(str(d2), own=False, drop=True)
+        check("辛 借用者登記進 borrowed_dirs、drop 拿掉", reg.get("borrowed_dirs") == {str(d1)} and reg["work"] is None, str(reg))
+        m._lint_wt_reap(reg)
+        check("辛 第一段收尾 _lint_wt_reap 刪掉借用者的暫存資料夾、這格清空", not d1.exists() and d2.exists() and reg.get("borrowed_dirs") == set(),
+              f"{d1.exists()} {reg['borrowed_dirs']}")
+        d3 = mk()
+        m._ss_tmp_register(str(d3), own=False)
+        m._evidence_pack_on_force()
+        check("辛 第二段強制結束 _evidence_pack_on_force 也刪得到、這格清空", not d3.exists() and reg.get("borrowed_dirs") == set(), str(reg.get("borrowed_dirs")))
+        d4 = mk()
+        m._ss_tmp_register(str(d4), own=True)
+        check("辛 自己開的登記表(own=True)照舊放 work、不進 borrowed_dirs", reg["work"] == str(d4) and reg.get("borrowed_dirs") == set(), str(reg))
+        m._ss_tmp_register(str(d4), own=True, drop=True)
+        d5 = mk()
+        m._ss_tmp_register(str(d5), own=False)
+    finally:
+        m._lint_wt_end(handler=False)
+    check("辛 _lint_wt_end 收尾也刪借用者的暫存資料夾", not d5.exists(), str(d5))
+    import shutil as _sh
+    _sh.rmtree(str(d2), ignore_errors=True)
+    _sh.rmtree(str(d4), ignore_errors=True)
 
 
 def t_csharp_lab_fixes2_merge_msg():
