@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-12-11
-updated: 2026-12-12
+updated: 2026-12-13
 responsibility: "負責 lumos contract-diff 推送前比介面契約這一道:推送前比 OpenAPI 文件兩版的判定、contract_diff 設定讀法、時間預算、contract: 放行前綴與它的治理帳事件,以及推送前掛鉤裡呼叫它的那一段;不負責被它叫的秘密掃描函式(secret-scan)、掛鉤各道閘的順序與 CI 裝工具(bound-tests-gate)、放行檔通用的分桶與 lint-waive 指令本體(pitfalls-lint-adapter)"
 aliases: []
 about_code:
@@ -22,6 +22,7 @@ summary: |-
   PITFALL:Swagger 2.0、空物件這類不是 OpenAPI 3 的文件交給 oasdiff 時它回空陣列與離開碼 0,不先認格式就判乾淨 [出處:[[Projects/CSharp介面契約差異閘_計劃]] 實測 E6] [根因:工具不認得的格式不報錯、當成沒有可比的端點] [修法:兩版都先認是 OpenAPI 3 才叫工具,認不出判沒比到] [test:t_contract_diff_not_openapi3_not_compared]
   SEE:[[Projects/CSharp介面契約差異閘_計劃]] [[Systems/secret-scan]] [[Systems/pitfalls-lint-adapter]] [[Systems/bound-tests-gate]]
   PITFALL:計劃預期值表有兩列的輸入從命令列造不出來(S11「閘是 block 但各版清單合起來是空的」、S46「PATH 第一項是 .」),照表列字面寫端到端測試會寫不出來 [出處:2026-12-11 實作第一步] [根因:block 那一版的清單驗證必帶 1 到 50 支;主程式入口先把 PATH 的相對項洗掉] [修法:這兩列改在程序內驗,S11 換掉讀設定那一支、S46 直接叫找工具那一段] [test:t_contract_diff_specs_union]
+  WHY:這道閘的測試透過共用的跑法函式在測試程序裡直接走 lumos 的命令列入口,不每次另開程序 [出處:2026-12-12 主線 CI 因這批測試合計約 11 分鐘、同機擁擠連續逾時] [因:每次另開程序光啟動就約 1.5 秒、這批叫了三百多次;改走程序內之後本機整組從約 11 分 44 秒降到約 4 分 40 秒] [不選:放寬其他測試的時間上限(治標,下一個貼著上限的照樣被推過線)] [代價:程序內跑要自己還原環境變數、工作目錄與命令列參數;要訊號、終端語意的案例仍自己開子程序;沒接的例外變成測試 EXCEPTION 而不是離開碼 1] [test:t_contract_diff_inproc_runner_restores_state]
 ---
 # contract-diff
 

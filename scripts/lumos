@@ -20132,7 +20132,7 @@ _GOV_FIELD_TYPES = {
     # 選擇點變異平行(Projects/選擇點變異平行_計劃 範圍 8):run 那筆的第幾份(「k/N」)與批次編號(12 碼十六進位)
     **dict.fromkeys(("shard", "batch"), (str,)),
     # 選擇點人裁寫回的父條款與需求缺口(Projects/選擇點存活寫回成子條款_計劃〈範圍〉7)
-    **dict.fromkeys(("parent_via", "parent", "gap", "gap_via"), (str,)),
+    **dict.fromkeys(("parent_via", "parent", "gap", "gap_via", "parent_cands"), (str,)),
     "parent_listed": (bool, type(None)),
     "gap_layer": (int, type(None)),
     "gap_pending": (bool,),
@@ -31539,7 +31539,13 @@ class _KillPrep:
             print(f"⚠ {_kill_esc(c.plat)}:這次接不起逐測試覆蓋(run_cmd 要是帶模組的 test<變體>UnitTest 任務),壞法跑全部守的測試", file=sys.stderr)
             return {n: "覆蓋接不起來" for n in names}, {}, set()
         todo = cb.cached()
-        _kill_measure_singles(c, todo, cb.cmd_of(todo), self.remaining, wrap=cb.wrap, after=cb.after)
+        cmd_of = cb.cmd_of(todo)
+        # 量不完也繼續量(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉4):只在多量的存得進續跑快取時才開(資料夾拿得到、至少一支算得出快取路徑)
+        keep = self.cache is not None and any(self._cache_path(c.plat, n) for n in todo)
+        partial = _choice_cov_partial(self.remaining) if keep else None
+        had, got0 = sum(1 for n in todo if cmd_of[n] in c.baselines), len(cb.got)
+        if not _kill_measure_singles(c, todo, cmd_of, self.remaining, wrap=cb.wrap, after=cb.after, partial=partial):
+            self._short_note(c, cb, todo, cmd_of, partial, had, got0)
         cand = cb.settle()
         if not cand:
             return cb.why, {}, set()
@@ -31549,14 +31555,36 @@ class _KillPrep:
                 cb.why[n] = bad or "分析失敗"
         return cb.why, hits, nolines
 
+    def _short_note(self, c, cb, todo, cmd_of, partial, had, got0):
+        """量基準沒量完時印一行(〈範圍〉4):只看這個平台這次要量的清單——新記進基準幾支、新增幾份覆蓋資料、還差幾支。只報支數,不估秒數與還要跑幾次;
+        只有「多量的真的留在續跑快取」那一種才說再跑一次會接著量。"""
+        left = sum(1 for n in todo if cmd_of[n] not in c.baselines)
+        if not left:
+            return
+        new, kept = len(todo) - left - had, len(cb.got) - got0
+        if partial is None:
+            msg = f"這次新量 {new} 支、還差 {left} 支,調大 --max-seconds 再跑"
+        elif new <= 0:
+            msg = "這個時限連一支都量不完(第一支含編譯),調大 --max-seconds 再跑"
+        elif kept <= 0 or cb.tripped:
+            msg = f"這次量了 {new} 支,但沒有留下可以沿用的覆蓋資料(基準不綠、覆蓋沒產出或覆蓋斷路)、還差 {left} 支"
+        else:
+            msg = (f"這次新量 {new} 支、還差 {left} 支;已量的留在續跑快取(24 小時內有效),再跑一次會接著量,"
+                   "要少跑幾次就帶大一點的 --max-seconds")
+        print(f"⚠ {_kill_esc(c.plat)}:逐測試覆蓋的基準這次沒量完——{msg}", file=sys.stderr)
+
     def _analyze(self, c, shape, variant, cand, got, groups, cold=False):
         """④ 一次 Gradle 呼叫在 Gradle 程序裡用 JaCoCo 分析 API 讀 cand 的覆蓋資料檔 → ({名: 經過的 group 集合}(輸出缺那支或型別不對就不放), 沒有指令紀錄的 group 集合,
         失敗原因或空字串)。逾時照 _choice_cov_analyze_cap(cold:這次全部命中快取、沒有逐支單跑把樹編好,再加一次完整編譯上限);剩下的時間不夠「逾時加一個壞法的預估(已量基準的平均)」就不做(時間不夠;代碼審 r1 F6);
         樹上沒有類別(分析腳本回 noclasses)記分析失敗(暫時性;r1 F4);帶當場收的標記。"""
         import json
+        import math
         cap = _choice_cov_analyze_cap(len(cand), cold=cold, floor=c.floor)
         els = [b[2] for b in c.baselines.values() if isinstance(b[2], (int, float))]
-        if self.remaining() < cap + (sum(els) / len(els) if els else _CHOICE_MERGE_UNIT_SECS):
+        need, rem = cap + (sum(els) / len(els) if els else _CHOICE_MERGE_UNIT_SECS), self.remaining()
+        if rem < need:   # 這個出口原本不講(時限太小時每次都卡在這裡;Projects/選擇點寫回實跑問題修補_計劃〈範圍〉4)
+            print(f"⚠ {_kill_esc(c.plat)}:覆蓋分析這次沒做:要留約 {math.ceil(need)} 秒、只剩 {max(0, math.ceil(rem))} 秒;把 --max-seconds 調大再跑",
+                  file=sys.stderr)
             return {}, set(), "時間不夠"
         idx = {g: k for k, g in enumerate(groups)}
         out = os.path.join(c.scratch, "lumos-cov-out.json")
@@ -32747,7 +32775,7 @@ def _kill_merge_singles(mg, c, uniq, cmd_of):
     return _kill_measure_singles(c, uniq, cmd_of, mg.remaining)
 
 
-def _kill_measure_singles(c, uniq, cmd_of, remaining, wrap=None, after=None):
+def _kill_measure_singles(c, uniq, cmd_of, remaining, wrap=None, after=None, partial=None):
     """開跑量齊單支基準 → 量齊了沒(合併快篩與準備物件共用;Projects/選擇點存活回指條款_計劃〈用詞〉量齊基準)。每支之前看停止旗標
     (hk.between:訊號或總時限到就丟 _KillHalt,同逐支流程);
     ★量完一支就用實測平均重估剩下的要多久★(還沒量的支數 × 平均 × 1.5;平均不含這次量到的第一支、已量少於 2 支不判,第三段計劃做法 1),比剩下的總時限多 → 不量了、回 False(這個平台組不合併,退回逐支、用到才量),
@@ -32759,7 +32787,10 @@ def _kill_measure_singles(c, uniq, cmd_of, remaining, wrap=None, after=None):
     這些支要從頭量(代碼審 r1 g3)。
     remaining:回剩下總時限秒數的函式。wrap(測試名, 指令) → (實際要跑的指令, 當場收的標記物件或 None):準備物件拿來加覆蓋初始化腳本、開跑前刪舊的覆蓋資料檔;
     標記物件交 _kill_run 的 merge(第一個訊號當場收,S7)。after(測試名, (rc, 輸出, 秒, 逾時), 上限) → (rc, 輸出, 秒, 逾時, 實際花的秒數, 被截斷):跑完當場處理
-    (複製覆蓋資料、掛覆蓋紅就不掛重跑一次),前 4 項寫進 baselines(鍵仍是不加覆蓋的指令,壞法階段直接用);實際花的秒數(兩趟加起來)估剩下的時間用;被截斷就收手不記。兩個都不給時行為同原本的 _kill_merge_singles。"""
+    (複製覆蓋資料、掛覆蓋紅就不掛重跑一次),前 4 項寫進 baselines(鍵仍是不加覆蓋的指令,壞法階段直接用);實際花的秒數(兩趟加起來)估剩下的時間用;被截斷就收手不記。兩個都不給時行為同原本的 _kill_merge_singles。
+    partial()(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉4;準備物件在覆蓋資料存得進續跑快取時才給):兩道「估出來量不完」的收手判斷成立時,它回真就照樣量下一支、
+    回假才收手(量到的留在續跑快取,下次接著量);不給時行為不變。被剩下時限截斷的那支照舊不記、當場收手。"""
+    go_on = partial if partial is not None else (lambda: False)
     measured, full = [], max(600.0, c.floor)
     # 收手提示的支數用進入量基準之前缺的(重跑是新的一次呼叫,要從頭量這些支;Projects/實驗回饋小修第一批_計劃 範圍 1)
     cmds0, have0 = [cmd_of[m] for m in uniq], dict(c.baselines)
@@ -32772,10 +32803,10 @@ def _kill_measure_singles(c, uniq, cmd_of, remaining, wrap=None, after=None):
         rest = measured[1:]
         avg = sum(rest) / len(rest) if rest else _CHOICE_MERGE_UNIT_SECS
         c.merge_need = _kill_merge_need(have0, cmds0, avg)
-        if rest and remaining() < avg * left * _CHOICE_MERGE_BUDGET_K:
+        if rest and remaining() < avg * left * _CHOICE_MERGE_BUDGET_K and not go_on():
             return False
-        if len(measured) == 1 and remaining() < measured[0] * _CHOICE_MERGE_BUDGET_K:   # 只量了一支:照它的速度連再量一支都不夠 → 收手,
-            return False                                                                 # 別讓下一支被截斷、把時間全耗在量基準
+        if len(measured) == 1 and remaining() < measured[0] * _CHOICE_MERGE_BUDGET_K and not go_on():   # 只量了一支:照它的速度連再量一支都不夠 → 收手,
+            return False                                                                                 # 別讓下一支被截斷、把時間全耗在量基準
         cap = min(full, max(remaining(), 1.0))
         cmd, mk = wrap(m, cmd_of[m]) if wrap is not None else (cmd_of[m], None)
         got = _kill_run(cmd, c.run_dir, cap, merge=mk)
@@ -44524,6 +44555,15 @@ _EXTCODE_Q = ("外部回應碼:這次改動拿外部系統(金流、第三方 AP
               "特別確認『流程結束』這類碼是不是真的等於業務成功。")
 _EXTCODE_STACKS = ("kt", "cs", "vue", "react", "swift", "node", "py", "java", "dart")   # sql 不呼叫外部 API,不加
 
+# C# 多步驟流程(Saga/補償/編排)的觸發字:cs-compensate、cs-comprerun、cs-timeoutdone 三題共用(Projects/CSharp流程證據門檻_計劃 範圍 1)。
+# Saga 不加字邊界:AddSagaStateMachine 只改註冊也要亮。
+_CS_FLOW_WHEN = ("MassTransitStateMachine", "Automatonymous", "Saga", "RoutingSlip", "Compensat",
+                 "TaskOrchestrator", "OrchestrationTrigger", "DurableTask")
+# 外呼與訊息重試設定:對方可能已做完又被重做的來源(對沖重送、EF Core 提交結果不明整筆重跑、訊息重試重跑處理器)
+_CS_RETRY_WHEN = ("AddStandardResilienceHandler", "AddResilienceHandler", "AddStandardHedgingHandler", "AddHedging",
+                  r"\.AddRetry\(", r"\.Retry\(", "WaitAndRetry", "RetryAsync", "RetryForever", "MaxRetryAttempts",
+                  "DisableForUnsafeHttpMethods", "EnableRetryOnFailure", "UseMessageRetry")
+
 
 _STACK_QUESTION_SPECS = {
     "kt": [
@@ -44569,6 +44609,27 @@ _STACK_QUESTION_SPECS = {
          "when": ['IEnumerable<', '\\.Select\\(', '\\.Where\\(', 'foreach\\s*\\(', '\\.Count\\(\\)\\s*[><=]', '\\.ToArray\\(\\)\\.', '\\.ElementAt\\(']},
         {"id": "cs-connection", "q": '連線生命週期:SqlConnection 有沒有 using 包好(漏包=池名額洩漏→TimeoutException,CA2000 預設關、機器沒在抓)?迴圈內反覆開連線?交易入口 open 後、建交易前例外,連線收得回嗎?',
          "when": ['SqlConnection', 'DbConnection', 'IDbConnection', 'OpenAsync', 'BeginTransaction', 'using\\s*\\(', 'new SqlConnection\\(', '[Cc]onn\\w*\\.Open\\(\\)', '[Cc]onn\\w*\\.Close\\(\\)', 'OleDbConnection', 'OdbcConnection']},
+        # 流程證據四題(Projects/CSharp流程證據門檻_計劃):只看形狀、證據只收測試(test_evidence_only:指到程式行只證明寫了)
+        {"id": "cs-dedupe", "shape_only": True, "test_evidence_only": True,
+         "q": '收訊息的處理:同一則訊息重送時,業務副作用只發生一次嗎?測試要涵蓋三種重送:依序送兩次;兩份同時處理(鎖過期重投時前一份還在跑);處理到一半失敗後重投,不漏做也不多做。'
+              '去重標記要跟業務寫入在同一個交易、靠唯一鍵擋第二份,擋下的那一份要被當成重複確認掉(不丟例外、不進重試或死信)(型錄 D-11)。'
+              '同時處理那種要用能真的開兩條連線、會擋唯一鍵的資料庫測(EF Core InMemory、單一共用連線的 SQLite in-memory 都不算),做不到的答 todo 附 Issue。'
+              '三種通常是幾支測試:證據填最直接的一支(test:<名>),其餘寫進 reason。要真中介軟體才測得到的答 todo 附 Issue。',
+         "when": ['IConsumer\\s*<', 'ConsumeContext\\s*<', 'AddConsumer', 'IHandleMessages\\s*<', 'ICapSubscribe', '\\[CapSubscribe',
+                  '\\bWolverine\\b', '(?:Add|Use)Wolverine', 'ServiceBusProcessor', 'ServiceBusReceiver', 'ProcessMessageAsync',
+                  'ServiceBusTrigger', 'RabbitMQTrigger', 'KafkaTrigger', 'EventHubTrigger', 'QueueTrigger', 'EventProcessorClient',
+                  'BasicConsume', 'EventingBasicConsumer', 'ConsumerBuilder\\s*<', 'IIntegrationEventHandler\\s*<', 'Paramore\\.Brighter']},
+        {"id": "cs-compensate", "shape_only": True, "test_evidence_only": True,
+         "q": '多步驟流程:每一步各失敗一次,已完成的步驟都正確補償嗎?流程收到重複或亂序的事件、或兩個事件同時打到同一個流程實例時,狀態不會走錯或被後寫蓋掉嗎?'
+              '附一支測試(test:<名>)(型錄 D-3)。要真中介軟體或真資料庫才測得到的答 todo 附 Issue。',
+         "when": list(_CS_FLOW_WHEN)},
+        {"id": "cs-comprerun", "shape_only": True, "test_evidence_only": True,
+         "q": '補償重跑一次(含補償做到一半中斷後續做、補償已啟動時原步驟才遲到成功),結果跟只跑一次一樣嗎?附一支測試(test:<名>)(型錄 D-3)。要真中介軟體才測得到的答 todo 附 Issue。',
+         "when": list(_CS_FLOW_WHEN)},
+        {"id": "cs-timeoutdone", "shape_only": True, "test_evidence_only": True,
+         "q": '對方可能已經做完、這邊卻再做一次:外呼逾時後的重試或補償、並行對沖(hedging)重送的慢請求、資料庫提交結果不明時的整筆重跑、訊息重試重跑處理器——'
+              '這些情況下不會重做一次嗎?不冪等的呼叫沒有被自動重試嗎?附一支測試(test:<名>)(型錄 D-14)。要真外部服務才測得到的答 todo 附 Issue。',
+         "when": list(_CS_FLOW_WHEN) + list(_CS_RETRY_WHEN)},
     ],
     "vue": [
         {"id": "vue-parallel", "q": '互不依賴的 await 有沒有 Promise.all 並行?這個互動會不會卡主線程(INP>200ms)?',
@@ -47687,7 +47748,8 @@ def _lint_new_record_stop_block(repo_root, batch, count, prompt):
 
 
 # ───────────────────────── 部署後驗收(Projects/部署後驗收_計劃;家:Systems/部署後驗收)─────────────────────────
-# 驗收指令 `lumos deploy-verify start|finish`:看「真的在工作」的證據(部署完成、擴展規則就緒、佇列有人接、觀察期間有被處理),
+# 驗收指令 `lumos deploy-verify start|finish`:看「真的在工作」的證據(部署完成、擴展規則就緒、佇列有人接、觀察期間有被處理、
+# 清單有宣告觀測項時再看 Application Insights 與 Prometheus;第二批計劃 Projects/部署後驗收第二批_計劃),
 # 全程唯讀。結束碼 0 通過 / 1 沒在工作 / 2 驗不了 / 3 還不能判;最後結果是 0 或 1 才寫收據。
 _DV_TOTAL = 90.0            # 一段的總時限(低於 Bash 工具預設的 120 秒)
 _DV_CALL_TIMEOUT = 20.0     # 單一 kubectl 呼叫的逾時上限
@@ -47705,6 +47767,21 @@ _DV_REV_ANN = "deployment.kubernetes.io/revision"
 _DV_WORKLOAD_KINDS = ("deploy", "deployment", "deployments", "deployment.apps", "deployments.apps")
 _DV_CHECKLIST = ".lumos/deploy-checks.json"
 _DV_HTTP_MAX = 4 * 1024 * 1024      # 管理介面一條佇列的回應最多讀這麼多位元組
+# 觀測項(Projects/部署後驗收第二批_計劃):清單可以宣告去 Application Insights、Prometheus 看「有沒有在處理請求」
+_DV_GRACE = 180                     # 延遲寬限的預設秒數:觀測資料從送出到查得到有延遲
+_DV_OBSERVE_MAX = 8                 # 一個目標底下觀測項合計上限(一段的總時限裝不下更多)
+_DV_AI_EXCLUDE = ("/health", "/healthz", "/ready", "/readyz", "/live", "/livez", "/metrics")
+_DV_PROM_RESOURCE = "https://prometheus.monitor.azure.com"
+_DV_NO_TIME = "驗不了:時間不夠,這一項沒做"
+# 下面幾條都拿整個字串比對(\Z:結尾多一個換行也不收)。資源名會變成 az 的參數,不准 - 開頭;角色名會放進查詢式的字串,不收引號與反斜線。
+_DV_AZ_NAME = re.compile(r"^[A-Za-z0-9_.()][A-Za-z0-9_.()-]{0,259}\Z")
+_DV_AZ_SUB = re.compile(r"^[A-Za-z0-9_.() ][A-Za-z0-9_.() -]{0,259}\Z")
+_DV_AI_ROLE = re.compile(r"^[A-Za-z0-9_.:/ -]{1,200}\Z")
+_DV_AI_PATH = re.compile(r"^(?:/[A-Za-z0-9_.-]+)+\Z")
+# 代管 Prometheus 的查詢網址:不交給網址解析函式(它會默默丟掉換行與定位字元),直接整串比對
+_DV_PROM_ENDPOINT = re.compile(r"^https://(?:[A-Za-z0-9-]+\.)+prometheus\.monitor\.azure\.com/?\Z", re.IGNORECASE)
+_DV_PROM_NUM = re.compile(r"^-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
+_DV_TOKEN = re.compile(r"^[A-Za-z0-9._~+/=-]{20,8192}\Z")
 # Kubernetes 物件名(RFC 1123 子網域):小寫英數開頭與結尾。清單來自被打開的 repo、名字會變成 kubectl 的參數,
 # `-` 開頭的值會被 kubectl 當成旗標(例:--kubeconfig=<repo 裡的檔>,裡面可以指定要執行的程式),所以進清單與指令列時都先驗。
 # 叢集代號(kubeconfig 的 context 名)沒有規格,只收常見字元而且不准 - 開頭。鉤子那邊有同樣兩條(鉤子不能匯入主程式)。
@@ -47743,6 +47820,8 @@ def _dv_validate_checklist(obj):
         v = obj["observe_seconds"]
         if isinstance(v, bool) or not isinstance(v, int) or not 15 <= v <= 600:
             errs.append("observe_seconds:要是 15 到 600 的整數")
+    if "ingest_grace_seconds" in obj and not _dv_is_int(obj["ingest_grace_seconds"], 0, 900):
+        errs.append("ingest_grace_seconds:要是 0 到 900 的整數")
     ctxs = obj.get("contexts")
     if not isinstance(ctxs, dict):
         return [*errs, "contexts:必填、要是物件"]
@@ -47776,6 +47855,9 @@ def _dv_validate_checklist(obj):
             if not isinstance(wls, list):
                 errs.append(f"{np_}.workloads:必填、要是陣列(可以是空的)")
                 continue
+            n_obs = sum(len(w["observe"]) for w in wls if isinstance(w, dict) and isinstance(w.get("observe"), list))
+            if n_obs > _DV_OBSERVE_MAX:
+                errs.append(f"{np_}.workloads:observe 觀測項合計 {n_obs} 項,超過上限 {_DV_OBSERVE_MAX}")
             for i, w in enumerate(wls):
                 wp = f"{np_}.workloads[{i}]"
                 if not isinstance(w, dict):
@@ -47786,6 +47868,8 @@ def _dv_validate_checklist(obj):
                     continue
                 need_name(w, "deployment", wp)
                 need_name(w, "scaledobject", wp, required=False)
+                if "observe" in w:
+                    _dv_validate_observe(w["observe"], f"{wp}.observe", errs)
                 qs = w.get("queues", [])
                 if not isinstance(qs, list):
                     errs.append(f"{wp}.queues:要是陣列")
@@ -47813,6 +47897,95 @@ def _dv_validate_checklist(obj):
                         errs.append(f"{qp}.management.port:必填、要是 1 到 65535 的整數")
                     need_name(mg, "namespace", f"{qp}.management", required=False)
     return errs
+
+
+def _dv_is_int(v, lo, hi):
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def _dv_validate_observe(items, path, errs):
+    """觀測項的格式檢查:每個欄位先看型別再看內容,怪型別與超大數字都只記錯、不丟例外。"""
+    import math
+    if not isinstance(items, list):
+        errs.append(f"{path}:要是陣列")
+        return
+
+    def text(o, key, p, rx, what, required=True):
+        if key not in o:
+            if required:
+                errs.append(f"{p}.{key}:必填;{what}")
+            return
+        v = o[key]
+        if not isinstance(v, str) or not rx.match(v):
+            errs.append(f"{p}.{key}:{what}")
+
+    for i, o in enumerate(items):
+        p = f"{path}[{i}]"
+        if not isinstance(o, dict):
+            errs.append(f"{p}:要是物件")
+            continue
+        kind = o.get("kind")
+        if not isinstance(kind, str) or kind not in ("app-insights", "prometheus"):
+            errs.append(f"{p}.kind:不支援(只認 app-insights 與 prometheus)")
+            continue
+        if kind == "app-insights":
+            res = "英數、底線、連字號、點、括號,1 到 260 字,不能用連字號開頭(名稱含空白或其他字元的資源這一版不支援)"
+            text(o, "app", p, _DV_AZ_NAME, res)
+            text(o, "resource_group", p, _DV_AZ_NAME, res)
+            text(o, "subscription", p, _DV_AZ_SUB, "英數、底線、連字號、點、括號、空白,1 到 260 字,不能用連字號開頭", required=False)
+            text(o, "role", p, _DV_AI_ROLE, "英數、底線、連字號、點、冒號、斜線、空白,1 到 200 字")
+            if "min_requests" in o and not _dv_is_int(o["min_requests"], 1, 1000000):
+                errs.append(f"{p}.min_requests:要是 1 到 1000000 的整數")
+            if "max_failure_ratio" in o:
+                v = o["max_failure_ratio"]
+                ok = isinstance(v, (int, float)) and not isinstance(v, bool) and (isinstance(v, int) or math.isfinite(v)) and 0 <= v <= 1
+                if not ok:
+                    errs.append(f"{p}.max_failure_ratio:要是 0 到 1 的數字")
+            if "exclude_paths" in o:
+                v = o["exclude_paths"]
+                if not isinstance(v, list) or len(v) > 10 or not all(
+                        isinstance(x, str) and len(x) <= 100 and _DV_AI_PATH.match(x) for x in v):
+                    errs.append(f"{p}.exclude_paths:要是最多 10 個路徑的陣列;每個以斜線開頭、每段只有英數、底線、連字號、點,"
+                                "結尾不能是斜線,最長 100 字")
+            continue
+        has_svc, has_ep = "service" in o, "endpoint" in o
+        if has_svc == has_ep:
+            errs.append(f"{p}:service(叢集內)與 endpoint(Azure 代管)要寫其中一個,不能都寫或都不寫")
+        elif has_svc:
+            v = o["service"]
+            if not isinstance(v, str) or not _DV_K8S_NAME.match(v):
+                errs.append(f"{p}.service:要是合法的 Kubernetes 名稱(小寫英數開頭與結尾,中間可有 - 與 .)")
+            if not _dv_is_int(o.get("port"), 1, 65535):
+                errs.append(f"{p}.port:寫 service 時必填、要是 1 到 65535 的整數")
+            if "namespace" in o and (not isinstance(o["namespace"], str) or not _DV_K8S_NAME.match(o["namespace"])):
+                errs.append(f"{p}.namespace:要是合法的 Kubernetes 名稱(小寫英數開頭與結尾,中間可有 - 與 .)")
+        else:
+            v = o["endpoint"]
+            # 先限英文字元:比對不分大小寫時,長 s、無點 i 這類字母會被當成 s、i 而混過網域比對
+            if not isinstance(v, str) or len(v) > 300 or not v.isascii() or not _DV_PROM_ENDPOINT.match(v):
+                errs.append(f"{p}.endpoint:只收 https://<工作區>.<區域>.prometheus.monitor.azure.com 這種網址(結尾可有一個 /,其他都不能有)")
+            for k in ("port", "namespace"):
+                if k in o:
+                    errs.append(f"{p}.{k}:寫 endpoint 時不能出現")
+        q = o.get("query")
+        ok = isinstance(q, str) and 1 <= len(q) <= 2000 and not any(ord(c) < 32 or 127 <= ord(c) < 160 for c in q)
+        if ok:
+            try:
+                q.encode("utf-8")
+            except UnicodeEncodeError:
+                ok = False
+        if not ok:
+            errs.append(f"{p}.query:必填;1 到 2000 字、寫成一行(不能有控制字元)、要能編成 UTF-8")
+        if "min_value" in o:
+            v = o["min_value"]
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                ok = False
+            elif isinstance(v, int):
+                ok = abs(v) <= 10 ** 15
+            else:
+                ok = math.isfinite(v) and abs(v) <= 1e15
+            if not ok:
+                errs.append(f"{p}.min_value:要是數字(絕對值不超過 10 的 15 次方)")
 
 
 def _dv_load_checklist(repo_root):
@@ -47922,37 +48095,62 @@ class _DvRun:
             cmd += ["--kubeconfig", self.kubeconfig]
         return [*cmd, "--context", self.context, "-n", namespace or self.namespace]
 
-    def kubectl(self, args, namespace=None):
-        """跑一個唯讀的 kubectl 呼叫;回 (分類 ok|notfound|diff|fail, 標準輸出, 說明)。連不上、憑證錯、逾時丟 _DvAbort。"""
+    def spawn(self, argv):
+        """開一支外部程序並等它結束(kubectl 與 az 共用);回 (結束碼, 標準輸出, 錯誤輸出, 狀況)。
+        狀況:空字串是正常結束、timeout 是逾時(整組已收掉)、missing 是跑不起來(錯誤輸出放原因)。
+        參數用陣列、不經殼層;標準輸入接空裝置(它想問問題時直接失敗、不會停住);逾時取單次上限與總時限剩下的較小者。"""
         import subprocess
-        label = "kubectl " + " ".join(args[:3])
-        if self.left() < _DV_MIN_LEFT:
-            raise _DvAbort(f"{label}:超過總時限({int(_DV_TOTAL)} 秒),沒跑")
         try:
             # 自成一個程序群組:逾時或被中斷時連它叫起來的子程序(憑證外掛等)一起收掉
-            proc = subprocess.Popen(self.base(namespace) + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                     errors="replace", stdin=subprocess.DEVNULL, start_new_session=True)
         except OSError as e:
-            raise _DvAbort(f"{label}:跑不起來({e})") from None
+            return None, "", str(e), "missing"
         try:
             out, err = proc.communicate(timeout=min(_DV_CALL_TIMEOUT, self.left()))
         except subprocess.TimeoutExpired:
             _dv_reap(proc)
-            raise _DvAbort(f"{label}:逾時") from None
+            return None, "", "", "timeout"
         except BaseException:
             _dv_reap(proc)
             raise
-        if proc.returncode == 0:
+        return proc.returncode, out, err, ""
+
+    def kubectl(self, args, namespace=None):
+        """跑一個唯讀的 kubectl 呼叫;回 (分類 ok|notfound|diff|fail, 標準輸出, 說明)。連不上、憑證錯、逾時丟 _DvAbort。"""
+        label = "kubectl " + " ".join(args[:3])
+        if self.left() < _DV_MIN_LEFT:
+            raise _DvAbort(f"{label}:超過總時限({int(_DV_TOTAL)} 秒),沒跑")
+        rc, out, err, flag = self.spawn(self.base(namespace) + args)
+        if flag == "missing":
+            raise _DvAbort(f"{label}:跑不起來({err})")
+        if flag == "timeout":
+            raise _DvAbort(f"{label}:逾時")
+        if rc == 0:
             return "ok", out, ""
         err = (err or "").strip()
-        first = err.splitlines()[0][:200] if err else f"結束碼 {proc.returncode}"
+        first = err.splitlines()[0][:200] if err else f"結束碼 {rc}"
         if any(k in err for k in _DV_ABORT_MARKS):
             raise _DvAbort(f"{label}:{first}")
         if any(k in err for k in _DV_NOTFOUND_MARKS):
             return "notfound", out, first
-        if args[:1] == [_DV_KUBECTL_DIFF] and proc.returncode == 1:
+        if args[:1] == [_DV_KUBECTL_DIFF] and rc == 1:
             return "differs", out, ""
         return "fail", out, f"{label}:{first}"
+
+    def az(self, args):
+        """跑一個唯讀的 Azure 命令列呼叫;回 (分類 ok|fail|short, 標準輸出, 說明)。跟 kubectl 不同:逾時或失敗不中止整段,
+        只讓呼叫它的那一個觀測項驗不了;short 是總時限快用完、沒開這個呼叫。"""
+        if self.left() < _DV_MIN_LEFT:
+            return "short", "", _DV_NO_TIME
+        rc, out, err, flag = self.spawn(["az", *args])
+        if flag == "missing":
+            return "fail", "", "沒有 Azure 命令列工具(az 跑不起來)"
+        if flag == "timeout":
+            return "fail", "", "呼叫 Azure 命令列逾時"
+        if rc == 0:
+            return "ok", out, ""
+        return "fail", "", _dv_az_why(err, rc)
 
     def forward(self, service, port, namespace):
         """開(或沿用)到管理介面的 port-forward;回本機埠,起不來回 None。"""
@@ -48000,7 +48198,7 @@ class _DvRun:
 
 
 def _dv_reap(proc):
-    """收掉一支自成程序群組的 kubectl 連同它的子程序,並把它等掉(不留殭屍)。"""
+    """收掉一支自成程序群組的外部程序(kubectl、az)連同它的子程序,並把它等掉(不留殭屍)。"""
     _kill_proc_group(proc)
     try:
         proc.communicate(timeout=2)
@@ -48008,40 +48206,95 @@ def _dv_reap(proc):
         pass
 
 
-def _dv_mgmt_get(port, user, password, vhost, queue):
-    """讀管理介面一條佇列;回 (分類 ok|notfound|fail, 資料或說明)。不走代理(預設 opener 會照 HTTP_PROXY 連 127.0.0.1 也送去代理);
-    不跟轉址(帳密不能跟著送到別的位址);整段讀取不超過逾時秒數(逾時參數只管單次收資料,慢慢吐的回應要自己算)。"""
-    import json, base64, http.client, urllib.request, urllib.error, urllib.parse
+def _dv_exc_text(e):
+    """例外的說明:「類別名:訊息」,沒有訊息或訊息轉不成文字(例外自己的轉文字會出錯)就只交類別名;訊息最多 200 字。"""
+    try:
+        msg = str(e)[:200]
+    except BaseException:
+        msg = ""
+    return f"{type(e).__name__}:{msg}" if msg else type(e).__name__
+
+
+def _dv_http_fetch(url, headers, total, max_bytes, use_proxy, end):
+    """共用讀取函式在背景執行緒裡跑的本體:連線、讀本文到上限或到 end(單調時鐘),回 (分類, HTTP 狀態, 本文或說明);
+    一般例外在這裡翻成說明,其餘(結束程序那一類、翻譯時自己又丟的)由呼叫端最外層接住。"""
+    import urllib.request, urllib.error
 
     class _NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *_a, **_k):
             return None
-    url = f"http://127.0.0.1:{port}/api/queues/{urllib.parse.quote(vhost, safe='')}/{urllib.parse.quote(queue, safe='')}"
-    req = urllib.request.Request(url)
-    req.add_header("Authorization", "Basic " + base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii"))
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     try:
-        end, parts, size = time.monotonic() + _DV_HTTP_TIMEOUT, [], 0
-        with opener.open(req, timeout=_DV_HTTP_TIMEOUT) as resp:
-            while size <= _DV_HTTP_MAX:
-                if time.monotonic() > end:
-                    return "fail", f"管理介面的回應太慢(超過 {_DV_HTTP_TIMEOUT:g} 秒還沒送完)"
+        req = urllib.request.Request(url, headers=dict(headers or {}))
+        handlers = [_NoRedirect()] if use_proxy else [urllib.request.ProxyHandler({}), _NoRedirect()]
+        parts, size = [], 0
+        with urllib.request.build_opener(*handlers).open(req, timeout=max(total, 0.1)) as resp:
+            status = resp.status
+            while size <= max_bytes and time.monotonic() <= end:
                 chunk = resp.read1(65536)
                 if not chunk:
                     break
                 parts.append(chunk)
                 size += len(chunk)
-        body = b"".join(parts)
-        if len(body) > _DV_HTTP_MAX:
-            return "fail", "管理介面的回應過大,不像佇列資料"
-        return "ok", json.loads(body.decode("utf-8"))
+            else:
+                return "fail", None, "過大(回應本文超過上限)" if size > max_bytes else f"逾時(超過 {total:g} 秒還沒送完)"
+        return ("ok", 200, b"".join(parts)) if status == 200 else ("status", status, "")
     except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return "notfound", ""
-        return "fail", f"管理介面拒絕(HTTP {e.code})"
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, RecursionError) as e:
-        # 讀到一半斷線(IncompleteRead)、狀態行壞掉是 HTTPException,不是 OSError:一樣算「驗不了」,不能當成沒在工作
-        return "fail", f"管理介面連不上或回應不完整({type(e).__name__}:{e})"
+        e.close()
+        return "status", e.code, ""
+    except Exception as e:
+        # 底層連線的逾時(直接丟、或被包成 URLError)跟整段上限是同一個秒數,誰先到都說逾時;其他例外照類別名加訊息
+        if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError):
+            return "fail", None, f"逾時(超過 {total:g} 秒還沒送完)"
+        return "fail", None, f"{type(e).__name__}:{str(e)[:200]}"
+
+
+def _dv_http_get(url, headers, total, max_bytes, use_proxy):
+    """對外讀一個網址,從連線到讀完本文整段不超過 total 秒;回 (分類, HTTP 狀態, 本文或說明)。
+    分類:ok(狀態 200,附本文位元組)、status(對方回了非 200,附狀態碼;轉址不跟,也落在這裡)、fail(連不上、逾時、本文過大、
+    其他例外,附說明;等不到的說明以「逾時」開頭、本文超過上限的以「過大」開頭、例外的以類別名開頭)。
+    做法:請求放在背景執行緒跑、主執行緒最多等 total 秒——標準函式庫的逾時參數只管單次收發,對方連標頭都慢慢送時管不到。
+    use_proxy:照環境變數走代理(連 Azure 用);False 一律直連(連本機接埠用,預設的開啟器連 127.0.0.1 也會送去代理)。"""
+    import queue as _queue, threading
+
+    box, end = _queue.SimpleQueue(), time.monotonic() + total
+
+    def work():
+        # 最外層接住全部(照標準函式庫 concurrent.futures 工作執行緒的寫法):結束程序那一類例外(SystemExit 會被執行緒靜悄悄丟掉)、
+        # 以及讀取本體處理例外時自己又丟的,一律交回失敗;佇列不能空著,不然主執行緒乾等到上限、例外還事後印到錯誤輸出
+        try:
+            r = _dv_http_fetch(url, headers, total, max_bytes, use_proxy, end)
+        except BaseException as e:
+            r = ("fail", None, _dv_exc_text(e))
+        box.put(r)
+
+    # 結果從佇列拿、等到點就算逾時:不用「等完再看執行緒還在不在」——結果可能剛好在兩次檢查之間交回而被丟掉
+    threading.Thread(target=work, daemon=True).start()
+    try:
+        return box.get(timeout=max(total, 0))
+    except _queue.Empty:
+        return "fail", None, f"逾時(超過 {total:g} 秒還沒送完)"
+
+
+def _dv_mgmt_get(port, user, password, vhost, queue):
+    """讀管理介面一條佇列;回 (分類 ok|notfound|fail, 資料或說明)。走共用讀取函式:不走代理、不跟轉址(帳密不能跟著送到別的位址)、
+    整段讀取不超過逾時秒數;這裡只負責把結果翻成佇列檢查用的三種說法。"""
+    import json, base64, urllib.parse
+    url = f"http://127.0.0.1:{port}/api/queues/{urllib.parse.quote(vhost, safe='')}/{urllib.parse.quote(queue, safe='')}"
+    auth = "Basic " + base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+    limit = _DV_HTTP_TIMEOUT
+    kind, status, body = _dv_http_get(url, {"Authorization": auth}, limit, _DV_HTTP_MAX, False)
+    if kind == "status":
+        return ("notfound", "") if status == 404 else ("fail", f"管理介面拒絕(HTTP {status})")
+    if kind != "ok":
+        if body.startswith("逾時"):
+            return "fail", f"管理介面的回應太慢(超過 {limit:g} 秒還沒送完)"
+        if body.startswith("過大"):
+            return "fail", "管理介面的回應過大,不像佇列資料"
+        return "fail", f"管理介面連不上或回應不完整({body})"
+    try:
+        return "ok", json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError) as e:
+        return "fail", f"管理介面連不上或回應不完整({type(e).__name__}:{str(e)[:200]})"
 
 
 def _dv_queue_numbers(run, q):
@@ -48076,6 +48329,209 @@ def _dv_queue_numbers(run, q):
                "consumers": num(data, "consumers"), "ready": num(data, "messages_ready")}
 
 
+def _dv_clock():
+    """現在的時刻(秒);觀察窗的起訖都從這裡取。獨立成一支是為了讓測試換成固定時鐘(其他地方照舊直接用 time.time())。"""
+    return time.time()
+
+
+def _dv_az_why(err, rc):
+    """Azure 命令列失敗時的原因與下一步:看錯誤輸出,依序比對、第一個符合的算。"""
+    err = (err or "").strip()
+    if "az login" in err or "AADSTS" in err:
+        return "沒登入 Azure,人來跑 az login"
+    if "requires the extension" in err or "misspelled or not recognized" in err:
+        return "少裝 Azure 命令列的擴充套件,跑 az extension add --name application-insights"
+    if "ResourceNotFound" in err or "ResourceGroupNotFound" in err:
+        return ("找不到 Application Insights 資源,檢查清單的 app 與 resource_group;"
+                "專案還沒接 Application Insights 的話先接,或把這個觀測項從清單拿掉")
+    if "AuthorizationFailed" in err or "Forbidden" in err or "InsufficientAccessError" in err:
+        return "這個身分沒有讀取權限"
+    return "Azure 命令列失敗:" + (err.splitlines()[0][:200] if err else f"結束碼 {rc}")
+
+
+def _dv_utc(ts):
+    """秒數轉成帶偏移的世界協調時間字串(不帶偏移的時間會被服務當成世界協調時間,本機在別的時區時觀察窗會偏掉)。"""
+    import datetime
+    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def _dv_ai_query(role, exclude):
+    """Application Insights 的查詢式:這個角色名的請求加權筆數與失敗加權筆數;exclude 是要排除的路徑(整段相等、不分大小寫)。"""
+    q = f'requests | where cloud_RoleName == "{role}"'
+    if exclude:
+        q += (' | extend p = tolower(tostring(parse_url(url).Path))'
+              ' | extend p = iff(isempty(p), tolower(tostring(split(url, "?")[0])), p)'
+              ' | extend p = trim_end("/", p)'
+              ' | where p !in (' + ", ".join(f'"{x.lower()}"' for x in exclude) + ')')
+    return q + ' | summarize total=sum(itemCount), failed=sumif(itemCount, tobool(success) == false)'
+
+
+def _dv_ai_rows(out):
+    """從 az 的輸出取 (總筆數, 失敗筆數);形狀不對回 None。"""
+    import json
+    try:
+        obj = json.loads(out)
+        row = obj["tables"][0]["rows"][0]
+    except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+        return None
+    if not isinstance(row, list) or len(row) != 2 or not all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in row):
+        return None
+    return (row[0], row[1]) if row[1] <= row[0] else None
+
+
+def _dv_ai_count(run, o, start, end, exclude):
+    """查一次;回 (分類 ok|fail|short, (總筆數, 失敗筆數) 或說明)。"""
+    args = ["monitor", "app-insights", "query", "--apps", o["app"], "--resource-group", o["resource_group"]]
+    if o.get("subscription"):
+        args += ["--subscription", o["subscription"]]
+    args += ["--analytics-query", _dv_ai_query(o["role"], exclude), "--start-time", _dv_utc(start), "--end-time", _dv_utc(end),
+             "--only-show-errors", "--output", "json"]
+    kind, out, why = run.az(args)
+    if kind != "ok":
+        return kind, why
+    rows = _dv_ai_rows(out)
+    return ("ok", rows) if rows is not None else ("fail", "輸出不是預期的形狀")
+
+
+def _dv_wait_left(limit, elapsed):
+    """還要等幾秒:無條件進位(往下取會印出「還要等 0 秒」、讓代理太早重跑)。"""
+    import math
+    return math.ceil(limit - elapsed)
+
+
+def _dv_observe_ai(run, o, cx):
+    """判一個 Application Insights 觀測項;回 (結果碼, 說明)。"""
+    import math
+    name = f"{cx['workload']} 的 Application Insights({o['role']})"
+    elapsed, limit = cx["now"] - cx["base_ts"], cx["observe"] + cx["grace"]
+    end = math.ceil(cx["now"])
+    kind, got = _dv_ai_count(run, o, math.floor(cx["base_ts"]), end, o.get("exclude_paths", _DV_AI_EXCLUDE))
+    if kind == "short":
+        return 2, got
+    if kind != "ok":
+        return 2, f"驗不了:{name} {got}"
+    total, failed = got
+    need, ratio = o.get("min_requests", 1), o.get("max_failure_ratio", 0.5)
+    too_few, too_bad = total < need, total > 0 and failed / total > ratio
+    if not too_few and not too_bad:
+        return 0, f"{name}:觀察期間 {total} 筆請求、失敗 {failed} 筆"
+    if elapsed < limit:
+        return 3, (f"還不能判:{name} 資料可能還沒到齊(目前 {total} 筆請求、失敗 {failed} 筆),"
+                   f"還要等 {_dv_wait_left(limit, elapsed)} 秒再跑 finish")
+    if total == 0:
+        kind, got = _dv_ai_count(run, o, end - 86400, end, ())
+        if kind == "short":
+            return 2, "驗不了:時間不夠,過去 24 小時的對照查詢沒做"
+        if kind != "ok":
+            return 2, f"驗不了:{name} {got}"
+        if got[0] == 0:
+            return 2, (f"驗不了:{name} 這個角色名一天內沒有任何請求紀錄:多半還沒接、角色名寫錯,"
+                       "或是沒有 HTTP 入口的背景工作(內建收集不會產生請求,要程式自己加)")
+        wait = max(cx["grace"], 60)
+        hint = ("不要往正式環境打測試請求:等真實流量進來再跑 finish,或問人後用放棄指令並寫明人怎麼說" if cx["production"] else
+                f"對這個服務打一筆真實請求(不是健康檢查路徑),等大約 {wait} 秒讓資料進來,再跑一次 finish(不用重跑 start)")
+        return 1, (f"{name} 觀察期間沒有請求(健康檢查不算);沒有 HTTP 入口的背景工作不適合用請求數驗,"
+                   f"改用佇列或 Prometheus 觀測項。{hint}")
+    if too_few:
+        return 1, f"{name} 請求太少:觀察期間 {total} 筆,門檻 {need} 筆"
+    return 1, f"{name} 失敗比例過高:{total} 筆請求裡 {failed} 筆失敗,超過上限 {ratio:g}"
+
+
+def _dv_prom_value(body):
+    """讀 Prometheus 即時查詢的回應;回 (分類, 數字)。分類:value 拿到單一數字、nodata 查不到資料(0 筆或 NaN)、
+    multi 回了多筆、notjson 本文不是 JSON、bad 其他不是預期的形狀。"""
+    import json, math
+    try:
+        obj = json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return "notjson", None
+    data = obj.get("data") if isinstance(obj, dict) and obj.get("status") == "success" else None
+    if not isinstance(data, dict):
+        return "bad", None
+
+    def pair_ok(v):
+        return isinstance(v, list) and len(v) == 2 and isinstance(v[1], str)
+    res = data.get("result")
+    if data.get("resultType") == "scalar":
+        pair = res
+    elif data.get("resultType") == "vector" and isinstance(res, list):
+        if not all(isinstance(e, dict) and pair_ok(e.get("value")) for e in res):
+            return "bad", None
+        if not res:
+            return "nodata", None
+        if len(res) > 1:
+            return "multi", None
+        pair = res[0]["value"]
+    else:
+        return "bad", None
+    if not pair_ok(pair):
+        return "bad", None
+    if pair[1] == "NaN":
+        return "nodata", None
+    if not _DV_PROM_NUM.match(pair[1]):
+        return "bad", None
+    v = float(pair[1])
+    return ("value", v) if math.isfinite(v) else ("bad", None)
+
+
+def _dv_observe_prom(run, o, cx):
+    """判一個 Prometheus 觀測項;回 (結果碼, 說明)。叢集內的接埠到本機直連、不帶權杖;Azure 代管的帶權杖、照環境變數走代理。"""
+    import urllib.parse
+    headers = {}
+    if "endpoint" in o:
+        name, tok = f"{cx['workload']} 的 Prometheus(Azure 代管)", cx["token"]
+        if not tok:                 # 一次驗收只拿一次,幾個代管項共用;權杖不印、不寫檔
+            kind, out, why = run.az(["account", "get-access-token", "--resource", _DV_PROM_RESOURCE,
+                                     "--query", "accessToken", "--output", "tsv"])
+            if kind == "short":
+                return 2, why
+            if kind == "ok":
+                out = out.strip()
+                tok.update({"v": out} if _DV_TOKEN.match(out) else {"why": "拿到的權杖不是預期的形狀"})
+            else:
+                tok["why"] = why
+        if "v" not in tok:
+            return 2, f"驗不了:{name} {tok['why']}"
+        base_url, proxy = o["endpoint"].rstrip("/"), True
+        headers["Authorization"] = "Bearer " + tok["v"]
+    else:
+        name = f"{cx['workload']} 的 Prometheus({o['service']})"
+        port = run.forward(o["service"], o["port"], o.get("namespace") or run.namespace)
+        if port is None:
+            return 2, f"驗不了:{name} port-forward 到 service/{o['service']} 起不來"
+        base_url, proxy = f"http://127.0.0.1:{port}", False
+    if run.left() < _DV_MIN_LEFT:
+        return 2, _DV_NO_TIME
+    # 即時查詢的視窗是從查詢當下往前推:已過時間在送出前一刻才取,前面幾項花掉的時間才算得進去
+    elapsed, limit = _dv_clock() - cx["base_ts"], cx["observe"] + cx["grace"]
+    query = o["query"].replace("$window", f"{int(elapsed)}s")
+    url = base_url + "/api/v1/query?" + urllib.parse.urlencode({"query": query})
+    kind, status, body = _dv_http_get(url, headers, min(_DV_HTTP_TIMEOUT, max(run.left(), 0.1)), _DV_HTTP_MAX, proxy)
+    if kind == "status":
+        return 2, f"驗不了:{name} 查詢被拒(HTTP {status})"
+    if kind != "ok":
+        return 2, f"驗不了:{name} 連不上或沒讀完({body})"
+    kind, val = _dv_prom_value(body)
+    if kind == "notjson":
+        return 2, f"驗不了:{name} 回的不是 JSON"
+    if kind == "bad":
+        return 2, f"驗不了:{name} 回應不是預期的形狀"
+    if kind == "multi":
+        return 2, f"驗不了:{name} 查詢式要回單一數字,用 sum() 包起來"
+    need = o.get("min_value", 1)
+    wait = f"還要等 {_dv_wait_left(limit, elapsed)} 秒再跑 finish"
+    if kind == "nodata":
+        if elapsed < limit:
+            return 3, f"還不能判:{name} 查詢還沒有資料,{wait}"
+        return 2, (f"驗不了:{name} 查詢沒有回任何資料:指標名或標籤寫錯、這個指標還沒被抓到,或查詢視窗比抓取間隔的兩倍短"
+                   "(increase 與 rate 要視窗內至少兩個樣本;觀察秒數建議設成抓取間隔的四倍以上)")
+    if val < need:
+        if elapsed < limit:
+            return 3, f"還不能判:{name} 查詢結果 {val:g} 還小於門檻 {need:g},{wait}"
+        return 1, f"{name} 查詢結果 {val:g} 小於門檻 {need:g}"
+    return 0, f"{name}:查詢結果 {val:g}(門檻 {need:g})"
+
+
 def _dv_cache_dir():
     return Path.home() / ".cache" / "lumos" / "deploy-verify"
 
@@ -48084,6 +48540,27 @@ def _dv_base_path(repo_root, context, namespace):
     import hashlib
     h = hashlib.sha256("\0".join((str(repo_root), context, namespace)).encode("utf-8")).hexdigest()[:16]
     return _dv_cache_dir() / f"base.{h}.json"
+
+
+def _dv_base_ok(base):
+    """讀進來的基準整份形狀對不對(手動改壞或寫壞時當成沒有基準):時刻是有限數字、待處理清單只有字串、
+    佇列表每項是含兩個整數計數的表、版本表是表。一次在讀進來那一刻驗完,後面每一步才不會拿到壞值才炸。"""
+    import math
+
+    def num(v):     # 布林不算數字;整數要轉得成浮點數(超大整數讓有限檢查本身丟溢位),浮點要有限
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return False
+        return abs(v) <= 10 ** 15 if isinstance(v, int) else math.isfinite(v)
+    if not isinstance(base, dict) or not num(base.get("ts")):
+        return False
+    pend, queues, revs = base.get("pending"), base.get("queues"), base.get("revisions")
+    if pend is not None and not (isinstance(pend, list) and all(isinstance(x, str) for x in pend)):
+        return False
+    if queues is not None and not (isinstance(queues, dict) and all(
+            isinstance(v, dict) and all(isinstance(v.get(k, 0), int) and not isinstance(v.get(k, 0), bool)
+                                        for k in ("publish", "processed")) for v in queues.values())):
+        return False
+    return revs is None or isinstance(revs, dict)
 
 
 def _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings, workloads=None):
@@ -48191,24 +48668,27 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
     target = (((cfg or {}).get("contexts") or {}).get(context) or {}).get("namespaces", {}).get(namespace) if cfg else None
     declared = (target or {}).get("workloads") or []
     queues = [(w, q) for w in declared for q in (w.get("queues") or [])]
+    observes = [(w["deployment"], o) for w in declared for o in (w.get("observe") or [])]
+    two_phase = bool(queues or observes)        # 有佇列或觀測項的目標才分兩段:start 記基準、finish 過了觀察秒數才判
+    grace = (cfg or {}).get("ingest_grace_seconds", _DV_GRACE)
     production = True if target is None or not declared else target.get("production", True) is not False
     observe = (cfg or {}).get("observe_seconds", 60)
     pendings = list(pendings or [])
-    now = time.time()
+    now = _dv_clock()
     base_path = _dv_base_path(repo_root, context, namespace)
 
     base = None
-    if phase == "finish" and queues:
+    if phase == "finish" and two_phase:
         try:
             base = json.loads(base_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, UnicodeDecodeError):
             base = None
-        if not isinstance(base, dict) or not isinstance(base.get("ts"), (int, float)):
+        if not _dv_base_ok(base):
             print("還不能判:沒有基準,先跑 start")
             return 3
         age = now - base["ts"]
         if age < observe:
-            print(f"還不能判:觀察時間未到,還要等 {int(observe - age + 0.999)} 秒再跑 finish")
+            print(f"還不能判:觀察時間未到,還要等 {_dv_wait_left(observe, age)} 秒再跑 finish")
             return 3
         if age > _DV_BASE_TTL:
             print("還不能判:基準過期或中間又部署,重跑 start")
@@ -48361,6 +48841,26 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
                         "等 30 秒再跑一次 finish(不用重跑 start)")
                 add(1, f"觀察期間沒有流量。{hint}")
 
+    def step_observe():
+        """觀測項各判各的:某一項驗不了(含 Azure 命令列逾時、判讀時出現沒預料到的例外)不擋其他項。"""
+        cx = {"now": now, "base_ts": base["ts"], "observe": observe, "grace": grace, "production": production, "token": {}}
+        for dep, o in observes:
+            ai = o["kind"] == "app-insights"
+            cx["workload"] = dep        # 說明裡帶工作負載名:同一個目標幾個觀測項查同一台 Prometheus 時才分得出是誰的
+            if run.left() < _DV_MIN_LEFT:
+                add(2, _DV_NO_TIME)
+                continue
+            checks_add = "觀測:Application Insights" if ai else "觀測:Prometheus"
+            if checks_add not in checks:
+                checks.append(checks_add)
+            try:
+                code, text = (_dv_observe_ai if ai else _dv_observe_prom)(run, o, cx)
+            except _DvAbort as e:
+                code, text = 2, f"驗不了:{e}"
+            except Exception as e:      # 判讀要解析三種外部服務的回應:程式錯只算這一項驗不了,不讓指令帶著結束碼 1 崩掉
+                code, text = 2, f"驗不了:內部錯誤({type(e).__name__})"
+            add(code, text)
+
     try:
         try:
             if step_rollout():
@@ -48368,9 +48868,12 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
                     print("還不能判:基準過期或中間又部署,重跑 start")
                     return 3
                 step_scaler()
-                if queues and phase == "finish":
-                    step_queues()
-                elif queues and _dv_combine(results) == 0:
+                if two_phase and phase == "finish":
+                    if queues:
+                        step_queues()
+                    if observes:
+                        step_observe()
+                elif two_phase and _dv_combine(results) == 0:
                     if step_numbers():
                         data = {"repo": str(repo_root), "context": context, "namespace": namespace, "ts": now, "pending": sorted(set(pendings)),
                                 "revisions": {w["deployment"]: state["revs"].get(w["deployment"]) for w in declared},
@@ -48396,8 +48899,8 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
                 print(f"✓ 驗收通過:{context}/{namespace}({'、'.join(checks)})")
             else:
                 print(f"✓ 只驗就緒:{context}/{namespace} 的部署完成;這個目標沒有驗收清單(或沒列工作負載),"
-                      f"補 {_DV_CHECKLIST} 才會驗佇列有沒有人接")
-            if not queues or phase == "start":
+                      f"補 {_DV_CHECKLIST} 才會驗佇列有沒有人接、觀測系統有沒有在處理請求")
+            if not two_phase or phase == "start":
                 print("不用跑 finish")
         if code in (0, 1):
             _dv_drift(run, repo_root, target)      # 收據寫完之後才做;只回報、不影響結束碼
@@ -86353,15 +86856,32 @@ def _dispositions_split_test(ev, platforms, default_platform):
 _DISP_TYPE_NAMES = {list: "清單", tuple: "清單", dict: "物件", int: "數字", float: "數字", bool: "真假值"}
 
 
-def _disp_type_err(ent, key, what="evidence"):
+def _disp_type_err(ent, key, what="evidence", fmt=None):
     """表態欄位有給、不是 None、又不是字串 → 型別錯的那句話;否則 None(記帳與迴圈工具小修_計劃 第 4 節)。
-    含 []、{}、0——原本被 `or ""` 當成「沒附」或被 str() 轉成「[…]」再切 path:line,訊息看不出是型別錯。寫側讀側共用。"""
+    含 []、{}、0——原本被 `or ""` 當成「沒附」或被 str() 轉成「[…]」再切 path:line,訊息看不出是型別錯。寫側讀側共用。
+    fmt=None 用 _DISP_EVIDENCE_FMT(常數定義在本函式之後,預設值不能直接寫它)。"""
     if key not in ent:
         return None
-    return _disp_value_type_err(ent[key], what)
+    return _disp_value_type_err(ent[key], what, fmt=fmt or _DISP_EVIDENCE_FMT)
 
 
 _DISP_EVIDENCE_FMT = ("path:line 或 test:<名>", ";多個證據挑最直接的一個,其餘寫進 reason")
+# 帶 test_evidence_only 的題(Projects/CSharp流程證據門檻_計劃 範圍 2):提示句照題講只收測試
+_DISP_TEST_EVIDENCE_FMT = ("test:<名>", ";這題只收測試,多支測試挑最直接的一支,其餘寫進 reason")
+_DISP_TEST_ONLY_MSG = "這題要指到一支測試(test:<名>);指到程式行只證明寫了,證明不了重送、失敗、逾時時的行為"
+
+
+def _disp_evidence_fmt(spec):
+    """這題的證據格式說明:帶 test_evidence_only 的題回 _DISP_TEST_EVIDENCE_FMT,其餘 None(用預設)。"""
+    return _DISP_TEST_EVIDENCE_FMT if (spec or {}).get("test_evidence_only") else None
+
+
+def _disp_test_only_err(spec, ev):
+    """這題帶 test_evidence_only、證據是非空字串卻不是 test: 開頭 → 錯誤句;其餘(含非字串、null、空字串)回 None。
+    寫側與讀側共用;只在形狀函式回空之後呼叫,同一題不出兩句錯。test: 前綴照既有寫法分大小寫比。"""
+    if not (spec or {}).get("test_evidence_only") or not isinstance(ev, str) or not ev:
+        return None
+    return None if ev.startswith("test:") else _DISP_TEST_ONLY_MSG
 
 
 def _disp_value_type_err(v, what, fmt=_DISP_EVIDENCE_FMT, none_ok=True):
@@ -86373,14 +86893,15 @@ def _disp_value_type_err(v, what, fmt=_DISP_EVIDENCE_FMT, none_ok=True):
     return f"{what} 要是一個字串({fmt[0]}),你給的是{tn}{fmt[1]}"
 
 
-def _disp_satisfied_shape(ent, platforms, default_platform):
-    """satisfied 表態的頂層 evidence 形狀 → [錯誤句…](從 _dispositions_validate 抽出來,行為不變)。"""
-    _te = _disp_type_err(ent, "evidence")
+def _disp_satisfied_shape(ent, platforms, default_platform, fmt=None):
+    """satisfied 表態的頂層 evidence 形狀 → [錯誤句…](從 _dispositions_validate 抽出來,行為不變)。fmt=None 用 _DISP_EVIDENCE_FMT。"""
+    fmt = fmt or _DISP_EVIDENCE_FMT
+    _te = _disp_type_err(ent, "evidence", fmt=fmt)
     if _te:
         return [_te]
     ev = str(ent.get("evidence") or "")
     if not ev:
-        return ["satisfied 要附 evidence(path:line 或 test:<名>)"]
+        return [f"satisfied 要附 evidence({fmt[0]})"]
     if ev.startswith("test:"):
         ok, why = _dispositions_split_test(ev, platforms or {}, default_platform)
         return [why] if ok is None else []
@@ -86407,8 +86928,11 @@ def _dispositions_validate(d, platforms=None, default_platform=None, kt_spec_rul
             errs.append(f"{qid}:status={st!r} 不合法(只認小寫 satisfied/na/todo/tension)"); continue
         if not str(ent.get("question") or "").strip():
             errs.append(f"{qid}:question 空(樣板會帶原文,別刪)")
+        _fmt = _disp_evidence_fmt(spec)
         if st == "satisfied":
-            errs.extend(f"{qid}:{e}" for e in _disp_satisfied_shape(ent, platforms, default_platform))
+            _sh = _disp_satisfied_shape(ent, platforms, default_platform, fmt=_fmt)
+            _to = None if _sh else _disp_test_only_err(spec, ent.get("evidence"))
+            errs.extend(f"{qid}:{e}" for e in (_sh or ([_to] if _to else [])))
         if st == "na" and not ent.get("auto") and not _dispositions_reason_ok(ent.get("reason")):
             errs.append(f"{qid}:na 的 reason 太短(去空白標點後 CJK ≥10 字或總長 ≥25 字)")
         if st == "todo":
@@ -86417,7 +86941,9 @@ def _dispositions_validate(d, platforms=None, default_platform=None, kt_spec_rul
             if not _dispositions_reason_ok(ent.get("reason")):
                 errs.append(f"{qid}:todo 的 reason 太短(同 na 門檻)")
         if st == "tension":
-            errs.extend(f"{qid}:{e}" for e in _dispositions_tension_shape(ent, platforms, default_platform))
+            _sh = _dispositions_tension_shape(ent, platforms, default_platform, fmt=_fmt)
+            _to = None if (_sh or ent.get("chosen") != "suggested") else _disp_test_only_err(spec, ent.get("evidence"))
+            errs.extend(f"{qid}:{e}" for e in (_sh or ([_to] if _to else [])))
     return errs
 
 
@@ -86666,7 +87192,14 @@ def _kt_sit_check(ent, segs, table=None, waived=frozenset(), deadline=None, remi
     return probs
 
 
-def _dispositions_tension_shape(ent, platforms=None, default_platform=None, check_evidence=True):
+def _disp_suggested_missing(fmt=None):
+    """tension 選 suggested 卻沒附 evidence 的那句:預設逐字照舊;帶 test_evidence_only 的題用 fmt[0] 組句。"""
+    if fmt is None:
+        return "chosen=suggested 要附 evidence(這次改動裡採新做法的那一行 path:line,或 test:<名>)"
+    return f"chosen=suggested 要附 evidence({fmt[0]})"
+
+
+def _dispositions_tension_shape(ent, platforms=None, default_platform=None, check_evidence=True, fmt=None):
     """tension 表態的形狀(寫側與讀側共用同一份規則;讀側對治理帳重建來的紀錄不信形狀,所以再驗一次):
     chosen 小寫二值;existing 1–20 項 path:line、每項 ≤300 字;hazard/suggestion 過 na 門檻且 ≤2000 字;
     chosen=suggested 要附 evidence(規則同 satisfied:path:line 或 test:)。回 [錯誤句…],空=合法;只驗形狀,存在性由讀側對 git 樹驗。"""
@@ -86698,13 +87231,14 @@ def _dispositions_tension_shape(ent, platforms=None, default_platform=None, chec
             errs.append(f"tension 的 {fld} 缺或太短(去空白標點後 CJK ≥10 字或總長 ≥25 字)")
         elif len(str(txt)) > _DISP_TEXT_MAX:
             errs.append(f"tension 的 {fld} 超過 {_DISP_TEXT_MAX} 字")
-    _te = _disp_type_err(ent, "evidence") if ch == "suggested" else None
+    # fmt=None:預設提示句逐字照舊;帶 test_evidence_only 的題傳 _DISP_TEST_EVIDENCE_FMT(Projects/CSharp流程證據門檻_計劃 範圍 2)
+    _te = _disp_type_err(ent, "evidence", fmt=fmt) if ch == "suggested" else None
     if _te:
         errs.append(_te)
     elif ch == "suggested":
         ev = str(ent.get("evidence") or "")
         if not ev:
-            errs.append("chosen=suggested 要附 evidence(這次改動裡採新做法的那一行 path:line,或 test:<名>)")
+            errs.append(_disp_suggested_missing(fmt))
         elif not check_evidence:
             pass   # 讀側:evidence 的切分與存在性交給跟 satisfied 同一條 _ev(有平台索引),這裡只驗有沒有附
         elif ev.startswith("test:"):
@@ -88608,6 +89142,9 @@ _SR_PARENT_RE = _KT_SIT_CID_RE                    # --parent 收的條款編號:
 _SR_GAPS = {"spec-missing": 1, "body-only": 2}    # --gap 的值 → 對應的判讀層(第 1 層規格沒寫、第 2 層正文寫了條款沒收)
 _SR_CAND_LABELS = {False: "覆蓋回指列的經過條款", True: "計劃範圍對到的條款"}   # 父條款候選的兩種來源在訊息裡的叫法(鍵:是不是計劃範圍)
 _SR_PARENT_SHOW = 60                              # 確認畫面與候選清單印父條款文字的前幾個字
+_SR_CAND_FULL = 5                                 # 候選清單排序後前幾條印完整一行(編號與條款文字);Projects/選擇點寫回實跑問題修補_計劃〈用詞〉限量顯示
+_SR_CAND_IDS = 30                                 # 其餘的只列編號、最多列幾個,超過印「…另 M 條」
+_SR_STALE_NOTE = "守的測試變動之前量的"            # 覆蓋回指過期、但程式那一半沒變時,訊息裡的叫法
 
 
 def _situation_rule_args_problem(clause, test, file, old, new, consent, parent=None, gap=None):
@@ -88939,11 +89476,14 @@ def _situation_rule_done(msg):
 
 def _situation_rule_event_sub(meta):
     """選擇點路徑人裁事件的父條款與需求缺口欄位(Projects/選擇點存活寫回成子條款_計劃〈範圍〉7):parent_via 每筆都帶;parent 有才帶;
-    parent_listed 只有人指定(flag)帶、可以是 null;gap、gap_via、gap_layer(可以是 null)重用既有條款時不帶;gap_pending 只在有判讀時帶。"""
+    parent_listed 只有人指定(flag)帶、可以是 null;gap、gap_via、gap_layer(可以是 null)重用既有條款時不帶;gap_pending 只在有判讀時帶。
+    parent_cands(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉1):寫回當時的候選狀態(ok、stale、none、no-clause、truncated、bad),重用既有條款時不帶。"""
     via = meta.get("parent_via")
     if not via:
         return {}
     out = {"parent_via": via, **({"parent": meta["parent"]} if meta.get("parent") else {})}
+    if meta.get("parent_cands"):
+        out["parent_cands"] = meta["parent_cands"]
     if via == "flag":
         out["parent_listed"] = meta.get("parent_listed")
     if meta.get("gap"):
@@ -90860,6 +91400,9 @@ def cmd_choice_points(env, diff=None, branch=None, repo=None):
     if why:
         print(f"choice-points:{why}", file=sys.stderr)
         return 2
+    head = _lens_full_sha(rr, "HEAD")
+    if head and (_lens_full_sha(rr, at_sha) or at_sha) != head:   # Projects/選擇點寫回實跑問題修補_計劃〈範圍〉5:清單與離開碼不變,只多這一行
+        print("提醒:被讀版本不是目前簽出的提交;帳上狀態讀的是目前工作目錄的治理帳與放行檔,切到那個分支再看才準", file=sys.stderr)
     # 誠實層(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 2):宣告的程式語言裡選擇點看不懂的檔,在型錄與 ast-grep 檢查之前先講;rc 不變
     for ln in _unseen_choice_lines(_unseen_files(rr, rng, _choice_seen_exts(rr), "adds", time.monotonic() + _UNSEEN_BUDGET), rr):
         print(ln, flush=True)
@@ -92159,6 +92702,16 @@ def _choice_cov_fresh(path):
         return time.time() - os.stat(path).st_mtime <= _CHOICE_COV_TTL_SECS
     except OSError:
         return False
+
+
+_CHOICE_COV_PARTIAL_FRAC = 0.5   # 逐測試覆蓋的基準量不完時,剩下的時限用掉這個比例之前照量下一支(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉4;沒有實測依據,回頭日在那份計劃)
+
+
+def _choice_cov_partial(remaining):
+    """量不完也繼續量的門檻(交給 _kill_measure_singles 的 partial):呼叫當下記住剩下的時限 R,回一個函式——剩下的時限還多於 R × _CHOICE_COV_PARTIAL_FRAC 時回真。
+    這是「開量下一支之前」的門檻,不是量基準的時間上限(一支測試掛住時照舊跑到它自己的上限)。remaining:回剩下總時限秒數的函式。"""
+    start = remaining()
+    return lambda: remaining() > start * _CHOICE_COV_PARTIAL_FRAC
 
 
 def _choice_cov_analyze_cap(n, cold=False, floor=0.0):
@@ -95078,9 +95631,9 @@ _CHOICE_PUSH_REASONS = ("缺紀錄", *_CHOICE_PUSH_SURV, "跑不出結果", "不
 _CHOICE_PUSH_FIX = {
     "缺紀錄": "跑 lumos choice-kill 記帳後提交治理帳(推送閘只讀被推送版本的帳;記得提交帳)",
     "存活·第1層": "判讀:規格沒寫 → 問人;答案用 lumos situation-rule --point <檔>:<行> --plan <計劃> --clause \"<新條款文字>\" --test <測試名> 寫回"
-                 "(寫成經過這一行的那條條款底下的子條款;父條款由工具自動帶(Kotlin 照經過的條款、C# 照計劃範圍),多條時用 --parent S<n> 指定)",
+                 "(寫成經過這一行的那條條款底下的子條款;父條款唯一時由工具自動帶(Kotlin 照經過的條款、C# 照計劃範圍),多條或沒有候選來源時擋下列出候選,用 --parent S<n> 指定、要寫成頂層明講 --parent none)",
     "存活·第2層": "判讀:正文寫了、條款沒收 → 照計劃正文〈段〉那句補一條條款與邊界測試,不用問人:lumos situation-rule --point <檔>:<行> --plan <計劃> "
-                 "--clause \"<新條款文字>\" --test <測試名>(父條款由工具自動帶(Kotlin 照經過的條款、C# 照計劃範圍),多條時用 --parent S<n> 指定)",
+                 "--clause \"<新條款文字>\" --test <測試名>(父條款唯一時由工具自動帶(Kotlin 照經過的條款、C# 照計劃範圍),多條或沒有候選來源時擋下列出候選,用 --parent S<n> 指定、要寫成頂層明講 --parent none)",
     "存活·第3層": "判讀:條款寫了、測試沒驗到 → 在條款 <計劃#SN> 補一支驗到這個邊界的測試,綁到那一條的 [test:],補完重跑 lumos choice-kill",
     "存活·第4層": "判讀建議等價:人確認後 lumos lint-waive choice:<檔>:<行> --note \"等價:<理由>\"",
     "存活·未判讀": "跑 lumos choice-layer --template,派全新代理判讀後 lumos choice-layer <結果> --list <編號> 記下、提交治理帳與 governance/choice-layers/(新增)",
@@ -95596,12 +96149,19 @@ def _situation_rule_point_events(rr, prel, ident):
     return ruled, ck, None
 
 
+def _situation_rule_clause_lines(text):
+    """計劃裡每條條款的定義行 → {條款編號: 那一行}(重複或被遮的不收);整份計劃只讀一次,要查很多條時用這支
+    (候選排序原本每條各讀一次整份計劃,360 條要十幾秒;代碼審 r1)。"""
+    lines, out = _note_lines(text), {}
+    for r in _clause_rows_noindex(text):
+        if r.get("state") not in ("duplicate", "shadowed") and r["id"] not in out:
+            out[r["id"]] = lines[r["line"] - 1] if 0 < r["line"] <= len(lines) else None
+    return out
+
+
 def _situation_rule_clause_line(text, cid):
     """計劃裡條款 cid 的定義行(沒有、重複或被遮回 None)。"""
-    lines = _note_lines(text)
-    row = next((r for r in _clause_rows_noindex(text)
-                if r["id"] == cid and r.get("state") not in ("duplicate", "shadowed")), None)
-    return lines[row["line"] - 1] if row and 0 < row["line"] <= len(lines) else None
+    return _situation_rule_clause_lines(text).get(cid)
 
 
 def _situation_rule_point_target(env, point, branch, diff):
@@ -95682,7 +96242,28 @@ def _situation_rule_point_seg(rr, head, x, branch, diff):
         out["why"] = "守的測試算不出來:逾時"
         return out
     out["seg"] = seg
+    r = out["ent"].get("reach")
+    if r is not None and not (seg and seg[2]):   # 回指無效時才多判一次(有效的用不到;Projects/選擇點寫回實跑問題修補_計劃〈範圍〉1)
+        out["src_same"] = _situation_rule_src_same(rr, head, x, r)
     return out
+
+
+def _situation_rule_src_same(rr, head, x, r):
+    """程式那一半沒變(Projects/選擇點寫回實跑問題修補_計劃〈用詞〉;五項都成立才真):帳上那筆覆蓋回指 r 的 cov_sha 是非空字串、new_sha 等於這次挑到的壞法、
+    head_sha 是完整提交編號而且讀得到、head_sha 不是現在被讀的提交、那支檔在兩個提交的 git 物件編號相同。任何一項不成立、讀 git 出錯或逾時、算的時候出例外 → 假。
+    物件編號用覆蓋指紋讀端的 _choice_tree_oids 讀(完整提交編號走帶記憶的那條路,每次 git 呼叫照既有的逾時)。"""
+    try:
+        hs, cov = r.get("head_sha"), r.get("cov_sha")
+        if not (isinstance(cov, str) and cov and r.get("new_sha") == x["mutant"]["identity"]["new_sha"]
+                and isinstance(hs, str) and _FULL_SHA_RE.match(hs) and hs != head):
+            return False
+        then, now = _choice_tree_oids(rr, hs), _choice_tree_oids(rr, head)
+        if not then or not now:
+            return False
+        a, b = then[1].get(x["file"]), now[1].get(x["file"])
+        return bool(a) and a == b
+    except Exception:   # 候選只是幫人少找一步:算不出來就當成變了、照舊指去重量
+        return False
 
 
 def _situation_rule_point_gap(info, gap):
@@ -95713,18 +96294,21 @@ def _situation_rule_point_gap(info, gap):
 def _situation_rule_cands_reach(info, prel, text):
     """Kotlin 的父條款候選:這一行最新一筆有效、經過條款、清單完整的覆蓋回指裡,屬於這份計劃的條款各自的頂層上層(去重、照條款號排序)
     → (狀態, 候選 [條款編號…], 附帶):"ok"(附帶 = 帳上經過的原文清單)、"none"(沒有可用的覆蓋回指,附帶 = 原因)、
-    "truncated"(附帶 = (記了幾條, 留下幾條))、"bad"(過期、覆蓋不明、守的測試算不出來,附帶 = 原因)。"""
+    "truncated"(附帶 = (記了幾條, 留下幾條))、"bad"(過期而程式變了、覆蓋不明、守的測試算不出來,附帶 = 原因)、
+    "stale"(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉1:過期、但程式那一半沒變(info["src_same"],由 _situation_rule_point_seg 算),照那一次列候選、
+    呼叫端不自動帶;附帶同 ok;候選可以是空的)。守的測試算不出來時就算帳上沒有回指也回 bad(不然會被當成沒有來源)。"""
     r = (info.get("ent") or {}).get("reach")
-    if r is None:
-        return "none", [], "帳上沒有這一行的覆蓋回指"
     if info.get("why"):
         return "bad", [], info["why"]
-    if not (info.get("seg") and info["seg"][2]):
+    if r is None:
+        return "none", [], "帳上沒有這一行的覆蓋回指"
+    stale = not (info.get("seg") and info["seg"][2])
+    if stale and not info.get("src_same"):
         return "bad", [], "覆蓋回指過期(量測之後守的測試或這一行變過)"
     if r.get("reach") == "unknown":
         return "bad", [], "這一行的覆蓋分類是覆蓋不明"
     if r.get("reach") != "clause":
-        return "none", [], "沒有條款經過這一行"
+        return "none", [], "沒有條款經過這一行" + (f"({_SR_STALE_NOTE})" if stale else "")
     raw, n = [str(c) for c in r.get("reach_clauses") or []], r.get("reach_n")
     if r.get("reach_clauses_truncated") or (type(n) is int and n > len(raw)):
         return "truncated", [], (n, len(raw))
@@ -95735,7 +96319,53 @@ def _situation_rule_cands_reach(info, prel, text):
             top = _clause_top_parent(parents, cid)
             if top not in cands:
                 cands.append(top)
-    return "ok", sorted(cands, key=lambda c: int(c[1:]) if c[1:].isdigit() else 0), raw
+    return ("stale" if stale else "ok"), sorted(cands, key=lambda c: int(c[1:]) if c[1:].isdigit() else 0), raw
+
+
+def _situation_rule_rank(text, cands, clause):
+    """候選排序(Projects/選擇點寫回實跑問題修補_計劃〈用詞〉文字相似度、候選排序)→ 條款編號清單:照跟這次條款文字 clause 的相似度由高到低,同分照條款號由小到大。
+    相似度:兩段文字各自先做 NFKC(全形英數變半形)、交給圖譜檢索的切詞 _rank_tokenize 轉成一組片段,算 Dice 係數(任一組是空的算 0)。
+    候選的文字取定義行去掉編號與句尾標記後的那一段(反引號裡的代碼保留)。只排序、不挑:呼叫端照樣請人指定。
+    專案另一處文字相似度(_tautology_warn 的字元三連 Jaccard)內嵌在函式裡、切法不同,這裡不共用(理由在那份計劃〈依據來源〉;Dice 與 Jaccard 排出來的順序相同)。"""
+    import unicodedata
+
+    def toks(t):
+        return set(_rank_tokenize(unicodedata.normalize("NFKC", t)))
+    want, lines = toks(clause), _situation_rule_clause_lines(text)
+
+    def score(cid):
+        line = lines.get(cid)
+        got = toks(_clause_body_of(line, keep_code=True)) if line else set()
+        return 2 * len(want & got) / (len(want) + len(got)) if want and got else 0.0
+    return sorted(cands, key=lambda c: (-score(c), int(c[1:]) if c[1:].isdigit() else 0))
+
+
+def _situation_rule_cand_list(pairs, show, text, clause):
+    """候選清單的限量顯示(〈用詞〉限量顯示)→ (清單前那一句排序說明, 清單文字):排好之後前 _SR_CAND_FULL 條每條一行(編號、範圍項號、條款文字),
+    其餘只列編號、最多 _SR_CAND_IDS 個,再多印「…另 M 條」。排序算不出來就照條款號列、說明照實講(不讓寫回整個失敗)。pairs:[(條款編號, 範圍項號或 None)…]。"""
+    ids, no = [c for c, _n in pairs], dict(pairs)
+    try:
+        order, note = _situation_rule_rank(text, ids, clause), "照跟這次條款文字的相似度排,最像的在前;只是排序,不代表就是它"
+    except Exception:
+        order, note = ids, "排序算不出來,照條款號列"
+    rows = [f"  {c}" + (f"(範圍第 {no[c]} 項)" if no.get(c) is not None else " ") + show(c) for c in order[:_SR_CAND_FULL]]
+    rest = order[_SR_CAND_FULL:]
+    if rest:
+        more = len(rest) - _SR_CAND_IDS
+        rows.append(f"  其餘 {len(rest)} 條(只列編號):{'、'.join(rest[:_SR_CAND_IDS])}" + (f"…另 {more} 條" if more > 0 else ""))
+    return note, "\n".join(rows)
+
+
+def _situation_rule_tops(text):
+    """可列的頂層條款(〈用詞〉;沒有候選來源時列給人挑的)→ [條款編號…](照條款號):不是重複定義、沒被遮住、自己就是頂層,
+    而且過得了寫回的父條款合格檢查(在〈驗收條款〉節、是清單項、縮排合格)——列出來的每一條帶 --parent 都插得進去。"""
+    sec = _h2_section_lines(text, _KT_SIT_ACCEPT_H2_RE)
+    in_sec = {no for no, _ln in sec or ()}
+    lines = _note_lines(text)
+    rows = [x for x in _clause_rows_noindex(text) if x.get("state") not in ("duplicate", "shadowed")]
+    parents = _clause_parents(text, rows)
+    tops = [x["id"] for x in rows if _situation_rule_parent_problem(lines, rows, in_sec, parents, x["id"])[0] is not None]
+    return sorted(dict.fromkeys(tops), key=lambda c: int(c[1:]) if c[1:].isdigit() else 0)
 
 
 def _situation_rule_cands_scope(env, file, text):
@@ -95767,63 +96397,88 @@ def _situation_rule_cands_scope(env, file, text):
     return "ok", sorted(cands, key=lambda c: int(c[0][1:]) if c[0][1:].isdigit() else 0), ""
 
 
-def _situation_rule_point_parent(env, info, x, prel, text, parent):
-    """選擇點路徑決定父條款(Projects/選擇點存活寫回成子條款_計劃〈範圍〉5)→ {"parent"(條款編號或 None=頂層), "parent_via"[, "parent_listed"],
-    "lines"(確認畫面多印的行)} 或 rc 2(已印)。候選來源照那一行的語言:做逐測試覆蓋的(Kotlin)用覆蓋回指,不做的(C#)用計劃範圍。
-    人指定的不在候選裡不擋、只多印一行;沒指定:唯一候選自動帶,多條或看不全就擋下請人指定,沒有候選來源才寫頂層。父條款合不合格由試插判。"""
+def _situation_rule_point_parent(env, info, x, prel, text, parent, clause=None):
+    """選擇點路徑決定父條款(Projects/選擇點存活寫回成子條款_計劃〈範圍〉5;Projects/選擇點寫回實跑問題修補_計劃〈範圍〉1、3)→ {"parent"(條款編號或 None=頂層),
+    "parent_via", "parent_cands"(寫回當時的候選狀態)[, "parent_listed"], "lines"(確認畫面多印的行)} 或 rc 2(已印)。候選來源照那一行的語言:
+    做逐測試覆蓋的(Kotlin)用覆蓋回指,不做的(C#)用計劃範圍。先算候選、再看 --parent(帶 --parent none 的也記得到當時的狀態)。
+    人指定的不在候選裡不擋、只多印一行;沒指定:有效而唯一的候選自動帶,多條、看不全、過期(stale)就擋下請人指定,沒有候選來源也擋下(列頂層條款給人挑)。
+    父條款合不合格由試插判。clause:這次的條款文字(排序用)。"""
     def show(cid):
         line = _situation_rule_clause_line(text, cid)
         return _scope_show(_clause_body_of(line, keep_code=True).strip(), _SR_PARENT_SHOW) if line else ""   # 反引號裡的代碼照印:剝掉人看不出是哪一條(2026-12-12 實驗專案實跑)
-    if parent == "none":
-        return {"parent": None, "parent_via": "none-flag", "lines": []}
     lang = _choice_lang_of(x["file"])
     scope = not (lang and _CHOICE_LANGS[lang].get("coverage"))
-    if scope:
-        st, pairs, extra = _situation_rule_cands_scope(env, x["file"], text)
-        cands = [c for c, _n in pairs]
-    else:
-        st, cands, extra = _situation_rule_cands_reach(info, prel, text)
-        pairs = [(c, None) for c in cands]
+    try:
+        if scope:
+            st, pairs, extra = _situation_rule_cands_scope(env, x["file"], text)
+        else:
+            st, cands, extra = _situation_rule_cands_reach(info, prel, text)
+            pairs = [(c, None) for c in cands]
+    except Exception as e:   # 候選只是幫人少找一步:算不出來照實講、請人指定,不讓寫回整個崩
+        st, pairs, extra = "bad", [], f"候選算不出來:{e.__class__.__name__} {_kill_esc(str(e))[:120]}"
+    cands = [c for c, _n in pairs]
+    if parent == "none":
+        return {"parent": None, "parent_via": "none-flag", "parent_cands": st, "lines": []}
     label = _SR_CAND_LABELS[scope]
     if parent is not None:
         listed = (parent in cands) if st == "ok" or (scope and st in ("none", "no-clause")) else None
-        return {"parent": parent, "parent_via": "flag", "parent_listed": listed,
+        return {"parent": parent, "parent_via": "flag", "parent_listed": listed, "parent_cands": st,
                 "lines": [f"父條款 {parent}(自己帶的 --parent){show(parent)}"]
                 + ([f"⚠ {label}是 {'、'.join(cands) or '這份計劃沒有'},不含 {parent}"] if listed is False else [])}
-    return _situation_rule_parent_auto(st, pairs, extra, scope, show)
+    measured = (info.get("ent") or {}).get("reach") is not None
+    return _situation_rule_parent_auto(st, pairs, extra, scope, show, text=text, clause=clause, measured=measured)
 
 
-def _situation_rule_parent_auto(st, pairs, extra, scope, show):
-    """沒帶 --parent 時照候選決定(從 _situation_rule_point_parent 拆出;st、pairs、extra 照兩支候選函式;scope:候選來源是計劃範圍(C#)還是覆蓋回指)。"""
+def _situation_rule_no_source(st, extra, scope, show, text, clause, measured):
+    """沒有候選來源時的擋下訊息(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉3):原因、這份計劃可列的頂層條款(照相似度排、限量顯示)、補救的路、出口。
+    measured:帳上有沒有這一行的覆蓋回指(Kotlin 沒量過才教先補量;量過而沒有條款經過的不教)。"""
+    tops = _situation_rule_tops(text)
+    parts = [f"沒有可用的範圍候選({extra})" if scope else f"沒有可用的覆蓋回指({extra})", "不自動寫成最後一條。"]
+    if tops:
+        note, rows = _situation_rule_cand_list([(c, None) for c in tops], show, text, clause)
+        parts.append(f"這份計劃的頂層條款({note}):\n{rows}\n")
+    else:
+        parts.append("這份計劃沒有可以當父條款的頂層條款。")
+    if scope:
+        parts.append("要讓工具對得到候選:" + ("在那一項底下的條款定義行補上 [scope:N]" if st == "no-clause" else "在計劃的範圍項補上這支檔的家節點連結") + ";")
+    elif not measured:
+        parts.append("平台開了逐測試覆蓋的話,先跑 lumos choice-kill --reach-only 量這一行再重跑,候選會準;"
+                     "全新複本可能要連跑幾次才量得到這一行,趕時間就直接帶 --parent;")
+    parts.append(("帶 --parent S<n> 指定,或" if tops else "") + "帶 --parent none 寫成最後一條;計劃沒動")
+    return parts[0] + "," + "".join(parts[1:])
+
+
+def _situation_rule_parent_auto(st, pairs, extra, scope, show, text="", clause=None, measured=False):
+    """沒帶 --parent 時照候選決定(從 _situation_rule_point_parent 拆出;st、pairs、extra 照兩支候選函式;scope:候選來源是計劃範圍(C#)還是覆蓋回指;
+    text、clause:計劃全文與這次的條款文字,排序與列頂層條款用)。只有「有效而且唯一」自動帶;其餘都擋下(rc 2)。"""
     say, label = _situation_rule_say, _SR_CAND_LABELS[bool(scope)]
     out = "帶 --parent S<n> 指定,或帶 --parent none 寫成最後一條;計劃沒動"
     if st in ("none", "no-clause"):
-        if scope:
-            return {"parent": None, "parent_via": "no-scope",
-                    "lines": [f"沒有可用的範圍候選({extra}),寫成〈驗收條款〉最後一條;要掛在某條底下帶 --parent S<n>,"
-                              + ("或在那一項底下的條款定義行補上 [scope:N]" if st == "no-clause" else "或在計劃的範圍項補上這支檔的家節點連結")]}
-        return {"parent": None, "parent_via": "no-reach",
-                "lines": [f"沒有可用的覆蓋回指({extra}),寫成〈驗收條款〉最後一條;要掛在某條底下帶 --parent S<n>"]}
+        return say(_situation_rule_no_source(st, extra, scope, show, text, clause, measured))
     if st == "truncated":
         return say(f"帳上經過的條款清單被截斷(記了 {extra[0]} 條、留下 {extra[1]} 條),看不全,不自動挑;{out}")
     if st == "bad":
         return say(f"父條款候選算不出來({extra}):" + ("" if scope else "先 lumos choice-kill --reach-only 重量後重跑,或") + out)
+    old = f"覆蓋回指是{_SR_STALE_NOTE}(這一行與壞法沒變);" if st == "stale" else ""
     if not pairs:
-        return say(f"帳上經過這一行的條款都不在這份計劃(或已不在):{'、'.join(_kill_esc(c) for c in extra[:8])};"
+        return say(f"{old}帳上經過這一行的條款都不在這份計劃(或已不在):{'、'.join(_kill_esc(c) for c in extra[:8])};"
                    f"--plan 換成那份計劃,或{out}")
-    if len(pairs) > 1:
-        rows = "\n".join(f"  {c}" + (f"(範圍第 {n} 項)" if n is not None else " ") + show(c) for c, n in pairs)
-        return say(f"{label}有 {len(pairs)} 條,解不出唯一的父條款:\n{rows}\n{out}")
+    if len(pairs) > 1 or st == "stale":
+        note, rows = _situation_rule_cand_list(pairs, show, text, clause)
+        if st == "stale":
+            return say(f"{old}候選照那一次、不自動帶({note}):\n{rows}\n{out}")
+        return say(f"{label}有 {len(pairs)} 條,解不出唯一的父條款({note}):\n{rows}\n{out}")
     cid, n = pairs[0]
     if scope:
-        return {"parent": cid, "parent_via": "scope",
+        return {"parent": cid, "parent_via": "scope", "parent_cands": st,
                 "lines": [f"父條款 {cid}(計劃範圍:這支檔屬於範圍第 {n} 項,那一項底下的條款都歸在這一條){show(cid)}"]}
-    return {"parent": cid, "parent_via": "reach", "lines": [f"父條款 {cid}(覆蓋回指:這份計劃裡經過這一行的條款都歸在這一條){show(cid)}"]}
+    return {"parent": cid, "parent_via": "reach", "parent_cands": st,
+            "lines": [f"父條款 {cid}(覆蓋回指:這份計劃裡經過這一行的條款都歸在這一條){show(cid)}"]}
 
 
 def _situation_rule_point_pick(env, rr, head, x, prel, text, opts, existing):
     """父條款與需求缺口一起決定 → 要放進人裁事件與確認畫面的那一包(dict)或 rc。重用既有條款(existing)時兩道都不跑:需求已經在計劃裡,
-    事件記 parent_via existing 與那條的頂層上層(有才記),給了 --parent 就講不適用。opts:{"parent", "gap", "branch", "diff"}。"""
+    事件記 parent_via existing 與那條的頂層上層(有才記),給了 --parent 就講不適用。opts:{"parent", "gap", "branch", "diff", "clause"(這次的條款文字,排序用)}。"""
     if existing is not None:
         top = _clause_top_parent(_clause_parents(text), existing)
         return {"parent_via": "existing", **({"parent": top} if top != existing else {}),
@@ -95832,7 +96487,7 @@ def _situation_rule_point_pick(env, rr, head, x, prel, text, opts, existing):
     g = _situation_rule_point_gap(info, opts.get("gap"))
     if isinstance(g, int):
         return g
-    pp = _situation_rule_point_parent(env, info, x, prel, text, opts.get("parent"))
+    pp = _situation_rule_point_parent(env, info, x, prel, text, opts.get("parent"), clause=opts.get("clause"))
     if isinstance(pp, int):
         return pp
     return {**g, **pp, "lines": pp["lines"] + g["lines"]}
@@ -95863,7 +96518,7 @@ def _situation_rule_point_check(env, point, plan, clause, test, consent, branch,
         return 2
     existing = _situation_rule_same_clause(text, clause, test)
     cid0 = existing
-    pick = _situation_rule_point_pick(env, rr, head, x, prel, text, {"parent": parent, "gap": gap, "branch": branch, "diff": diff}, existing)
+    pick = _situation_rule_point_pick(env, rr, head, x, prel, text, {"parent": parent, "gap": gap, "branch": branch, "diff": diff, "clause": clause}, existing)
     if isinstance(pick, int):
         return pick
     if existing is None:
@@ -96171,19 +96826,27 @@ def _dispositions_verdict(repo_root, pf_data, marker_sha, marker_branch, at_sha,
             """設定檔壞掉那幾條 why 本身就是「無法驗證…」,不再外包「對不上」(code-loop r1 單reviewer R1:包了會變雙重否定)。"""
             return f"{qid} {why2}" if why2.startswith("無法驗證") else f"{qid} {prefix}:{why2}"
 
+        _spec = _stack_spec_by_id(qid)[1]
+        _fmt = _disp_evidence_fmt(_spec)
         if st == "satisfied":
-            _te = _disp_type_err(ent, "evidence")   # 讀側:治理帳重建的紀錄不信形狀(記帳與迴圈工具小修_計劃 第 4 節)
+            _te = _disp_type_err(ent, "evidence", fmt=_fmt)   # 讀側:治理帳重建的紀錄不信形狀(記帳與迴圈工具小修_計劃 第 4 節)
             if _te:
                 return f"{qid} {_te}"
+            _to = _disp_test_only_err(_spec, ent.get("evidence"))   # 讀側不信寫側(CSharp流程證據門檻_計劃 範圍 2)
+            if _to:
+                return f"{qid} {_to}"
             ok2, why2 = _ev(str(ent.get("evidence") or ""))
             if ok2:
                 _backing_warn(qid, ent)
             return None if ok2 else _ev_msg("證據對不上", why2)
         if st == "tension":
             # 形狀再驗一次(治理帳重建來的紀錄不信形狀;缺欄 → 該題無法驗證,不炸整份),再對樹驗每個 existing
-            shape = _dispositions_tension_shape(ent, check_evidence=False)
+            shape = _dispositions_tension_shape(ent, check_evidence=False, fmt=_fmt)
             if shape:
                 return f"{qid} tension 形狀不對:{shape[0]}"
+            _to = _disp_test_only_err(_spec, ent.get("evidence")) if ent.get("chosen") == "suggested" else None
+            if _to:
+                return f"{qid} {_to}"
             paths = []
             for item in ent["existing"]:
                 s = str(item)
@@ -97504,7 +98167,7 @@ def _cmd_codeloop_dispositions(repo_root, branch, head_sha, ts, disp_file):
             print(f"  - {e}", file=sys.stderr)
         if len(errs) > 10:
             print(f"  …另有 {len(errs) - 10} 處", file=sys.stderr)
-        print("  規則:status 只認小寫 satisfied/na/todo/tension;satisfied 附 evidence(path:line 或 test:<名>);na/todo 附理由(去空白標點後 CJK ≥10 字或總長 ≥25 字);todo 附 issue(Issues/<名>);"
+        print("  規則:status 只認小寫 satisfied/na/todo/tension;satisfied 附 evidence(path:line 或 test:<名>;帶 test_evidence_only 的題只收 test:);na/todo 附理由(去空白標點後 CJK ≥10 字或總長 ≥25 字);todo 附 issue(Issues/<名>);"
               f"tension 附 chosen(existing|suggested)、existing(既有寫法 path:line 清單,1–{_DISP_EXISTING_MAX} 項)、hazard、suggestion(同理由門檻,各 ≤{_DISP_TEXT_MAX} 字),選 suggested 再附 evidence", file=sys.stderr)
         return 2
     why_cf = _disp_carried_from_apply(repo_root, branch, data)
@@ -98529,7 +99192,7 @@ HELP_WHEN = {
     "choice-layer": "選擇點存活判讀(Projects/選擇點存活回指條款_計劃):--template 對帳上存活、還沒有有效判讀的行出判讀材料(條款、預期值表、分段正文、壞法前後、覆蓋分類,不含已記的層與處置),派全新代理只看材料判四層(規格沒寫/正文寫了條款沒收/條款寫了測試沒驗到/建議等價);<結果.json> --list <編號> 整份驗過(引句要逐字出自它標的條款或段)才存判讀檔到 governance/choice-layers/ 並記治理帳;--withdraw <檔>:<行> --reason 撤回。依據變了的判讀標待複核照樣顯示。不改擋不擋。",
     "choice-kill": "選擇點有沒有需求守著:還沒處置的改到的行,把挑到的壞法批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),判殺掉、存活或跑不出結果並逐筆記治理帳;存活要人處置(需求缺口 → situation-rule --point … [--parent S<n>] 寫成那條條款底下的子條款、測試太弱 → 補測試、不是需求 → lint-waive choice:)。平台設定 coverage: true 時先逐測試掛 JaCoCo 量基準,每個壞法只跑經過那一行的條款測試、沒有測試經過的行直接記存活並記覆蓋分類(--no-cov 關;--reach-only 只補存活行的覆蓋分類;--cov-audit N 每次抽 N 行沒有條款經過的行照跑全部守的測試,預設 2)。Android 平台(設定 compile_check,預設開)跑測試前先合批編譯這批壞法,編不過的換同一行下一個候選、候選用完的行印沒有可用壞法(不跑、不擋;--no-compile-check 關);C# 平台不支援合批編譯,編不過的壞法記成壞法編不過、要人處置。判完全部壞法之後預設對存活的運算子類壞法做感染觀測(另開一棵隔離樹看守的測試有沒有求值到那個運算式、原版與壞版有沒有算出不同的值,每個存活記一筆 infect 事件;--no-infect 關)。",
     "choice-points": "看這次改動的選擇點:改到的每一行用語法樹(ast-grep)找出換一種寫法照樣編得過、行為卻不同的地方,每行最多挑一個壞法(照 Google 差異式變異測試論文 4.1),列出挑到什麼與帳上狀態;唯讀。",
-    "situation-rule": "情境題答適用卻引不到規格、人在對話裡裁定之後:當場證明「把這段換成同一列另一種寫法,綁的測試會紅」,再把條款寫回計劃〈驗收條款〉、記治理帳;沒有終端要帶 --consent 使用者原話。選擇點存活(--point)只有需求缺口才寫回,寫成經過那一行的條款底下的子條款(--parent S<n> 指定、none 寫成最後一條;不帶時有唯一候選就自動帶,解不出唯一就擋下)。",
+    "situation-rule": "情境題答適用卻引不到規格、人在對話裡裁定之後:當場證明「把這段換成同一列另一種寫法,綁的測試會紅」,再把條款寫回計劃〈驗收條款〉、記治理帳;沒有終端要帶 --consent 使用者原話。選擇點存活(--point)只有需求缺口才寫回,寫成經過那一行的條款底下的子條款(--parent S<n> 指定、none 寫成最後一條;不帶時有唯一候選就自動帶,解不出唯一或沒有候選來源就擋下並列出候選)。",
     "sync-verified-by": "驗證紀錄建了但功能筆記沒反向登記,幫你補 verified_by(紀錄寫了 system_refs 就只看它列的)。預設 dry-run,--apply 才寫。",
     "search": "進場第一步:這件事圖譜有沒有記、在哪篇。0 命中先換同義詞;--code 連程式碼一起搜。",
     "decisions": "當初為什麼這樣決定、翻案了嗎。--superseded 全庫掃被推翻的。",
@@ -98585,7 +99248,7 @@ HELP_WHEN = {
     "test-layers": "改了這些檔,該跑哪一層測試(單元 / 整合 / UI)的提醒,不擋。",
     "lint-check": ".lumos/lint.json 與 .lumos/lint-project.json 宣告的 linter 寫得對嗎、真的跑得動嗎。--smoke 真跑(整專案命令不跑,用 lint-new --diff 驗)。",
     "lint-waive": "新增告警閘擋下來的那條是誤報?帶指紋和理由放行,會留痕被統計。--list 看放行過什麼。",
-    "deploy-verify": "對叢集做了部署、更新或擴縮之後,想知道它是不是真的在工作(不只是指令沒報錯)。唯讀。結束碼 0 通過、1 沒在工作、2 驗不了、3 還不能判。有宣告佇列的目標先 start、隔觀察秒數再 finish(分兩次呼叫)。",
+    "deploy-verify": "對叢集做了部署、更新或擴縮之後,想知道它是不是真的在工作(不只是指令沒報錯)。唯讀。結束碼 0 通過、1 沒在工作、2 驗不了、3 還不能判。有宣告佇列或觀測項(Application Insights、Prometheus)的目標先 start、隔觀察秒數再 finish(分兩次呼叫)。",
     "lint-new": "派審查員或記通過之前自己先跑新增告警那道(跟推送前同判):lumos lint-new --diff main..HEAD;rc1 擋、rc0 乾淨或刻意不查、rc3 沒檢查到(不算乾淨)。"
                 "--diff 會跑 .lumos/lint.json 的檔案命令與 .lumos/lint-project.json 的整專案命令;--json 多 uncovered(沒被報告涵蓋的檔)與 suppressed_new(這次新增、被程式內註記關掉的告警)兩欄。",
     "rule-check": "自寫規則每條都有會翻紅的樣本嗎。沒樣本的規則可能是死的。",
@@ -99333,7 +99996,8 @@ def main():
     p.add_argument("--diff", dest="sr_diff", help="算不出主線分岔點時用的範圍 <起點>..HEAD(找得到分岔點時照分岔點算,同 code-loop check)")
     p.add_argument("--point", dest="sr_point", help="改動選擇點的定位 <檔>:<行>(choice-kill 判存活的那一行;跟 --seg/--row/--file/--old/--new/--import 互斥,壞法與 import 由那一行算)")
     p.add_argument("--parent", dest="sr_parent", help="只跟 --point 用:新條款掛在哪一條底下當子條款,S<n>;none = 寫成〈驗收條款〉最後一條頂層條款。"
-                   "不帶時不再一律寫成最後一條:有唯一候選(Kotlin 照經過這一行的條款、C# 照計劃範圍)就寫成它的子條款,解不出唯一就擋下")
+                   "不帶時不再一律寫成最後一條:有唯一候選(Kotlin 照經過這一行的條款、C# 照計劃範圍)就寫成它的子條款;解不出唯一、沒有候選來源、"
+                   "或覆蓋回指是守的測試變動之前量的,都擋下並列出候選(照跟條款文字的相似度排,前 5 條印全文、其餘只列編號)")
     p.add_argument("--gap", dest="sr_gap", help="只跟 --point 用:人裁定這個存活是哪一種需求缺口,spec-missing(規格沒寫)或 body-only(計劃正文寫了、條款沒收);"
                    "人裁定之後才帶。"
                    "〈需求缺口〉選擇點存活(--point)只有「需求確實漏掉」才寫回成條款:帳上判讀是第 1 層(規格沒寫)或第 2 層(計劃正文寫了、條款沒收)時直接寫;"
@@ -99341,7 +100005,8 @@ def main():
                    "判讀跟人的裁定不同、或還沒判讀而人已經裁定這是需求缺口時,才帶 --gap spec-missing 或 --gap body-only——它代表人的裁定,不是補上就能過的開關;"
                    "AI 代跑帶它寫回的筆數會在 lumos gov --stats 單獨統計。"
                    "行為改變(2026-12):--point 不帶 --parent 時不再一律寫成最後一條:有唯一候選就寫成它的子條款,解不出唯一就擋下請人用 --parent S<n> 指定,"
-                   "要照舊寫成最後一條頂層條款帶 --parent none。")
+                   "要照舊寫成最後一條頂層條款帶 --parent none。沒有候選來源(Kotlin 帳上沒有這一行的覆蓋回指或沒有條款經過、C# 對不到範圍項)也擋下,"
+                   "列出這份計劃的頂層條款請人指定,不再安靜寫成最後一條(2026-12 第二次改)。")
 
     p = sub.add_parser("choice-kill", help="改動選擇點:還沒處置的行把挑到的壞法批次跑碰到的進行中計劃綁的測試,判殺掉、存活或跑不出結果,逐筆記治理帳")
     p.add_argument("--diff", dest="ck_diff", help="範圍 A..B(B 要是 HEAD;不給:跟推送前那一道同一套)")
@@ -99350,7 +100015,7 @@ def main():
                    help="只跑這幾行 <檔>:<行>(可給多次;不受「守的測試沒變不重跑」限制)")
     p.add_argument("--max-mutants", dest="ck_max_mutants", type=int, default=None,
                    help="這次最多跑幾個壞法(不給就是 30;預設寫成 None 是為了分得出有沒有明給,--reach-only 同給時要擋)")
-    p.add_argument("--max-seconds", dest="ck_max_seconds", type=float, default=_CHOICE_MAX_SECONDS, help="這次的總時限秒數(預設 1800)")
+    p.add_argument("--max-seconds", dest="ck_max_seconds", type=float, default=_CHOICE_MAX_SECONDS, help="這次的總時限秒數(預設 1800);逐測試覆蓋的基準量不完時,已量的留在續跑快取(24 小時內有效),再跑一次會接著量")
     p.add_argument("--no-merge", dest="ck_no_merge", action="store_true",
                    help="不跑合併快篩,每支測試各叫一次(現在的逐支流程);全域關閉設 LUMOS_SKIP_CHOICE_MERGE=1")
     p.add_argument("--no-cov", dest="ck_no_cov", action="store_true",
@@ -99754,7 +100419,7 @@ def main():
     p.add_argument("--smoke", dest="lc_smoke", action="store_true", help="真跑每條宣告命令、驗有無產出可解析 SARIF(抓 task 不存在/工具沒裝的空殼)")
     p.add_argument("--json", dest="lc_json", action="store_true", help="JSON 輸出")
 
-    p = sub.add_parser("deploy-verify", help="部署後驗收:看部署是不是真的在工作(部署完成、擴展規則、佇列有人接、有被處理);唯讀",
+    p = sub.add_parser("deploy-verify", help="部署後驗收:看部署是不是真的在工作(部署完成、擴展規則、佇列有人接、有被處理、觀測系統看得到請求);唯讀",
                        description="什麼時候用:" + HELP_WHEN["deploy-verify"])
     p.add_argument("dv_phase", nargs="?", choices=["start", "finish"], help="驗收的哪一段(放棄與記帳的用法不帶)")
     p.add_argument("--context", dest="dv_context", help="叢集代號(kubectl 的 context 名);驗收時必填")
