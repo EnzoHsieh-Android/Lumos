@@ -30146,7 +30146,11 @@ _KILL_WT_LIVE = {}    # 活著的隔離工作樹(路徑 → 建它的 repo;_isol
 _KILL_COMPILE_RE = re.compile(r"(?m)^e: (?:file://)?\S+\.kts?[:(]|Compilation error|Execution failed for task '[^']*:compile\w*Kotlin\w*'")
 
 
-def _kill_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_max=20, extra_env=None):
+_KILL_NOWATCH_FLAG = "-Dorg.gradle.vfs.watch=false"
+_KILL_NOWATCH_VARS = ("JAVA_OPTS", "GRADLE_OPTS")   # Gradle 啟動腳本依序把這兩個接進用戶端 JVM 參數;只改寫一個時另一個那道還在
+
+
+def _kill_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_max=20, extra_env=None, nowatch=True):
     """跑 run_cmd(shell,killpg 沿 lint 先例)。回 (rc, tail200, elapsed, timed_out)。
 
     keep_re 直接轉給 _kill_cap(keep_max 一併轉):輸出超過上限而要截斷時,符合這個樣式的行不得被砍掉
@@ -30158,7 +30162,11 @@ def _kill_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_ma
     停止旗標之後、登記之前時回呼收不到它,這裡當場收掉(代碼審 code-選擇點變異加速 r1 正確性 #2;用 pthread_sigmask 包 Popen 不可靠,
     Python 文件 signal 一節與 bpo-1975)。不給不影響。
     extra_env 給一個字典就蓋進子程序的環境(專案環境原本有同名變數時以它為準;選擇點的 C# 跑法最多帶六個變數,使用者已設的記憶體上限
-    由呼叫端先剔掉、不傳進來,Projects/CSharp選擇點回指_計劃 範圍 3);不給時環境與改動前相同。"""
+    由呼叫端先剔掉、不傳進來,Projects/CSharp選擇點回指_計劃 範圍 3);不給時環境與改動前相同。
+    nowatch 跟上面幾個選填參數方向相反:★預設為真、不傳就會改環境★——在 JAVA_OPTS 與 GRADLE_OPTS 各自後面接關 Gradle 檔案監看的屬性
+    (原值去掉空白後是空的就只放這一段;extra_env 給的同名值先取代原值、是 None 當成沒有)。監看偶爾沒察覺壞法那次的寫檔、沿用舊編譯,
+    該殺的壞法被判存活(Projects/殺傷力驗證Gradle沿用舊編譯_計劃)。只有跑沒改壞程式的四處(合約測試閘兩條、專案層程式檢查、冒煙探針)傳 False;
+    吃預設的呼叫端一律不寫這個參數,既有測試替身多半不收它。"""
     import subprocess
     import tempfile
     import time
@@ -30166,6 +30174,10 @@ def _kill_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_ma
     run_env = _choice_shard_scrub_env()
     if extra_env:
         run_env.update(extra_env)
+    if nowatch:
+        for k in _KILL_NOWATCH_VARS:
+            old = (run_env.get(k) or "").strip() and run_env[k]
+            run_env[k] = f"{old} {_KILL_NOWATCH_FLAG}" if old else _KILL_NOWATCH_FLAG
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as buf:
         def _popen():
             return subprocess.Popen(cmd, shell=True, cwd=str(cwd), start_new_session=True, env=run_env,
@@ -30350,12 +30362,33 @@ def _choice_run_row(choice_run, repo_root, pentry, cache):
     return row if cache[row["profile"]] else None
 
 
-def _cs_trx_run(cmd, cwd, timeout, keep_re, row, prefix, parent=None, started=None, read=True, read_nonzero=True, skip_env=()):
+def _kill_nowatch_problem(run_cmd):
+    """測試指令讓工具關不掉 Gradle 檔案監看 → 理由字串;關得掉、空的或不是字串 → None(空的由呼叫端既有檢查擋;非字串照舊往下跑)。
+    不切詞、不解析 shell,在原始字串上找(同 _choice_cs_cmd_problem,引號裡、註解裡出現也算;在字面看得到的寫法上判錯只多擋),不分大小寫:
+    ①整詞 --watch-fs ②org.gradle.vfs.watch 接 = 或 :,值不是 false(屬性名只套後界:-Dorg… 的 org 前面緊接 D;值跳過一個引號(引號前可帶一個反斜線:sh -c "…" 裡的跳脫寫法)、取英數底線連字號)
+    ③JAVA_OPTS 與 GRADLE_OPTS 兩個整詞都出現(兩道都可能被改寫)。命令列壓過環境變數(Projects/殺傷力驗證Gradle沿用舊編譯_計劃 依據來源)。"""
+    if not isinstance(run_cmd, str) or not run_cmd.strip():
+        return None
+    L, R = _CHOICE_CS_OPT_L, _CHOICE_CS_OPT_R
+    m = re.search(L + "--watch-fs" + R, run_cmd, re.I)
+    if m:
+        what = f"帶了 {m.group(0)}"
+    else:
+        what = next((f"把 org.gradle.vfs.watch 設成「{mm.group(1)}」" for mm in re.finditer(r"org\.gradle\.vfs\.watch[=:]\\?[\"']?([A-Za-z0-9_-]*)", run_cmd, re.I)
+                     if mm.group(1).lower() != "false"), None)
+        if what is None and all(re.search(L + v + R, run_cmd) for v in _KILL_NOWATCH_VARS):
+            what = "同時寫到 JAVA_OPTS 與 GRADLE_OPTS"
+    if what is None:
+        return None
+    return f"測試指令{what},工具關不掉 Gradle 檔案監看,壞法可能沿用舊編譯;拿掉它再跑"
+
+
+def _cs_trx_run(cmd, cwd, timeout, keep_re, row, prefix, parent=None, started=None, read=True, read_nonzero=True, skip_env=(), nowatch=True):
     """C# 跑一次(選擇點那批的 _ChoiceCsRun.run 與合約測試閘的 _run_bound_tests 共用,兩邊的差異全部是參數)
     → (rc, 輸出, 耗時, 逾時, 結果或 None)。新建一個這一次專用的結果夾(前綴 prefix;parent 給了而且存在就建在它底下,否則系統暫存區),
     環境變數照語言表那一列(row)的 run_env:值是 None 的那個填成結果夾;_CHOICE_RUN_ENV_USER_FIRST 列的那幾個,使用者環境已經有設就不帶。
     skip_env 列的名字不帶(合約測試閘傳記憶體上限那一個:那個上限是替選擇點跑壞法設的,見 _BOUND_CS_SKIP_ENV)。
-    started(同時跑時登記子程序的 _BtProcs)是 None 時不傳給 _kill_run。讀結果檔:read 為假不讀(讀取配套不在);逾時一律不讀;
+    started(同時跑時登記子程序的 _BtProcs)是 None 時不傳給 _kill_run;nowatch 同理,只有為假(合約測試閘)時才轉傳,為真時讓 _kill_run 用預設。讀結果檔:read 為假不讀(讀取配套不在);逾時一律不讀;
     read_nonzero 為假時離開碼非 0 也不讀。結果夾在 finally 刪(刪不掉不丟例外、不蓋掉已算好的結果;留下的由呼叫端照前綴清)。"""
     import shutil
     import tempfile
@@ -30365,6 +30398,8 @@ def _cs_trx_run(cmd, cwd, timeout, keep_re, row, prefix, parent=None, started=No
                if k not in skip_env
                and not any(os.environ.get(n, "").strip() for n in _CHOICE_RUN_ENV_USER_FIRST.get(k, ()))}   # 值是空白不算設了(.NET 當成沒設,代碼審 code-CSharp型錄與業務選擇點 r1 c1)
         kw = {} if started is None else {"started": started}
+        if not nowatch:
+            kw["nowatch"] = False
         rc, tail, el, to = _kill_run(cmd, cwd, timeout, keep_re=keep_re, extra_env=env, **kw)
         res = _choice_trx_read(d) if read and not to and (read_nonzero or rc == 0) else None
         return rc, tail, el, to, res
@@ -30837,6 +30872,10 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
             print(f"擋下:平台 '{plat}' 沒設定「怎麼跑測試」的指令,殺手測試跑不起來"
                   f"(多平台設在 platforms.{plat}.run_cmd;單平台設在 test.run_cmd)", file=sys.stderr)
             return 2
+        nw_why = _kill_nowatch_problem(run_cmd)
+        if nw_why:
+            _kill_err_all(results, plist, plat, nw_why)
+            continue
         proot = Path(pentry["root"])
         commit = ""
         ghead = ""   # 完整 sha 一次取得、再拿它建沙盒:先取短碼再另外建沙盒,中間有人提交就對不上
@@ -51277,7 +51316,7 @@ def _lint_project_run_one(job, tree, rdir, side, old2now, out, budget_end):
     lumos = shlex.quote(sys.executable) + " " + shlex.quote(str(Path(__file__).resolve()))
     cmd = job["cmd"].replace(_LINT_PROJECT_DIR_TOKEN, shlex.quote(rdir)).replace(_LINT_PROJECT_LUMOS_TOKEN, lumos)
     try:
-        _rc, tail, _elapsed, timed_out = _kill_run("( " + cmd + " ) </dev/null", tree, max(1, int(budget_end - time.monotonic())))
+        _rc, tail, _elapsed, timed_out = _kill_run("( " + cmd + " ) </dev/null", tree, max(1, int(budget_end - time.monotonic())), nowatch=False)
     except OSError as e:
         _lint_project_fail(job, out, "env", f"{which}那一版開不了程序({e.__class__.__name__})")
         return None
@@ -85971,7 +86010,7 @@ def _bound_tests_filter_probe(root, run_cmd, timeout=600):
     probe_cmd = _run_cmd_expand(run_cmd, _FILTER_PROBE_NAME)
     print("  (為了確認你的測試指令分不分得出「測試不存在」,現在多跑它一次、餵一個假的測試名;"
           "結果會快取,不是每次推送都跑)", file=sys.stderr)
-    rc, tail, secs, to = _kill_run(probe_cmd, str(root), timeout)
+    rc, _tail, secs, to = _kill_run(probe_cmd, str(root), timeout, nowatch=False)
     if to:
         ok, why = True, f"冒煙測試超時({int(secs)}s),不因此判它不可信"
     elif rc == 0:
@@ -86228,8 +86267,8 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
         limit = timeout if timeout else 10 ** 6
         if row is not None:
             return key, _cs_trx_run(key[1], key[0], limit, keep, row, _BOUND_CS_RESULT_PREFIX, None,
-                                    started=procs, read=reader_ok, read_nonzero=noresult is not None, skip_env=_BOUND_CS_SKIP_ENV)
-        return key, (*_kill_run(key[1], key[0], limit, keep_re=keep, started=procs), None)
+                                    started=procs, read=reader_ok, read_nonzero=noresult is not None, skip_env=_BOUND_CS_SKIP_ENV, nowatch=False)
+        return key, (*_kill_run(key[1], key[0], limit, keep_re=keep, started=procs, nowatch=False), None)
 
     seen, workers = {}, _bound_tests_parallel(repo_root)
     if workers > 1 and len(jobs) > 1:
