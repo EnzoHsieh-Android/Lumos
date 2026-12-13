@@ -89,7 +89,7 @@ REVISIT:2027-02-28 數兩題在接入專案的觸發與表態分布(satisfied、
      - 轉接介面是同步的;專案的帳本是非同步(`async`)時,轉接實作在裡面等結果(`.GetAwaiter().GetResult()`),只限測試用。附一段轉接實作的最小範例(把自己的帳本服務包成 `ILedgerUnderTest`)。
      - 每條 2000 次、轉接層打到記憶體裡的實作時一條約一秒內;打到真資料庫會慢很多,這時把 `Iter` 調小並寫進 reason。
      - 產生器的假設:金額小數兩位、不為 0;每筆交易各腿帳戶不同;帳戶是 A–D 四個字串;沖正只對已入帳的交易、每筆最多沖一次。
-   - **程式碼三段**,各一個圍欄:①測試專案要加的套件(```xml)②`UnderTest.cs`:兩個工廠、`ReversalId`、`Tolerance`(```csharp,標明「專案改這裡」)③`ReconProperties.cs`:轉接介面、產生器、差異分類規則、八條性質(```csharp)。③原則上原樣貼;只有專案的差異分類優先序跟範本不同(範本是金額不符優先於狀態不符)時改 `ExpectedKind` 那一處。
+   - **程式碼三段**,各一個圍欄:①測試專案要加的套件(```xml)②`UnderTest.cs`:兩個工廠、`ReversalId`、`Tolerance`(```csharp,標明「專案改這裡」)③`ReconProperties.cs`:轉接介面、產生器、差異分類規則、八條性質(```csharp)。③原樣貼;唯一的例外是專案的差異分類優先序跟範本不同(範本是金額不符優先於狀態不符),這時改 `ExpectedKind` 那一處。
    - **怎麼證明它有用**:專案貼好之後,把自己帳本的去重拿掉跑一次,L04 要紅;沖正改成直接改原分錄跑一次,L03 要紅——兩個都紅才算接好(比照 T2〈再收一種:破壞測試證據〉的精神,但這份不接資安證據閘、不留報告檔)。
    - 斷言只用 `Assert.Equal`、`Assert.Empty`、`Assert.Contains` 這類一定印出兩邊值的寫法,不用 `Assert.True`、`Assert.False`、`Assert.All`(前兩個紅了只印 false;`Assert.All` 包著 `Assert.True` 也一樣)。跟 T2 同一套;T1 用 `Assert.True` 加訊息參數是另一套,這份不改 T1。
 3. **範本真的跑**:測試總檔加一支 `t_cs_recon_template_dotnet`,設了 `LUMOS_RECON_DOTNET=1` 才實跑:
