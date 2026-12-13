@@ -83,7 +83,7 @@ summary: |-
 
 ## 5. 補效能題組
 
-- 題數參考（2026-12-13 照 `_STACK_QUESTION_SPECS` 實數）：kt=10、cs=9、vue=5、react=7、sql=4、swift=6、node=5、py=5、java=7、dart=6、infra=6(不含各棧都有的外部回應碼題;cs 含流程證據四題;現行數字以 `_STACK_QUESTION_SPECS` 為準)。
+- 題數參考（2026-12-13 照 `_STACK_QUESTION_SPECS` 實數）：kt=10、cs=11、vue=5、react=7、sql=4、swift=6、node=5、py=5、java=7、dart=6、infra=6(不含各棧都有的外部回應碼題;cs 含流程證據四題與對帳兩題;現行數字以 `_STACK_QUESTION_SPECS` 為準)。
 - id 格式只准 `^[a-z]+-[a-z0-9]+$`（單一連字號）。
 - 觸發字＝**範式詞＋反面詞**：範式詞是那塊地的詞彙，反面詞是同一個顧慮用舊法寫會出現的字。只收範式詞的話，「用爛方法寫同一件事」不會亮題，而那正是最需要被問的時候。
 - 要看字串內容的條目分開放（整題看字串會讓日誌訊息變成假命中）。
