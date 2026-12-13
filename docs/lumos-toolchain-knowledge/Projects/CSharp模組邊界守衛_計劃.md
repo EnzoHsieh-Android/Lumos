@@ -85,7 +85,7 @@ RETIRE-IF: 2027-06-30 人裁時,Enzo 手上的 C# 專案沒有任何一個用 `-
 3. **測試**(`scripts/test_lumos.py`):
    - 新測試 `t_arch_template_csharp_context_rejects`(S1)、`t_arch_template_csharp_context_output`(S2、S3)、`t_arch_template_csharp_context_shapes`(S8)。
    - 測試輔助 `_arch_tpl_call`、`_arch_tpl_cs_call` 加 `contexts` 參數;夾具情境的模組清單放在每列開關改動那個 dict 的 `"contexts"` 鍵,由 `_arch_tpl_cs_fixture_install` 取出後轉交 `contexts`,情境表維持八欄、既有各列不動。
-   - `t_arch_template_csharp_rule_shapes` 的 S37 寬鬆次數表補 M01、M02;`_ARCH_TPL_CS_CONVENTIONS` 補 M00(有 `--context` 時)。
+   - `t_arch_template_csharp_rule_shapes` 每組開關另跑一次「宣告兩個模組」,S37 寬鬆次數表補 M01、M02;M00 另記在測試檔的 `_ARCH_TPL_CS_MODULE_CONVENTION`,有 `--context` 的測試把它併進 `_ARCH_TPL_CS_CONVENTIONS` 的慣例集合(既有慣例表也被不給 `--context` 的組合測試整組比對,直接補進去會讓沒給模組時也要求 M00)。
    - 夾具情境(預設只驗步驟套得上與產生器產得出來;設 `LUMOS_ARCH_DOTNET` 時 dotnet 實跑,紅的規則與過數照預期值表):
      - 宣告 Orders、Payments、照夾具原樣 → 只紅 M01,訊息點名 `Shop.Domain.Payments.Payment` 與 `Shop.Application.Payments.PayOrderHandler`。
      - 宣告 Catalog、Orders,另寫 `Shop.Application.Orders.Contracts.IOrderLookup` 與只用它的 `Shop.Application.Catalog.ListCatalog` → 全綠(Payments 沒宣告,不受管)。
