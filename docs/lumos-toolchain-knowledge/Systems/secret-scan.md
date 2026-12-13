@@ -51,6 +51,8 @@ summary: |-
   PITFALL:秘密掃描向 git 問路徑(淺層邊界檔、git 目錄)後用 strip 去尾,目錄名結尾的換行或空白會被一起吃掉,推送前被主線的取路徑守衛擋下 [出處:2026-12-11 推送被擋] [根因:寫的時候主線還沒有這條守衛,接主線後沒重跑它] [修法:一律走只去一個換行的 _git_line] [test:t_git_toplevel_keeps_dir_name_trailing_newline]
   PITFALL:CI 沒裝 gitleaks 時要真工具的測試全算跳過、CI 規定跳過零支所以整批紅 [出處:2026-12-11 PR 299 首次 CI] [根因:只在裝了工具的本機驗過] [修法:ci.yml 兩個工作各加一步裝釘版本的 gitleaks] [防回歸:t_ci_yml_release_downloads_authenticated]
   PITFALL:測試用 git remote add 建互為前綴的兩個遠端,新版 git 直接拒絕、前置狀態沒建起來 [出處:2026-12-11 PR 299 首次 CI] [根因:git 2.56.1 的 remote add 擋 superset/subset 名稱,本機 2.39 不擋] [修法:測試改用 git config 直接寫遠端設定] [test:t_secret_scan_remote_name_with_slash]
+verified_by:
+  - "[[Verification/秘密掃描卷證重現_實作後重跑]]"
 ---
 # secret-scan
 
