@@ -121930,16 +121930,12 @@ def _arch_tpl_cs_fixture_install(m, d, sw):
 def _arch_tpl_cs_dotnet_test(d, extra=(), proj=None, env_extra=None):
     """在臨時專案跑 C# 測試專案 → (rc, 過數或 None, 紅的編號集合, 完整輸出)。跑不起來(逾時、找不到 dotnet)回 (None, None, set(), 原因)。
     proj 預設是架構範本的測試專案檔;env_extra 加進子程序環境(預設不加,架構那支的環境不變);紅的編號取測試名最後一段的 `_` 之前。"""
-    import os
     import re
     import shutil
     exe = shutil.which("dotnet")
     if not exe:
         return None, None, set(), "找不到 dotnet"
-    env = dict(os.environ, MSBUILDDISABLENODEREUSE="1", DOTNET_CLI_USE_MSBUILD_SERVER="0", DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
-    for k in ("FORCE_COLOR", "CLICOLOR_FORCE"):
-        env.pop(k, None)
-    env.update(env_extra or {})
+    env = _cs_dotnet_env(env_extra)
     try:
         r = subprocess.run([exe, "test", proj or (_ARCH_TPL_CS_T + "Shop.Architecture.Tests.csproj"), "-p:UseSharedCompilation=false", "--nologo", *extra],
                            cwd=str(d), env=env, capture_output=True, text=True, timeout=600, check=False)
@@ -121951,24 +121947,34 @@ def _arch_tpl_cs_dotnet_test(d, extra=(), proj=None, env_extra=None):
     return r.returncode, (int(mm.group(2)) if mm else None), red, out
 
 
-def _cs_restore_build(d, proj, env_extra=None):
-    """還原再建置一個 C# 測試專案 → ("成功"|"還原失敗"|"編譯失敗", 輸出)。找不到 dotnet 或逾時算那一步失敗(Projects/CSharp對帳不變量範本_計劃 範圍 3)。"""
+def _cs_dotnet_env(env_extra=None):
+    """跑 dotnet 子程序的環境:關掉建置伺服器與節點重用、遙測與標語,拿掉強制色彩,再加 env_extra。"""
     import os
-    import shutil
-    exe = shutil.which("dotnet")
-    if not exe:
-        return "還原失敗", "找不到 dotnet"
     env = dict(os.environ, MSBUILDDISABLENODEREUSE="1", DOTNET_CLI_USE_MSBUILD_SERVER="0", DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
     for k in ("FORCE_COLOR", "CLICOLOR_FORCE"):
         env.pop(k, None)
     env.update(env_extra or {})
+    return env
+
+
+_CS_RESTORE_HINT = "(還原失敗多半是離線或 NuGet 連不上,不一定是範本錯)"
+
+
+def _cs_restore_build(d, proj, env_extra=None):
+    """還原再建置一個 C# 測試專案 → ("成功"|"還原失敗"|"編譯失敗", 輸出)。找不到 dotnet 或逾時算那一步失敗;還原失敗的輸出開頭帶提示(Projects/CSharp對帳不變量範本_計劃 範圍 3)。"""
+    import shutil
+    exe = shutil.which("dotnet")
+    if not exe:
+        return "還原失敗", "找不到 dotnet"
+    env = _cs_dotnet_env(env_extra)
     for step, cmd in (("還原失敗", [exe, "restore", proj]), ("編譯失敗", [exe, "build", proj, "--no-restore", "-p:UseSharedCompilation=false", "--nologo"])):
+        hint = _CS_RESTORE_HINT + "\n" if step == "還原失敗" else ""
         try:
             r = subprocess.run(cmd, cwd=str(d), env=env, capture_output=True, text=True, timeout=600, check=False)
         except (OSError, subprocess.TimeoutExpired) as e:
-            return step, f"{cmd[1]} 跑不完:{type(e).__name__}"
+            return step, f"{hint}{cmd[1]} 跑不完:{type(e).__name__}"
         if r.returncode != 0:
-            return step, r.stdout + "\n" + r.stderr
+            return step, hint + r.stdout + "\n" + r.stderr
     return "成功", ""
 
 
@@ -122078,12 +122084,8 @@ _T4_PROPS = ("L00_送出的每筆交易都照原樣進帳", "L01_每筆交易借
 
 
 def _t4_section(tpl):
-    """範本檔 → T4 那一節的內文(到下一個 ## 標題或檔尾);沒有回 None。"""
-    i = tpl.find("\n## T4 帳本與對帳的性質測試\n")
-    if i < 0:
-        return None
-    j = tpl.find("\n## ", i + 1)
-    return tpl[i + 1:] if j < 0 else tpl[i + 1:j]
+    """範本檔 → T4 那一節的內文(到下一個同級標題或檔尾,圍欄裡的行不當標題);沒有回 None。"""
+    return _cssec_md_section(tpl, "## T4 帳本與對帳的性質測試")
 
 
 def _t4_shape_problems(sec):
@@ -122150,10 +122152,43 @@ def t_csharp_t4_recon_shape():
         "一處拿掉 threads: 1": (sec.replace(", threads: 1)", ")", 1), "threads: 1"),
         "CsCheck 換版本": (sec.replace('Version="4.9.1"', 'Version="5.0.2"'), "4.9.1"),
         "第二段拿掉容差": (sec.replace("public static readonly decimal Tolerance = 0m;", ""), "Tolerance"),
+        "第二段拿掉 ReversalId": (sec.replace("ReversalId", "OtherId"), "ReversalId"),
+        "第二段拿掉轉接範例註解": (sec.replace("// public sealed class MyLedgerAdapter", "// public sealed class X"), "MyLedgerAdapter"),
+        "用 Assert.False": (sec.replace("Assert.Equal(0m, g.Sum(e => e.Amount));", "Assert.False(g.Sum(e => e.Amount) != 0m);", 1), "Assert.False"),
+        "用 Assert.All": (sec.replace("Assert.Equal(0m, g.Sum(e => e.Amount));", "Assert.All(g, e => Assert.Equal(0m, e.Amount));", 1), "Assert.All"),
+        "多一個 Sample 呼叫": (sec.replace("#nullable enable\n", "#nullable enable\n// x.Sample(\n", 1), "Sample 9"),
     }
     for name, (s2, want) in bad.items():
+        check(f"★改壞★ {name} → 點名", s2 != sec, "改壞沒套上")
         g = _t4_shape_problems(s2)
         check(f"★改壞★ {name} → 點名", any(want in p for p in g), str(g)[:300])
+    # 代碼審 r1 架構席:程式碼框裡以 ## 開頭的行不是標題,切節不能在那裡截斷
+    tpl2 = tpl.replace("#nullable enable\n", "#nullable enable\n## 圍欄裡的井號行\n", 1)
+    check("S3 框內 ## 行不截斷 T4 一節", tpl2 != tpl and _t4_shape_problems(_t4_section(tpl2)) == [],
+          str(_t4_shape_problems(_t4_section(tpl2)))[:300])
+
+
+def t_cs_restore_build_hint():
+    """[CSharp對帳不變量範本 範圍 3]還原那步失敗時,輸出要帶「多半是離線或 NuGet 連不上」的提示;編譯失敗不帶。用假的 dotnet 指令模擬。
+    翻紅:拿掉還原失敗的提示 → 第一條紅;提示改成不分步驟都加 → 第二條紅。"""
+    import os
+    import stat
+    print("t_cs_restore_build_hint")
+    with tempfile.TemporaryDirectory() as d:
+        b = Path(d) / "bin"
+        b.mkdir()
+        for fail_on, want_st, want_hint in (("restore", "還原失敗", True), ("build", "編譯失敗", False)):
+            exe = b / "dotnet"
+            exe.write_text(f'#!/bin/sh\n[ "$1" = "{fail_on}" ] && {{ echo boom; exit 1; }}\nexit 0\n', encoding="utf-8")
+            exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+            old = os.environ.get("PATH", "")
+            os.environ["PATH"] = str(b) + os.pathsep + old
+            try:
+                st, out = _cs_restore_build(d, "x.csproj")
+            finally:
+                os.environ["PATH"] = old
+            check(f"{fail_on} 失敗 → {want_st}", st == want_st, st)
+            check(f"{fail_on} 失敗 → {'帶' if want_hint else '不帶'} NuGet 提示", ("NuGet 連不上" in out) == want_hint, out[:200])
 
 
 def t_csharp_t4_recon_dotnet():
