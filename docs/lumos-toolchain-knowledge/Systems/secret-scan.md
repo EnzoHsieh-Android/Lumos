@@ -56,6 +56,8 @@ summary: |-
   WHY:--json 多帶 unseen 只放筆數(utf16、nul、unread、merges、waived),是人讀模式「看不到」那幾行提醒的同一份資料 [出處:代碼審 code-秘密掃描JSON與證據包修補 r1 S1、C1、G2、S2] [因:JSON 原本只剩狀態,UTF-16 檔裡的金鑰真 gitleaks 看不到也報 scanned、零命中,證據包記成乾淨;已放行的命中連筆數都沒有] [不選:列出看不到的檔名(證據包會提交進卷證);把有看不到的改報成別的狀態(狀態是工具有沒有跑,看不到是另一件事)] [test:t_secret_scan_json_unseen]
   WHY:--json 另帶 waived_hits:放行檔蓋掉的命中,形狀同 hits 五欄(每個指紋一筆,不帶原文),unseen.waived 就是它的筆數;放行與還沒放行的用同一支分組(_ss_group 的 waived 參數) [出處:代碼審 code-秘密掃描JSON與證據包修補 r2 S1] [因:證據包只拿到筆數,審查席看不到放行的是哪一筆] [不選:放行的混進 hits 加旗標(hits 是要擋的,消費端會當成要逐條回答);另寫一支放行計數(兩份算法會漂)] [test:t_secret_scan_json_unseen] [test:t_evidence_pack_secret_waived_listed]
   PITFALL:測試斷言「工具程序已被收掉」在機器忙時偶發紅,程序其實已死 [出處:2026-12-13 證據包修補合主線後跑證據包子集] [根因:測試自己開的子程序在 Popen 物件被丟掉之後才被殺,沒人回收成了殭屍,kill(pid, 0) 照樣成功] [修法:判斷消失的輔助函式每輪先 waitpid(WNOHANG) 收自己的殭屍] [test:t_ss_pid_gone_reaps_zombie]
+verified_by:
+  - "[[Verification/秘密掃描卷證重現_實作後重跑]]"
 ---
 # secret-scan
 

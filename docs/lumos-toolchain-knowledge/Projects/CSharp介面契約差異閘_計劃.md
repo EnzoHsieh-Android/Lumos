@@ -1,11 +1,11 @@
 ---
 type: project
-status: todo
+status: done
 created: 2026-12-11
 updated: 2026-12-11
 tags:
   - type/project
-  - status/todo
+  - status/done
   - scope/guards-gates
 lands_in:
   - Systems/contract-diff

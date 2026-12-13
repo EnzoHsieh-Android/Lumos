@@ -1,11 +1,11 @@
 ---
 type: project
-status: todo
+status: done
 created: 2026-12-13
 updated: 2026-12-13
 tags:
   - type/project
-  - status/todo
+  - status/done
   - scope/guards-gates
 lands_in:
   - Systems/棧別提問表態閘
@@ -130,7 +130,7 @@ RETIRE-IF: 上線後八週內四題在所有接入專案合計零觸發,或答 n
 
 REVISIT:2027-02-28 數四題在接入專案的觸發與表態分布(satisfied、na、todo 各幾筆,以分支 × 題去重),照 RETIRE-IF 判
 
-REVISIT:[when-status:Projects/CSharp流程證據門檻_計劃=done][by:2027-01-31] 照範圍 3 清單逐處打開確認文件句子都同步了(grep 至少用「path:line」與「test:」兩詞分開搜、「不出題」「不接閘」「cs=」,同一句在程式與文件有好幾種寫法);漏了就補,同類漏第二次就另開文件題數的機械守衛
+REVISIT:[when-status:Projects/CSharp流程證據門檻_計劃=done][by:2027-01-31] 照範圍 3 清單逐處打開確認文件句子都同步了(grep 至少用「path:line」與「test:」兩詞分開搜、「不出題」「不接閘」「cs=」,同一句在程式與文件有好幾種寫法);漏了就補,同類漏第二次就另開文件題數的機械守衛 [closed:2026-12-13 改完成前照清單逐處搜過,只有表態閘那篇合約候選行漏了例外,已補上]
 
 ## 舊否決比對
 
