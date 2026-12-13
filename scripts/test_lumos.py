@@ -192821,14 +192821,28 @@ def _ss_rand(n, alphabet=None):
     return "".join(secrets.choice(alphabet or (string.ascii_letters + string.digits)) for _ in range(n))
 
 
+def _ss_real_key(n, rel, shape, rule="generic-api-key"):
+    """挑一個真 gitleaks 在這個形狀下報得出 rule 的隨機值。隨機 24 字的值約每 50 個有 1 個被工具自己的過濾吃掉
+    (全是字母、或碰巧含常見英文字),直接用會讓測試偶發紅(2026-12-13 主線 CI 實例:S128 的值整支看 0 筆)。
+    最多抽 8 次;都抽不到就回最後一個,讓測試的前置斷言照實紅,不靜默跳過。"""
+    v = ""
+    for _ in range(8):
+        v = _ss_rand(n)
+        if any(h[0] == rule for h in _ss_real_dir_hits({rel: shape(v)})):
+            return v
+    return v
+
+
 def t_secret_scan_multiline_real_generic_key():
     """[S120] 真 gitleaks:遠端已有 `api_key:` 換行接一個假值的設定檔,新提交只把值那一行換成一串高熵字串 → 補掃報 generic-api-key(第 2 到 3 行)、擋。
     預期值表 S120。應抓到的錯:補掃外層只收含 PEM 開頭字樣的檔(第 2 輪加的字面預篩),工具內建的非私鑰跨行規則被整支篩掉、畫面說乾淨
     (代碼審 r3 g1、r1)。"""
     if not _ss_real():
         raise _SrcOnly(_SS_NO_REAL)
-    val = _ss_rand(32)
-    after = f"service:\n  api_key:\n    {val}\n"
+    def shape(v):
+        return f"service:\n  api_key:\n    {v}\n"
+    val = _ss_real_key(32, "app.yml", shape)
+    after = shape(val)
     whole, alone = _ss_real_dir_hits({"app.yml": after}), _ss_real_dir_hits({"only.txt": f"    {val}\n"})
     check("★前置★ S120 整支檔看:工具報 generic-api-key 第 2 到 3 行(跨行);只看新增的那一行:0 筆", ("generic-api-key", 2, 3) in whole and alone == [],
           f"{whole} {alone}")
@@ -193119,8 +193133,10 @@ def t_secret_scan_multiline_delete_only_real():
     應抓到的錯:只刪不增的區塊整個不算碰到,刪掉鍵與值中間一行湊成的跨行秘密畫面說乾淨、真推上遠端(代碼審 r4 q1)。"""
     if not _ss_real():
         raise _SrcOnly(_SS_NO_REAL)
-    val = _ss_rand(24)
-    joined = f'api_token =\n"{val}"\n'
+    def shape(v):
+        return f'api_token =\n"{v}"\n'
+    val = _ss_real_key(24, "conf.py", shape)
+    joined = shape(val)
     whole, split = _ss_real_dir_hits({"conf.py": joined}), _ss_real_dir_hits({"conf.py": f'api_token =\n# fill in below\n"{val}"\n'})
     check("★前置★ S128 鍵與值相鄰時工具報 generic-api-key 第 1 到 2 行;中間夾一行註解時 0 筆", ("generic-api-key", 1, 2) in whole and split == [],
           f"{whole} {split}")
