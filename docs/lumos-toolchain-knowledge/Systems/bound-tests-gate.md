@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-08-22
-updated: 2026-12-13
+updated: 2026-12-15
 about_code_stamp: batch-2026-08-23/2026-08-23/5461ed371d06
 self_audit: sonnet/2026-08-30
 responsibility: 負責推送前與 CI 跑哪些測試:合約測試閘(綁了 [test:] 的測試當場跑)、推送前掛鉤的閘順序與一次列出全部擋下原因、CI 的範圍判定與測試要的外部工具安裝;不負責各道閘自己的判定(歸各閘的家)
@@ -82,6 +82,7 @@ summary: |-
   WHY:推送前掃秘密(lumos secret-scan)排在逐 ref 迴圈裡 Room 守衛之後、回頭重讀之前,分支與 tag 同一個呼叫;離開碼 1 記一筆擋下、128 以上整支停下、其他非零(3 是工具沒裝)講一句沒檢查後放行;這台機器的 lumos 沒有這支指令時不叫,被推那一版的設定有這道閘的鍵才提醒一句 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 2] [因:接在分支與 tag 分岔之後才能兩條路共用;對映照 Room 守衛那一套,沒裝工具的機器才推得出去] [不選:塞進代碼審檢查當第七道(推 tag 那條路任何非 0 都擋)] [test:t_prepush_secret_scan_rc_mapping] [test:t_prepush_secret_scan_old_lumos] [test:t_prepush_secret_scan_shares_state]
   WHY:推送前比介面契約(lumos contract-diff)排在逐 ref 迴圈裡秘密掃描之後、回頭重讀之前,分支與 tag 同一個呼叫、離開碼對映照秘密掃描那一段;CI 為了真工具的測試在 prep 與 shards 各裝一步釘版本的 oasdiff,線上檢查不跑這道閘 [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 6、9] [因:照抄秘密掃描那一段最少新東西;真工具的測試沒裝會記成跳過,全套的跳過數上限是 0,CI 不裝就紅] [不選:塞進代碼審檢查;CI 也跑這道閘(使用者對目標公司的 CI 沒有權限,計劃要人裁第 13 項)] [test:t_prepush_contract_diff_mapping] [test:t_contract_diff_ci_and_hook_wiring]
   WHY:合約測試閘、專案層程式檢查、冒煙探針呼叫 _kill_run 時傳 nowatch=False,不關 Gradle 檔案監看 [出處:[[Projects/殺傷力驗證Gradle沿用舊編譯_計劃]]] [因:這幾處跑的是沒改壞的程式,監看沿用舊編譯不會讓結果誤判;關了只讓平常的增量建置變慢] [不選:全部一律關——改到跟殺傷力驗證無關的閘的速度與行為] [test:t_kill_nowatch_only_kill_sites]
+  PITFALL:改到的檔明明有筆記寫到、只是那篇沒帶合約,合約測試閘卻講「沒有任何節點引用」;2026-12-15 起拆成兩種:有正文直接寫到或確認過的家、但沒合約的是 no-contract,真的沒有引用才是 no-pins(事故與間接節點不算引用) [出處:[[Issues/波及計算不讀開頭欄位登記的檔而新開的家節點看不到]]] [根因:_bound_tests_for_diff 只看有沒有帶合約的必推項,沒合約跟沒引用落到同一個狀態] [test:t_bound_tests_no_contract_vs_no_pins]
 verified_by:
   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"

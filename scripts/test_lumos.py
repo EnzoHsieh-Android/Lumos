@@ -73104,7 +73104,8 @@ def t_bound_tests_explains_no_pins():
     而且訊息帶既有關鍵字(否則會被 pre-push 對 code-loop check 輸出的 grep 過濾器吞掉)。
     翻紅釘:把 _BOUND_ZERO_REASONS 那段印出拿掉 → ②翻紅。"""
     m = _load_lumos_inproc()
-    check("①四種零覆蓋來源各有一句人話", set(m._BOUND_ZERO_REASONS) == {"no-vault", "no-pins", "no-bound", "diff-unavailable"}, str(list(m._BOUND_ZERO_REASONS)))
+    check("①五種零覆蓋來源各有一句人話", set(m._BOUND_ZERO_REASONS) == {"no-vault", "no-pins", "no-contract", "no-bound", "diff-unavailable"},
+          str(list(m._BOUND_ZERO_REASONS)))
     for k, v in m._BOUND_ZERO_REASONS.items():
         check(f"①{k} 的說明不是代號、講得出後果或下一步", len(v) > 15 and k not in v, v)
     with tempfile.TemporaryDirectory() as d:
@@ -73119,6 +73120,52 @@ def t_bound_tests_explains_no_pins():
         check("②沒有知識庫時真的印出來(不再回 0 不印字)",
               "受波及合約測試" in out and "找不到知識庫" in out, (out[-200:] or "(空)"))
         check("②訊息帶 pre-push 過濾器認得的關鍵字", "提醒" in out or "受波及合約測試" in out, (out[-160:] or "(空)"))
+
+
+def t_bound_tests_no_contract_vs_no_pins():
+    """[Issues/波及計算不讀開頭欄位登記的檔而新開的家節點看不到] 「沒有節點引用」跟「有節點引用、但那些節點沒有合約」分開講:
+    改到的檔被一篇沒有合約的筆記正文寫到 → no-contract(講有節點、沒合約);改到的檔沒有任何筆記寫到 → no-pins(講沒有節點引用);
+    合約帶著但沒綁測試照舊是 no-bound。三種各走真的 impact --diff 與 bound-tests 指令。
+    翻紅釘:no-contract 那條判斷拿掉 → ①退回 no-pins 印「沒有任何節點引用」;判斷不看 kind 只看有沒有結果 → ②(只有事故或間接)紅。"""
+    import subprocess as _sp
+    import shutil
+    roots = []
+    try:
+        def run(root):
+            r = _sp.run([sys.executable, GRAPHCTL, "bound-tests", "--diff", "HEAD~1..HEAD", "--repo", str(root), "--advisory"],
+                        capture_output=True, text=True)
+            return r.stdout + r.stderr
+
+        def repo(nodes):
+            root = _nh_repo()
+            roots.append(root)
+            _nh_file(root, "src/pay.py")
+            _nh_file(root, "src/other.py")
+            for name, kw in nodes:
+                _nh_node(root, name, **kw)
+            _nh_commit(root, "base")
+            _nh_file(root, "src/pay.py", "x = 2\n")
+            _nh_commit(root, "change")
+            return root
+        m = _load_lumos_inproc()
+        out = run(repo([("計價", {"about": ["src/pay.py"], "body": "計價寫在 `src/pay.py`。"})]))
+        check("①改到的檔有一篇沒合約的筆記寫到 → 講「有節點引用、但沒有合約」,不講「沒有任何節點引用」",
+              m._BOUND_ZERO_REASONS["no-contract"] in out and "沒有任何節點引用" not in out, out[-300:])
+        root = repo([("別的", {"about": ["src/other.py"], "body": "別的寫在 `src/other.py`。"})])
+        out = run(root)
+        check("②改到的檔沒有任何筆記寫到 → 照舊講「沒有任何節點引用」", m._BOUND_ZERO_REASONS["no-pins"] in out, out[-300:])
+        got = m._bound_tests_for_diff(root, "HEAD~1..HEAD", payload={"results": [{"node": "Issues/x.md", "kind": "incident", "pinned": True, "contract": None},
+                                                                               {"node": "Systems/y.md", "kind": "indirect", "pinned": False, "contract": None}]})
+        check("②只有事故與間接節點(沒有直接引用、也不是家)→ 照舊是 no-pins", got == ([], "no-pins"), str(got))
+        got = m._bound_tests_for_diff(root, "HEAD~1..HEAD", payload={"results": [{"node": "Systems/y.md", "kind": "home", "pinned": True, "home": True,
+                                                                                "contract": None}]})
+        check("③只有沒合約的家 → no-contract", got == ([], "no-contract"), str(got))
+        out = run(repo([("計價", {"about": ["src/pay.py"], "body": "計價寫在 `src/pay.py`。",
+                                 "summary": "KEY:★INVARIANT★ 金額不能是負的"})]))
+        check("④有合約但沒綁測試 → 照舊是 no-bound 那句", m._BOUND_ZERO_REASONS["no-bound"] in out, out[-300:])
+    finally:
+        for r in roots:
+            shutil.rmtree(r, ignore_errors=True)
 
 
 def t_doctor_stack_skips_gradle_build_scripts():
@@ -75920,6 +75967,34 @@ def t_impact_home_unconfirmed_not_pinned():
     by2 = {x["node"]: x for x in _home_impact(root2, "src/only.py")["results"]}
     check("⑤反引號裡的裸檔名在整個專案唯一 → 算確認",
           by2.get("Systems/唯一裸檔名.md", {}).get("home"), str(by2.get("Systems/唯一裸檔名.md")))
+
+
+def t_impact_file_lists_unconfirmed_home():
+    """[Issues/波及計算不讀開頭欄位登記的檔而新開的家節點看不到] 只在 about_code 登記、正文沒寫路徑的家(lumos new system --code 剛開的就是這樣),
+    人讀的 impact --file(有沒有 --ranked 都一樣)另列一段點名它、講怎麼讓它被推;但它照舊不進 JSON 的推送名單
+    (推筆記認家 d1 裁定:沒確認的家不新增、不升級、不加分)。
+    翻紅釘:不印那一段 → ①②紅;把確認過的家也列進去 → ③紅;把它加進結果 → ④紅。"""
+    import shutil, subprocess as _sp
+    root = _nh_repo()
+    try:
+        _nh_file(root, "src/pay.py")
+        _nh_node(root, "只填欄位", about=["src/pay.py"], body="這篇還沒寫出管的檔。")
+        _nh_node(root, "正文寫全路徑", about=["src/pay.py"], body="計價寫在 `src/pay.py`。")
+        _nh_commit(root)
+
+        def human(*extra):
+            r = _sp.run([sys.executable, GRAPHCTL, "impact", "--file", "src/pay.py", "--repo", str(root), *extra], capture_output=True, text=True)
+            return r.stdout
+        for label, out in (("①不帶 --ranked", human()), ("②帶 --ranked", human("--ranked"))):
+            sec = out.split("只在開頭欄位登記", 1)[1] if "只在開頭欄位登記" in out else ""
+            check(f"{label}:另列一段點名只在開頭欄位登記的家,並講怎麼讓它被推", "Systems/只填欄位.md" in sec and "反引號" in sec, out[-400:])
+            check(f"{label}:③確認過的家不列在那一段", "正文寫全路徑" not in sec, sec)
+        res = _home_impact(root, "src/pay.py")["results"]
+        plain = _home_impact(root, "src/pay.py", ranked=False)
+        names = [x["node"] for x in res] + [x["node"] for k in ("homes", "direct", "indirect") for x in plain.get(k, [])]
+        check("④JSON 的推送名單照舊沒有它(推筆記認家 d1)", "Systems/只填欄位.md" not in names, str(names))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def t_impact_home_no_duplicate_node():
@@ -173431,22 +173506,25 @@ def t_choice_kill_hints_table():
 
 
 
-def _cki_muts(m, tables, body, specs, ln=5, fp="0" * 16):
-    """假命中(specs:(列號, 節點字, mv))在 body 第 ln 行(_choice_wrap 包過)上,_choice_pick_iter 依序交出的全部候選壞法(真實的壞法 dict 形狀)。"""
+def _cki_muts(m, tables, body, specs, ln=5, fp="0" * 16, cs=False):
+    """假命中(specs:(列號, 節點字, mv))在 body 第 ln 行(_choice_wrap 包過)上,_choice_pick_iter 依序交出的全部候選壞法(真實的壞法 dict 形狀)。
+    cs=True:改用 C# 的檔(_cs_wrap 包、路徑 _CS_MAIN,本體第一行是第 7 行),壞法照 C# 的語法參數產。"""
     import bisect as _bi
-    src = _choice_wrap(body)
+    src = _cs_wrap(body) if cs else _choice_wrap(body)
+    ln = 7 if cs and ln == 5 else ln
     rows = {r["id"]: r for r in tables["choice"]}
     hits = [_choice_hit(src, rid, node, mv=mv) for rid, node, mv in specs]
     bb = src.encode("utf-8")
     starts = m._choice_line_index(bb)
     for h in hits:
         h["anchor"], h["op"] = m._choice_anchor(bb, h, rows[h["rule"]])
-    return list(m._choice_pick_iter(_CHOICE_MAIN, src, bb, lambda o: _bi.bisect_right(starts, o), ln, hits, rows, tables["categories"], fp))
+    return list(m._choice_pick_iter(_CS_MAIN if cs else _CHOICE_MAIN, src, bb, lambda o: _bi.bisect_right(starts, o), ln, hits, rows,
+                                    tables["categories"], fp))
 
 
-def _cki_mut(m, tables, body, specs, tpl, ln=5):
+def _cki_mut(m, tables, body, specs, tpl, ln=5, cs=False):
     """同 _cki_muts,取樣板是 tpl 的那一個候選。"""
-    return next((x for x in _cki_muts(m, tables, body, specs, ln) if x["template"] == tpl), None)
+    return next((x for x in _cki_muts(m, tables, body, specs, ln, cs=cs) if x["template"] == tpl), None)
 
 
 def t_choice_kill_hint_line():
@@ -173512,17 +173590,73 @@ def t_choice_kill_hint_line():
         _sv, nxt, _h = _cks_after(r.stdout, _ck_loc(1))
         lines = r.stdout.splitlines()
         i = next((k for k, ln in enumerate(lines) if ln.startswith("  " + _ck_loc(1)) and "存活" in ln), None)
-        check("S2 choice-kill 判成存活那一處(一般):為什麼那行之後印怎麼殺掉它(ROR 提示)", i is not None and lines[i + 1].startswith("      為什麼行為不同")
-              and lines[i + 2] == "      怎麼殺掉它:" + hints["ROR"], r.stdout[-600:])
+        # 這個假 repo 的壞法是 C-7(`===` 換成 `!==`)屬相等類,提示是相等類那句(Issues/選擇點存活提示相等類不對題而CSharp拿不到建議輸入)
+        check("S2 choice-kill 判成存活那一處(一般):為什麼那行之後印怎麼殺掉它(相等類提示)", i is not None and lines[i + 1].startswith("      為什麼行為不同")
+              and lines[i + 2] == "      怎麼殺掉它:" + m._CHOICE_HINT_EQ, r.stdout[-600:])
         root2, fake2 = _ckc_repo(1, {"__cov__": {"pass": {}}})
         roots += [root2, fake2]
         r2 = _ckc_run(root2, fake2)
         lines = r2.stdout.splitlines()
         i = next((k for k, ln in enumerate(lines) if ln.startswith("  " + _ck_loc(1)) and "依覆蓋判" in ln), None)
-        check("S2 choice-kill 判成存活那一處(依覆蓋判):為什麼那行之後印怎麼殺掉它", i is not None and lines[i + 2] == "      怎麼殺掉它:" + hints["ROR"],
+        check("S2 choice-kill 判成存活那一處(依覆蓋判):為什麼那行之後印怎麼殺掉它", i is not None and lines[i + 2] == "      怎麼殺掉它:" + m._CHOICE_HINT_EQ,
               r2.stdout[-600:])
     finally:
         _ck_cleanup(*roots)
+
+
+def t_choice_kill_hint_equality_and_csharp():
+    """[Issues/選擇點存活提示相等類不對題而CSharp拿不到建議輸入] 相等類(`==`、`!=`、`===`、`!==` 互換)存活時,提示講「兩邊相等、不相等各造一筆」,
+    不講大小比較的「門檻兩側」;C# 的比較列(列號 CS-)跟 Kotlin 一樣算得出建議輸入。壞法用真的型錄(Kotlin、C# 各一份)與 _choice_pick_iter 從假命中挑。
+    翻紅釘:相等類判斷拿掉 → 相等那幾條印成 ROR 那句;建議輸入只認 C- 列號 → C# 的建議輸入那幾條紅;相等判斷看壞版不看原式 → `true`/`false` 對照條紅。"""
+    m, kt = _choice_tables_ip()
+    o_env = dict(_os_mod.environ)
+    try:
+        _os_mod.environ.pop("LUMOS_CS_CATALOG", None)
+        cs, why, _miss = m._choice_lang_tables("csharp")
+    finally:
+        _os_mod.environ.clear()
+        _os_mod.environ.update(o_env)
+    assert cs is not None, why
+    ror = kt["hints"]["ROR"]
+
+    def eq_line(got):
+        return got is not None and len(got) == 1 and got[0].startswith("      怎麼殺掉它:") and ror not in got[0] \
+            and "兩邊相等" in got[0] and "不相等" in got[0]
+    for label, tabs, is_cs, body, rid, node, mv, tpl, want in (
+            ("C# `total == 100` 壞成 `!=`(CS-5)", cs, True, "        var ok = total == 100;\n", "CS-5", "total == 100", {"A": "total", "B": "100"}, "$A != $B",
+             "建議輸入:total = 100"),
+            ("C# `total != 100` 壞成 `==`(CS-6)", cs, True, "        var ok = total != 100;\n", "CS-6", "total != 100", {"A": "total", "B": "100"}, "$A == $B",
+             "建議輸入:total = 100"),
+            ("C# `a == b` 壞成 `!=`(沒有字面值)", cs, True, "        var ok = a == b;\n", "CS-5", "a == b", {"A": "a", "B": "b"}, "$A != $B", None),
+            ("Kotlin `total == 100` 壞成 `!=`(C-5,同族)", kt, False, "        val ok = total == 100\n", "C-5", "total == 100", {"A": "total", "B": "100"},
+             "$A != $B", "建議輸入:total = 100"),
+            ("Kotlin `a === b` 壞成 `!==`(C-7,同族)", kt, False, "        val ok = a === b\n", "C-7", "a === b", {"A": "a", "B": "b"}, "$A !== $B", None)):
+        mut = _cki_mut(m, tabs, body, ((rid, node, mv),), tpl, cs=is_cs)
+        got = m._choice_hint_lines(mut, tabs["hints"]) if mut else None
+        check(f"相等類 {label} → 印「兩邊相等、不相等各一筆」那句,不印門檻兩側", eq_line(got), f"{got} {mut and mut.get('row')}")
+        if want:
+            check(f"相等類 {label} → 同一行帶「{want}」", got is not None and want in got[0], str(got))
+        else:
+            check(f"相等類 {label} → 沒有字面值不帶建議輸入", got is not None and "建議輸入" not in got[0], str(got))
+    for label, body, rid, node, mv, tpl, want in (
+            ("`total > 100` 壞成 `>=`(CS-1)", "        var ok = total > 100;\n", "CS-1", "total > 100", {"A": "total", "B": "100"}, "$A >= $B", "建議輸入:total = 100"),
+            ("`count < 5` 壞成 `false`(CS-2)", "        var ok = count < 5;\n", "CS-2", "count < 5", {"A": "count", "B": "5"}, "false", "建議輸入:count = 4"),
+            ("`total >= 100` 壞成 `true`(CS-3)", "        var ok = total >= 100;\n", "CS-3", "total >= 100", {"A": "total", "B": "100"}, "true", "建議輸入:total = 99"),
+            ("`100 <= total` 壞成 `<`(CS-4)", "        var ok = 100 <= total;\n", "CS-4", "100 <= total", {"A": "100", "B": "total"}, "$A < $B",
+             "建議輸入:total = 100")):
+        mut = _cki_mut(m, cs, body, ((rid, node, mv),), tpl, cs=True)
+        got = m._choice_hint_lines(mut, cs["hints"]) if mut else None
+        check(f"C# 大小比較 {label} → 印 ROR 提示並帶「{want}」", got is not None and len(got) == 1 and got[0].startswith("      怎麼殺掉它:" + ror)
+              and want in got[0], f"{got} {mut and (mut.get('row'), mut.get('template'))}")
+    # 對照:大小比較壞成 true/false 照舊是 ROR 那句(相等判斷看原式的運算子,不看壞版)
+    mut = _cki_mut(m, kt, "        val ok = total > 100\n", (("C-1", "total > 100", {"A": "total", "B": "100"}),), "false")
+    got = m._choice_hint_lines(mut, kt["hints"]) if mut else None
+    check("★對照★ Kotlin `total > 100` 壞成 `false` → 照舊印 ROR 那句", got is not None and got[0].startswith("      怎麼殺掉它:" + ror), str(got))
+    got = m._choice_hint_lines(mut, kt["hints"], "infected") if mut else None
+    check("★對照★ 觀測 infected 時照舊換成「測試已讓兩版…」那句", got == ["      怎麼殺掉它:" + m._CHOICE_HINT_INFECTED], str(got))
+    mut = _cki_mut(m, kt, "        val ok = total == 100\n", (("C-5", "total == 100", {"A": "total", "B": "100"}),), "$A != $B")
+    got = m._choice_hint_lines(mut, kt["hints"], "unreached") if mut else None
+    check("★對照★ 相等類觀測 unreached 時照舊換成「先讓測試走到…」那句", got == ["      怎麼殺掉它:" + m._CHOICE_HINT_UNREACHED], str(got))
 
 
 
@@ -173681,7 +173815,7 @@ def t_choice_infect_hint_lines():
                 ok = ok and obs_ln[0].endswith(l4)
             kinds = [ln.strip().split(":")[0] for ln in blk[1:]]
             return ok and kinds.index("怎麼殺掉它") < kinds.index("觀測"), "\n".join(blk) or out[-900:]
-        ror = "      怎麼殺掉它:用比較的邊界值"
+        ror = "      怎麼殺掉它:造一筆兩邊相等"   # 假 repo 的壞法是 C-7(`===` 換成 `!==`)屬相等類,印相等類那句(Issues/選擇點存活提示相等類不對題而CSharp拿不到建議輸入)
         for label, i, obs, kill, l4 in (("infected、第 4 層", 2, _CKI_INF, "      怎麼殺掉它:測試已讓兩版算出不同的值,檢查斷言有沒有看這個值", _CKI_L4["infected"]),
                                         ("same、第 4 層", 3, _CKI_SAME, ror, _CKI_L4["same"]),
                                         ("unobserved(時間不夠)、第 4 層", 4, "      觀測:沒有觀測(時間不夠)", ror, _CKI_L4["none"]),
