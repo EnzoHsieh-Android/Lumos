@@ -169911,8 +169911,8 @@ def t_choice_layer_template():
         out = t.stdout
         check("S13 --template rc0、印清單編號與份數、stdout 是第 1 份材料", t.returncode == 0 and lid and "分成 1 份" in t.stderr
               and f"存活 1:{_CHOICE_MAIN}:{4 + 2}" in out and f"存活 2:{_CHOICE_MAIN}:{4 + 3}" in out, f"{t.returncode}\n{t.stderr[-400:]}\n{out[:400]}")
-        check("S13 材料含條款(S1 標有綁測試、S3 manual 沒標)、預期值表、分段正文〈範圍〉、壞法前後、包住那一行的程式、作答格式",
-              "- S1(有綁測試):" in out and "- S3:" in out and "游標停在框裡" in out and "##### 〈範圍〉" in out and "不是同一個實例時" in out
+        check("S13 材料含條款(S1 標有綁測試、S3 標人工驗;2026-12-13 起人工驗條款收進第 3 層,Projects/選擇點判讀誤報修補_計劃)、預期值表、分段正文〈範圍〉、壞法前後、包住那一行的程式、作答格式",
+              "- S1(有綁測試):" in out and "- S3(人工驗):" in out and "游標停在框裡" in out and "##### 〈範圍〉" in out and "不是同一個實例時" in out
               and "a2 !== b2" in out and "fun load()" in out and "## 作答格式" in out, out[:3000])
         check("S13 材料不含已記的層、處置提示或放行理由", not any(w in out for w in ("lint-waive", "situation-rule", "choice-kill", "放行", "待複核", "第 1 層 規格沒寫:")),
               out[-1500:])
@@ -169956,12 +169956,12 @@ def t_choice_layer_template():
 
 def t_choice_layer_record_validate():
     """[選擇點存活回指 S14] choice-layer <結果.json> --list:有一筆不合(鍵不在清單、同鍵重複、layer 不在 1–4、引句少於 10 實字、第 3 層引句不在那條條款
-    或那條是 manual、第 2 層引句不在那一段或也在某條條款、第 1 層問題缺四字樣之一、第 4 層理由不足 10 實字、欄位超過長度上限)→ 整份拒收、rc2、
+    或那條沒綁測試也沒標人工驗(2026-12-13 起人工驗條款收進第 3 層,Projects/選擇點判讀誤報修補_計劃)、第 2 層引句不在那一段或也在某條條款、第 1 層問題缺四字樣之一、第 4 層理由不足 10 實字、欄位超過長度上限)→ 整份拒收、rc2、
     逐筆印不合處、治理帳不寫、判讀檔不寫;全部合格 → 每筆一份判讀檔、一個 layer 事件(單筆 ≤ 4096 位元組、deps_sha 與判讀檔雜湊都在)。
     判準來源:計劃預期值表 S14 五列、〈範圍〉9。翻紅釘:拿掉任一道檢查 → 那一案被收而紅。"""
     roots = []
     try:
-        root, fake, lid, _t, _rec, _a = _ckl_setup(4, {}, record=False)
+        root, fake, lid, _t, _rec, _a = _ckl_setup(4, {}, record=False, extra={f"{_KSP_V}/{_CKL_PLAN_REL}": _CK_PLAN.format(status="doing", clauses=_CKLM_CLAUSES)})
         roots += [root, fake]
         good = _ckl_ans(4, {2: 1, 3: 2, 4: 3})
 
@@ -169973,7 +169973,7 @@ def t_choice_layer_record_validate():
             "同鍵重複": [good[0], good[0]],
             "layer 不在 1–4": [one(0, layer=5)],
             "引句少於 10 實字": [one(2, basis=q("S1", "顯示輸入框"))],
-            "第 3 層那條是 manual": [one(2, basis=q("S3", "當人工檢查畫面,系統 應 顯示標題"))],
+            "第 3 層那條沒綁測試也沒標人工驗": [one(2, basis=q("S4", "當網路斷線,系統 應 顯示離線提示"))],
             "第 3 層引句不在那條條款": [one(2, basis=q("S1", "當沒有結果,系統 應 顯示空狀態"))],
             "第 2 層引句不在那一段": [one(1, basis=q("〈範圍〉", "當使用者開啟頁面,系統 應 顯示輸入框"))],
             "第 2 層引句也在條款": [one(1, basis=q("〈範圍〉", "當沒有結果,系統 應 顯示空狀態"))],
@@ -170069,6 +170069,787 @@ def t_choice_layer_withdraw():
         _ck_cleanup(*roots)
 
 
+_CKLM_CLAUSES = _CKL_CLAUSES.replace("- [S3] 當人工檢查畫面", "- [S4] 當網路斷線,系統 應 顯示離線提示\n"
+                                     "- [S5] 當逾時,系統 應 顯示重試按鈕 [manual:已撤除,見別處]\n"
+                                     "- [S6] 當列印收據,系統 應 顯示預覽 [manual:看預覽畫面] [keeps]\n"
+                                     "- [S7] 當匯出報表,系統 應 顯示下載連結 [manual:已撤除,舊做法] [manual:看下載連結]\n- [S3] 當人工檢查畫面")
+
+
+def _cklm_judgments(root):
+    """判讀檔依 fp 對照(choice-layers 底下每份 json)。"""
+    import json as _j
+    d = Path(root) / "governance" / "choice-layers"
+    out = {}
+    for f in sorted(d.glob("*.json")) if d.exists() else []:
+        doc = _j.loads(f.read_text(encoding="utf-8"))
+        out[doc["fp"]] = doc
+    return out
+
+
+def t_choice_layer_manual_clause():
+    """[選擇點判讀誤報修補 S1] 人工驗條款收進第 3 層:第 3 層引人工驗條款 S3 → 收件、判讀檔 cite_manual 為真、choice-points 那行印第 3 層與
+    「人工驗條款:補自動測試或放行」;引有綁測試的 S1 → cite_manual 為假、那行不含「人工驗條款」;引沒綁也沒標的 S4、或「已撤除」的 S5 → 整份拒收 rc2;
+    材料裡 S3 標「(人工驗)」、S5 不標,作答格式提到人工驗。判準來源:Projects/選擇點判讀誤報修補_計劃 預期值表 S1 列、〈範圍〉1、2。
+    翻紅釘:讀端不收人工驗 → ①rc2 而紅;已撤除沒排除 → ④被收而紅;cite_manual 恆真 → ②那行含「人工驗條款」而紅。"""
+    roots = []
+    try:
+        n = 4
+        root, fake = _ck_repo(n, {"alphaCase": {"kill": [1]}}, clauses=_CKLM_CLAUSES)
+        roots += [root, fake]
+        _ck_run(root, fake)
+        t = _ckl_cmd(root, fake, "--template", "--diff", "main..HEAD")
+        lid, out = _ckl_lid(t), t.stdout
+        check("S1 (代碼審 r2 測試席 #4)S7 兩個 [manual:] 一個已撤除、一個有效 → 照樣標(人工驗)(全部以已撤除起頭才不算)", "- S7(人工驗):" in out, out[:2500])
+        check("S1 材料:S3 標(人工驗)、S5(已撤除)不標、作答格式提到人工驗", t.returncode == 0 and "- S3(人工驗):" in out and "- S5(人工驗)" not in out
+              and "人工驗" in out.split("## 作答格式", 1)[-1], f"{t.returncode}\n{t.stderr[-300:]}\n{out[:2500]}")
+        q = lambda w, quote: [{"plan": _CKL_PLAN_REL, "where": w, "quote": quote}]
+        base = dict(_CKL_ANS[3], file=_CHOICE_MAIN)
+        a_s4 = dict(base, fp=_ck_fp(4, n), basis=q("S4", "當網路斷線,系統 應 顯示離線提示"))
+        a_s5 = dict(base, fp=_ck_fp(4, n), basis=q("S5", "當逾時,系統 應 顯示重試按鈕"))
+        r4 = _ckl_cmd(root, fake, str(_ckl_write(root, [a_s4], name="s4.json")), "--list", lid)
+        r5 = _ckl_cmd(root, fake, str(_ckl_write(root, [a_s5], name="s5.json")), "--list", lid)
+        a_s6 = dict(base, fp=_ck_fp(4, n), basis=q("S6", "當列印收據,系統 應 顯示預覽"))
+        r6 = _ckl_cmd(root, fake, str(_ckl_write(root, [a_s6], name="s6.json")), "--list", lid)
+        check("S1 (代碼審 r1 測試席 #6)同時標 [manual:] 與 [keeps] 的 S6:材料不標(人工驗)、第 3 層引它整份拒收 rc2",
+              "- S6(人工驗)" not in out and r6.returncode == 2 and "整份沒寫" in r6.stderr, f"{r6.returncode} {r6.stderr[-300:]}")
+        check("S1 第 3 層引沒綁也沒標的 S4、或已撤除的 S5 → 整份拒收 rc2", r4.returncode == 2 and "整份沒寫" in r4.stderr and r5.returncode == 2 and "整份沒寫" in r5.stderr,
+              f"{r4.returncode} {r4.stderr[-300:]}\n{r5.returncode} {r5.stderr[-300:]}")
+        a_s3 = dict(base, fp=_ck_fp(2, n), basis=q("S3", "當人工檢查畫面,系統 應 顯示標題"))
+        a_s1 = dict(base, fp=_ck_fp(3, n), basis=q("S1", "當使用者開啟頁面,系統 應 顯示輸入框"))
+        r = _ckl_cmd(root, fake, str(_ckl_write(root, [a_s3, a_s1])), "--list", lid)
+        js = _cklm_judgments(root)
+        check("S1 第 3 層引 S3(人工驗)與 S1(有綁測試)→ 收件 rc0;cite_manual 各為真、假", r.returncode == 0
+              and js.get(_ck_fp(2, n), {}).get("cite_manual") is True and js.get(_ck_fp(3, n), {}).get("cite_manual") is False,
+              f"{r.returncode}\n{r.stderr[-400:]}\n{ {k: v.get('cite_manual') for k, v in js.items()} }")
+        at = _ckl_points(root, fake)
+        check("S1 choice-points:S3 那行印第 3 層與「人工驗條款:補自動測試或放行」、S1 那行不含「人工驗條款」",
+              "第 3 層 條款寫了、測試沒驗到" in at.get(_ck_loc(2), "") and "人工驗條款:補自動測試或放行" in at.get(_ck_loc(2), "")
+              and "第 3 層 條款寫了、測試沒驗到" in at.get(_ck_loc(3), "") and "人工驗條款" not in at.get(_ck_loc(3), ""), str(at))
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_situation_rule_test_name_shared_rule_point():
+    """[選擇點判讀誤報修補 S7] 寫回指令(--point 與 --seg 兩條路)的 --test 走共用測試名規則(_bind_name_problem),只另擋「拆完是空的」:
+    含空白的句子名、反引號包住的名稱、含半形直線、中間夾反引號的名稱不因名稱擋;含方括號、半形逗號、空的 → 擋下、訊息帶共用規則白話;
+    一對空反引號 → 訊息講「反引號」;擋下時計劃不動;頭尾帶空白的名稱去空白後認到既有條款、不插第二條;共用那支對半形直線照舊放行(guard bind 不退步)。
+    判準來源:Projects/選擇點判讀誤報修補_計劃 預期值表 S7 列、〈範圍〉6。
+    這支跑 --point 那條路(--seg 那條路在 t_situation_rule_test_name_shared_rule_seg;拆兩支是因為合在一起單支約 170 秒、貼近 180 秒上限;名字刻意不互為前綴:-k 是子字串比對,前綴名會把另一支一起選進同一次指令,逾時上限算的是整次指令)。
+    翻紅釘:照舊用自訂字元表 → 句子名被擋而紅;沒補「拆完是空的」→ 空反引號被收而紅;只改一條路 → 另一條路那幾案紅;入口沒去空白 → 插第二條而紅。"""
+    _srtn_shared("--point")
+
+
+def t_situation_rule_test_name_shared_rule_seg():
+    """[選擇點判讀誤報修補 S7] 同 t_situation_rule_test_name_shared_rule_point,跑 --seg 那條路(情境段寫回):句子名、反引號包住、半形直線、中間夾反引號不因名稱擋;
+    方括號、半形逗號、空的、一對空反引號擋下、計劃不動;頭尾帶空白去空白後寫回、人裁事件記去空白後的名稱。判準來源同那一支。"""
+    _srtn_shared("--seg")
+
+
+def _srtn_shared(which):
+    m = _load_lumos_inproc()
+    roots = []
+    try:
+        if which == "--point":
+            root, fake = _ck_repo(2, {"alphaCase": {"kill": [1, 2]}})
+            roots += [root, fake]
+            point_args = ["--point", _ck_loc(1), "--gap", "spec-missing", "--parent", "none"]
+            run, state = (lambda name: _sub_sr(root, fake, *point_args, test=name)), (lambda: _sub_state(root))
+        else:
+            cat = _srl_cat()
+            sroot, splan, ssha = _srl_repo()
+            roots.append(sroot)
+            seg = _srl_segs(sroot, cat, ssha)[0]["seg"]
+            run, state = (lambda name: _srl_run(sroot, cat, *_srl_args(seg, **{"--test": name}))), (lambda: splan.read_bytes())
+        rr = str(roots[0])
+        name_msgs = (m._TEST_NAME_RULE_ZH, "要是一個測試名", "反引號")
+        for ok_name in ("顯示 空狀態", "`顯示空狀態`", "a|b", "a`b"):
+            if ok_name in ("顯示 空狀態", "a|b"):   # 整條指令只跑兩個代表(含空白=試用出事那種、含直線);四個都直接驗參數檢查。全跑單支在修正關卡裡固定超過 180 秒
+                r = run(ok_name)
+                check(f"S7 {which} --test {ok_name!r} 不因名稱擋", not any(w in r.stderr for w in name_msgs) and "Traceback" not in r.stderr,
+                      f"rc={r.returncode} out={r.stdout[-300:]!r} err={r.stderr[-300:]!r}")
+            why = m._situation_rule_args_problem(_sub_clause_n(1), ok_name, "a.kt", "x", "y", "好", repo_root=rr)
+            check(f"S7 {which} (代碼審 r2 測試席 #3)參數檢查對 {ok_name!r} 回沒問題(不是換一句訊息擋)", why is None, repr(why))
+        before = state()
+        cases = [("a[1]", m._TEST_NAME_RULE_ZH), ("a,b", m._TEST_NAME_RULE_ZH), ("", m._TEST_NAME_RULE_ZH), ("``", "反引號")]
+        for bad, want in cases:
+            r = run(bad)
+            check(f"S7 {which} --test {bad!r} → rc2、訊息含「{want[:12]}」、計劃不動", r.returncode == 2 and want in r.stderr
+                  and state() == before and "Traceback" not in r.stderr, f"rc={r.returncode} out={r.stdout[-300:]!r} err={r.stderr[-300:]!r}")
+        if which == "--point":
+            check("S7 共用名稱檢查對半形直線照舊放行(guard bind、guard settle 不退步)", m._bind_name_problem(rr, "a|b", None)[1] is None, "")
+            root2, fake2 = _ck_repo(2, {"alphaCase": {"kill": [1, 2]}})
+            roots += [root2, fake2]
+            pa = lambda i, name: _sub_sr(root2, fake2, "--point", _ck_loc(i), "--gap", "spec-missing", "--parent", "none", test=name)
+            r1 = pa(1, "alphaCase")
+            _ckcc_commit(root2, msg="寫回")
+            r2 = pa(2, " alphaCase ")
+            plan = _sub_plan(root2)
+            check("S7 頭尾帶空白的名稱去空白後認到既有條款、不插第二條、不留空白", r1.returncode == 0 and r2.returncode == 0
+                  and plan.count(_SUB_C) == 1 and "[test: alphaCase" not in plan, f"{r1.returncode} {r2.returncode} {r2.stderr[-400:]}\n{plan[-600:]}")
+            ev = _sub_last(root2)
+            check("S7 頭尾帶空白那次:人裁事件記的測試名是去空白後的(入口去一次、之後全程用它)",
+                  ev.get("test_name") == "alphaCase", f"{ev.get('test_name')!r}")
+        else:
+            sroot2, _splan2, ssha2 = _srl_repo()
+            roots.append(sroot2)
+            r3 = _srl_run(sroot2, cat, *_srl_args(_srl_segs(sroot2, cat, ssha2)[0]["seg"], **{"--test": " test_latest "}))
+            g = _srl_gov(sroot2)
+            check("S7 --seg 頭尾帶空白:寫回成功、人裁事件記的測試名是去空白後的", r3.returncode == 0 and g
+                  and g[-1].get("test_name") == "test_latest", f"rc={r3.returncode} {r3.stderr[-300:]!r} {g[-1:]}")
+    finally:
+        _ck_cleanup(*roots)
+
+# ── 選擇點判讀誤報修補:旁證與人工驗處置(Projects/選擇點判讀誤報修補_計劃 範圍 2 到 5、S2 到 S6、S8)──
+_CKLS_HOME = """---
+type: system
+status: doing
+about_code:
+  - {code}
+summary: |-
+  KEY:★INVARIANT★ 比較用全等,內容一樣但不是同一個實例要判成不同
+  KEY:(登入)★CHECKPOINT★ 先驗證身分再顯示結果,沒驗過的不顯示
+  WHY:選全等因為兩個實例要分得開才對 [出處:試用] [因:實例不同] [不選:另開一層]
+  PITFALL:別用雙等號比較兩個實例 [出處:試用] [根因:雙等號比內容] [test:alphaCase]
+  RULE:空清單一律顯示提示文字而不是空白 [依據:人] [since:2026-12-01] [retire:人裁] [until:2027-01-01]
+    [status:superseded] [被取代:另一條]
+  FACT:每日報表在凌晨三點產生 [來源:人工] [confirmed:2026-12-01]
+decisions:
+{decs}---
+# 選擇
+"""
+_CKLS_D1 = ("  - id: d1\n    content: 比較兩個物件時用全等,同內容不同實例判成不同\n    context: 先前用雙等號讓不同實例被當成同一個\n"
+            "    why_chosen: 全等才分得開兩個實例\n    decided: 2026-12-01\n    valid: true\n")
+_CKLS_D2 = "  - id: d2\n    content: 空輸入時直接回傳空清單而不去查詢\n    context: 查詢很貴\n    why_chosen: 省一次查詢\n    decided: 2026-12-02\n    valid: true\n"
+_CKLS_DX = "  - id: d9\n    content: 已作廢的舊決定不該出現在旁證\n    decided: 2026-11-01\n    valid: false\n"
+_CKLS_D3 = "  - id: d3\n    content: 重試最多三次之後就放棄並顯示錯誤訊息\n    decided: 2026-12-03\n    valid: true\n"
+_CKLS_V1 = """---
+type: verification
+status: done
+system_refs:
+  - "[[Systems/選擇]]"
+---
+# 驗證
+
+第 1 層 這是驗證正文判讀過的東西
+"""
+_CKLS_MSG_A = "修正比較改用全等,同內容不同實例要分開判斷"
+_CKLS_HOME_REL = "Systems/選擇.md"
+
+
+def _ckls_git(root, *a):
+    return subprocess.run(["git", *a], cwd=root, capture_output=True, text=True)
+
+
+def _ckls_setup(n, beh, home=None, msg=_CKLS_MSG_A, more=(), extra=None, clauses=_CKL_CLAUSES):
+    """旁證現場:_ck_repo 的 feat/sit 那筆提交(改 Vm.kt)說明改成 msg、家節點換成 home、more 依序再提交 [(檔, 說明)…];跑 choice-kill、choice-layer --template
+    → (root, fake, 清單編號, template 結果, 改 Vm.kt 那筆提交的編號)。"""
+    ex = dict(extra or {})
+    if home is not None:
+        ex[f"{_KSP_V}/{_CKLS_HOME_REL}"] = home
+    root, fake = _ck_repo(n, beh, clauses=clauses, extra=ex)
+    _ckls_git(root, "commit", "--amend", "-qm", msg)
+    sha_a = _lens_sha(root, "HEAD")
+    for files, m in more:
+        _ckcc_commit(root, files, msg=m)
+    _ck_run(root, fake)
+    t = _ckl_cmd(root, fake, "--template", "--diff", "main..HEAD")
+    return root, fake, _ckl_lid(t), t, sha_a
+
+
+def _ckls_list(root, lid):
+    import json as _j
+    p = Path(root) / ".lumos" / "note-audit" / "choice-layer" / f"{lid}.json"
+    return _j.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+
+
+def _ckls_srcsec(out):
+    """材料裡〈旁證〉那一節的原文(沒有那一節回空字串)。"""
+    return out.split("\n## 旁證", 1)[1].split("\n## 存活", 1)[0] if "\n## 旁證" in out else ""
+
+
+def t_choice_layer_manual_hints():
+    """[選擇點判讀誤報修補 S2] 推送閘「存活·第3層」處置句含人工驗條款與 lint-waive choice:、「存活·第2層」含旁證與先問人;寫回指令遇第 3 層而引的是人工驗條款 →
+    擋下訊息含「人工驗條款」「補一支自動測試」;第 2 層 basis 第二項引提交說明 → 確認畫面含「可信度低」、照常寫回;只引計劃正文 → 不含「可信度低」。
+    判準來源:Projects/選擇點判讀誤報修補_計劃 預期值表 S2 列、〈範圍〉2、第八條 WHY。
+    翻紅釘:處置句沒改 → 前兩條紅;擋下訊息沒加 → ①紅;只看 basis 第一項 → ②紅;不分出處一律印 → ③紅。"""
+    import re as _re
+    roots = []
+    try:
+        kt = _CK_KT_TEST.replace("@@EXTRA@@", "    @Test fun charlieCase() {}\n")
+        root, fake, lid, t, sha_a = _ckls_setup(4, {"alphaCase": {"kill": [1]}, "charlieCase": {"kill": [2, 3, 4]}},
+                                                extra={"app/src/test/java/x/VmTest.kt": kt})
+        roots += [root, fake]
+        plan_q = {"plan": _CKL_PLAN_REL, "where": "〈範圍〉", "quote": "兩個物件內容一樣但不是同一個實例時,要判成不同"}
+        a2 = dict(_CKL_ANS[2], file=_CHOICE_MAIN, fp=_ck_fp(2, 4), basis=[plan_q, {"plan": f"commit:{sha_a}", "where": "〈提交說明〉", "quote": _CKLS_MSG_A}])
+        a3 = dict(_CKL_ANS[3], file=_CHOICE_MAIN, fp=_ck_fp(3, 4), basis=[{"plan": _CKL_PLAN_REL, "where": "S3", "quote": "當人工檢查畫面,系統 應 顯示標題"}])
+        a4 = dict(_CKL_ANS[2], file=_CHOICE_MAIN, fp=_ck_fp(4, 4), basis=[plan_q])
+        ans = _ckl_write(root, [a2, a3, a4])
+        roots.append(ans)
+        rec = _ckl_cmd(root, fake, str(ans), "--list", lid)
+        check("S2 前置:判讀記得進去(第 2 層引提交說明、第 3 層引人工驗、第 2 層只引計劃)", rec.returncode == 0, f"{t.stderr[-300:]}\n{rec.stderr[-600:]}")
+        _ckp_commit(root, [])
+        r = _ckp_push(root, fake)
+        out = r.stdout
+        blocks = {k: _re.search(r"\[選擇點\] " + k + r" \d+ 行[^\n]*\n((?:\s{8}[^\n]*\n)*)", out) for k in ("存活·第2層", "存活·第3層")}
+        body = {k: (v.group(0) if v else "") for k, v in blocks.items()}
+        check("S2 推送閘第 3 層處置句含「人工驗條款」與「lint-waive choice:」", "人工驗條款" in body["存活·第3層"] and "lint-waive choice:" in body["存活·第3層"],
+              out[-2500:])
+        check("S2 推送閘第 2 層處置句含「旁證」與「先問人」", "旁證" in body["存活·第2層"] and "先問人" in body["存活·第2層"], body["存活·第2層"] or out[-2500:])
+
+        def sr(i):
+            return _sub_sr(root, fake, "--point", _ck_loc(i), "--parent", "none", clause=_sub_clause_n(i), test="charlieCase")
+        before = _sub_state(root)
+        r1 = sr(3)
+        check("S2 ① 第 3 層引人工驗條款 → rc2、擋下訊息含「人工驗條款」與「補一支自動測試」、計劃與帳不動", r1.returncode == 2 and "人工驗條款" in r1.stderr
+              and "補一支自動測試" in r1.stderr and _sub_state(root) == before, f"rc={r1.returncode} {r1.stderr[-500:]}")
+        r2 = sr(2)
+        check("S2 ② 第 2 層 basis 第二項引提交說明 → 寫回 rc0、確認畫面含「可信度低」", r2.returncode == 0 and "可信度低" in r2.stdout,
+              f"rc={r2.returncode} {r2.stdout[-500:]} {r2.stderr[-500:]}")
+        _ckcc_commit(root, msg="寫回二")
+        r3 = sr(4)
+        check("S2 ③ 第 2 層只引計劃正文 → 寫回 rc0、確認畫面不含「可信度低」", r3.returncode == 0 and "可信度低" not in r3.stdout + r3.stderr,
+              f"rc={r3.returncode} {r3.stdout[-500:]} {r3.stderr[-500:]}")
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_choice_layer_sources_material():
+    """[選擇點判讀誤報修補 S3] 材料附旁證:改到那支檔的家節點(合約行兩條、決策、WHY 行)與範圍裡改到那支檔的提交說明各標可信度;WHY 行的 [不選:] 整欄拿掉;
+    PITFALL、作廢的 RULE、驗證紀錄正文、沒改到那支檔的提交說明都不收;存活那段列「- 旁證:」、清單檔 sources 恰好兩份。
+    判準來源:Projects/選擇點判讀誤報修補_計劃 預期值表 S3 列、〈用詞〉旁證、〈範圍〉3。
+    翻紅釘:沒附旁證 → 全紅;不濾 PITFALL 或作廢 → 那條紅;不拿掉 [不選:] → 那條紅;提交不限那支檔 → B 那條紅。"""
+    roots = []
+    try:
+        home = _CKLS_HOME.format(code=_CHOICE_MAIN, decs=_CKLS_D1 + _CKLS_DX).replace("[不選:另開一層]", "[不選:[[Systems/別的]] 另開一層]")
+        root, fake, lid, t, sha_a = _ckls_setup(2, {"alphaCase": {"kill": [1]}}, home=home, more=[({"README.md": "y\n"}, "補測試說明")],
+                                                extra={f"{_KSP_V}/Verification/V1.md": _CKLS_V1})
+        roots += [root, fake]
+        out = t.stdout
+        sec = _ckls_srcsec(out)
+
+        def label(name):
+            return next((ln for ln in sec.splitlines() if ln.startswith("#") and name in ln), "")
+        check("S3 材料有〈旁證〉一節", t.returncode == 0 and bool(sec), f"rc={t.returncode} {t.stderr[-400:]}\n{out[:3000]}")
+        check("S3 (代碼審 r2 逐行改壞)決策條目逐字是「編號 內容｜背景｜理由」",
+              "d1 比較兩個物件時用全等,同內容不同實例判成不同｜先前用雙等號讓不同實例被當成同一個｜全等才分得開兩個實例" in sec, sec[:3000])
+        check("S3 兩條合約行與決策在、標「可信度 高」", "可信度 高" in label("〈合約行〉") and "可信度 高" in label("〈決策紀錄〉")
+              and "比較用全等,內容一樣但不是同一個實例要判成不同" in sec and "先驗證身分再顯示結果,沒驗過的不顯示" in sec and "比較兩個物件時用全等" in sec, sec[:3000])
+        check("S3 摘要標「可信度 中」、含 WHY 行、不含被否決的「另開一層」", "可信度 中" in label("〈摘要〉") and "選全等因為兩個實例要分得開才對" in sec
+              and "另開一層" not in out, sec[:3000])
+        check("S3 改到那支檔的提交說明在、標「可信度 低」;沒改到那支檔的不在", "可信度 低" in label("〈提交說明〉") and _CKLS_MSG_A in sec and "補測試說明" not in out,
+              sec[:3000])
+        check("S3 不收 PITFALL、作廢的 RULE 條目、驗證紀錄的正文", "別用雙等號" not in out and "空清單一律" not in out and "這是驗證正文" not in out, sec[:3000])
+        item = out.split("### 存活 1:", 1)[-1]
+        check("S3 (代碼審 r1 測試席 #6)標 valid: false 的決策不收;[不選:] 欄內夾 [[連結]] 也整欄拿掉",
+              "已作廢的舊決定不該出現在旁證" not in out and "Systems/別的" not in sec and "另開一層" not in sec, sec[:3000])
+        check("S3 存活那一段有「- 旁證:」列這兩份", f"- 旁證:{_CKLS_HOME_REL}、commit:{sha_a}" in item, item[:1200])
+        srcs = [v.get("sources") for v in _ckls_list(root, lid).get("items", {}).values()]
+        fmt = out.split("\n## 作答格式", 1)[-1]
+        check("S3 作答格式寫明旁證編號整串照抄、含 commit: 前綴(真實專案試用:代理丟掉前綴、整份被拒收)",
+              "整串照抄" in fmt and "commit:" in fmt, fmt[:1500])
+        check("S3 清單檔那個存活的 sources 恰好是家節點與那筆提交", srcs == [[_CKLS_HOME_REL, f"commit:{sha_a}"]], str(srcs))
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_choice_layer_sources_record():
+    """[選擇點判讀誤報修補 S4] 收件認旁證:第 2 層引家節點一筆決策 → 收件、顯示「旁證:家節點,可信度 高」;加另一筆決策不變待複核、改被引那筆變待複核;
+    引提交說明 → 收件、顯示「可信度 低」,收件前或收件後改寫那筆提交都照收、不變待複核;跨兩筆決策、不在那一段、不是這個存活的旁證、第 3 層帶旁證項 → 整份拒收。
+    判準來源:Projects/選擇點判讀誤報修補_計劃 預期值表 S4 列、〈範圍〉4、5。
+    翻紅釘:指紋算整段 → ②紅;指紋綁那一段第一筆而不是含引句那筆 → 引 d2 那兩條紅;收件讀 git → ⑥紅;不分條目比 → ⑦紅;旁證准撐第 3 層 → ⑩紅。"""
+    roots = []
+    try:
+        home = _CKLS_HOME.format(code=_CHOICE_MAIN, decs=_CKLS_D1 + _CKLS_D2)
+        root, fake, lid, t, sha_a = _ckls_setup(4, {"alphaCase": {"kill": [1]}}, home=home)
+        roots += [root, fake]
+        hp = Path(root) / _KSP_V / _CKLS_HOME_REL
+        _ckls_git(root, "commit", "--amend", "-qm", _CKLS_MSG_A + "(改寫一)")   # ⑥ 收件之前把那筆提交改寫(換掉提交編號)
+        src = lambda plan, where, quote: {"plan": plan, "where": where, "quote": quote}
+        d1q = src(_CKLS_HOME_REL, "〈決策紀錄〉", "比較兩個物件時用全等,同內容不同實例判成不同")
+        a2 = dict(_CKL_ANS[2], file=_CHOICE_MAIN, fp=_ck_fp(2, 4), basis=[d1q])
+        a3 = dict(_CKL_ANS[2], file=_CHOICE_MAIN, fp=_ck_fp(3, 4), basis=[src(f"commit:{sha_a}", "〈提交說明〉", _CKLS_MSG_A)])
+        bads = {"⑦ 引句是 d1 結尾接 d2 開頭": dict(a2, basis=[src(_CKLS_HOME_REL, "〈決策紀錄〉", "全等才分得開兩個實例 d2 空輸入時直接回傳空清單")]),
+                "⑧ 引句不在〈決策紀錄〉": dict(a2, basis=[src(_CKLS_HOME_REL, "〈決策紀錄〉", "選全等因為兩個實例要分得開才對")]),
+                "⑨ plan 填別的 Systems 筆記": dict(a2, basis=[src("Systems/別的.md", "〈決策紀錄〉", "比較兩個物件時用全等,同內容不同實例判成不同")]),
+                "⑩ 第 3 層 basis 引 S1 加一項〈合約行〉": dict(_CKL_ANS[3], file=_CHOICE_MAIN, fp=_ck_fp(2, 4), basis=[
+                    {"plan": _CKL_PLAN_REL, "where": "S1", "quote": "當使用者開啟頁面,系統 應 顯示輸入框"},
+                    src(_CKLS_HOME_REL, "〈合約行〉", "比較用全等,內容一樣但不是同一個實例要判成不同")]),
+                "(代碼審 r2 測試席 #4)第 1 層 basis 帶旁證項": dict(_CKL_ANS[1], file=_CHOICE_MAIN, fp=_ck_fp(2, 4), basis=[d1q]),
+                "(代碼審 r2 測試席 #4)第 4 層 basis 帶旁證項": dict(_CKL_ANS[4], file=_CHOICE_MAIN, fp=_ck_fp(2, 4), basis=[d1q])}
+        for k, (label, it) in enumerate(bads.items()):
+            p = _ckl_write(root, [it], name=f"bad{k}.json")
+            roots.append(p)
+            r = _ckl_cmd(root, fake, str(p), "--list", lid)
+            check(f"S4 {label} → 整份拒收 rc2", r.returncode == 2 and "整份沒寫" in r.stderr
+                  and ("basis 不能引旁證" in r.stderr if "帶旁證項" in label else True), f"rc={r.returncode} {r.stderr[-400:]}")
+        a4 = dict(_CKL_ANS[2], file=_CHOICE_MAIN, fp=_ck_fp(4, 4), basis=[src(_CKLS_HOME_REL, "〈決策紀錄〉", "空輸入時直接回傳空清單而不去查詢")])
+        ans = _ckl_write(root, [a2, a3, a4])
+        roots.append(ans)
+        import json as _j
+        lp = Path(root) / ".lumos" / "note-audit" / "choice-layer" / f"{lid}.json"
+        orig_list = lp.read_text(encoding="utf-8")
+        for label, bad in (("清單某項 sources 寫成字串", lambda d: [v.__setitem__("sources", "1") for v in d["items"].values()][:0] or d),
+                           ("清單某項 sources 裡有數字", lambda d: [v.__setitem__("sources", [1]) for v in d["items"].values()][:0] or d),
+                           ("清單 src_text 某段寫成字串", lambda d: {**d, "src_text": {"1": {"〈決策紀錄〉": "x"}}})):
+            lp.write_text(_j.dumps(bad(_j.loads(orig_list)), ensure_ascii=False), encoding="utf-8")
+            r = _ckl_cmd(root, fake, str(ans), "--list", lid)
+            check(f"S4 {label} → rc2「清單不在了」、不丟堆疊", r.returncode == 2 and "清單不在了" in r.stderr and "Traceback" not in r.stderr,
+                  f"rc={r.returncode} {r.stderr[-300:]}")
+        lp.write_text(orig_list, encoding="utf-8")
+        r = _ckl_cmd(root, fake, str(ans), "--list", lid)
+        check("S4 ①④⑥ 第 2 層引決策、引(收件前已改寫的)提交說明 → 收件 rc0", r.returncode == 0, f"rc={r.returncode} {r.stderr[-600:]}")
+        at = _ckl_points(root, fake)
+        l2, l3 = at.get(_ck_loc(2), ""), at.get(_ck_loc(3), "")
+        check("S4 ① 引決策那行顯示「旁證:家節點,可信度 高」;④ 引提交說明那行顯示「可信度 低」;兩行都不是待複核",
+              "旁證:家節點,可信度 高" in l2 and "可信度 低" in l3 and "待複核" not in l2 + l3, f"{l2}\n{l3}")
+        _ckls_git(root, "commit", "--amend", "-qm", _CKLS_MSG_A + "(改寫二)")   # ⑤ 收件之後再改寫
+        l3 = _ckl_points(root, fake).get(_ck_loc(3), "")
+        check("S4 ⑤ 收件之後把那筆提交改寫 → 引提交說明那行不變待複核", "可信度 低" in l3 and "待複核" not in l3, l3)
+        _ckcc_commit(root, {str(Path(_KSP_V) / _CKLS_HOME_REL): home.replace(_CKLS_D2, _CKLS_D2 + _CKLS_D3)}, msg="加 d3")
+        l2 = _ckl_points(root, fake).get(_ck_loc(2), "")
+        check("S4 ② 家節點加另一筆決策並提交 → 引 d1 那行不變待複核", "旁證:家節點" in l2 and "待複核" not in l2, l2)
+        _ckcc_commit(root, {str(Path(_KSP_V) / _CKLS_HOME_REL): hp.read_text(encoding="utf-8").replace("同內容不同實例判成不同", "同內容不同實例判成不同,另記一筆紀錄")},
+                     msg="改 d1")
+        l2 = _ckl_points(root, fake).get(_ck_loc(2), "")
+        check("S4 ③ 改被引的那筆決策內容並提交 → 那行的判讀段以「⚠ 計劃改過、待複核」起頭", "⚠ 計劃改過、待複核:第 2 層" in l2, l2)
+        l4 = _ckl_points(root, fake).get(_ck_loc(4), "")
+        check("S4 ③ (代碼審 r1 測試席 #2)引 d2(那一段第二筆)的判讀:改 d1 之後不變待複核", "旁證:家節點" in l4 and "待複核" not in l4, l4)
+        _ckcc_commit(root, {str(Path(_KSP_V) / _CKLS_HOME_REL): hp.read_text(encoding="utf-8").replace("空輸入時直接回傳空清單而不去查詢", "空輸入時直接回傳空清單而不去查詢,另記一筆紀錄")},
+                     msg="改 d2")
+        l4 = _ckl_points(root, fake).get(_ck_loc(4), "")
+        check("S4 ③ (代碼審 r1 測試席 #2)改 d2 並提交 → 引 d2 的那行變「⚠ 計劃改過、待複核」", "⚠ 計劃改過、待複核:第 2 層" in l4, l4)
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_choice_layer_sources_budget():
+    """[選擇點判讀誤報修補 S5] 旁證上限:一份 16KB 照順序放、放不下跳過繼續、列「沒附(這份到上限)」;單一條目超過就截到額度內加「(這段截斷)」;
+    一支檔最多 3 篇家節點(路徑排序)、5 筆提交(最新的);一份材料合計 48KB、每個存活保底 min(16KB, 48KB÷n)、都拿得到旁證。
+    判準來源:Projects/選擇點判讀誤報修補_計劃 預期值表 S5 列、〈用詞〉旁證上限。
+    翻紅釘:放不下就停 → 後面短條目那條紅;不截 → 20KB 那條紅;不限篇數或筆數 → 那兩條紅;沒有保底 → 四個或二十個存活那兩條紅。"""
+    import json as _j
+    m = _load_lumos_inproc()
+    K = 1024
+
+    def size(lines):
+        return len(("\n".join(lines) + "\n").encode("utf-8"))
+
+    def home(i, secs):
+        return {"id": f"Systems/h{i:02d}.md", "kind": "home", "secs": secs}
+    summ = [f"WHY:第{i:03d}條 " + "x" * 96 for i in range(1, 61)]
+    summ[29] = "WHY:第030條 " + "y" * (14 * K)
+    packed, notfit = m._choice_layer_src_pack([("1", [home(1, [("〈摘要〉", summ)])])])
+    blk = packed.get("Systems/h01.md") or {}
+    txt = "\n".join(blk.get("lines", []))
+    check("S5 〈摘要〉照順序附、第 30 條放不下列進「沒附(這份到上限)」、它後面放得下的照附、整塊 ≤ 16KB",
+          "沒附(這份到上限):〈摘要〉 第 30 條" in txt and summ[28] in txt and summ[59] in txt and "y" * 100 not in txt and size(blk.get("lines", [])) <= 16 * K,
+          f"{size(blk.get('lines', []))} {txt[-400:]}")
+    big = "KEY:★INVARIANT★ " + "z" * (20 * K)
+    packed, _nf = m._choice_layer_src_pack([("1", [home(2, [("〈合約行〉", [big])])])])
+    blk = packed.get("Systems/h02.md") or {}
+    check("S5 一條 20KB 沒換行的合約行 → 截到整塊 16KB 內、加「(這段截斷)」", "(這段截斷)" in "\n".join(blk.get("lines", []))
+          and 0 < size(blk.get("lines", [])) <= 16 * K, str(size(blk.get("lines", []))))
+    four = [(str(i), [home(10 + i, [("〈摘要〉", [f"WHY:{i}-{j:03d} " + "w" * 190 for j in range(100)])])]) for i in range(1, 5)]
+    packed, notfit = m._choice_layer_src_pack(four)
+    sizes = [size((packed.get(f"Systems/h{10 + i:02d}.md") or {}).get("lines", [])) for i in range(1, 5)]
+    check("S5 四個存活各在不同檔、家節點各約 20KB → 各附一份(保底 12KB 讓每份都拿到 8KB 以上、剩的額度才補給前面的)、每份 ≤ 16KB、合計 ≤ 48KB",
+          all(8 * K < s <= 16 * K for s in sizes) and sum(sizes) <= 48 * K and not notfit,
+          f"{sizes} {notfit}")
+    twenty = [(str(i), [home(30 + i, [("〈摘要〉", [f"WHY:{i}-{j:02d} " + "v" * 240 for j in range(20)])])]) for i in range(1, 21)]
+    packed, notfit = m._choice_layer_src_pack(twenty)
+    sizes = [size((packed.get(f"Systems/h{30 + i:02d}.md") or {}).get("lines", [])) for i in range(1, 21)]
+    check("S5 二十個存活各在不同檔、家節點各約 5KB → 每個都附得上、合計 ≤ 48KB", all(s > 0 for s in sizes) and sum(sizes) <= 48 * K, f"{sizes} {notfit}")
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-ckls-"))
+    try:
+        v = tmp / "v"
+        texts = {f"Systems/h{c}.md": f"---\ntype: system\nstatus: doing\nabout_code:\n  - app/F.kt\n---\n# {c}\n" for c in "dcba"}
+        tenv = m.Env.from_texts(v, texts)
+        check("S5 一支檔有 4 篇家節點 → 只附路徑排序前 3 篇", m._choice_layer_src_homes(tenv, "app/F.kt") == ["Systems/ha.md", "Systems/hb.md", "Systems/hc.md"],
+              str(m._choice_layer_src_homes(tenv, "app/F.kt")))
+        g = tmp / "g"
+        g.mkdir()
+        for a in (("init", "-q", "-b", "main"), ("config", "user.email", "t@t.t"), ("config", "user.name", "t")):
+            _ckls_git(g, *a)
+        (g / "app").mkdir()
+        (g / "README.md").write_text("x\n", encoding="utf-8")
+        _ckls_git(g, "add", "-A")
+        _ckls_git(g, "commit", "-qm", "基底")
+        base = _lens_sha(g, "HEAD")
+        for i in range(1, 7):
+            (g / "app" / "F.kt").write_text(f"val v = {i}\n", encoding="utf-8")
+            _ckls_git(g, "add", "-A")
+            _ckls_git(g, "commit", "-qm", f"第{i}次改比較的寫法")
+        got, why = m._choice_layer_src_commits(g, f"{base}..HEAD", "app/F.kt")
+        msgs = [t for _s, t in got or []]
+        check("S5 範圍裡改到那支檔的提交有 6 筆 → 只附最新的 5 筆、由新到舊", why is None and [x.strip() for x in msgs] == [f"第{i}次改比較的寫法" for i in range(6, 1, -1)],
+              f"{why} {_j.dumps(msgs, ensure_ascii=False)}")
+    finally:
+        _ksp_sh.rmtree(tmp, ignore_errors=True)
+
+
+_CKLS_CS_HOME = """---
+type: system
+status: doing
+about_code:
+  - {code}
+decisions:
+  - id: d1
+    content: 大於比較相等時不算超過,只有嚴格大於才算超過
+    decided: 2026-12-01
+    valid: true
+---
+# 選擇
+"""
+
+
+def t_choice_layer_sources_csharp():
+    """[選擇點判讀誤報修補 S6] C# 走同一條路:改到的 .cs 那支檔的家節點決策與範圍裡改到它的提交說明都附進材料;第 2 層引那筆決策 → 收件 rc0。
+    判準來源:Projects/選擇點判讀誤報修補_計劃 預期值表 S6 列、〈範圍〉3;使用者 2026-12-11「這個選擇點回指要同樣適用於C#」。
+    翻紅釘:旁證只收 .kt → 材料那條紅;收件不認旁證 → 收件那條紅。"""
+    import json as _j
+    roots = []
+    box = _CsrBox()
+    try:
+        root, fake = _csr_repo(1)
+        roots += [fake, root, box.tmp]
+        _ckls_git(root, "commit", "--amend", "-qm", "比較改成大於,相等時不算超過")
+        _ckcc_commit(root, {f"{_KSP_V}/{_CKLS_HOME_REL}": _CKLS_CS_HOME.format(code=_CS_MAIN)}, msg="家節點補決策")
+        env = lambda mm: mm.Env(Path(root) / _KSP_V)
+        krc, kout, kerr = _csr_ck(root, fake, box, no_merge=True)
+        (rc, out, err, _f) = _cs_run(root, fake, lambda mm: mm.cmd_choice_layer(env(mm), template=True, diff="main..HEAD"), env=box.env())
+        sec = _ckls_srcsec(out)
+        check("S6 C# 材料含家節點 d1 與那段提交說明", rc == 0 and "大於比較相等時不算超過" in sec and "比較改成大於,相等時不算超過" in sec,
+              f"kill rc={krc} {kout[-300:]} {kerr[-300:]}\nrc={rc} {err[-400:]}\n{out[:2500]}")
+        lid = _ckl_lid(type("R", (), {"stderr": err})())
+        lst = _ckls_list(root, lid)
+        keys = list(lst.get("items", {}))
+        f, fp = keys[0].split("\t") if keys else ("", "")
+        ans = Path(root).parent / f"{Path(root).name}-cs-ans.json"
+        roots.append(ans)
+        ans.write_text(_j.dumps([dict(_CKL_ANS[2], file=f, fp=fp, basis=[{"plan": _CKLS_HOME_REL, "where": "〈決策紀錄〉", "quote": "大於比較相等時不算超過,只有嚴格大於才算超過"}])],
+                                ensure_ascii=False), encoding="utf-8")
+        (rc, out, err, _f) = _cs_run(root, fake, lambda mm: mm.cmd_choice_layer(env(mm), result=str(ans), list_id=lid), env=box.env())
+        check("S6 C# 第 2 層引家節點那筆決策 → 收件 rc0", rc == 0, f"rc={rc} {err[-600:]}")
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_choice_layer_review_r1():
+    """[選擇點判讀誤報修補 代碼審 r1 測試席 #1 #4 #5 #6] ①「依據裡有提交說明」不看順序:排第一、第二、唯一都算,只引計劃不算;
+    ②寫回指令第 3 層:只有判讀檔 cite_manual 為真才加人工驗那句,引有綁測試條款或舊判讀檔(沒有那欄)不加;
+    ③清單的 sources 只列這份材料實際附上的:五份 15KB 家節點只附得上一部分(前三份整份、第四份截斷,第五份沒附),sources 就只有附上的那幾份、材料列「沒附」;提交說明讀不到時材料印那一行;
+    ④提交說明路徑照字面:x[1].kt 不會把只改 x1.kt 的提交算進來;合併提交不收。
+    判準來源:Projects/選擇點判讀誤報修補_計劃 第八條 WHY(最弱一環,不論排第幾項)、〈範圍〉2、〈用詞〉存活的旁證、旁證·提交說明。
+    翻紅釘:只看最後一項或第一項 → ①紅;人工驗那句不看 cite_manual → ②紅;sources 列全部候選 → ③紅;拿掉字面或 --no-merges → ④那條紅。"""
+    import contextlib
+    import io
+    import shutil
+    import subprocess
+    import tempfile
+    m = _load_lumos_inproc()
+    pl = {"plan": "Projects/x.md", "where": "〈範圍〉", "quote": "q"}
+    cm = {"plan": m._CHOICE_LAYER_COMMIT_PFX + "a" * 40, "where": "〈提交說明〉", "quote": "q"}
+    hc = m._choice_layer_has_commit
+    check("r1 ① 提交說明排第一、第二、唯一都算;只引計劃不算", hc({"basis": [cm, pl]}) and hc({"basis": [pl, cm]}) and hc({"basis": [cm]})
+          and not hc({"basis": [pl, pl]}) and not hc({}), "")
+
+    def gap(doc):
+        e = io.StringIO()
+        with contextlib.redirect_stderr(e):
+            r = m._situation_rule_point_gap({"seg": ({"layer": 3, "pending": False, "doc": doc},)}, None)
+        return r, e.getvalue()
+    (r_m, e_m), (r_b, e_b), (r_o, e_o) = gap({"cite_manual": True}), gap({"cite_manual": False}), gap({"basis": []})
+    check("r1 ② 第 3 層:cite_manual 為真才加人工驗那句;為假或舊判讀檔不加;三者都擋下 rc2",
+          r_m == r_b == r_o == 2 and "人工驗條款" in e_m and "人工驗條款" not in e_b + e_o and "第 3 層" in e_b + e_o, f"{e_m}\n{e_b}\n{e_o}")
+
+    big = [{"id": f"Systems/h{i}.md", "kind": "home", "secs": [("〈摘要〉", [f"WHY:第{i}篇 " + "x" * (15 * 1024)])]} for i in range(5)]
+    md, per_file, text = m._choice_layer_src_part({}, [{"file": "a.kt"}], {"a.kt": (big, None)})
+    shown = [x["id"] for x in big if x["id"] in text]
+    check("r1 ③ 五份 15KB 只附得上一部分:sources 恰好是附上的那幾份、材料列「沒附」", 0 < len(shown) < 5 and per_file.get("a.kt") == shown
+          and any("沒附" in ln for ln in md), f"{per_file} {shown}")
+    md2, per2, _t2 = m._choice_layer_src_part({}, [{"file": "b.kt"}], {"b.kt": ([], "git log 跑不起來")})
+    check("r1 ③ 提交說明讀不到 → 材料印「b.kt:提交說明讀不到(…)」那一行、sources 空", any(ln.startswith("- b.kt:提交說明讀不到(git log 跑不起來)") for ln in md2)
+          and per2.get("b.kt") == [], "\n".join(md2))
+
+    d = Path(tempfile.mkdtemp(prefix="gctl-r1lit-"))
+    try:
+        def g(*a):
+            return subprocess.run(["git", "-C", str(d), *a], capture_output=True, text=True, check=True).stdout.strip()
+        g("init", "-q", "-b", "main")
+        for k, v in (("user.email", "t@t"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            g("config", k, v)
+        (d / "base.txt").write_text("0\n")
+        g("add", "-A"); g("commit", "-qm", "起點")
+        base = g("rev-parse", "HEAD")
+        (d / "x1.kt").write_text("1\n")
+        g("add", "-A"); g("commit", "-qm", "只改 x1 那支")
+        (d / "x[1].kt").write_text("1\n")
+        g("add", "-A"); g("commit", "-qm", "改括號那支")
+        g("checkout", "-qb", "side")
+        (d / "x[1].kt").write_text("2\n")
+        g("commit", "-qam", "側枝改括號那支")
+        g("checkout", "-q", "main")
+        (d / "x[1].kt").write_text("3\n")
+        g("commit", "-qam", "主線另改")
+        subprocess.run(["git", "-C", str(d), "merge", "-q", "--no-ff", "side"], capture_output=True, text=True)   # 兩邊都改同一支 → 衝突
+        (d / "x[1].kt").write_text("4\n")   # 解成兩邊都不是的第三種內容:合併提交對這支檔有自己的改動,git 帶路徑查才不會把它省掉
+        g("add", "-A"); g("commit", "-qm", "合併側枝進來")
+        got, why = m._choice_layer_src_commits(str(d), f"{base}..HEAD", "x[1].kt")
+        msgs = " ".join(b for _h, b in (got or []))
+        check("r1 ④ 路徑照字面:x[1].kt 只收改它的那幾筆;只改 x1.kt 的不收;合併提交不收", why is None and "改括號那支" in msgs and "側枝改括號那支" in msgs
+              and "只改 x1 那支" not in msgs and "合併側枝進來" not in msgs, f"{why} {msgs}")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_choice_layer_review_r2():
+    """[選擇點判讀誤報修補 代碼審 r2 正確性席 #1、測試席 #1 #2 #4] ①旁證配額邊放邊記帳:記帳算的大小跟真的組出整塊量的逐位元組相同(各種放、拿、截斷順序),
+    二十支檔各三篇五百條的家節點只組整塊二十次(每份旁證一次,不隨條目數變多);②同一份旁證出現在兩個存活的檔:標題列兩個存活;
+    ③寫回指令第 2 層而依據有提交說明:帶 --gap、或判讀待複核,確認畫面一樣多「可信度低」那行;第 1 層或第 2 層沒有提交說明不加;
+    ④可信度尾巴:引〈摘要〉→ 中、引〈合約行〉或〈決策紀錄〉→ 高、有提交說明 → 低;⑤cite_manual 只看判讀引的那一項(cite),依據裡別項是人工驗不算;
+    ⑥計劃太大放旁檔時,指路的條款號清單也標「(人工驗)」「(有綁測試)」;⑦範圍起點是空樹時讀終點以前的全部歷史,連第一筆提交都收;
+    (以下是 r2 修補後逐行改壞存活補的)⑧段尾「沒附」最多列 20 個、多的寫「…另 N 條」,沒超過不寫;⑨讀提交說明失敗:git 跑不起來、離開碼非零取錯誤輸出最後一行、
+    沒有錯誤輸出講離開碼;⑩單一條目超過額度、內文有換行時截在換行處(不留半行);⑪材料的旁證標題照存活所在的檔列存活號;⑫沒有任何旁證時回空材料、空原文;
+    ⑬整份旁證放不下的超過 20 份時「沒附」那行寫「…另 N 份」;⑭清單檔 src_text 整個不是物件、parts 形狀壞 → 當清單不在、不丟例外;
+    ⑮多平台專案的寫回 --test 先切平台前綴再拆反引號,拆完是空的照擋。
+    判準來源:Projects/選擇點判讀誤報修補_計劃〈用詞〉旁證上限、存活的旁證、〈範圍〉1、2、4、第八條 WHY(最弱一環)、〈用詞〉旁證·提交說明。
+    翻紅釘:改回每放一條就重組整塊 → ①次數那條紅;記帳漏算段名行或沒附那行 → ①相等那條紅;不合併存活字樣 → ②紅;拿掉 --gap 那支或待複核那支的低可信度 → ③紅;
+    〈摘要〉也標高 → ④紅;cite_manual 看任一項 → ⑤紅;旁檔清單不標 → ⑥紅;空樹起點照用範圍 → ⑦紅;⑧–⑮ 各對一個逐行改壞存活(見 r2-mutation.txt)。"""
+    import contextlib
+    import io
+    import random
+    import shutil
+    import subprocess
+    import tempfile
+    m = _load_lumos_inproc()
+
+    def size(lines):
+        return len(("\n".join(lines) + "\n").encode("utf-8"))
+    rnd = random.Random(20261213)
+    src = {"id": "Systems/甲.md", "kind": "home", "secs": [("〈合約行〉", ["KEY:★INVARIANT★ 甲" * (k + 1) for k in range(3)]),
+                                                         ("〈決策紀錄〉", [f"d{k} 決定 " + "乙\n" * k + "```" * (k % 2) for k in range(9)]),
+                                                         ("〈摘要〉", [f"WHY:第{k}條 " + "丙" * rnd.randint(0, 40) for k in range(12)])]}
+    bad = []
+    for _round in range(200):
+        st = m._choice_layer_src_state(src)
+        keys = [(si, ei) for si, (_s, es) in enumerate(src["secs"]) for ei in range(len(es))]
+        for _step in range(rnd.randint(0, 30)):
+            k = rnd.choice(keys)
+            if k in st["chosen"]:
+                m._choice_layer_src_drop(st, k)
+            else:
+                txt = src["secs"][k[0]][1][k[1]]
+                m._choice_layer_src_put(st, k, txt[: rnd.randint(0, len(txt))] if rnd.random() < 0.3 else txt, cut=rnd.random() < 0.3)
+            if m._choice_layer_src_meas(src, st, "1、2") != size(m._choice_layer_src_block(src, st, "1、2")):
+                bad.append(sorted(st["chosen"]))
+    check("r2 ① 記帳算的大小跟組出整塊量的逐位元組相同(兩百回隨機放、拿、截斷)", not bad, str(bad[:3]))
+
+    calls = [0]
+    orig = m._choice_layer_src_block
+
+    def counted(*a, **k):
+        calls[0] += 1
+        return orig(*a, **k)
+    m._choice_layer_src_block = counted
+    try:
+        groups = [(str(f), [{"id": f"Systems/h{f}_{h}.md", "kind": "home",
+                             "secs": [("〈決策紀錄〉", [f"d{i} 決定 " + "x" * 40 for i in range(500)])]} for h in range(3)]) for f in range(20)]
+        packed, _nf = m._choice_layer_src_pack(groups)
+    finally:
+        m._choice_layer_src_block = orig
+    check("r2 ① 二十支檔各三篇五百條:只組整塊二十次(每份附上的旁證一次)、合計 ≤ 48KB", calls[0] == len(packed) == 20
+          and sum(size(v["lines"]) for v in packed.values()) <= 48 * 1024, f"calls={calls[0]} packed={len(packed)}")
+
+    one = {"id": "Systems/共.md", "kind": "home", "secs": [("〈摘要〉", ["WHY:共用"])]}
+    packed, _nf = m._choice_layer_src_pack([("1", [one]), ("2、3", [dict(one)])])
+    check("r2 ② 同一份旁證在兩個存活的檔:只附一次、標題列「屬於存活 1、2、3」", list(packed) == ["Systems/共.md"]
+          and packed["Systems/共.md"]["lines"][0].endswith("屬於存活 1、2、3)"), str(packed))
+
+    cm = {"plan": m._CHOICE_LAYER_COMMIT_PFX + "a" * 40, "where": "〈提交說明〉", "quote": "q"}
+    pl = {"plan": "Projects/x.md", "where": "〈範圍〉", "quote": "q"}
+
+    def gap(layer, pending, basis, flag):
+        with contextlib.redirect_stderr(io.StringIO()):
+            r = m._situation_rule_point_gap({"seg": ({"layer": layer, "pending": pending, "doc": {"basis": basis}},)}, flag)
+        return r.get("lines", []) if isinstance(r, dict) else None
+    low = m._CHOICE_LAYER_LOW_TRUST
+    flagged, pend = gap(2, False, [pl, cm], "body-only"), gap(2, True, [cm], None)
+    check("r2 ③ 第 2 層依據有提交說明:帶 --gap、判讀待複核,確認畫面都有「可信度低」那行(待複核那行也照印)",
+          flagged is not None and low in flagged and pend is not None and low in pend and any("待複核" in x for x in pend), f"{flagged} {pend}")
+    check("r2 ③ 第 1 層有提交說明、第 2 層只引計劃(帶或不帶 --gap):不加「可信度低」",
+          all(x is not None and low not in x for x in (gap(1, False, [cm], None), gap(2, False, [pl], None), gap(1, False, [cm], "spec-missing"),
+                                                        gap(2, False, [pl], "body-only"))), "")
+
+    hm = lambda where: {"plan": "Systems/甲.md", "where": where, "quote": "q"}
+    tail = lambda *b: m._choice_layer_src_tail({"plans": ["Projects/x.md"], "basis": list(b)})
+    check("r2 ④ 可信度尾巴:〈摘要〉中、〈合約行〉與〈決策紀錄〉高、有提交說明低、只引計劃沒有尾巴",
+          tail(pl, hm("〈摘要〉")) == "(旁證:家節點,可信度 中)" and tail(hm("〈合約行〉")) == "(旁證:家節點,可信度 高)"
+          and tail(hm("〈決策紀錄〉"), hm("〈合約行〉")) == "(旁證:家節點,可信度 高)" and tail(hm("〈摘要〉"), cm) == "(旁證:提交說明,可信度 低)"
+          and tail(pl) == "", "")
+
+    class Ctx:
+        def view(self, plan):
+            return {"manual": {"S3"}, "bound": {"S1"}}
+    s1, s3 = {"plan": "Projects/x.md", "where": "S1", "quote": "q"}, {"plan": "Projects/x.md", "where": "S3", "quote": "q"}
+    cmf = lambda **d: m._choice_layer_cite_manual(d, Ctx())
+    check("r2 ⑤ cite_manual 只看判讀引的那一項:引 S1(依據裡另有人工驗 S3)→ 假;引 S3 → 真;第 2 層 → 假",
+          cmf(layer=3, basis=[s1, s3], cite=0) is False and cmf(layer=3, basis=[s1, s3], cite=1) is True and cmf(layer=2, basis=[s3], cite=0) is False, "")
+
+    v = {"clauses": {"S1": "a", "S2": "b", "S3": "c"}, "bound": {"S1"}, "manual": {"S2"}, "sections": [("〈範圍〉", "x")]}
+    side = "\n".join(m._choice_layer_plan_md("Projects/x.md", v, side="side.md"))
+    check("r2 ⑥ 計劃放旁檔時,條款號清單也標:S1(有綁測試)、S2(人工驗)、S3 不標", "S1(有綁測試)、S2(人工驗)、S3" in side, side)
+
+    d = Path(tempfile.mkdtemp(prefix="gctl-r2tree-"))
+    try:
+        def g(*a):
+            return subprocess.run(["git", "-C", str(d), *a], capture_output=True, text=True, check=True).stdout.strip()
+        g("init", "-q", "-b", "main")
+        for k, val in (("user.email", "t@t"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            g("config", k, val)
+        (d / "a.kt").write_text("0\n")
+        g("add", "-A"); g("commit", "-qm", "第一筆就建了這支檔")
+        (d / "a.kt").write_text("1\n")
+        g("commit", "-qam", "第二筆改它")
+        got, why = m._choice_layer_src_commits(str(d), f"{m._EMPTY_TREE_SHA}..{g('rev-parse', 'HEAD')}", "a.kt")
+        msgs = [b for _h, b in (got or [])]
+        check("r2 ⑦ 範圍起點是空樹:讀終點以前的全部歷史,第一筆與第二筆都收、新的在前", why is None and msgs == ["第二筆改它", "第一筆就建了這支檔"], f"{why} {msgs}")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+    many = {"id": "Systems/多.md", "kind": "home", "secs": [("〈摘要〉", [f"WHY:{k}" for k in range(25)])]}
+    line25 = m._choice_layer_src_skipline(many, m._choice_layer_src_state(many)["un"])
+    line3 = m._choice_layer_src_skipline(many, [(0, 0), (0, 1), (0, 2)])
+    check("r2 ⑯ 依據裡混了不是物件的項目(壞掉的舊判讀檔)→ 判有沒有提交說明不丟例外、只看物件那幾項",
+          m._choice_layer_has_commit({"basis": ["x", 3, cm]}) is True and m._choice_layer_has_commit({"basis": ["commit:" + "a" * 40]}) is False, "")
+    check("r2 ⑧ 「沒附」最多列 20 個、多的寫「…另 5 條」;只有 3 個時列 3 個、不寫「…另」",
+          line25.count("第 ") == 20 and line25.endswith("…另 5 條") and "〈摘要〉 第 21 條" not in line25
+          and line3 == "沒附(這份到上限):〈摘要〉 第 1 條、〈摘要〉 第 2 條、〈摘要〉 第 3 條", f"{line25}\n{line3}")
+
+    class R:
+        def __init__(self, rc, err):
+            self.returncode, self.stderr, self.stdout = rc, err, ""
+    og = m._secev_git
+    try:
+        outs = []
+        for ret in (None, R(128, "warning: x\nfatal: bad revision 'zz'\n"), R(1, "")):
+            m._secev_git = lambda *a, _r=ret, **k: _r
+            outs.append(m._choice_layer_src_commits("/nonexistent", "a..b", "a.kt"))
+    finally:
+        m._secev_git = og
+    check("r2 ⑨ 讀提交說明失敗:跑不起來 → (None, 「git log 跑不起來」);離開碼非零 → 錯誤輸出最後一行;沒有錯誤輸出 → 講離開碼",
+          outs == [(None, "git log 跑不起來"), (None, "fatal: bad revision 'zz'"), (None, "git log 離開碼 1")], str(outs))
+
+    body = "".join(f"第{k:02d}行 " + "x" * 900 + "\n" for k in range(30))
+    packed, _nf = m._choice_layer_src_pack([("1", [{"id": "Systems/長.md", "kind": "home", "secs": [("〈摘要〉", ["WHY:" + body])]}])])
+    got = (packed.get("Systems/長.md") or {}).get("text", {}).get("〈摘要〉", [""])[0]
+    check("r2 ⑩ 單一條目 27KB、內文有換行 → 截在換行處:附上的是原文開頭到某一行的結尾、不留半行、標「(這段截斷)」",
+          got and ("WHY:" + body).startswith(got + "\n") and got.endswith("x") and "(這段截斷)" in packed["Systems/長.md"]["lines"], got[-80:])
+
+    ha = {"id": "Systems/A.md", "kind": "home", "secs": [("〈摘要〉", ["WHY:甲"])]}
+    hb = {"id": "Systems/B.md", "kind": "home", "secs": [("〈摘要〉", ["WHY:乙"])]}
+    md, per_file, _t = m._choice_layer_src_part({}, [{"file": "a.kt"}, {"file": "b.kt"}, {"file": "a.kt"}], {"a.kt": ([ha], None), "b.kt": ([hb], None)})
+    check("r2 ⑪ 旁證標題照存活所在的檔列存活號:a.kt 的是 1、3,b.kt 的是 2", "### 旁證 Systems/A.md(家節點;屬於存活 1、3)" in md
+          and "### 旁證 Systems/B.md(家節點;屬於存活 2)" in md and per_file == {"a.kt": ["Systems/A.md"], "b.kt": ["Systems/B.md"]}, "\n".join(md))
+    empty = m._choice_layer_src_part({}, [{"file": "a.kt"}], {"a.kt": ([], None)})
+    check("r2 ⑫ 沒有任何旁證 → (空材料, 每支檔空清單, 空原文)", empty == ([], {"a.kt": []}, {}), str(empty))
+
+    xs = [{"file": f"f{k}.kt"} for k in range(700)]
+    cache = {f"f{k}.kt": ([{"id": f"Systems/n{k:03d}.md", "kind": "home", "secs": [("〈摘要〉", ["WHY:" + "w" * 300])]}], None) for k in range(700)}
+    md, per_file, _t = m._choice_layer_src_part({}, xs, cache)
+    nf = [ln for ln in md if ln.startswith("沒附(這份材料的旁證到上限):")]
+    left = 700 - sum(len(v) for v in per_file.values())
+    check("r2 ⑬ 整份放不下的超過 20 份 → 「沒附」那行列 20 份、結尾「…另 N 份」(N=沒附的份數−20)",
+          left > 20 and len(nf) == 1 and nf[0].endswith(f"…另 {left - 20} 份") and nf[0].count("Systems/n") == 20, f"left={left} {nf[:1]}")
+
+    lio = m._choice_layer_list_inner_ok
+    good = {"parts": [{"n": 1, "sha": "a", "keys": []}], "items": {}, "src_text": {}}
+    check("r2 ⑭ 清單形狀:src_text 整個是清單、parts 的 n 是字串 → 不收(不丟例外);好的照收",
+          lio(good) is True and lio(dict(good, src_text=[])) is False and lio(dict(good, src_text={"Systems/x.md": ["WHY:x"]})) is False
+          and lio(dict(good, parts=[{"n": "1", "sha": "a", "keys": []}])) is False, "")
+
+    mp = Path(tempfile.mkdtemp(prefix="gctl-r2mp-"))
+    try:
+        (mp / ".lumos").mkdir()
+        (mp / "be").mkdir()
+        (mp / ".lumos" / "config.json").write_text('{"default_platform":"android","platforms":{"android":{"profile":"kotlin-junit","root":"."},'
+                                                   '"backend":{"profile":"csharp-xunit","root":"be"}}}', encoding="utf-8")
+        core = m._situation_rule_test_core(mp, "backend:`x y`")
+        why = m._situation_rule_args_problem(_sub_clause_n(1), "backend:``", "a.kt", "x", "y", "好", repo_root=mp)
+        ok = m._situation_rule_args_problem(_sub_clause_n(1), "backend:`x y`", "a.kt", "x", "y", "好", repo_root=mp)
+    finally:
+        shutil.rmtree(mp, ignore_errors=True)
+    pv = m._choice_plan_view("---\ntype: project\n---\n# x\n## 驗收條款\n- [S1] 當使用者開啟頁面,系統 應 顯示輸入框 [test:t_choice_layer_review_r2]\n"
+                             "- [S2] 當人工檢查畫面,系統 應 顯示標題 [manual:看預覽畫面]\n", m._platform_test_index(Path(GRAPHCTL).resolve().parent.parent))
+    check("r2 ⑰ 計劃視圖:S1 綁的測試記在 refs(第 3 層依據要讀它的測試檔)、bound 有 S1、manual 有 S2",
+          pv["refs"] == {"S1": ["t_choice_layer_review_r2"], "S2": []} and pv["bound"] == {"S1"} and pv["manual"] == {"S2"}, str(pv["refs"]))
+    pw = [m._situation_rule_args_problem(_sub_clause_n(1), "alphaCase", "a.kt", "x", "y", "好", parent=v, repo_root=Path(GRAPHCTL).resolve().parent.parent) for v in ("s1", "S01", "NONE", "S1", "none")]
+    check("r2 ⑱ --parent 值不合(s1、S01、NONE)→ 參數檢查講「要是條款編號」;S1、none 沒問題",
+          all(w is not None and "要是條款編號" in w for w in pw[:3]) and pw[3:] == [None, None], str(pw))
+    class Cv:
+        def view(self, plan):
+            return {"clauses": {"S1": "當使用者開啟頁面,系統 應 顯示輸入框"}, "sections": [("〈範圍〉", "兩個物件內容一樣但不是同一個實例時,要判成不同")]}
+    pls, srcs = ["Projects/x.md"], (["Systems/甲.md"], {"Systems/甲.md": {"〈決策紀錄〉": ["d1 比較兩個物件時用全等,同內容不同實例判成不同"]}})
+    bi = lambda b: m._choice_layer_basis_item(1, b, pls, Cv(), srcs)[0] or ""
+    pq = lambda where, quote: {"plan": "Projects/x.md", "where": where, "quote": quote}
+    errs = {"不是三個字串": bi({"plan": "Projects/x.md", "where": "S1"}), "原始太長": bi(pq("S1", "當" * (m._CHOICE_LAYER_QUOTE_RAW + 1))),
+            "少於": bi(pq("S1", "當使用者")), "多於": bi(pq("S1", "當" * (m._CHOICE_LAYER_QUOTE[1] + 1))),
+            "條款號或段名": bi(pq("S9", "當使用者開啟頁面,系統 應 顯示輸入框")),
+            "旁證的段名": bi({"plan": "Systems/甲.md", "where": "〈摘要〉", "quote": "比較兩個物件時用全等,同內容不同實例判成不同"})}
+    want = {"不是三個字串": "恰好有 plan、where、quote 三個字串", "原始太長": "原始長度超過上限", "少於": f"少於 {m._CHOICE_LAYER_QUOTE[0]} 實字",
+            "多於": f"多於 {m._CHOICE_LAYER_QUOTE[1]} 實字", "條款號或段名": "不是那份計劃的條款號或段名", "旁證的段名": "不是那份旁證的段名"}
+    oks = [m._choice_layer_basis_item(1, pq("S1", "當使用者開啟頁面,系統 應 顯示輸入框"), pls, Cv(), srcs),
+           m._choice_layer_basis_item(1, {"plan": "Systems/甲.md", "where": "〈決策紀錄〉", "quote": "比較兩個物件時用全等,同內容不同實例判成不同"}, pls, Cv(), srcs)]
+    check("r2 ⑲ 依據單項的每種錯各回自己那句(不是三個字串、原始太長、實字太少或太多、條款號段名不存在、旁證段名不存在);合格的條款與旁證項收下(旁證項的是條款記 None)",
+          all(want[k] in errs[k] for k in want) and oks[0][0] is None and oks[0][1][2] is True and oks[1][0] is None and oks[1][1][2] is None,
+          str({k: v for k, v in errs.items() if want[k] not in v}) + str(oks))
+    check("r2 ⑮ 多平台:backend:`x y` 切前綴拆反引號得 x y、參數檢查沒問題;backend:`` 拆完是空的 → 擋下講「是空的」",
+          core == "x y" and ok is None and why is not None and "是空的" in why, f"{core!r} {ok!r} {why!r}")
+
+
+def t_choice_layer_old_doc_no_manual():
+    """[選擇點判讀誤報修補 S8] 舊形狀:沒有 cite_manual 欄的判讀檔(第 3 層引 S1、第 2 層引〈範圍〉)→ choice-points 那兩行跟改動前逐字相同;
+    沒有 sources、src_text 欄的舊清單檔 → 引計劃的判讀照常收件。判準來源:Projects/選擇點判讀誤報修補_計劃 預期值表 S8 列、〈範圍〉1、4。
+    翻紅釘:讀端把沒有 cite_manual 當真 → 第 3 層那行多了人工驗字樣而紅;收件要求 sources → 舊清單檔那條紅。"""
+    import hashlib
+    import json as _j
+    roots = []
+    try:
+        root, fake, lid, _t, _rec, _ans = _ckl_setup(3, None)
+        roots += [root, fake]
+        lp = Path(root) / ".lumos" / "note-audit" / "choice-layer" / f"{lid}.json"
+        lst = _j.loads(lp.read_text(encoding="utf-8"))
+        lst.pop("src_text", None)
+        for v in lst.get("items", {}).values():
+            v.pop("sources", None)
+        lp.write_text(_j.dumps(lst, ensure_ascii=False) + "\n", encoding="utf-8")
+        ans = _ckl_write(root, _ckl_ans(3, {2: 2, 3: 3}))
+        roots.append(ans)
+        r = _ckl_cmd(root, fake, str(ans), "--list", lid)
+        check("S8 沒有 sources、src_text 欄的舊清單檔 → 引計劃的判讀照常收件 rc0", r.returncode == 0, f"rc={r.returncode} {r.stderr[-500:]}")
+        gp = Path(root) / "docs" / ".governance-log.jsonl"
+        lines = gp.read_text(encoding="utf-8").splitlines()
+        out = []
+        for ln in lines:
+            d = _j.loads(ln) if ln.strip().startswith("{") else None
+            if d and d.get("gate") == "choice-kill" and d.get("kind") == "layer" and d.get("judgment"):
+                jp = Path(root) / d["judgment"]
+                doc = _j.loads(jp.read_text(encoding="utf-8"))
+                doc.pop("cite_manual", None)
+                body = _j.dumps(doc, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+                sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
+                (jp.parent / f"{sha}.json").write_text(body, encoding="utf-8")
+                d["judgment"], d["judgment_sha"] = f"governance/choice-layers/{sha}.json", sha
+                ln = _j.dumps(d, ensure_ascii=False)
+            out.append(ln)
+        gp.write_text("\n".join(out) + "\n", encoding="utf-8")
+        at = _ckl_points(root, fake)
+        check("S8 舊形狀判讀檔:choice-points 第 2、3 層那兩行跟改動前逐字相同",
+              at.get(_ck_loc(2), "").endswith("  第 2 層 正文寫了、條款沒收:Projects/選擇_計劃〈範圍〉「兩個物件內容一樣但不是同一個實例時,要判成不同」")
+              and at.get(_ck_loc(3), "").endswith("  第 3 層 條款寫了、測試沒驗到:Projects/選擇_計劃#S1"), str(at))
+    finally:
+        _ck_cleanup(*roots)
+
+
 def _ckl_gov_drop(root, kind):
     """版控治理帳拿掉某一種 kind 的事件(對照「沒有新事件時」),提交。"""
     p = Path(root) / "docs" / ".governance-log.jsonl"
@@ -170124,7 +170905,8 @@ def t_choice_layer_push_hint():
         body = {k: (v.group(0) if v else "") for k, v in blocks.items()}
         check("S16 前置:記了四層", rec.returncode == 0 and all(_ckp_block_lines(out, k) == 1 for k in body), f"{rec.stderr[-300:]}\n{out[-2500:]}")
         check("S16 第 1 層示例附業務問題、處置句問人與 situation-rule", "當兩個值相等時" in body["存活·第1層"] and "situation-rule --point" in body["存活·第1層"], body["存活·第1層"])
-        check("S16 第 2 層處置句照正文補條款與邊界測試、不用問人", "不用問人" in body["存活·第2層"] and "〈範圍〉" in body["存活·第2層"], body["存活·第2層"])
+        check("S16 第 2 層處置句照判讀引的那一句(計劃正文或旁證)補條款與邊界測試、依據有提交說明的先問人(2026-12-13 起,Projects/選擇點判讀誤報修補_計劃 第八條 WHY)",
+              "旁證" in body["存活·第2層"] and "先問人" in body["存活·第2層"] and "〈範圍〉" in body["存活·第2層"], body["存活·第2層"])
         check("S16 第 3 層附條款號、處置句不含 situation-rule", "Projects/選擇_計劃#S1" in body["存活·第3層"] and "situation-rule" not in body["存活·第3層"]
               and "[test:]" in body["存活·第3層"], body["存活·第3層"])
         check("S16 第 4 層處置句含 lint-waive choice: 與「等價:」、照樣擋", "lint-waive choice:" in body["存活·第4層"] and "等價:" in body["存活·第4層"] and r.returncode != 0,

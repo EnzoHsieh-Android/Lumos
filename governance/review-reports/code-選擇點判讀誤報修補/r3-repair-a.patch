@@ -1,0 +1,238 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index f7c8a71caa0d28541fbb6c43e4b0db218f3459bc..441c5896384954962643dfb838b76e5bf1117f5c 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -93934,21 +93934,22 @@ def _choice_layer_home_secs(n):
+     for d in parse_decisions(n.fm_lines):
+         content = str(d.get("content") or "").strip()
+         if str(d.get("valid", "true")).strip().lower() == "false" or not content:
+             continue
+         head = " ".join(x for x in (str(d.get("id") or "").strip(), content) if x)
+         decs.append("｜".join([head, *(str(d.get(k)).strip() for k in ("context", "why_chosen") if str(d.get(k) or "").strip())]))
+     return [(s, xs) for s, xs in (("〈合約行〉", contract), ("〈決策紀錄〉", decs), ("〈摘要〉", summ)) if xs]
+ 
+ 
+ def _choice_layer_src_homes(tenv, rel):
+-    """改到那支檔的家節點(_impact_home_map 取圖譜內路徑,同 _choice_test_order 那一套;讀不到的跳過)照路徑排序取前 _CHOICE_LAYER_SRC_HOMES 篇。"""
++    """改到那支檔的家節點(_impact_home_map 的值直接取、是圖譜內路徑,同 impact 那邊 homes.get(_nodehome_key(…)) 的寫法;
++    不經 _home_systems 那種去掉 .md 的節點名;讀不到的跳過)照路徑排序取前 _CHOICE_LAYER_SRC_HOMES 篇。"""
+     homes, _own = _impact_home_map(tenv)
+     return [h for h in sorted(homes.get(_nodehome_key(rel), [])) if h in tenv.notes][:_CHOICE_LAYER_SRC_HOMES]
+ 
+ 
+ def _choice_layer_src_commits(rr, rng, rel):
+     """範圍裡改到那支檔的提交說明(〈用詞〉旁證·提交說明):最多 _CHOICE_LAYER_SRC_COMMITS 筆、由新到舊、不含合併提交、不追改名;路徑包成字面。
+     → ([(提交編號, 說明)…], None) 或 (None, 一句原因)。範圍起點是空樹(新專案第一次推送)時改讀終點以前的全部歷史。"""
+     a, _sep, z = str(rng).partition("..")
+     rev = z if a == _EMPTY_TREE_SHA else rng
+     r = _secev_git(rr, "--literal-pathspecs", "log", "--no-merges", "-z", f"-n{_CHOICE_LAYER_SRC_COMMITS}", "--format=%H%n%B", rev, "--", rel)
+@@ -93970,83 +93971,129 @@ def _choice_layer_src_of(rr, rng, tenv, rel):
+     srcs = []
+     for h in _choice_layer_src_homes(tenv, rel):
+         secs = _choice_layer_home_secs(tenv.notes[h])
+         if secs:
+             srcs.append({"id": h, "kind": "home", "secs": secs})
+     commits, why = _choice_layer_src_commits(rr, rng, rel)
+     srcs += [{"id": _CHOICE_LAYER_COMMIT_PFX + sha, "kind": "commit", "secs": [("〈提交說明〉", [msg])]} for sha, msg in commits or []]
+     return srcs, why
+ 
+ 
+-def _choice_layer_src_size(lines):
+-    return len(("\n".join(lines) + "\n").encode("utf-8"))
++def _choice_layer_src_state(src):
++    """一份旁證的配額帳(代碼審 r2:每試放一個條目就重組整塊再量,條目一多是平方級;改成邊放邊記帳):"chosen" {(段序, 條目序): 附上的原文}、"cut" 截過的鍵、
++    "un" 還沒附的鍵(照段序、條目序排)、"esum" 附上條目那幾行的位元組數、"nsec" {段序: 附了幾個}。只經 _choice_layer_src_put/_choice_layer_src_drop 改。"""
++    return {"chosen": {}, "cut": set(), "un": [(si, ei) for si, (_sec, ents) in enumerate(src["secs"]) for ei in range(len(ents))], "esum": 0, "nsec": {}}
++
++
++def _choice_layer_src_ecost(txt, cut):
++    """一個附上的條目在整塊裡佔的位元組數:圍欄、原文、圍欄各一行,截過的多一行截斷標記(同 _choice_layer_src_block 的寫法)。"""
++    f = _choice_layer_fence(txt)
++    return 2 * (len(f.encode("utf-8")) + 1) + len(txt.encode("utf-8")) + 1 + ((len(_CHOICE_LAYER_SRC_CUT.encode("utf-8")) + 1) if cut else 0)
++
++
++def _choice_layer_src_put(st, key, txt, cut=False):
++    st["chosen"][key] = txt
++    if cut:
++        st["cut"] = st["cut"] | {key}
++    st["un"].remove(key)
++    st["esum"] += _choice_layer_src_ecost(txt, cut)
++    st["nsec"][key[0]] = st["nsec"].get(key[0], 0) + 1
++
++
++def _choice_layer_src_drop(st, key):
++    import bisect
++    cut = key in st["cut"]
++    st["esum"] -= _choice_layer_src_ecost(st["chosen"].pop(key), cut)
++    st["cut"] = st["cut"] - {key}
++    bisect.insort(st["un"], key)
++    st["nsec"][key[0]] -= 1
++
++
++def _choice_layer_src_skipline(src, un):
++    """段尾「沒附」那一行(沒有沒附的條目 → None);_choice_layer_src_block 與 _choice_layer_src_meas 共用,兩邊才不會算出不同的字。"""
++    if not un:
++        return None
++    names = [f"{src['secs'][si][0]} 第 {ei + 1} 條" for si, ei in un[:_CHOICE_LAYER_SRC_LIST]]
++    more = len(un) - _CHOICE_LAYER_SRC_LIST
++    return "沒附(這份到上限):" + "、".join(names) + (f"…另 {more} 條" if more > 0 else "")
++
++
++def _choice_layer_src_title(src, owners):
++    return f"### 旁證 {src['id']}({_CHOICE_LAYER_SRC_KIND[src['kind']]};屬於存活 {owners})"
++
++
++def _choice_layer_src_sechead(sec):
++    lvl, why = _CHOICE_LAYER_SRC_TRUST[sec]
++    return f"#### {sec}(可信度 {lvl}:{why})"
++
++
++def _choice_layer_src_meas(src, st, owners):
++    """_choice_layer_src_block 整塊的位元組數(含每行的換行),照 st 的帳算、不組整塊;跟 len(("\n".join(整塊) + "\n").encode()) 相等。"""
++    n = len(_choice_layer_src_title(src, owners).encode("utf-8")) + 1 + st["esum"]
++    n += sum(len(_choice_layer_src_sechead(src["secs"][si][0]).encode("utf-8")) + 1 for si, c in st["nsec"].items() if c)
++    skip = _choice_layer_src_skipline(src, st["un"])
++    return n + (len(skip.encode("utf-8")) + 1 if skip else 0)
+ 
+ 
+ def _choice_layer_src_block(src, st, owners):
+     """一份旁證附進材料的整塊行(〈範圍〉3):標題(編號、種類、屬於哪幾個存活)、每段段名與可信度、每個條目各包一個圍欄、截過的標「(這段截斷)」,
+     段尾列沒附的條目(最多 _CHOICE_LAYER_SRC_LIST 個)。st:{"chosen" {(段序, 條目序): 附上的原文}, "cut" 截過的鍵}。"""
+-    lines, skipped = [f"### 旁證 {src['id']}({_CHOICE_LAYER_SRC_KIND[src['kind']]};屬於存活 {owners})"], []
++    lines = [_choice_layer_src_title(src, owners)]
+     for si, (sec, ents) in enumerate(src["secs"]):
+         got = [(ei, st["chosen"][(si, ei)]) for ei in range(len(ents)) if (si, ei) in st["chosen"]]
+-        skipped += [f"{sec} 第 {ei + 1} 條" for ei in range(len(ents)) if (si, ei) not in st["chosen"]]
+         if not got:
+             continue
+-        lvl, why = _CHOICE_LAYER_SRC_TRUST[sec]
+-        lines.append(f"#### {sec}(可信度 {lvl}:{why})")
++        lines.append(_choice_layer_src_sechead(sec))
+         for ei, txt in got:
+             f = _choice_layer_fence(txt)
+             lines += [f, txt, f] + ([_CHOICE_LAYER_SRC_CUT] if (si, ei) in st["cut"] else [])
+-    if skipped:
+-        more = len(skipped) - _CHOICE_LAYER_SRC_LIST
+-        lines.append("沒附(這份到上限):" + "、".join(skipped[:_CHOICE_LAYER_SRC_LIST]) + (f"…另 {more} 條" if more > 0 else ""))
+-    return lines
++    skip = _choice_layer_src_skipline(src, [(si, ei) for si, (_sec, ents) in enumerate(src["secs"]) for ei in range(len(ents)) if (si, ei) not in st["chosen"]])
++    return lines + ([skip] if skip else [])
+ 
+ 
+ def _choice_layer_src_cut(src, st, owners, cap, key, txt):
+     """這份還沒附任何條目、而第一個要放的條目自己就超過額度:在額度內最後一個換行處截(沒有換行就在最後一個完整字元處),整塊不超過 cap → 截後原文或 None。"""
+-    st["chosen"][key], st["cut"] = "", st["cut"] | {key}
+-    room = cap - _choice_layer_src_size(_choice_layer_src_block(src, st, owners)) - 8   # 8:圍欄可能變長的餘裕
+-    del st["chosen"][key]
+-    st["cut"] = st["cut"] - {key}
++    _choice_layer_src_put(st, key, "", cut=True)
++    room = cap - _choice_layer_src_meas(src, st, owners) - 8   # 8:圍欄可能變長的餘裕
++    _choice_layer_src_drop(st, key)
+     if room <= 0:
+         return None
+     s = txt.encode("utf-8")[:room].decode("utf-8", errors="ignore")
+     nl = s.rfind("\n")
+     return s[:nl] if nl > 0 else s
+ 
+ 
+ def _choice_layer_src_fill(src, st, owners, cap):
+     """在額度 cap 內照順序放條目(〈用詞〉旁證上限):放得下就附、放不下跳過繼續看下一個;這份一個都還沒附而那個條目放不下時截斷(_choice_layer_src_cut)。改 st。"""
+     for si, (_sec, ents) in enumerate(src["secs"]):
+         for ei, txt in enumerate(ents):
+             key = (si, ei)
+             if key in st["chosen"]:
+                 continue
+             first = not st["chosen"]
+-            st["chosen"][key] = txt
+-            if _choice_layer_src_size(_choice_layer_src_block(src, st, owners)) <= cap:
++            _choice_layer_src_put(st, key, txt)
++            if _choice_layer_src_meas(src, st, owners) <= cap:
+                 continue
+-            del st["chosen"][key]
++            _choice_layer_src_drop(st, key)
+             cut = _choice_layer_src_cut(src, st, owners, cap, key, txt) if first else None
+             if cut:
+-                st["chosen"][key], st["cut"] = cut, st["cut"] | {key}
+-                if _choice_layer_src_size(_choice_layer_src_block(src, st, owners)) > cap:
+-                    del st["chosen"][key]
+-                    st["cut"] = st["cut"] - {key}
++                _choice_layer_src_put(st, key, cut, cut=True)
++                if _choice_layer_src_meas(src, st, owners) > cap:
++                    _choice_layer_src_drop(st, key)
+ 
+ 
+ def _choice_layer_src_pack(groups):
+     """一份材料的旁證配額(〈用詞〉旁證上限,每項保底加每項上限):groups [(屬於哪幾個存活的字樣, [旁證…])…](每支檔一組,照存活順序;同一份旁證出現在
+     兩組時只附一次、存活字樣合併)。保底:有旁證的檔數 n,每組第一份在 min(16KB, 48KB÷n) 內附;補附:剩下的額度照組的順序輪流,先把第一份補到 16KB,
+     再第二份、第三份…;放不下的跳過。→ ({編號: {"lines" 整塊行, "text" {段名: [附上的原文…]}}}, 一個條目都沒附上的編號清單)。"""
+     order, seen, label = _choice_layer_src_dedup(groups)
+-    st = {i: {"chosen": {}, "cut": set()} for i in seen}
++    st = {i: _choice_layer_src_state(s) for i, s in seen.items()}
+     _choice_layer_src_alloc(order, st, label)
+     return _choice_layer_src_out(seen, st, label)
+ 
+ 
+ def _choice_layer_src_dedup(groups):
+     """_choice_layer_src_pack 的第一段:同一份旁證出現在兩組時只留第一次那組、存活字樣合併 → (每組留下的旁證清單, {編號: 旁證}, {編號: 存活字樣})。"""
+     order, owners, seen = [], {}, {}
+     for own, srcs in groups:
+         mine = []
+         for s in srcs:
+@@ -94056,32 +94103,32 @@ def _choice_layer_src_dedup(groups):
+             seen[s["id"]], owners[s["id"]] = s, [own]
+             mine.append(s)
+         order.append(mine)
+     label = {i: "、".join(dict.fromkeys(x for o in os_ for x in str(o).split("、") if x)) for i, os_ in owners.items()}
+     return order, seen, label
+ 
+ 
+ def _choice_layer_src_alloc(order, st, label):
+     """_choice_layer_src_pack 的第二段:先保底(每組第一份 min(16KB, 48KB÷有旁證的組數)),再照組的順序輪流補附到 16KB,合計不超過 48KB;就地改 st。"""
+     def used():
+-        return sum(_choice_layer_src_size(_choice_layer_src_block(s, st[i], label[i])) for i, s in ids.items() if st[i]["chosen"])
++        return sum(_choice_layer_src_meas(s, st[i], label[i]) for i, s in ids.items() if st[i]["chosen"])
+     ids = {s["id"]: s for mine in order for s in mine}
+     n = sum(1 for mine in order if mine)
+     if not n:
+         return
+     floor = min(_CHOICE_LAYER_SRC_MAX, _CHOICE_LAYER_SRC_PART // n)
+     for mine in order:
+         if mine:
+             _choice_layer_src_fill(mine[0], st[mine[0]["id"]], label[mine[0]["id"]], floor)
+     for k in range(max(len(mine) for mine in order)):
+         for s in (mine[k] for mine in order if k < len(mine)):
+-            cur = _choice_layer_src_size(_choice_layer_src_block(s, st[s["id"]], label[s["id"]])) if st[s["id"]]["chosen"] else 0
++            cur = _choice_layer_src_meas(s, st[s["id"]], label[s["id"]]) if st[s["id"]]["chosen"] else 0
+             room = _CHOICE_LAYER_SRC_PART - used()
+             if room > 0:
+                 _choice_layer_src_fill(s, st[s["id"]], label[s["id"]], min(_CHOICE_LAYER_SRC_MAX, cur + room))
+ 
+ 
+ def _choice_layer_src_out(seen, st, label):
+     """_choice_layer_src_pack 的第三段:→ ({編號: {"lines" 整塊行, "text" {段名: [附上的原文…]}}}, 一個條目都沒附上的編號清單)。"""
+     packed, notfit = {}, []
+     for i, s in seen.items():
+         if not st[i]["chosen"]:
+@@ -94358,21 +94405,21 @@ def _choice_layer_basis_item(j, b, plans, ctx, srcs):
+         return f"basis 第 {j} 項的引句不在 {_kill_esc(b['where'])[:80]} 裡", None
+     return None, (j - 1, b, is_cl, src)
+ 
+ 
+ def _choice_layer_basis_src(j, b, src_text):
+     """引旁證的那一項:where 要是那份旁證的段名、quote 逐字落在那一段的單一條目裡(比清單檔存的 src_text,不讀 git);「是條款」記 None。"""
+     secs = src_text.get(b["plan"]) if isinstance(src_text.get(b["plan"]), dict) else {}
+     ents = secs.get(b["where"])
+     if not isinstance(ents, list):
+         return f"basis 第 {j} 項的 where {_kill_esc(b['where'])[:80]} 不是那份旁證的段名", None
+-    hit = next((e for e in ents if isinstance(e, str) and _choice_layer_quote_in(b["quote"], e)), None)
++    hit = next((e for e in ents if _choice_layer_quote_in(b["quote"], e)), None)   # 條目一定是字串:清單讀進來時 _choice_layer_list_inner_ok 驗過
+     if hit is None:
+         return f"basis 第 {j} 項的引句不在 {_kill_esc(b['where'])[:80]} 的單一條目裡(跨兩個條目的拼接句不收)", None
+     return None, (j - 1, b, None, hit)
+ 
+ 
+ def _choice_layer_cite(layer, ok, plans, ctx):
+     """各層「通過驗證的那一項」在 basis 的序號(顯示用,第三段代碼審 r1 邊界 #6):第 3 層是第一項有綁測試或人工驗的條款、第 2 層是第一項只在正文(不在任何條款與預期值表)的段;
+     第 1、4 層或找不到 → None。ok 是 _choice_layer_basis_errs 驗過的 [(序號, 項, 是條款, 出處原文)…]。"""
+     for j, b, is_cl, _s in ok:
+         if layer == 3 and is_cl and (b["where"] in ctx.view(b["plan"])["bound"] or b["where"] in ctx.view(b["plan"]).get("manual", ())):
