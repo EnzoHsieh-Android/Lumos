@@ -496,7 +496,7 @@ A failed UI flow is retried once; it only counts as failed if both runs fail. Sp
 
 - It only blocks local pushes: CI does not run this check, and skipping the push hooks (`git push --no-verify`) gets past it.
 - When a push passes by feature, code that other features also use but that is not listed in `shared_paths` can break those other features without the push check noticing.
-- In a multi-module project, if `app_dirs` leaves out a module, a push that changes only that module is judged as needing no acceptance run, silently (found in 2026-12 trials, issue filed).
+- In a multi-module project, if `app_dirs` leaves out a module, a push that changes that module is blocked and the module is named: add it to `app_dirs` if it ships in the app, or to `non_app_dirs` if it does not. Still missed: files that belong to no module (Gradle files in the project root) and the push that deletes a whole module; those are still judged as needing no acceptance run, silently.
 - Screenshot comparison catches layout shifts but not a change of a few characters; write key text into the flow file as "this text must be visible".
 - `--changed` only knows the code paths and the use cases' flow files listed in the feature map; changed files in the app folders, under `.maestro/` (flows, shared flows, screenshot material) or in the acceptance config and thresholds that match no feature are listed (ordinary docs are not), and the push check asks for a whole-app run when it sees such files. It compares against where the branch left the main line; when you work directly on main, it compares against that branch's remote counterpart, so commits you have not pushed are still seen.
 - Verified only on one tablet and one lab app.

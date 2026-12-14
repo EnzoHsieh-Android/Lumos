@@ -51039,10 +51039,12 @@ _LINT_NEW_TQ_SHOW = 50          # 擋下訊息最多印幾條作弊候選(其他
 
 
 def _lint_new_out(range_):
-    """新增告警閘判定結果的骨架(兩種模式共用一份;回合結束檢查代碼審 r1 架構對齊席 F8:原本工作樹模式抄了一份,加鍵要兩邊跟)。"""
+    """新增告警閘判定結果的骨架(兩種模式共用一份;回合結束檢查代碼審 r1 架構對齊席 F8:原本工作樹模式抄了一份,加鍵要兩邊跟)。
+    report_only_modules 只有推送那條路會填(_lint_new_report_only_modules);工作樹模式不填:那條路沒帶佔位的命令更早就被白名單擋掉、
+    也不印這行提醒。要在工作樹模式用這一欄,先在那條路補呼叫。"""
     return {"status": "clean", "blocked": False, "mode": "block", "new": [], "waived": 0,
             "weak": 0, "oversize": [], "oversize_waived": [], "undone": [], "autopass": False, "autopass_reason": "", "ran": [],
-            "report_only": [], "reason": "", "warnings": [], "guard": None, "events": [], "tools_ran": False,
+            "report_only": [], "report_only_files": [], "report_only_modules": [], "reason": "", "warnings": [], "guard": None, "events": [], "tools_ran": False,
             "waiver_err": None, "range": range_, "sep_emptied": [],
             # 整專案命令(Projects/CSharp檢查閘真的擋_計劃):uncovered=改到卻沒被任何報告涵蓋的檔 [{file, why}];
             # suppressed_new=這次新增、被程式內註記關掉的告警 [{file, line, rule}](只提醒)。回合結束檢查那條路兩個恆為空
@@ -51274,6 +51276,7 @@ def _lint_new_tools(repo_root, diff_range, base_ref, head_ref, cfg, out, waivers
         budget_end = deadline if deadline else (_time.monotonic() + cfg["budget_sec"])
         base_claims, head_claims = _lint_new_run_cmds(repo_root, cmd_targets, (("base", base_files, base_dir), ("head", head_files, head_dir)),
                                                       cfg, out, budget_end)
+        _lint_new_report_only_modules(repo_root, head_ref, out, deadline)
 
         # 整專案命令排在檔案命令之後(Projects/CSharp檢查閘真的擋_計劃 範圍 2):宣告檔讀不了只記一筆環境類,檔案命令的結果照算——
         # 新加的選配檔壞掉,不該連帶停掉別的語言原本在跑的檢查
@@ -51553,6 +51556,24 @@ def _lint_new_project_events(out):
         out["events"].append(("suppressed-new", "%d 條" % len(out["suppressed_new"])))
 
 
+def _lint_new_report_only_modules(repo_root, head_ref, out, deadline):
+    """沒帶佔位、沒跑的命令該看的檔落在哪些 Gradle 模組 → 寫進 out["report_only_modules"](排序)。只用來把提醒講細:
+    查不到、時間用完、出任何錯都留空,不讓它影響判定(所以用 _git_timeout、不用會丟逾時例外的 _secev_git_left)。
+    不分語言都問:專案沒有 Gradle 建置檔時回空集合,成本是一次只查候選路徑的 ls-tree。"""
+    files = out.get("report_only_files") or []
+    if not files:
+        return
+    try:
+        t = _git_timeout(deadline)
+        if t <= 0:
+            return
+        build_dirs = _gradle_build_dirs_at(repo_root, head_ref, files, t)
+        if build_dirs:
+            out["report_only_modules"] = sorted({m for m in (_gradle_module_of(build_dirs, f) for f in files) if m})
+    except Exception:
+        out["report_only_modules"] = []
+
+
 def _lint_new_run_cmds(repo_root, cmd_targets, sides, cfg, out, budget_end):
     """宣告的檢查命令逐條在改動前、現在兩份快照上各跑一次 → (改動前的告警, 現在的告警);跑了、只報不擋、沒跑到的記進 out。"""
     import time as _time
@@ -51561,6 +51582,8 @@ def _lint_new_run_cmds(repo_root, cmd_targets, sides, cfg, out, budget_end):
         if not _lint_gate_covers(cmd):
             # 逐命令降級:只影響這一條命令,不讓整道閘降級(舊宣告不擋人,但不能拖累合格的新宣告)
             out["report_only"].append(cmd)
+            # 這條沒跑,所以它該看的檔都沒被它檢查:記下來給推送摘要講(不猜它實際掃哪裡;Projects/多模組設定漏列模組要講_計劃)
+            out["report_only_files"] = list(dict.fromkeys([*out["report_only_files"], *want_files]))
             continue
         left = budget_end - _time.monotonic()
         if left < cfg["per_cmd_floor_sec"]:
@@ -53698,6 +53721,12 @@ E2E_PATH_LIST_MAX = 200    # app_dirs、exclude、shared_paths 最多幾項:範�
 E2E_PATH_DEPTH_MAX = 64    # 設定裡的路徑最多幾層:歸屬查表逐層組前綴(代碼審 r4 通才席)
 
 
+def _e2e_cfg_core(e2e):
+    """e2e 段拿掉頂層 non_app_dirs:這個鍵只宣告「這些資料夾不進 App」,不縮小任何原本要驗的範圍,所以不算進設定比對與指紋
+    (補這個鍵不該讓已經驗過的紀錄對不上;Projects/多模組設定漏列模組要講_計劃)。不是 dict 原樣回。"""
+    return {k: v for k, v in e2e.items() if k != "non_app_dirs"} if isinstance(e2e, dict) else e2e
+
+
 def _e2e_list_err(e2e, key, required):
     v = e2e.get(key)
     if v is None and not required:
@@ -53711,7 +53740,7 @@ def _e2e_list_err(e2e, key, required):
 
 def _e2e_paths_err(e2e):
     """app_dirs、exclude、flows、apk 的路徑規則。"""
-    for key, req in (("app_dirs", True), ("exclude", False), ("flows", True)):
+    for key, req in (("app_dirs", True), ("exclude", False), ("non_app_dirs", False), ("flows", True)):
         err = _e2e_list_err(e2e, key, req)
         if err:
             return err
@@ -53722,6 +53751,11 @@ def _e2e_paths_err(e2e):
     for d in e2e["app_dirs"]:
         if _e2e_under(".lumos", _e2e_norm(d)) or _e2e_under(_e2e_norm(d), ".lumos"):
             return f"app_dirs 的 {d} 包住或位在 .lumos/(紀錄自己會變成 App 程式的一部分)"
+    apps_n = [(_e2e_norm(d), d) for d in e2e["app_dirs"]]
+    for x in e2e.get("non_app_dirs") or []:
+        hit = next((d for dn, d in apps_n if _e2e_under(_e2e_norm(x), dn)), None)
+        if hit is not None:   # 兩個鍵都包住時 app_dirs 贏,所以位在 app_dirs 某項底下的這一項是死的;反過來包住 app_dirs 的項允許
+            return f"non_app_dirs 的 {x} 在 app_dirs 的 {hit} 底下(app_dirs 優先,這一項永遠不生效)"
     from collections import Counter
     dup = sorted(n for n, k in Counter(_e2e_flow_name(f) for f in e2e["flows"]).items() if k > 1)   # 計數,不逐條 count(上萬條是平方;r3 資源席)
     if dup:
@@ -54119,7 +54153,7 @@ def _e2e_fingerprint(root, rev, e2e, full=None, allow_missing=False, deadline=No
         return None, f"app_dirs 的 {'、'.join(gone)} 在 {rev[:8]} 的檔案樹裡不存在"
     h = hashlib.sha256()
     _tree_items_hash(h, items)
-    canon = json.dumps(e2e, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    canon = json.dumps(_e2e_cfg_core(e2e), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     h.update(b"e2e-config\0" + hashlib.sha256(canon.encode("utf-8")).hexdigest().encode() + b"\n")
     if e2e.get("stability") and isinstance(full, dict):
         mem = json.dumps({k: full.get(k) for k in ("stability", "stability_scenarios")}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -54813,7 +54847,7 @@ def _e2e_feature_record(root, steps, e2e, cases, runs):
     if why is None:
         full, why = _e2e_config_at(root, head)
         e2e_h = (full or {}).get("e2e")
-        if why is None and e2e_h != e2e:
+        if why is None and (not isinstance(e2e_h, dict) or not isinstance(e2e, dict) or _e2e_canon(e2e_h) != _e2e_canon(e2e)):
             why = "工作目錄的 e2e 段跟 HEAD 提交的不一樣"
     fp = None
     if why is None:
@@ -55152,7 +55186,7 @@ def _e2e_mem_canon(full):
 
 def _e2e_canon(e2e):
     import json
-    return json.dumps(e2e, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return json.dumps(_e2e_cfg_core(e2e), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def _e2e_waiver_ok(w):
@@ -55217,6 +55251,64 @@ def _e2e_case_covered(v, c):
     return [f"{k} {n}" for k, n in want if (k, n) not in got]
 
 
+def _e2e_gate_changed(root, base, sha, deadline):
+    """分岔點到被推送提交改到的檔(相對專案根)。只列檔、不查檔名:檔名帶控制字元的源頭擋留在 _e2e_gate_need,
+    模組檢查(_e2e_gate_modules)不因檔名擋(它的輸出統一在 _e2e_gate_out 清)。git 失敗或逾時 → 擋。"""
+    raw = _nodehome_git(root, "diff", "--no-ext-diff", "--name-only", "-z", "--no-renames", base, sha, timeout=_secev_git_left(deadline))
+    if raw is None:
+        _e2e_gate_block("列不出這次改了哪些檔(git diff 失敗或逾時)")
+    return _nodehome_split_z(raw)
+
+
+E2E_UNCOVERED_SHOW = 10
+
+
+def _e2e_uncovered_modules(files, e2e, build_dirs):
+    """files(已濾掉 app_dirs 包住的、驗收素材、.lumos/、單元測試目錄)裡,屬於某個 Gradle 模組卻沒被 non_app_dirs 免除的
+    → {模組資料夾: 第一支命中的檔}。non_app_dirs 的一項只管到它底下的下一個建置檔資料夾為止:檔的模組在該項底下更深處就不免除
+    (不然把外層資料夾寫進去,裡面會進 App 的巢狀模組跟著被消音;設計審 r2 邊界席)。"""
+    non = {_e2e_norm(x) for x in e2e.get("non_app_dirs") or []}
+    out = {}
+    for f in files:
+        m = _gradle_module_of(build_dirs, f)
+        if m is None or m in out:
+            continue
+        if any(d in non and (m == d or _e2e_under(d, m)) for d in _e2e_prefixes(f, E2E_PATH_DEPTH_MAX)):
+            continue
+        out[m] = f
+    return out
+
+
+def _e2e_gate_modules(root, base, sha, e2e, deadline):
+    """這次改到的檔有沒有落在「驗收設定沒涵蓋的模組」裡;有就擋(Projects/多模組設定漏列模組要講_計劃)。
+    只看改到的檔:沒改到的模組不吵。模組怎麼認見 _gradle_module_of(不解析 settings 檔)。"""
+    dirs = _e2e_scope_dirs(e2e)
+    no_excl = "exclude" not in e2e
+    rest = []
+    for i, f in enumerate(_e2e_gate_changed(root, base, sha, deadline)):
+        if i % 1000 == 0:
+            _secev_deadline_check(deadline)
+        app, inside = _e2e_scope_hit(f, e2e, dirs)   # 在不在範圍只問這一支(三處共用);app_dirs 包住的(含被 exclude 扣掉的)與驗收素材都不看
+        if app is not None or inside or _e2e_under(f, ".lumos") or (no_excl and _e2e_default_excluded(f)):
+            continue
+        rest.append(f)
+    if not rest:
+        return
+    build_dirs = _gradle_build_dirs_at(root, sha, rest, _secev_git_left(deadline))
+    if build_dirs is None:
+        _e2e_gate_block("查不出被推送提交裡哪些資料夾有建置檔(git 失敗或逾時)", commit=sha)
+    hit = _e2e_uncovered_modules(rest, e2e, build_dirs)
+    if not hit:
+        return
+    mods = sorted(hit)
+    shown = "、".join(f"{m}(例:{hit[m]})" for m in mods[:E2E_UNCOVERED_SHOW])
+    more = f"(共 {len(mods)} 個)" if len(mods) > E2E_UNCOVERED_SHOW else ""
+    _e2e_gate_block(
+        f"這次改到的檔在這幾個模組裡、驗收設定沒涵蓋:{shown}{more};會進 App 的把資料夾或檔加進 .lumos/macrobench.json 的 e2e.app_dirs(加了要重新驗收),"
+        "不進 App 的(效能測試、建置邏輯、說明檔)加進 e2e.non_app_dirs(不用重新驗收);主線已經把它列進設定的話,先把主線合進來;這一步放行指令放不掉",
+        uncovered_modules=mods, commit=sha, gate_code="uncovered-module")
+
+
 def _e2e_gate_need(root, base, sha, e2e, base_full, full, deadline):
     """按功能那條路:這次改動要整套,還是要哪些情境(計劃〈推送前怎麼按功能判〉第 3、4 步)
     → ("full", [原因…]) 或 ("cases", [要驗的 功能.情境], [只列效能、不用驗的 功能.情境])。"""
@@ -55225,11 +55317,8 @@ def _e2e_gate_need(root, base, sha, e2e, base_full, full, deadline):
         return "full", ["驗收設定(e2e 段)跟分岔點不一樣"]
     if e2e.get("stability") and _e2e_mem_canon(base_full) != _e2e_mem_canon(full):
         return "full", ["記憶體設定(stability 段或 stability_scenarios)跟分岔點不一樣"]
-    raw = _nodehome_git(root, "diff", "--no-ext-diff", "--name-only", "-z", "--no-renames", base, sha, timeout=_secev_git_left(deadline))
-    if raw is None:
-        _e2e_gate_block("列不出這次改了哪些檔(git diff 失敗或逾時)")
     dirs = _e2e_scope_dirs(e2e)
-    allf = _nodehome_split_z(raw)
+    allf = _e2e_gate_changed(root, base, sha, deadline)
     weird = [f for f in allf if _path_special_chars(f, surrogate=False)]
     if weird:   # 源頭擋:檔名帶控制字元或看不見的字元時判不清、也不把它印出來(代碼審 r5 資安、正確性席:下游輸出點逐一清每輪都漏)
         _e2e_gate_block(f"這次改到的檔有 {len(weird)} 支檔名帶控制字元或看不見的字元:先改名再推(擋下訊息不印這種檔名)", commit=sha)
@@ -55415,6 +55504,8 @@ def _e2e_gate_fps(root, base, sha, pushed, ml, base_full, deadline):
         mh, e2 = (None, None) if e1 else _e2e_fingerprint(root, sha, ml[1], ml[0], allow_missing=True, deadline=deadline)
         if e1 or e2 or mb != mh:
             _e2e_gate_block("這一版的驗收設定跟主線不一樣,照主線的範圍看這次改到了要驗收的檔:先把主線合進來再驗收", commit=sha, merge_main=True)
+    if pushed[1]:   # 排在主線那一擋之後:主線已經把模組列進設定的舊分支該先合主線;排在判不用驗之前:沒涵蓋的模組本來就不在指紋裡
+        _e2e_gate_modules(root, base, sha, pushed[1], deadline)
     if fp == fp_base and same_cfg:
         _e2e_gate_done("not-required", "App 程式、驗收素材與驗收設定都跟分岔點一樣", fp=fp)
     if not pushed[1] and base_e2e:
@@ -90035,17 +90126,68 @@ def _gradle_blocked_tasks(tasks, proot):
     return bad
 
 
+_GRADLE_BUILD_NAMES = tuple(fn for fn in _KT_BUILD_FILES if fn.startswith("build.gradle"))
+GRADLE_SPEC_MAX = 1000          # 查建置檔的候選路徑最多幾個才用 pathspec;超過就列整棵樹
+GRADLE_SPEC_BYTES_MAX = 100000  # 候選路徑總長上限:再長命令列參數會放不下(設計審 多模組設定漏列模組要講 r2 邊界席實測 960 個深路徑就超過)
+
+
+def _gradle_dir_prefixes(rel):
+    """rel(相對根、用 / 分隔的檔路徑)的上層資料夾,由淺到深、不含根;只取離根最近的 E2E_PATH_DEPTH_MAX 層(同 _e2e_prefixes)。
+    跟 _kt_build_candidates 不共用:那支回的是建置檔路徑(含根那一層、含 pom.xml、不限層數),給編譯用的類別路徑找建置檔;
+    這裡回的是資料夾、不含根、有層數上限,給「這支檔屬於哪個模組」查表。"""
+    pres = list(_e2e_prefixes(rel, E2E_PATH_DEPTH_MAX))
+    return pres[:-1] if rel.count("/") < E2E_PATH_DEPTH_MAX else pres
+
+
+def _gradle_module_of(build_dirs, rel):
+    """一支檔屬於哪個 Gradle 模組:從它的上一層往上,第一個在 build_dirs(有建置檔的資料夾集合)裡的資料夾;不含根,沒有回 None。
+    檔案系統(_gradle_module_candidate)與提交樹(_gradle_build_dirs_at)兩種來源共用這一支(Projects/多模組設定漏列模組要講_計劃)。"""
+    for d in reversed(_gradle_dir_prefixes(rel)):
+        if d in build_dirs:
+            return d
+    return None
+
+
+def _gradle_build_dirs_at(root, rev, rels, timeout):
+    """提交 rev 的樹裡,rels 這幾支檔的上層資料夾哪些有 Gradle 建置檔 → 資料夾集合;git 失敗、逾時 → None。
+    候選(上層資料夾 × 建置檔名)是空的不問 git(空清單交給 _ls_tree_items 會列整棵樹);候選不多就只查候選,太多才列整棵樹。
+    只認一般檔、路徑正好是「資料夾/建置檔名」的項目:名字叫 build.gradle.kts 的資料夾、符號連結、子模組不算。"""
+    dirs = dict.fromkeys(d for r in rels for d in _gradle_dir_prefixes(r))
+    if not dirs:
+        return set()
+    cands = [f"{d}/{n}" for d in dirs for n in _GRADLE_BUILD_NAMES]
+    narrow = len(cands) <= GRADLE_SPEC_MAX and sum(len(os.fsencode(c)) for c in cands) <= GRADLE_SPEC_BYTES_MAX
+    listed = _ls_tree_items(root, rev, cands if narrow else None, timeout=timeout)
+    if listed is None:
+        return None
+    want = set(cands)   # 兩條路都只收路徑正好是候選的:只查候選時 git 會連「名字叫建置檔的資料夾」底下的檔一起列出來,列整棵樹時會有不相干的資料夾
+    out = set()
+    for pb, (mode, _oid) in listed.items():
+        if mode not in ("100644", "100755"):
+            continue
+        p = os.fsdecode(pb)
+        d = p.rpartition("/")[0]
+        if d and p in want:
+            out.add(d)
+    return out
+
+
 def _gradle_module_candidate(proot, src_abs):
     """這段所在檔推出的模組候選:從檔所在資料夾往上找最近一層有 Gradle 建置檔(_KT_BUILD_FILES 裡 build.gradle 開頭的)的資料夾
-    (到平台根為止、不含平台根),相對平台根轉成 `:a:b`;有一層名字不合 `^[A-Za-z0-9_.-]+$` 就不給(回 None)。"""
+    (到平台根為止、不含平台根),相對平台根轉成 `:a:b`;有一層名字不合 `^[A-Za-z0-9_.-]+$` 就不給(回 None)。
+    哪一層算模組由 _gradle_module_of 判(跟推送前從提交樹認模組同一支),這裡只負責在檔案系統上看各層有沒有建置檔。"""
     root = os.path.realpath(str(proot))
-    d = os.path.dirname(os.path.realpath(str(src_abs)))
-    while d.startswith(root + os.sep):
-        if any(os.path.isfile(os.path.join(d, fn)) for fn in _KT_BUILD_FILES if fn.startswith("build.gradle")):
-            parts = os.path.relpath(d, root).split(os.sep)
-            return ":" + ":".join(parts) if all(_SR_MODULE_PART.fullmatch(p) for p in parts) else None
-        d = os.path.dirname(d)
-    return None
+    src = os.path.realpath(str(src_abs))
+    if not src.startswith(root + os.sep):
+        return None
+    rel = os.path.relpath(src, root).replace(os.sep, "/")
+    have = {d for d in _gradle_dir_prefixes(rel)
+            if any(os.path.isfile(os.path.join(root, *d.split("/"), fn)) for fn in _GRADLE_BUILD_NAMES)}
+    m = _gradle_module_of(have, rel)
+    if m is None:
+        return None
+    parts = m.split("/")
+    return ":" + ":".join(parts) if all(_SR_MODULE_PART.fullmatch(x) for x in parts) else None
 
 
 def _situation_rule_android_cmd_problem(pdata, src_abs, rr=None):
@@ -98953,6 +99095,9 @@ def _cl_say_e2e_block(verdict):
     if rep.get("removed"):
         print("在意的原因:主線還要求這個專案做 Android 端到端驗收,這一版卻拿掉了驗收設定;合進主線之後這道就不再跑,所以這一次要明著關掉、留帳。",
               file=sys.stderr)
+    elif rep.get("uncovered_modules"):
+        print("在意的原因:這次改到的模組不在驗收設定裡,工具分不出它進不進 App;照舊判成不用驗的話,會進 App 的模組改了也不會要求實機驗收。",
+              file=sys.stderr)
     elif rep.get("accept_items"):
         print("在意的原因:流程是代理自己寫的,只跑完、不檢查畫面的話 App 壞了照樣綠;新開發的情境要有驗收句、每一句都要有真的跑過的檢查對到,"
               "碰單向門的要人點頭。", file=sys.stderr)
@@ -98977,6 +99122,10 @@ def _cl_say_e2e_next(rep):
         print("    lumos update   # 這份紀錄是比較新的 lumos 寫的:更新 lumos 再推,紀錄本身不要動", file=sys.stderr)
     elif rep.get("bad_record"):
         print(f"    修好或刪掉 {rep['record']}(讀不懂的紀錄,放行與重跑都不會覆蓋它);改完提交再推", file=sys.stderr)
+    elif rep.get("uncovered_modules"):
+        print("    會進 App:把模組資料夾加進 .lumos/macrobench.json 的 e2e.app_dirs,提交後重新驗收", file=sys.stderr)
+        print("    不進 App(效能測試、建置邏輯、說明檔):加進 .lumos/macrobench.json 的 e2e.non_app_dirs,提交後再推(不用重新驗收)", file=sys.stderr)
+        print("    主線已經把它列進設定:git merge <主線>   # 或 rebase 到主線", file=sys.stderr)
     elif rep.get("merge_main"):
         print("    git merge <主線>   # 或 rebase 到主線;合進來之後才有主線的 e2e 段與驗收設定,驗收與放行才算得出指紋", file=sys.stderr)
     elif rep.get("uncommitted"):
@@ -99112,6 +99261,9 @@ def _cl_say_lint_block(reason, verdict, branch, head_sha):
             print(f"  - 沒跑到:{_u.get('detail')}｜{_u.get('cmd')}", file=sys.stderr)
     # 整專案命令:沒被報告涵蓋的檔與這次新增的已抑制告警列在擋下訊息後面(Projects/CSharp檢查閘真的擋_計劃 範圍 3、4)
     _cl_say_lint_block_project(_lv)
+    _ro = _cl_say_lint_report_only_note(_lv)
+    if _ro:
+        print(_ro, file=sys.stderr)
     print("在意的原因:這道閘只擋你這次帶進來的問題,舊的一概不管;放著不處理,下一個人就分不出哪些是新欠的。", file=sys.stderr)
     _cl_say_lint_next(_lv, _new, _other, _tq)
 
@@ -99211,6 +99363,25 @@ def _cl_say_lint_ok(_lv):
         print(f"  {_pre}新增告警閘:{_head}({'、'.join(_bits)})")
 
 
+_LINT_RO_MODULES_SHOW = 5
+
+
+def _cl_say_lint_report_only_note(lv):
+    """有檢查命令沒帶檔案清單佔位、沒跑,而且這次改到的檔有該由它看的 → 一行提醒(已消毒);沒有、或結論是沒檢查到 → None。
+    結論是沒檢查到時不印:那時摘要行自己就以「提醒:」開頭講這次沒被檢查。放行與擋下兩條路各叫一次
+    (結論乾淨時摘要行不含「提醒」字樣,推送放行時會被掛鉤吞掉,所以要另起一行;Projects/多模組設定漏列模組要講_計劃)。"""
+    cmds, files = lv.get("report_only") or [], lv.get("report_only_files") or []
+    if not cmds or not files or lv.get("status") == "not-checked":
+        return None
+    mods = lv.get("report_only_modules") or []
+    where = ""
+    if mods:
+        more = f"等 {len(mods)} 個" if len(mods) > _LINT_RO_MODULES_SHOW else ""
+        where = f"(在模組 {'、'.join(mods[:_LINT_RO_MODULES_SHOW])}{more})"
+    return _lint_show(f"  提醒:新增告警閘有 {len(dict.fromkeys(cmds))} 條檢查命令沒有檔案清單佔位、沒跑,這次改到的 {len(files)} 支檔沒被這幾條命令檢查{where};"
+                      "命令改成用 {LINT_FILES} 或 {LINT_FILES_CSV},要整個專案一起編的工具寫進 .lumos/lint-project.json")
+
+
 def _cl_say_lint_guard_notes(lv):
     """新增告警閘只報不擋的那幾種逐條印(每行以「提醒:」開頭——pre-push 在放行路徑只轉印含「提醒」等字的行):
     warn 模式的新增告警、起點是空樹又找不到主線時的作弊候選。檔名、規則、訊息、原因來自檢查工具的報告與 git 路徑,整行在印的那一刻消毒
@@ -99221,6 +99392,9 @@ def _cl_say_lint_guard_notes(lv):
         for _u in lv.get("undone") or []:
             if _u.get("kind") == "guard":
                 print(_lint_show(f"  提醒:作弊比對沒跑完:{_u.get('detail')}"))
+    _ro = _cl_say_lint_report_only_note(lv)
+    if _ro:
+        print(_ro)
     _g = lv.get("guard") or {}
     if _g.get("no_baseline") and _g.get("cands"):
         print(f"  提醒:作弊比對找不到主線分岔點(起點是空樹),{len(_g['cands'])} 條候選只列不擋:")
