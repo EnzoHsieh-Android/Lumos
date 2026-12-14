@@ -43737,7 +43737,8 @@ def enforcement_status(root=None, home=None):
                           ("pretooluse-bypass-ask-hook", "bypass-ask-hook.py"),
                           # 收工寫法檢查(Projects/Android寫法回合結束檢查與改檔前推列_計劃)
                           ("stop-lint-hook", "stop-lint-hook.py"),
-                          # 部署後驗收(Projects/部署後驗收_計劃):工具呼叫後與收工兩種事件共用這個名字;只在預篩命中且在消費專案裡、或收工時這個會談有待驗收才記事件,平常顯示 stale、不進分母
+                          # 部署後驗收(Projects/部署後驗收_計劃):工具呼叫後與收工兩種事件共用這個名字;只在預篩命中且在消費專案裡、收工時這個會談有待驗收、
+                          # 或驗收清單開了叢集保底(Projects/部署後驗收第三批_計劃,每次收工都記)才記事件,其餘時候顯示 stale、不進分母
                           ("deploy-verify-hook", "deploy-verify-hook.py")):
         if reg is None:
             add(layer, "unknown", "~/.claude/settings.json 讀不到")
@@ -47934,6 +47935,8 @@ def _dv_validate_checklist(obj):
             errs.append("observe_seconds:要是 15 到 600 的整數")
     if "ingest_grace_seconds" in obj and not _dv_is_int(obj["ingest_grace_seconds"], 0, 900):
         errs.append("ingest_grace_seconds:要是 0 到 900 的整數")
+    if "cluster_fallback" in obj and not isinstance(obj["cluster_fallback"], bool):
+        errs.append("cluster_fallback:要是布林(true 或 false)")
     ctxs = obj.get("contexts")
     if not isinstance(ctxs, dict):
         return [*errs, "contexts:必填、要是物件"]
@@ -48675,14 +48678,24 @@ def _dv_base_ok(base):
     return revs is None or isinstance(revs, dict)
 
 
-def _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings, workloads=None):
+_DV_REV_OK = re.compile(r"^[0-9]{1,20}\Z")
+
+
+def _dv_norm_rev(v):
+    """版本註記正規化:1 到 20 個阿拉伯數字照記,沒有、null 或其他任何值記空字串。收工鉤子有同一條規則(_fb_rev,鉤子不能匯入主程式)。"""
+    return v if isinstance(v, str) and _DV_REV_OK.match(v) else ""
+
+
+def _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings, workloads=None, revisions=None):
     """寫一張收據(一張一檔,暫存加改名);回有沒有寫成。收據不綁會談,會談讀得到才記、只供查帳。
-    workloads:這次只驗了指名的那幾個 Deployment(沒有驗收清單、靠 --workload)時記下名字,收工擋拿它對待驗收記到的名字;
-    其餘情況(照清單驗、或整個 namespace 的 Deployment 都驗)是 None。"""
+    workloads:這次只驗了指名的那幾個 Deployment(沒有驗收清單、清單沒列工作負載,或清單外的服務靠 --workload)時記下名字,
+    收工擋拿它對待驗收記到的名字;其餘情況(照清單驗、或整個 namespace 的 Deployment 都驗)是 None。
+    revisions:收據版本表 {Deployment 名: 驗收當下讀到的版本註記},部署完成那一項驗過的每一個;收工擋對叢集補記時要它等於補記的版本。"""
     import secrets
     now = time.time()
     data = {"repo": str(repo_root), "context": context, "namespace": namespace, "start_ts": start_ts, "written_ts": now,
-            "result": result, "checks": checks, "pending": sorted(set(pendings or [])), "workloads": workloads}
+            "result": result, "checks": checks, "pending": sorted(set(pendings or [])), "workloads": workloads,
+            "revisions": dict(revisions or {})}
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
     if sid:
         data["session"] = sid[:120]
@@ -48777,13 +48790,24 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
         for e in errs:
             print(f"✗ 驗收清單格式錯:{e}", file=sys.stderr)
         return 2
+    if (cfg or {}).get("cluster_fallback") is True:
+        print("這個專案開了叢集保底:收工時會比清單列的目標上 Deployment 的版本,版本變了要有驗過那一版的收據")
     target = (((cfg or {}).get("contexts") or {}).get(context) or {}).get("namespaces", {}).get(namespace) if cfg else None
     declared = (target or {}).get("workloads") or []
+    production = True if target is None or not declared else target.get("production", True) is not False
+    # 清單有列工作負載的目標上 --workload 指的名字(排在算要不要分兩段之前):全部是清單外的就只驗指名的部署完成(一次判完、
+    # 不看清單的工作負載、不做擴展規則與漂移比對,正式環境標記照清單那個目標的);有任何一個在清單裡就要跑不帶 --workload 的驗收
+    unlisted = False
+    if declared and only:
+        listed = [n for n in only if n in {w["deployment"] for w in declared}]
+        if listed:
+            print(f"✗ 清單有列的 {'、'.join(listed)} 要跑不帶 --workload 的驗收(才會驗佇列與觀測項)", file=sys.stderr)
+            return 2
+        unlisted, declared = True, []
     queues = [(w, q) for w in declared for q in (w.get("queues") or [])]
     observes = [(w["deployment"], o) for w in declared for o in (w.get("observe") or [])]
     two_phase = bool(queues or observes)        # 有佇列或觀測項的目標才分兩段:start 記基準、finish 過了觀察秒數才判
     grace = (cfg or {}).get("ingest_grace_seconds", _DV_GRACE)
-    production = True if target is None or not declared else target.get("production", True) is not False
     observe = (cfg or {}).get("observe_seconds", 60)
     pendings = list(pendings or [])
     now = _dv_clock()
@@ -49003,19 +49027,23 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
         if code in (0, 1):
             start_ts = base["ts"] if base is not None else now
             result = "fail" if code == 1 else ("pass" if declared else "ready-only")
-            _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings, workloads=state["only"])
+            _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings, workloads=state["only"],
+                              revisions={n: _dv_norm_rev(r) for n, r in state["revs"].items()})
         if code == 1:
             print("驗收沒過。" + ("不要自己退版,先問人" if production else "可以退版,回報裡要寫明退了什麼"))
         elif code == 0:
             if declared:
                 print(f"✓ 驗收通過:{context}/{namespace}({'、'.join(checks)})")
+            elif unlisted:
+                print(f"✓ 只驗就緒:{context}/{namespace} 的 {'、'.join(state['only'] or [])} 部署完成;"
+                      "清單沒列的服務只驗就緒,要驗在工作就把它加進清單")
             else:
                 print(f"✓ 只驗就緒:{context}/{namespace} 的部署完成;這個目標沒有驗收清單(或沒列工作負載),"
                       f"補 {_DV_CHECKLIST} 才會驗佇列有沒有人接、觀測系統有沒有在處理請求")
             if not two_phase or phase == "start":
                 print("不用跑 finish")
-        if code in (0, 1):
-            _dv_drift(run, repo_root, target)      # 收據寫完之後才做;只回報、不影響結束碼
+        if code in (0, 1) and not unlisted:
+            _dv_drift(run, repo_root, target)      # 收據寫完之後才做;只回報、不影響結束碼(只驗清單外服務時不做)
         return code
     finally:
         run.close()
@@ -49132,8 +49160,11 @@ def cmd_deploy_waive(note, pendings=None, context=None, namespace=None):
             print(f"已放棄:{_dv_target_label(r)}(編號 {r['id']})")
     for repo, hit in by_repo.items():
         if Path(repo).is_dir():
-            _gate_event_or_warn(repo, "deploy-verify", "waived", f"放棄部署後驗收 {len(hit)} 筆:{note[:120]}",
-                                extra={"pending": [r["id"] for r in hit][:20], "targets": sorted({_dv_target_label(r) for r in hit})[:20]})
+            extra = {"pending": [r["id"] for r in hit][:20], "targets": sorted({_dv_target_label(r) for r in hit})[:20]}
+            n_cluster = sum(1 for r in hit if r.get("via") == "cluster")
+            if n_cluster:       # 收工時比叢集版本發現的那種(第三批叢集保底):撤除條件數這個
+                extra["via_cluster"] = n_cluster
+            _gate_event_or_warn(repo, "deploy-verify", "waived", f"放棄部署後驗收 {len(hit)} 筆:{note[:120]}", extra=extra)
     _dv_waive_hint(left)
     return 0
 
@@ -49147,9 +49178,10 @@ def _dv_waive_hint(left):
     print("正式環境放棄要先問人,理由寫人怎麼說。")
 
 
-def _dv_record_stop_block(repo, batch, count, prompt):
+def _dv_record_stop_block(repo, batch, count, prompt, via_cluster=None):
     """`deploy-verify --record-stop-block`:收工鉤子真的擋下之後呼叫,記一筆 deploy-stop 擋下事件。鉤子不能匯入主程式,
-    帳的格式只在 _gate_event 一處,所以比照 lint-new 的同名旗標給它這個入口。沒有治理帳的專案不寫也不報錯。"""
+    帳的格式只在 _gate_event 一處,所以比照 lint-new 的同名旗標給它這個入口。沒有治理帳的專案不寫也不報錯。
+    via_cluster(--via-cluster):這一批裡含叢集補記的組數,記成 via_cluster(第三批叢集保底的撤除條件數這個)。"""
     try:
         n = int(count)
     except (TypeError, ValueError):
@@ -49157,10 +49189,22 @@ def _dv_record_stop_block(repo, batch, count, prompt):
     if n < 0 or not repo:
         print("--record-stop-block 要配 --count <筆數>(非負整數)與 --repo <專案根>", file=sys.stderr)
         return 2
+    via = None
+    if via_cluster is not None:
+        try:
+            via = int(via_cluster)
+        except (TypeError, ValueError):
+            via = -1
+        if via < 0:
+            print("--via-cluster 要是非負整數(這一批含叢集補記的組數)", file=sys.stderr)
+            return 2
     if not Path(repo).is_dir():
         return 0
+    extra = {"batch": str(batch)[:32], "count": n, "prompt_id": str(prompt or "")[:80]}
+    if via is not None:
+        extra["via_cluster"] = via
     _gate_event_or_warn(Path(repo), "deploy-stop", "blocked", f"部署後驗收擋下收工:{n} 組部署沒有通過驗收",
-                        hard=True, extra={"batch": str(batch)[:32], "count": n, "prompt_id": str(prompt or "")[:80]})
+                        hard=True, extra=extra)
     return 0
 
 
@@ -99401,7 +99445,9 @@ HELP_WHEN = {
     "test-layers": "改了這些檔,該跑哪一層測試(單元 / 整合 / UI)的提醒,不擋。",
     "lint-check": ".lumos/lint.json 與 .lumos/lint-project.json 宣告的 linter 寫得對嗎、真的跑得動嗎。--smoke 真跑(整專案命令不跑,用 lint-new --diff 驗)。",
     "lint-waive": "新增告警閘擋下來的那條是誤報?帶指紋和理由放行,會留痕被統計。--list 看放行過什麼。",
-    "deploy-verify": "對叢集做了部署、更新或擴縮之後,想知道它是不是真的在工作(不只是指令沒報錯)。唯讀。結束碼 0 通過、1 沒在工作、2 驗不了、3 還不能判。有宣告佇列或觀測項(Application Insights、Prometheus)的目標先 start、隔觀察秒數再 finish(分兩次呼叫)。",
+    "deploy-verify": "對叢集做了部署、更新或擴縮之後,想知道它是不是真的在工作(不只是指令沒報錯)。唯讀。結束碼 0 通過、1 沒在工作、2 驗不了、3 還不能判。有宣告佇列或觀測項(Application Insights、Prometheus)的目標先 start、隔觀察秒數再 finish(分兩次呼叫)。"
+                     "清單有列工作負載的目標上,清單沒列的服務被部署時用 --workload deployment/<名稱> 另驗一張只驗就緒的指名收據(整區收據不涵蓋它)。"
+                     "驗收清單頂層寫 \"cluster_fallback\": true 的專案,收工時會比清單列的目標上 Deployment 的版本,變了就要有驗過那一版的收據(腳本、別名裡的部署也補得到)。",
     "lint-new": "派審查員或記通過之前自己先跑新增告警那道(跟推送前同判):lumos lint-new --diff main..HEAD;rc1 擋、rc0 乾淨或刻意不查、rc3 沒檢查到(不算乾淨)。"
                 "--diff 會跑 .lumos/lint.json 的檔案命令與 .lumos/lint-project.json 的整專案命令;--json 多 uncovered(沒被報告涵蓋的檔)與 suppressed_new(這次新增、被程式內註記關掉的告警)兩欄。",
     "rule-check": "自寫規則每條都有會翻紅的樣本嗎。沒樣本的規則可能是死的。",
@@ -100582,14 +100628,19 @@ def main():
     p.add_argument("--namespace", dest="dv_namespace", help="驗收時必填")
     p.add_argument("--kubeconfig", dest="dv_kubeconfig")
     p.add_argument("--repo", dest="dv_repo", help="消費專案的根目錄(省略時從目前目錄往上找)")
-    p.add_argument("--workload", dest="dv_workloads", action="append", help="沒有驗收清單時只驗這幾個 Deployment(deployment/<名稱>,可重複)")
+    p.add_argument("--workload", dest="dv_workloads", action="append",
+                   help="只驗這幾個 Deployment 的部署完成(deployment/<名稱>,可重複):沒有驗收清單或清單沒列工作負載時用;"
+                        "清單有列工作負載的目標上只收清單外的名字(收據記名字,收工時清單外服務要這種指名收據),清單有列的要跑不帶 --workload 的驗收")
     p.add_argument("--pending", dest="dv_pendings", action="append", help="這次驗的(或要放棄的)是哪幾筆待驗收(收工擋印的編號,可重複)")
     p.add_argument("--waive", dest="dv_waive", action="store_true",
                    help="放棄驗收、留痕(要配 --note;只帶 --note 只放棄清單明寫非正式環境的,其餘用 --pending 或 --context 加 --namespace 指名)")
     p.add_argument("--note", dest="dv_note", help="配 --waive:為什麼不用驗(至少 4 個字;正式環境寫人怎麼說)")
-    p.add_argument("--record-stop-block", dest="dv_record", help="只記帳:收工鉤子真的擋下後記一筆 deploy-stop(配 --count、--prompt、--repo)")
+    p.add_argument("--record-stop-block", dest="dv_record",
+                   help="只記帳:收工鉤子真的擋下後記一筆 deploy-stop(配 --count、--prompt、--repo;那一批含叢集補記時另帶 --via-cluster <組數>)")
     p.add_argument("--count", dest="dv_count", help="配 --record-stop-block:擋下幾組")
     p.add_argument("--prompt", dest="dv_prompt", help="配 --record-stop-block:回合編號(prompt_id)")
+    p.add_argument("--via-cluster", dest="dv_via_cluster",
+                   help="配 --record-stop-block:這一批裡含叢集補記(收工時比叢集版本發現的)的組數,記成 via_cluster")
     p = sub.add_parser("lint-new", help="跟推送前閘同判的新增告警檢查(審查前自己先跑;檢查本身不寫治理帳,只有 --record-stop-block 記一筆收工擋下)",
                        description="什麼時候用:" + HELP_WHEN["lint-new"] + "\n退出碼:1=擋(有未放行的新增告警);0=乾淨或刻意不查(clean、warn、off、no-config、no-files);"
                                    "3=沒檢查到(not-checked、env-unavailable;含改到的檔沒被整專案命令的報告涵蓋;這支指令的 3 是「沒檢查到、不算乾淨」,"
@@ -101078,7 +101129,10 @@ def main():
             if args.dv_phase or args.dv_waive:
                 print("--record-stop-block 是只記帳的用法,不能跟 start、finish、--waive 一起用", file=sys.stderr)
                 return 2
-            return _dv_record_stop_block(args.dv_repo, args.dv_record, args.dv_count, args.dv_prompt)
+            return _dv_record_stop_block(args.dv_repo, args.dv_record, args.dv_count, args.dv_prompt, via_cluster=args.dv_via_cluster)
+        if args.dv_via_cluster is not None:
+            print("--via-cluster 只能配 --record-stop-block 用", file=sys.stderr)
+            return 2
         if args.dv_waive:
             if args.dv_phase:
                 print("--waive 不能跟 start、finish 一起用", file=sys.stderr)
