@@ -2,7 +2,7 @@
 
 型錄 [`checks-catalog.md`](checks-catalog.md)〈資安涵蓋〉節「誰抓」欄寫「範本 T<n>」的列,是「長相看不出錯、要把應用程式跑起來才知道」的檢查。這份檔放那些測試範本:一組一節,標題 `## T<n> <名稱>`,型錄用「範本 T<n>」指過來(放法比照 Kotlin 的 `skills/kotlin-idioms/test-templates.md`;[[Projects/CSharp資安靜態檢查_計劃]] 範圍 3)。目前 T1、T2 是這一類;之後再有 C# 的行為測試範本就接著往下編號。
 
-T3 是另一類:它不是資安檢查、型錄不會指過來,是技能檔〈照假設檔寫查詢預算〉指過來的例子與指令細節(技能檔本體有行數上限,長例子放這裡)。
+T3 是另一類:它不是資安檢查、型錄不會指過來,是技能檔〈照假設檔寫查詢預算〉指過來的例子與指令細節(技能檔本體有行數上限,長例子放這裡)。T4 也不是資安範本:它是 C# 檢核題 `cs-ledger`、`cs-recon` 的題目原文指過來的帳本與對帳性質測試。
 
 範本要專案自己貼進測試專案、接進自己的測試流程才有用;工具不檢查它在不在、有沒有人跑。
 
@@ -497,3 +497,320 @@ lumos perf-assume budget --results <測試輸出目錄>/budget-results.json
 - 第三支拿結果檔對假設檔:次數超過上限、或大資料量比小資料量多,各提醒一則;假設檔有宣告上限但結果檔沒量到的端點也會列出來。
 - 第一支和第三支可以加 `--json` 給程式讀;第二支本來就只印 JSON,加了反而會被擋下回 2。專案沒有假設檔時三支都安靜回 0,只說一句這個專案沒有效能假設檔。
 - 假設檔與結果檔都要是一般檔案(可以是連結),不收管道;端點鍵整個不超過 120 字、不含看不見的字元。
+
+## T4 帳本與對帳的性質測試
+
+C# 改動寫到帳本(入帳、沖正、算餘額)或對帳(兩邊資料比對)時,推送前的檢核題 `cs-ledger`、`cs-recon` 要求附一支性質測試;題目原文指到這一節。性質測試不寫固定的輸入與答案,改寫「對任何輸入都該成立的規則」,由 CsCheck 隨機產生大量操作序列(這份每條 2000 次)逐一檢查,找到反例會縮小並印出可重現的種子。這一節不是資安檢查,型錄的〈資安涵蓋〉不會指過來。
+
+**抓什麼、不抓什麼**:只驗轉接層看得到的行為——送出、沖正、查分錄、查餘額、對帳結果。資料庫交易邊界、兩條連線同時寫、真實對帳單的格式與時區都不在這裡(同時寫入由 `cs-dedupe` 問)。
+
+### 對帳十題
+
+寫對帳程式前先答這十題,答案寫進設計或表態的 reason(各題出處在 [[Projects/CSharp架構與流程補強_調研]]〈設計檢核題〉):
+
+1. 誰是準?內部帳、外部對帳單、還是第三方?(Kleppmann;Stripe)
+2. 比對鍵是什麼?是否全域唯一?(Adyen Psp Reference)
+3. 截止點與批次邊界是什麼?時區與時刻?(Adyen 撥款批次;Uber 時間窗)
+4. 差異怎麼分類?我有他無、他有我無、金額不符、狀態不符、時間差?(Stripe;Shopify)——範本的分類優先序寫在第三段的 `ExpectedKind`。
+5. 每類差異誰處理、自動還是人工?(Modern Treasury;Shopify)
+6. 容差多少、為什麼?(業界沒有公開數字,必答)——範本的容差寫在第二段的 `Tolerance`。
+7. 重跑會不會重複入帳或重複沖正?(TigerBeetle;Shopify;Uber)
+8. 狀態未知(逾時、對方沒回)時帳上算什麼?(Shopify)
+9. 更正怎麼做:新增沖正分錄而非修改?(Square;TigerBeetle)
+10. 稽核軌跡:誰在何時對了什麼、結果存多久?(台灣電子支付辦法第 31 條)
+
+### 八條性質
+
+| 名稱 | 規則 | 抓哪一種錯 |
+|---|---|---|
+| `L00_送出的每筆交易都照原樣進帳` | 每筆送出的交易,帳上那個 id 的分錄恰好是它的各腿 | 防空轉:帳本什麼都不記時,其餘帳本規則全都成立 |
+| `L01_每筆交易借貸加總為零` | 帳上每個交易 id 的分錄加總為 0 | 少記一腿 |
+| `L02_餘額等於分錄加總` | 每次操作後,每個帳戶的餘額等於它的分錄從頭加總 | 餘額另外算、捨入 |
+| `L03_已寫的分錄不被改` | 每次操作後,之前的分錄原樣留著、只往後加 | 沖正時直接改原分錄 |
+| `L04_同一筆重送幾次都等同送一次` | 有重送的序列跟只送一次的序列,帳上分錄完全相同 | 重送多記一筆——**L01 抓不到重送**:兩邊都多記一次,加總照樣是零 |
+| `L05_沖正後淨額為零` | 被沖正的交易加上它的沖正,每個帳戶淨額為 0 | 沖正只沖一部分 |
+| `R01_每筆差異只落在一類` | 對帳結果跟 `ExpectedKind` 算出的每個鍵的類別完全相同;兩邊一致或差額在容差內的不報 | 漏報、多報、報錯類、我有他無與他有我無對調、忽略容差 |
+| `R02_同一份輸入重跑結果不變` | 同一個對帳器對同一份輸入跑兩次,結果相同 | 重跑會變 |
+
+### 使用前提
+
+- 目標框架 net8.0 以上(CsCheck 4.9.1 的套件只帶 net8.0 的組件);.NET 9 用 CsCheck 4.9.1,5.x 只支援 .NET 10 以上(在 net9.0 會出 NU1202);C# 10 以上(範本用檔案範圍的命名空間)。
+- xUnit v2。
+- 第二段與第三段的命名空間要一致;專案改命名空間時兩段一起改。
+- 不依賴專案設定:第三段自己寫齊五個 using、開頭寫 `#nullable enable`,沒開 ImplicitUsings、關掉 nullable 又把警告當錯誤的專案也編得過。
+- 轉接契約:
+  - 每呼叫一次工廠就回一個全新、不跟別次共用狀態的實例(不用單例、固定名字的 InMemory 資料庫或靜態欄位)。
+  - 同一個 Id 的 `Post`、同一個沖正編號的 `Reverse` 重送時要等同只做一次,不丟例外。
+  - `Balance` 對沒入過帳的帳戶回 0。
+  - 引用專案自己的領域型別時用完整名稱:第三段在測試命名空間宣告了 `Entry`、`Item`、`Tx`、`Leg`、`DiffKind`,同名的專案型別會被遮住。
+  - 介面是同步的;專案的帳本是非同步時,轉接實作在裡面等結果(`.GetAwaiter().GetResult()`),只限測試用。
+- 每條性質都設 `threads: 1` 依序跑:CsCheck 預設把迭代分到多條執行緒同時跑,轉接層只要碰到任何共用狀態就會偶發誤紅,縮小出來的反例也不可信。
+- 每條 2000 次、轉接層打到記憶體裡的實作時一條約一秒內;打到真資料庫會慢很多,這時把 `Iter` 調小並寫進表態的 reason。
+- 產生器的假設:帳本每腿金額小數兩位、不為 0;每筆交易各腿帳戶不同;帳戶是 A–D 四個字串;沖正只對已入帳的交易,同一筆可能收到同一個沖正編號重送;對帳兩邊的金額改動後可能是 0 或負數;容差的方向是「差額大於容差才報」。專案的容差方向不同時,`ExpectedKind` 與產生器「差額剛好等於容差」那一種要一起改。
+
+### 程式碼
+
+① 測試專案要加的套件(放進測試專案檔;xUnit 與測試主機套件照專案原有的):
+
+```xml
+<ItemGroup>
+  <PackageReference Include="CsCheck" Version="4.9.1" />
+</ItemGroup>
+```
+
+② `UnderTest.cs`——**專案改這裡**:
+
+```csharp
+namespace Recon.Tests;
+
+public static class UnderTest
+{
+    // 每呼叫一次就回一個全新、不共用狀態的實例
+    public static ILedgerUnderTest NewLedger() => throw new System.NotImplementedException("接上自己的帳本");
+    public static IReconcilerUnderTest NewReconciler() => throw new System.NotImplementedException("接上自己的對帳程式");
+
+    // 沖正交易的編號規則
+    public static string ReversalId(string txId) => $"r-{txId}";
+
+    // 對帳容差:差額大於這個數才報金額不符
+    public static readonly decimal Tolerance = 0m;
+}
+
+// 轉接實作最小範例(照自己的帳本服務改;MyApp.Ledger 是專案自己的型別,用完整名稱):
+// public sealed class MyLedgerAdapter : ILedgerUnderTest
+// {
+//     readonly MyApp.Ledger.LedgerService _svc = new(new MyApp.Ledger.InMemoryStore());   // 每個實例一份自己的儲存
+//     public void Post(Tx tx) => _svc.PostAsync(tx.Id, tx.Legs.Select(l => (l.Account, l.Amount))).GetAwaiter().GetResult();
+//     public void Reverse(string txId, string reversalId) => _svc.ReverseAsync(txId, reversalId).GetAwaiter().GetResult();
+//     public IReadOnlyList<Entry> Entries() => _svc.AllEntries().Select(e => new Entry(e.TxId, e.Account, e.Amount)).ToList();
+//     public decimal Balance(string account) => _svc.BalanceOf(account);   // 沒入過帳的帳戶回 0
+// }
+```
+
+③ `ReconProperties.cs`——原樣貼;唯一的例外是專案的差異分類優先序跟範本不同(範本是金額不符優先於狀態不符),這時改 `ExpectedKind` 那一處:
+
+```csharp
+// T4 帳本與對帳的性質測試(CsCheck + xUnit)。原樣貼;要改的只在 UnderTest.cs。
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using CsCheck;
+using Xunit;
+
+namespace Recon.Tests;
+
+// ---- 轉接層:專案把自己的帳本與對帳程式包成這兩個介面 ----
+public sealed record Leg(string Account, decimal Amount);
+public sealed record Tx(string Id, IReadOnlyList<Leg> Legs);
+public sealed record Entry(string TxId, string Account, decimal Amount);
+
+public interface ILedgerUnderTest
+{
+    void Post(Tx tx);                               // 同一個 Id 重送要等同只送一次
+    void Reverse(string txId, string reversalId);   // 另寫一筆反向交易,不改原分錄
+    IReadOnlyList<Entry> Entries();                 // 依寫入順序
+    decimal Balance(string account);
+}
+
+public sealed record Item(string Key, decimal Amount, string Status);
+public enum DiffKind { OursOnly, TheirsOnly, AmountMismatch, StatusMismatch }
+
+public interface IReconcilerUnderTest
+{
+    IReadOnlyList<(string Key, DiffKind Kind)> Reconcile(IReadOnlyList<Item> ours, IReadOnlyList<Item> theirs);
+}
+
+// ---- 產生器 ----
+public static class ReconGens
+{
+    public static readonly string[] Accounts = { "A", "B", "C", "D" };
+
+    // 一筆借貸平衡的交易:每腿不同帳戶、金額都不是 0;前幾腿是正數,最後一腿補成加總為零
+    public static Gen<Tx> Tx(string id) =>
+        Gen.Select(Gen.Int[0, 3], Gen.Int[1, 100_000].Array[1, 3], (start, cents) =>
+        {
+            var legs = cents.Select((c, i) => new Leg(Accounts[(start + i) % 4], c / 100m)).ToList();
+            legs.Add(new Leg(Accounts[(start + cents.Length) % 4], -legs.Sum(l => l.Amount)));
+            return new Tx(id, legs);
+        });
+
+    public abstract record Op;
+    public sealed record PostOp(Tx Tx) : Op;
+    public sealed record ReverseOp(string TxId, string ReversalId) : Op;
+
+    // 操作序列:先產幾筆不同 Id 的交易,再照隨機順序送出,其中有重送(同 Id 同內容)與沖正
+    public static readonly Gen<Op[]> Ops =
+        Gen.Int[1, 6].SelectMany(n =>
+            Gen.Int[0, n - 1].Array[n, 3 * n].SelectMany(picks =>
+                Gen.Bool.Array[picks.Length, picks.Length].SelectMany(rev =>
+                    Tx("").Array[n, n].Select(raw =>
+                    {
+                        var txs = raw.Select((t, i) => t with { Id = $"t{i}" }).ToArray();
+                        var ops = new List<Op>();
+                        var posted = new HashSet<string>();
+                        for (int k = 0; k < picks.Length; k++)
+                        {
+                            var tx = txs[picks[k]];
+                            if (rev[k] && posted.Contains(tx.Id)) ops.Add(new ReverseOp(tx.Id, UnderTest.ReversalId(tx.Id)));
+                            else { ops.Add(new PostOp(tx)); posted.Add(tx.Id); }
+                        }
+                        return ops.ToArray();
+                    }))));
+
+    public static void Apply(ILedgerUnderTest l, Op op)
+    {
+        if (op is PostOp p) l.Post(p.Tx); else if (op is ReverseOp r) l.Reverse(r.TxId, r.ReversalId);
+    }
+
+    static readonly Gen<Item> ItemGen = Gen.Select(Gen.Int[0, 30], Gen.Int[1, 50_000], Gen.OneOfConst("ok", "pending"),
+        (k, c, s) => new Item($"k{k}", c / 100m, s));
+
+    // 兩邊資料:先產我方一份,對方從它刪、改金額(超過容差或剛好等於容差)、改狀態、兩者都改,再加幾筆我方沒有的
+    public static readonly Gen<(Item[] Ours, Item[] Theirs)> Sides =
+        ItemGen.Array[0, 12].Select(a => a.DistinctBy(i => i.Key).ToArray()).SelectMany(ours =>
+            Gen.Int[0, 6].Array[ours.Length, ours.Length].SelectMany(edits =>
+                ItemGen.Array[0, 3].Select(extra =>
+                {
+                    var over = UnderTest.Tolerance + 0.01m;
+                    var theirs = new List<Item>();
+                    for (int i = 0; i < ours.Length; i++)
+                    {
+                        var o = ours[i];
+                        var flipped = o.Status == "ok" ? "pending" : "ok";
+                        switch (edits[i])
+                        {
+                            case 0: break;                                                        // 他那邊沒有
+                            case 1: theirs.Add(o with { Amount = o.Amount + over }); break;
+                            case 2: theirs.Add(o with { Status = flipped }); break;
+                            case 3: theirs.Add(o with { Amount = o.Amount - over, Status = flipped }); break;
+                            case 4: theirs.Add(o with { Amount = o.Amount + UnderTest.Tolerance }); break; // 容差內,不報
+                            default: theirs.Add(o); break;
+                        }
+                    }
+                    var keys = ours.Select(i => i.Key).ToHashSet();
+                    theirs.AddRange(extra.Where(e => keys.Add(e.Key)));                           // 我這邊沒有
+                    return (ours, theirs.ToArray());
+                })));
+
+    // 每個鍵該落哪一類(沒有差異回 null)。範本假設金額不符優先於狀態不符;專案規則不同就改這一處。
+    public static DiffKind? ExpectedKind(Item? ours, Item? theirs) =>
+        ours is null ? DiffKind.TheirsOnly
+        : theirs is null ? DiffKind.OursOnly
+        : Math.Abs(ours.Amount - theirs.Amount) > UnderTest.Tolerance ? DiffKind.AmountMismatch
+        : ours.Status != theirs.Status ? DiffKind.StatusMismatch
+        : null;
+}
+
+// ---- 性質 ----
+public class LedgerProperties
+{
+    const long Iter = 2000;
+
+    [Fact]
+    public void L00_送出的每筆交易都照原樣進帳() => ReconGens.Ops.Sample(ops =>
+    {
+        var l = UnderTest.NewLedger();
+        foreach (var op in ops) ReconGens.Apply(l, op);
+        var entries = l.Entries();
+        foreach (var tx in ops.OfType<ReconGens.PostOp>().Select(p => p.Tx).DistinctBy(t => t.Id))
+            Assert.Equal(tx.Legs.Select(g => new Entry(tx.Id, g.Account, g.Amount)), entries.Where(e => e.TxId == tx.Id));
+    }, iter: Iter, threads: 1);
+
+    [Fact]
+    public void L01_每筆交易借貸加總為零() => ReconGens.Ops.Sample(ops =>
+    {
+        var l = UnderTest.NewLedger();
+        foreach (var op in ops) ReconGens.Apply(l, op);
+        foreach (var g in l.Entries().GroupBy(e => e.TxId))
+            Assert.Equal(0m, g.Sum(e => e.Amount));
+    }, iter: Iter, threads: 1);
+
+    [Fact]
+    public void L02_餘額等於分錄加總() => ReconGens.Ops.Sample(ops =>
+    {
+        var l = UnderTest.NewLedger();
+        foreach (var op in ops)
+        {
+            ReconGens.Apply(l, op);
+            foreach (var acct in ReconGens.Accounts)
+                Assert.Equal(l.Entries().Where(e => e.Account == acct).Sum(e => e.Amount), l.Balance(acct));
+        }
+    }, iter: Iter, threads: 1);
+
+    [Fact]
+    public void L03_已寫的分錄不被改() => ReconGens.Ops.Sample(ops =>
+    {
+        var l = UnderTest.NewLedger();
+        var before = new List<Entry>();
+        foreach (var op in ops)
+        {
+            ReconGens.Apply(l, op);
+            var now = l.Entries();
+            Assert.Equal(before, now.Take(before.Count));
+            before = now.ToList();
+        }
+    }, iter: Iter, threads: 1);
+
+    [Fact]
+    public void L04_同一筆重送幾次都等同送一次() => ReconGens.Ops.Sample(ops =>
+    {
+        var withResend = UnderTest.NewLedger();
+        var once = UnderTest.NewLedger();
+        var seen = new HashSet<string>();
+        foreach (var op in ops)
+        {
+            ReconGens.Apply(withResend, op);
+            var key = op is ReconGens.PostOp p ? "P" + p.Tx.Id : "R" + ((ReconGens.ReverseOp)op).ReversalId;
+            if (seen.Add(key)) ReconGens.Apply(once, op);
+        }
+        Assert.Equal(once.Entries(), withResend.Entries());
+    }, iter: Iter, threads: 1);
+
+    [Fact]
+    public void L05_沖正後淨額為零() => ReconGens.Ops.Sample(ops =>
+    {
+        var l = UnderTest.NewLedger();
+        foreach (var op in ops) ReconGens.Apply(l, op);
+        var entries = l.Entries();
+        foreach (var r in ops.OfType<ReconGens.ReverseOp>().Select(o => o.TxId).Distinct())
+            foreach (var g in entries.Where(e => e.TxId == r || e.TxId == UnderTest.ReversalId(r)).GroupBy(e => e.Account))
+                Assert.Equal(0m, g.Sum(e => e.Amount));
+    }, iter: Iter, threads: 1);
+}
+
+public class ReconcileProperties
+{
+    const long Iter = 2000;
+
+    [Fact]
+    public void R01_每筆差異只落在一類() => ReconGens.Sides.Sample(s =>
+    {
+        var ours = s.Ours.ToDictionary(i => i.Key);
+        var theirs = s.Theirs.ToDictionary(i => i.Key);
+        var expected = ours.Keys.Union(theirs.Keys)
+            .Select(k => (Key: k, Kind: ReconGens.ExpectedKind(ours.GetValueOrDefault(k), theirs.GetValueOrDefault(k))))
+            .Where(x => x.Kind is not null)
+            .Select(x => (x.Key, Kind: x.Kind!.Value))
+            .OrderBy(x => x.Key, StringComparer.Ordinal).ThenBy(x => x.Kind);
+        var actual = UnderTest.NewReconciler().Reconcile(s.Ours, s.Theirs)
+            .OrderBy(x => x.Key, StringComparer.Ordinal).ThenBy(x => x.Kind);
+        Assert.Equal(expected, actual);
+    }, iter: Iter, threads: 1);
+
+    [Fact]
+    public void R02_同一份輸入重跑結果不變() => ReconGens.Sides.Sample(s =>
+    {
+        var rec = UnderTest.NewReconciler();
+        var first = rec.Reconcile(s.Ours, s.Theirs).OrderBy(r => r.Key, StringComparer.Ordinal).ThenBy(r => r.Kind).ToList();
+        var second = rec.Reconcile(s.Ours, s.Theirs).OrderBy(r => r.Key, StringComparer.Ordinal).ThenBy(r => r.Kind).ToList();
+        Assert.Equal(first, second);
+    }, iter: Iter, threads: 1);
+}
+```
+
+### 怎麼證明它有用
+
+貼好、全綠之後,自己改壞兩次確認接好了:把自己帳本的去重拿掉跑一次,`L04` 要紅;沖正改成直接改原分錄跑一次,`L03` 要紅。兩個都紅才算接好(比照 T2〈再收一種:破壞測試證據〉的精神,但這份不接資安證據閘、不留報告檔)。
+
+斷言只用 `Assert.Equal` 這類一定印出兩邊值的寫法,不用 `Assert.True`、`Assert.False`、`Assert.All`(紅了只印 false,看不出差在哪;跟 T2 同一套)。
