@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-04
-updated: 2026-12-11
+updated: 2026-12-15
 self_audit: gpt-5.6-sol/2026-10-03
 about_code_stamp: batch-2026-08-23/2026-08-23/a57f70871fa9
 tags:
@@ -133,6 +133,7 @@ summary: |-
   WHY:代碼審凍結材料的 diff 一律排除卷證資料夾(`git -c core.quotePath=false diff <merge-base>..HEAD -U10 -- ':/' ':(top,exclude)governance/review-reports/'`),資安席一步的擋下訊息、記帳大檔提醒與手冊三處同一組排除(程式裡只有 _EVIDENCE_EXCLUDE_PATHSPEC 與 _EVIDENCE_FREEZE_DIFF_CMD 一個來源,手冊引用不了常數,由測試斷言手冊凍結那行含常數組出來的指令);審查用工作副本一律用那行排除卷證的 git diff,review-package 不排除卷證、不能當等價;凍結前先用 --raw 列卷證資料夾的改動確認只有卷證 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:每輪快照把前幾輪的卷證(含前幾輪快照)層層包進去,幾輪之後單檔超過推送上限] [不選:只排除快照檔名(報告與收貨紀錄一樣會被包進去)] [test:t_code_loop_freeze_cmd_excludes_evidence_dir]
   WHY:_lint_spawn 多兩個選用參數(錯誤輸出寫到哪支檔、環境變數加哪幾個與拿掉哪幾個),不給時行為不變;不加工作目錄參數 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 1、設計審 r2 架構對齊席與正確性席] [因:秘密掃描要讀工具的錯誤輸出(筆數與錯誤行)、要設 GIT_DIR 並拿掉工具的兩個設定變數;另寫一支開程序的函式會少掉程序群組登記、中止時收尾與寫檔上限;第二個參數本來就是子程序的工作目錄;環境從原本交給子程序的那份增減,主程式入口設的兩個 git 保護變數才會跟著進去] [不選:另寫一支開程序的函式;加工作目錄參數] [test:t_lint_spawn_stderr_and_env_optional]
   WHY:[2026-12-11 [[Projects/高風險改動要高風險審查留痕_計劃]]]分級 high 時通過紀錄要帶迴圈編號、而且迴圈定錨剛好是 high 才算數(skip 照舊算);定錨分級在記通過那一刻抄進紀錄與治理帳事件,推送閘只比紀錄欄位、不讀審查帳;同版、追尾豁免、合併那一側三處用同一支判定;記通過時改動判 high 而沒有審查帳或迴圈定錨不是 high 就拒絕 [出處:Issues/高風險改動用輕量審查通過也能推送;設計審四輪] [因:推送閘原本只看有沒有紀錄,輕量迴圈的通過紀錄也能讓高風險改動推上去,該派的多席與資安席沒被要求] [不選:推送閘自己讀審查帳(消費專案的審查帳不進版控,本機與 CI 會判得不一樣)] [test:t_codeloop_check_high_blocks_light_anchored_pass] [test:t_codeloop_pass_refuses_low_anchor_for_high_diff]
+  WHY:改動行的風險型樣加一題 SQL 注入(類軸 資安):這一行有 SQL 形狀、又用加號拼接、插值或格式化把變數帶進字串就問參數化;這一題獨立判、不受每行只取第一條的限制,跟同一行的 N+1 或交易題並列 [出處:[[Issues/風險分級把SQL字串拼接問成N加1]]] [因:注入跟 N+1、交易是不同的題,排在前面會吃掉原本的效能與交易題,排在後面又被它們吃掉;每行多題只放寬這一題,原本六條的取第一條行為不變] [不選:把注入排進原表最前面(會丟掉 N+1 題);整張表改成每行多題(動到既有題的計數與輸出)] [test:t_pitfalls_diff_sql_injection]
 decisions:
   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
     id: d1
