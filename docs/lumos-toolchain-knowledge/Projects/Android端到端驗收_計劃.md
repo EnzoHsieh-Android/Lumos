@@ -55,19 +55,20 @@ WHY:毫秒類第一版只提醒 [出處:2026-10-25 Enzo 選「毫秒類先只提
 
 - `app_dirs`(必填,至少一項):App 程式的目錄或檔,相對專案根(例 `["app", "gradle/libs.versions.toml", "settings.gradle.kts"]`);每一項在那個提交的檔案樹裡都要存在,不得包住 `.lumos/`。目錄以「整段路徑」比對(`app/src` 不含 `app/src2`)。
 - `exclude`(選填):`app_dirs` 底下不算進指紋的子路徑;沒寫時預設排除每個模組的 `src/test/` 與 `src/androidTest/`(只改單元測試不用重跑實機)。
+- `non_app_dirs`(選填):明寫「這些資料夾底下、沒被 `app_dirs` 包住的檔不進 App,改了不用驗」(效能測試模組、建置邏輯、範例專案)。一項只管到它底下的下一個有建置檔的資料夾為止,裡面的巢狀模組要自己列;某一項跟 `app_dirs` 的一項相同或在它底下會判不合格(`app_dirs` 優先)。這個鍵不算進指紋與兩端設定的比對,只加只改它不用重驗。推送前改到的檔屬於某個 Gradle 模組、卻兩個鍵都沒涵蓋時會擋([[Projects/多模組設定漏列模組要講_計劃]])。
 - `package`(必填):App 套件名,規則跟收集腳本一樣;有 `stability` 段時兩邊要一致。`adb_serial` 同理(選填)。
 - `build`(必填):建 APK 的指令(例 `./gradlew :app:assembleBenchmark`);`apk`(必填)是建出來的 APK 路徑。
 - `flows`(必填,至少一支):驗收用的 Maestro flow 路徑;截圖用的 flow 不要放這裡(toolkit 的截圖 flow 註解寫明不能跟其他 flow 一起全跑)。每支 flow 的「名」= 相對專案根的路徑去掉副檔名、`/` 換成 `__`(例 `.maestro/login.yaml` → `.maestro__login`),兩支同名回 2。
 - `visual`(選填):截圖比對的畫面名清單,照 toolkit 慣例帶 `_visual` 後綴(flow 是 `.maestro/<畫面名>.yaml`、基準圖是 `.maestro/baseline/<畫面名>.png`);`visual_threshold` 選填、預設 99.5,要是 99.5 到 100 之間的數字(傳給 toolkit 時寫成一般小數,不寫成科學記號)。用之前要先照 toolkit 的 `install.sh --platform android --device <序號> --app-id <套件名>` 裝好。
 - `macrobench`(選填,預設 false):要不要跑效能這塊;要的話 `macrobench_cmd` 是跑 Macrobenchmark 的指令。
 - `stability`(選填,預設 false):要不要跑記憶體與穩定性這塊;要的話用同檔既有的 `stability` 段設定(驅動指令換成 Maestro flow),`stability_checks` 列這一塊要求的 check(預設 native_unreachable、java_growth、instances、peak_vitals、exits、strictmode),門檻檔 `.lumos/macrobench-thresholds.json` 裡每一個都要有寫了 check、而且 `scenario` 等於 `stability` 段情境名的條目,缺一個回 2。
-- 驗收素材:整個 `.maestro/` 目錄(驗收 flow、它們用 `runFlow` 叫的共用 flow、`config.yaml`、toolkit 的腳本與基準圖;toolkit 寫進 `.gitignore` 的差異圖與鎖不在檔案樹裡)、`flows` 裡不在 `.maestro/` 底下的檔、門檻檔、這一段設定本身,都算進指紋(見〈查證紀錄〉);換基準圖、改共用 flow 或改門檻都要重跑。
+- 驗收素材:整個 `.maestro/` 目錄(驗收 flow、它們用 `runFlow` 叫的共用 flow、`config.yaml`、toolkit 的腳本與基準圖;toolkit 寫進 `.gitignore` 的差異圖與鎖不在檔案樹裡)、`flows` 裡不在 `.maestro/` 底下的檔、門檻檔、這一段設定本身(`non_app_dirs` 這個鍵除外),都算進指紋(見〈查證紀錄〉);換基準圖、改共用 flow 或改門檻都要重跑。
 
 ## 第一次接入的順序
 
 1. 裝 Maestro CLI(2.8 以上);要截圖的話照 toolkit 的 README 裝進專案、在實機上把每個畫面開到定位、人看過再用 `.maestro/visual-record.sh <畫面名>` 錄基準圖,基準圖跟 flow 一起開 PR 給人看。
 2. 要效能或記憶體的話,先照既有說明接好 `lumos macrobench`(基準、門檻)與收集腳本(`stability` 段、門檻檔的 check 條目)。
-3. 寫 `e2e` 段,跑 `lumos macrobench --check-config`(驗格式)與 新範本腳本的 `android-e2e-run.sh --preflight`(驗環境:maestro 在不在、toolkit 腳本與基準圖在不在、裝置有沒有連上而且沒鎖屏、產物目錄有沒有被 git 忽略、settings.gradle 列了卻不在 `app_dirs` 的模組),兩個都過再跑第一次驗收。
+3. 寫 `e2e` 段,跑 `lumos macrobench --check-config`(驗格式)與 新範本腳本的 `android-e2e-run.sh --preflight`(驗環境:maestro 在不在、toolkit 腳本與基準圖在不在、裝置有沒有連上而且沒鎖屏、產物目錄有沒有被 git 忽略),兩個都過再跑第一次驗收。
 4. 段落合進主線之後,推送檢查才開始要求紀錄。
 
 ## 一次驗收跑什麼(四塊)
@@ -119,14 +120,14 @@ WHY:毫秒類第一版只提醒 [出處:2026-10-25 Enzo 選「毫秒類先只提
 ## 查證紀錄長怎樣
 
 - `schema`:格式版本(第一版是 1);判定遇到比自己新的版本就擋,請人更新 lumos。
-- `fingerprint`:對一個提交的檔案樹,用那個提交的 `e2e` 段,取 `app_dirs` 底下(扣掉 `exclude`)與驗收素材的每一個項目,用 `git ls-tree -r -z` 的 mode、型別、物件編號與路徑,依路徑的位元組順序排好,每一項寫成「mode、物件編號、路徑」三段、段與段之間用 NUL 分開、每項後接換行;最後再接一行「`e2e-config`、NUL、`e2e` 段的 sha256」(段落先寫成鍵排序、不留空白、不轉義中文的 JSON 再算),整串算 sha256。只取 `e2e` 段不取整個 `macrobench.json`:改效能基準或 `results_dirs` 不用重跑 E2E;例外是 `e2e` 段開了記憶體時,最外層的 `stability` 段與 `stability_scenarios` 另算一行 `memory-config` 雜湊接在後面(決策 d1)。用 git 物件編號而不讀檔案內容:上萬檔的目錄也是一次 git 呼叫、子模組用它記的提交編號、符號連結用它指向的路徑、Git LFS 用指標檔,改權限(mode)也會讓指紋變。
+- `fingerprint`:對一個提交的檔案樹,用那個提交的 `e2e` 段,取 `app_dirs` 底下(扣掉 `exclude`)與驗收素材的每一個項目,用 `git ls-tree -r -z` 的 mode、型別、物件編號與路徑,依路徑的位元組順序排好,每一項寫成「mode、物件編號、路徑」三段、段與段之間用 NUL 分開、每項後接換行;最後再接一行「`e2e-config`、NUL、`e2e` 段的 sha256」(先拿掉 `non_app_dirs` 這個鍵,段落再寫成鍵排序、不留空白、不轉義中文的 JSON 再算),整串算 sha256。只取 `e2e` 段不取整個 `macrobench.json`:改效能基準或 `results_dirs` 不用重跑 E2E;例外是 `e2e` 段開了記憶體時,最外層的 `stability` 段與 `stability_scenarios` 另算一行 `memory-config` 雜湊接在後面(決策 d1)。用 git 物件編號而不讀檔案內容:上萬檔的目錄也是一次 git 呼叫、子模組用它記的提交編號、符號連結用它指向的路徑、Git LFS 用指標檔,改權限(mode)也會讓指紋變。
 - `runs`:最近一次整套跑的完整結果(每一次整套 judge 覆蓋這一欄,按功能跑不碰它,不動 `waivers` 與 `history`;沒跑過整套的紀錄是 null:只有放行的、或只做過按功能跑的(只有 `feature_runs`),判定看 `waivers` 有沒有算數的放行,不看 `runs` 是不是 null):result(pass、fail、unjudged)、run-id、開始與結束時間(本機時區、帶時差的 ISO 格式)、裝置型號與系統版本、建出的 APK 與裝置上實際安裝那份的 sha256、判定的提交編號、四塊明細(每支 flow 的結果與是否不穩定、每個畫面的結果與原因、效能與記憶體每條的結果與原因)、`notices`(只提醒的項目)。
 - `history`:每次 judge 追加一筆(result、run-id、結束時間;按功能跑的那筆另帶 `kind: feature` 與挑到的情境),只增不刪;RETIRE-IF 從這裡數時只數沒有 `kind` 的整套那幾筆,按功能的通過不算整版驗過。
 - `feature_runs`:按功能跑的結果,`功能.情境` → `result`、`complete`、`skipped`(略過的塊:`macrobench`、`stability`)、`items`(每項 `kind`、`name`、`result`)、`run_id`、`ended`、`commit`,沒有會判項目時另有 `reason`(見〈按功能與使用情境跑〉);整套跑不碰它。整套跑比某個情境的 `feature_runs` 晚而且沒過時,兩邊會說不同的話:推送前檢查比兩邊的結束時間,取較新的那個(見〈推送前怎麼按功能判〉)。
 - `waivers`:每筆是 `by`(`human` 或 `ai`)、`who`、`at`(帶時差的 ISO 時間)、`note`、`commit`(放行時給的提交,只收這個 repo 解得到的、存完整 40 碼;沒給就是 HEAD)、`acked`(布林)、`acked_by`、`acked_at`;判定只把 `by` 是 human 或 ai、`note` 非空的那筆算成放行,`[{}]`、`[null]` 這種不算放行、也不算讀不懂。
 - 寫一半被殺留下的 `<指紋>.json.<…>.tmp-wlf` 暫存檔,判定只讀 `<指紋>.json`,不受影響。
 - 原始檔只在本機;紀錄只放摘要與數字。
-- 改了 `app_dirs`、`exclude`、驗收素材或 `e2e` 段本身,指紋就全變、舊紀錄都對不上,要重跑一次:這是刻意的(驗收的範圍或標準變了就該重驗),不做舊紀錄遷移。舊紀錄檔不自動刪,一份只有幾 KB;run 目錄在被 git 忽略的產物目錄,清理照產物目錄既有做法由人清;每個記憶體情境另有 `<run-id>.<情境>` 目錄(錄製檔與日誌),整套跑一次就多 1+情境數份,收集腳本開跑時只刪超過七天的記憶體快照(`heap-*.pftrace`)與沒有收據指著的量測錄製檔(`cycle.pftrace`,收據讀不到就一份都不刪),其餘也由人清。
+- 改了 `app_dirs`、`exclude`、驗收素材或 `e2e` 段本身(`non_app_dirs` 這個鍵除外),指紋就全變、舊紀錄都對不上,要重跑一次:這是刻意的(驗收的範圍或標準變了就該重驗),不做舊紀錄遷移。舊紀錄檔不自動刪,一份只有幾 KB;run 目錄在被 git 忽略的產物目錄,清理照產物目錄既有做法由人清;每個記憶體情境另有 `<run-id>.<情境>` 目錄(錄製檔與日誌),整套跑一次就多 1+情境數份,收集腳本開跑時只刪超過七天的記憶體快照(`heap-*.pftrace`)與沒有收據指著的量測錄製檔(`cycle.pftrace`,收據讀不到就一份都不刪),其餘也由人清。
 - 同一個指紋重跑、這次沒過,會蓋掉先前的 pass:最近一次的結果才算數(重跑出現的失敗就是真訊號),先前通過的次數留在 `history`。
 
 ## 這次要改到的地方
@@ -161,7 +162,7 @@ WHY:毫秒類第一版只提醒 [出處:2026-10-25 Enzo 選「毫秒類先只提
 - 已排除:不可逆:紀錄與放行都是新增的檔與帳,放行只增不刪;刪掉紀錄就回到沒驗收的狀態;不刪除任何專案檔(只清確認沒有程序在用的鎖)。
 - 守衛面:這是一道新的擋推送判定,誤擋會卡住開發、漏擋會讓沒驗收的程式推上去;兩邊都要有實驗室證據(見〈實驗室驗收〉)。
 - 第一版略過推送前檢查就擋不住;CI 不補查(見 REVISIT)。
-- `app_dirs` 漏列影響 App 行為的檔(其他模組、根目錄 gradle 檔、混淆設定),改了它們不會要求重驗;範本腳本的 `--preflight` 對 settings.gradle 列出、卻不在 `app_dirs` 的模組印提醒。
+- `app_dirs` 漏列影響 App 行為的檔:漏列的是 Gradle 模組(往上找得到建置檔的資料夾)時,推送前改到它會擋下並點名,要人把它列進 `app_dirs` 或 `non_app_dirs`([[Projects/多模組設定漏列模組要講_計劃]]);還漏的是不屬於任何模組的檔(專案根目錄的 gradle 檔、版本目錄檔、根目錄的混淆設定)與整個模組被刪掉的那次推送,改了照樣不會要求重驗。
 - Maestro flow 與截圖都受裝置狀態影響(通知、鍵盤、系統對話框、狀態列時間),是誤擋主要來源;截圖要先在 SM-X710 實測狀態列固定得住(前置)。
 - 一次驗收的時間:實驗室 App 上效能 20 輪就約 9 分鐘,加其他三塊更久;真專案可能到幾十分鐘,時間太長會讓人放行或略過檢查(見 RETIRE-IF)。
 - 判不清就擋:工具自己的毛病也會擋住推送,出口是環境變數關掉一次(見 REVISIT 回頭看次數)。
@@ -258,7 +259,7 @@ RETIRE-IF: 按功能放行上線後半年內,逃逸帳(`lumos loop escape`)記�
   1. `waivers` 裡有一筆算數的放行→過。
   2. `runs` 是 pass 而且涵蓋主線版要求的塊(S8、S9):再看 `feature_runs` 裡有沒有哪個情境 result 是 fail、而且結束時間不早於 `runs`(同一秒算較新);有→擋,點名那個情境(最新的結果說沒過);沒有→過。只看 fail:沒判完、不完整的開發中途跑不推翻整套的 pass。
   3. 其他(沒有 `runs`、`runs` 不是 pass、或沒涵蓋)→改走按功能,以下任一條成立就要整套:
-     - 兩端的設定不一樣:`e2e` 段的正規化雜湊不同,或指紋裡的 `memory-config` 那一行不同(決策 d1)。設定改了,每個情境驗什麼都可能變。
+     - 兩端的設定不一樣:`e2e` 段(先拿掉 `non_app_dirs` 這個鍵)的正規化雜湊不同,或指紋裡的 `memory-config` 那一行不同(決策 d1)。設定改了,每個情境驗什麼都可能變。
      - 改到的檔:`git diff --name-only -z --no-renames <分岔點> <被推送提交>`(帶 `-z`,中文檔名才不會被跳脫成引號字串;改名的新舊路徑都算),只留指紋範圍裡的檔(跟算指紋同一支範圍判斷)。指紋範圍裡一支改到的檔都沒有、指紋卻不同→要整套(說不出改了什麼,就不按功能放行)。
      - 每支改到的檔,用被推送提交的 `features` 找歸屬(`paths` 包住它、或某個情境的 `flows` 列了它;走到這一步兩端的 `e2e` 段一樣,用哪一版都相同);落在 `shared_paths` 底下、或找不到歸屬→要整套。
   4. 不用整套時,要驗的情境是歸屬到的每個功能的每個情境;只列效能、沒有會判項目的情境不用驗(效能只提醒,按功能跑也判不出過不過),在放行那一行列成「沒驗:<情境>(只列效能)」。
@@ -279,7 +280,7 @@ WHY:功能對照表寫在專案設定,不用 Maestro tags [出處:同上] [因:�
 ## 條款
 
 - [S1] 當 `.lumos/macrobench.json` 的 `e2e` 段缺必填欄位(app_dirs、package、build、apk、flows)、型別不對、`visual_threshold` 不是 99.5 到 100 之間的數字、`package` 含英數字底線與點以外的字元、路徑跳出專案根、`app_dirs` 有一項不存在或包住 `.lumos/`、兩支 flow 同名、跟 `stability` 段的 package 或 adb_serial 不一致、或要了記憶體與穩定性卻有 `stability_checks` 列的 check 在門檻檔裡沒有情境相符的條目時,`lumos macrobench --check-config` 應回 2 並印出哪個欄位哪裡壞;只有 `e2e` 段的合格設定檔回 0 [test:t_android_e2e_config_strict]
-- [S2] 當計算指紋時,lumos 應只從指定提交的檔案樹與那個提交的 `e2e` 段,用每一項的 mode、物件編號與路徑(NUL 分隔、依路徑位元組排序)算 `app_dirs` 扣掉 `exclude` 加上驗收素材,再接 `e2e` 段的正規化雜湊;目錄外的檔、預設排除的單元測試、工作目錄沒提交的改動、提交編號、`macrobench.json` 其他段都不影響指紋(例外:`e2e` 段開了記憶體時,最外層的 `stability` 段與 `stability_scenarios` 也算進去,它們決定記憶體驗得多嚴);目錄內任一檔內容或權限改了、換了基準圖、改了共用 flow 或門檻、改了 `e2e` 段,指紋就變;`app/src` 不含 `app/src2`;子模組與符號連結不讓計算出錯 [test:t_android_e2e_fingerprint]
+- [S2] 當計算指紋時,lumos 應只從指定提交的檔案樹與那個提交的 `e2e` 段,用每一項的 mode、物件編號與路徑(NUL 分隔、依路徑位元組排序)算 `app_dirs` 扣掉 `exclude` 加上驗收素材,再接 `e2e` 段(先拿掉 `non_app_dirs` 這個鍵)的正規化雜湊;目錄外的檔、預設排除的單元測試、工作目錄沒提交的改動、提交編號、`macrobench.json` 其他段都不影響指紋(例外:`e2e` 段開了記憶體時,最外層的 `stability` 段與 `stability_scenarios` 也算進去,它們決定記憶體驗得多嚴);目錄內任一檔內容或權限改了、換了基準圖、改了共用 flow 或門檻、改了 `e2e` 段(`non_app_dirs` 這個鍵除外),指紋就變;`app/src` 不含 `app/src2`;子模組與符號連結不讓計算出錯 [test:t_android_e2e_fingerprint]
 - [S3] 當判 UI 流程時,`lumos android-e2e judge` 應照 `steps.json` 的回傳碼與每次嘗試的報告判:回傳碼 0、至少一個測試案例、沒有失敗才算那一次過;第一次過→過;第一次沒過、第二次過→過並標不穩定;兩次都沒過、或回傳碼 0 但報告零案例→沒過 [test:t_android_e2e_judge_ui]
 - [S4] 當判截圖比對時,judge 應在 visual-check.sh 回傳碼是 0 時才算那個畫面過;回傳碼 1 或 2、或缺結果都算沒過並從存下的輸出記原因,不相符時記相符率與差異圖路徑;沒設定 `visual` 時這塊記成未設定、不影響 result [test:t_android_e2e_judge_visual]
 - [S5] 當判效能與記憶體時,judge 應把效能退步、毫秒類門檻沒達、沒有基準、輪數不足、這塊沒跑成都只寫進 notices;記憶體與穩定性只看帶 check 且在 `stability_checks` 裡的條目:在 failures 時 result 是 fail,在 skipped、整段沒判、或那個 check 沒出現在任何清單時 result 是 unjudged;frozen 只寫 notices [test:t_android_e2e_judge_perf_memory]
@@ -309,7 +310,7 @@ WHY:功能對照表寫在專案設定,不用 Maestro tags [出處:同上] [因:�
 - [S29] 當 `e2e` 段的 `shared_paths` 不是字串清單、或有一項不合路徑規則(同 `features` 的 `paths`)時,`macrobench --check-config` 應回 2 並點名;沒寫 `shared_paths`、或寫了還不存在的路徑,照舊合格 [test:t_android_e2e_shared_paths_config]
 - [S30] 當紀錄的 `runs` 是 pass 而且涵蓋主線版要求的塊、但有一個情境的 `feature_runs` result 是 fail、結束時間不早於 `runs`(同一秒算較新)時,判定應擋下並點名那個情境;較新的那筆只是沒判完或不完整時應放行 [test:t_android_e2e_gate_newest_wins]
 - [S31] 當沒有可用的整套結果、兩端設定相同、指紋範圍內有改到的檔而且都歸屬到功能、那些功能每個要驗的情境都有 result 是 pass、`skipped` 沒有 `stability`、`items` 涵蓋情境列的 flow、畫面與記憶體情境的 `feature_runs` 時,判定應放行並印「提醒:按功能放行」那一行、在治理帳記一筆附指紋的 `passed-by-feature`;只列效能的情境不用驗、列在那一行;有一個要驗的情境缺、不是 pass、略過了記憶體、少了項目、或 `runs` 是 fail 而且結束時間不早於它(同一秒算較新)時,應擋下並印 `--case` 指令;中文檔名的改動照樣歸屬得到 [test:t_android_e2e_gate_by_feature]
-- [S32] 當改到的檔落在 `shared_paths` 底下、對不到功能、兩端的 `e2e` 段雜湊或 `memory-config` 那一行不同、或指紋不同但指紋範圍內一支改到的檔都沒有時,判定應要求整套結果:沒有可用的整套結果就擋下、印出是哪幾支檔或哪個原因與整套跑的指令,即使所有按功能的紀錄都是 pass;指紋範圍外的檔不影響判定 [test:t_android_e2e_gate_needs_full]
+- [S32] 當改到的檔落在 `shared_paths` 底下、對不到功能、兩端的 `e2e` 段雜湊(不含 `non_app_dirs` 這個鍵)或 `memory-config` 那一行不同、或指紋不同但指紋範圍內一支改到的檔都沒有時,判定應要求整套結果:沒有可用的整套結果就擋下、印出是哪幾支檔或哪個原因與整套跑的指令,即使所有按功能的紀錄都是 pass;指紋範圍外的檔不影響判定 [test:t_android_e2e_gate_needs_full]
 - [S33] 當在 macrobench-lab 上只改播放頁並 `--case player.open-close` 跑過、只改清單頁卻只跑了播放器、改到 `shared_paths` 列的檔只按功能跑過這三種情況各推一次時,判定應依序放行、擋下並印 `--case list.scroll`、擋下並要整套 [manual:SM-X710 上三種情況各推一次到本機假遠端,結果寫進驗證紀錄]
 - [S34] 當查證紀錄的讀改寫鎖搶不到(另一個程序在寫,或被 TERM、HUP、kill -9 留下的殘留鎖)時,judge 與 waive 應不寫、回錯誤訊息並說出鎖檔位置與「確認相關程序都已停止才人工清鎖」;寫紀錄用的是專案既有的 `_vault_write_lock`,不自動接手殘留鎖 [test:t_android_e2e_record_lock_blocked]
 - [S35] 當判定在 60 秒預算內算不完(git 慢、樹很大)時,應擋下並說是逾時與怎麼關掉一次;算指紋的 `git ls-tree` 只列 `app_dirs` 與驗收素材 [test:t_android_e2e_gate_budget]

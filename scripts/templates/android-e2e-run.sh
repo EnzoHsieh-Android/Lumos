@@ -258,20 +258,6 @@ def clear_toolkit_lock(serial):
     say(f"清掉上次留下的 toolkit 鎖 {lk}")
 
 
-def gradle_modules():
-    """settings.gradle(.kts) 裡 include 的模組 → 路徑(:a:b → a/b)。"""
-    mods = []
-    for name in ("settings.gradle.kts", "settings.gradle"):
-        try:
-            text = open(os.path.join(root, name), encoding="utf-8").read()
-        except OSError:
-            continue
-        for line in text.splitlines():
-            if re.match(r"\s*include\b", line):
-                mods += [m.strip(":").replace(":", "/") for m in re.findall(r"[\"'](:[^\"']+)[\"']", line)]
-    return mods
-
-
 def select():
     """按功能跑:叫 lumos android-e2e select 挑(--changed 的分岔點、對照表檢查都在那邊),挑不到就擋。"""
     args = ["android-e2e", "select", "--repo", root]
@@ -360,10 +346,6 @@ def preflight(cfg, serial, run_dir):
         for f in (".maestro/visual-check.sh", f".maestro/{v}.yaml", f".maestro/baseline/{v}.png"):
             if not os.path.exists(os.path.join(root, f)):
                 die(f"截圖要用的 {f} 不在;照 toolkit 的 README 裝好、錄好基準圖再跑")
-    apps = [d.strip().rstrip("/") for d in e2e["app_dirs"]]
-    loose = [m for m in gradle_modules() if not any(m == d or m.startswith(d + "/") for d in apps)]
-    if loose:
-        say(f"提醒:settings.gradle 列了這些模組,卻不在 app_dirs:{'、'.join(loose)}(改了它們不會要求重驗)")
     holder = lock_holder(serial)
     if holder:
         die(f"裝置 {serial} 有另一次驗收在跑(程序 {holder});等它跑完再開")

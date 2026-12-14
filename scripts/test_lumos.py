@@ -22066,6 +22066,353 @@ def t_android_e2e_gate():
     print("  ✓ t_android_e2e_gate")
 
 
+def _mmg_git_repo(td, files):
+    """臨時 git 專案:files {相對路徑: 內容},提交一次 → 專案根。"""
+    root = Path(td) / "g"
+    for rel, body in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(body, encoding="utf-8")
+    _e2e_tgit(root, "init", "-q")
+    _e2e_tgit(root, "add", "-A")
+    _e2e_tgit(root, "commit", "-qm", "init")
+    return root
+
+
+def t_gradle_module_of():
+    """[多模組設定漏列模組要講 S1] 共用認法。判準:計劃預期值表 S1 各列——巢狀取最近一層、專案根不算、沒有建置檔回 None;
+    從提交樹只回真的有建置檔的資料夾(候選空的不問 git、候選太多或太長改列整棵樹、名字像建置檔的資料夾與符號連結不算);
+    _gradle_module_candidate 對既有輸入的回傳不變。"""
+    import os, tempfile
+    m = _load_lumos()   # 自己載一份:下面會換掉 _ls_tree_items 與兩個上限,不能動到別的測試共用的那一份
+    bd = {"app", "core", "core/money"}
+    for rel, want in (("core/money/src/main/kotlin/A.kt", "core/money"), ("core/src/main/kotlin/B.kt", "core"),
+                      ("build.gradle.kts", None), ("notes/readme.md", None), ("core/money/build.gradle.kts", "core/money")):
+        check(f"S1 模組歸屬 {rel}", m._gradle_module_of(bd, rel) == want, str(m._gradle_module_of(bd, rel)))
+    check("S1 空集合 → None", m._gradle_module_of(set(), "app/src/A.kt") is None)
+    at_max = "/".join(f"d{i}" for i in range(m.E2E_PATH_DEPTH_MAX))   # 層數上限:第 E2E_PATH_DEPTH_MAX 層還認,再深就不認
+    check("S1 模組正好在層數上限那一層 → 認得", m._gradle_module_of({at_max}, at_max + "/x.kt") == at_max)
+    check("S1 檔比層數上限深、模組在上限那一層 → 認得", m._gradle_module_of({at_max}, at_max + "/a/b/x.kt") == at_max)
+    check("S1 模組比層數上限深 → 不認", m._gradle_module_of({at_max + "/deeper"}, at_max + "/deeper/x.kt") is None)
+    with tempfile.TemporaryDirectory() as td:
+        root = _mmg_git_repo(td, {"app/build.gradle.kts": "x\n", "app/src/A.kt": "a\n", "money/build.gradle": "x\n", "money/src/M.kt": "m\n",
+                                  "build.gradle.kts": "x\n", "notes/readme.md": "r\n", "README.md": "r\n",
+                                  "core/build.gradle.kts/x.txt": "不是建置檔,是資料夾\n", "core/src/A.kt": "a\n",
+                                  "lib/build.gradle.kts/build.gradle.kts": "資料夾裡有同名的檔\n", "lib/src/L.kt": "l\n"})
+        os.symlink("../app/build.gradle.kts", root / "notes" / "build.gradle.kts")
+        _e2e_tgit(root, "add", "-A")
+        _e2e_tgit(root, "commit", "-qm", "link")
+        calls = []
+        real = m._ls_tree_items
+
+        def spy(r, rev, spec=None, timeout=120):
+            calls.append(spec)
+            return real(r, rev, spec, timeout=timeout)
+        m._ls_tree_items = spy
+        got = m._gradle_build_dirs_at(root, "HEAD", ["app/src/A.kt", "money/src/M.kt", "notes/readme.md"], 20)
+        check("S1 提交樹:只回真的有建置檔的資料夾(符號連結不算)", got == {"app", "money"}, str(got))
+        check("S1 提交樹:候選不多時只查候選", len(calls) == 1 and calls[0] and "app/build.gradle.kts" in calls[0], str(calls)[:200])
+        calls.clear()
+        check("S1 提交樹:改到的檔都在專案根 → 空集合", m._gradle_build_dirs_at(root, "HEAD", ["README.md", "build.gradle.kts"], 20) == set())
+        check("S1 提交樹:候選是空的不問 git", calls == [], str(calls))
+        check("S1 提交樹:名字叫建置檔的資料夾不算", m._gradle_build_dirs_at(root, "HEAD", ["core/src/A.kt"], 20) == set())
+        got = m._gradle_build_dirs_at(root, "HEAD", ["lib/src/L.kt"], 20)
+        check("S1 提交樹:那種資料夾裡有同名的檔,也不讓上一層變成模組、不回候選以外的資料夾", got == set(), str(got))
+        calls.clear()
+        many = ["app/src/A.kt", "money/src/M.kt", *(f"d{i}/x.kt" for i in range(1001))]
+        got = m._gradle_build_dirs_at(root, "HEAD", many, 20)
+        check("S1 提交樹:候選超過上限改列整棵樹,答案不變", calls == [None] and {"app", "money"} <= got and "notes" not in got and "core" not in got,
+              f"{calls and calls[0] is None} {sorted(got)}")
+        calls.clear()
+        deep = "/".join(["s" * 100] * 60) + "/x.kt"
+        got = m._gradle_build_dirs_at(root, "HEAD", ["app/src/A.kt", deep], 20)
+        check("S1 提交樹:候選路徑總長超過上限也改列整棵樹", calls == [None] and "app" in got, f"{calls and calls[0] is None} {sorted(got)}")
+        one = ["app/src/A.kt"]   # 上限的邊界:正好等於上限還只查候選,多一個(一個位元組)才列整棵樹
+        n_c = len([d for d in m._gradle_dir_prefixes(one[0])]) * len(m._GRADLE_BUILD_NAMES)
+        n_b = sum(len(f"{d}/{n}".encode()) for d in m._gradle_dir_prefixes(one[0]) for n in m._GRADLE_BUILD_NAMES)
+        keep = (m.GRADLE_SPEC_MAX, m.GRADLE_SPEC_BYTES_MAX)
+        for desc, mx, by, narrow in (("候選數正好等於上限", n_c, keep[1], True), ("候選數比上限多一", n_c - 1, keep[1], False),
+                                     ("位元組正好等於上限", keep[0], n_b, True), ("位元組比上限多一", keep[0], n_b - 1, False)):
+            m.GRADLE_SPEC_MAX, m.GRADLE_SPEC_BYTES_MAX = mx, by
+            calls.clear()
+            got = m._gradle_build_dirs_at(root, "HEAD", one, 20)
+            check(f"S1 提交樹:{desc} → {'只查候選' if narrow else '列整棵樹'}", len(calls) == 1 and (calls[0] is not None) == narrow and "app" in got,
+                  f"{calls and calls[0] is not None} {sorted(got)}")
+        m.GRADLE_SPEC_MAX, m.GRADLE_SPEC_BYTES_MAX = keep
+        m._ls_tree_items = lambda *a, **k: None
+        check("S1 提交樹:git 失敗 → None", m._gradle_build_dirs_at(root, "HEAD", ["app/src/A.kt"], 20) is None)
+    with tempfile.TemporaryDirectory() as td:   # 既有的檔案系統版:回傳不變
+        r = Path(td) / "p"
+        for rel in ("feature/search/build.gradle.kts", "feature/search/src/A.kt", "feature/build.gradle", "bad name/build.gradle.kts",
+                    "bad name/src/B.kt", "plain/src/C.kt", "build.gradle.kts", "Top.kt"):
+            (r / rel).parent.mkdir(parents=True, exist_ok=True)
+            (r / rel).write_text("x\n", encoding="utf-8")
+        for rel, want in (("feature/search/src/A.kt", ":feature:search"), ("feature/build.gradle", ":feature"), ("bad name/src/B.kt", None),
+                          ("plain/src/C.kt", None), ("Top.kt", None)):
+            got = m._gradle_module_candidate(r, r / rel)
+            check(f"S1 檔案系統版 {rel}", got == want, str(got))
+        check("S1 檔案系統版:平台根以外的檔不給", m._gradle_module_candidate(r / "feature", r / "Top.kt") is None)
+    print("  ✓ t_gradle_module_of")
+
+
+def t_e2e_non_app_dirs_cfg():
+    """[多模組設定漏列模組要講 S2] non_app_dirs 的設定檢查。判準:計劃預期值表 S2 各列。"""
+    m = _load_lumos_inproc()
+    base = {"app_dirs": ["app"], "flows": [".maestro/login.yaml"], "apk": "build/app.apk"}
+
+    def err(**kw):
+        return m._e2e_paths_err({**base, **kw})
+    check("S2 沒有這個鍵 → 通過", err() is None, str(err()))
+    for desc, kw, words in (("不是清單", {"non_app_dirs": "benchmark"}, ("non_app_dirs",)),
+                            ("跳出專案", {"non_app_dirs": ["../outside"]}, ("non_app_dirs",)),
+                            ("在 app_dirs 的項底下", {"non_app_dirs": ["app/internal"]}, ("app/internal", "永遠不生效")),
+                            ("跟 app_dirs 的項相同", {"non_app_dirs": ["app"]}, ("永遠不生效",)),
+                            ("相同、寫法不同", {"app_dirs": ["app/"], "non_app_dirs": ["./app"]}, ("永遠不生效",))):
+        e = err(**kw)
+        check(f"S2 {desc} → 錯誤並點名", bool(e) and all(w in e for w in words), str(e))
+    for desc, kw in (("包住 app_dirs 的項(只列子資料夾)", {"app_dirs": ["app/src/main"], "non_app_dirs": ["app"]}),
+                     ("包住 app_dirs 的項(Gradle 專案在子資料夾)", {"app_dirs": ["android/app"], "non_app_dirs": ["android"]}),
+                     ("不相干", {"non_app_dirs": ["benchmark"]}), ("名字只是開頭一樣", {"non_app_dirs": ["app2"]})):
+        check(f"S2 {desc} → 通過", err(**kw) is None, str(err(**kw)))
+    print("  ✓ t_e2e_non_app_dirs_cfg")
+
+
+_MMG_TREE = {"app/build.gradle.kts": "x\n", "money/build.gradle.kts": "x\n", "money/src/main/kotlin/M.kt": "m\n",
+             "money/src/test/kotlin/MTest.kt": "t\n", "checkout/build.gradle.kts": "x\n", "notes/readme.md": "r\n",
+             "android/build.gradle.kts": "x\n", "android/gradle.properties": "p\n", "android/app/build.gradle.kts": "x\n",
+             "android/app/src/main/A.kt": "a\n", "android/money/build.gradle.kts": "x\n", "android/money/src/main/kotlin/M.kt": "m\n",
+             "benchmark/build.gradle.kts": "x\n", "benchmark/src/main/B.kt": "b\n", "e2e/build.gradle.kts": "x\n", "e2e/flows/x.yaml": "appId: com.lab\n---\n- launchApp\n",
+             ".lumos/build.gradle.kts": "x\n", ".lumos/extra.json": "{}\n"}
+
+
+def _mmg_proj(td, e2e=None):
+    """推送前判定用的多模組專案:_e2eg_proj 加上 _MMG_TREE(都在 main 上),回到 feat、還沒改。"""
+    root = _e2eg_proj(td, e2e=e2e)
+    _e2e_tgit(root, "checkout", "-q", "main")
+    _e2eg_commit(root, dict(_MMG_TREE), msg="modules")
+    _e2e_tgit(root, "checkout", "-q", "feat")
+    _e2e_tgit(root, "reset", "-q", "--hard", "main")
+    return root
+
+
+def t_e2e_gate_uncovered_module():
+    """[多模組設定漏列模組要講 S3] 改到沒被驗收設定涵蓋的模組就擋。判準:計劃預期值表 S3 各列(2026-12-11 實測:只列 app 時
+    只改別模組的分支原本判不用驗)。每列一個新專案:設定 → 這次改的檔 → 預期擋下的模組清單(None = 不因這一步擋)。"""
+    import tempfile
+    m = _load_lumos()
+    nofeat = {"features": None}
+    sub = {"features": None, "app_dirs": ["android/app"], "non_app_dirs": ["android"]}
+    rows = [
+        ("只改別的模組", {}, {"money/src/main/kotlin/M.kt": "m2\n"}, ["money"], "blocked"),
+        ("那個模組列進 non_app_dirs", {"non_app_dirs": ["money"]}, {"money/src/main/kotlin/M.kt": "m2\n"}, None, "not-required"),
+        ("non_app_dirs 帶結尾斜線", {"non_app_dirs": ["money/"]}, {"money/src/main/kotlin/M.kt": "m2\n"}, None, "not-required"),
+        ("只改它的單元測試目錄", {}, {"money/src/test/kotlin/MTest.kt": "t2\n"}, None, "not-required"),
+        ("寫了 exclude 鍵時單元測試目錄照算", {"exclude": []}, {"money/src/test/kotlin/MTest.kt": "t2\n"}, ["money"], "blocked"),
+        ("不屬於任何模組的檔", {}, {"notes/readme.md": "r2\n"}, None, "not-required"),
+        ("兩個模組、建置檔本身也算", {}, {"money/src/main/kotlin/M.kt": "m2\n", "checkout/build.gradle.kts": "y\n"}, ["checkout", "money"], "blocked"),
+        ("app_dirs 只列子資料夾、改模組的建置檔", {**nofeat, "app_dirs": ["app/src/main"]}, {"app/build.gradle.kts": "y\n"}, ["app"], "blocked"),
+        ("同上、non_app_dirs 包住 app_dirs 的項", {**nofeat, "app_dirs": ["app/src/main"], "non_app_dirs": ["app"]},
+         {"app/build.gradle.kts": "y\n"}, None, "not-required"),
+        ("兩個鍵都包住時 app_dirs 贏", sub, {"android/gradle.properties": "p2\n", "android/app/src/main/A.kt": "a2\n"}, None, "blocked"),
+        ("non_app_dirs 的項底下另有模組:照樣擋", sub, {"android/money/src/main/kotlin/M.kt": "m2\n"}, ["android/money"], "blocked"),
+        ("non_app_dirs 的項比模組窄", {"non_app_dirs": ["benchmark/src"]}, {"benchmark/src/main/B.kt": "b2\n"}, None, "not-required"),
+        ("整個模組連建置檔一起刪", {}, {"money/build.gradle.kts": None, "money/src/main/kotlin/M.kt": None, "money/src/test/kotlin/MTest.kt": None},
+         None, "not-required"),
+        ("改到的檔都在 app_dirs 底下", {}, {"app/src/main/A.kt": "a2\n"}, None, "blocked"),
+        ("驗收素材在別的模組裡", {**nofeat, "flows": [".maestro/login.yaml", ".maestro/other.yaml", "e2e/flows/x.yaml"]},
+         {"e2e/flows/x.yaml": "appId: com.lab\n---\n- launchApp\n- stopApp\n"}, None, "blocked"),
+        ("app_dirs 底下、被 exclude 扣掉的檔", {"exclude": ["app/generated"]}, {"app/generated/G.kt": "g\n"}, None, "not-required"),
+        (".lumos 底下的檔", {}, {".lumos/extra.json": '{"a": 1}\n'}, None, "not-required"),
+        ("專案根的檔、檔名帶零寬字元", {}, {"docs‍.md": "x\n"}, None, "not-required"),
+    ]
+    first = None
+    for desc, cfg, files, want, status in rows:
+        with tempfile.TemporaryDirectory() as td:
+            root = _mmg_proj(td, e2e=cfg)
+            _e2eg_commit(root, files)
+            d = _e2eg_eval(root, m=m)
+            first = first or d
+            check(f"S3 {desc} → 沒涵蓋的模組 {want}", d.get("uncovered_modules") == want and d["status"] == status, str(d)[:400])
+            if want:
+                check(f"S3 {desc} → 原因點名模組、帶擋下代碼", all(w in d["reason"] for w in want) and d.get("gate_code") == "uncovered-module",
+                      str(d)[:400])
+    say = _tqg_say(m._cl_say_e2e_block, {"android_e2e": first})
+    check("S3 擋下訊息講模組不在驗收設定裡與兩種補法", "不在驗收設定裡" in say and "e2e.app_dirs" in say and "e2e.non_app_dirs" in say, say)
+    check("S3 擋下訊息不印對這種擋下是錯的那句、不印放行指令", "跟主線分岔點不一樣" not in say and "waive" not in say, say)
+    check("S3 接下來那段印三種出口各一行", "會進 App:把模組資料夾加進" in say and "提交後再推(不用重新驗收)" in say and "git merge <主線>" in say, say)
+    with tempfile.TemporaryDirectory() as td:   # 模組很多:最多列 10 個、講總數
+        root = _mmg_proj(td)
+        _e2eg_commit(root, {f"m{i:02d}/build.gradle.kts": "x\n" for i in range(11)})
+        d = _e2eg_eval(root, m=m)
+        check("S3 十一個模組:列前 10 個、講總數", len(d.get("uncovered_modules") or []) == 11 and "m09(例:" in d["reason"]
+              and "m10(例:" not in d["reason"] and "共 11 個" in d["reason"], str(d)[:600])
+    with tempfile.TemporaryDirectory() as td:
+        root = _mmg_proj(td)
+        _e2eg_commit(root, {f"m{i:02d}/build.gradle.kts": "x\n" for i in range(10)})
+        d = _e2eg_eval(root, m=m)
+        check("S3 正好十個模組:全列、不講總數", "m09(例:" in d["reason"] and "共 10 個" not in d["reason"], str(d)[:600])
+    with tempfile.TemporaryDirectory() as td:   # 被推送提交的 e2e 段不合格:照舊回那個原因(模組檢查排在合格檢查之後)
+        root = _mmg_proj(td)
+        _e2e_set_cfg(root, lambda c: c["e2e"].pop("flows"))
+        _e2eg_commit(root, {"money/src/main/kotlin/M.kt": "m2\n"})
+        d = _e2eg_eval(root, m=m)
+        check("S3 e2e 段不合格 → 照舊回那個原因", d["status"] == "blocked" and "e2e 段不合格" in d["reason"] and "uncovered_modules" not in d, str(d)[:300])
+    with tempfile.TemporaryDirectory() as td:   # 主線已經把模組列進 app_dirs 的舊分支:先叫人合主線,不叫他自己補設定
+        root = _mmg_proj(td)
+        _e2eg_commit(root, {"money/src/main/kotlin/M.kt": "m2\n"})
+        _e2e_tgit(root, "checkout", "-q", "main")
+        _e2e_set_cfg(root, lambda c: c["e2e"].update(app_dirs=["app", "money"]), commit="main lists money")
+        _e2e_tgit(root, "checkout", "-q", "feat")
+        d = _e2eg_eval(root, m=m)
+        check("S3 主線已列進 app_dirs → 先合主線", d["status"] == "blocked" and d.get("merge_main") and "uncovered_modules" not in d, str(d)[:300])
+    with tempfile.TemporaryDirectory() as td:   # 查不出建置檔資料夾:擋(不放行)
+        root = _mmg_proj(td)
+        _e2eg_commit(root, {"money/src/main/kotlin/M.kt": "m2\n"})
+        m2 = _load_lumos()
+        m2._gradle_build_dirs_at = lambda *a, **k: None
+        d = _e2eg_eval(root, m=m2)
+        check("S3 查不出建置檔資料夾 → 擋", d["status"] == "blocked" and "建置檔" in d["reason"], str(d)[:300])
+    print("  ✓ t_e2e_gate_uncovered_module")
+
+
+def t_e2e_non_app_dirs_fingerprint():
+    """[多模組設定漏列模組要講 S4] non_app_dirs 不算進設定比對與指紋。判準:計劃預期值表 S4 各列——只加這個鍵不要求重驗、
+    兩份只差這個鍵的設定指紋相同、沒有這個鍵時指紋跟改之前的算法(直接序列化整個 e2e 段)相同、同時改 app_dirs 照舊要求。"""
+    import hashlib, json, os, tempfile
+    m = _load_lumos()
+    with tempfile.TemporaryDirectory() as td:
+        root = _mmg_proj(td)
+        head = _e2e_tgit(root, "rev-parse", "HEAD").strip()
+        full, _err = m._e2e_config_at(root, head)
+        e2e = full["e2e"]
+        fp_a, ea = m._e2e_fingerprint(root, head, e2e)
+        fp_b, eb = m._e2e_fingerprint(root, head, {**e2e, "non_app_dirs": ["money"]})
+        fp_c, ec = m._e2e_fingerprint(root, head, {**e2e, "package": "com.other"})
+        check("S4 只差 non_app_dirs 的兩份設定指紋相同", not ea and not eb and fp_a == fp_b, f"{fp_a} {fp_b} {ea} {eb}")
+        check("S4 差別的鍵指紋照樣不同", not ec and fp_c != fp_a, f"{fp_c} {ec}")
+        # 改之前的算法,在測試裡獨立重算:樹項目照路徑排序、最後接「整個 e2e 段」的雜湊
+        dirs = m._e2e_scope_dirs(e2e)
+        listed = m._ls_tree_items(root, head)
+        h = hashlib.sha256()
+        for pb in sorted(pb for pb in listed if m._e2e_scope_hit(os.fsdecode(pb), e2e, dirs)[1]):
+            mode, oid = listed[pb]
+            h.update(mode.encode() + b"\0" + oid.encode() + b"\0" + pb + b"\n")
+        canon = json.dumps(e2e, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        h.update(b"e2e-config\0" + hashlib.sha256(canon.encode("utf-8")).hexdigest().encode() + b"\n")
+        check("S4 沒有這個鍵時指紋跟改之前的算法相同", h.hexdigest() == fp_a, f"{h.hexdigest()} {fp_a}")
+        check("S4 設定比對不看 non_app_dirs", m._e2e_canon(e2e) == m._e2e_canon({**e2e, "non_app_dirs": ["money"]})
+              and m._e2e_canon(e2e) != m._e2e_canon({**e2e, "app_dirs": ["app", "checkout"]}))
+        _e2e_set_cfg(root, lambda c: c["e2e"].update(non_app_dirs=["money"]), commit="only non_app_dirs")
+        d = _e2eg_eval(root, m=m)
+        check("S4 只加 non_app_dirs → 不要求", d["status"] == "not-required", str(d)[:300])
+        _e2e_set_cfg(root, lambda c: c["e2e"].update(app_dirs=["app", "checkout"]), commit="widen app_dirs")
+        d = _e2eg_eval(root, m=m)
+        check("S4 同時改了 app_dirs → 照舊要求驗收", d["status"] == "blocked" and "uncovered_modules" not in d, str(d)[:300])
+    with tempfile.TemporaryDirectory() as td:   # 按功能跑寫紀錄前:工作目錄的 e2e 段只比 HEAD 多 non_app_dirs,不算不一樣
+        root, fake, env, script = _e2e_feat_env(td)
+        _e2e_tgit(root, "update-index", "--assume-unchanged", ".lumos/macrobench.json")
+        _e2e_set_cfg(root, lambda c: c["e2e"].update(non_app_dirs=["benchmark"]))
+        r = _e2e_script(root, script, env, "--case", "login.ok", "run-n1")
+        recs = sorted((root / ".lumos/e2e-records").glob("*.json")) if (root / ".lumos/e2e-records").exists() else []
+        check("S4 寫紀錄前只差 non_app_dirs 不算不一樣", len(recs) == 1 and "跟 HEAD 提交的不一樣" not in r.stdout, str((recs, r.stdout[-300:], r.stderr[-300:])))
+    print("  ✓ t_e2e_non_app_dirs_fingerprint")
+
+
+def t_lint_new_report_only_files():
+    """[多模組設定漏列模組要講 S5] 沒帶檔案清單佔位的命令沒跑時,判定結果帶「沒被它檢查的檔」與模組,結論不變,推送摘要多一行提醒。
+    判準:計劃預期值表 S5 各列(2026-12-11 實測:寫死掃 app 的命令對別模組的壞寫法 0 條、結論乾淨、推送時一個字都不印)。"""
+    import time
+    m = _lng_module()
+
+    def setup(cmds, change):
+        root, git = _lng_repo("gctl-mmro-")
+        _lng_declare(root, cmds)
+        for rel in ("app/build.gradle.kts", "money/build.gradle.kts"):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("x\n", encoding="utf-8")
+        for rel in ("app/a.py", "money/m.py"):
+            (root / rel).write_text("a = 1\n", encoding="utf-8")
+        (root / "README.md").write_text("r\n", encoding="utf-8")
+        git("add", "-A"); git("commit", "-m", "base")
+        base = git("rev-parse", "HEAD").stdout.strip()
+        for rel, body in change.items():
+            (root / rel).write_text(body, encoding="utf-8")
+        git("add", "-A"); git("commit", "-m", "two")
+        return root, f"{base}..HEAD"
+
+    helper = Path(tempfile.mkdtemp(prefix="gctl-mmroh-"))
+    good = _lng_fake_linter(helper, "good.py", [["BAD", "R1", "新問題"]])
+    bad = "echo no-placeholder > {LINT_SARIF_OUT}"
+    both = {"app/a.py": "a = 2\n", "money/m.py": "a = 2\n"}
+    root, rng = setup([bad, good], both)
+    v = m._lint_new_verdict(root, rng)
+    check("S5 結論不變(乾淨)", v["status"] == "clean" and v["blocked"] is False, str((v["status"], v["reason"])))
+    check("S5 結果帶沒被它檢查的檔與模組", sorted(v["report_only_files"]) == ["app/a.py", "money/m.py"] and v["report_only_modules"] == ["app", "money"],
+          str((v["report_only_files"], v["report_only_modules"])))
+    say = _tqg_say(m._cl_say_lint_guard_notes, v)
+    line = next((ln for ln in say.splitlines() if "沒有檔案清單佔位、沒跑" in ln), "")
+    check("S5 推送摘要多一行以「提醒:」開頭、含條數、檔數與模組", line.startswith("  提醒:") and "1 條" in line and "2 支" in line and "money" in line
+          and "{LINT_FILES}" in line, say)
+    m2 = _lng_module()   # 查建置檔資料夾失敗:結論照舊、模組留空、提醒行照印
+    m2._gradle_build_dirs_at = lambda *a, **k: None
+    v2 = m2._lint_new_verdict(root, rng)
+    say2 = _tqg_say(m2._cl_say_lint_guard_notes, v2)
+    check("S5 查不到模組:結論照舊、模組留空、提醒行照印不含模組", v2["status"] == "clean" and v2["report_only_modules"] == []
+          and "沒有檔案清單佔位、沒跑" in say2 and "在模組" not in say2, str((v2["status"], v2["report_only_modules"], say2)))
+    m3 = _lng_module()   # 查的時候丟例外:不漏出去
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+    m3._gradle_build_dirs_at = boom
+    v3 = m3._lint_new_verdict(root, rng)
+    check("S5 查模組丟例外不影響判定", v3["status"] == "clean" and v3["report_only_modules"] == [], str((v3["status"], v3["reason"])))
+    out = {"report_only_files": ["money/m.py"], "report_only_modules": []}
+    asked, real_bd = [], m._gradle_build_dirs_at
+    m._gradle_build_dirs_at = lambda *a, **k: asked.append(a) or real_bd(*a, **k)
+    m._lint_new_report_only_modules(root, "HEAD", out, time.monotonic() - 1)
+    check("S5 截止時間用完:模組留空、不再問 git", out["report_only_modules"] == [] and asked == [], str((out, len(asked))))
+    m._gradle_build_dirs_at = real_bd
+    m._lint_new_report_only_modules(root, "HEAD", out, None)
+    check("S5 有時間:查得到模組", out["report_only_modules"] == ["money"], str(out))
+    root, rng = setup([bad, good], {**both, "app/a.py": "a = 2\nBAD = 1\n"})   # 另一條命令有新告警:照擋,擋下訊息裡照印
+    v = m._lint_new_verdict(root, rng)
+    blk = _tqg_say(m._cl_say_lint_block, "有新增告警", {"lint_new": v}, "feat", "abc12345")
+    check("S5 結論照舊擋下,擋下訊息照印那一行", v["blocked"] is True and "提醒:新增告警閘有 1 條檢查命令沒有檔案清單佔位、沒跑" in blk, str((v["status"], blk)))
+    root, rng = setup([bad, bad + " # 第二條", good], both)   # 兩條沒帶佔位的命令看同一批檔:檔只算一次
+    v = m._lint_new_verdict(root, rng)
+    note = m._cl_say_lint_report_only_note(v) or ""
+    check("S5 兩條沒帶佔位的命令:檔不重複算", sorted(v["report_only_files"]) == ["app/a.py", "money/m.py"] and "2 條" in note and "2 支" in note,
+          str((v["report_only_files"], note)))
+    root, rng = setup([good], both)   # 所有命令都帶佔位
+    v = m._lint_new_verdict(root, rng)
+    check("S5 沒有沒帶佔位的命令:不帶檔、不印", v["report_only_files"] == [] and "沒有檔案清單佔位、沒跑" not in _tqg_say(m._cl_say_lint_guard_notes, v),
+          str(v["report_only_files"]))
+    root, rng = setup([bad, good], {"README.md": "r2\n"})   # 它沒有該看的改到的檔
+    v = m._lint_new_verdict(root, rng)
+    check("S5 只改到它不看的檔:不帶檔、不印", v["report_only_files"] == [] and "沒有檔案清單佔位、沒跑" not in _tqg_say(m._cl_say_lint_guard_notes, v),
+          str((v["status"], v["report_only_files"])))
+    root, rng = setup([bad], both)   # 一條都沒跑:結論照舊是沒檢查到,新那一行不印(既有的摘要行已經講)
+    v = m._lint_new_verdict(root, rng)
+    check("S5 一條都沒跑:結論照舊沒檢查到、帶檔、不印新那一行", v["status"] == "not-checked" and len(v["report_only_files"]) == 2
+          and m._cl_say_lint_report_only_note(v) is None, str((v["status"], v["report_only_files"])))
+    note = m._cl_say_lint_report_only_note({"status": "clean", "report_only": ["x", "x"], "report_only_files": ["a.kt", "b.kts"]})
+    check("S5 同一條命令掛兩個副檔名只算一條", note and "1 條" in note and "2 支" in note and "在模組" not in note, str(note))
+    note = m._cl_say_lint_report_only_note({"status": "clean", "report_only": ["x"], "report_only_files": ["a"], "report_only_modules": [f"m{i}" for i in range(7)]})
+    check("S5 模組最多列 5 個、超過講總數", note and "m4" in note and "m5" not in note and "7 個" in note, str(note))
+    note = m._cl_say_lint_report_only_note({"status": "clean", "report_only": ["x"], "report_only_files": ["a"], "report_only_modules": ["mo\x1b[31md"]})
+    check("S5 模組名帶終端控制碼:印之前清掉", note and "\x1b" not in note and "在模組" in note, repr(note))
+    check("S5 只有命令沒有檔 → 不印", m._cl_say_lint_report_only_note({"status": "clean", "report_only": ["x"], "report_only_files": []}) is None)
+    print("  ✓ t_lint_new_report_only_files")
+
+
+def t_e2e_template_no_settings_parse():
+    """[多模組設定漏列模組要講 S6] 範本腳本不再自己讀 settings 檔找模組(推送前那道已經會擋,而且只點名改到的);
+    開跑前檢查的其他步驟照舊(鎖、基準圖、裝置那幾句還在)。"""
+    text = (Path(GRAPHCTL).parent / "templates" / "android-e2e-run.sh").read_text(encoding="utf-8")
+    check("S6 範本腳本不含 gradle_modules 與 settings.gradle", "gradle_modules" not in text and "settings.gradle" not in text)
+    check("S6 開跑前檢查的其他步驟照舊", all(w in text for w in ("def preflight", "lock_holder(serial)", "照 toolkit 的 README 裝好、錄好基準圖再跑")))
+    print("  ✓ t_e2e_template_no_settings_parse")
+
+
 def t_android_e2e_gate_reads_mainline_config():
     """S9:被推送的提交自己把驗收改弱(拿掉主線要求的 flow、關掉記憶體)時照主線版要求的塊核對整套紀錄並擋下、點名少了哪一塊;
     分支新加 flow 並跑過整套時認得那份紀錄。判準來源是計劃〈資料怎麼流〉第 4 步「主線版要求的塊」與 S9。"""
