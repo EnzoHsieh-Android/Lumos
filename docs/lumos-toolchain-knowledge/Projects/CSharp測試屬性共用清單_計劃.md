@@ -1,11 +1,11 @@
 ---
 type: project
-status: todo
+status: done
 created: 2026-12-06
 updated: 2026-12-06
 tags:
   - type/project
-  - status/todo
+  - status/done
   - scope/guards-gates
 lands_in:
   - Systems/test-profile-multiplatform
@@ -135,7 +135,7 @@ REVISIT:[when-file:configs/ast-grep/csharp-test-guard/sgconfig.yml][by:2027-01-3
 - **自訂屬性與自設正則。** MSTest 專案常見自訂屬性繼承 `TestMethodAttribute`(例 `[STATestMethod]`、msal-dotnet 的 `[RunOn(…)]`;MSTest 官方的 MSTEST0057 規則就是寫給這類自訂屬性的),存在性檢查不認;這類方法的名字在程式碼裡找得到,綁它們的會判偽證據(不是懸空,兩者都擋)。處理:出口是專案自設 `test.method_regex`,`attr_hint` 在偽證據訊息裡點出這個出口(只印在偽證據那支,r2 設計審 C3、RB3;`cmd_doctor` 與推送閘 `_run_bound_tests` 兩處都印,r3 設計審 I2;自設正則要用有界量詞才過得了 `_safe_user_regex`,範例寫法見範圍 2,R6);自設正則被採用時剝法退回 `c-style`,從字串取名的自設正則照升級前取得到名字(條款 S3)。
 - **效能。** `_lens_fallback` 對原文跑 `finditer`,時限檢查只在檔與檔之間,單支病態檔(上萬行屬性後面沒有方法、屬性沒收尾)打斷不了;正則寫成會回溯的形狀時,每次健檢與推送前都會卡住。處理:範圍 2 的有界量詞加分支互斥,條款 S4 對五種病態形狀用 CPU 時間量「輸入放大 4 倍時耗時少於 8 倍」,另量記憶體峰值不超過 64MB。上限有下限之後(範圍 2),單支大型資料表檔(數百 KB 的 `[TestCase]` 表)的耗時與檔大小 × 鏈上限成正比,是線性;量級依上限常數的天花板算(鏈 256 個屬性、本體 2000 字元、指令行 800 字元),天花板由 S4 讀常數斷言鎖住,實際秒數由實作量測後寫進 Verification;時限只在檔與檔之間這條照留。
 - **剝字串的長 `$`/`@` 串。** 選擇點那批的 `_cs_strip_spans` 遇到程式碼裡很長一串 `$` 或 `@` 是平方時間(r2 設計審 R3:席位量到 4 萬個約 3 秒);正常測試檔不會出現這種寫法。回頭條件見下一行。
-- REVISIT:[when-status:Projects/CSharp測試屬性共用清單_計劃=done|superseded][by:2027-03-31] 量 _cs_strip_spans 在長 $/@ 串的耗時,超過 1 秒就改成線性
+- 結案時(2026-12-14)量過 `_cs_strip_spans`:長 `$`/`@` 串六種形狀(不接引號、`$@` 交錯、接字元字面值、未收尾字串、三引號未收尾、多段短串)在 1 萬到 16 萬字之間都是線性,最慢 0.03 秒,遠低於 1 秒門檻,不用改;記號正則開頭的負向回看讓一串 `$`/`@` 只從第一個位置試。
 - REVISIT:2027-06-30 查接上的 C# 專案治理帳裡綁定測試閘判偽證據、事後證明是真測試(漏認)的筆數與放行紀錄,有就交人裁要不要回退或改正則
 
 ## 用詞與出處
