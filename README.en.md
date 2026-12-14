@@ -357,7 +357,7 @@ This currently supports Kotlin (Android) and C# (.NET, xUnit) projects, and it a
 - **One alternative per line**: other choice points on the same line are not checked if they were not picked this time. Across five batches of changes in the experiment project, about a quarter of the lines have two or more kinds of choice point; how much the unpicked kinds miss is being measured (2026-12).
 - **A failing test does not prove the right reason**: it only shows the swap is caught by a test, not that the failure is due to that requirement; judging "not a requirement" is entirely up to people.
 - **Pre-push only reads the records and does not rerun**: the records come from the developer's own runs. CI does not run this check, and nothing is checked when pushing with `--no-verify` or when ast-grep is not installed.
-- **Known problems in Kotlin multi-module projects** (found in 2026-12 trials, issues filed): each platform can have only one test command, so tests in other modules cannot run; with Gradle file watching on, a bad form that should have been caught was once judged as surviving.
+- **Known problems in Kotlin multi-module projects** (found in 2026-12 trials, issues filed): each platform can have only one test command, so tests in other modules cannot run. (Gradle file watching once caused a bad form that should have been caught to be judged as surviving; this is fixed: the tool turns file watching off when running kill checks and choice points, and if the test command forces watching on and it cannot be turned off, that batch is recorded as could-not-run instead of surviving.)
 
 </details>
 
