@@ -1,11 +1,11 @@
 ---
 type: project
-status: doing
+status: done
 created: 2026-12-05
 updated: 2026-12-06
 tags:
   - type/project
-  - status/doing
+  - status/done
   - scope/guards-gates
 lands_in:
   - Systems/kotlin規則包
