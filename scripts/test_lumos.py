@@ -71599,6 +71599,7 @@ def t_stack_question_triggers():
                        "kt-situation",   # 2026-11-06 Android 寫法情境題(Android寫法語意情境表態與盲判_計劃 範圍 2)
                        "cs-async", "cs-data", "cs-cache", "cs-linq", "cs-connection",
                        "cs-dedupe", "cs-compensate", "cs-comprerun", "cs-timeoutdone",   # 2026-12-13 Projects/CSharp流程證據門檻_計劃
+                       "cs-ledger", "cs-recon",   # 2026-12-14 Projects/CSharp對帳不變量範本_計劃
                        "vue-parallel", "vue-lcp", "vue-bundle", "vue-watch", "vue-reactive",
                        # 2026-10-15 React 補棧(Projects/前端框架從vue分出_計劃 d1)
                        "react-effect", "react-race", "react-render", "react-key", "react-strict", "react-bundle", "react-parallel",
@@ -72360,7 +72361,8 @@ def t_cs_flow_evidence_triggers():
     check("⓪四題都在 cs 題組、帶 shape_only 與 test_evidence_only,題目原文要求 test:<名>",
           F <= set(specs) and all(specs[q].get("shape_only") and specs[q].get("test_evidence_only") and "test:<名>" in specs[q]["q"] for q in F),
           str({q: (specs.get(q) or {}).get("test_evidence_only") for q in F}))
-    check("⓪其他 cs 題不帶 test_evidence_only", not any(s.get("test_evidence_only") for q, s in specs.items() if q not in F), "")
+    check("⓪其他 cs 題不帶 test_evidence_only(對帳兩題另由 t_cs_ledger_recon_triggers 管)",
+          not any(s.get("test_evidence_only") for q, s in specs.items() if q not in F and q not in _CS_LEDGER_RECON_QIDS), "")
     for ln in ("public class OrderConsumer : IConsumer<OrderPlaced>", "processor.ProcessMessageAsync += Handle;",
                "channel.BasicConsume(queue, false, consumer);", 'public async Task Run([ServiceBusTrigger("q")] string m)'):
         g = lit([ln])
@@ -72511,6 +72513,110 @@ def t_cs_flow_evidence_test_only_check():
         _disp_ledger_rewrite(d, "feat/disp", lambda dd: dd["cs-compensate"].update(evidence="test:test_scope_cancel"))
         r, pr = chk()
         check("④tension 選 suggested 附存在的 test:<名> → 判過", r.returncode == 0 and not pr, str(pr)[:400])
+
+
+_CS_LEDGER_RECON_QIDS = ("cs-ledger", "cs-recon")
+# 照 Projects/CSharp對帳不變量範本_計劃 範圍 1 的觸發字清單逐字;每個字一行樣本(預期值表 S1)
+_CS_LEDGER_SAMPLES = {"Ledger": "public class GeneralLedger : ILedgerService", "JournalEntr": "var e = new JournalEntry(txId, acct, amt);",
+                      "AccountingEntr": "var a = new AccountingEntry(id);", "DoubleEntry": "services.AddDoubleEntryPosting();",
+                      "\\bDebit": "public decimal DebitAmount { get; init; }", "Reversal": "await svc.PostReversal(id);"}
+_CS_RECON_SAMPLES = {"Reconcil": "var d = Reconcile(ours, theirs);", "Settlement": "public class SettlementReport",
+                     "Discrepanc": "report.Discrepancies.Add(x);"}
+
+
+def t_cs_ledger_recon_triggers():
+    """[CSharp對帳不變量範本 S1]帳本寫法(六個觸發字各一例)只亮 cs-ledger、對帳寫法(三個各一例)只亮 cs-recon;餘額、IsDebit、退款呼叫兩題都不亮;
+    400 行一般寫法不因行數門檻亮;兩題帶 shape_only 與 test_evidence_only、題目原文要求 test:<名>;觸發字跟計劃清單逐字一致。
+    翻紅釘:拿掉任一觸發字 → ②那一列翻紅;拿掉 shape_only → ④翻紅;Debit 拿掉前邊界 → ③翻紅。"""
+    m = _load_lumos_inproc()
+    Q = set(_CS_LEDGER_RECON_QIDS)
+
+    def lit(lines, thr=300):
+        _a, mm = m._stack_applicability({"cs": lines}, thr)
+        return {r["id"] for r in mm.get("cs", []) if r["applicable"]} & Q
+    specs = {s["id"]: s for s in m._STACK_QUESTION_SPECS["cs"]}
+    check("⓪兩題在 cs 題組、帶 shape_only 與 test_evidence_only,題目原文要求 test:<名> 並指到範本 T4",
+          Q <= set(specs) and all(specs[q].get("shape_only") and specs[q].get("test_evidence_only") and "test:<名>" in specs[q]["q"]
+                                  and "〈T4〉" in specs[q]["q"] for q in Q), str({q: sorted(specs.get(q) or {}) for q in Q}))
+    check("①cs-ledger 觸發字跟計劃清單逐字一致", set((specs.get("cs-ledger") or {}).get("when") or ()) == set(_CS_LEDGER_SAMPLES),
+          str(set((specs.get("cs-ledger") or {}).get("when") or ()) ^ set(_CS_LEDGER_SAMPLES)))
+    check("①cs-recon 觸發字跟計劃清單逐字一致", set((specs.get("cs-recon") or {}).get("when") or ()) == set(_CS_RECON_SAMPLES),
+          str(set((specs.get("cs-recon") or {}).get("when") or ()) ^ set(_CS_RECON_SAMPLES)))
+    for pat, ln in _CS_LEDGER_SAMPLES.items():
+        g = lit([ln])
+        check(f"②帳本寫法只亮 cs-ledger({pat}):{ln}", g == {"cs-ledger"}, str(g))
+    for pat, ln in _CS_RECON_SAMPLES.items():
+        g = lit([ln])
+        check(f"②對帳寫法只亮 cs-recon({pat}):{ln}", g == {"cs-recon"}, str(g))
+    g = lit(["var balance = account.Balance;", "if (card.IsDebit) return;", "await payments.RefundAsync(id);"])
+    check("③餘額、IsDebit、退款呼叫兩題都不亮", not g, str(g))
+    g = lit(["var x = 1;"] * 400)
+    check("④400 行一般寫法兩題不因行數門檻亮", not g, str(g))
+
+
+def t_cs_ledger_recon_test_only_write():
+    """[CSharp對帳不變量範本 S2]寫側:兩題 satisfied 證據指程式行 → rc2、不寫入、講「這題要指到一支測試」;test: 證據照收。
+    翻紅釘:拿掉其中一題的 test_evidence_only → ①那題翻紅。"""
+    import json as _j
+    with tempfile.TemporaryDirectory() as d:
+        _disp_repo(d)
+        P = Path(d); f = P / "disp.json"
+
+        def w(doc):
+            f.write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+            return _disp_run(["code-loop", "dispositions", str(f), "--repo", d])
+        for q, ev in (("cs-ledger", "src/Ledger.cs:12"), ("cs-recon", "src/Recon.cs:3")):
+            r = w({q: {"status": "satisfied", "question": "x", "evidence": ev}})
+            check(f"①{q} satisfied 證據指程式行 → rc2、講這題要指到一支測試",
+                  r.returncode == 2 and f"{q}:這題要指到一支測試(test:<名>)" in r.stderr, f"rc={r.returncode} {r.stderr[-400:]}")
+        check("①擋下時一個都沒寫", not (P / "governance" / "code-loop").exists()
+              and '"dispositions"' not in ((P / "docs" / ".governance-log.jsonl").read_text(encoding="utf-8") if (P / "docs" / ".governance-log.jsonl").exists() else ""), "")
+        r = w({"cs-ledger": {"status": "satisfied", "question": "x", "evidence": "test:L04_同一筆重送幾次都等同送一次"}})
+        check("②cs-ledger 的 test: 證據照收", r.returncode == 0, r.stderr[-300:])
+
+
+def t_cs_ledger_recon_test_only_check():
+    """[CSharp對帳不變量範本 S5]讀側:治理帳上兩題的 satisfied 證據是存在的 path:line(繞過寫側直接寫帳)→ code-loop check 擋下、
+    講「這題要指到一支測試」;存在的 test:<名> → 判過。翻紅釘:拿掉 cs-recon 的 test_evidence_only → ③翻紅。"""
+    import json as _j, subprocess as _sp
+    with tempfile.TemporaryDirectory() as d:
+        _disp_repo(d, kt_body="val n = 1\n")
+        P = Path(d)
+        (P / "src").mkdir()
+        (P / "src" / "Ledger.cs").write_text("namespace P;\n\npublic class GeneralLedger : ILedgerService { }\n", encoding="utf-8")
+        (P / "src" / "Recon.cs").write_text("namespace P;\n\npublic class SettlementReport { }\n", encoding="utf-8")
+        g = lambda *a: _sp.run(["git", *a], cwd=d, capture_output=True, text=True)
+        g("add", "-A"); g("commit", "-qm", "cs ledger")
+        sha = g("rev-parse", "HEAD").stdout.strip()
+        tpl = _j.loads(_disp_run(["pitfalls", "--diff", "HEAD~1..HEAD", "--dispositions-template", "--repo", d]).stdout or "{}")
+        live = {k for k, v in tpl.items() if isinstance(v, dict) and not v.get("auto")}
+        check("⓪兩題在這個改動裡適用", set(_CS_LEDGER_RECON_QIDS) <= live, str(sorted(live)))
+        doc = {}
+        for k, v in tpl.items():
+            if k in live:
+                doc[k] = ({"status": "satisfied", "question": v.get("question") or "x", "evidence": "test:test_scope_cancel"} if k in _CS_LEDGER_RECON_QIDS
+                          else {"status": "na", "question": v.get("question") or "x", "reason": "這次只加帳本與對帳的類別宣告,沒有碰到這一題問的寫法"})
+            else:
+                doc[k] = v
+        f = P / "disp.json"; f.write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        r = _disp_run(["code-loop", "dispositions", str(f), "--repo", d])
+        check("⓪合法表態寫得進去", r.returncode == 0, r.stderr[-400:])
+
+        def chk():
+            r = _disp_run(["code-loop", "check", "--diff", "HEAD~1..HEAD", "--at-sha", sha, "--branch", "feat/disp", "--repo", d, "--json"])
+            v = _j.loads(r.stdout.strip().splitlines()[-1])
+            return r, (v.get("dispositions") or {}).get("problems") or []
+        r, pr = chk()
+        check("①兩題都附存在的 test:<名> → 判過", r.returncode == 0 and not pr, str(pr)[:400] + r.stderr[-200:])
+        _disp_ledger_rewrite(d, "feat/disp", lambda dd: dd["cs-ledger"].update(evidence="src/Ledger.cs:3"))
+        r, pr = chk()
+        check("②帳上 cs-ledger satisfied 證據是存在的 path:line → 擋下、講這題要指到一支測試",
+              r.returncode == 1 and any(p.startswith("cs-ledger") and "這題要指到一支測試" in p for p in pr), str(pr)[:400])
+        _disp_ledger_rewrite(d, "feat/disp", lambda dd: (dd["cs-ledger"].update(evidence="test:test_scope_cancel"),
+                                                          dd["cs-recon"].update(evidence="src/Recon.cs:3")))
+        r, pr = chk()
+        check("③帳上 cs-recon satisfied 證據是存在的 path:line → 擋下、cs-ledger 不再被點名",
+              r.returncode == 1 and any(p.startswith("cs-recon") and "這題要指到一支測試" in p for p in pr) and not any(p.startswith("cs-ledger") for p in pr), str(pr)[:400])
 
 
 _TENS_SEQ = "class {n} {{\n    fun run() {{\n        scope.launch {{\n            val a = repo.fetch()\n            val b = repo.other()\n        }}\n    }}\n}}\n"
@@ -121821,19 +121927,17 @@ def _arch_tpl_cs_fixture_install(m, d, sw):
     return {x.split("_", 1)[0] for x in _arch_tpl_cs_funs(test)}, n, None
 
 
-def _arch_tpl_cs_dotnet_test(d, extra=()):
-    """在臨時專案跑架構測試專案 → (rc, 過數或 None, 紅的規則編號集合, 完整輸出)。跑不起來(逾時、找不到 dotnet)回 (None, None, set(), 原因)。"""
-    import os
+def _arch_tpl_cs_dotnet_test(d, extra=(), proj=None, env_extra=None):
+    """在臨時專案跑 C# 測試專案 → (rc, 過數或 None, 紅的編號集合, 完整輸出)。跑不起來(逾時、找不到 dotnet)回 (None, None, set(), 原因)。
+    proj 預設是架構範本的測試專案檔;env_extra 加進子程序環境(預設不加,架構那支的環境不變);紅的編號取測試名最後一段的 `_` 之前。"""
     import re
     import shutil
     exe = shutil.which("dotnet")
     if not exe:
         return None, None, set(), "找不到 dotnet"
-    env = dict(os.environ, MSBUILDDISABLENODEREUSE="1", DOTNET_CLI_USE_MSBUILD_SERVER="0", DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
-    for k in ("FORCE_COLOR", "CLICOLOR_FORCE"):
-        env.pop(k, None)
+    env = _cs_dotnet_env(env_extra)
     try:
-        r = subprocess.run([exe, "test", _ARCH_TPL_CS_T + "Shop.Architecture.Tests.csproj", "-p:UseSharedCompilation=false", "--nologo", *extra],
+        r = subprocess.run([exe, "test", proj or (_ARCH_TPL_CS_T + "Shop.Architecture.Tests.csproj"), "-p:UseSharedCompilation=false", "--nologo", *extra],
                            cwd=str(d), env=env, capture_output=True, text=True, timeout=600, check=False)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, None, set(), f"dotnet test 跑不完:{type(e).__name__}"
@@ -121841,6 +121945,295 @@ def _arch_tpl_cs_dotnet_test(d, extra=()):
     mm = re.search(r"Failed:\s*(\d+), Passed:\s*(\d+)", out)
     red = {x.split(".")[-1].split("_", 1)[0] for x in re.findall(r"^\s+Failed (\S+?)(?:\(.*\))? \[", out, re.MULTILINE)}
     return r.returncode, (int(mm.group(2)) if mm else None), red, out
+
+
+def _cs_dotnet_env(env_extra=None):
+    """跑 dotnet 子程序的環境:關掉建置伺服器與節點重用、遙測與標語,拿掉強制色彩,再加 env_extra。"""
+    import os
+    env = dict(os.environ, MSBUILDDISABLENODEREUSE="1", DOTNET_CLI_USE_MSBUILD_SERVER="0", DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
+    for k in ("FORCE_COLOR", "CLICOLOR_FORCE"):
+        env.pop(k, None)
+    env.update(env_extra or {})
+    return env
+
+
+_CS_RESTORE_HINT = "(還原失敗多半是離線或 NuGet 連不上,不一定是範本錯)"
+
+
+def _cs_restore_build(d, proj, env_extra=None):
+    """還原再建置一個 C# 測試專案 → ("成功"|"還原失敗"|"編譯失敗", 輸出)。找不到 dotnet 或逾時算那一步失敗;
+    還原失敗的每個出口都在輸出尾端帶提示(呼叫端只印尾端)(Projects/CSharp對帳不變量範本_計劃 範圍 3)。"""
+    st, out = _cs_restore_build_raw(d, proj, env_extra)
+    return st, (out + "\n" + _CS_RESTORE_HINT if st == "還原失敗" else out)
+
+
+def _cs_restore_build_raw(d, proj, env_extra=None):
+    import shutil
+    exe = shutil.which("dotnet")
+    if not exe:
+        return "還原失敗", "找不到 dotnet"
+    env = _cs_dotnet_env(env_extra)
+    for step, cmd in (("還原失敗", [exe, "restore", proj]), ("編譯失敗", [exe, "build", proj, "--no-restore", "-p:UseSharedCompilation=false", "--nologo"])):
+        try:
+            r = subprocess.run(cmd, cwd=str(d), env=env, capture_output=True, text=True, timeout=600, check=False)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return step, f"{cmd[1]} 跑不完:{type(e).__name__}"
+        if r.returncode != 0:
+            return step, r.stdout + "\n" + r.stderr
+    return "成功", ""
+
+
+_T4_REL = Path("skills") / "csharp-idioms" / "test-templates.md"
+# 夾具:正確的帳本與對帳器,RECON_BUG 換一種錯法;UnderTest 指到夾具、容差 0.05 讓容差那條路被走到(範圍 3)
+_T4_FIX_SAMPLE = """// 受測的正確實作(工具鏈夾具用);環境變數 RECON_BUG 埋錯
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Recon.Tests;
+
+public sealed class SampleLedger : ILedgerUnderTest
+{
+    static readonly string Bug = Environment.GetEnvironmentVariable("RECON_BUG") ?? "";
+    readonly List<Entry> _entries = new();
+    readonly HashSet<string> _seen = new();
+
+    public void Post(Tx tx)
+    {
+        if (Bug == "noop") return;
+        if (!_seen.Add(tx.Id) && Bug != "resend") return;
+        foreach (var leg in Bug == "dropleg" ? tx.Legs.Take(tx.Legs.Count - 1) : tx.Legs) _entries.Add(new Entry(tx.Id, leg.Account, leg.Amount));
+    }
+
+    public void Reverse(string txId, string reversalId)
+    {
+        if (!_seen.Add(reversalId)) return;
+        if (Bug == "edit")
+        {
+            for (int i = 0; i < _entries.Count; i++)
+                if (_entries[i].TxId == txId) _entries[i] = _entries[i] with { Amount = 0m };
+            return;
+        }
+        foreach (var e in _entries.Where(e => e.TxId == txId).ToList())
+            _entries.Add(new Entry(reversalId, e.Account, Bug == "halfrev" ? -e.Amount / 2 : -e.Amount));
+    }
+
+    public IReadOnlyList<Entry> Entries() => _entries.ToList();
+
+    public decimal Balance(string account) =>
+        _entries.Where(e => e.Account == account).Sum(e => Bug == "round" ? Math.Round(e.Amount) : e.Amount);
+}
+
+public sealed class SampleReconciler : IReconcilerUnderTest
+{
+    static readonly string Bug = Environment.GetEnvironmentVariable("RECON_BUG") ?? "";
+    int _runs;
+
+    public IReadOnlyList<(string Key, DiffKind Kind)> Reconcile(IReadOnlyList<Item> ours, IReadOnlyList<Item> theirs)
+    {
+        _runs++;
+        var res = new List<(string, DiffKind)>();
+        var t = theirs.ToDictionary(i => i.Key);
+        var o = ours.ToDictionary(i => i.Key);
+        var oursOnly = Bug == "swapside" ? DiffKind.TheirsOnly : DiffKind.OursOnly;
+        var theirsOnly = Bug == "swapside" ? DiffKind.OursOnly : DiffKind.TheirsOnly;
+        var amount = Bug == "swapkind" ? DiffKind.StatusMismatch : DiffKind.AmountMismatch;
+        var status = Bug == "swapkind" ? DiffKind.AmountMismatch : DiffKind.StatusMismatch;
+        foreach (var i in ours)
+        {
+            if (!t.TryGetValue(i.Key, out var x)) { res.Add((i.Key, oursOnly)); continue; }
+            var amountOff = Math.Abs(i.Amount - x.Amount) > (Bug == "notol" ? 0m : UnderTest.Tolerance);
+            if (amountOff) res.Add((i.Key, amount));
+            if (i.Status != x.Status && (Bug == "double" || !amountOff)) res.Add((i.Key, status));
+        }
+        foreach (var i in theirs)
+            if (!o.ContainsKey(i.Key) && Bug != "dropTheirs") res.Add((i.Key, theirsOnly));
+        if (Bug == "rerun" && _runs > 1 && res.Count > 0) res.RemoveAt(0);
+        return res;
+    }
+}
+"""
+_T4_FIX_UNDERTEST = """namespace Recon.Tests;
+
+// 夾具版的 UnderTest(範本②的位置):指到夾具帳本,容差設成非零以驗容差那條路
+public static class UnderTest
+{
+    public static ILedgerUnderTest NewLedger() => new SampleLedger();
+    public static IReconcilerUnderTest NewReconciler() => new SampleReconciler();
+    public static string ReversalId(string txId) => $"r-{txId}";
+    public static readonly decimal Tolerance = 0.05m;
+}
+"""
+_T4_FIX_CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+{pkg}
+</Project>
+"""
+# 預期值表 S4:正確版與十二種埋錯各自紅的性質
+_T4_EXPECT = {"": set(), "noop": {"L00"}, "dropleg": {"L00", "L01"}, "resend": {"L00", "L04", "L05"}, "edit": {"L00", "L03"},
+              "halfrev": {"L05"}, "round": {"L02"}, "double": {"R01"}, "dropTheirs": {"R01"}, "rerun": {"R02"},
+              "swapkind": {"R01"}, "swapside": {"R01"}, "notol": {"R01"}}
+_T4_PROPS = ("L00_送出的每筆交易都照原樣進帳", "L01_每筆交易借貸加總為零", "L02_餘額等於分錄加總", "L03_已寫的分錄不被改",
+             "L04_同一筆重送幾次都等同送一次", "L05_沖正後淨額為零", "R01_每筆差異只落在一類", "R02_同一份輸入重跑結果不變")
+
+
+def _t4_section(tpl):
+    """範本檔 → T4 那一節的內文(到下一個同級標題或檔尾,圍欄裡的行不當標題);沒有回 None。"""
+    return _cssec_md_section(tpl, "## T4 帳本與對帳的性質測試")
+
+
+def _t4_shape_problems(sec):
+    """T4 一節的形狀問題清單(範圍 4、條款 S3);空清單=合格。"""
+    if sec is None:
+        return ["沒有 ## T4 帳本與對帳的性質測試 這一節"]
+    m = _ktpack()
+    out = []
+    xml, cs = _kt_fence_blocks(m, sec, "xml"), _kt_fence_blocks(m, sec, "csharp")
+    opens = sum(1 for i, ln in enumerate(sec.splitlines()) if ln.startswith("```") and ln.strip() != "```")
+    if len(xml) != 1 or len(cs) != 2 or opens != 3:
+        return out + [f"圍欄要恰好三個(xml 一個、csharp 兩個),實際 xml {len(xml)}、csharp {len(cs)}、共 {opens}"]
+    ut, props = cs
+    prose = re.sub(r"```.*?```", "", sec, flags=re.S)
+    for n in _T4_PROPS:
+        if n not in prose or n not in props:
+            out.append(f"性質 {n} 沒有同時出現在說明與程式碼")
+    l04 = [ln for ln in prose.splitlines() if "L04_" in ln]
+    if not any("L01 抓不到重送" in ln for ln in l04):
+        out.append("L04 的說明沒寫明 L01 抓不到重送")
+    a, b = sec.find("### 對帳十題"), sec.find("### 八條性質")
+    ten = re.findall(r"^(\d+)\. ", sec[a:b], re.M) if a >= 0 and b > a else []
+    if ten != [str(i) for i in range(1, 11)]:
+        out.append(f"對帳十題不齊:{ten}")
+    for bad in ("Assert.True", "Assert.False", "Assert.All"):
+        if bad in ut or bad in props:
+            out.append(f"程式碼用了 {bad}")
+    for u in ("using System;", "using System.Collections.Generic;", "using System.Linq;", "using CsCheck;", "using Xunit;"):
+        if u not in props:
+            out.append(f"第三段缺 {u}")
+    first = next((ln for ln in props.splitlines() if ln.strip() and not ln.lstrip().startswith("//")), "")
+    if first.strip() != "#nullable enable":
+        out.append("第三段開頭不是 #nullable enable")
+    ns, nt = props.count(".Sample("), props.count("threads: 1)")
+    if ns != 8 or nt != 8:
+        out.append(f"八個 Sample 呼叫都要帶 threads: 1,實際 Sample {ns}、threads: 1 共 {nt}")
+    if 'Include="CsCheck" Version="4.9.1"' not in xml[0]:
+        out.append("CsCheck 版本不是 4.9.1")
+    for k in ("ReversalId", "Tolerance", "// public sealed class MyLedgerAdapter"):
+        if k not in ut:
+            out.append(f"第二段缺 {k}")
+    return out
+
+
+def t_csharp_t4_recon_shape():
+    """[CSharp對帳不變量範本 S3]範本檔 T4 一節:三個圍欄、八條性質名在說明與程式碼都出現、L04 說明寫明 L01 抓不到重送、對帳十題、
+    不用 Assert.True/False/All、五個 using 與 #nullable enable、八處 threads: 1、CsCheck 4.9.1、第二段有 ReversalId、Tolerance 與轉接範例註解。
+    翻紅釘:每一項各改壞一次都要點名(★改壞★ 那幾行)。"""
+    print("t_csharp_t4_recon_shape")
+    tpl = (_cspack_repo() / _T4_REL).read_text(encoding="utf-8")
+    sec = _t4_section(tpl)
+    got = _t4_shape_problems(sec)
+    check("S3 真範本檔的 T4 沒有形狀問題", got == [], str(got)[:600])
+    if sec is None:
+        return
+    bad = {
+        "多一個圍欄": (sec + "\n```csharp\nvar x = 1;\n```\n", "圍欄要恰好三個"),
+        "拿掉 L04 性質": (sec.replace("L04_同一筆重送幾次都等同送一次", "L04X"), "性質 L04_"),
+        "拿掉 L01 抓不到重送那句": (sec.replace("L01 抓不到重送", "L01 管不到"), "L01 抓不到重送"),
+        "十題少一題": (sec.replace("\n10. 稽核軌跡", "\n稽核軌跡"), "對帳十題不齊"),
+        "用 Assert.True": (sec.replace("Assert.Equal(0m, g.Sum(e => e.Amount));", "Assert.True(g.Sum(e => e.Amount) == 0m);", 1), "Assert.True"),
+        "少一個 using": (sec.replace("using System.Linq;\n", "", 1), "using System.Linq;"),
+        "拿掉 #nullable enable": (sec.replace("#nullable enable\n", "", 1), "#nullable enable"),
+        "一處拿掉 threads: 1": (sec.replace(", threads: 1)", ")", 1), "threads: 1"),
+        "CsCheck 換版本": (sec.replace('Version="4.9.1"', 'Version="5.0.2"'), "4.9.1"),
+        "第二段拿掉容差": (sec.replace("public static readonly decimal Tolerance = 0m;", ""), "Tolerance"),
+        "第二段拿掉 ReversalId": (sec.replace("ReversalId", "OtherId"), "ReversalId"),
+        "第二段拿掉轉接範例註解": (sec.replace("// public sealed class MyLedgerAdapter", "// public sealed class X"), "MyLedgerAdapter"),
+        "用 Assert.False": (sec.replace("Assert.Equal(0m, g.Sum(e => e.Amount));", "Assert.False(g.Sum(e => e.Amount) != 0m);", 1), "Assert.False"),
+        "用 Assert.All": (sec.replace("Assert.Equal(0m, g.Sum(e => e.Amount));", "Assert.All(g, e => Assert.Equal(0m, e.Amount));", 1), "Assert.All"),
+        "多一個 Sample 呼叫": (sec.replace("#nullable enable\n", "#nullable enable\n// x.Sample(\n", 1), "Sample 9"),
+    }
+    for name, (s2, want) in bad.items():
+        check(f"★改壞★ {name} → 點名", s2 != sec, "改壞沒套上")
+        g = _t4_shape_problems(s2)
+        check(f"★改壞★ {name} → 點名", any(want in p for p in g), str(g)[:300])
+    # 代碼審 r1 架構席:程式碼框裡以 ## 開頭的行不是標題,切節不能在那裡截斷
+    tpl2 = tpl.replace("#nullable enable\n", "#nullable enable\n## 圍欄裡的井號行\n", 1)
+    check("S3 框內 ## 行不截斷 T4 一節", tpl2 != tpl and _t4_shape_problems(_t4_section(tpl2)) == [],
+          str(_t4_shape_problems(_t4_section(tpl2)))[:300])
+
+
+def t_cs_restore_build_hint():
+    """[CSharp對帳不變量範本 範圍 3]還原那步失敗(含找不到 dotnet)時,輸出尾端要帶「多半是離線或 NuGet 連不上」的提示——呼叫端只印尾端 800 字;
+    編譯失敗不帶。用假的 dotnet 指令模擬,還原失敗那份吐 3000 字長輸出。
+    翻紅:拿掉還原失敗的提示 → restore 那條紅;提示改成不分步驟都加 → build 那條紅;提示放回開頭 → 長輸出尾端那條紅;找不到 dotnet 不帶提示 → 最後一條紅。"""
+    import os
+    import stat
+    print("t_cs_restore_build_hint")
+    with tempfile.TemporaryDirectory() as d:
+        b = Path(d) / "bin"
+        b.mkdir()
+        for fail_on, want_st, want_hint in (("restore", "還原失敗", True), ("build", "編譯失敗", False)):
+            exe = b / "dotnet"
+            exe.write_text(f'#!/bin/sh\n[ "$1" = "{fail_on}" ] && {{ printf "%03000d\\n" 0; exit 1; }}\nexit 0\n', encoding="utf-8")
+            exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+            st, out = _with_env({"PATH": str(b) + os.pathsep + os.environ.get("PATH", "")}, lambda: _cs_restore_build(d, "x.csproj"))
+            check(f"{fail_on} 失敗 → {want_st}", st == want_st, st)
+            check(f"{fail_on} 失敗 → 長輸出尾端 800 字{'帶' if want_hint else '不帶'} NuGet 提示", ("NuGet 連不上" in out[-800:]) == want_hint, out[-200:])
+        empty = Path(d) / "empty"
+        empty.mkdir()
+        st, out = _with_env({"PATH": str(empty)}, lambda: _cs_restore_build(d, "x.csproj"))
+        check("找不到 dotnet → 還原失敗並帶提示", st == "還原失敗" and "NuGet 連不上" in out[-800:], f"{st} {out[-200:]}")
+
+
+def t_csharp_t4_recon_dotnet():
+    """[CSharp對帳不變量範本 S4]把 T4 第一、第三圍欄原樣接上夾具(ImplicitUsings 與 Nullable 關閉、警告當錯誤)建置並跑:正確版八條全過,
+    十二種埋錯各自紅的性質恰好是預期值表那一列;還原、編譯失敗或跑不起來算紅。只在設了 LUMOS_RECON_DOTNET=1 才實跑(要 PATH 上是 .NET 9、
+    第一次要能連 NuGet;實跑約一到兩分鐘,另設 LUMOS_TEST_TIMEOUT=0)。沒設時只跑抽取那一半並印一行略過說明。
+    翻紅釘:把 T4 的 L04 整條拿掉 → resend 那列少紅 L04;R01 改回只數條數 → swapkind、swapside 兩列不紅。"""
+    import os
+    print("t_csharp_t4_recon_dotnet")
+    tpl = (_cspack_repo() / _T4_REL).read_text(encoding="utf-8")
+    sec = _t4_section(tpl) or ""
+    m = _ktpack()
+    xml, cs = _kt_fence_blocks(m, sec, "xml"), _kt_fence_blocks(m, sec, "csharp")
+    check("S4 前置:抽得到第一圍欄(套件)與第三圍欄(性質)", len(xml) == 1 and len(cs) == 2 and "CsCheck" in xml[0]
+          and "class LedgerProperties" in cs[1] and "class ReconcileProperties" in cs[1], f"xml {len(xml)} csharp {len(cs)}")
+    if len(xml) != 1 or len(cs) != 2:
+        return
+    if os.environ.get("LUMOS_RECON_DOTNET") != "1":
+        print("  (略過 dotnet 實跑:沒設 LUMOS_RECON_DOTNET=1;要實跑請讓 PATH 上是 .NET 9 並設 LUMOS_TEST_TIMEOUT=0)")
+        return
+    with tempfile.TemporaryDirectory() as d:
+        P = Path(d) / "Recon.Tests"
+        P.mkdir()
+        (P / "Recon.Tests.csproj").write_text(_T4_FIX_CSPROJ.replace("{pkg}", xml[0]), encoding="utf-8")
+        (P / "ReconProperties.cs").write_text(cs[1] + "\n", encoding="utf-8")
+        (P / "UnderTest.cs").write_text(_T4_FIX_UNDERTEST, encoding="utf-8")
+        (P / "Sample.cs").write_text(_T4_FIX_SAMPLE, encoding="utf-8")
+        proj = "Recon.Tests/Recon.Tests.csproj"
+        st, out = _cs_restore_build(d, proj, {"DOTNET_CLI_UI_LANGUAGE": "en"})
+        check(f"S4 還原與建置成功(實際:{st})", st == "成功", out[-800:])
+        if st != "成功":
+            return
+        for bug, want in _T4_EXPECT.items():
+            rc, passed, red, out = _arch_tpl_cs_dotnet_test(d, extra=("--no-build",), proj=proj,
+                                                            env_extra={"DOTNET_CLI_UI_LANGUAGE": "en", "RECON_BUG": bug})
+            name = bug or "正確版"
+            if passed is None and not red:
+                check(f"S4 {name} 跑不起來(過數是空的、沒抓到紅的名稱)", False, out[-600:])
+                continue
+            check(f"S4 {name} 紅的性質恰好是 {sorted(want) or '無'}", red == want and (passed == 8 - len(want)), f"紅 {sorted(red)} 過 {passed}")
 
 
 def t_arch_template_csharp_fixture_scenarios():
