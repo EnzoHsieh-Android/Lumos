@@ -28,6 +28,12 @@ EXCLUDED = {'.git', '.venv', 'venv', 'node_modules', '__pycache__', 'build', 'di
 # 所以只在同一層有專案檔時略過——別的語言的 tests/bin/ 照掃(C# 實驗小修第二批 24;代碼審 r2)
 DOTNET_OUTPUT_DIRS = {'bin', 'obj'}
 DOTNET_PROJECT_EXTS = ('.csproj', '.fsproj', '.vbproj')
+# 目錄模式怎麼認測試檔(Issues/測試品質掃描對CSharp目錄回沒有測試):Python 照 pytest 預設的收集規則認檔名(test_*.py、*_test.py),
+# 只看目錄裡的相對路徑——給 tests/ 時旁邊的 helpers.py 不算;其他語言的測試框架靠註記或測試專案認測試(xUnit/NUnit 的測試專案慣例叫 *.Tests、
+# *Tests,裡面的檔名不一定含 test),所以另把給的目錄自己的名字算進去。不用完整絕對路徑:上層資料夾名含 test 字樣(latest、contest)會把整棵都算進來
+NAME_ONLY_SUFFIXES = ('.py',)
+NO_CANDIDATES = ('這個目錄底下沒有檔名或路徑含 test 的已知語言檔(Python 只看檔名與目錄裡的相對路徑;其他語言另算給的目錄自己的名字,例如 OrderTests/)'
+                 '——要掃就直接給測試檔,或給名字含 test 的測試目錄')
 LIMIT = 10 * 1024 * 1024
 
 
@@ -216,13 +222,15 @@ def discover(paths, report):
         elif path.is_dir():
             def error(exc):
                 report['inputs'].append({'path': str(exc.filename), 'status': 'error', 'reason': str(exc)})
+            own = path.resolve().name     # 給的目錄自己的名字(給 . 也取得到;見 NAME_ONLY_SUFFIXES 上面的說明)
             for directory, dirs, names in os.walk(path, followlinks=False, onerror=error):
                 dotnet = any(n.endswith(DOTNET_PROJECT_EXTS) for n in names)
                 dirs[:] = sorted(d for d in dirs if d not in EXCLUDED and not (dotnet and d in DOTNET_OUTPUT_DIRS)
                                  and not (Path(directory)/d).is_symlink())
                 for name in sorted(names):
                     p = Path(directory) / name
-                    if p.suffix in LANGUAGES and 'test' in str(p.relative_to(path)).lower():
+                    rel = str(p.relative_to(path))
+                    if p.suffix in LANGUAGES and 'test' in (rel if p.suffix in NAME_ONLY_SUFFIXES else own + '/' + rel).lower():
                         if p.is_symlink():
                             report['inputs'].append({'path': str(p), 'status': 'error', 'reason': 'symlink not scanned'})
                         else:
@@ -297,7 +305,7 @@ def main(argv=None, *, args=None):
               'complete': True, 'verdict': 'not_assessed', 'inputs': [], 'implementations': [],
               'findings': [], 'limitations': ['Python assert／unittest self.assert*／明示 check helper；局部直線代入，非跨函式資料流。',
                   '不能證明業務判準、情境成立或測試抓錯能力；非 Python 適配器只含選配來源自比規則。',
-                  '目錄模式只選路徑含 test 的已知語言檔，排除 ' + ', '.join(sorted(EXCLUDED)) + '；同一層有 .NET 專案檔時另排除 bin、obj']}
+                  '目錄模式只選路徑含 test 的已知語言檔(Python 看目錄裡的相對路徑;其他語言另算給的目錄自己的名字)，排除 ' + ', '.join(sorted(EXCLUDED)) + '；同一層有 .NET 專案檔時另排除 bin、obj']}
     report['tool']['adapter_source_sha256'] = hashlib.sha256(Path(__file__).with_name('test_quality_semgrep.py').read_bytes()).hexdigest()
     report['assertion_helpers'] = args.check_helper
     models = load_models(args.implementation, report)
@@ -318,7 +326,7 @@ def main(argv=None, *, args=None):
             continue
         inspect_python_file(path, entry, report, models, args.check_helper)
     if not report['inputs']:
-        report['inputs'].append({'path': ', '.join(str(p) for p in args.paths), 'status': 'no_tests', 'reason': 'no test candidates discovered'})
+        report['inputs'].append({'path': ', '.join(str(p) for p in args.paths), 'status': 'no_tests', 'reason': NO_CANDIDATES})
     report['complete'] = bool(report['inputs']) and all(i['status'] == 'scanned' for i in report['inputs']) and all(i['status'] == 'parsed' for i in report['implementations'])
     report['summary'] = {'files_scanned': sum(i['status'] == 'scanned' for i in report['inputs']),
                          'tests_seen': sum(i.get('tests_seen', 0) for i in report['inputs']),

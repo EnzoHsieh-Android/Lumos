@@ -1,6 +1,6 @@
 ---
 type: issue
-status: open
+status: done
 created: 2026-12-09
 updated: 2026-12-09
 aliases: []
@@ -8,7 +8,7 @@ about_code:
   - scripts/lumos
 tags:
   - type/issue
-  - status/open
+  - status/done
   - scope/ux-docs-hygiene
 summary: |-
   FLAG:TECHNICAL
@@ -37,3 +37,9 @@ related:
 1. 沒宣告時印一行「沒宣告檢查工具」,附測試。
 2. 第二次不叫建骨架的函式,附測試(輸出裡同一個檔只提到一次)。
 3. 跑建置與測試時把子程序的暫存目錄指到工具自己的臨時資料夾,跑完整個刪;動手前先逐一看過每個呼叫端。
+
+## 修補(2026-12-15)
+
+1. **沒宣告時 lint-check 零輸出**:一般模式改印一行「沒宣告檢查工具(兩支宣告檔都沒有),這次沒有檢查任何東西」,結束碼照舊 0,`--json` 不變。測試 `t_lintcheck_undeclared_says_so` 守。
+2. **init 印兩次**:vendor 那步已經建過骨架時,init 第 4 步不再叫一次;來源不可用、vendor 沒跑到建骨架時照舊補建。新圖譜只印一次建好、`--force` 在既有圖譜上只印一次「已存在,跳過」。測試 `t_init_scaffold_reported_once` 守(家目錄指到臨時目錄跑)。
+3. **dotnet 留下的空暫存目錄**:先查官方文件確認 dotnet 在 Linux/macOS 取 `TMPDIR`(沒設用 /tmp),再逐一看過開程序的出口——測試與整專案命令共用的 `_kill_run`、檔案命令的 `_lint_run_and_parse`、`dotnet-sarif` 自己開的 `dotnet build`。三處都改成:命令字面叫到 dotnet 時,子程序的暫存目錄指到這一次自己開的資料夾、跑完(含逾時、中斷)整個刪;同時關掉常駐建置節點與編譯伺服器(不關的話每換一次暫存目錄就多掛一個常駐的編譯伺服器)。用 .NET 9 實跑 `dotnet test` 與兩版都建置失敗的新增告警閘,私人暫存區跑完是空的、沒有殘留的編譯伺服器。測試 `t_dotnet_child_tmpdir_cleaned` 守。天花板:包在自己腳本裡叫 dotnet 的命令認不到,照舊留在系統暫存區。

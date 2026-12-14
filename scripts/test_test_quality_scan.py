@@ -180,6 +180,50 @@ class ScanTests(unittest.TestCase):
         paths = sorted(Path(i['path']).name for i in out['inputs'])
         self.assertEqual(paths, ['test_a.py', 'test_cli.py', 'test_model.py'])
 
+    def test_dotnet_test_project_dir_name_counts(self):
+        """Issues/測試品質掃描對CSharp目錄回沒有測試:給一個叫 OrderTests 的 C# 測試目錄(xUnit/NUnit 慣例:測試專案目錄叫 *.Tests、*Tests,
+        裡面的檔名不一定含 test),裡面 2 支 .cs 要被列出來(標 unsupported、講要 Semgrep),不是回「沒有測試」;obj/ 照舊不掃。
+        給的目錄本身就叫 OrderTests、cd 進去給 . 也一樣。人工分類:這 2 支是測試檔,obj 裡那支是建置產物。"""
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / 'OrderTests'
+            for rel in ('OrderTests.csproj', 'PlaceOrder.cs', 'Cancel/CancelOrder.cs', 'obj/Debug/net9.0/OrderTests.AssemblyInfo.cs'):
+                (proj / rel).parent.mkdir(parents=True, exist_ok=True)
+                (proj / rel).write_text('// x\n', encoding='utf-8')
+            for args, cwd in (([str(proj)], None), (['.'], str(proj))):
+                with self.subTest(args=args):
+                    run = subprocess.run([sys.executable, str(TOOL), *args, '--json'], capture_output=True, text=True, timeout=60, cwd=cwd)
+                    out = json.loads(run.stdout)
+                    names = sorted(Path(i['path']).name for i in out['inputs'])
+                    self.assertEqual(names, ['CancelOrder.cs', 'PlaceOrder.cs'], run.stdout)
+                    self.assertEqual({i['status'] for i in out['inputs']}, {'unsupported'})
+
+    def test_python_dir_name_does_not_pull_in_helpers(self):
+        """Python 照 pytest 預設的收集規則(檔名 test_*.py、*_test.py)只認檔名與相對路徑:給 tests/ 目錄時旁邊的 helpers.py 不算測試檔
+        (把目錄名也算進去的話它會被列成 no_tests、整次變不完整)。人工分類:test_a.py 是測試、helpers.py 不是。"""
+        with tempfile.TemporaryDirectory() as td:
+            tests = Path(td) / 'tests'
+            tests.mkdir()
+            (tests / 'test_a.py').write_text('def test_x():\n    assert 1 == 2 - 1\n', encoding='utf-8')
+            (tests / 'helpers.py').write_text('def make():\n    return 1\n', encoding='utf-8')
+            run = subprocess.run([sys.executable, str(TOOL), str(tests), '--json'], capture_output=True, text=True, timeout=60)
+            out = json.loads(run.stdout)
+        self.assertEqual(sorted(Path(i['path']).name for i in out['inputs']), ['test_a.py'])
+        self.assertEqual(run.returncode, 0)
+
+    def test_no_candidates_message_says_what_was_looked_for(self):
+        """找不到時不能只說 no test candidates discovered:要講「這個目錄底下沒有檔名或路徑含 test 的檔」並指出怎麼辦(直接給測試檔)。
+        人工分類:Src/ 底下只有正式碼、沒有任何名字含 test 的檔。"""
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'Src'
+            src.mkdir()
+            (src / 'Order.cs').write_text('// x\n', encoding='utf-8')
+            run = subprocess.run([sys.executable, str(TOOL), str(src)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('no_tests', run.stdout)
+        self.assertIn('沒有檔名或路徑含 test', run.stdout)
+        self.assertIn('直接給測試檔', run.stdout)
+        self.assertNotIn('no test candidates discovered', run.stdout)
+
     def test_untrusted_module_is_not_executed(self):
         rc, out = self.scan('raise RuntimeError("DO NOT IMPORT")\ndef test_total():\n    assert total(3, 5) == 15\n')
         self.assertEqual(rc, 0)

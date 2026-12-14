@@ -1,6 +1,6 @@
 ---
 type: issue
-status: open
+status: done
 created: 2026-12-09
 updated: 2026-12-09
 aliases: []
@@ -8,7 +8,7 @@ about_code:
   - scripts/test_quality_scan.py
 tags:
   - type/issue
-  - status/open
+  - status/done
   - scope/evals
 summary: |-
   FLAG:TECHNICAL
@@ -41,3 +41,10 @@ C# 專案先不要用這支掃描;測試品質靠審查與選擇點那一層。
 ## 什麼條件算修好
 
 比對改用完整路徑;排除清單加 obj、bin;找不到時訊息寫明「這個目錄底下沒有檔名含 test 的檔」;對 C# 明講不支援。各有測試。要不要讓這支掃描支援 C# 是另一件事,不在這篇。
+
+## 修補(2026-12-15)
+
+- **目錄名算不算**:不改成比對完整絕對路徑(上層資料夾名含 test 字樣,例如 latest、contest,會把整棵都算進來)。改成非 Python 的檔另把「給的目錄自己的名字」算進去(給 `.` 也取得到):xUnit/NUnit 的測試專案慣例叫 `*.Tests`、`*Tests`,裡面的檔名不一定含 test。Python 照 pytest 預設的檔名規則,只看目錄裡的相對路徑——不然給 `tests/` 時旁邊的 helpers.py 會被列成沒有測試、整次變不完整。現在給 `OrderTests/` 會列出裡面的 .cs、標不支援並講要裝 Semgrep。
+- **找不到時的訊息**:改成「這個目錄底下沒有檔名或路徑含 test 的已知語言檔……要掃就直接給測試檔,或給名字含 test 的測試目錄」。
+- obj、bin 排除與 C# 講不支援是前一批(C# 實驗小修第二批)修好的,這次沒動。
+- 測試在 `scripts/test_test_quality_scan.py`(`test_dotnet_test_project_dir_name_counts`、`test_python_dir_name_does_not_pull_in_helpers`、`test_no_candidates_message_says_what_was_looked_for`),由 `t_test_quality_scan_cli` 跑。改了這支檔要同步更新工具裡的配套指紋(`_TEST_QUALITY_BUNDLE_DIGESTS`),否則測試品質指令會回「配套版本不一致」。

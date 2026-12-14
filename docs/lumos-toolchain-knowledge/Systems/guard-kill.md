@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-10
-updated: 2026-12-13
+updated: 2026-12-15
 self_audit: gpt-5.6-sol/2026-10-07
 about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
 responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯與感染觀測四處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
@@ -107,6 +107,7 @@ summary: |-
   PITFALL:外部語法樹工具對一支檔的輸出隨行數平方成長(長鏈式運算式、沒收尾的原始字串),兩萬行可吃到約 8GB [出處:2026-12-06 獨立找錯順帶挖到,主線就有] [根因:它把整支檔的全部命中先組在記憶體才寫出,每個命中帶一份節點原文] [修法:等它時監看子程序記憶體,超過約 1GB 收掉、那支檔照沒檢查到回報] [test:t_choice_scan_mem_cap]
   WHY:C# 平台在合併快篩因「指令形狀不支援」被略過時(只有這一種原因、只有 C# 平台),印出那行補一句「合併快篩只認 Gradle 單元測試任務,C# 一律逐支跑,改 run_cmd 也不會合併」;原因字串照固定清單記帳,補充只接在印出那行 [出處:C# 實驗 findings 第 21 項,2026-12-11] [因:實驗的 AI 看到「指令形狀不支援」以為改 run_cmd 就能合併,白試好幾輪] [test:t_csharp_lab_fixes2_merge_msg]
   WHY:殺傷力驗證的每一次測試程序(逐支、選擇點、合併快篩、合批編譯、覆蓋分析、感染觀測)都在 JAVA_OPTS 與 GRADLE_OPTS 後面接 -Dorg.gradle.vfs.watch=false 關 Gradle 檔案監看,不分平台;測試指令自己寫了蓋得過它的東西(整詞 --watch-fs、值不是 false 的監看屬性、同時寫到兩個環境變數)時整組配方記 error、不判存活 [出處:[[Projects/殺傷力驗證Gradle沿用舊編譯_計劃]]] [因:監看開著時純 Kotlin 模組的壞法被判存活,關掉就判殺掉(根因未查,使用者裁先修);這個屬性只有 Gradle 讀,其他工具不受影響,所以跟 C# 跑法那條否決的依平台名套用不同,不必判平台] [不選:讀 Gradle 輸出判編譯已是最新——輸出格式隨版本變、設計審第一輪拿掉;在測試指令裡插 --no-watch-fs——要拆包裝腳本與多段指令] [test:t_kill_run_disables_gradle_watch] [test:t_kill_nowatch_only_kill_sites] [test:t_kill_nowatch_problem_is_error]
+  WHY:命令字面叫到 dotnet 時,_kill_run、_lint_run_and_parse 與 dotnet-sarif 自己開的建置都給子程序自己的 TMPDIR/TMP/TEMP、跑完整個刪,並設 MSBUILDDISABLENODEREUSE=1 與 UseSharedCompilation=false(使用者已設照他的) [出處:[[Issues/CSharp實跑查到的三個小毛病]];2026-12-15 .NET 9 實跑] [因:dotnet 在 Linux/macOS 取 TMPDIR 當暫存目錄,dotnet test 每跑一次在系統暫存區留 GUID 空目錄與 MSBuildTemp、NuGetScratch 沒人收;換了暫存目錄卻不關常駐程序,每次多掛一個帶著被刪目錄的編譯伺服器] [不選:所有命令一律換 TMPDIR(Gradle、Xcode 的常駐程序可能靠它找彼此)、事後掃系統暫存區刪空目錄(分不出是誰的)] [test:t_dotnet_child_tmpdir_cleaned]
 related:
   - "[[Projects/guard殺傷力驗證_計劃]]"
   - "[[Systems/check-t-sentinel]]"

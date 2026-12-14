@@ -1,6 +1,6 @@
 ---
 type: issue
-status: open
+status: done
 created: 2026-12-09
 updated: 2026-12-09
 aliases: []
@@ -8,7 +8,7 @@ about_code:
   - scripts/lumos
 tags:
   - type/issue
-  - status/open
+  - status/done
   - scope/guards-gates
 summary: |-
   FLAG:TECHNICAL
@@ -41,3 +41,10 @@ related:
 ## 什麼條件算修好
 
 新增告警閘的乾淨出口也印「沒比過」的提醒;推送被擋下的那條路也印;沒宣告檢查工具時補一行。各有一支測試:只改 C# 測試檔的範圍跑新增告警閘,輸出裡要有那句。
+
+## 修補(2026-12-15)
+
+- **新增告警閘本身**:`lint-new --diff` 狀態不是 off 時,照 `test-guard` 同一支判斷印「作弊比對只看 Kotlin/Java,沒比過它們」並列檔名(乾淨、沒宣告都印),結束碼不變。測試 `t_lint_new_says_cs_tests_not_compared` 守。
+- **推送被擋下那條路**:推送判定擋下時也算「這個分支改到、沒被看過的檔」,擋下訊息後接著印那行(推送前掛鉤擋下時整段原樣轉印)。
+- **沒宣告檢查工具**:放行小結補一行「提醒:新增告警閘:沒宣告檢查工具……這次沒有檢查告警」,穿得過推送前掛鉤的放行轉印。後兩項由測試 `t_code_loop_block_still_says_unseen` 守。
+- 作弊比對本身照舊只認 Kotlin 與 Java;C# 的竄改比對不在這張單。
