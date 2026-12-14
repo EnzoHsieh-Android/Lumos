@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-12
+updated: 2026-12-15
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/c7db662e286f
 tags:
@@ -59,6 +59,8 @@ summary: |-
   PITFALL:平行追加治理帳時,Linux 上帳裡多出空行(3 程序各 300 行多出 12 行空行);macOS 本機不會 [出處:2026-12-04 PR #253 CI 全套第 15–16 份 t_gate_event_concurrent_append 紅] [根因:帳尾補換行在鎖外先讀最後一個位元組,Linux 上別的程序一次寫一大行時檔長一頁頁長上去,讀到寫到一半的行就多補一個換行] [修法:_gate_event 改走 _ledger_write_once(heal=True),開檔讀寫、flock 獨佔鎖、同一個代號判帳尾再一次寫出,關檔放鎖;沒有 fcntl 的平台不拿鎖] [同族:其他鎖外判帳尾的寫入器(_append_governance_log、_codeloop_gov_log、_codeloop_gov_append、_drift_ledger_append)不在平行路徑上,沒改] [test:t_gate_event_heal_waits_for_writer]
   WHY:本機帳名單多登記秘密掃描的兩種——沒檢查(skipped)與乾淨或沒有要掃的(passed);命中、沒掃、略過、放寬延後照舊進版控帳 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 1、設計審 r2 整合席與架構對齊席] [因:沒裝工具的機器每推一個 ref 都會記一筆,進版控帳會一直弄髒追蹤中的檔;乾淨不記就分不出掃過與沒經過這道閘] [不選:全部進版控帳;乾淨不記] [test:t_secret_scan_ledger_routing] [test:t_gov_split_pairs_drift]
   WHY:本機帳名單多登記介面契約差異閘(contract-diff)的兩種——沒檢查(skipped)與乾淨或三種不比(passed,用 why 欄分 clean、on-mainline、no-base、nothing-to-compare);有破壞、沒比到、只提醒、略過、放寬延後照舊進版控帳 [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 1 與要人裁第 19 項] [因:照秘密掃描同一個理由——沒裝工具的機器每推一個 ref 都會記一筆,進版控帳會一直弄髒追蹤中的檔;閘開著時每次都記一筆,統計才分得出沒跑與跑了沒東西] [不選:全部進版控帳;只有沒有基準與新加的才記] [test:t_contract_diff_clean_passes] [test:t_contract_diff_tool_missing_unchecked] [test:t_gov_split_pairs_drift]
+  WHY:審查帳的依據判讀欄位 basis_items 最多 200 筆、每筆理由 200 字,並帶判法版本 basis_rev [出處:[[Projects/記帳依據判讀與誤報紀錄_計劃]] 設計審 r1 資源併發席] [因:帳只能追加,欄位沒上限會被一份大報告撐爆;判法改了舊筆改不回來,要靠版本在統計時分開] [test:t_basis_items_cap]
+  WHY:審查帳的誤報欄位 false_positives 最多 500 筆、每筆理由 200 字 [出處:[[Projects/記帳依據判讀與誤報紀錄_計劃]] 設計審 r1 資源併發席] [因:帳只能追加,一份列了上千個編號的誤報行不能把一筆帳撐爆] [test:t_false_positive_logged]
 decisions:
   - content: 可逆性走自己的平行函式 extract_reversibility,完全不碰 extract_contracts 管線
     id: d1
