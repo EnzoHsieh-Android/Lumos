@@ -9,7 +9,12 @@
 - 掛在工具呼叫後與工具呼叫失敗後(只看 Bash):指令失敗時叢集可能已經被改一半,所以失敗的也記。這一半只記,不輸出任何東西給模型。
 - 掛在收工(Stop):對收據、擋下或放行;擋下後請可信的 lumos 記一筆帳。
 - 預篩(字串裡要同時有 kubectl 或 helm 與部署子指令字樣)與「是不是消費專案」排在最前面,不相干的呼叫不留任何痕跡。
-- 只開兩種不連叢集的子程序:kubectl config view(讀本機設定)與 kubectl kustomize(本機組出設定)。
+- 讀指令那一半只開兩種不連叢集的子程序:kubectl config view(讀本機設定)與 kubectl kustomize(本機組出設定)。
+- 叢集保底(Projects/部署後驗收第三批_計劃):驗收清單頂層寫 "cluster_fallback": true 的專案,收工時(就算這個會談沒有待驗收)
+  平行讀清單列的目標(全部 repo 合計最多 6 個)上 Deployment 的名字、uid 與版本註記(kubectl get deployment,唯讀、最多 5 秒),
+  跟這個會談上一次收工讀到的(叢集基準)比;新出現或 uid、版本註記變了的補記成待驗收(via 是 cluster),要有驗過那一版的收據才放行。
+  沒開的專案收工照舊不連叢集;gate 是 off 的不讀。
+- 清單有列工作負載的目標:待驗收記到的清單外服務,各要一張指名它的收據(整區收據不涵蓋,舊版整區收據除外)。
 - 讀不出部署到哪裡、或寫法認不出來的,一律記成「未定」,不往寬鬆那邊猜。
 - 任何失敗都放行(結束碼 0);吞掉的逾時與失敗自己記一筆存活事件。
 
@@ -1006,6 +1011,150 @@ class _OutputTooBig(Exception):
     """子程序的輸出超過上限。"""
 
 
+# ── 子程序與寫待驗收:讀指令那邊與收工讀叢集共用(開、限量讀、收掉程序群組、接中斷訊號、附加寫入)──
+def _left_secs() -> float:
+    """還剩幾秒(可以是負的:用來判「時間用完」,所以不用有 1 秒下限的 _inner_budget)。"""
+    import time as _tm
+    return _outer_budget(_DEFAULT_BUDGET) * _BUDGET_RATIO - (_tm.monotonic() - (_BUDGET_START or _tm.monotonic()))
+
+
+# 開程序期間收到的結束訊號先記在這裡、開完當場補收(見 _spawn_kubectl);跟收工 lint 鉤子 _on_sigterm 同一套做法、同樣的鍵名
+_STATE = {"spawning": False, "pending": False}
+
+
+def _spawn_kubectl(args, cwd, env, into=None):
+    """開一支 kubectl;回 (程序或 None, 是不是找不到 kubectl)。標準輸入接空(要人輸入的憑證外掛直接報錯、不會停住)、錯誤輸出丟掉。
+    into:呼叫端收程序的清單,開出來當場放進去(還在「開程序中」的狀態裡),之後收到訊號時呼叫端收得到它。
+    ★開程序到登記之間收到的訊號先記下、開完當場補收★(代碼審 r1 資源席):那時呼叫端還沒拿到程序,處理器直接丟 SystemExit 會讓
+    kubectl 與它的子程序變孤兒;處理器在開程序期間只記下,這裡開完就收掉這支的群組再丟 SystemExit(0)。
+    不用 pthread_sigmask 擋訊號:被擋的遮罩會被子程序繼承(收工 lint 鉤子 2026-11-06 自測踩過)。
+    補收放在 finally:開程序丟的不是 OSError 時也照樣補收,記下的訊號不會被那個例外吞掉(代碼審 r2 資源席)。"""
+    proc, missing = None, False
+    _STATE["spawning"] = True
+    try:
+        try:
+            # 直接給名字、讓系統照清過的 PATH 找(不自己查路徑:這支鉤子受「解析函式以外不准查執行檔位置」那道守衛管)。
+            # 自成一個程序群組:逾時要連它叫起來的子程序(kustomize 抓遠端時的 git、憑證外掛)一起收掉。
+            proc = subprocess.Popen(["kubectl", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    stdin=subprocess.DEVNULL, cwd=cwd, env=env, start_new_session=True)
+            if into is not None:
+                into.append(proc)
+        except FileNotFoundError:
+            missing = True
+        except OSError:
+            pass
+    finally:
+        _STATE["spawning"] = False
+        if _STATE["pending"]:
+            if proc is not None:
+                _kill_group(proc)
+            raise SystemExit(0)
+    return proc, missing
+
+
+def _read_capped(proc, left):
+    """邊讀邊數 proc 的標準輸出,不整段收進記憶體:讀完回位元組,超過上限丟 _OutputTooBig,時間用完丟 TimeoutExpired。"""
+    import select
+    import time as _tm
+    end, parts, size, fd = _tm.monotonic() + left, [], 0, proc.stdout.fileno()
+    while True:
+        rest = end - _tm.monotonic()
+        if rest <= 0 or not select.select([fd], [], [], rest)[0]:
+            raise subprocess.TimeoutExpired("kubectl", left)
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > _OUT_MAX:
+            raise _OutputTooBig
+        parts.append(chunk)
+    proc.wait(timeout=max(0.1, end - _tm.monotonic()))
+    return b"".join(parts)
+
+
+def _signal_group(proc):
+    """對 proc 的整個程序群組送結束訊號(不等)。"""
+    import signal
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, AttributeError):                # 群組已經不在,或平台沒有 killpg:退回只殺直接子程序
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _kill_group(proc):
+    _signal_group(proc)
+    try:
+        proc.wait(timeout=2)
+    except Exception:
+        pass
+
+
+def _kill_groups(procs, grace):
+    """收掉好幾個群組:先對每個都送結束訊號、全部送完才等,等待合計 grace 秒(不是每支各等)。"""
+    import time as _tm
+    for p in procs:
+        _signal_group(p)
+    end = _tm.monotonic() + grace
+    for p in procs:
+        try:
+            p.wait(timeout=max(0.01, end - _tm.monotonic()))
+        except Exception:
+            pass
+
+
+def _close_stdout(procs):
+    """關掉這幾支程序的標準輸出管道(已關或關不了的略過)。"""
+    for p in procs:
+        try:
+            p.stdout.close()
+        except OSError:
+            pass
+
+
+def _exit_on_signals():
+    """接住 SIGTERM、SIGHUP、SIGINT 改成正常結束(外層逾時、關終端、Ctrl-C):kubectl 開在自己的程序群組,鉤子被砍時不會跟著死,
+    改成丟 SystemExit 才走得到呼叫端收掉群組的那段。平台沒有的那一種跳過,不連累其他。SIGKILL 接不到。
+    正在開 kubectl 時只記下、不丟(那支還沒交到呼叫端手上),由 _spawn_kubectl 開完補收。"""
+    import signal
+
+    def _bye(_sig, _frm):
+        if _STATE["spawning"]:
+            _STATE["pending"] = True
+            return
+        raise SystemExit(0)
+    for sig in [x for x in (getattr(signal, n, None) for n in ("SIGTERM", "SIGHUP", "SIGINT")) if x is not None]:
+        try:
+            signal.signal(sig, _bye)
+        except (ValueError, OSError):
+            pass
+
+
+def _line_of(rec) -> bytes:
+    """一筆待驗收序列化成一行(UTF-8,結尾換行)。"""
+    return (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8", "replace")
+
+
+def _append_pending(sh, d, sid, lines):
+    """把幾行附加寫進這個會談的待驗收檔(一行一次 write,留在原子範圍內;不跟著符號連結);全寫成功回 None,否則回說明。"""
+    if not sid or not sh._stop_dir_ok(d):
+        return "快取目錄不可信或會談編號不能當檔名,待驗收沒寫"
+    try:
+        fd = os.open(str(d / (sid + ".pending.jsonl")), os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError as e:
+        return "待驗收檔打不開:" + type(e).__name__
+    try:
+        for line in lines:
+            os.write(fd, line)
+    except OSError as e:
+        return "待驗收寫入失敗:" + type(e).__name__
+    finally:
+        os.close(fd)
+    return None
+
+
 class _Recorder:
     """一次 Bash 呼叫的判讀與寫入。每定好一筆就立刻寫,不等全部判完(中途被砍時前面的已經在檔裡)。"""
 
@@ -1022,11 +1171,12 @@ class _Recorder:
         self.dir = None
         self.scans = {}                              # (路徑, 要不要往下走) → 掃出來的物件清單或 None:同一支檔被很多段指到只讀一次
 
-    # ── 子程序(只有 kubectl config view 與 kubectl kustomize 兩種)──
+    # ── 子程序(只有 kubectl config view 與 kubectl kustomize 兩種;開、讀、收掉用模組層那幾支共用的)──
+    _read_capped = staticmethod(_read_capped)
+    _kill_group = staticmethod(_kill_group)
+
     def _left(self) -> float:
-        """還剩幾秒(可以是負的:用來判「時間用完」,所以不用有 1 秒下限的 _inner_budget)。"""
-        import time as _tm
-        return _outer_budget(_DEFAULT_BUDGET) * _BUDGET_RATIO - (_tm.monotonic() - (_BUDGET_START or _tm.monotonic()))
+        return _left_secs()
 
     def _kubectl(self, args, cwd, kc_env):
         left = self._left()
@@ -1038,73 +1188,31 @@ class _Recorder:
         env = dict(os.environ)
         if kc_env is not None:
             env["KUBECONFIG"] = kc_env
-        proc = self._spawn(args, cwd, env)
-        if proc is None:
-            return None
+        got = []                                     # 開出來當場登記在這裡:開完到進 try 之間收到訊號也收得到
         try:
+            proc = self._spawn(args, cwd, env, got)
+            if proc is None:
+                return None
             out = self._read_capped(proc, left)
         except (subprocess.TimeoutExpired, _OutputTooBig):
-            self._kill_group(proc)
+            self._kill_group(got[0])
             mark("timeout", "kubectl " + args[0] + " 逾時或輸出超過上限,這一段記成未定")
             return None
         except BaseException:
-            self._kill_group(proc)
+            for p in got:
+                self._kill_group(p)
             raise
         finally:
-            try:
-                proc.stdout.close()
-            except OSError:
-                pass
+            _close_stdout(got)
         if proc.returncode != 0:
             return None
         return out.decode("utf-8", "replace")
 
-    def _spawn(self, args, cwd, env):
-        try:
-            # 直接給名字、讓系統照清過的 PATH 找(不自己查路徑:這支鉤子受「解析函式以外不准查執行檔位置」那道守衛管)。
-            # 自成一個程序群組:逾時要連它叫起來的子程序(kustomize 抓遠端時的 git)一起收掉。
-            return subprocess.Popen(["kubectl", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                    stdin=subprocess.DEVNULL, cwd=cwd or self.cwd0, env=env, start_new_session=True)
-        except FileNotFoundError:
+    def _spawn(self, args, cwd, env, into=None):
+        proc, missing = _spawn_kubectl(args, cwd or self.cwd0, env, into)
+        if missing:
             self.kubectl = ""                        # 找不到 kubectl:之後不再試
-        except OSError:
-            pass
-        return None
-
-    @staticmethod
-    def _read_capped(proc, left):
-        """邊讀邊數 proc 的標準輸出,不整段收進記憶體:讀完回位元組,超過上限丟 _OutputTooBig,時間用完丟 TimeoutExpired。"""
-        import select
-        import time as _tm
-        end, parts, size, fd = _tm.monotonic() + left, [], 0, proc.stdout.fileno()
-        while True:
-            rest = end - _tm.monotonic()
-            if rest <= 0 or not select.select([fd], [], [], rest)[0]:
-                raise subprocess.TimeoutExpired("kubectl", left)
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            size += len(chunk)
-            if size > _OUT_MAX:
-                raise _OutputTooBig
-            parts.append(chunk)
-        proc.wait(timeout=max(0.1, end - _tm.monotonic()))
-        return b"".join(parts)
-
-    @staticmethod
-    def _kill_group(proc):
-        import signal
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (OSError, AttributeError):            # 群組已經不在,或平台沒有 killpg:退回只殺直接子程序
-            try:
-                proc.kill()
-            except OSError:
-                pass
-        try:
-            proc.wait(timeout=2)
-        except Exception:
-            pass
+        return proc
 
     def _view(self, ctx, kc_flag, kc_env, cwd):
         """讀本機 kubeconfig:回 (context 名, 預設 namespace) 或 None。不連叢集。"""
@@ -1301,27 +1409,15 @@ class _Recorder:
             return
         if self.dir is None:
             self.dir = self.sh._cache_dir_under_home("deploy-verify", "部署後驗收")
-        if not self.sid or not self.sh._stop_dir_ok(self.dir):
-            mark("error", "快取目錄不可信或會談編號不能當檔名,待驗收沒寫")
-            return
-        try:
-            fd = os.open(str(self.dir / (self.sid + ".pending.jsonl")),
-                         os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        except OSError as e:
-            mark("error", "待驗收檔打不開:" + type(e).__name__)
-            return
-        try:
-            os.write(fd, line)
-        except OSError as e:
-            mark("error", "待驗收寫入失敗:" + type(e).__name__)
-        finally:
-            os.close(fd)
+        err = _append_pending(self.sh, self.dir, self.sid, [line])
+        if err:
+            mark("error", err)
 
     @staticmethod
     def _fit(rec):
         """序列化成一行;太長就先截原始指令,再清工作負載名;還是太長回 None。"""
         while True:
-            line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8", "replace")
+            line = _line_of(rec)
             if len(line) <= _LINE_MAX:
                 return line
             if rec["command"]:
@@ -1425,6 +1521,24 @@ _RCPT_MAX = 400                     # 最多用這幾個 repo 最新的幾張收
 _RCPT_SCAN = 2000                   # 最多往回讀幾張(別的 repo 的也算在內)
 _READ_MAX = 2 * 1024 * 1024
 _RECORD_TIMEOUT = 5.0               # 擋下後記帳最多等幾秒
+# 叢集保底(Projects/部署後驗收第三批_計劃):清單頂層寫 "cluster_fallback": true 的專案,收工時讀清單列的目標上 Deployment 的版本、
+# 跟這個會談上一次收工讀到的(叢集基準)比,變了而沒有驗過那一版的收據就當一筆待驗收(叢集補記,via 是 cluster)
+_FB_KEY = "cluster_fallback"
+_FB_TARGETS = 6                     # 一次收工全部 repo 合計最多讀幾個目標
+_FB_DEPS = 500                      # 一個目標超過這麼多個 Deployment 就當讀不到
+_FB_READ = 5.0                      # 讀叢集最多幾秒
+_FB_RESERVE = 6.0                   # 讀完之後要留的秒數:收掉寬限 2 秒、擋下記帳與輸出
+_FB_GRACE = 2.0                     # 收掉還在跑的 kubectl 時,合計等幾秒
+_FB_BASE_MAX = 2 * 1024 * 1024      # 叢集基準檔上限(這次讀的 6 個目標 × 500 個 × (253+36+20) 字元約 1.1 MB;其餘是保留的舊目標,超過時丟最舊的)
+_FB_STALE = 7 * 86400               # 叢集基準裡某個目標的時刻超過這麼久就當第一次讀到(只寫不比)
+_FB_COMMAND = "(收工時比叢集版本發現)"
+# 三欄、tab 分隔、一個 Deployment 一行;註記鍵的點要反斜線跳脫,沒有註記時第三欄是空字串(2026-12-13 kubectl 1.36 離線實測)
+_FB_JSONPATH = (r'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}'
+                r'{.metadata.annotations.deployment\.kubernetes\.io/revision}{"\n"}{end}')
+_FB_UID = re.compile(r"^[0-9A-Fa-f-]{36}\Z")
+# 版本註記只收 1 到 20 個阿拉伯數字,其他(沒有、null、別的字)一律記空字串;主程式 _dv_norm_rev 同一條規則(鉤子不能匯入主程式)
+_FB_REV = re.compile(r"^[0-9]{1,20}\Z")
+_FB_FLAGS = []                      # 收工這段吞掉的狀況,累加成一筆存活事件的說明(mark 只留最後一次)
 _FOOTER = ('這次本來就是要停掉服務(刪除、縮到 0、卸載)的話,用放棄指令寫明:'
            'lumos deploy-verify --waive --pending <編號> --note "<理由>"'
            '(同一個目標很多筆時,--pending 可以給多次,或改帶 --context <叢集代號> --namespace <namespace> 一次放棄那個目標)')
@@ -1472,8 +1586,16 @@ def _read_pending(path):
         if isinstance(obj.get("waived"), list):
             waived |= {x for x in obj["waived"] if isinstance(x, str)}
         elif isinstance(obj.get("id"), str) and isinstance(obj.get("repo"), str) and _num(obj.get("ts")):
+            obj["revisions"] = _revs(obj.get("revisions"))      # 型別不對當成沒有:這筆不要求版本
             recs.append(obj)
     return [r for r in recs if r["id"] not in waived]
+
+
+def _revs(v):
+    """版本表:{名字: 版本字串};不是物件、或裡面有不是字串的,整個當成沒有(回 None)。"""
+    if isinstance(v, dict) and all(isinstance(k, str) and isinstance(x, str) for k, x in v.items()):
+        return v
+    return None
 
 
 def _read_receipts(d, repos):
@@ -1490,6 +1612,7 @@ def _read_receipts(d, repos):
             c["pending"] = [x for x in c["pending"] if isinstance(x, str)] if isinstance(c.get("pending"), list) else []
             wl = c.get("workloads")
             c["workloads"] = [x for x in wl if isinstance(x, str)] if isinstance(wl, list) else None
+            c["revisions"] = _revs(c.get("revisions"))          # None = 舊版收據(這批之前的 lumos 寫的):只看時刻
             out.append(c)
             if len(out) >= _RCPT_MAX:
                 break
@@ -1566,8 +1689,7 @@ def _problems(pendings, receipts, lists):
         since = max(r["ts"] for r in g["recs"])
         g["since"] = since
         if g["kind"] == "named":
-            need = {n for r in g["recs"] for n in (r.get("deployments") or []) if isinstance(n, str)}
-            st = _state(_latest(receipts, g["repo"], since, g["context"], g["namespace"], need=need, whole=_whole(g)))
+            st = _named_state(g, receipts, since, lists)
             g["stale"] = any(c["repo"] == g["repo"] and c.get("context") == g["context"] and c.get("namespace") == g["namespace"]
                              and c["start_ts"] < since for c in receipts)
             g["result"] = st
@@ -1584,6 +1706,76 @@ def _problems(pendings, receipts, lists):
             g["state"] = st
             out.append(g)
     return out
+
+
+def _declared(repo, context, namespace, lists):
+    """清單對這個目標列的工作負載名(沒有清單、沒列這個目標、或沒列工作負載是空集合)。"""
+    ent = _listed(repo, context, lists).get(namespace)
+    wls = ent.get("workloads") if isinstance(ent, dict) else None
+    return {w["deployment"] for w in wls if isinstance(w, dict) and isinstance(w.get("deployment"), str)} if isinstance(wls, list) else set()
+
+
+def _wanted(g):
+    """這一組每個名字要不要核版本:{名字: 要的版本或 None}。同一個名字有多筆時以 ts 最晚那筆決定:
+    最晚是叢集補記就要它記下的版本,最晚是讀指令記的就不要求版本。"""
+    want, at = {}, {}
+    for r in g["recs"]:
+        rv = r.get("revisions") if r.get("via") == "cluster" else None
+        for n in (r.get("deployments") or []):
+            if isinstance(n, str) and (n not in at or r["ts"] >= at[n]):
+                at[n] = r["ts"]
+                want[n] = rv.get(n) if isinstance(rv, dict) and isinstance(rv.get(n), str) else None
+    return want
+
+
+def _covers(c, name, declared) -> bool:
+    """這張收據的範圍涵不涵蓋這個名字(版本另外篩)。見 _pick 的說明。"""
+    whole, legacy = c["workloads"] is None, c["revisions"] is None
+    if name is None or name in declared:
+        return whole
+    if declared:
+        return legacy if whole else name in c["workloads"]
+    return whole or name in c["workloads"]
+
+
+def _pick(receipts, g, since, name, rev, declared):
+    """替一個要驗的名字挑收據,版本是篩選條件(不是挑完再檢查);回 (寫入最晚的一張符合的收據或 None, 時刻夠新但版本不對的那張或 None)。
+    name 是 None:這一組有讀不出部署了誰的待驗收,要整區收據。清單有列工作負載的目標上,清單內的名字要整區收據、清單外的名字要
+    workloads 含它的指名收據(舊版整區收據照第一批也算);其他目標照第一批:整區收據,或 workloads 含它的指名收據。"""
+    best = wrong = None
+    for c in receipts:
+        if c["repo"] != g["repo"] or c.get("context") != g["context"] or c.get("namespace") != g["namespace"] or c["start_ts"] < since:
+            continue
+        if not _covers(c, name, declared):
+            continue
+        if name is not None and rev is not None and c["revisions"] is not None and c["revisions"].get(name) != rev:
+            if wrong is None or c["written_ts"] > wrong["written_ts"]:
+                wrong = c
+            continue
+        if best is None or c["written_ts"] > best["written_ts"]:
+            best = c
+    return best, wrong
+
+
+def _named_state(g, receipts, since, lists):
+    """一組 {repo, 叢集代號, namespace}:每個要驗的名字各自挑收據;回整組狀態(None 是都對到)。順手記下擋下訊息要用的:
+    要不要整區驗收(need_whole)、哪些清單外名字要指名驗收(unlisted)、哪些名字只有驗了別的版本的收據(oldrev)。"""
+    declared = _declared(g["repo"], g["context"], g["namespace"], lists)
+    items = ([(None, None)] if _whole(g) else []) + list(_wanted(g).items())
+    states, g["need_whole"], g["unlisted"], g["oldrev"] = [], False, [], []
+    for name, rev in items:
+        best, wrong = _pick(receipts, g, since, name, rev, declared)
+        st = _state(best)
+        if not st:
+            continue
+        states.append(st)
+        if best is None and wrong is not None:
+            g["oldrev"].append((name, wrong["revisions"].get(name) or "沒記", rev))
+        if name is not None and declared and name not in declared:
+            g["unlisted"].append(name)
+        else:
+            g["need_whole"] = True
+    return None if not states else ("沒驗" if "沒驗" in states else "沒過")
 
 
 def _label(g):
@@ -1612,15 +1804,20 @@ def _whole(g) -> bool:
     return g["kind"] != "named" or any(not [n for n in (r.get("deployments") or []) if isinstance(n, str)] for r in g["recs"])
 
 
-def _verify_cmds(g, lists, namespace=None):
-    """這一組要跑的驗收指令(start 與 finish 兩行);值含不能照抄的字元回 None。"""
-    rec = g["recs"][-1]
+def _verify_cmds(g, lists, namespace=None, workloads=None):
+    """這一組要跑的驗收指令(start 與 finish 兩行);值含不能照抄的字元回 None。workloads:清單外的名字,照它們指名驗收。
+    kubeconfig 取這組 ts 最晚的一筆讀指令記的待驗收;只有叢集補記時不帶(那是鉤子自己的環境,不是部署時的)。"""
+    cmd_recs = [r for r in g["recs"] if r.get("via") != "cluster"]
+    rec = max(reversed(cmd_recs), key=lambda r: r["ts"]) if cmd_recs else {}
     ns = namespace or g["namespace"]
     words = ["--context", g["context"], "--namespace", ns, "--repo", g["repo"]]
     if rec.get("kubeconfig_flag"):
         words += ["--kubeconfig", rec["kubeconfig_flag"]]
     entry_ = _listed(g["repo"], g["context"], lists).get(ns)
-    if not (isinstance(entry_, dict) and entry_.get("workloads")) and not _whole(g):
+    if workloads:
+        for n in workloads:
+            words += ["--workload", "deployment/" + n]
+    elif not (isinstance(entry_, dict) and entry_.get("workloads")) and not _whole(g):
         names = list(dict.fromkeys(n for r in g["recs"] for n in (r.get("deployments") or []) if isinstance(n, str)))
         for n in (names if len(names) <= _WORKLOAD_MAX else ()):      # 太多個:不指名,驗整個 namespace(只帶前幾個的收據涵蓋不了全部)
             words += ["--workload", "deployment/" + n]
@@ -1653,17 +1850,48 @@ def _block_item(g, lists, safe):
         return lines
     what = "還沒驗收" if g["state"] == "沒驗" else "驗收沒過:修好重驗,或在回報裡明講沒過、照退版提示處理"
     lines = [f"  • {safe(g['context'])}/{safe(g['namespace'])}(編號 {ids}):{what}"]
-    if g["state"] == "沒驗" and g.get("stale"):
+    lines += _cluster_lines(g, lists, safe)
+    if g.get("oldrev"):
+        lines.append("    收據驗的是舊版本:" + ";".join(f"{safe(n)} 收據 {safe(a)}、叢集 {safe(b)}" for n, a, b in g["oldrev"][:5]))
+    elif g["state"] == "沒驗" and g.get("stale"):
         lines.append("    驗收之後又部署了,要重驗")
     if all(r.get("failed") for r in recs):
         lines.append("    指令本身失敗了:確定沒改到叢集就用放棄指令寫明")
     if any(r.get("with_start") for r in recs):
         lines.append("    部署跟 start 要分兩次呼叫(寫在同一次呼叫裡的 start 早於這筆待驗收,不算數)")
-    cmds = _verify_cmds(g, lists)
-    if cmds:
-        lines += ["    " + cmds[0], "    " + cmds[1] + "   ← 有宣告佇列或觀測項的目標才需要;隔觀察秒數、分兩次呼叫跑,不要用 && 串"]
-    else:
-        lines.append("    叢集代號、namespace 或路徑含不能照抄的字元,自己組驗收指令(lumos deploy-verify start --help)")
+    return lines + _cmd_lines(g, lists)
+
+
+def _cluster_lines(g, lists, safe):
+    """擋下訊息裡叢集補記那幾行:可能不是你部署的、逐筆放棄指令(最多 10 筆)。沒有叢集補記回空。"""
+    cluster = [r for r in g["recs"] if r.get("via") == "cluster"]
+    if not cluster:
+        return []
+    ent = _listed(g["repo"], g["context"], lists).get(g["namespace"])
+    prod = not (isinstance(ent, dict) and ent.get("production") is False)
+    lines = ["    這是收工時比叢集版本發現的,可能不是你部署的;不是就用下面的放棄指令寫明"
+             + ("(正式環境:放棄前先問人,理由寫人怎麼說)" if prod else "")]
+    lines += [f'    lumos deploy-verify --waive --pending {safe(r["id"])} --note "<理由>"' for r in cluster[:10]]
+    if len(cluster) > 10:
+        lines.append(f"    (另 {len(cluster) - 10} 筆叢集補記,放棄指令的 --pending 可以給多次)")
+    return lines
+
+
+def _cmd_lines(g, lists):
+    """擋下訊息裡的驗收指令:要整區收據時印整區的 start/finish;清單外名字每 _WORKLOAD_MAX 個一行指名的 start。"""
+    lines = []
+    unlisted = g.get("unlisted") or []
+    if g.get("need_whole", True) or not unlisted:
+        cmds = _verify_cmds(g, lists)
+        if cmds:
+            lines += ["    " + cmds[0], "    " + cmds[1] + "   ← 有宣告佇列或觀測項的目標才需要;隔觀察秒數、分兩次呼叫跑,不要用 && 串"]
+        else:
+            lines.append("    叢集代號、namespace 或路徑含不能照抄的字元,自己組驗收指令(lumos deploy-verify start --help)")
+    if unlisted:
+        lines.append("    清單沒列的服務要另一張指名它的收據(只驗就緒):")
+        for k in range(0, len(unlisted), _WORKLOAD_MAX):
+            cmds = _verify_cmds(g, lists, workloads=unlisted[k:k + _WORKLOAD_MAX])
+            lines.append("    " + (cmds[0] if cmds else "名稱含不能照抄的字元,自己組驗收指令(lumos deploy-verify start --help)"))
     return lines
 
 
@@ -1715,37 +1943,374 @@ def _emit(obj) -> bool:
         return False
 
 
-def _record_block(batch, count, pid, repo):
-    """擋下、輸出寫出去之後,請可信的 lumos 記一筆擋下事件;逾時或失敗自己記一筆,不影響擋下。"""
+def _flag(kind, note):
+    """收工這段吞掉的狀況累加成一筆存活事件的說明(mark 只留最後一次;有出錯就記 error,只有逾時記 timeout)。"""
+    _FB_FLAGS.append((kind, note))
+    mark("error" if any(k == "error" for k, _n in _FB_FLAGS) else "timeout", ";".join(n for _k, n in _FB_FLAGS))
+
+
+def _record_block(batch, count, pid, repo, via=0):
+    """擋下、輸出寫出去之後,請可信的 lumos 記一筆擋下事件;逾時或失敗自己記一筆,不影響擋下。
+    via:這一批含叢集補記的組數,大於 0 才帶 --via-cluster;記帳入口以結束碼 2 回(lumos 比鉤子舊、不認這個旗標)就不帶旗標再記一次。"""
     lumos = _trusted_lumos()
     if not lumos:
-        mark("error", "找不到可信的 lumos,擋下事件沒記帳")
+        _flag("error", "找不到可信的 lumos,擋下事件沒記帳")
         return
+    argv = [sys.executable, lumos, "deploy-verify", "--record-stop-block", batch, "--count", str(count), "--prompt", pid, "--repo", repo]
+    rc = _record_once(argv + (["--via-cluster", str(via)] if via else []), repo)
+    if rc == 2 and via:
+        _flag("error", "記帳入口不認 --via-cluster(lumos 比鉤子舊),不帶旗標重記一次")
+        rc = _record_once(argv, repo)
+    if rc not in (None, 0):
+        _flag("error", f"擋下事件記帳結束碼 {rc}")
+
+
+def _record_once(argv, repo):
+    """跑一次記帳;回結束碼,逾時或開不起來回 None(已記說明)。"""
     try:
-        r = subprocess.run([sys.executable, lumos, "deploy-verify", "--record-stop-block", batch, "--count", str(count),
-                            "--prompt", pid, "--repo", repo], capture_output=True, stdin=subprocess.DEVNULL,
-                           timeout=min(_RECORD_TIMEOUT, _inner_budget(default=_DEFAULT_BUDGET)), cwd=repo if os.path.isdir(repo) else None, check=False)
+        r = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=min(_RECORD_TIMEOUT, _inner_budget(default=_DEFAULT_BUDGET)),
+                           cwd=repo if os.path.isdir(repo) else None, check=False)
     except subprocess.TimeoutExpired:
-        mark("timeout", "擋下事件記帳逾時")
-        return
+        _flag("timeout", "擋下事件記帳逾時")
+        return None
     except OSError as e:
-        mark("error", "擋下事件記帳失敗:" + type(e).__name__)
-        return
-    if r.returncode != 0:
-        mark("error", f"擋下事件記帳結束碼 {r.returncode}")
+        _flag("error", "擋下事件記帳失敗:" + type(e).__name__)
+        return None
+    return r.returncode
+
+
+def _fallback_of(repo, lists):
+    """驗收清單頂層的叢集保底開關:恰好是 true 回 True;沒寫、false、讀不了清單回 False;寫了但不是布林回 None。"""
+    if repo not in lists:
+        lists[repo] = _load_json(os.path.join(repo, ".lumos", "deploy-checks.json"))
+    c = lists[repo]
+    if not isinstance(c, dict) or _FB_KEY not in c:
+        return False
+    return c[_FB_KEY] if isinstance(c[_FB_KEY], bool) else None
+
+
+def _fb_targets(repos, lists):
+    """要讀的目標 [(叢集代號, namespace, [repo…])…]:照 repo 順序、清單裡的檔案順序取,不合字元規則的濾掉;
+    同一個目標被幾個 repo 列都只讀一次、結果給每個 repo 用;合計最多 _FB_TARGETS 個。目標一律從清單現讀(不從叢集基準檔來)。"""
+    out, index = [], {}
+    for repo in repos:
+        c = lists.get(repo)
+        ctxs = c.get("contexts") if isinstance(c, dict) else None
+        for ctx, body in (ctxs.items() if isinstance(ctxs, dict) else ()):
+            nss = body.get("namespaces") if isinstance(body, dict) else None
+            if not isinstance(ctx, str) or not _CTX_NAME.match(ctx) or not isinstance(nss, dict):
+                continue
+            for ns in nss:
+                if not isinstance(ns, str) or not _K8S_NAME.match(ns):
+                    continue
+                if (ctx, ns) in index:
+                    if repo not in index[(ctx, ns)][2]:
+                        index[(ctx, ns)][2].append(repo)
+                elif len(out) < _FB_TARGETS:
+                    index[(ctx, ns)] = (ctx, ns, [repo])
+                    out.append(index[(ctx, ns)])
+    return out
+
+
+def _fb_rev(v) -> str:
+    return v if isinstance(v, str) and _FB_REV.match(v) else ""
+
+
+def _fb_parse(raw):
+    """讀叢集的輸出 → {名字: (uid, 版本註記)}。空的是 0 個;有任何一行不是剛好三欄、名字或 uid 不合,或超過 _FB_DEPS 個,回 None(整個目標讀不到)。"""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if text == "":
+        return {}
+    if not text.endswith("\n"):
+        return None
+    deps = {}
+    for ln in text[:-1].split("\n"):
+        f = ln.split("\t")
+        if len(f) != 3 or not _K8S_NAME.match(f[0]) or not _FB_UID.match(f[1]):
+            return None
+        deps[f[0]] = (f[1], _fb_rev(f[2]))
+        if len(deps) > _FB_DEPS:
+            return None
+    return deps
+
+
+def _fb_read_into(proc, end, box):
+    import time as _tm
+    try:
+        box["out"] = _read_capped(proc, end - _tm.monotonic())
+    except subprocess.TimeoutExpired:
+        box["timeout"] = True
+    except Exception:
+        pass
+
+
+def _fb_read(targets, window):
+    """全部目標同時讀(各一支 kubectl、各一條 daemon 執行緒限量讀),共用一個截止時刻;到時還沒結束的一起收掉。
+    回 ({(叢集代號, namespace): {名字: (uid, 版本)} 或 None(讀不到)}, 有沒有逾時)。"""
+    import threading
+    import time as _tm
+    end = _tm.monotonic() + window
+    env, jobs, live = dict(os.environ), [], []
+    try:
+        for ctx, ns, owners in targets:
+            proc, _missing = _spawn_kubectl(["--context", ctx, "-n", ns, "get", "deployment", "--request-timeout=3s", "-o", _FB_JSONPATH],
+                                            owners[0], env, live)        # 開出來當場登記進 live:中途收到訊號也收得到它
+            box = {}
+            if proc is not None:
+                box["t"] = threading.Thread(target=_fb_read_into, args=(proc, end, box), daemon=True)
+                box["t"].start()
+            jobs.append((ctx, ns, proc, box))
+        for _c, _n, _p, box in jobs:
+            if "t" in box:
+                box["t"].join(max(0.0, end - _tm.monotonic()) + 0.2)
+    except BaseException:
+        _kill_groups(live, _FB_GRACE)
+        raise
+    _kill_groups([p for p in live if p.poll() is None], _FB_GRACE)
+    got, timed = {}, False
+    for ctx, ns, proc, box in jobs:
+        if "t" in box:
+            box["t"].join(0.5)
+            if not box["t"].is_alive():
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+        timed = timed or bool(box.get("timeout"))
+        out = box.get("out")
+        got[(ctx, ns)] = _fb_parse(out) if out is not None and proc.returncode == 0 else None
+    return got, timed
+
+
+def _fb_load(path):
+    """叢集基準檔 → {repo: {"targets": {"叢集代號\\tnamespace": {"ts", "deps": {名字: [uid, 版本]}}}}};讀不了、不是 JSON、型別不對都當沒有。"""
+    data = _load_json(path)
+    repos = data.get("repos") if isinstance(data, dict) else None
+    try:
+        ok = isinstance(repos, dict) and all(
+            isinstance(v, dict) and isinstance(v.get("targets"), dict) and all(
+                isinstance(t, dict) and _num(t.get("ts")) and isinstance(t.get("deps"), dict) and all(
+                    isinstance(x, list) and len(x) == 2 and all(isinstance(y, str) for y in x) for x in t["deps"].values())
+                for t in v["targets"].values())
+            for v in repos.values())
+    except (AttributeError, TypeError):
+        ok = False
+    return repos if ok else {}
+
+
+def _fb_save(d, sid, repos, fresh=frozenset()):
+    """整份叢集基準寫進同目錄暫存檔(0600)再換名;任何例外時刪掉暫存檔。共用存活紀錄模組修剪檔案那段同一套步驟
+    (它內嵌在修剪函式裡、沒有可匯入的函式,所以照抄步驟)。超過上限先照 _fb_fit 丟最舊的舊目標;只剩這次讀到的仍放不下才整份不寫。
+    成功回 None,否則回說明。"""
+    import tempfile
+    body = _fb_fit(repos, fresh)
+    if body is None:
+        return "叢集基準只算這次讀到的就超過 2 MB,整份沒寫(舊基準保留)"
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(dir=str(d), prefix=sid + ".cluster.", suffix=".tmp")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(body)
+        os.replace(tmp, str(d / (sid + ".cluster.json")))
+        tmp = None
+    except OSError as e:
+        return "叢集基準寫入失敗:" + type(e).__name__
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return None
+
+
+def _fb_lines(sid, repo, ctx, ns, names, cur, ts):
+    """一個目標的叢集補記 → 序列化好的幾行。照位元組拆筆:名字依序往同一筆放,放進下一個會超過一行上限就另開一筆;
+    不走截指令、清空名字那種縮減(版本表或名字會消失)。單一名字一筆也放不下回 None(算寫入失敗)。
+    不帶 KUBECONFIG(kubeconfig_env 寫 None):擋下訊息的驗收指令只取讀指令記的那幾筆(見 _verify_cmds),叢集補記帶它沒有讀者,
+    帶了反而讓環境變數很長時一行放不下、補記永遠寫不出來(代碼審 r1 正確性席 c1)。"""
+
+    def rec(chunk):
+        return {"id": os.urandom(4).hex(), "sid": sid, "repo": repo, "context": ctx, "namespace": ns, "scope": "named",
+                "deployments": chunk, "revisions": {n: cur[n][1] for n in chunk}, "kubeconfig_flag": None, "kubeconfig_env": None,
+                "ts": ts, "command": _FB_COMMAND, "failed": False, "with_start": False, "via": "cluster"}
+    lines, chunk, last = [], [], None
+    for n in names:
+        line = _line_of(rec([*chunk, n]))
+        if len(line) <= _LINE_MAX:
+            chunk, last = [*chunk, n], line
+            continue
+        if not chunk:
+            return None
+        lines.append(last)
+        chunk, last = [n], _line_of(rec([n]))
+        if len(last) > _LINE_MAX:
+            return None
+    if chunk:
+        lines.append(last)
+    return lines
+
+
+def _cluster_fallback(sid, d, sh, repos, lists):
+    """叢集保底:讀清單列的目標、跟這個會談的叢集基準比,新出現或 uid、版本註記不同的補記待驗收;補記全部寫成功的目標才把基準往前推
+    (先寫紀錄、再推檢查點)。回這次讀成功的 {(repo, 叢集代號, namespace): 現在的名字集合}(收工比對拿它剔除被刪掉的名字)。"""
+    import time as _tm
+    targets = _fb_targets(repos, lists)
+    window = min(_FB_READ, _left_secs() - _FB_RESERVE)
+    if window < 1:
+        _flag("timeout", "剩下的時間不到 1 秒,叢集保底這次沒讀")
+        return {}
+    start = _tm.time()
+    _exit_on_signals()
+    got, timed = _fb_read(targets, window)
+    old = _fb_load(d / (sid + ".cluster.json"))
+    new, seen, fresh, failed, why = {}, {}, set(), 0, ""
+    for ctx, ns, owners in targets:
+        key, cur = f"{ctx}\t{ns}", got.get((ctx, ns))
+        if cur is None:
+            continue                                 # 讀不到:跟其他沒讀的目標一樣交給 _fb_carry 保留
+        for repo in owners:
+            prev = ((old.get(repo) or {}).get("targets") or {}).get(key)
+            slot = new.setdefault(repo, {"targets": {}})["targets"]
+            fresh.add((repo, key))
+            seen[(repo, ctx, ns)] = set(cur)
+            err = _fb_record(sid, d, sh, (repo, ctx, ns), cur, prev, start)
+            if err:
+                failed, why = failed + 1, err
+                slot[key] = prev                     # 補記沒寫成:基準不前進,下次收工會再比出同樣的變化
+                continue
+            slot[key] = {"ts": start, "deps": {n: list(v) for n, v in cur.items()}}
+    _fb_carry(old, new, start)
+    unread = sum(1 for c, n, _o in targets if got.get((c, n)) is None)
+    if unread:
+        _flag("timeout" if timed else "error", f"叢集保底有 {unread} 個目標沒讀到(舊基準保留,下次再比)")
+    if failed:
+        _flag("error", f"叢集補記寫入失敗 {failed} 個目標({why}),叢集基準沒前進")
+    err = _fb_save(d, sid, new, fresh)
+    if err:
+        _flag("error", err)
+    return seen
+
+
+def _fb_carry(old, new, start):
+    """這次沒讀到的目標(不分 repo:名單外的 repo、名單內被擠出前 6 個的、這次讀不到的)舊基準原樣搬進 new;只有這次讀到的目標才換成新的
+    (代碼審 r1 通才席 g1、r2 通才席 g2:原本被修剪掉,回來時被當第一次讀、漏比)。只搬時刻不到 7 天、又不比這次開始晚的
+    (超過 7 天本來就只寫不比,在未來的當失效)。總量超過上限時丟哪個由 _fb_fit 決定。"""
+    for repo, body in old.items():
+        have = (new.get(repo) or {}).get("targets") or {}
+        keep = {k: t for k, t in body["targets"].items() if k not in have and t["ts"] <= start and start - t["ts"] < _FB_STALE}
+        if keep:
+            new.setdefault(repo, {"targets": {}})["targets"].update(keep)
+
+
+def _fb_dump(obj) -> bytes:
+    return json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace")
+
+
+def _fb_fit(repos, fresh):
+    """整份基準序列化;超過上限時從搬過來的舊目標(不在 fresh 裡的)先丟時刻最舊的,直到放得下(TTL 快取加大小上限的常見做法:
+    先丟過期、再丟最舊;過期的 _fb_carry 已經不搬)。這次讀到的一律不丟;只剩它們仍放不下回 None(代碼審 r2 正確性席 c1、通才席 g1:
+    原本整份不寫 → 基準卡住、同樣變化每次收工重複補記)。每丟一個先用它自己的序列化長度估、估到夠了才重新整份序列化確認。"""
+    body = _fb_dump({"repos": repos})
+    over = len(body) - _FB_BASE_MAX
+    if over <= 0:
+        return body
+    for _ts, repo, k in sorted((t["ts"], r, k) for r, v in repos.items() for k, t in v["targets"].items() if (r, k) not in fresh):
+        over -= len(_fb_dump({k: repos[repo]["targets"].pop(k)}))
+        if not repos[repo]["targets"]:
+            del repos[repo]
+        if over <= 0:
+            body = _fb_dump({"repos": repos})
+            over = len(body) - _FB_BASE_MAX
+            if over <= 0:
+                return body
+    return None
+
+
+def _fb_record(sid, d, sh, where, cur, prev, start):
+    """一個 repo 的一個目標:基準在 7 天內,而且有名字新出現或 uid、版本註記不同(被刪的不算)就補記;回寫入失敗的說明或 None。
+    沒有基準、基準太舊,或基準時刻比這次收工開始還晚(時鐘倒退或檔案被改;代碼審 r1 c3、b2):基準失效,不補記,只等呼叫端
+    把基準推到現在(不然補記時刻落在未來,收據永遠對不上)。"""
+    if prev is None or start - prev["ts"] >= _FB_STALE or prev["ts"] > start:
+        return None
+    changed = [n for n, v in cur.items() if prev["deps"].get(n) != list(v)]
+    if not changed:
+        return None
+    repo, ctx, ns = where
+    lines = _fb_lines(sid, repo, ctx, ns, changed, cur, prev["ts"])
+    return "一筆放不下一個名字" if lines is None else _append_pending(sh, d, sid, lines)
+
+
+def _fb_keep(pendings, on, seen):
+    """叢集補記的取捨:所屬 repo 這次沒開叢集保底的不參與比對;這次讀成功的目標上已經不在的名字不再要求(都不在了整筆不算)。
+    讀指令記的照舊。context、namespace 不是字串的(檔案被改壞)不查讀到的名字、整筆照留,讓後面的比對照常要求收據
+    (代碼審 r1 邊界席:拿去查 dict 會丟 TypeError,整個收工被吞成放行);名字清單只看字串元素。"""
+    out = []
+    for r in pendings:
+        if r.get("via") != "cluster":
+            out.append(r)
+            continue
+        if r["repo"] not in on:
+            continue
+        ctx, ns = r.get("context"), r.get("namespace")
+        now = seen.get((r["repo"], ctx, ns)) if isinstance(ctx, str) and isinstance(ns, str) else None
+        strs = [n for n in r["deployments"] if isinstance(n, str)] if isinstance(r.get("deployments"), list) else []
+        if now is not None and strs:                 # 沒有字串名字的照留(讀不出部署了誰,要整區收據),不當成「都被刪了」
+            names = [n for n in strs if n in now]
+            if not names:
+                continue
+            r = dict(r, deployments=names)
+        out.append(r)
+    return out
 
 
 def _on_stop(event, sid, d, sh) -> int:
-    if not sh._stop_dir_ok(d):
-        mark("error", "快取目錄不可信,收工沒有對收據")
-        return 0
     gates, lists = {}, {}
-    pendings = [r for r in _read_pending(d / (sid + ".pending.jsonl")) if _gate_of(r["repo"], gates) != "off"]
+    root = _consumer_root(event.get("cwd"))
+    cwd_repo = str(root) if root is not None and _gate_of(str(root), gates) != "off" else None
+    if (d.is_symlink() or d.exists()) and not sh._stop_dir_ok(d):
+        fb = cwd_repo is not None and _fallback_of(cwd_repo, lists) is True
+        mark("error", "快取目錄不可信,收工沒有對收據" + (";叢集補記寫入失敗、叢集基準沒前進" if fb else ""))
+        return 0
+    pfile = d / (sid + ".pending.jsonl") if sid else None
+    pendings = [r for r in (_read_pending(pfile) if pfile else []) if _gate_of(r["repo"], gates) != "off"]
+    on, seen = _fb_repos(cwd_repo, pendings, lists, sh), {}
+    if on and not sid:
+        _flag("error", "沒有可用的會談編號,叢集保底沒做")
+    elif on:
+        sh._cache_dir_under_home("deploy-verify", "部署後驗收")
+        if not sh._stop_dir_ok(d):
+            _flag("error", "快取目錄不可信,叢集補記寫入失敗、叢集基準沒前進")
+            return 0
+        seen = _cluster_fallback(sid, d, sh, on, lists)
+        pendings = [r for r in _read_pending(pfile) if _gate_of(r["repo"], gates) != "off"]
+    pendings = _fb_keep(pendings, set(on), seen)
     if not pendings:
         return 0
     probs = _problems(pendings, _read_receipts(d, {r["repo"] for r in pendings}), lists)
     if not probs:
         return 0
+    return _stop_decide(event, sid, sh, probs, gates, lists)
+
+
+def _fb_repos(cwd_repo, pendings, lists, sh):
+    """會讀叢集的 repo:事件 cwd 的 repo 排第一,再照待驗收裡第一次出現的順序;gate 是 off 的不算(呼叫端已濾掉)。
+    開關寫了但不是布林的記一筆說明、當成沒開。"""
+    on = []
+    for repo in dict.fromkeys(([cwd_repo] if cwd_repo else []) + [r["repo"] for r in pendings]):
+        fb = _fallback_of(repo, lists)
+        if fb is None:
+            _flag("error", f"驗收清單的 {_FB_KEY} 不是布林(true 或 false),叢集保底沒開:{sh._safe_path(repo)}")
+        elif fb:
+            on.append(repo)
+    return on
+
+
+def _stop_decide(event, sid, sh, probs, gates, lists) -> int:
+    """有沒對到收據的組:gate 是 block 的佔到名額就擋(並記帳),其他放行時給使用者一行提醒。"""
     blocking = [g for g in probs if gates[g["repo"]] == "block"]
     pid = event.get("prompt_id") if isinstance(event.get("prompt_id"), str) else ""
     if blocking:
@@ -1758,7 +2323,8 @@ def _on_stop(event, sid, d, sh) -> int:
                 except OSError:
                     pass
                 return 0
-            _record_block(batch, len(blocking), pid, blocking[0]["repo"])
+            via = sum(1 for g in blocking if any(r.get("via") == "cluster" for r in g["recs"]))
+            _record_block(batch, len(blocking), pid, blocking[0]["repo"], via)
             return 0
     # 放行,但還有沒對到收據的:這一行直接給使用者看,不經過模型轉述
     _emit({"systemMessage": f"本回合有 {len(probs)} 筆部署沒有通過驗收:" + "、".join(sh._safe_path(_label(g)) for g in probs[:12])
@@ -1772,13 +2338,16 @@ def _shared():
 
 
 def _stop_entry(event) -> int:
-    """收工:這個會談沒有待驗收檔就直接結束(不建目錄、不開子程序、不記存活事件)。"""
+    """收工:這個會談沒有待驗收檔,而且事件 cwd 的 repo 不是消費專案、或驗收清單沒開叢集保底,就直接結束
+    (不建目錄、不開子程序、不記存活事件)。開了叢集保底、或開關寫了但不是布林(要記一筆說明)才往下。"""
     try:
         sh = _shared()
         sid = sh._mark_name(event.get("session_id") or "")
         d = Path.home() / ".cache" / "lumos" / "deploy-verify"
         if not sid or not (d / (sid + ".pending.jsonl")).is_file():
-            return 0
+            root = _consumer_root(event.get("cwd"))
+            if root is None or _fallback_of(str(root), {}) is False:
+                return 0
     except Exception:
         return 0
     _inner_budget(default=_DEFAULT_BUDGET)
@@ -1820,16 +2389,7 @@ def _consumer_root(cwd):
 
 
 def _on_bash(event, root) -> int:
-    import signal
-
-    def _bye(_sig, _frm):
-        raise SystemExit(0)
-    # kubectl 開在自己的程序群組,鉤子被砍時不會跟著死:先接住訊號再收(外層逾時、關終端、Ctrl-C;平台沒有的那一種跳過,不連累其他)
-    for sig in [x for x in (getattr(signal, n, None) for n in ("SIGTERM", "SIGHUP", "SIGINT")) if x is not None]:
-        try:
-            signal.signal(sig, _bye)
-        except (ValueError, OSError):
-            pass
+    _exit_on_signals()      # kubectl 開在自己的程序群組,鉤子被砍時不會跟著死:先接住訊號再收
     _Recorder(event, root, _shared()).run()
     return 0
 
