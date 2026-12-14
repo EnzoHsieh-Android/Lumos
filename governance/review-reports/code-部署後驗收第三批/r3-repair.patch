@@ -1,0 +1,638 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/部署後驗收第三批_計劃.md b/docs/lumos-toolchain-knowledge/Projects/部署後驗收第三批_計劃.md
+index 50d5ed142..3dcfb7bd3 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/部署後驗收第三批_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/部署後驗收第三批_計劃.md
+@@ -88,24 +88,23 @@ RETIRE-IF:看治理帳連續 8 週,開了叢集保底而且 `deploy_verify.gate=
+ 
+ ### 收工:比、補記、寫基準
+ 
+ - 叢集基準檔:`~/.cache/lumos/deploy-verify/<會談>.cluster.json`,目錄沿用 `_cache_dir_under_home` 建立與檢查(含 7 天懶清理)。內容 `{repos: {repo 根: {targets: {"叢集代號\tnamespace": {ts, deps: {名字: [uid, 版本註記]}}}}}}`;每個目標的 `ts` 是那個目標最後一次讀成功那輪讀叢集開始的時刻。讀不了、不是 JSON、欄位型別不對都當成沒有叢集基準(這次只寫、不比)。
+ - 判變了:讀成功的目標,叢集基準裡也有這個目標、而且它的 `ts` 距今不到 7 天時,逐個 Deployment 比:名字不在基準、或 uid 不同、或版本註記不同,算變了。被刪的不算。叢集基準裡沒有這個目標、或它的 `ts` 已超過 7 天(關掉開關超過 7 天再打開、會談閒置超過 7 天再回來),只寫不比。
+ - 基準時刻在未來:某目標的 `ts` 比這次讀叢集開始的時刻還晚(時鐘倒退或檔案被改),當基準失效,跟超過 7 天一樣只寫不比、把時刻推到這次(代碼審 r1;不然補記時刻落在未來,收據永遠對不上)。
+ - 補記:每個有變的目標補記待驗收,欄位跟讀指令記的一樣齊:`id`(隨機 8 個十六進位字元)、`sid`、`repo`、`context`、`namespace`、`scope: named`、`deployments`(變了的名字)、`revisions`(`{名字: 這次讀到的版本註記}`)、`kubeconfig_flag: null`、`kubeconfig_env: null`(不帶鉤子環境的 `KUBECONFIG`:擋下訊息的驗收指令只取讀指令記的那幾筆,補記帶它沒有讀者,帶了反而讓環境變數很長時一行放不下、補記永遠寫不出來;代碼審 r1)、`ts`(這個目標在叢集基準裡的 `ts`)、`command`(固定字串「(收工時比叢集版本發現)」)、`failed: false`、`with_start: false`、`via: cluster`。
+ - 拆筆照位元組:名字依序往同一筆放,放進下一個名字會讓序列化後超過一行上限(現有 3500 位元組)就另開一筆;叢集補記不走現有「超長就截指令、清空名字」的縮減(那會讓版本表或名字消失),單一名字一筆仍放不下就算寫入失敗。寫檔把讀指令那邊寫待驗收的那段(序列化、附加寫入)抽成模組層函式共用。
+ - `ts` 取那個目標在叢集基準裡的時刻的理由:那個目標上一次讀成功之後做的驗收,`start` 晚於它,算數;更早的收據不算。某個目標中間有幾次讀不到,它的 `ts` 停在最後一次讀成功,所以那段時間裡的合法驗收照樣算數。同一回合被擋、再收工時,叢集基準已更新成第一次收工的時刻,第二次發現的新變化有新的 `ts`,批指紋不同,會再擋一次。
+ - 先寫補記、再寫基準:一個目標的補記全部附加寫入成功,才把它在叢集基準裡的內容換成這次讀到的、`ts` 換成這次讀叢集開始的時刻;有一筆寫入失敗(放不下、目錄不可信、開檔失敗、磁碟滿)就保留它的舊內容與舊 `ts`、記存活事件,下一次收工會再比出同樣的變化。沒變化的目標直接更新。
+-- 修剪:這次有讀的 repo 裡沒有被選進讀取範圍的目標(清單改過、掉出前 6 個)從叢集基準刪掉;下次再被選到就當第一次讀到。讀了但讀不到的照上面保留。
+-- 這次收工沒讀的 repo(不在這次會讀叢集的 repo 裡):舊基準原樣搬過來,不算「沒選到」;只搬時刻不到 7 天、又不比這次開始晚的目標(超過 7 天本來就只寫不比,在未來的當失效)。代碼審 r1:原本整個 repo 被修剪,回到那個 repo 時被當第一次讀、漏比。
++- 保留與修剪:只有這次讀成功的目標換成這次讀到的(那個目標整份取代,被刪的 Deployment 不留);這次沒讀到的目標不分原因(名單外的 repo、清單改過或掉出前 6 個、讀不到)舊基準原樣保留,只留時刻不到 7 天、又不比這次開始晚的(超過 7 天本來就只寫不比,在未來的當失效)。代碼審 r1、r2:原本沒選到的被修剪,回來時被當第一次讀、漏比。
+ - 清理:叢集基準檔與寫一半的暫存檔由收工先呼叫的 `_cache_dir_under_home` 清(它刪同目錄超過 7 天沒改的檔);基準裡每個目標的時刻都不晚於檔案修改時刻,超過 7 天整份只寫不比,刪掉與留著行為相同。代碼審 r1 曾要求另寫一套清理,讀程式發現這條路徑已在,不另寫。
+-- 大小:修剪之後最多 6 個目標、每個最多 500 個 Deployment,每筆名字最長 253 字元加 uid 36 字元加版本 20 字元,整檔上限算得出約 1.1 MB,檔案上限訂 2 MB;超過就整份不寫(視同每個目標寫入失敗、保留舊檔)並記存活事件。
++- 大小:檔案上限 2 MB。這次讀的最多 6 個目標、每個最多 500 個 Deployment,每筆名字最長 253 字元加 uid 36 字元加版本 20 字元,一個 repo 份算得出約 1.1 MB;保留的舊目標沒有個數上限,超過 2 MB 時從保留的舊目標裡先丟時刻最舊的、直到放得下(TTL 快取加大小上限的常見做法:先丟過期、再丟最舊),這次讀到的不丟;同一目標被好幾個 repo 列時這次讀到的那份照 repo 數重複,只算它們就超過時整份不寫(視同每個目標寫入失敗、保留舊檔)並記存活事件。代碼審 r2:原本保留舊目標後整份超過就不寫,基準卡住、同樣變化每次收工重複補記。
+ - 寫法:同目錄 `mkstemp` 建暫存檔(權限 0600)、寫完 `os.replace` 換名、任何例外時刪掉暫存檔——跟共用存活紀錄模組修剪檔案那段同一套步驟;那段是內嵌在修剪函式裡、沒有可匯入的函式,所以照抄步驟寫成這支鉤子的模組層函式。
+ 
+ ### 收工:對收據
+ 
+ - 開關拿掉的 repo:收工時那個 repo 的清單 `cluster_fallback` 不是 true,它在待驗收裡的叢集補記不參與比對(不擋、不列);讀指令記的照舊。
+ - 叢集補記跟讀指令記的待驗收照現有規則合組(同一個 repo、叢集代號、namespace 一組)。
+ - 一組裡同一個名字有多筆待驗收時,以 `ts` 最晚那筆決定這個名字要不要核版本、核哪一版:最晚是叢集補記就要它的版本;最晚是讀指令記的就不要求版本。收據的時刻門檻照第一批,一律用該組最晚 `ts`(見下面挑收據)。
+ - 被刪的名字:這次收工那個目標讀成功、而叢集上已經沒有某個叢集補記的名字,那個名字不再要求(刪掉的沒有可驗的);讀指令記的名字照舊。叢集補記的叢集代號或 namespace 不是字串(檔案被改壞)時不查讀到的名字、整筆照留、照常要收據(不變成放行);名字清單只看字串元素,一個字串名字都沒有的整筆照留(讀不出部署了誰,要整區收據;代碼審 r1)。
+ - 挑收據時,版本是篩選條件、不是挑完再檢查。每個要驗的名字各自挑:
+   - 清單有列工作負載的目標:清單內的名字挑整區收據;清單外的名字挑 `workloads` 含這個名字的指名收據(各個名字可以是不同張)。
+@@ -147,46 +146,46 @@ RETIRE-IF:看治理帳連續 8 週,開了叢集保底而且 `deploy_verify.gate=
+ 
+ - 收工那邊沒開叢集保底時行為不變,第一批 S23、S29 的測試照綠;`t_deploy_hook_local_only_budget` 只送工具呼叫後事件,照綠。
+ - 擋下記帳入口、放棄事件 extra 的既有測試:補新欄位的案例,舊案例不帶新旗標照綠。
+ - 讀指令那邊的開子程序、限量讀、收掉群組改成呼叫抽出來的模組層函式後,既有讀指令測試要照綠(行為不變)。
+ - 逐字複本守衛:新抽的模組層函式放在逐字複本區塊之外,不動逐字複本那段。
+ - 這批會改鉤子與測試總檔,兩者都在簽章基準裡,推送前要使用者那一次的「簽」;鉤子裡以內容雜湊綁定的程式規則放行,改到那些函式時雜湊會失效,要照提示重新放行或改寫。
+ 
+ ## 驗收條款
+ 
+ - [S1] 當驗收清單的 `cluster_fallback` 不是布林,驗收指令應以結束碼 2 結束、印出那個欄位,且不寫收據,收工鉤子應不讀叢集並記一筆說明的存活事件;沒寫或寫 false 時,收工鉤子在沒有待驗收檔時應照舊直接結束、不開任何子程序也不寫檔;寫 true 時驗收指令應多印「這個專案開了叢集保底」 [test:t_deploy_cluster_fallback_switch] [scope:1]
+-- [S2] 當開了叢集保底的專案在一個會談裡第一次收工,鉤子應平行讀合規目標(全部 repo 合計最多 6 個,cwd 的 repo 優先)、寫叢集基準檔、不補記也不擋;清單裡不合字元規則的目標應不被讀 [test:t_deploy_cluster_first_stop_baseline] [scope:2]
++- [S2] 當開了叢集保底的專案在一個會談裡第一次收工,鉤子應平行讀合規目標(全部 repo 合計最多 6 個,cwd 的 repo 優先)、寫叢集基準檔、不補記也不擋;清單裡不合字元規則的目標應不被讀 [test:t_deploy_cluster_first_stop_baseline] [test:t_deploy_cluster_future_baseline] [test:t_deploy_cluster_other_repo_kept] [test:t_deploy_cluster_unselected_kept] [test:t_deploy_cluster_base_size_trim] [test:t_deploy_cluster_sweeps_old_files] [test:t_deploy_cluster_read_stdin_null] [scope:2]
+ - [S3] 當收工時有叢集基準、某個 Deployment 的版本註記變了或是新出現的,而沒有版本表裡那個名字等於新版本、`start` 不早於該組最晚待驗收時刻(只有這筆補記時就是那個目標的基準時刻)的通過收據,鉤子應擋下收工,擋下原因應指名那個目標、含「可能不是你部署的」與帶那筆編號的放棄指令;有這樣的收據時應放行 [test:t_deploy_cluster_change_blocks] [scope:3]
+ - [S4] 當收工讀到的只有副本數變了(版本註記與 uid 都同)、或只有 Deployment 被刪掉,鉤子應不補記待驗收、不擋下 [test:t_deploy_cluster_scale_or_delete_ignored] [scope:2]
+-- [S5] 當收工時叢集基準檔壞掉、kubectl 找不到、某個目標讀不到、逾時或輸出格式不合,鉤子應不丟例外、結束碼 0,讀不到的目標應不補記且保留它在叢集基準裡的舊資料與舊時刻,並記一筆說明幾個目標沒讀到的存活事件;讀不到的目標下一次讀得到時應跟舊資料比,補記的時刻應是它最後一次讀成功的時刻 [test:t_deploy_cluster_fail_open] [scope:2]
++- [S5] 當收工時叢集基準檔壞掉、kubectl 找不到、某個目標讀不到、逾時或輸出格式不合,鉤子應不丟例外、結束碼 0,讀不到的目標應不補記且保留它在叢集基準裡的舊資料與舊時刻,並記一筆說明幾個目標沒讀到的存活事件;讀不到的目標下一次讀得到時應跟舊資料比,補記的時刻應是它最後一次讀成功的時刻 [test:t_deploy_cluster_fail_open] [test:t_deploy_cluster_read_kills_children] [test:t_deploy_spawn_signal_window] [test:t_deploy_cluster_read_edges] [scope:2]
+ - [S6] 當同一回合收工被叢集補記擋下後、agent 又部署同一個服務的下一版再收工,鉤子應再擋一次,而且只要驗過最新版的收據就放行;同一個變化在下一次收工應不再補記 [test:t_deploy_cluster_second_change_same_turn] [scope:3]
+ - [S7] 當清單對目標列了工作負載而 `--workload` 只指清單外的名字,`start` 應只驗那幾個的部署完成、一次判完、通過時結束碼 0 並寫結果是只驗就緒、`workloads` 是那幾個名字的收據;`--workload` 含清單有列的名字時應結束碼 2、印「要跑不帶 --workload 的驗收」、不寫收據 [test:t_deploy_verify_unlisted_workload] [scope:4]
+ - [S8] 當清單對目標列了工作負載、待驗收記到清單外的服務,只有一張有版本表的通過整區收據時收工應擋下、擋下原因含帶 `--workload deployment/<那個名字>` 的指令;再補一張涵蓋它的通過指名收據後應放行;待驗收同時記到清單內與清單外的服務時,只有指名收據也應擋下;清單外有 12 個名字、分別由兩張指名收據涵蓋時應放行;整區收據沒有版本表(舊版收據)時照第一批涵蓋清單外名字、應放行 [test:t_deploy_stop_unlisted_needs_named_receipt] [scope:4]
+ - [S9] 當待驗收記到的服務都在清單裡而且有一張通過的整區收據,收工鉤子應放行 [test:t_deploy_stop_listed_whole_receipt] [scope:4]
+-- [S10] 當驗收寫收據,收據應有版本表記下部署完成那一項驗過的每個 Deployment 的版本註記(沒有註記或不是 1 到 20 個數字記空字串);收工時對叢集補記,版本不同或缺那個名字的有版本表收據應不算數,沒有版本表的舊版收據應照只看時刻的規則算 [test:t_deploy_receipt_revisions] [scope:5]
++- [S10] 當驗收寫收據,收據應有版本表記下部署完成那一項驗過的每個 Deployment 的版本註記(沒有註記或不是 1 到 20 個數字記空字串);收工時對叢集補記,版本不同或缺那個名字的有版本表收據應不算數,沒有版本表的舊版收據應照只看時刻的規則算 [test:t_deploy_receipt_revisions] [test:t_deploy_cluster_rev_rule_matches_main] [scope:5]
+ - [S11] 當收工擋下的那一批含叢集補記,擋下事件的帳應記 `via_cluster` 組數;不含時記帳呼叫應不帶這個旗標;記帳入口不認這個旗標時應不帶旗標再記一次;放棄的待驗收含叢集補記時,放棄事件的帳應記叢集補記的筆數 [test:t_deploy_via_cluster_ledger] [scope:5]
+-- [S12] 當同一個目標一次有 45 個名字很長的 Deployment 版本變了,補記應照位元組拆成多筆、每筆不超過一行上限、全部名字都寫進待驗收檔,沒有任何名字被丟掉 [test:t_deploy_cluster_many_changes_split] [scope:2]
++- [S12] 當同一個目標一次有 45 個名字很長的 Deployment 版本變了,補記應照位元組拆成多筆、每筆不超過一行上限、全部名字都寫進待驗收檔,沒有任何名字被丟掉 [test:t_deploy_cluster_many_changes_split] [test:t_deploy_cluster_long_kubeconfig] [scope:2]
+ - [S13] 當清單內的 api 與清單外的 worker 同時被叢集補記,一張版本表含 api 新版本的整區收據加一張版本表含 worker 新版本的指名收據應放行;缺任一張應擋下 [test:t_deploy_cluster_mixed_listed_unlisted] [scope:4]
+ - [S14] 當專案的 `deploy_verify.gate` 是 off,收工鉤子應不讀叢集,不論會談有沒有待驗收檔 [test:t_deploy_cluster_gate_off_no_read] [scope:2]
+ - [S15] 當一個 repo 已有叢集補記、之後清單拿掉 `cluster_fallback`,收工鉤子應不再因那些叢集補記擋下,讀指令記的待驗收照舊比對 [test:t_deploy_cluster_switch_off_ignores_records] [scope:3]
+-- [S16] 當叢集補記的名字在之後一次收工讀成功的目標裡已不存在,鉤子應不再要求那個名字的收據 [test:t_deploy_cluster_deleted_name_dropped] [scope:3]
++- [S16] 當叢集補記的名字在之後一次收工讀成功的目標裡已不存在,鉤子應不再要求那個名字的收據 [test:t_deploy_cluster_deleted_name_dropped] [test:t_deploy_cluster_odd_record_types] [scope:3]
+ - [S17] 當某個目標的補記寫入失敗,鉤子應保留那個目標在叢集基準裡的舊內容與舊時刻,下一次收工應再比出同樣的變化並補記 [test:t_deploy_cluster_write_fail_keeps_baseline] [scope:2]
+ 
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+ | S1 | A:清單頂層 `cluster_fallback: "yes"`,跑 `deploy-verify start`;B:同 A 的清單,會談沒有待驗收檔,收工;C:清單沒寫 `cluster_fallback`,會談沒有待驗收檔,收工;D:`cluster_fallback: true`,跑 `deploy-verify start` | A:結束碼 2、輸出含 `cluster_fallback`、收據沒新增;B:鉤子結束碼 0、假 kubectl 沒被叫、存活事件說明含 `cluster_fallback`;C:鉤子結束碼 0、輸出空、假 kubectl 沒被叫、快取目錄沒有新檔;D:輸出含「這個專案開了叢集保底」 | 使用者 2026-12-13 裁(專案寫明才開) |
+-| S2 | 清單 `cluster_fallback: true`,叢集代號依序 `-bad`(namespaces n0)、c1(namespaces n1 到 n7);另一個開了保底的 repo B 在待驗收裡、清單列 c2/m1;沒有叢集基準檔;收工(cwd 是第一個 repo)。補(代碼審 r1):基準某目標時刻是現在加 1 小時、版本變了;基準另有這次沒讀的 repo A(目標時刻 1 分鐘前、8 天前、1 小時後各一);快取目錄有 8 天前與 1 天前的別會談 `.cluster.json`、8 天前的 `.cluster.*.tmp`;兩個 repo 列同一個目標;讀叢集時記下 kubectl 的標準輸入 | 假 kubectl 被叫 6 次(c1 的 n1 到 n6),沒有一次帶 `-bad`、沒有讀 c2/m1;叢集基準檔有 6 個目標;待驗收檔沒有新增;沒擋下。補:時刻在未來的不補記不擋、基準時刻變成這次;repo A 只剩 1 分鐘前那個目標、內容不變;8 天前的兩支檔被刪、1 天前的還在;同目標只開一支 kubectl、兩個 repo 的基準都有;標準輸入是 /dev/null、一讀就 EOF | 本篇〈做法〉進入與條件 |
++| S2 | 清單 `cluster_fallback: true`,叢集代號依序 `-bad`(namespaces n0)、c1(namespaces n1 到 n7);另一個開了保底的 repo B 在待驗收裡、清單列 c2/m1;沒有叢集基準檔;收工(cwd 是第一個 repo)。補(代碼審 r1):基準某目標時刻是現在加 1 小時、版本變了;基準另有這次沒讀的 repo A(目標時刻 1 分鐘前、8 天前、1 小時後各一);快取目錄有 8 天前與 1 天前的別會談 `.cluster.json`、8 天前的 `.cluster.*.tmp`;兩個 repo 列同一個目標;讀叢集時記下 kubectl 的標準輸入。補(代碼審 r2):同一個 repo 清單列 c1 的 n1 到 n7、基準有 1 分鐘前的 n7,下一次清單拿掉 n1、n7 版本變了;另一個 repo 三個舊目標(5、3、1 分鐘前)讓基準在 2 MB 下 80 位元組,這次讀到 c1/dev | 假 kubectl 被叫 6 次(c1 的 n1 到 n6),沒有一次帶 `-bad`、沒有讀 c2/m1;叢集基準檔有 6 個目標;待驗收檔沒有新增;沒擋下。補:時刻在未來的不補記不擋、基準時刻變成這次;repo A 只剩 1 分鐘前那個目標、內容不變;8 天前的兩支檔被刪、1 天前的還在;同目標只開一支 kubectl、兩個 repo 的基準都有;標準輸入是 /dev/null、一讀就 EOF。補(r2):第一次 n7 沒讀、它的基準原樣保留,下一次補記 n7 並擋下;基準寫成功且不超過 2 MB、c1/dev 時刻是這次、丟掉 5 分鐘前那個、留 3 與 1 分鐘前的 | 本篇〈做法〉進入與條件 |
+ | S3 | 叢集基準 c1/dev 的 a 是 [u1, "3"]、目標時刻 T;收工時讀到 a 是 [u1, "4"]。A:沒有收據;B:一張 c1/dev 整區通過收據 start 是 T+10、版本表 a 是 "4";C:同 B 但 start 是 T−10;D:同 B 但版本表 a 是 "3";補:同 A 但清單寫 `production: false` | A、C、D:擋下,原因含「c1/dev」「可能不是你部署的」「--waive --pending」與那筆補記的編號,D 另含「收據驗的是舊版本」;B:放行;A 含「正式環境:放棄前先問人」,補的 production:false 那個沒有 | 本篇〈做法〉對收據 |
+ | S4 | 叢集基準 c1/dev 的 a 是 [u1, "3"]、b 是 [u2, "1"];收工讀到 a 是 [u1, "3"]、沒有 b | 不擋下、待驗收檔沒有新增、叢集基準檔裡沒有 b | Kubernetes 官方文件:只有 Pod 範本變才滾動更新、改副本數不算 |
+-| S5 | A:叢集基準檔內容是 `not json`;B:PATH 裡沒有 kubectl;C:叢集基準有 c1/n1、c1/n2,時刻都是 T0;第一次收工(T1)n2 的假 kubectl 結束碼 1、n1 沒變;之間有一張 c1/n2 整區收據 start 在 T0 與 T1 之間、版本表 a 是 "4";第二次收工(T2)n2 讀得到且 a 從 "3" 變 "4";D:n1 的假 kubectl 印一行只有兩欄;補(代碼審 r1):假 kubectl 叫起一支 sleep 後睡 30 秒,E1 讀叢集逾時、E2 讀到一半對鉤子送 SIGTERM、E3 開出 kubectl 後交回呼叫端前收到 SIGTERM;F1 一個目標 501 個、另一個剛好 500 個;F2 輸出結尾沒換行 | A、B、D:結束碼 0、標準錯誤沒有例外追蹤、沒擋下,D 的 n1 沒補記、存活事件說明 1 個目標沒讀到;C 第一次:沒補記、叢集基準裡 n2 仍是舊資料、時刻仍是 T0;C 第二次:補記 n2 的 a、補記 ts 是 T0、放行(那張收據算數);E1 到 E3:結束碼 0,鉤子結束後 3 秒內 kubectl 與它的 sleep 都不在;F1:501 個那個不補記、基準時刻不動,500 個那個基準往前;F2:不補記、基準時刻不動 | 本篇〈做法〉讀叢集、比補記 |
++| S5 | A:叢集基準檔內容是 `not json`;B:PATH 裡沒有 kubectl;C:叢集基準有 c1/n1、c1/n2,時刻都是 T0;第一次收工(T1)n2 的假 kubectl 結束碼 1、n1 沒變;之間有一張 c1/n2 整區收據 start 在 T0 與 T1 之間、版本表 a 是 "4";第二次收工(T2)n2 讀得到且 a 從 "3" 變 "4";D:n1 的假 kubectl 印一行只有兩欄;補(代碼審 r1):假 kubectl 叫起一支 sleep 後睡 30 秒,E1 讀叢集逾時、E2 讀到一半對鉤子送 SIGTERM、E3 開出 kubectl 後交回呼叫端前收到 SIGTERM;補(r2):E4 開程序期間收到 SIGTERM、開程序又丟 ValueError;F1 一個目標 501 個、另一個剛好 500 個;F2 輸出結尾沒換行 | A、B、D:結束碼 0、標準錯誤沒有例外追蹤、沒擋下,D 的 n1 沒補記、存活事件說明 1 個目標沒讀到;C 第一次:沒補記、叢集基準裡 n2 仍是舊資料、時刻仍是 T0;C 第二次:補記 n2 的 a、補記 ts 是 T0、放行(那張收據算數);E1 到 E3:結束碼 0,鉤子結束後 3 秒內 kubectl 與它的 sleep 都不在;補(r2):E2 送訊號後 2 秒內結束;E4 結束碼 0、沒有例外追蹤;F1:501 個那個不補記、基準時刻不動,500 個那個基準往前;F2:不補記、基準時刻不動 | 本篇〈做法〉讀叢集、比補記 |
+ | S6 | 叢集基準 a 是 "3";第一次收工讀到 "4"(擋下);agent 再部署,第二次收工讀到 "5";之後有一張版本表 a 是 "5"、start 晚於第一次收工的整區通過收據,第三次收工讀到 "5" | 第二次收工擋下(批指紋跟第一次不同);第三次放行;第三次之後待驗收檔裡 `via: cluster` 的行是 2 行(沒有第三行) | 本篇〈做法〉比、補記 |
+ | S7 | 清單 c1/dev 的 workloads 只有 api(api 宣告了一條佇列);叢集上有 api、worker 兩個都就緒。A:`start --workload deployment/worker`;B:`start --workload deployment/api`;C:`start --workload deployment/ghost` | A:結束碼 0、收據 result 是 ready-only、workloads 是 ["worker"]、checks 只有「部署完成」、沒有寫起點基準檔、印「清單沒列的服務只驗就緒」;B:結束碼 2、輸出含「要跑不帶 --workload 的驗收」、收據沒新增;C:結束碼 2、輸出含「找不到可驗的 Deployment」 | 使用者 2026-12-12 裁(清單外要另一張指名它的收據,只驗就緒也行) |
+ | S8 | 清單 c1/dev 的 workloads 只有 api。A:待驗收記到 worker,只有一張有版本表的整區通過收據;B:A 再加一張 workloads ["worker"] 的通過收據;C:待驗收記到 api 與 worker,只有 workloads ["worker"] 的通過收據;D:同 A 但整區收據沒有版本表;E:待驗收記到 w1 到 w12,一張 workloads w1 到 w10、一張 workloads w11、w12 的通過收據 | A、C:擋下,A 原因含 `--workload deployment/worker`;B、D、E:放行 | 同 S7;第一批〈實務隱患〉已知限制 |
+ | S9 | 清單 c1/dev 的 workloads 有 api;待驗收記到 api;一張整區通過收據 | 放行 | 第一批收工比對規則 |
+ | S10 | A:`start` 驗 c1/dev,叢集上 api 版本 "7"、web 沒有版本註記、job 的版本註記是 "abc";B:叢集補記 a 要 "4",收據版本表沒有 a;C:叢集補記 a 要 "4",收據沒有 `revisions` 欄位、start 晚於基準;補(代碼審 r1):同一組語料(空字串、"0"、"007"、20 位數、21 位數、"-1"、"v3"、全形數字、前後空白、換行、非字串)分別餵鉤子與主程式的版本註記正規化 | A:收據 `revisions` 是 `{"api": "7", "web": "", "job": ""}`;B:擋下;C:放行;補:兩邊逐一相同,20 位數以內的數字原樣、其他空字串 | 本篇〈做法〉對收據 |
+ | S11 | A:同 S3 A 收工被擋;B:只有讀指令記的 c2/prod 沒收據、沒有任何叢集補記,收工被擋;C:同 A 但假 lumos 對帶 `--via-cluster` 的呼叫回結束碼 2;D:對叢集補記那筆跑放棄指令 | A:記帳呼叫帶 `--via-cluster 1`、帳上擋下事件 extra 的 via_cluster 是 1;B:記帳呼叫不帶 `--via-cluster`;C:假 lumos 被叫兩次,第二次不帶旗標;D:放棄事件 extra 的 via_cluster 是 1 | 本篇〈做法〉帳;RETIRE-IF |
+ | S12 | 叢集基準 c1/dev 有 45 個 Deployment 版本都是 "1",名字各 200 個字元;收工讀到全部是 "2";補(代碼審 r1):鉤子環境 KUBECONFIG 4000 位元組、一個名字版本變了 | 待驗收檔新增的 `via: cluster` 行每行不超過 3500 位元組、各行 `deployments` 合起來剛好是那 45 個名字;擋下;補:照常補記一筆、`kubeconfig_env` 是 null、擋下 | 本篇〈做法〉補記 |
+ | S13 | 清單 c1/dev 的 workloads 只有 api;叢集基準 api "1"、worker "1";收工讀到 api "2"、worker "2"。A:一張整區收據版本表 api "2"、一張 workloads ["worker"] 收據版本表 worker "2",兩張都通過、start 晚於基準;B:只有 A 的整區那張 | A:放行;B:擋下 | 本篇〈做法〉對收據 |
+ | S14 | 清單 `cluster_fallback: true`、`.lumos/config.json` 的 `deploy_verify.gate` 是 off。A:沒有待驗收檔,收工;B:待驗收記到這個 repo,收工 | A、B:假 kubectl 沒被叫 `get deployment` | 本篇〈做法〉進入與條件;〈回退〉 |
+ | S15 | 待驗收有這個 repo 的一筆叢集補記(沒收據)與一筆讀指令記的 c1/web(有通過收據);之後清單拿掉 `cluster_fallback`,收工 | 放行;假 kubectl 沒被叫 `get deployment` | 本篇〈做法〉對收據 |
+@@ -217,33 +216,35 @@ RETIRE-IF:看治理帳連續 8 週,開了叢集保底而且 `deploy_verify.gate=
+ | 清單外服務要另一張指名收據 | 使用者裁定;第一批代碼審第二輪資安席提出的已知限制 | 使用者 2026-12-12 同上(第 2 項);[[Projects/部署後驗收_計劃]]〈實務隱患〉已知限制 |
+ | 叢集保底專案寫明才開 | 使用者裁定 | 使用者 2026-12-13:「專案寫明才開(建議)」(選項回答) |
+ | 跟上一次收工比、不在回合開始讀 | 使用者裁定;設計審第一輪架構、資源、正確性、邊界四席對回合開始背景讀的發現 | 使用者 2026-12-13:「跟上一次收工比(建議)」(選項回答);卷證 `governance/review-reports/部署後驗收第三批/r1-intake.md` |
+ | 版本只認 `deployment.kubernetes.io/revision` 註記 | 官方文件:只有 Pod 範本變才觸發滾動更新;改副本數等範本以外的欄位不加 | https://kubernetes.io/docs/concepts/workloads/controllers/deployment/ ;https://wikidocs.net/337030 |
+ | `kubectl rollout restart` 也算變了 | 它在 Pod 範本加一個重啟時刻的註記,版本會加一——重啟也該驗收 | https://dev.classmethod.jp/articles/kubectl-rollout-restart |
+ | 保底放在指令文字以外 | 公開研究:11 個開源 AI 寫程式工具的指令過濾有 10 個被殼層寫法繞過 | https://labs.cloudsecurityalliance.org/research/csa-research-note-guardfall-ai-coding-agent-shell-injection/ |
+ | 標準輸入接空、請求逾時 3 秒 | 外部憑證外掛「一定要標準輸入」的在沒有時報錯不執行,「有就用」的照樣執行 | https://www.kubernetes.dev/resources/keps/541/ ;https://www.kubernetes.io/docs/reference/config-api/client-authentication.v1beta1/ |
+ | 收據記版本、叢集補記要驗過那一版 | 前掃 2026-12-13 讀程式發現:只看時刻的收據會放行「先驗舊版再部署」 | 卷證 `governance/review-reports/部署後驗收第三批/r1-intake.md` |
+ | jsonpath 三欄、tab 分隔、逐行驗格式 | 官方文件:註記鍵的點用反斜線跳脫、`range` 搭配 tab 與換行一列一筆、缺的鍵印空;2026-12-13 kubectl 1.36 離線實測同結果 | https://kubernetes.io/docs/reference/kubectl/jsonpath/ ;卷證 `governance/review-reports/部署後驗收第三批/r2-intake.md` |
+ | 先寫補記、成功才推基準 | 預寫日誌通則:紀錄先寫穩,檢查點才往前推,當機時回到舊狀態而不是混合狀態 | https://www.cs.utexas.edu/~witchel/378AC/lectures/040_wal_internals-slides.pdf ;卷證 `governance/review-reports/部署後驗收第三批/r2-intake.md` |
+-| 每個目標各記時刻、沒選到的目標刪掉 | 重新列舉要整份取代快取、不能跟舊快取合併(合併會留下已刪物件的鬼影);逐物件記最新版本是 Kubernetes 1.36 控制器減少讀到舊資料的做法 | https://kubernetes.io/blog/2026/04/28/kubernetes-v1-36-staleness-mitigation-for-controllers/ ;卷證 `governance/review-reports/部署後驗收第三批/r2-intake.md` |
++| 每個目標各記時刻、讀到的目標整份取代 | 重新列舉要整份取代快取、不能跟舊快取合併(合併會留下已刪物件的鬼影)——這裡的範圍是「這次讀成功的那個目標」:它的 Deployment 清單整份換成這次讀到的;沒讀到的目標不是重新列舉,照舊保留到過期(代碼審 r2 改);逐物件記最新版本是 Kubernetes 1.36 控制器減少讀到舊資料的做法 | https://kubernetes.io/blog/2026/04/28/kubernetes-v1-36-staleness-mitigation-for-controllers/ ;卷證 `governance/review-reports/部署後驗收第三批/r2-intake.md`、`governance/review-reports/code-部署後驗收第三批/r2-intake.md` |
++| 基準超過上限時先丟最舊的保留目標 | TTL 快取加大小上限:先丟已過期的、仍滿再丟最舊的;這次讀到的不丟 | https://docs.rs/gatel-core/0.1.2/src/gatel_core/ttl_cache.rs.html ;https://docs.rs/crate/cached/0.53.1/source/src/stores/expiring_sized.rs ;卷證 `governance/review-reports/code-部署後驗收第三批/r2-intake.md` |
++| 收到結束訊號後限時結束(測試斷言) | 訊號測試量送訊號到結束的時間、斷言幾秒內結束,不只看最後狀態 | https://docs.rs/crate/vik/0.1.0/source/src/daemon/signals/tests.rs ;https://docs.rs/crate/fallow-cli/2.85.0/source/tests/signal_tests.rs |
+ 
+ ## 實務隱患
+ 
+ - 對外送出:開了叢集保底的專案,每次收工對清單列的叢集送唯讀查詢(`get deployment`,只取名字、uid、版本註記),用使用者本機 kubectl 設定與鉤子環境的 `KUBECONFIG`;不寫叢集、不送專案內容出去。開關寫在專案自己的清單裡,剛 clone 下來的陌生 repo 也能開——前提沿用第一批:收工鉤子只在消費專案生效,而消費專案是使用者自己接上的。
+ - 已排除:不可逆:全程唯讀;叢集基準檔與補記的待驗收在本機快取,刪掉就回到沒記過。
+ - 已排除:金流:不碰付款與帳務。
+ - 守衛面:開了叢集保底的專案,收工擋的觸發面變大——兩次收工之間清單列的目標裡任何人部署都會擋。誤擋時有逐筆放棄指令(擋下訊息印編號)、`deploy_verify.gate=warn|off`、或拿掉清單那一行(連已記的叢集補記一起不算);擋下訊息寫明可能不是你部署的。同一批只擋一次的規則不變。
+ - 推翻既有決定:「鉤子不連叢集」(理由是憑證外掛可能在鉤子裡觸發登入)對開了叢集保底的專案不再成立。標準輸入接空讓要人輸入的外掛直接報錯,但用瀏覽器登入的外掛在憑證過期時仍可能打開瀏覽器;同一個叢集代號底下幾個 namespace 會同時叫起幾次外掛。請求逾時 3 秒、整段 5 秒後收掉,但外掛本身不受 kubectl 的逾時管、鉤子被直接砍掉時也收不到。這是要專案自己開的理由之一。
+ - 誤判風險(漏):一個目標第一次讀到只記不比,那一回合在那個目標的部署漏掉——最典型的是「會談開始後第一個回合就用腳本部署」,這正是這批要補的情形之一,開了保底也補不到第一回合(讀指令那層照舊記得到字面寫出的);一次收工全部 repo 合計超過 6 個目標時第 7 個以後不看;某目標超過 500 個 Deployment、輸出格式不合或讀不到時那次不比(舊基準保留,下次比得到);叢集基準檔被 7 天懶清理刪掉、或某目標時刻超過 7 天,下一次收工當第一次讀到;要靠 `--kubeconfig` 旗標才連得上的叢集,鉤子只用環境的 `KUBECONFIG`,會一直讀不到;已知限制:刪掉重建且版本號相同、重建前剛好驗過時,那次重建不被要求重驗(同〈不做〉收據不記 uid 那條;放行理由見 `governance/review-reports/code-部署後驗收第三批/r1-intake.md`)。
+ - 誤判風險(多):`kubectl rollout restart` 與其他會改 Pod 範本的自動化也會讓版本加一、被補記;這屬於「叢集上的服務真的換了一版」,驗一次不算錯。
+ - 效能:開了叢集保底的專案每次收工多一輪平行 kubectl(最多 6 支),正常約 1 秒、最多 5 秒,落在使用者看得到的回合結束前;沒開的專案完全沒有額外成本。
+-- 資源:叢集基準檔一個會談一支、每次收工覆蓋、上限 2 MB(正常輸入算得出約 1.1 MB 以內);沿用共用快取目錄的 7 天懶清理。kubectl 子程序在截止時刻或收到中斷訊號時全部群組一起收掉、合計等 2 秒。
++- 資源:叢集基準檔一個會談一支、每次收工覆蓋、上限 2 MB(這次讀的部分一個 repo 份約 1.1 MB 以內,其餘是保留 7 天內的舊目標,超過上限時先丟最舊的);沿用共用快取目錄的 7 天懶清理。kubectl 子程序在截止時刻或收到中斷訊號時全部群組一起收掉、合計等 2 秒。
+ - 存活事件:開了叢集保底的專案每次收工都會進守衛、記一筆存活事件(成功或讀不到);會把別支鉤子的事件往視窗外擠,只影響開了保底的專案。
+ - 併發:兩個會談各有自己的叢集基準檔。同一個會談同時有兩次收工(兩個終端接同一個會談,或上一次被外層砍掉時下一次已開始)會各自讀到同一份舊基準、補記兩次同樣的變化;兩筆時刻相同、批指紋相同,只擋一次,待驗收檔多一行。收據共用,版本表讓別的會談驗過同一版的收據也算數。
+ - 版本不一致:鉤子是安裝時複製出去的副本,可能比 lumos 新或舊。鉤子新、lumos 舊時,收據沒有版本表,照舊版收據規則算(只看時刻、整區涵蓋清單外);含叢集補記的那批擋下記帳先帶新旗標失敗、再不帶旗標記一次,擋下事件不漏,只是少了來源數字。
+ REVISIT:2027-03-31 看治理帳 deploy-stop 擋下事件與放棄事件裡 via_cluster 大於 0 的件數(只數 gate=block 的專案),放棄件數達擋下件數一半以上就照 RETIRE-IF 改成只提醒。
+ 
+ ## 回退
+ 
+ - 單一專案停掉:拿掉清單的 `cluster_fallback`(或設 false),存檔就生效、不用提交:收工不再讀叢集,已記的叢集補記也不再參與比對(S15)。同一專案的每個工作樹、每個分支各有一份清單,要各改一次。`deploy_verify.gate` 設 `off` 整道關掉(兩條進入路徑都不讀叢集,S14)。
+ - 整批拿掉:還原這批的提交、重跑安裝讓鉤子副本換回舊版。這批沒有新增鉤子事件,設定不用動。重跑安裝之前,已安裝的新版鉤子仍會在開了保底的專案讀叢集——先拿掉各專案清單那一行就停。
+ - 殘留:叢集基準檔與 `via: cluster` 的待驗收留在快取目錄,舊版鉤子會把後者當成一般指名待驗收(`ts` 是基準時刻,舊規則只看時刻,多半放行;擋到就用放棄指令),7 天後被清;收據多了版本表欄位,舊版不讀;帳上的 `via_cluster` 是多出來的欄位,不影響舊版。還原後 `--workload` 在清單有列的目標上又變成被忽略;舊版鉤子對涵蓋待驗收全部名字的指名收據照第一批規則接受,所以清單外服務的指名收據仍會被認,不影響放行。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/部署後驗收.md b/docs/lumos-toolchain-knowledge/Systems/部署後驗收.md
+index 2b08cc80a..9aa83b697 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/部署後驗收.md
++++ b/docs/lumos-toolchain-knowledge/Systems/部署後驗收.md
+@@ -141,20 +141,20 @@ summary: |-
+ - 真的擋下時另請主程式在治理帳記一筆,記不成不影響擋下;那一批含叢集補記時帳上多記 `via_cluster`(組數)。
+ 
+ ## 叢集保底(第三批,[[Projects/部署後驗收第三批_計劃]])
+ 
+ - 只在驗收清單頂層寫 `"cluster_fallback": true` 的專案開;寫了但不是布林時,驗收指令判清單格式錯,收工鉤子不開、記一筆說明的存活事件。開著時驗收指令多印一行提醒。
+ - 收工時(就算這個會談沒有待驗收)看收工所在的 repo 加上待驗收記到的 repo,gate 不是 off 而且開了保底的才讀;目標照 repo 順序、清單裡的順序取,不合命名規則的濾掉,同一個目標只讀一次,一次收工合計最多 6 個。
+ - 每個目標一支唯讀的 `kubectl get deployment`(3 秒請求逾時,輸出三欄:名字、uid、版本註記),全部同時開、共用一個截止時刻(最多 5 秒,而且要留 6 秒給收掉與擋下記帳);到時沒結束的整個程序群組一起收掉。輸出有任何一行不合格式、結尾沒換行、或超過 500 個,那個目標當讀不到。
+ - 讀到一半收到 SIGTERM、SIGHUP、SIGINT 時,先收掉全部 kubectl 群組(連它們叫起來的子程序)再以結束碼 0 結束。開 kubectl 到交回呼叫端之間收到的訊號先記下,開完當場收掉那一支再結束(不用擋訊號的遮罩,遮罩會被子程序繼承);讀指令那一半同一套。
+ - 跟這個會談的叢集基準檔(快取目錄裡 `<會談>.cluster.json`,每個目標各記最後一次讀成功的時刻)比:新出現、uid 或版本註記不同的補記成待驗收(`via: cluster`,時刻是那個目標在基準裡的時刻);被刪的、只改副本數的不算;第一次讀到、時刻超過 7 天、或時刻比這次收工開始還晚(時鐘倒退或檔案被改)的只寫不比。補記寫成功的目標才把基準往前推。
+ - 叢集補記不帶 KUBECONFIG(那欄寫 null):擋下訊息的驗收指令只取讀指令記的那幾筆的 KUBECONFIG,補記帶它沒有讀者,帶了反而讓環境變數很長時一行放不下。
+-- 基準存回時:這次收工有讀的 repo 只留這次選到的目標(沒選到的刪掉);這次沒讀的 repo 原樣搬過來,但只搬時刻不到 7 天、又不在未來的目標。
++- 基準存回時:只有這次讀成功的目標換成這次讀到的(那個目標整份取代);沒讀到的目標不分原因(名單外的 repo、掉出前 6 個、清單拿掉、讀不到)原樣保留,只留時刻不到 7 天、又不在未來的。整份超過 2 MB 時從保留的舊目標裡先丟時刻最舊的,這次讀到的不丟;只算這次讀到的就超過(同一目標被好幾個 repo 列時會照 repo 數重複)才整份不寫、記存活事件。開程序期間記下的訊號在開程序的 finally 裡補收,開程序丟哪種例外都一樣。
+ - 清理:收工讀叢集前先經過共用快取目錄函式(在鉤子共用模組,見 [[Systems/回合結束寫法檢查]]),它會刪掉這個目錄裡超過 7 天沒改的檔,別的會談留下的 `.cluster.json` 與寫一半的暫存檔一起清掉;不另寫一套。
+ - 收工比對時:叢集補記要收據版本表裡那個名字的版本等於補記的版本(沒有版本表的舊版收據只看時刻);清單拿掉開關的 repo,它的叢集補記不參與比對;這次讀成功的目標上已經不在的名字不再要求。叢集補記的叢集代號或 namespace 不是字串(檔案被改壞)時整筆照留、照常要收據,名字清單只看字串,一個字串名字都沒有的整筆照留、要整區收據。擋下訊息註明「可能不是你部署的」、逐筆印放棄指令,收據驗的是舊版本時印出兩邊的版本。
+ - 主要程式:鉤子的 `_cluster_fallback`、`_fb_read`、`_fb_lines`、`_fb_keep`、`_named_state`、`_pick`;開子程序、限量讀、收掉群組、接中斷訊號、附加寫待驗收是讀指令那一半與這段共用的模組層函式。
+ 
+ ## 放棄驗收
+ 
+ - 指令形狀 `lumos deploy-verify --waive --note "<理由>" [--pending <編號>]… [--context <叢集代號> --namespace <命名空間>]`,入口是 `scripts/lumos` 的 `cmd_deploy_waive`。
+ - 用在本來就驗不出「在工作」的部署:刪除、縮到 0、卸載,或指令失敗而確定沒改到叢集。
+ - 不指名時只放棄清單明寫不是正式環境的目標,其餘會列出來、要逐筆帶編號;理由至少 4 個字,會記進治理帳。
+diff --git a/scripts/hooks/claude/deploy-verify-hook.py b/scripts/hooks/claude/deploy-verify-hook.py
+index 2d9abb471..e60214309 100755
+--- a/scripts/hooks/claude/deploy-verify-hook.py
++++ b/scripts/hooks/claude/deploy-verify-hook.py
+@@ -1011,50 +1011,51 @@ class _OutputTooBig(Exception):
+     """子程序的輸出超過上限。"""
+ 
+ 
+ # ── 子程序與寫待驗收:讀指令那邊與收工讀叢集共用(開、限量讀、收掉程序群組、接中斷訊號、附加寫入)──
+ def _left_secs() -> float:
+     """還剩幾秒(可以是負的:用來判「時間用完」,所以不用有 1 秒下限的 _inner_budget)。"""
+     import time as _tm
+     return _outer_budget(_DEFAULT_BUDGET) * _BUDGET_RATIO - (_tm.monotonic() - (_BUDGET_START or _tm.monotonic()))
+ 
+ 
+-# 開程序期間收到的結束訊號先記在這裡、開完當場補收(見 _spawn_kubectl);跟收工 lint 鉤子 _on_sigterm 同一套做法
+-_SPAWNING = {"on": False, "sig": False}
++# 開程序期間收到的結束訊號先記在這裡、開完當場補收(見 _spawn_kubectl);跟收工 lint 鉤子 _on_sigterm 同一套做法、同樣的鍵名
++_STATE = {"spawning": False, "pending": False}
+ 
+ 
+ def _spawn_kubectl(args, cwd, env, into=None):
+     """開一支 kubectl;回 (程序或 None, 是不是找不到 kubectl)。標準輸入接空(要人輸入的憑證外掛直接報錯、不會停住)、錯誤輸出丟掉。
+     into:呼叫端收程序的清單,開出來當場放進去(還在「開程序中」的狀態裡),之後收到訊號時呼叫端收得到它。
+     ★開程序到登記之間收到的訊號先記下、開完當場補收★(代碼審 r1 資源席):那時呼叫端還沒拿到程序,處理器直接丟 SystemExit 會讓
+     kubectl 與它的子程序變孤兒;處理器在開程序期間只記下,這裡開完就收掉這支的群組再丟 SystemExit(0)。
+-    不用 pthread_sigmask 擋訊號:被擋的遮罩會被子程序繼承(收工 lint 鉤子 2026-11-06 自測踩過)。"""
++    不用 pthread_sigmask 擋訊號:被擋的遮罩會被子程序繼承(收工 lint 鉤子 2026-11-06 自測踩過)。
++    補收放在 finally:開程序丟的不是 OSError 時也照樣補收,記下的訊號不會被那個例外吞掉(代碼審 r2 資源席)。"""
+     proc, missing = None, False
+-    _SPAWNING["on"] = True
++    _STATE["spawning"] = True
+     try:
+         try:
+             # 直接給名字、讓系統照清過的 PATH 找(不自己查路徑:這支鉤子受「解析函式以外不准查執行檔位置」那道守衛管)。
+             # 自成一個程序群組:逾時要連它叫起來的子程序(kustomize 抓遠端時的 git、憑證外掛)一起收掉。
+             proc = subprocess.Popen(["kubectl", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     stdin=subprocess.DEVNULL, cwd=cwd, env=env, start_new_session=True)
+             if into is not None:
+                 into.append(proc)
+         except FileNotFoundError:
+             missing = True
+         except OSError:
+             pass
+     finally:
+-        _SPAWNING["on"] = False
+-    if _SPAWNING["sig"]:
+-        if proc is not None:
+-            _kill_group(proc)
+-        raise SystemExit(0)
++        _STATE["spawning"] = False
++        if _STATE["pending"]:
++            if proc is not None:
++                _kill_group(proc)
++            raise SystemExit(0)
+     return proc, missing
+ 
+ 
+ def _read_capped(proc, left):
+     """邊讀邊數 proc 的標準輸出,不整段收進記憶體:讀完回位元組,超過上限丟 _OutputTooBig,時間用完丟 TimeoutExpired。"""
+     import select
+     import time as _tm
+     end, parts, size, fd = _tm.monotonic() + left, [], 0, proc.stdout.fileno()
+     while True:
+         rest = end - _tm.monotonic()
+@@ -1113,22 +1114,22 @@ def _close_stdout(procs):
+             pass
+ 
+ 
+ def _exit_on_signals():
+     """接住 SIGTERM、SIGHUP、SIGINT 改成正常結束(外層逾時、關終端、Ctrl-C):kubectl 開在自己的程序群組,鉤子被砍時不會跟著死,
+     改成丟 SystemExit 才走得到呼叫端收掉群組的那段。平台沒有的那一種跳過,不連累其他。SIGKILL 接不到。
+     正在開 kubectl 時只記下、不丟(那支還沒交到呼叫端手上),由 _spawn_kubectl 開完補收。"""
+     import signal
+ 
+     def _bye(_sig, _frm):
+-        if _SPAWNING["on"]:
+-            _SPAWNING["sig"] = True
++        if _STATE["spawning"]:
++            _STATE["pending"] = True
+             return
+         raise SystemExit(0)
+     for sig in [x for x in (getattr(signal, n, None) for n in ("SIGTERM", "SIGHUP", "SIGINT")) if x is not None]:
+         try:
+             signal.signal(sig, _bye)
+         except (ValueError, OSError):
+             pass
+ 
+ 
+ def _line_of(rec) -> bytes:
+@@ -1521,21 +1522,21 @@ _RCPT_SCAN = 2000                   # 最多往回讀幾張(別的 repo 的也
+ _READ_MAX = 2 * 1024 * 1024
+ _RECORD_TIMEOUT = 5.0               # 擋下後記帳最多等幾秒
+ # 叢集保底(Projects/部署後驗收第三批_計劃):清單頂層寫 "cluster_fallback": true 的專案,收工時讀清單列的目標上 Deployment 的版本、
+ # 跟這個會談上一次收工讀到的(叢集基準)比,變了而沒有驗過那一版的收據就當一筆待驗收(叢集補記,via 是 cluster)
+ _FB_KEY = "cluster_fallback"
+ _FB_TARGETS = 6                     # 一次收工全部 repo 合計最多讀幾個目標
+ _FB_DEPS = 500                      # 一個目標超過這麼多個 Deployment 就當讀不到
+ _FB_READ = 5.0                      # 讀叢集最多幾秒
+ _FB_RESERVE = 6.0                   # 讀完之後要留的秒數:收掉寬限 2 秒、擋下記帳與輸出
+ _FB_GRACE = 2.0                     # 收掉還在跑的 kubectl 時,合計等幾秒
+-_FB_BASE_MAX = 2 * 1024 * 1024      # 叢集基準檔上限(6 個目標 × 500 個 × (253+36+20) 字元,算得出約 1.1 MB)
++_FB_BASE_MAX = 2 * 1024 * 1024      # 叢集基準檔上限(這次讀的 6 個目標 × 500 個 × (253+36+20) 字元約 1.1 MB;其餘是保留的舊目標,超過時丟最舊的)
+ _FB_STALE = 7 * 86400               # 叢集基準裡某個目標的時刻超過這麼久就當第一次讀到(只寫不比)
+ _FB_COMMAND = "(收工時比叢集版本發現)"
+ # 三欄、tab 分隔、一個 Deployment 一行;註記鍵的點要反斜線跳脫,沒有註記時第三欄是空字串(2026-12-13 kubectl 1.36 離線實測)
+ _FB_JSONPATH = (r'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}'
+                 r'{.metadata.annotations.deployment\.kubernetes\.io/revision}{"\n"}{end}')
+ _FB_UID = re.compile(r"^[0-9A-Fa-f-]{36}\Z")
+ # 版本註記只收 1 到 20 個阿拉伯數字,其他(沒有、null、別的字)一律記空字串;主程式 _dv_norm_rev 同一條規則(鉤子不能匯入主程式)
+ _FB_REV = re.compile(r"^[0-9]{1,20}\Z")
+ _FB_FLAGS = []                      # 收工這段吞掉的狀況,累加成一筆存活事件的說明(mark 只留最後一次)
+ _FOOTER = ('這次本來就是要停掉服務(刪除、縮到 0、卸載)的話,用放棄指令寫明:'
+@@ -2093,27 +2094,28 @@ def _fb_load(path):
+             isinstance(v, dict) and isinstance(v.get("targets"), dict) and all(
+                 isinstance(t, dict) and _num(t.get("ts")) and isinstance(t.get("deps"), dict) and all(
+                     isinstance(x, list) and len(x) == 2 and all(isinstance(y, str) for y in x) for x in t["deps"].values())
+                 for t in v["targets"].values())
+             for v in repos.values())
+     except (AttributeError, TypeError):
+         ok = False
+     return repos if ok else {}
+ 
+ 
+-def _fb_save(d, sid, repos):
++def _fb_save(d, sid, repos, fresh=frozenset()):
+     """整份叢集基準寫進同目錄暫存檔(0600)再換名;任何例外時刪掉暫存檔。共用存活紀錄模組修剪檔案那段同一套步驟
+-    (它內嵌在修剪函式裡、沒有可匯入的函式,所以照抄步驟)。超過上限整份不寫。成功回 None,否則回說明。"""
++    (它內嵌在修剪函式裡、沒有可匯入的函式,所以照抄步驟)。超過上限先照 _fb_fit 丟最舊的舊目標;只剩這次讀到的仍放不下才整份不寫。
++    成功回 None,否則回說明。"""
+     import tempfile
+-    body = json.dumps({"repos": repos}, ensure_ascii=False).encode("utf-8", "replace")
+-    if len(body) > _FB_BASE_MAX:
+-        return "叢集基準超過 2 MB,整份沒寫(舊基準保留)"
++    body = _fb_fit(repos, fresh)
++    if body is None:
++        return "叢集基準只算這次讀到的就超過 2 MB,整份沒寫(舊基準保留)"
+     tmp = None
+     try:
+         fd, tmp = tempfile.mkstemp(dir=str(d), prefix=sid + ".cluster.", suffix=".tmp")
+         with os.fdopen(fd, "wb") as fh:
+             fh.write(body)
+         os.replace(tmp, str(d / (sid + ".cluster.json")))
+         tmp = None
+     except OSError as e:
+         return "叢集基準寫入失敗:" + type(e).__name__
+     finally:
+@@ -2158,60 +2160,81 @@ def _cluster_fallback(sid, d, sh, repos, lists):
+     import time as _tm
+     targets = _fb_targets(repos, lists)
+     window = min(_FB_READ, _left_secs() - _FB_RESERVE)
+     if window < 1:
+         _flag("timeout", "剩下的時間不到 1 秒,叢集保底這次沒讀")
+         return {}
+     start = _tm.time()
+     _exit_on_signals()
+     got, timed = _fb_read(targets, window)
+     old = _fb_load(d / (sid + ".cluster.json"))
+-    new, seen, failed, why = {}, {}, 0, ""
++    new, seen, fresh, failed, why = {}, {}, set(), 0, ""
+     for ctx, ns, owners in targets:
+         key, cur = f"{ctx}\t{ns}", got.get((ctx, ns))
++        if cur is None:
++            continue                                 # 讀不到:跟其他沒讀的目標一樣交給 _fb_carry 保留
+         for repo in owners:
+             prev = ((old.get(repo) or {}).get("targets") or {}).get(key)
+-            slot = new.setdefault(repo, {"targets": {}})["targets"]      # 這次沒選到的目標不搬過來:等於修剪掉
+-            if cur is None:
+-                if prev is not None:
+-                    slot[key] = prev                 # 讀不到:舊資料與舊時刻原樣保留
+-                continue
++            slot = new.setdefault(repo, {"targets": {}})["targets"]
++            fresh.add((repo, key))
+             seen[(repo, ctx, ns)] = set(cur)
+             err = _fb_record(sid, d, sh, (repo, ctx, ns), cur, prev, start)
+             if err:
+                 failed, why = failed + 1, err
+                 slot[key] = prev                     # 補記沒寫成:基準不前進,下次收工會再比出同樣的變化
+                 continue
+             slot[key] = {"ts": start, "deps": {n: list(v) for n, v in cur.items()}}
+-    new.update(_fb_carry(old, repos, start))
++    _fb_carry(old, new, start)
+     unread = sum(1 for c, n, _o in targets if got.get((c, n)) is None)
+     if unread:
+         _flag("timeout" if timed else "error", f"叢集保底有 {unread} 個目標沒讀到(舊基準保留,下次再比)")
+     if failed:
+         _flag("error", f"叢集補記寫入失敗 {failed} 個目標({why}),叢集基準沒前進")
+-    err = _fb_save(d, sid, new)
++    err = _fb_save(d, sid, new, fresh)
+     if err:
+         _flag("error", err)
+     return seen
+ 
+ 
+-def _fb_carry(old, repos, start):
+-    """這次收工名單外的 repo(這次沒讀它的清單)的舊基準原樣搬過來,不算「沒選到」(代碼審 r1 通才席 g1:原本被修剪掉,回到那個
+-    repo 時被當第一次讀、漏比);只搬時刻不到 7 天、又不比這次開始晚的目標(超過 7 天本來就只寫不比,在未來的當失效)。"""
+-    out = {}
++def _fb_carry(old, new, start):
++    """這次沒讀到的目標(不分 repo:名單外的 repo、名單內被擠出前 6 個的、這次讀不到的)舊基準原樣搬進 new;只有這次讀到的目標才換成新的
++    (代碼審 r1 通才席 g1、r2 通才席 g2:原本被修剪掉,回來時被當第一次讀、漏比)。只搬時刻不到 7 天、又不比這次開始晚的
++    (超過 7 天本來就只寫不比,在未來的當失效)。總量超過上限時丟哪個由 _fb_fit 決定。"""
+     for repo, body in old.items():
+-        if repo in repos:
+-            continue
+-        keep = {k: t for k, t in body["targets"].items() if t["ts"] <= start and start - t["ts"] < _FB_STALE}
++        have = (new.get(repo) or {}).get("targets") or {}
++        keep = {k: t for k, t in body["targets"].items() if k not in have and t["ts"] <= start and start - t["ts"] < _FB_STALE}
+         if keep:
+-            out[repo] = {"targets": keep}
+-    return out
++            new.setdefault(repo, {"targets": {}})["targets"].update(keep)
++
++
++def _fb_dump(obj) -> bytes:
++    return json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace")
++
++
++def _fb_fit(repos, fresh):
++    """整份基準序列化;超過上限時從搬過來的舊目標(不在 fresh 裡的)先丟時刻最舊的,直到放得下(TTL 快取加大小上限的常見做法:
++    先丟過期、再丟最舊;過期的 _fb_carry 已經不搬)。這次讀到的一律不丟;只剩它們仍放不下回 None(代碼審 r2 正確性席 c1、通才席 g1:
++    原本整份不寫 → 基準卡住、同樣變化每次收工重複補記)。每丟一個先用它自己的序列化長度估、估到夠了才重新整份序列化確認。"""
++    body = _fb_dump({"repos": repos})
++    over = len(body) - _FB_BASE_MAX
++    if over <= 0:
++        return body
++    for _ts, repo, k in sorted((t["ts"], r, k) for r, v in repos.items() for k, t in v["targets"].items() if (r, k) not in fresh):
++        over -= len(_fb_dump({k: repos[repo]["targets"].pop(k)}))
++        if not repos[repo]["targets"]:
++            del repos[repo]
++        if over <= 0:
++            body = _fb_dump({"repos": repos})
++            over = len(body) - _FB_BASE_MAX
++            if over <= 0:
++                return body
++    return None
+ 
+ 
+ def _fb_record(sid, d, sh, where, cur, prev, start):
+     """一個 repo 的一個目標:基準在 7 天內,而且有名字新出現或 uid、版本註記不同(被刪的不算)就補記;回寫入失敗的說明或 None。
+     沒有基準、基準太舊,或基準時刻比這次收工開始還晚(時鐘倒退或檔案被改;代碼審 r1 c3、b2):基準失效,不補記,只等呼叫端
+     把基準推到現在(不然補記時刻落在未來,收據永遠對不上)。"""
+     if prev is None or start - prev["ts"] >= _FB_STALE or prev["ts"] > start:
+         return None
+     changed = [n for n, v in cur.items() if prev["deps"].get(n) != list(v)]
+     if not changed:
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index a02334046..ddd1b4960 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -201096,29 +201096,31 @@ def t_deploy_cluster_first_stop_baseline():
+               and base["c1\tn3"]["deps"] == {"a3": [_dc_uid("a3"), "3"]} and abs(base["c1\tn3"]["ts"] - t0) < 5, str(base)[:400])
+         mode = lab.basefile("S").stat().st_mode & 0o777
+         check("S2 叢集基準檔權限 0600", mode == 0o600, oct(mode))
+         check("S2 第一次只寫基準:待驗收沒有新增、沒擋下", rc == 0 and obj is None and [r["id"] for r in lab.pending("S")] == ["b1"],
+               f"{rc} {raw!r} {lab.pending('S')}")
+     finally:
+         lab.close()
+     lab = _DcLab()
+     try:
+         old = time.time() - 8 * 86400
+-        lab.set_base("S", {("c1", "dev"): (old, {"a": "3"}), ("c9", "gone"): (time.time() - 60, {"x": "1"})})
++        lab.set_base("S", {("c1", "dev"): (old, {"a": "3"}), ("c9", "gone"): (old, {"x": "1"}), ("c9", "keep"): (time.time() - 60, {"x": "1"})})
+         lab.world("c1", "dev", {"a": "4"})
+         t0 = time.time()
+         rc, obj, raw = lab.stop("S", "p1")
+         base = lab.base("S")
+         check("S2 B 基準時刻超過 7 天:當第一次讀到,只寫不比(版本變了也不補記、不擋),基準換成這次讀到的",
+               rc == 0 and obj is None and lab.pending("S") == [] and isinstance(base, dict) and base.get("c1\tdev", {}).get("deps") == {"a": [_dc_uid("a"), "4"]}
+               and base["c1\tdev"]["ts"] >= t0 - 1, f"{rc} {raw!r} {lab.pending('S')} {base}")
+-        check("S2 B 修剪:清單已經沒有的目標 c9/gone 從叢集基準刪掉", isinstance(base, dict) and sorted(base) == ["c1\tdev"], str(base))
++        # 代碼審 r2 起:沒讀到的目標不分原因都保留到 7 天(回來時才比得到);超過 7 天的才刪
++        check("S2 B 修剪:清單已經沒有的目標,8 天前的 c9/gone 刪掉、1 分鐘前的 c9/keep 保留",
++              isinstance(base, dict) and sorted(base) == ["c1\tdev", "c9\tkeep"], str(base))
+     finally:
+         lab.close()
+     print("  ✓ t_deploy_cluster_first_stop_baseline")
+ 
+ 
+ def _dc_change_lab(sid="S", rcpt=None):
+     """叢集基準 c1/dev 的 a 是 [u, "3"]、目標時刻 T;叢集上現在是 "4"。rcpt(T) 回一張收據的參數。"""
+     lab = _DcLab()
+     T = time.time() - 600
+     lab.set_base(sid, {("c1", "dev"): (T, {"a": "3"})})
+@@ -201724,26 +201726,31 @@ def t_deploy_cluster_read_kills_children():
+         p = subprocess.Popen([sys.executable, str(_DH_HOOK), "--budget", "20"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env=lab.env(), cwd=str(lab.repo))
+         p.stdin.write(json.dumps(ev).encode("utf-8"))
+         p.stdin.close()
+         end = time.time() + 15
+         while _dc_pids(pf) is None and p.poll() is None and time.time() < end:
+             time.sleep(0.02)
+         pids = _dc_pids(pf)
+         check("S5 訊號 B 前置:送訊號時鉤子還在讀叢集(假 kubectl 已開子程序、鉤子還沒結束)", pids is not None and p.poll() is None,
+               f"pids={pids} poll={p.poll()}")
++        t_sig = time.monotonic()
+         p.send_signal(_sig.SIGTERM)
+         out, err = p.communicate(timeout=30)
++        took = time.monotonic() - t_sig
+         alive = _dc_alive(pids)
+         check("S5 訊號 B 收工讀叢集途中收到 SIGTERM:鉤子結束碼 0、沒有例外追蹤,kubectl 與它的子程序都不在",
+               p.returncode == 0 and b"Traceback" not in err and pids is not None and not alive,
+               f"rc={p.returncode} pids={pids} alive={alive} {(out + err)[-300:]!r}")
++        # 代碼審 r2 整合席 i1:只看「最後沒孤兒」時,開程序狀態沒歸零(訊號只記下、不結束)也會等讀取截止後照綠;
++        # 判準照 vik、fallow-cli 的訊號測試:送訊號起限時結束。2 秒遠小於讀取截止(約 5 秒)。
++        check("S5 訊號 B 收到 SIGTERM 後 2 秒內結束(不等讀叢集截止)", took < 2, f"took={took:.2f}s")
+     finally:
+         _dc_reap(pids)
+         lab.close()
+     print("  ✓ t_deploy_cluster_read_kills_children")
+ 
+ 
+ def t_deploy_spawn_signal_window():
+     """開出 kubectl 之後、呼叫端登記之前收到 SIGTERM:那支(連同它的子程序)當場收掉、正常結束(SystemExit 0),不變孤兒。
+     判準來源:代碼審 r1 資源席 r2 與同 repo 收工 lint 鉤子的做法(開程序期間收到的訊號先記下、開完補收);
+     應抓到:處理器在開程序期間直接丟例外(程序沒人收)、或記下了卻沒補收(繼續往下跑)。"""
+@@ -201777,20 +201784,35 @@ def t_deploy_spawn_signal_window():
+                 "sys.exit(3)\n")
+         r = subprocess.run([sys.executable, "-c", code, str(_DH_HOOK), str(pf)], capture_output=True, text=True, timeout=60,
+                            env=lab.env(), cwd=str(lab.repo))
+         pids = _dc_pids(pf)
+         alive = _dc_alive(pids)
+         check("開程序到登記之間收到 SIGTERM:結束碼 0(當場 SystemExit 0、沒有繼續往下跑)、那支 kubectl 與它的子程序都不在",
+               r.returncode == 0 and pids is not None and not alive, f"rc={r.returncode} pids={pids} alive={alive} {r.stderr[-300:]}")
+     finally:
+         _dc_reap(pids)
+         lab.close()
++    # 代碼審 r2 資源席的觀察:開程序期間記下訊號後,開程序丟的不是 OSError(例:ValueError)時,補收那步也要跑(不吞訊號、不帶例外追蹤結束)
++    code2 = ("import importlib.util, os, signal, subprocess, sys, time\n"
++             "spec = importlib.util.spec_from_file_location('dvh', sys.argv[1])\n"
++             "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
++             "m._exit_on_signals()\n"
++             "def boom(*a, **k):\n"
++             "    os.kill(os.getpid(), signal.SIGTERM)\n"
++             "    time.sleep(0.05)\n"
++             "    raise ValueError('boom')\n"
++             "m.subprocess.Popen = boom\n"
++             "m._spawn_kubectl(['version'], None, dict(os.environ))\n"
++             "sys.exit(3)\n")
++    r = subprocess.run([sys.executable, "-c", code2, str(_DH_HOOK)], capture_output=True, text=True, timeout=60)
++    check("開程序期間收到 SIGTERM、開程序又丟 ValueError:結束碼 0、沒有例外追蹤(記下的訊號照樣補收)",
++          r.returncode == 0 and "Traceback" not in r.stderr, f"rc={r.returncode} {r.stderr[-300:]}")
+     print("  ✓ t_deploy_spawn_signal_window")
+ 
+ 
+ def t_deploy_cluster_odd_record_types():
+     """[S16] 叢集補記的 context／namespace 不是字串、或名字清單夾了不是字串的元素:收工不丟例外、照常擋下沒收據的待驗收;
+     context 怪的那筆整筆照留(要收據,不變放行),名字清單只留字串。判準來源:代碼審 r1 邊界席(TypeError 被吞成放行)。"""
+     for label, kw, needle in (("context 是 list", {"context": ["c1"]}, "讀不出部署到哪裡(編號 x1)"),
+                               ("namespace 是 dict", {"namespace": {"n": 1}}, "讀不出部署到哪裡(編號 x1)"),
+                               ("名字清單夾 list", {"deployments": [["a"], "a"]}, "c1/dev(編號 x1)"),
+                               ("名字清單全不是字串", {"deployments": [["a"]]}, "c1/dev(編號 x1)")):
+@@ -201839,44 +201861,133 @@ def t_deploy_cluster_long_kubeconfig():
+         recs = lab.cluster_recs("S")
+         check("S12 長 KUBECONFIG:補記一筆、kubeconfig_env 是 None、擋下", hit is True and len(recs) == 1 and recs[0].get("kubeconfig_env") is None
+               and "c1/dev" in why, f"{hit} {recs} {why[:300]}")
+         check("S12 長 KUBECONFIG:擋下訊息的驗收指令不帶 KUBECONFIG=", "KUBECONFIG=" not in why, why)
+     finally:
+         lab.close()
+     print("  ✓ t_deploy_cluster_long_kubeconfig")
+ 
+ 
+ def t_deploy_cluster_other_repo_kept():
+-    """[S2] 叢集基準存回時:這次收工名單外的 repo 原樣搬過來,但只搬時刻不到 7 天、又不在未來的目標;名單內的 repo 只留這次選到的。
+-    判準來源:代碼審 r1 通才席 g1(回到那個 repo 時被當第一次讀、漏比)。"""
++    """[S2] 叢集基準存回時:這次沒讀到的目標(不分 repo)原樣保留,但只留時刻不到 7 天、又不在未來的。
++    判準來源:代碼審 r1 通才席 g1(回到那個 repo 時被當第一次讀、漏比);r2 通才席 g2(同 repo 沒選到的也一樣)。"""
+     lab = _DcLab()
+     try:
+         now = time.time()
+         other = str(lab.root / "repoA")
+         dep = {"a": [_dc_uid("a"), "1"]}
+         data = {"repos": {
+             other: {"targets": {"c1\tdev": {"ts": now - 60, "deps": dep}, "c1\told": {"ts": now - 8 * 86400, "deps": dep},
+                                 "c1\tfut": {"ts": now + 3600, "deps": dep}}},
+             str(lab.repo): {"targets": {"c1\tdev": {"ts": now - 60, "deps": dep}, "c9\tgone": {"ts": now - 60, "deps": dep}}}}}
+         lab.basefile("S").write_text(json.dumps(data), encoding="utf-8")
+         lab.world("c1", "dev", {"a": "1"})
+         rc, obj, raw = lab.stop("S", "p1")
+         got = json.loads(lab.basefile("S").read_text(encoding="utf-8"))["repos"]
+         check("S2 名單外的 repoA:1 分鐘前的目標原樣搬過來(時刻與內容不變)",
+               rc == 0 and got.get(other, {}).get("targets", {}).get("c1\tdev") == {"ts": now - 60, "deps": dep}, f"{rc} {raw!r} {got}")
+         check("S2 名單外的 repoA:8 天前與在未來的目標修剪掉", sorted(got.get(other, {}).get("targets", {})) == ["c1\tdev"], str(got))
+-        check("S2 名單內的 repo:只留這次選到的 c1/dev(c9/gone 修剪掉)", sorted(got.get(str(lab.repo), {}).get("targets", {})) == ["c1\tdev"], str(got))
++        mine = got.get(str(lab.repo), {}).get("targets", {})
++        check("S2 名單內的 repo:這次沒選到的 c9/gone(1 分鐘前)也原樣保留,選到的 c1/dev 換成這次讀到的",
++              sorted(mine) == ["c1\tdev", "c9\tgone"] and mine["c9\tgone"] == {"ts": now - 60, "deps": dep}, str(got))
+     finally:
+         lab.close()
+     print("  ✓ t_deploy_cluster_other_repo_kept")
+ 
+ 
++def t_deploy_cluster_unselected_kept():
++    """[S2] 同一個 repo 的清單列了 7 個目標(超過一次最多讀 6 個):沒讀到的第 7 個基準保留;下次輪到它讀、版本變了照常補記。
++    判準來源:代碼審 r2 通才席 g2(被擠出前 6 個的基準被刪,回來時當第一次讀、漏比);應抓到:只保留這次讀到的目標。"""
++    lab = _DcLab(targets=tuple(("c1", f"n{i}") for i in range(1, 8)))
++    try:
++        now = time.time()
++        lab.set_base("S", {("c1", "n7"): (now - 60, {"a": "1"})})
++        for i in range(1, 8):
++            lab.world("c1", f"n{i}", {"a": "1"})
++        rc, obj, raw = lab.stop("S", "p1")
++        b = lab.base("S") or {}
++        check("S2 第一次收工:讀了前 6 個、第 7 個沒讀,它的基準原樣保留",
++              rc == 0 and len(lab.reads()) == 6 and b.get("c1\tn7", {}).get("ts") == now - 60, f"{rc} {raw!r} {lab.reads()} {sorted(b)}")
++        lab.setlist(targets=tuple(("c1", f"n{i}") for i in range(2, 8)))
++        lab.world("c1", "n7", {"a": "2"})
++        hit, why = lab.blocked("S", "p2")
++        recs = [r for r in lab.cluster_recs("S") if r.get("namespace") == "n7"]
++        check("S2 下次輪到第 7 個:版本從 1 變 2,照常補記並擋下", hit is True and len(recs) == 1 and recs[0].get("revisions") == {"a": "2"},
++              f"{hit} {recs} {why[:300]}")
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_cluster_unselected_kept")
++
++
++def t_deploy_cluster_base_size_trim():
++    """[S2] 保留的舊目標加起來讓叢集基準超過 2 MB:從保留的目標裡先丟時刻最舊的,直到放得下;這次讀到的不丟,基準照常往前推。
++    判準來源:代碼審 r2 正確性席 c1、通才席 g1(整份不寫 → 基準卡住、同樣變化每次收工重複補記);
++    做法照 TTL 快取加大小上限的常見做法(先丟過期、再丟最舊)。應抓到:超過上限整份不寫、丟到這次讀到的、丟錯順序。"""
++    lab = _DcLab()
++    try:
++        now = time.time()
++        other = str(lab.root / "repoA")
++        # 舊基準要讀得進來(讀檔本身有 2 MB 上限),所以造成「剛好在上限下 80 位元組」,再由這次讀到的 c1/dev 把整份推過上限
++        cap = 2 * 1024 * 1024
++        big = {f"d{i:05d}": [_dc_uid(f"d{i:05d}"), "1"] for i in range(11500)}
++        tg = {f"c1\tx{k}": {"ts": now - 300 + 100 * k, "deps": dict(big)} for k in range(3)}
++        data = {"repos": {other: {"targets": tg}}}
++        tg["c1\tx2"]["deps"]["pad"] = [_dc_uid("pad"), ""]
++        tg["c1\tx2"]["deps"]["pad"][1] = "1" * (cap - 80 - len(json.dumps(data, ensure_ascii=False).encode("utf-8")))
++        lab.basefile("S").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
++        sz0 = lab.basefile("S").stat().st_size
++        check("S2 大小前置:舊基準在上限下 80 位元組(讀得進來)", sz0 == cap - 80, str(sz0))
++        lab.world("c1", "dev", {"a": "1"})
++        t0 = time.time()
++        rc, obj, raw = lab.stop("S", "p1")
++        size = lab.basefile("S").stat().st_size
++        got = json.loads(lab.basefile("S").read_text(encoding="utf-8"))["repos"]
++        keep = sorted(got.get(other, {}).get("targets", {}))
++        mine = (got.get(str(lab.repo), {}).get("targets", {})).get("c1\tdev", {})
++        check("S2 大小:基準寫成功、不超過 2 MB,這次讀到的 c1/dev 在、時刻推到這次",
++              rc == 0 and size <= 2 * 1024 * 1024 and mine.get("ts", 0) >= t0 - 1, f"{rc} {raw!r} size={size} {mine.get('ts')} t0={t0}")
++        check("S2 大小:丟的是最舊的 x0,較新的 x1、x2 留著", keep == ["c1\tx1", "c1\tx2"], str(keep))
++    finally:
++        lab.close()
++    # 同一個目標被好幾個 repo 列時,這次讀到的那份會照 repo 數重複,只算這次讀到的就可能超過上限:這時舊的丟光也不丟這次讀到的,整份不寫
++    m = _load_hook_mod("dvh_fit", "deploy-verify-hook.py")
++    huge = {f"d{i:05d}": ["0" * 36, "1" * 20] for i in range(40000)}
++    repos = {"/r1": {"targets": {"c1\tdev": {"ts": 100.0, "deps": huge}}}, "/r0": {"targets": {"c1\told": {"ts": 50.0, "deps": {"a": ["0" * 36, "1"]}}}}}
++    check("S2 大小:只算這次讀到的就超過 2 MB → 回 None(整份不寫),不把這次讀到的丟掉換成寫得下",
++          m._fb_fit(repos, {("/r1", "c1\tdev")}) is None, str(sorted(repos)))
++    # 同一件事走整條收工:三個 repo 都列同樣 6 個目標、每個 500 個長名字,這次讀到的照 repo 數重複後約 2.7 MB:整份不寫、舊基準原樣、記存活事件
++    lab = _DcLab()
++    try:
++        tg6 = tuple(("c1", f"n{i}") for i in range(1, 7))
++        lab.setlist(True, tg6)
++        for nm in ("two", "three"):
++            rp = lab.root / nm
++            rp.mkdir()
++            subprocess.run(["git", "init", "-q", str(rp)], check=True, capture_output=True)
++            (rp / ".lumos").mkdir()
++            (rp / ".lumos" / "config.json").write_text("{}", encoding="utf-8")
++            lab.setlist(True, tg6, repo=rp)
++            lab.pend("S", "t" + nm, context="c1", namespace="qa", repo=str(rp), deployments=["x"])
++            lab.rcpt(context="c1", namespace="qa", repo=str(rp))
++        for c, n in tg6:
++            lab.world(c, n, {("a" * 240) + f"-{n}-{i:04d}": "1" for i in range(500)})
++        lab.set_base("S", {("c9", "old"): (time.time() - 60, {"a": "1"})})
++        before = lab.basefile("S").read_bytes()
++        rc, obj, raw = lab.stop("S", "p1")
++        check("S2 大小(整條收工):6 個目標都讀到、三個 repo 份超過 2 MB → 舊基準原樣、存活事件說明整份沒寫",
++              rc == 0 and len(lab.reads()) == 6 and lab.basefile("S").read_bytes() == before and "整份沒寫" in lab.events_text(),
++              f"{rc} {raw!r} reads={len(lab.reads())} {lab.last_event()}")
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_cluster_base_size_trim")
++
++
+ def t_deploy_cluster_sweeps_old_files():
+     """[S2] 開了叢集保底的收工會清掉快取目錄裡超過 7 天沒改的別會談 .cluster.json 與 .cluster.*.tmp,7 天內的留著。
+     清理走的是收工先呼叫的共用快取目錄函式(它清整個目錄超過 7 天的檔),不是另寫一套;這支守住「叢集基準檔有清理路徑」。
+     判準來源:代碼審 r1 通才席 g2(基準檔與暫存檔長期累積);應抓到:收工不再經過那個共用函式。"""
+     lab = _DcLab()
+     try:
+         lab.world("c1", "dev", {"a": "1"})
+         d = lab.cache()
+         old = time.time() - 8 * 86400
+         day = time.time() - 86400
