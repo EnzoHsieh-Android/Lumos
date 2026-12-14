@@ -1,8 +1,8 @@
 ---
 type: project
-status: doing
+status: done
 created: 2026-12-11
-updated: 2026-12-11
+updated: 2026-12-14
 aliases:
   - C# 架構與流程補強調研
   - 契約差異閘與流程證據門檻調研
@@ -12,7 +12,7 @@ related:
   - "[[Projects/代碼審鏡頭對照DDIA_調研]]"
 tags:
   - type/project
-  - status/doing
+  - status/done
   - scope/guards-gates
 summary: |-
   WHY:立案(2026-12-11 使用者:新公司必備技能是微服務、DDD、Clean Architecture、事件驅動,以及分散式交易、補償、對帳;要我們圍繞這些補強 lumos 對 C#/.NET 後端的把關)——五路查證(架構邊界、服務契約、事件驅動、分散式交易與補償、對帳)加八個本機實跑實驗 [出處:2026-12-11 使用者要求與本篇] [因:先查世界與實跑再決定接什麼,不憑印象建]
@@ -28,6 +28,7 @@ summary: |-
   PRIOR-ART:oasdiff(OpenAPI 破壞性比對)、Microsoft.Extensions.ApiDescription.Server(建置時產文件)、ArchUnitNET(含 Freeze 與 Slices)、CsCheck(性質與模型式測試)、Polly 與 Microsoft.Extensions.Http.Resilience(故障注入與重試)、MassTransit 測試匯流排與 PactNet(只當測試手段,不綁定);理論面 Garcia-Molina 1987 Sagas、Helland 2007、Microsoft 與 Google 的 API 相容指引
   RETIRE-IF:使用者確認不再以 C#/.NET 後端為主要工作語言,或四個機制裡任一個上線後連續八週零觸發,該機制就停止擴充只維持不壞
   REVISIT:2026-12-25 使用者複核本篇〈待使用者複核〉三點並裁定;沒裁定就把三點維持標成建議值,不寫進任何規則
+  SEE:[[Projects/CSharp介面契約差異閘_計劃]] [[Projects/CSharp流程證據門檻_計劃]] [[Projects/CSharp模組邊界守衛_計劃]] [[Projects/CSharp對帳不變量範本_計劃]]
 ---
 # CSharp架構與流程補強_調研
 

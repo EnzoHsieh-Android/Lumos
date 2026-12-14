@@ -1,11 +1,11 @@
 ---
 type: project
-status: todo
+status: done
 created: 2026-12-13
 updated: 2026-12-14
 tags:
   - type/project
-  - status/todo
+  - status/done
   - scope/guards-gates
 lands_in:
   - Systems/csharp-arch-template
@@ -20,7 +20,7 @@ related:
 
 > 白話:現在的 C# 架構範本只管「層」(領域、應用、基礎設施、API 誰能碰誰),不管「業務模組」——訂單模組的程式可以直接拿付款模組的領域物件來用,沒有任何一條規則會紅。這份計劃讓產生器多收一個參數,宣告專案裡有哪些業務模組;有宣告時,產出的架構測試多三支:模組之間只准碰對方的公開型別(應用層的 Contracts 與領域層的 Events)、公開型別自己不准帶出模組內部型別、宣告的模組名在程式裡真的找得到。沒宣告就不產這三支,節點上明寫「模組之間的相依沒檢查」。有宣告時,節點也逐一列出哪些位置的型別不受模組規則管。
 
-調研 [[Projects/CSharp架構與流程補強_調研]]〈四個機制與不做清單〉第 3 個的前半(模組邊界)。後半「以違規為單位的基準線」另開一份計劃,設計前先實測 ArchUnitNET 能不能逐條列出違規的來源與目標型別。程式還沒寫。
+調研 [[Projects/CSharp架構與流程補強_調研]]〈四個機制與不做清單〉第 3 個的前半(模組邊界)。後半「以違規為單位的基準線」另開一份計劃,設計前先實測 ArchUnitNET 能不能逐條列出違規的來源與目標型別。前半(模組邊界)2026-12-14 已合進主線(PR #321);後半基準線還沒開計劃,見下面的 REVISIT。
 
 PRIOR-ART: Spring Modulith 把主套件底下的直接子套件當模組、別的模組只准碰它的 API 套件(`verify()`),模組發布的事件也是它的公開介面;kgrzybek/modular-monolith-with-ddd 用 NetArchTest 逐模組寫「不准相依其他模組的命名空間」、只放行收整合事件的處理器;ArchUnitNET 的 Slices 以葉命名空間切、切不出模組級(調研 E8 實跑),所以照 Spring Modulith 的規則形狀用 ArchUnitNET 的型別規則自己寫,不另裝套件。
 RETIRE-IF: 2027-06-30 人裁時,Enzo 手上的 C# 專案沒有任何一個用 `--context` 產過架構測試,就撤掉參數、資料檔的八塊與它們的測試;或採用的專案回報 M01 誤報(合規的寫法被判紅)多過真報。

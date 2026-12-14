@@ -1,11 +1,11 @@
 ---
 type: project
-status: todo
+status: done
 created: 2026-12-06
 updated: 2026-12-06
 tags:
   - type/project
-  - status/todo
+  - status/done
   - scope/stack-knowledge
 lands_in:
   - Systems/csharp規則包

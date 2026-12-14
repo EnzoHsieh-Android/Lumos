@@ -1,11 +1,11 @@
 ---
 type: project
-status: todo
+status: done
 created: 2026-12-05
-updated: 2026-12-07
+updated: 2026-12-14
 tags:
   - type/project
-  - status/todo
+  - status/done
   - scope/guards-gates
 lands_in:
   - Systems/csharp規則包
@@ -18,6 +18,7 @@ related:
   - "[[Projects/CSharp檢查閘真的擋_計劃]]"
   - "[[Systems/kotlin規則包]]"
   - "[[Systems/test-guard]]"
+  - "[[Verification/2026-12-08_CSharp停放規則樣本外量測]]"
 ---
 # CSharp規則包地基與回合結束檢查_計劃(草稿,第 4 層之 1,修訂版二)
 
@@ -529,6 +530,10 @@ minor(折)
 
 - 六支要真的 ast-grep 的測試(空 catch、async void、TransactionScope、ignores 只用檔名、工作樹新增告警、回合結束鉤子),本機沒裝 ast-grep 時原本印一句就結束;改成丟出「只驗到原始碼」的跳過訊號,跟主線其他同類測試一致。
 - 起因:推送前檢查跑到零斷言守衛測試,它不准測試在一條斷言都沒跑的情況下安靜結束(看起來像通過)。只改測試的跳過寫法,規則、自檢、鉤子行為都沒動。
+
+**結案後的樣本外量測(2026-12-08)**
+
+- 停放的規則拿外部專案量過一次,沒有一條達到升級線,停放照舊;測試碼是誤報大宗,三種誤報要改規則形狀才救得了。細節與數字在 [[Verification/2026-12-08_CSharp停放規則樣本外量測]]。
 
 ## 附錄
 
