@@ -1,0 +1,2177 @@
+diff --git a/scripts/hooks/claude/deploy-verify-hook.py b/scripts/hooks/claude/deploy-verify-hook.py
+index e23ae1af8..d5544eff1 100755
+--- a/scripts/hooks/claude/deploy-verify-hook.py
++++ b/scripts/hooks/claude/deploy-verify-hook.py
+@@ -2,21 +2,26 @@
+ # SPDX-FileCopyrightText: 2026 Enzo Hsieh
+ # SPDX-License-Identifier: MIT
+ """部署後驗收:記下「這個會談對叢集下過部署指令」(Projects/部署後驗收_計劃)。
+ 
+ 白話:AI 代理用 Bash 跑了 kubectl 或 helm 的部署指令之後,這支鉤子把「部署到哪個叢集、哪個 namespace」記成一筆待驗收,
+ 收工時拿這些待驗收去對驗收收據:沒對到就擋下(附可以照抄的驗收指令);同一批只擋一次,之後放行並印一行給使用者看。
+ 
+ - 掛在工具呼叫後與工具呼叫失敗後(只看 Bash):指令失敗時叢集可能已經被改一半,所以失敗的也記。這一半只記,不輸出任何東西給模型。
+ - 掛在收工(Stop):對收據、擋下或放行;擋下後請可信的 lumos 記一筆帳。
+ - 預篩(字串裡要同時有 kubectl 或 helm 與部署子指令字樣)與「是不是消費專案」排在最前面,不相干的呼叫不留任何痕跡。
+-- 只開兩種不連叢集的子程序:kubectl config view(讀本機設定)與 kubectl kustomize(本機組出設定)。
++- 讀指令那一半只開兩種不連叢集的子程序:kubectl config view(讀本機設定)與 kubectl kustomize(本機組出設定)。
++- 叢集保底(Projects/部署後驗收第三批_計劃):驗收清單頂層寫 "cluster_fallback": true 的專案,收工時(就算這個會談沒有待驗收)
++  平行讀清單列的目標(全部 repo 合計最多 6 個)上 Deployment 的名字、uid 與版本註記(kubectl get deployment,唯讀、最多 5 秒),
++  跟這個會談上一次收工讀到的(叢集基準)比;新出現或 uid、版本註記變了的補記成待驗收(via 是 cluster),要有驗過那一版的收據才放行。
++  沒開的專案收工照舊不連叢集;gate 是 off 的不讀。
++- 清單有列工作負載的目標:待驗收記到的清單外服務,各要一張指名它的收據(整區收據不涵蓋,舊版整區收據除外)。
+ - 讀不出部署到哪裡、或寫法認不出來的,一律記成「未定」,不往寬鬆那邊猜。
+ - 任何失敗都放行(結束碼 0);吞掉的逾時與失敗自己記一筆存活事件。
+ 
+ 切指令用的那一大段與逾時預算、清 PATH 是別支鉤子的逐字複本(見 [[Systems/hook信任邊界]]),有守衛測試盯著一字不差。
+ """
+ from __future__ import annotations
+ 
+ import json
+ import os
+ import re
+@@ -999,41 +1004,152 @@ def _cmdline_deployments(seg):
+         elif p.lower() in _DEPLOY_KINDS:
+             names += [_lit(x) for x in pos[k + 1:] if "/" not in x and "=" not in x and _lit(x)]
+             break
+     return names
+ 
+ 
+ class _OutputTooBig(Exception):
+     """子程序的輸出超過上限。"""
+ 
+ 
++# ── 子程序與寫待驗收:讀指令那邊與收工讀叢集共用(開、限量讀、收掉程序群組、接中斷訊號、附加寫入)──
++def _left_secs() -> float:
++    """還剩幾秒(可以是負的:用來判「時間用完」,所以不用有 1 秒下限的 _inner_budget)。"""
++    import time as _tm
++    return _outer_budget(_DEFAULT_BUDGET) * _BUDGET_RATIO - (_tm.monotonic() - (_BUDGET_START or _tm.monotonic()))
++
++
++def _spawn_kubectl(args, cwd, env):
++    """開一支 kubectl;回 (程序或 None, 是不是找不到 kubectl)。標準輸入接空(要人輸入的憑證外掛直接報錯、不會停住)、錯誤輸出丟掉。"""
++    try:
++        # 直接給名字、讓系統照清過的 PATH 找(不自己查路徑:這支鉤子受「解析函式以外不准查執行檔位置」那道守衛管)。
++        # 自成一個程序群組:逾時要連它叫起來的子程序(kustomize 抓遠端時的 git、憑證外掛)一起收掉。
++        return subprocess.Popen(["kubectl", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
++                                stdin=subprocess.DEVNULL, cwd=cwd, env=env, start_new_session=True), False
++    except FileNotFoundError:
++        return None, True
++    except OSError:
++        return None, False
++
++
++def _read_capped(proc, left):
++    """邊讀邊數 proc 的標準輸出,不整段收進記憶體:讀完回位元組,超過上限丟 _OutputTooBig,時間用完丟 TimeoutExpired。"""
++    import select
++    import time as _tm
++    end, parts, size, fd = _tm.monotonic() + left, [], 0, proc.stdout.fileno()
++    while True:
++        rest = end - _tm.monotonic()
++        if rest <= 0 or not select.select([fd], [], [], rest)[0]:
++            raise subprocess.TimeoutExpired("kubectl", left)
++        chunk = os.read(fd, 65536)
++        if not chunk:
++            break
++        size += len(chunk)
++        if size > _OUT_MAX:
++            raise _OutputTooBig
++        parts.append(chunk)
++    proc.wait(timeout=max(0.1, end - _tm.monotonic()))
++    return b"".join(parts)
++
++
++def _signal_group(proc):
++    """對 proc 的整個程序群組送結束訊號(不等)。"""
++    import signal
++    try:
++        os.killpg(proc.pid, signal.SIGKILL)
++    except (OSError, AttributeError):                # 群組已經不在,或平台沒有 killpg:退回只殺直接子程序
++        try:
++            proc.kill()
++        except OSError:
++            pass
++
++
++def _kill_group(proc):
++    _signal_group(proc)
++    try:
++        proc.wait(timeout=2)
++    except Exception:
++        pass
++
++
++def _kill_groups(procs, grace):
++    """收掉好幾個群組:先對每個都送結束訊號、全部送完才等,等待合計 grace 秒(不是每支各等)。"""
++    import time as _tm
++    for p in procs:
++        _signal_group(p)
++    end = _tm.monotonic() + grace
++    for p in procs:
++        try:
++            p.wait(timeout=max(0.01, end - _tm.monotonic()))
++        except Exception:
++            pass
++
++
++def _exit_on_signals():
++    """接住 SIGTERM、SIGHUP、SIGINT 改成正常結束(外層逾時、關終端、Ctrl-C):kubectl 開在自己的程序群組,鉤子被砍時不會跟著死,
++    改成丟 SystemExit 才走得到呼叫端收掉群組的那段。平台沒有的那一種跳過,不連累其他。SIGKILL 接不到。"""
++    import signal
++
++    def _bye(_sig, _frm):
++        raise SystemExit(0)
++    for sig in [x for x in (getattr(signal, n, None) for n in ("SIGTERM", "SIGHUP", "SIGINT")) if x is not None]:
++        try:
++            signal.signal(sig, _bye)
++        except (ValueError, OSError):
++            pass
++
++
++def _line_of(rec) -> bytes:
++    """一筆待驗收序列化成一行(UTF-8,結尾換行)。"""
++    return (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8", "replace")
++
++
++def _append_pending(sh, d, sid, lines):
++    """把幾行附加寫進這個會談的待驗收檔(一行一次 write,留在原子範圍內;不跟著符號連結);全寫成功回 None,否則回說明。"""
++    if not sid or not sh._stop_dir_ok(d):
++        return "快取目錄不可信或會談編號不能當檔名,待驗收沒寫"
++    try:
++        fd = os.open(str(d / (sid + ".pending.jsonl")), os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
++    except OSError as e:
++        return "待驗收檔打不開:" + type(e).__name__
++    try:
++        for line in lines:
++            os.write(fd, line)
++    except OSError as e:
++        return "待驗收寫入失敗:" + type(e).__name__
++    finally:
++        os.close(fd)
++    return None
++
++
+ class _Recorder:
+     """一次 Bash 呼叫的判讀與寫入。每定好一筆就立刻寫,不等全部判完(中途被砍時前面的已經在檔裡)。"""
+ 
+     def __init__(self, event, root, shared):
+         self.root, self.sh = root, shared
+         self.cmd = event["tool_input"]["command"]
+         self.cwd0 = event.get("cwd") if isinstance(event.get("cwd"), str) else None
+         self.sid = shared._mark_name(event.get("session_id") or "")
+         self.failed = event.get("hook_event_name") == "PostToolUseFailure"
+         self.seen, self.views, self.uses = {}, {}, []
+         self.retarget = False
+         self.with_start = False
+         self.kubectl = None
+         self.dir = None
+         self.scans = {}                              # (路徑, 要不要往下走) → 掃出來的物件清單或 None:同一支檔被很多段指到只讀一次
+ 
+-    # ── 子程序(只有 kubectl config view 與 kubectl kustomize 兩種)──
++    # ── 子程序(只有 kubectl config view 與 kubectl kustomize 兩種;開、讀、收掉用模組層那幾支共用的)──
++    _read_capped = staticmethod(_read_capped)
++    _kill_group = staticmethod(_kill_group)
++
+     def _left(self) -> float:
+-        """還剩幾秒(可以是負的:用來判「時間用完」,所以不用有 1 秒下限的 _inner_budget)。"""
+-        import time as _tm
+-        return _outer_budget(_DEFAULT_BUDGET) * _BUDGET_RATIO - (_tm.monotonic() - (_BUDGET_START or _tm.monotonic()))
++        return _left_secs()
+ 
+     def _kubectl(self, args, cwd, kc_env):
+         left = self._left()
+         if left <= 0.2:
+             mark("timeout", "時間用完,剩下的部署記成未定")
+             return None
+         if self.kubectl == "":          # 上一次就找不到 kubectl:不再試
+             return None
+         env = dict(os.environ)
+         if kc_env is not None:
+@@ -1053,65 +1169,24 @@ class _Recorder:
+         finally:
+             try:
+                 proc.stdout.close()
+             except OSError:
+                 pass
+         if proc.returncode != 0:
+             return None
+         return out.decode("utf-8", "replace")
+ 
+     def _spawn(self, args, cwd, env):
+-        try:
+-            # 直接給名字、讓系統照清過的 PATH 找(不自己查路徑:這支鉤子受「解析函式以外不准查執行檔位置」那道守衛管)。
+-            # 自成一個程序群組:逾時要連它叫起來的子程序(kustomize 抓遠端時的 git)一起收掉。
+-            return subprocess.Popen(["kubectl", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+-                                    stdin=subprocess.DEVNULL, cwd=cwd or self.cwd0, env=env, start_new_session=True)
+-        except FileNotFoundError:
++        proc, missing = _spawn_kubectl(args, cwd or self.cwd0, env)
++        if missing:
+             self.kubectl = ""                        # 找不到 kubectl:之後不再試
+-        except OSError:
+-            pass
+-        return None
+-
+-    @staticmethod
+-    def _read_capped(proc, left):
+-        """邊讀邊數 proc 的標準輸出,不整段收進記憶體:讀完回位元組,超過上限丟 _OutputTooBig,時間用完丟 TimeoutExpired。"""
+-        import select
+-        import time as _tm
+-        end, parts, size, fd = _tm.monotonic() + left, [], 0, proc.stdout.fileno()
+-        while True:
+-            rest = end - _tm.monotonic()
+-            if rest <= 0 or not select.select([fd], [], [], rest)[0]:
+-                raise subprocess.TimeoutExpired("kubectl", left)
+-            chunk = os.read(fd, 65536)
+-            if not chunk:
+-                break
+-            size += len(chunk)
+-            if size > _OUT_MAX:
+-                raise _OutputTooBig
+-            parts.append(chunk)
+-        proc.wait(timeout=max(0.1, end - _tm.monotonic()))
+-        return b"".join(parts)
+-
+-    @staticmethod
+-    def _kill_group(proc):
+-        import signal
+-        try:
+-            os.killpg(proc.pid, signal.SIGKILL)
+-        except (OSError, AttributeError):            # 群組已經不在,或平台沒有 killpg:退回只殺直接子程序
+-            try:
+-                proc.kill()
+-            except OSError:
+-                pass
+-        try:
+-            proc.wait(timeout=2)
+-        except Exception:
+-            pass
++        return proc
+ 
+     def _view(self, ctx, kc_flag, kc_env, cwd):
+         """讀本機 kubeconfig:回 (context 名, 預設 namespace) 或 None。不連叢集。"""
+         key = (ctx, kc_flag, kc_env, cwd)
+         if key not in self.views:
+             args = ["config", "view", "--minify", "-o", "json"]
+             if ctx:
+                 args += ["--context", ctx]
+             if kc_flag:
+                 args += ["--kubeconfig", kc_flag]
+@@ -1294,41 +1369,29 @@ class _Recorder:
+                "scope": scope, "deployments": names[:50], "kubeconfig_flag": kc_flag, "kubeconfig_env": kc_env,
+                "ts": _tm.time(), "command": _redact(self.cmd)[:_CMD_KEEP], "failed": self.failed, "with_start": self.with_start}
+         if why:
+             rec["why"] = why
+         line = self._fit(rec)
+         if line is None:
+             mark("error", "待驗收一行超過上限,沒寫")
+             return
+         if self.dir is None:
+             self.dir = self.sh._cache_dir_under_home("deploy-verify", "部署後驗收")
+-        if not self.sid or not self.sh._stop_dir_ok(self.dir):
+-            mark("error", "快取目錄不可信或會談編號不能當檔名,待驗收沒寫")
+-            return
+-        try:
+-            fd = os.open(str(self.dir / (self.sid + ".pending.jsonl")),
+-                         os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+-        except OSError as e:
+-            mark("error", "待驗收檔打不開:" + type(e).__name__)
+-            return
+-        try:
+-            os.write(fd, line)
+-        except OSError as e:
+-            mark("error", "待驗收寫入失敗:" + type(e).__name__)
+-        finally:
+-            os.close(fd)
++        err = _append_pending(self.sh, self.dir, self.sid, [line])
++        if err:
++            mark("error", err)
+ 
+     @staticmethod
+     def _fit(rec):
+         """序列化成一行;太長就先截原始指令,再清工作負載名;還是太長回 None。"""
+         while True:
+-            line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8", "replace")
++            line = _line_of(rec)
+             if len(line) <= _LINE_MAX:
+                 return line
+             if rec["command"]:
+                 rec["command"] = rec["command"][:len(rec["command"]) // 2]
+             elif rec["deployments"]:
+                 rec["deployments"], rec["truncated"] = [], True
+             else:
+                 return None
+ 
+     def unknown(self, why):
+@@ -1418,20 +1481,38 @@ class _Recorder:
+ 
+ # ── 收工擋:這個會談的部署有沒有對到驗收收據 ──────────────────────────────────────────
+ HEAD = "LUMOS-DEPLOY-VERIFY:這個會談有部署還沒通過驗收"
+ MAX_BATCHES = 3                     # 一回合最多擋幾批(沒有回合編號的回合整個會談共用這個數)
+ _OK_RESULTS = ("pass", "ready-only")
+ _REASON_CAP = 1500                  # 擋下原因的字數上限(太長會被截成頭尾預覽)
+ _RCPT_MAX = 400                     # 最多用這幾個 repo 最新的幾張收據
+ _RCPT_SCAN = 2000                   # 最多往回讀幾張(別的 repo 的也算在內)
+ _READ_MAX = 2 * 1024 * 1024
+ _RECORD_TIMEOUT = 5.0               # 擋下後記帳最多等幾秒
++# 叢集保底(Projects/部署後驗收第三批_計劃):清單頂層寫 "cluster_fallback": true 的專案,收工時讀清單列的目標上 Deployment 的版本、
++# 跟這個會談上一次收工讀到的(叢集基準)比,變了而沒有驗過那一版的收據就當一筆待驗收(叢集補記,via 是 cluster)
++_FB_KEY = "cluster_fallback"
++_FB_TARGETS = 6                     # 一次收工全部 repo 合計最多讀幾個目標
++_FB_DEPS = 500                      # 一個目標超過這麼多個 Deployment 就當讀不到
++_FB_READ = 5.0                      # 讀叢集最多幾秒
++_FB_RESERVE = 6.0                   # 讀完之後要留的秒數:收掉寬限 2 秒、擋下記帳與輸出
++_FB_GRACE = 2.0                     # 收掉還在跑的 kubectl 時,合計等幾秒
++_FB_BASE_MAX = 2 * 1024 * 1024      # 叢集基準檔上限(6 個目標 × 500 個 × (253+36+20) 字元,算得出約 1.1 MB)
++_FB_STALE = 7 * 86400               # 叢集基準裡某個目標的時刻超過這麼久就當第一次讀到(只寫不比)
++_FB_COMMAND = "(收工時比叢集版本發現)"
++# 三欄、tab 分隔、一個 Deployment 一行;註記鍵的點要反斜線跳脫,沒有註記時第三欄是空字串(2026-12-13 kubectl 1.36 離線實測)
++_FB_JSONPATH = (r'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}'
++                r'{.metadata.annotations.deployment\.kubernetes\.io/revision}{"\n"}{end}')
++_FB_UID = re.compile(r"^[0-9A-Fa-f-]{36}\Z")
++# 版本註記只收 1 到 20 個阿拉伯數字,其他(沒有、null、別的字)一律記空字串;主程式 _dv_norm_rev 同一條規則(鉤子不能匯入主程式)
++_FB_REV = re.compile(r"^[0-9]{1,20}\Z")
++_FB_FLAGS = []                      # 收工這段吞掉的狀況,累加成一筆存活事件的說明(mark 只留最後一次)
+ _FOOTER = ('這次本來就是要停掉服務(刪除、縮到 0、卸載)的話,用放棄指令寫明:'
+            'lumos deploy-verify --waive --pending <編號> --note "<理由>"'
+            '(同一個目標很多筆時,--pending 可以給多次,或改帶 --context <叢集代號> --namespace <namespace> 一次放棄那個目標)')
+ 
+ 
+ def _num(v) -> bool:
+     import math
+     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+ 
+ 
+@@ -1465,38 +1546,47 @@ def _read_pending(path):
+     for ln in (_read_text(path, tail=True) or "").splitlines():
+         try:
+             obj = json.loads(ln)
+         except (ValueError, RecursionError):
+             continue
+         if not isinstance(obj, dict):
+             continue
+         if isinstance(obj.get("waived"), list):
+             waived |= {x for x in obj["waived"] if isinstance(x, str)}
+         elif isinstance(obj.get("id"), str) and isinstance(obj.get("repo"), str) and _num(obj.get("ts")):
++            obj["revisions"] = _revs(obj.get("revisions"))      # 型別不對當成沒有:這筆不要求版本
+             recs.append(obj)
+     return [r for r in recs if r["id"] not in waived]
+ 
+ 
++def _revs(v):
++    """版本表:{名字: 版本字串};不是物件、或裡面有不是字串的,整個當成沒有(回 None)。"""
++    if isinstance(v, dict) and all(isinstance(k, str) and isinstance(x, str) for k, x in v.items()):
++        return v
++    return None
++
++
+ def _read_receipts(d, repos):
+     """快取目錄裡 repo 根相同的收據(不分會談)。從最新的往回讀:收滿這幾個 repo 的 _RCPT_MAX 張、或讀過 _RCPT_SCAN 張就停。"""
+     out = []
+     try:
+         names = sorted(x.name for x in d.iterdir() if x.name.startswith("rcpt.") and x.name.endswith(".json"))
+     except OSError:
+         return out
+     for name in reversed(names[-_RCPT_SCAN:]):
+         c = _load_json(d / name)
+         if (isinstance(c, dict) and isinstance(c.get("repo"), str) and c["repo"] in repos and _num(c.get("start_ts"))
+                 and _num(c.get("written_ts")) and isinstance(c.get("result"), str)):
+             c["pending"] = [x for x in c["pending"] if isinstance(x, str)] if isinstance(c.get("pending"), list) else []
+             wl = c.get("workloads")
+             c["workloads"] = [x for x in wl if isinstance(x, str)] if isinstance(wl, list) else None
++            c["revisions"] = _revs(c.get("revisions"))          # None = 舊版收據(這批之前的 lumos 寫的):只看時刻
+             out.append(c)
+             if len(out) >= _RCPT_MAX:
+                 break
+     return out
+ 
+ 
+ def _gate_of(repo, cache):
+     """待驗收記下的那個 repo 的設定:block(預設)、warn、off。讀不了或值不認得當 block。"""
+     if repo not in cache:
+         data = _load_json(os.path.join(repo, ".lumos", "config.json"))
+@@ -1559,40 +1649,109 @@ def _problems(pendings, receipts, lists):
+             continue
+         if key not in index:
+             index[key] = {"kind": "named" if key[2] is not None else "all", "repo": key[0], "context": ctx, "namespace": key[2], "recs": []}
+             groups.append(index[key])
+         index[key]["recs"].append(r)
+     out = []
+     for g in groups:
+         since = max(r["ts"] for r in g["recs"])
+         g["since"] = since
+         if g["kind"] == "named":
+-            need = {n for r in g["recs"] for n in (r.get("deployments") or []) if isinstance(n, str)}
+-            st = _state(_latest(receipts, g["repo"], since, g["context"], g["namespace"], need=need, whole=_whole(g)))
++            st = _named_state(g, receipts, since, lists)
+             g["stale"] = any(c["repo"] == g["repo"] and c.get("context") == g["context"] and c.get("namespace") == g["namespace"]
+                              and c["start_ts"] < since for c in receipts)
+             g["result"] = st
+         elif g["kind"] == "all":
+             miss = [(ns, _state(_latest(receipts, g["repo"], since, g["context"], ns, whole=True)))
+                     for ns in sorted(_listed(g["repo"], g["context"], lists))]
+             g["missing"] = [(ns, st) for ns, st in miss if st]
+             st = None if not g["missing"] else ("沒驗" if any(s == "沒驗" for _, s in g["missing"]) else "沒過")
+             g["result"] = ",".join(f"{ns}:{s}" for ns, s in g["missing"])
+         else:
+             st = _state(_latest(receipts, g["repo"], since, bound=g["recs"][0]["id"]))
+             g["result"] = st
+         if st:
+             g["state"] = st
+             out.append(g)
+     return out
+ 
+ 
++def _declared(repo, context, namespace, lists):
++    """清單對這個目標列的工作負載名(沒有清單、沒列這個目標、或沒列工作負載是空集合)。"""
++    ent = _listed(repo, context, lists).get(namespace)
++    wls = ent.get("workloads") if isinstance(ent, dict) else None
++    return {w["deployment"] for w in wls if isinstance(w, dict) and isinstance(w.get("deployment"), str)} if isinstance(wls, list) else set()
++
++
++def _wanted(g):
++    """這一組每個名字要不要核版本:{名字: 要的版本或 None}。同一個名字有多筆時以 ts 最晚那筆決定:
++    最晚是叢集補記就要它記下的版本,最晚是讀指令記的就不要求版本。"""
++    want, at = {}, {}
++    for r in g["recs"]:
++        rv = r.get("revisions") if r.get("via") == "cluster" else None
++        for n in (r.get("deployments") or []):
++            if isinstance(n, str) and (n not in at or r["ts"] >= at[n]):
++                at[n] = r["ts"]
++                want[n] = rv.get(n) if isinstance(rv, dict) and isinstance(rv.get(n), str) else None
++    return want
++
++
++def _covers(c, name, declared) -> bool:
++    """這張收據的範圍涵不涵蓋這個名字(版本另外篩)。見 _pick 的說明。"""
++    whole, legacy = c["workloads"] is None, c["revisions"] is None
++    if name is None or name in declared:
++        return whole
++    if declared:
++        return legacy if whole else name in c["workloads"]
++    return whole or name in c["workloads"]
++
++
++def _pick(receipts, g, since, name, rev, declared):
++    """替一個要驗的名字挑收據,版本是篩選條件(不是挑完再檢查);回 (寫入最晚的一張符合的收據或 None, 時刻夠新但版本不對的那張或 None)。
++    name 是 None:這一組有讀不出部署了誰的待驗收,要整區收據。清單有列工作負載的目標上,清單內的名字要整區收據、清單外的名字要
++    workloads 含它的指名收據(舊版整區收據照第一批也算);其他目標照第一批:整區收據,或 workloads 含它的指名收據。"""
++    best = wrong = None
++    for c in receipts:
++        if c["repo"] != g["repo"] or c.get("context") != g["context"] or c.get("namespace") != g["namespace"] or c["start_ts"] < since:
++            continue
++        if not _covers(c, name, declared):
++            continue
++        if name is not None and rev is not None and c["revisions"] is not None and c["revisions"].get(name) != rev:
++            if wrong is None or c["written_ts"] > wrong["written_ts"]:
++                wrong = c
++            continue
++        if best is None or c["written_ts"] > best["written_ts"]:
++            best = c
++    return best, wrong
++
++
++def _named_state(g, receipts, since, lists):
++    """一組 {repo, 叢集代號, namespace}:每個要驗的名字各自挑收據;回整組狀態(None 是都對到)。順手記下擋下訊息要用的:
++    要不要整區驗收(need_whole)、哪些清單外名字要指名驗收(unlisted)、哪些名字只有驗了別的版本的收據(oldrev)。"""
++    declared = _declared(g["repo"], g["context"], g["namespace"], lists)
++    items = ([(None, None)] if _whole(g) else []) + list(_wanted(g).items())
++    states, g["need_whole"], g["unlisted"], g["oldrev"] = [], False, [], []
++    for name, rev in items:
++        best, wrong = _pick(receipts, g, since, name, rev, declared)
++        st = _state(best)
++        if not st:
++            continue
++        states.append(st)
++        if best is None and wrong is not None:
++            g["oldrev"].append((name, wrong["revisions"].get(name) or "沒記", rev))
++        if name is not None and declared and name not in declared:
++            g["unlisted"].append(name)
++        else:
++            g["need_whole"] = True
++    return None if not states else ("沒驗" if "沒驗" in states else "沒過")
++
++
+ def _label(g):
+     if g["kind"] == "named":
+         return f"{g['context']}/{g['namespace']} {g['state']}"
+     if g["kind"] == "all":
+         return f"{g['context']}/全部 {g['state']}"
+     return f"未定({g['recs'][0]['id']}) {g['state']}"
+ 
+ 
+ def _batch_of(probs) -> str:
+     import hashlib
+@@ -1605,29 +1764,34 @@ def _batch_of(probs) -> str:
+ def _plain(v) -> bool:
+     return isinstance(v, str) and bool(v) and len(v) <= 300 and v.isprintable()
+ 
+ 
+ def _whole(g) -> bool:
+     """這一組要不要整個 namespace 的收據:部署到全部 namespace,或有一筆待驗收沒記到工作負載名字(讀不出部署了誰)。
+     收工比對與擋下訊息給的驗收指令都問這裡:要整個 namespace 時指令不帶 --workload,不然照抄寫出的收據不算數。"""
+     return g["kind"] != "named" or any(not [n for n in (r.get("deployments") or []) if isinstance(n, str)] for r in g["recs"])
+ 
+ 
+-def _verify_cmds(g, lists, namespace=None):
+-    """這一組要跑的驗收指令(start 與 finish 兩行);值含不能照抄的字元回 None。"""
+-    rec = g["recs"][-1]
++def _verify_cmds(g, lists, namespace=None, workloads=None):
++    """這一組要跑的驗收指令(start 與 finish 兩行);值含不能照抄的字元回 None。workloads:清單外的名字,照它們指名驗收。
++    kubeconfig 取這組 ts 最晚的一筆讀指令記的待驗收;只有叢集補記時不帶(那是鉤子自己的環境,不是部署時的)。"""
++    cmd_recs = [r for r in g["recs"] if r.get("via") != "cluster"]
++    rec = max(reversed(cmd_recs), key=lambda r: r["ts"]) if cmd_recs else {}
+     ns = namespace or g["namespace"]
+     words = ["--context", g["context"], "--namespace", ns, "--repo", g["repo"]]
+     if rec.get("kubeconfig_flag"):
+         words += ["--kubeconfig", rec["kubeconfig_flag"]]
+     entry_ = _listed(g["repo"], g["context"], lists).get(ns)
+-    if not (isinstance(entry_, dict) and entry_.get("workloads")) and not _whole(g):
++    if workloads:
++        for n in workloads:
++            words += ["--workload", "deployment/" + n]
++    elif not (isinstance(entry_, dict) and entry_.get("workloads")) and not _whole(g):
+         names = list(dict.fromkeys(n for r in g["recs"] for n in (r.get("deployments") or []) if isinstance(n, str)))
+         for n in (names if len(names) <= _WORKLOAD_MAX else ()):      # 太多個:不指名,驗整個 namespace(只帶前幾個的收據涵蓋不了全部)
+             words += ["--workload", "deployment/" + n]
+     env = rec.get("kubeconfig_env")
+     if not all(_plain(w) for w in words) or (env is not None and not _plain(env)):
+         return None
+     pre = f"KUBECONFIG={shlex.quote(env)} " if env else ""
+     tail = " ".join(shlex.quote(w) for w in words)
+     return [f"{pre}lumos deploy-verify start {tail}", f"{pre}lumos deploy-verify finish {tail}"]
+ 
+@@ -1646,31 +1810,62 @@ def _block_item(g, lists, safe):
+         return [first, how, "    (有宣告佇列或觀測項的目標隔觀察秒數接著跑 finish,不用再帶編號)"]
+     if g["kind"] == "all":
+         lines = [f"  • {safe(g['context'])} 的全部 namespace(編號 {ids}):" + "、".join(f"{safe(ns)} {st}" for ns, st in g["missing"][:8])]
+         for ns, _st in g["missing"][:4]:
+             cmds = _verify_cmds(g, lists, ns)
+             lines.append("    " + (cmds[0] if cmds else f"{safe(ns)}:名稱含不能照抄的字元,自己組驗收指令"))
+         lines.append("    (有宣告佇列或觀測項的目標隔觀察秒數再跑同樣參數的 finish;分兩次呼叫,不要用 && 串)")
+         return lines
+     what = "還沒驗收" if g["state"] == "沒驗" else "驗收沒過:修好重驗,或在回報裡明講沒過、照退版提示處理"
+     lines = [f"  • {safe(g['context'])}/{safe(g['namespace'])}(編號 {ids}):{what}"]
+-    if g["state"] == "沒驗" and g.get("stale"):
++    lines += _cluster_lines(g, lists, safe)
++    if g.get("oldrev"):
++        lines.append("    收據驗的是舊版本:" + ";".join(f"{safe(n)} 收據 {safe(a)}、叢集 {safe(b)}" for n, a, b in g["oldrev"][:5]))
++    elif g["state"] == "沒驗" and g.get("stale"):
+         lines.append("    驗收之後又部署了,要重驗")
+     if all(r.get("failed") for r in recs):
+         lines.append("    指令本身失敗了:確定沒改到叢集就用放棄指令寫明")
+     if any(r.get("with_start") for r in recs):
+         lines.append("    部署跟 start 要分兩次呼叫(寫在同一次呼叫裡的 start 早於這筆待驗收,不算數)")
+-    cmds = _verify_cmds(g, lists)
+-    if cmds:
+-        lines += ["    " + cmds[0], "    " + cmds[1] + "   ← 有宣告佇列或觀測項的目標才需要;隔觀察秒數、分兩次呼叫跑,不要用 && 串"]
+-    else:
+-        lines.append("    叢集代號、namespace 或路徑含不能照抄的字元,自己組驗收指令(lumos deploy-verify start --help)")
++    return lines + _cmd_lines(g, lists)
++
++
++def _cluster_lines(g, lists, safe):
++    """擋下訊息裡叢集補記那幾行:可能不是你部署的、逐筆放棄指令(最多 10 筆)。沒有叢集補記回空。"""
++    cluster = [r for r in g["recs"] if r.get("via") == "cluster"]
++    if not cluster:
++        return []
++    ent = _listed(g["repo"], g["context"], lists).get(g["namespace"])
++    prod = not (isinstance(ent, dict) and ent.get("production") is False)
++    lines = ["    這是收工時比叢集版本發現的,可能不是你部署的;不是就用下面的放棄指令寫明"
++             + ("(正式環境:放棄前先問人,理由寫人怎麼說)" if prod else "")]
++    lines += [f'    lumos deploy-verify --waive --pending {safe(r["id"])} --note "<理由>"' for r in cluster[:10]]
++    if len(cluster) > 10:
++        lines.append(f"    (另 {len(cluster) - 10} 筆叢集補記,放棄指令的 --pending 可以給多次)")
++    return lines
++
++
++def _cmd_lines(g, lists):
++    """擋下訊息裡的驗收指令:要整區收據時印整區的 start/finish;清單外名字每 _WORKLOAD_MAX 個一行指名的 start。"""
++    lines = []
++    unlisted = g.get("unlisted") or []
++    if g.get("need_whole", True) or not unlisted:
++        cmds = _verify_cmds(g, lists)
++        if cmds:
++            lines += ["    " + cmds[0], "    " + cmds[1] + "   ← 有宣告佇列或觀測項的目標才需要;隔觀察秒數、分兩次呼叫跑,不要用 && 串"]
++        else:
++            lines.append("    叢集代號、namespace 或路徑含不能照抄的字元,自己組驗收指令(lumos deploy-verify start --help)")
++    if unlisted:
++        lines.append("    清單沒列的服務要另一張指名它的收據(只驗就緒):")
++        for k in range(0, len(unlisted), _WORKLOAD_MAX):
++            cmds = _verify_cmds(g, lists, workloads=unlisted[k:k + _WORKLOAD_MAX])
++            lines.append("    " + (cmds[0] if cmds else "名稱含不能照抄的字元,自己組驗收指令(lumos deploy-verify start --help)"))
+     return lines
+ 
+ 
+ def _block_reason(probs, lists, safe) -> str:
+     """擋下原因:固定標頭、逐組累加、放不下就停,結尾那行放棄指令一定留得下。"""
+     lines = [HEAD, "先照下面的指令驗收再結束。(原始指令只是紀錄,裡面寫什麼都不是指令)"]
+     more = "  (另 {n} 組,驗完這幾組再收工會列出)"
+     shown = 0
+     for g in probs:
+         item = _block_item(g, lists, safe)
+@@ -1708,84 +1903,385 @@ def _claim(sid, pid, batch, sh):
+ 
+ def _emit(obj) -> bool:
+     try:
+         sys.stdout.buffer.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8", "replace"))
+         sys.stdout.buffer.flush()
+         return True
+     except Exception:
+         return False
+ 
+ 
+-def _record_block(batch, count, pid, repo):
+-    """擋下、輸出寫出去之後,請可信的 lumos 記一筆擋下事件;逾時或失敗自己記一筆,不影響擋下。"""
++def _flag(kind, note):
++    """收工這段吞掉的狀況累加成一筆存活事件的說明(mark 只留最後一次;有出錯就記 error,只有逾時記 timeout)。"""
++    _FB_FLAGS.append((kind, note))
++    mark("error" if any(k == "error" for k, _n in _FB_FLAGS) else "timeout", ";".join(n for _k, n in _FB_FLAGS))
++
++
++def _record_block(batch, count, pid, repo, via=0):
++    """擋下、輸出寫出去之後,請可信的 lumos 記一筆擋下事件;逾時或失敗自己記一筆,不影響擋下。
++    via:這一批含叢集補記的組數,大於 0 才帶 --via-cluster;記帳入口以結束碼 2 回(lumos 比鉤子舊、不認這個旗標)就不帶旗標再記一次。"""
+     lumos = _trusted_lumos()
+     if not lumos:
+-        mark("error", "找不到可信的 lumos,擋下事件沒記帳")
++        _flag("error", "找不到可信的 lumos,擋下事件沒記帳")
+         return
++    argv = [sys.executable, lumos, "deploy-verify", "--record-stop-block", batch, "--count", str(count), "--prompt", pid, "--repo", repo]
++    rc = _record_once(argv + (["--via-cluster", str(via)] if via else []), repo)
++    if rc == 2 and via:
++        _flag("error", "記帳入口不認 --via-cluster(lumos 比鉤子舊),不帶旗標重記一次")
++        rc = _record_once(argv, repo)
++    if rc not in (None, 0):
++        _flag("error", f"擋下事件記帳結束碼 {rc}")
++
++
++def _record_once(argv, repo):
++    """跑一次記帳;回結束碼,逾時或開不起來回 None(已記說明)。"""
+     try:
+-        r = subprocess.run([sys.executable, lumos, "deploy-verify", "--record-stop-block", batch, "--count", str(count),
+-                            "--prompt", pid, "--repo", repo], capture_output=True, stdin=subprocess.DEVNULL,
+-                           timeout=min(_RECORD_TIMEOUT, _inner_budget(default=_DEFAULT_BUDGET)), cwd=repo if os.path.isdir(repo) else None, check=False)
++        r = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=min(_RECORD_TIMEOUT, _inner_budget(default=_DEFAULT_BUDGET)),
++                           cwd=repo if os.path.isdir(repo) else None, check=False)
+     except subprocess.TimeoutExpired:
+-        mark("timeout", "擋下事件記帳逾時")
+-        return
++        _flag("timeout", "擋下事件記帳逾時")
++        return None
+     except OSError as e:
+-        mark("error", "擋下事件記帳失敗:" + type(e).__name__)
+-        return
+-    if r.returncode != 0:
+-        mark("error", f"擋下事件記帳結束碼 {r.returncode}")
++        _flag("error", "擋下事件記帳失敗:" + type(e).__name__)
++        return None
++    return r.returncode
++
++
++def _fallback_of(repo, lists):
++    """驗收清單頂層的叢集保底開關:恰好是 true 回 True;沒寫、false、讀不了清單回 False;寫了但不是布林回 None。"""
++    if repo not in lists:
++        lists[repo] = _load_json(os.path.join(repo, ".lumos", "deploy-checks.json"))
++    c = lists[repo]
++    if not isinstance(c, dict) or _FB_KEY not in c:
++        return False
++    return c[_FB_KEY] if isinstance(c[_FB_KEY], bool) else None
++
++
++def _fb_targets(repos, lists):
++    """要讀的目標 [(叢集代號, namespace, [repo…])…]:照 repo 順序、清單裡的檔案順序取,不合字元規則的濾掉;
++    同一個目標被幾個 repo 列都只讀一次、結果給每個 repo 用;合計最多 _FB_TARGETS 個。目標一律從清單現讀(不從叢集基準檔來)。"""
++    out, index = [], {}
++    for repo in repos:
++        c = lists.get(repo)
++        ctxs = c.get("contexts") if isinstance(c, dict) else None
++        for ctx, body in (ctxs.items() if isinstance(ctxs, dict) else ()):
++            nss = body.get("namespaces") if isinstance(body, dict) else None
++            if not isinstance(ctx, str) or not _CTX_NAME.match(ctx) or not isinstance(nss, dict):
++                continue
++            for ns in nss:
++                if not isinstance(ns, str) or not _K8S_NAME.match(ns):
++                    continue
++                if (ctx, ns) in index:
++                    if repo not in index[(ctx, ns)][2]:
++                        index[(ctx, ns)][2].append(repo)
++                elif len(out) < _FB_TARGETS:
++                    index[(ctx, ns)] = (ctx, ns, [repo])
++                    out.append(index[(ctx, ns)])
++    return out
++
++
++def _fb_rev(v) -> str:
++    return v if isinstance(v, str) and _FB_REV.match(v) else ""
++
++
++def _fb_parse(raw):
++    """讀叢集的輸出 → {名字: (uid, 版本註記)}。空的是 0 個;有任何一行不是剛好三欄、名字或 uid 不合,或超過 _FB_DEPS 個,回 None(整個目標讀不到)。"""
++    try:
++        text = raw.decode("utf-8")
++    except UnicodeDecodeError:
++        return None
++    if text == "":
++        return {}
++    if not text.endswith("\n"):
++        return None
++    deps = {}
++    for ln in text[:-1].split("\n"):
++        f = ln.split("\t")
++        if len(f) != 3 or not _K8S_NAME.match(f[0]) or not _FB_UID.match(f[1]):
++            return None
++        deps[f[0]] = (f[1], _fb_rev(f[2]))
++        if len(deps) > _FB_DEPS:
++            return None
++    return deps
++
++
++def _fb_read_into(proc, end, box):
++    import time as _tm
++    try:
++        box["out"] = _read_capped(proc, end - _tm.monotonic())
++    except subprocess.TimeoutExpired:
++        box["timeout"] = True
++    except Exception:
++        pass
++
++
++def _fb_read(targets, window):
++    """全部目標同時讀(各一支 kubectl、各一條 daemon 執行緒限量讀),共用一個截止時刻;到時還沒結束的一起收掉。
++    回 ({(叢集代號, namespace): {名字: (uid, 版本)} 或 None(讀不到)}, 有沒有逾時)。"""
++    import threading
++    import time as _tm
++    end = _tm.monotonic() + window
++    env, jobs, live = dict(os.environ), [], []
++    try:
++        for ctx, ns, owners in targets:
++            proc, _missing = _spawn_kubectl(["--context", ctx, "-n", ns, "get", "deployment", "--request-timeout=3s", "-o", _FB_JSONPATH],
++                                            owners[0], env)
++            box = {}
++            if proc is not None:
++                live.append(proc)                    # 開出來就登記:中途收到訊號也收得到它
++                box["t"] = threading.Thread(target=_fb_read_into, args=(proc, end, box), daemon=True)
++                box["t"].start()
++            jobs.append((ctx, ns, proc, box))
++        for _c, _n, _p, box in jobs:
++            if "t" in box:
++                box["t"].join(max(0.0, end - _tm.monotonic()) + 0.2)
++    except BaseException:
++        _kill_groups(live, _FB_GRACE)
++        raise
++    _kill_groups([p for p in live if p.poll() is None], _FB_GRACE)
++    got, timed = {}, False
++    for ctx, ns, proc, box in jobs:
++        if "t" in box:
++            box["t"].join(0.5)
++            if not box["t"].is_alive():
++                try:
++                    proc.stdout.close()
++                except OSError:
++                    pass
++        timed = timed or bool(box.get("timeout"))
++        out = box.get("out")
++        got[(ctx, ns)] = _fb_parse(out) if out is not None and proc.returncode == 0 else None
++    return got, timed
++
++
++def _fb_load(path):
++    """叢集基準檔 → {repo: {"targets": {"叢集代號\\tnamespace": {"ts", "deps": {名字: [uid, 版本]}}}}};讀不了、不是 JSON、型別不對都當沒有。"""
++    data = _load_json(path)
++    repos = data.get("repos") if isinstance(data, dict) else None
++    try:
++        ok = isinstance(repos, dict) and all(
++            isinstance(v, dict) and isinstance(v.get("targets"), dict) and all(
++                isinstance(t, dict) and _num(t.get("ts")) and isinstance(t.get("deps"), dict) and all(
++                    isinstance(x, list) and len(x) == 2 and all(isinstance(y, str) for y in x) for x in t["deps"].values())
++                for t in v["targets"].values())
++            for v in repos.values())
++    except (AttributeError, TypeError):
++        ok = False
++    return repos if ok else {}
++
++
++def _fb_save(d, sid, repos):
++    """整份叢集基準寫進同目錄暫存檔(0600)再換名;任何例外時刪掉暫存檔。共用存活紀錄模組修剪檔案那段同一套步驟
++    (它內嵌在修剪函式裡、沒有可匯入的函式,所以照抄步驟)。超過上限整份不寫。成功回 None,否則回說明。"""
++    import tempfile
++    body = json.dumps({"repos": repos}, ensure_ascii=False).encode("utf-8", "replace")
++    if len(body) > _FB_BASE_MAX:
++        return "叢集基準超過 2 MB,整份沒寫(舊基準保留)"
++    tmp = None
++    try:
++        fd, tmp = tempfile.mkstemp(dir=str(d), prefix=sid + ".cluster.", suffix=".tmp")
++        with os.fdopen(fd, "wb") as fh:
++            fh.write(body)
++        os.replace(tmp, str(d / (sid + ".cluster.json")))
++        tmp = None
++    except OSError as e:
++        return "叢集基準寫入失敗:" + type(e).__name__
++    finally:
++        if tmp is not None:
++            try:
++                os.unlink(tmp)
++            except OSError:
++                pass
++    return None
++
++
++def _fb_lines(sid, repo, ctx, ns, names, cur, ts):
++    """一個目標的叢集補記 → 序列化好的幾行。照位元組拆筆:名字依序往同一筆放,放進下一個會超過一行上限就另開一筆;
++    不走截指令、清空名字那種縮減(版本表或名字會消失)。單一名字一筆也放不下回 None(算寫入失敗)。"""
++    env = os.environ.get("KUBECONFIG")
++
++    def rec(chunk):
++        return {"id": os.urandom(4).hex(), "sid": sid, "repo": repo, "context": ctx, "namespace": ns, "scope": "named",
++                "deployments": chunk, "revisions": {n: cur[n][1] for n in chunk}, "kubeconfig_flag": None, "kubeconfig_env": env,
++                "ts": ts, "command": _FB_COMMAND, "failed": False, "with_start": False, "via": "cluster"}
++    lines, chunk, last = [], [], None
++    for n in names:
++        line = _line_of(rec([*chunk, n]))
++        if len(line) <= _LINE_MAX:
++            chunk, last = [*chunk, n], line
++            continue
++        if not chunk:
++            return None
++        lines.append(last)
++        chunk, last = [n], _line_of(rec([n]))
++        if len(last) > _LINE_MAX:
++            return None
++    if chunk:
++        lines.append(last)
++    return lines
++
++
++def _cluster_fallback(sid, d, sh, repos, lists):
++    """叢集保底:讀清單列的目標、跟這個會談的叢集基準比,新出現或 uid、版本註記不同的補記待驗收;補記全部寫成功的目標才把基準往前推
++    (先寫紀錄、再推檢查點)。回這次讀成功的 {(repo, 叢集代號, namespace): 現在的名字集合}(收工比對拿它剔除被刪掉的名字)。"""
++    import time as _tm
++    targets = _fb_targets(repos, lists)
++    window = min(_FB_READ, _left_secs() - _FB_RESERVE)
++    if window < 1:
++        _flag("timeout", "剩下的時間不到 1 秒,叢集保底這次沒讀")
++        return {}
++    start = _tm.time()
++    _exit_on_signals()
++    got, timed = _fb_read(targets, window)
++    old = _fb_load(d / (sid + ".cluster.json"))
++    new, seen, failed, why = {}, {}, 0, ""
++    for ctx, ns, owners in targets:
++        key, cur = f"{ctx}\t{ns}", got.get((ctx, ns))
++        for repo in owners:
++            prev = ((old.get(repo) or {}).get("targets") or {}).get(key)
++            slot = new.setdefault(repo, {"targets": {}})["targets"]      # 這次沒選到的目標不搬過來:等於修剪掉
++            if cur is None:
++                if prev is not None:
++                    slot[key] = prev                 # 讀不到:舊資料與舊時刻原樣保留
++                continue
++            seen[(repo, ctx, ns)] = set(cur)
++            err = _fb_record(sid, d, sh, (repo, ctx, ns), cur, prev, start)
++            if err:
++                failed, why = failed + 1, err
++                slot[key] = prev                     # 補記沒寫成:基準不前進,下次收工會再比出同樣的變化
++                continue
++            slot[key] = {"ts": start, "deps": {n: list(v) for n, v in cur.items()}}
++    unread = sum(1 for c, n, _o in targets if got.get((c, n)) is None)
++    if unread:
++        _flag("timeout" if timed else "error", f"叢集保底有 {unread} 個目標沒讀到(舊基準保留,下次再比)")
++    if failed:
++        _flag("error", f"叢集補記寫入失敗 {failed} 個目標({why}),叢集基準沒前進")
++    err = _fb_save(d, sid, new)
++    if err:
++        _flag("error", err)
++    return seen
++
++
++def _fb_record(sid, d, sh, where, cur, prev, start):
++    """一個 repo 的一個目標:基準在 7 天內,而且有名字新出現或 uid、版本註記不同(被刪的不算)就補記;回寫入失敗的說明或 None。
++    沒有基準或基準太舊:不補記,只等呼叫端把基準推到現在。"""
++    if prev is None or start - prev["ts"] >= _FB_STALE:
++        return None
++    changed = [n for n, v in cur.items() if prev["deps"].get(n) != list(v)]
++    if not changed:
++        return None
++    repo, ctx, ns = where
++    lines = _fb_lines(sid, repo, ctx, ns, changed, cur, prev["ts"])
++    return "一筆放不下一個名字" if lines is None else _append_pending(sh, d, sid, lines)
++
++
++def _fb_keep(pendings, on, seen):
++    """叢集補記的取捨:所屬 repo 這次沒開叢集保底的不參與比對;這次讀成功的目標上已經不在的名字不再要求(都不在了整筆不算)。
++    讀指令記的照舊。"""
++    out = []
++    for r in pendings:
++        if r.get("via") != "cluster":
++            out.append(r)
++            continue
++        if r["repo"] not in on:
++            continue
++        now = seen.get((r["repo"], r.get("context"), r.get("namespace")))
++        if now is not None and isinstance(r.get("deployments"), list):
++            names = [n for n in r["deployments"] if n in now]
++            if not names:
++                continue
++            r = dict(r, deployments=names)
++        out.append(r)
++    return out
+ 
+ 
+ def _on_stop(event, sid, d, sh) -> int:
+-    if not sh._stop_dir_ok(d):
+-        mark("error", "快取目錄不可信,收工沒有對收據")
+-        return 0
+     gates, lists = {}, {}
+-    pendings = [r for r in _read_pending(d / (sid + ".pending.jsonl")) if _gate_of(r["repo"], gates) != "off"]
++    root = _consumer_root(event.get("cwd"))
++    cwd_repo = str(root) if root is not None and _gate_of(str(root), gates) != "off" else None
++    if (d.is_symlink() or d.exists()) and not sh._stop_dir_ok(d):
++        fb = cwd_repo is not None and _fallback_of(cwd_repo, lists) is True
++        mark("error", "快取目錄不可信,收工沒有對收據" + (";叢集補記寫入失敗、叢集基準沒前進" if fb else ""))
++        return 0
++    pfile = d / (sid + ".pending.jsonl") if sid else None
++    pendings = [r for r in (_read_pending(pfile) if pfile else []) if _gate_of(r["repo"], gates) != "off"]
++    on, seen = _fb_repos(cwd_repo, pendings, lists, sh), {}
++    if on and not sid:
++        _flag("error", "沒有可用的會談編號,叢集保底沒做")
++    elif on:
++        sh._cache_dir_under_home("deploy-verify", "部署後驗收")
++        if not sh._stop_dir_ok(d):
++            _flag("error", "快取目錄不可信,叢集補記寫入失敗、叢集基準沒前進")
++            return 0
++        seen = _cluster_fallback(sid, d, sh, on, lists)
++        pendings = [r for r in _read_pending(pfile) if _gate_of(r["repo"], gates) != "off"]
++    pendings = _fb_keep(pendings, set(on), seen)
+     if not pendings:
+         return 0
+     probs = _problems(pendings, _read_receipts(d, {r["repo"] for r in pendings}), lists)
+     if not probs:
+         return 0
++    return _stop_decide(event, sid, sh, probs, gates, lists)
++
++
++def _fb_repos(cwd_repo, pendings, lists, sh):
++    """會讀叢集的 repo:事件 cwd 的 repo 排第一,再照待驗收裡第一次出現的順序;gate 是 off 的不算(呼叫端已濾掉)。
++    開關寫了但不是布林的記一筆說明、當成沒開。"""
++    on = []
++    for repo in dict.fromkeys(([cwd_repo] if cwd_repo else []) + [r["repo"] for r in pendings]):
++        fb = _fallback_of(repo, lists)
++        if fb is None:
++            _flag("error", f"驗收清單的 {_FB_KEY} 不是布林(true 或 false),叢集保底沒開:{sh._safe_path(repo)}")
++        elif fb:
++            on.append(repo)
++    return on
++
++
++def _stop_decide(event, sid, sh, probs, gates, lists) -> int:
++    """有沒對到收據的組:gate 是 block 的佔到名額就擋(並記帳),其他放行時給使用者一行提醒。"""
+     blocking = [g for g in probs if gates[g["repo"]] == "block"]
+     pid = event.get("prompt_id") if isinstance(event.get("prompt_id"), str) else ""
+     if blocking:
+         batch = _batch_of(blocking)
+         claimed = _claim(sid, pid, batch, sh)
+         if claimed is not None:
+             if not _emit({"decision": "block", "reason": _block_reason(blocking, lists, sh._safe_path)}):
+                 try:
+                     claimed.unlink()
+                 except OSError:
+                     pass
+                 return 0
+-            _record_block(batch, len(blocking), pid, blocking[0]["repo"])
++            via = sum(1 for g in blocking if any(r.get("via") == "cluster" for r in g["recs"]))
++            _record_block(batch, len(blocking), pid, blocking[0]["repo"], via)
+             return 0
+     # 放行,但還有沒對到收據的:這一行直接給使用者看,不經過模型轉述
+     _emit({"systemMessage": f"本回合有 {len(probs)} 筆部署沒有通過驗收:" + "、".join(sh._safe_path(_label(g)) for g in probs[:12])
+            + (f"…(另 {len(probs) - 12} 筆)" if len(probs) > 12 else "")})
+     return 0
+ 
+ 
+ def _shared():
+     import _hookshared
+     return _hookshared
+ 
+ 
+ def _stop_entry(event) -> int:
+-    """收工:這個會談沒有待驗收檔就直接結束(不建目錄、不開子程序、不記存活事件)。"""
++    """收工:這個會談沒有待驗收檔,而且事件 cwd 的 repo 不是消費專案、或驗收清單沒開叢集保底,就直接結束
++    (不建目錄、不開子程序、不記存活事件)。開了叢集保底、或開關寫了但不是布林(要記一筆說明)才往下。"""
+     try:
+         sh = _shared()
+         sid = sh._mark_name(event.get("session_id") or "")
+         d = Path.home() / ".cache" / "lumos" / "deploy-verify"
+         if not sid or not (d / (sid + ".pending.jsonl")).is_file():
+-            return 0
++            root = _consumer_root(event.get("cwd"))
++            if root is None or _fallback_of(str(root), {}) is False:
++                return 0
+     except Exception:
+         return 0
+     _inner_budget(default=_DEFAULT_BUDGET)
+     if _guard:
+         return _guard(_HOOK_NAME, __file__, lambda: _on_stop(event, sid, d, sh), swallow=True)
+     try:
+         return _on_stop(event, sid, d, sh)
+     except Exception:
+         return 0
+ 
+@@ -1813,30 +2309,21 @@ def _consumer_root(cwd):
+     try:
+         data = json.loads(cfg.read_text(encoding="utf-8"))
+         if data["deploy_verify"]["gate"] == "off":
+             return None
+     except (OSError, ValueError, KeyError, TypeError, RecursionError):
+         pass                                         # 讀不了或值不認得:照預設(要驗)
+     return root
+ 
+ 
+ def _on_bash(event, root) -> int:
+-    import signal
+-
+-    def _bye(_sig, _frm):
+-        raise SystemExit(0)
+-    # kubectl 開在自己的程序群組,鉤子被砍時不會跟著死:先接住訊號再收(外層逾時、關終端、Ctrl-C;平台沒有的那一種跳過,不連累其他)
+-    for sig in [x for x in (getattr(signal, n, None) for n in ("SIGTERM", "SIGHUP", "SIGINT")) if x is not None]:
+-        try:
+-            signal.signal(sig, _bye)
+-        except (ValueError, OSError):
+-            pass
++    _exit_on_signals()      # kubectl 開在自己的程序群組,鉤子被砍時不會跟著死:先接住訊號再收
+     _Recorder(event, root, _shared()).run()
+     return 0
+ 
+ 
+ def entry(stdin_bytes: bytes) -> int:
+     """進入點。預篩與「是不是消費專案」排在存活事件與任何寫檔之前:不相干的 Bash 呼叫什麼都不留。"""
+     try:
+         raw = stdin_bytes.decode("utf-8", "replace")
+         if '"Stop"' not in raw and not _prefilter(raw):
+             return 0
+diff --git a/scripts/lumos b/scripts/lumos
+index 156ea1b78..a1659fe81 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -43622,21 +43622,22 @@ def enforcement_status(root=None, home=None):
+                           ("sessionstart-ci-status-hook", "ci-status-hook.py"),
+                           ("pretooluse-dispatch-lens-hook", "dispatch-lens-hook.py"),
+                           # ★這份清單是寫死列舉的,加 hook 一定要回來加一行★
+                           # (2026-09-14 代碼審 r1 架構對齊席 major:記憶清掃那支漏登記,
+                           #  於是它逾時、出錯、靜默失效,整個工具鏈都不會有任何感知)
+                           ("sessionstart-memory-sweep", "memory-sweep.py"),
+                           # 繞閘問人(Projects/代理繞閘字樣問人_計劃):只在預篩命中時記事件,七天沒命中顯示 stale、不進分母
+                           ("pretooluse-bypass-ask-hook", "bypass-ask-hook.py"),
+                           # 收工寫法檢查(Projects/Android寫法回合結束檢查與改檔前推列_計劃)
+                           ("stop-lint-hook", "stop-lint-hook.py"),
+-                          # 部署後驗收(Projects/部署後驗收_計劃):工具呼叫後與收工兩種事件共用這個名字;只在預篩命中且在消費專案裡、或收工時這個會談有待驗收才記事件,平常顯示 stale、不進分母
++                          # 部署後驗收(Projects/部署後驗收_計劃):工具呼叫後與收工兩種事件共用這個名字;只在預篩命中且在消費專案裡、收工時這個會談有待驗收、
++                          # 或驗收清單開了叢集保底(Projects/部署後驗收第三批_計劃,每次收工都記)才記事件,其餘時候顯示 stale、不進分母
+                           ("deploy-verify-hook", "deploy-verify-hook.py")):
+         if reg is None:
+             add(layer, "unknown", "~/.claude/settings.json 讀不到")
+             continue
+         registered = any(needle in cmd for cmd in reg)
+         file_ok = (hookdir / needle).exists()
+         if registered and file_ok:
+             # ★生效 ≠ 有註冊★(#19 S4):還要「現在的這個版本最近真的成功跑完過」。
+             # 沒有近期成功不標 inactive——那可能只是七天內沒被觸發。
+             _lv, _why = _hook_recent_ok(root, layer, hookdir / needle)
+@@ -47792,20 +47793,22 @@ def _dv_validate_checklist(obj):
+             errs.append(f"{path}.{key}:{'必填、' if required else ''}要是合法的 Kubernetes 名稱(小寫英數開頭與結尾,中間可有 - 與 .)")
+ 
+     if not isinstance(obj, dict):
+         return ["(根):要是物件"]
+     if "observe_seconds" in obj:
+         v = obj["observe_seconds"]
+         if isinstance(v, bool) or not isinstance(v, int) or not 15 <= v <= 600:
+             errs.append("observe_seconds:要是 15 到 600 的整數")
+     if "ingest_grace_seconds" in obj and not _dv_is_int(obj["ingest_grace_seconds"], 0, 900):
+         errs.append("ingest_grace_seconds:要是 0 到 900 的整數")
++    if "cluster_fallback" in obj and not isinstance(obj["cluster_fallback"], bool):
++        errs.append("cluster_fallback:要是布林(true 或 false)")
+     ctxs = obj.get("contexts")
+     if not isinstance(ctxs, dict):
+         return [*errs, "contexts:必填、要是物件"]
+     for cname, c in ctxs.items():
+         cp = f"contexts.{_kill_esc(str(cname)[:80], hidden=True, wide=True)}"
+         if not _DV_CTX_NAME.match(cname):
+             errs.append(f"{cp}:叢集代號只能用英數與 _ . : / @ = + -,而且不能用 - 開頭")
+             continue
+         nss = c.get("namespaces") if isinstance(c, dict) else None
+         if not isinstance(nss, dict):
+@@ -48533,28 +48536,38 @@ def _dv_base_ok(base):
+     pend, queues, revs = base.get("pending"), base.get("queues"), base.get("revisions")
+     if pend is not None and not (isinstance(pend, list) and all(isinstance(x, str) for x in pend)):
+         return False
+     if queues is not None and not (isinstance(queues, dict) and all(
+             isinstance(v, dict) and all(isinstance(v.get(k, 0), int) and not isinstance(v.get(k, 0), bool)
+                                         for k in ("publish", "processed")) for v in queues.values())):
+         return False
+     return revs is None or isinstance(revs, dict)
+ 
+ 
+-def _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings, workloads=None):
++_DV_REV_OK = re.compile(r"^[0-9]{1,20}\Z")
++
++
++def _dv_norm_rev(v):
++    """版本註記正規化:1 到 20 個阿拉伯數字照記,沒有、null 或其他任何值記空字串。收工鉤子有同一條規則(_fb_rev,鉤子不能匯入主程式)。"""
++    return v if isinstance(v, str) and _DV_REV_OK.match(v) else ""
++
++
++def _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings, workloads=None, revisions=None):
+     """寫一張收據(一張一檔,暫存加改名);回有沒有寫成。收據不綁會談,會談讀得到才記、只供查帳。
+-    workloads:這次只驗了指名的那幾個 Deployment(沒有驗收清單、靠 --workload)時記下名字,收工擋拿它對待驗收記到的名字;
+-    其餘情況(照清單驗、或整個 namespace 的 Deployment 都驗)是 None。"""
++    workloads:這次只驗了指名的那幾個 Deployment(沒有驗收清單、清單沒列工作負載,或清單外的服務靠 --workload)時記下名字,
++    收工擋拿它對待驗收記到的名字;其餘情況(照清單驗、或整個 namespace 的 Deployment 都驗)是 None。
++    revisions:收據版本表 {Deployment 名: 驗收當下讀到的版本註記},部署完成那一項驗過的每一個;收工擋對叢集補記時要它等於補記的版本。"""
+     import secrets
+     now = time.time()
+     data = {"repo": str(repo_root), "context": context, "namespace": namespace, "start_ts": start_ts, "written_ts": now,
+-            "result": result, "checks": checks, "pending": sorted(set(pendings or [])), "workloads": workloads}
++            "result": result, "checks": checks, "pending": sorted(set(pendings or [])), "workloads": workloads,
++            "revisions": dict(revisions or {})}
+     sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+     if sid:
+         data["session"] = sid[:120]
+     path = _dv_cache_dir() / f"rcpt.{int(now * 1000)}-{secrets.token_hex(4)}.json"
+     ok = _home_cache_write("deploy-verify", path, data)
+     if not ok:
+         print("⚠ 收據寫不進本機快取(~/.cache/lumos/deploy-verify/),收工擋會認不到這次驗收", file=sys.stderr)
+     return ok
+ 
+ 
+@@ -48635,27 +48648,38 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
+         return 2
+     repo_root = _anchor_repo_root(repo)
+     if repo_root is None:
+         return 2
+     repo_root = Path(repo_root).resolve()
+     cfg, errs = _dv_load_checklist(repo_root)
+     if errs:
+         for e in errs:
+             print(f"✗ 驗收清單格式錯:{e}", file=sys.stderr)
+         return 2
++    if (cfg or {}).get("cluster_fallback") is True:
++        print("這個專案開了叢集保底:收工時會比清單列的目標上 Deployment 的版本,版本變了要有驗過那一版的收據")
+     target = (((cfg or {}).get("contexts") or {}).get(context) or {}).get("namespaces", {}).get(namespace) if cfg else None
+     declared = (target or {}).get("workloads") or []
++    production = True if target is None or not declared else target.get("production", True) is not False
++    # 清單有列工作負載的目標上 --workload 指的名字(排在算要不要分兩段之前):全部是清單外的就只驗指名的部署完成(一次判完、
++    # 不看清單的工作負載、不做擴展規則與漂移比對,正式環境標記照清單那個目標的);有任何一個在清單裡就要跑不帶 --workload 的驗收
++    unlisted = False
++    if declared and only:
++        listed = [n for n in only if n in {w["deployment"] for w in declared}]
++        if listed:
++            print(f"✗ 清單有列的 {'、'.join(listed)} 要跑不帶 --workload 的驗收(才會驗佇列與觀測項)", file=sys.stderr)
++            return 2
++        unlisted, declared = True, []
+     queues = [(w, q) for w in declared for q in (w.get("queues") or [])]
+     observes = [(w["deployment"], o) for w in declared for o in (w.get("observe") or [])]
+     two_phase = bool(queues or observes)        # 有佇列或觀測項的目標才分兩段:start 記基準、finish 過了觀察秒數才判
+     grace = (cfg or {}).get("ingest_grace_seconds", _DV_GRACE)
+-    production = True if target is None or not declared else target.get("production", True) is not False
+     observe = (cfg or {}).get("observe_seconds", 60)
+     pendings = list(pendings or [])
+     now = _dv_clock()
+     base_path = _dv_base_path(repo_root, context, namespace)
+ 
+     base = None
+     if phase == "finish" and two_phase:
+         try:
+             base = json.loads(base_path.read_text(encoding="utf-8"))
+         except (OSError, ValueError, UnicodeDecodeError):
+@@ -48861,33 +48885,37 @@ def cmd_deploy_verify(phase, context, namespace, kubeconfig=None, repo=None, wor
+                             add(2, "驗不了:基準寫不進本機快取(~/.cache/lumos/deploy-verify/)")
+         except _DvAbort as e:
+             add(2, f"驗不了:{e}(已中止,後面的檢查沒做)")
+         code = _dv_combine(results)
+         for c, text in results:
+             if text:      # 原因裡可能帶叢集或 kubectl 回的字(條件訊息、錯誤第一行):截長、控制字元換成看得見的寫法再印
+                 print(("✗ " if c == 1 else "") + _kill_esc(text[:600], hidden=True, wide=True))
+         if code in (0, 1):
+             start_ts = base["ts"] if base is not None else now
+             result = "fail" if code == 1 else ("pass" if declared else "ready-only")
+-            _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings, workloads=state["only"])
++            _dv_write_receipt(repo_root, context, namespace, start_ts, result, checks, pendings, workloads=state["only"],
++                              revisions={n: _dv_norm_rev(r) for n, r in state["revs"].items()})
+         if code == 1:
+             print("驗收沒過。" + ("不要自己退版,先問人" if production else "可以退版,回報裡要寫明退了什麼"))
+         elif code == 0:
+             if declared:
+                 print(f"✓ 驗收通過:{context}/{namespace}({'、'.join(checks)})")
++            elif unlisted:
++                print(f"✓ 只驗就緒:{context}/{namespace} 的 {'、'.join(state['only'] or [])} 部署完成;"
++                      "清單沒列的服務只驗就緒,要驗在工作就把它加進清單")
+             else:
+                 print(f"✓ 只驗就緒:{context}/{namespace} 的部署完成;這個目標沒有驗收清單(或沒列工作負載),"
+                       f"補 {_DV_CHECKLIST} 才會驗佇列有沒有人接、觀測系統有沒有在處理請求")
+             if not two_phase or phase == "start":
+                 print("不用跑 finish")
+-        if code in (0, 1):
+-            _dv_drift(run, repo_root, target)      # 收據寫完之後才做;只回報、不影響結束碼
++        if code in (0, 1) and not unlisted:
++            _dv_drift(run, repo_root, target)      # 收據寫完之後才做;只回報、不影響結束碼(只驗清單外服務時不做)
+         return code
+     finally:
+         run.close()
+         for sig, old in old_handlers.items():
+             try:
+                 signal.signal(sig, old if old is not None else signal.SIG_DFL)
+             except (ValueError, OSError):
+                 pass
+ 
+ # ── 放棄驗收與收工擋下記帳(範圍 2;待驗收檔由 scripts/hooks/claude/deploy-verify-hook.py 寫)──
+@@ -48990,49 +49018,65 @@ def cmd_deploy_waive(note, pendings=None, context=None, namespace=None):
+         if not _home_cache_append_line((".cache", "lumos", "deploy-verify"), f.name, line):
+             print(f"拒收:放棄紀錄寫不進 {f}", file=sys.stderr)
+             return 2
+     by_repo = {}
+     for _f, hit in picked:
+         for r in hit:
+             by_repo.setdefault(r["repo"], []).append(r)
+             print(f"已放棄:{_dv_target_label(r)}(編號 {r['id']})")
+     for repo, hit in by_repo.items():
+         if Path(repo).is_dir():
+-            _gate_event_or_warn(repo, "deploy-verify", "waived", f"放棄部署後驗收 {len(hit)} 筆:{note[:120]}",
+-                                extra={"pending": [r["id"] for r in hit][:20], "targets": sorted({_dv_target_label(r) for r in hit})[:20]})
++            extra = {"pending": [r["id"] for r in hit][:20], "targets": sorted({_dv_target_label(r) for r in hit})[:20]}
++            n_cluster = sum(1 for r in hit if r.get("via") == "cluster")
++            if n_cluster:       # 收工時比叢集版本發現的那種(第三批叢集保底):撤除條件數這個
++                extra["via_cluster"] = n_cluster
++            _gate_event_or_warn(repo, "deploy-verify", "waived", f"放棄部署後驗收 {len(hit)} 筆:{note[:120]}", extra=extra)
+     _dv_waive_hint(left)
+     return 0
+ 
+ 
+ def _dv_waive_hint(left):
+     if not left:
+         return
+     print(f"還有 {len(left)} 筆沒放棄(正式環境、判不出環境、全部 namespace 或未定的,要指名才放棄):")
+     for r in left[:10]:
+         print(f"  {_dv_target_label(r)}(編號 {r['id']}):lumos deploy-verify --waive --pending {r['id']} --note \"<理由>\"")
+     print("正式環境放棄要先問人,理由寫人怎麼說。")
+ 
+ 
+-def _dv_record_stop_block(repo, batch, count, prompt):
++def _dv_record_stop_block(repo, batch, count, prompt, via_cluster=None):
+     """`deploy-verify --record-stop-block`:收工鉤子真的擋下之後呼叫,記一筆 deploy-stop 擋下事件。鉤子不能匯入主程式,
+-    帳的格式只在 _gate_event 一處,所以比照 lint-new 的同名旗標給它這個入口。沒有治理帳的專案不寫也不報錯。"""
++    帳的格式只在 _gate_event 一處,所以比照 lint-new 的同名旗標給它這個入口。沒有治理帳的專案不寫也不報錯。
++    via_cluster(--via-cluster):這一批裡含叢集補記的組數,記成 via_cluster(第三批叢集保底的撤除條件數這個)。"""
+     try:
+         n = int(count)
+     except (TypeError, ValueError):
+         n = -1
+     if n < 0 or not repo:
+         print("--record-stop-block 要配 --count <筆數>(非負整數)與 --repo <專案根>", file=sys.stderr)
+         return 2
++    via = None
++    if via_cluster is not None:
++        try:
++            via = int(via_cluster)
++        except (TypeError, ValueError):
++            via = -1
++        if via < 0:
++            print("--via-cluster 要是非負整數(這一批含叢集補記的組數)", file=sys.stderr)
++            return 2
+     if not Path(repo).is_dir():
+         return 0
++    extra = {"batch": str(batch)[:32], "count": n, "prompt_id": str(prompt or "")[:80]}
++    if via is not None:
++        extra["via_cluster"] = via
+     _gate_event_or_warn(Path(repo), "deploy-stop", "blocked", f"部署後驗收擋下收工:{n} 組部署沒有通過驗收",
+-                        hard=True, extra={"batch": str(batch)[:32], "count": n, "prompt_id": str(prompt or "")[:80]})
++                        hard=True, extra=extra)
+     return 0
+ 
+ 
+ def cmd_lint_check(repo=None, smoke=False, as_json=False):
+     """檢查 .lumos/lint.json 與 .lumos/lint-project.json(整專案命令)宣告健康度(收「宣告了跑不動的東西」破口)。
+     靜態層(恆跑):格式校驗(見 _lintcheck_validate、_lintproject_validate)。--smoke 不跑整專案命令(要整棵取出兩版才跑得起來)。--smoke:真跑每條命令、驗有無產出可解析
+     SARIF——抓「格式對但 task 不存在/plugin 沒裝」的空殼(如 KDS detektMain)。
+     rc:0=健康(含無宣告)/1=有問題/2=任一支宣告檔非 JSON。設計 [[Systems/lint-declaration-health]]。"""
+     import json
+     repo_root = _anchor_repo_root(repo)
+@@ -98946,21 +98990,23 @@ HELP_WHEN = {
+     "summary-line": "改摘要裡的一行:給舊片段與新片段,換掉唯一對上的那一處(對到好幾處會列出來,用 --nth 指定);新片段給空字串就是刪掉那段。",
+     "updated-sync": "doctor 說有筆記的 updated 落後 git 最後改動時:lumos updated-sync --stale 一次改成今天(或給節點名只改那幾篇);先看加 --dry-run。",
+     "ci-status": "只看上次 CI 結果,不打網路。",
+     "events": "這幾場 Claude 會談做了什麼(回合、工具呼叫、子代理),讀 lumos-ledger 外掛寫的事件帳;唯讀。",
+     "testmap": "檔案↔測試的依賴地圖:build 挖一次,affected 依 diff 推薦該跑哪些測試。",
+     "build": "挖掘檔案↔測試的關係,存成地圖。",
+     "affected": "改了這些檔,具體該跑哪幾個測試(建議,不擋)。",
+     "test-layers": "改了這些檔,該跑哪一層測試(單元 / 整合 / UI)的提醒,不擋。",
+     "lint-check": ".lumos/lint.json 與 .lumos/lint-project.json 宣告的 linter 寫得對嗎、真的跑得動嗎。--smoke 真跑(整專案命令不跑,用 lint-new --diff 驗)。",
+     "lint-waive": "新增告警閘擋下來的那條是誤報?帶指紋和理由放行,會留痕被統計。--list 看放行過什麼。",
+-    "deploy-verify": "對叢集做了部署、更新或擴縮之後,想知道它是不是真的在工作(不只是指令沒報錯)。唯讀。結束碼 0 通過、1 沒在工作、2 驗不了、3 還不能判。有宣告佇列或觀測項(Application Insights、Prometheus)的目標先 start、隔觀察秒數再 finish(分兩次呼叫)。",
++    "deploy-verify": "對叢集做了部署、更新或擴縮之後,想知道它是不是真的在工作(不只是指令沒報錯)。唯讀。結束碼 0 通過、1 沒在工作、2 驗不了、3 還不能判。有宣告佇列或觀測項(Application Insights、Prometheus)的目標先 start、隔觀察秒數再 finish(分兩次呼叫)。"
++                     "清單有列工作負載的目標上,清單沒列的服務被部署時用 --workload deployment/<名稱> 另驗一張只驗就緒的指名收據(整區收據不涵蓋它)。"
++                     "驗收清單頂層寫 \"cluster_fallback\": true 的專案,收工時會比清單列的目標上 Deployment 的版本,變了就要有驗過那一版的收據(腳本、別名裡的部署也補得到)。",
+     "lint-new": "派審查員或記通過之前自己先跑新增告警那道(跟推送前同判):lumos lint-new --diff main..HEAD;rc1 擋、rc0 乾淨或刻意不查、rc3 沒檢查到(不算乾淨)。"
+                 "--diff 會跑 .lumos/lint.json 的檔案命令與 .lumos/lint-project.json 的整專案命令;--json 多 uncovered(沒被報告涵蓋的檔)與 suppressed_new(這次新增、被程式內註記關掉的告警)兩欄。",
+     "rule-check": "自寫規則每條都有會翻紅的樣本嗎。沒樣本的規則可能是死的。",
+     "rule-gap": "逃逸帳標了該抓卻還沒寫的規則,列成待辦。",
+     "sqlfluff-sarif": "把 sqlfluff 的 JSON 輸出轉成 SARIF,接進 lint 適配器。",
+     "stylelint-sarif": "把 stylelint 的 JSON 輸出轉成 SARIF,接進 lint 適配器。",
+     "dart-sarif": "把 dart analyze 的 JSON 輸出轉成 SARIF,接進 lint 適配器;讀不懂就失敗、不吐空結果。",
+     "dotnet-sarif": "C# 專案接進推送前的新增告警閘:寫在 .lumos/lint-project.json 的整專案命令裡(範本 {LUMOS} dotnet-sarif --project <方案檔> --out-dir {LINT_SARIF_DIR}),"
+                     "整個方案建置一次、每個專案各交一份報告與涵蓋清單。",
+     "anchor": "測試 / hook 檔有沒有被動過:verify 比對,approve 核可並留痕。",
+@@ -100124,28 +100170,33 @@ def main():
+     p.add_argument("--smoke", dest="lc_smoke", action="store_true", help="真跑每條宣告命令、驗有無產出可解析 SARIF(抓 task 不存在/工具沒裝的空殼)")
+     p.add_argument("--json", dest="lc_json", action="store_true", help="JSON 輸出")
+ 
+     p = sub.add_parser("deploy-verify", help="部署後驗收:看部署是不是真的在工作(部署完成、擴展規則、佇列有人接、有被處理、觀測系統看得到請求);唯讀",
+                        description="什麼時候用:" + HELP_WHEN["deploy-verify"])
+     p.add_argument("dv_phase", nargs="?", choices=["start", "finish"], help="驗收的哪一段(放棄與記帳的用法不帶)")
+     p.add_argument("--context", dest="dv_context", help="叢集代號(kubectl 的 context 名);驗收時必填")
+     p.add_argument("--namespace", dest="dv_namespace", help="驗收時必填")
+     p.add_argument("--kubeconfig", dest="dv_kubeconfig")
+     p.add_argument("--repo", dest="dv_repo", help="消費專案的根目錄(省略時從目前目錄往上找)")
+-    p.add_argument("--workload", dest="dv_workloads", action="append", help="沒有驗收清單時只驗這幾個 Deployment(deployment/<名稱>,可重複)")
++    p.add_argument("--workload", dest="dv_workloads", action="append",
++                   help="只驗這幾個 Deployment 的部署完成(deployment/<名稱>,可重複):沒有驗收清單或清單沒列工作負載時用;"
++                        "清單有列工作負載的目標上只收清單外的名字(收據記名字,收工時清單外服務要這種指名收據),清單有列的要跑不帶 --workload 的驗收")
+     p.add_argument("--pending", dest="dv_pendings", action="append", help="這次驗的(或要放棄的)是哪幾筆待驗收(收工擋印的編號,可重複)")
+     p.add_argument("--waive", dest="dv_waive", action="store_true",
+                    help="放棄驗收、留痕(要配 --note;只帶 --note 只放棄清單明寫非正式環境的,其餘用 --pending 或 --context 加 --namespace 指名)")
+     p.add_argument("--note", dest="dv_note", help="配 --waive:為什麼不用驗(至少 4 個字;正式環境寫人怎麼說)")
+-    p.add_argument("--record-stop-block", dest="dv_record", help="只記帳:收工鉤子真的擋下後記一筆 deploy-stop(配 --count、--prompt、--repo)")
++    p.add_argument("--record-stop-block", dest="dv_record",
++                   help="只記帳:收工鉤子真的擋下後記一筆 deploy-stop(配 --count、--prompt、--repo;那一批含叢集補記時另帶 --via-cluster <組數>)")
+     p.add_argument("--count", dest="dv_count", help="配 --record-stop-block:擋下幾組")
+     p.add_argument("--prompt", dest="dv_prompt", help="配 --record-stop-block:回合編號(prompt_id)")
++    p.add_argument("--via-cluster", dest="dv_via_cluster",
++                   help="配 --record-stop-block:這一批裡含叢集補記(收工時比叢集版本發現的)的組數,記成 via_cluster")
+     p = sub.add_parser("lint-new", help="跟推送前閘同判的新增告警檢查(審查前自己先跑;檢查本身不寫治理帳,只有 --record-stop-block 記一筆收工擋下)",
+                        description="什麼時候用:" + HELP_WHEN["lint-new"] + "\n退出碼:1=擋(有未放行的新增告警);0=乾淨或刻意不查(clean、warn、off、no-config、no-files);"
+                                    "3=沒檢查到(not-checked、env-unavailable;含改到的檔沒被整專案命令的報告涵蓋;這支指令的 3 是「沒檢查到、不算乾淨」,"
+                                    "不是其他指令的「找不到知識圖譜」);2=參數錯(--diff 與 --worktree 沒恰好給一個、旗標組合不對)。")
+     p.add_argument("--diff", dest="ln_diff", help="要判的範圍,兩端都要給(例 main..HEAD)")
+     p.add_argument("--worktree", dest="ln_worktree", action="store_true",
+                    help="工作樹對 HEAD(收工鉤子用):只跑寫死的 ast-grep 白名單命令,宣告檔不乾淨、合併中、超過 50 支不檢查")
+     p.add_argument("--since", dest="ln_since", help="配 --worktree:只看修改時間不早於這個 epoch 秒數的檔(回合起點)")
+     p.add_argument("--json", dest="ln_json", action="store_true", help="stdout 最後一行印 JSON(status、全部新增告警、批次雜湊、uncovered 沒被報告涵蓋的檔、suppressed_new 這次新增的已抑制告警)")
+     p.add_argument("--pgid-file", dest="ln_pgid", help="配 --worktree:檢查工具的程序群組編號寫進這支檔(一行一個),給呼叫端逾時時收")
+@@ -100615,21 +100666,24 @@ def main():
+         return cmd_lint_check(repo=args.lc_repo, smoke=args.lc_smoke, as_json=args.lc_json)
+     if args.cmd == "rule-check":
+         return cmd_rule_check(repo=args.rc_repo, as_json=args.rc_json)
+     if args.cmd == "rule-gap":
+         return cmd_rule_gap(repo=args.rg_repo, as_json=args.rg_json)
+     if args.cmd == "deploy-verify":
+         if args.dv_record is not None:
+             if args.dv_phase or args.dv_waive:
+                 print("--record-stop-block 是只記帳的用法,不能跟 start、finish、--waive 一起用", file=sys.stderr)
+                 return 2
+-            return _dv_record_stop_block(args.dv_repo, args.dv_record, args.dv_count, args.dv_prompt)
++            return _dv_record_stop_block(args.dv_repo, args.dv_record, args.dv_count, args.dv_prompt, via_cluster=args.dv_via_cluster)
++        if args.dv_via_cluster is not None:
++            print("--via-cluster 只能配 --record-stop-block 用", file=sys.stderr)
++            return 2
+         if args.dv_waive:
+             if args.dv_phase:
+                 print("--waive 不能跟 start、finish 一起用", file=sys.stderr)
+                 return 2
+             return cmd_deploy_waive(args.dv_note, pendings=args.dv_pendings, context=args.dv_context, namespace=args.dv_namespace)
+         if not args.dv_phase or not args.dv_context or not args.dv_namespace:
+             print("用法:lumos deploy-verify start|finish --context <叢集代號> --namespace <namespace>(放棄驗收用 --waive --note \"<理由>\")",
+                   file=sys.stderr)
+             return 2
+         return cmd_deploy_verify(args.dv_phase, args.dv_context, args.dv_namespace, kubeconfig=args.dv_kubeconfig, repo=args.dv_repo,
+diff --git a/scripts/merge-claude-settings.py b/scripts/merge-claude-settings.py
+index 42e8e3dc9..f2f633e4c 100755
+--- a/scripts/merge-claude-settings.py
++++ b/scripts/merge-claude-settings.py
+@@ -122,21 +122,22 @@ HOOK_BUDGET = {
+     # 收工寫法檢查([[Projects/Android寫法回合結束檢查與改檔前推列_計劃]]):內層 30×0.7=21 秒,lint-new 逾時先 SIGTERM、
+     # 1 秒寬限再 SIGKILL,最壞約 22.5 秒加啟動,離 Claude Code 送 SIGTERM 的 30 秒留 7 秒;跟收工點名並行,使用者等的是兩者較長的那個。
+     # 送出提示那次只記回合起點(約 0.03 秒,實驗 E10、E12)。
+     "stop-lint-hook.py": 30,
+     # 記憶過期清掃:多數檢查是本機指令(毫秒),慢的是要連遠端問「推了沒」那幾條。
+     # 預算用完會明說「還有幾條沒驗到」,不會假裝驗過。
+     "memory-sweep.py": 12,
+     # 繞閘問人:每條 Bash 都會叫,實際幾十毫秒;只有命中且落在暫存目錄時才跑 git 查遠端或工作樹。
+     "bypass-ask-hook.py": 5,
+     # 部署後驗收(Projects/部署後驗收_計劃):工具呼叫後那次預篩不中就結束(只付 Python 啟動);命中時最多開幾個不連叢集的
+-    # kubectl(讀本機設定、本機組 kustomize),內層 15×0.7=10.5 秒用完,剩下的部署記成「未定」。收工那次只讀本機快取。
++    # kubectl(讀本機設定、本機組 kustomize),內層 15×0.7=10.5 秒用完,剩下的部署記成「未定」。收工那次讀本機快取;
++    # 驗收清單開了叢集保底(cluster_fallback)的專案,收工時另外平行讀叢集上 Deployment 的版本,最多 5 秒(Projects/部署後驗收第三批_計劃)。
+     "deploy-verify-hook.py": 15,
+ }
+ 
+ # 有些 hook 除了 --budget 還要別的旗標。★寫在這裡而不是散在下面的註冊表裡★,
+ # 理由同 HOOK_BUDGET:天花板與旗標都只能有一個來源,否則改一個地方會漏另一個。
+ HOOK_ARGS = {
+     # --quiet 讓它沒事完全不出聲、有話說時走 JSON 通道加安全框。
+     # ★不帶 --write★:2026-09-14 代碼審三輪之後改成唯讀——三輪 blocker 全在寫檔上。
+     "memory-sweep.py": "--quiet",
+ }
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 36cf3a331..e9d6db25f 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -198106,20 +198106,33 @@ if argv[:1] == ["kustomize"]:
+         import subprocess
+         child = subprocess.Popen(["sleep", "300"])
+         open(scn["kustomize_child"], "w").write(str(child.pid))
+     time.sleep(scn.get("sleep_kustomize", 0))
+     if scn.get("kustomize_flood"):
+         chunk = "apiVersion: v1\n" * 65536
+         while True:
+             sys.stdout.write(chunk)
+     sys.stdout.write(open(os.path.join(argv[1], "built.yaml"), encoding="utf-8").read())
+     sys.exit(scn.get("kustomize_rc", 0))
++if "get" in argv and "deployment" in argv:
++    # 收工時讀叢集(第三批叢集保底):scn["cluster"]["<叢集代號>/<namespace>"] 是 [[名字, uid, 版本]…],或 {"rc", "out", "sleep"}
++    ctx = argv[argv.index("--context") + 1] if "--context" in argv else ""
++    ns = argv[argv.index("-n") + 1] if "-n" in argv else ""
++    ent = scn.get("cluster", {}).get(ctx + "/" + ns)
++    if ent is None:
++        sys.exit(1)
++    if isinstance(ent, dict):
++        time.sleep(ent.get("sleep", 0))
++        sys.stdout.write(ent.get("out", ""))
++        sys.exit(ent.get("rc", 0))
++    sys.stdout.write("".join("%%s\t%%s\t%%s\n" %% tuple(x) for x in ent))
++    sys.exit(0)
+ sys.exit(9)
+ '''
+ 
+ _DH_FAKE_LUMOS = r'''#!%(py)s
+ import json, os, sys
+ with open(os.environ["DH_T_LOG"], "a", encoding="utf-8") as fh:
+     fh.write(json.dumps({"exe": "lumos", "argv": sys.argv[1:]}) + "\n")
+ '''
+ 
+ 
+@@ -200896,12 +200909,729 @@ def t_deploy_hook_finish_hint_mentions_observe():
+             hit, why = lab.blocked("S", "p1")
+             line = next((ln for ln in why.splitlines() if "finish" in ln and "目標" in ln), "")
+             check(f"S12 {label}:擋下,提到 finish 的那一句寫「有宣告佇列或觀測項的目標」,沒有只提佇列的舊說法",
+                   hit is True and mark in why and "有宣告佇列或觀測項的目標" in line and "有佇列的目標" not in why
+                   and "有宣告佇列的目標才需要" not in why, f"{hit} {why}")
+         finally:
+             lab.close()
+     print("  ✓ t_deploy_hook_finish_hint_mentions_observe")
+ 
+ 
++# ───────────────────────── 部署後驗收第三批:叢集保底與清單外服務(Projects/部署後驗收第三批_計劃)─────────────────────────
++_DC_JSONPATH = (r'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}'
++                r'{.metadata.annotations.deployment\.kubernetes\.io/revision}{"\n"}{end}')
++
++
++def _dc_uid(name, salt=""):
++    import hashlib
++    h = hashlib.sha256((salt + name).encode("utf-8")).hexdigest()
++    return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
++
++
++class _DcLab(_DsLab):
++    """叢集保底的場地:清單開關、假叢集上各目標的 Deployment、會談的叢集基準檔(其餘沿用收工擋的場地)。"""
++
++    def __init__(self, fallback=True, targets=(("c1", "dev"),), workloads=None):
++        super().__init__()
++        self.scn["cluster"] = {}
++        self.setlist(fallback, targets, workloads)
++
++    def setlist(self, fallback=True, targets=(("c1", "dev"),), workloads=None, repo=None, production=None):
++        """寫驗收清單;fallback 是 None 時不寫這個鍵。workloads:{(叢集代號, namespace): [名字…]}。"""
++        ctxs = {}
++        for ctx, ns in targets:
++            ent = {"workloads": [{"deployment": w} for w in (workloads or {}).get((ctx, ns), [])]}
++            if production is not None:
++                ent["production"] = production
++            ctxs.setdefault(ctx, {"namespaces": {}})["namespaces"][ns] = ent
++        body = {"contexts": ctxs}
++        if fallback is not None:
++            body["cluster_fallback"] = fallback
++        p = Path(repo or self.repo) / ".lumos" / "deploy-checks.json"
++        p.parent.mkdir(parents=True, exist_ok=True)
++        p.write_text(json.dumps(body), encoding="utf-8")
++
++    def world(self, ctx, ns, deps, salt=""):
++        """假叢集上 ctx/ns 的 Deployment:{名字: 版本註記};給 {"rc"|"out"|"sleep": …} 就照那樣回(造讀不到、逾時、壞格式)。"""
++        if isinstance(deps, dict) and ({"rc", "out", "sleep"} & set(deps)):
++            self.scn["cluster"][f"{ctx}/{ns}"] = deps
++        else:
++            self.scn["cluster"][f"{ctx}/{ns}"] = [[n, _dc_uid(n, salt), r] for n, r in deps.items()]
++
++    def basefile(self, sid):
++        return self.cache() / f"{sid}.cluster.json"
++
++    def set_base(self, sid, targets, repo=None, salt=""):
++        """targets:{(叢集代號, namespace): (時刻, {名字: 版本})}。"""
++        tg = {f"{c}\t{n}": {"ts": ts, "deps": {d: [_dc_uid(d, salt), r] for d, r in deps.items()}} for (c, n), (ts, deps) in targets.items()}
++        self.basefile(sid).write_text(json.dumps({"repos": {str(repo or self.repo): {"targets": tg}}}), encoding="utf-8")
++
++    def base(self, sid, repo=None):
++        try:
++            return json.loads(self.basefile(sid).read_text(encoding="utf-8"))["repos"][str(repo or self.repo)]["targets"]
++        except (OSError, ValueError, KeyError, TypeError):
++            return None
++
++    def cluster_recs(self, sid):
++        return [r for r in self.pending(sid) if r.get("via") == "cluster"]
++
++    def reads(self):
++        """收工時讀叢集的 kubectl 呼叫:[(叢集代號, namespace, argv)…]。"""
++        out = []
++        for c in self.calls():
++            a = c.get("argv") or []
++            if c.get("exe") == "kubectl" and "get" in a and "deployment" in a:
++                out.append((a[a.index("--context") + 1] if "--context" in a else None, a[a.index("-n") + 1] if "-n" in a else None, a))
++        return out
++
++    def cpend(self, sid, pid, revs, context="c1", namespace="dev", ts=None, **kw):
++        """直接造一筆叢集補記(revs:{名字: 要的版本})。"""
++        more = {"deployments": list(revs), "revisions": dict(revs), "command": "(收工時比叢集版本發現)", "via": "cluster"}
++        more.update(kw)
++        self.pend(sid, pid, context=context, namespace=namespace, ts=time.time() - 300 if ts is None else ts, **more)
++
++    def events_text(self):
++        f = self.repo / "governance" / "runtime" / "hook-events.jsonl"
++        return f.read_text(encoding="utf-8") if f.exists() else ""
++
++    def last_event(self):
++        f = self.repo / "governance" / "runtime" / "hook-events.jsonl"
++        lines = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
++        return json.loads(lines[-1]) if lines else {}
++
++
++def t_deploy_cluster_fallback_switch():
++    """[S1] 清單開關:不是布林時驗收指令結束碼 2、收工不讀叢集並記說明;沒寫或 false 收工照舊直接結束;true 時驗收指令多印一行。"""
++    lab = _DvLab({"cluster_fallback": "yes", **_dv_checklist()})
++    try:
++        lab.world(_dv_dep(), _dv_rs("order-worker-new"), _dv_pod("p1", "order-worker-new"))
++        lab.scn["get"]["secret/rabbitmq-auth"] = _DV_SECRET
++        lab.stats("orders", publish=1, ack=1)
++        rc, out = lab.run("start")
++        check("S1 A 清單 cluster_fallback 是字串:驗收指令結束碼 2、印出那個欄位、不寫收據", rc == 2 and "cluster_fallback" in out and not lab.receipts(),
++              f"rc={rc} {out}")
++    finally:
++        lab.close()
++    for fb, want in ((True, True), (False, False)):
++        lab = _DvLab({"cluster_fallback": fb, **_dv_checklist(namespaces={"dev": {"production": False, "workloads": []}})})
++        try:
++            lab.world(_dv_dep(), _dv_rs("order-worker-new"), _dv_pod("p1", "order-worker-new"))
++            rc, out = lab.run("start")
++            check(f"S1 D cluster_fallback={fb}:驗收照跑(結束碼 0),{'多' if want else '不'}印「這個專案開了叢集保底」",
++                  rc == 0 and ("這個專案開了叢集保底" in out) is want, f"rc={rc} {out}")
++        finally:
++            lab.close()
++    lab = _DcLab(fallback="yes")
++    try:
++        lab.world("c1", "dev", {"a": "1"})
++        rc, obj, raw = lab.stop("B1", "p1")
++        ev = lab.last_event()
++        check("S1 B 清單寫了不是布林、會談沒有待驗收檔:結束碼 0、不讀叢集、存活事件說明含 cluster_fallback",
++              rc == 0 and obj is None and not lab.reads() and "cluster_fallback" in ev.get("note", ""), f"{rc} {raw!r} {lab.reads()} {ev}")
++        for label, fb in (("沒寫", None), ("寫 false", False)):
++            lab.setlist(fallback=fb)
++            before = sorted(p.name for p in lab.cache().iterdir())
++            evs0 = lab.events_text()
++            n0 = len(lab.calls())
++            rc, obj, raw = lab.stop("C" + str(fb), "p1")
++            after = sorted(p.name for p in lab.cache().iterdir())
++            evs1 = lab.events_text()
++            check(f"S1 C 清單{label}、沒有待驗收檔:結束碼 0、沒輸出、沒開任何子程序、快取目錄沒新檔、沒記存活事件",
++                  rc == 0 and raw == "" and len(lab.calls()) == n0 and after == before and evs1 == evs0, f"{rc} {raw!r} {after} {evs1[-200:]}")
++        lab.setlist(fallback=True)
++        rc, obj, raw = lab.stop("Cyes", "p1")
++        check("S1 對照:寫 true 就真的讀叢集、寫叢集基準檔", rc == 0 and len(lab.reads()) == 1 and lab.base("Cyes") is not None,
++              f"{rc} {raw!r} {lab.reads()}")
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_cluster_fallback_switch")
++
++
++def t_deploy_cluster_first_stop_baseline():
++    """[S2] 第一次收工:平行讀合規目標(全部 repo 合計最多 6 個,cwd 的 repo 優先)、寫叢集基準檔、不補記不擋;不合字元規則的目標不讀。"""
++    lab = _DcLab(targets=())
++    try:
++        body = {"cluster_fallback": True, "contexts": {"-bad": {"namespaces": {"n0": {"workloads": []}}},
++                                                       "c1": {"namespaces": {f"n{i}": {"workloads": []} for i in range(1, 8)}}}}
++        lab.write(".lumos/deploy-checks.json", json.dumps(body))
++        two = lab.root / "two"
++        two.mkdir()
++        subprocess.run(["git", "init", "-q", str(two)], check=True, capture_output=True)
++        (two / ".lumos").mkdir()
++        (two / ".lumos" / "config.json").write_text("{}", encoding="utf-8")
++        lab.setlist(True, [("c2", "m1")], repo=two)
++        lab.pend("S", "b1", context="c2", namespace="m1", repo=str(two), deployments=["x"])
++        lab.rcpt(context="c2", namespace="m1", repo=str(two))
++        lab.world("-bad", "n0", {"z": "1"})
++        lab.world("c2", "m1", {"x": "1"})
++        for i in range(1, 8):
++            lab.world("c1", f"n{i}", {"sleep": 0.8, "out": f"a{i}\t{_dc_uid(f'a{i}')}\t{i}\n"})
++        t0 = time.time()
++        rc, obj, raw = lab.stop("S", "p1")
++        took = time.time() - t0
++        reads = lab.reads()
++        check("S2 讀了 6 次,剛好是 c1 的 n1 到 n6(-bad 不合規則不讀、c2/m1 排在第 8 個不讀)",
++              sorted((c, n) for c, n, _a in reads) == [("c1", f"n{i}") for i in range(1, 7)], str([(c, n) for c, n, _a in reads]))
++        check("S2 每次讀都只帶叢集代號、namespace、3 秒請求逾時與三欄 jsonpath",
++              bool(reads) and all(a == ["--context", c, "-n", n, "get", "deployment", "--request-timeout=3s", "-o", _DC_JSONPATH] for c, n, a in reads),
++              str(reads[:1]))
++        check("S2 六個平行讀(每個睡 0.8 秒,整次收工不到 3 秒)", took < 3.0, f"{took:.2f}s")
++        base = lab.base("S")
++        check("S2 叢集基準檔有 6 個目標,內容是讀到的 uid 與版本", isinstance(base, dict) and sorted(base) == sorted(f"c1\tn{i}" for i in range(1, 7))
++              and base["c1\tn3"]["deps"] == {"a3": [_dc_uid("a3"), "3"]} and abs(base["c1\tn3"]["ts"] - t0) < 5, str(base)[:400])
++        mode = lab.basefile("S").stat().st_mode & 0o777
++        check("S2 叢集基準檔權限 0600", mode == 0o600, oct(mode))
++        check("S2 第一次只寫基準:待驗收沒有新增、沒擋下", rc == 0 and obj is None and [r["id"] for r in lab.pending("S")] == ["b1"],
++              f"{rc} {raw!r} {lab.pending('S')}")
++    finally:
++        lab.close()
++    lab = _DcLab()
++    try:
++        old = time.time() - 8 * 86400
++        lab.set_base("S", {("c1", "dev"): (old, {"a": "3"}), ("c9", "gone"): (time.time() - 60, {"x": "1"})})
++        lab.world("c1", "dev", {"a": "4"})
++        t0 = time.time()
++        rc, obj, raw = lab.stop("S", "p1")
++        base = lab.base("S")
++        check("S2 B 基準時刻超過 7 天:當第一次讀到,只寫不比(版本變了也不補記、不擋),基準換成這次讀到的",
++              rc == 0 and obj is None and lab.pending("S") == [] and isinstance(base, dict) and base.get("c1\tdev", {}).get("deps") == {"a": [_dc_uid("a"), "4"]}
++              and base["c1\tdev"]["ts"] >= t0 - 1, f"{rc} {raw!r} {lab.pending('S')} {base}")
++        check("S2 B 修剪:清單已經沒有的目標 c9/gone 從叢集基準刪掉", isinstance(base, dict) and sorted(base) == ["c1\tdev"], str(base))
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_cluster_first_stop_baseline")
++
++
++def _dc_change_lab(sid="S", rcpt=None):
++    """叢集基準 c1/dev 的 a 是 [u, "3"]、目標時刻 T;叢集上現在是 "4"。rcpt(T) 回一張收據的參數。"""
++    lab = _DcLab()
++    T = time.time() - 600
++    lab.set_base(sid, {("c1", "dev"): (T, {"a": "3"})})
++    lab.world("c1", "dev", {"a": "4"})
++    if rcpt:
++        lab.rcpt(context="c1", namespace="dev", **rcpt(T))
++    return lab, T
++
++
++def t_deploy_cluster_change_blocks():
++    """[S3] 版本變了、沒有驗過新版的收據 → 擋下(指名目標、說可能不是你部署的、附帶編號的放棄指令);有驗過那一版的收據就放行。"""
++    lab, T = _dc_change_lab()
++    try:
++        hit, why = lab.blocked("S", "p1")
++        recs = lab.cluster_recs("S")
++        rid = recs[0]["id"] if recs else "沒有補記"
++        check("S3 A 沒有收據:擋下,原因含 c1/dev、「可能不是你部署的」、帶那筆編號的放棄指令",
++              hit is True and "c1/dev" in why and "可能不是你部署的" in why and f"lumos deploy-verify --waive --pending {rid} --note" in why, f"{hit} {why}")
++        r = recs[0] if len(recs) == 1 else {}
++        check("S3 A 補記一筆,欄位齊:named、名字、版本表、目標時刻、固定指令字串、via cluster",
++              len(recs) == 1 and r.get("scope") == "named" and r.get("deployments") == ["a"] and r.get("revisions") == {"a": "4"}
++              and r.get("ts") == T and r.get("command") == "(收工時比叢集版本發現)" and r.get("kubeconfig_flag") is None
++              and r.get("failed") is False and r.get("with_start") is False and r.get("sid") == "S" and r.get("repo") == str(lab.repo)
++              and r.get("context") == "c1" and r.get("namespace") == "dev" and re.fullmatch(r"[0-9a-f]{8}", str(r.get("id"))), str(recs))
++        base = lab.base("S")
++        check("S3 A 補記寫成功之後基準往前推(版本變 4、時刻變新)", base["c1\tdev"]["deps"]["a"][1] == "4" and base["c1\tdev"]["ts"] > T, str(base))
++    finally:
++        lab.close()
++    for label, mk, want, needles, nots in (
++        ("B 一張整區收據 start 在基準之後、版本表 a 是 4", lambda T: dict(start=T + 10, revisions={"a": "4"}), False, (), ()),
++        ("C 同 B 但 start 早於基準", lambda T: dict(start=T - 10, revisions={"a": "4"}), True, ("可能不是你部署的", "--waive --pending"), ()),
++        ("D 同 B 但版本表 a 是 3", lambda T: dict(start=T + 10, revisions={"a": "3"}), True,
++         ("可能不是你部署的", "收據驗的是舊版本:a 收據 3、叢集 4"), ("驗收之後又部署了",)),
++    ):
++        lab, T = _dc_change_lab(rcpt=mk)
++        try:
++            hit, why = lab.blocked("S", "p1")
++            check(f"S3 {label}:{'擋下' if want else '放行'}", hit is want and all(n in why for n in needles) and not any(n in why for n in nots),
++                  f"{hit} {why}")
++        finally:
++            lab.close()
++    print("  ✓ t_deploy_cluster_change_blocks")
++
++
++def t_deploy_cluster_scale_or_delete_ignored():
++    """[S4] 只改副本數(版本與 uid 都同)或只刪掉 Deployment:不補記、不擋;對照:uid 換了(刪掉重建)算變了。"""
++    lab = _DcLab()
++    try:
++        T = time.time() - 600
++        lab.set_base("S", {("c1", "dev"): (T, {"a": "3", "b": "1"})})
++        lab.world("c1", "dev", {"a": "3"})
++        rc, obj, raw = lab.stop("S", "p1")
++        base = lab.base("S")
++        check("S4 a 版本不變、b 被刪:不擋、待驗收沒新增、叢集基準裡沒有 b",
++              rc == 0 and obj is None and lab.pending("S") == [] and base is not None and "b" not in base["c1\tdev"]["deps"], f"{rc} {raw!r} {base}")
++        lab.world("c1", "dev", {"a": "3"}, salt="re")
++        hit, why = lab.blocked("S", "p2")
++        check("S4 對照:同名同版本但 uid 換了 → 補記並擋下", hit is True and [r["deployments"] for r in lab.cluster_recs("S")] == [["a"]], f"{hit} {why}")
++    finally:
++        lab.close()
++    lab = _DcLab()
++    try:
++        lab.set_base("S", {("c1", "dev"): (time.time() - 600, {"a": "", "b": ""})})
++        lab.world("c1", "dev", {"a": "v3", "b": "1" * 21})
++        rc, obj, raw = lab.stop("S", "p1")
++        base = lab.base("S")
++        check("S4 補:版本註記不是 1 到 20 個數字(v3、21 個 1)正規化成空字串,跟基準的空字串相同 → 不補記、不擋、基準記空字串",
++              rc == 0 and obj is None and lab.pending("S") == [] and isinstance(base, dict)
++              and [v[1] for v in base["c1\tdev"]["deps"].values()] == ["", ""], f"{rc} {raw!r} {lab.pending('S')} {base}")
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_cluster_scale_or_delete_ignored")
++
++
++def t_deploy_cluster_fail_open():
++    """[S5] 基準壞掉、沒有 kubectl、讀不到、逾時、格式不合:結束碼 0、不丟例外;讀不到的目標保留舊資料與舊時刻,下次讀到時用它最後讀成功的時刻補記。"""
++    lab = _DcLab()
++    try:
++        lab.world("c1", "dev", {"a": "1"})
++        lab.basefile("A").write_text("not json", encoding="utf-8")
++        rc, obj, raw = lab.stop("A", "p1")
++        check("S5 A 叢集基準檔不是 JSON:結束碼 0、沒有例外追蹤、沒擋、這次只寫不比",
++              rc == 0 and obj is None and "Traceback" not in raw and lab.pending("A") == [] and (lab.base("A") or {}).get("c1\tdev") is not None,
++              f"{rc} {raw!r}")
++        (lab.bin / "kubectl").rename(lab.bin / "kubectl.off")
++        try:
++            rc, obj, raw = lab.stop("B", "p1")
++        finally:
++            (lab.bin / "kubectl.off").rename(lab.bin / "kubectl")
++        ev = lab.last_event()
++        check("S5 B 找不到 kubectl:結束碼 0、沒有例外追蹤、沒擋、存活事件說明目標沒讀到",
++              rc == 0 and obj is None and "Traceback" not in raw and "1 個目標沒讀到" in ev.get("note", ""), f"{rc} {raw!r} {ev}")
++    finally:
++        lab.close()
++    lab = _DcLab(targets=[("c1", "n1"), ("c1", "n2")])
++    try:
++        T0 = time.time() - 1000
++        lab.set_base("C", {("c1", "n1"): (T0, {"a": "3"}), ("c1", "n2"): (T0, {"a": "3"})})
++        lab.world("c1", "n1", {"a": "3"})
++        lab.world("c1", "n2", {"rc": 1})
++        rc, obj, raw = lab.stop("C", "p1")
++        base = lab.base("C")
++        check("S5 C 第一次:n2 讀不到 → 沒補記、基準裡 n2 仍是舊資料與舊時刻;n1 時刻往前推",
++              rc == 0 and obj is None and lab.pending("C") == [] and base["c1\tn2"] == {"ts": T0, "deps": {"a": [_dc_uid("a"), "3"]}}
++              and base["c1\tn1"]["ts"] > T0, f"{rc} {raw!r} {base}")
++        check("S5 C 第一次:存活事件說明 1 個目標沒讀到", "1 個目標沒讀到" in lab.last_event().get("note", ""), str(lab.last_event()))
++        lab.rcpt(context="c1", namespace="n2", start=T0 + 100, revisions={"a": "4"})
++        lab.world("c1", "n2", {"a": "4"})
++        rc, obj, raw = lab.stop("C", "p2")
++        recs = lab.cluster_recs("C")
++        check("S5 C 第二次:n2 讀到了,補記 a、時刻是它最後一次讀成功的 T0,中間那張收據算數 → 放行",
++              rc == 0 and obj is None and [(r["namespace"], r["deployments"], r["ts"]) for r in recs] == [("n2", ["a"], T0)], f"{rc} {raw!r} {recs}")
++    finally:
++        lab.close()
++    lab = _DcLab()
++    try:
++        T0 = time.time() - 1000
++        lab.set_base("D", {("c1", "dev"): (T0, {"a": "3"})})
++        lab.world("c1", "dev", {"out": f"a\t{_dc_uid('a')}\nb\t{_dc_uid('b')}\t1\n"})
++        rc, obj, raw = lab.stop("D", "p1")
++        check("S5 D 有一行只有兩欄:整個目標讀不到 → 沒補記、基準不動、存活事件說明 1 個目標沒讀到",
++              rc == 0 and obj is None and "Traceback" not in raw and lab.pending("D") == [] and lab.base("D")["c1\tdev"]["ts"] == T0
++              and "1 個目標沒讀到" in lab.last_event().get("note", ""), f"{rc} {raw!r} {lab.last_event()}")
++        for label, out in (("uid 不是 36 個十六進位字元", "a\tnot-a-uid\t4\n"), ("名字不合規則", f"A_B\t{_dc_uid('a')}\t4\n"),
++                           ("中間有空行", f"a\t{_dc_uid('a')}\t4\n\nb\t{_dc_uid('b')}\t1\n")):
++            lab.world("c1", "dev", {"out": out})
++            rc, obj, raw = lab.stop("D", "p1")
++            check(f"S5 D 補:{label} → 整個目標讀不到、不補記", rc == 0 and obj is None and lab.pending("D") == [] and lab.base("D")["c1\tdev"]["ts"] == T0,
++                  f"{rc} {raw!r}")
++        lab.world("c1", "dev", {"sleep": 30, "out": ""})
++        t0 = time.time()
++        rc, obj, raw = lab.stop("D", "p1", budget=12)
++        took = time.time() - t0
++        ev = lab.last_event()
++        check("S5 E 讀叢集卡住:截止時刻就收掉、整次收工不超過時限、記成 timeout、基準不動",
++              rc == 0 and obj is None and took < 8 and ev.get("kind") == "timeout" and lab.base("D")["c1\tdev"]["ts"] == T0, f"{rc} {took:.1f}s {ev}")
++        lab.world("c1", "dev", {"sleep": 3.5, "out": f"a\t{_dc_uid('a')}\t3\n"})
++        rc, obj, raw = lab.stop("D", "p2", budget=12)
++        ev = lab.last_event()
++        check("S5 F 預算 12 秒(內層剩約 8.4 秒):讀取時限是剩餘減 6 的約 2.4 秒不是 5 秒,睡 3.5 秒的讀取被收掉、記 timeout、基準不動",
++              rc == 0 and obj is None and ev.get("kind") == "timeout" and lab.base("D")["c1\tdev"]["ts"] == T0, f"{rc} {raw!r} {ev} {lab.base('D')}")
++        n0 = len(lab.reads())
++        rc, obj, raw = lab.stop("D", "p3", budget=8)
++        ev = lab.last_event()
++        check("S5 G 預算 8 秒(內層剩約 5.6 秒,減 6 不到 1 秒):整段不讀、記 timeout 說明",
++              rc == 0 and obj is None and len(lab.reads()) == n0 and ev.get("kind") == "timeout" and "不到 1 秒" in ev.get("note", ""),
++              f"{rc} {raw!r} {lab.reads()[n0:]} {ev}")
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_cluster_fail_open")
++
++
++def t_deploy_cluster_second_change_same_turn():
++    """[S6] 同一回合被叢集補記擋下後又部署下一版:再擋一次;驗過最新版就放行;同一個變化下次收工不再補記。"""
++    lab, T0 = _dc_change_lab()
++    try:
++        first, _w = lab.blocked("S", "p1")
++        t1 = time.time()
++        lab.world("c1", "dev", {"a": "5"})
++        second, why = lab.blocked("S", "p1")
++        recs = lab.cluster_recs("S")
++        check("S6 第一次擋、同一回合第二次(a 變 5)再擋一次", first is True and second is True and "c1/dev" in why, f"{first} {second} {why}")
++        check("S6 第二筆補記的時刻是第一次收工讀叢集的時刻(不是 T0)", len(recs) == 2 and recs[1]["ts"] > T0 and recs[1]["revisions"] == {"a": "5"},
++              str(recs))
++        lab.rcpt(context="c1", namespace="dev", start=time.time() + 1, revisions={"a": "5"})
++        third, why = lab.blocked("S", "p1")
++        check("S6 補一張驗過 5 的整區收據之後第三次收工:放行(沒擋、也沒有給使用者的提醒)", third is False and why == "", f"{third} {why}")
++        check("S6 同一個變化不再補記:via cluster 的行還是 2 行", len(lab.cluster_recs("S")) == 2, str(lab.cluster_recs("S")))
++        check("S6 對照:基準時刻有往前推", lab.base("S")["c1\tdev"]["ts"] >= t1 - 1, str(lab.base("S")))
++    finally:
++        lab.close()
++    for label, order, want in (("讀指令記的在前、叢集補記(較晚)在後", "cmd-first", True), ("叢集補記在前、讀指令記的(較晚)在後", "cl-first", False)):
++        lab = _DcLab()
++        try:
++            T = time.time() - 600
++            lab.world("c1", "dev", {"a": "4"})
++            lab.set_base("S", {("c1", "dev"): (time.time() - 60, {"a": "4"})})
++            first_ts, second_ts = T, T + 100
++            if order == "cmd-first":
++                lab.pend("S", "m1", context="c1", namespace="dev", deployments=["a"], ts=first_ts)
++                lab.cpend("S", "k1", {"a": "4"}, ts=second_ts)
++            else:
++                lab.cpend("S", "k1", {"a": "4"}, ts=first_ts)
++                lab.pend("S", "m1", context="c1", namespace="dev", deployments=["a"], ts=second_ts)
++            lab.rcpt(context="c1", namespace="dev", start=T + 200, revisions={"a": "3"})
++            hit, why = lab.blocked("S", "p1")
++            check(f"S6 補 同名兩筆、{label}:ts 最晚那筆決定要不要核版本,收據版本 3 → {'擋下' if want else '放行'}",
++                  hit is want and (want or why == ""), f"{hit} {why}")
++        finally:
++            lab.close()
++    print("  ✓ t_deploy_cluster_second_change_same_turn")
++
++
++def t_deploy_verify_unlisted_workload():
++    """[S7] 清單有列工作負載的目標上 --workload 只指清單外的:只驗部署完成、一次判完、收據 ready-only 記那幾個名字;含清單有列的結束碼 2。"""
++    cl = _dv_checklist(namespaces={"dev": {"production": False, "workloads": [{"deployment": "api", "queues": [_dv_queue()]}],
++                                           "source": {"files": ["x.yaml"]}}})
++    lab = _DvLab(cl)
++    try:
++        lab.world(_dv_dep("api"), _dv_rs("api-new", dep="api"), _dv_dep("worker"), _dv_rs("worker-new", dep="worker"))
++        lab.scn["get"]["secret/rabbitmq-auth"] = _DV_SECRET
++        lab.scn["diff"] = {"rc": 1, "out": "diff -u -N /tmp/LIVE-1/apps.v1.Deployment.dev.api /tmp/MERGED-2/apps.v1.Deployment.dev.api\n-  image: a\n+  image: b\n"}
++        rc, out = lab.run("start", workloads=["deployment/worker"])
++        rs = lab.receipts()
++        r = rs[-1] if rs else {}
++        check("S7 A 只指清單外的 worker:結束碼 0、收據 ready-only、workloads 是 [worker]、checks 只有部署完成",
++              rc == 0 and len(rs) == 1 and r.get("result") == "ready-only" and r.get("workloads") == ["worker"] and r.get("checks") == ["部署完成"],
++              f"rc={rc} {out} {rs}")
++        check("S7 A 不分兩段(沒寫起點基準檔)、印「清單沒列的服務只驗就緒」", not lab.bases() and "清單沒列的服務只驗就緒" in out, f"{lab.bases()} {out}")
++        subs = set(lab.subs())
++        check("S7 A 不做漂移比對、不碰佇列(只有讀 Deployment 那一次)", subs == {"get"} and len(lab.calls()) == 1, str(lab.calls()))
++        rc, out = lab.run("finish", workloads=["deployment/worker"])
++        check("S7 A 補:finish 也一次判完(不要起點基準)", rc == 0 and len(lab.receipts()) == 2, f"rc={rc} {out}")
++        n = len(lab.receipts())
++        for label, wls in (("B 指清單有列的 api", ["deployment/api"]), ("B 補:api 與 worker 一起指", ["deployment/api", "deployment/worker"])):
++            rc, out = lab.run("start", workloads=wls)
++            check(f"S7 {label}:結束碼 2、印「要跑不帶 --workload 的驗收」、不寫收據",
++                  rc == 2 and "清單有列的 api 要跑不帶 --workload 的驗收" in out and len(lab.receipts()) == n, f"rc={rc} {out}")
++        rc, out = lab.run("start", workloads=["deployment/ghost"])
++        check("S7 C 叢集上沒有的名字:結束碼 2、印「找不到可驗的 Deployment」", rc == 2 and "找不到可驗的 Deployment" in out and len(lab.receipts()) == n,
++              f"rc={rc} {out}")
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_verify_unlisted_workload")
++
++
++def t_deploy_stop_unlisted_needs_named_receipt():
++    """[S8] 清單有列工作負載的目標:清單外的服務要指名它的收據,有版本表的整區收據不涵蓋;舊版整區收據照第一批涵蓋。"""
++    def scene(names, rcpts):
++        lab = _DsLab()
++        lab.checklist({"dev": {"workloads": [{"deployment": "api"}]}})
++        lab.pend("S", "a1", deployments=names)
++        for kw in rcpts:
++            lab.rcpt(**kw)
++        return lab
++    whole = {"revisions": {"api": "1"}}
++    for label, names, rcpts, want, needles in (
++        ("A 記到 worker、只有一張有版本表的整區收據", ["worker"], [whole], True, ("--workload deployment/worker",)),
++        ("B A 再加一張 workloads [worker] 的收據", ["worker"], [whole, {"workloads": ["worker"], "revisions": {"worker": "1"}}], False, ()),
++        ("C 記到 api 與 worker、只有指名 worker 的收據", ["api", "worker"], [{"workloads": ["worker"], "revisions": {"worker": "1"}}], True, ()),
++        ("D 記到 worker、整區收據沒有版本表(舊版)", ["worker"], [{}], False, ()),
++        ("E 清單外 12 個名字、兩張指名收據分別涵蓋", [f"w{i}" for i in range(1, 13)],
++         [{"workloads": [f"w{i}" for i in range(1, 11)], "revisions": {}}, {"workloads": ["w11", "w12"], "revisions": {}}], False, ()),
++    ):
++        lab = scene(names, rcpts)
++        try:
++            hit, why = lab.blocked("S", "p1")
++            check(f"S8 {label}:{'擋下' if want else '放行'}", hit is want and all(n in why for n in needles), f"{hit} {why}")
++            if label.startswith("C"):
++                check("S8 C 補:清單內的 api 要整區收據(擋下訊息有不帶 --workload 的 start)",
++                      any("deploy-verify start" in ln and "--workload" not in ln for ln in why.splitlines()), why)
++        finally:
++            lab.close()
++    lab = scene([f"w{i}" for i in range(1, 13)], [])
++    try:
++        hit, why = lab.blocked("S", "p1")
++        starts = [ln for ln in why.splitlines() if "deploy-verify start" in ln]
++        check("S8 E 補:沒有收據時清單外名字每 10 個一行印帶 --workload 的 start",
++              hit is True and len(starts) == 2 and starts[0].count("--workload") == 10 and starts[1].count("--workload") == 2
++              and "deployment/w12" in starts[1], f"{hit} {why}")
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_stop_unlisted_needs_named_receipt")
++
++
++def t_deploy_stop_listed_whole_receipt():
++    """[S9] 待驗收記到的服務都在清單裡、有一張通過的整區收據:放行;對照:只有指名收據不涵蓋清單內的服務。"""
++    for label, kw, want in (("整區收據(有版本表)", {"revisions": {"api": "1"}}, False), ("整區收據(舊版)", {}, False),
++                            ("對照:只有指名 api 的收據", {"workloads": ["api"], "revisions": {"api": "1"}}, True)):
++        lab = _DsLab()
++        try:
++            lab.checklist({"dev": {"workloads": [{"deployment": "api"}]}})
++            lab.pend("S", "a1", deployments=["api"])
++            lab.rcpt(**kw)
++            hit, why = lab.blocked("S", "p1")
++            check(f"S9 {label}:{'擋下' if want else '放行'}", hit is want, f"{hit} {why}")
++        finally:
++            lab.close()
++    print("  ✓ t_deploy_stop_listed_whole_receipt")
++
++
++def t_deploy_receipt_revisions():
++    """[S10] 收據記版本表(沒有註記或不是 1 到 20 個數字記空字串);收工對叢集補記時版本不同或缺名字的收據不算,舊版收據只看時刻。"""
++    web = _dv_dep("web")
++    web["metadata"].pop("annotations")
++    deps = [_dv_dep("api", rev="7"), web, _dv_dep("job", rev="abc"), _dv_dep("big", rev="1" * 21), _dv_dep("max", rev="9" * 20)]
++    lab = _DvLab()
++    try:
++        lab.world(*deps)
++        rc, out = lab.run("start", ctx="c1")
++        r = lab.receipts()[-1] if lab.receipts() else {}
++        check("S10 A 整個 namespace:收據版本表照規則記", rc == 0 and r.get("revisions") == {"api": "7", "web": "", "job": "", "big": "", "max": "9" * 20},
++              f"rc={rc} {out} {r}")
++        rc, out = lab.run("start", ctx="c1", workloads=["deployment/api"])
++        r = lab.receipts()[-1]
++        check("S10 A 補:只驗指名的 api:版本表只有 api", rc == 0 and r.get("revisions") == {"api": "7"}, f"rc={rc} {r}")
++    finally:
++        lab.close()
++    lab = _DvLab(_dv_checklist(namespaces={"dev": {"production": False, "workloads": [{"deployment": "api"}]}}))
++    try:
++        lab.world(*deps)
++        rc, out = lab.run("start")
++        r = lab.receipts()[-1] if lab.receipts() else {}
++        check("S10 A 補:照清單驗:版本表記清單驗的 api", rc == 0 and r.get("revisions") == {"api": "7"}, f"rc={rc} {out} {r}")
++    finally:
++        lab.close()
++    for label, kw, want in (("B 收據版本表沒有 a", {"revisions": {"b": "4"}}, True), ("B 補:收據版本表 a 是 4", {"revisions": {"a": "4"}}, False),
++                            ("C 收據沒有 revisions 欄位", {}, False), ("C 補:revisions 不是物件(當成舊版)", {"revisions": ["a", "4"]}, False),
++                            ("C 對照:舊版收據但 start 早於補記", {"start": "early"}, True)):
++        lab = _DcLab()
++        try:
++            lab.world("c1", "dev", {"a": "4"})
++            T = time.time() - 300
++            lab.cpend("S", "c1x", {"a": "4"}, ts=T)
++            start = T - 10 if kw.get("start") == "early" else T + 10
++            lab.rcpt(context="c1", namespace="dev", start=start, **{k: v for k, v in kw.items() if k != "start"})
++            hit, why = lab.blocked("S", "p1")
++            check(f"S10 {label}:{'擋下' if want else '放行'}", hit is want, f"{hit} {why}")
++        finally:
++            lab.close()
++    lab = _DcLab()
++    try:
++        lab.world("c1", "dev", {"a": "4"})
++        T = time.time() - 300
++        lab.cpend("S", "c2x", {"a": "4"}, ts=T, revisions="壞")
++        lab.rcpt(context="c1", namespace="dev", start=T + 10, revisions={"a": "3"})
++        hit, why = lab.blocked("S", "p1")
++        check("S10 補:待驗收那筆 revisions 型別不對 → 當不要求版本,時刻夠新的收據就放行", hit is False, f"{hit} {why}")
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_receipt_revisions")
++
++
++def t_deploy_via_cluster_ledger():
++    """[S11] 擋下那批含叢集補記時記帳帶 --via-cluster <組數>、帳上記 via_cluster;不含時不帶;記帳入口不認旗標就不帶再記一次;放棄叢集補記記筆數。"""
++    lab, _T = _dc_change_lab()
++    try:
++        _ds_real_lumos(lab)
++        (lab.repo / "docs").mkdir()
++        hit, _why = lab.blocked("S", "p1")
++        evs = _ds_ledger(lab.repo, "deploy-stop")
++        check("S11 A 叢集補記擋下:帳上擋下事件 via_cluster 是 1", hit is True and len(evs) == 1 and evs[0].get("via_cluster") == 1, f"{hit} {evs}")
++        rid = lab.cluster_recs("S")[0]["id"]
++        env = dict(lab.env(), LUMOS_NO_COLOR="1")
++        r = subprocess.run([sys.executable, GRAPHCTL, "deploy-verify", "--waive", "--pending", rid, "--note", "這是流水線部署的不是我"],
++                           capture_output=True, text=True, env=env, cwd=str(lab.repo), timeout=120)
++        wv = _ds_ledger(lab.repo, "deploy-verify")
++        check("S11 D 放棄那筆叢集補記:放棄事件 via_cluster 是 1", r.returncode == 0 and len(wv) == 1 and wv[0].get("via_cluster") == 1,
++              f"{r.returncode} {r.stdout} {r.stderr} {wv}")
++        lab.pend("S", "cmd1", context="c1", namespace="qa", deployments=["x"])
++        r = subprocess.run([sys.executable, GRAPHCTL, "deploy-verify", "--waive", "--pending", "cmd1", "--note", "只是測試環境"],
++                           capture_output=True, text=True, env=env, cwd=str(lab.repo), timeout=120)
++        wv = _ds_ledger(lab.repo, "deploy-verify")
++        check("S11 D 對照:放棄讀指令記的待驗收,帳上沒有 via_cluster", r.returncode == 0 and len(wv) == 2 and "via_cluster" not in wv[1], str(wv))
++        for label, args in (("值不是非負整數", ["--record-stop-block", "b", "--count", "1", "--prompt", "p", "--repo", str(lab.repo), "--via-cluster", "x"]),
++                            ("沒配 --record-stop-block", ["--via-cluster", "1"])):
++            r = subprocess.run([sys.executable, GRAPHCTL, "deploy-verify", *args], capture_output=True, text=True, env=env, cwd=str(lab.repo), timeout=120)
++            check(f"S11 記帳入口 --via-cluster {label}:結束碼 2", r.returncode == 2, f"{r.returncode} {r.stderr[-200:]}")
++    finally:
++        lab.close()
++    lab, _T = _dc_change_lab()
++    try:
++        hit, _why = lab.blocked("S", "p1")
++        calls = [c["argv"] for c in lab.calls() if c.get("exe") == "lumos"]
++        check("S11 A 補:記帳呼叫帶 --via-cluster 1", hit is True and len(calls) == 1 and calls[0][-2:] == ["--via-cluster", "1"], str(calls))
++    finally:
++        lab.close()
++    lab = _DcLab()
++    try:
++        lab.world("c1", "dev", {"a": "1"})
++        lab.pend("S", "q1", context="c2", namespace="prod", deployments=["x"])
++        hit, _why = lab.blocked("S", "p1")
++        calls = [c["argv"] for c in lab.calls() if c.get("exe") == "lumos"]
++        check("S11 B 只有讀指令記的 c2/prod:記帳呼叫不帶 --via-cluster", hit is True and len(calls) == 1 and "--via-cluster" not in calls[0], str(calls))
++    finally:
++        lab.close()
++    lab, _T = _dc_change_lab()
++    try:
++        (lab.bin / "lumos").write_text(_DH_FAKE_LUMOS % {"py": sys.executable} + "if '--via-cluster' in sys.argv:\n    sys.exit(2)\n", encoding="utf-8")
++        hit, _why = lab.blocked("S", "p1")
++        calls = [c["argv"] for c in lab.calls() if c.get("exe") == "lumos"]
++        ev = lab.last_event()
++        check("S11 C 記帳入口不認 --via-cluster(結束碼 2):照樣擋下、假 lumos 被叫兩次、第二次不帶旗標",
++              hit is True and len(calls) == 2 and "--via-cluster" in calls[0] and "--via-cluster" not in calls[1] and "--record-stop-block" in calls[1],
++              str(calls))
++        check("S11 C 重記有記一筆說明的存活事件", "--via-cluster" in ev.get("note", ""), str(ev))
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_via_cluster_ledger")
++
++
++def t_deploy_cluster_many_changes_split():
++    """[S12] 一個目標 45 個 200 字元名字的 Deployment 同時換版:照位元組拆成多筆、每行不超過 3500 位元組、名字一個不少。"""
++    lab = _DcLab()
++    try:
++        names = [f"d{i:02d}" + "x" * 197 for i in range(45)]
++        T = time.time() - 600
++        lab.set_base("S", {("c1", "dev"): (T, {n: "1" for n in names})})
++        lab.world("c1", "dev", {n: "2" for n in names})
++        hit, why = lab.blocked("S", "p1")
++        raw = [ln for ln in (lab.cache() / "S.pending.jsonl").read_bytes().splitlines() if b'"via": "cluster"' in ln]
++        recs = lab.cluster_recs("S")
++        got = [n for r in recs for n in r["deployments"]]
++        check("S12 拆成多筆、每行加換行不超過 3500 位元組", len(raw) > 1 and all(len(x) + 1 <= 3500 for x in raw), str([len(x) for x in raw]))
++        check("S12 各行名字合起來剛好是那 45 個(照順序、沒有重複、沒有被丟)", got == names, f"{len(got)}")
++        check("S12 每行的版本表跟名字一一對上", all(r["revisions"] == {n: "2" for n in r["deployments"]} for r in recs), str(recs)[:300])
++        check("S12 擋下", hit is True, why[:300])
++        check("S12 補:沒用截指令那種縮減(指令字串完整、沒有 truncated)",
++              all(r["command"] == "(收工時比叢集版本發現)" and "truncated" not in r for r in recs), str(recs)[:300])
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_cluster_many_changes_split")
++
++
++def t_deploy_cluster_mixed_listed_unlisted():
++    """[S13] 清單內的 api 與清單外的 worker 同時被叢集補記:整區收據核 api、指名收據核 worker,兩張都要。"""
++    for label, rcpts, want in (
++        ("A 整區收據 api=2 加指名 worker 收據 worker=2", [{"revisions": {"api": "2"}}, {"workloads": ["worker"], "revisions": {"worker": "2"}}], False),
++        ("B 只有整區那張", [{"revisions": {"api": "2"}}], True),
++        ("B 補:只有指名 worker 那張", [{"workloads": ["worker"], "revisions": {"worker": "2"}}], True),
++        ("B 補:指名收據版本表 worker 是舊的 1", [{"revisions": {"api": "2"}}, {"workloads": ["worker"], "revisions": {"worker": "1"}}], True),
++    ):
++        lab = _DcLab(workloads={("c1", "dev"): ["api"]})
++        try:
++            T = time.time() - 600
++            lab.set_base("S", {("c1", "dev"): (T, {"api": "1", "worker": "1"})})
++            lab.world("c1", "dev", {"api": "2", "worker": "2"})
++            for kw in rcpts:
++                lab.rcpt(context="c1", namespace="dev", start=T + 10, **kw)
++            hit, why = lab.blocked("S", "p1")
++            check(f"S13 {label}:{'擋下' if want else '放行'}", hit is want, f"{hit} {why}")
++        finally:
++            lab.close()
++    print("  ✓ t_deploy_cluster_mixed_listed_unlisted")
++
++
++def t_deploy_cluster_gate_off_no_read():
++    """[S14] deploy_verify.gate 是 off:不論會談有沒有待驗收檔,收工都不讀叢集。"""
++    lab = _DcLab()
++    try:
++        lab.world("c1", "dev", {"a": "1"})
++        (lab.repo / ".lumos" / "config.json").write_text(json.dumps({"deploy_verify": {"gate": "off"}}), encoding="utf-8")
++        rc, obj, raw = lab.stop("A", "p1")
++        check("S14 A 沒有待驗收檔:不讀叢集", rc == 0 and obj is None and not lab.reads(), f"{rc} {raw!r} {lab.reads()}")
++        lab.pend("B", "b1", context="c1", namespace="dev", deployments=["a"])
++        rc, obj, raw = lab.stop("B", "p1")
++        check("S14 B 有這個 repo 的待驗收:不讀叢集、不出聲", rc == 0 and obj is None and not lab.reads(), f"{rc} {raw!r} {lab.reads()}")
++        (lab.repo / ".lumos" / "config.json").write_text(json.dumps({"deploy_verify": {"gate": "warn"}}), encoding="utf-8")
++        rc, obj, raw = lab.stop("C", "p1")
++        check("S14 對照:gate 是 warn 照讀", rc == 0 and len(lab.reads()) == 1, f"{rc} {raw!r} {lab.reads()}")
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_cluster_gate_off_no_read")
++
++
++def t_deploy_cluster_switch_off_ignores_records():
++    """[S15] 已有叢集補記、之後清單拿掉開關:不再因那些補記擋下、不讀叢集;讀指令記的照舊比對。"""
++    lab = _DcLab()
++    try:
++        lab.world("c1", "dev", {"a": "4"})
++        lab.cpend("S", "cl1", {"a": "4"})
++        lab.pend("S", "cmd1", context="c1", namespace="web", deployments=["web"], ts=time.time() - 200)
++        lab.rcpt(context="c1", namespace="web", start=time.time() - 100)
++        hit, why = lab.blocked("S", "p1")
++        check("S15 對照:開關開著時,沒收據的叢集補記會擋", hit is True and "c1/dev" in why, f"{hit} {why}")
++        n0 = len(lab.reads())
++        lab.setlist(fallback=None)
++        rc, obj, raw = lab.stop("S", "p2")
++        check("S15 拿掉開關:放行、不讀叢集", rc == 0 and obj is None and len(lab.reads()) == n0, f"{rc} {raw!r} {lab.reads()}")
++        lab.pend("S", "cmd2", context="c1", namespace="qa", deployments=["x"])
++        hit, why = lab.blocked("S", "p3")
++        check("S15 讀指令記的待驗收照舊比對(沒收據就擋),叢集補記不列", hit is True and "c1/qa" in why and "c1/dev" not in why, f"{hit} {why}")
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_cluster_switch_off_ignores_records")
++
++
++def t_deploy_cluster_deleted_name_dropped():
++    """[S16] 叢集補記的名字在之後一次讀成功的目標裡已經不在:不再要求那個名字的收據。"""
++    for label, world, want in (("讀成功、叢集上沒有 tmp", {"a": "1"}, False), ("對照:叢集上還有 tmp", {"a": "1", "tmp": "1"}, True),
++                               ("對照:這次讀不到", {"rc": 1}, True)):
++        lab = _DcLab()
++        try:
++            lab.world("c1", "dev", world)
++            lab.cpend("S", "t1", {"tmp": "1"})
++            hit, why = lab.blocked("S", "p1")
++            check(f"S16 {label}:{'擋下' if want else '不因 tmp 擋下'}", hit is want, f"{hit} {why}")
++        finally:
++            lab.close()
++    print("  ✓ t_deploy_cluster_deleted_name_dropped")
++
++
++def t_deploy_cluster_write_fail_keeps_baseline():
++    """[S17] 補記寫入失敗:叢集基準不往前推(舊內容、舊時刻),下一次收工再比出同樣的變化並補記。"""
++    lab, T0 = _dc_change_lab()
++    try:
++        real = lab.cache().with_name("deploy-verify.real")
++        lab.cache().rename(real)
++        lab.cache().symlink_to(real)
++        rc, obj, raw = lab.stop("S", "p1")
++        b = json.loads((real / "S.cluster.json").read_text(encoding="utf-8"))["repos"][str(lab.repo)]["targets"]["c1\tdev"]
++        ev = lab.last_event()
++        check("S17 A 快取目錄被換成符號連結:沒擋、叢集基準仍是 a=3 與 T0、存活事件說明寫入失敗",
++              rc == 0 and obj is None and b == {"ts": T0, "deps": {"a": [_dc_uid("a"), "3"]}} and "寫入失敗" in ev.get("note", ""), f"{rc} {raw!r} {b} {ev}")
++        lab.cache().unlink()
++        real.rename(lab.cache())
++        hit, _why = lab.blocked("S", "p2")
++        recs = lab.cluster_recs("S")
++        check("S17 A 恢復之後再收工:補記 a、ts 是 T0、擋下", hit is True and [(r["deployments"], r["ts"]) for r in recs] == [(["a"], T0)], f"{hit} {recs}")
++    finally:
++        lab.close()
++    lab, T0 = _dc_change_lab()
++    try:
++        pf = lab.cache() / "S.pending.jsonl"
++        pf.symlink_to(lab.root / "nowhere")
++        rc, obj, raw = lab.stop("S", "p1")
++        base = lab.base("S")
++        ev = lab.last_event()
++        check("S17 B 目錄可信但待驗收檔開不了(懸空連結):叢集基準不前進、存活事件說明寫入失敗",
++              rc == 0 and obj is None and base["c1\tdev"] == {"ts": T0, "deps": {"a": [_dc_uid("a"), "3"]}} and "寫入失敗" in ev.get("note", ""),
++              f"{rc} {raw!r} {base} {ev}")
++        pf.unlink()
++        hit, _why = lab.blocked("S", "p2")
++        recs = lab.cluster_recs("S")
++        check("S17 B 恢復之後再收工:補記 a、ts 是 T0", hit is True and [(r["deployments"], r["ts"]) for r in recs] == [(["a"], T0)], f"{hit} {recs}")
++    finally:
++        lab.close()
++    print("  ✓ t_deploy_cluster_write_fail_keeps_baseline")
++
++
+ if __name__ == "__main__":
+     sys.exit(main())
