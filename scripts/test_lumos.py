@@ -4208,6 +4208,125 @@ def t_python_profile_multiplatform():
     check("pyprof multiplatform: t_multi 認得(欄位經 dict 直達)", "t_multi" in got, f"{got}")
 
 
+# ── 查脈絡預設不列作廢的摘要條目,--include-superseded 叫出來 ──
+def t_context_hides_superseded_lines():
+    """查脈絡預設不印作廢的摘要條目(Projects/查脈絡不列作廢行_計劃 S1);預期值照計劃的預期值表手寫。
+    應抓到的錯:續行被當成別條照印、單行寫法的摘要漏藏、悶著藏不講。"""
+    v = mkvault()
+    write(v, "Systems/A.md",
+          "type: system\nstatus: done\nsummary: |\n"
+          "  WHY:甲條\n\n"
+          "  WHY:乙條 [status:superseded] [被取代:無 測試]\n"
+          "    乙的續行\n"
+          "  沒有前綴的散行\n"
+          "  WHY:丙條\n    丙的續行\n", body="# A\n")
+    r = run(v, "context", "Systems/A", expect_rc=0)
+    check("有效條目、散行、有效條目的續行照原順序逐行印",
+          "summary:\n  WHY:甲條\n  沒有前綴的散行\n  WHY:丙條\n  丙的續行\n" in r.stdout, r.stdout)
+    check("作廢的條目不印", "乙條" not in r.stdout, r.stdout)
+    check("作廢條目的續行也不印", "乙的續行" not in r.stdout, r.stdout)
+    check("標準錯誤寫出藏了 1 條與旗標", "已隱藏 1 條" in r.stderr and "--include-superseded" in r.stderr, r.stderr)
+    check("提示不污染標準輸出", "已隱藏" not in r.stdout, r.stdout)
+
+    write(v, "Systems/One.md", 'type: system\nstatus: done\nsummary: "WHY:舊句 [status:superseded]"', body="# One\n")
+    r1 = run(v, "context", "Systems/One", expect_rc=0)
+    check("單行寫法的摘要作廢:內容不印", "舊句" not in r1.stdout, r1.stdout)
+    check("整篇摘要都作廢:不留空的 summary 標題", "summary:" not in r1.stdout, r1.stdout)
+    check("整篇摘要都作廢:照樣講藏了 1 條", "已隱藏 1 條" in r1.stderr, r1.stderr)
+
+    # 續行前隔了空行(解析摘要時空行本來就丟掉,讀的人看到的是同一條):一起藏(代碼審 r1 正確性席)
+    for tag, gap in (("空行", "\n"), ("只有空白的行", "   \n"), ("連續兩個空行", "\n\n")):
+        write(v, "Systems/Gap.md", "type: system\nstatus: done\nsummary: |\n"
+              f"  WHY:隔舊 [status:superseded] [被取代:無 測試]\n{gap}    隔行的續行\n{gap}    再一行\n{gap}  WHY:隔新\n", body="# Gap\n")
+        write(v, "Systems/Hub.md", "type: system\nstatus: done", body="# Hub\n[[Systems/Gap]]\n")
+        rg = run(v, "context", "Systems/Gap", expect_rc=0)
+        check(f"續行前隔著{tag}也跟著作廢條目藏", "summary:\n  WHY:隔新\n" in rg.stdout and "續行" not in rg.stdout and "已隱藏 1 條" in rg.stderr,
+              rg.stdout + rg.stderr)
+        rgh = run(v, "context", "Systems/Hub", expect_rc=0)
+        check(f"續行前隔著{tag}:鄰居提示不是被藏條目的殘句", "Systems/Gap.md [done] — WHY:隔新" in rgh.stdout, rgh.stdout)
+    # 散行照留,接在散行後面、縮排更深的行歸那一行散行,不歸前面的作廢條目(計劃範圍第 1 項)
+    write(v, "Systems/Stray.md", "type: system\nstatus: done\nsummary: |\n"
+          "  WHY:散舊 [status:superseded] [被取代:無 測試]\n  散行甲\n    散行的下一行\n", body="# Stray\n")
+    rs = run(v, "context", "Systems/Stray", expect_rc=0)
+    check("散行與接在它後面的行照印", "summary:\n  散行甲\n  散行的下一行\n" in rs.stdout and "散舊" not in rs.stdout, rs.stdout)
+
+    # 反引號裡只是在提這個標記,不是作廢
+    write(v, "Systems/Q.md", "type: system\nstatus: done\nsummary: |\n  WHY:怎麼標 `[status:superseded]` 的說明\n", body="# Q\n")
+    rq = run(v, "context", "Systems/Q", expect_rc=0)
+    check("反引號裡提到標記的有效條目照印", "怎麼標" in rq.stdout and "已隱藏" not in rq.stderr, rq.stdout + rq.stderr)
+
+
+def t_context_hides_superseded_contract():
+    """「動了會壞」段與預告段不列作廢的合約(Projects/查脈絡不列作廢行_計劃 S2)。
+    應抓到的錯:只看合約的第一個實體行、漏看續行上的作廢標記;DEBT 或預告漏濾;順手把有效的也藏了。"""
+    v = mkvault()
+    write(v, "Systems/Only.md",
+          "type: system\nstatus: done\nsummary: |\n  KEY:★INVARIANT★ 舊規則 [status:superseded] [被取代:無 測試]\n", body="# Only\n")
+    r = run(v, "context", "Systems/Only", expect_rc=0)
+    check("只有一條合約而且作廢:整段不印", "動了會壞" not in r.stdout and "舊規則" not in r.stdout, r.stdout)
+
+    write(v, "Systems/Mix.md",
+          "type: system\nstatus: done\nsummary: |\n"
+          "  KEY:★INVARIANT★ 規則甲\n    [status:superseded] [被取代:無 測試]\n"
+          "  KEY:★DEBT★ 債乙\n"
+          "  KEY:★DEBT★ 債舊 [status:superseded] [被取代:無 測試]\n"
+          "  KEY:★INVARIANT-PLANNED★ 預告丙 [status:superseded] [被取代:無 測試]\n", body="# Mix\n")
+    r2 = run(v, "context", "Systems/Mix", expect_rc=0)
+    check("有效的合約照列", "★DEBT★ 債乙" in r2.stdout and "動了會壞" in r2.stdout, r2.stdout)
+    check("作廢標記寫在續行的合約也不列", "規則甲" not in r2.stdout, r2.stdout)
+    write(v, "Systems/GapMark.md",
+          "type: system\nstatus: done\nsummary: |\n"
+          "  KEY:★INVARIANT★ 規則丁\n\n    [status:superseded] [被取代:無 測試]\n  KEY:★INVARIANT★ 規則戊\n", body="# GapMark\n")
+    r3 = run(v, "context", "Systems/GapMark", expect_rc=0)
+    check("作廢標記前隔了空行的合約也不列,有效的照列", "規則丁" not in r3.stdout and "★INVARIANT★ 規則戊" in r3.stdout, r3.stdout)
+    check("作廢的技術債不列", "債舊" not in r2.stdout, r2.stdout)
+    check("作廢的預告不列、預告段不印", "預告" not in r2.stdout, r2.stdout)
+    check("三條都算進藏了幾條", "已隱藏 3 條" in r2.stderr, r2.stderr)
+
+
+def t_context_brief_and_hint_skip_superseded():
+    """--brief 的兩行與鄰居提示都取沒作廢的(Projects/查脈絡不列作廢行_計劃 S3)。
+    應抓到的錯:先取兩行再濾(只剩一行)、--brief 的條數跟平常不同、鄰居提示照取第一行。"""
+    v = mkvault()
+    write(v, "Systems/N.md",
+          "type: system\nstatus: done\nsummary: |\n"
+          "  WHY:舊的 [status:superseded] [被取代:無 測試]\n  WHY:第一\n  WHY:第二\n  WHY:第三\n"
+          "  WHY:尾舊 [status:superseded] [被取代:無 測試]\n", body="# N\n")
+    write(v, "Systems/Dead.md", 'type: system\nstatus: done\nsummary: "WHY:全舊 [status:superseded]"', body="# Dead\n")
+    write(v, "Systems/Hub.md", "type: system\nstatus: done", body="# Hub\n[[Systems/N]] [[Systems/Dead]]\n")
+    rb = run(v, "context", "Systems/N", "--brief", expect_rc=0)
+    check("--brief 印濾完後的前兩行", "summary:\n  WHY:第一\n  WHY:第二\n" in rb.stdout and "第三" not in rb.stdout, rb.stdout)
+    rf = run(v, "context", "Systems/N", expect_rc=0)
+    check("帶不帶 --brief 藏的條數相同(整篇 2 條)", "已隱藏 2 條" in rb.stderr and "已隱藏 2 條" in rf.stderr, rb.stderr + rf.stderr)
+    rh = run(v, "context", "Systems/Hub", expect_rc=0)
+    check("鄰居提示取第一個沒作廢的", "Systems/N.md [done] — WHY:第一" in rh.stdout, rh.stdout)
+    check("鄰居整篇作廢:有那一列、沒有提示", "Systems/Dead.md [done]\n" in rh.stdout and "全舊" not in rh.stdout, rh.stdout)
+    check("鄰居被藏的不算進這篇的條數", "已隱藏" not in rh.stderr, rh.stderr)
+
+
+def t_context_include_superseded_flag():
+    """--include-superseded 叫得出作廢的;沒有作廢條目時帶不帶都逐字相同(Projects/查脈絡不列作廢行_計劃 S4)。"""
+    v = mkvault()
+    write(v, "Systems/A.md",
+          "type: system\nstatus: done\nsummary: |\n  WHY:甲條\n"
+          "  KEY:★INVARIANT★ 舊規則 [status:superseded] [被取代:無 測試]\n    舊規則的續行\n", body="# A\n")
+    write(v, "Systems/Hub.md",
+          "type: system\nstatus: done\nsummary: |\n  WHY:有效甲\n\n    續行\n  散行\n  KEY:★DEBT★ 有效債\n", body="# Hub\n[[Systems/A]]\n")
+    r = run(v, "context", "Systems/A", "--include-superseded", expect_rc=0)
+    check("帶旗標:作廢條目與續行都印", "舊規則 [status:superseded]" in r.stdout and "舊規則的續行" in r.stdout, r.stdout)
+    check("帶旗標:作廢的合約也列在動了會壞", "★INVARIANT★ 舊規則" in r.stdout and "動了會壞" in r.stdout, r.stdout)
+    check("帶旗標:不印藏了幾條", "已隱藏" not in r.stderr, r.stderr)
+    write(v, "Systems/Old.md", 'type: system\nstatus: done\nsummary: "WHY:鄰居舊句 [status:superseded]"', body="# Old\n")
+    write(v, "Systems/ToOld.md", "type: system\nstatus: done", body="# ToOld\n[[Systems/Old]]\n")
+    rn = run(v, "context", "Systems/ToOld", "--include-superseded", expect_rc=0)
+    check("帶旗標:鄰居提示照舊取第一行,作廢的也印", "Systems/Old.md [done] — WHY:鄰居舊句" in rn.stdout, rn.stdout)
+    for extra in ((), ("--brief",)):
+        a = run(v, "context", "Systems/Hub", *extra, expect_rc=0)
+        b = run(v, "context", "Systems/Hub", *extra, "--include-superseded", expect_rc=0)
+        check(f"沒有作廢條目時兩次輸出逐字相同 {extra}", a.stdout == b.stdout and "有效甲" in a.stdout, a.stdout + "\n---\n" + b.stdout)
+        check(f"沒有作廢條目時不印提示 {extra}", "已隱藏" not in a.stderr, a.stderr)
+
+
 # ── 真遺忘:search 預設排除 superseded(不排 stale),--include-superseded 逃生 ──
 def t_search_forget_superseded():
     import json as _json
