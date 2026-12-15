@@ -31,7 +31,7 @@ summary: |-
   KEY:證據行不得被輸出截斷砍掉(同上 r2):輸出超過 256KB 取頭尾各半時,符合證據樣式的行要從中段撈回來(_kill_cap 的 keep_re);★審查席舉的 jest 實例實測不成立(jest 29 摘要仍在最後一行),這是防禦性修法★——沒有它等於押注「所有測試工具都把摘要印在最後」;C# 例外(2026-12-07):C# 的判定不看輸出,keep_re 對 C# 只是把 dotnet 的摘要行留在尾巴裡給人看
   KEY:整套跑(run_cmd 沒有 {method})那條路也驗證據(同上 r2):整套跑但一支都沒執行、退出碼仍為 0 的情況不得報綠;★天花板:整套跑只證得出「有測試跑過」,證不出「你綁的那一支跑過」★;C# 例外(2026-12-07):C# 整套跑也讀結果檔,綁的那支要在結果檔裡命中且通過才綠
   KEY:★這一層不驗「跑的是不是正確那一支」★(同上 r2 訂正):它只數輸出裡有沒有「N passed」,不比對測試名(C# 例外,2026-12-07:C# 讀結果檔、照綁定名比對方法名與類別,見〈C# 讀結果檔〉)。「合約綁的名字對到別支測試」是更早的存在性靜態檢查(resolve_test_refs 判 real/dangling/fake)擋下的,別把既有防線的功勞算到新機制頭上
-  KEY:零覆蓋不再靜默(同上 [E]):四種來源各自出聲(找不到知識庫/沒節點引用/沒綁測試/算不出範圍),訊息帶「受波及合約測試」關鍵字以通過 pre-push 對 check 輸出的 grep 過濾 [test:t_bound_tests_explains_no_pins]
+  KEY:零覆蓋不再靜默(同上 [E]):五種來源各自出聲(找不到知識庫/沒節點引用/有節點引用但沒帶合約/沒綁測試/算不出範圍),訊息帶「受波及合約測試」關鍵字以通過 pre-push 對 check 輸出的 grep 過濾 [test:t_bound_tests_explains_no_pins]
   KEY:(2026-09-09 表態閘起)pre-push 對每個分支 ref 都叫 check,低風險那一路帶 `--bound-tests-advisory`:紅了只印、寫帳、不擋(2026-09-07 人裁「低風險只提醒」搬進 check 內部執行,不再另呼叫 bound-tests --advisory);高風險不帶旗標,上面那條合約照擋;tag 推送仍走獨立的 bound-tests --advisory [test:t_prepush_computes_impact_once]
   KEY:合約測試真跑掛在 check(擋的路徑)不掛 pass——design-loop bound-tests-gate-c r1 架構席抓到的,測試結果隨提交變;判定檔這種一次性事實掛在 pass 另見 [[Projects/留痕驗過審查_計劃]];去重鍵=解析後完整指令(同 kill);超時用 runner 同名 LUMOS_TEST_TIMEOUT,whole-suite 600s(同 kill)
   KEY:[2026-09-17 風險低放行]pre-push 在 code-loop check 之前多一段:對每個 ref 的範圍叫 `lumos spec-gate --push-check <範圍> --repo <根>`(lumos 認得時另帶 `--push-remote <遠端> --pushed-ref <ref>`,選擇點那一圈用它讀被推送版本;2026-10-06 起用 _brange:推分支時是 push-range 算的起點(新分支首推與合過主線是跟主線的分岔點、一般增量是遠端舊值;2026-12-04 起遠端舊值本機找得到的一般推送也問它),遠端舊值找不到與推標籤同 _range,見 [[Projects/新分支首推會擋的閘改用真起點_計劃]]),rc1 就擋(風險低計劃留痕裡的測試沒全綠、留痕過期,或 2026-11-08 起的新計劃〈依據來源〉不合格,或改動選擇點沒有有效處置,見 [[Projects/改動選擇點都要有需求守住_計劃]];擋下時印通用文案,原因看上面逐條);rc≠1 放行(fail-open;回傳碼 128 以上是被中斷,掛鉤停下,見下面 pp_stop_if_signaled 那行)。判定與訊息都在 [[Systems/規格閘]],這裡只管掛接 [test:t_prepush_hook_calls_spec_gate_push_check]
@@ -145,7 +145,7 @@ decisions:
 `bound-tests-gate-c` r1 四席(通才/正確性邊界/可執行性成本/架構對齊)20 條:19 折 1 放行(hermetic:run_cmd 是專案自宣告指令,與 CI 同信任邊界)。我自己記帳走歪兩次(處置帳一輪只能一筆;每席都要留痕)才過閘,編號 -b/-c 是這樣來的。
 
 ## 回頭看條件
-- 30 天後 `gov --stats` 若 bound-tests 只有 no-config/no-pins、零 green/red → 入口 hook 加「本專案沒設 run_cmd,合約測試閘沒開」提醒;再 30 天仍零 → 列入只退場不痛的機制檢討。
+- 30 天後 `gov --stats` 若 bound-tests 只有 no-config/no-pins/no-contract、零 green/red → 入口 hook 加「本專案沒設 run_cmd,合約測試閘沒開」提醒;再 30 天仍零 → 列入只退場不痛的機制檢討。
 - 三次 check 超過 3 分鐘 → 加只跑 direct 相依的縮圈選項。(2026-10-13 補:只算帶 `secs_kind: wall` 的帳;本 repo 打開同時跑後實測約 1 分鐘)
 - gov --stats 出現 red 且原因是外部資源 → 加單支白名單跳過。
 
