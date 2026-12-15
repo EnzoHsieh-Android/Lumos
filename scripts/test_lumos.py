@@ -31373,8 +31373,8 @@ def t_prepush_computes_impact_once():
     print("  ✓ t_prepush_computes_impact_once")
 
 
-def t_prepush_range_scan():
-    """prepush範圍修法:hook 讀 stdin 逐 ref、main-direct 同軌、新 ref empty-tree、remote_ref 座標。"""
+def _pprs_helpers():
+    """t_prepush_range_scan 兩支共用的三個小工具 → (lumos 真檔路徑, 把真 lumos 連進臨時 repo, 跑真的 pre-push 掛鉤, git 取輸出)。"""
     import subprocess as _sp
     import os as _os
     pre_push_path = str(Path(__file__).resolve().parent / "hooks" / "pre-push")
@@ -31393,6 +31393,16 @@ def t_prepush_range_scan():
 
     def g(d, *a):
         return _sp.run(["git", *a], cwd=d, capture_output=True, text=True).stdout.strip()
+
+    return lumos_real, setup_lumos, run_pp, g
+
+
+def t_prepush_range_scan():
+    """prepush範圍修法:hook 讀 stdin 逐 ref、main-direct 同軌、remote_ref 座標(直推 main 的兩次掛鉤)。
+    新 ref、刪除 ref、空 stdin、tag 四種在 t_prepush_range_scan_refs:原本六次真掛鉤擠在同一支,貼著單支 180 秒上限
+    (Issues/兩支推送掛鉤測試貼近逾時上限 的第三支),拆成兩支各自有餘裕,斷言一條沒少。"""
+    import subprocess as _sp
+    lumos_real, setup_lumos, run_pp, g = _pprs_helpers()
 
     # ── main-direct:高風險直推 main(mb==HEAD 現行盲區)→ 新邏輯用 remote..local 增量抓到 → rc1 擋 ──
     with tempfile.TemporaryDirectory() as d:
@@ -31413,6 +31423,13 @@ def t_prepush_range_scan():
         _sp.run([sys.executable, lumos_real, "code-loop", "pass", "--note", "ok", "--repo", d], capture_output=True, text=True)
         r = run_pp(d, f"refs/heads/main {head} refs/heads/main {base}\n")
         check("prepush main pass 後放行", r.returncode == 0, f"rc={r.returncode}\n{r.stderr[-200:]}")
+
+
+def t_prepush_range_scan_refs():
+    """prepush範圍修法(續):新 ref empty-tree 保守掃、刪除 ref 跳過、空 stdin 跳過、tag 只提醒不擋(四次真掛鉤)。
+    從 t_prepush_range_scan 拆出來,理由見那支的說明。"""
+    import subprocess as _sp
+    lumos_real, setup_lumos, run_pp, g = _pprs_helpers()
 
     # ── 新 ref(remote_sha 全零)→ empty-tree 保守掃,high 擋(非 fail-open 放行) ──
     with tempfile.TemporaryDirectory() as d:
