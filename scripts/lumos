@@ -19722,10 +19722,11 @@ def _seat_noise_name(name):
     return f"{role}-{rest}"
 
 
-def _seat_noise_window_start(cutoff):
-    """逐席段的起算點(UTC 秒):gov 已算好的起算日(本地午夜)與「現在往前 56 天」取較晚的。"""
+def _seat_noise_window_start(cutoff, days=_SEAT_NOISE_DAYS):
+    """逐席段的起算點(UTC 秒):gov 已算好的起算日(本地午夜)與「現在往前 days 天」(預設 56)取較晚的。
+    gov --stats 的誤報段(_render_gov_false_positives)帶 days=90 共用同一套取法。"""
     import datetime as _dtm
-    floor = _dtm.datetime.now().astimezone().timestamp() - _SEAT_NOISE_DAYS * 86400
+    floor = _dtm.datetime.now().astimezone().timestamp() - days * 86400
     try:
         return max(_dtm.datetime.fromisoformat(str(cutoff)).astimezone().timestamp(), floor)
     except ValueError:
@@ -19776,7 +19777,41 @@ def _render_seat_noise(rows, since_days, cutoff):
     print()
 
 
-def _render_gov_stats(rows, ded, loaded, since_days, cutoff, node, repo_root, escapes=None):
+_FALSE_POSITIVE_STATS_DAYS = 90
+
+
+def _render_gov_false_positives(rows, since_days, cutoff, canary_log=None):
+    """gov --stats 的誤報段(Projects/記帳依據判讀與誤報紀錄_計劃 範圍 7):近 90 天(跟 --since 取較短)AI 判誤報的筆數,依 source 分,附抽查指令。
+    起算點照逐席沒用率的取法(_seat_noise_window_start(cutoff, 90)):gov 的起算日與「現在往前 90 天」取較晚的,數字跟標籤的天數一致。
+    同一席同一份報告記了兩筆帳(留痕一筆、當載體一筆)時以(席名、報告 sha256、證據編號)去重(席名加報告 sha256 併筆照 _review_yield_round)。
+    元素型別壞的列讀帳時已整列跳過(_gov_event_types_ok);沒資料整段不印。"""
+    floor = _seat_noise_window_start(cutoff, _FALSE_POSITIVE_STATS_DAYS)
+    seen, by = set(), {}
+    for r in rows:
+        if r.get("gate") != "canary" or not isinstance(r.get("false_positives"), list):
+            continue
+        k = _loop_ts_key(str(r.get("ts") or ""))
+        if k is None or k < floor:
+            continue
+        for fp in r["false_positives"]:
+            key = (r.get("auditor"), r.get("report_sha256"), fp.get("id"))
+            if key in seen:
+                continue
+            seen.add(key)
+            src = fp.get("source") or "(證據包外)"
+            by[src] = by.get(src, 0) + 1
+    if not seen:
+        return
+    days = min(int(since_days), _FALSE_POSITIVE_STATS_DAYS) if str(since_days).isdigit() else _FALSE_POSITIVE_STATS_DAYS
+    parts = "、".join(f"{_esc_clean(k, 60)} {v}" for k, v in sorted(by.items(), key=lambda kv: (-kv[1], kv[0])))
+    print(f"  AI 判誤報(近 {days} 天;同一席同一份報告同一編號只算一次):共 {len(seen)} 筆;依來源:{parts}")
+    where = _sh_quote(str(canary_log)) if canary_log else "docs/.canary-log.jsonl"
+    print(f"  抽查:grep -n '\"false_positives\": \\[{{' {where}(對照那筆帳的 report_path 找「誤報:」那行,再看證據包那一筆;"
+          "AI 判誤報的同意率業界只有四成上下,要人抽)")
+    print()
+
+
+def _render_gov_stats(rows, ded, loaded, since_days, cutoff, node, repo_root, escapes=None, canary_log=None):
     """gov --stats:純數字報表 + 未出現清單。恆不影響 rc、不改既有輸出。
     repo_root=hook 事件檔所在的 repo 根,由呼叫端從 vault 反推(_vault_repo_root),必填、漏傳直接炸(r1 架構席:鄰居慣例不給預設);★不准用 cwd 的 git 根★——
     2026-09-08 實踩:測試用假 vault 時讀到真 repo 的事件檔,平行推送閘期間 hook 一直在追加,同一支測試兩次呼叫統計段就不同。
@@ -19836,6 +19871,7 @@ def _render_gov_stats(rows, ded, loaded, since_days, cutoff, node, repo_root, es
         print("  (process 佔比就是「流程自產工作量」;2026-08-22 起才有標,之前的輪沒資料)")
         print()
     _render_seat_noise(rows, since_days, cutoff)
+    _render_gov_false_positives(rows, since_days, cutoff, canary_log)
     # 辯方明確表態分布(2026-08-27,Systems/finding-refute):agree/evidence/concern 三態計數。
     # evidence(辯方降級的)是 2026-08-22「辯方三分類先不做」裁定重啟條件的候選池——
     # 抽驗這批有沒有「降錯、後來證明 finding 是真的」,有實例才用證據翻案。
@@ -20136,11 +20172,21 @@ _GOV_FIELD_TYPES = {
     "parent_listed": (bool, type(None)),
     "gap_layer": (int, type(None)),
     "gap_pending": (bool,),
+    # 記帳依據判讀與誤報紀錄(Projects/記帳依據判讀與誤報紀錄_計劃 範圍 3、5):canary 帳的七個新欄位;清單元素另在 _GOV_LIST_ELEM_TYPES 驗
+    **dict.fromkeys(("basis_items", "false_positives"), (list, type(None))),
+    **dict.fromkeys(("basis_total", "false_positives_total"), (int, type(None))),
+    **dict.fromkeys(("basis_rev", "evidence_path", "evidence_sha256"), (str, type(None))),
+}
+# 清單欄位每個元素的形狀(比照 finding_sources、finding_seats 另驗值):元素要是物件、各鍵在而且型別對,不然那一列照既有做法整列跳過
+_GOV_LIST_ELEM_TYPES = {
+    "basis_items": {"n": (int,), "sev": (str,), "state": (str,), "kind": (str,), "why": (str,)},
+    "false_positives": {"id": (str,), "source": (str,), "why": (str,), "seat": (str,)},
 }
 
 
 def _gov_event_types_ok(d):
-    """治理事件物件的欄位型別合不合 _GOV_FIELD_TYPES(外加 pairs 每項成對、finding_kinds/refute_verdicts 的值是字串、finding_sources 的值是字串清單)。"""
+    """治理事件物件的欄位型別合不合 _GOV_FIELD_TYPES(外加 pairs 每項成對、finding_kinds/refute_verdicts 的值是字串、finding_sources 的值是字串清單、
+    basis_items 與 false_positives 每個元素合 _GOV_LIST_ELEM_TYPES)。"""
     for k, types in _GOV_FIELD_TYPES.items():
         if k in d and not isinstance(d[k], types):
             return False
@@ -20153,6 +20199,9 @@ def _gov_event_types_ok(d):
         return False
     if not _finding_sources_typed(d.get("finding_seats") or {}):   # 同形狀(代碼審發現記出處席位_計劃 範圍⑥)
         return False
+    for k, spec in _GOV_LIST_ELEM_TYPES.items():   # 記帳依據判讀 範圍 7:basis_items、false_positives 每個元素
+        if any(not isinstance(x, dict) or any(not isinstance(x.get(f), t) for f, t in spec.items()) for x in d.get(k) or []):
+            return False
     return True
 
 
@@ -20296,6 +20345,7 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
          "findings_set": d.get("findings_set"), "refuted_set": d.get("refuted_set"),
          "folded_set": d.get("folded_set"), "accepted_set": d.get("accepted_set"),
          "finding_seats": d.get("finding_seats"),   # 逐席沒用率(代碼審發現記出處席位_計劃)
+         "false_positives": d.get("false_positives"),   # 誤報段(記帳依據判讀與誤報紀錄_計劃 範圍 7)
          "report_sha256": d.get("report_sha256"),
          # [S2] second 行的 verdict/ref 併進 detail(否則分歧訊號在治理帳全程隱形)
          "detail": ((f"verdict={d.get('verdict','?')} ref={d.get('ref','')} · "
@@ -20438,7 +20488,8 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
     if stats:
         # 原始行也要吃 node 縮限,否則同一張表兩欄母體不同(去重欄已縮、原始欄沒縮)
         _raw = [r for r in rows if (not node) or stem(node) in r["nodes"]]
-        _render_gov_stats(_raw, ded, loaded, since_days, cutoff, node, repo_root=_vault_repo_root(env), escapes=_escape_rows_for(env))
+        _render_gov_stats(_raw, ded, loaded, since_days, cutoff, node, repo_root=_vault_repo_root(env), escapes=_escape_rows_for(env),
+                          canary_log=docs / ".canary-log.jsonl")
     return 0
 
 
@@ -21364,13 +21415,689 @@ def _finding_seat_write_block(env, loop, round_id, auditor, rec, rows, rows_err)
     return None
 
 
-def cmd_canary(env, kind, auditor=None, token=None, note=None, loop=None, severity=None, findings=None, round_id=None, capture_counts=None, clusters=None, spec=None, reviewed=None, tokens=None, wallclock_min=None, tier=None, scope_lines=None, report=None, snapshot=None, intake=None, findings_set=None, folded_set=None, accepted_set=None, accept_reasons=None, canary_type=None, probe=None, finding_kinds=None, refute_verdicts=None, outcome=None, usd=None, orchestrator=None, refuted_set=None, finding_severities=None, regression_set=None, finding_sources=None, finding_seats=None):
+# ── 記帳依據判讀與誤報紀錄(Projects/記帳依據判讀與誤報紀錄_計劃;家:Systems/loop-convergence-recording)──────────────────
+# 代碼審記帳(canary record --report)時,逐條看席報告每個發現的「依據:」行(E<編號>、rule:、file:、repro: 四選一)判有沒有依據、
+# 記「誤報:」行、載體記帳時列出沒去向的密鑰命中;結果寫進那筆帳的七個新欄位並印處理提示。
+# ★只產生紀錄與提示★:處置閘、凍結判定、回放一律不讀這七個欄位(計劃 d6);判讀任何錯誤都只印說明、記帳照寫。
+_REVIEW_BASIS_SINCE = "2026-12-16T00:00:00+08:00"   # 生效日(合進主線的隔天 00:00);寫法同 _FINDING_SEAT_SINCE,LUMOS_REVIEW_BASIS_SINCE 可覆寫
+_REVIEW_BASIS_REV = "basis-v1"                       # 判法版本:判法改了就改版,統計時分得開新舊判法(帳欄 basis_rev)
+# 條目級的判不了原因(只在本計劃用;證據包讀不到的代碼另在 _LENS_EVIDENCE_FAIL_CODES,不併進來)。鍵集合由 t_basis_file_uses_head_tree 的斷言守。
+_REVIEW_BASIS_REASONS = {
+    "git_failed": "git 讀不出(物件缺、逾時或 git 本身失敗)",
+    "file_too_large": "file: 指到的檔超過 32 MB",
+    "diff_too_large": "base..head 的改動差異超過 20 MB",
+    "budget": "整段判讀的 60 秒預算用完",
+    "path_quoted": "改動差異裡有 git 加了引號的檔名,對不上路徑",
+}
+_REVIEW_BASIS_BUDGET_SECS = 60                # 整段判讀共用的時間預算
+_REVIEW_BASIS_FILE_MAX = 32 * 1024 * 1024     # file: 指到的檔上限(本專案最大的程式檔約 15 MB,要判得了;測試守)
+_REVIEW_BASIS_DIFF_MAX = 20 * 1024 * 1024     # base..head 改動差異上限
+_REVIEW_BASIS_GIT_TIMEOUT = 20                # 單次 git 上限(同 _nodehome_git 預設),再夾進剩餘預算
+_REVIEW_BASIS_ITEMS_MAX = 200                 # basis_items 最多幾筆
+_REVIEW_BASIS_WHY_MAX = 200                   # 每筆 why、每筆誤報理由最多幾字
+_REVIEW_BASIS_SOURCE_MAX = 200                # 每筆誤報的 source(證據包來的外來字串)最多幾字
+_REVIEW_BASIS_ID_SHOW_MAX = 40                # 證據包的編號印到終端、寫進事件前最多幾字(合格編號最長 20 字)
+_REVIEW_BASIS_TICK = 64                       # 純 CPU 的 repro: 判讀每幾條看一次預算
+_FALSE_POSITIVES_MAX = 500                    # false_positives 最多幾筆
+_REVIEW_BASIS_EVENT_IDS_MAX = 20              # 密鑰沒去向事件最多列幾個編號
+_REVIEW_BASIS_FIELDS = ("basis_items", "basis_total", "basis_rev", "evidence_path", "evidence_sha256", "false_positives", "false_positives_total")
+# 依據行與誤報行共用的行首寫法:行首空白、一個列表符號(- * + 或 數字.)、外包一層粗體(**依據:** 或 **依據**:),標籤後冒號半形全形都收
+_REVIEW_BASIS_LINE_RE = re.compile(r"[ \t]*(?:[-*+][ \t]+|\d+\.[ \t]*)?"
+                                   r"(?:\*\*(依據|誤報)[ \t]*[:：][ \t]*\*\*|\*\*(依據|誤報)\*\*[ \t]*[:：]|(依據|誤報)[ \t]*[:：])[ \t]*(.*)")
+# ★證據編號的寫法只有這一份★(算法見 _evidence_pack_items):派工端核編號(_lens_evidence_item_line)與記帳端的兩份都從它組,
+# 只各自加前後界(代碼審 r2 架構席:原本三份各寫字面)。定義放這裡是因為記帳端的兩份在模組載入時就要用它組。
+_LENS_EVIDENCE_ID_RE = re.compile(r"E[0-9a-f]{12}(?:-[0-9]{1,6})?")
+_REVIEW_BASIS_ID_RE = re.compile(rf"(?<![0-9A-Za-z_])(?:{_LENS_EVIDENCE_ID_RE.pattern})(?![0-9A-Za-z_-])")   # 文中找編號:前後不准接英數
+_REVIEW_BASIS_KIND_E_RE = re.compile(rf"`?({_LENS_EVIDENCE_ID_RE.pattern})`?(?![0-9A-Za-z_-])")       # 依據值開頭的編號(可包一層反引號)
+_REVIEW_BASIS_RANK = {"has": 0, "undetermined": 1, "none": 2}   # 一條有好幾行依據時:有 > 判不了 > 沒依據
+_REVIEW_BASIS_MINOR_HINTS = {
+    "free": "可附理由放行,理由寫『沒依據,依 d1 降成建議』",
+    "major": ("要放行這條 minor,載體得帶 `--finding-source` 指回原報序號,而且每條原報 major 都要有折入的 id 指到(代碼審 minor 解綁);"
+              "有原報 major 沒折(列進 refuted-set 或放行)就放行不了,要全折"),
+    "blocker": "blocker 輪只能全折",
+}
+_REVIEW_BASIS_MAJOR_HINT = "先機械重現(d5):重現得出照 major 折;重現不到列進 refuted-set、intake 重現表同一列寫 MISS"
+
+
+def _review_basis_since_key():
+    """生效日的可比鍵:LUMOS_REVIEW_BASIS_SINCE 是純日期(當台北 00:00)或帶時區的時間就用它,看不懂用常數(讀法照 _finding_seat_since_key)。
+    ★不直接叫 _finding_seat_since_key / _codeloop_tier_env_key★:兩支都寫死讀自己的環境變數與常數,沒有收變數名的共用版;
+    時間比較本身重用 _loop_ts_key 與 _DAY_RE。"""
+    v = os.environ.get("LUMOS_REVIEW_BASIS_SINCE", "").strip()
+    if _DAY_RE.fullmatch(v):
+        v += "T00:00:00+08:00"
+    k = _loop_ts_key(v)
+    return k if k is not None else _loop_ts_key(_REVIEW_BASIS_SINCE)
+
+
+def _review_basis_since_ok(root, loop, auditor, rec, rows):
+    """這個迴圈要不要判(首筆帳的取法照 _finding_seat_required_block):帳上時間讀得出的列取最早那筆;帳上一筆都沒有時看本筆;
+    帳上有列但全部讀不出時間 → 當生效前。環境變數把照常數本來要判的推遲時,印一行提醒並留 canary warned 事件(review-basis-since-overridden)。
+    ★不直接叫 _finding_seat_required_block★:它是必填閘(讀不出時間就擋、回 2、留 blocked 事件),這裡只決定判不判、不擋記帳。"""
+    since, const = _review_basis_since_key(), _loop_ts_key(_REVIEW_BASIS_SINCE)
+    keys = [_loop_ts_key(str(r.get("ts") or "")) for r in rows]
+    good = [k for k in keys if k is not None]
+    if good:
+        first = min(good)
+    elif keys:
+        return False
+    else:
+        first = _loop_ts_key(str(rec.get("ts") or ""))
+    if first is None:
+        return False
+    if first >= since:
+        return True
+    if first >= const:
+        _gate_event_or_warn(root, "canary", "warned", f"review-basis-since-overridden loop={_esc_clean(loop)} auditor={_esc_clean(auditor)} id={uuid.uuid4().hex[:8]}")
+        print("提醒:環境變數 LUMOS_REVIEW_BASIS_SINCE 把記帳依據判讀的生效日推遲了,這個迴圈照常數本來要判;不是刻意設的就 unset 它再記",
+              file=sys.stderr)
+    return False
+
+
+def _review_basis_config(repo_root):
+    """專案開關 review_basis.gate(on/off,沒設是 on):回 {"mode", "warnings"}(形狀與讀法照 _note_lint_config,讀工作目錄的 .lumos/config.json)。
+    設定檔不存在 → 預設、不警告;捷徑檔、讀不了、JSON 壞、整份不是物件、review_basis 不是物件 → 預設並警告;值看不懂 → 當 on 並警告。
+    ★為什麼讀工作目錄、不像同一份證據包的 _evidence_pack_config 讀可信版本★:計劃指定照 _note_lint_config 的形狀;evidence_pack.gate 關掉
+    會讓派工詞少一段證據、被審分支自己就能關,所以讀可信版本;這個開關只管記帳時留紀錄與印提示、不是閘(處置閘、凍結判定、回放都不讀),
+    關掉也不會讓任何東西放行,而且生效後關掉記帳會留一筆 canary warned 事件(review-basis-off),事後查得到。
+    ★沒有共用的讀法可叫★:_note_lint_config、_nodehome_config 各自寫死自己的鍵與預設(note_lint 預設 warn);_lumos_config_near_vault
+    從 vault 往上找、跟著捷徑檔讀、讀壞一律靜默回 {}(要的是不跟捷徑、讀壞要警告);_lumos_config_at_ref 讀的是 git 某個版本、不是工作目錄。"""
+    import json as _json
+    cfg = {"mode": "on", "warnings": []}
+    p = Path(repo_root) / ".lumos" / "config.json"
+    try:
+        via_link = p.is_symlink() or (p.exists() and p.resolve() != Path(repo_root).resolve() / ".lumos" / "config.json")
+    except OSError:
+        via_link = True
+    if via_link:
+        cfg["warnings"].append(".lumos/config.json(或 .lumos 資料夾)是捷徑檔,不跟過去讀,依據判讀開關用預設 on")
+        return cfg
+    if not p.is_file():
+        return cfg
+    try:
+        data = _json.loads(p.read_text(encoding="utf-8"))
+    except Exception as e:
+        cfg["warnings"].append(f".lumos/config.json 讀不了({e.__class__.__name__}),依據判讀開關用預設 on")
+        return cfg
+    if not isinstance(data, dict):
+        cfg["warnings"].append(".lumos/config.json 整份不是物件,依據判讀開關用預設 on")
+        return cfg
+    rb = data.get("review_basis")
+    if rb is None:
+        return cfg
+    if not isinstance(rb, dict):
+        cfg["warnings"].append("設定檔的 review_basis 不是物件,依據判讀開關用預設 on")
+        return cfg
+    g = rb.get("gate", "on")
+    if g in ("on", "off"):
+        cfg["mode"] = g
+    else:
+        cfg["warnings"].append(f"設定檔的 review_basis.gate={_kill_esc(repr(g))[:80]} 看不懂(只認 on/off),已用 on")
+    return cfg
+
+
+def _review_basis_why(s):
+    """寫進帳的原因句與誤報理由:控制字元清掉(_esc_clean)、截到 200 字(不加省略號,上限是硬的)。"""
+    s = str(s)
+    return _esc_clean(s, len(s))[:_REVIEW_BASIS_WHY_MAX]
+
+
+def _review_basis_parse(text):
+    """席報告 → {"lines", "regions", "blocks", "fps"}。
+    blocks:每條發現(含 clean;序號同 report-normalize --items)一筆 {n, sev, start, end, bases:[(依據值, 行索引)]},
+    區塊只用 _report_severity_lines 去掉檔級那行之後的宣告行切(某條 severity 行到下一條 severity 行之前、最後一條到檔尾),★完全不讀標題★;
+    寫在第一條之前的依據行不算任何一條。只看可見行(圍欄內不算)。
+    ★引句行與總結句行不另寫排除★:行首要合依據行寫法(_REVIEW_BASIS_LINE_RE 的 fullmatch:空白、列表符號、粗體之後緊接「依據」「誤報」),
+    以「引句」開頭的行、合 _SEV_SUMMARY_LINE_RE 的總結句行(列表、標題、粗體之後接「最嚴重」「總結」這類字)一定過不了這道,
+    原本另寫的兩道排除碰不到、已刪(代碼審 r1 邊界席 S1;計劃範圍 1 那句的效果由行首比對達成)。
+    fps:[(證據編號清單, 理由)],誤報行不限在哪一條(只看可見行)。regions:圍欄區段(讀法同 _visible_lines);
+    fence_at:{圍欄開頭行索引: 區段}(repro: 找緊接的圍欄用,一次查到、不逐條掃全部圍欄)。"""
+    text = str(text).lstrip("﻿")
+    lines = text.splitlines()
+    decl = _report_severity_lines(text)[1:]
+    starts = [no - 1 for no, _lv in decl]
+    blocks = [{"n": k + 1, "sev": lv, "start": starts[k], "end": starts[k + 1] if k + 1 < len(starts) else len(lines), "bases": []}
+              for k, (_no, lv) in enumerate(decl)]
+    regions, unterminated = _fence_regions(lines, True)
+    if unterminated:   # 跟 _visible_lines 同一個退回規則,兩邊看到的圍欄才一樣
+        regions = _fence_regions(lines, False)[0]
+    fps = []
+    for no, ln in _visible_lines(lines):
+        m = _REVIEW_BASIS_LINE_RE.fullmatch(ln)
+        if not m:
+            continue
+        label, val, idx = m.group(1) or m.group(2) or m.group(3), m.group(4), no - 1
+        if label == "誤報":
+            mm = re.search(r"理由[ \t]*[:：]", val)
+            ids = list(dict.fromkeys(_REVIEW_BASIS_ID_RE.findall(val[:mm.start()] if mm else val)))
+            fps.append((ids, val[mm.end():].strip() if mm else ""))
+            continue
+        k = bisect.bisect_right(starts, idx) - 1
+        if k >= 0 and blocks[k]["start"] < idx < blocks[k]["end"]:
+            blocks[k]["bases"].append((val, idx))
+    return {"lines": lines, "regions": regions, "fence_at": {r[0]: r for r in regions}, "blocks": blocks, "fps": fps}
+
+
+def _review_basis_kind(val):
+    """依據行冒號後的值 → (種類, 內容):E(編號)、rule(代號)、file(`路徑:行號` 原字)、repro(None);看不懂回 ("", None)。"""
+    v = str(val).strip()
+    m = _REVIEW_BASIS_KIND_E_RE.match(v)
+    if m:
+        return "E", m.group(1)
+    m = re.match(r"rule[ \t]*[:：][ \t]*`?([^\s`]+)`?", v)
+    if m:
+        return "rule", m.group(1)
+    m = re.match(r"file[ \t]*[:：][ \t]*(?:`([^`]+)`|(\S+))", v)
+    if m:
+        return "file", (m.group(1) if m.group(1) is not None else m.group(2)).strip()
+    if re.match(r"repro[ \t]*[:：]", v):
+        return "repro", None
+    return "", None
+
+
+def _review_basis_repro_ok(parsed, idx, end):
+    """repro: 那行(索引 idx)之後只隔空白行、在同一條區塊(到 end 之前)內緊接一個圍欄開頭行,圍欄內(取到區塊結尾為止)至少一行非空白。"""
+    lines = parsed["lines"]
+    j = idx + 1
+    while j < end and not lines[j].strip():
+        j += 1
+    if j >= end:
+        return False
+    reg = parsed["fence_at"].get(j)
+    if reg is None:
+        return False
+    stop = min(len(lines) if reg[1] is None else reg[1], end)
+    return any(lines[x].strip() for x in range(j + 1, stop))
+
+
+class _ReviewBasisBudget(Exception):
+    """整段判讀的時間預算用完(還沒判的條目記判不了 budget)。"""
+
+
+class _ReviewBasisCtx:
+    """一次判讀共用的 git 呼叫、時間預算與快取:head 的樹只列一次(_review_basis_tree)、cat-file 依物件快取,改動行只取一次,同一篇計劃只解析一次。
+    單次逾時走 _secev_git_left(跟 _git_timeout 同一套:單次上限與剩餘預算取小;不另算第七份),它丟的 _SecevTimeout 在這裡轉成
+    _ReviewBasisBudget(條目記 budget);純 CPU 的 repro: 判讀用 tick 每 _REVIEW_BASIS_TICK 條看一次預算。"""
+
+    def __init__(self, root, budget):
+        self.root = root
+        self.deadline = time.monotonic() + budget
+        self.cache = {}
+        self.ticks = 0
+        self.spent = False
+
+    def left(self):
+        """這一次 git 的逾時秒數;預算用完 → _ReviewBasisBudget(並記下已用完)。"""
+        try:
+            return _secev_git_left(self.deadline, _REVIEW_BASIS_GIT_TIMEOUT)
+        except _SecevTimeout:
+            self.spent = True
+            raise _ReviewBasisBudget() from None
+
+    def tick(self):
+        """純 CPU 迴圈的預算檢查:每 _REVIEW_BASIS_TICK 次看一次時間;看到用完之後每次都擋 → _ReviewBasisBudget。"""
+        self.ticks += 1
+        if self.spent or self.ticks % _REVIEW_BASIS_TICK == 0:
+            self.left()
+
+    def run(self, fn, *args):
+        """跑一支「失敗回 None、收 timeout 參數」的既有 git 包裝(_nodehome_git、_nodehome_list、_nodehome_cat_sizes、_ns_diff);
+        失敗時剛好碰上預算用完算預算。"""
+        out = fn(self.root, *args, timeout=self.left())
+        if out is None:
+            self.left()
+        return out
+
+    def git(self, *args):
+        """git 輸出位元組(_nodehome_git);git 失敗回 None。"""
+        return self.run(_nodehome_git, *args)
+
+    def git_rc(self, *args):
+        """只要結束碼的 git(merge-base --is-ancestor 要分 0、1、其他);跑不起來回 None。"""
+        r = _lens_git(self.root, *args, timeout=self.left())
+        if r is None:
+            self.left()
+            return None
+        return r.returncode
+
+    def memo(self, key, fn):
+        if key not in self.cache:   # 預算用完丟出的例外不進快取
+            self.cache[key] = fn()
+        return self.cache[key]
+
+
+def _review_basis_pack_shape_ok(doc):
+    """證據包本計劃讀的形狀:items 是清單、每筆是物件、id/rule/source 是字串;sources 是清單、每列是物件、source/state 是字串、omitted 是整數。"""
+    items, rows = doc.get("items"), doc.get("sources")
+    if not isinstance(items, list) or not isinstance(rows, list):
+        return False
+    if any(not isinstance(it, dict) or not all(isinstance(it.get(k), str) for k in ("id", "rule", "source")) for it in items):
+        return False
+    return all(isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("source", "state"))
+               and isinstance(r.get("omitted"), int) and not isinstance(r.get("omitted"), bool) for r in rows)
+
+
+def _review_basis_pack_range(ctx, doc, loop, round_id):
+    """證據包檔頭的範圍核對 → 失敗代碼 or None。head 要等於本輪派工單的 base_commit(_fix_dispatch_base),base 是 40 碼十六進位、不等於 head、
+    git merge-base --is-ancestor 回 0;回 1 或前幾項不過記 range_mismatch,回其他值(物件缺、git 失敗)記 git_failed。
+    ★40 碼不用 _LENS_SHA_RE★:它也收 64 碼(SHA-256 的 repo),計劃範圍 2 定的是 40 碼;要收 64 碼得先改計劃(改了會讓 SHA-256 的 repo 從判不了變成照判)。
+    祖先判斷走 ctx.git_rc(_lens_git,逾時夾進剩餘預算);_lens_git_dl、_secev_git 沒時間時回 None,跟 git 失敗分不出(條目會記 git_failed 而不是 budget)。"""
+    head = _fix_dispatch_base(ctx.root, str(loop), str(round_id))[0] if round_id else ""
+    base = doc.get("base")
+    if not head or doc.get("head") != head or not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}", base) or base == head:
+        return "range_mismatch"
+    rc = ctx.git_rc("merge-base", "--is-ancestor", base, head)
+    return None if rc == 0 else ("range_mismatch" if rc == 1 else "git_failed")
+
+
+def _review_basis_pack(ctx, value, loop, round_id):
+    """記帳帶的 --evidence <路徑>#<sha256> → (失敗代碼 or None, 證據包物件 or None, (路徑, 讀進來那份的 sha256) or None)。
+    讀檔、核 sha256、解析、核格式版本跟派工端共用 _lens_evidence_doc(巢狀太深的 JSON 遞迴爆掉在這一端也算 bad_json);
+    ★範圍核對跟派工端不同★(計劃範圍 2):head 要等於本輪派工單的 base_commit(_fix_dispatch_base),base 是 40 碼十六進位、不等於 head、
+    git merge-base --is-ancestor 回 0;回 1 或前幾項不過記 range_mismatch,回其他值記 git_failed;最後核形狀(bad_shape)。"""
+    if value is None:
+        return "missing", None, None
+    code, doc, got = _lens_evidence_doc(ctx.root, value, (ValueError, UnicodeDecodeError, RecursionError))
+    if code:
+        return code, None, got
+    code = _review_basis_pack_range(ctx, doc, loop, round_id) or (None if _review_basis_pack_shape_ok(doc) else "bad_shape")
+    return (code, None, got) if code else (None, doc, got)
+
+
+def _review_basis_tree(ctx, head):
+    """head 提交的整棵樹 → {"oids": {一般檔: 內容編號}, "modes": {不是一般檔(符號連結、子模組): 模式}};git 失敗回 None。
+    列樹重用 _nodehome_list(ls-tree -r 一次列完、路徑已 NFC、一般檔與連結檔子模組的分法同一份),依 head 快取在 ctx(整份報告只列一次),
+    git 走 ctx.run(單次逾時夾進剩餘預算,預算用完丟 _ReviewBasisBudget、不進快取)。目錄不會出現在 ls-tree -r 的清單裡,
+    查不到就是「head 樹裡沒有這支檔」。
+    ★不用快取版 _drift_list★:它呼叫 _nodehome_list 時不帶逾時(單次固定 20 秒、不看判讀預算),列好的樹存在模組層快取、跨判讀存活
+    (這裡的快取只活一次判讀)。認符號連結與子模組不是理由:它回的(一般檔, 所有路徑)相減就是非一般檔(_plan_tree 就這樣用)。
+    ★不直接叫 _plan_src_path_ok 或 _validate_repo_ref(at_sha=)★:兩者都沒有「判不了」這一態(git 失敗或逾時就當成沒有),
+    逾時用 _disp_git_timeout、不看判讀預算;_validate_repo_ref 讀整支檔不設上限,_plan_src_path_ok 讀行數雖有同樣的 32 MB 上限,
+    超過與讀不到卻都回 None、分不出 file_too_large。所以這裡只重用它們底下的 _repo_ref_token_unsafe、_repo_ref_line_span、
+    _repo_ref_source_line_count 三支。"""
+    def run():
+        oids, modes = {}, {}
+        return None if ctx.run(_nodehome_list, head, oids, modes) is None else {"oids": oids, "modes": modes}
+    return ctx.memo(("tree", head), run)
+
+
+def _review_basis_blob_lines(ctx, oid):
+    """一般檔的行數:先用 _nodehome_cat_sizes 問大小(先問大小再讀,同 _e2e_tree_blob),超過 32 MB 回 "file_too_large";
+    git 失敗或物件缺回 None。依物件快取。行數照共用算法 _repo_ref_source_line_count(CRLF、單獨的 CR 與 LF 都算換行)。
+    ★不用 _nodehome_cat_blobs_capped★:它對「超過上限」與「物件缺」都回 None,分不出 file_too_large 與 git_failed;
+    它的逾時另用 _git_timeout 自己的截止時間,超時回 None 而不是丟預算例外(條目會記成 git_failed 而不是 budget)。"""
+    def run():
+        sz = ctx.run(_nodehome_cat_sizes, [oid])
+        if not sz or sz[0] is None:
+            return None
+        if sz[0] > _REVIEW_BASIS_FILE_MAX:
+            return "file_too_large"
+        raw = ctx.git("cat-file", "blob", oid)
+        if raw is None:
+            return None
+        ctx.cache[("lone_cr", oid)] = raw.count(b"\r") != raw.count(b"\r\n")   # 有單獨的 CR:共用算法的行號跟 git diff 的行號(只認 LF)對不上
+        return _repo_ref_source_line_count(raw)
+    return ctx.memo(("blob", oid), run)
+
+
+def _review_basis_ranges(raw):
+    """git diff -U0 的位元組 → {"files": {新路徑(NFC): [(起, 迄)…]}, "quoted": bool}。解析走 _notelines_parse_hunks(照 @@ 計數、
+    內容行 `+++ x` 不當檔頭、去掉含空白檔名在檔頭尾端補的 TAB、被 git 加引號的路徑給 None);每支檔只存被加的行的區間,不展開成行號集合
+    (20 MB 的差異展開要近 800 MB;代碼審 r1 正確性席)。新路徑讀不出(None)而有被加的行 → quoted(那支檔對不上路徑);
+    純刪除的檔(+++ /dev/null)沒有被加的行,不算。"""
+    files, quoted = {}, False
+    for f in _notelines_parse_hunks(raw):
+        rng = [(n, n + len(adds) - 1) for _o, _d, n, adds in f["segs"] if adds]
+        if f["b"] is None:
+            quoted = quoted or bool(rng)
+            continue
+        files.setdefault(nfc(f["b"]), []).extend(rng)   # 它給的是 git 存的原字;提交樹那邊(_nodehome_list)已 NFC,兩邊要一樣才查得到
+    return {"files": {p: sorted(r) for p, r in files.items()}, "quoted": quoted}
+
+
+def _review_basis_span_changed(ranges, lo, hi):
+    """排好序、不重疊的 [(起, 迄)…] 有沒有一段跟第 lo 到 hi 行相交(不逐行展開):bisect 找起點 ≤ hi 的最後一段,看它的迄點 ≥ lo——
+    段落不重疊時起點排序也是迄點排序,這一段就是起點 ≤ hi 的段裡迄點最大的。單行查詢傳 lo == hi。"""
+    k = bisect.bisect_right(ranges, (hi, float("inf"))) - 1
+    return k >= 0 and ranges[k][1] >= lo
+
+
+def _review_basis_changed(ctx, base, head):
+    """base..head 的改動行(只取一次)→ _review_basis_ranges 的結果;diff 失敗回 "git_failed",輸出超過 20 MB 回 "diff_too_large"。
+    取差異走 _ns_diff(釘 hunk 切法 --inter-hunk-context=0、--diff-algorithm=myers 與 a/ b/ 前綴、路徑不加引號、關外部差異程式),
+    單次逾時夾進剩餘預算(ctx.run)。"""
+    def run():
+        out = ctx.run(_ns_diff, base, head, "--")
+        if out is None:
+            return "git_failed"
+        if len(out) > _REVIEW_BASIS_DIFF_MAX:
+            return "diff_too_large"
+        return _review_basis_ranges(out)
+    return ctx.memo(("changed", base, head), run)
+
+
+def _review_basis_file_ref(content):
+    """file: 的值 → (正規化後的路徑, 行號寫法, 不合格原因 or None)。行號收 `行` 或 `起-迄`,寫法、0、倒序照 _repo_ref_line_span 判
+    (這裡還不知道檔長,先只看寫法);消毒照 _repo_ref_token_unsafe(空值、絕對路徑、含 `..` 一段),原字與正規化後各看一次
+    (反斜線寫的 `..\\x` 正規化後才看得出跳出);路徑正規化照 _posix_norm(反斜線轉斜線、去 `./` 與重複斜線)再 NFC——
+    提交樹(_nodehome_list)與改動表(_review_basis_ranges)的路徑都是 NFC。"""
+    raw, sep, ln = str(content).rpartition(":")
+    if not sep or not raw or _repo_ref_line_span(ln, float("inf")) is None:
+        return raw, ln, f"file: 要寫成 `路徑:行號` 或 `路徑:起-迄`,行號是正整數、起不大於迄:{content}"
+    path = nfc(_posix_norm(raw))
+    if _repo_ref_token_unsafe(raw) or _repo_ref_token_unsafe(path):
+        return raw, ln, f"絕對路徑或跳出 repo:{raw}"
+    return path, ln, None
+
+
+def _review_basis_file(ctx, doc, content):
+    """file: `路徑:行號` 或 `路徑:起-迄` → (狀態, 原因)。照證據包 head 提交的樹判(不讀工作目錄):寫法與消毒見 _review_basis_file_ref;
+    head 樹裡沒有(含目錄)→ 沒依據;不是一般檔(符號連結、子模組)不合格;git 失敗判不了 git_failed;超過 32 MB 判不了 file_too_large;
+    行號或範圍要在檔長內(_repo_ref_line_span)、而且範圍裡沒有一行是 base..head 新增或修改的;這支檔不在改動表、而差異裡有讀不出路徑
+    (git 加了引號)的檔時判不了 path_quoted。"""
+    path, ln, bad = _review_basis_file_ref(content)
+    if bad:
+        return "none", bad
+    head = doc["head"]
+    tree = _review_basis_tree(ctx, head)
+    if tree is None:
+        return "undetermined", "git_failed"
+    oid = tree["oids"].get(path)
+    if oid is None:
+        return "none", (f"不是一般檔(符號連結或子模組):{path}" if path in tree["modes"] else f"head 樹裡沒有這支檔:{path}")
+    n_lines = _review_basis_blob_lines(ctx, oid)
+    if n_lines is None or n_lines == "file_too_large":
+        return "undetermined", n_lines or "git_failed"
+    span = _repo_ref_line_span(ln, n_lines)
+    if span is None:
+        return "none", f"行號 {ln} 超出檔長({n_lines} 行):{path}"
+    return _review_basis_unchanged(ctx, doc["base"], head, path, span, lone_cr=ctx.cache.get(("lone_cr", oid), False))
+
+
+def _review_basis_unchanged(ctx, base, head, path, span, lone_cr=False):
+    """file: 的最後一關:第 起 到 迄 行(span)裡沒有一行是 base..head 新增或修改的才有。差異取不到或太大判不了(git_failed、diff_too_large);
+    這支檔不在改動表、而差異裡有讀不出路徑(git 加了引號)的檔 → 判不了 path_quoted(不能說它沒改到)。
+    lone_cr:這支檔有單獨的 CR 換行——行號照共用算法把 CR 算換行,git diff 的行號只認 LF,兩邊對不上;這支檔在改動表裡時
+    不能拿 git 的改動行說「這一行沒改」,一律當成改到(偏向多印提示;代碼審 r2 修補的疑慮)。"""
+    ch = _review_basis_changed(ctx, base, head)
+    if isinstance(ch, str):
+        return "undetermined", ch
+    rng = ch["files"].get(path)
+    if rng is None and ch["quoted"]:
+        return "undetermined", "path_quoted"
+    lo, hi = span
+    if rng and lone_cr:
+        return "none", f"這支檔有只用 CR 的換行、又在 base..head 的改動裡,行號對不上 git 的行號:{path}"
+    if rng and _review_basis_span_changed(rng, lo, hi):
+        return "none", f"範圍裡有 base..head 新增或修改的行:{path}:{lo}" + (f"-{hi}" if hi != lo else "")
+    return "has", ""
+
+
+def _review_basis_question_ids():
+    """lumos 內建題庫:各棧題目編號(_STACK_QUESTION_SPECS 每題的 id)與 pitfalls 類別(_PITFALL_QUESTIONS 的鍵)。"""
+    ids = {q.get("id") for qs in _STACK_QUESTION_SPECS.values() for q in qs if isinstance(q, dict)}
+    return {x for x in ids if isinstance(x, str)} | set(_PITFALL_QUESTIONS)
+
+
+def _review_basis_plan_ids(ctx, head, path):
+    """head 樹裡那篇計劃定義得到的條款編號集合(_clause_rows_noindex);檔不在或不是一般檔回空集合;git 失敗回 None。同一篇只解析一次。
+    查樹走 _review_basis_tree(跟 file: 同一份樹、同一個正規化)。"""
+    def run():
+        tree = _review_basis_tree(ctx, head)
+        if tree is None:
+            return None
+        oid = tree["oids"].get(nfc(_posix_norm(path)))
+        if oid is None:
+            return set()
+        raw = ctx.git("cat-file", "blob", oid)
+        if raw is None:
+            return None
+        return {r["id"] for r in _clause_rows_noindex(raw.decode("utf-8", errors="replace"))}
+    return ctx.memo(("plan", head, path), run)
+
+
+def _review_basis_rule(ctx, doc, code, kg_rel):
+    """rule:<代號> → (狀態, 原因):等於證據包某筆的 rule、內建題庫的題目編號或類別(不現跑 pitfalls),
+    或寫成 Projects/<計劃>#S<n> 而 head 樹裡那篇計劃讀得到 [S<n>] 的定義行。"""
+    if code in ctx.memo(("rules",), lambda: {it["rule"] for it in doc["items"]}) or code in ctx.memo(("questions",), _review_basis_question_ids):
+        return "has", ""
+    m = re.fullmatch(r"Projects/([^#]+)#(S[1-9][0-9]*)", code)
+    miss = f"rule 代號不是證據包任何一筆的 rule、不是內建題庫的題目或類別、也不是 head 樹裡的計劃條款:{code}"
+    if not m or kg_rel is None or _repo_ref_token_unsafe(m.group(1)):
+        return "none", miss
+    name = m.group(1) if m.group(1).endswith(".md") else m.group(1) + ".md"
+    ids = _review_basis_plan_ids(ctx, doc["head"], (f"{kg_rel}/" if kg_rel else "") + f"Projects/{name}")
+    if ids is None:
+        return "undetermined", "git_failed"
+    return ("has", "") if m.group(2) in ids else ("none", miss)
+
+
+def _review_basis_judge_entry(ctx, parsed, block, val, idx, pack_code, doc, kg_rel):
+    """一行依據 → (狀態, 種類, 原因)。repro: 只看有沒有附輸出(不執行指令);證據包判不了時 E、rule:、file: 一律判不了並帶代碼。"""
+    kind, content = _review_basis_kind(val)
+    if not kind:
+        return "none", "", _review_basis_why(f"看不懂的依據寫法(要是 E<編號>、rule:、file:、repro: 四選一):{val}")
+    if kind == "repro":
+        try:
+            ctx.tick()
+        except _ReviewBasisBudget:
+            return "undetermined", "repro", "budget"
+        ok = _review_basis_repro_ok(parsed, idx, block["end"])
+        return ("has", "repro", "") if ok else ("none", "repro", "repro: 後面沒有在同一條裡緊接一個有內容的輸出圍欄")
+    if pack_code:
+        return "undetermined", kind, pack_code
+    if kind == "E":
+        ids = ctx.memo(("ids",), lambda: {it["id"] for it in doc["items"]})
+        return ("has", "E", "") if content in ids else ("none", "E", f"證據包裡沒有這個編號:{content}")
+    try:
+        st, why = (_review_basis_file if kind == "file" else _review_basis_rule)(ctx, doc, content, *(() if kind == "file" else (kg_rel,)))
+    except _ReviewBasisBudget:
+        return "undetermined", kind, "budget"
+    return st, kind, _review_basis_why(why)
+
+
+def _review_basis_judge_block(ctx, parsed, block, pack_code, doc, kg_rel):
+    """一條發現 → 帳上的一筆 {n, sev, state, kind, why}:狀態取「有」優先、其次「判不了」、最後「沒依據」;種類與原因取第一行達到那個狀態的依據。"""
+    got = [_review_basis_judge_entry(ctx, parsed, block, val, idx, pack_code, doc, kg_rel) for val, idx in block["bases"]]
+    if not got:
+        return {"n": block["n"], "sev": block["sev"], "state": "none", "kind": "", "why": "沒寫依據行"}
+    st, kind, why = min(got, key=lambda g: _REVIEW_BASIS_RANK[g[0]])
+    return {"n": block["n"], "sev": block["sev"], "state": st, "kind": kind, "why": _review_basis_why(why)}
+
+
+def _review_basis_fps(fps, doc, auditor):
+    """誤報行 → (帳上的 false_positives 清單(最多 500 筆), 去重後總筆數)。同一份報告裡同一編號只記第一次;
+    source 取證據包那筆的 source(證據包判不了或編號不在證據包時寫空字串;外來字串,控制字元清掉、截到 200 字);why 是理由前 200 字;
+    seat 是這筆帳的 --auditor。"""
+    src = {it["id"]: _esc_clean(it["source"], len(it["source"]))[:_REVIEW_BASIS_SOURCE_MAX] for it in doc["items"]} if doc else {}
+    seen, out = set(), []
+    for ids, why in fps:
+        for i in ids:
+            if i in seen:
+                continue
+            seen.add(i)
+            if len(out) < _FALSE_POSITIVES_MAX:
+                out.append({"id": i, "source": src.get(i, ""), "why": _review_basis_why(why), "seat": str(auditor or "")})
+    return out, len(seen)
+
+
+def _review_basis_judge(root, text, value, loop, round_id, auditor, kg_rel):
+    """記帳端的完整判讀 → {"items"(每條非 clean 發現一筆,未截上限), "pack_code", "doc", "got", "fps", "fp_total", "error"}。
+    ★整段寬接 Exception★:任何未預期例外都讓還沒判完的條目記判不了(internal),記帳照寫;預算用完的條目記 budget。"""
+    res = {"items": [], "pack_code": None, "doc": None, "got": None, "fps": [], "fp_total": 0, "error": None}
+    blocks = []
+    try:
+        ctx = _ReviewBasisCtx(root, _REVIEW_BASIS_BUDGET_SECS)
+        parsed = _review_basis_parse(text)
+        blocks = [b for b in parsed["blocks"] if b["sev"] != "clean"]
+        try:
+            code, doc, got = _review_basis_pack(ctx, value, loop, round_id)
+        except _ReviewBasisBudget:
+            code, doc, got = "budget", None, None
+        res.update(pack_code=code, doc=doc, got=got)
+        for b in blocks:
+            res["items"].append(_review_basis_judge_block(ctx, parsed, b, code, doc, kg_rel))
+        res["fps"], res["fp_total"] = _review_basis_fps(parsed["fps"], doc, auditor)
+    except Exception as e:
+        res["error"] = e.__class__.__name__
+        done = {it["n"] for it in res["items"]}
+        res["items"] += [{"n": b["n"], "sev": b["sev"], "state": "undetermined", "kind": "", "why": "internal"} for b in blocks if b["n"] not in done]
+        if res["pack_code"] is None and res["doc"] is None:
+            res["pack_code"] = "internal"
+    return res
+
+
+def _review_basis_capped(items):
+    """basis_items 的 200 筆上限:先留 major 以上且不是「有」的,再留其餘不是「有」的,最後才留「有」的;同一層序號小的先留;留下的照序號排。"""
+    def tier(it):
+        return 2 if it["state"] == "has" else (0 if it["sev"] in ("major", "blocker") else 1)
+    keep = sorted(items, key=lambda it: (tier(it), it["n"]))[:_REVIEW_BASIS_ITEMS_MAX]
+    return sorted(keep, key=lambda it: it["n"])
+
+
+def _review_basis_record(env, loop, round_id, auditor, rec, rows, rtext, evidence):
+    """canary record 寫帳前:適用(代碼審迴圈、首筆帳不早於生效日、review_basis.gate 不是 off)才判讀,把七個新欄位寫進 rec;
+    回寫帳後要印的東西,不適用回 None。off 下記帳留一筆 canary warned 事件(review-basis-off);--evidence 照收但不記。
+    圖譜相對 repo 根的路徑(kg_rel)自己算、★不用 _drift_vault_of★:圖譜不在 repo 底下時它退回圖譜資料夾名(rule: 會去 head 樹找錯的路徑),
+    這裡要 None(rule: 的計劃條款一律不認);它也不接 OSError。"""
+    if _roster_kind(str(loop)) == "design":
+        return None
+    root = _vault_repo_root(env)
+    if not _review_basis_since_ok(root, loop, auditor, rec, rows):
+        return None
+    cfg = _review_basis_config(root)
+    for w in cfg["warnings"]:
+        print(f"提醒:{w}", file=sys.stderr)
+    if cfg["mode"] == "off":
+        _gate_event_or_warn(root, "canary", "warned", f"review-basis-off loop={_esc_clean(loop)} auditor={_esc_clean(auditor)} id={uuid.uuid4().hex[:8]}")
+        return None
+    try:
+        kg_rel = Path(env.vault).resolve().relative_to(Path(root).resolve()).as_posix()
+    except (ValueError, OSError):
+        kg_rel = None
+    kg_rel = "" if kg_rel == "." else kg_rel
+    res = _review_basis_judge(root, rtext, evidence, loop, round_id, auditor, kg_rel)
+    rec["basis_items"] = _review_basis_capped(res["items"])
+    rec["basis_total"] = len(res["items"])
+    rec["basis_rev"] = _REVIEW_BASIS_REV
+    if res["got"]:
+        rec["evidence_path"], rec["evidence_sha256"] = res["got"]
+    rec["false_positives"], rec["false_positives_total"] = res["fps"], res["fp_total"]
+    return {"root": root, "res": res}
+
+
+def _review_basis_hint_lines(items, round_sevs, show_undetermined):
+    """處理提示:每類一行、列出那類的序號(用完整判讀結果,不受 200 筆上限影響)。沒依據的 minor 依這一輪(含這筆)的席位等級分三種;
+    沒依據的 major 以上一律先重現;判不了的一行帶原因代碼(證據包開關 off 時不印這行)。"""
+    def nums(xs):
+        return "、".join(str(x["n"]) for x in xs)
+    out = []
+    mi = [x for x in items if x["state"] == "none" and x["sev"] == "minor"]
+    ma = [x for x in items if x["state"] == "none" and x["sev"] in ("major", "blocker")]
+    un = [x for x in items if x["state"] == "undetermined"]
+    if mi:
+        k = "blocker" if "blocker" in round_sevs else ("major" if "major" in round_sevs else "free")
+        out.append(f"提醒:沒依據的 minor:第 {nums(mi)} 條——{_REVIEW_BASIS_MINOR_HINTS[k]}")
+    if ma:
+        out.append(f"提醒:沒依據的 major 以上:第 {nums(ma)} 條——{_REVIEW_BASIS_MAJOR_HINT}")
+    if un and show_undetermined:
+        codes = "、".join(dict.fromkeys(_esc_clean(x["why"], 40) for x in un))
+        out.append(f"提醒:這幾條的依據沒判({codes}):第 {nums(un)} 條")
+    return out
+
+
+def _review_basis_mentions(text):
+    """一份報告裡誤報行與任何一條發現區塊的依據行提到的證據編號。"""
+    p = _review_basis_parse(text)
+    got = set()
+    for ids, _w in p["fps"]:
+        got.update(ids)
+    for b in p["blocks"]:
+        for val, _i in b["bases"]:
+            got.update(_REVIEW_BASIS_ID_RE.findall(val))
+    return got
+
+
+def _review_basis_secrets(root, rows, rtext, res):
+    """載體記帳的密鑰去向(計劃範圍 6)→ (沒去向的編號清單, 沒核完的原因 or None, 跳過的報告路徑清單)。
+    這一輪證據包裡 source 是 secret-scan、沒放行(waived 不是 true)的每一筆,編號沒在這個迴圈任何一份已記帳報告(含前幾輪,讀法 _report_reader、
+    帳上 report_sha256 對不上的跳過)或這一筆的報告的誤報行、依據行出現,就列進清單。secret-scan 那列沒有(當沒檢查)、狀態不是 checked、
+    omitted 大於 0、或證據包判不了 → 沒核完。"""
+    doc = res["doc"]
+    if doc is None:
+        return [], f"證據包判不了({res['pack_code']})", []
+    row = next((r for r in doc["sources"] if r["source"] == _EVIDENCE_SECRET_SOURCE), None)
+    why = None
+    if row is None:
+        why = "證據包沒有 secret-scan 那列(當沒檢查)"
+    elif row["state"] != "checked":
+        why = f"secret-scan 的狀態是 {_esc_clean(row['state'], 40)}"
+    elif row["omitted"] > 0:
+        why = f"secret-scan 另有 {row['omitted']} 筆沒寫進證據包"
+    hits = list(dict.fromkeys(it["id"] for it in doc["items"] if it["source"] == _EVIDENCE_SECRET_SOURCE and it.get("waived") is not True))
+    if not hits:
+        return [], why, []
+    read = _report_reader(lambda v: _under_root(root, v))
+    seen, skipped, named = set(), [], _review_basis_mentions(rtext)
+    for r in rows:
+        key = (r.get("report_path"), r.get("report_sha256"))
+        if not r.get("report_path") or key in seen:
+            continue
+        seen.add(key)
+        st, t = read(r)
+        if st != "ok":
+            skipped.append(str(r.get("report_path")))
+            continue
+        named |= _review_basis_mentions(t)
+    return [h for h in hits if h not in named], why, skipped
+
+
+def _review_basis_after(loop, round_id, rec, rows, rtext, st):
+    """寫帳成功之後印:判讀出錯的說明、證據包判不了的說明、處理提示;載體另印密鑰去向清單(清單非空或沒核完留一筆 canary warned 事件)。
+    evidence_pack.gate 是 off 時(本來就沒有證據包)不印證據包說明、「依據沒判」那行,也不印、不留密鑰那段。只印不擋。"""
+    root, res = st["root"], st["res"]
+    base = _fix_dispatch_base(root, str(loop), str(round_id))[0] if round_id else ""
+    # 只借證據包設定的開關、★刻意不印它的 warnings★:證據包設定的警告由派工端(_dispatch_lens_evidence)印,記帳端只用它決定要不要印
+    # 「依據沒判」與證據包說明那幾行,不重複唸
+    show = _evidence_pack_config(root, base or None)["mode"] != "off"
+    if res["error"]:
+        print(f"提醒:依據判讀出了未預期的錯({res['error']}),還沒判完的條目記成判不了(internal);帳照常寫了", file=sys.stderr)
+    code = res["pack_code"]
+    if show and code:
+        why = _LENS_EVIDENCE_FAIL_REASONS.get(code) or _REVIEW_BASIS_REASONS.get(code) or ""
+        print(f"提醒:證據包判不了({code}:{why}),E、rule:、file: 依據記成判不了;repro: 照判", file=sys.stderr)
+    same = [r for r in rows if r.get("round") == round_id] if round_id else []
+    sevs = {str(r.get("severity")) for r in same} | {str(rec.get("severity"))}
+    for ln in _review_basis_hint_lines(res["items"], sevs, show):
+        print(ln, file=sys.stderr)
+    if "findings_set" not in rec or not show:
+        return
+    lst, why, skipped = _review_basis_secrets(root, rows, rtext, res)
+    lst = [_esc_clean(x, _REVIEW_BASIS_ID_SHOW_MAX) for x in lst]   # 編號來自證據包(外來檔):印到終端、寫進事件前清控制字元
+    for p in skipped:
+        print(f"提醒:{_esc_clean(p, 160)} 讀不到或跟帳上 report_sha256 對不上,密鑰去向不看這份", file=sys.stderr)
+    if lst:
+        print(f"提醒:密鑰命中沒有去向(沒在這個迴圈任何報告的誤報行或發現的依據行出現,共 {len(lst)} 筆):{'、'.join(lst)}", file=sys.stderr)
+    if why:
+        print(f"提醒:密鑰去向沒核完:{why}", file=sys.stderr)
+    elif not lst:
+        print("密鑰命中都有去向", file=sys.stderr)
+    if lst or why:
+        _gate_event_or_warn(root, "canary", "warned",
+                            f"review-basis-secret-unresolved loop={_esc_clean(loop)} round={_esc_clean(round_id)} n={len(lst)} "
+                            f"ids={','.join(lst[:_REVIEW_BASIS_EVENT_IDS_MAX])} id={uuid.uuid4().hex[:8]}")
+
+
+def cmd_canary(env, kind, auditor=None, token=None, note=None, loop=None, severity=None, findings=None, round_id=None, capture_counts=None, clusters=None, spec=None, reviewed=None, tokens=None, wallclock_min=None, tier=None, scope_lines=None, report=None, snapshot=None, intake=None, findings_set=None, folded_set=None, accepted_set=None, accept_reasons=None, canary_type=None, probe=None, finding_kinds=None, refute_verdicts=None, outcome=None, usd=None, orchestrator=None, refuted_set=None, finding_severities=None, regression_set=None, finding_sources=None, finding_seats=None, evidence=None):
     """記一筆審計輪留痕。kind=caught|missed 是 canary 植入判定(★協議 2026-08-14 停用,
     僅歷史帳;見 Systems/canary-audit d5★);kind=none = 無植入輪的純處置帳載體——
     停用後每輪照記(severity/findings/disposal 欄位是 loop status --disposal 的讀取源)。
     record-only、本機;漏抓(missed)= 該輪審計員放水的訊號,經 lumos gov 可查詢。
     --loop/--severity:把這輪歸進某設計 loop(供 lumos loop status 算收斂)。
     --clusters(M2):該輪 risk-cluster 三態帳(每輪至多一筆帶;讀側 loop status --panel 消費)。
+    --evidence <路徑>#<sha256>(記帳依據判讀與誤報紀錄_計劃):席位看到的那份證據包;代碼審迴圈生效後(_REVIEW_BASIS_SINCE)、review_basis.gate 不是 off 時,
+    逐條判席報告每個發現的「依據:」行、記「誤報:」行,寫進 basis_items 等七個欄位並印處理提示,載體另列沒去向的密鑰命中(_review_basis_record、
+    _review_basis_after)。只留帳與提示、不擋記帳;處置閘、凍結判定、回放都不讀這七個欄位。
     天花板:這只證明「審計員有沒有醒著讀」,不證明它抓到所有真問題(見設計 doc)。"""
     import json
     import datetime
@@ -21974,11 +22701,26 @@ def cmd_canary(env, kind, auditor=None, token=None, note=None, loop=None, severi
             print(f"擋下:{loop!r} 這個審查編號已經走「每個發現都要處置」的嚴格模式(之前的記錄帶了發現清單),"
                   "之後每筆記錄都要帶 --report(審查報告)和 --snapshot(凍結快照)留痕", file=sys.stderr)
             return 2
+    # ── 記帳依據判讀與誤報紀錄(Projects/記帳依據判讀與誤報紀錄_計劃):擋人的檢查都過了才判,七個新欄位隨這筆帳一次寫入;
+    #    ★判讀不擋記帳★:判讀自己寬接例外(_review_basis_judge),這一層再接一次(開關、生效日、事件出錯也只印一行、不寫新欄位)──
+    _basis = None
+    if loop and auditor and outcome is None:
+        try:
+            _basis = _review_basis_record(env, loop, round_id, auditor, rec, _lrows, _rtext, evidence)
+        except Exception as _bx:
+            for _bk in _REVIEW_BASIS_FIELDS:
+                rec.pop(_bk, None)
+            print(f"提醒:依據判讀這次沒跑成({_bx.__class__.__name__}),這筆帳照常寫、不帶判讀欄位", file=sys.stderr)
     rc = _jsonl_append_verified(path, rec, "token", token)
     if rc != 0:
         return rc
     print(f"✓ 這筆審查結果({kind})記下來了,憑證 {token}" + (f" (審查員 {auditor})" if auditor else "")
           + f"\n    寫入 {path.resolve()}")
+    if _basis is not None:
+        try:
+            _review_basis_after(loop, round_id, rec, _lrows, _rtext, _basis)
+        except Exception as _bx:
+            print(f"提醒:依據判讀的提示這次印不出來({_bx.__class__.__name__});帳已照常寫入", file=sys.stderr)
     # 記帳與迴圈工具小修_計劃 第 5 節:帶指紋入帳的留痕,記完提醒之後別改(改一個字處置閘就判不過);只提醒、不改回傳碼
     _fp = [Path(str(v)).name for v in (report, snapshot, intake) if v]
     if _fp:
@@ -58180,11 +58922,11 @@ def _notelines_parse_added(raw):
     return out
 
 
-def _ns_git(repo_root, *args, data=None):
+def _ns_git(repo_root, *args, data=None, timeout=20):
     """跑 git、位元組照回;★路徑不加引號★(core.quotePath=false)——預設設定下中文與特殊字元檔名會被印成
     帶引號的跳脫字串,解析不到路徑、整篇漏查(代碼審 r1 單reviewer 與外家席各自實測:本 repo 大半筆記是中文檔名)。
-    data:選填,送進標準輸入(批次問差異用)。"""
-    r = _lens_git(repo_root, *args, quote=True, binary=True, data=data)
+    data:選填,送進標準輸入(批次問差異用)。timeout:單次上限秒數(預設同 _lens_git 的 20;記帳依據判讀夾進剩餘預算)。"""
+    r = _lens_git(repo_root, *args, quote=True, binary=True, data=data, timeout=timeout)
     if r is None or r.returncode != 0:
         return None
     return r.stdout
@@ -58203,10 +58945,11 @@ _NS_DIFF_ARGS = ("-U0", "-M", "--no-color", "--no-textconv",
 _NS_RENAME_ARGS = ("--name-status", "-z", "-M")
 
 
-def _ns_diff(repo_root, *args):
+def _ns_diff(repo_root, *args, timeout=20):
     """筆記閘取改動的共用 diff。★釘 --inter-hunk-context=0 與 --diff-algorithm=myers★(_DIFF_PIN_HUNK_ARGS):本機設了 diff.interHunkContext
-    會讓 -U0 夾進上下文行、diff.algorithm 會改區塊切法,本機與 CI 結果就不一樣(Projects/舊行尾追加不算新寫_計劃〈做法〉1)。"""
-    return _ns_git(repo_root, "diff", "--no-ext-diff", *_NS_DIFF_ARGS, *args)
+    會讓 -U0 夾進上下文行、diff.algorithm 會改區塊切法,本機與 CI 結果就不一樣(Projects/舊行尾追加不算新寫_計劃〈做法〉1)。
+    timeout:同 _ns_git(預設 20 秒)。"""
+    return _ns_git(repo_root, "diff", "--no-ext-diff", *_NS_DIFF_ARGS, *args, timeout=timeout)
 
 
 def _ns_batch_diffs(repo_root, pairs, sep, *args):
@@ -83422,7 +84165,7 @@ def _lens_emit_with_extra(out, rc, as_json, parts, prefix=None):
 # 代碼與原因句集中在這一處;★不併進 _LENS_FAIL_CODES★:那一組會讓 dispatch-lens 非零結束、掛鉤的 LENS_FAIL_REASONS 要跟它相等;
 # 證據包讀不到只附一行說明、派工照常、rc 不變。鍵集合相等由 t_lens_evidence_pack_missing_note 守(兩份故意分開寫)。
 _LENS_EVIDENCE_FAIL_CODES = frozenset({"missing", "outside", "symlink", "too_large", "sha_mismatch", "bad_json", "bad_version",
-                                       "range_mismatch", "internal"})
+                                       "range_mismatch", "bad_shape", "internal"})   # bad_shape:記帳依據判讀核證據包形狀用(那份計劃範圍 2)
 _LENS_EVIDENCE_FAIL_REASONS = {
     "missing": "證據包檔不在,或不是一般檔",
     "outside": "路徑要是 repo 根起算、在 governance/review-reports/ 底下的相對路徑",
@@ -83432,6 +84175,7 @@ _LENS_EVIDENCE_FAIL_REASONS = {
     "bad_json": "證據包不是合法的 JSON 物件",
     "bad_version": "證據包的格式版本不是 evidence_pack_v1",
     "range_mismatch": "證據包檔頭的 base、head 跟這次派工的範圍不同(貼錯輪,或沿用了上一輪的標記行)",
+    "bad_shape": "證據包的 items 或 sources 形狀不對(不是清單、元素不是物件,或 id、rule、source、state、omitted 型別不對)",
     "internal": "讀證據包或組字時出了未預期的錯",
 }
 _LENS_EVIDENCE_HEAD = ("[證據包] 派工前收好的確定性工具結果(全文在派工詞 LUMOS-EVIDENCE: 那行指的檔)。先逐筆判讀,再找證據沒涵蓋的問題;"
@@ -83442,7 +84186,7 @@ _LENS_EVIDENCE_WAIVED = ("[證據包:已放行的密鑰命中] 下面這幾筆�
 _LENS_EVIDENCE_OTHER = "[證據包:其他證據] 確定性工具報的位置:"
 _LENS_EVIDENCE_MUST_MAX = 50
 _LENS_EVIDENCE_STATE_LABEL = {"checked": "有檢查", "partial": "部分沒檢查", "not_checked": "沒檢查"}
-_LENS_EVIDENCE_ID_RE = re.compile(r"E[0-9a-f]{12}(-[0-9]{1,6})?")
+# _LENS_EVIDENCE_ID_RE(證據編號的寫法)定義在記帳依據判讀那一段:記帳端在模組載入時就要用它組自己的兩份
 
 
 def _lens_evidence_fail_text(code):
@@ -83453,27 +84197,41 @@ def _lens_evidence_fail_text(code):
     return f"[證據包] 證據包沒附上:{_LENS_EVIDENCE_FAIL_REASONS[code]}。照派工詞審查即可。"
 
 
-def _lens_evidence_read(root, value, diff_range):
-    """--evidence=<路徑>#<sha256> → (失敗代碼 or None, 證據包物件)。路徑相對 repo 根、只收 governance/review-reports/ 底下(同寫檔);
-    讀檔照 spec-freeze 的工作樹讀檔防護(_repo_walk_lstat 逐段 lstat、O_NOFOLLOW 開檔、讀上限加一位元組判超長);
-    比對 sha256 → 解析 JSON → 核對格式版本 → ★核對檔頭 base、head 跟這次派工範圍兩端相同★(貼錯輪時 sha256 照樣對得上)。"""
+def _lens_evidence_doc(root, value, json_errors=(ValueError, UnicodeDecodeError)):
+    """證據包讀取的共用前半(派工端 _lens_evidence_read、記帳端 _review_basis_pack 都叫,各自只接自己的範圍核對):
+    --evidence 的值 <路徑>#<sha256> → (失敗代碼 or None, 證據包物件 or None, (路徑, 讀進來那份的 sha256) or None)。
+    依序:後綴不是 64 碼十六進位 → sha_mismatch;讀檔(_lens_evidence_load 的代碼照回)→ sha256 對不上 → sha_mismatch → 解析 JSON
+    (json_errors 裡的例外 → bad_json)→ 不是物件 → bad_json → format 不是 evidence_pack_v1 → bad_version。讀得到檔之後的失敗,第三格照帶。
+    json_errors:派工端用預設(遞迴爆掉照舊往外丟、外層記 internal);記帳端另收 RecursionError(記 bad_json)。"""
     import json as _json
     path, sep, sha = str(value).rpartition("#")
     if not sep or not re.fullmatch(r"[0-9a-fA-F]{64}", sha):
-        return "sha_mismatch", None
+        return "sha_mismatch", None, None
     code, data = _lens_evidence_load(root, path)
     if code:
-        return code, None
-    if _sha256_bytes(data) != sha.lower():
-        return "sha_mismatch", None
+        return code, None, None
+    got = (path, _sha256_bytes(data))
+    if got[1] != sha.lower():
+        return "sha_mismatch", None, got
     try:
         doc = _json.loads(data.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        return "bad_json", None
+    except json_errors:
+        return "bad_json", None, got
     if not isinstance(doc, dict):
-        return "bad_json", None
+        return "bad_json", None, got
     if doc.get("format") != _EVIDENCE_PACK_FORMAT:
-        return "bad_version", None
+        return "bad_version", None, got
+    return None, doc, got
+
+
+def _lens_evidence_read(root, value, diff_range):
+    """--evidence=<路徑>#<sha256> → (失敗代碼 or None, 證據包物件)。路徑相對 repo 根、只收 governance/review-reports/ 底下(同寫檔);
+    讀檔照 spec-freeze 的工作樹讀檔防護(_repo_walk_lstat 逐段 lstat、O_NOFOLLOW 開檔、讀上限加一位元組判超長);
+    比對 sha256 → 解析 JSON → 核對格式版本(這四步是共用的 _lens_evidence_doc)→ ★核對檔頭 base、head 跟這次派工範圍兩端相同★
+    (貼錯輪時 sha256 照樣對得上)。"""
+    code, doc, _got = _lens_evidence_doc(root, value)
+    if code:
+        return code, None
     parts = _lens_range_ok(diff_range)
     b, h = (_lens_full_sha(root, parts[0]), _lens_full_sha(root, parts[1])) if parts else (None, None)
     if not (b and h) or doc.get("base") != b or doc.get("head") != h:
@@ -100899,6 +101657,12 @@ def main():
     cr.add_argument("--finding-source", dest="finding_sources", action="append",
                     help="[代碼審minor解綁] 代碼審 major 輪要放行原報 minor 時,每個 id 指回席報告原條:id=<報告路徑>#<序號>(可重複;序號用 report-normalize --items 列);"
                          "記帳當下就核對:放行的都要指原報 minor、每條原報 major 都只被折入的 id 指到,錯了 rc2 不寫帳。載體最後記")
+    cr.add_argument("--evidence", dest="rec_evidence", metavar="<路徑>#<sha256>",
+                    help="[記帳依據判讀] 這一席看到的證據包:值照 evidence-pack 印的 LUMOS-EVIDENCE: 那行冒號後面抄(repo 根起算、在 governance/review-reports/ 底下)。"
+                         "代碼審迴圈在生效日(_REVIEW_BASIS_SINCE,LUMOS_REVIEW_BASIS_SINCE 可覆寫)後、.lumos/config.json 的 review_basis.gate 不是 off 時,"
+                         "記帳逐條判報告每個發現的「依據:」行(E<編號>、rule:<代號>、file: `路徑:行號`、repro: 後接輸出圍欄)與「誤報:」行,"
+                         "寫進帳的 basis_items、basis_total、basis_rev、evidence_path、evidence_sha256、false_positives、false_positives_total 並印處理提示;"
+                         "載體另列沒去向的密鑰命中。證據包的 head 要等於本輪派工單的 base_commit。只留帳與提示、不擋記帳(證據包壞了也照寫)")
     cr.add_argument("--refuted-set", dest="refuted_set",
                     help="[審查有沒有用記帳 S2] 編排者機械重現不到、沒折也沒放行的發現:id=理由 逗號串,或 none(這輪 0 條);帶 --findings-set 就必帶;id 不得在 findings-set 裡、要對得上 --intake 的重現表列(整字+HIT/MISS)、理由 ≥4 字含實字")
 
@@ -102509,7 +103273,8 @@ def main():
                           refuted_set=getattr(args, 'refuted_set', None),
                           regression_set=getattr(args, 'regression_set', None),
                           finding_sources=getattr(args, 'finding_sources', None),
-                          finding_seats=getattr(args, 'finding_seats', None))
+                          finding_seats=getattr(args, 'finding_seats', None),
+                          evidence=getattr(args, 'rec_evidence', None))
 
 
     if args.cmd == "handoff":
