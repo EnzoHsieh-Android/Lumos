@@ -19811,6 +19811,114 @@ def _render_gov_false_positives(rows, since_days, cutoff, canary_log=None):
     print()
 
 
+# ── 每席 token 與折入數(Projects/每席token統計_計劃;家:Systems/loop-convergence-recording)──
+# 證據包上線前後比:審查席花的 token 有沒有變少、每輪折入數有沒有掉。只讀帳、只印,不擋、不改回傳碼。
+_SEAT_TOKENS_PRE_DAYS = 90        # 上線前那段:切點往前 90 天到切點(不含)
+_SEAT_TOKENS_MAX = 10 ** 9        # 有效 tokens 上限
+
+
+def _seat_tokens_valid(v):
+    """有效 tokens:整數(不是布林)、0 以上、不超過 10 億 → 原值;其他(沒有、字串、浮點、負數、超過上限)→ None。"""
+    return v if type(v) is int and 0 <= v <= _SEAT_TOKENS_MAX else None
+
+
+def _seat_tokens_rounds(canary_rows):
+    """代碼審的輪 → {(迴圈, 輪): [帳列(帳上順序)]}。迴圈要是非空字串而且 _roster_kind 判 code(codestage 這種 None 與設計審不算),
+    輪要是非空字串(整數等其他型別那列不算)。迴圈型別讀帳時已限定字串或 None(_GOV_FIELD_TYPES),所以只判空。"""
+    out = {}
+    for r in canary_rows:
+        lp, rd = r.get("loop"), r.get("round")
+        if lp and _roster_kind(lp) == "code" and isinstance(rd, str) and rd:
+            out.setdefault((lp, rd), []).append(r)
+    return out
+
+
+def _seat_tokens_round_seats(rrows):
+    """一輪各席的有效 tokens:照 _review_yield_round 的鍵(席名、report_sha256)併筆,沒有 sha 的也照這個鍵;
+    先挑有效值再去重——同鍵幾筆裡取帳上順序第一筆有效的,都無效那席不算。"""
+    got = {}
+    for r in rrows:
+        t = _seat_tokens_valid(r.get("tokens"))
+        key = (r.get("auditor"), r.get("report_sha256"))
+        if t is not None and key not in got:
+            got[key] = t
+    return list(got.values())
+
+
+def _seat_tokens_segments(canary_rows, since, now):
+    """{"pre"|"post": ([每席 tokens], [每輪折入數])}。一輪的時間取這輪讀得出時間的最早一筆,整輪只歸一段,讀不出的輪不算;
+    上線前=切點往前 90 天到切點(不含);上線後=切點(含)到 now,而且這輪至少一筆 evidence_path 非空(型別讀帳時已限定字串或 None)。
+    折入數用 _cap_hint_round:有載體取折入條數、乾淨輪算 0、其餘 None 不算。"""
+    seg = {"pre": ([], []), "post": ([], [])}
+    for rid, rrows in _seat_tokens_rounds(canary_rows).items():
+        ks = [k for k in (_loop_ts_key(str(r.get("ts") or "")) for r in rrows) if k is not None]
+        if not ks:
+            continue
+        t = min(ks)
+        if since - _SEAT_TOKENS_PRE_DAYS * 86400 <= t < since:
+            name = "pre"
+        elif since <= t <= now and any(r.get("evidence_path") for r in rrows):
+            name = "post"
+        else:
+            continue
+        toks, folds = seg[name]
+        toks.extend(_seat_tokens_round_seats(rrows))
+        f = _cap_hint_round(rid, rrows)["folded"]
+        if f is not None:
+            folds.append(f)
+    return seg
+
+
+def _seat_tokens_switch_lines(repo_root):
+    """兩個開關的說明行:evidence_pack(讀可信版本那一版,base 取 HEAD;不是 git 專案就不叫 git、當沒設)與 review_basis(讀工作目錄)。
+    模式 off 多印一行關著;warnings 一行一則,印出前過 _esc_clean。"""
+    root = Path(repo_root)
+    head = _lens_full_sha(root, "HEAD") if (root / ".git").exists() else None
+    why = {"evidence_pack": "派工詞不附證據包,上線後那段不會再多新輪",
+           "review_basis": "記帳不寫 evidence_path,這段期間的輪進不了上線後"}
+    out = []
+    for name, cfg in (("evidence_pack", _evidence_pack_config(root, head)), ("review_basis", _review_basis_config(root))):
+        if cfg["mode"] == "off":
+            out.append(f"  目前 {name} 關著({name}.gate=off):{why[name]}")
+        out.extend(f"  提醒:{_esc_clean(w, 300)}" for w in cfg["warnings"])
+    return out
+
+
+def _render_gov_seat_tokens(canary_rows, repo_root, node=None):
+    """gov --stats 的每席 token 與折入數段(Projects/每席token統計_計劃 範圍 2 到 5)。canary_rows 是 cmd_gov 在 --since 篩選前留的 canary 列
+    (不吃 --since);切點 _review_basis_since_key()(LUMOS_REVIEW_BASIS_SINCE 可覆寫)。只算代碼審;兩段各印每席 token 中位數、
+    每輪折入數中位數與樣本數,沒資料印「—」。帶節點縮限(gov <節點> --stats)時不算,只印一行說明。只印不擋。"""
+    import datetime as _dtm
+    import statistics
+    if node:
+        print("  每席 token 段是全庫數字,縮限到單篇時不印")
+        return
+    since = _review_basis_since_key()
+    seg = _seat_tokens_segments(canary_rows, since, time.time())
+
+    def day(k):
+        # 一律照台北時間印(純日期的切點是台北 00:00,用本機時區換會在別的時區印成前一天)
+        # 環境變數可以把切點設到 9999-12-31(測試總檔預設就是)或 0001 年:換成當地日期會超出年份範圍,印「?」不讓 gov 當掉
+        try:
+            return _dtm.datetime.fromtimestamp(k, _dtm.timezone(_dtm.timedelta(hours=8))).date().isoformat()
+        except (ValueError, OverflowError, OSError):
+            return "?"
+
+    def med(xs):
+        # 同一份報表選擇點段的 statistics.median;有效 tokens 不超過 10 億、折入數是條數,浮點算得準,偶數筆的 .5 去掉後印成整數
+        return str(int(statistics.median(xs))) if xs else "—"
+    spans = {"pre": f"上線前({day(since - _SEAT_TOKENS_PRE_DAYS * 86400)} 到 {day(since)},不含切點)",
+             "post": f"上線後({day(since)} 到今天,只算有證據包的輪)"}
+    print(f"  每席 token 與折入數(只算代碼審的輪;切點 {day(since)}、日期照台北時間,不吃 --since;同一席同一份報告只算一次、乾淨輪折入算 0):")
+    for name in ("pre", "post"):
+        toks, folds = seg[name]
+        print(f"    {spans[name]}:每席 token 中位數 {med(toks)}(席帳 {len(toks)} 筆);每輪折入數中位數 {med(folds)}({len(folds)} 輪)")
+    for ln in _seat_tokens_switch_lines(repo_root):
+        print(ln)
+    print("  (tokens 是編排者自報;樣本少時別下結論,判讀撤除條件要對照開關改動的時間)")
+    print()
+
+
 def _render_gov_stats(rows, ded, loaded, since_days, cutoff, node, repo_root, escapes=None, canary_log=None):
     """gov --stats:純數字報表 + 未出現清單。恆不影響 rc、不改既有輸出。
     repo_root=hook 事件檔所在的 repo 根,由呼叫端從 vault 反推(_vault_repo_root),必填、漏傳直接炸(r1 架構席:鄰居慣例不給預設);★不准用 cwd 的 git 根★——
@@ -20176,6 +20284,8 @@ _GOV_FIELD_TYPES = {
     **dict.fromkeys(("basis_items", "false_positives"), (list, type(None))),
     **dict.fromkeys(("basis_total", "false_positives_total"), (int, type(None))),
     **dict.fromkeys(("basis_rev", "evidence_path", "evidence_sha256"), (str, type(None))),
+    # ★tokens 刻意不登記★(Projects/每席token統計_計劃 範圍 1):登記了型別錯的整列會被跳過,連帶「審查有沒有用」等既有段少算那一列;
+    # 有效值(非布林整數、0 到 10 億)只在每席 token 段讀的時候判(_seat_tokens_valid)
 }
 # 清單欄位每個元素的形狀(比照 finding_sources、finding_seats 另驗值):元素要是物件、各鍵在而且型別對,不然那一列照既有做法整列跳過
 _GOV_LIST_ELEM_TYPES = {
@@ -20347,6 +20457,8 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
          "finding_seats": d.get("finding_seats"),   # 逐席沒用率(代碼審發現記出處席位_計劃)
          "false_positives": d.get("false_positives"),   # 誤報段(記帳依據判讀與誤報紀錄_計劃 範圍 7)
          "report_sha256": d.get("report_sha256"),
+         # 每席 token 段(Projects/每席token統計_計劃 範圍 1):tokens 原值帶出、這一段讀時才判有效值(不登記型別,理由見 _GOV_FIELD_TYPES 尾的註解)
+         "tokens": d.get("tokens"), "evidence_path": d.get("evidence_path"),
          # [S2] second 行的 verdict/ref 併進 detail(否則分歧訊號在治理帳全程隱形)
          "detail": ((f"verdict={d.get('verdict','?')} ref={d.get('ref','')} · "
                      if d.get("kind") == "second" else "")
@@ -20361,6 +20473,7 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
              "token": d.get("dedup_key", ""),
              "detail": f"{d.get('workflow', '')} {d.get('title', '')} {d.get('failed_step', '')}".strip()})
 
+    canary_all = [r for r in rows if r.get("gate") == "canary"]   # 每席 token 段不吃 --since(計劃範圍 2):篩選前另留一份,不重讀檔
     rows = [r for r in rows if (r["ts"][:10] or "9999") >= cutoff]
     seen, ded = set(), []
     for r in sorted(rows, key=lambda r: r["ts"]):
@@ -20490,6 +20603,8 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
         _raw = [r for r in rows if (not node) or stem(node) in r["nodes"]]
         _render_gov_stats(_raw, ded, loaded, since_days, cutoff, node, repo_root=_vault_repo_root(env), escapes=_escape_rows_for(env),
                           canary_log=docs / ".canary-log.jsonl")
+        # 每席 token 段不放進 _render_gov_stats:它窗口內無資料會提前結束(計劃範圍 2);節點縮限在函式裡判(cmd_gov 複雜度不再加)
+        _render_gov_seat_tokens(canary_all, _vault_repo_root(env), node=node)
     return 0
 
 

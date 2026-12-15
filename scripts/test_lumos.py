@@ -206975,6 +206975,285 @@ def t_gov_stats_false_positive_dedupe():
         _sh.rmtree(ctx["root"], ignore_errors=True)
 
 
+# ── 每席 token 統計(Projects/每席token統計_計劃 S1–S5):gov --stats 的「每席 token 與折入數」段 ──
+_STK_SINCE = "2026-06-01T00:00:00+08:00"   # 切點固定在過去(LUMOS_REVIEW_BASIS_SINCE 覆寫),不依賴今天日期
+
+
+def _stk_ts(days, secs=0):
+    """切點往後 days 天(負數往前)再加 secs 秒的 ISO 時間。"""
+    import datetime as _dt
+    return (_dt.datetime.fromisoformat(_STK_SINCE) + _dt.timedelta(days=days, seconds=secs)).isoformat()
+
+
+def _stk_row(loop, rnd, auditor, days, secs=0, **kw):
+    """一筆審查帳(原始 JSON 物件):預設 kind none、findings 1、報告 sha256 由迴圈、輪、席名算;kw 覆寫或補欄位(tokens、evidence_path…)。"""
+    import hashlib as _h
+    import secrets as _s
+    d = {"ts": _stk_ts(days, secs), "kind": "none", "token": "CANARY-" + _s.token_hex(4), "loop": loop, "round": rnd,
+         "auditor": auditor, "severity": "minor", "findings": 1,
+         "report_sha256": _h.sha256(f"{loop}|{rnd}|{auditor}".encode()).hexdigest()}
+    d.update(kw)
+    return d
+
+
+def _stk_carrier(loop, rnd, auditor, days, folded, secs=0, **kw):
+    """載體列:同席同報告(sha256 跟 _stk_row 同算法),findings_set 與 folded_set 各 folded 條。"""
+    ids = [f"c{i}" for i in range(1, folded + 1)]
+    return _stk_row(loop, rnd, auditor, days, secs, findings_set=ids, folded_set=ids, refuted_set=[], accepted_set=[], **kw)
+
+
+def _stk_write(ledger, rows):
+    import json as _j
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with open(ledger, "a", encoding="utf-8") as f:
+        f.writelines(_j.dumps(d, ensure_ascii=False) + "\n" for d in rows)
+
+
+def _stk_seg(out, name):
+    """統計段「上線前」或「上線後」那一行 → (token 中位數, 席帳筆數, 折入數中位數, 輪數) 字串四元組;找不到回 None。"""
+    import re as _re
+    ln = next((x for x in out.splitlines() if x.strip().startswith(name + "(")), "")
+    mm = _re.search(r"每席 token 中位數 (\S+?)\(席帳 (\d+) 筆\);每輪折入數中位數 (\S+?)\((\d+) 輪\)", ln)
+    return mm.groups() if mm else None
+
+
+def _stk_render(m, rows, root):
+    """函式層直接叫 _render_gov_seat_tokens(rows 已是 gov 映射後的形狀)→ 印出的字。"""
+    import contextlib as _cl
+    import io as _io
+    buf = _io.StringIO()
+    with _cl.redirect_stdout(buf):
+        m._render_gov_seat_tokens(rows, root)
+    return buf.getvalue()
+
+
+def _stk_mapped(rows):
+    """原始帳列 → gov 讀帳映射後的形狀(只補這一段用得到的 gate,其餘欄位同名)。函式層測試用。"""
+    return [dict(d, gate="canary") for d in rows]
+
+
+def t_gov_canary_mapper_tokens():
+    """[每席token統計 S1] gov 讀審查帳的映射多帶 tokens 與 evidence_path:帶值的帳原值帶出、沒這兩欄的舊帳是 None;
+    tokens 是字串("x")的那列不因型別被整列跳過,照樣算進「審查有沒有用」段的輪數。預期值:計劃〈預期值表〉S1。
+    應抓到的錯:映射漏帶任一欄、把 tokens 登記進 _GOV_FIELD_TYPES 讓型別錯的整列被跳過(審查有沒有用段少算一輪)。"""
+    import contextlib as _cl
+    import datetime as _dt
+    import io as _io
+    import shutil as _sh
+    m = _lng_module()
+    v = mkvault()
+    now = _dt.datetime.now().astimezone().isoformat()
+    evp = "governance/review-reports/x/r1-evidence.json"
+    rows = [_stk_row("code-s1", "r1", "甲-sonnet", 0, ts=now, reported=1, tokens=1200, evidence_path=evp),
+            _stk_row("code-s1", "r2", "乙-sonnet", 0, ts=now, reported=1, tokens="x"),
+            _stk_row("code-s1", "r3", "丙-sonnet", 0, ts=now, reported=1)]
+    try:
+        _stk_write(v.parent / ".canary-log.jsonl", rows)
+        cap = []
+        m._render_gov_seat_tokens = lambda canary_rows, repo_root, node=None: cap.extend(canary_rows)
+        with _cl.redirect_stdout(_io.StringIO()):
+            rc = m.cmd_gov(m.Env(v), stats=True)
+        by = {r.get("auditor"): r for r in cap}
+        check("★前置★ S1 三筆帳都進了這一段的列", rc == 0 and set(by) >= {"甲-sonnet", "乙-sonnet", "丙-sonnet"}, repr(cap)[:400])
+        a = by.get("甲-sonnet", {})
+        check("S1 映射後 tokens==1200、evidence_path 同值", a.get("tokens") == 1200 and a.get("evidence_path") == evp, repr(a)[:300])
+        c = by.get("丙-sonnet", {})
+        check("S1 沒這兩欄的舊帳:tokens 與 evidence_path 都是 None", "tokens" in c and c.get("tokens") is None
+              and "evidence_path" in c and c.get("evidence_path") is None, repr(c)[:300])
+        check("S1 tokens 是字串的那列原值帶出(不在讀帳時改型別)", by.get("乙-sonnet", {}).get("tokens") == "x", repr(by.get("乙-sonnet"))[:300])
+        g = run(v, "gov", "--stats", "--since", "90")
+        check("S1 tokens 是 \"x\" 的那列照樣算進「審查有沒有用」段(3 輪都算)", g.returncode == 0 and "只算有 reported 欄的 3 輪" in g.stdout,
+              g.stdout[-1500:] + g.stderr[-300:])
+    finally:
+        _sh.rmtree(v.parent, ignore_errors=True)
+
+
+def t_seat_tokens_ignores_since():
+    """[每席token統計 S2] 統計段不吃 gov --stats 的 --since:切點前 60 天一輪 tokens 800、--since 30 窗口內沒有任何帳,
+    上線前那格仍算到這一輪(中位數 800、樣本 1);帶節點縮限(gov <節點> --stats)時這段不算,只印一行不印的說明。
+    預期值:計劃〈預期值表〉S2。應抓到的錯:把 --since 篩過的列傳進來(上線前被裁掉)、節點縮限時照算全庫數字。"""
+    import shutil as _sh
+    v = mkvault()
+    try:
+        _stk_write(v.parent / ".canary-log.jsonl", [_stk_row("code-s2", "r1", "甲-sonnet", -60, tokens=800)])
+        with _rbj_since(_STK_SINCE):
+            g = run(v, "gov", "--stats", "--since", "30")
+            gn = run(v, "gov", "MOC/idx", "--stats", "--since", "30")
+        check("★前置★ S2 --since 30 窗口內沒有帳(統計段提早印窗口內無資料)", g.returncode == 0 and "窗口內無資料" in g.stdout, g.stdout[-800:])
+        check("S2 上線前仍算到 60 天前那輪:中位數 800、樣本 1", _stk_seg(g.stdout, "上線前") == ("800", "1", "—", "0"),
+              repr(_stk_seg(g.stdout, "上線前")) + g.stdout[-800:] + g.stderr[-300:])
+        check("S2 節點縮限:只印一行不印的說明、不算數字", gn.returncode == 0 and "每席 token 段是全庫數字,縮限到單篇時不印" in gn.stdout
+              and "每席 token 中位數" not in gn.stdout, gn.stdout[-800:] + gn.stderr[-300:])
+    finally:
+        _sh.rmtree(v.parent, ignore_errors=True)
+
+
+def t_seat_tokens_after_needs_evidence():
+    """[每席token統計 S3] 分段:切點(含)起的輪要至少一筆帶非空 evidence_path 才算上線後;切點後第 120 天的有證據包輪照算(上線後不設 90 天尾);
+    一輪的時間取這輪讀得出時間的最早一筆、整輪只歸一段。預期值:計劃〈預期值表〉S3(上線後 500 與 700 → 中位數 600、樣本 2;rD 歸上線前)。
+    另補三個邊界(範圍 3 的字面):剛好在切點前 90 天的輪算上線前、再早一秒不算;切點前 200 天的有證據包輪不算上線後;
+    日期在今天之後的有證據包輪不算(「到今天為止」);讀不出任何時間的輪不算。
+    應抓到的錯:不看 evidence_path、空字串當有、上線後只算 90 天、一輪的時間取最晚一筆、切點那一刻歸錯段、上下界差一。"""
+    import shutil as _sh
+    v = mkvault()
+    evp = "governance/review-reports/code-s3/r1-evidence.json"
+    rows = [_stk_row("code-s3", "rA", "甲-sonnet", 0, tokens=500, evidence_path=evp),            # 剛好在切點那一刻
+            _stk_row("code-s3", "rB", "甲-sonnet", 2, tokens=9000, evidence_path=""),
+            _stk_row("code-s3", "rC", "甲-sonnet", 120, tokens=700, evidence_path=evp),
+            _stk_row("code-s3", "rD", "甲-sonnet", -1, tokens=300),
+            _stk_carrier("code-s3", "rD", "甲-sonnet", 1, 2, evidence_path=evp),
+            _stk_row("code-s3", "rE", "甲-sonnet", -90, tokens=100),                              # 剛好切點前 90 天:算
+            _stk_row("code-s3", "rF", "甲-sonnet", -90, secs=-1, tokens=77777),                    # 再早一秒:不算
+            _stk_row("code-s3", "rG", "甲-sonnet", -200, tokens=88888, evidence_path=evp),         # 太舊:兩段都不算
+            _stk_row("code-s3", "rH", "甲-sonnet", 0, ts="2999-01-01T00:00:00+08:00", tokens=99999, evidence_path=evp),   # 今天之後
+            _stk_row("code-s3", "rI", "甲-sonnet", 0, ts="看不懂", tokens=66666, evidence_path=evp)]
+    try:
+        _stk_write(v.parent / ".canary-log.jsonl", rows)
+        with _rbj_since(_STK_SINCE):
+            g = run(v, "gov", "--stats")
+        post, pre = _stk_seg(g.stdout, "上線後"), _stk_seg(g.stdout, "上線前")
+        check("S3 上線後只算 rA(切點那一刻)與 rC(第 120 天):中位數 600、樣本 2;rB、太舊、今天之後、讀不出時間的都不算",
+              post is not None and post[:2] == ("600", "2"), repr(post) + g.stdout[-800:] + g.stderr[-300:])
+        check("S3 rD 席帳在切點前一天、載體在切點後一天 → 整輪歸上線前(300);切點前 90 天整的 rE(100)算、再早一秒的不算",
+              pre is not None and pre[:2] == ("200", "2") and pre[2:] == ("2", "1"), repr(pre) + g.stdout[-800:])
+        m = _lng_module()
+        since = m._loop_ts_key(_STK_SINCE)
+        mixed = _stk_mapped([_stk_row("code-s3", "rJ", "甲-sonnet", 3, tokens=42),
+                             _stk_carrier("code-s3", "rJ", "甲-sonnet", 3, 1, secs=60, evidence_path=evp)])
+        seg = m._seat_tokens_segments(mixed, since, since + 10 * 86400)
+        check("S3 一輪裡只有載體那筆帶 evidence_path(席帳沒帶)也算上線後(至少一筆就算)", seg["post"] == ([42], [1]) and seg["pre"] == ([], []),
+              repr(seg))
+    finally:
+        _sh.rmtree(v.parent, ignore_errors=True)
+
+
+def t_seat_tokens_dedupe_key():
+    """[每席token統計 S4] 去重與有效 tokens:一輪內照 (席名, report_sha256) 併筆,同鍵取帳上順序第一筆有效的;同席同輪兩筆都沒有 sha 併成一筆;
+    不同輪的同一份報告各算一筆;tokens 是 true、-1、2000000000 的不算;迴圈名 codestage 與設計審迴圈的帳不算。
+    預期值:計劃〈預期值表〉S4(席帳樣本 3:1000、400、600)。另補(範圍 3、4 字面):round 不是非空字串、沒有迴圈的列不算;
+    有效值的上下界(0 算、10 億算、多 1 不算、浮點與字串不算);同鍵兩筆有效取第一筆;同席不同報告、不同席都沒 sha 各算一筆。
+    應抓到的錯:去重鍵少一半、取最後一筆、先去重再挑有效值("500" 佔掉那一席)、布林當整數、上下界差一、設計審或 codestage 混進來。"""
+    import shutil as _sh
+    m = _lng_module()
+    v = mkvault()
+    sha = "a" * 64
+    rows = [_stk_row("code-s4", "r1", "甲-sonnet", -10, tokens="500", report_sha256=sha),
+            _stk_row("code-s4", "r1", "甲-sonnet", -10, secs=1, tokens=1000, report_sha256=sha),
+            _stk_row("code-s4", "r1", "乙-sonnet", -10, tokens=400, report_sha256=None),
+            _stk_row("code-s4", "r1", "乙-sonnet", -10, secs=1, tokens=400, report_sha256=None),
+            _stk_row("code-s4", "r2", "甲-sonnet", -9, tokens=600, report_sha256=sha),
+            _stk_row("code-s4", "r1", "丙-sonnet", -10, tokens=True),
+            _stk_row("code-s4", "r1", "丁-sonnet", -10, tokens=-1),
+            _stk_row("code-s4", "r1", "戊-sonnet", -10, tokens=2000000000),
+            _stk_row("codestage", "r1", "甲-sonnet", -10, tokens=5000),
+            _stk_row("設計審-x", "r1", "甲-sonnet", -10, tokens=7000),
+            _stk_row("code-s4", 3, "己-sonnet", -10, tokens=8100),
+            _stk_row("code-s4", "", "庚-sonnet", -10, tokens=8200),
+            _stk_row(None, "r1", "辛-sonnet", -10, tokens=8300)]
+    try:
+        _stk_write(v.parent / ".canary-log.jsonl", rows)
+        with _rbj_since(_STK_SINCE):
+            g = run(v, "gov", "--stats")
+        pre = _stk_seg(g.stdout, "上線前")
+        check("S4 席帳樣本 3(1000、400、600)→ 中位數 600;沒有載體也不是乾淨輪的輪不算折入數",
+              pre == ("600", "3", "—", "0"), repr(pre) + g.stdout[-800:] + g.stderr[-300:])
+        V = m._seat_tokens_valid
+        check("S4 有效值上下界:0 與 10 億算,10 億加 1、-1、true、false、1.0、\"5\"、None 不算",
+              V(0) == 0 and V(10 ** 9) == 10 ** 9 and all(V(x) is None for x in (10 ** 9 + 1, -1, True, False, 1.0, "5", None)),
+              repr([V(x) for x in (0, 10 ** 9, 10 ** 9 + 1, -1, True, 1.0, "5")]))
+        S = m._seat_tokens_round_seats
+
+        def mr(**kw):
+            return dict({"auditor": "甲", "report_sha256": "s1"}, **kw)
+        check("S4 同鍵兩筆都有效:取帳上順序第一筆(1000,不是 3000)", S([mr(tokens=1000), mr(tokens=3000)]) == [1000],
+              repr(S([mr(tokens=1000), mr(tokens=3000)])))
+        check("S4 同席不同報告各算一筆", sorted(S([mr(tokens=1), mr(tokens=2, report_sha256="s2")])) == [1, 2],
+              repr(S([mr(tokens=1), mr(tokens=2, report_sha256="s2")])))
+        check("S4 不同席都沒有 sha 各算一筆", sorted(S([mr(tokens=1, report_sha256=None), mr(tokens=2, auditor="乙", report_sha256=None)])) == [1, 2],
+              repr(S([mr(tokens=1, report_sha256=None), mr(tokens=2, auditor="乙", report_sha256=None)])))
+    finally:
+        _sh.rmtree(v.parent, ignore_errors=True)
+
+
+def t_seat_tokens_render():
+    """[每席token統計 S5] 印什麼:上線前三輪各一席 tokens 100、200、900(一輪乾淨、兩輪載體各折 2 與 4),上線後沒資料、evidence_pack.gate off
+    → 上線前 token 中位數 200、樣本 3,折入數中位數 2、樣本 3(乾淨輪算 0);上線後印「—」;多一行「目前 evidence_pack 關著」。
+    另一份帳兩席 tokens 各 10 億、一席 10 的 400 次方 → 照常印完、中位數 1000000000 樣本 2、回傳碼 0。預期值:計劃〈預期值表〉S5。
+    另補(範圍 5 字面):review_basis.gate off 也印一行關著;設定看不懂時開關的 warnings 一行一則照印、先消毒;偶數筆中位數取中間兩個相加整除 2。
+    應抓到的錯:乾淨輪不算 0、中位數印成小數或科學記號、日期照本機時區印、沒資料印 0 或空白、開關關著不說、大整數讓 gov 當掉。"""
+    import shutil as _sh
+    m = _lng_module()
+    root = _nh_repo({"evidence_pack": {"gate": "off"}})
+    v = root / "docs" / "kg-knowledge"
+    led = root / "docs" / ".canary-log.jsonl"
+    rows = [_stk_row("code-s5", "r1", "甲-sonnet", -30, tokens=100, findings=0),
+            _stk_row("code-s5", "r2", "甲-sonnet", -20, tokens=200),
+            _stk_carrier("code-s5", "r2", "甲-sonnet", -20, 2, secs=60),
+            _stk_row("code-s5", "r3", "甲-sonnet", -10, tokens=900),
+            _stk_carrier("code-s5", "r3", "甲-sonnet", -10, 4, secs=60)]
+    big = [_stk_row("code-s5b", "r1", "甲-sonnet", -5, tokens=10 ** 9),
+           _stk_row("code-s5b", "r1", "乙-sonnet", -5, tokens=10 ** 9),
+           _stk_row("code-s5b", "r1", "丙-sonnet", -5, tokens=10 ** 400)]
+    try:
+        _nh_commit(root, "base")
+        _nh_git(root, "branch", "-M", "main")
+        _stk_write(led, rows)
+        with _rbj_since(_STK_SINCE):
+            g = run(v, "gov", "--stats")
+        check("S5 上線前:token 中位數 200、樣本 3;折入數中位數 2、樣本 3(乾淨輪算 0)", _stk_seg(g.stdout, "上線前") == ("200", "3", "2", "3"),
+              repr(_stk_seg(g.stdout, "上線前")) + g.stdout[-800:] + g.stderr[-300:])
+        check("S5 上線後沒資料:兩格都印「—」、樣本 0", _stk_seg(g.stdout, "上線後") == ("—", "0", "—", "0"), repr(_stk_seg(g.stdout, "上線後")))
+        check("S5 evidence_pack.gate off:多一行目前 evidence_pack 關著;review_basis 沒關不印", "目前 evidence_pack 關著" in g.stdout
+              and "目前 review_basis 關著" not in g.stdout and g.returncode == 0, g.stdout[-800:])
+        led.unlink()
+        _stk_write(led, big)
+        with _rbj_since(_STK_SINCE):
+            g = run(v, "gov", "--stats")
+        check("S5 兩席各 10 億、一席 10 的 400 次方:照常印完、中位數 1000000000 樣本 2、回傳碼 0",
+              g.returncode == 0 and "Traceback" not in g.stderr and _stk_seg(g.stdout, "上線前") == ("1000000000", "2", "—", "0")
+              and "近 90 天共" in g.stdout, repr(_stk_seg(g.stdout, "上線前")) + g.stdout[-600:] + g.stderr[-600:])
+        (root / ".lumos" / "config.json").write_text('{"evidence_pack": {"gate": "off"}, "review_basis": {"gate": "off"}}', encoding="utf-8")
+        with _rbj_since(_STK_SINCE):
+            out = _stk_render(m, _stk_mapped(big[:2]), root)
+        check("S5 review_basis.gate off(讀工作目錄):多一行目前 review_basis 關著", "目前 review_basis 關著" in out, out)
+        (root / ".lumos" / "config.json").write_text('{"evidence_pack": {"gate": "off"}, "review_basis": {"gate": "maybe"}}', encoding="utf-8")
+        with _rbj_since(_STK_SINCE):
+            out = _stk_render(m, _stk_mapped(big[:2]), root)
+        check("S5 review_basis.gate 看不懂:warnings 照印一行;模式當 on 不印關著",
+              "review_basis.gate" in out and "看不懂" in out and "目前 review_basis 關著" not in out, repr(out))
+        real = m._review_basis_config
+        m._review_basis_config = lambda r: {"mode": "on", "warnings": ["甲\x1b[2J\n乙"]}   # 開關讀法日後改了、警告帶控制字元時也不打穿終端
+        try:
+            with _rbj_since(_STK_SINCE):
+                out = _stk_render(m, _stk_mapped(big[:2]), root)
+        finally:
+            m._review_basis_config = real
+        check("S5 開關警告印出前消毒:沒有 ESC、換行沒把一則拆成兩行", "\x1b" not in out and any("甲" in x and "乙" in x for x in out.splitlines()), repr(out))
+        even = _stk_mapped([_stk_row("code-s5c", "r1", "甲-sonnet", -5, tokens=3), _stk_row("code-s5c", "r1", "乙-sonnet", -5, tokens=8),
+                            _stk_row("code-s5c", "r1", "丙-sonnet", -5, tokens=4), _stk_row("code-s5c", "r1", "丁-sonnet", -5, tokens=1)])
+        with _rbj_since(_STK_SINCE):
+            out = _stk_render(m, even, root)
+        check("S5 偶數筆中位數:1、3、4、8 → (3+4)//2 = 3", _stk_seg(out, "上線前") == ("3", "4", "—", "0"), repr(_stk_seg(out, "上線前")) + out)
+        import os as _os
+        import time as _tm
+        old_tz = _os.environ.get("TZ")
+        _os.environ["TZ"] = "UTC"      # 機器不在台北時區:切點是台北 00:00,用本機時區換日期會印成前一天
+        _tm.tzset()
+        try:
+            with _rbj_since("2026-06-01"):
+                out = _stk_render(m, [], root)
+        finally:
+            if old_tz is None:
+                _os.environ.pop("TZ", None)
+            else:
+                _os.environ["TZ"] = old_tz
+            _tm.tzset()
+        check("S5 日期一律照台北時間印(機器在 UTC 也一樣):切點 2026-06-01、上線前從 2026-03-03 起,並標明台北時間",
+              "切點 2026-06-01" in out and "上線前(2026-03-03 到 2026-06-01" in out and "台北時間" in out, out)
+    finally:
+        _sh.rmtree(root, ignore_errors=True)
+
+
 def t_basis_since_and_off():
     """[記帳依據判讀 S13] 生效日與開關:首筆帳早於生效日、review_basis.gate off、帳上的列全部讀不出時間 → 七個新欄位一個都不寫、不印提示;
     新迴圈第一筆在生效後照判;gate 看不懂(maybe)照判並多一行警告;生效後 off 記帳、環境變數把生效日推遲,各留一筆 canary warned 事件;
