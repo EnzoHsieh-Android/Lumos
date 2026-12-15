@@ -15270,6 +15270,8 @@ _PFD_SQLI_POS = (   # (檔, 一行):SQL 字串用拼接、插值或格式化帶�
     ("q.py", "cur.execute(f\"SELECT * FROM users WHERE id = {uid}\")"),
     ("q2.py", "cur.execute(\"SELECT * FROM users WHERE id = %s\" % uid)"),
     ("q3.py", "cur.execute(\"INSERT INTO t VALUES ({})\".format(v))"),
+    ("q4.py", "cur.execute(\"SELECT * FROM t WHERE id = %d\"%uid)"),
+    ("Raw2.cs", "var o = db.Orders.FromSqlRaw($\"SELECT * FROM Orders WHERE Id = {id}\");"),
 )
 _PFD_SQLI_NEG = (   # 參數化或不是 SQL:不問注入
     ("p.py", "cur.execute(\"SELECT * FROM users WHERE id = %s\", (uid,))"),
@@ -15277,6 +15279,12 @@ _PFD_SQLI_NEG = (   # 參數化或不是 SQL:不問注入
     ("p.js", "await client.query(\"SELECT * FROM users WHERE id = $1\", [id]);"),
     ("p2.py", "log(\"SELECT failed for \" + uid)"),
     ("p3.py", "cur.execute(\"SELECT * FROM a \" \"WHERE b = 1\")"),
+    # 代碼審 r1 折入:字串裡的 % 是 LIKE 萬用字元不是格式化;EF Core 收 FormattableString 的 API 會自動參數化
+    ("p4.py", "cur.execute(\"SELECT * FROM t WHERE name LIKE '%abc'\")"),
+    ("Ef.cs", "var o = db.Orders.FromSqlInterpolated($\"SELECT * FROM Orders WHERE Id = {id}\");"),
+    ("Ef2.cs", "var o = db.Orders.FromSql($\"SELECT * FROM Orders WHERE Id = {id}\");"),
+    ("Ef3.cs", "await db.Database.ExecuteSqlAsync($@\"DELETE FROM Orders WHERE Id = {id}\");"),
+    ("Ef4.cs", "var n = db.Database.SqlQuery<int>($\"SELECT Id FROM Orders WHERE Id = {id}\");"),
 )
 
 
