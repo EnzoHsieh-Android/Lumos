@@ -126,13 +126,13 @@ RETIRE-IF:六批都完成、而且第零批的版型語料連續 12 週沒有新
 | Gradle 根在子資料夾要支援 | React Native 官方要求把 Android 專案放進 `android` 子資料夾 | https://reactnative.dev/docs/integration-with-existing-apps |
 | 模組種類用旁證、判不出要講(第五批) | 四個公開專案的模組建置檔只有自家外掛名 | https://raw.githubusercontent.com/android/nowinandroid/main/core/data/build.gradle.kts ;https://raw.githubusercontent.com/signalapp/Signal-Android/main/core/util/build.gradle.kts |
 | 規則檢查每模組的設定與型別資訊寫進說明(第六批) | detekt 沒有類別路徑時需要型別的規則不跑;基準檔依來源集命名 | https://detekt.dev/docs/gettingstarted/type-resolution/ ;https://detekt.dev/docs/gettingstarted/gradle/ |
-| 多開工作樹的成本可靠本機建置快取降低(要實測) | 官方:本機建置快取可重用本機任何位置先前建置的輸出,預設沒開,輸入要可搬移 | https://docs.gradle.org/current/userguide/build_cache.html ;https://docs.gradle.org/current/userguide/build_cache_concepts.html |
+| 多開工作樹的成本可靠本機建置快取降低(2026-12-15 實測約省一半,見 [[Verification/Android多模組實驗專案實跑基線]]) | 官方:本機建置快取可重用本機任何位置先前建置的輸出,預設沒開,輸入要可搬移 | https://docs.gradle.org/current/userguide/build_cache.html ;https://docs.gradle.org/current/userguide/build_cache_concepts.html |
 
 ## 實務隱患
 
 - 範圍:這篇只排順序,不改程式;每批的風險在各批計劃裡逐類答。
 - 調研的限制:上網那三路有幾條只看到搜尋摘要沒開原頁(合併報告格式、只重查改動模組會漏下游、Android 的含依賴統一覆蓋報告等),各批用到時要重查原頁;逐項盤點裡標推論的幾項(子資料夾素材、架構測試建議位置、Compose 提醒)要在第零批的實驗專案上實跑確認。
-- 成本:第一批讓每個有自己指令的模組各開一棵隔離工作樹,模組多時 Gradle 多編幾次;本機建置快取能不能抵掉,要在第零批的實驗專案上量,量不出好處就在第一批計劃裡設上限或改成同平台根共用一棵樹。
+- 成本:第一批讓每個有自己指令的模組各開一棵隔離工作樹,模組多時 Gradle 多編幾次。2026-12-15 在實驗專案量到:全新工作樹第一次跑一支測試約 34 到 52 秒,開本機建置快取降到約 16 到 27 秒(每格只量一次,只能支持「約省一半」;[[Verification/Android多模組實驗專案實跑基線]])。快取抵不掉全部,所以第一批計劃仍要寫明每次最多開幾棵、超過怎麼辦;開快取時測試任務在原始碼沒變的情況下不會真的執行,這條也要在第一批計劃裡處理。
 - 已排除:金流:只改工具怎麼認檔與選指令,不碰金額與交易。
 - 已排除:對外送出:不送出任何東西。
 - 已排除:不可逆:不改資料;每批都能 revert。

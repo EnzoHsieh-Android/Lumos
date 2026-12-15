@@ -17,6 +17,8 @@ summary: |-
   WHY:從提交樹查建置檔時只查候選路徑(改到的檔的上層資料夾配建置檔名),候選是空的不問 git,候選超過 1000 個或總長超過 100000 位元組才列整棵樹 [出處:[[Projects/多模組設定漏列模組要講_計劃]] 設計審 r2 正確性、邊界席] [因:空清單交給列樹函式會列整棵樹;候選太長命令列參數放不下] [test:t_gradle_module_of]
   SEE:[[Systems/android-e2e-acceptance]] [[Systems/pitfalls-code-loop]]
   WHY:多模組各種長相(巢狀、另外指定資料夾、風味與跨平台的測試資料夾、自家外掛名)下每支路徑判斷該答什麼,用一支對照測試加已知答錯清單釘住,修掉一格就得從清單移走一格 [出處:[[Projects/Android多模組版型語料與基線_計劃]]] [因:既有測試的假專案樹幾乎都是單一 app 模組,換長相沒有測試會紅;同一件事有七支判斷,各修各的沒有一張表看得出誰答得不一樣] [不選:現況快照檔(只記現在答什麼、不分對錯)] [test:t_android_layout_corpus]
+verified_by:
+  - "[[Verification/Android多模組實驗專案實跑基線]]"
 ---
 # gradle模組認法
 
