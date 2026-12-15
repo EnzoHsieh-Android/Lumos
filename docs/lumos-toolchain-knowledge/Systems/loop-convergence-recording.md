@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-11
+updated: 2026-12-15
 self_audit: sonnet/2026-08-26
 about_code_stamp: claude/2026-08-30/be0e9557e400
 tags:
@@ -69,6 +69,12 @@ summary: |-
   WHY:壓縮指令離開碼:0 成功、2 拒絕(什麼都沒動,訊息開頭「擋下:」)、1 已動手但失敗(可能留半套要人看,所以多檔時 1 優先於 2;訊息開頭「沒壓完:」,跟鄰居 cap-decision 寫不進去印「沒記到:」同一種分法);原檔逐塊讀、同一趟算指紋與壓縮,記憶體驗證與讀回驗證都邊解邊算指紋、不累積整份(不同時留原檔、壓縮結果、解回的三份);記憶體驗過才用原子寫入寫 .xz、檔與資料夾落盤(macOS 用 F_FULLFSYNC、Windows 略過資料夾)、再從磁碟讀回驗,全過才刪原檔,任何一步失敗刪掉剛寫的 .xz、原檔不動 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:刪原檔不可逆,主要保證是讀回驗過才刪] [不選:照鄰居指令只分 0/非 0(分不出「沒動」與「動了一半」)] [test:t_evidence_xz_cmd_keeps_raw_on_failure]
   WHY:壓縮指令記的治理事件(gate design-loop、kind evidence-xz)歸在 LOOP_NOT_CLOSE_EVENTS「不算關門」,gov --stats 的「審查迴圈結案方式」分母也不算只有這種事件的編號;另有讀原始碼的守衛收集每一處記 design-loop 事件的種類字面值,新種類一寫進程式就要歸類 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]] 代碼審 r1 甲組] [因:壓的是還開著的迴圈的舊輪快照,算關門會把進行中的迴圈報成關了;原本只靠讀真實治理帳的守衛,第一次真用之後推送與 CI 才紅] [不選:只登記這一種(下一個新種類照樣漏);統計把所有不算關門的事件都排除(會改掉重凍事件的既有算法,另議)] [test:t_loop_close_kinds_source_literals]
   WHY:讀側只有快照純讀會解 .xz;其他碰到舊輪快照的地方只改訊息:loop next 判「上次審的材料在不在」直接叫讀側的快照純讀 _snapshot_read(keep=False:邊解邊算指紋、不留內容),自己不開 .xz、不算指紋(原檔不在時,旁邊 .xz 讀得出來、且指紋等於帳上快照指紋才算在、講已壓縮存放;.xz 讀不出來——含不是一般檔案,例如具名管道——或指紋不符照舊判不在並照實講;帳上指紋只收非空字串,沒記或記了兩種時仍叫共用那支確認讀得出來,只講旁邊有 .xz、沒驗內容;代碼審 r2 邊界 C1、r3 架構對齊 C1 與邊界 C2)。開 .xz 來讀的地方(快照純讀、壓縮指令驗既有 .xz)都只用 _evidence_xz_open,它走既有的安全開檔函式 _regular_own_fd(不查擁有者、跟著符號連結走):不等待地開、再對開到的檔問是不是一般檔案,不是就當讀不出來(r3 邊界 C1;r4 架構對齊 C1 改走既有那支);資安席一步與引句檢查讀不到判定輪快照而旁邊有 .xz 時多講一句「這一輪的快照已壓縮存放、歸檔的舊判定不保證可回放」;回放發現快照被動、而凍結時記的 blob 是 xz 容器時,講取回的是壓縮檔要解壓 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]] 代碼審 r1 乙、丙組] [因:原本這幾處會把壓縮存放講成「不在了」「邏輯漂移」「可從版控史回復」,誤導下一步] [不選:資安席一步與引句檢查改去讀 .xz(計劃明定判定輪不壓、歸檔判定不保證可回放,擴大後援範圍要重議)] [test:t_evidence_xz_loop_replay_archived_verdict_hint] [test:t_evidence_xz_loop_next_broken_xz_not_compressed] [test:t_evidence_xz_loop_next_uses_snapshot_read] [test:t_evidence_xz_loop_next_ledger_sha_shapes] [test:t_evidence_xz_fifo_not_hang] [test:t_evidence_xz_open_uses_regular_own_fd]
+  WHY:代碼審記帳時逐條判讀發現有沒有寫依據(`--evidence`),結果只記進那筆帳並印處理提示,處置閘、凍結判定、回放都不讀這幾欄 [出處:[[Projects/證據先行代碼審_計劃]] d6;[[Projects/記帳依據判讀與誤報紀錄_計劃]]] [因:總綱設計審第二輪證實把判讀接進處置閘會跟既有的逐條放行核對互卡] [不選:沒依據的發現直接擋記帳或擋放行] [test:t_basis_recorded_gates_unchanged]
+  WHY:每條發現的範圍只用 severity 宣告行切,完全不讀標題 [出處:[[Projects/記帳依據判讀與誤報紀錄_計劃]]〈舊否決比對〉] [因:依標題結構找範圍在引句錨定那次三輪都被子標題、層級錯位、同名標題打穿,使用者已否決] [代價:依據行寫在別條的 severity 行底下會算給別條] [test:t_basis_item_block_bounds]
+  WHY:判讀時 git 失敗、證據包讀不到或形狀不對,一律記「判不了」並帶原因,不記成「沒依據」 [出處:[[Projects/記帳依據判讀與誤報紀錄_計劃]] 設計審 r1] [因:「沒依據」會印降級或先重現的提示,工具自己查不了時不能讓真問題照提示被降掉] [test:t_basis_no_evidence_not_blocking]
+  WHY:判讀的時間預算用完時,還沒判的條目記「判不了」(原因 budget),不記成「沒依據」 [出處:[[Projects/記帳依據判讀與誤報紀錄_計劃]] 設計審 r1] [因:同上一條:預算用完是工具自己沒查完,不是席位沒寫依據] [test:t_basis_budget_and_cache]
+  WHY:載體記帳印的密鑰去向清單不列已放行(waived)的命中 [出處:2026-12-15 實作前對照程式訂正,AI 代裁、待人複核] [因:派工詞對已放行的命中寫明不用逐條回答,清單追它們只會多出沒人該處理的提示] [不選:已放行的也要有去向] [test:t_secret_hits_without_disposition_listed]
+  WHY:依據判讀要知道哪幾行是這次改動的,取差異與解析沿用筆記閘那一套,不另寫解析 [出處:代碼審 code-記帳依據判讀 r1 正確性席、架構對齊席] [因:自寫的解析沒處理 git 在含空白的檔名後補的定位字元,改動行被判成有依據、漏掉提示;既有那支已處理這件事與內容行長得像檔頭的坑] [代價:差異裡有 git 加引號的檔名時,指向沒改動檔的依據記判不了] [test:t_basis_file_uses_head_tree]
 decisions:
   - content: 收斂用 tail-K 滑動窗(append 序最後 K 筆全 caught+clean/minor),非「每輪都得乾淨」;排序用檔案 append 序而非 ts
     id: d1
@@ -232,6 +238,6 @@ WHY:載體記帳多一欄 `finding_seats`(`--finding-seat <id>=<席名>`,可重�
 - 生效日常數比帳上時間,寫法同 `_SECURITY_SEAT_SINCE`;另有 `LUMOS_FINDING_SEAT_SINCE` 覆寫(收純日期或帶時區時間,純日期當台北 00:00,跟其他 `*_SINCE` 一樣),測試總檔預設 `9999-12-31`,既有造帳測試停在生效前。覆寫把照常數本來要填的那筆推遲時,stderr 提醒一行並留 canary warned 事件 `finding-seat-since-overridden`(殘留在 shell 的覆寫不能靜默關掉必填,事後也查得到)。覆寫收純日期又比帳上時間,是兩種既有生效日寫法的組合:帳上時間要跨時區比得對(`_SECURITY_SEAT_SINCE` 那套),測試又要能推到未來(`_choice_since` 那套)。
 - 讀側:`_GOV_FIELD_TYPES` 與 canary mapper 都收這欄,型別檢查共用 `_finding_sources_typed`(值是字串清單)。`gov --stats` 的「逐席沒用率」段(`_render_seat_noise`,窗口、取載體、計數各拆一支 `_seat_noise_window_start`/`_seat_noise_carriers`/`_seat_noise_counts`):近 56 天(跟 `--since` 取較短)、每筆載體列各算一次(id 每輪重編,不跨列去重)、同一 (迴圈, 輪) 只取最後一筆、折入=有用、放行或重現不到=沒用、席名先去前後空白與 NFC,再只去夾在角色與模型尾碼之間的輪次記號(`_seat_noise_name`,線性、不用會回溯的尾端正規式;尾碼開頭的 `r2-`、中文角色尾巴緊跟的 `r2`/`2`;數字自成一段的 `正確性-2`、`外家codex-5`、模型名裡的數字與英文字尾的 r 不動;舊帳裡 `鏡頭1`、`鏡頭2` 這種鏡頭編號跟輪次分不出來,會併成同一列,新席名照規定不帶編號)、不併模型、沒有迴圈的列不算、不到 10 條標樣本少、沒資料整段不印。
 - `loop next` 的載體範本在不是設計審時多印 ` --finding-seat <id=席名>`;派工階段的提示清單對每個分級的代碼審都加一條「載體最後記、席名不帶輪次」(所以 high 代碼審現在印三條,[[Projects/記帳與迴圈工具小修_計劃]] S27 寫的「兩條」是它當時的範圍)。
-- 逐席段自帶 56 天窗口(其他統計段只吃 `--since`):使用者 2026-11-21 裁「只看近期」,模型換代才不會跟舊數字混在一起;窗口從 gov 傳入的起算點與現在往前 56 天取較晚的。
+- 逐席段自帶 56 天窗口(誤報段另自帶 90 天窗口、起算點同一支算法;其餘統計段只吃 `--since`):使用者 2026-11-21 裁「只看近期」,模型換代才不會跟舊數字混在一起;窗口從 gov 傳入的起算點與現在往前 56 天取較晚的。
 - [[Systems/canary-audit]] d4 否決的「跨期統計/席位信譽」不涵蓋這一欄(使用者 2026-11-21 裁,差別寫在計劃〈舊否決比對〉)。
 

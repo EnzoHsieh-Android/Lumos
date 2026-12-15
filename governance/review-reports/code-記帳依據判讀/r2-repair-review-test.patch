@@ -1,0 +1,555 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index fbb96ab15..c64591493 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -196334,6 +196681,13 @@ def t_lens_evidence_pack_missing_note():
+     up_path, _s, up_sha = upv.rpartition("#")
+     up_code, up_doc = m._lens_evidence_read(root, f"{up_path}#{up_sha.upper()}", rng)
+     check("S14 sha256 寫成大寫 → 照讀、不是 sha_mismatch", up_code is None and isinstance(up_doc, dict), str(up_code))
++    deepv = _evp_write_pack(root, b"[" * 450000 + b"]" * 450000, "governance/review-reports/s14/deep.json")
++    try:
++        deep = m._lens_evidence_read(root, deepv, rng)
++    except RecursionError:
++        deep = "RecursionError"
++    # 讀取前半跟記帳端共用 _lens_evidence_doc(記帳依據判讀 r1 架構席):記帳端把遞迴爆掉記 bad_json,派工端照舊往外丟、由外層記 internal
++    check("S14 巢狀 45 萬層的 JSON:派工端照舊丟 RecursionError(外層記 internal,共用讀取後行為不變)", deep == "RecursionError", repr(deep)[:200])
+     scans = []
+ 
+     def lens(val):
+@@ -205377,17 +205731,21 @@ _RBJ_FIELDS = ("basis_items", "basis_total", "basis_rev", "evidence_path", "evid
+ _RBJ_ROWS = (("lint:*", "checked"), ("secret-scan", "checked"), ("pitfalls", "checked"), ("pitfalls-stack", "checked"))
+ 
+ 
+-def _rbj_repo(cfg=None, base_files=None, head_files=None):
++def _rbj_repo(cfg=None, base_files=None, head_files=None, exec_files=()):
+     """臨時 git 專案(圖譜 docs/kg-knowledge、審查帳與治理帳在 docs/,同 _nh_repo):main 上 base 提交有 src/old.py(10 行)、
+     src/pay.py、src/link.py(指 old.py 的符號連結)、scripts/a.py;head 提交改 src/pay.py 第 2 行、加 src/new.py。
+-    base_files / head_files:另外放進 base / head 提交的檔({路徑: 內容})。回 dict(root, v, base, head, snap)。"""
++    base_files / head_files:另外放進 base / head 提交的檔({路徑: 內容})。exec_files:base 提交前改成可執行(模式 100755)的路徑。
++    回 dict(root, v, base, head, snap)。"""
+     root = _nh_repo(cfg)
++    _nh_git(root, "config", "core.fileMode", "true")
+     _nh_file(root, _RBJ_OLD, "".join(f"line{i}\n" for i in range(1, 11)))
+     _nh_file(root, _RBJ_PAY, "def pay(x):\n    return x\n")
+     _nh_file(root, "scripts/a.py", "x = 1\n")
+     _os_mod.symlink("old.py", root / "src" / "link.py")
+     for rel, body in (base_files or {}).items():
+         _nh_file(root, rel, body)
++    for rel in exec_files:
++        _os_mod.chmod(root / rel, 0o755)
+     _nh_commit(root, "base")
+     _nh_git(root, "branch", "-M", "main")
+     base = _evp_head(root)
+@@ -205490,10 +205848,11 @@ def _rbj_lines(text, word):
+ 
+ def t_basis_item_block_bounds():
+     """[記帳依據判讀 S1] 依據行只用 severity 宣告行切區塊、不讀標題:寫在下一條 severity 行之後的算下一條(中間隔子標題照算);
+-    寫在第一條之前、總結句行、圍欄內的不算;`- **依據:** E…`、`1. 依據:E…`(全形冒號)都認得;clean 不判但佔序號;
+-    一行沒依據加一行判不了記判不了、再多一行有依據記有;設計審迴圈不判、不寫新欄位。預期值:計劃〈預期值表〉S1。
+-    應抓到的錯:照標題找範圍、依據算給上一條、圍欄或總結句被讀進去、全形冒號或粗體寫法認不得、clean 進帳或不佔序號、
+-    狀態優先序錯(判不了蓋過有)、設計審也判。"""
++    寫在第一條之前、圍欄內的不算;行首不是依據寫法的行(例如 `總結:依據: E…`)不算——總結句行與引句行一定以「總結」「引句」這類字開頭,
++    過不了依據行的行首比對(_REVIEW_BASIS_LINE_RE 的 fullmatch),所以沒有另一道總結句、引句排除;`- **依據:** E…`、`1. 依據:E…`(全形冒號)都認得;
++    clean 不判但佔序號;一行沒依據加一行判不了記判不了、再多一行有依據記有;設計審迴圈不判、不寫新欄位。預期值:計劃〈預期值表〉S1。
++    應抓到的錯:照標題找範圍、依據算給上一條、圍欄被讀進去、行首比對放鬆成整行搜尋(總結句裡的依據被算)、全形冒號或粗體寫法認不得、
++    clean 進帳或不佔序號、狀態優先序錯(判不了蓋過有)、設計審也判。"""
+     import shutil as _sh
+     m = _lng_module()
+     ctx = _rbj_repo()
+@@ -205519,7 +205878,7 @@ def t_basis_item_block_bounds():
+             it = _rbj_items(row)
+             check("S1 序號照 severity 行(clean 佔序號、不進帳):1、2、3、5、6", sorted(it) == [1, 2, 3, 5, 6], str(sorted(it)))
+             check("S1 basis_total 不含 clean = 5", row.get("basis_total") == 5, str(row.get("basis_total")))
+-            check("S1 第 1 條:檔首、總結句、圍欄裡的依據都不算 → 沒依據", it.get(1, {}).get("state") == "none", str(it.get(1)))
++            check("S1 第 1 條:檔首、行首不是依據寫法的 `總結:依據:`、圍欄裡的依據都不算 → 沒依據", it.get(1, {}).get("state") == "none", str(it.get(1)))
+             check("S1 第 2 條:隔 #### 子標題的 `- **依據:** E…` → 有、種類 E",
+                   it.get(2, {}).get("state") == "has" and it.get(2, {}).get("kind") == "E", str(it.get(2)))
+             check("S1 第 3 條:`1. 依據:E…`(全形冒號)→ 有", it.get(3, {}).get("state") == "has", str(it.get(3)))
+@@ -205604,30 +205963,47 @@ def t_basis_rule_must_exist():
+         it = _rbj_items(_rbj_last(ctx, lid))
+         check("S3 計劃檔的物件讀不出:那條判不了 git_failed(不當成沒定義)", r.returncode == 0 and it.get(6, {}).get("state") == "undetermined"
+               and it.get(6, {}).get("why") == "git_failed", str(it.get(6)))
++        _nh_file(ctx["root"], "docs/kg-knowledge/Projects/測試計劃_計劃.md", "# 測試計劃\n\n## 驗收條款\n\n- [S9] 修補後才有的條款 [test:t_x]\n")
++        _nh_commit(ctx["root"], "head 之後:改掉計劃條款")
++        check("★前置★ S3 目前 HEAD 已經不是證據包的 head", _evp_head(ctx["root"]) != ctx["head"])
++        with _rbj_since(_RBJ_ON):
++            r, _p = _rbj_rec(ctx, lid, text, "minor", ev=ev, auditor="修補後-sonnet")
++        it = _rbj_items(_rbj_last(ctx, lid))
++        check("S3 head 之後另一筆提交改掉條款:照證據包的 head 判(#S1 仍有、#S9 仍沒依據)", r.returncode == 0
++              and it.get(6, {}).get("state") == "has" and it.get(7, {}).get("state") == "none", str([it.get(6), it.get(7)]))
+     finally:
+         _sh.rmtree(ctx["root"], ignore_errors=True)
+ 
+ 
+ def t_basis_file_uses_head_tree():
+     """[記帳依據判讀 S4] file: `路徑:行號` 照證據包 head 提交的樹判:改動行、head 沒有的檔、跳出 repo、目錄、符號連結、行號 0、
+-    超出檔長、絕對路徑都沒依據;沒改的既有行有;6 MB 的檔判不了 file_too_large;head 的樹物件不見時判不了 git_failed;
++    超出檔長、絕對路徑都沒依據;沒改的既有行有;33 MB 的檔判不了 file_too_large(上限 32 MB,本專案最大的程式檔要判得了);head 的樹物件不見時判不了 git_failed;
+     head 之後再提交一筆在檔頭插 10 行的修補,結果不變。預期值:計劃〈預期值表〉S4。
+     應抓到的錯:讀工作目錄或 HEAD 而不是證據包的 head、git 失敗記成沒依據、改動行判成有、型別沒驗、大小上限沒擋。"""
+     import shutil as _sh
+     m = _lng_module()
+-    ctx = _rbj_repo(base_files={"big/huge.txt": "a" * (6 * 1024 * 1024), "src/nonl.py": "a = 1\nb = 2"})
++    ctx = _rbj_repo(base_files={"big/huge.txt": "a" * (33 * 1024 * 1024), "src/nonl.py": "a = 1\nb = 2", "scripts/run.sh": "echo 1\necho 2\n"},
++                    exec_files=("scripts/run.sh",))
+     root = ctx["root"]
+     stash = Path(tempfile.mkdtemp(prefix="gctl-rb-s4-obj-"))
+     try:
++        check("S4 條目級判不了原因的鍵集合(path_quoted 新增)", set(m._REVIEW_BASIS_REASONS) == {"git_failed", "file_too_large", "diff_too_large",
++                                                                                       "budget", "path_quoted"}, str(sorted(m._REVIEW_BASIS_REASONS)))
++        _own = max((f.stat().st_size for f in (Path(m.__file__).resolve().parent).iterdir() if f.is_file() and not f.name.startswith(".")), default=0)
++        check("S4 單檔上限容得下本專案 scripts/ 底下最大的檔(不然在自己家大部分依據判不了)", 0 < _own <= m._REVIEW_BASIS_FILE_MAX,
++              f"最大 {_own} 上限 {m._REVIEW_BASIS_FILE_MAX}")
++        check("★前置★ S4 scripts/run.sh 在 head 樹裡是 100755", _nh_git(root, "ls-tree", ctx["head"], "--", "scripts/run.sh").stdout.startswith("100755"),
++              _nh_git(root, "ls-tree", ctx["head"], "--", "scripts/run.sh").stdout)
+         lid = "code-rb-s4"
+         _rbj_dispatch(ctx, lid, "r1")
+         ev, _doc = _rbj_pack(m, ctx, f"governance/review-reports/{lid}/r1-evidence.json")
+         cases = (("src/pay.py:2", "none", "改動行"), ("src/gone.py:1", "none", "head 沒有的檔"), ("../x.py:1", "none", "跳出 repo"),
+                  ("scripts:3", "none", "目錄"), ("src/link.py:1", "none", "符號連結"), ("src/old.py:0", "none", "行號 0"),
+                  ("src/old.py:99", "none", "超出檔長"), ("src/old.py:3", "has", "沒改的既有行"),
+-                 ("big/huge.txt:1", "undetermined", "6 MB 的檔"), ("/etc/hosts:1", "none", "絕對路徑"),
++                 ("big/huge.txt:1", "undetermined", "33 MB 的檔"), ("/etc/hosts:1", "none", "絕對路徑"),
+                  ("src/pay.py:1", "has", "改過的檔裡沒改的那一行"), ("src/old.py:10", "has", "最後一行"), ("src/old.py:11", "none", "檔長加一"),
+-                 ("src/nonl.py:2", "has", "沒換行結尾的最後一行"), ("src/nonl.py:3", "none", "沒換行結尾的檔長加一"))
++                 ("src/nonl.py:2", "has", "沒換行結尾的最後一行"), ("src/nonl.py:3", "none", "沒換行結尾的檔長加一"),
++                 ("scripts/run.sh:2", "has", "可執行檔(100755)算一般檔"))
+         text = _rbj_report([("minor", f"依據: file: `{c}`\n") for c, _w, _l in cases])
+ 
+         def states(row):
+@@ -205640,7 +206016,7 @@ def t_basis_file_uses_head_tree():
+             it = _rbj_items(first)
+             for n, (c, want, label) in enumerate(cases, 1):
+                 check(f"S4 {label}({c})→ {want}", it.get(n, {}).get("state") == want and it.get(n, {}).get("kind") == "file", str(it.get(n)))
+-            check("S4 6 MB 的檔 → 原因 file_too_large", it.get(9, {}).get("why") == "file_too_large", str(it.get(9)))
++            check("S4 33 MB 的檔 → 原因 file_too_large", it.get(9, {}).get("why") == "file_too_large", str(it.get(9)))
+             tree = _nh_git(root, "rev-parse", ctx["head"] + "^{tree}").stdout.strip()
+             obj = root / ".git" / "objects" / tree[:2] / tree[2:]
+             check("★前置★ S4 head 的樹是鬆散物件", obj.is_file(), str(obj))
+@@ -205665,11 +206041,34 @@ def t_basis_file_uses_head_tree():
+             check("S4 head 提交物件不見(證據包核不了祖先):記帳照寫、file 條目判不了 git_failed", r.returncode == 0
+                   and all(it.get(n, {}).get("state") == "undetermined" and it.get(n, {}).get("why") == "git_failed" for n in range(1, len(cases) + 1)),
+                   str(it)[:400])
+-            got = m._review_basis_diff_lines(b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,2 @@\n+++ b/evil\n+y\n"
+-                                             b"@@ -9,0 +20 @@\n+z\n@@ -5 +7,0 @@\n-gone\n")
+-            check("S4 改動差異解析:內容行以 +++ 開頭不當檔頭(後面的 hunk 還算原檔)、純刪除的 hunk 不算新側行", got == {"x": {1, 2, 20}}, str(got))
++            got = m._review_basis_ranges(b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,2 @@\n+++ b/evil\n+y\n"
++                                         b"@@ -9,0 +20 @@\n+z\n@@ -5 +7,0 @@\n-gone\n")
++            check("S4 改動差異解析:內容行以 +++ 開頭不當檔頭(後面的 hunk 還算原檔)、純刪除的 hunk 不算新側行、存成區間",
++                  got == {"files": {"x": [(1, 2), (20, 20)]}, "quoted": False}, str(got))
++            big = m._review_basis_ranges(b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,200000 @@\n" + b"+x\n" * 200000)
++            check("S4 大差異不展開成行號集合:20 萬行新增只存一個區間", big == {"files": {"x": [(1, 200000)]}, "quoted": False}, str(big)[:200])
++            rng = [(5, 7), (20, 20)]
++            check("S4 區間查詢的邊界:4、8、19、21 沒改,5、7、20 改了",
++                  [m._review_basis_line_changed(rng, n) for n in (4, 5, 7, 8, 19, 20, 21)] == [False, True, True, False, False, True, False],
++                  str([m._review_basis_line_changed(rng, n) for n in (4, 5, 7, 8, 19, 20, 21)]))
++            q = m._review_basis_ranges(b'diff --git "a/q\\"x" "b/q\\"x"\n--- "a/q\\"x"\n+++ "b/q\\"x"\n@@ -1 +1 @@\n-a\n+b\n'
++                                       b"diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n")
++            check("S4 被 git 加引號的路徑記 quoted、純刪除的檔(/dev/null)不算", q == {"files": {}, "quoted": True}, str(q))
++            d = m._review_basis_ranges(b"diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n")
++            check("S4 只有純刪除的檔:不記 quoted", d == {"files": {}, "quoted": False}, str(d))
+             one = _rbj_report([("minor", "依據: file: `src/old.py:3`\n")])
+-            real_max, real_git = m._REVIEW_BASIS_DIFF_MAX, m._nodehome_git
++            blob = _nh_git(root, "rev-parse", ctx["head"] + ":" + _RBJ_OLD).stdout.strip()
++            bobj = root / ".git" / "objects" / blob[:2] / blob[2:]
++            check("★前置★ S4 src/old.py 的 blob 是鬆散物件", bobj.is_file(), str(bobj))
++            _sh.move(str(bobj), str(stash / "blob"))
++            try:
++                r, _p = _rbj_rec(ctx, lid, one, "minor", ev=ev, auditor="blob缺-sonnet")
++            finally:
++                _sh.move(str(stash / "blob"), str(bobj))
++            it = _rbj_items(_rbj_last(ctx, lid))
++            check("S4 ls-tree 成功、blob 讀不出(物件缺):判不了 git_failed(不當成沒依據)", r.returncode == 0
++                  and it.get(1, {}).get("state") == "undetermined" and it.get(1, {}).get("why") == "git_failed", str(it) + r.stderr[-200:])
++            real_max, real_git = m._REVIEW_BASIS_DIFF_MAX, m._lens_git
+             m._REVIEW_BASIS_DIFF_MAX = 10
+             try:
+                 rc, _o, err = _rbj_inproc(m, ctx, lid, one, "minor", ev=ev, auditor="差異大-sonnet")
+@@ -205678,11 +206077,11 @@ def t_basis_file_uses_head_tree():
+             it = _rbj_items(_rbj_last(ctx, lid))
+             check("S4 改動差異超過上限(上限暫設 10 位元組):沒改的既有行判不了 diff_too_large", rc == 0
+                   and it.get(1, {}).get("state") == "undetermined" and it.get(1, {}).get("why") == "diff_too_large", str(it) + err[-200:])
+-            m._nodehome_git = lambda r, *a, **k: None if "diff" in a else real_git(r, *a, **k)
++            m._lens_git = lambda r, *a, **k: None if "diff" in a else real_git(r, *a, **k)
+             try:
+                 rc, _o, err = _rbj_inproc(m, ctx, lid, one, "minor", ev=ev, auditor="差異壞-sonnet")
+             finally:
+-                m._nodehome_git = real_git
++                m._lens_git = real_git
+             it = _rbj_items(_rbj_last(ctx, lid))
+             check("S4 只有取改動差異的 git 失敗:沒改的既有行判不了 git_failed(不當成沒改動)", rc == 0
+                   and it.get(1, {}).get("state") == "undetermined" and it.get(1, {}).get("why") == "git_failed", str(it) + err[-200:])
+@@ -205696,6 +206095,78 @@ def t_basis_file_uses_head_tree():
+         _sh.rmtree(stash, ignore_errors=True)
+ 
+ 
++def t_basis_file_path_space_and_quoted():
++    """[記帳依據判讀 S4 補] file: 指到路徑含空白的檔:git 在 `+++ b/路徑` 後補一個 TAB,改動行仍要認得 → 沒依據、沒改的行有;
++    改動差異裡有被 git 加引號的檔名(含 `"`)時,要查的路徑不在改動表裡 → 判不了 path_quoted(不判「沒改到」);在表裡的照判。
++    含空白那個專案另設 diff.noprefix=true:取差異沒釘 a/ b/ 前綴就會整批對不上。
++    應抓到的錯:檔頭的 TAB 留在路徑裡(改動行判成有)、加引號的檔被當成不存在而判有、自己另寫一套差異解析、取差異沒照 _ns_diff 釘前綴。"""
++    import shutil as _sh
++    m = _lng_module()
++    sp_rel = "src/foo bar.py"
++    ctx = _rbj_repo(base_files={sp_rel: "a = 1\nb = 2\nc = 3\n"}, head_files={sp_rel: "a = 1\nb = 22\nc = 3\n"})
++    q_ctx = _rbj_repo(base_files={'src/q"x.py': "a = 1\n"}, head_files={'src/q"x.py': "a = 2\n"})
++    try:
++        _nh_git(ctx["root"], "config", "diff.noprefix", "true")   # 本機設定拿掉 a/ b/ 前綴:取差異要釘前綴(_ns_diff),不然路徑全部對不上
++        lid = "code-rb-s4sp"
++        _rbj_dispatch(ctx, lid, "r1")
++        ev, _doc = _rbj_pack(m, ctx, f"governance/review-reports/{lid}/r1-evidence.json")
++        text = _rbj_report([("minor", f"依據: file: `{sp_rel}:2`\n"), ("minor", f"依據: file: `{sp_rel}:3`\n")])
++        with _rbj_since(_RBJ_ON):
++            r, _p = _rbj_rec(ctx, lid, text, "minor", ev=ev)
++        it = _rbj_items(_rbj_last(ctx, lid))
++        check("S4 路徑含空白的檔的改動行 → 沒依據", r.returncode == 0 and it.get(1, {}).get("state") == "none", str(it.get(1)) + r.stderr[-300:])
++        check("S4 路徑含空白的檔沒改的行 → 有", it.get(2, {}).get("state") == "has", str(it.get(2)))
++        lid = "code-rb-s4q"
++        _rbj_dispatch(q_ctx, lid, "r1")
++        ev, _doc = _rbj_pack(m, q_ctx, f"governance/review-reports/{lid}/r1-evidence.json")
++        check("★前置★ S4 git 真的把這個檔名加了引號", '"' in _nh_git(q_ctx["root"], "-c", "core.quotePath=false", "diff", "--stat",
++                                                                    q_ctx["base"], q_ctx["head"]).stdout)
++        text = _rbj_report([("minor", f"依據: file: `{_RBJ_OLD}:3`\n"), ("minor", f"依據: file: `{_RBJ_PAY}:2`\n"), ("minor", f"依據: file: `{_RBJ_PAY}:1`\n")])
++        with _rbj_since(_RBJ_ON):
++            r, _p = _rbj_rec(q_ctx, lid, text, "minor", ev=ev)
++        it = _rbj_items(_rbj_last(q_ctx, lid))
++        check("S4 差異裡有加引號的檔名、要查的檔不在改動表 → 判不了 path_quoted", r.returncode == 0
++              and it.get(1, {}).get("state") == "undetermined" and it.get(1, {}).get("why") == "path_quoted", str(it.get(1)) + r.stderr[-300:])
++        check("S4 差異裡有加引號的檔名、要查的檔在改動表:改動行沒依據、沒改的行有",
++              it.get(2, {}).get("state") == "none" and it.get(3, {}).get("state") == "has", str([it.get(2), it.get(3)]))
++        check("S4 path_quoted 印在依據沒判那行", any("path_quoted" in ln for ln in _rbj_lines(r.stderr, "依據沒判")), r.stderr[-400:])
++    finally:
++        _sh.rmtree(ctx["root"], ignore_errors=True)
++        _sh.rmtree(q_ctx["root"], ignore_errors=True)
++
++
++def t_basis_repro_scale_and_budget():
++    """[記帳依據判讀 丁] repro: 找緊接圍欄要用圍欄開頭行的索引(不是每條都掃全部圍欄):六萬條各帶 repro 與圍欄的報告,
++    20 秒預算內全部判有;純 CPU 的 repro 判讀也受預算管:預算已經用完時,頭幾條之後的 repro 記判不了 budget。
++    應抓到的錯:逐條線性掃全部圍欄(二次方:修補前實測三萬條 7 秒、六萬條 28 秒 → 超過 20 秒、有條目記 budget)、repro 判讀不看預算。"""
++    import time as _t
++    m = _lng_module()
++    root = Path(tempfile.mkdtemp(prefix="gctl-rb-scale-"))
++    real = m._REVIEW_BASIS_BUDGET_SECS
++    try:
++        n = 60000
++        text = _rbj_report([("minor", f"依據: repro: python3 t{i}.py\n```\nboom {i}\n```\n") for i in range(n)])
++        m._REVIEW_BASIS_BUDGET_SECS = 20
++        t0 = _t.monotonic()
++        res = m._review_basis_judge(root, text, None, "code-rb-scale", "r1", "規模-sonnet", "")
++        secs = _t.monotonic() - t0
++        states = {}
++        for x in res["items"]:
++            states[x["state"]] = states.get(x["state"], 0) + 1
++        check("丁 六萬條 repro:20 秒內全部判有、沒有條目因預算用完記 budget", states == {"has": n} and secs < 20, f"{states} {secs:.1f}s")
++        m._REVIEW_BASIS_BUDGET_SECS = -1
++        res = m._review_basis_judge(root, _rbj_report([("minor", "依據: repro: x\n```\nboom\n```\n")] * 1000), None,
++                                    "code-rb-scale", "r1", "規模-sonnet", "")
++        bud = [x for x in res["items"] if x["state"] == "undetermined" and x["why"] == "budget"]
++        has = [x for x in res["items"] if x["state"] == "has"]
++        check("丁 預算已用完:repro 判讀照樣看預算(大部分記 budget、種類照記 repro,只有頭幾條判完)", len(bud) + len(has) == 1000
++              and len(has) < 100 and bud and all(x["kind"] == "repro" for x in bud), f"has={len(has)} budget={len(bud)}")
++    finally:
++        m._REVIEW_BASIS_BUDGET_SECS = real
++        import shutil as _sh
++        _sh.rmtree(root, ignore_errors=True)
++
++
+ def t_basis_repro_needs_output():
+     """[記帳依據判讀 S5] repro: 要在同一條區塊內、只隔空白行緊接一個圍欄內至少一行非空白的輸出才算有:
+     沒附輸出(下一條區塊裡有圍欄也不算)、中間隔一段文字、圍欄是空的都沒依據;空一行接非空圍欄有;最後一條沒收尾的圍欄算到檔尾。
+@@ -205774,11 +206245,26 @@ def t_basis_no_evidence_not_blocking():
+         cases.append(("sources 的 omitted 是 true(布林不算整數)", _rbj_pack(m, ctx, f"{rel}/omb.json", items, head=h2,
+                                                     mutate=lambda d: d["sources"][0].update(omitted=True))[0], "bad_shape"))
+         cases.append(("base 是不存在的提交(git 核不了祖先)", _rbj_pack(m, ctx, f"{rel}/ghost.json", items, base="0123456789" * 4, head=h2)[0], "git_failed"))
++        cases.append(("items 的元素不是物件", _rbj_pack(m, ctx, f"{rel}/item-str.json", items, head=h2,
++                                                 mutate=lambda d: d["items"].append("x"))[0], "bad_shape"))
++        cases.append(("items 的元素缺 id", _rbj_pack(m, ctx, f"{rel}/item-noid.json", items, head=h2,
++                                              mutate=lambda d: d["items"][0].pop("id"))[0], "bad_shape"))
++        cases.append(("base 只有 39 碼(git 會當縮寫認得)", _rbj_pack(m, ctx, f"{rel}/base39.json", items, head=h2,
++                                                         mutate=lambda d: d.update(base=d["base"][:39]))[0], "range_mismatch"))
++        cases.append(("base 是大寫十六進位(git 認得同一個提交)", _rbj_pack(m, ctx, f"{rel}/baseup.json", items, head=h2,
++                                                            mutate=lambda d: d.update(base=d["base"].upper()))[0], "range_mismatch"))
++        cases.append(("巢狀 45 萬層的 JSON(遞迴爆掉也算壞 JSON;3.14 撐得過十萬層)", _evp_write_pack(root, b"[" * 450000 + b"]" * 450000, f"{rel}/deep.json"),
++                      "bad_json"))
+         with _rbj_since(_RBJ_ON):
+             r, _p = _rbj_rec(ctx, lid, text, "minor", ev=good, auditor="對照-sonnet")
+             it = _rbj_items(_rbj_last(ctx, lid))
+             check("★前置★ S6 合格證據包 → E、rule、file、repro 都有", r.returncode == 0 and all(it.get(n, {}).get("state") == "has" for n in (1, 2, 3, 4)),
+                   r.stderr[-300:] + str(it))
++            gpath, _s, gs = good.rpartition("#")
++            r, _p = _rbj_rec(ctx, lid, text, "minor", ev=f"{gpath}#{gs.upper()}", auditor="大寫-sonnet")
++            it = _rbj_items(_rbj_last(ctx, lid))
++            check("S6 sha256 後綴寫成大寫也認得 → E、rule、file 都有", r.returncode == 0 and all(it.get(n, {}).get("state") == "has" for n in (1, 2, 3)),
++                  r.stderr[-300:] + str(it))
+             for i, (label, val, code) in enumerate(cases):
+                 n0 = _mr_ledger_n(root)
+                 r, _p = _rbj_rec(ctx, lid, text, "minor", ev=val, auditor=f"席{i}-sonnet")
+@@ -205881,18 +206367,19 @@ def t_basis_recorded_gates_unchanged():
+ 
+ 
+ def t_basis_items_cap():
+-    """[記帳依據判讀 S8] 250 條非 clean 加 3 條 clean、第 230 條是沒依據的 major(原因句 300 字):basis_items 只記 200 筆、
+-    basis_total 250、每筆 why 不超過 200 字、第 230 條在記下的 200 筆裡、留下的照序號排、處理提示列到第 230 條。
+-    預期值:計劃〈預期值表〉S8。應抓到的錯:照序號截前 200 筆(漏掉 230)、why 沒截、basis_total 算進 clean、提示只看記下的那批。"""
++    """[記帳依據判讀 S8] 250 條非 clean 加 3 條 clean、第 230 條是沒依據的 major(原因句 300 字)、其餘 249 條都是沒依據的 minor
++    (跟第 230 條搶 200 個名額):basis_items 只記 200 筆、basis_total 250、每筆 why 不超過 200 字、第 230 條在記下的 200 筆裡、
++    留下的照序號排、處理提示列到第 230 條。單元那段另驗 major(不只 blocker)先於沒依據的 minor、判不了的 minor 先於有依據的。
++    預期值:計劃〈預期值表〉S8。應抓到的錯:照序號截前 200 筆(漏掉 230)、只有 blocker 優先(major 跟 minor 同一層)、why 沒截、
++    basis_total 算進 clean、提示只看記下的那批。"""
+     import shutil as _sh
+     m = _lng_module()
+     ctx = _rbj_repo()
+     try:
+         lid = "code-rb-s8"
+         _rbj_dispatch(ctx, lid, "r1")
+-        ev, doc = _rbj_pack(m, ctx, f"governance/review-reports/{lid}/r1-evidence.json",
+-                           [{"source": "pitfalls", "rule": "資源", "file": _RBJ_PAY, "line": 2}])
+-        eid = doc["items"][0]["id"]
++        ev, _doc = _rbj_pack(m, ctx, f"governance/review-reports/{lid}/r1-evidence.json",
++                            [{"source": "pitfalls", "rule": "資源", "file": _RBJ_PAY, "line": 2}])
+         clean_at = {10, 100, 240}
+         fs = []
+         for n in range(1, 254):
+@@ -205901,7 +206388,7 @@ def t_basis_items_cap():
+             elif n == 230:
+                 fs.append(("major", "依據: rule:" + "x" * 300 + "\n"))
+             else:
+-                fs.append(("minor", f"依據: {eid}\n"))
++                fs.append(("minor", "只有描述,沒寫依據\n"))   # 249 條沒依據的 minor 跟第 230 條的沒依據 major 搶 200 個名額:major 要先留
+         with _rbj_since(_RBJ_ON):
+             r, _p = _rbj_rec(ctx, lid, _rbj_report(fs), "major", ev=ev)
+         check("★前置★ S8 記帳 rc0", r.returncode == 0, r.stderr[-400:])
+@@ -205915,7 +206402,7 @@ def t_basis_items_cap():
+         check("S8 第 230 條的 why 截到 200 字", len(_rbj_items(row).get(230, {}).get("why") or "") == 200,
+               str(len(_rbj_items(row).get(230, {}).get("why") or "")))
+         want = sorted([n for n in range(1, 254) if n not in clean_at and n != 230][:199] + [230])
+-        check("S8 其餘留序號小的有依據條目、照序號排", ns == want, str(ns[:5]) + str(ns[-5:]))
++        check("S8 其餘留序號小的沒依據 minor、照序號排", ns == want, str(ns[:5]) + str(ns[-5:]))
+         hint = [ln for ln in _rbj_lines(r.stderr, "先機械重現")]
+         check("S8 處理提示列到第 230 條(一行)", len(hint) == 1 and "230" in hint[0], r.stderr[-500:])
+         real = m._REVIEW_BASIS_ITEMS_MAX
+@@ -205923,9 +206410,15 @@ def t_basis_items_cap():
+         try:
+             got = [x["n"] for x in m._review_basis_capped([{"n": 1, "sev": "minor", "state": "none"}, {"n": 2, "sev": "minor", "state": "undetermined"},
+                                                           {"n": 3, "sev": "blocker", "state": "undetermined"}, {"n": 4, "sev": "minor", "state": "has"}])]
++            got_ma = [x["n"] for x in m._review_basis_capped([{"n": 1, "sev": "minor", "state": "none"}, {"n": 2, "sev": "minor", "state": "none"},
++                                                             {"n": 3, "sev": "major", "state": "none"}, {"n": 4, "sev": "minor", "state": "has"}])]
++            got_un = [x["n"] for x in m._review_basis_capped([{"n": 1, "sev": "minor", "state": "has"}, {"n": 2, "sev": "minor", "state": "has"},
++                                                             {"n": 3, "sev": "minor", "state": "undetermined"}])]
+         finally:
+             m._REVIEW_BASIS_ITEMS_MAX = real
+         check("S8 上限分層:major 以上的沒依據或判不了先留,再留其餘 minor 裡序號小的(上限暫設 2)", got == [1, 3], str(got))
++        check("S8 上限分層:沒依據的 major(不只 blocker)先於沒依據的 minor(上限暫設 2)", got_ma == [1, 3], str(got_ma))
++        check("S8 上限分層:判不了的 minor 先於有依據的(上限暫設 2)", got_un == [1, 3], str(got_un))
+     finally:
+         _sh.rmtree(ctx["root"], ignore_errors=True)
+ 
+@@ -205969,6 +206462,11 @@ def t_basis_hints_printed():
+             mi = _rbj_lines(r.stderr, "沒依據的 minor")
+             check("S9 同迴圈上一輪有 major 席、這一輪只有 minor 席:照這一輪算,印可附理由放行那種", r.returncode == 0 and len(mi) == 1
+                   and _RBJ_HINT_A in mi[0] and _RBJ_HINT_B not in mi[0], r.stderr[-600:])
++            r, _p = _rbj_rec(ctx, "code-rb-s9f", _rbj_report([("minor", "依據: repro: x\n\n```\nboom\n```\n"), ("blocker", "只有描述\n")]), "blocker",
++                            auditor="資安-sonnet")
++            ma = _rbj_lines(r.stderr, "沒依據的 major")
++            check("S9 blocker 等級沒依據的發現也印重現提示、列第 2 條", r.returncode == 0 and len(ma) == 1 and _RBJ_HINT_MAJOR in ma[0]
++                  and "第 2 條" in ma[0], r.stderr[-600:])
+         r_off, _p = _rbj_rec(ctx, "code-rb-s9e", both, "major")
+         check("S9 回傳碼跟不印時(生效前)相同", r_off.returncode == 0 and not _rbj_lines(r_off.stderr, "沒依據"), r_off.stderr[-300:])
+     finally:
+@@ -205977,7 +206475,7 @@ def t_basis_hints_printed():
+ 
+ def t_false_positive_logged():
+     """[記帳依據判讀 S10] 席報告的 `誤報: E…[, E…] 理由:…` 逐個編號記進 false_positives(id、source 取證據包那筆、why 前 200 字、seat=--auditor):
+-    兩行三個編號(含 -2 尾碼)記三筆;引句行與圍欄內不算;同份報告重複的編號只記一次;`1. **誤報:** E…` 認得;
++    兩行三個編號(含 -2 尾碼)記三筆;引句行(`引句:`、全形冒號的 `引句：` 都是)與圍欄內不算;同份報告重複的編號只記一次;`1. **誤報:** E…` 認得;
+     600 個不同編號只記 500 筆、false_positives_total 600。預期值:計劃〈預期值表〉S10。
+     應抓到的錯:圍欄或引句也算、重複記兩次、why 沒截、source 沒取或取錯筆、筆數沒上限、total 算成記下的筆數。"""
+     import shutil as _sh
+@@ -206002,6 +206500,7 @@ def t_false_positive_logged():
+                                 "誤報: E1a2b3c4d5e6f 理由:跟 E555555555555 同一類(理由裡的編號不算)\n"
+                                 f"誤報: E111111111111, E222222222222-2 理由:{long_why}\n"
+                                 "引句:誤報: E333333333333 理由:引句不算\n"
++                                "引句：誤報: E666666666666 理由:全形冒號的引句也不算\n"
+                                 "```\n誤報: E444444444444 理由:圍欄不算\n```\n"
+                                 "誤報: E111111111111 理由:重複的不記\n"))
+         with _rbj_since(_RBJ_ON):
+@@ -206038,7 +206537,8 @@ def t_false_positive_logged():
+ 
+ def t_secret_hits_without_disposition_listed():
+     """[記帳依據判讀 S11] 載體記帳時,證據包裡沒放行的密鑰命中,編號沒在這個迴圈任何一份已記帳報告(含前幾輪)的誤報行或發現的依據行出現,
+-    就印成清單並留一筆 canary warned 事件;已放行(waived)的不列;secret-scan 狀態 not_checked 印「密鑰去向沒核完」;
++    就印成清單並留一筆 canary warned 事件;已放行(waived)的不列;secret-scan 狀態 not_checked、omitted 大於 0、沒有 secret-scan 那列
++    三種沒核完各印「密鑰去向沒核完」並各留一筆事件(每筆都有去向也留);
+     某席報告的 sha256 跟帳上對不上時那份跳過並印一行(它的誤報改列進清單);30 筆沒去向時事件只列 20 個編號。
+     預期值:計劃〈預期值表〉S11。應抓到的錯:只看本輪、只看誤報行或只看依據行、已放行的也列、沒核完當成都有去向、改過的報告照讀、事件編號沒上限。"""
+     import shutil as _sh
+@@ -206079,16 +206579,21 @@ def t_secret_hits_without_disposition_listed():
+ 
+             lid = "code-rb-s11b"
+             ev, byf = setup(lid, rows=[{"source": s, "state": ("not_checked" if s == "secret-scan" else "checked"), "detail": ""} for s, _x in _RBJ_ROWS])
++            e0 = len(_rbj_events(ctx, "review-basis-secret-unresolved"))
+             r, _p = _rbj_rec(ctx, lid, _rbj_report([("minor", "".join(f"依據: {x}\n" for x in byf.values()))], head=_MR_Q), "minor", ev=ev, rnd="r2",
+                             auditor="載體-sonnet", carrier="c1")
+             check("S11 secret-scan 狀態 not_checked:印「密鑰去向沒核完」、不印都有去向", r.returncode == 0 and _rbj_lines(r.stderr, "密鑰去向沒核完")
+                   and not _rbj_lines(r.stderr, "都有去向"), r.stderr[-500:])
++            check("S11 not_checked(每筆都有去向):仍留一筆 canary warned 事件、n=0", len(_rbj_events(ctx, "review-basis-secret-unresolved")) == e0 + 1
++                  and "n=0" in _rbj_events(ctx, "review-basis-secret-unresolved")[-1]["note"], str(_rbj_events(ctx, "review-basis-secret-unresolved")[-1:])[:300])
+ 
+             lid = "code-rb-s11e"
+             ev, byf = setup(lid, rows=[{"source": s, "state": "checked", "detail": "", "omitted": (2 if s == "secret-scan" else 0)} for s, _x in _RBJ_ROWS])
++            e0 = len(_rbj_events(ctx, "review-basis-secret-unresolved"))
+             r, _p = _rbj_rec(ctx, lid, _rbj_report([("minor", "".join(f"依據: {x}\n" for x in byf.values()))], head=_MR_Q), "minor", ev=ev, rnd="r2",
+                             auditor="載體-sonnet", carrier="c1")
+             check("S11 secret-scan 有 omitted 筆沒寫進來:印「密鑰去向沒核完」", r.returncode == 0 and _rbj_lines(r.stderr, "密鑰去向沒核完"), r.stderr[-400:])
++            check("S11 omitted 大於 0(每筆都有去向):仍留一筆 canary warned 事件", len(_rbj_events(ctx, "review-basis-secret-unresolved")) == e0 + 1)
+ 
+             lid = "code-rb-s11f"
+             _rbj_dispatch(ctx, lid, "r2")
+@@ -206096,10 +206601,12 @@ def t_secret_hits_without_disposition_listed():
+                                 mutate=lambda d: d.update(sources=[x for x in d["sources"] if x["source"] != "secret-scan"]))
+             byf = {x["file"]: x["id"] for x in doc["items"]}
+             check("★前置★ S11 證據包真的沒有 secret-scan 那列", all(x["source"] != "secret-scan" for x in doc["sources"]), str(doc["sources"]))
++            e0 = len(_rbj_events(ctx, "review-basis-secret-unresolved"))
+             r, _p = _rbj_rec(ctx, lid, _rbj_report([("minor", "".join(f"依據: {x}\n" for x in byf.values()))], head=_MR_Q), "minor", ev=ev, rnd="r2",
+                             auditor="載體-sonnet", carrier="c1")
+             check("S11 證據包沒有 secret-scan 那列(當沒檢查):印「密鑰去向沒核完」", r.returncode == 0 and _rbj_lines(r.stderr, "密鑰去向沒核完")
+                   and not _rbj_lines(r.stderr, "都有去向"), r.stderr[-400:])
++            check("S11 沒有 secret-scan 那列(每筆都有去向):仍留一筆 canary warned 事件", len(_rbj_events(ctx, "review-basis-secret-unresolved")) == e0 + 1)
+ 
+             lid = "code-rb-s11g"
+             ev, byf = setup(lid)
+@@ -206134,10 +206641,52 @@ def t_secret_hits_without_disposition_listed():
+         _sh.rmtree(ctx["root"], ignore_errors=True)
+ 
+ 
++def t_basis_pack_strings_sanitized():
++    """[記帳依據判讀 乙] 證據包是外來檔:items[].id 帶 ESC 序列與換行時,印到終端的密鑰清單與寫進治理帳的 canary 事件都先過 _esc_clean
++    (沒有 ESC、換行不把一筆拆成兩行);false_positives[].source 帶 ESC 與 500 字時,寫進帳的 source 去掉控制字元、截到 200 字。
++    應抓到的錯:外來字串原樣印到終端或寫進事件、source 沒上限。"""
++    import shutil as _sh
++    m = _lng_module()
++    ctx = _rbj_repo()
++    bad_id = "E\x1b[31mPWN\x1b[0m\nfake"
++    good_id = "E0000000000cd"
++
++    long_id = "E" + "x" * 59
++
++    def poison(d):
++        d["items"][0]["id"] = bad_id
++        d["items"].append({"id": long_id, "source": "secret-scan", "rule": "aws", "file": "l.txt", "line": 1})
++        d["items"].append({"id": good_id, "source": "\x1b[2J" + "s" * 500, "rule": "r", "file": "z.txt", "line": 1})
++    try:
++        lid = "code-rb-esc"
++        _rbj_dispatch(ctx, lid, "r1")
++        ev, doc = _rbj_pack(m, ctx, f"governance/review-reports/{lid}/r1-evidence.json",
++                            [{"source": "secret-scan", "rule": "aws", "file": "k.txt", "line": 1, "fingerprint": "k"}], mutate=poison)
++        check("★前置★ 乙 證據包真的帶 ESC 與換行的 id", any(x["id"] == bad_id for x in doc["items"]), str(doc["items"])[:200])
++        car = _rbj_report([("minor", "依據: repro: x\n\n```\nboom\n```\n")], head=_MR_Q + f"誤報: {good_id} 理由:x\n")
++        with _rbj_since(_RBJ_ON):
++            r, _p = _rbj_rec(ctx, lid, car, "minor", ev=ev, auditor="載體-sonnet", carrier="c1")
++        check("★前置★ 乙 載體記帳 rc0", r.returncode == 0, r.stderr[-400:])
++        lst = _rbj_lines(r.stderr, "密鑰命中沒有去向")
++        check("乙 密鑰清單印到終端前消毒:stderr 沒有 ESC、換行沒把那筆拆成兩行", "\x1b" not in r.stderr and len(lst) == 1 and "fake" in lst[0],
++              repr(r.stderr[-400:]))
++        check("乙 證據包的超長編號印出時截到 40 字", len(lst) == 1 and ("E" + "x" * 39 + "…") in lst[0] and "x" * 40 not in lst[0], repr(lst)[:300])
++        evs = _rbj_events(ctx, "review-basis-secret-unresolved")
++        check("乙 canary 事件的編號消毒:沒有 ESC、沒有換行", len(evs) == 1 and "\x1b" not in evs[0]["note"] and "\n" not in evs[0]["note"],
++              repr(evs)[:300])
++        fp = _rbj_last(ctx, lid).get("false_positives") or []
++        src = fp[0].get("source") if fp else None
++        check("乙 false_positives 的 source 去掉控制字元、最多 200 字", isinstance(src, str) and "\x1b" not in src and 0 < len(src) <= 200,
++              repr(src)[:300])
++    finally:
++        _sh.rmtree(ctx["root"], ignore_errors=True)
++
++
+ def t_gov_stats_false_positive_dedupe():
+     """[記帳依據判讀 S12] gov --stats 的誤報段:同一席同一份報告記了兩筆帳(留痕一筆、當載體一筆)都帶同一筆誤報只算一次,依 source 分;
+-    別席報同一筆另算;帳上 false_positives 或 basis_items 有一個元素是字串時,那列跳過、gov 照常印完。
+-    預期值:計劃〈預期值表〉S12。應抓到的錯:不去重、去重鍵少了席名、壞元素讓 gov 當掉或把壞列算進去。"""
++    別席報同一筆另算;同一席同一份報告兩個不同編號算兩筆;帳上 false_positives 或 basis_items 有一個元素是字串時,那列跳過、gov 照常印完;
++    時間窗取 --since 與 90 天較短者(函式層直接驗:60 天前那筆在 --since 7 不算、--since 90 算)。
++    預期值:計劃〈預期值表〉S12。應抓到的錯:不去重、去重鍵少了席名或編號、壞元素讓 gov 當掉或把壞列算進去、不看 --since 只看 90 天。"""
+     import json as _j
+     import shutil as _sh
+     m = _lng_module()
+@@ -206193,6 +206742,29 @@ def t_gov_stats_false_positive_dedupe():
+         check("S12 --since 比 90 長:誤報段仍只看近 90 天(2020 年那筆不算)", "共 4 筆" in ln and "近 90 天" in ln, ln)
+         g = run(v, "gov", "--stats", "--since", "30")
+         check("S12 --since 比 90 短時段名照 --since", "近 30 天" in fp_line(g.stdout), fp_line(g.stdout))
++        with open(led, "a", encoding="utf-8") as f:
++            f.write(_j.dumps(dict(base_row, token="CANARY-twoid001", auditor="雙號-sonnet", report_sha256="e" * 64,
++                                  false_positives=[dict(fp0, seat="雙號-sonnet"), dict(fp0, id="E0000000000ab", seat="雙號-sonnet")]),
++                             ensure_ascii=False) + "\n")
++        g = run(v, "gov", "--stats", "--since", "90")
++        check("S12 同一席同一份報告兩個不同編號的誤報算 2 筆(去重鍵含編號)→ 共 6 筆", "共 6 筆" in fp_line(g.stdout), fp_line(g.stdout))
++        import contextlib as _cl
++        import datetime as _dt
++        import io as _io
++        old = (_dt.datetime.now().astimezone() - _dt.timedelta(days=60)).isoformat()
++        win = [dict(base_row, gate="canary", ts=old, auditor="六十天-sonnet", false_positives=[dict(fp0, seat="六十天-sonnet")])]   # gate 是 gov 讀帳時補的
++
++        def fp_text(since):
++            buf = _io.StringIO()
++            with _cl.redirect_stdout(buf):
++                m._render_gov_false_positives(win, since, (_dt.date.today() - _dt.timedelta(days=since)).isoformat())
++            return buf.getvalue()
++        check("S12 --since 7:60 天前那筆不算進誤報段(數字跟標籤一致)", "AI 判誤報" not in fp_text(7), fp_text(7))
++        check("S12 --since 90:60 天前那筆算進去、標近 90 天", "共 1 筆" in fp_text(90) and "近 90 天" in fp_text(90), fp_text(90))
++        buf = _io.StringIO()
++        with _cl.redirect_stdout(buf):
++            m._render_gov_false_positives(win, 90, (_dt.date.today() - _dt.timedelta(days=90)).isoformat(), "/帳 本/canary log.jsonl")
++        check("S12 抽查指令的帳本路徑含空白時加 shell 引號(照貼得上)", "'/帳 本/canary log.jsonl'" in buf.getvalue(), buf.getvalue()[-300:])
+     finally:
+         _sh.rmtree(ctx["root"], ignore_errors=True)
+ 
+@@ -206298,9 +206870,23 @@ def t_basis_budget_and_cache():
+     import time as _t
+     m = _lng_module()
+     ctx = _rbj_repo()
+-    real_git, real_budget = m._lens_git, m._REVIEW_BASIS_BUDGET_SECS
++    real_git, real_budget, real_sizes = m._lens_git, m._REVIEW_BASIS_BUDGET_SECS, m._nodehome_cat_sizes
+     try:
+         check("S14 判讀預算常數是 60 秒", m._REVIEW_BASIS_BUDGET_SECS == 60, str(m._REVIEW_BASIS_BUDGET_SECS))
++        bctx = m._ReviewBasisCtx(ctx["root"], 0.3)
++        try:
++            got = bctx.run(lambda r, *a, timeout=None: _t.sleep(0.5))   # git 包裝跑到預算過了才失敗(回 None)
++        except m._ReviewBasisBudget:
++            got = "budget"
++        check("S14 git 失敗時剛好預算用完:算預算(budget),不算 git 失敗", got == "budget", repr(got))
++        seen_to = []
++        m._lens_git = lambda *a, **k: (seen_to.append(k.get("timeout")) if "diff" in a else None) or real_git(*a, **k)
++        try:
++            m._review_basis_changed(m._ReviewBasisCtx(ctx["root"], 2), ctx["base"], ctx["head"])
++        finally:
++            m._lens_git = real_git
++        check("S14 取改動差異的單次逾時也夾進剩餘預算(預算 2 秒 → 逾時不到 2 秒)", len(seen_to) == 1 and seen_to[0] is not None and seen_to[0] <= 2,
++              str(seen_to))
+         lid = "code-rb-s14"
+         _rbj_dispatch(ctx, lid, "r1")
+         ev, _doc = _rbj_pack(m, ctx, f"governance/review-reports/{lid}/r1-evidence.json")
+@@ -206330,6 +206916,8 @@ def t_basis_budget_and_cache():
+         check("S14 預算用完不是逐條都跑 git(ls-tree 次數遠少於 3000)", 0 < sum(1 for a in calls if "ls-tree" in a) < 100, str(len(calls)))
+         check("S14 印依據沒判(budget)那行", any("budget" in ln for ln in _rbj_lines(err, "依據沒判")), err[-400:])
+         m._lens_git = lambda *a, **k: calls.append(a[1:]) or real_git(*a, **k)
++        sizes = []
++        m._nodehome_cat_sizes = lambda r, specs, **k: sizes.append(tuple(specs)) or real_sizes(r, specs, **k)   # 問大小走批次 cat-file,不經 _lens_git
+         m._REVIEW_BASIS_BUDGET_SECS = real_budget
+         calls.clear()
+         with _rbj_since(_RBJ_ON):
+@@ -206337,11 +206925,11 @@ def t_basis_budget_and_cache():
+         row = _rbj_last(ctx, lid)
+         check("S14 1000 條指同一支檔:git ls-tree 只跑一次", rc == 0 and sum(1 for a in calls if "ls-tree" in a) == 1,
+               str([a for a in calls if "ls-tree" in a])[:300])
+-        check("S14 同一支檔:cat-file 也只各跑一次、改動差異只取一次", sum(1 for a in calls if "-s" in a and "cat-file" in a) == 1
+-              and sum(1 for a in calls if "diff" in a) == 1, str(calls)[:400])
++        check("S14 同一支檔:問大小、讀內容各只跑一次、改動差異只取一次", len(sizes) == 1
++              and sum(1 for a in calls if "blob" in a and "cat-file" in a) == 1 and sum(1 for a in calls if "diff" in a) == 1, str(sizes) + str(calls)[:400])
+         check("S14 1000 條都判有", all(x.get("state") == "has" for x in row.get("basis_items") or []) and row.get("basis_total") == 1000, err[-300:])
+     finally:
+-        m._lens_git, m._REVIEW_BASIS_BUDGET_SECS = real_git, real_budget
++        m._lens_git, m._REVIEW_BASIS_BUDGET_SECS, m._nodehome_cat_sizes = real_git, real_budget, real_sizes
+         _sh.rmtree(ctx["root"], ignore_errors=True)
+ 
+ 
