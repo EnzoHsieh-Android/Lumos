@@ -22223,6 +22223,106 @@ def t_gradle_module_of():
     print("  ✓ t_gradle_module_of")
 
 
+def t_android_layout_corpus():
+    """[Android多模組版型語料與基線 S1] 公開專案實際出現的路徑長相丟給現有每支判斷,「現在答錯的格子」要正好等於已知答錯清單。
+    預期答案照官方文件的原始碼集與任務命名寫(來源在計劃〈依據來源〉),不是照現況抄。修掉一格就把它從 known 移走;
+    移走之後再答錯、或多答錯一格,這支會紅並點名那一格。格子 = (哪張表, 哪支判斷, 輸入)。"""
+    m = _load_lumos_inproc()
+    main, unit, device = "正式碼", "本機測試", "裝置測試"
+    paths = [
+        ("app/src/main/kotlin/com/x/A.kt", main), ("app/src/demo/kotlin/com/x/D.kt", main),
+        ("app/src/debug/kotlin/com/x/Dbg.kt", main), ("app/src/demoDebug/kotlin/com/x/DD.kt", main),
+        ("shared/src/commonMain/kotlin/com/x/C.kt", main), ("shared/src/androidMain/kotlin/com/x/C.kt", main),
+        ("feature/search/impl/src/main/kotlin/com/x/S.kt", main),            # 巢狀三層
+        ("payments/legacy-pay-impl/src/main/kotlin/com/x/L.kt", main),       # 模組名另外指定、不等於資料夾
+        ("android/app/src/main/java/com/x/A.kt", main),                      # Gradle 根在子資料夾
+        ("app/src/test/kotlin/com/x/ATest.kt", unit), ("core/money/src/test/kotlin/com/x/MTest.kt", unit),
+        ("feature/search/impl/src/test/kotlin/com/x/STest.kt", unit),
+        ("app/src/testDemo/kotlin/com/x/DTest.kt", unit), ("app/src/testDebug/kotlin/com/x/DbgTest.kt", unit),
+        ("app/src/testDemoDebug/kotlin/com/x/T.kt", unit),
+        ("shared/src/commonTest/kotlin/com/x/CTest.kt", unit), ("shared/src/jvmTest/kotlin/com/x/JTest.kt", unit),
+        ("shared/src/androidUnitTest/kotlin/com/x/UTest.kt", unit), ("shared/src/androidHostTest/kotlin/com/x/HTest.kt", unit),
+        ("app/src/screenshotTest/kotlin/com/x/Shot.kt", unit), ("core/money/src/testFixtures/kotlin/com/x/Fx.kt", unit),
+        ("app/src/sharedTest/kotlin/com/x/Sh.kt", unit),                     # 社群慣例,不是官方原始碼集名
+        ("app/src/androidTest/kotlin/com/x/UiTest.kt", device), ("app/src/androidTestDemo/kotlin/com/x/UiTest.kt", device),
+        ("app/src/androidTestDebug/kotlin/com/x/UiTest.kt", device),
+        ("shared/src/androidInstrumentedTest/kotlin/com/x/ITest.kt", device),
+        ("shared/src/androidDeviceTest/kotlin/com/x/DTest.kt", device),
+    ]
+    lay = m._nodehome_layout([r for r, _ in paths])   # 兩支判斷另吃版面資訊:用語料自己的路徑算,不傳空的
+    judges = {
+        "風險掃描": lambda r: bool(m._PITFALL_DIFF_TEST_PAT.search(r)),
+        "實機驗收預設排除": lambda r: bool(m._e2e_default_excluded(r)),
+        "測試地圖": lambda r: bool(m._testmap_is_test(r)),
+        "每支檔有家": lambda r: bool(m._nodehome_is_test(r, lay)),
+        "選擇點": lambda r: bool(m._choice_is_test(r, lay)),
+        "測試防竄改": lambda r: m._tg_kind(r) == "test",
+        "回頭重讀": lambda r: bool(m._rg_is_test_path(r)),
+    }
+    wrong, total = set(), 0
+
+    def cell(table, judge, key, got, want):
+        nonlocal total
+        total += 1
+        if got != want:
+            wrong.add((table, judge, key))
+
+    for rel, kind in paths:
+        for jn, f in judges.items():
+            cell("是不是測試", jn, rel, f(rel), kind != main)
+    # 任務名:是不是在本機跑的測試任務(跨平台的 jvmTest、新外掛的 testAndroidHostTest 也是;connected 開頭的要裝置)
+    for task, want in (("test", True), ("testDebugUnitTest", True), ("testDemoDebugUnitTest", True), ("jvmTest", True),
+                       ("testAndroidHostTest", True), ("connectedDebugAndroidTest", False)):
+        cell("任務名", "本機測試任務", task, m._gradle_unit_test_task(":m:" + task) is not None, want)
+    # 模組是不是 Android:自家外掛名(convention plugin)的模組實際是 Android,建置檔卻沒有 android 字樣以外的線索
+    for name, txt, want in (
+            ("直寫外掛加 android 區塊", 'plugins {\n alias(libs.plugins.android.application)\n}\nandroid {\n namespace = "x"\n}\n', True),
+            ("字面 com.android.library", "plugins {\n id 'com.android.library'\n}\n", True),
+            ("自家外掛別名", "plugins {\n alias(libs.plugins.nowinandroid.android.library)\n}\n", True),
+            ("自家外掛 id", 'plugins {\n id("lab.android.library")\n}\n', True),
+            ("自家外掛加 android 區塊", 'plugins {\n id("lab.android.library")\n}\nandroid {\n namespace = "x"\n}\n', True),
+            ("自家外掛的純 JVM 模組", 'plugins {\n id("lab.jvm.library")\n}\n', False)):
+        cell("模組是不是 Android", "建置檔字樣", name, bool(m._KT_BUILD_ANDROID.search(txt)), want)
+    # 筆記裡反引號寫的路徑認不認得:每一種開頭都該認得
+    noted = ["app/src/main/kotlin/A.kt", "core/money/src/main/kotlin/M.kt", "feature/checkout/impl/src/main/kotlin/C.kt",
+             "payments/legacy-pay-impl/src/main/kotlin/L.kt", "android/app/src/main/java/A.kt", "src/x/B.kt"]
+    text = "改 " + "、".join(f"`{p}`" for p in noted)
+    lens = {c[0] for c in m._lens_spec_code_cands(text)}
+    handoff = set(m._HANDOFF_TICK_RE.findall(text))
+    for p in noted:
+        cell("筆記裡的路徑", "設計審鏡頭", p, p in lens, True)
+        cell("筆記裡的路徑", "接手視圖", p, p in handoff, True)
+    # 模組與資料夾互轉:檔 → 模組資料夾(認最近的建置檔);模組路徑 → 資料夾(另外指定資料夾的模組,各段接起來不是它的資料夾)
+    build_dirs = {"app", "core/money", "feature/checkout/impl", "payments/legacy-pay-impl", "build-logic/convention"}
+    for rel, want in (("app/src/demo/kotlin/A.kt", "app"), ("feature/checkout/impl/src/test/kotlin/T.kt", "feature/checkout/impl"),
+                      ("payments/legacy-pay-impl/src/main/kotlin/L.kt", "payments/legacy-pay-impl"),
+                      ("build-logic/convention/src/main/kotlin/P.kt", "build-logic/convention"),
+                      ("feature/checkout/readme.md", None), ("gradle/libs.versions.toml", None), ("settings.gradle.kts", None)):
+        cell("檔到模組", "往上找建置檔", rel, m._gradle_module_of(build_dirs, rel), want)
+    for mod, want in ((":feature:checkout:impl", "feature/checkout/impl"), (":legacy-pay", "payments/legacy-pay-impl")):
+        cell("模組路徑到資料夾", "各段接起來", mod, "/".join(m._gradle_module_parts(mod) or []), want)
+
+    # 已知答錯清單(2026-12-15 量到的現況;哪一批修哪幾格見 Projects/Android多模組支援總路線_計劃〈分批順序〉)。
+    # 「是不是測試」用原始碼集名(src/ 的下一段)寫,展開成那個名字的每條路徑。
+    variant_sets = ["testDemo", "testDebug", "testDemoDebug", "commonTest", "jvmTest", "androidUnitTest", "androidHostTest",
+                    "screenshotTest", "testFixtures", "sharedTest", "androidTestDemo", "androidTestDebug",
+                    "androidInstrumentedTest", "androidDeviceTest"]
+    known_sets = {"風險掃描": variant_sets + ["androidTest"], "測試地圖": variant_sets + ["androidTest"],
+                  "每支檔有家": variant_sets, "實機驗收預設排除": variant_sets,
+                  "選擇點": ["androidTestDemo", "androidTestDebug"]}
+    known = {("是不是測試", jn, rel) for jn, sets in known_sets.items() for rel, _ in paths
+             if rel.split("/src/")[1].split("/")[0] in sets}
+    known |= {("任務名", "本機測試任務", t) for t in ("jvmTest", "testAndroidHostTest")}
+    known |= {("模組是不是 Android", "建置檔字樣", n) for n in ("自家外掛別名", "自家外掛 id")}
+    known |= {("筆記裡的路徑", j, p) for j in ("設計審鏡頭", "接手視圖") for p in noted[1:5]}
+    known.add(("模組路徑到資料夾", "各段接起來", ":legacy-pay"))
+    extra, fixed = sorted(wrong - known), sorted(known - wrong)
+    check("S1 沒有清單以外的格子答錯(有就是回歸,或新加的列還沒歸類)", not extra, f"{len(extra)} 格:{extra}")
+    check("S1 清單裡沒有已經答對的格子(修好了要從 known 移走)", not fixed, f"{len(fixed)} 格:{fixed}")
+    check("S1 語料格子數(加減列時一起改這個數)", total == 27 * 7 + 6 + 6 + 12 + 7 + 2, str(total))
+    print("  ✓ t_android_layout_corpus")
+
+
 def t_e2e_non_app_dirs_cfg():
     """[多模組設定漏列模組要講 S2] non_app_dirs 的設定檢查。判準:計劃預期值表 S2 各列。"""
     m = _load_lumos_inproc()
