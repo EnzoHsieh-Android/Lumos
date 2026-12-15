@@ -20,7 +20,7 @@ A zero-dependency Python command with more than eighty top-level subcommands. **
 
 ```bash
 lumos search <words>             # full-text search, ranked by relevance
-lumos context <node> [--brief]   # this note plus its neighbours, contracts pinned on top
+lumos context <node> [--brief] [--include-superseded]   # this note plus its neighbours, contracts pinned on top; summary entries marked superseded are hidden (with a count) unless you ask for them
 lumos contracts [<node>]         # every contract: what must not change, and its bound test
 lumos impact --file <file>       # which notes this file touches, and what bit people before
 ```

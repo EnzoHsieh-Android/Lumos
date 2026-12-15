@@ -1,0 +1,79 @@
+import importlib.machinery,importlib.util,sys,subprocess,json,re,random,time
+R="/Users/enzo/harness/lumos-push-key-line"; sys.dont_write_bytecode=True
+l=importlib.machinery.SourceFileLoader("lm",R+"/scripts/lumos"); s=importlib.util.spec_from_loader("lm",l); m=importlib.util.module_from_spec(s); l.exec_module(m)
+def git(*a): return subprocess.run(["git","-C",R,*a],capture_output=True).stdout.decode("utf-8","replace")
+V="docs/lumos-toolchain-knowledge/"
+commits=[c for c in git("log","--no-merges","-900","--format=%H").split()]
+random.seed(7); samples=[]
+for c in commits:
+    files=[f for f in git("show","--name-only","--format=",c).split("\n") if re.search(r"\.(py|sh|js|ts|kt)$|scripts/lumos$",f) and not f.startswith(("docs/","governance/review"))]
+    files=[f for f in files if "test_" not in f]
+    random.shuffle(files)
+    for f in files[:1]:
+        d=git("show","--format=","-U0",c,"--",f)
+        hunks=[h for h in re.split(r"(?m)^@@.*$",d)[1:] if len(h)>80]
+        if hunks: samples.append((c,f,random.choice(hunks)))
+    if len(samples)>=400: break
+# 檔案分散:每支檔最多 12
+seen={};pick=[]
+for x in samples:
+    if seen.get(x[1],0)<5 and len(pick)<32: pick.append(x);seen[x[1]]=seen.get(x[1],0)+1
+KINDS=(("CONTRACT",None),("PITFALL",None),("RULE",None))
+KEYS=set("since retire confirmed test applies until status".split())
+def ent(note):
+    out=[]
+    for no,e in sorted(m._note_summary_entries(note).items()):
+        pf,_,rest=e.partition(":"); pf=pf.strip()
+        if m._ns_superseded(rest): continue
+        k="CONTRACT" if m._contract_key_matches(e) else pf if pf in("PITFALL","RULE") else None
+        if k: out.append((k,e,rest))
+    return out
+ID=re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+def loose(t): return {x.lower() for x in ID.findall(t) if len(x)>=4}
+def strict(t):
+    o=set()
+    for x in ID.findall(t):
+        y=x.strip("_")
+        if len(y)>=8 and ("_" in y or (re.search(r"[a-z]",y) and re.search(r"[A-Z]",y[1:]))): o.add(x.lower())
+    return o
+
+import math,collections
+# 全圖譜條目當語料(現況版只拿來算詞頻)
+env=m.Env(V.rstrip("/")) if False else None
+import glob
+corpus=[]
+for p in glob.glob(R+"/"+V+"Systems/*.md")+glob.glob(R+"/"+V+"Issues/*.md"):
+    try: corpus+= [set(m._rank_tokenize(m.slot_parse(e[2])["core"])) for e in ent(m._note_from_text("x",open(p).read()))]
+    except Exception: pass
+df=collections.Counter(t for c in corpus for t in c); N=len(corpus); avg=sum(len(c) for c in corpus)/N
+print("語料條目",N,"平均長",avg,flush=True)
+def toks(t): return m._rank_tokenize(t)
+def score(q,core):
+    tf=collections.Counter(toks(core)); dl=sum(tf.values()); sc=0; hit=[]
+    for t in q:
+        if tf[t]:
+            idf=math.log(1+(N-df[t]+.5)/(df[t]+.5)); w=idf*tf[t]*2.2/(tf[t]+1.2*(.25+.75*dl/avg)); sc+=w; hit.append((w,t))
+    return sc,[t for _,t in sorted(hit,reverse=True)[:6]]
+from concurrent.futures import ThreadPoolExecutor
+def run(x):
+    c,f,h=x
+    txt="\n".join(y[1:] for y in h.split("\n") if y[:1] in "+-")[:8000]
+    r=subprocess.run([sys.executable,R+"/scripts/lumos","impact","--file",R+"/"+f,"--repo",R,"--ranked","--stdin-payload","--json"],input=json.dumps({"query":txt}),capture_output=True,text=True)
+    try: nodes=[z["node"] for z in json.loads(r.stdout.strip().split("\n")[-1])["results"]]
+    except Exception: return None
+    es=[]
+    for nd in nodes[:8]:
+        raw=git("show",f"{c}^:{V}{nd}")
+        if raw: es+=[(nd,)+e for e in ent(m._note_from_text(nd,raw))]
+    q=set(toks(txt)); rk=sorted(((score(q,m.slot_parse(e[3])["core"]),e) for e in es),key=lambda z:-z[0][0])[:2]
+    st=[(e[0],e[1],sorted(strict(e[2])&strict(txt))) for e in es if strict(e[2])&strict(txt)]
+    return c,f,txt,len(es),rk,st
+fire=0;n=0
+with ThreadPoolExecutor(2) as ex:
+    for o in ex.map(run,pick):
+        if not o: continue
+        c,f,txt,k,rk,st=o; n+=1; fire+=bool(st)
+        print(f"## {c[:8]} {f} 條目{k} 改動:",re.sub(r"\s+"," ",txt)[:170],flush=True)
+        for x in st[:3]: print("   識別字",x)
+        for (sc,h),e in rk: print(f"   計分{sc:.1f}",e[0],e[1],h,"|",m.slot_parse(e[3])["core"][:130])
+print("N",n,"識別字有句",fire)
