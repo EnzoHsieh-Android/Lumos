@@ -30909,9 +30909,16 @@ def _dotnet_cmd_hit(cmd):
 
 
 def _dotnet_child_tmp(cmd):
-    """cmd 會叫 dotnet → 新開一個暫存資料夾、回它的路徑;不會 → None。用完交給 _dotnet_child_tmp_drop。"""
+    """cmd 會叫 dotnet → 新開一個暫存資料夾、回它的路徑;不會 → None。用完交給 _dotnet_child_tmp_drop。
+    工作樹模式(_LINT_WT_REG 不是 None)另外登記進 borrowed_dirs 格:收到 SIGTERM 時處理器照那格刪了才 os._exit
+    (os._exit 不跑呼叫端的 finally;登記寫法同秘密掃描的 _ss_tmp_register;代碼審 code-CSharp問題單輸出批 r1 G2)。"""
     import tempfile
-    return tempfile.mkdtemp(prefix="lumos-dotnet-tmp-") if _dotnet_cmd_hit(cmd) else None
+    if not _dotnet_cmd_hit(cmd):
+        return None
+    tmp = tempfile.mkdtemp(prefix="lumos-dotnet-tmp-")
+    if _LINT_WT_REG is not None:
+        _LINT_WT_REG["borrowed_dirs"].add(tmp)
+    return tmp
 
 
 def _dotnet_env_apply(env, tmp):
@@ -30929,6 +30936,8 @@ def _dotnet_child_tmp_drop(tmp):
     import shutil
     if tmp is not None:
         shutil.rmtree(tmp, ignore_errors=True)
+        if _LINT_WT_REG is not None:
+            _LINT_WT_REG["borrowed_dirs"].discard(tmp)
 
 
 _KILL_NOWATCH_FLAG = "-Dorg.gradle.vfs.watch=false"
@@ -48278,7 +48287,7 @@ def _lint_wt_begin(pgid_file=None, handler=True, abort_msg=None):
     離開碼是 128 加訊號編號(143、129)——掛鉤只把 128 以上當成被中斷、整支停下,離開碼 3 會被當成沒檢查而放行。不給時照舊
     (只接 SIGTERM、印「沒檢查到」、離開碼 3)。SIGHUP 原本被設成忽略(用 nohup 起的)就不接:那是使用者要它活過斷線。
     登記表的字典只在這裡建。各格:procs 工具程序群組、pgid_file 群組登記檔、work 這次自己的快照或暫存目錄(一個)、temps 暫存檔、
-    borrowed_dirs 借用者的暫存資料夾(集合;借別人登記表的子命令——證據包裡的秘密掃描——登記自己的暫存資料夾,_ss_tmp_register)、
+    borrowed_dirs 借用者的暫存資料夾(集合;借別人登記表的子命令——證據包裡的秘密掃描——登記自己的暫存資料夾,_ss_tmp_register;叫 dotnet 的子程序專屬暫存目錄也登記在這格,_dotnet_child_tmp)、
     abort_msg 中止句子、hup_prev 進來前的 SIGHUP 處理。work、temps、borrowed_dirs 都由共用收尾刪(第一段 _lint_wt_reap;
     證據包強制結束 _evidence_pack_on_force 只刪 borrowed_dirs,也走 _lint_wt_reap_borrowed)。"""
     import signal
@@ -50028,7 +50037,7 @@ def cmd_lint_check(repo=None, smoke=False, as_json=False):
             print(json.dumps({"problems": [], "declared": False}, ensure_ascii=False))
         else:
             # 退出碼照舊 0(沒宣告=刻意不查),但原本一般模式零輸出,跟「檢查過、健康」分不出來(Issues/CSharp實跑查到的三個小毛病 第 1 項)
-            print(f"lint-check: 沒宣告檢查工具(.lumos/lint.json、{_LINT_PROJECT_REL} 都沒有),這次沒有檢查任何東西")
+            print(f"lint-check: {_LINT_UNDECLARED_SAY}")
         return 0
     if view["bad"]:
         print(f"✗ lint-check: {view['bad'][0]} 不是合法 JSON: {view['bad'][1]}", file=sys.stderr)
@@ -51234,6 +51243,7 @@ def _lint_deps_load(repo_root):
 # ★另開一支宣告檔,不塞進 .lumos/lint.json★:舊版工具把 lint.json 裡不認得的寫法當格式問題(推送前健檢變紅),
 # 而且舊版風險掃描會在工作目錄直接跑整個建置;新檔對舊版是不認得的檔、整支忽略(沿用 .lumos/lint-deps.json 的先例)。
 _LINT_PROJECT_REL = ".lumos/lint-project.json"
+_LINT_UNDECLARED_SAY = f"沒宣告檢查工具(.lumos/lint.json、{_LINT_PROJECT_REL} 都沒有),這次沒有檢查任何告警"   # lint-check 與放行小結共用的「沒宣告所以沒檢查」那句(lint-new 那句講退出碼意思、另見 _LINT_NEW_CLI_NO_CONFIG)
 _LINT_PROJECT_DIR_TOKEN = "{LINT_SARIF_DIR}"      # 換成閘替這條命令、這一邊建的空報告資料夾(命令在裡面寫一份或多份 *.sarif)
 _LINT_PROJECT_LUMOS_TOKEN = "{LUMOS}"             # 換成「跑這次閘的 Python 加這支主程式」:兩邊都用同一支工具,不用那棵樹內附的舊版
 _LINT_PROJECT_WT_PREFIX = "lumos-lintproj-"       # 整棵取出的暫存資料夾前綴(殘骸清掃照這個前綴收)
@@ -100196,7 +100206,7 @@ def _cl_say_lint_ok(_lv):
     """放行小結的新增告警閘那一行(warn 時改成「提醒:」開頭的只報不擋小結;沒宣告檢查工具時一行「提醒:」開頭的說明)。"""
     if _lv.get("status") == "no-config":
         # 原本整行不印,跟「檢查過、乾淨」分不出來(Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過);「提醒:」開頭才穿得過推送前掛鉤的放行轉印
-        print(f"  提醒:新增告警閘:沒宣告檢查工具(.lumos/lint.json、{_LINT_PROJECT_REL} 都沒有),這次沒有檢查告警")
+        print(f"  提醒:新增告警閘:{_LINT_UNDECLARED_SAY}")
         return
     if _lv.get("status") not in ("off", "no-config", "no-files"):
         _bits = [f"跑了 {len(_lv.get('ran') or [])} 條檢查命令"] if _lv.get("tools_ran") else []
@@ -100978,7 +100988,7 @@ def cmd_python_path():
     return 0
 
 
-_TEST_QUALITY_BUNDLE_DIGESTS = {'test_quality_semgrep.py': 'fe3ad6472731b5de87eccff87dd639feb3c1d358cc94ae574feff24b3346e9af', 'test_quality_scan.py': '858055bce112cd6bdcc023c3c590c1c2febe1f3e9daeb47f20789f5d2664fedc', 'test_quality.py': '91ec7f41e892271d2ef5c8feec30923cb65c5d00154db7548312b80a79af0477'}
+_TEST_QUALITY_BUNDLE_DIGESTS = {'test_quality_semgrep.py': 'fe3ad6472731b5de87eccff87dd639feb3c1d358cc94ae574feff24b3346e9af', 'test_quality_scan.py': 'bfba7c028fc9e5c3ede9417eec60d3995885c9abbb033556159333a0cb0f4577', 'test_quality.py': '91ec7f41e892271d2ef5c8feec30923cb65c5d00154db7548312b80a79af0477'}
 
 
 # 載入順序=依賴順序:轉接器頂層 import 共用 runner,被依賴者要先從已驗 bytes 登記,

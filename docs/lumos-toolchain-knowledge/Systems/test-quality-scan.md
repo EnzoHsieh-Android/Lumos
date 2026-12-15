@@ -14,6 +14,7 @@ summary: |-
   WHY: 共用規範與證據格式、檢測按語言接入 [出處:2026-10-07 使用者跨語言要求] [因:平台與斷言框架不同且未知結果不得視為乾淨]
   WHY:掃描略過 obj 與 bin(.NET 建置輸出),只在同一層有 .csproj/.fsproj/.vbproj 時略過(MSBuild 預設把輸出放在專案檔旁),別的語言的 tests/bin 照掃;不支援的語言在文字輸出印原因,講要裝 Semgrep CE 並帶 --semgrep 才掃 [出處:C# 實驗 findings 第 24 項,2026-12-11] [因:實驗裡 C# 檔整批印 unsupported 卻沒講為什麼,還掃到建置產物]
   WHY:目錄模式認測試檔時,非 Python 的檔另把給的目錄自己的名字算進「路徑含 test」,Python 只看目錄裡的相對路徑;找不到時講「沒有檔名或路徑含 test 的檔」並叫人直接給測試檔 [出處:[[Issues/測試品質掃描對CSharp目錄回沒有測試]]] [因:xUnit/NUnit 測試專案慣例叫 *.Tests、裡面檔名不一定含 test;pytest 預設照檔名收集] [不選:比對完整絕對路徑(上層資料夾名 latest、contest 會把整棵算進來)、Python 也算目錄名(tests/helpers.py 會被列成沒有測試、整次變不完整)] [test:t_test_quality_scan_cli]
+  WHY:目錄模式把給的目錄名算進去時只認 test/tests 這個詞(開頭或 ._- 分隔,或駝峰大寫 Test/Tests,後面接結尾或分隔),不認子字串 [出處:代碼審 code-CSharp問題單輸出批 r1] [因:子字串比對把 latest-web、contest、attest 當成測試目錄、正式碼被列成候選] [不選:看完整路徑(上層資料夾名會把整棵拉進來)] [test:t_test_quality_scan_cli]
 related:
   - "[[Systems/test-profile-multiplatform]]"
   - "[[Systems/guard-kill]]"

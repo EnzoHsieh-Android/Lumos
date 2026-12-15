@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import tokenize
@@ -32,8 +33,11 @@ DOTNET_PROJECT_EXTS = ('.csproj', '.fsproj', '.vbproj')
 # 只看目錄裡的相對路徑——給 tests/ 時旁邊的 helpers.py 不算;其他語言的測試框架靠註記或測試專案認測試(xUnit/NUnit 的測試專案慣例叫 *.Tests、
 # *Tests,裡面的檔名不一定含 test),所以另把給的目錄自己的名字算進去。不用完整絕對路徑:上層資料夾名含 test 字樣(latest、contest)會把整棵都算進來
 NAME_ONLY_SUFFIXES = ('.py',)
-NO_CANDIDATES = ('這個目錄底下沒有檔名或路徑含 test 的已知語言檔(Python 只看檔名與目錄裡的相對路徑;其他語言另算給的目錄自己的名字,例如 OrderTests/)'
-                 '——要掃就直接給測試檔,或給名字含 test 的測試目錄')
+# 給的目錄名只認 test/tests 這個詞(代碼審 code-CSharp問題單輸出批 r1 G3):前面是開頭或分隔符 ._-(大小寫都算),或駝峰——大寫 Test/Tests 接在小寫或數字後;
+# 後面是結尾或分隔符。OrderTests、Order.Tests、tests、UnitTest、e2e-tests 算;latest-web、contest、attest 這類只是含 test 字母的名字不算
+DIR_TEST_WORD = re.compile(r'(?:(?:^|[._-])(?i:tests?)|(?<=[a-z0-9])Tests?)(?=$|[._-])')
+NO_CANDIDATES = ('這個目錄底下沒有檔名或路徑含 test 的已知語言檔(Python 只看檔名與目錄裡的相對路徑;其他語言另看給的目錄名有沒有 test/tests 這個詞,'
+                 '例如 OrderTests/、Order.Tests/,latest-web/ 不算)——要掃就直接給測試檔,或給測試專案那一層目錄')
 LIMIT = 10 * 1024 * 1024
 
 
@@ -222,7 +226,7 @@ def discover(paths, report):
         elif path.is_dir():
             def error(exc):
                 report['inputs'].append({'path': str(exc.filename), 'status': 'error', 'reason': str(exc)})
-            own = path.resolve().name     # 給的目錄自己的名字(給 . 也取得到;見 NAME_ONLY_SUFFIXES 上面的說明)
+            own = DIR_TEST_WORD.search(path.resolve().name) is not None   # 給的目錄自己的名字是不是測試目錄(給 . 也取得到;見 NAME_ONLY_SUFFIXES 上面的說明)
             for directory, dirs, names in os.walk(path, followlinks=False, onerror=error):
                 dotnet = any(n.endswith(DOTNET_PROJECT_EXTS) for n in names)
                 dirs[:] = sorted(d for d in dirs if d not in EXCLUDED and not (dotnet and d in DOTNET_OUTPUT_DIRS)
@@ -230,7 +234,7 @@ def discover(paths, report):
                 for name in sorted(names):
                     p = Path(directory) / name
                     rel = str(p.relative_to(path))
-                    if p.suffix in LANGUAGES and 'test' in (rel if p.suffix in NAME_ONLY_SUFFIXES else own + '/' + rel).lower():
+                    if p.suffix in LANGUAGES and ('test' in rel.lower() or (own and p.suffix not in NAME_ONLY_SUFFIXES)):
                         if p.is_symlink():
                             report['inputs'].append({'path': str(p), 'status': 'error', 'reason': 'symlink not scanned'})
                         else:
@@ -305,7 +309,7 @@ def main(argv=None, *, args=None):
               'complete': True, 'verdict': 'not_assessed', 'inputs': [], 'implementations': [],
               'findings': [], 'limitations': ['Python assert／unittest self.assert*／明示 check helper；局部直線代入，非跨函式資料流。',
                   '不能證明業務判準、情境成立或測試抓錯能力；非 Python 適配器只含選配來源自比規則。',
-                  '目錄模式只選路徑含 test 的已知語言檔(Python 看目錄裡的相對路徑;其他語言另算給的目錄自己的名字)，排除 ' + ', '.join(sorted(EXCLUDED)) + '；同一層有 .NET 專案檔時另排除 bin、obj']}
+                  '目錄模式只選路徑含 test 的已知語言檔(Python 看目錄裡的相對路徑;其他語言另看給的目錄名有沒有 test/tests 這個詞)，排除 ' + ', '.join(sorted(EXCLUDED)) + '；同一層有 .NET 專案檔時另排除 bin、obj']}
     report['tool']['adapter_source_sha256'] = hashlib.sha256(Path(__file__).with_name('test_quality_semgrep.py').read_bytes()).hexdigest()
     report['assertion_helpers'] = args.check_helper
     models = load_models(args.implementation, report)

@@ -207207,6 +207207,21 @@ def t_lintcheck_undeclared_says_so():
           rj.returncode == 0 and len(lines) == 1 and _j.loads(lines[0]).get("declared") is False, rj.stdout)
 
 
+def t_lintcheck_undeclared_say_shared():
+    """[代碼審 code-CSharp問題單輸出批 r1 G4] 「沒宣告檢查工具、這次沒檢查」那句只有一個出處(具名常數 _LINT_UNDECLARED_SAY):
+    lint-check 一般模式與放行小結(_cl_say_lint_ok 遇 no-config)印的都是那個常數的整句,常數點名兩支宣告檔。
+    翻紅釘:任一處改回自己內嵌一句(說法跟常數不同)→ 那一處紅。"""
+    m = _load_lumos_inproc()
+    say_const = getattr(m, "_LINT_UNDECLARED_SAY", "")
+    check("★前置★ 具名常數存在、點名兩支宣告檔", ".lumos/lint.json" in say_const and ".lumos/lint-project.json" in say_const, say_const)
+    td = Path(tempfile.mkdtemp(prefix="gctl-lcs-"))
+    subprocess.run(["git", "init", "-q", str(td)], check=True)
+    r = subprocess.run([sys.executable, GRAPHCTL, "lint-check", "--repo", str(td)], capture_output=True, text=True, timeout=60)
+    check("lint-check 一般模式印的是那個常數整句", bool(say_const) and say_const in r.stdout, r.stdout)
+    say = _tqg_say(m._cl_say_lint_ok, {"status": "no-config", "reason": "沒宣告"})
+    check("放行小結 no-config 印的是那個常數整句", bool(say_const) and say_const in say, say)
+
+
 def t_init_scaffold_reported_once():
     """[Issues/CSharp實跑查到的三個小毛病 第 2 項] lumos init 建新圖譜:只印一次建骨架,不再接著印「vault 已存在,跳過」;
     --force 在既有圖譜上重跑:「已存在,跳過」只印一次。HOME 指到臨時目錄,不碰本機家目錄。判準來源:單子〈什麼條件算修好〉第 2 條
@@ -207243,8 +207258,12 @@ t = os.environ.get("TMPDIR", "")
 leak = tempfile.mkdtemp()                     # 照真的 dotnet test 在暫存區留一個空目錄
 rec = {{"argv": sys.argv[1:], "TMPDIR": t, "TMP": os.environ.get("TMP"), "TEMP": os.environ.get("TEMP"), "leak": leak,
         "MSBUILDDISABLENODEREUSE": os.environ.get("MSBUILDDISABLENODEREUSE"), "UseSharedCompilation": os.environ.get("UseSharedCompilation")}}
+rec["pid"] = os.getpid()
 with open({rec!r}, "a", encoding="utf-8") as fh:
     fh.write(json.dumps(rec) + "\n")
+if os.environ.get("FAKE_DNT_SLEEP"):              # 逾時、中斷案例:記完紀錄就睡著不走
+    import time
+    time.sleep(float(os.environ["FAKE_DNT_SLEEP"]))
 for a in sys.argv:
     if a.startswith("-p:LumosSarifDir="):
         d = a.split("=", 1)[1]
@@ -207332,6 +207351,141 @@ def t_dotnet_child_tmpdir_cleaned():
               and not Path(r5["TMPDIR"]).exists() and not Path(r5["leak"]).exists(), (said5[-300:], r5))
         check("跑完三個出口,lumos 自己的暫存區沒留下東西", sorted(_os_mod.listdir(priv)) == [], sorted(_os_mod.listdir(priv)))
     finally:
+        _os_mod.environ["PATH"] = saved_path
+        tempfile.tempdir = saved_td
+        if saved_env is None:
+            _os_mod.environ.pop("TMPDIR", None)
+        else:
+            _os_mod.environ["TMPDIR"] = saved_env
+
+
+def t_dotnet_child_tmpdir_cleaned_on_abort():
+    """[代碼審 code-CSharp問題單輸出批 r1 G1、G2] dotnet 子程序的專屬暫存目錄在不正常結束的路上也要刪:
+    _kill_run 逾時、_kill_run 開不了程序(Popen 丟例外)、lint-new 檔案命令(_lint_run_and_parse)逾時、dotnet-sarif 的 dotnet build 被中斷(KeyboardInterrupt;
+    這支轉接指令本身沒有逾時,中斷是它唯一的不正常出口)與開不了(OSError)——每條路跑完那個資料夾都不在。
+    工作樹模式(收工鉤子的 lint-new --worktree)收到 SIGTERM 時處理器 os._exit、不跑 finally:暫存目錄要登記在登記表的 borrowed_dirs 格,處理器照那格刪;
+    _kill_run 那條(整專案命令)開出來時也要登記在同一格、刪完拿掉。
+    判準來源:席位實證——逾時分支 return 前把變數設成 None,原本那支測試照樣全過。
+    翻紅釘:逾時分支 return 前 dn_tmp=None → _kill_run 逾時紅;finally 改成只在正常路徑末尾刪 → 各出口的逾時/例外紅;不登記 → SIGTERM 與登記那兩條紅。"""
+    import contextlib
+    import io
+    import signal as _sig
+    import time as _t
+    m = _lng_module()
+    bindir, rec, priv = _dnt_setup()
+    saved_path, saved_td, saved_env = _os_mod.environ.get("PATH", ""), tempfile.tempdir, _os_mod.environ.get("TMPDIR")
+    _os_mod.environ["PATH"] = f"{bindir}{_os_mod.pathsep}{saved_path}"
+    _os_mod.environ["TMPDIR"] = str(priv)
+    tempfile.tempdir = str(priv)
+    pids = []
+    try:
+        _os_mod.environ["FAKE_DNT_SLEEP"] = "30"
+        try:
+            rc, _tail, _el, to = m._kill_run("dotnet test", str(priv), 2)
+            r1 = _dnt_recs(rec)[-1]
+            pids.append(r1["pid"])
+            check("★前置★ _kill_run 逾時:假 dotnet 開起來了、回逾時", to is True and r1["argv"][:1] == ["test"], (rc, to, r1))
+            check("_kill_run 逾時:專屬暫存目錄跑完不在", not Path(r1["TMPDIR"]).exists(), r1)
+
+            got = m._lint_run_and_parse("dotnet format --report {LINT_SARIF_OUT}", str(priv), timeout=2)
+            r3 = _dnt_recs(rec)[-1]
+            pids.append(r3["pid"])
+            check("★前置★ _lint_run_and_parse 逾時:假 dotnet 開起來了、回沒跑", got == ([], False) and r3["argv"][:1] == ["format"], (got, r3))
+            check("_lint_run_and_parse 逾時:專屬暫存目錄跑完不在", not Path(r3["TMPDIR"]).exists(), r3)
+        finally:
+            _os_mod.environ.pop("FAKE_DNT_SLEEP", None)
+
+        real_popen, real_run = subprocess.Popen, subprocess.run
+        seen = {}
+
+        def boom_popen(*a, **k):
+            seen["tmp"] = (k.get("env") or {}).get("TMPDIR")
+            seen["reg"] = set(m._LINT_WT_REG["borrowed_dirs"]) if m._LINT_WT_REG is not None else None
+            raise OSError("no fork")
+        subprocess.Popen = boom_popen
+        raised = None
+        try:
+            m._kill_run("dotnet test", str(priv), 60)
+        except OSError as e:
+            raised = e
+        finally:
+            subprocess.Popen = real_popen
+        check("★前置★ _kill_run 開不了程序:例外往外丟、看得到專屬暫存目錄", raised is not None and seen.get("tmp") and Path(seen["tmp"]).resolve() != priv.resolve(), seen)
+        check("_kill_run 開不了程序:專屬暫存目錄不在", seen.get("tmp") and not Path(seen["tmp"]).exists(), seen)
+
+        out_dir = Path(tempfile.mkdtemp(prefix="gctl-dnt-out-", dir=str(bindir.parent)))
+        for exc, label in ((KeyboardInterrupt, "被中斷"), (OSError, "開不了")):
+            seen.clear()
+
+            def boom_run(*a, _exc=exc, **k):
+                seen["tmp"] = (k.get("env") or {}).get("TMPDIR")
+                raise _exc()
+            subprocess.run = boom_run
+            caught = None
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    rc5 = m.cmd_dotnet_sarif(project="App.sln", out_dir=str(out_dir))
+            except KeyboardInterrupt:
+                caught, rc5 = "kbi", None
+            finally:
+                subprocess.run = real_run
+            check(f"★前置★ dotnet-sarif {label}:dotnet build 那一步真的走到、看得到專屬暫存目錄",
+                  seen.get("tmp") and Path(seen["tmp"]).resolve() != priv.resolve() and (caught == "kbi" if exc is KeyboardInterrupt else rc5 == 2), (seen, caught, rc5))
+            check(f"dotnet-sarif {label}:專屬暫存目錄不在", seen.get("tmp") and not Path(seen["tmp"]).exists(), seen)
+
+        # 工作樹模式的登記:_kill_run 開出來時專屬暫存目錄在 borrowed_dirs 格、刪完拿掉(不裝處理器,只建登記)
+        m._lint_wt_begin(None, handler=False)
+        try:
+            seen.clear()
+            subprocess.Popen = boom_popen
+            try:
+                m._kill_run("dotnet build", str(priv), 60)
+            except OSError:
+                pass
+            finally:
+                subprocess.Popen = real_popen
+            check("工作樹模式:_kill_run 的專屬暫存目錄開程序時登記在 borrowed_dirs 格", seen.get("reg") is not None and seen.get("tmp") in seen["reg"], seen)
+            check("工作樹模式:刪完從 borrowed_dirs 格拿掉", m._LINT_WT_REG is not None and seen.get("tmp") not in m._LINT_WT_REG["borrowed_dirs"],
+                  m._LINT_WT_REG and m._LINT_WT_REG["borrowed_dirs"])
+        finally:
+            m._lint_wt_end(handler=False)
+
+        # 工作樹模式真收到 SIGTERM:處理器 os._exit 前照登記刪掉專屬暫存目錄
+        n0 = len(_dnt_recs(rec))
+        child = f"""
+import sys
+from importlib.machinery import SourceFileLoader
+import importlib.util as U
+spec = U.spec_from_file_location("lng", {GRAPHCTL!r}, loader=SourceFileLoader("lng", {GRAPHCTL!r}))
+m = U.module_from_spec(spec); spec.loader.exec_module(m)
+m._lint_wt_begin(None)
+m._lint_run_and_parse("dotnet format --report {{LINT_SARIF_OUT}}", {str(priv)!r}, timeout=60)
+print("NOT-INTERRUPTED")
+"""
+        p = subprocess.Popen([sys.executable, "-c", child], cwd=str(priv), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env=dict(_os_mod.environ, FAKE_DNT_SLEEP="30", TMPDIR=str(priv)))
+        t0 = _t.monotonic()
+        while _t.monotonic() - t0 < 60 and len(_dnt_recs(rec)) <= n0:
+            _t.sleep(0.05)
+        r6 = _dnt_recs(rec)[-1] if len(_dnt_recs(rec)) > n0 else {}
+        if r6:
+            pids.append(r6["pid"])
+        p.send_signal(_sig.SIGTERM)
+        try:
+            so, se = p.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            so, se = p.communicate()
+        check("★前置★ 工作樹模式 SIGTERM:假 dotnet 開起來了、子程序 rc3 被中止", bool(r6) and p.returncode == 3 and "被中止" in (so + se),
+              f"rc={p.returncode} {(so + se)[-400:]} {r6}")
+        check("工作樹模式 SIGTERM:處理器 os._exit 前刪掉專屬暫存目錄", bool(r6) and not Path(r6["TMPDIR"]).exists(), r6)
+    finally:
+        for pid in pids:
+            for kill in (_os_mod.killpg, _os_mod.kill):
+                try:
+                    kill(pid, 9)
+                except OSError:
+                    pass
         _os_mod.environ["PATH"] = saved_path
         tempfile.tempdir = saved_td
         if saved_env is None:

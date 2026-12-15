@@ -210,6 +210,30 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(sorted(Path(i['path']).name for i in out['inputs']), ['test_a.py'])
         self.assertEqual(run.returncode, 0)
 
+    def test_dir_name_needs_test_word_not_letters(self):
+        """代碼審 code-CSharp問題單輸出批 r1 G3:給的目錄名只認 test/tests 這個詞(開頭或 ._- 分隔、或駝峰大寫 Test/Tests 接在小寫或數字後,後面是結尾或分隔)。
+        人工分類:OrderTests、Order.Tests、tests、UnitTest、e2e-tests 是測試目錄(裡面的檔要列);latest-web、contest、attest 只是名字裡有 test 字母、
+        裡面是正式碼;testdata(Go 等慣例放測試素材、不是測試)後面沒接分隔符也不算(要回 no_tests、rc 2)。上層目錄叫 latest 或 Billing.Tests 都不能把底下 Src/ 的正式碼拉進來(只看給的那一層的名字,不看完整路徑)。"""
+        hit = ('OrderTests', 'Order.Tests', 'tests', 'UnitTest', 'e2e-tests')
+        miss = ('latest-web', 'contest', 'attest', 'testdata', 'latest/Src', 'Billing.Tests/Src')
+        with tempfile.TemporaryDirectory() as td:
+            for rel in hit + miss:
+                d = Path(td) / 'case' / rel
+                (d / 'src').mkdir(parents=True, exist_ok=True)
+                (d / 'src' / 'app.ts').write_text('export const a = 1;\n', encoding='utf-8')
+            for rel in hit:
+                with self.subTest(hit=rel):
+                    run = subprocess.run([sys.executable, str(TOOL), str(Path(td) / 'case' / rel), '--json'], capture_output=True, text=True, timeout=60)
+                    out = json.loads(run.stdout)
+                    self.assertEqual([Path(i['path']).name for i in out['inputs']], ['app.ts'], run.stdout)
+                    self.assertNotEqual(out['inputs'][0]['status'], 'no_tests', run.stdout)
+            for rel in miss:
+                with self.subTest(miss=rel):
+                    run = subprocess.run([sys.executable, str(TOOL), str(Path(td) / 'case' / rel), '--json'], capture_output=True, text=True, timeout=60)
+                    out = json.loads(run.stdout)
+                    self.assertEqual(run.returncode, 2, run.stdout)
+                    self.assertEqual([i['status'] for i in out['inputs']], ['no_tests'], run.stdout)
+
     def test_no_candidates_message_says_what_was_looked_for(self):
         """找不到時不能只說 no test candidates discovered:要講「這個目錄底下沒有檔名或路徑含 test 的檔」並指出怎麼辦(直接給測試檔)。
         人工分類:Src/ 底下只有正式碼、沒有任何名字含 test 的檔。"""
