@@ -130,7 +130,7 @@ decisions:
 
 `green` / `red-advisory`(低風險,只提醒) / `red-blocked`(高風險,擋) /
 `skipped-flag`(人給了理由) / `skipped-env`(CI 環境變數) /
-`no-config`(沒 run_cmd) / `no-pins`(沒固定席) / `no-bound`(固定席沒綁測試) /
+`no-config`(沒 run_cmd) / `no-vault`(找不到知識庫) / `no-pins`(沒有節點引用改到的檔) / `no-contract`(有節點引用、但都沒帶合約;2026-12-15 從 no-pins 拆出) / `no-bound`(固定席沒綁測試) /
 `range-unavailable`(範圍算不出,含首推連主線都問不到) /
 `whole-suite-deferred`(測試指令不可過濾、而且這次是低風險 → 不跑)。
 

@@ -80330,24 +80330,31 @@ def _home_confirmed(text, path, top_dirs, all_paths):
     return sum(1 for p in all_paths if p.rsplit("/", 1)[-1] == base) == 1
 
 
+def _impact_home_pool(env, rel_file):
+    """這支檔的家(確認過與沒確認的兩邊共用的唯一一份)→ (還在圖譜裡的那幾篇, 是不是大檔)。
+    旋鈕 LUMOS_IMPACT_HOME=0 回 ([], False);大檔=家對照表上的家數(過濾圖譜裡找不到的節點之前就數)≥ LUMOS_IMPACT_ABOUT_MAX——
+    家對照表有行程內快取,兩邊各自數會在快取比圖譜舊時一邊當大檔一邊不當(代碼審 code-CSharp問題單提示批 r1 a1)。"""
+    if not int(_impact_knob("LUMOS_IMPACT_HOME", 1)):
+        return [], False
+    mine = _impact_home_map(env)[0].get(_nodehome_key(rel_file), [])
+    big = len(mine) >= _impact_about_max()
+    return [n for n in mine if env.notes.get(n) is not None], big
+
+
 def _impact_confirmed_homes(env, rel_file, repo_root):
     """★這支檔「確認過的家」有哪幾篇★(推筆記認家 [S1][S2][S4];有排序、沒排序兩條路共用同一個答案)。
 
     回 (節點清單, 是不是大檔)。大檔=家 ≥ LUMOS_IMPACT_ABOUT_MAX:那時「家」沒有鑑別力,
     呼叫端只加標記、不當入口。沒確認的家不列(摘要或正文要寫出完整路徑,或反引號裡寫唯一的裸檔名)。
     """
-    homes, _own = _impact_home_map(env)
-    mine = homes.get(_nodehome_key(rel_file), [])
+    mine, big = _impact_home_pool(env, rel_file)
     if not mine:
-        return [], False
-    big = len(mine) >= _impact_about_max()
+        return [], big
     all_paths = _impact_repo_files(repo_root)
     tops = _nodehome_top_dirs(all_paths)
     target = _nodehome_key(rel_file)
     out = []
     for node in mine:
-        if env.notes.get(node) is None:
-            continue
         try:
             text = (env.vault / node).read_text(encoding="utf-8-sig")
         except OSError:
@@ -80360,11 +80367,9 @@ def _impact_confirmed_homes(env, rel_file, repo_root):
 def _impact_unconfirmed_homes(env, rel_file, repo_root):
     """這支檔「沒確認的家」:about_code 登記了它、摘要與正文卻沒寫出路徑的那幾篇(lumos new system --code 剛開的就是這樣)→ 節點清單。
     只給人讀的 impact --file 點名用(Issues/波及計算不讀開頭欄位登記的檔而新開的家節點看不到):推筆記認家 d1 裁定沒確認的家不新增、不升級、
-    不加分,所以★不進任何推送名單與 JSON★,只告訴人它在、怎麼讓它被推。旋鈕 LUMOS_IMPACT_HOME=0 或大檔(家沒有鑑別力)回空。"""
-    if not int(_impact_knob("LUMOS_IMPACT_HOME", 1)):
-        return []
-    mine = [n for n in _impact_home_map(env)[0].get(_nodehome_key(rel_file), []) if env.notes.get(n) is not None]
-    if not mine or len(mine) >= _impact_about_max():
+    不加分,所以★不進任何推送名單與 JSON★,只告訴人它在、怎麼讓它被推。旋鈕 LUMOS_IMPACT_HOME=0 或大檔(家沒有鑑別力)回空;旋鈕、大檔與缺節點的判法跟確認過的家共用 _impact_home_pool。"""
+    mine, big = _impact_home_pool(env, rel_file)
+    if big or not mine:
         return []
     ok = set(_impact_confirmed_homes(env, rel_file, repo_root)[0])
     return sorted(n for n in mine if n not in ok)
@@ -87749,7 +87754,8 @@ def _bound_tests_split_by_filterable(repo_root, items):
     return keep, defer
 
 _BOUND_ZERO_REASONS = {
-    # ★三種零覆蓋分開講★(消費專案接入靜默失效 r1 接手席 f4:原本 vault 找不到也回 no-pins,
+    # ★零覆蓋分開講★(原本三種;2026-12-15 拆出 no-contract,現在是這張表的每一鍵,手冊與 bound-tests-gate 帳類別由 t_bound_tests_zero_kinds_listed_in_docs 對)
+    # (消費專案接入靜默失效 r1 接手席 f4:原本 vault 找不到也回 no-pins,
     # 跑錯目錄的人會以為圖譜正常只是沒覆蓋到)。值是給人看的一句話,不是代號。
     "no-vault": "這個目錄裡找不到知識庫(是不是跑錯資料夾,或這個專案還沒 lumos init?)",
     "no-pins": ("這次改到的檔沒有任何節點引用(圖譜對這批改動沒有覆蓋;波及計算認的是筆記正文或摘要寫出的路徑,"
@@ -91124,12 +91130,12 @@ _CHOICE_HINT_UNREACHED = "先讓測試走到這個運算式"                    
 # 相等類(原式是 ==、!=、===、!==)換掉 ROR 那句「門檻兩側」:相等判斷沒有門檻,分得開兩版的是一筆相等、一筆不相等
 # (Issues/選擇點存活提示相等類不對題而CSharp拿不到建議輸入;兩個語言共用,判法看原式的運算子、不看列號)
 _CHOICE_HINT_EQ = "造一筆兩邊相等、一筆兩邊不相等的輸入,斷言兩筆的結果不同"
-_CHOICE_EQ_OPS = ("==", "!=", "===", "!==")
 _CHOICE_INT_LIT_RE = re.compile(r"[0-9](?:[0-9_]*[0-9])?[lL]?")   # 建議邊界值的十進位整數字面值(只收 ASCII 數字,底線不在頭尾;〈用詞〉建議邊界值)
 _CHOICE_IDENT_RE = re.compile(r"[^\W\d]\w*")                       # 另一邊是單一識別字(Kotlin 識別字可以是中文)
 _CHOICE_INT_RANGES = {"Int": (-2 ** 31, 2 ** 31 - 1), "Long": (-2 ** 63, 2 ** 63 - 1)}
-_CHOICE_CMP = {">": lambda x, y: x > y, "<": lambda x, y: x < y, ">=": lambda x, y: x >= y, "<=": lambda x, y: x <= y,
-               "==": lambda x, y: x == y, "!=": lambda x, y: x != y, "===": lambda x, y: x == y, "!==": lambda x, y: x != y}
+# 比較運算子 → 求值;相等類(_CHOICE_CMP_EQ)另成一張,存活提示判相等類直接看鍵在不在這張(不另抄一份運算子清單)
+_CHOICE_CMP_EQ = {"==": lambda x, y: x == y, "!=": lambda x, y: x != y, "===": lambda x, y: x == y, "!==": lambda x, y: x != y}
+_CHOICE_CMP = {">": lambda x, y: x > y, "<": lambda x, y: x < y, ">=": lambda x, y: x >= y, "<=": lambda x, y: x <= y, **_CHOICE_CMP_EQ}
 
 
 def _choice_hint_lines(mutant, hints, infect=None):
@@ -91145,7 +91151,7 @@ def _choice_hint_lines(mutant, hints, infect=None):
     h = hints.get(mutant.get("category"))
     if not isinstance(h, str) or not h.strip():
         return []
-    if mutant.get("category") == "ROR" and _choice_cmp_op(mutant) in _CHOICE_EQ_OPS:
+    if mutant.get("category") == "ROR" and _choice_cmp_op(mutant) in _CHOICE_CMP_EQ:
         h = _CHOICE_HINT_EQ   # 相等類另給一句(門檻兩側對相等判斷不對題)
     sug = _choice_boundary_hint(mutant)
     return [f"      怎麼殺掉它:{_kill_esc(h)}" + (f";{sug}" if sug else "")]

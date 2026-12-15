@@ -73470,6 +73470,21 @@ def t_bound_tests_explains_no_pins():
         check("②訊息帶 pre-push 過濾器認得的關鍵字", "提醒" in out or "受波及合約測試" in out, (out[-160:] or "(空)"))
 
 
+def t_bound_tests_zero_kinds_listed_in_docs():
+    """[代碼審 code-CSharp問題單提示批 r1 a3] 合約測試閘的零覆蓋狀態(_BOUND_ZERO_REASONS 的鍵)會寫進治理帳當類別,
+    手冊 reference.md 那一列與 Systems/bound-tests-gate〈帳的類別〉兩處列帳類別的地方都要寫到每一種——新加一種狀態時漏改說明,這支紅。
+    diff-unavailable 已經沒有來源(只留著對照舊帳),不要求。翻紅釘:任一處拿掉 no-contract → 紅。"""
+    m = _load_lumos_inproc()
+    repo = Path(GRAPHCTL).resolve().parents[1]
+    ref = (repo / "skills" / "lumos-project-notes" / "reference.md").read_text(encoding="utf-8")
+    row = next((ln for ln in ref.splitlines() if "lumos bound-tests --diff" in ln and "帳的類別" in ln), "")
+    gate = (repo / "docs" / "lumos-toolchain-knowledge" / "Systems" / "bound-tests-gate.md").read_text(encoding="utf-8")
+    sec = gate.split("## 帳的類別", 1)[1].split("\n## ", 1)[0] if "## 帳的類別" in gate else ""
+    for k in sorted(set(m._BOUND_ZERO_REASONS) - {"diff-unavailable"}):
+        check(f"reference.md 受波及合約測試那一列的帳類別有 {k}", re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", row) is not None, row[-300:])
+        check(f"Systems/bound-tests-gate〈帳的類別〉有 `{k}`", f"`{k}`" in sec, sec[:300])
+
+
 def t_bound_tests_no_contract_vs_no_pins():
     """[Issues/波及計算不讀開頭欄位登記的檔而新開的家節點看不到] 「沒有節點引用」跟「有節點引用、但那些節點沒有合約」分開講:
     改到的檔被一篇沒有合約的筆記正文寫到 → no-contract(講有節點、沒合約);改到的檔沒有任何筆記寫到 → no-pins(講沒有節點引用);
@@ -76342,6 +76357,63 @@ def t_impact_file_lists_unconfirmed_home():
         names = [x["node"] for x in res] + [x["node"] for k in ("homes", "direct", "indirect") for x in plain.get(k, [])]
         check("④JSON 的推送名單照舊沒有它(推筆記認家 d1)", "Systems/只填欄位.md" not in names, str(names))
     finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_impact_unconfirmed_home_knob_and_big_file():
+    """[代碼審 code-CSharp問題單提示批 r1 c1] 「只在開頭欄位登記的家」那一段跟認家入口同一組開關:旋鈕 LUMOS_IMPACT_HOME=0 不印;
+    家數到大檔門檻(LUMOS_IMPACT_ABOUT_MAX)不印——巨檔上家沒有鑑別力;門檻高一格的對照照印。
+    翻紅釘:旋鈕那道早退拿掉 → ①紅;大檔那道早退拿掉 → ②紅;門檻差一(>= 改 >)→ ②紅。"""
+    import shutil, subprocess as _sp, os as _os
+    root = _nh_repo()
+    try:
+        _nh_file(root, "src/pay.py")
+        _nh_node(root, "只填欄位", about=["src/pay.py"], body="這篇還沒寫出管的檔。")
+        _nh_node(root, "也只填欄位", about=["src/pay.py"], body="這篇也沒寫。")
+        _nh_commit(root)
+
+        def human(**env_extra):
+            e = dict(_os.environ)
+            e.update(env_extra)
+            r = _sp.run([sys.executable, GRAPHCTL, "impact", "--file", "src/pay.py", "--repo", str(root)], capture_output=True, text=True, env=e)
+            return r.stdout
+        out = human(LUMOS_IMPACT_HOME="0")
+        check("①旋鈕 LUMOS_IMPACT_HOME=0 → 不印只在開頭欄位登記那一段", "只在開頭欄位登記" not in out and "改動 src/pay.py" in out, out[-300:])
+        out = human(LUMOS_IMPACT_ABOUT_MAX="2")
+        check("②兩個家、大檔門檻 2(家數到門檻)→ 不印那一段", "只在開頭欄位登記" not in out and "改動 src/pay.py" in out, out[-300:])
+        out = human(LUMOS_IMPACT_ABOUT_MAX="3")
+        check("②★對照★ 兩個家、門檻 3 → 照印,兩篇都點名", "只在開頭欄位登記" in out and "Systems/只填欄位.md" in out and "Systems/也只填欄位.md" in out,
+              out[-300:])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_impact_home_pool_counts_once():
+    """[代碼審 code-CSharp問題單提示批 r1 a1] 確認過的家與沒確認的家用同一份「這支檔的家」與同一種數法判大檔:
+    家對照表的家數(含圖譜裡已經找不到的那篇)到門檻,兩邊都當大檔——沒確認的那一段不印、確認過的回報大檔。
+    家對照表用行程內快取,快取裡多一篇已經不在圖譜的節點時(圖譜被改過)兩邊不能一邊當大檔、一邊不當。
+    翻紅釘:沒確認的那邊先濾掉不在的節點再數 → ①紅。"""
+    import shutil, os as _os
+    m = _load_lumos_inproc()
+    root = _nh_repo()
+    real_map, o_env = m._impact_home_map, dict(_os.environ)
+    try:
+        _nh_file(root, "src/pay.py")
+        _nh_node(root, "只填欄位", about=["src/pay.py"], body="沒寫。")
+        _nh_commit(root)
+        env = m.Env(root / "docs" / "kg-knowledge")
+        m._impact_home_map = lambda e: ({"src/pay.py": ["Systems/只填欄位.md", "Systems/已刪掉.md"]}, {})
+        _os.environ["LUMOS_IMPACT_ABOUT_MAX"] = "2"
+        homes, big = m._impact_confirmed_homes(env, "src/pay.py", root)
+        loose = m._impact_unconfirmed_homes(env, "src/pay.py", root)
+        check("①家對照表兩篇(一篇已不在圖譜)、門檻 2 → 確認過的那邊判大檔,沒確認的那邊也當大檔不列", big is True and loose == [], f"big={big} loose={loose}")
+        _os.environ["LUMOS_IMPACT_ABOUT_MAX"] = "3"
+        loose = m._impact_unconfirmed_homes(env, "src/pay.py", root)
+        check("②★對照★ 門檻 3 → 不是大檔,只列還在圖譜的那篇", loose == ["Systems/只填欄位.md"], str(loose))
+    finally:
+        m._impact_home_map = real_map
+        _os.environ.clear()
+        _os.environ.update(o_env)
         shutil.rmtree(root, ignore_errors=True)
 
 
