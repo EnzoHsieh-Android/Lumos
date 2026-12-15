@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-10-25
-updated: 2026-12-08
+updated: 2026-12-15
 responsibility: 負責 Android 端到端驗收:範本腳本在主機端依序建 APK、裝上、跑 Maestro flow、截圖比對、記憶體與穩定性、效能並寫 steps.json,lumos android-e2e judge 判四塊、算內容指紋、寫 .lumos/e2e-records/ 的查證紀錄,macrobench.json 的 e2e 段格式,以及 code-loop check 的 Android E2E 那一道(推送前判定、按功能放行)、android-e2e waive 放行與 AI 放行待看的通知。不負責記憶體收集本身(Systems/android-stability-collector)、效能判定與 --results-dir 以外的 macrobench 行為(Systems/macrobenchmark-adapter)、截圖比對的實作(使用者的 maestro-visual-toolkit)、pre-push 的擋下原因表(Systems/bound-tests-gate)
 aliases: []
 about_code:
@@ -14,7 +14,7 @@ tags:
   - status/doing
   - scope/stack-knowledge
 summary: |-
-  WHY:指紋用那個提交自己的 e2e 段選檔,接 e2e 段的正規化雜湊、不接整份 macrobench.json(例外:e2e 段開了記憶體時,stability 段與 stability_scenarios 也另算一段雜湊接進去,見計劃決策 d1) [出處:[[Projects/Android端到端驗收_計劃]] 設計審 r2 正確性、守衛、整合三席] [因:分支加了 flow 要認得自己的紀錄;改效能基準或 results_dirs 不該讓 E2E 紀錄失效] [test:t_android_e2e_fingerprint]
+  WHY:指紋用那個提交自己的 e2e 段選檔,接 e2e 段(先拿掉 non_app_dirs 這個鍵)的正規化雜湊、不接整份 macrobench.json(例外:e2e 段開了記憶體時,stability 段與 stability_scenarios 也另算一段雜湊接進去,見計劃決策 d1) [出處:[[Projects/Android端到端驗收_計劃]] 設計審 r2 正確性、守衛、整合三席] [因:分支加了 flow 要認得自己的紀錄;改效能基準或 results_dirs 不該讓 E2E 紀錄失效] [test:t_android_e2e_fingerprint]
   WHY:judge 遇到 HEAD 跟開跑時不同、工作目錄有簿記檔以外的改動或沒追蹤的新檔、steps.json 格式不認得,就不寫紀錄、回 2 [出處:[[Projects/Android端到端驗收_計劃]] 設計審 r2 邊界席、正確性席] [因:驗的不是這一版時,紀錄會把沒驗過的程式記成通過] [test:t_android_e2e_judge_dirty_tree]
   WHY:建置或安裝失敗、裝置上的 APK 跟建出的不同或中途被換、這次被中斷,那一塊記成 unjudged 而不是 fail(整份結果只要有一塊 fail 就是 fail,沒有 fail 才看 unjudged) [出處:2026-10-25 實作] [因:那是環境沒跑成,不是程式本身的結論;紀錄要分得出是程式壞還是環境壞,推送檢查兩種都擋] [不選:一律記 fail(看紀錄的人會以為程式壞了)] [test:t_android_e2e_judge_tool_failure]
   WHY:裝置鎖放在 ~/.cache/lumos/android-e2e-lock/<序號>、寫程序編號,記的程序已經不在就清掉接手 [出處:[[Projects/Android端到端驗收_計劃]] 設計審 r2 守衛席、邊界席] [因:兩個工作樹會對同一台裝置跑;被 kill -9 或斷電時鎖會留下] [test:t_android_e2e_run_script]
@@ -58,7 +58,7 @@ summary: |-
   PITFALL:推送前判定的提醒行不以「提醒」開頭時,真的 git push 看不到 [出處:[[Projects/Android端到端驗收_計劃]] 設計審 r3 整合席] [根因:pre-push 在放行路徑只轉印含「提醒」等幾個字的行] [修法:按功能放行與 AI 放行待看兩行都以「提醒:」開頭] [test:t_android_e2e_gate_wiring]
   PITFALL:預算用完時 git 呼叫回失敗,擋下原因被講成「讀不到要推的提交」 [出處:2026-10-26 實作時測試翻紅] [根因:沒時間時 _lens_git_dl 不跑、回 None,跟 git 失敗分不出] [修法:擋下時預算已經用完就一律報成逾時與怎麼關掉一次] [test:t_android_e2e_gate_budget]
   PITFALL:推送前判定一開始就把要推的提交解成完整編號、解不出來就擋,搶在「這個專案用不用 E2E」之前,沒用 E2E 的專案被誤擋(推送前掛鉤的測試傳假的提交編號) [出處:2026-10-27 推送前全套測試翻紅 4 支] [根因:前置判斷要讀被推送提交的樹,讀不到時沒有別的線索可看] [修法:讀不到要推的提交時照安全證據閘先看工作目錄的設定,沒有 e2e 段就整道不跑、一字不印] [test:t_android_e2e_gate_unclear_blocks]
-  PITFALL:只改 .lumos/macrobench.json(拿掉 flow、關掉記憶體、整段刪掉 e2e)、App 程式沒動的提交,推送前判定說不用驗就放行 [出處:2026-10-27 代碼審 code-e2e-gate r1 資安、正確性席] [根因:兩端用同一份設定算指紋,設定本身的改動不會讓兩端指紋不同] [修法:指紋相同時另比分岔點與被推送提交自己的 e2e 段與記憶體設定,不同就要驗;被推送提交拿掉了 e2e 段就擋] [test:t_android_e2e_gate_reads_mainline_config]
+  PITFALL:只改 .lumos/macrobench.json(拿掉 flow、關掉記憶體、整段刪掉 e2e)、App 程式沒動的提交,推送前判定說不用驗就放行 [出處:2026-10-27 代碼審 code-e2e-gate r1 資安、正確性席] [根因:兩端用同一份設定算指紋,設定本身的改動不會讓兩端指紋不同] [修法:指紋相同時另比分岔點與被推送提交自己的 e2e 段(先拿掉 non_app_dirs 這個鍵:它只宣告哪些資料夾不進 App、不縮小要驗的範圍)與記憶體設定,不同就要驗;被推送提交拿掉了 e2e 段就擋] [test:t_android_e2e_gate_reads_mainline_config]
   PITFALL:被推送提交的設定讀不懂或判定逾時時,照擋下訊息設 LUMOS_SKIP_ANDROID_E2E=1 照樣被擋,CI 裡也被擋 [出處:2026-10-27 代碼審 code-e2e-gate r1 通才、邊界、正確性、合約席] [根因:兩個出口排在讀設定之後才看] [修法:判定結果是擋下時最後再看一次這兩個出口] [test:t_android_e2e_gate_unclear_blocks]
   PITFALL:陌生專案在 .lumos/e2e-records/ 放一個捷徑指到 /dev/zero,開場掛鉤與 doctor 讀它讀不完、吃光記憶體 [出處:2026-10-27 代碼審 code-e2e-gate r1 邊界席] [根因:用 stat 跟著捷徑走,裝置的大小是 0、過得了大小上限] [修法:兩邊都用 lstat 只讀一般檔,份數與單份大小同一組上限,一份讀不懂只跳過那一份] [test:t_android_e2e_ai_count_copies_agree]
   PITFALL:doctor、waive --ack 與開場掛鉤數 AI 放行待看的結果各說各話,深層巢狀的紀錄讓 waive --list 崩潰,500 份 2MB 的大清單讓開場掛鉤超過外層 10 秒 [出處:2026-10-27 代碼審 code-e2e-gate r2 邊界、資源、合約席] [根因:三處讀紀錄各寫一套(lumos 先限深再數、掛鉤直接數;太大的檔一邊佔名額一邊不佔),只限份數與單份大小、沒限總時間,json 解析遞迴爆掉的 RecursionError 沒接] [修法:同一套寬鬆讀法(只 json.loads、太大的佔名額不讀、總時間 3 秒、沒讀到的份數講出來),掛鉤的 _e2e_ai_pending_one 跟 lumos 逐字相同、測試比原文] [test:t_android_e2e_record_scan]
@@ -90,6 +90,8 @@ summary: |-
   WHY:寫驗收句、單向門宣告、另派代理審與 label 寫法的程序寫在 `skills/lumos-android-evidence/SKILL.md` 的「新增功能或使用情境時一起補」,是程序不是機械擋;機械地板只在推送檢查 [出處:[[Projects/UI流程驗收句與檢查對照_計劃]] 做法 2] [因:預期結果照需求寫、不照程式抄這類判斷擋不了,只能寫進代理照做的流程]
   SEE:[[Projects/AndroidCLI效能錄製接入_計劃]]
   WHY:清外來文字那支共用函式 [[Systems/效能假設檔]] 也在用;改它清哪些字元或截斷長度時,效能假設檔的訊息測試要一起跑 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈落地順序〉] [因:它原本是端到端驗收專屬,後來 macrobench 與效能假設檔都借用,改的人只跑端到端驗收的測試會漏] [test:t_perf_assume_messages_cleaned]
+  WHY:推送前判定時,這次改到的檔屬於某個 Gradle 模組卻沒被 app_dirs 包住、也沒被 non_app_dirs 免除就擋,點名模組;non_app_dirs 不算進設定比對與指紋,它的一項只管到底下的下一個建置檔資料夾為止 [出處:[[Projects/多模組設定漏列模組要講_計劃]];2026-12-11 三模組實驗專案實跑只列 app 時別模組的分支判不用驗] [因:沒涵蓋的模組本來就不在指紋裡,不擋就是安靜漏掉;補逃生門不該讓已驗的紀錄對不上;外層資料夾寫進去不該把裡面會進 App 的模組一起消音] [不選:沿用 exclude(一寫這個鍵預設的單元測試排除就失效);列出專案所有沒涵蓋的模組(沒改到的也吵)] [代價:每次有 e2e 段的推送多跑一次 git diff;效能測試模組、buildSrc 第一次改到會被擋一次] [test:t_e2e_gate_uncovered_module]
+  SEE:[[Systems/gradle模組認法]]
 verified_by:
   - "[[Verification/2026-10-25_端到端驗收實機初跑]]"
   - "[[Verification/2026-10-25_端到端驗收四塊實跑與情境實驗]]"
