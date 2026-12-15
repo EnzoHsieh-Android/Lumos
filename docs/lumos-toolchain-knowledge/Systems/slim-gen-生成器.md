@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-31
-updated: 2026-11-02
+updated: 2026-12-16
 self_audit: sonnet/2026-08-21
 tags:
   - type/system
@@ -23,6 +23,7 @@ summary: |-
   WHY:[2026-09-29 [[Projects/最低Python版本改3.14_計劃]]]完整版最低 Python 改成 3.14,主程式開頭多了「版本不夠就改用 3.14 重跑」;精簡版不拉下限,生成器(`scripts/slim-gen.py`)只剝掉用 python-floor gate begin/end 框起來的那三行呼叫,找 3.14 的函式留著(python-path 與 doctor 用得到,整段剝掉產物會在那些地方出錯)。只有開頭沒有結尾就拒絕出貨 [test:t_update_prints_python314_notice_and_slim_strips_floor]
   PITFALL:保留指令裡的區域變數若跟別處的內部函式同名,產生器會把那支內部函式往下的整條呼叫路徑收進產物(2026-11-02 健康檢查的迴圈變數 _say 撞到代碼審的內部函式,產物多約 7800 行) [出處:2026-11-02 測試防竄改推送前全套測試] [根因:閉包用 ast.walk 收全部層級的函式、只按名字對,區域變數或內部函式同名都當成同一支] [test:t_slim_gen] [修法:改變數名;被收進來的路徑剛好帶進呼叫了卻沒定義的名字,才會被懸空檢查抓到]
   REVISIT:2026-12-15 評估讓閉包只認頂層函式(內部函式與區域變數不參與名字比對),或加產物行數相對原檔的上限守衛,讓撞名不再只靠懸空檢查碰巧抓到
+  PITFALL:改 run_doctor 的參數會讓精簡版 doctor 反事實測試找不到竄改點而紅,功能分支推送前本機只跑關鍵字子集碰不到它,要到 PR 的 CI 全套才現形 [出處:2026-12-15 C# 輸出批 PR CI 紅] [根因:測試把 run_doctor 整行簽名寫死當竄改點] [test:t_slim_gate_doctor_nameerror_counterfactual] [修法:改簽名時同步改測試裡的竄改點字串;本機先跑 -k t_slim_gate]
 verified_by:
   - "[[Verification/2026-07-31_slim-gen生成器落地]]"
   - "[[Verification/2026-07-31_公開精簡版交付]]"
