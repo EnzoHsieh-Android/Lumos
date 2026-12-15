@@ -208774,7 +208774,7 @@ def t_choice_watch_items_edges():
         old_hits = tbl.get(_hl.sha256(text.encode("utf-8")).hexdigest()) or []
         tbl[_hl.sha256(new.encode("utf-8")).hexdigest()] = [*old_hits, {k: list(v) if isinstance(v, tuple) else v for k, v in h9.items()}]
         hp.write_text(_j.dumps(tbl), encoding="utf-8")
-        r = _ck_run(root, fake)
+        r = _ck_run(root, fake, PYTHON_CPU_COUNT="10")   # 固定核數:CI 機器核少會退回單份,現場就不成立
         check("S6 平行跑時〈待看〉只印一次、列出那一行", "份合計" in r.stdout and sum(1 for ln in r.stdout.splitlines() if "待看(" in ln) == 1
               and list(_cpl_watch(r.stdout)) == ["沒有可用壞法"], f"rc={r.returncode}\n{r.stdout[-2500:]}\n{r.stderr[-600:]}")
         # 子程序分到的行自己就在〈待看〉裡時(例:壞法編不過)也不印、不提高離開碼:上面那個現場子程序分到的行都被殺掉,分不出來
