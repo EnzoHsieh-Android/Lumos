@@ -33,11 +33,51 @@ DOTNET_PROJECT_EXTS = ('.csproj', '.fsproj', '.vbproj')
 # 只看目錄裡的相對路徑——給 tests/ 時旁邊的 helpers.py 不算;其他語言的測試框架靠註記或測試專案認測試(xUnit/NUnit 的測試專案慣例叫 *.Tests、
 # *Tests,裡面的檔名不一定含 test),所以另把給的目錄自己的名字算進去。不用完整絕對路徑:上層資料夾名含 test 字樣(latest、contest)會把整棵都算進來
 NAME_ONLY_SUFFIXES = ('.py',)
-# 給的目錄名只認 test/tests 這個詞(代碼審 code-CSharp問題單輸出批 r1 G3):前面是開頭或分隔符 ._-(大小寫都算),或駝峰——大寫 Test/Tests 接在小寫或數字後;
-# 後面是結尾或分隔符。OrderTests、Order.Tests、tests、UnitTest、e2e-tests 算;latest-web、contest、attest 這類只是含 test 字母的名字不算
-DIR_TEST_WORD = re.compile(r'(?:(?:^|[._-])(?i:tests?)|(?<=[a-z0-9])Tests?)(?=$|[._-])')
-NO_CANDIDATES = ('這個目錄底下沒有檔名或路徑含 test 的已知語言檔(Python 只看檔名與目錄裡的相對路徑;其他語言另看給的目錄名有沒有 test/tests 這個詞,'
-                 '例如 OrderTests/、Order.Tests/,latest-web/ 不算)——要掃就直接給測試檔,或給測試專案那一層目錄')
+# 給的那一層目錄是不是測試目錄(代碼審 code-CSharp問題單輸出批 r1 G3、r2 H1;正則字表連兩輪被打穿,換成「先看結構、名字拆詞備援」):
+# ① 結構優先:那一層有 .NET 專案檔,而且宣告成測試專案——IsTestProject 為 true、參考 Microsoft.NET.Test.Sdk 套件、或用 MSTest.Sdk
+#   (.NET 官方以測試 SDK 與 IsTestProject 屬性判測試專案)。專案檔只讀前 DIR_PROJ_READ 位元組,讀不到當沒宣告。
+# ② 名字備援:按 ._- 切段、每段按駝峰切詞(連續大寫的縮寫切到下一個大寫加小寫之前:APITests→API|Tests),任一詞不分大小寫是 test 或 tests;
+#   或整段全小寫且以 tests 結尾(unittests、e2etests)。latest、contest、attest、testdata 不算。上層目錄不看(上層叫 latest 或 Billing.Tests 不把整棵拉進來)
+DIR_PROJ_READ = 64 * 1024
+DIR_PROJ_TEST_MARKS = (re.compile(r'<IsTestProject>\s*true\s*</IsTestProject>', re.I),
+                       re.compile(r'Include\s*=\s*["\']Microsoft\.NET\.Test\.Sdk["\']', re.I),
+                       re.compile(r'(?:Sdk|Name)\s*=\s*["\']MSTest\.Sdk(?:/[^"\']*)?["\']', re.I))
+DIR_NAME_SEG = re.compile(r'[._-]+')
+DIR_NAME_WORD = re.compile(r'[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+')
+
+
+def dir_name_is_test(name):
+    """目錄名(只有那一層)拆詞後有沒有 test/tests 這個詞;整段全小寫且以 tests 結尾也算。"""
+    for seg in DIR_NAME_SEG.split(name):
+        if seg.islower() and seg.endswith('tests'):
+            return True
+        if any(w.lower() in ('test', 'tests') for w in DIR_NAME_WORD.findall(seg)):
+            return True
+    return False
+
+
+def dir_project_is_test(path):
+    """這一層有沒有宣告成測試專案的 .NET 專案檔(只看這一層、只讀前 DIR_PROJ_READ 位元組;讀不到的檔跳過)。"""
+    try:
+        names = sorted(os.listdir(path))
+    except OSError:
+        return False
+    for n in names:
+        p = Path(path) / n
+        if not n.endswith(DOTNET_PROJECT_EXTS) or p.is_symlink() or not p.is_file():
+            continue
+        try:
+            with open(p, 'rb') as fh:
+                head = fh.read(DIR_PROJ_READ).decode('utf-8', 'replace')
+        except OSError:
+            continue
+        if any(m.search(head) for m in DIR_PROJ_TEST_MARKS):
+            return True
+    return False
+
+
+NO_CANDIDATES = ('這個目錄底下沒有檔名或路徑含 test 的已知語言檔(Python 只看檔名與目錄裡的相對路徑;其他語言另看給的那一層是不是測試專案:專案檔宣告成測試專案,'
+                 '或目錄名拆詞後有 test/tests,例如 OrderTests/、Order.Tests/、APITests/,latest-web/ 不算)——要掃就直接給測試檔,或給測試專案那一層目錄')
 LIMIT = 10 * 1024 * 1024
 
 
@@ -226,7 +266,7 @@ def discover(paths, report):
         elif path.is_dir():
             def error(exc):
                 report['inputs'].append({'path': str(exc.filename), 'status': 'error', 'reason': str(exc)})
-            own = DIR_TEST_WORD.search(path.resolve().name) is not None   # 給的目錄自己的名字是不是測試目錄(給 . 也取得到;見 NAME_ONLY_SUFFIXES 上面的說明)
+            own = dir_project_is_test(path) or dir_name_is_test(path.resolve().name)   # 給的那一層是不是測試目錄(給 . 也取得到名字;見 DIR_PROJ_READ 上面的說明)
             for directory, dirs, names in os.walk(path, followlinks=False, onerror=error):
                 dotnet = any(n.endswith(DOTNET_PROJECT_EXTS) for n in names)
                 dirs[:] = sorted(d for d in dirs if d not in EXCLUDED and not (dotnet and d in DOTNET_OUTPUT_DIRS)
@@ -309,7 +349,7 @@ def main(argv=None, *, args=None):
               'complete': True, 'verdict': 'not_assessed', 'inputs': [], 'implementations': [],
               'findings': [], 'limitations': ['Python assert／unittest self.assert*／明示 check helper；局部直線代入，非跨函式資料流。',
                   '不能證明業務判準、情境成立或測試抓錯能力；非 Python 適配器只含選配來源自比規則。',
-                  '目錄模式只選路徑含 test 的已知語言檔(Python 看目錄裡的相對路徑;其他語言另看給的目錄名有沒有 test/tests 這個詞)，排除 ' + ', '.join(sorted(EXCLUDED)) + '；同一層有 .NET 專案檔時另排除 bin、obj']}
+                  '目錄模式只選路徑含 test 的已知語言檔(Python 看目錄裡的相對路徑;其他語言另看給的那一層是不是測試專案:專案檔宣告或目錄名拆詞)，排除 ' + ', '.join(sorted(EXCLUDED)) + '；同一層有 .NET 專案檔時另排除 bin、obj']}
     report['tool']['adapter_source_sha256'] = hashlib.sha256(Path(__file__).with_name('test_quality_semgrep.py').read_bytes()).hexdigest()
     report['assertion_helpers'] = args.check_helper
     models = load_models(args.implementation, report)

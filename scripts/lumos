@@ -30898,6 +30898,9 @@ _KILL_COMPILE_RE = re.compile(r"(?m)^e: (?:file://)?\S+\.kts?[:(]|Compilation er
 # 這裡用環境變數(MSBuild 把環境變數當屬性讀),使用者自己設了就照他的。
 # ★只認命令字面叫到 dotnet 的★:Gradle、Xcode 這些常駐程序也可能靠暫存目錄找彼此,不一律改;包在自己腳本裡叫 dotnet 的認不到。
 _DOTNET_CMD_RE = re.compile(r"(?<![\w.-])dotnet(?:\.exe)?(?![\w.\-/])")
+# lumos 自己的 dotnet-sarif 轉接指令(整專案命令的 C# 寫法):它自己開的暫存目錄在 finally 刪,但外層逾時或中斷時整個群組被 SIGKILL、finally 不跑;
+# 外層一樣給它專屬暫存目錄並整棵刪,裡面再開的就落在那棵底下一起刪(代碼審 code-CSharp問題單輸出批 r2 H2)
+_DOTNET_SARIF_CMD_RE = re.compile(r"(?<![\w.-])dotnet-sarif(?![\w.-])")
 _DOTNET_TMP_VARS = ("TMPDIR", "TMP", "TEMP")
 _DOTNET_QUIET_VARS = (("MSBUILDDISABLENODEREUSE", "1"), ("UseSharedCompilation", "false"))
 
@@ -30909,11 +30912,11 @@ def _dotnet_cmd_hit(cmd):
 
 
 def _dotnet_child_tmp(cmd):
-    """cmd 會叫 dotnet → 新開一個暫存資料夾、回它的路徑;不會 → None。用完交給 _dotnet_child_tmp_drop。
+    """cmd 會叫 dotnet(或叫 lumos 的 dotnet-sarif 轉接指令,見 _DOTNET_SARIF_CMD_RE)→ 新開一個暫存資料夾、回它的路徑;不會 → None。用完交給 _dotnet_child_tmp_drop。
     工作樹模式(_LINT_WT_REG 不是 None)另外登記進 borrowed_dirs 格:收到 SIGTERM 時處理器照那格刪了才 os._exit
     (os._exit 不跑呼叫端的 finally;登記寫法同秘密掃描的 _ss_tmp_register;代碼審 code-CSharp問題單輸出批 r1 G2)。"""
     import tempfile
-    if not _dotnet_cmd_hit(cmd):
+    if not _dotnet_cmd_hit(cmd) and _DOTNET_SARIF_CMD_RE.search(" ".join(str(x) for x in cmd) if isinstance(cmd, (list, tuple)) else str(cmd or "")) is None:
         return None
     tmp = tempfile.mkdtemp(prefix="lumos-dotnet-tmp-")
     if _LINT_WT_REG is not None:
@@ -90482,15 +90485,15 @@ def _situation_rule_drop_lock(lock):
 def _situation_rule_force_exit(st):
     """第二個終止訊號:收掉還在跑的測試程序群組(_KILL_RUN_LIVE)、刪自己的寫入鎖檔(st.lock)、印 st.force_msg,os._exit(st.force_rc)。
     不等收尾(收尾卡住時這是唯一的出口;代碼審 r3 資源 z1)。
-    st.on_force(選用回呼):收程序群組之前先叫一次(證據包用它收掉新增告警閘登記表裡的檢查工具群組,比照 _lint_wt_on_term;
+    st.on_force(選用回呼):收完 _KILL_RUN_LIVE 的程序群組之後叫一次(證據包用它收掉新增告警閘登記表裡的檢查工具群組、再刪借用者暫存,比照 _lint_wt_on_term;
     Projects/證據包產生與派工注入_計劃 範圍 3)。回呼出錯不擋強制結束。"""
+    for proc in list(_KILL_RUN_LIVE.values()):   # ★先收程序群組、再叫回呼★:回呼會刪暫存(證據包刪 borrowed_dirs),程序還活著時先刪它可能接著寫(同 _lint_wt_reap 的順序;代碼審 code-CSharp問題單輸出批 r2 H3)
+        _kill_proc_group(proc)
     if getattr(st, "on_force", None) is not None:
         try:
             st.on_force()
         except Exception:   # 回呼出錯照樣強制結束
             pass
-    for proc in list(_KILL_RUN_LIVE.values()):
-        _kill_proc_group(proc)
     if _KILL_WT_LIVE:   # 留下的隔離工作樹印出來(改動選擇點計劃範圍 2:強制結束時人要知道去哪裡收)
         _situation_rule_stderr("\n留下的隔離工作樹(一天後清殘骸會收,要先看就去這裡):" + "、".join(sorted(_KILL_WT_LIVE)) + "\n")
     if st.lock is not None:
@@ -100988,7 +100991,7 @@ def cmd_python_path():
     return 0
 
 
-_TEST_QUALITY_BUNDLE_DIGESTS = {'test_quality_semgrep.py': 'fe3ad6472731b5de87eccff87dd639feb3c1d358cc94ae574feff24b3346e9af', 'test_quality_scan.py': 'bfba7c028fc9e5c3ede9417eec60d3995885c9abbb033556159333a0cb0f4577', 'test_quality.py': '91ec7f41e892271d2ef5c8feec30923cb65c5d00154db7548312b80a79af0477'}
+_TEST_QUALITY_BUNDLE_DIGESTS = {'test_quality_semgrep.py': 'fe3ad6472731b5de87eccff87dd639feb3c1d358cc94ae574feff24b3346e9af', 'test_quality_scan.py': '31ed6480b3e8f36f10ece2dc39760ff0d7e2c14eb58e59ef57215a265e4e8098', 'test_quality.py': '91ec7f41e892271d2ef5c8feec30923cb65c5d00154db7548312b80a79af0477'}
 
 
 # 載入順序=依賴順序:轉接器頂層 import 共用 runner,被依賴者要先從已驗 bytes 登記,

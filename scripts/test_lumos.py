@@ -207494,6 +207494,100 @@ print("NOT-INTERRUPTED")
             _os_mod.environ["TMPDIR"] = saved_env
 
 
+def t_dotnet_child_tmpdir_sarif_outer_timeout():
+    """[代碼審 code-CSharp問題單輸出批 r2 H2] dotnet-sarif 被外層 _kill_run 逾時(整個群組 SIGKILL)時,它自己的 finally 不跑;
+    外層要認得 dotnet-sarif 命令、一樣給專屬暫存目錄並在收尾整棵刪,裡面 dotnet-sarif 再開的暫存目錄就落在那棵底下一起刪掉。
+    走真的 _kill_run 逾時路徑:假 dotnet 睡 30 秒、TMPDIR 指私有目錄,4 秒後外層逾時。判準:私有目錄裡不剩 lumos-dotnet-tmp-*。
+    翻紅釘:外層不認 dotnet-sarif → 留下 dotnet-sarif 開的那個目錄、紅;helper 判斷照舊不把 dotnet-sarif 當成會叫 dotnet 的命令本身(上一支測試守)。"""
+    import shlex
+    import time as _t
+    m = _lng_module()
+    bindir, rec, priv = _dnt_setup()
+    saved_path, saved_td, saved_env = _os_mod.environ.get("PATH", ""), tempfile.tempdir, _os_mod.environ.get("TMPDIR")
+    _os_mod.environ["PATH"] = f"{bindir}{_os_mod.pathsep}{saved_path}"
+    _os_mod.environ["TMPDIR"] = str(priv)
+    _os_mod.environ["FAKE_DNT_SLEEP"] = "30"
+    tempfile.tempdir = str(priv)
+    out_dir = Path(tempfile.mkdtemp(prefix="gctl-dnt-out-", dir=str(bindir.parent)))
+    pid = None
+    try:
+        cmd = f"( {shlex.quote(sys.executable)} {shlex.quote(GRAPHCTL)} dotnet-sarif --project App.sln --out-dir {shlex.quote(str(out_dir))} ) </dev/null"
+        rc, _tail, _el, to = m._kill_run(cmd, str(priv), 8, nowatch=False)
+        rows = _dnt_recs(rec)
+        if rows:
+            pid = rows[-1]["pid"]
+        check("★前置★ 外層逾時、裡面的假 dotnet build 有被叫到", rc is None and to is True and rows and rows[-1]["argv"][:1] == ["build"], (rc, to, rows[-1:]))
+        _t.sleep(0.3)
+        left = sorted(x for x in _os_mod.listdir(priv) if x.startswith("lumos-dotnet-tmp-"))
+        check("外層逾時後私有暫存區不剩 lumos-dotnet-tmp-*(含 dotnet-sarif 自己開的那個)", left == [], (left, rows[-1:]))
+        got = {}
+        for x in ("py lumos dotnet-sarif --project a", "lumos dotnet-sarif", "dotnet-sarifx", "my-dotnet-sarif", "cat dotnet-sarif.txt", "echo hi"):
+            t = m._dotnet_child_tmp(x)
+            got[x] = t is not None
+            m._dotnet_child_tmp_drop(t)
+        check("判斷:整詞 dotnet-sarif 算;dotnet-sarifx、my-dotnet-sarif、dotnet-sarif.txt、不相干的命令不算",
+              got == {"py lumos dotnet-sarif --project a": True, "lumos dotnet-sarif": True, "dotnet-sarifx": False, "my-dotnet-sarif": False,
+                      "cat dotnet-sarif.txt": False, "echo hi": False}, got)
+    finally:
+        _os_mod.environ.pop("FAKE_DNT_SLEEP", None)
+        if pid:
+            for kill in (_os_mod.killpg, _os_mod.kill):
+                try:
+                    kill(pid, 9)
+                except OSError:
+                    pass
+        _os_mod.environ["PATH"] = saved_path
+        tempfile.tempdir = saved_td
+        if saved_env is None:
+            _os_mod.environ.pop("TMPDIR", None)
+        else:
+            _os_mod.environ["TMPDIR"] = saved_env
+
+
+def t_evidence_pack_force_kills_before_reap():
+    """[代碼審 code-CSharp問題單輸出批 r2 H3] 第二個中斷訊號強制結束(_situation_rule_force_exit 加證據包的 on_force 回呼):
+    要先收掉 _KILL_RUN_LIVE 裡還在跑的程序群組(整專案命令的建置),再刪 borrowed_dirs 的暫存資料夾——照 _lint_wt_reap 寫明的「先收工具、再刪暫存」;
+    程序還活著時先刪,它可能接著往裡面寫。新增告警閘登記表裡的工具群組一樣先收。判準:記下收群組與刪暫存的先後,刪暫存在所有收群組之後。
+    翻紅釘:照舊先叫回呼(回呼裡刪暫存)、之後才收 _KILL_RUN_LIVE → 紅。"""
+    import types as _ty
+    m = _lng_module()
+    log = []
+    live = _ty.SimpleNamespace(pid=999991, name="kill-run")
+    tool = _ty.SimpleNamespace(pid=999992, name="lint-tool")
+    saved = (m._kill_proc_group, m._lint_wt_reap_borrowed, m.os._exit, m._situation_rule_stderr)
+    m._kill_proc_group = lambda proc: log.append(("kill", proc.name))
+    real_reap = saved[1]
+    m._lint_wt_reap_borrowed = lambda reg: (log.append(("reap", None)), real_reap(reg))
+
+    class _Exit(BaseException):
+        pass
+
+    def _fake_exit(rc):
+        raise _Exit(rc)
+    m.os._exit = _fake_exit
+    m._situation_rule_stderr = lambda s: None
+    d = Path(tempfile.mkdtemp(prefix="gctl-epf-"))
+    m._lint_wt_begin(None, handler=False)
+    m._LINT_WT_REG["procs"][tool.pid] = tool
+    m._LINT_WT_REG["borrowed_dirs"].add(str(d))
+    m._KILL_RUN_LIVE[live.pid] = live
+    try:
+        st = _ty.SimpleNamespace(on_force=m._evidence_pack_on_force, lock=None, force_msg="x", force_rc=2)
+        try:
+            m._situation_rule_force_exit(st)
+        except _Exit:
+            pass
+    finally:
+        m._KILL_RUN_LIVE.pop(live.pid, None)
+        m._kill_proc_group, m._lint_wt_reap_borrowed, m.os._exit, m._situation_rule_stderr = saved
+        m._LINT_WT_REG["procs"].clear()
+        m._lint_wt_end(handler=False)
+    reap_at = [i for i, e in enumerate(log) if e[0] == "reap"]
+    kills = [i for i, e in enumerate(log) if e[0] == "kill"]
+    check("★前置★ 兩種程序群組都收了、暫存刪了一次、資料夾不在", ("kill", "kill-run") in log and ("kill", "lint-tool") in log and len(reap_at) == 1 and not d.exists(), log)
+    check("刪暫存在收掉所有程序群組之後(_KILL_RUN_LIVE 先收)", reap_at and kills and max(kills) < reap_at[0], log)
+
+
 def _hon2_lint_new(root, rng):
     r = subprocess.run([sys.executable, GRAPHCTL, "lint-new", "--diff", rng, "--repo", str(root)], capture_output=True, text=True,
                        stdin=subprocess.DEVNULL, timeout=300)
