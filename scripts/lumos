@@ -46894,11 +46894,12 @@ _PITFALL_SQLI_DYNAMIC = re.compile(
     r"|`[^`]*\$\{|\"[^\"]*\$(?:\{|[A-Za-z_])|'[^']*\$(?:\{|[A-Za-z_])"  # JS 樣板、Kotlin/Dart 字串樣板($1 這種位置參數不算)
     r"|\b[Ss]tring\.[Ff]ormat\s*\(|\.format(?:ted)?\s*\(|\bSprintf\s*\(")  # 格式化
 # Python 的 % 運算只在字串外面才算:先挖空字串字面再找「字串後接 %」——字串裡的 % 是 LIKE 萬用字元(代碼審 r1 折入)
-_PITFALL_SQLI_PCT = re.compile(r"[\"']\s*%\s*[\w(\[]")
+_PITFALL_SQLI_PCT = re.compile(r"[\"']\s*%\s*[\w(\[{]")   # % 後接變數、元組、清單或字典
 # EF Core 收 FormattableString 的 API 會把 {x} 轉成參數,插值字串本身不算動態組字串(官方 SQL Queries〈Passing parameters〉;
-# FromSqlRaw／ExecuteSqlRaw 不在此列)。先把這幾個呼叫的插值字串整段換掉,其餘部分照判
+# FromSqlRaw／ExecuteSqlRaw 不在此列;SqlQuery 也不在:EF6 的 Database.SqlQuery<T>(string) 插值就是注入,分不出版本照問)。
+# 先把這幾個呼叫的插值字串換成空字串字面,後面再接拼接照樣判得到(代碼審 r2 折入)
 _PITFALL_SQLI_EF_SAFE = re.compile(
-    r"\b(?:FromSql|FromSqlInterpolated|ExecuteSql|ExecuteSqlAsync|ExecuteSqlInterpolated|ExecuteSqlInterpolatedAsync|SqlQuery)"
+    r"\b(?:FromSql|FromSqlInterpolated|ExecuteSql|ExecuteSqlAsync|ExecuteSqlInterpolated|ExecuteSqlInterpolatedAsync)"
     r"\s*(?:<[^>()]*>)?\s*\(\s*(?:\$@?|@\$)\"(?:\\.|\"\"|[^\"\\])*\"")
 _PITFALL_SQLI_Q = "SQL 字串用拼接、插值或格式化帶進變數:輸入有沒有參數化(綁定參數),會不會 SQL 注入?(EF Core 的 FromSql／FromSqlInterpolated 與 tagged template 會自動參數化)"
 
@@ -46907,7 +46908,7 @@ def _pitfall_sqli_hit(code):
     """一行改動 → 是不是「SQL 字串帶進變數」(要問注入)。兩個條件都看原文:有 SQL 形狀、且有動態組字串的寫法。"""
     if not _PITFALL_SQLI_SHAPE.search(code):
         return False
-    rest = _PITFALL_SQLI_EF_SAFE.sub("SAFE(", code)
+    rest = _PITFALL_SQLI_EF_SAFE.sub('SAFE(""', code)
     return bool(_PITFALL_SQLI_DYNAMIC.search(rest) or _PITFALL_SQLI_PCT.search(_strip_string_literals(rest)))
 
 

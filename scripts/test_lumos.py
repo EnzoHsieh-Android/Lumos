@@ -15273,6 +15273,11 @@ _PFD_SQLI_POS = (   # (檔, 一行):SQL 字串用拼接、插值或格式化帶�
     ("q3.py", "cur.execute(\"INSERT INTO t VALUES ({})\".format(v))"),
     ("q4.py", "cur.execute(\"SELECT * FROM t WHERE id = %d\"%uid)"),
     ("Raw2.cs", "var o = db.Orders.FromSqlRaw($\"SELECT * FROM Orders WHERE Id = {id}\");"),
+    # 代碼審 r2 折入:EF6 的 Database.SqlQuery<T>(string) 收一般字串,插值就是注入(EF Core 7 起才改收 FormattableString,分不出版本照問);
+    # 安全 API 的插值字串後面再接拼接照問;Python 的 % 後接字典
+    ("Sq.cs", "var n = db.Database.SqlQuery<int>($\"SELECT Id FROM Orders WHERE Id = {id}\");"),
+    ("EfCat.cs", "var o = db.Orders.FromSql($\"SELECT * FROM Orders WHERE Id = {id}\" + extra);"),
+    ("q5.py", "cur.execute(\"SELECT * FROM t WHERE id = %(id)s\" % {\"id\": uid})"),
 )
 _PFD_SQLI_NEG = (   # 參數化或不是 SQL:不問注入
     ("p.py", "cur.execute(\"SELECT * FROM users WHERE id = %s\", (uid,))"),
@@ -15285,7 +15290,7 @@ _PFD_SQLI_NEG = (   # 參數化或不是 SQL:不問注入
     ("Ef.cs", "var o = db.Orders.FromSqlInterpolated($\"SELECT * FROM Orders WHERE Id = {id}\");"),
     ("Ef2.cs", "var o = db.Orders.FromSql($\"SELECT * FROM Orders WHERE Id = {id}\");"),
     ("Ef3.cs", "await db.Database.ExecuteSqlAsync($@\"DELETE FROM Orders WHERE Id = {id}\");"),
-    ("Ef4.cs", "var n = db.Database.SqlQuery<int>($\"SELECT Id FROM Orders WHERE Id = {id}\");"),
+    ("Ef4.cs", "await db.Database.ExecuteSqlInterpolatedAsync($\"DELETE FROM Orders WHERE Id = {id}\");"),
 )
 
 
