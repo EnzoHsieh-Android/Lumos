@@ -46182,7 +46182,7 @@ def t_slim_gate_doctor_nameerror_counterfactual():
     check("★C3 反事實★ fixture: 生成 rc0", r.returncode == 0, r.stdout + r.stderr)
 
     text = dist_cli.read_text(encoding="utf-8")
-    marker = "def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, verbose=False, touched=None):"  # 2026-08-21 +verbose(體檢 #10);2026-09-22 +touched(本機只擋碰到的)
+    marker = "def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, verbose=False, touched=None, capped=False):"  # 2026-08-21 +verbose(體檢 #10);2026-09-22 +touched(本機只擋碰到的);2026-12-15 +capped(--ci 的全列拆出來)
     check("★C3 反事實★ 產物含預期的 run_doctor 簽名(竄改點存在,前提沒漂移)",
           marker in text, "")
     tampered = text.replace(
@@ -207899,6 +207899,521 @@ def t_basis_budget_and_cache():
         m._lens_git, m._REVIEW_BASIS_BUDGET_SECS, m._nodehome_cat_sizes, m._ReviewBasisCtx = real_git, real_budget, real_sizes, real_ctx
         m._REVIEW_BASIS_ITEMS_MAX, m._review_basis_judge = real_max, real_judge
         _sh.rmtree(ctx["root"], ignore_errors=True)
+
+
+# ── C# 實跑查到的老實話小毛病(Issues/CSharp實跑查到的三個小毛病、CSharp測試被動手腳新增告警閘回乾淨也不講沒比過、
+#    推送輸出被健檢全列洗版、新增告警閘兩版都建置失敗時只說沒檢查到)──
+def t_lintcheck_undeclared_says_so():
+    """[Issues/CSharp實跑查到的三個小毛病 第 1 項] 沒宣告任何檢查工具時 lint-check 一般模式要印一行講「沒宣告、所以沒檢查」,
+    結束碼照舊 0(沒宣告=刻意不查);--json 照舊只有一行 JSON、declared 為假。判準來源:單子〈什麼條件算修好〉第 1 條(重現:零輸出、rc 0)。
+    翻紅釘:沒宣告那條不印 → 第一條紅;印到 --json 裡 → JSON 那條紅。"""
+    import json as _j
+    td = Path(tempfile.mkdtemp(prefix="gctl-lcu-"))
+    subprocess.run(["git", "init", "-q", str(td)], check=True)
+    r = subprocess.run([sys.executable, GRAPHCTL, "lint-check", "--repo", str(td)], capture_output=True, text=True, timeout=60)
+    check("沒宣告:一般模式印一行「沒宣告」、點名兩支宣告檔、rc 0",
+          r.returncode == 0 and "沒宣告" in r.stdout and ".lumos/lint.json" in r.stdout and ".lumos/lint-project.json" in r.stdout,
+          f"rc={r.returncode} out={r.stdout!r} err={r.stderr[-300:]}")
+    rj = subprocess.run([sys.executable, GRAPHCTL, "lint-check", "--repo", str(td), "--json"], capture_output=True, text=True, timeout=60)
+    lines = [ln for ln in rj.stdout.splitlines() if ln.strip()]
+    check("沒宣告:--json 照舊只有一行 JSON、declared 為假、rc 0",
+          rj.returncode == 0 and len(lines) == 1 and _j.loads(lines[0]).get("declared") is False, rj.stdout)
+
+
+def t_lintcheck_undeclared_say_shared():
+    """[代碼審 code-CSharp問題單輸出批 r1 G4] 「沒宣告檢查工具、這次沒檢查」那句只有一個出處(具名常數 _LINT_UNDECLARED_SAY):
+    lint-check 一般模式與放行小結(_cl_say_lint_ok 遇 no-config)印的都是那個常數的整句,常數點名兩支宣告檔。
+    翻紅釘:任一處改回自己內嵌一句(說法跟常數不同)→ 那一處紅。"""
+    m = _load_lumos_inproc()
+    say_const = getattr(m, "_LINT_UNDECLARED_SAY", "")
+    check("★前置★ 具名常數存在、點名兩支宣告檔", ".lumos/lint.json" in say_const and ".lumos/lint-project.json" in say_const, say_const)
+    td = Path(tempfile.mkdtemp(prefix="gctl-lcs-"))
+    subprocess.run(["git", "init", "-q", str(td)], check=True)
+    r = subprocess.run([sys.executable, GRAPHCTL, "lint-check", "--repo", str(td)], capture_output=True, text=True, timeout=60)
+    check("lint-check 一般模式印的是那個常數整句", bool(say_const) and say_const in r.stdout, r.stdout)
+    say = _tqg_say(m._cl_say_lint_ok, {"status": "no-config", "reason": "沒宣告"})
+    check("放行小結 no-config 印的是那個常數整句", bool(say_const) and say_const in say, say)
+
+
+def t_init_scaffold_reported_once():
+    """[Issues/CSharp實跑查到的三個小毛病 第 2 項] lumos init 建新圖譜:只印一次建骨架,不再接著印「vault 已存在,跳過」;
+    --force 在既有圖譜上重跑:「已存在,跳過」只印一次。HOME 指到臨時目錄,不碰本機家目錄。判準來源:單子〈什麼條件算修好〉第 2 條
+    (輸出裡同一個圖譜只提到一次)。翻紅釘:第 4 步照舊無條件建骨架 → 兩條都紅;來源不可用(沒建到)時不補建 → 第三條紅。"""
+    src = Path(GRAPHCTL).resolve().parent.parent
+    home = Path(tempfile.mkdtemp(prefix="gctl-init1-home-"))
+    proj = Path(tempfile.mkdtemp(prefix="gctl-init1-proj-"))
+    subprocess.run(["git", "init", "-q", str(proj)], check=True)
+    env = dict(_os_mod.environ, HOME=str(home), USERPROFILE=str(home), LUMOS_HOME=str(src))
+
+    def init(*extra, environ=env):
+        r = subprocess.run([sys.executable, GRAPHCTL, "init", "--no-pull", *extra], cwd=str(proj), capture_output=True, text=True,
+                           env=environ, stdin=subprocess.DEVNULL, timeout=300)
+        return r.returncode, r.stdout + r.stderr
+    rc, out = init()
+    check("新圖譜:建骨架那行只印一次、不印「已存在,跳過」、圖譜建成",
+          rc == 0 and out.count("✓ scaffold") == 1 and "跳過 scaffold" not in out and len(list(proj.glob("docs/*-knowledge/MOC"))) == 1,
+          f"rc={rc}\n{out[-1500:]}")
+    rc2, out2 = init("--force")
+    check("--force 在既有圖譜上:「已存在,跳過」只印一次、不印建骨架", rc2 == 0 and out2.count("跳過 scaffold") == 1 and "✓ scaffold" not in out2,
+          f"rc={rc2}\n{out2[-1500:]}")
+    proj3 = Path(tempfile.mkdtemp(prefix="gctl-init1-proj3-"))
+    subprocess.run(["git", "init", "-q", str(proj3)], check=True)
+    r3 = subprocess.run([sys.executable, GRAPHCTL, "init", "--no-pull"], cwd=str(proj3), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                        env=dict(env, LUMOS_HOME=str(home / "no-such-src")), timeout=300)
+    out3 = r3.stdout + r3.stderr
+    check("來源不可用(vendor 沒跑到建骨架):照樣建好圖譜、建骨架那行印一次",
+          len(list(proj3.glob("docs/*-knowledge/MOC"))) == 1 and out3.count("✓ scaffold") == 1, f"rc={r3.returncode}\n{out3[-1500:]}")
+
+
+_DNT_FAKE = r'''#!{py}
+import json, os, sys, tempfile
+t = os.environ.get("TMPDIR", "")
+leak = tempfile.mkdtemp()                     # 照真的 dotnet test 在暫存區留一個空目錄
+rec = {{"argv": sys.argv[1:], "TMPDIR": t, "TMP": os.environ.get("TMP"), "TEMP": os.environ.get("TEMP"), "leak": leak,
+        "MSBUILDDISABLENODEREUSE": os.environ.get("MSBUILDDISABLENODEREUSE"), "UseSharedCompilation": os.environ.get("UseSharedCompilation")}}
+rec["pid"] = os.getpid()
+with open({rec!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(rec) + "\n")
+if os.environ.get("FAKE_DNT_SLEEP"):              # 逾時、中斷案例:記完紀錄就睡著不走
+    import time
+    time.sleep(float(os.environ["FAKE_DNT_SLEEP"]))
+for a in sys.argv:
+    if a.startswith("-p:LumosSarifDir="):
+        d = a.split("=", 1)[1]
+        open(os.path.join(d, "P__1.sarif"), "w").write('{{"version":"2.1.0","runs":[{{"tool":{{"driver":{{"name":"csc"}}}},"results":[]}}]}}')
+sys.exit(0)
+'''
+
+
+def _dnt_setup():
+    """假 dotnet(放進 PATH 最前面)與它的紀錄檔、lumos 自己的暫存區 → (bin 目錄, 紀錄檔, 暫存區)。"""
+    work = Path(tempfile.mkdtemp(prefix="gctl-dnt-"))
+    (work / "bin").mkdir()
+    rec = work / "rec.jsonl"
+    fake = work / "bin" / "dotnet"
+    fake.write_text(_DNT_FAKE.format(py=sys.executable, rec=str(rec)), encoding="utf-8")
+    fake.chmod(0o755)
+    priv = work / "tmp"
+    priv.mkdir()
+    return work / "bin", rec, priv
+
+
+def _dnt_recs(rec):
+    import json as _j
+    return [_j.loads(ln) for ln in rec.read_text(encoding="utf-8").splitlines() if ln.strip()] if rec.exists() else []
+
+
+def t_dotnet_child_tmpdir_cleaned():
+    """[Issues/CSharp實跑查到的三個小毛病 第 3 項] lumos 跑會叫 dotnet 的建置或測試命令時,子程序的暫存目錄(TMPDIR、TMP、TEMP)指到工具自己開的
+    臨時資料夾、跑完整個刪;同時關掉常駐的建置節點與編譯伺服器(MSBUILDDISABLENODEREUSE=1、UseSharedCompilation=false;使用者自己設了就照他的)。
+    三個開程序的出口都要:測試與整專案命令走的 _kill_run、檔案命令走的 _lint_run_and_parse、dotnet-sarif 轉接指令自己開的 dotnet build。
+    不叫 dotnet 的命令暫存目錄照舊(不動 Gradle、Xcode 這些常駐程序靠暫存目錄找彼此的工具)。
+    判準來源:dotnet 官方文件(Linux/macOS 上暫存目錄取 TMPDIR,沒有才用 /tmp)與 2026-12-15 實跑 .NET 9 dotnet test:TMPDIR 指到新資料夾後,
+    留下的 GUID 空目錄、MSBuildTemp、NuGetScratch 都落在那裡;沒關編譯伺服器時 VBCSCompiler 帶著那個 TMPDIR 常駐。
+    翻紅釘:不改 TMPDIR → 「指到別處」紅;不刪 → 「留下的目錄不在了」紅;判斷寫成一律改 → 「不叫 dotnet 照舊」紅;蓋掉使用者的設定 → 「照使用者的」紅;
+    三個出口少接一個 → 那一段紅。"""
+    m = _lng_module()
+    bindir, rec, priv = _dnt_setup()
+    saved_path, saved_td, saved_env = _os_mod.environ.get("PATH", ""), tempfile.tempdir, _os_mod.environ.get("TMPDIR")
+    _os_mod.environ["PATH"] = f"{bindir}{_os_mod.pathsep}{saved_path}"
+    _os_mod.environ["TMPDIR"] = str(priv)
+    tempfile.tempdir = str(priv)
+    try:
+        rc, _tail, _el, _to = m._kill_run("dotnet test --filter X", str(priv), 60)
+        r1 = _dnt_recs(rec)[-1]
+        check("★前置★ 假 dotnet 有被叫到、rc 0", rc == 0 and r1["argv"][:1] == ["test"], (rc, r1))
+        check("_kill_run:dotnet 子程序的 TMPDIR、TMP、TEMP 指到別處(不是 lumos 自己的暫存區)",
+              r1["TMPDIR"] and Path(r1["TMPDIR"]).resolve() != priv.resolve() and r1["TMP"] == r1["TMPDIR"] == r1["TEMP"], r1)
+        check("_kill_run:跑完那個資料夾連同 dotnet 留下的空目錄整個不在了", not Path(r1["TMPDIR"]).exists() and not Path(r1["leak"]).exists(), r1)
+        check("_kill_run:lumos 自己的暫存區沒留下東西", sorted(_os_mod.listdir(priv)) == [], sorted(_os_mod.listdir(priv)))
+        check("_kill_run:關掉常駐建置節點與編譯伺服器", r1["MSBUILDDISABLENODEREUSE"] == "1" and r1["UseSharedCompilation"] == "false", r1)
+
+        m._kill_run("cd . && dotnet build App.sln", str(priv), 60)
+        r2 = _dnt_recs(rec)[-1]
+        check("_kill_run:命令前面接 cd 也認得出是 dotnet", Path(r2["TMPDIR"]).resolve() != priv.resolve() and not Path(r2["TMPDIR"]).exists(), r2)
+
+        _os_mod.environ["UseSharedCompilation"] = "true"
+        try:
+            m._kill_run("dotnet test", str(priv), 60)
+        finally:
+            _os_mod.environ.pop("UseSharedCompilation", None)
+        check("_kill_run:使用者自己設了 UseSharedCompilation 就照他的", _dnt_recs(rec)[-1]["UseSharedCompilation"] == "true", _dnt_recs(rec)[-1])
+
+        n0 = len(_dnt_recs(rec))
+        m._kill_run(f"{sys.executable} -c \"import os,json;open({str(rec)!r},'a').write(json.dumps(dict(argv=['py'],TMPDIR=os.environ.get('TMPDIR'),"
+                    f"MSBUILDDISABLENODEREUSE=os.environ.get('MSBUILDDISABLENODEREUSE')))+chr(10))\"", str(priv), 60)
+        r3 = _dnt_recs(rec)[-1]
+        check("_kill_run:不叫 dotnet 的命令暫存目錄照舊、不加 dotnet 的變數",
+              len(_dnt_recs(rec)) == n0 + 1 and r3["TMPDIR"] == str(priv) and r3["MSBUILDDISABLENODEREUSE"] is None, r3)
+        check("helper 判斷:dotnet-sarif、mydotnet、dotnet.cs 都不算;dotnet、dotnet.exe、./x && dotnet 算",
+              [bool(m._dotnet_cmd_hit(x)) for x in ("{LUMOS} dotnet-sarif --project a", "mydotnet test", "cat dotnet.cs", "dotnet test", "dotnet.exe build", "./x && dotnet test")]
+              == [False, False, False, True, True, True], "")
+
+        got = m._lint_run_and_parse("dotnet format --report {LINT_SARIF_OUT}", str(priv))
+        r4 = _dnt_recs(rec)[-1]
+        check("_lint_run_and_parse:檔案命令叫 dotnet 也指到別處、跑完刪掉", r4["argv"][:1] == ["format"] and Path(r4["TMPDIR"]).resolve() != priv.resolve()
+              and not Path(r4["TMPDIR"]).exists() and not Path(r4["leak"]).exists(), (got, r4))
+
+        out_dir = Path(tempfile.mkdtemp(prefix="gctl-dnt-out-", dir=str(bindir.parent)))
+        r5p = subprocess.run([sys.executable, GRAPHCTL, "dotnet-sarif", "--project", "App.sln", "--out-dir", str(out_dir)], cwd=str(priv),
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120,
+                             env=dict(_os_mod.environ, PATH=_os_mod.environ["PATH"], TMPDIR=str(priv)))
+        said5 = r5p.stdout + r5p.stderr
+        r5 = _dnt_recs(rec)[-1]
+        check("dotnet-sarif:自己開的 dotnet build 也指到別處、跑完刪掉", r5["argv"][:1] == ["build"] and Path(r5["TMPDIR"]).resolve() != priv.resolve()
+              and not Path(r5["TMPDIR"]).exists() and not Path(r5["leak"]).exists(), (said5[-300:], r5))
+        check("跑完三個出口,lumos 自己的暫存區沒留下東西", sorted(_os_mod.listdir(priv)) == [], sorted(_os_mod.listdir(priv)))
+    finally:
+        _os_mod.environ["PATH"] = saved_path
+        tempfile.tempdir = saved_td
+        if saved_env is None:
+            _os_mod.environ.pop("TMPDIR", None)
+        else:
+            _os_mod.environ["TMPDIR"] = saved_env
+
+
+def t_dotnet_child_tmpdir_cleaned_on_abort():
+    """[代碼審 code-CSharp問題單輸出批 r1 G1、G2] dotnet 子程序的專屬暫存目錄在不正常結束的路上也要刪:
+    _kill_run 逾時、_kill_run 開不了程序(Popen 丟例外)、lint-new 檔案命令(_lint_run_and_parse)逾時、dotnet-sarif 的 dotnet build 被中斷(KeyboardInterrupt;
+    這支轉接指令本身沒有逾時,中斷是它唯一的不正常出口)與開不了(OSError)——每條路跑完那個資料夾都不在。
+    工作樹模式(收工鉤子的 lint-new --worktree)收到 SIGTERM 時處理器 os._exit、不跑 finally:暫存目錄要登記在登記表的 borrowed_dirs 格,處理器照那格刪;
+    _kill_run 那條(整專案命令)開出來時也要登記在同一格、刪完拿掉。
+    判準來源:席位實證——逾時分支 return 前把變數設成 None,原本那支測試照樣全過。
+    翻紅釘:逾時分支 return 前 dn_tmp=None → _kill_run 逾時紅;finally 改成只在正常路徑末尾刪 → 各出口的逾時/例外紅;不登記 → SIGTERM 與登記那兩條紅。"""
+    import contextlib
+    import io
+    import signal as _sig
+    import time as _t
+    m = _lng_module()
+    bindir, rec, priv = _dnt_setup()
+    saved_path, saved_td, saved_env = _os_mod.environ.get("PATH", ""), tempfile.tempdir, _os_mod.environ.get("TMPDIR")
+    _os_mod.environ["PATH"] = f"{bindir}{_os_mod.pathsep}{saved_path}"
+    _os_mod.environ["TMPDIR"] = str(priv)
+    tempfile.tempdir = str(priv)
+    pids = []
+    try:
+        _os_mod.environ["FAKE_DNT_SLEEP"] = "30"
+        try:
+            rc, _tail, _el, to = m._kill_run("dotnet test", str(priv), 2)
+            r1 = _dnt_recs(rec)[-1]
+            pids.append(r1["pid"])
+            check("★前置★ _kill_run 逾時:假 dotnet 開起來了、回逾時", to is True and r1["argv"][:1] == ["test"], (rc, to, r1))
+            check("_kill_run 逾時:專屬暫存目錄跑完不在", not Path(r1["TMPDIR"]).exists(), r1)
+
+            got = m._lint_run_and_parse("dotnet format --report {LINT_SARIF_OUT}", str(priv), timeout=2)
+            r3 = _dnt_recs(rec)[-1]
+            pids.append(r3["pid"])
+            check("★前置★ _lint_run_and_parse 逾時:假 dotnet 開起來了、回沒跑", got == ([], False) and r3["argv"][:1] == ["format"], (got, r3))
+            check("_lint_run_and_parse 逾時:專屬暫存目錄跑完不在", not Path(r3["TMPDIR"]).exists(), r3)
+        finally:
+            _os_mod.environ.pop("FAKE_DNT_SLEEP", None)
+
+        real_popen, real_run = subprocess.Popen, subprocess.run
+        seen = {}
+
+        def boom_popen(*a, **k):
+            seen["tmp"] = (k.get("env") or {}).get("TMPDIR")
+            seen["reg"] = set(m._LINT_WT_REG["borrowed_dirs"]) if m._LINT_WT_REG is not None else None
+            raise OSError("no fork")
+        subprocess.Popen = boom_popen
+        raised = None
+        try:
+            m._kill_run("dotnet test", str(priv), 60)
+        except OSError as e:
+            raised = e
+        finally:
+            subprocess.Popen = real_popen
+        check("★前置★ _kill_run 開不了程序:例外往外丟、看得到專屬暫存目錄", raised is not None and seen.get("tmp") and Path(seen["tmp"]).resolve() != priv.resolve(), seen)
+        check("_kill_run 開不了程序:專屬暫存目錄不在", seen.get("tmp") and not Path(seen["tmp"]).exists(), seen)
+
+        out_dir = Path(tempfile.mkdtemp(prefix="gctl-dnt-out-", dir=str(bindir.parent)))
+        for exc, label in ((KeyboardInterrupt, "被中斷"), (OSError, "開不了")):
+            seen.clear()
+
+            def boom_run(*a, _exc=exc, **k):
+                seen["tmp"] = (k.get("env") or {}).get("TMPDIR")
+                raise _exc()
+            subprocess.run = boom_run
+            caught = None
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    rc5 = m.cmd_dotnet_sarif(project="App.sln", out_dir=str(out_dir))
+            except KeyboardInterrupt:
+                caught, rc5 = "kbi", None
+            finally:
+                subprocess.run = real_run
+            check(f"★前置★ dotnet-sarif {label}:dotnet build 那一步真的走到、看得到專屬暫存目錄",
+                  seen.get("tmp") and Path(seen["tmp"]).resolve() != priv.resolve() and (caught == "kbi" if exc is KeyboardInterrupt else rc5 == 2), (seen, caught, rc5))
+            check(f"dotnet-sarif {label}:專屬暫存目錄不在", seen.get("tmp") and not Path(seen["tmp"]).exists(), seen)
+
+        # 工作樹模式的登記:_kill_run 開出來時專屬暫存目錄在 borrowed_dirs 格、刪完拿掉(不裝處理器,只建登記)
+        m._lint_wt_begin(None, handler=False)
+        try:
+            seen.clear()
+            subprocess.Popen = boom_popen
+            try:
+                m._kill_run("dotnet build", str(priv), 60)
+            except OSError:
+                pass
+            finally:
+                subprocess.Popen = real_popen
+            check("工作樹模式:_kill_run 的專屬暫存目錄開程序時登記在 borrowed_dirs 格", seen.get("reg") is not None and seen.get("tmp") in seen["reg"], seen)
+            check("工作樹模式:刪完從 borrowed_dirs 格拿掉", m._LINT_WT_REG is not None and seen.get("tmp") not in m._LINT_WT_REG["borrowed_dirs"],
+                  m._LINT_WT_REG and m._LINT_WT_REG["borrowed_dirs"])
+        finally:
+            m._lint_wt_end(handler=False)
+
+        # 工作樹模式真收到 SIGTERM:處理器 os._exit 前照登記刪掉專屬暫存目錄
+        n0 = len(_dnt_recs(rec))
+        child = f"""
+import sys
+from importlib.machinery import SourceFileLoader
+import importlib.util as U
+spec = U.spec_from_file_location("lng", {GRAPHCTL!r}, loader=SourceFileLoader("lng", {GRAPHCTL!r}))
+m = U.module_from_spec(spec); spec.loader.exec_module(m)
+m._lint_wt_begin(None)
+m._lint_run_and_parse("dotnet format --report {{LINT_SARIF_OUT}}", {str(priv)!r}, timeout=60)
+print("NOT-INTERRUPTED")
+"""
+        p = subprocess.Popen([sys.executable, "-c", child], cwd=str(priv), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env=dict(_os_mod.environ, FAKE_DNT_SLEEP="30", TMPDIR=str(priv)))
+        t0 = _t.monotonic()
+        while _t.monotonic() - t0 < 60 and len(_dnt_recs(rec)) <= n0:
+            _t.sleep(0.05)
+        r6 = _dnt_recs(rec)[-1] if len(_dnt_recs(rec)) > n0 else {}
+        if r6:
+            pids.append(r6["pid"])
+        p.send_signal(_sig.SIGTERM)
+        try:
+            so, se = p.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            so, se = p.communicate()
+        check("★前置★ 工作樹模式 SIGTERM:假 dotnet 開起來了、子程序 rc3 被中止", bool(r6) and p.returncode == 3 and "被中止" in (so + se),
+              f"rc={p.returncode} {(so + se)[-400:]} {r6}")
+        check("工作樹模式 SIGTERM:處理器 os._exit 前刪掉專屬暫存目錄", bool(r6) and not Path(r6["TMPDIR"]).exists(), r6)
+    finally:
+        for pid in pids:
+            for kill in (_os_mod.killpg, _os_mod.kill):
+                try:
+                    kill(pid, 9)
+                except OSError:
+                    pass
+        _os_mod.environ["PATH"] = saved_path
+        tempfile.tempdir = saved_td
+        if saved_env is None:
+            _os_mod.environ.pop("TMPDIR", None)
+        else:
+            _os_mod.environ["TMPDIR"] = saved_env
+
+
+def t_dotnet_child_tmpdir_sarif_outer_timeout():
+    """[代碼審 code-CSharp問題單輸出批 r2 H2] dotnet-sarif 被外層 _kill_run 逾時(整個群組 SIGKILL)時,它自己的 finally 不跑;
+    外層要認得 dotnet-sarif 命令、一樣給專屬暫存目錄並在收尾整棵刪,裡面 dotnet-sarif 再開的暫存目錄就落在那棵底下一起刪掉。
+    走真的 _kill_run 逾時路徑:假 dotnet 睡 30 秒、TMPDIR 指私有目錄,4 秒後外層逾時。判準:私有目錄裡不剩 lumos-dotnet-tmp-*。
+    翻紅釘:外層不認 dotnet-sarif → 留下 dotnet-sarif 開的那個目錄、紅;helper 判斷照舊不把 dotnet-sarif 當成會叫 dotnet 的命令本身(上一支測試守)。"""
+    import shlex
+    import time as _t
+    m = _lng_module()
+    bindir, rec, priv = _dnt_setup()
+    saved_path, saved_td, saved_env = _os_mod.environ.get("PATH", ""), tempfile.tempdir, _os_mod.environ.get("TMPDIR")
+    _os_mod.environ["PATH"] = f"{bindir}{_os_mod.pathsep}{saved_path}"
+    _os_mod.environ["TMPDIR"] = str(priv)
+    _os_mod.environ["FAKE_DNT_SLEEP"] = "30"
+    tempfile.tempdir = str(priv)
+    out_dir = Path(tempfile.mkdtemp(prefix="gctl-dnt-out-", dir=str(bindir.parent)))
+    pid = None
+    try:
+        cmd = f"( {shlex.quote(sys.executable)} {shlex.quote(GRAPHCTL)} dotnet-sarif --project App.sln --out-dir {shlex.quote(str(out_dir))} ) </dev/null"
+        rc, _tail, _el, to = m._kill_run(cmd, str(priv), 8, nowatch=False)
+        rows = _dnt_recs(rec)
+        if rows:
+            pid = rows[-1]["pid"]
+        check("★前置★ 外層逾時、裡面的假 dotnet build 有被叫到", rc is None and to is True and rows and rows[-1]["argv"][:1] == ["build"], (rc, to, rows[-1:]))
+        _t.sleep(0.3)
+        left = sorted(x for x in _os_mod.listdir(priv) if x.startswith("lumos-dotnet-tmp-"))
+        check("外層逾時後私有暫存區不剩 lumos-dotnet-tmp-*(含 dotnet-sarif 自己開的那個)", left == [], (left, rows[-1:]))
+        got = {}
+        for x in ("py lumos dotnet-sarif --project a", "lumos dotnet-sarif", "dotnet-sarifx", "my-dotnet-sarif", "cat dotnet-sarif.txt", "echo hi"):
+            t = m._dotnet_child_tmp(x)
+            got[x] = t is not None
+            m._dotnet_child_tmp_drop(t)
+        check("判斷:整詞 dotnet-sarif 算;dotnet-sarifx、my-dotnet-sarif、dotnet-sarif.txt、不相干的命令不算",
+              got == {"py lumos dotnet-sarif --project a": True, "lumos dotnet-sarif": True, "dotnet-sarifx": False, "my-dotnet-sarif": False,
+                      "cat dotnet-sarif.txt": False, "echo hi": False}, got)
+    finally:
+        _os_mod.environ.pop("FAKE_DNT_SLEEP", None)
+        if pid:
+            for kill in (_os_mod.killpg, _os_mod.kill):
+                try:
+                    kill(pid, 9)
+                except OSError:
+                    pass
+        _os_mod.environ["PATH"] = saved_path
+        tempfile.tempdir = saved_td
+        if saved_env is None:
+            _os_mod.environ.pop("TMPDIR", None)
+        else:
+            _os_mod.environ["TMPDIR"] = saved_env
+
+
+def t_evidence_pack_force_kills_before_reap():
+    """[代碼審 code-CSharp問題單輸出批 r2 H3] 第二個中斷訊號強制結束(_situation_rule_force_exit 加證據包的 on_force 回呼):
+    要先收掉 _KILL_RUN_LIVE 裡還在跑的程序群組(整專案命令的建置),再刪 borrowed_dirs 的暫存資料夾——照 _lint_wt_reap 寫明的「先收工具、再刪暫存」;
+    程序還活著時先刪,它可能接著往裡面寫。新增告警閘登記表裡的工具群組一樣先收。判準:記下收群組與刪暫存的先後,刪暫存在所有收群組之後。
+    翻紅釘:照舊先叫回呼(回呼裡刪暫存)、之後才收 _KILL_RUN_LIVE → 紅。"""
+    import types as _ty
+    m = _lng_module()
+    log = []
+    live = _ty.SimpleNamespace(pid=999991, name="kill-run")
+    tool = _ty.SimpleNamespace(pid=999992, name="lint-tool")
+    saved = (m._kill_proc_group, m._lint_wt_reap_borrowed, m.os._exit, m._situation_rule_stderr)
+    m._kill_proc_group = lambda proc: log.append(("kill", proc.name))
+    real_reap = saved[1]
+    m._lint_wt_reap_borrowed = lambda reg: (log.append(("reap", None)), real_reap(reg))
+
+    class _Exit(BaseException):
+        pass
+
+    def _fake_exit(rc):
+        raise _Exit(rc)
+    m.os._exit = _fake_exit
+    m._situation_rule_stderr = lambda s: None
+    d = Path(tempfile.mkdtemp(prefix="gctl-epf-"))
+    m._lint_wt_begin(None, handler=False)
+    m._LINT_WT_REG["procs"][tool.pid] = tool
+    m._LINT_WT_REG["borrowed_dirs"].add(str(d))
+    m._KILL_RUN_LIVE[live.pid] = live
+    try:
+        st = _ty.SimpleNamespace(on_force=m._evidence_pack_on_force, lock=None, force_msg="x", force_rc=2)
+        try:
+            m._situation_rule_force_exit(st)
+        except _Exit:
+            pass
+    finally:
+        m._KILL_RUN_LIVE.pop(live.pid, None)
+        m._kill_proc_group, m._lint_wt_reap_borrowed, m.os._exit, m._situation_rule_stderr = saved
+        m._LINT_WT_REG["procs"].clear()
+        m._lint_wt_end(handler=False)
+    reap_at = [i for i, e in enumerate(log) if e[0] == "reap"]
+    kills = [i for i, e in enumerate(log) if e[0] == "kill"]
+    check("★前置★ 兩種程序群組都收了、暫存刪了一次、資料夾不在", ("kill", "kill-run") in log and ("kill", "lint-tool") in log and len(reap_at) == 1 and not d.exists(), log)
+    check("刪暫存在收掉所有程序群組之後(_KILL_RUN_LIVE 先收)", reap_at and kills and max(kills) < reap_at[0], log)
+
+
+def _hon2_lint_new(root, rng):
+    r = subprocess.run([sys.executable, GRAPHCTL, "lint-new", "--diff", rng, "--repo", str(root)], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=300)
+    return r.returncode, r.stdout + r.stderr
+
+
+def t_lint_new_says_cs_tests_not_compared():
+    """[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過] 新增告警閘把作弊比對算在裡面,但作弊比對只認 Kotlin/Java:
+    只改 C# 測試檔的範圍跑 lint-new,不論是乾淨(有整專案宣告、全部涵蓋)還是沒宣告檢查工具,輸出都要有「作弊比對只看 Kotlin/Java,沒比過它們」那句並列出檔名;
+    rc 照舊(乾淨 0、沒宣告 0)。只改 .kt 測試檔的 Kotlin 專案不唸。判準來源:單子〈什麼條件算修好〉(重現:回「沒有新增的告警」rc 0、沒有那句)。
+    翻紅釘:lint-new 不叫共用判斷 → 前兩條紅;判斷寫成恆唸 → Kotlin 那條紅。"""
+    tfile = "X.Tests/FooTests.cs"
+    root, base, head, _cmd, _log = _csg_case({".lumos/config.json": '{"test_profile": "csharp-xunit"}', tfile: _HONEST_T0},
+                                             {tfile: _HONEST_T1.replace("[Fact]", "[Fact(Skip = \"x\")]")})
+    rc, out = _hon2_lint_new(root, f"{base}..{head}")
+    ln = _honest_line(out, "作弊比對只看")
+    check("★前置★ 整專案宣告涵蓋了那支檔,新增告警閘乾淨、rc 0", rc == 0 and "狀態 clean" in out, f"rc={rc}\n{out[-800:]}")
+    check("乾淨出口:印「提醒:」開頭、含「1 支 .cs 測試檔」與「作弊比對只看 Kotlin/Java」,下面列出那支檔",
+          ln.startswith("提醒:") and "1 支 .cs 測試檔" in ln and "作弊比對只看 Kotlin/Java" in ln and f"  {tfile}(測試檔)" in out.splitlines(), out[-800:])
+    root2 = _sit_repo({tfile: _HONEST_T0, "X/Calc.cs": "public class Calc {}\n"}, {tfile: _HONEST_T1}, config=_HONEST_CSX)
+    rc2, out2 = _hon2_lint_new(root2, "HEAD~1..HEAD")
+    check("沒宣告檢查工具(no-config):照樣唸「作弊比對只看 Kotlin/Java」、rc 照舊 0",
+          rc2 == 0 and "no-config" in out2 and "作弊比對只看 Kotlin/Java" in _honest_line(out2, "作弊比對只看"), f"rc={rc2}\n{out2[-800:]}")
+    root3 = _sit_repo({_TQG_T: _tqg_kt("    @Test\n    fun a() { assertEquals(1, f()) }\n")},
+                      {_TQG_T: _tqg_kt("    @Test\n    fun a() { assertEquals(2, f()) }\n")}, config={"test_profile": "kotlin-junit"})
+    rc3, out3 = _hon2_lint_new(root3, "HEAD~1..HEAD")
+    check("只改 .kt 測試檔的 Kotlin 專案:不出現「沒比過」", "沒比過" not in out3, f"rc={rc3}\n{out3[-800:]}")
+
+
+def t_code_loop_block_still_says_unseen():
+    """[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過] 推送判定被別的閘擋下時,「這個分支改到、沒被看過的檔」那行照樣印(原本只有放行時算、
+    放行時印,擋下那條路整段不印);放行小結裡新增告警閘沒宣告檢查工具(no-config)時補一行「提醒:」開頭的說明(原本整行不印),
+    而且那行穿得過推送前掛鉤放行時的轉印樣式。判準來源:單子〈什麼條件算修好〉後兩條。
+    翻紅釘:收尾只在放行時算 → 擋下那條紅;擋下訊息後不印 → 擋下那條紅;no-config 照舊不印 → 小結那條紅。"""
+    import re as _re
+    m = _load_lumos_inproc()
+    root, commit, mb = _honest_gate()
+    h = commit({_HONEST_T: _HONEST_T0})
+    real = m._codeloop_pitfalls_tier
+    m._codeloop_pitfalls_tier = lambda *a, **k: ({"tier": "high", "findings": []}, "high", None)
+    try:
+        out = _tqg_say(lambda: m.cmd_code_loop("check", repo=str(root), diff_range=f"{mb}..{h}", at_sha=h, marker_branch="feat"))
+        v = getattr(m._codeloop_guard_verdict, "last_unseen", None)
+    finally:
+        m._codeloop_pitfalls_tier = real
+    check("★前置★ 高風險、沒有審查留痕 → 擋下", "BLOCKED" in out or "擋下" in out, out[-800:])
+    ln = _honest_line(out, "沒被看過")
+    check("擋下那條路也算、也印沒看提醒行(含作弊比對 .cs)", v and v.get("cells", {}).get("guard") and ln.startswith("提醒:") and "作弊比對 1 支 .cs" in ln,
+          (v, out[-800:]))
+    say = _tqg_say(m._cl_say_lint_ok, {"status": "no-config", "reason": "沒宣告"})
+    hook = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+    fwd = _re.search(r"^_cl_ok_forward_re='([^']*)'", hook, _re.M)
+    check("★前置★ 從掛鉤檔讀到放行轉印樣式", fwd is not None, "")
+    lines = [x for x in say.splitlines() if x.strip()]
+    check("放行小結:沒宣告檢查工具時印一行「提醒:」開頭、講沒宣告所以沒檢查,穿得過掛鉤的轉印樣式",
+          len(lines) == 1 and lines[0].strip().startswith("提醒:") and "沒宣告" in lines[0] and _re.search(fwd.group(1), lines[0]) is not None, say)
+
+
+def t_doctor_ci_capped_for_prepush():
+    """[Issues/推送輸出被健檢全列洗版] 「結束碼照 CI」與「要不要全列」拆開:doctor --ci --capped 每個軟段只列前三條加一行「另 N 條」,
+    結束碼與 doctor --ci 一樣;doctor --ci 不帶 --capped 照舊全列(CI 日誌要完整,ci.yml 跑的就是這條);推送前掛鉤帶 --capped,
+    而且只在工具認得這個旗標時才帶(內附舊版工具不認得會讓健檢回參數錯、擋下推送)。判準來源:單子〈什麼條件算修好〉(健檢段的行數有上限)。
+    翻紅釘:--capped 沒接到收斂 → 第一條紅;把 --ci 改成不全列 → 第二條紅;掛鉤沒帶 → 掛鉤那條紅。"""
+    import re as _re
+    v = mkvault()
+    for i in range(6):
+        write(v, f"Systems/S{i}.md", "type: system\nstatus: doing\nsummary: |-\n  KEY:x", body=f"# S{i}\n")
+    sect = lambda out: out[out.index("[S]"):out.index("[E1]")] if "[S]" in out and "[E1]" in out else out
+    rc = subprocess.run([sys.executable, GRAPHCTL, "doctor", "--ci", "--capped"], cwd=str(v), capture_output=True, text=True, timeout=300)
+    rf = subprocess.run([sys.executable, GRAPHCTL, "doctor", "--ci"], cwd=str(v), capture_output=True, text=True, timeout=300)
+    check("--ci --capped:軟段只列 3 條、印「另 3 條」", sect(rc.stdout).count("• Systems/S") == 3 and "另 3 條" in sect(rc.stdout), sect(rc.stdout)[-800:])
+    check("--ci 不帶 --capped:照舊全列 6 條(CI 日誌要完整)", sect(rf.stdout).count("• Systems/S") == 6, sect(rf.stdout)[-800:])
+    check("兩種的結束碼一樣(收斂只動印法、不動判定)", rc.returncode == rf.returncode, (rc.returncode, rf.returncode))
+    hook = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+    check("推送前掛鉤:健檢參數在工具認得時加 --capped",
+          _re.search(r"""grep -q -- '"--capped"' "\$GRAPHCTL"[^\n]*_DOCTOR_ARGS\+=\(--capped\)""", hook) is not None, "")
+
+
+def t_lint_new_both_sides_build_failed_says_so():
+    """[Issues/新增告警閘兩版都建置失敗時只說沒檢查到] 改動前、現在兩版都帶同一個還原錯誤(建置失敗,錯誤互相抵掉),改到的檔沒被涵蓋:
+    沒檢查那行要講出是建置失敗、帶那條建置錯誤(規則代號與訊息)與命令輸出的最後一行;--json 的 unchecked_kind 是 failed(沒能檢查),不是 deliberate(刻意不查)。
+    對照:兩邊都沒有建置錯誤、只是編法沒涵蓋那支檔 → 照舊 deliberate、不講建置失敗;只有改動前那版建置失敗 → 不講「現在那一版建置失敗」。
+    判準來源:單子〈什麼條件算修好〉與 2026-12-15 用 .NET 9 重現(前一提交加不存在的套件 → NU1101、rc 3、deliberate)。
+    翻紅釘:不看建置錯誤 → 第一、二條紅;一律標 failed → 對照那條紅;看錯邊 → 只有改動前那條紅。"""
+    import json as _j
+    cs = "App/Class1.cs"
+    err = {"file": "App/App.csproj", "rule": "NU1101", "level": "error", "message": "Unable to find package No.Such.Pkg \x1b[31m"}
+
+    def case(both=None, base=None):
+        return _csg_case({cs: "class A {}\n", "App/App.csproj": "<Project/>\n"}, {cs: "class A { }\n"},
+                         both=dict({"uncover": [cs], "stderr": "error NU1101: restore failed"}, **(both or {})), base=base or {})
+
+    def run(root, base, head):
+        r = subprocess.run([sys.executable, GRAPHCTL, "lint-new", "--diff", f"{base}..{head}", "--repo", str(root), "--json"],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+        lines = r.stdout.splitlines()
+        return r.returncode, "\n".join(lines[:-1]) + r.stderr, (_j.loads(lines[-1]) if lines and lines[-1].startswith("{") else {})
+    root, base, head, _c, _l = case(both={"extra": [err]})
+    rc, text, js = run(root, base, head)
+    unc = js.get("uncovered") or [{}]
+    check("★前置★ 兩版同一條建置錯誤抵掉、改到的檔沒被涵蓋 → rc 3 not-checked", rc == 3 and js.get("status") == "not-checked", f"rc={rc}\n{text[-800:]}")
+    check("沒檢查那行講出現在那一版建置失敗、帶 NU1101 與訊息、帶命令輸出最後一行,控制字元經跳脫",
+          "建置失敗" in text and "NU1101" in text and "Unable to find package" in text and "restore failed" in text and "\x1b" not in text,
+          text[-1200:])
+    check("--json:unchecked_kind 是 failed、uncovered 的原因帶建置錯誤、控制字元已跳脫", js.get("unchecked_kind") == "failed" and "NU1101" in str(unc[0].get("why"))
+          and "\x1b" not in str(unc[0].get("why")), js)
+    root2, base2, head2, _c2, _l2 = case(both={"extra": [dict(err, level="warning", rule="NU1603", noloc=True)]})
+    rc2, text2, js2 = run(root2, base2, head2)
+    check("對照:兩邊只有 warning 級(不是建置錯誤)、只是沒涵蓋 → 照舊 deliberate、不講建置失敗",
+          rc2 == 3 and js2.get("unchecked_kind") == "deliberate" and "建置失敗" not in text2, f"rc={rc2}\n{text2[-800:]}\n{js2}")
+    root3, base3, head3, _c3, _l3 = case(base={"extra": [err]})
+    rc3, text3, js3 = run(root3, base3, head3)
+    check("只有改動前那版建置失敗:不講「現在那一版建置失敗」", "現在那一版建置失敗" not in text3, f"rc={rc3}\n{text3[-800:]}\n{js3}")
 
 
 # ── 寫不出測試時跳出工具建議(Projects/寫不出測試時跳出工具建議_計劃)──

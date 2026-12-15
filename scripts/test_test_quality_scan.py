@@ -180,6 +180,140 @@ class ScanTests(unittest.TestCase):
         paths = sorted(Path(i['path']).name for i in out['inputs'])
         self.assertEqual(paths, ['test_a.py', 'test_cli.py', 'test_model.py'])
 
+    def test_dotnet_test_project_dir_name_counts(self):
+        """Issues/測試品質掃描對CSharp目錄回沒有測試:給一個叫 OrderTests 的 C# 測試目錄(xUnit/NUnit 慣例:測試專案目錄叫 *.Tests、*Tests,
+        裡面的檔名不一定含 test),裡面 2 支 .cs 要被列出來(標 unsupported、講要 Semgrep),不是回「沒有測試」;obj/ 照舊不掃。
+        給的目錄本身就叫 OrderTests、cd 進去給 . 也一樣。人工分類:這 2 支是測試檔,obj 裡那支是建置產物。"""
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / 'OrderTests'
+            for rel in ('OrderTests.csproj', 'PlaceOrder.cs', 'Cancel/CancelOrder.cs', 'obj/Debug/net9.0/OrderTests.AssemblyInfo.cs'):
+                (proj / rel).parent.mkdir(parents=True, exist_ok=True)
+                (proj / rel).write_text('// x\n', encoding='utf-8')
+            for args, cwd in (([str(proj)], None), (['.'], str(proj))):
+                with self.subTest(args=args):
+                    run = subprocess.run([sys.executable, str(TOOL), *args, '--json'], capture_output=True, text=True, timeout=60, cwd=cwd)
+                    out = json.loads(run.stdout)
+                    names = sorted(Path(i['path']).name for i in out['inputs'])
+                    self.assertEqual(names, ['CancelOrder.cs', 'PlaceOrder.cs'], run.stdout)
+                    self.assertEqual({i['status'] for i in out['inputs']}, {'unsupported'})
+
+    def test_python_dir_name_does_not_pull_in_helpers(self):
+        """Python 照 pytest 預設的收集規則(檔名 test_*.py、*_test.py)只認檔名與相對路徑:給 tests/ 目錄時旁邊的 helpers.py 不算測試檔
+        (把目錄名也算進去的話它會被列成 no_tests、整次變不完整)。人工分類:test_a.py 是測試、helpers.py 不是。"""
+        with tempfile.TemporaryDirectory() as td:
+            tests = Path(td) / 'tests'
+            tests.mkdir()
+            (tests / 'test_a.py').write_text('def test_x():\n    assert 1 == 2 - 1\n', encoding='utf-8')
+            (tests / 'helpers.py').write_text('def make():\n    return 1\n', encoding='utf-8')
+            run = subprocess.run([sys.executable, str(TOOL), str(tests), '--json'], capture_output=True, text=True, timeout=60)
+            out = json.loads(run.stdout)
+        self.assertEqual(sorted(Path(i['path']).name for i in out['inputs']), ['test_a.py'])
+        self.assertEqual(run.returncode, 0)
+
+    def _dir_case(self, td, rel, csproj=None):
+        d = Path(td) / 'case' / rel
+        (d / 'src').mkdir(parents=True, exist_ok=True)
+        (d / 'src' / 'app.ts').write_text('export const a = 1;\n', encoding='utf-8')
+        if csproj is not None:
+            (d / (Path(rel).name + '.csproj')).write_bytes(csproj if isinstance(csproj, bytes) else csproj.encode('utf-8'))
+        return d
+
+    def _dir_listed(self, d):
+        run = subprocess.run([sys.executable, str(TOOL), str(d), '--json'], capture_output=True, text=True, timeout=60)
+        out = json.loads(run.stdout)
+        return run, out, [i['status'] for i in out['inputs']]
+
+    def test_dir_name_needs_test_word_not_letters(self):
+        """代碼審 code-CSharp問題單輸出批 r1 G3、r2 H1:給的那一層目錄名拆成詞(先按 ._- 切段、每段再按駝峰切,連續大寫的縮寫也切對:
+        APITests→API|Tests、MyAppUITests→My|App|UI|Tests、TestProject1→Test|Project|1),任一詞不分大小寫等於 test 或 tests 就是測試目錄;
+        整段全小寫且以 tests 結尾(unittests、apitests、e2etests)也算。上層目錄不看。
+        人工分類(正例):OrderTests、Order.Tests、tests、UnitTest、e2e-tests、__tests__、Tests.Unit、IntegrationTest、ViewModelTests、Acme.API.Tests、
+        APITests、MyAppUITests、Acme.UITests、XMLTests、unittests、apitests、e2etests、TestProject1、Acme.apitests(分段後那段全小寫以 tests 結尾)都是測試專案或測試目錄(裡面的檔要列)。
+        (反例):latest-web、contest、attest、testdata(Go 慣例放測試素材)、latest 只是名字裡有 test 字母、裡面是正式碼(要回 no_tests、rc 2);
+        上層目錄叫 latest 或 Billing.Tests 都不能把底下 Src/ 的正式碼拉進來。"""
+        hit = ('OrderTests', 'Order.Tests', 'tests', 'UnitTest', 'e2e-tests', '__tests__', 'Tests.Unit', 'IntegrationTest', 'ViewModelTests',
+               'Acme.API.Tests', 'APITests', 'MyAppUITests', 'Acme.UITests', 'XMLTests', 'unittests', 'apitests', 'e2etests', 'TestProject1', 'Acme.apitests')
+        miss = ('latest-web', 'contest', 'attest', 'testdata', 'latest', 'latest/Src', 'Billing.Tests/Src')
+        with tempfile.TemporaryDirectory() as td:
+            for rel in hit + miss:
+                self._dir_case(td, rel)
+            for rel in hit:
+                with self.subTest(hit=rel):
+                    run, out, st = self._dir_listed(Path(td) / 'case' / rel)
+                    self.assertEqual([Path(i['path']).name for i in out['inputs']], ['app.ts'], run.stdout)
+                    self.assertNotEqual(st, ['no_tests'], run.stdout)
+            for rel in miss:
+                with self.subTest(miss=rel):
+                    run, out, st = self._dir_listed(Path(td) / 'case' / rel)
+                    self.assertEqual(run.returncode, 2, run.stdout)
+                    self.assertEqual(st, ['no_tests'], run.stdout)
+
+    def test_dotnet_test_project_by_csproj_structure(self):
+        """代碼審 code-CSharp問題單輸出批 r2 H1 (a):名字不含 test 的目錄,那一層有 .NET 專案檔且宣告成測試專案(IsTestProject 為 true、
+        參考 Microsoft.NET.Test.Sdk 套件、或用 MSTest.Sdk)就算測試目錄。依據:.NET 官方文件以測試 SDK 與 IsTestProject 屬性判測試專案。
+        人工分類(正例):三種宣告各一,目錄名 Billing.Checks 不含 test,裡面是測試。(反例):一般類別庫專案檔、宣告藏在前 64KB 之後(只讀前段,
+        不整支讀進來)、專案檔讀不到——都回 no_tests、不當掉。"""
+        plain = '<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>\n</Project>\n'
+        pos = {
+            'sdkref': '<Project Sdk="Microsoft.NET.Sdk">\n  <ItemGroup>\n    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />\n  </ItemGroup>\n</Project>\n',
+            'istest': '<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup>\n    <IsTestProject>true</IsTestProject>\n  </PropertyGroup>\n</Project>\n',
+            'mstestsdk': '<Project Sdk="MSTest.Sdk/3.6.4">\n  <PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>\n</Project>\n',
+        }
+        neg = {
+            'plain': plain,
+            'istestfalse': plain.replace('</PropertyGroup>', '<IsTestProject>false</IsTestProject></PropertyGroup>'),
+            'late': '<Project Sdk="Microsoft.NET.Sdk">\n<!--' + ' ' * (80 * 1024) + '-->\n<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /></ItemGroup></Project>\n',
+        }
+        with tempfile.TemporaryDirectory() as td:
+            for k, body in pos.items():
+                with self.subTest(pos=k):
+                    d = self._dir_case(td, f'{k}/Billing.Checks', body)
+                    run, out, st = self._dir_listed(d)
+                    self.assertEqual([Path(i['path']).name for i in out['inputs']], ['app.ts'], run.stdout)
+                    self.assertNotEqual(st, ['no_tests'], run.stdout)
+            for k, body in neg.items():
+                with self.subTest(neg=k):
+                    d = self._dir_case(td, f'{k}/Billing.Core', body)
+                    run, out, st = self._dir_listed(d)
+                    self.assertEqual((run.returncode, st), (2, ['no_tests']), run.stdout + run.stderr)
+            d = self._dir_case(td, 'unreadable/Billing.Core', pos['sdkref'])
+            proj = d / 'Billing.Core.csproj'
+            proj.chmod(0)
+            try:
+                run, out, st = self._dir_listed(d)
+            finally:
+                proj.chmod(0o644)
+            self.assertEqual((run.returncode, st), (2, ['no_tests']), run.stdout + run.stderr)
+
+    def test_dir_name_split_long_name_is_fast(self):
+        """代碼審 code-CSharp問題單輸出批 r2 H1:2000 字元的目錄名拆詞判讀要在 1 秒內(拆詞不能回溯爆炸)。"""
+        sys.path.insert(0, str(TOOL.parent))
+        try:
+            import test_quality_scan as tqs
+        finally:
+            sys.path.pop(0)
+        import time
+        for name in ('Ab' * 1000, 'A' * 2000, 'a1' * 1000, ('x.' * 1000)[:2000], 'Tes' * 666 + 'xy'):
+            with self.subTest(name=name[:12]):
+                t0 = time.monotonic()
+                got = tqs.dir_name_is_test(name)
+                self.assertLess(time.monotonic() - t0, 1.0)
+                self.assertFalse(got)
+
+    def test_no_candidates_message_says_what_was_looked_for(self):
+        """找不到時不能只說 no test candidates discovered:要講「這個目錄底下沒有檔名或路徑含 test 的檔」並指出怎麼辦(直接給測試檔)。
+        人工分類:Src/ 底下只有正式碼、沒有任何名字含 test 的檔。"""
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'Src'
+            src.mkdir()
+            (src / 'Order.cs').write_text('// x\n', encoding='utf-8')
+            run = subprocess.run([sys.executable, str(TOOL), str(src)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('no_tests', run.stdout)
+        self.assertIn('沒有檔名或路徑含 test', run.stdout)
+        self.assertIn('直接給測試檔', run.stdout)
+        self.assertNotIn('no test candidates discovered', run.stdout)
+
     def test_untrusted_module_is_not_executed(self):
         rc, out = self.scan('raise RuntimeError("DO NOT IMPORT")\ndef test_total():\n    assert total(3, 5) == 15\n')
         self.assertEqual(rc, 0)

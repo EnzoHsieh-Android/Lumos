@@ -2411,7 +2411,7 @@ def _read_touched_list(path):
     return {ln.strip() for ln in lines if ln.strip()}
 
 
-def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, verbose=False, touched=None):
+def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, verbose=False, touched=None, capped=False):
     C = {k: (v if color else "") for k, v in
          dict(R="\033[31m", Y="\033[33m", G="\033[32m", B="\033[1m", X="\033[0m").items()}
     notes, by_stem, resolve = env.notes, env.by_stem, env.resolve
@@ -2480,7 +2480,9 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
             print(f"  {C['B']}建議動作{C['X']}: {advice}")
         issues += len(lines)
 
-    _verbose = verbose or ci   # --ci 視同 verbose:CI 日誌要完整;互動預設收斂(體檢 #10)
+    # --ci 視同 verbose:CI 日誌要完整;互動預設收斂(體檢 #10)。--capped 把「全列」從 --ci 拆出來(結束碼、落帳照 --ci,印法每段最多幾條):
+    # 推送前掛鉤帶它——原本推送輸出八成是健檢全列,被擋的原因埋在後面(Issues/推送輸出被健檢全列洗版)。--verbose 仍優先全列
+    _verbose = verbose or (ci and not capped)
     _SOFT_CAP = 3
     # 收尾行要講「還有幾段提醒」——不改 rc、不改軟硬分級,只是別讓結論行比正文樂觀
     _soft = {"segs": len(_top_soft), "lines": len(_top_soft), "heads": list(_top_soft)}
@@ -31045,6 +31047,59 @@ _KILL_WT_LIVE = {}    # 活著的隔離工作樹(路徑 → 建它的 repo;_isol
 _KILL_COMPILE_RE = re.compile(r"(?m)^e: (?:file://)?\S+\.kts?[:(]|Compilation error|Execution failed for task '[^']*:compile\w*Kotlin\w*'")
 
 
+# ── 叫 dotnet 的子程序給自己的暫存目錄(Issues/CSharp實跑查到的三個小毛病 第 3 項)──
+# dotnet 在 Linux/macOS 取 TMPDIR 當暫存目錄(沒設才用 /tmp;Windows 取 TMP、TEMP;官方文件:.NET 診斷埠一節與 Path.GetTempPath),
+# dotnet test 每跑一次在那裡留 GUID 空目錄,建置另留 MSBuildTemp、NuGetScratch——落在系統暫存區就沒人收。改成指到工具自己開的資料夾、跑完整個刪。
+# ★同時關常駐的建置節點與編譯伺服器★:它們找彼此靠暫存目錄裡的管道,每次換一個暫存目錄就每次多開一個常駐程序、帶著被刪掉的目錄掛到閒置逾時
+# (2026-12-15 .NET 9 實跑:VBCSCompiler 帶著新的 TMPDIR 常駐);照 cmd_dotnet_sarif 既有的做法(-nodeReuse:false、UseSharedCompilation=false),
+# 這裡用環境變數(MSBuild 把環境變數當屬性讀),使用者自己設了就照他的。
+# ★只認命令字面叫到 dotnet 的★:Gradle、Xcode 這些常駐程序也可能靠暫存目錄找彼此,不一律改;包在自己腳本裡叫 dotnet 的認不到。
+_DOTNET_CMD_RE = re.compile(r"(?<![\w.-])dotnet(?:\.exe)?(?![\w.\-/])")
+# lumos 自己的 dotnet-sarif 轉接指令(整專案命令的 C# 寫法):它自己開的暫存目錄在 finally 刪,但外層逾時或中斷時整個群組被 SIGKILL、finally 不跑;
+# 外層一樣給它專屬暫存目錄並整棵刪,裡面再開的就落在那棵底下一起刪(代碼審 code-CSharp問題單輸出批 r2 H2)
+_DOTNET_SARIF_CMD_RE = re.compile(r"(?<![\w.-])dotnet-sarif(?![\w.-])")
+_DOTNET_TMP_VARS = ("TMPDIR", "TMP", "TEMP")
+_DOTNET_QUIET_VARS = (("MSBUILDDISABLENODEREUSE", "1"), ("UseSharedCompilation", "false"))
+
+
+def _dotnet_cmd_hit(cmd):
+    """命令字面(字串,或參數清單)有沒有叫到 dotnet:dotnet、dotnet.exe、帶路徑的 …/dotnet 算;dotnet-sarif、mydotnet、dotnet.cs、資料夾名 dotnet/ 不算。"""
+    text = " ".join(str(x) for x in cmd) if isinstance(cmd, (list, tuple)) else str(cmd or "")
+    return _DOTNET_CMD_RE.search(text) is not None
+
+
+def _dotnet_child_tmp(cmd):
+    """cmd 會叫 dotnet(或叫 lumos 的 dotnet-sarif 轉接指令,見 _DOTNET_SARIF_CMD_RE)→ 新開一個暫存資料夾、回它的路徑;不會 → None。用完交給 _dotnet_child_tmp_drop。
+    工作樹模式(_LINT_WT_REG 不是 None)另外登記進 borrowed_dirs 格:收到 SIGTERM 時處理器照那格刪了才 os._exit
+    (os._exit 不跑呼叫端的 finally;登記寫法同秘密掃描的 _ss_tmp_register;代碼審 code-CSharp問題單輸出批 r1 G2)。"""
+    import tempfile
+    if not _dotnet_cmd_hit(cmd) and _DOTNET_SARIF_CMD_RE.search(" ".join(str(x) for x in cmd) if isinstance(cmd, (list, tuple)) else str(cmd or "")) is None:
+        return None
+    tmp = tempfile.mkdtemp(prefix="lumos-dotnet-tmp-")
+    if _LINT_WT_REG is not None:
+        _LINT_WT_REG["borrowed_dirs"].add(tmp)
+    return tmp
+
+
+def _dotnet_env_apply(env, tmp):
+    """tmp 不是 None 時就地改子程序的環境 env:三個暫存目錄變數指到 tmp;關常駐節點與編譯伺服器的兩個變數,env 裡已經有就不動。回 env。"""
+    if tmp is not None:
+        for k in _DOTNET_TMP_VARS:
+            env[k] = tmp
+        for k, v in _DOTNET_QUIET_VARS:
+            env.setdefault(k, v)
+    return env
+
+
+def _dotnet_child_tmp_drop(tmp):
+    """整個刪掉 _dotnet_child_tmp 開的資料夾(None 不動;刪不掉不往外丟)。"""
+    import shutil
+    if tmp is not None:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if _LINT_WT_REG is not None:
+            _LINT_WT_REG["borrowed_dirs"].discard(tmp)
+
+
 _KILL_NOWATCH_FLAG = "-Dorg.gradle.vfs.watch=false"
 _KILL_NOWATCH_VARS = ("JAVA_OPTS", "GRADLE_OPTS")   # Gradle 啟動腳本依序把這兩個接進用戶端 JVM 參數;只改寫一個時另一個那道還在
 
@@ -31065,7 +31120,9 @@ def _kill_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_ma
     nowatch 跟上面幾個選填參數方向相反:★預設為真、不傳就會改環境★——在 JAVA_OPTS 與 GRADLE_OPTS 各自後面接關 Gradle 檔案監看的屬性
     (原值去掉空白後是空的就只放這一段;extra_env 給的同名值先取代原值、是 None 當成沒有)。監看偶爾沒察覺壞法那次的寫檔、沿用舊編譯,
     該殺的壞法被判存活(Projects/殺傷力驗證Gradle沿用舊編譯_計劃)。只有跑沒改壞程式的四處(合約測試閘兩條、專案層程式檢查、冒煙探針)傳 False;
-    吃預設的呼叫端一律不寫這個參數,既有測試替身多半不收它。"""
+    吃預設的呼叫端一律不寫這個參數,既有測試替身多半不收它。
+    命令字面叫到 dotnet 時另外改環境(不分呼叫端、沒有參數關):暫存目錄指到這一次自己開的資料夾、跑完整個刪,並關常駐建置節點與編譯伺服器
+    (_dotnet_child_tmp 上面那段說明;extra_env 已給的同名關閉變數照它的)。"""
     import subprocess
     import tempfile
     import time
@@ -31077,35 +31134,40 @@ def _kill_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None, keep_ma
         for k in _KILL_NOWATCH_VARS:
             old = (run_env.get(k) or "").strip() and run_env[k]
             run_env[k] = f"{old} {_KILL_NOWATCH_FLAG}" if old else _KILL_NOWATCH_FLAG
-    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as buf:
-        def _popen():
-            return subprocess.Popen(cmd, shell=True, cwd=str(cwd), start_new_session=True, env=run_env,
-                                    stdout=buf, stderr=subprocess.STDOUT)   # 測試程序不繼承 choice-kill 子程序的協調變數(_choice_shard_scrub_env)
-        proc = started.launch(_popen) if started is not None else _popen()
-        if merge is not None:
-            proc._lumos_merge = True   # 先標再登記:回呼看得到它時一定已帶標記
-        _KILL_RUN_LIVE[proc.pid] = proc   # 人裁第二個終止訊號強制結束前照這張表收測試的程序群組(_situation_rule_force_exit)
-        if merge is not None and merge.interrupted:   # 訊號在登記之前就來過:回呼沒看到這支,當場收掉
-            _kill_proc_group(proc)
-        try:
-            proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            _kill_proc_group(proc)
-            proc.wait()
+    dn_tmp = _dotnet_child_tmp(cmd)          # 叫 dotnet 的命令給自己的暫存目錄,跑完整個刪(逾時、中斷都刪)
+    _dotnet_env_apply(run_env, dn_tmp)
+    try:
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as buf:
+            def _popen():
+                return subprocess.Popen(cmd, shell=True, cwd=str(cwd), start_new_session=True, env=run_env,
+                                        stdout=buf, stderr=subprocess.STDOUT)   # 測試程序不繼承 choice-kill 子程序的協調變數(_choice_shard_scrub_env)
+            proc = started.launch(_popen) if started is not None else _popen()
+            if merge is not None:
+                proc._lumos_merge = True   # 先標再登記:回呼看得到它時一定已帶標記
+            _KILL_RUN_LIVE[proc.pid] = proc   # 人裁第二個終止訊號強制結束前照這張表收測試的程序群組(_situation_rule_force_exit)
+            if merge is not None and merge.interrupted:   # 訊號在登記之前就來過:回呼沒看到這支,當場收掉
+                _kill_proc_group(proc)
+            try:
+                proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                _kill_proc_group(proc)
+                proc.wait()
+                buf.seek(0)
+                txt = buf.read()
+                return (None, _kill_cap(txt, keep_re, keep_max), time.time() - t0, True)
+            except KeyboardInterrupt:
+                # 測試開在自己的 session(start_new_session),終端的 Ctrl-C 送不到它:收掉整個程序群組再往上丟,
+                # 不留著在背景跑(Projects/情境題答案要引規格出處與回寫循環_計劃 範圍 4 中斷;guard kill 原本的呼叫端一樣受惠)
+                _kill_proc_group(proc)
+                proc.wait()
+                raise
+            finally:
+                _KILL_RUN_LIVE.pop(proc.pid, None)
             buf.seek(0)
             txt = buf.read()
-            return (None, _kill_cap(txt, keep_re, keep_max), time.time() - t0, True)
-        except KeyboardInterrupt:
-            # 測試開在自己的 session(start_new_session),終端的 Ctrl-C 送不到它:收掉整個程序群組再往上丟,
-            # 不留著在背景跑(Projects/情境題答案要引規格出處與回寫循環_計劃 範圍 4 中斷;guard kill 原本的呼叫端一樣受惠)
-            _kill_proc_group(proc)
-            proc.wait()
-            raise
-        finally:
-            _KILL_RUN_LIVE.pop(proc.pid, None)
-        buf.seek(0)
-        txt = buf.read()
-    return (proc.returncode, _kill_cap(txt, keep_re, keep_max), time.time() - t0, False)
+        return (proc.returncode, _kill_cap(txt, keep_re, keep_max), time.time() - t0, False)
+    finally:
+        _dotnet_child_tmp_drop(dn_tmp)
 
 
 _KILL_OUT_CAP = 256 * 1024
@@ -42367,7 +42429,7 @@ def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale
     分工:init = 專案層(圖譜 + 該 repo 的 hooks);bootstrap = 機器層(clone Lumos/skills/全域 lumos),一輩子一次。
     序列(既有 vault 非 force):_reinject_claude_block(讀本機已 vendor 範本,不 pull、不重裝 hooks)
       → _init_additive_setup(只加不覆寫:設定骨架 + 本機留痕的忽略設定)→ early-return。
-    序列(新 vault 或 --force):_vendor_toolchain(pull + copy2 + hooks + reinject) → scaffold → 完成。
+    序列(新 vault 或 --force):_vendor_toolchain(pull + scaffold + copy2 + hooks + reinject) → 完成(vendor 沒跑到建骨架時才在第 4 步補建)。
     no_hooks 路徑(不分新/既有):只 _reinject_claude_block(讀本機已 vendor 範本,無則靜默)。"""
     import subprocess
     try:
@@ -42401,6 +42463,7 @@ def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale
     def _do_reinject():
         _reinject_all(root, slug)     # CLAUDE.md + Codex 指示檔(d1),印人話
 
+    scaffolded = False   # _vendor_toolchain 跑到建骨架那步了沒(跑到了第 4 步就不再叫,免得同一個圖譜先印建好、又印「已存在,跳過」)
     if with_hooks:
         src = _lumos_src()
         if root.resolve() == src.resolve():
@@ -42415,6 +42478,8 @@ def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale
             print("\n裝 hooks:vendor 工具組 + 啟用 pre-commit/pre-push 閘…")
             rc = _vendor_toolchain(src, root, slug, no_pull=no_pull, allow_stale=allow_stale)
             # _vendor_toolchain 已呼叫 _install_hooks_py + _reinject_claude_block;不重複
+            # 回 None 的兩條路(來源無效、拉取中止)都在建骨架之前就退場,所以「不是 None」就等於建骨架那步跑過了
+            scaffolded = rc is not None
             if rc is None:
                 print("  ⚠ 來源不可用,略過 hooks(圖譜已建好)。日後補裝:lumos update")
     else:
@@ -42435,7 +42500,8 @@ def cmd_init(name=None, force=False, with_hooks=True, no_pull=False, allow_stale
     # ── Step 4: scaffold 圖譜資料(新 vault;既有 vault 內部 kg.exists() guard 保護) ──
     if not with_hooks:
         print(f"lumos init — 在 {root} 建圖譜 vault: {_vault_rel(slug)}/")
-    _scaffold_project(root, slug)  # 6 夾 + .gitignore + MOC/index.md;既有 vault 自動 skip 保護資料
+    if not scaffolded:   # vendor 那步已建過就不再叫(Issues/CSharp實跑查到的三個小毛病 第 2 項:原本同一個圖譜先印建好、又印「已存在,跳過」)
+        _scaffold_project(root, slug)  # 6 夾 + .gitignore + MOC/index.md;既有 vault 自動 skip 保護資料
 
     print("\n✓ init 完成。開始用:")
     print(f"    cd {root}")
@@ -47906,6 +47972,11 @@ def cmd_lint_new(diff_range=None, repo=None, show_all=False, worktree=False, sin
             # 退出碼照舊 0(沒宣告=刻意不查,Projects/Android寫法寫完當下自動檢查_計劃 範圍 1),
             # 但 0 跟「檢查過且乾淨」同一碼,派審的人容易當成機器查過——這裡明講(Issues/沒宣告檢查工具時新增告警閘回成功碼)
             print(_LINT_NEW_CLI_NO_CONFIG)
+    if st != "off":
+        # 作弊比對算在這道閘裡,但只認 Kotlin/Java:宣告的其他語言(例如 .cs)改到的檔要講「沒比過」,不然乾淨那句會被當成連測試竄改都查過
+        # (Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過;判斷與印法跟 test-guard 共用 _unseen_files、_unseen_guard_lines;rc 不變)
+        for ln in _unseen_guard_lines(_unseen_files(repo_root, diff_range, _TG_SRC_EXTS, "any", _time.monotonic() + _UNSEEN_BUDGET)):
+            print(ln)
     if as_json:
         print(json.dumps(_lint_new_wt_json(lv, rc), ensure_ascii=False))
     return rc
@@ -48251,7 +48322,8 @@ def _lint_wt_changed(repo_root, paths=()):
 _LINT_WT_DELIBERATE, _LINT_WT_FAILED, _LINT_WT_TIMEOUT = "deliberate", "failed", "timeout"
 # ★種類由每條 not-checked 出口自己寫、不補預設★(代碼審 r3 通才席 F2、架構對齊席 F1;r4 架構對齊席 F3 照實改寫這句):
 # 寫的地方是 _lint_wt_unready 與 _lint_wt_pairs 回的 (種類, 原因)、_lint_new_wt_verdict 的白名單全擋(刻意不查)與時間不夠
-# (_LINT_WT_TIMEOUT)、_lint_new_classify 的宣告形狀與路徑形狀兩處(刻意不查);沒寫明的交給 JSON 層(_lint_new_wt_json)一律落 failed
+# (_LINT_WT_TIMEOUT)、_lint_new_classify 的宣告形狀與路徑形狀兩處(刻意不查)與沒被報告涵蓋那處(刻意不查;那一版建置失敗時沒能檢查);
+# 沒寫明的交給 JSON 層(_lint_new_wt_json)一律落 failed
 # ——新加一條出口忘了寫,會記成失敗、不會記成綠
 
 
@@ -48427,7 +48499,7 @@ def _lint_wt_begin(pgid_file=None, handler=True, abort_msg=None):
     離開碼是 128 加訊號編號(143、129)——掛鉤只把 128 以上當成被中斷、整支停下,離開碼 3 會被當成沒檢查而放行。不給時照舊
     (只接 SIGTERM、印「沒檢查到」、離開碼 3)。SIGHUP 原本被設成忽略(用 nohup 起的)就不接:那是使用者要它活過斷線。
     登記表的字典只在這裡建。各格:procs 工具程序群組、pgid_file 群組登記檔、work 這次自己的快照或暫存目錄(一個)、temps 暫存檔、
-    borrowed_dirs 借用者的暫存資料夾(集合;借別人登記表的子命令——證據包裡的秘密掃描——登記自己的暫存資料夾,_ss_tmp_register)、
+    borrowed_dirs 借用者的暫存資料夾(集合;借別人登記表的子命令——證據包裡的秘密掃描——登記自己的暫存資料夾,_ss_tmp_register;叫 dotnet 的子程序專屬暫存目錄也登記在這格,_dotnet_child_tmp)、
     abort_msg 中止句子、hup_prev 進來前的 SIGHUP 處理。work、temps、borrowed_dirs 都由共用收尾刪(第一段 _lint_wt_reap;
     證據包強制結束 _evidence_pack_on_force 只刪 borrowed_dirs,也走 _lint_wt_reap_borrowed)。"""
     import signal
@@ -50175,6 +50247,9 @@ def cmd_lint_check(repo=None, smoke=False, as_json=False):
     if not view["declared"]:
         if as_json:
             print(json.dumps({"problems": [], "declared": False}, ensure_ascii=False))
+        else:
+            # 退出碼照舊 0(沒宣告=刻意不查),但原本一般模式零輸出,跟「檢查過、健康」分不出來(Issues/CSharp實跑查到的三個小毛病 第 1 項)
+            print(f"lint-check: {_LINT_UNDECLARED_SAY}")
         return 0
     if view["bad"]:
         print(f"✗ lint-check: {view['bad'][0]} 不是合法 JSON: {view['bad'][1]}", file=sys.stderr)
@@ -50860,7 +50935,7 @@ def _lint_wt_fsize_cap():
     return cap
 
 
-def _lint_spawn(injected_cmd, repo_root, fail_info=None, out_path=None, argv=None, err_path=None, env_edit=None):
+def _lint_spawn(injected_cmd, repo_root, fail_info=None, out_path=None, argv=None, err_path=None, env_edit=None, dn_tmp=None):
     """開程序跑一條已經換好佔位符的宣告命令(在 repo_root、新 session 以便逾時整組殺)→ Popen 或 None。
     ★用不用 shell 只有一種傳法:給了 argv(參數清單)就不開 shell★(lint-new 工作樹模式;代碼審 r1 甲組、r2 架構對齊席 F5):
     標準輸出接到 out_path(SARIF)、錯誤輸出丟掉;沒給 argv 就照舊把 injected_cmd 交給 shell、輸出全丟(SARIF 由命令自己寫檔)。
@@ -50874,7 +50949,8 @@ def _lint_spawn(injected_cmd, repo_root, fail_info=None, out_path=None, argv=Non
     鉤子那層對工具群組也是 SIGKILL)。收工鉤子開 lint-new 那處不能這樣做(lint-new 要靠 SIGTERM 自己收快照),改成先記下再補跑。
     兩個選用參數(秘密掃描用;都只在參數清單版有效,不給時行為跟原本一字不差):err_path=子程序的錯誤輸出寫到哪支檔(不給就丟掉);
     env_edit=(要加的 {名: 值}, 要拿掉的名字清單),★從原本交給子程序的那份環境增減、不另組一份★(主程式入口設的兩個 git 保護變數要跟著進去)。
-    ★不加工作目錄參數★:第二個參數本來就是子程序的工作目錄(選擇點掃描傳的就是暫存資料夾)。擋訊號那一段在 _lint_spawn_mask。"""
+    ★不加工作目錄參數★:第二個參數本來就是子程序的工作目錄(選擇點掃描傳的就是暫存資料夾)。擋訊號那一段在 _lint_spawn_mask。
+    dn_tmp:呼叫端用 _dotnet_child_tmp 開的暫存資料夾(命令叫 dotnet 時;兩種開法都套 _dotnet_env_apply),刪由呼叫端在等完之後刪;不給時環境不變。"""
     import errno
     import subprocess
     if argv is not None:
@@ -50889,7 +50965,7 @@ def _lint_spawn(injected_cmd, repo_root, fail_info=None, out_path=None, argv=Non
     sigs = _lint_spawn_mask()
     try:
         if argv is not None:
-            env = _choice_shard_scrub_env()
+            env = _dotnet_env_apply(_choice_shard_scrub_env(), dn_tmp)
             if env_edit is not None:
                 env.update(env_edit[0])
                 for _name in env_edit[1]:
@@ -50902,7 +50978,7 @@ def _lint_spawn(injected_cmd, repo_root, fail_info=None, out_path=None, argv=Non
         else:
             # stdout/stderr → DEVNULL:linter 的 console 輸出(dotnet 警告走 stdout、detekt 走 stderr)
             # 不可洩漏到 lumos 的 stdout,否則污染 --json 輸出(SARIF 走檔案、console 輸出非契約)。
-            proc = subprocess.Popen(injected_cmd, shell=True, cwd=repo_root, start_new_session=True, env=_choice_shard_scrub_env(),
+            proc = subprocess.Popen(injected_cmd, shell=True, cwd=repo_root, start_new_session=True, env=_dotnet_env_apply(_choice_shard_scrub_env(), dn_tmp),
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     preexec_fn=_lint_spawn_preexec(sigs))   # 兩種開法都不繼承 choice-kill 子程序的協調變數
         _lint_wt_register(proc)
@@ -51144,6 +51220,7 @@ def _lint_run_and_parse(cmd, repo_root, path_prefix=None, timeout=None, fail_inf
     # 生成獨立的臨時檔案路徑
     fd, temp_path = tempfile.mkstemp(suffix=".sarif", prefix="lumos-lint-")
     os.close(fd)
+    dn_tmp = None        # 命令叫 dotnet 時給子程序的暫存資料夾(_dotnet_child_tmp),最外層的 finally 刪
     if _LINT_WT_REG is not None:
         _LINT_WT_REG["temps"].add(temp_path)    # 工作樹模式:被 SIGTERM 時處理器照這份刪(os._exit 不跑下面的 finally)
     try:
@@ -51162,7 +51239,8 @@ def _lint_run_and_parse(cmd, repo_root, path_prefix=None, timeout=None, fail_inf
         injected_cmd = None if argv is not None else cmd.replace("{LINT_SARIF_OUT}", shlex.quote(temp_path))
         # 執行指令:使用 Popen 以便 TimeoutExpired 時能 killpg(開程序與輸出丟掉在 _lint_spawn)。
         # 開不了程序是因為參數太長時回沒跑,不往外丟(否則一路漏到新增告警閘外層、整道閘例外放行)
-        proc = _lint_spawn(injected_cmd, repo_root, fail_info, out_path=temp_path, argv=argv)
+        dn_tmp = _dotnet_child_tmp(argv if argv is not None else injected_cmd)
+        proc = _lint_spawn(injected_cmd, repo_root, fail_info, out_path=temp_path, argv=argv, dn_tmp=dn_tmp)
         if proc is None:
             return ([], False)
         try:
@@ -51212,6 +51290,7 @@ def _lint_run_and_parse(cmd, repo_root, path_prefix=None, timeout=None, fail_inf
             os.unlink(temp_path)
         except OSError:
             pass
+        _dotnet_child_tmp_drop(dn_tmp)
         if _LINT_WT_REG is not None:
             _LINT_WT_REG["temps"].discard(temp_path)
 
@@ -51386,6 +51465,7 @@ def _lint_deps_load(repo_root):
 # ★另開一支宣告檔,不塞進 .lumos/lint.json★:舊版工具把 lint.json 裡不認得的寫法當格式問題(推送前健檢變紅),
 # 而且舊版風險掃描會在工作目錄直接跑整個建置;新檔對舊版是不認得的檔、整支忽略(沿用 .lumos/lint-deps.json 的先例)。
 _LINT_PROJECT_REL = ".lumos/lint-project.json"
+_LINT_UNDECLARED_SAY = f"沒宣告檢查工具(.lumos/lint.json、{_LINT_PROJECT_REL} 都沒有),這次沒有檢查任何告警"   # lint-check 與放行小結共用的「沒宣告所以沒檢查」那句(lint-new 那句講退出碼意思、另見 _LINT_NEW_CLI_NO_CONFIG)
 _LINT_PROJECT_DIR_TOKEN = "{LINT_SARIF_DIR}"      # 換成閘替這條命令、這一邊建的空報告資料夾(命令在裡面寫一份或多份 *.sarif)
 _LINT_PROJECT_LUMOS_TOKEN = "{LUMOS}"             # 換成「跑這次閘的 Python 加這支主程式」:兩邊都用同一支工具,不用那棵樹內附的舊版
 _LINT_PROJECT_WT_PREFIX = "lumos-lintproj-"       # 整棵取出的暫存資料夾前綴(殘骸清掃照這個前綴收)
@@ -51987,8 +52067,12 @@ def _lint_new_classify(out, cfg):
                          "——這次改動其實沒有被檢查(要整個專案一起編的工具改寫進 .lumos/lint-project.json)" % len(out["report_only"]))
     elif out.get("uncovered"):
         # 整專案命令有涵蓋清單、而改到的檔不在裡面:那幾支沒被檢查,不准說乾淨(Projects/CSharp檢查閘真的擋_計劃 範圍 3)
-        out["status"], out["unchecked_kind"] = "not-checked", _LINT_WT_DELIBERATE   # 專案的編法沒把它編進去,照設計判完了
-        out["reason"] = "%d 支改到的檔沒有被報告涵蓋——這次改動有檔沒被檢查" % len(out["uncovered"])
+        # 專案的編法沒把它編進去是照設計判完了(刻意不查);沒被涵蓋是因為那一版建置失敗時是沒能檢查(Issues/新增告警閘兩版都建置失敗時只說沒檢查到:
+        # 兩版同一條建置錯誤互相抵掉,原本只剩這一句、被歸成刻意不查)
+        built_bad = sum(1 for u in out["uncovered"] if u.get("build_failed"))
+        out["status"], out["unchecked_kind"] = "not-checked", (_LINT_WT_FAILED if built_bad else _LINT_WT_DELIBERATE)
+        out["reason"] = "%d 支改到的檔沒有被報告涵蓋%s——這次改動有檔沒被檢查" % (
+            len(out["uncovered"]), "(其中 %d 支是因為建置失敗)" % built_bad if built_bad else "")
     elif out.get("sep_emptied"):
         # 一條命令要檢查的檔全因路徑含逗號或分號被拿掉(而且都放行過):那條沒跑,不准說乾淨
         # ([[Projects/Android的detekt推送前真的擋_計劃]] 範圍 2,照上一格「一條都沒跑不准說乾淨」判)
@@ -52420,16 +52504,42 @@ def _lint_project_cov_union(live, side):
     return set().union(*sets) if sets else None
 
 
-def _lint_project_uncovered(scan, now2old, cov_h, cov_b, out):
+_LINT_PROJECT_FAIL_SHOW = 3     # 沒被涵蓋的原因裡最多帶幾條建置錯誤
+
+
+def _lint_project_build_fail(live, side):
+    """那一邊這個副檔名所有活著的命令的建置錯誤(連帶的編譯錯誤裡 error 級的)→ 一段說明(帶前幾條錯誤與命令輸出最後一行,已消毒)或 None(沒有建置錯誤)。
+    兩版同一條錯誤在比差集時會互相抵掉,這裡在比之前讀,讓「沒被涵蓋」講得出是因為建置失敗(Issues/新增告警閘兩版都建置失敗時只說沒檢查到)。"""
+    errs, tails = [], []
+    for j in live:
+        got = j["sides"].get(side) or {}
+        errs += [c for c in got.get("cross") or [] if c.get("level") == "error"]
+        if got.get("tail") and got["tail"] not in tails:
+            tails.append(got["tail"])
+    if not errs:
+        return None
+    bits = ";".join(f"{c.get('rule')} {c.get('file') or '(沒有檔案位置)'}:{str(c.get('message') or '')[:120]}" for c in errs[:_LINT_PROJECT_FAIL_SHOW])
+    more = f";共 {len(errs)} 條建置錯誤" if len(errs) > _LINT_PROJECT_FAIL_SHOW else ""
+    return _kill_esc(f"建置失敗:{bits}{more}{''.join(tails[:1])}", wide=True, hidden=True)[:600]
+
+
+def _lint_project_uncovered(scan, now2old, cov_h, cov_b, out, fails=None):
     """涵蓋核對(現在那一邊有至少一份涵蓋清單才呼叫)→ 沒被涵蓋的檔的集合;逐支記進 out["uncovered"]。
-    改動前那一邊只查「改動前就存在」的檔(有舊路徑);起點是空樹時每支檔都沒有舊路徑,不會判成改動前沒涵蓋。"""
+    改動前那一邊只查「改動前就存在」的檔(有舊路徑);起點是空樹時每支檔都沒有舊路徑,不會判成改動前沒涵蓋。
+    fails:{"head"|"base": _lint_project_build_fail 的說明或 None};沒被涵蓋的那一邊建置失敗時原因接上那段、記 build_failed=那一邊
+    (_lint_new_classify 據此歸成沒能檢查,不歸刻意不查)。"""
+    fails = fails or {}
     skip = set()
     for f in sorted(scan):
         old = now2old.get(f)
-        why = ("現在那一版沒有報告涵蓋它" if f not in cov_h else
-               "改動前那一版沒有報告涵蓋它,比不出新增" if old and old not in (cov_b or ()) else None)
-        if why:
-            out["uncovered"].append({"file": f, "why": why})
+        side = "head" if f not in cov_h else "base" if old and old not in (cov_b or ()) else None
+        if side:
+            why = "現在那一版沒有報告涵蓋它" if side == "head" else "改動前那一版沒有報告涵蓋它,比不出新增"
+            ent = {"file": f, "why": why}
+            if fails.get(side):
+                ent["why"] = f"{why}——{'現在' if side == 'head' else '改動前'}那一版{fails[side]}"
+                ent["build_failed"] = side
+            out["uncovered"].append(ent)
             skip.add(f)        # 沒被涵蓋的檔,兩邊的告警都不進比對
     return skip
 
@@ -52468,7 +52578,8 @@ def _lint_project_settle(proj, jobs, ctx, empty_base, out, res):
             continue
         cov_h = _lint_project_cov_union(live, "head")
         cov_b = None if empty_base else _lint_project_cov_union(live, "base")
-        skip = _lint_project_uncovered(live[0]["scan"], now2old, cov_h, cov_b, out) if cov_h is not None else set()
+        fails = {"head": _lint_project_build_fail(live, "head"), "base": None if empty_base else _lint_project_build_fail(live, "base")}
+        skip = _lint_project_uncovered(live[0]["scan"], now2old, cov_h, cov_b, out, fails) if cov_h is not None else set()
         _lint_project_collect(live, skip, res)
         _lint_project_cross(live, res)
 
@@ -79014,11 +79125,15 @@ def cmd_dotnet_sarif(project=None, out_dir=None, extra=None):
         print("提醒:--out-dir 的路徑含等號,建置工具的錯誤紀錄檔寫不進去——這次只看編譯器報告與建置離開碼"
               "(建置失敗時補一條 LUMOS-BUILD-FAILED,看不到是哪個建置步驟失敗)。", file=sys.stderr)
     sys.stderr.flush()
+    dn_tmp = _dotnet_child_tmp(["dotnet"])   # 自己開的 dotnet build 也給它自己的暫存目錄、跑完整個刪(外層命令字面是 dotnet-sarif,認不到)
     try:
-        rc = subprocess.run(argv, stdout=sys.stderr, stderr=sys.stderr, stdin=subprocess.DEVNULL).returncode
+        rc = subprocess.run(argv, stdout=sys.stderr, stderr=sys.stderr, stdin=subprocess.DEVNULL,
+                            env=_dotnet_env_apply(dict(os.environ), dn_tmp)).returncode
     except OSError as e:
         print(f"擋下:dotnet 跑不起來({e.__class__.__name__})", file=sys.stderr)
         return 2
+    finally:
+        _dotnet_child_tmp_drop(dn_tmp)
     fresh = sorted(name for name, sig in _dotnet_sarif_listing(out_abs).items() if before.get(name) != sig)
     if not _dotnet_build_synth(out_abs, fresh, rc, os.getcwd(), logged):
         print(f"擋下:建置錯誤的合成報告寫不進去:{os.path.join(out_abs, _DOTNET_BUILD_SARIF_NAME)}", file=sys.stderr)
@@ -91014,15 +91129,15 @@ def _situation_rule_drop_lock(lock):
 def _situation_rule_force_exit(st):
     """第二個終止訊號:收掉還在跑的測試程序群組(_KILL_RUN_LIVE)、刪自己的寫入鎖檔(st.lock)、印 st.force_msg,os._exit(st.force_rc)。
     不等收尾(收尾卡住時這是唯一的出口;代碼審 r3 資源 z1)。
-    st.on_force(選用回呼):收程序群組之前先叫一次(證據包用它收掉新增告警閘登記表裡的檢查工具群組,比照 _lint_wt_on_term;
+    st.on_force(選用回呼):收完 _KILL_RUN_LIVE 的程序群組之後叫一次(證據包用它收掉新增告警閘登記表裡的檢查工具群組、再刪借用者暫存,比照 _lint_wt_on_term;
     Projects/證據包產生與派工注入_計劃 範圍 3)。回呼出錯不擋強制結束。"""
+    for proc in list(_KILL_RUN_LIVE.values()):   # ★先收程序群組、再叫回呼★:回呼會刪暫存(證據包刪 borrowed_dirs),程序還活著時先刪它可能接著寫(同 _lint_wt_reap 的順序;代碼審 code-CSharp問題單輸出批 r2 H3)
+        _kill_proc_group(proc)
     if getattr(st, "on_force", None) is not None:
         try:
             st.on_force()
         except Exception:   # 回呼出錯照樣強制結束
             pass
-    for proc in list(_KILL_RUN_LIVE.values()):
-        _kill_proc_group(proc)
     if _KILL_WT_LIVE:   # 留下的隔離工作樹印出來(改動選擇點計劃範圍 2:強制結束時人要知道去哪裡收)
         _situation_rule_stderr("\n留下的隔離工作樹(一天後清殘骸會收,要先看就去這裡):" + "、".join(sorted(_KILL_WT_LIVE)) + "\n")
     if st.lock is not None:
@@ -100194,7 +100309,8 @@ class _CodeloopKg:
         self.keep_going = keep_going
         self.blocks = []        # 記下的擋下(每筆是原本會直接回傳的那個擋下 dict)
         self.tier = "unknown"   # keep_going 回傳時的 tier 一律是算出來的分級(pitfalls 沒算出來是 unknown)
-        self.on_ok = None       # 收尾掛勾:判定函式建好之後設上;fin 得出放行時呼叫一次,擋下時不叫(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 4)
+        self.on_ok = None       # 收尾掛勾:判定函式建好之後設上;fin 收尾時呼叫一次,放行與擋下都叫(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 4;
+        #                         擋下也叫:Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過——推送被別的閘擋下時「沒比過」那句原本整段不印)
 
     def arm_unseen(self, step):
         """設上算沒看的檔的收尾掛勾(step:不帶參數、放行時呼叫一次;由判定函式組好傳進來)。
@@ -100206,10 +100322,10 @@ class _CodeloopKg:
         self.on_ok = None
 
     def fin(self, v):
-        """唯一的收尾。所有放行早退都經過這裡,所以掛在這裡的事(沒看的檔)每條放行路徑都會算到。"""
+        """唯一的收尾。所有放行早退與擋下都經過這裡,所以掛在這裡的事(沒看的檔)每條路徑都會算到;擋下時由印擋下訊息那段接著印。"""
         out = _codeloop_kg_finish(v, self.blocks, self.keep_going, self.tier)
         hook, self.on_ok = self.on_ok, None
-        if hook is not None and not out.get("blocked"):
+        if hook is not None:
             hook()
         return out
 
@@ -101159,6 +101275,8 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
                     _say(_b.get("reason_kind"), _b.get("reason", ""))
             elif blocked:
                 _say(verdict.get("reason_kind"), reason)
+            if blocked:
+                _cl_say_unseen()   # 擋下時也講哪些檔沒被看過(放行時印在放行小結裡;推送前掛鉤擋下時整段原樣轉印)
             else:
                 print(f"✅ code-loop check: OK——可以推(分支 {branch},版本 {head_sha[:8]},tier={tier}):{reason}")
                 _cl_say_ok_extras(dv)
@@ -101443,7 +101561,11 @@ def _cl_say_lint_ok_suppressed(_lv):
 
 
 def _cl_say_lint_ok(_lv):
-    """放行小結的新增告警閘那一行(warn 時改成「提醒:」開頭的只報不擋小結)。"""
+    """放行小結的新增告警閘那一行(warn 時改成「提醒:」開頭的只報不擋小結;沒宣告檢查工具時一行「提醒:」開頭的說明)。"""
+    if _lv.get("status") == "no-config":
+        # 原本整行不印,跟「檢查過、乾淨」分不出來(Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過);「提醒:」開頭才穿得過推送前掛鉤的放行轉印
+        print(f"  提醒:新增告警閘:{_LINT_UNDECLARED_SAY}")
+        return
     if _lv.get("status") not in ("off", "no-config", "no-files"):
         _bits = [f"跑了 {len(_lv.get('ran') or [])} 條檢查命令"] if _lv.get("tools_ran") else []
         _g = _lv.get("guard") or {}
@@ -102225,7 +102347,7 @@ def cmd_python_path():
     return 0
 
 
-_TEST_QUALITY_BUNDLE_DIGESTS = {'test_quality_semgrep.py': 'fe3ad6472731b5de87eccff87dd639feb3c1d358cc94ae574feff24b3346e9af', 'test_quality_scan.py': 'f8186514a07fd369b936bd11a70c540431e2f13ca3d626337edebfbe22d2b08a', 'test_quality.py': '91ec7f41e892271d2ef5c8feec30923cb65c5d00154db7548312b80a79af0477'}
+_TEST_QUALITY_BUNDLE_DIGESTS = {'test_quality_semgrep.py': 'fe3ad6472731b5de87eccff87dd639feb3c1d358cc94ae574feff24b3346e9af', 'test_quality_scan.py': '31ed6480b3e8f36f10ece2dc39760ff0d7e2c14eb58e59ef57215a265e4e8098', 'test_quality.py': '91ec7f41e892271d2ef5c8feec30923cb65c5d00154db7548312b80a79af0477'}
 
 
 # 載入順序=依賴順序:轉接器頂層 import 共用 runner,被依賴者要先從已驗 bytes 登記,
@@ -102415,7 +102537,9 @@ def main():
 
     d = sub.add_parser("doctor", help="圖譜健康巡檢")
     d.add_argument("--strict", action="store_true", help="有 finding 即 exit 1 (CI 用)")
-    d.add_argument("--ci", action="store_true", help="CI 模式 = --strict + 無色彩(+軟提醒全列)")
+    d.add_argument("--ci", action="store_true", help="CI 模式 = --strict + 無色彩(+軟提醒全列,除非帶 --capped)")
+    d.add_argument("--capped", action="store_true",
+                   help="跟 --ci 一起用:結束碼與落帳照 --ci,但每段只列前幾條加一行「另 N 條」(推送前掛鉤用;CI 日誌要完整就不帶)")
     d.add_argument("--touched-from", dest="touched_from",
                    help="一個列出「這次推送改到哪些檔」的檔案(一行一個,repo 相對路徑)。"
                         "給了它,預告合約逾期那一段就只擋這次碰到的;不給=擋全部(CI 走這條)")
@@ -104087,7 +104211,7 @@ def main():
         color = sys.stdout.isatty() and not args.ci
         _touched = _read_touched_list(getattr(args, "touched_from", None))
         return run_doctor(env, strict=(args.strict or args.ci), color=color, suggest=args.suggest,
-                          ci=args.ci, verbose=args.verbose, touched=_touched)
+                          ci=args.ci, verbose=args.verbose, touched=_touched, capped=args.capped)
 
     if args.cmd in ("links", "backlinks", "context", "map", "show") or \
        (args.cmd == "decisions" and not args.superseded):
