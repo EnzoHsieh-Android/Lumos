@@ -9404,7 +9404,7 @@ _SECEV_CODES = {
                 "kill_drifted", "kill_abort", "kill_error", "kill_weak_only", "kill_recipe_unbound", "backing_truncated",
                 "evidence_fence_invalid", "evidence_node_too_large", "evidence_too_large", "observed_in_future",
                 "vulndb_after_observed", "review_not_independent", "review_expiry_too_long", "receipt_source_unmapped",
-                "fault_unrelated"),
+                "fault_unrelated", "scan_exit_unrecorded", "scan_exit_failed"),
     "failed": ("assertion_failed", "finding_unresolved", "survived", "threshold_exceeded"),
     "stale": ("binding_changed", "binding_missing", "revision_changed", "vulndb_stale", "review_expired",
               "verification_node_stale", "receipt_source_changed"),
@@ -9453,13 +9453,20 @@ _SECEV_CONDITIONAL_JUDGMENTS = ("manual_check_scope", "threshold_meaningful", "c
 _SECEV_JUDGMENT_FORMATS = {"threshold_meaningful": "k6_summary", "calibration_representative": "sarif"}
 # expires_on 可以寫 null(不看時間、只靠綁版本失效)的證據種類(計劃 d21);其他照舊要日期。核可型別那一份是 _SECAPR_NO_EXPIRY_TYPES
 _SECEV_NO_EXPIRY_KINDS = ("review",)
+# 掃描結束碼(證據項 exit_codes):覆蓋證明證明不了「這一趟真的查過漏洞庫」的工具才必填。覆蓋證明類型 → 每一道收的結束碼。
+# osv_packages:OSV-Scanner 連不上漏洞庫時結束碼 127、SARIF 照寫且 0 筆結果、--all-packages 的 JSON 照樣列出鎖檔裡的套件,
+# 報告內容跟「掃完、乾淨」分不出來(官方輸出文件:SARIF 沒有 invocations、JSON 沒有查庫成功的欄位;0 乾淨、1 有發現、
+# 127 一般錯誤、128 沒套件、129 以上非結果錯誤)。報告與覆蓋證明收 0/1;校準樣本帶已知公告,只收 1(要報出那一則)。
+# 沒記 → invalid:scan_exit_unrecorded;不在收的值 → invalid:scan_exit_failed([[Issues/資安證據閘收了連線失敗的OSV報告]])
+_SECEV_EXIT_STEPS = ("report", "coverage", "calibration")
+_SECEV_EXIT_OK = {"osv_packages": {"report": (0, 1), "coverage": (0, 1), "calibration": (1,)}}
 
 # 證據圍欄 lumos-evidence-v1(只准放在 Verification)
 _SECEV_MARK = "lumos-evidence-v1"
 _SECEV_ITEM_KEYS = ("kind", "format", "path", "report_sha256", "coverage_path", "tool", "tool_version", "control_id",
                     "control_revision", "bindings", "test_sources", "fixture_globs", "environment_ref", "targets",
                     "calibration_path", "environment", "observed_at", "vulndb_fetched_at", "reviewer", "author",
-                    "reviewer_kind", "judgments", "expires_on")
+                    "reviewer_kind", "judgments", "expires_on", "exit_codes")
 _SECEV_TARGET_KEYS = ("tests", "legit_controls", "preconditions", "rules", "thresholds", "recipe_ids")
 
 # 上限(計劃〈讀不可信資料的上限與失敗處理〉)
@@ -9584,7 +9591,18 @@ def _secev_ip_review(it):
     return None
 
 
-_SECEV_ITEM_CHECKS = (_secev_ip_required, _secev_ip_lists, _secev_ip_times, _secev_ip_review)
+def _secev_ip_exit(it):
+    if "exit_codes" not in it:
+        return None
+    ec = it["exit_codes"]
+    if it["format"] != "sarif":
+        return "exit_codes 只有 sarif 能寫"
+    if not (isinstance(ec, dict) and ec and set(ec) <= set(_SECEV_EXIT_STEPS) and all(_secev_int(v) for v in ec.values())):
+        return "exit_codes 要是非空物件,鍵只收 " + "、".join(_SECEV_EXIT_STEPS) + ",值是整數"
+    return None
+
+
+_SECEV_ITEM_CHECKS = (_secev_ip_required, _secev_ip_lists, _secev_ip_times, _secev_ip_review, _secev_ip_exit)
 
 
 def _secev_item_problem(it):
@@ -10145,6 +10163,19 @@ def _secev_sarif_calibration(it, ctx, rules, facts):
     return None
 
 
+def _secev_exit_problem(it, proof):
+    """覆蓋證明證明不了「真的查過」的工具(_SECEV_EXIT_OK)→ 證據要帶每一道的結束碼:少一道 scan_exit_unrecorded、
+    有一道不在收的值 scan_exit_failed;其他工具 → None。沒有校準檔時不要求校準那一道(照舊判 uncalibrated)。"""
+    ok = _SECEV_EXIT_OK.get(proof)
+    if ok is None:
+        return None
+    ec = it.get("exit_codes") or {}
+    steps = [k for k in _SECEV_EXIT_STEPS if k != "calibration" or it.get("calibration_path")]
+    if any(k not in ec for k in steps):
+        return "scan_exit_unrecorded"
+    return "scan_exit_failed" if any(ec[k] not in ok[k] for k in steps) else None
+
+
 def _secev_judge_sarif(it, raw, ctx, tool):
     """掃描類 SARIF:跑過(結構合格)→ 工具與版本 → 覆蓋證明 → 命中與處置(failed)→ 校準(uncalibrated)。"""
     rules = it["targets"].get("rules") or []
@@ -10159,6 +10190,9 @@ def _secev_judge_sarif(it, raw, ctx, tool):
     if tool is not None and not any(n == tool["name"] and v == tool["version"] for n, v in facts["drivers"]):
         probs.append("tool_version_mismatch")
     proof = tool.get("coverage_proof") if tool else None
+    ex = _secev_exit_problem(it, proof)
+    if ex:
+        probs.append(ex)
     cr, cwhy = ctx.read(it["coverage_path"]) if proof in _SECEV_COVERAGE_PROOFS else (None, None)
     if cwhy == "evidence_too_large":
         probs.append("evidence_too_large")
@@ -46949,7 +46983,7 @@ def _stack_spec_by_id(qid):
             if s["id"] == qid:
                 return stk, s
     return None, None
-# diff 模式:代碼形態 pattern:(regex, 形態類軸, 提問)——類軸限 併發/效能/資源(非四業務類)
+# diff 模式:代碼形態 pattern:(regex, 形態類軸, 提問)——類軸限 併發/效能/資源(非四業務類);SQL 注入另一支獨立判(類軸 資安,見下)
 # 第四欄 in_strings:SQL 本來就寫在字串裡,要看字串;其餘只看真代碼(字串字面先剝掉,#7)。
 # SQL 三條收緊成真的 SQL 形狀——「UPDATE 失敗」這種訊息文字不算。
 _PITFALL_DIFF_PATTERNS = [
@@ -46963,6 +46997,37 @@ _PITFALL_DIFF_PATTERNS = [
     (re.compile(r"(?<![\w.])threading\.|\bLock\s*\(|global\s+(?!using\b)\w+", re.I), "併發", "共享狀態有沒有鎖保護?", False),
     (re.compile(r"\bINSERT\s+INTO\b|\bUPDATE\s+[A-Za-z_`\"\[][\w.`\"\]]*\s*$|\bUPDATE\s+[A-Za-z_`\"\[][\w.`\"\]]*\s+(?:SET|AS\b|\w+\s+SET)|\bDELETE\s+FROM\b", re.I), "併發", "寫入有沒有交易包裹?", True),
 ]
+# SQL 注入(類軸 資安):這一行有 SQL 形狀、又用拼接/插值/格式化把變數帶進字串 → 問參數化。不走上面「每行只取第一條」:
+# 注入跟 N+1、交易是不同的題,排在前面會吃掉 N+1/交易題、排在後面會被它們吃掉,所以獨立判、跟那一題同一行並列
+# ([[Issues/風險分級把SQL字串拼接問成N加1]])。看原文(SQL 本來就在字串裡);參數化寫法(%s 加參數元組、?、$1)不中。
+_PITFALL_SQLI_SHAPE = re.compile(
+    r"\bSELECT\b.*\bFROM\b|\bINSERT\s+INTO\b|\bUPDATE\s+[A-Za-z_`\"\[][\w.`\"\]]*\s+SET\b|\bDELETE\s+FROM\b"
+    r"|\bWHERE\s+[\w.`\"\[\]]+\s*(?:=|<>|!=|<|>|\bLIKE\b|\bIN\b)", re.I)
+_PITFALL_SQLI_DYNAMIC = re.compile(
+    r"[\"'`]\s*\+\s*[A-Za-z_$(]|[\w)\]]\s*\+\s*[\"'`]"           # 加號拼接(字串旁邊接變數或呼叫)
+    r"|(?:\$+@?|@\$+)\"+[^\"]*\{(?!\{)"                             # C# 插值 $"…{x}"、$@"…"、$\"\"\"…"
+    r"|(?<![\w])[rRbB]?[fF][rRbB]?[\"'][^\"']*\{(?!\{)"              # Python f 字串
+    r"|`[^`]*\$\{|\"[^\"]*\$(?:\{|[A-Za-z_])|'[^']*\$(?:\{|[A-Za-z_])"  # JS 樣板、Kotlin/Dart 字串樣板($1 這種位置參數不算)
+    r"|\b[Ss]tring\.[Ff]ormat\s*\(|\.format(?:ted)?\s*\(|\bSprintf\s*\(")  # 格式化
+# Python 的 % 運算只在字串外面才算:先挖空字串字面再找「字串後接 %」——字串裡的 % 是 LIKE 萬用字元(代碼審 r1 折入)
+_PITFALL_SQLI_PCT = re.compile(r"[\"']\s*%\s*[\w(\[{]")   # % 後接變數、元組、清單或字典
+# EF Core 收 FormattableString 的 API 會把 {x} 轉成參數,插值字串本身不算動態組字串(官方 SQL Queries〈Passing parameters〉;
+# FromSqlRaw／ExecuteSqlRaw 不在此列;SqlQuery 也不在:EF6 的 Database.SqlQuery<T>(string) 插值就是注入,分不出版本照問)。
+# 先把這幾個呼叫的插值字串換成空字串字面,後面再接拼接照樣判得到(代碼審 r2 折入)
+_PITFALL_SQLI_EF_SAFE = re.compile(
+    r"\b(?:FromSql|FromSqlInterpolated|ExecuteSql|ExecuteSqlAsync|ExecuteSqlInterpolated|ExecuteSqlInterpolatedAsync)"
+    r"\s*(?:<[^>()]*>)?\s*\(\s*(?:\$@?|@\$)\"(?:\\.|\"\"|[^\"\\])*\"")
+_PITFALL_SQLI_Q = "SQL 字串用拼接、插值或格式化帶進變數:輸入有沒有參數化(綁定參數),會不會 SQL 注入?(EF Core 的 FromSql／FromSqlInterpolated 與 tagged template 會自動參數化)"
+
+
+def _pitfall_sqli_hit(code):
+    """一行改動 → 是不是「SQL 字串帶進變數」(要問注入)。兩個條件都看原文:有 SQL 形狀、且有動態組字串的寫法。"""
+    if not _PITFALL_SQLI_SHAPE.search(code):
+        return False
+    rest = _PITFALL_SQLI_EF_SAFE.sub('SAFE(""', code)
+    return bool(_PITFALL_SQLI_DYNAMIC.search(rest) or _PITFALL_SQLI_PCT.search(_strip_string_literals(rest)))
+
+
 _PITFALL_DIFF_SKIP_EXT = {".md", ".txt", ".rst",
                           # 資料/紀錄檔不是代碼(工具鏈補強十件 #7,2026-08-22):探針結果 JSON、
                           # 治理帳、log 裡記的指令字串被當代碼掃,三批推送連判 high。
@@ -78300,6 +78365,9 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
                     claims.append({"file": cur_file, "line": new_ln, "class": axis,
                                    "pattern": pat.pattern, "question": q})
                     break
+            if _pitfall_sqli_hit(code):
+                claims.append({"file": cur_file, "line": new_ln, "class": "資安",
+                               "pattern": _PITFALL_SQLI_SHAPE.pattern, "question": _PITFALL_SQLI_Q})
         new_ln += 1                           # 新增行推進新檔行號
 
     # 棧別效能追問(T1):非測試檔的副檔名命中問題表 → 附該棧三問(去重,首見即收)

@@ -15257,6 +15257,74 @@ def t_pitfalls_diff():
           any(c["file"] == "訂單頁.py" for c in data["claims"]), r.stdout)
 
 
+_PFD_SQLI_POS = (   # (檔, 一行):SQL 字串用拼接、插值或格式化帶進變數 → 要問參數化(各語言常見寫法)
+    ("Repo.cs", "var q = db.Orders.FromSqlRaw(\"SELECT * FROM Orders WHERE BuyerId = '\" + buyerId + \"'\");"),
+    ("Repo2.cs", "var sql = $\"SELECT * FROM Orders WHERE Id = {id}\";"),
+    ("Repo3.cs", "db.Database.ExecuteSqlRaw(string.Format(\"DELETE FROM Orders WHERE Id = {0}\", id));"),
+    ("Dao.java", "String sql = \"SELECT * FROM users WHERE name = '\" + name + \"'\";"),
+    ("Dao2.java", "String sql = String.format(\"DELETE FROM t WHERE id = %s\", id);"),
+    ("Dao3.java", "sql += \" WHERE id = \" + id;"),
+    ("Dao.kt", "val sql = \"SELECT * FROM users WHERE id = $id\""),
+    ("Dao2.kt", "val sql = \"UPDATE users SET name = '${name}' WHERE id = 1\""),
+    ("q.js", "const q = `SELECT * FROM users WHERE id = ${req.params.id}`;"),
+    ("q2.ts", "await db.query(\"INSERT INTO t (a) VALUES ('\" + a + \"')\");"),
+    ("q.py", "cur.execute(f\"SELECT * FROM users WHERE id = {uid}\")"),
+    ("q2.py", "cur.execute(\"SELECT * FROM users WHERE id = %s\" % uid)"),
+    ("q3.py", "cur.execute(\"INSERT INTO t VALUES ({})\".format(v))"),
+    ("q4.py", "cur.execute(\"SELECT * FROM t WHERE id = %d\"%uid)"),
+    ("Raw2.cs", "var o = db.Orders.FromSqlRaw($\"SELECT * FROM Orders WHERE Id = {id}\");"),
+    # 代碼審 r2 折入:EF6 的 Database.SqlQuery<T>(string) 收一般字串,插值就是注入(EF Core 7 起才改收 FormattableString,分不出版本照問);
+    # 安全 API 的插值字串後面再接拼接照問;Python 的 % 後接字典
+    ("Sq.cs", "var n = db.Database.SqlQuery<int>($\"SELECT Id FROM Orders WHERE Id = {id}\");"),
+    ("EfCat.cs", "var o = db.Orders.FromSql($\"SELECT * FROM Orders WHERE Id = {id}\" + extra);"),
+    ("q5.py", "cur.execute(\"SELECT * FROM t WHERE id = %(id)s\" % {\"id\": uid})"),
+)
+_PFD_SQLI_NEG = (   # 參數化或不是 SQL:不問注入
+    ("p.py", "cur.execute(\"SELECT * FROM users WHERE id = %s\", (uid,))"),
+    ("P.java", "ps = conn.prepareStatement(\"SELECT * FROM users WHERE id = ?\");"),
+    ("p.js", "await client.query(\"SELECT * FROM users WHERE id = $1\", [id]);"),
+    ("p2.py", "log(\"SELECT failed for \" + uid)"),
+    ("p3.py", "cur.execute(\"SELECT * FROM a \" \"WHERE b = 1\")"),
+    # 代碼審 r1 折入:字串裡的 % 是 LIKE 萬用字元不是格式化;EF Core 收 FormattableString 的 API 會自動參數化
+    ("p4.py", "cur.execute(\"SELECT * FROM t WHERE name LIKE '%abc'\")"),
+    ("Ef.cs", "var o = db.Orders.FromSqlInterpolated($\"SELECT * FROM Orders WHERE Id = {id}\");"),
+    ("Ef2.cs", "var o = db.Orders.FromSql($\"SELECT * FROM Orders WHERE Id = {id}\");"),
+    ("Ef3.cs", "await db.Database.ExecuteSqlAsync($@\"DELETE FROM Orders WHERE Id = {id}\");"),
+    ("Ef4.cs", "await db.Database.ExecuteSqlInterpolatedAsync($\"DELETE FROM Orders WHERE Id = {id}\");"),
+)
+
+
+def t_pitfalls_diff_sql_injection():
+    """[[Issues/風險分級把SQL字串拼接問成N加1]]:SQL 字串用加號拼接、插值($"…{x}"、f"…{x}"、`…${x}`、Kotlin "$x")或格式化
+    (string.Format、String.format、% 運算、.format)帶進變數 → 多問一題「輸入有沒有參數化、會不會 SQL 注入」(類軸 資安);
+    同一行原本的 N+1／交易題照問(注入題不受「每行只取第一條」限制)。參數化的寫法(%s 加參數元組、?、$1)與不是 SQL 的訊息文字不問。"""
+    import json as _json, subprocess as sp
+    root = Path(tempfile.mkdtemp(prefix="gctl-pfsqli-"))
+    def git(*a): sp.run(["git", *a], cwd=root, capture_output=True)
+    git("init"); git("config", "user.email", "t@t"); git("config", "user.name", "t")
+    (root / "seed.txt").write_text("x\n", encoding="utf-8")
+    git("add", "-A"); git("commit", "-m", "init")
+    for f, ln in _PFD_SQLI_POS + _PFD_SQLI_NEG:
+        (root / "src").mkdir(exist_ok=True)
+        (root / "src" / f).write_text(ln + "\n", encoding="utf-8")
+    git("add", "-A"); git("commit", "-m", "c2")
+    r = run(root, "pitfalls", "--diff", "HEAD~1..HEAD", "--repo", str(root), "--json")
+    data = _json.loads([l for l in r.stdout.splitlines() if l.strip().startswith("{")][0])
+    def qs(f):
+        return [c["question"] for c in data["claims"] if c["file"] == f"src/{f}"]
+    for f, ln in _PFD_SQLI_POS:
+        check(f"SQL 注入 {f}:{ln[:50]} → 問參數化", any("參數化" in q for q in qs(f)), str(qs(f)))
+    for f, ln in _PFD_SQLI_NEG:
+        check(f"SQL 注入 反面 {f}:{ln[:50]} → 不問注入", not any("參數化" in q for q in qs(f)), str(qs(f)))
+    check("SQL 注入 單上那一行(FromSqlRaw 拼接)注入題與 N+1 題都問(同一行不被第一條吃掉)",
+          any("參數化" in q for q in qs("Repo.cs")) and any("N+1" in q for q in qs("Repo.cs")), str(qs("Repo.cs")))
+    check("SQL 注入 INSERT 拼接那一行交易題照問", any("交易" in q for q in qs("q2.ts")), str(qs("q2.ts")))
+    check("SQL 注入 注入題的類軸是 資安", all(c["class"] == "資安" for c in data["claims"] if "參數化" in c["question"]),
+          str([c["class"] for c in data["claims"]]))
+    check("SQL 注入 注入題每行只出一次", all(qs(f).count(q) == 1 for f, _ in _PFD_SQLI_POS for q in qs(f) if "參數化" in q),
+          str([qs(f) for f, _ in _PFD_SQLI_POS]))
+
+
 def t_pitfalls_diff_ignores_vendored_toolchain():
     """★消費專案的第一次提交,風險分級不得被「工具鏈自己的檔」撐成 high★。
 
@@ -124004,6 +124072,68 @@ def t_secguide_index():
     check("[S4] 那一列講到登入與人審", bool(lines) and "登入" in lines[0] and "人審" in lines[0], str(lines))
 
 
+def _secguide_tools_problems(guide, m):
+    """手冊〈四〉跟程式的工具清單與證據項規格對不對得上 → 問題清單(空 = 對得上)。判準來源是程式的常數(手冊照程式寫):
+    工具清單的必填鍵 _SECEV_TOOL_NEED 與選填鍵、類別代號 _SECEV_TOOL_CATS、覆蓋證明類型 _SECEV_COVERAGE_PROOFS 都要用反引號點名;
+    〈四〉恰好一段工具清單的 json 範例,餵讀清單那一層讀得進來、鍵恰好是必填加 coverage_proof、沒被標成覆蓋沒證明;
+    證據項的每一個鍵 _SECEV_ITEM_KEYS 在手冊裡都有用反引號點名。
+    [[Issues/資安護欄手冊的工具清單欄位漏列兩個必填鍵]]:手冊原本只用中文列六項,漏了 verify、decision_ref,類別代號與覆蓋證明都沒寫。"""
+    import json as _json
+    probs = []
+    sec = _cssec_md_section(guide, "## 四、收證據（要改成 active 之前）") or ""
+    if not sec:
+        return ["找不到〈四〉"]
+    para = next((ln for ln in sec.splitlines() if ln.startswith("**先登記工具**")), "")
+    for k in sorted(m._SECEV_TOOL_KEYS):
+        if f"`{k}`" not in para:
+            probs.append(f"先登記工具那一段沒點名鍵 {k}")
+    for c in list(m._SECEV_TOOL_CATS) + list(m._SECEV_COVERAGE_PROOFS):
+        if f"`{c}`" not in sec:
+            probs.append(f"〈四〉沒列代號 {c}")
+    js = [b for b in _csperf_fences(sec, "json") if '"tools"' in b]
+    if len(js) != 1:
+        return probs + [f"〈四〉工具清單的 json 範例要恰好一段(現在 {len(js)} 段)"]
+    try:
+        row = (_json.loads(js[0]).get("tools") or [{}])[0]
+    except (ValueError, AttributeError):
+        return probs + ["工具清單範例不是合法 JSON"]
+    if set(row) != set(m._SECEV_TOOL_NEED) | {"coverage_proof"}:
+        probs.append(f"工具清單範例的鍵不是必填加 coverage_proof:{sorted(row)}")
+    tools, problem = m._secev_tools_load(js[0].encode("utf-8"), None, {})
+    if problem or len(tools) != 1 or any(t.get("_coverage_unproven") for t in tools.values()):
+        probs.append(f"工具清單範例餵讀清單那一層讀不進來或被標覆蓋沒證明:{problem}")
+    for k in m._SECEV_ITEM_KEYS:
+        if f"`{k}`" not in guide:
+            probs.append(f"手冊沒點名證據項的鍵 {k}")
+    return probs
+
+
+def t_secguide_tool_list_matches_code():
+    """資安護欄手冊〈四〉的工具清單與證據項鍵跟程式的常數不漂移(見 _secguide_tools_problems)。
+    翻紅釘:拿掉 verify 那一個鍵名、拿掉一個類別代號、範例刪掉 decision_ref、範例類別寫中文、程式多一個必填鍵,各自要報。"""
+    m = _load_lumos_inproc()
+    guide = _secguide_read(_SECGUIDE_REL)
+    got = _secguide_tools_problems(guide, m)
+    check("[工具清單] 真手冊跟程式對得上", got == [], str(got)[:700])
+    for label, bad, want in (("拿掉 `verify` 鍵名", lambda g: g.replace("`verify`", "verify"), "沒點名鍵 verify"),
+                             ("拿掉 `dependency_scan` 代號", lambda g: g.replace("`dependency_scan`", "dependency_scan"), "沒列代號 dependency_scan"),
+                             ("範例刪掉 decision_ref", lambda g: g.replace('"decision_ref": "<核可它', '"x_decision_ref": "<核可它', 1), "工具清單範例"),
+                             ("範例類別寫中文", lambda g: g.replace('"category": "dependency_scan"', '"category": "相依掃描"', 1), "讀不進來"),
+                             ("拿掉 `exit_codes` 鍵名", lambda g: g.replace("`exit_codes`", "exit_codes"), "證據項的鍵 exit_codes")):
+        g2 = bad(guide)
+        got = _secguide_tools_problems(g2, m)
+        check(f"★改壞★ {label} → 報", g2 != guide and any(want in p for p in got), str(got)[:300])
+    real = m._SECEV_TOOL_NEED
+    try:
+        m._SECEV_TOOL_NEED = real | {"owner"}
+        m._SECEV_TOOL_KEYS = m._SECEV_TOOL_KEYS | {"owner"}
+        got = _secguide_tools_problems(guide, m)
+        check("★改壞★ 程式多一個必填鍵 owner → 報手冊沒點名", any("owner" in p for p in got), str(got)[:300])
+    finally:
+        m._SECEV_TOOL_NEED = real
+        m._SECEV_TOOL_KEYS = m._SECEV_TOOL_KEYS - {"owner"}
+
+
 def t_secguide_example_registers():
     """資安護欄手冊 [S2]:整份手冊原文當成功能筆記正文,盤點用自己的嚴格圍欄讀法認得裡面的範例、零登記錯誤、是候選(不擋推送)。
     判準來源是盤點本身(security list 的 errors 與 records),不是手冊自己的說法;範例改壞一個欄位名要翻紅。"""
@@ -127242,7 +127372,9 @@ def t_secev_s36_vulndb():
              "reports/calib.sarif": _sg_sarif([_sg_hit("r.sqli")], driver=("osv-scanner", "2.7.0")),
              "reports/semgrep.json": b'{"results": [{"packages": [{"package": {"name": "x"}}]}]}'}
     def run(fetched, observed="2026-10-05T00:00:00+00:00", today=_dt.date(2026, 10, 20)):
-        it = _sg_sarif_item(kind="dependency_scan", tool="osv-scanner", tool_version="2.7.0", vulndb_fetched_at=fetched, observed_at=observed)
+        # 結束碼三道都記(0、0、1):沒記的話 0 筆結果的報告證明不了真的查過漏洞庫,判 scan_exit_unrecorded(見 t_secev_osv_exit_codes)
+        it = _sg_sarif_item(kind="dependency_scan", tool="osv-scanner", tool_version="2.7.0", vulndb_fetched_at=fetched, observed_at=observed,
+                            exit_codes=dict(_SG_OSV_EXIT_OK))
         r, _rep = _sg_with_kind("dependency_scan", it, tools=[_SG_OSV], files=files)
         return _sg_eval(r, today=today)
     for label, fetched, want in (("第 14 天", "2026-10-06T00:00:00+00:00", None), ("第 15 天", "2026-10-05T00:00:00+00:00", "stale:vulndb_stale")):
@@ -127256,6 +127388,77 @@ def t_secev_s36_vulndb():
     rep = run("osv-db 2026.10")
     check("S36 填版本號 → evidence_fence_invalid", "invalid:evidence_fence_invalid" in _sg_codes(rep, "dependency_scan", "C2"),
           str(_sg_codes(rep, "dependency_scan", "C2")))
+
+
+_SG_OSV_EXIT_OK = {"report": 0, "coverage": 0, "calibration": 1}
+
+
+def _sg_osv_files(main=None):
+    """OSV 掃描的三份檔:SARIF 報告(預設 0 筆結果,跟連線失敗時寫出來的那份同形)、--all-packages 的 JSON(列得出套件)、校準 SARIF。"""
+    return {"reports/sast.sarif": main if main is not None else _sg_sarif([], driver=("osv-scanner", "2.7.0")),
+            "reports/calib.sarif": _sg_sarif([_sg_hit("r.sqli")], driver=("osv-scanner", "2.7.0")),
+            "reports/semgrep.json": b'{"results": [{"packages": [{"package": {"name": "x"}}]}]}'}
+
+
+def _sg_osv_eval(exit_codes="@absent", **over):
+    it = _sg_sarif_item(kind="dependency_scan", tool="osv-scanner", tool_version="2.7.0", vulndb_fetched_at="2026-10-10T00:00:00+00:00",
+                        observed_at="2026-10-10T00:00:00+00:00", **over)
+    if exit_codes != "@absent":
+        it["exit_codes"] = exit_codes
+    _r, rep = _sg_with_kind("dependency_scan", it, tools=[_SG_OSV], files=_sg_osv_files())
+    return rep
+
+
+def t_secev_osv_exit_codes():
+    """[[Issues/資安證據閘收了連線失敗的OSV報告]]:OSV-Scanner 連不上漏洞庫時結束碼 127、報告照寫、0 筆結果,覆蓋證明的 JSON 照樣列出鎖檔裡的套件
+    ——報告內容跟「掃完、乾淨」分不出來(官方輸出文件:SARIF 沒有 invocations、JSON 沒有查庫成功的欄位;結束碼 0 乾淨、1 有發現、127 一般錯誤、
+    128 沒套件、129 以上非結果錯誤)。所以覆蓋證明是 osv_packages 的證據要帶 exit_codes(報告、覆蓋證明、校準三道),
+    沒帶 → invalid:scan_exit_unrecorded;報告或覆蓋證明不是 0/1、校準不是 1 → invalid:scan_exit_failed。原則:沒能證明真的掃過不准判合格。"""
+    def v(rep):
+        return _sg_kind(rep, "dependency_scan", "C2").get("verdict"), _sg_codes(rep, "dependency_scan", "C2")
+    verdict, codes = v(_sg_osv_eval(dict(_SG_OSV_EXIT_OK)))
+    check("OSV 結束碼 前置:三道都記、報告 0、覆蓋 0、校準 1 → qualified", verdict == "qualified", str(codes))
+    verdict, codes = v(_sg_osv_eval(dict(_SG_OSV_EXIT_OK, report=1)))
+    check("OSV 結束碼 前置:報告 1(有發現也算掃完)→ 不判結束碼問題", not any(c.startswith("invalid:scan_exit") for c in codes), str(codes))
+    verdict, codes = v(_sg_osv_eval())
+    check("OSV 結束碼 沒帶 exit_codes(單上那份連線失敗報告的形狀)→ invalid:scan_exit_unrecorded、不判合格",
+          verdict == "invalid" and "invalid:scan_exit_unrecorded" in codes, str(codes))
+    for miss in ("report", "coverage", "calibration"):
+        ec = {k: x for k, x in _SG_OSV_EXIT_OK.items() if k != miss}
+        verdict, codes = v(_sg_osv_eval(ec))
+        check(f"OSV 結束碼 少記 {miss} 那一道 → invalid:scan_exit_unrecorded", "invalid:scan_exit_unrecorded" in codes, str(codes))
+    verdict, codes = v(_sg_osv_eval({"report": 0, "coverage": 0}, calibration_path=None))
+    check("OSV 結束碼 沒有校準檔時不要求校準那一道(照舊判 uncalibrated,不多報結束碼)",
+          not any(c.startswith("invalid:scan_exit") for c in codes) and "uncalibrated:calibration_missing" in codes, str(codes))
+    for label, ec in (("報告 127(連不上漏洞庫)", dict(_SG_OSV_EXIT_OK, report=127)),
+                      ("覆蓋證明 127", dict(_SG_OSV_EXIT_OK, coverage=127)),
+                      ("報告 128(沒套件)", dict(_SG_OSV_EXIT_OK, report=128)),
+                      ("報告 2", dict(_SG_OSV_EXIT_OK, report=2)),
+                      ("報告 -1", dict(_SG_OSV_EXIT_OK, report=-1)),
+                      ("覆蓋證明 1(--all-packages 那道有發現也算掃完,反面:這筆不該紅)", None),
+                      ("校準 0(校準樣本沒報出那一則)", dict(_SG_OSV_EXIT_OK, calibration=0)),
+                      ("校準 127", dict(_SG_OSV_EXIT_OK, calibration=127))):
+        if ec is None:
+            verdict, codes = v(_sg_osv_eval(dict(_SG_OSV_EXIT_OK, coverage=1)))
+            check(f"OSV 結束碼 {label}", verdict == "qualified", str(codes))
+            continue
+        verdict, codes = v(_sg_osv_eval(ec))
+        check(f"OSV 結束碼 {label} → invalid:scan_exit_failed、不判合格", verdict == "invalid" and "invalid:scan_exit_failed" in codes,
+              str(codes))
+    for label, ec in (("值是字串", dict(_SG_OSV_EXIT_OK, report="0")), ("值是布林", dict(_SG_OSV_EXIT_OK, report=False)),
+                      ("未列的鍵", dict(_SG_OSV_EXIT_OK, extra=0)), ("不是物件", [0, 0, 1]), ("空物件", {})):
+        verdict, codes = v(_sg_osv_eval(ec))
+        check(f"OSV 結束碼 形狀不對({label})→ invalid:evidence_fence_invalid", "invalid:evidence_fence_invalid" in codes, str(codes))
+    # 範圍:結束碼只在覆蓋證明證明不了「查過漏洞庫」的工具(osv_packages)才必填;別的掃描工具沒帶照舊判
+    _r, rep = _sg_with_kind("static_analysis", _sg_sarif_item(), tools=[_SG_SEMGREP], files=_sg_sarif_files())
+    check("OSV 結束碼 範圍:semgrep 沒帶 exit_codes → 照舊 qualified", _sg_kind(rep, "static_analysis", "C2").get("verdict") == "qualified",
+          str(_sg_codes(rep, "static_analysis", "C2")))
+    it = dict(_SgRepo.behavior_item(None), exit_codes={"report": 0})
+    r = _SgRepo()
+    r.items[0] = it
+    r.commit()
+    check("OSV 結束碼 非 sarif 的證據寫 exit_codes → evidence_fence_invalid", "invalid:evidence_fence_invalid" in _sg_codes(_sg_eval(r), "behavior"),
+          str(_sg_codes(_sg_eval(r), "behavior")))
 
 
 def _sg_backing_line(r, head, groups, **over):
@@ -153088,7 +153291,10 @@ _CSSECDOC_DEPS = (
     ("講連不上漏洞庫時是 127", "回 127"),
     ("講連不上時報告檔照樣寫出來", "報告檔卻照樣寫出來"),
     ("講閘分不出連線失敗的報告(指到那篇 Issue)", "[[Issues/資安證據閘收了連線失敗的OSV報告]]"),
-    ("講兩道結束碼都要檢查並寫進環境說明", "兩道指令的結束碼都要檢查並寫進證據的環境說明"),
+    ("講三道結束碼寫進證據項的 exit_codes", "結束碼都要寫進證據項的 `exit_codes`"),
+    ("講沒寫結束碼閘會擋", "`invalid:scan_exit_unrecorded`"),
+    ("講結束碼不對閘會擋", "`invalid:scan_exit_failed`"),
+    ("講登記時結束碼填哪一欄", "三道的結束碼填 `exit_codes`"),
     ("講校準樣本同一次重掃當正向對照", "校準樣本就是這道掃描的正向對照"),
     # 代碼審 -std r1(正確性 g3)
     ("講登記時 JSON 那份填覆蓋證明欄", "JSON(`deps.json`)填 `coverage_path`"),
