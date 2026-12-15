@@ -1,0 +1,223 @@
+diff --git a/docs/lumos-toolchain-knowledge/Projects/每席token統計_計劃.md b/docs/lumos-toolchain-knowledge/Projects/每席token統計_計劃.md
+index ac9ceb047..6a002a61d 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/每席token統計_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/每席token統計_計劃.md
+@@ -28,21 +28,21 @@ related:
+ PRIOR-ART: 量測先於改編制的先例是 [[Projects/代碼審收尾強化_計劃]] 否決先跑大規模消融實驗、改成先量;去重做法照既有 `_review_yield_round`(同席同報告只算一次)。最小解層級=`gov --stats` 讀帳映射多帶兩個欄位、多印一段;不加帳欄、不加指令。
+ 
+ RETIRE-IF: 證據包上線滿六個月後,這段統計的兩個數(每席 token 中位數、每輪折入數中位數)都已被總綱的撤除條件判讀過一次(留下判讀紀錄),或證據包整個撤掉——就拿掉這一段。
+ 
+ ## 範圍
+ 
+ 1. **讀帳映射帶出 tokens**:`cmd_gov` 讀審查帳(`.canary-log.jsonl`)那支映射多帶 `tokens` 與 `evidence_path` 兩欄(後者由 [[Projects/記帳依據判讀與誤報紀錄_計劃]] 寫進帳;沒有就是 None)。`tokens` 不登記進 `_GOV_FIELD_TYPES`(登記了型別錯的整列會被跳過,連帶讓「審查有沒有用」等既有段少算那一列);改在這一段讀的時候判有效值,並在 `_GOV_FIELD_TYPES` 旁加一行註解說明它為什麼例外。`evidence_path` 由前置計劃登記為 str(型別錯的整列照既有做法被略過),這一段只判非空。
+ 2. **統計段自己的列與位置**:這一段不吃 `gov --stats` 的 `--since`(預設 90 天)篩過的列:`cmd_gov` 在套 `--since` 篩選(`rows = [r for r in rows if … >= cutoff]` 那一步)之前另留一份 `gate` 是 canary 的列,不重讀檔。印的位置:新開 `_render_gov_seat_tokens(canary_rows, repo_root, node=None)`(節點縮限在函式裡判,不讓 `cmd_gov` 再變複雜),由 `cmd_gov` 在呼叫 `_render_gov_stats` 之後另外呼叫(不放進 `_render_gov_stats` 裡,免得被它開頭「窗口內無資料」那個提前結束吃掉)。帶了節點縮限(`gov <節點> --stats`)時這一段不算,只印一行「每席 token 段是全庫數字,縮限到單篇時不印」。切點用 [[Projects/記帳依據判讀與誤報紀錄_計劃]] 的 `_REVIEW_BASIS_SINCE`,轉成可比鍵用那份計劃照 `_finding_seat_since_key` 寫的取鍵函式(那份計劃沒點名,本計劃暫定叫 `_review_basis_since_key`,回頭條件核對;讀 `LUMOS_REVIEW_BASIS_SINCE`、純日期當台北 00:00、看不懂時退回常數,所以一定有值)。
+ 3. **分段**:只算代碼審迴圈:`loop` 是非空字串而且 `_roster_kind(loop) == "code"`(`None` 的歷史迴圈名與設計審都不算;依據判讀只在代碼審寫 `evidence_path`,混進來兩段不可比)。`round` 只收非空字串(其他型別那列不算)。以「迴圈加輪次」為一輪;**一輪的時間取這輪帳列裡讀得出時間(`_loop_ts_key`)的最早一筆**,整輪只歸一段,讀不出任何時間的輪不算。「上線前」= 輪時間落在切點前 90 天內(切點往前 90 天到切點);「上線後」= 輪時間在切點(含)之後到今天為止,而且這一輪至少有一筆的 `evidence_path` 是非空字串;沒有證據包的輪不算進上線後。印的時候兩段各附起訖日期。
+ 4. **去重與有效 tokens**:一輪之內照 `_review_yield_round` 的鍵(席名、`report_sha256`)併筆,同一席同一份報告(留痕一筆、當載體一筆)只算一次;沒有 `report_sha256` 的列也照這個鍵(同一席同一輪的無指紋列併成一筆;舊稿曾想讓無指紋列各算一筆,改成沿用既有口徑),跟同一份報表「審查有沒有用」段的口徑相同。先挑有效 tokens 再去重:同鍵幾筆裡取帳上順序第一筆有效的;都無效就那一席不算 token。有效 tokens = 整數(不是布林)、0 以上、不超過 10 億;其他值(沒有、字串、浮點、負數、超過上限)不算。
+-5. **印什麼**:兩段各印「每席 token 中位數」「每輪折入數中位數」,各附樣本數(幾筆席帳、幾輪)。每輪折入數用 `_cap_hint_round(<輪>, <那輪的列>)["folded"]`:有載體取載體的折入條數,各席發現數全是 0 的乾淨輪算 0,其餘(沒載體也不是乾淨輪)回 None、那輪不算。中位數全程用整數算:奇數筆取中間那個,偶數筆取中間兩個相加整除 2,印成整數(不用 `statistics.median` 與 `:g`,大數不會溢位)。某一格沒有資料印「—」。兩個開關用兩份前置計劃各自的 `_evidence_pack_config`、`_review_basis_config` 讀(證據包開關讀頂端提交對主線那一版,跟派工端同一個讀法;不是 git 專案就當沒設定):模式是 off 時多印一行「目前 X 關著」,`warnings` 有內容時照印一行一則。只印不擋,回傳碼不變。
++5. **印什麼**:兩段各印「每席 token 中位數」「每輪折入數中位數」,各附樣本數(幾筆席帳、幾輪)。每輪折入數用 `_cap_hint_round(<輪>, <那輪的列>)["folded"]`:有載體取載體的折入條數,各席發現數全是 0 的乾淨輪算 0,其餘(沒載體也不是乾淨輪)回 None、那輪不算。中位數用標準函式庫的 `statistics.median`(同一份報表選擇點段的寫法),印的時候去掉小數印成整數:奇數筆是中間那個,偶數筆等於中間兩個相加整除 2;不用 `:g`(大數會印成科學記號)。有效 tokens 不超過 10 億、折入數是條數,浮點算得準。起訖日期與切點一律照台北時間印並標明。某一格沒有資料印「—」。兩個開關用兩份前置計劃各自的 `_evidence_pack_config`、`_review_basis_config` 讀(證據包開關讀頂端提交對主線那一版,跟派工端同一個讀法;不是 git 專案就當沒設定):模式是 off 時多印一行「目前 X 關著」,`warnings` 有內容時照印一行一則。只印不擋,回傳碼不變。
+ 
+ ## 驗收條款
+ 
+ - [S1] 當審查帳有一筆帶 `tokens` 與 `evidence_path` 的帳,`gov` 讀帳映射後的列應帶出這兩欄;`tokens` 是字串的那列應照樣出現在「審查有沒有用」段的計算裡 [scope:1] [test:t_gov_canary_mapper_tokens]
+ - [S2] 當 `gov --stats --since 30` 而上線前那輪在 60 天前、窗口內沒有任何帳,統計段的上線前那格仍應算到那一輪;帶節點縮限時應只印一行不印的說明 [scope:2] [test:t_seat_tokens_ignores_since]
+ - [S3] 當切點後有兩輪,一輪有帶非空 `evidence_path` 的帳、一輪只有空字串的 `evidence_path`,上線後應只算前一輪;切點後第 120 天的有證據包輪應算進上線後;一輪的席帳在切點前一天、載體在切點後一天,整輪應歸上線前 [scope:3] [test:t_seat_tokens_after_needs_evidence]
+ - [S4] 當同迴圈同輪同席同報告記了兩筆、先 `tokens:"500"` 後 `tokens:1000`,那一席應算 1000 一次;同席同輪兩筆都沒有 `report_sha256` 時應併成一筆;不同輪的同一份報告應各算一筆;`tokens` 是 `true`、`-1`、`2000000000` 的列(各用不同席名)不算;迴圈名 `codestage` 與設計審迴圈的帳不算 [scope:4] [test:t_seat_tokens_dedupe_key]
+ - [S5] 當上線前有三輪各一席 tokens 100、200、900,其中一輪是各席發現數全 0 的乾淨輪、另兩輪的載體各折 2 條與 4 條,上線後沒有資料、`evidence_pack.gate` 是 off,應印上線前 token 中位數 200、樣本 3、折入數中位數 2、樣本 3(乾淨輪算 0)、上線後印「—」、多一行說明關著;另一份帳有兩席 tokens 都是 1000000000、一席是 10 的 400 次方時應照常印完(後者不算),回傳碼跟沒有這段時相同 [scope:5] [test:t_seat_tokens_render]
+ 
+ ## 預期值表
+@@ -76,22 +76,24 @@ RETIRE-IF: 證據包上線滿六個月後,這段統計的兩個數(每席 token
+ 
+ - 不改席位編制(總綱 d3)。
+ - 不加帳欄、不加旗標;tokens 仍由 `canary record --tokens` 自報。
+ - 不做統計顯著性檢定:樣本少時只印樣本數,由人判。
+ - 不改既有「審查有沒有用」段與逐席沒用率段的去重與認載體口徑。
+ 
+ ## 審計修正紀錄
+ 
+ - r1(2026-12-11,4 席):25 條/blocking 7/乾淨輪被排除會讓折入數量不出下降、上線後窗口從切點起算會停在第 90 天、段落被提前結束吃掉、大整數讓中位數溢位、認載體與去重另寫一套是主要缺口,全折;席報告與收貨紀錄在 `governance/review-reports/每席token統計/`。
+ - 實作訂正(2026-12-15):新函式多一個選填的節點參數;證據包開關讀哪一版原本沒寫,定為頂端提交對主線那一版;切點被環境變數設到年份範圍外(測試總檔預設 9999 年)時日期換不出來,改印「?」不讓整份報表當掉。
++- 代碼審 r1(2026-12-15,2 席):2 條/blocking 1/另寫一套整數中位數(同報表已有標準函式庫寫法)、機器不在台北時區時日期印成前一天,全折;席報告與收貨紀錄在 `governance/review-reports/code-每席token統計/`。
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | 先量 token、不動編制 | 使用者 d3;先量再改編制的先例 | [[Projects/證據先行代碼審_計劃]] d3;[[Projects/代碼審收尾強化_計劃]] |
+ | 乾淨輪算折入 0 | 既有跑滿上限提示的每輪折入數 | `scripts/lumos` 的 `_cap_hint_round` |
+-| 中位數用整數算 | 浮點中位數與 `:g` 遇大整數溢位(席位實測) | `governance/review-reports/每席token統計/r1-資源併發-sonnet.md` |
++| 中位數印成整數、不用 `:g` | `:g` 遇大數印成科學記號(席位實測);有效 tokens 先限在 10 億以內,所以沿用標準函式庫的中位數 | `governance/review-reports/每席token統計/r1-資源併發-sonnet.md`;Python 文件 statistics.median(偶數筆取中間兩個的平均) https://docs.python.org/3/library/statistics.html |
++| 日期照台北時間印並標明 | 報表日期用固定時區並寫明是哪個時區(Box、Cortex XSOAR 的報表都是一份報表一個時區並標示) | https://support.box.com/hc/en-us/articles/16112089301907 ;https://docs-cortex.paloaltonetworks.com/r/Cortex-XSOAR/8.7/Cortex-XSOAR-On-prem-Documentation/Configure-the-timezone-in-a-report |
+ | 段落不放進既有統計函式 | 既有統計函式窗口內無資料會提前結束 | `scripts/lumos` 的 `_render_gov_stats` |
+ | 同席同報告去重 | `_review_yield_round` 的說明:同席同報告的留痕與載體兩筆以席名加報告 sha256 併成一筆 | `scripts/lumos` 的 `_review_yield_round` |
+ | 限定證據後 token 下降 | OpenCodeReview 限定證據與工具集後 token 少 5–15 倍 | [[Projects/靜態翻出AI隱含決定與證據先行審查_調研]] |
+ | 量不受審查員控制的數 | 總綱 RETIRE-IF 推論:回指比例會被規則推高 | [[Projects/證據先行代碼審_計劃]] |
+diff --git a/docs/lumos-toolchain-knowledge/Systems/loop-convergence-recording.md b/docs/lumos-toolchain-knowledge/Systems/loop-convergence-recording.md
+index deba8a271..3f23bdd22 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/loop-convergence-recording.md
++++ b/docs/lumos-toolchain-knowledge/Systems/loop-convergence-recording.md
+@@ -68,21 +68,21 @@ summary: |-
+   REVISIT:2027-06-30 查各迴圈實際最大的快照有多大:讀側(快照純讀與處置閘)把解開的快照整份解碼成文字再切行,峰值約為快照大小的 4.5 倍(代碼審 code-卷證壓縮存放與凍結排除卷證 r2 資源席實量 300 MiB 快照約 1.36 GiB),解壓上限只管解壓輸出、管不到這段放大;最大快照逼近 200 MiB 就改成逐行串流讀,否則把這行日期往後推
+   WHY:壓縮指令離開碼:0 成功、2 拒絕(什麼都沒動,訊息開頭「擋下:」)、1 已動手但失敗(可能留半套要人看,所以多檔時 1 優先於 2;訊息開頭「沒壓完:」,跟鄰居 cap-decision 寫不進去印「沒記到:」同一種分法);原檔逐塊讀、同一趟算指紋與壓縮,記憶體驗證與讀回驗證都邊解邊算指紋、不累積整份(不同時留原檔、壓縮結果、解回的三份);記憶體驗過才用原子寫入寫 .xz、檔與資料夾落盤(macOS 用 F_FULLFSYNC、Windows 略過資料夾)、再從磁碟讀回驗,全過才刪原檔,任何一步失敗刪掉剛寫的 .xz、原檔不動 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:刪原檔不可逆,主要保證是讀回驗過才刪] [不選:照鄰居指令只分 0/非 0(分不出「沒動」與「動了一半」)] [test:t_evidence_xz_cmd_keeps_raw_on_failure]
+   WHY:壓縮指令記的治理事件(gate design-loop、kind evidence-xz)歸在 LOOP_NOT_CLOSE_EVENTS「不算關門」,gov --stats 的「審查迴圈結案方式」分母也不算只有這種事件的編號;另有讀原始碼的守衛收集每一處記 design-loop 事件的種類字面值,新種類一寫進程式就要歸類 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]] 代碼審 r1 甲組] [因:壓的是還開著的迴圈的舊輪快照,算關門會把進行中的迴圈報成關了;原本只靠讀真實治理帳的守衛,第一次真用之後推送與 CI 才紅] [不選:只登記這一種(下一個新種類照樣漏);統計把所有不算關門的事件都排除(會改掉重凍事件的既有算法,另議)] [test:t_loop_close_kinds_source_literals]
+   WHY:讀側只有快照純讀會解 .xz;其他碰到舊輪快照的地方只改訊息:loop next 判「上次審的材料在不在」直接叫讀側的快照純讀 _snapshot_read(keep=False:邊解邊算指紋、不留內容),自己不開 .xz、不算指紋(原檔不在時,旁邊 .xz 讀得出來、且指紋等於帳上快照指紋才算在、講已壓縮存放;.xz 讀不出來——含不是一般檔案,例如具名管道——或指紋不符照舊判不在並照實講;帳上指紋只收非空字串,沒記或記了兩種時仍叫共用那支確認讀得出來,只講旁邊有 .xz、沒驗內容;代碼審 r2 邊界 C1、r3 架構對齊 C1 與邊界 C2)。開 .xz 來讀的地方(快照純讀、壓縮指令驗既有 .xz)都只用 _evidence_xz_open,它走既有的安全開檔函式 _regular_own_fd(不查擁有者、跟著符號連結走):不等待地開、再對開到的檔問是不是一般檔案,不是就當讀不出來(r3 邊界 C1;r4 架構對齊 C1 改走既有那支);資安席一步與引句檢查讀不到判定輪快照而旁邊有 .xz 時多講一句「這一輪的快照已壓縮存放、歸檔的舊判定不保證可回放」;回放發現快照被動、而凍結時記的 blob 是 xz 容器時,講取回的是壓縮檔要解壓 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]] 代碼審 r1 乙、丙組] [因:原本這幾處會把壓縮存放講成「不在了」「邏輯漂移」「可從版控史回復」,誤導下一步] [不選:資安席一步與引句檢查改去讀 .xz(計劃明定判定輪不壓、歸檔判定不保證可回放,擴大後援範圍要重議)] [test:t_evidence_xz_loop_replay_archived_verdict_hint] [test:t_evidence_xz_loop_next_broken_xz_not_compressed] [test:t_evidence_xz_loop_next_uses_snapshot_read] [test:t_evidence_xz_loop_next_ledger_sha_shapes] [test:t_evidence_xz_fifo_not_hang] [test:t_evidence_xz_open_uses_regular_own_fd]
+   WHY:代碼審記帳時逐條判讀發現有沒有寫依據(`--evidence`),結果只記進那筆帳並印處理提示,處置閘、凍結判定、回放都不讀這幾欄 [出處:[[Projects/證據先行代碼審_計劃]] d6;[[Projects/記帳依據判讀與誤報紀錄_計劃]]] [因:總綱設計審第二輪證實把判讀接進處置閘會跟既有的逐條放行核對互卡] [不選:沒依據的發現直接擋記帳或擋放行] [test:t_basis_recorded_gates_unchanged]
+   WHY:每條發現的範圍只用 severity 宣告行切,完全不讀標題 [出處:[[Projects/記帳依據判讀與誤報紀錄_計劃]]〈舊否決比對〉] [因:依標題結構找範圍在引句錨定那次三輪都被子標題、層級錯位、同名標題打穿,使用者已否決] [代價:依據行寫在別條的 severity 行底下會算給別條] [test:t_basis_item_block_bounds]
+   WHY:判讀時 git 失敗、證據包讀不到或形狀不對,一律記「判不了」並帶原因,不記成「沒依據」 [出處:[[Projects/記帳依據判讀與誤報紀錄_計劃]] 設計審 r1] [因:「沒依據」會印降級或先重現的提示,工具自己查不了時不能讓真問題照提示被降掉] [test:t_basis_no_evidence_not_blocking]
+   WHY:判讀的時間預算用完時,還沒判的條目記「判不了」(原因 budget),不記成「沒依據」 [出處:[[Projects/記帳依據判讀與誤報紀錄_計劃]] 設計審 r1] [因:同上一條:預算用完是工具自己沒查完,不是席位沒寫依據] [test:t_basis_budget_and_cache]
+   WHY:載體記帳印的密鑰去向清單不列已放行(waived)的命中 [出處:2026-12-15 實作前對照程式訂正,AI 代裁、待人複核] [因:派工詞對已放行的命中寫明不用逐條回答,清單追它們只會多出沒人該處理的提示] [不選:已放行的也要有去向] [test:t_secret_hits_without_disposition_listed]
+   WHY:依據判讀要知道哪幾行是這次改動的,取差異與解析沿用筆記閘那一套,不另寫解析 [出處:代碼審 code-記帳依據判讀 r1 正確性席、架構對齊席] [因:自寫的解析沒處理 git 在含空白的檔名後補的定位字元,改動行被判成有依據、漏掉提示;既有那支已處理這件事與內容行長得像檔頭的坑] [代價:差異裡有 git 加引號的檔名時,指向沒改動檔的依據記判不了] [test:t_basis_file_uses_head_tree]
+-  WHY:gov --stats 的「每席 token 與折入數」段(`_render_gov_seat_tokens`)不吃 --since、以切點 `_REVIEW_BASIS_SINCE` 分上線前 90 天與上線後(有證據包的輪、不設尾),乾淨輪的折入數算 0 [出處:[[Projects/每席token統計_計劃]]] [因:證據包撤除條件要比上線前後的每席 token 中位數與每輪折入數,吃預設 90 天窗口會把上線前那段裁掉;乾淨輪排除的話證據包讓乾淨輪變多時折入數量不出下降] [不選:放進 _render_gov_stats(窗口內無資料會提前結束)、浮點中位數(大整數溢位)、tokens 登記型別(型別錯的整列被跳過,審查有沒有用段少算)] [test:t_seat_tokens_ignores_since]
++  WHY:gov --stats 的「每席 token 與折入數」段(`_render_gov_seat_tokens`)不吃 --since、以切點 `_REVIEW_BASIS_SINCE` 分上線前 90 天與上線後(有證據包的輪、不設尾),乾淨輪的折入數算 0 [出處:[[Projects/每席token統計_計劃]]] [因:證據包撤除條件要比上線前後的每席 token 中位數與每輪折入數,吃預設 90 天窗口會把上線前那段裁掉;乾淨輪排除的話證據包讓乾淨輪變多時折入數量不出下降] [不選:放進 _render_gov_stats(窗口內無資料會提前結束)、中位數用 `:g` 印(大數變科學記號)、tokens 登記型別(型別錯的整列被跳過,審查有沒有用段少算)] [test:t_seat_tokens_ignores_since]
+ decisions:
+   - content: 收斂用 tail-K 滑動窗(append 序最後 K 筆全 caught+clean/minor),非「每輪都得乾淨」;排序用檔案 append 序而非 ts
+     id: d1
+     context: 設計 loop r2 真 major(R2-MAJOR-1):「最後 K 輪」原文義含糊,可讀成全程乾淨;且 ts 只到秒、同秒兩輪會並列無法定序
+     why_chosen: tail-K 讓前面髒輪(早期被審計揪出的 blocker)不永久汙染收斂,符合「修了就該往前」;append 序唯一且即時間序,免 ts 秒級碰撞
+     decided: 2026-06-19
+     valid: true
+   - content: 機制定位誠實校正為「可觀測性+摩擦+一個地板」而非「機械自我終止 oracle」;severity 是忠實轉錄審計員 max finding、無寫入端驗證
+     id: d2
+     context: r1 深層 blocker(R1-BLOCKER-2):原宣稱「機械自我終止」過度;severity 自報、想早收工的編排者可記假 clean——這跟 canary「植入者忠實判定」是同一個沒閉合的迴歸
+diff --git a/scripts/lumos b/scripts/lumos
+index ed5adcf0e..05ec53393 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -19862,68 +19862,61 @@ def _seat_tokens_segments(canary_rows, since, now):
+         else:
+             continue
+         toks, folds = seg[name]
+         toks.extend(_seat_tokens_round_seats(rrows))
+         f = _cap_hint_round(rid, rrows)["folded"]
+         if f is not None:
+             folds.append(f)
+     return seg
+ 
+ 
+-def _int_median(xs):
+-    """整數中位數:奇數筆取中間那個,偶數筆取中間兩個相加整除 2;沒資料回 None。不用 statistics.median(浮點遇大整數會溢位)。"""
+-    s = sorted(xs)
+-    n = len(s)
+-    if not n:
+-        return None
+-    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) // 2
+-
+-
+ def _seat_tokens_switch_lines(repo_root):
+     """兩個開關的說明行:evidence_pack(讀可信版本那一版,base 取 HEAD;不是 git 專案就不叫 git、當沒設)與 review_basis(讀工作目錄)。
+     模式 off 多印一行關著;warnings 一行一則,印出前過 _esc_clean。"""
+     root = Path(repo_root)
+     head = _lens_full_sha(root, "HEAD") if (root / ".git").exists() else None
+     why = {"evidence_pack": "派工詞不附證據包,上線後那段不會再多新輪",
+            "review_basis": "記帳不寫 evidence_path,這段期間的輪進不了上線後"}
+     out = []
+     for name, cfg in (("evidence_pack", _evidence_pack_config(root, head)), ("review_basis", _review_basis_config(root))):
+         if cfg["mode"] == "off":
+             out.append(f"  目前 {name} 關著({name}.gate=off):{why[name]}")
+         out.extend(f"  提醒:{_esc_clean(w, 300)}" for w in cfg["warnings"])
+     return out
+ 
+ 
+ def _render_gov_seat_tokens(canary_rows, repo_root, node=None):
+     """gov --stats 的每席 token 與折入數段(Projects/每席token統計_計劃 範圍 2 到 5)。canary_rows 是 cmd_gov 在 --since 篩選前留的 canary 列
+     (不吃 --since);切點 _review_basis_since_key()(LUMOS_REVIEW_BASIS_SINCE 可覆寫)。只算代碼審;兩段各印每席 token 中位數、
+     每輪折入數中位數與樣本數,沒資料印「—」。帶節點縮限(gov <節點> --stats)時不算,只印一行說明。只印不擋。"""
+     import datetime as _dtm
++    import statistics
+     if node:
+         print("  每席 token 段是全庫數字,縮限到單篇時不印")
+         return
+     since = _review_basis_since_key()
+     seg = _seat_tokens_segments(canary_rows, since, time.time())
+ 
+     def day(k):
++        # 一律照台北時間印(純日期的切點是台北 00:00,用本機時區換會在別的時區印成前一天)
+         # 環境變數可以把切點設到 9999-12-31(測試總檔預設就是)或 0001 年:換成當地日期會超出年份範圍,印「?」不讓 gov 當掉
+         try:
+-            return _dtm.datetime.fromtimestamp(k).astimezone().date().isoformat()
++            return _dtm.datetime.fromtimestamp(k, _dtm.timezone(_dtm.timedelta(hours=8))).date().isoformat()
+         except (ValueError, OverflowError, OSError):
+             return "?"
+ 
+     def med(xs):
+-        v = _int_median(xs)
+-        return "—" if v is None else str(v)
++        # 同一份報表選擇點段的 statistics.median;有效 tokens 不超過 10 億、折入數是條數,浮點算得準,偶數筆的 .5 去掉後印成整數
++        return str(int(statistics.median(xs))) if xs else "—"
+     spans = {"pre": f"上線前({day(since - _SEAT_TOKENS_PRE_DAYS * 86400)} 到 {day(since)},不含切點)",
+              "post": f"上線後({day(since)} 到今天,只算有證據包的輪)"}
+-    print(f"  每席 token 與折入數(只算代碼審的輪;切點 {day(since)},不吃 --since;同一席同一份報告只算一次、乾淨輪折入算 0):")
++    print(f"  每席 token 與折入數(只算代碼審的輪;切點 {day(since)}、日期照台北時間,不吃 --since;同一席同一份報告只算一次、乾淨輪折入算 0):")
+     for name in ("pre", "post"):
+         toks, folds = seg[name]
+         print(f"    {spans[name]}:每席 token 中位數 {med(toks)}(席帳 {len(toks)} 筆);每輪折入數中位數 {med(folds)}({len(folds)} 輪)")
+     for ln in _seat_tokens_switch_lines(repo_root):
+         print(ln)
+     print("  (tokens 是編排者自報;樣本少時別下結論,判讀撤除條件要對照開關改動的時間)")
+     print()
+ 
+ 
+ def _render_gov_stats(rows, ded, loaded, since_days, cutoff, node, repo_root, escapes=None, canary_log=None):
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 59fe61fb5..e5de3731b 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -207173,21 +207173,21 @@ def t_seat_tokens_dedupe_key():
+               repr(S([mr(tokens=1, report_sha256=None), mr(tokens=2, auditor="乙", report_sha256=None)])))
+     finally:
+         _sh.rmtree(v.parent, ignore_errors=True)
+ 
+ 
+ def t_seat_tokens_render():
+     """[每席token統計 S5] 印什麼:上線前三輪各一席 tokens 100、200、900(一輪乾淨、兩輪載體各折 2 與 4),上線後沒資料、evidence_pack.gate off
+     → 上線前 token 中位數 200、樣本 3,折入數中位數 2、樣本 3(乾淨輪算 0);上線後印「—」;多一行「目前 evidence_pack 關著」。
+     另一份帳兩席 tokens 各 10 億、一席 10 的 400 次方 → 照常印完、中位數 1000000000 樣本 2、回傳碼 0。預期值:計劃〈預期值表〉S5。
+     另補(範圍 5 字面):review_basis.gate off 也印一行關著;設定看不懂時開關的 warnings 一行一則照印、先消毒;偶數筆中位數取中間兩個相加整除 2。
+-    應抓到的錯:乾淨輪不算 0、用浮點中位數、沒資料印 0 或空白、開關關著不說、大整數讓 gov 當掉。"""
++    應抓到的錯:乾淨輪不算 0、中位數印成小數或科學記號、日期照本機時區印、沒資料印 0 或空白、開關關著不說、大整數讓 gov 當掉。"""
+     import shutil as _sh
+     m = _lng_module()
+     root = _nh_repo({"evidence_pack": {"gate": "off"}})
+     v = root / "docs" / "kg-knowledge"
+     led = root / "docs" / ".canary-log.jsonl"
+     rows = [_stk_row("code-s5", "r1", "甲-sonnet", -30, tokens=100, findings=0),
+             _stk_row("code-s5", "r2", "甲-sonnet", -20, tokens=200),
+             _stk_carrier("code-s5", "r2", "甲-sonnet", -20, 2, secs=60),
+             _stk_row("code-s5", "r3", "甲-sonnet", -10, tokens=900),
+             _stk_carrier("code-s5", "r3", "甲-sonnet", -10, 4, secs=60)]
+@@ -207227,20 +207227,36 @@ def t_seat_tokens_render():
+             with _rbj_since(_STK_SINCE):
+                 out = _stk_render(m, _stk_mapped(big[:2]), root)
+         finally:
+             m._review_basis_config = real
+         check("S5 開關警告印出前消毒:沒有 ESC、換行沒把一則拆成兩行", "\x1b" not in out and any("甲" in x and "乙" in x for x in out.splitlines()), repr(out))
+         even = _stk_mapped([_stk_row("code-s5c", "r1", "甲-sonnet", -5, tokens=3), _stk_row("code-s5c", "r1", "乙-sonnet", -5, tokens=8),
+                             _stk_row("code-s5c", "r1", "丙-sonnet", -5, tokens=4), _stk_row("code-s5c", "r1", "丁-sonnet", -5, tokens=1)])
+         with _rbj_since(_STK_SINCE):
+             out = _stk_render(m, even, root)
+         check("S5 偶數筆中位數:1、3、4、8 → (3+4)//2 = 3", _stk_seg(out, "上線前") == ("3", "4", "—", "0"), repr(_stk_seg(out, "上線前")) + out)
++        import os as _os
++        import time as _tm
++        old_tz = _os.environ.get("TZ")
++        _os.environ["TZ"] = "UTC"      # 機器不在台北時區:切點是台北 00:00,用本機時區換日期會印成前一天
++        _tm.tzset()
++        try:
++            with _rbj_since("2026-06-01"):
++                out = _stk_render(m, [], root)
++        finally:
++            if old_tz is None:
++                _os.environ.pop("TZ", None)
++            else:
++                _os.environ["TZ"] = old_tz
++            _tm.tzset()
++        check("S5 日期一律照台北時間印(機器在 UTC 也一樣):切點 2026-06-01、上線前從 2026-03-03 起,並標明台北時間",
++              "切點 2026-06-01" in out and "上線前(2026-03-03 到 2026-06-01" in out and "台北時間" in out, out)
+     finally:
+         _sh.rmtree(root, ignore_errors=True)
+ 
+ 
+ def t_basis_since_and_off():
+     """[記帳依據判讀 S13] 生效日與開關:首筆帳早於生效日、review_basis.gate off、帳上的列全部讀不出時間 → 七個新欄位一個都不寫、不印提示;
+     新迴圈第一筆在生效後照判;gate 看不懂(maybe)照判並多一行警告;生效後 off 記帳、環境變數把生效日推遲,各留一筆 canary warned 事件;
+     evidence_pack.gate off 時不印「依據沒判」與「密鑰去向沒核完」。預期值:計劃〈預期值表〉S13。
+     應抓到的錯:首筆取錯(取最後一筆或本筆)、壞時間當生效後、off 沒擋寫欄位、繞過沒留事件、證據包關掉還印沒判。"""
+     import json as _j

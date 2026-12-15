@@ -1,18 +1,19 @@
 ---
 type: issue
-status: open
+status: done
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-15
 aliases: []
 about_code:
   - scripts/lumos
 tags:
   - type/issue
-  - status/open
+  - status/done
   - scope/guards-gates
 summary: |-
   FLAG:TECHNICAL
   PITFALL:一行用加號拼接使用者輸入的 SQL(注入風險),風險分級問的是「是否在迴圈內、造成 N+1」;密鑰、注入、授權都沒有題 [出處:2026-12-08 C# 真實專案實跑,另一個會談讀工具鏈主線的程式查根因;草稿與重現輸出見 [[Verification/2026-12-09_CSharp分析器配方實跑]] 所指的卷證 evidence 資料夾] [根因:改動行的樣式表只有七條、不分語言,字串裡有 SELECT 加 FROM 就固定問 N+1,每行只取第一條命中;那張表的註解明訂只收併發、效能、資源三類,資安交給資安席與資安護欄登記] [repro:對一行用 FromSqlRaw 加號拼接買家編號的查詢字串的改動跑 lumos pitfalls --diff <範圍>]
+  WHY:2026-12-15 已修:SQL 字串用拼接、插值或格式化帶進變數時另問一題參數化(類軸 資安),跟同一行的 N+1、交易題並列 [出處:本篇〈修補〉] [因:注入跟 N+1 是不同的題,放進取第一條的表裡總有一題被吃掉] [test:t_pitfalls_diff_sql_injection]
 related:
   - "[[Projects/CSharp分析器配方_計劃]]"
 ---
@@ -35,3 +36,11 @@ related:
 ## 什麼條件算修好
 
 最小改動:加一條「SQL 字串後面接加號或插值」的樣式,排在 N+1 那條前面,問「輸入有沒有參數化」,附一支測試。要不要在這一層加資安類是設計決定,要人裁;裁成不加的話,把這篇改記成不修並寫明理由。
+
+## 修補(2026-12-15)
+
+- 改動行多一題 SQL 注入(類軸 資安):這一行有 SQL 形狀(SELECT…FROM、INSERT INTO、UPDATE…SET、DELETE FROM、WHERE 欄位比較),又用加號拼接、插值(C# `$"…{x}"`、Python f 字串、JS 樣板 `${}`、Kotlin/Dart `"$x"`)或格式化(`string.Format`、`String.format`、`.format(`、`Sprintf`、Python `%` 運算)把變數帶進字串,就問「輸入有沒有參數化、會不會 SQL 注入」。參數化的寫法(`%s` 加參數元組、`?`、`$1`)與不是 SQL 的訊息文字不問。
+- 排序的選法:不排進原表,而是獨立判、跟同一行的 N+1 或交易題並列。排在 N+1 前面會吃掉 N+1 題,排在後面又被吃掉;只放寬這一題,原本那幾條「每行只取第一條」的行為不動。
+- 同族掃了 C#、Java、Kotlin、Node/TS、Python 的常見寫法,一起收進同一條。
+- 單上說「要不要在這一層加資安類是設計決定」:這次照派工的指示加了一題,只多問、不改分級(命中原本就讓分級變 high)。
+- 測試 `t_pitfalls_diff_sql_injection`(13 種正面寫法、5 種反面寫法,單上那一行注入題與 N+1 題都問)。

@@ -9406,7 +9406,7 @@ _SECEV_CODES = {
                 "kill_drifted", "kill_abort", "kill_error", "kill_weak_only", "kill_recipe_unbound", "backing_truncated",
                 "evidence_fence_invalid", "evidence_node_too_large", "evidence_too_large", "observed_in_future",
                 "vulndb_after_observed", "review_not_independent", "review_expiry_too_long", "receipt_source_unmapped",
-                "fault_unrelated"),
+                "fault_unrelated", "scan_exit_unrecorded", "scan_exit_failed"),
     "failed": ("assertion_failed", "finding_unresolved", "survived", "threshold_exceeded"),
     "stale": ("binding_changed", "binding_missing", "revision_changed", "vulndb_stale", "review_expired",
               "verification_node_stale", "receipt_source_changed"),
@@ -9455,13 +9455,20 @@ _SECEV_CONDITIONAL_JUDGMENTS = ("manual_check_scope", "threshold_meaningful", "c
 _SECEV_JUDGMENT_FORMATS = {"threshold_meaningful": "k6_summary", "calibration_representative": "sarif"}
 # expires_on 可以寫 null(不看時間、只靠綁版本失效)的證據種類(計劃 d21);其他照舊要日期。核可型別那一份是 _SECAPR_NO_EXPIRY_TYPES
 _SECEV_NO_EXPIRY_KINDS = ("review",)
+# 掃描結束碼(證據項 exit_codes):覆蓋證明證明不了「這一趟真的查過漏洞庫」的工具才必填。覆蓋證明類型 → 每一道收的結束碼。
+# osv_packages:OSV-Scanner 連不上漏洞庫時結束碼 127、SARIF 照寫且 0 筆結果、--all-packages 的 JSON 照樣列出鎖檔裡的套件,
+# 報告內容跟「掃完、乾淨」分不出來(官方輸出文件:SARIF 沒有 invocations、JSON 沒有查庫成功的欄位;0 乾淨、1 有發現、
+# 127 一般錯誤、128 沒套件、129 以上非結果錯誤)。報告與覆蓋證明收 0/1;校準樣本帶已知公告,只收 1(要報出那一則)。
+# 沒記 → invalid:scan_exit_unrecorded;不在收的值 → invalid:scan_exit_failed([[Issues/資安證據閘收了連線失敗的OSV報告]])
+_SECEV_EXIT_STEPS = ("report", "coverage", "calibration")
+_SECEV_EXIT_OK = {"osv_packages": {"report": (0, 1), "coverage": (0, 1), "calibration": (1,)}}
 
 # 證據圍欄 lumos-evidence-v1(只准放在 Verification)
 _SECEV_MARK = "lumos-evidence-v1"
 _SECEV_ITEM_KEYS = ("kind", "format", "path", "report_sha256", "coverage_path", "tool", "tool_version", "control_id",
                     "control_revision", "bindings", "test_sources", "fixture_globs", "environment_ref", "targets",
                     "calibration_path", "environment", "observed_at", "vulndb_fetched_at", "reviewer", "author",
-                    "reviewer_kind", "judgments", "expires_on")
+                    "reviewer_kind", "judgments", "expires_on", "exit_codes")
 _SECEV_TARGET_KEYS = ("tests", "legit_controls", "preconditions", "rules", "thresholds", "recipe_ids")
 
 # 上限(計劃〈讀不可信資料的上限與失敗處理〉)
@@ -9586,7 +9593,18 @@ def _secev_ip_review(it):
     return None
 
 
-_SECEV_ITEM_CHECKS = (_secev_ip_required, _secev_ip_lists, _secev_ip_times, _secev_ip_review)
+def _secev_ip_exit(it):
+    if "exit_codes" not in it:
+        return None
+    ec = it["exit_codes"]
+    if it["format"] != "sarif":
+        return "exit_codes 只有 sarif 能寫"
+    if not (isinstance(ec, dict) and ec and set(ec) <= set(_SECEV_EXIT_STEPS) and all(_secev_int(v) for v in ec.values())):
+        return "exit_codes 要是非空物件,鍵只收 " + "、".join(_SECEV_EXIT_STEPS) + ",值是整數"
+    return None
+
+
+_SECEV_ITEM_CHECKS = (_secev_ip_required, _secev_ip_lists, _secev_ip_times, _secev_ip_review, _secev_ip_exit)
 
 
 def _secev_item_problem(it):
@@ -10147,6 +10165,19 @@ def _secev_sarif_calibration(it, ctx, rules, facts):
     return None
 
 
+def _secev_exit_problem(it, proof):
+    """覆蓋證明證明不了「真的查過」的工具(_SECEV_EXIT_OK)→ 證據要帶每一道的結束碼:少一道 scan_exit_unrecorded、
+    有一道不在收的值 scan_exit_failed;其他工具 → None。沒有校準檔時不要求校準那一道(照舊判 uncalibrated)。"""
+    ok = _SECEV_EXIT_OK.get(proof)
+    if ok is None:
+        return None
+    ec = it.get("exit_codes") or {}
+    steps = [k for k in _SECEV_EXIT_STEPS if k != "calibration" or it.get("calibration_path")]
+    if any(k not in ec for k in steps):
+        return "scan_exit_unrecorded"
+    return "scan_exit_failed" if any(ec[k] not in ok[k] for k in steps) else None
+
+
 def _secev_judge_sarif(it, raw, ctx, tool):
     """掃描類 SARIF:跑過(結構合格)→ 工具與版本 → 覆蓋證明 → 命中與處置(failed)→ 校準(uncalibrated)。"""
     rules = it["targets"].get("rules") or []
@@ -10161,6 +10192,9 @@ def _secev_judge_sarif(it, raw, ctx, tool):
     if tool is not None and not any(n == tool["name"] and v == tool["version"] for n, v in facts["drivers"]):
         probs.append("tool_version_mismatch")
     proof = tool.get("coverage_proof") if tool else None
+    ex = _secev_exit_problem(it, proof)
+    if ex:
+        probs.append(ex)
     cr, cwhy = ctx.read(it["coverage_path"]) if proof in _SECEV_COVERAGE_PROOFS else (None, None)
     if cwhy == "evidence_too_large":
         probs.append("evidence_too_large")
@@ -19813,6 +19847,114 @@ def _render_gov_false_positives(rows, since_days, cutoff, canary_log=None):
     print()
 
 
+# ── 每席 token 與折入數(Projects/每席token統計_計劃;家:Systems/loop-convergence-recording)──
+# 證據包上線前後比:審查席花的 token 有沒有變少、每輪折入數有沒有掉。只讀帳、只印,不擋、不改回傳碼。
+_SEAT_TOKENS_PRE_DAYS = 90        # 上線前那段:切點往前 90 天到切點(不含)
+_SEAT_TOKENS_MAX = 10 ** 9        # 有效 tokens 上限
+
+
+def _seat_tokens_valid(v):
+    """有效 tokens:整數(不是布林)、0 以上、不超過 10 億 → 原值;其他(沒有、字串、浮點、負數、超過上限)→ None。"""
+    return v if type(v) is int and 0 <= v <= _SEAT_TOKENS_MAX else None
+
+
+def _seat_tokens_rounds(canary_rows):
+    """代碼審的輪 → {(迴圈, 輪): [帳列(帳上順序)]}。迴圈要是非空字串而且 _roster_kind 判 code(codestage 這種 None 與設計審不算),
+    輪要是非空字串(整數等其他型別那列不算)。迴圈型別讀帳時已限定字串或 None(_GOV_FIELD_TYPES),所以只判空。"""
+    out = {}
+    for r in canary_rows:
+        lp, rd = r.get("loop"), r.get("round")
+        if lp and _roster_kind(lp) == "code" and isinstance(rd, str) and rd:
+            out.setdefault((lp, rd), []).append(r)
+    return out
+
+
+def _seat_tokens_round_seats(rrows):
+    """一輪各席的有效 tokens:照 _review_yield_round 的鍵(席名、report_sha256)併筆,沒有 sha 的也照這個鍵;
+    先挑有效值再去重——同鍵幾筆裡取帳上順序第一筆有效的,都無效那席不算。"""
+    got = {}
+    for r in rrows:
+        t = _seat_tokens_valid(r.get("tokens"))
+        key = (r.get("auditor"), r.get("report_sha256"))
+        if t is not None and key not in got:
+            got[key] = t
+    return list(got.values())
+
+
+def _seat_tokens_segments(canary_rows, since, now):
+    """{"pre"|"post": ([每席 tokens], [每輪折入數])}。一輪的時間取這輪讀得出時間的最早一筆,整輪只歸一段,讀不出的輪不算;
+    上線前=切點往前 90 天到切點(不含);上線後=切點(含)到 now,而且這輪至少一筆 evidence_path 非空(型別讀帳時已限定字串或 None)。
+    折入數用 _cap_hint_round:有載體取折入條數、乾淨輪算 0、其餘 None 不算。"""
+    seg = {"pre": ([], []), "post": ([], [])}
+    for rid, rrows in _seat_tokens_rounds(canary_rows).items():
+        ks = [k for k in (_loop_ts_key(str(r.get("ts") or "")) for r in rrows) if k is not None]
+        if not ks:
+            continue
+        t = min(ks)
+        if since - _SEAT_TOKENS_PRE_DAYS * 86400 <= t < since:
+            name = "pre"
+        elif since <= t <= now and any(r.get("evidence_path") for r in rrows):
+            name = "post"
+        else:
+            continue
+        toks, folds = seg[name]
+        toks.extend(_seat_tokens_round_seats(rrows))
+        f = _cap_hint_round(rid, rrows)["folded"]
+        if f is not None:
+            folds.append(f)
+    return seg
+
+
+def _seat_tokens_switch_lines(repo_root):
+    """兩個開關的說明行:evidence_pack(讀可信版本那一版,base 取 HEAD;不是 git 專案就不叫 git、當沒設)與 review_basis(讀工作目錄)。
+    模式 off 多印一行關著;warnings 一行一則,印出前過 _esc_clean。"""
+    root = Path(repo_root)
+    head = _lens_full_sha(root, "HEAD") if (root / ".git").exists() else None
+    why = {"evidence_pack": "派工詞不附證據包,上線後那段不會再多新輪",
+           "review_basis": "記帳不寫 evidence_path,這段期間的輪進不了上線後"}
+    out = []
+    for name, cfg in (("evidence_pack", _evidence_pack_config(root, head)), ("review_basis", _review_basis_config(root))):
+        if cfg["mode"] == "off":
+            out.append(f"  目前 {name} 關著({name}.gate=off):{why[name]}")
+        out.extend(f"  提醒:{_esc_clean(w, 300)}" for w in cfg["warnings"])
+    return out
+
+
+def _render_gov_seat_tokens(canary_rows, repo_root, node=None):
+    """gov --stats 的每席 token 與折入數段(Projects/每席token統計_計劃 範圍 2 到 5)。canary_rows 是 cmd_gov 在 --since 篩選前留的 canary 列
+    (不吃 --since);切點 _review_basis_since_key()(LUMOS_REVIEW_BASIS_SINCE 可覆寫)。只算代碼審;兩段各印每席 token 中位數、
+    每輪折入數中位數與樣本數,沒資料印「—」。帶節點縮限(gov <節點> --stats)時不算,只印一行說明。只印不擋。"""
+    import datetime as _dtm
+    import statistics
+    if node:
+        print("  每席 token 段是全庫數字,縮限到單篇時不印")
+        return
+    since = _review_basis_since_key()
+    seg = _seat_tokens_segments(canary_rows, since, time.time())
+
+    def day(k):
+        # 一律照台北時間印(純日期的切點是台北 00:00,用本機時區換會在別的時區印成前一天)
+        # 環境變數可以把切點設到 9999-12-31(測試總檔預設就是)或 0001 年:換成當地日期會超出年份範圍,印「?」不讓 gov 當掉
+        try:
+            return _dtm.datetime.fromtimestamp(k, _dtm.timezone(_dtm.timedelta(hours=8))).date().isoformat()
+        except (ValueError, OverflowError, OSError):
+            return "?"
+
+    def med(xs):
+        # 同一份報表選擇點段的 statistics.median;有效 tokens 不超過 10 億、折入數是條數,浮點算得準,偶數筆的 .5 去掉後印成整數
+        return str(int(statistics.median(xs))) if xs else "—"
+    spans = {"pre": f"上線前({day(since - _SEAT_TOKENS_PRE_DAYS * 86400)} 到 {day(since)},不含切點)",
+             "post": f"上線後({day(since)} 到今天,只算有證據包的輪)"}
+    print(f"  每席 token 與折入數(只算代碼審的輪;切點 {day(since)}、日期照台北時間,不吃 --since;同一席同一份報告只算一次、乾淨輪折入算 0):")
+    for name in ("pre", "post"):
+        toks, folds = seg[name]
+        print(f"    {spans[name]}:每席 token 中位數 {med(toks)}(席帳 {len(toks)} 筆);每輪折入數中位數 {med(folds)}({len(folds)} 輪)")
+    for ln in _seat_tokens_switch_lines(repo_root):
+        print(ln)
+    print("  (tokens 是編排者自報;樣本少時別下結論,判讀撤除條件要對照開關改動的時間)")
+    print()
+
+
 def _render_gov_stats(rows, ded, loaded, since_days, cutoff, node, repo_root, escapes=None, canary_log=None):
     """gov --stats:純數字報表 + 未出現清單。恆不影響 rc、不改既有輸出。
     repo_root=hook 事件檔所在的 repo 根,由呼叫端從 vault 反推(_vault_repo_root),必填、漏傳直接炸(r1 架構席:鄰居慣例不給預設);★不准用 cwd 的 git 根★——
@@ -20178,6 +20320,8 @@ _GOV_FIELD_TYPES = {
     **dict.fromkeys(("basis_items", "false_positives"), (list, type(None))),
     **dict.fromkeys(("basis_total", "false_positives_total"), (int, type(None))),
     **dict.fromkeys(("basis_rev", "evidence_path", "evidence_sha256"), (str, type(None))),
+    # ★tokens 刻意不登記★(Projects/每席token統計_計劃 範圍 1):登記了型別錯的整列會被跳過,連帶「審查有沒有用」等既有段少算那一列;
+    # 有效值(非布林整數、0 到 10 億)只在每席 token 段讀的時候判(_seat_tokens_valid)
 }
 # 清單欄位每個元素的形狀(比照 finding_sources、finding_seats 另驗值):元素要是物件、各鍵在而且型別對,不然那一列照既有做法整列跳過
 _GOV_LIST_ELEM_TYPES = {
@@ -20349,6 +20493,8 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
          "finding_seats": d.get("finding_seats"),   # 逐席沒用率(代碼審發現記出處席位_計劃)
          "false_positives": d.get("false_positives"),   # 誤報段(記帳依據判讀與誤報紀錄_計劃 範圍 7)
          "report_sha256": d.get("report_sha256"),
+         # 每席 token 段(Projects/每席token統計_計劃 範圍 1):tokens 原值帶出、這一段讀時才判有效值(不登記型別,理由見 _GOV_FIELD_TYPES 尾的註解)
+         "tokens": d.get("tokens"), "evidence_path": d.get("evidence_path"),
          # [S2] second 行的 verdict/ref 併進 detail(否則分歧訊號在治理帳全程隱形)
          "detail": ((f"verdict={d.get('verdict','?')} ref={d.get('ref','')} · "
                      if d.get("kind") == "second" else "")
@@ -20363,6 +20509,7 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
              "token": d.get("dedup_key", ""),
              "detail": f"{d.get('workflow', '')} {d.get('title', '')} {d.get('failed_step', '')}".strip()})
 
+    canary_all = [r for r in rows if r.get("gate") == "canary"]   # 每席 token 段不吃 --since(計劃範圍 2):篩選前另留一份,不重讀檔
     rows = [r for r in rows if (r["ts"][:10] or "9999") >= cutoff]
     seen, ded = set(), []
     for r in sorted(rows, key=lambda r: r["ts"]):
@@ -20492,6 +20639,8 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
         _raw = [r for r in rows if (not node) or stem(node) in r["nodes"]]
         _render_gov_stats(_raw, ded, loaded, since_days, cutoff, node, repo_root=_vault_repo_root(env), escapes=_escape_rows_for(env),
                           canary_log=docs / ".canary-log.jsonl")
+        # 每席 token 段不放進 _render_gov_stats:它窗口內無資料會提前結束(計劃範圍 2);節點縮限在函式裡判(cmd_gov 複雜度不再加)
+        _render_gov_seat_tokens(canary_all, _vault_repo_root(env), node=node)
     return 0
 
 
@@ -40109,6 +40258,7 @@ _VENDORED_TREE_FILES = (
     "scripts/templates/android-arch-target.md",  # Android 目標架構的開關資料(lumos arch-template android 讀它組出節點與架構測試)
     "scripts/templates/csharp-arch-target.md",  # C# 目標架構的開關資料(lumos arch-template csharp 讀它組出節點與 ArchUnitNET 架構測試專案)
     "scripts/templates/android-e2e-run.sh",  # Android 端到端驗收:依序建 APK、裝上、跑四塊、寫 steps.json 再交給 judge
+    "scripts/templates/test-tools.md",  # 寫不出會紅的測試時的工具建議表(lumos test-tools、choice-kill 結尾與 situation-rule 殺傷力沒過時讀它)
 )
 _VENDORED_ALL = frozenset(_VENDORED_TOOLKIT + _VENDORED_TREE_FILES)
 
@@ -46899,7 +47049,7 @@ def _stack_spec_by_id(qid):
             if s["id"] == qid:
                 return stk, s
     return None, None
-# diff 模式:代碼形態 pattern:(regex, 形態類軸, 提問)——類軸限 併發/效能/資源(非四業務類)
+# diff 模式:代碼形態 pattern:(regex, 形態類軸, 提問)——類軸限 併發/效能/資源(非四業務類);SQL 注入另一支獨立判(類軸 資安,見下)
 # 第四欄 in_strings:SQL 本來就寫在字串裡,要看字串;其餘只看真代碼(字串字面先剝掉,#7)。
 # SQL 三條收緊成真的 SQL 形狀——「UPDATE 失敗」這種訊息文字不算。
 _PITFALL_DIFF_PATTERNS = [
@@ -46913,6 +47063,37 @@ _PITFALL_DIFF_PATTERNS = [
     (re.compile(r"(?<![\w.])threading\.|\bLock\s*\(|global\s+(?!using\b)\w+", re.I), "併發", "共享狀態有沒有鎖保護?", False),
     (re.compile(r"\bINSERT\s+INTO\b|\bUPDATE\s+[A-Za-z_`\"\[][\w.`\"\]]*\s*$|\bUPDATE\s+[A-Za-z_`\"\[][\w.`\"\]]*\s+(?:SET|AS\b|\w+\s+SET)|\bDELETE\s+FROM\b", re.I), "併發", "寫入有沒有交易包裹?", True),
 ]
+# SQL 注入(類軸 資安):這一行有 SQL 形狀、又用拼接/插值/格式化把變數帶進字串 → 問參數化。不走上面「每行只取第一條」:
+# 注入跟 N+1、交易是不同的題,排在前面會吃掉 N+1/交易題、排在後面會被它們吃掉,所以獨立判、跟那一題同一行並列
+# ([[Issues/風險分級把SQL字串拼接問成N加1]])。看原文(SQL 本來就在字串裡);參數化寫法(%s 加參數元組、?、$1)不中。
+_PITFALL_SQLI_SHAPE = re.compile(
+    r"\bSELECT\b.*\bFROM\b|\bINSERT\s+INTO\b|\bUPDATE\s+[A-Za-z_`\"\[][\w.`\"\]]*\s+SET\b|\bDELETE\s+FROM\b"
+    r"|\bWHERE\s+[\w.`\"\[\]]+\s*(?:=|<>|!=|<|>|\bLIKE\b|\bIN\b)", re.I)
+_PITFALL_SQLI_DYNAMIC = re.compile(
+    r"[\"'`]\s*\+\s*[A-Za-z_$(]|[\w)\]]\s*\+\s*[\"'`]"           # 加號拼接(字串旁邊接變數或呼叫)
+    r"|(?:\$+@?|@\$+)\"+[^\"]*\{(?!\{)"                             # C# 插值 $"…{x}"、$@"…"、$\"\"\"…"
+    r"|(?<![\w])[rRbB]?[fF][rRbB]?[\"'][^\"']*\{(?!\{)"              # Python f 字串
+    r"|`[^`]*\$\{|\"[^\"]*\$(?:\{|[A-Za-z_])|'[^']*\$(?:\{|[A-Za-z_])"  # JS 樣板、Kotlin/Dart 字串樣板($1 這種位置參數不算)
+    r"|\b[Ss]tring\.[Ff]ormat\s*\(|\.format(?:ted)?\s*\(|\bSprintf\s*\(")  # 格式化
+# Python 的 % 運算只在字串外面才算:先挖空字串字面再找「字串後接 %」——字串裡的 % 是 LIKE 萬用字元(代碼審 r1 折入)
+_PITFALL_SQLI_PCT = re.compile(r"[\"']\s*%\s*[\w(\[{]")   # % 後接變數、元組、清單或字典
+# EF Core 收 FormattableString 的 API 會把 {x} 轉成參數,插值字串本身不算動態組字串(官方 SQL Queries〈Passing parameters〉;
+# FromSqlRaw／ExecuteSqlRaw 不在此列;SqlQuery 也不在:EF6 的 Database.SqlQuery<T>(string) 插值就是注入,分不出版本照問)。
+# 先把這幾個呼叫的插值字串換成空字串字面,後面再接拼接照樣判得到(代碼審 r2 折入)
+_PITFALL_SQLI_EF_SAFE = re.compile(
+    r"\b(?:FromSql|FromSqlInterpolated|ExecuteSql|ExecuteSqlAsync|ExecuteSqlInterpolated|ExecuteSqlInterpolatedAsync)"
+    r"\s*(?:<[^>()]*>)?\s*\(\s*(?:\$@?|@\$)\"(?:\\.|\"\"|[^\"\\])*\"")
+_PITFALL_SQLI_Q = "SQL 字串用拼接、插值或格式化帶進變數:輸入有沒有參數化(綁定參數),會不會 SQL 注入?(EF Core 的 FromSql／FromSqlInterpolated 與 tagged template 會自動參數化)"
+
+
+def _pitfall_sqli_hit(code):
+    """一行改動 → 是不是「SQL 字串帶進變數」(要問注入)。兩個條件都看原文:有 SQL 形狀、且有動態組字串的寫法。"""
+    if not _PITFALL_SQLI_SHAPE.search(code):
+        return False
+    rest = _PITFALL_SQLI_EF_SAFE.sub('SAFE(""', code)
+    return bool(_PITFALL_SQLI_DYNAMIC.search(rest) or _PITFALL_SQLI_PCT.search(_strip_string_literals(rest)))
+
+
 _PITFALL_DIFF_SKIP_EXT = {".md", ".txt", ".rst",
                           # 資料/紀錄檔不是代碼(工具鏈補強十件 #7,2026-08-22):探針結果 JSON、
                           # 治理帳、log 裡記的指令字串被當代碼掃,三批推送連判 high。
@@ -76552,6 +76733,419 @@ def _arch_target_vault_rel(root, ref):
     return f"docs/{slugs[0]}/" if slugs else None
 
 
+# ── 寫不出會紅的測試時的工具建議(Projects/寫不出測試時跳出工具建議_計劃;家:Systems/test-tool-hints)──
+# 建議內容的唯一來源是建議表(_TEST_TOOLS_DATA):這一段只讀表、認情境、排版,不寫任何工具名或網址。只印不擋:兩個自動時點(choice-kill 結尾、
+# situation-rule 殺傷力沒過)都經 _test_tools_hint_print,它吞掉所有例外,判定與回傳碼不受影響。跟 _TEST_INFRA_PATH_RE(認端到端腳本)無關。
+_TEST_TOOLS_DATA = "scripts/templates/test-tools.md"
+_TEST_TOOLS_MAX_BYTES = 512 * 1024      # 每支檔最多讀這麼多(計劃〈實務隱患〉)
+_TEST_TOOLS_MAX_BUILD_FILES = 200       # 認「專案已經有」最多看幾支建置檔(淺層的先,同層照路徑排序)
+_TEST_TOOLS_MAX_LOC_FILES = 200         # 認情境最多讀幾支被點名的檔(存活行散在更多支檔時只看前面的)
+_TEST_TOOLS_MAX_TOTAL_BYTES = 8 * 1024 * 1024   # 一批讀取合計最多讀進多少位元組(超過的那幾支當讀不到)
+_TEST_TOOLS_STALE_DAYS = 365            # 查證日期超過這麼多天,完整說明多印一行可能過期
+_TEST_TOOLS_ENV = "LUMOS_TEST_TOOLS_HINT"   # 恰好是 0 時兩個自動時點不印(唯讀指令不受影響)
+_TEST_TOOLS_HEAD = "寫不出會紅的測試時可以考慮的工具"
+_TEST_TOOLS_STUCK = ("survived", "abort", "error")   # situation-rule 殺傷力的這幾種判定才印(編不過、弱證據是壞法或跑法的問題)
+_TEST_TOOLS_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
+_TEST_TOOLS_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
+# 種類 → (塊頭帶幾個代號, 必有鍵, 選填鍵)
+_TEST_TOOLS_KINDS = {"meta": (0, ("checked", "note"), ()), "stack": (1, ("label", "exts", "build"), ()),
+                     "situation": (2, ("label", "when"), ()),
+                     "tool": (3, ("name", "solves", "cost", "pitfall", "avoid", "doc"), ("have", "install", "version"))}
+
+
+def _test_tools_blocks(text):
+    """建議表全文 → [(行號, 種類, 代號們, {鍵: 值})] 或 (None, 原因)。第一個塊頭之前的行不看;塊裡空行略過。
+    行號從載入時剝掉授權行與開頭說明註解之後起算(_test_tools_load 走 _note_template_fill),所以訊息寫「內文第 N 行」。"""
+    blocks, cur = [], None
+    for no, ln in enumerate(text.split("\n"), 1):
+        if ln.startswith("==="):
+            parts = ln.split()
+            spec = _TEST_TOOLS_KINDS.get(parts[1]) if len(parts) > 1 and parts[0] == "===" else None
+            if spec is None or len(parts) - 2 != spec[0]:
+                return None, f"內文第 {no} 行:塊頭看不懂:{ln[:80]}"
+            bad = [x for x in parts[2:] if not _TEST_TOOLS_ID_RE.match(x)]
+            if bad:
+                return None, f"內文第 {no} 行:代號只能用小寫英數與連字號:{bad[0][:40]}"
+            cur = (no, parts[1], tuple(parts[2:]), {})
+            blocks.append(cur)
+            continue
+        if cur is None or not ln.strip():
+            continue
+        key, sep, val = ln.partition(": ")
+        key, val = key.strip(), val.strip()
+        _n, need, opt = _TEST_TOOLS_KINDS[cur[1]]
+        if not sep or key not in need + opt:
+            return None, f"內文第 {no} 行:{cur[1]} 塊不認得的鍵或不是「鍵: 值」:{ln[:60]}"
+        if key in cur[3] or not val:
+            return None, f"內文第 {no} 行:{key} 寫了兩次或沒有值"
+        cur[3][key] = val
+    for no, kind, _ids, kv in blocks:
+        miss = [k for k in _TEST_TOOLS_KINDS[kind][1] if k not in kv]
+        if miss:
+            return None, f"內文第 {no} 行起的 {kind} 塊少了 {'、'.join(miss)}"
+    return blocks, None
+
+
+def _test_tools_bar(val):
+    return [x.strip() for x in val.split("|") if x.strip()]
+
+
+def _test_tools_meta(blocks):
+    """meta 塊 → (那一塊的鍵值, None) 或 (None, 原因):要剛好一塊、checked 是真的日期。"""
+    import datetime as _dt
+    metas = [b for b in blocks if b[1] == "meta"]
+    if len(metas) != 1:
+        return None, "要剛好一個 meta 塊(查證日期與調研筆記)"
+    meta = metas[0][3]
+    try:
+        ok_date = bool(_TEST_TOOLS_DATE_RE.match(meta["checked"])) and bool(_dt.date.fromisoformat(meta["checked"]))
+    except ValueError:
+        ok_date = False
+    if not ok_date:
+        return None, f"meta 的 checked 要是 YYYY-MM-DD 的日期:{meta['checked'][:20]}"
+    return meta, None
+
+
+def _test_tools_put_stack(data, no, ids, kv):
+    if ids[0] in data["stacks"]:
+        return f"內文第 {no} 行:棧代號重複:{ids[0]}"
+    data["stacks"][ids[0]] = {"label": kv["label"], "exts": kv["exts"].split(), "build": kv["build"].split(), "situations": {}}
+    return None
+
+
+def _test_tools_put_situation(data, no, ids, kv):
+    st = data["stacks"].get(ids[0])
+    if st is None:
+        return f"內文第 {no} 行:情境指到沒宣告(或還沒宣告)的棧:{ids[0]}"
+    if ids[1] in st["situations"]:
+        return f"內文第 {no} 行:情境代號重複:{ids[0]}/{ids[1]}"
+    st["situations"][ids[1]] = {"label": kv["label"], "when": _test_tools_bar(kv["when"]), "tools": []}
+    return None
+
+
+def _test_tools_put_tool(data, no, ids, kv):
+    sit = (data["stacks"].get(ids[0]) or {"situations": {}})["situations"].get(ids[1])
+    if sit is None:
+        return f"內文第 {no} 行:工具指到沒宣告(或還沒宣告)的棧或情境:{ids[0]}/{ids[1]}"
+    if any(x["id"] == ids[2] for x in sit["tools"]):
+        return f"內文第 {no} 行:工具代號重複:{'/'.join(ids)}"
+    if not kv["doc"].startswith("https://") or len(kv["doc"].split()) != 1:
+        return f"內文第 {no} 行:doc 要是一個 https 網址:{kv['doc'][:60]}"
+    if "have" in kv and "install" in kv:
+        return f"內文第 {no} 行:have 跟 install 擇一(have=建置檔裡認得到;install=要另外裝、建置檔裡認不到):{'/'.join(ids)}"
+    sit["tools"].append({"id": ids[2], "have": _test_tools_bar(kv.get("have", "")), "install": kv.get("install", ""), "version": kv.get("version", ""),
+                         **{k: kv[k] for k in _TEST_TOOLS_KINDS["tool"][1]}})
+    return None
+
+
+_TEST_TOOLS_PUT = {"stack": _test_tools_put_stack, "situation": _test_tools_put_situation, "tool": _test_tools_put_tool}
+
+
+def _test_tools_incomplete(data):
+    """整份收完之後的檢查 → 原因或 None:至少一個棧、每個情境有字樣與工具(棧的副檔名與建置檔是必有鍵、值不准空,讀塊那一步已經擋)。"""
+    if not data["stacks"]:
+        return "沒有任何 stack 塊"
+    for sid, st in data["stacks"].items():
+        for qid, sit in st["situations"].items():
+            if not sit["when"]:
+                return f"情境 {sid}/{qid} 的 when 是空的"
+            if not sit["tools"]:
+                return f"情境 {sid}/{qid} 底下沒有工具"
+    return None
+
+
+def _test_tools_parse(text):
+    """建議表全文 → (資料, None) 或 (None, 原因);有任何一處不合就整份不給(不給半份)。資料形狀:
+    {checked, note, stacks: {棧: {label, exts[], build[], situations: {情境: {label, when[], tools: [{id, name, have[], version, solves, cost, pitfall, avoid, doc}]}}}}}
+    (棧、情境、工具都照表裡寫的順序)。"""
+    blocks, why = _test_tools_blocks(text)
+    if blocks is None:
+        return None, why
+    meta, why = _test_tools_meta(blocks)
+    if meta is None:
+        return None, why
+    data = {"checked": meta["checked"], "note": meta["note"], "stacks": {}}
+    for no, kind, ids, kv in blocks:
+        put = _TEST_TOOLS_PUT.get(kind)
+        why = put(data, no, ids, kv) if put else None
+        if why:
+            return None, why
+    why = _test_tools_incomplete(data)
+    return (None, why) if why else (data, None)
+
+
+def _test_tools_load(path=None):
+    """讀建議表 → (資料, None) 或 (None, 原因)。不給路徑時讀工具安裝樹裡那一份(lumos 旁邊 templates/;工具鏈自己與裝了工具的專案都是這個相對位置)。
+    載入走隨工具附的範本共用的 _note_template_fill(剝授權行與開頭說明註解);根一律給工具安裝樹、不給被分析的專案——
+    --repo 可以指到任何專案,那個專案自己放的同名檔不該蓋過工具附的建議。大小上限在這裡先看(共用載入沒有上限)。"""
+    here = Path(__file__).resolve().parent.parent
+    p = Path(path) if path is not None else here / _TEST_TOOLS_DATA
+    lost = f"建議表隨工具附在 {_TEST_TOOLS_DATA},少了就重跑安裝或 lumos update 補回來"
+    try:
+        if p.stat().st_size > _TEST_TOOLS_MAX_BYTES:
+            return None, f"建議表超過 {_TEST_TOOLS_MAX_BYTES // 1024} KiB"
+        text = _note_template_fill(p.parent, p.name, {})
+    except OSError as e:
+        return None, f"讀不到建議表({e.__class__.__name__});{lost}"
+    except UnicodeDecodeError:
+        return None, "建議表不是 UTF-8"
+    if text is None:
+        return None, f"讀不到建議表(找不到檔);{lost}"
+    data, why = _test_tools_parse(text)
+    if data is None and str(why).startswith("內文第 "):   # 行號是剝掉檔頭之後的:講清楚從哪裡起算,照行號找才不會找錯
+        why = f"{why}(行號從檔頭的授權行與說明註解之後起算)"
+    return data, why
+
+
+def _test_tools_rel_ok(rel):
+    """能寫進批次讀取的 repo 相對路徑:非空字串、沒有換行與 NUL(會把批次輸入切壞)、沒有 .. 路徑段(git 對跳出 repo 的路徑
+    整批回失敗,一支壞路徑會害同批其他檔都讀不到)。絕對路徑、. 路徑段、連續斜線不用擋:git 只對那一支回找不到(2026-12-15 實測)。"""
+    if not isinstance(rel, str) or not rel or any(c in rel for c in "\n\r\0"):
+        return False
+    return ".." not in rel.split("/")
+
+
+def _test_tools_blobs(rr, rels):
+    """提交(HEAD)裡那幾支檔 → {路徑: 內容解成的文字(壞位元組換掉),讀不到是 None}。走既有的批次讀取 _nodehome_cat_blobs_capped:
+    先問大小,單支超過 _TEST_TOOLS_MAX_BYTES 或整批累計超過 _TEST_TOOLS_MAX_TOTAL_BYTES 的不讀進記憶體、當讀不到;整批兩個 git 程序、共用 30 秒。
+    讀提交、不讀工作目錄(理由同 _kill_read_blob:不會繞連結讀到 repo 外)。寫不進批次輸入的路徑(見 _test_tools_rel_ok)當讀不到。"""
+    out = {r: None for r in rels if isinstance(r, str)}
+    ask = [r for r in out if _test_tools_rel_ok(r)]
+    if not ask:
+        return out
+    got = _nodehome_cat_blobs_capped(rr, [f"HEAD:{x}" for x in ask], _TEST_TOOLS_MAX_BYTES, timeout=30,
+                                     max_total_bytes=_TEST_TOOLS_MAX_TOTAL_BYTES, deadline=time.monotonic() + 30)
+    for rel, raw in zip(ask, got or []):
+        if raw is not None:
+            out[rel] = raw.decode("utf-8", "replace")
+    return out
+
+
+def _test_tools_names(rr):
+    """提交(HEAD)裡的全部路徑(照路徑排序)或 None。"""
+    r = _lens_git(rr, "ls-tree", "-r", "-z", "--name-only", "HEAD", timeout=20)
+    if r is None or r.returncode != 0:
+        return None
+    return sorted(x for x in r.stdout.split("\0") if x)
+
+
+def _test_tools_is_build(name, pats):
+    base = name.rsplit("/", 1)[-1]
+    return any(base.endswith(q[1:]) if q.startswith("*") else base == q for q in pats)
+
+
+def _test_tools_build_clean(name, text):
+    """建置檔文字 → 剝掉註解再轉小寫(註解掉的相依不算「專案已經有」)。剝法跟 _android_build_texts 同一套、不另寫:
+    版本目錄這類 .toml 照 TOML 的 # 註解(整行拿掉、行尾走 _ci_strip_comment);Gradle(.gradle、.kts)走 _kt_strip_comments 的 C 式;
+    其餘(.csproj 這類 XML 專案檔)只剝 XML 註解。"""
+    low = name.lower()
+    if low.endswith(".toml"):
+        text = "\n".join(_ci_strip_comment(ln) for ln in text.split("\n") if not ln.lstrip().startswith("#"))
+    else:
+        text = _kt_strip_comments(text, xml=not low.endswith((".gradle", ".kts")))
+    return text.lower()
+
+
+class _TestToolsScan:
+    """一次查詢的現場:建議表、專案根、各棧建置檔合起來的文字(小寫、剝掉註解,用到才讀、讀一次)。
+    partial:哪些棧的建置檔沒讀全(列不出檔名、超過支數上限、有幾支太大或讀不到)——「專案還沒有」那時候不一定準。"""
+
+    def __init__(self, rr, data):
+        self.rr, self.data, self._names, self._build, self.partial = rr, data, None, {}, set()
+        self._names_ok = True
+
+    def names(self):
+        if self._names is None:
+            got = _test_tools_names(self.rr)
+            self._names_ok = got is not None
+            self._names = got or []
+        return self._names
+
+    def stack_of(self, rel):
+        low = rel.lower()
+        return next((sid for sid, st in self.data["stacks"].items() if any(low.endswith(e.lower()) for e in st["exts"])), None)
+
+    def build_text(self, sid):
+        if sid not in self._build:
+            pats = self.data["stacks"][sid]["build"]
+            found = sorted((n for n in self.names() if _test_tools_is_build(n, pats)), key=lambda n: (n.count("/"), n))
+            picked = found[:_TEST_TOOLS_MAX_BUILD_FILES]   # 淺層的先:根目錄與 gradle/ 底下的版本目錄檔不會被深層模組擠掉
+            got = _test_tools_blobs(self.rr, picked)
+            if not self._names_ok or len(found) > len(picked) or any(got.get(n) is None for n in picked):
+                self.partial.add(sid)
+            self._build[sid] = "\n".join(_test_tools_build_clean(n, got.get(n) or "") for n in picked)
+        return self._build[sid]
+
+    def has(self, sid, tool):
+        """專案已經有這個工具:True;還沒有:False;建置檔裡認不到的(不用裝的做法、要另外裝的工具;表裡沒寫 have):None。"""
+        if not tool["have"]:
+            return None
+        text = self.build_text(sid)
+        return any(h.lower() in text for h in tool["have"])
+
+    def situations(self, sid, text):
+        return [qid for qid, sit in self.data["stacks"][sid]["situations"].items() if any(w in text for w in sit["when"])]
+
+
+def _test_tools_tool_title(tool):
+    return _kill_esc(tool["name"])
+
+
+def _test_tools_hits(scan, rr, locs):
+    """locs → {(棧, 情境): [(檔, 行號)]}:只收提交裡讀得到、副檔名屬於某個棧、內文有那個情境字樣的;同一筆 (檔, 行號) 只算一次。
+    被點名的檔一次批次讀完(不逐支開 git),最多讀 _TEST_TOOLS_MAX_LOC_FILES 支。"""
+    pairs = [(rel, line) for rel, line in dict.fromkeys(locs) if isinstance(rel, str) and scan.stack_of(rel)]
+    texts = _test_tools_blobs(rr, list(dict.fromkeys(rel for rel, _l in pairs))[:_TEST_TOOLS_MAX_LOC_FILES])
+    hit = {}
+    for rel, line in pairs:
+        text = texts.get(rel)
+        if text is None:
+            continue
+        for qid in scan.situations(scan.stack_of(rel), text):
+            hit.setdefault((scan.stack_of(rel), qid), []).append((rel, line))
+    return hit
+
+
+def _test_tools_brief_rows(st, sit, where):
+    """一個情境的短建議那幾行。where:[(檔, 行號或 None)](至少一筆)。"""
+    rel, line = where[0]
+    eg = _kill_esc(rel) + (f":{line}" if line is not None else "")
+    n = len([w for w in where if w[1] is not None])
+    first, rest = sit["tools"][0], sit["tools"][1:]
+    rows = [f"  {_kill_esc(st['label'])} · {_kill_esc(sit['label'])}({f'存活 {n} 行,例 ' if n else ''}{eg})",
+            f"    優先:{_test_tools_tool_title(first)}——{_kill_esc(first['solves'])}"]
+    if rest:
+        rows.append(f"    其他:{'、'.join(_test_tools_tool_title(x) for x in rest)}")
+    return rows
+
+
+def _test_tools_brief(rr, locs, data=None):
+    """短建議 → 行清單(沒有要印的回空清單)。locs:[(檔, 行號或 None)];只看提交裡讀得到、副檔名屬於某個棧的檔。某個情境底下要裝的工具
+    專案一個都沒有才印那個情境(缺這類工具);情境照建議表的順序。資料沒給就自己讀,讀不了回空清單。"""
+    if data is None:
+        data, _why = _test_tools_load()
+        if data is None:
+            return []
+    scan = _TestToolsScan(rr, data)
+    hit = _test_tools_hits(scan, rr, locs)
+    out, files = [], {}
+    for sid, st in data["stacks"].items():
+        for qid, sit in st["situations"].items():
+            where = hit.get((sid, qid))
+            if not where or any(scan.has(sid, x) for x in sit["tools"]):
+                continue
+            out += _test_tools_brief_rows(st, sit, where)
+            files.update(dict.fromkeys(w[0] for w in where))
+    if not out:
+        return []
+    # 印給人照抄的指令:檔名裡有會被換掉的字元(控制、隱形字元)就不列(換掉之後指不到那支檔);- 開頭的用 --file=<檔>(不然會被當成另一個旗標)
+    safe = [f for f in files if _kill_esc(f) == f][:3]
+    shown = " ".join(f"--file{'=' if f.startswith('-') else ' '}{_sh_quote(f)}" for f in safe) or "--file <檔>"
+    return [f"{_TEST_TOOLS_HEAD}(只是建議,不擋也不會替你裝;內容 {data['checked']} 查證):", *out,
+            f"  完整說明(成本、坑、什麼時候不該用):lumos test-tools {shown}",
+            f"  為什麼選這些、沒查到的事:{_kill_esc(data['note'])}(lumos-toolchain 的圖譜)"]
+
+
+def _test_tools_hint_print(rr, locs, file=None):
+    """兩個自動時點共用:印短建議。環境變數 LUMOS_TEST_TOOLS_HINT 恰好是 0 就不印。★任何例外都吞掉★:這一段只是建議,
+    不准讓 choice-kill 或 situation-rule 的回傳碼因為它變了(只吞 Exception,中斷訊號照舊往外)。"""
+    if os.environ.get(_TEST_TOOLS_ENV) == "0":
+        return
+    try:
+        lines = _test_tools_brief(rr, list(locs))
+        if lines:
+            print("\n".join(lines), file=file or sys.stdout)
+    except Exception:
+        return
+
+
+def _test_tools_full_lines(scan, picks, today):
+    """完整說明 → 行清單。picks:[(棧, 情境)](照要印的順序)。"""
+    import datetime as _dt
+    data, out = scan.data, []
+    marks = {True: "專案已經有", False: "專案還沒有"}
+    for sid, qid in picks:
+        st = data["stacks"][sid]
+        sit = st["situations"][qid]
+        out.append(f"{st['label']} · {sit['label']}")
+        for x in sit["tools"]:
+            ver = f";查證時最新 {x['version']}" if x["version"] else ""
+            mark = marks.get(scan.has(sid, x)) or x["install"] or "不用裝"
+            out.append(f"  ▸ {x['name']} [{mark}{ver}]")
+            out += [f"      解什麼:{x['solves']}", f"      成本:{x['cost']}", f"      坑:{x['pitfall']}", f"      不該用:{x['avoid']}", f"      文件:{x['doc']}"]
+        out.append("")
+    out.append(f"內容查證日期 {data['checked']};為什麼選這些、沒查到的事:{data['note']}(lumos-toolchain 的圖譜)")
+    out.append("只是建議:工具不擋、不會替你安裝,也不改專案。「專案已經有」是照建置檔裡的字樣認的,寫在別處的認不到。")
+    part = [data["stacks"][s]["label"] for s in dict.fromkeys(s for s, _q in picks) if s in scan.partial]
+    if part:
+        out.append(f"⚠ {'、'.join(part)} 的建置檔沒讀全(列不出來、超過 {_TEST_TOOLS_MAX_BUILD_FILES} 支,或有幾支太大、讀不到),「專案還沒有」不一定準")
+    if (today - _dt.date.fromisoformat(data["checked"])).days > _TEST_TOOLS_STALE_DAYS:
+        out.append(f"⚠ 建議表超過 {_TEST_TOOLS_STALE_DAYS} 天沒重查,版本與已知的坑可能過期;以各工具的官方文件為準")
+    return out
+
+
+def _test_tools_picks(scan, root, files, stack, situation):
+    """要印哪些 → ([(棧, 情境)], None) 或 (None, 擋下的原因)。指定棧(與情境)、指定檔(提交裡的版本認到的情境)、都沒給(這個專案有的棧的全部情境)。"""
+    data = scan.data
+    if stack:
+        st = data["stacks"].get(stack)
+        if st is None:
+            return None, f"建議表沒有 {_kill_esc(stack)} 這個棧;有的是:{'、'.join(data['stacks'])}"
+        if situation and situation not in st["situations"]:
+            return None, f"{stack} 沒有 {_kill_esc(situation)} 這個情境;有的是:{'、'.join(st['situations'])}"
+        return [(stack, q) for q in st["situations"] if not situation or q == situation], None
+    if not files:
+        names = scan.names()
+        return [(sid, q) for sid, st in data["stacks"].items() if any(scan.stack_of(n) == sid for n in names) for q in st["situations"]], None
+    picks, texts = [], _test_tools_blobs(root, files[:_TEST_TOOLS_MAX_LOC_FILES])
+    for rel in files:
+        text = texts.get(rel)
+        if text is None:
+            return None, (f"提交(HEAD)裡讀不到 {_kill_esc(rel)}(路徑寫 repo 相對;還沒提交的檔先提交;"
+                          f"超過 {_TEST_TOOLS_MAX_BYTES // 1024} KiB 的檔與一次超過 {_TEST_TOOLS_MAX_LOC_FILES} 支的不讀)")
+        sid = scan.stack_of(rel)
+        picks += [(sid, q) for q in (scan.situations(sid, text) if sid else []) if (sid, q) not in picks]
+    return picks, None
+
+
+def _test_tools_args_error(files, stack, situation):
+    if files and (stack or situation):
+        return "--file 跟 --stack、--situation 擇一"
+    if situation and not stack:
+        return "--situation 要跟 --stack 一起給(情境代號每個棧各自一套)"
+    return None
+
+
+def cmd_test_tools(files=None, stack=None, situation=None, repo=None, today=None):
+    """lumos test-tools:寫不出會紅的測試時,照技術棧與卡住的情境印可以用的測試工具(唯讀)。不帶參數印這個專案有的棧的全部情境;
+    --file 只印這幾支檔(提交裡的版本)認到的情境;--stack [--situation] 直接指定。rc:0 印了或沒有認到;2 建議表讀不了、參數不對、檔讀不到。"""
+    import datetime as _dt
+
+    def fail(msg):
+        print(f"擋下:{msg}", file=sys.stderr)
+        return 2
+    files = list(files or [])
+    bad = _test_tools_args_error(files, stack, situation)
+    if bad:
+        return fail(bad)
+    root = _lens_repo_root(repo)
+    if root is None:
+        return fail("目前目錄不在 git 專案裡")
+    data, why = _test_tools_load()
+    if data is None:
+        return fail(f"建議表 {_TEST_TOOLS_DATA} 讀不了:{why}")
+    scan = _TestToolsScan(root, data)
+    picks, why = _test_tools_picks(scan, root, files, stack, situation)
+    if picks is None:
+        return fail(why)
+    if not picks:
+        print("沒有認到任何情境:" + ("這幾支檔的副檔名不在建議表的棧裡,或內文沒有建議表列的字樣。" if files else "這個專案沒有建議表涵蓋的棧。")
+              + f"要直接看某一類:lumos test-tools --stack <{'|'.join(data['stacks'])}> [--situation <情境>]")
+        return 0
+    print("\n".join(_test_tools_full_lines(scan, picks, today or _dt.datetime.now().astimezone().date())))   # 本地日期;帶時區只為不觸發 DTZ011
+    return 0
+
+
 # ── 目標架構產生器(Projects/Android目標架構開關與舊檔畢業_計劃〈做法〉1 到 4、8、9;C# 那列見 Projects/CSharp架構守衛_計劃 範圍 1 到 4)──
 # 各棧的差別全部收在 _ARCH_TPL_STACKS(本段最後,等各棧自己的函式都定義完才組):產生器本體不認棧名,只查那張表。
 _ARCH_TPL_ANDROID = "scripts/templates/android-arch-target.md"
@@ -77882,6 +78476,9 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
                     claims.append({"file": cur_file, "line": new_ln, "class": axis,
                                    "pattern": pat.pattern, "question": q})
                     break
+            if _pitfall_sqli_hit(code):
+                claims.append({"file": cur_file, "line": new_ln, "class": "資安",
+                               "pattern": _PITFALL_SQLI_SHAPE.pattern, "question": _PITFALL_SQLI_Q})
         new_ln += 1                           # 新增行推進新檔行號
 
     # 棧別效能追問(T1):非測試檔的副檔名命中問題表 → 附該棧三問(去重,首見即收)
@@ -90619,8 +91216,20 @@ def _situation_rule_kill(env, prel, cid0, test, kfile, old, new, floor, also=Non
         _situation_rule_say(f"殺傷力判定是 {label}" + (f"(弱證據:{why})" if r0 and r0.get("weak") else "")
                             + (f"——{_kill_esc(r0.get('cs_why') or r0.get('detail') or '')[:300]}" if r0 and (r0.get("cs_why") or r0.get("detail")) else "")
                             + "。人裁只認沒有弱證據的 killed(改壞這段、綁的測試必須在斷言上紅),計劃與治理帳都沒寫;" + _situation_rule_kill_advice(r0))
+        if env is not None and r0 and r0.get("verdict") in _TEST_TOOLS_STUCK and not r0.get("weak"):   # 寫不出會紅的測試:印工具建議(只印不擋)
+            _situation_rule_tools_hint(env, kfile)
         return None, 2
     return r0, None
+
+
+def _situation_rule_tools_hint(env, kfile):
+    """人裁殺傷力沒過(存活、基準不綠、跑不出結果)時,對被改壞的那支檔印工具建議到標準錯誤(Projects/寫不出測試時跳出工具建議_計劃 範圍 4)。
+    找專案根出錯也不往外丟(只是建議)。"""
+    try:
+        rr = _repo_root_from_env(env)
+    except Exception:
+        return
+    _test_tools_hint_print(rr, [(kfile, None)], file=sys.stderr)
 
 
 def _situation_rule_kill_advice(r0):
@@ -96767,8 +97376,8 @@ def _choice_shard_parent(env, rr, ck):
             print("提示:每份留一個 Gradle 背景程序、閒置約 3 小時佔記憶體;要立刻釋放跑 ./gradlew --stop(會停掉同一版 Gradle 的全部背景程序,含 IDE 開的),工具不自動停")
             shard_lines = {(x["file"], x["line"]) for sl in slices for x in sl}
             keep = {(x["file"], x["line"]) for x in ck["res"]["lines"]} - shard_lines
-            if keep:   # 範圍裡不在任何一份的行(帶過去的、截掉的、以前存活而這次沒挑到的),不帶前綴
-                _choice_kill_survivor_list(rr, ck["at_sha"], ck["res"], ck["guard"], ck["blobs"], keep=keep)
+            # 範圍裡不在任何一份的行(帶過去的、截掉的、以前存活而這次沒挑到的),不帶前綴;keep 是空的清單不印,工具建議照印(子程序不印)
+            _choice_kill_survivor_list(rr, ck["at_sha"], ck["res"], ck["guard"], ck["blobs"], keep=keep)
             return rc
         finally:
             if tmp:
@@ -96949,25 +97558,34 @@ def _choice_kill_body(env, diff, branch, only, max_mutants, max_seconds, no_merg
     now = {loc: p["x"] for loc, p in kr.plan_of.items()}
     # 子程序只列這份分到的 --only 行(範圍 3 ⑤;主程序補不在任何一份的行)
     _choice_kill_survivor_list(rr, at_sha, dict(res, lines=[now.get(f"{x['file']}:{x['line']}", x) for x in res["lines"]]), guard, blobs,
-                               keep=set(only) if shard is not None and only is not None else None)
+                               keep=set(only) if shard is not None and only is not None else None, tools=shard is None)
     if shard is not None:   # 子程序正常走完最後一步:寫結果檔(範圍 3 ⑥)
         _choice_shard_write_result(shard["out"], rc, kr.facts)
     return rc
 
 
-def _choice_kill_survivor_list(rr, at_sha, res, guard, blobs, keep=None):
+def _choice_kill_survivor_list(rr, at_sha, res, guard, blobs, keep=None, tools=True):
     """choice-kill 判完全部壞法後另印一份「存活與分類」清單(〈範圍〉10):重讀工作目錄的帳,帳上是存活的每一行一行,後面接判讀或覆蓋分類那一段
     (_choice_seg_fill,同 choice-points)。帳讀不了或沒有存活就不印。keep({(檔, 行)…},Projects/選擇點變異平行_計劃 範圍 3 ⑤、7):給了只列這幾行
-    ——平行的子程序給它分到的 --only 行,主程序給範圍裡不在任何一份的行,兩段加起來每個存活行恰好出現一次;不給(單份)列全部。"""
+    ——平行的子程序給它分到的 --only 行,主程序給範圍裡不在任何一份的行,兩段加起來每個存活行恰好出現一次;不給(單份)列全部。
+    tools(Projects/寫不出測試時跳出工具建議_計劃 範圍 3):清單之後拿帳上全部存活行(不看 keep)印一段工具建議;平行的子程序傳 False,
+    由主程序印一次(主程序的 keep 是空的也照呼叫:清單不印、建議照印)。"""
     evs, gerr = _gov_vc_gate_events(rr, _CHOICE_KILL_GATE)
     waivers, werr = _lint_waivers_load(rr)
     if gerr or werr:
         return
     sc = {"rr": rr, "at_sha": at_sha, "res": res, "guard": guard, "blobs": blobs, "idx": _choice_ledger_index(evs), "waived": _choice_waived_keys(waivers),
           "aux": _choice_ledger_aux(evs)}
-    xs = [x for x in _choice_layer_survivors(sc) if keep is None or (x["file"], x["line"]) in keep]
-    if not xs:
-        return
+    every = _choice_layer_survivors(sc)
+    xs = [x for x in every if keep is None or (x["file"], x["line"]) in keep]
+    if xs:
+        _choice_kill_survivor_rows(sc, res, guard, xs)
+    if tools:
+        _test_tools_hint_print(rr, [(x["file"], x["line"]) for x in every])
+
+
+def _choice_kill_survivor_rows(sc, res, guard, xs):
+    """「存活與分類」清單本體(_choice_kill_survivor_list 印的那一段)。"""
     segs = _choice_seg_fill(sc, _choice_nsha(xs))
     # 範圍提示(條款回指範圍_計劃 範圍 5):同一份 segs、計劃與家對照讀 guard["tenv"];出錯一律不印(rc 已在呼叫端算好,不能被蓋掉)
     hints = _choice_scope_fill(guard, sc.get("ctx"), segs, [(x["file"], x["fp"]) for x in xs])
@@ -100894,6 +101512,7 @@ HELP_WHEN = {
     "anchor": "測試 / hook 檔有沒有被動過:verify 比對,approve 核可並留痕。",
     "python-path": "git 掛鉤用來挑直譯器:印一支 Python 3.14 以上的絕對路徑;有設 LUMOS_PYTHON 就只認它,不合格回 2 並說明。",
     "enforcement": "各層防護現在到底有沒有生效(唯讀):hooks 註冊了嗎、pre-commit/pre-push 接了嗎、CI/anchor 在不在。",
+    "test-tools": "選擇點寫回要附一支會紅的測試、但畫面、ViewModel、資料庫、對外呼叫那幾層寫不出來時:`lumos test-tools --file <卡住的那支檔>` 照技術棧與情境列可以用的測試工具(解什麼、成本、坑、什麼時候不該用、官方文件),並標專案已經有還是還沒有;`--stack <kotlin|csharp> [--situation <情境>]` 直接看某一類,不帶參數看整個專案。只讀:不安裝、不改專案。choice-kill 結尾有存活、situation-rule 綁的測試沒紅時也會自己印短版。",
     "arch-template": "Android 專案要採用目標架構(MVVM 加 DDD)時:先照技能文件 target-arch-android-template.md 問人六個開關,再敲 `lumos arch-template android --root <根套件> --scope <目錄> --modules … --legacy … --usecase … --ddd … --interfaces … --ui-state …` 看預覽,用 `--print node|targets|legacy|test` 取單段原文存檔。只讀,不寫任何檔。C# 後端(分層加 DDD)用 `lumos arch-template csharp --root <根命名空間> --scope <各層專案目錄> --modules … --legacy … --ddd … --events …`,架構測試那一段是 ArchUnitNET 測試專案的多支檔。",
     "spec-freeze": "設計審派工前凍結計劃:計劃在會談目錄時敲 `lumos spec-freeze <計劃> --out governance/review-reports/<編號>/rN-snapshot.md`;計劃在別的工作樹時,先在那裡敲 `lumos spec-freeze <計劃>`(不帶 --out,只建不掛分支的提交、印那一行),再回會談目錄敲 `lumos spec-freeze <完整提交編號>:<路徑> --out governance/review-reports/<編號>/rN-snapshot.md`。印的那行 `LUMOS-SPEC: <完整提交編號>:<路徑>` 貼進派工詞(只對 Claude 編排有效)。不動分支、ref 與 index;--out 只收執行所在 repo 的 governance/review-reports/ 底下,已存在而且內容不同就拒絕。",
     "evidence-pack": "代碼審派工前(凍結材料那一步,放背景跑):`lumos evidence-pack <base>..<head> --out governance/review-reports/<編號>/rN-evidence.json`,範圍跟那一輪凍結 patch 相同。把三個來源——新增告警閘、pitfalls、秘密掃描(secret-scan)——的結果收成證據包(只有來源、規則、檔、行與編號,密鑰命中另帶指紋,不附程式片段與工具訊息;專案沒開秘密掃描時會有一列「資安沒掃到:off」,是照實講不是錯),印的那行 `LUMOS-EVIDENCE: <路徑>#<sha256>` 貼進派工詞(只對 Claude 編排有效),派工鏡頭把證據包段放在最前面。--out 已存在而且內容不同就拒絕。",
@@ -101957,6 +102576,11 @@ def main():
                    help="凍結快照寫到哪:只收執行所在 repo 的 governance/review-reports/ 底下(例:governance/review-reports/<編號>/rN-snapshot.md);"
                         "已存在而且內容不同就拒絕,要凍新的一輪換新的檔名。計劃在別的工作樹時,在那裡不帶 --out(只建提交、印那一行),回會談目錄用提交寫法帶 --out")
     p.add_argument("--json", dest="freeze_json", action="store_true", help="JSON:{line,spec_commit,spec_blob,spec_path,out};失敗印 {freeze_fail}")
+    p = sub.add_parser("test-tools", help="寫不出會紅的測試時:照技術棧與卡住的情境列可以用的測試工具(只讀,不安裝、不改專案)")
+    p.add_argument("--file", dest="tt_file", action="append", default=[], help="卡住的那支正式碼(repo 相對路徑,讀提交裡的版本;可重複):只印它認到的情境")
+    p.add_argument("--stack", dest="tt_stack", default=None, help="直接指定技術棧(建議表裡的代號,例:kotlin、csharp)")
+    p.add_argument("--situation", dest="tt_situation", default=None, help="直接指定情境(要跟 --stack 一起給;代號打錯時會列出這個棧有哪些)")
+    p.add_argument("--repo", dest="tt_repo", default=None, help="專案位置(預設目前目錄)")
     p = sub.add_parser("arch-template", help="採用目標架構時:照訪談的開關組出節點、arch_targets、舊檔清單與架構測試(android 是 Konsist、csharp 是 ArchUnitNET;只讀,印到終端)")
     p.add_argument("at_stack", choices=list(_ARCH_TPL_STACKS), help="技術棧;各棧收的開關不同,給了那個棧不收的會擋下並列出它收哪些")
     p.add_argument("--root", dest="at_root", required=True, help="android:根套件(例:com.example.app);csharp:根命名空間(例:Shop)")
@@ -102595,6 +103219,8 @@ def main():
                               as_json=args.waive_json, show=args.waive_list,
                               rule=args.waive_rule, file_rel=args.waive_file,
                               ack=args.waive_ack, ack_all=args.waive_all, diff=args.waive_diff)
+    if args.cmd == "test-tools":
+        return cmd_test_tools(files=args.tt_file, stack=args.tt_stack, situation=args.tt_situation, repo=args.tt_repo)
     if args.cmd == "arch-template":
         return cmd_arch_template(args.at_stack, args.at_root, args.at_scope,
                                  {k: getattr(args, "at_" + k) for k in _arch_tpl_switch_flags()},
