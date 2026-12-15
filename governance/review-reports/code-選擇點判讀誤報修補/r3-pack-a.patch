@@ -1,0 +1,1174 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index f18a4b182..441c58963 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -88615,23 +88615,24 @@ def _situation_rule_read(ppath):
+     text = "\n".join(lines)
+     if "\r" in text:
+         return None, ("計劃裡有單獨的 CR 字元(\\r,後面沒接 \\n):工具切行會把它當換行、插條款時寫回成 LF,整份行尾被悄悄改掉——"
+                       "先把那個字元拿掉並提交,再跑")
+     return text, None
+ 
+ 
+ def _situation_rule_same_id(rows, lines, clause, test):
+     """計劃已有同條款文字(_clause_sha 相同)而且綁的測試恰好是 {test} 的定義行 → 那條的編號,沒有 → None(_situation_rule_already 與
+     選擇點路徑的「既有條款記給新壞法」共用同一套口徑)。"""
+-    want = _clause_sha(f"- [S1] {clause} [test:{test}]")
+-    same = next((r for r in rows if r.get("state") not in ("duplicate", "shadowed") and set(r.get("refs") or []) == {test}
+-                 and 0 < r["line"] <= len(lines) and _clause_sha(lines[r["line"] - 1]) == want), None)
++    core = _unwrap_backticks(test)   # 頭尾一對反引號兩邊都先拆再比(Projects/選擇點判讀誤報修補_計劃〈範圍〉6)
++    same = next((r for r in rows if r.get("state") not in ("duplicate", "shadowed") and len(r.get("refs") or []) == 1
++                 and _unwrap_backticks(r["refs"][0]) == core and 0 < r["line"] <= len(lines)
++                 and _clause_sha(lines[r["line"] - 1]) == _clause_sha(f"- [S1] {clause} [test:{r['refs'][0]}]")), None)
+     return None if same is None else same["id"]
+ 
+ 
+ def _situation_rule_same_clause(text, clause, test):
+     """計劃全文版的 _situation_rule_same_id(選擇點路徑:同一段條款文字與測試已存在就不插第二條,改成記給這個壞法;〈範圍〉3)。"""
+     rows = _clause_rows_noindex(text)
+     return _situation_rule_same_id(rows, _note_lines(text), clause, test)
+ 
+ 
+ def _situation_rule_already(rows, lines, clause, test, ruled, seg=None, row=None):
+@@ -88904,38 +88905,56 @@ def _situation_rule_plan(env, plan):
+ 
+ _SR_PARENT_RE = _KT_SIT_CID_RE                    # --parent 收的條款編號:半形、大寫 S、不補零,跟情境題出處收的同一條(代碼審 r1 架構對齊 F3)
+ _SR_GAPS = {"spec-missing": 1, "body-only": 2}    # --gap 的值 → 對應的判讀層(第 1 層規格沒寫、第 2 層正文寫了條款沒收)
+ _SR_CAND_LABELS = {False: "覆蓋回指列的經過條款", True: "計劃範圍對到的條款"}   # 父條款候選的兩種來源在訊息裡的叫法(鍵:是不是計劃範圍)
+ _SR_PARENT_SHOW = 60                              # 確認畫面與候選清單印父條款文字的前幾個字
+ _SR_CAND_FULL = 5                                 # 候選清單排序後前幾條印完整一行(編號與條款文字);Projects/選擇點寫回實跑問題修補_計劃〈用詞〉限量顯示
+ _SR_CAND_IDS = 30                                 # 其餘的只列編號、最多列幾個,超過印「…另 M 條」
+ _SR_STALE_NOTE = "守的測試變動之前量的"            # 覆蓋回指過期、但程式那一半沒變時,訊息裡的叫法
+ 
+ 
+-def _situation_rule_args_problem(clause, test, file, old, new, consent, parent=None, gap=None):
++def _situation_rule_test_core(repo_root, test):
++    """測試名切掉平台前綴(_split_test_ref_ex,讀取端同一支)、拆掉頭尾一對反引號後的名稱;前綴不合法時退回整串拆反引號(那種由 _bind_name_problem 擋)。"""
++    try:
++        pd = load_platforms(repo_root) if repo_root else {}
++    except (ValueError, OSError):
++        pd = {}
++    try:
++        if pd.get("multiplatform"):
++            return _split_test_ref_ex(test, pd["platforms"], pd["default_platform"])[1].strip()
++    except (_TestRefPrefixError, ValueError):
++        pass
++    return _unwrap_backticks(test).strip()
++
++
++def _situation_rule_args_problem(clause, test, file, old, new, consent, parent=None, gap=None, repo_root=None):
+     """條款文字與其他旗標 → 問題句或 None(殺傷力之前判完):條款文字照 _situation_rule_clause_problem;--test 是一個測試名;
+     每個旗標都要能編成 UTF-8(命令列帶壞位元組時 argv 會有孤立代理字元,不擋的話要到寫檔才炸;代碼審 r1 邊界 b3)。
+     parent、gap(選擇點路徑才有):--parent 要是 S<n> 或小寫 none、--gap 要是 _SR_GAPS 的鍵。"""
+     why = _situation_rule_clause_problem(clause)
+     if why:
+         return why + ";計劃沒動"
+-    if not test or re.search(r"[\s\[\]|,`]", test):
+-        return f"--test {_kill_esc(test)!r} 要是一個測試名(不含空白、括號、逗號、管線、反引號)"
+-    if parent is not None and parent != "none" and not _SR_PARENT_RE.fullmatch(parent):
+-        return f"--parent {_kill_esc(str(parent))[:40]!r} 要是條款編號 S<n>(半形、大寫 S、不補零)或小寫的 none;計劃沒動"
+-    if gap is not None and gap not in _SR_GAPS:
+-        return f"--gap {_kill_esc(str(gap))[:40]!r} 只收 spec-missing(規格沒寫)或 body-only(正文寫了、條款沒收);計劃沒動"
+-    for flag, val in (("--test", test), ("--file", file or ""), ("--old", old or ""), ("--new", new or ""), ("--consent", consent or "")):
++    for flag, val in (("--test", test if isinstance(test, str) else ""), ("--file", file or ""), ("--old", old or ""), ("--new", new or ""), ("--consent", consent or "")):
+         try:
+             val.encode("utf-8")
+         except UnicodeEncodeError:
+             return f"{flag} 有不能編成 UTF-8 的字(多半是命令列帶了壞位元組)——重打一次;計劃沒動"
++    # 測試名走全庫一支(_bind_name_problem;Projects/選擇點判讀誤報修補_計劃〈範圍〉6),再加寫回專用一道:切掉平台前綴、拆掉頭尾反引號後是空的就擋
++    _name, why = _bind_name_problem(repo_root, test, None)
++    if why:
++        return why + ";計劃沒動"
++    if not _situation_rule_test_core(repo_root, test):
++        return f"--test {_kill_esc(test)!r} 拆掉平台前綴與頭尾一對反引號之後是空的(條款讀取端會讀成空名);計劃沒動"
++    if parent is not None and parent != "none" and not _SR_PARENT_RE.fullmatch(parent):
++        return f"--parent {_kill_esc(str(parent))[:40]!r} 要是條款編號 S<n>(半形、大寫 S、不補零)或小寫的 none;計劃沒動"
++    if gap is not None and gap not in _SR_GAPS:
++        return f"--gap {_kill_esc(str(gap))[:40]!r} 只收 spec-missing(規格沒寫)或 body-only(正文寫了、條款沒收);計劃沒動"
+     return None
+ 
+ 
+ def _situation_rule_target(env, seg, row, branch, diff=None):
+     """段與列 → (段, repo 根, 版本) 或 None(已印原因):段身分在這次範圍(終點 HEAD,--branch 同 code-loop;--diff 照 _situation_rule_segments)
+     算得出來、列是那段的候選列。"""
+     if branch is not None and not branch.strip():
+         _situation_rule_say("--branch 給了空字串——要用哪個分支名算範圍講清楚")
+         return None
+     if _KT_DT_ERR:
+@@ -89632,21 +89651,21 @@ def _situation_rule_check(env, seg, row, plan, args):
+     (鍵叫 diff_range 是沿用 git 範圍參數的慣用名;舊版防護掃描把字典鍵 diff 當成 git 呼叫,2026-12-05 起改看語法結構、字典鍵不算)。"""
+     import types
+     got = _situation_rule_target(env, seg, row, args["branch"], args["diff_range"])
+     if got is None:
+         return 2
+     sg, rr, head = got
+     got = _situation_rule_plan(env, plan)
+     if got is None:
+         return 2
+     pn, prel, ppath, text = got
+-    why = _situation_rule_args_problem(args["clause"], args["test"], args["file"], args["old"], args["new"], args["consent"])
++    why = _situation_rule_args_problem(args["clause"], args["test"], args["file"], args["old"], args["new"], args["consent"], repo_root=rr)
+     if why:
+         return _situation_rule_say(why)
+     why = _situation_rule_recipe_problem(rr, sg, row, args["file"], args["old"] or "", args["new"] or "", head)
+     also, why2 = (None, None) if why else _situation_rule_also(rr, sg, head, args["old"], args["new"], args["imports"])
+     if why or why2:
+         return _situation_rule_say((why or why2) + ";計劃沒動")
+     plat = _situation_rule_clean_platform(env, rr, sg)
+     if plat is None:
+         return 2
+     # 先試插一次(沒有〈驗收條款〉節、插進去不是綁到測試的定義行都在這裡拒絕):插不成的不必跑殺傷力;號碼寫入時在鎖內重算
+@@ -93283,20 +93302,21 @@ _CHOICE_LAYER_KEYS = ("file", "fp", "layer", "before", "after", "basis", "questi
+ _CHOICE_LAYER_Q_WORDS = ("當", "要", "還是", "現在")
+ # 計劃正文不含的二級節(〈用詞〉計劃正文;第三段代碼審 r3 換形狀,不再補字表——r1 太死、r2 太寬、r3 太窄,三輪都被真實標題打穿):
+ # ①標題文字裡含「審計修正紀錄」就整節排除(前後綴不管;〈…〉裡的是交叉引用,先拿掉再找——repo 裡真的有「設計(…各條出處見〈審計修正紀錄〉)」);
+ #   「審計修正紀錄外篇」也排除是明文取捨:審計紀錄混進正文會讓第 2 層引審計句子,反過來漏掉一節正文代價較小。
+ # ②驗收條款、預期值表不看標題字面:正文直接扣掉讀取器(_h2_section_lines 配 _KT_SIT_ACCEPT_H2_RE、_EXPECTED_H2_RE)那幾節的整段行號區間(含圍欄內的行,r6),每一行只在一邊
+ #   (第三段代碼審 r5 換形狀:r4 拿去掉結尾井號的標題重組再判,`## 驗收條款 ##` 這種 CommonMark 合法標題兩邊都不收)。語料:_CKL_REAL_HEADS(repo 裡全部真標題)。
+ # 跟 _FOLD_AUDIT_RECORD_RE 的差別:那支對整份文字找 `## …審計修正紀錄` 起頭的行;這支逐個標題判、不錨位置。
+ _CHOICE_LAYER_AUDIT_WORD = "審計修正紀錄"
+ _CHOICE_LAYER_XREF_RE = re.compile(r"〈[^〈〉]*〉")   # 只拿掉閉合的一組,沒閉合的〈不吃掉後面的字(第三段代碼審 r4 邊界 #2)
+ _CHOICE_LAYER_PENDING = "⚠ 計劃改過、待複核:"
++_CHOICE_LAYER_COMMIT_PFX = "commit:"              # 提交說明旁證的編號前綴(Projects/選擇點判讀誤報修補_計劃〈用詞〉旁證編號)
+ _CHOICE_LAYER_TYPES = (("file", str), ("fp", str), ("layer", int), ("new_sha", str), ("judgment", str), ("judgment_sha", str), ("deps_sha", str))
+ _CHOICE_LAYER_NAME_RE = re.compile(r"[0-9a-f]{64}\.json")
+ _CHOICE_HEAD_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+ 
+ 
+ def _choice_layer_not_body(title):
+     """二級標題(去掉 ## 的文字)是不是審計修正紀錄節:含「審計修正紀錄」(〈…〉交叉引用不算;整個標題就是〈審計修正紀錄〉照樣算)。
+     驗收條款、預期值表不在這裡判,見 _choice_reader_lines。"""
+     t = str(title).strip()
+     bare = _CHOICE_LAYER_XREF_RE.sub("", t)
+@@ -93350,46 +93370,50 @@ def _choice_fm_end(lines):
+     if not lines or lines[0].strip() != "---":
+         return 0
+     for i in range(1, len(lines)):
+         if lines[i].strip() == "---":
+             return i + 1
+     return 0
+ 
+ 
+ def _choice_plan_view(text, tidx):
+     """一份計劃 → 判讀用的視圖:clauses {條款號: 定義行原文}、bound(有綁測試的條款號:綁了 [test:] 而且不是 [keeps];[manual:] 不算)、
+-    refs {條款號: [測試引用…]}、expected(預期值表那一節的原文)、sections(_choice_plan_sections)、block(條款原文接預期值表,第 2 層的「仍不在條款裡」)、
++    manual(人工驗條款的條款號,第 3 層也認)、refs {條款號: [測試引用…]}、expected(預期值表那一節的原文)、sections(_choice_plan_sections)、block(條款原文接預期值表,第 2 層的「仍不在條款裡」)、
+     all(條款全文接正文,第 1、4 層的依據)、scope {條款號: 範圍回指}(選擇點範圍提示路一用,不進判讀依據)。tidx 是 _platform_test_index 的結果(clause_bindings 認測試用)。
+     條款原文剝掉看得見的 [scope:]/[noclause:](_scope_marks_strip;條款回指範圍_計劃 範圍 1):補標不讓判讀變成待複核。"""
+     _pd, split, default, methods_for, hay_for, _loose = tidx
+     lines = _note_lines(text)
+     rows = [r for r in clause_bindings(text, split, default, methods_for, hay_for) if r.get("defined")]
+     keeps, _variant = _spec_gate_keeps_rows(text, rows)
+     clauses = {r["id"]: _scope_marks_strip(lines[r["line"] - 1]) if 0 < r["line"] <= len(lines) else "" for r in rows}   # 補 [scope:] 不動判讀依據(條款回指範圍_計劃 範圍 1)
+     bound = {r["id"] for r in rows if r.get("refs") and r["id"] not in keeps}
++    # 人工驗條款(Projects/選擇點判讀誤報修補_計劃〈用詞〉):state=manual、不是 [keeps]、[manual:] 不是全部以「已撤除」起頭(同 _ns_tr_manual_clauses 的撤除判法)
++    manual = {r["id"] for r in rows if r.get("state") == "manual" and r["id"] not in keeps
++              and not all(str(m).startswith("已撤除") for m in r.get("manual") or [])}
+     exp = "\n".join(ln for _no, ln in _h2_section_lines(text, _EXPECTED_H2_RE) or [])
+     secs = _choice_plan_sections(text, {r["line"] for r in rows})
+     ids = sorted(clauses, key=lambda c: int(c[1:]))
+     cl = "\n".join(f"{c}\t{clauses[c]}" for c in ids)
+-    return {"clauses": clauses, "bound": bound, "refs": {r["id"]: list(r.get("refs") or []) for r in rows}, "expected": exp, "sections": secs,
++    return {"clauses": clauses, "bound": bound, "manual": manual, "refs": {r["id"]: list(r.get("refs") or []) for r in rows}, "expected": exp, "sections": secs,
+             "block": cl + "\n" + exp, "all": cl + "\n" + "\n".join(f"{n}\t{t}" for n, t in secs),
+             "scope": {r["id"]: list(r.get("scope") or []) for r in rows}}
+ 
+ 
+ class _ChoiceLayerCtx:
+     """一次呼叫裡判讀的讀端現場(〈範圍〉9 判讀狀態):計劃視圖、條款綁的測試與所在檔 blob、判讀檔各只算一次、存活之間共用。
+     text_of(計劃圖譜內路徑)→ 文字或 None;doc_raw(判讀檔 repo 相對路徑)→ 位元組或 None(choice-points 讀工作目錄、推送閘讀 B 版的樹);
+     blob_of {(平台, 測試名): 所在檔物件編號};split、default 拆測試引用。"""
+ 
+-    def __init__(self, text_of, doc_raw, tidx, blob_of=None):
++    def __init__(self, text_of, doc_raw, tidx, blob_of=None, note_of=None):
+         self.text_of, self.doc_raw, self.tidx, self.blob_of = text_of, doc_raw, tidx, dict(blob_of or {})
+-        self._views, self._docs, self._scope_items = {}, {}, {}
++        self.note_of = note_of   # 圖譜內路徑 → 筆記物件或 None(家節點旁證的讀端;Projects/選擇點判讀誤報修補_計劃〈範圍〉5)
++        self._views, self._docs, self._scope_items, self._srcs = {}, {}, {}, {}
+ 
+     def scope_items(self, plan):
+         """計劃的範圍項(_scope_items 的 items;選擇點範圍提示路一驗項存在、路二比連結用,條款回指範圍_計劃 範圍 5);讀不到回 []。"""
+         if plan not in self._scope_items:
+             t = self.text_of(plan)
+             self._scope_items[plan] = [] if t is None else _scope_items(t)["items"]
+         return self._scope_items[plan]
+ 
+     def view(self, plan):
+         if plan not in self._views:
+@@ -93412,20 +93436,27 @@ class _ChoiceLayerCtx:
+     def doc(self, ev):
+         """layer 事件 → 判讀檔內容(dict)或 None(讀不到、雜湊對不上、不是合格的 JSON 物件:當成沒有判讀)。"""
+         rel = ev.get("judgment") or ""
+         if rel not in self._docs:
+             self._docs[rel] = _choice_layer_doc_read(rel, ev.get("judgment_sha"), self.doc_raw)
+         return self._docs[rel]
+ 
+     def deps(self, doc):
+         return _choice_layer_deps(doc["layer"], doc.get("basis") or [], doc.get("plans") or [], self)
+ 
++    def src_entry(self, plan, where, quote):
++        """家節點旁證那一段裡含這句引句的第一個條目(讀端現在那一版;第 2 層依據指紋用,〈範圍〉4)→ 原文或 None(讀不到、段不在、沒有條目含它)。"""
++        if plan not in self._srcs:
++            n = self.note_of(plan) if self.note_of is not None else None
++            self._srcs[plan] = dict(_choice_layer_home_secs(n)) if n is not None else None
++        return next((e for e in (self._srcs[plan] or {}).get(where) or [] if _choice_layer_quote_in(quote, e)), None)
++
+ 
+ def _choice_layer_doc_read(rel, sha, doc_raw):
+     """判讀檔 → dict 或 None:路徑要是 governance/choice-layers/<64 位十六進位>.json、內容的 sha256 等於檔名也等於事件記的 judgment_sha、
+     單份不超過 _CHOICE_LAYER_DOC_MAX、是帶 layer(1 到 4 的整數)、basis(清單)、plans(清單)的 JSON 物件。"""
+     import hashlib
+     import json as _j
+     name = rel[len(_CHOICE_LAYER_DIR) + 1:] if rel.startswith(_CHOICE_LAYER_DIR + "/") else ""
+     if not _CHOICE_LAYER_NAME_RE.fullmatch(name) or name[:-5] != sha:
+         return None
+     raw = doc_raw(rel)
+@@ -93440,22 +93471,26 @@ def _choice_layer_doc_read(rel, sha, doc_raw):
+ 
+ 
+ def _choice_layer_deps(layer, basis, plans, ctx):
+     """判讀依據指紋 deps_sha(〈範圍〉9 的表):第 3 層 = 引的每條條款原文、那條條款綁的測試清單與所在檔 blob;第 2 層 = 引句所在那一段的原文、
+     涉及的每份計劃的全部條款原文與預期值表;第 1、4 層 = 涉及的每份計劃的條款全文加正文(不含 frontmatter 與審計修正紀錄)。計劃讀不到記 None(一定對不上)。"""
+     import json as _j
+     parts = []
+     for b in basis if layer in (2, 3) else ():
+         if not isinstance(b, dict):
+             continue
+-        v = ctx.view(str(b.get("plan")))
+         where = str(b.get("where"))
++        if layer == 2 and b.get("plan") not in plans:   # 旁證(〈範圍〉4):家節點算現在那一段裡含引句的第一個條目、提交只算引句本身(讀端不讀 git)
++            plan = str(b.get("plan"))
++            parts.append([plan, where, str(b.get("quote")) if plan.startswith(_CHOICE_LAYER_COMMIT_PFX) else ctx.src_entry(plan, where, str(b.get("quote")))])
++            continue
++        v = ctx.view(str(b.get("plan")))
+         if layer == 3:
+             parts.append([b.get("plan"), where, (v or {}).get("clauses", {}).get(where), ctx.clause_tests(str(b.get("plan")), where)])
+         else:
+             parts.append([b.get("plan"), where, dict((v or {}).get("sections") or []).get(where)])
+     for p in plans if layer != 3 else ():
+         v = ctx.view(str(p))
+         parts.append([p, (v or {}).get("block" if layer == 2 else "all")])
+     return _choice_sha(_j.dumps([layer, parts], ensure_ascii=False, sort_keys=True), 32)
+ 
+ 
+@@ -93481,25 +93516,37 @@ def _choice_layer_text(st):
+     def show(s):
+         return _kill_esc(str(s or ""))[:_CHOICE_LAYER_SHOW]
+     basis, cite = d.get("basis") or [], d.get("cite")
+     b = basis[cite] if type(cite) is int and 0 <= cite < len(basis) and isinstance(basis[cite], dict) else None   # 記錄時驗過的那一項(r1 邊界 #6)
+     if "cite" not in d:   # 沒有 cite 的舊判讀檔:退回舊判法,取第一個符合該層條件的項(r2 正確性 #1、通才 #2)
+         b = next((x for x in basis if isinstance(x, dict) and bool(_KT_SIT_CID_RE.fullmatch(str(x.get("where") or ""))) == (n == 3)), None)
+     if n in (2, 3) and b is None:
+         tail = "(出處讀不到)"
+     else:
+         tail = {1: show(d.get("question")), 4: show(d.get("reason")),
+-                2: f"{show(_choice_plan_short((b or {}).get('plan')))}{show((b or {}).get('where'))}「{show((b or {}).get('quote'))}」",
+-                3: f"{show(_choice_plan_short((b or {}).get('plan')))}#{show((b or {}).get('where'))}"}[n]
++                2: f"{show(_choice_plan_short((b or {}).get('plan')))}{show((b or {}).get('where'))}「{show((b or {}).get('quote'))}」" + _choice_layer_src_tail(d),
++                3: f"{show(_choice_plan_short((b or {}).get('plan')))}#{show((b or {}).get('where'))}"
++                   + ("(人工驗條款:補自動測試或放行)" if d.get("cite_manual") is True else "")}[n]
+     return (_CHOICE_LAYER_PENDING if st["pending"] else "") + f"第 {n} 層 {_CHOICE_LAYER_NAMES[n]}:{tail}"
+ 
+ 
++def _choice_layer_src_tail(d):
++    """第 2 層的依據有旁證時的可信度尾巴(〈範圍〉4,取 basis 裡最弱的一項):有提交說明 → 低;有家節點〈摘要〉→ 中;其餘家節點 → 高;沒有旁證 → 空字串。"""
++    plans = d.get("plans") or []
++    srcs = [b for b in d.get("basis") or [] if isinstance(b, dict) and b.get("plan") not in plans]
++    if not srcs:
++        return ""
++    if _choice_layer_has_commit(d):
++        return "(旁證:提交說明,可信度 低)"
++    return "(旁證:家節點,可信度 " + ("中" if any(b.get("where") == "〈摘要〉" for b in srcs) else "高") + ")"
++
++
+ def _choice_seg_text(st, reach, reach_ok):
+     """存活那一行後面那一段:有判讀印層(_choice_layer_text);沒有判讀時有效 reach 印覆蓋分類加「未判讀」,否則「未分類」。"""
+     if st is not None:
+         return _choice_layer_text(st)
+     return f"{_choice_reach_text(reach)} 未判讀" if reach_ok else "未分類"
+ 
+ 
+ def _choice_layer_tidx(rr):
+     """_platform_test_index(判讀讀端與記錄共用;設定讀不了 → None,所有判讀當成沒有)。"""
+     try:
+@@ -93514,21 +93561,22 @@ def _choice_layer_ctx_here(rr, guard, blobs):
+     if tidx is None or not guard:
+         return None
+     tenv = guard["tenv"]
+ 
+     def raw(rel):
+         try:
+             p = Path(rr) / rel
+             return None if p.is_symlink() or not p.is_file() else p.read_bytes()
+         except OSError:
+             return None
+-    return _ChoiceLayerCtx(lambda p: env_text(tenv, p) if p in tenv.notes else None, raw, tidx, {(p, n): s for p, n, s in blobs or []})
++    return _ChoiceLayerCtx(lambda p: env_text(tenv, p) if p in tenv.notes else None, raw, tidx, {(p, n): s for p, n, s in blobs or []},
++                           note_of=tenv.notes.get)
+ 
+ 
+ def _choice_layer_ctx_at(rr, at_sha, guard, blobs, deadline):
+     """推送閘用的讀端現場:判讀檔從 B 版的樹讀(〈範圍〉9:推送閘從 B 版的樹讀判讀檔);讀不到當成沒有判讀。"""
+     ctx = _choice_layer_ctx_here(rr, guard, blobs)
+     if ctx is None:
+         return None
+ 
+     def raw(rel):
+         st, data = _residual_blob_at(rr, at_sha, rel, timeout=20, deadline=deadline)
+@@ -93820,70 +93868,343 @@ def _choice_layer_item_md(k, x, seg, code, ctx, live, facts=()):
+     return out
+ 
+ 
+ _CHOICE_LAYER_ANSWER = """## 作答格式
+ 
+ 回一個 JSON 陣列存成檔案,每個存活一筆,欄位恰好這幾個(沒有別的欄位):
+ `{"file": "<鍵的 file>", "fp": "<鍵的 fp>", "layer": 1|2|3|4, "before": "<改壞前的行為>", "after": "<改壞後的行為>", "basis": [{"plan": "<計劃路徑,含 .md>", "where": "<條款號 S3 或段名〈範圍〉/〈1. 覆蓋〉>", "quote": "<從那條條款或那一段逐字引的句子>"}], "question": "<業務問題>", "reason": "<理由>"}`
+ 
+ 層的判法(拿條款原文與計劃正文對照「改壞前後兩種行為」;**拿不準一律填 1**):
+ 1. 規格沒寫:條款與正文都排除不了改壞後的行為,兩種都說得通。question 必填,寫成「當…時,要 A 還是 B,現在程式是哪個」(要含「當」「要」「還是」「現在」)。
+-2. 正文寫了、條款沒收:計劃正文有一句排除了改壞後的行為,但任何條款與預期值表都沒收它。basis 至少一項 where 是段名,quote 從那一段逐字引,而且這句不在任何條款或預期值表裡。
+-3. 條款寫了、測試沒驗到:某條條款的字面就排除了改壞後的行為,只是綁的測試沒驗到。basis 至少一項 where 是那條條款號(要是標了「有綁測試」的條款),quote 從那條條款逐字引。
++2. 正文寫了、條款沒收:計劃正文有一句排除了改壞後的行為,但任何條款與預期值表都沒收它。basis 至少一項 where 是段名,quote 從那一段逐字引,而且這句不在任何條款或預期值表裡。第 2 層的 basis 也可以引這個存活的旁證:plan 填旁證編號(這個存活「- 旁證:」那一行列的,整串照抄:家節點寫路徑、提交寫 commit: 加 40 碼,例 commit:0123…,不要拿掉 commit: 前綴)、where 填段名(〈合約行〉〈決策紀錄〉〈摘要〉〈提交說明〉)、quote 逐字出自那一段裡的單一條目(一個圍欄裡的原文)。
++3. 條款寫了、測試沒驗到:某條條款的字面就排除了改壞後的行為,只是綁的測試沒驗到(或那條只標人工驗、沒有自動測試)。basis 至少一項 where 是那條條款號(要是標了「有綁測試」或「人工驗」的條款),quote 從那條條款逐字引。
+ 4. 等價:改壞前後行為在規格範圍內相同。reason 至少 10 個字,寫為什麼相同(只是建議,要人確認)。第 4 層會被反證:之後會有人試著寫測試殺掉它,殺得掉就重判層。
+ 
+-限制:before、after、question、reason 各最多 300 字;basis 最多 5 項;每項 quote 10 到 200 字,要逐字出自它標的那條條款或那一段;plan 要是上面列的計劃。
++限制:before、after、question、reason 各最多 300 字;basis 最多 5 項;每項 quote 10 到 200 字,要逐字出自它標的那條條款或那一段;plan 要是上面列的計劃,或(只限第 2 層)這個存活的旁證編號。
+ """
+ 
+ 
++def _choice_layer_mark(v, cid):
++    """材料裡條款號後面的標記:有綁測試、人工驗(Projects/選擇點判讀誤報修補_計劃〈範圍〉1;舊視圖沒有 manual 欄當空)。"""
++    if cid in v["bound"]:
++        return "(有綁測試)"
++    return "(人工驗)" if cid in (v.get("manual") or ()) else ""
++
++
+ def _choice_layer_plan_md(p, v, side=None):
+     """材料裡一份計劃那一段:全部條款(標有綁測試的)、預期值表、分段正文;side 給了(共用材料太大,整份在旁檔)只附指路與條款號清單。"""
+     if side is not None:
+-        ids = "、".join(f"{c}{'(有綁測試)' if c in v['bound'] else ''}" for c in sorted(v["clauses"], key=lambda c: int(c[1:])))
++        ids = "、".join(f"{c}{_choice_layer_mark(v, c)}" for c in sorted(v["clauses"], key=lambda c: int(c[1:])))
+         secs = "、".join(name for name, _t in v["sections"])
+         return [f"### 計劃 {p}", f"(這份計劃的條款、預期值表與正文太大,整份在 `{side}`,判讀時要讀)", f"條款號:{ids or '(沒有)'}",
+                 f"正文段名(第 2 層的 where 填這些):{secs or '(沒有)'}", ""]
+     out = [f"### 計劃 {p}", "#### 驗收條款(條款號:定義行原文)"]
+     for cid in sorted(v["clauses"], key=lambda c: int(c[1:])):
+-        out.append(f"- {cid}{'(有綁測試)' if cid in v['bound'] else ''}:{v['clauses'][cid]}")
++        out.append(f"- {cid}{_choice_layer_mark(v, cid)}:{v['clauses'][cid]}")
+     out += ["#### 預期值表", v["expected"] or "(沒有)", "#### 計劃正文(段名與原文)"]
+     for name, txt in v["sections"]:
+         out += [f"##### {name}", txt]
+     return [*out, ""]
+ 
+ 
+-def _choice_layer_items_md(sc, ctx, segs, xs, cache):
++_CHOICE_LAYER_SRC_HOMES = 3                      # 每支檔最多附幾篇家節點(Projects/選擇點判讀誤報修補_計劃〈用詞〉旁證)
++_CHOICE_LAYER_SRC_COMMITS = 5                    # 每支檔最多附幾筆提交說明
++_CHOICE_LAYER_SRC_MAX = 16 * 1024                # 每份旁證附進材料的整塊上限(UTF-8 位元組)
++_CHOICE_LAYER_SRC_PART = 48 * 1024               # 每份材料的旁證合計上限
++_CHOICE_LAYER_SRC_LIST = 20                      # 「沒附」那一行最多列幾個
++_CHOICE_LAYER_SRC_CUT = "(這段截斷)"
++_CHOICE_LAYER_SRC_TRUST = {"〈合約行〉": ("高", "合約行有綁測試與審計"), "〈決策紀錄〉": ("高", "決策紀錄有四欄理由與翻案紀錄"),
++                           "〈摘要〉": ("中", "人寫的脈絡,可能過時"), "〈提交說明〉": ("低", "作者自述,沒有人審過內容")}
++_CHOICE_LAYER_SRC_KIND = {"home": "家節點", "commit": "提交說明"}
++_CHOICE_LAYER_SRC_SUMMARY_RE = re.compile(r"(?:WHY|RULE|KEY|FACT|FLOW):")
++
++
++def _choice_layer_home_secs(n):
++    """家節點 → [(段名, [條目…])…](〈用詞〉旁證·家節點):〈合約行〉(INVARIANT、CHECKPOINT、IRREVERSIBLE 三種 KEY 行)、〈決策紀錄〉(沒標 valid: false 而且有
++    content 的每筆,「編號 內容｜脈絡｜為什麼選」)、〈摘要〉(其餘 WHY、RULE、KEY、FACT、FLOW 條目)。整條條目(含續行)帶 [status:superseded] 的不收;
++    [不選:…] 整欄拿掉。摘要條目用 _note_summary_entries(續行接回)、決策用 parse_decisions。空的段不列。"""
++    contract, summ, decs = [], [], []
++    for _no, e in sorted(_note_summary_entries(n).items()):
++        s = e.strip()
++        if _ns_superseded(s):   # 筆記形狀檢查判作廢的同一支(r1 架構對齊席 #1)
++            continue
++        if any(rx.match(s) for rx in (INVARIANT_RE, CHECKPOINT_RE, IRREVERSIBLE_RE)):
++            contract.append(_slot_strip_keys(s, ("不選",))[0])
++        elif _CHOICE_LAYER_SRC_SUMMARY_RE.match(s):
++            summ.append(_slot_strip_keys(s, ("不選",))[0])
++    for d in parse_decisions(n.fm_lines):
++        content = str(d.get("content") or "").strip()
++        if str(d.get("valid", "true")).strip().lower() == "false" or not content:
++            continue
++        head = " ".join(x for x in (str(d.get("id") or "").strip(), content) if x)
++        decs.append("｜".join([head, *(str(d.get(k)).strip() for k in ("context", "why_chosen") if str(d.get(k) or "").strip())]))
++    return [(s, xs) for s, xs in (("〈合約行〉", contract), ("〈決策紀錄〉", decs), ("〈摘要〉", summ)) if xs]
++
++
++def _choice_layer_src_homes(tenv, rel):
++    """改到那支檔的家節點(_impact_home_map 的值直接取、是圖譜內路徑,同 impact 那邊 homes.get(_nodehome_key(…)) 的寫法;
++    不經 _home_systems 那種去掉 .md 的節點名;讀不到的跳過)照路徑排序取前 _CHOICE_LAYER_SRC_HOMES 篇。"""
++    homes, _own = _impact_home_map(tenv)
++    return [h for h in sorted(homes.get(_nodehome_key(rel), [])) if h in tenv.notes][:_CHOICE_LAYER_SRC_HOMES]
++
++
++def _choice_layer_src_commits(rr, rng, rel):
++    """範圍裡改到那支檔的提交說明(〈用詞〉旁證·提交說明):最多 _CHOICE_LAYER_SRC_COMMITS 筆、由新到舊、不含合併提交、不追改名;路徑包成字面。
++    → ([(提交編號, 說明)…], None) 或 (None, 一句原因)。範圍起點是空樹(新專案第一次推送)時改讀終點以前的全部歷史。"""
++    a, _sep, z = str(rng).partition("..")
++    rev = z if a == _EMPTY_TREE_SHA else rng
++    r = _secev_git(rr, "--literal-pathspecs", "log", "--no-merges", "-z", f"-n{_CHOICE_LAYER_SRC_COMMITS}", "--format=%H%n%B", rev, "--", rel)
++    if r is None:
++        return None, "git log 跑不起來"
++    if r.returncode != 0:
++        tail = (r.stderr or "").strip().splitlines()
++        return None, _kill_esc(tail[-1] if tail else f"git log 離開碼 {r.returncode}")[:120]
++    out = []
++    for rec in (r.stdout or "").split("\0"):
++        sha, _nl, msg = rec.lstrip("\n").partition("\n")
++        if _LENS_SHA_RE.match(sha) and msg.strip():
++            out.append((sha, msg.strip("\n")))
++    return out[:_CHOICE_LAYER_SRC_COMMITS], None
++
++
++def _choice_layer_src_of(rr, rng, tenv, rel):
++    """一支改到的檔的旁證 → ([{"id", "kind", "secs" [(段名, [條目…])…]}…](家節點在前、提交在後), 提交說明讀不到的原因或 None)。"""
++    srcs = []
++    for h in _choice_layer_src_homes(tenv, rel):
++        secs = _choice_layer_home_secs(tenv.notes[h])
++        if secs:
++            srcs.append({"id": h, "kind": "home", "secs": secs})
++    commits, why = _choice_layer_src_commits(rr, rng, rel)
++    srcs += [{"id": _CHOICE_LAYER_COMMIT_PFX + sha, "kind": "commit", "secs": [("〈提交說明〉", [msg])]} for sha, msg in commits or []]
++    return srcs, why
++
++
++def _choice_layer_src_state(src):
++    """一份旁證的配額帳(代碼審 r2:每試放一個條目就重組整塊再量,條目一多是平方級;改成邊放邊記帳):"chosen" {(段序, 條目序): 附上的原文}、"cut" 截過的鍵、
++    "un" 還沒附的鍵(照段序、條目序排)、"esum" 附上條目那幾行的位元組數、"nsec" {段序: 附了幾個}。只經 _choice_layer_src_put/_choice_layer_src_drop 改。"""
++    return {"chosen": {}, "cut": set(), "un": [(si, ei) for si, (_sec, ents) in enumerate(src["secs"]) for ei in range(len(ents))], "esum": 0, "nsec": {}}
++
++
++def _choice_layer_src_ecost(txt, cut):
++    """一個附上的條目在整塊裡佔的位元組數:圍欄、原文、圍欄各一行,截過的多一行截斷標記(同 _choice_layer_src_block 的寫法)。"""
++    f = _choice_layer_fence(txt)
++    return 2 * (len(f.encode("utf-8")) + 1) + len(txt.encode("utf-8")) + 1 + ((len(_CHOICE_LAYER_SRC_CUT.encode("utf-8")) + 1) if cut else 0)
++
++
++def _choice_layer_src_put(st, key, txt, cut=False):
++    st["chosen"][key] = txt
++    if cut:
++        st["cut"] = st["cut"] | {key}
++    st["un"].remove(key)
++    st["esum"] += _choice_layer_src_ecost(txt, cut)
++    st["nsec"][key[0]] = st["nsec"].get(key[0], 0) + 1
++
++
++def _choice_layer_src_drop(st, key):
++    import bisect
++    cut = key in st["cut"]
++    st["esum"] -= _choice_layer_src_ecost(st["chosen"].pop(key), cut)
++    st["cut"] = st["cut"] - {key}
++    bisect.insort(st["un"], key)
++    st["nsec"][key[0]] -= 1
++
++
++def _choice_layer_src_skipline(src, un):
++    """段尾「沒附」那一行(沒有沒附的條目 → None);_choice_layer_src_block 與 _choice_layer_src_meas 共用,兩邊才不會算出不同的字。"""
++    if not un:
++        return None
++    names = [f"{src['secs'][si][0]} 第 {ei + 1} 條" for si, ei in un[:_CHOICE_LAYER_SRC_LIST]]
++    more = len(un) - _CHOICE_LAYER_SRC_LIST
++    return "沒附(這份到上限):" + "、".join(names) + (f"…另 {more} 條" if more > 0 else "")
++
++
++def _choice_layer_src_title(src, owners):
++    return f"### 旁證 {src['id']}({_CHOICE_LAYER_SRC_KIND[src['kind']]};屬於存活 {owners})"
++
++
++def _choice_layer_src_sechead(sec):
++    lvl, why = _CHOICE_LAYER_SRC_TRUST[sec]
++    return f"#### {sec}(可信度 {lvl}:{why})"
++
++
++def _choice_layer_src_meas(src, st, owners):
++    """_choice_layer_src_block 整塊的位元組數(含每行的換行),照 st 的帳算、不組整塊;跟 len(("\n".join(整塊) + "\n").encode()) 相等。"""
++    n = len(_choice_layer_src_title(src, owners).encode("utf-8")) + 1 + st["esum"]
++    n += sum(len(_choice_layer_src_sechead(src["secs"][si][0]).encode("utf-8")) + 1 for si, c in st["nsec"].items() if c)
++    skip = _choice_layer_src_skipline(src, st["un"])
++    return n + (len(skip.encode("utf-8")) + 1 if skip else 0)
++
++
++def _choice_layer_src_block(src, st, owners):
++    """一份旁證附進材料的整塊行(〈範圍〉3):標題(編號、種類、屬於哪幾個存活)、每段段名與可信度、每個條目各包一個圍欄、截過的標「(這段截斷)」,
++    段尾列沒附的條目(最多 _CHOICE_LAYER_SRC_LIST 個)。st:{"chosen" {(段序, 條目序): 附上的原文}, "cut" 截過的鍵}。"""
++    lines = [_choice_layer_src_title(src, owners)]
++    for si, (sec, ents) in enumerate(src["secs"]):
++        got = [(ei, st["chosen"][(si, ei)]) for ei in range(len(ents)) if (si, ei) in st["chosen"]]
++        if not got:
++            continue
++        lines.append(_choice_layer_src_sechead(sec))
++        for ei, txt in got:
++            f = _choice_layer_fence(txt)
++            lines += [f, txt, f] + ([_CHOICE_LAYER_SRC_CUT] if (si, ei) in st["cut"] else [])
++    skip = _choice_layer_src_skipline(src, [(si, ei) for si, (_sec, ents) in enumerate(src["secs"]) for ei in range(len(ents)) if (si, ei) not in st["chosen"]])
++    return lines + ([skip] if skip else [])
++
++
++def _choice_layer_src_cut(src, st, owners, cap, key, txt):
++    """這份還沒附任何條目、而第一個要放的條目自己就超過額度:在額度內最後一個換行處截(沒有換行就在最後一個完整字元處),整塊不超過 cap → 截後原文或 None。"""
++    _choice_layer_src_put(st, key, "", cut=True)
++    room = cap - _choice_layer_src_meas(src, st, owners) - 8   # 8:圍欄可能變長的餘裕
++    _choice_layer_src_drop(st, key)
++    if room <= 0:
++        return None
++    s = txt.encode("utf-8")[:room].decode("utf-8", errors="ignore")
++    nl = s.rfind("\n")
++    return s[:nl] if nl > 0 else s
++
++
++def _choice_layer_src_fill(src, st, owners, cap):
++    """在額度 cap 內照順序放條目(〈用詞〉旁證上限):放得下就附、放不下跳過繼續看下一個;這份一個都還沒附而那個條目放不下時截斷(_choice_layer_src_cut)。改 st。"""
++    for si, (_sec, ents) in enumerate(src["secs"]):
++        for ei, txt in enumerate(ents):
++            key = (si, ei)
++            if key in st["chosen"]:
++                continue
++            first = not st["chosen"]
++            _choice_layer_src_put(st, key, txt)
++            if _choice_layer_src_meas(src, st, owners) <= cap:
++                continue
++            _choice_layer_src_drop(st, key)
++            cut = _choice_layer_src_cut(src, st, owners, cap, key, txt) if first else None
++            if cut:
++                _choice_layer_src_put(st, key, cut, cut=True)
++                if _choice_layer_src_meas(src, st, owners) > cap:
++                    _choice_layer_src_drop(st, key)
++
++
++def _choice_layer_src_pack(groups):
++    """一份材料的旁證配額(〈用詞〉旁證上限,每項保底加每項上限):groups [(屬於哪幾個存活的字樣, [旁證…])…](每支檔一組,照存活順序;同一份旁證出現在
++    兩組時只附一次、存活字樣合併)。保底:有旁證的檔數 n,每組第一份在 min(16KB, 48KB÷n) 內附;補附:剩下的額度照組的順序輪流,先把第一份補到 16KB,
++    再第二份、第三份…;放不下的跳過。→ ({編號: {"lines" 整塊行, "text" {段名: [附上的原文…]}}}, 一個條目都沒附上的編號清單)。"""
++    order, seen, label = _choice_layer_src_dedup(groups)
++    st = {i: _choice_layer_src_state(s) for i, s in seen.items()}
++    _choice_layer_src_alloc(order, st, label)
++    return _choice_layer_src_out(seen, st, label)
++
++
++def _choice_layer_src_dedup(groups):
++    """_choice_layer_src_pack 的第一段:同一份旁證出現在兩組時只留第一次那組、存活字樣合併 → (每組留下的旁證清單, {編號: 旁證}, {編號: 存活字樣})。"""
++    order, owners, seen = [], {}, {}
++    for own, srcs in groups:
++        mine = []
++        for s in srcs:
++            if s["id"] in seen:
++                owners[s["id"]].append(own)
++                continue
++            seen[s["id"]], owners[s["id"]] = s, [own]
++            mine.append(s)
++        order.append(mine)
++    label = {i: "、".join(dict.fromkeys(x for o in os_ for x in str(o).split("、") if x)) for i, os_ in owners.items()}
++    return order, seen, label
++
++
++def _choice_layer_src_alloc(order, st, label):
++    """_choice_layer_src_pack 的第二段:先保底(每組第一份 min(16KB, 48KB÷有旁證的組數)),再照組的順序輪流補附到 16KB,合計不超過 48KB;就地改 st。"""
++    def used():
++        return sum(_choice_layer_src_meas(s, st[i], label[i]) for i, s in ids.items() if st[i]["chosen"])
++    ids = {s["id"]: s for mine in order for s in mine}
++    n = sum(1 for mine in order if mine)
++    if not n:
++        return
++    floor = min(_CHOICE_LAYER_SRC_MAX, _CHOICE_LAYER_SRC_PART // n)
++    for mine in order:
++        if mine:
++            _choice_layer_src_fill(mine[0], st[mine[0]["id"]], label[mine[0]["id"]], floor)
++    for k in range(max(len(mine) for mine in order)):
++        for s in (mine[k] for mine in order if k < len(mine)):
++            cur = _choice_layer_src_meas(s, st[s["id"]], label[s["id"]]) if st[s["id"]]["chosen"] else 0
++            room = _CHOICE_LAYER_SRC_PART - used()
++            if room > 0:
++                _choice_layer_src_fill(s, st[s["id"]], label[s["id"]], min(_CHOICE_LAYER_SRC_MAX, cur + room))
++
++
++def _choice_layer_src_out(seen, st, label):
++    """_choice_layer_src_pack 的第三段:→ ({編號: {"lines" 整塊行, "text" {段名: [附上的原文…]}}}, 一個條目都沒附上的編號清單)。"""
++    packed, notfit = {}, []
++    for i, s in seen.items():
++        if not st[i]["chosen"]:
++            notfit.append(i)
++            continue
++        text = {}
++        for (si, _ei), txt in sorted(st[i]["chosen"].items()):
++            text.setdefault(s["secs"][si][0], []).append(txt)
++        packed[i] = {"lines": _choice_layer_src_block(s, st[i], label[i]), "text": text}
++    return packed, notfit
++
++_CHOICE_LAYER_SRC_INTRO = ("計劃以外的兩種文字:改到那支檔的家節點開頭欄位(合約行、決策紀錄、摘要)與這次範圍裡改到那支檔的提交說明。每份標了可信度與屬於哪幾個存活;"
++                           "第 2 層的依據可以引它(見作答格式)。")
++
++
++def _choice_layer_src_part(sc, xs, cache):
++    """一份材料的旁證(〈範圍〉3)→ (〈旁證〉節的行, {檔: [這份材料實際附上、屬於這支檔的旁證編號…]}, {編號: {段名: [附上的原文…]}})。
++    cache {檔: _choice_layer_src_of 的結果}(同一支檔只收一次)。沒有任何旁證、也沒有讀不到的提交說明時那一節不出。"""
++    files = list(dict.fromkeys(x["file"] for x in xs))
++    groups, unread = [], []
++    for f in files:
++        if f not in cache:
++            cache[f] = _choice_layer_src_of(sc["rr"], sc["rng"], sc["guard"]["tenv"], f)
++        srcs, why = cache[f]
++        groups.append(("、".join(str(k) for k, x in enumerate(xs, 1) if x["file"] == f), srcs))
++        if why:
++            unread.append(f"- {f}:提交說明讀不到({why}),這支檔的需求可能寫在提交說明裡;判不準就判第 1 層並在問題裡講")
++    packed, notfit = _choice_layer_src_pack(groups)
++    per_file = {f: [s["id"] for s in srcs if s["id"] in packed] for f, (_o, srcs) in zip(files, groups)}
++    if not packed and not unread and not notfit:
++        return [], per_file, {}
++    md = ["## 旁證", "", _CHOICE_LAYER_SRC_INTRO, "", *unread, *([""] if unread else [])]
++    for b in packed.values():
++        md += [*b["lines"], ""]
++    if notfit:
++        more = len(notfit) - _CHOICE_LAYER_SRC_LIST
++        md += ["沒附(這份材料的旁證到上限):" + "、".join(notfit[:_CHOICE_LAYER_SRC_LIST]) + (f"…另 {more} 份" if more > 0 else ""), ""]
++    return md, per_file, {i: b["text"] for i, b in packed.items()}
++
++
++def _choice_layer_items_md(sc, ctx, segs, xs, cache, src_ids=None):
+     """存活那幾段的材料行(xs 的編號從 1 起)。每個存活另附「怎麼殺掉它」與觀測那一行當事實(Projects/選擇點存活分得開的輸入_計劃 範圍 1、3)。"""
+     live, out = sc["guard"]["live"], []
+     obs = _choice_infect_obs(sc, segs, xs, cmd=False)
+     hints = (sc.get("res") or {}).get("hints")
+     for k, x in enumerate(xs, 1):
+         key = (x["file"], x["fp"])
+         facts = [f"- {ln.strip()}" for ln in [*_choice_hint_lines(x["mutant"], hints, obs[key][0]), obs[key][1]]]
++        if src_ids is not None:   # 這個存活的旁證(〈用詞〉存活的旁證)
++            facts.append("- 旁證:" + ("、".join(src_ids.get(x["file"]) or []) or "(沒有)"))
+         out += _choice_layer_item_md(k, x, segs[key], _choice_layer_code(sc["rr"], sc["at_sha"], x, cache), ctx, live, facts)
+     return out
+ 
+ 
+ _CHOICE_LAYER_INTRO = ("下面每個存活都是:把那一行換成壞法之後,守的測試仍然全綠。請拿計劃的條款原文與正文,判條款字面能不能排除改壞後的行為、不能的話正文能不能,"
+                        "照最後的作答格式回答。只看這份材料與它指到的旁檔。")
+ 
+ 
+-def _choice_layer_render(sc, ctx, segs, xs, cache, list_id, n=None, sides=None):
++def _choice_layer_render(sc, ctx, segs, xs, cache, list_id, n=None, sides=None, src=None):
+     """一份材料的全文(〈用詞〉判讀材料)。n 是第幾份;sides({計劃: 旁檔},_choice_layer_plan_sides)裡的計劃只附指路與條款號,其餘附全部條款、預期值表與正文。"""
+     live = sc["guard"]["live"]
+     plans = list(dict.fromkeys(p for x in xs for p in _choice_layer_plans(x, segs[(x["file"], x["fp"])], live)[1]))
+     head = [f"# 選擇點存活判讀材料(清單 {list_id}" + (f" 第 {n} 份" if n else "") + ")", "",
+             _CHOICE_LAYER_INTRO, "", "## 涉及的計劃", ""]
+     for p in plans:
+         v = ctx.view(p)
+         head += _choice_layer_plan_md(p, v, (sides or {}).get(p)) if v else [f"### 計劃 {p}", "(讀不到)", ""]
+-    head += ["## 存活", "", *_choice_layer_items_md(sc, ctx, segs, xs, cache)]
++    src_md, src_ids = (src or ([], None))[:2]
++    head += [*src_md, "## 存活", "", *_choice_layer_items_md(sc, ctx, segs, xs, cache, src_ids)]
+     return "\n".join(head) + "\n" + _CHOICE_LAYER_ANSWER
+ 
+ 
+ def _choice_layer_side(lid, plan):
+     """一份計劃的正文旁檔(repo 相對路徑):<工作目錄>/choice-layer/<清單編號>-plan-<計劃路徑雜湊前 12 碼>.md。"""
+     return f"{_NOTE_AUDIT_WORK_DIR}/{_CHOICE_LAYER_WORK}/{lid}-plan-{_choice_sha(str(plan), 12)}.md"
+ 
+ 
+ def _choice_layer_side_write(rr, ctx, lid, sides):
+     """共用材料旁檔(每份計劃一支、整份清單共用):那份計劃的全部條款、預期值表與分段正文(同材料裡附的那一段)。"""
+@@ -93903,32 +94224,39 @@ def _choice_layer_split_groups(sc, ctx, segs, xs, lid, size):
+     全部旁檔 {計劃: 路徑})。"""
+     live, split, sides = sc["guard"]["live"], [], {}
+     for plan, items in _choice_layer_groups(xs, segs, live):
+         g = _choice_layer_plan_sides(ctx, list(dict.fromkeys(p for x in items for p in _choice_layer_plans(x, segs[(x["file"], x["fp"])], live)[1])), lid)
+         sides.update(g)
+         split += [(its, over, g) for its, over in _choice_layer_split([(plan, items)], size)]
+     return split, sides
+ 
+ 
+ def _choice_layer_write_parts(sc, ctx, segs, wd, lid, cache, split):
+-    """每份材料寫成 <編號>-<n>.md → (份清單的 parts, items)。超過上限的那份 stderr 註明原因。"""
+-    parts, items = [], {}
++    """每份材料寫成 <編號>-<n>.md → (份清單的 parts, items, src_text)。超過上限的那份 stderr 註明原因。每份各算旁證(_choice_layer_src_part):
++    items 每個存活記 sources(這份實際附上、屬於它那支檔的旁證編號),src_text 收每份附上的旁證原文(同一份只存一次,幾份都附時取聯集)。"""
++    parts, items, src_text, src_cache = [], {}, {}, {}
+     for n, (its, over, sides) in enumerate(split, 1):
+-        text = _choice_layer_render(sc, ctx, segs, its, cache, lid, n=n, sides=sides)
++        src = _choice_layer_src_part(sc, its, src_cache)
++        for i, secs in src[2].items():
++            for sec, ents in secs.items():
++                have = src_text.setdefault(i, {}).setdefault(sec, [])
++                have += [e for e in ents if e not in have]
++        text = _choice_layer_render(sc, ctx, segs, its, cache, lid, n=n, sides=sides, src=src)
+         if over:
+             print(f"提醒:第 {n} 份超過上限:{over}", file=sys.stderr)
+         _write_lf(wd / f"{lid}-{n}.md", text)
+         parts.append({"n": n, "sha": _choice_sha(text, 32), "keys": [[x["file"], x["fp"]] for x in its]})
+         for x in its:
+             items[f"{x['file']}\t{x['fp']}"] = {"new_sha": x["mutant"]["identity"]["new_sha"], "line": x["line"], "part": n,
+-                                                "plans": _choice_layer_plans(x, segs[(x["file"], x["fp"])], sc["guard"]["live"])[1]}
+-    return parts, items
++                                                "plans": _choice_layer_plans(x, segs[(x["file"], x["fp"])], sc["guard"]["live"])[1],
++                                                "sources": list(src[1].get(x["file"]) or [])}
++    return parts, items, src_text
+ 
+ 
+ def _choice_layer_template(env, diff, branch, redo):
+     """lumos choice-layer --template(〈範圍〉8):寫一份清單到工作目錄 choice-layer/<清單編號>.json、每份材料存 <編號>-<n>.md;stdout 印第 1 份,
+     stderr 印份數與取法。沒有要判讀的存活 → 印一行、rc0。有語言的表壞而另一個語言照常時,照常出材料(或印那一行),離開碼 2。"""
+     import json as _j
+     import uuid as _uuid
+     sc = _choice_layer_scope(env, diff, branch)
+     if isinstance(sc, int):
+         return sc
+@@ -93949,22 +94277,23 @@ def _choice_layer_template(env, diff, branch, redo):
+ 
+     def size(its):
+         for x in its:
+             if id(x) not in memo:
+                 memo[id(x)] = len("\n".join(_choice_layer_items_md(sc, ctx, segs, [x], cache)).encode("utf-8"))
+         return sum(memo[id(x)] for x in its)
+     split, sides = _choice_layer_split_groups(sc, ctx, segs, xs, lid, size)
+     _choice_layer_side_write(sc["rr"], ctx, lid, sides)
+     if sides:
+         print(f"提醒:{len(sides)} 份計劃的條款、預期值表與正文太大,整份另存旁檔、各份材料共用(材料裡只附指路、條款號與段名清單)", file=sys.stderr)
+-    parts, items = _choice_layer_write_parts(sc, ctx, segs, wd, lid, cache, split)
+-    _write_lf(wd / f"{lid}.json", _j.dumps({"v": 1, "id": lid, "rng": sc["rng"], "at_sha": sc["at_sha"], "parts": parts, "items": items}, ensure_ascii=False) + "\n")
++    parts, items, src_text = _choice_layer_write_parts(sc, ctx, segs, wd, lid, cache, split)
++    _write_lf(wd / f"{lid}.json", _j.dumps({"v": 1, "id": lid, "rng": sc["rng"], "at_sha": sc["at_sha"], "parts": parts, "items": items, "src_text": src_text},
++                                           ensure_ascii=False) + "\n")
+     first, why = _choice_layer_read_part(wd, lid, 1)
+     if first is None:   # 讀回第 1 份失敗:講原因、rc2,不印字面 None(r1 正確性 #5)
+         return _situation_rule_say(f"choice-layer:清單 {lid} 第 1 份讀回失敗({why});重跑 `lumos choice-layer --template`")
+     print(first, end="")
+     print(f"choice-layer:清單 {lid},{len(xs)} 個存活分成 {len(parts)} 份;這是第 1 份。其他份:lumos choice-layer --part <n> --list {lid};"
+           f"派全新代理只看材料判讀,結果存成 JSON 後 lumos choice-layer <結果.json> --list {lid}", file=sys.stderr)
+     return rc_done
+ 
+ 
+ def _choice_layer_list(rr, lid):
+@@ -93977,24 +94306,29 @@ def _choice_layer_list(rr, lid):
+         return None, None
+     try:
+         d = _j.loads((wd / f"{lid}.json").read_text(encoding="utf-8"))
+     except (OSError, ValueError, UnicodeDecodeError):
+         return None, None
+     ok = isinstance(d, dict) and isinstance(d.get("parts"), list) and isinstance(d.get("items"), dict) and isinstance(d.get("at_sha"), str) and isinstance(d.get("rng"), str)
+     return (d, wd) if ok and _choice_layer_list_inner_ok(d) else (None, None)
+ 
+ 
+ def _choice_layer_list_inner_ok(d):
+-    """份清單內層形狀(r1 邊界 #4:不對時當成清單不在、不丟堆疊):parts 每份是帶整數 n、字串 sha、清單 keys 的物件;items 每個值是帶字串 new_sha、清單 plans 的物件。"""
++    """份清單內層形狀(r1 邊界 #4:不對時當成清單不在、不丟堆疊):parts 每份是帶整數 n、字串 sha、清單 keys 的物件;items 每個值是帶字串 new_sha、清單 plans 的物件;
++    旁證兩欄(Projects/選擇點判讀誤報修補_計劃〈用詞〉存活的旁證)有寫時:sources 是字串清單、src_text 是 {編號: {段名: [字串…]}};舊清單沒有這兩欄照收。"""
+     parts_ok = all(isinstance(p, dict) and type(p.get("n")) is int and isinstance(p.get("sha"), str) and isinstance(p.get("keys"), list) for p in d["parts"])
+-    items_ok = all(isinstance(v, dict) and isinstance(v.get("new_sha"), str) and isinstance(v.get("plans"), list) for v in d["items"].values())
+-    return parts_ok and items_ok
++    items_ok = all(isinstance(v, dict) and isinstance(v.get("new_sha"), str) and isinstance(v.get("plans"), list)
++                   and (isinstance(v.get("sources", []), list) and all(isinstance(s, str) for s in v.get("sources", []))) for v in d["items"].values())
++    st = d.get("src_text", {})
++    src_ok = isinstance(st, dict) and all(isinstance(secs, dict) and all(isinstance(es, list) and all(isinstance(e, str) for e in es) for es in secs.values())
++                                          for secs in st.values())
++    return parts_ok and items_ok and src_ok
+ 
+ 
+ def _choice_layer_read_part(wd, lid, n):
+     """第 n 份材料 → (文字, None) 或 (None, 原因):從清單取、不重算;檔讀不到或內容雜湊跟清單記的不同 → 原因。"""
+     import json as _j
+     try:
+         d = _j.loads((wd / f"{lid}.json").read_text(encoding="utf-8"))
+         part = next(p for p in d["parts"] if p.get("n") == n)
+         text = (wd / f"{lid}-{n}.md").read_text(encoding="utf-8")
+     except (OSError, ValueError, UnicodeDecodeError, StopIteration, KeyError, TypeError):
+@@ -94025,70 +94359,92 @@ def _choice_layer_str_errs(it):
+             errs.append(f"{k} 不能空")
+         elif _real_chars(v) > _CHOICE_LAYER_FIELD_MAX or len(v) > _CHOICE_LAYER_RAW_MAX:
+             errs.append(f"{k} 超過長度上限({_CHOICE_LAYER_FIELD_MAX} 字)")
+     return errs
+ 
+ 
+ def _choice_layer_quote_in(quote, text):
+     return text is not None and _kt_sit_quote_norm(quote) in _kt_sit_quote_norm(text)
+ 
+ 
+-def _choice_layer_basis_errs(basis, plans, ctx):
++def _choice_layer_basis_errs(basis, plans, ctx, srcs=None):
+     """basis 的形狀與每一項的出處(〈範圍〉9):清單、最多 _CHOICE_LAYER_BASIS_MAX 項;每項恰好 plan、where、quote 三個字串,plan 是材料涉及的計劃,
+-    where 是那份計劃的條款號或段名,quote 10 到 200 個實字、逐字出自它標的那條條款或那一段(_kt_sit_quote_norm 比)。→ (錯誤句, [(項, 是條款, 出處原文)…])。"""
++    where 是那份計劃的條款號或段名,quote 10 到 200 個實字、逐字出自它標的那條條款或那一段(_kt_sit_quote_norm 比)。→ (錯誤句, [(項, 是條款, 出處原文)…])。
++    srcs(這個存活的旁證編號, 清單檔的 src_text):plan 是這個存活的旁證時,where 要是那份旁證的段名、quote 逐字落在那一段的單一條目裡(比清單檔存的原文,
++    不讀 git);這種項的「是條款」記 None(Projects/選擇點判讀誤報修補_計劃〈範圍〉4)。"""
+     if not isinstance(basis, list) or len(basis) > _CHOICE_LAYER_BASIS_MAX:
+         return [f"basis 要是最多 {_CHOICE_LAYER_BASIS_MAX} 項的清單"], []
+     errs, ok = [], []
+     for j, b in enumerate(basis, 1):
+-        if not isinstance(b, dict) or set(b) != {"plan", "where", "quote"} or not all(isinstance(b[k], str) for k in b):
+-            errs.append(f"basis 第 {j} 項要恰好有 plan、where、quote 三個字串")
+-            continue
+-        n = _real_chars(_kt_sit_quote_norm(b["quote"]))
+-        if len(b["quote"]) > _CHOICE_LAYER_QUOTE_RAW:
+-            errs.append(f"basis 第 {j} 項引句原始長度超過上限({_CHOICE_LAYER_QUOTE_RAW} 字元)")
+-            continue
+-        if n < _CHOICE_LAYER_QUOTE[0] or n > _CHOICE_LAYER_QUOTE[1]:
+-            errs.append(f"basis 第 {j} 項引句{'少於' if n < _CHOICE_LAYER_QUOTE[0] else '多於'} {_CHOICE_LAYER_QUOTE[0] if n < _CHOICE_LAYER_QUOTE[0] else _CHOICE_LAYER_QUOTE[1]} 實字")
+-            continue
+-        v = ctx.view(b["plan"]) if b["plan"] in plans else None
+-        if v is None:
+-            errs.append(f"basis 第 {j} 項的 plan {_kill_esc(b['plan'])[:80]} 不是這份材料涉及的計劃")
+-            continue
+-        is_cl = b["where"] in v["clauses"]
+-        src = v["clauses"].get(b["where"]) if is_cl else dict(v["sections"]).get(b["where"])
+-        if src is None:
+-            errs.append(f"basis 第 {j} 項的 where {_kill_esc(b['where'])[:80]} 不是那份計劃的條款號或段名")
+-        elif not _choice_layer_quote_in(b["quote"], src):
+-            errs.append(f"basis 第 {j} 項的引句不在 {_kill_esc(b['where'])[:80]} 裡")
++        err, hit = _choice_layer_basis_item(j, b, plans, ctx, srcs)
++        if err:
++            errs.append(err)
+         else:
+-            ok.append((j - 1, b, is_cl, src))
++            ok.append(hit)
+     return errs, ok
+ 
+ 
++def _choice_layer_basis_item(j, b, plans, ctx, srcs):
++    """_choice_layer_basis_errs 的單一項(第 j 項,從 1 數)→ (錯誤句, None) 或 (None, (序號, 項, 是條款, 出處原文))。"""
++    if not isinstance(b, dict) or set(b) != {"plan", "where", "quote"} or not all(isinstance(b[k], str) for k in b):
++        return f"basis 第 {j} 項要恰好有 plan、where、quote 三個字串", None
++    n = _real_chars(_kt_sit_quote_norm(b["quote"]))
++    if len(b["quote"]) > _CHOICE_LAYER_QUOTE_RAW:
++        return f"basis 第 {j} 項引句原始長度超過上限({_CHOICE_LAYER_QUOTE_RAW} 字元)", None
++    if n < _CHOICE_LAYER_QUOTE[0] or n > _CHOICE_LAYER_QUOTE[1]:
++        return f"basis 第 {j} 項引句{'少於' if n < _CHOICE_LAYER_QUOTE[0] else '多於'} {_CHOICE_LAYER_QUOTE[0] if n < _CHOICE_LAYER_QUOTE[0] else _CHOICE_LAYER_QUOTE[1]} 實字", None
++    if b["plan"] not in plans and srcs is not None and b["plan"] in srcs[0]:
++        return _choice_layer_basis_src(j, b, srcs[1])
++    v = ctx.view(b["plan"]) if b["plan"] in plans else None
++    if v is None:
++        return f"basis 第 {j} 項的 plan {_kill_esc(b['plan'])[:80]} 不是這份材料涉及的計劃,也不是這個存活的旁證", None
++    is_cl = b["where"] in v["clauses"]
++    src = v["clauses"].get(b["where"]) if is_cl else dict(v["sections"]).get(b["where"])
++    if src is None:
++        return f"basis 第 {j} 項的 where {_kill_esc(b['where'])[:80]} 不是那份計劃的條款號或段名", None
++    if not _choice_layer_quote_in(b["quote"], src):
++        return f"basis 第 {j} 項的引句不在 {_kill_esc(b['where'])[:80]} 裡", None
++    return None, (j - 1, b, is_cl, src)
++
++
++def _choice_layer_basis_src(j, b, src_text):
++    """引旁證的那一項:where 要是那份旁證的段名、quote 逐字落在那一段的單一條目裡(比清單檔存的 src_text,不讀 git);「是條款」記 None。"""
++    secs = src_text.get(b["plan"]) if isinstance(src_text.get(b["plan"]), dict) else {}
++    ents = secs.get(b["where"])
++    if not isinstance(ents, list):
++        return f"basis 第 {j} 項的 where {_kill_esc(b['where'])[:80]} 不是那份旁證的段名", None
++    hit = next((e for e in ents if _choice_layer_quote_in(b["quote"], e)), None)   # 條目一定是字串:清單讀進來時 _choice_layer_list_inner_ok 驗過
++    if hit is None:
++        return f"basis 第 {j} 項的引句不在 {_kill_esc(b['where'])[:80]} 的單一條目裡(跨兩個條目的拼接句不收)", None
++    return None, (j - 1, b, None, hit)
++
++
+ def _choice_layer_cite(layer, ok, plans, ctx):
+-    """各層「通過驗證的那一項」在 basis 的序號(顯示用,第三段代碼審 r1 邊界 #6):第 3 層是第一項有綁測試的條款、第 2 層是第一項只在正文(不在任何條款與預期值表)的段;
++    """各層「通過驗證的那一項」在 basis 的序號(顯示用,第三段代碼審 r1 邊界 #6):第 3 層是第一項有綁測試或人工驗的條款、第 2 層是第一項只在正文(不在任何條款與預期值表)的段;
+     第 1、4 層或找不到 → None。ok 是 _choice_layer_basis_errs 驗過的 [(序號, 項, 是條款, 出處原文)…]。"""
+     for j, b, is_cl, _s in ok:
+-        if layer == 3 and is_cl and b["where"] in ctx.view(b["plan"])["bound"]:
++        if layer == 3 and is_cl and (b["where"] in ctx.view(b["plan"])["bound"] or b["where"] in ctx.view(b["plan"]).get("manual", ())):
+             return j
+         if layer == 2 and not is_cl and not any(_choice_layer_quote_in(b["quote"], (ctx.view(p) or {}).get("block")) for p in plans):
+             return j
+     return None
+ 
+ 
+ def _choice_layer_rule_errs(layer, it, ok, plans, ctx):
+-    """各層的出處要求(〈範圍〉9):第 3 層至少一項是有綁測試的條款(不是 [manual:] 或 [keeps]);第 2 層至少一項是段名、引句不在任何條款原文與預期值表裡;
+-    第 1 層問題含「當」「要」「還是」「現在」;第 4 層理由至少 10 實字。"""
++    """各層的出處要求(〈範圍〉9):第 3 層至少一項是有綁測試或人工驗的條款(不是 [keeps];Projects/選擇點判讀誤報修補_計劃〈範圍〉1);第 2 層至少一項是段名、引句不在任何條款原文與預期值表裡;
++    第 1 層問題含「當」「要」「還是」「現在」;第 4 層理由至少 10 實字。旁證項(是條款記 None)只准出現在第 2 層(Projects/選擇點判讀誤報修補_計劃〈範圍〉4)。"""
++    if layer != 2 and any(is_cl is None for _j, _b, is_cl, _s in ok):
++        return [f"第 {layer} 層的 basis 不能引旁證(旁證只撐第 2 層;第 3 層要引計劃的條款)"]
+     if layer == 3 and _choice_layer_cite(3, ok, plans, ctx) is None:
+-        return ["第 3 層要至少一項 where 是那份計劃有綁測試的條款號(不是 [manual:] 或 [keeps]),引句出自那條條款"]
++        return ["第 3 層要至少一項 where 是那份計劃有綁測試或人工驗的條款號(不是 [keeps]、不是已撤除的人工驗),引句出自那條條款"]
+     if layer == 2 and not any(not is_cl for _j, _b, is_cl, _s in ok):
+-        return ["第 2 層要至少一項 where 是計劃正文的段名,引句出自那一段"]
++        return ["第 2 層要至少一項 where 是計劃正文的段名或旁證的段名,引句出自那一段"]
+     if layer == 2 and _choice_layer_cite(2, ok, plans, ctx) is None:
+         return ["第 2 層的引句也在條款原文或預期值表裡(條款收了就是第 3 層)"]
+     if layer == 1 and not all(w in str(it.get("question", "")) for w in _CHOICE_LAYER_Q_WORDS):
+         return ["第 1 層的 question 要寫成「當…時,要 A 還是 B,現在程式是哪個」(含「當」「要」「還是」「現在」)"]
+     if layer == 4 and _real_chars(str(it.get("reason", ""))) < _CHOICE_LAYER_REASON_MIN:
+         return [f"第 4 層的 reason 要至少 {_CHOICE_LAYER_REASON_MIN} 個實字"]
+     return []
+ 
+ 
+ def _choice_layer_item_errs(it, lst, seen, ctx, cites):
+@@ -94101,21 +94457,21 @@ def _choice_layer_item_errs(it, lst, seen, ctx, cites):
+     key = f"{it.get('file')}\t{it.get('fp')}"
+     if not isinstance(it.get("file"), str) or not isinstance(it.get("fp"), str) or key not in lst["items"]:
+         return ["file+fp 不在這份清單裡"]
+     if key in seen:
+         return ["同一個鍵出現兩次"]
+     seen.add(key)
+     if type(it.get("layer")) is not int or not 1 <= it["layer"] <= 4:
+         return ["layer 要是 1 到 4 的整數"]
+     plans = lst["items"][key].get("plans") or []
+     errs = _choice_layer_str_errs(it)
+-    berrs, ok = _choice_layer_basis_errs(it.get("basis", []), plans, ctx)
++    berrs, ok = _choice_layer_basis_errs(it.get("basis", []), plans, ctx, srcs=(lst["items"][key].get("sources") or [], lst.get("src_text") or {}))
+     cites[key] = _choice_layer_cite(it["layer"], ok, plans, ctx)
+     return errs + berrs + _choice_layer_rule_errs(it["layer"], it, ok, plans, ctx)
+ 
+ 
+ def _choice_layer_load_result(path):
+     """結果檔 → 清單或 None(讀不到、不是 JSON 陣列)。"""
+     import json as _j
+     try:
+         d = _j.loads(Path(path).read_text(encoding="utf-8-sig"))   # 帶 BOM 的結果檔照讀(同情境題盲判;r1 架構對齊 #2)
+     except (OSError, ValueError, UnicodeDecodeError):
+@@ -94165,33 +94521,43 @@ def _choice_layer_scope_at(env, rr, lst):
+     try:
+         guard, why = _choice_guard(rr, lst["rng"], lst["at_sha"], langs=_choice_manual_langs(rr))
+     except (_KtSitUnverifiable, ValueError, OSError, subprocess.TimeoutExpired) as e:
+         guard, why = None, str(e) or e.__class__.__name__
+     if why or guard is None:
+         return _situation_rule_say(f"choice-layer:清單那一版的計劃算不出來({_kill_esc(str(why))[:160]})")
+     blobs, _ok = _choice_test_blobs(rr, lst["at_sha"], guard["tests"], guard["pdata"]["platforms"], deadline=time.monotonic() + _CHOICE_CLI_SCAN_TIMEOUT)
+     return {"guard": guard, "blobs": blobs}
+ 
+ 
++def _choice_layer_cite_manual(doc, ctx):
++    """第 3 層引的那一條是不是人工驗條款(判讀檔 cite_manual;Projects/選擇點判讀誤報修補_計劃〈範圍〉1)。其他層恆假。"""
++    basis, cite = doc.get("basis") or [], doc.get("cite")
++    if doc.get("layer") != 3 or type(cite) is not int or not 0 <= cite < len(basis) or not isinstance(basis[cite], dict):
++        return False
++    v = ctx.view(str(basis[cite].get("plan"))) or {}
++    return basis[cite].get("where") in (v.get("manual") or ()) and basis[cite].get("where") not in v.get("bound", ())
++
++
+ def _choice_layer_write(rr, lst, res, ctx, cites=None):
+     """驗過的判讀全部寫:判讀檔(檔名是內容雜湊、原子換名、單份上限)與 layer 事件(單筆不超過 4096 位元組,_gate_event 的上限)。
+     寫任何東西之前先把每份判讀檔組好、整份預檢大小,任一份超過 _CHOICE_LAYER_DOC_MAX 就整份拒收、什麼都不寫(第三段代碼審 r1 M3:原本寫到一半停在第 N 筆)。"""
+     import hashlib
+     import json as _j
+     import secrets
+     docs = []
+     for it in res:
+         key = f"{it['file']}\t{it['fp']}"
+         meta = lst["items"][key]
+         doc = {"v": 1, "file": it["file"], "fp": it["fp"], "new_sha": meta["new_sha"], "layer": it["layer"], "before": it["before"], "after": it["after"],
+                "basis": it.get("basis") or [], "question": it.get("question", ""), "reason": it.get("reason", ""), "plans": meta.get("plans") or [],
+                "list": lst["id"], "at_sha": lst["at_sha"], "cite": (cites or {}).get(key)}
++        doc["cite_manual"] = _choice_layer_cite_manual(doc, ctx)
+         body = _j.dumps(doc, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+         docs.append((doc, hashlib.sha256(body.encode("utf-8")).hexdigest(), len(body.encode("utf-8"))))
+     big = [f"第 {k} 筆({_kill_esc(d['file'])[:80]}):判讀檔 {n} 位元組,超過單份上限 {_CHOICE_LAYER_DOC_MAX}" for k, (d, _s, n) in enumerate(docs, 1) if n > _CHOICE_LAYER_DOC_MAX]
+     if big:
+         return _choice_layer_reject(big)
+     wrote = 0
+     for doc, sha, _n in docs:
+         name, why = _note_audit_write_verdict(rr, doc, dirname=_CHOICE_LAYER_DIR, name=sha + ".json", max_bytes=_CHOICE_LAYER_DOC_MAX, sort_keys=True)
+         if name is None:
+             print(f"choice-layer:判讀檔寫不進去({_kill_esc(str(why))[:160]}),停在第 {wrote + 1} 筆;已寫的事件照留,重跑同一個指令會補齊", file=sys.stderr)
+@@ -95389,23 +95755,24 @@ _CHOICE_PUSH_SHOW = 20                   # 每種原因最多列幾行示例(〈
+ _CHOICE_CAP_PER_FILE = 7                 # 論文 2.3:一次改動最多回報「有增行的檔數 × 7」個存活
+ _CHOICE_GOV_BUDGET = 30.0                # 讀 B 版治理帳與放行檔的時限(秒),不跟掃描的 _KT_SIT_BUDGET 共用
+ _CHOICE_PICK_BUDGET = 15.0               # 推送前挑壞法的時限(秒),從掃描結束起算(代碼審 code-改動選擇點 r2 H3;2026-11-14 實測含讀檔:1400 支小檔 2.4 秒、300 支 200 行 5.1 秒、720KB 單檔 5.9 秒)
+ _CHOICE_INSTALL = "brew install ast-grep 或 pip install ast-grep-cli"
+ _CHOICE_PUSH_SURV = ("存活·第1層", "存活·第2層", "存活·第3層", "存活·第4層", "存活·未判讀")   # 「存活」拆成的子原因(〈範圍〉11;行數加總等於原本的存活行數)
+ _CHOICE_PUSH_REASONS = ("缺紀錄", *_CHOICE_PUSH_SURV, "跑不出結果", "不唯一", "過期")
+ _CHOICE_PUSH_FIX = {
+     "缺紀錄": "跑 lumos choice-kill 記帳後提交治理帳(推送閘只讀被推送版本的帳;記得提交帳)",
+     "存活·第1層": "判讀:規格沒寫 → 問人;答案用 lumos situation-rule --point <檔>:<行> --plan <計劃> --clause \"<新條款文字>\" --test <測試名> 寫回"
+                  "(寫成經過這一行的那條條款底下的子條款;父條款唯一時由工具自動帶(Kotlin 照經過的條款、C# 照計劃範圍),多條或沒有候選來源時擋下列出候選,用 --parent S<n> 指定、要寫成頂層明講 --parent none)",
+-    "存活·第2層": "判讀:正文寫了、條款沒收 → 照計劃正文〈段〉那句補一條條款與邊界測試,不用問人:lumos situation-rule --point <檔>:<行> --plan <計劃> "
++    "存活·第2層": "判讀:正文寫了、條款沒收 → 照判讀引的那一句(計劃正文或旁證)補一條條款與邊界測試;依據裡有提交說明(可信度低)的先問人:lumos situation-rule --point <檔>:<行> --plan <計劃> "
+                  "--clause \"<新條款文字>\" --test <測試名>(父條款唯一時由工具自動帶(Kotlin 照經過的條款、C# 照計劃範圍),多條或沒有候選來源時擋下列出候選,用 --parent S<n> 指定、要寫成頂層明講 --parent none)",
+-    "存活·第3層": "判讀:條款寫了、測試沒驗到 → 在條款 <計劃#SN> 補一支驗到這個邊界的測試,綁到那一條的 [test:],補完重跑 lumos choice-kill",
++    "存活·第3層": "判讀:條款寫了、測試沒驗到 → 在條款 <計劃#SN> 補一支驗到這個邊界的測試,綁到那一條的 [test:],補完重跑 lumos choice-kill;"
++                 "條款只標人工驗的:補一支自動測試綁上去,寫不出來就人確認後 lumos lint-waive choice:<檔>:<行> --note \"不適用:人工驗條款 <計劃#SN>,<為什麼寫不出自動測試>\"",
+     "存活·第4層": "判讀建議等價:人確認後 lumos lint-waive choice:<檔>:<行> --note \"等價:<理由>\"",
+     "存活·未判讀": "跑 lumos choice-layer --template,派全新代理判讀後 lumos choice-layer <結果> --list <編號> 記下、提交治理帳與 governance/choice-layers/(新增)",
+     "跑不出結果": "看 lumos choice-points 印的原因修好後重跑 lumos choice-kill;壞法本身不適用就 lumos lint-waive choice:<檔>:<行> --note \"不適用:<理由>\"",
+     "不唯一": "前後各 2 行都相同、帶不出唯一的一段:lumos lint-waive choice:<檔>:<行> --note \"不適用:<理由>\"",
+     "過期": "殺掉它的測試已沒有任何計劃的條款綁著:重新綁回條款,或重跑 lumos choice-kill 讓現在守的測試再殺一次",
+ }
+ 
+ 
+ class _ChoiceBad(str):
+     """推送前選擇點那一道擋下的一條原因(開頭 _CHOICE_PUSH_TAG);lines 是這條原因涵蓋的行數(_spec_gate_push_bad_head 的計數是行數)。"""
+@@ -96023,38 +96390,49 @@ def _situation_rule_src_same(rr, head, x, r):
+             return False
+         then, now = _choice_tree_oids(rr, hs), _choice_tree_oids(rr, head)
+         if not then or not now:
+             return False
+         a, b = then[1].get(x["file"]), now[1].get(x["file"])
+         return bool(a) and a == b
+     except Exception:   # 候選只是幫人少找一步:算不出來就當成變了、照舊指去重量
+         return False
+ 
+ 
++_CHOICE_LAYER_LOW_TRUST = "⚠ 判讀第 2 層的依據裡有提交說明(可信度低),寫回前先跟人確認這真的是需求"
++
++
++def _choice_layer_has_commit(doc):
++    """判讀檔的 basis 裡有沒有任一項引提交說明(旁證編號 commit:…;最弱一環,不看順序)。"""
++    return any(isinstance(b, dict) and str(b.get("plan") or "").startswith(_CHOICE_LAYER_COMMIT_PFX) for b in (doc or {}).get("basis") or [])
++
++
+ def _situation_rule_point_gap(info, gap):
+     """需求缺口那一道(Projects/選擇點存活寫回成子條款_計劃〈範圍〉4;使用者 2026-12-11:寫回只給需求確實漏掉的存活)→ {"gap", "gap_via", "gap_layer"
+     [, "gap_pending"], "lines"(確認畫面多印的行)} 或 rc 2(已印)。帶了 --gap:人的裁定優先,判讀對不上只多印一行;沒帶:第 1、2 層(含待複核)放行,
+     第 3、4 層與未判讀擋下。三句擋下訊息都不寫出旗標名(訊息直接教人補旗標,AI 代跑會照著補),說明只放在 --help。"""
+     st = (info.get("seg") or (None,))[0]
+     layer = st["layer"] if st else None
+     base = {"gap_layer": layer, **({"gap_pending": bool(st["pending"])} if st else {})}
++    low = [_CHOICE_LAYER_LOW_TRUST] if layer == 2 and _choice_layer_has_commit(st.get("doc")) else []   # 最弱一環(Projects/選擇點判讀誤報修補_計劃 第八條 WHY)
+     if gap:
+         off = layer is not None and _SR_GAPS[gap] != layer
+         return {"gap": gap, "gap_via": "flag", **base,
+-                "lines": [f"⚠ 帳上的判讀是第 {layer} 層({_CHOICE_LAYER_NAMES[layer]}),這次由人裁定為需求缺口"] if off else []}
++                "lines": ([f"⚠ 帳上的判讀是第 {layer} 層({_CHOICE_LAYER_NAMES[layer]}),這次由人裁定為需求缺口"] if off else []) + low}
+     if layer in (1, 2):
+         return {"gap": "spec-missing" if layer == 1 else "body-only", "gap_via": "layer", **base,
+-                "lines": [f"⚠ 這一行的判讀待複核(依據在判讀之後變過),照原本判的第 {layer} 層放行"] if st["pending"] else []}
++                "lines": ([f"⚠ 這一行的判讀待複核(依據在判讀之後變過),照原本判的第 {layer} 層放行"] if st["pending"] else []) + low}
+     tail = "這一行要當成需求缺口寫回,得先由人裁定(lumos situation-rule --help 的〈需求缺口〉);計劃沒動"
+     if layer == 3:
++        man = ("條款只標人工驗條款(沒有自動測試):補一支自動測試綁上去,寫不出來就人確認後 lint-waive choice:<檔>:<行> --note \"不適用:人工驗條款 <計劃#SN>,<為什麼>\";"
++               if (st.get("doc") or {}).get("cite_manual") is True else "")
+         return _situation_rule_say("判讀是第 3 層(條款寫了、測試沒驗到):需求已經有,在那條條款補一支驗到這個邊界的測試、綁到它的 [test:]、"
+-                                   f"重跑 lumos choice-kill;{tail}")
++                                   f"重跑 lumos choice-kill;{man}{tail}")
+     if layer == 4:
+         return _situation_rule_say("判讀建議等價:不是需求就不寫條款;放行之前照手冊先反證(殺得掉就 lumos choice-layer --template --redo 重判,"
+                                    f"殺不掉才 lint-waive);{tail}")
+     return _situation_rule_say(f"這一行還沒有判讀({info.get('why') or '帳上沒有這一行有效的判讀'}):先跑 lumos choice-layer 判讀;"
+                                "或先由人裁定這是不是需求缺口(lumos situation-rule --help 的〈需求缺口〉);計劃沒動")
+ 
+ 
+ def _situation_rule_cands_reach(info, prel, text):
+     """Kotlin 的父條款候選:這一行最新一筆有效、經過條款、清單完整的覆蓋回指裡,屬於這份計劃的條款各自的頂層上層(去重、照條款號排序)
+     → (狀態, 候選 [條款編號…], 附帶):"ok"(附帶 = 帳上經過的原文清單)、"none"(沒有可用的覆蓋回指,附帶 = 原因)、
+@@ -96264,21 +96642,21 @@ def _situation_rule_point_check(env, point, plan, clause, test, consent, branch,
+     import types
+     got = _situation_rule_point_target(env, point, branch, diff)
+     if isinstance(got, int):
+         return got
+     rr, head, x = got
+     ident, mut = x["mutant"]["identity"], x["mutant"]
+     got = _situation_rule_plan(env, plan)
+     if got is None:
+         return 2
+     pn, prel, ppath, text = got
+-    why = _situation_rule_args_problem(clause, test, ident["file"], ident["old"], ident["new"], consent, parent=parent, gap=gap)
++    why = _situation_rule_args_problem(clause, test, ident["file"], ident["old"], ident["new"], consent, parent=parent, gap=gap, repo_root=rr)
+     if why:
+         return _situation_rule_say(why)
+     done = _situation_rule_point_done(rr, head, pn, prel, text, ident)
+     if done is not None:
+         return done
+     plat = None if _situation_rule_dirty(rr) else _situation_rule_test_platform(env, rr, ident["file"], test, f"{x['file']}:{x['line']}")
+     if plat is None:
+         return 2
+     existing = _situation_rule_same_clause(text, clause, test)
+     cid0 = existing
+@@ -96362,20 +96740,21 @@ def _situation_rule_point_next(ctx, cid, origin, reused):
+ 
+ 
+ def _situation_rule_point(env, point, plan, clause, test, consent, branch, diff, parent=None, gap=None):
+     """situation-rule --point 的主流程(順序同情境段路徑):誰裁的 → 殺傷力之前的檢查 → 殺傷力(只認沒有弱證據的 killed)→ 終端確認
+     → 寫回計劃(條款已存在就不寫)→ 記人裁事件(帶 point)→ 另記一筆 choice-kill killed(via situation-rule)→ 印下一步。"""
+     consent = consent if isinstance(consent, str) and consent.strip() else ""
+     if not consent and not _confirm_tty_probe():
+         return _situation_rule_say("沒有互動終端,也沒帶 --consent \"<使用者原話>\"——人裁要人點頭:在對話裡把要寫回的條款講給使用者、"
+                                    "使用者同意後帶他的原話代跑(對話核可);計劃、治理帳與殺傷力帳本都沒動")
+     clause = (clause or "").strip()
++    test = test.strip() if isinstance(test, str) else test   # 測試名入口去空白一次,之後全程用它(Projects/選擇點判讀誤報修補_計劃〈範圍〉6)
+     ctx = _situation_rule_point_check(env, point, plan, clause, test, consent, branch, diff, parent=parent, gap=gap)
+     if isinstance(ctx, int):
+         return ctx
+     ident = ctx.ident
+     r0, rc = _situation_rule_kill(env, ctx.prel, ctx.cid0, test, ctx.kfile, ident["old"], ident["new"], ctx.floor, also=ctx.also,
+                                   imports=ctx.imports, platform=ctx.plat)
+     if r0 is None:
+         return rc
+     _situation_rule_point_show(ctx, clause, test)
+     origin = _waive_origin_tty("確定把這條寫回計劃、記給這個選擇點嗎?[y/N] ", refused="沒寫回", timeout=300)
+@@ -96448,20 +96827,21 @@ def cmd_situation_rule(env, seg, row, plan, clause, test, file, old, new, consen
+     if point is not None:
+         return _situation_rule_point(env, point, plan, clause, test, consent, branch, diff, parent=parent, gap=gap)
+     miss = [f for f, v in (("--seg", seg), ("--row", row), ("--file", file), ("--old", old), ("--new", new)) if v is None]
+     if miss:
+         return _situation_rule_say(f"少了 {'、'.join(miss)}(情境段路徑要 --seg、--row、--file、--old、--new;選擇點路徑改用 --point <檔>:<行>)")
+     consent = consent if isinstance(consent, str) and consent.strip() else ""
+     if not consent and not _confirm_tty_probe():
+         return _situation_rule_say("沒有互動終端,也沒帶 --consent \"<使用者原話>\"——人裁要人點頭:在對話裡把要寫回的條款講給使用者、"
+                                    "使用者同意後帶他的原話代跑(對話核可);計劃、治理帳與殺傷力帳本都沒動")
+     clause = (clause or "").strip()
++    test = test.strip() if isinstance(test, str) else test   # 測試名入口去空白一次,之後全程用它(Projects/選擇點判讀誤報修補_計劃〈範圍〉6)
+     imports = list(imports or [])
+     ctx = _situation_rule_check(env, seg, row, plan, {"clause": clause, "test": test, "file": file, "old": old, "new": new,
+                                                       "consent": consent, "branch": branch, "imports": imports, "diff_range": diff})
+     if isinstance(ctx, int):
+         return ctx
+     r0, rc = _situation_rule_kill(env, ctx.prel, ctx.cid0, test, ctx.kfile, old, new, ctx.floor, also=ctx.also, imports=imports)
+     if r0 is None:
+         return rc
+     _situation_rule_show(seg, row, ctx, clause, test, imports)
+     origin = _waive_origin_tty("確定把這條寫回計劃嗎?[y/N] ", refused="沒寫回", timeout=300)
+@@ -98946,21 +99326,21 @@ HELP_WHEN = {
+     "audit": "某條合約被不知道脈絡的人審過了,留 [audit:] 戳記。",
+     "residual-ask": "合約審計第 3 問的反例要記殘留前,第二個獨立代理判它測不測得到——當場記下;同一個反例只准問一次是方便,把關在推送時的高風險代碼審。",
+     "residual": "反例確認測不到、殘留決策記好之後,在合約行尾加 [residual:<節點>#dN](--remove 拿掉、--reindex 重建索引);碰到它守的程式時 pitfalls 升 high。",
+     "trace": "某條合約 → 守衛測試 → 驗證紀錄的證據鏈,反向可查爆炸半徑。",
+     "kill-add": "宣告一個「故意弄壞」的配方,給 kill 驗測試守不守得住;加 --try 寫完當場只跑這一條。",
+     "kill-rm": "配方失配了(doctor P2 或 kill-add 提醒說原文找不到/不只一處)要改寫時,先用它移掉舊的那條,再照印出的範本 kill-add;不帶 --id 跑一次列出這篇每條的短身分。",
+     "kill": "在隔離副本套壞法,綁的測試必須翻紅;沒翻紅=那條測試是裝飾。--id <短身分> 只跑那一條。",
+     "spec-gate": "設計寫完先過這道:條款句式合不合一條文法、每條綁了 [test:]/[manual:] 沒、回退節夠不夠;綁的測試真跑一次:風險低時紅綠是放行條件(不符就擋)、風險高只印不擋,相依功能的合約測試紅一律擋;風險高、有新行為條款的計劃要寫「## 預期值表」(格式不合就擋)。",
+     "spec-trace": "計劃的驗收條款每條綁了測試沒(綁了/靠人/未標/懸空);舊制「驗證紀錄認領」欄照印當對照。",
+     "signoff": "業務方點頭了,留簽核痕跡(規則還符不符合業務,測試買不到,要人確認);--expected 簽計劃的預期值表(風險高計劃推送前要簽,風險低等不需要必簽的也可以自願簽;綁整張表的指紋)。",
+-    "choice-layer": "選擇點存活判讀(Projects/選擇點存活回指條款_計劃):--template 對帳上存活、還沒有有效判讀的行出判讀材料(條款、預期值表、分段正文、壞法前後、覆蓋分類,不含已記的層與處置),派全新代理只看材料判四層(規格沒寫/正文寫了條款沒收/條款寫了測試沒驗到/建議等價);<結果.json> --list <編號> 整份驗過(引句要逐字出自它標的條款或段)才存判讀檔到 governance/choice-layers/ 並記治理帳;--withdraw <檔>:<行> --reason 撤回。依據變了的判讀標待複核照樣顯示。不改擋不擋。",
++    "choice-layer": "選擇點存活判讀(Projects/選擇點存活回指條款_計劃):--template 對帳上存活、還沒有有效判讀的行出判讀材料(條款(標有綁測試或人工驗)、預期值表、分段正文、壞法前後、覆蓋分類,另附旁證:改到那支檔的家節點開頭欄位與範圍裡的提交說明,各標可信度;不含已記的層與處置),派全新代理只看材料判四層(規格沒寫/正文寫了條款沒收/條款寫了測試沒驗到/建議等價);<結果.json> --list <編號> 整份驗過(引句要逐字出自它標的條款或段;旁證要落在單一條目、只撐第 2 層;Projects/選擇點判讀誤報修補_計劃)才存判讀檔到 governance/choice-layers/ 並記治理帳;--withdraw <檔>:<行> --reason 撤回。依據變了的判讀標待複核照樣顯示。不改擋不擋。",
+     "choice-kill": "選擇點有沒有需求守著:還沒處置的改到的行,把挑到的壞法批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),判殺掉、存活或跑不出結果並逐筆記治理帳;存活要人處置(需求缺口 → situation-rule --point … [--parent S<n>] 寫成那條條款底下的子條款、測試太弱 → 補測試、不是需求 → lint-waive choice:)。平台設定 coverage: true 時先逐測試掛 JaCoCo 量基準,每個壞法只跑經過那一行的條款測試、沒有測試經過的行直接記存活並記覆蓋分類(--no-cov 關;--reach-only 只補存活行的覆蓋分類;--cov-audit N 每次抽 N 行沒有條款經過的行照跑全部守的測試,預設 2)。Android 平台(設定 compile_check,預設開)跑測試前先合批編譯這批壞法,編不過的換同一行下一個候選、候選用完的行印沒有可用壞法(不跑、不擋;--no-compile-check 關);C# 平台不支援合批編譯,編不過的壞法記成壞法編不過、要人處置。判完全部壞法之後預設對存活的運算子類壞法做感染觀測(另開一棵隔離樹看守的測試有沒有求值到那個運算式、原版與壞版有沒有算出不同的值,每個存活記一筆 infect 事件;--no-infect 關)。",
+     "choice-points": "看這次改動的選擇點:改到的每一行用語法樹(ast-grep)找出換一種寫法照樣編得過、行為卻不同的地方,每行最多挑一個壞法(照 Google 差異式變異測試論文 4.1),列出挑到什麼與帳上狀態;唯讀。",
+     "situation-rule": "情境題答適用卻引不到規格、人在對話裡裁定之後:當場證明「把這段換成同一列另一種寫法,綁的測試會紅」,再把條款寫回計劃〈驗收條款〉、記治理帳;沒有終端要帶 --consent 使用者原話。選擇點存活(--point)只有需求缺口才寫回,寫成經過那一行的條款底下的子條款(--parent S<n> 指定、none 寫成最後一條;不帶時有唯一候選就自動帶,解不出唯一或沒有候選來源就擋下並列出候選)。",
+     "sync-verified-by": "驗證紀錄建了但功能筆記沒反向登記,幫你補 verified_by(紀錄寫了 system_refs 就只看它列的)。預設 dry-run,--apply 才寫。",
+     "search": "進場第一步:這件事圖譜有沒有記、在哪篇。0 命中先換同義詞;--code 連程式碼一起搜。",
+     "decisions": "當初為什麼這樣決定、翻案了嗎。--superseded 全庫掃被推翻的。",
+     "rejections": "設計前先看以前否決過什麼:收齊圖譜裡的不選欄位、被翻案與寫著不做的決策、作廢的整篇,按概念比對你的提案。",
+     "stale": "我改了某個流程/環境,哪些驗證該重驗(--candidate --match <關鍵字>);或列已過期的驗證。",
+     "query": "按欄位條件篩筆記:金流且未收案、連到 X 且還開著。至少給一個條件。",
+     "recent": "最近 N 天動了哪些筆記。開工掌握現況用。",
+@@ -99741,38 +100121,38 @@ def main():
+     p = sub.add_parser("choice-points", help="改動選擇點:改到的每一行用 ast-grep 語法樹找選擇點、每行最多挑一個壞法,列出挑到什麼與帳上狀態(唯讀)")
+     p.add_argument("--diff", dest="cp_diff", help="範圍 A..B(不給:跟推送前那一道同一套,從主線分岔點到目前分支頂端)")
+     p.add_argument("--branch", dest="cp_branch", help="用哪個分支的頂端算範圍(不給:目前分支)")
+     p.add_argument("--repo", dest="cp_repo", help="repo 根(預設由 vault 反推)")
+ 
+     p = sub.add_parser("situation-rule", help="情境題人裁寫回規格:殺傷力驗證過了才把條款寫回計劃〈驗收條款〉並記治理帳")
+     p.add_argument("--seg", dest="sr_seg", help="段身分(推送前擋下訊息印的那個)")
+     p.add_argument("--row", dest="sr_row", help="型錄決策表的列,D-<n>")
+     p.add_argument("--plan", dest="sr_plan", required=True, help="寫回哪份計劃:Projects/<計劃名>")
+     p.add_argument("--clause", dest="sr_clause", required=True, help="條款文字(一條文法:觸發子句? 主體 應 回應;不帶 [S]、[test:]、[keeps])")
+-    p.add_argument("--test", dest="sr_test", required=True, help="綁的測試名(要已經寫好、提交)")
++    p.add_argument("--test", dest="sr_test", required=True, help="綁的測試名(要已經寫好、提交;名稱規則同 guard bind,收空白與反引號名,頭尾空白會去掉,拆掉平台前綴與頭尾反引號後不能是空的)")
+     p.add_argument("--file", dest="sr_file", help="這一段所在的檔")
+     p.add_argument("--old", dest="sr_old", help="壞法的原文:整支檔恰好一次、落在這一段裡、含那一列的觸發字")
+     p.add_argument("--new", dest="sr_new", help="壞法:換成同一列的另一種寫法(含不同的觸發字)")
+     p.add_argument("--consent", dest="sr_consent", help="沒有互動終端時必帶:使用者在對話裡同意的原話(對話核可)")
+     p.add_argument("--branch", dest="sr_branch", help="用哪個分支名算範圍(同 code-loop 的 --branch)")
+     p.add_argument("--import", dest="sr_imports", action="append", default=None,
+                    help="壞法要補的 import 整行(可重複給,例:--import \"import kotlinx.coroutines.flow.flatMapConcat\");"
+                         "加在殺傷力壞法那支檔的檔頭最後一行 import 之後,舊的不刪")
+     p.add_argument("--diff", dest="sr_diff", help="算不出主線分岔點時用的範圍 <起點>..HEAD(找得到分岔點時照分岔點算,同 code-loop check)")
+     p.add_argument("--point", dest="sr_point", help="改動選擇點的定位 <檔>:<行>(choice-kill 判存活的那一行;跟 --seg/--row/--file/--old/--new/--import 互斥,壞法與 import 由那一行算)")
+     p.add_argument("--parent", dest="sr_parent", help="只跟 --point 用:新條款掛在哪一條底下當子條款,S<n>;none = 寫成〈驗收條款〉最後一條頂層條款。"
+                    "不帶時不再一律寫成最後一條:有唯一候選(Kotlin 照經過這一行的條款、C# 照計劃範圍)就寫成它的子條款;解不出唯一、沒有候選來源、"
+                    "或覆蓋回指是守的測試變動之前量的,都擋下並列出候選(照跟條款文字的相似度排,前 5 條印全文、其餘只列編號)")
+     p.add_argument("--gap", dest="sr_gap", help="只跟 --point 用:人裁定這個存活是哪一種需求缺口,spec-missing(規格沒寫)或 body-only(計劃正文寫了、條款沒收);"
+                    "人裁定之後才帶。"
+-                   "〈需求缺口〉選擇點存活(--point)只有「需求確實漏掉」才寫回成條款:帳上判讀是第 1 層(規格沒寫)或第 2 層(計劃正文寫了、條款沒收)時直接寫;"
+-                   "判讀是第 3 層(條款寫了、測試沒驗到)就在那條條款補測試,第 4 層(建議等價)或不是需求就放行,都不寫條款;還沒判讀先跑 lumos choice-layer。"
++                   "〈需求缺口〉選擇點存活(--point)只有「需求確實漏掉」才寫回成條款:帳上判讀是第 1 層(規格沒寫)或第 2 層(計劃正文或旁證寫了、條款沒收;依據有提交說明時確認畫面多印一行可信度低,先跟人確認)時直接寫;"
++                   "判讀是第 3 層(條款寫了、測試沒驗到)就在那條條款補測試(條款只標人工驗的補自動測試,寫不出來人確認後放行),第 4 層(建議等價)或不是需求就放行,都不寫條款;還沒判讀先跑 lumos choice-layer。"
+                    "判讀跟人的裁定不同、或還沒判讀而人已經裁定這是需求缺口時,才帶 --gap spec-missing 或 --gap body-only——它代表人的裁定,不是補上就能過的開關;"
+                    "AI 代跑帶它寫回的筆數會在 lumos gov --stats 單獨統計。"
+                    "行為改變(2026-12):--point 不帶 --parent 時不再一律寫成最後一條:有唯一候選就寫成它的子條款,解不出唯一就擋下請人用 --parent S<n> 指定,"
+                    "要照舊寫成最後一條頂層條款帶 --parent none。沒有候選來源(Kotlin 帳上沒有這一行的覆蓋回指或沒有條款經過、C# 對不到範圍項)也擋下,"
+                    "列出這份計劃的頂層條款請人指定,不再安靜寫成最後一條(2026-12 第二次改)。")
+ 
+     p = sub.add_parser("choice-kill", help="改動選擇點:還沒處置的行把挑到的壞法批次跑碰到的進行中計劃綁的測試,判殺掉、存活或跑不出結果,逐筆記治理帳")
+     p.add_argument("--diff", dest="ck_diff", help="範圍 A..B(B 要是 HEAD;不給:跟推送前那一道同一套)")
+     p.add_argument("--branch", dest="ck_branch", help="用哪個分支的頂端算範圍(不給:目前分支)")
+     p.add_argument("--only", dest="ck_only", action="append", default=None, metavar="檔:行",
