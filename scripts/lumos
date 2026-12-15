@@ -4933,12 +4933,12 @@ _DOCTOR_PASTE_CMD_MAX = 100000   # doctor 印給人照貼的指令:只清控制�
 _DOCTOR_LINE_MAX = 300       # doctor 提醒行印出前清控制字元,最多這麼長(路徑與行號在最前面,截的是尾端)
 
 
-def _note_summary_entries(n):
-    """一篇筆記摘要裡的每條前綴條目 → {行號: 接回續行後的整條}。S16 到 S19 共用這一支(代碼審 code-筆記格子第3步 r2
+def _note_summary_entries(n, cont=None):
+    """一篇筆記摘要裡的每條前綴條目 → {行號: 接回續行後的整條}。cont 給了就另記 {續行行號: 它所屬那條的行號}。S16 到 S19 共用這一支(代碼審 code-筆記格子第3步 r2
     架構對齊、邊界、通才、正確性席:S16 原本自己重組、S17 到 S19 讀全文,兩條路;而且單行寫法的 summary 兩邊都漏)。
     區塊寫法(summary: |- 加縮排行)用 _ns_summary_logical 從開頭行重組;summary 寫在同一行(含引號)時,
     整個值就是一條,行號是 summary 那一行。"""
-    out = _ns_summary_logical("---\n" + "\n".join(n.fm_lines) + "\n---\n")
+    out = _ns_summary_logical("---\n" + "\n".join(n.fm_lines) + "\n---\n", cont)
     sm = n.fields.get("summary")
     if not out and isinstance(sm, str) and "\n" not in sm.strip():
         no = next((i for i, ln in enumerate(n.fm_lines, 2) if re.match(r"summary\s*:\s*\S", ln)), None)
@@ -35037,10 +35037,29 @@ def _stale_status_claims(env, rel):
     return hits
 
 
-def cmd_context(env, rel, brief=False, recommend=False, top=8, min_score=0.20, as_json=False):
+def _context_view(n, include_superseded):
+    """查脈絡要印的那一份筆記 → (筆記, 藏了幾條):拿掉作廢的摘要條目(整條含續行),各段都讀它(Projects/查脈絡不列作廢行_計劃)。
+    欄位裡的摘要字串沒有縮排、判不出續行,所以從開頭欄位的原始行拿掉,再交給 _note_from_text 重讀。
+    判續行前先拿掉空行:parse_frontmatter 本來就丟空行,讀的人看到的是同一條;空行留著會斷開續行,作廢條目的後半句就漏印。
+    沒有作廢條目(或要全看)就原樣回 env 裡那一篇。"""
+    if include_superseded:
+        return n, 0
+
+    def reread(fm_lines):
+        return _note_from_text(n.rel, "---\n" + "\n".join(fm_lines) + "\n---\n", n.mtime)
+
+    dense, cont = reread([ln for ln in n.fm_lines if ln.strip()]), {}
+    dead = {no for no, entry in _note_summary_entries(dense, cont).items() if _ns_superseded(entry.partition(":")[2])}
+    if not dead:
+        return n, 0
+    return reread([ln for no, ln in enumerate(dense.fm_lines, 2) if no not in dead and cont.get(no) not in dead]), len(dead)
+
+
+def cmd_context(env, rel, brief=False, recommend=False, top=8, min_score=0.20, as_json=False, include_superseded=False):
     """節點 + 鄰居 summary 壓縮索引 — MemPalace closet 具象化
-    brief=True: 只給 meta + summary 首兩行 + 鄰居名單(壓 token 用)"""
-    n = env.notes[rel]
+    brief=True: 只給 meta + summary 首兩行 + 鄰居名單(壓 token 用)
+    預設不列標了作廢的摘要條目(本篇的摘要與合約、鄰居的提示),include_superseded=True 才列。"""
+    n, hidden = _context_view(env.notes[rel], include_superseded)
     _usage_log(env, rel, "context")
     out_e, in_e = env.edges
     meta = " | ".join(f"{k}:{n.fields[k]}" for k in ("type", "status", "created", "updated")
@@ -35098,6 +35117,8 @@ def cmd_context(env, rel, brief=False, recommend=False, top=8, min_score=0.20, a
         print("summary:")
         for l in lines:
             print(f"  {first_line(l, 100) if brief else l}")
+    if hidden:
+        print(f"(已隱藏 {hidden} 條作廢的摘要條目;要看的話加 --include-superseded)", file=sys.stderr)
     for key in ("verified_by", "plan_refs", "core_refs"):
         vals = as_list(n.fields.get(key))
         if vals:
@@ -35109,8 +35130,7 @@ def cmd_context(env, rel, brief=False, recommend=False, top=8, min_score=0.20, a
             if brief:
                 print(f"  • {d} [{status_of(env, d)}]")
                 continue
-            nb = env.notes[d]
-            s = nb.fields.get("summary")
+            s = _context_view(env.notes[d], include_superseded)[0].fields.get("summary")
             hint = first_line(s if isinstance(s, str) else "")
             print(f"  • {d} [{status_of(env, d)}]" + (f" — {hint}" if hint else ""))
     if recommend:
@@ -101693,6 +101713,7 @@ def main():
     p = sub.add_parser("context", help="節點+鄰居壓縮索引")
     p.add_argument("note")
     p.add_argument("--brief", action="store_true", help="壓縮版(meta+summary 首兩行+鄰居名單)")
+    p.add_argument("--include-superseded", action="store_true", help="連標了作廢的摘要條目也列(預設不列,只講藏了幾條)")
     p.add_argument("--recommend", action="store_true", help="尾列相關節點推薦(圖分×詞彙融合;dormant v1)")
     p.add_argument("--top", type=int, default=8, dest="ctx_top", help="--recommend 輸出上限")
     p.add_argument("--min-score", type=float, default=0.20, dest="ctx_min", help="--recommend 分數底線")
@@ -103366,7 +103387,8 @@ def main():
             import io as _io, contextlib as _ctx
             _buf = _io.StringIO()
             with _ctx.redirect_stdout(_buf):
-                _rc = cmd_context(env, rel, brief=args.brief, recommend=args.recommend, top=args.ctx_top, min_score=args.ctx_min, as_json=args.ctx_json)
+                _rc = cmd_context(env, rel, brief=args.brief, recommend=args.recommend, top=args.ctx_top, min_score=args.ctx_min, as_json=args.ctx_json,
+                                  include_superseded=args.include_superseded)
             _txt = _buf.getvalue()
             sys.stdout.write(_txt)
             if not args.brief and not args.ctx_json and len(_txt.encode("utf-8")) > 20_000:

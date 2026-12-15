@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-11-02
+updated: 2026-12-15
 self_audit: claude-fable/2026-08-24
 about_code_stamp: claude/2026-08-30/d8883b1b5f71
 tags:
@@ -69,7 +69,7 @@ summary: |-
   KEY:★預檢迴圈與主迴圈共用 `_search_visible_lines` 單一實作★(2026-08-03 code-loop r2)——原本預檢自己一份「整段 regex 剝 fence」,遇未閉合圍欄與主迴圈分岔,導致逐詞覆蓋虛報非零;同源修法也收編了 `load_vault`／`cmd_guard_trace`(見 [[Issues/2026-08-03_剝除與邊界解析的既有缺陷群]],`FENCE_RE` 當時仍在 refcheck 家族三處,同日已收編並刪掉)
   KEY:★INVARIANT★ search 預設排除 status=superseded 節點但不排除 stale(真遺忘,GateMem 2026-07-24;stale 是待重驗警訊,藏了=製造新洞,doctor Check S 綁 stale+superseded 正是反例),--include-superseded 逃生;濾網插「命中確認後、三路分岔前」故 ranked/legacy/regex 三路一致、hidden 數=命中被藏筆數非全庫;隱藏數走 stderr(全模式含 --files-only,不污染 stdout)、--json 加 hidden_superseded 欄位 [test:t_search_forget_superseded] [audit:sonnet/2026-07-24]
   KEY:[缺口已補 2026-07-25]原「Check T 無 Python profile」缺口已補(TEST_PROFILES 加 python:行首錨+檔名錨+comment_strip=none),本合約隨之升回正式;★根因更正★:當初被判偽證據的真兇不是 dirs(Check T 掃描走全 repo 不吃 dirs),是 discover 對所有語言剝 C 式註解、test_lumos.py 中文註解的 status/* 與遠處 glob 字面 **/ 配對吃掉半個檔(260→94);詳 [[Projects/CheckT-Python-profile_計劃]]
-  KEY:真遺忘只做 search 這一刀(2026-07-24 使用者裁定);context 基本鄰居/推薦、impact、doctor 對作廢驗證的不一致=已知殘留(impact 永不做預設藏——direct 命中是事故記憶);設計與三審見 [[Projects/真遺忘召回過濾_計劃]]
+  KEY:節點層的真遺忘只做 search 這一刀(2026-07-24 使用者裁定);context 2026-12-15 起藏的是標了作廢的摘要條目,不藏作廢的節點;context 基本鄰居/推薦、impact、doctor 對作廢驗證的不一致=已知殘留(impact 永不做預設藏——direct 命中是事故記憶);設計與三審見 [[Projects/真遺忘召回過濾_計劃]]
   KEY:讀指令屬「專案層」——以 cwd find_vault 鎖定本專案 vault(不受同名 vault 影響);對比 install/bootstrap 的「機器層」(全域 lumos + user-scope skills)(例外:security list 也從 cwd 往上找,但不用 find_vault,同層找到多個圖譜會報錯而非取第一個)
   DEP:scripts/lumos load_vault/Env/find_vault｜extract_contracts(contracts/context 共用)｜parse_decisions(decisions;stale 不經它——2026-08-24 審計訂正)｜status_of(links/map/stale 標狀態)
   KEY:stale --candidate 無 --match 直接 rc2 拒絕(反直覺限制:即使給了 --candidate 沒帶 --match 也拒,避免列全 vault 變噪音);--candidate --match <詞> 才有效
@@ -77,6 +77,7 @@ summary: |-
   WHY:[2026-09-29 Projects/存量漂移改法_計劃]doctor E5 的到期清單裡,來源是已結案 Issue 的那一行標「這篇 Issue 已結案」,照樣列、照樣計數;只標 Issue——已收尾的計劃常刻意留著撤除用的回頭條件,標了反而讓人以為可以刪
   WHY:[2026-10-15 [[Projects/筆記指令健檢與規格閘小修_計劃]]]lint 唸寫下就已成立的回頭條件與 RULE 撤除條件(_lint_born_true):只判 when-file、只有路徑的 when-gone、when-status 三種,一行整組成立才唸(跟推送閘 _drift_probe_line 同一支),新寫=上游追蹤分支(沒有就 HEAD)那一版沒有同一組條件;沒有條件的筆記不叫 git,工作目錄路徑樹整次執行只列一次 [出處:web 示範修補代理寫 when-file 指已存在的檔、推送才被擋] [因:回頭條件消失式與生來成立那份往回查歷史三輪收不了,這次只看寫下當下;doctor 逐篇呼叫 lint,每篇都叫 git 會多四五十秒] [不選:判 when-symbol 與 when-test(要讀程式內容,交給推送)] [test:t_lint_born_true_warns]
   WHY:[2026-10-15 [[Projects/筆記指令健檢與規格閘小修_計劃]]]lint 先唸計劃實務隱患節裡寫錯格式的已排除行(_lint_excluded_lines),判法用規格閘同一支 _excluded_line,引用塊與散文不唸 [出處:web 示範把已排除寫成類名加括號、到規格閘才知道缺行] [因:寫的當下就該知道規格閘認不得] [test:t_lint_excluded_line_format]
+  WHY:查脈絡各段共用一份先拿掉作廢條目的摘要 [出處:[[Projects/查脈絡不列作廢行_計劃]]] [因:合約抽取只看條目的第一個實體行、欄位裡的摘要又沒有縮排,各段各自濾會漏掉寫在續行的作廢標記] [不選:改 extract_contracts(二十幾處呼叫靠它)] [test:t_context_hides_superseded_contract]
 related:
   - "[[Systems/lumos-cli-write]]"
   - "[[Systems/lumos-cli-lifecycle]]"
@@ -136,6 +137,7 @@ verified_by:
   - "[[Verification/2026-10-05_事件帳Python段實作]]"
   - "[[Verification/2026-10-07_README更新清點]]"
   - "[[Verification/2026-10-19_資安護欄唯讀盤點實作]]"
+  - "[[Verification/2026-12-15_查脈絡不列作廢行]]"
 about_code:
   - scripts/lumos
 ---
@@ -182,7 +184,7 @@ about_code:
 ## 14 個原語(對應 cmd_* / scripts/lumos)
 - **進場三步(入口固定順序)**
   - `search <詞> [--path Systems] [--regex] [--files-only] [--code] [--include-superseded]`(`cmd_search`):全文搜尋 frontmatter+body,大小寫不敏感 substring。**預設排除 fenced + inline code 區塊**(對齊 doctor 連結抽取慣例),`--code` 才含;`context` 標記命中區域(★INVARIANT★/KEY/fm:欄位/body)。**預設排除 `status=superseded` 節點(真遺忘;不排 stale)**,`--include-superseded` 逃生、隱藏數走 stderr(核心行為與回歸守衛見上方 summary KEY)。**多詞查詢預設走回退**(2026-08-03；`--no-any` 關)，並印逐詞覆蓋到 stderr。職責=自由文字,結構化查詢走 query/contracts/decisions/stale。
-  - `context <節點> [--brief]`(`cmd_context`):節點 + 鄰居 summary 壓縮索引(MemPalace closet)。**頭部直接攤出 ⚠ 合約**(extract_contracts);`--brief` 只給 meta + summary 首兩行 + 鄰居名單(壓 token)。
+  - `context <節點> [--brief] [--include-superseded]`(`cmd_context`):節點 + 鄰居 summary 壓縮索引(MemPalace closet)。**頭部直接攤出 ⚠ 合約**(extract_contracts);`--brief` 只給 meta + summary 首兩行 + 鄰居名單(壓 token)。標了作廢的摘要條目(整條含續行)預設不列:合約段、預告段、摘要、鄰居提示讀同一份拿掉作廢條目的筆記(`_context_view`;續行前隔空行也算同一條),藏了幾條走 stderr。
   - `show <節點> [--body-only]`(`cmd_show`,2026-07-21):**節點檔完整內容**(frontmatter+body)——context 是壓縮導航(不含 body),show 是完整真相讀取;解「規範禁 Read 圖譜但無全文入口」的結構性違章(外審 blocker,設計/審計 loop 見 [[Projects/lumos-show讀取入口_計劃]])。`--body-only` 以 `split_frontmatter` 剝離開頭 frontmatter;重開檔失敗(壞 symlink/race)→ stderr+rc2 不裸 traceback。
   - `contracts [節點]`(`cmd_contracts`):合約登記簿,列 `★INVARIANT★`(改=breaking)/ `★DEBT★`(可改);**只認 KEY 行前綴標準格式**;★INVARIANT★ 顯示綁定的 `[test:]`,未綁=⚠(doctor Check T 會擋)。
 - **巡檢 / 完整性**
