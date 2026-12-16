@@ -1,0 +1,1235 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 612d10386..16163bb90 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -179920,21 +179920,21 @@ def t_cs_choice_fix4_wording():
+         check("修4 ③ 基準不綠、跑不出結果 → 建議講讓綁定的那支真的跑到(被跳過、篩選、同名改綁含命名空間的全名),不講補強測試",
+               all("被跳過" in a and "含命名空間的全名" in a and "補強測試" not in a for a in (a_ab, a_er)), f"{a_ab}\n{a_er}")
+         a_sv = adv({"verdict": "survived"})
+         check("修4 ③ 存活 → 建議補強測試,並講等價時用 lint-waive 放行、不要寫回條款", "補強測試" in a_sv and "lint-waive" in a_sv and "不要寫回條款" in a_sv, a_sv)
+         a_ce = adv({"verdict": "killed_unattributed", "compile_error": True})
+         check("修4 ③ 壞法編不過(弱證據)→ 建議換一個編得過的壞法,不講 {method}", "換一個編得過的壞法" in a_ce and "{method}" not in a_ce, a_ce)
+         a_wk = adv({"verdict": "killed_unattributed", "compile_error": False})
+         check("修4 ③ ★對照★ 其他弱證據 → 照舊講 run_cmd 帶 {method}", "{method}" in a_wk, a_wk)
+         src = inspect.getsource(m._situation_rule_kill)
+         check("修4 ③ 人裁拒寫訊息的判定字樣經過對照表(error → 跑不出結果、abort → 基準不綠),建議來自 _situation_rule_kill_advice",
+-              '"error": "跑不出結果"' in src and '"abort": "基準不綠"' in src and "_situation_rule_kill_advice(r0)" in src, src[-600:])
++              '"error": "跑不出結果"' in src and '"abort": "基準不綠"' in src and "_situation_rule_kill_advice(r0, module_gap=gap)" in src, src[-600:])
+     finally:
+         for b in boxes:
+             b.close()
+         _ck_cleanup(*roots)
+ 
+ 
+ def t_cs_choice_fix2_cmd_boundaries():
+     """選擇點的 C# 跑法開跑前檢查的整詞比對不靠列舉符號:選項名前後「不是選項名會用的字元」(字母、數字、底線、連字號)就算邊界,所以緊接括號、分號、
+     直線、& 、反引號、> 都擋;同族的掛住傾印:字串裡任何一個 `--blame-hang-dump-type <值>` 的值不是 none 就擋(先寫 none 再寫 full、full 後面註解裡有 none
+     都擋),帶了掛住選項卻完全沒有設成 none 照舊擋。判錯的方向只能多擋。
+@@ -208194,12 +208194,1207 @@ def t_test_tools_note_in_sync():
+         return
+     text = note.read_text(encoding="utf-8")
+     in_note = set(_re.findall(r"代號:([a-z0-9-]+/[a-z0-9-]+/[a-z0-9-]+)(?![a-z0-9/-])", text))
+     in_data = {f"{s}/{q}/{x['id']}" for s, st in data["stacks"].items() for q, sit in st["situations"].items() for x in sit["tools"]}
+     check("S7 表裡每個工具在調研筆記都有一行代號", not (in_data - in_note), f"筆記缺:{sorted(in_data - in_note)}")
+     check("S7 調研筆記列的每個代號表裡都有", not (in_note - in_data) and len(in_note) >= 15, f"表缺:{sorted(in_note - in_data)}")
+     check("S7 表頭的 note 指的就是這篇", data["note"] == "Projects/" + note.stem, data["note"])
+     print("  ✓ t_test_tools_note_in_sync")
+ 
+ 
++# ───────────── 多模組依模組選測試指令(Projects/多模組依模組選測試指令_計劃)─────────────
++# 例設定(計劃〈預期值表〉開頭):平台 android(kotlin-junit、平台根是專案根)、run_cmd 指 app、表列 core/money 與 payments/legacy-pay-impl。
++# S1、S2 只看載入與查表,指令用假字串;S3 起真的跑,指令換成會印出自己參數的小腳本(_MC_RUNNER)。
++_MC_NONE = object()   # _mc_cfg 的 table:不寫 module_cmds 這個鍵
++_MC_BUILDS = ("app", "core/money", "core/money/internal", "payments/legacy-pay-impl", "feature/checkout/impl")
++_MC_TESTS = {"app/src/test/kotlin/AppTest.kt": ("appOnly",),
++             "core/money/src/test/kotlin/MoneyTest.kt": ("moneyOnly", "zeroIsRejected", "moneyTwo"),
++             "payments/legacy-pay-impl/src/test/kotlin/LegacyTest.kt": ("legacyOnly",),
++             "feature/checkout/impl/src/test/kotlin/CheckoutTest.kt": ("checkoutOnly", "zeroIsRejected"),
++             "core/money/internal/src/test/kotlin/InnerTest.kt": ("innerOnly",),
++             "src/test/kotlin/RootTest.kt": ("rootLevel",)}
++_MC_TABLE = {"core/money": "RUN money {method}", "payments/legacy-pay-impl": "RUN legacy {method}"}
++_MC_APP = "RUN app {method}"
++_MC_MONEY_KT = "core/money/src/main/kotlin/Money.kt"
++_MC_APP_KT = "app/src/main/kotlin/App.kt"
++# 假的測試指令:python3 run.py <標籤> <測試名>。每次被叫都在 CTL/log 記一行「標籤 測試名」;標籤列在 CTL/FAIL 裡就回 1;
++# 名字是過濾探針的假名時回 3(標籤列在 CTL/LOOSE 裡才回 0,模擬分不出測試不存在的指令);標籤對應的正式碼檔含 BROKEN(殺傷力的壞法)也回 1。
++_MC_RUNNER = '''import os
++import sys
++CTL = %r
++tag = sys.argv[1] if len(sys.argv) > 1 else ""
++name = sys.argv[2] if len(sys.argv) > 2 else ""
++with open(os.path.join(CTL, "log"), "a", encoding="utf-8") as fh:
++    fh.write(tag + " " + name + "\\n")
++
++
++def on(flag):
++    p = os.path.join(CTL, flag)
++    return os.path.exists(p) and tag in open(p, encoding="utf-8").read().split()
++
++
++print("ARGS", tag, name)
++if name.startswith("lumosProbe") and not on("LOOSE"):
++    print("no tests found for", name)
++    sys.exit(3)
++p = {"money": %r, "app": %r}.get(tag)
++broken = bool(p) and os.path.exists(p) and "BROKEN" in open(p, encoding="utf-8").read()
++if on("FAIL") or broken:
++    print(name, "> AssertionError: expected")
++    sys.exit(1)
++print("BUILD SUCCESSFUL")
++'''
++
++
++def _mc_tmp(tag):
++    return Path(tempfile.mkdtemp(prefix=f"gctl-{tag}-")).resolve()
++
++
++def _mc_kt(path, names):
++    path.parent.mkdir(parents=True, exist_ok=True)
++    path.write_text("import org.junit.Test\n\nclass T {\n" + "".join(f"    @Test\n    fun {n}() {{\n    }}\n\n" for n in names) + "}\n", encoding="utf-8")
++
++
++def _mc_tree(root, builds=_MC_BUILDS, tests=None, base=""):
++    """例設定的專案樹:builds 每個資料夾放一支建置檔、(base 或根)放設定檔、tests 是 {相對路徑: 測試名們}。"""
++    b = Path(root) / base if base else Path(root)
++    b.mkdir(parents=True, exist_ok=True)
++    (b / "settings.gradle.kts").write_text("// settings\n", encoding="utf-8")
++    for d in builds:
++        (b / d).mkdir(parents=True, exist_ok=True)
++        (b / d / "build.gradle.kts").write_text("// build\n", encoding="utf-8")
++    for rel, names in (_MC_TESTS if tests is None else tests).items():
++        _mc_kt(b / rel, names)
++    return Path(root)
++
++
++def _mc_cfg(table=None, run_cmd=_MC_APP, plat="android", **kw):
++    spec = {"profile": "kotlin-junit", "root": ".", **kw}
++    if run_cmd is not None:
++        spec["run_cmd"] = run_cmd
++    if table is not _MC_NONE:
++        spec["module_cmds"] = dict(_MC_TABLE) if table is None else table
++    return {"platforms": {plat: spec}}
++
++
++def _mc_load_keep(m, root, cfg, real=True):
++    """載入一次(不清警告集合)→ (pdata, 標準錯誤文字);「標準錯誤是不是程序原本那一個」的小函式換成固定回 real。"""
++    import contextlib
++    import io
++    keep = m._stderr_is_real
++    m._stderr_is_real = lambda: real
++    buf = io.StringIO()
++    try:
++        with contextlib.redirect_stderr(buf):
++            pd = m.load_platforms(root if isinstance(root, Path) else Path(root), cfg=cfg)
++    finally:
++        m._stderr_is_real = keep
++    return pd, buf.getvalue()
++
++
++def _mc_load(m, root, cfg, real=True):
++    """清空兩個警告集合再載入(預期值表:講警告次數的每一列開始前清空)。"""
++    m._PLATFORM_ROOT_WARNED.clear()
++    m._MODULE_CMDS_WARNED.clear()
++    return _mc_load_keep(m, root, cfg, real)
++
++
++def _mc_err(m, root, cfg, plat="android"):
++    pd, err = _mc_load(m, root, cfg)
++    return str(pd["platforms"][plat].get("module_cmds_error") or ""), pd, err
++
++
++def _mc_cmd(tag, method=True):
++    return f"python3 run.py {tag}" + (" {method}" if method else "")
++
++
++def _mc_run_table(**more):
++    return {"core/money": _mc_cmd("money"), "payments/legacy-pay-impl": _mc_cmd("legacy"), **more}
++
++
++def _mc_run_cfg(table=None, run_cmd=None, **kw):
++    return _mc_cfg(table=_mc_run_table() if table is None else table, run_cmd=_mc_cmd("app") if run_cmd is None else run_cmd, **kw)
++
++
++def _mc_repo(cfg=None, tests=None, builds=_MC_BUILDS, notes=None, tag="mc", runner_dirs=()):
++    """真的 git 專案(例設定的樹 + 假測試指令 + 圖譜)→ (專案根, 圖譜, 控制資料夾)。控制資料夾在專案外:記執行紀錄、放 FAIL/LOOSE 開關,不弄髒工作目錄。"""
++    import json as _j
++    top = _mc_tmp(tag)
++    proj, ctl = top / "proj", top / "ctl"
++    ctl.mkdir()
++    proj.mkdir()
++    _kr_init_repo(proj)
++    _mc_tree(proj, builds, tests)
++    for d in ("", *runner_dirs):
++        (proj / d).mkdir(parents=True, exist_ok=True)
++        (proj / d / "run.py").write_text(_MC_RUNNER % (str(ctl), _MC_MONEY_KT, _MC_APP_KT), encoding="utf-8")
++    for rel, text in ((_MC_MONEY_KT, "val FREE = 100 >= 99\nval FEE = 7\n"), (_MC_APP_KT, "val APP = 1 >= 0\n")):
++        (proj / rel).parent.mkdir(parents=True, exist_ok=True)
++        (proj / rel).write_text(text, encoding="utf-8")
++    (proj / "prod.py").write_text("def clamp(n):\n    return n\n", encoding="utf-8")
++    (proj / ".lumos").mkdir()
++    (proj / ".lumos" / "config.json").write_text(_j.dumps(_mc_run_cfg() if cfg is None else cfg, ensure_ascii=False), encoding="utf-8")
++    kg = proj / "docs" / "kg-knowledge"
++    for sub in ("MOC", "Systems", "Projects"):
++        (kg / sub).mkdir(parents=True)
++    (kg / "MOC" / "i.md").write_text("---\ntype: moc\n---\n", encoding="utf-8")
++    for rel, text in (notes or {}).items():
++        (kg / rel).write_text(text, encoding="utf-8")
++    _kr_commit(proj, "base")
++    return proj, kg, ctl
++
++
++def _mc_set_cfg(proj, cfg, commit=False):
++    import json as _j
++    (proj / ".lumos" / "config.json").write_text(_j.dumps(cfg, ensure_ascii=False), encoding="utf-8")
++    if commit:
++        _kr_commit(proj, "cfg")
++
++
++def _mc_log(ctl, clear=False):
++    p = ctl / "log"
++    lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
++    if clear and p.exists():
++        p.unlink()
++    return lines
++
++
++def _mc_flag(ctl, flag, *tags):
++    (ctl / flag).write_text(" ".join(tags), encoding="utf-8")
++
++
++def _mc_quiet(fn, *a, **kw):
++    """叫一支函式、收起兩個輸出 → (回傳值, 標準輸出, 標準錯誤)。"""
++    import contextlib
++    import io
++    out, err = io.StringIO(), io.StringIO()
++    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
++        got = fn(*a, **kw)
++    return got, out.getvalue(), err.getvalue()
++
++
++def _mc_pay_note(*refs):
++    """綁了測試、指到金額模組正式碼的合約筆記(合約測試閘外層算波及用)。"""
++    return ("---\ntype: system\nstatus: doing\nsummary: |-\n  FLOW:charge\n"
++            + "".join(f"  KEY:★INVARIANT★ 金額規則{i} [test:{r}] [audit:x/2026-08-22]\n" for i, r in enumerate(refs))
++            + f"  DEP:`{_MC_MONEY_KT}`\n---\n# Pay\n主邏輯在 `{_MC_MONEY_KT}`。\n")
++
++
++def _mc_touch_money(proj):
++    (proj / _MC_MONEY_KT).write_text("val FREE = 100 >= 99\nval FEE = 7\n// touched\n", encoding="utf-8")
++    _kr_commit(proj, "change money")
++
++
++def _mc_cleanup(*tops):
++    for t in tops:
++        _ksp_sh.rmtree(t, ignore_errors=True)
++
++
++def t_module_cmds_config():
++    """[多模組依模組選測試指令 S1] load_platforms 讀 module_cmds:沒錯時表放進平台資料、每一列造成模組平台資料放進 derived(不進 platforms);
++    表有錯(十一種)不丟例外、只記照檢查順序遇到的第一句、當成沒有表,並印一次警告(標準錯誤被收起來的那一次不算講過);沒寫表或空表回傳跟原本相同。
++    判準來源:計劃〈設定與載入〉與〈預期值表〉S1 各列。應抓到的錯:用值的真假判有沒有表、逐道而不是逐鍵檢查、轉述路徑規則的句子、
++    警告記號不含平台根的絕對路徑、收聲時也記成講過、模組平台資料沿用原平台的 compile_check。"""
++    import os
++    import unicodedata
++    m = _load_lumos_module()
++    top = _mc_tmp("mc1")
++    try:
++        root = _mc_tree(top / "p")
++        pd, err = _mc_load(m, root, _mc_cfg())
++        a, dv = pd["platforms"]["android"], pd.get("derived") or {}
++        check("S1 例設定:platforms 的鍵只有 android、沒有 module_cmds_error、正規化後的表放進平台資料、不印警告",
++              list(pd["platforms"]) == ["android"] and "module_cmds_error" not in a and a.get("module_cmds") == _MC_TABLE and err == "", f"{list(a)} {err}")
++        check("S1 例設定:derived 是 {android: {兩個模組資料夾}}", set(dv) == {"android"} and set(dv.get("android") or {}) == set(_MC_TABLE), str(dv)[:300])
++        d0 = (dv.get("android") or {}).get("core/money") or {}
++        check("S1 模組平台資料:run_cmd 是表裡那條、帶 base_platform 與 module、沒有 module_cmds,其餘格子是原平台的複本",
++              d0.get("run_cmd") == "RUN money {method}" and d0.get("base_platform") == "android" and d0.get("module") == "core/money"
++              and "module_cmds" not in d0 and "module_cmds_error" not in d0
++              and all(k in d0 and d0[k] == a[k] for k in ("profile", "root", "profile_name", "coverage")) and a["run_cmd"] == _MC_APP, str(d0)[:300])
++        pme = m._platform_module_entry
++        check("S1 _platform_module_entry:不帶模組回原平台、帶模組回模組平台資料、查不到回 None",
++              pme(pd, "android", None) is a and pme(pd, "android", "core/money") is d0 and pme(pd, "android", "nope") is None
++              and pme(pd, "nope", None) is None and pme(pd, "nope", "core/money") is None)
++        pn, err = _mc_load(m, root, _mc_cfg(table=_MC_NONE))
++        check("S1 沒寫表:最上層沒有 derived、平台資料沒有多任何鍵、不印警告",
++              set(pn) == {"multiplatform", "default_platform", "platforms"} and err == ""
++              and set(pn["platforms"]["android"]) == {"profile", "root", "profile_name", "run_cmd", "coverage", "compile_check"}, f"{list(pn)} {list(pn['platforms']['android'])}")
++        check("S1 沒寫表時 _platform_module_entry 帶模組查不到", pme(pn, "android", "core/money") is None)
++        pe, err = _mc_load(m, root, _mc_cfg(table={}))
++        check("S1 空物件 {} 跟沒寫相同", pe == pn and err == "", f"{list(pe)} {list(pe['platforms']['android'])} {err}")
++        pk, _e = _mc_load(m, root, _mc_cfg(table={"./core/money/": "RUN money {method}"}))
++        dk = (pk.get("derived") or {}).get("android") or {}
++        check("S1 鍵寫成 ./core/money/ → 正規化成 core/money",
++              pk["platforms"]["android"].get("module_cmds") == {"core/money": "RUN money {method}"} and list(dk) == ["core/money"]
++              and dk["core/money"].get("module") == "core/money", str(pk["platforms"]["android"].get("module_cmds_error")))
++
++        cfg = _mc_cfg(table={"core/money": "A {method}", "core/money/": "B {method}"})
++        msg, p2, err = _mc_err(m, root, cfg)
++        check("S1 正規化後重複 → 不丟例外、記 module_cmds_error(點名 module_cmds 與鍵)、當成沒有表",
++              msg.startswith("設定檔 platforms['android'].module_cmds") and "core/money" in msg and "正規化後相同" in msg and "derived" not in p2
++              and "module_cmds" not in p2["platforms"]["android"], msg)
++        lines = [ln for ln in err.splitlines() if ln.startswith("⚠ ")]
++        check("S1 表有錯 → 標準錯誤一行「⚠ 」開頭、含同一句訊息", len(lines) == 1 and msg in lines[0], err)
++        check("S1 同一次執行再載入一次不重印", _mc_load_keep(m, root, cfg)[1] == "")
++
++        for k in ("../x", "/abs", ".", "", "core/*"):
++            msg, px, _e = _mc_err(m, root, _mc_cfg(table={k: "X {method}"}))
++            check(f"S1 鍵 {k!r} 不合路徑規則 → 自己組的固定句(不講「相對專案根」)",
++                  "module_cmds" in msg and "不是合法的相對資料夾" in msg and "相對專案根" not in msg and "derived" not in px, msg)
++        for k in (":core:money", "core:money"):
++            msg = _mc_err(m, root, _mc_cfg(table={k: "X {method}"}))[0]
++            check(f"S1 鍵 {k} 含冒號 → 講這裡要寫資料夾、不是 Gradle 模組路徑", "資料夾" in msg and f"「{k}」" in msg and "Gradle 模組路徑" in msg, msg)
++        for k in ("core", "core/mony"):
++            msg = _mc_err(m, root, _mc_cfg(table={k: "X {method}"}))[0]
++            check(f"S1 鍵 {k} 的資料夾沒有建置檔 → 點名鍵與建置檔", f"「{k}」" in msg and "建置檔" in msg, msg)
++        for v in ("x", ["a"], None, "", 0, [], False):
++            _cfg_v = _mc_cfg(table=_MC_NONE)
++            _cfg_v["platforms"]["android"]["module_cmds"] = v   # 不經 _mc_cfg 的 table 參數:那裡 None 代表「用預設的表」
++            msg, px, _e = _mc_err(m, root, _cfg_v)
++            check(f"S1 module_cmds 是 {v!r}(鍵在、不是物件)→ 算有錯", "module_cmds" in msg and "物件" in msg and "derived" not in px, msg)
++        for v in ("", 5):
++            msg = _mc_err(m, root, _mc_cfg(table={"core/money": v}))[0]
++            check(f"S1 表的值是 {v!r} → 點名那個鍵、講要非空字串", "「core/money」" in msg and "非空字串" in msg, msg)
++        msg = _mc_err(m, root, _mc_cfg(run_cmd=None))[0]
++        check("S1 平台沒有 run_cmd 卻寫了表 → 有錯、訊息含 run_cmd", "module_cmds" in msg and "run_cmd" in msg, msg)
++        cs = {"platforms": {"api": {"profile": "csharp-xunit", "root": ".", "run_cmd": "dotnet test", "module_cmds": {"core/money": "X {method}"}}}}
++        msg = _mc_err(m, root, cs, plat="api")[0]
++        check("S1 平台不是 Gradle 的 profile → 有錯、訊息含 Gradle", "module_cmds" in msg and "Gradle" in msg, msg)
++        msg = _mc_err(m, root, _mc_cfg(table={":a": "X {method}", "zz/none": "Y {method}"}))[0]
++        check("S1 兩個錯的鍵(:a 與 zz/none)→ 只講字典序在前的 :a", "「:a」" in msg and "zz/none" not in msg, msg)
++        msg = _mc_err(m, root, _mc_cfg(table={"a/none": "X {method}", "b:x": "Y {method}"}))[0]
++        check("S1 兩個錯的鍵(a/none 與 b:x)→ 一個鍵做完五道才換下一個,只講 a/none", "「a/none」" in msg and "建置檔" in msg and "b:x" not in msg, msg)
++
++        msg = _mc_err(m, root, _mc_cfg(table={"a" * 200 + ":x": "X {method}"}))[0]
++        check("S1 鍵是 200 個 a 接 :x → 那個鍵只出現前 80 個字", "a" * 80 in msg and "a" * 81 not in msg and "…" in msg, msg)
++        msg, _p, err = _mc_err(m, root, _mc_cfg(table={"co\x1bre/money": "X {method}"}))
++        check("S1 鍵裡夾 ESC → 有錯、訊息與警告都不含 ESC", bool(msg) and "\x1b" not in msg and "\x1b" not in err, repr(msg))
++        msg = _mc_err(m, root, _mc_cfg(table={"a" * 5000 + "/*": "X {method}"}))[0]
++        check("S1 鍵是 5000 個 a 接 /*(路徑規則不合)→ 整句不超過 300 字、鍵只出現前 80 個字",
++              0 < len(msg) <= 300 and "a" * 80 in msg and "a" * 81 not in msg, f"{len(msg)} {msg[:200]}")
++        plat = "p" * 250 + "\x1b" + "p" * 250
++        msg, _p, err = _mc_err(m, root, _mc_cfg(table={":a": "X {method}"}, plat=plat), plat=plat)
++        check("S1 平台名 500 個 p 夾 ESC、鍵含冒號 → 整句不超過 400 字、不含 ESC(警告行也是)",
++              0 < len(msg) <= 400 and "\x1b" not in msg and "\x1b" not in err and len(err) <= 410, f"{len(msg)} {len(err)}")
++        long_k = "m" * 90
++        (root / long_k).mkdir()
++        (root / long_k / "build.gradle.kts").write_text("// b\n", encoding="utf-8")
++        msg = _mc_err(m, root, _mc_cfg(table={long_k: "A {method}", long_k + "/": "B {method}"}))[0]
++        check("S1 兩個鍵前 90 個字相同、一個多結尾斜線 → 含「正規化後相同」、兩個鍵各出現前 80 個字加「…」",
++              "正規化後相同" in msg and msg.count("m" * 80 + "…") == 2 and "m" * 81 not in msg, msg)
++
++        # 大小寫與 Unicode 寫法:列目錄與建置檔查詢都用假的(建置檔視為存在),分大小寫的檔案系統上結果相同
++        real_root = os.path.realpath(str(root))
++
++        def fake_ls(table):
++            return lambda p: list(table[os.path.relpath(os.path.realpath(str(p)), real_root).replace(os.sep, "/")])
++        keep = (m._module_cmds_listdir, m._gradle_has_build)
++        nfc_k, nfd_k = unicodedata.normalize("NFC", "café"), unicodedata.normalize("NFD", "café")
++        try:
++            m._gradle_has_build = lambda d: True
++            m._module_cmds_listdir = fake_ls({".": ["core", "app"], "core": ["money"]})
++            msg, pc, _e = _mc_err(m, root, _mc_cfg(table={"core/money": "X {method}"}))
++            check("S1 ★對照★ 假的列目錄下,寫法跟磁碟逐字相同的鍵照過", msg == "" and "derived" in pc, msg)
++            msg = _mc_err(m, root, _mc_cfg(table={"Core/Money": "X {method}"}))[0]
++            check("S1 鍵 Core/Money、磁碟上是 core/money → 有錯,訊息含鍵與磁碟上的寫法、不講 Unicode",
++                  "「Core/Money」" in msg and "core/money" in msg and "Unicode" not in msg, msg)
++            msg = _mc_err(m, root, _mc_cfg(table={"core/Money": "X {method}"}))[0]
++            check("S1 只有第二段大小寫不同也抓得到", "「core/Money」" in msg and "core/money" in msg, msg)
++            msg = _mc_err(m, root, _mc_cfg(table={"core/cash": "X {method}"}))[0]
++            check("S1 磁碟上沒有同名的資料夾(建置檔查詢卻說有)→ 講在磁碟上找不到", "「core/cash」" in msg and "找不到同名的資料夾" in msg, msg)
++            m._module_cmds_listdir = fake_ls({".": [nfd_k]})
++            msg = _mc_err(m, root, _mc_cfg(table={nfc_k: "X {method}"}))[0]
++            check("S1 鍵是合成寫法的 café、磁碟上是分解寫法 → 有錯,訊息含「Unicode」、不叫人複製", "Unicode" in msg and "複製" not in msg, repr(msg))
++            msg = _mc_err(m, root, _mc_cfg(table={nfc_k.upper(): "X {method}"}))[0]
++            check("S1 鍵是合成寫法的大寫 CAFÉ、磁碟上是分解寫法的小寫 → 找得到對應的名字(訊息含磁碟上的寫法)、不講 Unicode 那一句",
++                  nfd_k in msg and "Unicode" not in msg, repr(msg))
++
++            def ls_denied(p):
++                if os.path.realpath(str(p)) == os.path.join(real_root, "core"):
++                    raise PermissionError(13, "denied")
++                return os.listdir(p)
++            m._module_cmds_listdir, m._gradle_has_build = ls_denied, keep[1]
++            msg, pdn, _e = _mc_err(m, root, _mc_cfg(table={"core/money": "X {method}"}))
++            check("S1 列 core 時丟 PermissionError → 不丟例外、記「讀不到資料夾」、當成沒有表", "讀不到資料夾" in msg and "derived" not in pdn, msg)
++
++            def hb_denied(d):
++                raise PermissionError(13, "denied")
++            m._module_cmds_listdir, m._gradle_has_build = keep[0], hb_denied
++            msg = _mc_err(m, root, _mc_cfg(table={"core/money": "X {method}"}))[0]
++            check("S1 查建置檔時丟 PermissionError → 不丟例外、記「讀不到資料夾」", "讀不到資料夾" in msg, msg)
++        finally:
++            m._module_cmds_listdir, m._gradle_has_build = keep
++        sl = _mc_tree(top / "sl", builds=("real/money",), tests={})
++        (sl / "core").mkdir()
++        os.symlink(sl / "real" / "money", sl / "core" / "money")
++        msg = _mc_err(m, sl, _mc_cfg(table={"core/money": "X {method}"}))[0]
++        check("S1 鍵的資料夾是指向別處(有建置檔)的符號連結 → 有錯、訊息含「符號連結」", "「core/money」" in msg and "符號連結" in msg, msg)
++
++        # 警告印幾次:收聲的那一次照印不記;記號含平台根的絕對路徑
++        bad = _mc_cfg(table={":a": "X {method}"})
++        m._MODULE_CMDS_WARNED.clear()
++        e1, e2 = _mc_load_keep(m, root, bad, real=False)[1], _mc_load_keep(m, root, bad, real=False)[1]
++        check("S1 標準錯誤不是程序原本那一個 → 兩次都照印(不記成講過)", e1.count("⚠ ") == 1 and e2.count("⚠ ") == 1, f"{e1!r} {e2!r}")
++        e3, e4 = _mc_load_keep(m, root, bad)[1], _mc_load_keep(m, root, bad)[1]
++        check("S1 換成是程序原本那一個 → 只有第一次印", e3.count("⚠ ") == 1 and e4 == "", f"{e3!r} {e4!r}")
++        import json as _j
++        q = _mc_tree(top / "q")
++        (q / ".lumos").mkdir()
++        (q / ".lumos" / "config.json").write_text(_j.dumps(bad), encoding="utf-8")
++        for label, quiet in (("_unseen_decl", lambda: m._unseen_decl(q)), ("_kill_cfg_load", lambda: m._kill_cfg_load(q))):
++            m._MODULE_CMDS_WARNED.clear()
++            got = quiet()    # 真的收聲點:不替換小函式,它自己看得出標準錯誤被換掉了
++            e = _mc_load_keep(m, q, None)[1]
++            check(f"S1 先經 {label}(把標準錯誤收起來)載入一次,之後直接載入仍有那行警告", got is not None and e.count("⚠ ") == 1, f"{got!r} {e!r}")
++        single = {"test_profile": "kotlin-junit", "test": {"run_cmd": _MC_APP, "module_cmds": {":a": "X {method}"}}}
++        pa, pb = top / "ra", top / "rb"
++        pa.mkdir()
++        pb.mkdir()
++        cwd = os.getcwd()
++        m._MODULE_CMDS_WARNED.clear()
++        try:
++            os.chdir(pa)
++            ea = _mc_load_keep(m, Path("."), single)[1]
++            os.chdir(pb)
++            eb = _mc_load_keep(m, Path("."), single)[1]
++        finally:
++            os.chdir(cwd)
++        check("S1 呼叫端傳相對路徑 .,換工作目錄到另一個專案 → 兩次都印(記號的根用絕對路徑)", ea.count("⚠ ") == 1 and eb.count("⚠ ") == 1, f"{ea!r} {eb!r}")
++        check("S1 單平台寫法的錯誤訊息開頭是「設定檔 test.module_cmds」", "⚠ 設定檔 test.module_cmds" in ea, ea)
++        m._MODULE_CMDS_WARNED.clear()
++        ea, eb, ec = (_mc_load_keep(m, x, single)[1] for x in (pa, pb, pa))
++        check("S1 兩個不同的專案資料夾、設定與錯一模一樣 → 各印一次;同一個專案第二次不印",
++              ea.count("⚠ ") == 1 and eb.count("⚠ ") == 1 and ec == "", f"{ea!r} {eb!r} {ec!r}")
++
++        two = {"default_platform": "android", "platforms": {**bad["platforms"], "py": {"profile": "python", "root": ".", "run_cmd": "pytest -k {method}"}}}
++        two0 = {"default_platform": "android", "platforms": {**_mc_cfg(table=_MC_NONE)["platforms"], "py": two["platforms"]["py"]}}
++        p_bad, p_ok = _mc_load(m, root, two)[0], _mc_load(m, root, two0)[0]
++        check("S1 兩個平台、android 的表有錯 → 不丟例外;沒寫表的那個平台資料跟原本相同",
++              "module_cmds_error" in p_bad["platforms"]["android"] and p_bad["platforms"]["py"] == p_ok["platforms"]["py"] and "derived" not in p_bad)
++
++        kt, an = "./gradlew :core:money:test --tests '*{method}'", "./gradlew :app:testDebugUnitTest --tests '*{method}'"
++        pc = _mc_load(m, root, _mc_cfg(table={"app": an}, run_cmd=kt))[0]
++        alone = _mc_load(m, root, _mc_cfg(table=_MC_NONE, run_cmd=an))[0]["platforms"]["android"]["compile_check"]
++        check("S1 ★前置★ 原平台是純 Kotlin 任務(預設不做合批編譯)、app 那條單獨當平台指令時預設要做",
++              pc["platforms"]["android"]["compile_check"] is False and alone is True, f"{pc['platforms']['android']['compile_check']} {alone}")
++        check("S1 模組平台資料的 compile_check 用那條指令重算(不沿用原平台的值)", pc["derived"]["android"]["app"]["compile_check"] is alone)
++        pf = _mc_load(m, root, _mc_cfg(table={"app": an}, run_cmd=kt, compile_check=False))[0]
++        check("S1 使用者明寫 compile_check: false → 模組平台資料也是 false", pf["derived"]["android"]["app"]["compile_check"] is False)
++
++        ps, err = _mc_load(m, root, {"test_profile": "kotlin-junit", "test": {"run_cmd": _MC_APP, "module_cmds": {"core/money": "RUN money {method}"}}})
++        ds = ((ps.get("derived") or {}).get("kotlin-junit") or {}).get("core/money") or {}
++        check("S1 單平台寫法的 test.module_cmds 同樣生效:derived 是 {預設平台名: {core/money: …}}",
++              ps["multiplatform"] is False and set(ps.get("derived") or {}) == {"kotlin-junit"} and ds.get("run_cmd") == "RUN money {method}"
++              and ds.get("base_platform") == "kotlin-junit" and ps["platforms"]["kotlin-junit"].get("module_cmds") == {"core/money": "RUN money {method}"}
++              and err == "", f"{ps.get('derived')} {err}")
++        s0 = _mc_load(m, root, {"test_profile": "kotlin-junit", "test": {"run_cmd": _MC_APP}})[0]
++        check("S1 單平台寫法沒寫表:回傳沒有多任何鍵", set(s0) == {"multiplatform", "default_platform", "platforms"}
++              and set(s0["platforms"]["kotlin-junit"]) == {"profile", "root", "profile_name", "run_cmd", "coverage", "compile_check"})
++    finally:
++        _mc_cleanup(top)
++    print("  ✓ t_module_cmds_config")
++
++
++def t_module_cmd_targets():
++    """[多模組依模組選測試指令 S2] 共用查法 _module_cmd_targets:測試名 → 測試檔 → 模組 → 查表。模組在表裡回表裡的指令,不在表裡、不屬於任何模組、
++    找不到測試名都回 run_cmd;同名測試全部在表內每個模組各一項(依指令去重、依資料夾排序),一半表內一半表外不回指令、回一句列出兩邊的錯誤;
++    表有錯回那句錯誤;沒有表時不讀任何檔。_gradle_build_dirs_fs 抽出後 _gradle_module_candidate 回傳不變。
++    判準來源:計劃〈共用查法〉十步與〈預期值表〉S2 各列。應抓到的錯:拿表的鍵當建置檔資料夾(巢狀模組被往上歸)、一半表內一半表外時挑一邊跑、
++    快取鍵少了平台根、沒有表時仍然掃檔、錯誤訊息沒有上限。"""
++    import os
++    m = _load_lumos_module()
++    top = _mc_tmp("mc2")
++    try:
++        def tg(pd, name, plat="android", cache=None):
++            return m._module_cmd_targets(pd, plat, name, m._ModuleCmdCache() if cache is None else cache)
++
++        def var(name, builds=(), tests=None, table=None, only=False, base_builds=_MC_BUILDS):
++            """另造一棵樹(例設定的樹加幾個資料夾與測試)→ 載入好的平台資料。"""
++            r = _mc_tree(top / name, builds=tuple(builds) if only else (*base_builds, *builds), tests=tests if only else {**_MC_TESTS, **(tests or {})})
++            return _mc_load(m, r, _mc_cfg(table=table))[0], r
++
++        root = _mc_tree(top / "p")
++        pd = _mc_load(m, root, _mc_cfg())[0]
++        for name, want in (("moneyOnly", ("core/money", "RUN money {method}", True)), ("legacyOnly", ("payments/legacy-pay-impl", "RUN legacy {method}", True)),
++                           ("appOnly", ("app", _MC_APP, False)), ("checkoutOnly", ("feature/checkout/impl", _MC_APP, False)),
++                           ("innerOnly", ("core/money/internal", _MC_APP, False)), ("rootLevel", (None, _MC_APP, False)),
++                           ("noSuchTest", (None, _MC_APP, False)), ("MoneyTest.moneyOnly", (None, _MC_APP, False))):
++            got = tg(pd, name)
++            check(f"S2 例設定 {name} → 一項 {want}、錯誤 None", got == ([want], None), str(got))
++        lst, err = tg(pd, "zeroIsRejected")
++        check("S2 zeroIsRejected 一半表內一半表外 → 清單是空的、錯誤點名平台、測試名與兩邊的資料夾",
++              lst == [] and all(x in str(err) for x in ("平台 android", "zeroIsRejected", "表內的模組(core/money)", "feature/checkout/impl", "CheckoutTest.kt", "列進表", "改名")), str(err))
++        check("S2 不認得的平台名 → 一項、指令是 None(交給既有的「沒指令」判定)", tg(pd, "moneyOnly", plat="nope") == ([(None, None, False)], None))
++        both = {**_MC_TABLE, "feature/checkout/impl": "RUN checkout {method}"}
++        pd3 = _mc_load(m, root, _mc_cfg(table=both))[0]
++        got = tg(pd3, "zeroIsRejected")
++        check("S2 表多一列 feature/checkout/impl → 同名測試全部在表內:兩項、依資料夾字母序",
++              got == ([("core/money", "RUN money {method}", True), ("feature/checkout/impl", "RUN checkout {method}", True)], None), str(got))
++        check("S2 _test_cmds 回這支測試的指令清單(共用查法的第二格)",
++              m._test_cmds(pd3, "android", "zeroIsRejected", m._ModuleCmdCache()) == (["RUN money {method}", "RUN checkout {method}"], None)
++              and m._test_cmds(pd, "android", "appOnly", m._ModuleCmdCache()) == ([_MC_APP], None))
++        e_cmds, e_err = m._test_cmds(pd, "android", "zeroIsRejected", m._ModuleCmdCache())
++        check("S2 _test_cmds 一半表內一半表外 → 清單空、帶同一句錯誤", e_cmds == [] and e_err == err, str(e_err))
++        pd4 = _mc_load(m, root, _mc_cfg(table={**_MC_TABLE, "feature/checkout/impl": "RUN money {method}"}))[0]
++        got = tg(pd4, "zeroIsRejected")
++        check("S2 兩列寫同一條指令 → 依指令去重剩一項(排序在前的)", got == ([("core/money", "RUN money {method}", True)], None), str(got))
++        (root / "core" / "money" / "settings.gradle.kts").write_text("// own settings\n", encoding="utf-8")
++        got = tg(_mc_load(m, root, _mc_cfg())[0], "moneyOnly")
++        check("S2 core/money 底下自己也放設定檔 → moneyOnly 仍是表內那一項(共用查法不看設定檔)", got == ([("core/money", "RUN money {method}", True)], None), str(got))
++
++        pv, _r = var("shared", tests={"app/src/test/kotlin/SharedTest.kt": ("shared",), "feature/checkout/impl/src/test/kotlin/SharedTest.kt": ("shared",)})
++        got = tg(pv, "shared")
++        check("S2 同名測試全部在沒列進表的模組 → 去重後只剩平台指令一項", got == ([("app", _MC_APP, False)], None), str(got))
++        pv, _r = var("rootdup", tests={"src/test/kotlin/Money2Test.kt": ("moneyOnly",)})
++        lst, e = tg(pv, "moneyOnly")
++        check("S2 moneyOnly 另有一份在平台根的 src/test → 清單空、錯誤含 core/money 與「平台根」", lst == [] and "表內的模組(core/money)" in str(e) and "平台根" in str(e), str(e))
++        pv, r = var("copy")
++        _mc_tree(r, base="copy")
++        pv = _mc_load(m, r, _mc_cfg())[0]
++        lst, e = tg(pv, "moneyOnly")
++        check("S2 專案裡有整份副本(copy 底下有設定檔)→ 清單空、錯誤含 core/money 與 copy/core/money",
++              lst == [] and "表內的模組(core/money)" in str(e) and "copy/core/money" in str(e), str(e))
++        pv, _r = var("bak", builds=("bak/money",), tests={"bak/money/src/test/kotlin/MoneyTest.kt": ("moneyOnly",)})
++        lst, e = tg(pv, "moneyOnly")
++        check("S2 只複製了模組的資料夾 bak/money(沒有設定檔)→ 結果一樣:清單空、錯誤含兩邊", lst == [] and "表內的模組(core/money)" in str(e) and "bak/money" in str(e), str(e))
++        pv, r = var("sample", builds=("sample/lib",), tests={"sample/lib/src/test/kotlin/SampleTest.kt": ("sampleOnly",)})
++        (r / "sample" / "settings.gradle.kts").write_text("// s\n", encoding="utf-8")
++        got = tg(pv, "sampleOnly")
++        check("S2 範例專案裡只有一份、不在表內 → 照舊用平台指令", got == ([("sample/lib", _MC_APP, False)], None), str(got))
++        pv, _r = var("sub", only=True, builds=("android/app", "android/core/money", "android/feature/checkout/impl"),
++                     tests={"android/core/money/src/test/kotlin/MoneyTest.kt": ("moneyOnly", "zeroIsRejected"),
++                            "android/feature/checkout/impl/src/test/kotlin/CheckoutTest.kt": ("zeroIsRejected",)},
++                     table={"android/core/money": "RUN money {method}"})
++        got = tg(pv, "moneyOnly")
++        lst, e = tg(pv, "zeroIsRejected")
++        check("S2 Gradle 專案整個在 android 底下、鍵從平台根寫起 → moneyOnly 認得到", got == ([("android/core/money", "RUN money {method}", True)], None), str(got))
++        check("S2 同一個版型的 zeroIsRejected → 清單空、錯誤含那兩個資料夾",
++              lst == [] and "android/core/money" in str(e) and "android/feature/checkout/impl" in str(e), str(e))
++        pv, _r = var("gen", only=True, builds=("android/app", "tools/gen/lib"),
++                     tests={"android/app/src/test/kotlin/ParseTest.kt": ("parse",), "tools/gen/lib/src/test/kotlin/ParseTest.kt": ("parse",)},
++                     table={"tools/gen/lib": "RUN gen {method}"})
++        lst, e = tg(pv, "parse")
++        check("S2 主建置在 android、表只列另一個獨立建置的模組 → 主建置那一份不被安靜丟掉:清單空、錯誤含 tools/gen/lib 與 android/app",
++              lst == [] and "表內的模組(tools/gen/lib)" in str(e) and "android/app" in str(e), str(e))
++        pv, _r = var("bsrc", builds=("buildSrc",), tests={"buildSrc/src/test/kotlin/MoneyTest.kt": ("moneyOnly",)})
++        lst, e = tg(pv, "moneyOnly")
++        check("S2 buildSrc 裡有同名測試 → 不特判:清單空、錯誤含 core/money 與 buildSrc", lst == [] and "表內的模組(core/money)" in str(e) and "buildSrc" in str(e), str(e))
++        pv, _r = var("gen2", builds=("tools/gen/lib", "tools/gen/other"), table={**_MC_TABLE, "tools/gen/lib": "RUN gen {method}"},
++                     tests={"tools/gen/lib/src/test/kotlin/GenTest.kt": ("genShared",), "tools/gen/other/src/test/kotlin/GenTest.kt": ("genShared",)})
++        lst, e = tg(pv, "genShared")
++        check("S2 另一個建置裡兩個模組、只列一個 → 同一條規則:清單空、錯誤含兩個資料夾", lst == [] and "表內的模組(tools/gen/lib)" in str(e) and "tools/gen/other" in str(e), str(e))
++        mods = [f"mod{i}" for i in range(1, 9)]
++        pv, _r = var("many", builds=mods, tests={**{f"{d}/src/test/kotlin/EvTest.kt": ("everywhere",) for d in mods},
++                                                   "core/money/src/test/kotlin/EvTest.kt": ("everywhere",)})
++        lst, e = tg(pv, "everywhere")
++        check("S2 另外八個沒列的模組各一支 → 錯誤那句裡沒列的資料夾只出現五個、含「等 3 處」",
++              lst == [] and sum(d in str(e) for d in mods) == 5 and "等 3 處" in str(e), str(e))
++
++        ab = _mc_tree(top / "ab", ("a/core/money", "b/app"), {"a/core/money/src/test/kotlin/MoneyTest.kt": ("moneyOnly",),
++                                                             "b/core/money/src/test/kotlin/MoneyTest.kt": ("moneyOnly",)})
++        ab_cfg = {"default_platform": "a", "platforms": {
++            "a": {"profile": "kotlin-junit", "root": "a", "run_cmd": "RUN a {method}", "module_cmds": {"core/money": "RUN amoney {method}"}},
++            "b": {"profile": "kotlin-junit", "root": "b", "run_cmd": "RUN b {method}", "module_cmds": {"app": "RUN bapp {method}"}}}}
++        pab = _mc_load(m, ab, ab_cfg)[0]
++        cache = m._ModuleCmdCache()
++        ga, gb = tg(pab, "moneyOnly", "a", cache), tg(pab, "moneyOnly", "b", cache)
++        check("S2 兩個平台(根不同)共用一份快取:a 回自己表裡的指令", ga == ([("core/money", "RUN amoney {method}", True)], None), str(ga))
++        check("S2 b 的 core/money 沒有建置檔 → 那一項的模組不是 core/money(快取鍵含平台根,不拿到 a 的答案)", gb == ([(None, "RUN b {method}", False)], None), str(gb))
++
++        keep = (m._platform_name_files, m._gradle_build_dirs_fs)
++        try:
++            calls = []
++
++            def counting(p):
++                calls.append(1)
++                return keep[0](p)
++            m._platform_name_files = counting
++            cache = m._ModuleCmdCache()
++            for n in ("moneyOnly", "legacyOnly", "appOnly"):
++                tg(pd, n, cache=cache)
++            check("S2 同一份快取查三支測試 → 索引只建一次", len(calls) == 1, str(len(calls)))
++
++            def boom_os(p):
++                raise OSError("掃不動")
++            m._platform_name_files = boom_os
++            got = tg(pd, "moneyOnly")
++            check("S2 建索引丟 OSError → 當成名字不在索引裡:一項 (None, run_cmd, 不在表裡)、不丟例外", got == ([(None, _MC_APP, False)], None), str(got))
++
++            def boom(*a, **k):
++                raise RuntimeError("沒有表時不該被叫到")
++            m._platform_name_files = m._gradle_build_dirs_fs = boom
++            got = tg(_mc_load(m, root, _mc_cfg(table=_MC_NONE))[0], "moneyOnly")
++            check("S2 沒有表的設定 → 一項 (None, run_cmd, 不在表裡),不建索引、不查建置檔", got == ([(None, _MC_APP, False)], None), str(got))
++            pbad = _mc_load(m, root, _mc_cfg(table={":a": "X {method}"}))[0]
++            lst, e = tg(pbad, "moneyOnly")
++            check("S2 表有錯的設定 → 清單空、錯誤是那句訊息(點名平台、帶載入時記的那一句;同樣不讀檔)",
++                  lst == [] and str(e).startswith("平台 android 的 module_cmds 有錯——") and pbad["platforms"]["android"]["module_cmds_error"] in str(e)
++                  and "證不出" in str(e), str(e))
++        finally:
++            m._platform_name_files, m._gradle_build_dirs_fs = keep
++
++        rr = os.path.realpath(str(root))
++        got = m._gradle_build_dirs_fs(rr, ["core/money/internal/src/x.kt", "src/y.kt", "docs/z.kt"])
++        check("S2 _gradle_build_dirs_fs:回上層資料夾裡直接放著建置檔的那幾個", got == {"core/money", "core/money/internal"}, str(got))
++        dc = {}
++        got2 = m._gradle_build_dirs_fs(rr, ["core/money/x.kt"], dc)
++        check("S2 給了快取 → 每個資料夾的查詢結果記在裡面,鍵是(平台根的絕對路徑, 相對資料夾)",
++              got2 == {"core/money"} and dc == {(os.path.abspath(rr), "core"): False, (os.path.abspath(rr), "core/money"): True}, str(dc))
++        cand = m._gradle_module_candidate
++        check("S2 _gradle_module_candidate 對既有輸入的回傳不變",
++              cand(root, root / "core/money/internal/src/test/kotlin/InnerTest.kt") == ":core:money:internal" and cand(root, root / "app/src/test/kotlin/AppTest.kt") == ":app"
++              and cand(root, root / "src/test/kotlin/RootTest.kt") is None and cand(root, top / "elsewhere.kt") is None)
++    finally:
++        _mc_cleanup(top)
++    print("  ✓ t_module_cmd_targets")
++
++
++def _mc_gov_bound(proj):
++    import json as _j
++    p = proj / "docs" / ".governance-log.jsonl"
++    rows = [_j.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()] if p.exists() else []
++    return [r for r in rows if r.get("gate") == "bound-tests"]
++
++
++def _mc_two_cfg(table):
++    """兩個平台:android(帶表)與 other(另一個 Kotlin 平台、平台根在 other、沒寫表)。"""
++    return {"default_platform": "android", "platforms": {**_mc_run_cfg(table=table)["platforms"],
++                                                           "other": {"profile": "kotlin-junit", "root": "other", "run_cmd": _mc_cmd("other")}}}
++
++
++def t_bound_tests_module_cmd():
++    """[多模組依模組選測試指令 S3、S7] _run_bound_tests 用共用查法的指令:綁定的測試落在有自己指令的模組就用那條跑(平台欄不變、說明帶模組);
++    同名測試在兩個表內的模組兩條都跑、取最差;表有錯的平台與一半表內一半表外的那一支判證不出、不跑、說明以「模組指令表:」開頭、原因旁路帶 module-cmds;
++    合約測試閘外層原樣用那句說明、不寫 C# 專用的帳欄;規格閘逐支判定是弱證據;推送前重跑留痕照擋但不記漏網。
++    S7(沒有表時行為不變):綁定 appOnly 的判定、說明、跑的指令,以及規格閘與修正關卡共用的逐支判定,都跟原本相同。
++    判準來源:計劃〈合約測試閘〉與〈預期值表〉S3 各列、表後講 S7 的那一段。應抓到的錯:仍用平台指令跑、同名只跑一支、表有錯判紅或整道閘變成沒有設定、
++    證不出套通用說法、設定打錯字被記成漏網。"""
++    m = _load_lumos_module()
++    tops = []
++    N = "Systems/Pay.md"
++
++    def rb(proj, names, plat="android", **kw):
++        return _mc_quiet(m._run_bound_tests, proj, [(N, p, n, "real") for p, n in ((x if isinstance(x, tuple) else (plat, x)) for x in names)], **kw)[0]
++    try:
++        proj, kg, ctl = _mc_repo(tag="mc3")
++        tops.append(proj.parent)
++        res, err = rb(proj, ["moneyOnly"])
++        check("S3 綁定 moneyOnly → 綠、跑的是 money 那條、平台欄是 android、說明含 core/money",
++              err is None and [(r[0], r[1], r[2], r[3]) for r in res] == [(N, "android", "moneyOnly", "green")] and "模組 core/money" in res[0][4]
++              and _mc_log(ctl, clear=True) == ["money moneyOnly"], f"{res} {err}")
++        keep_idx, idx_calls = m._platform_name_files, []
++
++        def counting_idx(p):
++            idx_calls.append(1)
++            return keep_idx(p)
++        m._platform_name_files = counting_idx
++        try:
++            res, err = rb(proj, ["moneyOnly", "legacyOnly", "moneyTwo"])
++        finally:
++            m._platform_name_files = keep_idx
++        check("S3 一次跑三支表內模組的綁定測試 → 都綠,共用查法的索引只建一次(快取不在逐支迴圈裡建)",
++              [r[3] for r in res] == ["green"] * 3 and len(idx_calls) == 1, f"{res} {len(idx_calls)}")
++        _mc_log(ctl, clear=True)
++        _mc_flag(ctl, "FAIL", "money")
++        res, err = rb(proj, ["moneyOnly"])
++        check("S3 money 那條回 1 → 紅(說明照樣帶模組)", res[0][3] == "red" and res[0][4].startswith("rc=1") and "模組 core/money" in res[0][4], str(res))
++        _mc_log(ctl, clear=True)
++
++        _mc_set_cfg(proj, _mc_run_cfg(table=_mc_run_table(**{"feature/checkout/impl": _mc_cmd("checkout")})))
++        tails = {}
++        res, err = rb(proj, ["zeroIsRejected"], tails=tails)
++        d = res[0][4]
++        check("S3 同名測試在兩個表內的模組、money 回 1 → 一個判定:紅;兩條指令都有跑",
++              len(res) == 1 and res[0][3] == "red" and sorted(_mc_log(ctl, clear=True)) == ["checkout zeroIsRejected", "money zeroIsRejected"], f"{res}")
++        check("S3 說明列出兩個模組資料夾、測試檔路徑與各自的結果",
++              "core/money" in d and "feature/checkout/impl" in d and "MoneyTest.kt" in d and "CheckoutTest.kt" in d and "紅" in d and "綠" in d, d)
++        check("S3 輸出尾巴的旁路填最差那一項的(money 那條的輸出)", "ARGS money zeroIsRejected" in tails.get((N, "android", "zeroIsRejected"), ""), str(tails))
++        _mc_flag(ctl, "FAIL", "checkout")
++        tails = {}
++        res, err = rb(proj, ["zeroIsRejected"], tails=tails)
++        check("S3 換成 checkout 回 1 → 一樣紅(取最差,跟順序無關)", res[0][3] == "red" and len(_mc_log(ctl, clear=True)) == 2, str(res))
++        check("S3 這時輸出尾巴的旁路是 checkout 那條的(最差那一項,不是排序在前的那一項)",
++              "ARGS checkout zeroIsRejected" in tails.get((N, "android", "zeroIsRejected"), ""), str(tails))
++        _mc_flag(ctl, "FAIL")
++        keep = m._kill_run
++        try:
++            m._kill_run = lambda *a, **k: (lambda r: (r[0], r[1], 2.0, r[3]))(keep(*a, **k))
++            res, err = rb(proj, ["zeroIsRejected"])
++        finally:
++            m._kill_run = keep
++        check("S3 兩條都回 0 → 綠(都綠才綠)、耗時相加、說明仍列出兩個模組",
++              res[0][3] == "green" and res[0][5] == 4.0 and "core/money" in res[0][4] and "feature/checkout/impl" in res[0][4]
++              and len(_mc_log(ctl, clear=True)) == 2, str(res))
++
++        _mc_set_cfg(proj, _mc_run_cfg())
++        reasons = {}
++        res, err = rb(proj, ["zeroIsRejected", "moneyOnly"], reasons=reasons)
++        z, mo = res
++        check("S3 一半表內一半表外的 zeroIsRejected → 證不出、說明以「模組指令表:」開頭、含兩個資料夾,沒有任何指令是為它跑的",
++              m._MODULE_CMDS_TAG == "模組指令表:" and z[3] == "unproven" and z[4].startswith("模組指令表:平台 android 的測試 zeroIsRejected")
++              and "core/money" in z[4] and "feature/checkout/impl" in z[4] and _mc_log(ctl, clear=True) == ["money moneyOnly"], f"{z}")
++        check("S3 同批的 moneyOnly 照常綠;原因旁路只有 zeroIsRejected、碼是 module-cmds",
++              mo[3] == "green" and reasons == {(N, "android", "zeroIsRejected"): "module-cmds"} and m._MODULE_CMDS_REASON == "module-cmds", f"{mo} {reasons}")
++        check("S3 沒給原因旁路時同一支照樣判證不出(不因此出錯)", rb(proj, ["zeroIsRejected"])[0][0][3] == "unproven")
++
++        # 兩個平台:android 的表有錯、另一個平台沒寫表
++        proj2, kg2, ctl2 = _mc_repo(cfg=_mc_two_cfg(_mc_run_table(**{":bad": _mc_cmd("money")})), tag="mc3b", runner_dirs=("other",),
++                                    tests={**_MC_TESTS, "other/src/test/kotlin/OtherTest.kt": ("otherOnly",)},
++                                    notes={"Systems/Pay.md": _mc_pay_note("android:moneyOnly", "other:otherOnly")})
++        tops.append(proj2.parent)
++        _mc_touch_money(proj2)
++        reasons = {}
++        res, err = rb(proj2, [("android", "moneyOnly"), ("other", "otherOnly")], reasons=reasons)
++        a, o = res if res else ((None,) * 6, (None,) * 6)
++        check("S3 android 的表有錯 → 那支證不出、說明以「模組指令表:」開頭、含 module_cmds 與那個鍵,android 的指令沒有被執行",
++              res is not None and a[3] == "unproven" and str(a[4]).startswith("模組指令表:") and "module_cmds" in a[4] and "「:bad」" in a[4]
++              and _mc_log(ctl2, clear=True) == ["other otherOnly"], f"{res} {err}")
++        check("S3 另一個平台那支照常綠;整體沒有變成「沒有設定」;原因旁路只有 android 那支", o[3] == "green" and err is None
++              and reasons == {(N, "android", "moneyOnly"): "module-cmds"}, f"{o} {err} {reasons}")
++        v = _mc_quiet(m._bound_tests_check, proj2, "HEAD~1..HEAD")[0]
++        gov = _mc_gov_bound(proj2)
++        check("S3 經合約測試閘外層:整道閘是「證不出跑過」,原因句是那句說明、不套「跑完回成功」",
++              v["status"] == "unfilterable" and "模組指令表:平台 android 的 module_cmds 有錯" in v["reason"] and "跑完回成功" not in v["reason"]
++              and "Systems/Pay.md [moneyOnly]" in v["reason"], str(v)[:400])
++        check("S3 「有沒有其他種類的證不出」是否、C# 原因碼是空的(不印通用那句設定檔在 run_cmd)",
++              v.get("non_cs_unproven") is False and v.get("cs_reason_codes") == [] and m._bound_unfilterable_generic(v) is False, str(v)[:400])
++        check("S3 這次寫進治理帳的那一列沒有 C# 專用的欄位", len(gov) == 1 and gov[0]["kind"] == "unfilterable"
++              and not {"lang", "cs_items", "cs_reasons"} & set(gov[0]), str(gov))
++        check("S3 規格閘逐支判定:讀不出支數、證不出、說明以「模組指令表:」開頭 → 弱證據、說明是那句原文",
++              m._spec_gate_verdict(None, False, "unproven", m._MODULE_CMDS_TAG + "平台 android 的 module_cmds 有錯——x") == ("weak", "模組指令表:平台 android 的 module_cmds 有錯——x"))
++
++        # 推送前重跑風險低計劃的規格閘留痕:照擋、不記漏網
++        proj3, kg3, ctl3 = _mc_repo(cfg=_mc_run_cfg(table=_MC_NONE), tag="mc3c")
++        tops.append(proj3.parent)
++        _mc_flag(ctl3, "FAIL", "app")
++        _sg_plan2(kg3, "甲", ["- [S1] 系統應回 200 [test:moneyOnly]", "- [S2] 系統應拒絕零元 [test:zeroIsRejected]"])
++        r = run(kg3, "spec-gate", "Projects/甲_計劃")
++        check("S3 ★前置★ 還沒有表時兩條條款都紅、風險低放行並留痕", r.returncode == 0 and _sg_records(kg3), r.stdout[-600:] + r.stderr[-300:])
++        _sg_commit(proj3, "plan")
++        esc = kg3.parent / ".escape-log.jsonl"
++
++        def push():
++            r = run(kg3, "spec-gate", "--push-check", "HEAD~1..HEAD", "--repo", str(proj3))
++            return r, (esc.read_text(encoding="utf-8") if esc.exists() else "")
++        _mc_set_cfg(proj3, _mc_run_cfg())
++        r, e = push()
++        check("S3 留痕裡有 zeroIsRejected、之後寫了例設定的表(一半表內一半表外)→ 推送前重跑回擋下的訊息(含那句說明)",
++              r.returncode == 1 and "zeroIsRejected:模組指令表:" in r.stdout, r.stdout[-800:] + r.stderr[-300:])
++        check("S3 而且不記漏網", "push-gate" not in e, e[-300:])
++        _mc_set_cfg(proj3, _mc_run_cfg(table=_mc_run_table(**{":bad": _mc_cmd("money")})))
++        r, e = push()
++        check("S3 之後設定的表被改錯 → 回擋下的訊息(含那支測試與那句說明)、不記漏網",
++              r.returncode == 1 and "moneyOnly:模組指令表:平台 android 的 module_cmds 有錯" in r.stdout and "push-gate" not in e, r.stdout[-800:] + e[-300:])
++        _mc_set_cfg(proj3, _mc_run_cfg(table=_MC_NONE))
++        r, e = push()
++        check("S3 ★對照★ 同一個現場、沒有表、測試真的紅 → 照擋而且記漏網(上面兩列不是因為現場本來就不記)",
++              r.returncode == 1 and '"stage": "push-gate"' in e, r.stdout[-600:] + e[-300:])
++
++        # S7:沒有表的設定
++        proj5, kg5, ctl5 = _mc_repo(cfg=_mc_run_cfg(table=_MC_NONE), tag="mc3d")
++        tops.append(proj5.parent)
++        res, err = rb(proj5, ["appOnly"])
++        check("S7 沒有表:綁定 appOnly、指令回成功 → 綠、說明是空的(不含「模組」)、跑的指令跟原本相同",
++              err is None and [r[:5] for r in res] == [(N, "android", "appOnly", "green", "")] and _mc_log(ctl5, clear=True) == ["app appOnly"], f"{res} {err}")
++        res, err = rb(proj5, ["moneyOnly"])
++        check("S7 沒有表:別模組的測試照舊用平台指令跑", res[0][3:5] == ("green", "") and _mc_log(ctl5, clear=True) == ["app moneyOnly"], str(res))
++        rows, e = _mc_quiet(m._spec_gate_judge_items, proj5, [("S1", "android", "appOnly", "real")], lambda p: "kotlin-junit", lambda p: None)[0]
++        check("S7 規格閘與修正關卡共用的逐支判定:判定與說明跟原本相同(綠)", e is None and rows == [("S1", "android", "appOnly", "green", m._SG_NO_COUNT_WHY, "")], str(rows))
++        _mc_flag(ctl5, "FAIL", "app")
++        res, err = rb(proj5, ["appOnly"])
++        rows, e = _mc_quiet(m._spec_gate_judge_items, proj5, [("S1", "android", "appOnly", "real")], lambda p: "kotlin-junit", lambda p: None)[0]
++        check("S7 沒有表:指令回 1 → 紅、說明是結束碼與輸出尾巴(不含「模組」);逐支判定同樣是紅",
++              res[0][3] == "red" and res[0][4].startswith("rc=1 ") and "模組" not in res[0][4] and [r[3:5] for r in rows] == [("red", m._SG_NO_COUNT_WHY)], f"{res} {rows}")
++        _mc_flag(ctl5, "FAIL")
++        _mc_log(ctl5, clear=True)
++        _mc_fc_ready(proj5, kg5, ["appOnly"])
++        rc, out = _mc_fc_run(m, proj5, kg5)
++        check("S7 沒有表:修正關卡跑一支綁定測試 → 全部通過、跑的是平台指令", rc == 0 and "全部通過" in out and "app appOnly" in _mc_log(ctl5), out[-600:])
++    finally:
++        _mc_cleanup(*tops)
++    print("  ✓ t_bound_tests_module_cmd")
++
++
++def _mc_fc_ready(proj, kg, tests):
++    """把專案做成修正關卡驗得了的樣子:再提交一次「修正」(prod.py 的 clamp)、記載體席、寫修正紀錄(列 tests 這幾支)。"""
++    base = _kr_git(proj, "rev-parse", "HEAD").stdout.strip()
++    (proj / "prod.py").write_text("def clamp(n):\n    return min(n, 5)\n", encoding="utf-8")
++    _kr_commit(proj, "fix")
++    _fc_ledger(proj, kg)
++    _fc_record(proj, base, [_fc_group(tests=list(tests))])
++    return base
++
++
++def _mc_fc_run(m, proj, kg):
++    """同一個程序裡跑修正關卡(測試要替換函式)→ (rc, 標準輸出)。"""
++    import os
++    env0 = dict(os.environ)
++    for k in [k for k in os.environ if k.startswith("LUMOS_SKIP_")]:
++        del os.environ[k]
++    try:
++        rc, out, _err = _mc_quiet(m.cmd_loop_fix_check, m.Env(kg), "code-fx", "r1", repo=str(proj))
++    finally:
++        os.environ.clear()
++        os.environ.update(env0)
++    return rc, out
++
++
++def _mc_runnable(m, proj, names):
++    """規格閘開跑前(_spec_gate_runnable)對這幾支測試的判斷 → (能不能跑, 印出的字)。"""
++    pd = _mc_quiet(m.load_platforms, proj)[0]
++    ok, out, _err = _mc_quiet(m._spec_gate_runnable, [(f"S{i}", "android", n, "real") for i, n in enumerate(names, 1)], pd["platforms"], None, pd)
++    return ok, out
++
++
++def _mc_split(m, proj, names):
++    """低風險推送的延後判斷 → (留下的測試名, 延後的測試名)。"""
++    keep, defer = _mc_quiet(m._bound_tests_split_by_filterable, proj, [("N", "android", n, "real") for n in names])[0]
++    return [i[2] for i in keep], [i[2] for i in defer]
++
++
++_MC_NO_METHOD = "沒有 {method}"
++
++
++def t_bound_prechecks_module_cmd():
++    """[多模組依模組選測試指令 S4] 合約測試閘外面四處改看「這支測試實際會用的指令」:過濾探針拿模組指令去探;規格閘開跑前、修正關卡、
++    低風險推送的延後判斷依模組指令有沒有 {method} 判(同名測試任一條鎖不到就算鎖不到);表有錯或一半表內一半表外時三處一律當成照跑;
++    快取在逐支迴圈外面建(索引只建一次)。
++    判準來源:計劃〈外面四處〉與〈預期值表〉S4 各列。應抓到的錯:四處仍看平台的 run_cmd(模組指令沒被探到是假綠入口)、
++    表有錯時被略過或延後而不是交給跑的那一步、快取建在迴圈裡。"""
++    m = _load_lumos_module()
++    tops = []
++    try:
++        # 過濾探針
++        proj, kg, ctl = _mc_repo(tag="mc4", notes={"Systems/Pay.md": _mc_pay_note("moneyOnly")})
++        tops.append(proj.parent)
++        _mc_touch_money(proj)
++        _mc_flag(ctl, "LOOSE", "money")
++        v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD")[0]
++        log = _mc_log(ctl, clear=True)
++        check("S4 money 那條對不存在的測試名也回 0 → 探針探的是 money 那條(沒去探平台指令)",
++              f"money {m._FILTER_PROBE_NAME}" in log and not any(ln.startswith("app ") for ln in log), str(log))
++        check("S4 整批改判成分不出、不算有跑過,原因含 money 那條指令",
++              v["status"] == "unfilterable" and v["ran"] == 0 and "對一個根本不存在的測試名也回成功" in v["reason"] and _mc_cmd("money") in v["reason"], str(v)[:500])
++        _mc_set_cfg(proj, _mc_run_cfg(table=_mc_run_table(**{"core/money": _mc_cmd("moneyb")})))
++        v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD")[0]
++        log = _mc_log(ctl, clear=True)
++        check("S4 模組指令對不存在的測試名回非 0 → 維持綠(探的同樣是模組那條)",
++              v["status"] == "green" and v["ran"] == 1 and log == ["moneyb moneyOnly", f"moneyb {m._FILTER_PROBE_NAME}"], f"{str(v)[:300]} {log}")
++
++        # 三處「鎖不鎖得到單支」
++        fc, kgf, ctlf = _mc_repo(tag="mc4f")
++        tops.append(fc.parent)
++        _mc_fc_ready(fc, kgf, ["moneyOnly"])
++
++        def scenario(label, cfg, tests, lockable):
++            """同一份設定(提交進去)下三處的判斷;lockable=預期三處當成鎖得到單支(或照跑)。回修正關卡印出的字。"""
++            _mc_set_cfg(fc, cfg, commit=True)
++            base = _kr_git(fc, "rev-list", "--max-parents=0", "HEAD").stdout.strip()
++            _fc_record(fc, base, [_fc_group(tests=list(tests))])
++            ok, out = _mc_runnable(m, fc, tests)
++            keep, defer = _mc_split(m, fc, tests)
++            _rc, fout = _mc_fc_run(m, fc, kgf)
++            check(f"S4 {label}:規格閘開跑前{'判可跑' if lockable else '整批不跑'}", ok is lockable and (out == "" if lockable else "不能只跑一支" in out), f"{ok} {out}")
++            check(f"S4 {label}:低風險推送{'留下不延後' if lockable else '延後'}",
++                  (keep, defer) == ((list(tests), []) if lockable else ([], list(tests))), f"{keep} {defer}")
++            check(f"S4 {label}:修正關卡{'不因「鎖不到單支」記失敗' if lockable else '記失敗'}", (_MC_NO_METHOD not in fout) is lockable, fout[-700:])
++            return fout
++        fout = scenario("平台指令沒有 {method}、模組那條有", _mc_run_cfg(run_cmd=_mc_cmd("app", method=False)), ["moneyOnly"], True)
++        check("S4 而且修正關卡真的用模組那條跑過、全部通過", "全部通過" in fout and "money moneyOnly" in _mc_log(ctlf, clear=True), fout[-500:])
++        scenario("平台指令有 {method}、模組那條沒有", _mc_run_cfg(table=_mc_run_table(**{"core/money": _mc_cmd("money", method=False)})), ["moneyOnly"], False)
++        check("S4 前置檢查失敗時不啟動測試", _mc_log(ctlf, clear=True) == [], "")
++        scenario("同名測試兩條指令、一條有一條沒有", _mc_run_cfg(table=_mc_run_table(**{"core/money": _mc_cmd("money", method=False),
++                                                                           "feature/checkout/impl": _mc_cmd("checkout")})), ["zeroIsRejected"], False)
++        _mc_log(ctlf, clear=True)
++        fout = scenario("表有錯、平台指令沒有 {method}", _mc_run_cfg(table=_mc_run_table(**{":bad": _mc_cmd("money")}), run_cmd=_mc_cmd("app", method=False)),
++                        ["moneyOnly"], True)
++        check("S4 表有錯時交給跑的那一步判證不出(修正關卡的失敗原因是那句說明)、沒有任何指令被執行",
++              "moneyOnly:模組指令表:" in fout and _mc_log(ctlf, clear=True) == [], fout[-700:])
++        fout = scenario("一半表內一半表外、平台指令沒有 {method}", _mc_run_cfg(run_cmd=_mc_cmd("app", method=False)), ["zeroIsRejected"], True)
++        check("S4 一半表內一半表外同樣交給跑的那一步", "zeroIsRejected:模組指令表:" in fout and _mc_log(ctlf, clear=True) == [], fout[-700:])
++        fout = scenario("沒有表、平台指令沒有 {method}(原本的行為)", _mc_run_cfg(table=_MC_NONE, run_cmd=_mc_cmd("app", method=False)), ["appOnly"], False)
++        check("S4 沒有表時修正關卡的訊息跟原本逐字相同",
++              "appOnly:平台 android 的 run_cmd 沒有 {method},只能整套跑、證不了這一支是綠的" in fout, fout[-700:])
++
++        # 規格閘指令本身(不只開跑前那支函式):平台指令沒有 {method}、模組那條有 → 不略過,真的用模組那條跑
++        sg, kgs, ctls = _mc_repo(cfg=_mc_run_cfg(run_cmd=_mc_cmd("app", method=False)), tag="mc4s")
++        tops.append(sg.parent)
++        _sg_plan2(kgs, "乙", ["- [S1] 系統應回 200 [test:moneyOnly]"])
++        r = run(kgs, "spec-gate", "Projects/乙_計劃")
++        check("S4 lumos spec-gate:平台指令沒有 {method}、綁的測試在表內模組(那條有)→ 不印略過、用模組那條跑了那一支",
++              "不能只跑一支" not in r.stdout and "money moneyOnly" in _mc_log(ctls, clear=True), r.stdout[-600:] + r.stderr[-300:])
++
++        # 快取在逐支迴圈外面建:三支都在表內模組的測試,索引各只建一次
++        three = ["moneyOnly", "legacyOnly", "moneyTwo"]
++        _mc_set_cfg(fc, _mc_run_cfg(table={"core/money": _mc_cmd("money", method=False), "payments/legacy-pay-impl": _mc_cmd("legacy", method=False)}), commit=True)
++        _fc_record(fc, _kr_git(fc, "rev-list", "--max-parents=0", "HEAD").stdout.strip(), [_fc_group(tests=three)])
++        keep_fn, calls = m._platform_name_files, []
++
++        def counting(p):
++            calls.append(1)
++            return keep_fn(p)
++        m._platform_name_files = counting
++        try:
++            ok, _o = _mc_runnable(m, fc, three)
++            n_sg = len(calls)
++            del calls[:]
++            _mc_split(m, fc, three)
++            n_split = len(calls)
++            del calls[:]
++            _rc, fout = _mc_fc_run(m, fc, kgf)
++            n_fc = len(calls)
++        finally:
++            m._platform_name_files = keep_fn
++        check("S4 規格閘開跑前收到三支表內模組的測試 → 只建一次索引", ok is False and n_sg == 1, str(n_sg))
++        check("S4 低風險推送的延後判斷同樣只建一次", n_split == 1, str(n_split))
++        check("S4 修正關卡的紀錄裡同樣三支(都鎖不到單支、前置檢查就停)→ 只建一次索引", fout.count(_MC_NO_METHOD) == 3 and n_fc == 1, f"{n_fc} {fout[-500:]}")
++        # 合約測試閘外層:延後判斷與過濾探針共用一份快取(索引一次),_run_bound_tests 自己另建一份(再一次)→ 低風險推送一次共兩次
++        _mc_set_cfg(proj, _mc_run_cfg(table=_mc_run_table(**{"core/money": _mc_cmd("moneyc")})))
++        calls2 = []
++
++        def counting2(p):
++            calls2.append(1)
++            return keep_fn(p)
++        m._platform_name_files = counting2
++        try:
++            v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD", advisory=True)[0]
++        finally:
++            m._platform_name_files = keep_fn
++        check("S4 低風險推送經合約測試閘外層(延後判斷、跑、過濾探針都走到)→ 綠,索引共建兩次(延後判斷與探針共用一份)",
++              v["status"] == "green" and f"moneyc {m._FILTER_PROBE_NAME}" in _mc_log(ctl, clear=True) and len(calls2) == 2, f"{str(v)[:300]} {len(calls2)}")
++    finally:
++        _mc_cleanup(*tops)
++    print("  ✓ t_bound_prechecks_module_cmd")
++
++
++def _mc_recipe(test="moneyOnly", file=_MC_MONEY_KT, old="100 >= 99", new="100 > 99 /*BROKEN*/", **kw):
++    return {"invariant": "免運門檻含邊界", "test": test, "file": file, "old": old, "new": new, "note": "", **kw}
++
++
++def _mc_kill_repo(recipes, cfg=None, tag="mc5"):
++    proj, kg, ctl = _mc_repo(cfg=cfg, tag=tag)
++    _mc_kill_note(proj, kg, recipes)
++    return proj, kg, ctl
++
++
++def _mc_kill_note(proj, kg, recipes):
++    (kg / "Systems" / "Limit.md").write_text(
++        _kr_note(recipes, inv_lines=["KEY:★INVARIANT★ 免運門檻含邊界 [test:moneyOnly] [kill:recipes]"]), encoding="utf-8")
++    _kr_commit(proj, "recipes")
++
++
++def _mc_gk(m, kg, **kw):
++    """同一個程序裡跑殺傷力驗證 → (rc, 標準輸出, 標準錯誤)。"""
++    import os
++    env0 = dict(os.environ)
++    os.environ["LUMOS_KILL_TIMEOUT_FLOOR"] = "5"
++    try:
++        return _mc_quiet(m.cmd_guard_kill, m.Env(kg), "Systems/Limit", **kw)
++    finally:
++        os.environ.clear()
++        os.environ.update(env0)
++
++
++def _mc_gk_json(m, kg, **kw):
++    import json as _j
++    rc, out, err = _mc_gk(m, kg, as_json=True, **kw)
++    try:
++        rows = _j.loads(out.strip().splitlines()[-1])["results"]
++    except (ValueError, IndexError, KeyError):
++        rows = []
++    return rc, rows, err
++
++
++def _mc_kill_log(kg, clear=False):
++    p = kg.parent / ".kill-log.jsonl"
++    rows = _kill_log_rows_of(kg) if p.exists() else []
++    if clear and p.exists():
++        p.unlink()
++    return rows
++
++
++_MC_KILL_LOG_KEYS = ["ts", "node", "commit", "invariant", "test", "platform", "verdict", "note", "flaky_risk", "tail", "covers", "recipe_id", "head_sha", "weak"]
++
++
++def t_guard_kill_module_cmd():
++    """[多模組依模組選測試指令 S5] 一般殺傷力驗證(筆記登記的配方)分組鍵改成「平台加模組資料夾」:配方綁的測試落在有自己指令的模組就用那條量基準與跑壞法,
++    結果列與殺傷力帳本的平台欄是原平台名、另帶 module;同名測試落在多個模組(都在表內而且指令不同,或一半表內一半表外)那條配方記成錯誤、其他照跑;
++    表有錯時那個平台的配方各記一列錯誤(不開隔離樹、不量基準);選擇點與人裁借這支函式跑臨時配方時不依模組重新分組;沒有表時帳本列一個欄位都不變。
++    判準來源:計劃〈一般殺傷力驗證〉與〈預期值表〉S5 各列。應抓到的錯:測試名沒先去平台前綴就查表(安靜分到沒有模組的那一組)、同名時替使用者挑一支跑、
++    分組階段就寫結果列(漏蓋配方身分)、手寫的平台名指得到模組平台資料、未提交提醒每組印一次。"""
++    m = _load_lumos_module()
++    tops = []
++    zero = _mc_recipe(test="zeroIsRejected", old="FEE = 7", new="FEE = 8 /*BROKEN*/")
++    try:
++        proj, kg, ctl = _mc_kill_repo([_mc_recipe()])
++        tops.append(proj.parent)
++        rc, rows, err = _mc_gk_json(m, kg)
++        klog = _mc_kill_log(kg, clear=True)
++        log = _mc_log(ctl, clear=True)
++        check("S5 配方綁 moneyOnly → 用 money 那條量基準與跑壞法、判殺掉", rc == 0 and [r["verdict"] for r in rows] == ["killed"] and log == ["money moneyOnly"] * 2,
++              f"rc={rc} {rows} {log} {err[-300:]}")
++        check("S5 --json 的列平台欄是 android、module 是 core/money", len(rows) == 1 and rows[0].get("platform") == "android" and rows[0].get("module") == "core/money", str(rows))
++        check("S5 殺傷力帳本的列平台欄是 android、另帶 module(放在 weak 之後),其餘欄位與順序不變",
++              len(klog) == 1 and klog[0]["platform"] == "android" and klog[0].get("module") == "core/money"
++              and list(klog[0]) == _MC_KILL_LOG_KEYS + ["module"], str(klog))
++        for label, tname in (("帶平台前綴 android:moneyOnly", "android:moneyOnly"), ("平台前綴後面的名字再包一層反引號", "android:`moneyOnly`")):
++            _mc_kill_note(proj, kg, [_mc_recipe(test=tname)])
++            rc, rows, err = _mc_gk_json(m, kg)
++            _mc_kill_log(kg, clear=True)
++            check(f"S5 配方的測試寫成{label} → 一樣判殺掉、module 是 core/money",
++                  rc == 0 and [(r["verdict"], r.get("module")) for r in rows] == [("killed", "core/money")] and _mc_log(ctl, clear=True) == ["money moneyOnly"] * 2,
++                  f"rc={rc} {rows} {err[-300:]}")
++
++        _mc_kill_note(proj, kg, [zero, _mc_recipe()])
++        rc, rows, err = _mc_gk_json(m, kg)
++        klog = _mc_kill_log(kg, clear=True)
++        z = next((r for r in rows if r.get("test") == "zeroIsRejected"), {})
++        check("S5 配方綁一半表內一半表外的 zeroIsRejected → 這條記錯誤、訊息含兩個資料夾與改名;同批綁 moneyOnly 的照跑",
++              rc == 2 and z.get("verdict") == "error" and "core/money" in z.get("detail", "") and "feature/checkout/impl" in z.get("detail", "")
++              and "改名" in z.get("detail", "") and [r["verdict"] for r in rows if r.get("test") == "moneyOnly"] == ["killed"]
++              and _mc_log(ctl, clear=True) == ["money moneyOnly"] * 2, f"rc={rc} {rows} {err[-300:]}")
++        kz = next((r for r in klog if r.get("test") == "zeroIsRejected"), {})
++        check("S5 錯誤列的平台欄是 android、沒有 module 欄、配方身分不是空的、提交欄跟同批其他列一致",
++              z.get("platform") == "android" and "module" not in z and bool(z.get("recipe_id")) and len(klog) == 2 and "module" not in kz
++              and bool(kz.get("recipe_id")) and kz.get("recipe_id") != klog[1 - klog.index(kz)].get("recipe_id")
++              and len({r["commit"] for r in klog}) == 1 and all(r["commit"] for r in klog), f"{z} {klog}")
++        _mc_set_cfg(proj, _mc_run_cfg(table=_mc_run_table(**{"feature/checkout/impl": _mc_cmd("checkout")})))
++        rc, rows, err = _mc_gk_json(m, kg)
++        _mc_kill_log(kg, clear=True)
++        z = next((r for r in rows if r.get("test") == "zeroIsRejected"), {})
++        check("S5 兩份都在表內、指令不同 → 同樣記錯誤、訊息含兩個資料夾(不替使用者挑一支)",
++              z.get("verdict") == "error" and "core/money" in z.get("detail", "") and "feature/checkout/impl" in z.get("detail", "")
++              and "MoneyTest.kt" in z.get("detail", "") and "zeroIsRejected" not in " ".join(_mc_log(ctl, clear=True)), f"{rows}")
++        _mc_set_cfg(proj, _mc_run_cfg())
++
++        # 選擇點與人裁借這支函式跑臨時配方:不依模組重新分組
++        rc, rows, err = _mc_gk_json(m, kg, recipes_override=[_mc_recipe()], source=m._CHOICE_KILL_GATE)
++        log = _mc_log(ctl, clear=True)
++        check("S5 帶選擇點來源標記、臨時配方綁 moneyOnly → 用平台指令跑(跟原本一樣)、結果列沒有 module",
++              len(rows) == 1 and "module" not in rows[0] and rows[0]["platform"] == "android" and log and all(ln == "app moneyOnly" for ln in log), f"{rows} {log}")
++        out = {}
++        rc, _o, err = _mc_gk(m, kg, recipes_override=[_mc_recipe()], result_out=out)
++        klog = _mc_kill_log(kg, clear=True)
++        log = _mc_log(ctl, clear=True)
++        check("S5 帶臨時配方、不帶來源標記(人裁的呼叫法)→ 同樣用平台指令跑、帳本列沒有 module",
++              len(out.get("rows") or []) == 1 and len(klog) == 1 and "module" not in klog[0] and list(klog[0])[:14] == _MC_KILL_LOG_KEYS
++              and log and all(ln == "app moneyOnly" for ln in log), f"{out} {klog} {log}")
++
++        _mc_kill_note(proj, kg, [_mc_recipe(platform="android@core/money")])
++        rc, rows, err = _mc_gk_json(m, kg)
++        check("S5 配方的平台欄寫 android@core/money → 記錯誤「平台不在設定裡」", rc == 2 and [r["verdict"] for r in rows] == ["error"]
++              and "平台 'android@core/money' 不在 config" in rows[0]["detail"] and "module" not in rows[0], f"{rows}")
++        _mc_kill_note(proj, kg, [_mc_recipe()])
++        rc, rows, err = _mc_gk_json(m, kg, platform_override="android@core/money")
++        check("S5 用 --platform android@core/money → 同樣記錯誤「平台不在設定裡」", rc == 2 and [r["verdict"] for r in rows] == ["error"]
++              and "不在 config" in rows[0]["detail"], f"{rows}")
++        _mc_kill_log(kg, clear=True)
++        _mc_log(ctl, clear=True)
++
++        # 表有錯:每條配方各記一列錯誤,不開隔離樹、不量基準
++        _mc_kill_note(proj, kg, [_mc_recipe(), _mc_recipe(old="FEE = 7", new="FEE = 8 /*BROKEN*/")])
++        _mc_set_cfg(proj, _mc_run_cfg(table=_mc_run_table(**{":bad": _mc_cmd("money")})))
++        keep_wt, opened = m._isolated_worktree, []
++
++        def spy_wt(*a, **k):
++            opened.append(1)
++            return keep_wt(*a, **k)
++        m._isolated_worktree = spy_wt
++        try:
++            rc, rows, err = _mc_gk_json(m, kg)
++        finally:
++            m._isolated_worktree = keep_wt
++        check("S5 表有錯的設定、筆記登記的兩條配方 → 各記一列錯誤、訊息含 module_cmds、配方身分不是空的",
++              rc == 2 and [r["verdict"] for r in rows] == ["error", "error"] and all("module_cmds" in r["detail"] and "「:bad」" in r["detail"] and r.get("recipe_id") for r in rows)
++              and len({r["recipe_id"] for r in rows}) == 2, f"{rows}")
++        check("S5 而且沒有量基準、沒有開隔離樹", _mc_log(ctl, clear=True) == [] and opened == [], f"{opened}")
++        _mc_kill_log(kg, clear=True)
++        rc, rows, err = _mc_gk_json(m, kg, recipes_override=[_mc_recipe()], source=m._CHOICE_KILL_GATE)
++        check("S5 表有錯時,選擇點借這支函式跑的臨時配方不看表的錯(照舊用平台指令跑)",
++              [r["verdict"] for r in rows] == ["survived"] and all(ln == "app moneyOnly" for ln in _mc_log(ctl, clear=True)), f"{rows}")
++
++        # 三條配方分到兩組;平台根有未提交變更:提醒只印一次
++        _mc_set_cfg(proj, _mc_run_cfg())
++        _mc_kill_note(proj, kg, [_mc_recipe(), _mc_recipe(old="FEE = 7", new="FEE = 8 /*BROKEN*/"),
++                                 _mc_recipe(test="appOnly", file=_MC_APP_KT, old="1 >= 0", new="1 > 0 /*BROKEN*/")])
++        (proj / "untracked.txt").write_text("x\n", encoding="utf-8")
++        rc, out, err = _mc_gk(m, kg)
++        klog = _mc_kill_log(kg, clear=True)
++        log = _mc_log(ctl, clear=True)
++        check("S5 三條配方分到兩組(兩條在 core/money、一條在 app)→ 都殺掉;模組那組共用一次基準",
++              rc == 0 and [(r["verdict"], r.get("module")) for r in klog] == [("killed", "core/money"), ("killed", "core/money"), ("killed", None)]
++              and log.count("money moneyOnly") == 3 and log.count("app appOnly") == 2, f"rc={rc} {klog} {log} {err[-300:]}")
++        check("S5 平台根有未提交變更 → 提醒只印一次", out.count("有未提交變更") == 1, out)
++        (proj / "untracked.txt").unlink()
++
++        # 沒有表的設定:帳本列沒有 module,欄位與順序不變
++        _mc_set_cfg(proj, _mc_run_cfg(table=_MC_NONE))
++        _mc_kill_note(proj, kg, [_mc_recipe(test="appOnly", file=_MC_APP_KT, old="1 >= 0", new="1 > 0 /*BROKEN*/")])
++        rc, rows, err = _mc_gk_json(m, kg)
++        klog = _mc_kill_log(kg, clear=True)
++        check("S5 沒有表的設定、配方綁 appOnly → 殺掉;帳本列與 --json 列都沒有 module,帳本欄位與順序跟原本相同",
++              rc == 0 and [r["verdict"] for r in rows] == ["killed"] and "module" not in rows[0] and len(klog) == 1 and list(klog[0]) == _MC_KILL_LOG_KEYS
++              and _mc_log(ctl, clear=True) == ["app appOnly"] * 2, f"rc={rc} {rows} {klog}")
++        # 配方自己手寫了 module 欄:結果列與帳本的 module 只認分組結果,手寫的不帶出去
++        _mc_kill_note(proj, kg, [_mc_recipe(test="appOnly", file=_MC_APP_KT, old="1 >= 0", new="1 > 0 /*BROKEN*/", module="core/money")])
++        rc, rows, err = _mc_gk_json(m, kg)
++        klog = _mc_kill_log(kg, clear=True)
++        _mc_log(ctl, clear=True)
++        check("S5 沒有表的設定、配方自己手寫 module 欄 → 殺掉;--json 列與帳本列都沒有 module(手寫的不算數)",
++              rc == 0 and [r["verdict"] for r in rows] == ["killed"] and "module" not in rows[0] and len(klog) == 1 and list(klog[0]) == _MC_KILL_LOG_KEYS,
++              f"rc={rc} {rows} {klog}")
++        _mc_set_cfg(proj, _mc_run_cfg())
++        rc, rows, err = _mc_gk_json(m, kg)
++        klog = _mc_kill_log(kg, clear=True)
++        check("S5 有表的設定、配方綁表外的 appOnly 卻手寫 module: core/money → 用平台指令跑、兩種列都沒有 module",
++              rc == 0 and [r["verdict"] for r in rows] == ["killed"] and "module" not in rows[0] and len(klog) == 1 and "module" not in klog[0]
++              and _mc_log(ctl, clear=True) == ["app appOnly"] * 2, f"rc={rc} {rows} {klog}")
++        _mc_set_cfg(proj, _mc_run_cfg(table=_MC_NONE))
++        _mc_kill_note(proj, kg, [_mc_recipe()])
++        rc, rows, err = _mc_gk_json(m, kg)
++        check("S5 沒有表時,別模組的測試照舊用平台指令(壞法抓不到 → 存活),不會被分到模組那一組",
++              [r["verdict"] for r in rows] == ["survived"] and "module" not in rows[0] and all(ln == "app moneyOnly" for ln in _mc_log(ctl, clear=True)), f"{rows}")
++    finally:
++        _mc_cleanup(*tops)
++    print("  ✓ t_guard_kill_module_cmd")
++
++
++def _mc_srk(m, kg, test):
++    """同一個程序裡實際跑人裁的殺傷力那一段(不替換 cmd_guard_kill)→ (回傳值, 標準錯誤裡「擋下:殺傷力判定是」那一行)。"""
++    import os
++    env0 = dict(os.environ)
++    os.environ["LUMOS_KILL_TIMEOUT_FLOOR"] = "5"
++    try:
++        got, _out, err = _mc_quiet(m._situation_rule_kill, m.Env(kg), "Systems/Limit", "S1", test, _MC_MONEY_KT, "100 >= 99", "100 > 99 /*BROKEN*/", 5.0)
++    finally:
++        os.environ.clear()
++        os.environ.update(env0)
++    return got, next((ln for ln in err.splitlines() if ln.startswith("擋下:殺傷力判定是")), err[-400:])
++
++
++def t_platform_cmd_key():
++    """[多模組依模組選測試指令 S6] 印「去改哪個設定鍵」的共用函式:帶模組回表的那一列、不帶回原本的寫法(單平台與多平台各自正確);
++    規格閘開跑前與修正關卡「指令沒有 {method}」的訊息在指令來自表時指到表的那一列、來自平台時不變;人裁拿到基準不綠、測試在表內的模組、
++    平台指令鎖得到單支時,多講空窗期提示、下一步建議不叫人改 run_cmd,其餘情形訊息逐字不變;殺傷力驗證這一側一個欄位都不加。
++    判準來源:計劃〈設定鍵的印法與空窗期提示〉與〈預期值表〉S6 各列。應抓到的錯:單平台寫法印成 platforms.…、提示在整套跑的設定下也出現、
++    查的過程出錯影響人裁、為了提示在殺傷力驗證的結果列加欄位。"""
++    import inspect
++    m = _load_lumos_module()
++    tops = []
++    try:
++        multi, single = {"multiplatform": True}, {"multiplatform": False}
++        key = m._platform_cmd_key
++        check("S6 多平台、帶模組 → 指到表的那一列", key(multi, "android", "core/money") == 'platforms.android.module_cmds["core/money"]', key(multi, "android", "core/money"))
++        check("S6 多平台、不帶模組 → 原本的寫法", key(multi, "android") == "platforms.android.run_cmd", key(multi, "android"))
++        check("S6 單平台寫法、帶模組 → 鍵在 test 底下", key(single, "kotlin-junit", "core/money") == 'test.module_cmds["core/money"]', key(single, "kotlin-junit", "core/money"))
++        check("S6 單平台寫法、不帶模組 → test.run_cmd", key(single, "kotlin-junit") == "test.run_cmd", key(single, "kotlin-junit"))
++
++        proj, kg, ctl = _mc_kill_repo([_mc_recipe()], tag="mc6")
++        tops.append(proj.parent)
++        no_m = _mc_run_table(**{"core/money": _mc_cmd("money", method=False)})
++        _mc_set_cfg(proj, _mc_run_cfg(table=no_m))
++        ok, out = _mc_runnable(m, proj, ["moneyOnly"])
++        check("S6 money 那條沒有 {method}:規格閘開跑前的略過提示點名模組、指到表的那一列",
++              ok is False and 'platforms.android.module_cmds["core/money"]' in out and "模組 core/money" in out and "{method}" in out, out)
++        _mc_set_cfg(proj, _mc_run_cfg(run_cmd=_mc_cmd("app", method=False)))
++        ok, out = _mc_runnable(m, proj, ["appOnly"])
++        check("S6 平台指令沒有 {method}、測試不在表內的模組:略過提示跟原本逐字相同(指 run_cmd)",
++              ok is False and out == ("[spec-gate] 跑: —(略過:平台 android 的測試指令不能只跑一支;在 .lumos/config.json 的 test.run_cmd 加上 {method} 佔位符,"
++                                      "例如 `python3 -m pytest -k {method}`)\n"), out)
++        fc, kgf, _ctlf = _mc_repo(cfg=_mc_run_cfg(table=no_m), tag="mc6f")
++        tops.append(fc.parent)
++        _mc_fc_ready(fc, kgf, ["moneyOnly"])
++        rc, fout = _mc_fc_run(m, fc, kgf)
++        check("S6 同一份設定:修正關卡的失敗訊息同樣指到表的那一列",
++              rc == 1 and 'platforms.android.module_cmds["core/money"]' in fout and "模組 core/money" in fout and _MC_NO_METHOD in fout, fout[-700:])
++
++        # 人裁自己查:那支測試是不是在表內的模組
++        env = m.Env(kg)
++        gap = m._situation_rule_module_gap
++        _mc_set_cfg(proj, _mc_run_cfg())
++        check("S6 例設定、測試 moneyOnly(與帶平台前綴的寫法)→ 真", gap(env, None, "moneyOnly") is True and gap(env, "android", "android:moneyOnly") is True)
++        check("S6 測試 appOnly(不在表內的模組)→ 假", gap(env, None, "appOnly") is False)
++        check("S6 測試 zeroIsRejected(一半表內一半表外)→ 真", gap(env, None, "zeroIsRejected") is True)
++        check("S6 沒有現場可查(env 是 None)→ 假、不丟例外", gap(None, None, "moneyOnly") is False)
++        keep = (m._platform_name_files, m._module_cmd_targets)
++        try:
++            calls = []
++
++            def boom(*a, **k):
++                calls.append(1)
++                raise RuntimeError("不該被叫到")
++            m._module_cmd_targets = boom
++            check("S6 共用查法一呼叫就丟例外 → 假、不丟例外(提示壞掉不能影響人裁)", gap(env, None, "moneyOnly") is False and calls == [1], str(calls))
++            m._module_cmd_targets = keep[1]
++            del calls[:]
++            m._platform_name_files = boom
++            _mc_set_cfg(proj, _mc_run_cfg(table=_MC_NONE))
++            check("S6 沒有表的設定 → 假,而且不建索引", gap(env, None, "moneyOnly") is False and calls == [], str(calls))
++            _mc_set_cfg(proj, _mc_run_cfg(table=_mc_run_table(**{":bad": _mc_cmd("money")})))
++            check("S6 表有錯的設定 → 假(當成沒有表),同樣不建索引", gap(env, None, "moneyOnly") is False and calls == [], str(calls))
++            _mc_set_cfg(proj, _mc_run_cfg(run_cmd=_mc_cmd("app", method=False)))
++            check("S6 平台指令整套跑(沒有 {method})→ 假,同樣不建索引", gap(env, None, "moneyOnly") is False and calls == [], str(calls))
++        finally:
++            m._platform_name_files, m._module_cmd_targets = keep
++        (proj / ".lumos" / "config.json").write_text("{壞掉的 JSON", encoding="utf-8")
++        check("S6 設定檔讀不了 → 假、不丟例外", gap(env, None, "moneyOnly") is False)
++
++        adv = m._situation_rule_kill_advice
++        old_abort = adv({"verdict": "abort"})
++        check("S6 下一步建議:基準不綠而且在表內的模組 → 換成不叫人改指令的那一句(兩條放行都點名、講放行說明的格式)",
++              adv({"verdict": "abort"}, module_gap=True) == m._SITUATION_RULE_MODULE_GAP_ADVICE and "不要為此改 run_cmd" in m._SITUATION_RULE_MODULE_GAP_ADVICE
++              and "lumos lint-waive choice:<檔>:<行>" in m._SITUATION_RULE_MODULE_GAP_ADVICE and "不適用:" in m._SITUATION_RULE_MODULE_GAP_ADVICE)
++        check("S6 其他判定帶了 module_gap 也不換;不帶時跟原本逐字相同",
++              adv({"verdict": "survived"}, module_gap=True) == adv({"verdict": "survived"}) and adv({"verdict": "error"}, module_gap=True) == adv({"verdict": "error"})
++              and "篩選沒選到要改 run_cmd 或綁定名" in old_abort and adv({"verdict": "abort"}, module_gap=False) == old_abort)
++        check("S6 空窗期提示那句常數講明還不會依模組換指令", "還不會依模組換指令" in m._SITUATION_RULE_MODULE_GAP_HINT and "module_cmds" in m._SITUATION_RULE_MODULE_GAP_HINT)
++        src = inspect.getsource(m._situation_rule_kill)
++        check("S6 人裁只在判定是基準不綠時才查(一次人裁最多查一次)", src.count("_situation_rule_module_gap(") == 1 and '"abort"' in src, "")
++
++        # 實際跑人裁的殺傷力那一段(RUN app 那條回 1 → 基準不綠)
++        _mc_flag(ctl, "FAIL", "app")
++
++        def srk(cfg, test):
++            _mc_set_cfg(proj, cfg)
++            got, line = _mc_srk(m, kg, test)
++            rows = [{k: v for k, v in r.items() if k != "ts"} for r in _mc_kill_log(kg, clear=True)]
++            return got, line, rows, _mc_log(ctl, clear=True)
++        got, line, k_tab, log = srk(_mc_run_cfg(), "moneyOnly")
++        _g0, line0, k_no, log0 = srk(_mc_run_cfg(table=_MC_NONE), "moneyOnly")
++        check("S6 人裁、臨時配方綁 moneyOnly、有表 → 基準不綠,訊息多講空窗期提示、建議不叫人改 run_cmd",
++              got == (None, 2) and "殺傷力判定是 基準不綠" in line and m._SITUATION_RULE_MODULE_GAP_HINT in line and "不要為此改 run_cmd" in line and "不適用:" in line
++              and "要改 run_cmd 或綁定名" not in line, line)
++        check("S6 ★對照★ 同一個現場沒有表 → 原本那句建議(現場成立:沒有表時訊息含「要改 run_cmd 或綁定名」)",
++              "殺傷力判定是 基準不綠" in line0 and "要改 run_cmd 或綁定名" in line0 and "還不會依模組換指令" not in line0, line0)
++        check("S6 人裁仍用平台指令跑(不依模組換);寫進殺傷力帳本的那一列跟沒有表時逐欄相同",
++              log == log0 == ["app moneyOnly"] and len(k_tab) == 1 and k_tab == k_no and "module" not in k_tab[0], f"{log} {k_tab} {k_no}")
++        _g1, line1, _k1, _l1 = srk(_mc_run_cfg(), "appOnly")
++        _g2, line2, _k2, _l2 = srk(_mc_run_cfg(table=_MC_NONE), "appOnly")
++        check("S6 臨時配方綁 appOnly(不在表內的模組)→ 印出的訊息跟沒有表時逐字相同", line1 == line2 and "要改 run_cmd 或綁定名" in line1, f"{line1}\n{line2}")
++        _g3, line3, _k3, _l3 = srk(_mc_run_cfg(run_cmd=_mc_cmd("app", method=False)), "moneyOnly")
++        check("S6 平台指令整套跑時不講空窗期提示", "還不會依模組換指令" not in line3 and "不要為此改 run_cmd" not in line3, line3)
++
++        # 殺傷力驗證這一側:結果列、選擇點收到的列、交給人裁的那份結果都跟沒有表時逐鍵相同
++        def gk_rows(cfg):
++            _mc_set_cfg(proj, cfg)
++            seen = []
++            _rc, rows, _e = _mc_gk_json(m, kg, recipes_override=[_mc_recipe()], source=m._CHOICE_KILL_GATE, on_row=seen.append)
++            out = {}
++            _mc_gk(m, kg, recipes_override=[_mc_recipe()], result_out=out)
++            _mc_kill_log(kg, clear=True)
++            _mc_log(ctl, clear=True)
++            return rows, seen, out.get("rows")
++        r_tab, r_no = gk_rows(_mc_run_cfg()), gk_rows(_mc_run_cfg(table=_MC_NONE))
++        check("S6 帶選擇點來源標記與不帶(給 result_out)各跑一次:結果列、選擇點收到的列、result_out 的列都跟沒有表時逐鍵相同",
++              r_tab == r_no and len(r_tab[0]) == 1 and r_tab[0][0]["verdict"] == "abort" and len(r_tab[1]) == 1 and len(r_tab[2] or []) == 1
++              and not any("module" in k for part in r_tab for row in part for k in row), f"{r_tab}\n{r_no}")
++        _mc_flag(ctl, "FAIL")
++        _g4, line4, _k4, _l4 = srk(_mc_run_cfg(), "moneyOnly")
++        check("S6 有表、測試在表內的模組,但判定不是基準不綠(平台指令回成功、壞法沒被抓到 → survived)→ 不講空窗期提示、建議照原本",
++              "殺傷力判定是 survived" in line4 and "還不會依模組換指令" not in line4 and "不要為此改 run_cmd" not in line4, line4)
++    finally:
++        _mc_cleanup(*tops)
++    print("  ✓ t_platform_cmd_key")
++
++
+ if __name__ == "__main__":
+     sys.exit(main())

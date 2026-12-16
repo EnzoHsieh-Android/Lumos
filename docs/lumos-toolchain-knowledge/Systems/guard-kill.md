@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-10
-updated: 2026-12-15
+updated: 2026-12-16
 self_audit: gpt-5.6-sol/2026-10-07
 about_code_stamp: batch-2026-08-23/2026-08-23/2faf3eec082c
 responsibility: guard kill 殺傷力驗證:合約配方(kill-add/kill-rm)、隔離工作樹裡套宣告式壞法跑綁定測試的八態判定、殺傷力帳本與背書讀者;也是人裁(situation-rule)與改動選擇點(choice-kill)臨時配方的唯一判法(它們只用選用參數接上);choice-kill 準備物件在每個平台組建樹後、跑配方前的呼叫點(prep、prep_only)與它在那棵樹裡做的合批編譯檢查(原樹對照、批次套上與還原、單獨確認、編譯預算)與合併快篩共用的量齊單支基準(_kill_measure_singles);逐支流程、合併快篩、合批編譯與感染觀測四處共用的寫檔圍欄(_kill_target)與還原步驟(_kill_revert)。不負責:挑哪些行產生壞法(規格閘的選擇點那段)、治理帳的判定紀錄
@@ -21,7 +21,7 @@ summary: |-
   PITFALL:[2026-09-28 設計審 r3 外家席]plan、settle、abandon 原本改家筆記都在寫入鎖外,兩個指令同時改同一篇家筆記,後寫的會用舊內容蓋掉先寫的(例:settle 蓋掉同時 plan 寫的預告行,留下 pending 守衛紀錄卻沒有預告行);現在三支各自從讀到寫整段拿鎖。settle 第一步做完、第二步失敗時重跑只補第二步,守衛紀錄已是 pass 就回 0 [test:t_guard_commands_hold_vault_lock] [test:t_guard_settle_recovers_half_done]
   KEY:★INVARIANT★ guard kill rc 優先序:survived→rc1、drifted/abort/error→rc2、弱證據(unattributed/timeout)不放行執行錯誤 [test:t_guard_kill_rc_precedence] [audit:sonnet/2026-07-29]
   KEY:★INVARIANT★ guard kill --json 模式**成功跑完時(rc 0/1)** stdout 恰一行合法 JSON(所有診斷走 stderr;rc2 早退路徑不印 JSON=範圍外,明文收窄) [test:t_guard_kill_json_purity] [audit:sonnet/2026-07-29]
-  KEY:宣告式壞法(人寫,從業務行為推導非實作反轉;繞開等價變異不可判定)｜run_cmd由config宣告(platforms.X.run_cmd/legacy test.run_cmd,{method}佔位+shlex.quote+killpg)｜**八態**(2026-07-29 oracle品質包升級,取代舊六態):killed(強證據,歸因到綁定測試)/killed_unattributed(紅了但歸不到該測試)/timed_out_weak(**不再計為 killed**,舊版歸 killed 是假強殺)/survived(稻草人rc1)/drifted/abort/error/skipped(2026-11-14 改動選擇點起:只在傳了 stop_group_on 時出現,同一組已有決定性結果就略過,不算進 rc)
+  KEY:宣告式壞法(人寫,從業務行為推導非實作反轉;繞開等價變異不可判定)｜run_cmd由config宣告(platforms.X.run_cmd/legacy test.run_cmd,{method}佔位+shlex.quote+killpg;平台寫了模組指令表 module_cmds 時,筆記登記的配方照綁定測試所在的模組換成表裡那條,表的寫法見 [[Systems/test-profile-multiplatform]])｜**八態**(2026-07-29 oracle品質包升級,取代舊六態):killed(強證據,歸因到綁定測試)/killed_unattributed(紅了但歸不到該測試)/timed_out_weak(**不再計為 killed**,舊版歸 killed 是假強殺)/survived(稻草人rc1)/drifted/abort/error/skipped(2026-11-14 改動選擇點起:只在傳了 stop_group_on 時出現,同一組已有決定性結果就略過,不算進 rc)
   KEY:baseline前置(cargo-mutants)防假殺;timeout=baseline×5下限20s(LUMOS_KILL_TIMEOUT_FLOOR可覆寫);worktree只隔離原始碼不隔離DB(hermetic警語);HEAD基準(dirty大聲警告)
   KEY:★DEBT★ hydration(未提交帶入)與lockfile v1砍(否決位裁);E2E maestro {method}不適用;冷build成本;submodule不init
   KEY:★誠實界線[2026-07-23 日報吸收]★——殺傷率有天花板:「殺得掉」≠「殺得準」。研究(arXiv 2606.10417)實測突變殺傷率 7-9 成的測試仍漏一大片未真正驗到的行為,且很多「殺掉」是程式碰巧崩(rc≠0)、非斷言真的檢查了被改壞的行為。(更正 2026-10-12：原文數字是殺傷率超過九成、甚至百分之百的方法仍有一半以上漏驗行為,7–9 成那兩桶只占 5.6%;「很多殺掉是碰巧崩」原文找不到,原文反而以「殺掉要靠斷言偵測」為前提。「killed 只證翻紅、不證斷言指到被改的欄位」是 Lumos 自己的推論)**對 lumos 兩重意義**:①guard-kill 判 killed 只證「綁定測試對這個壞法翻紅」,不證斷言指到被改的業務欄位——高風險合約可加一句「準殺」檢查(失敗測試斷言須提及被弄壞的欄位/行為,非只看 rc)②**打臉 2026-07-22 日報 inspiration「把 Check K 健康指標從『數測試』換成『殺傷率』」**(該 inspiration 未落地)——別把可鑽的『數量』換成另一個可鑽的『殺傷率』;真要換,健康指標得是『準殺』(斷言驗到規則),不是裸殺傷率。載重合約留「這條到底驗了哪些行為」比留一個殺傷率數字誠實
@@ -110,6 +110,11 @@ summary: |-
   WHY:命令字面叫到 dotnet 時,_kill_run、_lint_run_and_parse 與 dotnet-sarif 自己開的建置都給子程序自己的 TMPDIR/TMP/TEMP、跑完整個刪,並設 MSBUILDDISABLENODEREUSE=1 與 UseSharedCompilation=false(使用者已設照他的) [出處:[[Issues/CSharp實跑查到的三個小毛病]];2026-12-15 .NET 9 實跑] [因:dotnet 在 Linux/macOS 取 TMPDIR 當暫存目錄,dotnet test 每跑一次在系統暫存區留 GUID 空目錄與 MSBuildTemp、NuGetScratch 沒人收;換了暫存目錄卻不關常駐程序,每次多掛一個帶著被刪目錄的編譯伺服器] [不選:所有命令一律換 TMPDIR(Gradle、Xcode 的常駐程序可能靠它找彼此)、事後掃系統暫存區刪空目錄(分不出是誰的)] [test:t_dotnet_child_tmpdir_cleaned]
   PITFALL:叫 dotnet 的子程序專屬暫存目錄只在正常結束時刪過測試,逾時、開不了程序、被中斷與工作樹模式收到 SIGTERM 的路沒人守 [出處:代碼審 code-CSharp問題單輸出批 r1] [根因:原測試只走正常路徑;工作樹模式的 SIGTERM 處理器 os._exit 不跑 finally,暫存目錄要登記在登記表 borrowed_dirs 格才刪得到] [test:t_dotnet_child_tmpdir_cleaned_on_abort]
   WHY:外層 _kill_run 也把 lumos 的 dotnet-sarif 轉接命令當成叫 dotnet、給專屬暫存目錄整棵刪 [出處:代碼審 code-CSharp問題單輸出批 r2] [因:外層逾時或中斷對整個群組 SIGKILL,dotnet-sarif 自己的 finally 不跑、它開的暫存目錄留在系統暫存區;外層給的 TMPDIR 讓它再開的落在那棵底下一起刪] [不選:讓 dotnet-sarif 自己接訊號清理(SIGKILL 接不到)] [test:t_dotnet_child_tmpdir_sarif_outer_timeout]
+  WHY:一般殺傷力驗證(筆記登記的配方)的分組鍵是「平台加模組資料夾」兩格,配方綁的測試落在表內模組就用那個模組的平台資料量基準與跑壞法;結果列與殺傷力帳本的平台欄照舊是原平台名,模組那一組的列另帶 module 欄,沒有表的專案一欄都不多 [出處:[[Projects/多模組依模組選測試指令_計劃]]〈一般殺傷力驗證〉] [因:平台指令跑不到別模組的測試,量基準就不綠;模組平台資料沒有名字,所以帳上用原平台名加一欄模組來記] [不選:替模組造一個有名字的平台;設組數上限或替它開建置快取(五個模組的實驗專案量到每組多半分鐘到一分鐘,依序跑不疊加資源,見 [[Verification/Android多模組實驗專案實跑基線]])] [代價:每多一組多一棵隔離工作樹與一次冷編譯,依序跑、只會跑得久] [test:t_guard_kill_module_cmd]
+  WHY:配方綁的測試同名落在多個模組(都在表內而且指令不同,或一半表內一半表外)時那條配方不跑、記一列錯誤並列出模組資料夾,同批其他配方照跑 [出處:[[Projects/多模組依模組選測試指令_計劃]]〈一般殺傷力驗證〉] [因:殺傷力驗證要一支明確的測試,替它挑一支跑,挑錯就是拿不相干的測試替合約背書] [不選:替使用者挑一支跑(例如排序在前的那一支)] [代價:上線前留下的同名測試「殺掉」列在程式碼沒再改動的期間仍會替那條配方背書] [test:t_guard_kill_module_cmd]
+  WHY:結果列與殺傷力帳本的 module 欄只認分組結果:配方自己帶的 module 欄在蓋章時先拿掉,模組那一組才由工具填上 [出處:[[Projects/多模組依模組選測試指令_計劃]] 實作] [因:配方是使用者手寫在筆記裡的資料,結果列是從配方展開的;不拿掉的話手寫一個 module 欄就能讓帳本列看起來像用過某個模組的指令] [不選:信任配方帶的欄位] [test:t_guard_kill_module_cmd]
+  WHY:選擇點流程與人裁借這支函式跑臨時配方時不依模組分組,也不看表的錯,照舊只用平台的 run_cmd [出處:[[Projects/多模組依模組選測試指令_計劃]]〈一般殺傷力驗證〉與設計審 r1] [因:人裁進來之前有兩道只讀平台指令的事前檢查,只換後面的執行會變成事前檢查看一條指令、實際跑另一條;選擇點自己的挑測試、合併快篩與覆蓋流程要一起改] [不選:這一批連選擇點與人裁一起依模組分組] [代價:有表的專案,同一支表內模組的測試在合約測試閘與一般殺傷力驗證綠、在選擇點與人裁找不到] [test:t_guard_kill_module_cmd]
+  WHY:殺傷力驗證因模組指令表拒跑的三種錯誤說明(表有錯、同名都在表內、一半表內一半表外)都以固定標記「模組指令表:」開頭,同名那句的模組項數最多列五項 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 a4、r1] [因:跟合約測試閘、規格閘認同一個標記,讀結果的一個開頭就認得出這一列為什麼沒跑;同名測試遍佈幾百個模組時一列錯誤不會長到幾萬字] [test:t_guard_kill_module_cmd]
 related:
   - "[[Projects/guard殺傷力驗證_計劃]]"
   - "[[Systems/check-t-sentinel]]"
@@ -146,6 +151,7 @@ verified_by:
   - "[[Verification/2026-12-03_選擇點平行前置量測]]"
   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
   - "[[Verification/2026-12-11_選擇點存活回指實驗專案驗收]]"
+  - "[[Verification/多模組依模組選測試指令實驗專案實跑]]"
 about_code:
   - scripts/lumos
 ---
@@ -215,3 +221,51 @@ about_code:
 
 - 配方的名稱合法性改用 `_test_name_ok`(句子名不再判「test 名不合法」),跑的時候照平台 `name_filter` 跳脫;跑之前跟推送前閘共用撞名判定(`_name_collision_reason`),撞名的配方不跑、記錯誤——篩選連帶選中別支時,壞法打紅的可能是別支,殺傷力證不出 [test:t_guard_kill_shares_collision_check];未定義、長得像平台名、冒號後緊接名稱的前綴(`android:Foo`)照舊版剝掉 [test:t_kill_method_name_prefix_rules];`_kill_method_name` 改走 `_split_test_ref`,多平台 test 欄的前綴是已定義平台才剝(`API: 逾時 顯示重試` 整串保留)。 [test:t_kill_free_string_name_paths]
 - 配方不在合約清單的提醒:印的 `lumos guard bind` 指令名稱經 `_kill_cmd_arg` 加引號;`guard settle` 收句子名,失敗時印的補救指令同樣加引號。單源 [[Projects/測試名收自由字串_計劃]]。 [test:t_kill_free_string_name_paths]
+
+## 依模組選指令(模組指令表)
+
+白話:平台寫了「哪個模組用哪條指令」的表之後,`lumos guard kill` 跑筆記登記的配方時,會看配方綁的那支測試在哪個模組,用那個模組的指令量基準、跑壞法。表怎麼寫、同名測試怎麼歸,主說明在 [[Systems/test-profile-multiplatform]];設計在 [[Projects/多模組依模組選測試指令_計劃]]。
+
+**只有筆記登記的配方會依模組分。** 選擇點流程與人裁借這支函式跑臨時配方時照舊只用平台指令,不看表、也不看表的錯(理由見摘要)。
+
+REVISIT:[when-test:scripts/test_lumos.py::t_choice_kill_module_cmd][by:2027-01-31] 第一批後半(選擇點與人裁依模組換指令)做完之後,改掉上面那一段與摘要裡講「臨時配方不依模組分組」的那一行 WHY。
+
+### 分組
+
+分組鍵從「平台」變成「平台加模組資料夾」兩格,每組一棵隔離工作樹、各量各的基準。配方落到哪一組:
+
+| 配方綁的測試 | 落到哪一組 | 結果 |
+|---|---|---|
+| 平台沒有表 | 平台那一組 | 跟沒有這個功能時完全相同 |
+| 只有一份,在表內的模組 | 那個模組的組 | 用表裡那條指令;列多一欄 `module` |
+| 只有一份,不在表內 | 平台那一組 | 用平台的 run_cmd,照舊 |
+| 同名、落在多個模組(都在表內而且指令不同,或一半表內一半表外) | 不跑 | 記一列錯誤,訊息列出模組資料夾與測試檔,請使用者把其中一支改名 |
+| 平台的表有錯 | 不跑 | 這個平台每條配方各記一列錯誤,訊息是表的那句錯誤 |
+
+- 平台名照舊只在設定宣告的平台裡查。配方的平台欄或 `--platform` 寫什麼都指不到某個模組;硬寫合成的名字會得到「平台不在設定裡」。
+- 配方綁定帶平台前綴或反引號時,查模組前先去掉(跟這支函式其他地方取測試名的寫法相同)。不去掉的話名字對不到索引,會安靜分到平台那一組。
+- 三種「不跑」的錯誤說明(同名都在表內、一半表內一半表外、表有錯)都以固定標記「模組指令表:」開頭,跟合約測試閘、規格閘認的是同一個標記;讀結果的人或程式用一個開頭就認得出「這一列沒跑是因為模組指令表」。同名那句列模組資料夾與測試檔時最多列五項,其餘寫「等 N 處」——同名測試遍佈幾百個模組時不讓一列錯誤長到幾萬字。
+- 兩種「不跑」的錯誤列跟其他列一樣帶配方身分與提交:它們是在迴圈裡、那一組的起點記號之後才記的,不是在分組時記。之後要在分組階段加新的拒跑原因,也要照這個位置寫,不然那一列的配方身分會是空的。
+- 同一個平台分成多組後,「平台根有未提交變更」只查一次、提醒只印一次。
+
+### module 欄
+
+- 模組那一組的每一列帶 `module`(模組資料夾),平台欄仍是原平台名。`--json` 與殺傷力帳本都有;帳本裡放在 `weak` 之後,有才寫。
+- 沒有表的專案,結果列、帳本列、`--json` 一欄都不多。
+- **這一欄只認分組結果。** 配方自己手寫的 `module` 欄不算數:蓋章時先拿掉,再由工具替模組那一組填上。同名拒跑那一組的列不帶 `module`。
+- 讀帳本算背書的讀者不看這一欄(只比配方身分、測試名、平台名與提交)。所以上線前留下的舊列照樣有效;一支同名測試在上線前留下的「殺掉」列,在程式碼沒再改動的期間仍會替那條配方背書,即使新版已拒跑它。這是接受的殘留:那一列是真的紀錄,程式一改就要重新背書,那時新版會要求改名。
+
+### --keep-worktree 留下的樹會變多
+
+`--keep-worktree` 本來就把每一組的樹留下。分組從「每平台一組」變成「每平台每模組一組」之後,留下的樹跟著變多;每棵是整個專案的一份加編譯產出,而且各在主倉庫多一筆工作樹登記。工具不為它加上限或提醒。清法:
+
+```
+git worktree list
+git worktree remove --force <路徑>
+```
+
+逐棵清。不帶 `--keep-worktree` 時照舊跑完一組就拆掉那棵樹,同時存在的樹數不變。
+
+### 讀哪一棵樹
+
+分組時認模組讀的是工作目錄的平台根,之後測試在 HEAD 的隔離樹裡跑。工作目錄有未提交的搬檔時兩邊會不一致;開跑前既有的「有未提交變更」提醒就是在講這件事。

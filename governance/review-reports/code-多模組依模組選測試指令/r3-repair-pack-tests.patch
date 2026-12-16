@@ -1,0 +1,451 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index fe171093a..57fb39eff 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -208388,21 +208388,24 @@ def _mc_cleanup(*tops):
+     for t in tops:
+         _ksp_sh.rmtree(t, ignore_errors=True)
+ 
+ 
+ def t_module_cmds_config():
+     """[多模組依模組選測試指令 S1] load_platforms 讀 module_cmds:沒錯時表放進平台資料、每一列造成模組平台資料放進 derived(不進 platforms);
+     表有錯(十一種)不丟例外、只記照檢查順序遇到的第一句、當成沒有表,並印一次警告(標準錯誤被收起來的那一次不算講過);沒寫表或空表回傳跟原本相同。
+     判準來源:計劃〈設定與載入〉與〈預期值表〉S1 各列。應抓到的錯:用值的真假判有沒有表、逐道而不是逐鍵檢查、轉述路徑規則的句子、
+     警告記號不含平台根的絕對路徑、收聲時也記成講過、模組平台資料沿用原平台的 compile_check。
+     代碼審 r1 補的(判準來源:收貨紀錄各條與 Unicode 核心規格第 3 章 D145):照寫的順序而不是字典序檢查鍵、鍵不是字串時丟例外、
+-    讀不到的資料夾講成沒有建置檔、看不見的字原樣印出、多平台設定下最上層的表安靜不生效、只做「合成再去大小寫」而漏掉官方算同名的寫法。"""
++    讀不到的資料夾講成沒有建置檔、看不見的字原樣印出、多平台設定下最上層的表安靜不生效、只做「合成再去大小寫」而漏掉官方算同名的寫法。
++    代碼審 r2 補的(判準來源:收貨紀錄〈先查世界〉第 1、2 組——Unicode 的空白字元清單、POSIX 的資料夾權限):超出基本平面的字印成分不開的 5 碼、
++    像一般空白的字原樣印出、拿「列不列得出來」當「讀不讀得到」(能進不能列的資料夾被拒)、建置檔拿得到還去問別的檔名、
++    訊息裡的個數寫錯、同一個平台第二句不同的警告被吞、同層兩個只差大小寫的名字報哪一個跟著列目錄的順序變。"""
+     import os
+     import unicodedata
+     m = _load_lumos_module()
+     top = _mc_tmp("mc1")
+     try:
+         root = _mc_tree(top / "p")
+         pd, err = _mc_load(m, root, _mc_cfg())
+         a, dv = pd["platforms"]["android"], pd.get("derived") or {}
+         check("S1 例設定:platforms 的鍵只有 android、沒有 module_cmds_error、正規化後的表放進平台資料、不印警告",
+               list(pd["platforms"]) == ["android"] and "module_cmds_error" not in a and a.get("module_cmds") == _MC_TABLE and err == "", f"{list(a)} {err}")
+@@ -208460,40 +208463,70 @@ def t_module_cmds_config():
+         check("S1 平台沒有 run_cmd 卻寫了表 → 有錯、訊息含 run_cmd", "module_cmds" in msg and "run_cmd" in msg, msg)
+         cs = {"platforms": {"api": {"profile": "csharp-xunit", "root": ".", "run_cmd": "dotnet test", "module_cmds": {"core/money": "X {method}"}}}}
+         msg = _mc_err(m, root, cs, plat="api")[0]
+         check("S1 平台不是 Gradle 的 profile → 有錯、訊息含 Gradle", "module_cmds" in msg and "Gradle" in msg, msg)
+         # 兩組都把字典序在後的鍵先寫(插入順序跟字典序相反):照寫的順序檢查會講出另一個鍵
+         msg = _mc_err(m, root, _mc_cfg(table={"zz/none": "Y {method}", ":a": "X {method}"}))[0]
+         check("S1 兩個錯的鍵(先寫 zz/none、後寫 :a)→ 只講字典序在前的 :a", "「:a」" in msg and "zz/none" not in msg, msg)
+         msg = _mc_err(m, root, _mc_cfg(table={"b:x": "Y {method}", "a/none": "X {method}"}))[0]
+         check("S1 兩個錯的鍵(先寫 b:x、後寫 a/none)→ 一個鍵做完五道才換下一個,只講 a/none", "「a/none」" in msg and "建置檔" in msg and "b:x" not in msg, msg)
+         # 鍵不是字串(設定檔讀出來的一定是字串;呼叫端自己給的字典才可能):不丟例外、記一句
+-        for bad_t, tname in (({1: "x", "core/money": "RUN money {method}"}, "int"), ({"core/money": "RUN money {method}", None: "x"}, "NoneType"),
+-                             ({("a",): "x", 2: "y"}, "tuple"), ({1: "x", 2: "y"}, "int")):
++        for bad_t, tname, n_odd in (({1: "x", "core/money": "RUN money {method}"}, "int", 1), ({"core/money": "RUN money {method}", None: "x"}, "NoneType", 1),
++                                    ({("a",): "x", 2: "y"}, "tuple", 2), ({1: "x", 2: "y"}, "int", 2),
++                                    ({"core/money": "RUN money {method}", 2.5: "x", 1: "y", "app": "z", None: "w"}, "float", 3)):
+             msg, px, _e = _mc_err(m, root, _mc_cfg(table=bad_t))
+-            check(f"S1 表的鍵有不是字串的({sorted(map(repr, bad_t))})→ 不丟例外、記「鍵要是字串」並講是哪種型別、當成沒有表",
+-                  msg.startswith("設定檔 platforms['android'].module_cmds 的鍵要是字串") and f"第一個是 {tname}" in msg and "derived" not in px
+-                  and "module_cmds" not in px["platforms"]["android"], msg)
++            check(f"S1 表的鍵有不是字串的({sorted(map(repr, bad_t))})→ 不丟例外、記「鍵要是字串」並講有幾個({n_odd} 個)、第一個是哪種型別,當成沒有表",
++                  msg.startswith("設定檔 platforms['android'].module_cmds 的鍵要是字串") and f"現在有 {n_odd} 個鍵不是字串(第一個是 {tname})" in msg
++                  and "derived" not in px and "module_cmds" not in px["platforms"]["android"], msg)
+ 
+         msg = _mc_err(m, root, _mc_cfg(table={"a" * 200 + ":x": "X {method}"}))[0]
+         check("S1 鍵是 200 個 a 接 :x → 那個鍵只出現前 80 個字", "a" * 80 in msg and "a" * 81 not in msg and "…" in msg, msg)
+         msg, _p, err = _mc_err(m, root, _mc_cfg(table={"co\x1bre/money": "X {method}"}))
+         check("S1 鍵裡夾 ESC → 有錯、訊息與警告都不含 ESC", bool(msg) and "\x1b" not in msg and "\x1b" not in err, repr(msg))
+         for ch, shown in (("\u200b", "\\u200b"), ("\u200d", "\\u200d"), ("\u00ad", "\\u00ad")):
+             msg, _p, err = _mc_err(m, root, _mc_cfg(table={f"co{ch}re/money": "X {method}"}))
+             check(f"S1 鍵裡夾看不見的字 U+{ord(ch):04X} → 有錯,訊息與警告把它印成看得見的 {shown}、原字不出現",
+                   f"的鍵「co{shown}re/money」不是合法的相對資料夾" in msg and ch not in msg and ch not in err and f"co{shown}re/money" in err, repr(msg))
+         show = m._module_cmds_show
+         check("S1 印外來字的小函式:一般的字(英數、斜線、中文、空白)原樣", show("core/money-模組 x") == "core/money-模組 x", repr(show("core/money-模組 x")))
+         check("S1 類別不是格式字元、但畫面上是空白的字(韓文填充字 U+3164)也印成看得見的寫法", show("a\u3164b") == "a\\u3164b", repr(show("a\u3164b")))
+         check("S1 100 個零寬空白 → 先截到 80 個再轉成看得見的寫法(80 個完整的 \\u200b 加「…」,不會切在一半)",
+               show("\u200b" * 100) == "\\u200b" * 80 + "…", repr(show("\u200b" * 100))[:120])
++        # 超出基本平面的字用 8 碼(代碼審 r2 邊界、架構對齊、正確性三席):5 碼的寫法跟「4 碼的字後面接一個數字」分不開
++        check("S1 標籤字元 U+E0041 後面接 1 → 印成 8 碼的 \\U000e0041 再接 1;私用字 U+E004 後面接 1 印成 \\ue004 再接 1,兩串不同",
++              show("a\U000e00411") == "a\\U000e00411" and show("a\ue0041") == "a\\ue0041", repr((show("a\U000e00411"), show("a\ue0041"))))
++        # 類別是空白分隔、但不是一般空白的字(判準來源:Unicode White_Space 屬性清單裡 Zs 的那十六個;收貨紀錄〈先查世界〉第 1 組)
++        for ch, shown in (("\u00a0", "\\u00a0"), ("\u3000", "\\u3000"), ("\u2003", "\\u2003")):
++            got = show(f"my{ch}module")
++            check(f"S1 像一般空白的字 U+{ord(ch):04X}(不換行空白、全形空白、全寬空白這類)→ 印成看得見的 {shown}", got == f"my{shown}module", repr(got))
++        zs16 = "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
++        got = show(zs16)
++        check("S1 十六個「類別是空白分隔、不是 U+0020」的字每一個都轉寫(清單由程式用 unicodedata 算,這裡照 Unicode 的清單逐個列)",
++              got == "".join(f"\\u{ord(c):04x}" for c in zs16), repr(got))
++        check("S1 ★對照★ 一般空白 U+0020 不轉寫(資料夾名可以有空白)", show("my module") == "my module", repr(show("my module")))
++        (root / "my module").mkdir()
++        (root / "my module" / "build.gradle").write_text("// b\n", encoding="utf-8")
++        msg, _p, err = _mc_err(m, root, _mc_cfg(table={"my\u00a0module": "X {method}"}))
++        check("S1 磁碟上是 my module(一般空白)、鍵夾的是不換行空白 → 有錯,訊息與警告裡那個字印成 \\u00a0、原字不出現(看得出不是一般空白)",
++              "的鍵「my\\u00a0module」" in msg and "\u00a0" not in msg and "\u00a0" not in err and "my\\u00a0module" in err, repr(msg))
++        check("S1 ★對照★ 鍵寫一般空白的 my module → 照過", _mc_err(m, root, _mc_cfg(table={"my module": "X {method}"}))[0] == "")
++        got = show("\U000e0041" * 100)
++        check("S1 最壞長度:100 個超出基本平面的看不見的字 → 截到 80 個、每個 10 個字,加「…」共 801 個字",
++              got == "\\U000e0041" * 80 + "…" and len(got) == 801, f"{len(got)} {got[:40]!r}")
++        msg = _mc_err(m, root, _mc_cfg(table={"\U000e0041" * 5000: "X {method}"}))[0]
++        fixed = len(_mc_err(m, root, _mc_cfg(table={"/": "X {method}"}))[0]) - 1   # 同一句、鍵只有一個字時的長度減掉那個字 = 固定字數
++        check("S1 鍵是 5000 個標籤字元(路徑規則不合)→ 整句 = 固定字數加一段最多 801 個字,不超過 900 個字",
++              "不是合法的相對資料夾" in msg and len(msg) == fixed + 801 and len(msg) <= 900, f"{len(msg)} {fixed}")
++        plat_w = "\U000e0041" * 500
++        msg, _p, err = _mc_err(m, root, _mc_cfg(table={"\U000e0041" * 5000: "X {method}"}, plat=plat_w), plat=plat_w)
++        check("S1 平台名 500 個、鍵 5000 個標籤字元 → 兩段各最多 801 個字,整句不超過 1700 個字(警告行多兩個字)",
++              0 < len(msg) <= 1700 and msg.count("\\U000e0041") == 160 and len(err) <= 1710, f"{len(msg)} {len(err)}")
+         msg = _mc_err(m, root, _mc_cfg(table={"a" * 5000 + "/*": "X {method}"}))[0]
+         check("S1 鍵是 5000 個 a 接 /*(路徑規則不合)→ 整句不超過 300 字、鍵只出現前 80 個字",
+               0 < len(msg) <= 300 and "a" * 80 in msg and "a" * 81 not in msg, f"{len(msg)} {msg[:200]}")
+         plat = "p" * 250 + "\x1b" + "p" * 250
+         msg, _p, err = _mc_err(m, root, _mc_cfg(table={":a": "X {method}"}, plat=plat), plat=plat)
+         check("S1 平台名 500 個 p 夾 ESC、鍵含冒號 → 整句不超過 400 字、不含 ESC(警告行也是)",
+               0 < len(msg) <= 400 and "\x1b" not in msg and "\x1b" not in err and len(err) <= 410, f"{len(msg)} {len(err)}")
+         long_k = "m" * 90
+         (root / long_k).mkdir()
+         (root / long_k / "build.gradle.kts").write_text("// b\n", encoding="utf-8")
+@@ -208530,20 +208563,27 @@ def t_module_cmds_config():
+             # 第一組去大小寫之後才變得可以再合成(只做「合成再去大小寫」比不到);第二組要先分解才去大小寫(只做「去大小寫再分解」比不到)。
+             for label, disk_n, key_n in (("U+1E9B U+0323 對 U+1E69", "\u1e9b\u0323", "\u1e69"), ("U+1E69 對 U+1E9B U+0323", "\u1e69", "\u1e9b\u0323"),
+                                          ("U+03B1 U+0345 U+0301 對 U+03B1 U+0301 U+03B9", "\u03b1\u0345\u0301", "\u03b1\u0301\u03b9")):
+                 m._module_cmds_listdir = fake_ls({".": [disk_n]})
+                 msg = _mc_err(m, root, _mc_cfg(table={key_n: "X {method}"}))[0]
+                 check(f"S1 磁碟上的名字與鍵只差大小寫與 Unicode 寫法({label})→ 找得到對應的名字:講寫法跟磁碟不同、不講找不到、不講只差組合寫法那一句",
+                       "的寫法跟磁碟上的資料夾「" in msg and "找不到同名的資料夾" not in msg and "Unicode" not in msg, repr(msg))
+             m._module_cmds_listdir = fake_ls({".": ["\u1e61"]})
+             msg = _mc_err(m, root, _mc_cfg(table={"\u1e69": "X {method}"}))[0]
+             check("S1 ★對照★ 真的是不同的名字(U+1E61 對 U+1E69)→ 照舊講找不到", "找不到同名的資料夾" in msg, repr(msg))
++            # 同一層有兩個只差大小寫的資料夾(分大小寫的檔案系統才造得出來,所以用假的列目錄結果):報出的磁碟寫法固定是排序在前的那一個
++            two_case = []
++            for order in (["Core", "CORE", "app"], ["CORE", "Core", "app"], ["app", "Core", "CORE"]):
++                m._module_cmds_listdir = fake_ls({".": order})
++                two_case.append(_mc_err(m, root, _mc_cfg(table={"core": "X {method}"}))[0])
++            check("S1 磁碟同一層有 Core 與 CORE、鍵寫 core → 不管列目錄給的順序,訊息講的磁碟寫法都是排序在前的 CORE",
++                  all("跟磁碟上的資料夾「CORE」不同" in x for x in two_case) and len(set(two_case)) == 1, str(two_case))
+ 
+             def ls_denied(p):
+                 if os.path.realpath(str(p)) == os.path.join(real_root, "core"):
+                     raise PermissionError(13, "denied")
+                 return os.listdir(p)
+             m._module_cmds_listdir, m._gradle_has_build = ls_denied, keep[1]
+             msg, pdn, _e = _mc_err(m, root, _mc_cfg(table={"core/money": "X {method}"}))
+             check("S1 列 core 時丟 PermissionError → 不丟例外、記「讀不到資料夾」、當成沒有表", "讀不到資料夾" in msg and "derived" not in pdn, msg)
+ 
+             def hb_denied(d):
+@@ -208552,48 +208592,97 @@ def t_module_cmds_config():
+             msg = _mc_err(m, root, _mc_cfg(table={"core/money": "X {method}"}))[0]
+             check("S1 查建置檔時丟 PermissionError → 不丟例外、記「讀不到資料夾」", "讀不到資料夾" in msg, msg)
+         finally:
+             m._module_cmds_listdir, m._gradle_has_build = keep
+         sl = _mc_tree(top / "sl", builds=("real/money",), tests={})
+         (sl / "core").mkdir()
+         os.symlink(sl / "real" / "money", sl / "core" / "money")
+         msg = _mc_err(m, sl, _mc_cfg(table={"core/money": "X {method}"}))[0]
+         check("S1 鍵的資料夾是指向別處(有建置檔)的符號連結 → 有錯、訊息含「符號連結」", "「core/money」" in msg and "符號連結" in msg, msg)
+ 
+-        # 資料夾讀不到(沒有讀取或進入權限)要講「讀不到資料夾」,不講「沒有建置檔」;不存在的照舊講沒有建置檔
+-        pm = _mc_tree(top / "perm", builds=("a/m", "b/m", "c/m"), tests={})
++        # 建置檔拿得到就照過;拿不到時才分辨原因:沒有進入權限講「讀不到資料夾」,其餘(不存在、連結繞圈)照舊講「沒有建置檔」
++        # (判準來源:POSIX——讀取權限管列出名字、進入權限管拿裡面的東西;收貨紀錄〈先查世界〉第 2 組)
++        pm = _mc_tree(top / "perm", builds=("a/m", "b/m", "c/m", "d/m", "e/m", "f/m"), tests={})
+         (pm / "a" / "plain.txt").write_text("x\n", encoding="utf-8")
++        (pm / "g" / "m").mkdir(parents=True)   # 沒有建置檔的資料夾
+         for label, key in (("資料夾不存在", "a/gone"), ("路徑中間是一支檔", "a/plain.txt/m"), ("名字長到檔案系統建不出來(300 個字)", "a/" + "n" * 300)):
+             msg = _mc_err(m, pm, _mc_cfg(table={key: "X {method}"}))[0]
+             check(f"S1 {label} → 照舊講「沒有 Gradle 建置檔」、不講讀不到", "指的資料夾裡沒有 Gradle 建置檔" in msg and "讀不到" not in msg, msg)
++        lp = _mc_tree(top / "loop", builds=(), tests={})
++        for d in ("both", "only"):
++            (lp / d).mkdir()
++            os.symlink("build.gradle.kts", lp / d / "build.gradle.kts")   # 指向自己的連結:查它會得到「連結繞圈」
++        (lp / "both" / "build.gradle").write_text("// b\n", encoding="utf-8")
++        msg, pl, _e = _mc_err(m, lp, _mc_cfg(table={"both": "X {method}"}))
++        check("S1 第一個建置檔名是指向自己的連結、另有真的 build.gradle → 照過(建置檔拿得到就不問原因)", msg == "" and "derived" in pl, msg)
++        msg = _mc_err(m, lp, _mc_cfg(table={"only": "X {method}"}))[0]
++        check("S1 只有指向自己的連結、沒有真的建置檔 → 講「沒有 Gradle 建置檔」、不講讀不到(資料夾本身進得去)",
++              "的鍵「only」指的資料夾裡沒有 Gradle 建置檔" in msg and "讀不到" not in msg, msg)
++        import errno as _errno
++        keep_stat = os.stat
++
++        def stat_eio(p, *a, **k):
++            if os.fspath(p).endswith(os.path.join("g", "m", "build.gradle.kts")) or os.fspath(p).endswith(os.path.join("g", "m", "build.gradle")):
++                raise OSError(_errno.EIO, "io error")
++            return keep_stat(p, *a, **k)
++        os.stat = stat_eio
++        try:
++            msg = _mc_err(m, pm, _mc_cfg(table={"g/m": "X {method}"}))[0]
++        finally:
++            os.stat = keep_stat
++        check("S1 查建置檔狀態時丟別種錯(輸入輸出錯誤)→ 不吞成「沒有建置檔」:講「讀不到資料夾」", "的鍵「g/m」:讀不到資料夾" in msg and "建置檔" not in msg, msg)
+         if os.geteuid() == 0:
+-            print("  (S1 權限三列略過:以 root 身分跑,權限擋不住任何查詢,造不出讀不到的資料夾)")
++            print("  (S1 權限那幾列略過:以 root 身分跑,權限擋不住任何查詢,造不出讀不到的資料夾)")
+         else:
+-            for label, target, mode, key in (("上層資料夾 a 權限是 0", pm / "a", 0o000, "a/m"), ("b/m 可以進、不能列(權限 300)", pm / "b" / "m", 0o300, "b/m"),
+-                                             ("c/m 可以列、不能進(權限 400)", pm / "c" / "m", 0o400, "c/m")):
++            def with_mode(target, mode, key):
+                 os.chmod(target, mode)
+                 try:
+-                    msg, pp, _e = _mc_err(m, pm, _mc_cfg(table={key: "X {method}"}))
++                    return _mc_err(m, pm, _mc_cfg(table={key: "X {method}"}))[:2]
+                 finally:
+                     os.chmod(target, 0o755)   # 一定改回來,不然臨時目錄刪不掉
++            for label, target, mode, key in (("上層資料夾 a 權限是 0", pm / "a", 0o000, "a/m"), ("c/m 可以列、不能進(權限 400)", pm / "c" / "m", 0o400, "c/m"),
++                                             ("d/m 什麼權限都沒有(權限 000)", pm / "d" / "m", 0o000, "d/m")):
++                msg, pp = with_mode(target, mode, key)
+                 check(f"S1 {label} → 講「讀不到資料夾」、不講「沒有建置檔」,當成沒有表",
+                       f"的鍵「{key}」:讀不到資料夾" in msg and "建置檔" not in msg and "derived" not in pp, msg)
+-            ok3 = [_mc_err(m, pm, _mc_cfg(table={k: "X {method}"}))[0] for k in ("a/m", "b/m", "c/m")]
+-            check("S1 ★對照★ 權限改回來之後同樣三個鍵都照過(上面三列不是因為樹本身有問題)", ok3 == ["", "", ""], str(ok3))
++            for label, target, mode, key in (("b/m 可以進、不能列(權限 300)", pm / "b" / "m", 0o300, "b/m"), ("e/m 可以進、不能列也不能寫(權限 311)", pm / "e" / "m", 0o311, "e/m"),
++                                             ("f/m 只有擁有者能進(權限 100)", pm / "f" / "m", 0o100, "f/m")):
++                msg, pp = with_mode(target, mode, key)
++                check(f"S1 {label}、裡面有建置檔 → 照過(進得去就拿得到建置檔;不能列不影響)", msg == "" and "derived" in pp, msg)
++            (pm / "h" / "m").mkdir(parents=True)
++            (pm / "h" / "locked").mkdir()
++            os.symlink(pm / "h" / "locked" / "x.kts", pm / "h" / "m" / "build.gradle.kts")   # 第一個建置檔名是連到進不去的資料夾裡的連結
++            (pm / "h" / "m" / "build.gradle").write_text("// b\n", encoding="utf-8")
++            msg, pp = with_mode(pm / "h" / "locked", 0o000, "h/m")
++            check("S1 第一個建置檔名連到進不去的資料夾、另有真的 build.gradle → 照過(查得到建置檔就不再問那個檔名的狀態)", msg == "" and "derived" in pp, msg)
++            msg, pp = with_mode(pm / "g" / "m", 0o311, "g/m")
++            check("S1 g/m 可以進、不能列(權限 311)、裡面沒有建置檔 → 講「沒有 Gradle 建置檔」、不講讀不到",
++                  "的鍵「g/m」指的資料夾裡沒有 Gradle 建置檔" in msg and "讀不到" not in msg, msg)
++            msg, pp = with_mode(pm / "e", 0o311, "e/m")
++            check("S1 上層資料夾 e 可以進、不能列(權限 311)→ 講「讀不到資料夾」(核對鍵的寫法要列上層資料夾;這一項從功能一開始就是這樣)",
++                  "的鍵「e/m」:讀不到資料夾" in msg and "derived" not in pp, msg)
++            keys6 = ("a/m", "b/m", "c/m", "d/m", "e/m", "f/m")
++            ok6 = [_mc_err(m, pm, _mc_cfg(table={k: "X {method}"}))[0] for k in keys6]
++            check("S1 ★對照★ 權限改回來之後同樣六個鍵都照過(上面幾列不是因為樹本身有問題)", ok6 == [""] * 6, str(ok6))
+ 
+         # 警告印幾次:收聲的那一次照印不記;記號含平台根的絕對路徑
+         bad = _mc_cfg(table={":a": "X {method}"})
+         m._MODULE_CMDS_WARNED.clear()
+         e1, e2 = _mc_load_keep(m, root, bad, real=False)[1], _mc_load_keep(m, root, bad, real=False)[1]
+         check("S1 標準錯誤不是程序原本那一個 → 兩次都照印(不記成講過)", e1.count("⚠ ") == 1 and e2.count("⚠ ") == 1, f"{e1!r} {e2!r}")
+         e3, e4 = _mc_load_keep(m, root, bad)[1], _mc_load_keep(m, root, bad)[1]
+         check("S1 換成是程序原本那一個 → 只有第一次印", e3.count("⚠ ") == 1 and e4 == "", f"{e3!r} {e4!r}")
++        bad_b = _mc_cfg(table={":b": "X {method}"})
++        m._MODULE_CMDS_WARNED.clear()
++        w1, w2, w3, w4 = (_mc_load_keep(m, root, c)[1] for c in (bad, bad_b, bad, bad_b))
++        check("S1 同一個根、同一個平台先後兩句不同的警告(先 :a 錯、再 :b 錯)→ 兩句都印;各自第二次才不印(記號含那句訊息)",
++              w1.count("⚠ ") == 1 and "「:a」" in w1 and w2.count("⚠ ") == 1 and "「:b」" in w2 and w3 == "" and w4 == "", f"{w1!r} {w2!r} {w3!r} {w4!r}")
+         import json as _j
+         q = _mc_tree(top / "q")
+         (q / ".lumos").mkdir()
+         (q / ".lumos" / "config.json").write_text(_j.dumps(bad), encoding="utf-8")
+         for label, quiet in (("_unseen_decl", lambda: m._unseen_decl(q)), ("_kill_cfg_load", lambda: m._kill_cfg_load(q))):
+             m._MODULE_CMDS_WARNED.clear()
+             got = quiet()    # 真的收聲點:不替換小函式,它自己看得出標準錯誤被換掉了
+             e = _mc_load_keep(m, q, None)[1]
+             check(f"S1 先經 {label}(把標準錯誤收起來)載入一次,之後直接載入仍有那行警告", got is not None and e.count("⚠ ") == 1, f"{got!r} {e!r}")
+         single = {"test_profile": "kotlin-junit", "test": {"run_cmd": _MC_APP, "module_cmds": {":a": "X {method}"}}}
+@@ -208653,20 +208742,64 @@ def t_module_cmds_config():
+               and ds.get("base_platform") == "kotlin-junit" and ps["platforms"]["kotlin-junit"].get("module_cmds") == {"core/money": "RUN money {method}"}
+               and err == "", f"{ps.get('derived')} {err}")
+         s0 = _mc_load(m, root, {"test_profile": "kotlin-junit", "test": {"run_cmd": _MC_APP}})[0]
+         check("S1 單平台寫法沒寫表:回傳沒有多任何鍵", set(s0) == {"multiplatform", "default_platform", "platforms"}
+               and set(s0["platforms"]["kotlin-junit"]) == {"profile", "root", "profile_name", "run_cmd", "coverage", "compile_check"})
+     finally:
+         _mc_cleanup(top)
+     print("  ✓ t_module_cmds_config")
+ 
+ 
++def _mc_targets_index_keys(m, top):
++    """t_module_cmd_targets 的一段(拆出來是為了不讓那支測試的分支數再長):共用查法的索引快取鍵要含「平台根的絕對路徑」與「平台名」。
++    判準來源:計劃〈共用查法〉第 3 步與〈預期值表〉S2 這兩列。應抓到的錯:鍵用呼叫端傳的原樣的根(相對路徑 . 換工作目錄後拿錯索引)、鍵少了平台名。"""
++    import os
++
++    def tg(pd, name, plat, cache=None):
++        return m._module_cmd_targets(pd, plat, name, m._ModuleCmdCache() if cache is None else cache)
++    # 單平台寫法的平台根是呼叫端傳的原樣:傳相對路徑 . 而工作目錄先後在兩個專案時,同一份快取不能把第一個專案的索引給第二個
++    # (代碼審 r2 邊界席;索引的鍵用平台根的絕對路徑,同一區另外兩處——資料夾查詢的快取、警告只講一次的記號——本來就是)
++    rel_cfg = {"test_profile": "kotlin-junit", "test": {"run_cmd": "RUN {method}"}}
++    for d, mod in (("r1", "m1"), ("r2", "m2")):
++        _mc_tree(top / d, builds=(mod,), tests={f"{mod}/src/test/kotlin/FooTest.kt": ("foo",)})
++    cwd0, cache, got_rel = os.getcwd(), m._ModuleCmdCache(), []
++    try:
++        for d, mod in (("r1", "m1"), ("r2", "m2")):
++            os.chdir(top / d)
++            pr = _mc_load(m, Path("."), {**rel_cfg, "test": {**rel_cfg["test"], "module_cmds": {mod: f"CMD-{mod} {{method}}"}}})[0]
++            got_rel.append(tg(pr, "foo", "kotlin-junit", cache))
++    finally:
++        os.chdir(cwd0)
++    check("S2 平台根是相對路徑 .、工作目錄先後在兩個專案、共用一份快取 → 各自查到自己專案的模組指令(索引的鍵用絕對路徑)",
++          got_rel == [([("m1", "CMD-m1 {method}", True)], None), ([("m2", "CMD-m2 {method}", True)], None)], str(got_rel))
++    # 同一個根、兩個平台(語言不同,索引各掃各的副檔名)共用一份快取:索引的鍵含平台名,不互相拿錯
++    kj = _mc_tree(top / "kj", builds=("core/money",), tests={"core/money/src/test/kotlin/MoneyTest.kt": ("moneyOnly",)})
++    jt = kj / "core" / "money" / "src" / "test" / "java" / "JTest.java"
++    jt.parent.mkdir(parents=True)
++    jt.write_text("import org.junit.Test;\n\npublic class JTest {\n    @Test\n    public void javaOnly() {\n    }\n}\n", encoding="utf-8")
++    kj_cfg = {"default_platform": "k", "platforms": {
++        "k": {"profile": "kotlin-junit", "root": ".", "run_cmd": "RUN k {method}", "module_cmds": {"core/money": "RUN kmoney {method}"}},
++        "j": {"profile": "java-junit", "root": ".", "run_cmd": "RUN j {method}", "module_cmds": {"core/money": "RUN jmoney {method}"}}}}
++    pkj = _mc_load(m, kj, kj_cfg)[0]
++    sep_k, sep_j = tg(pkj, "moneyOnly", "k"), tg(pkj, "javaOnly", "j")
++    check("S2 ★前置★ 各用自己一份快取時:Kotlin 平台查到 Kotlin 那支、Java 平台查到 Java 那支,而且對方的測試名在自己的索引裡查不到",
++          sep_k == ([("core/money", "RUN kmoney {method}", True)], None) and sep_j == ([("core/money", "RUN jmoney {method}", True)], None)
++          and tg(pkj, "javaOnly", "k") == ([(None, "RUN k {method}", False)], None) and tg(pkj, "moneyOnly", "j") == ([(None, "RUN j {method}", False)], None),
++          f"{sep_k} {sep_j} {tg(pkj, 'javaOnly', 'k')} {tg(pkj, 'moneyOnly', 'j')}")
++    for first, second in (("k", "j"), ("j", "k")):
++        cache = m._ModuleCmdCache()
++        names = {"k": "moneyOnly", "j": "javaOnly"}
++        g1, g2 = tg(pkj, names[first], first, cache), tg(pkj, names[second], second, cache)
++        check(f"S2 同一個根的兩個平台共用一份快取(先查 {first} 再查 {second})→ 結果跟各用一份時相同(索引的鍵含平台名)",
++              (g1, g2) == ((sep_k, sep_j) if first == "k" else (sep_j, sep_k)), f"{g1} {g2}")
++
++
+ def t_module_cmd_targets():
+     """[多模組依模組選測試指令 S2] 共用查法 _module_cmd_targets:測試名 → 測試檔 → 模組 → 查表。模組在表裡回表裡的指令,不在表裡、不屬於任何模組、
+     找不到測試名都回 run_cmd;同名測試全部在表內每個模組各一項(依指令去重、依資料夾排序),一半表內一半表外不回指令、回一句列出兩邊的錯誤;
+     表有錯回那句錯誤;沒有表時不讀任何檔。_gradle_build_dirs_fs 抽出後 _gradle_module_candidate 回傳不變。
+     判準來源:計劃〈共用查法〉十步與〈預期值表〉S2 各列。應抓到的錯:拿表的鍵當建置檔資料夾(巢狀模組被往上歸)、一半表內一半表外時挑一邊跑、
+     快取鍵少了平台根、沒有表時仍然掃檔、錯誤訊息沒有上限。
+     代碼審 r1 補的:不屬於任何模組的沒排最前、模組依檔出現的順序而不是資料夾字母序、測試檔路徑沒排序、查的名字沒過 _test_ref_method、
+     建置檔查詢沒進快取、索引的鍵沒帶平台根。"""
+     import os
+     m = _load_lumos_module()
+@@ -208804,20 +208937,21 @@ def t_module_cmd_targets():
+         ga, gb = tg(pab, "moneyOnly", "a", cache), tg(pab, "moneyOnly", "b", cache)
+         check("S2 兩個平台(根不同)共用一份快取:a 回自己表裡的指令", ga == ([("core/money", "RUN amoney {method}", True)], None), str(ga))
+         check("S2 b 的 core/money 沒有建置檔 → 那一項的模組不是 core/money(快取鍵含平台根,不拿到 a 的答案)", gb == ([(None, "RUN b {method}", False)], None), str(gb))
+         # 同一份快取先後給兩次載入的設定用,兩邊的平台同名(x)、平台根不同:索引不能拿錯(快取往下傳之後,一份快取會活過不只一次載入)
+         px_a = _mc_load(m, ab, {"platforms": {"x": ab_cfg["platforms"]["a"]}})[0]
+         px_b = _mc_load(m, ab, {"platforms": {"x": ab_cfg["platforms"]["b"]}})[0]
+         cache = m._ModuleCmdCache()
+         ga, gb = tg(px_a, "moneyOnly", "x", cache), tg(px_b, "onlyB", "x", cache)
+         check("S2 兩次載入的平台同名、根不同,共用一份快取 → 第二次查到的是自己那個根的測試(索引的鍵含平台根)",
+               ga == ([("core/money", "RUN amoney {method}", True)], None) and gb == ([("app", "RUN bapp {method}", True)], None), f"{ga} {gb}")
++        _mc_targets_index_keys(m, top)
+ 
+         keep = (m._platform_name_files, m._gradle_build_dirs_fs)
+         try:
+             calls = []
+ 
+             def counting(p):
+                 calls.append(1)
+                 return keep[0](p)
+             m._platform_name_files = counting
+             cache = m._ModuleCmdCache()
+@@ -208893,21 +209027,22 @@ def _mc_two_cfg(table):
+ 
+ def t_bound_tests_module_cmd():
+     """[多模組依模組選測試指令 S3、S7] _run_bound_tests 用共用查法的指令:綁定的測試落在有自己指令的模組就用那條跑(平台欄不變、說明帶模組);
+     同名測試在兩個表內的模組兩條都跑、取最差;表有錯的平台與一半表內一半表外的那一支判證不出、不跑、說明以「模組指令表:」開頭、原因旁路帶 module-cmds;
+     合約測試閘外層原樣用那句說明、不寫 C# 專用的帳欄;規格閘逐支判定是弱證據;推送前重跑留痕照擋但不記漏網。
+     S7(沒有表時行為不變):綁定 appOnly 的判定、說明、跑的指令,以及規格閘與修正關卡共用的逐支判定,都跟原本相同。
+     判準來源:計劃〈合約測試閘〉與〈預期值表〉S3 各列、表後講 S7 的那一段。應抓到的錯:仍用平台指令跑、同名只跑一支、表有錯判紅或整道閘變成沒有設定、
+     證不出套通用說法、設定打錯字被記成漏網。
+     代碼審 r1 補的:紅與證不出的順序對調、模組指令整套跑時當成單支跑、同名多模組的說明沒有項數上限或截掉最差的那幾項。
+     沒補的一處(走不到):同名多模組的某一項「沒設指令」——表的值檢查不收空字串,表內的模組一定有指令;沒有表時的「沒設指令」由既有的
+-    合約測試閘測試(-k bound_tests 那一組)守。"""
++    合約測試閘測試(-k bound_tests 那一組)守。
++    代碼審 r2 補的:項數上限的邊界(恰好五項多出「等 0 處」、或被排序而改了順序)。"""
+     m = _load_lumos_module()
+     tops = []
+     N = "Systems/Pay.md"
+ 
+     def rb(proj, names, plat="android", **kw):
+         return _mc_quiet(m._run_bound_tests, proj, [(N, p, n, "real") for p, n in ((x if isinstance(x, tuple) else (plat, x)) for x in names)], **kw)[0]
+     try:
+         proj, kg, ctl = _mc_repo(tag="mc3")
+         tops.append(proj.parent)
+         res, err = rb(proj, ["moneyOnly"])
+@@ -209021,20 +209156,33 @@ def t_bound_tests_module_cmd():
+             res, err = rb(big, ["useAppContext"])
+         finally:
+             m._kill_run = keep_run
+         d = res[0][4] if res else ""
+         check("S3 ★前置★ 三百個表內模組各有一支同名測試 → 三百條指令都有跑、判定是紅", err is None and len(ran) == 300 and res[0][3] == "red", f"{len(ran)} {err}")
+         check("S3 這時說明有上限:只列五項、寫「等 295 處」,整句不超過 1500 字(沒有上限時是三萬多字)",
+               d.startswith("同名測試在 300 個表內的模組,各用自己的指令跑、取最差:") and d.count(";模組 ") == 4 and d.endswith(" 等 295 處") and len(d) <= 1500, f"{len(d)} {d[:300]}")
+         check("S3 被留下的五項先列判定最差的:兩項紅的(m007、m123,照原順序)在最前面,不會被截掉",
+               "取最差:模組 m007(檔 m007/src/test/kotlin/UTest.kt)紅——" in d and ";模組 m123(檔 m123/src/test/kotlin/UTest.kt)紅——" in d
+               and d.index("模組 m123(") < d.index("模組 m000("), d[:500])
++        # 上限的邊界:恰好五項全列、不排序、沒有「等 0 處」;六項才截(代碼審 r2 測試品質席:原本只測兩項與三百項)
++        some = m._module_cmds_some
++        got_some = [some(list("abcd")), some(list("abcde")), some(list("abcdef"))]
++        check("S3 列項數的小函式:四項、恰好五項全列(沒有「等」);六項列五項加「等 1 處」",
++              got_some == ["a、b、c、d", "a、b、c、d、e", "a、b、c、d、e 等 1 處"], str(got_some))
++
++        def judged(n):   # n 項,只有最後一項紅(最差的在最後:有沒有排序、有沒有截看得出來)
++            return [(f"m{i}", True, (f"m{i}/T.kt",), "red" if i == n - 1 else "green", "") for i in range(n)]
++        d5, d6 = m._bt_multi_detail(judged(5)), m._bt_multi_detail(judged(6))
++        check("S3 同名測試恰好在五個模組(最差的在最後)→ 五項照原順序全列、最差的留在最後、沒有「等」",
++              d5 == "同名測試在 5 個表內的模組,各用自己的指令跑、取最差:" + ";".join(f"模組 m{i}(檔 m{i}/T.kt)綠" for i in range(4)) + ";模組 m4(檔 m4/T.kt)紅", d5)
++        check("S3 六個模組(最差的在最後)→ 最差的排到最前、只列五項、寫「等 1 處」",
++              d6 == "同名測試在 6 個表內的模組,各用自己的指令跑、取最差:模組 m5(檔 m5/T.kt)紅;" + ";".join(f"模組 m{i}(檔 m{i}/T.kt)綠" for i in range(4)) + " 等 1 處", d6)
+ 
+         _mc_set_cfg(proj, _mc_run_cfg())
+         reasons = {}
+         res, err = rb(proj, ["zeroIsRejected", "moneyOnly"], reasons=reasons)
+         z, mo = res
+         check("S3 一半表內一半表外的 zeroIsRejected → 證不出、說明以「模組指令表:」開頭、含兩個資料夾,沒有任何指令是為它跑的",
+               m._MODULE_CMDS_TAG == "模組指令表:" and z[3] == "unproven" and z[4].startswith("模組指令表:平台 android 的測試 zeroIsRejected")
+               and "core/money" in z[4] and "feature/checkout/impl" in z[4] and _mc_log(ctl, clear=True) == ["money moneyOnly"], f"{z}")
+         check("S3 同批的 moneyOnly 照常綠;原因旁路只有 zeroIsRejected、碼是 module-cmds",
+               mo[3] == "green" and reasons == {(N, "android", "zeroIsRejected"): "module-cmds"} and m._MODULE_CMDS_REASON == "module-cmds", f"{mo} {reasons}")
+@@ -209158,21 +209306,22 @@ def _mc_split(m, proj, names):
+ _MC_NO_METHOD = "沒有 {method}"
+ 
+ 
+ def t_bound_prechecks_module_cmd():
+     """[多模組依模組選測試指令 S4] 合約測試閘外面四處改看「這支測試實際會用的指令」:過濾探針拿模組指令去探;規格閘開跑前、修正關卡、
+     低風險推送的延後判斷依模組指令有沒有 {method} 判(同名測試任一條鎖不到就算鎖不到);表有錯或一半表內一半表外時三處一律當成照跑;
+     快取在逐支迴圈外面建(索引只建一次)。
+     判準來源:計劃〈外面四處〉與〈預期值表〉S4 各列。應抓到的錯:四處仍看平台的 run_cmd(模組指令沒被探到是假綠入口)、
+     表有錯時被略過或延後而不是交給跑的那一步、快取建在迴圈裡。
+     代碼審 r1 補的:略過提示點錯對象或順序不定、來自平台的指令被當成來自表的、查法回錯誤時靠「清單剛好是空的」才照跑、
+-    同一條指令同時來自表與平台時探針提示消失、模組指令表的證不出被當成其他種類、快取沒有往下傳(一次閘建不只一次索引)。"""
++    同一條指令同時來自表與平台時探針提示消失、模組指令表的證不出被當成其他種類、快取沒有往下傳(一次閘建不只一次索引)。
++    代碼審 r2 補的:修正關卡整段的索引次數(紀錄裡的測試那一項一份、受波及合約那一項一份,共兩次;不是每支一次)。"""
+     m = _load_lumos_module()
+     tops = []
+     try:
+         # 過濾探針
+         proj, kg, ctl = _mc_repo(tag="mc4", notes={"Systems/Pay.md": _mc_pay_note("moneyOnly")})
+         tops.append(proj.parent)
+         _mc_touch_money(proj)
+         _mc_flag(ctl, "LOOSE", "money")
+         v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD")[0]
+         log = _mc_log(ctl, clear=True)
+@@ -209308,20 +209457,41 @@ def t_bound_prechecks_module_cmd():
+             return keep_fn(p)
+         _mc_log(ctlf, clear=True)
+         m._platform_name_files = counting_fc
+         try:
+             _rc, fout = _mc_fc_run(m, fc, kgf)
+         finally:
+             m._platform_name_files = keep_fn
+         logf = _mc_log(ctlf, clear=True)
+         check("S4 修正關卡三支都鎖得到單支、真的跑了(各用自己模組的指令)→ 全部通過,索引只建一次(前置檢查與跑共用一份快取)",
+               "全部通過" in fout and sorted(logf) == ["legacy legacyOnly", "money moneyOnly", "money moneyTwo"] and len(calls_fc) == 1, f"{len(calls_fc)} {logf} {fout[-400:]}")
++        # 修正關卡整段(紀錄裡的測試那一項,加上受波及合約那一項都走到):後一項是合約測試閘自己的一份快取,所以整段建兩次——
++        # 不是一次(文件原本寫「一次修正關卡只建一次」講過頭;代碼審 r2 整合席),也不是每支測試一次
++        fw, kgw, ctlw = _mc_repo(tag="mc4w", notes={"Systems/Pay.md": _mc_pay_note("moneyTwo")})
++        tops.append(fw.parent)
++        (fw / _MC_MONEY_KT).write_text("val FREE = 100 >= 99\nval FEE = 7\n// fixed\n", encoding="utf-8")   # 修正那次提交同時動到金額模組:Pay 那篇合約受波及
++        _mc_fc_ready(fw, kgw, three)
++        calls_w = []
++
++        def counting_w(p):
++            calls_w.append(1)
++            return keep_fn(p)
++        m._platform_name_files = counting_w
++        try:
++            _rc, wout = _mc_fc_run(m, fw, kgw)
++        finally:
++            m._platform_name_files = keep_fn
++        logw = _mc_log(ctlw, clear=True)
++        check("S4 ★前置★ 這次修正關卡兩項都真的跑了:紀錄裡的三支各跑一次,受波及合約綁的 moneyTwo 再跑一次(都用 money、legacy 各自的指令)",
++              "全部通過" in wout and sorted(ln for ln in logw if "lumosProbe" not in ln) == ["legacy legacyOnly", "money moneyOnly", "money moneyTwo", "money moneyTwo"],
++              f"{logw} {wout[-500:]}")
++        check("S4 修正關卡整段 → 索引建兩次(紀錄裡的測試那一項一份、受波及合約那一項一份),跟測試支數無關", len(calls_w) == 2, f"{len(calls_w)} {wout[-300:]}")
+         # 合約測試閘外層:延後判斷、跑的那一步、過濾探針三處共用一份快取 → 低風險推送一次只建一次索引
+         _mc_set_cfg(proj, _mc_run_cfg(table=_mc_run_table(**{"core/money": _mc_cmd("moneyc")})))
+         calls2 = []
+ 
+         def counting2(p):
+             calls2.append(1)
+             return keep_fn(p)
+         m._platform_name_files = counting2
+         try:
+             v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD", advisory=True)[0]
