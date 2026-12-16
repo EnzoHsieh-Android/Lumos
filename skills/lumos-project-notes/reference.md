@@ -79,7 +79,7 @@ lumos 提供圖譜感知能力（backlinks、links、orphans、contracts、合�
 | **spec 指涉宣稱機械核對(vault-free)** | `lumos refcheck <md檔> [--repo <root>] [--json]` — 抽 inline-code 檔路徑/行號、核對存在性/行號範圍、輸出證據 manifest(含行內容摘錄);design-loop 審計前先跑,存在性查證不靠 LLM。rc:全 ok=0/有 missing 或超界=1/參數錯=2 |
 | **實務隱患掃描(vault-free，三模式)** | `lumos pitfalls <md>` — 輸出提問清單(spec 潛在隱患);`lumos pitfalls <md> --check` — 缺「## 實務隱患」節 rc 1(逼補節);`lumos pitfalls --diff <merge-base>..HEAD` — 代碼變更風險 manifest + 尾行 `tier: high\|standard`(`tier: high` → 調用 `lumos-code-loop` 做對抗代碼審)。**專案配 `.lumos/lint.json`(一棧一組指令、各輸出 SARIF)則 `--diff` 自動吃社群 linter**:偵測 diff 涉及棧→跑 lint→解析合併 SARIF→過濾到 diff 觸及行→併進 manifest(claim 帶 `source:"lint:<driver>"`);無宣告則 regex-only 分毫不變。lumos 只解 SARIF、不內建棧規則。`--no-lint`:`--diff` 只跑快的 regex 層(不跑專案 lint 指令)。**pre-push hook 單點把關(blocking)**(2026-07-06 ADR:撤除每回合 Stop nag——太擾民,push 才是把關時點):push 前跑 `--diff --no-lint`,tier=high 且無有效 pass/skip 留痕 → rc1 **硬擋 push**;提示三路(跑 lumos-code-loop / `lumos code-loop skip --note` / `git push --no-verify`);tier≠high 不誤傷 |
 | **code-loop 收斂留痕(vault-free;留痕=逐筆 append 的持久紀錄檔,pre-push 讀它判放行)** | `lumos code-loop pass --loop <編號> --note "<收斂理由>"`(有審查帳就必帶編號,先凍結判定;改動判 high 時迴圈定錨要是 high)/ `lumos code-loop skip --note "<理由>"`(留痕綁當下版本,寫 `governance/code-loop/<branch>.json`)/ `lumos code-loop check`——check 的判定項目與順序見 `commands/06-代碼審與推送.md`。**tier=high 分支收斂後必須 `lumos code-loop pass --loop <編號>` 再 push,否則 pre-push 硬擋** |
-| **受波及合約測試(vault-free;2026-09-07 從 code-loop check 裡拆出來)** | `lumos bound-tests --diff <範圍> [--advisory] [--from-json <已算好的波及結果>] [--json]` — 跑「這次改動碰到的硬合約」綁的那些測試,回 green / red / 沒東西可跑。**紅了是要修測試,不是補審查留痕**——這是拆出來的整個理由:以前紅了會讓 `code-loop check` 回 rc1,而 pre-push 把所有 rc1 一律解讀成「還沒審查」,叫人去跑 `code-loop pass`,而補留痕修不好一支紅掉的測試。★人裁 2026-09-07★:低風險推送也跑,紅了印出來、記帳,但 `--advisory` 不擋;高風險照舊擋。`--from-json` 吃 pre-push 算好的那份波及結果(一次推送只算一次)。帳的類別:green / red-advisory / red-blocked / skipped-flag / skipped-env / no-config / no-pins / no-bound / range-unavailable / whole-suite-deferred |
+| **受波及合約測試(vault-free;2026-09-07 從 code-loop check 裡拆出來)** | `lumos bound-tests --diff <範圍> [--advisory] [--from-json <已算好的波及結果>] [--json]` — 跑「這次改動碰到的硬合約」綁的那些測試,回 green / red / 沒東西可跑。**紅了是要修測試,不是補審查留痕**——這是拆出來的整個理由:以前紅了會讓 `code-loop check` 回 rc1,而 pre-push 把所有 rc1 一律解讀成「還沒審查」,叫人去跑 `code-loop pass`,而補留痕修不好一支紅掉的測試。★人裁 2026-09-07★:低風險推送也跑,紅了印出來、記帳,但 `--advisory` 不擋;高風險照舊擋。`--from-json` 吃 pre-push 算好的那份波及結果(一次推送只算一次)。帳的類別:green / red-advisory / red-blocked / skipped-flag / skipped-env / no-config / no-vault / no-pins / no-contract / no-bound / range-unavailable / whole-suite-deferred |
 | **錨點完整性(vault-free)** | `lumos anchor verify [--repo] [--json]`/`lumos anchor approve --note "<理由>"` — 測試 runner+把關 hooks 的 sha256 baseline(`governance/anchor-baseline.json`);verify 不符 rc=1(pre-push/自主 loop 入口擋)、approve=改錨點合法路徑(治理帳留痕)。改測試 runner/hooks 後記得 approve |
 | **派工鏡頭(vault-free)** | `lumos dispatch-lens <base>..<head> [--json] [--role-cards]` — 代碼審派工詞的固定席(Claude 側 hook 看 `LUMOS-IMPACT:` 自動叫;派工詞另有 `LUMOS-ROLE-CARDS: on` 時多附前端/後端角色鏡頭卡,圖譜段失敗也照附;派工前先手敲一次暖 20 分快取,大範圍 45 秒會超時、超時會附一行說明);`lumos dispatch-lens --spec <計劃.md>` — 設計審用,從計劃提到的程式檔與直接連結節點算(hook 看 `LUMOS-SPEC:`;2026-09-05);`--spec` 也收 `<完整提交編號>:<計劃路徑>`(在會談 repo 從物件庫讀那個提交裡的計劃,計劃只在別的工作樹也讀得到;只對 Claude 編排有效),這一行由 `lumos spec-freeze` 產生(設計審派工前先 spec-freeze;席位材料、rN-snapshot、--reviewed 都用它產生的那份;派工單記 spec_commit。計劃在會談目錄時 `lumos spec-freeze <計劃> --out governance/review-reports/<編號>/rN-snapshot.md`;計劃在別的工作樹時先在那裡跑 `lumos spec-freeze <計劃>`(不帶 `--out`:只建不掛分支的提交、印那一行,不在那裡留檔),再回會談目錄跑 `lumos spec-freeze <完整提交編號>:<路徑> --out governance/review-reports/<編號>/rN-snapshot.md` 寫快照;不動分支與 index;`--out` 只收執行所在 repo 的 `governance/review-reports/` 底下、已存在而且內容不同就拒絕,`--json` 失敗印 `freeze_fail`);`--arm/--claim/--disarm/--status` Codex 編排用 |
 | **linter→SARIF 橋接(vault-free)** | `lumos sqlfluff-sarif`(T-SQL,吃 `sqlfluff … --format json`)/ `lumos stylelint-sarif`(CSS/SCSS/.vue,吃 `stylelint … --formatter json`)/ `lumos dart-sarif`(Dart/Flutter,吃 `dart analyze --format=json`;★讀不懂就 rc2 不寫檔★,dart 沒裝時閘判「跑不動」而不是乾淨)—— 這三款無原生 SARIF,轉 SARIF v2.1 進 lint-adapter(專案 `.lumos/lint.json` 對應棧 pipe;`... \| python3 scripts/lumos <bridge> --out {LINT_SARIF_OUT}`)。**原生吐 SARIF 的不用橋接**:detekt/**ESLint(`@microsoft/eslint-formatter-sarif`)** 直接接。**C#(Roslyn)要整個專案一起編,不寫在 `.lumos/lint.json`**:改寫進 `.lumos/lint-project.json`,命令用第四支轉接指令 `lumos dotnet-sarif --project <方案檔> --out-dir {LINT_SARIF_DIR}`(每個專案各交一份報告與涵蓋清單;接法見 csharp-idioms〈檢查閘接法〉)。Landmark 真機:sqlfluff 65 .sql、ESLint 148 .vue 都驗過。盲區:Dapper 寫在 C# 字串的 SQL 非 .sql 檔 |
@@ -527,10 +527,66 @@ lumos guard kill <node> [--id <短身分>]   # 沙盒(worktree)真弄壞 → 綁
 - **怎麼拿到背書(補救順序)**:寫次數或併發測試 → 在管那支檔的筆記寫一條 ★INVARIANT★(若還沒有)→ `lumos guard bind` 綁上測試 → `guard kill-add --covers <題目id>` → 把測試、程式、含配方的筆記一起提交(要壓提交就先壓)→ `guard kill`(環境失敗就修好環境在同一版上重跑)→ 重表態。
 - **併發測試怎麼寫才咬得住**:用同步起跑(barrier)讓請求同時撞進關鍵段;斷言最終狀態(成功幾次、餘額多少),不斷言花了多久;最穩是在讀與寫之間留一個測試專用的暫停點,強制製造交錯。配方拿掉鎖、交易、唯一鍵或冪等檢查。偶發才紅的測試破壞測試抓不準,別拿來背書。
 - **效能怎麼寫才咬得住**:斷言次數不斷言毫秒——查詢次數、對外呼叫次數、一次載入的筆數;資料量從 10 變 100 時次數不變。配方把批次改回逐筆。絕對延遲(p95 之類)不收當背書:寫成 `RULE:` 加 `FACT:[來源:生產]`,交給固定機器的效能 CI 或監控。
-- 壞法**從業務行為推導**（「驗章短路成恆真」），不從實作反轉；跑測試的指令由 `.lumos/config.json` 宣告（多平台 `platforms.<名>.run_cmd`、單平台 `test.run_cmd`，含 `{method}` 佔位）。
+- 壞法**從業務行為推導**（「驗章短路成恆真」），不從實作反轉；跑測試的指令由 `.lumos/config.json` 宣告（多平台 `platforms.<名>.run_cmd`、單平台 `test.run_cmd`，含 `{method}` 佔位）。Gradle 多模組專案每個模組的測試任務不同時，在同一層多寫一張模組指令表 `module_cmds`，`guard kill` 會照配方綁的測試所在的模組換指令——寫法與限制見下面〈多模組專案依模組選測試指令〉。
 - 八態（2026-07-29 oracle 品質包升級七態；2026-11-14 改動選擇點加 `skipped`）：**`killed`＝強證據**（綁定測試名與失敗標記鄰近共現，且標記不落在名字串內）／**`killed_unattributed`＝弱證據**（紅了但歸因不到綁定測試，可能是編譯錯/環境掛，印警告建議 run_cmd 加 filter）／**`timed_out_weak`＝弱證據且不計 killed**（刻意變更：掛掉可能是環境非變異）／`survived`（稻草人）／`drifted`（配方漂移重寫）／`abort`（baseline 就紅）／`error`／`skipped`（只在呼叫端傳了 stop_group_on 時出現：同一組已有決定性結果就略過，不算進 rc）。
 - rc 優先序：survived→1；drifted/abort/error→2；**全部弱證據→1**（沒有任一條被證實咬住，不得以 rc0 報成功）；有強殺且無錯→0。摘要「咬得住」只配全強殺，混弱證據改印「強殺 X / 弱 Y」。留痕 docs/.kill-log.jsonl，`lumos gov` 可查。
 - 天花板：證「接得住這條壞法」不證「接得住所有壞法」；沙盒只隔離程式碼不隔離 DB——只對自我清理的測試跑。
+
+#### 多模組專案依模組選測試指令（`module_cmds`，2026-12-15）
+
+Android 專案拆成多個模組時，每個模組跑測試的 Gradle 任務都不一樣，平台只有一條 `run_cmd` 時別模組的測試一律「找不到」。平台設定可以多寫一張表：鍵是模組資料夾，值是那個模組的指令。筆記裡的 `[test:]` 照舊只寫測試名，工具自己從測試名找到測試檔、認出模組、換指令。主說明在 [[Systems/test-profile-multiplatform]]。
+
+```json
+{"platforms": {"android": {"profile": "kotlin-junit", "root": ".",
+  "run_cmd": "./gradlew :app:testDemoDebugUnitTest --tests '*{method}'",
+  "module_cmds": {
+    "core/money": "./gradlew :core:money:test --tests '*{method}'",
+    "payments/legacy-pay-impl": "./gradlew :legacy-pay:testDebugUnitTest --tests '*{method}'"}}}}
+```
+
+單平台寫法把它放在 `test.module_cmds`。
+
+**誰會照表換指令**：推送前的合約測試閘、規格閘、代碼審修正關卡，以及 `lumos guard kill` 跑筆記登記的配方。**選擇點（`lumos choice-kill` 與推送前那一道）與人裁（`lumos situation-rule`）還不會**，見下面〈還沒做到的〉。
+
+**寫表的規矩**（寫錯會在載入時被點名，標準錯誤印一行「⚠ 」開頭的警告）：
+
+- **鍵是資料夾，不是 Gradle 模組路徑。** 寫 `core/money`，不寫 `:core:money`；模組另外指定了資料夾時（上例 `:legacy-pay` 在 payments/legacy-pay-impl）寫資料夾。鍵含冒號算錯。
+- **鍵從平台根寫起。** Gradle 專案放在平台根底下的子資料夾時要帶那一段，例 `android/core/money`。
+- **鍵指的資料夾裡要直接放著 Gradle 建置檔。** 寫成沒有建置檔的上層資料夾（寫 `core` 而模組在 `core/money`）算錯。
+- **鍵的大小寫與 Unicode 寫法要跟磁碟上的資料夾名逐字相同。** 不同會被點名，訊息給出磁碟上的寫法。只差 Unicode 組合寫法時（兩串字看起來一樣），訊息建議把資料夾改成只用英數字的名字——設定檔跨機器共用，同一個資料夾在不同機器上的寫法可能不同，照本機的寫法改不保險。「是不是只差寫法」用 Unicode 官方的不分大小寫比對來認（不是只轉小寫），少數轉小寫後會變形的字也對得起來。建置檔查不到而且資料夾進不去（這一層或上層沒有進入權限）時，訊息講「讀不到資料夾」，不講「沒有建置檔」；資料夾只是不能列、建置檔拿得到時照過。訊息裡看不見的字、像一般空白的字（不換行空白、全形空白這類）會印成 `\uXXXX`（超出基本平面的字是 8 碼的 `\UXXXXXXXX`），看到這種寫法就是鍵裡夾了那個字。
+- **模組的建置檔要用預設檔名**（`build.gradle.kts` 或 `build.gradle`）。建置檔另外取名的模組：它自己列在表裡會被點名「沒有 Gradle 建置檔」；它沒列、而它的上層資料夾在表裡時，它的測試會被當成上層模組的、用上層的指令跑：上層那條指令帶 `{method}` 時，結果是找不到測試而紅；上層那條是整套跑（不帶 `{method}`）時，結束碼 0 就判綠，那支測試其實沒被跑到——這是已知限制。出口：改回預設檔名，或不要把它的上層列進表。
+- **鍵不能經過符號連結**，要寫實際的資料夾。
+- **有表必有 `run_cmd`。** 表只列例外的模組；沒列到的模組與不屬於任何模組的測試用平台的 `run_cmd`。不支援只寫表。
+- **只有 Gradle 的 profile（`kotlin-junit`、`java-junit`）能寫表。**
+- **多平台設定下 `test.module_cmds` 不生效**：寫了 `platforms` 之後最上層 `test` 整段都不生效，這個鍵也一樣；載入設定時會在標準錯誤提醒一次（只提醒、不擋），看到就把表搬到 `platforms.<平台>.module_cmds`。
+- 值裡沒有 `{method}` 不算錯，代表那個模組整套跑。
+- 工具不替你拼任務名，也不檢查鍵跟指令裡的模組路徑對不對得上；指令寫錯的結果是那條指令找不到測試，合約測試閘會判紅或證不出。
+
+**表寫錯會怎樣**：那個平台的綁定測試全部判「證不出」（說明以「模組指令表:」開頭、點名是哪個鍵錯在哪），高風險推送擋到修好為止；`guard kill` 對那個平台的配方各記一列錯誤。別的平台照常。
+
+**同名測試**（同一個測試名在專案裡有好幾份）：
+
+- 全部在沒列進表的地方：只跑一次 `run_cmd`，跟沒有表時一樣。
+- 全部在表內的模組：合約測試閘每個模組的指令各跑一次、有一條紅就紅；`guard kill` 不跑那條配方、記錯誤，請把其中一支改名（殺傷力驗證要一支明確的測試，工具不替你挑）。
+- **一半在表內的模組、一半在沒列進表的地方：那支測試判證不出**，`guard kill` 同樣記錯誤。「沒列進表的地方」包含沒列的模組、平台根自己的測試資料夾、專案裡的整份副本（例如放在專案資料夾裡的另一棵工作樹）、`buildSrc`、用 includeBuild 收進來的建置。訊息會列出兩邊的資料夾與檔。出口三選一：
+  - 把那個模組列進表（includeBuild 收進來的建置也可以列，指令寫成帶建置名的任務路徑）；
+  - 把其中一支測試改名；
+  - 把副本移到平台根以外。
+
+**`guard kill` 的差別**：
+
+- 原本每個平台一組，現在每個「平台加模組」一組，各開一棵隔離工作樹、各量基準；依序跑，組多只會跑得久。工具不設組數上限、不替你開建置快取；要快取自己把 `--build-cache` 寫進指令。
+- 結果列與殺傷力帳本（`docs/.kill-log.jsonl`）的平台欄照舊是原平台名，用了模組指令的列多一欄 `module`。配方裡自己手寫 `module` 欄不算數。沒有表的專案一欄都不多。
+- 配方的平台欄與 `--platform` 只認設定裡宣告的平台名，指不到某個模組。
+- **`--keep-worktree` 每一組留一棵樹**：組數變多、留下的樹也變多，每棵是整個專案的一份加編譯產出，各在主倉庫多一筆工作樹登記。清法：`git worktree list` 找出來，`git worktree remove --force <路徑>` 逐棵清。
+
+**還沒做到的**（選擇點與人裁仍只用平台的 `run_cmd`）：
+
+- 有表的專案，改到表內模組的行在選擇點那一道會因基準不綠被擋。出口是逐行放行：`lumos lint-waive choice:<檔>:<行> --note "不適用:<十個字以上的理由>"`（`--note` 要寫成「不適用:」加十個字以上的理由，不然會被拒）。
+- 人裁遇到這種情形會在訊息裡講明原因、不叫你改 `run_cmd`。**不要為了讓人裁或選擇點過而去改 `run_cmd` 或綁定名**，那會把對的指令改壞。
+- **已經用「每個模組設成一個平台」繞法的專案，這一半做完之前先不要改成表**：改了之後選擇點會從各模組各自的指令退回只用平台指令。
+
+**工具退版前的自查**（lumos 退回沒有這個功能的版本時，留著的 `module_cmds` 會被舊版安靜忽略）：打開自己的 `.lumos/config.json`，平台的 `run_cmd` 沒有 `{method}`、而且寫了 `module_cmds` 的專案要先處理——舊版對表內模組的測試會跑平台那一整套、結束碼 0 就判綠，那支測試其實沒被跑到，而且沒有任何提醒。出口是先把平台指令改成帶 `{method}`（模組少的專案也可以改回每個模組一個平台）。平台 `run_cmd` 帶 `{method}` 的專案退版後是表內模組的測試回到「找不到」，會紅、不會假綠。
 
 ### ★INVARIANT★ → `[audit:]` 獨立合法性審計（合約即外審，2026-06-18 機制；doctor Check T 強制）
 
@@ -635,6 +691,7 @@ lumos sync-verified-by --apply    # 真寫(T1 atomic append,自帶 dedup,冪等)
 >     "backend": {"profile": "csharp-xunit", "root": "../<後端 repo>"}  // 後端 API(另一 repo)
 >   } }
 > ```
+> **同一個平台底下有多個 Gradle 模組**(每個模組的測試任務不同):不用把每個模組設成一個平台,在那個平台多寫一張 `module_cmds` 表(鍵是相對平台根的模組資料夾、值是那個模組的測試指令;單平台寫法放 `test.module_cmds`),`[test:]` 照舊只寫測試名。鍵要跟磁碟上的資料夾名逐字相同(大小寫、Unicode 寫法)、不能經過符號連結、不是 Gradle 模組路徑;有表必有 `run_cmd`;多平台設定下 `test.module_cmds` 不生效。完整規矩、同名測試的處理與還沒做到的部分(選擇點與人裁)見上面〈多模組專案依模組選測試指令〉。
 > 天花板:Check T 只驗測試識別子存在、不驗跑綠(CI 的事);E2E(maestro/playwright)要裝置/瀏覽器(無裝置才 skip);跨 repo 只讀不寫。**撰寫期用 Maestro MCP / Playwright MCP** 把 scaffold 的紅燈 stub 填到綠(開發工具、非合約守門)。
 > - **自我供裝(缺就自動裝、別叫使用者手動)**:要用該 MCP 但工具清單裡沒有(deferred 也 ToolSearch 不到)→ 先 `claude mcp list` 確認,沒有就自動配置再用:
 >   - Playwright(web):`claude mcp add playwright npx @playwright/mcp@latest`(前置 Node18+;首用 `npx playwright install` 裝瀏覽器)

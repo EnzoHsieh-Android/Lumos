@@ -1,0 +1,339 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 04dc170ff..5a1a8f684 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -451,22 +451,24 @@ RULE3_RE = re.compile(r"^\s+-\s+\w+: [^\"'|>\s][^\"']*: \S")  # 未引號值含
+ BLOCK_SCALAR_HEADERS = ("|", "|-", ">", ">-")
+ 
+ 
+ def nfc(s):
+     return unicodedata.normalize("NFC", s)
+ 
+ 
+ def _canon_caseless(s):
+     """「不分大小寫、不分 Unicode 寫法」的比對鍵:Unicode 核心規格第 3 章 D145 的 canonical caseless matching,NFD(toCasefold(NFD(s)))
+     (str.casefold 就是 toCasefold)。兩個字串的這個鍵相同,才算「只差大小寫或 Unicode 寫法」。
+-    為什麼不是 nfc(s).casefold():去大小寫不保證結果還是正規形式,有的字去完大小寫才變得可以再合成
+-    (例:U+1E9B U+0323 與 U+1E69,照 D145 相同,合成再去大小寫則不同),少了最後一次分解會把同名判成不同名。
++    為什麼不是 nfc(s).casefold():先合成再去大小寫會把官方算同名的寫法判成不同名(例:U+1E9B U+0323 與 U+1E69,照 D145 相同,
++    合成再去大小寫則不同;差別在「去大小寫之前先分解」那一步)。
++    最外層那一次分解是照 D145 的字面保留的(規格的理由:去大小寫不保證結果還是正規形式);實測目前的 Unicode 版本沒有任何字受它影響
++    (全部單一碼位加六十萬組隨機的一到四碼位組合,有沒有這一次結果都相同;代碼審 r2 測試品質席),拿掉它現在量不到差別,不要當成多餘的刪掉。
+     只拿來「找對應的名字」,不拿來當路徑或索引鍵(那些照舊用 nfc)。模組指令表比磁碟資料夾名(_module_cmds_disk_issue)用。"""
+     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", s).casefold())
+ 
+ 
+ def _nfc_child(parent, name):
+     """parent 目錄底下,名字 NFC 後等於 nfc(name) 的那一個實際項目 → Path 或 None。git 回的路徑、索引鍵都是 NFC,
+     磁碟上可能是 NFD(Linux 不幫忙正規化);OSError 當成沒有。"""
+     want = nfc(name)
+     try:
+         return next((q for q in Path(parent).iterdir() if nfc(q.name) == want), None)
+@@ -7054,27 +7056,41 @@ _MODULE_CMDS_SHOW = 80          # 錯誤訊息裡每一段來自外面的字(鍵
+ # 記號的根用絕對路徑:單平台寫法的根是呼叫端傳的原樣(可能是相對路徑 .),同一個程序先後載入兩個專案時不互相吃掉。
+ _MODULE_CMDS_WARNED = set()
+ 
+ 
+ def _stderr_is_real():
+     """標準錯誤是不是程序原本那一個(沒有被 redirect_stderr 之類換成緩衝區收起來)。抽成一支:表有錯的警告靠它決定「這一次算不算講過」,
+     測試可以替換它。"""
+     return sys.stderr is sys.__stderr__
+ 
+ 
++def _module_cmds_blanks(t):
++    """t 裡面「畫面上跟一般空白分不出來」的字:Unicode 一般類別 Zs(空白分隔)裡 U+0020 以外的(不換行空白 U+00A0、全形空白 U+3000、
++    U+2000 到 U+200A 那一排寬窄不同的空白等)。給 _module_cmds_show 當 _kill_esc 的 extra_chars。
++    類別當場問 unicodedata、不手抄清單(Unicode 之後再加這類字也跟得上);只看這一段字(最多八十幾個),不在模組載入時掃全部碼位做成常數
++    (實測掃一遍約 0.08 秒,會變成每次執行都付)。
++    ★不加進全域「像空白」的表(_PQ_BLANK_LOOKALIKES)★:那張表是派工鏡頭與題目檢查的輸出跳脫共用的,加進去會改到那些呼叫端印出來的字;
++    這裡要跳脫是因為這一處的訊息在叫人核對鍵的寫法(代碼審 r2 世界席:鍵夾不換行空白時,印出來跟磁碟上有一般空白的資料夾名一模一樣)。"""
++    return "".join(c for c in t if c != " " and unicodedata.category(c) == "Zs")
++
++
+ def _module_cmds_show(v):
+     """錯誤訊息裡一段來自外面的字 → 截到 _MODULE_CMDS_SHOW 個字再消毒(_out_clean;有截掉時結尾帶「…」),
+-    最後把剩下看不見的字(零寬空白、零寬連字、軟連字號、變體選擇符這類;判定是 _lens_hidden_char 那一份)換成看得見的 \\uXXXX(_kill_esc 的 hidden)。
+-    整句訊息因此有長度上限(每個字最多變成六個字),也不會把控制字元帶到終端或帳上。
++    最後把剩下看不見的字(零寬空白、零寬連字、軟連字號、變體選擇符這類;判定是 _lens_hidden_char 那一份)與像一般空白的字(_module_cmds_blanks)
++    換成看得見的 \\uXXXX,超出基本平面的字用 8 碼 \\UXXXXXXXX(_kill_esc 的 hidden、extra_chars、wide;全檔帶 hidden 的呼叫都成對帶 wide:
++    5 碼的寫法跟「4 碼的字後面接一個數字」分不開)。一般空白 U+0020 照原樣(資料夾名可以有空白)。
++    整句訊息因此有長度上限,也不會把控制字元帶到終端或帳上:一個字最多變成十個字(反斜線、U 加 8 碼),
++    所以一段最多 _MODULE_CMDS_SHOW × 10 個字加「…」(現在是 801);基本平面裡的字最多六個字(一段 481)。
+     為什麼多最後一步:鍵含零寬字元會被路徑規則拒絕、訊息講「不含看不見的字元」,但 _out_clean 是全域函式、刻意留著零寬連字(表情符號要用),
+     原樣印出來的鍵跟合法的鍵看起來一模一樣,使用者找不到是哪個字(代碼審 r1 邊界席)。順序不能反:先跳脫再截短會把一個 \\uXXXX 從中間切斷。"""
+-    return _kill_esc(_out_clean(str(v), _MODULE_CMDS_SHOW), hidden=True)
++    t = _out_clean(str(v), _MODULE_CMDS_SHOW)
++    return _kill_esc(t, extra_chars=_module_cmds_blanks(t), wide=True, hidden=True)
+ 
+ 
+ def _module_cmds_listdir(path):
+     """列一層資料夾的名字(比對鍵的寫法用)。抽成一支:測試換成假的列目錄結果,模擬不分大小寫、或 Unicode 寫法跟設定不同的檔案系統。"""
+     return os.listdir(path)
+ 
+ 
+ def _module_cmds_disk_issue(root, norm):
+     """鍵(正規化後)的每一段跟磁碟上那一層資料夾的實際名字比 → 問題句或 None。逐段列出上一層資料夾的內容:
+     - 有逐字相同的名字:它是符號連結就算錯(走測試檔的函式不進符號連結的資料夾,測試檔只會以實際路徑出現,鍵永遠對不到、安靜落回 run_cmd);
+@@ -7084,21 +7100,22 @@ def _module_cmds_disk_issue(root, norm):
+       (兩串字看起來一樣;不叫人照本機的寫法改:設定檔跨機器共用,同一個資料夾在不同機器上的寫法可能不同)。找不到就講磁碟上沒有。
+     為什麼要比:檔案系統不分大小寫時(macOS 預設),寫成 Core/Money 也找得到建置檔,但認模組得到的是磁碟上的 core/money、對不到鍵。
+     列資料夾、查符號連結丟的 OSError 不在這裡接,由呼叫端(_module_cmds_check)一起轉成「讀不到資料夾」。
+     ★為什麼不重用既有三支逐段走路徑的函式★(代碼審 r1 架構對齊席;三支都讀過,換上去都會改行為):
+     - _nfc_child:只比 nfc() 相同(不管大小寫),取第一個符合的、不保證逐字相同的優先;列目錄出錯當成「沒有」(這裡要往外丟,才講得出「讀不到資料夾」);
+       而且它直接列真的資料夾,測試沒辦法換成假的列目錄結果去模擬不分大小寫的檔案系統。
+     - _phys_path:先問「這個路徑存不存在」,存在就原樣回——在不分大小寫的檔案系統上 Core/Money 存在,它就回 Core/Money,正好是這裡要抓的那種情形;
+       它回的是路徑,不是「鍵的寫法跟磁碟哪裡不同」。
+     - _repo_walk_lstat:逐段用名字查(lstat),同樣問不出磁碟上實際的寫法;它不看最後一段是不是符號連結(留給呼叫端),
+       而且把「上層是符號連結、不是資料夾、查詢出錯」併成同一個回傳,這裡要分開講(符號連結一句、讀不到另一句)。
+-    要改「Unicode 寫法怎麼比」時,這裡與上面三支是分開的四處。"""
++    要改「Unicode 寫法怎麼比」時,這裡與上面三支各改各的,沒有統一入口;檔內另外還有幾處用「合成再去大小寫」找名字的寫法
++    (不是這個功能的,搜 casefold 找得到),要一起看。"""
+     import stat
+     here, disk, differ, only_nfc = str(root), [], False, True
+     for seg in norm.split("/"):
+         names = _module_cmds_listdir(here)
+         if seg in names:
+             if stat.S_ISLNK(os.lstat(os.path.join(here, seg)).st_mode):
+                 return "不能經過符號連結,請寫實際的資料夾"
+             real = seg
+         else:
+             want = _canon_caseless(seg)
+@@ -7110,52 +7127,54 @@ def _module_cmds_disk_issue(root, norm):
+         here = os.path.join(here, real)
+     if not differ:
+         return None
+     msg = f"的寫法跟磁碟上的資料夾「{_module_cmds_show('/'.join(disk))}」不同(認模組是逐字比對,對不到就不會用這條指令)"
+     if only_nfc:
+         msg += ";兩者看起來一樣但 Unicode 寫法不同;同一個資料夾在不同機器上的寫法可能不同,建議把資料夾改成只用英數字的名字"
+     return msg
+ 
+ 
+ def _module_cmds_dir_probe(mdir):
+-    """鍵指的資料夾讀不讀得到:讀不到(自己沒有讀取或進入權限、上層沒有進入權限等)丟 OSError,由呼叫端轉成「讀不到資料夾」;
+-    資料夾不存在、路徑中間是檔案、名字長到檔案系統建不出來 → 不丟(那是「沒有這個模組」,交給後面查建置檔的那一道講「沒有建置檔」)。
++    """鍵指的資料夾裡查不到建置檔時,分辨原因:進不去(這個資料夾或任一層上層沒有進入權限)丟 OSError,由呼叫端轉成「讀不到資料夾」;
++    其餘不丟,呼叫端照舊講「沒有建置檔」——資料夾不存在、路徑中間是檔案、名字長到檔案系統建不出來、那個檔名是繞圈的符號連結(資料夾本身進得去)。
++    ★只在查不到建置檔之後才叫★(_module_cmds_key_issue):建置檔查得到就代表拿得到,不必問。
++    做法是對資料夾裡一個建置檔名問一次狀態(os.stat),不列目錄:POSIX 的資料夾權限分兩種,讀取權限管「列出裡面的名字」,
++    進入權限管「經過它去拿裡面的東西」;查建置檔、Gradle 讀建置檔要的都是進入權限。沒有進入權限時不管那個名字在不在都是權限錯誤,所以問一個名字就夠。
++    用列目錄當判準會把「能進不能列」的資料夾(權限 311、100 這類,裡面的建置檔明明拿得到)講成讀不到(代碼審 r2 通才、世界兩席)。
+     為什麼要有這一支(代碼審 r1 邊界席):查建置檔用的 os.path.isfile 對「沒有權限」與「沒有檔」都回 False(Python 文件只保證它回不回 True),
+-    上層資料夾權限是 0 時會被講成「沒有建置檔、鍵要寫模組自己的資料夾」,使用者去改本來沒錯的鍵。兩種查詢各擋一種:
+-    列目錄要讀取權限(也要每一層上層的進入權限);對裡面一個名字 stat 要這個資料夾的進入權限(可以列、不能進的資料夾 isfile 一樣回 False;
+-    沒有進入權限時不管那個名字在不在都是權限錯誤,所以問一個名字就夠,名字不在是「找不到」、不丟)。"""
++    上層資料夾權限是 0 時會被講成「沒有建置檔、鍵要寫模組自己的資料夾」,使用者去改本來沒錯的鍵。
++    權限以外、上面沒列到的 OSError(例:輸入輸出錯誤)照樣往外丟:那也是「查不了」,不是「沒有」。"""
+     import errno
+     try:
+-        os.listdir(mdir)
+         os.stat(os.path.join(mdir, _GRADLE_BUILD_NAMES[0]))
+     except (FileNotFoundError, NotADirectoryError):
+         return
+     except OSError as e:
+-        if e.errno != errno.ENAMETOOLONG:
++        if e.errno not in (errno.ENAMETOOLONG, errno.ELOOP):
+             raise
+ 
+ 
+ def _module_cmds_key_issue(table, k, root):
+     """表裡一個鍵依序過五道(路徑規則、冒號、值、建置檔、磁碟寫法)→ (正規化後的鍵, None) 或 (None, 接在「…的鍵「<鍵>」」後面的問題句)。
+     從 _module_cmds_check 拆出來(那支的分支數超過複雜度上限);順序與每一句的字面是那支說明裡定死的,不要調。
+     檔案系統查詢丟的 OSError 在這裡轉成「讀不到資料夾」,不往外丟。"""
+     if _e2e_relpath_err(k, "鍵") is not None:
+         return None, "不是合法的相對資料夾(要相對平台根、不含 ..、不含萬用字元與看不見的字元)"
+     if ":" in k:   # 冒號不是路徑規則擋的字元;不擋的話 :core:money 會被當成一個永遠對不到的資料夾名
+         return None, "含冒號:這裡要寫資料夾,例 core/money,不是 Gradle 模組路徑"
+     if not isinstance(table[k], str) or not table[k].strip():
+         return None, "的值要是非空字串(那個模組的測試指令)"
+     norm = _e2e_norm(k)
+     mdir = os.path.join(str(root), *norm.split("/"))
+     try:
+-        _module_cmds_dir_probe(mdir)      # 讀不到資料夾先講讀不到(丟 OSError),不讓下面把它講成「沒有建置檔」
+         if not _gradle_has_build(mdir):   # 打錯字、寫成沒有建置檔的上層資料夾(寫 core 而模組在 core/money)都在這裡點名,不安靜落回 run_cmd
++            _module_cmds_dir_probe(mdir)  # 查不到時才分辨原因:進不去就丟 OSError(下面轉成「讀不到資料夾」),不把它講成「沒有建置檔」
+             return None, f"指的資料夾裡沒有 Gradle 建置檔({'、'.join(_GRADLE_BUILD_NAMES)});鍵要寫模組自己的資料夾(相對平台根)"
+         issue = _module_cmds_disk_issue(root, norm)
+     except OSError:
+         return None, f":讀不到資料夾 {_module_cmds_show(mdir)},無法核對鍵的寫法"
+     return (None, issue) if issue else (norm, None)
+ 
+ 
+ def _module_cmds_check(spec, where, profile_name, root, run_cmd):
+     """平台設定的 module_cmds → (正規化後的表, None)、沒有表 (None, None)、或有錯 (None, 一句訊息)。★不丟例外★(理由見 load_platforms 的註解)。
+     「有沒有寫」看鍵在不在、不看值的真假:null、空字串、0、空清單、false 都是寫壞的值,當成沒寫會安靜落回 run_cmd;只有空物件 {} 算沒有表。
+@@ -17536,22 +17555,21 @@ def _spec_gate_runnable(items, plats, clauses=None, pdata=None, cache=None):
+     return True
+ 
+ 
+ def _spec_gate_judge_items(rr, items, per_prof, loose_for, cache=None):
+     """一批測試逐支判(規格閘條款、相依回歸、推送前,與修正關卡第 4 項共用;Projects/代碼審修正關卡第0步_計劃):
+     `_run_bound_tests` 跑一批 → 每支用 `_ran_count`、`_spec_gate_declared`、`_spec_gate_verdict` 判。
+     `_run_bound_tests` 判紅、但 noresult 旁路說那一次沒有任何測試結果的(測試指令自己沒跑起來)改判 weak,原因是 `_run_no_result_why` 那句。
+     回 (rows, err):rows=[(編號, 平台, 方法, red|green|weak, 原因, 失敗細節)],失敗細節是 `_run_bound_tests` 結果的第 5 個值
+     (相依回歸的紅字面用它);跑不起來時 rows 為 None、err 是原因。聚合、印出、跑不起來時怎麼辦都留在呼叫端。
+     cache 是呼叫端自己那份共用查法的快取(_ModuleCmdCache;規格閘與修正關卡把開跑前檢查用的那一份傳進來),掛在 tails 上帶給 `_run_bound_tests`;不給就由它自己建。"""
+-    tails = _BtTails()   # 輸出尾巴的旁路字典,另帶 noresult 旁路(規格閘要分「測試失敗」與「測試指令自己沒跑起來」)
+-    tails.mc_cache = cache
++    tails = _BtTails(cache)   # 輸出尾巴的旁路字典,另帶 noresult 旁路(規格閘要分「測試失敗」與「測試指令自己沒跑起來」);順便把共用查法的快取帶進去
+     results, rerr = _run_bound_tests(rr, items, tails=tails)
+     nores = tails.noresult
+     if results is None:
+         return None, rerr
+     rows = []
+     for node_id, plat, method, verdict, detail, _secs in results:
+         tail = tails.get((node_id, plat, method), "")
+         n, skipped = _ran_count(per_prof(plat), tail)
+         v, why = _spec_gate_verdict(n, skipped, verdict, detail,
+                                     declared=_spec_gate_declared(method, loose_for(plat)))
+@@ -26639,21 +26657,23 @@ def cmd_loop_fix_check(env, loop_id, round_id, repo=None, as_json=False, templat
+             _n, plat, method, st = cls[0]
+             if st == "bad-name":
+                 fail("tests-exist", f"{t}:測試名不合法({method};{_TEST_NAME_RULE_ZH})")
+             elif plat in unpinned:
+                 fail("tests-exist", f"{t}:平台 {plat} 釘不住版本({unpinned[plat]})")
+             elif st != "real":
+                 fail("tests-exist", f"{t}:在樹的測試索引裡找不到" + ("(只在原始碼文字裡出現)" if st == "fake" else ""))
+             else:
+                 ok_items.append(("fix-check", plat, method, "real"))
+         # 4 紀錄裡的測試在修正後是綠的
+-        runnable, _mc_cache = [], _ModuleCmdCache()   # 共用查法的快取一次執行一份,建在逐支迴圈外面;下面跑的那一步用同一份
++        # 共用查法的快取:這一項(紀錄裡的測試)一份,建在逐支迴圈外面,下面跑的那一步用同一份。第 5 項的 _bound_tests_check 自己另建一份
++        # (它的簽名收不下快取,加參數會讓它既有的複雜度告警被當成新的),所以有表又有受波及合約時,一次修正關卡索引建兩次、不是一次
++        runnable, _mc_cache = [], _ModuleCmdCache()
+         for it in ok_items:
+             # 逐支看這支測試實際會用的每條指令(平台有 module_cmds 時依模組換),任一條沒有 {method} 就記失敗
+             _bad = _test_cmd_unfilterable(pdata, it[1], it[2], _mc_cache)
+             if _bad is None:
+                 runnable.append(it)
+             elif _bad[0] is None:
+                 fail("tests-green", f"{it[2]}:平台 {it[1]} 的 run_cmd 沒有 {{method}},只能整套跑、證不了這一支是綠的")
+             else:   # 那條指令來自模組指令表:點名模組、指到表的那一列
+                 fail("tests-green", f"{it[2]}:平台 {it[1]} 模組 {_module_cmds_show(_bad[0])} 的指令({_platform_cmd_key(pdata, it[1], _bad[0])})"
+                                     "沒有 {method},只能整套跑、證不了這一支是綠的")
+@@ -87993,41 +88013,44 @@ def _name_collision_reason(method, pentry, root, cache):
+         cache[key] = _TitleIndex(_raw_test_titles(root, prof))
+     hit = _name_filter_collisions(method, cache[key], nf)
+     if not hit:
+         return None
+     return (_NAME_COLLISION_TAG + f"篩選會同時選中 {len(hit) + 1} 支(另有:" + "、".join(_kill_esc(h) for h in hit[:3])
+             + (" 等" if len(hit) > 3 else "") + "),換一個不會被別的標題包含的名字")
+ 
+ 
+ class _BtTails(dict):
+     """_run_bound_tests 的 tails 旁路字典,另帶一個 noresult 字典(規格閘那條路用;合約測試閘傳一般的 dict 或不傳,就沒有這個旁路)。
+-    noresult 掛在 tails 上而不是多開一個參數:兩個都是「規格閘逐支判才要」的旁路,由同一個物件帶;一般 dict 沒有這個屬性就是不要。"""
++    noresult 掛在 tails 上而不是多開一個參數:兩個都是「規格閘逐支判才要」的旁路,由同一個物件帶;一般 dict 沒有這個屬性就是不要。
++    mc_cache 是呼叫端自己那份共用查法的快取,建的時候給(_BtTails(快取));給法跟 _BtReasons 相同,不在建好之後另外賦值。"""
+ 
+-    def __init__(self):
++    def __init__(self, mc_cache=None):
+         super().__init__()
+         self.noresult = {}
+         self.cs_ran = {}   # C# 那幾支:結果檔裡綁的那支執行過幾筆(規格閘印支數用;C# 實驗小修第二批 26)
+-        self.mc_cache = None   # 呼叫端自己那份共用查法的快取(_ModuleCmdCache);給了 _run_bound_tests 就用它、不另建(見 _bt_mc_cache)
++        self.mc_cache = mc_cache   # 呼叫端自己那份共用查法的快取(_ModuleCmdCache);給了 _run_bound_tests 就用它、不另建(見 _bt_mc_cache)
+ 
+ 
+ class _BtReasons(dict):
+     """_run_bound_tests 的 reasons 旁路字典,另帶呼叫端自己那份共用查法的快取 mc_cache(合約測試閘外層用:它不傳 tails,快取掛在這一本上)。
+-    掛在旁路字典上而不是多開一個參數,理由同 _BtTails:_run_bound_tests 的簽名不能動(見那支的說明)。一般 dict 沒有這個屬性就是不給。"""
++    掛在旁路字典上而不是多開一個參數,理由同 _BtTails:_run_bound_tests 的簽名不能動(見那支的說明)。一般 dict 沒有這個屬性就是不給。
++    ★要帶快取進 _run_bound_tests 的新呼叫端怎麼選★:本來就要傳 tails(要輸出尾巴或 noresult 旁路)的用 _BtTails(快取);不傳 tails 的用 _BtReasons(快取)
++    ——不要為了帶快取而開始傳 tails(那會讓那支開始填輸出尾巴、C# 改讀結果檔,行為變了)。兩本都帶時用 tails 那一份(_bt_mc_cache)。"""
+ 
+     def __init__(self, mc_cache=None):
+         super().__init__()
+         self.mc_cache = mc_cache
+ 
+ 
+ def _bt_mc_cache(tails, reasons):
+     """_run_bound_tests 這一次用哪份共用查法的快取:呼叫端掛在 tails(_BtTails)或 reasons(_BtReasons)上的那一份,都沒給就自己建一份。
+-    讓同一次執行(合約測試閘外層的延後判斷、跑、過濾探針;規格閘的開跑前檢查、條款、相依回歸;修正關卡的前置檢查與跑)共用一份,
++    讓同一次執行(合約測試閘外層的延後判斷、跑、過濾探針;規格閘的開跑前檢查、條款、相依回歸;修正關卡判「紀錄裡的測試」那一項的前置檢查與跑)共用一份,
+     「測試名 → 測試檔」的索引一個平台只建一次(代碼審 r1 通才席:原本 _run_bound_tests 一律自己另建,一次閘把測試樹掃兩遍)。"""
+     return getattr(tails, "mc_cache", None) or getattr(reasons, "mc_cache", None) or _ModuleCmdCache()
+ 
+ 
+ def _bt_cs_ran_count(res, method, profile):
+     """C# 結果檔裡綁的那支「不是被跳過」的筆數(比法同 _choice_cs_bound_hit,綁定名的 + 換成 .);沒有結果檔回 None。"""
+     if not res:
+         return None
+     name = _bound_cs_name(method)
+     return sum(1 for cls, nm, oc in res.get("rows") or [] if oc != "NotExecuted" and _choice_cs_bound_hit(name, profile, cls, nm))
+@@ -88036,25 +88059,27 @@ def _bt_cs_ran_count(res, method, profile):
+ _MODULE_CMDS_TAG = "模組指令表:"     # 模組指令表讓一支綁定測試證不出時,說明一律以它開頭;_spec_gate_verdict、_spec_gate_push_one 認它(同 _NAME_COLLISION_TAG 的寫法)
+ _MODULE_CMDS_REASON = "module-cmds"   # 同一件事在 _run_bound_tests 原因旁路(reasons)裡的碼;表有錯與一半表內一半表外兩種錯誤共用這一個
+ # 錯誤句與說明裡一串東西最多列幾個(超過的寫「等 N 處」;_module_cmds_some):一半表內一半表外那句的資料夾與檔路徑各自算,
+ # 同名測試在多個表內模組時合約測試閘合成的說明(_bt_multi_detail)與殺傷力驗證的錯誤句(_kill_module_group)的模組項數也用它
+ _MODULE_CMDS_LIST_MAX = 5
+ # 一支測試對到多條指令(同名測試在多個表內的模組)時,各條的判定合成一個、取最差的;數字大的比較差
+ _BT_VERDICT_RANK = {"green": 0, "no-cmd": 1, "unproven": 2, "red": 3}
+ 
+ 
+ class _ModuleCmdCache:
+-    """共用查法(_module_cmd_targets)一次執行期間的快取:分開的兩本字典,不混放。index 是「(平台根, 平台名) → 測試名對測試檔的索引」(一個平台只建一次;
+-    鍵帶平台根:同一份快取先後給兩次載入的設定用時,同名的平台指到不同的根不會互相拿錯索引);
++    """共用查法(_module_cmd_targets)一次執行期間的快取:分開的兩本字典,不混放。index 是「(平台根的絕對路徑, 平台名) → 測試名對測試檔的索引」(一個平台只建一次;
++    鍵帶平台根:同一份快取先後給兩次載入的設定用時,同名的平台指到不同的根不會互相拿錯索引;用絕對路徑:單平台寫法的根是呼叫端傳的原樣,
++    可能是相對路徑 .;鍵帶平台名:同一個根的兩個平台語言不同時,索引掃的檔不同);
+     dirs 是「(平台根的絕對路徑, 相對資料夾) → 那個資料夾有沒有建置檔」(_gradle_build_dirs_fs 的 cache,原樣交給它)。
+     最外層的呼叫端建一份、建在逐支迴圈外面(建在裡面索引會從每次執行一份變成每支測試一份),一路往下傳;只活在一次執行裡,不跨程序、不落檔。
+-    交給 _run_bound_tests 時掛在旁路字典上(_BtTails、_BtReasons 的 mc_cache;那支的簽名不能動),其餘函式用 cache 參數。
++    交給 _run_bound_tests 時掛在旁路字典上(那支的簽名不能動):建旁路字典時當參數給,_BtTails(快取) 或 _BtReasons(快取),兩本同一種給法;
++    其餘函式用 cache 參數。
+     ★為什麼是小類別、不是字典★(代碼審 r1 架構對齊席;全檔既有的快取有三種寫法):一本純字典(殺傷力驗證的 coll_cache)裝不下——這裡是兩本、
+     鍵的形狀不同,而且 dirs 要能單獨交給 _gradle_build_dirs_fs;帶欄位的字典(殺傷力驗證的 top_ctx = {"tops": {}})做得到,但建立的地方有好幾處(每條用到表的路各一處),
+     每處都要把欄位名寫對、之後多一本每處都要改;要帶附屬資料時用小類別是 _BtTails 的先例。用類別後建立只有 _ModuleCmdCache() 一種寫法,
+     誤傳一般的 {} 會在第一次查時直接出錯(沒有 index 屬性),不會安靜地每次重建。"""
+ 
+     def __init__(self):
+         self.index, self.dirs = {}, {}
+ 
+ 
+ def _module_cmds_some(vals, sep="、", show=_module_cmds_show):
+@@ -88084,21 +88109,21 @@ def _module_cmd_items(pdata, plat, method, cache):
+     """共用查法的本體 → (清單, 錯誤)。清單每項四格 (認出的模組資料夾或 None, 指令, 這個模組在不在表裡, 這一項的測試檔相對路徑(排序過的 tuple));
+     _module_cmd_targets 回前三格。第四格只給「要把測試檔路徑寫進說明」的呼叫端(合約測試閘多項時的說明、殺傷力驗證的同名錯誤)直接叫這一支。
+     步驟與理由見 _module_cmd_targets。"""
+     p = (pdata.get("platforms") or {}).get(plat) or {}
+     if p.get("module_cmds_error"):
+         return [], (f"平台 {_module_cmds_show(plat)} 的 module_cmds 有錯——{p['module_cmds_error']}"
+                     ";修好設定之前這個平台的綁定測試都判證不出")
+     run_cmd, table = p.get("run_cmd"), p.get("module_cmds")
+     if not table:   # 沒有表(含不認得的平台名):不讀任何檔,成本跟沒有這個功能時一樣
+         return [(None, run_cmd, False, ())], None
+-    ik = (str(p.get("root")), plat)
++    ik = (os.path.abspath(str(p.get("root"))), plat)   # 根用絕對路徑:單平台寫法的根是呼叫端傳的原樣(可能是相對路徑 .),同 dirs 那一本與警告記號
+     if ik not in cache.index:
+         try:
+             cache.index[ik] = _platform_name_files(p)
+         except OSError:   # 掃不動就當成名字不在索引裡(存在與否由既有的判定管);同 _redbase_find_one 吞掉、退成空索引的寫法
+             cache.index[ik] = {}
+     files = cache.index[ik].get(_test_ref_method(method, p.get("profile_name"), dotted=False))   # 同 _classify_one 的呼叫法
+     if not files:
+         return [(None, run_cmd, False, ())], None
+     root = str(p["root"])
+     rels = sorted(os.path.relpath(str(f), root).replace(os.sep, "/") for f in files)
+@@ -88144,21 +88169,21 @@ def _test_cmds(pdata, plat, method, cache):
+     items, err = _module_cmd_items(pdata, plat, method, cache)
+     return [x[1] for x in items], err
+ 
+ 
+ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
+     """逐 (platform, method) 真跑;去重鍵=解析後完整指令。回 results[(node, plat, method, verdict, detail, secs)]。
+     tails 給一個 dict 就順便填 (node, plat, method) → 輸出尾巴(規格閘拿去讀「篩到幾支」;不給不填,回傳形狀不變)。
+     reasons 給一個 dict 就順便填原因碼 (node, plat, method) → 碼,現在收兩種:C# 綁定證不出與判紅的碼(證不出的是判定表那六個;
+     紅的是 failed、timeout、exit-code),與模組指令表讓這支測試證不出的 module-cmds(_MODULE_CMDS_REASON;表有錯、同名測試一半表內一半表外共用);
+     同 tails 走旁路、不改結果元組。★讀這本的人要先把 module-cmds 分出去才能當成 C# 的碼用★(_bound_tests_check 就是這樣)。
+-    共用查法的快取(_ModuleCmdCache)也走旁路:呼叫端把自己那一份掛在 tails(_BtTails)或 reasons(_BtReasons)的 mc_cache 上,這裡就用它、不另建
++    共用查法的快取(_ModuleCmdCache)也走旁路:呼叫端建旁路字典時把自己那一份當參數給(_BtTails(快取) 或 _BtReasons(快取),選哪一本見 _BtReasons),這裡就用它、不另建
+     (_bt_mc_cache;代碼審 r1 通才席建議多開一個 cache 參數,沒照做——理由就是下面那句「簽名一動,既有的告警會被當成新的」,所以照 noresult 的先例掛在旁路上)。
+     用哪條指令跑由共用查法 _module_cmd_targets 決定(平台有 module_cmds 時依測試所在的模組換指令;沒有表時就是平台的 run_cmd,不讀任何檔)。
+     查法回了錯誤 → 這支不跑、判 unproven,說明以 _MODULE_CMDS_TAG 開頭(★不判紅★:紅在規格閘代表「新行為還沒做、測試如預期失敗」,設定寫錯不是這個意思)。
+     一支測試對到多條指令(同名測試在多個表內的模組)→ 每條都跑、合成一個判定取最差(_BT_VERDICT_RANK),說明列出每一項的模組、測試檔與結果
+     (_bt_multi_detail;項數有上限);
+     耗時是各條相加(設定開了同時跑時會高於實際經過的時間,不另算);旁路都是一支測試一格,多條時填最差那一條的。結果元組的形狀與平台欄(原平台名)不變。
+     ★noresult 旁路只有傳 _BtTails() 才有★:傳一般的 dict 或不傳不會報錯,就是沒有這個旁路、C# 結束碼非 0 的那一次也不讀結果檔
+     (合約測試閘就是這樣用;要這個旁路的呼叫端要自己建 _BtTails,不改這裡的簽名——簽名一動,這支函式既有的告警會被新增告警閘當成新的)。
+     tails 是 _BtTails(帶 noresult 字典)時順便填「結束碼非 0、沒逾時、而且確定沒有任何測試結果」的那幾支 (node, plat, method) → 說明
+     (_run_no_result、_run_no_result_why;測試指令自己沒跑起來,不是測試失敗):判定照舊是 red、原因碼照舊,要不要改判由呼叫端決定(規格閘改判弱證據);

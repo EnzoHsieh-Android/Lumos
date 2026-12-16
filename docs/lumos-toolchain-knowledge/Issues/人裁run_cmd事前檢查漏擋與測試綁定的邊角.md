@@ -2,7 +2,7 @@
 type: issue
 status: open
 created: 2026-11-13
-updated: 2026-11-13
+updated: 2026-12-15
 aliases: []
 about_code:
   - scripts/lumos
@@ -28,6 +28,8 @@ summary: |-
 5. 設定鍵名公式在 `_situation_rule_platform` 與 `_situation_rule_android_cmd_problem` 各寫一份(架構對齊 a1)。
 6. 檔頭掃描靠在換行後插 `\x00` 標記判「行尾是否落在註解或字串裡」,依賴 `_strip_c_comments` 的實作細節(架構對齊 a3)。
 7. 代碼審第二輪新加的 `t_situation_rule_android_run_cmd_segments`、`t_situation_rule_header_scan_strip`、`t_situation_rule_diff_no_git` 沒綁到計劃條款,S6 條款字面沒涵蓋每段、`:test`、`-p`(合約 g2)。
+
+另記(2026-12-15,不是上面七點之一):平台寫了模組指令表(`module_cmds`,見 [[Systems/test-profile-multiplatform]])的專案,人裁的這兩道事前檢查與之後的執行仍只看平台的 run_cmd,不看表;綁的測試在表內模組時會量到基準不綠,人裁會多講一句原因並改給放行的出口([[Systems/棧別提問表態閘]])。讓人裁依模組換指令(事前檢查與執行一起換)由 [[Projects/Android多模組支援總路線_計劃]] 第一批的後半計劃處理,不在這篇修。
 
 ## 根因
 
