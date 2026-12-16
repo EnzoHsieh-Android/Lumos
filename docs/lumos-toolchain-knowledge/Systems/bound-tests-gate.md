@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-08-22
-updated: 2026-12-16
+updated: 2026-12-17
 about_code_stamp: batch-2026-08-23/2026-08-23/5461ed371d06
 self_audit: sonnet/2026-08-30
 responsibility: 負責推送前與 CI 跑哪些測試:合約測試閘(綁了 [test:] 的測試當場跑)、推送前掛鉤的閘順序與一次列出全部擋下原因、CI 的範圍判定與測試要的外部工具安裝;不負責各道閘自己的判定(歸各閘的家)
@@ -59,7 +59,7 @@ summary: |-
   PITFALL:純文件推送的 CI 在 prep 同一台同時跑四份文件子集時,t_slim_gate 逾時 180 秒、t_dispatch_lens_spec_mode_core 在鏡頭預算內算不完 scripts/lumos 的牽連而把它放進略過清單,同一輪重跑照紅;同內容在分支走全套分片是綠的 [出處:2026-11-15 #208 主線 CI] [根因:一台跑四份搶資源,超過 shards 那段量出來「一台同時兩份不變慢」的上限] [修法:文件子集改成同時兩份(--shard i/2)] [防回歸:下一次純文件推上主線看 prep 那一步綠不綠]
   PITFALL:CI 用 curl 未驗證身分下載 detekt 與 compose-rules 外掛的發布檔,GitHub 有「未驗證使用者逾時增加」事件時 504 或連線中斷,#182 合併後主線同一類下載連紅四次(curl --retry 3 預設只等約 7 秒) [出處:2026-11-08 githubstatus 事件 Increase in timeouts for some unauthenticated users] [根因:發布檔下載沒帶 token、重試時間短過下載站故障] [修法:改 gh release download 帶 github.token,包 5 次逐次拉長的重試(共等 150 秒),sha256 校驗照留] [test:t_ci_yml_release_downloads_authenticated]
   PITFALL:CI 全套第 1、2 份同機跑合計接近 30 分鐘上限,shards 工作會被 GitHub 取消而不是紅 [出處:2026-11-13 主線 CI 兩次 cancelled(#201、#203 合併後)] [根因:分片按測試順序切,重的測試集中在前兩份(1570、1693 秒,最輕 876 秒)] [防回歸:ci.yml shards timeout-minutes 45] [修法:分片依實測耗時重新平衡]
-  REVISIT:2026-12-15 依各份實測耗時重新平衡全套分片(目前第 2 份約 28 分、第 15 份約 15 分),平衡後把 shards 的 timeout-minutes 調回 30
+  REVISIT:2027-01-07 看 2026-12-17 多切幾台之後連續 20 趟的實測;最慢一台都在 25 分鐘內才考慮把時間上限調回 30 分
   WHY:推送前掛鉤先 grep lumos 裡 spec-gate 專屬的 sg_push_remote、sg_pushed_ref 兩個 dest 字樣,認得才給 spec-gate --push-check 帶 --push-remote/--pushed-ref(同 pitfalls 那行的 pf_pushed_ref 探針);舊版 lumos 不帶,免得 argparse 拒絕讓整道規格閘沒跑。選擇點那一道擋下的原因在 push-check 印 light 分級之前併入,有選擇點沒處置就不會印 light、掛鉤不會誤降測試範圍 [出處:[[Projects/改動選擇點都要有需求守住_計劃]] 範圍 4 接線;論文〈Practical Mutation Testing at Scale〉2.3 https://arxiv.org/pdf/2102.11378] [因:掛鉤與 scripts/lumos 分開複製,版本會錯開] [test:t_spec_gate_push_choice_range]
   REVISIT:2026-12-15 文件子集現在挑進 t_slim_gate 這類重測試(上面 KEY 寫「不含 t_ci_wait/t_slim_gate」,2026-11-15 主線 CI 實際跑到),查子集挑法是不是放寬了、要不要收回
   WHY:平行旋鈕的解析與同時跑的等待各抽一支共用:_parallel_knob(repo_root, block) 收區塊名(bound_tests 與 choice_kill 同一個 2–16 規則、提醒字面照區塊名組、去重鍵帶區塊名),_bound_tests_parallel(repo_root) 單參數入口照留;_bt_run_workers(工作清單, 工作者數, 做一件事, 出錯收尾) 是原本 _run_bound_tests 裡那段 daemon 工作執行緒取工作、逐條等 0.1 秒、出錯不再派新的,合約測試閘傳原本的 _settle_and_reap、choice-kill 平行傳刪 RUN 加等各份結束 [出處:[[Projects/選擇點變異平行_計劃]] 範圍 1、4] [因:計劃要求旋鈕與等待照合約測試閘那一套、不另寫第二份] [不選:choice-kill 另寫一套等待與解析] [代價:開執行緒那段也包進 try,開到一半出錯同樣先收尾再往外丟(合約測試閘多這一點保護)] [test:t_bound_tests_parallel_matches_sequential] [test:t_bound_tests_parallel_error_stops_fast] [test:t_choice_kill_parallel_config_values]
@@ -90,6 +90,8 @@ summary: |-
   WHY:過濾探針、低風險推送的延後判斷看的是每支測試實際會用的每條指令(共用查法回的),不是平台的 run_cmd;共用查法回了錯誤時一律當成照跑,交給真跑那一步判證不出 [出處:[[Projects/多模組依模組選測試指令_計劃]]〈外面四處〉] [因:模組指令沒被探到就是假綠的入口;平台指令整套跑而模組指令鎖得到單支時,照平台指令判會把跑得了的測試延後] [不選:只看平台指令] [代價:表有幾條用得到的指令,探針第一次就多探幾次,每次是一次真的 Gradle 呼叫] [test:t_bound_prechecks_module_cmd]
   WHY:同名測試在多個表內模組時合成的說明最多列五項、其餘寫「等 N 處」,超過五項時先列判定最差的 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 r1] [因:同名測試遍佈三百個模組時這句量到三萬多字,紅燈時又被印好幾次;被截掉的不能是讓整支判紅的那幾項] [不選:照模組資料夾順序截(紅的那一項可能被截掉)] [test:t_bound_tests_module_cmd]
   WHY:真跑綁定測試的函式用呼叫端掛在旁路物件上的共用查法快取,不為它多開參數 [出處:governance/review-reports/code-多模組依模組選測試指令/r1-intake.md 的 g2] [因:這支函式已被太複雜的規則檢查點名並列在既有告警的基準裡,新增告警閘靠函式定義那一行的字面認告警,那一行一動就被當成新告警擋下] [不選:多收一個選填的 cache 參數] [test:t_bound_prechecks_module_cmd]
+  WHY:CI 全套多切幾台,目標是抽到最慢的機器也在 35 分鐘內,不追求最快 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:CI 機器快慢差約 1.45 倍,抽到慢機器的那台要 42 到 45 分以上;改後照最慢的算約 31 分] [不選:一台跑三份以上(2026-11-15 一台四份就逾時);14 台以上(免費方案全帳號同時最多 20 台,兩趟重疊時排隊變多);放寬上限(只是把撞牆往後延)] [test:t_ci_yml_matrix_and_gates_shape]
+  WHY:被時間上限砍掉的那一台也要留得下線索,讓人知道最後卡在哪一支 [出處:[[Issues/CI全套分片貼著45分鐘上限被取消]]] [因:2026-12-12 到 16 日好幾次被砍之後,都查不出當時卡在哪一支] [test:t_ci_yml_speed_shape]
 verified_by:
   - "[[Verification/2026-09-09_接入靜默失效七項落地]]"
   - "[[Verification/2026-09-11_多平台缺指令逐平台處理]]"

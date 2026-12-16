@@ -32537,6 +32537,27 @@ def t_runner_default_fanout_green():
         _sh.rmtree(box, ignore_errors=True)
 
 
+def t_runner_now_file():
+    """[[Issues/CI全套分片貼著45分鐘上限被取消]] --now-file:每支測試開跑前寫進檔案,整份被外面砍掉時檔案裡留著最後在跑的那一支、
+    已跑完的輸出也已經在日誌裡;正常跑完寫「都跑完了」;寫不進去不影響結果。
+    翻紅釘:改成跑完才寫 → ①紅;拿掉沖日誌 → ②紅;拿掉結尾那次 → ③紅;寫檔失敗往外丟 → ④紅。"""
+    import shutil as _sh
+    box, runner, marks = _fan_box()
+    try:
+        now = box / "now.txt"
+        r = _fan_run(runner, marks, "--shard", "1/1", "--now-file", str(now), mode="crash")   # t_zzfan_c 直接 os._exit,等同被外面砍掉
+        got = now.read_text(encoding="utf-8") if now.exists() else ""
+        check("★前置★ 真的在 t_zzfan_c 中途結束", r.returncode == 9 and "t_zzfan_d" not in _fan_marks(marks), (r.returncode, r.stderr[-300:]))
+        check("①檔案裡是當時在跑的那一支與進度", "t_zzfan_c" in got and "第 3 支(共 4 支)" in got, got)
+        check("②前面跑完的輸出已經在日誌裡", "假的過 t_zzfan_b" in r.stdout, r.stdout[-300:])
+        r = _fan_run(runner, marks, "--shard", "1/1", "--now-file", str(now))
+        check("③正常跑完 → 寫都跑完了", r.returncode == 0 and "都跑完了" in now.read_text(encoding="utf-8"), (r.returncode, now.read_text(encoding="utf-8")))
+        r = _fan_run(runner, marks, "--shard", "1/1", "--now-file", str(runner / "now.txt"))   # 上層是檔案、不是資料夾
+        check("④檔案寫不進去 → 照跑、照綠", r.returncode == 0 and "4 passed, 0 failed" in r.stdout, (r.returncode, r.stderr[-300:]))
+    finally:
+        _sh.rmtree(box, ignore_errors=True)
+
+
 def t_runner_default_fanout_red():
     """[S2] 預設切片時有一片紅 → rc1、印紅的測試名與留著的記錄檔路徑(路徑真的存在)。"""
     import re as _re, shutil as _sh
@@ -33487,9 +33508,14 @@ def t_ci_yml_speed_shape():
     check("印各份日誌時先撈出開始時間那行(尾端 25 行看不到)", 'grep -m1 "份開始" "/tmp/shard-$i.log"' in "\n".join(code), "")
     check("shards 每一份結尾印耗時", 'echo "第 $i 份耗時 $(( $(date +%s) - s )) 秒"' in line, line)
     check("測試紅了也印耗時:子殼層先 set +e(預設 bash -e 會跳過後面)", line.lstrip().startswith("( set +e;"), line)
+    # 被時間上限或新推送取消時,上一步的日誌還在暫存檔裡:要有一步只在取消時跑、印每份最後在跑哪一支([[Issues/CI全套分片貼著45分鐘上限被取消]])
+    now = '"/tmp/shard-now-$i.txt"'
+    check("跑分片時把正在跑的那一支寫進檔案", f"--now-file {now}" in line, line)
+    last = _ci_job_steps(y)["shards"].get("被取消時印出最後在跑哪一支", "")
+    check("有一步只在被取消時跑", "\n        if: cancelled()" in last, last)
     # 真的跑一次:把跑測試那一段換成會紅/會綠的指令,照 Actions 預設的 bash -e 跑,外層要收到同一個離開碼
     # (r2 合約圖譜席:拿掉子殼層結尾的 exit $rc,紅的分片會被吞成綠,只比字串的斷言抓不到)
-    import subprocess as _sp, tempfile as _tf, shutil as _sh
+    import os as _osc, subprocess as _sp, tempfile as _tf, shutil as _sh
     wait_line = [l for l in code if "wait" in l and "jobs -p" in l]
     check("★前置★ 現場成立:找得到收各份離開碼的那一行", len(wait_line) == 1, wait_line)
     d = _tf.mkdtemp(prefix="gctl-ciyml-")
@@ -33501,6 +33527,13 @@ def t_ci_yml_speed_shape():
             log = Path(d, "s1.log").read_text(encoding="utf-8") if Path(d, "s1.log").exists() else ""
             check(f"子殼層裡測試{'紅' if want else '綠'}:外層收到 {want}、日誌有開始時間與耗時",
                   f"outer={want}" in r.stdout and "份開始" in log and "份耗時" in log, (r.stdout, r.stderr[-200:], log))
+        # 取消時那一步也真的跑一次:第 1 份跑到一半、有紅;第 2 份連測試都還沒開始(兩個檔都沒有)→ 兩份都要有話講,不因 bash -e 中途停
+        Path(d, "shard-now-1.txt").write_text("12:00:00 開始跑第 3 支(共 9 支):t_zz_last\n", encoding="utf-8")
+        Path(d, "shard-1.log").write_text("  ✓ 好的\n  ✗ 壞掉的那條\n", encoding="utf-8")
+        body = last.split("run: |", 1)[1].replace("/tmp/", f"{d}/") if "run: |" in last else "exit 9"
+        r = _sp.run(["bash", "-e", "-c", body], capture_output=True, text=True, timeout=30, env={**_osc.environ, "MY_SHARDS": "1 2"})
+        check("取消時那一步:印出最後在跑的那一支與已經紅的斷言", r.returncode == 0 and "t_zz_last" in r.stdout and "壞掉的那條" in r.stdout, (r.returncode, r.stdout, r.stderr[-300:]))
+        check("取消時那一步:還沒開始的那份照樣講明", "第 2 份" in r.stdout and "還沒開始" in r.stdout.split("第 2 份", 1)[-1], r.stdout)
     finally:
         _sh.rmtree(d, ignore_errors=True)
     print("  ✓ t_ci_yml_speed_shape")
@@ -51180,6 +51213,17 @@ def _write_text_atomic(path, text):
         raise
 
 
+def _write_now_file(path, line):
+    """--now-file:先把目前為止的輸出沖進日誌,再把這一行寫進 path;沒給檔就什麼都不做。寫不進去不影響測試,只少這個線索。"""
+    if path is None:
+        return
+    sys.stdout.flush()   # 日誌導到檔案時有緩衝,不沖的話被砍掉時最後幾支的輸出(含紅的)看不到
+    try:
+        _write_text_atomic(path, line + "\n")   # 原子換名:剛好在寫的當下被砍,檔案裡仍是上一支,不會是空的
+    except OSError:
+        pass
+
+
 def _shard_by_duration(names, table, n):
     """照耗時把 names 分成 n 份:權重 = 表裡秒數(沒有的用全表中位數,下限 0.05 秒),由大到小、同權重照名字,
     逐支丟給總權重最小的一份(同總權重取支數少的、再取編號小的)。同輸入同結果,各份聯集等於全部、不重複。
@@ -52696,6 +52740,9 @@ def main():
                     help="全套在單一程序跑,不切片(預設切成 LUMOS_TEST_SHARDS 片同時跑;設 1 也是單一程序)")
     _p.add_argument("--json-summary", default=None, metavar="檔案",
                     help="把這一片的結果(過/紅/跳過/紅的是哪幾支)寫成 JSON,給彙總的人讀")
+    _p.add_argument("--now-file", default=None, metavar="檔案",
+                    help="每支測試開跑前把它的名字寫進這個檔(蓋掉上一支);整份被外面砍掉時看得到最後在跑哪一支。"
+                         "不帶條件跑全套(會切片)時不寫")
     _p.add_argument("--suite", default=None, choices=("docs", "keys"),
                     help="只跑某個子集:docs=原始碼提到 README/docs/assets 這些文件路徑的測試(純文件推送用);"
                          "keys=原始碼整字提到 --keys 任一名字的測試(小改動推送用)")
@@ -52729,6 +52776,7 @@ def main():
         print(f"對話裡放行,理由:{_chat_snap['LUMOS_ALLOW_FULL_SUITE']}", file=sys.stderr)
     if _fanout_wanted(_args):   # 不帶條件跑全套:預設切片同時跑(Projects/測試總檔預設切片_計劃)
         return _fanout_main(_args)
+    _now_file = Path(_args.now_file).resolve() if _args.now_file else None   # 先轉絕對路徑:測試會換工作目錄
     _run_root = _isolate_environment()
     try:
         tests = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
@@ -52847,7 +52895,8 @@ def main():
         print(f"lumos 測試({len(tests)} 案例)")
         global FAIL, SKIP
         _failed_names = []
-        for t in tests:
+        for _nth, t in enumerate(tests, 1):
+            _write_now_file(_now_file, f"{_time_slow.strftime('%H:%M:%S')} 開始跑第 {_nth} 支(共 {len(tests)} 支):{t.__name__}")
             _round_fail_before = FAIL
             _dur_start = _time_slow.time()
             try:
@@ -52897,6 +52946,7 @@ def main():
                     if _args.seed is not None:
                         print(f"  這輪是打亂順序跑的,要原樣重現請帶 --seed {_args.seed}")
                     break
+        _write_now_file(_now_file, f"{_time_slow.strftime('%H:%M:%S')} 測試都跑完了,在收尾")
         # 把紅的名字留下來給 --ff 用(全綠就清空,免得舊名字一直排前面)
         # ★r1 折入:原子寫入★——沿用專案既有的 .lumos/*.json 寫法(寫暫存檔再 rename),
         #   不是直接覆蓋;分片時各片各寫各的檔名,不會互相蓋掉。
@@ -159722,16 +159772,18 @@ def _choice_line(res, ln, rel=_CHOICE_MAIN):
 
 
 def _choice_hit(src, rule, node, occ=0, mv=None):
-    """假命中(形狀同 _choice_scan):node 是 src 裡第 occ 次出現的那段字;mv={名: 子字串} 在節點範圍裡找第一次出現。"""
+    """假命中(形狀同 _choice_scan):node 是 src 裡第 occ 次出現的那段字;mv={名: 子字串} 照寫的順序在節點範圍裡往後找,
+    後一個從前一個的結尾之後找起(真的命中 A 一定在 B 前面;都從節點開頭找的話,`"id=" + id` 的 B 會找到字串裡的 id,A 結尾就落在 B 開頭之後)。"""
     b, nb = src.encode("utf-8"), node.encode("utf-8")
     s = -1
     for _ in range(occ + 1):
         s = b.index(nb, s + 1)
     e = s + len(nb)
-    mvs = {}
+    mvs, at = {}, s
     for k, sub in (mv or {}).items():
-        ks = b.index(sub.encode("utf-8"), s, e)
-        mvs[k] = (ks, ks + len(sub.encode("utf-8")), sub)
+        ks = b.index(sub.encode("utf-8"), at, e)
+        at = ks + len(sub.encode("utf-8"))
+        mvs[k] = (ks, at, sub)
     return {"rule": rule, "s": s, "e": e, "line": b.count(b"\n", 0, s) + 1, "end_line": b.count(b"\n", 0, e) + 1, "mv": mvs}
 
 
@@ -162964,6 +163016,8 @@ def t_choice_points_str_concat_chain():
     n3 = n2 + " + (a + b)"
     hits = [_choice_hit(src, "C-11", n1, mv={"A": '"id="', "B": "id"}), _choice_hit(src, "C-11", n2, mv={"A": n1, "B": '", total="'}),
             _choice_hit(src, "C-11", n3, mv={"A": n2, "B": "(a + b)"}), _choice_hit(src, "C-11", "a + b", mv={"A": "a", "B": "b"})]
+    real_at = src.encode("utf-8").index(b"+ id +") + 2
+    check("★前置★ 假命中照真實位置:`\"id=\" + id` 的 B 是加號右邊的 id,不是字串裡的 id", hits[0]["mv"]["B"][:2] == (real_at, real_at + 2), (hits[0]["mv"], real_at))
     got = m._choice_file_points(_CHOICE_MAIN, src, [5], {"choice": hits, "arid": [], "error": []}, aor)
     inner = src.encode("utf-8").index(b"a + b")
     mut = (got or [{}])[0].get("mutant") or {}
