@@ -1,0 +1,1420 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 75f1621cd..131567d05 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -7661,32 +7661,33 @@ def _loose_declared_methods(repo_root, profile=None):
+     body = _re.sub(r"^\(\?[aiLmsux]+\)", "", src)   # 先剝行內旗標,旗標順序不該影響判斷
+     if not body.startswith("^"):
+         # 這個棧的宣告樣式本來就不錨在行首,正規那支已經掃得到縮排與類別裡的
+         return discover_test_methods(repo_root, profile)
+     if ".py" in {str(x).lower() for x in (profile.get("exts") or ())}:
+         return _py_declared_methods(repo_root, profile)
+     # 錨在行首、又不是 Python:沒有精確的放寬做法(放寬正則會把字串內容也撈進來),不豁免
+     return None
+ 
+ 
+-def _walk_test_files(repo_root, profile, with_path=False):
++def _walk_test_files(repo_root, profile, with_path=False, on_error=None):
+     """走過這個 profile 認得的測試檔,一個一個吐出內容(已套副檔名、檔名錨、file_must_match 篩選)。
+     with_path=True 改吐 (檔案路徑, 內容)(殘留索引要記「綁定測試在哪支檔」,審查收斂規則〈做法〉5)。
+ 
+     ★走檔只有這一份★:宣告掃描(discover_test_methods)與「刻意放寬」那份都走這裡。
+     兩邊各寫一份 os.walk,哪天檔案篩選改了只改一邊,兩份看到的檔就不一樣,而差異沒有東西會翻紅。
++    on_error(選填):原樣交給 os.walk 的 onerror(列不出來的資料夾會叫它、帶那個 OSError);不給時列不出的資料夾照舊安靜跳過。
+     """
+     import os, fnmatch
+     exts = profile["exts"]
+     must = profile.get("file_must_match")   # 選填:只認內容含此 marker 的檔(如 Maestro ^appId:)
+     fname_globs = profile.get("file_name_match")   # 選填:basename fnmatch 檔名錨(python:test_*.py)
+-    for dp, dirs, files in os.walk(repo_root):
++    for dp, dirs, files in os.walk(repo_root, onerror=on_error):
+         dirs[:] = [d for d in dirs if d not in CODE_SKIP_DIRS]
+         for f in files:
+             if Path(f).suffix.lower() not in exts:
+                 continue
+             # 檔名錨:ext 檢查後、讀檔前套(CheckT-Python-profile_計劃 std F4)
+             if fname_globs and not any(fnmatch.fnmatch(f, g) for g in fname_globs):
+                 continue
+             try:
+                 txt = (Path(dp) / f).read_text(encoding="utf-8", errors="ignore")
+             except Exception:
+@@ -21558,21 +21559,23 @@ def _gov_choice_count_verdict(c, r, ck):
+     elif r.get("via") == "run" and key in c["cov_keys"]:
+         c["cov_rerun"].add(key)
+     if v == "survived":
+         c["ever"].add(key)
+     elif v == "killed":
+         _gov_choice_count_killed(c, r, ck, key)
+     elif v == "no_result":
+         c["nores"][str(r.get("reason") or "?").split(":")[0][:40]] += 1
+     row = r.get("row")
+     if (isinstance(row, str) and v in ("killed", "survived", "no_result")
+-            and not (v == "no_result" and str(r.get("reason") or "").split(":")[0] == _CHOICE_BASE_RED)):
++            and not (v == "no_result" and (str(r.get("reason") or "").split(":")[0] == _CHOICE_BASE_RED
++                                           # 模組指令表造成的跑不出結果(同名、表的問題、索引不完整、分組不一致)同樣不是壞法的錯
++                                           or str(r.get("reason") or "").startswith(_MODULE_CMDS_TAG)))):
+         c["row_mut"].setdefault((ck.get("file"), ck.get("fp"), row), set()).add(v)
+ 
+ 
+ def _gov_choice_count_killed(c, r, ck, key):
+     """每個壞法那筆判成殺掉(_gov_choice_count_verdict 拆出):感染觀測之後被殺掉(依那一行最新一筆觀測結果分組;Projects/選擇點存活分得開的輸入_計劃 RETIRE-IF)、
+     存活後殺掉依 via 分、殺掉它的測試涵蓋幾支檔。"""
+     if key in c["infect_last"]:
+         c["infect_killed"].add(key)
+     if key in c["ever"]:
+         c["after"]["寫回規格" if r.get("via") == _SITUATION_RULE_SOURCE else "補測試後殺掉"] += 1
+@@ -22286,20 +22289,25 @@ _GOV_FIELD_TYPES = {
+     "interrupted": (bool,),
+     # 選擇點變異加速(Projects/選擇點變異加速_計劃 做法 5):每個壞法那筆的判法、run 那筆的判法計數、量基準秒數、斷路器
+     "judged": (str,),
+     **dict.fromkeys(("merged", "single", "base_secs"), (int,)),
+     "merge_tripped": (bool,),
+     # 選擇點變異加速第二段(Projects/選擇點變異加速第二段_計劃 做法 1、3、4):每個壞法那筆的快篩結果與逐支次數、run 那筆的沒跑乾淨原因與不合併原因
+     **dict.fromkeys(("merge_kind", "merge_unclean", "merge_off"), (dict,)),
+     # 選擇點變異加速第三段(做法 2、4):每個壞法那筆的快篩沒跑乾淨原因、run 那筆的跳開與恢復次數
+     **dict.fromkeys(("merge_why", "merge_trips", "merge_reopen", "merge_init_off", "merge_isolated"), (dict,)),
+     "single_runs": (int,),
++    # 選擇點依模組換指令(Projects/選擇點與人裁依模組換指令_計劃〈治理帳〉):每個壞法那筆的 killing_module、modules、module_merge_kind,
++    # run 那筆的 module_groups、cross_left;都是有才寫
++    "killing_module": (str,),
++    **dict.fromkeys(("modules", "module_merge_kind", "module_groups"), (list,)),
++    "cross_left": (int,),
+     # 選擇點存活回指條款(Projects/選擇點存活回指條款_計劃 範圍 4):reach 事件與 run、reach-run 那筆的覆蓋欄位;讀者拿來比對與加總,型別錯就跳過那一行
+     **dict.fromkeys(("reach", "reach_why", "cov_sha", "cov"), (str,)),
+     "reach_clauses": (list,),
+     "reach_clauses_truncated": (bool,),
+     **dict.fromkeys(("reach_n", "cov_secs", "cov_skipped", "cov_selected", "cov_full", "cov_judged", "cov_cached"), (int,)),
+     # 第二段(範圍 4):invalid 事件(at_sha、blob、cleared)、cov-audit 事件(killed、wrong)、run 那筆的合批編譯欄位
+     **dict.fromkeys(("at_sha", "blob", "compile"), (str,)),
+     **dict.fromkeys(("cleared", "killed", "wrong"), (bool,)),
+     **dict.fromkeys(("compile_batches", "invalid_n", "exhausted_n"), (int,)),
+     # 第三段(範圍 9):layer 事件(層、判讀檔路徑與雜湊、依據指紋)
+@@ -31598,20 +31606,87 @@ def _kill_module_group(pdata, plat, r, cache):
+     if err:
+         return _KILL_SAME_NAME, f"{_MODULE_CMDS_TAG}{err};{tail}"
+     if len(items) > 1:
+         where = _module_cmds_some([f"模組 {_module_cmds_show(mod) if mod is not None else '平台根'}(檔 {_module_cmds_some(list(files))})"
+                                    for mod, _c, _t, files in items], sep=";", show=str)
+         return _KILL_SAME_NAME, (f"{_MODULE_CMDS_TAG}平台 {_module_cmds_show(plat)} 的測試 {_module_cmds_show(method)} 在多個表內的模組各有一份、用的指令不同({where});"
+                                  f"{tail}——請把其中一支改名")
+     return (items[0][0] if items[0][2] else None), None
+ 
+ 
++def _kill_gkey_sort(gkey):
++    """組鍵 (平台名, 模組資料夾或 None) 的排序鍵(Projects/選擇點與人裁依模組換指令_計劃〈組鍵〉):None 不能跟字串比大小,
++    凡是對組鍵排序的地方一律帶它當 key=。表的鍵不會是空字串,所以同一個平台的無模組組排在它的模組組前面;全部是無模組組時順序同對平台名排序。"""
++    return (gkey[0], gkey[1] or "")
++
++
++def _kill_gkey_label(gkey):
++    """組鍵印給人看的寫法:無模組組回平台名本身(呼叫端原本怎麼消毒照舊,印出來跟只有平台時逐字相同);
++    模組組回「平台 <平台名> 模組 <資料夾>」(跟合約測試閘、規格閘點名模組的字樣相同),兩格各過 _module_cmds_show。"""
++    if gkey[1] is None:
++        return gkey[0]
++    return f"平台 {_module_cmds_show(gkey[0])} 模組 {_module_cmds_show(gkey[1])}"
++
++
++class _KillTrees:
++    """cmd_guard_kill 的隔離工作樹(Projects/選擇點與人裁依模組換指令_計劃〈共用工作樹〉):同一次呼叫裡,同一個平台、同一個起點提交、
++    樹又乾淨的各組依序共用一棵、只換指令(新樹沒有建置產物,每組各開一棵等於每組從頭建置);平台之間不共用。
++    live:平台名 → {stack, iw, head, mstate}。mstate(還原後修改時間沒錯開的紀錄)講的是樹裡的檔,跟著樹走;基準快取照舊每組一本,不放這裡。"""
++
++    def __init__(self):
++        self.live = {}
++
++    def close(self, plat):
++        t = self.live.pop(plat, None)
++        if t is not None:
++            t["stack"].close()
++
++    def close_all(self):
++        """還開著的全部收掉(走訪結束、丟例外、被中斷、看過停止都走這裡);其中一棵收的時候又丟例外,其餘的照樣收。"""
++        if self.live:
++            try:
++                self.close(next(iter(self.live)))
++            finally:
++                self.close_all()
++
++    def close_done(self, last_of, gi):
++        """輪到第 gi 個組之前:最後一個組已經過去的平台,樹收掉(只記錯誤列、沒用到樹的組是最後一個組時,靠這裡收前面留下的那一棵)。"""
++        for plat in [q for q in self.live if last_of.get(q, -1) < gi]:
++            self.close(plat)
++
++    def use(self, plat, last, head, opener):
++        """這一組要用的樹(with 區塊,給出 live 裡那一項):這個平台已有開著的樹、建成了、起點提交相同、而且乾淨就沿用,
++        否則收掉舊的、用 opener() 開一棵新的。乾淨的判法重用 _dirty_non_bookkeeping(回空清單才算;非空或查不到都另開新樹)。
++        last 為真(這是這個平台的最後一個組)時離開區塊就收樹,不是就留給下一組。"""
++        import contextlib
++
++        @contextlib.contextmanager
++        def _cm():
++            t = self.live.get(plat)
++            if t is not None and not (t["iw"].ok and t["head"] == head and _dirty_non_bookkeeping(t["iw"].path) == []):
++                self.close(plat)
++                t = None
++            if t is None:
++                # 每棵樹各用一個 ExitStack 包住 _isolated_worktree,不寫成「平台在外層的 with」:走訪順序是配方第一次出現的順序,
++                # 平台會交錯,一棵樹的壽命會跨過別的平台的組,套不進巢狀的 with
++                stack = contextlib.ExitStack()
++                iw = stack.enter_context(opener())
++                # 上一次寫檔讀回的秒、上一次跑測試結束的秒;unsure=還原後修改時間沒錯開、之後也還沒成功重寫的檔(編譯快取誤判_計劃)
++                t = self.live[plat] = {"stack": stack, "iw": iw, "head": head, "mstate": {"w": 0, "r": 0, "unsure": set()}}
++            try:
++                yield t
++            finally:
++                if last:
++                    self.close(plat)
++        return _cm()
++
++
+ def _kill_err_all(results, plist, plat, detail, **extra):
+     """guard kill 一個平台整組判 error(平台不在設定、建樹失敗、平台根在樹裡找不到):每條配方各記一列,extra 是多帶的欄位(例 head_sha)。"""
+     for r in plist:
+         results.append({**r, "platform": plat, "verdict": "error", **extra, "detail": detail})
+ 
+ 
+ def _kill_run_dir(wt, proot, ctx):
+     """guard kill 在隔離工作樹裡哪個資料夾跑 run_cmd → (資料夾, None) 或 (None, 原因):工作樹加上平台根相對所在 repo 最上層
+     (_kill_plat_top)的路徑——跟推送前的合約測試閘(_run_bound_tests 在平台根跑)同一處,同一條 run_cmd 兩邊都跑得起來;
+     平台根就是 repo 最上層時是工作樹本身(行為不變)。平台根在 HEAD 那一版不存在(沒提交)或解析後逃出工作樹就給原因
+@@ -32961,21 +33036,22 @@ def _shell_escape_for_quote_state(value, state):
+     return _shlex.quote(value)
+ 
+ 
+ def _isolated_worktree(where, commit="", prefix="lumos-wt-", keep=False, on_keep=None, sweep_repo=None):
+     """共用的隔離工作樹(with 區塊;寫法照 _vault_write_lock:內層 contextlib.contextmanager):暫存資料夾 +
+     `git -C <where> worktree add --detach <樹> [<commit>]`,離開時收掉(`worktree remove --force` → 刪暫存資料夾 → `worktree prune`)。
+     guard kill 與修正關卡共用(Projects/代碼審修正關卡第0步_計劃)。給出的物件有 path/ok/err:建樹失敗不丟例外,
+     ok 為 False、err 是 git 標準錯誤去頭尾空白的前 120 字(guard kill 原本的截法),呼叫端自己決定怎麼記。
+     keep=True 時兩層都留,「現場保留」由呼叫端的 on_keep(樹的路徑) 印——共用函式自己不印(guard kill --json 時要印到標準錯誤);
+     樹沒建起來(ok 為假)時不寫保留標記、暫存資料夾照一般收掉;on_keep 照舊叫一次但給 None(沒有現場可留:guard kill 照舊每個平台印一行、講沒建成)。
+-    sweep_repo 給了就在建樹前清同前綴、超過 _ISOLATED_WT_STALE_SEC 的殘骸(只有修正關卡打開;guard kill 不清,行為不變)。"""
++    sweep_repo 給了就在建樹前清同前綴、超過 _ISOLATED_WT_STALE_SEC 的殘骸(修正關卡等呼叫端打開;guard kill 只有帶臨時配方的呼叫——選擇點、人裁、感染觀測——打開,
++    跑筆記登記的配方時不清。guard kill 同一個平台的各組共用一棵樹(_KillTrees),被強殺留下的那一棵裝著各組的建置產物,比單一組的大)。"""
+     import contextlib
+     import shutil
+     import subprocess
+     import tempfile
+     import types
+ 
+     @contextlib.contextmanager
+     def _cm():
+         if sweep_repo is not None:
+             _isolated_worktree_sweep(sweep_repo, prefix)
+@@ -33831,50 +33907,53 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+     # 背書用(Projects/併發與效能表態要合約背書_計劃):每組記 [起始索引, 完整 HEAD, 整套一起跑, flaky],迴圈後逐筆蓋章;
+     # 筆記在工作樹有未提交改動 → 讀到的配方(covers)跟沙盒那一版不同,那次算弱證據
+     marks = []   # 每組一個 dict:start(這組第一筆在 results 的索引)、head、ws(整套一起跑)、flaky
+     try:
+         node_dirty = bool(subprocess.run(["git", "-C", str(repo_root), "status", "--porcelain", "--", str(path)],
+                                          capture_output=True, text=True, errors="replace").stdout.strip())
+     except OSError:
+         node_dirty = False
+     # 每條配方先帶上 kill-rm 認得的短身分(用原配方算;Projects/殺傷力配方修補體驗_計劃):
+     # 後面 9 個組結果的地方 {**r, …} 自然帶上,人讀輸出印 id=,--json 前濾掉
+-    recipes = [{**r, "_rid": _kill_recipe_id(str(rel), r)} if isinstance(r, dict) else r for r in recipes]
++    # 配方自帶的 module 欄在這裡就丟掉(臨時配方是呼叫端組的字典、筆記的配方是使用者手寫的,都不信任):這一欄只認引擎自己分組的結果
++    recipes = [{**{k: v for k, v in r.items() if k != "module"}, "_rid": _kill_recipe_id(str(rel), r)} if isinstance(r, dict) else r for r in recipes]
+     mt_warned = [False]   # 修改時間沒錯開的提醒整次只印一次
+     coll_cache = {}       # 撞名判定的標題索引,每個平台掃一次
+     top_ctx = {"tops": {}}   # 平台根所在 repo 的最上層(_kill_run_dir 算 run_cmd 在樹裡哪個資料夾跑)
+     # 依「平台, 模組資料夾或 None」分組(每組一個 worktree + baseline per test)。平台名照舊取、只在 platforms 裡查
+-    # (使用者寫什麼名字都指不到模組平台資料)。★只有筆記登記的配方依模組分★(沒帶臨時配方、也沒帶來源標記):選擇點與人裁借這支函式跑臨時配方時
+-    # 第二格一律 None、不看表也不看表的錯——人裁進來之前有兩道只讀平台 run_cmd 的事前檢查,只換後面的執行會變成「事前檢查看一條指令、實際跑另一條」。
++    # (使用者寫什麼名字都指不到模組平台資料)。筆記登記的配方與臨時配方(選擇點、人裁、感染觀測)一律依模組分、表有錯一律判
++    # (Projects/選擇點與人裁依模組換指令_計劃〈組鍵〉:選擇點與人裁的事前檢查已改成看同一組的指令)。
+     # ★分組階段不寫任何結果列★:同名與表有錯的錯誤列都在迴圈裡、起點記號之後才記,才會跟其他列一樣被迴圈後的統一出口蓋上配方身分與提交。
+-    by_module = recipes_override is None and source is None
+     groups, same_why, mc_cache = {}, {}, _ModuleCmdCache()
+     for r in recipes:
+         _gp = r.get("platform") or platform_override or default_plat
+-        _gm, _gwhy = _kill_module_group(pdata, _gp, r, mc_cache) if by_module else (None, None)
++        _gm, _gwhy = _kill_module_group(pdata, _gp, r, mc_cache)
+         if _gwhy:
+             same_why[id(r)] = _gwhy
+         groups.setdefault((_gp, _gm), []).append(r)
++    last_of = {_gp: _gi for _gi, (_gp, _gm) in enumerate(groups)}   # 每個平台「最後一個組」在走訪順序裡的位置(走訪順序本身不改)
++    trees = _KillTrees()   # 同一個平台的各組共用一棵隔離工作樹
+     dirty_seen = set()   # 查過「有沒有未提交變更」的(平台, 平台根):同一個平台分成多組後只查一次、提醒只印一次
+     hk = _KillHooks(stop_group_on, on_row, should_stop, results, marks, node_dirty)
+     cr_decl = {}   # 選擇點的 C# 跑法:專案有沒有宣告那個平台 profile,一趟只判一次
+     try:
+-      for (plat, gmod), plist in groups.items():   # plat 照舊是原平台名(結果列的平台欄、判容易不穩都用它)
++      for gi, ((plat, gmod), plist) in enumerate(groups.items()):   # plat 照舊是原平台名(結果列的平台欄、判容易不穩都用它)
++        trees.close_done(last_of, gi)   # 上一個平台的最後一個組已經過去:先收它的樹,再交出上一條的列(收樹在前、交列在後,順序同每組一棵的時候)
+         hk.between()   # choice-kill 的選用參數:交出上一條的列、要停就丟 _KillHalt(都不傳時什麼都不做)
+         gmod_dir = None if gmod is _KILL_SAME_NAME else gmod   # 這一組的模組資料夾(同名多模組那一組記 None)
+         marks.append({"start": len(results), "head": "", "ws": False, "flaky": False, "module": gmod_dir})
+         # 這一組的平台資料:模組那一組拿模組平台資料(指令換成表裡那條、合批編譯旗標照那條重算),後面讀指令、讀旗標都從這份取
+         pentry = _platform_module_entry(pdata, plat, gmod_dir)
+         if pentry is None:
+             _kill_err_all(results, plist, plat, f"平台 '{plat}' 不在 config")
+             continue
+-        if by_module and pentry.get("module_cmds_error"):
++        if pentry.get("module_cmds_error"):
+             # 平台的模組指令表有錯:整組每條配方記一列錯誤(訊息同合約測試閘那句說明),不開隔離樹、不量基準
+             _kill_err_all(results, plist, plat, _MODULE_CMDS_TAG + str(_module_cmd_items(pdata, plat, "", mc_cache)[1]))
+             continue
+         if gmod is _KILL_SAME_NAME:
+             # 同名測試在多個模組:逐條記一列錯誤,不開隔離樹、不量基準
+             for _r in plist:
+                 results.append({**_r, "platform": plat, "verdict": "error", "detail": same_why.get(id(_r), "")})
+             continue
+         run_cmd = pentry.get("run_cmd")
+         if not run_cmd:
+@@ -33889,58 +33968,57 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+         commit = ""
+         ghead = ""   # 完整 sha 一次取得、再拿它建沙盒:先取短碼再另外建沙盒,中間有人提交就對不上
+         try:
+             ghead = subprocess.run(["git", "-C", str(proot), "rev-parse", "HEAD"],
+                                    capture_output=True, text=True, errors="replace").stdout.strip()
+             if ghead:
+                 commit = subprocess.run(["git", "-C", str(proot), "rev-parse", "--short", ghead],
+                                         capture_output=True, text=True, errors="replace").stdout.strip()
+         except Exception:
+             pass
+-        dirty = ""
++        dirty = None
+         if (plat, str(proot)) not in dirty_seen:   # 同一個平台的各組共用同一個平台根:只查一次、只提醒一次
+             dirty_seen.add((plat, str(proot)))
+-            try:
+-                dirty = subprocess.run(["git", "-C", str(proot), "status", "--porcelain"],
+-                                       capture_output=True, text=True, errors="replace").stdout.strip()
+-            except OSError:
+-                dirty = ""
++            # 只有簿記檔(治理帳、用量帳、留痕資料夾等工具自己一直在寫的)沒提交時不提醒;沒被追蹤的檔照算;查不到(None)不提醒
++            dirty = _dirty_non_bookkeeping(proot, untracked=True)
+         if dirty:
+             print(f"⚠ {plat} repo 有未提交變更——不會進沙盒(kill 以 HEAD 為基準),配方/測試需先 commit",
+                   file=(sys.stderr if as_json else sys.stdout))   # [S3] --json 純度:診斷一律 stderr
+         flaky = pentry["profile"].get("scaffold_ext") in (".yaml", ".yml") or plat in ("maestro", "playwright")
+         marks[-1].update(head=ghead, ws="{method}" not in run_cmd, flaky=bool(flaky))
+         # per (test) baseline 快取:同測試多配方只跑一次 baseline
+         _keep_out = sys.stderr if as_json else sys.stdout
+-        with _isolated_worktree(proot, ghead, "lumos-kill-", keep=keep_worktree,
+-                               on_keep=lambda p, _o=_keep_out, _p=plat: print(f"(--keep-worktree) 現場保留: {p}" if p is not None
+-                                                                              else f"(--keep-worktree) {_p}:工作樹沒建成,沒有現場可留", file=_o),
+-                               sweep_repo=proot if recipes_override is not None else None) as _iw:
++        def _open_tree(_proot=proot, _ghead=ghead, _o=_keep_out, _p=plat):
++            return _isolated_worktree(_proot, _ghead, "lumos-kill-", keep=keep_worktree,
++                                      on_keep=lambda p: print(f"(--keep-worktree) 現場保留: {p}" if p is not None
++                                                              else f"(--keep-worktree) {_p}:工作樹沒建成,沒有現場可留", file=_o),
++                                      sweep_repo=_proot if recipes_override is not None else None)
++        with trees.use(plat, last_of[plat] == gi, ghead, _open_tree) as _tree:
++            _iw = _tree["iw"]
+             wt = _iw.path
+             if not _iw.ok:
+                 _kill_err_all(results, plist, plat, f"worktree add 失敗: {_iw.err}", head_sha="")
+                 continue
+             wt_real = os.path.realpath(wt)
+             run_dir, rd_why = _kill_run_dir(wt, proot, top_ctx)
+             if run_dir is None:
+                 _kill_err_all(results, plist, plat, rd_why)
+                 continue
+             baselines = {}
+             # 選擇點的 C# 跑法對這個平台開不開(沒開是 None,下面每一步都走原本的路)
+             cr_row = _choice_run_row(choice_run, repo_root, pentry, cr_decl)
+             cr = None if cr_row is None else _ChoiceCsRun(cr_row, deadline, getattr(_iw, "scratch", None), wt)
+-            # 上一次寫檔讀回的秒、上一次跑測試結束的秒;unsure=還原後修改時間沒錯開、之後也還沒成功重寫的檔(編譯快取誤判_計劃)
+-            mstate = {"w": 0, "r": 0, "unsure": set()}
++            mstate = _tree["mstate"]   # 跟著樹走:同一棵樹的各組共用一本,換樹才新開
+             # 合併快篩(選用):能合併的平台組由 _kill_merge_iter 先量齊基準、每個壞法先跑一次合併呼叫,判全部存活的壞法不再交給下面這段;
+             # 沒過的照原順序交出來,由下面這段逐支流程一字不改地跑
+             mctx = None if merge is None and prep is None else types.SimpleNamespace(
+-                plat=plat, plist=plist, pentry=pentry, run_cmd=run_cmd, pdata=pdata, run_dir=run_dir, wt=wt, wt_real=wt_real, baselines=baselines,
++                plat=plat, gkey=(plat, gmod_dir), module=gmod_dir, plist=plist, pentry=pentry, run_cmd=run_cmd, pdata=pdata, run_dir=run_dir, wt=wt, wt_real=wt_real, baselines=baselines,
+                 mstate=mstate, floor=floor, hk=hk, results=results, coll_cache=coll_cache, override=recipes_override is not None, flaky=bool(flaky),
+                 node_dirty=node_dirty, mt_warned=mt_warned, scratch=getattr(_iw, "scratch", None))
+             # 準備物件(選用):建好樹之後、跑任何配方之前,獨立於合併快篩(範圍 2;設計審 r3:原本掛在合併那條路上,--no-merge 與合併道不足 2 支時不叫)
+             if prep is not None:
+                 plist = mctx.plist = prep.run(mctx)
+                 if prep_only:
+                     continue
+             for r in (plist if merge is None else _kill_merge_iter(merge, mctx)):
+                 if hk.between(r, plat):   # 同組已有決定性的結果:記了略過列,不跑
+                     continue
+@@ -34078,20 +34156,22 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+                 if verdict == "survived":
+                     res["tail"] = b_tail[-200:]   # 展示裁回(_kill_run 現保留全文供歸因)
+                 if flaky:
+                     res["flaky_risk"] = True
+                 if note_ws:
+                     res["detail"] = (_kill_detail_str(res) + note_ws +
+                                      ("(弱證據:紅燈可能來自無關測試)" if verdict in ("killed", "killed_unattributed", "timed_out_weak") else ""))
+                 results.append(res)
+     except _KillHalt:
+         pass   # should_stop 回真:停在配方之間,後面的配方沒有列
++    finally:
++        trees.close_all()   # 收樹一定發生:還開著的(留給下一組、結果沒有下一組;丟例外;被中斷)全部收掉
+     hk.flush()
+     # 背書欄位蓋章:head_sha(建沙盒前出錯的已先記空字串)、recipe_id、covers、weak
+     for mi, mk in enumerate(marks):
+         m_end = marks[mi + 1]["start"] if mi + 1 < len(marks) else len(results)
+         for res in results[mk["start"]:m_end]:
+             res.setdefault("head_sha", mk["head"])
+             res.pop("module", None)   # 配方是使用者手寫的資料:自己帶的 module 欄不算數,這一欄只認分組結果
+             if mk.get("module") is not None:   # 模組那一組的每一列帶模組資料夾(平台欄仍是原平台名);--json 與殺傷力帳本(_kill_log_rows)都從這裡帶出
+                 res["module"] = mk["module"]
+             res["recipe_id"] = _kill_recipe_key(str(rel), res.get("invariant"), res.get("file"), res.get("old"))
+@@ -34100,20 +34180,21 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+             res["_weak_why"] = [w for w, on in (("run_cmd 沒有 {method}、整套一起跑", mk["ws"]), ("平台標了 flaky", mk["flaky"]),
+                                                 ("筆記有未提交改動", node_dirty), ("修改時間沒錯開(可能吃到舊的編譯快取)", res.get("_mtime_unsure")))
+                                 if on]
+     if result_out is not None:
+         # log_recipe_id:殺傷力帳本那筆的 recipe_id(_kill_recipe_key 實際算的值);人裁寫治理帳時照抄這個,兩本帳才接得起來(代碼審 r1 t5/c6)
+         result_out["rows"] = [{"recipe_id": str(r.get("_rid", "")), "short": str(r.get("_rid", ""))[:12],
+                                "verdict": r["verdict"], "weak": bool(r.get("weak")), "detail": _kill_detail_str(r),
+                                "weak_why": list(r.get("_weak_why") or []), "log_recipe_id": str(r.get("recipe_id", "")),
+                                "fail_excerpt": str(r.get("fail_excerpt") or "") if r["verdict"] in _KILL_EXCERPT_VERDICTS else "",
+                                "compile_error": bool(r.get("_compile_err")), **({"cs_why": r["_cs_why"]} if r.get("_cs_why") else {}),
++                               **({"module": r["module"]} if r.get("module") is not None else {}),   # 引擎分到的模組(人裁的 killing_module 只從這裡取)
+                                **_kill_timeout_field(r)} for r in results]
+     # 留痕(docs/.kill-log.jsonl,gov 第 5 支 load 撈)——迴圈外:add 失敗 continue 的 error 也要進帳
+     src_tag = source or (_SITUATION_RULE_SOURCE if recipes_override is not None else None)
+     if src_tag != _CHOICE_KILL_GATE:   # choice-kill 的判定記在治理帳,不寫殺傷力帳本(範圍 2)
+         log = env.vault.parent / ".kill-log.jsonl"
+         try:
+             _fh_ok = True
+             fh_cm = open(log, "a", encoding="utf-8")
+         except OSError as ex:
+             _fh_ok = False
+@@ -34199,35 +34280,37 @@ class _KillHooks:
+         self.stop_on, self.on_row, self.should_stop = stop_group_on, on_row, should_stop
+         self.on = stop_group_on is not None or on_row is not None or should_stop is not None
+         self.results, self.marks, self.node_dirty = results, marks, node_dirty
+         self.stopped, self.emitted = set(), 0
+ 
+     def flush(self):
+         """新出現的列逐列交出(on_row;weak 這時已全知:整套一起跑、flaky、筆記未提交、這條修改時間沒錯開),記下哪些組已有決定性的結果。"""
+         while self.on and self.emitted < len(self.results):
+             res = self.results[self.emitted]
+             self.emitted += 1
+-            mk = self.marks[-1] if self.marks else {"ws": False, "flaky": False}
++            mk = self.marks[-1] if self.marks else {"ws": False, "flaky": False, "module": None}
+             why = [w for w, on in (("run_cmd 沒有 {method}、整套一起跑", mk["ws"]), ("平台標了 flaky", mk["flaky"]),
+                                    ("筆記有未提交改動", self.node_dirty), ("修改時間沒錯開(可能吃到舊的編譯快取)", res.get("_mtime_unsure"))) if on]
+             comp = bool(res.get("_compile_err"))
+             # 帶弱證據的 killed 不是決定性的結果:記成 killed_weak(不在 stop_group_on 裡),同組下一支測試照跑、可能拿到強 killed
+             # (代碼審 code-改動選擇點 r1 b21:原本三元式兩邊都回 killed,弱證據也停組,壞法落成 no_result)
+             key = "compile_error" if comp else ("killed_weak" if res["verdict"] == "killed" and why else res["verdict"])
+             if self.stop_on is not None and key in self.stop_on and res.get("group") is not None:
+                 self.stopped.add(res.get("group"))
+             if self.on_row is not None:
+                 self.on_row({"recipe_id": str(res.get("_rid", "")), "group": res.get("group"), "invariant": res.get("invariant"),
+                              "test": res.get("test"), "platform": res.get("platform"), "verdict": res["verdict"], "weak": bool(why),
+                              "weak_why": why, "detail": _kill_detail_str(res), "compile_error": comp,
+                              "fail_excerpt": str(res.get("fail_excerpt") or ""), "ran_solo": bool(res.get("_ran_solo")),
+-                             **_kill_timeout_field(res), **({"cs_why": res["_cs_why"]} if res.get("_cs_why") else {})})
++                             **_kill_timeout_field(res), **({"cs_why": res["_cs_why"]} if res.get("_cs_why") else {}),
++                             # 交列當下結果列還沒有 module(走訪跑完才蓋):取當前那一組的標記(先交出上一組的列、再替下一組加標記,這個順序不能動)
++                             **({"module": mk["module"]} if mk["module"] is not None else {})})
+ 
+     def between(self, r=None, plat=None):
+         """配方之間(平台迴圈開頭不帶 r):交出上一條的列;should_stop 回真丟 _KillHalt;r 的 group 已有決定性結果 → 記略過列、回 True。"""
+         if not self.on:
+             return False
+         self.flush()
+         if self.should_stop is not None and self.should_stop():
+             raise _KillHalt()
+         if r is None or self.stop_on is None or r.get("group") is None or r.get("group") not in self.stopped:
+             return False
+@@ -34323,25 +34406,34 @@ def _choice_merge_cmd(run_cmd, shape, names, name_filter, init=None):
+     segs = [_run_cmd_expand(shape["seg"], n, name_filter=name_filter) for n in sorted(names)]
+     extra = "" if not init else " --init-script " + _cmd_arg_quote(str(init))
+     return _run_cmd_expand(cmd[:shape["s"]]) + (" " if shape["eq"] else " --tests ").join(segs) + extra + _run_cmd_expand(cmd[shape["e"]:])
+ 
+ 
+ def _choice_merge_too_long(cmd):
+     """組出的指令超過長度上限(UTF-8 32768 位元組;Windows 8191 字元)→ 這個平台組不合併(不分批)。"""
+     return len(cmd) > _CHOICE_MERGE_CMD_MAX_WIN if _IS_WIN else len(cmd.encode("utf-8")) > _CHOICE_MERGE_CMD_MAX
+ 
+ 
+-def _choice_merge_results_dir(run_dir, wt, shape):
+-    """結果資料夾(Gradle 預設 <模組>/build/test-results/<任務名>,接在 -p 的值底下;-p 經 _under_root 接執行目錄)的真實路徑,
+-    不在工作樹裡(-p 是絕對路徑、含 ..、符號連結)→ None(不刪、不讀、不合併;圍欄同 _kill_run_dir)。"""
++def _choice_module_base(run_dir, shape, module=None):
++    """Gradle 模組的資料夾(結果資料夾與覆蓋資料檔共用):無模組組照舊是「-p 的值(經 _under_root 接執行目錄)加指令裡 Gradle 模組路徑的各段」;
++    模組組(module 是模組指令表的鍵)是「執行目錄加表的鍵」、不看指令裡的 -p 與 Gradle 路徑(模組另外指定資料夾時,Gradle 路徑不是資料夾;
++    Projects/選擇點與人裁依模組換指令_計劃〈狀態逐項去向〉)。"""
++    if module is not None:
++        return Path(run_dir, module)
+     base = _under_root(run_dir, shape["pdir"]) if shape["pdir"] else Path(run_dir)
+-    real = os.path.realpath(str(Path(base, *shape["parts"], "build", "test-results", shape["task"])))
++    return Path(base, *shape["parts"])
++
++
++def _choice_merge_results_dir(run_dir, wt, shape, module=None):
++    """結果資料夾(Gradle 預設 <模組>/build/test-results/<任務名>,接在 -p 的值底下;-p 經 _under_root 接執行目錄)的真實路徑,
++    不在工作樹裡(-p 是絕對路徑、含 ..、符號連結)→ None(不刪、不讀、不合併;圍欄同 _kill_run_dir)。module 給了(模組組)用表的鍵當模組資料夾。"""
++    real = os.path.realpath(str(Path(_choice_module_base(run_dir, shape, module), "build", "test-results", shape["task"])))
+     return real if real.startswith(os.path.realpath(str(wt)) + os.sep) else None
+ 
+ 
+ def _choice_merge_fullname(cid):
+     """_secev_junit_facts 的身分 classname::name → 完整名(〈用詞〉完整名):在第一個 :: 切開,classname 的 $ 換成 .,name 去掉參數尾巴(第一個 ( 或 [ 起);
+     classname 空的時候就是 name。"""
+     cls, _sep, name = str(cid).partition("::")
+     name = re.split(r"[(\[]", name, maxsplit=1)[0]
+     cls = cls.replace("$", ".")
+     return f"{cls}.{name}" if cls else name
+@@ -34562,56 +34654,56 @@ class _KillPrep:
+     def remaining(self):
+         return self.deadline - time.monotonic()
+ 
+     def on_signal(self):
+         """第一個終止訊號:當場收掉合批編譯、覆蓋基準、不掛重跑、分析這幾種帶標記的呼叫(_kill_signal_marked)。"""
+         _kill_signal_marked(self)
+ 
+     def run(self, c):
+         """一個平台組 → 這組要跑的配方(合批編譯換過候選、依覆蓋選過、依抽查排過);途中收到訊號丟 _KillHalt(guard-kill 照現在停,不寫 reach)。
+         只開合批編譯檢查(cov 是空的)時不做覆蓋、不回呼 on_done,配方照原順序。合批編譯檢查還原不乾淨(_KillPrepAbort)→ 這組每條配方記 error、不跑。"""
+-        self.hk_of[c.plat] = c.hk
++        self.hk_of[c.gkey] = c.hk
+         if self.swapped and self.recipes_of is not None:   # 多平台:前一組換過候選或拿掉的行,這組照現在的配方(〈範圍〉2 ⑥)
+             c.plist = self._refresh(c)
+-        if c.plat in self.compile:
++        if c.gkey in self.compile:
+             t0 = time.monotonic()
+             try:
+                 _KillCompile(self, c).run()
+             except _KillPrepAbort as e:
+-                print(f"⚠ {_kill_esc(c.plat)}:{e},這組配方作廢(不在沒還原乾淨的樹上跑測試)", file=sys.stderr)
++                print(f"⚠ {_kill_esc(_kill_gkey_label(c.gkey))}:{e},這組配方作廢(不在沒還原乾淨的樹上跑測試)", file=sys.stderr)
+                 _kill_err_all(c.results, c.plist, c.plat, f"{e}——這組配方作廢防污染")
+-                self.cstate[c.plat] = "env"
++                self.cstate[c.gkey] = "env"
+                 return []
+             finally:
+                 self.csecs += time.monotonic() - t0
+         else:
+-            self.cstate.setdefault(c.plat, "off")
++            self.cstate.setdefault(c.gkey, "off")
+         if not self.cov:
+             return list(c.plist)
+         t0 = time.monotonic()
+         try:
+             lines = self._lines(c)
+         finally:
+             self.secs += time.monotonic() - t0
+-        self.on_done(c.plat, lines)   # 抽查在這裡決定(choice-kill 回寫 lines 的 keep 與 pos),在記任何 via cov 事件之前(〈範圍〉2 ⑤、5)
++        self.on_done(c.gkey, lines)   # 抽查在這裡決定(choice-kill 回寫 lines 的 keep 與 pos),在記任何 via cov 事件之前(〈範圍〉2 ⑤、5)
+         keep = [r for r in c.plist if r.get("group") not in lines or r.get("test") in lines[r["group"]]["keep"]]
+         return sorted(keep, key=lambda r: (lines.get(r.get("group")) or {}).get("pos", 1))   # 穩定排序:同 pos 照原順序
+ 
+     def _refresh(self, c):
+         out, seen = [], set()
+         for r in c.plist:
+             g = r.get("group")
+             if g not in self.swapped:
+                 out.append(r)
+             elif g not in seen:
+                 seen.add(g)
+-                out.extend(self.recipes_of(g, c.plat))
++                out.extend(self.recipes_of(g, c.gkey))
+         return out
+ 
+     def _lines(self, c):
+         """{group: {"cls": clause|none|unknown, "why", "keep": 要跑的測試名集合, "pass": 經過的測試名集合}}(〈用詞〉覆蓋分類、依覆蓋選測試;平台組這一層)。"""
+         by = {}
+         for r in c.plist:
+             by.setdefault(r.get("group"), [])
+             if r.get("test") not in by[r.get("group")]:
+                 by[r.get("group")].append(r.get("test"))
+         names = list(dict.fromkeys(n for ns in by.values() for n in ns))
+@@ -34628,42 +34720,46 @@ class _KillPrep:
+             out[g] = {"cls": "clause" if ps else "none", "why": "", "keep": ps, "pass": ps}
+         return out
+ 
+     def _pkgs_of(self, root):
+         """平台根 → 主程式套件集合(_choice_cov_src_pkgs);一個平台根只掃一次(補修代碼審 r1 資源 r1)。"""
+         root = os.path.normpath(str(root))
+         if root not in self._src_pkgs:
+             self._src_pkgs[root] = _choice_cov_src_pkgs(root)
+         return self._src_pkgs[root]
+ 
+-    def _cache_path(self, plat, name):
++    def _cache_path(self, gkey, name):
++        """續跑快取檔名。gkey 是組鍵;測試指紋表(blob_of)的鍵是測試鍵,用「組鍵的第一格, 測試名」查(直接拿組鍵查會查不到、快取安靜停用)。
++        雜湊的輸入在無模組組跟只有平台名時逐字相同;模組組在尾端多接一格模組資料夾(同一個提交上只搬建置檔讓測試換了模組時,不拿到用另一條指令量的基準)。"""
++        plat = gkey[0]
+         sig = self.blob_of.get((plat, name))
+         if self.cache is None or not sig or _CHOICE_TESTS_UNKNOWN in str(sig):
+             return None
+-        return os.path.join(str(self.cache), _choice_sha(f"{plat}\n{name}\n{sig}\n{_CHOICE_COV_INIT_VER}", 24) + ".exec")
++        mod = "" if gkey[1] is None else f"\n{gkey[1]}"
++        return os.path.join(str(self.cache), _choice_sha(f"{plat}\n{name}\n{sig}\n{_CHOICE_COV_INIT_VER}{mod}", 24) + ".exec")
+ 
+     def _measure(self, c, names, groups):
+         """覆蓋基準與分析 → (每支測試不明的原因 {名: 原因或空字串}, {名: 經過的 group 集合}, 沒有指令紀錄的 group 集合)。
+         步驟:接得起來嗎(_KillCovBase.start)→ 續跑快取(cached)→ 量覆蓋基準(_kill_measure_singles 帶 wrap、after)→ 收尾補原因(settle)→ 分析(_analyze)。"""
+-        if c.plat not in self.cov:
+-            self.state.setdefault(c.plat, "off")
++        if c.gkey not in self.cov:
++            self.state.setdefault(c.gkey, "off")
+             return {n: "沒開覆蓋" for n in names}, {}, set()
+-        self.state[c.plat] = "on"
++        self.state[c.gkey] = "on"
+         pkgs = {self.req[g]["pkg"] for g in groups} | self._pkgs_of(c.pentry["root"])   # 平台主程式全部的套件,不只這次改到的(第一段放行後實測)
+         cb = _KillCovBase.start(self, c, names, pkgs)
+         if cb is None:
+-            print(f"⚠ {_kill_esc(c.plat)}:這次接不起逐測試覆蓋(run_cmd 要是帶模組的 test<變體>UnitTest 任務),壞法跑全部守的測試", file=sys.stderr)
++            print(f"⚠ {_kill_esc(_kill_gkey_label(c.gkey))}:這次接不起逐測試覆蓋(run_cmd 要是帶模組的 test<變體>UnitTest 任務),壞法跑全部守的測試", file=sys.stderr)
+             return {n: "覆蓋接不起來" for n in names}, {}, set()
+         todo = cb.cached()
+         cmd_of = cb.cmd_of(todo)
+         # 量不完也繼續量(Projects/選擇點寫回實跑問題修補_計劃〈範圍〉4):只在多量的存得進續跑快取時才開(資料夾拿得到、至少一支算得出快取路徑)
+-        keep = self.cache is not None and any(self._cache_path(c.plat, n) for n in todo)
++        keep = self.cache is not None and any(self._cache_path(c.gkey, n) for n in todo)
+         partial = _choice_cov_partial(self.remaining) if keep else None
+         had, got0 = sum(1 for n in todo if cmd_of[n] in c.baselines), len(cb.got)
+         if not _kill_measure_singles(c, todo, cmd_of, self.remaining, wrap=cb.wrap, after=cb.after, partial=partial):
+             self._short_note(c, cb, todo, cmd_of, partial, had, got0)
+         cand = cb.settle()
+         if not cand:
+             return cb.why, {}, set()
+         hits, nolines, bad = self._analyze(c, cb.shape, cb.variant, cand, cb.got, groups, cold=not todo)
+         for n in cand:
+             if bad or n not in hits:   # 整次失敗,或輸出缺這支測試的序號、型別不對:那支不明,不是沒經過(代碼審 r1 F5)
+@@ -34679,33 +34775,33 @@ class _KillPrep:
+         new, kept = len(todo) - left - had, len(cb.got) - got0
+         if partial is None:
+             msg = f"這次新量 {new} 支、還差 {left} 支,調大 --max-seconds 再跑"
+         elif new <= 0:
+             msg = "這個時限連一支都量不完(第一支含編譯),調大 --max-seconds 再跑"
+         elif kept <= 0 or cb.tripped:
+             msg = f"這次量了 {new} 支,但沒有留下可以沿用的覆蓋資料(基準不綠、覆蓋沒產出或覆蓋斷路)、還差 {left} 支"
+         else:
+             msg = (f"這次新量 {new} 支、還差 {left} 支;已量的留在續跑快取(24 小時內有效),再跑一次會接著量,"
+                    "要少跑幾次就帶大一點的 --max-seconds")
+-        print(f"⚠ {_kill_esc(c.plat)}:逐測試覆蓋的基準這次沒量完——{msg}", file=sys.stderr)
++        print(f"⚠ {_kill_esc(_kill_gkey_label(c.gkey))}:逐測試覆蓋的基準這次沒量完——{msg}", file=sys.stderr)
+ 
+     def _analyze(self, c, shape, variant, cand, got, groups, cold=False):
+         """④ 一次 Gradle 呼叫在 Gradle 程序裡用 JaCoCo 分析 API 讀 cand 的覆蓋資料檔 → ({名: 經過的 group 集合}(輸出缺那支或型別不對就不放), 沒有指令紀錄的 group 集合,
+         失敗原因或空字串)。逾時照 _choice_cov_analyze_cap(cold:這次全部命中快取、沒有逐支單跑把樹編好,再加一次完整編譯上限);剩下的時間不夠「逾時加一個壞法的預估(已量基準的平均)」就不做(時間不夠;代碼審 r1 F6);
+         樹上沒有類別(分析腳本回 noclasses)記分析失敗(暫時性;r1 F4);帶當場收的標記。"""
+         import json
+         import math
+         cap = _choice_cov_analyze_cap(len(cand), cold=cold, floor=c.floor)
+         els = [b[2] for b in c.baselines.values() if isinstance(b[2], (int, float))]
+         need, rem = cap + (sum(els) / len(els) if els else _CHOICE_MERGE_UNIT_SECS), self.remaining()
+         if rem < need:   # 這個出口原本不講(時限太小時每次都卡在這裡;Projects/選擇點寫回實跑問題修補_計劃〈範圍〉4)
+-            print(f"⚠ {_kill_esc(c.plat)}:覆蓋分析這次沒做:要留約 {math.ceil(need)} 秒、只剩 {max(0, math.ceil(rem))} 秒;把 --max-seconds 調大再跑",
++            print(f"⚠ {_kill_esc(_kill_gkey_label(c.gkey))}:覆蓋分析這次沒做:要留約 {math.ceil(need)} 秒、只剩 {max(0, math.ceil(rem))} 秒;把 --max-seconds 調大再跑",
+                   file=sys.stderr)
+             return {}, set(), "時間不夠"
+         idx = {g: k for k, g in enumerate(groups)}
+         out = os.path.join(c.scratch, "lumos-cov-out.json")
+         man = os.path.join(c.scratch, "lumos-cov-manifest.json")
+         ainit = _choice_merge_init_path(c, _CHOICE_COV_ANALYZE_NAME)
+         try:
+             if ainit is None or not _choice_init_file_write(ainit, _CHOICE_COV_ANALYZE):
+                 raise OSError("分析初始化腳本寫不進去")
+             with open(man, "w", encoding="utf-8") as fh:
+@@ -34983,86 +35079,86 @@ class _KillCompile(_KillCompileCore):
+                 continue   # 逃逸工作樹、落在 .git 底下的不寫(共用 _kill_target)
+             if _kill_old_issue(r) or _kill_new_issue(r):   # 同 _kill_merge_apply 的兩道(r1 架構對齊 #2):有問題的照現在交給測試階段判 error
+                 continue
+             out[g] = (target, r["old"], r["new"], r)
+         return out
+ 
+     def run(self):
+         c, pr = self.c, self.prep
+         self.t0 = time.monotonic()
+         if self.cmd is None:
+-            pr.cstate.setdefault(c.plat, "off")
++            pr.cstate.setdefault(c.gkey, "off")
+             return
+-        pr.cstate[c.plat] = "on"
++        pr.cstate[c.gkey] = "on"
+         try:
+             got = self.compile()
+             if got is None:
+-                pr.cstate[c.plat] = "budget"
++                pr.cstate[c.gkey] = "budget"
+                 return
+             if got[0] != 0 or got[2]:
+-                print(f"⚠ {_kill_esc(c.plat)}:沒套壞法的原樹編譯{'逾時' if got[2] else '不過'}(環境壞了?),這次不做合批編譯檢查、一個壞法都不判無效", file=sys.stderr)
+-                pr.cstate[c.plat] = "env"
++                print(f"⚠ {_kill_esc(_kill_gkey_label(c.gkey))}:沒套壞法的原樹編譯{'逾時' if got[2] else '不過'}(環境壞了?),這次不做合批編譯檢查、一個壞法都不判無效", file=sys.stderr)
++                pr.cstate[c.gkey] = "env"
+                 return
+             self.batches(self.units())
+             self.probe()
+         except (_KillHalt, _KillPrepAbort, KeyboardInterrupt):
+             raise
+         except Exception as e:   # 程式自己出錯:樹已在各次的 finally 還原;這次不做合批編譯檢查,照現在交給測試階段(S24)
+-            print(f"⚠ {_kill_esc(c.plat)}:合批編譯檢查出錯({_kill_esc(e.__class__.__name__)}),這次不判無效,壞法照現在交給測試階段", file=sys.stderr)
+-            pr.cstate[c.plat] = "env"
++            print(f"⚠ {_kill_esc(_kill_gkey_label(c.gkey))}:合批編譯檢查出錯({_kill_esc(e.__class__.__name__)}),這次不判無效,壞法照現在交給測試階段", file=sys.stderr)
++            pr.cstate[c.gkey] = "env"
+ 
+     def batches(self, units):
+         pending = list(units)
+         for _k in range(_CHOICE_COMPILE_BATCHES):
+             if not pending:
+                 return
+             if self.cap() is None:
+-                self.prep.cstate[self.c.plat] = "budget"
++                self.prep.cstate[self.c.gkey] = "budget"
+                 return
+             self.prep.batches += 1
+             pending = self.one_batch({g: units[g] for g in pending}, units)
+ 
+     def one_batch(self, todo, units):
+         """一批 → 下一批要編的 group(這批套不上的、換了候選的)。"""
+         got, ranges, later = self.apply_compile(todo)
+         if got is None:   # 預算不夠沒跑:這批都照現在交給測試階段
+-            self.prep.cstate[self.c.plat] = "budget"
++            self.prep.cstate[self.c.gkey] = "budget"
+             return []
+         if got is _CHOICE_COMPILE_UNVERIFIED:   # 這次沒驗:不判、不單獨確認
+             return later
+         rc, _out, to = got
+         if rc == 0 and not to:
+             return later
+         # 嫌疑:錯誤所在檔 = 壞法所在檔(同一支檔的壞法都算;2026-11-27 實驗專案實跑:Kotlin 型別錯誤常報在呼叫端或函式簽章那行,只認「落在壞法改的行範圍」
+         # 會整批對不回、到測試階段才記編不過)。每個嫌疑照舊單獨套上編一次確認,單獨也紅才記無效;單獨確認走 apply_compile,受 cap() 管
+         sus = self.suspects(units, got, ranges)
+         if sus is None:   # 輸出被截斷或逾時:對不回,一個都不記無效
+             return later
+         nxt = list(later)
+         for g in sus:
+             one = self.apply_compile({g: units[g]})[0]
+             if one is None:
+-                self.prep.cstate[self.c.plat] = "budget"
++                self.prep.cstate[self.c.gkey] = "budget"
+                 return []
+             if one is _CHOICE_COMPILE_UNVERIFIED or one[0] == 0 or one[2]:   # 沒驗、單獨編綠(或逾時判不了):不記無效
+                 continue
+             if self.invalid(g, units):
+                 nxt.append(g)
+         return nxt
+ 
+     def invalid(self, g, units):
+         """確認無效:記一筆 invalid、換同一行下一個候選(on_swap)→ 換到了沒(換到的話 units 改成新壞法、plist 換成新配方)。"""
+         c, pr = self.c, self.prep
+         r0 = units[g][3]
+         pr.on_invalid(g, None, False)   # None:那一行現在的壞法(choice-kill 那邊的 plan_of 有完整身分)
+         bad = {_choice_sha(r0["new"], 16)}
+-        new = pr.on_swap(c.plat, g, bad)
++        new = pr.on_swap(c.gkey, g, bad)
+         pr.swapped.add(g)
+         pos = next((i for i, r in enumerate(c.plist) if r.get("group") == g), len(c.plist))
+         c.plist = [r for r in c.plist if r.get("group") != g]
+         c.plist[pos:pos] = list(new)
+         units.pop(g, None)
+         fresh = self.units()
+         if g in fresh:
+             units[g] = fresh[g]
+             return True
+         return False
+@@ -35128,61 +35224,63 @@ def _choice_infect_expr(num, path, node_old, node_new):
+     lit = _kotlin_str_lit(path)
+ 
+     def w(tag):
+         return f'__lumosW("lumos.infect.{tag} {num}", "{tag} {num}\\n")'
+     return ("kotlin.run { val __lumosT = Any(); fun __lumosW(k: String, s: String) { if (java.lang.System.getProperties().putIfAbsent(k, \"1\") == null) "
+             f"java.io.File({lit}).appendText(s) }}; {w('R')}; val __lumosM: Any? = try {{ ({node_new}) }} catch (__lumosE: Throwable) {{ __lumosT }}; "
+             f"val __lumosO = try {{ ({node_old}) }} catch (__lumosE: Throwable) {{ if (__lumosM !== __lumosT) {w('D')}; throw __lumosE }}; "
+             f"if (__lumosM === __lumosT) {w('D')} else if (__lumosO != __lumosM) {w('D')}; __lumosO }}")
+ 
+ 
+-def _choice_infect_tests(p):
+-    """觀測測試(〈用詞〉觀測測試)→ [(平台, 測試名)…]:以 p["order"](已依覆蓋分類篩過)為基底;那個平台的覆蓋分類是條款經過、而且這行是抽查或照跑全部
++def _choice_infect_tests(p, gk=None):
++    """(gk 選填:測試鍵 → 組鍵;p["cov"] 以組鍵為鍵時傳,不給時照舊用測試鍵的平台名查。)
++    觀測測試(〈用詞〉觀測測試)→ [(平台, 測試名)…]:以 p["order"](已依覆蓋分類篩過)為基底;那個平台的覆蓋分類是條款經過、而且這行是抽查或照跑全部
+     (keep 比 pass 多)時,只留經過的(pass);再拿掉 p["rows"] 裡判成基準不綠(abort)的。"""
+     out = []
+     for tk in p["order"]:
+-        li = (p.get("cov") or {}).get(tk[0])
++        li = (p.get("cov") or {}).get(tk[0] if gk is None else gk(tk))
+         if li and li.get("cls") == "clause" and len(li.get("keep") or ()) > len(li.get("pass") or ()) and tk[1] not in (li.get("pass") or ()):
+             continue
+         if ((p.get("rows") or {}).get(tk) or {}).get("verdict") == "abort":
+             continue
+         out.append(tk)
+     return out
+ 
+ 
+-def _choice_infect_elig(x, p, cls, plat_ok):
+-    """一個存活可不可觀測(〈用詞〉可觀測的存活)→ 原因(_CHOICE_INFECT_WHY 的鍵)或空字串(可觀測)。cls 是那一行的覆蓋分類(沒開覆蓋是 None);
++def _choice_infect_elig(x, p, cls, plat_ok, gk=None):
++    """(gk 選填:測試鍵 → 組鍵;給了就數「觀測測試的組鍵有幾種」、plat_ok 收組鍵,不給時照舊用平台名。)
++    一個存活可不可觀測(〈用詞〉可觀測的存活)→ 原因(_CHOICE_INFECT_WHY 的鍵)或空字串(可觀測)。cls 是那一行的覆蓋分類(沒開覆蓋是 None);
+     plat_ok(平台) → 那個平台組推不推得出編譯與合併指令。⑤(會非局部離開)排在 ④ 前面:`x ?: return` 的 return 單看是單純的名字。"""
+     m = x["mutant"]
+     cat, anchor = m.get("category"), m.get("anchor")
+     if cat not in _CHOICE_INFECT_CATS:
+         return "這類壞法不觀測"
+     if not (anchor == "運算子" or (cat == "UOI" and anchor == "運算元起始")):
+         return "不在可觀測的錨點"
+     ident = m.get("identity") or {}
+     old, ns, ne, nold = str(ident.get("old") or ""), m.get("node_s"), m.get("node_e"), m.get("node_old")
+     if type(ns) is int and type(ne) is int and (ns < 0 or ne > len(old)):   # 運算式跨行、身分 old 只含運算子那一行(代碼審 r1 邊界 B2)
+         return "節點跨行"
+     if (type(ns) is not int or type(ne) is not int or not 0 <= ns <= ne <= len(old) or old[ns:ne] != nold
+             or old[:ns] + str(m.get("node_new")) + old[ne:] != ident.get("new")):
+         return "節點不是運算式"
+     ops = [str(o).strip() for o in m.get("operands") or []]
+     if cat == "NUL" and len(ops) == 2 and _CHOICE_INFECT_EXIT_RE.match(ops[1]):
+         return "原版會非局部離開"
+     if not ops or any(set(o) & _CHOICE_INFECT_BAD_CH or not _choice_atomic(o) for o in ops):
+         return "運算元不是單純的名字或數字"
+-    tests = _choice_infect_tests(p)
++    tests = _choice_infect_tests(p, gk)
+     if cls == "none" or not tests:
+         return "沒有測試經過"
+-    if len({q for q, _n in tests}) > 1:
++    if len({tk[0] if gk is None else gk(tk) for tk in tests}) > 1:   # 一次觀測只在一棵樹裡跑一條指令
+         return "跨平台組"
+-    if not plat_ok(tests[0][0]):
++    if not plat_ok(tests[0][0] if gk is None else gk(tests[0])):
+         return "平台組不能合併或編譯"
+     return ""
+ 
+ 
+ def _choice_loc_key(loc):
+     """定位「檔:行」的排序鍵(檔照字串、行照數字;Vm.kt:9 排在 Vm.kt:10 前面)。"""
+     f, _sep, ln = str(loc).rpartition(":")
+     return (f, int(ln)) if ln.isascii() and ln.isdecimal() else (str(loc), -1)
+ 
+ 
+@@ -35222,21 +35320,21 @@ class _InfectPrep:
+         self.done.add(it["loc"])
+         self.on_result(it["loc"], plat, res, why, list(tests))
+ 
+     def fail(self, its, plat, why):
+         for it in its:
+             self.put(it, plat, "unobserved", why)
+ 
+     def run(self, c):
+         """一個平台組:原樹對照組先編 → 全部觀測式套上編(紅了走兩階段)→ 依觀測測試集合分批合併呼叫、讀觀測檔 → 最後一起還原。回空清單(prep_only)。
+         還原對不上(_KillPrepAbort)→ 這組還沒定的記還原失敗;收到訊號丟 _KillHalt(guard-kill 照現在停)。"""
+-        items = [it for it in self.req.get(c.plat, []) if it["loc"] not in self.done]
++        items = [it for it in self.req.get(c.gkey, []) if it["loc"] not in self.done]
+         if not items:
+             return []
+         try:
+             self._run(c, items)
+         except _KillPrepAbort:
+             self.fail(items, c.plat, "還原失敗")
+         return []
+ 
+     def _run(self, c, items):
+         shape = _choice_merge_shape(c.run_cmd)
+@@ -35468,34 +35566,34 @@ class _KillCovBase:
+     @classmethod
+     def start(cls, prep, c, names, pkgs):
+         """接得起覆蓋嗎:單元測試任務是 test<變體>UnitTest、AGP 覆蓋資料檔在工作樹裡、初始化腳本路徑照 _choice_merge_init_path(Windows 特殊字元不帶)、
+         寫得進去(寫不進去印一行)→ 現場,否則 None。"""
+         shape = _choice_merge_shape(c.run_cmd)
+         ep = _choice_cov_exec_path(c, shape)
+         init = _choice_merge_init_path(c, _CHOICE_COV_INIT_NAME)
+         if ep is None or init is None:
+             return None
+         if not _choice_init_file_write(init, _CHOICE_COV_INIT):
+-            print(f"⚠ {_kill_esc(c.plat)}:覆蓋初始化腳本寫不進去", file=sys.stderr)
++            print(f"⚠ {_kill_esc(_kill_gkey_label(c.gkey))}:覆蓋初始化腳本寫不進去", file=sys.stderr)
+             return None
+         return cls(prep, c, names, pkgs, shape, ep[0], ep[1], init)
+ 
+     def cmd_of(self, todo):
+         """不加覆蓋的單支指令(guard-kill 基準快取的鍵)。"""
+         self._cmd = {n: _run_cmd_expand(self.c.run_cmd, self.meth[n], name_filter=self.nf) for n in todo}
+         return self._cmd
+ 
+     def trip(self, why, msg):
+         """斷路:之後都不掛覆蓋、run 那筆 cov tripped、全部算不明(原因 why),印一行。"""
+         self.tripped, self.trip_why = True, why
+-        self.prep.state[self.c.plat] = "tripped"
+-        print(f"⚠ {_kill_esc(self.c.plat)}:覆蓋斷路——{msg},其餘測試不再掛覆蓋,這次壞法都跑全部守的測試", file=sys.stderr)
++        self.prep.state[self.c.gkey] = "tripped"
++        print(f"⚠ {_kill_esc(_kill_gkey_label(self.c.gkey))}:覆蓋斷路——{msg},其餘測試不再掛覆蓋,這次壞法都跑全部守的測試", file=sys.stderr)
+ 
+     def breaker(self, cnt, robo, final=False):
+         """③ 斷路器:前 _CHOICE_COV_BREAKER 支 Robolectric 測試(看覆蓋資料認;不足 _CHOICE_COV_BREAKER 支就是全部,量完才判)的專案類別有紀錄數都是 0 → 斷路。"""
+         if cnt is not None and robo and not self.tripped:
+             self.seen.append(cnt)
+         need = len(self.seen) if final else _CHOICE_COV_BREAKER
+         if not self.tripped and self.seen and len(self.seen) >= need and not any(self.seen[:need]):
+             self.trip("覆蓋接不起來", f"前 {need} 支 Robolectric 測試的覆蓋資料裡專案類別有紀錄數都是 0(覆蓋設定沒生效)")
+ 
+     def take(self, n, data, dst):
+@@ -35515,21 +35613,21 @@ class _KillCovBase:
+     def cached(self):
+         """名稱檢查(_test_name_ok、撞名,同合併道;不合的那支覆蓋算不明、基準照現在逐支流程)與續跑快取:同一個程式內容指紋、同一支測試與所在檔、
+         同一版初始化腳本、_CHOICE_COV_TTL_SECS 內的覆蓋資料檔與基準直接取用(分析每次重做);讀不出來或過期的那份刪掉、這次重量
+         (代碼審 r1 F10、F12;Projects/選擇點覆蓋快取看內容_計劃 做法 4)→ 還要量的測試名清單。取用的支數記在 prep.cached_n(run 那筆 cov_cached)。"""
+         todo = []
+         for n in self.names:
+             m = self.meth[n]
+             if not _test_name_ok(m) or _name_collision_reason(m, self.c.pentry, self.c.pentry["root"], self.c.coll_cache):
+                 self.why[n] = "名稱檢查沒過"
+                 continue
+-            cp = self.prep._cache_path(self.c.plat, n)
++            cp = self.prep._cache_path(self.c.gkey, n)
+             data = _choice_cov_read(cp) if cp and os.path.isfile(cp) and _choice_cov_fresh(cp) else None
+             base = _choice_cov_base_read(cp) if data is not None and _choice_cov_fresh(_choice_cov_base_path(cp)) else None
+             if data is not None and base is not None and _choice_cov_exec_classes(data) is not None and not self.robo_zero(data):
+                 # 連那支的基準一起取用:不然合併快篩會把取快取的每支再逐支重量一次,快取白存(第一段放行後實測:169 支 689 秒)
+                 self.c.baselines.setdefault(_run_cmd_expand(self.c.run_cmd, self.meth[n], name_filter=self.nf), base)
+                 self.breaker(*self.take(n, data, cp))
+                 self.prep.cached_n += 1
+                 continue
+             for x in (cp, _choice_cov_base_path(cp)) if cp else ():
+                 try:
+@@ -35571,21 +35669,21 @@ class _KillCovBase:
+         self.breaker(*self.take(n, data, self.store(n, data, keep=not self.robo_zero(data), base=res)))
+         return (*res, res[2], False)
+ 
+     def robo_zero(self, data):
+         """這份覆蓋資料是 Robolectric、專案類別有紀錄數 0(設定沒生效的樣子)→ 真;讀不出來算假(take 另記沒產出)。"""
+         return _choice_cov_proj_hits(data, self.pkgs) == 0 and bool(_choice_cov_exec_robo(data))
+ 
+     def store(self, n, data, keep=True, base=None):
+         """覆蓋資料檔存進續跑快取(沒有快取、或 keep 為假就放 scratch;原子寫入走 _write_bytes_atomic,代碼審 r2 架構對齊 a2)→ 路徑或 None。
+         keep 為假:Robolectric 的專案類別有紀錄數 0(設定沒生效)不進快取,免得下次續跑讀回同一份壞資料、重補永遠補不回來(r2 邊界 b4)。"""
+-        dst = (self.prep._cache_path(self.c.plat, n) if keep else None) or os.path.join(self.c.scratch, f"lumos-cov-{len(self.got)}.exec")
++        dst = (self.prep._cache_path(self.c.gkey, n) if keep else None) or os.path.join(self.c.scratch, f"lumos-cov-{len(self.got)}.exec")
+         try:
+             _write_bytes_atomic(Path(dst), data)
+         except OSError:
+             return None
+         if keep and base is not None and dst.endswith(".exec"):   # 連這支的綠基準一起存,續跑取用時不必再量(_choice_cov_base_read)
+             try:   # 基準存不下只是下次續跑要重量,這次的覆蓋資料照用(補修代碼審 r1 邊界 b3)
+                 _write_bytes_atomic(Path(_choice_cov_base_path(dst)), json.dumps(
+                     {"rc": base[0], "tail": base[1][-_CHOICE_COV_BASE_TAIL:], "el": base[2], "to": bool(base[3])}).encode("utf-8"))
+             except OSError:
+                 pass
+@@ -35642,76 +35740,77 @@ def _choice_cov_parse(raw, cand, idx):
+     back = {k: g for g, k in idx.items()}
+     hits = {}
+     for k, n in enumerate(cand):
+         v = doc["hits"].get(str(k))
+         if isinstance(v, list) and all(type(i) is int for i in v):
+             hits[n] = {back[i] for i in v if i in back}
+     return hits, {back[i] for i in doc["nolines"] if type(i) is int and i in back}, ""
+ 
+ 
+ def _kill_merge_off(mg, plat, why, need=None, quiet=False, note=""):
+-    """這個平台組這次不合併(Projects/選擇點變異加速第二段_計劃 做法 3):原因記進 mg.plats[平台] = (False, 原因)(一處,run 的 merge_off 由它算;
++    """(plat 是組鍵 (平台名, 模組資料夾或 None):當 mg 各本的鍵,印訊息過 _kill_gkey_label;_kill_merge_breaker、_kill_merge_note_unclean、_kill_merge_trip 同。)
++    這個平台組這次不合併(Projects/選擇點變異加速第二段_計劃 做法 3):原因記進 mg.plats[平台] = (False, 原因)(一處,run 的 merge_off 由它算;
+     代碼審 r1 a1);印一行到標準錯誤,quiet 由呼叫端決定(合併基準不乾淨的那行 _kill_merge_base 照既有字樣印過、中斷與時限到接著就停,這幾處傳 quiet;r1 a2)。
+     need=(缺基準的支數, 約需秒數) 給了就同一行接要帶多大的 --max-seconds(缺 0 支時只說合併基準約需幾秒,不說要量基準;Projects/實驗回饋小修第一批_計劃 範圍 1):剩 = max(剩下的總時限, 0) 取整數;X = (從 t0 到現在已花的秒數 + 約需 + 60) 無條件進位到百。"""
+     import math
+     mg.plats[plat] = (False, why)
+     if quiet:
+         return
+     hint = ""
+     if need is not None:
+         n, est = need
+         x = math.ceil((time.monotonic() - mg.t0 + est + 60) / 100) * 100
+         lead = f"合併要先量齊 {n} 支基準,連同合併基準約需" if n else "合併基準約需"
+         hint = (f";{lead} {math.ceil(est)} 秒,剩 {int(max(mg.remaining(), 0))} 秒;"
+                 f"要合併請帶 --max-seconds {x}")
+     if note:   # 原因字串照固定清單記進 mg.plats,補充只接在印出那行後面(C# 實驗小修第二批 21)
+         hint += f";{note}"
+-    print(f"⚠ {_kill_esc(plat)}:這次不合併({why}),照逐支跑{hint}", file=sys.stderr)
++    print(f"⚠ {_kill_esc(_kill_gkey_label(plat))}:這次不合併({why}),照逐支跑{hint}", file=sys.stderr)
+ 
+ 
+ def _kill_merge_ready(mg, c, methods):
+     """這個平台組這次能不能合併(〈做法〉1;任一不成立 → None,照現在逐支、基準用到才量)→ 合併形狀(_choice_merge_shape 加 rdir、tq) 或 None。
+     不成立時交 _kill_merge_off 記原因並印一行(Projects/選擇點變異加速第二段_計劃 做法 3;前一份計劃的「不印字」已被取代)。
+     時限門排最後:其他幾道只算字串與路徑,時限門擋下時其他條件都已成立,照提示帶大時限就會合併。
+     c 是 cmd_guard_kill 給的現場(SimpleNamespace);methods 是這組每條配方的測試名。"""
+     if c.flaky or c.node_dirty:
+-        return _kill_merge_off(mg, c.plat, "平台不穩或筆記未提交")
++        return _kill_merge_off(mg, c.gkey, "平台不穩或筆記未提交")
+     shape = _choice_merge_shape(c.run_cmd)
+     if shape is None:   # C# 平台從來不合併:講明只認 Gradle,免得以為改 run_cmd 就能合併(C# 實驗小修第二批 21)
+         cs = _bound_is_cs((c.pentry or {}).get("profile_name"))   # 「算不算 C#」只在 _bound_is_cs 判(代碼審 r1 架構對齊)
+-        return _kill_merge_off(mg, c.plat, "指令形狀不支援",
++        return _kill_merge_off(mg, c.gkey, "指令形狀不支援",
+                                note="合併快篩只認 Gradle 單元測試任務,C# 平台一律逐支跑,改 run_cmd 也不會合併" if cs else "")
+     pre, why = _kill_merge_pre(c, shape, methods)
+     if pre is None:
+-        return _kill_merge_off(mg, c.plat, why)
++        return _kill_merge_off(mg, c.gkey, why)
+     uniq, tq, rdir, init = pre["uniq"], pre["tq"], pre["rdir"], pre["init"]
+     if len(uniq) < 2:   # 守的不同名字不到 2 支:合併沒有可省的,先於時限門判(不然提示調大時限、照做仍不合併;代碼審 r1 b1)
+-        return _kill_merge_off(mg, c.plat, "合併道不足 2 支")
++        return _kill_merge_off(mg, c.gkey, "合併道不足 2 支")
+     nf = c.pentry["profile"].get("name_filter", "ident")
+     n_miss, need = _kill_merge_need(c.baselines, [_run_cmd_expand(c.run_cmd, m, name_filter=nf) for m in uniq], _CHOICE_MERGE_UNIT_SECS)
+     if mg.remaining() < need:
+-        return _kill_merge_off(mg, c.plat, "時限不夠", need=(n_miss, need))
++        return _kill_merge_off(mg, c.gkey, "時限不夠", need=(n_miss, need))
+     return dict(shape, rdir=rdir, tq=tq, init=init)
+ 
+ 
+ def _kill_merge_pre(c, shape, methods):
+     """合併前置檢查裡跟合併快篩無關的那段(合併快篩 _kill_merge_ready 與感染觀測 _InfectPrep 共用;Projects/選擇點存活分得開的輸入_計劃〈用詞〉可觀測的存活 ⑦):
+     測試名合法而且不撞名(_test_name_ok、_name_collision_reason)、讀結果檔的模組在(_secev_tq)、結果資料夾在工作樹裡、組出的合併指令(帶事件初始化腳本的路徑)不超過長度上限
+     → ({"uniq": 排序去重的測試名, "tq", "rdir", "init"}, None) 或 (None, 原因:名稱檢查沒過|讀結果檔的模組不在|結果資料夾不在工作樹|指令過長)。順序照 _kill_merge_ready 原本的。"""
+     for m in methods:
+         if not _test_name_ok(m) or _name_collision_reason(m, c.pentry, c.pentry["root"], c.coll_cache):
+             return None, "名稱檢查沒過"
+     uniq = sorted(set(methods))
+     tq = _secev_tq()
+     if tq is None:
+         return None, "讀結果檔的模組不在"
+-    rdir = _choice_merge_results_dir(c.run_dir, c.wt, shape)
++    rdir = _choice_merge_results_dir(c.run_dir, c.wt, shape, module=c.module)
+     if rdir is None:
+         return None, "結果資料夾不在工作樹"
+     init = _choice_merge_init_path(c)
+     if _choice_merge_too_long(_choice_merge_cmd(c.run_cmd, shape, uniq, c.pentry["profile"].get("name_filter", "ident"), init=init)):
+         return None, "指令過長"
+     return {"uniq": uniq, "tq": tq, "rdir": rdir, "init": init}, None
+ 
+ 
+ def _kill_merge_need(baselines, cmds, unit):
+     """合併前要的秒數(Projects/實驗回饋小修第一批_計劃 範圍 1)→ (缺基準的支數, (缺基準的支數 × unit + 已有基準那幾支的實測耗時總和) × _CHOICE_MERGE_BUDGET_K)。
+@@ -35737,21 +35836,21 @@ def _choice_merge_init_path(c, name=_CHOICE_MERGE_INIT_NAME):
+     if init and _IS_WIN and any(ch in init for ch in _WIN_CMD_SPECIAL):
+         return None
+     return init
+ 
+ 
+ def _choice_merge_init_write(mg, c, sh):
+     """把事件初始化腳本寫到 sh["init"](第四段計劃做法 1);寫不進去 → 印一行、sh["init"] 改 None(這次合併不帶事件,照常合併)。"""
+     if not sh.get("init"):
+         return
+     if not _choice_init_file_write(sh["init"], _CHOICE_MERGE_INIT):
+-        print(f"⚠ {_kill_esc(c.plat)}:事件初始化腳本寫不進去,這次合併不帶事件", file=sys.stderr)
++        print(f"⚠ {_kill_esc(_kill_gkey_label(c.gkey))}:事件初始化腳本寫不進去,這次合併不帶事件", file=sys.stderr)
+         sh["init"] = None
+ 
+ 
+ def _choice_init_file_write(path, text):
+     """寫一份初始化腳本 → 寫進去了沒(合併快篩的事件腳本、覆蓋與分析腳本共用;印字由呼叫端決定)。"""
+     try:
+         with open(path, "w", encoding="utf-8") as fh:
+             fh.write(text)
+     except OSError:
+         return False
+@@ -35811,25 +35910,25 @@ def _kill_merge_base(mg, c, methods, nf, sh):
+     再跑一次合併基準,不是「通過」→ 標準錯誤印原因、None。→ (合併道, 合併指令, 合併基準耗時) 或 None。每支之前看停止旗標(hk.between)。
+     合併基準有失敗(Projects/選擇點變異加速第五段_計劃 做法 1):紅的那幾支全都對得到合併道、移掉後還剩 2 支以上 → 移出合併道、剩下的再跑一次合併基準
+     (最多 _CHOICE_MERGE_ISOLATE_ROUNDS 次;上限沿用第一次算好的再用剩下的總時限夾住;帶不帶事件腳本照第一次最後用的);通過 → 回傳移出後的合併道與
+     通過那一次的指令與耗時、mg.isolated 記名單。不帶事件腳本的記帳在出口統一判(最後通過的那次沒帶、這次流程裡曾帶腳本卻沒產生結果檔)。"""
+     t0 = time.monotonic()
+     try:
+         cmd_of = {m: _run_cmd_expand(c.run_cmd, m, name_filter=nf) for m in methods}
+         c.merge_need = None
+         if not _kill_merge_singles(mg, c, list(dict.fromkeys(methods)), cmd_of):
+             _kill_merge_halt_check(mg, c)
+-            return _kill_merge_off(mg, c.plat, "基準量不齊", need=c.merge_need)
++            return _kill_merge_off(mg, c.gkey, "基準量不齊", need=c.merge_need)
+         lane = [m for m in dict.fromkeys(methods) if not c.baselines[cmd_of[m]][3] and c.baselines[cmd_of[m]][0] == 0]
+         if len(lane) < 2:
+             _kill_merge_halt_check(mg, c)
+-            return _kill_merge_off(mg, c.plat, "合併道不足 2 支")
++            return _kill_merge_off(mg, c.gkey, "合併道不足 2 支")
+         c.hk.between()
+         _choice_merge_init_write(mg, c, sh)
+         cap = _choice_merge_base_cap(sum(c.baselines[cmd_of[m]][2] for m in lane), c.floor, max(mg.remaining(), 1.0))
+         init = sh.get("init")
+         mcmd, el, kind, why, bad, stray = _kill_merge_base_run(mg, c, sh, lane, nf, cap, init)
+         # 帶事件腳本卻沒產生結果檔(Gradle 拒收腳本時在跑測試之前就失敗,就是這個樣子):不帶腳本再跑一次(第四段計劃做法 1);
+         # 其他不通過(有失敗、rc 不是 0、編不過)跟腳本無關,重試是白跑
+         init_no_res = False
+         if kind != "pass" and init and why == _CHOICE_MERGE_NO_RESULTS_WHY:
+             c.hk.between()
+@@ -35840,30 +35939,30 @@ def _kill_merge_base(mg, c, methods, nf, sh):
+         lane0, out, rounds = len(lane), [], 0
+         while kind == "fail" and bad and not stray and rounds < _CHOICE_MERGE_ISOLATE_ROUNDS:
+             rest = [m for m in lane if m not in bad]
+             if len(rest) < 2:
+                 break
+             c.hk.between()   # 收到停止訊號或總時限到 → 不重跑、丟 _KillHalt(_kill_merge_iter 記中斷或時限到)
+             out += [m for m in lane if m in bad]
+             lane, rounds = rest, rounds + 1
+             mcmd, el, kind, why, bad, stray = _kill_merge_base_run(mg, c, sh, lane, nf, min(cap, max(mg.remaining(), 1.0)), init)
+         if kind != "pass":
+-            print(f"⚠ {_kill_esc(c.plat)}:{_CHOICE_MERGE_BASE_WHY.get(why, why)},這個平台組這次不合併、照逐支跑", file=sys.stderr)
++            print(f"⚠ {_kill_esc(_kill_gkey_label(c.gkey))}:{_CHOICE_MERGE_BASE_WHY.get(why, why)},這個平台組這次不合併、照逐支跑", file=sys.stderr)
+             # 記帳的原因不經 _CHOICE_MERGE_BASE_WHY 換字(那張表只管印字);「N 支對不到……」帶數字,一律記成「對不到名字」(第二段計劃 做法 3)
+-            return _kill_merge_off(mg, c.plat, "合併基準:" + ("對不到名字" if why.endswith("對不到結果檔裡的名字") else why), quiet=True)
++            return _kill_merge_off(mg, c.gkey, "合併基準:" + ("對不到名字" if why.endswith("對不到結果檔裡的名字") else why), quiet=True)
+         if init_no_res:   # 出口統一判:移出後才通過也記(之後快篩依覆蓋選過的子集重組指令時才不會帶回被拒的腳本;第五段 r1)
+-            print(f"⚠ {_kill_esc(c.plat)}:帶事件初始化腳本的合併基準不通過({_CHOICE_MERGE_NO_RESULTS_WHY}),這次合併不帶事件", file=sys.stderr)
+-            mg.init_off[c.plat] = _CHOICE_MERGE_NO_RESULTS_WHY   # 之後快篩用回傳的 mcmd(不帶腳本那次組的)
++            print(f"⚠ {_kill_esc(_kill_gkey_label(c.gkey))}:帶事件初始化腳本的合併基準不通過({_CHOICE_MERGE_NO_RESULTS_WHY}),這次合併不帶事件", file=sys.stderr)
++            mg.init_off[c.gkey] = _CHOICE_MERGE_NO_RESULTS_WHY   # 之後快篩用回傳的 mcmd(不帶腳本那次組的)
+         if out:
+             shown = "、".join(_kill_esc(x) for x in out[:10]) + (f" 等 {len(out)} 支" if len(out) > 10 else "")
+-            print(f"⚠ {_kill_esc(c.plat)}:合併基準有 {len(out)} 支只在一起跑時紅,移出合併道、逐支跑:{shown}", file=sys.stderr)
+-            mg.isolated[c.plat] = {"lane": lane0, "n": len(out), "names": out[:20]}
++            print(f"⚠ {_kill_esc(_kill_gkey_label(c.gkey))}:合併基準有 {len(out)} 支只在一起跑時紅,移出合併道、逐支跑:{shown}", file=sys.stderr)
++            mg.isolated[c.gkey] = {"lane": lane0, "n": len(out), "names": out[:20]}
+         return lane, mcmd, el
+     finally:
+         mg.base_secs += time.monotonic() - t0
+ 
+ 
+ def _kill_merge_base_run(mg, c, sh, lane, nf, cap, init):
+     """跑一次合併基準(帶或不帶事件初始化腳本)→ (合併指令, 耗時, 類, 原因, 失敗名單, 對不到的紅案例);後兩項只在有失敗時有東西
+     (_choice_merge_classify 的 failed、stray;第五段計劃做法 1)。被第一個訊號收掉 → 丟 _KillHalt。"""
+     mcmd = _choice_merge_cmd(c.run_cmd, sh, lane, nf, init=init)
+     _choice_merge_clear(sh["rdir"])
+@@ -35978,21 +36077,21 @@ def _kill_merge_breaker(mg, plat, kind, counts, why=""):
+     計數的那幾類同時把 classify 的原因字串(不帶數字,鍵數有上限)累計進 mg.unclean、記成 mg.last_unclean,跳開那行印最後一次的原因
+     (Projects/選擇點變異加速第二段_計劃 做法 4;unclean 是累計、斷路器看連續,兩者不同步是預期的)。
+     斷路器停用中收到的是試探快篩的結果(第三段計劃做法 2):通過或有失敗 → 恢復(啟用、streak 與 hang_streak 歸零、reopen 加一、印一行);
+     其餘不恢復,計數的兩種原因只累計。跑到測試後逾時(第四段計劃做法 3)不動 streak、另數 hang_streak,到 mg.hang_breaker 跳開;通過或有失敗歸零 hang_streak。
+     跳開交 _kill_merge_trip(trips 加一、cool 與兩個計數歸零)。"""
+     if mg.plats.get(plat) == (False, _CHOICE_MERGE_TRIPPED):   # 斷路器停用中,這是試探快篩(第三段計劃做法 2)
+         if kind in ("pass", "fail"):   # 讀到了結果檔才算恢復;編不過沒讀結果檔,不算
+             mg.plats[plat] = (True, "")
+             mg.streak[plat] = mg.hang_streak[plat] = 0   # 兩個連續計數都從頭數(代碼審 r1:原本只清 streak,恢復後掛住一次就又跳開)
+             mg.reopen[plat] = mg.reopen.get(plat, 0) + 1
+-            print(f"⚠ {_kill_esc(plat)}:試探快篩跑乾淨了,恢復合併", file=sys.stderr)
++            print(f"⚠ {_kill_esc(_kill_gkey_label(plat))}:試探快篩跑乾淨了,恢復合併", file=sys.stderr)
+         elif counts or why == _CHOICE_MERGE_HANG_WHY:   # 計數的兩種原因照累計,不動計數、不再跳開、不印
+             _kill_merge_note_unclean(mg, plat, why)
+         return
+     if kind in ("pass", "fail"):   # 跑到測試後逾時的連續次數:通過或有失敗歸零(第四段計劃做法 3)
+         mg.hang_streak[plat] = 0
+     if kind == "pass":
+         mg.streak[plat] = 0
+     elif why == _CHOICE_MERGE_HANG_WHY:   # 另外數,不動 streak;到 mg.hang_breaker(預設 _CHOICE_MERGE_HANG_BREAKER)跳開
+         _kill_merge_note_unclean(mg, plat, why)
+         mg.hang_streak[plat] = mg.hang_streak.get(plat, 0) + 1
+@@ -36010,21 +36109,21 @@ def _kill_merge_note_unclean(mg, plat, why):
+     per = mg.unclean.setdefault(plat, {})
+     per[why] = per.get(why, 0) + 1
+     mg.last_unclean[plat] = why
+ 
+ 
+ def _kill_merge_trip(mg, plat, n, why):
+     """斷路器跳開(兩種連續計數共用):停用合併、trips 加一、cool 與兩個連續計數歸零(恢復後從頭數)、印一行(n 是這次到門檻的那個計數)。"""
+     mg.plats[plat], mg.tripped = (False, _CHOICE_MERGE_TRIPPED), True
+     mg.trips[plat] = mg.trips.get(plat, 0) + 1
+     mg.cool[plat] = mg.streak[plat] = mg.hang_streak[plat] = 0
+-    print(f"⚠ {_kill_esc(plat)}:合併連續 {n} 次沒跑乾淨(最後一次:{why}),這次剩下的改逐支", file=sys.stderr)
++    print(f"⚠ {_kill_esc(_kill_gkey_label(plat))}:合併連續 {n} 次沒跑乾淨(最後一次:{why}),這次剩下的改逐支", file=sys.stderr)
+ 
+ 
+ def _kill_merge_emit(c, chunk, restored, tail, nf, lane):
+     """快篩通過:這個壞法每條配方交一列。單支基準不綠的照逐支那段交 abort(不交 survived);單支基準綠卻不在合併道 lane 裡的(被合併基準移出的,
+     Projects/選擇點變異加速第五段_計劃 做法 3:它們沒在這次快篩裡跑)不交列、回傳給呼叫端交逐支流程補跑;其餘交 survived,
+     還原後修改時間沒錯開(restored 為 False)照逐支那段記弱證據。→ 要逐支補跑的配方清單(照原排序)。
+     認「被移出」用「單支綠而不在合併道」而不讀 mg.isolated 的名單:那份只留前 20 支(治理帳用),名單長時會漏補跑、把沒跑的記成存活。"""
+     back, in_lane = [], set(lane)
+     for r in chunk:
+         method = _kill_method_name(r.get("test", ""), c.pdata)
+@@ -36061,42 +36160,42 @@ def _kill_merge_screen(mg, c, chunk, lane, mcmd, m_el, nf):
+     target, why = _kill_merge_apply(c, r0, lane, nf)
+     if why:
+         return why
+     if c.hk.should_stop is not None and c.hk.should_stop():   # 套完壞法、開快篩之前已收到第一個訊號或時限到了:還原、不開快篩、不交列
+         _kill_merge_restore(c, target, r0)
+         raise _KillHalt()
+     # 依覆蓋選過的壞法只帶子集(Projects/選擇點存活回指條款_計劃 範圍 3):這個壞法的配方只剩合併道的一部分時,合併指令與判讀的名字都用那個子集;
+     # 合併基準仍是整組那一條。配方蓋滿合併道時照原本傳進來的指令(行為不變)
+     names = _kill_merge_subset(c, chunk, lane)
+     if names != lane:
+-        mcmd = _choice_merge_cmd(c.run_cmd, c.sh, names, nf, init=None if c.plat in mg.init_off else c.sh.get("init"))
++        mcmd = _choice_merge_cmd(c.run_cmd, c.sh, names, nf, init=None if c.gkey in mg.init_off else c.sh.get("init"))
+     _choice_merge_clear(c.sh["rdir"])
+     rc, tail, _el, to = _kill_run(mcmd, c.run_dir, _choice_merge_screen_cap(m_el, c.floor, mg.remaining()), merge=mg)
+     c.mstate["r"] = int(time.time())
+     restored = _kill_merge_restore(c, target, r0)
+     if restored is None:
+         return "break"
+     if mg.interrupted:   # 快篩被第一個訊號收掉:這個壞法不交任何列(不記帳)、停
+         raise _KillHalt()
+     kind, why, counts = _choice_merge_classify(rc, tail, to, c.sh["rdir"], names, c.sh["tq"], failed=c.merge_failed)
+-    mg.kinds[(c.plat, r0.get("group"))] = kind
++    mg.kinds[(c.gkey, r0.get("group"))] = kind
+     if kind == "unclean":   # 每個壞法那筆帳帶快篩沒跑乾淨的原因(第三段計劃做法 4)
+-        mg.whys[(c.plat, r0.get("group"))] = why
++        mg.whys[(c.gkey, r0.get("group"))] = why
+         # 沒跑乾淨(不分原因)照輸出的事件行排逐支:紅層在前、掛住層與通過層在後(第四段計劃做法 2)
+         evs = _choice_merge_events(tail, names)
+         c.merge_failed, c.merge_back = evs["failed"], evs["hung"] + evs["passed"]
+-    _kill_merge_breaker(mg, c.plat, kind, counts, why)
++    _kill_merge_breaker(mg, c.gkey, kind, counts, why)
+     if kind != "pass":
+         return "single"
+     c.merge_solo = _kill_merge_emit(c, chunk, restored, tail, nf, lane)
+     if not c.merge_solo:
+-        mg.survived.setdefault(c.plat, set()).add(r0.get("group"))
++        mg.survived.setdefault(c.gkey, set()).add(r0.get("group"))
+     return "pass"
+ 
+ 
+ def _kill_merge_subset(c, chunk, lane):
+     """這個壞法的配方在合併道裡的測試名(照合併道原排序);跟合併道一樣多就回 lane 本身(呼叫端靠「is 同一份」判要不要重組指令)。"""
+     mine = {_kill_method_name(r.get("test", ""), c.pdata) for r in chunk}
+     sub = [m for m in lane if m in mine]
+     return lane if len(sub) == len(lane) else sub
+ 
+ 
+@@ -36113,40 +36212,40 @@ def _kill_merge_iter(mg, c):
+     交出去的配方由 cmd_guard_kill 原本的逐支迴圈本體一字不改地跑。
+     快篩有失敗時照〈用詞〉先紅順序交(_kill_merge_failed_first;Projects/選擇點變異加速第二段_計劃 做法 1):逐支迴圈只依交出的順序跑,
+     下游(on_row 以配方身分對回、finish 計數、tests_sha)不依賴順序。量基準途中停下(_KillHalt)→ mg.plats 記這個平台組不合併再往外丟:
+     收到訊號(mg.interrupted)記「中斷」,否則是總時限到、記「時限到」;兩者都不印(接著就停;代碼審 code-選擇點變異加速第二段 r2 e1)。"""
+     nf = c.pentry["profile"].get("name_filter", "ident")
+     methods = [_kill_method_name(r.get("test", ""), c.pdata) for r in c.plist]
+     sh = _kill_merge_ready(mg, c, methods)
+     try:
+         got = _kill_merge_base(mg, c, methods, nf, sh) if sh is not None else None
+     except _KillHalt:
+-        _kill_merge_off(mg, c.plat, _CHOICE_MERGE_HALT_SIGNAL if mg.interrupted else _CHOICE_MERGE_HALT_DEADLINE, quiet=True)
++        _kill_merge_off(mg, c.gkey, _CHOICE_MERGE_HALT_SIGNAL if mg.interrupted else _CHOICE_MERGE_HALT_DEADLINE, quiet=True)
+         raise
+     if got is None:   # 不合併的細分原因已由 _kill_merge_ready、_kill_merge_base 記進 mg.plats(代碼審 r1 a1)
+         yield from c.plist
+         return
+     lane, mcmd, m_el = got
+     c.sh = sh
+-    mg.plats[c.plat] = (True, "")
++    mg.plats[c.gkey] = (True, "")
+     for chunk in _kill_merge_chunks(c.plist):
+         c.hk.between()   # 交出上一個壞法的列(判誰殺掉、哪些組已停要看它)、要停就丟 _KillHalt
+         if chunk[0].get("group") is None or chunk[0].get("group") in c.hk.stopped or not _kill_merge_in_lane(c, chunk, lane):
+             yield from chunk
+             continue
+-        if not mg.plats[c.plat][0]:
++        if not mg.plats[c.gkey][0]:
+             # 斷路器停用(半開,第三段計劃做法 2):能跑快篩的壞法累計到試探間隔,下一個跑一次試探快篩;其餘停用原因進迴圈前就整串交出了
+-            if mg.plats[c.plat] != (False, _CHOICE_MERGE_TRIPPED) or mg.cool.get(c.plat, 0) < mg.probe_every:
+-                mg.cool[c.plat] = mg.cool.get(c.plat, 0) + 1
++            if mg.plats[c.gkey] != (False, _CHOICE_MERGE_TRIPPED) or mg.cool.get(c.gkey, 0) < mg.probe_every:
++                mg.cool[c.gkey] = mg.cool.get(c.gkey, 0) + 1
+                 yield from chunk
+                 continue
+-            mg.cool[c.plat] = 0
++            mg.cool[c.gkey] = 0
+         how = _kill_merge_screen(mg, c, chunk, lane, mcmd, m_el, nf)
+         if how == "break":
+             return
+         if how == "single":
+             yield from _kill_merge_failed_first(c, chunk)
+         elif how == "pass":   # 快篩通過:被合併基準移出的那幾條交逐支流程補跑(第五段計劃做法 3)
+             yield from c.merge_solo
+ 
+ 
+ def _kill_merge_failed_first(c, chunk):
+@@ -36549,28 +36648,28 @@ def _residual_scan(env, notes=None):
+     cache, out = {}, []
+     for rel, n in sorted(notes.items()):
+         invs, _ = extract_contracts(n)
+         for body in invs:
+             for ref in invariant_residual_refs(body):
+                 st = _pq_decision_state(env, rel, ref, cache=cache)
+                 out.append((rel, body, ref, st, _residual_check(env, rel, body, ref, asks=asks, ask_err=ask_err, cache=cache)))
+     return out
+ 
+ 
+-def _platform_name_files(p):
++def _platform_name_files(p, on_error=None):
+     """一個平台(load_platforms 的一格)的測試名 → 所在檔(絕對路徑集合)。走 _walk_test_files(同一份測試檔篩選)、
+     先剝註解(_strip_test_comments,跟 discover_test_methods 同一套)再比對 profile 的方法正規式;
+-    殘留索引(_residual_test_files)與涵蓋報告的情境對照(_e2e_note_refs)共用這一支。"""
++    殘留索引(_residual_test_files)與涵蓋報告的情境對照(_e2e_note_refs)共用這一支。on_error 選填,往下傳給 _walk_test_files(列不出來的資料夾)。"""
+     where = {}
+     strip = p["profile"].get("comment_strip", "c-style")
+     _titled = p["profile"].get("name_filter") in _TITLED_FILTERS
+-    for fpath, txt in _walk_test_files(p["root"], p["profile"], with_path=True):
++    for fpath, txt in _walk_test_files(p["root"], p["profile"], with_path=True, on_error=on_error):
+         for m in p["profile"]["method_re"].finditer(_strip_test_comments(txt, strip)):
+             _nm = _test_name_of_match(m, unescape=_titled,   # 取名同 discover_test_methods
+                                       edge_strict=p["profile"].get("name_filter") == "regex_tail")
+             if _nm is not None:
+                 where.setdefault(_nm, set()).add(fpath)
+     return where
+ 
+ 
+ def _residual_test_files(repo_root, inv_bodies):
+     """合約行綁的測試名 → {合約內文: 測試所在的檔(repo 相對路徑,排序去重)}。pitfalls 把這些檔整檔算命中(代碼審 r2 G1)。
+@@ -90016,34 +90115,35 @@ def _bt_cs_ran_count(res, method, profile):
+ _MODULE_CMDS_TAG = "模組指令表:"     # 模組指令表讓一支綁定測試證不出時,說明一律以它開頭;_spec_gate_verdict、_spec_gate_push_one 認它(同 _NAME_COLLISION_TAG 的寫法)
+ _MODULE_CMDS_REASON = "module-cmds"   # 同一件事在 _run_bound_tests 原因旁路(reasons)裡的碼;表有錯與一半表內一半表外兩種錯誤共用這一個
+ # 錯誤句與說明裡一串東西最多列幾個(超過的寫「等 N 處」;_module_cmds_some):一半表內一半表外那句的資料夾與檔路徑各自算,
+ # 同名測試在多個表內模組時合約測試閘合成的說明(_bt_multi_detail)與殺傷力驗證的錯誤句(_kill_module_group)的模組項數也用它
+ _MODULE_CMDS_LIST_MAX = 5
+ # 一支測試對到多條指令(同名測試在多個表內的模組)時,各條的判定合成一個、取最差的;數字大的比較差
+ _BT_VERDICT_RANK = {"green": 0, "no-cmd": 1, "unproven": 2, "red": 3}
+ 
+ 
+ class _ModuleCmdCache:
+-    """共用查法(_module_cmd_targets)一次執行期間的快取:分開的兩本字典,不混放。index 是「(平台根的絕對路徑, 平台名) → 測試名對測試檔的索引」(一個平台只建一次;
++    """共用查法(_module_cmd_targets)一次執行期間的快取:分開的三本字典,不混放。index 是「(平台根的絕對路徑, 平台名) → 測試名對測試檔的索引」(一個平台只建一次;
+     鍵帶平台根:同一份快取先後給兩次載入的設定用時,同名的平台指到不同的根不會互相拿錯索引;用絕對路徑:單平台寫法的根是呼叫端傳的原樣,
+     可能是相對路徑 .;鍵帶平台名:同一個根的兩個平台語言不同時,索引掃的檔不同);
+-    dirs 是「(平台根的絕對路徑, 相對資料夾) → 那個資料夾有沒有建置檔」(_gradle_build_dirs_fs 的 cache,原樣交給它)。
++    dirs 是「(平台根的絕對路徑, 相對資料夾) → 那個資料夾有沒有建置檔」(_gradle_build_dirs_fs 的 cache,原樣交給它);
++    gaps 跟 index 同一個鍵 → 建索引時列不出來的資料夾(相對平台根的路徑清單;不是空的表示索引不完整,查不到的測試名不能退回平台指令)。
+     最外層的呼叫端建一份、建在逐支迴圈外面(建在裡面索引會從每次執行一份變成每支測試一份),一路往下傳;只活在一次執行裡,不跨程序、不落檔。
+     交給 _run_bound_tests 時掛在旁路字典上(那支的簽名不能動):建旁路字典時當參數給,_BtTails(快取) 或 _BtReasons(快取),兩本同一種給法;
+     其餘函式用 cache 參數。
+-    ★為什麼是小類別、不是字典★(代碼審 r1 架構對齊席;全檔既有的快取有三種寫法):一本純字典(殺傷力驗證的 coll_cache)裝不下——這裡是兩本、
++    ★為什麼是小類別、不是字典★(代碼審 r1 架構對齊席;全檔既有的快取有三種寫法):一本純字典(殺傷力驗證的 coll_cache)裝不下——這裡是三本(index 與 gaps 同一種鍵、dirs 另一種)、
+     鍵的形狀不同,而且 dirs 要能單獨交給 _gradle_build_dirs_fs;帶欄位的字典(殺傷力驗證的 top_ctx = {"tops": {}})做得到,但建立的地方有好幾處(每條用到表的路各一處),
+     每處都要把欄位名寫對、之後多一本每處都要改;要帶附屬資料時用小類別是 _BtTails 的先例。用類別後建立只有 _ModuleCmdCache() 一種寫法,
+     誤傳一般的 {} 會在第一次查時直接出錯(沒有 index 屬性),不會安靜地每次重建。"""
+ 
+     def __init__(self):
+-        self.index, self.dirs = {}, {}
++        self.index, self.dirs, self.gaps = {}, {}, {}
+ 
+ 
+ def _module_cmds_some(vals, sep="、", show=_module_cmds_show):
+     """錯誤句裡列幾個資料夾或檔路徑:最多 _MODULE_CMDS_LIST_MAX 個、超過的寫「等 N 處」;每個都截短消毒(名字來自專案的檔案系統)。
+     sep、show 給「每一項是已經組好的一段話」的呼叫端用(同名測試在多個模組時逐模組的那一串:sep 用分號、show 用 str——裡面的名字組的時候已經消毒過)。"""
+     shown = sep.join(show(v) for v in vals[:_MODULE_CMDS_LIST_MAX])
+     return shown + (f" 等 {len(vals) - _MODULE_CMDS_LIST_MAX} 處" if len(vals) > _MODULE_CMDS_LIST_MAX else "")
+ 
+ 
+ _BT_VERDICT_ZH = {"green": "綠", "red": "紅", "unproven": "證不出", "no-cmd": "沒指令"}
+@@ -90055,38 +90155,56 @@ def _bt_multi_detail(judged):
+     ★項數有上限★(_MODULE_CMDS_LIST_MAX,超過的寫「等 N 處」;代碼審 r1 資源席:三百個模組各有一支同名測試時這句量到三萬七千字,
+     紅燈時一次印六支)。超過上限時先列判定最差的(同樣差的照原順序):被截掉的不能是讓整支判紅的那幾項。沒超過時照原順序。"""
+     rows = judged
+     if len(judged) > _MODULE_CMDS_LIST_MAX:
+         rows = sorted(judged, key=lambda j: -_BT_VERDICT_RANK.get(j[3], 0))   # sorted 是穩定的:同樣差的維持原順序
+     parts = [f"模組 {_module_cmds_show(j[0]) if j[0] is not None else '平台根'}(檔 {_module_cmds_some(list(j[2]))})"
+              f"{_BT_VERDICT_ZH.get(j[3], j[3])}" + (f"——{j[4]}" if j[4] else "") for j in rows]
+     return f"同名測試在 {len(judged)} 個表內的模組,各用自己的指令跑、取最差:" + _module_cmds_some(parts, sep=";", show=str)
+ 
+ 
++def _module_cmd_index(p, ik, cache):
++    """這個平台的測試名索引(cache.index[ik])→ 那本字典;第一次用到時才建,同時記列不出來的資料夾(cache.gaps[ik];相對平台根的路徑)。
++    掃不動就當成名字不在索引裡(存在與否由既有的判定管);同 _redbase_find_one 吞掉、退成空索引的寫法。"""
++    if ik in cache.index:
++        return cache.index[ik]
++    gaps = cache.gaps[ik] = []
++
++    def _gap(ex, _root=ik[0], _gaps=gaps):   # 列不出來的資料夾(能進不能列)
++        _gaps.append(os.path.relpath(str(getattr(ex, "filename", "") or _root), _root).replace(os.sep, "/"))
++    try:
++        cache.index[ik] = _platform_name_files(p, on_error=_gap)
++    except OSError:
++        cache.index[ik] = {}
++    return cache.index[ik]
++
++
+ def _module_cmd_items(pdata, plat, method, cache):
+     """共用查法的本體 → (清單, 錯誤)。清單每項四格 (認出的模組資料夾或 None, 指令, 這個模組在不在表裡, 這一項的測試檔相對路徑(排序過的 tuple));
+     _module_cmd_targets 回前三格。第四格只給「要把測試檔路徑寫進說明」的呼叫端(合約測試閘多項時的說明、殺傷力驗證的同名錯誤)直接叫這一支。
+     步驟與理由見 _module_cmd_targets。"""
+     p = (pdata.get("platforms") or {}).get(plat) or {}
+     if p.get("module_cmds_error"):
+         return [], (f"平台 {_module_cmds_show(plat)} 的 module_cmds 有錯——{p['module_cmds_error']}"
+                     ";修好設定之前這個平台的綁定測試都判證不出")
+     run_cmd, table = p.get("run_cmd"), p.get("module_cmds")
+     if not table:   # 沒有表(含不認得的平台名):不讀任何檔,成本跟沒有這個功能時一樣
+         return [(None, run_cmd, False, ())], None
+-    ik = (os.path.abspath(str(p.get("root"))), plat)   # 根用絕對路徑:單平台寫法的根是呼叫端傳的原樣(可能是相對路徑 .),同 dirs 那一本與警告記號
+-    if ik not in cache.index:
+-        try:
+-            cache.index[ik] = _platform_name_files(p)
+-        except OSError:   # 掃不動就當成名字不在索引裡(存在與否由既有的判定管);同 _redbase_find_one 吞掉、退成空索引的寫法
+-            cache.index[ik] = {}
+-    files = cache.index[ik].get(_test_ref_method(method, p.get("profile_name"), dotted=False))   # 同 _classify_one 的呼叫法
++    try:
++        ik = (os.path.abspath(str(p.get("root"))), plat)   # 根用絕對路徑:單平台寫法的根是呼叫端傳的原樣(可能是相對路徑 .),同 dirs 那一本與警告記號
++    except OSError:   # 平台根是相對路徑而工作目錄不在了:取不到絕對路徑,回錯誤、不讓例外穿出去
++        return [], f"平台 {_module_cmds_show(plat)} 的平台根取不到絕對路徑(工作目錄不在了?);這支測試這次判不出用哪條指令"
++    files = _module_cmd_index(p, ik, cache).get(_test_ref_method(method, p.get("profile_name"), dotted=False))   # 同 _classify_one 的呼叫法
++    if not files and cache.gaps.get(ik):
++        # 索引不完整而這支測試名不在索引裡:它可能就在列不出來的資料夾裡,不退回平台指令(安靜用錯指令),回錯誤由呼叫端判證不出
++        return [], (f"平台 {_module_cmds_show(plat)} 底下有資料夾列不出來({_module_cmds_some(cache.gaps[ik])}),測試檔的索引不完整,"
++                    f"分不出測試 {_module_cmds_show(method)} 在哪個模組;請修好資料夾權限")
+     if not files:
+         return [(None, run_cmd, False, ())], None
+     root = str(p["root"])
+     rels = sorted(os.path.relpath(str(f), root).replace(os.sep, "/") for f in files)
+     have = _gradle_build_dirs_fs(root, rels, cache.dirs)
+     by_mod = {}
+     for rel in rels:   # ★先認出真正的模組再查表★,不拿表的鍵當「有建置檔的資料夾」:巢狀模組自己有建置檔但沒列時要落到平台指令,不能被往上歸
+         by_mod.setdefault(_gradle_module_of(have, rel), []).append(rel)
+     order = sorted(by_mod, key=lambda d: (d is not None, d or ""))   # 依模組資料夾字母序,None(不屬於任何模組)排最前
+     inside = [d for d in order if d is not None and d in table]
+@@ -93332,38 +93450,71 @@ def _situation_rule_recipe_problem(rr, sg, row, file, old, new, head):
+     if a < sg["start"] or b > sg["end"]:
+         return f"--old 落在第 {a}-{b} 行,不在這一段的起訖行 {sg['start']}-{sg['end']} 裡——人裁要改的是這一段"
+     trig = next((r["triggers"] for r in _KT_DT_ROWS if r["id"] == row), [])
+     hit = [{t for t in trig if re.search(_kt_trigger_re(t), s)} for s in (old, new)]
+     if not hit[0] or not hit[1] or hit[0] == hit[1]:
+         return (f"--old 與 --new 都要含 {row} 那一列的觸發字({'、'.join(trig)}),而且兩邊含的觸發字不同"
+                 f"(--old 含 {'、'.join(sorted(hit[0])) or '無'}、--new 含 {'、'.join(sorted(hit[1])) or '無'})——要在同一列的寫法之間換,不是隨便改壞一處")
+     return None
+ 
+ 
+-def _situation_rule_platform(env, rr, sg):
+-    """殺傷力要用的平台 → (配方的檔路徑:從平台根所在 repo 的最上層算, 逾時下限) 或 None(已印原因)。專案沒宣告 run_cmd 就拒絕,出口是段放行。"""
++def _situation_rule_test_entry(pdata, plat, test, cache):
++    """人裁:這支測試實際會用的平台資料 → (平台資料, 模組資料夾或 None, 拒絕的原因或 None)(Projects/選擇點與人裁依模組換指令_計劃〈人裁〉)。
++    先看平台的表有沒有錯(有錯回原因);再叫引擎的分組函式(_kill_module_group):分到模組回模組平台資料與模組資料夾,沒有模組回平台資料與 None,
++    同名跨模組(或索引不完整)回原因。原因都以 _MODULE_CMDS_TAG 開頭。pdata 是 _guard_kill_cfg 載入的那一份(跟引擎同一支取根函式),事前檢查與引擎同源。
++    沒有表的平台不讀任何檔。"""
++    pe = (pdata.get("platforms") or {}).get(plat)
++    if not pe:
++        return pe, None, None
++    if pe.get("module_cmds_error"):
++        return pe, None, _MODULE_CMDS_TAG + str(_module_cmd_items(pdata, plat, "", cache)[1])
++    mod, why = _kill_module_group(pdata, plat, {"test": test}, cache)
++    if mod is _KILL_SAME_NAME:
++        return pe, None, why
++    return (pe if mod is None else _platform_module_entry(pdata, plat, mod) or pe), mod, None
++
++
++def _situation_rule_platform(env, rr, sg, test=None):
++    """殺傷力要用的平台 → (配方的檔路徑:從平台根所在 repo 的最上層算, 逾時下限) 或 None(已印原因)。專案沒宣告 run_cmd 就拒絕,出口是段放行。
++    test(--test 的值)給了:事前檢查看那支測試實際會用的指令(分到模組就是表裡那條)。"""
+     _root, pdata = _guard_kill_cfg(env)
+     if pdata is None:
+         return None
+     cmd = _lint_waive_cmd({"key": _KT_SIT_WAIVE_PREFIX + sg["seg"], "rule": _KT_SIT_QID, "file": _kill_esc(sg["file"])})
+-    return _situation_rule_platform_for(env, rr, sg["file"], pdata, pdata["default_platform"], cmd)
++    return _situation_rule_platform_for(env, rr, sg["file"], pdata, pdata["default_platform"], cmd, test=test)
++
++
++def _situation_rule_entry_pick(pdata, plat, test):
++    """_situation_rule_platform_for 用的平台資料 → (平台資料, 模組資料夾或 None);被模組指令表拒絕回 None(已印原因)。
++    test 沒給:平台自己那一份;給了:那支測試實際會用的那一份(_situation_rule_test_entry)。"""
++    if test is None:
++        return pdata["platforms"].get(plat) or {}, None
++    got, module, why = _situation_rule_test_entry(pdata, plat, test, _ModuleCmdCache())
++    if why:
++        _situation_rule_say(f"{why};殺傷力沒跑,計劃沒動")
++        return None
++    return got or {}, module
+ 
+ 
+-def _situation_rule_platform_for(env, rr, file, pdata, plat, waive_cmd):
++def _situation_rule_platform_for(env, rr, file, pdata, plat, waive_cmd, test=None):
+     """平台與檔解析(不吃情境段;情境段路徑用預設平台,選擇點路徑用 --test 那支測試的平台)→ (配方的檔路徑, 逾時下限) 或 None(已印原因)。
+-    waive_cmd 是沒有 run_cmd 時印的放行出口。"""
+-    pentry = pdata["platforms"].get(plat) or {}
++    waive_cmd 是沒有 run_cmd 時印的放行出口。
++    test 給了:取那支測試實際會用的平台資料(_situation_rule_test_entry);平台的表有錯、或那支測試同名落在多個模組,在叫引擎之前拒絕。"""
++    picked = _situation_rule_entry_pick(pdata, plat, test)
++    if picked is None:
++        return None
++    pentry, module = picked
+     if not pentry.get("run_cmd"):
+         _situation_rule_say(f"專案沒有宣告測試平台(run_cmd),殺傷力驗證跑不起來,人裁寫不回規格。出口是放行:`{waive_cmd}`")
+         return None
+     if not isinstance(pentry["run_cmd"], str):   # 設定寫成清單、數字或物件:當設定錯講清楚,不往下丟例外(代碼審 code-人裁殺傷力android r2 b3)
+-        key = f"platforms.{plat}.run_cmd" if pdata.get("multiplatform") else "test.run_cmd"
++        key = (f"platforms.{plat}.run_cmd" if pdata.get("multiplatform") else "test.run_cmd") if module is None else _platform_cmd_key(pdata, plat, module)
+         _situation_rule_say(f".lumos/config.json 的 {key} 不是字串(現在是 {type(pentry['run_cmd']).__name__})——寫成一整條 shell 命令字串;"
+                             "殺傷力沒跑,計劃沒動")
+         return None
+     src = os.path.join(os.path.realpath(str(rr)), file)
+     try:
+         under = os.path.relpath(src, os.path.realpath(str(pentry["root"]))).replace(os.sep, "/")
+     except ValueError:
+         under = ".."
+     if under.startswith("..") and plat == pdata["default_platform"]:   # 選擇點路徑的測試平台根可以只放測試(檔在同一個 repo 就跑得到)
+         _situation_rule_say(f"{_kill_esc(file)} 不在預設平台的根({_kill_esc(str(pentry['root']))})底下,殺傷力驗證跑不到它")

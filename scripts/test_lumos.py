@@ -160692,7 +160692,7 @@ def t_choice_kill_survived_ran_n_tests():
     ident = {"file": _CHOICE_MAIN, "fp": "f" * 16, "row": "C-7", "new_sha": "n" * 16}
     me = types.SimpleNamespace(cov_sha_of=None, cov_n={"skipped": 0}, judged={}, attempts={}, stats={"survived": 0}, guard={"live": []}, tests_sha="T",
                                run_id="r" * 12, rr=None, head="h", out=buf, hints=None, wrote_fail=0)
-    p = {"x": {"file": _CHOICE_MAIN, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident, "category": "ROR"}}}
+    p = {"x": {"file": _CHOICE_MAIN, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident, "category": "ROR"}}, "rows": {}, "tests": {}}
     saved = m._choice_record
     m._choice_record = lambda *a, **k: True
     try:
@@ -162848,7 +162848,7 @@ def t_choice_kill_weak_evidence():
             res["_mtime_unsure"] = True
         if comp:
             res["_compile_err"] = True
-        hk = m._KillHooks(m._CHOICE_STOP_ON, rows.append, None, [res], [{"ws": False, "flaky": flaky}], False)
+        hk = m._KillHooks(m._CHOICE_STOP_ON, rows.append, None, [res], [{"ws": False, "flaky": flaky, "module": None}], False)
         hk.flush()
         return hk.stopped, rows
     st, rows = flush("killed", mtime=True)
@@ -162858,6 +162858,30 @@ def t_choice_kill_weak_evidence():
     check("G2 ★對照★ 沒有弱證據的 killed → 停組", flush("killed")[0] == {"A.kt:3"}, "")
     check("G2 ★對照★ 編不過、逾時 → 停組;survived → 不停組",
           flush("killed", comp=True)[0] == {"A.kt:3"} and flush("timed_out_weak")[0] == {"A.kt:3"} and flush("survived")[0] == set(), "")
+    rows0 = []
+    hk0 = m._KillHooks(m._CHOICE_STOP_ON, rows0.append, None, [{"verdict": "killed", "group": "A.kt:3", "_rid": "r", "invariant": "A.kt:3|t", "test": "t",
+                                                                 "platform": "app"}], [], False)
+    try:
+        hk0.flush()
+        err0 = ""
+    except Exception as e:
+        err0 = f"{type(e).__name__}: {e}"
+    check("G2 標記清單是空的(還沒進任何一組就交列)→ 走程式自己的預設標記:照交一列、沒有 module 鍵、不丟例外",
+          err0 == "" and len(rows0) == 1 and "module" not in rows0[0] and rows0[0]["weak"] is False, f"{err0} {rows0}")
+    # 代碼審 選擇點與人裁依模組換指令 r1(測試甲席 cj1):上面每個案例的標記 module 都是 None,「交列時蓋上當前那一組的 module」沒有正向案例
+    # (flush 永遠不帶 module 也全綠)。當前那一組 = 標記清單的最後一項
+    res1 = {"verdict": "killed", "group": "A.kt:3", "_rid": "r", "invariant": "A.kt:3|t", "test": "t", "platform": "app"}
+
+    def flush_marks(*mods):
+        rows = []
+        m._KillHooks(m._CHOICE_STOP_ON, rows.append, None, [dict(res1)], [{"ws": False, "flaky": False, "module": x} for x in mods], False).flush()
+        return rows
+    rows1 = flush_marks(None, "core/money")
+    check("G2 當前那一組的標記 module 是 core/money(前一組是 None)→ 交出的那一列帶 module core/money", len(rows1) == 1 and rows1[0].get("module") == "core/money",
+          str(rows1))
+    rows2 = flush_marks("core/money", None)
+    check("G2 ★對照★ 前一組的標記帶 module、當前那一組是 None → 交出的那一列沒有 module 鍵(取當前那一組,不是任何一組有就帶)",
+          len(rows2) == 1 and "module" not in rows2[0], str(rows2))
 
     def row(v, **k):
         return dict({"verdict": v, "weak": False, "compile_error": False, "weak_why": [], "detail": "", "fail_excerpt": ""}, **k)
@@ -164118,7 +164142,7 @@ def t_choice_kill_merge_cmd():
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
     try:
         mg = m._KillMerge(_ckm_time.monotonic() + 1800)
-        base = dict(plat="app", run_cmd=cmd, pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"},
+        base = dict(plat="app", gkey=("app", None), module=None, run_cmd=cmd, pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"},
                     coll_cache={}, run_dir=str(tmp), wt=str(tmp), flaky=False, node_dirty=False, baselines={})
         ok = m._kill_merge_ready(mg, types.SimpleNamespace(**base), ["aCase", "bCase"])
         check("S1 ★對照★ 條件都成立 → 合併(結果資料夾在工作樹裡的 app/build/test-results/testDebugUnitTest)",
@@ -164477,7 +164501,7 @@ def t_choice_kill_merge_interrupt():
     kr.out = io.StringIO()
     ident = {"file": _CHOICE_MAIN, "fp": "f" * 16, "row": "C-7", "old": "o", "new": "n", "new_sha": "a" * 16}
     kr.plan_of[loc] = {"x": {"file": _CHOICE_MAIN, "line": 5, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident}}, "order": [("app", "aCase")],
-                       "tests": {("app", "aCase"): tests[0]}, "rows": {}, "done": False, "plats": {"app"}}
+                       "tests": {("app", "aCase"): tests[0]}, "rows": {}, "done": False, "plats": {("app", None)}}
     kr.recipes = [{"invariant": f"{loc}|aCase", "test": "aCase", "platform": "app", "file": _CHOICE_MAIN, "old": "o", "new": "n", "group": loc}]
     saved = (m.cmd_guard_kill, m._choice_record)
     m.cmd_guard_kill, m._choice_record = (lambda env, node, **_kw: 0), (lambda _rr, _h, extra: True)
@@ -164510,13 +164534,13 @@ def t_choice_kill_merge_multi_platform():
         kr.out = io.StringIO()
         x = {"file": _CHOICE_MAIN, "line": 5, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident}}
         kr.plan_of[loc] = {"x": x, "order": list(names), "tests": {(t["plat"], t["name"]): t for t in tests}, "rows": {}, "done": False,
-                           "plats": {p for p, _n in names}}
+                           "plats": {(p, None) for p, _n in names}}
         kr.recipes = [{"invariant": f"{loc}|{n}", "test": n, "platform": p, "file": _CHOICE_MAIN, "old": "o", "new": "n", "group": loc} for p, n in names]
         got = []
 
         def fake_gk(env, node, recipes_override=None, on_row=None, merge=None, **_kw):
             for p in merged_plats:
-                merge.survived.setdefault(p, set()).add(loc)
+                merge.survived.setdefault((p, None), set()).add(loc)
             for r in recipes_override:
                 on_row({"recipe_id": m._kill_recipe_id("Projects/選擇_計劃.md", r), "platform": r["platform"], "group": r["group"],
                         "verdict": verdicts[(r["platform"], r["test"])], "weak": False, "weak_why": [], "detail": "", "compile_error": False, "fail_excerpt": ""})
@@ -164580,7 +164604,7 @@ def t_choice_kill_merge_ledger_counts():
             ident = {"file": _CHOICE_MAIN, "fp": f"{i:016x}", "row": "C-7", "old": "o", "new": "n", "new_sha": "a" * 16}
             x = {"file": _CHOICE_MAIN, "line": i, "fp": ident["fp"], "mutant": {"row": "C-7", "identity": ident}}
             kr.plan_of[loc] = {"x": x, "order": list(order), "tests": {(t["plat"], t["name"]): t for t in tests}, "rows": {}, "done": False,
-                               "plats": set() if i == 4 else {"kotlin-junit"}}   # 同 add():有配方的平台
+                               "plats": set() if i == 4 else {("kotlin-junit", None)}}   # 同 add():有配方的平台
             if i == 4:
                 for k in order:
                     kr.plan_of[loc]["rows"][k] = {"verdict": "error", "weak": False, "compile_error": False, "weak_why": [], "detail": "不在平台 repo",
@@ -164589,7 +164613,7 @@ def t_choice_kill_merge_ledger_counts():
             kr.recipes += [{"invariant": f"{loc}|{n}", "test": n, "platform": p, "file": _CHOICE_MAIN, "old": "o", "new": "n", "group": loc} for p, n in order]
 
         def fake_gk(env, node, recipes_override=None, on_row=None, merge=None, **_kw):
-            merge.survived.setdefault("kotlin-junit", set()).update({f"{_CHOICE_MAIN}:1", f"{_CHOICE_MAIN}:2"})
+            merge.survived.setdefault(("kotlin-junit", None), set()).update({f"{_CHOICE_MAIN}:1", f"{_CHOICE_MAIN}:2"})
             merge.base_secs, merge.tripped = 0.4, True
             for r in recipes_override:
                 v = "killed" if r["group"].endswith(":3") and r["test"] == "aCase" else ("skipped" if r["group"].endswith(":3") else "survived")
@@ -165018,7 +165042,7 @@ def t_choice_cov_partial_resume():
         cb.cached = lambda: list(names)
         cb.cmd_of = lambda todo: {n: f"run {n}" for n in todo}
         cb.settle = lambda: list(settle)
-        c = types.SimpleNamespace(plat=plat, pentry={"root": tmp}, baselines={}, floor=3.0, scratch=tmp)
+        c = types.SimpleNamespace(plat=plat, gkey=(plat, None), module=None, pentry={"root": tmp}, baselines={}, floor=3.0, scratch=tmp)
 
         def fake(c_, todo, cmd_of, remaining, wrap=None, after=None, partial=None):
             seen.append(partial)
@@ -165029,7 +165053,7 @@ def t_choice_cov_partial_resume():
             return False
         m._KillCovBase.start = classmethod(lambda cls, prep, c_, ns, pkgs: cb)
         m._kill_measure_singles = fake
-        prep = m._KillPrep(m.time.monotonic() + deadline, {plat}, {}, None, cache=cache, blob_of={(plat, n): (sigs or {}).get(n, sig) for n in names})
+        prep = m._KillPrep(m.time.monotonic() + deadline, {(plat, None)}, {}, None, cache=cache, blob_of={(plat, n): (sigs or {}).get(n, sig) for n in names})
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             prep._measure(c, names, [])
@@ -165257,7 +165281,7 @@ def t_choice_kill_merge_edges():
         _ck_cleanup(tmp)
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
     try:
-        base = dict(plat="app", run_cmd="./gradlew :app:testDebugUnitTest --tests '*{method}'", flaky=False, node_dirty=False, coll_cache={},
+        base = dict(plat="app", gkey=("app", None), module=None, run_cmd="./gradlew :app:testDebugUnitTest --tests '*{method}'", flaky=False, node_dirty=False, coll_cache={},
                     pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"}, run_dir=str(tmp), wt=str(tmp),
                     baselines={})
         for rem, ok in ((45.0, True), (44.99, False)):
@@ -165303,8 +165327,8 @@ def t_choice_kill_merge_no_lane_chunk():
         g2 = [r["verdict"] for r in rows if r.get("group") == "g2"]
         check("r1 通才 #2 壞法 2 只配 charlieCase(基準紅、不在合併道)→ 沒有合併呼叫、照逐支交 abort", ("alphaCase,bravoCase", "2") not in calls
               and g2 == ["abort"], f"{calls} {rows}")
-        check("r1 通才 #2 壞法 2 不進快篩判存活的集合(judged 不會是 merged);壞法 1 照進", "g2" not in mg.survived.get("kotlin-junit", set())
-              and "g1" in mg.survived.get("kotlin-junit", set()), str(mg.survived))
+        check("r1 通才 #2 壞法 2 不進快篩判存活的集合(judged 不會是 merged);壞法 1 照進", "g2" not in mg.survived.get(("kotlin-junit", None), set())
+              and "g1" in mg.survived.get(("kotlin-junit", None), set()), str(mg.survived))
     finally:
         _ck_cleanup(root, fake, tmp)
 
@@ -165608,7 +165632,7 @@ def t_choice_kill_merge_events_cmd():
             m._IS_WIN = saved
         check("S1 Windows 上路徑含 % → 不帶", rw is not None and rw.get("init") is None, str(rw))
         import types
-        c = types.SimpleNamespace(plat="kotlin")
+        c = types.SimpleNamespace(plat="kotlin", gkey=("kotlin", None), module=None)
         sh_ok = {"init": str(tmp / m._CHOICE_MERGE_INIT_NAME)}
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -165635,7 +165659,7 @@ def t_choice_kill_merge_events_cmd():
         cmd_of = {n: m._run_cmd_expand(_CKM_CMD, n, name_filter="ident") for n in names}
         mg2 = m._KillMerge(_ckm_time.monotonic() + 600)
         mg2.remaining = lambda: state["rem"]
-        cx = types.SimpleNamespace(plat="kotlin", run_cmd=_CKM_CMD, baselines={cmd_of[n]: (0, "", 40.0, False, False) for n in names},
+        cx = types.SimpleNamespace(plat="kotlin", gkey=("kotlin", None), module=None, run_cmd=_CKM_CMD, baselines={cmd_of[n]: (0, "", 40.0, False, False) for n in names},
                                    hk=types.SimpleNamespace(between=lambda: None, should_stop=None), floor=2.0, run_dir=str(tmp),
                                    mstate={"r": 0, "unsure": set()}, merge_need=None)
         rdir = tmp / "rd"
@@ -165733,7 +165757,7 @@ def t_choice_kill_merge_events_order():
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
     roots = []
     try:
-        cx = types.SimpleNamespace(merge_failed=["x"], merge_back=["y"], wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), plat="kotlin")
+        cx = types.SimpleNamespace(merge_failed=["x"], merge_back=["y"], wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), plat="kotlin", gkey=("kotlin", None), module=None)
         how = m._kill_merge_screen(m._KillMerge(_ckm_time.monotonic() + 60), cx, [{"file": "nope/Missing.kt", "old": "x", "new": "y"}], names, "", 1.0, "ident")
         check("S2 套不上壞法提早回 single → merge_failed、merge_back 都清空", how == "single" and cx.merge_failed == [] and cx.merge_back == [], str(vars(cx)))
         four = ",".join(_CKM_T4)
@@ -165811,32 +165835,34 @@ def t_choice_kill_merge_hang_breaker():
                 ("15 次跳開、試探通過恢復、再 1 次 → 不再跳開(恢復後從頭數)", [hw] * 15 + ["pass"] + [hw], False, True, ""),
                 ("原本的計數跳開前先有 3 次掛住、恢復後 14 次 → 不跳開", [hw] * 3 + ["逾時"] * 5 + ["pass"] + [hw] * 14, False, True, "")):
             mg = m._KillMerge(_ckm_time.monotonic() + 600)
-            mg.plats["kotlin"] = (False, m._CHOICE_MERGE_TRIPPED) if pre_trip else (True, "")
+            mg.plats[("kotlin", None)] = (False, m._CHOICE_MERGE_TRIPPED) if pre_trip else (True, "")
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 for w in seq:
                     kind = {"有失敗": "fail", "pass": "pass"}.get(w, "unclean")
-                    m._kill_merge_breaker(mg, "kotlin", kind, w == "逾時", "" if kind == "pass" else w)
+                    m._kill_merge_breaker(mg, ("kotlin", None), kind, w == "逾時", "" if kind == "pass" else w)
             recovered = "pass" in seq
             e = err.getvalue()
-            check(f"S3 {label}", mg.plats["kotlin"][0] is want_on and (want_msg in e)
+            check(f"S3 {label}", mg.plats[("kotlin", None)][0] is want_on and (want_msg in e)
                   and (want_msg or e.count("這次剩下的改逐支") == (1 if recovered else 0)) and e.count("恢復合併") == (1 if recovered else 0),
                   f"{mg.plats} {mg.hang_streak} {mg.streak} {e}")
         mg = m._KillMerge(_ckm_time.monotonic() + 600, hang_breaker=3)
-        mg.plats["kotlin"] = (True, "")
+        mg.plats[("kotlin", None)] = (True, "")
         with contextlib.redirect_stderr(io.StringIO()):
             for _ in range(3):
-                m._kill_merge_breaker(mg, "kotlin", "unclean", False, hw)
-        check("S3 門檻經 _KillMerge(hang_breaker=…) 帶入:設 3 → 第 3 次跳開", mg.plats["kotlin"][0] is False, str(mg.plats))
+                m._kill_merge_breaker(mg, ("kotlin", None), "unclean", False, hw)
+        check("S3 門檻經 _KillMerge(hang_breaker=…) 帶入:設 3 → 第 3 次跳開", mg.plats[("kotlin", None)][0] is False, str(mg.plats))
     finally:
         _ck_cleanup(*roots, tmp)
 
 
 def _ckm_ready_ctx(tmp, **kw):
     import types
-    return types.SimpleNamespace(**dict(dict(plat="app", run_cmd=_CKM_CMD, flaky=False, node_dirty=False, coll_cache={},
-                                             pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"},
-                                             run_dir=str(tmp), wt=str(tmp), baselines={}), **kw))
+    d = dict(dict(plat="app", module=None, run_cmd=_CKM_CMD, flaky=False, node_dirty=False, coll_cache={},
+              pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"},
+              run_dir=str(tmp), wt=str(tmp), baselines={}), **kw)
+    d.setdefault("gkey", (d["plat"], d["module"]))   # 組鍵跟著呼叫端換掉的 plat 走
+    return types.SimpleNamespace(**d)
 
 
 def t_choice_kill_merge_budget_hint():
@@ -165866,7 +165892,7 @@ def t_choice_kill_merge_budget_hint():
             if merged:
                 check(f"S7 {label} → 合併、沒有記不合併、不印", got is not None and mg.plats == {} and e == "", f"{got} {mg.plats} {e!r}")
             else:
-                check(f"S7 {label} → 不合併、mg.plats {{app: (False, 時限不夠)}}", got is None and mg.plats == {"app": (False, "時限不夠")}, f"{got} {mg.plats}")
+                check(f"S7 {label} → 不合併、mg.plats {{app: (False, 時限不夠)}}", got is None and mg.plats == {("app", None): (False, "時限不夠")}, f"{got} {mg.plats}")
                 check(f"S7 {label} → 標準錯誤一行「⚠ app:這次不合併(時限不夠),照逐支跑」接提示、含「{frag}」",
                       e.count("\n") == 1 and e.startswith("⚠ app:這次不合併(時限不夠),照逐支跑;合併要先量齊 169 支基準,連同合併基準約需 2535 秒,") and frag in e, e)
         # r1 c2、g3:基準量不齊的提示(直接呼叫 _kill_merge_base,換掉 _kill_run、單支固定 2 秒)
@@ -165883,7 +165909,7 @@ def t_choice_kill_merge_budget_hint():
             e = err.getvalue()
         finally:
             m._kill_run = orig
-        check("r1 c2 基準量不齊 → 不合併、mg.plats {app: (False, 基準量不齊)}", got is None and mg.plats == {"app": (False, "基準量不齊")}, f"{got} {mg.plats}")
+        check("r1 c2 基準量不齊 → 不合併、mg.plats {app: (False, 基準量不齊)}", got is None and mg.plats == {("app", None): (False, "基準量不齊")}, f"{got} {mg.plats}")
         check("第三段 S7 基準量不齊的提示:守 4 支、量完第二支收手、全部 4 支約需 12 秒、剩 5 秒、--max-seconds 200", e.count("\n") == 1
               and "這次不合併(基準量不齊),照逐支跑;合併要先量齊 4 支基準,連同合併基準約需 12 秒,剩 5 秒;要合併請帶 --max-seconds 200" in e, e)
         # r1 i5:_ChoiceKillRun 建 _KillMerge 時傳自己的 t0(期限 = t0 + 總時限)
@@ -165896,7 +165922,7 @@ def t_choice_kill_merge_budget_hint():
         kr.out = io.StringIO()
         ident = {"file": _CHOICE_MAIN, "fp": "f" * 16, "row": "C-7", "old": "o", "new": "n", "new_sha": "a" * 16}
         kr.plan_of[loc] = {"x": {"file": _CHOICE_MAIN, "line": 5, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident}}, "order": [("app", "aCase")],
-                           "tests": {("app", "aCase"): tests[0]}, "rows": {}, "done": False, "plats": {"app"}}
+                           "tests": {("app", "aCase"): tests[0]}, "rows": {}, "done": False, "plats": {("app", None)}}
         kr.recipes = [{"invariant": f"{loc}|aCase", "test": "aCase", "platform": "app", "file": _CHOICE_MAIN, "old": "o", "new": "n", "group": loc}]
         saved = (m.cmd_guard_kill, m._choice_record)
         m.cmd_guard_kill = lambda env, node, merge=None, **_kw: seen.append((merge.t0, merge.deadline)) or 0
@@ -165952,7 +165978,7 @@ def t_choice_kill_merge_need_counts_uncached():
             if merged:
                 check(f"S1 {label} → 合併、不印", got is not None and mg.plats == {} and e == "", f"{got} {mg.plats} {e!r}")
             else:
-                check(f"S1 {label} → 因時限擋下、提示「{frag}」", got is None and mg.plats == {"app": (False, "時限不夠")} and frag in e, f"{got} {mg.plats} {e!r}")
+                check(f"S1 {label} → 因時限擋下、提示「{frag}」", got is None and mg.plats == {("app", None): (False, "時限不夠")} and frag in e, f"{got} {mg.plats} {e!r}")
     finally:
         _ck_cleanup(tmp)
 
@@ -165989,7 +166015,7 @@ def t_choice_kill_merge_need_message_missing():
             e = err.getvalue()
         finally:
             m._kill_run = orig
-        check("S2 ★前置★ 量基準途中收手 → 不合併(基準量不齊)、這次量了 2 支(連原有共 3 支)", got is None and mg.plats == {"app": (False, "基準量不齊")}
+        check("S2 ★前置★ 量基準途中收手 → 不合併(基準量不齊)、這次量了 2 支(連原有共 3 支)", got is None and mg.plats == {("app", None): (False, "基準量不齊")}
               and len(c.baselines) == 3, f"{got} {mg.plats} {len(c.baselines)}")
         check("S2 收手的提示用進入量基準前缺的 4 支:「要先量齊 4 支基準」、約需 18 秒", "要先量齊 4 支基準" in e and "約需 18 秒" in e, e)
     finally:
@@ -166055,12 +166081,12 @@ def t_choice_kill_merge_event_fields():
         kr.out = io.StringIO()
         ident = {"file": _CHOICE_MAIN, "fp": "f" * 16, "row": "C-7", "old": "o", "new": "n", "new_sha": "a" * 16}
         kr.plan_of[loc] = {"x": {"file": _CHOICE_MAIN, "line": 5, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident}}, "order": list(names),
-                           "tests": {(t["plat"], t["name"]): t for t in tests}, "rows": {}, "done": False, "plats": {"app", "lib"}}
+                           "tests": {(t["plat"], t["name"]): t for t in tests}, "rows": {}, "done": False, "plats": {("app", None), ("lib", None)}}
         kr.recipes = [{"invariant": f"{loc}|{n}", "test": n, "platform": p, "file": _CHOICE_MAIN, "old": "o", "new": "n", "group": loc} for p, n in names]
         got = []
 
         def fake_gk(env, node, recipes_override=None, on_row=None, merge=None, **_kw):
-            merge.kinds[("app", loc)] = "fail"
+            merge.kinds[(("app", None), loc)] = "fail"
             for rr in recipes_override:
                 on_row({"recipe_id": m._kill_recipe_id("Projects/選擇_計劃.md", rr), "platform": rr["platform"], "group": rr["group"], "verdict": "survived",
                         "weak": False, "weak_why": [], "detail": "", "compile_error": False, "fail_excerpt": "", "ran_solo": rr["platform"] == "app"})
@@ -166142,7 +166168,7 @@ def t_choice_kill_merge_off_reasons():
                     got = m._kill_merge_ready(mg, _ckm_ready_ctx(tmp, **kw), methods)
             finally:
                 m._secev_tq = saved_tq
-            check(f"S10 {label} → 不合併、mg.plats {{app: (False, {why})}}、印一行", got is None and mg.plats == {"app": (False, why)}
+            check(f"S10 {label} → 不合併、mg.plats {{app: (False, {why})}}、印一行", got is None and mg.plats == {("app", None): (False, why)}
                   and err.getvalue() == f"⚠ app:這次不合併({why}),照逐支跑\n", f"{got} {mg.plats} {err.getvalue()!r}")
         jobs = []
         for i, beh in enumerate(({"bravoCase": {"base_red": True}, "charlieCase": {"base_red": True}}, {"__merge__": {"base": "misname"}})):
@@ -166165,7 +166191,7 @@ def t_choice_kill_merge_off_reasons():
             mm.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=recs, source="choice-kill", stop_group_on=mm._CHOICE_STOP_ON,
             on_row=lambda _r: None, should_stop=lambda: False, merge=mg), log=tmp / "two.log")
         check("S10 兩平台:app 合併、lib 合併基準逾時 → mg.plats {app: 啟用, lib: (False, 合併基準:逾時)}",
-              mg.plats == {"app": (True, ""), "lib": (False, "合併基準:逾時")}, f"{mg.plats}\n{err[-300:]}")
+              mg.plats == {("app", None): (True, ""), ("lib", None): (False, "合併基準:逾時")}, f"{mg.plats}\n{err[-300:]}")
         kr = types.SimpleNamespace(merge=mg, judged={}, plan_of={}, stats={"killed": 0, "survived": 0, "no_result": 0}, run_id="r", blobs=[],
                                    interrupted=False, tests_sha="s", t0=_ckm_time.monotonic(), head="d" * 40, wrote_fail=0)
         got = []
@@ -166189,7 +166215,7 @@ def t_choice_kill_merge_off_reasons():
                                      should_stop=lambda: _ckm_time.monotonic() >= stop_at, merge=mg)
         _rc, _o, err = _ckm_inproc(root, fake, fn, log=tmp / "deadline.log")
         check("r2 e1 量基準途中總時限到 → mg.plats {kotlin-junit: (False, 時限到)}、沒收到訊號、不印「這次不合併」",
-              mg.plats == {"kotlin-junit": (False, "時限到")} and mg.interrupted is False and "這次不合併" not in err, f"{mg.plats} {mg.interrupted}\n{err[-300:]}")
+              mg.plats == {("kotlin-junit", None): (False, "時限到")} and mg.interrupted is False and "這次不合併" not in err, f"{mg.plats} {mg.interrupted}\n{err[-300:]}")
         # 代碼審 r3 n1:run 事件要從真的 choice-kill 讀(原本手建 kr 餵 _choice_kill_report,interrupted 恆假)。行程內跑 cmd_choice_kill:
         # 單價縮成 0.1 秒讓時限門過、總時限 4 秒;守 alpha(快)與 bravo(單支基準睡 8 秒)→ bravo 被剩下時限截斷時總時限已用完 → 記時限到、整次停
         root, fake = _ckm_repo(1, {"__base_sleep_by__": {"bravoCase": 8}}, tests=("alphaCase", "bravoCase"))
@@ -166224,7 +166250,7 @@ def t_choice_kill_merge_off_reasons():
                                          stop_group_on=mm._CHOICE_STOP_ON, on_row=lambda _r: None, should_stop=stop, merge=mg)
             _rc, _o, err = _ckm_inproc(root, fake, fn, log=tmp / f"b1-{want}.log")
             check(f"r3 b1 量最後一支單支基準時{label} → mg.plats {{kotlin-junit: (False, {want})}}、不印「這次不合併」",
-                  mg.plats == {"kotlin-junit": (False, want)} and "這次不合併" not in err, f"{mg.plats}\n{err[-300:]}")
+                  mg.plats == {("kotlin-junit", None): (False, want)} and "這次不合併" not in err, f"{mg.plats}\n{err[-300:]}")
     finally:
         _ck_cleanup(*roots, tmp)
 
@@ -166261,7 +166287,7 @@ def _ckm_iso_base(m, tmp, plan, spend, rem, between=None, names=("aCase", "bCase
         return (1 if red else 0), "", float(spend[k]), False
     mg = m._KillMerge(_ckm_time.monotonic() + 600)
     mg.remaining = lambda: state["rem"]
-    cx = types.SimpleNamespace(plat="kotlin", run_cmd=_CKM_CMD, baselines={cmd_of[n]: (0, "", 10.0, False, False) for n in names},
+    cx = types.SimpleNamespace(plat="kotlin", gkey=("kotlin", None), module=None, run_cmd=_CKM_CMD, baselines={cmd_of[n]: (0, "", 10.0, False, False) for n in names},
                                hk=types.SimpleNamespace(between=between or (lambda: None), should_stop=None), floor=2.0, run_dir=str(tmp),
                                mstate={"r": 0, "unsure": set()}, merge_need=None)
     shx = dict(sh, rdir=str(rdir), tq=m._secev_tq(), init=None)
@@ -166301,14 +166327,14 @@ def t_choice_kill_merge_isolate_failing():
               len(calls) == 2 and calls[0][0] == 50.0 and calls[1][0] <= 5.0, str([c[0] for c in calls]))
         check("S1 回傳的合併道是 a、c、d,合併指令與耗時是通過那一次的(不含 bCase、3 秒)",
               isinstance(got, tuple) and got[0] == ["aCase", "cCase", "dCase"] and got[1] == calls[1][1] and "bCase" not in got[1] and got[2] == 3.0, str(got))
-        check("S1 mg.isolated {kotlin: {lane 4, n 1, names [bCase]}}", mg.isolated == {"kotlin": {"lane": 4, "n": 1, "names": ["bCase"]}}, str(mg.isolated))
+        check("S1 mg.isolated {kotlin: {lane 4, n 1, names [bCase]}}", mg.isolated == {("kotlin", None): {"lane": 4, "n": 1, "names": ["bCase"]}}, str(mg.isolated))
         check("S1 標準錯誤印「⚠ kotlin:合併基準有 1 支只在一起跑時紅,移出合併道、逐支跑:bCase」",
               "⚠ kotlin:合併基準有 1 支只在一起跑時紅,移出合併道、逐支跑:bCase\n" in err and "不合併" not in err, err)
         # S3 次數上限(移出重跑最多 2 次):五支 a–e,b 紅、c 紅、d 紅、之後才會通過 → 第二次移出重跑仍紅就停、不合併(第三次不跑)
         got, calls, mg, err = _ckm_iso_base(m, tmp, [["bCase"], ["cCase"], ["dCase"], []], [1, 1, 1, 1], 500,
                                             names=("aCase", "bCase", "cCase", "dCase", "eCase"))
         check("S3 移出重跑最多 2 次:第二次仍紅 → 共 3 次合併基準、不合併、不記 isolated",
-              got is None and len(calls) == 3 and mg.isolated == {} and mg.plats.get("kotlin") == (False, "合併基準:有失敗"), f"{got} {len(calls)} {mg.plats}")
+              got is None and len(calls) == 3 and mg.isolated == {} and mg.plats.get(("kotlin", None)) == (False, "合併基準:有失敗"), f"{got} {len(calls)} {mg.plats}")
         # S3 停止訊號:第二次 between(移出重跑之前)丟 _KillHalt
         n_between = [0]
 
@@ -166431,21 +166457,23 @@ def t_choice_kill_merge_isolate_solo():
         runs = _ck_gov(root, kind="run")
         check("S2 run 那筆 merged 0、single 2", runs and (runs[-1].get("merged"), runs[-1].get("single")) == (0, 2), str(runs[-1:])[-300:])
         # 只守 b 的壞法(行程內帶臨時配方):不開快篩、直接逐支;同一次另一個守 a、b、c 的壞法照快篩 a、c 再補跑 b
-        root, fake = _ckm_repo(2, beh)
+        # 第三個壞法只綁留在合併道裡的 a、c(快篩全綠 → 整批判存活、進 mg.survived):給「不進 mg.survived」那條當同鍵查得到的正向對照
+        root, fake = _ckm_repo(3, beh)
         roots += [root, fake]
         rows = []
         mg = m._KillMerge(_ckm_time.monotonic() + 600)
         log2 = tmp / "onlyb.log"
         _rc, _o, err = _ckm_inproc(root, fake, lambda mm: mm.cmd_guard_kill(
-            mm.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=_ckm_recipes([1], tests=("bravoCase",)) + _ckm_recipes([2]),
+            mm.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=_ckm_recipes([1], tests=("bravoCase",)) + _ckm_recipes([2])
+            + _ckm_recipes([3], tests=("alphaCase", "charlieCase")),
             source="choice-kill", stop_group_on=mm._CHOICE_STOP_ON, on_row=rows.append, should_stop=lambda: False, merge=mg), log=log2)
         ph = _ckm_phase(_ckm_calls(log2))
         check("S2 只守 b 的壞法 → 不開快篩、直接逐支 b;守 a、b、c 的照快篩 a、c 再補跑 b",
-              ph == {"1": ["bravoCase"], "2": ["alphaCase,charlieCase", "bravoCase"]}, f"{ph}\n{err[-400:]}")
+              ph == {"1": ["bravoCase"], "2": ["alphaCase,charlieCase", "bravoCase"], "3": ["alphaCase,charlieCase"]}, f"{ph}\n{err[-400:]}")
         g2 = {r_["test"]: (r_["verdict"], r_["ran_solo"]) for r_ in rows if r_.get("group") == "g2"}
-        check("S2 守 a、b、c 那個:a、c 是快篩交的 survived(沒逐支)、b 逐支 survived;不進 mg.survived",
+        check("S2 守 a、b、c 那個:a、c 是快篩交的 survived(沒逐支)、b 逐支 survived;不進 mg.survived(只守 a、c 的第三個有進)",
               g2 == {"alphaCase": ("survived", False), "charlieCase": ("survived", False), "bravoCase": ("survived", True)}
-              and "g2" not in mg.survived.get("kotlin-junit", set()), f"{g2} {mg.survived}")
+              and mg.survived.get(("kotlin-junit", None)) == {"g3"}, f"{g2} {mg.survived}")
     finally:
         _ck_cleanup(*roots, tmp)
 
@@ -169249,7 +169277,7 @@ def _ckc_cb_stub(m, names, meth, remaining=10 ** 6):
     _cache_path(回 None)、state;c 只給建構子、名稱檢查與 red_rerun 用到的欄位;meth 覆寫成指定的方法名(測不合法名字用)。"""
     import types
     prep = types.SimpleNamespace(remaining=lambda: remaining, interrupted=False, state={}, _cache_path=lambda plat, n: None)
-    c = types.SimpleNamespace(pentry={"profile": {"name_filter": "ident"}, "root": tempfile.gettempdir()}, coll_cache={}, plat="kotlin-junit",
+    c = types.SimpleNamespace(pentry={"profile": {"name_filter": "ident"}, "root": tempfile.gettempdir()}, coll_cache={}, plat="kotlin-junit", gkey=("kotlin-junit", None), module=None,
                               run_dir=tempfile.gettempdir(), mstate={}, scratch=tempfile.gettempdir(), pdata={}, floor=3.0, run_cmd="true", baselines={})
     cb = m._KillCovBase(prep, c, list(names), {""}, None, "/nonexistent.exec", "Debug", None)
     cb.meth = dict(meth)
@@ -170366,9 +170394,9 @@ def _ckcc_unit(m, tmp, files, plist, probes=None, cmd_bad="BAD", shift=0):
                    "            for no, ln in enumerate(t.split('\\n'), 1):\n                if bad in ln:\n                    err.append(f'e: file://{p}:{no + SHIFT}:1 boom')\n"
                    f"open({str(log)!r}, 'a').write(json.dumps(snap) + '\\n')\nprint('\\n'.join(err))\nsys.exit(1 if err else 0)\n", encoding="utf-8")
     calls = []
-    prep = m._KillPrep(_ckm_time.monotonic() + 600, set(), {}, None, compile={"p"}, cbudget=300.0,
+    prep = m._KillPrep(_ckm_time.monotonic() + 600, set(), {}, None, compile={("p", None)}, cbudget=300.0,
                        on_invalid=lambda g, ident, cleared: calls.append((g, cleared)), on_swap=lambda plat, g, bad: [], recipes_of=None, probes=probes or {})
-    c = types.SimpleNamespace(plat="p", plist=list(plist), wt=str(wt), wt_real=_os_mod.path.realpath(str(wt)), run_dir=str(wt), floor=20.0,
+    c = types.SimpleNamespace(plat="p", gkey=("p", None), module=None, plist=list(plist), wt=str(wt), wt_real=_os_mod.path.realpath(str(wt)), run_dir=str(wt), floor=20.0,
                               mstate={"w": 0, "r": 0, "unsure": set()}, run_cmd="x", results=[])
     kc = m._KillCompile(prep, c)
     import shlex as _shlex
@@ -170532,9 +170560,9 @@ def t_choice_compile_swap_keeps_other_plat():
         x = {"file": _CHOICE_MAIN, "line": 5, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident},
              "more": lambda skip=(): {"row": "C-7", "identity": ident2} if "b" * 16 not in skip else None}
         kr.plan_of[loc] = {"x": x, "order": list(names), "tests": {(t["plat"], t["name"]): t for t in tests}, "rows": {}, "done": False,
-                           "plats": {"app", "lib"}, "cov": {}, "full_n": 2}
+                           "plats": {("app", None), ("lib", None)}, "cov": {}, "full_n": 2}
         kr.plan_of[loc]["rows"][("app", "aCase")] = {"verdict": "survived", "weak": False, "compile_error": False}
-        new = kr.on_swap("lib", loc, {"a" * 16})
+        new = kr.on_swap(("lib", None), loc, {"a" * 16})
         rows = kr.plan_of[loc]["rows"]
         check("議題 13 B 組換候選:A 組已跑的列留著、B 拿到新候選的配方", ("app", "aCase") in rows and [r["test"] for r in new] == ["kCase"]
               and kr.plan_of[loc]["x"]["mutant"]["identity"]["new_sha"] == "b" * 16, f"{rows} {new}")
@@ -170582,7 +170610,7 @@ def t_kill_revert_shared():
         subprocess.run(["git", "-C", str(tmp), "add", "A.kt"], check=True)
         subprocess.run(["git", "-C", str(tmp), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a"], check=True)
         m._kill_revert = spy
-        c = types.SimpleNamespace(wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), mstate={"w": 0, "r": 0, "unsure": set()}, results=[], plat="p")
+        c = types.SimpleNamespace(wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), mstate={"w": 0, "r": 0, "unsure": set()}, results=[], plat="p", gkey=("p", None), module=None)
         (tmp / "A.kt").write_text("val a = 2\n", encoding="utf-8")
         m._kill_merge_restore(c, _os_mod.path.realpath(str(tmp / "A.kt")), {})
         merge_ok = seen == ["A.kt"] and (tmp / "A.kt").read_text(encoding="utf-8") == "val a = 1\n"
@@ -170709,7 +170737,7 @@ def t_kill_target_git_shared():
         check("議題 14 _kill_target:.git 底下、.GIT 變體、逃逸都擋;一般的照收",
               m._kill_target(str(wt), real, ".git/x.kt")[0] is None and m._kill_target(str(wt), real, "sub/.GIT/y.kt")[0] is None
               and m._kill_target(str(wt), real, "../out.kt")[0] is None and m._kill_target(str(wt), real, "A.kt")[0] == _os_mod.path.join(real, "A.kt"), "")
-        c = types.SimpleNamespace(wt=str(wt), wt_real=real, mstate={"w": 0, "r": 0, "unsure": set()}, results=[], plat="p", override=True,
+        c = types.SimpleNamespace(wt=str(wt), wt_real=real, mstate={"w": 0, "r": 0, "unsure": set()}, results=[], plat="p", gkey=("p", None), module=None, override=True,
                                   baselines={}, run_cmd="x {method}")
         got = m._kill_merge_apply(c, {"file": ".git/x.kt", "old": "val g = 1", "new": "val g = 2"}, [], "ident")
         check("議題 14 合併快篩套壞法不寫進 .git(回 single、檔沒變)", got == (None, "single") and (wt / ".git" / "x.kt").read_text(encoding="utf-8") == "val g = 1\n", str(got))
@@ -172213,7 +172241,7 @@ def t_kill_mtime_settle_shared():
     try:
         m._kill_mtime_settle = lambda t, ms: (seen.append(Path(t).name), orig(t, ms))[1]
         (tmp / "A.kt").write_text("val a = 3\n", encoding="utf-8")
-        c = types.SimpleNamespace(wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), mstate={"w": 0, "r": 0, "unsure": set()}, results=[], plat="p",
+        c = types.SimpleNamespace(wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), mstate={"w": 0, "r": 0, "unsure": set()}, results=[], plat="p", gkey=("p", None), module=None,
                                   run_cmd="x", floor=20.0, run_dir=str(tmp), plist=[])
         kc = m._KillCompile(m._KillPrep(_ckm_time.monotonic() + 600, set(), {}, None), c)
         t = _os_mod.path.realpath(str(tmp / "A.kt"))
@@ -174803,7 +174831,7 @@ def _cki_site(n):
         subprocess.run(["git", *a], cwd=tmp, capture_output=True)
     scratch = tmp / "scratch"
     scratch.mkdir()
-    c = types.SimpleNamespace(plat="kotlin-junit", plist=[], pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"},
+    c = types.SimpleNamespace(plat="kotlin-junit", gkey=("kotlin-junit", None), module=None, plist=[], pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"},
                               run_cmd=_CKM_CMD, pdata={"platforms": {}}, run_dir=str(tmp), wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)),
                               mstate={"w": 0, "r": 0, "unsure": set()}, floor=3.0, coll_cache={}, scratch=str(scratch), hk=None, results=[])
     return c, tmp, src
@@ -174823,7 +174851,7 @@ def _cki_prep(m, items, cfg, window=600.0, n=None, calls_max=None):
     clock = _CkiClock()
     clock.t = 1000.0
     got = {}
-    prep = m._InfectPrep({"kotlin-junit": items}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + window,
+    prep = m._InfectPrep({("kotlin-junit", None): items}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + window,
                          **({"calls_max": calls_max} if calls_max else {}))
     fake = _CkiFake(str(tmp), clock, cfg)
     fake.c = c
@@ -174964,7 +174992,7 @@ def t_choice_infect_instrument_check():
         c.mstate["unsure"].add(str(tmp / "Other.kt"))
         clock = _CkiClock()
         got = {}
-        prep = m._InfectPrep({"kotlin-junit": its}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
+        prep = m._InfectPrep({("kotlin-junit", None): its}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
         prep.runner, prep.now = _CkiFake(str(tmp), clock, {}), (lambda: clock.t)
         prep.run(c)
         check("S15 mstate[\"unsure\"] 非空 → 那個平台組全記 unobserved(修改時間沒錯開)", all(got.get(_ck_loc(i)) == ("unobserved", "修改時間沒錯開", []) for i in (1, 2)),
@@ -175050,7 +175078,7 @@ def t_choice_infect_eligible():
         c.pentry = dict(c.pentry, profile={"name_filter": "plain"})
         c.coll_cache[(str(tmp), "kotlin-junit")] = m._TitleIndex(["alphaCase", "my alphaCase"])
         clock, got = _CkiClock(), {}
-        prep = m._InfectPrep({q: [it]}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
+        prep = m._InfectPrep({(q, None): [it]}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
         fake = _CkiFake(str(tmp), clock, {})
         prep.runner, prep.now = fake, (lambda: clock.t)
         prep.run(c)
@@ -175431,7 +175459,7 @@ def t_choice_infect_crlf_apply():
         it = {"loc": _ck_loc(4), "id": "i1", "file": _CHOICE_MAIN, "old": ident["old"], "node_s": mut["node_s"], "node_e": mut["node_e"],
               "node_old": mut["node_old"], "node_new": mut["node_new"], "tests": ["alphaCase"]}
         clock, got = _CkiClock(), {}
-        prep = m._InfectPrep({"kotlin-junit": [it]}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
+        prep = m._InfectPrep({("kotlin-junit", None): [it]}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
         fake = _CkiFake(str(tmp), clock, {"infect": {"alphaCase": {"1": "D"}}})
         fake.c = c
         prep.runner, prep.now = fake, (lambda: clock.t)
@@ -178759,7 +178787,7 @@ def t_cs_choice_guard_same_lang_judge():
         real_rec = m._choice_record
         m._choice_record = lambda rr, head, extra: rec.append(extra) or True
         try:
-            kr.cov_judge(f"{_CS_MAIN}:7", {"x": xr})
+            kr.cov_judge(f"{_CS_MAIN}:7", {"x": xr, "rows": {}, "tests": {}})
         finally:
             m._choice_record = real_rec
         check("S5 依覆蓋判存活那一筆:C# 行記的守的測試雜湊是 cov: 加 C# 平台那幾支的(不是全部守的測試的)",
@@ -179054,15 +179082,16 @@ def t_cs_choice_method_segment():
     m._COMPILE_CHECK_IGNORED.add("platforms['api']")
     guard = {"tests": [{"plat": "api"}, {"plat": "android"}],
              "pdata": {"multiplatform": True, "platforms": {"api": {"profile_name": "csharp-xunit", "compile_check": False, "run_cmd": "x {method}"},
-                                                            "android": {"profile_name": "kotlin-junit", "compile_check": False, "run_cmd": "x {method}"}}}}
+                                                            "android": {"profile_name": "kotlin-junit", "compile_check": True,
+                                                                        "run_cmd": "./gradlew :app:testDebugUnitTest --tests '*{method}'"}}}}
     err = io.StringIO()
     try:
         with contextlib.redirect_stderr(err):
             got = m._choice_kill_compile_plats(guard, False)
     finally:
         m._COMPILE_CHECK_IGNORED.clear()
-    check("compile_check:C# 平台寫了 true → 跑壞法的指令提醒一行「這個平台不支援合批編譯,照逐支跑」、合批編譯的平台集合不含它",
-          "提醒:平台 api 設了 compile_check: true,這個平台不支援合批編譯,照逐支跑" in err.getvalue() and "api" not in (got or set()), f"{got} {err.getvalue()}")
+    check("compile_check:C# 平台寫了 true → 跑壞法的指令提醒一行「這個平台不支援合批編譯,照逐支跑」、合批編譯的組(組鍵的集合)不含它、含旁邊開了的 android(正向對照)",
+          "提醒:平台 api 設了 compile_check: true,這個平台不支援合批編譯,照逐支跑" in err.getvalue() and ("android", None) in got and ("api", None) not in got, f"{got} {err.getvalue()}")
 # ── C# 選擇點回指第一段:獨立找錯後的修補(每條先紅再修;判準來源寫在各支測試的說明)──
 def _cs_fix_handles(got, rel):
     """入口的回傳有沒有處理到 rel 這支檔的行(掃描結果裡有它的行,或放行、人裁指定回了目標)。"""
@@ -180454,7 +180483,7 @@ def t_cs_choice_fix4_wording():
         check("修4 ③ ★對照★ 其他弱證據 → 照舊講 run_cmd 帶 {method}", "{method}" in a_wk, a_wk)
         src = inspect.getsource(m._situation_rule_kill)
         check("修4 ③ 人裁拒寫訊息的判定字樣經過對照表(error → 跑不出結果、abort → 基準不綠),建議來自 _situation_rule_kill_advice",
-              '"error": "跑不出結果"' in src and '"abort": "基準不綠"' in src and "_situation_rule_kill_advice(r0, module_gap=gap)" in src, src[-600:])
+              '"error": "跑不出結果"' in src and '"abort": "基準不綠"' in src and "_situation_rule_kill_advice(r0)" in src, src[-600:])
     finally:
         for b in boxes:
             b.close()
@@ -199206,7 +199235,7 @@ def t_csharp_lab_fixes2_merge_msg():
                 got = m._kill_merge_ready(mg, _ckm_ready_ctx(tmp, **kw), ["aCase", "bCase"])
             plat = kw.get("plat", "app")
             line = err.getvalue()
-            check(f"21 {label} → 不合併、原因字串照舊", got is None and mg.plats == {plat: (False, "指令形狀不支援")}, f"{got} {mg.plats}")
+            check(f"21 {label} → 不合併、原因字串照舊", got is None and mg.plats == {(plat, None): (False, "指令形狀不支援")}, f"{got} {mg.plats}")
             check(f"21 {label} → 那行開頭照舊", line.startswith(f"⚠ {plat}:這次不合併(指令形狀不支援),照逐支跑") and line.count("\n") == 1, repr(line))
             has = "只認 Gradle" in line and "改 run_cmd 也不會合併" in line
             check(f"21 {label} → {'有' if want_note else '沒有'}「只認 Gradle、改 run_cmd 也不會合併」", has == want_note, repr(line))
@@ -212352,9 +212381,9 @@ def t_module_cmd_targets():
         try:
             calls = []
 
-            def counting(p):
+            def counting(p, **kw):
                 calls.append(1)
-                return keep[0](p)
+                return keep[0](p, **kw)
             m._platform_name_files = counting
             cache = m._ModuleCmdCache()
             for n in ("moneyOnly", "legacyOnly", "appOnly"):
@@ -212379,7 +212408,7 @@ def t_module_cmd_targets():
                 m._gradle_has_build = hb_keep
             check("S2 同一份快取查同一支檔裡的第二支測試 → 「資料夾有沒有建置檔」不重查;換一份快取才重查", n1 > 0 and n2 == n1 and n3 == 2 * n1, f"{n1} {n2} {n3}")
 
-            def boom_os(p):
+            def boom_os(p, **kw):
                 raise OSError("掃不動")
             m._platform_name_files = boom_os
             got = tg(pd, "moneyOnly")
@@ -212453,9 +212482,9 @@ def t_bound_tests_module_cmd():
               and _mc_log(ctl, clear=True) == ["money moneyOnly"], f"{res} {err}")
         keep_idx, idx_calls = m._platform_name_files, []
 
-        def counting_idx(p):
+        def counting_idx(p, **kw):
             idx_calls.append(1)
-            return keep_idx(p)
+            return keep_idx(p, **kw)
         m._platform_name_files = counting_idx
         try:
             res, err = rb(proj, ["moneyOnly", "legacyOnly", "moneyTwo"])
@@ -212831,9 +212860,9 @@ def t_bound_prechecks_module_cmd():
         _fc_record(fc, _kr_git(fc, "rev-list", "--max-parents=0", "HEAD").stdout.strip(), [_fc_group(tests=three)])
         keep_fn, calls = m._platform_name_files, []
 
-        def counting(p):
+        def counting(p, **kw):
             calls.append(1)
-            return keep_fn(p)
+            return keep_fn(p, **kw)
         m._platform_name_files = counting
         try:
             ok, _o = _mc_runnable(m, fc, three)
@@ -212854,9 +212883,9 @@ def t_bound_prechecks_module_cmd():
         _fc_record(fc, _kr_git(fc, "rev-list", "--max-parents=0", "HEAD").stdout.strip(), [_fc_group(tests=three)])
         calls_fc = []
 
-        def counting_fc(p):
+        def counting_fc(p, **kw):
             calls_fc.append(1)
-            return keep_fn(p)
+            return keep_fn(p, **kw)
         _mc_log(ctlf, clear=True)
         m._platform_name_files = counting_fc
         try:
@@ -212874,9 +212903,9 @@ def t_bound_prechecks_module_cmd():
         _mc_fc_ready(fw, kgw, three)
         calls_w = []
 
-        def counting_w(p):
+        def counting_w(p, **kw):
             calls_w.append(1)
-            return keep_fn(p)
+            return keep_fn(p, **kw)
         m._platform_name_files = counting_w
         try:
             _rc, wout = _mc_fc_run(m, fw, kgw)
@@ -212891,9 +212920,9 @@ def t_bound_prechecks_module_cmd():
         _mc_set_cfg(proj, _mc_run_cfg(table=_mc_run_table(**{"core/money": _mc_cmd("moneyc")})))
         calls2 = []
 
-        def counting2(p):
+        def counting2(p, **kw):
             calls2.append(1)
-            return keep_fn(p)
+            return keep_fn(p, **kw)
         m._platform_name_files = counting2
         try:
             v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD", advisory=True)[0]
@@ -212909,9 +212938,9 @@ def t_bound_prechecks_module_cmd():
         _sg_plan2(kgq, "丙", ["- [S1] 系統應回 200 [test:moneyOnly]"], fm="lands_in:\n  - Systems/Pay\n")
         calls3 = []
 
-        def counting3(p):
+        def counting3(p, **kw):
             calls3.append(1)
-            return keep_fn(p)
+            return keep_fn(p, **kw)
         m._platform_name_files = counting3
         try:
             _rc, sg_out, sg_err = _mc_quiet(m.cmd_spec_gate, m.Env(kgq), "Projects/丙_計劃")
@@ -213056,18 +213085,19 @@ def t_guard_kill_module_cmd():
               and "MoneyTest.kt" in z.get("detail", "") and "zeroIsRejected" not in " ".join(_mc_log(ctl, clear=True)), f"{rows}")
         _mc_set_cfg(proj, _mc_run_cfg())
 
-        # 選擇點與人裁借這支函式跑臨時配方:不依模組重新分組
+        # 選擇點與人裁借這支函式跑臨時配方:一樣依模組分組(Projects/選擇點與人裁依模組換指令_計劃)
         rc, rows, err = _mc_gk_json(m, kg, recipes_override=[_mc_recipe()], source=m._CHOICE_KILL_GATE)
         log = _mc_log(ctl, clear=True)
-        check("S5 帶選擇點來源標記、臨時配方綁 moneyOnly → 用平台指令跑(跟原本一樣)、結果列沒有 module",
-              len(rows) == 1 and "module" not in rows[0] and rows[0]["platform"] == "android" and log and all(ln == "app moneyOnly" for ln in log), f"{rows} {log}")
+        check("S5 帶選擇點來源標記、臨時配方綁 moneyOnly → 用模組那條指令跑、結果列帶 module",
+              len(rows) == 1 and rows[0].get("module") == "core/money" and rows[0]["platform"] == "android" and rows[0]["verdict"] == "killed"
+              and log and all(ln == "money moneyOnly" for ln in log), f"{rows} {log}")
         out = {}
         rc, _o, err = _mc_gk(m, kg, recipes_override=[_mc_recipe()], result_out=out)
         klog = _mc_kill_log(kg, clear=True)
         log = _mc_log(ctl, clear=True)
-        check("S5 帶臨時配方、不帶來源標記(人裁的呼叫法)→ 同樣用平台指令跑、帳本列沒有 module",
-              len(out.get("rows") or []) == 1 and len(klog) == 1 and "module" not in klog[0] and list(klog[0])[:14] == _MC_KILL_LOG_KEYS
-              and log and all(ln == "app moneyOnly" for ln in log), f"{out} {klog} {log}")
+        check("S5 帶臨時配方、不帶來源標記(人裁的呼叫法)→ 同樣用模組那條指令跑、交回的列與帳本列都帶 module",
+              len(out.get("rows") or []) == 1 and out["rows"][0].get("module") == "core/money" and len(klog) == 1 and klog[0].get("module") == "core/money"
+              and list(klog[0])[:14] == _MC_KILL_LOG_KEYS and log and all(ln == "money moneyOnly" for ln in log), f"{out} {klog} {log}")
 
         _mc_kill_note(proj, kg, [_mc_recipe(platform="android@core/money")])
         rc, rows, err = _mc_gk_json(m, kg)
@@ -213100,9 +213130,14 @@ def t_guard_kill_module_cmd():
         check("S5 表有錯那兩列的說明以「模組指令表:平台 android 的 module_cmds 有錯——」開頭",
               len(rows) == 2 and all(r["detail"].startswith("模組指令表:平台 android 的 module_cmds 有錯——設定檔 platforms['android'].module_cmds 的鍵「:bad」") for r in rows), f"{rows}")
         _mc_kill_log(kg, clear=True)
-        rc, rows, err = _mc_gk_json(m, kg, recipes_override=[_mc_recipe()], source=m._CHOICE_KILL_GATE)
-        check("S5 表有錯時,選擇點借這支函式跑的臨時配方不看表的錯(照舊用平台指令跑)",
-              [r["verdict"] for r in rows] == ["survived"] and all(ln == "app moneyOnly" for ln in _mc_log(ctl, clear=True)), f"{rows}")
+        m._isolated_worktree = spy_wt
+        try:
+            rc, rows, err = _mc_gk_json(m, kg, recipes_override=[_mc_recipe()], source=m._CHOICE_KILL_GATE)
+        finally:
+            m._isolated_worktree = keep_wt
+        check("S5 表有錯時,選擇點借這支函式跑的臨時配方同樣記一列錯誤(說明以「模組指令表:」開頭)、不量基準、不開隔離樹",
+              [r["verdict"] for r in rows] == ["error"] and rows[0]["detail"].startswith("模組指令表:平台 android 的 module_cmds 有錯——")
+              and _mc_log(ctl, clear=True) == [] and opened == [], f"{rows} {opened}")
 
         # 三條配方分到兩組;平台根有未提交變更:提醒只印一次
         _mc_set_cfg(proj, _mc_run_cfg())
@@ -213176,12 +213211,12 @@ def _mc_srk(m, kg, test):
 
 def t_platform_cmd_key():
     """[多模組依模組選測試指令 S6] 印「去改哪個設定鍵」的共用函式:帶模組回表的那一列、不帶回原本的寫法(單平台與多平台各自正確);
-    規格閘開跑前與修正關卡「指令沒有 {method}」的訊息在指令來自表時指到表的那一列、來自平台時不變;人裁拿到基準不綠、測試在表內的模組、
-    平台指令鎖得到單支時,多講空窗期提示、下一步建議不叫人改 run_cmd,其餘情形訊息逐字不變;殺傷力驗證這一側一個欄位都不加。
-    判準來源:計劃〈設定鍵的印法與空窗期提示〉與〈預期值表〉S6 各列。應抓到的錯:單平台寫法印成 platforms.…、提示在整套跑的設定下也出現、
-    查的過程出錯影響人裁、為了提示在殺傷力驗證的結果列加欄位。
+    規格閘開跑前與修正關卡「指令沒有 {method}」的訊息在指令來自表時指到表的那一列、來自平台時逐字不變。
+    這支現在只守這兩件事。原本還守的人裁空窗期提示整組已拿掉(Projects/選擇點與人裁依模組換指令_計劃〈人裁〉:人裁改成依模組換指令,
+    那幾個名字不再出現由 t_situation_rule_module_cmd 守);「殺傷力驗證這一側一個欄位都不加」也不再成立——結果列現在會帶 module(t_guard_kill_module_cmd 守)。
+    判準來源:計劃〈設定鍵的印法與空窗期提示〉與〈預期值表〉S6 講設定鍵印法的那幾列。應抓到的錯:單平台寫法印成 platforms.…、
+    指令來自表時訊息仍指 run_cmd、指令來自平台時訊息被改動。
     代碼審 r1 補的:平台名或模組名沒過截短消毒就印出去、用真假判有沒有帶模組。"""
-    import inspect
     m = _load_lumos_module()
     tops = []
     try:
@@ -213219,93 +213254,4220 @@ def t_platform_cmd_key():
         check("S6 同一份設定:修正關卡的失敗訊息同樣指到表的那一列",
               rc == 1 and 'platforms.android.module_cmds["core/money"]' in fout and "模組 core/money" in fout and _MC_NO_METHOD in fout, fout[-700:])
 
-        # 人裁自己查:那支測試是不是在表內的模組
-        env = m.Env(kg)
-        gap = m._situation_rule_module_gap
-        _mc_set_cfg(proj, _mc_run_cfg())
-        check("S6 例設定、測試 moneyOnly(與帶平台前綴的寫法)→ 真", gap(env, None, "moneyOnly") is True and gap(env, "android", "android:moneyOnly") is True)
-        check("S6 測試 appOnly(不在表內的模組)→ 假", gap(env, None, "appOnly") is False)
-        check("S6 測試 zeroIsRejected(一半表內一半表外)→ 真", gap(env, None, "zeroIsRejected") is True)
-        check("S6 沒有現場可查(env 是 None)→ 假、不丟例外", gap(None, None, "moneyOnly") is False)
-        keep = (m._platform_name_files, m._module_cmd_targets)
-        try:
-            calls = []
-
-            def boom(*a, **k):
-                calls.append(1)
-                raise RuntimeError("不該被叫到")
-            m._module_cmd_targets = boom
-            check("S6 共用查法一呼叫就丟例外 → 假、不丟例外(提示壞掉不能影響人裁)", gap(env, None, "moneyOnly") is False and calls == [1], str(calls))
-            m._module_cmd_targets = keep[1]
-            del calls[:]
-            m._platform_name_files = boom
-            _mc_set_cfg(proj, _mc_run_cfg(table=_MC_NONE))
-            check("S6 沒有表的設定 → 假,而且不建索引", gap(env, None, "moneyOnly") is False and calls == [], str(calls))
-            _mc_set_cfg(proj, _mc_run_cfg(table=_mc_run_table(**{":bad": _mc_cmd("money")})))
-            check("S6 表有錯的設定 → 假(當成沒有表),同樣不建索引", gap(env, None, "moneyOnly") is False and calls == [], str(calls))
-            _mc_set_cfg(proj, _mc_run_cfg(run_cmd=_mc_cmd("app", method=False)))
-            check("S6 平台指令整套跑(沒有 {method})→ 假,同樣不建索引", gap(env, None, "moneyOnly") is False and calls == [], str(calls))
-        finally:
-            m._platform_name_files, m._module_cmd_targets = keep
-        (proj / ".lumos" / "config.json").write_text("{壞掉的 JSON", encoding="utf-8")
-        check("S6 設定檔讀不了 → 假、不丟例外", gap(env, None, "moneyOnly") is False)
-
-        adv = m._situation_rule_kill_advice
-        old_abort = adv({"verdict": "abort"})
-        check("S6 下一步建議:基準不綠而且在表內的模組 → 換成不叫人改指令的那一句(兩條放行都點名、講放行說明的格式)",
-              adv({"verdict": "abort"}, module_gap=True) == m._SITUATION_RULE_MODULE_GAP_ADVICE and "不要為此改 run_cmd" in m._SITUATION_RULE_MODULE_GAP_ADVICE
-              and "lumos lint-waive choice:<檔>:<行>" in m._SITUATION_RULE_MODULE_GAP_ADVICE and "不適用:" in m._SITUATION_RULE_MODULE_GAP_ADVICE)
-        check("S6 其他判定帶了 module_gap 也不換;不帶時跟原本逐字相同",
-              adv({"verdict": "survived"}, module_gap=True) == adv({"verdict": "survived"}) and adv({"verdict": "error"}, module_gap=True) == adv({"verdict": "error"})
-              and "篩選沒選到要改 run_cmd 或綁定名" in old_abort and adv({"verdict": "abort"}, module_gap=False) == old_abort)
-        check("S6 空窗期提示那句常數講明還不會依模組換指令", "還不會依模組換指令" in m._SITUATION_RULE_MODULE_GAP_HINT and "module_cmds" in m._SITUATION_RULE_MODULE_GAP_HINT)
-        src = inspect.getsource(m._situation_rule_kill)
-        check("S6 人裁只在判定是基準不綠時才查(一次人裁最多查一次)", src.count("_situation_rule_module_gap(") == 1 and '"abort"' in src, "")
-
-        # 實際跑人裁的殺傷力那一段(RUN app 那條回 1 → 基準不綠)
-        _mc_flag(ctl, "FAIL", "app")
-
-        def srk(cfg, test):
-            _mc_set_cfg(proj, cfg)
-            got, line = _mc_srk(m, kg, test)
-            rows = [{k: v for k, v in r.items() if k != "ts"} for r in _mc_kill_log(kg, clear=True)]
-            return got, line, rows, _mc_log(ctl, clear=True)
-        got, line, k_tab, log = srk(_mc_run_cfg(), "moneyOnly")
-        _g0, line0, k_no, log0 = srk(_mc_run_cfg(table=_MC_NONE), "moneyOnly")
-        check("S6 人裁、臨時配方綁 moneyOnly、有表 → 基準不綠,訊息多講空窗期提示、建議不叫人改 run_cmd",
-              got == (None, 2) and "殺傷力判定是 基準不綠" in line and m._SITUATION_RULE_MODULE_GAP_HINT in line and "不要為此改 run_cmd" in line and "不適用:" in line
-              and "要改 run_cmd 或綁定名" not in line, line)
-        check("S6 ★對照★ 同一個現場沒有表 → 原本那句建議(現場成立:沒有表時訊息含「要改 run_cmd 或綁定名」)",
-              "殺傷力判定是 基準不綠" in line0 and "要改 run_cmd 或綁定名" in line0 and "還不會依模組換指令" not in line0, line0)
-        check("S6 人裁仍用平台指令跑(不依模組換);寫進殺傷力帳本的那一列跟沒有表時逐欄相同",
-              log == log0 == ["app moneyOnly"] and len(k_tab) == 1 and k_tab == k_no and "module" not in k_tab[0], f"{log} {k_tab} {k_no}")
-        _g1, line1, _k1, _l1 = srk(_mc_run_cfg(), "appOnly")
-        _g2, line2, _k2, _l2 = srk(_mc_run_cfg(table=_MC_NONE), "appOnly")
-        check("S6 臨時配方綁 appOnly(不在表內的模組)→ 印出的訊息跟沒有表時逐字相同", line1 == line2 and "要改 run_cmd 或綁定名" in line1, f"{line1}\n{line2}")
-        _g3, line3, _k3, _l3 = srk(_mc_run_cfg(run_cmd=_mc_cmd("app", method=False)), "moneyOnly")
-        check("S6 平台指令整套跑時不講空窗期提示", "還不會依模組換指令" not in line3 and "不要為此改 run_cmd" not in line3, line3)
-
-        # 殺傷力驗證這一側:結果列、選擇點收到的列、交給人裁的那份結果都跟沒有表時逐鍵相同
-        def gk_rows(cfg):
-            _mc_set_cfg(proj, cfg)
-            seen = []
-            _rc, rows, _e = _mc_gk_json(m, kg, recipes_override=[_mc_recipe()], source=m._CHOICE_KILL_GATE, on_row=seen.append)
-            out = {}
-            _mc_gk(m, kg, recipes_override=[_mc_recipe()], result_out=out)
-            _mc_kill_log(kg, clear=True)
-            _mc_log(ctl, clear=True)
-            return rows, seen, out.get("rows")
-        r_tab, r_no = gk_rows(_mc_run_cfg()), gk_rows(_mc_run_cfg(table=_MC_NONE))
-        check("S6 帶選擇點來源標記與不帶(給 result_out)各跑一次:結果列、選擇點收到的列、result_out 的列都跟沒有表時逐鍵相同",
-              r_tab == r_no and len(r_tab[0]) == 1 and r_tab[0][0]["verdict"] == "abort" and len(r_tab[1]) == 1 and len(r_tab[2] or []) == 1
-              and not any("module" in k for part in r_tab for row in part for k in row), f"{r_tab}\n{r_no}")
-        _mc_flag(ctl, "FAIL")
-        _g4, line4, _k4, _l4 = srk(_mc_run_cfg(), "moneyOnly")
-        check("S6 有表、測試在表內的模組,但判定不是基準不綠(平台指令回成功、壞法沒被抓到 → survived)→ 不講空窗期提示、建議照原本",
-              "殺傷力判定是 survived" in line4 and "還不會依模組換指令" not in line4 and "不要為此改 run_cmd" not in line4, line4)
     finally:
         _mc_cleanup(*tops)
     print("  ✓ t_platform_cmd_key")
+
+
+# ───────────── 選擇點與人裁依模組換指令(Projects/選擇點與人裁依模組換指令_計劃):「例設定」的選擇點端到端固定件(_mcx_)─────────────
+# 計劃〈預期值表〉開頭的「例設定」:平台 android(kotlin-junit、平台根是專案根)、run_cmd 指 :app:testDebugUnitTest、表三列(core/money 是單純的 test 任務)、
+# 五個模組、十支測試(zeroIsRejected 在 core/money 與 feature/checkout/impl 各一份)、假 gradlew、另一個平台 android2。
+#
+# ★先讀這一段:「這一行被哪幾支測試守著」在程式裡不是逐行的★
+# 選擇點的守衛測試是「這次改動碰到的進行中計劃,條款綁的全部測試」(_choice_guard),同一次執行裡每一行(同語言)都由同一份守衛測試守
+# (_choice_test_order 只排順序、不篩)。所以 _mcx_repo 的守衛測試是 lines 各項 tests 的聯集(或 tests= 明給);
+# 要做出「甲行只被 A 守、乙行只被 B 守」只能分成兩個 repo 各跑一次。預期值表裡一次執行有兩種守法的列(例:六行被 checkout 兩支守、
+# 兩行被 cart 兩支守)照程式做出來是「八行都被四支守」。
+#
+# 怎麼用(三種跑法都吃同一個 repo):
+#   root, fake, info = _mcx_repo([_mcx_line(_MCX_M, tests=("moneyOnly",), kill=("moneyOnly",))])
+#   子程序:  r = _mcx_run(root, fake, info)                      # 等於 _ck_run(root, fake, runlog=info.log);多個同時跑用
+#                                                              # _ckm_run_many([(root, fake, args, info.log, "3", {環境})…])
+#   行程內:  rc, out, err = _ckm_inproc(root, fake, lambda m: m.cmd_choice_kill(m.Env(info.kg), diff="main..HEAD"), log=info.log)
+#   直叫引擎:rc, out, err = _mcx_gk(root, fake, info, [_mcx_recipe(info, 1, "moneyOnly")], result_out=box, on_row=rows.append)
+#   讀結果:  _mcx_calls(info.log)(假 gradlew 的呼叫)、_ck_gov(root, kind="choice-kill")(判定事件)、_ck_gov(root, kind="run")(run 事件)
+#   收尾:    _mcx_cleanup(root, fake, info)
+# 感染觀測預設關(_ck_env 帶 LUMOS_SKIP_CHOICE_INFECT=1),要開就傳 LUMOS_SKIP_CHOICE_INFECT=""。
+_MCX_PLAT = "android"
+_MCX_PLAT2 = "android2"
+_MCX_APP_CMD = "gradlew :app:testDebugUnitTest --tests '*{method}'"
+_MCX_TABLE = {"core/money": "gradlew :core:money:test --tests '*{method}'",
+              "feature/checkout/impl": "gradlew :feature:checkout:impl:testDebugUnitTest --tests '*{method}'",
+              "feature/cart": "gradlew :feature:cart:testDebugUnitTest --tests '*{method}'"}
+_MCX_APP, _MCX_M, _MCX_C, _MCX_CART, _MCX_EXTRA = "app", "core/money", "feature/checkout/impl", "feature/cart", "lib/extra"
+_MCX_MODS = (_MCX_APP, _MCX_M, _MCX_C, _MCX_CART, _MCX_EXTRA)
+_MCX_CLS = {_MCX_APP: "App", _MCX_M: "Money", _MCX_C: "Checkout", _MCX_CART: "Cart", _MCX_EXTRA: "Extra"}
+_MCX_TESTS = {_MCX_APP: ("appOnly", "appTwo"), _MCX_M: ("moneyOnly", "moneyTwo", "zeroIsRejected"),
+              _MCX_C: ("checkoutOnly", "checkoutTwo", "zeroIsRejected"), _MCX_CART: ("cartOnly", "cartTwo"), _MCX_EXTRA: ("extraOnly",)}
+_MCX_PLAN = "Projects/選擇_計劃"
+_MCX_N2 = 90                                   # android2 那個 repo 正式碼裡唯一一行的壞法編號(_mcx_recipe(info, _MCX_N2, "otherOnly"))
+_MCX_TESTS2 = ("otherOnly", "otherTwo")        # android2 的測試(在另一個 repo 的 app 模組)
+_MCX_FILE2 = "app/src/main/java/y/Other.kt"    # android2 那一行所在檔(相對那個 repo 的最上層)
+
+# 假 gradlew。認得的呼叫:gradlew [-p <資料夾>] <:專案路徑:任務> [--tests '*<名>']… [--init-script <檔>]… [-P…]
+# ・任務的模組資料夾 = 專案路徑各段接起來(`:feature:cart` → feature/cart;任意路徑都認),行為檔的 __dirs__ {專案路徑: 資料夾} 可覆寫
+#   (Gradle 路徑與資料夾不一致的那一列,例 {":checkout": "feature/checkout/impl"});資料夾底下沒有 build.gradle.kts → 照 Gradle 回
+#   「Project … not found」rc 1。
+# ・測試在不在這個模組:掃 <模組資料夾>/src/test 底下 .kt 的 `fun <名>(`。帶了 --tests 而一支都不在 → 照 Gradle 印
+#   「No tests found for given includes」rc 1(記錄檔多一筆 notests);部分在 → 只跑在的那幾支(真 Gradle 也不報錯)。
+# ・壞法狀態:掃工作樹裡所有 */src/main/**/*.kt 找 `a<n> !== b<n>`(也認 == 與 !=);沒有就是 base,有就是最小檔序的那個編號。
+# ・結果檔:<模組資料夾>/build/test-results/<任務名>/TEST-<套件.類別>.xml(每個測試類別一份;寫之前清掉舊的 TEST-*.xml)。
+# ・覆蓋(帶 lumos-cov 初始化腳本的單支呼叫;任務是 test<變體>UnitTest 才寫):
+#   <模組資料夾>/build/outputs/unit_test_code_coverage/<變體>UnitTest/test<變體>UnitTest.exec;分析任務 <專案路徑>:lumosCovAnalyze 讀清單回 JSON。
+# ・記錄檔(環境變數 CK_RUNLOG;每筆一行、tab 分六欄):測試名逗號串、狀態(base 或壞法編號)、標籤、任務、工作目錄、附註。
+#   標籤:start(每次測試呼叫開始)、end(結束)、notests、noproject、init(帶任何初始化腳本)、cov(帶覆蓋初始化腳本;在 start 之後)、
+#   compile(compile* 任務;附註是樹上套著的壞法「編號:運算子」逗號串)、analyze(分析任務)、infect(樹上套了觀測式而且 __infect_log__ 為真;附註是「觀測編號:壞法編號」)。
+# ・行為檔 tests/beh.json(跟著提交進 repo,隔離工作樹裡讀得到;鍵沿用 _CKM_GRADLE、_CKC_GRADLE 的):
+#   <測試名>: {"kill": [壞法編號…], "hang": […], "compile": […], "weak": […](紅但輸出沒有測試名), "base_red": true}
+#   __merge__ {狀態: 模式}、__merge_by__ {測試名逗號串: {狀態: 模式}}(合併呼叫的怪樣子;模式 hang、compile、noxml、zero、big、fail、rc1、misname)、
+#   __mfail__ {狀態: [紅的測試名…]}、__mfail_by__ {測試名逗號串: {狀態: […]}}、__msleep__ {狀態: 秒}、
+#   __mark__ {"names": 逗號串, "state": 狀態, "sleep": 秒, "infect": 只在套了觀測式那次, "task": 只在這個任務}(對到就寫 CK_MARK 指的檔再睡)、
+#   __base_sleep__ 秒、__base_sleep_by__ {測試名: 秒}(單支基準)、__events__ {狀態: [[測試名, 事件字]…]}、__init_reject__、
+#   __compile__ {"bad": [字樣…], "base_red", "stray", "batch_only": [編號…], "trunc", "mark", "sleep"}(compile* 任務;環境變數 CK_COMPILE 指的 JSON 優先)、
+#   __cov__ {"pass": {測試名: [經過的壞法編號…]}, "nolines": [編號…], "noexec": [名…], "red": [名…], "zero": [名…], "robo": [名…], "mark": 名,
+#            "mark_sleep", "analyze_fail", "drop_hits": [名…], "noclasses", "omit_keys", "cls"}、
+#   __infect__ {測試名: {壞法編號字串: "R"|"D"}}、__infect_log__、__dirs__ {專案路徑: 資料夾}(本檔新增)。
+_MCX_GRADLE = r'''import json, os, re, sys, time
+args = sys.argv[1:]
+names, tasks, inits, pdir, i = [], [], [], "", 0
+while i < len(args):
+    a = args[i]
+    if a in ("--tests", "--init-script", "-p", "--project-dir") and i + 1 < len(args):
+        if a == "--tests":
+            names.append(args[i + 1].lstrip("*"))
+        elif a == "--init-script":
+            inits.append(args[i + 1])
+        else:
+            pdir = args[i + 1]
+        i += 2
+        continue
+    if a.startswith("--tests="):
+        names.append(a[len("--tests="):].lstrip("*"))
+    elif not a.startswith("-"):
+        tasks.append(a)
+    i += 1
+top = os.getcwd()
+while not os.path.exists(os.path.join(top, "tests", "beh.json")):
+    top = os.path.dirname(top)
+beh = json.load(open(os.path.join(top, "tests", "beh.json"), encoding="utf-8"))
+task = tasks[0] if tasks else ""
+ppath, _sep, tname = task.rpartition(":")
+folder = (beh.get("__dirs__") or {}).get(ppath or ":")
+if folder is None:
+    folder = ppath.strip(":").replace(":", "/")
+moddir = os.path.normpath(os.path.join(os.getcwd(), pdir, folder))
+
+
+def prod_files():
+    out = []
+    for d, subs, files in os.walk(top):
+        subs[:] = sorted(s for s in subs if s not in (".git", "build", "docs", "tests", ".lumos", ".gradle"))
+        if "/src/main/" in d.replace(os.sep, "/") + "/":
+            out += [os.path.join(d, f) for f in sorted(files) if f.endswith(".kt")]
+    return out
+
+
+srcs = {p: open(p, encoding="utf-8").read() for p in prod_files()}
+src = "\n".join(srcs.values())
+muts = [int(x) for x in re.findall(r"a(\d+) (?:!==|==|!=) b\1", src)]
+mut = muts[0] if muts else None
+merged = len(names) > 1
+state = "base" if mut is None else str(mut)
+log = os.environ.get("CK_RUNLOG")
+
+
+def note(tag, extra=""):
+    if log:
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write("\t".join([",".join(names), state, tag, task, os.getcwd(), extra]) + "\n")
+
+
+if not os.path.isfile(os.path.join(moddir, "build.gradle.kts")):
+    note("noproject")
+    print("FAILURE: Build failed with an exception.\n\n* What went wrong:\nProject '%s' not found in root project." % ppath.lstrip(":"))
+    sys.exit(1)
+@@JX@@
+if tname.startswith("compile"):
+    cc = beh.get("__compile__") or {}
+    if os.environ.get("CK_COMPILE") and os.path.isfile(os.environ["CK_COMPILE"]):
+        cc = json.load(open(os.environ["CK_COMPILE"], encoding="utf-8"))
+    note("compile", ",".join(f"{k}:{o}" for k, o in re.findall(r"a(\d+) (\S+) b\1", src) if o != "==="))
+    if muts and cc.get("mark") and os.environ.get("CK_MARK"):
+        open(os.environ["CK_MARK"], "w").close()
+        time.sleep(60)
+    time.sleep(cc.get("sleep", 0))
+    errs = []
+    if cc.get("base_red") and srcs:
+        errs.append(f"e: file://{sorted(srcs)[0]}:1:1 Unresolved reference: 環境壞了")
+    for path, text in srcs.items():
+        lines = text.split("\n")
+        for no, line in enumerate(lines, 1):
+            for pat in cc.get("bad", []):
+                if pat in line:
+                    errs.append(f"e: file://{path}:{no}:{line.index(pat) + 1} Unresolved reference: {pat}")
+        if len(muts) >= 2:
+            for k in cc.get("batch_only", []):
+                no = next((j for j, ln in enumerate(lines, 1) if re.search(r"a%d (?:!==|==|!=) b%d" % (k, k), ln)), None)
+                if no:
+                    errs.append(f"e: file://{path}:{no}:9 Type mismatch: 只在合批時")
+    if cc.get("stray") and muts:
+        errs.append(f"e: file://{os.path.join(moddir, 'src/main/java/x/Stray.kt')}:1:1 Unresolved reference: 跟壞法無關")
+    if cc.get("trunc") and errs:
+        print(("w: 雜訊 " + "x" * 200 + "\n") * 1501, end="")
+    for e in errs:
+        print(e)
+    if cc.get("trunc") and errs:
+        print("e: file:///elsewhere/Noise.kt:1:1 雜訊\n" * 2100, end="")
+        print(("w: 雜訊 " + "x" * 200 + "\n") * 1500, end="")
+    sys.exit(1 if errs else 0)
+if tname == "lumosCovAnalyze":
+    cov = beh.get("__cov__") or {}
+    note("analyze")
+    mf = next((a.split("=", 1)[1] for a in args if a.startswith("-PlumosCovManifest=")), "")
+    man = json.load(open(mf, encoding="utf-8"))
+    if cov.get("analyze_fail"):
+        print("FAILURE: analyze")
+        sys.exit(1)
+
+    def k_of(mm):
+        try:
+            ln = open(os.path.join(top, mm["file"]), encoding="utf-8").read().split("\n")[mm["first"] - 1]
+        except (OSError, IndexError, KeyError):
+            return None
+        got = re.findall(r"a(\d+) \S+ b\1", ln)
+        return int(got[0]) if got else None
+    hits = {}
+    for ti, path in man["execs"]:
+        sid = _jx_sid(path)
+        if sid in cov.get("drop_hits", []):
+            continue
+        ks = (cov.get("pass") or {}).get(sid, [])
+        hits[str(ti)] = [mm["i"] for mm in man["mutants"] if k_of(mm) in ks]
+    nol = [mm["i"] for mm in man["mutants"] if k_of(mm) in cov.get("nolines", [])]
+    with open(man["out"], "w", encoding="utf-8") as fh:
+        out = {"hits": hits, "nolines": nol, "noclasses": bool(cov.get("noclasses"))}
+        json.dump({k: v for k, v in out.items() if k not in cov.get("omit_keys", [])}, fh)
+    sys.exit(0)
+
+
+def module_tests():
+    found = {}
+    for d, _subs, files in os.walk(os.path.join(moddir, "src", "test")):
+        for f in sorted(files):
+            if not f.endswith(".kt"):
+                continue
+            text = open(os.path.join(d, f), encoding="utf-8").read()
+            pkg = (re.findall(r"(?m)^package ([\w.]+)", text) or [""])[0]
+            cls = (re.findall(r"(?m)^(?:abstract |open )?class (\w+)", text) or ["T"])[0]
+            for n in re.findall(r"\bfun (\w+)\(", text):
+                found.setdefault(n, (pkg + "." if pkg else "") + cls)
+    return found
+
+
+note("start")
+have = module_tests()
+ran = [n for n in names if n in have]
+cls0 = have[ran[0]] if ran else "x.T"
+
+
+def done(rc):
+    note("end")
+    sys.exit(rc)
+
+
+if names and not ran:
+    note("notests")
+    print("FAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task '%s'.\n"
+          "> No tests found for given includes: [%s](--tests filter)" % (task, ", ".join("*" + n for n in names)))
+    done(1)
+if any("lumos-cov" in os.path.basename(p) for p in inits):
+    cov = beh.get("__cov__") or {}
+    n0 = names[0] if names else ""
+    note("cov")
+    if os.environ.get("CK_MARK") and cov.get("mark") == n0:
+        open(os.environ["CK_MARK"], "w").close()
+        time.sleep(cov.get("mark_sleep", 60))
+    if n0 in cov.get("red", []):
+        print(n0 + " FAILED")
+        done(1)
+    _mv = re.fullmatch(r"test([A-Z]\w*)UnitTest", tname)
+    if _mv and n0 not in cov.get("noexec", []):
+        _var = _mv.group(1)[0].lower() + _mv.group(1)[1:]
+        ed = os.path.join(moddir, "build", "outputs", "unit_test_code_coverage", _var + "UnitTest")
+        os.makedirs(ed, exist_ok=True)
+        _jx_write(os.path.join(ed, tname + ".exec"), n0, [(cov.get("cls", "x/Vm"), [False, n0 not in cov.get("zero", [])]), ("org/junit/Assert", [True])]
+                  + [("org/robolectric/internal/SandboxTestRunner", [True])]
+                  + ([("org/robolectric/android/internal/AndroidTestEnvironment", [True])] if n0 in cov.get("robo", []) else []))
+_inf = re.findall(r'java\.io\.File\(("(?:[^"\\]|\\.)*")\)\.appendText\(s\) \}; __lumosW\("lumos\.infect\.R (i\d+)".*?val __lumosO = try \{ \((.*?)\) \} catch', src)
+if _inf:
+    _seen = set()
+    for _lit, _iid, _old in _inf:
+        _k = (re.findall(r"a(\d+)", _old) or ["?"])[0]
+        _path = json.loads(_lit.replace("\\$", "$"))
+        for _n in ran:
+            _how = ((beh.get("__infect__") or {}).get(_n) or {}).get(_k)
+            for _tag in (("R", "D") if _how == "D" else ("R",) if _how == "R" else ()):
+                if (_tag, _iid) not in _seen:
+                    _seen.add((_tag, _iid))
+                    with open(_path, "a", encoding="utf-8") as _fh:
+                        _fh.write(f"{_tag} {_iid}\n")
+    if beh.get("__infect_log__"):
+        note("infect", ",".join(f"{i}:{(re.findall(r'a(\d+)', o) or ['?'])[0]}" for _l, i, o in _inf))
+if inits:
+    note("init")
+if merged and inits:
+    for ev_name, ev in (beh.get("__events__") or {}).get(state, []):
+        print(f"{have.get(ev_name, cls0)} > {ev_name} {ev}", flush=True)
+    if beh.get("__init_reject__"):
+        print("FAILURE: Build failed with an exception (init script)", flush=True)
+        done(1)
+if mut is None and len(names) == 1:
+    time.sleep(beh.get("__base_sleep__", 0) + (beh.get("__base_sleep_by__") or {}).get(names[0], 0))
+if merged:
+    time.sleep((beh.get("__msleep__") or {}).get(state, 0))
+mode = ((beh.get("__merge_by__") or {}).get(",".join(names)) or beh.get("__merge__") or {}).get(state) if merged else None
+mark = beh.get("__mark__") or {}
+if (os.environ.get("CK_MARK") and mark.get("names") == ",".join(names) and mark.get("state") == state and (not mark.get("infect") or _inf)
+        and (not mark.get("task") or mark["task"] == task)):
+    open(os.environ["CK_MARK"], "w").close()
+    time.sleep(mark.get("sleep", 2))
+rdir = os.path.join(moddir, "build", "test-results", tname)
+
+
+def clear():
+    os.makedirs(rdir, exist_ok=True)
+    for f in os.listdir(rdir):
+        if f.startswith("TEST-") and f.endswith(".xml"):
+            os.unlink(os.path.join(rdir, f))
+
+
+def write(cls, body):
+    with open(os.path.join(rdir, "TEST-%s.xml" % cls), "w", encoding="utf-8") as fh:
+        fh.write(body)
+
+
+if mode == "hang" or (not merged and mut is not None and mut in beh.get(names[0], {}).get("hang", [])):
+    time.sleep(60)
+if mode == "compile" or (mut is not None and any(mut in beh.get(n, {}).get("compile", []) for n in ran)):
+    print("e: file:///w/app/src/main/java/x/Vm.kt:5:20 Unresolved reference: !==")
+    done(1)
+if not merged and mut is not None and mut in beh.get(names[0], {}).get("weak", []):
+    print("AssertionError: 有東西壞了")
+    done(1)
+if mode == "noxml":
+    done(0)
+if mode == "zero":
+    clear()
+    write(cls0, '<testsuite name="%s" tests="0"/>' % cls0)
+    done(0)
+if mode == "big":
+    clear()
+    write(cls0, '<testsuite name="%s" tests="%d">%s<system-out>%s</system-out></testsuite>'
+          % (cls0, len(ran), "".join('<testcase name="%s" classname="%s"/>' % (n, have[n]) for n in ran), "x" * (9 * 1048576)))
+    done(0)
+fails = [n for n in ran if (mut is None and beh.get(n, {}).get("base_red")) or (mut is not None and mut in beh.get(n, {}).get("kill", []))]
+if mode == "fail":
+    fails = fails or ran[:1]
+mf = (beh.get("__mfail__") or {}).get(state) if merged else None
+if mf is not None:
+    fails = list(mf)
+mfb = ((beh.get("__mfail_by__") or {}).get(",".join(names)) or {}).get(state) if merged else None
+if mfb is not None:
+    fails = list(mfb)
+extra = [f for f in fails if f not in ran]
+by_cls = {}
+for k, n in enumerate(ran + extra):
+    by_cls.setdefault(have.get(n, cls0), []).append((n, n + ("X" if mode == "misname" and k == 0 else "")))
+clear()
+for cls, rows in by_cls.items():
+    cases = "".join('<testcase name="%s" classname="%s">%s</testcase>'
+                    % (s, cls, '<failure message="boom" type="java.lang.AssertionError">boom</failure>' if n in fails else "") for n, s in rows)
+    write(cls, '<?xml version="1.0" encoding="UTF-8"?><testsuite name="%s" tests="%d" failures="%d" errors="0" skipped="0">%s</testsuite>'
+          % (cls, len(rows), len([1 for n, _s in rows if n in fails]), cases))
+for n in ran:
+    print(n + (" FAILED" if n in fails else " PASSED"))
+done(1 if fails or mode == "rc1" else 0)
+'''.replace("@@JX@@", _CKC_JX)
+
+
+def _mcx_cfg(table=None, run_cmd=_MCX_APP_CMD, second=None, **kw):
+    """例設定(.lumos/config.json 的內容)。table:None 是例設定那三列;_MC_NONE 是「拿掉表」(不寫 module_cmds 這個鍵);給字典就照用
+    (「表多一個壞鍵」:{**_MCX_TABLE, "nope": "…"};「某條指令改掉」:{**_MCX_TABLE, "core/money": "…"})。run_cmd:平台的指令。
+    kw:平台那一格多帶的鍵(coverage=True 開逐測試覆蓋、compile_check=True 開合批編譯;模組平台資料會沿用 coverage、compile_check 由載入時依那條指令重算)。
+    second:另一個平台 android2 的平台根(絕對路徑);給了就加 android2(沒有表、run_cmd 同 _MCX_APP_CMD)並寫 default_platform: android。
+    _mcx_repo(second=True) 會自己補這一格,一般不用手給。"""
+    spec = {"profile": "kotlin-junit", "root": ".", "run_cmd": run_cmd, **kw}
+    if table is not _MC_NONE:
+        spec["module_cmds"] = dict(_MCX_TABLE if table is None else table)
+    cfg = {"platforms": {_MCX_PLAT: spec}}
+    if second:
+        cfg["default_platform"] = _MCX_PLAT
+        cfg["platforms"][_MCX_PLAT2] = {"profile": "kotlin-junit", "root": str(second), "run_cmd": _MCX_APP_CMD}
+    return cfg
+
+
+def _mcx_line(mod=_MCX_APP, tests=(), kill=(), hang=(), weak=(), compile=(), file=None, n=None):
+    """_mcx_repo 的 lines 一項:這次改動的一行。mod:落在哪個模組的正式碼(_MCX_M 是「行 M」、_MCX_C 是「行 C」,另可 _MCX_APP、_MCX_CART、_MCX_EXTRA);
+    tests:守這一行的測試(見檔頭:實際是整次執行各行 tests 的聯集;android2 的寫 "android2:otherOnly");
+    kill / hang / weak / compile:這一行的壞法會被哪幾支測試殺掉 / 讓哪幾支逾時 / 讓哪幾支紅但輸出沒有測試名(弱證據)/ 讓哪幾支編不過
+    (沒列的就是存活);file:指定正式碼檔(預設每個模組一支 <模組>/src/main/java/x/<名>.kt,同模組的行都在同一支);n:壞法編號(預設依 lines 的順序 1 起)。"""
+    return {"mod": mod, "tests": tuple(tests), "kill": tuple(kill), "hang": tuple(hang), "weak": tuple(weak), "compile": tuple(compile), "file": file, "n": n}
+
+
+def _mcx_prod(mod):
+    return f"{mod}/src/main/java/x/{_MCX_CLS.get(mod, 'Mod')}.kt"
+
+
+def _mcx_git(cwd, *a):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.t", *a], cwd=cwd, capture_output=True, text=True)
+
+
+def _mcx_put(root, files):
+    for rel, txt in files.items():
+        p = Path(root) / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(txt, encoding="utf-8")
+
+
+def _mcx_repo(lines, beh=None, cfg=None, tests=None, builds=None, tree_tests=None, second=False, beh2=None, extra=None, status="doing"):
+    """「例設定」的臨時專案 → (root, fake, info)。
+    root:git repo(main 上:五個模組各一支建置檔、一支正式碼(本體只有 go())、一支測試檔,圖譜計劃與家節點,.lumos/config.json,tests/beh.json;
+          feat/sit 上(HEAD):lines 每一項在它的正式碼檔加一行 `val k<n> = a<n> === b<n>`,壞法是型錄 C-7 把 === 換成 !==)。圖譜在 root/docs/t-knowledge。
+    fake:假工具的 PATH 目錄(假 ast-grep、git 的連結、假 gradlew(_MCX_GRADLE));交給 _ck_run、_ckm_run_many、_ckm_inproc、_mcx_run、_mcx_gk。
+    info(SimpleNamespace):top(這個固定件的暫存資料夾,root 與 android2 的 repo 都在裡面)、log(假 gradlew 的記錄檔路徑,在 top 底下)、
+          kg(圖譜路徑)、plan(計劃節點名,直叫引擎時當 node)、cfg(寫進去的設定)、tests(守衛測試名,依條款順序;android2 的帶前綴)、
+          lines([{"n", "mod", "file", "line", "loc"(<檔>:<行>), "fp"(行指紋)}…] 依 lines 的順序)、by_n({壞法編號: 那一項};second 時另有 _MCX_N2 那一項,
+          它的 file 相對 android2 的 repo、多一格 "plat")、other(android2 的 repo 根或 None)、beh(寫進去的行為檔內容)。
+    參數:
+      lines  [_mcx_line(…)…]:這次改動的每一行(至少一項)。
+      beh    行為檔的其他鍵(_MCX_GRADLE 檔頭列的 __merge__ 等),也可直接給 {測試名: {…}};跟 lines 推出來的逐測試行為合併(同一支測試的鍵以 beh 為準)。
+      cfg    設定(_mcx_cfg(…));預設例設定。
+      tests  守衛測試(計劃條款綁的測試,一支一條);預設是 lines 各項 tests 的聯集(依第一次出現的順序)。
+      builds {模組資料夾: 建置檔內容}:覆寫某個模組的 build.gradle.kts(預設 "// build";Android 任務檢查那一列給含 com.android.library 的內容)。
+      tree_tests {模組資料夾: (測試名…)}:覆寫某個模組測試檔裡的測試(預設 _MCX_TESTS)。
+      second 真:另建一個 repo 當平台 android2 的平台根(app 模組、測試 _MCX_TESTS2、正式碼 _MCX_FILE2 有壞法編號 _MCX_N2 那一行、行為檔是 beh2),
+             cfg 沒有 android2 時自動補上。
+      extra  {相對路徑: 內容}:main 上多提交的檔。 status:計劃的狀態。"""
+    import json as _j
+    import types
+    assert lines, "lines 至少一項"
+    top = Path(tempfile.mkdtemp(prefix="gctl-mcx-")).resolve()
+    root, other = top / "proj", (top / "other" if second else None)
+    root.mkdir()
+    if cfg is None:
+        cfg = _mcx_cfg()
+    if second and _MCX_PLAT2 not in cfg.get("platforms", {}):
+        cfg = _j.loads(_j.dumps(cfg))
+        cfg["default_platform"] = _MCX_PLAT
+        cfg["platforms"][_MCX_PLAT2] = {"profile": "kotlin-junit", "root": str(other), "run_cmd": _MCX_APP_CMD}
+    rows, bodies, fbeh = [], {}, {}
+    for i, ln in enumerate(lines, 1):
+        n = ln.get("n") or i
+        rel = ln.get("file") or _mcx_prod(ln.get("mod") or _MCX_APP)
+        bodies.setdefault(rel, []).append(n)
+        rows.append({"n": n, "mod": ln.get("mod") or _MCX_APP, "file": rel, "line": 4 + len(bodies[rel])})
+        for key in ("kill", "hang", "weak", "compile"):
+            for t in ln.get(key) or ():
+                fbeh.setdefault(t.split(":")[-1], {}).setdefault(key, []).append(n)
+    for k, v in (beh or {}).items():
+        fbeh[k] = {**fbeh[k], **v} if isinstance(v, dict) and isinstance(fbeh.get(k), dict) else v
+    if tests is None:
+        tests = list(dict.fromkeys(t for ln in lines for t in ln.get("tests") or ()))
+    tests = list(tests)
+    tt = {**_MCX_TESTS, **(tree_tests or {})}
+    prods = sorted({_mcx_prod(mod) for mod in _MCX_MODS} | set(bodies))
+    v = _KSP_V
+    clauses = "".join(f"- [S{i}] 當使用者給第 {i} 種輸入,系統 應 顯示第 {i} 種結果 [test:{t}]\n" for i, t in enumerate(tests, 1))
+    home = "---\ntype: system\nstatus: doing\nabout_code:\n" + "".join(f"  - {p}\n" for p in prods) + "---\n# 選擇\n"
+    base = {f"{v}/{_MCX_PLAN}.md": _CK_PLAN.format(status=status, clauses=clauses), f"{v}/Systems/選擇.md": home,
+            "settings.gradle.kts": "// settings\n", "README.md": "x\n", "tests/beh.json": _j.dumps(fbeh, ensure_ascii=False),
+            ".lumos/config.json": _j.dumps(cfg, ensure_ascii=False)}
+    for mod in _MCX_MODS:
+        base[f"{mod}/build.gradle.kts"] = (builds or {}).get(mod, "// build\n")
+        base[f"{mod}/src/test/java/x/{_MCX_CLS[mod]}Test.kt"] = _ckc_kt(f"{_MCX_CLS[mod]}Test", list(tt.get(mod) or ()), False)
+    for mod, text in (builds or {}).items():
+        base.setdefault(f"{mod}/build.gradle.kts", text)
+    for rel in prods:
+        base[rel] = _choice_wrap("        go()\n")
+    change, hits = {}, {}
+    for rel, ns in bodies.items():
+        src = _choice_wrap("".join(f"        val k{n} = a{n} === b{n}\n" for n in ns))
+        change[rel] = src
+        hits[src] = [_choice_hit(src, "C-7", f"a{n} === b{n}", mv={"A": f"a{n}", "B": f"b{n}"}) for n in ns]
+    if second:
+        other.mkdir()
+        _mcx_git(other, "init", "-q", "-b", "main")
+        _mcx_put(other, {"settings.gradle.kts": "// settings\n", "app/build.gradle.kts": "// build\n", "tests/beh.json": _j.dumps(beh2 or {}, ensure_ascii=False),
+                         "app/src/test/java/y/OtherTest.kt": _ckc_kt("OtherTest", list(_MCX_TESTS2), False).replace("package x", "package y"),
+                         _MCX_FILE2: _choice_wrap(f"        val k{_MCX_N2} = a{_MCX_N2} === b{_MCX_N2}\n").replace("package x", "package y")})
+        _mcx_git(other, "add", "-A")
+        _mcx_git(other, "commit", "-qm", "init")
+    _mcx_git(root, "init", "-q", "-b", "main")
+    (root / "docs").mkdir()
+    _mcx_put(root, {**(extra or {}), **base})
+    _mcx_git(root, "add", "-A")
+    _mcx_git(root, "commit", "-qm", "init")
+    _mcx_git(root, "checkout", "-q", "-b", "feat/sit")
+    _mcx_put(root, change)
+    _mcx_git(root, "add", "-A")
+    _mcx_git(root, "commit", "-qm", "change")
+    fake = _choice_fake_sg(hits)
+    (Path(fake) / "gradlew").write_text(f"#!{sys.executable}\n" + _MCX_GRADLE, encoding="utf-8")
+    (Path(fake) / "gradlew").chmod(0o755)
+    m = _load_lumos_inproc()
+    for r in rows:
+        r["loc"] = f"{r['file']}:{r['line']}"
+        r["fp"] = m._choice_fp(r["file"], change[r["file"]].split("\n"), r["line"])
+    by_n = {r["n"]: r for r in rows}
+    if second:
+        by_n[_MCX_N2] = {"n": _MCX_N2, "mod": _MCX_APP, "file": _MCX_FILE2, "line": 5, "loc": f"{_MCX_FILE2}:5", "plat": _MCX_PLAT2}
+    return root, fake, types.SimpleNamespace(top=top, log=top / "run.log", kg=root / v, plan=_MCX_PLAN, cfg=cfg, tests=tests, lines=rows, by_n=by_n,
+                                             other=other, beh=fbeh)
+
+
+def _mcx_set_cfg(root, cfg, commit=True):
+    """換掉專案的設定檔(預設順手提交:工作目錄有未提交變更時引擎會多印一行提醒)。舊帳那幾列「把表拿掉再跑」「把那條指令改掉再跑」用。"""
+    import json as _j
+    (Path(root) / ".lumos" / "config.json").write_text(_j.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    if commit:
+        _mcx_git(root, "add", "-A")
+        _mcx_git(root, "commit", "-qm", "cfg")
+
+
+def _mcx_run(root, fake, info, *args, **kw):
+    """子程序跑一次 lumos choice-kill --diff main..HEAD(_ck_run;假 gradlew 的記錄寫到 info.log)→ CompletedProcess。kw 是多帶的環境變數
+    (LUMOS_SKIP_CHOICE_INFECT="" 開感染觀測、CK_MARK=<檔> 等)與 _ck_run 的 floor、diff。"""
+    return _ck_run(root, fake, *args, runlog=info.log, **kw)
+
+
+def _mcx_recipe(info, n, test, **kw):
+    """直叫引擎用的臨時配方:壞法編號 n 那一行(=== 換成 !==)綁測試 test(形狀同 _ChoiceKillRun 組的:invariant <定位>|<測試名>、group <定位>)。
+    n 是 _MCX_N2 時是 android2 那個 repo 的那一行(自動帶 platform: android2)。kw 蓋掉或多帶欄位(例 module="feature/checkout/impl")。"""
+    ln = info.by_n[n]
+    old = f"        val k{n} = a{n} === b{n}"
+    return {"invariant": f"{ln['loc']}|{test}", "test": test, "file": ln["file"], "old": old, "new": old.replace("===", "!=="), "group": ln["loc"],
+            **({"platform": ln["plat"]} if ln.get("plat") else {}), **kw}
+
+
+def _mcx_gk(root, fake, info, recipes, **kw):
+    """行程內直叫引擎:m.cmd_guard_kill(m.Env(info.kg), info.plan, recipes_override=recipes, **kw)(cwd 是 root、環境照 _ck_env、記錄寫 info.log)
+    → (rc, 標準輸出, 標準錯誤)。kw 常用:result_out=<dict>、on_row=<函式>、source=m._CHOICE_KILL_GATE(要用模組常數時自己 _load_lumos_inproc())、
+    stop_group_on、keep_worktree。要在行程內跑別的(m.cmd_choice_kill、換掉 m._isolated_worktree 當探針)直接用 _ckm_inproc(root, fake, fn, log=info.log)。"""
+    return _ckm_inproc(root, fake, lambda m: m.cmd_guard_kill(m.Env(info.kg), info.plan, recipes_override=list(recipes), **kw), log=info.log)
+
+
+def _mcx_calls(log, tag="start", clear=False):
+    """假 gradlew 的記錄 → [SimpleNamespace(names=[測試名…], state="base" 或壞法編號字串, tag, task, cwd, extra)…](依寫入順序)。
+    tag:只取這個標籤的(預設 start:每次測試呼叫一筆;None 是全部;標籤見 _MCX_GRADLE 檔頭)。clear:讀完刪掉記錄檔。"""
+    import types
+    p = Path(log)
+    out = []
+    for ln in (p.read_text(encoding="utf-8").splitlines() if p.is_file() else []):
+        x = (ln.split("\t") + [""] * 6)[:6]
+        if tag is None or x[2] == tag:
+            out.append(types.SimpleNamespace(names=[n for n in x[0].split(",") if n], state=x[1], tag=x[2], task=x[3], cwd=x[4], extra=x[5]))
+    if clear:
+        p.unlink(missing_ok=True)
+    return out
+
+
+def _mcx_tasks(log, tag="start"):
+    """假 gradlew 被叫到的任務(依序、含重複)。"""
+    return [c.task for c in _mcx_calls(log, tag)]
+
+
+def _mcx_H(m, cfg, folder, plat=_MCX_PLAT):
+    """預期值表的 H(資料夾):設定裡那個平台的表、那個模組那條指令字串的短雜湊(m._choice_sha(指令, 8))。"""
+    return m._choice_sha(cfg["platforms"][plat]["module_cmds"][folder], 8)
+
+
+def _mcx_ev(root, n_or_fp=None, info=None, kind="choice-kill"):
+    """治理帳裡 choice-kill 閘某一種事件(預設判定事件)→ 清單;給 info 與壞法編號就只留那一行的(比行指紋)。"""
+    evs = _ck_gov(root, kind=kind)
+    if n_or_fp is None:
+        return evs
+    fp = info.by_n[n_or_fp]["fp"] if info is not None else n_or_fp
+    return [e for e in evs if e.get("fp") == fp]
+
+
+def _mcx_cleanup(*things):
+    """收尾:root、fake、info(刪 info.top)或任何路徑都可以丟進來;None 略過。root 在 info.top 底下,給 info 就一起刪了。"""
+    for x in things:
+        if x is None:
+            continue
+        _ksp_sh.rmtree(getattr(x, "top", x), ignore_errors=True)
+
+
+def _mcc_try(label, fn, default=None):
+    """叫計劃點名、現在可能還不存在的函式或參數:丟例外(AttributeError、TypeError…)就記一條失敗的 check(例外文字放細節)、回 default,
+    讓整支測試跑得到底;實作後這裡真的丟例外一樣會紅,不會被吃掉。"""
+    try:
+        return fn()
+    except Exception as e:   # noqa: BLE001 還沒實作時是 AttributeError/TypeError;實作後任何例外都要紅
+        check(f"{label}(呼叫丟例外)", False, f"{type(e).__name__}: {e}")
+        return default
+
+
+def _mcc_h(cmd):
+    """預期值表的 H:指令字串 sha256 的前 8 碼(不經被測程式,自己算)。"""
+    import hashlib
+    return hashlib.sha256(cmd.encode("utf-8")).hexdigest()[:8]
+
+
+def _mcc_block(err):
+    """標準錯誤裡「擋下:」開頭的那一行(沒有回空字串)。"""
+    return next((ln for ln in err.splitlines() if ln.startswith("擋下:")), "")
+
+
+def _mcc_gov_lines(root):
+    p = Path(root) / "docs" / ".governance-log.jsonl"
+    return [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()] if p.is_file() else []
+
+
+def _mcc_tk(name, plat=_MCX_PLAT, s=1):
+    """手造的守衛測試一項(形狀同 _choice_guard 的 tests)。"""
+    return {"plat": plat, "name": name, "ref": name, "clauses": [f"{_MCX_PLAN}#S{s}"], "plans": [f"{_MCX_PLAN}.md"], "keys": [(f"{_MCX_PLAN}.md", s)]}
+
+
+def _mcc_kr(m, guard, file, order, rows=None, plats=(), cov=None):
+    """手造一個只有一行的 _ChoiceKillRun(照 t_choice_kill_same_name_two_platforms 的做法)→ (kr, 定位, 記帳收集清單的還原函式用的 saved)。
+    order:[測試鍵…];rows:預先放進這一行的列;plats:這一行的組(組鍵的集合);cov:{組鍵: 覆蓋分類那一筆}。"""
+    import io
+    import types
+    loc = f"{file}:5"
+    ident = {"file": file, "fp": "f" * 16, "row": "C-7", "old": "o", "new": "n", "new_sha": "a" * 16}
+    kr = m._ChoiceKillRun(types.SimpleNamespace(find=lambda _n: f"{_MCX_PLAN}.md"), Path("/nonexistent"), "d" * 40, guard, {}, "s" * 16, 60)
+    kr.out = io.StringIO()
+    x = {"file": file, "line": 5, "fp": "f" * 16, "status": "mutant", "mutant": {"row": "C-7", "identity": ident, "category": "ROR"}}
+    by = {(t["plat"], t["name"]): t for t in guard["tests"]}
+    kr.plan_of[loc] = {"x": x, "order": list(order), "full_n": len(order), "tests": {tk: by[tk] for tk in order}, "rows": dict(rows or {}), "done": False,
+                       "plats": set(plats), "cov": dict(cov or {})}
+    return kr, loc
+
+
+def _mcc_feed(m, kr, loc, file, feed):
+    """跑手造批次的 run():cmd_guard_kill 換成「照 feed {測試名: 多帶的欄位} 逐條交列」的替身、_choice_record 換成收集 → 記下的事件清單。"""
+    import contextlib
+    import io
+    kr.recipes = [{"invariant": f"{loc}|{n}", "test": n, "platform": _MCX_PLAT, "file": file, "old": "o", "new": "n", "group": loc} for n in feed]
+    got = []
+
+    def fake_gk(env, node, recipes_override=None, on_row=None, **_kw):
+        for r in recipes_override:
+            on_row({"recipe_id": m._kill_recipe_id(f"{_MCX_PLAN}.md", r), "platform": r["platform"], "group": r["group"], "weak": False, "weak_why": [],
+                    "detail": "", "compile_error": False, "fail_excerpt": "", **feed[r["test"]]})
+        return 0
+    saved = (m.cmd_guard_kill, m._choice_record)
+    m.cmd_guard_kill, m._choice_record = fake_gk, (lambda _rr, _h, extra: got.append(extra) or True)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            kr.run()
+    finally:
+        m.cmd_guard_kill, m._choice_record = saved
+    return got
+
+
+def _mcc_cfg_tree(tag, cfg_text, base=""):
+    """只給 _choice_gkeys 用的小專案(不用 git 提交):top/<base> 底下放例設定的五個模組(建置檔與測試檔)、.lumos/config.json(內容照給的字串)、
+    docs/kg-knowledge 圖譜 → (top, 專案根, 圖譜)。base 給了時 top 自己是 git repo 的最上層(圖譜在 repo 的子資料夾那種佈局)。"""
+    top = _mc_tmp(tag)
+    proj = top / base if base else top
+    files = {"settings.gradle.kts": "// settings\n", ".lumos/config.json": cfg_text, "docs/kg-knowledge/MOC/i.md": "---\ntype: moc\n---\n"}
+    for mod in _MCX_MODS:
+        files[f"{mod}/build.gradle.kts"] = "// build\n"
+        files[f"{mod}/src/test/java/x/{_MCX_CLS[mod]}Test.kt"] = _ckc_kt(f"{_MCX_CLS[mod]}Test", list(_MCX_TESTS[mod]), False)
+    _mcx_put(proj, files)
+    for sub in ("Systems", "Projects"):
+        (proj / "docs" / "kg-knowledge" / sub).mkdir(parents=True, exist_ok=True)
+    if base:
+        _mcx_git(top, "init", "-q", "-b", "main")
+    return top, proj, proj / "docs" / "kg-knowledge"
+
+
+def t_choice_kill_module_cmd():
+    """[選擇點與人裁依模組換指令 S1、S3] lumos choice-kill 依守衛測試所在的模組換指令,與開跑前的檢查。
+    涵蓋(預期值表 S1 六列、S3 十一列,每列至少一條斷言,說明開頭標條款與列):
+    S1 ①行 M 被 moneyOnly 守 → 基準與壞法都用 :core:money:test、判殺掉、判定事件帶 killing_module 與 modules;②守衛測試在沒列進表的模組 → 用平台指令、
+       事件沒有三個模組欄位;③直叫引擎、臨時配方自帶錯的 module → 交回的列是引擎分到的模組;④逐列回呼的字典帶當前那一組的模組、無模組組不帶這一鍵;
+       ⑤感染觀測那一次引擎呼叫同樣依模組分組;⑥單純 test 任務的模組組:合併快篩照常、不做合批編譯、覆蓋資料檔位置回 None、不觀測、module_merge_kind 記 pass。
+    S3 ①表有錯 → rc 2、不寫帳、不跑;②模組那條指令沒有 {method} → 擋下、設定鍵指到表的那一列;③Android 任務檢查讀表的鍵那個資料夾的建置檔、訊息點名模組;
+       ④同名測試落在多個模組 → 不擋、印一行提醒、判跑不出結果(原因以「模組指令表:」開頭)、不替它跑;⑤被別支測試殺掉照樣算殺掉;
+       ⑥逐列回呼帶回的模組跟開跑前算的不一樣 → 那一列不採計、記錯誤列;⑦圖譜在 repo 子資料夾時算組鍵用的設定跟引擎同一個根;
+       ⑧設定讀不了時算組鍵這一步不擋、不印;⑨⑩開了覆蓋、有守衛測試被表拒絕的行不走依覆蓋判存活的捷徑(reach_done 與 _resolve 兩個呼叫點);⑪對照:沒有被拒的測試時照舊依覆蓋判存活。
+    判準來源:Projects/選擇點與人裁依模組換指令_計劃〈預期值表〉S1、S3 各列(輸入照抄、預期照抄)與〈做法〉組鍵、選擇點端、治理帳。H(資料夾)在測試裡自己用 sha256 算。
+    應抓到的錯:臨時配方照舊不分組(全部用 :app:testDebugUnitTest);配方自帶的 module 被當真;逐列回呼從結果列取 module(交列當下還沒蓋);感染觀測那次沒分組;
+    模組組用 Gradle 路徑各段當資料夾;表有錯時半跑半寫帳;{method} 檢查仍看平台指令;Android 任務檢查讀錯資料夾;同名時替使用者挑一支跑或整次擋下;
+    被拒的測試沒量過覆蓋卻被記成依覆蓋判的存活;算組鍵用另一個根載入設定。"""
+    import types
+    m = _load_lumos_inproc()
+    M, C, CART = _MCX_M, _MCX_C, _MCX_CART
+    hm, hc = _mcc_h(_MCX_TABLE[M]), _mcc_h(_MCX_TABLE[C])
+    tag = "模組指令表:"
+    fx, tops = {}, []
+    try:
+        lib = 'plugins { id("com.android.library") }\n'
+        specs = {
+            "s1a": (dict(lines=[_mcx_line(M, ("moneyOnly",), kill=("moneyOnly",))]), (), {}),
+            "s1b": (dict(lines=[_mcx_line(_MCX_EXTRA, ("extraOnly",), kill=("extraOnly",))]), (), {}),
+            "s1e": (dict(lines=[_mcx_line(C, ("checkoutOnly", "checkoutTwo"))], beh={"__infect__": {"checkoutOnly": {"1": "D"}}, "__infect_log__": True}),
+                    (), {"LUMOS_SKIP_CHOICE_INFECT": ""}),
+            "s1f": (dict(lines=[_mcx_line(M, ("moneyOnly", "moneyTwo"))], cfg=_mcx_cfg(coverage=True, compile_check=True)),
+                    ("--cov-audit", "0"), {"LUMOS_SKIP_CHOICE_INFECT": ""}),
+            "s3a": (dict(lines=[_mcx_line(M, ("moneyOnly",), kill=("moneyOnly",))], cfg=_mcx_cfg(table={**_MCX_TABLE, "nope": "gradlew :nope:test --tests '*{method}'"})),
+                    (), {}),
+            "s3b": (dict(lines=[_mcx_line(M, ("moneyOnly",), kill=("moneyOnly",))], cfg=_mcx_cfg(table={**_MCX_TABLE, M: "gradlew :core:money:test"})), (), {}),
+            "s3m": (dict(lines=[_mcx_line(M, ("moneyOnly",), kill=("moneyOnly",))], cfg=_mcx_cfg(run_cmd="gradlew :app:testDebugUnitTest")), (), {}),
+            "s3c": (dict(lines=[_mcx_line(CART, ("cartOnly",), kill=("cartOnly",))], builds={CART: lib},
+                         cfg=_mcx_cfg(table={**_MCX_TABLE, CART: "gradlew :cart:test --tests '*{method}'"})), (), {}),
+            "s3d": (dict(lines=[_mcx_line(M, ("zeroIsRejected",))]), (), {}),
+            "s3e": (dict(lines=[_mcx_line(M, ("zeroIsRejected", "moneyOnly"), kill=("moneyOnly",))]), (), {}),
+            "s3i": (dict(lines=[_mcx_line(C, ("zeroIsRejected", "checkoutOnly"))], cfg=_mcx_cfg(coverage=True), beh={"__cov__": {"pass": {}}}), ("--cov-audit", "0"), {}),
+            "s3j": (dict(lines=[_mcx_line(C, ("zeroIsRejected", "checkoutOnly")), _mcx_line(C, ("zeroIsRejected", "checkoutOnly"))], cfg=_mcx_cfg(coverage=True),
+                         beh={"__cov__": {"pass": {}}}), ("--cov-audit", "1"), {}),
+            "s3k": (dict(lines=[_mcx_line(C, ("checkoutOnly", "checkoutTwo"))], cfg=_mcx_cfg(coverage=True), beh={"__cov__": {"pass": {}}}), ("--cov-audit", "0"), {}),
+        }
+        for k, (kw, _a, _e) in specs.items():
+            fx[k] = _mcx_repo(**kw)
+        keys = list(specs)
+        res = {}
+        for part in (keys[:6], keys[6:]):   # 分兩批同時跑(各自的臨時 repo,互不相干)
+            outs = _ckm_run_many([(fx[k][0], fx[k][1], specs[k][1], fx[k][2].log, "3", specs[k][2]) for k in part])
+            res.update(dict(zip(part, outs)))
+
+        def tail(k):
+            return f"rc={res[k].returncode}\n{res[k].stdout[-500:]}\n{res[k].stderr[-500:]}"
+
+        # ── S1 第 1 列:行 M 被 moneyOnly 守 ──
+        root, _fake, info = fx["s1a"]
+        calls = _mcx_calls(info.log)
+        mine = [(c.state, c.task) for c in calls if c.names == ["moneyOnly"]]
+        ev = (_mcx_ev(root, 1, info) or [{}])[-1]
+        check("S1 ★前置★ 假腳本真的被叫到(有帶 moneyOnly 的測試呼叫)", len(mine) >= 1, f"{calls}\n{tail('s1a')}")
+        check("S1 行 M 被 moneyOnly 守 → 基準與壞法兩次都是 :core:money:test", mine == [("base", ":core:money:test"), ("1", ":core:money:test")], f"{mine}\n{tail('s1a')}")
+        check("S1 行 M 被 moneyOnly 守 → 沒有 :app:testDebugUnitTest", bool(calls) and ":app:testDebugUnitTest" not in _mcx_tasks(info.log, None), str(_mcx_tasks(info.log, None)))
+        check("S1 行 M 被 moneyOnly 守 → 判殺掉、killing_test 是 android:moneyOnly", ev.get("verdict") == "killed" and ev.get("killing_test") == "android:moneyOnly", str(ev))
+        check("S1 行 M 被 moneyOnly 守 → 判定事件 killing_module 是 core/money", ev.get("killing_module") == M, str(ev))
+        check("S1 行 M 被 moneyOnly 守 → 判定事件 modules 是 [[core/money, H(core/money)]]", ev.get("modules") == [[M, hm]], f"{ev.get('modules')} 預期 {[[M, hm]]}")
+        check("S1 ★固定件對照★ _mcx_H 跟自己算的 H 相同(8 碼十六進位)", _mcx_H(m, info.cfg, M) == hm and len(hm) == 8 and hm != hc, f"{hm} {hc}")
+
+        # ── S1 第 2 列:守衛測試在沒列進表的模組 ──
+        rootb, _fb, infob = fx["s1b"]
+        tb = [c.task for c in _mcx_calls(infob.log) if c.names == ["extraOnly"]]
+        evb = _mcx_ev(rootb, 1, infob)
+        check("S1 一行被 extraOnly 守(模組沒列進表)→ 假腳本記到 :app:testDebugUnitTest(用平台的 run_cmd)", bool(tb) and set(tb) == {":app:testDebugUnitTest"},
+              f"{tb}\n{tail('s1b')}")
+        check("S1 extraOnly 那一行的判定事件沒有 killing_module、modules、module_merge_kind 三鍵",
+              len(evb) == 1 and not ({"killing_module", "modules", "module_merge_kind"} & set(evb[0])), str(evb))
+
+        # ── S1 第 3、4 列:直接叫引擎(沿用第 1 列的專案;行 1 在 core/money,moneyOnly 會殺掉它)──
+        _mcx_calls(info.log, clear=True)
+        box = {}
+        rc, out, err = _mcx_gk(root, _fake, info, [_mcx_recipe(info, 1, "moneyOnly", module=C)], result_out=box)
+        rows = box.get("rows") or []
+        gt = [c.task for c in _mcx_calls(info.log, clear=True) if c.names == ["moneyOnly"]]
+        check("S1 ★前置★ 直叫引擎、臨時配方綁 moneyOnly → 交回恰好一列", len(rows) == 1, f"rc={rc} {box}\n{out[-300:]}\n{err[-300:]}")
+        check("S1 臨時配方自帶 module 是 feature/checkout/impl → 交回的那一列 module 是 core/money(以引擎分組為準)", len(rows) == 1 and rows[0].get("module") == M, str(rows))
+        check("S1 臨時配方自帶 module → 假腳本記到 :core:money:test(不是自帶的那個模組、也不是平台指令)", bool(gt) and set(gt) == {":core:money:test"}, str(gt))
+        got = []
+        rc, out, err = _mcx_gk(root, _fake, info, [_mcx_recipe(info, 1, "moneyOnly"), _mcx_recipe(info, 1, "appOnly")], on_row=got.append,
+                               source=m._CHOICE_KILL_GATE)
+        _mcx_calls(info.log, clear=True)
+        by = {r.get("test"): r for r in got}
+        check("S1 ★前置★ 逐列回呼收到 moneyOnly 與 appOnly 兩列", set(by) == {"moneyOnly", "appOnly"} and len(got) == 2, f"rc={rc} {got}\n{err[-300:]}")
+        check("S1 逐列回呼:moneyOnly 那一列的字典 module 是 core/money(取自當前那一組的標記)", (by.get("moneyOnly") or {}).get("module") == M, str(by.get("moneyOnly")))
+        check("S1 逐列回呼:appOnly 那一列的字典沒有 module 這一鍵", "appOnly" in by and "module" not in by["appOnly"], str(by.get("appOnly")))
+
+        # ── S1 第 5 列:感染觀測那一次引擎呼叫同樣分組 ──
+        roote, _fe, infoe = fx["s1e"]
+        alle = _mcx_calls(infoe.log, None)
+        cwds = list(dict.fromkeys(c.cwd for c in alle))
+        obs = [c for c in alle if c.cwd == cwds[-1]] if len(cwds) >= 2 else []   # 觀測另開一棵樹:最後一個工作目錄的呼叫就是觀測那一次
+        eve = (_mcx_ev(roote, 1, infoe) or [{}])[-1]
+        check("S1 ★前置★ 行 C 被 checkoutOnly、checkoutTwo 守、兩支都沒抓到 → 判存活", eve.get("verdict") == "survived", f"{eve}\n{tail('s1e')}")
+        check("S1 ★前置★ 觀測那一次真的跑了(另一棵樹裡有套了觀測式的合併呼叫)", any(c.tag == "infect" for c in obs), f"{[(c.tag, c.task, c.cwd[-12:]) for c in alle]}")
+        check("S1 感染觀測那一次假腳本記到的任務都以 :feature:checkout:impl: 開頭、沒有 :app: 開頭的",
+              bool(obs) and all(c.task.startswith(":feature:checkout:impl:") for c in obs) and not any(c.task.startswith(":app:") for c in obs),
+              str([(c.tag, c.task) for c in obs]))
+        check("S1 這一行有一筆感染觀測事件", len(_mcx_ev(roote, 1, infoe, kind="infect")) == 1, str(_ck_gov(roote, kind="infect")))
+        check("S1 ★對照★ test<變體>UnitTest 形狀的組收得到 compile 開頭的任務(假腳本記得到合批編譯)",
+              any(c.task.rpartition(":")[2].startswith("compile") for c in alle), str([c.task for c in alle]))
+        check("S1 模組組的合批編譯檢查有做:跑壞法的那棵樹(第一個工作目錄,不是觀測那棵)裡有 :feature:checkout:impl: 的 compile 任務",
+              len(cwds) >= 2 and any(c.cwd == cwds[0] and c.task.startswith(":feature:checkout:impl:") and c.task.rpartition(":")[2].startswith("compile")
+                                     for c in alle), str([(c.task, c.cwd[-12:]) for c in alle]))
+
+        # ── S1 第 6 列:任務是單純 test 的模組組(開覆蓋與合批編譯)──
+        rootf, _ff, infof = fx["s1f"]
+        allf = _mcx_calls(infof.log, None)
+        evf = (_mcx_ev(rootf, 1, infof) or [{}])[-1]
+        inf = _mcx_ev(rootf, 1, infof, kind="infect")
+        check("S1 單純 test 的模組組:假腳本收到過同時帶 moneyOnly 與 moneyTwo 的 :core:money:test 呼叫(合併快篩有啟動)",
+              any(c.tag == "start" and c.names == ["moneyOnly", "moneyTwo"] and c.task == ":core:money:test" for c in allf),
+              f"{[(c.tag, c.task, c.names) for c in allf]}\n{tail('s1f')}")
+        check("S1 單純 test 的模組組:沒有收到任何 compile 開頭的任務", bool(allf) and not any(c.task.rpartition(":")[2].startswith("compile") for c in allf),
+              str([c.task for c in allf]))
+        check("S1 單純 test 的模組組:感染觀測結果是不觀測(unobserved)", len(inf) == 1 and inf[0].get("infect") == "unobserved", f"{inf}\n{tail('s1f')}")
+        check("S1 單純 test 的模組組:判定是存活", evf.get("verdict") == "survived", str(evf))
+        mk = [x for x in evf.get("module_merge_kind") or [] if isinstance(x, dict) and x.get("module") == M]
+        check("S1 單純 test 的模組組:判定事件 module_merge_kind 那一項的 kind 是 pass",
+              len(mk) == 1 and mk[0].get("kind") == "pass" and mk[0].get("platform") == _MCX_PLAT, f"{evf.get('module_merge_kind')}")
+        sc = _mc_tmp("mcc-ep")
+        tops.append(sc)
+        shm, shc = m._choice_merge_shape(_MCX_TABLE[M]), m._choice_merge_shape(_MCX_TABLE[C])
+        site = types.SimpleNamespace(plat=_MCX_PLAT, gkey=(_MCX_PLAT, M), module=M, run_dir=str(sc), wt=str(sc))
+        ep = _mcc_try("S1 問覆蓋資料檔的位置", lambda: m._choice_cov_exec_path(site, shm), default="丟例外")
+        check("S1 單純 test 的模組組:問覆蓋資料檔的位置回 None", shm is not None and ep is None, f"{shm} {ep}")
+        site_c = types.SimpleNamespace(plat=_MCX_PLAT, gkey=(_MCX_PLAT, C), module=C, run_dir=str(sc), wt=str(sc))
+        epc = _mcc_try("S1 對照:問 test<變體>UnitTest 那一組的覆蓋資料檔位置", lambda: m._choice_cov_exec_path(site_c, shc))
+        check("S1 ★對照★ 同一問法對 testDebugUnitTest 的模組組回得出位置(在 feature/checkout/impl 底下)",
+              bool(epc) and str(epc[0]).startswith(str(sc / C) + "/") and str(epc[0]).endswith("testDebugUnitTest.exec"), str(epc))
+
+        # ── S3 第 1 列:表有錯 ──
+        roota, _fa, infoa = fx["s3a"]
+        ra = res["s3a"]
+        pda = _mc_quiet(m.load_platforms, roota)[0]
+        ln = _mcc_block(ra.stderr)
+        check("S3 ★前置★ 表多一個沒有建置檔的鍵 nope → 載入時這個平台記了表的錯", bool(pda["platforms"][_MCX_PLAT].get("module_cmds_error")), str(pda["platforms"][_MCX_PLAT]))
+        check("S3 表有錯 → 結束碼 2", ra.returncode == 2, tail("s3a"))
+        check("S3 表有錯 → 標準錯誤那一句以「擋下:模組指令表:平台 android 的 module_cmds 有錯——」開頭",
+              ln.startswith("擋下:模組指令表:平台 android 的 module_cmds 有錯——"), ra.stderr[-600:])
+        check("S3 表有錯 → 那一句含「選擇點沒跑,帳沒動」與 platforms.android.module_cmds", "選擇點沒跑,帳沒動" in ln and "platforms.android.module_cmds" in ln, ln)
+        check("S3 表有錯 → 治理帳沒有新增任何一筆", _mcc_gov_lines(roota) == [], str(_mcc_gov_lines(roota))[:300])
+        check("S3 表有錯 → 假腳本沒被叫過", _mcx_calls(infoa.log, None) == [], str(_mcx_tasks(infoa.log, None)))
+
+        # ── S3 第 2 列:模組那條指令沒有 {method} ──
+        rb = res["s3b"]
+        pdb = _mc_quiet(m.load_platforms, fx["s3b"][0])[0]
+        check("S3 ★前置★ core/money 那條指令拿掉 {method} 不算表有錯(表照樣載入)", not pdb["platforms"][_MCX_PLAT].get("module_cmds_error")
+              and (pdb["platforms"][_MCX_PLAT].get("module_cmds") or {}).get(M) == "gradlew :core:money:test", str(pdb["platforms"][_MCX_PLAT])[:300])
+        check("S3 core/money 那條指令沒有 {method} → 結束碼 2", rb.returncode == 2, tail("s3b"))
+        check("S3 core/money 那條指令沒有 {method} → 標準錯誤那一句逐字(設定鍵指到表的那一列)",
+              _mcc_block(rb.stderr) == '擋下:.lumos/config.json 的 platforms.android.module_cmds["core/money"] 要是含 {method} 的字串(只跑那一支測試);整套一起跑判不出是哪支守住這一行',
+              rb.stderr[-600:])
+        check("S3 core/money 那條指令沒有 {method} → 一個壞法都沒跑(治理帳沒有判定事件)", _ck_gov(fx["s3b"][0], kind="choice-kill") == [], str(_mcc_gov_lines(fx["s3b"][0]))[:300])
+
+        evm = (_mcx_ev(fx["s3m"][0], 1, fx["s3m"][2]) or [{}])[-1]
+        check("S3 ★對照★ 反過來:平台的 run_cmd 沒有 {method}、守的測試全在表內模組(用不到平台那條)→ 不擋、照跑、判殺掉({method} 逐組查那一組實際用的指令)",
+              res["s3m"].returncode != 2 and evm.get("verdict") == "killed" and evm.get("killing_module") == M, f"rc={res['s3m'].returncode} {evm}\n{tail('s3m')}")
+
+        # ── S3 第 3 列:Android 任務檢查讀表的鍵那個資料夾的建置檔 ──
+        rootc, _fc, infoc = fx["s3c"]
+        rcc = res["s3c"]
+        pdc = _mc_quiet(m.load_platforms, rootc)[0]
+        check("S3 ★前置★ feature/cart 的建置檔含 com.android.library、專案裡沒有 cart 資料夾、表沒有錯",
+              "com.android.library" in (rootc / CART / "build.gradle.kts").read_text(encoding="utf-8") and not (rootc / "cart").exists()
+              and not pdc["platforms"][_MCX_PLAT].get("module_cmds_error"), str(pdc["platforms"][_MCX_PLAT])[:300])
+        check("S3 feature/cart 的指令寫成 :cart:test → 擋下、結束碼 2、沒跑", rcc.returncode == 2 and _mcx_calls(infoc.log, None) == [], tail("s3c"))
+        check("S3 Android 任務檢查:標準錯誤第一行以「擋下:模組 feature/cart 的測試指令跑不了單支 Android 單元測試」開頭",
+              _mcc_block(rcc.stderr).startswith("擋下:模組 feature/cart 的測試指令跑不了單支 Android 單元測試"), rcc.stderr[-800:])
+        check("S3 Android 任務檢查:整段不含「預設平台的 run_cmd」、不含「模組候選」", bool(_mcc_block(rcc.stderr)) and "預設平台的 run_cmd" not in rcc.stderr
+              and "模組候選" not in rcc.stderr, rcc.stderr[-800:])
+        check('S3 Android 任務檢查:有一行含 platforms.android.module_cmds["feature/cart"]',
+              any('platforms.android.module_cmds["feature/cart"]' in x for x in rcc.stderr.splitlines()), rcc.stderr[-800:])
+        check("S3 Android 任務檢查:有一行以「  模組:feature/cart」開頭", any(x.startswith("  模組:feature/cart") for x in rcc.stderr.splitlines()), rcc.stderr[-800:])
+
+        # ── S3 第 4 列:一行只被同名落在多個模組的 zeroIsRejected 守 ──
+        rootd, _fd, infod = fx["s3d"]
+        rd = res["s3d"]
+        evd = _mcx_ev(rootd, 1, infod)
+        reason = str((evd or [{}])[-1].get("reason") or "")
+        check("S3 同名測試落在多個模組 → 不擋整次執行(這一行有一筆判定事件)", len(evd) == 1 and not _mcc_block(rd.stderr), f"{evd}\n{tail('s3d')}")
+        check("S3 同名測試落在多個模組 → 標準錯誤有一行以「⚠ 模組指令表:有 1 支守衛測試同名落在多個模組」開頭",
+              any(x.startswith("⚠ 模組指令表:有 1 支守衛測試同名落在多個模組") for x in rd.stderr.splitlines()), rd.stderr[-600:])
+        check("S3 同名測試落在多個模組 → 這一行判跑不出結果、reason 以「模組指令表:」開頭並含 core/money 與 feature/checkout/impl",
+              len(evd) == 1 and evd[0].get("verdict") == "no_result" and reason.startswith(tag) and M in reason and C in reason, str(evd))
+        check("S3 同名測試落在多個模組 → 假腳本沒有收到 zeroIsRejected(不替它挑一支跑)",
+              not any("zeroIsRejected" in c.names for c in _mcx_calls(infod.log, None)), str([(c.task, c.names) for c in _mcx_calls(infod.log, None)]))
+
+        # ── S3 第 5 列:被別支測試殺掉的照樣判殺掉 ──
+        roote2, _fe2, infoe2 = fx["s3e"]
+        eve2 = (_mcx_ev(roote2, 1, infoe2) or [{}])[-1]
+        ce2 = _mcx_calls(infoe2.log, None)
+        check("S3 ★對照★ 同一種專案、moneyOnly 也守這一行時假腳本有被叫到(上一列的「沒收到」不是因為整次沒跑)", any(c.names == ["moneyOnly"] for c in ce2),
+              f"{[(c.task, c.names) for c in ce2]}\n{tail('s3e')}")
+        check("S3 行 M 被 zeroIsRejected 與 moneyOnly 守、壞法讓 moneyOnly 紅 → 判殺掉、killing_test 是 android:moneyOnly",
+              eve2.get("verdict") == "killed" and eve2.get("killing_test") == "android:moneyOnly", f"{eve2}\n{tail('s3e')}")
+        check("S3 同上:假腳本沒有收到 zeroIsRejected", bool(ce2) and not any("zeroIsRejected" in c.names for c in ce2), str([(c.task, c.names) for c in ce2]))
+
+        # ── S3 第 6 列:逐列回呼帶回的模組跟開跑前算的不一樣(手造批次)──
+        kpd = _mc_quiet(m.load_platforms, root)[0]   # 例設定載入的那一份(含模組平台資料)
+        mfile = info.lines[0]["file"]
+        tkm = (_MCX_PLAT, "moneyOnly")
+        mis = "模組指令表:這支測試開跑前後分到的模組不一樣"
+        for label, feed in (("沒有 module 鍵", {"verdict": "killed"}), ("module 是別的模組", {"verdict": "killed", "module": C})):
+            guard = {"tests": [_mcc_tk("moneyOnly")], "live": [f"{_MCX_PLAN}.md"], "pdata": kpd, "kpdata": kpd, "gkeys": {tkm: ((_MCX_PLAT, M), None)}}
+            kr, loc = _mcc_kr(m, guard, mfile, [tkm], plats={(_MCX_PLAT, M)})
+            recs = _mcc_try(f"S3 逐列回呼核對({label})", lambda kr=kr, loc=loc, feed=feed: _mcc_feed(m, kr, loc, mfile, {"moneyOnly": feed}), default=[])
+            row = kr.plan_of[loc]["rows"].get(tkm) or {}
+            check(f"S3 gkeys 記 moneyOnly 在 (android, core/money)、回呼收到{label}的殺掉列 → 這一列不採計(沒有判成殺掉)",
+                  len(recs) == 1 and recs[0].get("verdict") != "killed" and not recs[0].get("killing_test"), str(recs)[:400])
+            check(f"S3 同上({label})→ 記成錯誤列,說明以「{mis}」開頭",
+                  row.get("verdict") == "error" and str(row.get("detail") or "").startswith(mis), str(row)[:300])
+        guard = {"tests": [_mcc_tk("moneyOnly")], "live": [f"{_MCX_PLAN}.md"], "pdata": kpd, "kpdata": kpd, "gkeys": {tkm: ((_MCX_PLAT, M), None)}}
+        kr, loc = _mcc_kr(m, guard, mfile, [tkm], plats={(_MCX_PLAT, M)})
+        recs = _mcc_try("S3 逐列回呼核對(對照)", lambda: _mcc_feed(m, kr, loc, mfile, {"moneyOnly": {"verdict": "killed", "module": M}}), default=[])
+        check("S3 ★對照★ 回呼收到的列 module 等於開跑前算的 core/money → 照常採計、判殺掉 by android:moneyOnly",
+              len(recs) == 1 and recs[0].get("verdict") == "killed" and recs[0].get("killing_test") == "android:moneyOnly", str(recs)[:400])
+
+        # ── S3 第 7 列:圖譜在 repo 的子資料夾,算組鍵用的設定跟引擎同一個根 ──
+        import json as _j
+        top7, proj7, kg7 = _mcc_cfg_tree("mcc-sub", _j.dumps(_mcx_cfg(), ensure_ascii=False), base="sub")
+        tops.append(top7)
+        env7 = m.Env(kg7)
+        check("S3 ★前置★ 引擎取的根是 sub、往上找 .git 的根是 repo 最上層,而且最上層沒有設定檔(兩個根載入的設定不同)",
+              Path(m._repo_root_from_env(env7)).resolve() == proj7.resolve() and Path(m._vault_repo_root(env7)).resolve() == top7.resolve()
+              and not (top7 / ".lumos").exists(), f"{m._repo_root_from_env(env7)} {m._vault_repo_root(env7)}")
+        g7 = {"tests": [_mcc_tk("moneyOnly")], "live": [f"{_MCX_PLAN}.md"], "pdata": _mc_quiet(m.load_platforms, top7)[0]}
+        got7 = _mcc_try("S3 圖譜在子資料夾時叫 _choice_gkeys", lambda: _mc_quiet(m._choice_gkeys, env7, g7), default=("丟例外", "", ""))
+        v7 = (g7.get("gkeys") or {}).get(tkm) or (None, None)
+        check("S3 圖譜在 sub/docs/ 底下、sub/.lumos/config.json 是例設定 → moneyOnly 的組鍵是 (android, core/money)",
+              got7[0] is None and v7[0] is not None and tuple(v7[0]) == (_MCX_PLAT, M) and v7[1] is None, f"{got7} {g7.get('gkeys')}")
+
+        # ── S3 第 8 列:設定讀不了時算組鍵這一步不擋、不印 ──
+        two = {"platforms": {"a": {"profile": "kotlin-junit", "root": ".", "run_cmd": _MCX_APP_CMD}, "b": {"profile": "kotlin-junit", "root": ".", "run_cmd": _MCX_APP_CMD}}}
+        for label, text, plat, none_cfg in (("設定檔是壞的 JSON", "{這不是 JSON", _MCX_PLAT, False),
+                                            ("設定會讓載入丟 ValueError(兩個平台、沒寫預設平台)", _j.dumps(two), "a", True)):
+            top8, proj8, kg8 = _mcc_cfg_tree("mcc-bad", text)
+            tops.append(top8)
+            env8 = m.Env(kg8)
+            pre = _mc_quiet(m._guard_kill_cfg, env8)
+            check(f"S3 ★前置★ {label}:引擎那一支載入時會往標準錯誤印字" + (",而且設定回 None" if none_cfg else ""),
+                  bool(pre[2].strip()) and ((pre[0][1] is None) if none_cfg else (pre[0][1] is not None)), f"{pre[0][1] is None} {pre[2][:200]}")
+            g8 = {"tests": [_mcc_tk("moneyOnly", plat=plat)], "live": [f"{_MCX_PLAN}.md"], "pdata": {"platforms": {}, "multiplatform": False, "default_platform": plat}}
+            got8 = _mcc_try(f"S3 {label}時叫 _choice_gkeys", lambda env8=env8, g8=g8: _mc_quiet(m._choice_gkeys, env8, g8), default=("丟例外", "?", "?"))
+            check(f"S3 {label} → _choice_gkeys 回 None(不擋)", got8[0] is None, str(got8)[:300])
+            check(f"S3 {label} → 這一步沒有往標準錯誤或標準輸出印任何字", got8[1] == "" and got8[2] == "", f"out={got8[1]!r} err={got8[2]!r}")
+            v8 = (g8.get("gkeys") or {}).get((plat, "moneyOnly")) or (None, "沒有這一項")
+            check(f"S3 {label} → 守衛測試的組鍵是 ({plat}, 無)", v8[0] is not None and tuple(v8[0]) == (plat, None) and v8[1] is None, str(g8.get("gkeys")))
+
+        # ── S3 第 9 列:開覆蓋、行 C 被 zeroIsRejected 與 checkoutOnly 守、checkoutOnly 沒經過(reach_done 那個呼叫點)──
+        rooti, _fi, infoi = fx["s3i"]
+        evi = _mcx_ev(rooti, 1, infoi)
+        rei = _mcx_ev(rooti, 1, infoi, kind="reach")
+        check("S3 ★前置★ 覆蓋量到 checkoutOnly 沒有經過這一行(覆蓋分類是沒有測試經過)", len(rei) == 1 and rei[0].get("reach") == "none", f"{rei}\n{tail('s3i')}")
+        check("S3 有守衛測試被表拒絕的行 → 沒有 via 是 cov 的存活事件", bool(evi) and not any(e.get("via") == "cov" for e in evi), str(evi)[:400])
+        check("S3 有守衛測試被表拒絕的行 → 判跑不出結果、reason 以「模組指令表:」開頭",
+              len(evi) == 1 and evi[0].get("verdict") == "no_result" and str(evi[0].get("reason") or "").startswith(tag), str(evi)[:400])
+
+        # ── S3 第 10 列:同上但這一行等抽查結果才判(_resolve 那個呼叫點)──
+        rootj, _fj, infoj = fx["s3j"]
+        evj = [_mcx_ev(rootj, n, infoj) for n in (1, 2)]
+        rej = _ck_gov(rootj, kind="reach")
+        check("S3 ★前置★ 開抽查、兩行的覆蓋分類都是沒有測試經過", len(rej) == 2 and all(e.get("reach") == "none" for e in rej), f"{rej}\n{tail('s3j')}")
+        check("S3 開抽查(一行被抽到、另一行等抽查結果)→ 兩行都沒有依覆蓋判的存活事件",
+              all(evj) and not any(e.get("via") == "cov" for es in evj for e in es), str(evj)[:500])
+        check("S3 開抽查 → 兩行都判跑不出結果、原因以「模組指令表:」開頭",
+              all(len(es) == 1 and es[0].get("verdict") == "no_result" and str(es[0].get("reason") or "").startswith(tag) for es in evj), str(evj)[:500])
+        # 直接走 _resolve:手造一行等著抽查結果(deferred)、覆蓋分類是沒有測試經過、rows 裡有一列被表拒絕的預先錯誤列
+        tkz, tkc = (_MCX_PLAT, "zeroIsRejected"), (_MCX_PLAT, "checkoutOnly")
+        cfile = infoi.lines[0]["file"]
+        why_z = f"{tag}平台 android 的測試 zeroIsRejected 在多個表內的模組各有一份、用的指令不同"
+        pre_row = {"verdict": "error", "weak": False, "compile_error": False, "weak_why": [], "detail": why_z, "fail_excerpt": "", "pre": True}
+        for label, rows0, order in (("有被表拒絕的預先錯誤列", {tkz: pre_row}, [tkz]), ("★對照★ 沒有被拒的測試", {}, [])):
+            guard = {"tests": [_mcc_tk("zeroIsRejected"), _mcc_tk("checkoutOnly", s=2)], "live": [f"{_MCX_PLAN}.md"], "pdata": kpd, "kpdata": kpd,
+                     "gkeys": {tkz: (None, why_z), tkc: ((_MCX_PLAT, C), None)}}
+            kr, loc = _mcc_kr(m, guard, cfile, order, rows=rows0, plats={(_MCX_PLAT, C)},
+                              cov={(_MCX_PLAT, C): {"cls": "none", "why": "", "keep": set(), "pass": set()}})
+            kr.deferred = {loc}
+            recs, saved = [], m._choice_record
+            m._choice_record = lambda _rr, _h, extra, recs=recs: recs.append(extra) or True
+            try:
+                _mcc_try(f"S3 直接叫 _resolve({label})", kr._resolve)
+            finally:
+                m._choice_record = saved
+            if rows0:
+                check("S3 等抽查結果的行(_resolve 呼叫點)有被表拒絕的預先錯誤列 → 沒有依覆蓋判的存活事件", bool(recs) and not any(e.get("via") == "cov" for e in recs),
+                      str(recs)[:400])
+                check("S3 同上 → 判跑不出結果、原因以「模組指令表:」開頭",
+                      len(recs) == 1 and recs[0].get("verdict") == "no_result" and str(recs[0].get("reason") or "").startswith(tag), str(recs)[:400])
+            else:
+                check("S3 ★對照★ _resolve 呼叫點、這一行沒有被拒的測試 → 照舊記一筆依覆蓋判的存活(via cov)",
+                      len(recs) == 1 and recs[0].get("verdict") == "survived" and recs[0].get("via") == "cov", str(recs)[:400])
+
+        # ── S3 第 11 列 ★對照★:行 C 只被 checkoutOnly、checkoutTwo 守,兩支都沒經過 ──
+        rootk, _fk, infok = fx["s3k"]
+        evk = _mcx_ev(rootk, 1, infok)
+        check("S3 ★對照★ 沒有被拒的測試、兩支都沒經過這一行 → 照舊記一筆依覆蓋判的存活(via 是 cov)",
+              len(evk) == 1 and evk[0].get("verdict") == "survived" and evk[0].get("via") == "cov", f"{evk}\n{tail('s3k')}")
+        check("S3 ★對照★ 那一筆的 modules 是 [[feature/checkout/impl, H(feature/checkout/impl)]]", len(evk) == 1 and evk[0].get("modules") == [[C, hc]],
+              f"{(evk or [{}])[-1].get('modules')} 預期 {[[C, hc]]}")
+    finally:
+        for x in fx.values():
+            _mcx_cleanup(*x)
+        _mc_cleanup(*tops)
+    print("  ✓ t_choice_kill_module_cmd")
+
+
+# ───────────── 選擇點與人裁依模組換指令(Projects/選擇點與人裁依模組換指令_計劃)S8、S9、S12:引擎與共用查法這一層 ─────────────
+# 例設定(計劃〈預期值表〉開頭)用 _mc_ 的標籤式假指令表達:平台 android 的 run_cmd 是 app 標籤,表三列 core/money → money、
+# feature/checkout/impl → checkout、feature/cart → cart;lib/extra 有建置檔但沒列進表。zeroIsRejected 在 core/money 與 feature/checkout/impl 各一份。
+_MCB_BUILDS = ("app", "core/money", "feature/checkout/impl", "feature/cart", "lib/extra")
+_MCB_TESTS = {"app/src/test/kotlin/AppTest.kt": ("appOnly", "appTwo"),
+              "core/money/src/test/kotlin/MoneyTest.kt": ("moneyOnly", "moneyTwo", "zeroIsRejected"),
+              "feature/checkout/impl/src/test/kotlin/CheckoutTest.kt": ("checkoutOnly", "checkoutTwo", "zeroIsRejected"),
+              "feature/cart/src/test/kotlin/CartTest.kt": ("cartOnly", "cartTwo"),
+              "lib/extra/src/test/kotlin/ExtraTest.kt": ("extraOnly",)}
+_MCB_CART_KT = "feature/cart/src/main/kotlin/Cart.kt"
+_MCB_LIB2_KT = "lib2/src/main/kotlin/Lib2.kt"
+_MCB_DIRS = {"app": "app", "money": "core/money", "checkout": "feature/checkout/impl", "cart": "feature/cart", "other2": "lib2"}
+_MCB_PROD = {"app": _MC_APP_KT, "money": _MC_MONEY_KT, "cart": _MCB_CART_KT, "other2": _MCB_LIB2_KT}
+_MCB_ANDROID_TAGS = ("app", "money", "checkout", "cart")
+_MCB_WARN = "有未提交變更"
+# 假的測試指令(_MC_RUNNER 的加長版,那一份不動):python3 run.py <標籤> <測試名>。除了在 CTL/log 記「標籤 測試名」,另外
+# ①在 CTL/cwd 記「標籤<TAB>測試名<TAB>工作目錄」(判斷這次呼叫跑在哪一棵隔離樹裡);②在工作目錄的 <模組資料夾>/build/ 留一支產物檔
+# (沒有版控,模擬建置產物);③標籤列在 CTL/DIRTY 裡時,把工作目錄裡有版控的 prod.py 改掉一次(模擬還原沒成功,樹變髒)。
+_MCB_RUNNER = '''import os
+import sys
+CTL = %r
+DIRS = %r
+PROD = %r
+tag = sys.argv[1] if len(sys.argv) > 1 else ""
+name = sys.argv[2] if len(sys.argv) > 2 else ""
+cwd = os.path.realpath(os.getcwd())
+with open(os.path.join(CTL, "log"), "a", encoding="utf-8") as fh:
+    fh.write(tag + " " + name + "\\n")
+with open(os.path.join(CTL, "cwd"), "a", encoding="utf-8") as fh:
+    fh.write(tag + "\\t" + name + "\\t" + cwd + "\\n")
+
+
+def on(flag):
+    p = os.path.join(CTL, flag)
+    return os.path.exists(p) and tag in open(p, encoding="utf-8").read().split()
+
+
+print("ARGS", tag, name)
+out = os.path.join(DIRS.get(tag, "."), "build")
+os.makedirs(out, exist_ok=True)
+with open(os.path.join(out, "lumos-fake-" + tag + ".txt"), "w", encoding="utf-8") as fh:
+    fh.write(name + "\\n")
+mark = os.path.join(CTL, "dirtied")
+if on("DIRTY") and os.path.exists("prod.py") and not os.path.exists(mark):
+    with open("prod.py", "a", encoding="utf-8") as fh:
+        fh.write("# dirty\\n")
+    with open(mark, "w", encoding="utf-8") as fh:
+        fh.write(cwd)
+p = PROD.get(tag)
+broken = bool(p) and os.path.exists(p) and "BROKEN" in open(p, encoding="utf-8").read()
+if on("FAIL") or broken:
+    print(name, "> AssertionError: expected")
+    sys.exit(1)
+print("BUILD SUCCESSFUL")
+'''
+
+
+def _mcb_table():
+    return {"core/money": _mc_cmd("money"), "feature/checkout/impl": _mc_cmd("checkout"), "feature/cart": _mc_cmd("cart")}
+
+
+def _mcb_cfg(table=None, two=None):
+    """例設定(標籤式假指令);table 給 _MC_NONE 是沒寫表。two 給另一個 repo 的路徑就多一個平台 android2(沒有表、平台根在那個 repo)。"""
+    plats = _mc_cfg(table=_mcb_table() if table is None else table, run_cmd=_mc_cmd("app"))["platforms"]
+    if two is None:
+        return {"platforms": plats}
+    return {"default_platform": "android", "platforms": {**plats, "android2": {"profile": "kotlin-junit", "root": str(two), "run_cmd": _mc_cmd("other2")}}}
+
+
+def _mcb_repo(tag, two=False):
+    """例設定的 git 專案(_mc_repo 造好之後換上會記工作目錄的假指令)→ (專案根, 圖譜, 控制資料夾, 第二個 repo 或 None)。
+    two=True 時在旁邊另造一個獨立的 git repo(proj2:模組 lib2、測試 otherOnly),設定多一個平台 android2 指到它。"""
+    proj, kg, ctl = _mc_repo(cfg=_mcb_cfg(two="../proj2" if two else None), tests=_MCB_TESTS, builds=_MCB_BUILDS, tag=tag)
+    runner = _MCB_RUNNER % (str(ctl), _MCB_DIRS, _MCB_PROD)
+    (proj / "run.py").write_text(runner, encoding="utf-8")
+    (proj / _MCB_CART_KT).parent.mkdir(parents=True, exist_ok=True)
+    (proj / _MCB_CART_KT).write_text("val CART = 3 >= 2\n", encoding="utf-8")
+    _mc_kill_note(proj, kg, [_mc_recipe()])   # 引擎要先找得到 Systems/Limit 這篇筆記(連同上面兩支檔一起提交)
+    proj2 = None
+    if two:
+        proj2 = proj.parent / "proj2"
+        proj2.mkdir()
+        _kr_init_repo(proj2)
+        _mc_tree(proj2, builds=("lib2",), tests={"lib2/src/test/kotlin/Lib2Test.kt": ("otherOnly",)})
+        (proj2 / "run.py").write_text(runner, encoding="utf-8")
+        (proj2 / _MCB_LIB2_KT).parent.mkdir(parents=True, exist_ok=True)
+        (proj2 / _MCB_LIB2_KT).write_text("val LIB = 5 >= 4\n", encoding="utf-8")
+        _kr_commit(proj2, "base")
+    return proj, kg, ctl, proj2
+
+
+def _mcb_recipes(*names):
+    """臨時配方:每個測試名一條(壞法改那個模組的正式碼;otherOnly 那一條平台是 android2、檔在第二個 repo)。"""
+    spec = {"appOnly": (_MC_APP_KT, "1 >= 0", "1 > 0 /*BROKEN*/"), "moneyOnly": (_MC_MONEY_KT, "100 >= 99", "100 > 99 /*BROKEN*/"),
+            "moneyTwo": (_MC_MONEY_KT, "FEE = 7", "FEE = 8 /*BROKEN*/"), "zeroIsRejected": (_MC_MONEY_KT, "FEE = 7", "FEE = 8 /*BROKEN*/"),
+            "cartOnly": (_MCB_CART_KT, "3 >= 2", "3 > 2 /*BROKEN*/"), "otherOnly": (_MCB_LIB2_KT, "5 >= 4", "5 > 4 /*BROKEN*/")}
+    return [_mc_recipe(test=n, file=spec[n][0], old=spec[n][1], new=spec[n][2], **({"platform": "android2"} if n == "otherOnly" else {})) for n in names]
+
+
+def _mcb_wt_list(repo):
+    """git worktree list → 主工作目錄以外還登記著的工作樹路徑(解析過的絕對路徑)。"""
+    import os
+    main = os.path.realpath(str(repo))
+    out = _kr_git(repo, "worktree", "list", "--porcelain").stdout
+    paths = [os.path.realpath(ln[len("worktree "):]) for ln in out.splitlines() if ln.startswith("worktree ")]
+    return [p for p in paths if p != main]
+
+
+def _mcb_calls(ctl):
+    """假腳本記到的每一次呼叫 → [(標籤, 測試名, 工作目錄)]。"""
+    p = ctl / "cwd"
+    return [tuple(ln.split("\t")) for ln in p.read_text(encoding="utf-8").splitlines() if ln.count("\t") == 2] if p.exists() else []
+
+
+class _McbSpy:
+    """探針(with 區塊,離開時一定還原):換掉 m._isolated_worktree 與 m._dirty_non_bookkeeping。
+    隔離工作樹:照原本的開與收,只多記事件——開好的那一刻記 ("open", 樹路徑)、收完之後記 ("close", 樹路徑);每個事件另記當下各 repo 的
+    git worktree list(主工作目錄以外的)與假腳本到當下為止被叫過的標籤;開的事件再記是對哪個 repo 開的、樹的 HEAD。
+    簿記判法:dirty 不給就照原本的跑、只記(路徑, 有沒有帶 untracked, 回傳, 當下已有幾個開收事件, 當下假腳本已被叫過幾次);給了就是 dirty(探針, 解析過的路徑, 叫原本那支的函式) → 回傳值
+    (依傳入的路徑分流,不靠第幾次呼叫;計劃〈共用工作樹〉寫法)。"""
+
+    def __init__(self, m, ctl, repos, dirty=None):
+        import os
+        self.m, self.ctl, self.dirty = m, ctl, dirty
+        self.repos = [os.path.realpath(str(r)) for r in repos]
+        self.events, self.dirty_calls = [], []
+
+    def __enter__(self):
+        self._keep = (self.m._isolated_worktree, self.m._dirty_non_bookkeeping)
+        self.m._isolated_worktree, self.m._dirty_non_bookkeeping = self._wt, self._dnb
+        return self
+
+    def __exit__(self, *exc):
+        self.m._isolated_worktree, self.m._dirty_non_bookkeeping = self._keep
+        return False
+
+    def _event(self, kind, path, **more):
+        self.events.append({"kind": kind, "path": path, "lists": {r: _mcb_wt_list(r) for r in self.repos},
+                            "tags": [ln.split(" ")[0] for ln in _mc_log(self.ctl)], **more})
+
+    def _wt(self, *a, **k):
+        import contextlib
+        import os
+        inner = self._keep[0](*a, **k)
+        where = os.path.realpath(str(a[0] if a else k.get("where")))
+
+        @contextlib.contextmanager
+        def _cm():
+            path = None
+            try:
+                with inner as iw:
+                    if iw.ok:
+                        path = os.path.realpath(iw.path)
+                        self._event("open", path, where=where, head=_kr_git(path, "rev-parse", "HEAD").stdout.strip())
+                    yield iw
+            finally:
+                if path is not None:
+                    self._event("close", path)
+        return _cm()
+
+    def _dnb(self, rr, *a, **k):
+        import os
+        rp = os.path.realpath(str(rr))
+
+        def real():
+            return self._keep[1](rr, *a, **k)
+        got = real() if self.dirty is None else self.dirty(self, rp, real)
+        self.dirty_calls.append({"path": rp, "untracked": bool(a[0] if a else k.get("untracked", False)), "got": got, "at": len(self.events),
+                                 "ran": len(_mc_log(self.ctl))})
+        return got
+
+    @property
+    def opens(self):
+        return [e for e in self.events if e["kind"] == "open"]
+
+    @property
+    def trees(self):
+        return [e["path"] for e in self.opens]
+
+    @property
+    def order(self):
+        return [(e["kind"], e["path"]) for e in self.events]
+
+
+def _mcb_new(tag, scs, two=False):
+    """開一個全新的場景(專案)並登記進 scs(測試結尾統一清)。"""
+    import os
+    import types
+    proj, kg, ctl, proj2 = _mcb_repo(tag, two)
+    sc = types.SimpleNamespace(proj=proj, kg=kg, ctl=ctl, proj2=proj2, top=proj.parent, repos=[proj] + ([proj2] if two else []),
+                               P=os.path.realpath(str(proj)), P2=os.path.realpath(str(proj2)) if two else "")
+    scs.append(sc)
+    return sc
+
+
+def _mcb_go(m, sc, names, dirty=None, as_json=False, **kw):
+    """在場景裡直接叫引擎跑這幾條臨時配方(帶探針)。結果掛回場景:rc、out(as_json 時是結果列)、err、exc(引擎丟出來的例外文字,沒有是空字串)、
+    spy(探針)、calls(假腳本的呼叫)、left(引擎回來之後各 repo 還登記著的工作樹)。t 是「開過的樹路徑」後面補三個 None(取第幾棵時不用先量長度)。"""
+    with _McbSpy(m, sc.ctl, sc.repos, dirty) as spy:
+        sc.spy, sc.exc = spy, ""
+        try:
+            fn = _mc_gk_json if as_json else _mc_gk
+            sc.rc, sc.out, sc.err = fn(m, sc.kg, recipes_override=_mcb_recipes(*names), **kw)
+        except Exception as ex:   # 引擎不該丟例外的場景由各自的前置斷言把這段文字印出來
+            sc.rc, sc.out, sc.err, sc.exc = None, ([] if as_json else ""), "", f"{type(ex).__name__}: {ex}"
+    sc.calls = _mcb_calls(sc.ctl)
+    sc.left = [p for r in sc.repos for p in _mcb_wt_list(r)]
+    sc.t = [*spy.trees, None, None, None]
+    _mc_kill_log(sc.kg, clear=True)
+    return sc
+
+
+def _mcb_cwds(sc, *tags):
+    """這幾個標籤的假腳本呼叫跑在哪些工作目錄(集合)。"""
+    return {c[2] for c in sc.calls if c[0] in tags}
+
+
+def _mcb_tags(sc):
+    return {c[0] for c in sc.calls}
+
+
+def _mcb_dump(sc):
+    """斷言失敗時印的現場(樹路徑縮寫成 T1、T2…):例外、開收的先後、假腳本的呼叫、留下的樹、簿記判法被叫的紀錄。"""
+    short = {t: f"T{i + 1}" for i, t in enumerate(dict.fromkeys(sc.spy.trees))}
+
+    def nm(p):
+        return short.get(p, {sc.P: "專案", sc.P2: "第二個repo"}.get(p, p))
+    return (f"exc={sc.exc!r} rc={sc.rc} 開收={[k + ':' + nm(p) for k, p in sc.spy.order]} 呼叫={[c[0] + ':' + c[1] + '@' + nm(c[2]) for c in sc.calls]} "
+            f"留下={[nm(p) for p in sc.left]} 簿記判法={[(nm(d['path']), d['untracked'], d['got']) for d in sc.spy.dirty_calls]} err={str(sc.err)[-200:]!r}")
+
+
+def _mcb_drop(scs):
+    """測試結尾:收掉各場景還登記著的隔離工作樹(--keep-worktree 那一列刻意留的、與沒實作好時漏收的)連同它的暫存資料夾,再刪場景。"""
+    import os
+    for sc in scs:
+        for repo in sc.repos:
+            for p in _mcb_wt_list(repo):
+                _kr_git(repo, "worktree", "remove", "--force", p)
+                parent = os.path.dirname(p)
+                if os.path.basename(parent).startswith("lumos-kill-"):   # 只刪引擎建的暫存資料夾
+                    _ksp_sh.rmtree(parent, ignore_errors=True)
+            _kr_git(repo, "worktree", "prune")
+        _mc_cleanup(sc.top)
+
+
+def _mcb_s12_share(m, scs):
+    """預期值表 603、604、605 三列:同平台三組共用一棵;樹髒了另開;簿記判法回查不到另開、兩種呼叫依路徑分流。"""
+    import os
+    three = ("appOnly", "moneyOnly", "cartOnly")
+    sc = _mcb_go(m, _mcb_new("mcb12a", scs), three)
+    check("S12 ★前置★ 例設定、臨時配方三條 → 引擎沒丟例外,真的分成三組各用自己的指令跑(假腳本收到 app、money、cart 三種標籤)",
+          not sc.exc and _mcb_tags(sc) == {"app", "money", "cart"}, _mcb_dump(sc))
+    check("S12 同一個平台三個組 → 隔離工作樹只開了一棵", len(sc.spy.trees) == 1, _mcb_dump(sc))
+    check("S12 三組(app、money、cart)的假腳本呼叫都在同一個樹路徑底下,就是開的那一棵",
+          _mcb_tags(sc) == {"app", "money", "cart"} and {c[2] for c in sc.calls} == set(sc.spy.trees) and len(sc.spy.trees) == 1, _mcb_dump(sc))
+    check("S12 引擎回來之後那棵樹已經收掉(git worktree list 只剩主工作目錄、樹的資料夾不在、最後一個事件是收)",
+          bool(sc.spy.trees) and sc.left == [] and not any(os.path.exists(t) for t in sc.spy.trees) and sc.spy.order[-1][0] == "close", _mcb_dump(sc))
+
+    # 第一組跑的時候假腳本把樹裡有版控的 prod.py 改掉(模擬還原沒成功):第二組不能沿用
+    sc = _mcb_new("mcb12b", scs)
+    _mc_flag(sc.ctl, "DIRTY", "app")
+    _mcb_go(m, sc, three)
+    mark = sc.ctl / "dirtied"
+    seen = [d for d in sc.spy.dirty_calls if d["path"] == sc.t[0]]
+    check("S12 ★前置★ 第一組跑的時候,第一棵樹裡有版控的檔真的被改掉了(假腳本留了記號、記的就是第一棵樹)",
+          not sc.exc and mark.exists() and mark.read_text(encoding="utf-8") == sc.t[0], _mcb_dump(sc))
+    check("S12 乾淨與否用 _dirty_non_bookkeeping 判:它對第一棵樹的路徑被叫過、回的清單含被改掉的 prod.py",
+          bool(seen) and all(isinstance(d["got"], list) and "prod.py" in d["got"] for d in seen), _mcb_dump(sc))
+    check("S12 樹被改髒 → 第二組用的是另一棵新開的樹", sc.t[1] is not None and sc.t[1] != sc.t[0] and _mcb_cwds(sc, "money") == {sc.t[1]}, _mcb_dump(sc))
+    check("S12 樹被改髒 → 前一棵已收掉(第二棵開好的那一刻 git worktree list 看不到第一棵)",
+          len(sc.spy.opens) >= 2 and sc.t[0] not in sc.spy.opens[1]["lists"][sc.P] and sc.spy.order[:3] == [("open", sc.t[0]), ("close", sc.t[0]), ("open", sc.t[1])],
+          _mcb_dump(sc))
+    check("S12 樹被改髒 → 第三組沿用第二組那一棵(乾淨),總共開了兩棵", len(sc.spy.trees) == 2 and _mcb_cwds(sc, "cart") == {sc.t[1]}, _mcb_dump(sc))
+    check("S12 樹被改髒 → 引擎回來之後沒有留下任何一棵", len(sc.spy.trees) >= 2 and sc.left == [] and not any(os.path.exists(t) for t in sc.spy.trees), _mcb_dump(sc))
+
+    # 簿記判法換成依路徑分流的替身:平台根回空清單、第一棵樹回 None、其餘回空清單。平台根實際上有一支沒被追蹤的檔(現在的寫法會印警告)
+    sc = _mcb_new("mcb12c", scs)
+    (sc.proj / "untracked.txt").write_text("x\n", encoding="utf-8")
+
+    def route(spy, rp, _real):
+        return None if spy.trees and rp == spy.trees[0] else []
+    _mcb_go(m, sc, three, dirty=route)
+    root_calls = [d for d in sc.spy.dirty_calls if d["path"] == sc.P]
+    tree_calls = [d for d in sc.spy.dirty_calls if d["path"] in sc.spy.trees]
+    check("S12 ★前置★ 替身場景:引擎沒丟例外、三組都有跑", not sc.exc and _mcb_tags(sc) == {"app", "money", "cart"}, _mcb_dump(sc))
+    check("S12 替身對平台根回空清單 → 沒有印未提交警告(平台根實際上有沒被追蹤的檔:警告是照替身的回傳決定的)",
+          not sc.exc and _MCB_WARN not in str(sc.out) + str(sc.err), f"{sc.out} {_mcb_dump(sc)}")
+    check("S12 對平台根的那一種呼叫:只叫一次、帶 untracked=True、在開第一棵樹之前",
+          len(root_calls) == 1 and root_calls[0]["untracked"] is True and root_calls[0]["at"] == 0 and root_calls[0]["ran"] == 0, _mcb_dump(sc))
+    check("S12 對樹的路徑的那一種呼叫:有叫、都不帶 untracked,而且第一組開跑前沒有對樹叫過(第一組只有對平台根那一種)",
+          bool(tree_calls) and all(d["untracked"] is False and d["at"] >= 1 and d["ran"] > 0 for d in tree_calls), _mcb_dump(sc))
+    check("S12 替身對第一棵樹回 None(查不到)→ 當不乾淨:第二組用的是另一棵新開的樹",
+          sc.t[1] is not None and sc.t[1] != sc.t[0] and _mcb_cwds(sc, "money") == {sc.t[1]} and _mcb_cwds(sc, "app") == {sc.t[0]}, _mcb_dump(sc))
+    check("S12 替身對其餘路徑回空清單 → 第三組沿用第二組那一棵;總共開了兩棵", len(sc.spy.trees) == 2 and _mcb_cwds(sc, "cart") == {sc.t[1]}, _mcb_dump(sc))
+
+
+def _mcb_s12_head_keep_stop(m, scs):
+    """預期值表 606、607、608 三列:起點提交變了另開;--keep-worktree 每個平台留一棵;中途喊停或丟例外不留樹。"""
+    import os
+    import subprocess
+    three = ("appOnly", "moneyOnly", "cartOnly")
+    # 取起點提交的那一步(引擎對平台根問 git rev-parse HEAD)換成替身:假腳本還沒被叫過(第一組開跑前)回舊的提交,之後照真的回(新的提交)
+    sc = _mcb_new("mcb12d", scs)
+    head_a = _kr_git(sc.proj, "rev-parse", "HEAD").stdout.strip()
+    (sc.proj / "bump.txt").write_text("b\n", encoding="utf-8")
+    _kr_commit(sc.proj, "bump")
+    head_b = _kr_git(sc.proj, "rev-parse", "HEAD").stdout.strip()
+    keep_run, hits = subprocess.run, []
+
+    def fake_run(cmd, *a, **k):
+        if isinstance(cmd, (list, tuple)) and [str(x) for x in cmd[-2:]] == ["rev-parse", "HEAD"] and not _mc_log(sc.ctl):
+            where = cmd[list(cmd).index("-C") + 1] if "-C" in cmd else (k.get("cwd") or "")
+            if where and os.path.realpath(str(where)) == sc.P:
+                hits.append(1)
+                text = k.get("text") or k.get("universal_newlines") or k.get("encoding") or k.get("errors")
+                return subprocess.CompletedProcess(cmd, 0, head_a + "\n" if text else (head_a + "\n").encode(), "" if text else b"")
+        return keep_run(cmd, *a, **k)
+    subprocess.run = fake_run
+    try:
+        _mcb_go(m, sc, three)
+    finally:
+        subprocess.run = keep_run
+    heads = [e["head"] for e in sc.spy.opens] + [None, None]
+    check("S12 ★前置★ 兩個提交不同、取起點提交的替身真的被問到、第一棵樹的起點是舊的那個提交;三組都有跑",
+          not sc.exc and head_a and head_b and head_a != head_b and bool(hits) and heads[0] == head_a and _mcb_tags(sc) == {"app", "money", "cart"},
+          f"hits={len(hits)} heads={heads} a={head_a} b={head_b} {_mcb_dump(sc)}")
+    check("S12 第二組取到的起點提交變了 → 第二組用的是另一棵新開的樹、起點是新的那個提交",
+          sc.t[1] is not None and sc.t[1] != sc.t[0] and _mcb_cwds(sc, "money") == {sc.t[1]} and heads[1] == head_b, f"heads={heads} {_mcb_dump(sc)}")
+    check("S12 起點提交變了 → 第三組沿用第二組那一棵(起點相同),總共開了兩棵", len(sc.spy.trees) == 2 and _mcb_cwds(sc, "cart") == {sc.t[1]}, _mcb_dump(sc))
+    check("S12 起點提交變了 → 前一棵已收掉(第二棵開好的那一刻看不到第一棵;引擎回來之後一棵都不剩)",
+          len(sc.spy.opens) >= 2 and sc.t[0] not in sc.spy.opens[1]["lists"][sc.P] and sc.left == [], _mcb_dump(sc))
+
+    # --keep-worktree(參數 keep_worktree=True)
+    sc = _mcb_go(m, _mcb_new("mcb12e", scs), three, keep_worktree=True)
+    kept = sc.left[0] if sc.left else ""
+    check("S12 ★前置★ --keep-worktree 場景:引擎沒丟例外、三組都有跑", not sc.exc and _mcb_tags(sc) == {"app", "money", "cart"}, _mcb_dump(sc))
+    check("S12 --keep-worktree → 引擎回來之後留下一棵樹(不是三棵),就是這個平台開的那一棵",
+          len(sc.left) == 1 and sc.spy.trees == sc.left and os.path.isdir(kept), _mcb_dump(sc))
+    check("S12 --keep-worktree → 「現場保留」那一行印一次", str(sc.out).count("(--keep-worktree) 現場保留") == 1, str(sc.out))
+    check("S12 --keep-worktree → 那棵樹的暫存資料夾裡有保留標記",
+          bool(kept) and os.path.exists(os.path.join(os.path.dirname(kept), m._ISOLATED_WT_KEEP_MARK)), _mcb_dump(sc))
+    prods = {tag: os.path.exists(os.path.join(kept, _MCB_DIRS[tag], "build", f"lumos-fake-{tag}.txt")) for tag in ("app", "money", "cart")} if kept else {}
+    check("S12 --keep-worktree → 留下的樹裡同時有 app、core/money、feature/cart 三個模組的假腳本產物", bool(prods) and all(prods.values()), f"{prods} {_mcb_dump(sc)}")
+
+    # 第二組(money 那一組有兩條配方)跑到一半喊停:逐列回呼收到 moneyOnly 那一列就立旗、should_stop 回真(既有測試讓引擎停下的寫法)
+    four = ("appOnly", "moneyOnly", "moneyTwo", "cartOnly")
+    flag = [False]
+
+    def row_stop(row):
+        if "moneyOnly" in str(row.get("test")):
+            flag[0] = True
+    sc = _mcb_go(m, _mcb_new("mcb12f", scs), four, on_row=row_stop, should_stop=lambda: flag[0])
+    ran = {(c[0], c[1]) for c in sc.calls}
+    check("S12 ★前置★ 停在第二組中途:money 那一組的 moneyOnly 跑過、同組的 moneyTwo 與後面的 cart 那一組都沒跑",
+          not sc.exc and flag[0] and ("money", "moneyOnly") in ran and "cart" not in _mcb_tags(sc) and not any(c[1] == "moneyTwo" for c in sc.calls), _mcb_dump(sc))
+    check("S12 第二組跑到一半逐列回呼喊停 → 引擎回來之後沒有留下任何一棵樹(git worktree list 只有主工作目錄)",
+          bool(sc.spy.trees) and sc.left == [] and not any(os.path.exists(t) for t in sc.spy.trees)
+          and sorted(p for k, p in sc.spy.order if k == "close") == sorted(sc.spy.trees), _mcb_dump(sc))
+
+    def row_boom(row):
+        if "moneyOnly" in str(row.get("test")):
+            raise RuntimeError("mcb 丟例外")
+    sc = _mcb_go(m, _mcb_new("mcb12g", scs), four, on_row=row_boom)
+    check("S12 ★前置★ 第二組跑到一半逐列回呼丟例外:例外真的穿出引擎、money 那一組跑過、cart 那一組沒跑",
+          "mcb 丟例外" in sc.exc and "money" in _mcb_tags(sc) and "cart" not in _mcb_tags(sc), _mcb_dump(sc))
+    check("S12 走訪中途丟例外 → 沒有留下沒收的樹", bool(sc.spy.trees) and sc.left == [] and not any(os.path.exists(t) for t in sc.spy.trees), _mcb_dump(sc))
+
+
+def _mcb_s12_two_platforms(m, scs):
+    """預期值表 609、610、611 三列:沒用到樹的組是最後一個組也要收;平台之間不共用;平台交錯時先開的那棵留到它的最後一個組。"""
+    # android 的最後一個組是同名那一組(不用樹),接著才輪到 android2
+    sc = _mcb_go(m, _mcb_new("mcb12h", scs, two=True), ("moneyOnly", "cartOnly", "zeroIsRejected", "otherOnly"), as_json=True)
+    rows = sc.out if isinstance(sc.out, list) else []
+    a_opens = [e for e in sc.spy.opens if e["where"] == sc.P]
+    b_opens = [e for e in sc.spy.opens if e["where"] == sc.P2]
+    check("S12 ★前置★ 兩個平台兩個 repo:引擎沒丟例外,money、cart、other2 三條指令都有跑,android2 的樹開在第二個 repo",
+          not sc.exc and {"money", "cart", "other2"} <= _mcb_tags(sc) and len(b_opens) == 1, _mcb_dump(sc))
+    check("S12 android 兩個用樹的組(money、cart)只開一棵樹",
+          len(a_opens) == 1 and _mcb_cwds(sc, "money") == _mcb_cwds(sc, "cart") == {a_opens[0]["path"]}, _mcb_dump(sc))
+    z = [r for r in rows if r.get("test") == "zeroIsRejected"]
+    check("S12 同名那一條記一列錯誤(說明以「模組指令表:」開頭)、沒有為它跑任何指令",
+          len(z) == 1 and z[0].get("verdict") == "error" and str(z[0].get("detail", "")).startswith("模組指令表:")
+          and not any(c[1] == "zeroIsRejected" for c in sc.calls), f"{rows} {_mcb_dump(sc)}")
+    check("S12 同名組(不用樹)是 android 的最後一個組 → android2 的樹開起來的那一刻,android 的樹已經收掉(git worktree list 看不到)",
+          len(a_opens) == 1 and len(b_opens) == 1 and b_opens[0]["lists"][sc.P] == []
+          and sc.spy.order.index(("close", a_opens[0]["path"])) < sc.spy.order.index(("open", b_opens[0]["path"])), _mcb_dump(sc))
+    check("S12 引擎回來之後兩個 repo 都沒有留下樹", bool(sc.spy.trees) and sc.left == [], _mcb_dump(sc))
+
+    # 兩個平台各一條
+    sc = _mcb_go(m, _mcb_new("mcb12i", scs, two=True), ("moneyOnly", "otherOnly"))
+    op = [*sc.spy.opens, {}, {}]
+    check("S12 ★前置★ 兩個平台各一條:引擎沒丟例外、兩邊都有跑", not sc.exc and "other2" in _mcb_tags(sc) and bool(_mcb_tags(sc) & set(_MCB_ANDROID_TAGS)), _mcb_dump(sc))
+    check("S12 兩個平台各一條 → 開了兩棵樹,各在自己的平台根所在 repo 底下(開好的那一刻登記在各自 repo 的 git worktree list)",
+          len(sc.spy.trees) == 2 and op[0].get("where") == sc.P and sc.t[0] in op[0]["lists"][sc.P] and sc.t[0] not in op[0]["lists"][sc.P2]
+          and op[1].get("where") == sc.P2 and sc.t[1] in op[1]["lists"][sc.P2] and sc.t[1] not in op[1]["lists"][sc.P], _mcb_dump(sc))
+    check("S12 沒有一棵被兩個平台用到(android 的呼叫只在第一棵、android2 的只在第二棵)",
+          len(sc.spy.trees) == 2 and _mcb_cwds(sc, *_MCB_ANDROID_TAGS) == {sc.t[0]} and _mcb_cwds(sc, "other2") == {sc.t[1]}, _mcb_dump(sc))
+    check("S12 android 的樹收掉之後才開 android2 的;引擎回來之後都收掉",
+          sc.spy.order == [("open", sc.t[0]), ("close", sc.t[0]), ("open", sc.t[1]), ("close", sc.t[1])] and sc.left == [], _mcb_dump(sc))
+
+    # 平台交錯:android(app)→ android2 → android(money)
+    sc = _mcb_go(m, _mcb_new("mcb12j", scs, two=True), ("appOnly", "otherOnly", "moneyOnly"))
+    op = [*sc.spy.opens, {}, {}]
+    closes = {e["path"]: e for e in sc.spy.events if e["kind"] == "close"}
+    check("S12 ★前置★ 平台交錯:引擎沒丟例外,app、other2、money 三條指令都有跑,而且順序是 app → other2 → money",
+          not sc.exc and _mcb_tags(sc) == {"app", "other2", "money"}
+          and [t for i, t in enumerate(c[0] for c in sc.calls) if i == 0 or t != sc.calls[i - 1][0]] == ["app", "other2", "money"], _mcb_dump(sc))
+    check("S12 平台交錯 → 總共開兩棵樹(android 一棵、android2 一棵)",
+          len(sc.spy.trees) == 2 and op[0].get("where") == sc.P and op[1].get("where") == sc.P2, _mcb_dump(sc))
+    check("S12 平台交錯 → android2 那一組在跑的時候 android 的樹還開著(android2 的樹開好的那一刻,android 的樹還登記著:同時兩棵)",
+          len(sc.spy.trees) == 2 and op[1].get("where") == sc.P2 and op[1]["lists"][sc.P] == [sc.t[0]] and op[1]["lists"][sc.P2] == [sc.t[1]], _mcb_dump(sc))
+    check("S12 平台交錯 → android2 的樹在它那一組跑完就收(收的當下 money 那一組還沒開跑,而且比 android 的樹早收)",
+          sc.t[1] in closes and "other2" in closes[sc.t[1]]["tags"] and "money" not in closes[sc.t[1]]["tags"] and "money" in _mcb_tags(sc)
+          and sc.t[0] in closes and sc.spy.order.index(("close", sc.t[1])) < sc.spy.order.index(("close", sc.t[0])), _mcb_dump(sc))
+    check("S12 平台交錯 → appOnly 與 moneyOnly 兩組的假腳本呼叫在同一個樹路徑底下",
+          bool(sc.t[0]) and _mcb_cwds(sc, "app") == _mcb_cwds(sc, "money") == {sc.t[0]}, _mcb_dump(sc))
+    check("S12 平台交錯 → 引擎回來之後兩個 repo 都沒有留下樹", bool(sc.spy.trees) and sc.left == [], _mcb_dump(sc))
+
+
+def t_guard_kill_shared_tree():
+    """[選擇點與人裁依模組換指令 S12] 同一次引擎呼叫(cmd_guard_kill 帶臨時配方)裡,同一個平台、起點提交相同而且樹乾淨的各組依序共用一棵隔離工作樹、
+    只換指令;樹在那個平台最後一個組跑完時收(最後一個組沒用到樹也一樣);乾淨與否用 _dirty_non_bookkeeping 判,回非空清單、回 None 或起點提交變了
+    就收掉舊樹另開;平台交錯時先開的那棵留到它的最後一個組;--keep-worktree 每個平台留一棵;中途喊停或丟例外不留樹;不同平台不共用。
+    判準來源:計劃〈共用工作樹〉寫法各條與〈預期值表〉S12 九列。觀察手段:包一層的 _isolated_worktree(記開與收的先後、當下的 git worktree list)、
+    假腳本記到的工作目錄、引擎回來之後的 git worktree list;_dirty_non_bookkeeping 的替身依傳入路徑分流。
+    應抓到的錯:臨時配方不分組或每組各開一棵、樹髒了或起點變了還沿用、把「查不到」當乾淨、未提交警告那一次呼叫被當成樹的乾淨檢查、
+    不用樹的最後一組沒把樹收掉(拖到整次結束才收)、平台交錯時提早收或共用別的平台的樹、喊停或例外時漏收、--keep-worktree 仍然每組留一棵。"""
+    m = _load_lumos_module()
+    scs = []
+    try:
+        _mcb_s12_share(m, scs)
+        _mcb_s12_head_keep_stop(m, scs)
+        _mcb_s12_two_platforms(m, scs)
+    finally:
+        _mcb_drop(scs)
+    print("  ✓ t_guard_kill_shared_tree")
+
+
+def t_guard_kill_dirty_gov_only():
+    """[選擇點與人裁依模組換指令 S9] 殺傷力驗證的「有未提交變更」警告改用既有的簿記判法(_dirty_non_bookkeeping(平台根, untracked=True)):
+    平台根所在 repo 沒提交的只有簿記檔(治理帳、用量帳、代碼審留痕資料夾)時不印;還有別的檔(含沒被追蹤的)照印、句子不變;
+    它回查不到(None)時不印。對照:留痕資料夾的上層整個沒被追蹤時 git 只回上層那一行、對不上簿記清單,警告照印(既有函式的限制)。
+    判準來源:計劃〈問題單 13 點處置〉只有簿記檔改過那一段與〈預期值表〉S9 五列;固定件的路徑照主程式的 _BOOKKEEPING_FILES、_BOOKKEEPING_DIRS。
+    應抓到的錯:仍然自己跑 git status 讀原文(只有治理帳改過也警告)、只扣治理帳一支、沒被追蹤的檔不算了、回 None 時當成有變更、警告句子被改。"""
+    import os
+    m = _load_lumos_module()
+    tops = []
+    sent = "⚠ android repo 有未提交變更——不會進沙盒(kill 以 HEAD 為基準),配方/測試需先 commit"
+    try:
+        proj, kg, ctl = _mc_kill_repo([_mc_recipe()], tag="mcb9")
+        tops.append(proj.parent)
+        gov, usage = proj / "docs" / ".governance-log.jsonl", proj / "docs" / ".usage-log.jsonl"
+        trail = proj / "governance" / "code-loop" / "L1" / "r1-seat.json"
+        gov.write_text('{"gate": "bound-tests"}\n', encoding="utf-8")
+        _kr_commit(proj, "gov log")
+        check("S9 ★前置★ 固定件的路徑真的在簿記清單裡(治理帳、用量帳是清單裡的檔,代碼審留痕資料夾是清單裡的資料夾)",
+              "docs/.governance-log.jsonl" in m._BOOKKEEPING_FILES and "docs/.usage-log.jsonl" in m._BOOKKEEPING_FILES
+              and "governance/code-loop/" in m._BOOKKEEPING_DIRS, f"{m._BOOKKEEPING_FILES} {m._BOOKKEEPING_DIRS}")
+
+        def status():
+            return sorted(ln for ln in _kr_git(proj, "status", "--porcelain").stdout.splitlines() if ln.strip())
+
+        def run(**kw):
+            """跑一次一般殺傷力驗證(筆記登記的配方)→ (跑之前的 git status, rc, 輸出, 假腳本有沒有被叫到);跑完清掉它自己寫的殺傷力帳本。"""
+            before = status()
+            rc, out, err = _mc_gk(m, kg, **kw)
+            _mc_kill_log(kg, clear=True)
+            return before, rc, out + err, bool(_mc_log(ctl, clear=True))
+
+        def gov_dirty():
+            gov.write_text('{"gate": "bound-tests"}\n{"gate": "choice-kill"}\n', encoding="utf-8")
+
+        before, rc, out, ran = run()
+        check("S9 ★前置★ 工作目錄乾淨 → 殺傷力照跑(假腳本被叫到、判殺掉)、沒有警告", before == [] and rc == 0 and ran and _MCB_WARN not in out, f"{before} rc={rc} {out}")
+
+        gov_dirty()
+        before, rc, out, ran = run()
+        check("S9 ★前置★ 沒提交的只有治理帳那一支(已追蹤、改了沒暫存);殺傷力照跑", before == [" M docs/.governance-log.jsonl"] and rc == 0 and ran, f"{before} rc={rc}")
+        check("S9 只有治理帳有沒提交的改動 → 輸出沒有「有未提交變更」", before == [" M docs/.governance-log.jsonl"] and _MCB_WARN not in out, out)
+
+        # ★對照★ governance/ 整個資料夾還沒被追蹤:git 只回上層那一行,對不上簿記清單
+        _kr_git(proj, "checkout", "--", "docs/.governance-log.jsonl")
+        trail.parent.mkdir(parents=True)
+        trail.write_text("{}\n", encoding="utf-8")
+        before, rc, out, ran = run()
+        check("S9 ★對照★ governance/ 整個沒被追蹤、沒提交的只有它底下留痕資料夾的一支新檔 → git 只回 governance/ 一行,警告照印",
+              before == ["?? governance/"] and ran and out.count(sent) == 1, f"{before} {out}")
+
+        # governance/ 底下有提交過的檔之後,git 才會回到留痕資料夾那一層
+        trail.unlink()
+        (proj / "governance" / "README.md").write_text("gov\n", encoding="utf-8")
+        _kr_commit(proj, "governance has a tracked file")
+        trail.parent.mkdir(parents=True, exist_ok=True)
+        trail.write_text("{}\n", encoding="utf-8")
+        usage.write_text('{"cmd": "search"}\n', encoding="utf-8")
+        before, rc, out, ran = run()
+        check("S9 ★前置★ governance/ 有已追蹤的檔時,git 回的是用量帳與留痕資料夾那一層(兩行都在簿記清單裡)",
+              before == ["?? docs/.usage-log.jsonl", "?? governance/code-loop/"] and rc == 0 and ran, f"{before} rc={rc}")
+        check("S9 沒提交的只有用量帳與代碼審留痕資料夾裡一支沒被追蹤的新檔 → 輸出沒有「有未提交變更」(扣的是整份簿記清單)",
+              before == ["?? docs/.usage-log.jsonl", "?? governance/code-loop/"] and _MCB_WARN not in out, out)
+        usage.unlink()
+        _ksp_sh.rmtree(proj / "governance" / "code-loop")
+
+        # 除了治理帳還有別的檔
+        gov_dirty()
+        (proj / "prod.py").write_text("def clamp(n):\n    return n  # edited\n", encoding="utf-8")
+        before, rc, out, ran = run()
+        check("S9 除了治理帳還有一支正式碼沒提交 → 有警告,句子逐字同改之前、只印一次",
+              before == [" M docs/.governance-log.jsonl", " M prod.py"] and ran and out.count(sent) == 1 and out.count(_MCB_WARN) == 1, f"{before} {out}")
+        _kr_git(proj, "checkout", "--", "prod.py")
+        (proj / "scratch-note.txt").write_text("x\n", encoding="utf-8")
+        before, rc, out, ran = run()
+        check("S9 除了治理帳只多一支不在簿記清單裡、沒被追蹤的新檔 → 一樣有警告(沒被追蹤的檔照算)",
+              before == [" M docs/.governance-log.jsonl", "?? scratch-note.txt"] and ran and out.count(sent) == 1 and out.count(_MCB_WARN) == 1, f"{before} {out}")
+
+        # 換成替身:對平台根回指定的值(其餘路徑——隔離工作樹——回空清單)。工作目錄的實況刻意跟替身的回傳相反,看得出警告是照替身決定的
+        real_p = os.path.realpath(str(proj))
+
+        def stubbed(val):
+            with _McbSpy(m, ctl, [proj], dirty=lambda _spy, rp, _real: val if rp == real_p else []) as spy:
+                before, _rc, out, ran = run()
+            return before, out, ran, [d for d in spy.dirty_calls if d["path"] == real_p]
+        (proj / "scratch-note.txt").unlink()
+        _kr_git(proj, "checkout", "--", "docs/.governance-log.jsonl")
+        before, out, ran, calls = stubbed(["core/Changed.kt"])
+        check("S9 替身回一項路徑的清單(工作目錄實際上是乾淨的)→ 有警告、句子不變", before == [] and ran and out.count(sent) == 1, f"{before} {out}")
+        check("S9 判斷走 _dirty_non_bookkeeping:對平台根叫、帶 untracked=True、同一個平台只叫一次",
+              len(calls) == 1 and calls[0]["untracked"] is True, str(calls))
+        (proj / "scratch-note.txt").write_text("x\n", encoding="utf-8")
+        for label, val in (("空清單", []), ("None(查不到)", None)):
+            before, out, ran, calls = stubbed(val)
+            check(f"S9 替身回{label}(工作目錄實際上有沒被追蹤的檔)→ 沒有警告",
+                  before == ["?? scratch-note.txt"] and ran and bool(calls) and _MCB_WARN not in out, f"{before} calls={calls} {out}")
+    finally:
+        _mc_cleanup(*tops)
+    print("  ✓ t_guard_kill_dirty_gov_only")
+
+
+def _mcb_tg(m, pd, name, plat="android", cache=None):
+    """叫共用查法 → (清單, 錯誤, 例外文字);例外不往外丟(S8 有一列就是在看例外有沒有穿出來)。"""
+    try:
+        lst, err = m._module_cmd_targets(pd, plat, name, m._ModuleCmdCache() if cache is None else cache)
+        return lst, err, ""
+    except Exception as ex:
+        return None, None, f"{type(ex).__name__}: {ex}"
+
+
+def _mcb_s8_unlistable(m, proj, ctl, hidden, rel):
+    """t_module_cmd_index_gaps 的一段:core/money 放測試的資料夾已經改成能進不能列(呼叫端負責改回來)。預期值表 592、593、594 三列與計劃點名的兩個機制。"""
+    import os
+    app, checkout = _mc_cmd("app"), _mc_cmd("checkout")
+    pd = _mc_load(m, proj, _mcb_cfg())[0]
+    pd0 = _mc_load(m, proj, _mcb_cfg(table=_MC_NONE))[0]
+    listed, inside = True, ""
+    try:
+        os.listdir(hidden)
+    except PermissionError:
+        listed = False
+    try:
+        inside = (hidden / "MoneyTest.kt").read_text(encoding="utf-8")
+    except OSError as ex:
+        inside = f"讀不到:{ex}"
+    check("S8 ★前置★ 那個資料夾真的是能進不能列(列不出來,但裡面的測試檔指名還讀得到)", not listed and "moneyOnly" in inside, f"listed={listed} {inside[:80]}")
+
+    lst, err, exc = _mcb_tg(m, pd, "moneyOnly")
+    check("S8 有表的平台底下有資料夾列不出來、查的 moneyOnly 不在索引裡 → 共用查法回錯誤、不回指令(不退回平台指令)",
+          not exc and lst == [] and err is not None, f"{lst} {err} {exc}")
+    check("S8 那句錯誤點名平台、含「列不出來」與那個資料夾、講索引不完整與測試名",
+          str(err).startswith("平台 android 底下有資料夾列不出來(") and rel in str(err)
+          and str(err).endswith("),測試檔的索引不完整,分不出測試 moneyOnly 在哪個模組;請修好資料夾權限"), str(err))
+    _mc_log(ctl, clear=True)
+    try:
+        res = _mc_quiet(m._run_bound_tests, proj, [("Systems/Pay.md", "android", "moneyOnly", "real")])[0][0]
+    except Exception as ex:
+        res = [("", "", "", f"例外 {type(ex).__name__}: {ex}", "", 0)]
+    log = _mc_log(ctl, clear=True)
+    check("S8 合約測試閘對它判證不出、說明講列不出來,沒有任何指令是為它跑的(不是用平台那條 app 指令跑)",
+          len(res) == 1 and res[0][3] == "unproven" and "列不出來" in str(res[0][4]) and str(res[0][4]).startswith("模組指令表:") and log == [], f"{res} {log}")
+
+    got = _mcb_tg(m, pd, "appOnly")
+    check("S8 同樣的權限、查 appOnly(在索引裡)→ 回一項、指令是平台的 run_cmd", got == ([("app", app, False)], None, ""), str(got))
+    got = _mcb_tg(m, pd, "zeroIsRejected")
+    check("S8 同樣的權限、查 zeroIsRejected(列得出的那一份在索引裡)→ 照索引回查得到的那一份(feature/checkout/impl 那條)",
+          got == ([("feature/checkout/impl", checkout, True)], None, ""), str(got))
+
+    keep_idx, idx_calls = m._platform_name_files, []
+
+    def counting_idx(*a, **k):
+        idx_calls.append(1)
+        return keep_idx(*a, **k)
+    m._platform_name_files = counting_idx
+    try:
+        got = _mcb_tg(m, pd0, "moneyOnly")
+        with_table = _mcb_tg(m, pd, "appOnly")
+    finally:
+        m._platform_name_files = keep_idx
+    check("S8 沒寫表的設定、同樣的權限、查 moneyOnly → 回一項平台的 run_cmd(跟改之前相同)", got == ([(None, app, False)], None, ""), str(got))
+    check("S8 沒有表的平台不建索引(計數的對照:有表的那次查詢建了一次,沒有表的那次是零次)", with_table[2] == "" and len(idx_calls) == 1, f"{len(idx_calls)} {with_table}")
+
+    # 計劃點名的兩個機制:_walk_test_files 的 on_error、快取多一本 gaps
+    prof, errs, files, why = pd["platforms"]["android"]["profile"], [], None, ""
+    try:
+        files = [os.path.relpath(p, str(proj)).replace(os.sep, "/") for p, _t in m._walk_test_files(str(proj), prof, with_path=True, on_error=errs.append)]
+    except TypeError as ex:
+        why = f"TypeError: {ex}"
+    check("S8 _walk_test_files 帶 on_error → 列不出的資料夾交給它(一個 OSError、指著那個資料夾),其他測試檔照樣吐出來",
+          files is not None and len(errs) == 1 and isinstance(errs[0], OSError) and os.path.realpath(str(errs[0].filename)) == os.path.realpath(str(hidden))
+          and "app/src/test/kotlin/AppTest.kt" in files and f"{rel}/MoneyTest.kt" not in files, f"{why} errs={errs} files={files}")
+    plain = [os.path.relpath(p, str(proj)).replace(os.sep, "/") for p, _t in m._walk_test_files(str(proj), prof, with_path=True)]
+    check("S8 _walk_test_files 不帶 on_error → 行為不變:列不出的資料夾安靜跳過、不丟例外", "app/src/test/kotlin/AppTest.kt" in plain and f"{rel}/MoneyTest.kt" not in plain, str(plain))
+    cache = m._ModuleCmdCache()
+    _mcb_tg(m, pd, "appOnly", cache=cache)
+    gaps = getattr(cache, "gaps", None)
+    key = (os.path.abspath(str(pd["platforms"]["android"]["root"])), "android")
+    check("S8 快取多一本 gaps:跟 index 同一個鍵 → 列不出的資料夾相對路徑清單",
+          isinstance(gaps, dict) and key in cache.index and list(gaps.get(key) or []) == [rel], f"gaps={gaps} index={list(cache.index)}")
+
+
+def t_module_cmd_index_gaps():
+    """[選擇點與人裁依模組換指令 S8] 共用查法(_module_cmd_targets)對索引不完整與取不到絕對路徑的處理:有表的平台底下有資料夾列不出來、
+    而查的測試名不在索引裡 → 不退回平台指令、回一句點名資料夾的錯誤(合約測試閘因此判證不出);測試名在索引裡照索引回;沒有表的平台不受影響;
+    平台根是相對路徑、取絕對路徑丟 FileNotFoundError → 回錯誤、例外不穿出去。
+    判準來源:計劃〈問題單 13 點處置〉索引不完整、取不到絕對路徑兩段與〈預期值表〉S8 四列。
+    應抓到的錯:列不出的資料夾被安靜跳過(測試改用平台指令跑)、有缺口就把索引裡查得到的也一起擋掉、沒有表的平台也開始掃檔、取絕對路徑的例外穿出共用查法。
+    權限那幾列以 root 身分跑時略過(權限擋不住);改過的權限在 finally 改回來。"""
+    import contextlib
+    import io
+    import os
+    m = _load_lumos_module()
+    # 選擇點開跑的提醒:被表拒絕的守衛測試分兩種講——同名落在多個模組的叫人改名,共用查法回錯誤(索引不完整)的不叫人改名
+    old_order = m._choice_test_order
+    m._choice_test_order = lambda guard, rel_: [{"plat": "android", "name": n} for n in ("dupName", "gapName", "okName")]
+    try:
+        g = {"gkeys": {("android", "dupName"): (None, "模組指令表:平台 android 的測試 dupName 在多個表內的模組各有一份;不替你挑一支跑——請把其中一支改名"),
+                       ("android", "gapName"): (None, "模組指令表:資料夾列不出來;殺傷力驗證要一支明確的測試,不替你挑一支跑"),
+                       ("android", "okName"): (("android", "core/money"), None)}}
+        eb, ob = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(eb), contextlib.redirect_stdout(ob):
+            m._choice_kill_group_say(g, [{"file": "a.kt"}])
+        el = [ln for ln in eb.getvalue().splitlines() if ln.startswith("⚠ 模組指令表:")]
+        check("S8 選擇點開跑提醒:同名的那一支單獨一句、叫人改名,不把索引不完整的那一支算進去",
+              sum(1 for ln in el if "有 1 支守衛測試同名落在多個模組" in ln and "dupName" in ln and "gapName" not in ln and "改名" in ln) == 1, eb.getvalue())
+        check("S8 選擇點開跑提醒:索引不完整而被拒的那一支另一句、講查不出所屬的模組、不叫人改名",
+              sum(1 for ln in el if "有 1 支守衛測試查不出所屬的模組" in ln and "gapName" in ln and "dupName" not in ln and "改名" not in ln) == 1, eb.getvalue())
+        check("S8 同上:提醒恰兩句,分組說明照印分到模組的那一支", len(el) == 2 and "模組 core/money 1 支測試" in ob.getvalue(), eb.getvalue() + ob.getvalue())
+        g["gkeys"].pop(("android", "gapName"))
+        m._choice_test_order = lambda guard, rel_: [{"plat": "android", "name": n} for n in ("dupName", "okName")]
+        eb2 = io.StringIO()
+        with contextlib.redirect_stderr(eb2), contextlib.redirect_stdout(io.StringIO()):
+            m._choice_kill_group_say(g, [{"file": "a.kt"}])
+        check("S8 ★對照★ 只有同名的那一支時不印「查不出所屬的模組」那一句", "查不出所屬的模組" not in eb2.getvalue() and "同名落在多個模組" in eb2.getvalue(), eb2.getvalue())
+    finally:
+        m._choice_test_order = old_order
+    tops = []
+    app, money = _mc_cmd("app"), _mc_cmd("money")
+    rel = "core/money/src/test/kotlin"
+    try:
+        proj, _kg, ctl = _mc_repo(cfg=_mcb_cfg(), tests=_MCB_TESTS, builds=_MCB_BUILDS, tag="mcb8")
+        tops.append(proj.parent)
+        hidden = proj / rel
+        pd = _mc_load(m, proj, _mcb_cfg())[0]
+        got = _mcb_tg(m, pd, "moneyOnly")
+        res = _mc_quiet(m._run_bound_tests, proj, [("Systems/Pay.md", "android", "moneyOnly", "real")])[0][0]
+        check("S8 ★前置★ 權限正常時 moneyOnly 查到 core/money 那條,合約測試閘用它跑到綠",
+              got == ([("core/money", money, True)], None, "") and [r[3] for r in res] == ["green"] and _mc_log(ctl, clear=True) == ["money moneyOnly"], f"{got} {res}")
+        if os.geteuid() == 0:
+            print("  (S8 權限那幾列略過:以 root 身分跑,權限擋不住任何查詢,造不出列不出來的資料夾)")
+        else:
+            os.chmod(hidden, 0o300)   # 能進、不能列
+            try:
+                _mcb_s8_unlistable(m, proj, ctl, hidden, rel)
+            finally:
+                os.chmod(hidden, 0o755)   # 一定改回來,不然臨時目錄刪不掉
+            got = _mcb_tg(m, pd, "moneyOnly")
+            check("S8 ★對照★ 權限改回來之後(新的一份快取)moneyOnly 又查得到 core/money 那條:前面的錯誤是列不出來造成的",
+                  got == ([("core/money", money, True)], None, ""), str(got))
+
+        # 平台根是相對路徑(單平台寫法:根是呼叫端傳的原樣)、取絕對路徑丟 FileNotFoundError(工作目錄被刪時的實況)
+        rel_cfg = {"test_profile": "kotlin-junit", "test": {"run_cmd": app, "module_cmds": {"core/money": money}}}
+        cwd0, keep_abs, hits = os.getcwd(), os.path.abspath, []
+
+        def gone(p):
+            if not os.path.isabs(os.fspath(p)):
+                hits.append(os.fspath(p))
+                raise FileNotFoundError(2, "No such file or directory")
+            return keep_abs(p)
+        os.chdir(proj)
+        try:
+            pr = _mc_load(m, Path("."), rel_cfg)[0]
+            root_rel = not os.path.isabs(str(pr["platforms"]["kotlin-junit"]["root"]))
+            before = _mcb_tg(m, pr, "moneyOnly", plat="kotlin-junit")
+            os.path.abspath = gone
+            try:
+                lst, err, exc = _mcb_tg(m, pr, "moneyOnly", plat="kotlin-junit")
+            finally:
+                os.path.abspath = keep_abs
+        finally:
+            os.chdir(cwd0)
+        check("S8 ★前置★ 平台根是相對路徑、沒換替身時 moneyOnly 查得到 core/money 那條;換上替身後取絕對路徑真的被叫到",
+              root_rel and before == ([("core/money", money, True)], None, "") and bool(hits), f"rel={root_rel} {before} hits={hits}")
+        check("S8 取絕對路徑丟 FileNotFoundError → 沒有例外穿出共用查法", exc == "", exc)
+        check("S8 取絕對路徑丟 FileNotFoundError → 回錯誤、不回指令,錯誤點名平台、含「取不到絕對路徑」、講這次判不出用哪條指令",
+              lst == [] and str(err).startswith("平台 kotlin-junit 的平台根取不到絕對路徑") and str(err).endswith("這支測試這次判不出用哪條指令"), f"{lst} {err} {exc}")
+    finally:
+        _mc_cleanup(*tops)
+    print("  ✓ t_module_cmd_index_gaps")
+
+
+# ───────────── 選擇點與人裁依模組換指令(Projects/選擇點與人裁依模組換指令_計劃)S5:人裁 ─────────────
+# 例設定(計劃〈預期值表〉開頭):平台 android(kotlin-junit、平台根是專案根)、run_cmd 指 app、表列 core/money、feature/checkout/impl、feature/cart。
+# 假 gradlew(提交進專案、在隔離工作樹裡被叫):任務名去掉最後一段就是模組資料夾,只有那個資料夾的測試檔裡有那支測試才「找得到」(找不到回 1,
+# 像真的 Gradle 的 No tests found);正式碼被套了壞法(Screen.kt 換成 flatMapConcat、Vm.kt 的 === 換成 !==)而且測試名列在 KILL 裡就紅。
+# 每次被叫在控制資料夾(專案外)的 log 記一行「任務<TAB>測試名<TAB>base|mut<TAB>found|missing」。
+_MCS_GRADLEW = r'''import os
+import re
+import sys
+CTL = %r
+KILL = %r
+args = sys.argv[1:]
+names, tasks, i = [], [], 0
+while i < len(args):
+    a = args[i]
+    if a == "--tests" and i + 1 < len(args):
+        names.append(args[i + 1].lstrip("*"))
+        i += 2
+        continue
+    if not a.startswith("-"):
+        tasks.append(a)
+    i += 1
+task = tasks[0] if tasks else ""
+name = names[0] if names else ""
+mod = "/".join(task.strip(":").split(":")[:-1])
+
+
+def read(rel):
+    try:
+        with open(rel, encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+found = False
+for base, _dirs, files in os.walk(os.path.join(mod, "src", "test")):
+    for fn in files:
+        if re.search(r"\bfun %%s\(" %% re.escape(name), read(os.path.join(base, fn))):
+            found = True
+mut = "flatMapConcat { search" in read(%r) or "!==" in read(%r)
+with open(os.path.join(CTL, "log"), "a", encoding="utf-8") as fh:
+    fh.write("\t".join([task, name, "mut" if mut else "base", "found" if found else "missing"]) + "\n")
+if not found:
+    print("FAILURE: Build failed with an exception.")
+    print("No tests found for given includes: [*" + name + "](--tests filter)")
+    sys.exit(1)
+if mut and name in KILL:
+    print("x.T > " + name + " FAILED")
+    print("    java.lang.AssertionError: expected:<1> but was:<2>")
+    sys.exit(1)
+print("x.T > " + name + " PASSED")
+print("BUILD SUCCESSFUL in 1s")
+'''
+_MCS_APP_CMD = "./gradlew :app:testDebugUnitTest --tests '*{method}'"
+_MCS_TABLE = {"core/money": "./gradlew :core:money:test --tests '*{method}'",
+              "feature/checkout/impl": "./gradlew :feature:checkout:impl:testDebugUnitTest --tests '*{method}'",
+              "feature/cart": "./gradlew :feature:cart:testDebugUnitTest --tests '*{method}'"}
+_MCS_TESTS = {"app/src/test/kotlin/AppTest.kt": ("appOnly", "appTwo"),
+              "core/money/src/test/kotlin/MoneyTest.kt": ("moneyOnly", "moneyTwo", "zeroIsRejected"),
+              "feature/checkout/impl/src/test/kotlin/CheckoutTest.kt": ("checkoutOnly", "checkoutTwo", "zeroIsRejected"),
+              "feature/cart/src/test/kotlin/CartTest.kt": ("cartOnly", "cartTwo"),
+              "lib/extra/src/test/kotlin/ExtraTest.kt": ("extraOnly",)}
+_MCS_SCREEN = "core/money/src/main/kotlin/app/Screen.kt"   # 情境段那條路改壞的檔(第 4 行的 flatMapLatest)
+_MCS_VM = "core/money/src/main/java/x/Vm.kt"               # 選擇點那條路改壞的檔(第 5、6 行各一個 === 的選擇點)
+_MCS_PLAN = "Projects/搜尋_計劃"
+_MCS_TABLE_ADVICE = "照上面那句修模組指令表,或把同名的測試改名;修好、提交後再跑"
+_MCS_OLD_ABORT_ADVICE = ("先讓綁定的那支在原碼上真的跑到而且綠:被跳過的(例如沒設連線字串的 SkippableFact)要讓它能跑,篩選沒選到要改 run_cmd 或綁定名,"
+                         "同名分不清就改綁含命名空間的全名;是逾時就放寬時限")
+
+
+def _mcs_cfg(table=None, **more):
+    """例設定(多平台寫法、一個平台 android);table 換掉整張表,more 併進表。"""
+    return {"platforms": {"android": {"profile": "kotlin-junit", "root": ".", "run_cmd": _MCS_APP_CMD,
+                                      "module_cmds": {**(dict(_MCS_TABLE) if table is None else table), **more}}}}
+
+
+def _mcs_repo(kill=("moneyOnly", "appTwo")):
+    """人裁兩條路共用的專案:main 上是例設定的樹(五個模組各一支建置檔,feature/cart 的是 Android 函式庫)、測試檔、假 gradlew、計劃與家節點;
+    feat/sit 上加 Screen.kt(情境段)與 Vm.kt 的兩行選擇點。→ (專案根, 假 ast-grep 目錄, 控制資料夾)。"""
+    ctl = _mc_tmp("mcs-ctl")
+    v = _KSP_V
+    kt = {rel: "import org.junit.Test\n\nclass T {\n" + "".join(f"    @Test\n    fun {n}() {{\n    }}\n\n" for n in names) + "}\n"
+          for rel, names in _MCS_TESTS.items()}
+    builds = {f"{d}/build.gradle.kts": ('plugins {\n    id("com.android.library")\n}\n' if d == "feature/cart" else "// build\n")
+              for d in ("app", "core/money", "feature/checkout/impl", "feature/cart", "lib/extra")}
+    base = {f"{v}/{_MCS_PLAN}.md": _SRL_PLAN.format(accept=_SRL_ACCEPT),
+            f"{v}/Systems/搜尋.md": _KSP_HOME.format(code=_MCS_SCREEN + "\n  - " + _MCS_VM),
+            "settings.gradle.kts": "// settings\n", "gradlew": f"#!{sys.executable}\n" + _MCS_GRADLEW % (str(ctl), tuple(kill), _MCS_SCREEN, _MCS_VM),
+            _MCS_VM: _choice_wrap("        go()\n"), **kt, **builds}
+    src, hits = _ck_hits(2)
+    root = _sit_repo(base, {_MCS_SCREEN: _SRL_KT, _MCS_VM: src}, config=_mcs_cfg())
+    (root / "gradlew").chmod(0o755)
+    subprocess.run(["git", "update-index", "--chmod=+x", "gradlew"], cwd=root, capture_output=True)
+    subprocess.run(["git", "commit", "-qm", "gradlew 可執行"], cwd=root, capture_output=True)
+    return root, _choice_fake_sg({src: hits}), ctl
+
+
+def _mcs_commit(root, cfg=None, msg="c"):
+    """(選填)換設定,然後把工作目錄全部提交(人裁要求簿記檔以外乾淨)。"""
+    import json as _j
+    if cfg is not None:
+        (Path(root) / ".lumos" / "config.json").write_text(_j.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=root, capture_output=True)
+    subprocess.run(["git", "commit", "-qm", msg], cwd=root, capture_output=True)
+
+
+def _mcs_log(ctl, clear=True):
+    """假 gradlew 的紀錄 → [[任務, 測試名, base|mut, found|missing]…];預設讀完清掉。"""
+    p = Path(ctl) / "log"
+    rows = [ln.split("\t") for ln in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+    if clear and p.exists():
+        p.unlink()
+    return rows
+
+
+def _mcs_seg(root, cat, test, clause=_SRL_CLAUSE):
+    """情境段那條路:真的指令入口(子程序 lumos situation-rule --seg …),段身分照這次範圍(main..HEAD)現算。"""
+    m = _load_lumos_inproc()
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+    rows, _e = m._kt_decision_table(cat)
+    seg = next((s["seg"] for s in m._kt_situation_segments(root, "main..HEAD", sha, table=rows) if s["file"] == _MCS_SCREEN), None)
+    return _srl_run(root, cat, *_srl_args(seg or "x", **{"--file": _MCS_SCREEN, "--test": test, "--clause": clause}))
+
+
+def _mcs_point(root, fake, line, test, clause=_CK_POINT_CLAUSE):
+    """選擇點那條路:真的指令入口(子程序 lumos situation-rule --point …)。"""
+    return subprocess.run([sys.executable, GRAPHCTL, "--vault", str(Path(root) / _KSP_V), "situation-rule", "--point", f"{_MCS_VM}:{line}",
+                           "--plan", _MCS_PLAN, "--clause", clause, "--test", test, "--consent", "好,照這條寫回", "--diff", "main..HEAD",
+                           "--gap", "spec-missing", "--parent", "none"], cwd=root, capture_output=True, text=True,
+                          env=_ck_env(fake, floor="5"), stdin=subprocess.DEVNULL)
+
+
+def _mcs_block_line(r):
+    """標準錯誤裡「擋下:」開頭的那一行(沒有回空字串)。"""
+    return next((ln for ln in r.stderr.splitlines() if ln.startswith("擋下:")), "")
+
+
+def t_situation_rule_module_cmd():
+    """[選擇點與人裁依模組換指令 S5] 人裁(lumos situation-rule)綁的測試在表內模組時,兩條路(情境段 --seg、選擇點 --point)的事前檢查看那個模組的指令、
+    殺傷力用那條指令量基準(原碼上綠)並跑壞法,訊息不再有空窗期提示,選擇點那條路寫的帳帶引擎交回的模組;表有錯、同名跨模組在叫引擎之前拒絕
+    (結束碼 2、計劃不動、訊息以「擋下:模組指令表:」開頭);Android 任務檢查點名模組、指到表的那一列、不印模組候選;引擎回的錯誤列說明以
+    「模組指令表:」開頭時下一步建議是修表或改名;_situation_rule_kill_advice 只收一個參數,兩句空窗期常數與 _situation_rule_module_gap 不在了。
+    判準來源:計劃〈人裁〉、〈選擇點端〉Android 任務檢查與〈預期值表〉S5 七列(581–587 行)。
+    應抓到的錯:人裁仍用平台的 run_cmd(基準找不到表內模組的測試)、帳上的模組取自事前檢查而不是引擎交回的列、表有錯或同名時照跑引擎、
+    Android 任務檢查讀 Gradle 路徑拼出來的資料夾(不是表的鍵)、空窗期提示沒拿乾淨。"""
+    import inspect
+    m = _load_lumos_inproc()
+    cat = _srl_cat()
+    root = fake = ctl = None
+    try:
+        root, fake, ctl = _mcs_repo()
+        plan = Path(root) / _KSP_V / (_MCS_PLAN + ".md")
+        plan0 = plan.read_bytes()
+
+        # 584 行:同名跨模組(zeroIsRejected 在 core/money 與 feature/checkout/impl 各一份,兩個都在表內、指令不同)→ 兩條路都在叫引擎之前拒絕
+        for label, run in (("情境段", lambda: _mcs_seg(root, cat, "zeroIsRejected")), ("選擇點", lambda: _mcs_point(root, fake, 5, "android:zeroIsRejected"))):
+            r = run()   # 一條路跑完就讀假腳本的紀錄,再跑下一條(先兩條都跑完,第二條會讀到被清掉的空紀錄)
+            line = _mcs_block_line(r)
+            check(f"S5 {label}那條路、人裁綁 zeroIsRejected → 結束碼 2,標準錯誤那一句以「擋下:模組指令表:」開頭、含兩個資料夾、以「殺傷力沒跑,計劃沒動」結尾",
+                  r.returncode == 2 and line.startswith("擋下:模組指令表:") and "core/money" in line and "feature/checkout/impl" in line
+                  and line.endswith("殺傷力沒跑,計劃沒動"), f"rc={r.returncode} {r.stderr[-600:]}")
+            check(f"S5 {label}那條路、綁 zeroIsRejected → 假腳本沒被叫過、計劃沒動", _mcs_log(ctl) == [] and plan.read_bytes() == plan0, r.stderr[-300:])
+
+        # ★對照★ 綁不在表內模組的 appTwo(假腳本設定成壞法下會紅):照舊用平台的 run_cmd、判殺掉、寫回——這一組現在就該綠,
+        # 證明這份夾具的假腳本分得出任務、殺得掉壞法(下面 moneyOnly 那幾條紅不是夾具壞掉)
+        r = _mcs_seg(root, cat, "appTwo", clause=_SRL_CLAUSE.replace("丟掉", "蓋掉"))
+        log = _mcs_log(ctl)
+        app_kl = [x for x in _srl_kill(root) if x.get("test") == "appTwo"]
+        check("S5 ★對照★ 情境段那條路綁 appTwo(不在表內的模組)→ 假腳本記到的基準與壞法都是 :app:testDebugUnitTest、基準找得到而且綠;判殺掉、條款寫回",
+              r.returncode == 0 and log == [[":app:testDebugUnitTest", "appTwo", "base", "found"], [":app:testDebugUnitTest", "appTwo", "mut", "found"]]
+              and "[test:appTwo]" in plan.read_text(encoding="utf-8"), f"rc={r.returncode} {log} {r.stderr[-400:]}")
+        check("S5 ★對照★ 同上:殺傷力帳本那一筆是 killed、沒有弱證據、沒有 module 欄(無模組組)",
+              len(app_kl) == 1 and app_kl[0].get("verdict") == "killed" and app_kl[0].get("weak") is False and "module" not in app_kl[0], str(app_kl)[:400])
+        _mcs_commit(root, msg="對照寫回")
+        plan0 = plan.read_bytes()
+
+        # 581 行:情境段那條路綁 moneyOnly
+        r = _mcs_seg(root, cat, "moneyOnly")
+        log = _mcs_log(ctl)
+        both = r.stdout + r.stderr
+        check("S5 情境段那條路綁 moneyOnly → 假腳本記到的基準是 :core:money:test、原碼上是綠(找得到那支測試)",
+              bool(log) and log[0] == [":core:money:test", "moneyOnly", "base", "found"], f"{log} {r.stderr[-400:]}")
+        check("S5 情境段那條路綁 moneyOnly → 壞法也用 :core:money:test 跑、沒有任何一次是 :app:testDebugUnitTest",
+              [x[2] for x in log] == ["base", "mut"] and all(x[0] == ":core:money:test" for x in log), str(log))
+        check("S5 情境段那條路綁 moneyOnly → 判殺掉(結束碼 0、條款寫回計劃、綁 moneyOnly)",
+              r.returncode == 0 and f"{_SRL_CLAUSE} [test:moneyOnly]" in plan.read_text(encoding="utf-8"), f"rc={r.returncode} {r.stderr[-500:]}")
+        check("S5 情境段那條路綁 moneyOnly → 輸出不含「還不會依模組換指令」(空窗期提示拿掉了)", "還不會依模組換指令" not in both and "不要為此改 run_cmd" not in both,
+              both[-500:])
+        seg_kl = [x for x in _srl_kill(root) if x.get("test") == "moneyOnly"]
+        check("S5 情境段那條路綁 moneyOnly → 殺傷力帳本那一筆是 killed、平台欄 android、module 是 core/money(引擎自己分到模組組)",
+              len(seg_kl) == 1 and seg_kl[0].get("verdict") == "killed" and seg_kl[0].get("platform") == "android" and seg_kl[0].get("module") == "core/money",
+              str(seg_kl)[:400])
+        _mcs_commit(root, msg="情境段寫回")
+
+        # 582 行:選擇點那條路(--point),--test 是 android:moneyOnly
+        r = _mcs_point(root, fake, 5, "android:moneyOnly")
+        log = _mcs_log(ctl)
+        ck = [e for e in _ck_gov(root, kind="choice-kill") if e.get("via") == "situation-rule"]
+        check("S5 選擇點那條路 --test android:moneyOnly → 假腳本記到的基準是 :core:money:test(找得到、綠),壞法同一條",
+              [x[:1] + x[2:] for x in log] == [[":core:money:test", "base", "found"], [":core:money:test", "mut", "found"]]
+              and all(x[1] == "moneyOnly" for x in log), f"{log} {r.stderr[-400:]}")
+        check("S5 選擇點那條路 → 判殺掉(結束碼 0、帳上一筆 choice-kill killed、via situation-rule)",
+              r.returncode == 0 and len(ck) == 1 and ck[0].get("verdict") == "killed", f"rc={r.returncode} {ck} {r.stderr[-500:]}")
+        check("S5 選擇點那條路寫的那筆帳:killing_test 是 android:moneyOnly、killing_module 是 core/money(引擎交回的模組)",
+              len(ck) == 1 and ck[0].get("killing_test") == "android:moneyOnly" and ck[0].get("killing_module") == "core/money", str(ck)[:500])
+        check("S5 選擇點那條路寫的那筆帳不帶 modules(人裁只知道自己綁的那一支)", len(ck) == 1 and "modules" not in ck[0], str(ck)[:500])
+        check("S5 選擇點那條路 → 輸出不含「還不會依模組換指令」", "還不會依模組換指令" not in r.stdout + r.stderr, (r.stdout + r.stderr)[-400:])
+        _mcs_commit(root, msg="選擇點寫回")
+
+        # ★對照★ 選擇點那條路綁不在表內模組的 appOnly:那筆帳不帶 killing_module(這一條的前半「用平台指令」現在就綠)
+        r = _mcs_point(root, fake, 6, "android:appOnly", clause=_CK_POINT_CLAUSE + "(對照)")
+        log = _mcs_log(ctl)
+        check("S5 ★對照★ 選擇點那條路綁 appOnly → 用 :app:testDebugUnitTest 跑(基準綠、壞法沒被抓到)、不寫帳",
+              r.returncode == 2 and [x[0] for x in log] == [":app:testDebugUnitTest"] * 2 and "殺傷力判定是 survived" in r.stderr
+              and len([e for e in _ck_gov(root, kind="choice-kill") if e.get("via") == "situation-rule"]) == len(ck), f"rc={r.returncode} {log} {r.stderr[-300:]}")
+
+        # 583 行:表有錯(多一個鍵 nope,沒有建置檔)→ 兩條路都在叫引擎之前拒絕
+        _mcs_commit(root, cfg=_mcs_cfg(nope="./gradlew :nope:test --tests '*{method}'"), msg="表有錯")
+        plan1 = plan.read_bytes()
+        for label, run in (("情境段", lambda: _mcs_seg(root, cat, "moneyOnly", clause=_SRL_CLAUSE.replace("丟掉", "不顯示"))),
+                           ("選擇點", lambda: _mcs_point(root, fake, 6, "android:moneyOnly", clause=_CK_POINT_CLAUSE + "(表有錯)"))):
+            r = run()   # 一條路跑完就讀假腳本的紀錄,再跑下一條(先兩條都跑完,第二條會讀到被清掉的空紀錄)
+            line = _mcs_block_line(r)
+            check(f"S5 表有錯、{label}那條路綁 moneyOnly → 結束碼 2,標準錯誤那一句以「擋下:模組指令表:平台 android 的 module_cmds 有錯——」開頭、"
+                  "以「殺傷力沒跑,計劃沒動」結尾", r.returncode == 2 and line.startswith("擋下:模組指令表:平台 android 的 module_cmds 有錯——")
+                  and line.endswith("殺傷力沒跑,計劃沒動"), f"rc={r.returncode} {r.stderr[-600:]}")
+            check(f"S5 表有錯、{label}那條路 → 計劃檔沒被改、假腳本沒被叫過", plan.read_bytes() == plan1 and _mcs_log(ctl) == [], r.stderr[-300:])
+
+        # 585 行:feature/cart 的指令寫成 :cart:test(專案裡沒有 cart 資料夾),feature/cart 的建置檔是 Android 函式庫 → Android 任務檢查擋下、點名模組
+        check("S5 ★前置★ 專案裡沒有 cart 資料夾、feature/cart 的建置檔含 com.android.library",
+              not (Path(root) / "cart").exists() and "com.android.library" in (Path(root) / "feature/cart/build.gradle.kts").read_text(encoding="utf-8"))
+        _mcs_commit(root, cfg=_mcs_cfg(**{"feature/cart": "./gradlew :cart:test --tests '*{method}'"}), msg="cart 指令不對")
+        for label, run in (("情境段", lambda: _mcs_seg(root, cat, "cartOnly", clause=_SRL_CLAUSE.replace("丟掉", "略過"))),
+                           ("選擇點", lambda: _mcs_point(root, fake, 6, "android:cartOnly", clause=_CK_POINT_CLAUSE + "(cart)"))):
+            r = run()   # 一條路跑完就讀假腳本的紀錄,再跑下一條(先兩條都跑完,第二條會讀到被清掉的空紀錄)
+            # 測試執行器裡情境段那條路會先印一行「情境題型錄:LUMOS_KT_CATALOG 指定的…」(只在執行器裡才有),所以取第一個「擋下:」開頭的那一行
+            first = _mcs_block_line(r)
+            check(f"S5 cart 指令是 Android 的 test 任務、{label}那條路綁 cartOnly → 結束碼 2,標準錯誤第一行以「擋下:模組 feature/cart 的測試指令跑不了單支 Android 單元測試」開頭",
+                  r.returncode == 2 and first.startswith("擋下:模組 feature/cart 的測試指令跑不了單支 Android 單元測試"), f"rc={r.returncode} {r.stderr[-700:]}")
+            check(f"S5 同上({label})→ 整段不含「模組候選」、不含「預設平台的 run_cmd」;有一行指到表的那一列、有一行以「  模組:feature/cart」開頭",
+                  r.returncode == 2 and "模組候選" not in r.stderr and "預設平台的 run_cmd" not in r.stderr
+                  and any('platforms.android.module_cmds["feature/cart"]' in ln for ln in r.stderr.splitlines())
+                  and any(ln.startswith("  模組:feature/cart") for ln in r.stderr.splitlines()), r.stderr[-700:])
+            check(f"S5 同上({label})→ 假腳本沒被叫過、計劃沒動", _mcs_log(ctl) == [] and plan.read_bytes() == plan1, r.stderr[-300:])
+        # ★對照★ 同一份設定、綁 moneyOnly(它的模組指令沒問題):Android 任務檢查不擋(擋的是那支測試所在模組的指令,不是整張表)
+        r = _mcs_seg(root, cat, "moneyTwo", clause=_SRL_CLAUSE.replace("丟掉", "忽略"))
+        log = _mcs_log(ctl)
+        check("S5 ★對照★ cart 指令不對時綁 core/money 的 moneyTwo → 不被 Android 任務檢查擋、照跑殺傷力(用 :core:money:test)",
+              "跑不了單支 Android 單元測試" not in r.stderr and bool(log) and all(x[0] == ":core:money:test" for x in log), f"rc={r.returncode} {log} {r.stderr[-400:]}")
+
+        # 586 行:下一步建議
+        adv = m._situation_rule_kill_advice
+        try:
+            got = adv({"verdict": "error", "detail": "模組指令表:平台 android 的測試 zeroIsRejected 在多個表內的模組各有一份"})
+        except Exception as e:   # 還沒實作時不該丟;丟了就照紅記
+            got = f"例外:{e!r}"
+        check("S5 下一步建議:判定是錯誤、說明以「模組指令表:」開頭 → 修表或改名那一句", got == _MCS_TABLE_ADVICE, str(got))
+        check("S5 那一句就是常數 _SITUATION_RULE_MODULE_TABLE_ADVICE", getattr(m, "_SITUATION_RULE_MODULE_TABLE_ADVICE", None) == _MCS_TABLE_ADVICE,
+              str(getattr(m, "_SITUATION_RULE_MODULE_TABLE_ADVICE", None)))
+        check("S5 下一步建議:判定是基準不綠 → 改之前那一句(逐字)", adv({"verdict": "abort"}) == _MCS_OLD_ABORT_ADVICE, adv({"verdict": "abort"}))
+        check("S5 ★對照★ 判定是錯誤、說明不是「模組指令表:」開頭 → 照舊那一句(新分支只認這個開頭)",
+              adv({"verdict": "error", "detail": "平台 'x' 不在 config"}) == _MCS_OLD_ABORT_ADVICE, adv({"verdict": "error", "detail": "平台 'x' 不在 config"}))
+        params = list(inspect.signature(adv).parameters)
+        check("S5 _situation_rule_kill_advice 只收一個參數", len(params) == 1, str(params))
+
+        # 587 行:工具主程式原文裡三個名字都不在了
+        src = Path(GRAPHCTL).read_text(encoding="utf-8")
+        counts = {n: src.count(n) for n in ("_SITUATION_RULE_MODULE_GAP_HINT", "_SITUATION_RULE_MODULE_GAP_ADVICE", "_situation_rule_module_gap")}
+        check("S5 主程式原文裡 _SITUATION_RULE_MODULE_GAP_HINT、_SITUATION_RULE_MODULE_GAP_ADVICE、_situation_rule_module_gap 出現次數都是 0",
+              all(v == 0 for v in counts.values()), str(counts))
+        check("S5 ★對照★ 讀到的確實是主程式(原文裡有 _situation_rule_kill_advice 的定義)", src.count("def _situation_rule_kill_advice(") == 1)
+    finally:
+        _ck_cleanup(root, fake, ctl)
+        _ksp_sh.rmtree(cat.parent, ignore_errors=True)
+    print("  ✓ t_situation_rule_module_cmd")
+
+
+# ───────────── 選擇點與人裁依模組換指令 S6:沒寫表的專案不變 ─────────────
+# 對照的字面值(_MCN_EXPECT_*)是 2026-12-16 在沒改過的程式上量的;之後不准為了讓測試過而改,真的要改(別的計劃改了輸出)要在實作紀錄寫原因。
+_MCN_CFG = {"default_platform": "app",
+            "platforms": {"app": {"profile": "kotlin-junit", "root": ".", "run_cmd": _CKM_CMD},
+                          "lib": {"profile": "kotlin-junit", "root": ".", "run_cmd": _CKM_CMD}}}
+_MCN_CLAUSES = ("- [S1] 當使用者給第 1 種輸入,系統 應 顯示第 1 種結果 [test:alphaCase]\n"
+                "- [S2] 當使用者給第 2 種輸入,系統 應 顯示第 2 種結果 [test:bravoCase]\n"
+                "- [S3] 當使用者給第 3 種輸入,系統 應 顯示第 3 種結果 [test:lib:kiloCase]\n"
+                "- [S4] 當使用者給第 4 種輸入,系統 應 顯示第 4 種結果 [test:lib:limaCase]\n")
+_MCN_BEH = {"alphaCase": {"kill": [1]}, "limaCase": {"base_red": True}, "deltaCase": {"kill": [3]}}
+_MCN_NORM_KEYS = ("ts", "commit", "head_sha", "token", "run_id", "attempt_id", "catalog")
+
+
+def _mcn_repo(beh=None, config=None, clauses=_MCN_CLAUSES, more=("kiloCase", "limaCase", "deltaCase"), n=3, gradle=None):
+    """沒寫表的兩平台專案(app、lib 兩個 kotlin-junit 平台,平台根都是專案根,指令是 Gradle 單元測試任務、假 Gradle 放在 PATH 目錄):
+    alphaCase、bravoCase 綁在 app(預設平台),kiloCase、limaCase 綁在 lib;deltaCase 在測試檔裡但沒綁條款(留給人裁)。
+    Vm.kt 改 n 行,每行一個 === 的選擇點 → (專案根, PATH 目錄)。"""
+    extra = {"app/src/test/java/x/MoreTest.kt": "package x\n\nimport org.junit.Test\n\nclass MoreTest {\n"
+             + "".join(f"    @Test fun {t}() {{}}\n" for t in more) + "}\n"}
+    root, fake = _ck_repo(n, _MCN_BEH if beh is None else beh, config=config or _MCN_CFG, clauses=clauses, extra=extra)
+    (Path(fake) / "gradlew").write_text(f"#!{sys.executable}\n" + (gradle or _CKM_GRADLE), encoding="utf-8")
+    (Path(fake) / "gradlew").chmod(0o755)
+    # 專案根交出去之前先解掉符號連結(同 _mcx_repo、_mcn_cov_repo 的 .resolve()):這幾個專案之後當子程序的工作目錄與 --vault 傳進去,
+    # 暫存資料夾本身是符號連結時(macOS 預設的 /var/folders、/tmp),人裁印的「git add -- <計劃相對路徑>」會是一串 ../,逐字比對假紅
+    # (代碼審 選擇點與人裁依模組換指令 r1 測試丙席 cb1;主程式行為沒變,改之前的程式在這種路徑下印的也是那一串)
+    return type(root)(_os_mod.path.realpath(str(root))), fake
+
+
+def _mcn_text(s, roots=()):
+    """輸出文字的正規化:專案根與暫存資料夾路徑、秒數、短提交編號換成固定字樣。"""
+    for i, r in enumerate(roots):
+        for x in dict.fromkeys((_os_mod.path.realpath(str(r)), str(r))):
+            s = s.replace(x, f"<ROOT{i}>")
+    s = _ckm_re.sub(r"(?:/private)?(?:/var/folders|/tmp|/var/tmp)[^\s'\"、)]*", "<TMP>", s)
+    s = _ckm_re.sub(r"\d+(?:\.\d+)? ?秒", "N 秒", s)
+    s = _ckm_re.sub(r"\b\d+(?:\.\d+)?s\b", "Ns", s)
+    return s
+
+
+def _mcn_norm(x, roots=()):
+    """帳與結果列的正規化(計劃〈沒寫表的專案不變怎麼釘〉):ts、commit、head_sha、token、run_id、attempt_id、catalog 與名字以 secs 結尾的欄位
+    換成固定字樣(欄位還在、值不比);字串裡的路徑與秒數照 _mcn_text。"""
+    if isinstance(x, dict):
+        return {k: (f"<{k}>" if k in _MCN_NORM_KEYS else "<secs>" if k.endswith("secs") else _mcn_norm(v, roots)) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_mcn_norm(v, roots) for v in x]
+    return _mcn_text(x, roots) if isinstance(x, str) else x
+
+
+def _mcn_jsonl(path):
+    import json as _j
+    p = Path(path)
+    return [_j.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip().startswith("{")] if p.is_file() else []
+
+
+_MCN_INV = "判等含邊界"
+_MCN_NOTE = "Systems/判等"
+
+
+def _mcn_recipe(test, plat, i):
+    """一條配方:把 Vm.kt 第 i 個選擇點的 === 換成 !==,綁平台 plat 的測試 test。"""
+    old = f"        val k{i} = a{i} === b{i}"
+    return {"invariant": _MCN_INV, "test": test, "platform": plat, "file": _CHOICE_MAIN, "old": old, "new": old.replace("===", "!=="), "note": ""}
+
+
+def _mcn_engine_repo():
+    """引擎那幾組用的專案:_mcn_repo 加一篇登記了三條配方的筆記(app:alphaCase 改第 1 行 → 殺掉;lib:limaCase 改第 2 行 → 基準不綠;
+    app:bravoCase 改第 2 行 → 存活),提交好(工作目錄乾淨)。"""
+    root, fake = _mcn_repo()
+    note = Path(root) / _KSP_V / (_MCN_NOTE + ".md")
+    note.write_text(_kr_note([_mcn_recipe("alphaCase", "app", 1), _mcn_recipe("limaCase", "lib", 2), _mcn_recipe("bravoCase", "app", 2)],
+                             inv_lines=[f"KEY:★INVARIANT★ {_MCN_INV} [test:alphaCase] [kill:recipes]"]), encoding="utf-8")
+    _kr_commit(root, "recipes")
+    return root, fake
+
+
+def _mcn_cov_repo():
+    """依覆蓋判存活那一組的專案:沒寫表、app 開覆蓋;第二個平台 ext 的平台根在另一個 git 專案(所以改到的檔不在 ext 所在的 repo 裡)。
+    守衛測試:app:alphaCase(覆蓋資料裡沒有經過改到的行)與 ext:extCase → (專案根, PATH 目錄, ext 專案根)。"""
+    ext = Path(tempfile.mkdtemp(prefix="gctl-mcn-ext-")).resolve()
+    _kr_init_repo(ext)
+    (ext / "src" / "test" / "java" / "x").mkdir(parents=True)
+    (ext / "src" / "test" / "java" / "x" / "ExtTest.kt").write_text("package x\n\nimport org.junit.Test\n\nclass ExtTest {\n    @Test fun extCase() {}\n}\n",
+                                                                     encoding="utf-8")
+    _kr_commit(ext, "ext")
+    cfg = {"default_platform": "app",
+           "platforms": {"app": {"profile": "kotlin-junit", "root": ".", "run_cmd": _CKM_CMD, "coverage": True},
+                         "ext": {"profile": "kotlin-junit", "root": "../" + ext.name, "run_cmd": _CKM_CMD}}}
+    clauses = ("- [S1] 當使用者給第 1 種輸入,系統 應 顯示第 1 種結果 [test:alphaCase]\n"
+               "- [S2] 當使用者給第 2 種輸入,系統 應 顯示第 2 種結果 [test:ext:extCase]\n")
+    root, fake = _mcn_repo(beh={"__cov__": {"pass": {}}}, config=cfg, clauses=clauses, more=("kiloCase",), n=1, gradle=_CKC_GRADLE)
+    return root, fake, ext
+
+
+def _mcn_popen(root, fake, *args):
+    return subprocess.Popen([sys.executable, GRAPHCTL, "--vault", str(Path(root) / _KSP_V), *args], cwd=root, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=_ck_env(fake, floor="5"), stdin=subprocess.DEVNULL)
+
+
+def _mcn_lines(out):
+    """choice-kill 標準輸出裡每行的判定那幾句(「  <檔>:<行>  <列>  <判定…>」)。"""
+    return [ln for ln in out.splitlines() if _ckm_re.match(r"  \S+:\d+  \S+  ", ln)]
+
+
+def _mcn_measure():
+    """把 S6 要比的東西全部量一次 → (got 字典, 要清掉的資料夾清單)。每一段各自包起來:哪一段丟例外就在 got 記「<段>_exc」,其餘照量。
+    A 選擇點(殺掉 1 行、存活 2 行)接人裁;A2 選擇點(守衛測試的基準全部不綠 → 跑不出結果);B 引擎(登記的配方走 --json、臨時配方走行程內);C 依覆蓋判存活。"""
+    import contextlib
+    import json as _j
+    got, junk = {}, []
+    m = _load_lumos_inproc()
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-mcn-"))
+    junk.append(tmp)
+
+    def seg(name, fn):
+        try:
+            fn()
+        except Exception as e:
+            got[name + "_exc"] = f"{type(e).__name__}: {e}"[:400]
+
+    ra = rb = rc_ = rn = None
+
+    def mk():
+        nonlocal ra, rb, rc_, rn
+        ra = _mcn_repo()
+        junk.extend(ra)
+        rn = _mcn_repo(beh={t: {"base_red": True} for t in ("alphaCase", "bravoCase", "kiloCase", "limaCase")}, n=1)
+        junk.extend(rn)
+        rb = _mcn_engine_repo()
+        junk.extend(rb)
+        rc_ = _mcn_cov_repo()
+        junk.extend(rc_)
+    seg("mk", mk)
+    if "mk_exc" in got:
+        return got, junk
+    gk = _mcn_popen(rb[0], rb[1], "guard", "kill", _MCN_NOTE, "--json")
+    try:
+        rs = _ckm_run_many([(ra[0], ra[1], [], None, "3", {}), (rn[0], rn[1], [], None, "3", {}), (rc_[0], rc_[1], ["--cov-audit", "0"], None, "3", {})])
+    except Exception as e:
+        got["ck_exc"] = f"{type(e).__name__}: {e}"[:400]
+        rs = []
+    try:
+        gko, gke = gk.communicate(timeout=300)
+    except Exception as e:
+        got["gk_exc"] = f"{type(e).__name__}: {e}"[:400]
+        gko = gke = ""
+    gov_a = Path(ra[0]) / "docs" / ".governance-log.jsonl"
+    n_a = len(_mcn_jsonl(gov_a))
+    sr = _mcn_popen(ra[0], ra[1], "situation-rule", "--point", f"{_CHOICE_MAIN}:7", "--plan", "Projects/選擇_計劃", "--clause", _CK_POINT_CLAUSE,
+                    "--test", "lib:deltaCase", "--consent", "好,照這條寫回", "--diff", "main..HEAD", "--gap", "spec-missing", "--parent", "none")
+
+    def choice():
+        for tag, r, root in (("ck", rs[0], ra[0]), ("red", rs[1], rn[0]), ("cov", rs[2], rc_[0])):
+            roots = (root, rc_[2]) if tag == "cov" else (root,)
+            got[tag + "_rc"] = r.returncode
+            got[tag + "_out"] = _mcn_text(r.stdout, roots)
+            got[tag + "_err"] = _mcn_text(r.stderr, roots)
+            got[tag + "_lines"] = _mcn_lines(got[tag + "_out"])
+            got[tag + "_gov"] = _mcn_norm(_mcn_jsonl(gov_a if tag == "ck" else Path(root) / "docs" / ".governance-log.jsonl")[:n_a if tag == "ck" else None], roots)
+    seg("choice", choice)
+
+    def gkjson():
+        root = rb[0]
+        got["gk_rc"] = gk.returncode
+        lines = [ln for ln in gko.splitlines() if ln.strip()]
+        got["gk_out_n"] = len(lines)
+        got["gk_json"] = _mcn_norm(_j.loads(lines[-1]) if lines else None, (root,))
+        got["gk_err"] = _mcn_text(gke, (root,))
+        got["gk_kl"] = _mcn_norm(_mcn_jsonl(Path(root) / "docs" / ".kill-log.jsonl"), (root,))
+    seg("gkjson", gkjson)
+
+    def engine():
+        """臨時配方三條、平台交錯(app、lib、app):交回呼叫端的結果列、逐條交出的列、開樹與收樹的先後。先把帳本提交(工作目錄乾淨,不碰未提交警告)。"""
+        root, fake = rb
+        _kr_commit(root, "ledger")
+        log, ev, live, rows, out = tmp / "tree.log", [], [0, 0], [], {}
+        orig = m._isolated_worktree
+
+        @contextlib.contextmanager
+        def spy(*a, **kw):
+            n0 = len(_ck_log(log))
+            live[0] += 1
+            live[1] = max(live[1], live[0])
+            ev.append(["open"])
+            try:
+                with orig(*a, **kw) as iw:
+                    yield iw
+            finally:
+                live[0] -= 1
+                ev.append(["close", sorted({n for x in _ck_log(log)[n0:] for n in x[0].split(",") if n})])
+        m._isolated_worktree = spy
+        try:
+            rc, o, e = _ckm_inproc(root, fake, lambda mm: mm.cmd_guard_kill(
+                mm.Env(Path(root) / _KSP_V), _MCN_NOTE, recipes_override=[_mcn_recipe("alphaCase", "app", 1), _mcn_recipe("kiloCase", "lib", 1),
+                                                                         _mcn_recipe("bravoCase", "app", 2)],
+                result_out=out, on_row=rows.append), log=log, LUMOS_KILL_TIMEOUT_FLOOR="5")
+        finally:
+            m._isolated_worktree = orig
+        got["en_rc"], got["en_out"], got["en_err"] = rc, _mcn_text(o, (root,)), _mcn_text(e, (root,))
+        got["en_rows"] = _mcn_norm(out.get("rows"), (root,))
+        got["en_onrow"] = _mcn_norm(rows, (root,))
+        got["en_tree"], got["en_peak"] = ev, live[1]
+        got["en_kl"] = _mcn_norm(_mcn_jsonl(Path(root) / "docs" / ".kill-log.jsonl")[len(got.get("gk_kl") or []):], (root,))
+    seg("engine", engine)
+
+    def noread():
+        """沒有表的平台分組時不建索引、不讀檔:建索引與查建置檔的兩支函式換成一叫就丟錯的替身,跑一條臨時配方要照常跑完。"""
+        root, fake = rb
+        _kr_commit(root, "ledger2")
+        calls, out = [], {}
+        saved = (m._platform_name_files, m._gradle_build_dirs_fs)
+
+        def boom(*_a, **_kw):
+            calls.append(1)
+            raise AssertionError("沒有表的平台不該建測試檔索引")
+        m._platform_name_files = m._gradle_build_dirs_fs = boom
+        try:
+            rc, _o, e = _ckm_inproc(root, fake, lambda mm: mm.cmd_guard_kill(
+                mm.Env(Path(root) / _KSP_V), _MCN_NOTE, recipes_override=[_mcn_recipe("alphaCase", "app", 1)], result_out=out),
+                LUMOS_KILL_TIMEOUT_FLOOR="5")
+        finally:
+            m._platform_name_files, m._gradle_build_dirs_fs = saved
+        got["nr_rc"], got["nr_calls"], got["nr_verdicts"], got["nr_err"] = rc, len(calls), [r.get("verdict") for r in out.get("rows") or []], e[-300:]
+    seg("noread", noread)
+
+    def cache():
+        """續跑快取檔名:照新簽名(第一個參數是組鍵)叫;沒有模組的組要算出跟改之前逐字相同的檔名。"""
+        kp = m._KillPrep(0.0, set(), {}, None, cache="/c", blob_of={("app", "alphaCase"): "sig-1"})
+        got["cache_name"] = _os_mod.path.basename(str(kp._cache_path(("app", None), "alphaCase")))
+    seg("cache", cache)
+
+    def rule():
+        o, e = sr.communicate(timeout=300)
+        root = ra[0]
+        o = _mcn_text(o, (root,))
+        got["sr_rc"], got["sr_err"] = sr.returncode, _mcn_text(e, (root,))
+        got["sr_dirty"] = "有未提交變更" in o + e
+        got["sr_out"] = "".join(ln for ln in o.splitlines(True) if "有未提交變更" not in ln)
+        got["sr_gov"] = _mcn_norm(_mcn_jsonl(gov_a)[n_a:], (root,))
+        got["sr_kl"] = _mcn_norm(_mcn_jsonl(Path(root) / "docs" / ".kill-log.jsonl"), (root,))
+    seg("rule", rule)
+    if sr.poll() is None:
+        sr.kill()
+        sr.communicate()
+    return got, junk
+
+
+# 對照的字面值:2026-12-16 在沒改過的程式上量三次(每次都是新建的專案),正規化後三次逐字相同。鍵 = _mcn_measure 交回的 got 的鍵。
+# sr_out 已拿掉「有未提交變更」那一句(計劃寫明的唯一例外);cache_name 是用改之前的簽名 _cache_path("app", "alphaCase") 量的。
+_MCN_EXPECT_CK_RC = 1
+_MCN_EXPECT_CK_OUT = (
+    ('choice-kill:3 個壞法 × 最多 4 支測試(基準每條測試指令只跑一次、最長 N 秒;壞法最長基準耗時的 5 倍、至少 N 秒;總時限 N 秒,到了就停在配方之間)\n'
+     '  app/src/main/java/x/Vm.kt:5  C-7  殺掉 by alphaCase(Projects/選擇_計劃#S1)\n'
+     '  app/src/main/java/x/Vm.kt:6  C-7  存活:跑了 3 支守的測試都沒抓到這個壞法(基準不綠沒跑:limaCase)\n'
+     '      為什麼行為不同:相等與不相等對調,判斷結果整個反過來\n'
+     '      怎麼殺掉它:造一筆兩邊相等、一筆兩邊不相等的輸入,斷言兩筆的結果不同\n'
+     '  app/src/main/java/x/Vm.kt:7  C-7  存活:跑了 3 支守的測試都沒抓到這個壞法(基準不綠沒跑:limaCase)\n'
+     '      為什麼行為不同:相等與不相等對調,判斷結果整個反過來\n'
+     '      怎麼殺掉它:造一筆兩邊相等、一筆兩邊不相等的輸入,斷言兩筆的結果不同\n'
+     '統計:改到的行 3、有壞法的行 3、這次跑 3 個(殺掉 1、存活 2、跑不出結果 0)、已有有效處置 0 行、耗時 N 秒\n'
+     '下一步:提交治理帳(docs/.governance-log.jsonl;推送閘只讀被推送版本的帳)\n'
+     '有存活:規格沒寫或正文寫了條款沒收(需求缺口)→ lumos situation-rule --point <檔>:<行> … [--parent S<n>];測試太弱 → 補測試後重跑;換了一樣、不是需求、壞法不適用 → lumos lint-waive choice:<檔>:<行> '
+     '--note "<等價|不是需求|不適用>:<理由>"\n'
+     '存活與分類(2 行;判讀:lumos choice-layer --template):\n'
+     '    app/src/main/java/x/Vm.kt:6  C-7  未分類\n'
+     '      怎麼殺掉它:造一筆兩邊相等、一筆兩邊不相等的輸入,斷言兩筆的結果不同\n'
+     '      觀測:還沒觀測(choice-kill --only app/src/main/java/x/Vm.kt:6 補)\n'
+     '    app/src/main/java/x/Vm.kt:7  C-7  未分類\n'
+     '      怎麼殺掉它:造一筆兩邊相等、一筆兩邊不相等的輸入,斷言兩筆的結果不同\n'
+     '      觀測:還沒觀測(choice-kill --only app/src/main/java/x/Vm.kt:7 補)\n')
+)
+_MCN_EXPECT_CK_ERR = '⚠ lib:這次不合併(合併道不足 2 支),照逐支跑\n'
+_MCN_EXPECT_CK_LINES = ['  app/src/main/java/x/Vm.kt:5  C-7  殺掉 by alphaCase(Projects/選擇_計劃#S1)',
+ '  app/src/main/java/x/Vm.kt:6  C-7  存活:跑了 3 支守的測試都沒抓到這個壞法(基準不綠沒跑:limaCase)',
+ '  app/src/main/java/x/Vm.kt:7  C-7  存活:跑了 3 支守的測試都沒抓到這個壞法(基準不綠沒跑:limaCase)']
+_MCN_EXPECT_CK_GOV = [{'ts': '<ts>',
+  'commit': '<commit>',
+  'gate': 'choice-kill',
+  'kind': 'choice-kill',
+  'hard': False,
+  'nodes': [],
+  'note': '選擇點 app/src/main/java/x/Vm.kt C-7 killed',
+  'detail': '選擇點 app/src/main/java/x/Vm.kt C-7 killed',
+  'head_sha': '<head_sha>',
+  'file': 'app/src/main/java/x/Vm.kt',
+  'fp': '5f5f22750aa5d265',
+  'row': 'C-7',
+  'new_sha': '9d58d4f5acf0f0d1',
+  'verdict': 'killed',
+  'killing_test': 'app:alphaCase',
+  'clauses': ['Projects/選擇_計劃#S1'],
+  'plans': ['Projects/選擇_計劃'],
+  'tests_sha': '500f5c243f4fde39',
+  'reason': '',
+  'via': 'run',
+  'attempt': 1,
+  'run_id': '<run_id>',
+  'catalog': '<catalog>',
+  'token': '<token>',
+  'judged': 'single',
+  'merge_kind': {'app': 'fail', 'lib': 'none'},
+  'single_runs': 1},
+ {'ts': '<ts>',
+  'commit': '<commit>',
+  'gate': 'choice-kill',
+  'kind': 'choice-kill',
+  'hard': False,
+  'nodes': [],
+  'note': '選擇點 app/src/main/java/x/Vm.kt C-7 survived',
+  'detail': '選擇點 app/src/main/java/x/Vm.kt C-7 survived',
+  'head_sha': '<head_sha>',
+  'file': 'app/src/main/java/x/Vm.kt',
+  'fp': '513e5103cdab279d',
+  'row': 'C-7',
+  'new_sha': '8b7abf87c323b427',
+  'verdict': 'survived',
+  'killing_test': '',
+  'clauses': [],
+  'plans': ['Projects/選擇_計劃'],
+  'tests_sha': '500f5c243f4fde39',
+  'reason': '',
+  'via': 'run',
+  'attempt': 1,
+  'run_id': '<run_id>',
+  'catalog': '<catalog>',
+  'token': '<token>',
+  'aborted': ['limaCase'],
+  'judged': 'single',
+  'merge_kind': {'app': 'pass', 'lib': 'none'},
+  'single_runs': 1},
+ {'ts': '<ts>',
+  'commit': '<commit>',
+  'gate': 'choice-kill',
+  'kind': 'choice-kill',
+  'hard': False,
+  'nodes': [],
+  'note': '選擇點 app/src/main/java/x/Vm.kt C-7 survived',
+  'detail': '選擇點 app/src/main/java/x/Vm.kt C-7 survived',
+  'head_sha': '<head_sha>',
+  'file': 'app/src/main/java/x/Vm.kt',
+  'fp': '4c299fe03aceaf1b',
+  'row': 'C-7',
+  'new_sha': '6919713cca459a6c',
+  'verdict': 'survived',
+  'killing_test': '',
+  'clauses': [],
+  'plans': ['Projects/選擇_計劃'],
+  'tests_sha': '500f5c243f4fde39',
+  'reason': '',
+  'via': 'run',
+  'attempt': 1,
+  'run_id': '<run_id>',
+  'catalog': '<catalog>',
+  'token': '<token>',
+  'aborted': ['limaCase'],
+  'judged': 'single',
+  'merge_kind': {'app': 'pass', 'lib': 'none'},
+  'single_runs': 1},
+ {'ts': '<ts>',
+  'commit': '<commit>',
+  'gate': 'choice-kill',
+  'kind': 'run',
+  'hard': False,
+  'nodes': [],
+  'note': 'choice-kill 跑了 3 個壞法(殺掉 1、存活 2、跑不出結果 0)',
+  'detail': 'choice-kill 跑了 3 個壞法(殺掉 1、存活 2、跑不出結果 0)',
+  'head_sha': '<head_sha>',
+  'run_id': '<run_id>',
+  'changed': 3,
+  'points': 3,
+  'mutant_lines': 3,
+  'ran': 3,
+  'counts': {'killed': 1, 'survived': 2, 'no_result': 0},
+  'secs': '<secs>',
+  'ast_grep': '0.51.2',
+  'tests': [['app', 'alphaCase', '7777d72be4aece805cd0d7bd367680db70c36d84'],
+            ['app', 'bravoCase', '7777d72be4aece805cd0d7bd367680db70c36d84'],
+            ['lib', 'kiloCase', '41932cf145e8344c50315eb6e9da0a9c182363e5'],
+            ['lib', 'limaCase', '41932cf145e8344c50315eb6e9da0a9c182363e5']],
+  'interrupted': False,
+  'tests_sha': '500f5c243f4fde39',
+  'token': '<token>',
+  'merged': 0,
+  'single': 3,
+  'cov_judged': 0,
+  'merge_tripped': False,
+  'base_secs': '<secs>',
+  'merge_unclean': {},
+  'merge_off': {'lib': '合併道不足 2 支'},
+  'merge_trips': {},
+  'merge_reopen': {},
+  'merge_init_off': {},
+  'merge_isolated': {},
+  'cov': 'off',
+  'cov_secs': '<secs>',
+  'cov_skipped': 0,
+  'cov_selected': 0,
+  'cov_full': 0,
+  'compile': 'on',
+  'compile_batches': 2,
+  'invalid_n': 0,
+  'exhausted_n': 0,
+  'infect': 'off',
+  'infect_secs': '<secs>'}]
+_MCN_EXPECT_RED_RC = 2
+_MCN_EXPECT_RED_OUT = (
+    ('choice-kill:1 個壞法 × 最多 4 支測試(基準每條測試指令只跑一次、最長 N 秒;壞法最長基準耗時的 5 倍、至少 N 秒;總時限 N 秒,到了就停在配方之間)\n'
+     '  app/src/main/java/x/Vm.kt:5  C-7  跑不出結果:基準不綠沒跑:alphaCase FAILED(基準不綠沒跑:alphaCase、bravoCase、kiloCase、limaCase)\n'
+     '統計:改到的行 1、有壞法的行 1、這次跑 1 個(殺掉 0、存活 0、跑不出結果 1)、已有有效處置 0 行、耗時 N 秒\n'
+     '下一步:提交治理帳(docs/.governance-log.jsonl;推送閘只讀被推送版本的帳)\n')
+)
+_MCN_EXPECT_RED_ERR = '⚠ app:這次不合併(合併道不足 2 支),照逐支跑\n⚠ lib:這次不合併(合併道不足 2 支),照逐支跑\n'
+_MCN_EXPECT_RED_LINES = ['  app/src/main/java/x/Vm.kt:5  C-7  跑不出結果:基準不綠沒跑:alphaCase FAILED(基準不綠沒跑:alphaCase、bravoCase、kiloCase、limaCase)']
+_MCN_EXPECT_RED_GOV = [{'ts': '<ts>',
+  'commit': '<commit>',
+  'gate': 'choice-kill',
+  'kind': 'choice-kill',
+  'hard': False,
+  'nodes': [],
+  'note': '選擇點 app/src/main/java/x/Vm.kt C-7 no_result',
+  'detail': '選擇點 app/src/main/java/x/Vm.kt C-7 no_result',
+  'head_sha': '<head_sha>',
+  'file': 'app/src/main/java/x/Vm.kt',
+  'fp': '0720d0569791fee2',
+  'row': 'C-7',
+  'new_sha': '9d58d4f5acf0f0d1',
+  'verdict': 'no_result',
+  'killing_test': '',
+  'clauses': [],
+  'plans': ['Projects/選擇_計劃'],
+  'tests_sha': '500f5c243f4fde39',
+  'reason': '基準不綠沒跑:alphaCase FAILED',
+  'via': 'run',
+  'attempt': 1,
+  'run_id': '<run_id>',
+  'catalog': '<catalog>',
+  'token': '<token>',
+  'aborted': ['alphaCase', 'bravoCase', 'kiloCase', 'limaCase'],
+  'judged': 'single',
+  'merge_kind': {'app': 'none', 'lib': 'none'},
+  'single_runs': 0},
+ {'ts': '<ts>',
+  'commit': '<commit>',
+  'gate': 'choice-kill',
+  'kind': 'run',
+  'hard': False,
+  'nodes': [],
+  'note': 'choice-kill 跑了 1 個壞法(殺掉 0、存活 0、跑不出結果 1)',
+  'detail': 'choice-kill 跑了 1 個壞法(殺掉 0、存活 0、跑不出結果 1)',
+  'head_sha': '<head_sha>',
+  'run_id': '<run_id>',
+  'changed': 1,
+  'points': 1,
+  'mutant_lines': 1,
+  'ran': 1,
+  'counts': {'killed': 0, 'survived': 0, 'no_result': 1},
+  'secs': '<secs>',
+  'ast_grep': '0.51.2',
+  'tests': [['app', 'alphaCase', '7777d72be4aece805cd0d7bd367680db70c36d84'],
+            ['app', 'bravoCase', '7777d72be4aece805cd0d7bd367680db70c36d84'],
+            ['lib', 'kiloCase', '41932cf145e8344c50315eb6e9da0a9c182363e5'],
+            ['lib', 'limaCase', '41932cf145e8344c50315eb6e9da0a9c182363e5']],
+  'interrupted': False,
+  'tests_sha': '500f5c243f4fde39',
+  'token': '<token>',
+  'merged': 0,
+  'single': 1,
+  'cov_judged': 0,
+  'merge_tripped': False,
+  'base_secs': '<secs>',
+  'merge_unclean': {},
+  'merge_off': {'app': '合併道不足 2 支', 'lib': '合併道不足 2 支'},
+  'merge_trips': {},
+  'merge_reopen': {},
+  'merge_init_off': {},
+  'merge_isolated': {},
+  'cov': 'off',
+  'cov_secs': '<secs>',
+  'cov_skipped': 0,
+  'cov_selected': 0,
+  'cov_full': 0,
+  'compile': 'on',
+  'compile_batches': 2,
+  'invalid_n': 0,
+  'exhausted_n': 0,
+  'infect': 'off',
+  'infect_secs': '<secs>'}]
+_MCN_EXPECT_COV_RC = 1
+_MCN_EXPECT_COV_OUT = (
+    ('choice-kill:1 個壞法 × 最多 2 支測試(基準每條測試指令只跑一次、最長 N 秒;壞法最長基準耗時的 5 倍、至少 N 秒;總時限 N 秒,到了就停在配方之間)\n'
+     '  app/src/main/java/x/Vm.kt:5  C-7  存活:沒有條款綁的測試經過這一行(依覆蓋判,沒跑壞法)\n'
+     '      為什麼行為不同:相等與不相等對調,判斷結果整個反過來\n'
+     '      怎麼殺掉它:造一筆兩邊相等、一筆兩邊不相等的輸入,斷言兩筆的結果不同\n'
+     '統計:改到的行 1、有壞法的行 1、這次跑 1 個(殺掉 0、存活 1、跑不出結果 0)、已有有效處置 0 行、耗時 N 秒\n'
+     '下一步:提交治理帳(docs/.governance-log.jsonl;推送閘只讀被推送版本的帳)\n'
+     '有存活:規格沒寫或正文寫了條款沒收(需求缺口)→ lumos situation-rule --point <檔>:<行> … [--parent S<n>];測試太弱 → 補測試後重跑;換了一樣、不是需求、壞法不適用 → lumos lint-waive choice:<檔>:<行> '
+     '--note "<等價|不是需求|不適用>:<理由>"\n'
+     '存活與分類(1 行;判讀:lumos choice-layer --template):\n'
+     '    app/src/main/java/x/Vm.kt:5  C-7  未分類\n'
+     '      怎麼殺掉它:造一筆兩邊相等、一筆兩邊不相等的輸入,斷言兩筆的結果不同\n'
+     '      觀測:還沒觀測(choice-kill --only app/src/main/java/x/Vm.kt:5 補)\n')
+)
+_MCN_EXPECT_COV_ERR = '⚠ 守的測試 ext:extCase 在測試路徑裡找不到所在檔,守的測試雜湊標成不明:上次存活的行這次一律重跑\n⚠ app:這次不合併(合併道不足 2 支),照逐支跑\n'
+_MCN_EXPECT_COV_LINES = ['  app/src/main/java/x/Vm.kt:5  C-7  存活:沒有條款綁的測試經過這一行(依覆蓋判,沒跑壞法)']
+_MCN_EXPECT_COV_GOV = [{'ts': '<ts>',
+  'commit': '<commit>',
+  'gate': 'choice-kill',
+  'kind': 'reach',
+  'hard': False,
+  'nodes': [],
+  'note': '選擇點覆蓋分類 app/src/main/java/x/Vm.kt C-7 none',
+  'detail': '選擇點覆蓋分類 app/src/main/java/x/Vm.kt C-7 none',
+  'head_sha': '<head_sha>',
+  'file': 'app/src/main/java/x/Vm.kt',
+  'fp': '0720d0569791fee2',
+  'new_sha': '9d58d4f5acf0f0d1',
+  'reach': 'none',
+  'reach_clauses': [],
+  'reach_n': 0,
+  'reach_why': '',
+  'cov_sha': '',
+  'run_id': '<run_id>',
+  'token': '<token>'},
+ {'ts': '<ts>',
+  'commit': '<commit>',
+  'gate': 'choice-kill',
+  'kind': 'choice-kill',
+  'hard': False,
+  'nodes': [],
+  'note': '選擇點 app/src/main/java/x/Vm.kt C-7 survived',
+  'detail': '選擇點 app/src/main/java/x/Vm.kt C-7 survived',
+  'head_sha': '<head_sha>',
+  'file': 'app/src/main/java/x/Vm.kt',
+  'fp': '0720d0569791fee2',
+  'row': 'C-7',
+  'new_sha': '9d58d4f5acf0f0d1',
+  'verdict': 'survived',
+  'killing_test': '',
+  'clauses': [],
+  'plans': ['Projects/選擇_計劃'],
+  'tests_sha': 'cov:2401ff1558fe85f4?',
+  'reason': '',
+  'via': 'cov',
+  'attempt': 1,
+  'run_id': '<run_id>',
+  'catalog': '<catalog>',
+  'token': '<token>',
+  'judged': 'cov',
+  'cov_sha': ''},
+ {'ts': '<ts>',
+  'commit': '<commit>',
+  'gate': 'choice-kill',
+  'kind': 'run',
+  'hard': False,
+  'nodes': [],
+  'note': 'choice-kill 跑了 1 個壞法(殺掉 0、存活 1、跑不出結果 0)',
+  'detail': 'choice-kill 跑了 1 個壞法(殺掉 0、存活 1、跑不出結果 0)',
+  'head_sha': '<head_sha>',
+  'run_id': '<run_id>',
+  'changed': 1,
+  'points': 1,
+  'mutant_lines': 1,
+  'ran': 1,
+  'counts': {'killed': 0, 'survived': 1, 'no_result': 0},
+  'secs': '<secs>',
+  'ast_grep': '0.51.2',
+  'tests': [['app', 'alphaCase', '7777d72be4aece805cd0d7bd367680db70c36d84'], ['ext', 'extCase', '?']],
+  'interrupted': False,
+  'tests_sha': '2401ff1558fe85f4?',
+  'token': '<token>',
+  'merged': 0,
+  'single': 0,
+  'cov_judged': 1,
+  'merge_tripped': False,
+  'base_secs': '<secs>',
+  'merge_unclean': {},
+  'merge_off': {'app': '合併道不足 2 支'},
+  'merge_trips': {},
+  'merge_reopen': {},
+  'merge_init_off': {},
+  'merge_isolated': {},
+  'cov': 'on',
+  'cov_secs': '<secs>',
+  'cov_skipped': 1,
+  'cov_selected': 0,
+  'cov_full': 2,
+  'cov_cached': 0,
+  'compile': 'on',
+  'compile_batches': 1,
+  'invalid_n': 0,
+  'exhausted_n': 0,
+  'infect': 'off',
+  'infect_secs': '<secs>'}]
+_MCN_EXPECT_GK_RC = 1
+_MCN_EXPECT_GK_OUT_N = 1
+_MCN_EXPECT_GK_JSON = {'results': [{'invariant': '判等含邊界',
+              'test': 'alphaCase',
+              'platform': 'app',
+              'file': 'app/src/main/java/x/Vm.kt',
+              'old': '        val k1 = a1 === b1',
+              'new': '        val k1 = a1 !== b1',
+              'note': '',
+              'verdict': 'killed',
+              'attr_excerpt': 'alphaCase FAILED',
+              'head_sha': '<head_sha>',
+              'recipe_id': 'a5f588d413593181036849f05c5bd3e17446e393feb5c48d84c7c57a87c371e4',
+              'covers': [],
+              'weak': False},
+             {'invariant': '判等含邊界',
+              'test': 'bravoCase',
+              'platform': 'app',
+              'file': 'app/src/main/java/x/Vm.kt',
+              'old': '        val k2 = a2 === b2',
+              'new': '        val k2 = a2 !== b2',
+              'note': '',
+              'verdict': 'survived',
+              'tail': 'bravoCase PASSED\n',
+              'head_sha': '<head_sha>',
+              'recipe_id': '729101cdbe3aa5a9259cb2c3d9d63a17b9b215eb339b7cef36b245397f447b11',
+              'covers': [],
+              'weak': False},
+             {'invariant': '判等含邊界',
+              'test': 'limaCase',
+              'platform': 'lib',
+              'file': 'app/src/main/java/x/Vm.kt',
+              'old': '        val k2 = a2 === b2',
+              'new': '        val k2 = a2 !== b2',
+              'note': '',
+              'verdict': 'abort',
+              'detail': 'baseline 非綠(rc=1)',
+              'tail': 'limaCase FAILED\n',
+              'fail_excerpt': 'limaCase FAILED',
+              'head_sha': '<head_sha>',
+              'recipe_id': '729101cdbe3aa5a9259cb2c3d9d63a17b9b215eb339b7cef36b245397f447b11',
+              'covers': [],
+              'weak': False}]}
+_MCN_EXPECT_GK_ERR = '✗ 有配方 SURVIVED——綁定測試接不住宣告的壞法(稻草人證據),補強測試\n'
+_MCN_EXPECT_GK_KL = [{'ts': '<ts>',
+  'node': 'Systems/判等.md',
+  'commit': '<commit>',
+  'invariant': '判等含邊界',
+  'test': 'alphaCase',
+  'platform': 'app',
+  'verdict': 'killed',
+  'note': '',
+  'flaky_risk': False,
+  'tail': '',
+  'covers': [],
+  'recipe_id': 'a5f588d413593181036849f05c5bd3e17446e393feb5c48d84c7c57a87c371e4',
+  'head_sha': '<head_sha>',
+  'weak': False},
+ {'ts': '<ts>',
+  'node': 'Systems/判等.md',
+  'commit': '<commit>',
+  'invariant': '判等含邊界',
+  'test': 'bravoCase',
+  'platform': 'app',
+  'verdict': 'survived',
+  'note': '',
+  'flaky_risk': False,
+  'tail': 'bravoCase PASSED\n',
+  'covers': [],
+  'recipe_id': '729101cdbe3aa5a9259cb2c3d9d63a17b9b215eb339b7cef36b245397f447b11',
+  'head_sha': '<head_sha>',
+  'weak': False},
+ {'ts': '<ts>',
+  'node': 'Systems/判等.md',
+  'commit': '<commit>',
+  'invariant': '判等含邊界',
+  'test': 'limaCase',
+  'platform': 'lib',
+  'verdict': 'abort',
+  'note': '',
+  'flaky_risk': False,
+  'tail': 'limaCase FAILED\n',
+  'covers': [],
+  'recipe_id': '729101cdbe3aa5a9259cb2c3d9d63a17b9b215eb339b7cef36b245397f447b11',
+  'head_sha': '<head_sha>',
+  'weak': False,
+  'fail_excerpt': 'limaCase FAILED'}]
+_MCN_EXPECT_EN_RC = 1
+_MCN_EXPECT_EN_OUT = '✓ killed    id=a5f588d41359 判等含邊界 [alphaCase] \n✗ survived  id=729101cdbe3a 判等含邊界 [bravoCase] \n✗ survived  id=a5f588d41359 判等含邊界 [kiloCase] \n'
+_MCN_EXPECT_EN_ERR = '✗ 有配方 SURVIVED——綁定測試接不住宣告的壞法(稻草人證據),補強測試\n'
+_MCN_EXPECT_EN_ROWS = [{'recipe_id': 'a5f588d413593181036849f05c5bd3e17446e393feb5c48d84c7c57a87c371e4',
+  'short': 'a5f588d41359',
+  'verdict': 'killed',
+  'weak': False,
+  'detail': '',
+  'weak_why': [],
+  'log_recipe_id': 'a5f588d413593181036849f05c5bd3e17446e393feb5c48d84c7c57a87c371e4',
+  'fail_excerpt': '',
+  'compile_error': False},
+ {'recipe_id': '729101cdbe3aa5a9259cb2c3d9d63a17b9b215eb339b7cef36b245397f447b11',
+  'short': '729101cdbe3a',
+  'verdict': 'survived',
+  'weak': False,
+  'detail': '',
+  'weak_why': [],
+  'log_recipe_id': '729101cdbe3aa5a9259cb2c3d9d63a17b9b215eb339b7cef36b245397f447b11',
+  'fail_excerpt': '',
+  'compile_error': False},
+ {'recipe_id': 'a5f588d413593181036849f05c5bd3e17446e393feb5c48d84c7c57a87c371e4',
+  'short': 'a5f588d41359',
+  'verdict': 'survived',
+  'weak': False,
+  'detail': '',
+  'weak_why': [],
+  'log_recipe_id': 'a5f588d413593181036849f05c5bd3e17446e393feb5c48d84c7c57a87c371e4',
+  'fail_excerpt': '',
+  'compile_error': False}]
+_MCN_EXPECT_EN_ONROW = [{'recipe_id': 'a5f588d413593181036849f05c5bd3e17446e393feb5c48d84c7c57a87c371e4',
+  'group': None,
+  'invariant': '判等含邊界',
+  'test': 'alphaCase',
+  'platform': 'app',
+  'verdict': 'killed',
+  'weak': False,
+  'weak_why': [],
+  'detail': '',
+  'compile_error': False,
+  'fail_excerpt': '',
+  'ran_solo': True},
+ {'recipe_id': '729101cdbe3aa5a9259cb2c3d9d63a17b9b215eb339b7cef36b245397f447b11',
+  'group': None,
+  'invariant': '判等含邊界',
+  'test': 'bravoCase',
+  'platform': 'app',
+  'verdict': 'survived',
+  'weak': False,
+  'weak_why': [],
+  'detail': '',
+  'compile_error': False,
+  'fail_excerpt': '',
+  'ran_solo': True},
+ {'recipe_id': 'a5f588d413593181036849f05c5bd3e17446e393feb5c48d84c7c57a87c371e4',
+  'group': None,
+  'invariant': '判等含邊界',
+  'test': 'kiloCase',
+  'platform': 'lib',
+  'verdict': 'survived',
+  'weak': False,
+  'weak_why': [],
+  'detail': '',
+  'compile_error': False,
+  'fail_excerpt': '',
+  'ran_solo': True}]
+_MCN_EXPECT_EN_TREE = [['open'], ['close', ['alphaCase', 'bravoCase']], ['open'], ['close', ['kiloCase']]]
+_MCN_EXPECT_EN_PEAK = 1
+_MCN_EXPECT_EN_KL = [{'ts': '<ts>',
+  'node': 'Systems/判等.md',
+  'commit': '<commit>',
+  'invariant': '判等含邊界',
+  'test': 'alphaCase',
+  'platform': 'app',
+  'verdict': 'killed',
+  'note': '',
+  'flaky_risk': False,
+  'tail': '',
+  'covers': [],
+  'recipe_id': 'a5f588d413593181036849f05c5bd3e17446e393feb5c48d84c7c57a87c371e4',
+  'head_sha': '<head_sha>',
+  'weak': False,
+  'source': 'situation-rule'},
+ {'ts': '<ts>',
+  'node': 'Systems/判等.md',
+  'commit': '<commit>',
+  'invariant': '判等含邊界',
+  'test': 'bravoCase',
+  'platform': 'app',
+  'verdict': 'survived',
+  'note': '',
+  'flaky_risk': False,
+  'tail': 'bravoCase PASSED\n',
+  'covers': [],
+  'recipe_id': '729101cdbe3aa5a9259cb2c3d9d63a17b9b215eb339b7cef36b245397f447b11',
+  'head_sha': '<head_sha>',
+  'weak': False,
+  'source': 'situation-rule'},
+ {'ts': '<ts>',
+  'node': 'Systems/判等.md',
+  'commit': '<commit>',
+  'invariant': '判等含邊界',
+  'test': 'kiloCase',
+  'platform': 'lib',
+  'verdict': 'survived',
+  'note': '',
+  'flaky_risk': False,
+  'tail': 'kiloCase PASSED\n',
+  'covers': [],
+  'recipe_id': 'a5f588d413593181036849f05c5bd3e17446e393feb5c48d84c7c57a87c371e4',
+  'head_sha': '<head_sha>',
+  'weak': False,
+  'source': 'situation-rule'}]
+_MCN_EXPECT_NR_RC = 0
+_MCN_EXPECT_NR_CALLS = 0
+_MCN_EXPECT_NR_VERDICTS = ['killed']
+_MCN_EXPECT_CACHE_NAME = 'cbe612370b23a1c731c6d88a.exec'
+_MCN_EXPECT_SR_RC = 0
+_MCN_EXPECT_SR_ERR = ''
+_MCN_EXPECT_SR_DIRTY = False
+_MCN_EXPECT_SR_OUT = (
+    ('殺傷力驗證開跑:隔離工作樹裡基準跑一次、套壞法再跑一次(基準每次最長 N 秒,壞法最長基準耗時的 5 倍、至少 N 秒);Android 專案的 Gradle 可能十幾分鐘,超過對話裡跑指令的上限,建議放背景跑\n'
+     '✓ killed    id=735695190e0a S5 [lib:deltaCase] \n'
+     '✓ 全部 killed(1 配方)——綁定測試咬得住\n'
+     '人裁要寫回計劃的內容(選擇點):\n'
+     '  選擇點 app/src/main/java/x/Vm.kt:7(C-7 ROR)\n'
+     '  壞法   val k3 = a3 === b3 → val k3 = a3 !== b3\n'
+     '  計劃   Projects/選擇_計劃(〈驗收條款〉節最後一條之後;編號寫入時在鎖內重算,現在看是 S5)\n'
+     '  需求缺口 規格沒寫(人裁定)\n'
+     '  條款   當使用者連續輸入,搜尋結果 應 只顯示最後一次查詢的結果\n'
+     '  測試   lib:deltaCase\n'
+     '  殺傷力 killed(沒有弱證據:套上這個壞法,綁的測試紅了)\n'
+     '✓ 已寫回 Projects/選擇_計劃 的 S5(AI 依對話核可代跑),治理帳記了一筆 situation-rule(帶 point)與一筆 choice-kill killed(via situation-rule)\n'
+     '接下來:\n'
+     "  1. 提交計劃與治理帳:git add -- 'docs/t-knowledge/Projects/選擇_計劃.md' docs/.governance-log.jsonl(推送前那一道只讀被推送版本的帳)\n"
+     '  2. lumos choice-points 看這一行現在是「殺掉 by C-7」;其他存活的行照樣處置\n'
+     '  3. 計劃不是簿記檔:提交後作者表態與已過的代碼審留痕都失效——choice-kill 與處置放在代碼審通過之前做\n'
+     "  4. 計劃的規格閘留痕要重跑(條款雜湊變了):lumos spec-gate '選擇_計劃'\n"
+     '  5. 計劃是風險高而且有預期值表時,新條款要補一列並重簽(lumos spec-gate 會講)\n')
+)
+_MCN_EXPECT_SR_GOV = [{'ts': '<ts>',
+  'commit': '<commit>',
+  'gate': 'situation-rule',
+  'kind': 'situation-rule',
+  'hard': False,
+  'nodes': ['Projects/選擇_計劃.md'],
+  'note': '人裁寫回 Projects/選擇_計劃.md S5(選擇點 app/src/main/java/x/Vm.kt:7)',
+  'detail': '人裁寫回 Projects/選擇_計劃.md S5(選擇點 app/src/main/java/x/Vm.kt:7)',
+  'head_sha': '<head_sha>',
+  'point': 'app/src/main/java/x/Vm.kt:7',
+  'file': 'app/src/main/java/x/Vm.kt',
+  'fp': '4c299fe03aceaf1b',
+  'new_sha': '6919713cca459a6c',
+  'plan': 'Projects/選擇_計劃.md',
+  'clause_id': 'S5',
+  'clause_text': '當使用者連續輸入,搜尋結果 應 只顯示最後一次查詢的結果',
+  'clause_sha': '8e4d08c33baac1a97928001d498d630b06aad52e1f0c5ba96ff769b24115f7f6',
+  'test_name': 'lib:deltaCase',
+  'origin': 'ai',
+  'consent': '好,照這條寫回',
+  'kill_verdict': 'killed',
+  'recipe_id': '735695190e0a615c591637d5bff90167ef6a69d7a96d1fc3661921387c7953bd',
+  'imports': [],
+  'parent_via': 'none-flag',
+  'parent_cands': 'none',
+  'gap': 'spec-missing',
+  'gap_via': 'flag',
+  'gap_layer': None},
+ {'ts': '<ts>',
+  'commit': '<commit>',
+  'gate': 'choice-kill',
+  'kind': 'choice-kill',
+  'hard': False,
+  'nodes': [],
+  'note': '選擇點 app/src/main/java/x/Vm.kt C-7 killed',
+  'detail': '選擇點 app/src/main/java/x/Vm.kt C-7 killed',
+  'head_sha': '<head_sha>',
+  'file': 'app/src/main/java/x/Vm.kt',
+  'fp': '4c299fe03aceaf1b',
+  'row': 'C-7',
+  'new_sha': '6919713cca459a6c',
+  'verdict': 'killed',
+  'killing_test': 'lib:deltaCase',
+  'clauses': ['Projects/選擇_計劃#S5'],
+  'plans': ['Projects/選擇_計劃'],
+  'tests_sha': '',
+  'reason': '',
+  'via': 'situation-rule',
+  'attempt': 2,
+  'run_id': '<run_id>',
+  'catalog': '<catalog>',
+  'token': '<token>'}]
+_MCN_EXPECT_SR_KL = [{'ts': '<ts>',
+  'node': 'Projects/選擇_計劃.md',
+  'commit': '<commit>',
+  'invariant': 'S5',
+  'test': 'lib:deltaCase',
+  'platform': 'lib',
+  'verdict': 'killed',
+  'note': '人裁(lumos situation-rule)',
+  'flaky_risk': False,
+  'tail': '',
+  'covers': [],
+  'recipe_id': '735695190e0a615c591637d5bff90167ef6a69d7a96d1fc3661921387c7953bd',
+  'head_sha': '<head_sha>',
+  'weak': False,
+  'source': 'situation-rule'}]
+
+
+def _mcn_diff(got, exp):
+    """兩個值第一個不同的地方(給斷言的細節用,不影響判定)。"""
+    if isinstance(got, str) and isinstance(exp, str):
+        i = next((k for k, (a, b) in enumerate(zip(got, exp)) if a != b), min(len(got), len(exp)))
+        return f"第 {i} 字起 實際 {got[max(0, i - 40):i + 80]!r} 預期 {exp[max(0, i - 40):i + 80]!r}"
+    if isinstance(got, list) and isinstance(exp, list):
+        if len(got) != len(exp):
+            return f"筆數 實際 {len(got)} 預期 {len(exp)}:{str(got)[:300]}"
+        return next((f"第 {k} 筆 " + _mcn_diff(a, b) for k, (a, b) in enumerate(zip(got, exp)) if a != b), "")
+    if isinstance(got, dict) and isinstance(exp, dict):
+        ks = [k for k in dict.fromkeys([*exp, *got]) if got.get(k, _MC_NONE) != exp.get(k, _MC_NONE)]
+        return f"不同的鍵 {ks}:" + ";".join(f"{k} 實際 {got.get(k, '(沒有)')!r} 預期 {exp.get(k, '(沒有)')!r}" for k in ks[:4])[:500]
+    return f"實際 {got!r} 預期 {exp!r}"[:500]
+
+
+# (got 的鍵, 斷言說明);對照值是同名的 _MCN_EXPECT_<鍵大寫>
+_MCN_ROWS = (
+    ("ck_rc", "選擇點(一行殺掉、兩行存活):回傳碼"),
+    ("ck_lines", "選擇點:每行的判定(殺掉 by app 的測試、存活兩行都帶 lib 那支基準不綠沒跑)"),
+    ("ck_out", "選擇點:標準輸出逐字"),
+    ("ck_err", "選擇點:標準錯誤逐字"),
+    ("ck_gov", "選擇點:治理帳每一筆的鍵與值(平台欄與以平台名為鍵的物件照舊是平台名字串,沒有多的欄位)"),
+    ("red_rc", "選擇點(守衛測試基準全部不綠的那一行):回傳碼"),
+    ("red_lines", "選擇點:基準不綠的那一行判跑不出結果"),
+    ("red_out", "選擇點(基準不綠):標準輸出逐字"),
+    ("red_err", "選擇點(基準不綠):標準錯誤逐字"),
+    ("red_gov", "選擇點(基準不綠):治理帳每一筆的鍵與值"),
+    ("sr_rc", "人裁(選擇點寫過治理帳後接著跑):回傳碼"),
+    ("sr_out", "人裁:標準輸出逐字(唯一的例外「有未提交變更」那一句已從兩邊拿掉)"),
+    ("sr_err", "人裁:標準錯誤逐字"),
+    ("sr_gov", "人裁:治理帳新增的兩筆(situation-rule 與 choice-kill via situation-rule)的鍵與值"),
+    ("sr_kl", "人裁:殺傷力帳本那一列"),
+    ("gk_rc", "引擎 --json(登記的配方:殺掉、基準不綠、存活各一條):回傳碼"),
+    ("gk_out_n", "引擎 --json:標準輸出只有一行"),
+    ("gk_json", "引擎 --json:輸出的每一列的鍵與值、列的順序"),
+    ("gk_err", "引擎 --json:標準錯誤逐字"),
+    ("gk_kl", "引擎 --json:殺傷力帳本每一列"),
+    ("en_rc", "引擎(臨時配方三條、平台交錯 app、lib、app):回傳碼"),
+    ("en_out", "引擎(臨時配方):標準輸出逐字"),
+    ("en_err", "引擎(臨時配方):標準錯誤逐字"),
+    ("en_rows", "引擎(臨時配方):交回呼叫端的結果列 result_out[\"rows\"]"),
+    ("en_onrow", "引擎(臨時配方):逐條交出的列(on_row)的鍵與值、先後"),
+    ("en_kl", "引擎(臨時配方):殺傷力帳本每一列"),
+)
+
+
+def t_choice_kill_no_table_same():
+    """[選擇點與人裁依模組換指令 S6] 設定沒有 module_cmds 時,choice-kill、situation-rule、guard kill 的判定、終端輸出、治理帳每一筆的鍵與值、
+    殺傷力帳本的列、--json 輸出、交回呼叫端的結果列、續跑快取檔名、開樹與收樹的次數與先後跟改之前相同;沒有表的平台分組時不讀任何檔。
+    判準來源:計劃〈沒寫表的專案不變怎麼釘〉逐點;對照值(_MCN_EXPECT_*)是動程式之前在沒改過的程式上量到、正規化後寫死的字面值
+    (正規化:ts、commit、head_sha、token、run_id、attempt_id、catalog、名字以 secs 結尾的欄位換成固定字樣;輸出裡的秒數、專案根與暫存資料夾路徑換掉)。
+    唯一的例外:選擇點寫過治理帳後接著跑人裁,引擎不再印「有未提交變更」——對照值拿掉那一句,另一條斷言釘「人裁的輸出不出現它」。
+    簽名會變的地方照新簽名叫(_KillPrep._cache_path 第一個參數給組鍵),期望值是舊程式量到的。
+    應抓到的錯:平台欄或以平台名為鍵的物件被寫成兩格的鍵、沒寫表的專案多出模組欄位、輸出字樣變了、組的順序變了、無模組組的續跑快取檔名變了(舊快取全失效)、
+    沒有表也去掃測試檔、一個平台開了兩棵樹或兩棵同時開著、依覆蓋判存活被新加的拒絕擋掉。"""
+    got, junk = {}, []
+    try:
+        got, junk = _mcn_measure()
+    except Exception as e:
+        got["measure_exc"] = f"{type(e).__name__}: {e}"[:400]
+    finally:
+        _ck_cleanup(*junk)
+    excs = {k: v for k, v in got.items() if k.endswith("_exc")}
+    g = globals()
+    for key, what in _MCN_ROWS:
+        exp = g["_MCN_EXPECT_" + key.upper()]
+        check(f"S6 {what}跟改之前相同", key in got and got[key] == exp, _mcn_diff(got.get(key), exp) + f" {excs or ''}")
+    check("S6 ★唯一的例外★ 選擇點寫過治理帳(只有簿記檔沒提交)後接著跑人裁:輸出不出現「有未提交變更」", got.get("sr_dirty") is _MCN_EXPECT_SR_DIRTY,
+          f"sr_dirty={got.get('sr_dirty')} {excs or ''}")
+    check("S6 續跑快取檔名:沒有模組的組(組鍵第二格是無)算出的檔名跟改之前用平台名算的逐字相同", got.get("cache_name") == _MCN_EXPECT_CACHE_NAME,
+          f"實際 {got.get('cache_name')!r} 預期 {_MCN_EXPECT_CACHE_NAME!r} {excs or ''}")
+    check("S6 不讀檔:建測試檔索引與查建置檔的函式換成一叫就丟錯的替身,沒有表的平台跑一條臨時配方照常跑完(殺掉、rc 0、替身一次都沒被叫)",
+          (got.get("nr_rc"), got.get("nr_calls"), got.get("nr_verdicts")) == (_MCN_EXPECT_NR_RC, _MCN_EXPECT_NR_CALLS, _MCN_EXPECT_NR_VERDICTS),
+          f"rc={got.get('nr_rc')} 叫了 {got.get('nr_calls')} 次 {got.get('nr_verdicts')} {got.get('nr_err')} {excs or ''}")
+    check("S6 開樹與收樹:臨時配方 app、lib、app → 每個平台各開一棵(app 的兩條在同一棵),前一棵收掉才開下一棵",
+          got.get("en_tree") == _MCN_EXPECT_EN_TREE, f"{got.get('en_tree')} {excs or ''}")
+    check("S6 開樹與收樹:任何時刻開著的不超過一棵", got.get("en_peak") == _MCN_EXPECT_EN_PEAK, f"同時最多 {got.get('en_peak')} 棵 {excs or ''}")
+    cov = [e for e in got.get("cov_gov") or [] if e.get("kind") == "choice-kill"]
+    check("S6 依覆蓋判存活的捷徑:一支守衛測試的檔不在平台的 repo、其餘沒有測試經過 → 照舊恰一筆存活、via 與 judged 都是 cov",
+          [(e.get("verdict"), e.get("via"), e.get("judged")) for e in cov] == [("survived", "cov", "cov")], f"{cov} {excs or ''}")
+    check("S6 依覆蓋判存活那一次:回傳碼、每行判定、標準輸出、標準錯誤、治理帳每一筆跟改之前相同",
+          all(k in got and got[k] == g["_MCN_EXPECT_" + k.upper()] for k in ("cov_rc", "cov_lines", "cov_out", "cov_err", "cov_gov")),
+          "; ".join(f"{k}: " + _mcn_diff(got.get(k), g["_MCN_EXPECT_" + k.upper()]) for k in ("cov_rc", "cov_lines", "cov_out", "cov_err", "cov_gov")
+                    if got.get(k) != g["_MCN_EXPECT_" + k.upper()])[:800] + f" {excs or ''}")
+    print("  ✓ t_choice_kill_no_table_same")
+
+
+# ───────────── 選擇點與人裁依模組換指令 S2:同一個平台多個模組組時,各項狀態各歸各組(Projects/選擇點與人裁依模組換指令_計劃)─────────────
+# 判準來源:計劃〈預期值表〉S2 十五列(535–549 行)。組鍵一律兩格 (平台名, 模組資料夾或 None)。
+# 行程內那幾列(到齊判定、換候選、抽查)用「半手造」:專案樹、設定與 _ChoiceKillRun 都是真的,組配方走真的 add(),
+# 只把「這一行由哪幾支測試守」與寫帳兩處換成探針;組鍵由守衛資料的 gkeys 給(計劃〈選擇點端〉)。
+_MCD_PLAN = "Projects/選擇_計劃.md"
+_MCD_APP_CMD = "gradlew :app:testDebugUnitTest --tests '*{method}'"
+_MCD_TABLE = {"core/money": "gradlew :core:money:test --tests '*{method}'",
+              "feature/checkout/impl": "gradlew :feature:checkout:impl:testDebugUnitTest --tests '*{method}'",
+              "feature/cart": "gradlew :feature:cart:testDebugUnitTest --tests '*{method}'"}
+_MCD_BUILDS = ("app", "core/money", "feature/checkout/impl", "feature/cart", "lib/extra")
+_MCD_KT = {"app/src/test/kotlin/AppTest.kt": ("appOnly", "appTwo"),
+           "core/money/src/test/kotlin/MoneyTest.kt": ("moneyOnly", "moneyTwo"),
+           "feature/checkout/impl/src/test/kotlin/CheckoutTest.kt": ("checkoutOnly", "checkoutTwo"),
+           "feature/cart/src/test/kotlin/CartTest.kt": ("cartOnly", "cartTwo")}
+_MCD_NO, _MCD_MONEY = ("android", None), ("android", "core/money")
+_MCD_CO, _MCD_CART = ("android", "feature/checkout/impl"), ("android", "feature/cart")
+_MCD_GK = {"appOnly": _MCD_NO, "appTwo": _MCD_NO, "moneyOnly": _MCD_MONEY, "moneyTwo": _MCD_MONEY,
+           "checkoutOnly": _MCD_CO, "checkoutTwo": _MCD_CO, "cartOnly": _MCD_CART, "cartTwo": _MCD_CART}
+_MCD_SRC_A = "feature/checkout/impl/src/main/kotlin/Checkout.kt"
+_MCD_SRC_B = "feature/checkout/impl/src/main/kotlin/Other.kt"
+# 540 行的對照值:動程式之前(平台名 android、測試名 sameCase、測試指紋 mcdblob0001、覆蓋腳本版本固定成 mcdver000001)算出的續跑快取檔名
+_MCD_CACHE_BEFORE = "8e94884a8172086b35a4ed37.exec"
+
+
+def _mcd_call(what, fn, default=None):
+    """叫一支(可能還沒實作的)函式:丟例外就記一條失敗的 check(例外文字放細節)、回 default,整支測試繼續往下。"""
+    try:
+        return fn()
+    except Exception as e:   # 還沒實作:AttributeError、TypeError;實作後真的錯也會在這裡紅,不會被吃掉
+        check(f"S2 {what}:叫得起來、不丟例外", False, f"{type(e).__name__}: {e}"[:300])
+        return default
+
+
+def _mcd_cfg(table=None, **kw):
+    return {"platforms": {"android": {"profile": "kotlin-junit", "root": ".", "run_cmd": _MCD_APP_CMD,
+                                      "module_cmds": dict(_MCD_TABLE if table is None else table), **kw}}}
+
+
+def _mcd_unit_repo(m):
+    """行程內那幾列用的小專案(真的 git repo、例設定的樹與設定)→ (專案根, 引擎那一支載入出來的平台設定)。"""
+    top = _mc_tmp("mcd")
+    _kr_init_repo(top)
+    _mc_tree(top, builds=_MCD_BUILDS, tests=_MCD_KT)
+    for rel in (_MCD_SRC_A, _MCD_SRC_B):
+        (top / rel).parent.mkdir(parents=True, exist_ok=True)
+        (top / rel).write_text("val a = 1\nval b = 2\n", encoding="utf-8")
+    _kr_commit(top, "base")
+    pd, _err = _mc_load(m, top, _mcd_cfg())
+    return top, pd
+
+
+def _mcd_ident(rel, tag="a"):
+    return {"file": rel, "fp": (tag * 16)[:16], "row": "C-7", "old": "val a = 1", "new": f"val a = 1 /*{tag}*/", "new_sha": (tag * 16)[:16]}
+
+
+def _mcd_kr(m, top, pd, by_file):
+    """半手造的 _ChoiceKillRun:by_file {正式碼檔: 守它的測試名們}。守衛資料帶 gkeys(每支測試的組鍵)與 kpdata(引擎那一份設定)。
+    → (kr, 判定事件清單, 其他事件清單 [(kind, extra)], 還原函式)。寫帳兩支換成收進清單的探針、守的測試排序換成照 by_file。"""
+    import io
+    import types
+    names = list(dict.fromkeys(n for ns in by_file.values() for n in ns))
+    tests = [{"plat": "android", "name": n, "ref": f"android:{n}", "clauses": [f"Projects/選擇_計劃#S{i}"], "plans": [_MCD_PLAN],
+              "keys": [(_MCD_PLAN, i)]} for i, n in enumerate(names, 1)]
+    guard = {"tests": tests, "live": [_MCD_PLAN], "pdata": pd, "kpdata": pd, "gkeys": {("android", n): (_MCD_GK[n], None) for n in names}}
+    recs, evs = [], []
+    saved = (m._choice_record, m._choice_gate_event, m._choice_test_order)
+    m._choice_record = lambda _rr, _h, extra: recs.append(extra) or True
+    m._choice_gate_event = lambda _rr, kind, _note, _what, **kw: evs.append((kind, kw.get("extra"))) or True
+    m._choice_test_order = lambda g, rel: [t for t in g["tests"] if t["name"] in by_file[rel]]
+
+    def restore():
+        m._choice_record, m._choice_gate_event, m._choice_test_order = saved
+    kr = m._ChoiceKillRun(types.SimpleNamespace(find=lambda _n: _MCD_PLAN), top, "d" * 40, guard, {}, "s" * 16, 60)
+    kr.out, kr.rel = io.StringIO(), _MCD_PLAN
+    return kr, recs, evs, restore
+
+
+def _mcd_add(kr, rel, line, tag="a", more=None):
+    x = {"file": rel, "line": line, "fp": (tag * 16)[:16], "status": "mutant", "mutant": {"row": "C-7", "identity": _mcd_ident(rel, tag)}}
+    if more is not None:
+        x["more"] = more
+    _mcd_call(f"組配方 add({rel}:{line})", lambda: kr.add(x))
+    return f"{rel}:{line}"
+
+
+def _mcd_row(m, r, verdict, **kw):
+    """引擎交給逐列回呼的列(形狀照 _KillHooks.flush:模組組的列帶當前那一組的 module)。"""
+    mod = _MCD_GK[r["test"]][1]
+    return {"recipe_id": m._kill_recipe_id(_MCD_PLAN, r), "platform": r["platform"], "group": r["group"], "verdict": verdict, "weak": False, "weak_why": [],
+            "detail": "", "compile_error": False, "fail_excerpt": "", **({"module": mod} if mod is not None else {}), **kw}
+
+
+def _mcd_state_ready(m):
+    """535 行:跨兩個模組組的行,只到一組的覆蓋資料時不判定、兩組到齊才判。"""
+    top, pd = _mcd_unit_repo(m)
+    kr, recs, _evs, restore = _mcd_kr(m, top, pd, {_MCD_SRC_A: ("checkoutOnly", "cartOnly"), _MCD_SRC_B: ("checkoutOnly",)})
+    try:
+        check("S2 [535 前置] 例設定載入沒有表的錯、三個模組都有模組平台資料", not pd["platforms"]["android"].get("module_cmds_error")
+              and sorted((pd.get("derived") or {}).get("android") or {}) == sorted(_MCD_TABLE), str(pd)[:400])
+        la, lb = _mcd_add(kr, _MCD_SRC_A, 1, "a"), _mcd_add(kr, _MCD_SRC_B, 1, "b")
+        pa = kr.plan_of.get(la) or {}
+        check("S2 [535 前置] 跨組那一行的 plats 是兩個組鍵、有兩條配方(每支測試一條)", pa.get("plats") == {_MCD_CO, _MCD_CART}
+              and sorted(r["test"] for r in kr.recipes if r["group"] == la) == ["cartOnly", "checkoutOnly"], f"{pa.get('plats')} {kr.recipes}"[:500])
+
+        def none():
+            return {"cls": "none", "why": "", "keep": set(), "pass": set()}
+        _mcd_call("on_prep(checkout 那一組的組鍵)", lambda: kr.on_prep(_MCD_CO, {la: none(), lb: none()}))
+        check("S2 [535] 只有 (android, feature/checkout/impl) 交回覆蓋資料 → 跨兩組的那一行還沒有判定事件", not [e for e in recs if e["file"] == _MCD_SRC_A],
+              str(recs)[:400])
+        check("S2 [535 ★對照★] 同一次回呼裡只被 checkout 那一組守的行已經到齊、有判定(回呼真的在判)",
+              [(e["verdict"], e["via"]) for e in recs if e["file"] == _MCD_SRC_B] == [("survived", "cov")], str(recs)[:400])
+        _mcd_call("on_prep(cart 那一組的組鍵)", lambda: kr.on_prep(_MCD_CART, {la: none()}))
+        check("S2 [535] 另一組 (android, feature/cart) 也交回之後才有判定事件(依覆蓋判的存活一筆)",
+              [(e["verdict"], e["via"]) for e in recs if e["file"] == _MCD_SRC_A] == [("survived", "cov")], str(recs)[:400])
+    finally:
+        restore()
+        _mc_cleanup(top)
+
+
+def _mcd_state_swap(m):
+    """536 行:一組換候選只清那一組的列、另一組的列留著;取配方只拿那一組的。"""
+    top, pd = _mcd_unit_repo(m)
+    kr, _recs, _evs, restore = _mcd_kr(m, top, pd, {_MCD_SRC_A: ("checkoutOnly", "cartOnly")})
+    try:
+        id2 = _mcd_ident(_MCD_SRC_A, "b")
+        la = _mcd_add(kr, _MCD_SRC_A, 1, "a", more=lambda skip=(): {"row": "C-7", "identity": id2} if "b" * 16 not in skip else None)
+        p = kr.plan_of.get(la) or {"rows": {}}
+        got = _mcd_call("recipes_of(行, checkout 組鍵)", lambda: kr.recipes_of(la, _MCD_CO), default=None)
+        check("S2 [536] recipes_of(行, (android, feature/checkout/impl)) 只回綁 checkoutOnly 的那一條(不拿 cart 那一組的)",
+              got is not None and [r["test"] for r in got] == ["checkoutOnly"], str(got)[:300])
+        got = _mcd_call("recipes_of(行, cart 組鍵)", lambda: kr.recipes_of(la, _MCD_CART), default=None)
+        check("S2 [536 ★對照★] recipes_of(行, (android, feature/cart)) 回綁 cartOnly 的那一條", got is not None and [r["test"] for r in got] == ["cartOnly"],
+              str(got)[:300])
+        old = {"verdict": "survived", "weak": False, "compile_error": False, "module": "feature/cart", "platform": "android"}
+        p["rows"][("android", "cartOnly")] = dict(old)
+        p["rows"][("android", "checkoutOnly")] = dict(old, module="feature/checkout/impl")
+        check("S2 [536 前置] 換候選之前兩支測試都有列", sorted(p["rows"]) == [("android", "cartOnly"), ("android", "checkoutOnly")], str(p["rows"]))
+        new = _mcd_call("on_swap(checkout 組鍵, 行, 編不過的候選)", lambda: kr.on_swap(_MCD_CO, la, {"a" * 16}), default=None)
+        rows = (kr.plan_of.get(la) or {}).get("rows") or {}
+        check("S2 [536 前置] 真的換到下一個候選(這一行現在的壞法是候選 b)",
+              ((kr.plan_of.get(la) or {}).get("x") or {}).get("mutant", {}).get("identity", {}).get("new_sha") == "b" * 16, str(kr.plan_of.get(la))[:300])
+        check("S2 [536] 換完之後 cartOnly 那一列還在", ("android", "cartOnly") in rows, str(rows))
+        check("S2 [536] 換完之後 checkoutOnly 的舊列不在", ("android", "checkoutOnly") not in rows, str(rows))
+        check("S2 [536] 換完之後這一行的 plats 仍是兩個組鍵", (kr.plan_of.get(la) or {}).get("plats") == {_MCD_CO, _MCD_CART},
+              str((kr.plan_of.get(la) or {}).get("plats")))
+        check("S2 [536] on_swap 回的新配方只有這一組的(綁 checkoutOnly、壞法是候選 b)",
+              new is not None and [(r["test"], r["new"]) for r in new] == [("checkoutOnly", id2["new"])], str(new)[:300])
+    finally:
+        restore()
+        _mc_cleanup(top)
+
+
+def _mcd_state_audit(m):
+    """539 行:抽查判「殺掉它的測試在不在經過的測試裡」用組鍵的第一格組測試鍵。"""
+    import contextlib
+    import io
+
+    def go(killer):
+        top, pd = _mcd_unit_repo(m)
+        kr, recs, evs, restore = _mcd_kr(m, top, pd, {_MCD_SRC_A: ("checkoutOnly", "checkoutTwo")})
+        kr.audit_n = 1
+        la = _mcd_add(kr, _MCD_SRC_A, 1, "a")
+        seen = {}
+
+        def fake_gk(_env, _node, recipes_override=None, on_row=None, **_kw):
+            # 引擎的順序:這一組先交覆蓋分類(只有 checkoutOnly 經過),再逐條交列
+            seen["prep"] = _mcd_call("on_prep(checkout 組鍵;clause、只有 checkoutOnly 經過)", lambda: kr.on_prep(
+                _MCD_CO, {la: {"cls": "clause", "why": "", "keep": {"checkoutOnly"}, "pass": {"checkoutOnly"}}}), default="x")
+            for r in recipes_override or []:
+                on_row(_mcd_row(m, r, "killed" if r["test"] == killer else "survived"))
+            return 0
+        keep = m.cmd_guard_kill
+        m.cmd_guard_kill = fake_gk
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                _mcd_call("_ChoiceKillRun.run(抽查那一案)", kr.run)
+        finally:
+            m.cmd_guard_kill = keep
+            restore()
+            _mc_cleanup(top)
+        return kr, recs, [ex for kind, ex in evs if kind == "cov-audit"], la
+    kr, recs, aud, la = go("checkoutOnly")
+    check("S2 [539 前置] 這一行被抽到(clause 的行抽 1 行)、照跑全部、判殺掉", kr.audits.get(la) == "clause"
+          and [(e["verdict"], e["killing_test"]) for e in recs] == [("killed", "android:checkoutOnly")], f"{kr.audits} {recs}"[:400])
+    check("S2 [539] 被經過的 checkoutOnly 殺掉 → 抽查那筆事件 wrong 是否", len(aud) == 1 and aud[0].get("wrong") is False and aud[0].get("killed") is True,
+          str(aud)[:300])
+    check("S2 [539] 抽查那筆事件 killing_test 是 android:checkoutOnly", len(aud) == 1 and aud[0].get("killing_test") == "android:checkoutOnly", str(aud)[:300])
+    _kr2, _recs2, aud2, _la2 = go("checkoutTwo")
+    check("S2 [539 ★對照★] 改成被沒經過的 checkoutTwo 殺掉 → wrong 是真(wrong 不是固定回否)",
+          len(aud2) == 1 and aud2[0].get("wrong") is True and aud2[0].get("killing_test") == "android:checkoutTwo", str(aud2)[:300])
+
+
+def _mcd_state_paths(m):
+    """540、541、542 行:續跑快取檔名、結果資料夾與覆蓋資料檔的位置、組鍵排序與標籤。"""
+    import types
+    # 540:續跑快取檔名(第一個參數收組鍵;查測試指紋用組鍵第一格加測試名;有模組時雜湊輸入尾端多接一格)
+    keep_ver = m._CHOICE_COV_INIT_VER
+    m._CHOICE_COV_INIT_VER = "mcdver000001"
+    try:
+        prep = m._KillPrep(_ckm_time.monotonic() + 600, set(), {}, None, cache="/mcd-cache", blob_of={("android", "sameCase"): "mcdblob0001"})
+        got = {g: _mcd_call(f"_cache_path({g}, sameCase)", lambda g=g: prep._cache_path(g, "sameCase")) for g in (_MCD_MONEY, _MCD_CART, _MCD_NO)}
+        base = {g: (_os_mod.path.basename(v) if isinstance(v, str) else v) for g, v in got.items()}
+        check("S2 [540] 三個組鍵都算得出檔名(不是 None:查測試指紋用組鍵第一格加測試名)、都在快取資料夾底下",
+              all(isinstance(v, str) and _os_mod.path.dirname(v) == "/mcd-cache" for v in got.values()), str(got))
+        check("S2 [540] 兩個模組組 (android, core/money)、(android, feature/cart) 的檔名不同",
+              isinstance(base[_MCD_MONEY], str) and isinstance(base[_MCD_CART], str) and base[_MCD_MONEY] != base[_MCD_CART], str(base))
+        check("S2 [540] 第二格是無的那一次,檔名跟動程式之前用平台名 android 算的對照值逐字相同", base[_MCD_NO] == _MCD_CACHE_BEFORE, f"{base[_MCD_NO]} != {_MCD_CACHE_BEFORE}")
+        check("S2 [540] 模組組的檔名都跟無模組組的不同(有模組時多算一格)", base[_MCD_NO] not in (base[_MCD_MONEY], base[_MCD_CART]), str(base))
+        miss = _mcd_call("_cache_path(組鍵, 指紋表裡沒有的測試名)", lambda: prep._cache_path(_MCD_MONEY, "notThere"), default="x")
+        check("S2 [540 ★對照★] 測試指紋表裡沒有的測試名 → None(算得出檔名不是因為一律回字串)", miss is None, str(miss))
+    finally:
+        m._CHOICE_COV_INIT_VER = keep_ver
+    # 541:模組組找測試結果與覆蓋資料檔用表的鍵當資料夾(指令裡的 Gradle 路徑寫成 :checkout: 也一樣)
+    wt = _mc_tmp("mcd-wt")
+    out = _mc_tmp("mcd-out")
+    try:
+        for d in ("feature/checkout/impl", "checkout"):
+            (wt / d).mkdir(parents=True)
+        real = _os_mod.path.realpath(str(wt))
+        shape = m._choice_merge_shape("gradlew :checkout:testDebugUnitTest --tests '*{method}'")
+        check("S2 [541 前置] 指令的 Gradle 路徑是 :checkout:(不是資料夾 feature/checkout/impl),推得出形狀",
+              bool(shape) and list(shape["parts"]) == ["checkout"] and shape["task"] == "testDebugUnitTest", str(shape))
+        mod = "feature/checkout/impl"
+        want_res = _os_mod.path.join(real, "feature", "checkout", "impl", "build", "test-results", "testDebugUnitTest")
+        want_exec = _os_mod.path.join(real, "feature", "checkout", "impl", "build", "outputs", "unit_test_code_coverage", "debugUnitTest", "testDebugUnitTest.exec")
+        got = _mcd_call("_choice_merge_results_dir(…, module=)", lambda: m._choice_merge_results_dir(str(wt), str(wt), shape, module=mod))
+        check("S2 [541] 測試結果資料夾在執行目錄的 feature/checkout/impl 底下,不是 checkout 底下", got == want_res, f"{got}\n{want_res}")
+        old = m._choice_merge_results_dir(str(wt), str(wt), shape)
+        check("S2 [541 ★對照★] 不給 module(無模組組)照舊用 Gradle 路徑各段:在 checkout 底下",
+              old == _os_mod.path.join(real, "checkout", "build", "test-results", "testDebugUnitTest"), str(old))
+        got = _mcd_call("_choice_merge_results_dir(執行目錄在工作樹外, module=)", lambda: m._choice_merge_results_dir(str(out), str(wt), shape, module=mod), default="x")
+        check("S2 [541] 圍欄不變:模組組的位置不在工作樹裡 → None", got is None, str(got))
+
+        def ctx(module, run_dir=wt):
+            return types.SimpleNamespace(run_dir=str(run_dir), wt=str(wt), plat="android", module=module, gkey=("android", module))
+        got = _mcd_call("_choice_cov_exec_path(模組組的現場資料)", lambda: m._choice_cov_exec_path(ctx(mod), shape))
+        check("S2 [541] 覆蓋資料檔在執行目錄的 feature/checkout/impl 底下,不是 checkout 底下", got == (want_exec, "debug"), f"{got}\n{want_exec}")
+        old = _mcd_call("_choice_cov_exec_path(無模組組的現場資料)", lambda: m._choice_cov_exec_path(ctx(None), shape))
+        check("S2 [541 ★對照★] 現場資料的 module 是 None(無模組組)照舊:在 checkout 底下",
+              old == (_os_mod.path.join(real, "checkout", "build", "outputs", "unit_test_code_coverage", "debugUnitTest", "testDebugUnitTest.exec"), "debug"), str(old))
+        got = _mcd_call("_choice_cov_exec_path(執行目錄在工作樹外)", lambda: m._choice_cov_exec_path(ctx(mod, out), shape), default="x")
+        check("S2 [541] 圍欄不變:模組組的覆蓋資料檔不在工作樹裡 → None", got is None, str(got))
+    finally:
+        _mc_cleanup(wt, out)
+    # 542:組鍵排序(None 不能跟字串比)與印給人看的標籤
+    src = [("android", "core/money"), ("android", None), ("ios", None), ("android", "app2")]
+    got = _mcd_call("sorted(…, key=_kill_gkey_sort)", lambda: sorted(src, key=m._kill_gkey_sort))
+    check("S2 [542] 同一個平台的無模組組與模組組並存,帶 _kill_gkey_sort 排序不丟例外、無模組組排在它的模組組前面",
+          got == [("android", None), ("android", "app2"), ("android", "core/money"), ("ios", None)], str(got))
+    check("S2 [542] _kill_gkey_label:第二格是 None 回平台名本身", _mcd_call("_kill_gkey_label(無模組組)", lambda: m._kill_gkey_label(("android", None))) == "android", "")
+    check("S2 [542] _kill_gkey_label:模組組回「平台 <平台名> 模組 <資料夾>」",
+          _mcd_call("_kill_gkey_label(模組組)", lambda: m._kill_gkey_label(_MCD_CO)) == "平台 android 模組 feature/checkout/impl", "")
+    odd = ("and\u200broid", "core/mo\x1bney")
+    shown = [m._module_cmds_show(v) for v in odd]
+    check("S2 [542] _kill_gkey_label:兩格各過 _module_cmds_show(看不見的字與控制字元不原樣印)", shown[0] != odd[0] and shown[1] != odd[1]
+          and _mcd_call("_kill_gkey_label(含看不見的字)", lambda: m._kill_gkey_label(odd)) == f"平台 {shown[0]} 模組 {shown[1]}", str(shown))
+
+
+
+# 端到端那幾列(537、538、543–549)用另一位交付的「例設定」固定件(_mcx_*),這裡只包一層「讓某一次測試呼叫變慢」:
+# 假 gradlew 的 __mark__ 只對得到單一個壞法編號,平行那一列要「每個子程序各自的壞法都慢」,所以在它前面疊一支小腳本。
+# 環境變數 MCD_SLOW=<測試名>:<壞法編號或 *>:<秒>:這次是只帶那一支測試的呼叫、樹上套著那個壞法(* 是任何壞法)時,先建 MCD_MARK 指的檔(有給才建)、
+# 睡那麼久,再照原樣交給真的假 gradlew(gradlew-real)。沒設 MCD_SLOW 時就是直接轉交。
+_MCD_SLOW = r"""import os, re, sys, time
+real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gradlew-real")
+spec = os.environ.get("MCD_SLOW", "")
+if spec:
+    test, state, secs = spec.split(":")
+    args = sys.argv[1:]
+    names = [args[i + 1].lstrip("*") for i, a in enumerate(args[:-1]) if a == "--tests"]
+    top = os.getcwd()
+    while not os.path.exists(os.path.join(top, "tests", "beh.json")):
+        top = os.path.dirname(top)
+    muts = []
+    for d, subs, files in os.walk(top):
+        subs[:] = sorted(x for x in subs if x not in (".git", "build", "docs", "tests", ".lumos", ".gradle"))
+        if "/src/main/" in d.replace(os.sep, "/") + "/":
+            for f in sorted(files):
+                if f.endswith(".kt"):
+                    muts += re.findall(r"a(\d+) !== b\1", open(os.path.join(d, f), encoding="utf-8").read())
+    if names == [test] and muts and state in ("*", muts[0]):
+        if os.environ.get("MCD_MARK"):
+            open(os.environ["MCD_MARK"], "w").close()
+        time.sleep(float(secs))
+os.execv(real, [real] + sys.argv[1:])
+"""
+# 平行那一列的主程序:另開 Python 載入 lumos,把讀結果檔那一支包一層「先把結果檔原文抄一份出來」再照原樣讀(結果檔在主程序收尾時就刪了)
+_MCD_PARENT = ("import importlib.machinery, importlib.util, json, sys\nfrom pathlib import Path\n"
+               "ld = importlib.machinery.SourceFileLoader('_lumos_mcd', sys.argv[1])\nsp = importlib.util.spec_from_loader('_lumos_mcd', ld)\n"
+               "m = importlib.util.module_from_spec(sp)\nld.exec_module(m)\nreal = m._choice_shard_read_result\n\n\n"
+               "def spy(path):\n    try:\n        raw = Path(path).read_text(encoding='utf-8')\n    except OSError:\n        raw = ''\n"
+               "    with open(sys.argv[3], 'a', encoding='utf-8') as fh:\n        fh.write(json.dumps(raw) + '\\n')\n    return real(path)\n\n\n"
+               "m._choice_shard_read_result = spy\n"
+               "sys.exit(m.cmd_choice_kill(m.Env(Path(sys.argv[2])), diff='main..HEAD', max_seconds=float(sys.argv[4])))\n")
+_MCD_RESULT_KEYS = {"rc", "killed", "survived", "no_result", "unrun", "wrote_fail", "interrupted"}   # 平行結果檔原本那七個鍵(字面值,不讀程式的常數)
+_MCD_CO_TASK, _MCD_CART_TASK = ":feature:checkout:impl:testDebugUnitTest", ":feature:cart:testDebugUnitTest"
+_MCD_CROSS_HEAD = "的守衛測試分在多個組"
+_MCD_ONLY_HEAD = "  lumos choice-kill --only"
+
+
+def _mcd_slow_wrap(fake):
+    """在固定件的假 gradlew 前面疊上 _MCD_SLOW(原本那支改名 gradlew-real)。"""
+    g = Path(fake) / "gradlew"
+    g.rename(Path(fake) / "gradlew-real")
+    g.write_text(f"#!{sys.executable}\n" + _MCD_SLOW, encoding="utf-8")
+    g.chmod(0o755)
+
+
+def _mcd_popen(root, fake, info, args=(), floor="3", cmd=None, **env):
+    """背景開一次 lumos choice-kill --diff main..HEAD(形狀同 _ck_run;cmd 給了就跑那一條)→ Popen。幾個情境同時跑,省牆上時間。"""
+    cmd = cmd or [sys.executable, GRAPHCTL, "--vault", str(Path(root) / _KSP_V), "choice-kill", "--diff", "main..HEAD", *args]
+    return subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_ck_env(fake, info.log, floor, **env),
+                            stdin=subprocess.DEVNULL, preexec_fn=_ppc_sigint_default)
+
+
+def _mcd_has(calls, name, state, task=None, tag="end"):
+    """假 gradlew 的記錄裡有沒有「只帶這一支測試、樹上是這個狀態」的呼叫(預設看跑完的那一筆)。"""
+    return any(c.names == [name] and c.state == state and c.tag == tag and (task is None or c.task == task) for c in calls)
+
+
+def _mcd_after(lines, head):
+    """輸出裡第一個含 head 的行之後的那幾行(找不到回空清單)。"""
+    i = next((k for k, ln in enumerate(lines) if head in ln), None)
+    return [] if i is None else lines[i + 1:]
+
+
+def _mcd_cross_left(root):
+    """最後一筆 run 事件的 cross_left(沒有這一鍵回字串 "無",整筆都沒有回 None)。"""
+    runs = _ck_gov(root, kind="run")
+    return None if not runs else runs[-1].get("cross_left", "無")
+
+
+def _mcd_state_units(m):
+    """變異檢查補的行程內小斷言(各自對一處「模組組讀的是哪一份」的判斷):逾時提示看模組那條指令、跨組沒到齊只算真的跨組且跑過的行、
+    觀測測試用組鍵查覆蓋分類、組鍵查到模組平台資料、覆蓋檔與合併結果資料夾在表的鍵底下(任務路徑跟資料夾不同名時分得出來)。"""
+    import types
+    top, pd0 = _mcd_unit_repo(m)
+    try:
+        # 逾時提示:平台指令不是 Gradle、模組那條是 → 模組組的逾時列要印 Gradle 的逾時提示,無模組組的不印
+        pd, _err = _mc_load(m, top, {"platforms": {"android": {"profile": "kotlin-junit", "root": ".", "run_cmd": "sh run.sh {method}", "module_cmds": dict(_MCD_TABLE)}}})
+        kr, recs, _evs, restore = _mcd_kr(m, top, pd, {_MCD_SRC_A: ("checkoutOnly",), _MCD_SRC_B: ("appOnly",)})
+        try:
+            la, lb = _mcd_add(kr, _MCD_SRC_A, 1, "a"), _mcd_add(kr, _MCD_SRC_B, 1, "b")
+            ra = next(r for r in kr.recipes if r["group"] == la)
+            rb = next(r for r in kr.recipes if r["group"] == lb)
+            kr.rid_map = {(m._kill_recipe_id(_MCD_PLAN, r), r["platform"]): (r["group"], (r["platform"], r["test"])) for r in kr.recipes}   # 同 run() 開頭建的那一份
+            _mcd_call("on_row(模組組的逾時列)", lambda: kr.on_row(_mcd_row(m, ra, "timed_out_weak")))
+            n1 = kr.out.getvalue().count(m._CHOICE_GRADLE_TIMEOUT_HINT)
+            _mcd_call("on_row(無模組組的逾時列)", lambda: kr.on_row(_mcd_row(m, rb, "timed_out_weak")))
+            n2 = kr.out.getvalue().count(m._CHOICE_GRADLE_TIMEOUT_HINT)
+            check("S2 [補] 平台指令不是 Gradle、模組那條是:模組組的逾時列印 Gradle 逾時提示一次(看的是那一組實際用的指令),無模組組的逾時列不印",
+                  len(recs) == 2 and (n1, n2) == (1, 1), f"{n1} {n2} {recs}"[:400])
+        finally:
+            restore()
+        # 跨組沒到齊:只算「分在兩個以上的組、還沒判、而且已有真的跑過的列」的行
+        tk1, tk2 = ("android", "checkoutOnly"), ("android", "cartOnly")
+
+        def ln(n, plats, rows, done=False):
+            return {"x": {"file": f"f{n}.kt", "line": n}, "done": done, "plats": set(plats), "rows": rows}
+        ran, pre = {"verdict": "survived"}, {"verdict": "error", "pre": True}
+        fake = types.SimpleNamespace(plan_of={"a": ln(1, (_MCD_CO, _MCD_CART), {tk1: ran}), "b": ln(2, (_MCD_CO,), {tk1: ran}),
+                                              "c": ln(3, (_MCD_CO, _MCD_CART), {tk1: pre}), "d": ln(4, (_MCD_CO, _MCD_CART), {tk1: ran}, done=True),
+                                              "e": ln(5, (_MCD_CO, _MCD_CART), {}), "f": ln(6, (_MCD_CO, _MCD_CART), {tk1: pre, tk2: ran})})
+        got = _mcd_call("_choice_kill_cross_left", lambda: m._choice_kill_cross_left(fake), default=None)
+        check("S2 [補] 跨組沒到齊的行:跨兩組且有跑過的列才算(只在一組的、只有預先錯誤列的、已判的、還沒有列的都不算)",
+              got == [{"file": "f1.kt", "line": 1}, {"file": "f6.kt", "line": 6}], str(got))
+        # 觀測測試:覆蓋分類以組鍵為鍵,要用組鍵查(抽查時只留經過的那支)
+        p = {"order": [("android", "checkoutOnly"), ("android", "checkoutTwo")], "rows": {},
+             "cov": {_MCD_CO: {"cls": "clause", "why": "", "keep": {"checkoutOnly", "checkoutTwo"}, "pass": {"checkoutOnly"}}}}
+        got = _mcd_call("_choice_infect_tests", lambda: m._choice_infect_tests(p, lambda tk: _MCD_CO), default=None)
+        check("S2 [補] 觀測測試用組鍵查那一組的覆蓋分類:照跑全部時只留經過這一行的 checkoutOnly", got == [("android", "checkoutOnly")], str(got))
+        # 組鍵 → 那一組實際用的平台資料
+        g = {"pdata": pd0, "kpdata": pd0}
+        e_mod = _mcd_call("_choice_gkey_entry(模組組)", lambda: m._choice_gkey_entry(g, _MCD_CO), default=None) or {}
+        e_no = _mcd_call("_choice_gkey_entry(無模組組)", lambda: m._choice_gkey_entry(g, _MCD_NO), default=None) or {}
+        want = (m._platform_module_entry(pd0, "android", "feature/checkout/impl") or {}).get("run_cmd")
+        check("S2 [補] 組鍵查平台資料:模組組回模組那一份(指令是表裡那條)、無模組組回平台那一份(★對照★ 兩條指令不同)",
+              bool(want) and e_mod.get("run_cmd") == want and ":feature:checkout:impl:" in want and e_no.get("run_cmd") == pd0["platforms"]["android"]["run_cmd"]
+              and e_no.get("run_cmd") != want, f"{e_mod.get('run_cmd')} {e_no.get('run_cmd')}")
+        # 任務路徑跟資料夾不同名(表的鍵 feature/cart、任務 :cart:…):覆蓋檔與合併結果資料夾跟著表的鍵走
+        cmd = "gradlew :cart:testDebugUnitTest --tests '*{method}'"
+        shape = m._choice_merge_shape(cmd)
+        c = _ckm_ready_ctx(top, run_cmd=cmd, module="feature/cart", gkey=_MCD_CART)
+        ep = _mcd_call("_choice_cov_exec_path", lambda: m._choice_cov_exec_path(c, shape), default=None)
+        want_ep = _os_mod.path.join(_os_mod.path.realpath(str(top)), "feature", "cart", "build", "outputs", "unit_test_code_coverage")
+        check("S2 [補] 現場的 module 是 feature/cart、任務是 :cart:testDebugUnitTest → 覆蓋資料檔在 feature/cart 底下(不是照任務路徑的 cart 底下)",
+              bool(shape) and bool(ep) and str(ep[0]).startswith(want_ep + _os_mod.sep), str(ep))
+        pre_, why = _mcd_call("_kill_merge_pre", lambda: m._kill_merge_pre(c, shape, ["cartOnly", "cartTwo"]), default=(None, "例外"))
+        want_rd = _os_mod.path.join(_os_mod.path.realpath(str(top)), "feature", "cart", "build", "test-results")
+        check("S2 [補] 同一個現場:合併前置算出的結果資料夾在 feature/cart 底下", pre_ is not None and str(pre_["rdir"]).startswith(want_rd + _os_mod.sep), f"{pre_} {why}")
+    finally:
+        _mc_cleanup(top)
+
+
+def _mcd_state_e2e(m, cfg=None, p2=""):
+    """537、538、543–549 行:端到端(真的跑 lumos choice-kill,十個情境各一個臨時專案、同時跑)。
+    cfg、p2 只給「腳本時序先驗」用:預設(None、空字串)就是例設定;還沒實作時,例設定底下每支測試都被拿去跑平台指令、基準就紅,情境走不到截斷那一步,
+    所以寫這段時另用「兩個平台同一個根、各用一條指令」的類比設定(cart 的測試掛在第二個平台,p2 是它的前綴)在沒實作的程式上先驗過時序與前置。"""
+    import json as _j
+    import signal as _sig
+    tmp = _mc_tmp("mcd-e2e")
+    made, procs = [], {}
+    co2 = ("checkoutOnly", p2 + "cartOnly")
+
+    def repo(lines, **kw):
+        root, fake, info = _mcx_repo(lines, cfg=cfg, **kw)
+        made.extend([info, fake])
+        _mcd_slow_wrap(fake)
+        return root, fake, info
+
+    def one_c(**kw):
+        return [_mcx_line(_MCX_C, tests=co2, **kw)]
+    try:
+        # 543 時限到(單一程序、沒帶 --only)、544 被中斷、545 單獨跑那一行:同一種專案(一行被 checkoutOnly 與 cartOnly 守)各一份
+        ra, rb, rc_ = repo(one_c()), repo(one_c()), repo(one_c())
+        # 546 兩行、兩個子程序平行
+        rd = repo(one_c() + one_c())
+        _ckp_set_cfg(rd[0], parallel=2)
+        # 547 一行被 zeroIsRejected(被拒:沒有組、只有一列預先寫的錯誤)、checkoutOnly、cartOnly 守——兩個真的組,時限短到兩組都還沒交回任何列。
+        # 少了 checkoutOnly 這一行只有一組,「組鍵不只一個」那個條件就先擋掉,走不到「只有預先錯誤列的行不算」(代碼審 r1 測試丙席 cb2)
+        re_ = repo([_mcx_line(_MCX_C, tests=("zeroIsRejected", "checkoutOnly", p2 + "cartOnly"))])
+        # 548 兩行跨組沒到齊,其中一支檔名含空白
+        sp_file = "app/src/main/java/x/Pay Service.kt"
+        rf = repo([_mcx_line(_MCX_APP, tests=co2, file=sp_file), _mcx_line(_MCX_M, tests=co2)])
+        # 537 六行、四支測試:前五個壞法對 checkout 的合併呼叫逾時(逐支由 checkoutOnly 殺掉),第六個存活
+        t4 = ("checkoutOnly", "checkoutTwo", p2 + "cartOnly", p2 + "cartTwo")
+        rg = repo([_mcx_line(_MCX_C, tests=t4, kill=("checkoutOnly",) if i <= 5 else ()) for i in range(1, 7)],
+                  beh={"__merge_by__": {"checkoutOnly,checkoutTwo": {str(i): "hang" for i in range(1, 6)}}})
+        # 538 一行只被 cartOnly 一支守
+        rh = repo([_mcx_line(_MCX_CART, tests=(p2 + "cartOnly",))])
+        # 549 兩行:第一行的壞法讓先跑那一組的 checkoutOnly 逾時;一份跑完、一份在逾時那一次之後時限就到
+        ri = repo([_mcx_line(_MCX_C, tests=co2, hang=("checkoutOnly",)), _mcx_line(_MCX_C, tests=co2)])
+        rj = repo([_mcx_line(_MCX_C, tests=co2, hang=("checkoutOnly",)), _mcx_line(_MCX_C, tests=co2)])
+        mark, res_log = tmp / "b.mark", tmp / "d.results"
+        # 時限到的那幾份:--max-seconds 30、checkoutOnly 跑壞法的那一次先睡 32 秒(比時限長,所以那一次一開始跑,回來時時限一定已到;
+        # 壞法的逾時下限設 90 秒,不會被當成逾時)。平行那一份主程序給 60 秒:扣掉它預留收尾的 30 秒,子程序剩不到 30 秒。
+        slow = {"floor": "90", "MCD_SLOW": "checkoutOnly:*:32"}
+        procs["a"] = _mcd_popen(*ra, ("--max-seconds", "30"), **slow)
+        procs["b"] = _mcd_popen(*rb, floor="90", MCD_SLOW="checkoutOnly:*:3", MCD_MARK=str(mark))
+        procs["c"] = _mcd_popen(*rc_, ("--only", rc_[2].lines[0]["loc"], "--max-seconds", "30"), **slow)
+        procs["d"] = _mcd_popen(*rd, floor="90", MCD_SLOW="checkoutOnly:*:32", PYTHON_CPU_COUNT="10",
+                                cmd=[sys.executable, "-c", _MCD_PARENT, GRAPHCTL, str(Path(rd[0]) / _KSP_V), str(res_log), "60"])
+        procs["e"] = _mcd_popen(*re_, ("--max-seconds", "0.01"))
+        procs["f"] = _mcd_popen(*rf, ("--max-seconds", "30"), floor="90", MCD_SLOW="checkoutOnly:2:32")
+        procs["g"] = _mcd_popen(*rg, floor="2")
+        procs["h"] = _mcd_popen(*rh)
+        procs["i"] = _mcd_popen(*ri, floor="2")
+        procs["j"] = _mcd_popen(*rj, ("--max-seconds", "30"), floor="32")
+        t0 = _ckm_time.time()
+        while not mark.exists() and procs["b"].poll() is None and _ckm_time.time() - t0 < 150:
+            _ckm_time.sleep(0.05)
+        sig_sent = mark.exists() and procs["b"].poll() is None
+        procs["b"].send_signal(_sig.SIGINT)
+        got = {}
+        for k, p in procs.items():
+            try:
+                o, e = p.communicate(timeout=240)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                o, e = p.communicate()
+            got[k] = (p.returncode, o.splitlines(), e.splitlines())
+
+        def ctx(key, r):
+            rc, out, err = got[key]
+            return rc, out, err, _mcx_calls(r[2].log, tag=None), "\n".join(out[-12:] + ["--"] + err[-12:])[-900:]
+
+        def crossed(calls, states):
+            """情境真的成立:先跑的 checkout 那一組對這幾個壞法都跑完單支(列交回了),cart 那一組一次都沒被叫。"""
+            return all(_mcd_has(calls, "checkoutOnly", s, _MCD_CO_TASK) for s in states) and not any("cartOnly" in c.names for c in calls)
+
+        # ── 543:時限到 → 標準輸出點名
+        rc, out, err, calls, tail = ctx("a", ra)
+        loc = ra[2].lines[0]["loc"]
+        check("S2 [543 前置] checkout 那一組交回這個壞法的列(單支跑完)、cart 那一組還沒開跑就時限到(印「還有 1 個沒跑」)",
+              crossed(calls, ["1"]) and any("還有 1 個沒跑" in ln for ln in out), f"{[(c.names, c.state, c.tag, c.task) for c in calls]}\n{tail}")
+        check("S2 [543] 被時限截斷、跨組沒到齊的那一行沒有判定事件", _ck_gov(ra[0], kind="choice-kill") == [], str(_ck_gov(ra[0], kind="choice-kill"))[:300])
+        after = _mcd_after(out, "還有 1 個沒跑")
+        check("S2 [543] 標準輸出在「還有 1 個沒跑」那一句之後接一行以「⚠ 有 1 行的守衛測試分在多個組」開頭",
+              bool(after) and after[0].startswith("⚠ 有 1 行" + _MCD_CROSS_HEAD), tail)
+        check("S2 [543] 再下一行是可照抄的「  lumos choice-kill --only <那支檔>:<那一行>」", len(after) > 1 and after[1] == f"{_MCD_ONLY_HEAD} {loc}", tail)
+        check("S2 [543] 時限到時標準錯誤沒有這兩行", not any(_MCD_CROSS_HEAD in ln or ln.startswith(_MCD_ONLY_HEAD) for ln in err), "\n".join(err[-8:]))
+        xl = _mcd_cross_left(ra[0])
+        check("S2 [543] run 事件 cross_left 是 1", xl == 1 and type(xl) is int, repr(xl))
+
+        # ── 544:被中斷 → 標準錯誤點名
+        rc, out, err, calls, tail = ctx("b", rb)
+        loc = rb[2].lines[0]["loc"]
+        check("S2 [544 前置] checkout 那一組跑這個壞法時送出中斷訊號、那一支跑完才停、cart 沒開跑,rc 2、印「中斷:…還有 1 個沒跑(rc 2)」",
+              sig_sent and rc == 2 and crossed(calls, ["1"]) and any("中斷:" in ln and "還有 1 個沒跑(rc 2)" in ln for ln in err),
+              f"sig={sig_sent} rc={rc} {[(c.names, c.state, c.tag) for c in calls]}\n{tail}")
+        after = _mcd_after(err, "還有 1 個沒跑(rc 2)")
+        check("S2 [544] 標準錯誤在「中斷:…還有 1 個沒跑(rc 2)」那一句之後有同樣的兩行",
+              len(after) > 1 and after[0].startswith("⚠ 有 1 行" + _MCD_CROSS_HEAD) and after[1] == f"{_MCD_ONLY_HEAD} {loc}", tail)
+        check("S2 [544] 被中斷時標準輸出沒有這兩行", not any(_MCD_CROSS_HEAD in ln or ln.startswith(_MCD_ONLY_HEAD) for ln in out), "\n".join(out[-8:]))
+        xl = _mcd_cross_left(rb[0])
+        check("S2 [544] run 事件 cross_left 是 1", xl == 1 and type(xl) is int, repr(xl))
+        check("S2 [544] 被中斷截斷、跨組沒到齊的那一行沒有判定事件", _ck_gov(rb[0], kind="choice-kill") == [], str(_ck_gov(rb[0], kind="choice-kill"))[:300])
+
+        # ── 545:已經是單獨跑那一行 → 改印調大時限
+        rc, out, err, calls, tail = ctx("c", rc_)
+        loc = rc_[2].lines[0]["loc"]
+        check("S2 [545 前置] 帶 --only 單獨跑那一行,仍在兩組之間時限到", crossed(calls, ["1"]) and any("還有 1 個沒跑" in ln for ln in out),
+              f"{[(c.names, c.state, c.tag) for c in calls]}\n{tail}")
+        check("S2 [545] 輸出裡沒有任何以「  lumos choice-kill --only」開頭的行(不叫人再跑同一條)", not any(ln.startswith(_MCD_ONLY_HEAD) for ln in out + err), tail)
+        check("S2 [545] 標準輸出有一行以「⚠ <那支檔>:<那一行> 的守衛測試分在多個組,單獨跑這一行仍跑不完;調大 --max-seconds」開頭",
+              any(ln.startswith(f"⚠ {loc} 的守衛測試分在多個組,單獨跑這一行仍跑不完;調大 --max-seconds") for ln in out), tail)
+        xl = _mcd_cross_left(rc_[0])
+        check("S2 [545] run 事件 cross_left 是 1", xl == 1 and type(xl) is int, repr(xl))
+
+        # ── 546:平行 → 各子程序自己印、結果檔的鍵不變
+        rc, out, err, calls, tail = ctx("d", rd)
+        locs = {x["loc"] for x in rd[2].lines}
+        runs = _ck_gov(rd[0], kind="run")
+        i_left = next((k for k, ln in enumerate(out) if "還有 2 個沒跑" in ln and not ln.startswith("[")), None)
+        check("S2 [546 前置] 開了兩個子程序(兩筆 run:1/2、2/2),各自的壞法都在 checkout 那一組跑完、cart 沒開跑,父程序印「還有 2 個沒跑」",
+              sorted(str(x.get("shard")) for x in runs) == ["1/2", "2/2"] and crossed(calls, ["1", "2"]) and i_left is not None,
+              f"{[(x.get('shard')) for x in runs]} {[(c.names, c.state, c.tag) for c in calls]}\n{tail}")
+        hint = {k: [(i, ln[len(f"[{k}/2] {_MCD_ONLY_HEAD} "):]) for i, ln in enumerate(out) if ln.startswith(f"[{k}/2] {_MCD_ONLY_HEAD} ")] for k in (1, 2)}
+        check("S2 [546] 父程序的標準輸出有兩條帶前綴的 --only 提示([1/2]、[2/2] 各一條),各指一行、合起來是那兩行",
+              len(hint[1]) == 1 and len(hint[2]) == 1 and {hint[1][0][1], hint[2][0][1]} == locs, f"{hint}\n{tail}")
+        check("S2 [546] 兩條提示都出現在父程序的「還有 2 個沒跑」那一句之前", i_left is not None and all(h and h[0][0] < i_left for h in hint.values()), f"{hint} {i_left}")
+        check("S2 [546] 沒有不帶前綴的同類提示(父程序不接清單、不再印)",
+              not any(ln.startswith(_MCD_ONLY_HEAD) or (ln.startswith("⚠ ") and _MCD_CROSS_HEAD in ln) for ln in out + err), tail)
+        raws = [_j.loads(ln) for ln in res_log.read_text(encoding="utf-8").splitlines()] if res_log.is_file() else []
+        keys = []
+        for raw in raws:
+            try:
+                keys.append(set(_j.loads(raw)))
+            except (ValueError, TypeError):
+                keys.append(None)
+        check("S2 [546] 兩個子程序的結果檔仍恰好是原本那七個鍵", len(keys) == 2 and all(k == _MCD_RESULT_KEYS for k in keys), f"{raws}")
+        check("S2 [546] 兩筆 run 事件的 cross_left 各是 1", len(runs) == 2 and all(x.get("cross_left") == 1 for x in runs), str([x.get("cross_left", "無") for x in runs]))
+
+        # ── 547:只有預先寫入的錯誤列的行不算
+        rc, out, err, calls, tail = ctx("e", re_)
+        groups = next((ln for ln in out if ln.startswith("依模組分組:")), "")
+        check("S2 [547 前置] zeroIsRejected 被拒(同名落在兩個模組,預先寫了一列錯誤)、另外兩支分在 checkout 與 cart 兩個組(分組說明列出這兩組各 1 支);"
+              "兩組都還沒交回任何列就時限到:假腳本一次都沒被叫、印「還有 1 個沒跑」、沒有判定事件",
+              any(ln.startswith("⚠ 模組指令表:有 1 支守衛測試同名落在多個模組") for ln in err) and not [c for c in calls if c.tag == "start"]
+              and "模組 feature/cart 1 支測試" in groups and "模組 feature/checkout/impl 1 支測試" in groups
+              and any("還有 1 個沒跑" in ln for ln in out) and _ck_gov(re_[0], kind="choice-kill") == [],
+              f"{groups} {[(c.names, c.state, c.tag) for c in calls]}\n{tail}")
+        check("S2 [547] 標準輸出沒有以「⚠ 有」開頭、講分在多個組的那一行(引擎沒交回過列的行不算)",
+              not any(ln.startswith("⚠ 有") and _MCD_CROSS_HEAD in ln for ln in out + err), tail)
+        check("S2 [547] run 事件沒有 cross_left 這一鍵(對照:543 那一份同一鍵是 1)", _mcd_cross_left(re_[0]) == "無" and _mcd_cross_left(ra[0]) == 1,
+              f"{_mcd_cross_left(re_[0])!r} {_mcd_cross_left(ra[0])!r}")
+
+        # ── 548:兩項、檔名含空白的加單引號
+        rc, out, err, calls, tail = ctx("f", rf)
+        xs = [{"file": x["file"], "line": x["line"]} for x in rf[2].lines]
+        check("S2 [548 前置] 兩行的壞法都在 checkout 那一組跑完、cart 沒開跑就時限到(印「還有 2 個沒跑」);第一行那支檔名含空白",
+              crossed(calls, ["1", "2"]) and any("還有 2 個沒跑" in ln for ln in out) and xs[0]["file"] == sp_file and " " not in xs[1]["file"],
+              f"{[(c.names, c.state, c.tag) for c in calls]}\n{tail}")
+        after = _mcd_after(out, "⚠ 有 2 行" + _MCD_CROSS_HEAD)
+        check("S2 [548] 檔名含空白的那一項印成有單引號的「  lumos choice-kill --only '<檔>:<行>'」",
+              bool(after) and after[0] == f"{_MCD_ONLY_HEAD} '{sp_file}:{xs[0]['line']}'", tail)
+        check("S2 [548] 另一項印成沒有引號的「  lumos choice-kill --only <檔>:<行>」", len(after) > 1 and after[1] == f"{_MCD_ONLY_HEAD} {xs[1]['file']}:{xs[1]['line']}", tail)
+        want = ["  " + m._kill_esc(m._choice_rerun_only([x])) for x in xs]
+        check("S2 [548] 兩行各等於兩格縮排加 _kill_esc(_choice_rerun_only([那一項]))(依檔與行排序)", after[:2] == want, f"{after[:2]}\n{want}")
+        check("S2 [548] run 事件 cross_left 是 2(清單的長度)", _mcd_cross_left(rf[0]) == 2, repr(_mcd_cross_left(rf[0])))
+
+        # ── 537:一組的斷路器跳開,另一組的快篩照常
+        rc, out, err, calls, tail = ctx("g", rg)
+        starts = [c for c in calls if c.tag == "start"]
+        co_m = [c.state for c in starts if c.names == ["checkoutOnly", "checkoutTwo"] and c.task == _MCD_CO_TASK]
+        cart_m = [c.state for c in starts if c.names == ["cartOnly", "cartTwo"] and c.task == _MCD_CART_TASK]
+        run_ev = (_ck_gov(rg[0], kind="run") or [{}])[-1]
+        mgs = run_ev.get("module_groups")
+        by_mod = {g.get("module"): g for g in mgs} if isinstance(mgs, list) and all(isinstance(g, dict) for g in mgs) else {}
+        check("S2 [537 前置] 套上壞法之後對 checkout 的合併呼叫連續 5 次逾時、斷路器跳開(印一行、merge_tripped 真),六個壞法都判完",
+              any("合併連續 5 次沒跑乾淨" in ln for ln in err) and run_ev.get("merge_tripped") is True and len(_ck_gov(rg[0], kind="choice-kill")) == 6,
+              f"{run_ev}\n{tail}")
+        check("S2 [537] (android, feature/checkout/impl) 的合併基準有跑而且通過:基準那次合併呼叫之後,前五個壞法各有一次合併呼叫(快篩有啟動,不是因基準失敗而關)",
+              co_m[:1] == ["base"] and [s for s in co_m if s != "base"][:5] == ["1", "2", "3", "4", "5"] and "merge_off" not in by_mod.get("feature/checkout/impl", {"merge_off": 1}),
+              f"{co_m} {mgs}")
+        check("S2 [537] (android, feature/cart) 的快篩開關仍是開:checkout 跳開之後,cart 對還沒結案的那個壞法照常跑合併呼叫、那一項沒有 merge_off",
+              cart_m[:1] == ["base"] and [s for s in cart_m if s != "base"] == ["6"] and "merge_off" not in by_mod.get("feature/cart", {"merge_off": 1}),
+              f"{cart_m} {mgs}")
+        check("S2 [537] run 事件的 module_groups 是兩項(依模組資料夾排:feature/cart、feature/checkout/impl),每項帶 platform android",
+              isinstance(mgs, list) and [(g.get("platform"), g.get("module")) for g in by_mod.values()] == [("android", "feature/cart"), ("android", "feature/checkout/impl")],
+              str(mgs))
+        check("S2 [537] module_groups 裡只有 feature/checkout/impl 那一項帶 merge_trips(1 次)",
+              by_mod.get("feature/checkout/impl", {}).get("merge_trips") == 1 and "merge_trips" not in by_mod.get("feature/cart", {"merge_trips": 1}), str(mgs))
+        check("S2 [537] run 事件的 merge_trips 是空物件(既有欄位只放無模組組)", run_ev.get("merge_trips") == {}, repr(run_ev.get("merge_trips", "無")))
+
+        # ── 538:一組只有一支守衛測試 → 那一組的快篩不啟動
+        rc, out, err, calls, tail = ctx("h", rh)
+        evs = _ck_gov(rh[0], kind="choice-kill")
+        run_ev = (_ck_gov(rh[0], kind="run") or [{}])[-1]
+        check("S2 [538 前置] cartOnly 用 cart 那條指令量了基準、跑了壞法,這一行有判定",
+              _mcd_has(calls, "cartOnly", "base", _MCD_CART_TASK) and _mcd_has(calls, "cartOnly", "1", _MCD_CART_TASK) and len(evs) == 1,
+              f"{[(c.names, c.state, c.tag, c.task) for c in calls]}\n{tail}")
+        check("S2 [538] 快篩沒有啟動:假腳本沒有收到一次帶兩個測試名的呼叫", bool(calls) and not any(len(c.names) >= 2 for c in calls), str([c.names for c in calls]))
+        mk = (evs[0] if evs else {}).get("module_merge_kind")
+        check("S2 [538] 判定事件 module_merge_kind 只有 (android, feature/cart) 那一項、kind 是 none",
+              isinstance(mk, list) and [(g.get("platform"), g.get("module"), g.get("kind")) for g in mk if isinstance(g, dict)] == [("android", "feature/cart", "none")],
+              repr(mk))
+        mgs = run_ev.get("module_groups")
+        check("S2 [538] run 事件 module_groups 那一項的 merge_off 是「合併道不足 2 支」",
+              isinstance(mgs, list) and [(g.get("platform"), g.get("module"), g.get("merge_off")) for g in mgs if isinstance(g, dict)]
+              == [("android", "feature/cart", "合併道不足 2 支")], repr(mgs))
+
+        # ── 549:先跑的組弱逾時 → 立刻記跑不出結果、另一組不跑這個壞法
+        rc, out, err, calls, tail = ctx("i", ri)
+        ev1 = _mcx_ev(ri[0], 1, ri[2])
+        check("S2 [549 前置] checkout 那一組跑第一行的壞法時逾時(假腳本有開始、沒有結束)",
+              _mcd_has(calls, "checkoutOnly", "1", _MCD_CO_TASK, tag="start") and not _mcd_has(calls, "checkoutOnly", "1"),
+              f"{[(c.names, c.state, c.tag) for c in calls]}\n{tail}")
+        check("S2 [549] 這一行有一筆跑不出結果的判定事件", [e.get("verdict") for e in ev1] == ["no_result"], str(ev1)[:300])
+        check("S2 [549] 假腳本沒有為這個壞法收到 cart 那一組的呼叫", not any("cartOnly" in c.names and c.state == "1" for c in calls),
+              str([(c.names, c.state, c.tag) for c in calls]))
+        check("S2 [549 ★對照★] 同一次執行沒逾時的第二行,cart 那一組照跑(用 cart 那條指令)", _mcd_has(calls, "cartOnly", "2", _MCD_CART_TASK),
+              str([(c.names, c.state, c.tag, c.task) for c in calls]))
+        rc, out, err, calls, tail = ctx("j", rj)
+        ev1 = _mcx_ev(rj[0], 1, rj[2])
+        check("S2 [549] 立刻:逾時那一次之後時限就到、cart 那一組一次都沒跑(前置),第一行仍已記下跑不出結果",
+              _mcd_has(calls, "checkoutOnly", "1", _MCD_CO_TASK, tag="start") and not any("cartOnly" in c.names for c in calls)
+              and [e.get("verdict") for e in ev1] == ["no_result"], f"{[(c.names, c.state, c.tag) for c in calls]} {ev1}\n{tail}"[:900])
+    finally:
+        for p in procs.values():
+            if p.poll() is None:
+                p.kill()
+                p.communicate()
+        _mcx_cleanup(*made)
+        _mc_cleanup(tmp)
+
+
+def t_choice_kill_module_state():
+    """[選擇點與人裁依模組換指令 S2] 一行的守衛測試分到同一個平台的多個模組組時,各項狀態各歸各組。
+    涵蓋(預期值表 S2 十五列):兩組都交回覆蓋資料才判定;一組換候選只清那一組的列;一組的合併快篩斷路器跳開不關另一組;一組只有一支守衛測試時快篩不啟動;
+    抽查用組鍵第一格組測試鍵;續跑快取檔名兩組不同、無模組組跟改之前相同;結果資料夾與覆蓋資料檔用表的鍵;組鍵排序不丟例外;
+    截斷時跨組沒到齊的行不寫判定、收尾點名並印 --only 指令(時限到印標準輸出、被中斷印標準錯誤、單獨跑一行改印調大時限、平行由子程序印、run 事件帶 cross_left、
+    只有預先錯誤列的行不算);先跑的組弱逾時立刻記跑不出結果。
+    判準來源:計劃〈預期值表〉S2 各列(輸入與預期照抄),〈狀態逐項去向〉〈選擇點端〉〈治理帳〉。
+    應抓到的錯:到齊判定仍比平台名 → 535 紅;換候選清整個平台的列或不清 → 536 紅;斷路器、快篩開關仍以平台名為鍵 → 537 紅;抽查直接拿組鍵組測試鍵 → 539 紅;
+    快取檔名不多算模組那一格或無模組組檔名變了 → 540 紅;結果位置仍用 Gradle 路徑 → 541 紅;排序不帶鍵 → 542 丟例外而紅;
+    截斷提示沒印、印錯流、算進只有預先錯誤列的行、結果檔多鍵 → 543–548 各自紅;弱逾時後還跑另一組 → 549 紅。"""
+    m = _load_lumos_inproc()
+    _mcd_state_ready(m)
+    _mcd_state_swap(m)
+    _mcd_state_audit(m)
+    _mcd_state_paths(m)
+    _mcd_state_units(m)
+    _mcd_state_e2e(m)
+    print("  ✓ t_choice_kill_module_state")
+
+
+# ───────────── 選擇點依模組換指令:治理帳、舊帳、不用改的三處(Projects/選擇點與人裁依模組換指令_計劃 S4、S7)─────────────
+# 判準來源:計劃〈預期值表〉S4 二十列、S7 四列(「例設定」定義在那張表開頭);端到端固定件是 _mcx_*(例設定的臨時 repo、假 gradlew、讀記錄)。
+_MCE_MOD_KEYS = ("killing_module", "modules", "module_merge_kind", "module_groups", "cross_left")
+_MCE_MONEY, _MCE_CHECKOUT = "core/money", "feature/checkout/impl"
+_MCE_MONEY_CMD = "gradlew :core:money:test --tests '*{method}'"                              # 例設定表裡的三條指令(計劃 525 行照抄)
+_MCE_CHECKOUT_CMD = "gradlew :feature:checkout:impl:testDebugUnitTest --tests '*{method}'"
+_MCE_CART_CMD = "gradlew :feature:cart:testDebugUnitTest --tests '*{method}'"
+
+
+def _mce_call(fn):
+    """叫計劃點名、還沒實作的函式或參數 → (值, None);丟例外 → (None, 例外文字)。呼叫端把例外文字放進那一條 check 的細節、判成失敗,
+    整支測試照樣跑到底(還沒實作時是 TypeError/AttributeError;實作後真的錯也會變成那一條紅,不會被吃掉)。"""
+    try:
+        return fn(), None
+    except Exception as e:   # noqa: BLE001
+        return None, f"呼叫丟例外 {e.__class__.__name__}: {e}"
+
+
+def _mce_h(m, cmd):
+    """H(資料夾):那條指令字串的短雜湊(計劃 525 行:_choice_sha 取前 8 碼)。"""
+    return m._choice_sha(cmd, 8)
+
+
+_MCE_NO_TESTS_OF = object()   # _mce_pick 的 guards:只傳 mods_of、不傳 tests_of
+
+
+def _mce_pick(m, ev, mods, bound=("android:moneyOnly", "android:appOnly"), given=True, guards=None, **kw):
+    """直接叫 _choice_kill_pick(一行、帳上最新一筆是 ev、這一行現在的模組清單是 mods)→ "rerun" 要跑 | "carried" 帶過去 | "done" 已處置 | "?"。
+    given=False 不傳 mods_of 也不傳 tests_of(對照:舊呼叫法)。guards:這一行現在的守衛測試鍵(「平台:測試名」;tests_of 回的那一份),
+    預設跟 bound 相同(全部計劃綁的測試都還守著這一行);給 _MCE_NO_TESTS_OF 是只傳 mods_of、不傳 tests_of。"""
+    x = {"file": _CHOICE_MAIN, "line": 5, "fp": "f" * 16, "status": "mutant", "mutant": {"row": "C-7", "identity": {"new_sha": "n" * 16}}}
+    idx = {(x["file"], x["fp"]): [dict(ev, file=x["file"], fp=x["fp"])]}
+    if given:
+        kw["mods_of"] = lambda _x: [list(i) for i in mods]
+        if guards is not _MCE_NO_TESTS_OF:
+            kw["tests_of"] = lambda _x: set(bound if guards is None else guards)
+    todo, carried, done, _nu = m._choice_kill_pick({"lines": [x]}, idx, set(), set(bound), "T", None, **kw)
+    return "rerun" if todo else "carried" if carried else "done" if done else "?"
+
+
+def _mce_pick_rows(m):
+    """S4 舊帳十三列的純函式層(_choice_kill_pick 的新選填參數 mods_of):每列的輸入照預期值表 564–576 行;端到端那一半在 _mce_ledger_e2e。"""
+    hm, hc = _mce_h(m, _MCE_MONEY_CMD), _mce_h(m, _MCE_CHECKOUT_CMD)
+    now_m, now_c = [[_MCE_MONEY, hm]], [[_MCE_CHECKOUT, hc]]
+    surv = {"verdict": "survived", "via": "run", "tests_sha": "T", "new_sha": "n" * 16, "killing_test": ""}
+    killed = {"verdict": "killed", "via": "run", "tests_sha": "T", "new_sha": "n" * 16, "killing_test": "android:moneyOnly"}
+    cov = dict(surv, via="cov", tests_sha="cov:x", cov_sha="c" * 16, head_sha="h1")
+    cov_kw = {"cov_sha_of": lambda _x: "c" * 16}
+
+    def got(label, want, ev, mods, **kw):
+        r, boom = _mce_call(lambda: _mce_pick(m, ev, mods, **kw))
+        check(label, boom is None and r == want, boom or f"得到 {r}、預期 {want}")
+    got("S4 純函式:殺掉列沒有 killing_module、例設定 → 照認(已處置)", "done", killed, now_m)
+    got("S4 純函式:存活列沒有 modules 鍵、這一行現在有模組 → 重跑", "rerun", surv, now_m)
+    check("S4 純函式 ★對照★ 同一筆存活列、不傳 mods_of(舊呼叫法)→ 照既有規則帶過去", _mce_pick(m, surv, now_m, given=False) == "carried")
+    got("S4 純函式:依覆蓋判的存活列沒有 modules 鍵(覆蓋指紋沒變)→ 重跑", "rerun", cov, now_c, **cov_kw)
+    got("S4 純函式 ★對照★ 依覆蓋判的存活列 modules 等於現在的 → 帶過去", "carried", dict(cov, modules=now_c), now_c, **cov_kw)
+    got("S4 純函式:存活列 modules 等於現在的、帶 aborted [moneyTwo] → 帶過去(不比 aborted)", "carried", dict(surv, modules=now_m, aborted=["moneyTwo"]), now_m)
+    got("S4 純函式:存活列沒有 modules、這一行現在也沒有模組(兩邊都空)→ 帶過去", "carried", surv, [])
+    got("S4 純函式:存活列 modules 是 core/money、現在的清單是空的(表拿掉)→ 重跑", "rerun", dict(surv, modules=now_m), [])
+    got("S4 純函式:存活列 modules 的指令雜湊跟現在的不同(指令字串改過)→ 重跑", "rerun", dict(surv, modules=now_m), [[_MCE_MONEY, "0" * 8]])
+    km = dict(killed, killing_module=_MCE_MONEY, modules=now_m)
+    got("S4 純函式:殺掉列帶 killing_module、只改指令字串(模組還在清單裡)→ 不重跑", "done", km, [[_MCE_MONEY, "0" * 8]])
+    got("S4 純函式:殺掉列帶 killing_module、模組已不在現在的清單裡 → 重跑(不當已處置)", "rerun", km, [])
+    got("S4 純函式:同一筆殺掉列、模組仍在清單裡 → 照認", "done", km, now_m)
+    # 代碼審 r1(選擇點端席 xd1):重跑只在「殺掉它的那支測試還是這一行現在的守衛測試」時才成立——表被拿掉、測試搬到別的模組、測試同名被拒三種都是;
+    # 殺掉它的測試屬於已完成的計劃(仍被條款綁著、但不在現在的守衛測試裡)時,重跑只會用現在的測試判,原本的已處置就丟了
+    got("S4 純函式:殺掉列帶 killing_module、模組不在現在的清單裡,但殺掉它的 moneyOnly 不在這一行現在的守衛測試裡(只剩 appOnly 守)→ 不重跑(照認)",
+        "done", km, [], guards=("android:appOnly",))
+    got("S4 純函式:同上,現在的清單換成別的模組(這一行改由 checkout 的測試守)→ 一樣不重跑", "done", km, now_c, guards=("android:checkoutOnly",))
+    got("S4 純函式 ★對照★ 同一筆殺掉列、同樣的清單,moneyOnly 仍在這一行現在的守衛測試裡 → 重跑", "rerun", km, now_c,
+        guards=("android:checkoutOnly", "android:moneyOnly"))
+    got("S4 純函式:測試搬到別的模組(殺掉列 killing_test 是 checkoutOnly、killing_module 是 core/money;checkoutOnly 現在在 feature/checkout/impl)→ 重跑",
+        "rerun", dict(km, killing_test="android:checkoutOnly"), now_c, bound=("android:checkoutOnly",))
+    got("S4 純函式:只傳 mods_of、沒傳 tests_of(問不到這一行現在的守衛測試)→ 殺掉列照認、不重跑(兩個都給才檢查)", "done", km, [], guards=_MCE_NO_TESTS_OF)
+    got("S4 純函式:殺掉列(appOnly)沒有 killing_module、現在的清單是空的 → 照認", "done", dict(killed, killing_test="android:appOnly"), [])
+    got("S4 純函式:存活列 modules 每項是字串不是兩格 → 重跑(逐項相同才帶)", "rerun", dict(surv, modules=[_MCE_MONEY]), now_m)
+    got("S4 純函式:存活列 modules 的值是字串不是清單 → 當空清單、跟現在的不同 → 重跑", "rerun", dict(surv, modules=_MCE_MONEY), now_m)
+    got("S4 純函式 ★對照★ modules 的值是字串、這一行現在也沒有模組 → 當空清單、相同 → 帶過去", "carried", dict(surv, modules=_MCE_MONEY), [])
+
+
+def _mce_ck_ev(kind="choice-kill", **kw):
+    """治理帳一行 choice-kill 閘的事件(形狀同 _ckp_gov_ev;每個壞法那筆補上讀端要的基本欄位)。"""
+    base = {"file": _CHOICE_MAIN, "row": "C-7", "attempt": 1, "via": "run"} if kind == "choice-kill" else {}
+    return _ckp_gov_ev(kind=kind, **{**base, **kw})
+
+
+def _mce_by_row(seg, row="C-7"):
+    """gov --stats 選擇點段「依列號」那一列的文字(沒有回空字串)。"""
+    tail = seg[seg.find("依列號"):] if "依列號" in seg else ""
+    return next((ln.strip() for ln in tail.splitlines() if ln.strip().startswith(row + ":")), "")
+
+
+def _mce_stats_exclude(m):
+    """S4(預期值表 579 行):依列號統計把原因以 _MODULE_CMDS_TAG 開頭的跑不出結果排除;原因分類照舊多出「模組指令表」一類。"""
+    why = m._MODULE_CMDS_TAG + "測試 zeroIsRejected 同名落在多個模組(core/money、feature/checkout/impl)"
+    pair = [_mce_ck_ev(fp="甲", verdict="no_result", reason=why), _mce_ck_ev(fp="甲", verdict="survived", attempt=2)]
+    seg = _ckp_stats(pair, prefix="gctl-mce-st-")
+    check("S4 同檔同行指紋同列號兩筆(跑不出結果·模組指令表、存活)→ 依列號那個列號只記到存活", _mce_by_row(seg) == "C-7:壞法 1、殺掉 0、存活 1、跑不出結果 0;放行 0",
+          seg[-600:])
+    line = next((ln for ln in seg.splitlines() if "跑不出結果原因前 5" in ln), "")
+    check("S4 跑不出結果的原因分類裡「模組指令表」計 1", "模組指令表 1" in line, line or seg[-400:])
+    # 表列那兩筆不論排不排除都印成同一行(曾存活就算存活);要抓「沒加進排除」得另放一行只有模組指令表的跑不出結果(計劃〈治理帳〉讀端:加進同一個排除)
+    more = pair + [_mce_ck_ev(fp="乙", verdict="no_result", reason=why), _mce_ck_ev(fp="丙", verdict="no_result", reason="壞法編不過:Unresolved reference")]
+    seg2 = _ckp_stats(more, prefix="gctl-mce-st-")
+    check("S4 另一行只有模組指令表的跑不出結果 → 不算進依列號的壞法數(★對照★ 壞法編不過那一行照算:壞法 2、跑不出結果 1)",
+          _mce_by_row(seg2) == "C-7:壞法 2、殺掉 0、存活 1、跑不出結果 1;放行 0", _mce_by_row(seg2) or seg2[-400:])
+
+
+def _mce_gov_inproc(m, rows, drop=()):
+    """行程內跑 gov --stats(治理帳只有 rows 這幾行)→ (rc, 選擇點段, 標準錯誤, _render_gov_choice 收到的統計列)。
+    drop:先從治理帳事件的型別表拿掉這幾個鍵(有才拿、用完還原;模擬舊版的讀端)。"""
+    import contextlib
+    import io
+    import shutil
+    root, vault = _stats_fixture("gctl-mce-gov-", rows)
+    saved, real, seen = {k: m._GOV_FIELD_TYPES[k] for k in drop if k in m._GOV_FIELD_TYPES}, m._render_gov_choice, []
+    out, err, o_cwd = io.StringIO(), io.StringIO(), _os_mod.getcwd()
+
+    def spy(rs):
+        seen.extend(rs)
+        return real(rs)
+    try:
+        for k in saved:
+            del m._GOV_FIELD_TYPES[k]
+        m._render_gov_choice = spy
+        _os_mod.chdir(root)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = m.cmd_gov(m.Env(vault), since_days=9999, stats=True)
+    finally:
+        _os_mod.chdir(o_cwd)
+        m._render_gov_choice = real
+        m._GOV_FIELD_TYPES.update(saved)
+        shutil.rmtree(root, ignore_errors=True)
+    text = out.getvalue()
+    return rc, (text[text.find("改動選擇點"):] if "改動選擇點" in text else ""), err.getvalue(), seen
+
+
+def _mce_stats_new_fields(m):
+    """S7(預期值表 589 行):帶新欄位的判定事件與 run 事件,治理帳統計讀得完、數字不變;型別表拿掉那五列(舊版讀端)再讀也一樣。
+    另釘型別表真的有這五列(字串/清單/清單/清單/整數):每個鍵給對的型別收、給錯的型別整列不收。"""
+    hm = _mce_h(m, _MCE_MONEY_CMD)
+    mk = [{"platform": "android", "module": _MCE_MONEY, "kind": "pass"}]
+    verdict = {"fp": "甲", "verdict": "killed", "killing_test": "android:moneyOnly", "new_sha": "a" * 16, "tests_sha": "t" * 16, "reason": "", "run_id": "r1",
+               "merge_kind": {}, "judged": "single", "single_runs": 1}
+    run = {"run_id": "r1", "changed": 3, "points": 1, "mutant_lines": 1, "ran": 1, "counts": {"killed": 1, "survived": 0, "no_result": 0}, "secs": 7,
+           "interrupted": False, "merged": 0, "single": 1}
+    plain = [_mce_ck_ev(**verdict), _mce_ck_ev(kind="run", **run)]
+    rich = [_mce_ck_ev(**verdict, killing_module=_MCE_MONEY, modules=[[_MCE_MONEY, hm]], module_merge_kind=mk),
+            _mce_ck_ev(kind="run", **run, module_groups=[{"platform": "android", "module": _MCE_MONEY, "merge_off": "合併道不足 2 支"}], cross_left=2)]
+    rc0, seg0, err0, seen0 = _mce_gov_inproc(m, plain)
+    rc1, seg1, err1, seen1 = _mce_gov_inproc(m, rich)
+    rc2, seg2, err2, seen2 = _mce_gov_inproc(m, rich, drop=_MCE_MOD_KEYS)
+    n_ck = [sum(1 for r in s if r.get("gate") == "choice-kill") for s in (seen0, seen1, seen2)]
+    check("S7 前置:不帶新欄位的同兩筆 → 統計讀到兩筆(呼叫 1 次、第一次跑殺掉率 1/1、依列號殺掉 1)", not rc0 and n_ck[0] == 2 and "choice-kill 呼叫 1 次" in seg0
+          and "第一次跑殺掉率 1/1" in seg0 and _mce_by_row(seg0) == "C-7:壞法 1、殺掉 1、存活 0、跑不出結果 0;放行 0", f"rc={rc0} n={n_ck}\n{seg0[:500]}")
+    check("S7 帶 killing_module、modules、module_merge_kind 的判定事件與帶 module_groups、cross_left 2 的 run 事件 → 讀得完、結束碼 0、兩筆都沒被跳過、標準錯誤沒有多出任何字",
+          not rc1 and n_ck[1] == 2 and err1 == err0 and "型別" not in err1, f"rc={rc1} n={n_ck} err={err1[-300:]}")
+    check("S7 帶新欄位的統計數字跟不帶的相同(新欄位不改任何一個數)", bool(seg0) and seg1 == seg0, f"{seg0[:400]}\n----\n{seg1[:400]}")
+    check("S7 型別表暫時拿掉那五列(舊版讀端)再讀同兩筆 → 一樣讀得完、結束碼 0、數字相同", not rc2 and n_ck[2] == 2 and err2 == err0 and bool(seg1) and seg2 == seg1,
+          f"rc={rc2} n={n_ck} err={err2[-300:]}\n{seg2[:400]}")
+    good = {"killing_module": _MCE_MONEY, "modules": [[_MCE_MONEY, hm]], "module_merge_kind": mk, "module_groups": [{"platform": "android", "module": _MCE_MONEY}],
+            "cross_left": 2}
+    bad = {"killing_module": ["x"], "modules": "core/money", "module_merge_kind": {"android": "pass"}, "module_groups": {"android": {}}, "cross_left": "2"}
+    for k, label in zip(_MCE_MOD_KEYS, ("字串", "清單", "清單", "清單", "整數")):
+        check(f"S7 型別表有 {k}({label}):對的型別收、錯的型別那一列不收", k in m._GOV_FIELD_TYPES and m._gov_event_types_ok({"gate": "choice-kill", k: good[k]})
+              and not m._gov_event_types_ok({"gate": "choice-kill", k: bad[k]}), f"表裡{'有' if k in m._GOV_FIELD_TYPES else '沒有'}這一鍵")
+
+
+def _mce_fit(m):
+    """S4(預期值表 578 行):判定事件整筆超過 4096 位元組要縮時只丟 aborted;modules、module_merge_kind 完整、沒有 modules_truncated。
+    走 _choice_record(寫每個壞法那筆的唯一入口),換掉 _gate_event 收下實際要寫的那一筆。"""
+    import contextlib
+    import io
+    import json as _j
+    hm = _mce_h(m, _MCE_MONEY_CMD)
+    mods = [[_MCE_MONEY, hm], [_MCE_CHECKOUT, _mce_h(m, _MCE_CHECKOUT_CMD)]]
+    mk = [{"platform": "android", "module": _MCE_CHECKOUT, "kind": "unclean", "why": "逾時"}, {"platform": "android", "module": _MCE_MONEY, "kind": "pass"}]
+    root = _sit_repo({"README2.md": "x\n"}, {"README2.md": "y\n"})
+    ident = {"file": _MC_MONEY_KT, "fp": "0" * 16, "row": "C-7", "new_sha": "b" * 16}
+    saved, got = m._gate_event, []
+    try:
+        m._gate_event = lambda *_a, **k: got.append(k) or True
+        ex = m._choice_event_extra(ident, "no_result", "", [], ["Projects/選擇_計劃"], "t" * 16, "基準不綠沒跑", "run", 1, "r" * 12,
+                                   aborted=[f"someFairlyLongTestMethodNameForTheChoiceKillBaseline{i}" for i in range(100)])
+        ex["modules"], ex["module_merge_kind"] = [list(x) for x in mods], [dict(x) for x in mk]
+        with contextlib.redirect_stderr(io.StringIO()):
+            m._choice_record(root, "d" * 40, ex)
+        kw = got[-1] if got else {"extra": {}}
+        w = kw["extra"]
+        ev = m._gate_event_build(root, "choice-kill", "choice-kill", f"選擇點 {_MC_MONEY_KT} C-7 no_result", head_sha="d" * 40, nodes=kw.get("nodes"), extra=w)
+        size = len((_j.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8"))
+        check(f"S4 前置:100 支基準不綠的 aborted 讓整筆超過 4096 → 寫進帳的那一筆 aborted 變短、有 aborted_truncated(整行 {size})",
+              bool(got) and 0 < len(w.get("aborted") or []) < 100 and w.get("aborted_truncated") is True and size <= 4096, f"{size} {len(w.get('aborted') or [])}")
+        check("S4 縮帳後 modules、module_merge_kind 完整(一項都沒少)", w.get("modules") == mods and w.get("module_merge_kind") == mk,
+              f"{w.get('modules')} {w.get('module_merge_kind')}")
+        check("S4 縮帳後沒有 modules_truncated(也沒有 module_merge_kind_truncated)", "modules_truncated" not in w and "module_merge_kind_truncated" not in w,
+              str([k for k in w if k.endswith("_truncated")]))
+    finally:
+        m._gate_event = saved
+        _ck_cleanup(root)
+
+
+def _mce_counted(m, name, fn):
+    """叫 fn(),同時數主程式的 m.<name> 被叫了幾次(換成會計數的替身、用完還原)→ (fn 的回傳, 次數)。"""
+    real, n = getattr(m, name), [0]
+
+    def counting(*a, **k):
+        n[0] += 1
+        return real(*a, **k)
+    setattr(m, name, counting)
+    try:
+        return fn(), n[0]
+    finally:
+        setattr(m, name, real)
+
+
+class _MceStop(BaseException):
+    """_mce_ck 的探針記完就中止這次 choice-kill(不跑壞法、不寫帳);用 BaseException 免得被途中的 except Exception 接走。"""
+
+
+def _mce_ck(root, fake, info, dry=True, **env):
+    """行程內跑一次 lumos choice-kill --diff main..HEAD,把 _choice_kill_pick 換成探針(收尾還原)→ SimpleNamespace:
+    got {行指紋: "rerun" 要跑 | "carried" 帶過去 | "done" 已處置}:_choice_kill_body → _choice_kill_ledger 實際叫 _choice_kill_pick 得到的判法;
+    ctl 同一次呼叫拿掉 mods_of 再問一次真的那支(對照:不看模組清單時的判法,用來證明舊列的指紋對得上、重跑不是別的原因);
+    given(body 有沒有把 mods_of 傳下來)、tsha / nsha / csha {行指紋: 這一行現在的守衛測試指紋 / 壞法內容雜湊 / 覆蓋指紋(沒開覆蓋是 None)}、
+    guards(body 有沒有把 tests_of 傳下來)、tks {行指紋: tests_of 回的這一行現在的守衛測試鍵(排序過)}、
+    orders(真的那支挑行的過程中 _choice_test_order 被叫了幾次:守衛測試排序只跟檔有關,同一支檔只該算一次)、
+    rc / out / err、boom(整次丟例外的文字)。dry:探針記完就中止(只看挑行);False 照常跑完。"""
+    import types
+    cap = types.SimpleNamespace(rc=None, out="", err="", got={}, ctl={}, given=None, tsha={}, nsha={}, csha={}, boom=None, guards=None, tks={}, orders=None)
+    names = ("res", "idx", "waived", "bound", "tests_sha", "only", "cov_sha_of", "cov_wrong", "mods_of", "tests_of")
+
+    def kind(ret, x):
+        if any(y["file"] == x["file"] and y["line"] == x["line"] for y in ret[0]):
+            return "rerun"
+        return "carried" if (x["file"], x["fp"]) in ret[1] else "done"
+
+    def run(m):
+        real = m._choice_kill_pick
+
+        def spy(*a, **k):
+            ret, cap.orders = _mce_counted(m, "_choice_test_order", lambda: real(*a, **k))
+            kw = {**dict(zip(names, a)), **k}
+            cap.given, cap.guards = kw.get("mods_of") is not None, kw.get("tests_of") is not None
+            ctl = real(**{n: v for n, v in kw.items() if n not in ("mods_of", "tests_of")})
+            for x in kw["res"]["lines"]:
+                if x.get("status") != "mutant":
+                    continue
+                fp = x["fp"]
+                cap.got[fp], cap.ctl[fp] = kind(ret, x), kind(ctl, x)
+                cap.tks[fp] = sorted((kw.get("tests_of") or (lambda _x: ()))(x))   # 沒傳 tests_of 時是空清單
+                cap.tsha[fp], cap.nsha[fp] = m._choice_tsha(kw["tests_sha"], x["file"]), x["mutant"]["identity"]["new_sha"]
+                cap.csha[fp] = kw["cov_sha_of"](x) if kw.get("cov_sha_of") else None
+            if dry:
+                raise _MceStop()
+            return ret
+        m._choice_kill_pick = spy
+        try:
+            return m.cmd_choice_kill(m.Env(info.kg), diff="main..HEAD")
+        except _MceStop:
+            return None
+        finally:
+            m._choice_kill_pick = real
+    try:
+        cap.rc, cap.out, cap.err = _ckm_inproc(root, fake, run, log=info.log, **env)
+    except Exception as e:   # noqa: BLE001
+        cap.boom = f"choice-kill 丟例外 {e.__class__.__name__}: {e}"
+    return cap
+
+
+def _mce_say(cap, lines=None):
+    """_mce_ck 結果的細節文字(哪一行判成什麼;整次沒走到挑行時帶標準錯誤的尾巴)。"""
+    if cap.boom or not cap.got:
+        return f"{cap.boom or '沒走到挑行'} rc={cap.rc} {cap.err[-300:]}"
+    by = {ln["fp"]: ln["n"] for ln in lines or ()}
+    return f"mods_of 有傳={cap.given};" + "、".join(f"行{by.get(fp, fp[:6])}:{g}(不看模組清單:{cap.ctl.get(fp)})" for fp, g in cap.got.items())
+
+
+def _mce_row(ln, cap, verdict, kt="", **kw):
+    """帳上一筆這一行的判定事件(形狀同 _ckp_ev;守衛測試指紋與壞法雜湊取 cap 量到的現值,所以「指紋沒變」成立)。kw 蓋掉或多帶欄位。"""
+    fp = ln["fp"]
+    return {**_ckp_ev(fp, verdict, kt, rel=ln["file"], tests_sha=str(cap.tsha.get(fp)), new_sha=str(cap.nsha.get(fp))), **kw}
+
+
+def _mce_spawn(S, root, fake, info, **env):
+    """背景開一次子程序 lumos choice-kill --diff main..HEAD(輸出寫進 info.top 底下的檔,不佔管線)→ Popen;記進 S.procs 供收尾。
+    逾時下限放寬到 20 秒:這支測試沒有掛住的情境,機器忙時別讓假 gradlew 的啟動時間被判成逾時。"""
+    with open(info.top / "ck.out", "w", encoding="utf-8") as out, open(info.top / "ck.err", "w", encoding="utf-8") as err:
+        p = subprocess.Popen([sys.executable, GRAPHCTL, "--vault", str(info.kg), "choice-kill", "--diff", "main..HEAD"], cwd=root, stdout=out, stderr=err,
+                             env=_ck_env(fake, info.log, "20", **env), stdin=subprocess.DEVNULL)
+    S.procs.append(p)
+    return p
+
+
+def _mce_wait(p, info, secs=120):
+    """等 _mce_spawn 的子程序 → SimpleNamespace(returncode(沒等到是 None)、stdout、stderr)。"""
+    import types
+    try:
+        rc = p.wait(timeout=secs)
+    except subprocess.TimeoutExpired:
+        rc = None
+    return types.SimpleNamespace(returncode=rc, stdout=(info.top / "ck.out").read_text(encoding="utf-8", errors="replace"),
+                                 stderr=(info.top / "ck.err").read_text(encoding="utf-8", errors="replace"))
+
+
+def _mce_repo(S, *a, **kw):
+    """_mcx_repo,順手記進 S.repos 供收尾清掉 → SimpleNamespace(root, fake, info)。"""
+    import types
+    root, fake, info = _mcx_repo(*a, **kw)
+    r = types.SimpleNamespace(root=root, fake=fake, info=info, proc=None)
+    S.repos.append(r)
+    return r
+
+
+_MCE_FOUR = ("appOnly", "appTwo", "checkoutOnly", "checkoutTwo")
+_MCE_PAR = ("checkoutOnly", "checkoutTwo", "cartOnly", "cartTwo")
+_MCE_W = "rc 不是 0"   # 合併快篩沒跑乾淨的原因字串 W(假 gradlew 的 rc1 模式:結果檔正常但離開碼 1;既有分類的字樣)
+
+
+def _mce_start(S):
+    """建好要真的跑壞法的七個臨時專案、背景同時開跑(牆上時間跟其他段重疊)→ {代號: repo}。
+    p1/p2/p3/r 是 561–563、577 四列;pa/pb 是 580 行(單一程序與兩個子程序);k 是 575 行(帶 killing_module 的殺掉列、表拿掉後真的重跑)。"""
+    both = {"1": "rc1"}
+    par = [_mcx_line(_MCX_C, tests=_MCE_PAR, kill=("checkoutOnly",)), _mcx_line(_MCX_C, kill=("checkoutTwo",)), _mcx_line(_MCX_CART, kill=("cartOnly",)),
+           _mcx_line(_MCX_CART)]
+    rs = {"p1": _mce_repo(S, [_mcx_line(_MCX_C, tests=_MCE_FOUR)]),
+          "p2": _mce_repo(S, [_mcx_line(_MCX_C, tests=_MCE_FOUR)], beh={"__merge_by__": {"checkoutOnly,checkoutTwo": both, "checkoutTwo,checkoutOnly": both}}),
+          "p3": _mce_repo(S, [_mcx_line(_MCX_C, tests=("checkoutOnly", "checkoutTwo"))]),
+          "r": _mce_repo(S, [_mcx_line(_MCX_M, tests=("appOnly", "moneyOnly"), kill=("appOnly",))]),
+          "pa": _mce_repo(S, par),
+          "pb": _mce_repo(S, par, cfg={**_mcx_cfg(), "choice_kill": {"parallel": 2}}),
+          "k": _mce_repo(S, [_mcx_line(_MCX_M, tests=("appOnly", "moneyOnly"), kill=("moneyOnly",))])}
+    k = rs["k"]
+    _ckp_commit(k.root, evs=[{**_ckp_ev(k.info.lines[0]["fp"], "killed", "android:moneyOnly", rel=k.info.lines[0]["file"]), "killing_module": _MCE_MONEY}])
+    _mcx_set_cfg(k.root, _mcx_cfg(_MC_NONE))
+    for name, r in rs.items():
+        r.proc = _mce_spawn(S, r.root, r.fake, r.info, **({"PYTHON_CPU_COUNT": "10"} if name == "pb" else {}))
+    return rs
+
+
+def _mce_last(r, n=1):
+    """那個專案第 n 個壞法那一行最新一筆判定事件(沒有回空字典)。"""
+    evs = _mcx_ev(r.root, n, r.info)
+    return evs[-1] if evs else {}
+
+
+def _mce_fields(m, rs):
+    """S4(預期值表 561–563、577 行)與計劃〈治理帳〉判定事件、run 事件的新欄位:四個專案各真的跑一次 choice-kill 後看帳。"""
+    hm = _mce_h(m, _MCE_MONEY_CMD)
+    co = {"platform": _MCX_PLAT, "module": _MCE_CHECKOUT}
+    got = {k: _mce_wait(rs[k].proc, rs[k].info) for k in ("p1", "p2", "p3", "r")}
+
+    def pair_calls(r, state):   # 假 gradlew 收到的「checkout 兩支一起跑」的呼叫(合併快篩)
+        return [c for c in _mcx_calls(r.info.log) if set(c.names) == {"checkoutOnly", "checkoutTwo"} and c.state == state]
+    e1, e2, e3, e7 = _mce_last(rs["p1"]), _mce_last(rs["p2"]), _mce_last(rs["p3"]), _mce_last(rs["r"])
+    say = {k: f"rc={got[k].returncode} {got[k].stdout[-300:]} {got[k].stderr[-300:]}" for k in got}
+    # 561
+    check("S4 前置(四支守、兩組快篩都通過):這一行判存活,假 gradlew 收到 checkout 兩支在自己模組任務上一起跑壞法的呼叫",
+          e1.get("verdict") == "survived" and any(c.task == ":feature:checkout:impl:testDebugUnitTest" for c in pair_calls(rs["p1"], "1")),
+          f"{e1.get('verdict')} {e1.get('reason')} {say['p1']}")
+    check("S4 四支守、兩組快篩都通過 → 判定事件 merge_kind 是 {android: pass}(只放無模組組)", e1.get("merge_kind") == {_MCX_PLAT: "pass"}, str(e1.get("merge_kind")))
+    check("S4 同上 → module_merge_kind 是 [{platform: android, module: feature/checkout/impl, kind: pass}]", e1.get("module_merge_kind") == [dict(co, kind="pass")],
+          str(e1.get("module_merge_kind")))
+    check("S4 同上 → 沒有 merge_why 鍵(★對照★ 同一筆有 merge_kind 鍵)", "merge_kind" in e1 and "merge_why" not in e1, str(sorted(e1)))
+    # 562
+    check("S4 前置(checkout 那一組快篩沒跑乾淨):假 gradlew 在 checkout 的任務上收到兩支一起跑壞法的呼叫(行為檔讓它 rc 1),無模組組照常通過",
+          any(c.task == ":feature:checkout:impl:testDebugUnitTest" for c in pair_calls(rs["p2"], "1")) and e2.get("merge_kind") == {_MCX_PLAT: "pass"},
+          f"{e2.get('merge_kind')} {say['p2']}")
+    check(f"S4 模組組快篩沒跑乾淨 → module_merge_kind 那一項 kind 是 unclean、why 是「{_MCE_W}」", e2.get("module_merge_kind") == [dict(co, kind="unclean", why=_MCE_W)],
+          str(e2.get("module_merge_kind")))
+    check("S4 同上 → 判定事件沒有 merge_why 鍵(無模組組跑乾淨了;模組組的原因不放這裡)", bool(e2) and "merge_why" not in e2, str(e2.get("merge_why")))
+    run2 = (_ck_gov(rs["p2"].root, kind="run") or [{}])[-1]
+    mg2 = run2.get("module_groups")
+    # 「rc 不是 0」這個原因不進斷路器的累計(_choice_merge_classify 第三格是 False,無模組組也一樣),所以 run 那筆的 merge_unclean 兩邊都沒有;
+    # 模組組帶 merge_ 欄位的情境在 t_choice_kill_module_state 的 537 列
+    check("S4 同上 → run 事件 merge_unclean 是空物件、module_groups 只有那一組一項且只有 platform 與 module 兩格(不計數的原因不累計,有值的才帶)",
+          run2.get("merge_unclean") == {} and mg2 == [co], f"{run2.get('merge_unclean')} {mg2}")
+    # 563
+    check("S4 前置(行 C 只被 checkoutOnly、checkoutTwo 守):這一行判存活(兩支的基準在自己模組的任務上是綠的、快篩跑了)",
+          e3.get("verdict") == "survived" and bool(pair_calls(rs["p3"], "1")), f"{e3.get('verdict')} {e3.get('reason')} {say['p3']}")
+    check("S4 測試全在模組組 → 判定事件 merge_kind 是空物件", e3.get("verdict") == "survived" and e3.get("merge_kind") == {}, f"{e3.get('verdict')} {e3.get('merge_kind')}")
+    run3 = (_ck_gov(rs["p3"].root, kind="run") or [{}])[-1]
+    six = ("merge_unclean", "merge_off", "merge_trips", "merge_reopen", "merge_init_off", "merge_isolated")
+    check("S4 同上 → run 事件六個 merge_ 字典欄位都是空物件(★對照★ 同一筆 run 的 ran 是 1、module_groups 有 checkout 那一組)",
+          all(run3.get(k) == {} for k in six) and run3.get("ran") == 1 and run3.get("module_groups") == [co],
+          f"{ {k: run3.get(k) for k in six} } ran={run3.get('ran')} module_groups={run3.get('module_groups')}")
+    head = [ln for ln in got["p3"].stdout.splitlines() if ln.startswith("依模組分組:")]
+    check("S4 同上 → 標準輸出有一行以「依模組分組:」開頭、含「平台 android 模組 feature/checkout/impl 2 支測試」",
+          len(head) == 1 and "平台 android 模組 feature/checkout/impl 2 支測試" in head[0], f"{head} {say['p3']}")
+    # 577
+    check("S4 一行被 appOnly 與 moneyOnly 守、壞法被 appOnly 殺掉 → killing_test 是 android:appOnly",
+          e7.get("verdict") == "killed" and e7.get("killing_test") == "android:appOnly", f"{e7.get('verdict')} {e7.get('killing_test')} {say['r']}")
+    check("S4 同上 → modules 是 [[core/money, H(core/money)]](從這一行全部守衛測試算,不看是哪一組殺的)", e7.get("modules") == [[_MCE_MONEY, hm]], str(e7.get("modules")))
+    check("S4 同上 → 沒有 killing_module(殺掉它的測試在無模組組;★對照★ 同一筆有 modules 鍵)", "modules" in e7 and "killing_module" not in e7,
+          str(sorted(e7)))
+
+
+def _mce_parallel(rs):
+    """S4(預期值表 580 行):同一批四行,單一程序與兩個子程序平行跑,每行的判定、killing_test、killing_module 相同;分組說明各只印一次。
+    「兩行被 checkout 守、兩行被 cart 守」照程式是四行都被四支守(守衛測試不是逐行的):前兩行在 checkout 模組、後兩行在 cart 模組,
+    各自預期被誰殺掉寫死在 want(獨立於兩種跑法互比)。"""
+    a, b = rs["pa"], rs["pb"]
+    ga, gb = _mce_wait(a.proc, a.info), _mce_wait(b.proc, b.info)
+
+    def verdicts(r):
+        return {ln["n"]: (e.get("verdict"), e.get("killing_test"), e.get("killing_module")) for ln in r.info.lines for e in [_mce_last(r, ln["n"])] if e}
+    va, vb = verdicts(a), verdicts(b)
+    want = {1: ("killed", "android:checkoutOnly", _MCE_CHECKOUT), 2: ("killed", "android:checkoutTwo", _MCE_CHECKOUT), 3: ("killed", "android:cartOnly", _MCX_CART),
+            4: ("survived", "", None)}
+    shards = sorted(str(x.get("shard")) for x in _ck_gov(b.root, kind="run"))
+    check("S4 前置(平行):設定 choice_kill.parallel 2 的那次真的開了兩個子程序(run 事件 shard 1/2、2/2),單一程序那次一筆 run、沒有 shard",
+          shards == ["1/2", "2/2"] and [x.get("shard") for x in _ck_gov(a.root, kind="run")] == [None], f"{shards} rc={gb.returncode} {gb.stdout[-400:]} {gb.stderr[-300:]}")
+    check("S4 單一程序與兩個子程序:四行每行的判定、killing_test、killing_module 相同", len(va) == 4 and va == vb, f"{va}\n{vb}")
+    check("S4 同上,而且就是各行該有的結果(行 1、2 被 checkout 的兩支各殺一行並帶 killing_module,行 3 被 cartOnly 殺,行 4 存活)", va == want and vb == want,
+          f"{va}\n{vb}\n{ga.stdout[-300:]} {ga.stderr[-300:]}")
+    na, nb = [[ln for ln in g.stdout.splitlines() if "依模組分組:" in ln] for g in (ga, gb)]
+    check("S4 「依模組分組:」那一行兩種跑法各只出現一次(平行時由父程序印),兩個模組組各 2 支測試",
+          len(na) == 1 and len(nb) == 1 and all("模組 feature/cart 2 支測試" in x[0] and "模組 feature/checkout/impl 2 支測試" in x[0] for x in (na, nb)), f"{na}\n{nb}")
+
+
+def _mce_old_rows(m, S):
+    """S4 舊帳(預期值表 564–576 行)端到端的前半:建專案、放舊列、背景開跑例設定那一次;改設定的兩次與另外三個專案只看挑行(_mce_ck 的探針)。
+    同一個專案十一行都在 core/money、守衛測試 moneyOnly、moneyTwo、appOnly(每行現在的模組清單是 [[core/money, H]]),一行放一種舊列;
+    三份內容相同的專案(行指紋、指紋都相同):x 照例設定真的跑(背景,_mce_old_real 驗)、xc 把 core/money 那條指令改掉、xb 把表拿掉。→ (x, 放進去的舊列對照)。"""
+    hm = _mce_h(m, _MCE_MONEY_CMD)
+    now = [[_MCE_MONEY, hm]]
+    lines = [_mcx_line(_MCX_M, tests=("moneyOnly", "moneyTwo", "appOnly"), kill=("moneyOnly",))] + [_mcx_line(_MCX_M, kill=("moneyOnly",)) for _ in range(10)]
+    x, xc, xb = _mce_repo(S, lines), _mce_repo(S, lines), _mce_repo(S, lines)
+    cap = _mce_ck(x.root, x.fake, x.info)
+    L = {ln["n"]: ln for ln in x.info.lines}
+    km = {"killing_module": _MCE_MONEY, "modules": now}
+    rows = [_mce_row(L[1], cap, "killed", "android:moneyOnly"), _mce_row(L[2], cap, "survived"),
+            _mce_row(L[3], cap, "survived", modules=now, aborted=["moneyTwo"]), _mce_row(L[4], cap, "killed", "android:moneyOnly", **km),
+            _mce_row(L[5], cap, "survived", modules=[_MCE_MONEY]), _mce_row(L[6], cap, "survived", modules=_MCE_MONEY),
+            _mce_row(L[7], cap, "survived", modules=now), _mce_row(L[8], cap, "killed", "android:appOnly"),
+            _mce_row(L[9], cap, "survived", modules=now), _mce_row(L[10], cap, "killed", "android:moneyOnly", **km)]
+    same = all([ln["fp"] for ln in r.info.lines] == [ln["fp"] for ln in x.info.lines] for r in (xc, xb))
+    check("S4 前置(舊帳):量得到十一行各自的守衛測試指紋與壞法雜湊,三份專案的行指紋相同;還沒放舊列時每一行都要跑",
+          len(cap.tsha) == 11 and same and set(cap.got.values()) == {"rerun"}, _mce_say(cap, x.info.lines))
+    for r in (x, xc, xb):
+        _ckp_commit(r.root, evs=[dict(e) for e in rows])
+    x.proc = _mce_spawn(S, x.root, x.fake, x.info)
+    fp = {n: ln["fp"] for n, ln in L.items()}
+    # 把 core/money 那條指令改掉(多加一個參數),模組沒變
+    _mcx_set_cfg(xc.root, _mcx_cfg({**_MCX_TABLE, _MCX_M: _MCX_TABLE[_MCX_M] + " --offline"}))
+    c = _mce_ck(xc.root, xc.fake, xc.info)
+    say = _mce_say(c, x.info.lines)
+    check("S4 前置(改指令那次):不看模組清單時行 9 的存活列會被帶過去(指紋對得上)、行 10 的殺掉列算已處置", c.ctl.get(fp[9]) == "carried" and c.ctl.get(fp[10]) == "done", say)
+    check("S4 _choice_kill_body 在守衛資料有組鍵時把 mods_of 傳到 _choice_kill_pick(經 _choice_kill_ledger)", c.given is True, say)
+    want_tks = ["android:appOnly", "android:moneyOnly", "android:moneyTwo"]
+    check("S4 _choice_kill_body 同時把 tests_of 傳下去,回的是這一行現在的守衛測試鍵(「平台:測試名」,跟帳上 killing_test 同一個形狀)",
+          c.guards is True and len(c.tks) == 11 and all(v == want_tks for v in c.tks.values()), f"tests_of 有傳={c.guards} {list(c.tks.values())[:2]}")
+    # 代碼審 r1(選擇點端席 xd2):十一行同一支檔,其中八行(六筆指紋對得上的存活列、兩筆帶 killing_module 的殺掉列)要問這一行現在的模組清單
+    check("S4 讀舊帳時守衛測試排序以檔快取:十一行同一支檔、八行要問模組清單 → 挑行的過程中 _choice_test_order 只算一次(不是每行重算)", c.orders == 1,
+          f"_choice_test_order 被叫 {c.orders} 次")
+    check("S4 端到端:存活列 modules 是 [[core/money, H]]、把表裡 core/money 那條指令字串改掉再跑 → 這一行重跑", c.got.get(fp[9]) == "rerun", say)
+    check("S4 端到端:殺掉列帶 killing_module、把那條指令字串改掉再跑 → 這一行不重跑(殺掉照認,不看 modules)", c.got.get(fp[10]) == "done", say)
+    # 把表拿掉
+    _mcx_set_cfg(xb.root, _mcx_cfg(_MC_NONE))
+    b = _mce_ck(xb.root, xb.fake, xb.info)
+    say = _mce_say(b, x.info.lines)
+    check("S4 前置(拿掉表那次):不看模組清單時行 7 的存活列會被帶過去、行 4 與行 8 的殺掉列算已處置",
+          b.ctl.get(fp[7]) == "carried" and b.ctl.get(fp[4]) == "done" and b.ctl.get(fp[8]) == "done", say)
+    check("S4 端到端:存活列 modules 是 [[core/money, H]]、把設定裡的表拿掉再跑 → 這一行重跑(清單變了)", b.got.get(fp[7]) == "rerun", say)
+    check("S4 端到端:最新一筆是帶 killing_module core/money 的殺掉列、把表拿掉再跑 → 挑行時不當已處置(真的重跑、帳多一筆在下面另一條)", b.got.get(fp[4]) == "rerun", say)
+    check("S4 端到端:殺掉列 killing_test 是 android:appOnly、沒有 killing_module,把表拿掉再跑 → 不重跑(★對照★ 行 1 沒有 killing_module 的 moneyOnly 殺掉列也照認)",
+          b.got.get(fp[8]) == "done" and b.got.get(fp[1]) == "done", say)
+    return x, rows
+
+
+def _mce_done_plan(S):
+    """代碼審 r1(選擇點端席 xd1)端到端:殺掉它的測試屬於已完成的計劃(仍被條款綁著,但不在這一行現在的守衛測試裡)→ 不重跑;
+    對照:殺掉它的測試還在現在的守衛測試裡、只是已不在當時那個模組(搬到別的模組)→ 重跑。
+    專案:進行中的計劃綁 appOnly、checkoutOnly(兩行都在 core/money 的檔;每行現在的模組清單是 [[feature/checkout/impl, H]]),另一份已完成的計劃綁 moneyTwo。
+    行 1 的殺掉列是 moneyTwo 殺的、行 2 的是 checkoutOnly 殺的,兩筆的 killing_module 都是 core/money(不在現在的清單裡)。只看挑行(_mce_ck 的探針)。"""
+    old_plan = _CK_PLAN.format(status="done", clauses="- [S1] 當使用者給舊輸入,系統 應 顯示舊結果 [test:moneyTwo]\n").replace("# 選擇_計劃", "# 舊選擇_計劃")
+    r = _mce_repo(S, [_mcx_line(_MCX_M, tests=("appOnly", "checkoutOnly")), _mcx_line(_MCX_M)], extra={f"{_KSP_V}/Projects/舊選擇_計劃.md": old_plan})
+    l1, l2 = r.info.lines
+    _ckp_commit(r.root, evs=[{**_ckp_ev(l1["fp"], "killed", "android:moneyTwo", rel=l1["file"]), "killing_module": _MCE_MONEY},
+                             {**_ckp_ev(l2["fp"], "killed", "android:checkoutOnly", rel=l2["file"]), "killing_module": _MCE_MONEY}])
+    c = _mce_ck(r.root, r.fake, r.info)
+    say = _mce_say(c, r.info.lines) + f" 守衛測試 {c.tks}"
+    now = ["android:appOnly", "android:checkoutOnly"]
+    check("S4 前置(已完成計劃的測試殺的):不看模組清單時兩行的殺掉列都算已處置(moneyTwo 仍被已完成的計劃綁著);這兩行現在的守衛測試只有 appOnly、checkoutOnly",
+          c.ctl.get(l1["fp"]) == "done" and c.ctl.get(l2["fp"]) == "done" and c.tks.get(l1["fp"]) == now and c.tks.get(l2["fp"]) == now, say)
+    check("S4 端到端:殺掉列帶 killing_module core/money(不在現在的清單裡)、殺掉它的 moneyTwo 屬於已完成的計劃(不在現在的守衛測試裡)→ 不重跑(照認)",
+          c.got.get(l1["fp"]) == "done", say)
+    check("S4 端到端 ★對照★ 同一個專案另一行:殺掉它的 checkoutOnly 還在現在的守衛測試裡、但已不在 core/money(搬到別的模組)→ 重跑",
+          c.got.get(l2["fp"]) == "rerun", say)
+
+
+def _mce_old_other(m, S):
+    """S4 舊帳端到端的另外三個專案(守衛測試跟上面那一份不同,得分開):從頭沒寫表(574 行後半)、只被 appOnly 守(568 行)、開覆蓋的依覆蓋判存活(566 行)。"""
+    one = [_mcx_line(_MCX_APP, tests=("appOnly",))]
+    f, d = _mce_repo(S, one, cfg=_mcx_cfg(_MC_NONE)), _mce_repo(S, one)
+    lf, ld = f.info.lines[0], d.info.lines[0]
+    _ckp_commit(f.root, evs=[_ckp_ev(lf["fp"], "killed", "android:appOnly", rel=lf["file"])])
+    cf = _mce_ck(f.root, f.fake, f.info)
+    check("S4 端到端:殺掉列 killing_test 是 android:appOnly、沒有 killing_module,用從頭就沒寫表的設定跑 → 不重跑",
+          cf.got.get(lf["fp"]) == "done" and cf.ctl.get(lf["fp"]) == "done", _mce_say(cf, f.info.lines))
+    # 兩個專案內容相同、只差設定:守衛測試指紋不含指令,所以拿上面量到的值放舊列(對不上的話下面的前置會紅)
+    _ckp_commit(d.root, evs=[_mce_row(ld, cf, "survived")])
+    cd = _mce_ck(d.root, d.fake, d.info)
+    say = _mce_say(cd, d.info.lines)
+    check("S4 前置(只被 appOnly 守):存活列的指紋對得上(不看模組清單時會被帶過去)", lf["fp"] == ld["fp"] and cd.ctl.get(ld["fp"]) == "carried", say)
+    check("S4 端到端:存活列沒有 modules、這一行只被 appOnly 守(無模組組)、例設定 → 不重跑(兩邊都是空清單)", cd.got.get(ld["fp"]) == "carried", say)
+    e = _mce_repo(S, [_mcx_line(_MCX_C, tests=("checkoutOnly", "checkoutTwo"))], cfg=_mcx_cfg(coverage=True))
+    le = e.info.lines[0]
+    c0 = _mce_ck(e.root, e.fake, e.info)
+    head = _cpc_git(e.root, "rev-parse", "HEAD")
+    _ckp_commit(e.root, evs=[_mce_row(le, c0, "survived", via="cov", tests_sha="cov:" + str(c0.tsha.get(le["fp"])), cov_sha=str(c0.csha.get(le["fp"])), head_sha=head,
+                                      judged="cov")])
+    ce = _mce_ck(e.root, e.fake, e.info)
+    say = _mce_say(ce, e.info.lines)
+    check("S4 前置(依覆蓋判的存活列):這次開著覆蓋、覆蓋指紋對得上(不看模組清單時會被帶過去)", bool(c0.csha.get(le["fp"])) and ce.ctl.get(le["fp"]) == "carried",
+          f"cov_sha={c0.csha.get(le['fp'])} {say}")
+    check("S4 端到端:行 C 的存活列 via 是 cov、沒有 modules、沒有 aborted,指紋都沒變,例設定 → 這一行重跑(兩種存活都算)", ce.got.get(le["fp"]) == "rerun", say)
+
+
+def _mce_old_real(x, rows):
+    """S4 舊帳端到端的後半:例設定真的跑完那一次(564、565、567、573、575、576 六列)。重跑=假 gradlew 收到那一行的壞法呼叫、帳上多一筆那一行的判定事件;
+    不重跑=兩樣都沒有(同一份記錄檔裡行 11 沒有舊帳、一定跑,當「查得到」的對照)。"""
+    g = _mce_wait(x.proc, x.info)
+    states = {c.state for c in _mcx_calls(x.info.log)} - {"base"}
+    old = {e["fp"]: e for e in rows}
+    new = {}
+    for e in _ck_gov(x.root, kind="choice-kill"):
+        if e.get("run_id") != "r1":
+            new.setdefault(e.get("fp"), []).append(e)
+    fp = {ln["n"]: ln["fp"] for ln in x.info.lines}
+    say = f"收到壞法呼叫的行 {sorted(states)};帳上多了判定事件的行 {sorted(n for n, f in fp.items() if f in new)} rc={g.returncode} {g.stderr[-300:]}"
+
+    def ran(n):
+        return str(n) in states and len(new.get(fp[n]) or []) == 1
+
+    def same_sha(n):   # 重跑寫下的那一筆,指紋與壞法跟舊列相同:重跑不是因為守衛測試變了或挑到別的壞法
+        return all(e.get("tests_sha") == old[fp[n]]["tests_sha"] and e.get("new_sha") == old[fp[n]]["new_sha"] for e in new.get(fp[n]) or [{}])
+
+    def skipped(n):
+        return str(n) not in states and fp[n] not in new
+    check("S4 前置(例設定真的跑的那次):沒有舊帳的行 11 跑了(假 gradlew 收到它的壞法呼叫、帳上多一筆)", g.returncode is not None and ran(11), say)
+    check("S4 端到端:舊帳是 moneyOnly 的殺掉列、沒有 killing_module,例設定再跑 → 這一行不重跑(照認)", ran(11) and skipped(1), say)
+    check("S4 端到端:舊帳的存活列沒有 modules 鍵、守衛測試指紋沒變,例設定再跑(被 moneyOnly 守)→ 這一行重跑", ran(2) and same_sha(2), say)
+    check("S4 端到端:存活列 modules 等於現在的、aborted 是 [moneyTwo],例設定 → 這一行不重跑(照既有規則帶過去)", ran(11) and skipped(3), say)
+    check("S4 端到端:殺掉列帶 killing_module core/money,例設定不變(模組仍在清單裡)→ 這一行不重跑", ran(11) and skipped(4), say)
+    check("S4 端到端:存活列 modules 是 [core/money](每項是字串不是兩格)→ 這一行重跑", ran(5) and same_sha(5), say)
+    check("S4 端到端:存活列 modules 的值是字串 core/money(不是清單)→ 這一行重跑", ran(6) and same_sha(6), say)
+
+
+def _mce_kill_rerun(rs):
+    """S4(預期值表 575 行):最新一筆是帶 killing_module core/money 的殺掉列,把表拿掉再真的跑 lumos choice-kill → 重跑、帳上多一筆這一行的判定事件。
+    順帶釘〈治理帳〉原則:沒有模組組的執行寫出來的事件沒有任何新欄位。"""
+    k = rs["k"]
+    g = _mce_wait(k.proc, k.info)
+    evs = _mcx_ev(k.root, 1, k.info)
+    calls = [c for c in _mcx_calls(k.info.log) if c.state == "1"]
+    check("S4 最新一筆是 moneyOnly 的殺掉列、killing_module 是 core/money,把表拿掉再跑 choice-kill → 這一行重跑(假 gradlew 收到壞法呼叫)、帳上多一筆這一行的判定事件",
+          len(evs) == 2 and evs[0].get("killing_module") == _MCE_MONEY and evs[-1].get("run_id") != "r1" and bool(calls),
+          f"這一行的判定事件 {len(evs)} 筆、壞法呼叫 {len(calls)} 次 rc={g.returncode} {g.stdout[-300:]} {g.stderr[-300:]}")
+    run = (_ck_gov(k.root, kind="run") or [{}])[-1]
+    extra = sorted(set(_MCE_MOD_KEYS) & (set(evs[-1] if len(evs) == 2 else {}) | set(run)))
+    check("S4 沒寫表的執行(上面重跑的那次)寫出來的判定事件與 run 事件沒有任何新欄位(有才寫)", len(evs) == 2 and run.get("ran") == 1 and not extra,
+          f"多出的鍵 {extra};判定事件 {len(evs)} 筆、run.ran={run.get('ran')}")
+
+
+def _mce_norm(s):
+    """比對用:把提交編號(7 碼以上的十六進位)換成 #(兩種設定差一個提交,範圍那一行的編號本來就不同)。"""
+    import re as _re
+    return _re.sub(r"\b[0-9a-f]{7,40}\b", "#", str(s))
+
+
+def _mce_read(r, which=("choice-points", "推送前判定", "pass 預判")):
+    """行程內跑三處讀端(lumos choice-points、推送前的選擇點判定、code-loop pass 的選擇點預判)→ {名字: (回傳或結束碼, 標準輸出, 標準錯誤)}(提交編號已換掉)。"""
+    root, tip = r.root, _cpc_git(r.root, "rev-parse", "HEAD")
+    fns = {"choice-points": lambda m: m.cmd_choice_points(m.Env(r.info.kg), diff="main..HEAD", repo=str(root)),
+           "推送前判定": lambda m: [str(x) for x in m._choice_push_round(None, Path(root), "main..HEAD", None, site="push")],
+           "pass 預判": lambda m: m._codeloop_pass_choice(Path(root), tip, "feat/sit")}
+    out = {}
+    for w in which:
+        got, boom = _mce_call(lambda w=w: _ckm_inproc(root, r.fake, fns[w], log=r.info.log, LUMOS_CHOICE_SINCE="2000-01-01"))
+        out[w] = tuple(_mce_norm(x) for x in got) if boom is None else ("丟例外", boom, "")
+    return out
+
+
+def _mce_readers(m, rs):
+    """S7(預期值表 588、590、591 行):不用改的三處讀端只讀帳、不看設定裡的表、不看 modules,也不跑測試。用 577 行那個專案(行 M、守衛測試 appOnly 與 moneyOnly)。"""
+    r = rs["r"]
+    ln, ev0 = r.info.lines[0], _mce_last(r)
+    ledger = Path(r.root) / "docs" / ".governance-log.jsonl"
+    base = ledger.read_text(encoding="utf-8") if ledger.is_file() else ""
+    before = len(_mcx_calls(r.info.log, tag=None, clear=True))
+    _cpc_git(r.root, "remote", "add", "origin", str(r.info.top / "no-remote"))
+    _cpc_git(r.root, "update-ref", "refs/remotes/origin/main", _cpc_git(r.root, "rev-parse", "main"))
+    hm = _mce_h(m, _MCE_MONEY_CMD)
+    import json as _j
+
+    def put(row):   # 帳=原本那幾筆+這一筆(兩份帳其餘相同),提交
+        ledger.write_text(base + _j.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+        _ckp_commit(r.root)
+    surv = _ckp_ev(ln["fp"], "survived", rel=ln["file"], tests_sha=str(ev0.get("tests_sha")), new_sha=str(ev0.get("new_sha")))
+    # 591:兩份帳各一筆存活列,modules 一份等於現在算的、一份第二格是別的雜湊;例設定
+    put({**surv, "modules": [[_MCE_MONEY, hm]]})
+    p1 = _mce_read(r, ("推送前判定",))["推送前判定"]
+    put({**surv, "modules": [[_MCE_MONEY, "0" * 8]]})
+    p2 = _mce_read(r, ("推送前判定",))["推送前判定"]
+    n1, n2 = (_ckp_block_lines(p[0], "存活") for p in (p1, p2))
+    check("S7 前置:這個專案真的跑過一次(假 gradlew 有呼叫紀錄、帳上有這一行的判定事件可取壞法雜湊)", before > 0 and bool(ev0.get("new_sha")), f"呼叫 {before} 筆 {ev0}")
+    check("S7 兩份帳只差存活列的 modules(等於現在算的/第二格是別的雜湊)→ 推送前判定的輸出與回傳相同", p1[0] != "丟例外" and p1 == p2, f"{p1}\n{p2}")
+    check("S7 同上 → 兩份都把這一行當存活擋下(存活 1 行),modules 不同的那一份沒有被當成沒有紀錄(缺紀錄 0 行)、也沒有被放行",
+          n1 == 1 and n2 == 1 and _ckp_block_lines(p2[0], "缺紀錄") == 0, f"{p2}")
+    # 588、590:行 M 的殺掉列帶 killing_module、modules、module_merge_kind;例設定與拿掉表各跑三處
+    put({**_ckp_ev(ln["fp"], "killed", "android:moneyOnly", rel=ln["file"], tests_sha=str(ev0.get("tests_sha")), new_sha=str(ev0.get("new_sha"))),
+         "killing_module": _MCE_MONEY, "modules": [[_MCE_MONEY, hm]], "module_merge_kind": [{"platform": _MCX_PLAT, "module": _MCE_MONEY, "kind": "pass"}]})
+    with_tbl = _mce_read(r)
+    _mcx_set_cfg(r.root, _mcx_cfg(_MC_NONE))
+    no_tbl = _mce_read(r)
+    for w in with_tbl:
+        check(f"S7 帶 killing_module、modules、module_merge_kind 的殺掉列:{w} 在例設定與拿掉表的設定下輸出與結束碼相同", with_tbl[w][0] != "丟例外" and with_tbl[w] == no_tbl[w],
+              f"{with_tbl[w]}\n{no_tbl[w]}")
+    cp = no_tbl["choice-points"]
+    check("S7 三處讀到的是那筆殺掉列(choice-points 那一行印「殺掉 by android:moneyOnly」、結束碼 0;不是空轉:同一處對上面的存活列是擋下)",
+          cp[0] == "0" and "殺掉 by android:moneyOnly" in cp[1] and n1 == 1, f"{cp}")
+    push, pas = no_tbl["推送前判定"], no_tbl["pass 預判"]
+    check("S7 最新一筆是帶 killing_module core/money 的殺掉列、表拿掉、不先跑 choice-kill → 推送前判定照舊當殺掉(不擋、沒有任何選擇點擋下原因),pass 預判放行",
+          push[0] == "[]" and "[選擇點]" not in push[1] and with_tbl["推送前判定"][0] == "[]" and pas[0] == "True", f"{push}\n{pas}")
+    left = _mcx_calls(r.info.log, tag=None)
+    check("S7 三處讀端在兩種設定下都沒有叫過假 gradlew(記錄檔清空後一筆都沒有;★對照★ 清空前有 choice-kill 那次的紀錄)", before > 0 and not left,
+          f"清空前 {before} 筆、之後 {[(c.names, c.state, c.tag) for c in left[:5]]}")
+
+
+def t_choice_kill_module_ledger():
+    """[選擇點與人裁依模組換指令 S4、S7] 選擇點依模組換指令之後的治理帳、舊帳相容、不用改的三處讀端與平行。
+    涵蓋:預期值表 S4 二十列(561–580 行)、S7 四列(588–591 行);計劃〈治理帳〉、〈選擇點端〉舊帳與開跑的分組說明、〈不用改的三處與平行〉。
+    ・判定事件與 run 事件(561–563、577):merge_kind / merge_why 只放無模組組,模組組放 module_merge_kind(沒跑乾淨帶 why)、run 的 module_groups;
+      modules 從這一行全部守衛測試算;killing_module 只在殺掉它的測試在模組組時帶;開跑印一行「依模組分組:」。
+    ・舊帳要不要重跑(564–576):每列一條純函式層(_choice_kill_pick 的 mods_of)加一條端到端——例設定那幾列真的跑(看假 gradlew 有沒有收到那一行的壞法呼叫、
+      帳有沒有多一筆),改設定的與另外三種守法的看 _choice_kill_body 經 _choice_kill_ledger 實際叫 _choice_kill_pick 得到的判法(探針,不改它的回傳)。
+    ・縮帳(578)只丟 aborted;統計(579)把原因以 _MODULE_CMDS_TAG 開頭的跑不出結果排除出依列號統計;平行(580)與單一程序逐行相同。
+    ・S7:choice-points、推送前判定、code-loop pass 預判三處在有表與沒表的設定下輸出與結束碼相同、不跑測試;帶新欄位的事件統計讀得完、
+      型別表有那五列;推送前那一道不看 killing_module 與 modules。
+    判準來源:計劃〈預期值表〉各列的預期欄(H(資料夾)是表裡那條指令字串的 _choice_sha 前 8 碼);各行該被誰殺掉、哪幾行該重跑都寫死在測試裡,不取程式自己的輸出當預期。
+    應抓到的錯:_choice_kill_body 沒把 mods_of 傳下去(純函式層綠、端到端紅);存活列只比指紋不比 modules(565、566、569、570、575、576 紅);
+    比的時候形狀不對把相同的清單判成不同(567 紅)或把空清單與沒有這一鍵分開看(568 紅);殺掉列去比指令雜湊(571 紅)或不看 killing_module(572 紅);
+    殺掉它的測試已不在這一行現在的守衛測試裡(屬於已完成的計劃)仍被重跑(「已完成計劃」那幾條紅);讀舊帳時每行重算守衛測試排序(「以檔快取」那一條紅);
+    沒寫表的專案被新規則波及(574 紅);模組組的結果寫進 merge_kind / merge_why(561–563 紅);modules 只在模組組殺掉時才寫(577 紅);縮帳丟了 modules(578 紅);
+    統計沒排除模組指令表的跑不出結果(579 紅);平行少帶 killing_module 或分組說明印了兩次(580 紅);推送前那一道跟著看 modules 或 killing_module(590、591 紅);
+    型別表漏列新鍵(589 紅)。"""
+    import types
+    m = _load_lumos_inproc()
+    S = types.SimpleNamespace(repos=[], procs=[])
+    try:
+        rs = _mce_start(S)                 # 背景開跑七個專案
+        _mce_pick_rows(m)
+        _mce_stats_exclude(m)
+        _mce_stats_new_fields(m)
+        _mce_fit(m)
+        x, rows = _mce_old_rows(m, S)      # 舊帳:背景再開一個,其餘只看挑行
+        _mce_old_other(m, S)
+        _mce_done_plan(S)
+        _mce_fields(m, rs)
+        _mce_parallel(rs)
+        _mce_kill_rerun(rs)
+        _mce_readers(m, rs)
+        _mce_old_real(x, rows)
+    finally:
+        for p in S.procs:                  # 只收自己開的子程序(正常都已結束)
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        for r in S.repos:
+            _mcx_cleanup(r.info, r.fake)
+    print("  ✓ t_choice_kill_module_ledger")
 
 
 if __name__ == "__main__":
