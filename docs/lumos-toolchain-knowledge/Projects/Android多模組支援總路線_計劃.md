@@ -88,10 +88,12 @@ RETIRE-IF:六批都完成、而且第零批的版型語料連續 12 週沒有新
 每批一份自己的計劃、各自跑規格閘與審查;下面只寫每批的邊界與它消掉哪個根因。順序的理由:先有量尺(第零批),再修讓整道不能用的(第一批),再修波及最多道的(第二批),其餘依「安靜漏掉先於多擋」排。
 
 0. **版型語料與實跑基線。**把上表每一種長相做成測試用的假專案樹(路徑取自公開專案的實際結構),加一張「每支共用判斷 × 每種長相 → 預期答案」的對照表,現在答錯的列先標成已知缺口、之後每批修掉就翻成必須通過。另建一個真的編得過的多模組實驗專案(巢狀、一個改過資料夾的模組、一個自家外掛名的模組、一個有產品風味的模組、一個純 Kotlin 模組;跨平台模組見〈待使用者裁決〉),每批做完在上面實跑那一批的機制。先有這把量尺,後面每批才講得出「修好了」是對著什麼。
-1. **依模組選測試指令**(根因一、三;[[Issues/多模組專案只能設一條測試指令]])。平台設定多一張選填的「模組資料夾 → 測試指令」表,沒列到的照舊用原本那條;工具用測試名找到測試檔、用 [[Systems/gradle模組認法]] 認出模組、查表。每個有自己指令的模組在工具內部成為一個有自己名字的衍生平台,讓選擇點流程裡十幾處依平台名記的狀態(到齊判定、覆蓋快取、斷路器、換候選時的配方過濾)自然分開——2026-12-15 讀程式確認:同一個平台名拆成多組會讓這些狀態互相蓋掉。結果資料夾與覆蓋資料檔的位置改從表的鍵(本來就是資料夾)算,不再把模組路徑當資料夾,根因三的前兩處一起消掉。任務名不自動拼:純 Kotlin、Android、有風味、跨平台模組的任務名各不相同,從資料夾推不出來。
+1. **依模組選測試指令**(根因一、三;[[Issues/多模組專案只能設一條測試指令]])。平台設定多一張選填的「模組資料夾 → 測試指令」表,沒列到的照舊用原本那條;工具用測試名找到測試檔、用 [[Systems/gradle模組認法]] 認出模組、查表。任務名不自動拼:純 Kotlin、Android、有風味、跨平台模組的任務名各不相同,從資料夾推不出來。這一批拆成前後兩半,各一份計劃:
+   - **前半:合約測試閘與一般殺傷力驗證**([[Projects/多模組依模組選測試指令_計劃]];表的寫法與共用查法的主說明在 [[Systems/test-profile-multiplatform]])。表的每一列在工具內部是一份「模組平台資料」:它沒有自己的平台名,只能用「平台名加模組資料夾」兩格查到,結果列與帳本的平台欄照舊是原平台名、另加一欄模組;殺傷力驗證依這兩格分組。原本寫的「每個模組成為一個有自己名字的衍生平台」不採:平台名與資料夾名都沒有禁用的字元,合成名字會撞;有名字就能被配方的平台欄或 `--platform` 手寫出來、繞過分組;而且放進平台清單會被十幾處當成使用者宣告的平台。
+   - **後半:選擇點流程與情境題人裁**(另開計劃)。後半守「選擇點依模組換指令」的測試固定取名 t_choice_kill_module_cmd(放在測試總檔):有三行回頭條件綁著「這個測試名出現」([[Systems/test-profile-multiplatform]]、[[Systems/guard-kill]]、[[Systems/棧別提問表態閘]] 各一行,到期日 2027-01-31),後半實作時照這個名字取,要換名字就同一次把那三行一起改。原本想綁後半計劃的狀態,但回頭條件不收還不存在的筆記,而綁總路線的狀態要等六批全做完才會成立。選擇點流程裡十幾處依平台名記的狀態(到齊判定、覆蓋快取、斷路器、換候選時的配方過濾)在同一個平台名拆成多組時會互相蓋掉(2026-12-15 讀程式確認),前半既然不給模組名字,這些狀態怎麼分開由後半計劃決定。結果資料夾與覆蓋資料檔的位置改從表的鍵(本來就是資料夾)算、不再把模組路徑當資料夾(根因三的前兩處),也歸後半——那兩處都在選擇點的覆蓋流程裡。人裁進殺傷力驗證之前那兩道只讀平台指令的事前檢查,要跟執行一起換。後半做完之前,這兩條路在有表的專案上仍只用平台那一條指令。
 2. **測試判法統一**(根因二)。兩套判法併成一支共用的原始碼集分類:給一支檔的路徑,回正式碼、本機測試、裝置測試三者之一,名單照 Android、Kotlin 跨平台官方文件的原始碼集命名(含新外掛改的名字與變體後綴);各道閘改呼叫它,原本各自的差異(例如測試防竄改另認檔名)留在呼叫端。規則包裡只看測試碼的規則,檔案樣式一起改寬。測試專用模組(測試碼在 `src/main`)靠專案宣告。
 3. **路徑開頭與相對位置**(根因五;[[Issues/設計審鏡頭與接手視圖只認固定開頭的路徑]])。鏡頭與接手視圖改認專案實際有的頂層資料夾(工具裡改檔前推筆記已有同一種做法),略過了幾支、是哪幾支要印出來;重讀筆記補測試檔改用「同模組、同套件路徑、不同原始碼集」對應;測試骨架找目錄改成從被測檔所在模組找。
-4. **影響全部的檔與子資料夾裡的 Gradle 根**(根因六、七)。實機驗收對「不屬於任何模組的 Gradle 檔與建置邏輯」的改動預設要求重驗(借 Android 官方受影響模組偵測的安全預設),留一個明列的免除清單;驗收素材、截圖基準、Android 偵測、版本目錄改成以平台根為準。
+4. **影響全部的檔與子資料夾裡的 Gradle 根**(根因六、七)。實機驗收對「不屬於任何模組的 Gradle 檔與建置邏輯」的改動預設要求重驗(借 Android 官方受影響模組偵測的安全預設),留一個明列的免除清單;驗收素材、截圖基準、Android 偵測、版本目錄改成以平台根為準。「Gradle 專案根在子資料夾」這個版型,第一批前半的共用查法已經照它處理:認模組從平台根往下認,模組指令表的鍵從平台根寫起(例 `android/core/money`),這一批不用再為選指令做事。
 5. **模組種類與任務名**(根因四、根因三的後兩處)。判模組種類改用旁證(有清單檔或資源資料夾是 Android、有共用原始碼集是跨平台),判不出時明講、不預設成任何一種;擋 Android 的 test 任務改成判不出時不擋但印出判不出。跨平台任務名要不要讓合併快篩與覆蓋認得,見〈待使用者裁決〉。
 6. **設定產生、文件與範本。**初始化時掃出有建置檔的資料夾、印出第一批那張表的骨架(只列資料夾,任務名留給人填);規則檢查在多模組下每模組設定與基準檔的寫法、整專案命令的報告怎麼集中,寫進 skill;文件與範本裡的單模組範例補上多模組寫法。最後在實驗專案上把推送前每一道完整跑一次,結果寫成驗證紀錄,四篇 Issue 逐篇對〈什麼條件算修好〉。
 
@@ -119,20 +121,20 @@ RETIRE-IF:六批都完成、而且第零批的版型語料連續 12 週沒有新
 | 不關「找不到就失敗」 | 那個開關預設開;關掉之後測試名打錯會安靜通過(後半是推論,官方沒寫) | https://docs.gradle.org/current/javadoc/org/gradle/api/tasks/testing/TestFilter.html |
 | 任務名不自動拼 | Android 是 `test<變體>UnitTest`、頂層 test 會跑每個變體;跨平台是另一組名字;新外掛又不同 | https://developer.android.com/studio/test/command-line ;https://kotlinlang.org/docs/multiplatform/multiplatform-run-tests.html ;https://developer.android.com/kotlin/multiplatform/plugin |
 | 表的鍵用資料夾、不用模組路徑 | 模組路徑預設對到資料夾,但可另外指定;實際專案有這樣做的 | https://docs.gradle.org/current/dsl/org.gradle.api.initialization.Settings.html ;https://raw.githubusercontent.com/duckduckgo/Android/develop/settings.gradle |
-| 衍生平台(不把同一平台名拆組) | 選擇點流程依平台名記的狀態在同名拆組後會互蓋 | 2026-12-15 讀程式:`scripts/lumos` 的合併快篩、準備物件、選擇點執行物件 |
+| 沒有名字的模組平台資料(用平台名加模組資料夾兩格查)、殺傷力驗證依平台加模組分組(第一批前半;原本寫的有名字的衍生平台不採) | 合成的平台名會撞名、能被配方的平台欄或 `--platform` 手寫出來,放進平台清單會被當成使用者宣告的平台;選擇點流程依平台名記的狀態在同名拆組後會互蓋,這一點留給後半計劃處理 | [[Projects/多模組依模組選測試指令_計劃]]〈設定與載入〉〈一般殺傷力驗證〉;2026-12-15 讀程式:`scripts/lumos` 的合併快篩、準備物件、選擇點執行物件 |
 | 每支測試用它所在模組的指令 | 變異測試工具預設只用同模組測試、跨模組要明確開;Lumos 用計劃綁定的測試,可能跨模組 | https://mutants.rs/workspaces.html ;https://gradle-pitest-plugin.solidsoft.info/ |
 | 原始碼集名單(第二批) | 官方對本機測試、裝置測試原始碼集的命名;新外掛改名;跨平台舊版型同名不同義 | https://developer.android.com/studio/test/test-in-android-studio ;https://developer.android.com/build/build-variants ;https://developer.android.com/kotlin/multiplatform/plugin ;https://kotlinlang.org/docs/multiplatform/multiplatform-android-layout.html ;https://developer.android.com/studio/preview/compose-screenshot-testing |
 | 不屬於任何模組的檔預設當全部受影響(第四批) | Android 官方的受影響模組偵測這樣做;Dropbox 版要專案明列 | https://android.googlesource.com/platform/frameworks/support/+/androidx-main/buildSrc/private/src/main/kotlin/androidx/build/dependencyTracker/AffectedModuleDetector.kt ;https://github.com/dropbox/AffectedModuleDetector |
 | Gradle 根在子資料夾要支援 | React Native 官方要求把 Android 專案放進 `android` 子資料夾 | https://reactnative.dev/docs/integration-with-existing-apps |
 | 模組種類用旁證、判不出要講(第五批) | 四個公開專案的模組建置檔只有自家外掛名 | https://raw.githubusercontent.com/android/nowinandroid/main/core/data/build.gradle.kts ;https://raw.githubusercontent.com/signalapp/Signal-Android/main/core/util/build.gradle.kts |
 | 規則檢查每模組的設定與型別資訊寫進說明(第六批) | detekt 沒有類別路徑時需要型別的規則不跑;基準檔依來源集命名 | https://detekt.dev/docs/gettingstarted/type-resolution/ ;https://detekt.dev/docs/gettingstarted/gradle/ |
-| 多開工作樹的成本可靠本機建置快取降低(2026-12-15 實測約省一半,見 [[Verification/Android多模組實驗專案實跑基線]]) | 官方:本機建置快取可重用本機任何位置先前建置的輸出,預設沒開,輸入要可搬移 | https://docs.gradle.org/current/userguide/build_cache.html ;https://docs.gradle.org/current/userguide/build_cache_concepts.html |
+| 多開工作樹的成本可靠本機建置快取降低(2026-12-15 實測約省一半,見 [[Verification/Android多模組實驗專案實跑基線]]);第一批前半的決定是不替殺傷力驗證開快取、不設組數上限,理由見〈實務隱患〉成本那一條 | 官方:本機建置快取可重用本機任何位置先前建置的輸出,預設沒開,輸入要可搬移 | https://docs.gradle.org/current/userguide/build_cache.html ;https://docs.gradle.org/current/userguide/build_cache_concepts.html |
 
 ## 實務隱患
 
 - 範圍:這篇只排順序,不改程式;每批的風險在各批計劃裡逐類答。
 - 調研的限制:上網那三路有幾條只看到搜尋摘要沒開原頁(合併報告格式、只重查改動模組會漏下游、Android 的含依賴統一覆蓋報告等),各批用到時要重查原頁;逐項盤點裡標推論的幾項(子資料夾素材、架構測試建議位置、Compose 提醒)要在第零批的實驗專案上實跑確認。
-- 成本:第一批讓每個有自己指令的模組各開一棵隔離工作樹,模組多時 Gradle 多編幾次。2026-12-15 在實驗專案量到:全新工作樹第一次跑一支測試約 34 到 52 秒,開本機建置快取降到約 16 到 27 秒(每格只量一次,只能支持「約省一半」;[[Verification/Android多模組實驗專案實跑基線]])。快取抵不掉全部,所以第一批計劃仍要寫明每次最多開幾棵、超過怎麼辦;開快取時測試任務在原始碼沒變的情況下不會真的執行,這條也要在第一批計劃裡處理。
+- 成本:第一批讓每個有自己指令的模組各開一棵隔離工作樹,模組多時 Gradle 多編幾次。2026-12-15 在實驗專案量到:全新工作樹第一次跑一支測試約 34 到 52 秒,開本機建置快取降到約 16 到 27 秒(每格只量一次,只能支持「約省一半」;[[Verification/Android多模組實驗專案實跑基線]])。第一批前半的決定是不設組數上限、也不替殺傷力驗證開建置快取([[Projects/多模組依模組選測試指令_計劃]]〈不做〉):在五個模組的實驗專案上量到每組多半分鐘到一分鐘,各組依序跑、跑完一組就拆掉那棵樹,不疊加資源,只會跑得久;每一組都是使用者自己列進表的模組,少跑一組就是有配方沒驗。使用者要快取可以自己把 `--build-cache` 寫進指令(開快取時,輸入沒變的測試任務會直接取快取而不執行;壞法改了原始碼、輸入有變,那一次照樣會跑)。幾十個模組的真實專案每組從零編譯要多久沒有量過。
 - 已排除:金流:只改工具怎麼認檔與選指令,不碰金額與交易。
 - 已排除:對外送出:不送出任何東西。
 - 已排除:不可逆:不改資料;每批都能 revert。
