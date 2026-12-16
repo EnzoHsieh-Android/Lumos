@@ -4208,6 +4208,125 @@ def t_python_profile_multiplatform():
     check("pyprof multiplatform: t_multi 認得(欄位經 dict 直達)", "t_multi" in got, f"{got}")
 
 
+# ── 查脈絡預設不列作廢的摘要條目,--include-superseded 叫出來 ──
+def t_context_hides_superseded_lines():
+    """查脈絡預設不印作廢的摘要條目(Projects/查脈絡不列作廢行_計劃 S1);預期值照計劃的預期值表手寫。
+    應抓到的錯:續行被當成別條照印、單行寫法的摘要漏藏、悶著藏不講。"""
+    v = mkvault()
+    write(v, "Systems/A.md",
+          "type: system\nstatus: done\nsummary: |\n"
+          "  WHY:甲條\n\n"
+          "  WHY:乙條 [status:superseded] [被取代:無 測試]\n"
+          "    乙的續行\n"
+          "  沒有前綴的散行\n"
+          "  WHY:丙條\n    丙的續行\n", body="# A\n")
+    r = run(v, "context", "Systems/A", expect_rc=0)
+    check("有效條目、散行、有效條目的續行照原順序逐行印",
+          "summary:\n  WHY:甲條\n  沒有前綴的散行\n  WHY:丙條\n  丙的續行\n" in r.stdout, r.stdout)
+    check("作廢的條目不印", "乙條" not in r.stdout, r.stdout)
+    check("作廢條目的續行也不印", "乙的續行" not in r.stdout, r.stdout)
+    check("標準錯誤寫出藏了 1 條與旗標", "已隱藏 1 條" in r.stderr and "--include-superseded" in r.stderr, r.stderr)
+    check("提示不污染標準輸出", "已隱藏" not in r.stdout, r.stdout)
+
+    write(v, "Systems/One.md", 'type: system\nstatus: done\nsummary: "WHY:舊句 [status:superseded]"', body="# One\n")
+    r1 = run(v, "context", "Systems/One", expect_rc=0)
+    check("單行寫法的摘要作廢:內容不印", "舊句" not in r1.stdout, r1.stdout)
+    check("整篇摘要都作廢:不留空的 summary 標題", "summary:" not in r1.stdout, r1.stdout)
+    check("整篇摘要都作廢:照樣講藏了 1 條", "已隱藏 1 條" in r1.stderr, r1.stderr)
+
+    # 續行前隔了空行(解析摘要時空行本來就丟掉,讀的人看到的是同一條):一起藏(代碼審 r1 正確性席)
+    for tag, gap in (("空行", "\n"), ("只有空白的行", "   \n"), ("連續兩個空行", "\n\n")):
+        write(v, "Systems/Gap.md", "type: system\nstatus: done\nsummary: |\n"
+              f"  WHY:隔舊 [status:superseded] [被取代:無 測試]\n{gap}    隔行的續行\n{gap}    再一行\n{gap}  WHY:隔新\n", body="# Gap\n")
+        write(v, "Systems/Hub.md", "type: system\nstatus: done", body="# Hub\n[[Systems/Gap]]\n")
+        rg = run(v, "context", "Systems/Gap", expect_rc=0)
+        check(f"續行前隔著{tag}也跟著作廢條目藏", "summary:\n  WHY:隔新\n" in rg.stdout and "續行" not in rg.stdout and "已隱藏 1 條" in rg.stderr,
+              rg.stdout + rg.stderr)
+        rgh = run(v, "context", "Systems/Hub", expect_rc=0)
+        check(f"續行前隔著{tag}:鄰居提示不是被藏條目的殘句", "Systems/Gap.md [done] — WHY:隔新" in rgh.stdout, rgh.stdout)
+    # 散行照留,接在散行後面、縮排更深的行歸那一行散行,不歸前面的作廢條目(計劃範圍第 1 項)
+    write(v, "Systems/Stray.md", "type: system\nstatus: done\nsummary: |\n"
+          "  WHY:散舊 [status:superseded] [被取代:無 測試]\n  散行甲\n    散行的下一行\n", body="# Stray\n")
+    rs = run(v, "context", "Systems/Stray", expect_rc=0)
+    check("散行與接在它後面的行照印", "summary:\n  散行甲\n  散行的下一行\n" in rs.stdout and "散舊" not in rs.stdout, rs.stdout)
+
+    # 反引號裡只是在提這個標記,不是作廢
+    write(v, "Systems/Q.md", "type: system\nstatus: done\nsummary: |\n  WHY:怎麼標 `[status:superseded]` 的說明\n", body="# Q\n")
+    rq = run(v, "context", "Systems/Q", expect_rc=0)
+    check("反引號裡提到標記的有效條目照印", "怎麼標" in rq.stdout and "已隱藏" not in rq.stderr, rq.stdout + rq.stderr)
+
+
+def t_context_hides_superseded_contract():
+    """「動了會壞」段與預告段不列作廢的合約(Projects/查脈絡不列作廢行_計劃 S2)。
+    應抓到的錯:只看合約的第一個實體行、漏看續行上的作廢標記;DEBT 或預告漏濾;順手把有效的也藏了。"""
+    v = mkvault()
+    write(v, "Systems/Only.md",
+          "type: system\nstatus: done\nsummary: |\n  KEY:★INVARIANT★ 舊規則 [status:superseded] [被取代:無 測試]\n", body="# Only\n")
+    r = run(v, "context", "Systems/Only", expect_rc=0)
+    check("只有一條合約而且作廢:整段不印", "動了會壞" not in r.stdout and "舊規則" not in r.stdout, r.stdout)
+
+    write(v, "Systems/Mix.md",
+          "type: system\nstatus: done\nsummary: |\n"
+          "  KEY:★INVARIANT★ 規則甲\n    [status:superseded] [被取代:無 測試]\n"
+          "  KEY:★DEBT★ 債乙\n"
+          "  KEY:★DEBT★ 債舊 [status:superseded] [被取代:無 測試]\n"
+          "  KEY:★INVARIANT-PLANNED★ 預告丙 [status:superseded] [被取代:無 測試]\n", body="# Mix\n")
+    r2 = run(v, "context", "Systems/Mix", expect_rc=0)
+    check("有效的合約照列", "★DEBT★ 債乙" in r2.stdout and "動了會壞" in r2.stdout, r2.stdout)
+    check("作廢標記寫在續行的合約也不列", "規則甲" not in r2.stdout, r2.stdout)
+    write(v, "Systems/GapMark.md",
+          "type: system\nstatus: done\nsummary: |\n"
+          "  KEY:★INVARIANT★ 規則丁\n\n    [status:superseded] [被取代:無 測試]\n  KEY:★INVARIANT★ 規則戊\n", body="# GapMark\n")
+    r3 = run(v, "context", "Systems/GapMark", expect_rc=0)
+    check("作廢標記前隔了空行的合約也不列,有效的照列", "規則丁" not in r3.stdout and "★INVARIANT★ 規則戊" in r3.stdout, r3.stdout)
+    check("作廢的技術債不列", "債舊" not in r2.stdout, r2.stdout)
+    check("作廢的預告不列、預告段不印", "預告" not in r2.stdout, r2.stdout)
+    check("三條都算進藏了幾條", "已隱藏 3 條" in r2.stderr, r2.stderr)
+
+
+def t_context_brief_and_hint_skip_superseded():
+    """--brief 的兩行與鄰居提示都取沒作廢的(Projects/查脈絡不列作廢行_計劃 S3)。
+    應抓到的錯:先取兩行再濾(只剩一行)、--brief 的條數跟平常不同、鄰居提示照取第一行。"""
+    v = mkvault()
+    write(v, "Systems/N.md",
+          "type: system\nstatus: done\nsummary: |\n"
+          "  WHY:舊的 [status:superseded] [被取代:無 測試]\n  WHY:第一\n  WHY:第二\n  WHY:第三\n"
+          "  WHY:尾舊 [status:superseded] [被取代:無 測試]\n", body="# N\n")
+    write(v, "Systems/Dead.md", 'type: system\nstatus: done\nsummary: "WHY:全舊 [status:superseded]"', body="# Dead\n")
+    write(v, "Systems/Hub.md", "type: system\nstatus: done", body="# Hub\n[[Systems/N]] [[Systems/Dead]]\n")
+    rb = run(v, "context", "Systems/N", "--brief", expect_rc=0)
+    check("--brief 印濾完後的前兩行", "summary:\n  WHY:第一\n  WHY:第二\n" in rb.stdout and "第三" not in rb.stdout, rb.stdout)
+    rf = run(v, "context", "Systems/N", expect_rc=0)
+    check("帶不帶 --brief 藏的條數相同(整篇 2 條)", "已隱藏 2 條" in rb.stderr and "已隱藏 2 條" in rf.stderr, rb.stderr + rf.stderr)
+    rh = run(v, "context", "Systems/Hub", expect_rc=0)
+    check("鄰居提示取第一個沒作廢的", "Systems/N.md [done] — WHY:第一" in rh.stdout, rh.stdout)
+    check("鄰居整篇作廢:有那一列、沒有提示", "Systems/Dead.md [done]\n" in rh.stdout and "全舊" not in rh.stdout, rh.stdout)
+    check("鄰居被藏的不算進這篇的條數", "已隱藏" not in rh.stderr, rh.stderr)
+
+
+def t_context_include_superseded_flag():
+    """--include-superseded 叫得出作廢的;沒有作廢條目時帶不帶都逐字相同(Projects/查脈絡不列作廢行_計劃 S4)。"""
+    v = mkvault()
+    write(v, "Systems/A.md",
+          "type: system\nstatus: done\nsummary: |\n  WHY:甲條\n"
+          "  KEY:★INVARIANT★ 舊規則 [status:superseded] [被取代:無 測試]\n    舊規則的續行\n", body="# A\n")
+    write(v, "Systems/Hub.md",
+          "type: system\nstatus: done\nsummary: |\n  WHY:有效甲\n\n    續行\n  散行\n  KEY:★DEBT★ 有效債\n", body="# Hub\n[[Systems/A]]\n")
+    r = run(v, "context", "Systems/A", "--include-superseded", expect_rc=0)
+    check("帶旗標:作廢條目與續行都印", "舊規則 [status:superseded]" in r.stdout and "舊規則的續行" in r.stdout, r.stdout)
+    check("帶旗標:作廢的合約也列在動了會壞", "★INVARIANT★ 舊規則" in r.stdout and "動了會壞" in r.stdout, r.stdout)
+    check("帶旗標:不印藏了幾條", "已隱藏" not in r.stderr, r.stderr)
+    write(v, "Systems/Old.md", 'type: system\nstatus: done\nsummary: "WHY:鄰居舊句 [status:superseded]"', body="# Old\n")
+    write(v, "Systems/ToOld.md", "type: system\nstatus: done", body="# ToOld\n[[Systems/Old]]\n")
+    rn = run(v, "context", "Systems/ToOld", "--include-superseded", expect_rc=0)
+    check("帶旗標:鄰居提示照舊取第一行,作廢的也印", "Systems/Old.md [done] — WHY:鄰居舊句" in rn.stdout, rn.stdout)
+    for extra in ((), ("--brief",)):
+        a = run(v, "context", "Systems/Hub", *extra, expect_rc=0)
+        b = run(v, "context", "Systems/Hub", *extra, "--include-superseded", expect_rc=0)
+        check(f"沒有作廢條目時兩次輸出逐字相同 {extra}", a.stdout == b.stdout and "有效甲" in a.stdout, a.stdout + "\n---\n" + b.stdout)
+        check(f"沒有作廢條目時不印提示 {extra}", "已隱藏" not in a.stderr, a.stderr)
+
+
 # ── 真遺忘:search 預設排除 superseded(不排 stale),--include-superseded 逃生 ──
 def t_search_forget_superseded():
     import json as _json
@@ -15255,6 +15374,74 @@ def t_pitfalls_diff():
     data = _json.loads([l for l in r.stdout.splitlines() if l.strip().startswith("{")][0])
     check("pitfalls --diff: CJK 檔名命中且檔名不轉義",
           any(c["file"] == "訂單頁.py" for c in data["claims"]), r.stdout)
+
+
+_PFD_SQLI_POS = (   # (檔, 一行):SQL 字串用拼接、插值或格式化帶進變數 → 要問參數化(各語言常見寫法)
+    ("Repo.cs", "var q = db.Orders.FromSqlRaw(\"SELECT * FROM Orders WHERE BuyerId = '\" + buyerId + \"'\");"),
+    ("Repo2.cs", "var sql = $\"SELECT * FROM Orders WHERE Id = {id}\";"),
+    ("Repo3.cs", "db.Database.ExecuteSqlRaw(string.Format(\"DELETE FROM Orders WHERE Id = {0}\", id));"),
+    ("Dao.java", "String sql = \"SELECT * FROM users WHERE name = '\" + name + \"'\";"),
+    ("Dao2.java", "String sql = String.format(\"DELETE FROM t WHERE id = %s\", id);"),
+    ("Dao3.java", "sql += \" WHERE id = \" + id;"),
+    ("Dao.kt", "val sql = \"SELECT * FROM users WHERE id = $id\""),
+    ("Dao2.kt", "val sql = \"UPDATE users SET name = '${name}' WHERE id = 1\""),
+    ("q.js", "const q = `SELECT * FROM users WHERE id = ${req.params.id}`;"),
+    ("q2.ts", "await db.query(\"INSERT INTO t (a) VALUES ('\" + a + \"')\");"),
+    ("q.py", "cur.execute(f\"SELECT * FROM users WHERE id = {uid}\")"),
+    ("q2.py", "cur.execute(\"SELECT * FROM users WHERE id = %s\" % uid)"),
+    ("q3.py", "cur.execute(\"INSERT INTO t VALUES ({})\".format(v))"),
+    ("q4.py", "cur.execute(\"SELECT * FROM t WHERE id = %d\"%uid)"),
+    ("Raw2.cs", "var o = db.Orders.FromSqlRaw($\"SELECT * FROM Orders WHERE Id = {id}\");"),
+    # 代碼審 r2 折入:EF6 的 Database.SqlQuery<T>(string) 收一般字串,插值就是注入(EF Core 7 起才改收 FormattableString,分不出版本照問);
+    # 安全 API 的插值字串後面再接拼接照問;Python 的 % 後接字典
+    ("Sq.cs", "var n = db.Database.SqlQuery<int>($\"SELECT Id FROM Orders WHERE Id = {id}\");"),
+    ("EfCat.cs", "var o = db.Orders.FromSql($\"SELECT * FROM Orders WHERE Id = {id}\" + extra);"),
+    ("q5.py", "cur.execute(\"SELECT * FROM t WHERE id = %(id)s\" % {\"id\": uid})"),
+)
+_PFD_SQLI_NEG = (   # 參數化或不是 SQL:不問注入
+    ("p.py", "cur.execute(\"SELECT * FROM users WHERE id = %s\", (uid,))"),
+    ("P.java", "ps = conn.prepareStatement(\"SELECT * FROM users WHERE id = ?\");"),
+    ("p.js", "await client.query(\"SELECT * FROM users WHERE id = $1\", [id]);"),
+    ("p2.py", "log(\"SELECT failed for \" + uid)"),
+    ("p3.py", "cur.execute(\"SELECT * FROM a \" \"WHERE b = 1\")"),
+    # 代碼審 r1 折入:字串裡的 % 是 LIKE 萬用字元不是格式化;EF Core 收 FormattableString 的 API 會自動參數化
+    ("p4.py", "cur.execute(\"SELECT * FROM t WHERE name LIKE '%abc'\")"),
+    ("Ef.cs", "var o = db.Orders.FromSqlInterpolated($\"SELECT * FROM Orders WHERE Id = {id}\");"),
+    ("Ef2.cs", "var o = db.Orders.FromSql($\"SELECT * FROM Orders WHERE Id = {id}\");"),
+    ("Ef3.cs", "await db.Database.ExecuteSqlAsync($@\"DELETE FROM Orders WHERE Id = {id}\");"),
+    ("Ef4.cs", "await db.Database.ExecuteSqlInterpolatedAsync($\"DELETE FROM Orders WHERE Id = {id}\");"),
+)
+
+
+def t_pitfalls_diff_sql_injection():
+    """[[Issues/風險分級把SQL字串拼接問成N加1]]:SQL 字串用加號拼接、插值($"…{x}"、f"…{x}"、`…${x}`、Kotlin "$x")或格式化
+    (string.Format、String.format、% 運算、.format)帶進變數 → 多問一題「輸入有沒有參數化、會不會 SQL 注入」(類軸 資安);
+    同一行原本的 N+1／交易題照問(注入題不受「每行只取第一條」限制)。參數化的寫法(%s 加參數元組、?、$1)與不是 SQL 的訊息文字不問。"""
+    import json as _json, subprocess as sp
+    root = Path(tempfile.mkdtemp(prefix="gctl-pfsqli-"))
+    def git(*a): sp.run(["git", *a], cwd=root, capture_output=True)
+    git("init"); git("config", "user.email", "t@t"); git("config", "user.name", "t")
+    (root / "seed.txt").write_text("x\n", encoding="utf-8")
+    git("add", "-A"); git("commit", "-m", "init")
+    for f, ln in _PFD_SQLI_POS + _PFD_SQLI_NEG:
+        (root / "src").mkdir(exist_ok=True)
+        (root / "src" / f).write_text(ln + "\n", encoding="utf-8")
+    git("add", "-A"); git("commit", "-m", "c2")
+    r = run(root, "pitfalls", "--diff", "HEAD~1..HEAD", "--repo", str(root), "--json")
+    data = _json.loads([l for l in r.stdout.splitlines() if l.strip().startswith("{")][0])
+    def qs(f):
+        return [c["question"] for c in data["claims"] if c["file"] == f"src/{f}"]
+    for f, ln in _PFD_SQLI_POS:
+        check(f"SQL 注入 {f}:{ln[:50]} → 問參數化", any("參數化" in q for q in qs(f)), str(qs(f)))
+    for f, ln in _PFD_SQLI_NEG:
+        check(f"SQL 注入 反面 {f}:{ln[:50]} → 不問注入", not any("參數化" in q for q in qs(f)), str(qs(f)))
+    check("SQL 注入 單上那一行(FromSqlRaw 拼接)注入題與 N+1 題都問(同一行不被第一條吃掉)",
+          any("參數化" in q for q in qs("Repo.cs")) and any("N+1" in q for q in qs("Repo.cs")), str(qs("Repo.cs")))
+    check("SQL 注入 INSERT 拼接那一行交易題照問", any("交易" in q for q in qs("q2.ts")), str(qs("q2.ts")))
+    check("SQL 注入 注入題的類軸是 資安", all(c["class"] == "資安" for c in data["claims"] if "參數化" in c["question"]),
+          str([c["class"] for c in data["claims"]]))
+    check("SQL 注入 注入題每行只出一次", all(qs(f).count(q) == 1 for f, _ in _PFD_SQLI_POS for q in qs(f) if "參數化" in q),
+          str([qs(f) for f, _ in _PFD_SQLI_POS]))
 
 
 def t_pitfalls_diff_ignores_vendored_toolchain():
@@ -45995,7 +46182,7 @@ def t_slim_gate_doctor_nameerror_counterfactual():
     check("★C3 反事實★ fixture: 生成 rc0", r.returncode == 0, r.stdout + r.stderr)
 
     text = dist_cli.read_text(encoding="utf-8")
-    marker = "def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, verbose=False, touched=None):"  # 2026-08-21 +verbose(體檢 #10);2026-09-22 +touched(本機只擋碰到的)
+    marker = "def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, verbose=False, touched=None, capped=False):"  # 2026-08-21 +verbose(體檢 #10);2026-09-22 +touched(本機只擋碰到的);2026-12-15 +capped(--ci 的全列拆出來)
     check("★C3 反事實★ 產物含預期的 run_doctor 簽名(竄改點存在,前提沒漂移)",
           marker in text, "")
     tampered = text.replace(
@@ -124104,6 +124291,68 @@ def t_secguide_index():
     check("[S4] 那一列講到登入與人審", bool(lines) and "登入" in lines[0] and "人審" in lines[0], str(lines))
 
 
+def _secguide_tools_problems(guide, m):
+    """手冊〈四〉跟程式的工具清單與證據項規格對不對得上 → 問題清單(空 = 對得上)。判準來源是程式的常數(手冊照程式寫):
+    工具清單的必填鍵 _SECEV_TOOL_NEED 與選填鍵、類別代號 _SECEV_TOOL_CATS、覆蓋證明類型 _SECEV_COVERAGE_PROOFS 都要用反引號點名;
+    〈四〉恰好一段工具清單的 json 範例,餵讀清單那一層讀得進來、鍵恰好是必填加 coverage_proof、沒被標成覆蓋沒證明;
+    證據項的每一個鍵 _SECEV_ITEM_KEYS 在手冊裡都有用反引號點名。
+    [[Issues/資安護欄手冊的工具清單欄位漏列兩個必填鍵]]:手冊原本只用中文列六項,漏了 verify、decision_ref,類別代號與覆蓋證明都沒寫。"""
+    import json as _json
+    probs = []
+    sec = _cssec_md_section(guide, "## 四、收證據（要改成 active 之前）") or ""
+    if not sec:
+        return ["找不到〈四〉"]
+    para = next((ln for ln in sec.splitlines() if ln.startswith("**先登記工具**")), "")
+    for k in sorted(m._SECEV_TOOL_KEYS):
+        if f"`{k}`" not in para:
+            probs.append(f"先登記工具那一段沒點名鍵 {k}")
+    for c in list(m._SECEV_TOOL_CATS) + list(m._SECEV_COVERAGE_PROOFS):
+        if f"`{c}`" not in sec:
+            probs.append(f"〈四〉沒列代號 {c}")
+    js = [b for b in _csperf_fences(sec, "json") if '"tools"' in b]
+    if len(js) != 1:
+        return probs + [f"〈四〉工具清單的 json 範例要恰好一段(現在 {len(js)} 段)"]
+    try:
+        row = (_json.loads(js[0]).get("tools") or [{}])[0]
+    except (ValueError, AttributeError):
+        return probs + ["工具清單範例不是合法 JSON"]
+    if set(row) != set(m._SECEV_TOOL_NEED) | {"coverage_proof"}:
+        probs.append(f"工具清單範例的鍵不是必填加 coverage_proof:{sorted(row)}")
+    tools, problem = m._secev_tools_load(js[0].encode("utf-8"), None, {})
+    if problem or len(tools) != 1 or any(t.get("_coverage_unproven") for t in tools.values()):
+        probs.append(f"工具清單範例餵讀清單那一層讀不進來或被標覆蓋沒證明:{problem}")
+    for k in m._SECEV_ITEM_KEYS:
+        if f"`{k}`" not in guide:
+            probs.append(f"手冊沒點名證據項的鍵 {k}")
+    return probs
+
+
+def t_secguide_tool_list_matches_code():
+    """資安護欄手冊〈四〉的工具清單與證據項鍵跟程式的常數不漂移(見 _secguide_tools_problems)。
+    翻紅釘:拿掉 verify 那一個鍵名、拿掉一個類別代號、範例刪掉 decision_ref、範例類別寫中文、程式多一個必填鍵,各自要報。"""
+    m = _load_lumos_inproc()
+    guide = _secguide_read(_SECGUIDE_REL)
+    got = _secguide_tools_problems(guide, m)
+    check("[工具清單] 真手冊跟程式對得上", got == [], str(got)[:700])
+    for label, bad, want in (("拿掉 `verify` 鍵名", lambda g: g.replace("`verify`", "verify"), "沒點名鍵 verify"),
+                             ("拿掉 `dependency_scan` 代號", lambda g: g.replace("`dependency_scan`", "dependency_scan"), "沒列代號 dependency_scan"),
+                             ("範例刪掉 decision_ref", lambda g: g.replace('"decision_ref": "<核可它', '"x_decision_ref": "<核可它', 1), "工具清單範例"),
+                             ("範例類別寫中文", lambda g: g.replace('"category": "dependency_scan"', '"category": "相依掃描"', 1), "讀不進來"),
+                             ("拿掉 `exit_codes` 鍵名", lambda g: g.replace("`exit_codes`", "exit_codes"), "證據項的鍵 exit_codes")):
+        g2 = bad(guide)
+        got = _secguide_tools_problems(g2, m)
+        check(f"★改壞★ {label} → 報", g2 != guide and any(want in p for p in got), str(got)[:300])
+    real = m._SECEV_TOOL_NEED
+    try:
+        m._SECEV_TOOL_NEED = real | {"owner"}
+        m._SECEV_TOOL_KEYS = m._SECEV_TOOL_KEYS | {"owner"}
+        got = _secguide_tools_problems(guide, m)
+        check("★改壞★ 程式多一個必填鍵 owner → 報手冊沒點名", any("owner" in p for p in got), str(got)[:300])
+    finally:
+        m._SECEV_TOOL_NEED = real
+        m._SECEV_TOOL_KEYS = m._SECEV_TOOL_KEYS - {"owner"}
+
+
 def t_secguide_example_registers():
     """資安護欄手冊 [S2]:整份手冊原文當成功能筆記正文,盤點用自己的嚴格圍欄讀法認得裡面的範例、零登記錯誤、是候選(不擋推送)。
     判準來源是盤點本身(security list 的 errors 與 records),不是手冊自己的說法;範例改壞一個欄位名要翻紅。"""
@@ -127342,7 +127591,9 @@ def t_secev_s36_vulndb():
              "reports/calib.sarif": _sg_sarif([_sg_hit("r.sqli")], driver=("osv-scanner", "2.7.0")),
              "reports/semgrep.json": b'{"results": [{"packages": [{"package": {"name": "x"}}]}]}'}
     def run(fetched, observed="2026-10-05T00:00:00+00:00", today=_dt.date(2026, 10, 20)):
-        it = _sg_sarif_item(kind="dependency_scan", tool="osv-scanner", tool_version="2.7.0", vulndb_fetched_at=fetched, observed_at=observed)
+        # 結束碼三道都記(0、0、1):沒記的話 0 筆結果的報告證明不了真的查過漏洞庫,判 scan_exit_unrecorded(見 t_secev_osv_exit_codes)
+        it = _sg_sarif_item(kind="dependency_scan", tool="osv-scanner", tool_version="2.7.0", vulndb_fetched_at=fetched, observed_at=observed,
+                            exit_codes=dict(_SG_OSV_EXIT_OK))
         r, _rep = _sg_with_kind("dependency_scan", it, tools=[_SG_OSV], files=files)
         return _sg_eval(r, today=today)
     for label, fetched, want in (("第 14 天", "2026-10-06T00:00:00+00:00", None), ("第 15 天", "2026-10-05T00:00:00+00:00", "stale:vulndb_stale")):
@@ -127356,6 +127607,77 @@ def t_secev_s36_vulndb():
     rep = run("osv-db 2026.10")
     check("S36 填版本號 → evidence_fence_invalid", "invalid:evidence_fence_invalid" in _sg_codes(rep, "dependency_scan", "C2"),
           str(_sg_codes(rep, "dependency_scan", "C2")))
+
+
+_SG_OSV_EXIT_OK = {"report": 0, "coverage": 0, "calibration": 1}
+
+
+def _sg_osv_files(main=None):
+    """OSV 掃描的三份檔:SARIF 報告(預設 0 筆結果,跟連線失敗時寫出來的那份同形)、--all-packages 的 JSON(列得出套件)、校準 SARIF。"""
+    return {"reports/sast.sarif": main if main is not None else _sg_sarif([], driver=("osv-scanner", "2.7.0")),
+            "reports/calib.sarif": _sg_sarif([_sg_hit("r.sqli")], driver=("osv-scanner", "2.7.0")),
+            "reports/semgrep.json": b'{"results": [{"packages": [{"package": {"name": "x"}}]}]}'}
+
+
+def _sg_osv_eval(exit_codes="@absent", **over):
+    it = _sg_sarif_item(kind="dependency_scan", tool="osv-scanner", tool_version="2.7.0", vulndb_fetched_at="2026-10-10T00:00:00+00:00",
+                        observed_at="2026-10-10T00:00:00+00:00", **over)
+    if exit_codes != "@absent":
+        it["exit_codes"] = exit_codes
+    _r, rep = _sg_with_kind("dependency_scan", it, tools=[_SG_OSV], files=_sg_osv_files())
+    return rep
+
+
+def t_secev_osv_exit_codes():
+    """[[Issues/資安證據閘收了連線失敗的OSV報告]]:OSV-Scanner 連不上漏洞庫時結束碼 127、報告照寫、0 筆結果,覆蓋證明的 JSON 照樣列出鎖檔裡的套件
+    ——報告內容跟「掃完、乾淨」分不出來(官方輸出文件:SARIF 沒有 invocations、JSON 沒有查庫成功的欄位;結束碼 0 乾淨、1 有發現、127 一般錯誤、
+    128 沒套件、129 以上非結果錯誤)。所以覆蓋證明是 osv_packages 的證據要帶 exit_codes(報告、覆蓋證明、校準三道),
+    沒帶 → invalid:scan_exit_unrecorded;報告或覆蓋證明不是 0/1、校準不是 1 → invalid:scan_exit_failed。原則:沒能證明真的掃過不准判合格。"""
+    def v(rep):
+        return _sg_kind(rep, "dependency_scan", "C2").get("verdict"), _sg_codes(rep, "dependency_scan", "C2")
+    verdict, codes = v(_sg_osv_eval(dict(_SG_OSV_EXIT_OK)))
+    check("OSV 結束碼 前置:三道都記、報告 0、覆蓋 0、校準 1 → qualified", verdict == "qualified", str(codes))
+    verdict, codes = v(_sg_osv_eval(dict(_SG_OSV_EXIT_OK, report=1)))
+    check("OSV 結束碼 前置:報告 1(有發現也算掃完)→ 不判結束碼問題", not any(c.startswith("invalid:scan_exit") for c in codes), str(codes))
+    verdict, codes = v(_sg_osv_eval())
+    check("OSV 結束碼 沒帶 exit_codes(單上那份連線失敗報告的形狀)→ invalid:scan_exit_unrecorded、不判合格",
+          verdict == "invalid" and "invalid:scan_exit_unrecorded" in codes, str(codes))
+    for miss in ("report", "coverage", "calibration"):
+        ec = {k: x for k, x in _SG_OSV_EXIT_OK.items() if k != miss}
+        verdict, codes = v(_sg_osv_eval(ec))
+        check(f"OSV 結束碼 少記 {miss} 那一道 → invalid:scan_exit_unrecorded", "invalid:scan_exit_unrecorded" in codes, str(codes))
+    verdict, codes = v(_sg_osv_eval({"report": 0, "coverage": 0}, calibration_path=None))
+    check("OSV 結束碼 沒有校準檔時不要求校準那一道(照舊判 uncalibrated,不多報結束碼)",
+          not any(c.startswith("invalid:scan_exit") for c in codes) and "uncalibrated:calibration_missing" in codes, str(codes))
+    for label, ec in (("報告 127(連不上漏洞庫)", dict(_SG_OSV_EXIT_OK, report=127)),
+                      ("覆蓋證明 127", dict(_SG_OSV_EXIT_OK, coverage=127)),
+                      ("報告 128(沒套件)", dict(_SG_OSV_EXIT_OK, report=128)),
+                      ("報告 2", dict(_SG_OSV_EXIT_OK, report=2)),
+                      ("報告 -1", dict(_SG_OSV_EXIT_OK, report=-1)),
+                      ("覆蓋證明 1(--all-packages 那道有發現也算掃完,反面:這筆不該紅)", None),
+                      ("校準 0(校準樣本沒報出那一則)", dict(_SG_OSV_EXIT_OK, calibration=0)),
+                      ("校準 127", dict(_SG_OSV_EXIT_OK, calibration=127))):
+        if ec is None:
+            verdict, codes = v(_sg_osv_eval(dict(_SG_OSV_EXIT_OK, coverage=1)))
+            check(f"OSV 結束碼 {label}", verdict == "qualified", str(codes))
+            continue
+        verdict, codes = v(_sg_osv_eval(ec))
+        check(f"OSV 結束碼 {label} → invalid:scan_exit_failed、不判合格", verdict == "invalid" and "invalid:scan_exit_failed" in codes,
+              str(codes))
+    for label, ec in (("值是字串", dict(_SG_OSV_EXIT_OK, report="0")), ("值是布林", dict(_SG_OSV_EXIT_OK, report=False)),
+                      ("未列的鍵", dict(_SG_OSV_EXIT_OK, extra=0)), ("不是物件", [0, 0, 1]), ("空物件", {})):
+        verdict, codes = v(_sg_osv_eval(ec))
+        check(f"OSV 結束碼 形狀不對({label})→ invalid:evidence_fence_invalid", "invalid:evidence_fence_invalid" in codes, str(codes))
+    # 範圍:結束碼只在覆蓋證明證明不了「查過漏洞庫」的工具(osv_packages)才必填;別的掃描工具沒帶照舊判
+    _r, rep = _sg_with_kind("static_analysis", _sg_sarif_item(), tools=[_SG_SEMGREP], files=_sg_sarif_files())
+    check("OSV 結束碼 範圍:semgrep 沒帶 exit_codes → 照舊 qualified", _sg_kind(rep, "static_analysis", "C2").get("verdict") == "qualified",
+          str(_sg_codes(rep, "static_analysis", "C2")))
+    it = dict(_SgRepo.behavior_item(None), exit_codes={"report": 0})
+    r = _SgRepo()
+    r.items[0] = it
+    r.commit()
+    check("OSV 結束碼 非 sarif 的證據寫 exit_codes → evidence_fence_invalid", "invalid:evidence_fence_invalid" in _sg_codes(_sg_eval(r), "behavior"),
+          str(_sg_codes(_sg_eval(r), "behavior")))
 
 
 def _sg_backing_line(r, head, groups, **over):
@@ -153188,7 +153510,10 @@ _CSSECDOC_DEPS = (
     ("講連不上漏洞庫時是 127", "回 127"),
     ("講連不上時報告檔照樣寫出來", "報告檔卻照樣寫出來"),
     ("講閘分不出連線失敗的報告(指到那篇 Issue)", "[[Issues/資安證據閘收了連線失敗的OSV報告]]"),
-    ("講兩道結束碼都要檢查並寫進環境說明", "兩道指令的結束碼都要檢查並寫進證據的環境說明"),
+    ("講三道結束碼寫進證據項的 exit_codes", "結束碼都要寫進證據項的 `exit_codes`"),
+    ("講沒寫結束碼閘會擋", "`invalid:scan_exit_unrecorded`"),
+    ("講結束碼不對閘會擋", "`invalid:scan_exit_failed`"),
+    ("講登記時結束碼填哪一欄", "三道的結束碼填 `exit_codes`"),
     ("講校準樣本同一次重掃當正向對照", "校準樣本就是這道掃描的正向對照"),
     # 代碼審 -std r1(正確性 g3)
     ("講登記時 JSON 那份填覆蓋證明欄", "JSON(`deps.json`)填 `coverage_path`"),
@@ -160229,8 +160554,8 @@ def t_choice_kill_survived_ran_n_tests():
 
 
 def t_choice_kill_rejects():
-    """[改動選擇點 S10] 工作目錄不乾淨、範圍沒碰到進行中計劃、計劃沒有可守的測試、或 run_cmd 沒有 {method} → choice-kill rc 2 不跑(沒有執行紀錄、
-    治理帳沒有判定)。判準來源:計劃預期值表 S10 三列與〈範圍〉2 跑之前的檢查。翻紅釘:拿掉任一檢查 → 那一條的「沒跑」紅。"""
+    """[改動選擇點 S10] 工作目錄不乾淨、範圍沒碰到進行中計劃、或 run_cmd 沒有 {method} → choice-kill rc 2 不跑(沒有執行紀錄、
+    治理帳沒有判定);計劃沒有可守的測試 2026-12-15 起不再 rc 2,改成逐行列出(t_choice_kill_manual_only)。判準來源:計劃預期值表 S10 三列與〈範圍〉2 跑之前的檢查。翻紅釘:拿掉任一檢查 → 那一條的「沒跑」紅。"""
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ck-"))
     roots = []
     try:
@@ -160244,9 +160569,7 @@ def t_choice_kill_rejects():
         cases.append(("範圍碰不到進行中計劃 → 說沒規格判不了", r2, f2, "沒規格"))
         r3, f3 = _ck_repo(1, {"alphaCase": {"kill": [1]}}, config={"test_profile": "kotlin-junit", "test": {"run_cmd": "{python} tests/run.py"}})
         cases.append(("run_cmd `{python} tests/run.py`(沒有 {method})", r3, f3, "{method}"))
-        r4, f4 = _ck_repo(1, {"alphaCase": {"kill": [1]}}, clauses="- [S1] 當使用者開啟頁面,系統 應 顯示輸入框 [manual:打開頁面看有沒有輸入框]\n")
-        cases.append(("計劃條款全是 [manual:] → 沒有可守的測試", r4, f4, "可守的測試"))
-        roots += [r2, f2, r3, f3, r4, f4]
+        roots += [r2, f2, r3, f3]
         for label, rt, fk, word in cases:
             log.unlink(missing_ok=True)
             r = _ck_run(rt, fk, runlog=log)
@@ -163336,35 +163659,22 @@ def t_choice_kill_partial_unverified_rc():
 
 
 def t_choice_kill_waive_hint_shell_quote():
-    """[代碼審 code-改動選擇點 r4 s1] choice-kill 對不唯一的行印給人照貼的 lint-waive 指令:檔名含 `$(touch PWNED)` 與空白時,整個
+    """[代碼審 code-改動選擇點 r4 s1] 〈待看〉(choice-points、choice-kill 收尾、推送閘共用)對不唯一的行印給人照貼的 lint-waive 指令:檔名含 `$(touch PWNED)` 與空白時,整個
     choice:<檔>:<行> 參數要加 shell 引號(_sh_quote,同 situation-rule 那處)。預期:那行指令用 shlex.split 解回來,第二個參數等於
     choice:<原檔名>:<行>、沒有被切開或展開;一般檔名照樣貼得上。翻紅釘:拿掉 _sh_quote → 解回來被空白切開,紅。"""
-    import io
-    import contextlib
     import shlex
-    import time as _t
-    import types
     m = _load_lumos_inproc()
-    saved = m._choice_gate_event
-    m._choice_gate_event = lambda *_a, **_k: True
-    try:
-        for f in ("app/src/main/Foo$(touch PWNED) x.kt", "app/src/main/java/x/Vm.kt", "app/src/main/java/x/It's.kt"):
-            kr = types.SimpleNamespace(plan_of={}, t0=_t.monotonic(), run_id="r", stats={"killed": 0, "survived": 0, "no_result": 0}, blobs=[],
-                                       interrupted=False, tests_sha="t" * 16, wrote_fail=0, head="h" * 40)
-            res = {"changed": 1, "lines": [], "ast_grep": "0.51.2"}
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-                m._choice_kill_report(kr, res, "/nonexistent", "a" * 40, {}, [{"file": f, "line": 12}], 0, 0, 10, 60)
-            ln = next((x for x in out.getvalue().splitlines() if "不唯一" in x), "")
-            cmd = ln.partition("要放行:")[2]
-            try:
-                argv = shlex.split(cmd)
-            except ValueError as e:
-                argv = [f"解不開:{e}"]
-            check(f"r4 s1 檔名 {f!r}:照貼的 lint-waive 指令解回來第二個參數是 choice:<原檔名>:12",
-                  argv[:3] == ["lumos", "lint-waive", f"choice:{f}:12"] and argv[3:5] == ["--note", "不適用:<理由>"], f"{cmd}\n{argv}")
-    finally:
-        m._choice_gate_event = saved
+    for f in ("app/src/main/Foo$(touch PWNED) x.kt", "app/src/main/java/x/Vm.kt", "app/src/main/java/x/It's.kt"):
+        x = {"file": f, "line": 12, "fp": "f" * 16, "status": "not_unique"}
+        v = {"lines": [x], "guard": None, "live": False, "idx": {}, "aux": {}, "waived": set()}
+        ln = next((y for y in m._choice_watch_lines(m._choice_watch(v)) if "要放行:" in y), "")
+        cmd = ln.partition("要放行:")[2]
+        try:
+            argv = shlex.split(cmd)
+        except ValueError as e:
+            argv = [f"解不開:{e}"]
+        check(f"r4 s1 檔名 {f!r}:照貼的 lint-waive 指令解回來第二個參數是 choice:<原檔名>:12",
+              argv[:3] == ["lumos", "lint-waive", f"choice:{f}:12"] and argv[3:5] == ["--note", "不適用:<理由>"], f"{cmd}\n{argv}")
 
 
 # ── 選擇點變異加速(Projects/選擇點變異加速_計劃):合併快篩 ──
@@ -170421,7 +170731,7 @@ def t_choice_layer_template():
 
 def t_choice_layer_record_validate():
     """[選擇點存活回指 S14] choice-layer <結果.json> --list:有一筆不合(鍵不在清單、同鍵重複、layer 不在 1–4、引句少於 10 實字、第 3 層引句不在那條條款
-    或那條沒綁測試也沒標人工驗(2026-12-13 起人工驗條款收進第 3 層,Projects/選擇點判讀誤報修補_計劃)、第 2 層引句不在那一段或也在某條條款、第 1 層問題缺四字樣之一、第 4 層理由不足 10 實字、欄位超過長度上限)→ 整份拒收、rc2、
+    或那條沒綁測試也沒標人工驗(2026-12-13 起人工驗條款收進第 3 層,Projects/選擇點判讀誤報修補_計劃)、第 2 層引句不在那一段或也在某條條款、第 1 層問題缺四字樣之一、第 4 層理由不足 10 實字、欄位超過長度上限)→ 那一筆不收(每案只送一筆,所以整份沒寫、rc2;多筆時其餘照記由 t_choice_layer_partial_record 守)、
     逐筆印不合處、治理帳不寫、判讀檔不寫;全部合格 → 每筆一份判讀檔、一個 layer 事件(單筆 ≤ 4096 位元組、deps_sha 與判讀檔雜湊都在)。
     判準來源:計劃預期值表 S14 五列、〈範圍〉9。翻紅釘:拿掉任一道檢查 → 那一案被收而紅。"""
     roots = []
@@ -171216,7 +171526,8 @@ def t_choice_layer_review_r2():
     check("r2 ⑪ 旁證標題照存活所在的檔列存活號:a.kt 的是 1、3,b.kt 的是 2", "### 旁證 Systems/A.md(家節點;屬於存活 1、3)" in md
           and "### 旁證 Systems/B.md(家節點;屬於存活 2)" in md and per_file == {"a.kt": ["Systems/A.md"], "b.kt": ["Systems/B.md"]}, "\n".join(md))
     empty = m._choice_layer_src_part({}, [{"file": "a.kt"}], {"a.kt": ([], None)})
-    check("r2 ⑫ 沒有任何旁證 → (空材料, 每支檔空清單, 空原文)", empty == ([], {"a.kt": []}, {}), str(empty))
+    check("r2 ⑫ 沒有任何旁證 → 材料只有講找不到的那一行(2026-12-15 起,原本整節不出)、沒有任何一份旁證、每支檔空清單、空原文", sum("找不到系統筆記旁證(1 支檔" in x and "a.kt" in x for x in empty[0]) == 1
+          and not any(x.startswith("### 旁證") for x in empty[0]) and empty[1:] == ({"a.kt": []}, {}), str(empty))
 
     xs = [{"file": f"f{k}.kt"} for k in range(700)]
     cache = {f"f{k}.kt": ([{"id": f"Systems/n{k:03d}.md", "kind": "home", "secs": [("〈摘要〉", ["WHY:" + "w" * 300])]}], None) for k in range(700)}
@@ -171442,8 +171753,9 @@ def t_choice_plan_sections_variants():
 
 
 def t_choice_layer_write_preflight():
-    """[第三段 r1 M3(邊界 #1、正確性 #2)] 判讀記錄寫任何東西之前先把每份判讀檔組好、整份預檢大小:任一份超過 _CHOICE_LAYER_DOC_MAX → 整份拒收、一份檔都不寫;
-    quote 另有原始字元上限(夾大量空白的引句實字數過得了,原始長度過不了)。翻紅釘:邊寫邊檢 → 第一份已寫而紅;quote 只限實字數 → 夾空白那案被收而紅。"""
+    """[第三段 r1 M3(邊界 #1、正確性 #2)] 判讀記錄寫任何東西之前先把每份判讀檔組好、預檢大小:超過 _CHOICE_LAYER_DOC_MAX 的只退那一筆、其餘照寫(2026-12-15 起,原本整份拒收;Projects/選擇點減輕人工負擔_計劃);全部超過 → rc 2、一份檔都不寫;
+    quote 另有原始字元上限(夾大量空白的引句實字數過得了,原始長度過不了)。翻紅釘:不預檢 → 超過上限那份也寫進去而紅;quote 只限實字數 → 夾空白那案被收而紅。"""
+    import json
     import types
     m = _load_lumos_inproc()
     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckl-"))
@@ -171459,11 +171771,15 @@ def t_choice_layer_write_preflight():
             import contextlib
             import io
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as er:
-                rc = m._choice_layer_write(tmp, lst, res, ctx)
+                rc_all = m._choice_layer_write(tmp, lst, [(2, res[1])], ctx)
+                none = not (tmp / "governance" / "choice-layers").exists() or not any((tmp / "governance" / "choice-layers").iterdir())
+                rc = m._choice_layer_write(tmp, lst, [(1, res[0]), (2, res[1])], ctx)
         finally:
             m._CHOICE_LAYER_DOC_MAX = o
         d = tmp / "governance" / "choice-layers"
-        check("M3 第二份超過單份上限 → 整份拒收 rc2、一份判讀檔都不寫", rc == 2 and not (d.exists() and any(d.iterdir())), f"{rc} {er.getvalue()}")
+        fps = [json.loads(p.read_text(encoding="utf-8"))["fp"] for p in d.glob("*.json")] if d.exists() else []
+        check("M3 唯一一筆超過單份上限 → rc2、一份判讀檔都不寫", rc_all == 2 and none, f"{rc_all} {er.getvalue()}")
+        check("M3 第二份超過單份上限 → 只退第 2 筆、第 1 筆照寫、rc1", rc == 1 and fps == ["f1"] and "第 2 筆" in er.getvalue(), f"{rc} {fps} {er.getvalue()}")
         q = "當使用者開啟頁面,系統" + " " * 3000 + "應 顯示輸入框"
         v = {"clauses": {"S1": "- [S1] 當使用者開啟頁面,系統 應 顯示輸入框 [test:alphaCase]"}, "sections": [], "bound": {"S1"}}
         cx = types.SimpleNamespace(view=lambda p: v)
@@ -171628,7 +171944,7 @@ def types_ns(**kw):
 
 def t_choice_layer_minor_r1():
     """[第三段 r1 邊界 #4、#6、通才 #2、架構對齊 #2] 份清單 parts/items 內層形狀不對 → rc2「清單不在了」不丟堆疊;顯示用的出處取記錄時驗過的那一項(cite),
-    取不到不印 None;待複核的重跑提示只加在存活子原因;整份拒收的輸出照情境題盲判:前綴「擋下:」、最多 10 條再印另有 N 處、結果檔帶 BOM 照讀。
+    取不到不印 None;待複核的重跑提示只加在存活子原因;一筆都不合格時前綴「擋下:」、12 筆全列不截斷(漏列的那筆沒人會補)、結果檔帶 BOM 照讀。
     翻紅釘:各道拿掉 → 對應那條紅。"""
     import json as _j
     m = _load_lumos_inproc()
@@ -171642,8 +171958,9 @@ def t_choice_layer_minor_r1():
         bom = Path(root).parent / f"{Path(root).name}-bom.json"
         bom.write_text(_j.dumps(many, ensure_ascii=False), encoding="utf-8-sig")
         r = _ckl_cmd(root, fake, str(bom), "--list", lid)
-        check("架構對齊 #2 帶 BOM 的結果檔照讀;拒收前綴「擋下:」、列 10 條、另有 2 處", r.returncode == 2 and r.stderr.startswith("擋下:")
-              and r.stderr.count("第 ") >= 10 and "另有 2 處" in r.stderr and "第 11 筆" not in r.stderr, r.stderr[-800:])
+        lines = [x for x in r.stderr.splitlines() if x.startswith("  - ")]
+        check("架構對齊 #2 帶 BOM 的結果檔照讀;拒收前綴「擋下:」、12 筆逐筆列出不截斷", r.returncode == 2 and r.stderr.startswith("擋下:判讀結果有 12 筆不合")
+              and len(lines) == 12 and all(any(f"第 {i} 筆" in x for x in lines) for i in range(1, 13)) and "另有" not in r.stderr, r.stderr[-1500:])
         d = _j.loads(good)
         d["items"] = {"x": 3}
         (wd / f"{lid}.json").write_text(_j.dumps(d), encoding="utf-8")
@@ -176419,7 +176736,7 @@ def t_choice_kill_parallel_launch_error():
 
 
 def t_choice_kill_parallel_rc_merge():
-    """[選擇點變異平行 S15] 平行範圍有 1 行不唯一、1 行上次存活而守的測試沒變(帶過去)、--max-mutants 截掉 1 個,兩份都 rc 0 → 主程序照單份的字面各印一行、整次 rc 2;
+    """[選擇點變異平行 S15] 平行範圍有 1 行不唯一、1 行上次存活而守的測試沒變(帶過去)、--max-mutants 截掉 1 個,兩份都 rc 0 → 主程序照單份的字面各印一行、整次 rc 2(不唯一那一行 2026-12-15 起改由外層的〈待看〉印一次,這一支只把它算進離開碼;單份印一次由 t_choice_watch_items 守、平行印一次由 t_choice_watch_items_edges 守);
     只有帶過去的存活、其餘乾淨 → rc 1;兩份 rc 0、沒有這三種行 → rc 0;_choice_kill_rc 對這幾組輸入回的值等於手算的單份規則。判準來源:計劃預期值表 S15 列。
     翻紅釘:主程序不補不唯一 → rc 0 而紅;帶過去的存活不算 → rc 0 而紅。"""
     m = _load_lumos_inproc()
@@ -176428,11 +176745,11 @@ def t_choice_kill_parallel_rc_merge():
     ok = _ckp_res(killed=1)
     rc, out, _err, _rows, rr = _ckp_parent(m, {"1": {"result": ok}, "2": {"result": ok}}, nlines=5, max_mutants=4, nu=nu, carried=carried)
     _ck_cleanup(rr)
-    check("S15 不唯一、帶過去、截掉各一 → 三種行照單份字面各印一行、rc 2", rc == 2 and out.count("不唯一(前後各 2 行都相同") == 1
+    check("S15 不唯一、帶過去、截掉各一 → 後兩種照單份字面各印一行、不唯一留給〈待看〉、rc 2", rc == 2 and "不唯一(前後各 2 行都相同" not in out
           and out.count("上次存活、守的測試") == 1 and out.count("還有 1 個沒跑(--max-mutants 4") == 1, f"rc={rc}\n{out[-800:]}")
     rc, out, _err, _rows, rr = _ckp_parent(m, {"1": {"result": ok}, "2": {"result": ok}}, nu=nu)
     _ck_cleanup(rr)
-    check("S15 只有 1 行不唯一、兩份 rc 0、其餘乾淨 → rc 2(主程序把不唯一算進合成)", rc == 2 and out.count("不唯一(前後各 2 行都相同") == 1, f"rc={rc}\n{out[-300:]}")
+    check("S15 只有 1 行不唯一、兩份 rc 0、其餘乾淨 → rc 2(主程序把不唯一算進合成)", rc == 2 and "不唯一(前後各 2 行都相同" not in out, f"rc={rc}\n{out[-300:]}")
     rc, out, _err, _rows, rr = _ckp_parent(m, {"1": {"result": ok}, "2": {"result": ok}}, carried=carried)
     _ck_cleanup(rr)
     check("S15 只有帶過去的存活 → rc 1、印有存活提示", rc == 1 and "有存活:" in out, f"rc={rc}\n{out[-400:]}")
@@ -207584,6 +207901,521 @@ def t_basis_budget_and_cache():
         _sh.rmtree(ctx["root"], ignore_errors=True)
 
 
+# ── C# 實跑查到的老實話小毛病(Issues/CSharp實跑查到的三個小毛病、CSharp測試被動手腳新增告警閘回乾淨也不講沒比過、
+#    推送輸出被健檢全列洗版、新增告警閘兩版都建置失敗時只說沒檢查到)──
+def t_lintcheck_undeclared_says_so():
+    """[Issues/CSharp實跑查到的三個小毛病 第 1 項] 沒宣告任何檢查工具時 lint-check 一般模式要印一行講「沒宣告、所以沒檢查」,
+    結束碼照舊 0(沒宣告=刻意不查);--json 照舊只有一行 JSON、declared 為假。判準來源:單子〈什麼條件算修好〉第 1 條(重現:零輸出、rc 0)。
+    翻紅釘:沒宣告那條不印 → 第一條紅;印到 --json 裡 → JSON 那條紅。"""
+    import json as _j
+    td = Path(tempfile.mkdtemp(prefix="gctl-lcu-"))
+    subprocess.run(["git", "init", "-q", str(td)], check=True)
+    r = subprocess.run([sys.executable, GRAPHCTL, "lint-check", "--repo", str(td)], capture_output=True, text=True, timeout=60)
+    check("沒宣告:一般模式印一行「沒宣告」、點名兩支宣告檔、rc 0",
+          r.returncode == 0 and "沒宣告" in r.stdout and ".lumos/lint.json" in r.stdout and ".lumos/lint-project.json" in r.stdout,
+          f"rc={r.returncode} out={r.stdout!r} err={r.stderr[-300:]}")
+    rj = subprocess.run([sys.executable, GRAPHCTL, "lint-check", "--repo", str(td), "--json"], capture_output=True, text=True, timeout=60)
+    lines = [ln for ln in rj.stdout.splitlines() if ln.strip()]
+    check("沒宣告:--json 照舊只有一行 JSON、declared 為假、rc 0",
+          rj.returncode == 0 and len(lines) == 1 and _j.loads(lines[0]).get("declared") is False, rj.stdout)
+
+
+def t_lintcheck_undeclared_say_shared():
+    """[代碼審 code-CSharp問題單輸出批 r1 G4] 「沒宣告檢查工具、這次沒檢查」那句只有一個出處(具名常數 _LINT_UNDECLARED_SAY):
+    lint-check 一般模式與放行小結(_cl_say_lint_ok 遇 no-config)印的都是那個常數的整句,常數點名兩支宣告檔。
+    翻紅釘:任一處改回自己內嵌一句(說法跟常數不同)→ 那一處紅。"""
+    m = _load_lumos_inproc()
+    say_const = getattr(m, "_LINT_UNDECLARED_SAY", "")
+    check("★前置★ 具名常數存在、點名兩支宣告檔", ".lumos/lint.json" in say_const and ".lumos/lint-project.json" in say_const, say_const)
+    td = Path(tempfile.mkdtemp(prefix="gctl-lcs-"))
+    subprocess.run(["git", "init", "-q", str(td)], check=True)
+    r = subprocess.run([sys.executable, GRAPHCTL, "lint-check", "--repo", str(td)], capture_output=True, text=True, timeout=60)
+    check("lint-check 一般模式印的是那個常數整句", bool(say_const) and say_const in r.stdout, r.stdout)
+    say = _tqg_say(m._cl_say_lint_ok, {"status": "no-config", "reason": "沒宣告"})
+    check("放行小結 no-config 印的是那個常數整句", bool(say_const) and say_const in say, say)
+
+
+def t_init_scaffold_reported_once():
+    """[Issues/CSharp實跑查到的三個小毛病 第 2 項] lumos init 建新圖譜:只印一次建骨架,不再接著印「vault 已存在,跳過」;
+    --force 在既有圖譜上重跑:「已存在,跳過」只印一次。HOME 指到臨時目錄,不碰本機家目錄。判準來源:單子〈什麼條件算修好〉第 2 條
+    (輸出裡同一個圖譜只提到一次)。翻紅釘:第 4 步照舊無條件建骨架 → 兩條都紅;來源不可用(沒建到)時不補建 → 第三條紅。"""
+    src = Path(GRAPHCTL).resolve().parent.parent
+    home = Path(tempfile.mkdtemp(prefix="gctl-init1-home-"))
+    proj = Path(tempfile.mkdtemp(prefix="gctl-init1-proj-"))
+    subprocess.run(["git", "init", "-q", str(proj)], check=True)
+    env = dict(_os_mod.environ, HOME=str(home), USERPROFILE=str(home), LUMOS_HOME=str(src))
+
+    def init(*extra, environ=env):
+        r = subprocess.run([sys.executable, GRAPHCTL, "init", "--no-pull", *extra], cwd=str(proj), capture_output=True, text=True,
+                           env=environ, stdin=subprocess.DEVNULL, timeout=300)
+        return r.returncode, r.stdout + r.stderr
+    rc, out = init()
+    check("新圖譜:建骨架那行只印一次、不印「已存在,跳過」、圖譜建成",
+          rc == 0 and out.count("✓ scaffold") == 1 and "跳過 scaffold" not in out and len(list(proj.glob("docs/*-knowledge/MOC"))) == 1,
+          f"rc={rc}\n{out[-1500:]}")
+    rc2, out2 = init("--force")
+    check("--force 在既有圖譜上:「已存在,跳過」只印一次、不印建骨架", rc2 == 0 and out2.count("跳過 scaffold") == 1 and "✓ scaffold" not in out2,
+          f"rc={rc2}\n{out2[-1500:]}")
+    proj3 = Path(tempfile.mkdtemp(prefix="gctl-init1-proj3-"))
+    subprocess.run(["git", "init", "-q", str(proj3)], check=True)
+    r3 = subprocess.run([sys.executable, GRAPHCTL, "init", "--no-pull"], cwd=str(proj3), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                        env=dict(env, LUMOS_HOME=str(home / "no-such-src")), timeout=300)
+    out3 = r3.stdout + r3.stderr
+    check("來源不可用(vendor 沒跑到建骨架):照樣建好圖譜、建骨架那行印一次",
+          len(list(proj3.glob("docs/*-knowledge/MOC"))) == 1 and out3.count("✓ scaffold") == 1, f"rc={r3.returncode}\n{out3[-1500:]}")
+
+
+_DNT_FAKE = r'''#!{py}
+import json, os, sys, tempfile
+t = os.environ.get("TMPDIR", "")
+leak = tempfile.mkdtemp()                     # 照真的 dotnet test 在暫存區留一個空目錄
+rec = {{"argv": sys.argv[1:], "TMPDIR": t, "TMP": os.environ.get("TMP"), "TEMP": os.environ.get("TEMP"), "leak": leak,
+        "MSBUILDDISABLENODEREUSE": os.environ.get("MSBUILDDISABLENODEREUSE"), "UseSharedCompilation": os.environ.get("UseSharedCompilation")}}
+rec["pid"] = os.getpid()
+with open({rec!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(rec) + "\n")
+if os.environ.get("FAKE_DNT_SLEEP"):              # 逾時、中斷案例:記完紀錄就睡著不走
+    import time
+    time.sleep(float(os.environ["FAKE_DNT_SLEEP"]))
+for a in sys.argv:
+    if a.startswith("-p:LumosSarifDir="):
+        d = a.split("=", 1)[1]
+        open(os.path.join(d, "P__1.sarif"), "w").write('{{"version":"2.1.0","runs":[{{"tool":{{"driver":{{"name":"csc"}}}},"results":[]}}]}}')
+sys.exit(0)
+'''
+
+
+def _dnt_setup():
+    """假 dotnet(放進 PATH 最前面)與它的紀錄檔、lumos 自己的暫存區 → (bin 目錄, 紀錄檔, 暫存區)。"""
+    work = Path(tempfile.mkdtemp(prefix="gctl-dnt-"))
+    (work / "bin").mkdir()
+    rec = work / "rec.jsonl"
+    fake = work / "bin" / "dotnet"
+    fake.write_text(_DNT_FAKE.format(py=sys.executable, rec=str(rec)), encoding="utf-8")
+    fake.chmod(0o755)
+    priv = work / "tmp"
+    priv.mkdir()
+    return work / "bin", rec, priv
+
+
+def _dnt_recs(rec):
+    import json as _j
+    return [_j.loads(ln) for ln in rec.read_text(encoding="utf-8").splitlines() if ln.strip()] if rec.exists() else []
+
+
+def t_dotnet_child_tmpdir_cleaned():
+    """[Issues/CSharp實跑查到的三個小毛病 第 3 項] lumos 跑會叫 dotnet 的建置或測試命令時,子程序的暫存目錄(TMPDIR、TMP、TEMP)指到工具自己開的
+    臨時資料夾、跑完整個刪;同時關掉常駐的建置節點與編譯伺服器(MSBUILDDISABLENODEREUSE=1、UseSharedCompilation=false;使用者自己設了就照他的)。
+    三個開程序的出口都要:測試與整專案命令走的 _kill_run、檔案命令走的 _lint_run_and_parse、dotnet-sarif 轉接指令自己開的 dotnet build。
+    不叫 dotnet 的命令暫存目錄照舊(不動 Gradle、Xcode 這些常駐程序靠暫存目錄找彼此的工具)。
+    判準來源:dotnet 官方文件(Linux/macOS 上暫存目錄取 TMPDIR,沒有才用 /tmp)與 2026-12-15 實跑 .NET 9 dotnet test:TMPDIR 指到新資料夾後,
+    留下的 GUID 空目錄、MSBuildTemp、NuGetScratch 都落在那裡;沒關編譯伺服器時 VBCSCompiler 帶著那個 TMPDIR 常駐。
+    翻紅釘:不改 TMPDIR → 「指到別處」紅;不刪 → 「留下的目錄不在了」紅;判斷寫成一律改 → 「不叫 dotnet 照舊」紅;蓋掉使用者的設定 → 「照使用者的」紅;
+    三個出口少接一個 → 那一段紅。"""
+    m = _lng_module()
+    bindir, rec, priv = _dnt_setup()
+    saved_path, saved_td, saved_env = _os_mod.environ.get("PATH", ""), tempfile.tempdir, _os_mod.environ.get("TMPDIR")
+    _os_mod.environ["PATH"] = f"{bindir}{_os_mod.pathsep}{saved_path}"
+    _os_mod.environ["TMPDIR"] = str(priv)
+    tempfile.tempdir = str(priv)
+    try:
+        rc, _tail, _el, _to = m._kill_run("dotnet test --filter X", str(priv), 60)
+        r1 = _dnt_recs(rec)[-1]
+        check("★前置★ 假 dotnet 有被叫到、rc 0", rc == 0 and r1["argv"][:1] == ["test"], (rc, r1))
+        check("_kill_run:dotnet 子程序的 TMPDIR、TMP、TEMP 指到別處(不是 lumos 自己的暫存區)",
+              r1["TMPDIR"] and Path(r1["TMPDIR"]).resolve() != priv.resolve() and r1["TMP"] == r1["TMPDIR"] == r1["TEMP"], r1)
+        check("_kill_run:跑完那個資料夾連同 dotnet 留下的空目錄整個不在了", not Path(r1["TMPDIR"]).exists() and not Path(r1["leak"]).exists(), r1)
+        check("_kill_run:lumos 自己的暫存區沒留下東西", sorted(_os_mod.listdir(priv)) == [], sorted(_os_mod.listdir(priv)))
+        check("_kill_run:關掉常駐建置節點與編譯伺服器", r1["MSBUILDDISABLENODEREUSE"] == "1" and r1["UseSharedCompilation"] == "false", r1)
+
+        m._kill_run("cd . && dotnet build App.sln", str(priv), 60)
+        r2 = _dnt_recs(rec)[-1]
+        check("_kill_run:命令前面接 cd 也認得出是 dotnet", Path(r2["TMPDIR"]).resolve() != priv.resolve() and not Path(r2["TMPDIR"]).exists(), r2)
+
+        _os_mod.environ["UseSharedCompilation"] = "true"
+        try:
+            m._kill_run("dotnet test", str(priv), 60)
+        finally:
+            _os_mod.environ.pop("UseSharedCompilation", None)
+        check("_kill_run:使用者自己設了 UseSharedCompilation 就照他的", _dnt_recs(rec)[-1]["UseSharedCompilation"] == "true", _dnt_recs(rec)[-1])
+
+        n0 = len(_dnt_recs(rec))
+        m._kill_run(f"{sys.executable} -c \"import os,json;open({str(rec)!r},'a').write(json.dumps(dict(argv=['py'],TMPDIR=os.environ.get('TMPDIR'),"
+                    f"MSBUILDDISABLENODEREUSE=os.environ.get('MSBUILDDISABLENODEREUSE')))+chr(10))\"", str(priv), 60)
+        r3 = _dnt_recs(rec)[-1]
+        check("_kill_run:不叫 dotnet 的命令暫存目錄照舊、不加 dotnet 的變數",
+              len(_dnt_recs(rec)) == n0 + 1 and r3["TMPDIR"] == str(priv) and r3["MSBUILDDISABLENODEREUSE"] is None, r3)
+        check("helper 判斷:dotnet-sarif、mydotnet、dotnet.cs 都不算;dotnet、dotnet.exe、./x && dotnet 算",
+              [bool(m._dotnet_cmd_hit(x)) for x in ("{LUMOS} dotnet-sarif --project a", "mydotnet test", "cat dotnet.cs", "dotnet test", "dotnet.exe build", "./x && dotnet test")]
+              == [False, False, False, True, True, True], "")
+
+        got = m._lint_run_and_parse("dotnet format --report {LINT_SARIF_OUT}", str(priv))
+        r4 = _dnt_recs(rec)[-1]
+        check("_lint_run_and_parse:檔案命令叫 dotnet 也指到別處、跑完刪掉", r4["argv"][:1] == ["format"] and Path(r4["TMPDIR"]).resolve() != priv.resolve()
+              and not Path(r4["TMPDIR"]).exists() and not Path(r4["leak"]).exists(), (got, r4))
+
+        out_dir = Path(tempfile.mkdtemp(prefix="gctl-dnt-out-", dir=str(bindir.parent)))
+        r5p = subprocess.run([sys.executable, GRAPHCTL, "dotnet-sarif", "--project", "App.sln", "--out-dir", str(out_dir)], cwd=str(priv),
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120,
+                             env=dict(_os_mod.environ, PATH=_os_mod.environ["PATH"], TMPDIR=str(priv)))
+        said5 = r5p.stdout + r5p.stderr
+        r5 = _dnt_recs(rec)[-1]
+        check("dotnet-sarif:自己開的 dotnet build 也指到別處、跑完刪掉", r5["argv"][:1] == ["build"] and Path(r5["TMPDIR"]).resolve() != priv.resolve()
+              and not Path(r5["TMPDIR"]).exists() and not Path(r5["leak"]).exists(), (said5[-300:], r5))
+        check("跑完三個出口,lumos 自己的暫存區沒留下東西", sorted(_os_mod.listdir(priv)) == [], sorted(_os_mod.listdir(priv)))
+    finally:
+        _os_mod.environ["PATH"] = saved_path
+        tempfile.tempdir = saved_td
+        if saved_env is None:
+            _os_mod.environ.pop("TMPDIR", None)
+        else:
+            _os_mod.environ["TMPDIR"] = saved_env
+
+
+def t_dotnet_child_tmpdir_cleaned_on_abort():
+    """[代碼審 code-CSharp問題單輸出批 r1 G1、G2] dotnet 子程序的專屬暫存目錄在不正常結束的路上也要刪:
+    _kill_run 逾時、_kill_run 開不了程序(Popen 丟例外)、lint-new 檔案命令(_lint_run_and_parse)逾時、dotnet-sarif 的 dotnet build 被中斷(KeyboardInterrupt;
+    這支轉接指令本身沒有逾時,中斷是它唯一的不正常出口)與開不了(OSError)——每條路跑完那個資料夾都不在。
+    工作樹模式(收工鉤子的 lint-new --worktree)收到 SIGTERM 時處理器 os._exit、不跑 finally:暫存目錄要登記在登記表的 borrowed_dirs 格,處理器照那格刪;
+    _kill_run 那條(整專案命令)開出來時也要登記在同一格、刪完拿掉。
+    判準來源:席位實證——逾時分支 return 前把變數設成 None,原本那支測試照樣全過。
+    翻紅釘:逾時分支 return 前 dn_tmp=None → _kill_run 逾時紅;finally 改成只在正常路徑末尾刪 → 各出口的逾時/例外紅;不登記 → SIGTERM 與登記那兩條紅。"""
+    import contextlib
+    import io
+    import signal as _sig
+    import time as _t
+    m = _lng_module()
+    bindir, rec, priv = _dnt_setup()
+    saved_path, saved_td, saved_env = _os_mod.environ.get("PATH", ""), tempfile.tempdir, _os_mod.environ.get("TMPDIR")
+    _os_mod.environ["PATH"] = f"{bindir}{_os_mod.pathsep}{saved_path}"
+    _os_mod.environ["TMPDIR"] = str(priv)
+    tempfile.tempdir = str(priv)
+    pids = []
+    try:
+        _os_mod.environ["FAKE_DNT_SLEEP"] = "30"
+        try:
+            rc, _tail, _el, to = m._kill_run("dotnet test", str(priv), 2)
+            r1 = _dnt_recs(rec)[-1]
+            pids.append(r1["pid"])
+            check("★前置★ _kill_run 逾時:假 dotnet 開起來了、回逾時", to is True and r1["argv"][:1] == ["test"], (rc, to, r1))
+            check("_kill_run 逾時:專屬暫存目錄跑完不在", not Path(r1["TMPDIR"]).exists(), r1)
+
+            got = m._lint_run_and_parse("dotnet format --report {LINT_SARIF_OUT}", str(priv), timeout=2)
+            r3 = _dnt_recs(rec)[-1]
+            pids.append(r3["pid"])
+            check("★前置★ _lint_run_and_parse 逾時:假 dotnet 開起來了、回沒跑", got == ([], False) and r3["argv"][:1] == ["format"], (got, r3))
+            check("_lint_run_and_parse 逾時:專屬暫存目錄跑完不在", not Path(r3["TMPDIR"]).exists(), r3)
+        finally:
+            _os_mod.environ.pop("FAKE_DNT_SLEEP", None)
+
+        real_popen, real_run = subprocess.Popen, subprocess.run
+        seen = {}
+
+        def boom_popen(*a, **k):
+            seen["tmp"] = (k.get("env") or {}).get("TMPDIR")
+            seen["reg"] = set(m._LINT_WT_REG["borrowed_dirs"]) if m._LINT_WT_REG is not None else None
+            raise OSError("no fork")
+        subprocess.Popen = boom_popen
+        raised = None
+        try:
+            m._kill_run("dotnet test", str(priv), 60)
+        except OSError as e:
+            raised = e
+        finally:
+            subprocess.Popen = real_popen
+        check("★前置★ _kill_run 開不了程序:例外往外丟、看得到專屬暫存目錄", raised is not None and seen.get("tmp") and Path(seen["tmp"]).resolve() != priv.resolve(), seen)
+        check("_kill_run 開不了程序:專屬暫存目錄不在", seen.get("tmp") and not Path(seen["tmp"]).exists(), seen)
+
+        out_dir = Path(tempfile.mkdtemp(prefix="gctl-dnt-out-", dir=str(bindir.parent)))
+        for exc, label in ((KeyboardInterrupt, "被中斷"), (OSError, "開不了")):
+            seen.clear()
+
+            def boom_run(*a, _exc=exc, **k):
+                seen["tmp"] = (k.get("env") or {}).get("TMPDIR")
+                raise _exc()
+            subprocess.run = boom_run
+            caught = None
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    rc5 = m.cmd_dotnet_sarif(project="App.sln", out_dir=str(out_dir))
+            except KeyboardInterrupt:
+                caught, rc5 = "kbi", None
+            finally:
+                subprocess.run = real_run
+            check(f"★前置★ dotnet-sarif {label}:dotnet build 那一步真的走到、看得到專屬暫存目錄",
+                  seen.get("tmp") and Path(seen["tmp"]).resolve() != priv.resolve() and (caught == "kbi" if exc is KeyboardInterrupt else rc5 == 2), (seen, caught, rc5))
+            check(f"dotnet-sarif {label}:專屬暫存目錄不在", seen.get("tmp") and not Path(seen["tmp"]).exists(), seen)
+
+        # 工作樹模式的登記:_kill_run 開出來時專屬暫存目錄在 borrowed_dirs 格、刪完拿掉(不裝處理器,只建登記)
+        m._lint_wt_begin(None, handler=False)
+        try:
+            seen.clear()
+            subprocess.Popen = boom_popen
+            try:
+                m._kill_run("dotnet build", str(priv), 60)
+            except OSError:
+                pass
+            finally:
+                subprocess.Popen = real_popen
+            check("工作樹模式:_kill_run 的專屬暫存目錄開程序時登記在 borrowed_dirs 格", seen.get("reg") is not None and seen.get("tmp") in seen["reg"], seen)
+            check("工作樹模式:刪完從 borrowed_dirs 格拿掉", m._LINT_WT_REG is not None and seen.get("tmp") not in m._LINT_WT_REG["borrowed_dirs"],
+                  m._LINT_WT_REG and m._LINT_WT_REG["borrowed_dirs"])
+        finally:
+            m._lint_wt_end(handler=False)
+
+        # 工作樹模式真收到 SIGTERM:處理器 os._exit 前照登記刪掉專屬暫存目錄
+        n0 = len(_dnt_recs(rec))
+        child = f"""
+import sys
+from importlib.machinery import SourceFileLoader
+import importlib.util as U
+spec = U.spec_from_file_location("lng", {GRAPHCTL!r}, loader=SourceFileLoader("lng", {GRAPHCTL!r}))
+m = U.module_from_spec(spec); spec.loader.exec_module(m)
+m._lint_wt_begin(None)
+m._lint_run_and_parse("dotnet format --report {{LINT_SARIF_OUT}}", {str(priv)!r}, timeout=60)
+print("NOT-INTERRUPTED")
+"""
+        p = subprocess.Popen([sys.executable, "-c", child], cwd=str(priv), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env=dict(_os_mod.environ, FAKE_DNT_SLEEP="30", TMPDIR=str(priv)))
+        t0 = _t.monotonic()
+        while _t.monotonic() - t0 < 60 and len(_dnt_recs(rec)) <= n0:
+            _t.sleep(0.05)
+        r6 = _dnt_recs(rec)[-1] if len(_dnt_recs(rec)) > n0 else {}
+        if r6:
+            pids.append(r6["pid"])
+        p.send_signal(_sig.SIGTERM)
+        try:
+            so, se = p.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            so, se = p.communicate()
+        check("★前置★ 工作樹模式 SIGTERM:假 dotnet 開起來了、子程序 rc3 被中止", bool(r6) and p.returncode == 3 and "被中止" in (so + se),
+              f"rc={p.returncode} {(so + se)[-400:]} {r6}")
+        check("工作樹模式 SIGTERM:處理器 os._exit 前刪掉專屬暫存目錄", bool(r6) and not Path(r6["TMPDIR"]).exists(), r6)
+    finally:
+        for pid in pids:
+            for kill in (_os_mod.killpg, _os_mod.kill):
+                try:
+                    kill(pid, 9)
+                except OSError:
+                    pass
+        _os_mod.environ["PATH"] = saved_path
+        tempfile.tempdir = saved_td
+        if saved_env is None:
+            _os_mod.environ.pop("TMPDIR", None)
+        else:
+            _os_mod.environ["TMPDIR"] = saved_env
+
+
+def t_dotnet_child_tmpdir_sarif_outer_timeout():
+    """[代碼審 code-CSharp問題單輸出批 r2 H2] dotnet-sarif 被外層 _kill_run 逾時(整個群組 SIGKILL)時,它自己的 finally 不跑;
+    外層要認得 dotnet-sarif 命令、一樣給專屬暫存目錄並在收尾整棵刪,裡面 dotnet-sarif 再開的暫存目錄就落在那棵底下一起刪掉。
+    走真的 _kill_run 逾時路徑:假 dotnet 睡 30 秒、TMPDIR 指私有目錄,4 秒後外層逾時。判準:私有目錄裡不剩 lumos-dotnet-tmp-*。
+    翻紅釘:外層不認 dotnet-sarif → 留下 dotnet-sarif 開的那個目錄、紅;helper 判斷照舊不把 dotnet-sarif 當成會叫 dotnet 的命令本身(上一支測試守)。"""
+    import shlex
+    import time as _t
+    m = _lng_module()
+    bindir, rec, priv = _dnt_setup()
+    saved_path, saved_td, saved_env = _os_mod.environ.get("PATH", ""), tempfile.tempdir, _os_mod.environ.get("TMPDIR")
+    _os_mod.environ["PATH"] = f"{bindir}{_os_mod.pathsep}{saved_path}"
+    _os_mod.environ["TMPDIR"] = str(priv)
+    _os_mod.environ["FAKE_DNT_SLEEP"] = "30"
+    tempfile.tempdir = str(priv)
+    out_dir = Path(tempfile.mkdtemp(prefix="gctl-dnt-out-", dir=str(bindir.parent)))
+    pid = None
+    try:
+        cmd = f"( {shlex.quote(sys.executable)} {shlex.quote(GRAPHCTL)} dotnet-sarif --project App.sln --out-dir {shlex.quote(str(out_dir))} ) </dev/null"
+        rc, _tail, _el, to = m._kill_run(cmd, str(priv), 8, nowatch=False)
+        rows = _dnt_recs(rec)
+        if rows:
+            pid = rows[-1]["pid"]
+        check("★前置★ 外層逾時、裡面的假 dotnet build 有被叫到", rc is None and to is True and rows and rows[-1]["argv"][:1] == ["build"], (rc, to, rows[-1:]))
+        _t.sleep(0.3)
+        left = sorted(x for x in _os_mod.listdir(priv) if x.startswith("lumos-dotnet-tmp-"))
+        check("外層逾時後私有暫存區不剩 lumos-dotnet-tmp-*(含 dotnet-sarif 自己開的那個)", left == [], (left, rows[-1:]))
+        got = {}
+        for x in ("py lumos dotnet-sarif --project a", "lumos dotnet-sarif", "dotnet-sarifx", "my-dotnet-sarif", "cat dotnet-sarif.txt", "echo hi"):
+            t = m._dotnet_child_tmp(x)
+            got[x] = t is not None
+            m._dotnet_child_tmp_drop(t)
+        check("判斷:整詞 dotnet-sarif 算;dotnet-sarifx、my-dotnet-sarif、dotnet-sarif.txt、不相干的命令不算",
+              got == {"py lumos dotnet-sarif --project a": True, "lumos dotnet-sarif": True, "dotnet-sarifx": False, "my-dotnet-sarif": False,
+                      "cat dotnet-sarif.txt": False, "echo hi": False}, got)
+    finally:
+        _os_mod.environ.pop("FAKE_DNT_SLEEP", None)
+        if pid:
+            for kill in (_os_mod.killpg, _os_mod.kill):
+                try:
+                    kill(pid, 9)
+                except OSError:
+                    pass
+        _os_mod.environ["PATH"] = saved_path
+        tempfile.tempdir = saved_td
+        if saved_env is None:
+            _os_mod.environ.pop("TMPDIR", None)
+        else:
+            _os_mod.environ["TMPDIR"] = saved_env
+
+
+def t_evidence_pack_force_kills_before_reap():
+    """[代碼審 code-CSharp問題單輸出批 r2 H3] 第二個中斷訊號強制結束(_situation_rule_force_exit 加證據包的 on_force 回呼):
+    要先收掉 _KILL_RUN_LIVE 裡還在跑的程序群組(整專案命令的建置),再刪 borrowed_dirs 的暫存資料夾——照 _lint_wt_reap 寫明的「先收工具、再刪暫存」;
+    程序還活著時先刪,它可能接著往裡面寫。新增告警閘登記表裡的工具群組一樣先收。判準:記下收群組與刪暫存的先後,刪暫存在所有收群組之後。
+    翻紅釘:照舊先叫回呼(回呼裡刪暫存)、之後才收 _KILL_RUN_LIVE → 紅。"""
+    import types as _ty
+    m = _lng_module()
+    log = []
+    live = _ty.SimpleNamespace(pid=999991, name="kill-run")
+    tool = _ty.SimpleNamespace(pid=999992, name="lint-tool")
+    saved = (m._kill_proc_group, m._lint_wt_reap_borrowed, m.os._exit, m._situation_rule_stderr)
+    m._kill_proc_group = lambda proc: log.append(("kill", proc.name))
+    real_reap = saved[1]
+    m._lint_wt_reap_borrowed = lambda reg: (log.append(("reap", None)), real_reap(reg))
+
+    class _Exit(BaseException):
+        pass
+
+    def _fake_exit(rc):
+        raise _Exit(rc)
+    m.os._exit = _fake_exit
+    m._situation_rule_stderr = lambda s: None
+    d = Path(tempfile.mkdtemp(prefix="gctl-epf-"))
+    m._lint_wt_begin(None, handler=False)
+    m._LINT_WT_REG["procs"][tool.pid] = tool
+    m._LINT_WT_REG["borrowed_dirs"].add(str(d))
+    m._KILL_RUN_LIVE[live.pid] = live
+    try:
+        st = _ty.SimpleNamespace(on_force=m._evidence_pack_on_force, lock=None, force_msg="x", force_rc=2)
+        try:
+            m._situation_rule_force_exit(st)
+        except _Exit:
+            pass
+    finally:
+        m._KILL_RUN_LIVE.pop(live.pid, None)
+        m._kill_proc_group, m._lint_wt_reap_borrowed, m.os._exit, m._situation_rule_stderr = saved
+        m._LINT_WT_REG["procs"].clear()
+        m._lint_wt_end(handler=False)
+    reap_at = [i for i, e in enumerate(log) if e[0] == "reap"]
+    kills = [i for i, e in enumerate(log) if e[0] == "kill"]
+    check("★前置★ 兩種程序群組都收了、暫存刪了一次、資料夾不在", ("kill", "kill-run") in log and ("kill", "lint-tool") in log and len(reap_at) == 1 and not d.exists(), log)
+    check("刪暫存在收掉所有程序群組之後(_KILL_RUN_LIVE 先收)", reap_at and kills and max(kills) < reap_at[0], log)
+
+
+def _hon2_lint_new(root, rng):
+    r = subprocess.run([sys.executable, GRAPHCTL, "lint-new", "--diff", rng, "--repo", str(root)], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=300)
+    return r.returncode, r.stdout + r.stderr
+
+
+def t_lint_new_says_cs_tests_not_compared():
+    """[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過] 新增告警閘把作弊比對算在裡面,但作弊比對只認 Kotlin/Java:
+    只改 C# 測試檔的範圍跑 lint-new,不論是乾淨(有整專案宣告、全部涵蓋)還是沒宣告檢查工具,輸出都要有「作弊比對只看 Kotlin/Java,沒比過它們」那句並列出檔名;
+    rc 照舊(乾淨 0、沒宣告 0)。只改 .kt 測試檔的 Kotlin 專案不唸。判準來源:單子〈什麼條件算修好〉(重現:回「沒有新增的告警」rc 0、沒有那句)。
+    翻紅釘:lint-new 不叫共用判斷 → 前兩條紅;判斷寫成恆唸 → Kotlin 那條紅。"""
+    tfile = "X.Tests/FooTests.cs"
+    root, base, head, _cmd, _log = _csg_case({".lumos/config.json": '{"test_profile": "csharp-xunit"}', tfile: _HONEST_T0},
+                                             {tfile: _HONEST_T1.replace("[Fact]", "[Fact(Skip = \"x\")]")})
+    rc, out = _hon2_lint_new(root, f"{base}..{head}")
+    ln = _honest_line(out, "作弊比對只看")
+    check("★前置★ 整專案宣告涵蓋了那支檔,新增告警閘乾淨、rc 0", rc == 0 and "狀態 clean" in out, f"rc={rc}\n{out[-800:]}")
+    check("乾淨出口:印「提醒:」開頭、含「1 支 .cs 測試檔」與「作弊比對只看 Kotlin/Java」,下面列出那支檔",
+          ln.startswith("提醒:") and "1 支 .cs 測試檔" in ln and "作弊比對只看 Kotlin/Java" in ln and f"  {tfile}(測試檔)" in out.splitlines(), out[-800:])
+    root2 = _sit_repo({tfile: _HONEST_T0, "X/Calc.cs": "public class Calc {}\n"}, {tfile: _HONEST_T1}, config=_HONEST_CSX)
+    rc2, out2 = _hon2_lint_new(root2, "HEAD~1..HEAD")
+    check("沒宣告檢查工具(no-config):照樣唸「作弊比對只看 Kotlin/Java」、rc 照舊 0",
+          rc2 == 0 and "no-config" in out2 and "作弊比對只看 Kotlin/Java" in _honest_line(out2, "作弊比對只看"), f"rc={rc2}\n{out2[-800:]}")
+    root3 = _sit_repo({_TQG_T: _tqg_kt("    @Test\n    fun a() { assertEquals(1, f()) }\n")},
+                      {_TQG_T: _tqg_kt("    @Test\n    fun a() { assertEquals(2, f()) }\n")}, config={"test_profile": "kotlin-junit"})
+    rc3, out3 = _hon2_lint_new(root3, "HEAD~1..HEAD")
+    check("只改 .kt 測試檔的 Kotlin 專案:不出現「沒比過」", "沒比過" not in out3, f"rc={rc3}\n{out3[-800:]}")
+
+
+def t_code_loop_block_still_says_unseen():
+    """[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過] 推送判定被別的閘擋下時,「這個分支改到、沒被看過的檔」那行照樣印(原本只有放行時算、
+    放行時印,擋下那條路整段不印);放行小結裡新增告警閘沒宣告檢查工具(no-config)時補一行「提醒:」開頭的說明(原本整行不印),
+    而且那行穿得過推送前掛鉤放行時的轉印樣式。判準來源:單子〈什麼條件算修好〉後兩條。
+    翻紅釘:收尾只在放行時算 → 擋下那條紅;擋下訊息後不印 → 擋下那條紅;no-config 照舊不印 → 小結那條紅。"""
+    import re as _re
+    m = _load_lumos_inproc()
+    root, commit, mb = _honest_gate()
+    h = commit({_HONEST_T: _HONEST_T0})
+    real = m._codeloop_pitfalls_tier
+    m._codeloop_pitfalls_tier = lambda *a, **k: ({"tier": "high", "findings": []}, "high", None)
+    try:
+        out = _tqg_say(lambda: m.cmd_code_loop("check", repo=str(root), diff_range=f"{mb}..{h}", at_sha=h, marker_branch="feat"))
+        v = getattr(m._codeloop_guard_verdict, "last_unseen", None)
+    finally:
+        m._codeloop_pitfalls_tier = real
+    check("★前置★ 高風險、沒有審查留痕 → 擋下", "BLOCKED" in out or "擋下" in out, out[-800:])
+    ln = _honest_line(out, "沒被看過")
+    check("擋下那條路也算、也印沒看提醒行(含作弊比對 .cs)", v and v.get("cells", {}).get("guard") and ln.startswith("提醒:") and "作弊比對 1 支 .cs" in ln,
+          (v, out[-800:]))
+    say = _tqg_say(m._cl_say_lint_ok, {"status": "no-config", "reason": "沒宣告"})
+    hook = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+    fwd = _re.search(r"^_cl_ok_forward_re='([^']*)'", hook, _re.M)
+    check("★前置★ 從掛鉤檔讀到放行轉印樣式", fwd is not None, "")
+    lines = [x for x in say.splitlines() if x.strip()]
+    check("放行小結:沒宣告檢查工具時印一行「提醒:」開頭、講沒宣告所以沒檢查,穿得過掛鉤的轉印樣式",
+          len(lines) == 1 and lines[0].strip().startswith("提醒:") and "沒宣告" in lines[0] and _re.search(fwd.group(1), lines[0]) is not None, say)
+
+
+def t_doctor_ci_capped_for_prepush():
+    """[Issues/推送輸出被健檢全列洗版] 「結束碼照 CI」與「要不要全列」拆開:doctor --ci --capped 每個軟段只列前三條加一行「另 N 條」,
+    結束碼與 doctor --ci 一樣;doctor --ci 不帶 --capped 照舊全列(CI 日誌要完整,ci.yml 跑的就是這條);推送前掛鉤帶 --capped,
+    而且只在工具認得這個旗標時才帶(內附舊版工具不認得會讓健檢回參數錯、擋下推送)。判準來源:單子〈什麼條件算修好〉(健檢段的行數有上限)。
+    翻紅釘:--capped 沒接到收斂 → 第一條紅;把 --ci 改成不全列 → 第二條紅;掛鉤沒帶 → 掛鉤那條紅。"""
+    import re as _re
+    v = mkvault()
+    for i in range(6):
+        write(v, f"Systems/S{i}.md", "type: system\nstatus: doing\nsummary: |-\n  KEY:x", body=f"# S{i}\n")
+    sect = lambda out: out[out.index("[S]"):out.index("[E1]")] if "[S]" in out and "[E1]" in out else out
+    rc = subprocess.run([sys.executable, GRAPHCTL, "doctor", "--ci", "--capped"], cwd=str(v), capture_output=True, text=True, timeout=300)
+    rf = subprocess.run([sys.executable, GRAPHCTL, "doctor", "--ci"], cwd=str(v), capture_output=True, text=True, timeout=300)
+    check("--ci --capped:軟段只列 3 條、印「另 3 條」", sect(rc.stdout).count("• Systems/S") == 3 and "另 3 條" in sect(rc.stdout), sect(rc.stdout)[-800:])
+    check("--ci 不帶 --capped:照舊全列 6 條(CI 日誌要完整)", sect(rf.stdout).count("• Systems/S") == 6, sect(rf.stdout)[-800:])
+    check("兩種的結束碼一樣(收斂只動印法、不動判定)", rc.returncode == rf.returncode, (rc.returncode, rf.returncode))
+    hook = (Path(GRAPHCTL).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+    check("推送前掛鉤:健檢參數在工具認得時加 --capped",
+          _re.search(r"""grep -q -- '"--capped"' "\$GRAPHCTL"[^\n]*_DOCTOR_ARGS\+=\(--capped\)""", hook) is not None, "")
+
+
+def t_lint_new_both_sides_build_failed_says_so():
+    """[Issues/新增告警閘兩版都建置失敗時只說沒檢查到] 改動前、現在兩版都帶同一個還原錯誤(建置失敗,錯誤互相抵掉),改到的檔沒被涵蓋:
+    沒檢查那行要講出是建置失敗、帶那條建置錯誤(規則代號與訊息)與命令輸出的最後一行;--json 的 unchecked_kind 是 failed(沒能檢查),不是 deliberate(刻意不查)。
+    對照:兩邊都沒有建置錯誤、只是編法沒涵蓋那支檔 → 照舊 deliberate、不講建置失敗;只有改動前那版建置失敗 → 不講「現在那一版建置失敗」。
+    判準來源:單子〈什麼條件算修好〉與 2026-12-15 用 .NET 9 重現(前一提交加不存在的套件 → NU1101、rc 3、deliberate)。
+    翻紅釘:不看建置錯誤 → 第一、二條紅;一律標 failed → 對照那條紅;看錯邊 → 只有改動前那條紅。"""
+    import json as _j
+    cs = "App/Class1.cs"
+    err = {"file": "App/App.csproj", "rule": "NU1101", "level": "error", "message": "Unable to find package No.Such.Pkg \x1b[31m"}
+
+    def case(both=None, base=None):
+        return _csg_case({cs: "class A {}\n", "App/App.csproj": "<Project/>\n"}, {cs: "class A { }\n"},
+                         both=dict({"uncover": [cs], "stderr": "error NU1101: restore failed"}, **(both or {})), base=base or {})
+
+    def run(root, base, head):
+        r = subprocess.run([sys.executable, GRAPHCTL, "lint-new", "--diff", f"{base}..{head}", "--repo", str(root), "--json"],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+        lines = r.stdout.splitlines()
+        return r.returncode, "\n".join(lines[:-1]) + r.stderr, (_j.loads(lines[-1]) if lines and lines[-1].startswith("{") else {})
+    root, base, head, _c, _l = case(both={"extra": [err]})
+    rc, text, js = run(root, base, head)
+    unc = js.get("uncovered") or [{}]
+    check("★前置★ 兩版同一條建置錯誤抵掉、改到的檔沒被涵蓋 → rc 3 not-checked", rc == 3 and js.get("status") == "not-checked", f"rc={rc}\n{text[-800:]}")
+    check("沒檢查那行講出現在那一版建置失敗、帶 NU1101 與訊息、帶命令輸出最後一行,控制字元經跳脫",
+          "建置失敗" in text and "NU1101" in text and "Unable to find package" in text and "restore failed" in text and "\x1b" not in text,
+          text[-1200:])
+    check("--json:unchecked_kind 是 failed、uncovered 的原因帶建置錯誤、控制字元已跳脫", js.get("unchecked_kind") == "failed" and "NU1101" in str(unc[0].get("why"))
+          and "\x1b" not in str(unc[0].get("why")), js)
+    root2, base2, head2, _c2, _l2 = case(both={"extra": [dict(err, level="warning", rule="NU1603", noloc=True)]})
+    rc2, text2, js2 = run(root2, base2, head2)
+    check("對照:兩邊只有 warning 級(不是建置錯誤)、只是沒涵蓋 → 照舊 deliberate、不講建置失敗",
+          rc2 == 3 and js2.get("unchecked_kind") == "deliberate" and "建置失敗" not in text2, f"rc={rc2}\n{text2[-800:]}\n{js2}")
+    root3, base3, head3, _c3, _l3 = case(base={"extra": [err]})
+    rc3, text3, js3 = run(root3, base3, head3)
+    check("只有改動前那版建置失敗:不講「現在那一版建置失敗」", "現在那一版建置失敗" not in text3, f"rc={rc3}\n{text3[-800:]}\n{js3}")
+
+
 # ── 寫不出測試時跳出工具建議(Projects/寫不出測試時跳出工具建議_計劃)──
 _TIH_DATA_REL = "scripts/templates/test-tools.md"
 _TIH_NOTE_REL = "docs/lumos-toolchain-knowledge/Projects/寫不出測試時的測試基礎設施工具_調研.md"
@@ -208199,6 +209031,774 @@ def t_test_tools_note_in_sync():
     check("S7 調研筆記列的每個代號表裡都有", not (in_note - in_data) and len(in_note) >= 15, f"表缺:{sorted(in_note - in_data)}")
     check("S7 表頭的 note 指的就是這篇", data["note"] == "Projects/" + note.stem, data["note"])
     print("  ✓ t_test_tools_note_in_sync")
+
+
+# ── 選擇點減輕人工負擔(Projects/選擇點減輕人工負擔_計劃 範圍 1 到 8)──
+# 判準來源:計劃〈預期值表〉S1 到 S11 各列(輸入照抄、預期照抄;不唯一那一行靠原版就有的同一段造,檔名換成臨時 repo 的)。
+_CPL_S3 = _CKL_PLAN_REL.removesuffix(".md") + "#S3"
+_CPL_S1 = _CKL_PLAN_REL.removesuffix(".md") + "#S1"
+_CPL_NOTE = "不適用:要實機看畫面才分得出來"
+_CPL_NO_OK = "找不到人確認過這條條款的紀錄"
+_CPL_MANUAL = "- [S1] 當使用者開啟頁面,系統 應 顯示輸入框 [manual:打開頁面看]\n"
+
+
+def _cpl_cli(root, fake, *argv):
+    """行程內跑一次 lumos 指令(只載入一次程式:每次開子程序光載入就要一秒多,一支測試叫二三十次會貼近單支時限)→ 跟 subprocess.run 同形狀的結果。
+    真的要跑壞法的 choice-kill 不走這支(它裝訊號處理器、開隔離樹,照舊開子程序)。"""
+    import contextlib
+    import io
+    m = _load_lumos_inproc()
+    o_env, o_cwd, o_argv, o_in = dict(_os_mod.environ), _os_mod.getcwd(), sys.argv, sys.stdin
+    out, err = io.StringIO(), io.StringIO()
+    _os_mod.environ.update(_ck_env(fake))
+    _os_mod.chdir(root)
+    try:
+        sys.argv = ["lumos", *argv]
+        sys.stdin = io.StringIO("")
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = m._cli()
+            except SystemExit as e:
+                rc = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
+    finally:
+        sys.argv, sys.stdin = o_argv, o_in
+        _os_mod.chdir(o_cwd)
+        _os_mod.environ.clear()
+        _os_mod.environ.update(o_env)
+    return subprocess.CompletedProcess(["lumos", *argv], rc or 0, out.getvalue(), err.getvalue())
+
+
+def _cpl_layer(root, fake, *args):
+    return _cpl_cli(root, fake, "--vault", str(Path(root) / _KSP_V), "choice-layer", *args)
+
+
+def _cpl_points(root, fake):
+    cp = _cpl_cli(root, fake, "choice-points", "--diff", "main..HEAD", "--repo", str(root))
+    return cp, {ln.split()[0]: ln for ln in cp.stdout.splitlines() if ln.startswith("  " + _CHOICE_MAIN)}
+
+
+def _cpl_s3(**kw):
+    """第 3 層、引人工驗條款 S3 的一筆答案。"""
+    return dict(_CKL_ANS[3], basis=[{"plan": _CKL_PLAN_REL, "where": "S3", "quote": "當人工檢查畫面,系統 應 顯示標題"}], **kw)
+
+
+def _cpl_q(q, **kw):
+    """第 1 層、問句 q 的一筆答案。"""
+    return dict(_CKL_ANS[1], question=q, **kw)
+
+
+def _cpl_survive(root, fake):
+    """把這次範圍裡每個有壞法的行都記成存活(形狀同 choice-kill 寫的那筆 _ckp_ev,new_sha 是程式這次真的挑到的):這幾支測的是跑完之後怎麼整理,
+    不必每次真跑一輪壞法(忙的機器上一輪二十幾秒);真跑的由 t_choice_kill_manual_mixed、t_choice_watch_items 等守。"""
+    at = _lens_sha(root, "HEAD")
+    res, _out = _ckp_inproc(root, fake, lambda m: m._choice_kill_scan(Path(root).resolve(), f"{_lens_sha(root, 'main')}..{at}", at, None, skip={}, quiet=True))
+    muts = [x for x in res["lines"] if x["status"] == "mutant"] if isinstance(res, dict) else []
+    check("★前置★ 現場挑得到壞法", bool(muts), str(res)[:300])
+    for x in muts:
+        _ckc_append(root, _ckp_ev(x["fp"], "survived", rel=x["file"], new_sha=x["mutant"]["identity"]["new_sha"]))
+
+
+def _cpl_repo(answers, clauses=_CKL_CLAUSES, files=None, msg=None, edit_list=None, beh=None):
+    """判讀現場:每個答案一行存活(第 1 行起),跑 choice-kill、出材料、記判讀 → (root, fake, 清單編號, template 結果, 記錄結果)。
+    files:choice-kill 之前多提交的檔;msg:改 Vm.kt 那筆提交的說明;answers 的值可以是收 sha 的函式;edit_list(清單 dict):記判讀之前改清單。"""
+    import json as _j
+    n = len(answers)
+    root, fake = _ck_repo(n, beh or {}, clauses=clauses)
+    if msg:
+        _ckls_git(root, "commit", "--amend", "-qm", msg)
+    sha = _lens_sha(root, "HEAD")
+    if files:
+        _ckcc_commit(root, files, msg="多的檔")
+    if beh:
+        _ck_run(root, fake)
+    else:
+        _cpl_survive(root, fake)
+    t = _cpl_layer(root, fake, "--template", "--diff", "main..HEAD")
+    lid = _ckl_lid(t)
+    if edit_list:
+        p = Path(root) / ".lumos" / "note-audit" / "choice-layer" / f"{lid}.json"
+        d = _j.loads(p.read_text(encoding="utf-8"))
+        edit_list(d)
+        p.write_text(_j.dumps(d, ensure_ascii=False), encoding="utf-8")
+    items = [dict(a(sha) if callable(a) else a, file=_CHOICE_MAIN, fp=_ck_fp(i, n)) for i, a in enumerate(answers, 1)]
+    ans = _ckl_write(root, items)
+    rec = _cpl_layer(root, fake, str(ans), "--list", lid)
+    ans.unlink()
+    check("★前置★ 判讀全部收件", rec.returncode == 0, f"{t.stderr[-300:]}\n{rec.stderr[-900:]}")
+    return root, fake, lid, t, rec
+
+
+def _cpl_waive(root, fake, key, note=_CPL_NOTE, *args):
+    return _cpl_cli(root, fake, "lint-waive", key, "--note", note, "--repo", str(root), *args)
+
+
+def _cpl_waivers(root):
+    import json as _j
+    p = Path(root) / ".lumos" / "lint-waivers.json"
+    return _j.loads(p.read_text(encoding="utf-8"))["waivers"] if p.is_file() else []
+
+
+def _cpl_sec(out, head):
+    """choice-points、choice-kill 輸出裡開頭是 head 的那一段(到下一個不縮排的行為止)→ 行清單。"""
+    lines = out.splitlines()
+    i = next((k for k, ln in enumerate(lines) if ln.startswith(head)), None)
+    if i is None:
+        return []
+    j = next((k for k in range(i + 1, len(lines)) if lines[k] and not lines[k].startswith(" ")), len(lines))
+    return lines[i:j]
+
+
+def _cpl_locs(text):
+    """一段文字裡出現的 Vm.kt 行號(照出現順序)。"""
+    import re as _re
+    return [int(x) for x in _re.findall(r"Vm\.(?:kt|cs):(\d+)", text)]
+
+
+def _cpl_asks(out):
+    """〈要人處理的〉裡要問人的每一題 → [(題號, 那一題的全文)…](前五題與其餘都收)。"""
+    import re as _re
+    sec = "\n".join(_cpl_sec(out, "要人處理的"))
+    hits = list(_re.finditer(r"^\s+第 (\d+) 題", sec, _re.MULTILINE))
+    out_ = []
+    for k, m in enumerate(hits):
+        end = hits[k + 1].start() if k + 1 < len(hits) else len(sec)
+        body = sec[m.start():end]
+        keep = []
+        for ln in body.splitlines():   # 那一題的行縮排都比題目行深;碰到同級或更淺的行就結束
+            if keep and len(ln) - len(ln.lstrip()) <= len(keep[0]) - len(keep[0].lstrip()):
+                break
+            keep.append(ln)
+        out_.append((int(m.group(1)), "\n".join(keep)))
+    return out_
+
+
+def t_choice_clause_waive():
+    """[選擇點減輕人工負擔 S1] 整條放行:S3(人工驗)底下兩個存活一次指令各寫一筆、帶 clause 與 clause_confirmed、⚠ 與 --list 標示、統計、冪等、--diff 也收;
+    有使用者原話的不印 ⚠;S1 的人裁寫回紀錄看條款文字相同不相同。判準來源:計劃預期值表 S1 列。
+    翻紅釘:只寫第一個存活 → 兩筆那條紅;放行檔不帶 clause → 那條紅;人裁事件不比條款文字 → 改過那條紅;整條放行算進形狀 → 乾節點候選那條紅。"""
+    import json as _j
+    roots = []
+    m = _load_lumos_inproc()
+    try:
+        root, fake, _lid, _t, _r = _cpl_repo([_cpl_s3(), _cpl_s3(), _CKL_ANS[3]])
+        roots += [root, fake]
+        r = _cpl_waive(root, fake, f"choice-clause:{_CPL_S3}", _CPL_NOTE, "--diff", "main..HEAD")
+        wv = _cpl_waivers(root)
+        check("S1 rc 0、放行檔多兩筆,鍵是逐行放行那個形狀(choice:<檔>:<行指紋>)", r.returncode == 0
+              and sorted(w["key"] for w in wv) == sorted(f"choice:{_CHOICE_MAIN}:{_ck_fp(i, 3)}" for i in (1, 2)), f"rc={r.returncode}\n{r.stderr[-500:]}\n{wv}")
+        check("S1 兩筆都帶 clause、clause_confirmed 是假、理由帶條款編號的前綴、記成 AI 放的",
+              len(wv) == 2 and all(w.get("clause") == _CPL_S3 and w.get("clause_confirmed") is False and w.get("origin") == "ai"
+                                   and w["reason"].startswith(f"不適用:人工驗條款 {_CPL_S3}:要實機看畫面") for w in wv), str(wv))
+        out = r.stdout + r.stderr
+        check("S1 問之前印出兩個存活的位置、改壞前後的行為、引的條款句與「各自放行」", all(_ck_loc(i) in out for i in (1, 2)) and out.count("不顯示輸入框") >= 2
+              and "當人工檢查畫面,系統 應 顯示標題" in out and "各自放行" in out and _ck_loc(3) not in out, out[-1500:])
+        check("S1 找不到人確認過的紀錄 → 印 ⚠ 那一行與怎麼補、提醒改條款文字會變待複核", _CPL_NO_OK in out and "不能當成已有需求依據" in out
+              and "使用者 日期" in out and "待複核" in out, out[-1500:])
+        ev = [e for e in _ck_gov(root, gate="lint-new", kind="waived")]
+        check("S1 治理帳放行事件兩筆,各帶 clause、clause_confirmed 與那一行的檔、行指紋", len(ev) == 2 and all(e.get("clause") == _CPL_S3
+              and e.get("clause_confirmed") is False and e.get("scope") == "choice-kill" and e.get("label") == "不適用" for e in ev)
+              and {e.get("fp") for e in ev} == {_ck_fp(1, 3), _ck_fp(2, 3)}, str(ev)[:800])
+        cp, at = _cpl_points(root, fake)
+        check("S1 兩行變成已放行、引 S1 的第 3 行照舊是存活", "已放行" in at.get(_ck_loc(1), "") and "已放行" in at.get(_ck_loc(2), "")
+              and "存活" in at.get(_ck_loc(3), ""), cp.stdout[-900:])
+        r2 = _cpl_waive(root, fake, f"choice-clause:{_CKL_PLAN_REL}#S3")
+        check("S1 同一個指令再下一次(計劃寫 .md 也收)→ 不重複寫、rc 0", r2.returncode == 0 and len(_cpl_waivers(root)) == 2
+              and len(_ck_gov(root, gate="lint-new", kind="waived")) == 2 and "已經放行" in r2.stdout + r2.stderr, f"rc={r2.returncode}\n{r2.stdout[-400:]}{r2.stderr[-400:]}")
+        ls = _cpl_cli(root, fake, "lint-waive", "--list", "--repo", str(root))
+        check("S1 lint-waive --list 兩筆都標條款沒人確認過", ls.stdout.count("條款找不到人確認過的紀錄") == 2, ls.stdout[-800:])
+        wp = m._lint_waivers_path(Path(root))      # 標看過要互動終端答 y,這裡直接把兩欄寫成標過的樣子
+        raw = wp.read_text(encoding="utf-8")
+        doc = _j.loads(raw)
+        marked = [w for w in doc["waivers"] if not w.update(acked=True, acked_by="人", acked_at="2026-12-15T10:00:00+08:00")]
+        wp.write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        ls = _cpl_cli(root, fake, "lint-waive", "--list", "--repo", str(root))
+        check("S1 標過看過之後,--list 兩筆照樣標條款沒人確認過", len(marked) == 2 and not any(m._lint_waiver_ai_unacked(w) for w in marked)
+              and ls.stdout.count("條款找不到人確認過的紀錄") == 2, f"{marked}\n{ls.stdout[-800:]}")
+        wp.write_text(raw, encoding="utf-8")
+        st = _cpl_cli(root, fake, "--vault", str(Path(root) / _KSP_V), "gov", "--stats")
+        check("S1 gov --stats 印整條放行 1 條、2 個存活", "整條放行 1 條" in st.stdout and "2 個存活" in st.stdout, st.stdout[-1500:])
+        back, _b = m._lint_waivers_doctor_bits({w["key"]: w for w in wv})[::-1]
+        check("S1 健檢選擇點放行那句多寫其中幾條找不到人確認過的紀錄", any("其中 2 條" in x and "確認過的紀錄" in x for x in back), str(back))
+        row = {"gate": "lint-new", "kind": "waived", "ts": "t", "ck_waive": {"label": "不適用", "row": "C-7", "decl": "fun load()", "file": "a.kt"}}
+        rows = [dict(row, ck_waive=dict(row["ck_waive"], fp=f"f{i}", clause=_CPL_S3)) for i in range(3)]
+        c = m._gov_choice_counts(rows)
+        c2 = m._gov_choice_counts([dict(x, ck_waive={k: v for k, v in x["ck_waive"].items() if k != "clause"}) for x in rows])
+        check("S1 整條放行的三筆不算進乾節點候選的形狀;★對照★ 逐行放行的照算", not c["shape"] and sum(c2["shape"].values()) == 3, f"{c['shape']} {c2['shape']}")
+        # 條款行有使用者原話
+        said = _CKL_CLAUSES.replace("[manual:看畫面確認標題]", "[manual:看畫面確認標題] 使用者 2026-12-01:「標題要一直看得到」")
+        root, fake, _lid, _t, _r = _cpl_repo([_cpl_s3(), _cpl_s3(), _CKL_ANS[3]], clauses=said)
+        roots += [root, fake]
+        cp, _at = _cpl_points(root, fake)
+        check("S1 另案 ★前置★ choice-points 把 S3 歸成一組、沒有 ⚠;S1 那組有 ⚠", cp.stdout.count(_CPL_NO_OK) == 1, cp.stdout[-2500:])
+        r = _cpl_waive(root, fake, f"choice-clause:{_CPL_S3}")
+        check("S1 另案:條款行有使用者原話 → 沒有 ⚠、clause_confirmed 是真", r.returncode == 0 and _CPL_NO_OK not in r.stdout + r.stderr
+              and [w.get("clause_confirmed") for w in _cpl_waivers(root)] == [True, True], f"{r.stdout[-600:]}{r.stderr[-400:]}\n{_cpl_waivers(root)}")
+        # 治理帳的人裁寫回:條款文字相同/改過
+        line = next(ln for ln in _CKL_CLAUSES.splitlines() if ln.startswith("- [S1]"))
+        for sha, want, name in ((m._clause_sha(line), 0, "相同 → 沒有 ⚠"), ("0" * 64, 1, "改過 → 有 ⚠")):
+            led = Path(root) / "docs" / ".governance-log.jsonl"
+            keep = led.read_text(encoding="utf-8")
+            _ckc_append(root, {"ts": "2026-12-10T10:00:00+08:00", "commit": "", "gate": "situation-rule", "kind": "situation-rule", "hard": False, "nodes": [],
+                               "note": "人裁", "plan": _CKL_PLAN_REL, "clause_id": "S1", "clause_text": "x", "clause_sha": sha, "test_name": "別支測試",
+                               "origin": "human", "point": True, "token": "k" * 16})
+            cp, _at = _cpl_points(root, fake)
+            check(f"S1 再一案:S1 有人裁寫回、條款文字{name}(綁的測試不同、選擇點寫回的也算)", cp.stdout.count(_CPL_NO_OK) == want, cp.stdout[-2500:])
+            led.write_text(keep, encoding="utf-8")
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_choice_clause_waive_rejects():
+    """[選擇點減輕人工負擔 S2] 整條放行的擋下:有綁測試的 S1、不存在的 S99、沒有存活的 S3、分類是等價、理由太短 → rc 2、什麼都不寫;
+    條款文字改過(待複核)全部 → rc 2 列位置;只重判一行 → rc 1、只寫那一筆、列出另一行。判準來源:計劃預期值表 S2 列。
+    翻紅釘:待複核照放 → 那兩條紅;不擋有綁測試的 → ①紅。"""
+    roots = []
+    try:
+        root, fake, _lid, _t, _r = _cpl_repo([_CKL_ANS[3], _CKL_ANS[3], _CKL_ANS[4]])
+        roots += [root, fake]
+        led = Path(root) / "docs" / ".governance-log.jsonl"
+        before = led.read_bytes()
+        for name, key, note, words in (("①有綁測試的 S1", _CPL_S1, _CPL_NOTE, ("補一支測試", "--only", _ck_loc(1), _ck_loc(2))), ("②不存在的 S99", _CPL_S1[:-1] + "99", _CPL_NOTE, ("S99",)),
+                                       ("③沒有存活引的 S3", _CPL_S3, _CPL_NOTE, ("沒有存活",)), ("④分類是等價", _CPL_S3, "等價:要實機看畫面才分得出來", ("不適用",)),
+                                       ("④理由太短", _CPL_S3, "不適用:略", ("10",)), ("計劃不存在", "Projects/沒有_計劃#S1", _CPL_NOTE, ("沒有_計劃",)),
+                                       ("寫法不對", "Projects/選擇_計劃", _CPL_NOTE, ("choice-clause:",))):
+            r = _cpl_waive(root, fake, f"choice-clause:{key}", note)
+            check(f"S2 {name} → rc 2、訊息講原因、兩個檔都不動", r.returncode == 2 and all(w in r.stderr for w in words) and not _cpl_waivers(root)
+                  and led.read_bytes() == before, f"rc={r.returncode}\n{r.stderr[-700:]}")
+        root, fake, lid, _t, _r = _cpl_repo([_cpl_s3(), _cpl_s3()])
+        roots += [root, fake]
+        _ckl_plan_edit(root, "系統 應 顯示標題 [manual:", "系統 應 一直顯示標題 [manual:")
+        r = _cpl_waive(root, fake, f"choice-clause:{_CPL_S3}")
+        check("S2 ⑤兩行都待複核 → rc 2、列出兩個位置、不放行", r.returncode == 2 and "待複核" in r.stderr and all(_ck_loc(i) in r.stderr for i in (1, 2))
+              and not _cpl_waivers(root), f"rc={r.returncode}\n{r.stdout[-400:]}{r.stderr[-700:]}")
+        t = _cpl_layer(root, fake, "--template", "--diff", "main..HEAD")
+        a = dict(_cpl_s3(), file=_CHOICE_MAIN, fp=_ck_fp(1, 2), basis=[{"plan": _CKL_PLAN_REL, "where": "S3", "quote": "當人工檢查畫面,系統 應 一直顯示標題"}])
+        ans = _ckl_write(root, [a])
+        roots.append(ans)
+        rec = _cpl_layer(root, fake, str(ans), "--list", _ckl_lid(t))
+        check("S2 ⑥ ★前置★ 只重判第 1 行收件", rec.returncode == 0, rec.stderr[-500:])
+        r = _cpl_waive(root, fake, f"choice-clause:{_CPL_S3}")
+        check("S2 ⑥只重判過一行 → rc 1、只寫那一筆、列出另一行待複核", r.returncode == 1 and [w["key"] for w in _cpl_waivers(root)] == [f"choice:{_CHOICE_MAIN}:{_ck_fp(1, 2)}"]
+              and any(_ck_loc(2) in ln and "待複核" in ln for ln in (r.stdout + r.stderr).splitlines()), f"rc={r.returncode}\n{r.stdout[-700:]}{r.stderr[-500:]}")
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_choice_ask_merge():
+    """[選擇點減輕人工負擔 S3] 併題只併問句逐字相同(連續空白收成一個)而且涉及的計劃相同的第 1 層;問句不同、計劃不同、第 2 層引同一句提交說明都各自一題;
+    每題列出全部位置與各自改壞前後;標題與每題都看得到「還沒有人確認」;作答格式講清楚一題是一個決定。判準來源:計劃預期值表 S3 列。
+    翻紅釘:不看計劃清單 → 第 6 行併進第 1 題而紅;第 2 層照引句併 → {7,8} 那條紅;併完不列全部位置 → 第一題那條紅。"""
+    roots = []
+    try:
+        q = "當兩個值相等時,搜尋頁的標題 要顯示相同還是不同,現在程式是相同"
+        lay2 = lambda sha: dict(_CKL_ANS[2], basis=[{"plan": f"commit:{sha}", "where": "〈提交說明〉", "quote": _CKLS_MSG_A}])
+        other = {f"{_KSP_V}/Projects/別的_計劃.md": _CK_PLAN.format(status="done", clauses="- [S1] 當使用者登出,系統 應 回到首頁 [manual:看]\n")}
+
+        def more_plan(d):
+            for k in d["items"]:
+                if k.endswith(_ck_fp(6, 8)):
+                    d["items"][k]["plans"] = [*d["items"][k]["plans"], "Projects/別的_計劃.md"]
+        same = [_cpl_q(q, before=f"原本行為{i}", after=f"換掉行為{i}") for i in (1, 2, 3)]
+        same[1]["question"] = q.replace(" 要顯示", "  要顯示")   # 只差連續空白 → 還是同一題
+        root, fake, _lid, t, _r = _cpl_repo([*same, _cpl_q(q.replace("搜尋頁", "結果頁")), _cpl_q(q.replace("標題", "圖示")), _cpl_q(q), lay2, lay2],
+                                            files=other, msg=_CKLS_MSG_A, edit_list=more_plan)
+        roots += [root, fake]
+        out = _cpl_points(root, fake)[0].stdout
+        asks = _cpl_asks(out)
+        got = sorted(tuple(sorted(set(_cpl_locs(b)))) for _n, b in asks)
+        check("S3 6 題:{1,2,3}、{4}、{5}、{6}、{7}、{8}", got == sorted([(5, 6, 7), (8,), (9,), (10,), (11,), (12,)]), f"{got}\n{out[-3500:]}")
+        first = next((b for _n, b in asks if 5 in _cpl_locs(b)), "")
+        check("S3 併成一題的列出三個位置與各自改壞前後的行為", all(f"原本行為{i}" in first and f"換掉行為{i}" in first for i in (1, 2, 3)), first)
+        check("S3 提交說明的兩題問句含「提交說明寫了」與引句", all("提交說明寫了「" + _CKLS_MSG_A in b for _n, b in asks if set(_cpl_locs(b)) & {11, 12}), str(asks[-2:]))
+        head = next((ln for ln in out.splitlines() if "要問人的決定" in ln), "")
+        check("S3 標題寫 6 題、涵蓋 8 個存活、還沒有人確認;每一題開頭都標還沒有人確認", "6 題" in head and "涵蓋 8 個存活" in head and "還沒有人確認" in head
+              and len(asks) == 6 and all("還沒有人確認" in b.splitlines()[0] for _n, b in asks), f"{head}\n{asks}")
+        check("S3 作答格式:同一個決定逐字寫同一句、不同決定寫不同句、問句要點名畫面與值", "同一個決定(一個答案會同時定下這幾個)的,question 逐字寫同一句" in t.stdout
+              and "就算在同一條條款底下" in t.stdout and "question 要點名是哪個畫面、哪個值" in t.stdout, t.stdout[-2500:])
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_choice_ask_cap_reconcile():
+    """[選擇點減輕人工負擔 S4] 一次列五題、依影響排、其餘照列標「還沒有人確認」、對帳行兩邊相等、每個位置恰好在一類。判準來源:計劃預期值表 S4 列。
+    翻紅釘:不看危險詞 → 第 1 題那條紅;提交說明的不排最後 → 第 8 題那條紅;其餘不印 → 9 個位置那條紅。"""
+    roots = []
+    try:
+        qs = ["當清單是空的時候,首頁要顯示圖還是文字,現在程式是文字", *(f"當第 {i} 個欄位是空的時候,明細頁要隱藏還是顯示橫線,現在程式是隱藏" for i in range(1, 6)),
+              "當訂單取消時,明細頁要先退款還是先通知,現在程式是先通知"]
+        lay2 = lambda sha: dict(_CKL_ANS[2], basis=[{"plan": f"commit:{sha}", "where": "〈提交說明〉", "quote": _CKLS_MSG_A}])
+        root, fake, _lid, _t, _r = _cpl_repo([lay2, _cpl_q(qs[1]), _cpl_q(qs[0]), _cpl_q(qs[0]), *(_cpl_q(x) for x in qs[2:])], msg=_CKLS_MSG_A)
+        roots += [root, fake]
+        out = _cpl_points(root, fake)[0].stdout
+        asks = dict(_cpl_asks(out))
+        check("S4 8 題、題號連續", sorted(asks) == list(range(1, 9)), f"{sorted(asks)}\n{out[-3500:]}")
+        check("S4 第 1 題是含「退款」的、第 2 題是涵蓋 2 個的、第 8 題是提交說明那題", "退款" in asks.get(1, "") and set(_cpl_locs(asks.get(2, ""))) == {7, 8}
+              and set(_cpl_locs(asks.get(8, ""))) == {5} and "提交說明寫了" in asks.get(8, ""), f"{asks.get(1)}\n{asks.get(2)}\n{asks.get(8)}")
+        head = next((ln for ln in out.splitlines() if "要問人的決定" in ln), "")
+        rest = next((ln for ln in out.splitlines() if "其餘 3 題" in ln), "")
+        check("S4 標題寫 8 題、涵蓋 9 個存活;其餘 3 題標明是 AI 的決定、不是已處理", "8 題" in head and "涵蓋 9 個存活" in head and "AI 的決定" in rest
+              and "還沒有人確認" in rest and "不是已處理" in rest, f"{head}\n{rest}")
+        check("S4 前 5 題印改壞前後與排在這裡的理由、其餘 3 題各一行而且含問句與「還沒有人確認」", all("改壞" in asks.get(k, "") and "排" in asks.get(k, "") for k in range(1, 6))
+              and all(len(asks.get(k, "").splitlines()) == 1 and "還沒有人確認" in asks.get(k, "") for k in (6, 7, 8)), str(asks))
+        sec = "\n".join(_cpl_sec(out, "要人處理的"))
+        rec = next((ln for ln in sec.splitlines() if "對帳" in ln), "")
+        check("S4 對帳行:存活 9 個 = 各類涵蓋數的和 9;要人處理 8 項;沒有 ⚠", "存活 9 個" in rec and "= 9" in rec and "要人處理 8 項" in rec and "⚠" not in rec, rec)
+        locs = [x for b in asks.values() for x in _cpl_locs(b)]
+        check("S4 9 個位置各出現在恰好一題", sorted(locs) == list(range(5, 14)), str(sorted(locs)))
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_choice_push_grouped():
+    """[選擇點減輕人工負擔 S5] 推送閘第 1 層照題目列、第 3 層照條款列,擋不擋與行數不變;code-loop pass 的預判印同樣內容。判準來源:計劃預期值表 S5 列。
+    翻紅釘:第 3 層照舊逐行列 → 兩組那條紅;其餘不印 → 「其餘 2 題」那條紅;行數改成題數 → 7 行那條紅。"""
+    import re as _re
+    roots = []
+    try:
+        ans = [*(_cpl_q(f"當第 {i} 個欄位是空的時候,明細頁要隱藏還是顯示橫線,現在程式是隱藏") for i in range(1, 8)), _cpl_s3(), _cpl_s3(), _CKL_ANS[3]]
+        root, fake, _lid, _t, _r = _cpl_repo(ans, files={"notes.txt": "多一支有增行的檔\n"})
+        roots += [root, fake]
+        _ckp_commit(root, [])
+        r = _ckp_push(root, fake)
+        out = r.stdout
+        check("S5 rc 1、第1層 7 行、第3層 3 行(跟改動前相同)", r.returncode == 1 and _ckp_block_lines(out, "存活·第1層") == 7 and _ckp_block_lines(out, "存活·第3層") == 3,
+              out[-3500:])
+        l1 = out.split("存活·第1層", 1)[-1].split("[選擇點]", 1)[0]
+        l3 = out.split("存活·第3層", 1)[-1].split("[選擇點]", 1)[0]
+        check("S5 第 1 層印前 5 題與「其餘 2 題」,每題都標還沒有人確認,7 個位置都在", "其餘 2 題" in l1 and len(_re.findall(r"第 \d 題\(還沒有人確認\)", l1)) == 7
+              and sorted(set(_cpl_locs(l1))) == list(range(5, 12)), l1)
+        g3 = l3.split(_CPL_S3, 1)[-1].split(_CPL_S1, 1)[0] if l3.find(_CPL_S1) > l3.find(_CPL_S3) else l3.split(_CPL_S3, 1)[-1]
+        check("S5 第 3 層照條款分兩組、S3 那組列 2 個位置、兩組都帶 ⚠", _CPL_S3 in l3 and _CPL_S1 in l3 and set(_cpl_locs(g3.split("→", 1)[0])) == {12, 13}
+              and l3.count(_CPL_NO_OK) == 2, l3)
+        check("S5 處置句先給整條的、再給逐行的", 0 < l3.find("lint-waive choice-clause:") < l3.find("lint-waive choice:"), l3)
+        check("S5 示例行照舊 8 格縮排帶定位(前 5 題與第 3 層的成員)", set(_cpl_locs(" ".join(_ckl_push_lines(r)[1]))) >= {5, 6, 7, 8, 9, 12, 13, 14}, str(_ckl_push_lines(r)))
+        _cpc_git(root, "remote", "add", "origin", str(root) + "-no-remote")
+        _cpc_git(root, "update-ref", "refs/remotes/origin/main", _cpc_git(root, "rev-parse", "main"))
+        p = _cpc_pass(root, fake)
+        pick = lambda s: [ln.strip() for ln in s.splitlines() if "題(還沒有人確認)" in ln or _CPL_NO_OK in ln or "條款 Projects/" in ln]
+        check("S5 code-loop pass 的預判印同樣內容", p.returncode == 2 and pick(p.stdout) == pick(out) and len(pick(out)) >= 11, f"rc={p.returncode}\n{p.stdout[-2500:]}{p.stderr[-400:]}")
+    finally:
+        _ck_cleanup(*roots)
+
+
+_CPL_DUP = "        go()\n        go()\n        val z = c9 === d9\n        go()\n        go()\n"
+
+
+def _cpl_watch_repo(body, hits_of, beh, base_body, runner=True):
+    """Android 合批編譯的假專案,改動內容自己給:body 換進 Vm.kt、hits_of(內容) 給假命中 → (root, PATH 目錄)。"""
+    import json as _j
+    v = _KSP_V
+    clauses = "- [S1] 當使用者給第 1 種輸入,系統 應 顯示第 1 種結果 [test:alphaCase]\n"
+    src = _choice_wrap(body)
+    root = _sit_repo({f"{v}/Projects/選擇_計劃.md": _CK_PLAN.format(status="doing", clauses=clauses), f"{v}/Systems/選擇.md": _KSP_HOME.format(code=_CHOICE_MAIN),
+                      "tests/run.py": _CK_RUNNER, "tests/beh.json": _j.dumps(beh), "docs/.governance-log.jsonl": "",
+                      "app/src/test/java/x/VmTest.kt": _ckc_kt("VmTest", ["alphaCase"], False), _CHOICE_MAIN: _choice_wrap(base_body)},
+                     {_CHOICE_MAIN: src}, config={"test_profile": "kotlin-junit", "test": {"run_cmd": _CKM_CMD}})
+    fake = _choice_fake_sg({src: hits_of(src)})
+    if runner:
+        (Path(fake) / "gradlew").write_text(f"#!{sys.executable}\n" + _CKC_GRADLE, encoding="utf-8")
+        (Path(fake) / "gradlew").chmod(0o755)
+    return root, fake
+
+
+def _cpl_watch(out):
+    """〈待看〉那一段 → {類別標題: [行號…]}(choice-points、choice-kill)。"""
+    got, cur = {}, None
+    for ln in _cpl_sec(out, "待看")[1:]:
+        if ln.startswith("  ") and not ln.startswith("   "):
+            cur = next((k for k in ("不唯一", "沒有可用壞法", "條款全是人工驗", "壞法編不過") if k in ln.split("行", 1)[0]), ln.strip())
+            got[cur] = []
+        elif ln.lstrip().startswith("- "):
+            got.setdefault(cur, []).append(_cpl_locs(ln)[0])
+    return got
+
+
+def _cpl_push_watch(out):
+    """推送輸出裡〈待看〉的 (行數總計那一行, 列出的行號)。"""
+    lines = out.splitlines()
+    i = next((k for k, ln in enumerate(lines) if "選擇點〈待看〉" in ln), None)
+    if i is None:
+        return "", []
+    j = next((k for k in range(i + 1, len(lines)) if not lines[k].startswith(" ")), len(lines))
+    return lines[i], [x for ln in lines[i + 1:j] if ln.lstrip().startswith("- ") for x in _cpl_locs(ln)[:1]]
+
+
+def t_choice_watch_items():
+    """[選擇點減輕人工負擔 S6] 候選全編不過、前提不符、換過候選、不唯一各一行:choice-points 與 choice-kill 的〈待看〉四行都列、各歸一類、換過候選的寫後來結果;
+    推送閘列不唯一以外的三行、擋下的原因只有不唯一。判準來源:計劃預期值表 S6 列。翻紅釘:推送閘重複印不唯一 → 三行那條紅;跑完不重挑 → 各歸一類那條紅。"""
+    import json as _j
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-cpl-"))
+    roots = []
+    try:
+        cat = _ckcc_cat(tmp)
+        body = _CPL_DUP + "        val k1 = a1 === b1\n        val k2 = a2 === null\n        val k3 = a3 === b3\n" + _CPL_DUP
+
+        def hits(src):
+            mk = lambda a, b, occ=0: _choice_hit(src, "C-7", f"{a} === {b}", occ=occ, mv={"A": a, "B": b})
+            return [mk("a1", "b1"), mk("a2", "null"), mk("a3", "b3"), mk("c9", "d9", 0), mk("c9", "d9", 1)]
+        root, fake = _cpl_watch_repo(body, hits, {"alphaCase": {"kill": [3]}}, _CPL_DUP)
+        roots += [root, fake]
+        src = (Path(root) / _CHOICE_MAIN).read_text(encoding="utf-8").split("\n")
+        l1, l2, l3 = (next(k for k, ln in enumerate(src, 1) if f"val k{i} " in ln) for i in (1, 2, 3))
+        env = {"LUMOS_KT_CATALOG": str(cat)}
+        cp, at, ops = _ckcc_points(root, fake, cat)
+        nu = [int(k.rsplit(":", 1)[1]) for k, v in at.items() if v.rstrip().endswith("不唯一")]
+        check("S6 ★前置★ 改到的不唯一恰好一行、第二行前提不符沒有壞法", len(nu) == 1 and "沒有壞法" in at.get(f"{_CHOICE_MAIN}:{l2}", ""), f"{at}\n{cp.stderr[-300:]}")
+        cc = tmp / "cc.json"
+        cc.write_text(_j.dumps({"bad": ["a1 !== b1", "a1 == b1", "a1 != b1", f"a3 {ops.get(f'{_CHOICE_MAIN}:{l3}')} b3"]}), encoding="utf-8")
+        r = _ck_run(root, fake, CK_COMPILE=str(cc), **env)
+        want = {"不唯一": nu, "沒有可用壞法": [l1, l2], "壞法編不過": [l3]}
+        check("S6 choice-kill 收尾的〈待看〉列同樣四行、各歸一類,離開碼照舊 2(有不唯一)", {k: sorted(v) for k, v in _cpl_watch(r.stdout).items()} == want and r.returncode == 2,
+              f"rc={r.returncode} {_cpl_watch(r.stdout)} want {want}\n{r.stdout[-3000:]}\n{r.stderr[-500:]}")
+        check("S6 choice-kill 不唯一那一行只印一次、照貼得上去的放行指令還在", r.stdout.count("不唯一(前後各 2 行都相同") == 1
+              and f"lint-waive choice:{_CHOICE_MAIN}:{nu[0]} " in r.stdout, r.stdout[-2500:])
+        cp, _at, _o = _ckcc_points(root, fake, cat)
+        check("S6 choice-points 的〈待看〉四行都列、各歸一類", {k: sorted(v) for k, v in _cpl_watch(cp.stdout).items()} == want, f"{_cpl_watch(cp.stdout)}\n{cp.stdout[-3000:]}")
+        ln3 = next((ln for ln in _cpl_sec(cp.stdout, "待看") if f"Vm.kt:{l3}" in ln), "")
+        check("S6 換過候選的那行寫出後來的結果(殺掉)", "殺掉" in ln3, ln3)
+        _ckp_commit(root, [])
+        p = _ckp_push(root, fake, **env)
+        head, got = _cpl_push_watch(p.stdout)
+        check("S6 推送閘列不唯一以外的三行、擋下的原因只有不唯一 1 行", sorted(got) == [l1, l2, l3] and p.returncode == 1 and _ckp_block_lines(p.stdout, "不唯一") == 1
+              and p.stdout.count("• [選擇點]") == 1, f"rc={p.returncode} {head} {got}\n{p.stdout[-3000:]}")
+    finally:
+        _ck_cleanup(*roots, tmp)
+
+
+def t_choice_watch_items_edges():
+    """[選擇點減輕人工負擔 S6 另案] 只有候選全編不過的一行時推送閘照列不擋;超過 20 行推送閘列 20 行加另有幾行、choice-points 全印;平行跑時只印一次。
+    判準來源:計劃預期值表 S6 列。翻紅釘:推送閘「沒有要處置的行」那條路不印 → 另案紅;不設上限 → 25 行那條紅;子程序也印 → 平行那條紅。"""
+    import json as _j
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-cpl-"))
+    roots = []
+    try:
+        cat = _ckcc_cat(tmp)
+        env = {"LUMOS_KT_CATALOG": str(cat)}
+        cc = tmp / "cc.json"
+        cc.write_text(_j.dumps({"bad": ["a1 !== b1", "a1 == b1", "a1 != b1"]}), encoding="utf-8")
+        # 改到的行只有候選全編不過的一行
+        one = lambda s: [_choice_hit(s, "C-7", "a1 === b1", mv={"A": "a1", "B": "b1"})]
+        root, fake = _cpl_watch_repo("        val k1 = a1 === b1\n", one, {}, "        go()\n")
+        roots += [root, fake]
+        _ck_run(root, fake, CK_COMPILE=str(cc), **env)
+        _ckp_commit(root, [])
+        p = _ckp_push(root, fake, **env)
+        _h, got = _cpl_push_watch(p.stdout)
+        check("S6 另案:只有候選全編不過的一行 → 推送閘照列那一行、rc 0", p.returncode == 0 and got == [5], f"rc={p.returncode} {got}\n{p.stdout[-1500:]}{p.stderr[-400:]}")
+        # 超過 20 行
+        many = "".join(f"        val k{i} = a{i} === null\n" for i in range(1, 26))
+        root, fake = _cpl_watch_repo(many, lambda s: [_choice_hit(s, "C-7", f"a{i} === null", mv={"A": f"a{i}", "B": "null"}) for i in range(1, 26)], {}, "        go()\n")
+        roots += [root, fake]
+        cp, _at, _o = _ckcc_points(root, fake, cat)
+        p = _ckp_push(root, fake, **env)
+        _h, got = _cpl_push_watch(p.stdout)
+        check("S6 25 行:choice-points 全印、推送閘印 20 行加另有 5 行、不擋", len(_cpl_watch(cp.stdout).get("沒有可用壞法", [])) == 25 and len(got) == 20
+              and "另有 5 行" in p.stdout and p.returncode == 0, f"{len(got)} rc={p.returncode}\n{p.stdout[-800:]}")
+        # 平行
+        root, fake = _ckp_repo(4, {"alphaCase": {"kill": [1, 2, 3, 4]}}, 2)
+        roots += [root, fake]
+        p = Path(root) / _CHOICE_MAIN
+        text = p.read_text(encoding="utf-8")
+        new = text.replace("    }\n}\n", "        val k9 = a9 === null\n    }\n}\n", 1)
+        _ckcc_commit(root, {_CHOICE_MAIN: new}, msg="多一行沒有壞法的")
+        hp = Path(fake) / "hits.json"
+        import hashlib as _hl
+        tbl = _j.loads(hp.read_text(encoding="utf-8"))
+        h9 = _choice_hit(new, "C-7", "a9 === null", mv={"A": "a9", "B": "null"})
+        old_hits = tbl.get(_hl.sha256(text.encode("utf-8")).hexdigest()) or []
+        tbl[_hl.sha256(new.encode("utf-8")).hexdigest()] = [*old_hits, {k: list(v) if isinstance(v, tuple) else v for k, v in h9.items()}]
+        hp.write_text(_j.dumps(tbl), encoding="utf-8")
+        r = _ck_run(root, fake, PYTHON_CPU_COUNT="10")   # 固定核數:CI 機器核少會退回單份,現場就不成立
+        check("S6 平行跑時〈待看〉只印一次、列出那一行", "份合計" in r.stdout and sum(1 for ln in r.stdout.splitlines() if "待看(" in ln) == 1
+              and list(_cpl_watch(r.stdout)) == ["沒有可用壞法"], f"rc={r.returncode}\n{r.stdout[-2500:]}\n{r.stderr[-600:]}")
+        # 子程序分到的行自己就在〈待看〉裡時(例:壞法編不過)也不印、不提高離開碼:上面那個現場子程序分到的行都被殺掉,分不出來
+        seen = []
+
+        def body(*a_, **_k):
+            a_[-1]["watch"] = {"mark": 1}
+            return 0
+        patch = {"_choice_kill_body": body, "_choice_kill_watch": lambda v, rc: seen.append(v) or 2}
+        rcs = [_ckp_inproc(root, fake, lambda mm, sh=sh: mm._choice_kill_main(None, None, None, None, None, 60, False, False, False, False, 0, False, 0.0, sh), **patch)[0]
+               for sh in ({"k": 1, "n": 2}, None)]
+        check("S6 平行的子程序不印〈待看〉、離開碼照本體;主程序印一次、離開碼提高", rcs == [0, 2] and len(seen) == 1, f"{rcs} {seen}")
+    finally:
+        _ck_cleanup(*roots, tmp)
+
+
+def t_choice_kill_manual_only():
+    """[選擇點減輕人工負擔 S7] 條款全是人工驗:choice-kill 不拒跑——逐行列在〈待看〉、rc 1、不跑測試、不寫治理帳;帶 --reach-only 同樣;全放行後 rc 0;
+    沒碰到進行中計劃照舊 rc 2。Kotlin 與 C# 各一。判準來源:計劃預期值表 S7 列。
+    翻紅釘:照舊拒跑 → rc 那條紅;看舊判定 → 兩行那條紅;放行過的也算 → rc 0 那條紅。"""
+    roots, tmp = [], Path(tempfile.mkdtemp(prefix="gctl-cpl-"))
+    box = _CsrBox()
+    try:
+        root, fake = _ck_repo(2, {"alphaCase": {"kill": [1, 2]}}, clauses=_CPL_MANUAL)
+        roots += [root, fake]
+        _ckp_commit(root, [_ckp_ev(_ck_fp(1, 2), "killed", f"{_CKP_KT}:alphaCase")])
+        log = tmp / "run.log"
+        n0 = len(_ck_gov(root))
+        for args in ((), ("--reach-only",)):
+            r = _ck_run(root, fake, *args, runlog=log)
+            check(f"S7 Kotlin {args or ''}:rc 1、逐行列出 2 行(不看帳上舊的殺掉)、標條款全是人工驗", r.returncode == 1 and _cpl_watch(r.stdout) == {"條款全是人工驗": [5, 6]},
+                  f"rc={r.returncode} {_cpl_watch(r.stdout)}\n{r.stdout[-1500:]}\n{r.stderr[-500:]}")
+            check(f"S7 Kotlin {args or ''}:沒跑任何測試、治理帳沒有新的選擇點紀錄", not _ck_log(log) and len(_ck_gov(root)) == n0, f"{_ck_log(log)} {len(_ck_gov(root))}")
+        r = _ck_run(root, fake, "--only", _ck_loc(2), runlog=log)
+        check("S7 --only 給一行 → 只列那一行", r.returncode == 1 and _cpl_watch(r.stdout) == {"條款全是人工驗": [6]}, f"rc={r.returncode}\n{r.stdout[-900:]}")
+        cp, _at = _cpl_points(root, fake)
+        check("S7 choice-points 的〈待看〉也列這 2 行", _cpl_watch(cp.stdout) == {"條款全是人工驗": [5, 6]}, cp.stdout[-1500:])
+        for i in (1, 2):
+            _cpl_waive(root, fake, f"choice:{_ck_loc(i)}", "不適用:這一版只做人工驗收,沒有自動測試")
+        r = _ck_run(root, fake, runlog=log)
+        check("S7 兩行都放行之後 rc 0、〈待看〉沒有東西", r.returncode == 0 and not _cpl_watch(r.stdout), f"rc={r.returncode}\n{r.stdout[-800:]}{r.stderr[-400:]}")
+        root, fake = _ck_repo(2, {}, clauses=_CPL_MANUAL, status="done")
+        roots += [root, fake]
+        r = _ck_run(root, fake)
+        check("S7 另案:沒碰到進行中計劃 → 照舊 rc 2", r.returncode == 2 and "沒碰到任何進行中計劃" in r.stderr, f"rc={r.returncode} {r.stderr[-400:]}")
+        root, fake = _csr_repo(1, clauses=_CPL_MANUAL)
+        roots += [root, fake, box.tmp]
+        rc, out, err = _csr_ck(root, fake, box)
+        check("S7 C#:rc 1、列出那一行、沒跑測試、治理帳沒有新紀錄", rc == 1 and _cpl_watch(out) == {"條款全是人工驗": [7]} and not box.log() and not _ck_gov(root),
+              f"rc={rc} {_cpl_watch(out)} {box.log()}\n{out[-1200:]}\n{err[-500:]}")
+    finally:
+        box.close()
+        _ck_cleanup(*roots, tmp)
+
+
+def t_choice_kill_manual_mixed():
+    """[選擇點減輕人工負擔 S8] Kotlin 有測試守、C# 條款全是人工驗:Kotlin 照跑、C# 三個位置(兩行挑得到壞法、一行不唯一)列進〈待看〉、rc 2;沒有不唯一時 rc 1;
+    推送閘列出 C# 三行、不因它們擋下。判準來源:計劃預期值表 S8 列。翻紅釘:離開碼不提高 → rc 那兩條紅;推送閘在拿掉之後才算 → 三行那條紅。"""
+    import json as _j
+    roots = []
+    dup = "        go();\n        go();\n        var z = c9 > d9;\n        go();\n        go();\n"
+    try:
+        for with_nu in (True, False):
+            kt_src = _choice_wrap("        val k1 = a1 === b1\n")
+            two = "        var k1 = a1 > b1;\n        var k2 = a2 > b2;\n"
+            cs_src = _cs_wrap(dup + two + dup if with_nu else two)
+            hits = [_choice_hit(cs_src, "CS-1", f"a{i} > b{i}", mv={"A": f"a{i}", "B": f"b{i}"}) for i in (1, 2)]
+            hits += [_choice_hit(cs_src, "CS-1", "c9 > d9", occ=k, mv={"A": "c9", "B": "d9"}) for k in (0, 1)] if with_nu else []
+            fake = _cs_fake_sg({kt_src: [_choice_hit(kt_src, "C-7", "a1 === b1", mv={"A": "a1", "B": "b1"})], cs_src: hits})
+            root = _cs_repo({_CHOICE_MAIN: kt_src, _CS_MAIN: cs_src}, config=_CS_BOTH, homes=(_CHOICE_MAIN, _CS_MAIN), clauses=_CS_KT_ONLY_CLAUSES + "- [S2] 當沒有結果,系統 應 顯示空狀態 [manual:打開頁面看]\n",
+                            base={_CHOICE_MAIN: _choice_wrap("        go()\n"), _CS_MAIN: _cs_wrap(dup if with_nu else "        go();\n"),
+                                  "tests/beh.json": _j.dumps({"alphaCase": {"kill": [1]}})})
+            roots += [root, fake]
+            rc, out, err, _f = _cs_run(root, fake, lambda mm: mm.cmd_choice_kill(mm.Env(Path(root) / _KSP_V), diff="main..HEAD"))
+            w = _cpl_watch(out)
+            ev = _ck_gov(root, kind="choice-kill")
+            lines = cs_src.split("\n")
+            cs12 = [next(k for k, ln in enumerate(lines, 1) if f"var k{i} " in ln) for i in (1, 2)]
+            check(f"S8 {'有' if with_nu else '沒有'}不唯一:Kotlin 記 killed 一筆、C# 一筆都沒有", [(e.get("file"), e.get("verdict")) for e in ev] == [(_CHOICE_MAIN, "killed")], str(ev)[:500])
+            check(f"S8 {'有' if with_nu else '沒有'}不唯一:C# 的行列進〈待看〉、rc {2 if with_nu else 1}", w.get("條款全是人工驗") == cs12 and len(w.get("不唯一", [])) == (1 if with_nu else 0)
+                  and rc == (2 if with_nu else 1), f"rc={rc} {w}\n{out[-2000:]}\n{err[-500:]}")
+            _ckp_commit(root, [])
+            (bad, out, _e, _f) = _cs_push(root, fake)
+            _h, got = _cpl_push_watch(out)
+            check(f"S8 {'有' if with_nu else '沒有'}不唯一:推送閘列出 C# 的 {3 if with_nu else 2} 行、沒有擋下原因", bad == [] and len(got) == (3 if with_nu else 2) and set(cs12) <= set(got),
+                  f"{[str(b)[:200] for b in bad]} {got}\n{out[-1500:]}")
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_choice_layer_partial_record():
+    """[選擇點減輕人工負擔 S9] 判讀收件逐筆:合格的照記、不合格與同鍵重複的只退那幾筆、列出清單裡還沒判讀的;改好再交 rc 0、原樣重交不多一筆事件;
+    撤回後重交照記;單份過大只退那一筆;不是陣列、一筆都不合格 rc 2 什麼都不寫。判準來源:計劃預期值表 S9 列。
+    翻紅釘:一筆不合就整份不收 → ①紅;原樣重交再寫一筆 → ②紅;撤回也當成同一份 → 撤回那條紅。"""
+    roots = []
+    try:
+        n = 5
+        root, fake, lid, _t, _r, _a = _ckl_setup(n, {}, record=False)
+        roots += [root, fake]
+        ok2 = dict(_CKL_ANS[3], file=_CHOICE_MAIN, fp=_ck_fp(2, n))
+        fix3 = dict(_CKL_ANS[2], file=_CHOICE_MAIN, fp=_ck_fp(3, n))
+        bad3 = dict(fix3, basis=[dict(_CKL_ANS[2]["basis"][0], quote="計劃裡根本沒有出現過的一句話在這裡")])
+        four = dict(_CKL_ANS[4], file=_CHOICE_MAIN, fp=_ck_fp(4, n))
+
+        def give(items, name="a.json"):
+            p = _ckl_write(root, items, name)
+            roots.append(p)
+            return _cpl_layer(root, fake, str(p), "--list", lid)
+        layers = lambda: _ck_gov(root, kind="layer")
+        for items, name in (({}, "③交 {}"), ([bad3], "④只交一筆引句對不上的"), ([], "空陣列")):
+            r = give(items)
+            check(f"S9 {name} → rc 2、什麼都不寫", r.returncode == 2 and not layers(), f"rc={r.returncode} {r.stderr[-400:]}")
+        r = give([ok2, bad3, four, dict(four, reason="另一個也夠長的等價理由說明在這裡")])
+        err = r.stderr
+        bad_lines = [ln for ln in err.splitlines() if ln.startswith("  - ")]
+        check("S9 ①四筆裡一筆對不上、一個鍵兩筆 → rc 1、layer 事件 1 筆(合格那一筆)", r.returncode == 1 and [e.get("fp") for e in layers()] == [_ck_fp(2, n)], f"rc={r.returncode} {layers()}\n{err[-800:]}")
+        check("S9 ①列 2 行原因:引句那一筆、同鍵兩筆合成一行寫出現 2 次;講只把這幾筆改好再交", len(bad_lines) == 2 and "第 2 筆" in bad_lines[0] and "引句不在" in bad_lines[0]
+              and "第 3 筆" in bad_lines[1] and "第 4 筆" in bad_lines[1] and "出現 2 次" in bad_lines[1] and "只把" in err, err[-900:])
+        rest = next((ln for ln in (r.stdout + err).splitlines() if "Vm.kt:" in ln and "、" in ln and not ln.startswith("  - 第")), "")
+        check("S9 ①列出清單裡還沒判讀的存活(同一支檔的行號寫在同一行)", "還沒判讀的存活 3 個" in r.stdout + err and "Vm.kt:7、8、9" in rest, f"{r.stdout[-500:]}\n{err[-500:]}")
+        r = give([ok2, fix3, four], "b.json")
+        check("S9 ②改好再交(含先前記過的原樣)→ rc 0、事件共 3 筆、還沒判讀的剩 1 個", r.returncode == 0 and len(layers()) == 3 and "還沒判讀的存活 1 個" in r.stdout + r.stderr
+              and "Vm.kt:9" in r.stdout + r.stderr, f"rc={r.returncode} {len(layers())}\n{r.stdout[-500:]}{r.stderr[-500:]}")
+        w = _cpl_layer(root, fake, "--withdraw", _ck_loc(2), "--reason", "判錯層了要重新判一次才行", "--diff", "main..HEAD")
+        n1 = len(layers())
+        r = give([ok2], "c.json")
+        check("S9 撤回之後重交同一份 → 再記一筆", w.returncode == 0 and n1 == 4 and r.returncode == 0 and len(layers()) == 5 and layers()[-1].get("layer") == 3, f"{n1} {len(layers())} {r.stderr[-300:]}")
+        big = dict(_CKL_ANS[4], file=_CHOICE_MAIN, fp=_ck_fp(5, n), before="長" * 290, after="長" * 290)
+        p = _ckl_write(root, [dict(fix3, after="換成另一種說法"), big], "d.json")
+        roots.append(p)
+        rc, _o = _ckp_inproc(root, fake, lambda mm: mm.cmd_choice_layer(mm.Env(Path(root) / _KSP_V), result=str(p), list_id=lid), _CHOICE_LAYER_DOC_MAX=1600)
+        check("S9 有一筆判讀檔超過單份上限 → rc 1、只退那一筆、另一筆照記", rc == 1 and len(layers()) == 6 and layers()[-1].get("fp") == _ck_fp(3, n), f"rc={rc} {len(layers())} {layers()[-1:]}")
+    finally:
+        _ck_cleanup(*(x for x in roots if Path(x).is_dir()))
+        for x in roots:
+            if Path(x).is_file():
+                Path(x).unlink()
+
+
+_CPL_NOTE_MD = """---
+type: system
+status: {status}
+{about}decisions:
+  - id: d1
+    content: 比較兩個物件時用全等,同內容不同實例判成不同
+    decided: 2026-12-01
+    valid: true
+---
+# {name}
+
+{body}
+"""
+
+
+def _cpl_note(name, body, status="done", about=""):
+    return {f"{_KSP_V}/Systems/{name}.md": _CPL_NOTE_MD.format(status=status, name=name, body=body, about=about)}
+
+
+def _cpl_mention_repo(notes, n=1, extra=None):
+    """沒有登記家節點的 Kotlin 假專案:原本的家節點拿掉 about_code、計劃在同一次改動裡也改到(碰得到計劃),notes 是多的系統筆記 → (root, fake, template 結果)。"""
+    root, fake = _ck_repo(n, {}, clauses=_CKL_CLAUSES, extra=extra)
+    plan = Path(root) / _KSP_V / _CKL_PLAN_REL
+    _ckcc_commit(root, {**_cpl_note("選擇", "這篇沒寫到那支檔"), **notes, f"{_KSP_V}/{_CKL_PLAN_REL}": plan.read_text(encoding="utf-8") + "\n4. 比較的結果要寫進紀錄。\n"}, msg="筆記與計劃")
+    _cpl_survive(root, fake)
+    return root, fake, _cpl_layer(root, fake, "--template", "--diff", "main..HEAD")
+
+
+def t_choice_layer_mention_notes():
+    """[選擇點減輕人工負擔 S10] 沒有登記家節點的檔:改用內文整字寫到檔名的系統筆記(出現次數前 3 篇、作廢的不算、只寫類別名與別的檔名一部分的不算),標「不是登記的家」、
+    可信度低;引它判第 2 層收件、列進要問人的題;有家節點只用家節點;同名檔只認完整路徑。Kotlin 與 C# 都走。判準來源:計劃預期值表 S10 列。
+    翻紅釘:前面不看整字 → 寫 5 次 MyVm.kt 那篇被附而紅;後面不看整字 → 寫 5 次 Vm.kts 那篇被附而紅;不看狀態 → 作廢那篇而紅;不看次數只照路徑 → 丙擠掉丁而紅;同名檔不看路徑 → 最後那條紅。"""
+    import re as _re
+    roots = []
+    m = _load_lumos_inproc()
+    ids = lambda out: _re.findall(r"^### 旁證 Systems/(\S+?)\.md\(", out, _re.MULTILINE)
+    try:
+        notes = {**_cpl_note("A甲", "Vm.kt 與 `x/Vm.kt`,還有 Vm.kt。"), **_cpl_note("B乙", "Vm.kt、Vm.kt"), **_cpl_note("C丙", "看 Vm.kt"), **_cpl_note("D丁", "Vm.kt " * 6),
+                 **_cpl_note("E戊", "類別 Vm 的事"), **_cpl_note("F己", "MyVm.kt 的事。" * 5), **_cpl_note("F辛", "Vm.kts 的事。" * 5), **_cpl_note("G庚", "Vm.kt " * 5, status="superseded")}
+        root, fake, t = _cpl_mention_repo(notes)
+        roots += [root, fake]
+        sec = _ckls_srcsec(t.stdout)
+        check("S10 附出現次數最多的 3 篇、照次數排(丁 6 次、甲 3 次、乙 2 次),1 次的丙、只寫類別名的、別的檔名一部分的、作廢的不附", ids(sec) == ["D丁", "A甲", "B乙"], f"{ids(sec)}\n{t.stderr[-400:]}\n{sec[:1500]}")
+        check("S10 標題寫不是登記的家、會先問人;各段可信度低;沒有印找不到旁證", sec.count("不是登記的家") >= 3 and "會先問人" in sec and "可信度 高" not in sec and "可信度 低" in sec
+              and "找不到系統筆記旁證" not in t.stdout + t.stderr, sec[:1500])
+        a2 = dict(_CKL_ANS[2], file=_CHOICE_MAIN, fp=_ck_fp(1, 1), basis=[{"plan": "Systems/A甲.md", "where": "〈決策紀錄〉", "quote": "同內容不同實例判成不同"}])
+        ans = _ckl_write(root, [a2])
+        rec = _cpl_layer(root, fake, str(ans), "--list", _ckl_lid(t))
+        ans.unlink()
+        docs = [__import__("json").loads(p.read_text(encoding="utf-8")) for p in (Path(root) / "governance" / "choice-layers").glob("*.json")]
+        check("S10 第 2 層引甲的決策 → 收件、判讀檔記 basis_mention 真", rec.returncode == 0 and [d.get("basis_mention") for d in docs] == [True], f"{rec.stderr[-500:]} {docs}")
+        cp, at = _cpl_points(root, fake)
+        ask = _cpl_asks(cp.stdout)
+        check("S10 列進要問人的題、問句寫哪一篇內文提到與引句", len(ask) == 1 and "內文提到這支檔" in ask[0][1] and "A甲" in ask[0][1] and "同內容不同實例判成不同" in ask[0][1], f"{ask}\n{cp.stdout[-1500:]}")
+        check("S10 存活那一行的可信度尾巴:內文提到這支檔的筆記、可信度 低", "內文提到這支檔的筆記,不是登記的家,可信度 低" in at.get(_ck_loc(1), ""), at.get(_ck_loc(1), ""))
+        got = m._situation_rule_point_gap({"seg": ({"layer": 2, "pending": False, "doc": docs[0]}, None, False)}, None) if docs else {}
+        check("S10 寫回時的低可信提示也涵蓋", isinstance(got, dict) and any("可信度低" in x for x in got.get("lines") or []), str(got))
+        both = {"plans": ["Projects/P.md"], "basis_mention": True, "basis": [{"plan": "Systems/A.md", "where": "〈摘要〉", "quote": "x"}, {"plan": "commit:" + "a" * 40, "where": "〈提交說明〉", "quote": "y"}]}
+        tail = m._choice_layer_src_tail(both)
+        check("S10 同時引提交說明時兩種都寫", "提交說明,可信度 低" in tail and "內文提到這支檔的筆記" in tail, tail)
+        _ckcc_commit(root, _cpl_note("H家", "這裡管比較", about=f"about_code:\n  - {_CHOICE_MAIN}\n"), msg="登記家節點")
+        t = _cpl_layer(root, fake, "--template", "--diff", "main..HEAD", "--redo", _ck_loc(1))
+        sec = _ckls_srcsec(t.stdout)
+        check("S10 加了家節點之後只剩家節點", ids(sec) == ["H家"] and "不是登記的家" not in sec.split("### 旁證", 1)[-1], f"{ids(sec)}\n{t.stderr[-300:]}")
+        notes = {**_cpl_note("A甲", "Vm.kt 出現很多次 Vm.kt Vm.kt"), **_cpl_note("B乙", f"在 `{_CHOICE_MAIN}` 這支"), **_cpl_note("C丙", f"在 other/{_CHOICE_MAIN} 那支")}
+        root, fake, t = _cpl_mention_repo(notes, extra={"lib/Vm.kt": "package y\n"})
+        roots += [root, fake]
+        check("S10 repo 有兩支同名檔 → 只附寫出完整路徑的", ids(_ckls_srcsec(t.stdout)) == ["B乙"], f"{ids(_ckls_srcsec(t.stdout))}\n{t.stderr[-300:]}")
+        box = _CsrBox()
+        roots.append(box.tmp)
+        root, fake = _csr_repo(1)
+        roots += [root, fake]
+        plan = Path(root) / _KSP_V / _CKL_PLAN_REL
+        _ckcc_commit(root, {**_cpl_note("選擇", "這篇沒寫到那支檔"), **_cpl_note("A甲", "看 Vm.cs"), f"{_KSP_V}/{_CKL_PLAN_REL}": plan.read_text(encoding="utf-8") + "\n補一句。\n"}, msg="筆記")
+        _csr_ck(root, fake, box, no_merge=True)
+        (rc, out, err, _f) = _cs_run(root, fake, lambda mm: mm.cmd_choice_layer(mm.Env(Path(root) / _KSP_V), template=True, diff="main..HEAD"), env=box.env())
+        check("S10 C#:內文寫 Vm.cs 的那篇附進材料", rc == 0 and ids(_ckls_srcsec(out)) == ["A甲"], f"rc={rc} {err[-500:]}\n{out[:800]}")
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_choice_layer_no_note_reminder():
+    """[選擇點減輕人工負擔 S11] 沒有登記的家節點、也沒有筆記寫到檔名 → 材料與標準錯誤各一行「找不到系統筆記旁證」含那支檔與怎麼補、rc 0;
+    登記了家節點但一段都附不出來的也算。判準來源:計劃預期值表 S11 列。翻紅釘:只印標準錯誤 → 材料那條紅;空的家節點不算 → 另案紅。"""
+    roots = []
+    try:
+        root, fake, t = _cpl_mention_repo({})
+        roots += [root, fake]
+        for name, text in (("材料", _ckls_srcsec(t.stdout)), ("標準錯誤", t.stderr)):
+            hit = [ln for ln in text.splitlines() if "找不到系統筆記旁證" in ln]
+            check(f"S11 {name}恰好一行含那支檔與怎麼補", len(hit) == 1 and _CHOICE_MAIN in hit[0] and "about_code" in hit[0], f"{hit}\n{text[-600:]}")
+        check("S11 出材料照舊 rc 0", t.returncode == 0, f"rc={t.returncode}")
+        root, fake, _lid, t, _rec, _a = _ckl_setup(2, {}, record=False)
+        roots += [root, fake]
+        check("S11 另案:家節點一段都附不出來 → 也提醒", "找不到系統筆記旁證" in t.stderr and "找不到系統筆記旁證" in _ckls_srcsec(t.stdout), t.stderr[-400:])
+    finally:
+        _ck_cleanup(*roots)
+
+
+def t_choice_user_said_long_line():
+    """[選擇點減輕人工負擔 範圍 1] 找「使用者 日期:「原話」」:一般的認得、不到 4 個實字與未來日期不認;16 萬字沒收尾的引號 5 秒內回來(不限字數時實測 17 秒、平方級)。
+    判準來源:計劃〈用詞〉「人確認過的紀錄」①。翻紅釘:拿掉 _CHOICE_SAID_MAX → 長行那條紅。"""
+    import time
+    m = _load_lumos_inproc()
+    check("原話認得、太短與未來日期不認", m._choice_user_said("依據:使用者 2026-12-01:「標題要一直看得到」") and not m._choice_user_said("使用者 2026-12-01:「好」")
+          and not m._choice_user_said("使用者 2999-12-01:「標題要一直看得到」"))
+    t0 = time.monotonic()
+    got = m._choice_user_said("使用者 2026-12-01:「" * 8000)
+    check("16 萬字沒收尾的引號 5 秒內回來", not got and time.monotonic() - t0 < 5, f"{time.monotonic() - t0:.1f}s")
+    check("日期後面夾「裁」的不認(分不出原話還是轉述),怎麼補那一句有講", not m._choice_user_said("使用者 2026-12-01 裁「標題要一直看得到」") and "中間夾「裁」" in m._CHOICE_CLAUSE_HOW_OK)
+
+
+def t_choice_clause_ok_sources():
+    """[選擇點減輕人工負擔 範圍 1] 條款有沒有人確認過的紀錄,三種來源各一案:①條款那一行、②預期值表那一條的來源欄有使用者日期加原話;③推送閘讀被推版本的治理帳找人裁寫回——
+    沒提交的推送時不算、通過預判算,條款文字對不上的不算,欄位型別不對的整筆不算(同 _choice_push_ledger)。判準來源:計劃〈用詞〉「人確認過的紀錄」。
+    翻紅釘:不看來源欄 → ②紅;推送閘讀工作目錄 → 沒提交那條紅;不濾型別 → 最後一條紅。"""
+    import json as _j
+    from types import SimpleNamespace
+    m = _load_lumos_inproc()
+    rows = "| 條款 | 輸入 | 預期 | 來源 |\n|---|---|---|---|\n| S1 | 開頁 | 顯示輸入框 | 使用者 2026-12-01:「開頁就要看到輸入框」 |\n| S2 | 沒結果 | 空狀態 | 範圍 1 |\n"
+    text = "# 選擇_計劃\n\n## 驗收條款\n\n- [S1] 當開頁,系統 應 顯示輸入框 [test:a]\n- [S2] 當沒有結果,系統 應 顯示空狀態 [test:b]\n\n## 預期值表\n\n" + rows
+    plan = "Projects/選擇_計劃.md"
+    ok = lambda t, cid, evs=(): m._ChoiceClauseOk(lambda p: t if p == plan else None, lambda: list(evs)).ok(plan, cid)
+    check("②預期值表來源欄有使用者原話的 S1 算、沒有的 S2 不算、計劃讀不到不算", ok(text, "S1") and not ok(text, "S2") and not m._ChoiceClauseOk(lambda p: None, list).ok(plan, "S1"))
+    said = text.replace("空狀態 [test:b]", "空狀態 [test:b] 使用者 2026-12-01:「沒有結果要有提示」")
+    check("①條款行有使用者原話的 S2 算", ok(said, "S2"))
+    root = Path(tempfile.mkdtemp(prefix="gctl-cpl-"))
+    try:
+        led = root / "docs" / ".governance-log.jsonl"
+        led.parent.mkdir(parents=True)
+        led.write_text("", encoding="utf-8")
+        git = lambda *a: _ckls_git(root, "-c", "user.name=t", "-c", "user.email=t@example.com", *a)
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-qm", "空帳")
+        sha = m._clause_sha("- [S2] 當沒有結果,系統 應 顯示空狀態 [test:b]")
+        ev = {"ts": "2026-12-10T10:00:00+08:00", "commit": "", "gate": "situation-rule", "kind": "situation-rule", "hard": False, "nodes": [], "note": "人裁", "plan": plan,
+              "clause_id": "S2", "clause_text": "x", "clause_sha": sha, "test_name": "b", "origin": "human"}
+        ctx = SimpleNamespace(text_of=lambda p: text)
+
+        def at(site, *evs, commit):
+            led.write_text("".join(_j.dumps(e, ensure_ascii=False) + "\n" for e in evs), encoding="utf-8")
+            if commit:
+                git("commit", "-qam", "帳")
+            return m._choice_clause_ok_at(root, _lens_sha(root, "HEAD"), ctx, site).ok(plan, "S2")
+        check("③人裁寫回還沒提交:推送時不算、通過預判算", not at("push", ev, commit=False) and at("pass", ev, commit=False))
+        check("③提交之後推送時算", at("push", ev, commit=True))
+        check("③條款文字對不上的不算", not at("push", dict(ev, clause_sha="0" * 64), commit=True))
+        check("③欄位型別不對的整筆不算", not at("push", dict(ev, note=5), commit=True))
+    finally:
+        _ck_cleanup(root)
 
 
 # ───────────── 多模組依模組選測試指令(Projects/多模組依模組選測試指令_計劃)─────────────

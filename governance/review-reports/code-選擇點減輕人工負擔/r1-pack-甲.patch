@@ -1,0 +1,1161 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 35f3f2db4..db064b789 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -19308,36 +19308,39 @@ def _gov_situation_spec_counts(rows, warns):
+ 
+ 
+ def _gov_choice_counts(rows):
+     """gov --stats 選擇點段的數(Projects/改動選擇點都要有需求守住_計劃 範圍 5、RETIRE-IF;論文 2.3、3.1)→ dict。rows 是去重後的統計列。
+     被回報的存活:帳上出現過 survived 的 (檔, 行指紋) 數(RETIRE-IF 的分母);run:改動行數、有壞法行數、耗時(秒)清單;第一次跑(attempt 1)的
+     killed 與總數;存活後的處置:同鍵之前有 survived 的 killed 依 via 分「寫回規格」(situation-rule)與「補測試後殺掉」(run),放行依理由標籤;
+     no_result 原因(冒號前那段);第一次跑只算 via run(人裁寫回那筆的 attempt 也可能是 1,代碼審 code-改動選擇點 r1 g4);乾節點候選:選擇點放行依 (列號, 外層宣告) 數,3 次以上才列;單一測試殺掉 3 支以上不同檔的壞法;blocked 筆數與
+     原因含「過期」的筆數;unverified 筆數。整數一律 type(x) is int(排除 bool)。"""
+     from collections import Counter
+     c = {"ever": set(), "changed": [], "mutant_lines": [], "secs": [], "first": Counter(), "after": Counter(), "waive": Counter(),
++         "clauses": Counter(),   # 整條放行:{計劃#S<n>: 幾個存活}(Projects/選擇點減輕人工負擔_計劃 範圍 1)
+          "nores": Counter(), "shape": Counter(), "test_files": {}, "blocked": 0, "pass_blocked": 0, "stale_blocked": 0, "unverified": 0,
+          "row_mut": {}, "row_waive": {}, "cov_surv": 0, "cov_keys": set(), "cov_rerun": set(),
+          # 第二段(Projects/選擇點存活回指條款_計劃 範圍 10):invalid {(檔, 行指紋, new_sha): (列號, 補償了沒)} 只留最新一筆;最新一次 run 的 exhausted_n;抽查次數與判錯次數
+          "invalid": {}, "exhausted": None, "audit": 0, "audit_wrong": 0,
+          # 第三段(範圍 10):每行最新一筆 reach 的分類與 layer 的層、每行最新一筆判定、依覆蓋省掉的壞法執行數與測試支數
+          "reach_last": {}, "layer_last": {}, "last_v": {}, "cov_saved": 0, "cov_saved_tests": 0,
+          # 感染觀測(Projects/選擇點存活分得開的輸入_計劃 範圍 2、RETIRE-IF):四種結果與三類原因各幾筆、每行最新一筆觀測結果、觀測之後被殺掉的行
+          "infect": Counter(), "infect_why": Counter(), "infect_last": {}, "infect_killed": set(),
+          # 選擇點變異平行(Projects/選擇點變異平行_計劃 範圍 8):帳上有沒有 batch 列、合格平行批與合格單份的每壞法淨秒數(依列序)
+          "has_batch": False, "net_batch": [], "net_single": []}
+     rows = _gov_choice_merge_batches(rows)
+     for r in rows:
+         if r.get("gate") == "lint-new" and r.get("ck_waive"):
+             w = r["ck_waive"]
+             c["waive"][str(w.get("label") or "?")] += 1
+-            if isinstance(w.get("row"), str):
++            if isinstance(w.get("clause"), str):   # 整條放行是「這條條款寫不出測試」,不是「這個形狀沒意義」:不算進乾節點候選
++                c["clauses"][w["clause"]] += 1
++            elif isinstance(w.get("row"), str):
+                 c["shape"][(w["row"], str(w.get("decl") or "(沒有外層宣告)"))] += 1
+             # 依列號(第二批計劃範圍 5):同一個 (檔, 行指紋) 多筆放行只算提交時間最晚那筆(同一個提交的重複放行去重時已併成一筆);
+             # 時間先後照 _loop_ts_newer 比 UTC 秒數(帳裡可能混不同時區偏移,直接比字串會選錯;代碼審 code-選擇點第二批 r1 a1),同時刻後讀到的那筆贏
+             wk, ts = (w.get("file"), w.get("fp")), str(r.get("ts") or "")
+             if wk not in c["row_waive"] or not _loop_ts_newer(c["row_waive"][wk][0], ts):
+                 c["row_waive"][wk] = (ts, w.get("row"), str(w.get("label") or "?"))
+         elif r.get("gate") == _CHOICE_KILL_GATE:
+             _gov_choice_count_one(c, r, r.get("ck") or {}, r.get("kind"))
+     return c
+ 
+@@ -19560,21 +19563,22 @@ def _render_gov_choice(rows):
+     print(f"    被回報的存活 {len(c['ever'])} 行(RETIRE-IF 的分母);choice-kill 呼叫 {len(c['secs'])} 次:改動行中位數 {med(c['changed'])}、"
+           f"有壞法的行中位數 {med(c['mutant_lines'])}、耗時中位數 {med(c['secs'], ' 秒')}")
+     print(f"    第一次跑殺掉率 {c['first']['killed']}/{n1}" + (f"({c['first']['killed'] / n1:.2f})" if n1 else ""))
+     if c["has_batch"]:   # 平行批對單份的粗篩(Projects/選擇點變異平行_計劃 範圍 8、RETIRE-IF);帳上沒有 batch 列整行不印
+         ns = c["net_single"]
+         tail = (f"單份最近 10 筆 {med(ns[-10:], ' 秒')}(合格樣本 {len(ns)} 筆)" if len(ns) >= 10 else f"單份紀錄不足 10 筆,不判(合格樣本 {len(ns)} 筆)")
+         print(f"    平行批每壞法淨秒數中位數 {med(c['net_batch'], ' 秒')}({len(c['net_batch'])} 批)vs {tail}")
+     print(f"    依覆蓋判存活 {c['cov_surv']}、依覆蓋判存活後改跑 {len(c['cov_rerun'])}(Projects/選擇點存活回指條款_計劃;不算進第一次判定)")
+     _render_gov_choice_compile(c)
+     print(f"    存活處置:寫回規格 {c['after']['寫回規格']}、補測試後殺掉 {c['after']['補測試後殺掉']}、放行 {sum(c['waive'].values())}"
+-          + (f"({'、'.join(f'{k} {v}' for k, v in sorted(c['waive'].items()))})" if c["waive"] else ""))
++          + (f"({'、'.join(f'{k} {v}' for k, v in sorted(c['waive'].items()))})" if c["waive"] else "")
++          + (f";其中整條放行 {len(c['clauses'])} 條條款、{sum(c['clauses'].values())} 個存活" if c["clauses"] else ""))
+     _render_gov_choice_ruled(rows)
+     if c["nores"]:
+         print("    跑不出結果原因前 5:" + "、".join(f"{k} {v}" for k, v in c["nores"].most_common(5)))
+     cand = [(k, v) for k, v in c["shape"].most_common() if v >= 3][:5]
+     if cand:
+         print("    乾節點候選前 5(同形狀放行 3 次以上,人決定要不要寫成〈乾節點規則〉新列,論文 3.1):"
+               + "、".join(f"{row} {_kill_esc(decl)[:40]} ×{v}" for (row, decl), v in cand))
+     many = sorted((t, len(fs)) for t, fs in c["test_files"].items() if len(fs) >= 3)
+     if many:
+         print("    單一測試殺掉 3 支以上不同檔的壞法(看是不是太粗的測試在撐):" + "、".join(f"{_kill_esc(t)} {n} 檔" for t, n in many))
+@@ -20213,20 +20217,21 @@ def _render_gov_nags(ded, min_days):
+ # 當鍵用的 kind 是陣列…)整行跳過——下游會切片(ts[:10]、detail[:50])、串接(note、by、auditor)、當集合與字典的鍵
+ # (commit、gate、kind、check、auditor、loop/round)、加總(findings、reported),型別錯就整個 gov 當掉;而治理帳在簿記白名單裡,
+ # 直接提交一行進去不會讓代碼審留痕失效。欄位沒出現照舊用預設值;值是 null 只有下游本來就當「沒填」處理的欄位才收。
+ # 七本帳共用一張表:同名欄位在各帳的意思與型別原則上一樣(2026-10-01 對本 repo 八本帳逐欄統計過);不一樣的(例:run_id)要把各帳的型別都列進去。
+ # 新增欄位時一起補進來,而且要核對各帳寫端會寫的值(含 null),不只看帳檔現存的行——2026-11-14 run_id 只照現存行補,漏了 ci-wait 寫的 null。
+ _GOV_FIELD_TYPES = {
+     **dict.fromkeys(("ts", "commit", "gate", "kind", "note", "subject", "node", "by", "verdict", "invariant", "token",
+                      "severity", "written_at", "sha", "conclusion", "dedup_key", "workflow", "title", "failed_step"),
+                     (str,)),
+     **dict.fromkeys(("auditor", "check", "loop", "recall_miss", "report_sha256", "record_sha256", "head_sha"), (str, type(None))),
++    "clause": (str, type(None)), "clause_confirmed": (bool, type(None)),   # 選擇點整條放行(Projects/選擇點減輕人工負擔_計劃 範圍 1)
+     "secs": (int, float, type(None)),
+     "failed_items": (list, type(None)),
+     "not_run_items": (list, type(None)),
+     "round": (str, int, type(None)),
+     "nodes": (list,),
+     **dict.fromkeys(("findings", "reported"), (int, type(None))),
+     **dict.fromkeys(("pairs", "findings_set", "refuted_set", "folded_set", "accepted_set"), (list, type(None))),
+     **dict.fromkeys(("finding_kinds", "refute_verdicts", "dispositions", "finding_sources", "finding_seats", "blind_judge"), (dict, type(None))),
+     # 情境題盲判與提醒(代碼審 r1 架構對齊 F4):seg/row 下游當集合元素與字典鍵、keys 逐項拆,型別錯會讓整個 gov 當掉
+     **dict.fromkeys(("role", "seg", "row"), (str, type(None))),
+@@ -20402,21 +20407,21 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
+                         # 第二段計劃:缺 merge_kind 讀成空字典(每個平台都當 none)、缺 single_runs 讀成 0;run 那筆缺 merge_unclean、merge_off 讀成空字典
+                         **({"merge_kind": d.get("merge_kind") or {}, "single_runs": d.get("single_runs") or 0} if d.get("kind") == "choice-kill" else {}),
+                         **({"merge_unclean": d.get("merge_unclean") or {}, "merge_off": d.get("merge_off") or {}} if d.get("kind") == "run" else {}),
+                         # 第三段計劃:缺 merge_why、merge_trips、merge_reopen 讀成空字典
+                         **({"merge_why": d.get("merge_why") or {}} if d.get("kind") == "choice-kill" else {}),
+                         **({"merge_trips": d.get("merge_trips") or {}, "merge_reopen": d.get("merge_reopen") or {},
+                             "merge_init_off": d.get("merge_init_off") or {},
+                             # 第五段計劃:缺 merge_isolated 讀成空字典
+                             "merge_isolated": d.get("merge_isolated") or {}} if d.get("kind") == "run" else {}))}
+             if d.get("gate") == "choice-kill" else {}),
+-         **({"ck_waive": {k: d.get(k) for k in ("label", "row", "decl", "file", "fp")}}
++         **({"ck_waive": {k: d.get(k) for k in ("label", "row", "decl", "file", "fp", "clause")}}
+             if (d.get("kind"), d.get("scope")) == ("waived", "choice-kill") else {}),
+          "loop": d.get("loop") if d.get("gate") == "fix-check" else None,
+          "round": d.get("round") if d.get("gate") == "fix-check" else None,
+          "record_sha256": d.get("record_sha256") if d.get("gate") == "fix-check" else None,
+          "secs": d.get("secs") if d.get("gate") == "fix-check" else None,
+          "failed_items": d.get("failed_items") if d.get("gate") == "fix-check" else None,
+          "not_run_items": d.get("not_run_items") if d.get("gate") == "fix-check" else None,
+          "dispositions": d.get("dispositions") if d.get("kind") == "dispositions" else None,
+          "candidates": d.get("candidates") if d.get("kind") == "dispositions" else None,   # 候選張力題數(2026-09-09)
+          "recall_miss": d.get("recall_miss") if d.get("kind") == "recall-miss" else None,
+@@ -50218,20 +50223,21 @@ def _lint_waive_show(repo_root, as_json):
+         return 2
+     if as_json:
+         print(json.dumps({"waivers": list(cur.values())}, ensure_ascii=False))
+         return 0
+     if not cur:
+         print("這個專案還沒有放行過任何告警")
+         return 0
+     print(f"這個專案放行了 {len(cur)} 條告警(放行是合法的,但會被統計):")
+     for k, it in cur.items():
+         _ai = "(AI 放的,還沒人看過)" if _lint_waiver_ai_unacked(it) else ""
++        _ai += "(條款找不到人確認過的紀錄)" if _lint_waiver_clause_open(it) else ""   # 標過看過也照標:看過放行不等於確認過條款
+         c = _out_clean           # 理由、規則、檔名是放行指令帶進來的外來文字:清掉換行與控制字元,不能偽造一行放行或藏掉「AI 放的」
+         print(f"  {c(k, 80)}  {c(it.get('file', ''), 200)} [{c(it.get('rule', ''), 80)}] — {c(it.get('reason', ''), 300)}{_ai}")
+     parts = _lint_waivers_split(cur)
+     n_sec = sum(1 for it in parts[3].values() if _lint_waiver_ai_unacked(it))
+     n_con = sum(1 for it in parts[4].values() if _lint_waiver_ai_unacked(it))
+     n_ai = sum(1 for it in cur.values() if _lint_waiver_ai_unacked(it)) - n_sec - n_con
+     if n_ai:
+         print(f"其中 {n_ai} 條是 AI 放的、還沒人看過;看過標記:lumos lint-waive --ack --all")
+     if n_sec:
+         print(f"另有 {n_sec} 條秘密掃描的放行是 AI 放的、還沒人看過;逐筆看過再標:lumos lint-waive <指紋> --ack")
+@@ -50264,20 +50270,25 @@ def _waive_origin_tty(prompt, refused="沒放行", timeout=None):
+         print(f"{refused}(終端答的不是 y)。", file=sys.stderr)
+         return None
+     return "human" if ans is True else "ai"
+ 
+ 
+ def _lint_waiver_ai_unacked(it):
+     """這筆放行是不是 AI 放的、還沒人看過。沒有 origin 欄的舊紀錄當人放的(by 寫什麼都不影響)。"""
+     return isinstance(it, dict) and it.get("origin") == "ai" and it.get("acked") is not True
+ 
+ 
++def _lint_waiver_clause_open(it):
++    """這筆是不是整條放行、而放行當時找不到人確認過那條條款的紀錄(Projects/選擇點減輕人工負擔_計劃 範圍 1)。"""
++    return isinstance(it, dict) and it.get("clause_confirmed") is False
++
++
+ def _lint_waivers_split(waivers):
+     """放行檔 {鍵: 紀錄} → (新增告警, 情境段(kt-situation: 開頭), 選擇點(choice: 開頭), 秘密掃描(secret: 開頭), 介面契約(contract: 開頭)) 五份 {鍵: 紀錄}。
+     介面契約那份加在最後(Projects/CSharp介面契約差異閘_計劃 範圍 5):既有四份的順序不動,用 [3] 取秘密掃描的照舊對。
+     四種放行共用一個檔,數的時候分開(代碼審 r2 通才 F3;選擇點那份 code-改動選擇點 r1 g6:原本選擇點放行混進新增告警的放行條數與 AI 未看過數;
+     秘密掃描那份照選擇點當初的加法多回一份,不另開第二層切法)。doctor、_lint_waivers_ai_pending、_lint_waive_ack 與秘密掃描共用。"""
+     lint, sit, choice, secret, contract = {}, {}, {}, {}, {}
+     for k, it in (waivers or {}).items():
+         (sit if k.startswith(_KT_SIT_WAIVE_PREFIX) else choice if k.startswith(_CHOICE_WAIVE_PREFIX)
+          else secret if k.startswith(_SS_WAIVE_PREFIX) else contract if k.startswith(_CD_WAIVE_PREFIX) else lint)[k] = it
+     return lint, sit, choice, secret, contract
+@@ -50285,22 +50296,24 @@ def _lint_waivers_split(waivers):
+ 
+ def _lint_waivers_doctor_bits(waivers):
+     """doctor「新增告警閘的放行狀況」裡放行檔那幾句 → (排最前面的「AI 放的還沒人看過」幾句, 條數幾句)。四種放行分開數(_lint_waivers_split)。
+     秘密掃描那一類的提示是逐筆標(--ack --all 不含它:秘密放行防的事不可逆,不跟著一句話整批過)。"""
+     lint, sit, choice, secret, contract = _lint_waivers_split(waivers)
+     ack, ack_one = "(看過標記:lumos lint-waive --ack --all)", "(逐筆看過再標:lumos lint-waive <指紋> --ack)"
+     front = [f"{what}裡 {n} 條是 AI 放的、還沒人看過{hint}"
+              for what, part, hint in (("放行清單", lint, ack), ("情境題段放行", sit, ack), ("選擇點放行", choice, ack), ("秘密掃描放行", secret, ack_one),
+                                       ("介面契約放行", contract, ack_one))
+              for n in [sum(1 for it in part.values() if _lint_waiver_ai_unacked(it))] if n]
++    n_open = sum(1 for it in choice.values() if _lint_waiver_clause_open(it))
++    open_txt = f";其中 {n_open} 條是整條放行、條款找不到人確認過的紀錄(lumos lint-waive --list 看是哪幾條)" if n_open else ""
+     back = [txt for txt, part in ((f"放行清單有 {len(lint)} 條", lint), (f"另有情境題段放行 {len(sit)} 條(證據樣式不提醒的段)", sit),
+-                                  (f"另有選擇點放行 {len(choice)} 條(lumos gov --stats 看理由分布與乾節點候選)", choice),
++                                  (f"另有選擇點放行 {len(choice)} 條(lumos gov --stats 看理由分布與乾節點候選){open_txt}", choice),
+                                   (f"另有秘密掃描放行 {len(secret)} 條(推送前不再擋的命中)", secret),
+                                   (f"另有介面契約放行 {len(contract)} 條(推送前不再擋的破壞)", contract)) if part]
+     return front, back
+ 
+ 
+ def _lint_waivers_ai_pending(repo_root, situation=False, choice=False, secret=False, contract=False):
+     """還沒人看過的 AI 放行有幾條;放行檔讀不了回 0(讀不了另有擋下與健檢會講)。情境段放行(指紋 kt-situation: 開頭)、選擇點放行(choice: 開頭)
+     跟新增告警閘的放行共用一個檔,但分開數(_lint_waivers_split):預設只數新增告警、situation=True 只數情境段、choice=True 只數選擇點
+     (代碼審 code-改動選擇點 r2 H2:拆出選擇點後推送前小結沒有它那一行)。secret=True 只數秘密掃描的放行(secret: 開頭;lumos secret-scan 自己的提醒行用);
+     預設那一份不含它——含了的話小結那一行提示的 --ack --all 又跳過它,照提示做了那一行也不會消失。contract=True 只數介面契約的放行(contract: 開頭),理由同秘密掃描。"""
+@@ -50383,32 +50396,34 @@ def cmd_lint_waive(key=None, note=None, repo=None, as_json=False, show=False, ru
+     """把某一條告警的指紋標成已放行(新增告警閘的逃生門)。
+     ★誤報一定會發生★——首次真跑社群規則庫,唯一命中就是誤報(對刻意設 0700 的目錄建議改成 0644)。
+     沒有正式出口的話,結局是有人繞過整道檢查、零留痕;所以這條路第一天就要開好,而且會被數。
+     放行綁指紋不綁版本:綁版本的話每次提交都要重新放行,吵到沒人會用。"""
+     import os
+     repo_root = _anchor_repo_root(repo)
+     if repo_root is None:
+         print("✗ lint-waive: 從目前目錄往上找不到 git repo——帶 --repo <根> 指定,或到 repo 內執行", file=sys.stderr)
+         return 2
+     # --diff 只給選擇點放行(choice:<檔>:<行>)指定範圍;放在 --list/--ack 分支之前,併用不會被那兩條路默默吃掉(小修第二批 範圍 4)
+-    if diff is not None and (show or ack or ack_all or not (key or "").startswith(_CHOICE_WAIVE_PREFIX)):
+-        print("擋下:--diff 只給選擇點放行用(lumos lint-waive choice:<檔>:<行> --diff <A..B> --note …),不跟 --list/--ack/--all 或其他指紋一起用",
++    if diff is not None and (show or ack or ack_all or not (key or "").startswith((_CHOICE_WAIVE_PREFIX, _CHOICE_CLAUSE_PREFIX))):
++        print("擋下:--diff 只給選擇點放行用(lumos lint-waive choice:<檔>:<行> --diff <A..B> --note …,或整條放行 choice-clause:<計劃>#S<n>),不跟 --list/--ack/--all 或其他指紋一起用",
+               file=sys.stderr)
+         return 2
+     if show:
+         return _lint_waive_show(repo_root, as_json)
+     if ack or ack_all:
+         return _lint_waive_ack(repo_root, key, ack_all)
+     if not key:
+         print("擋下:要放行哪一條?把擋下訊息裡那串指紋帶進來", file=sys.stderr)
+         print("    lumos lint-waive <指紋> --note \"<為什麼放行>\"", file=sys.stderr)
+         return 2
++    if key.startswith(_CHOICE_CLAUSE_PREFIX):   # 人工驗條款底下的存活整條放行(Projects/選擇點減輕人工負擔_計劃 範圍 1)
++        return _lint_waive_clause(repo_root, key[len(_CHOICE_CLAUSE_PREFIX):], note, diff)
+     got = _lint_waive_prep(repo_root, key, note, rule, file_rel, diff)
+     if isinstance(got, int):
+         return got
+     key, rule, file_rel, choice = got
+     origin = _lint_waive_origin(key, (rule or "").strip(), (file_rel or "").strip(), note.strip())
+     if origin is None:
+         return 1
+     who = os.environ.get("USER") or os.environ.get("USERNAME") or "unknown"
+     ok, err = _lint_waivers_add(repo_root, key, (rule or "").strip(), (file_rel or "").strip(), note.strip(), who, origin=origin)
+     if not ok:
+@@ -51738,37 +51753,42 @@ def _lint_waivers_parse(raw):
+     if not isinstance(items, list):
+         return ({}, "放行檔格式不對(要有 waivers 清單):" + _LINT_NEW_WAIVERS_REL)
+     out = {}
+     for it in items:
+         if isinstance(it, dict) and isinstance(it.get("key"), str):
+             out[it["key"]] = it
+     return (out, None)
+ 
+ 
+ def _lint_waivers_add(repo_root, key, rule, file_rel, reason, who, origin="human"):
+-    """加一筆放行。★讀-改-寫要上鎖★:只做原子換名不夠——兩個工作階段同時放行不同指紋,
++    """加一筆放行 → (True, None) 或 (False, 原因);同一個指紋已放行過算失敗。寫法見 _lint_waivers_add_many。"""
++    added, err = _lint_waivers_add_many(repo_root, [{"key": key, "rule": rule, "file": file_rel, "reason": reason}], who, origin)
++    if err:
++        return (False, err)
++    return (True, None) if added else (False, "這個指紋已經放行過了(" + key + ")")
++
++
++def _lint_waivers_add_many(repo_root, items, who, origin):
++    """一次加多筆放行(items 每筆帶 key、rule、file、reason 與選用欄位)→ (這次加進去的鍵集合, None) 或 (None, 原因);放行過的跳過。
++    ★讀-改-寫要上鎖★:只做原子換名不夠——兩個工作階段同時放行不同指紋,
+     後寫的會整份蓋掉先寫的,一條放行就這樣靜默消失(既有 _write_lf 的說明也講了讀改寫要呼叫端上鎖)。"""
+     import json
+     p = _lint_waivers_path(repo_root)
+     with _vault_write_lock(p):
+         cur, err = _lint_waivers_load(repo_root)
+         if err:
+-            return (False, err)
+-        if key in cur:
+-            return (False, "這個指紋已經放行過了(" + key + ")")
+-        items = list(cur.values())
+-        items.append({"key": key, "rule": rule, "file": file_rel, "reason": reason,
+-                      "by": who, "ts": _e2e_now(),
+-                      "origin": origin, "acked": origin == "human"})
+-        p.parent.mkdir(parents=True, exist_ok=True)
+-        _write_lf(p, json.dumps({"waivers": items}, ensure_ascii=False, indent=2) + "\n")
+-    return (True, None)
++            return (None, err)
++        new = {it["key"]: dict(it, by=who, ts=_e2e_now(), origin=origin, acked=origin == "human") for it in items if it["key"] not in cur}
++        if new:
++            p.parent.mkdir(parents=True, exist_ok=True)
++            _write_lf(p, json.dumps({"waivers": [*cur.values(), *new.values()]}, ensure_ascii=False, indent=2) + "\n")
++    return (set(new), None)
+ 
+ 
+ def _lint_new_clean_stale(repo_root):
+     """開跑前清掉同前綴、超過一天的殘骸。★強殺(機器休眠判死)時收尾不會執行★,
+     殘骸會留在專案底下那個被忽略的目錄裡;每次名字不同所以不會污染下一次比對,但要有人掃。"""
+     import shutil
+     import stat as _stat
+     import tempfile
+     import time as _time
+     now = _time.time()
+@@ -56429,29 +56449,33 @@ def _e2e_case_new(fc, c, old_flows, old_cases):
+     if old_cases is not None:
+         return fc not in old_cases
+     fl = [_e2e_norm(f) for f in c.get("flows") or []]
+     return not fl or any(f not in old_flows for f in fl)
+ 
+ 
+ def _e2e_one_way(fn, cn, c):
+     """情境碰哪幾類單向門 → {類: [依據…]}(決策 d2、〈做法〉6):one_way 宣告(依據記「宣告」)併上機械地板——功能名、情境名、每句驗收句的
+     text 各自當一行,用規格閘同一支掃描(_door_keyword_hits,含全形與零寬字元正規化)的命中字;只留金流、對外送出、不可逆三類
+     (守衛面是工具鏈自己的,跟 App 功能無關)。命中的類別一律併進宣告:作者只能往嚴標。不為這裡擴表(會改變規格閘與 pitfalls 的判法)。"""
+-    zh2en = {v: k for k, v in _DOOR_CLASS_ZH.items()}
+     out = {k: ["宣告"] for k in c.get("one_way") or [] if k in E2E_ONE_WAY}
+     rows = [fn, cn, *[a.get("text") or "" for a in c.get("accept") or []]]
+-    for _no, zh, word, _ln in _door_keyword_hits("\n".join(rows)):
+-        if zh2en.get(zh) in E2E_ONE_WAY:
+-            out.setdefault(zh2en[zh], []).append(word)
++    for cls, word in _door_one_way_hits("\n".join(rows)):
++        out.setdefault(cls, []).append(word)
+     return out
+ 
+ 
++def _door_one_way_hits(text):
++    """一段文字碰到金流、對外送出、不可逆的字 → [(類的英文鍵, 命中的字)…](規格閘同一支掃描;守衛面不算)。端到端情境與選擇點的題目排序共用。"""
++    zh2en = {v: k for k, v in _DOOR_CLASS_ZH.items()}
++    return [(zh2en[zh], word) for _no, zh, word, _ln in _door_keyword_hits(text) if zh2en.get(zh) in E2E_ONE_WAY]
++
++
+ def _e2e_accept_case(fn, cn, c, ui, new, add):
+     """一個要判的情境(新情境,或補了 accept 的舊情境)逐條看,擋下條目交給 add。新情境:有 flows 的要 accept、accept_review、
+     每句對到;每個都要 one_way、單向門要人點頭。舊情境補了 accept 只做逐句對照(不溯及既往,不要求審查紀錄與 one_way)。"""
+     fc = f"{fn}.{cn}"
+     if new and c.get("flows") and not c.get("accept"):
+         add("e2e_accept_uncovered", f"{fc}:新情境要先寫驗收句(accept)", None)
+     if new and c.get("flows") and not c.get("accept_review"):
+         add("e2e_accept_uncovered", f"{fc}:新情境的驗收句要先另派代理審過(accept_review)", None)
+     if c.get("flows") and c.get("accept"):
+         blind, miss = _e2e_case_coverage(fc, c, ui)
+@@ -92908,68 +92932,76 @@ def _choice_tables_state(res):
+ def _choice_target_table_down(res, rel):
+     """只處理一行的入口(人裁指定選擇點、撤回判讀)用:目標那一行所屬語言的表壞或型錄不在(掃描結果 res 的 table_bad、table_missing;另一個語言
+     照常算出來)→ 一句「<語言> 選擇點表壞了」或「<語言> 型錄不在」,否則 None。有這一句就講這一行算不出來,不說成「不是改到的行」。"""
+     lang = _choice_lang_of(rel)
+     for key, what in (("table_bad", "選擇點表壞了"), ("table_missing", "型錄不在")):
+         if lang and any(x == lang for x, _w in res.get(key) or []):
+             return f"{_CHOICE_LANGS[lang]['label']} {what}"
+     return None
+ 
+ 
+-def _choice_ledger_status(repo_root, at_sha, keys, rng=None, reach_out=None, new_sha_of=None, scope_out=None, infect_out=None, xs=None):
++def _choice_ledger_status(repo_root, at_sha, keys, rng=None, reach_out=None, new_sha_of=None, scope_out=None, infect_out=None, xs=None, view_out=None):
+     """choice-points 印的帳上狀態(〈範圍〉1):{(檔, 行指紋): 狀態字}。讀工作目錄的版控治理帳與放行檔(同 choice-kill;推送前那一道才讀被推版本),
+     判法同推送前那一道(_choice_disposition);過期要被讀版本所有計劃綁的測試(_choice_guard 的 bound),算不出來時殺掉照印殺掉。
+     帳或放行檔讀不了 → 每一行都印「帳讀不了」。不在字典裡的行 = 沒跑。
+     reach_out(選用的字典;Projects/選擇點存活回指條款_計劃 範圍 6、10):帳上是存活的行填覆蓋分類字樣——有有效 reach(最新一筆的 cov_sha 等於現在用
+     守的測試雜湊、那支檔的 blob、new_sha_of 給的 new_sha 算出的值)印「<分類> 未判讀」,否則「未分類」(算不出守的測試時一律未分類)。
+     scope_out(選用的字典,形狀同 reach_out;Projects/條款回指範圍_計劃 範圍 5):帳上是存活的行查得到範圍項就填提示字樣(_choice_scope_hint),查不到不填。
+-    infect_out(選用的字典;Projects/選擇點存活分得開的輸入_計劃 範圍 3):帳上是存活的行填 (觀測結果或 None, 觀測那一行)(_choice_infect_obs);xs 是改到的行(算 --only 的定位)。"""
++    infect_out(選用的字典;Projects/選擇點存活分得開的輸入_計劃 範圍 3):帳上是存活的行填 (觀測結果或 None, 觀測那一行)(_choice_infect_obs);xs 是改到的行(算 --only 的定位)。
++    view_out(選用的字典;Projects/選擇點減輕人工負擔_計劃 範圍 2、4):帶出〈要人處理的〉與〈待看〉要的 idx、waived、aux、guard、gwhy、err、disp、segs、ctx。"""
+     if not keys:
+         return {}
++    view = view_out if view_out is not None else {}
+     evs, gerr = _gov_vc_gate_events(repo_root, _CHOICE_KILL_GATE)
+     waivers, werr = _lint_waivers_load(repo_root)
+     if gerr or werr:
++        view["err"] = "治理帳讀不了" if gerr else werr
+         return {k: "帳讀不了" for k in keys}
+     idx, wk = _choice_ledger_index(evs), _choice_waived_keys(waivers)
++    view.update(idx=idx, waived=wk, aux=_choice_ledger_aux(evs))
+     bound = None
+     if rng:
+         try:
+             # 守的測試照手動入口這次看的語言取(只有 Kotlin 的專案就是 Kotlin 那一組,跟改動前相同)
+-            guard, _why = _choice_guard(Path(repo_root), rng, at_sha, langs=_choice_manual_langs(Path(repo_root)))
+-        except (_KtSitUnverifiable, ValueError, OSError, subprocess.TimeoutExpired):
+-            guard = None
++            guard, gwhy = _choice_guard(Path(repo_root), rng, at_sha, langs=_choice_manual_langs(Path(repo_root)))
++        except (_KtSitUnverifiable, ValueError, OSError, subprocess.TimeoutExpired) as e:
++            guard, gwhy = None, str(e) or e.__class__.__name__
+         bound = guard["bound"] if guard else None
++        view.update(guard=guard, gwhy=gwhy, live=bool(guard["live"]) if guard else True)
+     out = {}
+     disp_of = {k: _choice_disposition(idx.get(k) or [], k in wk, bound if bound is not None else {str(e.get("killing_test")) for e in idx.get(k) or []},
+                                       new_sha=(new_sha_of or {}).get(k))
+                for k in keys}
++    view["disp"] = disp_of
+     if reach_out is not None or scope_out is not None or infect_out is not None:
+         _choice_reach_fill(Path(repo_root), at_sha, guard if rng else None, [k for k in keys if disp_of[k] == "survived"], evs,
+-                           reach_out if reach_out is not None else {}, new_sha_of, scope_out=scope_out, infect_out=infect_out, xs=xs)
++                           reach_out if reach_out is not None else {}, new_sha_of, scope_out=scope_out, infect_out=infect_out, xs=xs, view=view)
+     for k in keys:
+         evs_k = idx.get(k) or []
+         disp = disp_of[k]
+         if disp == "killed":
+             last = evs_k[-1]
+             out[k] = f"殺掉 by {_kill_esc(str(last.get('killing_test')))}({'、'.join(_kill_esc(str(c)) for c in last.get('clauses') or [])})"
+         elif disp == "survived" and evs_k[-1].get("judged") == "merged":
+             out[k] = "存活(合併快篩判)"   # 回退與抽查從這裡挑(Projects/選擇點變異加速_計劃〈回退〉)
+         elif disp is not None:
+             out[k] = {"waived": "已放行", "stale": "過期(殺掉它的測試已沒有條款綁)", "survived": "存活", "no_result": "跑不出結果"}[disp]
+     return out
+ 
+ 
+-def _choice_reach_fill(rr, at_sha, guard, surv, evs, reach_out, new_sha_of, scope_out=None, infect_out=None, xs=None):
++def _choice_reach_fill(rr, at_sha, guard, surv, evs, reach_out, new_sha_of, scope_out=None, infect_out=None, xs=None, view=None):
+     """choice-points 存活行那一段字樣填進 reach_out(〈範圍〉6、10):有判讀印層(待複核的加標),沒有判讀時最新一筆 reach 有效 → 「<分類> 未判讀」,
+     否則「未分類」(_choice_seg_fill,存活清單與推送閘同一個算法)。scope_out 給了就用同一份 segs 填範圍提示(_choice_scope_fill;條款回指範圍_計劃 範圍 5)。"""
+     sc = {"rr": rr, "at_sha": at_sha, "guard": guard, "aux": _choice_ledger_aux(evs) if surv else {}, "blobs": None}
+     segs = _choice_seg_fill(sc, {k: new_sha_of[k] for k in surv if k in (new_sha_of or {})})
++    if view is not None:
++        view.update(segs=segs, ctx=sc.get("ctx"))
+     for k in surv:
+         reach_out[k] = _choice_seg_text(*segs[k]) if k in segs else "未分類"
+     if scope_out is not None:
+         scope_out.update(_choice_scope_fill(guard, sc.get("ctx"), segs, surv))
+     if infect_out is not None:   # 觀測那一行(Projects/選擇點存活分得開的輸入_計劃 範圍 3;同一份 segs 判第 4 層)
+         sv = set(surv)
+         infect_out.update(_choice_infect_obs(sc, segs, [x for x in xs or [] if (x["file"], x["fp"]) in sv]))
+ 
+ 
+ def _choice_reach_cur(rr, at_sha, guard, new_sha_of, keys):
+@@ -93043,21 +93075,22 @@ def _choice_points_lines(x, status, reach=None, scope=None, hints=None, infect=N
+     seg = f"  {reach.get((x['file'], x['fp']), '未分類')}" if reach is not None and st.startswith("存活") else ""
+     hint = (scope or {}).get((x["file"], x["fp"])) if st.startswith("存活") else None
+     obs = (infect or {}).get((x["file"], x["fp"])) if st.startswith("存活") else None
+     kill = _choice_hint_lines(mut, hints, obs[0] if obs else None) if st.startswith("存活") else []
+     return ([f"  {loc}  {mut['row']} {mut['category']}  {shown}{also}{decl}  {st}{seg}"] + ([wl] if wl else []) + kill + ([obs[1]] if obs else [])
+             + ([f"    {hint}"] if hint else []))
+ 
+ 
+ def cmd_choice_points(env, diff=None, branch=None, repo=None):
+     """lumos choice-points(〈範圍〉1):唯讀,列出改到的行與每行挑中的壞法(定位、列號、類別、壞法、外層宣告)與帳上狀態,
+-    最後一行統計(改到的行數、有選擇點的行數、有壞法的行數)。rc:0 列完(含型錄缺檔只提醒);2 範圍不對、在主線上沒給 --diff、
++    再印一行統計(改到的行數、有選擇點的行數、有壞法的行數),有存活時印〈要人處理的〉,有沒被測試驗到的行時印〈待看〉
++    (Projects/選擇點減輕人工負擔_計劃 範圍 2、4)。rc:0 列完(含型錄缺檔只提醒);2 範圍不對、在主線上沒給 --diff、
+     表壞、git 讀不到;3 ast-grep 不在或掃描算不出來(沒檢查到)。"""
+     rr = Path(repo).resolve() if repo else Path(_vault_repo_root(env))
+     rng, at_sha, why = _choice_range(rr, diff, branch)
+     if why:
+         print(f"choice-points:{why}", file=sys.stderr)
+         return 2
+     head = _lens_full_sha(rr, "HEAD")
+     if head and (_lens_full_sha(rr, at_sha) or at_sha) != head:   # Projects/選擇點寫回實跑問題修補_計劃〈範圍〉5:清單與離開碼不變,只多這一行
+         print("提醒:被讀版本不是目前簽出的提交;帳上狀態讀的是目前工作目錄的治理帳與放行檔,切到那個分支再看才準", file=sys.stderr)
+     # 誠實層(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 2):宣告的程式語言裡選擇點看不懂的檔,在型錄與 ast-grep 檢查之前先講;rc 不變
+@@ -93077,42 +93110,55 @@ def cmd_choice_points(env, diff=None, branch=None, repo=None):
+         print(f"choice-points:讀不到改動({_kill_esc(str(e))[:160] or e.__class__.__name__})", file=sys.stderr)
+         return 2
+     t_missing, t_bad, some = _choice_tables_state(res)
+     for _lang, why in t_missing:
+         print(f"提醒:{why},這次不檢查選擇點(工具鏈安裝不完整?)", file=sys.stderr)
+     if not some:   # 沒有任何語言讀得到表:照原本缺檔(rc 0)或表壞(rc 2)那條路結束
+         for lang, why in t_bad:
+             print(f"choice-points:{_choice_table_bad_text(lang, why)}", file=sys.stderr)
+         return 2 if t_bad else 0
+     reach, scope, infect = {}, {}, {}
++    view = {"rr": rr, "at_sha": at_sha, "lines": res["lines"], "idx": {}, "waived": set(), "aux": {}}
+     nsha = {(x["file"], x["fp"]): x["mutant"]["identity"]["new_sha"] for x in res["lines"] if x["mutant"] is not None and x["mutant"].get("identity")}
+     status = _choice_ledger_status(rr, at_sha, [(x["file"], x["fp"]) for x in res["lines"] if x["mutant"] is not None], rng=rng, reach_out=reach, new_sha_of=nsha,
+-                                   scope_out=scope, infect_out=infect, xs=[x for x in res["lines"] if x["mutant"] is not None and x["mutant"].get("identity")])
++                                   scope_out=scope, infect_out=infect, xs=[x for x in res["lines"] if x["mutant"] is not None and x["mutant"].get("identity")],
++                                   view_out=view)
+     print(f"改動選擇點(範圍 {rng[:12]}..{at_sha[:12]};論文 4.1 每行最多一個壞法)")
+     for x in res["lines"]:
+         print("\n".join(_choice_points_lines(x, status, reach, scope, hints=res.get("hints"), infect=infect)))
+     for rel in res["big"]:
+         print(f"  {_kill_esc(rel)}  超過讀檔上限 {_KT_SIT_READ_MAX // 1048576}MB,沒掃")
+     print("".join(f"  {_kill_esc(rel)}  沒檢查到:語法樹掃描算不出來({_kill_esc(why)[:160]})\n" for rel, why in res["unverified"]), end="")
+     n_point = sum(1 for x in res["lines"] if x["status"] != "arid")
+     n_mut = sum(1 for x in res["lines"] if x["mutant"] is not None)
+     print(f"統計:改到的行 {res['changed']}、有選擇點的行 {n_point}、有壞法的行 {n_mut}"
+           + (f"、{_choice_skip_text(res['skipped'])}" if res["skipped"] else "")
+           + (f"(ast-grep {res['ast_grep']})" if res["ast_grep"] else ""))
+     if res.get("generated"):
+         print(_choice_gen_text(len(res["generated"])))
++    for ln in [*_choice_points_human(view), *_choice_watch_lines(_choice_watch(view))]:
++        print(ln)
+     rc = _choice_points_unverified(res["unverified"])
+     for lang, why in t_bad:   # 另一個語言算得出來的部分已照列;表壞的那個語言照原本表壞的離開碼結束
+         print(f"choice-points:{_choice_table_bad_text(lang, why)}", file=sys.stderr)
+     return 2 if t_bad else rc
+ 
+ 
++def _choice_points_human(view):
++    """choice-points 的〈要人處理的〉:帳上是存活的每一行(連同判讀狀態)交 _choice_human_lines 整理。帳讀不了 → 一行照實講。"""
++    if view.get("err"):
++        return [f"要人處理的:這次判不了({_kill_esc(str(view['err']))[:160]})"]
++    disp, segs, ctx = view.get("disp") or {}, view.get("segs") or {}, view.get("ctx")
++    rows = [(x, (segs.get((x["file"], x["fp"])) or (None,))[0]) for x in view["lines"] if disp.get((x["file"], x["fp"])) == "survived"]
++    return _choice_human_lines(rows, ctx, _choice_clause_ok_here(view["rr"], ctx) if ctx is not None else None)
++
++
+ def _choice_points_unverified(bad):
+     """choice-points 收尾:有檔算不出來 → stderr 講哪幾支、rc 3(其他檔已照列);都算得出來 → rc 0。"""
+     if not bad:
+         return 0
+     print(f"沒檢查到:{len(bad)} 支檔語法樹掃描算不出來(其他檔照列):"
+           + "、".join(f"{_kill_esc(f)}({_kill_esc(w)[:80]})" for f, w in bad[:5]), file=sys.stderr)
+     return 3
+ 
+ 
+ 
+@@ -93982,35 +94028,38 @@ def _choice_kill_scan(rr, rng, at_sha, only, skip=None, quiet=False):
+         rc = say(f"--only 有 {len(probs)} 行跑不了(一個壞法都沒跑;改好再跑):")
+         for line in probs:
+             print(line, file=sys.stderr)
+         return rc
+     for rel, why in [] if quiet else res["unverified"]:
+         print(f"⚠ {_kill_esc(rel)} 算不出選擇點({_kill_esc(why)[:160]}),這支檔這次不跑", file=sys.stderr)
+     return res
+ 
+ 
+ def _choice_kill_guard(rr, rng, at_sha, res=None):
+-    """守的測試 → _choice_guard 的 dict 或 rc 2:範圍沒碰到進行中計劃(沒規格判不了)、沒有可守的測試、run_cmd 沒有 {method}(S10)。
++    """守的測試 → _choice_guard 的 dict 或 rc 2:範圍沒碰到進行中計劃(沒規格判不了)、run_cmd 沒有 {method}(S10)。沒有可守的測試(條款全是人工驗)
++    印一行、照回 dict(tests 是空的),呼叫端不跑、改列〈待看〉(Projects/選擇點減輕人工負擔_計劃 範圍 5)。
+     res(掃描結果)給了:守的測試照它看的語言取(res["langs"]);某個語言有要跑的行卻沒有同語言的測試守時,那些行跳過並說原因
+     (從 res["lines"] 拿掉;帳上不記跑不出結果),別的語言照跑。"""
+     say = _situation_rule_say
+     langs = tuple((res or {}).get("langs") or ("kotlin",))
+     guard, why = _choice_guard(rr, rng, at_sha, langs=langs)
+     if why:
+         return say(f"碰到的計劃算不出來({_kill_esc(why)[:200]})")
+     if not guard["live"]:
+         return say("這次的改動沒碰到任何進行中計劃——沒規格就判不了選擇點要哪條需求守(若計劃存在但沒連到被改檔的家,補 lands_in 或連結)")
+     todo_langs = [x for x in _CHOICE_LANGS if any(_choice_lang_of(y["file"]) == x and y["status"] in ("mutant", "not_unique")
+                                                   for y in (res or {}).get("lines") or [])]
+     if not guard["tests"]:
+         profs = "、".join(_CHOICE_LANGS[x]["profile"] for x in (todo_langs or [y for y in _CHOICE_LANGS if y in langs]))
+-        return say(f"碰到的計劃沒有可守的測試條款(條款都是 [manual:]、[keeps],或綁的測試不在 {profs} 平台)——這次的選擇點只能人驗")
++        print(f"⚠ 碰到的計劃沒有可守的測試條款(條款都是 [manual:]、[keeps],或綁的測試不在 {profs} 平台)——這次的選擇點只能人驗,一個壞法都不跑;"
++              "要看的行列在最後的〈待看〉", file=sys.stderr)
++        return guard
+     for lang in [x for x in todo_langs if not _choice_lang_tests(guard, x)]:
+         n = sum(1 for y in res["lines"] if _choice_lang_of(y["file"]) == lang and y["status"] in ("mutant", "not_unique"))   # 只數要處置的行(乾節點不算)
+         print(f"⚠ 跳過 {n} 行 {_CHOICE_LANGS[lang]['label']} 的選擇點:沒有測試守,只能人驗(碰到的計劃條款都是 [manual:]、[keeps],"
+               f"或綁的測試不在 {_CHOICE_LANGS[lang]['profile']} 平台)", file=sys.stderr)
+         res["lines"] = [y for y in res["lines"] if _choice_lang_of(y["file"]) != lang]
+     plats = guard["pdata"]["platforms"]
+     for plat in sorted({t["plat"] for t in guard["tests"]}):
+         cmd = plats[plat].get("run_cmd")
+         if not isinstance(cmd, str) or "{method}" not in cmd:
+             key = f"platforms.{plat}.run_cmd" if guard["pdata"].get("multiplatform") else "test.run_cmd"
+@@ -95377,47 +95426,54 @@ def _choice_layer_state(ent, new_sha, ctx):
+     doc = ctx.doc(ev)
+     if doc is None:
+         return None
+     return {"layer": ev["layer"], "pending": ctx.deps(doc) != ev["deps_sha"], "doc": doc}
+ 
+ 
+ def _choice_plan_short(p):
+     return str(p).removesuffix(".md")
+ 
+ 
++def _choice_layer_cite_item(d, n):
++    """第 n 層判讀引的那一項(basis 裡通過驗證的那一項)或 None(讀不到);判讀字樣與照條款分組共用。"""
++    basis, cite = d.get("basis") or [], d.get("cite")
++    if "cite" not in d:   # 沒有 cite 的舊判讀檔:退回舊判法,取第一個符合該層條件的項(r2 正確性 #1、通才 #2)
++        return next((x for x in basis if isinstance(x, dict) and bool(_KT_SIT_CID_RE.fullmatch(str(x.get("where") or ""))) == (n == 3)), None)
++    return basis[cite] if type(cite) is int and 0 <= cite < len(basis) and isinstance(basis[cite], dict) else None   # 記錄時驗過的那一項(r1 邊界 #6)
++
++
+ def _choice_layer_text(st):
+     """判讀狀態 → choice-points 與存活清單那一段的字樣(〈範圍〉10);引句、問題、理由過 _kill_esc、截到 _CHOICE_LAYER_SHOW 字。"""
+     d, n = st["doc"], st["layer"]
+     def show(s):
+         return _kill_esc(str(s or ""))[:_CHOICE_LAYER_SHOW]
+-    basis, cite = d.get("basis") or [], d.get("cite")
+-    b = basis[cite] if type(cite) is int and 0 <= cite < len(basis) and isinstance(basis[cite], dict) else None   # 記錄時驗過的那一項(r1 邊界 #6)
+-    if "cite" not in d:   # 沒有 cite 的舊判讀檔:退回舊判法,取第一個符合該層條件的項(r2 正確性 #1、通才 #2)
+-        b = next((x for x in basis if isinstance(x, dict) and bool(_KT_SIT_CID_RE.fullmatch(str(x.get("where") or ""))) == (n == 3)), None)
++    b = _choice_layer_cite_item(d, n)
+     if n in (2, 3) and b is None:
+         tail = "(出處讀不到)"
+     else:
+         tail = {1: show(d.get("question")), 4: show(d.get("reason")),
+                 2: f"{show(_choice_plan_short((b or {}).get('plan')))}{show((b or {}).get('where'))}「{show((b or {}).get('quote'))}」" + _choice_layer_src_tail(d),
+                 3: f"{show(_choice_plan_short((b or {}).get('plan')))}#{show((b or {}).get('where'))}"
+                    + ("(人工驗條款:補自動測試或放行)" if d.get("cite_manual") is True else "")}[n]
+     return (_CHOICE_LAYER_PENDING if st["pending"] else "") + f"第 {n} 層 {_CHOICE_LAYER_NAMES[n]}:{tail}"
+ 
+ 
+ def _choice_layer_src_tail(d):
+-    """第 2 層的依據有旁證時的可信度尾巴(〈範圍〉4,取 basis 裡最弱的一項):有提交說明 → 低;有家節點〈摘要〉→ 中;其餘家節點 → 高;沒有旁證 → 空字串。"""
++    """第 2 層的依據有旁證時的可信度尾巴(〈範圍〉4,取 basis 裡最弱的一項):有提交說明或內文提到這支檔的筆記 → 低(兩種都有就都寫);
++    有家節點〈摘要〉→ 中;其餘家節點 → 高;沒有旁證 → 空字串。"""
+     plans = d.get("plans") or []
+     srcs = [b for b in d.get("basis") or [] if isinstance(b, dict) and b.get("plan") not in plans]
+     if not srcs:
+         return ""
+-    if _choice_layer_has_commit(d):
+-        return "(旁證:提交說明,可信度 低)"
++    low = (["提交說明,可信度 低"] if _choice_layer_has_commit(d) else []) + (["內文提到這支檔的筆記,不是登記的家,可信度 低"] if d.get("basis_mention") is True else [])
++    if low:
++        return f"(旁證:{';'.join(low)})"
+     return "(旁證:家節點,可信度 " + ("中" if any(b.get("where") == "〈摘要〉" for b in srcs) else "高") + ")"
+ 
+ 
+ def _choice_seg_text(st, reach, reach_ok):
+     """存活那一行後面那一段:有判讀印層(_choice_layer_text);沒有判讀時有效 reach 印覆蓋分類加「未判讀」,否則「未分類」。"""
+     if st is not None:
+         return _choice_layer_text(st)
+     return f"{_choice_reach_text(reach)} 未判讀" if reach_ok else "未分類"
+ 
+ 
+@@ -95479,46 +95535,50 @@ def _choice_layer_prune(rr):
+     except OSError:
+         return
+     for f in olds:
+         try:
+             f.unlink()
+         except OSError:
+             pass
+ 
+ 
+ def _choice_layer_scope(env, diff, branch):
+-    """choice-layer 三種用法共用的前半:範圍、被讀版本、挑壞法(跳過集合同 choice-points)、碰到的計劃與守的測試、帳與放行檔、守的測試所在檔
+-    → dict 或 rc(已印)。"""
+-    rr = Path(_vault_repo_root(env))
+-    rng, at_sha, why = _choice_range(rr, diff, branch)
++    """choice-layer 三種用法共用的前半(見 _choice_layer_scope_rr)。"""
++    return _choice_layer_scope_rr(Path(_vault_repo_root(env)), diff, branch)
++
++
++def _choice_layer_scope_rr(rr, diff, branch, who="choice-layer", rerun=None):
++    """choice-layer 與整條放行共用的前半:範圍、被讀版本、挑壞法(跳過集合同 choice-points)、碰到的計劃與守的測試、帳與放行檔、守的測試所在檔
++    → dict 或 rc(已印;訊息以 who 開頭,rerun 是範圍不對時叫人怎麼重跑)。"""
++    rng, at_sha, why = _choice_range(rr, diff, branch, rerun=rerun)
+     if why:
+-        return _situation_rule_say(f"choice-layer:{why}")
++        return _situation_rule_say(f"{who}:{why}")
+     langs = _choice_manual_langs(rr)
+     try:
+         res = _choice_compute(rr, rng, at_sha, None, skip=_choice_skip_here(rr, at_sha), langs=langs)
+         t_missing, t_bad, some = _choice_tables_state(res)
+         if not some:   # 沒有任何語言讀得到表:照原本那條路結束(缺檔與表壞同一句)
+             lang, why = (t_bad or t_missing)[0]
+-            return _situation_rule_say("choice-layer:" + (_choice_table_bad_text(lang, why) if t_bad else f"{_CHOICE_LANGS[lang]['label']} 型錄的選擇點表{why}"))
++            return _situation_rule_say(f"{who}:" + (_choice_table_bad_text(lang, why) if t_bad else f"{_CHOICE_LANGS[lang]['label']} 型錄的選擇點表{why}"))
+         for _lang, why in t_missing:   # 型錄不在的語言(另一個語言照常):同其他入口印一行提醒,不靜默少出材料
+             print(f"提醒:{why},這次不檢查選擇點(工具鏈安裝不完整?)", file=sys.stderr)
+         for lang, why in t_bad:
+-            print(f"⚠ choice-layer:{_choice_table_bad_text(lang, why)};{_CHOICE_LANGS[lang]['label']} 的檔這次不出材料", file=sys.stderr)
++            print(f"⚠ {who}:{_choice_table_bad_text(lang, why)};{_CHOICE_LANGS[lang]['label']} 的檔這次不出材料", file=sys.stderr)
+         guard, gwhy = _choice_guard(rr, rng, at_sha, langs=langs)
+     except (_ChoiceNoTool, _ChoiceUnverifiable, _KtSitUnverifiable, ValueError, OSError, subprocess.TimeoutExpired) as e:
+-        return _situation_rule_say(f"choice-layer:算不出改到的行與選擇點({_kill_esc(str(e))[:160] or e.__class__.__name__})")
++        return _situation_rule_say(f"{who}:算不出改到的行與選擇點({_kill_esc(str(e))[:160] or e.__class__.__name__})")
+     if gwhy or not guard["live"]:
+-        return _situation_rule_say(f"choice-layer:碰到的計劃算不出來({_kill_esc(gwhy or '範圍沒碰到進行中計劃')[:160]})")
++        return _situation_rule_say(f"{who}:碰到的計劃算不出來({_kill_esc(gwhy or '範圍沒碰到進行中計劃')[:160]})")
+     evs, gerr = _gov_vc_gate_events(rr, _CHOICE_KILL_GATE)
+     waivers, werr = _lint_waivers_load(rr)
+     if gerr or werr:
+-        return _situation_rule_say("choice-layer:治理帳或放行檔讀不了")
++        return _situation_rule_say(f"{who}:治理帳或放行檔讀不了")
+     blobs, _ok = _choice_test_blobs(rr, at_sha, guard["tests"], guard["pdata"]["platforms"], deadline=time.monotonic() + _CHOICE_CLI_SCAN_TIMEOUT)
+     return {"rr": rr, "rng": rng, "at_sha": at_sha, "res": res, "guard": guard, "evs": evs, "idx": _choice_ledger_index(evs),
+             "waived": _choice_waived_keys(waivers), "aux": _choice_ledger_aux(evs), "blobs": blobs}
+ 
+ 
+ def _choice_layer_survivors(sc):
+     """帳上目前是存活的行(判法同 choice-points 與推送閘的 _choice_disposition)→ [x…](改到的行的順序)。"""
+     out = []
+     for x in sc["res"]["lines"]:
+         key = (x["file"], x["fp"])
+@@ -95741,21 +95801,21 @@ def _choice_layer_item_md(k, x, seg, code, ctx, live, facts=()):
+     out += [f"- 包住那一行的程式(第 {a} 到 {b} 行):", f + fence, src, f, ""]
+     return out
+ 
+ 
+ _CHOICE_LAYER_ANSWER = """## 作答格式
+ 
+ 回一個 JSON 陣列存成檔案,每個存活一筆,欄位恰好這幾個(沒有別的欄位):
+ `{"file": "<鍵的 file>", "fp": "<鍵的 fp>", "layer": 1|2|3|4, "before": "<改壞前的行為>", "after": "<改壞後的行為>", "basis": [{"plan": "<計劃路徑,含 .md>", "where": "<條款號 S3 或段名〈範圍〉/〈1. 覆蓋〉>", "quote": "<從那條條款或那一段逐字引的句子>"}], "question": "<業務問題>", "reason": "<理由>"}`
+ 
+ 層的判法(拿條款原文與計劃正文對照「改壞前後兩種行為」;**拿不準一律填 1**):
+-1. 規格沒寫:條款與正文都排除不了改壞後的行為,兩種都說得通。question 必填,寫成「當…時,要 A 還是 B,現在程式是哪個」(要含「當」「要」「還是」「現在」)。
++1. 規格沒寫:條款與正文都排除不了改壞後的行為,兩種都說得通。question 必填,寫成「當…時,要 A 還是 B,現在程式是哪個」(要含「當」「要」「還是」「現在」)。question 要點名是哪個畫面、哪個值,不要寫成換個地方也通的句子。同一個決定(一個答案會同時定下這幾個)的,question 逐字寫同一句;不是同一個決定就寫成不同的句子,就算在同一條條款底下。
+ 2. 正文寫了、條款沒收:計劃正文有一句排除了改壞後的行為,但任何條款與預期值表都沒收它。basis 至少一項 where 是段名,quote 從那一段逐字引,而且這句不在任何條款或預期值表裡。第 2 層的 basis 也可以引這個存活的旁證:plan 填旁證編號(這個存活「- 旁證:」那一行列的,整串照抄:家節點寫路徑、提交寫 commit: 加 40 碼,例 commit:0123…,不要拿掉 commit: 前綴)、where 填段名(〈合約行〉〈決策紀錄〉〈摘要〉〈提交說明〉)、quote 逐字出自那一段裡的單一條目(一個圍欄裡的原文)。
+ 3. 條款寫了、測試沒驗到:某條條款的字面就排除了改壞後的行為,只是綁的測試沒驗到(或那條只標人工驗、沒有自動測試)。basis 至少一項 where 是那條條款號(要是標了「有綁測試」或「人工驗」的條款),quote 從那條條款逐字引。
+ 4. 等價:改壞前後行為在規格範圍內相同。reason 至少 10 個字,寫為什麼相同(只是建議,要人確認)。第 4 層會被反證:之後會有人試著寫測試殺掉它,殺得掉就重判層。
+ 
+ 限制:before、after、question、reason 各最多 300 字;basis 最多 5 項;每項 quote 10 到 200 字,要逐字出自它標的那條條款或那一段;plan 要是上面列的計劃,或(只限第 2 層)這個存活的旁證編號。
+ """
+ 
+ 
+ def _choice_layer_mark(v, cid):
+     """材料裡條款號後面的標記:有綁測試、人工驗(Projects/選擇點判讀誤報修補_計劃〈範圍〉1;舊視圖沒有 manual 欄當空)。"""
+@@ -95781,21 +95841,22 @@ def _choice_layer_plan_md(p, v, side=None):
+ 
+ 
+ _CHOICE_LAYER_SRC_HOMES = 3                      # 每支檔最多附幾篇家節點(Projects/選擇點判讀誤報修補_計劃〈用詞〉旁證)
+ _CHOICE_LAYER_SRC_COMMITS = 5                    # 每支檔最多附幾筆提交說明
+ _CHOICE_LAYER_SRC_MAX = 16 * 1024                # 每份旁證附進材料的整塊上限(UTF-8 位元組)
+ _CHOICE_LAYER_SRC_PART = 48 * 1024               # 每份材料的旁證合計上限
+ _CHOICE_LAYER_SRC_LIST = 20                      # 「沒附」那一行最多列幾個
+ _CHOICE_LAYER_SRC_CUT = "(這段截斷)"
+ _CHOICE_LAYER_SRC_TRUST = {"〈合約行〉": ("高", "合約行有綁測試與審計"), "〈決策紀錄〉": ("高", "決策紀錄有四欄理由與翻案紀錄"),
+                            "〈摘要〉": ("中", "人寫的脈絡,可能過時"), "〈提交說明〉": ("低", "作者自述,沒有人審過內容")}
+-_CHOICE_LAYER_SRC_KIND = {"home": "家節點", "commit": "提交說明"}
++_CHOICE_LAYER_SRC_KIND = {"home": "家節點", "commit": "提交說明", "mention": "內文提到這支檔的系統筆記,不是登記的家;引它判第 2 層的會先問人"}
++_CHOICE_LAYER_SRC_MENTION = ("低", "只是內文提到這支檔,不是登記的家")
+ _CHOICE_LAYER_SRC_SUMMARY_RE = re.compile(r"(?:WHY|RULE|KEY|FACT|FLOW):")
+ 
+ 
+ def _choice_layer_home_secs(n):
+     """家節點 → [(段名, [條目…])…](〈用詞〉旁證·家節點):〈合約行〉(INVARIANT、CHECKPOINT、IRREVERSIBLE 三種 KEY 行)、〈決策紀錄〉(沒標 valid: false 而且有
+     content 的每筆,「編號 內容｜脈絡｜為什麼選」)、〈摘要〉(其餘 WHY、RULE、KEY、FACT、FLOW 條目)。整條條目(含續行)帶 [status:superseded] 的不收;
+     [不選:…] 整欄拿掉。摘要條目用 _note_summary_entries(續行接回)、決策用 parse_decisions。空的段不列。"""
+     contract, summ, decs = [], [], []
+     for _no, e in sorted(_note_summary_entries(n).items()):
+         s = e.strip()
+@@ -95814,46 +95875,62 @@ def _choice_layer_home_secs(n):
+     return [(s, xs) for s, xs in (("〈合約行〉", contract), ("〈決策紀錄〉", decs), ("〈摘要〉", summ)) if xs]
+ 
+ 
+ def _choice_layer_src_homes(tenv, rel):
+     """改到那支檔的家節點(_impact_home_map 的值直接取、是圖譜內路徑,同 impact 那邊 homes.get(_nodehome_key(…)) 的寫法;
+     不經 _home_systems 那種去掉 .md 的節點名;讀不到的跳過)照路徑排序取前 _CHOICE_LAYER_SRC_HOMES 篇。"""
+     homes, _own = _impact_home_map(tenv)
+     return [h for h in sorted(homes.get(_nodehome_key(rel), [])) if h in tenv.notes][:_CHOICE_LAYER_SRC_HOMES]
+ 
+ 
++def _choice_layer_src_mentions(rr, tenv, rel):
++    """沒有登記家節點的檔:內文整字寫到它的系統筆記(Projects/選擇點減輕人工負擔_計劃 範圍 7)→ 圖譜內路徑,依寫到的次數、路徑取前 _CHOICE_LAYER_SRC_HOMES 篇。
++    整字=「檔名加副檔名」前面不接英數、底線、減號、點,後面不接英數、底線、減號;repo 有另一支同名檔時只認完整相對路徑。只看能當家的狀態(作廢的不算)。"""
++    base = nfc(rel).rsplit("/", 1)[-1]
++    twin = sum(1 for f in _impact_repo_files(rr) if nfc(f).rsplit("/", 1)[-1] == base) > 1
++    rx = re.compile((r"(?<![A-Za-z0-9_.\-/])(?:\./)?" + re.escape(nfc(rel)) if twin else r"(?<![A-Za-z0-9_.\-])" + re.escape(base)) + r"(?![A-Za-z0-9_\-])")
++    texts = getattr(tenv, "_choice_sys_texts", None)
++    if texts is None:   # 一次材料裡很多支檔共用:系統筆記全文只讀一次
++        texts = tenv._choice_sys_texts = {p: nfc(env_text(tenv, p) or "") for p, n in tenv.notes.items() if str(n.fields.get("type", "")).strip() == "system"
++                                          and str(n.fields.get("status", "")).strip() in _NODEHOME_HOME_STATUSES}
++    hits = [(-len(rx.findall(t)), p) for p, t in texts.items() if base in t]
++    return [p for n, p in sorted(hits) if n][:_CHOICE_LAYER_SRC_HOMES]
++
++
+ def _choice_layer_src_commits(rr, rng, rel):
+     """範圍裡改到那支檔的提交說明(〈用詞〉旁證·提交說明):最多 _CHOICE_LAYER_SRC_COMMITS 筆、由新到舊、不含合併提交、不追改名;路徑包成字面。
+     → ([(提交編號, 說明)…], None) 或 (None, 一句原因)。範圍起點是空樹(新專案第一次推送)時改讀終點以前的全部歷史。"""
+     a, _sep, z = str(rng).partition("..")
+     rev = z if a == _EMPTY_TREE_SHA else rng
+     r = _secev_git(rr, "--literal-pathspecs", "log", "--no-merges", "-z", f"-n{_CHOICE_LAYER_SRC_COMMITS}", "--format=%H%n%B", rev, "--", rel)
+     if r is None:
+         return None, "git log 跑不起來"
+     if r.returncode != 0:
+         tail = (r.stderr or "").strip().splitlines()
+         return None, _kill_esc(tail[-1] if tail else f"git log 離開碼 {r.returncode}")[:120]
+     out = []
+     for rec in (r.stdout or "").split("\0"):
+         sha, _nl, msg = rec.lstrip("\n").partition("\n")
+         if _LENS_SHA_RE.match(sha) and msg.strip():
+             out.append((sha, msg.strip("\n")))
+     return out[:_CHOICE_LAYER_SRC_COMMITS], None
+ 
+ 
+ def _choice_layer_src_of(rr, rng, tenv, rel):
+-    """一支改到的檔的旁證 → ([{"id", "kind", "secs" [(段名, [條目…])…]}…](家節點在前、提交在後), 提交說明讀不到的原因或 None)。"""
+-    srcs = []
+-    for h in _choice_layer_src_homes(tenv, rel):
++    """一支改到的檔的旁證 → ([{"id", "kind", "secs" [(段名, [條目…])…]}…](家節點在前、提交在後), 提交說明讀不到的原因或 None)。
++    沒有登記的家節點時改用內文寫到這支檔的系統筆記(kind mention);有家節點就只用家節點,一段都附不出來也不退回去找。"""
++    srcs, homes = [], _choice_layer_src_homes(tenv, rel)
++    kind = "home" if homes else "mention"
++    for h in homes or _choice_layer_src_mentions(rr, tenv, rel):
+         secs = _choice_layer_home_secs(tenv.notes[h])
+         if secs:
+-            srcs.append({"id": h, "kind": "home", "secs": secs})
++            srcs.append({"id": h, "kind": kind, "secs": secs})
+     commits, why = _choice_layer_src_commits(rr, rng, rel)
+     srcs += [{"id": _CHOICE_LAYER_COMMIT_PFX + sha, "kind": "commit", "secs": [("〈提交說明〉", [msg])]} for sha, msg in commits or []]
+     return srcs, why
+ 
+ 
+ def _choice_layer_src_state(src):
+     """一份旁證的配額帳(代碼審 r2:每試放一個條目就重組整塊再量,條目一多是平方級;改成邊放邊記帳):"chosen" {(段序, 條目序): 附上的原文}、"cut" 截過的鍵、
+     "un" 還沒附的鍵(照段序、條目序排)、"esum" 附上條目那幾行的位元組數、"nsec" {段序: 附了幾個}。只經 _choice_layer_src_put/_choice_layer_src_drop 改。"""
+     return {"chosen": {}, "cut": set(), "un": [(si, ei) for si, (_sec, ents) in enumerate(src["secs"]) for ei in range(len(ents))], "esum": 0, "nsec": {}}
+ 
+@@ -95888,42 +95965,42 @@ def _choice_layer_src_skipline(src, un):
+         return None
+     names = [f"{src['secs'][si][0]} 第 {ei + 1} 條" for si, ei in un[:_CHOICE_LAYER_SRC_LIST]]
+     more = len(un) - _CHOICE_LAYER_SRC_LIST
+     return "沒附(這份到上限):" + "、".join(names) + (f"…另 {more} 條" if more > 0 else "")
+ 
+ 
+ def _choice_layer_src_title(src, owners):
+     return f"### 旁證 {src['id']}({_CHOICE_LAYER_SRC_KIND[src['kind']]};屬於存活 {owners})"
+ 
+ 
+-def _choice_layer_src_sechead(sec):
+-    lvl, why = _CHOICE_LAYER_SRC_TRUST[sec]
++def _choice_layer_src_sechead(sec, kind="home"):
++    lvl, why = _CHOICE_LAYER_SRC_MENTION if kind == "mention" else _CHOICE_LAYER_SRC_TRUST[sec]
+     return f"#### {sec}(可信度 {lvl}:{why})"
+ 
+ 
+ def _choice_layer_src_meas(src, st, owners):
+     """_choice_layer_src_block 整塊的位元組數(含每行的換行),照 st 的帳算、不組整塊;跟 len(("\n".join(整塊) + "\n").encode()) 相等。"""
+     n = len(_choice_layer_src_title(src, owners).encode("utf-8")) + 1 + st["esum"]
+-    n += sum(len(_choice_layer_src_sechead(src["secs"][si][0]).encode("utf-8")) + 1 for si, c in st["nsec"].items() if c)
++    n += sum(len(_choice_layer_src_sechead(src["secs"][si][0], src["kind"]).encode("utf-8")) + 1 for si, c in st["nsec"].items() if c)
+     skip = _choice_layer_src_skipline(src, st["un"])
+     return n + (len(skip.encode("utf-8")) + 1 if skip else 0)
+ 
+ 
+ def _choice_layer_src_block(src, st, owners):
+     """一份旁證附進材料的整塊行(〈範圍〉3):標題(編號、種類、屬於哪幾個存活)、每段段名與可信度、每個條目各包一個圍欄、截過的標「(這段截斷)」,
+     段尾列沒附的條目(最多 _CHOICE_LAYER_SRC_LIST 個)。st:{"chosen" {(段序, 條目序): 附上的原文}, "cut" 截過的鍵}。"""
+     lines = [_choice_layer_src_title(src, owners)]
+     for si, (sec, ents) in enumerate(src["secs"]):
+         got = [(ei, st["chosen"][(si, ei)]) for ei in range(len(ents)) if (si, ei) in st["chosen"]]
+         if not got:
+             continue
+-        lines.append(_choice_layer_src_sechead(sec))
++        lines.append(_choice_layer_src_sechead(sec, src["kind"]))
+         for ei, txt in got:
+             f = _choice_layer_fence(txt)
+             lines += [f, txt, f] + ([_CHOICE_LAYER_SRC_CUT] if (si, ei) in st["cut"] else [])
+     skip = _choice_layer_src_skipline(src, [(si, ei) for si, (_sec, ents) in enumerate(src["secs"]) for ei in range(len(ents)) if (si, ei) not in st["chosen"]])
+     return lines + ([skip] if skip else [])
+ 
+ 
+ def _choice_layer_src_cut(src, st, owners, cap, key, txt):
+     """這份還沒附任何條目、而第一個要放的條目自己就超過額度:在額度內最後一個換行處截(沒有換行就在最後一個完整字元處),整塊不超過 cap → 截後原文或 None。"""
+     _choice_layer_src_put(st, key, "", cut=True)
+@@ -96011,36 +96088,47 @@ def _choice_layer_src_out(seen, st, label):
+         text = {}
+         for (si, _ei), txt in sorted(st[i]["chosen"].items()):
+             text.setdefault(s["secs"][si][0], []).append(txt)
+         packed[i] = {"lines": _choice_layer_src_block(s, st[i], label[i]), "text": text}
+     return packed, notfit
+ 
+ _CHOICE_LAYER_SRC_INTRO = ("計劃以外的兩種文字:改到那支檔的家節點開頭欄位(合約行、決策紀錄、摘要)與這次範圍裡改到那支檔的提交說明。每份標了可信度與屬於哪幾個存活;"
+                            "第 2 層的依據可以引它(見作答格式)。")
+ 
+ 
++def _choice_layer_src_none(files, cache):
++    """這幾支檔裡找不到系統筆記旁證的(沒有登記的家節點、內文也沒有筆記寫到它,或找到的筆記一段都附不出來)→ 一行提醒或 None(材料與標準錯誤共用)。"""
++    lost = [f for f in files if not any(s["kind"] != "commit" for s in cache[f][0])]
++    if not lost:
++        return None
++    return (f"找不到系統筆記旁證({len(lost)} 支檔,沒有登記的家節點、也沒有筆記寫到它,或找到的筆記沒有決策與摘要可附):{'、'.join(_kill_esc(f) for f in lost)};"
++            "需求可能寫在別處,判不準就判第 1 層。要補:在管這支檔的 Systems 筆記的 about_code 列它")
++
++
+ def _choice_layer_src_part(sc, xs, cache):
+     """一份材料的旁證(〈範圍〉3)→ (〈旁證〉節的行, {檔: [這份材料實際附上、屬於這支檔的旁證編號…]}, {編號: {段名: [附上的原文…]}})。
+-    cache {檔: _choice_layer_src_of 的結果}(同一支檔只收一次)。沒有任何旁證、也沒有讀不到的提交說明時那一節不出。"""
++    cache {檔: _choice_layer_src_of 的結果}(同一支檔只收一次)。有檔找不到系統筆記旁證時那一節多一行講出來;什麼都沒有要講時那一節不出。"""
+     files = list(dict.fromkeys(x["file"] for x in xs))
+     groups, unread = [], []
+     for f in files:
+         if f not in cache:
+             cache[f] = _choice_layer_src_of(sc["rr"], sc["rng"], sc["guard"]["tenv"], f)
+         srcs, why = cache[f]
+         groups.append(("、".join(str(k) for k, x in enumerate(xs, 1) if x["file"] == f), srcs))
+         if why:
+             unread.append(f"- {f}:提交說明讀不到({why}),這支檔的需求可能寫在提交說明裡;判不準就判第 1 層並在問題裡講")
+     packed, notfit = _choice_layer_src_pack(groups)
+     per_file = {f: [s["id"] for s in srcs if s["id"] in packed] for f, (_o, srcs) in zip(files, groups)}
+-    if not packed and not unread and not notfit:
++    none = _choice_layer_src_none(files, cache)
++    if not packed and not unread and not notfit and not none:
+         return [], per_file, {}
++    unread += [f"- ⚠ {none}"] if none else []
+     md = ["## 旁證", "", _CHOICE_LAYER_SRC_INTRO, "", *unread, *([""] if unread else [])]
+     for b in packed.values():
+         md += [*b["lines"], ""]
+     if notfit:
+         more = len(notfit) - _CHOICE_LAYER_SRC_LIST
+         md += ["沒附(這份材料的旁證到上限):" + "、".join(notfit[:_CHOICE_LAYER_SRC_LIST]) + (f"…另 {more} 份" if more > 0 else ""), ""]
+     return md, per_file, {i: b["text"] for i, b in packed.items()}
+ 
+ 
+ def _choice_layer_items_md(sc, ctx, segs, xs, cache, src_ids=None):
+@@ -96115,21 +96203,25 @@ def _choice_layer_write_parts(sc, ctx, segs, wd, lid, cache, split):
+                 have = src_text.setdefault(i, {}).setdefault(sec, [])
+                 have += [e for e in ents if e not in have]
+         text = _choice_layer_render(sc, ctx, segs, its, cache, lid, n=n, sides=sides, src=src)
+         if over:
+             print(f"提醒:第 {n} 份超過上限:{over}", file=sys.stderr)
+         _write_lf(wd / f"{lid}-{n}.md", text)
+         parts.append({"n": n, "sha": _choice_sha(text, 32), "keys": [[x["file"], x["fp"]] for x in its]})
+         for x in its:
+             items[f"{x['file']}\t{x['fp']}"] = {"new_sha": x["mutant"]["identity"]["new_sha"], "line": x["line"], "part": n,
+                                                 "plans": _choice_layer_plans(x, segs[(x["file"], x["fp"])], sc["guard"]["live"])[1],
+-                                                "sources": list(src[1].get(x["file"]) or [])}
++                                                "sources": list(src[1].get(x["file"]) or []),
++                                                **({"mention": True} if any(s["kind"] == "mention" for s in src_cache[x["file"]][0]) else {})}
++    none = _choice_layer_src_none(sorted(src_cache), src_cache)
++    if none:
++        print(f"⚠ {none}", file=sys.stderr)
+     return parts, items, src_text
+ 
+ 
+ def _choice_layer_template(env, diff, branch, redo):
+     """lumos choice-layer --template(〈範圍〉8):寫一份清單到工作目錄 choice-layer/<清單編號>.json、每份材料存 <編號>-<n>.md;stdout 印第 1 份,
+     stderr 印份數與取法。沒有要判讀的存活 → 印一行、rc0。有語言的表壞而另一個語言照常時,照常出材料(或印那一行),離開碼 2。"""
+     import json as _j
+     import uuid as _uuid
+     sc = _choice_layer_scope(env, diff, branch)
+     if isinstance(sc, int):
+@@ -96184,21 +96276,21 @@ def _choice_layer_list(rr, lid):
+         return None, None
+     ok = isinstance(d, dict) and isinstance(d.get("parts"), list) and isinstance(d.get("items"), dict) and isinstance(d.get("at_sha"), str) and isinstance(d.get("rng"), str)
+     return (d, wd) if ok and _choice_layer_list_inner_ok(d) else (None, None)
+ 
+ 
+ def _choice_layer_list_inner_ok(d):
+     """份清單內層形狀(r1 邊界 #4:不對時當成清單不在、不丟堆疊):parts 每份是帶整數 n、字串 sha、清單 keys 的物件;items 每個值是帶字串 new_sha、清單 plans 的物件;
+     旁證兩欄(Projects/選擇點判讀誤報修補_計劃〈用詞〉存活的旁證)有寫時:sources 是字串清單、src_text 是 {編號: {段名: [字串…]}};舊清單沒有這兩欄照收。"""
+     parts_ok = all(isinstance(p, dict) and type(p.get("n")) is int and isinstance(p.get("sha"), str) and isinstance(p.get("keys"), list) for p in d["parts"])
+     items_ok = all(isinstance(v, dict) and isinstance(v.get("new_sha"), str) and isinstance(v.get("plans"), list)
+-                   and (isinstance(v.get("sources", []), list) and all(isinstance(s, str) for s in v.get("sources", []))) for v in d["items"].values())
++                   and type(v.get("mention", False)) is bool and (isinstance(v.get("sources", []), list) and all(isinstance(s, str) for s in v.get("sources", []))) for v in d["items"].values())
+     st = d.get("src_text", {})
+     src_ok = isinstance(st, dict) and all(isinstance(secs, dict) and all(isinstance(es, list) and all(isinstance(e, str) for e in es) for es in secs.values())
+                                           for secs in st.values())
+     return parts_ok and items_ok and src_ok
+ 
+ 
+ def _choice_layer_read_part(wd, lid, n):
+     """第 n 份材料 → (文字, None) 或 (None, 原因):從清單取、不重算;檔讀不到或內容雜湊跟清單記的不同 → 原因。"""
+     import json as _j
+     try:
+@@ -96314,87 +96406,138 @@ def _choice_layer_rule_errs(layer, it, ok, plans, ctx):
+         return ["第 2 層要至少一項 where 是計劃正文的段名或旁證的段名,引句出自那一段"]
+     if layer == 2 and _choice_layer_cite(2, ok, plans, ctx) is None:
+         return ["第 2 層的引句也在條款原文或預期值表裡(條款收了就是第 3 層)"]
+     if layer == 1 and not all(w in str(it.get("question", "")) for w in _CHOICE_LAYER_Q_WORDS):
+         return ["第 1 層的 question 要寫成「當…時,要 A 還是 B,現在程式是哪個」(含「當」「要」「還是」「現在」)"]
+     if layer == 4 and _real_chars(str(it.get("reason", ""))) < _CHOICE_LAYER_REASON_MIN:
+         return [f"第 4 層的 reason 要至少 {_CHOICE_LAYER_REASON_MIN} 個實字"]
+     return []
+ 
+ 
+-def _choice_layer_item_errs(it, lst, seen, ctx, cites):
+-    """一筆判讀的全部檢查 → 錯誤句清單(空的是合格);cites 收每個鍵通過驗證的那一項序號(_choice_layer_cite,寫進判讀檔的 cite)。"""
++def _choice_layer_item_errs(it, lst, ctx, cites):
++    """一筆判讀的全部檢查 → 錯誤句清單(空的是合格;同一個鍵出現兩次在 _choice_layer_sift 先挑掉);cites 收每個鍵通過驗證的那一項序號
++    (_choice_layer_cite,寫進判讀檔的 cite)。"""
+     if not isinstance(it, dict):
+         return ["要是物件"]
+     extra = sorted(set(it) - set(_CHOICE_LAYER_KEYS))
+     if extra:
+         return [f"有不認得的欄位 {'、'.join(_kill_esc(str(k))[:40] for k in extra[:5])}"]
+-    key = f"{it.get('file')}\t{it.get('fp')}"
+-    if not isinstance(it.get("file"), str) or not isinstance(it.get("fp"), str) or key not in lst["items"]:
++    key = _choice_layer_item_key(it, lst)
++    if key is None:
+         return ["file+fp 不在這份清單裡"]
+-    if key in seen:
+-        return ["同一個鍵出現兩次"]
+-    seen.add(key)
+     if type(it.get("layer")) is not int or not 1 <= it["layer"] <= 4:
+         return ["layer 要是 1 到 4 的整數"]
+     plans = lst["items"][key].get("plans") or []
+     errs = _choice_layer_str_errs(it)
+     berrs, ok = _choice_layer_basis_errs(it.get("basis", []), plans, ctx, srcs=(lst["items"][key].get("sources") or [], lst.get("src_text") or {}))
+     cites[key] = _choice_layer_cite(it["layer"], ok, plans, ctx)
+     return errs + berrs + _choice_layer_rule_errs(it["layer"], it, ok, plans, ctx)
+ 
+ 
++def _choice_layer_item_key(it, lst):
++    """一筆判讀對到清單裡哪一個存活的鍵;形狀不對或不在清單裡回 None。"""
++    if not isinstance(it, dict) or not isinstance(it.get("file"), str) or not isinstance(it.get("fp"), str):
++        return None
++    key = f"{it['file']}\t{it['fp']}"
++    return key if key in lst["items"] else None
++
++
++def _choice_layer_sift(res, lst, ctx, cites):
++    """逐筆驗(Projects/選擇點減輕人工負擔_計劃 範圍 6)→ (合格的 [(第幾筆, 判讀)…], 退回的 [(第幾筆, 一行原因)…]);同一個鍵出現兩次以上就整個鍵都退、合成一行
++    (不知道要哪一筆,不替人挑)。"""
++    keys = [_choice_layer_item_key(it, lst) for it in res]
++    where = {}
++    for k, key in enumerate(keys, 1):
++        if key is not None:
++            where.setdefault(key, []).append(k)
++    good, bad = [], []
++    for k, (it, key) in enumerate(zip(res, keys), 1):
++        name = _kill_esc(str(it.get("file") if isinstance(it, dict) else "?"))[:80]
++        same = where.get(key) or []
++        if len(same) > 1:
++            if k == same[0]:
++                bad.append((k, f"{'、'.join(f'第 {n} 筆' for n in same)}({name}):同一個鍵出現 {len(same)} 次,不知道要哪一筆,都沒記", len(same)))
++            continue
++        errs = _choice_layer_item_errs(it, lst, ctx, cites)
++        if errs:
++            bad.append((k, f"第 {k} 筆({name}):{';'.join(errs)}", 1))
++        else:
++            good.append((k, it))
++    return good, bad
++
++
+ def _choice_layer_load_result(path):
+     """結果檔 → 清單或 None(讀不到、不是 JSON 陣列)。"""
+     import json as _j
+     try:
+         d = _j.loads(Path(path).read_text(encoding="utf-8-sig"))   # 帶 BOM 的結果檔照讀(同情境題盲判;r1 架構對齊 #2)
+     except (OSError, ValueError, UnicodeDecodeError):
+         return None
+     return d if isinstance(d, list) else None
+ 
+ 
+ def _choice_layer_record(env, result, lid):
+-    """lumos choice-layer <結果.json> --list <清單編號>(〈範圍〉9):先整份驗證,不合就整份拒收(rc2)、逐筆印出哪一筆哪一項不合,什麼都不寫;
+-    全過才寫:每筆判讀全文存成 governance/choice-layers/<內容雜湊>.json(_note_audit_write_verdict),治理帳每筆一個 layer 事件(帶依據指紋 deps_sha)。
+-    依據、引句都照清單記的被讀版本(at_sha)的計劃算,跟判讀代理看到的材料同一版。"""
++    """lumos choice-layer <結果.json> --list <清單編號>(〈範圍〉9):逐筆驗,合格的照記、不合格的只退那一筆(全部列出;離開碼 0 全收、1 部分、2 一筆都沒收)。
++    每筆判讀全文存成 governance/choice-layers/<內容雜湊>.json(_note_audit_write_verdict),治理帳每筆一個 layer 事件(帶依據指紋 deps_sha);
++    跟帳上最後一筆一樣的不再寫一筆。記完列出清單裡還沒判讀的存活。依據、引句都照清單記的被讀版本(at_sha)的計劃算,跟判讀代理看到的材料同一版。"""
+     rr = Path(_vault_repo_root(env))
+     _choice_layer_prune(rr)
+     lst, _wd = _choice_layer_list(rr, lid)
+     res = _choice_layer_load_result(result) if lst is not None else None
+     if lst is None or res is None:
+         return _situation_rule_say("清單不在了,重跑 `lumos choice-layer --template`" if lst is None else f"結果檔 {_kill_esc(str(result))[:120]} 讀不到或不是 JSON 陣列")
+     sc = _choice_layer_scope_at(env, rr, lst)
+     if isinstance(sc, int):
+         return sc
+     ctx = _choice_layer_ctx_here(rr, sc["guard"], sc["blobs"])
+     if ctx is None:
+         return _situation_rule_say("choice-layer:平台設定讀不了,驗不了判讀")
+-    seen, bad, cites = set(), [], {}
+-    for k, it in enumerate(res, 1):
+-        bad += [f"第 {k} 筆({_kill_esc(str((it or {}).get('file') if isinstance(it, dict) else '?'))[:80]}):{e}" for e in _choice_layer_item_errs(it, lst, seen, ctx, cites)]
+-    if bad or not res:
++    cites = {}
++    good, bad = _choice_layer_sift(res, lst, ctx, cites)
++    if not good:
+         return _choice_layer_reject(bad)
+-    return _choice_layer_write(rr, lst, res, ctx, cites)
++    rc = _choice_layer_write(rr, lst, good, ctx, cites, bad=bad)
++    if rc != 2:
++        _choice_layer_left(rr, lst, sc["guard"], ctx)
++    return rc
+ 
+ 
+-def _choice_layer_reject(bad):
+-    """整份拒收的輸出(照情境題盲判:前綴「擋下:」、最多列 10 條再印另有 N 處;r1 架構對齊 #2)→ rc 2。"""
+-    if not bad:
+-        print("擋下:判讀結果是空的,整份沒寫", file=sys.stderr)
+-        return 2
+-    print(f"擋下:判讀結果有 {len(bad)} 處不合,整份沒寫:", file=sys.stderr)
+-    for e in bad[:10]:
++def _choice_layer_reject(bad, part=False):
++    """退回的那幾筆逐筆列出(標準錯誤,不限筆數:漏列的那筆沒人會補)→ rc:part(其他筆照記了)1、一筆都沒記 2。"""
++    n = sum(c for _k, _e, c in bad)
++    if part:
++        print(f"退回 {n} 筆、其餘照記了;只把這幾筆改好再交同一個指令(記過的不用刪):", file=sys.stderr)
++    else:
++        print(f"擋下:判讀結果有 {n} 筆不合、沒有一筆合格,整份沒寫:" if bad else "擋下:判讀結果是空的,整份沒寫", file=sys.stderr)
++    for _k, e, _c in sorted(bad):
+         print(f"  - {e}", file=sys.stderr)
+-    if len(bad) > 10:
+-        print(f"  …另有 {len(bad) - 10} 處", file=sys.stderr)
+-    return 2
++    return 1 if part else 2
++
++
++def _choice_layer_left(rr, lst, guard, ctx):
++    """記完之後列出這份清單裡還沒判讀(或待複核)的存活,同一支檔的行號寫在同一行;帳讀不了就不列。"""
++    evs, gerr = _gov_vc_gate_events(rr, _CHOICE_KILL_GATE)
++    waivers, werr = _lint_waivers_load(rr)
++    if gerr or werr:
++        return
++    idx, aux, wk, left = _choice_ledger_index(evs), _choice_ledger_aux(evs), _choice_waived_keys(waivers), {}
++    for key, meta in lst["items"].items():
++        k = tuple(key.split("\t", 1))
++        if _choice_disposition(idx.get(k) or [], k in wk, guard["bound"], new_sha=meta["new_sha"]) != "survived":
++            continue
++        st = _choice_layer_state(aux.get(k), meta["new_sha"], ctx)
++        if st is None or st["pending"]:
++            left.setdefault(k[0], []).append(meta.get("line"))
++    if left:
++        print(f"這份清單裡還沒判讀的存活 {sum(len(v) for v in left.values())} 個:")
++        for f, ns in sorted(left.items()):
++            print(f"  {_kill_esc(f)}:{'、'.join(str(n) for n in sorted(ns, key=lambda n: (type(n) is not int, n)))}")
+ 
+ 
+ def _choice_layer_scope_at(env, rr, lst):
+     """記錄判讀用的被讀版本現場:清單記的範圍與被讀版本(碰到的計劃、守的測試、所在檔)。→ dict 或 rc(已印)。"""
+     try:
+         guard, why = _choice_guard(rr, lst["rng"], lst["at_sha"], langs=_choice_manual_langs(rr))
+     except (_KtSitUnverifiable, ValueError, OSError, subprocess.TimeoutExpired) as e:
+         guard, why = None, str(e) or e.__class__.__name__
+     if why or guard is None:
+         return _situation_rule_say(f"choice-layer:清單那一版的計劃算不出來({_kill_esc(str(why))[:160]})")
+@@ -96404,54 +96547,67 @@ def _choice_layer_scope_at(env, rr, lst):
+ 
+ def _choice_layer_cite_manual(doc, ctx):
+     """第 3 層引的那一條是不是人工驗條款(判讀檔 cite_manual;Projects/選擇點判讀誤報修補_計劃〈範圍〉1)。其他層恆假。"""
+     basis, cite = doc.get("basis") or [], doc.get("cite")
+     if doc.get("layer") != 3 or type(cite) is not int or not 0 <= cite < len(basis) or not isinstance(basis[cite], dict):
+         return False
+     v = ctx.view(str(basis[cite].get("plan"))) or {}
+     return basis[cite].get("where") in (v.get("manual") or ()) and basis[cite].get("where") not in v.get("bound", ())
+ 
+ 
+-def _choice_layer_write(rr, lst, res, ctx, cites=None):
+-    """驗過的判讀全部寫:判讀檔(檔名是內容雜湊、原子換名、單份上限)與 layer 事件(單筆不超過 4096 位元組,_gate_event 的上限)。
+-    寫任何東西之前先把每份判讀檔組好、整份預檢大小,任一份超過 _CHOICE_LAYER_DOC_MAX 就整份拒收、什麼都不寫(第三段代碼審 r1 M3:原本寫到一半停在第 N 筆)。"""
++def _choice_layer_doc(it, lst, ctx, cites):
++    """一筆驗過的判讀 → (判讀檔內容, 內容雜湊, 位元組數)。"""
+     import hashlib
+     import json as _j
++    key = f"{it['file']}\t{it['fp']}"
++    meta = lst["items"][key]
++    doc = {"v": 1, "file": it["file"], "fp": it["fp"], "new_sha": meta["new_sha"], "layer": it["layer"], "before": it["before"], "after": it["after"],
++           "basis": it.get("basis") or [], "question": it.get("question", ""), "reason": it.get("reason", ""), "plans": meta.get("plans") or [],
++           "list": lst["id"], "at_sha": lst["at_sha"], "cite": (cites or {}).get(key)}
++    doc["cite_manual"] = _choice_layer_cite_manual(doc, ctx)
++    # 引到的旁證是內文提到這支檔的筆記(不是登記的家):記在判讀檔上,推送閘與 choice-points 才知道要先問人(Projects/選擇點減輕人工負擔_計劃 範圍 7)
++    if meta.get("mention") is True and any(b["plan"] not in doc["plans"] and not b["plan"].startswith(_CHOICE_LAYER_COMMIT_PFX) for b in doc["basis"]):
++        doc["basis_mention"] = True
++    body = (_j.dumps(doc, ensure_ascii=False, sort_keys=True, indent=1) + "\n").encode("utf-8")
++    return doc, hashlib.sha256(body).hexdigest(), len(body)
++
++
++def _choice_layer_write(rr, lst, good, ctx, cites=None, bad=()):
++    """驗過的判讀 good [(第幾筆, 判讀)…] 逐筆寫:判讀檔(檔名是內容雜湊、原子換名、單份上限)與 layer 事件(單筆不超過 4096 位元組,_gate_event 的上限)→ rc。
++    寫之前先把每份組好量大小,超過 _CHOICE_LAYER_DOC_MAX 的只退那一筆;bad 是前一步已退回的。帳上同一行最後一筆 layer 就是這一份(內容與依據都相同;
++    撤回那筆沒有雜湊,撤回之後重交照寫)時不再寫一筆。"""
+     import secrets
+-    docs = []
+-    for it in res:
+-        key = f"{it['file']}\t{it['fp']}"
+-        meta = lst["items"][key]
+-        doc = {"v": 1, "file": it["file"], "fp": it["fp"], "new_sha": meta["new_sha"], "layer": it["layer"], "before": it["before"], "after": it["after"],
+-               "basis": it.get("basis") or [], "question": it.get("question", ""), "reason": it.get("reason", ""), "plans": meta.get("plans") or [],
+-               "list": lst["id"], "at_sha": lst["at_sha"], "cite": (cites or {}).get(key)}
+-        doc["cite_manual"] = _choice_layer_cite_manual(doc, ctx)
+-        body = _j.dumps(doc, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+-        docs.append((doc, hashlib.sha256(body.encode("utf-8")).hexdigest(), len(body.encode("utf-8"))))
+-    big = [f"第 {k} 筆({_kill_esc(d['file'])[:80]}):判讀檔 {n} 位元組,超過單份上限 {_CHOICE_LAYER_DOC_MAX}" for k, (d, _s, n) in enumerate(docs, 1) if n > _CHOICE_LAYER_DOC_MAX]
+-    if big:
+-        return _choice_layer_reject(big)
+-    wrote = 0
+-    for doc, sha, _n in docs:
++    docs, bad = [(k, *_choice_layer_doc(it, lst, ctx, cites)) for k, it in good], list(bad)
++    bad += [(k, f"第 {k} 筆({_kill_esc(d['file'])[:80]}):判讀檔 {n} 位元組,超過單份上限 {_CHOICE_LAYER_DOC_MAX}", 1) for k, d, _s, n in docs if n > _CHOICE_LAYER_DOC_MAX]
++    docs = [x for x in docs if x[3] <= _CHOICE_LAYER_DOC_MAX]
++    if not docs:
++        return _choice_layer_reject(bad)
++    last = _choice_ledger_aux(_gov_vc_gate_events(rr, _CHOICE_KILL_GATE)[0])
++    wrote = same = 0
++    for k, doc, sha, _n in docs:
+         name, why = _note_audit_write_verdict(rr, doc, dirname=_CHOICE_LAYER_DIR, name=sha + ".json", max_bytes=_CHOICE_LAYER_DOC_MAX, sort_keys=True)
+         if name is None:
+-            print(f"choice-layer:判讀檔寫不進去({_kill_esc(str(why))[:160]}),停在第 {wrote + 1} 筆;已寫的事件照留,重跑同一個指令會補齊", file=sys.stderr)
++            print(f"choice-layer:判讀檔寫不進去({_kill_esc(str(why))[:160]}),停在第 {k} 筆;已寫的事件照留,重跑同一個指令會補齊", file=sys.stderr)
+             return 2
++        deps, ev = ctx.deps(doc), (last.get((doc["file"], doc["fp"])) or {}).get("layer")
++        if ev is not None and (ev["judgment_sha"], ev["deps_sha"]) == (sha, deps):
++            same += 1
++            continue
+         ex = {"file": doc["file"], "fp": doc["fp"], "layer": doc["layer"], "new_sha": doc["new_sha"], "judgment": f"{_CHOICE_LAYER_DIR}/{name}",
+-              "judgment_sha": sha, "deps_sha": ctx.deps(doc), "token": secrets.token_hex(8)}
++              "judgment_sha": sha, "deps_sha": deps, "token": secrets.token_hex(8)}
+         if not _choice_gate_event(rr, "layer", f"選擇點判讀 {doc['file']} 第 {doc['layer']} 層", f"{_kill_esc(doc['file'])} 的判讀", hard=False,
+                                   head_sha=lst["at_sha"], nodes=[], extra=ex):
+             return 2
+         wrote += 1
+-    print(f"choice-layer:記了 {wrote} 筆判讀(判讀檔在 {_CHOICE_LAYER_DIR}/)")
++    print(f"choice-layer:記了 {wrote} 筆判讀(判讀檔在 {_CHOICE_LAYER_DIR}/)" + (f";另 {same} 筆跟帳上最後一筆相同,沒有重寫" if same else ""))
+     print(f"下一步:提交治理帳({GOV_LOG_REL})與 {_CHOICE_LAYER_DIR}/(推送閘從被推版本讀它們)")
+-    return 0
++    return _choice_layer_reject(bad, part=True) if bad else 0
+ 
+ 
+ def _choice_layer_withdraw(env, loc, reason, diff, branch):
+     """lumos choice-layer --withdraw <檔>:<行> --reason "<≥10 實字>"(〈範圍〉9 撤回):寫一筆 layer 0 的補償事件(new_sha 填現在的、judgment 空字串、
+     帶 reason),那一行變成沒有判讀。那一行要是帳上存活而且有判讀。"""
+     import secrets
+     if _real_chars(str(reason or "")) < _CHOICE_LAYER_REASON_MIN:
+         return _situation_rule_say(f"--withdraw 要帶 --reason,至少 {_CHOICE_LAYER_REASON_MIN} 個實字")
+     want = _choice_loc_parse(loc)
+     if want is None:
