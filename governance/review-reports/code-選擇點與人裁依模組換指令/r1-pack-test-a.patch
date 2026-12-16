@@ -1,0 +1,2049 @@
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 419a1f112..8030b2732 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -160685,21 +160685,21 @@ def t_choice_kill_survived_ran_n_tests():
+         _ck_cleanup(root, fake)
+     # 依覆蓋判的存活:cov_judge 直接叫(不跑壞法),那句字面照舊
+     import contextlib
+     import io
+     import types
+     m = _load_lumos_inproc()
+     buf = io.StringIO()
+     ident = {"file": _CHOICE_MAIN, "fp": "f" * 16, "row": "C-7", "new_sha": "n" * 16}
+     me = types.SimpleNamespace(cov_sha_of=None, cov_n={"skipped": 0}, judged={}, attempts={}, stats={"survived": 0}, guard={"live": []}, tests_sha="T",
+                                run_id="r" * 12, rr=None, head="h", out=buf, hints=None, wrote_fail=0)
+-    p = {"x": {"file": _CHOICE_MAIN, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident, "category": "ROR"}}}
++    p = {"x": {"file": _CHOICE_MAIN, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident, "category": "ROR"}}, "rows": {}, "tests": {}}
+     saved = m._choice_record
+     m._choice_record = lambda *a, **k: True
+     try:
+         with contextlib.redirect_stdout(io.StringIO()):
+             m._ChoiceKillRun.cov_judge(me, _ck_loc(1), p)
+     finally:
+         m._choice_record = saved
+     check("S6 ★對照★ 依覆蓋判的存活照舊印「沒有條款綁的測試經過這一行」", "存活:沒有條款綁的測試經過這一行" in buf.getvalue()
+           and "跑了" not in buf.getvalue(), buf.getvalue())
+ 
+@@ -162841,30 +162841,40 @@ def t_choice_kill_weak_evidence():
+     翻紅釘:弱 killed 的鍵記成 killed → 兩條「不停組」紅;survived 不看 weak → 「弱證據的 survived」紅。"""
+     m = _load_lumos_inproc()
+ 
+     def flush(verdict, flaky=False, mtime=False, comp=False):
+         rows = []
+         res = {"verdict": verdict, "group": "A.kt:3", "_rid": "r", "invariant": "A.kt:3|t", "test": "t", "platform": "app"}
+         if mtime:
+             res["_mtime_unsure"] = True
+         if comp:
+             res["_compile_err"] = True
+-        hk = m._KillHooks(m._CHOICE_STOP_ON, rows.append, None, [res], [{"ws": False, "flaky": flaky}], False)
++        hk = m._KillHooks(m._CHOICE_STOP_ON, rows.append, None, [res], [{"ws": False, "flaky": flaky, "module": None}], False)
+         hk.flush()
+         return hk.stopped, rows
+     st, rows = flush("killed", mtime=True)
+     check("G2 killed 但修改時間沒錯開(弱證據)→ 不停組、列上 weak", st == set() and rows and rows[0]["weak"] is True, f"{st} {rows}")
+     st, rows = flush("killed", flaky=True)
+     check("G2 killed 但平台標 flaky(弱證據)→ 不停組", st == set() and rows[0]["weak"] is True, f"{st} {rows}")
+     check("G2 ★對照★ 沒有弱證據的 killed → 停組", flush("killed")[0] == {"A.kt:3"}, "")
+     check("G2 ★對照★ 編不過、逾時 → 停組;survived → 不停組",
+           flush("killed", comp=True)[0] == {"A.kt:3"} and flush("timed_out_weak")[0] == {"A.kt:3"} and flush("survived")[0] == set(), "")
++    rows0 = []
++    hk0 = m._KillHooks(m._CHOICE_STOP_ON, rows0.append, None, [{"verdict": "killed", "group": "A.kt:3", "_rid": "r", "invariant": "A.kt:3|t", "test": "t",
++                                                                 "platform": "app"}], [], False)
++    try:
++        hk0.flush()
++        err0 = ""
++    except Exception as e:
++        err0 = f"{type(e).__name__}: {e}"
++    check("G2 標記清單是空的(還沒進任何一組就交列)→ 走程式自己的預設標記:照交一列、沒有 module 鍵、不丟例外",
++          err0 == "" and len(rows0) == 1 and "module" not in rows0[0] and rows0[0]["weak"] is False, f"{err0} {rows0}")
+ 
+     def row(v, **k):
+         return dict({"verdict": v, "weak": False, "compile_error": False, "weak_why": [], "detail": "", "fail_excerpt": ""}, **k)
+     a, b = ("app", "alphaCase"), ("app", "bravoCase")
+     got = m._choice_kill_judge([a, b], {a: row("survived", weak=True, weak_why=["修改時間沒錯開(可能吃到舊的編譯快取)"]), b: row("survived")})
+     check("G2 帶弱證據的 survived → no_result、原因寫 survived 與弱證據理由", got[0] == "no_result" and got[2].startswith("survived(修改時間沒錯開"), str(got))
+     got = m._choice_kill_judge([a, b], {a: row("survived"), b: row("survived")})
+     check("G2 ★對照★ 兩支都是沒有弱證據的 survived → survived", got[0] == "survived", str(got))
+     got = m._choice_kill_judge([a, b], {a: row("killed", weak=True, weak_why=["平台標了 flaky"]), b: row("killed")})
+     check("G2 弱 killed 在前、下一支強 killed → killed by 第二支(停組修好後拿得到這個結果)", got[0] == "killed" and got[1] == b, str(got))
+@@ -164111,21 +164121,21 @@ def t_choice_kill_merge_cmd():
+           and all(m._gradle_unit_test_task(t) is None for t in ("testDebugUnitTest", ":app:testDebug", ":app:..:test", "test", ":test")))
+     check("S1 `_gradle_test_module` 照舊(變體任務回 None,擋 Android test 那支靠它)", m._gradle_test_module(":app:testDebugUnitTest") is None
+           and m._gradle_test_module(":app:test") == ["app"])
+     long_names = [f"n{i:05d}" + "x" * 30 for i in range(1100)]
+     big = m._choice_merge_cmd(cmd, sh, long_names, "ident")
+     check("S1 組出 40000 位元組以上 → 超過長度上限", len(big.encode()) > 40000 and m._choice_merge_too_long(big)
+           and not m._choice_merge_too_long(m._choice_merge_cmd(cmd, sh, long_names[:5], "ident")), str(len(big)))
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
+     try:
+         mg = m._KillMerge(_ckm_time.monotonic() + 1800)
+-        base = dict(plat="app", run_cmd=cmd, pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"},
++        base = dict(plat="app", gkey=("app", None), module=None, run_cmd=cmd, pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"},
+                     coll_cache={}, run_dir=str(tmp), wt=str(tmp), flaky=False, node_dirty=False, baselines={})
+         ok = m._kill_merge_ready(mg, types.SimpleNamespace(**base), ["aCase", "bCase"])
+         check("S1 ★對照★ 條件都成立 → 合併(結果資料夾在工作樹裡的 app/build/test-results/testDebugUnitTest)",
+               ok is not None and str(ok["rdir"]).endswith(_os_mod.path.join("app", "build", "test-results", "testDebugUnitTest")), str(ok))
+         for label, kw, methods in (("有一支名稱檢查沒過", {}, ["aCase", "b,Case"]), ("平台標 flaky", {"flaky": True}, ["aCase", "bCase"]),
+                                    ("計劃筆記有未提交改動", {"node_dirty": True}, ["aCase", "bCase"]),
+                                    ("組出的指令超過長度上限", {}, long_names)):
+             got = m._kill_merge_ready(m._KillMerge(_ckm_time.monotonic() + 10 ** 6), types.SimpleNamespace(**dict(base, **kw)), methods)
+             check(f"S1 {label} → 那個平台組不合併", got is None, str(got))
+     finally:
+@@ -164470,21 +164480,21 @@ def t_choice_kill_merge_interrupt():
+     real = m._situation_rule_signals
+     m._situation_rule_signals = lambda *a, **kw: (seen.append(kw.get("on_first")), real(*a, **kw))[1]
+     loc = f"{_CHOICE_MAIN}:5"
+     tests = [{"plat": "app", "name": "aCase", "ref": "app:aCase", "clauses": ["Projects/選擇_計劃#S1"], "plans": ["Projects/選擇_計劃.md"],
+               "keys": [("Projects/選擇_計劃.md", 1)]}]
+     kr = m._ChoiceKillRun(types.SimpleNamespace(find=lambda _n: "Projects/選擇_計劃.md"), Path("/nonexistent"), "d" * 40,
+                           {"tests": tests, "live": ["Projects/選擇_計劃.md"]}, {}, "s" * 16, 60)
+     kr.out = io.StringIO()
+     ident = {"file": _CHOICE_MAIN, "fp": "f" * 16, "row": "C-7", "old": "o", "new": "n", "new_sha": "a" * 16}
+     kr.plan_of[loc] = {"x": {"file": _CHOICE_MAIN, "line": 5, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident}}, "order": [("app", "aCase")],
+-                       "tests": {("app", "aCase"): tests[0]}, "rows": {}, "done": False, "plats": {"app"}}
++                       "tests": {("app", "aCase"): tests[0]}, "rows": {}, "done": False, "plats": {("app", None)}}
+     kr.recipes = [{"invariant": f"{loc}|aCase", "test": "aCase", "platform": "app", "file": _CHOICE_MAIN, "old": "o", "new": "n", "group": loc}]
+     saved = (m.cmd_guard_kill, m._choice_record)
+     m.cmd_guard_kill, m._choice_record = (lambda env, node, **_kw: 0), (lambda _rr, _h, extra: True)
+     try:
+         with contextlib.redirect_stderr(io.StringIO()):
+             kr.run()
+     finally:
+         m.cmd_guard_kill, m._choice_record = saved
+         m._situation_rule_signals = real
+     check("代碼審 r3 c1 建訊號處理時就交 on_first=_KillMerge.on_signal(不留空窗)", kr.merge is not None and seen == [kr.merge.on_signal], f"{seen} {kr.merge}")
+@@ -164503,27 +164513,27 @@ def t_choice_kill_merge_multi_platform():
+     names = (("app", "aCase"), ("app", "bCase"), ("lib", "kCase"), ("lib", "lCase"))
+     tests = [{"plat": p, "name": n, "ref": f"{p}:{n}", "clauses": [f"Projects/選擇_計劃#S{i}"], "plans": ["Projects/選擇_計劃.md"],
+               "keys": [("Projects/選擇_計劃.md", i)]} for i, (p, n) in enumerate(names, 1)]
+     guard = {"tests": tests, "live": ["Projects/選擇_計劃.md"]}
+ 
+     def go(verdicts, merged_plats):
+         kr = m._ChoiceKillRun(types.SimpleNamespace(find=lambda _n: "Projects/選擇_計劃.md"), Path("/nonexistent"), "d" * 40, guard, {}, "s" * 16, 60)
+         kr.out = io.StringIO()
+         x = {"file": _CHOICE_MAIN, "line": 5, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident}}
+         kr.plan_of[loc] = {"x": x, "order": list(names), "tests": {(t["plat"], t["name"]): t for t in tests}, "rows": {}, "done": False,
+-                           "plats": {p for p, _n in names}}
++                           "plats": {(p, None) for p, _n in names}}
+         kr.recipes = [{"invariant": f"{loc}|{n}", "test": n, "platform": p, "file": _CHOICE_MAIN, "old": "o", "new": "n", "group": loc} for p, n in names]
+         got = []
+ 
+         def fake_gk(env, node, recipes_override=None, on_row=None, merge=None, **_kw):
+             for p in merged_plats:
+-                merge.survived.setdefault(p, set()).add(loc)
++                merge.survived.setdefault((p, None), set()).add(loc)
+             for r in recipes_override:
+                 on_row({"recipe_id": m._kill_recipe_id("Projects/選擇_計劃.md", r), "platform": r["platform"], "group": r["group"],
+                         "verdict": verdicts[(r["platform"], r["test"])], "weak": False, "weak_why": [], "detail": "", "compile_error": False, "fail_excerpt": ""})
+             return 0
+         saved = (m.cmd_guard_kill, m._choice_record)
+         m.cmd_guard_kill, m._choice_record = fake_gk, (lambda _rr, _h, extra: got.append(extra) or True)
+         try:
+             with contextlib.redirect_stderr(io.StringIO()):
+                 kr.run()
+         finally:
+@@ -164573,30 +164583,30 @@ def t_choice_kill_merge_ledger_counts():
+                   "keys": [("Projects/選擇_計劃.md", i)]} for i, n in enumerate(("aCase", "bCase"), 1)]
+         guard = {"tests": tests, "live": ["Projects/選擇_計劃.md"]}
+         kr = m._ChoiceKillRun(types.SimpleNamespace(find=lambda _n: "Projects/選擇_計劃.md"), Path(root), "d" * 40, guard, {}, "s" * 16, 60)
+         kr.out = io.StringIO()
+         order = [("kotlin-junit", "aCase"), ("kotlin-junit", "bCase")]
+         for i in (1, 2, 3, 4):
+             loc = f"{_CHOICE_MAIN}:{i}"
+             ident = {"file": _CHOICE_MAIN, "fp": f"{i:016x}", "row": "C-7", "old": "o", "new": "n", "new_sha": "a" * 16}
+             x = {"file": _CHOICE_MAIN, "line": i, "fp": ident["fp"], "mutant": {"row": "C-7", "identity": ident}}
+             kr.plan_of[loc] = {"x": x, "order": list(order), "tests": {(t["plat"], t["name"]): t for t in tests}, "rows": {}, "done": False,
+-                               "plats": set() if i == 4 else {"kotlin-junit"}}   # 同 add():有配方的平台
++                               "plats": set() if i == 4 else {("kotlin-junit", None)}}   # 同 add():有配方的平台
+             if i == 4:
+                 for k in order:
+                     kr.plan_of[loc]["rows"][k] = {"verdict": "error", "weak": False, "compile_error": False, "weak_why": [], "detail": "不在平台 repo",
+                                                   "fail_excerpt": ""}
+                 continue
+             kr.recipes += [{"invariant": f"{loc}|{n}", "test": n, "platform": p, "file": _CHOICE_MAIN, "old": "o", "new": "n", "group": loc} for p, n in order]
+ 
+         def fake_gk(env, node, recipes_override=None, on_row=None, merge=None, **_kw):
+-            merge.survived.setdefault("kotlin-junit", set()).update({f"{_CHOICE_MAIN}:1", f"{_CHOICE_MAIN}:2"})
++            merge.survived.setdefault(("kotlin-junit", None), set()).update({f"{_CHOICE_MAIN}:1", f"{_CHOICE_MAIN}:2"})
+             merge.base_secs, merge.tripped = 0.4, True
+             for r in recipes_override:
+                 v = "killed" if r["group"].endswith(":3") and r["test"] == "aCase" else ("skipped" if r["group"].endswith(":3") else "survived")
+                 on_row({"recipe_id": m._kill_recipe_id("Projects/選擇_計劃.md", r), "platform": r["platform"], "group": r["group"], "verdict": v,
+                         "weak": False, "weak_why": [], "detail": "", "compile_error": False, "fail_excerpt": ""})
+             return 0
+         saved = m.cmd_guard_kill
+         m.cmd_guard_kill = fake_gk
+         try:
+             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+@@ -165011,32 +165021,32 @@ def t_choice_cov_partial_resume():
+     plat = "kotlin-junit"
+     orig_start, orig_measure = m._KillCovBase.__dict__["start"], m._kill_measure_singles   # 從類別字典拿原本的 classmethod 物件,還原後跟原來一模一樣
+     tmp = tempfile.mkdtemp(prefix="gctl-srf-cov-")
+ 
+     def run(cache, nb, ng, settle=(), deadline=600.0, sig="abc123", sigs=None, tripped=False):
+         seen = []
+         cb = types.SimpleNamespace(got={}, why={n: "" for n in names}, tripped=tripped, shape=None, variant="Debug", wrap=None, after=None)
+         cb.cached = lambda: list(names)
+         cb.cmd_of = lambda todo: {n: f"run {n}" for n in todo}
+         cb.settle = lambda: list(settle)
+-        c = types.SimpleNamespace(plat=plat, pentry={"root": tmp}, baselines={}, floor=3.0, scratch=tmp)
++        c = types.SimpleNamespace(plat=plat, gkey=(plat, None), module=None, pentry={"root": tmp}, baselines={}, floor=3.0, scratch=tmp)
+ 
+         def fake(c_, todo, cmd_of, remaining, wrap=None, after=None, partial=None):
+             seen.append(partial)
+             for n in todo[:nb]:
+                 c_.baselines[cmd_of[n]] = (0, "", 1.0, False, False)
+             for n in todo[:ng]:
+                 cb.got[n] = "x.exec"
+             return False
+         m._KillCovBase.start = classmethod(lambda cls, prep, c_, ns, pkgs: cb)
+         m._kill_measure_singles = fake
+-        prep = m._KillPrep(m.time.monotonic() + deadline, {plat}, {}, None, cache=cache, blob_of={(plat, n): (sigs or {}).get(n, sig) for n in names})
++        prep = m._KillPrep(m.time.monotonic() + deadline, {(plat, None)}, {}, None, cache=cache, blob_of={(plat, n): (sigs or {}).get(n, sig) for n in names})
+         err = io.StringIO()
+         with contextlib.redirect_stderr(err):
+             prep._measure(c, names, [])
+         return seen, err.getvalue()
+     try:
+         more = "再跑一次會接著量"
+         seen, err = run(tmp, 3, 3)
+         check("S8 ①快取資料夾有、基準與覆蓋資料各 3 支 → partial 可呼叫、講新量 3 支、還差 2 支、再跑一次會接著量",
+               len(seen) == 1 and callable(seen[0]) and "這次新量 3 支" in err and "還差 2 支" in err and more in err, f"{seen} {err}")
+         seen, err = run(tmp, 0, 0)
+@@ -165250,21 +165260,21 @@ def t_choice_kill_merge_edges():
+         got = m._choice_merge_classify(0, "", False, str(tmp), names, tq)
+         check("r1 邊界 #4 單檔剛好等於上限、合計剛好等於上限 → 不算超過(通過)", got[0] == "pass", str(got))
+         for rc, want in ((127, ("unclean", "rc 不是 0", False)), (128, ("unclean", "被系統收掉", True))):
+             got = m._choice_merge_classify(rc, "", False, str(tmp), names, tq)
+             check(f"r1 邊界 #4 rc {rc} → {want[1]}", got == want, str(got))
+     finally:
+         m._CHOICE_MERGE_FILE_MAX, m._CHOICE_MERGE_TOTAL_MAX = saved
+         _ck_cleanup(tmp)
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
+     try:
+-        base = dict(plat="app", run_cmd="./gradlew :app:testDebugUnitTest --tests '*{method}'", flaky=False, node_dirty=False, coll_cache={},
++        base = dict(plat="app", gkey=("app", None), module=None, run_cmd="./gradlew :app:testDebugUnitTest --tests '*{method}'", flaky=False, node_dirty=False, coll_cache={},
+                     pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"}, run_dir=str(tmp), wt=str(tmp),
+                     baselines={})
+         for rem, ok in ((45.0, True), (44.99, False)):
+             mg = m._KillMerge(0)
+             mg.remaining = lambda rem=rem: rem
+             got = m._kill_merge_ready(mg, types.SimpleNamespace(**base), names)
+             check(f"r1 邊界 #4 三支、剩 {rem} 秒(門檻 45)→ {'合併' if ok else '不合併'}", (got is not None) == ok, str(got))
+     finally:
+         _ck_cleanup(tmp)
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
+@@ -165296,22 +165306,22 @@ def t_choice_kill_merge_no_lane_chunk():
+         log, rows = tmp / "run.log", []
+         mg = m._KillMerge(_ckm_time.monotonic() + 600)
+         recs = _ckm_recipes([1]) + _ckm_recipes([2], tests=("charlieCase",))
+         _ckm_inproc(root, fake, lambda mm: mm.cmd_guard_kill(
+             mm.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=recs, source="choice-kill", stop_group_on=mm._CHOICE_STOP_ON,
+             on_row=rows.append, should_stop=lambda: False, merge=mg), log=log)
+         calls = _ckm_calls(log)
+         g2 = [r["verdict"] for r in rows if r.get("group") == "g2"]
+         check("r1 通才 #2 壞法 2 只配 charlieCase(基準紅、不在合併道)→ 沒有合併呼叫、照逐支交 abort", ("alphaCase,bravoCase", "2") not in calls
+               and g2 == ["abort"], f"{calls} {rows}")
+-        check("r1 通才 #2 壞法 2 不進快篩判存活的集合(judged 不會是 merged);壞法 1 照進", "g2" not in mg.survived.get("kotlin-junit", set())
+-              and "g1" in mg.survived.get("kotlin-junit", set()), str(mg.survived))
++        check("r1 通才 #2 壞法 2 不進快篩判存活的集合(judged 不會是 merged);壞法 1 照進", "g2" not in mg.survived.get(("kotlin-junit", None), set())
++              and "g1" in mg.survived.get(("kotlin-junit", None), set()), str(mg.survived))
+     finally:
+         _ck_cleanup(root, fake, tmp)
+ 
+ 
+ # ── 選擇點變異加速第二段(Projects/選擇點變異加速第二段_計劃):先跑紅的、一個壞法也合併、不合併與沒跑乾淨的原因 ──
+ # 判準來源:計劃〈預期值表〉S1–S4、S7–S10 各列(輸入照抄、預期照抄;S6 是 manual)。假 Gradle 同上(_CKM_GRADLE),另加 __mfail__
+ # (合併呼叫裡哪幾支紅,跟單支不同的那幾案)與 __merge_by__(照這次帶的測試名指定合併呼叫的怪樣子)。
+ _CKM_T4 = ("alphaCase", "bravoCase", "charlieCase", "deltaCase")
+ 
+ 
+@@ -165601,21 +165611,21 @@ def t_choice_kill_merge_events_cmd():
+         check("S1 ★對照★ 現場沒有 scratch → init 是 None", r0 is not None and r0.get("init") is None, str(r0))
+         saved = m._IS_WIN
+         try:
+             m._IS_WIN = True
+             with contextlib.redirect_stderr(io.StringIO()):
+                 rw = m._kill_merge_ready(m._KillMerge(_ckm_time.monotonic() + 1800), _ckm_ready_ctx(tmp, scratch=str(tmp / "a%TEMP%b")), names)
+         finally:
+             m._IS_WIN = saved
+         check("S1 Windows 上路徑含 % → 不帶", rw is not None and rw.get("init") is None, str(rw))
+         import types
+-        c = types.SimpleNamespace(plat="kotlin")
++        c = types.SimpleNamespace(plat="kotlin", gkey=("kotlin", None), module=None)
+         sh_ok = {"init": str(tmp / m._CHOICE_MERGE_INIT_NAME)}
+         err = io.StringIO()
+         with contextlib.redirect_stderr(err):
+             m._choice_merge_init_write(mg, c, sh_ok)
+         check("S1 寫出的內容等於 _CHOICE_MERGE_INIT、含四種事件", Path(sh_ok["init"]).read_text(encoding="utf-8") == m._CHOICE_MERGE_INIT
+               and 'events "started", "passed", "failed", "skipped"' in m._CHOICE_MERGE_INIT and err.getvalue() == "", err.getvalue())
+         sh_bad = {"init": str(tmp / "nope" / "deeper" / m._CHOICE_MERGE_INIT_NAME)}
+         err = io.StringIO()
+         with contextlib.redirect_stderr(err):
+             m._choice_merge_init_write(mg, c, sh_bad)
+@@ -165628,21 +165638,21 @@ def t_choice_kill_merge_events_cmd():
+         caps, state = [], {"rem": 100.0}
+         saved_run = m._kill_run
+ 
+         def fake_run(cmd, cwd, timeout, keep_re=None, started=None, merge=None):
+             caps.append((timeout, "--init-script" in cmd))
+             state["rem"] -= 70.0
+             return 1, "BUILD FAILED", 70.0, False
+         cmd_of = {n: m._run_cmd_expand(_CKM_CMD, n, name_filter="ident") for n in names}
+         mg2 = m._KillMerge(_ckm_time.monotonic() + 600)
+         mg2.remaining = lambda: state["rem"]
+-        cx = types.SimpleNamespace(plat="kotlin", run_cmd=_CKM_CMD, baselines={cmd_of[n]: (0, "", 40.0, False, False) for n in names},
++        cx = types.SimpleNamespace(plat="kotlin", gkey=("kotlin", None), module=None, run_cmd=_CKM_CMD, baselines={cmd_of[n]: (0, "", 40.0, False, False) for n in names},
+                                    hk=types.SimpleNamespace(between=lambda: None, should_stop=None), floor=2.0, run_dir=str(tmp),
+                                    mstate={"r": 0, "unsure": set()}, merge_need=None)
+         rdir = tmp / "rd"
+         shx = dict(sh, rdir=str(rdir), tq=m._secev_tq(), init=str(tmp / m._CHOICE_MERGE_INIT_NAME))
+         try:
+             m._kill_run = fake_run
+             with contextlib.redirect_stderr(io.StringIO()):
+                 m._kill_merge_base(mg2, cx, names, "ident", shx)
+         finally:
+             m._kill_run = saved_run
+@@ -165726,21 +165736,21 @@ def t_choice_kill_merge_events_order():
+     check("S2 解析:含六萬個 ` > ` 的長行一秒內解完(不回溯)", _ckm_time.monotonic() - t0 < 1.0 and got["failed"] == [], f"{_ckm_time.monotonic() - t0:.2f}s {got}")
+     got = m._choice_merge_events(ev((a, "STARTED"), (a, "SKIPPED")), names)
+     check("S2 解析:STARTED 接 SKIPPED → 通過層、不是掛住層", got["passed"] == [a] and got["hung"] == [], str(got))
+     got = m._choice_merge_events("x.VmTest > " + b + " FAILED\r", names)
+     check("S2 解析:行尾 \\r 照樣認得", got["failed"] == [b], str(got))
+     got = m._choice_merge_events("> Task :app:testDebugUnitTest\nBUILD FAILED", names)
+     check("S2 解析:沒有事件行 → 三層都空", got == {"failed": [], "hung": [], "passed": [], "started": False}, str(got))
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
+     roots = []
+     try:
+-        cx = types.SimpleNamespace(merge_failed=["x"], merge_back=["y"], wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), plat="kotlin")
++        cx = types.SimpleNamespace(merge_failed=["x"], merge_back=["y"], wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), plat="kotlin", gkey=("kotlin", None), module=None)
+         how = m._kill_merge_screen(m._KillMerge(_ckm_time.monotonic() + 60), cx, [{"file": "nope/Missing.kt", "old": "x", "new": "y"}], names, "", 1.0, "ident")
+         check("S2 套不上壞法提早回 single → merge_failed、merge_back 都清空", how == "single" and cx.merge_failed == [] and cx.merge_back == [], str(vars(cx)))
+         four = ",".join(_CKM_T4)
+         evs1 = [[a, "STARTED"], [a, "PASSED"], [b, "STARTED"], [b, "FAILED"], [c, "STARTED"]]
+         cases = (("單支都不殺 → b、d、c、a", {"__merge__": {"1": "hang"}, "__events__": {"1": evs1}}, [four, b, d, c, a]),
+                  ("單支 b 殺 → 只跑 b", {"__merge__": {"1": "hang"}, "__events__": {"1": evs1}, b: {"kill": [1]}}, [four, b]),
+                  ("零案例帶 b FAILED → 先跑 b", {"__merge__": {"1": "zero"}, "__events__": {"1": [[b, "FAILED"]]}, b: {"kill": [1]}}, [four, b]),
+                  ("逾時沒有事件行 → 原順序", {"__merge__": {"1": "hang"}}, [four, a, b, c, d]),
+                  ("快篩有失敗 → 照結果檔名單、不照事件行", {"__mfail__": {"1": [c]}, "__events__": {"1": [[a, "FAILED"], [d, "STARTED"]]}, c: {"kill": [1]}},
+                   [four, c]))
+@@ -165804,46 +165814,48 @@ def t_choice_kill_merge_hang_breaker():
+         import io
+         m = _load_lumos_inproc()
+         for label, seq, pre_trip, want_on, want_msg in (
+                 ("連續 15 次 → 跳開", [hw] * 15, False, False, f"合併連續 15 次沒跑乾淨(最後一次:{hw})"),
+                 ("★對照★ 連續 14 次 → 不跳開", [hw] * 14, False, True, ""),
+                 ("10、有失敗、10 → 有失敗歸零、不跳開", [hw] * 10 + ["有失敗"] + [hw] * 10, False, True, ""),
+                 ("停用中試探逾時有事件行 → 不恢復", [hw], True, False, ""),
+                 ("15 次跳開、試探通過恢復、再 1 次 → 不再跳開(恢復後從頭數)", [hw] * 15 + ["pass"] + [hw], False, True, ""),
+                 ("原本的計數跳開前先有 3 次掛住、恢復後 14 次 → 不跳開", [hw] * 3 + ["逾時"] * 5 + ["pass"] + [hw] * 14, False, True, "")):
+             mg = m._KillMerge(_ckm_time.monotonic() + 600)
+-            mg.plats["kotlin"] = (False, m._CHOICE_MERGE_TRIPPED) if pre_trip else (True, "")
++            mg.plats[("kotlin", None)] = (False, m._CHOICE_MERGE_TRIPPED) if pre_trip else (True, "")
+             err = io.StringIO()
+             with contextlib.redirect_stderr(err):
+                 for w in seq:
+                     kind = {"有失敗": "fail", "pass": "pass"}.get(w, "unclean")
+-                    m._kill_merge_breaker(mg, "kotlin", kind, w == "逾時", "" if kind == "pass" else w)
++                    m._kill_merge_breaker(mg, ("kotlin", None), kind, w == "逾時", "" if kind == "pass" else w)
+             recovered = "pass" in seq
+             e = err.getvalue()
+-            check(f"S3 {label}", mg.plats["kotlin"][0] is want_on and (want_msg in e)
++            check(f"S3 {label}", mg.plats[("kotlin", None)][0] is want_on and (want_msg in e)
+                   and (want_msg or e.count("這次剩下的改逐支") == (1 if recovered else 0)) and e.count("恢復合併") == (1 if recovered else 0),
+                   f"{mg.plats} {mg.hang_streak} {mg.streak} {e}")
+         mg = m._KillMerge(_ckm_time.monotonic() + 600, hang_breaker=3)
+-        mg.plats["kotlin"] = (True, "")
++        mg.plats[("kotlin", None)] = (True, "")
+         with contextlib.redirect_stderr(io.StringIO()):
+             for _ in range(3):
+-                m._kill_merge_breaker(mg, "kotlin", "unclean", False, hw)
+-        check("S3 門檻經 _KillMerge(hang_breaker=…) 帶入:設 3 → 第 3 次跳開", mg.plats["kotlin"][0] is False, str(mg.plats))
++                m._kill_merge_breaker(mg, ("kotlin", None), "unclean", False, hw)
++        check("S3 門檻經 _KillMerge(hang_breaker=…) 帶入:設 3 → 第 3 次跳開", mg.plats[("kotlin", None)][0] is False, str(mg.plats))
+     finally:
+         _ck_cleanup(*roots, tmp)
+ 
+ 
+ def _ckm_ready_ctx(tmp, **kw):
+     import types
+-    return types.SimpleNamespace(**dict(dict(plat="app", run_cmd=_CKM_CMD, flaky=False, node_dirty=False, coll_cache={},
+-                                             pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"},
+-                                             run_dir=str(tmp), wt=str(tmp), baselines={}), **kw))
++    d = dict(dict(plat="app", module=None, run_cmd=_CKM_CMD, flaky=False, node_dirty=False, coll_cache={},
++              pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"},
++              run_dir=str(tmp), wt=str(tmp), baselines={}), **kw)
++    d.setdefault("gkey", (d["plat"], d["module"]))   # 組鍵跟著呼叫端換掉的 plat 走
++    return types.SimpleNamespace(**d)
+ 
+ 
+ def t_choice_kill_merge_budget_hint():
+     """[選擇點變異加速第二段 S7] 守 169 支、--max-seconds 1800、走到時限門前已花 40 秒 → 不合併、merge_off {平台: 時限不夠}、標準錯誤那行含
+     「--max-seconds 2700」((40 + 2535 + 60) 進位到百);3000 → 合併、merge_off 沒有這個平台、不印;剩下 -5 秒 → 「剩 0 秒」。
+     直接呼叫 _kill_merge_ready(剩下時限換成固定值、t0 設成 40 秒前)。不合併的原因只記在 mg.plats(代碼審 code-選擇點變異加速第二段 r1 a1)。
+     另兩案(r1 c2、i5;第三段 S7 改口徑):基準量不齊(單支實測 2 秒、四支、剩 5.99 秒,第一支不拿來估、量完第二支收手)的提示照全部 4 支、第一支以外的平均估 → 約需 12 秒、
+     已花 33 秒時 --max-seconds 200(照還沒量的 2 支估是 6 秒、100);_ChoiceKillRun 建 _KillMerge 時傳的是它自己的 t0。判準來源:計劃預期值表 S7。
+     翻紅釘:不加已花的秒數 → X 變 2600 而紅;不進位 → 2635 而紅;剩下不取 max(…, 0) → 「剩 -5 秒」而紅;基準量不齊不帶提示或照還沒量的支數 → 那案紅;
+     建 _KillMerge 不傳 t0 → t0 那案紅。"""
+@@ -165859,51 +165871,51 @@ def t_choice_kill_merge_budget_hint():
+             now = _ckm_time.monotonic()
+             mg = m._KillMerge(now + rem, t0=now - 40)
+             mg.remaining = lambda rem=rem: rem
+             err = io.StringIO()
+             with contextlib.redirect_stderr(err):
+                 got = m._kill_merge_ready(mg, _ckm_ready_ctx(tmp), names)
+             e = err.getvalue()
+             if merged:
+                 check(f"S7 {label} → 合併、沒有記不合併、不印", got is not None and mg.plats == {} and e == "", f"{got} {mg.plats} {e!r}")
+             else:
+-                check(f"S7 {label} → 不合併、mg.plats {{app: (False, 時限不夠)}}", got is None and mg.plats == {"app": (False, "時限不夠")}, f"{got} {mg.plats}")
++                check(f"S7 {label} → 不合併、mg.plats {{app: (False, 時限不夠)}}", got is None and mg.plats == {("app", None): (False, "時限不夠")}, f"{got} {mg.plats}")
+                 check(f"S7 {label} → 標準錯誤一行「⚠ app:這次不合併(時限不夠),照逐支跑」接提示、含「{frag}」",
+                       e.count("\n") == 1 and e.startswith("⚠ app:這次不合併(時限不夠),照逐支跑;合併要先量齊 169 支基準,連同合併基準約需 2535 秒,") and frag in e, e)
+         # r1 c2、g3:基準量不齊的提示(直接呼叫 _kill_merge_base,換掉 _kill_run、單支固定 2 秒)
+         orig = m._kill_run
+         try:
+             m._kill_run = lambda cmd, run_dir, cap, **_kw: (0, "", 2.0, False)
+             now = _ckm_time.monotonic()
+             mg = m._KillMerge(now + 5.99, t0=now - 33)
+             mg.remaining = lambda: 5.99
+             c = _ckm_ready_ctx(tmp, baselines={}, floor=20.0, hk=types.SimpleNamespace(between=lambda: None), mstate={"unsure": set(), "r": 0})
+             err = io.StringIO()
+             with contextlib.redirect_stderr(err):
+                 got = m._kill_merge_base(mg, c, ["aCase", "bCase", "cCase", "dCase"], "ident", {})
+             e = err.getvalue()
+         finally:
+             m._kill_run = orig
+-        check("r1 c2 基準量不齊 → 不合併、mg.plats {app: (False, 基準量不齊)}", got is None and mg.plats == {"app": (False, "基準量不齊")}, f"{got} {mg.plats}")
++        check("r1 c2 基準量不齊 → 不合併、mg.plats {app: (False, 基準量不齊)}", got is None and mg.plats == {("app", None): (False, "基準量不齊")}, f"{got} {mg.plats}")
+         check("第三段 S7 基準量不齊的提示:守 4 支、量完第二支收手、全部 4 支約需 12 秒、剩 5 秒、--max-seconds 200", e.count("\n") == 1
+               and "這次不合併(基準量不齊),照逐支跑;合併要先量齊 4 支基準,連同合併基準約需 12 秒,剩 5 秒;要合併請帶 --max-seconds 200" in e, e)
+         # r1 i5:_ChoiceKillRun 建 _KillMerge 時傳自己的 t0(期限 = t0 + 總時限)
+         seen = []
+         loc = f"{_CHOICE_MAIN}:5"
+         tests = [{"plat": "app", "name": "aCase", "ref": "app:aCase", "clauses": ["Projects/選擇_計劃#S1"], "plans": ["Projects/選擇_計劃.md"],
+                   "keys": [("Projects/選擇_計劃.md", 1)]}]
+         kr = m._ChoiceKillRun(types.SimpleNamespace(find=lambda _n: "Projects/選擇_計劃.md"), Path("/nonexistent"), "d" * 40,
+                               {"tests": tests, "live": ["Projects/選擇_計劃.md"]}, {}, "s" * 16, 60, t0=12345.0)
+         kr.out = io.StringIO()
+         ident = {"file": _CHOICE_MAIN, "fp": "f" * 16, "row": "C-7", "old": "o", "new": "n", "new_sha": "a" * 16}
+         kr.plan_of[loc] = {"x": {"file": _CHOICE_MAIN, "line": 5, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident}}, "order": [("app", "aCase")],
+-                           "tests": {("app", "aCase"): tests[0]}, "rows": {}, "done": False, "plats": {"app"}}
++                           "tests": {("app", "aCase"): tests[0]}, "rows": {}, "done": False, "plats": {("app", None)}}
+         kr.recipes = [{"invariant": f"{loc}|aCase", "test": "aCase", "platform": "app", "file": _CHOICE_MAIN, "old": "o", "new": "n", "group": loc}]
+         saved = (m.cmd_guard_kill, m._choice_record)
+         m.cmd_guard_kill = lambda env, node, merge=None, **_kw: seen.append((merge.t0, merge.deadline)) or 0
+         m._choice_record = lambda _rr, _h, extra: True
+         try:
+             with contextlib.redirect_stderr(io.StringIO()):
+                 kr.run()
+         finally:
+             m.cmd_guard_kill, m._choice_record = saved
+         check("r1 i5 _ChoiceKillRun 建 _KillMerge:t0 是它自己的 t0、期限是 t0 + 總時限", seen == [(12345.0, 12405.0)], str(seen))
+@@ -165945,21 +165957,21 @@ def t_choice_kill_merge_need_counts_uncached():
+                 ("3 支都有、剩 23 秒(需要 22.5)", three, 23.0, True, None),
+                 ("3 支都有、剩 22 秒(需要 22.5)", three, 22.0, False, "約需 23 秒"),
+                 ("3 支都有、剩 10 秒", three, 10.0, False, "約需 23 秒"),
+                 ("3 支都沒有、剩 40 秒(需要 45)", {}, 40.0, False, "約需 45 秒"),
+                 ("1 支耗時欄不是數字、2 支沒有、剩 44 秒(需要 45)", {"aCase": None}, 44.0, False, "約需 45 秒"),
+                 ("1 支耗時欄不是數字、2 支沒有、剩 46 秒(需要 45)", {"aCase": None}, 46.0, True, None)):
+             got, e, mg = _ckm_need_ready(m, tmp, have, rem)
+             if merged:
+                 check(f"S1 {label} → 合併、不印", got is not None and mg.plats == {} and e == "", f"{got} {mg.plats} {e!r}")
+             else:
+-                check(f"S1 {label} → 因時限擋下、提示「{frag}」", got is None and mg.plats == {"app": (False, "時限不夠")} and frag in e, f"{got} {mg.plats} {e!r}")
++                check(f"S1 {label} → 因時限擋下、提示「{frag}」", got is None and mg.plats == {("app", None): (False, "時限不夠")} and frag in e, f"{got} {mg.plats} {e!r}")
+     finally:
+         _ck_cleanup(tmp)
+ 
+ 
+ def t_choice_kill_merge_need_message_missing():
+     """[實驗回饋小修第一批 S2] 合併時限門擋下的提示:3 支裡 2 支已有基準 → 「要先量齊 1 支基準」;3 支都有 → 「合併基準約需 23 秒」、不提量基準;
+     3 支都沒有 → 「要先量齊 3 支基準」。量基準途中收手(守 5 支、進入量基準前已有 1 支(實測 4 秒)、單支 2 秒、剩 5.99 秒,這次量了 2 支後收手)的提示用
+     進入量基準前缺的 4 支、不是全部 5 支也不是剩下沒量的 2 支:約需 (2 × 4 + 4) × 1.5 = 18 秒。
+     判準來源:計劃範圍 1 與預期值表 S2 兩列。應抓到的錯:提示照全部支數(「量齊 3 支」);全命中仍說要量基準;收手時照全部支數或照剩下沒量的支數。"""
+     import contextlib
+@@ -165982,21 +165994,21 @@ def t_choice_kill_merge_need_message_missing():
+             mg = m._KillMerge(now + 5.99, t0=now)
+             mg.remaining = lambda: 5.99
+             c = _ckm_ready_ctx(tmp, baselines={m._run_cmd_expand(_CKM_CMD, "aCase", name_filter="ident"): (0, "", 4.0, False, False)}, floor=20.0,
+                                hk=types.SimpleNamespace(between=lambda: None), mstate={"unsure": set(), "r": 0})
+             err = io.StringIO()
+             with contextlib.redirect_stderr(err):
+                 got = m._kill_merge_base(mg, c, names, "ident", {})
+             e = err.getvalue()
+         finally:
+             m._kill_run = orig
+-        check("S2 ★前置★ 量基準途中收手 → 不合併(基準量不齊)、這次量了 2 支(連原有共 3 支)", got is None and mg.plats == {"app": (False, "基準量不齊")}
++        check("S2 ★前置★ 量基準途中收手 → 不合併(基準量不齊)、這次量了 2 支(連原有共 3 支)", got is None and mg.plats == {("app", None): (False, "基準量不齊")}
+               and len(c.baselines) == 3, f"{got} {mg.plats} {len(c.baselines)}")
+         check("S2 收手的提示用進入量基準前缺的 4 支:「要先量齊 4 支基準」、約需 18 秒", "要先量齊 4 支基準" in e and "約需 18 秒" in e, e)
+     finally:
+         _ck_cleanup(tmp)
+ 
+ 
+ def t_choice_kill_merge_failed_names():
+     """[選擇點變異加速第二段 S8] 合併失敗名單從寬:失敗案例 `p.K::aCase[1]`、`p.K::aCase[2]`、合併道 aCase → 名單 [aCase];合併道 foo 與 A.foo、
+     失敗 `p.A::foo` → 兩支都列、照合併道原排序。回傳形狀照舊是 (類, 原因, 計不計斷路器)。判準來源:計劃預期值表 S8。
+     翻紅釘:要求恰好一筆 → 第一案(兩筆對到 aCase)空而紅;只認等於 → 第二案缺 A.foo 或 foo 而紅;照字母排 → 第三案順序紅。"""
+@@ -166048,26 +166060,26 @@ def t_choice_kill_merge_event_fields():
+         m = _load_lumos_inproc()
+         loc = f"{_CHOICE_MAIN}:5"
+         names = (("app", "aCase"), ("app", "bCase"), ("lib", "kCase"))
+         tests = [{"plat": p, "name": n, "ref": f"{p}:{n}", "clauses": [f"Projects/選擇_計劃#S{i}"], "plans": ["Projects/選擇_計劃.md"],
+                   "keys": [("Projects/選擇_計劃.md", i)]} for i, (p, n) in enumerate(names, 1)]
+         kr = m._ChoiceKillRun(types.SimpleNamespace(find=lambda _n: "Projects/選擇_計劃.md"), Path("/nonexistent"), "d" * 40,
+                               {"tests": tests, "live": ["Projects/選擇_計劃.md"]}, {}, "s" * 16, 60)
+         kr.out = io.StringIO()
+         ident = {"file": _CHOICE_MAIN, "fp": "f" * 16, "row": "C-7", "old": "o", "new": "n", "new_sha": "a" * 16}
+         kr.plan_of[loc] = {"x": {"file": _CHOICE_MAIN, "line": 5, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident}}, "order": list(names),
+-                           "tests": {(t["plat"], t["name"]): t for t in tests}, "rows": {}, "done": False, "plats": {"app", "lib"}}
++                           "tests": {(t["plat"], t["name"]): t for t in tests}, "rows": {}, "done": False, "plats": {("app", None), ("lib", None)}}
+         kr.recipes = [{"invariant": f"{loc}|{n}", "test": n, "platform": p, "file": _CHOICE_MAIN, "old": "o", "new": "n", "group": loc} for p, n in names]
+         got = []
+ 
+         def fake_gk(env, node, recipes_override=None, on_row=None, merge=None, **_kw):
+-            merge.kinds[("app", loc)] = "fail"
++            merge.kinds[(("app", None), loc)] = "fail"
+             for rr in recipes_override:
+                 on_row({"recipe_id": m._kill_recipe_id("Projects/選擇_計劃.md", rr), "platform": rr["platform"], "group": rr["group"], "verdict": "survived",
+                         "weak": False, "weak_why": [], "detail": "", "compile_error": False, "fail_excerpt": "", "ran_solo": rr["platform"] == "app"})
+             return 0
+         saved = (m.cmd_guard_kill, m._choice_record)
+         m.cmd_guard_kill, m._choice_record = fake_gk, (lambda _rr, _h, extra: got.append(extra) or True)
+         try:
+             with contextlib.redirect_stderr(io.StringIO()):
+                 kr.run()
+         finally:
+@@ -166135,21 +166147,21 @@ def t_choice_kill_merge_off_reasons():
+                                                     ("只守 1 支(去重)而時限也不夠", ["aCase", "aCase"], 1.0, "合併道不足 2 支", {}, False)):
+             mg = m._KillMerge(_ckm_time.monotonic() + 10 ** 6)
+             mg.remaining = lambda rem=rem: rem
+             err = io.StringIO()
+             m._secev_tq = (lambda: None) if no_tq else saved_tq
+             try:
+                 with contextlib.redirect_stderr(err):
+                     got = m._kill_merge_ready(mg, _ckm_ready_ctx(tmp, **kw), methods)
+             finally:
+                 m._secev_tq = saved_tq
+-            check(f"S10 {label} → 不合併、mg.plats {{app: (False, {why})}}、印一行", got is None and mg.plats == {"app": (False, why)}
++            check(f"S10 {label} → 不合併、mg.plats {{app: (False, {why})}}、印一行", got is None and mg.plats == {("app", None): (False, why)}
+                   and err.getvalue() == f"⚠ app:這次不合併({why}),照逐支跑\n", f"{got} {mg.plats} {err.getvalue()!r}")
+         jobs = []
+         for i, beh in enumerate(({"bravoCase": {"base_red": True}, "charlieCase": {"base_red": True}}, {"__merge__": {"base": "misname"}})):
+             root, fake = _ckm_repo(2, beh)
+             roots += [root, fake]
+             jobs.append((root, fake, (), tmp / f"{i}.log", "3", {}))
+         rs = _ckm_run_many(jobs)
+         for (label, why, line), job, r in zip((("合併道不足 2 支", "合併道不足 2 支", "⚠ kotlin-junit:這次不合併(合併道不足 2 支),照逐支跑"),
+                                                ("合併基準有支對不到名字", "合併基準:對不到名字", "⚠ kotlin-junit:1 支對不到結果檔裡的名字,這個平台組這次不合併")), jobs, rs):
+             runs = _ck_gov(job[0], kind="run")
+@@ -166158,21 +166170,21 @@ def t_choice_kill_merge_off_reasons():
+         cfg = {"platforms": {"app": {"profile": "kotlin-junit", "root": ".", "run_cmd": _CKM_CMD},
+                              "lib": {"profile": "kotlin-junit", "root": ".", "run_cmd": _CKM_CMD}}, "default_platform": "app"}
+         root, fake = _ckm_repo(2, {"__merge_by__": {"kiloCase,limaCase": {"base": "hang"}}}, tests=("alphaCase", "bravoCase", "kiloCase", "limaCase"), config=cfg)
+         roots += [root, fake]
+         mg = m._KillMerge(_ckm_time.monotonic() + 600)
+         recs = _ckm_recipes([1], tests=("alphaCase", "bravoCase"), plat="app") + _ckm_recipes([1], tests=("kiloCase", "limaCase"), plat="lib")
+         _rc, _o, err = _ckm_inproc(root, fake, lambda mm: mm.cmd_guard_kill(
+             mm.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=recs, source="choice-kill", stop_group_on=mm._CHOICE_STOP_ON,
+             on_row=lambda _r: None, should_stop=lambda: False, merge=mg), log=tmp / "two.log")
+         check("S10 兩平台:app 合併、lib 合併基準逾時 → mg.plats {app: 啟用, lib: (False, 合併基準:逾時)}",
+-              mg.plats == {"app": (True, ""), "lib": (False, "合併基準:逾時")}, f"{mg.plats}\n{err[-300:]}")
++              mg.plats == {("app", None): (True, ""), ("lib", None): (False, "合併基準:逾時")}, f"{mg.plats}\n{err[-300:]}")
+         kr = types.SimpleNamespace(merge=mg, judged={}, plan_of={}, stats={"killed": 0, "survived": 0, "no_result": 0}, run_id="r", blobs=[],
+                                    interrupted=False, tests_sha="s", t0=_ckm_time.monotonic(), head="d" * 40, wrote_fail=0)
+         got = []
+         saved = m._choice_gate_event
+         m._choice_gate_event = lambda rr, kind, note, what, **kw: got.append(kw.get("extra")) or True
+         try:
+             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                 m._choice_kill_report(kr, {"changed": 0, "lines": [], "ast_grep": "", "unverified": []}, Path(root), "d" * 40, {}, [], 0, 0, 30, 60)
+         finally:
+             m._choice_gate_event = saved
+@@ -166182,21 +166194,21 @@ def t_choice_kill_merge_off_reasons():
+         roots += [root, fake]
+         mg = m._KillMerge(_ckm_time.monotonic() + 600)
+ 
+         def fn(mm, mg=mg, root=root):
+             stop_at = _ckm_time.monotonic() + 3
+             return mm.cmd_guard_kill(mm.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=_ckm_recipes([1, 2], tests=_CKM_TESTS + ("deltaCase",)),
+                                      source="choice-kill", stop_group_on=mm._CHOICE_STOP_ON, on_row=lambda _r: None,
+                                      should_stop=lambda: _ckm_time.monotonic() >= stop_at, merge=mg)
+         _rc, _o, err = _ckm_inproc(root, fake, fn, log=tmp / "deadline.log")
+         check("r2 e1 量基準途中總時限到 → mg.plats {kotlin-junit: (False, 時限到)}、沒收到訊號、不印「這次不合併」",
+-              mg.plats == {"kotlin-junit": (False, "時限到")} and mg.interrupted is False and "這次不合併" not in err, f"{mg.plats} {mg.interrupted}\n{err[-300:]}")
++              mg.plats == {("kotlin-junit", None): (False, "時限到")} and mg.interrupted is False and "這次不合併" not in err, f"{mg.plats} {mg.interrupted}\n{err[-300:]}")
+         # 代碼審 r3 n1:run 事件要從真的 choice-kill 讀(原本手建 kr 餵 _choice_kill_report,interrupted 恆假)。行程內跑 cmd_choice_kill:
+         # 單價縮成 0.1 秒讓時限門過、總時限 4 秒;守 alpha(快)與 bravo(單支基準睡 8 秒)→ bravo 被剩下時限截斷時總時限已用完 → 記時限到、整次停
+         root, fake = _ckm_repo(1, {"__base_sleep_by__": {"bravoCase": 8}}, tests=("alphaCase", "bravoCase"))
+         roots += [root, fake]
+         saved_unit = m._CHOICE_MERGE_UNIT_SECS
+         m._CHOICE_MERGE_UNIT_SECS = 0.1
+         try:
+             _rc, _o, err = _ckm_inproc(root, fake, lambda mm, root=root: mm.cmd_choice_kill(mm.Env(Path(root) / _KSP_V), diff="main..HEAD", max_seconds=4.0),
+                                        log=tmp / "real-deadline.log")
+         finally:
+@@ -166217,21 +166229,21 @@ def t_choice_kill_merge_off_reasons():
+                 stop_at = _ckm_time.monotonic() + 1.5
+                 if want == "中斷":   # should_stop 恆假:只靠 mg.interrupted 這一半判(總時限那案只靠 should_stop 那一半,兩半各有一案守)
+                     threading.Timer(1.5, mg.on_signal).start()
+                     stop = lambda: False   # noqa: E731
+                 else:
+                     stop = lambda: _ckm_time.monotonic() >= stop_at   # noqa: E731
+                 return mm.cmd_guard_kill(mm.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=_ckm_recipes([1]), source="choice-kill",
+                                          stop_group_on=mm._CHOICE_STOP_ON, on_row=lambda _r: None, should_stop=stop, merge=mg)
+             _rc, _o, err = _ckm_inproc(root, fake, fn, log=tmp / f"b1-{want}.log")
+             check(f"r3 b1 量最後一支單支基準時{label} → mg.plats {{kotlin-junit: (False, {want})}}、不印「這次不合併」",
+-                  mg.plats == {"kotlin-junit": (False, want)} and "這次不合併" not in err, f"{mg.plats}\n{err[-300:]}")
++                  mg.plats == {("kotlin-junit", None): (False, want)} and "這次不合併" not in err, f"{mg.plats}\n{err[-300:]}")
+     finally:
+         _ck_cleanup(*roots, tmp)
+ 
+ 
+ # ── 選擇點變異加速第五段(Projects/選擇點變異加速第五段_計劃):合併基準有失敗時移出紅的測試、剩下的再跑合併基準 ──
+ # 判準來源:計劃〈預期值表〉S1–S5 各列(輸入照抄、預期照抄;S6 是 manual)。假 Gradle 同上(_CKM_GRADLE),新鍵 __mfail_by__
+ # ({這次帶的測試名用逗號接起來: {狀態: [紅的名字]}})造得出「移出後通過」。
+ _CKM_T4 = ("alphaCase", "bravoCase", "charlieCase", "deltaCase")
+ _CKM_ABCD, _CKM_ACD, _CKM_AD = "alphaCase,bravoCase,charlieCase,deltaCase", "alphaCase,charlieCase,deltaCase", "alphaCase,deltaCase"
+ 
+@@ -166254,21 +166266,21 @@ def _ckm_iso_base(m, tmp, plan, spend, rem, between=None, names=("aCase", "bCase
+         got = _ckm_re.findall(r"--tests '\*(\w+)'", cmd)
+         red = plan[k]
+         rdir.mkdir(parents=True, exist_ok=True)
+         (rdir / "TEST-x.VmTest.xml").write_text('<testsuite name="x.VmTest" tests="%d">%s</testsuite>' % (len(got), "".join(
+             '<testcase name="%s" classname="x.VmTest">%s</testcase>' % (n, '<failure message="m">x</failure>' if n in red else "") for n in got)),
+             encoding="utf-8")
+         state["rem"] -= spend[k]
+         return (1 if red else 0), "", float(spend[k]), False
+     mg = m._KillMerge(_ckm_time.monotonic() + 600)
+     mg.remaining = lambda: state["rem"]
+-    cx = types.SimpleNamespace(plat="kotlin", run_cmd=_CKM_CMD, baselines={cmd_of[n]: (0, "", 10.0, False, False) for n in names},
++    cx = types.SimpleNamespace(plat="kotlin", gkey=("kotlin", None), module=None, run_cmd=_CKM_CMD, baselines={cmd_of[n]: (0, "", 10.0, False, False) for n in names},
+                                hk=types.SimpleNamespace(between=between or (lambda: None), should_stop=None), floor=2.0, run_dir=str(tmp),
+                                mstate={"r": 0, "unsure": set()}, merge_need=None)
+     shx = dict(sh, rdir=str(rdir), tq=m._secev_tq(), init=None)
+     saved = m._kill_run
+     err = io.StringIO()
+     try:
+         m._kill_run = fake_run
+         with contextlib.redirect_stderr(err):
+             try:
+                 got = m._kill_merge_base(mg, cx, names, "ident", shx)
+@@ -166294,28 +166306,28 @@ def t_choice_kill_merge_isolate_failing():
+     m = _load_lumos_inproc()
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm-"))
+     roots = []
+     try:
+         # S4 上限、S1 回傳通過那次:第一次 b 紅花 45 秒,剩 5 秒;重跑 a、c、d 通過花 3 秒
+         got, calls, mg, err = _ckm_iso_base(m, tmp, [["bCase"], []], [45, 3], 50)
+         check("S4 第一次合併基準上限 = min(max(40 × 2, 下限), 剩 50) = 50;移出重跑上限 ≤ 5",
+               len(calls) == 2 and calls[0][0] == 50.0 and calls[1][0] <= 5.0, str([c[0] for c in calls]))
+         check("S1 回傳的合併道是 a、c、d,合併指令與耗時是通過那一次的(不含 bCase、3 秒)",
+               isinstance(got, tuple) and got[0] == ["aCase", "cCase", "dCase"] and got[1] == calls[1][1] and "bCase" not in got[1] and got[2] == 3.0, str(got))
+-        check("S1 mg.isolated {kotlin: {lane 4, n 1, names [bCase]}}", mg.isolated == {"kotlin": {"lane": 4, "n": 1, "names": ["bCase"]}}, str(mg.isolated))
++        check("S1 mg.isolated {kotlin: {lane 4, n 1, names [bCase]}}", mg.isolated == {("kotlin", None): {"lane": 4, "n": 1, "names": ["bCase"]}}, str(mg.isolated))
+         check("S1 標準錯誤印「⚠ kotlin:合併基準有 1 支只在一起跑時紅,移出合併道、逐支跑:bCase」",
+               "⚠ kotlin:合併基準有 1 支只在一起跑時紅,移出合併道、逐支跑:bCase\n" in err and "不合併" not in err, err)
+         # S3 次數上限(移出重跑最多 2 次):五支 a–e,b 紅、c 紅、d 紅、之後才會通過 → 第二次移出重跑仍紅就停、不合併(第三次不跑)
+         got, calls, mg, err = _ckm_iso_base(m, tmp, [["bCase"], ["cCase"], ["dCase"], []], [1, 1, 1, 1], 500,
+                                             names=("aCase", "bCase", "cCase", "dCase", "eCase"))
+         check("S3 移出重跑最多 2 次:第二次仍紅 → 共 3 次合併基準、不合併、不記 isolated",
+-              got is None and len(calls) == 3 and mg.isolated == {} and mg.plats.get("kotlin") == (False, "合併基準:有失敗"), f"{got} {len(calls)} {mg.plats}")
++              got is None and len(calls) == 3 and mg.isolated == {} and mg.plats.get(("kotlin", None)) == (False, "合併基準:有失敗"), f"{got} {len(calls)} {mg.plats}")
+         # S3 停止訊號:第二次 between(移出重跑之前)丟 _KillHalt
+         n_between = [0]
+ 
+         def between():
+             n_between[0] += 1
+             if n_between[0] >= 2:
+                 raise m._KillHalt()
+         got, calls, mg, err = _ckm_iso_base(m, tmp, [["bCase"], []], [1, 1], 500, between=between)
+         check("S3 移出重跑之前收到停止訊號 → 丟 _KillHalt、只跑了第一次合併基準、不記 isolated",
+               isinstance(got, m._KillHalt) and len(calls) == 1 and mg.isolated == {}, f"{got} {calls} {mg.isolated}")
+@@ -166424,35 +166436,37 @@ def t_choice_kill_merge_isolate_solo():
+               ph == {"1": ["alphaCase,charlieCase", "bravoCase"], "2": ["alphaCase,charlieCase", "bravoCase"]}, f"{ph}\n{r.stderr[-400:]}")
+         evs = _ck_by_file(_ck_gov(root, kind="choice-kill"))
+         e1, e2 = evs.get(_ck_fp(1, 2), {}), evs.get(_ck_fp(2, 2), {})
+         check("S2 b 紅 → 壞法 1 killed by bravoCase、judged single、single_runs 1",
+               (e1.get("verdict"), e1.get("killing_test"), e1.get("judged"), e1.get("single_runs")) == ("killed", "kotlin-junit:bravoCase", "single", 1), str(e1))
+         check("S2 b 綠 → 壞法 2 survived、judged single、single_runs 1",
+               (e2.get("verdict"), e2.get("judged"), e2.get("single_runs")) == ("survived", "single", 1), str(e2))
+         runs = _ck_gov(root, kind="run")
+         check("S2 run 那筆 merged 0、single 2", runs and (runs[-1].get("merged"), runs[-1].get("single")) == (0, 2), str(runs[-1:])[-300:])
+         # 只守 b 的壞法(行程內帶臨時配方):不開快篩、直接逐支;同一次另一個守 a、b、c 的壞法照快篩 a、c 再補跑 b
+-        root, fake = _ckm_repo(2, beh)
++        # 第三個壞法只綁留在合併道裡的 a、c(快篩全綠 → 整批判存活、進 mg.survived):給「不進 mg.survived」那條當同鍵查得到的正向對照
++        root, fake = _ckm_repo(3, beh)
+         roots += [root, fake]
+         rows = []
+         mg = m._KillMerge(_ckm_time.monotonic() + 600)
+         log2 = tmp / "onlyb.log"
+         _rc, _o, err = _ckm_inproc(root, fake, lambda mm: mm.cmd_guard_kill(
+-            mm.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=_ckm_recipes([1], tests=("bravoCase",)) + _ckm_recipes([2]),
++            mm.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=_ckm_recipes([1], tests=("bravoCase",)) + _ckm_recipes([2])
++            + _ckm_recipes([3], tests=("alphaCase", "charlieCase")),
+             source="choice-kill", stop_group_on=mm._CHOICE_STOP_ON, on_row=rows.append, should_stop=lambda: False, merge=mg), log=log2)
+         ph = _ckm_phase(_ckm_calls(log2))
+         check("S2 只守 b 的壞法 → 不開快篩、直接逐支 b;守 a、b、c 的照快篩 a、c 再補跑 b",
+-              ph == {"1": ["bravoCase"], "2": ["alphaCase,charlieCase", "bravoCase"]}, f"{ph}\n{err[-400:]}")
++              ph == {"1": ["bravoCase"], "2": ["alphaCase,charlieCase", "bravoCase"], "3": ["alphaCase,charlieCase"]}, f"{ph}\n{err[-400:]}")
+         g2 = {r_["test"]: (r_["verdict"], r_["ran_solo"]) for r_ in rows if r_.get("group") == "g2"}
+-        check("S2 守 a、b、c 那個:a、c 是快篩交的 survived(沒逐支)、b 逐支 survived;不進 mg.survived",
++        check("S2 守 a、b、c 那個:a、c 是快篩交的 survived(沒逐支)、b 逐支 survived;不進 mg.survived(只守 a、c 的第三個有進)",
+               g2 == {"alphaCase": ("survived", False), "charlieCase": ("survived", False), "bravoCase": ("survived", True)}
+-              and "g2" not in mg.survived.get("kotlin-junit", set()), f"{g2} {mg.survived}")
++              and mg.survived.get(("kotlin-junit", None)) == {"g3"}, f"{g2} {mg.survived}")
+     finally:
+         _ck_cleanup(*roots, tmp)
+ 
+ 
+ # ── 選擇點表第二批(Projects/選擇點表第二批常見誤用寫法_計劃)──
+ # 判準來源:計劃〈預期值表〉S1–S8 各列(輸入照抄、預期照抄)。S1–S4 測 lumos 這一側(錨點、選行、編輯、型別前提):規則文字寫在測試裡、
+ # 列是合成的(不讀真型錄、不讀真規則,撤列不會讓它們紅),ast-grep 照真的跑、輸出交給 lumos 剖(輸入形狀是真的);規則本身該不該命中由 S6
+ # 讀真規則與真樣本核對。本機沒裝 ast-grep 時要 ast-grep 的那半印一行跳過,CI 裝了照跑。
+ 
+ _CB2_CATS = ["AOR", "LCR", "ROR", "UOI", "SBR", "API", "NUL"]
+@@ -169242,21 +169256,21 @@ def t_choice_cov_groovy_dep():
+               r.stdout.strip() == "[compileDebugKotlin, compileDebugJavaWithJavac]", f"{r.stdout}\n{r.stderr[-400:]}")
+     finally:
+         _ck_cleanup(tmp)
+ 
+ 
+ def _ckc_cb_stub(m, names, meth, remaining=10 ** 6):
+     """不跑 Gradle 的 _KillCovBase 樣板:走真的建構子(建構子多欄位時樣板跟著有,代碼審 r3 架構對齊 #2);prep 只給 remaining、interrupted、
+     _cache_path(回 None)、state;c 只給建構子、名稱檢查與 red_rerun 用到的欄位;meth 覆寫成指定的方法名(測不合法名字用)。"""
+     import types
+     prep = types.SimpleNamespace(remaining=lambda: remaining, interrupted=False, state={}, _cache_path=lambda plat, n: None)
+-    c = types.SimpleNamespace(pentry={"profile": {"name_filter": "ident"}, "root": tempfile.gettempdir()}, coll_cache={}, plat="kotlin-junit",
++    c = types.SimpleNamespace(pentry={"profile": {"name_filter": "ident"}, "root": tempfile.gettempdir()}, coll_cache={}, plat="kotlin-junit", gkey=("kotlin-junit", None), module=None,
+                               run_dir=tempfile.gettempdir(), mstate={}, scratch=tempfile.gettempdir(), pdata={}, floor=3.0, run_cmd="true", baselines={})
+     cb = m._KillCovBase(prep, c, list(names), {""}, None, "/nonexistent.exec", "Debug", None)
+     cb.meth = dict(meth)
+     cb._cmd = {n: "true" for n in names}
+     return cb
+ 
+ 
+ def t_choice_cov_name_check():
+     """[選擇點存活回指 代碼審 r2 通才 g1] 覆蓋路徑自己的名稱檢查:測試方法名不合法(含半形逗號)→ 那支覆蓋記「名稱檢查沒過」、不進要量的清單,
+     合法的照量。翻紅釘:拿掉名稱檢查 → b,Case 進了要量的清單而紅。"""
+@@ -170359,23 +170373,23 @@ def _ckcc_unit(m, tmp, files, plist, probes=None, cmd_bad="BAD", shift=0):
+         (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+         (wt / rel).write_text(text, encoding="utf-8")
+     log = Path(tmp) / "calls.log"
+     chk = Path(tmp) / "chk.py"
+     chk.write_text(f"import os, sys, json\nSHIFT = {int(shift)}\nroot = sys.argv[1]\nbad = sys.argv[2]\nerr = []\nsnap = {{}}\n"
+                    "for d, _s, fs in os.walk(root):\n    for f in fs:\n        if f.endswith('.kt'):\n            p = os.path.join(d, f)\n"
+                    "            t = open(p, encoding='utf-8').read()\n            snap[os.path.relpath(p, root)] = t\n"
+                    "            for no, ln in enumerate(t.split('\\n'), 1):\n                if bad in ln:\n                    err.append(f'e: file://{p}:{no + SHIFT}:1 boom')\n"
+                    f"open({str(log)!r}, 'a').write(json.dumps(snap) + '\\n')\nprint('\\n'.join(err))\nsys.exit(1 if err else 0)\n", encoding="utf-8")
+     calls = []
+-    prep = m._KillPrep(_ckm_time.monotonic() + 600, set(), {}, None, compile={"p"}, cbudget=300.0,
++    prep = m._KillPrep(_ckm_time.monotonic() + 600, set(), {}, None, compile={("p", None)}, cbudget=300.0,
+                        on_invalid=lambda g, ident, cleared: calls.append((g, cleared)), on_swap=lambda plat, g, bad: [], recipes_of=None, probes=probes or {})
+-    c = types.SimpleNamespace(plat="p", plist=list(plist), wt=str(wt), wt_real=_os_mod.path.realpath(str(wt)), run_dir=str(wt), floor=20.0,
++    c = types.SimpleNamespace(plat="p", gkey=("p", None), module=None, plist=list(plist), wt=str(wt), wt_real=_os_mod.path.realpath(str(wt)), run_dir=str(wt), floor=20.0,
+                               mstate={"w": 0, "r": 0, "unsure": set()}, run_cmd="x", results=[])
+     kc = m._KillCompile(prep, c)
+     import shlex as _shlex
+     kc.cmd = f"{_shlex.quote(sys.executable)} {_shlex.quote(str(chk))} {_shlex.quote(c.wt_real)} {cmd_bad}"
+     kc.t0 = _ckm_time.monotonic()
+     return kc, calls, log
+ 
+ 
+ def t_choice_compile_probe_split():
+     """[第二段 r1 B(正確性 #2、邊界 #1)] 探針:兩行舊候選同批,一行永久編不過、一行能編 → 整批紅時逐個單獨編,能編的那一行記補償(cleared)、
+@@ -170525,23 +170539,23 @@ def t_choice_compile_swap_keeps_other_plat():
+         ident2 = dict(ident, new="n2", new_sha="b" * 16)
+         names = (("app", "aCase"), ("lib", "kCase"))
+         tests = [{"plat": q, "name": n, "ref": f"{q}:{n}", "clauses": [f"Projects/選擇_計劃#S{i}"], "plans": ["Projects/選擇_計劃.md"],
+                   "keys": [("Projects/選擇_計劃.md", i)]} for i, (q, n) in enumerate(names, 1)]
+         guard = {"tests": tests, "live": ["Projects/選擇_計劃.md"], "pdata": {"platforms": {"app": {"root": str(tmp)}, "lib": {"root": str(tmp)}}}}
+         kr = m._ChoiceKillRun(types.SimpleNamespace(find=lambda _n: "Projects/選擇_計劃.md"), tmp, "d" * 40, guard, {}, "s" * 16, 60)
+         kr.out, kr.rel = io.StringIO(), "Projects/選擇_計劃.md"
+         x = {"file": _CHOICE_MAIN, "line": 5, "fp": "f" * 16, "mutant": {"row": "C-7", "identity": ident},
+              "more": lambda skip=(): {"row": "C-7", "identity": ident2} if "b" * 16 not in skip else None}
+         kr.plan_of[loc] = {"x": x, "order": list(names), "tests": {(t["plat"], t["name"]): t for t in tests}, "rows": {}, "done": False,
+-                           "plats": {"app", "lib"}, "cov": {}, "full_n": 2}
++                           "plats": {("app", None), ("lib", None)}, "cov": {}, "full_n": 2}
+         kr.plan_of[loc]["rows"][("app", "aCase")] = {"verdict": "survived", "weak": False, "compile_error": False}
+-        new = kr.on_swap("lib", loc, {"a" * 16})
++        new = kr.on_swap(("lib", None), loc, {"a" * 16})
+         rows = kr.plan_of[loc]["rows"]
+         check("議題 13 B 組換候選:A 組已跑的列留著、B 拿到新候選的配方", ("app", "aCase") in rows and [r["test"] for r in new] == ["kCase"]
+               and kr.plan_of[loc]["x"]["mutant"]["identity"]["new_sha"] == "b" * 16, f"{rows} {new}")
+         kr.plan_of[loc]["rows"][("lib", "kCase")] = {"verdict": "survived", "weak": False, "compile_error": False}
+         check("議題 13 ★對照★ B 交了列 → 兩支都有列,湊得齊", len(kr.plan_of[loc]["rows"]) == len(kr.plan_of[loc]["order"]), str(kr.plan_of[loc]["rows"]))
+     finally:
+         _ck_cleanup(tmp)
+ 
+ 
+ def t_choice_compile_truncated_keeps_errors():
+@@ -170575,21 +170589,21 @@ def t_kill_revert_shared():
+ 
+     def spy(wt, wt_real, target, mstate, wait=True):
+         seen.append(Path(target).name)
+         return orig(wt, wt_real, target, mstate, wait=wait)
+     try:
+         subprocess.run(["git", "init", "-q", str(tmp)], check=True)
+         (tmp / "A.kt").write_text("val a = 1\n", encoding="utf-8")
+         subprocess.run(["git", "-C", str(tmp), "add", "A.kt"], check=True)
+         subprocess.run(["git", "-C", str(tmp), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a"], check=True)
+         m._kill_revert = spy
+-        c = types.SimpleNamespace(wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), mstate={"w": 0, "r": 0, "unsure": set()}, results=[], plat="p")
++        c = types.SimpleNamespace(wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), mstate={"w": 0, "r": 0, "unsure": set()}, results=[], plat="p", gkey=("p", None), module=None)
+         (tmp / "A.kt").write_text("val a = 2\n", encoding="utf-8")
+         m._kill_merge_restore(c, _os_mod.path.realpath(str(tmp / "A.kt")), {})
+         merge_ok = seen == ["A.kt"] and (tmp / "A.kt").read_text(encoding="utf-8") == "val a = 1\n"
+         seen.clear()
+         prep = m._KillPrep(_ckm_time.monotonic() + 600, set(), {}, None)
+         kc = m._KillCompile(prep, types.SimpleNamespace(**vars(c), run_cmd="x", floor=20.0, run_dir=str(tmp), plist=[]))
+         t = _os_mod.path.realpath(str(tmp / "A.kt"))
+         (tmp / "A.kt").write_text("val a = 3\n", encoding="utf-8")
+         kc.restore([t], {t: "val a = 1\n"})
+         comp_ok = seen == ["A.kt"] and (tmp / "A.kt").read_text(encoding="utf-8") == "val a = 1\n"
+@@ -170702,21 +170716,21 @@ def t_kill_target_git_shared():
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckcc-"))
+     try:
+         wt = tmp / "wt"
+         (wt / ".git").mkdir(parents=True)
+         (wt / ".git" / "x.kt").write_text("val g = 1\n", encoding="utf-8")
+         (wt / "A.kt").write_text("val a = 1\n", encoding="utf-8")
+         real = _os_mod.path.realpath(str(wt))
+         check("議題 14 _kill_target:.git 底下、.GIT 變體、逃逸都擋;一般的照收",
+               m._kill_target(str(wt), real, ".git/x.kt")[0] is None and m._kill_target(str(wt), real, "sub/.GIT/y.kt")[0] is None
+               and m._kill_target(str(wt), real, "../out.kt")[0] is None and m._kill_target(str(wt), real, "A.kt")[0] == _os_mod.path.join(real, "A.kt"), "")
+-        c = types.SimpleNamespace(wt=str(wt), wt_real=real, mstate={"w": 0, "r": 0, "unsure": set()}, results=[], plat="p", override=True,
++        c = types.SimpleNamespace(wt=str(wt), wt_real=real, mstate={"w": 0, "r": 0, "unsure": set()}, results=[], plat="p", gkey=("p", None), module=None, override=True,
+                                   baselines={}, run_cmd="x {method}")
+         got = m._kill_merge_apply(c, {"file": ".git/x.kt", "old": "val g = 1", "new": "val g = 2"}, [], "ident")
+         check("議題 14 合併快篩套壞法不寫進 .git(回 single、檔沒變)", got == (None, "single") and (wt / ".git" / "x.kt").read_text(encoding="utf-8") == "val g = 1\n", str(got))
+     finally:
+         _ck_cleanup(tmp)
+     root, fake = _ckm_repo(1, {})
+     try:
+         rows = []
+         rec = [{"invariant": "gx|alphaCase", "test": "alphaCase", "file": ".git", "old": "gitdir:", "new": "gitdxr:", "group": "gx"}]
+         _rc, _o, err = _ckm_inproc(root, fake, lambda mm: mm.cmd_guard_kill(mm.Env(Path(root) / _KSP_V), "Projects/選擇_計劃", recipes_override=rec,
+@@ -172206,21 +172220,21 @@ def t_kill_mtime_settle_shared():
+     """[第三段 r1 架構對齊 #1] 還原後讀回修改時間只有一份(_kill_mtime_settle):_kill_revert 的後半、合批編譯 git checkout 失敗改直接寫回原文那條路都走它。
+     翻紅釘:restore 那條路改回手寫 → 寫回原文那案沒記到而紅。"""
+     import types
+     m = _load_lumos_inproc()
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-ckcc-"))
+     seen = []
+     orig = m._kill_mtime_settle
+     try:
+         m._kill_mtime_settle = lambda t, ms: (seen.append(Path(t).name), orig(t, ms))[1]
+         (tmp / "A.kt").write_text("val a = 3\n", encoding="utf-8")
+-        c = types.SimpleNamespace(wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), mstate={"w": 0, "r": 0, "unsure": set()}, results=[], plat="p",
++        c = types.SimpleNamespace(wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)), mstate={"w": 0, "r": 0, "unsure": set()}, results=[], plat="p", gkey=("p", None), module=None,
+                                   run_cmd="x", floor=20.0, run_dir=str(tmp), plist=[])
+         kc = m._KillCompile(m._KillPrep(_ckm_time.monotonic() + 600, set(), {}, None), c)
+         t = _os_mod.path.realpath(str(tmp / "A.kt"))
+         kc.restore([t], {t: "val a = 1\n"})
+         check("架構對齊 #1 git checkout 失敗、直接寫回原文 → 修改時間走 _kill_mtime_settle、內容回原版", seen == ["A.kt"]
+               and (tmp / "A.kt").read_text(encoding="utf-8") == "val a = 1\n", str(seen))
+     finally:
+         m._kill_mtime_settle = orig
+         _ck_cleanup(tmp)
+ 
+@@ -174796,41 +174810,41 @@ def _cki_site(n):
+     mctx, repo 路徑, 原文)。"""
+     import types
+     tmp = Path(tempfile.mkdtemp(prefix="gctl-cki-"))
+     src = _choice_wrap(_ck_body(n))
+     (tmp / _CHOICE_MAIN).parent.mkdir(parents=True, exist_ok=True)
+     (tmp / _CHOICE_MAIN).write_text(src, encoding="utf-8")
+     for a in (("init", "-q", "-b", "main"), ("config", "user.email", "t@t.t"), ("config", "user.name", "t"), ("add", "-A"), ("commit", "-qm", "init")):
+         subprocess.run(["git", *a], cwd=tmp, capture_output=True)
+     scratch = tmp / "scratch"
+     scratch.mkdir()
+-    c = types.SimpleNamespace(plat="kotlin-junit", plist=[], pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"},
++    c = types.SimpleNamespace(plat="kotlin-junit", gkey=("kotlin-junit", None), module=None, plist=[], pentry={"root": str(tmp), "profile": {"name_filter": "ident"}, "profile_name": "kotlin-junit"},
+                               run_cmd=_CKM_CMD, pdata={"platforms": {}}, run_dir=str(tmp), wt=str(tmp), wt_real=_os_mod.path.realpath(str(tmp)),
+                               mstate={"w": 0, "r": 0, "unsure": set()}, floor=3.0, coll_cache={}, scratch=str(scratch), hk=None, results=[])
+     return c, tmp, src
+ 
+ 
+ def _cki_item(i, tests=("alphaCase",)):
+     """第 i 行(`val k<i> = a<i> === b<i>`)的觀測項(形狀同 infect() 交給 _InfectPrep 的)。"""
+     old = f"        val k{i} = a{i} === b{i}"
+     ns = old.index(f"a{i} === b{i}")
+     return {"loc": _ck_loc(i), "id": f"i{i}", "file": _CHOICE_MAIN, "old": old, "node_s": ns, "node_e": ns + len(f"a{i} === b{i}"),
+             "node_old": f"a{i} === b{i}", "node_new": f"a{i} !== b{i}", "tests": list(tests)}
+ 
+ 
+ def _cki_prep(m, items, cfg, window=600.0, n=None, calls_max=None):
+     """跑一次 _InfectPrep.run(假現場、假執行器、假時鐘)→ (結果 {定位: (結果, 原因, 測試名)}, 假執行器, 現場, 還原後原文相同?, 準備物件, 花掉的假秒數)。"""
+     c, tmp, src = _cki_site(n or max(int(it["id"][1:]) for it in items))
+     clock = _CkiClock()
+     clock.t = 1000.0
+     got = {}
+-    prep = m._InfectPrep({"kotlin-junit": items}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + window,
++    prep = m._InfectPrep({("kotlin-junit", None): items}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + window,
+                          **({"calls_max": calls_max} if calls_max else {}))
+     fake = _CkiFake(str(tmp), clock, cfg)
+     fake.c = c
+     prep.runner, prep.now = fake, (lambda: clock.t)
+     t0 = clock.t
+     try:
+         prep.run(c)
+         same = (tmp / _CHOICE_MAIN).read_text(encoding="utf-8") == src
+     finally:
+         _ck_cleanup(tmp)
+@@ -174957,21 +174971,21 @@ def t_choice_infect_instrument_check():
+             fk.c.mstate["unsure"].add(str(Path(fk.wt) / "Other.kt"))
+     got, fake, _c, same, *_r = _cki_prep(m, its, {"on_test": unsure, "infect": {"alphaCase": {"1": "R"}, "bravoCase": {"2": "R"}}})
+     check("S15 第一批跑完時 mstate[\"unsure\"] 變成非空 → 下一批不跑、記 unobserved(修改時間沒錯開);第一批照讀",
+           got.get(_ck_loc(2)) == ("unobserved", "修改時間沒錯開", []) and got.get(_ck_loc(1), ("",))[0] == "same"
+           and len([k for k, *_r in fake.calls if k == "test"]) == 1, f"{got} {fake.calls}")
+     c, tmp, _src = _cki_site(2)
+     try:
+         c.mstate["unsure"].add(str(tmp / "Other.kt"))
+         clock = _CkiClock()
+         got = {}
+-        prep = m._InfectPrep({"kotlin-junit": its}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
++        prep = m._InfectPrep({("kotlin-junit", None): its}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
+         prep.runner, prep.now = _CkiFake(str(tmp), clock, {}), (lambda: clock.t)
+         prep.run(c)
+         check("S15 mstate[\"unsure\"] 非空 → 那個平台組全記 unobserved(修改時間沒錯開)", all(got.get(_ck_loc(i)) == ("unobserved", "修改時間沒錯開", []) for i in (1, 2)),
+               str(got))
+     finally:
+         _ck_cleanup(tmp)
+     dup = dict(_cki_item(1, ("alphaCase",)), loc=_ck_loc(1) + "#b", id="i7")
+     got, fake, _c, same, *_r = _cki_prep(m, [_cki_item(1, ("alphaCase",)), dup], {"infect": {"alphaCase": {"1": "R"}}}, n=2)
+     check("S15 同一行兩個觀測式重疊 → 後一個記 unobserved(跟其他觀測重疊)、前一個照讀", got.get(_ck_loc(1) + "#b") == ("unobserved", "跟其他觀測重疊", [])
+           and got.get(_ck_loc(1), ("",))[0] == "same" and same, str(got))
+@@ -175043,21 +175057,21 @@ def t_choice_infect_eligible():
+     for label, run_cmd, ok in (("Gradle 單元測試任務", _CKM_CMD, True), ("非 Gradle", "{python} tests/run.py {method}", False)):
+         plat = (lambda rc: (lambda _q: m._choice_compile_cmd(rc) is not None and m._choice_merge_shape(rc) is not None))(run_cmd)
+         check(f"S3 平台組 run_cmd {label} → {'推得出' if ok else '推不出'}", (m._choice_infect_elig(x, p1, "clause", plat) == "") == ok, "")
+     # 測試名撞名、合併指令太長:要現場(結果資料夾、名稱索引)才判得出,走 _InfectPrep
+     it = _cki_item(1, ("alphaCase",))
+     c, tmp, _src = _cki_site(1)
+     try:
+         c.pentry = dict(c.pentry, profile={"name_filter": "plain"})
+         c.coll_cache[(str(tmp), "kotlin-junit")] = m._TitleIndex(["alphaCase", "my alphaCase"])
+         clock, got = _CkiClock(), {}
+-        prep = m._InfectPrep({q: [it]}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
++        prep = m._InfectPrep({(q, None): [it]}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
+         fake = _CkiFake(str(tmp), clock, {})
+         prep.runner, prep.now = fake, (lambda: clock.t)
+         prep.run(c)
+         check("S3 兩支觀測測試同名(名稱篩選會連帶選中)→ unobserved,測試名不能合併、不跑合併呼叫", got.get(_ck_loc(1)) == ("unobserved", "測試名不能合併", [])
+               and not [k for k, *_r in fake.calls if k == "test"], f"{got} {fake.calls}")
+     finally:
+         _ck_cleanup(tmp)
+     long_names = tuple(f"n{i:05d}" + "x" * 30 for i in range(1100))
+     got, fake, *_r = _cki_prep(m, [_cki_item(1, long_names)], {})
+     check("S3 合併指令超過 32768 位元組 → unobserved,指令太長", got.get(_ck_loc(1)) == ("unobserved", "指令太長", []), str(got))
+@@ -175424,21 +175438,21 @@ def t_choice_infect_crlf_apply():
+     c, tmp, _src = _cki_site(1)
+     try:
+         p = tmp / _CHOICE_MAIN
+         p.write_bytes(src.replace("\n", "\r\n").encode("utf-8"))
+         for a in (("add", "-A"), ("commit", "-qm", "crlf")):
+             subprocess.run(["git", "-c", "core.autocrlf=false", *a], cwd=tmp, capture_output=True)
+         before = p.read_bytes()
+         it = {"loc": _ck_loc(4), "id": "i1", "file": _CHOICE_MAIN, "old": ident["old"], "node_s": mut["node_s"], "node_e": mut["node_e"],
+               "node_old": mut["node_old"], "node_new": mut["node_new"], "tests": ["alphaCase"]}
+         clock, got = _CkiClock(), {}
+-        prep = m._InfectPrep({"kotlin-junit": [it]}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
++        prep = m._InfectPrep({("kotlin-junit", None): [it]}, lambda loc, _p, r, why, tests: got.__setitem__(loc, (r, why, tests)), clock.t + 600)
+         fake = _CkiFake(str(tmp), clock, {"infect": {"alphaCase": {"1": "D"}}})
+         fake.c = c
+         prep.runner, prep.now = fake, (lambda: clock.t)
+         prep.run(c)
+         check("r2 C1 CRLF 檔、多行 old:觀測式套得上(infected),不記成重疊", got.get(_ck_loc(4), ("",))[0] == "infected", f"{got} {fake.calls}")
+         check("r2 C1 觀測還原後檔案位元組等於原版", p.read_bytes() == before, "")
+         sig = types.SimpleNamespace(cbudget=10000.0, csecs=0.0, remaining=lambda: 10000.0, interrupted=False)
+         kc = m._KillCompile(sig, c)
+         kc.runner = _CkiFake(str(tmp), clock, {})
+         res, ranges, later = kc.apply_compile({"g": (str(p.resolve()), ident["old"], ident["new"], {})})
+@@ -178752,21 +178766,21 @@ def t_cs_choice_guard_same_lang_judge():
+         import io
+         xs = _cs_run(root, fake, lambda mm: mm._choice_compute(Path(root), *_cs_rng(root), None, langs=("csharp",)))[0]
+         xr = _choice_line(xs, 7, _CS_MAIN)
+         rec = []
+         kr = object.__new__(m._ChoiceKillRun)
+         kr.cov_sha_of, kr.cov_n, kr.judged, kr.attempts, kr.stats = None, {"skipped": 0}, {}, {}, {"survived": 0}
+         kr.guard, kr.tests_sha, kr.run_id, kr.rr, kr.head, kr.wrote_fail, kr.out, kr.hints = guard2, after, "r1", Path(root), "h", 0, io.StringIO(), None
+         real_rec = m._choice_record
+         m._choice_record = lambda rr, head, extra: rec.append(extra) or True
+         try:
+-            kr.cov_judge(f"{_CS_MAIN}:7", {"x": xr})
++            kr.cov_judge(f"{_CS_MAIN}:7", {"x": xr, "rows": {}, "tests": {}})
+         finally:
+             m._choice_record = real_rec
+         check("S5 依覆蓋判存活那一筆:C# 行記的守的測試雜湊是 cov: 加 C# 平台那幾支的(不是全部守的測試的)",
+               len(rec) == 1 and rec[0].get("tests_sha") == "cov:" + after["csharp"] != "cov:" + after[None], str(rec)[:300])
+ 
+         class _Kr:
+             def __init__(self, *a, **k):
+                 self.run_id, self.plan_of, self.reach_n, self.prep, self.interrupted, self.wrote_fail, self.reach_only = "r1", {}, 0, None, False, 0, False
+ 
+             def add(self, x):
+@@ -179047,29 +179061,30 @@ def t_cs_choice_method_segment():
+     check("compile_check:csharp-xunit 平台寫 true 也回關,並記下來給提醒用",
+           m._platform_compile_flag({"compile_check": True}, "test", "csharp-xunit", "x {method}") is False and "test" in m._COMPILE_CHECK_IGNORED, str(m._COMPILE_CHECK_IGNORED))
+     m._COMPILE_CHECK_IGNORED.clear()
+     check("compile_check:kotlin-junit 平台寫 true 照舊回開、不記", m._platform_compile_flag({"compile_check": True}, "test", "kotlin-junit", "x {method}") is True
+           and not m._COMPILE_CHECK_IGNORED, str(m._COMPILE_CHECK_IGNORED))
+     import contextlib
+     import io
+     m._COMPILE_CHECK_IGNORED.add("platforms['api']")
+     guard = {"tests": [{"plat": "api"}, {"plat": "android"}],
+              "pdata": {"multiplatform": True, "platforms": {"api": {"profile_name": "csharp-xunit", "compile_check": False, "run_cmd": "x {method}"},
+-                                                            "android": {"profile_name": "kotlin-junit", "compile_check": False, "run_cmd": "x {method}"}}}}
++                                                            "android": {"profile_name": "kotlin-junit", "compile_check": True,
++                                                                        "run_cmd": "./gradlew :app:testDebugUnitTest --tests '*{method}'"}}}}
+     err = io.StringIO()
+     try:
+         with contextlib.redirect_stderr(err):
+             got = m._choice_kill_compile_plats(guard, False)
+     finally:
+         m._COMPILE_CHECK_IGNORED.clear()
+-    check("compile_check:C# 平台寫了 true → 跑壞法的指令提醒一行「這個平台不支援合批編譯,照逐支跑」、合批編譯的平台集合不含它",
+-          "提醒:平台 api 設了 compile_check: true,這個平台不支援合批編譯,照逐支跑" in err.getvalue() and "api" not in (got or set()), f"{got} {err.getvalue()}")
++    check("compile_check:C# 平台寫了 true → 跑壞法的指令提醒一行「這個平台不支援合批編譯,照逐支跑」、合批編譯的組(組鍵的集合)不含它、含旁邊開了的 android(正向對照)",
++          "提醒:平台 api 設了 compile_check: true,這個平台不支援合批編譯,照逐支跑" in err.getvalue() and ("android", None) in got and ("api", None) not in got, f"{got} {err.getvalue()}")
+ # ── C# 選擇點回指第一段:獨立找錯後的修補(每條先紅再修;判準來源寫在各支測試的說明)──
+ def _cs_fix_handles(got, rel):
+     """入口的回傳有沒有處理到 rel 這支檔的行(掃描結果裡有它的行,或放行、人裁指定回了目標)。"""
+     n = _cs_entry_norm(got)
+     if isinstance(n, list):
+         return any(t[0] == rel for t in n)
+     return isinstance(n, tuple) and bool(n) and n[0] == "waive" and n[2] == rel
+ 
+ 
+ def _cs_fix_shallow(root):
+@@ -180447,21 +180462,21 @@ def t_cs_choice_fix4_wording():
+         check("修4 ③ 基準不綠、跑不出結果 → 建議講讓綁定的那支真的跑到(被跳過、篩選、同名改綁含命名空間的全名),不講補強測試",
+               all("被跳過" in a and "含命名空間的全名" in a and "補強測試" not in a for a in (a_ab, a_er)), f"{a_ab}\n{a_er}")
+         a_sv = adv({"verdict": "survived"})
+         check("修4 ③ 存活 → 建議補強測試,並講等價時用 lint-waive 放行、不要寫回條款", "補強測試" in a_sv and "lint-waive" in a_sv and "不要寫回條款" in a_sv, a_sv)
+         a_ce = adv({"verdict": "killed_unattributed", "compile_error": True})
+         check("修4 ③ 壞法編不過(弱證據)→ 建議換一個編得過的壞法,不講 {method}", "換一個編得過的壞法" in a_ce and "{method}" not in a_ce, a_ce)
+         a_wk = adv({"verdict": "killed_unattributed", "compile_error": False})
+         check("修4 ③ ★對照★ 其他弱證據 → 照舊講 run_cmd 帶 {method}", "{method}" in a_wk, a_wk)
+         src = inspect.getsource(m._situation_rule_kill)
+         check("修4 ③ 人裁拒寫訊息的判定字樣經過對照表(error → 跑不出結果、abort → 基準不綠),建議來自 _situation_rule_kill_advice",
+-              '"error": "跑不出結果"' in src and '"abort": "基準不綠"' in src and "_situation_rule_kill_advice(r0, module_gap=gap)" in src, src[-600:])
++              '"error": "跑不出結果"' in src and '"abort": "基準不綠"' in src and "_situation_rule_kill_advice(r0)" in src, src[-600:])
+     finally:
+         for b in boxes:
+             b.close()
+         _ck_cleanup(*roots)
+ 
+ 
+ def t_cs_choice_fix2_cmd_boundaries():
+     """選擇點的 C# 跑法開跑前檢查的整詞比對不靠列舉符號:選項名前後「不是選項名會用的字元」(字母、數字、底線、連字號)就算邊界,所以緊接括號、分號、
+     直線、& 、反引號、> 都擋;同族的掛住傾印:字串裡任何一個 `--blame-hang-dump-type <值>` 的值不是 none 就擋(先寫 none 再寫 full、full 後面註解裡有 none
+     都擋),帶了掛住選項卻完全沒有設成 none 照舊擋。判錯的方向只能多擋。
+@@ -199199,21 +199214,21 @@ def t_csharp_lab_fixes2_merge_msg():
+         for label, kw, want_note in (("C# 平台", {"plat": "shop", "run_cmd": "dotnet test --filter FullyQualifiedName~{method}", "pentry": cs_pentry}, True),
+                                      ("另一個 C# 平台名(走 _bound_is_cs,不比字面)", {"plat": "shop", "run_cmd": "dotnet test --filter FullyQualifiedName~{method}",
+                                                                               "pentry": dict(cs_pentry, profile_name="csharp-mstest-lf2")}, True),
+                                      ("Kotlin 平台寫非 Gradle 指令", {"run_cmd": "{python} tests/run.py {method}"}, False)):
+             mg = m._KillMerge(_ckm_time.monotonic() + 10 ** 6)
+             err = io.StringIO()
+             with contextlib.redirect_stderr(err):
+                 got = m._kill_merge_ready(mg, _ckm_ready_ctx(tmp, **kw), ["aCase", "bCase"])
+             plat = kw.get("plat", "app")
+             line = err.getvalue()
+-            check(f"21 {label} → 不合併、原因字串照舊", got is None and mg.plats == {plat: (False, "指令形狀不支援")}, f"{got} {mg.plats}")
++            check(f"21 {label} → 不合併、原因字串照舊", got is None and mg.plats == {(plat, None): (False, "指令形狀不支援")}, f"{got} {mg.plats}")
+             check(f"21 {label} → 那行開頭照舊", line.startswith(f"⚠ {plat}:這次不合併(指令形狀不支援),照逐支跑") and line.count("\n") == 1, repr(line))
+             has = "只認 Gradle" in line and "改 run_cmd 也不會合併" in line
+             check(f"21 {label} → {'有' if want_note else '沒有'}「只認 Gradle、改 run_cmd 也不會合併」", has == want_note, repr(line))
+     finally:
+         m._BOUND_CS_PROFILES = old_cs
+         shutil.rmtree(tmp, ignore_errors=True)
+     print("  ✓ t_csharp_lab_fixes2_merge_msg")
+ 
+ 
+ def t_csharp_lab_fixes2_next_cmd():
+@@ -212345,23 +212360,23 @@ def t_module_cmd_targets():
+         cache = m._ModuleCmdCache()
+         ga, gb = tg(px_a, "moneyOnly", "x", cache), tg(px_b, "onlyB", "x", cache)
+         check("S2 兩次載入的平台同名、根不同,共用一份快取 → 第二次查到的是自己那個根的測試(索引的鍵含平台根)",
+               ga == ([("core/money", "RUN amoney {method}", True)], None) and gb == ([("app", "RUN bapp {method}", True)], None), f"{ga} {gb}")
+         _mc_targets_index_keys(m, top)
+ 
+         keep = (m._platform_name_files, m._gradle_build_dirs_fs)
+         try:
+             calls = []
+ 
+-            def counting(p):
++            def counting(p, **kw):
+                 calls.append(1)
+-                return keep[0](p)
++                return keep[0](p, **kw)
+             m._platform_name_files = counting
+             cache = m._ModuleCmdCache()
+             for n in ("moneyOnly", "legacyOnly", "appOnly"):
+                 tg(pd, n, cache=cache)
+             check("S2 同一份快取查三支測試 → 索引只建一次", len(calls) == 1, str(len(calls)))
+             m._platform_name_files = keep[0]
+             hb_keep, hb_calls = m._gradle_has_build, []
+ 
+             def counting_hb(d):
+                 hb_calls.append(d)
+@@ -212372,21 +212387,21 @@ def t_module_cmd_targets():
+                 tg(pd, "moneyOnly", cache=cache)
+                 n1 = len(hb_calls)
+                 tg(pd, "moneyTwo", cache=cache)   # 同一支檔、同樣那幾層上層資料夾
+                 n2 = len(hb_calls)
+                 tg(pd, "moneyTwo")                # 換一份新的快取:要重查
+                 n3 = len(hb_calls)
+             finally:
+                 m._gradle_has_build = hb_keep
+             check("S2 同一份快取查同一支檔裡的第二支測試 → 「資料夾有沒有建置檔」不重查;換一份快取才重查", n1 > 0 and n2 == n1 and n3 == 2 * n1, f"{n1} {n2} {n3}")
+ 
+-            def boom_os(p):
++            def boom_os(p, **kw):
+                 raise OSError("掃不動")
+             m._platform_name_files = boom_os
+             got = tg(pd, "moneyOnly")
+             check("S2 建索引丟 OSError → 當成名字不在索引裡:一項 (None, run_cmd, 不在表裡)、不丟例外", got == ([(None, _MC_APP, False)], None), str(got))
+ 
+             def boom(*a, **k):
+                 raise RuntimeError("沒有表時不該被叫到")
+             m._platform_name_files = m._gradle_build_dirs_fs = boom
+             got = tg(_mc_load(m, root, _mc_cfg(table=_MC_NONE))[0], "moneyOnly")
+             check("S2 沒有表的設定 → 一項 (None, run_cmd, 不在表裡),不建索引、不查建置檔", got == ([(None, _MC_APP, False)], None), str(got))
+@@ -212446,23 +212461,23 @@ def t_bound_tests_module_cmd():
+         return _mc_quiet(m._run_bound_tests, proj, [(N, p, n, "real") for p, n in ((x if isinstance(x, tuple) else (plat, x)) for x in names)], **kw)[0]
+     try:
+         proj, kg, ctl = _mc_repo(tag="mc3")
+         tops.append(proj.parent)
+         res, err = rb(proj, ["moneyOnly"])
+         check("S3 綁定 moneyOnly → 綠、跑的是 money 那條、平台欄是 android、說明含 core/money",
+               err is None and [(r[0], r[1], r[2], r[3]) for r in res] == [(N, "android", "moneyOnly", "green")] and "模組 core/money" in res[0][4]
+               and _mc_log(ctl, clear=True) == ["money moneyOnly"], f"{res} {err}")
+         keep_idx, idx_calls = m._platform_name_files, []
+ 
+-        def counting_idx(p):
++        def counting_idx(p, **kw):
+             idx_calls.append(1)
+-            return keep_idx(p)
++            return keep_idx(p, **kw)
+         m._platform_name_files = counting_idx
+         try:
+             res, err = rb(proj, ["moneyOnly", "legacyOnly", "moneyTwo"])
+         finally:
+             m._platform_name_files = keep_idx
+         check("S3 一次跑三支表內模組的綁定測試 → 都綠,共用查法的索引只建一次(快取不在逐支迴圈裡建)",
+               [r[3] for r in res] == ["green"] * 3 and len(idx_calls) == 1, f"{res} {len(idx_calls)}")
+         _mc_log(ctl, clear=True)
+         _mc_flag(ctl, "FAIL", "money")
+         res, err = rb(proj, ["moneyOnly"])
+@@ -212824,101 +212839,101 @@ def t_bound_prechecks_module_cmd():
+         r = run(kgs, "spec-gate", "Projects/乙_計劃")
+         check("S4 lumos spec-gate:平台指令沒有 {method}、綁的測試在表內模組(那條有)→ 不印略過、用模組那條跑了那一支",
+               "不能只跑一支" not in r.stdout and "money moneyOnly" in _mc_log(ctls, clear=True), r.stdout[-600:] + r.stderr[-300:])
+ 
+         # 快取在逐支迴圈外面建:三支都在表內模組的測試,索引各只建一次
+         three = ["moneyOnly", "legacyOnly", "moneyTwo"]
+         _mc_set_cfg(fc, _mc_run_cfg(table={"core/money": _mc_cmd("money", method=False), "payments/legacy-pay-impl": _mc_cmd("legacy", method=False)}), commit=True)
+         _fc_record(fc, _kr_git(fc, "rev-list", "--max-parents=0", "HEAD").stdout.strip(), [_fc_group(tests=three)])
+         keep_fn, calls = m._platform_name_files, []
+ 
+-        def counting(p):
++        def counting(p, **kw):
+             calls.append(1)
+-            return keep_fn(p)
++            return keep_fn(p, **kw)
+         m._platform_name_files = counting
+         try:
+             ok, _o = _mc_runnable(m, fc, three)
+             n_sg = len(calls)
+             del calls[:]
+             _mc_split(m, fc, three)
+             n_split = len(calls)
+             del calls[:]
+             _rc, fout = _mc_fc_run(m, fc, kgf)
+             n_fc = len(calls)
+         finally:
+             m._platform_name_files = keep_fn
+         check("S4 規格閘開跑前收到三支表內模組的測試 → 只建一次索引", ok is False and n_sg == 1, str(n_sg))
+         check("S4 低風險推送的延後判斷同樣只建一次", n_split == 1, str(n_split))
+         check("S4 修正關卡的紀錄裡同樣三支(都鎖不到單支、前置檢查就停)→ 只建一次索引", fout.count(_MC_NO_METHOD) == 3 and n_fc == 1, f"{n_fc} {fout[-500:]}")
+         # 修正關卡走到「跑」那一步(三支的指令都鎖得到單支):前置檢查與跑共用一份快取 → 同樣只建一次
+         _mc_set_cfg(fc, _mc_run_cfg(), commit=True)
+         _fc_record(fc, _kr_git(fc, "rev-list", "--max-parents=0", "HEAD").stdout.strip(), [_fc_group(tests=three)])
+         calls_fc = []
+ 
+-        def counting_fc(p):
++        def counting_fc(p, **kw):
+             calls_fc.append(1)
+-            return keep_fn(p)
++            return keep_fn(p, **kw)
+         _mc_log(ctlf, clear=True)
+         m._platform_name_files = counting_fc
+         try:
+             _rc, fout = _mc_fc_run(m, fc, kgf)
+         finally:
+             m._platform_name_files = keep_fn
+         logf = _mc_log(ctlf, clear=True)
+         check("S4 修正關卡三支都鎖得到單支、真的跑了(各用自己模組的指令)→ 全部通過,索引只建一次(前置檢查與跑共用一份快取)",
+               "全部通過" in fout and sorted(logf) == ["legacy legacyOnly", "money moneyOnly", "money moneyTwo"] and len(calls_fc) == 1, f"{len(calls_fc)} {logf} {fout[-400:]}")
+         # 修正關卡整段(紀錄裡的測試那一項,加上受波及合約那一項都走到):後一項是合約測試閘自己的一份快取,所以整段建兩次——
+         # 不是一次(文件原本寫「一次修正關卡只建一次」講過頭;代碼審 r2 整合席),也不是每支測試一次
+         fw, kgw, ctlw = _mc_repo(tag="mc4w", notes={"Systems/Pay.md": _mc_pay_note("moneyTwo")})
+         tops.append(fw.parent)
+         (fw / _MC_MONEY_KT).write_text("val FREE = 100 >= 99\nval FEE = 7\n// fixed\n", encoding="utf-8")   # 修正那次提交同時動到金額模組:Pay 那篇合約受波及
+         _mc_fc_ready(fw, kgw, three)
+         calls_w = []
+ 
+-        def counting_w(p):
++        def counting_w(p, **kw):
+             calls_w.append(1)
+-            return keep_fn(p)
++            return keep_fn(p, **kw)
+         m._platform_name_files = counting_w
+         try:
+             _rc, wout = _mc_fc_run(m, fw, kgw)
+         finally:
+             m._platform_name_files = keep_fn
+         logw = _mc_log(ctlw, clear=True)
+         check("S4 ★前置★ 這次修正關卡兩項都真的跑了:紀錄裡的三支各跑一次,受波及合約綁的 moneyTwo 再跑一次(都用 money、legacy 各自的指令)",
+               "全部通過" in wout and sorted(ln for ln in logw if "lumosProbe" not in ln) == ["legacy legacyOnly", "money moneyOnly", "money moneyTwo", "money moneyTwo"],
+               f"{logw} {wout[-500:]}")
+         check("S4 修正關卡整段 → 索引建兩次(紀錄裡的測試那一項一份、受波及合約那一項一份),跟測試支數無關", len(calls_w) == 2, f"{len(calls_w)} {wout[-300:]}")
+         # 合約測試閘外層:延後判斷、跑的那一步、過濾探針三處共用一份快取 → 低風險推送一次只建一次索引
+         _mc_set_cfg(proj, _mc_run_cfg(table=_mc_run_table(**{"core/money": _mc_cmd("moneyc")})))
+         calls2 = []
+ 
+-        def counting2(p):
++        def counting2(p, **kw):
+             calls2.append(1)
+-            return keep_fn(p)
++            return keep_fn(p, **kw)
+         m._platform_name_files = counting2
+         try:
+             v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD", advisory=True)[0]
+         finally:
+             m._platform_name_files = keep_fn
+         log = _mc_log(ctl, clear=True)
+         check("S4 低風險推送經合約測試閘外層(延後判斷、跑、過濾探針都走到)→ 綠,索引只建一次(三處共用一份快取)",
+               v["status"] == "green" and "moneyc moneyOnly" in log and f"moneyc {m._FILTER_PROBE_NAME}" in log and len(calls2) == 1, f"{str(v)[:300]} {len(calls2)} {log}")
+ 
+         # 一次規格閘(開跑前檢查、跑條款、相依回歸都走到)同樣只建一次索引
+         sq, kgq, ctlq = _mc_repo(tag="mc4q", notes={"Systems/Pay.md": _mc_pay_note("moneyTwo")})
+         tops.append(sq.parent)
+         _sg_plan2(kgq, "丙", ["- [S1] 系統應回 200 [test:moneyOnly]"], fm="lands_in:\n  - Systems/Pay\n")
+         calls3 = []
+ 
+-        def counting3(p):
++        def counting3(p, **kw):
+             calls3.append(1)
+-            return keep_fn(p)
++            return keep_fn(p, **kw)
+         m._platform_name_files = counting3
+         try:
+             _rc, sg_out, sg_err = _mc_quiet(m.cmd_spec_gate, m.Env(kgq), "Projects/丙_計劃")
+         finally:
+             m._platform_name_files = keep_fn
+         logq = _mc_log(ctlq, clear=True)
+         check("S4 ★前置★ 這次規格閘真的跑了條款的測試與相依回歸的測試(都在表內的模組、用 money 那條)",
+               "money moneyOnly" in logq and "money moneyTwo" in logq and "相依回歸" in sg_out, f"{logq} {sg_out[-500:]} {sg_err[-300:]}")
+         check("S4 一次規格閘(開跑前檢查、跑條款、相依回歸)→ 索引只建一次", len(calls3) == 1, str(len(calls3)))
+ 
+@@ -213049,32 +213064,33 @@ def t_guard_kill_module_cmd():
+         z = next((r for r in rows if r.get("test") == "zeroIsRejected"), {})
+         check("S5 兩份都在表內那條錯誤的說明(逐字):以「模組指令表:」開頭、逐模組列出資料夾與檔",
+               z.get("detail") == ("模組指令表:平台 android 的測試 zeroIsRejected 在多個表內的模組各有一份、用的指令不同"
+                                   "(模組 core/money(檔 core/money/src/test/kotlin/MoneyTest.kt);模組 feature/checkout/impl(檔 feature/checkout/impl/src/test/kotlin/CheckoutTest.kt));"
+                                   "殺傷力驗證要一支明確的測試,不替你挑一支跑——請把其中一支改名"), str(z.get("detail")))
+         check("S5 兩份都在表內、指令不同 → 同樣記錯誤、訊息含兩個資料夾(不替使用者挑一支)",
+               z.get("verdict") == "error" and "core/money" in z.get("detail", "") and "feature/checkout/impl" in z.get("detail", "")
+               and "MoneyTest.kt" in z.get("detail", "") and "zeroIsRejected" not in " ".join(_mc_log(ctl, clear=True)), f"{rows}")
+         _mc_set_cfg(proj, _mc_run_cfg())
+ 
+-        # 選擇點與人裁借這支函式跑臨時配方:不依模組重新分組
++        # 選擇點與人裁借這支函式跑臨時配方:一樣依模組分組(Projects/選擇點與人裁依模組換指令_計劃)
+         rc, rows, err = _mc_gk_json(m, kg, recipes_override=[_mc_recipe()], source=m._CHOICE_KILL_GATE)
+         log = _mc_log(ctl, clear=True)
+-        check("S5 帶選擇點來源標記、臨時配方綁 moneyOnly → 用平台指令跑(跟原本一樣)、結果列沒有 module",
+-              len(rows) == 1 and "module" not in rows[0] and rows[0]["platform"] == "android" and log and all(ln == "app moneyOnly" for ln in log), f"{rows} {log}")
++        check("S5 帶選擇點來源標記、臨時配方綁 moneyOnly → 用模組那條指令跑、結果列帶 module",
++              len(rows) == 1 and rows[0].get("module") == "core/money" and rows[0]["platform"] == "android" and rows[0]["verdict"] == "killed"
++              and log and all(ln == "money moneyOnly" for ln in log), f"{rows} {log}")
+         out = {}
+         rc, _o, err = _mc_gk(m, kg, recipes_override=[_mc_recipe()], result_out=out)
+         klog = _mc_kill_log(kg, clear=True)
+         log = _mc_log(ctl, clear=True)
+-        check("S5 帶臨時配方、不帶來源標記(人裁的呼叫法)→ 同樣用平台指令跑、帳本列沒有 module",
+-              len(out.get("rows") or []) == 1 and len(klog) == 1 and "module" not in klog[0] and list(klog[0])[:14] == _MC_KILL_LOG_KEYS
+-              and log and all(ln == "app moneyOnly" for ln in log), f"{out} {klog} {log}")
++        check("S5 帶臨時配方、不帶來源標記(人裁的呼叫法)→ 同樣用模組那條指令跑、交回的列與帳本列都帶 module",
++              len(out.get("rows") or []) == 1 and out["rows"][0].get("module") == "core/money" and len(klog) == 1 and klog[0].get("module") == "core/money"
++              and list(klog[0])[:14] == _MC_KILL_LOG_KEYS and log and all(ln == "money moneyOnly" for ln in log), f"{out} {klog} {log}")
+ 
+         _mc_kill_note(proj, kg, [_mc_recipe(platform="android@core/money")])
+         rc, rows, err = _mc_gk_json(m, kg)
+         check("S5 配方的平台欄寫 android@core/money → 記錯誤「平台不在設定裡」", rc == 2 and [r["verdict"] for r in rows] == ["error"]
+               and "平台 'android@core/money' 不在 config" in rows[0]["detail"] and "module" not in rows[0], f"{rows}")
+         _mc_kill_note(proj, kg, [_mc_recipe()])
+         rc, rows, err = _mc_gk_json(m, kg, platform_override="android@core/money")
+         check("S5 用 --platform android@core/money → 同樣記錯誤「平台不在設定裡」", rc == 2 and [r["verdict"] for r in rows] == ["error"]
+               and "不在 config" in rows[0]["detail"], f"{rows}")
+         _mc_kill_log(kg, clear=True)
+@@ -213093,23 +213109,28 @@ def t_guard_kill_module_cmd():
+             rc, rows, err = _mc_gk_json(m, kg)
+         finally:
+             m._isolated_worktree = keep_wt
+         check("S5 表有錯的設定、筆記登記的兩條配方 → 各記一列錯誤、訊息含 module_cmds、配方身分不是空的",
+               rc == 2 and [r["verdict"] for r in rows] == ["error", "error"] and all("module_cmds" in r["detail"] and "「:bad」" in r["detail"] and r.get("recipe_id") for r in rows)
+               and len({r["recipe_id"] for r in rows}) == 2, f"{rows}")
+         check("S5 而且沒有量基準、沒有開隔離樹", _mc_log(ctl, clear=True) == [] and opened == [], f"{opened}")
+         check("S5 表有錯那兩列的說明以「模組指令表:平台 android 的 module_cmds 有錯——」開頭",
+               len(rows) == 2 and all(r["detail"].startswith("模組指令表:平台 android 的 module_cmds 有錯——設定檔 platforms['android'].module_cmds 的鍵「:bad」") for r in rows), f"{rows}")
+         _mc_kill_log(kg, clear=True)
+-        rc, rows, err = _mc_gk_json(m, kg, recipes_override=[_mc_recipe()], source=m._CHOICE_KILL_GATE)
+-        check("S5 表有錯時,選擇點借這支函式跑的臨時配方不看表的錯(照舊用平台指令跑)",
+-              [r["verdict"] for r in rows] == ["survived"] and all(ln == "app moneyOnly" for ln in _mc_log(ctl, clear=True)), f"{rows}")
++        m._isolated_worktree = spy_wt
++        try:
++            rc, rows, err = _mc_gk_json(m, kg, recipes_override=[_mc_recipe()], source=m._CHOICE_KILL_GATE)
++        finally:
++            m._isolated_worktree = keep_wt
++        check("S5 表有錯時,選擇點借這支函式跑的臨時配方同樣記一列錯誤(說明以「模組指令表:」開頭)、不量基準、不開隔離樹",
++              [r["verdict"] for r in rows] == ["error"] and rows[0]["detail"].startswith("模組指令表:平台 android 的 module_cmds 有錯——")
++              and _mc_log(ctl, clear=True) == [] and opened == [], f"{rows} {opened}")
+ 
+         # 三條配方分到兩組;平台根有未提交變更:提醒只印一次
+         _mc_set_cfg(proj, _mc_run_cfg())
+         _mc_kill_note(proj, kg, [_mc_recipe(), _mc_recipe(old="FEE = 7", new="FEE = 8 /*BROKEN*/"),
+                                  _mc_recipe(test="appOnly", file=_MC_APP_KT, old="1 >= 0", new="1 > 0 /*BROKEN*/")])
+         (proj / "untracked.txt").write_text("x\n", encoding="utf-8")
+         rc, out, err = _mc_gk(m, kg)
+         klog = _mc_kill_log(kg, clear=True)
+         log = _mc_log(ctl, clear=True)
+         check("S5 三條配方分到兩組(兩條在 core/money、一條在 app)→ 都殺掉;模組那組共用一次基準",
+@@ -213174,21 +213195,20 @@ def _mc_srk(m, kg, test):
+     return got, next((ln for ln in err.splitlines() if ln.startswith("擋下:殺傷力判定是")), err[-400:])
+ 
+ 
+ def t_platform_cmd_key():
+     """[多模組依模組選測試指令 S6] 印「去改哪個設定鍵」的共用函式:帶模組回表的那一列、不帶回原本的寫法(單平台與多平台各自正確);
+     規格閘開跑前與修正關卡「指令沒有 {method}」的訊息在指令來自表時指到表的那一列、來自平台時不變;人裁拿到基準不綠、測試在表內的模組、
+     平台指令鎖得到單支時,多講空窗期提示、下一步建議不叫人改 run_cmd,其餘情形訊息逐字不變;殺傷力驗證這一側一個欄位都不加。
+     判準來源:計劃〈設定鍵的印法與空窗期提示〉與〈預期值表〉S6 各列。應抓到的錯:單平台寫法印成 platforms.…、提示在整套跑的設定下也出現、
+     查的過程出錯影響人裁、為了提示在殺傷力驗證的結果列加欄位。
+     代碼審 r1 補的:平台名或模組名沒過截短消毒就印出去、用真假判有沒有帶模組。"""
+-    import inspect
+     m = _load_lumos_module()
+     tops = []
+     try:
+         multi, single = {"multiplatform": True}, {"multiplatform": False}
+         key = m._platform_cmd_key
+         check("S6 多平台、帶模組 → 指到表的那一列", key(multi, "android", "core/money") == 'platforms.android.module_cmds["core/money"]', key(multi, "android", "core/money"))
+         check("S6 多平台、不帶模組 → 原本的寫法", key(multi, "android") == "platforms.android.run_cmd", key(multi, "android"))
+         check("S6 單平台寫法、帶模組 → 鍵在 test 底下", key(single, "kotlin-junit", "core/money") == 'test.module_cmds["core/money"]', key(single, "kotlin-junit", "core/money"))
+         check("S6 單平台寫法、不帶模組 → test.run_cmd", key(single, "kotlin-junit") == "test.run_cmd", key(single, "kotlin-junit"))
+         check("S6 模組名是空字串也算「帶了模組」(看的是有沒有給,不是真假)", key(multi, "android", "") == 'platforms.android.module_cmds[""]', key(multi, "android", ""))
+@@ -213212,101 +213232,4158 @@ def t_platform_cmd_key():
+         check("S6 平台指令沒有 {method}、測試不在表內的模組:略過提示跟原本逐字相同(指 run_cmd)",
+               ok is False and out == ("[spec-gate] 跑: —(略過:平台 android 的測試指令不能只跑一支;在 .lumos/config.json 的 test.run_cmd 加上 {method} 佔位符,"
+                                       "例如 `python3 -m pytest -k {method}`)\n"), out)
+         fc, kgf, _ctlf = _mc_repo(cfg=_mc_run_cfg(table=no_m), tag="mc6f")
+         tops.append(fc.parent)
+         _mc_fc_ready(fc, kgf, ["moneyOnly"])
+         rc, fout = _mc_fc_run(m, fc, kgf)
+         check("S6 同一份設定:修正關卡的失敗訊息同樣指到表的那一列",
+               rc == 1 and 'platforms.android.module_cmds["core/money"]' in fout and "模組 core/money" in fout and _MC_NO_METHOD in fout, fout[-700:])
+ 
+-        # 人裁自己查:那支測試是不是在表內的模組
+-        env = m.Env(kg)
+-        gap = m._situation_rule_module_gap
+-        _mc_set_cfg(proj, _mc_run_cfg())
+-        check("S6 例設定、測試 moneyOnly(與帶平台前綴的寫法)→ 真", gap(env, None, "moneyOnly") is True and gap(env, "android", "android:moneyOnly") is True)
+-        check("S6 測試 appOnly(不在表內的模組)→ 假", gap(env, None, "appOnly") is False)
+-        check("S6 測試 zeroIsRejected(一半表內一半表外)→ 真", gap(env, None, "zeroIsRejected") is True)
+-        check("S6 沒有現場可查(env 是 None)→ 假、不丟例外", gap(None, None, "moneyOnly") is False)
+-        keep = (m._platform_name_files, m._module_cmd_targets)
++    finally:
++        _mc_cleanup(*tops)
++    print("  ✓ t_platform_cmd_key")
++
++
++# ───────────── 選擇點與人裁依模組換指令(Projects/選擇點與人裁依模組換指令_計劃):「例設定」的選擇點端到端固定件(_mcx_)─────────────
++# 計劃〈預期值表〉開頭的「例設定」:平台 android(kotlin-junit、平台根是專案根)、run_cmd 指 :app:testDebugUnitTest、表三列(core/money 是單純的 test 任務)、
++# 五個模組、十支測試(zeroIsRejected 在 core/money 與 feature/checkout/impl 各一份)、假 gradlew、另一個平台 android2。
++#
++# ★先讀這一段:「這一行被哪幾支測試守著」在程式裡不是逐行的★
++# 選擇點的守衛測試是「這次改動碰到的進行中計劃,條款綁的全部測試」(_choice_guard),同一次執行裡每一行(同語言)都由同一份守衛測試守
++# (_choice_test_order 只排順序、不篩)。所以 _mcx_repo 的守衛測試是 lines 各項 tests 的聯集(或 tests= 明給);
++# 要做出「甲行只被 A 守、乙行只被 B 守」只能分成兩個 repo 各跑一次。預期值表裡一次執行有兩種守法的列(例:六行被 checkout 兩支守、
++# 兩行被 cart 兩支守)照程式做出來是「八行都被四支守」。
++#
++# 怎麼用(三種跑法都吃同一個 repo):
++#   root, fake, info = _mcx_repo([_mcx_line(_MCX_M, tests=("moneyOnly",), kill=("moneyOnly",))])
++#   子程序:  r = _mcx_run(root, fake, info)                      # 等於 _ck_run(root, fake, runlog=info.log);多個同時跑用
++#                                                              # _ckm_run_many([(root, fake, args, info.log, "3", {環境})…])
++#   行程內:  rc, out, err = _ckm_inproc(root, fake, lambda m: m.cmd_choice_kill(m.Env(info.kg), diff="main..HEAD"), log=info.log)
++#   直叫引擎:rc, out, err = _mcx_gk(root, fake, info, [_mcx_recipe(info, 1, "moneyOnly")], result_out=box, on_row=rows.append)
++#   讀結果:  _mcx_calls(info.log)(假 gradlew 的呼叫)、_ck_gov(root, kind="choice-kill")(判定事件)、_ck_gov(root, kind="run")(run 事件)
++#   收尾:    _mcx_cleanup(root, fake, info)
++# 感染觀測預設關(_ck_env 帶 LUMOS_SKIP_CHOICE_INFECT=1),要開就傳 LUMOS_SKIP_CHOICE_INFECT=""。
++_MCX_PLAT = "android"
++_MCX_PLAT2 = "android2"
++_MCX_APP_CMD = "gradlew :app:testDebugUnitTest --tests '*{method}'"
++_MCX_TABLE = {"core/money": "gradlew :core:money:test --tests '*{method}'",
++              "feature/checkout/impl": "gradlew :feature:checkout:impl:testDebugUnitTest --tests '*{method}'",
++              "feature/cart": "gradlew :feature:cart:testDebugUnitTest --tests '*{method}'"}
++_MCX_APP, _MCX_M, _MCX_C, _MCX_CART, _MCX_EXTRA = "app", "core/money", "feature/checkout/impl", "feature/cart", "lib/extra"
++_MCX_MODS = (_MCX_APP, _MCX_M, _MCX_C, _MCX_CART, _MCX_EXTRA)
++_MCX_CLS = {_MCX_APP: "App", _MCX_M: "Money", _MCX_C: "Checkout", _MCX_CART: "Cart", _MCX_EXTRA: "Extra"}
++_MCX_TESTS = {_MCX_APP: ("appOnly", "appTwo"), _MCX_M: ("moneyOnly", "moneyTwo", "zeroIsRejected"),
++              _MCX_C: ("checkoutOnly", "checkoutTwo", "zeroIsRejected"), _MCX_CART: ("cartOnly", "cartTwo"), _MCX_EXTRA: ("extraOnly",)}
++_MCX_PLAN = "Projects/選擇_計劃"
++_MCX_N2 = 90                                   # android2 那個 repo 正式碼裡唯一一行的壞法編號(_mcx_recipe(info, _MCX_N2, "otherOnly"))
++_MCX_TESTS2 = ("otherOnly", "otherTwo")        # android2 的測試(在另一個 repo 的 app 模組)
++_MCX_FILE2 = "app/src/main/java/y/Other.kt"    # android2 那一行所在檔(相對那個 repo 的最上層)
++
++# 假 gradlew。認得的呼叫:gradlew [-p <資料夾>] <:專案路徑:任務> [--tests '*<名>']… [--init-script <檔>]… [-P…]
++# ・任務的模組資料夾 = 專案路徑各段接起來(`:feature:cart` → feature/cart;任意路徑都認),行為檔的 __dirs__ {專案路徑: 資料夾} 可覆寫
++#   (Gradle 路徑與資料夾不一致的那一列,例 {":checkout": "feature/checkout/impl"});資料夾底下沒有 build.gradle.kts → 照 Gradle 回
++#   「Project … not found」rc 1。
++# ・測試在不在這個模組:掃 <模組資料夾>/src/test 底下 .kt 的 `fun <名>(`。帶了 --tests 而一支都不在 → 照 Gradle 印
++#   「No tests found for given includes」rc 1(記錄檔多一筆 notests);部分在 → 只跑在的那幾支(真 Gradle 也不報錯)。
++# ・壞法狀態:掃工作樹裡所有 */src/main/**/*.kt 找 `a<n> !== b<n>`(也認 == 與 !=);沒有就是 base,有就是最小檔序的那個編號。
++# ・結果檔:<模組資料夾>/build/test-results/<任務名>/TEST-<套件.類別>.xml(每個測試類別一份;寫之前清掉舊的 TEST-*.xml)。
++# ・覆蓋(帶 lumos-cov 初始化腳本的單支呼叫;任務是 test<變體>UnitTest 才寫):
++#   <模組資料夾>/build/outputs/unit_test_code_coverage/<變體>UnitTest/test<變體>UnitTest.exec;分析任務 <專案路徑>:lumosCovAnalyze 讀清單回 JSON。
++# ・記錄檔(環境變數 CK_RUNLOG;每筆一行、tab 分六欄):測試名逗號串、狀態(base 或壞法編號)、標籤、任務、工作目錄、附註。
++#   標籤:start(每次測試呼叫開始)、end(結束)、notests、noproject、init(帶任何初始化腳本)、cov(帶覆蓋初始化腳本;在 start 之後)、
++#   compile(compile* 任務;附註是樹上套著的壞法「編號:運算子」逗號串)、analyze(分析任務)、infect(樹上套了觀測式而且 __infect_log__ 為真;附註是「觀測編號:壞法編號」)。
++# ・行為檔 tests/beh.json(跟著提交進 repo,隔離工作樹裡讀得到;鍵沿用 _CKM_GRADLE、_CKC_GRADLE 的):
++#   <測試名>: {"kill": [壞法編號…], "hang": […], "compile": […], "weak": […](紅但輸出沒有測試名), "base_red": true}
++#   __merge__ {狀態: 模式}、__merge_by__ {測試名逗號串: {狀態: 模式}}(合併呼叫的怪樣子;模式 hang、compile、noxml、zero、big、fail、rc1、misname)、
++#   __mfail__ {狀態: [紅的測試名…]}、__mfail_by__ {測試名逗號串: {狀態: […]}}、__msleep__ {狀態: 秒}、
++#   __mark__ {"names": 逗號串, "state": 狀態, "sleep": 秒, "infect": 只在套了觀測式那次, "task": 只在這個任務}(對到就寫 CK_MARK 指的檔再睡)、
++#   __base_sleep__ 秒、__base_sleep_by__ {測試名: 秒}(單支基準)、__events__ {狀態: [[測試名, 事件字]…]}、__init_reject__、
++#   __compile__ {"bad": [字樣…], "base_red", "stray", "batch_only": [編號…], "trunc", "mark", "sleep"}(compile* 任務;環境變數 CK_COMPILE 指的 JSON 優先)、
++#   __cov__ {"pass": {測試名: [經過的壞法編號…]}, "nolines": [編號…], "noexec": [名…], "red": [名…], "zero": [名…], "robo": [名…], "mark": 名,
++#            "mark_sleep", "analyze_fail", "drop_hits": [名…], "noclasses", "omit_keys", "cls"}、
++#   __infect__ {測試名: {壞法編號字串: "R"|"D"}}、__infect_log__、__dirs__ {專案路徑: 資料夾}(本檔新增)。
++_MCX_GRADLE = r'''import json, os, re, sys, time
++args = sys.argv[1:]
++names, tasks, inits, pdir, i = [], [], [], "", 0
++while i < len(args):
++    a = args[i]
++    if a in ("--tests", "--init-script", "-p", "--project-dir") and i + 1 < len(args):
++        if a == "--tests":
++            names.append(args[i + 1].lstrip("*"))
++        elif a == "--init-script":
++            inits.append(args[i + 1])
++        else:
++            pdir = args[i + 1]
++        i += 2
++        continue
++    if a.startswith("--tests="):
++        names.append(a[len("--tests="):].lstrip("*"))
++    elif not a.startswith("-"):
++        tasks.append(a)
++    i += 1
++top = os.getcwd()
++while not os.path.exists(os.path.join(top, "tests", "beh.json")):
++    top = os.path.dirname(top)
++beh = json.load(open(os.path.join(top, "tests", "beh.json"), encoding="utf-8"))
++task = tasks[0] if tasks else ""
++ppath, _sep, tname = task.rpartition(":")
++folder = (beh.get("__dirs__") or {}).get(ppath or ":")
++if folder is None:
++    folder = ppath.strip(":").replace(":", "/")
++moddir = os.path.normpath(os.path.join(os.getcwd(), pdir, folder))
++
++
++def prod_files():
++    out = []
++    for d, subs, files in os.walk(top):
++        subs[:] = sorted(s for s in subs if s not in (".git", "build", "docs", "tests", ".lumos", ".gradle"))
++        if "/src/main/" in d.replace(os.sep, "/") + "/":
++            out += [os.path.join(d, f) for f in sorted(files) if f.endswith(".kt")]
++    return out
++
++
++srcs = {p: open(p, encoding="utf-8").read() for p in prod_files()}
++src = "\n".join(srcs.values())
++muts = [int(x) for x in re.findall(r"a(\d+) (?:!==|==|!=) b\1", src)]
++mut = muts[0] if muts else None
++merged = len(names) > 1
++state = "base" if mut is None else str(mut)
++log = os.environ.get("CK_RUNLOG")
++
++
++def note(tag, extra=""):
++    if log:
++        with open(log, "a", encoding="utf-8") as fh:
++            fh.write("\t".join([",".join(names), state, tag, task, os.getcwd(), extra]) + "\n")
++
++
++if not os.path.isfile(os.path.join(moddir, "build.gradle.kts")):
++    note("noproject")
++    print("FAILURE: Build failed with an exception.\n\n* What went wrong:\nProject '%s' not found in root project." % ppath.lstrip(":"))
++    sys.exit(1)
++@@JX@@
++if tname.startswith("compile"):
++    cc = beh.get("__compile__") or {}
++    if os.environ.get("CK_COMPILE") and os.path.isfile(os.environ["CK_COMPILE"]):
++        cc = json.load(open(os.environ["CK_COMPILE"], encoding="utf-8"))
++    note("compile", ",".join(f"{k}:{o}" for k, o in re.findall(r"a(\d+) (\S+) b\1", src) if o != "==="))
++    if muts and cc.get("mark") and os.environ.get("CK_MARK"):
++        open(os.environ["CK_MARK"], "w").close()
++        time.sleep(60)
++    time.sleep(cc.get("sleep", 0))
++    errs = []
++    if cc.get("base_red") and srcs:
++        errs.append(f"e: file://{sorted(srcs)[0]}:1:1 Unresolved reference: 環境壞了")
++    for path, text in srcs.items():
++        lines = text.split("\n")
++        for no, line in enumerate(lines, 1):
++            for pat in cc.get("bad", []):
++                if pat in line:
++                    errs.append(f"e: file://{path}:{no}:{line.index(pat) + 1} Unresolved reference: {pat}")
++        if len(muts) >= 2:
++            for k in cc.get("batch_only", []):
++                no = next((j for j, ln in enumerate(lines, 1) if re.search(r"a%d (?:!==|==|!=) b%d" % (k, k), ln)), None)
++                if no:
++                    errs.append(f"e: file://{path}:{no}:9 Type mismatch: 只在合批時")
++    if cc.get("stray") and muts:
++        errs.append(f"e: file://{os.path.join(moddir, 'src/main/java/x/Stray.kt')}:1:1 Unresolved reference: 跟壞法無關")
++    if cc.get("trunc") and errs:
++        print(("w: 雜訊 " + "x" * 200 + "\n") * 1501, end="")
++    for e in errs:
++        print(e)
++    if cc.get("trunc") and errs:
++        print("e: file:///elsewhere/Noise.kt:1:1 雜訊\n" * 2100, end="")
++        print(("w: 雜訊 " + "x" * 200 + "\n") * 1500, end="")
++    sys.exit(1 if errs else 0)
++if tname == "lumosCovAnalyze":
++    cov = beh.get("__cov__") or {}
++    note("analyze")
++    mf = next((a.split("=", 1)[1] for a in args if a.startswith("-PlumosCovManifest=")), "")
++    man = json.load(open(mf, encoding="utf-8"))
++    if cov.get("analyze_fail"):
++        print("FAILURE: analyze")
++        sys.exit(1)
++
++    def k_of(mm):
+         try:
+-            calls = []
++            ln = open(os.path.join(top, mm["file"]), encoding="utf-8").read().split("\n")[mm["first"] - 1]
++        except (OSError, IndexError, KeyError):
++            return None
++        got = re.findall(r"a(\d+) \S+ b\1", ln)
++        return int(got[0]) if got else None
++    hits = {}
++    for ti, path in man["execs"]:
++        sid = _jx_sid(path)
++        if sid in cov.get("drop_hits", []):
++            continue
++        ks = (cov.get("pass") or {}).get(sid, [])
++        hits[str(ti)] = [mm["i"] for mm in man["mutants"] if k_of(mm) in ks]
++    nol = [mm["i"] for mm in man["mutants"] if k_of(mm) in cov.get("nolines", [])]
++    with open(man["out"], "w", encoding="utf-8") as fh:
++        out = {"hits": hits, "nolines": nol, "noclasses": bool(cov.get("noclasses"))}
++        json.dump({k: v for k, v in out.items() if k not in cov.get("omit_keys", [])}, fh)
++    sys.exit(0)
+ 
+-            def boom(*a, **k):
+-                calls.append(1)
+-                raise RuntimeError("不該被叫到")
+-            m._module_cmd_targets = boom
+-            check("S6 共用查法一呼叫就丟例外 → 假、不丟例外(提示壞掉不能影響人裁)", gap(env, None, "moneyOnly") is False and calls == [1], str(calls))
+-            m._module_cmd_targets = keep[1]
+-            del calls[:]
+-            m._platform_name_files = boom
+-            _mc_set_cfg(proj, _mc_run_cfg(table=_MC_NONE))
+-            check("S6 沒有表的設定 → 假,而且不建索引", gap(env, None, "moneyOnly") is False and calls == [], str(calls))
+-            _mc_set_cfg(proj, _mc_run_cfg(table=_mc_run_table(**{":bad": _mc_cmd("money")})))
+-            check("S6 表有錯的設定 → 假(當成沒有表),同樣不建索引", gap(env, None, "moneyOnly") is False and calls == [], str(calls))
+-            _mc_set_cfg(proj, _mc_run_cfg(run_cmd=_mc_cmd("app", method=False)))
+-            check("S6 平台指令整套跑(沒有 {method})→ 假,同樣不建索引", gap(env, None, "moneyOnly") is False and calls == [], str(calls))
+-        finally:
+-            m._platform_name_files, m._module_cmd_targets = keep
+-        (proj / ".lumos" / "config.json").write_text("{壞掉的 JSON", encoding="utf-8")
+-        check("S6 設定檔讀不了 → 假、不丟例外", gap(env, None, "moneyOnly") is False)
+ 
+-        adv = m._situation_rule_kill_advice
+-        old_abort = adv({"verdict": "abort"})
+-        check("S6 下一步建議:基準不綠而且在表內的模組 → 換成不叫人改指令的那一句(兩條放行都點名、講放行說明的格式)",
+-              adv({"verdict": "abort"}, module_gap=True) == m._SITUATION_RULE_MODULE_GAP_ADVICE and "不要為此改 run_cmd" in m._SITUATION_RULE_MODULE_GAP_ADVICE
+-              and "lumos lint-waive choice:<檔>:<行>" in m._SITUATION_RULE_MODULE_GAP_ADVICE and "不適用:" in m._SITUATION_RULE_MODULE_GAP_ADVICE)
+-        check("S6 其他判定帶了 module_gap 也不換;不帶時跟原本逐字相同",
+-              adv({"verdict": "survived"}, module_gap=True) == adv({"verdict": "survived"}) and adv({"verdict": "error"}, module_gap=True) == adv({"verdict": "error"})
+-              and "篩選沒選到要改 run_cmd 或綁定名" in old_abort and adv({"verdict": "abort"}, module_gap=False) == old_abort)
+-        check("S6 空窗期提示那句常數講明還不會依模組換指令", "還不會依模組換指令" in m._SITUATION_RULE_MODULE_GAP_HINT and "module_cmds" in m._SITUATION_RULE_MODULE_GAP_HINT)
+-        src = inspect.getsource(m._situation_rule_kill)
+-        check("S6 人裁只在判定是基準不綠時才查(一次人裁最多查一次)", src.count("_situation_rule_module_gap(") == 1 and '"abort"' in src, "")
+-
+-        # 實際跑人裁的殺傷力那一段(RUN app 那條回 1 → 基準不綠)
+-        _mc_flag(ctl, "FAIL", "app")
+-
+-        def srk(cfg, test):
+-            _mc_set_cfg(proj, cfg)
+-            got, line = _mc_srk(m, kg, test)
+-            rows = [{k: v for k, v in r.items() if k != "ts"} for r in _mc_kill_log(kg, clear=True)]
+-            return got, line, rows, _mc_log(ctl, clear=True)
+-        got, line, k_tab, log = srk(_mc_run_cfg(), "moneyOnly")
+-        _g0, line0, k_no, log0 = srk(_mc_run_cfg(table=_MC_NONE), "moneyOnly")
+-        check("S6 人裁、臨時配方綁 moneyOnly、有表 → 基準不綠,訊息多講空窗期提示、建議不叫人改 run_cmd",
+-              got == (None, 2) and "殺傷力判定是 基準不綠" in line and m._SITUATION_RULE_MODULE_GAP_HINT in line and "不要為此改 run_cmd" in line and "不適用:" in line
+-              and "要改 run_cmd 或綁定名" not in line, line)
+-        check("S6 ★對照★ 同一個現場沒有表 → 原本那句建議(現場成立:沒有表時訊息含「要改 run_cmd 或綁定名」)",
+-              "殺傷力判定是 基準不綠" in line0 and "要改 run_cmd 或綁定名" in line0 and "還不會依模組換指令" not in line0, line0)
+-        check("S6 人裁仍用平台指令跑(不依模組換);寫進殺傷力帳本的那一列跟沒有表時逐欄相同",
+-              log == log0 == ["app moneyOnly"] and len(k_tab) == 1 and k_tab == k_no and "module" not in k_tab[0], f"{log} {k_tab} {k_no}")
+-        _g1, line1, _k1, _l1 = srk(_mc_run_cfg(), "appOnly")
+-        _g2, line2, _k2, _l2 = srk(_mc_run_cfg(table=_MC_NONE), "appOnly")
+-        check("S6 臨時配方綁 appOnly(不在表內的模組)→ 印出的訊息跟沒有表時逐字相同", line1 == line2 and "要改 run_cmd 或綁定名" in line1, f"{line1}\n{line2}")
+-        _g3, line3, _k3, _l3 = srk(_mc_run_cfg(run_cmd=_mc_cmd("app", method=False)), "moneyOnly")
+-        check("S6 平台指令整套跑時不講空窗期提示", "還不會依模組換指令" not in line3 and "不要為此改 run_cmd" not in line3, line3)
+-
+-        # 殺傷力驗證這一側:結果列、選擇點收到的列、交給人裁的那份結果都跟沒有表時逐鍵相同
+-        def gk_rows(cfg):
+-            _mc_set_cfg(proj, cfg)
+-            seen = []
+-            _rc, rows, _e = _mc_gk_json(m, kg, recipes_override=[_mc_recipe()], source=m._CHOICE_KILL_GATE, on_row=seen.append)
+-            out = {}
+-            _mc_gk(m, kg, recipes_override=[_mc_recipe()], result_out=out)
++def module_tests():
++    found = {}
++    for d, _subs, files in os.walk(os.path.join(moddir, "src", "test")):
++        for f in sorted(files):
++            if not f.endswith(".kt"):
++                continue
++            text = open(os.path.join(d, f), encoding="utf-8").read()
++            pkg = (re.findall(r"(?m)^package ([\w.]+)", text) or [""])[0]
++            cls = (re.findall(r"(?m)^(?:abstract |open )?class (\w+)", text) or ["T"])[0]
++            for n in re.findall(r"\bfun (\w+)\(", text):
++                found.setdefault(n, (pkg + "." if pkg else "") + cls)
++    return found
++
++
++note("start")
++have = module_tests()
++ran = [n for n in names if n in have]
++cls0 = have[ran[0]] if ran else "x.T"
++
++
++def done(rc):
++    note("end")
++    sys.exit(rc)
++
++
++if names and not ran:
++    note("notests")
++    print("FAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task '%s'.\n"
++          "> No tests found for given includes: [%s](--tests filter)" % (task, ", ".join("*" + n for n in names)))
++    done(1)
++if any("lumos-cov" in os.path.basename(p) for p in inits):
++    cov = beh.get("__cov__") or {}
++    n0 = names[0] if names else ""
++    note("cov")
++    if os.environ.get("CK_MARK") and cov.get("mark") == n0:
++        open(os.environ["CK_MARK"], "w").close()
++        time.sleep(cov.get("mark_sleep", 60))
++    if n0 in cov.get("red", []):
++        print(n0 + " FAILED")
++        done(1)
++    _mv = re.fullmatch(r"test([A-Z]\w*)UnitTest", tname)
++    if _mv and n0 not in cov.get("noexec", []):
++        _var = _mv.group(1)[0].lower() + _mv.group(1)[1:]
++        ed = os.path.join(moddir, "build", "outputs", "unit_test_code_coverage", _var + "UnitTest")
++        os.makedirs(ed, exist_ok=True)
++        _jx_write(os.path.join(ed, tname + ".exec"), n0, [(cov.get("cls", "x/Vm"), [False, n0 not in cov.get("zero", [])]), ("org/junit/Assert", [True])]
++                  + [("org/robolectric/internal/SandboxTestRunner", [True])]
++                  + ([("org/robolectric/android/internal/AndroidTestEnvironment", [True])] if n0 in cov.get("robo", []) else []))
++_inf = re.findall(r'java\.io\.File\(("(?:[^"\\]|\\.)*")\)\.appendText\(s\) \}; __lumosW\("lumos\.infect\.R (i\d+)".*?val __lumosO = try \{ \((.*?)\) \} catch', src)
++if _inf:
++    _seen = set()
++    for _lit, _iid, _old in _inf:
++        _k = (re.findall(r"a(\d+)", _old) or ["?"])[0]
++        _path = json.loads(_lit.replace("\\$", "$"))
++        for _n in ran:
++            _how = ((beh.get("__infect__") or {}).get(_n) or {}).get(_k)
++            for _tag in (("R", "D") if _how == "D" else ("R",) if _how == "R" else ()):
++                if (_tag, _iid) not in _seen:
++                    _seen.add((_tag, _iid))
++                    with open(_path, "a", encoding="utf-8") as _fh:
++                        _fh.write(f"{_tag} {_iid}\n")
++    if beh.get("__infect_log__"):
++        note("infect", ",".join(f"{i}:{(re.findall(r'a(\d+)', o) or ['?'])[0]}" for _l, i, o in _inf))
++if inits:
++    note("init")
++if merged and inits:
++    for ev_name, ev in (beh.get("__events__") or {}).get(state, []):
++        print(f"{have.get(ev_name, cls0)} > {ev_name} {ev}", flush=True)
++    if beh.get("__init_reject__"):
++        print("FAILURE: Build failed with an exception (init script)", flush=True)
++        done(1)
++if mut is None and len(names) == 1:
++    time.sleep(beh.get("__base_sleep__", 0) + (beh.get("__base_sleep_by__") or {}).get(names[0], 0))
++if merged:
++    time.sleep((beh.get("__msleep__") or {}).get(state, 0))
++mode = ((beh.get("__merge_by__") or {}).get(",".join(names)) or beh.get("__merge__") or {}).get(state) if merged else None
++mark = beh.get("__mark__") or {}
++if (os.environ.get("CK_MARK") and mark.get("names") == ",".join(names) and mark.get("state") == state and (not mark.get("infect") or _inf)
++        and (not mark.get("task") or mark["task"] == task)):
++    open(os.environ["CK_MARK"], "w").close()
++    time.sleep(mark.get("sleep", 2))
++rdir = os.path.join(moddir, "build", "test-results", tname)
++
++
++def clear():
++    os.makedirs(rdir, exist_ok=True)
++    for f in os.listdir(rdir):
++        if f.startswith("TEST-") and f.endswith(".xml"):
++            os.unlink(os.path.join(rdir, f))
++
++
++def write(cls, body):
++    with open(os.path.join(rdir, "TEST-%s.xml" % cls), "w", encoding="utf-8") as fh:
++        fh.write(body)
++
++
++if mode == "hang" or (not merged and mut is not None and mut in beh.get(names[0], {}).get("hang", [])):
++    time.sleep(60)
++if mode == "compile" or (mut is not None and any(mut in beh.get(n, {}).get("compile", []) for n in ran)):
++    print("e: file:///w/app/src/main/java/x/Vm.kt:5:20 Unresolved reference: !==")
++    done(1)
++if not merged and mut is not None and mut in beh.get(names[0], {}).get("weak", []):
++    print("AssertionError: 有東西壞了")
++    done(1)
++if mode == "noxml":
++    done(0)
++if mode == "zero":
++    clear()
++    write(cls0, '<testsuite name="%s" tests="0"/>' % cls0)
++    done(0)
++if mode == "big":
++    clear()
++    write(cls0, '<testsuite name="%s" tests="%d">%s<system-out>%s</system-out></testsuite>'
++          % (cls0, len(ran), "".join('<testcase name="%s" classname="%s"/>' % (n, have[n]) for n in ran), "x" * (9 * 1048576)))
++    done(0)
++fails = [n for n in ran if (mut is None and beh.get(n, {}).get("base_red")) or (mut is not None and mut in beh.get(n, {}).get("kill", []))]
++if mode == "fail":
++    fails = fails or ran[:1]
++mf = (beh.get("__mfail__") or {}).get(state) if merged else None
++if mf is not None:
++    fails = list(mf)
++mfb = ((beh.get("__mfail_by__") or {}).get(",".join(names)) or {}).get(state) if merged else None
++if mfb is not None:
++    fails = list(mfb)
++extra = [f for f in fails if f not in ran]
++by_cls = {}
++for k, n in enumerate(ran + extra):
++    by_cls.setdefault(have.get(n, cls0), []).append((n, n + ("X" if mode == "misname" and k == 0 else "")))
++clear()
++for cls, rows in by_cls.items():
++    cases = "".join('<testcase name="%s" classname="%s">%s</testcase>'
++                    % (s, cls, '<failure message="boom" type="java.lang.AssertionError">boom</failure>' if n in fails else "") for n, s in rows)
++    write(cls, '<?xml version="1.0" encoding="UTF-8"?><testsuite name="%s" tests="%d" failures="%d" errors="0" skipped="0">%s</testsuite>'
++          % (cls, len(rows), len([1 for n, _s in rows if n in fails]), cases))
++for n in ran:
++    print(n + (" FAILED" if n in fails else " PASSED"))
++done(1 if fails or mode == "rc1" else 0)
++'''.replace("@@JX@@", _CKC_JX)
++
++
++def _mcx_cfg(table=None, run_cmd=_MCX_APP_CMD, second=None, **kw):
++    """例設定(.lumos/config.json 的內容)。table:None 是例設定那三列;_MC_NONE 是「拿掉表」(不寫 module_cmds 這個鍵);給字典就照用
++    (「表多一個壞鍵」:{**_MCX_TABLE, "nope": "…"};「某條指令改掉」:{**_MCX_TABLE, "core/money": "…"})。run_cmd:平台的指令。
++    kw:平台那一格多帶的鍵(coverage=True 開逐測試覆蓋、compile_check=True 開合批編譯;模組平台資料會沿用 coverage、compile_check 由載入時依那條指令重算)。
++    second:另一個平台 android2 的平台根(絕對路徑);給了就加 android2(沒有表、run_cmd 同 _MCX_APP_CMD)並寫 default_platform: android。
++    _mcx_repo(second=True) 會自己補這一格,一般不用手給。"""
++    spec = {"profile": "kotlin-junit", "root": ".", "run_cmd": run_cmd, **kw}
++    if table is not _MC_NONE:
++        spec["module_cmds"] = dict(_MCX_TABLE if table is None else table)
++    cfg = {"platforms": {_MCX_PLAT: spec}}
++    if second:
++        cfg["default_platform"] = _MCX_PLAT
++        cfg["platforms"][_MCX_PLAT2] = {"profile": "kotlin-junit", "root": str(second), "run_cmd": _MCX_APP_CMD}
++    return cfg
++
++
++def _mcx_line(mod=_MCX_APP, tests=(), kill=(), hang=(), weak=(), compile=(), file=None, n=None):
++    """_mcx_repo 的 lines 一項:這次改動的一行。mod:落在哪個模組的正式碼(_MCX_M 是「行 M」、_MCX_C 是「行 C」,另可 _MCX_APP、_MCX_CART、_MCX_EXTRA);
++    tests:守這一行的測試(見檔頭:實際是整次執行各行 tests 的聯集;android2 的寫 "android2:otherOnly");
++    kill / hang / weak / compile:這一行的壞法會被哪幾支測試殺掉 / 讓哪幾支逾時 / 讓哪幾支紅但輸出沒有測試名(弱證據)/ 讓哪幾支編不過
++    (沒列的就是存活);file:指定正式碼檔(預設每個模組一支 <模組>/src/main/java/x/<名>.kt,同模組的行都在同一支);n:壞法編號(預設依 lines 的順序 1 起)。"""
++    return {"mod": mod, "tests": tuple(tests), "kill": tuple(kill), "hang": tuple(hang), "weak": tuple(weak), "compile": tuple(compile), "file": file, "n": n}
++
++
++def _mcx_prod(mod):
++    return f"{mod}/src/main/java/x/{_MCX_CLS.get(mod, 'Mod')}.kt"
++
++
++def _mcx_git(cwd, *a):
++    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t.t", *a], cwd=cwd, capture_output=True, text=True)
++
++
++def _mcx_put(root, files):
++    for rel, txt in files.items():
++        p = Path(root) / rel
++        p.parent.mkdir(parents=True, exist_ok=True)
++        p.write_text(txt, encoding="utf-8")
++
++
++def _mcx_repo(lines, beh=None, cfg=None, tests=None, builds=None, tree_tests=None, second=False, beh2=None, extra=None, status="doing"):
++    """「例設定」的臨時專案 → (root, fake, info)。
++    root:git repo(main 上:五個模組各一支建置檔、一支正式碼(本體只有 go())、一支測試檔,圖譜計劃與家節點,.lumos/config.json,tests/beh.json;
++          feat/sit 上(HEAD):lines 每一項在它的正式碼檔加一行 `val k<n> = a<n> === b<n>`,壞法是型錄 C-7 把 === 換成 !==)。圖譜在 root/docs/t-knowledge。
++    fake:假工具的 PATH 目錄(假 ast-grep、git 的連結、假 gradlew(_MCX_GRADLE));交給 _ck_run、_ckm_run_many、_ckm_inproc、_mcx_run、_mcx_gk。
++    info(SimpleNamespace):top(這個固定件的暫存資料夾,root 與 android2 的 repo 都在裡面)、log(假 gradlew 的記錄檔路徑,在 top 底下)、
++          kg(圖譜路徑)、plan(計劃節點名,直叫引擎時當 node)、cfg(寫進去的設定)、tests(守衛測試名,依條款順序;android2 的帶前綴)、
++          lines([{"n", "mod", "file", "line", "loc"(<檔>:<行>), "fp"(行指紋)}…] 依 lines 的順序)、by_n({壞法編號: 那一項};second 時另有 _MCX_N2 那一項,
++          它的 file 相對 android2 的 repo、多一格 "plat")、other(android2 的 repo 根或 None)、beh(寫進去的行為檔內容)。
++    參數:
++      lines  [_mcx_line(…)…]:這次改動的每一行(至少一項)。
++      beh    行為檔的其他鍵(_MCX_GRADLE 檔頭列的 __merge__ 等),也可直接給 {測試名: {…}};跟 lines 推出來的逐測試行為合併(同一支測試的鍵以 beh 為準)。
++      cfg    設定(_mcx_cfg(…));預設例設定。
++      tests  守衛測試(計劃條款綁的測試,一支一條);預設是 lines 各項 tests 的聯集(依第一次出現的順序)。
++      builds {模組資料夾: 建置檔內容}:覆寫某個模組的 build.gradle.kts(預設 "// build";Android 任務檢查那一列給含 com.android.library 的內容)。
++      tree_tests {模組資料夾: (測試名…)}:覆寫某個模組測試檔裡的測試(預設 _MCX_TESTS)。
++      second 真:另建一個 repo 當平台 android2 的平台根(app 模組、測試 _MCX_TESTS2、正式碼 _MCX_FILE2 有壞法編號 _MCX_N2 那一行、行為檔是 beh2),
++             cfg 沒有 android2 時自動補上。
++      extra  {相對路徑: 內容}:main 上多提交的檔。 status:計劃的狀態。"""
++    import json as _j
++    import types
++    assert lines, "lines 至少一項"
++    top = Path(tempfile.mkdtemp(prefix="gctl-mcx-")).resolve()
++    root, other = top / "proj", (top / "other" if second else None)
++    root.mkdir()
++    if cfg is None:
++        cfg = _mcx_cfg()
++    if second and _MCX_PLAT2 not in cfg.get("platforms", {}):
++        cfg = _j.loads(_j.dumps(cfg))
++        cfg["default_platform"] = _MCX_PLAT
++        cfg["platforms"][_MCX_PLAT2] = {"profile": "kotlin-junit", "root": str(other), "run_cmd": _MCX_APP_CMD}
++    rows, bodies, fbeh = [], {}, {}
++    for i, ln in enumerate(lines, 1):
++        n = ln.get("n") or i
++        rel = ln.get("file") or _mcx_prod(ln.get("mod") or _MCX_APP)
++        bodies.setdefault(rel, []).append(n)
++        rows.append({"n": n, "mod": ln.get("mod") or _MCX_APP, "file": rel, "line": 4 + len(bodies[rel])})
++        for key in ("kill", "hang", "weak", "compile"):
++            for t in ln.get(key) or ():
++                fbeh.setdefault(t.split(":")[-1], {}).setdefault(key, []).append(n)
++    for k, v in (beh or {}).items():
++        fbeh[k] = {**fbeh[k], **v} if isinstance(v, dict) and isinstance(fbeh.get(k), dict) else v
++    if tests is None:
++        tests = list(dict.fromkeys(t for ln in lines for t in ln.get("tests") or ()))
++    tests = list(tests)
++    tt = {**_MCX_TESTS, **(tree_tests or {})}
++    prods = sorted({_mcx_prod(mod) for mod in _MCX_MODS} | set(bodies))
++    v = _KSP_V
++    clauses = "".join(f"- [S{i}] 當使用者給第 {i} 種輸入,系統 應 顯示第 {i} 種結果 [test:{t}]\n" for i, t in enumerate(tests, 1))
++    home = "---\ntype: system\nstatus: doing\nabout_code:\n" + "".join(f"  - {p}\n" for p in prods) + "---\n# 選擇\n"
++    base = {f"{v}/{_MCX_PLAN}.md": _CK_PLAN.format(status=status, clauses=clauses), f"{v}/Systems/選擇.md": home,
++            "settings.gradle.kts": "// settings\n", "README.md": "x\n", "tests/beh.json": _j.dumps(fbeh, ensure_ascii=False),
++            ".lumos/config.json": _j.dumps(cfg, ensure_ascii=False)}
++    for mod in _MCX_MODS:
++        base[f"{mod}/build.gradle.kts"] = (builds or {}).get(mod, "// build\n")
++        base[f"{mod}/src/test/java/x/{_MCX_CLS[mod]}Test.kt"] = _ckc_kt(f"{_MCX_CLS[mod]}Test", list(tt.get(mod) or ()), False)
++    for mod, text in (builds or {}).items():
++        base.setdefault(f"{mod}/build.gradle.kts", text)
++    for rel in prods:
++        base[rel] = _choice_wrap("        go()\n")
++    change, hits = {}, {}
++    for rel, ns in bodies.items():
++        src = _choice_wrap("".join(f"        val k{n} = a{n} === b{n}\n" for n in ns))
++        change[rel] = src
++        hits[src] = [_choice_hit(src, "C-7", f"a{n} === b{n}", mv={"A": f"a{n}", "B": f"b{n}"}) for n in ns]
++    if second:
++        other.mkdir()
++        _mcx_git(other, "init", "-q", "-b", "main")
++        _mcx_put(other, {"settings.gradle.kts": "// settings\n", "app/build.gradle.kts": "// build\n", "tests/beh.json": _j.dumps(beh2 or {}, ensure_ascii=False),
++                         "app/src/test/java/y/OtherTest.kt": _ckc_kt("OtherTest", list(_MCX_TESTS2), False).replace("package x", "package y"),
++                         _MCX_FILE2: _choice_wrap(f"        val k{_MCX_N2} = a{_MCX_N2} === b{_MCX_N2}\n").replace("package x", "package y")})
++        _mcx_git(other, "add", "-A")
++        _mcx_git(other, "commit", "-qm", "init")
++    _mcx_git(root, "init", "-q", "-b", "main")
++    (root / "docs").mkdir()
++    _mcx_put(root, {**(extra or {}), **base})
++    _mcx_git(root, "add", "-A")
++    _mcx_git(root, "commit", "-qm", "init")
++    _mcx_git(root, "checkout", "-q", "-b", "feat/sit")
++    _mcx_put(root, change)
++    _mcx_git(root, "add", "-A")
++    _mcx_git(root, "commit", "-qm", "change")
++    fake = _choice_fake_sg(hits)
++    (Path(fake) / "gradlew").write_text(f"#!{sys.executable}\n" + _MCX_GRADLE, encoding="utf-8")
++    (Path(fake) / "gradlew").chmod(0o755)
++    m = _load_lumos_inproc()
++    for r in rows:
++        r["loc"] = f"{r['file']}:{r['line']}"
++        r["fp"] = m._choice_fp(r["file"], change[r["file"]].split("\n"), r["line"])
++    by_n = {r["n"]: r for r in rows}
++    if second:
++        by_n[_MCX_N2] = {"n": _MCX_N2, "mod": _MCX_APP, "file": _MCX_FILE2, "line": 5, "loc": f"{_MCX_FILE2}:5", "plat": _MCX_PLAT2}
++    return root, fake, types.SimpleNamespace(top=top, log=top / "run.log", kg=root / v, plan=_MCX_PLAN, cfg=cfg, tests=tests, lines=rows, by_n=by_n,
++                                             other=other, beh=fbeh)
++
++
++def _mcx_set_cfg(root, cfg, commit=True):
++    """換掉專案的設定檔(預設順手提交:工作目錄有未提交變更時引擎會多印一行提醒)。舊帳那幾列「把表拿掉再跑」「把那條指令改掉再跑」用。"""
++    import json as _j
++    (Path(root) / ".lumos" / "config.json").write_text(_j.dumps(cfg, ensure_ascii=False), encoding="utf-8")
++    if commit:
++        _mcx_git(root, "add", "-A")
++        _mcx_git(root, "commit", "-qm", "cfg")
++
++
++def _mcx_run(root, fake, info, *args, **kw):
++    """子程序跑一次 lumos choice-kill --diff main..HEAD(_ck_run;假 gradlew 的記錄寫到 info.log)→ CompletedProcess。kw 是多帶的環境變數
++    (LUMOS_SKIP_CHOICE_INFECT="" 開感染觀測、CK_MARK=<檔> 等)與 _ck_run 的 floor、diff。"""
++    return _ck_run(root, fake, *args, runlog=info.log, **kw)
++
++
++def _mcx_recipe(info, n, test, **kw):
++    """直叫引擎用的臨時配方:壞法編號 n 那一行(=== 換成 !==)綁測試 test(形狀同 _ChoiceKillRun 組的:invariant <定位>|<測試名>、group <定位>)。
++    n 是 _MCX_N2 時是 android2 那個 repo 的那一行(自動帶 platform: android2)。kw 蓋掉或多帶欄位(例 module="feature/checkout/impl")。"""
++    ln = info.by_n[n]
++    old = f"        val k{n} = a{n} === b{n}"
++    return {"invariant": f"{ln['loc']}|{test}", "test": test, "file": ln["file"], "old": old, "new": old.replace("===", "!=="), "group": ln["loc"],
++            **({"platform": ln["plat"]} if ln.get("plat") else {}), **kw}
++
++
++def _mcx_gk(root, fake, info, recipes, **kw):
++    """行程內直叫引擎:m.cmd_guard_kill(m.Env(info.kg), info.plan, recipes_override=recipes, **kw)(cwd 是 root、環境照 _ck_env、記錄寫 info.log)
++    → (rc, 標準輸出, 標準錯誤)。kw 常用:result_out=<dict>、on_row=<函式>、source=m._CHOICE_KILL_GATE(要用模組常數時自己 _load_lumos_inproc())、
++    stop_group_on、keep_worktree。要在行程內跑別的(m.cmd_choice_kill、換掉 m._isolated_worktree 當探針)直接用 _ckm_inproc(root, fake, fn, log=info.log)。"""
++    return _ckm_inproc(root, fake, lambda m: m.cmd_guard_kill(m.Env(info.kg), info.plan, recipes_override=list(recipes), **kw), log=info.log)
++
++
++def _mcx_calls(log, tag="start", clear=False):
++    """假 gradlew 的記錄 → [SimpleNamespace(names=[測試名…], state="base" 或壞法編號字串, tag, task, cwd, extra)…](依寫入順序)。
++    tag:只取這個標籤的(預設 start:每次測試呼叫一筆;None 是全部;標籤見 _MCX_GRADLE 檔頭)。clear:讀完刪掉記錄檔。"""
++    import types
++    p = Path(log)
++    out = []
++    for ln in (p.read_text(encoding="utf-8").splitlines() if p.is_file() else []):
++        x = (ln.split("\t") + [""] * 6)[:6]
++        if tag is None or x[2] == tag:
++            out.append(types.SimpleNamespace(names=[n for n in x[0].split(",") if n], state=x[1], tag=x[2], task=x[3], cwd=x[4], extra=x[5]))
++    if clear:
++        p.unlink(missing_ok=True)
++    return out
++
++
++def _mcx_tasks(log, tag="start"):
++    """假 gradlew 被叫到的任務(依序、含重複)。"""
++    return [c.task for c in _mcx_calls(log, tag)]
++
++
++def _mcx_H(m, cfg, folder, plat=_MCX_PLAT):
++    """預期值表的 H(資料夾):設定裡那個平台的表、那個模組那條指令字串的短雜湊(m._choice_sha(指令, 8))。"""
++    return m._choice_sha(cfg["platforms"][plat]["module_cmds"][folder], 8)
++
++
++def _mcx_ev(root, n_or_fp=None, info=None, kind="choice-kill"):
++    """治理帳裡 choice-kill 閘某一種事件(預設判定事件)→ 清單;給 info 與壞法編號就只留那一行的(比行指紋)。"""
++    evs = _ck_gov(root, kind=kind)
++    if n_or_fp is None:
++        return evs
++    fp = info.by_n[n_or_fp]["fp"] if info is not None else n_or_fp
++    return [e for e in evs if e.get("fp") == fp]
++
++
++def _mcx_cleanup(*things):
++    """收尾:root、fake、info(刪 info.top)或任何路徑都可以丟進來;None 略過。root 在 info.top 底下,給 info 就一起刪了。"""
++    for x in things:
++        if x is None:
++            continue
++        _ksp_sh.rmtree(getattr(x, "top", x), ignore_errors=True)
++
++
++def _mcc_try(label, fn, default=None):
++    """叫計劃點名、現在可能還不存在的函式或參數:丟例外(AttributeError、TypeError…)就記一條失敗的 check(例外文字放細節)、回 default,
++    讓整支測試跑得到底;實作後這裡真的丟例外一樣會紅,不會被吃掉。"""
++    try:
++        return fn()
++    except Exception as e:   # noqa: BLE001 還沒實作時是 AttributeError/TypeError;實作後任何例外都要紅
++        check(f"{label}(呼叫丟例外)", False, f"{type(e).__name__}: {e}")
++        return default
++
++
++def _mcc_h(cmd):
++    """預期值表的 H:指令字串 sha256 的前 8 碼(不經被測程式,自己算)。"""
++    import hashlib
++    return hashlib.sha256(cmd.encode("utf-8")).hexdigest()[:8]
++
++
++def _mcc_block(err):
++    """標準錯誤裡「擋下:」開頭的那一行(沒有回空字串)。"""
++    return next((ln for ln in err.splitlines() if ln.startswith("擋下:")), "")
++
++
++def _mcc_gov_lines(root):
++    p = Path(root) / "docs" / ".governance-log.jsonl"
++    return [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()] if p.is_file() else []
++
++
++def _mcc_tk(name, plat=_MCX_PLAT, s=1):
++    """手造的守衛測試一項(形狀同 _choice_guard 的 tests)。"""
++    return {"plat": plat, "name": name, "ref": name, "clauses": [f"{_MCX_PLAN}#S{s}"], "plans": [f"{_MCX_PLAN}.md"], "keys": [(f"{_MCX_PLAN}.md", s)]}
++
++
++def _mcc_kr(m, guard, file, order, rows=None, plats=(), cov=None):
++    """手造一個只有一行的 _ChoiceKillRun(照 t_choice_kill_same_name_two_platforms 的做法)→ (kr, 定位, 記帳收集清單的還原函式用的 saved)。
++    order:[測試鍵…];rows:預先放進這一行的列;plats:這一行的組(組鍵的集合);cov:{組鍵: 覆蓋分類那一筆}。"""
++    import io
++    import types
++    loc = f"{file}:5"
++    ident = {"file": file, "fp": "f" * 16, "row": "C-7", "old": "o", "new": "n", "new_sha": "a" * 16}
++    kr = m._ChoiceKillRun(types.SimpleNamespace(find=lambda _n: f"{_MCX_PLAN}.md"), Path("/nonexistent"), "d" * 40, guard, {}, "s" * 16, 60)
++    kr.out = io.StringIO()
++    x = {"file": file, "line": 5, "fp": "f" * 16, "status": "mutant", "mutant": {"row": "C-7", "identity": ident, "category": "ROR"}}
++    by = {(t["plat"], t["name"]): t for t in guard["tests"]}
++    kr.plan_of[loc] = {"x": x, "order": list(order), "full_n": len(order), "tests": {tk: by[tk] for tk in order}, "rows": dict(rows or {}), "done": False,
++                       "plats": set(plats), "cov": dict(cov or {})}
++    return kr, loc
++
++
++def _mcc_feed(m, kr, loc, file, feed):
++    """跑手造批次的 run():cmd_guard_kill 換成「照 feed {測試名: 多帶的欄位} 逐條交列」的替身、_choice_record 換成收集 → 記下的事件清單。"""
++    import contextlib
++    import io
++    kr.recipes = [{"invariant": f"{loc}|{n}", "test": n, "platform": _MCX_PLAT, "file": file, "old": "o", "new": "n", "group": loc} for n in feed]
++    got = []
++
++    def fake_gk(env, node, recipes_override=None, on_row=None, **_kw):
++        for r in recipes_override:
++            on_row({"recipe_id": m._kill_recipe_id(f"{_MCX_PLAN}.md", r), "platform": r["platform"], "group": r["group"], "weak": False, "weak_why": [],
++                    "detail": "", "compile_error": False, "fail_excerpt": "", **feed[r["test"]]})
++        return 0
++    saved = (m.cmd_guard_kill, m._choice_record)
++    m.cmd_guard_kill, m._choice_record = fake_gk, (lambda _rr, _h, extra: got.append(extra) or True)
++    try:
++        with contextlib.redirect_stderr(io.StringIO()):
++            kr.run()
++    finally:
++        m.cmd_guard_kill, m._choice_record = saved
++    return got
++
++
++def _mcc_cfg_tree(tag, cfg_text, base=""):
++    """只給 _choice_gkeys 用的小專案(不用 git 提交):top/<base> 底下放例設定的五個模組(建置檔與測試檔)、.lumos/config.json(內容照給的字串)、
++    docs/kg-knowledge 圖譜 → (top, 專案根, 圖譜)。base 給了時 top 自己是 git repo 的最上層(圖譜在 repo 的子資料夾那種佈局)。"""
++    top = _mc_tmp(tag)
++    proj = top / base if base else top
++    files = {"settings.gradle.kts": "// settings\n", ".lumos/config.json": cfg_text, "docs/kg-knowledge/MOC/i.md": "---\ntype: moc\n---\n"}
++    for mod in _MCX_MODS:
++        files[f"{mod}/build.gradle.kts"] = "// build\n"
++        files[f"{mod}/src/test/java/x/{_MCX_CLS[mod]}Test.kt"] = _ckc_kt(f"{_MCX_CLS[mod]}Test", list(_MCX_TESTS[mod]), False)
++    _mcx_put(proj, files)
++    for sub in ("Systems", "Projects"):
++        (proj / "docs" / "kg-knowledge" / sub).mkdir(parents=True, exist_ok=True)
++    if base:
++        _mcx_git(top, "init", "-q", "-b", "main")
++    return top, proj, proj / "docs" / "kg-knowledge"
++
++
