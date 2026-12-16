@@ -95254,7 +95254,7 @@ def t_lumos_module_level_regex_loads_on_old_python():
     re.compile 不能用 3.11 才有的寫法(佔有式量詞 *+ ++ ?+ {m,n}+、原子群組 (?>…));那種正規式要等第一次用到才編(_lazy_re)。
     這條不靠機器上有沒有舊版直譯器(t_lumos_old_python_reexec_or_explain 在沒有舊版的機器與 CI 上驗不到):直接解析原始碼,
     把模組層(函式本體以外)每一支字面 re.compile 的 pattern 交給正規式剖析器,看裡面有沒有那兩種節點。
-    應抓到的錯:模組層直接 re.compile 一支佔有式量詞的 pattern(2026-10-20 _C_STRIP_RE、_RAW_TITLE_RE 就是)→ ①紅。"""
+    應抓到的錯:模組層直接 re.compile 一支佔有式量詞的 pattern(2026-10-20 _C_STRIP_RE、_RAW_TITLE_RE 就是)→ ①紅;pattern 用 + 拼出來(2026-12-16 _SO_TOK_RE 就是,① 看不到)→ ②紅。"""
     import ast as _ast
     # 剖析器真的認得出新寫法(不然 ① 永遠綠);字元類裡的 *+ 不算
     check("⓪剖析器認得佔有式量詞與原子群組", _re_has_new_syntax(r"a*+") and _re_has_new_syntax(r"(?>a)")
@@ -95263,6 +95263,10 @@ def t_lumos_module_level_regex_loads_on_old_python():
     found = _module_level_re_compiles(_ast.parse(Path(GRAPHCTL).read_text(encoding="utf-8")))
     offenders = [f"第 {ln} 行" for ln, pat in found if _re_has_new_syntax(pat)]
     check("①模組層的 re.compile 沒有 3.11 才有的寫法", len(found) > 50 and not offenders, f"掃到 {len(found)} 支;違規:{offenders}")
+    # ① 只看得到直接寫死的 pattern;用 + 或變數拼出來的要看載入之後的成品
+    made = {n: v.pattern for n, v in vars(_load_lumos_inproc()).items() if isinstance(v, re.Pattern)}
+    joined = sorted(n for n, pat in made.items() if isinstance(pat, str) and _re_has_new_syntax(pat))
+    check("②拼接出來的模組層正規式也沒有 3.11 才有的寫法", len(made) > 50 and not joined, f"看了 {len(made)} 支;違規:{joined}")
 
 
 def _py314_sysbin(tmp, keep_python=False):
@@ -210005,6 +210009,1284 @@ def t_choice_clause_ok_sources():
         check("③欄位型別不對的整筆不算", not at("push", dict(ev, note=5), commit=True))
     finally:
         _ck_cleanup(root)
+
+
+# ── 細節出處(lumos spec-origin;Projects/標明細節是誰說的_計劃)─────────────────────────────────────────
+# 夾具都是自己編的通用例子(點餐、額度),不取自任何真實專案。
+_SO_KT = "app/src/test/java/MenuTest.kt"
+_SO_KT_MAIN = "app/src/main/java/Menu.kt"
+_SO_CS = "tests/LimitTests.cs"
+
+
+def _so_plan_text(quotes="", claims="", clauses="", table="", created="2026-12-16"):
+    """組一份計劃:quotes、claims、clauses 是原文;table 給資料列(不含表頭)。空的那一節整節不寫。"""
+    out = f"---\ntype: project\nstatus: doing\ncreated: {created}\n---\n# P\n"
+    if quotes:
+        out += "\n## 需求原話\n\n" + quotes.strip("\n") + "\n"
+    if clauses:
+        out += "\n## 驗收條款\n\n" + clauses.strip("\n") + "\n"
+    if table:
+        out += "\n## 預期值表\n\n| 條款 | 輸入 | 預期 | 來源 |\n|---|---|---|---|\n" + table.strip("\n") + "\n"
+    if claims:
+        out += "\n## 出處舉證\n\n| 對象 | 誰說的 | 依據 |\n|---|---|---|\n" + claims.strip("\n") + "\n"
+    return out
+
+
+def _so_git(d, *a):
+    import subprocess as _sp
+    r = _sp.run(["git", "-C", str(d), "-c", "user.email=t@t", "-c", "user.name=t", *a], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise AssertionError(f"git {a}: {r.stderr}")
+    return r.stdout.strip()
+
+
+def _so_repo(plan, base=None, new=None, branch=True):
+    """主線一個提交(base 的檔),分支 feat 上的工作目錄換成 new 的檔(沒提交;值是 None 就刪掉)。回 (root, vault)。"""
+    d, v = _clause_repo("gctl-so-")
+
+    def put(files):
+        for rel, text in (files or {}).items():
+            p = d / rel
+            if text is None:
+                p.unlink()
+                continue
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+    put(base)
+    _so_git(d, "checkout", "-q", "-b", "main")
+    _so_git(d, "add", "-A")
+    _so_git(d, "commit", "-qm", "base", "--no-verify")
+    if branch:
+        _so_git(d, "checkout", "-q", "-b", "feat")
+    (v / "Projects" / "P_計劃.md").write_text(plan, encoding="utf-8")
+    put(new)
+    return d, v
+
+
+def _so_json(v, *extra):
+    import json as _j
+    r = run(v, "spec-origin", "P_計劃", "--json", *extra, expect_rc=0)
+    return _j.loads(r.stdout)
+
+
+def _so_vals(items):
+    return [x["value"] for it in items for x in it["values"]]
+
+
+def _so_kt(*tests, head=""):
+    return "import org.junit.Test\nimport org.junit.Assert.assertEquals\n\n" + head + "class MenuTest {\n" + "\n".join(
+        f"    @Test\n    fun {n}() {{\n        {b}\n    }}\n" for n, b in tests) + "}\n"
+
+
+def _so_cs(*tests):
+    return "using Xunit;\n\npublic class LimitTests\n{\n" + "\n".join(
+        f"    {a}\n    public void {n}({p})\n    {{\n        {b}\n    }}\n" for a, n, p, b in tests) + "}\n"
+
+
+_SO_Q = "- [Q1] 使用者 2026-12-01\n  > 配料帶標記\n"
+_SO_C = "- [S1] 當印配料,系統 應 帶標記 [test:plus]\n"
+
+
+def t_spec_origin_quotes():
+    """[S1] 需求原話讀得出編號、誰、日期、逐字引文;來源像 AI、日期不合、沒引文、編號重複的列成不算原話。判準來源:計劃預期值表 S1 兩列。
+    翻紅釘:AI 名字改成子字串比對 → Kai Wang 那條紅;拿掉日期檢查 → 未來日期那條紅。"""
+    import shutil
+    q = ("- [Q1] 使用者 2026-12-01\n  > 每個配料印一行\n  > 帶標記\n- [Q2] Claude 2026-12-01\n  > 我覺得用 + 比較好\n"
+         "- [Q3] 使用者 2026-12-01\n\n- [Q4] Kai Wang 2026-12-01\n  > 上限五十筆\n- [Q5] 使用者 2999-01-01\n  > 未來的話\n"
+         "- [Q6] 使用者 2026-12-01\n  > 甲\n- [Q6] 使用者 2026-12-01\n  > 乙\n- [Q7] 代理 2026-12-01\n  > 代理說的\n- [Q8] 使用者 2026-13-01\n  > 月份不對\n")
+    d, v = _so_repo(_so_plan_text(quotes=q, clauses=_SO_C))
+    try:
+        j = _so_json(v)
+        got = {x["id"]: x for x in j["quotes"]}
+        check("S1 算數的只有 Q1 與 Q4", sorted(got) == ["Q1", "Q4"], str(j["quotes"]))
+        check("S1 引文逐字、多行照留", got["Q1"]["text"] == "每個配料印一行\n帶標記" and got["Q1"]["who"] == "使用者" and got["Q1"]["day"] == "2026-12-01", str(got["Q1"]))
+        check("S1 名字裡含 ai 的人不會被當成 AI", got["Q4"]["who"] == "Kai Wang", str(got["Q4"]))
+        why = {x["id"]: x["why"] for x in j["bad_quotes"]}
+        check("S1 不算數的逐筆講原因", set(why) == {"Q2", "Q3", "Q5", "Q6", "Q7", "Q8"} and "AI" in why["Q2"] and "AI" in why["Q7"] and "引用" in why["Q3"]
+              and "日期" in why["Q5"] and "日期" in why["Q8"] and "重複" in why["Q6"], str(why))
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        check("S1 人讀版也印出不算數的那幾筆", "Q2" in r.stdout and "不算" in r.stdout, r.stdout)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_claims_human():
+    """[S2] 沒舉證的條款與預期值表列是 AI 補的;舉證列不合格的逐列講原因、不算數。判準來源:計劃預期值表 S2 兩列。
+    翻紅釘:預設狀態改成人說的 → 第一條紅;同一對象寫兩列不擋 → 重複那條紅。"""
+    import shutil
+    cl = "- [S1] 當印單,系統 應 配料帶標記 [test:a]\n- [S2] 當超過,系統 應 擋下配料 [test:b]\n- [S3] 當重印,系統 應 配料帶標記 [test:c]\n"
+    claims = ("| S2 | 人說的 | Q1「配料帶標記」 |\n| S99 | 人說的 | Q1「配料帶標記」 |\n| S3 | 人說的 | Q1「配料帶標記」 |\n| S3 | 人說的 | Q1「帶標記」 |\n"
+              "| S1「沒有這一列」 | 人說的 | Q1「配料帶標記」 |\n| S1 | 大概 | Q1「配料帶標記」 |")
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=cl, claims=claims, table="| S1 | 一份加蛋 | 印出 + Egg | 甲乙丙丁 |"))
+    try:
+        j = _so_json(v)
+        check("S2 沒有合格舉證的條款是 AI 補的", j["claims"]["S1"]["state"] == "ai" and j["claims"]["S3"]["state"] == "ai", str(j["claims"]))
+        check("S2 ★對照★ 舉證合格的那條不是", j["claims"]["S2"]["state"] == "human", str(j["claims"]["S2"]))
+        check("S2 預期值表列沒舉證也是 AI 補的", [x["state"] for x in j["rows"]] == ["ai"], str(j["rows"]))
+        why = " / ".join(x["why"] for x in j["claim_problems"])
+        check("S2 不合格的舉證列逐列講原因", "S99" in why and "兩列" in why and "沒有這一列" in why and "大概" in why, why)
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        check("S2 人讀版把 AI 補的條款標出來", "S1 AI 補的" in r.stdout and "S2 人說的" in r.stdout and "Q1「配料帶標記」" in r.stdout, r.stdout)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_claims_human_values():
+    """[S3] 人說的:引句要逐字在那筆原話裡,要核對的具體值也要在引到的原文裡。判準來源:計劃預期值表 S3 各列。
+    翻紅釘:值改成子字串比對 → 5 對 50 那條紅;輸入欄的數字也放行 → 50 那列紅;拿掉共用字詞檢查 → 照建議做那條紅。"""
+    import shutil
+    q = ("- [Q1] 使用者 2026-12-01\n  > 每個配料印一行、帶標記\n- [Q2] 使用者 2026-12-01\n  > 配料前面加「+」\n- [Q3] 使用者 2026-12-01\n  > 每頁 50 筆,共 1\n  > 2 筆\n"
+         "- [Q4] 使用者 2026-12-01\n  > 照建議做\n- [Q5] 使用者 2026-12-01\n  > 超過上限要擋\n")
+    cl = "\n".join(f"- [S{i}] {b} [test:t{i}]" for i, b in enumerate((
+        "當印單,系統 應 在配料前面加「+」", "當印單,系統 應 在配料前面加「+」", "當列表,系統 應 每頁 5 筆", "當超過上限,系統 應 拒絕",
+        "當列表,系統 應 在前面加「+」而且每頁 50 筆", "當超過上限,系統 應 擋下", "當引錯,系統 應 在配料前面加「+」", "當引太短,系統 應 擋下",
+        "當列表,系統 應 每頁 12 筆", "當列表,系統 應 每頁 50 筆"), 1)) + "\n"
+    claims = ("| S1 | 人說的 | Q1「帶標記」 |\n| S2 | 人說的 | Q2「前面加「+」」 |\n| S3 | 人說的 | Q3「每頁 50 筆」 |\n| S4 | 人說的 | Q4「照建議做」 |\n"
+              "| S5 | 人說的 | Q2「前面加「+」」; Q3「每頁 50 筆」 |\n| S6 | 人說的 | Q5「超過上限要擋」 |\n| S7 | 人說的 | Q1「前面加「+」」 |\n| S8 | 人說的 | Q5「擋」 |\n"
+              "| S9 | 人說的 | Q3「共 12 筆」 |\n| S10 | 人說的 | Q3「每頁 5」 |\n| S2「加蛋」 | 人說的 | Q2「前面加「+」」 |\n| S6「第 51 筆」 | 人說的 | Q5「超過上限要擋」 |")
+    tb = "| S2 | 一份加蛋 Egg | + Egg | 甲乙丙丁 |\n| S6 | 第 51 筆,上限 50 | 擋下,上限 50 | 甲乙丙丁 |"
+    d, v = _so_repo(_so_plan_text(quotes=q, clauses=cl, claims=claims, table=tb))
+    try:
+        j = _so_json(v)
+        c = j["claims"]
+        check("S3 引了原話但裡面沒有「+」→ AI 補的,講缺什麼", c["S1"]["state"] == "ai" and "+" in c["S1"]["why"], str(c["S1"]))
+        check("S3 引句裡有「+」→ 人說的", c["S2"]["state"] == "human" and not c["S2"]["no_value"], str(c["S2"]))
+        check("S3 每頁 5 筆引每頁 50 筆 → AI 補的,缺 5", c["S3"]["state"] == "ai" and "5" in c["S3"]["why"], str(c["S3"]))
+        check("S3 沒有值而引句跟條款沒共用字詞 → AI 補的", c["S4"]["state"] == "ai", str(c["S4"]))
+        check("S3 兩個值分在兩筆原話 → 合起來看,人說的", c["S5"]["state"] == "human", str(c["S5"]))
+        check("S3 沒有值但共用字詞 → 人說的,標明沒有值可核對", c["S6"]["state"] == "human" and c["S6"]["no_value"], str(c["S6"]))
+        check("S3 引句不在那一筆裡 → AI 補的", c["S7"]["state"] == "ai" and "Q1" in c["S7"]["why"], str(c["S7"]))
+        check("S3 引句只有一個字 → 不算數", c["S8"]["state"] == "ai", str(c["S8"]))
+        check("S3 原話是「共 1 換行 2 筆」,引成 12 → 值照原文切,不算有 12", c["S9"]["state"] == "ai", str(c["S9"]))
+        check("S3 引句切在數字中間 → 照原文整段算 50,不是 5", c["S10"]["state"] == "human", str(c["S10"]))
+        check("S3 預期值表列的 Egg 照抄輸入 → 人說的;50 只在輸入欄 → AI 補的", [x["state"] for x in j["rows"]] == ["human", "ai"] and "50" in j["rows"][1]["why"], str(j["rows"]))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_claims_before():
+    """[S4] 原本就這樣:片段與值要在起點那一版的檔裡;工作目錄才有的不認。判準來源:計劃預期值表 S4 兩列。
+    翻紅釘:改讀工作目錄的檔 → 新檔那條紅;不擋 .md → 筆記那條紅。"""
+    import shutil
+    cl = "- [S1] 當列表,系統 應 上限 50 筆 [test:a]\n- [S2] 當列表,系統 應 上限 50 筆 [test:b]\n- [S3] 當列表,系統 應 上限 60 筆 [test:c]\n- [S4] 當列表,系統 應 上限 50 筆 [test:d]\n- [S5] 當印單,系統 應 加「#」 [test:e]\n"
+    claims = ("| S1 | 原本就這樣 | `src/Limit.kt`「limit = 50」 |\n| S2 | 原本就這樣 | `src/New.kt`「limit = 50」 |\n| S3 | 原本就這樣 | `src/Limit.kt`「limit = 50」 |\n"
+              "| S4 | 原本就這樣 | `README.md`「limit = 50」 |\n| S5 | 原本就這樣 | `src/Limit.kt`「mark = \"#\"」 |")
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=cl, claims=claims), base={"src/Limit.kt": "val limit = 50\nval mark = \"#\"\n", "README.md": "limit = 50\n"},
+                    new={"src/New.kt": "val limit = 50\n"})
+    try:
+        j = _so_json(v)
+        c = j["claims"]
+        check("S4 起點那版有片段與值 → 原本就這樣", c["S1"]["state"] == "before", str(c["S1"]))
+        check("S4 只在工作目錄的新檔 → AI 補的", c["S2"]["state"] == "ai" and "src/New.kt" in c["S2"]["why"], str(c["S2"]))
+        check("S4 片段裡沒有那個值 → AI 補的", c["S3"]["state"] == "ai" and "60" in c["S3"]["why"], str(c["S3"]))
+        check("S4 筆記不能當改動前的程式", c["S4"]["state"] == "ai", str(c["S4"]))
+        check("S4 靠舊程式對上的符號照算原本就這樣,但仍列在降級段", c["S5"]["state"] == "before" and "#" in _so_vals(j["degraded"]), str((c["S5"], j["degraded"])))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_values_listed():
+    """[S5] 測試寫死的值在原話、改動前的檔與測試輸入都找不到 → 列出;固定考題「+」。判準來源:計劃預期值表 S5 各列。
+    翻紅釘:拿掉測試輸入那道 → Egg 那條紅;預期位置不看寫死的那邊 → 寫反那條紅;--base 沒傳下去 → 最後一條紅。"""
+    import shutil
+    roots = []
+    try:
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={_SO_KT: _so_kt(
+            ("plus", 'assertEquals("+ Egg", line(item("Egg")))'), ("sum", "assertEquals(7, total(3, 4))\n        assertEquals(2, count())"))})
+        roots.append(d)
+        j = _so_json(v)
+        check("S5 固定考題:Kotlin 預期「+ Egg」→ 列出「+」、不列 Egg", _so_vals(j["ask"]) == ["+"], str(j["ask"]))
+        check("S5 Egg 來自測試輸入 → 集中列在那一行", "Egg" in j["from_input"], str(j["from_input"]))
+        check("S5 題目帶得出是哪支測試、哪一條條款", j["ask"][0]["tests"] == ["plus"] and j["ask"][0]["clause"] == "S1", str(j["ask"]))
+        check("S5 算得出來的 7 與小數字 2 只計數", j["trivial"] == 2, str(j["trivial"]))
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        check("S5 人讀版印出題目、還沒有人確認、抓不到什麼", "「+」" in r.stdout and "還沒有人確認" in r.stdout and "抓不到" in r.stdout, r.stdout)
+        q = "- [Q1] 使用者 2026-12-01\n  > 超過上限要擋\n"
+        d, v = _so_repo(_so_plan_text(quotes=q, clauses="- [S1] 當超過上限,系統 應 擋下 [test:Over]\n"), new={_SO_CS: _so_cs(
+            ("[Fact]", "Over", "", 'Assert.Equal("E42", Check(99));'), ("[Fact]", "Flip", "", 'Assert.Equal(Check(99), "E43");'),
+            ("[Fact]", "Chain", "", 'Check(99).Should().Be("E44");'), ("[Test]", "That", "", 'Assert.That(Check(99), Is.EqualTo("E45"));'),
+            ("[Fact]", "Arrow", "", 'var want = "E46";\n        Assert.Equal(want, Check(99));'))})
+        roots.append(d)
+        j = _so_json(v)
+        every = _so_vals(j["ask"]) + _so_vals(j["rest"])
+        check("S5 C# 五種寫法的代號都列出、99 不列", sorted(every) == ["E42", "E43", "E44", "E45", "E46"], str(every))
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C))
+        roots.append(d)
+        m_kt = _so_kt(("印標記", 'assertEquals("E47", line())'), ("`with space`", 'assertEquals("E48", line())'))
+        for rel, text in ((_SO_KT, m_kt), ("Shop.Tests/OrderTests.cs", _so_cs(("[Fact]", "Name", "", 'Assert.Equal("林○華 E49", f.Run().Name);'))),
+                          ("Shop.Tests/Support/OrderFixture.cs", 'public class OrderFixture { public string Name = "林小華"; }\n')):
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            (d / rel).write_text(text, encoding="utf-8")
+        j = _so_json(v)
+        every = _so_vals(j["ask"]) + _so_vals(j["rest"])
+        check("S5 中文開頭、沒加反引號的 Kotlin 測試名也認得", "E47" in every and "E48" in every and any("印標記" in x["tests"] for x in j["ask"]), str(j["ask"]) + str(j["unchecked"]))
+        check("S5 Xxx.Tests 資料夾裡的共用道具算測試輸入", "林" not in every and "E49" in every and "○" in every, str(every))
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), branch=True, new={_SO_KT: _so_kt(("one", 'assertEquals("E51", f())'))})
+        roots.append(d)
+        _so_git(d, "add", "-A")
+        _so_git(d, "commit", "-qm", "c1", "--no-verify")
+        c1 = _so_git(d, "rev-parse", "HEAD")
+        (d / _SO_KT).write_text(_so_kt(("one", 'assertEquals("E51", f())'), ("two", 'assertEquals("E52", f())')), encoding="utf-8")
+        both, last = _so_json(v), _so_json(v, "--base", c1)
+        check("S5 --base 指到第一個提交 → 只查之後改的", sorted(_so_vals(both["ask"])) == ["E51", "E52"] and _so_vals(last["ask"]) == ["E52"], str((both["ask"], last["ask"])))
+        check("S5 --base 指不到提交 → 回 2", run(v, "spec-origin", "P_計劃", "--base", "nope").returncode == 2, "")
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C, claims="| S1 | 原本就這樣 | `a.kt`「配料」 |"), branch=False,
+                        new={_SO_KT: _so_kt(("one", 'assertEquals("E51", f())'))})
+        roots.append(d)
+        _so_git(d, "branch", "-m", "lonely")
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        check("S5 起點算不出來 → 印出來、不查測試值、回 0", "起點算不出來" in r.stdout and "E51" not in r.stdout, r.stdout)
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_symbol_in_old_code():
+    """[S6] 固定考題「#」:符號只在改動前的檔出現過 → 列在降級段、標還沒有人確認,不可直接放過。判準來源:計劃預期值表 S6;原型漏掉「#」的教訓。
+    翻紅釘:符號跟數字一樣找到就放行 → 紅。"""
+    import shutil
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), base={_SO_KT_MAIN: 'fun remark(s: String) = "# order " + s + 88\n'},
+                    new={_SO_KT_MAIN: 'fun remark(s: String) = "# order " + s + 89\n', _SO_KT: _so_kt(
+                        ("plus", 'assertEquals("# less ice", line(item("less ice")))'), ("num", "assertEquals(88, f())"))})
+    try:
+        j = _so_json(v)
+        check("S6 固定考題:「#」在降級段", _so_vals(j["degraded"]) == ["#"] and "#" not in _so_vals(j["ask"]), str(j["degraded"]))
+        check("S6 ★對照★ 數字在舊檔出現過 → 不問,集中列一行", "88" in j["from_old"] and "88" not in _so_vals(j["ask"]), str(j["from_old"]))
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        seg = r.stdout.split("改動前的程式出現過", 1)[-1]
+        check("S6 人讀版標還沒有人確認", "「#」" in seg and "還沒有人確認" in r.stdout, r.stdout)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_unchecked_files():
+    """[S7] 沒查到的測試檔、認不出預期值的測試逐檔列原因,不可靜默略過。判準來源:計劃預期值表 S7、〈範圍〉3。
+    翻紅釘:別種語言的測試檔不列 → 第一條紅;括號配不平照查 → 第二條紅。"""
+    import shutil
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={
+        "tests/test_x.py": "def t_x():\n    assert f() == 'E77'\n", "app/src/test/java/BadTest.kt": 'class BadTest {\n  @Test fun a() { assertEquals("E78", f() }\n',
+        "app/src/test/java/LongTest.kt": "val x = \"" + "a" * 30000 + "\"\n", "app/src/test/java/HelperTest.kt": "class HelperTest { fun x() = 1 }\n",
+        "app/src/test/java/BlindTest.kt": _so_kt(("blind", "compare(load(\"a.json\"), f())")), "app/src/test/java/Raw.kt": ""})
+    try:
+        (d / "app/src/test/java/Raw.kt").write_bytes(b"class R { @Test fun a() { assertEquals(\"\xff\", f()) } }\n")
+        j = _so_json(v)
+        why = {x["file"].rsplit("/", 1)[-1]: x["why"] for x in j["unchecked"]}
+        check("S7 別種語言的測試檔列出來", "Kotlin" in why.get("test_x.py", ""), str(why))
+        check("S7 括號配不平列出來", "括號" in why.get("BadTest.kt", ""), str(why))
+        check("S7 單行太長、讀不動、認不出測試函式、認不出預期值都列出來", "太長" in why.get("LongTest.kt", "") and "UTF-8" in why.get("Raw.kt", "")
+              and "測試函式" in why.get("HelperTest.kt", "") and "blind" in why.get("BlindTest.kt", ""), str(why))
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        (d / "app/src/test/java/OddTest.kt").write_text('class OddTest {\n  @Test fun ok() { assertEquals("E79", f()) }\n  @Test val odd = 3\n}\n', encoding="utf-8")
+        why = {x["file"].rsplit("/", 1)[-1]: x["why"] for x in _so_json(v)["unchecked"]}
+        check("S7 有測試標註卻對不到測試函式 → 列出個數,不會無聲消失", "1 個測試標註" in why.get("OddTest.kt", ""), str(why))
+        wide = "\n    ".join(["[Theory]"] + [f'[InlineData({i}, "E{i}")]' for i in range(129)])
+        (d / _SO_CS).parent.mkdir(parents=True, exist_ok=True)
+        (d / _SO_CS).write_text(_so_cs((wide, "Wide", "int n, string expected", "Assert.Equal(expected, Check(n));")), encoding="utf-8")
+        why = {x["file"]: x["why"] for x in _so_json(v)["unchecked"]}
+        check("S7 資料列多到認不得的參數化測試 → 列成沒查,不會無聲消失", "1 個測試標註" in why.get(_SO_CS, ""), str(why))
+        check("S7 人讀版也列", "test_x.py" in r.stdout and "BadTest.kt" in r.stdout and "沒查" in r.stdout, r.stdout)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_large_input():
+    """[S8] 2 萬支測試的檔、巢狀 2 萬層的斷言、一大段中文與符號:各在 20 秒內做完、不丟例外。判準來源:計劃預期值表 S8。
+    翻紅釘:逐值重掃整份舊檔(拿掉集合查找)或配括號改成逐個往後掃 → 逾時那幾條紅。"""
+    import shutil, time as _t
+    roots = []
+    m = _load_lumos_inproc()
+    t0 = _t.monotonic()
+    bad = m._so_quotes("## 需求原話\n- [Q1] a" + " " * 100000 + "b\n  > 甲乙\n- [Q2] " + "a 2026-12-01 " * 10000 + "\n  > 甲乙\n")
+    none = [m._so_basis_parse(x) for x in ("Q1「" + "」 " * 100000, "Q1「a」" + " " * 100000 + "x")]
+    check("S8 原話行與依據格夾很長的空白或重複 → 列成不算,不會越比越慢", len(bad[2]) == 2 and none == [None, None] and _t.monotonic() - t0 < 20, f"{_t.monotonic() - t0:.1f}s")
+    many = "import org.junit.Test\nclass A {\n" + "".join(f'  @Test fun t{i}() {{ assertEquals("E{i}x", f({i + 10})) }}\n' for i in range(20000)) + "}\n"
+    cs_many = "using Xunit;\npublic class A {\n" + "".join(f'  [Fact] public void T{i}() {{ Assert.Equal("E{i}x", F({i + 10})); }}\n' for i in range(20000)) + "}\n"
+    deep = "(" * 20000 + '"E9"' + ")" * 20000
+    deep = "\n".join(deep[i:i + 9000] for i in range(0, len(deep), 9000))
+    cases = {"kt 兩萬支": (_SO_KT, many, "E1x"), "cs 兩萬支": (_SO_CS, cs_many, "E1x"),
+             "kt 兩萬層": (_SO_KT, _so_kt(("plus", f"assertEquals({deep}, f())")), "E9"),
+             "cs 兩萬層": (_SO_CS, _so_cs(("[Fact]", "Deep", "", f"Assert.Equal({deep}, F());")), "E9")}
+    try:
+        for nm, (rel, text, want) in cases.items():
+            old = {_SO_KT_MAIN: "".join(f'val a{i} = "舊 {i * 7} x{i}"\n' for i in range(20000))}
+            d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), base=old, new={rel: text, _SO_KT_MAIN: "val a = 1\n"})
+            roots.append(d)
+            t0 = _t.monotonic()
+            j = _so_json(v)
+            dt = _t.monotonic() - t0
+            check(f"S8 {nm}:20 秒內做完", dt < 20, f"{dt:.1f}s")
+            check(f"S8 {nm}:真的查了", want in _so_vals(j["ask"]) + _so_vals(j["rest"]), str(j["unchecked"])[:300] + str(j["ask"])[:300])
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_top_five():
+    """[S9] 超過五題 → 先問五題、其餘逐條列出;每個地方先一題,再照符號、數字、中文片段、英數詞排;同一批字串的值併一題。判準來源:計劃預期值表 S9 兩列。
+    翻紅釘:拿掉每處先一題 → 第二條紅;種類順序對調 → 第一條紅;不併題 → 最後一條紅。"""
+    import shutil
+    body = [("a", 'assertEquals("E1x ※", f())\n        assertEquals("◎", f())')] + [(f"n{i}", f"assertEquals({900 + i}, f())") for i in range(4)] + [("w", 'assertEquals("E2x", f())'), ("z", 'assertEquals("查無", f())')]
+    roots = []
+    try:
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={_SO_KT: _so_kt(*body)})
+        roots.append(d)
+        j = _so_json(v)
+        check("S9 問五題:每支先一題,符號在前、再來數字", [_so_vals([x]) for x in j["ask"]] == [["※", "E1x"], ["900"], ["901"], ["902"], ["903"]], str(j["ask"]))
+        check("S9 其餘照列:中文片段、英數詞、第二題", [_so_vals([x]) for x in j["rest"]] == [["查無"], ["E2x"], ["◎"]], str(j["rest"]))
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        check("S9 人讀版其餘的也印出來", "「查無」" in r.stdout and "「◎」" in r.stdout, r.stdout)
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={_SO_KT: _so_kt(("a", 'assertEquals("※ a &", f("a"))'), ("b", 'assertEquals("※ b &", f("b"))'))})
+        roots.append(d)
+        j = _so_json(v)
+        check("S9 總是一起出現的兩個符號併成一題", len(j["ask"]) == 1 and sorted(_so_vals(j["ask"])) == ["&", "※"] and j["ask"][0]["tests"] == ["a", "b"], str(j["ask"]))
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_print_cap():
+    """[S7] 人讀版每段最多印 200 條,超過的講明還有幾條、去哪看全部;--json 一條不少。判準來源:計劃〈範圍〉4「不可靜默略過」。
+    翻紅釘:拿掉上限 → 行數那條紅;截掉卻不講 → 「另有」那條紅。"""
+    import shutil
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={_SO_KT: _so_kt(*((f"t{i}", f'assertEquals("E{i}x", f())') for i in range(260)))})
+    try:
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        j = _so_json(v)
+        check("S7 --json 一條不少", len(j["ask"]) + len(j["rest"]) == 260, f"{len(j['ask'])}+{len(j['rest'])}")
+        check("S7 人讀版截短時講明還有幾條", f"另有 {len(j['rest']) - 200} 條沒印" in r.stdout and "--json" in r.stdout, r.stdout[-600:])
+        listed = [x for x in r.stdout.splitlines() if x.startswith("  v-")]
+        check("S7 人讀版其餘那段剛好印 200 條", len(listed) == 200, str(len(listed)))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_answer():
+    """[S10] 回答寫回〈需求原話〉;照這樣的值不再問、條款可以引用它;另有說法時被問的值不算;會動到條款定義、題號不對、來源像 AI 就不寫。
+    判準來源:計劃預期值表 S10 各列。翻紅釘:另有說法也把被問的值算進去 → 第三段紅;不比條款定義 → [S1] 那條紅。"""
+    import shutil
+    roots = []
+    cl = "- [S1] 當印配料,系統 應 在前面加「+」 [test:plus]\n"
+
+    def make(quotes, claims=""):
+        d, v = _so_repo(_so_plan_text(quotes=quotes, clauses=cl, claims=claims), new={_SO_KT: _so_kt(("plus", 'assertEquals("+ Egg", line(item("Egg")))'))})
+        roots.append(d)
+        return d, v, v / "Projects" / "P_計劃.md"
+    try:
+        d, v, p = make(_SO_Q)
+        qid = _so_json(v)["ask"][0]["id"]
+        check("S10 題號的樣子", re.fullmatch(r"v-[0-9a-f]{8}", qid) is not None, qid)
+        before = p.read_text(encoding="utf-8")
+        for nm, args in (("原話裡有 [S1]", (qid, "--quote", "[S1] 照舊")), ("題號不存在", ("v-00000000", "--quote", "可以啊")), ("來源像 AI", (qid, "--quote", "可以啊", "--who", "Claude")),
+                         ("原話太短", (qid, "--quote", "好"))):
+            r = run(v, "spec-origin", "P_計劃", "--answer", *args)
+            check(f"S10 {nm} → 回 2、講原因、計劃不動", r.returncode == 2 and "擋下" in r.stderr and p.read_text(encoding="utf-8") == before, f"rc={r.returncode} {r.stderr}")
+        check("S10 有 --quote 沒有 --answer → 回 2", run(v, "spec-origin", "P_計劃", "--quote", "可以啊").returncode == 2, "")
+        r = run(v, "spec-origin", "P_計劃", "--answer", qid, "--quote", "可以", "--as-is", expect_rc=0)
+        t = p.read_text(encoding="utf-8")
+        check("S10 照這樣 → 多一筆 Q2,原話照抄、記下值", f" 答 {qid} 照這樣「+」\n  > 可以\n" in t and "- [Q2] 使用者 20" in t, t)
+        check("S10 提醒已凍結送審的要重凍", "凍結" in r.stdout, r.stdout)
+        j = _so_json(v)
+        check("S10 重跑不再問「+」", "+" not in _so_vals(j["ask"] + j["rest"] + j["degraded"]), str(j["ask"]))
+        check("S10 條款還沒引用這筆 → 仍是 AI 補的", j["claims"]["S1"]["state"] == "ai", str(j["claims"]))
+        p.write_text(t + "\n## 出處舉證\n\n| 對象 | 誰說的 | 依據 |\n|---|---|---|\n| S1 | 人說的 | Q2「可以」 |\n", encoding="utf-8")
+        check("S10 條款引用這筆照這樣的回答 → 人說的", _so_json(v)["claims"]["S1"]["state"] == "human", "")
+        d, v, p = make("")
+        run(v, "spec-origin", "P_計劃", "--answer", qid, "--quote", "不要 +,改成 ※", expect_rc=0)
+        t = p.read_text(encoding="utf-8")
+        check("S10 沒有那一節 → 補在第一個二級標題前面,編號從 1 起", t.index("## 需求原話") < t.index("## 驗收條款") and "- [Q1] 使用者" in t and "另有說法「+」" in t, t)
+        (d / _SO_KT).write_text(_so_kt(("plus", 'assertEquals("+ Egg", line(item("Egg")))'), ("star", 'assertEquals("※ Egg", line(item("Egg")))')), encoding="utf-8")
+        j = _so_json(v)
+        check("S10 另有說法 → 「+」仍列出、「※」算人說的", _so_vals(j["ask"]) == ["+"], str(j["ask"]))
+        run(v, "spec-origin", "P_計劃", "--answer", qid, "--quote", "還是用原本的", "--as-is", expect_rc=0)
+        check("S10 同一個值答過兩次 → 以後面那筆為準", _so_json(v)["ask"] == [], "")
+        r = run(v, "spec-origin", "P_計劃", "--answer", "v-00000000", "--quote", "刪除 可以", "--as-is")
+        check("S10 沒有題目時也照樣擋不存在的題號", r.returncode == 2, r.stderr)
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_provisional():
+    """[S11] 測試裡有沒出處或降級的值,或它綁的條款是 AI 補的 → 暫定。判準來源:計劃預期值表 S11、〈範圍〉5。
+    翻紅釘:拿掉綁條款那一半 → 第一條紅;降級的不算 → 第三條紅;全部都標 → ★對照★那條紅。"""
+    import shutil
+    cl = "- [S1] 當印單,系統 應 印一行 [test:bound]\n- [S2] 當印配料,系統 應 帶標記 [test:said]\n- [S3] 當印備註,系統 應 帶標記 [test:hash]\n- [S4] 當匯出,系統 應 帶標記 [test:py_only]\n"
+    claims = "| S2 | 人說的 | Q1「配料帶標記」 |\n| S3 | 人說的 | Q1「帶標記」 |"
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=cl, claims=claims), base={_SO_KT_MAIN: 'val r = "# a"\n'}, new={_SO_KT_MAIN: 'val r = "# b"\n', _SO_KT: _so_kt(
+        ("bound", 'assertEquals("Egg", f("Egg"))'), ("said", 'assertEquals("Egg", f("Egg"))'), ("hash", 'assertEquals("# Egg", f("Egg"))'), ("free", 'assertEquals("E61", f())'))})
+    try:
+        j = _so_json(v)
+        pv = {x["test"]: " ".join(x["why"]) for x in j["provisional"]}
+        check("S11 值都有出處、條款沒舉證 → 暫定,原因是條款", "S1" in pv.get("bound", ""), str(pv))
+        check("S11 ★對照★ 值與條款都有出處 → 不標", "said" not in pv, str(pv))
+        check("S11 降級的值也算 → 暫定", "#" in pv.get("hash", ""), str(pv))
+        check("S11 沒綁條款但值沒出處 → 暫定", "E61" in pv.get("free", ""), str(pv))
+        check("S11 條款綁的測試不在這次改到的檔 → 照條款標", "S4" in pv.get("py_only", ""), str(pv))
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        check("S11 人讀版列出暫定", "暫定" in r.stdout and "bound" in r.stdout, r.stdout)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_gate_rc_unchanged():
+    """[S12] 規格閘與 spec-trace 多印出處摘要:回傳碼跟沒有這段摘要時一樣,算不出來時只印一行。判準來源:計劃預期值表 S12。
+    翻紅釘:摘要丟例外沒接住 → 最後兩條紅。本來回 0 的計劃另由 t_spec_origin_rc_zero_stays_zero 守。"""
+    import shutil, json as _j, io, contextlib
+    cl = "- [S1] 當印配料,系統 應 帶標記 [test:t_ok]\n- [S2] 當印單,系統 應 印一行\n"
+    roots = []
+    try:
+        rcs = {}
+        for nm, kw in (("有", {"quotes": _SO_Q}), ("沒有", {})):
+            d, v = _so_repo(_so_plan_text(clauses=cl, **kw))
+            roots.append(d)
+            a, b, c = run(v, "spec-gate", "P_計劃", "--no-run"), run(v, "spec-trace", "P_計劃"), run(v, "spec-trace", "P_計劃", "--json")
+            rcs[nm] = (a.returncode, b.returncode, c.returncode)
+            if nm == "有":
+                check("S12 規格閘多一行摘要", a.stdout.count("[spec-gate] 細節出處:") == 1 and "AI 補的 2" in a.stdout, a.stdout)
+                check("S12 spec-trace 每條印出處,綁了測試的講暫定", "出處:AI 補的,測試暫定" in b.stdout and b.stdout.count("出處:") == 2, b.stdout)
+                o = _j.loads(c.stdout)["origin"]
+                check("S12 spec-trace --json 整份還是 JSON,多 origin 欄", o["S1"] == {"state": "ai", "provisional": True} and o["S2"] == {"state": "ai", "provisional": False}, str(o))
+        check("S12 兩支指令的回傳碼跟沒有出處節時一樣", rcs["有"] == rcs["沒有"], str(rcs))
+        m = _load_lumos_inproc()
+        keep = m._so_quotes
+
+        def boom(*_a, **_k):
+            raise RuntimeError("壞掉")
+        try:
+            m._so_quotes = boom
+            env = m.Env(Path(roots[0]) / "docs" / "x-knowledge")
+            for nm, call, want in (("規格閘", lambda: m.cmd_spec_gate(env, "P_計劃", no_run=True), rcs["有"][0]), ("spec-trace", lambda: m.cmd_spec_trace(env, "P_計劃"), rcs["有"][1])):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                    rc = call()
+                lines = [x for x in buf.getvalue().splitlines() if "算不出來" in x and "出處" in x]
+                check(f"S12 {nm}算不出來 → 只印一行、回傳碼不變", rc == want and len(lines) == 1, f"rc={rc} 要 {want} {lines}")
+        finally:
+            m._so_quotes = keep
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_tokens():
+    """[S13] 文字拆成具體值:四種互斥、整段相等;條款標記、標點、中文詞裡的數字字不算。判準來源:計劃〈用詞〉與預期值表 S13。
+    翻紅釘:標點集合多放 # 或 + → 紅;中文數字不看量詞 → 紅;條款標記沒剝 → 紅。"""
+    m = _load_lumos_inproc()
+    at = m._so_atoms
+    got = at("C++ 統一顯示十分清楚,每頁五十筆")
+    check("S13 數字只有 50", [x for k, x in got if k == "num"] == ["50"], str(got))
+    check("S13 符號是「++」不是「+」", [x for k, x in got if k == "sym"] == ["++"], str(got))
+    for s, want in (("# + ※ * % $", ["#", "+", "※", "*", "%", "$"]), ("，。、；：！？（）「」『』〈〉《》【】…—-.,;:!?()[]{}'\"`", []), ("＋", ["+"])):
+        check(f"S13 符號:{s[:12]}", [x for k, x in at(s) if k == "sym"] == want, str(at(s)))
+    for s, want in (("1_000", "1000"), ("1000L", "1000"), ("0xFF", "255"), ("5.0", "5"), ("\uff15\uff10", "50"), ("50m", "50"), ("兩個", "2"), ("二十一筆", "21"), ("10", "10"), ("0.50", "0.5"), ("053", "053")):
+        check(f"S13 數字 {s} → {want}", [x for k, x in at(s) if k == "num"] == [want], str(at(s)))
+    check("S13 英數詞不拆成數字", at("E42 v2") == [("word", "E42"), ("word", "v2")], str(at("E42 v2")))
+    pr = [x for _k, x in m._so_prose_values(m._clause_body_of("- [S1] [scope:2] 當有 Kotlin,spec-origin 應 回 E42,最多 5 題,印「查無 +」 [test:t_a1]"))]
+    check("S13 條款的值:標記、普通英文字不算;數字、代號、引號裡的算", sorted(pr) == sorted(["E42", "5", "查無", "+"]), str(pr))
+
+    def ev(s, cs=False):
+        return [x for _k, x, _l in m._so_expr_values(s, cs)]
+    check("S13 字串先還原跳脫", ev('"+ Egg\\n"') == ["+", "Egg"] and ev('"\\u2192"') == ["→"], str((ev('"+ Egg\\n"'), ev('"\\u2192"'))))
+    check("S13 Kotlin 樣板變數不算值", ev('"$name: ${x.y} E5"') == ["E5"], str(ev('"$name: ${x.y} E5"')))
+    check("S13 C# 內插與逐字字串", ev('$"{x} E5 {y:N2}"', True) == ["E5"] and ev('@"a\\n"', True) == ["a", "\\", "n"], str((ev('$"{x} E5 {y:N2}"', True), ev('@"a\\n"', True))))
+
+
+def t_spec_origin_only_changed_asserts():
+    """[S14] 測試檔改名或只改一行 → 只查新增或改過的斷言。判準來源:計劃預期值表 S14。
+    翻紅釘:整支函式都查 → 第一條紅;只跟同路徑的舊檔比 → 改名那條紅;變數的值改了沒算進斷言 → 最後一條紅。"""
+    import shutil
+    old = _so_kt(("a", 'assertEquals("# a1x", f())\n        assertEquals("◎", f())'), ("b", 'val want = "E71"\n        assertEquals(want, f())'))
+    roots = []
+    try:
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), base={_SO_KT: old}, new={_SO_KT: old.replace('"◎"', '"※"')})
+        roots.append(d)
+        j = _so_json(v)
+        check("S14 只改一行 → 只列那一行的值", _so_vals(j["ask"] + j["rest"] + j["degraded"]) == ["※"], str(j["ask"]) + str(j["degraded"]))
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), base={_SO_KT: old},
+                        new={_SO_KT: None, "app/src/test/java/other/MovedTest.kt": old.replace('"◎"', '"※"').replace("MenuTest", "MovedTest")})
+        roots.append(d)
+        j = _so_json(v)
+        check("S14 改名加改一行 → 還是只列那一行的值", _so_vals(j["ask"] + j["rest"] + j["degraded"]) == ["※"], str(j["ask"]) + str(j["degraded"]))
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), base={_SO_KT: old}, new={_SO_KT: old.replace('"E71"', '"E72"')})
+        roots.append(d)
+        j = _so_json(v)
+        check("S14 斷言沒變、變數裡的預期值改了 → 照列", _so_vals(j["ask"]) == ["E72"], str(j["ask"]))
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_param_rows():
+    """[S15] 預期值寫在參數化測試的標註裡 → 照參數位置分出預期值與輸入;只多一列也查得到。判準來源:計劃預期值表 S15。
+    翻紅釘:標註裡的值全當預期 → 99 那條紅;標註不看 → 第一條紅;舊的資料列也查 → 多一列那條紅。"""
+    import shutil
+    roots = []
+    ann = '[Theory]\n    [InlineData(99, "E42")]'
+    body = "Assert.Equal(expected, Check(n));"
+    try:
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={_SO_CS: _so_cs((ann, "Over", "int n, string expected", body), (
+            '[TestCase(98, ExpectedResult = "E43")]', "Ret", "int n", "return Check(n);"))})
+        roots.append(d)
+        j = _so_json(v)
+        check("S15 C# 資料列:列出 E42 與 E43,99、98 是輸入", sorted(_so_vals(j["ask"])) == ["E42", "E43"], str(j["ask"]))
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), base={_SO_CS: _so_cs((ann, "Over", "int n, string expected", body))},
+                        new={_SO_CS: _so_cs((ann + '\n    [InlineData(97, "E44")]', "Over", "int n, string expected", body))})
+        roots.append(d)
+        j = _so_json(v)
+        check("S15 只多一列資料 → 只列新的那個值", _so_vals(j["ask"]) == ["E44"], str(j["ask"]))
+        kt = ('import org.junit.jupiter.params.ParameterizedTest\nclass T {\n    @ParameterizedTest\n    @CsvSource("96, E45", "95, E46")\n'
+              '    fun over(n: Int, expected: String) {\n        assertEquals(expected, check(n))\n    }\n}\n')
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={_SO_KT: kt})
+        roots.append(d)
+        j = _so_json(v)
+        check("S15 Kotlin 的 CsvSource:列出 E45、E46,96 是輸入", sorted(_so_vals(j["ask"])) == ["E45", "E46"], str(j["ask"]))
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_plans_without_sections():
+    """[S16] 沒有兩個新節的計劃:spec-trace 輸出不變;規格閘只對新計劃印一行提醒。判準來源:計劃預期值表 S16。
+    翻紅釘:不看日期就印 → 舊計劃那條紅;spec-trace 一律印 → 第一條紅。"""
+    import shutil, json as _j
+    cl = "- [S1] 當印配料,系統 應 帶標記 [test:t_ok]\n"
+    roots = []
+    try:
+        for created, want in (("2026-12-01", 0), ("2026-12-16", 1)):
+            d, v = _so_repo(_so_plan_text(clauses=cl, created=created))
+            roots.append(d)
+            _so_git(d, "add", "-A")
+            import subprocess as _sp
+            env = {**os.environ, "GIT_AUTHOR_DATE": created + "T12:00:00", "GIT_COMMITTER_DATE": created + "T12:00:00"}
+            _sp.run(["git", "-C", str(d), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "p", "--no-verify"], env=env, capture_output=True, check=True)
+            t = run(v, "spec-trace", "P_計劃").stdout
+            check(f"S16 {created}:spec-trace 沒有出處字樣", "出處" not in t and "origin" not in _j.loads(run(v, "spec-trace", "P_計劃", "--json").stdout), t)
+            g = run(v, "spec-gate", "P_計劃", "--no-run").stdout
+            check(f"S16 {created}:規格閘的提醒 {want} 行", g.count("[spec-gate] 細節出處:") == want, g)
+            if want:
+                check("S16 提醒講要放原話", "需求原話" in g.split("[spec-gate] 細節出處:")[1].splitlines()[0], g)
+        keep = os.environ.get("LUMOS_SPEC_ORIGIN_SINCE")
+        os.environ["LUMOS_SPEC_ORIGIN_SINCE"] = "9999-12-31"
+        try:
+            g = run(v, "spec-gate", "P_計劃", "--no-run")
+            check("S16 生效日可以用環境變數覆寫,而且覆寫時有講", "[spec-gate] 細節出處:" not in g.stdout and "LUMOS_SPEC_ORIGIN_SINCE" in g.stderr, g.stdout + g.stderr)
+        finally:
+            os.environ.pop("LUMOS_SPEC_ORIGIN_SINCE", None)
+            if keep is not None:
+                os.environ["LUMOS_SPEC_ORIGIN_SINCE"] = keep
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_number_forms():
+    """[S13] 同一個數字的不同寫法算同一個值:中文百千萬、千分位、負號、科學記號、二進位。判準來源:計劃〈用詞〉「數字」與代碼審第 1 輪四席的重現。
+    翻紅釘:中文數字只認到九十九 → 一百那幾條紅;千分位不併 → 1,000 那條紅;程式裡的逗號也併 → 清單那條紅;負號丟掉 → -5 那條紅。"""
+    import shutil
+    m = _load_lumos_inproc()
+
+    def nums(s, spoken=True):
+        return [x for k, x in m._so_atoms(s, spoken) if k == "num"]
+    for s, want in (("一百筆", ["100"]), ("三百筆", ["300"]), ("兩千元", ["2000"]), ("一萬次", ["10000"]), ("二百五十筆", ["250"]), ("一百零五筆", ["105"]),
+                    ("一千二百三十四筆", ["1234"]), ("十五分鐘", ["15"]), ("1,000 筆", ["1000"]), ("1,234,567 元", ["1234567"]), ("每日 1,000,每月 2,000 筆", ["1000", "2000"]), ("清單 1,000,50", ["1", "000", "50"]), ("1萬筆", ["10000"]),
+                    ("-5 度", ["-5"]), ("3-5 筆", ["3", "5"]), ("1e10", ["10000000000"]), ("1.5e-3", ["0.0015"]), ("2.5E7", ["25000000"]), ("0b101101", ["45"]),
+                    ("統一處理", []), ("萬一次數不對", []), ("二〇二六年", []), ("十分清楚", []), ("一筆", ["1"])):
+        check(f"S13 數字寫法 {s} → {want}", nums(s) == want, str(m._so_atoms(s, True)))
+    check("S13 條款與測試那邊的「一筆」不當成寫死的 1", nums("一筆", False) == [], str(nums("一筆", False)))
+    for q in ("分鐘", "小時", *"筆個次行題頁秒天位字元支檔列層倍種組張份件折"):
+        check(f"S13 量詞「{q}」前面的中文數字算數", nums(f"共三{q}", False) == ["3"], str(m._so_atoms(f"共三{q}")))
+
+    def ev(s, cs=False):
+        return [x for _k, x, _l in m._so_expr_values(s, cs)]
+    check("S13 程式裡用逗號隔開的數字不併成一個", ev("listOf(1,100,200)") == ["1", "100", "200"], str(ev("listOf(1,100,200)")))
+    check("S13 C# 的 \\x41 與 \\U 跳脫還原、代理對合成一個字", ev('"\\x41 E5"', True) == ["A", "E5"] and ev('"\\uD83D\\uDE00"') == ["😀"], str((ev('"\\x41 E5"', True), ev('"\\uD83D\\uDE00"').__repr__())))
+    q = "- [Q1] 使用者 2026-12-01\n  > 單次上限一百筆,每日上限 1,000 筆\n"
+    d, v = _so_repo(_so_plan_text(quotes=q, clauses="- [S1] 當超過,系統 應 擋下 [test:a]\n"), new={
+        _SO_KT: _so_kt(("a", "assertEquals(100, f())\n        assertEquals(1000, f())\n        assertEquals(300, f())")),
+        _SO_CS: _so_cs(("[Fact]", "Bits", "", "Assert.Equal(0b101101, G());"), ("[Fact]", "Sci", "", "Assert.Equal(1e10, G());"))})
+    try:
+        j = _so_json(v)
+        check("S13 人說過一百與 1,000 → 100、1000 不問;沒說過的 300、45、10000000000 照列",
+              sorted(_so_vals(j["ask"] + j["rest"])) == ["10000000000", "300", "45"], str(j["ask"]))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_boilerplate_words():
+    """[S3] 條款沒有具體值時,「系統、應、當」這種每條都有的句式用字不算共用字詞。判準來源:計劃〈範圍〉2;代碼審第 1 輪正確性席的重現。
+    翻紅釘:不剝句式用字 → S1 那條紅;連內容字一起剝掉 → 對照那條紅。"""
+    import shutil
+    q = "- [Q1] 使用者 2026-12-01\n  > 系統應該要穩定\n- [Q2] 使用者 2026-12-01\n  > 超時就重試\n"
+    cl = "- [S1] 當超時,系統 應 重試 [test:a]\n- [S2] 當超時,系統 應 重試 [test:b]\n"
+    d, v = _so_repo(_so_plan_text(quotes=q, clauses=cl, claims="| S1 | 人說的 | Q1「系統應該要穩定」 |\n| S2 | 人說的 | Q2「超時就重試」 |"))
+    try:
+        c = _so_json(v)["claims"]
+        check("S3 只共用「系統」兩字 → 還是 AI 補的", c["S1"]["state"] == "ai" and "共用" in c["S1"]["why"], str(c["S1"]))
+        check("S3 ★對照★ 共用內容字 → 人說的", c["S2"]["state"] == "human", str(c["S2"]))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_unknown_asserts():
+    """[S7] 一支測試裡有認得的斷言,也要把認不得的斷言寫法逐條算進沒查;那裡面的值也不能拿來當測試輸入。判準來源:計劃〈範圍〉3;代碼審第 1 輪邊界席的重現。
+    翻紅釘:只看整支測試有沒有認得的值 → 前兩條紅;認不得的斷言照當輸入 → 第三條紅;沒有值的也列 → 對照那條紅。"""
+    import shutil
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={
+        _SO_KT: _so_kt(("mixed", 'assertEquals(7, total(3, 4))\n        check(f() == "E301")\n        require(g() == "E302")\n        expect(h()).toBe("E303")'),
+                       ("shadow", 'assertEquals("E304", f())\n        checkCode("E304")'), ("plain", "assertEquals(7, total(3, 4))\n        check(ready())\n        order.checkIn(3)")),
+        _SO_CS: _so_cs(("[Fact]", "Mixed", "", 'Assert.Equal(7, Total(3, 4));\n        Check("E308");\n        Expect(F()).To.Equal("E309");'))})
+    try:
+        j = _so_json(v)
+        why = {x["file"]: x["why"] for x in j["unchecked"]}
+        check("S7 Kotlin 認不得的斷言逐條算、講是哪支測試", "4 處" in why.get(_SO_KT, "") and "mixed" in why[_SO_KT] and "shadow" in why[_SO_KT], str(why))
+        check("S7 C# 也一樣", "2 處" in why.get(_SO_CS, "") and "Mixed" in why[_SO_CS], str(why))
+        check("S7 認不得的斷言裡的值不能當輸入放過別的斷言", "E304" in _so_vals(j["ask"] + j["rest"]), str(j["ask"]) + str(j["from_input"]))
+        check("S7 ★對照★ 沒有寫死值的 check、物件的方法不列", "plain" not in why.get(_SO_KT, ""), str(why))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_expected_side():
+    """[S5] 分得出哪邊是預期值、哪邊是測試輸入:比較式、InRange、具名參數、例外訊息、同一個變數兩邊都用。判準來源:計劃〈範圍〉3;代碼審第 1 輪正確性席與通才席的重現。
+    翻紅釘:比較式整段當預期 → 15 那條紅;不認具名參數 → 99 那條紅;不看例外訊息 → E55 那條紅;變數一律當預期 → abc77 那條紅。"""
+    import shutil
+    roots = []
+    try:
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={
+            _SO_KT: _so_kt(("flip", "assertTrue(calc(15) == 31)"), ("named", "assertEquals(actual = calc(18), expected = 99)"),
+                           ("same", 'val id = "abc77"\n        val r = svc.get(id)\n        assertEquals(id, r.id)'), ("want", 'val w = "E56"\n        assertEquals(w, f())')),
+            _SO_CS: _so_cs(("[Fact]", "Flip", "", "Assert.True(Calc(16) == 52 && Calc(17) == 64);"), ("[Fact]", "Range", "", "Assert.InRange(Calc(19), 41, 42);"),
+                           ("[Fact]", "Named", "", "Assert.Equal(actual: Calc(21), expected: 44);"),
+                           ("[Fact]", "Msg", "", 'act.Should().Throw<E>().WithMessage("E55");'), ("[Fact]", "And", "", 'x.Should().NotBeNull().And.Be("E57");'))})
+        roots.append(d)
+        j = _so_json(v)
+        every = _so_vals(j["ask"] + j["rest"])
+        check("S5 只列預期那邊的值", sorted(every) == sorted(["31", "99", "E56", "52", "64", "41", "42", "44", "E55", "E57"]), str(every))
+        check("S5 又當輸入又當預期的變數 → 算測試輸入", "abc77" in j["from_input"], str(j["from_input"]))
+        row = '[Theory]\n    [InlineData(97)]'
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={_SO_CS: _so_cs((row, "Pos", "int n", "Assert.True(n > 60);"))})
+        roots.append(d)
+        j = _so_json(v)
+        check("S15 只出現在比較式實際那邊的參數 → 算輸入", _so_vals(j["ask"]) == ["60"], str(j["ask"]))
+        was = _so_cs(("[Fact]", "A", "", "x.Should().Be(50);"))
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), base={_SO_CS: was}, new={_SO_CS: _so_cs(("[Fact]", "A", "", "x.Should().Be(50);"), ("[Fact]", "B", "", "price.Should().Be(50);"))})
+        roots.append(d)
+        j = _so_json(v)
+        check("S14 預期一樣、看的東西不同的 Should 斷言 → 是新的", "50" in _so_vals(j["ask"]) + j["from_old"], str(j["ask"]) + str(j["from_old"]))
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_table_gaps():
+    """[S2] 預期值表讀不進去的列、重複的條款編號、第二張表都要講;原話中間空一行照接,接不到哪一筆的引用行也要講;改口的值不再算人說的。
+    判準來源:計劃〈範圍〉2、4「不可靜默略過」;代碼審第 1 輪邊界席與通才席的重現。翻紅釘:各道拿掉,對應那條紅。"""
+    import shutil
+    roots = []
+    q = ("> 沒有標頭的話\n\n- [Q1] 使用者 2026-12-01\n  > 配料前面加「+」\n\n  > 每頁 50 筆\n- [Q2] 使用者 2026-12-01 答 v-00000000 另有說法「+」\n  > 不要加號,改成 ※\n")
+    cl = "- [S1] 當印單,系統 應 在前面加「+」 [test:a]\n- [S2] 當列表,系統 應 每頁 50 筆 [test:b]\n- [S2] 當列表,系統 應 每頁 60 筆 [test:c]\n"
+    tb = "| S1 | 甲 | 乙 | 丙丁戊己 | 多一格 |\n| S9 | 甲 | 乙 | 丙丁戊己 |\n\n| 條款 | 輸入 | 預期 | 來源 |\n|---|---|---|---|\n| S2 | 甲 | 70 筆 | 丙丁戊己 |"
+    try:
+        d, v = _so_repo(_so_plan_text(quotes=q, clauses=cl, table=tb, claims="| S1 | 人說的 | Q1「前面加「+」」 |\n| S2 | 人說的 | Q1「每頁 50 筆」 |"))
+        roots.append(d)
+        j = _so_json(v)
+        why = " / ".join(x["why"] for x in j["claim_problems"])
+        check("S2 格數不對與條款不存在的預期值表列講出來", "4 格" in why and "S9" in why, why)
+        check("S2 同一個條款編號寫兩次講出來", "S2 寫了兩條" in why, why)
+        check("S2 第二張預期值表講出來", "表外還有表格列" in why, why)
+        check("S1 原話中間空一行照接", j["quotes"][0]["text"] == "配料前面加「+」\n\n每頁 50 筆" and j["claims"]["S2"]["state"] == "human", str(j["quotes"]))
+        check("S1 前面沒有標頭的引用行講出來", any("標頭" in x["why"] for x in j["bad_quotes"]), str(j["bad_quotes"]))
+        check("S10 後來有人說不要的值 → 條款不再算人說的", j["claims"]["S1"]["state"] == "ai" and "改口" in j["claims"]["S1"]["why"], str(j["claims"]["S1"]))
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        check("S2 人讀版也印", "預期值表" in r.stdout and "表外還有表格列" in r.stdout, r.stdout)
+        two = _so_plan_text(quotes=_SO_Q, clauses=_SO_C, table="| S1 | 甲 | 70 筆 | 丙丁戊己 |")
+        d, v = _so_repo(two + "\n## 預期值表\n\n| 條款 | 輸入 | 預期 | 來源 |\n|---|---|---|---|\n| S1 | 甲 | 80 筆 | 丙丁戊己 |\n")
+        roots.append(d)
+        check("S2 有兩個預期值表的節 → 講出來", "2 個" in " / ".join(x["why"] for x in _so_json(v)["claim_problems"]), "")
+        d, v = _so_repo(_so_plan_text(quotes="- [Q1] 使用者 2026-12-01\n  > 名稱加 café\n", clauses="- [S1] 當印單,系統 應 印「café」 [test:a]\n", claims="| S1 | 人說的 | Q1「加 café」 |"),
+                        new={_SO_KT: _so_kt(("a", 'assertEquals("café", f())'))})
+        roots.append(d)
+        j = _so_json(v)
+        check("S3 同一個字的兩種編碼算同一個", j["claims"]["S1"]["state"] == "human" and j["ask"] == [], str(j["claims"]) + str(j["ask"]))
+        tb = "| S1 | 甲一 | 70 筆 | 丙丁戊己 |\n| S1 | 甲二 | 80 筆 | 丙丁戊己 |"
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C, table=tb, claims="| S1「甲」 | 人說的 | Q1「配料帶標記」 |"))
+        roots.append(d)
+        check("S2 片段對到兩列 → 不算數、講對到幾列", "2 列" in " / ".join(x["why"] for x in _so_json(v)["claim_problems"]), "")
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C, table="| S1 | 10 加 20 | 30 筆 | 丙丁戊己 |\n| S1 | 3 | 30 筆 | 丙丁戊己 |"))
+        roots.append(d)
+        check("S5 一步加減只看自己那一列的輸入", _so_vals(_so_json(v)["ask"]) == ["30"], "")
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_ai_names():
+    """[S1] 來源寫哪些名字會當成 AI。判準來源:計劃〈用詞〉列的名單,逐個照抄在這裡。翻紅釘:名單少一個 → 那一條紅。"""
+    m = _load_lumos_inproc()
+    for who in ("AI", "Claude", "Codex", "GPT", "GPT-5", "ChatGPT", "Gemini", "Copilot", "LLM", "agent", "bot", "模型", "代理", "助理", "機器人", "Claude Code"):
+        check(f"S1 {who} → AI", m._so_who_is_ai(who), who)
+    for who in ("使用者", "Kai", "Aiden", "產品經理", "王助理", "Abbot"):
+        check(f"S1 {who} → 不是 AI", not m._so_who_is_ai(who), who)
+
+
+def t_spec_origin_time_budget():
+    """[S8] 會讓比對越比越慢的計劃與測試檔:長空白、很多列舉證、很多列引同一支舊檔、共用的長常數。各在 20 秒內做完。判準來源:計劃預期值表 S8;代碼審第 1 輪資源席的重現。
+    翻紅釘:斷言或標頭的正則改回兩段相鄰的空白 → 前兩條紅;每列舉證重切整份原話、重叫 git → 中間兩條紅;長常數每支測試展開一份 → 最後一條紅。"""
+    import shutil, time as _t
+    blank = "\n" * 90000
+    words = " ".join(f"w{i}" for i in range(3000))
+    long_q = "- [Q1] 使用者 2026-12-01\n" + "".join(f"  > 第 {i} 行的配料帶標記\n" for i in range(5000))
+    cases = {
+        "C# 斷言後面一大段空行": ({}, {_SO_CS: _so_cs(("[Fact]", "A", "", "Assert.Equal" + blank + ";"), ("[Fact]", "B", "", 'Assert.Equal("E81", F());'))}, "E81"),
+        "很多行夾長空白的原話標頭": ({"quotes": _SO_Q + ("- [Q1] x" + " " * 3900 + "z\n") * 300}, {_SO_KT: _so_kt(("plus", 'assertEquals("E82", f())'))}, "E82"),
+        "很多列舉證引同一段長原話": ({"quotes": long_q, "clauses": "".join(f"- [S{i}] 當印單 {i} 次,系統 應 帶標記 [test:t{i}]\n" for i in range(1, 501)),
+                               "claims": "\n".join(f"| S{i} | 人說的 | Q1「第 {i} 行的配料」 |" for i in range(1, 501))}, {_SO_KT: _so_kt(("plus", 'assertEquals("E83", f())'))}, "E83"),
+        "很多列引同一支舊檔": ({"clauses": "".join(f"- [S{i}] 當印單,系統 應 上限 {i + 10} 筆 [test:t{i}]\n" for i in range(1, 301)),
+                        "claims": "\n".join(f"| S{i} | 原本就這樣 | `{_SO_KT_MAIN}`「v{i} = {i + 10}」 |" for i in range(1, 301))}, {_SO_KT: _so_kt(("plus", 'assertEquals("E84", f())'))}, "E84"),
+        "共用的長常數": ({}, {_SO_KT: _so_kt(*((f"t{i}", "assertEquals(BIG, f())") for i in range(4000)), ("plus", 'assertEquals("E85", f())'), head=f'val BIG = "{words}"\n\n')}, "E85"),
+    }
+    old = {_SO_KT_MAIN: "".join(f"val v{i} = {i + 10}\n" for i in range(1, 301))}
+    roots = []
+    try:
+        for nm, (plan, new, want) in cases.items():
+            d, v = _so_repo(_so_plan_text(**{"quotes": _SO_Q, "clauses": _SO_C, **plan}), base=old, new=new)
+            roots.append(d)
+            t0 = _t.monotonic()
+            j = _so_json(v)
+            dt = _t.monotonic() - t0
+            check(f"S8 {nm}:20 秒內做完", dt < 20, f"{dt:.1f}s")
+            check(f"S8 {nm}:真的查了", want in _so_vals(j["ask"] + j["rest"]), str(j["unchecked"])[:300])
+            if plan.get("claims"):
+                n = len(j["claims"])
+                check(f"S8 {nm}:每列舉證都核對到", sum(x["state"] != "ai" for x in j["claims"].values()) == n, str(list(j["claims"].items())[:2]))
+            if "BIG" in str(new):
+                check("S8 值太多的常數只查前面那些,而且有講", any("只查前" in x["why"] for x in j["unchecked"]), str(j["unchecked"])[:300])
+        m = _load_lumos_inproc()
+        late = _t.monotonic() - 1
+        got = m._so_claims(_so_plan_text(quotes=_SO_Q, clauses=_SO_C, claims="| S1 | 人說的 | Q1「配料帶標記」 |"), m._so_quotes("## 需求原話\n" + _SO_Q)[1], lambda _p: (None, "x"), late)
+        check("S8 時間用完 → 舉證標沒核對,不會當成人說的", got["claims"]["S1"]["state"] == "ai" and "時間用完" in str(got["problems"]), str(got))
+        check("S8 時間用完 → 單檔解析中途停下並講", "時間用完" in (m._so_file_tests(_so_kt(("a", "assertEquals(1, f())")), False, late)[2] or ""), "")
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_link_and_names():
+    """[S7] 指到 repo 外的捷徑不讀、列成沒查;[S11] 不同檔的同名測試不會掛錯條款。判準來源:計劃〈實務隱患〉;代碼審第 1 輪資安席與通才席。
+    翻紅釘:跟著捷徑讀 → 第一條紅;只照函式名對條款 → 後兩條紅。"""
+    import shutil, tempfile
+    out = Path(tempfile.mkdtemp(prefix="gctl-so-out-"))
+    roots = [out]
+    try:
+        (out / "Secret.kt").write_text(_so_kt(("leak", 'assertEquals("E91", f())')), encoding="utf-8")
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={"app/src/test/java/Keep.kt": ""})
+        roots.append(d)
+        (d / "app/src/test/java/LinkTest.kt").symlink_to(out / "Secret.kt")
+        r = run(v, "spec-origin", "P_計劃", "--json", expect_rc=0)
+        check("S7 捷徑指到的檔不讀,列成沒查", "E91" not in r.stdout and "LinkTest.kt" in r.stdout, r.stdout[-400:])
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses="- [S1] 當印單,系統 應 帶標記 [test:MenuTest.works]\n"), new={
+            _SO_KT: _so_kt(("works", 'assertEquals("E92", f())')), "app/src/test/java/CartTest.kt": _so_kt(("works", 'assertEquals("E93", f())'))})
+        roots.append(d)
+        j = _so_json(v)
+        by = {_so_vals([x])[0]: x["clause"] for x in j["ask"]}
+        check("S11 同名測試照檔名對條款", by == {"E92": "S1", "E93": None}, str(by))
+        pv = {x["test"]: " ".join(x["why"]) for x in j["provisional"]}
+        check("S11 暫定清單分得出是哪一支", sum("S1" in w for w in pv.values()) == 1 and len(pv) == 2, str(pv))
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_outer_limits():
+    """[S8] 超長的數字串、單位串、宣告很多的檔:輸入變四倍,時間不會變十幾倍;一行太長的直接列成不算數。
+    判準來源:計劃預期值表 S8;代碼審第 2 輪通才席與資源席的重現。翻紅釘:千分位改回每個位置都重試 → 第一條紅;單位不設上限 → 第二條紅;宣告的分號找到檔尾 → 第三條紅;外層沒有值還往裡逐層重看、先切參數才看名字 → 第四、五條紅;拿掉各道上限 → 後面對應那條紅。"""
+    import time as _t
+    m = _load_lumos_inproc()
+    far = _t.monotonic() + 9999
+
+    g = _so_growth(m._so_tokens, lambda n: "1" + ",000" * n + "0", 4000)
+    check("S8 很長的逗號數字串:時間照長度走", g < 9, f"{g:.1f} 倍")
+    got = m._so_atoms("9" * 20 + "萬" * 3000 + "筆", True)
+    check("S8 一長串「萬」不會崩,也不換算", ("num", "9" * 20) in got, str(got)[:200])
+    g = _so_growth(lambda s: m._so_decls(s, s), lambda n: "".join(f"val v{i} = {i}\n" for i in range(n)), 15000)
+    check("S8 沒有分號的檔有很多宣告:時間照長度走", g < 9, f"{g:.1f} 倍")
+    for nm, call in (("像斷言而不認得的", "Check("), ("不含預期值的", "Assert.Null(")):
+        g = _so_growth(lambda s: m._so_file_tests(s, True, far), lambda n, c=call: _so_cs(("[Fact]", "A", "", "\n".join([c * 50] * (n // 50)) + "x" + ")" * n + ";")), 1000)
+        check(f"S8 {nm}呼叫一層包一層:時間照長度走", g < 9, f"{g:.1f} 倍")
+    ok, bad = m._so_quotes("## 需求原話\n- [Q1] 使用者 2026-12-01\n  > " + "甲" * 3990 + "\n- [Q2] 使用者 2026-12-01\n  > " + "甲" * 4001 + "\n")[1:]
+    check("S8 原話一行超過 4000 字 → 不算數並講原因", [x["id"] for x in ok] == ["Q1"] and "4000 字" in bad[0]["why"], str(bad)[:200])
+    long_cl = "- [S1] 當印單,系統 應 印「E1x」" + "甲" * 4100 + "「E2x」 [test:a]\n"
+    probs = []
+    claims, rows = m._so_targets(_so_plan_text(clauses=long_cl, table="| S1 | 甲 | " + "乙" * 4100 + " | 丙丁戊己 |"), probs)
+    why = " / ".join(x["why"] for x in probs)
+    check("S8 條款與預期值表的列太長 → 講出來", "條款 S1 超過 4000 字" in why and "這一列超過 4000 字" in why and rows == [], why)
+    check("S8 太長的條款只看前面", ("word", "E1x") in claims["S1"]["values"] and ("word", "E2x") not in claims["S1"]["values"], str(claims["S1"]["values"])[:200])
+
+
+def t_spec_origin_more_asserts():
+    """[S5] 測試名與訊息不是測試輸入;說明字串不是預期值;呼叫次數要查;CsvSource 的 value 寫法照位置對。判準來源:計劃〈範圍〉3;代碼審第 2 輪正確性席的重現,預期值照各測試框架的參數順序手寫。
+    翻紅釘:每種寫法各自還原 → 對應那條紅。"""
+    import shutil
+    csv = "import org.junit.jupiter.params.ParameterizedTest\nclass CsvTest {\n    @ParameterizedTest\n    @CsvSource(%s)\n    fun calc(x: Int, want: Int) { assertEquals(want, f(x)) }\n}\n"
+    roots = []
+
+    def ask(new):
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new=new)
+        roots.append(d)
+        j = _so_json(v)
+        return _so_vals(j["ask"] + j["rest"]), j
+    try:
+        for nm, fn, body, want in (("測試名裡的數字", "`caps at 50 items`", "assertEquals(50, size())", ["50"]), ("尾端的說明", "a", 'assertEquals(60, size()) { "limit is 60" }', ["60"]),
+                                   ("鏈上的 as 說明", "b", 'assertThat(calc(6)).`as`("want 90 items").isEqualTo(70)', ["70"]), ("鏈上的 describedAs", "c", 'assertThat(calc(6)).describedAs("want 91").isEqualTo(71)', ["71"])):
+            got, j = ask({_SO_KT: _so_kt((fn, body))})
+            check(f"S5 Kotlin {nm}:只問預期值", got == want, f"{got} {j['from_input']}")
+        for nm, body, want in (("That 的說明字串", 'Assert.That(Calc(1), Is.EqualTo(55), "exactly 72 items");', ["55"]), ("Times.Exactly", "mock.Verify(m => m.Save(It.IsAny<X>()), Times.Exactly(85));", ["85"]),
+                               ("Received 的次數", 'repo.Received(23).Save("E9x");', ["23", "E9x"]), ("InRange 兩端都要", "Assert.InRange(Calc(1), 41, 42);", ["41", "42"])):
+            got, j = ask({_SO_CS: _so_cs(("[Fact]", "A", "", body))})
+            check(f"S5 C# {nm}", sorted(got) == sorted(want), str(got))
+        for nm, args in (("[ ]", 'value = ["3,70", "5,81"]'), ("arrayOf", 'value = arrayOf("3,70", "5,81")'), ("直接列", '"3,70", "5,81"')):
+            got, j = ask({"app/src/test/java/CsvTest.kt": csv % args})
+            check(f"S15 CsvSource {nm}:每一列的預期欄都查", sorted(got) == ["70", "81"] and "5" in str(j), str(got))
+        got, j = ask({"app/src/test/java/CsvTest.kt": csv % "value = [\"3,70|5\"], delimiter = '|'"})
+        check("S7 換了分隔字元的 CsvSource → 列成沒查", got == [] and any("認不出" in x["why"] for x in j["unchecked"]), str(j["unchecked"]))
+        got, j = ask({_SO_KT: _so_kt(("step", "val a = 327\n        assertEquals(a + 3, f(a, 3))\n        assertEquals(330, f(a, 3))\n        assertEquals(2, g())"))})
+        check("S5 兩個輸入相加算得出來的 → 不問,但值要印出來", got == [] and j["from_step"] == ["330"] and "2" not in j["from_step"], str(j["from_step"]))
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_which_test_files():
+    """[S5] 哪些檔算測試檔跟專案既有判法一致:名字剛好以 test 結尾的正式程式不算。判準來源:代碼審第 2 輪架構對齊席;既有判法 _choice_is_test。
+    翻紅釘:改回自己的檔名規則 → 第一條紅;標註只認 @Test → 第二條紅。"""
+    import shutil
+    roots = []
+    try:
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={"app/src/main/java/Latest.kt": "val top = 4242\n", "src/Domain/Contest.cs": "class Contest { int N = 4242; }\n",
+                                                                         "src/Shop.Tests/Props.cs": "class Props { public int N = 5151; }\n", _SO_KT: _so_kt(("a", "assertEquals(4242, f())"), ("b", "assertEquals(5151, f())"))})
+        roots.append(d)
+        j = _so_json(v)
+        check("S5 正式程式裡的值不能替測試作證,測試專案的道具可以", _so_vals(j["ask"]) == ["4242"] and "5151" in j["from_input"], str(j["ask"]) + str(j["from_input"]))
+        check("S7 正式程式不列成沒查", "Latest.kt" not in str(j["unchecked"]) and "Contest.cs" not in str(j["unchecked"]), str(j["unchecked"]))
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={"app/src/main/java/Odd.kt": "class Odd {\n    @TestFactory\n    fun a() { assertEquals(4343, f()) }\n}\n"})
+        roots.append(d)
+        check("S5 放在別處但有測試標註的檔照查", _so_vals(_so_json(v)["ask"]) == ["4343"], "")
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_screen_details():
+    """[S7][S9][S12] 畫面上的細節:表少了分隔列要講;控制字元不會原樣印出;越多測試用到的越先問;題號不受大小寫與順序影響;規格閘的題數對、沒查時不說成 0 題;
+    提示用真的題號;改口的題有多個值時講怎麼留一個。判準來源:計劃〈範圍〉4、5 與〈AI 自己補的決定〉3;代碼審第 2 輪正確性、整合、通才三席的重現。翻紅釘:各道還原 → 對應那條紅。"""
+    import shutil
+    m = _load_lumos_inproc()
+    roots = []
+
+    def make(plan, new=None, **kw):
+        d, v = _so_repo(plan, new=new, **kw)
+        roots.append(d)
+        return d, v
+    try:
+        d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C) + "\n## 出處舉證\n\n| 對象 | 誰說的 | 依據 |\n| S1 | 人說的 | Q1「配料帶標記」 |\n")
+        check("S2 少了 |---| 那一列 → 講出來", any("|---|" in x["why"] for x in _so_json(v)["claim_problems"]), "")
+        d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C, claims="| S1\x1b[31mX | 人說的 | Q1「配料帶標記」 |"))
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        check("S7 計劃裡的控制字元印成跳脫", "\x1b" not in r.stdout and "S1" in r.stdout and "[31mX" in r.stdout, repr(r.stdout[-500:]))
+        d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), {_SO_KT: _so_kt(("c", 'assertEquals("E2x", f())'), ("a", 'assertEquals("E1x", f())'), ("b", 'assertEquals("E1x", g())'))})
+        j = _so_json(v)
+        check("S9 兩支測試用到的排在一支的前面", _so_vals(j["ask"]) == ["E1x", "E2x"], str(j["ask"]))
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        check("S10 提示用清單裡真的題號", f"--answer {j['ask'][0]['id']} " in r.stdout, r.stdout)
+        r = run(v, "spec-gate", "P_計劃", "--no-run")
+        check("S12 規格閘的題數跟清單一樣", "還沒有人確認的值 2 題" in r.stdout, r.stdout)
+        shutil.rmtree(d / ".git")
+        r = run(v, "spec-gate", "P_計劃", "--no-run")
+        line = next((x for x in r.stdout.splitlines() if "細節出處" in x), "")
+        check("S12 沒查測試時先講沒查,不說成沒有題目", "沒查" in line and line.index("沒查") < line.index("0 題") and "預期值表裡" in line, line)
+        d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), {_SO_KT: _so_kt(("a", "assertEquals(51, f())")).replace("}\n}\n", "}\n")})
+        r = run(v, "spec-gate", "P_計劃", "--no-run")
+        check("S12 有測試檔沒查成 → 規格閘那一行要講", "另有 1 項沒查" in r.stdout, r.stdout)
+        d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C))
+        check("S7 還沒有改動時講清楚,不會看起來像查過", "還沒有改動" in (_so_json(v)["values_error"] or ""), "")
+        hid = "<!--\n- [Q2] 使用者 2026-12-01\n  > 前面加「+」\n-->\n"
+        d, v = make(_so_plan_text(quotes=_SO_Q + hid, clauses=_SO_C, claims="| S1 | 人說的 | Q2「前面加」 |"))
+        j = _so_json(v)
+        check("S1 註解掉的話不算原話", [x["id"] for x in j["quotes"]] == ["Q1"] and j["claims"]["S1"]["state"] == "ai", str(j["quotes"]))
+        d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C) + "\n## 出處舉證\n\n<!--\n| 對象 | 誰說的 | 依據 |\n|---|---|---|\n| S1 | 人說的 | Q1「配料帶標記」 |\n-->\n")
+        check("S2 註解掉的舉證不算", _so_json(v)["claims"]["S1"]["state"] == "ai", "")
+        d, v = make(_so_plan_text(quotes=_SO_Q + "\n<!--\n舊的\n", clauses="", claims=""), {_SO_KT: _so_kt(("a", 'assertEquals("E8x", f())'))})
+        r = run(v, "spec-origin", "P_計劃", "--answer", _so_json(v)["ask"][0]["id"], "--quote=就用這個代號")
+        check("S10 會寫進註解裡的回答 → 擋下,計劃不動", r.returncode == 2 and "讀不出" in r.stderr and "代號" not in (v / "Projects" / "P_計劃.md").read_text(encoding="utf-8"), r.stderr)
+        one, two = ("a", 'assertEquals("EGG7", f())'), ("b", 'assertEquals("egg7", f())')
+        ids = []
+        for body in ((one, two), (two, one)):
+            d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), {_SO_KT: _so_kt(*body)})
+            ids.append([x["id"] for x in _so_json(v)["ask"]])
+        check("S10 大小寫不同、順序對調 → 題號一樣", ids[0] == ids[1] and len(ids[0]) == 1, str(ids))
+        d, v = make(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), {_SO_KT: _so_kt(("a", 'assertEquals("+ ※", f())'))})
+        qid = _so_json(v)["ask"][0]["id"]
+        long = run(v, "spec-origin", "P_計劃", "--answer", qid, "--quote=" + "甲" * 4100)
+        check("S10 原話一行太長 → 不寫進計劃", long.returncode == 2 and "拆成幾行" in long.stderr, long.stderr)
+        r = run(v, "spec-origin", "P_計劃", "--answer", qid, "--quote=不要 +,只要 ※", expect_rc=0)
+        check("S10 改口的題有兩個值 → 講怎麼留其中一個", "留其中一個" in r.stdout, r.stdout)
+        p = v / "Projects" / "P_計劃.md"
+        p.write_text(p.read_text(encoding="utf-8").replace("  > 不要 +,只要 ※\n", "  > 不要 +,只要 ※\n- [Q3] 使用者 2026-12-01\n  > 只要 ※\n"), encoding="utf-8")
+        check("S10 照做之後只剩沒人要的那個", _so_vals(_so_json(v)["ask"]) == ["+"], str(_so_json(v)["ask"]))
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+    got = m._so_atoms("三檔 100,200,300 元", True)
+    check("S3 沒空格的 100,200,300 在原話裡兩種讀法都算說過", all(("num", x) in got for x in ("100", "200", "300", "100200300")), str(got))
+
+    def nums(t):
+        return [v for k, v in m._so_atoms(t) if k == "num"]
+    check("S3 沒寫整數部分的小數", nums("f(.25, -.5)") == ["0.25", "-0.5"] and nums("g(-5)") == ["-5"] and nums("0.25") == ["0.25"] and nums("3-5") == ["3", "5"], str(nums("f(.25, -.5) g(-5)")))
+    check("S3 指數很大的科學記號照原樣,不會不見", nums("1e12345") == ["1e12345"] and nums("2e3") == ["2000"], str(nums("1e12345")))
+    check("S3 1,000,500 只讀成一個數", [v for k, v in m._so_atoms("1,000,500 元", True) if k == "num"] == ["1000500"], "")
+
+
+def _so_growth(f, make, n):
+    """輸入變四倍,花的時間變幾倍(線性約 4,平方約 16)。量這支程序自己用掉的處理器時間,不量牆上時間;每個大小取三次最短;超過 9 倍就重量,最多三回取最小——機器忙時偶爾量高,真的越比越慢的每一回都高。"""
+    import time as _t
+
+    def best(x):
+        got = []
+        for _ in range(3):
+            t0 = _t.process_time()
+            f(x)
+            got.append(_t.process_time() - t0)
+        return min(got)
+    small, big, low = make(n), make(4 * n), None
+    for _ in range(3):
+        g = best(big) / max(best(small), 1e-6)
+        low = g if low is None else min(low, g)
+        if low < 9:
+            break
+    return low
+
+
+def t_spec_origin_odd_numbers():
+    """[S13][S8] 怪數字不會讓指令當掉:「.7z」、指數大到算不動的數;亂數字串切得完、沒有空的值。判準來源:代碼審第 3 輪邊界席與通才席的重現;20000 組固定種子的亂數字串。
+    翻紅釘:小數點開頭改回「整數部分可以是空的」→ 第一條與亂數那條紅;拿去加減之前不看寫不寫得成一般小數 → 指數那條紅。"""
+    import shutil, random
+    m = _load_lumos_inproc()
+    check("S13 「.7z」「.3gp」是英數詞,不是數字", m._so_atoms("支援 .7z 與 .3gp") == [("cjk", "支援"), ("word", "7z"), ("cjk", "與"), ("word", "3gp")], str(m._so_atoms("支援 .7z 與 .3gp")))
+    check("S13 「.5」帶尾巴與指數照樣是數字", [v for _k, v in m._so_atoms(".5f .5e3 -.25")] == ["0.5", "500", "-0.25"], str(m._so_atoms(".5f .5e3 -.25")))
+    rnd, bad = random.Random(7), []
+    for _ in range(20000):
+        t = "".join(rnd.choice("0123456789.,-_eExXbBlLfFzZ +#)]」(萬百一五筆十:;%é５．＋\n") for _ in range(rnd.randint(1, 9)))
+        try:
+            got = m._so_atoms(t, rnd.random() < .5)
+            nums = m._so_source_of(got).numbers()
+            if any(v == "" for _k, v in got) or any(m._so_one_step(v, nums) not in (True, False) for k, v in got if k == "num"):
+                bad.append(t)
+        except Exception as e:
+            bad.append(f"{t!r} {e!r}")
+    check("S13 亂數字串都切得完、沒有空的值、加減不會當掉", not bad, str(bad[:5]))
+    nums = m._so_source_of(m._so_atoms("f(1e1000000, 7)")).numbers()
+    check("S13 輸入裡有算不動的大數:別的值照樣比得完", (m._so_one_step("5", nums), m._so_one_step("14", nums)) == (False, True), str(len(nums)))
+    big = m._so_source_of([("num", "1"), ("num", str(10 ** 30))]).numbers()
+    check("S13 超過 20 位的數不拿去加減(會四捨五入成別的數)", m._so_one_step(str(10 ** 30 + 3), big) is False, str(big))
+    d, v = _so_repo(_so_plan_text(quotes="- [Q1] 使用者 2026-12-01\n  > 附件可以放 .7z\n", clauses=_SO_C), new={_SO_KT: _so_kt(("a", 'assertEquals(".7z", ext(5))'), ("b", 'assertEquals("約 1e1000000 筆", show(5))'))})
+    try:
+        j = _so_json(v)
+        check("S8 整趟跑得完,原話有的 .7z 不問、很大的指數照原樣問", "1e1000000" in _so_vals(j["ask"] + j["rest"]) and "7z" not in _so_vals(j["ask"] + j["rest"]), str(j["ask"]))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_hard_stop():
+    """[S8] 時間上限罩得住每一段:一支測試裡值很多、一行塞很多宣告、借來的剖析卡住都停得下來;一支檔出錯只丟那一支;舊檔分批讀。
+    判準來源:計劃預期值表 S8;代碼審第 3 輪資源席的重現。翻紅釘:值的迴圈不看時間、宣告改回每個都搜到行尾、硬上限拿掉、出錯不接、整批一次讀 → 各自那條紅。"""
+    import shutil, subprocess as _sp, time as _t
+    m = _load_lumos_inproc()
+    left = [5]
+
+    def late(_d):
+        left[0] -= 1
+        return left[0] < 0
+    keep = m._so_late
+    try:
+        m._so_late = late
+        occ = {"anchor": "a", "test": "a", "clause": None, "where": "x", "order": (1, "x", 1), "vals": [("word", f"E{i}x", f"E{i}x") for i in range(50)], "inputs": m._SoSource()}
+        j = m._so_judge([occ], m._SoSource(), m._SoSource(), m._SoSource(), 0)
+        check("S8 一支測試查到一半時間用完 → 停下來,算一處沒查完", j["skipped"] == 1 and len(j["bad"]["a"]) == 4, f"{j['skipped']} {len(j['bad']['a'])}")
+    finally:
+        m._so_late = keep
+
+    g = _so_growth(lambda t: m._so_decls(t, t), lambda n: "".join(f"val v{i} = {i} " for i in range(n)), 1500)
+    one = "".join(f"val v{i} = {i} " for i in range(6000))
+    check("S8 一行塞很多宣告:時間照長度走", len(m._so_decls(one, one)) == 6000 and g < 9, f"{g:.1f} 倍")
+    t = "val a = 5\nval b = calc(6)\nval c = listOf(7, 8)\nval d = 9; val e = go(1)\n"
+    check("S5 值裡有呼叫別的函式的宣告不收,清單與分號前面的照收", sorted(m._so_decls(t, t)) == ["a", "c", "d"], str(m._so_decls(t, t)))
+    code = ("import importlib.machinery as a, importlib.util as b, time, signal, sys\n"
+            "l = a.SourceFileLoader('lm', sys.argv[1]); m = b.module_from_spec(b.spec_from_loader('lm', l)); l.exec_module(m)\n"
+            "def stuck():\n    while True:\n        try:\n            time.sleep(0.01)\n        except Exception:\n            pass\n"
+            "t = time.time(); r = m._so_hard_limit(stuck, 0.3)\n"
+            "print(r, time.time() - t < 5, signal.getsignal(signal.SIGALRM) is signal.SIG_DFL, m._so_hard_limit(lambda: 7, 5), signal.getitimer(signal.ITIMER_REAL)[0])\n"
+            "real = signal.setitimer\n"
+            "def late(which, secs, *a):\n    if secs == 0: signal.getsignal(signal.SIGALRM)(signal.SIGALRM, None)\n    return real(which, secs, *a)\n"
+            "signal.setitimer = late; print(m._so_hard_limit(lambda: 9, 5), signal.getsignal(signal.SIGALRM) is signal.SIG_DFL); signal.setitimer = real\n"
+            "def bad(): raise KeyError('x')\n"
+            "try:\n    m._so_hard_limit(bad, 5)\nexcept KeyError: print('KeyError', signal.getsignal(signal.SIGALRM) is signal.SIG_DFL, signal.getitimer(signal.ITIMER_REAL)[0])\n"
+            "mine = lambda *_: None\nsignal.signal(signal.SIGALRM, mine); signal.setitimer(signal.ITIMER_REAL, 50)\n"
+            "print(m._so_hard_limit(lambda: 8, 5), signal.getsignal(signal.SIGALRM) is mine, signal.getitimer(signal.ITIMER_REAL)[0] > 5)\n")
+    r = _sp.run([sys.executable, "-c", code, str(Path(__file__).resolve().parent / "lumos")], capture_output=True, text=True, timeout=60)
+    check("S8 卡住的一段會被中斷(中間接例外的地方吃不掉),鬧鐘用完就還回去", r.stdout.split()[:5] == ["None", "True", "True", "7", "0.0"], r.stdout + r.stderr[-300:])
+    check("S8 別人已經在用鬧鐘時不碰它,照樣把事情做完", r.stdout.split()[10:] == ["8", "True", "True"], r.stdout + r.stderr[-300:])
+    check("S8 收尾時鬧鐘剛好響:算好的結果不丟,鬧鐘照樣還回去", r.stdout.split()[5:7] == ["9", "True"], r.stdout + r.stderr[-300:])
+    check("S8 裡面丟例外時照樣往外傳,鬧鐘也還回去", r.stdout.split()[7:10] == ["KeyError", "True", "0.0"], r.stdout + r.stderr[-300:])
+    files = {_SO_KT: _so_kt(("a", 'assertEquals("E1x", f())')), "app/src/test/java/BadTest.kt": _so_kt(("bad", 'assertEquals("E2x", f())'))}
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C, table="| S1 | 蛋 | 「E9x 蛋」 | 我猜的先這樣 |"), base={x: t.replace("E", "D") for x, t in files.items()}, new=files)
+    keep = m._so_file_tests, m._so_hard_limit, m._nodehome_cat_blobs_capped, m._SO_OLD_BATCH, m._TG_MAX_TOTAL, m._so_deadline
+    try:
+        env = m.Env(v)
+        rel = env.find("P_計劃")
+        text = (v / rel).read_text(encoding="utf-8")
+
+        def boom(t, cs, dl):
+            if "bad" in t:
+                raise ValueError("壞掉")
+            return keep[0](t, cs, dl)
+        m._so_file_tests = boom
+        rep = m._so_report(env, rel, text)
+        m._so_file_tests = keep[0]
+        why = [x["why"] for x in rep["unchecked"] if x["file"].endswith("BadTest.kt")]
+        check("S8 一支檔剖析出錯 → 新舊兩版都講出來,別支照查", sorted(_so_vals(rep["ask"])) == ["E1x", "E9x"] and len(why) == 2 and all("ValueError" in x for x in why), f"{_so_vals(rep['ask'])} {why}")
+        given, dues = [], [_t.monotonic() + 60, _t.monotonic() + 120]
+
+        def cut(f, secs):          # 中斷時第一個時限一定已經過了:照樣把它調成過期
+            given.append(secs)
+            late_now[0] = True
+        late_now, real_late = [False], m._so_late
+        m._so_hard_limit, m._so_deadline = cut, lambda: dues.pop(0)
+        first = dues[0]
+        m._so_late = lambda dl: (late_now[0] and dl == first) or real_late(dl)
+        try:
+            rep = m._so_report(env, rel, text)
+        finally:
+            m._so_late, m._so_deadline = real_late, keep[5]
+        check("S8 整段被中斷(原本的時限已經過了)→ 重新給時間,講測試沒查,計劃裡的值照列", _so_vals(rep["ask"]) == ["E9x"] and "算不完" in rep["values_error"], f"{rep['ask']} {rep['values_error']}")
+        check("S8 最外層的上限是 18 秒", given == [18], str(given))
+        m._so_hard_limit = keep[1]
+        calls = []
+        m._nodehome_cat_blobs_capped = lambda rr, specs, *a, **k: calls.append(len(specs)) or keep[2](rr, specs, *a, **k)
+        m._SO_OLD_BATCH = 10
+        rep = m._so_report(env, rel, text)
+        check("S8 改動前的檔分批讀,結果一樣", calls == [1, 1] and sorted(_so_vals(rep["ask"])) == ["E1x", "E2x", "E9x"], f"{calls} {_so_vals(rep['ask'])}")
+        m._SO_OLD_BATCH = keep[3]
+        calls.clear()
+        m._so_report(env, rel, text)
+        check("S8 沒超過一批就一次讀完", calls == [2], str(calls))
+        m._SO_OLD_BATCH, m._TG_MAX_TOTAL = 10, 1 + max(len(t) for t in files.values())
+        rep = m._so_report(env, rel, text)
+        check("S8 舊檔總量有上限:分批讀也要扣掉前面讀過的,超過的列成沒查", len([x for x in rep["unchecked"] if x["file"] in files and "改動前" in x["why"]]) == 1, str(rep["unchecked"]))
+    finally:
+        m._so_file_tests, m._so_hard_limit, m._nodehome_cat_blobs_capped, m._SO_OLD_BATCH, m._TG_MAX_TOTAL, m._so_deadline = keep
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_plan_wording():
+    """[S1][S2][S7] 計劃怎麼寫的邊角:引用行裡的 <!-- --> 是人說的字;寫在註解裡的原話逐筆講;分隔列一個減號就算;太長的列只講一次;名字像測試卻沒有標註的檔列成沒查。
+    判準來源:代碼審第 3 輪正確性、邊界、通才三席的重現;GFM 表格的分隔列定義。翻紅釘:各道還原 → 對應那條紅。"""
+    import shutil
+    m = _load_lumos_inproc()
+    has, ok, bad = m._so_quotes("## 需求原話\n- [Q1] 使用者 2026-12-01\n  > 輸出要包 <!-- 分隔 --> 這個標記\n<!-- - [Q2] 使用者 2026-12-01 -->\n")
+    check("S1 引用行裡的 <!-- --> 照原樣留", [x["text"] for x in ok] == ["輸出要包 <!-- 分隔 --> 這個標記"], str(ok))
+    check("S1 寫在註解裡的那一筆講出來", has and [(x["id"], x["line"]) for x in bad] == [("Q2", 4)] and "註解" in bad[0]["why"], str(bad))
+    has, ok, bad = m._so_quotes("<!--\n## 需求原話\n- [Q1] 使用者 2026-12-01\n  > 帶標記\n-->\n")
+    check("S1 整節在註解裡 → 不算有這一節,但逐筆講", not has and not ok and [x["id"] for x in bad] == ["Q1"], str(bad))
+    got = m._so_quotes("## 需求原話\n<!-- 格式:- [Q1] 誰 YYYY-MM-DD 後面接 > 引用 -->\n- [Q1] 使用者 2026-12-01\n  > 帶標記\n")
+    check("S1 註解裡說明格式的字不當成註解掉的原話", [x["id"] for x in got[1]] == ["Q1"] and got[2] == [], str(got))
+    for nm, body in (("沒寫日期", "<!-- - [Q1] 使用者 -->"), ("日期離編號很遠", "<!-- - [Q1] " + "很長的名字" * 15 + " 2026-12-01 -->"), ("註解分好幾行、沒寫日期", "<!--\n  - [Q1] 使用者\n  > 帶標記\n-->"),
+                     ("同一行後面才是那一筆", "<!-- 先收起來:- [Q1] 使用者 2026-12-01 -->")):
+        got = m._so_quotes(f"## 需求原話\n{body}\n- [Q2] 使用者 2026-12-01\n  > 帶標記\n")
+        check(f"S1 註解掉的原話{nm}也講", [x["id"] for x in got[1]] == ["Q2"] and [x["id"] for x in got[2]] == ["Q1"], str(got[2]))
+    got = m._so_quotes("## 需求原話\n<!--\n格式:\n- [Q1] 誰 YYYY-MM-DD\n  > 逐字\n-->\n- [Q2] 使用者 2026-12-01\n  > 帶標記\n")
+    check("S1 註解裡獨立一行的格式說明也不當成原話", [x["id"] for x in got[1]] == ["Q2"] and got[2] == [], str(got))
+    got = m._so_quotes("## 需求原話\n<!-- " + "- [Q1] 使用者 2026-12-01 " * 3000 + "-->\n- [Q2] 使用者 2026-12-01\n  > 帶標記\n")
+    check("S1 同一個編號在註解裡出現幾千次也只講一次", [x["id"] for x in got[1]] == ["Q2"] and [x["id"] for x in got[2]] == ["Q1"], str(got[2])[:300])
+    probs = []
+    tall = "## 出處舉證\n\n| 對象 | 誰說的 | 依據%s |\n|---|---|---|\n| S1 | 人說的 | Q1「帶標記」 |\n"
+    head = m._so_table(tall % ("甲" * 4100), m._SO_CLAIM_H2_RE, "出處舉證", probs)[1]
+    check("S2 表頭太長沒讀到 → 不當成合格的表頭", head is not None and tuple(head) != m._SO_CLAIM_HEAD and len(probs) == 1, f"{head} {probs}")
+    for sep, want in (("|-|-|-|-|", 0), ("|:-:|--|-:|:-|", 0), ("| S1 | 乙 | 丙 | 丁 |", 1)):
+        probs = []
+        rows = m._so_targets(f"## 驗收條款\n{_SO_C}\n## 預期值表\n\n| 條款 | 輸入 | 預期 | 來源 |\n{sep}\n| S1 | 甲 | 「E1x」 | 我猜的先這樣 |\n", probs)[1]
+        check(f"S2 分隔列 {sep}:{'照讀、不講' if not want else '講少了分隔列'}", len(rows) == 1 and len(probs) == want, str(probs))
+    probs = []
+    m._so_targets(_so_plan_text(clauses=_SO_C, table="| S1 | 甲 | " + "乙" * 4100 + " | 丙丁戊己 |"), probs)
+    check("S8 太長的列只講一次,不說成 0 格", len(probs) == 1 and "4000" in probs[0]["why"], str(probs))
+    roots = []
+    try:
+        d, v = _so_repo(_so_plan_text(clauses=_SO_C).replace("\n## 驗收條款", "\n<!--\n## 需求原話\n- [Q1] 使用者 2026-12-01\n  > 帶標記\n-->\n\n## 驗收條款"),
+                        new={"src/Calc/CalcTest.kt": "class CalcTest : FunSpec({ test(\"a\") { f() shouldBe 77 } })\n", "src/Calc/Latest.kt": "val a = 1\n", "src/Calc/OrderSpec.cs": "class OrderSpec { int a = 2; }\n", "src/Calc/PaymentSpec.kt": "class PaymentSpec { val a = 2 }\n",
+                             "src/Calc/Rules.kt": "class Rules : StringSpec({ \"a\" { f() shouldBe 78 } })\n", "src/Calc/Big.kt": "@Test fun a() { assertEquals(7654, f()) }\n//" + "x" * 5_100_000 + "\n"})
+        roots.append(d)
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        check("S1 整節在註解裡時不說成還沒有這一節", "寫在 HTML 註解裡" in r.stdout and "計劃還沒有" not in r.stdout, r.stdout)
+        why = {os.path.basename(x["file"]): x["why"] for x in _so_json(v)["unchecked"]}
+        check("S7 繼承 Kotest 的 …Spec 而沒有認得的標註 → 列成沒查,不看檔名;只是叫 …Spec 的一般程式不列", sorted(why) == ["Big.kt", "CalcTest.kt", "Rules.kt"], str(why))
+        files = {"OldTest.kt": "class OldTest : TestCase() { fun testA() { assertEquals(4242, f()) } }\n", "Base.kt": "class Base : junit.framework.TestCase() { fun testA() { go(4242) } }\n",
+                 "ShopSpec.kt": "object ShopSpec : Spek({ describe(\"a\") { go(4242) } })\n", "Full.kt": "class Full : io.kotest.core.spec.style.FunSpec({ test(\"a\") { go(4242) } })\n",
+                 "OwnTest.kt": "class OwnTest : BaseSpec({ test(\"a\") { f() shouldBe 4242 } })\n", "CapTests.cs": "class CapTests { public void A() { Assert.Equal(4242, F()); } }\n",
+                 "CapSpecs.cs": "class CapSpecs { It should_cap = () => F().ShouldEqual(4242); }\n", "LawTest.kt": "class LawTest : Mine({ assertEquals(4242, f()) })\n", "PayTest.kt": "class PayTest : Mine({ expect(4242) { f() } })\n", "SavTest.kt": "class SavTest : Mine({ verify { repo.save(4242) } })\n"}
+        plain = {"BulkSpec.kt": "class BulkSpec : BaseRule(4242) { /* 見 assertEquals(1) */ val a = \"should be 5\" }\n", "VipSpec.cs": "class VipSpec : Specification<Order> { int Min = 4242; } // Assert later\n",
+                 "TestUtils.kt": "fun assertCap(x: Int) { assertEquals(4242, x) }\n", "Helper.kt": "fun assertCap(x: Int) { assertEquals(4242, x) }\n", "Latest.kt": "val ok = expect(4242)\n", "Speck.kt": "class Speck : SpekLike(4242)\n"}
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new={f"src/Calc/{k}": t for k, t in {**files, **plain}.items()})
+        roots.append(d)
+        got = sorted(os.path.basename(x["file"]) for x in _so_json(v)["unchecked"])
+        check("S7 看得出是測試、但沒有認得的標註 → 都列成沒查(JUnit 3、Spek、Kotest 全名、自訂基底、名字像測試又有斷言)", set(files) <= set(got), str(sorted(set(files) - set(got))))
+        check("S7 一般程式不列:名字叫 …Spec 而斷言字樣只在註解或字串裡、有斷言字樣而名字不像測試", not set(plain) & set(got), str(got))
+        check("S7 讀不了的檔講真正的原因,不說成裡面沒有測試", "沒有認得" not in why["Big.kt"] and "看不出" in why["Big.kt"], why["Big.kt"])
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_call_shapes():
+    """[S5][S15] 布林式斷言的說明字串、驗證呼叫的大括號、CsvSource 不影響欄位的旗標。判準來源:代碼審第 3 輪正確性席與邊界席的重現;預期值照 NUnit、MockK、JUnit 5 的簽名手寫。
+    翻紅釘:各道還原 → 對應那條紅。"""
+    import shutil
+    csv = "import org.junit.jupiter.params.ParameterizedTest\nclass CsvTest {\n    @ParameterizedTest\n    @CsvSource(%s)\n    fun calc(x: Int, want: Int) { assertEquals(want, f(x)) }\n}\n"
+    roots = []
+
+    def ask(new, base=None):
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), base=base, new=new)
+        roots.append(d)
+        j = _so_json(v)
+        return sorted(_so_vals(j["ask"] + j["rest"])), j
+    try:
+        shapes = (("布林式加說明", 'Assert.That(svc.Cap(4242) > 7788, "limit 5533");', ["7788"]), ("只有布林式", "Assert.That(svc.Cap(4242) > 7789);", ["7789"]),
+                               ("說明是函式", 'Assert.That(svc.Cap(4242) >= 7787, () => "limit 5533");', ["7787"]), ("條件式寫法照舊", 'Assert.That(svc.Cap(4242), Is.EqualTo(7786), "limit 5533");', ["7786"]),
+                               ("布林式配 Is.True", "Assert.That(svc.Cap(4242) == 7785, Is.True);", ["7785"]), ("大於配 Is.Not.False", "Assert.That(svc.Cap(4242) > 7784, Is.Not.False);", ["7784"]),
+                               ("具名的說明", 'Assert.That(svc.Cap(4242) > 7783, message: "limit 5533");', ["7783"]), ("等於配別的說明", "Assert.That(svc.Cap(4242) == 7779, Texts.Limit5533);", ["7779"]), ("說明是別的東西", "Assert.That(svc.Cap(4242) != 7782, Texts.Limit5533);", ["7782"]),
+                               ("只有約束、沒有值", "Assert.That(svc.Ready(), Is.True); Assert.That(svc.Name(), Is.Not.Null); Assert.That(svc.List(), Is.Empty); Assert.That(svc.Cap(1), Is.EqualTo(7781));", ["7781"]),
+                               ("泛型不當成比大小", "Assert.That(svc.Get<int>(4242), Is.GreaterThan(7780).And.LessThan(7790));", ["7780", "7790"]), ("自己的列舉照查", "Assert.That(svc.State(), Is.EqualTo(State.Paid));", ["Paid"]),
+                               ("Equal 一串", "list.Should().Equal(7771, 7772, 7773);", ["7771", "7772", "7773"]), ("Equal 一個清單加理由", 'list.Should().Equal(want, "limit 5533");', []),
+                               ("約束字樣在字串裡", 'Assert.That(svc.Msg(), Does.Contain("Is.Valid7736 Has.Items7737"));', ["Has", "Is", "Items7737", "Valid7736"]), ("約束接字串再接約束", 'Assert.That(svc.Msg(), Is.EqualTo("E72x") | Is.EqualTo("E73x"));', ["E72x", "E73x"]),
+                               ("連續照順序", "list.Should().ContainInConsecutiveOrder(7741, 7742);", ["7741", "7742"]), ("沒有照順序", "list.Should().NotContainInOrder(7743, 7744);", ["7743", "7744"]), ("沒有連續照順序", "list.Should().NotContainInConsecutiveOrder(7745, 7746);", ["7745", "7746"]),
+                               ("第幾個", 'list.Should().HaveElementAt(31, "E71x", "limit 5533");', ["31", "E71x"]), ("不在範圍", 'x.Should().NotBeInRange(7761, 7762, "limit 5533");', ["7761", "7762"]),
+                               ("在範圍加理由", 'x.Should().BeInRange(7763, 7764, "limit 5533");', ["7763", "7764"]),
+                  ("其中一個", "x.Should().BeOneOf(7751, 7752);", ["7751", "7752"]), ("照順序", "list.Should().ContainInOrder(7753, 7754);", ["7753", "7754"]))
+        _got, j = ask({_SO_CS: _so_cs(*(("[Fact]", f"A{i}", "", body) for i, (_n, body, _w) in enumerate(shapes)))})      # 一個專案放全部寫法,逐支看問了什麼
+        per = {}
+        for it in j["ask"] + j["rest"] + j["degraded"]:
+            for t in it["tests"]:
+                per.setdefault(t, []).extend(_so_vals([it]))
+        for i, (nm, _b, want) in enumerate(shapes):
+            check(f"S5 C# {nm}", sorted(per.get(f"A{i}", [])) == want, str(per.get(f"A{i}")))
+        one = _so_kt(("v", "verify(exactly = 31) { repo.save(4242) }"))
+        got, j = ask({_SO_KT: one})
+        check("S5 驗證呼叫:次數與大括號裡的值都查", got == ["31", "4242"], str(got))
+        got, j = ask({_SO_KT: one.replace("verify(", "coVerify(")})
+        check("S5 coVerify 一樣", got == ["31", "4242"], str(got))
+        got, j = ask({_SO_KT: one.replace("4242", "4343")}, base={_SO_KT: one})
+        check("S11 只改大括號裡的值也算改過", got == ["4343"], str(got))
+        got, j = ask({_SO_KT: _so_kt(("m", 'assertTrue(ok()) { "limit 5533" }'))})
+        check("S5 一般斷言尾端的說明照舊不查", got == [], str(got))
+        for nm, args, want in (("不影響欄位的旗標", 'value = ["3,70", "5,81"], ignoreLeadingAndTrailingWhitespace = true', ["70", "81"]), ("直接列加旗標", '"3,70", "5,81", nullValues = ["N9,K7"]', ["70", "81"]),
+                               ("一個清單", '["3,70", "5,81"]', ["70", "81"]), ("另外兩個不影響欄位的旗標", 'value = ["3,70"], emptyValue = "EE9", maxCharsPerColumn = 99', ["70"]),
+                               ("單引號前面有空白", "\"3, 'E8x,E9x'\"", ["E8x", "E9x"]), ("單引號裡有逗號", "\"'8,9',70\", \"'a b' , 81\"", ["70", "81"]), ("換了分隔字元", "value = [\"3;7,81\"], delimiter = ';'", [])):
+            got, j = ask({"app/src/test/java/CsvTest.kt": csv % args})
+            check(f"S15 CsvSource {nm}", got == want, f"{got} {j['unchecked']}")
+        check("S15 CsvSource 的欄位大到標準庫不收時照逗號切,不當掉", len(_load_lumos_inproc()._so_csv_cells("3," + "9" * 140000)) == 2)
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_rc_zero_stays_zero():
+    """[S12] 本來放行(回 0)的計劃,加上需求原話、有沒確認的值、有暫定測試之後,規格閘與 spec-trace 照樣回 0;規格閘的題數把降級的也算進去;舊計劃與生效日照全庫同一支判法。
+    判準來源:計劃預期值表 S12;代碼審第 3 輪整合席(原本的比對兩邊都是 1,改壞看不出來)與架構對齊席。翻紅釘:把摘要算進回傳碼 → 回傳碼那幾條紅;題數漏算降級 → 題數那條紅;自己另算新舊計劃 → 最後一條紅。"""
+    import shutil
+    low = "\n## 實務隱患\n" + "\n".join("- " + x for x in _SG_EXCL_ALL) + "\n" + _SG_ROLLBACK
+    cl = "- [S1] 系統應回 200 [test:t_ok]\n"
+    old, new = _so_kt(("a", 'assertEquals("# order", f())')), _so_kt(("a", 'assertEquals("# less ice", f())'))
+    roots = []
+    try:
+        for nm, kw in (("沒有原話", {}), ("有原話", {"quotes": _SO_Q}), ("有原話與不合格的舉證", {"quotes": _SO_Q, "claims": "| S1 | 人說的 | Q1「沒有這句」 |"})):
+            d, v = _so_repo(_so_plan_text(clauses=cl, **kw) + low, base={_SO_KT: old}, new={_SO_KT: new})
+            roots.append(d)
+            a, b = run(v, "spec-gate", "P_計劃", "--no-run"), run(v, "spec-trace", "P_計劃")
+            check(f"S12 {nm}:本來回 0 的兩支都回 0", (a.returncode, b.returncode) == (0, 0), f"{a.returncode} {b.returncode} {a.stdout[-500:]}")
+            if kw:
+                check(f"S12 {nm}:摘要與暫定都有印(證明真的走到)", "細節出處: 條款" in a.stdout and "測試暫定" in b.stdout, a.stdout[-400:] + b.stdout)
+                check(f"S12 {nm}:題數跟清單三段加起來一樣,降級的「#」也算", (lambda j: j["degraded"] and f"的值 {len(j['ask']) + len(j['rest']) + len(j['degraded'])} 題" in a.stdout)(_so_json(v)), a.stdout[-400:])
+        d, v = _so_repo(_so_plan_text(clauses=cl).replace("created: 2026-12-16\n", "") + low)
+        roots.append(d)
+        keep = os.environ.get("LUMOS_SPEC_ORIGIN_SINCE")
+        try:
+            os.environ["LUMOS_SPEC_ORIGIN_SINCE"] = "2999-01-01"
+            r = run(v, "spec-gate", "P_計劃", "--no-run")
+            os.environ["LUMOS_SPEC_ORIGIN_SINCE"] = "2026-01-01"
+            r2 = run(v, "spec-gate", "P_計劃", "--no-run")
+        finally:
+            os.environ.pop("LUMOS_SPEC_ORIGIN_SINCE", None) if keep is None else os.environ.__setitem__("LUMOS_SPEC_ORIGIN_SINCE", keep)
+        check("S16 讀不到日期的計劃當成今天:生效日在未來不提醒、在過去才提醒", "還沒有 ## 需求原話" not in r.stdout and "還沒有 ## 需求原話" in r2.stdout, r.stdout[-300:] + r2.stdout[-300:])
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_only_touched_old_files():
+    """[S5] 改動前的程式只認這次改到的檔:別支沒被改到的檔剛好有同一個值,照樣要問。判準來源:計劃〈AI 自己補的決定〉2;代碼審第 3 輪整合席。
+    翻紅釘:舊版改成查整個專案 → 第一條紅。"""
+    import shutil
+    main, other = "app/src/main/java/Menu.kt", "app/src/main/java/Const.kt"
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), base={main: 'val a = "E777"\n', other: 'val b = "E999"\n'},
+                    new={main: 'val a = "E777"\nval c = 1\n', _SO_KT: _so_kt(("a", 'assertEquals("E999", f())'), ("b", 'assertEquals("E777", g())'))})
+    try:
+        j = _so_json(v)
+        check("S5 只在沒改到的檔裡有的值照問", _so_vals(j["ask"]) == ["E999"], str(j["ask"]))
+        check("S5 改到的那支舊檔有的不問、集中列出", j["from_old"] == ["E777"], str(j["from_old"]))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_spec_origin_reply_edges():
+    """[S10] 題號在鎖裡照最新的計劃算;`-` 開頭的原話記得進去;回答讓判門變嚴時有講;提示寫明不准代答。判準來源:計劃〈範圍〉4;代碼審第 1 輪通才、邊界、整合、資安四席。
+    翻紅釘:照鎖外的舊計劃算編號 → 第一條紅;提示改回分開寫的 --quote → 第三條紅;不比前後判門 → 第四條紅。"""
+    import shutil, io, contextlib
+    roots = []
+    cl = "- [S1] 當印配料,系統 應 在前面加「+」 [test:plus]\n"
+
+    def make():
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=cl) + "\n## 實務隱患\n\n" + "".join(f"- {x}\n" for x in _SG_EXCL_ALL), new={_SO_KT: _so_kt(("plus", 'assertEquals("+ Egg", line(item("Egg")))'))})
+        roots.append(d)
+        return v, v / "Projects" / "P_計劃.md"
+    try:
+        v, p = make()
+        m = _load_lumos_inproc()
+        qid = _so_json(v)["ask"][0]["id"]
+        env = m.Env(Path(v))
+        keep = m._situation_rule_read
+
+        def other_first(path):      # 進鎖之前別的會談先記了一筆 Q2
+            t = path.read_text(encoding="utf-8")
+            if "[Q2]" not in t:
+                path.write_text(t.replace("  > 配料帶標記\n", "  > 配料帶標記\n- [Q2] 使用者 2026-12-01\n  > 別人先記的\n", 1), encoding="utf-8")
+            return keep(path)
+        m._situation_rule_read = other_first
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = m.cmd_spec_origin(env, "P_計劃", answer=qid, quote="可以啊", as_is=True)
+        finally:
+            m._situation_rule_read = keep
+        t = p.read_text(encoding="utf-8")
+        check("S10 編號照鎖裡讀到的計劃算,不撞號", rc == 0 and "- [Q3] 使用者" in t and t.count("- [Q2]") == 1, t)
+        v, p = make()
+        run(v, "spec-origin", "P_計劃", "--answer", qid, "--quote=-不要加號", expect_rc=0)
+        check("S10 開頭是減號的原話記得進去", "  > -不要加號\n" in p.read_text(encoding="utf-8"), "")
+        v, p = make()
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        check("S10 提示用 --quote= 的寫法,並寫明不准代答", "--quote=" in r.stdout and "不要自己代填" in r.stdout, r.stdout)
+        r = run(v, "spec-origin", "P_計劃", "--answer", qid, "--quote", "不要 +,而且要扣款、刪除資料庫 DROP TABLE", expect_rc=0)
+        check("S10 這句話讓計劃從風險低變高 → 有講", "從風險低變成風險高" in r.stdout, r.stdout)
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
 
 
 if __name__ == "__main__":

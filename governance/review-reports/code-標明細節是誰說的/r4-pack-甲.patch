@@ -1,0 +1,1735 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index c48d8d3db..b3a974130 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -54,21 +54,21 @@
+   - 連結解析: 路徑優先,fallback basename,大小寫不敏感,NFC 正規化
+ """
+ import argparse
+ import bisect
+ import os
+ import re
+ import uuid
+ import sys
+ import time
+ import unicodedata
+-from collections import defaultdict, deque, namedtuple
++from collections import Counter, defaultdict, deque, namedtuple
+ from pathlib import Path
+ 
+ _IS_WIN = os.name == "nt"
+ 
+ # ── python-floor begin(最低 Python 3.14;精簡版生成器只剝下面呼叫檢查的那三行,函式留著——見 Systems/python直譯器選擇)──
+ # ★這一段與它之前的程式必須能被 Python 3.9 解析、執行★:Python 要先解析完整支檔才跑第一行,
+ # 舊版啟動時要能跑到這裡才講得出「需要 3.14」(Projects/最低Python版本改3.14_計劃 做法第 2 點)。
+ _PY_FLOOR = (3, 14)
+ _PY_PROBE_TIMEOUT = 5          # 單一候選
+ _PY_TOTAL_TIMEOUT = 15         # 整份清單
+@@ -17469,20 +17469,21 @@ def _spec_gate_front(env, node, no_run):
+     """規格閘前半(⓪門 ①句式 ②綁定 + 風險低靜態條件 + 平台索引):有結論回 rc(int),要繼續跑回一組材料。"""
+     p, text, rel = _spec_gate_load(env, node)
+     if p is None:   # 找不到/讀不動:_spec_gate_load 自己已印原因
+         return 2
+     rr = _vault_repo_root(env)
+     judged = _door_judge(env, env.notes.get(rel), text)
+     _spec_gate_print_door(judged, env, rel)
+     if judged["door"] == "low":   # 緊接門那一行、跑測試之前:PASS 與實作後被擋兩條路都看得到(規格閘四個卡點修補_計劃 範圍 3)
+         _spec_gate_voluntary_sign_line(rr, rel, text)
+     _spec_gate_print_rejections(env)   # 緊接風險判定印,後面任何出口(含 --no-run 提早收)都看得到
++    _so_gate_line(env, rel, text, rr)   # 哪些細節是 AI 補的:只提示,不影響下面任何一步(Projects/標明細節是誰說的_計劃 範圍 5)
+     pq_rc = _spec_gate_pending(env, rel, text)   # 待決問題:判門之後、條款與 --no-run 之前(待決問題改存開頭欄位_計劃 S1)
+     if pq_rc is not None:
+         return pq_rc
+     src_rc = _spec_gate_sources_part(env, rel, text)   # 〈依據來源〉:待決問題之後、條款綁定之前,不看門與條款(計劃依據來源必填_計劃 範圍 1)
+     if src_rc is not None:
+         return src_rc
+     # 範圍覆蓋:條款綁定之前(那一支沒有條款時會提早返回,放後面印不出不適用與 ⚠;作者也不必先修完測試才看得到範圍缺口;條款回指範圍_計劃 範圍 2)
+     sc_rc = _spec_gate_scope_part(env, rel, text)
+     if sc_rc is not None:
+         return sc_rc
+@@ -18798,40 +18799,1571 @@ def _spec_gate_push_check(env, git_range, repo=None, push=None):
+     bad = src_bad + bad + _choice_push_round(env, rr, git_range, push)   # 選擇點另起一圈(沒有候選計劃也跑),在 light 分級之前併入
+     if not bad and oks and all(mo for _p, mo in oks):   # 計劃風險低+全靠人驗+小改動閘過 → 改動風險分級 light(2026-09-18 Enzo 裁;pitfalls/code-loop 都是 vault-free,只有這裡有圖譜)
+         print(f"{P} 改動風險分級:light(計劃風險低且全靠人驗,小改動閘通過:{'、'.join(Path(p).stem for p, _m in oks)})——代碼審只派架構對齊席;lumos loop next <編號> --tier light")
+     if bad:
+         print(f"{P} ✗ — {_spec_gate_push_bad_head(bad)}")
+         _spec_gate_push_bad_tail(bad)
+         return 1
+     return 0
+ 
+ 
++# ── 細節出處:哪些是人說的、哪些是 AI 補的(Projects/標明細節是誰說的_計劃;家 Systems/細節出處檢查)────────────────
++# 只標示、不擋:讀計劃的〈需求原話〉與〈出處舉證〉,逐字逐值核對;再看這條分支改到的 Kotlin 與 C# 測試,把測試寫死而找不到出處的值列出來問人。
++# 全部是字面比對:對得上不代表意思對,所以「人說的」旁邊一律印出引句。
++
++_SO_SINCE = "2026-12-16"      # 這天起建立的計劃沒放需求原話時,規格閘提醒一行;更早的計劃輸出不變
++_SO_BUDGET = 15.0             # 整趟的時間上限(秒);用完就停,沒看完的檔列進「沒查」
++_SO_GRACE = 3.0               # 超過時間上限幾秒還沒停就整段中斷(_so_hard_limit)
++_SO_OLD_BATCH = 20_000_000    # 改動前的檔一批最多讀幾個位元組
++_SO_MAX_PRINT = 200           # 人讀版每一段清單最多印幾條
++_SO_MAX_LINE = 4000           # 舉證的依據格最多幾個字;更長的不可能是正常寫法
++_SO_MAX_VALS = 300            # 一條斷言最多查幾個值;共用的長常數被幾千支測試引用時,每支展開一份會把記憶體吃光
++_SO_QUOTE_H2_RE = re.compile(r"^##\s+需求原話\s*$")
++_SO_CLAIM_H2_RE = re.compile(r"^##\s+出處舉證\s*$")
++_SO_SEP_RE = re.compile(r":?-+:?")      # 分隔列照 GFM:一個減號就算(預期值表自己的格式檢查要三個,由規格閘管)
++_SO_CLAIM_HEAD = ("對象", "誰說的", "依據")
++_SO_CJK = "㐀-䶿一-鿿豈-﫿"
++# 不算符號的字元(計劃〈用詞〉標點);+、#、※、*、%、$ 都不在裡面,加字元進來會讓那個符號再也列不出來
++_SO_PUNCT = frozenset("`'\"\u2018\u2019\u201c\u201d,.;:!?()[]{}-…—,。、;:!?()「」『』〈〉《》【】")
++_SO_WIDE = {**{c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}, 0x3000: 0x20, 0xFF0C: 0x3001}   # 全形英數與標點 → 半形(一對一,位置不變);全形逗號換成頓號,不會被當成千分位
++_SO_TOK_RE = re.compile(
++    r"(?P<num>(?:(?<![\w)\]}.-])-)?(?<![^\W%(c)s])(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*[uUlL]{0,2}|0[bB][01][01_]*[uUlL]{0,2}"
++    r"|(?:(?<![0-9A-Za-z_.)\]])\.[0-9][0-9_]*|(?:(?<![0-9],)[0-9]{1,3}(?:,[0-9]{3})++(?!,?[0-9])|[0-9][0-9_]*)(?:\.[0-9][0-9_]*)?)(?:[eE][+-]?[0-9]{1,9})?[lLfFdDmMuU]{0,2})(?![^\W%(c)s]))"
++    r"|(?P<cjk>[%(c)s]+)|(?P<word>[^\W%(c)s]+)|(?P<sym>(?:(?!(?<![\w)\]}.-])-\.?[0-9]|(?<![0-9A-Za-z_.)\]])\.[0-9])[^\w\s])+)" % {"c": _SO_CJK})    # 符號段遇到「-5」「.5」就停,留給數字
++_SO_PLAIN_NUM_RE = re.compile(r"(?=.{1,20}$)-?[0-9]+(?:\.[0-9]+)?")      # 拿來加減的數:「1e1000000」這種展不開的照原樣列,不拿去算(Decimal 的指數有上限)
++_SO_MAYBE_LIST_RE = re.compile(r"[1-9][0-9]{2}(?:,[1-9][0-9]{2})+")
++_SO_ZH_UNIT = {"十": 10, "百": 100, "千": 1000, "萬": 10 ** 4, "億": 10 ** 8}
++_SO_ZH_NUM_RE = re.compile(r"(?<![零一二兩三四五六七八九十百千萬億〇統唯])([零一二兩三四五六七八九十百千萬億]++)(?=分鐘|小時|[筆個次行題頁秒天位字元支檔列層倍種組張份件折])")
++_SO_ZH_TAIL_RE = re.compile(r"[十百千萬億]{1,4}+(?=分鐘|小時|[筆個次行題頁秒天位字元支檔列層倍種組張份件折])")   # 「1萬筆」的「萬」
++# 條款句式與口語裡到處都有的字:只共用這些不算講同一件事
++_SO_FILLER_RE = re.compile(r"系統|應該|必須|需要|可以|使用者|功能|如果|[當應若則]|\b(?:system|shall|should|must|when|then|the|and|user)\b", re.I)
++_SO_KIND_ZH = {"sym": "符號", "num": "數字", "cjk": "中文片段", "word": "英數詞"}
++_SO_KINDS = tuple(_SO_KIND_ZH)      # 也是排題的順序
++_SO_LOOSE_SKIP = frozenset("→←⇒=/<>≤≥≠|\\")   # 預期欄在引號外的這些是句子的寫法,不是值
++_SO_STATE_ZH = {"human": "人說的", "before": "原本就這樣", "ai": "AI 補的"}
++_SO_AI_WORDS = frozenset(("ai", "claude", "codex", "gpt", "chatgpt", "gemini", "copilot", "llm", "agent", "bot"))
++_SO_AI_ZH = frozenset(("模型", "代理", "助理", "機器人"))
++_SO_OLD_EXTRA_EXTS = frozenset((".kts", ".gradle", ".xml", ".json", ".yaml", ".yml", ".toml", ".properties", ".resx", ".razor", ".cshtml", ".proto"))
++_SO_NO_CLAIM = "還沒有合格的舉證"
++_SO_NOT_CAUGHT = "這份清單抓不到:沒有具體值的決定(順序、失敗時怎麼辦)、需求有提但解讀錯、沒寫出來的行為、0、1、2 這種小數字"
++
++
++def _so_num(s):
++    """數字字面 → 同一種寫法(去底線與尾巴、十六進位換十進位、去掉沒意義的零)。太長的照原樣(不做大數轉換)。"""
++    t = s.replace("_", "").replace(",", "")
++    if len(t) > 64:
++        return t.lower()
++    if t[0] == "-":
++        v = _so_num(t[1:])
++        return v if v == "0" else "-" + v
++    if t[:2].lower() in ("0x", "0b"):
++        return str(int(t[2:].rstrip("uUlL") or "0", 16 if t[1] in "xX" else 2))
++    t = t.rstrip("lLfFdDmMuU")
++    if re.search(r"[eE][+-]?0*[0-9]{4}", t):
++        return t.lower()              # 指數太大,不展開
++    if "e" in t.lower():
++        from decimal import Decimal
++        t = format(Decimal(t), "f")
++    a, dot, b = t.partition(".")
++    if not dot and len(a) > 1 and a[0] == "0":
++        return a                      # 053 這種是代碼,不是 53
++    a, b = a.lstrip("0") or "0", b.rstrip("0")
++    return f"{a}.{b}" if b else a
++
++
++def _so_zh_num(s):
++    """中文數字(到億)→ 整數;看不懂的寫法(「萬」「二三」「百」)回 None。一到九十九叫既有的 _ns_wd_num。"""
++    for u in "億萬千百":
++        a, mark, b = s.partition(u)
++        if mark:
++            hi, lo = _so_zh_num(a), _so_zh_num(b.lstrip("零")) if b else 0
++            if hi is None or lo is None or lo >= _SO_ZH_UNIT[u]:
++                return None
++            return hi * _SO_ZH_UNIT[u] + (lo * _SO_ZH_UNIT[u] // 10 if b in _NS_WD_ZH_DIGITS else lo)   # 「一萬二」是 12000
++    return _ns_wd_num(s) if s else None
++
++
++def _so_tokens(text, spoken=False):
++    """文字 → [(種類, 值, 起, 迄)]。spoken=True 給原話用:「一筆」也算說過 1;條款與測試那邊的「一個」多半是冠詞,不當成寫死的 1。"""
++    import math
++    t = text.translate(_SO_WIDE)
++    out = []
++    for m in _SO_TOK_RE.finditer(t):
++        k, v, a, b = m.lastgroup, m.group(), m.start(), m.end()
++        if k == "sym":
++            v = "".join(c for c in v if c not in _SO_PUNCT and unicodedata.category(c)[0] not in "CM")
++            if not v:
++                continue
++        elif k == "num":
++            if spoken and _SO_MAYBE_LIST_RE.fullmatch(v):      # 「100,200,300」也可能是三個數:原話兩種讀法都算說過
++                out += [("num", x.group(), a + x.start(), a + x.end()) for x in re.finditer(r"[0-9]+", v)]
++            v = _so_num(v)
++            unit = _SO_ZH_TAIL_RE.match(t, b)
++            if unit and v.isdigit() and len(v) <= 20:
++                v = str(int(v) * math.prod(_SO_ZH_UNIT[c] for c in unit.group()))
++        elif k == "cjk":
++            for z in _SO_ZH_NUM_RE.finditer(v):
++                n = _so_zh_num(z.group(1)) if len(z.group(1)) <= 20 and (spoken or z.group(1) != "一") else None
++                if n is not None:
++                    out.append(("num", str(n), a + z.start(1), a + z.end(1)))
++        out.append((k, v, a, b))
++    return out
++
++
++def _so_atoms(text, spoken=False):
++    return [(k, v) for k, v, _a, _b in _so_tokens(text, spoken)]
++
++
++_SO_QUOTED_RE = re.compile(r"「([^「」]*)」|『([^『』]*)』|`([^`]*)`|\"([^\"]*)\"")
++
++
++def _so_prose_values(text, loose_sym=False):
++    """條款正文或預期欄 → 要核對的具體值 [(種類, 值)](去重、照出現順序)。引號與反引號裡四種都取;外面只取數字與含數字的英數詞,
++    loose_sym(預期欄)再加符號,箭頭、等號、斜線、大於小於除外。條款要先用 _clause_body_of 剝掉標記。"""
++    out, rest, k = [], [], 0
++    for m in _SO_QUOTED_RE.finditer(text):
++        out += _so_atoms(next(g for g in m.groups() if g is not None))
++        rest.append(text[k:m.start()])
++        k = m.end()
++    for kind, v in _so_atoms("\n".join([*rest, text[k:]])):
++        if kind == "num" or (kind == "word" and any(c.isdigit() for c in v)):
++            out.append((kind, v))
++        elif kind == "sym" and loose_sym and not set(v) <= _SO_LOOSE_SKIP:
++            out.append((kind, v))
++    return list(dict.fromkeys(out))
++
++
++class _SoSource:
++    """一份可以當出處的文字:數字、英數詞(不分大小寫)、符號整段相等,中文片段看有沒有包含。deny 是「人說了別的」的那幾個值。"""
++
++    def __init__(self):
++        self.sets = {"num": set(), "word": set(), "sym": set(), "cjk": set()}
++        self.deny, self._cjk, self._nums, self.parent = set(), None, None, None
++
++    @staticmethod
++    def key(kind, v):
++        return (kind, v.lower() if kind == "word" else v)
++
++    def add(self, atoms):
++        for a in atoms:
++            kind, v = self.key(*a)
++            self.sets[kind].add(v)
++            self.deny.discard((kind, v))
++        self._cjk = None
++
++    def reject(self, atoms):
++        self.deny |= {self.key(*a) for a in atoms}
++
++    def has(self, kind, v):
++        kind, v = self.key(kind, v)
++        if (kind, v) in self.deny:
++            return False
++        if v in self.sets[kind] or (self.parent is not None and self.parent.has(kind, v)):
++            return True
++        if kind != "cjk":
++            return False
++        if self._cjk is None:
++            self._cjk = "\n".join(self.sets["cjk"])
++        return v in self._cjk
++
++    def numbers(self):
++        """給「一步加減」用的數字(排序後最多 200 個,再加上一層的;結果固定,不看集合順序)。"""
++        if self._nums is None:
++            from decimal import Decimal
++            self._nums = {Decimal(n) for n in sorted(self.sets["num"])[:200] if _SO_PLAIN_NUM_RE.fullmatch(n)} | (self.parent.numbers() if self.parent else set())
++        return self._nums
++
++
++def _so_who_is_ai(who):
++    """來源像不像 AI:英文照整個字比(Kai、Aiden 不會誤中),中文要整個名字就是那個詞。"""
++    return who.strip() in _SO_AI_ZH or any(w.lower() in _SO_AI_WORDS for w in re.findall(r"[A-Za-z]+", who))
++
++
++# 空白段與名字都有上限:不設的話,一行夾一大段空白就會越比越慢
++_SO_QHEAD_RE = re.compile(r"^- \[(Q[1-9]\d{0,5})\]\s{1,8}(\S(?:.{0,58}\S)?)\s{1,8}(\d{4}-\d{2}-\d{2})(?:\s{1,8}答\s{1,8}(v-[0-9a-f]{8})\s{1,8}(照這樣|另有說法)\s{0,8}((?:「[^「」]*」)*+))?$")
++
++
++def _so_quote_rows(sec):
++    """〈需求原話〉那一節的行 → (讀得懂標頭的每一筆(body 是引用行), 讀不懂的 [{id, line, why}])。"""
++    got, bad, cur, gap, lost = [], [], None, False, False
++    for no, ln in sec:
++        if re.match(r"- \[Q", ln):
++            m = _SO_QHEAD_RE.match(ln.rstrip())
++            cur, gap, lost = None, False, m is None
++            if m is None:
++                bad.append({"id": ln[3:ln.find("]")] if "]" in ln[:12] else "?", "line": no, "why": "格式看不懂,要寫成 - [Q1] 誰 YYYY-MM-DD"})
++                continue
++            cur = {"id": m.group(1), "who": m.group(2), "day": m.group(3), "line": no, "body": [], "long": False, "answer": None}
++            if m.group(4):
++                cur["answer"] = {"item": m.group(4), "as_is": m.group(5) == "照這樣", "values": re.findall(r"「([^「」]*)」", m.group(6) or "")}
++            got.append(cur)
++        elif cur is not None and ln.lstrip().startswith(">"):
++            body = ln.lstrip()[1:]
++            cur["long"] |= len(ln) > _SO_MAX_LINE
++            cur["body"] += ([""] if gap and cur["body"] else []) + [body[1:] if body.startswith(" ") else body]
++            gap = False
++        elif not ln.strip():
++            gap = True
++        elif ln.lstrip().startswith(">"):
++            if not lost:
++                bad.append({"id": "?", "line": no, "why": "這幾行引用上面沒有標頭(- [Q1] 誰 YYYY-MM-DD),不知道是誰說的"})
++            lost = True
++        else:
++            cur, lost = None, False
++    return got, bad
++
++
++def _so_quotes(text):
++    """〈需求原話〉→ (有沒有這一節, 算數的 [{id, who, day, line, text, answer}], 不算數的 [{id, line, why}])。"""
++    # 註解掉的話不算(同依據來源那張表);引用行裡的 <!-- --> 是那個人說的字,照原樣留
++    lines = _note_lines(text)
++    shown = _note_lines(_plan_sources_uncomment(text))
++    seen = [r if s.lstrip().startswith(">") else s for r, s in zip(lines, [*shown, *[""] * (len(lines) - len(shown))])]      # 檔尾整行是註解時,換空之後會少一行
++    sec, raw = _h2_section_lines("\n".join(seen), _SO_QUOTE_H2_RE), _h2_section_lines(text, _SO_QUOTE_H2_RE) or []
++    heads = [(no, re.findall(r"- \[(Q[1-9]\d{0,5})\]", ln)) for no, ln in raw if not seen[no - 1].lstrip().startswith(">")]
++    hidden = [{"id": q, "line": no, "why": "寫在 HTML 註解裡,不算數"} for no, qs in heads for q in qs if f"[{q}]" not in seen[no - 1]]
++    if sec is None:
++        return False, [], hidden
++    got, bad = _so_quote_rows(sec)
++    bad += hidden
++    ok, count = [], Counter(q["id"] for q in got)
++    for q in got:
++        q["text"] = "\n".join(q.pop("body")).strip("\n")
++        why = (f"有一行超過 {_SO_MAX_LINE} 字,拆成幾行再放" if q.pop("long") else
++               f"來源「{q['who']}」像 AI,AI 的改寫不算原話" if _so_who_is_ai(q["who"]) else
++               f"日期 {q['day']} 不是真的日期或晚於今天" if not _plan_src_day_ok(q["day"]) else
++               "下面沒有引用行(> 開頭的逐字原話)" if not q["text"].strip() else
++               "編號重複" if count[q["id"]] > 1 else None)
++        if why:
++            bad.append({"id": q["id"], "line": q["line"], "why": why})
++        else:
++            ok.append(q)
++    return True, ok, sorted(bad, key=lambda x: x["line"])
++
++
++def _so_answer_atoms(q):
++    return [a for v in (q["answer"] or {}).get("values", ()) for a in _so_atoms(v)]
++
++
++def _so_human_source(quotes):
++    """全部原話合成一份出處,照先後:照這樣 → 記下的值算說過;另有說法 → 被問的那幾個值不算(「不要 +,改成 ※」);同一個值以後面那筆為準。"""
++    src = _SoSource()
++    for q in quotes:
++        src.add(_so_atoms(q["text"], spoken=True))
++        if q["answer"]:
++            (src.add if q["answer"]["as_is"] else src.reject)(_so_answer_atoms(q))
++    return src
++
++
++class _SoText:
++    """一段被引用的原文(一筆原話或一支舊檔):去掉空白的全文、每個字原來的位置、切好的值。只建一次,很多列舉證引同一段時共用。"""
++
++    def __init__(self, text, spoken):
++        import array
++        self.pos = array.array("I", (i for i, c in enumerate(text) if not c.isspace()))
++        self.flat = "".join(text.split())
++        self.toks = sorted(_so_tokens(text, spoken), key=lambda t: t[2])
++
++    def span(self, quote):
++        """引句在原文的位置(兩邊都去掉空白再比)→ (起, 迄) 或 None;起迄是原文的位置。"""
++        q = "".join(quote.split())
++        k = self.flat.find(q) if q else -1
++        return (self.pos[k], self.pos[k + len(q) - 1] + 1) if k >= 0 else None
++
++    def atoms(self, span):
++        """跟 span 重疊的值:中文片段裁到 span 內,其他照原文整段(引句切在 50 中間時是 50,不是 5)。"""
++        import bisect
++        a, b = span
++        i = bisect.bisect_left(self.toks, a, key=lambda t: t[2])
++        while i > 0 and self.toks[i - 1][3] > a:
++            i -= 1
++        out = []
++        for k, v, x, y in self.toks[max(i - 1, 0):]:     # 中文片段裡的數字排在片段後面,多看前一個
++            if x >= b:
++                break
++            if y > a:
++                out.append((k, v[max(a - x, 0):b - x] if k == "cjk" else v))
++        return out
++
++
++_SO_BASIS_RE = re.compile(r"\s*(?:(Q[1-9]\d{0,5})|`([^`]+)`)\s*「")
++_SO_BASIS_END_RE = re.compile(r"」\s*(?:$|[;\uff1b]\s*(?=(?:Q[1-9]\d{0,5}|`[^`]+`)\s*「))")
++
++
++def _so_basis_parse(cell):
++    """依據格 → [(Q 編號 或 None, 路徑 或 None, 引句)] 或 None(格式看不懂)。引句裡可以再有引號:結尾是「」後面接 ; 與下一筆」或格尾的那個。"""
++    out, k = [], 0
++    while k < len(cell) <= _SO_MAX_LINE:
++        m = _SO_BASIS_RE.match(cell, k)
++        e = _SO_BASIS_END_RE.search(cell, m.end()) if m else None
++        if e is None:
++            return None
++        out.append((m.group(1), m.group(2), cell[m.end():e.start()]))
++        k = e.end()
++    return out or None
++
++
++def _so_shares_word(text, atoms):
++    """沒有具體值可核對時的最低要求:至少共用連續兩個中文字,或一個兩個字以上的英數詞;句式用字(系統、應、當…)不算。"""
++    def grams(ats):
++        ats = [(k, p) for k, v in ats if k in ("cjk", "word") for p in _SO_FILLER_RE.sub(" ", v).split()]
++        return {v[i:i + 2] for k, v in ats if k == "cjk" for i in range(len(v) - 1)} | {v.lower() for k, v in ats if k == "word" and len(v) > 1}
++    return bool(grams(_so_atoms(text)) & grams(atoms))
++
++
++def _so_basis_atoms(want, qid, path, quote, quotes, read_old, cache):
++    """一筆依據 → (引到的那段原文裡的具體值, None) 或 (None, 不算數的原因)。cache:這一趟建過的 _SoText。"""
++    if (want == "human") != (qid is not None):
++        return None, "人說的要引 Q 編號,原本就這樣要引程式檔路徑"
++    if _real_chars(quote) < 2:
++        return None, "引句不到 2 個實字"
++    q = quotes.get(qid)
++    if qid or path not in cache:
++        text, err = ((q["text"], None) if q else (None, f"{qid} 不存在或不算原話")) if qid else read_old(path)
++        if (qid or path) not in cache:
++            cache[qid or path] = (None if text is None else _SoText(text, qid is not None), err)
++    src, err = cache[qid or path]
++    span = src.span(quote) if src is not None else None
++    if span is None:
++        return None, err or (f"引句不在 {qid} 的原話裡" if qid else f"片段不在改動前的 {path} 裡")
++    ats = src.atoms(span)
++    if q is None or not q["answer"]:
++        return ats, None
++    ours = _so_answer_atoms(q)
++    return (ats + ours if q["answer"]["as_is"] else [a for a in ats if a not in ours]), None
++
++
++def _so_claim_judge(who, cell, target, quotes, read_old, cache, human):
++    """一列舉證 → {state, why, basis, no_value, before}。target:{body, values, echo}(echo 是同列輸入欄的英數詞與中文片段)。"""
++    want = "human" if who == "人說的" else "before"
++    res = {"state": "ai", "why": "", "basis": [], "no_value": False, "before": []}
++    items = _so_basis_parse(cell)
++    if items is None:
++        return {**res, "why": "依據看不懂,要寫成 Q1「引句」或 `路徑`「片段」"}
++    src, seen = _SoSource(), []
++    src.add(a for a in target["echo"] if a[0] in ("word", "cjk"))
++    for qid, path, quote in items:
++        ats, why = _so_basis_atoms(want, qid, path, quote, quotes, read_old, cache)
++        if why:
++            return {**res, "why": why}
++        src.add(ats)
++        seen += ats
++        res["basis"].append(f"{qid or '`' + path + '`'}「{quote}」")
++        if qid is None:
++            res["before"] += ats
++    lack = [v for k, v in target["values"] if not src.has(k, v)]
++    if lack:
++        return {**res, "why": ("引到的原話" if want == "human" else "片段") + "裡沒有:" + "、".join(lack)}
++    gone = [v for k, v in target["values"] if want == "human" and human.key(k, v) in human.deny]
++    if gone:
++        return {**res, "why": "後來有人改口,這幾個值不算數了:" + "、".join(gone)}
++    if not target["values"] and not _so_shares_word(target["body"], seen):
++        return {**res, "why": "沒有具體值可核對,引句跟這一條也沒有共用的字詞"}
++    return {**res, "state": want, "no_value": not target["values"]}
++
++
++def _so_table(text, h2_re, name, probs):
++    """某一節第一張表的資料列 [(行號, [格…])](不含表頭與分隔列)與表頭;沒有回 ([], None)。沒讀進去的表與節記進 probs。"""
++    heads, extra = [], []
++    tbl = _expected_table_lines(_h2_section_lines(text, h2_re, heads=heads) or [], extra)
++    probs += [{"line": int(re.search(r"\d+", x).group()), "why": f"〈{name}〉" + x.split(":", 1)[1]} for x in extra]
++    if len(heads) > 1:
++        probs.append({"line": heads[1], "why": f"〈{name}〉有 {len(heads)} 個,只讀第一張表"})
++    probs += [{"line": no, "why": f"〈{name}〉這一列超過 {_SO_MAX_LINE} 字,沒讀"} for no, s in tbl if len(s) > _SO_MAX_LINE]
++    rows = [(no, [c.strip() for c in _expected_split_cells(s)] if len(s) <= _SO_MAX_LINE else None) for no, s in tbl]
++    if len(rows) > 1 and not all(_SO_SEP_RE.fullmatch(c) for c in rows[1][1] or ()):
++        probs.append({"line": rows[1][0], "why": f"〈{name}〉表頭下面少了 |---|---| 那一列,這一列被當成它、沒讀進去"})
++    return [r for r in rows[2:] if r[1] is not None], (rows[0][1] if rows else None)
++
++
++def _so_targets(text, probs):
++    """要標出處的東西 → ({S1: 條款}, [預期值表列])。先全部標成 AI 補的,有合格舉證的之後才改。沒讀進去的列記進 probs。"""
++    lines = _note_lines(text)
++    claims, rows = {}, []
++    for r in _clause_rows_noindex(text):
++        if r.get("dup_lines"):
++            probs.append({"line": r["dup_lines"][1], "why": f"條款 {r['id']} 寫了兩條以上,只看第一條,綁的測試也對不回來"})
++        if r["id"] not in claims:
++            body = _clause_body_of(lines[r["line"] - 1], keep_code=True)
++            if len(body) > _SO_MAX_LINE:
++                probs.append({"line": r["line"], "why": f"條款 {r['id']} 超過 {_SO_MAX_LINE} 字,只看前面那些"})
++                body = body[:_SO_MAX_LINE]
++            claims[r["id"]] = {"body": body, "values": _so_prose_values(body), "echo": [], "refs": list(r.get("refs") or []), "line": r["line"]}
++    for no, c in _so_table(text, _EXPECTED_H2_RE, "預期值表", probs)[0]:
++        if len(c) != 4 or c[0] not in claims:
++            probs.append({"line": no, "why": "〈預期值表〉這一列沒查:" + (f"條款 {c[0]} 不存在" if len(c) == 4 else f"要剛好 4 格,現在 {len(c)} 格(格內的 | 要寫成 \\|)")})
++        else:
++            rows.append({"clause": c[0], "line": no, "input": c[1], "body": c[2], "values": _so_prose_values(c[2], loose_sym=True), "echo": _so_atoms(c[1])})
++    for t in [*claims.values(), *rows]:
++        t.update(state="ai", why=_SO_NO_CLAIM, basis=[], no_value=False)
++    return claims, rows
++
++
++def _so_claims(text, quotes, read_old, deadline):
++    """條款與預期值表列的出處 → {claims: {S1: …}, rows: [...], problems: [{line, why}], before: [舊程式片段裡的值]}。"""
++    problems = []
++    claims, rows = _so_targets(text, problems)
++    data, head = _so_table(_plan_sources_uncomment(text), _SO_CLAIM_H2_RE, "出處舉證", problems)
++    if head is not None and tuple(head) != _SO_CLAIM_HEAD:
++        problems.append({"line": data[0][0] if data else 0, "why": "〈出處舉證〉表頭要是「對象 | 誰說的 | 依據」,整張不算數"})
++        data = []
++    picked, of, cache, human = {}, {}, {}, _so_human_source(quotes)
++    by_id = {q["id"]: q for q in quotes}
++    for r in rows:
++        of.setdefault(r["clause"], []).append(r)
++    for no, c in data:
++        t, why = (None, "時間用完,沒核對") if _so_late(deadline) else _so_claim_target(c, claims, of)
++        if why:
++            problems.append({"line": no, "why": why})
++        else:
++            picked.setdefault(id(t), (t, []))[1].append((no, c))
++    before = []
++    for t, hits in picked.values():
++        if len(hits) > 1:
++            problems.append({"line": hits[1][0], "why": f"{hits[0][1][0]} 寫了兩列以上,都不算數(好幾筆依據寫在同一格、用 ; 隔開)"})
++            continue
++        if _so_late(deadline):
++            t["why"] = "時間用完,這列舉證沒核對"
++            continue
++        t.update(_so_claim_judge(hits[0][1][1], hits[0][1][2], t, by_id, read_old, cache, human))
++        if t["state"] == "before":
++            before += t["before"]
++    return {"claims": claims, "rows": rows, "problems": sorted(problems, key=lambda x: x["line"]), "before": before}
++
++
++def _so_claim_target(c, claims, of):
++    """舉證列的對象 → (條款或預期值表列, None) 或 (None, 原因)。of:{條款編號: [預期值表列]}。"""
++    if len(c) != 3:
++        return None, f"要剛好 3 格,現在 {len(c)} 格(格內的 | 要寫成 \\|)"
++    m = re.fullmatch(r"(S[1-9]\d*)(?:「(.*)」)?", c[0])
++    if not m:
++        return None, f"對象「{c[0]}」看不懂,要寫成 S3 或 S3「預期值表那一列的片段」"
++    if c[1] not in ("人說的", "原本就這樣"):
++        return None, f"誰說的要寫「人說的」或「原本就這樣」,現在是「{c[1]}」(AI 補的不用寫)"
++    if m.group(1) not in claims:
++        return None, f"條款 {m.group(1)} 不存在"
++    if m.group(2) is None:
++        return claims[m.group(1)], None
++    hit = [r for r in of.get(m.group(1), ()) if m.group(2) in r["input"] or m.group(2) in r["body"]]
++    if len(hit) != 1:
++        return None, f"{m.group(1)} 的預期值表列裡含「{m.group(2)}」的有 {len(hit)} 列,要剛好一列"
++    return hit[0], None
++
++
++# ── 測試寫死的值 ──
++
++_SO_KT_TMPL_RE = re.compile(r"\\\$|\$\{[^{}]*\}|\$[A-Za-z_]\w*")
++_SO_ESC_RE = re.compile(r"\\(?:(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{1,4})|U(0[0-9A-Fa-f]{7}))|(.))", re.S)
++_SO_ESC = {"n": "\n", "t": "\t", "r": "\r", "0": " ", "b": " "}
++_SO_CONST_RE = re.compile(r"\b[A-Z]\w*\.([A-Z]\w*)\b(?!\s*[(<.])")
++
++
++def _so_unescape(s):
++    """還原字串跳脫(\\x 與 \\U 只有 C# 有);表情符號寫成兩個 \\uXXXX 的合回一個字,單獨半個換成問號(印不出來)。"""
++    def one(m):
++        h = m.group(1) or m.group(2) or m.group(3)
++        return chr(min(int(h, 16), 0x10FFFF)) if h else _SO_ESC.get(m.group(4), m.group(4))
++    return _SO_ESC_RE.sub(one, s).encode("utf-16", "surrogatepass").decode("utf-16", "replace")
++
++
++def _so_literal(raw, a, b, cs):
++    """原文裡一段字串內容 → 執行時的文字:拿掉樣板變數、還原跳脫(逐字字串與三引號字串不還原)。"""
++    body, q = raw[a:b], a - 1
++    while q > 0 and raw[q - 1] == '"':
++        q -= 1
++    triple, pre = a - q >= 3, ""
++    if cs:
++        while q > 0 and raw[q - 1] in "$@":
++            q -= 1
++            pre += raw[q]
++        if "$" in pre:
++            body = re.sub(r"\{\{|\}\}|\{[^{}]*\}", lambda m: m.group()[0] if m.group() in ("{{", "}}") else " ", body)
++        return body.replace('""', '"') if "@" in pre and not triple else body if triple else _so_unescape(body)
++    body = _SO_KT_TMPL_RE.sub(lambda m: m.group() if m.group()[0] == "\\" else " ", body)
++    return body if triple else _so_unescape(body)
++
++
++def _so_expr_values(raw, cs=False):
++    """一段運算式原文 → [(種類, 值, 所在的字串)]:字串內容、字串外的數字、Xxx.NAME 這種代號。"""
++    spans = (_cs_strip_spans if cs else _kt_strip_spans)(raw)
++    out, code, k = [], [], 0
++    for a, b, kind in spans:
++        code += [raw[k:a], " " * (b - a)]
++        k = b
++        if kind == "string":
++            lit = _so_literal(raw, a, b, cs)
++            out += [(x, v, lit) for x, v in _so_atoms(lit)]
++    code = "".join([*code, raw[k:]])
++    out += [(x, v, v) for x, v in _so_atoms(code.replace(",", ";")) if x == "num"]     # 程式裡的逗號是分隔,不是千分位
++    out += [("word", m.group(1), m.group(1)) for m in _SO_CONST_RE.finditer(code)]
++    return out
++
++
++_SO_KT_AS_RE = re.compile(r"(?<=\.)`as`(?=\()")
++_SO_KT_NAME_RE = re.compile(r"(\bfun\s+)([^\W\dA-Za-z_]\w*)(?=\s*\()")
++
++
++def _so_kt_functions(text):
++    """同 _tg_functions;中文這類非英文字母開頭、沒加反引號的函式名它認不得(改它會動到測試防竄改比對那道閘),
++    這裡先換成同長度的英文名再切,名字與原文照位置從原稿取回。"""
++    t = _SO_KT_NAME_RE.sub(lambda m: m.group(1) + "a" * len(m.group(2)), text)
++    fns, ok = _tg_functions(t, False)
++    if t != text:
++        lines = text.split("\n")
++        for fn in fns.values():
++            fn["raw"] = "\n".join(lines[fn["decl"] - 1:fn["end"]])
++            m = re.search(r"\bfun\s+([^\W\d]\w*)\s*\(", lines[fn["decl"] - 1])
++            fn["name"] = m.group(1) if m else fn["name"]
++    return fns, ok
++
++
++_SO_CS_ATTR_PAT = r"[\[,]\s*" + _cs_test_attr_pattern()
++
++
++def _so_attrs(text, cs):
++    """測試標註的個數(Kotlin 的名單跟 _tg_functions 同一份)。"""
++    return len(re.findall(_SO_CS_ATTR_PAT if cs else r"@(?:\w+\.)*(?:%s)\b" % "|".join(sorted(_TG_TEST_ANNS)), text))
++
++
++def _so_cs_functions(text):
++    """C# 原文 → ({名稱: 資訊}, 判得了嗎):跟 _tg_functions 回同一個形狀裡用得到的那幾欄(start、name、raw、mbody),另給 params、head(標註原文)。
++    測試方法用全庫那支 TEST_METHOD_RE 認(標註名單與邊界同一套);標註前面還有別的標註(InlineData 寫在 Theory 上面)時往回收。"""
++    stripped = _strip_c_comments(text, blank_strings=True, keep_length=True, csharp=True)
++    ok = all(stripped.count(o) == stripped.count(c) for o, c in ("()", "{}")) and "\0" not in text
++    br = _rg_bracket_map(stripped)
++    back = {e: s for s, e in br.items()}
++    out, line, at = {}, 1, 0
++    for m in TEST_METHOD_RE.finditer(stripped):
++        p = m.end() - 1
++        close, s = br.get(p), m.start()
++        if close is None:
++            continue
++        while True:
++            k = s - 1
++            while k >= 0 and stripped[k].isspace():
++                k -= 1
++            if k < 0 or stripped[k] != "]" or k not in back:
++                break
++            s = back[k]
++        k = close + 1
++        while k < len(stripped) and stripped[k] not in "{;" and stripped[k:k + 2] != "=>":
++            k += 1
++        if stripped[k:k + 2] == "=>":
++            while k < len(stripped) and stripped[k] != ";":
++                k = br.get(k, k) + 1
++        end = br.get(k, k) + 1
++        name = m.group(1)
++        line += text.count("\n", at, s)
++        at = s
++        key = name if name not in out else f"{name}#{len(out)}"
++        out[key] = {"start": line, "name": name, "raw": text[p:end], "mbody": stripped[p:end], "head": text[s:p],
++                    "params": text[p + 1:close], "span": (s, end)}
++    return out, ok
++
++
++# 空白一律佔有式(*+):兩段相鄰的 \s* 在一大段空行上會變成平方級
++_SO_CS_GEN = r"\s*+(?:<[^()\n]{0,200}>\s*+)?\("
++_SO_CS_CALL_RE = re.compile(r"\b(Assert|StringAssert|CollectionAssert)\s*+\.\s*+(\w++)" + _SO_CS_GEN + r"|\.\s*+(?:Should\s*+\(\s*+\)|And)\s*+\.\s*+(\w++)" + _SO_CS_GEN
++                            + r"|\.\s*+(Should[A-Z]\w*+|With(?:Inner)?Message|WithParameterName)" + _SO_CS_GEN
++                            + r"|\.\s*+(Verify)\s*+\(|\.\s*+Received(?:WithAnyArgs)?\s*+\(([^()\n]{0,40})\)\s*+\.\s*+(\w++)\s*+\(")
++_SO_CS_FIRST = frozenset(("Equal", "NotEqual", "Same", "StrictEqual", "Equivalent", "AreEqual", "AreNotEqual", "AreSame", "AreEquivalent",
++                          "Contains", "DoesNotContain", "StartsWith", "EndsWith", "Matches", "DoesNotMatch"))
++_SO_NO_VALUE_RE = re.compile(r"(?:assert|Assert)?(?:Throws|FailsWith|DoesNotThrow|IsType|IsNotType|IsAssignableFrom|IsInstanceOf|Null|NotNull|IsNull|IsNotNull|Empty|NotEmpty|All|Multiple|Timeout|Fail|Pass|Ignore)\w*")
++
++
++_SO_NAMED_RE = re.compile(r"(\w+)\s*(?::(?!:)|=(?!=))\s*")
++_SO_AND_OR_RE, _SO_CMP_RE = re.compile(r"&&|\|\|"), re.compile(r"===?|!==?|<=|>=|(?<![-=])>|<")
++
++
++def _so_top_split(raw, stripped, rx):
++    """照 rx 在最外層(括號外、字串外)切開原文 → 各段原文。"""
++    br, out, k, skip = _rg_bracket_map(stripped), [], 0, 0
++    ends = [(m.start(), m.end()) for m in rx.finditer(stripped)]
++    opens = [i for i in sorted(br) if stripped[i] in "([{"] if ends else []
++    j = 0
++    for a, b in ends:
++        while j < len(opens) and opens[j] < a:
++            skip = max(skip, br[opens[j]])
++            j += 1
++        if a > skip or not skip:
++            out.append(raw[k:a])
++            k = b
++    return [*out, raw[k:]]
++
++
++def _so_cond(cond, cs):
++    """條件式(assertTrue 這類的參數)→ ([預期那邊], [實際那邊]):每個 && 與 || 的段落裡剛好一個比較,寫死的那一邊是預期;分不出來的整段算預期。"""
++    exp, act = [], []
++
++    def blank(s):
++        return _strip_c_comments(s, blank_strings=True, keep_length=True, csharp=cs, kotlin=not cs)
++    for part in _so_top_split(cond, blank(cond), _SO_AND_OR_RE):
++        ab = _so_top_split(part, blank(part), _SO_CMP_RE)
++        lit = [bool(_lazy_re(_TG_CONST_PAT).fullmatch(x)) for x in ab] if len(ab) == 2 else []
++        if len(ab) == 2 and lit[0] == lit[1]:
++            lit = ["(" not in x for x in ab]       # 兩邊都不是常數:沒有呼叫的那邊是預期
++        if len(ab) == 2 and lit[0] != lit[1]:
++            exp.append(ab[0 if lit[0] else 1])
++            act.append(ab[1 if lit[0] else 0])
++        else:
++            exp.append(part)
++    return exp, act
++
++
++def _so_pick(args, first):
++    """兩個以上參數時哪個是預期值:具名的照名字;恰好一個是寫死的值就是它,否則照慣例的位置(first=True 是第一個)。"""
++    named = {m.group(1).lower(): i for i, a in enumerate(args) if (m := _SO_NAMED_RE.match(a))}
++    if len(args) >= 2 and ("expected" in named or "actual" in named):
++        i = named["expected"] if "expected" in named else next(k for k in range(len(args)) if k != named["actual"])
++        return [args[i]], [a for k, a in enumerate(args) if k != i]
++    if len(args) < 2:
++        return args, []
++    lit = [bool(_lazy_re(_TG_CONST_PAT).fullmatch(a)) for a in args[:2]]
++    i = (0 if lit[0] else 1) if lit[0] != lit[1] else (0 if first else 1)
++    return [args[i]], [args[1 - i]]
++
++
++_SO_CS_MSG_RE = re.compile(r"\s*(?:[$@]{0,2}\"|\(\s*\)\s*=>)")
++
++
++def _so_cs_statements(fn):
++    """C# 測試 → [(敘述原文, 起, 迄, [預期那邊], [實際那邊])]。"""
++    sb, rb = fn["mbody"], fn["raw"]
++    br, out, pos = _rg_bracket_map(sb), [], 0
++    while len(out) < _TG_MAX_STMTS:
++        m = _SO_CS_CALL_RE.search(sb, pos)
++        if m is None:
++            break
++        a = m.end() - 1
++        b = br.get(a, len(sb) - 1)
++        if m.group(1) and _SO_NO_VALUE_RE.fullmatch(m.group(2)):
++            pos = m.end()                 # 不含預期值;括號裡面可能還有斷言,接著往裡找
++            continue
++        args = _rg_split_args(rb[a + 1:b], angle=False, stripped=sb[a + 1:b])
++        cls, name = m.group(1), m.group(2)
++        if cls and name == "That" and args and (len(args) == 1 or _SO_CS_MSG_RE.match(args[1])):
++            exp, act = _so_cond(args[0], True)      # 只有一個布林式,後面是說明字串
++        elif cls:
++            exp, act = ((args[1:2 if name == "That" else None], args[:1]) if name in ("That", "InRange", "NotInRange") else _so_pick(args, cls != "StringAssert") if name in _SO_CS_FIRST
++                        else _so_cond(args[0], True) if args and name in ("True", "False", "IsTrue", "IsFalse") else (args, []))
++        else:
++            exp, act = ([*args, m.group(6) or ""] if m.group(7) else args if m.group(5) or m.group(3) in ("BeInRange", "BeOneOf", "ContainInOrder") else args[:1]), []
++        # 串接寫法前面的主詞也要進比對鍵:price.Should().Be(50) 跟 count.Should().Be(50) 不是同一條
++        lo = max(0, m.start() - 2000)
++        head = m.start() if cls else max(lo, *(sb.rfind(c, lo, m.start()) + 1 for c in ";{}"))
++        out.append((_tg_ws_keep_strings(rb[head:b + 1].strip()), m.start(), b + 1, exp, act))
++        pos = b + 1
++    return out
++
++
++# 像斷言、但上面兩支都不認得的呼叫(自訂的 checkXxx、require、expect(..).toBe)。前面有點的是物件的方法,不算
++_SO_ODD_RE = re.compile(r"(?<![.\w])(?:(?:check|require|ensure|expect|verify|assert|must)(?:[A-Z]\w*+)?|(?:Check|Require|Ensure|Expect|Verify|Must|Assert)(?:[A-Z]\w*+)?)\s*+(?:<[^()\n]{0,200}>\s*+)?\(")
++
++
++_SO_CHAIN_RE = re.compile(r"(?:\s*+\.\s*+\w++)++\s*+(?:<[^>]{0,200}>\s*+)?[({]")      # 中間可以夾屬性:.To.Equal(
++
++
++def _so_odd(fn, found, cs):
++    """測試裡像斷言而沒認出來、又有寫死值的敘述 → [(起, 迄)]。它們的值沒查,也不能拿來當測試輸入。"""
++    import bisect
++    sb, rb, out = fn["mbody"], fn["raw"], []
++    br, pos = _rg_bracket_map(sb), 0
++    known = sorted((a, b) for _s, a, b, _e, _c in found)
++    while True:
++        m = _SO_ODD_RE.search(sb, pos)
++        if m is None or len(out) >= _TG_MAX_STMTS:
++            return out
++        i = bisect.bisect_right(known, (m.start(), len(sb) + 1)) - 1
++        if i >= 0 and known[i][1] > m.start():
++            pos = max(known[i][1], m.end())
++            continue
++        pos = m.end()
++        if re.search(r"\bfun\s+$|\bnew\s+$", sb[max(0, m.start() - 20):m.start()]) or _SO_NO_VALUE_RE.match(m.group()):
++            continue
++        k = br.get(m.end() - 1, m.end() - 1) + 1
++        while (mm := _SO_CHAIN_RE.match(sb, k, k + 400)) and mm.end() - 1 in br:
++            k = br[mm.end() - 1] + 1
++        if _so_expr_values(rb[m.end():k], cs):
++            out.append((m.start(), k))
++        pos = max(k, m.end())             # 外層整段都沒有寫死的值時,裡層也不會有
++
++
++_SO_KT_VERIFY_RE = re.compile(r"(?:co)?[vV]erify\w*")
++
++
++def _so_kt_expected(stmt, name, args, chain, msg_last):
++    """一句 Kotlin 斷言 → (算預期的, 算輸入的)。位置用測試防竄改比對那一套,判不出來的整段都算預期。"""
++    if name in _TG_FLIP:
++        return _so_cond(_tg_flip_cond(args, msg_last), False) if args else ([], [])
++    if name in ("assertThat", "expectThat") and chain:
++        return [x for c, cargs in chain if c not in ("as__", "describedAs", "withFailMessage", "overridingErrorMessage") for x in cargs], args
++    if name in _TG_FIRST_ARG and len(args) == 2:
++        return _so_pick(args, True)
++    sp = _tg_split_expected(stmt, msg_last)
++    return ([re.sub(r"\|(?:delta|tol)=[^|]*$", "", sp[0])], list(sp[2])) if sp else (args, [])
++
++
++def _so_kt_statements(fn):
++    """Kotlin 測試 → 同 _so_cs_statements 的形狀;敘述切法用測試防竄改比對那一套。"""
++    out, seen, br = [], set(), _rg_bracket_map(fn["mbody"])
++    for stmt, a, b in _tg_statement_spans(fn):
++        if (a, b) in seen:          # 中綴斷言照個數重複回同一行
++            continue
++        seen.add((a, b))
++        m = re.search(r"\bshould[A-Z]\w*\b", stmt) if not stmt.startswith(("assert", "verify", "coVerify")) else None
++        if m:
++            out.append((stmt, a, b, [stmt[m.end():]], [stmt[:m.start()]]))
++            continue
++        name, args, chain = _tg_call_parts(stmt)
++        msg = re.compile(r"\s*+\{").match(fn["mbody"], b) if name else None
++        a2, b = b, br.get(msg.end() - 1, b - 1) + 1 if msg else b       # 尾端的 { "說明" } 是這條斷言的訊息,不是測試輸入
++        if name is None:
++            if re.match(r"(?:co)?[vV]erify\w*\s*\{", stmt):
++                out.append((stmt, a, b, [stmt], []))
++            continue
++        if not re.match(r"assert|expectThat|verify|coVerify", name) or _SO_NO_VALUE_RE.fullmatch(name):
++            continue
++        if msg and _SO_KT_VERIFY_RE.fullmatch(name):      # verify(exactly = 1) { repo.save(5) }:大括號裡是要驗的呼叫,不是說明
++            exp, act = [*args, fn["raw"][a2:b]], []
++            stmt += _tg_ws_keep_strings(fn["raw"][a2:b].strip())
++        else:
++            exp, act = _so_kt_expected(stmt, name, args, chain, fn["msg_last"])
++        out.append((stmt, a, b, exp, act))
++    return out
++
++
++_SO_DECL_RE = re.compile(r"\b(?:val|var|const|string|int|long|double|decimal|float|bool|char)\s+(?:(?:val|string|int|long|double|decimal|float|bool|char)\s+)?(\w+)\s*(?::[^=\n;]{0,200})?=(?![=>])[ \t]*")
++_SO_IDENT_RE = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\b(?!\s*[(.])")
++
++
++def _so_decls(raw, stripped):
++    """宣告 {名稱: (起, 迄)}:值是同一行(或到分號)的原文;值裡有呼叫別的函式的不收(那不是寫死的)。"""
++    import bisect
++    out = {}
++    calls = [(m.start(), m.end()) for m in re.finditer(r"\b(?!(?:listOf|setOf|mapOf|arrayOf|to)\b)\w++\s*+\(", stripped)]
++    for m in _SO_DECL_RE.finditer(stripped):
++        e = stripped.find("\n", m.end())
++        e = e if e >= 0 else len(stripped)
++        semi = stripped.find(";", m.end(), e)
++        e = semi if semi >= 0 else e
++        i = bisect.bisect_left(calls, (m.end(), 0))
++        if m.group(1) not in out and not (i < len(calls) and calls[i][1] <= e):
++            out[m.group(1)] = (m.end(), e)
++    return out
++
++
++_SO_ROW_RE = re.compile(r"(?<!\w)(InlineData|DataRow|TestCase|CsvSource|ValueSource)\s*\(")
++
++
++_SO_CSV_SAFE = frozenset(("value", "ignoreLeadingAndTrailingWhitespace", "nullValues", "emptyValue", "maxCharsPerColumn"))      # 不會改變欄位位置的
++
++
++def _so_param_rows(fn, cs):
++    """參數化測試的標註 → [(這一列的原文, [(參數名, 值原文)])]。C# 的 ExpectedResult = v 與 Kotlin 的 CsvSource(一個字串一列、逗號分欄)照位置對。"""
++    head = fn["head"]
++    sb = _strip_c_comments(head, blank_strings=True, keep_length=True, csharp=cs, kotlin=not cs)
++    br, rows = _rg_bracket_map(sb), []
++    names = [(re.split(r"=" if cs else r"[:=]", x)[0].split() or [""])[-1] for x in _rg_split_args(fn["params"])]
++    for m in _SO_ROW_RE.finditer(sb):
++        a, b = m.end() - 1, br.get(m.end() - 1, len(sb))
++        args = _rg_split_args(head[a + 1:b], angle=False, stripped=sb[a + 1:b])
++        if m.group(1) == "CsvSource":
++            named = {n.group(1): x[n.end():].strip() for x in args if (n := re.match(r"\s*(\w+)\s*=(?!=)", x))}
++            if set(named) - _SO_CSV_SAFE:
++                continue                  # 換了分隔字元或用 textBlock:欄位對不準,交給「認不出預期值」那一句
++            args = [named["value"]] if "value" in named else [x for x in args if not re.match(r"\s*\w+\s*=(?!=)", x)]
++            if len(args) == 1 and re.match(r"\s*(?:arrayOf\s*\(|[\[{])", args[0]):
++                inner = re.sub(r"^(?:arrayOf\s*\(|[\[{])|[)\]}]$", "", args[0].strip())
++                args = _rg_split_args(inner, angle=False, stripped=_strip_c_comments(inner, blank_strings=True, keep_length=True, kotlin=True))
++            for x in args:
++                lit = x.strip().strip('"')
++                rows.append((x, [(names[i] if i < len(names) else "", '"' + c.strip().strip("'") + '"') for i, c in enumerate(lit.split(","))]))
++        elif m.group(1) == "ValueSource":
++            rows += [(x, [(names[0] if names else "", x)]) for x in args]
++        else:
++            cells, i = [], 0
++            for x in args:
++                nm = re.match(r"(\w+)\s*=(?!=)\s*", x)
++                if nm:
++                    cells.append(("=" + nm.group(1), x[nm.end():]))
++                else:
++                    cells.append((names[i] if i < len(names) else "", x))
++                    i += 1
++            rows.append((",".join(args), cells))
++    return rows
++
++
++def _so_file_tests(text, cs, deadline):
++    """一支測試檔 → (測試清單, 測試以外的值, 沒查的原因, 對不到函式的測試標註數)。測試:{name, line, stmts: [(鍵, [預期值])], inputs, blind, found, odd, cut}。"""
++    import itertools
++    if not cs:
++        text = _SO_KT_AS_RE.sub("as__", text)      # .`as`("說明") 是鏈上的一段,反引號會讓既有的切法在這裡斷掉
++    if cs:
++        fns, ok = _so_cs_functions(text)
++        stripped = _strip_c_comments(text, blank_strings=True, keep_length=True, csharp=True)
++    else:
++        fns, ok = _so_kt_functions(text)
++        stripped = _tg_strip(text)
++    if not ok:
++        return [], [], "剝掉字串與註解後大中小括號配不平", 0
++    lines, msg_last = text.split("\n"), bool(_TG_MSG_LAST_RE.search(text))
++    if not cs:
++        offs = [0, *itertools.accumulate(len(x) + 1 for x in lines)]
++        for fn in fns.values():
++            fn["span"] = (offs[fn["start"] - 1], offs[fn["end"]] - 1)
++    shared = _so_outside(text, stripped, fns)
++    decls = _so_decls(shared[0], shared[1])
++    tests, used_decl, outer = [], set(), _SoDecls(shared[0], decls, cs)
++    for fn in fns.values():
++        if _so_late(deadline):
++            return [], [], "時間用完", 0
++        if not cs:
++            fn["msg_last"] = msg_last
++            fn["head"] = "\n".join(lines[fn["start"] - 1:fn["decl"]])
++            p = fn["head_end"] = fn["mbody"].find("(")
++            fn["params"] = fn["raw"][p + 1:_rg_balanced(fn["mbody"], p)] if p >= 0 else ""
++        tests.append(_so_one_test(fn, cs, outer, used_decl))
++    rest, k = [], 0
++    for nm in sorted(used_decl, key=lambda n: decls[n]):     # 當預期值用掉的共用常數,不能同時算測試輸入
++        rest.append(shared[0][k:decls[nm][0]])
++        k = decls[nm][1]
++    lost = _so_attrs(shared[1], cs)
++    return tests, _so_expr_values("".join([*rest, shared[0][k:]]), cs), None, lost
++
++
++def _so_outside(text, stripped, fns):
++    """測試函式(連同上方標註)以外的原文與剝過的文字:共用道具與常數。"""
++    out_r, out_s, k = [], [], 0
++    for a, b in sorted(fn["span"] for fn in fns.values()):
++        if a >= k:
++            out_r.append(text[k:a])
++            out_s.append(stripped[k:a])
++        k = max(k, b)
++    return "\n".join([*out_r, text[k:]]), "\n".join([*out_s, stripped[k:]])
++
++
++class _SoDecls:
++    """一批宣告的值,依名稱只切一次:共用的常數常被幾千支測試引用,每支重切會把時間與記憶體吃光。"""
++
++    def __init__(self, raw, spans, cs):
++        self.raw, self.spans, self.cs, self._got = raw, spans, cs, {}
++
++    def get(self, nm):
++        """→ (值(最多 _SO_MAX_VALS + 1 個), 比對鍵用的短指紋) 或 None。"""
++        if nm not in self.spans:
++            return None
++        if nm not in self._got:
++            import hashlib
++            x, y = self.spans[nm]
++            val = self.raw[x:y].strip()
++            self._got[nm] = (list(dict.fromkeys(_so_expr_values(val, self.cs)))[:_SO_MAX_VALS + 1], val if len(val) < 200 else hashlib.sha256(val.encode("utf-8", "replace")).hexdigest())
++        return self._got[nm]
++
++
++def _so_names(text, cs):
++    return _SO_IDENT_RE.findall(_strip_c_comments(text, blank_strings=True, keep_length=True, csharp=cs, kotlin=not cs))
++
++
++def _so_outside_of(raw, spans):
++    """原文扣掉 spans(可以重疊)之後剩下的幾段。"""
++    out, k = [], 0
++    for a, b in sorted(spans):
++        if a >= k:
++            out.append(raw[k:a])
++        k = max(k, b)
++    return [*out, raw[k:]]
++
++
++def _so_one_test(fn, cs, outer, used_outer):
++    """一支測試 → 斷言(鍵、預期值、用到的參數名)、資料列、測試輸入。鍵含往回追到的變數值:斷言沒改、變數裡的預期值改了也算改過。"""
++    raw, sb = fn["raw"], fn["mbody"]
++    local, stmts, pset, cut = _SoDecls(raw, _so_decls(raw, sb), cs), [], set(), False
++    found = _so_cs_statements(fn) if cs else _so_kt_statements(fn)
++    odd = _so_odd(fn, found, cs)
++    for stmt, _a, _b, exp, _act in found:
++        vals, key, used = [], [stmt], set()
++        for e in exp:
++            vals += _so_expr_values(e, cs)
++            for nm in dict.fromkeys(_so_names(e, cs)):
++                used.add(nm)
++                got = local.get(nm) or outer.get(nm)
++                if got:
++                    cut |= len(vals) > _SO_MAX_VALS * 4
++                    vals += got[0] if len(vals) <= _SO_MAX_VALS * 4 else []      # 滿了就不再搬
++                    key.append(got[1])
++        vals = list(dict.fromkeys(vals))
++        cut |= len(vals) > _SO_MAX_VALS
++        stmts.append(("\0".join(key), vals[:_SO_MAX_VALS], used))
++        pset |= used
++    asserts = [(0, max(fn.get("head_end", 0), 0)), *((a, b) for _s, a, b, _e, _c in found), *odd]     # 測試自己的名字也不是輸入
++    acts = [x for _s, _a, _b, _e, act in found for x in act]
++    # 預期那邊用到的變數,斷言以外(或實際那邊)也有人用 → 它同時是測試輸入,值要留著(自己測試裡宣告的,宣告那一行也算一次)
++    uses = Counter(_SO_IDENT_RE.findall("\n".join(_so_outside_of(sb, asserts)))) + Counter(nm for x in acts for nm in _so_names(x, cs))
++    mine = {nm for nm in pset if nm in local.spans}
++    inputs = _so_expr_values("\n".join([*_so_outside_of(raw, asserts + [local.spans[nm] for nm in mine if uses[nm] < 2]), *acts]), cs)
++    for nm in pset - mine:
++        if nm in outer.spans:
++            used_outer.add(nm)
++            inputs += outer.get(nm)[0] if uses[nm] else []
++    rows, param_rows = [], _so_param_rows(fn, cs)
++    for text, cells in param_rows:
++        exp = [v for nm, c in cells if nm in pset or nm == "=ExpectedResult" for v in _so_expr_values(c, cs)]
++        inputs += [v for nm, c in cells if not (nm in pset or nm[:1] == "=") for v in _so_expr_values(c, cs)]
++        rows.append(("@" + _tg_ws_keep_strings(text), exp))
++    params = {nm for _t, cells in param_rows for nm, _c in cells}
++    blind = not any(v for _k, v, _u in stmts) and not any(v for _k, v in rows) and (not stmts or any(u - params for _k, _v, u in stmts))
++    return {"name": fn["name"], "line": fn["start"], "stmts": [(k, v) for k, v, _u in stmts] + rows, "inputs": inputs, "blind": blind and not odd, "found": bool(found),
++            "odd": [_tg_ws_keep_strings(raw[a:b]) for a, b in odd], "cut": cut}
++
++
++def _so_read_text(data):
++    """讀進來的位元組 → (NFC 過的文字, None) 或 (None, 沒查的原因)。上限用測試防竄改比對那一組。"""
++    if data is None:
++        return None, "讀不到,或超過單檔 5 MB 的上限"
++    try:
++        t = nfc(data.decode("utf-8-sig").replace("\r\n", "\n"))
++    except UnicodeDecodeError:
++        return None, "不是 UTF-8"
++    if t.count("\n") > _TG_MAX_LINES:
++        return None, f"超過 {_TG_MAX_LINES} 行"
++    if max(map(len, t.split("\n"))) > _TG_MAX_LINE_CHARS:
++        return None, f"有一行太長(超過 {_TG_MAX_LINE_CHARS} 字)"
++    return t, None
++
++
++def _so_read_worktree(rr, rel, budget):
++    """工作目錄的一支檔 → 位元組或 None(不是一般檔、太大、總量用完)。不跟著符號連結走。"""
++    data = _retro_read_bytes(os.path.join(rr, rel), min(_TG_MAX_BYTES, budget[0]))[0]
++    budget[0] -= len(data or b"")
++    return data
++
++
++def _so_changed(rr, base, deadline):
++    """起點到工作目錄改到的檔 → ([新路徑], [舊路徑]) 或 None(git 失敗或時間用完)。含改名、刪除、還沒追蹤但沒被忽略的。"""
++    d = _lens_git_dl(rr, "diff", "--name-status", "-M", "-z", "--no-ext-diff", base, "--", binary=True, deadline=deadline)
++    u = _lens_git_dl(rr, "ls-files", "-o", "--exclude-standard", "-z", binary=True, deadline=deadline)
++    if d is None or u is None or d.returncode != 0 or u.returncode != 0:
++        return None
++    codes = {}
++    paths, src, gone = _nodehome_name_status(d.stdout, norm=False, codes=codes)
++    return sorted({*(paths - gone), *_nodehome_split_z(u.stdout)}), sorted(p for p in paths if codes[p] != "A" and p not in src)
++
++
++def _so_old_source(text, ext, src):
++    """改動前的一支檔加進舊版出處:符號與中文只認字串裡的(運算子不算),數字與英數詞認整份。"""
++    cs = ext == ".cs"
++    if cs or ext in (".kt", ".kts", ".java"):
++        vals = [(k, v) for k, v, _l in _so_expr_values(text, cs)]
++        code = _strip_c_comments(text, blank_strings=True, keep_length=True, csharp=cs, kotlin=not cs)
++    else:
++        vals = [a for m in re.finditer(r"\"([^\"\n]*)\"|'([^'\n]*)'|>([^<>\n]+)<", text) for a in _so_atoms(m.group(1) or m.group(2) or m.group(3) or "")]
++        code = text
++    src.add(vals)
++    src.add(a for a in _so_atoms(code) if a[0] in ("num", "word"))
++
++
++def _so_scan(rr, base, vault_rel, deadline):
++    """起點到工作目錄 → {tests: [...], shared, old(舊版出處), unchecked} 或 None(git 失敗)。tests 只留新增或改過的斷言與資料列。"""
++    ch = _so_changed(rr, base, deadline)
++    if ch is None:
++        return None
++    unchecked = []
++    src, seen_old = _so_scan_old(rr, base, [p for p in ch[1] if not p.startswith(vault_rel)], deadline, unchecked)
++    tests, shared, budget = [], [], [_TG_MAX_TOTAL]
++    for p in ch[0]:
++        if not p.startswith(vault_rel):
++            got, out = _so_scan_new(rr, p, deadline, budget, unchecked)
++            shared += out
++            tests += _so_only_new(p, got, seen_old, unchecked)
++    return {"tests": tests, "shared": shared, "old": src, "unchecked": unchecked, "touched": any(not p.startswith(vault_rel) for p in [*ch[0], *ch[1]])}
++
++
++def _so_late(deadline):
++    import time as _t
++    return _t.monotonic() > deadline
++
++
++def _so_old_blobs(rr, base, olds, deadline):
++    """改動前的檔逐支給 (路徑, 位元組或 None);一批最多 _SO_OLD_BATCH,看完一批才讀下一批,不把整條分支的舊檔同時留在記憶體。"""
++    specs = [f"{base}:{p}" for p in olds]
++    left = _git_timeout(deadline, cap=60)
++    sizes = _nodehome_cat_sizes(rr, specs, left) if specs and left > 0 else None
++    i, room = 0, _TG_MAX_TOTAL
++    while i < len(olds):
++        j, total = i + 1, (sizes[i] or 0) if sizes else 0
++        while j < len(olds) and (sizes is None or total + (sizes[j] or 0) <= _SO_OLD_BATCH):
++            total += (sizes[j] or 0) if sizes else 0
++            j += 1
++        got = _nodehome_cat_blobs_capped(rr, specs[i:j], _TG_MAX_BYTES, max_total_bytes=room, deadline=deadline, sizes=sizes[i:j]) if sizes else None
++        room -= sum(len(x) for x in got or () if x)
++        yield from zip(olds[i:j], got or [None] * (j - i))
++        i = j
++
++
++def _so_scan_old(rr, base, old, deadline, unchecked):
++    """這次改到的檔在起點那一版 → (舊版的值, 舊測試裡已經有的斷言與資料列)。沒看到的記進 unchecked。"""
++    olds = [p for p in old if os.path.splitext(p)[1] in (CODE_EXTS_T | _SO_OLD_EXTRA_EXTS)]
++    src, seen_old = _SoSource(), set()
++    for p, data in _so_old_blobs(rr, base, olds, deadline):
++        ext = os.path.splitext(p)[1]
++        t, why = (None, "時間用完") if _so_late(deadline) else _so_read_text(data)
++        if t is None:
++            unchecked.append({"file": p, "why": f"改動前的版本沒看({why}),它的舊值可能被當成新的"})
++            continue
++        try:
++            _so_old_source(t, ext, src)
++            for x in _so_file_tests(t, ext == ".cs", deadline)[0] if ext in (".kt", ".cs") and _so_attrs(t, ext == ".cs") > 0 else ():
++                seen_old |= {k for k, _v in x["stmts"]} | {"?" + k for k in x["odd"]}
++        except Exception as e:      # 一支檔剖析出錯不能讓整份清單都不見;講出來,別的照查
++            unchecked.append({"file": p, "why": f"改動前的版本剖析時出錯({e.__class__.__name__}),它的舊值可能被當成新的"})
++    return src, seen_old
++
++
++_SO_NAMED_TEST_RE = re.compile(r"(?:Tests?|Specs?)\.(?:kt|cs)$")
++
++
++def _so_scan_new(rr, p, deadline, budget, unchecked):
++    """工作目錄裡的一支檔 → (認得的測試, 這支檔共用的值);不是測試檔回兩個空的。沒查的記進 unchecked。"""
++    ext = os.path.splitext(p)[1]
++    lang = _choice_lang_of(p)
++    testish = _choice_is_test(p, ({}, {}), extra=_CHOICE_LANGS[lang]["test_extra"] if lang else None)
++    if ext not in (".kt", ".cs"):
++        if ext in CODE_EXTS_T and testish:
++            unchecked.append({"file": p, "why": "這一段只看 Kotlin 與 C# 的測試"})
++        return [], []
++    t, why = (None, "時間用完") if _so_late(deadline) else _so_read_text(_so_read_worktree(rr, p, budget))
++    has_test = t is not None and _so_attrs(t, ext == ".cs") > 0
++    if not has_test and not testish:
++        if _SO_NAMED_TEST_RE.search(p):
++            unchecked.append({"file": p, "why": "名字像測試檔,但裡面沒有認得的測試標註,沒查"})
++        return [], []
++    try:
++        got, out, why2, lost = _so_file_tests(t, ext == ".cs", deadline) if t is not None else ([], [], why, 0)
++    except Exception as e:          # 同上一支:只丟這一支檔
++        got, out, why2, lost = [], [], f"剖析時出錯({e.__class__.__name__}),這支檔沒查", 0
++    lost_note = f"有 {lost} 個測試標註對不到測試函式" if lost else ""
++    if why2 or not got:
++        unchecked.append({"file": p, "why": why2 or "沒有認得的測試函式(裡面的值只當成共用的測試輸入)" + (f",其中{lost_note}" if lost else "")})
++        return [], out
++    if lost:
++        unchecked.append({"file": p, "why": f"{lost_note},那幾支沒查"})
++    return got, out
++
++
++def _so_only_new(p, got, seen_old, unchecked):
++    """一支檔認得的測試 → 只留新增或改過的斷言與資料列;認不出預期值的記進 unchecked。"""
++    for x in got:
++        x["file"] = p
++        x["stmts"] = [(k, v) for k, v in x["stmts"] if k not in seen_old]
++    keep = [x for x in got if x["stmts"] or not x["found"]]
++    n_odd = 0
++    for x in got:
++        x["odd"] = [k for k in x["odd"] if "?" + k not in seen_old]
++        n_odd += len(x["odd"])
++    why = []
++    for names, said in ((sorted({x["name"] for x in keep if x["blind"]}), "{} 支測試認不出寫死的預期值"), (sorted({x["name"] for x in got if x["odd"]}), f"{n_odd} 處像斷言但認不得,裡面寫死的值沒查,在 {{}} 支測試"),
++                        (sorted({x["name"] for x in keep if x["cut"]}), f"{{}} 支測試有斷言的值太多,只查前 {_SO_MAX_VALS} 個")):
++        if names:
++            why.append(said.format(len(names)) + ":" + "、".join(names[:10]) + ("…" if len(names) > 10 else ""))
++    if why:
++        unchecked.append({"file": p, "why": ";".join(why)})
++    return keep
++
++
++def _so_one_step(v, nums):
++    """v 是不是兩個輸入相加或相減(一步)算得出來。nums 是 _SoSource.numbers()。"""
++    from decimal import Decimal
++    if not _SO_PLAIN_NUM_RE.fullmatch(v):
++        return False
++    x = Decimal(v)
++    return any((x - a) in nums or (x + a) in nums for a in nums)
++
++
++def _so_judge(occs, human, old, before, deadline):
++    """每個地方寫死的值 → 找出處。occs:[{anchor, test, clause, where, vals: [(種類, 值, 字串)], inputs: _SoSource}]。
++    順序固定:原話 → 測試輸入 → 0、1、2 或一步加減 → 改動前的程式;符號只在舊程式找到只能降級。回 {items, from_input, from_old, trivial, bad, skipped}。"""
++    found, frm, trivial, bad, skipped = {}, {"input": {}, "old": {}, "step": {}}, set(), {}, 0
++    for o in occs:
++        if _so_late(deadline):
++            skipped += 1
++            continue
++        for kind, v, lit in dict.fromkeys(o["vals"]):
++            if _so_late(deadline):
++                skipped += 1              # 這個地方只查了一部分
++                break
++            if (kind, v) in (("word", "true"), ("word", "false"), ("word", "null")) or human.has(kind, v):
++                continue
++            if o["inputs"].has(kind, v):
++                frm["input"].setdefault(v)
++                continue
++            small = kind == "num" and v.lstrip("-") in ("0", "1", "2")
++            if small or (kind == "num" and _so_one_step(v, o["inputs"].numbers())):
++                trivial.add((o["anchor"], v))
++                if not small:
++                    frm["step"].setdefault(v)
++                continue
++            in_old = old.has(kind, v) or before.has(kind, v)
++            if in_old and kind != "sym":
++                frm["old"].setdefault(v)
++                continue
++            f = found.setdefault(_SoSource.key(kind, v), {"kind": kind, "value": v, "lits": set(), "occs": [], "new": False})
++            f["lits"].add(lit)
++            f["occs"].append(o)
++            f["new"] |= not in_old
++            bad.setdefault(o["anchor"], {}).setdefault(v)
++    return {"items": _so_items(found), "from_input": list(frm["input"]), "from_old": list(frm["old"]), "from_step": list(frm["step"]), "trivial": len(trivial), "bad": bad, "skipped": skipped}
++
++
++def _so_items(found):
++    """沒出處的值 → 題目清單(排好序):總是一起出現在同一批字串裡的併一題;每個地方先出一題,再補第二題。"""
++    import hashlib
++    groups = {}
++    for f in found.values():
++        groups.setdefault((f["new"], frozenset(f["lits"])), []).append(f)
++    items = []
++    for (new, _l), fs in groups.items():
++        fs.sort(key=lambda f: (_SO_KINDS.index(f["kind"]), _SoSource.key(f["kind"], f["value"])[1]))
++        occs = [o for f in fs for o in f["occs"]]
++        first = min(occs, key=lambda o: o["order"])
++        tests = sorted({o["test"] for o in occs if o["test"]})
++        vid = "v-" + hashlib.sha256(json.dumps([_SoSource.key(f["kind"], f["value"]) for f in fs], ensure_ascii=False).encode()).hexdigest()[:8]
++        items.append({"id": vid, "values": [{"kind": f["kind"], "value": f["value"]} for f in fs], "tests": tests, "clause": next((o["clause"] for o in sorted(occs, key=lambda o: o["order"]) if o["clause"]), None),
++                      "where": first["where"], "degraded": not new, "_anchor": first["anchor"],
++                      "_key": (_SO_KINDS.index(fs[0]["kind"]), -len(tests), first["order"], vid)})
++    items.sort(key=lambda x: x["_key"])
++    rounds = Counter()
++    for it in items:
++        if not it["degraded"]:
++            it["_round"] = rounds[it["_anchor"]]
++            rounds[it["_anchor"]] += 1
++    return sorted(items, key=lambda x: (x.get("_round", 0), x["_key"]))
++
++
++def _so_old_reader(rr, base, deadline):
++    """給舉證用:讀改動前那一版的一支檔 → (文字, None) 或 (None, 原因)。"""
++    def read(path):
++        if base is None:
++            return None, "起點算不出來,原本就這樣這次核對不了"
++        if path.lower().endswith(".md") or path.startswith("/") or ".." in path.split("/"):
++            return None, f"{path} 不是改動前的程式檔(筆記不算)"
++        got = _nodehome_cat_blobs_capped(rr, [f"{base}:{path}"], _TG_MAX_BYTES, deadline=deadline)
++        if not got or got[0] is None:
++            return None, "時間用完,沒核對" if _so_late(deadline) else f"改動前沒有 {path} 這支檔(或讀不到)"
++        return nfc(got[0].decode("utf-8", "replace")), None
++    return read
++
++
++def _so_deadline():
++    import time as _t
++    return _t.monotonic() + _SO_BUDGET
++
++
++def _so_claims_report(rr, text, deadline, base=None, base_known=False):
++    """只算原話與舉證那一半(spec-trace 用;不讀測試)。起點只有舉證寫了原本就這樣才去算。"""
++    text = nfc(text)
++    has_q, quotes, bad = _so_quotes(text)
++    if not base_known and "原本就這樣" in text:
++        base = _lens_default_base(rr, deadline=deadline)
++    rep = _so_claims(text, quotes, _so_old_reader(rr, base, deadline), deadline)
++    return {"has": has_q or _h2_section_lines(text, _SO_CLAIM_H2_RE) is not None, "quotes": quotes, "bad_quotes": bad, "base": base, **rep}
++
++
++def _so_ref_name(ref):
++    """條款綁的測試寫法 → 只留函式名(去掉平台前綴與類別)。"""
++    return ref.strip().strip("`").rsplit(":", 1)[-1].rsplit(".", 1)[-1]
++
++
++def _so_bind(claims, tests):
++    """條款綁定對到測試 → {(檔, 測試名): [條款]};這次沒改到的測試檔名是 None。同名測試在好幾支檔時,綁定寫了類別就照檔名挑。"""
++    files, out = {}, {}
++    for t in tests:
++        files.setdefault(t["name"], {})[t["file"]] = Path(t["file"]).stem
++    for cid, c in claims.items():
++        for ref in c["refs"]:
++            nm = _so_ref_name(ref)
++            cls = ref.strip().strip("`").rsplit(":", 1)[-1].rpartition(".")[0].rsplit(".", 1)[-1]
++            have = files.get(nm, {})
++            for f in [f for f, stem in have.items() if stem == cls] or list(have) or [None]:
++                out.setdefault((f, nm), []).append(cid)
++    return out
++
++
++class _SoTimeUp(BaseException):
++    """硬上限到了。不是 Exception:中途那些「一支檔出錯就跳過」的地方不可以把它吃掉。"""
++
++
++def _so_hard_limit(f, secs):
++    """跑 f,超過 secs 秒就中斷並回 None。逐段看時間的檢查總會漏掉某一段(代碼審連三輪都又找到一段),這裡是最外面那一道。
++    靠 SIGALRM:沒有這個訊號的系統、不在主執行緒、或別人已經在用鬧鐘時不設,只剩裡面逐段的檢查。"""
++    import signal
++    import threading
++    if not hasattr(signal, "SIGALRM") or threading.current_thread() is not threading.main_thread() or signal.getsignal(signal.SIGALRM) is not signal.SIG_DFL:
++        return f()
++
++    def up(_sig, _frame):
++        raise _SoTimeUp()
++    try:
++        signal.signal(signal.SIGALRM, up)
++        signal.setitimer(signal.ITIMER_REAL, secs)
++        try:
++            return f()
++        finally:
++            signal.setitimer(signal.ITIMER_REAL, 0)
++            signal.signal(signal.SIGALRM, signal.SIG_DFL)
++    except _SoTimeUp:
++        return None
++
++
++def _so_report(env, rel, text, base_arg=None):
++    """整份報告(spec-origin 與規格閘共用)。base_arg 是已經解好的完整提交編號。"""
++    rr = _vault_repo_root(env)
++    deadline = _so_deadline()
++    base = base_arg or _lens_default_base(rr, deadline=deadline)
++    rep = _so_claims_report(rr, text, deadline, base, base_known=True)
++    claims = rep["claims"]
++    vault_rel = os.path.relpath(os.path.realpath(env.vault), os.path.realpath(rr)).replace(os.sep, "/") + "/"
++
++    def values(with_tests):
++        scan = _so_scan(rr, base, vault_rel, deadline) if with_tests else None
++        by_test = _so_bind(claims, scan["tests"] if scan else [])
++        return scan, by_test, _so_judge(_so_occs(rep, scan, by_test), _so_human_source(rep["quotes"]), scan["old"] if scan else _SoSource(), _so_source_of(rep["before"]), deadline)
++    got = _so_hard_limit(lambda: values(bool(base)), _SO_BUDGET + _SO_GRACE)
++    deadline = deadline if got else _so_deadline()      # 時間到還沒算完:測試那一半放掉,只算計劃裡的值
++    scan, by_test, j = got or values(False)
++    tests = scan["tests"] if scan else []
++    items = j["items"]
++    if scan and j["skipped"]:
++        scan["unchecked"].append({"file": rel, "why": f"時間用完,還有 {j['skipped']} 處寫死的值沒查出處"})
++    fresh = [x for x in items if not x["degraded"]]
++    return {**rep, "plan": rel, "base": base, "ask": fresh[:_CHOICE_ASK_TOP], "rest": fresh[_CHOICE_ASK_TOP:], "degraded": [x for x in items if x["degraded"]],
++            "from_input": j["from_input"], "from_old": j["from_old"], "from_step": j["from_step"], "trivial": j["trivial"], "unchecked": scan["unchecked"] if scan else [],
++            "values_error": f"檔案太大或太多,{_SO_BUDGET + _SO_GRACE:.0f} 秒內算不完,測試寫死的值這次沒查" if got is None else None if scan and scan["touched"] else "跟改動前那一版比,程式與測試都還沒有改動,沒有測試寫死的值可查" if scan else ("起點算不出來(找不到主線),測試寫死的值這次沒查" if not base else "git 讀不到這條分支改到的檔,測試寫死的值這次沒查"),
++            "provisional": _so_provisional(claims, by_test, tests, j["bad"])}
++
++
++def _so_provisional(claims, by_test, tests, bad):
++    """暫定的測試 [{test, why}]:寫死的值還沒有人確認,或綁的條款是 AI 補的。"""
++    prov = {}
++    for t in tests:
++        vals = list(bad.get(f"{t['file']}::{t['name']}", ()))
++        if vals:
++            prov.setdefault((t["name"], t["file"]), []).append(f"寫死的值{_CHOICE_OPEN}:" + "、".join(f"「{v}」" for v in vals[:10]) + (f"…共 {len(vals)} 個" if len(vals) > 10 else ""))
++    for (f, nm), cids in by_test.items():
++        ai = [c for c in cids if claims[c]["state"] == "ai"]
++        if ai:
++            prov.setdefault((nm, f), []).append("綁的條款是 AI 補的:" + "、".join(ai))
++    same = Counter(nm for nm, _f in prov)
++    return [{"test": nm if same[nm] < 2 else f"{nm}({f})", "why": v} for (nm, f), v in sorted(prov.items(), key=lambda x: (x[0][0], x[0][1] or ""))]
++
++
++def _so_occs(rep, scan, by_test):
++    """要查出處的每個地方:預期值表的列、靠改動前程式對上符號的條款、新增或改過的測試。"""
++    occs = []
++    for r in rep["rows"]:
++        occs.append({"anchor": r["clause"], "test": None, "clause": r["clause"], "where": f"預期值表第 {r['line']} 行", "order": (0, "", r["line"]),
++                     "vals": [(k, v, v) for k, v in r["values"]], "inputs": _so_source_of(r["echo"])})
++    for cid, c in rep["claims"].items():       # 條款靠改動前的程式對上的符號:照算原本就這樣,但符號仍要有人確認
++        syms = [(k, v, v) for k, v in c["values"] if k == "sym"] if c["state"] == "before" else []
++        if syms:
++            occs.append({"anchor": cid, "test": None, "clause": cid, "where": f"條款 {cid}", "order": (0, "", c["line"]), "vals": syms, "inputs": _SoSource()})
++    shared = [(k, v) for k, v, _l in scan["shared"]] if scan else []
++    both = _so_source_of(shared)
++    for t in scan["tests"] if scan else []:
++        own = _so_source_of([(k, v) for k, v, _l in t["inputs"]])
++        own.parent = both
++        occs.append({"anchor": f"{t['file']}::{t['name']}", "test": t["name"], "clause": (by_test.get((t["file"], t["name"])) or [None])[0], "where": f"{t['file']}:{t['line']}",
++                     "order": (1, t["file"], t["line"]), "vals": [v for _k, vs in t["stmts"] for v in vs], "inputs": own})
++    return occs
++
++
++def _so_source_of(atoms):
++    s = _SoSource()
++    s.add(atoms)
++    return s
++
++
++def _so_show(s, n=160):
++    """印計劃、測試、檔名裡的文字:控制字元與看不見的字印成跳脫,太長截斷(同 _scope_show 的慣例)。"""
++    return _scope_show(str(s), n)
++
++
++def _so_vals_line(it, pre=""):
++    return "、".join(f"{pre}「{_so_show(v['value'], 60)}」" for v in it["values"][:12]) + (f"…共 {len(it['values'])} 個" if len(it["values"]) > 12 else "")
++
++
++def _so_item_line(it):
++    vals = _so_vals_line(it)
++    where = f"{len(it['tests'])} 支測試({'、'.join(_so_show(t, 60) for t in it['tests'][:3])}{'…' if len(it['tests']) > 3 else ''})" if it["tests"] else it["where"]
++    return f"{it['id']} {vals} — {where}" + (f",條款 {it['clause']}" if it["clause"] else "")
++
++
++def _so_claim_counts(rep):
++    c = Counter(x["state"] for x in rep["claims"].values())
++    return f"人說的 {c['human']}/原本就這樣 {c['before']}/AI 補的 {c['ai']}"
++
++
++def _so_print(rep, stem):
++    """人讀版。所有來自計劃與測試的字都過 _so_show。"""
++    print(f"[spec-origin] {_so_show(rep['plan'])}" + (f",改動前那一版是 {rep['base'][:12]}" if rep["base"] else ""))
++    print(f"需求原話:{len(rep['quotes'])} 筆算數" + ("" if rep["has"] else "(## 需求原話 這一節寫在 HTML 註解裡)" if rep["bad_quotes"] else "(計劃還沒有 ## 需求原話 這一節:把人說過的話逐字放進去)"))
++    for b in rep["bad_quotes"]:
++        print(f"  ✗ 第 {b['line']} 行 {_so_show(b['id'], 20)} 不算原話:{_so_show(b['why'])}")
++    _so_print_claims(rep)
++    if rep["values_error"]:
++        print(f"提醒:{rep['values_error']};可以用 --base <提交> 指定改動前是哪一版")
++    _so_print_items(rep, stem)
++    for nm, key in (("只在測試輸入(或同列的輸入欄)找到", "from_input"), ("只在改動前的程式找到", "from_old"), ("兩個測試輸入加減剛好等於", "from_step")):
++        if rep[key]:
++            print(f"{nm},可能是巧合、沒有列成題目({len(rep[key])} 個):" + "、".join(_so_show(v, 40) for v in rep[key][:60]) + ("…(全部看 --json)" if len(rep[key]) > 60 else ""))
++    if rep["trivial"]:
++        print(f"0、1、2 與兩個輸入加減算得出來的數字:{rep['trivial']} 個,沒列")
++    if rep["provisional"]:
++        print(f"暫定的測試 {len(rep['provisional'])} 支(綠燈也不能當成「需求有寫」的證據):")
++        _so_print_capped(rep["provisional"], lambda p: f"{_so_show(p['test'], 120)} — {_so_show(';'.join(p['why']), 300)}")
++    if rep["unchecked"]:
++        print(f"沒查 {len(rep['unchecked'])} 項:")
++        _so_print_capped(rep["unchecked"], lambda u: f"{_so_show(u['file'], 200)} — {_so_show(u['why'], 300)}")
++    print(_SO_NOT_CAUGHT)
++
++
++def _so_print_claims(rep):
++    """每條條款與有舉證的預期值表列各一行(人說的旁邊一律印引句),再印不算數的舉證列。"""
++    print(f"條款 {len(rep['claims'])} 條:{_so_claim_counts(rep)}")
++    told = [r for r in rep["rows"] if r["why"] != _SO_NO_CLAIM]
++    for cid, c in [*rep["claims"].items(), *((f"{r['clause']} 預期值表第 {r['line']} 行", r) for r in told)]:
++        tail = "、".join(_so_show(b) for b in c["basis"]) + ("(沒有值可核對,只對到這句話)" if c["no_value"] else "") if c["state"] != "ai" else _so_show(c["why"])
++        print(f"  {cid} {_SO_STATE_ZH[c['state']]} — {tail}")
++    if len(rep["rows"]) > len(told):
++        print(f"  預期值表另有 {len(rep['rows']) - len(told)} 列 AI 補的 — {_SO_NO_CLAIM}")
++    for p in rep["problems"]:
++        print(f"  ✗ 計劃第 {p['line']} 行沒算進去:{_so_show(p['why'])}")
++
++
++def _so_print_capped(xs, line):
++    """一段清單最多印 _SO_MAX_PRINT 條;超過的講明還有幾條、去哪看全部。"""
++    for x in xs[:_SO_MAX_PRINT]:
++        print(f"  {line(x)}")
++    if len(xs) > _SO_MAX_PRINT:
++        print(f"  …另有 {len(xs) - _SO_MAX_PRINT} 條沒印,全部看 lumos spec-origin --json")
++
++
++def _so_print_items(rep, stem):
++    if rep["ask"]:
++        print(f"動工前先問人這 {len(rep['ask'])} 題(改成白話再問,值要照抄;都是 AI 補的,{_CHOICE_OPEN}):")
++        for i, it in enumerate(rep["ask"], 1):
++            body = rep["claims"][it["clause"]]["body"] if it["clause"] else None
++            print(f"  {i}. {_so_item_line(it)}")
++            print("     需求沒說過" + _so_vals_line(it, "要用") + (f",它出現在「{_so_show(body, 120)}」這一條" if body else "") + "。這是你要的嗎?不是的話要什麼?")
++        print(f"     記回答(題號是 v- 開頭那串):lumos spec-origin {_sh_quote(stem)} --answer {rep['ask'][0]['id']} --quote=\"<那個人的原話>\"(照這樣就加 --as-is)")
++        print("     只記那個人真的說過的話;還沒有人回答就留著,不要自己代填")
++    if rep["rest"]:
++        print(f"其餘 {len(rep['rest'])} 題(AI 補的,{_CHOICE_OPEN}):")
++        _so_print_capped(rep["rest"], _so_item_line)
++    if rep["degraded"]:
++        print(f"改動前的程式出現過、但需求沒說的符號 {len(rep['degraded'])} 題(出現過不代表這裡也該用;{_CHOICE_OPEN}):")
++        _so_print_capped(rep["degraded"], _so_item_line)
++
++
++def _so_jsonable(rep):
++    def claim(c):
++        return {k: c[k] for k in ("state", "why", "basis", "no_value", "line")}
++
++    def item(it):
++        return {k: v for k, v in it.items() if k[:1] != "_" and k != "degraded"}
++    return {"plan": rep["plan"], "base": rep["base"], "quotes": rep["quotes"], "bad_quotes": rep["bad_quotes"],
++            "claims": {k: claim(c) for k, c in rep["claims"].items()}, "rows": [{"clause": r["clause"], **claim(r)} for r in rep["rows"]], "claim_problems": rep["problems"],
++            **{k: [item(x) for x in rep[k]] for k in ("ask", "rest", "degraded")},
++            **{k: rep[k] for k in ("from_input", "from_old", "from_step", "trivial", "provisional", "unchecked", "values_error")}}
++
++
++def _so_put_quote(text, entry):
++    """把一筆原話接在〈需求原話〉最後;沒有這一節就補在第一個二級標題前面。回新的全文。"""
++    lines, spans = text.split("\n"), []
++    if _h2_section_lines(text, _SO_QUOTE_H2_RE, spans=spans) is None:
++        at = next((no - 1 for no, ln in _visible_lines(lines) if ln.startswith("## ")), len(lines))
++        put = ["## 需求原話", "", *entry, ""]
++    else:
++        at = spans[0][1]
++        while at > spans[0][0] and not lines[at - 1].strip():
++            at -= 1
++        put = [*([""] if at == spans[0][0] else []), *entry]
++    return "\n".join([*lines[:at], *put, *lines[at:]])
++
++
++def _so_clause_marks(text):
++    """每條條款的編號、綁定與指紋;寫回前後要一模一樣。"""
++    lines = _note_lines(text)
++    return [(r["id"], r["refs"], _clause_sha(lines[r["line"] - 1])) for r in _clause_rows_noindex(text)]
++
++
++def _so_answer_refuse(hit, qid, quote, who):
++    """這筆回答不能記的原因或 None(還沒碰計劃之前判得出來的)。"""
++    if len(hit) != 1:
++        return f"題號 {_so_show(qid, 40)} " + ("有兩題撞號,改在〈需求原話〉手寫這筆回答" if hit else "不在這次的清單裡(先跑一次不帶 --answer 的看題號)")
++    if not who or _so_who_is_ai(who):
++        return f"來源「{_so_show(who, 40)}」像 AI 或是空的;這裡只記人說的話"
++    if _real_chars(quote) < 2:
++        return "原話不到 2 個實字,以後沒辦法引用;請照抄完整一點的原話"
++    if max(map(len, quote.splitlines())) > _SO_MAX_LINE - 10:
++        return f"原話有一行超過 {_SO_MAX_LINE - 10} 字,記了也不會算數;拆成幾行再記"
++    return None
++
++
++def _so_answer_after(now, after, entry, n):
++    """寫回後的計劃不能用的原因或 None:這一筆自己讀不懂、讀不出來,或動到條款定義。"""
++    if _SO_QHEAD_RE.match(entry) is None:
++        return "寫出來的這一筆自己會讀不懂(來源太長,或來源、值有特別的字元);改在〈需求原話〉手寫"
++    if not any(q["id"] == f"Q{n}" for q in _so_quotes(nfc(after))[1]):
++        return "寫進去之後讀不出這一筆(那一節後半在註解或圍欄裡?);計劃沒動,改在〈需求原話〉手寫"
++    if _so_clause_marks(now) != _so_clause_marks(after):
++        return "原話裡有 [S1] 這種字樣,寫進計劃會被當成條款;計劃沒動(把方括號拿掉再記,或手寫時加反引號)"
++    return None
++
++
++def _so_answer(env, rel, rep, qid, quote, as_is, who):
++    """把人的回答寫回〈需求原話〉→ 回傳碼。寫不寫得成都不動別的地方。"""
++    hit = [x for x in [*rep["ask"], *rep["rest"], *rep["degraded"]] if x["id"] == qid]
++    who, quote = " ".join(who.split()), quote.strip()
++    why = _so_answer_refuse(hit, qid, quote, who)
++    if why:
++        print(f"擋下:{why}", file=sys.stderr)
++        return 2
++    import datetime as _dt
++    path = env.vault / rel
++    with _vault_write_lock(env.vault):
++        now, why = _situation_rule_read(path)
++        if why:
++            print(f"擋下:{why}", file=sys.stderr)
++            return 2
++        n = 1 + max((int(x) for x in re.findall(r"(?m)^- \[Q([1-9]\d{0,5})\]", now)), default=0)     # 照鎖裡讀到的算:別的會談可能剛記了一筆
++        entry = [f"- [Q{n}] {who} {_dt.datetime.now().astimezone().date().isoformat()} 答 {qid} {'照這樣' if as_is else '另有說法'}" + "".join(f"「{v['value']}」" for v in hit[0]["values"]),
++                 *(f"  > {ln}" for ln in quote.splitlines())]
++        after = _so_put_quote(now, entry)
++        why = _so_answer_after(now, after, entry[0], n)
++        if why:
++            print(f"擋下:{why}", file=sys.stderr)
++            return 2
++        door = [_door_judge(env, env.notes.get(rel), t)["door"] for t in (now, after)]
++        err = _situation_rule_write(path, after)
++        if err:
++            print(f"擋下:{err[0]}", file=sys.stderr)
++            return 1 if err[1] else 2
++    print(f"✓ 記進〈需求原話〉Q{n}:{_so_show(quote, 80)}")
++    print("    計劃改過了:已經凍結送設計審的要重新凍結;條款要算人說的,在〈出處舉證〉引用" + f" Q{n}")
++    if not as_is and len(hit[0]["values"]) > 1:
++        print("    這一題問的值都先不算數;那個人有說要留其中一個的話,把講那一個的那句原話在〈需求原話〉另手寫一筆(標頭不帶「答」)")
++    if door == ["low", "high"]:
++        print("    這句原話有高風險的字,計劃從風險低變成風險高:要重跑 lumos spec-gate、改走設計審")
++    return 0
++
++
++def cmd_spec_origin(env, node, as_json=False, base=None, answer=None, quote=None, as_is=False, who="使用者"):
++    """細節出處:計劃裡哪些是人說的、哪些原本就這樣、哪些是 AI 補的,以及測試寫死而找不到出處的值。只標示、不擋;帶 --answer 才寫計劃。"""
++    rel = env.find(node)
++    if rel is None:
++        print(f"擋下:圖譜裡找不到叫 {_so_show(node, 80)} 的筆記,先確認名稱或路徑(lumos search <關鍵字> 可以找)", file=sys.stderr)
++        return 2
++    if (answer is None) != (quote is None) or (answer is None and as_is):
++        print("擋下:記回答要同時帶 --answer <題號> 與 --quote=\"<原話>\"(--as-is 只跟它們一起用)", file=sys.stderr)
++        return 2
++    try:
++        text = (env.vault / rel).read_text(encoding="utf-8-sig")
++    except (OSError, UnicodeDecodeError) as ex:
++        print(f"擋下:讀不動 {_so_show(rel)}({ex.__class__.__name__})", file=sys.stderr)
++        return 2
++    full = None
++    if base is not None:
++        full = _lens_full_sha(_vault_repo_root(env), base)
++        if full is None:
++            print(f"擋下:--base {_so_show(base, 60)} 不是這個 repo 的提交", file=sys.stderr)
++            return 2
++    rep = _so_report(env, rel, text, full)
++    if answer is not None:
++        return _so_answer(env, rel, rep, answer, quote, as_is, who)
++    if as_json:
++        print(json.dumps(_so_jsonable(rep), ensure_ascii=False))
++    else:
++        _so_print(rep, Path(rel).stem)
++    return 0
++
++
++_SO_SINCE_TOLD = set()
++
++
++def _so_since():
++    """提醒放原話的生效日:常數 _SO_SINCE;環境變數 LUMOS_SPEC_ORIGIN_SINCE 是 YYYY-MM-DD 就用它,覆寫時往 stderr 講一次(寫法同 _plan_sources_since)。"""
++    v = os.environ.get("LUMOS_SPEC_ORIGIN_SINCE", "").strip()
++    if not _DAY_RE.fullmatch(v):
++        return _SO_SINCE
++    if v != _SO_SINCE and v not in _SO_SINCE_TOLD:
++        _SO_SINCE_TOLD.add(v)
++        print(f"[lumos] 〈需求原話〉生效日被環境變數覆寫為 {v}(LUMOS_SPEC_ORIGIN_SINCE;原本是 {_SO_SINCE})", file=sys.stderr)
++    return v
++
++
++def _so_gate_line(env, rel, text, rr):
++    """規格閘多印的那一行:不影響判門、回傳碼與留痕;任何例外都只印一行。"""
++    head = "[spec-gate] 細節出處: "
++    try:
++        has = any(_h2_section_lines(text, h) is not None for h in (_SO_QUOTE_H2_RE, _SO_CLAIM_H2_RE))
++        stem = _sh_quote(Path(rel).stem)
++        if not has:
++            if _plan_sources_is_new(env, rr, rel, since=_so_since()):
++                print(f"{head}計劃還沒有 ## 需求原話;把人說過的話逐字放進去,再跑 lumos spec-origin {stem} 看哪些細節是 AI 補的(只提示不擋)")
++            return
++        rep = _so_report(env, rel, text)
++        n, lost = len(rep["ask"]) + len(rep["rest"]) + len(rep["degraded"]), len(rep["unchecked"])
++        print(f"{head}條款 {_so_claim_counts(rep)};" + (f"{rep['values_error']};預期值表裡{_CHOICE_OPEN}的值 {n} 題" if rep["values_error"] else f"{_CHOICE_OPEN}的值 {n} 題") + (f",另有 {lost} 項沒查" if lost else "")
++              + f"(動工前先問:lumos spec-origin {stem};只提示不擋)")
++    except Exception as e:   # 附帶資訊:算不出來不能讓規格閘崩,也不能改它的結論
++        print(f"{head}算不出來({_so_show(f'{e.__class__.__name__}: {e}', 160)});不影響規格閘的結論")
++
++
++def _so_trace_origin(env, text):
++    """spec-trace 的出處欄 → (None 或 {S1: {state, provisional}}, 算不出來的原因或 None)。計劃沒有那兩節回 (None, None)。"""
++    try:
++        if all(_h2_section_lines(text, h) is None for h in (_SO_QUOTE_H2_RE, _SO_CLAIM_H2_RE)):
++            return None, None
++        rep = _so_claims_report(_vault_repo_root(env), text, _so_deadline())
++        return {k: {"state": c["state"], "provisional": c["state"] == "ai" and bool(c["refs"])} for k, c in rep["claims"].items()}, None
++    except Exception as e:   # 同範圍欄、上層欄:只是附帶資訊
++        return None, f"{e.__class__.__name__}: {e}"[:200]
++
++
++def _so_trace_tail(origin, cid):
++    """spec-trace 一條後面的出處段;沒算或這條不是條款定義就不印。"""
++    o = (origin or {}).get(cid)
++    return f" → 出處:{_SO_STATE_ZH[o['state']]}" + (",測試暫定" if o["provisional"] else "") if o else ""
++
++
+ def cmd_spec_trace(env, node, as_json=False):
+     """條款級追溯(RTM 輕量版):計劃 body 的 [SN] 條款 × 條款那一行綁的 [test:]/[manual:](裁決欄,2026-09-08 起)
+     × 回指 Verification 的認領(舊制對照欄)。rc:有未標條款=1;全標(綁了/靠人,懸空只提醒)=0;計劃無 [SN]=0(opt-in 未啟用)。唯讀。"""
+     import json
+     rel = env.find(node)
+     if rel is None:
+         print(f"擋下:圖譜裡找不到叫 {node} 的筆記,先確認名稱或路徑(lumos search <關鍵字> 可以找)", file=sys.stderr)
+         return 2
+     plan_stem = env.notes[rel].stem
+     try:
+         text = (env.vault / rel).read_text(encoding="utf-8-sig")
+     except OSError as ex:
+         print(f"擋下:{ex}", file=sys.stderr)
+         return 2
+     ids = sorted({int(m) for m in SPEC_CLAUSE_RE.findall(text)})
+     scope_of, scope_items, scope_err = _spec_trace_scope(text)   # 範圍欄一律照條款定義行算,不吃測試索引(條款回指範圍_計劃 範圍 4)
+     scope_js = {"scope_items": scope_items, **({"scope_error": scope_err} if scope_err else {})}
+     parent_of, parent_err = _spec_trace_parents(text)   # 上層欄:條款底下的子條款(Projects/選擇點存活寫回成子條款_計劃〈範圍〉8)
+     if parent_err:
+         scope_js["parent_error"] = parent_err
++    origin, origin_err = _so_trace_origin(env, text) if ids else (None, None)   # 出處欄:哪條是人說的、哪條是 AI 補的(Projects/標明細節是誰說的_計劃 範圍 5)
++    scope_js.update({k: v for k, v in (("origin", origin), ("origin_error", origin_err)) if v is not None})
+     if not ids:
+         if as_json:
+             print(json.dumps({"plan": rel, "clauses": {}, "unclaimed": [],
+                               "opt_in": False, **scope_js}, ensure_ascii=False))
+         else:
+             print(f"(opt-in 未啟用) {rel} 無 [SN] 條款標記——要追溯就在規格 bullet 加 [S1]/[S2]…")
+         return 0
+     claims = {i: [] for i in ids}
+     for vrel, n in env.notes.items():
+         if not vrel.startswith("Verification/"):
+@@ -18875,34 +20407,36 @@ def cmd_spec_trace(env, node, as_json=False):
+             if b and b["refs"]:
+                 tail = " ← " + ", ".join(b["refs"])
+             elif b and b["manual"]:
+                 tail = " ← " + "; ".join(b["manual"])
+             mark = "✓" if (b and b["state"] in ("bound", "manual")) else ("✗" if (b and b["state"] in ("untagged", "duplicate", "shadowed")) else "⚠")
+             if (b and b["state"] == "undefined") or (not b and not berr):
+                 mark = "·"
+             who = ", ".join(Path(x).stem for x in claims[i]) or "無"
+             sc = scope_of.get(f"S{i}") or []
+             print(f"{mark} [S{i}] {st}{tail}(舊制回指:{who})" + (f" → 範圍項 {'、'.join(map(str, sc))}" if sc else "")
+-                  + (f" → 上層 {parent_of[f'S{i}']}" if parent_of.get(f"S{i}") else ""))
++                  + (f" → 上層 {parent_of[f'S{i}']}" if parent_of.get(f"S{i}") else "") + _so_trace_tail(origin, f"S{i}"))
+         hang = sum(summ[_st] for _st in _CLAUSE_HANG_STATES)
+         n_cl = len(ids) - summ["undefined"]
+         print(f"\n{n_cl} 條款 / 未標 {len(untagged)} / 靠人 {summ['manual']} / 綁了 {summ['bound']} / 懸空 {hang}"
+               f"(寫錯 {summ['dangling']}·設定認不到 {summ['unrecognized']}·只被提到 {summ['mentioned']})/ 壞名 {summ['bad-name']}"
+               + (f" / 非定義 {summ['undefined']}(只在範例/引用裡出現,不算條款)" if summ["undefined"] else "")
+               + f";舊制(驗證筆記回指)未認領 {len(unclaimed)}")
+         if untagged:
+             print("為什麼在意:未標的條款沒人能機械判它做到沒,設計審處置閘會擋。")
+             print("    每條要嘛在那一行綁 [test:測試名],要嘛寫 [manual:一句怎麼驗];沒有測試可掛也得講清楚靠人怎麼驗")
+         for ln in _spec_trace_scope_lines(scope_items, scope_err):
+             print(ln)
+         if parent_err:
+             print(f"上層欄不可得({_scope_show(parent_err, 200)})")
++        if origin_err:
++            print(f"出處欄算不出來({_scope_show(origin_err, 200)})")
+     return 1 if untagged else 0
+ 
+ 
+ def _spec_trace_parents(text):
+     """spec-trace 的上層欄 → ({條款號: 上層條款號}, 算不出的原因或 None)。比照範圍欄(_spec_trace_scope):只是附帶資訊,任何例外都不讓 spec-trace 崩。"""
+     try:
+         return _clause_parents(text), None
+     except Exception as e:
+         return {}, f"{e.__class__.__name__}: {e}"[:200]
+ 
+@@ -102045,20 +103579,21 @@ HELP_WHEN = {
+     "required": "看現在有幾條預告還沒做完、有沒有逾期或七天內到期。有逾期回非零。",
+     "audit": "某條合約被不知道脈絡的人審過了,留 [audit:] 戳記。",
+     "residual-ask": "合約審計第 3 問的反例要記殘留前,第二個獨立代理判它測不測得到——當場記下;同一個反例只准問一次是方便,把關在推送時的高風險代碼審。",
+     "residual": "反例確認測不到、殘留決策記好之後,在合約行尾加 [residual:<節點>#dN](--remove 拿掉、--reindex 重建索引);碰到它守的程式時 pitfalls 升 high。",
+     "trace": "某條合約 → 守衛測試 → 驗證紀錄的證據鏈,反向可查爆炸半徑。",
+     "kill-add": "宣告一個「故意弄壞」的配方,給 kill 驗測試守不守得住;加 --try 寫完當場只跑這一條。",
+     "kill-rm": "配方失配了(doctor P2 或 kill-add 提醒說原文找不到/不只一處)要改寫時,先用它移掉舊的那條,再照印出的範本 kill-add;不帶 --id 跑一次列出這篇每條的短身分。",
+     "kill": "在隔離副本套壞法,綁的測試必須翻紅;沒翻紅=那條測試是裝飾。--id <短身分> 只跑那一條。",
+     "spec-gate": "設計寫完先過這道:條款句式合不合一條文法、每條綁了 [test:]/[manual:] 沒、回退節夠不夠;綁的測試真跑一次:風險低時紅綠是放行條件(不符就擋)、風險高只印不擋,相依功能的合約測試紅一律擋;風險高、有新行為條款的計劃要寫「## 預期值表」(格式不合就擋)。",
+     "spec-trace": "計劃的驗收條款每條綁了測試沒(綁了/靠人/未標/懸空);舊制「驗證紀錄認領」欄照印當對照。",
++    "spec-origin": "條款寫完、凍結送審之前:看哪些細節是人說的、哪些是 AI 補的,測試寫死而沒人說過的值挑最多五題問人;人答了用 --answer 記回計劃。只提示不擋。",
+     "signoff": "業務方點頭了,留簽核痕跡(規則還符不符合業務,測試買不到,要人確認);--expected 簽計劃的預期值表(風險高計劃推送前要簽,風險低等不需要必簽的也可以自願簽;綁整張表的指紋)。",
+     "choice-layer": "選擇點存活判讀(Projects/選擇點存活回指條款_計劃):--template 對帳上存活、還沒有有效判讀的行出判讀材料(條款(標有綁測試或人工驗)、預期值表、分段正文、壞法前後、覆蓋分類,另附旁證:改到那支檔的家節點開頭欄位與範圍裡的提交說明,各標可信度;沒有登記家節點時改附內文寫到它檔名的系統筆記;不含已記的層與處置),派全新代理只看材料判四層(規格沒寫/正文寫了條款沒收/條款寫了測試沒驗到/建議等價);<結果.json> --list <編號> 逐筆驗(引句要逐字出自它標的條款或段;旁證要落在單一條目、只撐第 2 層;Projects/選擇點判讀誤報修補_計劃),合格的存判讀檔到 governance/choice-layers/ 並記治理帳、只退不合的那幾筆(rc 1 有退件、2 一筆都沒收;Projects/選擇點減輕人工負擔_計劃);--withdraw <檔>:<行> --reason 撤回。依據變了的判讀標待複核照樣顯示。不改擋不擋。",
+     "choice-kill": "選擇點有沒有需求守著:還沒處置的改到的行,把挑到的壞法批次跑碰到的進行中計劃綁的測試(殺掉、編不過、逾時就停),判殺掉、存活或跑不出結果並逐筆記治理帳;存活要人處置(需求缺口 → situation-rule --point … [--parent S<n>] 寫成那條條款底下的子條款、測試太弱 → 補測試、不是需求 → lint-waive choice:)。平台設定 coverage: true 時先逐測試掛 JaCoCo 量基準,每個壞法只跑經過那一行的條款測試、沒有測試經過的行直接記存活並記覆蓋分類(--no-cov 關;--reach-only 只補存活行的覆蓋分類;--cov-audit N 每次抽 N 行沒有條款經過的行照跑全部守的測試,預設 2)。Android 平台(設定 compile_check,預設開)跑測試前先合批編譯這批壞法,編不過的換同一行下一個候選、候選用完的行印沒有可用壞法(不跑、不擋;--no-compile-check 關);C# 平台不支援合批編譯,編不過的壞法記成壞法編不過、要人處置。收尾印〈待看〉:沒被測試驗到的行全部列出;條款全是人工驗(沒有測試可守)時不跑壞法、照樣逐行列出,有沒放行的行 rc 1。判完全部壞法之後預設對存活的運算子類壞法做感染觀測(另開一棵隔離樹看守的測試有沒有求值到那個運算式、原版與壞版有沒有算出不同的值,每個存活記一筆 infect 事件;--no-infect 關)。",
+     "choice-points": "看這次改動的選擇點:改到的每一行用語法樹(ast-grep)找出換一種寫法照樣編得過、行為卻不同的地方,每行最多挑一個壞法(照 Google 差異式變異測試論文 4.1),列出挑到什麼與帳上狀態;有存活時另印〈要人處理的〉(AI 自己選的排最前、同一個決定併成一題、一次先問 5 題、其餘標還沒有人確認、測試沒驗到的照條款一條處置一次),再印沒被測試驗到的〈待看〉;唯讀。",
+     "situation-rule": "情境題答適用卻引不到規格、人在對話裡裁定之後:當場證明「把這段換成同一列另一種寫法,綁的測試會紅」,再把條款寫回計劃〈驗收條款〉、記治理帳;沒有終端要帶 --consent 使用者原話。選擇點存活(--point)只有需求缺口才寫回,寫成經過那一行的條款底下的子條款(--parent S<n> 指定、none 寫成最後一條;不帶時有唯一候選就自動帶,解不出唯一或沒有候選來源就擋下並列出候選)。",
+     "sync-verified-by": "驗證紀錄建了但功能筆記沒反向登記,幫你補 verified_by(紀錄寫了 system_refs 就只看它列的)。預設 dry-run,--apply 才寫。",
+     "search": "進場第一步:這件事圖譜有沒有記、在哪篇。0 命中先換同義詞;--code 連程式碼一起搜。",
+     "decisions": "當初為什麼這樣決定、翻案了嗎。--superseded 全庫掃被推翻的。",
+     "rejections": "設計前先看以前否決過什麼:收齊圖譜裡的不選欄位、被翻案與寫著不做的決策、作廢的整篇,按概念比對你的提案。",
+     "stale": "我改了某個流程/環境,哪些驗證該重驗(--candidate --match <關鍵字>);或列已過期的驗證。",
+@@ -102834,20 +104369,29 @@ def main():
+     p.add_argument("--repo", dest="sg_repo", help="--push-check 用:repo 根(預設由 vault 反推)")
+     p.add_argument("--push-remote", dest="sg_push_remote", default=None, metavar="遠端名",
+                    help="--push-check 用(推送前掛鉤帶,要跟 --pushed-ref 一起給):選擇點那一道用 _push_range_start 算改到的行的起點")
+     p.add_argument("--pushed-ref", dest="sg_pushed_ref", default=None, metavar="遠端ref", help="--push-check 用:被推的遠端 ref(跟 --push-remote 一起給)")
+     p.add_argument("--door-rule", dest="sg_door_rule", action="store_true", help="印門判定規則版本與輸入指紋(改規則要 bump 版本、更新釘住的測試)")
+ 
+     p = sub.add_parser("spec-trace", help="條款級追溯:計劃 [SN] 條款那一行綁的 [test:]/[manual:](裁決,有未標 rc1)× 回指 Verification 認領(舊制對照欄)")
+     p.add_argument("node", help="計劃節點")
+     p.add_argument("--json", dest="st_json", action="store_true")
+ 
++    p = sub.add_parser("spec-origin", help="細節出處:條款與預期結果哪些是人說的/原本就這樣/AI 補的,測試寫死而找不到出處的值列出來問人(只標示、不擋;Kotlin 與 C#)")
++    p.add_argument("node", help="計劃節點")
++    p.add_argument("--base", dest="sor_base", metavar="提交", help="改動前是哪一版(預設:這條分支從主線分出來的地方)")
++    p.add_argument("--json", dest="sor_json", action="store_true")
++    p.add_argument("--answer", dest="sor_answer", metavar="題號", help="把人對這一題的回答寫回計劃的 ## 需求原話(要一起帶 --quote)")
++    p.add_argument("--quote", dest="sor_quote", metavar="原話", help="那個人的原話,逐字;寫成 --quote=\"…\",開頭是 - 也記得進去")
++    p.add_argument("--as-is", dest="sor_as_is", action="store_true", help="那個人說照這樣:這一題的值之後算人說的;不帶=另有說法")
++    p.add_argument("--who", dest="sor_who", default="使用者", metavar="誰", help="誰說的(預設 使用者)")
++
+     p = sub.add_parser("signoff", help="業務簽核留痕(validation):人點頭 → .signoff-log.jsonl + frontmatter signed_off")
+     p.add_argument("node")
+     p.add_argument("--note", required=True, help="確認了什麼(必填,給未來的人看)")
+     p.add_argument("--by", help="誰確認的")
+     p.add_argument("--ref", dest="so_ref", help="這次簽核針對哪個東西(任意字串,給機械比對用;必要合約清單_計劃)")
+     p.add_argument("--expected", action="store_true", help="簽計劃的預期值表(風險高計劃推送前要簽;不需要必簽的計劃有新行為條款與合格的表也收自願簽,事件帶 voluntary、推送閘不要求;綁整張表的指紋,改一格就要重簽;不寫 signed_off)")
+ 
+     p = sub.add_parser("choice-points", help="改動選擇點:改到的每一行用 ast-grep 語法樹找選擇點、每行最多挑一個壞法,列出挑到什麼與帳上狀態(唯讀)")
+     p.add_argument("--diff", dest="cp_diff", help="範圍 A..B(不給:跟推送前那一道同一套,從主線分岔點到目前分支頂端)")
+     p.add_argument("--branch", dest="cp_branch", help="用哪個分支的頂端算範圍(不給:目前分支)")
+@@ -104146,20 +105690,23 @@ def main():
+             print(f"door_rule={_DOOR_RULE_VERSION} inputs_sha={_door_rule_fingerprint()}")
+             return 0
+         if args.sg_push:
+             return _spec_gate_push_main(env, args)
+         if not args.node:
+             print("擋下:要給計劃節點(lumos spec-gate Projects/<名>_計劃),或用 --push-check <範圍> / --door-rule", file=sys.stderr)
+             return 2
+         return cmd_spec_gate(env, args.node, no_run=args.sg_no_run)
+     if args.cmd == "spec-trace":
+         return cmd_spec_trace(env, args.node, as_json=args.st_json)
++    if args.cmd == "spec-origin":
++        return cmd_spec_origin(env, args.node, as_json=args.sor_json, base=args.sor_base, answer=args.sor_answer, quote=args.sor_quote,
++                               as_is=args.sor_as_is, who=args.sor_who)
+     if args.cmd == "signoff":
+         return cmd_signoff(env, args.node, note=args.note, by=args.by, ref=args.so_ref, expected=args.expected)
+     if args.cmd == "choice-points":
+         return cmd_choice_points(env, diff=args.cp_diff, branch=args.cp_branch, repo=args.cp_repo)
+     if args.cmd in ("situation-rule", "choice-kill", "choice-layer"):
+         return _main_choice_cmds(env, args)
+     if args.cmd == "gov":
+         return cmd_gov(env, args.node, since_days=args.since, full=args.full, stats=args.stats, nags=args.gov_nags)
+ 
+     if args.cmd == "ci-wait":

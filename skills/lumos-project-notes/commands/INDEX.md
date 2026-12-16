@@ -14,11 +14,12 @@
 | 中文查詢 | 概念之間加空白:`作廢 收回 點數`,不要 `作廢訂單點數怎麼收回` | 黏成一串當片語比對,幾乎必定 0 筆 |
 | 「這篇筆記完整內容」 | `lumos show <節點>` | search 只給索引行,下結論前要讀全文 |
 | 「最近誰改了什麼 / 現在在做什麼」 | `lumos recent --days 7`、`lumos query --tag status/doing` | git log 看不到圖譜層進度 |
-| 「我刪掉/改名了一個函式,筆記會不會還在講它?」 | `lumos search <舊名> --code` 逐句判 | delguard 只在 commit 時提醒、逾時放行;推送 drift check 的舊句檢查 m1 也列出還在講消失名稱的句子,見 `commands/04-自檢與健康.md` |
+| 「我刪掉/改名了一個函式,筆記會不會還在講它?」 | `lumos search <舊名> --code` 逐句判 | delguard 只在提交時提醒、逾時放行;推送的舊句檢查也會列,見 `commands/04-自檢與健康.md` |
 | 「當初為什麼做這個決定?後來翻案了嗎?」 | `lumos decisions <節點> [--superseded]` | 決策是結構化欄位,grep 散文抓不全 |
-| 「設計寫完要進審之前,這份退得回嗎、條款句式對嗎、跑起來紅綠?」 | `lumos spec-gate <計劃節點>` | 先判門:風險高→句式/綁定/回退節/預期值表擋、紅綠只印再進審;風險低(四行已排除、沒硬訊號)→不派審,沒標 keeps 的條款各自紅才放行留痕;相依回歸紅擋 |
-| 「這個計劃的條款每條綁了測試沒、哪條還沒標?」 | `lumos spec-trace <計劃節點>` | 裁決看條款那一行的 [test:]/[manual:];舊制「驗證筆記回指」欄只當對照 |
-| 「上一個 session 做到一半斷了 / 接手別人做一半的計劃」 | `lumos handoff <計劃節點>` | git status 看得到檔、看不到上一輪在動什麼與人最後說了什麼;逐字稿在本機,指令自己找(排掉本 session)、缺就印「意圖不可得」 |
+| 「設計寫完要進審之前,這份退得回嗎、條款句式對嗎、跑起來紅綠?」 | `lumos spec-gate <計劃節點>` | 先判門:風險高→句式/綁定/回退節/預期值表擋、紅綠只印再進審;風險低→不派審,沒標 keeps 的條款各自紅才放行留痕;相依回歸紅擋 |
+| 「這個計劃的條款每條綁了測試沒、哪條還沒標?」 | `lumos spec-trace <計劃節點>` | 看條款那一行的 [test:]/[manual:] |
+| 「這份計劃哪些細節是人說的、哪些是 AI 補的?」 | `lumos spec-origin <計劃節點>` | 最多問人五題;只提示 |
+| 「上一個 session 做到一半斷了 / 接手別人做一半的計劃」 | `lumos handoff <計劃節點>` | git status 看不到上一輪在動什麼、人最後說了什麼;缺就印「意圖不可得」 |
 | 「比較審查流程有沒有改善?」 | 開 `commands/06-代碼審與推送.md`〈離線比較審查收斂〉 | 先看修復、保留與新缺陷,再看輪數 |
 | 「Claude 會談做了什麼?」 | `lumos events` | 讀外掛事件帳;Codex 沒有 |
 | 「我 push 了,CI 跑得怎樣?」 | `lumos ci-wait`(等結果)/ `lumos ci-status`(看上次) | 結果會進治理帳,`gh run list` 不會 |
@@ -32,7 +33,7 @@
 |---|---|---|
 | 進場,想搞懂現況 | `commands/01-進場查脈絡.md` | search / context / show / contracts / links / backlinks / map / query / decisions / recent / stats / export / handoff / events |
 | 動手前,看會碰到什麼 | `commands/02-動手前算波及.md` | impact / pitfalls / test-layers / testmap / cochange / delguard / link-candidates / about-code |
-| 寫／掃測試、寫回圖譜(品質、分類、Issue、決策) | `commands/03-寫回圖譜.md` | new / set / summary-add / summary-line / updated-sync / append / remove / decision-add·supersede·reindex / rel-cascade / self-audit / signoff / sync-verified-by / archive / spec-trace / graph-rename.sh / test-quality |
+| 寫／掃測試、寫回圖譜(品質、分類、Issue、決策) | `commands/03-寫回圖譜.md` | new / set / summary-add / summary-line / updated-sync / append / remove / decision-add·supersede·reindex / rel-cascade / self-audit / signoff / sync-verified-by / archive / spec-trace / spec-origin / graph-rename.sh / test-quality |
 | 寫完確認沒寫壞、收工前體檢 | `commands/04-自檢與健康.md` | lint / note-shape --slots / doctor / stale / gov / drift-history / drift exam·scan·fix·ack(存量漂移) / fold-check·refcheck / lint-check·lint-watch / compose-metrics / macrobench·perf-assume / anchor |
 | 設計 spec 要過審 | `commands/05-設計審查迴圈.md` | prose-lint / loop list / loop next / loop status / canary record / canary second / quote-check / seat-check / severity-check / decision-refs(T3養成、list/prune核對／撤誤填) / loop replay / loop verify-progress / loop compress / loop canary-stats / loop capture-counts / loop cap-decision / loop retro / loop retro-stats |
 | 代碼要推、要過高風險審 | `commands/06-代碼審與推送.md` | loop fix-check / code-loop pass·skip·check·blind-judge / situation-rule(人裁寫回) / choice-*(改動選擇點與存活判讀) / room-guard·test-guard·secret-scan(掃秘密)·contract-diff / note-audit prepare·record·check·skip·reread-*(回頭重讀) / guard list·scaffold·bind·audit·trace·kill-add·kill-rm·kill / ci-wait·ci-status / arch-template / push-range / test-durations / push-summary / 離線收斂評測 |
