@@ -1,0 +1,186 @@
+diff --git a/build.gradle.kts b/build.gradle.kts
+new file mode 100644
+index 0000000..4acebbb
+--- /dev/null
++++ b/build.gradle.kts
+@@ -0,0 +1,11 @@
++plugins {
++    kotlin("jvm") version "2.2.21"
++}
++
++repositories {
++    mavenCentral()
++}
++
++dependencies {
++    testImplementation("junit:junit:4.13.2")
++}
+diff --git a/settings.gradle.kts b/settings.gradle.kts
+new file mode 100644
+index 0000000..1caa974
+--- /dev/null
++++ b/settings.gradle.kts
+@@ -0,0 +1 @@
++rootProject.name = "shop"
+diff --git a/src/main/kotlin/shop/Clock.kt b/src/main/kotlin/shop/Clock.kt
+new file mode 100644
+index 0000000..31272ed
+--- /dev/null
++++ b/src/main/kotlin/shop/Clock.kt
+@@ -0,0 +1,15 @@
++package shop
++
++import java.time.Instant
++
++fun interface Clock {
++    fun now(): Instant
++}
++
++class FixedClock(var current: Instant) : Clock {
++    override fun now(): Instant = current
++}
++
++object SystemClock : Clock {
++    override fun now(): Instant = Instant.now()
++}
+diff --git a/src/main/kotlin/shop/Model.kt b/src/main/kotlin/shop/Model.kt
+new file mode 100644
+index 0000000..5600514
+--- /dev/null
++++ b/src/main/kotlin/shop/Model.kt
+@@ -0,0 +1,13 @@
++package shop
++
++import java.time.Instant
++
++data class Ticket(val id: Int, val plate: String, val enteredAt: Instant)
++
++data class Receipt(val plate: String, val minutes: Long, val fee: Int) {
++    fun describe(): String = "$plate 停 $minutes 分鐘,收費 $fee 元"
++}
++
++class LotFullException : RuntimeException("車位已滿")
++class AlreadyInsideException(plate: String) : RuntimeException("$plate 已在場內")
++class NotInsideException(plate: String) : RuntimeException("$plate 不在場內")
+diff --git a/src/main/kotlin/shop/ParkingLot.kt b/src/main/kotlin/shop/ParkingLot.kt
+new file mode 100644
+index 0000000..6a24096
+--- /dev/null
++++ b/src/main/kotlin/shop/ParkingLot.kt
+@@ -0,0 +1,55 @@
++package shop
++
++import java.time.Duration
++
++class ParkingLot(
++    private val capacity: Int,
++    private val clock: Clock,
++    private val hourlyRate: Int = 30,
++    private val freeMinutes: Long = 15,
++) {
++    private val inside = mutableMapOf<String, Ticket>()
++    private val history = mutableListOf<Receipt>()
++    private var nextId = 1
++
++    fun enter(plate: String): Ticket {
++        val p = plate.trim().uppercase()
++        require(p.isNotEmpty()) { "車牌不可為空" }
++        if (inside.containsKey(p)) throw AlreadyInsideException(p)
++        if (inside.size >= capacity) throw LotFullException()
++        val ticket = Ticket(nextId++, p, clock.now())
++        inside[p] = ticket
++        return ticket
++    }
++
++    fun exit(plate: String): Receipt {
++        val p = plate.trim().uppercase()
++        val ticket = inside[p] ?: throw NotInsideException(p)
++        val minutes = Duration.between(ticket.enteredAt, clock.now()).toMinutes()
++        val receipt = Receipt(p, minutes, feeFor(minutes))
++        inside.remove(p)
++        history.add(receipt)
++        return receipt
++    }
++
++    fun feeFor(minutes: Long): Int {
++        if (minutes <= freeMinutes) return 0
++        val hours = (minutes + 59) / 60
++        return hours.toInt() * hourlyRate
++    }
++
++    fun vacancies(): Int = capacity - inside.size
++
++    fun totalRevenue(): Int = history.sumOf { it.fee }
++
++    fun ticketOf(plate: String): Ticket? = inside[plate.trim().uppercase()]
++
++    fun occupants(): List<Ticket> = inside.values.sortedBy { it.id }
++
++    fun receiptsOf(plate: String): List<Receipt> {
++        val p = plate.trim().uppercase()
++        return history.filter { it.plate == p }
++    }
++
++    fun visitCount(): Int = history.size
++}
+diff --git a/src/test/kotlin/shop/ParkingLotTest.kt b/src/test/kotlin/shop/ParkingLotTest.kt
+new file mode 100644
+index 0000000..20af171
+--- /dev/null
++++ b/src/test/kotlin/shop/ParkingLotTest.kt
+@@ -0,0 +1,55 @@
++package shop
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertThrows
++import org.junit.Test
++import java.time.Instant
++
++class ParkingLotTest {
++    private val clock = FixedClock(Instant.parse("2026-01-01T08:00:00Z"))
++    private val lot = ParkingLot(2, clock)
++
++    private fun stay(plate: String, minutes: Long): Receipt {
++        lot.enter(plate)
++        clock.current = clock.current.plusSeconds(minutes * 60)
++        return lot.exit(plate)
++    }
++
++    @Test
++    fun shortStayIsFree() = assertEquals(0, stay("ABC-123", 15).fee)
++
++    @Test
++    fun partialHourRoundsUp() = assertEquals(60, stay("ABC-123", 61).fee)
++
++    @Test
++    fun plateIsNormalized() {
++        lot.enter(" abc-123 ")
++        assertThrows(AlreadyInsideException::class.java) { lot.enter("ABC-123") }
++    }
++
++    @Test
++    fun fullLotRejectsEntry() {
++        lot.enter("A1")
++        lot.enter("A2")
++        assertThrows(LotFullException::class.java) { lot.enter("A3") }
++    }
++
++    @Test
++    fun exitFreesSpaceAndAddsRevenue() {
++        stay("A1", 120)
++        assertEquals(2, lot.vacancies())
++        assertEquals(60, lot.totalRevenue())
++    }
++
++    @Test
++    fun unknownPlateCannotExit() {
++        assertThrows(NotInsideException::class.java) { lot.exit("ZZZ") }
++    }
++
++    @Test
++    fun receiptsAreKeptPerPlate() {
++        stay("A1", 30)
++        stay("A1", 90)
++        assertEquals(listOf(30, 60), lot.receiptsOf("a1").map { it.fee })
++    }
++}

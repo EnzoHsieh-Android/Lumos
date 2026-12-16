@@ -1,0 +1,197 @@
+diff --git a/src/main/kotlin/shop/BoxOffice.kt b/src/main/kotlin/shop/BoxOffice.kt
+index 1252493..610b736 100644
+--- a/src/main/kotlin/shop/BoxOffice.kt
++++ b/src/main/kotlin/shop/BoxOffice.kt
+@@ -1,15 +1,22 @@
+ package shop
+ 
+ class BoxOffice(private val clock: () -> Long) {
+     private val showings = mutableMapOf<String, Showing>()
+     private val tickets = mutableMapOf<String, Ticket>()
++    private val refundedTickets = mutableListOf<Pair<Ticket, Int>>()
+     private var nextTicketNo = 1
+ 
++    companion object {
++        const val HOUR_MS = 3_600_000L
++        const val FULL_REFUND_HOURS = 24L
++        const val HALF_REFUND_HOURS = 2L
++    }
++
+     fun addShowing(s: Showing) {
+         require(s.seatCount > 0) { "座位數必須大於 0" }
+         require(s.priceCents >= 0) { "票價不可為負" }
+         require(showings.putIfAbsent(s.id, s) == null) { "場次已存在" }
+     }
+ 
+     fun showing(id: String): Showing? = showings[id]
+ 
+@@ -26,10 +33,30 @@ class BoxOffice(private val clock: () -> Long) {
+         check(seat !in soldSeats(showingId)) { "座位已售出" }
+         val paid = (s.priceCents - discountCents).coerceAtLeast(0)
+         val t = Ticket("T${nextTicketNo++}", showingId, seat, paid, now)
+         tickets[t.id] = t
+         return t
+     }
+ 
+     fun revenueCents(showingId: String): Int =
+-        tickets.values.filter { it.showingId == showingId }.sumOf { it.paidCents }
++        tickets.values.filter { it.showingId == showingId }.sumOf { it.paidCents } +
++            refundedTickets.filter { it.first.showingId == showingId }.sumOf { it.first.paidCents - it.second }
++
++    /** 退票:開演前 24h 以上全額、2h 以上半額、其餘不可退。回傳退還金額。 */
++    fun refund(ticketId: String): Int {
++        val t = tickets[ticketId]
++        if (t == null) {
++            check(refundedTickets.none { it.first.id == ticketId }) { "票已退過" }
++            throw IllegalArgumentException("查無票號")
++        }
++        val s = showings.getValue(t.showingId)
++        val left = s.startMs - clock()
++        val amount = when {
++            left >= FULL_REFUND_HOURS * HOUR_MS -> t.paidCents
++            left >= HALF_REFUND_HOURS * HOUR_MS -> t.paidCents / 2
++            else -> throw IllegalStateException("距開演不足 2 小時,不可退票")
++        }
++        tickets.remove(ticketId)
++        refundedTickets.add(t to amount)
++        return amount
++    }
+ }
+diff --git a/src/test/kotlin/shop/RefundTest.kt b/src/test/kotlin/shop/RefundTest.kt
+new file mode 100644
+index 0000000..258c951
+--- /dev/null
++++ b/src/test/kotlin/shop/RefundTest.kt
+@@ -0,0 +1,132 @@
++package shop
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.fail
++import org.junit.Test
++
++class RefundTest {
++    private val h = BoxOffice.HOUR_MS
++    private val start = 100 * h
++    private var now = 0L
++    private val office = BoxOffice { now }
++    private val schedule = Schedule(office) { now }
++
++    private fun setup(price: Int = 300) = schedule.publish(Showing("S1", "夜行列車", start, 5, price))
++
++    private inline fun <reified E : Throwable> expect(block: () -> Unit) {
++        try { block(); fail("應丟出 ${E::class.simpleName}") } catch (e: Throwable) {
++            if (e !is E) throw e
++        }
++    }
++
++    @Test fun fullRefundAt24h() {
++        setup(); val t = office.sell("S1", 1)
++        now = start - 24 * h
++        assertEquals(300, office.refund(t.id))
++    }
++
++    @Test fun fullRefundAt48h() {
++        setup(); val t = office.sell("S1", 1)
++        now = start - 48 * h
++        assertEquals(300, office.refund(t.id))
++    }
++
++    @Test fun halfRefundJustUnder24h() {
++        setup(); val t = office.sell("S1", 1)
++        now = start - 24 * h + 60_000
++        assertEquals(150, office.refund(t.id))
++    }
++
++    @Test fun halfRefundAt2hRoundsDown() {
++        setup(301); val t = office.sell("S1", 1)
++        now = start - 2 * h
++        assertEquals(150, office.refund(t.id))
++    }
++
++    @Test fun refundBasedOnPaidNotListPrice() {
++        setup(); val t = office.sell("S1", 1, discountCents = 100)
++        now = 0
++        assertEquals(200, office.refund(t.id))
++    }
++
++    @Test fun rejectedUnder2hAndTicketKept() {
++        setup(); val t = office.sell("S1", 1)
++        now = start - 2 * h + 1
++        expect<IllegalStateException> { office.refund(t.id) }
++        assertEquals(setOf(1), office.soldSeats("S1"))
++        assertNotNull(office.ticket(t.id))
++        assertEquals(300, office.revenueCents("S1"))
++    }
++
++    @Test fun rejectedAfterStart() {
++        setup(); val t = office.sell("S1", 1)
++        now = start + h
++        expect<IllegalStateException> { office.refund(t.id) }
++    }
++
++    @Test fun unknownTicketRejected() {
++        setup()
++        expect<IllegalArgumentException> { office.refund("nope") }
++    }
++
++    @Test fun doubleRefundRejectedWithoutChangingRevenue() {
++        setup(); office.sell("S1", 2); val t = office.sell("S1", 1)
++        now = start - 3 * h
++        office.refund(t.id)
++        val rev = office.revenueCents("S1")
++        expect<IllegalStateException> { office.refund(t.id) }
++        assertEquals(rev, office.revenueCents("S1"))
++    }
++
++    @Test fun seatReleasedAndResellable() {
++        setup(); val t = office.sell("S1", 1)
++        assertEquals(4, schedule.seatsLeft("S1"))
++        now = start - 30 * h
++        office.refund(t.id)
++        assertEquals(5, schedule.seatsLeft("S1"))
++        val t2 = office.sell("S1", 1)
++        assertEquals(4, schedule.seatsLeft("S1"))
++        assertEquals(1, t2.seat)
++    }
++
++    @Test fun soldOutShowingReopensAfterRefund() {
++        schedule.publish(Showing("A", "x", start, 1, 100))
++        val t = office.sell("A", 1)
++        assertEquals(true, schedule.isSoldOut("A"))
++        office.refund(t.id)
++        assertEquals(false, schedule.isSoldOut("A"))
++    }
++
++    @Test fun revenueAfterFullRefund() {
++        setup(); office.sell("S1", 1); val t = office.sell("S1", 2)
++        now = start - 30 * h
++        office.refund(t.id)
++        assertEquals(300, office.revenueCents("S1"))
++    }
++
++    @Test fun revenueAfterHalfRefundKeepsFee() {
++        setup(); office.sell("S1", 1); val t = office.sell("S1", 2)
++        now = start - 5 * h
++        office.refund(t.id)
++        assertEquals(450, office.revenueCents("S1"))
++    }
++
++    @Test fun refundedTicketNotLookedUpOthersUnaffected() {
++        setup(); val a = office.sell("S1", 1); val b = office.sell("S1", 2)
++        now = start - 30 * h
++        office.refund(a.id)
++        assertNull(office.ticket(a.id))
++        assertEquals(b, office.ticket(b.id))
++    }
++
++    @Test fun refundDoesNotAffectOtherShowing() {
++        setup(); schedule.publish(Showing("S2", "y", start, 5, 100))
++        val a = office.sell("S1", 1); office.sell("S2", 1)
++        now = 0
++        office.refund(a.id)
++        assertEquals(100, office.revenueCents("S2"))
++        assertEquals(4, schedule.seatsLeft("S2"))
++    }
++}

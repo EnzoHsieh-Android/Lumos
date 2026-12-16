@@ -1,0 +1,196 @@
+diff --git a/src/App/Parcel.cs b/src/App/Parcel.cs
+index 0f62b27..4b22e3e 100644
+--- a/src/App/Parcel.cs
++++ b/src/App/Parcel.cs
+@@ -10,10 +10,16 @@ public sealed class Parcel
+ 
+     public Parcel(string trackingNo, string unit, DateTime receivedAt)
+     {
+         TrackingNo = trackingNo;
+         Unit = unit;
+         ReceivedAt = receivedAt;
+     }
+ 
+-    public bool IsWaiting => PickedUpAt is null;
++    public DateTime? ReturnedAt { get; set; }
++
++    public bool IsWaiting => PickedUpAt is null && ReturnedAt is null;
++    public bool IsReturned => ReturnedAt is not null;
++    public ParcelStatus Status => IsReturned ? ParcelStatus.Returned : PickedUpAt is not null ? ParcelStatus.PickedUp : ParcelStatus.Waiting;
+ }
++
++public enum ParcelStatus { Waiting, PickedUp, Returned }
+diff --git a/src/App/ParcelDesk.cs b/src/App/ParcelDesk.cs
+index a3e5529..f446edc 100644
+--- a/src/App/ParcelDesk.cs
++++ b/src/App/ParcelDesk.cs
+@@ -2,17 +2,52 @@ namespace App;
+ 
+ public sealed class ParcelDesk
+ {
+     private readonly IClock _clock;
+     private readonly Dictionary<string, Parcel> _parcels = new();
+ 
+     private readonly Dictionary<string, HashSet<string>> _residents = new();
+ 
+-    public ParcelDesk(IClock clock) => _clock = clock;
++    private readonly TimeSpan _overdueAfter;
++
++    public ParcelDesk(IClock clock, TimeSpan? overdueAfter = null)
++    {
++        _clock = clock;
++        _overdueAfter = overdueAfter ?? TimeSpan.FromDays(14);
++    }
++
++    private bool IsOverdue(Parcel p) => p.IsWaiting && _clock.Now - p.ReceivedAt >= _overdueAfter;
++
++    public IReadOnlyList<Parcel> Overdue() =>
++        _parcels.Values
++            .Where(IsOverdue)
++            .OrderBy(p => p.ReceivedAt)
++            .ThenBy(p => p.TrackingNo, StringComparer.Ordinal)
++            .ToList();
++
++    public void ReturnOverdue(IEnumerable<string> trackingNos)
++    {
++        if (trackingNos is null) throw new ArgumentException("單號清單不可空白");
++        var list = trackingNos.Select(t => (t ?? "").Trim()).ToList();
++        if (list.Count == 0) throw new ArgumentException("單號清單不可空白");
++        var seen = new HashSet<string>();
++        var targets = new List<Parcel>();
++        foreach (var no in list)
++        {
++            if (!seen.Add(no)) throw new InvalidOperationException("單號重複");
++            var p = Find(no) ?? throw new InvalidOperationException("查無此單號");
++            if (p.IsReturned) throw new InvalidOperationException("包裹已退回");
++            if (!p.IsWaiting) throw new InvalidOperationException("包裹已領取");
++            if (!IsOverdue(p)) throw new InvalidOperationException("包裹未逾期");
++            targets.Add(p);
++        }
++        var now = _clock.Now;
++        foreach (var p in targets) p.ReturnedAt = now;
++    }
+ 
+     public void RegisterResident(string unit, string name)
+     {
+         if (string.IsNullOrWhiteSpace(unit) || string.IsNullOrWhiteSpace(name))
+             throw new ArgumentException("戶號與姓名不可空白");
+         if (!_residents.TryGetValue(unit.Trim(), out var set))
+             _residents[unit.Trim()] = set = new HashSet<string>();
+         set.Add(name.Trim());
+@@ -32,16 +67,17 @@ public sealed class ParcelDesk
+     }
+ 
+     public Parcel? Find(string trackingNo) =>
+         _parcels.TryGetValue(trackingNo.Trim(), out var p) ? p : null;
+ 
+     public void Pickup(string trackingNo, string residentName)
+     {
+         var parcel = Find(trackingNo) ?? throw new InvalidOperationException("查無此單號");
++        if (parcel.IsReturned) throw new InvalidOperationException("包裹已退回");
+         if (!parcel.IsWaiting) throw new InvalidOperationException("包裹已領取");
+         if (string.IsNullOrWhiteSpace(residentName)) throw new ArgumentException("領取人不可空白");
+         var name = residentName.Trim();
+         if (!_residents.TryGetValue(parcel.Unit, out var set) || !set.Contains(name))
+             throw new InvalidOperationException("領取人不是該戶住戶");
+         parcel.PickedUpAt = _clock.Now;
+         parcel.PickedUpBy = name;
+     }
+diff --git a/tests/App.Tests/ParcelDeskTests.cs b/tests/App.Tests/ParcelDeskTests.cs
+index 0b6f95f..2000813 100644
+--- a/tests/App.Tests/ParcelDeskTests.cs
++++ b/tests/App.Tests/ParcelDeskTests.cs
+@@ -89,9 +89,93 @@ public class ParcelDeskTests
+     public void CountWaiting_excludes_taken()
+     {
+         var (desk, _) = Make();
+         desk.Receive("TW001", "3A-5");
+         desk.Receive("TW002", "9C-2");
+         desk.Pickup("TW002", "李大華");
+         Assert.Equal(1, desk.CountWaiting());
+     }
++
++    private static ParcelDesk Aged(out FixedClock clock)
++    {
++        var (desk, c) = Make();
++        clock = c;
++        desk.Receive("TW002", "3A-5");
++        desk.Receive("TW001", "3A-5");
++        c.Now = T0.AddDays(10);
++        desk.Receive("TW003", "9C-2");
++        c.Now = T0.AddDays(14);
++        return desk;
++    }
++
++    [Fact]
++    public void Overdue_threshold_and_order()
++    {
++        var desk = Aged(out var clock);
++        Assert.Equal(new[] { "TW001", "TW002" }, desk.Overdue().Select(p => p.TrackingNo));
++        clock.Now = T0.AddDays(14).AddSeconds(-1);
++        Assert.Empty(desk.Overdue());
++    }
++
++    [Fact]
++    public void Overdue_excludes_picked_and_returned()
++    {
++        var desk = Aged(out _);
++        desk.Pickup("TW001", "王小明");
++        desk.ReturnOverdue(new[] { "TW002" });
++        Assert.Empty(desk.Overdue());
++    }
++
++    [Fact]
++    public void Return_marks_status_time_and_leaves_waiting()
++    {
++        var desk = Aged(out var clock);
++        desk.ReturnOverdue(new[] { "TW001", " TW002 " });
++        var p = desk.Find("TW002")!;
++        Assert.Equal(ParcelStatus.Returned, p.Status);
++        Assert.Equal(clock.Now, p.ReturnedAt);
++        Assert.Equal(1, desk.CountWaiting());
++        Assert.Empty(desk.Waiting("3A-5"));
++    }
++
++    [Fact]
++    public void Return_batch_is_atomic()
++    {
++        var desk = Aged(out _);
++        Assert.Throws<InvalidOperationException>(() => desk.ReturnOverdue(new[] { "TW001", "NOPE" }));
++        Assert.Throws<InvalidOperationException>(() => desk.ReturnOverdue(new[] { "TW001", "TW003" }));
++        Assert.Throws<InvalidOperationException>(() => desk.ReturnOverdue(new[] { "TW001", "TW001" }));
++        Assert.Equal(3, desk.CountWaiting());
++        Assert.Null(desk.Find("TW001")!.ReturnedAt);
++    }
++
++    [Fact]
++    public void Return_rejects_picked_returned_and_empty()
++    {
++        var desk = Aged(out _);
++        desk.Pickup("TW001", "王小明");
++        Assert.Throws<InvalidOperationException>(() => desk.ReturnOverdue(new[] { "TW002", "TW001" }));
++        desk.ReturnOverdue(new[] { "TW002" });
++        Assert.Throws<InvalidOperationException>(() => desk.ReturnOverdue(new[] { "TW002" }));
++        Assert.Throws<ArgumentException>(() => desk.ReturnOverdue(Array.Empty<string>()));
++        Assert.Null(desk.Find("TW001")!.ReturnedAt);
++    }
++
++    [Fact]
++    public void Pickup_after_return_fails_with_returned_message()
++    {
++        var desk = Aged(out _);
++        desk.ReturnOverdue(new[] { "TW001" });
++        var ex = Assert.Throws<InvalidOperationException>(() => desk.Pickup("TW001", "王小明"));
++        Assert.Contains("已退回", ex.Message);
++    }
++
++    [Fact]
++    public void Picked_parcel_has_pickedup_status()
++    {
++        var (desk, _) = Make();
++        desk.Receive("TW001", "3A-5");
++        Assert.Equal(ParcelStatus.Waiting, desk.Find("TW001")!.Status);
++        desk.Pickup("TW001", "王小明");
++        Assert.Equal(ParcelStatus.PickedUp, desk.Find("TW001")!.Status);
++    }
+ }

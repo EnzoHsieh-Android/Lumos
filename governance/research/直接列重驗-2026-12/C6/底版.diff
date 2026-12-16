@@ -1,0 +1,231 @@
+diff --git a/src/App/App.csproj b/src/App/App.csproj
+new file mode 100644
+index 0000000..f361d24
+--- /dev/null
++++ b/src/App/App.csproj
+@@ -0,0 +1,7 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <TargetFramework>net9.0</TargetFramework>
++    <Nullable>enable</Nullable>
++    <ImplicitUsings>enable</ImplicitUsings>
++  </PropertyGroup>
++</Project>
+diff --git a/src/App/IClock.cs b/src/App/IClock.cs
+new file mode 100644
+index 0000000..901cca3
+--- /dev/null
++++ b/src/App/IClock.cs
+@@ -0,0 +1,12 @@
++namespace App;
++
++public interface IClock
++{
++    DateTime Now { get; }
++}
++
++public class FixedClock : IClock
++{
++    public DateTime Now { get; set; }
++    public FixedClock(DateTime now) => Now = now;
++}
+diff --git a/src/App/LaundryService.cs b/src/App/LaundryService.cs
+new file mode 100644
+index 0000000..088a240
+--- /dev/null
++++ b/src/App/LaundryService.cs
+@@ -0,0 +1,54 @@
++namespace App;
++
++public class LaundryService
++{
++    public const decimal PricePerPiece = 50m;
++    private readonly IClock _clock;
++    private readonly Dictionary<int, Ticket> _tickets = new();
++    private int _nextId = 1;
++
++    public LaundryService(IClock clock) => _clock = clock;
++
++    public Ticket Create(string customer, int pieces)
++    {
++        if (string.IsNullOrWhiteSpace(customer))
++            throw new ArgumentException("customer required");
++        if (pieces <= 0)
++            throw new ArgumentException("pieces must be positive");
++        var t = new Ticket
++        {
++            Id = _nextId++,
++            Customer = customer.Trim(),
++            Pieces = pieces,
++            Price = pieces * PricePerPiece,
++            ReceivedAt = _clock.Now,
++        };
++        _tickets[t.Id] = t;
++        return t;
++    }
++
++    public Ticket Get(int id) =>
++        _tickets.TryGetValue(id, out var t) ? t : throw new KeyNotFoundException($"ticket {id}");
++
++    public void MarkReady(int id)
++    {
++        var t = Get(id);
++        if (t.Status != TicketStatus.Received)
++            throw new InvalidOperationException("not in received state");
++        t.Status = TicketStatus.Ready;
++        t.ReadyAt = _clock.Now;
++    }
++
++    public decimal PickUp(int id)
++    {
++        var t = Get(id);
++        if (t.Status != TicketStatus.Ready)
++            throw new InvalidOperationException("ticket not ready");
++        t.Status = TicketStatus.PickedUp;
++        t.PickedUpAt = _clock.Now;
++        return t.Price;
++    }
++
++    public IReadOnlyList<Ticket> ListByCustomer(string customer) =>
++        _tickets.Values.Where(t => t.Customer == customer.Trim()).OrderBy(t => t.Id).ToList();
++}
+diff --git a/src/App/Ticket.cs b/src/App/Ticket.cs
+new file mode 100644
+index 0000000..851cf15
+--- /dev/null
++++ b/src/App/Ticket.cs
+@@ -0,0 +1,15 @@
++namespace App;
++
++public enum TicketStatus { Received, Ready, PickedUp }
++
++public class Ticket
++{
++    public int Id { get; init; }
++    public string Customer { get; init; } = "";
++    public int Pieces { get; init; }
++    public decimal Price { get; init; }
++    public DateTime ReceivedAt { get; init; }
++    public DateTime? ReadyAt { get; set; }
++    public DateTime? PickedUpAt { get; set; }
++    public TicketStatus Status { get; set; } = TicketStatus.Received;
++}
+diff --git a/tests/App.Tests/App.Tests.csproj b/tests/App.Tests/App.Tests.csproj
+new file mode 100644
+index 0000000..414c16c
+--- /dev/null
++++ b/tests/App.Tests/App.Tests.csproj
+@@ -0,0 +1,16 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <TargetFramework>net9.0</TargetFramework>
++    <Nullable>enable</Nullable>
++    <ImplicitUsings>enable</ImplicitUsings>
++    <IsPackable>false</IsPackable>
++  </PropertyGroup>
++  <ItemGroup>
++    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
++    <PackageReference Include="xunit" Version="2.9.2" />
++    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
++  </ItemGroup>
++  <ItemGroup>
++    <ProjectReference Include="../../src/App/App.csproj" />
++  </ItemGroup>
++</Project>
+diff --git a/tests/App.Tests/LaundryServiceTests.cs b/tests/App.Tests/LaundryServiceTests.cs
+new file mode 100644
+index 0000000..6ad83cf
+--- /dev/null
++++ b/tests/App.Tests/LaundryServiceTests.cs
+@@ -0,0 +1,91 @@
++using Xunit;
++namespace App.Tests;
++
++public class LaundryServiceTests
++{
++    private static readonly DateTime T0 = new(2026, 3, 1, 9, 0, 0);
++
++    private static (LaundryService, FixedClock) Make()
++    {
++        var clock = new FixedClock(T0);
++        return (new LaundryService(clock), clock);
++    }
++
++    [Fact]
++    public void Create_computes_price_and_trims_name()
++    {
++        var (s, _) = Make();
++        var t = s.Create("  Amy ", 3);
++        Assert.Equal(150m, t.Price);
++        Assert.Equal("Amy", t.Customer);
++        Assert.Equal(TicketStatus.Received, t.Status);
++    }
++
++    [Fact]
++    public void Create_rejects_bad_input()
++    {
++        var (s, _) = Make();
++        Assert.Throws<ArgumentException>(() => s.Create("", 2));
++        Assert.Throws<ArgumentException>(() => s.Create("Amy", 0));
++    }
++
++    [Fact]
++    public void MarkReady_records_time()
++    {
++        var (s, c) = Make();
++        var t = s.Create("Amy", 2);
++        c.Now = T0.AddHours(5);
++        s.MarkReady(t.Id);
++        Assert.Equal(TicketStatus.Ready, t.Status);
++        Assert.Equal(T0.AddHours(5), t.ReadyAt);
++    }
++
++    [Fact]
++    public void MarkReady_twice_fails()
++    {
++        var (s, _) = Make();
++        var t = s.Create("Amy", 2);
++        s.MarkReady(t.Id);
++        Assert.Throws<InvalidOperationException>(() => s.MarkReady(t.Id));
++    }
++
++    [Fact]
++    public void PickUp_returns_price_and_closes_ticket()
++    {
++        var (s, c) = Make();
++        var t = s.Create("Amy", 4);
++        s.MarkReady(t.Id);
++        c.Now = T0.AddDays(1);
++        Assert.Equal(200m, s.PickUp(t.Id));
++        Assert.Equal(TicketStatus.PickedUp, t.Status);
++        Assert.Equal(T0.AddDays(1), t.PickedUpAt);
++    }
++
++    [Fact]
++    public void PickUp_before_ready_or_twice_fails()
++    {
++        var (s, _) = Make();
++        var t = s.Create("Amy", 1);
++        Assert.Throws<InvalidOperationException>(() => s.PickUp(t.Id));
++        s.MarkReady(t.Id);
++        s.PickUp(t.Id);
++        Assert.Throws<InvalidOperationException>(() => s.PickUp(t.Id));
++    }
++
++    [Fact]
++    public void Unknown_ticket_throws()
++    {
++        var (s, _) = Make();
++        Assert.Throws<KeyNotFoundException>(() => s.Get(99));
++    }
++
++    [Fact]
++    public void ListByCustomer_returns_only_that_customer()
++    {
++        var (s, _) = Make();
++        s.Create("Amy", 1);
++        s.Create("Ben", 1);
++        s.Create("Amy", 2);
++        Assert.Equal(new[] { 1, 3 }, s.ListByCustomer("Amy").Select(t => t.Id));
++    }
++}

@@ -1,0 +1,213 @@
+diff --git a/src/App/App.csproj b/src/App/App.csproj
+new file mode 100644
+index 0000000..f361d24
+--- /dev/null
++++ b/src/App/App.csproj
+@@ -0,0 +1,7 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <TargetFramework>net9.0</TargetFramework>
++    <Nullable>enable</Nullable>
++    <ImplicitUsings>enable</ImplicitUsings>
++  </PropertyGroup>
++</Project>
+diff --git a/src/App/Booking.cs b/src/App/Booking.cs
+new file mode 100644
+index 0000000..5922a6c
+--- /dev/null
++++ b/src/App/Booking.cs
+@@ -0,0 +1,8 @@
++namespace App;
++
++public sealed record Booking(int Id, string Room, string Owner, DateTime Start, DateTime End);
++
++public sealed class BookingException : Exception
++{
++    public BookingException(string message) : base(message) { }
++}
+diff --git a/src/App/BookingService.cs b/src/App/BookingService.cs
+new file mode 100644
+index 0000000..8238e06
+--- /dev/null
++++ b/src/App/BookingService.cs
+@@ -0,0 +1,65 @@
++namespace App;
++
++public sealed class BookingService
++{
++    private readonly IClock _clock;
++    private readonly HashSet<string> _rooms;
++    private readonly List<Booking> _bookings = new();
++    private int _nextId = 1;
++
++    public BookingService(IClock clock, IEnumerable<string> rooms)
++    {
++        _clock = clock;
++        _rooms = new HashSet<string>(rooms);
++    }
++
++    public Booking Book(string room, string owner, DateTime start, DateTime end)
++    {
++        if (!_rooms.Contains(room)) throw new BookingException("查無此會議室");
++        if (string.IsNullOrWhiteSpace(owner)) throw new BookingException("預約人不可空白");
++        if (end <= start) throw new BookingException("結束時間必須晚於開始時間");
++        if (start < _clock.Now) throw new BookingException("不能預約過去的時間");
++        if (_bookings.Any(b => b.Room == room && start < b.End && b.Start < end))
++            throw new BookingException("該時段已被預約");
++        var booking = new Booking(_nextId++, room, owner, start, end);
++        _bookings.Add(booking);
++        return booking;
++    }
++
++    public bool Cancel(int id, string owner)
++    {
++        var b = _bookings.FirstOrDefault(x => x.Id == id);
++        if (b == null) return false;
++        if (b.Owner != owner) throw new BookingException("只有預約人可以取消");
++        _bookings.Remove(b);
++        return true;
++    }
++
++    public IReadOnlyList<Booking> ListByRoom(string room) =>
++        _bookings.Where(b => b.Room == room).OrderBy(b => b.Start).ToList();
++
++    public IReadOnlyList<Booking> ListByOwner(string owner) =>
++        _bookings.Where(b => b.Owner == owner).OrderBy(b => b.Start).ToList();
++
++    public bool IsFree(string room, DateTime start, DateTime end) =>
++        !_bookings.Any(b => b.Room == room && start < b.End && b.Start < end);
++
++    public Booking Move(int id, string owner, DateTime start, DateTime end)
++    {
++        var old = _bookings.FirstOrDefault(x => x.Id == id)
++            ?? throw new BookingException("查無此預約");
++        if (old.Owner != owner) throw new BookingException("只有預約人可以更動");
++        if (end <= start) throw new BookingException("結束時間必須晚於開始時間");
++        if (start < _clock.Now) throw new BookingException("不能預約過去的時間");
++        if (_bookings.Any(b => b.Id != id && b.Room == old.Room && start < b.End && b.Start < end))
++            throw new BookingException("該時段已被預約");
++        var moved = old with { Start = start, End = end };
++        _bookings[_bookings.IndexOf(old)] = moved;
++        return moved;
++    }
++
++    public IReadOnlyList<string> Rooms() => _rooms.OrderBy(r => r).ToList();
++
++    public IReadOnlyList<Booking> ListOn(DateTime day) =>
++        _bookings.Where(b => b.Start.Date == day.Date).OrderBy(b => b.Start).ToList();
++}
+diff --git a/src/App/Clock.cs b/src/App/Clock.cs
+new file mode 100644
+index 0000000..c1c6632
+--- /dev/null
++++ b/src/App/Clock.cs
+@@ -0,0 +1,9 @@
++namespace App;
++
++public interface IClock { DateTime Now { get; } }
++
++public sealed class FixedClock : IClock
++{
++    public DateTime Now { get; set; }
++    public FixedClock(DateTime now) { Now = now; }
++}
+diff --git a/tests/App.Tests/App.Tests.csproj b/tests/App.Tests/App.Tests.csproj
+new file mode 100644
+index 0000000..414c16c
+--- /dev/null
++++ b/tests/App.Tests/App.Tests.csproj
+@@ -0,0 +1,16 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <TargetFramework>net9.0</TargetFramework>
++    <Nullable>enable</Nullable>
++    <ImplicitUsings>enable</ImplicitUsings>
++    <IsPackable>false</IsPackable>
++  </PropertyGroup>
++  <ItemGroup>
++    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
++    <PackageReference Include="xunit" Version="2.9.2" />
++    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
++  </ItemGroup>
++  <ItemGroup>
++    <ProjectReference Include="../../src/App/App.csproj" />
++  </ItemGroup>
++</Project>
+diff --git a/tests/App.Tests/BookingServiceTests.cs b/tests/App.Tests/BookingServiceTests.cs
+new file mode 100644
+index 0000000..55571b5
+--- /dev/null
++++ b/tests/App.Tests/BookingServiceTests.cs
+@@ -0,0 +1,72 @@
++using Xunit;
++namespace App.Tests;
++
++public class BookingServiceTests
++{
++    private static readonly DateTime Now = new(2026, 3, 2, 8, 0, 0);
++    private static BookingService Make() => new(new FixedClock(Now), new[] { "A101", "B202" });
++    private static DateTime At(int day, int hour) => new(2026, 3, day, hour, 0, 0);
++
++    [Fact]
++    public void Book_ValidSlot_ReturnsBooking()
++    {
++        var b = Make().Book("A101", "amy", At(3, 9), At(3, 10));
++        Assert.Equal(1, b.Id);
++        Assert.Equal("A101", b.Room);
++    }
++
++    [Fact]
++    public void Book_OverlappingSlot_Throws()
++    {
++        var s = Make();
++        s.Book("A101", "amy", At(3, 9), At(3, 11));
++        Assert.Throws<BookingException>(() => s.Book("A101", "bob", At(3, 10), At(3, 12)));
++    }
++
++    [Fact]
++    public void Book_BackToBackSlots_Allowed()
++    {
++        var s = Make();
++        s.Book("A101", "amy", At(3, 9), At(3, 10));
++        s.Book("A101", "bob", At(3, 10), At(3, 11));
++        Assert.Equal(2, s.ListByRoom("A101").Count);
++    }
++
++    [Fact]
++    public void Book_PastOrBadRange_Throws()
++    {
++        var s = Make();
++        Assert.Throws<BookingException>(() => s.Book("A101", "amy", At(1, 9), At(1, 10)));
++        Assert.Throws<BookingException>(() => s.Book("A101", "amy", At(3, 10), At(3, 10)));
++        Assert.Throws<BookingException>(() => s.Book("Z999", "amy", At(3, 9), At(3, 10)));
++    }
++
++    [Fact]
++    public void Cancel_ByOwner_FreesSlot()
++    {
++        var s = Make();
++        var b = s.Book("A101", "amy", At(3, 9), At(3, 10));
++        Assert.True(s.Cancel(b.Id, "amy"));
++        s.Book("A101", "bob", At(3, 9), At(3, 10));
++    }
++
++    [Fact]
++    public void Cancel_ByOther_ThrowsAndUnknownReturnsFalse()
++    {
++        var s = Make();
++        var b = s.Book("A101", "amy", At(3, 9), At(3, 10));
++        Assert.Throws<BookingException>(() => s.Cancel(b.Id, "bob"));
++        Assert.False(s.Cancel(99, "amy"));
++    }
++
++    [Fact]
++    public void Move_ToFreeSlot_Updates_AndConflictThrows()
++    {
++        var s = Make();
++        var a = s.Book("A101", "amy", At(3, 9), At(3, 10));
++        s.Book("A101", "bob", At(3, 11), At(3, 12));
++        var m = s.Move(a.Id, "amy", At(3, 10), At(3, 11));
++        Assert.Equal(At(3, 10), m.Start);
++        Assert.Throws<BookingException>(() => s.Move(a.Id, "amy", At(3, 11), At(3, 12)));
++    }
++}
