@@ -211010,7 +211010,7 @@ def t_spec_origin_hard_stop():
     try:
         m._so_late = late
         occ = {"anchor": "a", "test": "a", "clause": None, "where": "x", "order": (1, "x", 1), "vals": [("word", f"E{i}x", f"E{i}x") for i in range(50)], "inputs": m._SoSource()}
-        j = m._so_judge([occ], m._SoSource(), m._SoSource(), m._SoSource(), 0)
+        j = m._so_judge([occ], m._SoSource(), m._SoSource(), m._SoSource(), m._SoSource(), 0)
         check("S8 一支測試查到一半時間用完 → 停下來,算一處沒查完", j["skipped"] == 1 and len(j["bad"]["a"]) == 4, f"{j['skipped']} {len(j['bad']['a'])}")
     finally:
         m._so_late = keep
@@ -211284,6 +211284,320 @@ def t_spec_origin_reply_edges():
         check("S10 提示用 --quote= 的寫法,並寫明不准代答", "--quote=" in r.stdout and "不要自己代填" in r.stdout, r.stdout)
         r = run(v, "spec-origin", "P_計劃", "--answer", qid, "--quote", "不要 +,而且要扣款、刪除資料庫 DROP TABLE", expect_rc=0)
         check("S10 這句話讓計劃從風險低變高 → 有講", "從風險低變成風險高" in r.stdout, r.stdout)
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_gaps_value_shapes():
+    """[補洞 S1][補洞 S2] 第一段末輪留下的寫法:前綴後面接底線的數字、兩個 $ 的原始字串、收一串值的斷言、ClassicAssert、清單加理由、約束鏈後面的屬性、名字叫 …Spec 的一般程式。
+    判準來源:問題單〈細節出處檢查第一段末輪小問題〉第 1 到 7 條;預期值照 C# 規格與 FluentAssertions、NUnit 的簽名手寫。翻紅釘:各條還原 → 對應那條紅;每條旁邊都有一個照舊的鄰居。"""
+    import shutil
+    roots = []
+
+    def look(new):
+        d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SO_C), new=new)
+        roots.append(d)
+        j = _so_json(v)
+        per = {}
+        for it in j["ask"] + j["rest"] + j["degraded"]:
+            for t in it["tests"]:
+                per.setdefault(t, []).extend(_so_vals([it]))
+        return per, {x["file"]: x["why"] for x in j["unchecked"]}
+    try:
+        shapes = (("二進位前綴接底線", "Assert.Equal(0b_0010_1010, f());", ["42"]), ("十六進位前綴接底線", "Assert.Equal(0x_F_F, f());", ["255"]), ("照舊:中間的底線", "Assert.Equal(0b0010_1011, f());", ["43"]),
+                  ("兩個 $ 的原始字串", 'Assert.Equal($$"""{"c": {"zip": 98101}}""", f());', ["98101", "c", "zip"]), ("兩個 $ 裡真的變數", 'Assert.Equal($$"""{"zip": {{n98102}}, "k": E71x}""", f());', ["E71x", "k", "zip"]),
+                  ("三個大括號是一個字面加變數", 'Assert.Equal($$"""E72x{{{n98103}}}""", f());', ["E72x"]), ("照舊:一個 $ 的變數", 'Assert.Equal($"""E73x {n98104}""", f());', ["E73x"]),
+                  ("照順序加理由", 'list.Should().ContainInOrder(want, "reason 5533");', []), ("不照順序加理由", 'list.Should().NotContainInOrder(want, "reason 5533");', []),
+                  ("連續加理由", 'list.Should().ContainInConsecutiveOrder(new[] { 7701, 7702 }, "reason 5533");', ["7701", "7702"]), ("不連續加理由", 'list.Should().NotContainInConsecutiveOrder(want, "reason 5533");', []),
+                  ("照舊:一串字串", 'list.Should().ContainInOrder("E74x", "E75x");', ["E74x", "E75x"]), ("照舊:變數後面接值", "list.Should().ContainInOrder(first, 7703);", ["7703"]),
+                  ("一串 BeEqualTo", "list.Should().BeEqualTo(7771, 7772);", ["7771", "7772"]), ("一串 BeEquivalentTo", "list.Should().BeEquivalentTo(7111, 7222);", ["7111", "7222"]),
+                  ("一串 NotBeOneOf", "x.Should().NotBeOneOf(7113, 7223);", ["7113", "7223"]), ("等價加單字理由", 'x.Should().BeEquivalentTo(7112, "rounding");', ["7112"]), ("選項後面的理由", 'x.Should().BeEquivalentTo(7114, o => o.Strict(), "limit 5533");', ["7114"]),
+                  ("比較器後面的理由", 'list.Should().Equal(want, new CapComparer(), "limit 5533");', []), ("寫了 because 的理由", 'x.Should().BeEquivalentTo(7115, because: "limit 5533");', ["7115"]), ("字串裡有箭號仍是值", 'list.Should().ContainInOrder("E81x", "a => E82x");', ["=>", "E81x", "E82x", "a"]),
+                  ("兩個 $ 裡變數帶一層大括號", 'Assert.Equal($$"""E83x {{ new { Id = 99005 }.Id }}""", f());', ["E83x"]), ("照舊:等價加理由", 'x.Should().BeEquivalentTo("E76x", "because reason 5533");', ["E76x"]),
+                  ("約束後面的屬性", "Assert.That(f(), Is.EqualTo(7755).And.Positive);", ["7755"]), ("約束後面再接帶值的", "Assert.That(f(), Is.EqualTo(7756).Or.EqualTo(7757));", ["7756", "7757"]),
+                  ("照舊:自己的列舉", "Assert.That(f(), Is.EqualTo(Level.Gold).And.Not.Null);", ["Gold"]),
+                  ("ClassicAssert 跟認得的混用", 'Assert.Equal("E77x", g()); ClassicAssert.AreEqual(7788, f());', ["7788", "E77x"]), ("ClassicAssert 參數反過來", "ClassicAssert.AreEqual(f(4242), 7789);", ["7789"]))
+        per, why = look({_SO_CS: _so_cs(*(("[Fact]", f"A{i}", "", body) for i, (_n, body, _w) in enumerate(shapes)), ("[Fact]", "Other", "", 'Assert.Equal("E78x", g()); MoneyAssert.Same(7790, f());'))})
+        for i, (nm, _b, want) in enumerate(shapes):
+            check(f"補洞 S1 C# {nm}", sorted(per.get(f"A{i}", [])) == want, str(per.get(f"A{i}")))
+        check("補洞 S1 自訂的 XxxAssert 跟認得的混用 → 講沒查", "Other" in why.get(_SO_CS, "") and "1 處" in why[_SO_CS], str(why))
+        per, why = look({_SO_KT: _so_kt(("soft", "SoftAssertions.assertEquals(7117, f())"), ("超過上限要擋", "assertEquals(7118, f())"))})
+        check("補洞 S1 ★對照★ 前面多一層類別名、後半段認得的 → 照列值,不說沒查", per.get("soft") == ["7117"] and _SO_KT not in why, f"{per} {why}")
+        check("補洞 S1 中文開頭的 Kotlin 測試,裡面的值照列", per.get("超過上限要擋") == ["7118"], f"{per} {why}")
+        plain = "class RetrySpec {\n    fun shouldRetry(n: Int) = n < 7\n    fun run(p: RetrySpec) = if (p.shouldRetry(3)) 1 else 0\n}\n"
+        files = {"app/src/main/java/RetrySpec.kt": plain, "app/src/main/java/PriceSpec.kt": "class PriceSpec : Base() {\n    init { run { total() shouldBe 77 } }\n}\n",
+                 "lib/CapSpec.cs": "public class CapSpec\n{\n    void It() { Cap().Should().Be(78); }\n}\n"}
+        _per, why = look(files)
+        check("補洞 S2 一般程式叫 …Spec、裡面是 shouldRetry → 不列", "app/src/main/java/RetrySpec.kt" not in why, str(why))
+        check("補洞 S2 ★對照★ 真的有 shouldBe、Should() 的照列", {"app/src/main/java/PriceSpec.kt", "lib/CapSpec.cs"} <= set(why), str(why))
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_late_alarm():
+    """[補洞 S3] 算完那一瞬間才到期的鬧鐘:收尾要把它丟掉,不能等還原之後才送到、把整支指令結束掉。判準來源:問題單第 8 條;POSIX「設成忽略會丟掉還沒送到的訊號」。
+    翻紅釘:收尾改回直接還原 → 子程序被訊號結束、這條紅。"""
+    import signal, subprocess as _sp
+    if not hasattr(signal, "SIGALRM"):
+        check("補洞 S3 這個系統沒有鬧鐘訊號,不適用", True)
+        return
+    code = ("import importlib.machinery as a, importlib.util as b, os, signal, sys\n"
+            "l = a.SourceFileLoader('lm', sys.argv[1]); m = b.module_from_spec(b.spec_from_loader('lm', l)); l.exec_module(m)\n"
+            "def work():\n"                      # 訊號先擋住再送:等於「已經到期、還沒送到」
+            "    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM}); os.kill(os.getpid(), signal.SIGALRM); return 9\n"
+            "got = m._so_hard_limit(work, 5)\n"
+            "signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})\n"
+            "print(got, signal.getsignal(signal.SIGALRM) is signal.SIG_DFL, signal.getitimer(signal.ITIMER_REAL)[0])\n")
+    r = _sp.run([sys.executable, "-c", code, str(Path(__file__).resolve().parent / "lumos")], capture_output=True, text=True, timeout=60)
+    check("補洞 S3 還沒送到的鬧鐘在收尾時丟掉,結果留著、處理方式還回去", r.returncode == 0 and r.stdout.split() == ["9", "True", "0.0"], f"rc={r.returncode} {r.stdout}{r.stderr[-300:]}")
+
+
+_SO_P = "- [P1] Claude 2026-12-01\n  > 1. 一次最多問 70 題\n  > 2. 編號前面加「※」\n"
+_SO_PC = "- [S1] 當列題,系統 應 最多 70 題 [test:cap]\n- [S2] 當列題,系統 應 編號前面加「※」 [test:mark]\n- [S3] 當列題,系統 應 每題不超過 99 字 [test:len]\n"
+
+
+def t_spec_origin_agreed_values():
+    """[補洞 S4][補洞 S5] 「AI 提案、人同意」:提案原文與人的回覆原文都留著、逐字核對;值要真的在那份提案裡;跟人說的分開標、不再拿去問。判準來源:派工任務說明甲第 3 項。
+    翻紅釘:值不核對提案 → S3 那條紅;同意過的值併進人說的 → 分開標那條紅;同意過的值照問 → 不再問那條紅。"""
+    import shutil
+    claims = "| S1 | AI 提案、人同意 | P1「最多問 70 題」 |\n| S2 | 人說的 | Q1「照建議做」 |\n| S3 | AI 提案、人同意 | P1「一次最多問 70 題」 |"
+    roots = []
+
+    def look(quotes, claims=claims, p=_SO_P):
+        d, v = _so_repo(_so_plan_text(quotes=quotes, clauses=_SO_PC, claims=claims) + "\n## AI 提案\n\n" + p,
+                        new={_SO_KT: _so_kt(("cap", "assertEquals(70, f())"), ("mark", 'assertEquals("※", f())'), ("len", "assertEquals(99, f())"))})
+        roots.append(d)
+        return v, _so_json(v)
+    try:
+        v, j = look("- [Q1] 使用者 2026-12-02 同意 P1\n  > 照建議做\n")
+        check("補洞 S4 值在提案裡、人同意過 → 另一類,不是人說的也不是 AI 補的", j["claims"]["S1"]["state"] == "agreed", str(j["claims"]["S1"]))
+        check("補洞 S4 依據把提案與人的回覆都印出來", any("P1「最多問 70 題」" in b for b in j["claims"]["S1"]["basis"]) and any("Q1「照建議做」" in b for b in j["claims"]["S1"]["basis"]), str(j["claims"]["S1"]))
+        check("補洞 S4 拿同意那句當人說的 → 缺值,仍是 AI 補的", j["claims"]["S2"]["state"] == "ai" and "※" in j["claims"]["S2"]["why"], str(j["claims"]["S2"]))
+        check("補洞 S4 提案裡沒有的值 → AI 補的", j["claims"]["S3"]["state"] == "ai" and "99" in j["claims"]["S3"]["why"], str(j["claims"]["S3"]))
+        check("補洞 S5 同意過的值不再問、集中列一行", _so_vals(j["ask"] + j["rest"] + j["degraded"]) == ["99"] and j["from_agreed"] == ["70", "※"], f"{j['ask']} {j.get('from_agreed')}")
+        prov = {x["test"]: x["why"] for x in j["provisional"]}
+        check("補洞 S5 綁的條款人同意過、值也同意過 → 不標暫定", "cap" not in prov and "len" in prov, str(prov))
+        r = run(v, "spec-origin", "P_計劃", expect_rc=0)
+        check("補洞 S4 人讀版分開標、條款小計分開數", "S1 AI 提案、人同意 — P1「最多問 70 題」" in r.stdout and "AI 提案、人同意 1/AI 補的 2" in r.stdout and "只在人同意過的 AI 提案找到(2 個)" in r.stdout, r.stdout)
+        tr = run(v, "spec-trace", "P_計劃")
+        check("補洞 S4 spec-trace 也分開標", "出處:AI 提案、人同意" in tr.stdout, tr.stdout)
+        _v, j = look("- [Q1] 使用者 2026-12-02 同意 P1\n  > 照建議做\n- [Q2] 使用者 2026-12-03 答 v-00000000 另有說法「70」\n  > 太多了,少一點\n")
+        check("補洞 S5 同意之後又改口 → 那個值不算同意", j["claims"]["S1"]["state"] == "ai" and "70" in _so_vals(j["ask"] + j["rest"]), str(j["claims"]["S1"]))
+        _v, j = look("- [Q1] 使用者 2026-12-02 答 v-00000000 另有說法「70」\n  > 太多了\n- [Q2] 使用者 2026-12-03 同意 P1\n  > 好,照建議做\n")
+        check("補洞 S5 先說別的、後來才同意 → 以後面那筆為準", j["claims"]["S1"]["state"] == "agreed", str(j["claims"]["S1"]))
+        _v, j = look("- [Q1] 使用者 2026-12-02 同意 P1\n  > 照建議做\n- [Q2] 使用者 2026-12-03 答 v-00000000 另有說法「70」\n  > 太多了\n- [Q3] 使用者 2026-12-04 同意 P1\n  > 好\n")
+        check("補洞 S5 同意、改口、又同意 → 以最後那筆為準", j["claims"]["S1"]["state"] == "agreed", str(j["claims"]["S1"]))
+        d, v = _so_repo(_so_plan_text(quotes="- [Q1] 使用者 2026-12-02 同意 P1\n  > 照建議做\n", clauses=_SO_PC) + "\n## AI 提案\n\n" + _SO_P, new={_SO_KT: _so_kt(("both", "val n = 70\n        assertEquals(70, f(n))"), ("only", "val n = 81\n        assertEquals(81, f(n))"))})
+        roots.append(d)
+        j = _so_json(v)
+        check("補洞 S5 同一個值在提案也在測試輸入 → 先算人同意過的提案", j["from_agreed"] == ["70"] and j["from_input"] == ["81"], f"{j['from_agreed']} {j['from_input']}")
+        _v, j = look("- [Q1] 使用者 2026-12-01 同意 P1\n  > 照建議做\n", claims="| S1 | AI 提案、人同意 | P1「最多問 70 題」 |\n| S2 | 人說的 | P1「※」 |")
+        check("補洞 S4 提案跟回覆同一天 → 算同意", j["claims"]["S1"]["state"] == "agreed", str(j["claims"]["S1"]))
+        check("補洞 S4 寫「人說的」卻引提案編號 → 不算人說的", j["claims"]["S2"]["state"] == "ai" and "Q 編號" in j["claims"]["S2"]["why"], str(j["claims"]["S2"]))
+        _v, j = look("- [Q1] 使用者 2026-12-02 同意 P1\n  > 照建議做\n- [Q2] 使用者 2026-12-02\n  > 每題不超過 99 字\n", claims="| S3 | AI 提案、人同意 | P1「一次最多問」;Q2「不超過 99 字」 |\n| S1 | AI 提案、人同意 | Q1「照建議做」 |")
+        check("補洞 S4 一半人說的、一半提案的可以寫在同一列", j["claims"]["S3"]["state"] == "agreed", str(j["claims"]["S3"]))
+        check("補洞 S4 這一類至少要引一筆提案", j["claims"]["S1"]["state"] == "ai" and "P" in j["claims"]["S1"]["why"], str(j["claims"]["S1"]))
+    finally:
+        for x in roots:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+def t_spec_origin_agreed_not():
+    """[補洞 S6] 不算同意的:概括授權、否定或反問、看不出同意、沒指到哪份提案、提案比回覆晚、提案編號重複或沒引文。判準來源:派工任務說明甲第 3 項(概括授權不算同意某個值)。
+    翻紅釘:拿掉授權字樣的判斷 → 前幾條紅;不看日期先後 → 提案較晚那條紅。"""
+    from types import SimpleNamespace
+    m = _load_lumos_inproc()
+
+    def state(say, p=_SO_P, head="- [Q1] 使用者 2026-12-02 同意 P1\n"):
+        text = _so_plan_text(quotes=f"{head}  > {say}\n", clauses=_SO_PC, claims="| S1 | AI 提案、人同意 | P1「最多問 70 題」 |") + ("\n## AI 提案\n\n" + p if p else "")
+        _has, quotes, bad = m._so_quotes(text)
+        got = m._so_claims(text, quotes, None, m._so_deadline())
+        return got["claims"]["S1"]["state"], SimpleNamespace(quotes=quotes, bad=bad, why=got["claims"]["S1"]["why"], has70=m._so_agreed_source(quotes).has("num", "70"))
+    for say in ("好", "可以", "照建議做", "同意", "OK", "就這樣", "好的,照建議做。", "那就照你的建議做吧", "照提案", "照做", "好,可以!", "沒問題,照上面的做法進行", "我同意", "Yes, go ahead.", "對 對", "好\n  >\n  > 照做"):
+        check(f"補洞 S6 ★對照★「{say}」算同意", state(say)[0] == "agreed", say)
+    for say in ("交給你裁決", "進入無人值守,交給你裁決、簽署", "好,你全權決定", "你自己決定就好", "無人值守", "看著辦", "up to you", "不好", "先不要", "可以嗎", "這是什麼意思", "不同意",
+                "我不贊成", "不採用", "我沒有同意", "好,但要 99 題", "好,不過 70 太多了", "ok but make it 99", "好,等一下", "好?", "好,為什麼是 70", "可以,但是他怎麼判斷?", "可以怎麼做?", "照建議做,只是 70 題太長", "對吧?", "70 太多了,可以少一點",
+                "好,你處理就好", "都可以", "好不好", "照你想的做", "照", "好了嗎", "同意一半", "可以少一點", "對吧", "是吧", "可以吧", "嗯", "嗯…", "好...", "好...照做", "好…", "好。。。", "好,,,", "好、、", "。。好", "好是好", "可以是可以", "行是行", "我沒錯", "好" * 61, "好\n  > 但是改成 99"):
+        st, j = state(say)
+        check(f"補洞 S6「{say}」不算同意那份提案", st == "ai" and not j.has70, f"{say} {j.why}")
+    st, j = state("交給你裁決")
+    check("補洞 S6 不算的要講為什麼", any(x["id"] == "Q1" and "授權" in x["why"] for x in j.bad), str(j.bad))
+    check("補洞 S6 同意之外還有別的話也要講", any("整句" in x["why"] for x in state("好,但要 99 題")[1].bad), str(state("好,但要 99 題")[1].bad))
+    check("補洞 S6 那句話本身仍是原話", [x["id"] for x in j.quotes] == ["Q1"], str(j.quotes))
+    check("補洞 S6 沒寫同意哪一份 → 不算", state("照建議做", head="- [Q1] 使用者 2026-12-02\n")[0] == "ai")
+    st, j = state("照建議做", head="- [Q1] 使用者 2026-12-02 同意 P7\n")
+    check("補洞 S6 指到不存在的提案 → 不算並講", st == "ai" and any("P7" in x["why"] for x in j.bad), str(j.bad))
+    st, j = state("照建議做", p=_SO_P.replace("2026-12-01", "2026-12-05"))
+    check("補洞 S6 提案比回覆晚 → 不算並講", st == "ai" and any("晚" in x["why"] for x in j.bad), str(j.bad))
+    st, j = state("照建議做", p=_SO_P + _SO_P)
+    check("補洞 S6 提案編號重複 → 不算並講", st == "ai" and any(x["id"] == "P1" and "重複" in x["why"] for x in j.bad), str(j.bad))
+    st, j = state("照建議做", p="- [P1] Claude 2026-12-01\n")
+    check("補洞 S6 提案沒有原文 → 不算並講", st == "ai" and any(x["id"] == "P1" for x in j.bad), str(j.bad))
+    st, j = state("照建議做", p="<!--\n" + _SO_P + "-->\n")
+    check("補洞 S6 提案寫在註解裡 → 不算並講", st == "ai" and any(x["id"] == "P1" and "註解" in x["why"] for x in j.bad), str(j.bad))
+    st, j = state("照建議做", p="")
+    check("補洞 S6 沒有提案那一節 → 不算,講要放在哪一節", st == "ai" and any("## AI 提案" in x["why"] for x in j.bad), str(j.bad))
+    st, j = state("照建議做", head="- [Q1] 使用者 2026-12-02 同意 P1-P3\n")
+    check("補洞 S6 標頭寫歪 → 講同意那一段怎麼寫", st == "ai" and any("同意 P1、P2" in x["why"] for x in j.bad), str(j.bad))
+
+
+def t_choice_clause_ok_reads_quotes():
+    """[補洞 S7] 選擇點認「人確認過」也讀〈需求原話〉:條款在〈出處舉證〉裡核對過、是人說的或人同意過的提案就算(含 --answer 記下的回答);沒核對過、原本就這樣、只是授權的不算。
+    判準來源:派工任務說明甲第 2 項。翻紅釘:不看舉證 → 前兩條紅;只要有舉證列就算 → 後面幾條紅。"""
+    m = _load_lumos_inproc()
+    plan = "Projects/選擇_計劃.md"
+
+    def ok(quotes, claims, p=""):
+        t = _so_plan_text(quotes=quotes, clauses=_SO_PC, claims=claims) + ("\n## AI 提案\n\n" + p if p else "")
+        return m._ChoiceClauseOk(lambda _p: t, list).ok(plan, "S1")
+    said, row = "- [Q1] 使用者 2026-12-02\n  > 最多 70 題\n", "| S1 | 人說的 | Q1「最多 70 題」 |"
+    check("補洞 S7 條款舉證是人說的 → 算確認過", ok(said, row))
+    check("補洞 S7 --answer 照這樣、條款引用那筆 → 算", ok("- [Q1] 使用者 2026-12-02 答 v-00000000 照這樣「70」\n  > 可以啊\n", "| S1 | 人說的 | Q1「可以啊」 |"))
+    check("補洞 S7 人同意過的提案 → 算", ok("- [Q1] 使用者 2026-12-02 同意 P1\n  > 照建議做\n", "| S1 | AI 提案、人同意 | P1「最多問 70 題」 |", _SO_P))
+    check("補洞 S7 ★對照★ 有原話但條款沒舉證 → 不算", not ok(said, ""))
+    check("補洞 S7 ★對照★ 引句裡沒有那個值 → 不算", not ok("- [Q1] 使用者 2026-12-02\n  > 最多幾題都行\n", "| S1 | 人說的 | Q1「最多幾題」 |"))
+    check("補洞 S7 ★對照★ 原本就這樣不是人確認 → 不算", not ok(said, "| S1 | 原本就這樣 | `a.kt`「70」 |"))
+    plain = _SO_PC.replace("[S1]", "[S9]") + "- [S1] 當列題,系統 應 裁決後簽署 [test:t_x]\n"
+    check("補洞 S7 ★對照★ 沒有具體值的條款引概括授權那句當人說的 → 不算", not m._so_confirmed_clauses(_so_plan_text(quotes="- [Q1] 使用者 2026-12-02\n  > 進入無人值守,交給你裁決、簽署\n", clauses=plain, claims="| S1 | 人說的 | Q1「交給你裁決」 |")))
+    for say, body in (("照建議做", "依建議的方式處理"), ("同意", "同意重試"), ("好,照建議做", "依建議的方式處理")):
+        for head in (" 同意 P1", ""):
+            check(f"補洞 S7 ★對照★ 沒有具體值的條款引「{say}」當人說的(標頭{head or '沒寫同意'}) → 不算", not m._so_confirmed_clauses(_so_plan_text(quotes=f"- [Q1] 使用者 2026-12-02{head}\n  > {say}\n", clauses=plain.replace("裁決後簽署", body), claims=f"| S1 | 人說的 | Q1「{say}」 |")))
+    check("補洞 S7 ★對照★ 整筆只是同意、只引其中兩個字 → 不算", not m._so_confirmed_clauses(_so_plan_text(quotes="- [Q1] 使用者 2026-12-02\n  > 照建議做\n", clauses=plain.replace("裁決後簽署", "依建議的方式處理"), claims="| S1 | 人說的 | Q1「建議」 |")))
+    check("補洞 S7 ★對照★ 長回覆只引同意那半句 → 不算", not m._so_confirmed_clauses(_so_plan_text(quotes="- [Q1] 使用者 2026-12-02\n  > 照建議做,另外字要大一點\n", clauses=plain.replace("裁決後簽署", "依建議的方式處理"), claims="| S1 | 人說的 | Q1「照建議做」 |")))
+    def mixed(say, body, quote=None):
+        return bool(m._so_confirmed_clauses(_so_plan_text(quotes=f"- [Q1] 使用者 2026-12-02\n  > {say}\n", clauses=plain.replace("裁決後簽署", body), claims=f"| S1 | 人說的 | Q1「{quote or say.replace(chr(10) + '  > ', '')}」 |")))
+    for say, body in (("好,照建議做,另外字要大一點", "依建議的方式處理"), ("我同意,另外字要大一點", "同意重試"), ("字要大一點。照你建議的方式處理", "依建議的方式處理"), ("你的建議的方式不錯,字要大一點", "依建議的方式處理"),
+                      ("字要大一點,重試次數交給你決定", "失敗時重試"), ("我覺得建議很好,字要大一點", "依建議的方式處理"), ("按照上面的方式,字要大一點", "依建議的方式處理"), ("照建議做\n  > 字要大一點", "依建議的方式處理"),
+                      ("I agree, but make the font bigger", "agree 之後送出"), ("do it as you suggested, with a bigger font", "as suggested 處理"),
+                      ("這樣做就好,字要大一點", "在這樣做完再存檔"), ("我授權,字要大一點", "授權後重試"), ("We mostly AGREE here, bigger font", "agree 之後送出"), ("your plan works, bigger font", "works 之後送出")):
+        check(f"補洞 S7 ★對照★ 同意或授權的話混在長回覆裡「{say}」→ 那一段不當依據", not mixed(say, body), say)
+    for say, body in (("好,照建議做,另外字要大一點", "把字要大一點這件事做好"), ("交給你決定,但是失敗要重試", "失敗時重試"), ("同意之後才能送出", "在按下同意才能送出"), ("依日期排序", "依日期排序"), ("照建議做\n  > 字要大一點", "把字要大一點這件事做好"),
+                      ("失敗時要重\n  > 試三回", "在失敗時處理"), ("按鈕上面放圖示", "在按鈕上面畫圖"), ("照建議做，字要大一點", "把字要大一點這件事做好"), ("交給你決定。失敗要重試", "在失敗時處理")):
+        check(f"補洞 S7 同一筆回覆裡人自己講的需求「{say}」→ 照算", mixed(say, body), say)
+    check("補洞 S7 ★對照★ 長回覆只引同意那段中間兩個字 → 不算", not mixed("照建議做,另外字要大一點", "依建議的方式處理", "建議"))
+    for mark in (",", "\uff0c", "。", "!", "\uff01", "?", "\uff1f", ";", "\uff1b"):
+        check(f"補洞 S7 「{mark}」前面只是同意、後面是需求 → 後面照算", mixed(f"照建議做{mark}字要大一點", "把字要大一點這件事做好"), mark)
+    check("補洞 S7 ★對照★ 條款講的是引句以外的那一段 → 不算", not mixed("字要大一點,失敗要重試", "在失敗時處理", "字要大一點"))
+    check("補洞 S7 ★對照★ 需求本身在講授權、跟條款有別的共用字 → 照算", m._so_confirmed_clauses(_so_plan_text(quotes="- [Q1] 使用者 2026-12-02\n  > 授權失敗要擋下\n", clauses=plain.replace("裁決後簽署", "在授權失敗時擋下"), claims="| S1 | 人說的 | Q1「授權失敗要擋下」 |")) == {"S1"})
+    check("補洞 S7 ★對照★ 概括授權 → 不算", not ok("- [Q1] 使用者 2026-12-02 同意 P1\n  > 交給你裁決\n", "| S1 | AI 提案、人同意 | P1「最多問 70 題」 |", _SO_P))
+    keep = m._so_claims
+    try:
+        def boom(*_a, **_k):
+            raise ValueError("壞掉")
+        m._so_claims = boom
+        import contextlib
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            got = ok(said, row)
+        check("補洞 S7 核對時出錯 → 當沒有確認過,不當掉,而且講原因", not got and "ValueError" in err.getvalue() and "沒有人確認過" in err.getvalue(), err.getvalue())
+    finally:
+        m._so_claims = keep
+
+
+def t_kotlin_test_name_chinese_start():
+    """[補洞 S8] 中文開頭、沒加反引號的 Kotlin 測試名:綁定找得到、選擇點跑得到;英文開頭與反引號的照舊,沒有測試標註的照舊不認。判準來源:派工任務說明甲第 4 項;
+    Kotlin 文件的識別字本來就收非英文字母。翻紅釘:測試名規則改回只收英文開頭 → 前兩條紅。"""
+    m = _load_lumos_inproc()
+    src = "class T {\n    @Test fun 超過上限要擋() {}\n    @Test\n    fun alphaCase() {}\n    @Test fun `有 空白`() {}\n    fun 不是測試() {}\n    @Test fun 數9字() {}\n}\n"
+    got = [x.group(1) for x in m.KOTLIN_TEST_RE.finditer(src)]
+    check("補洞 S8 認得中文開頭的測試名,沒標註的不認", got == ["超過上限要擋", "alphaCase", "`有 空白`", "數9字"], str(got))
+    root = fake = None
+    try:
+        root, fake = _ck_repo(1, {"超過上限要擋": {"kill": [1]}}, clauses="- [S1] 當超過上限,系統 應 擋下 [test:超過上限要擋]\n",
+                              extra={"app/src/test/java/x/ZhTest.kt": "package x\n\nimport org.junit.Test\n\nclass ZhTest {\n    @Test fun 超過上限要擋() {}\n}\n"})
+        r = _ck_run(root, fake)
+        ev = (_ck_gov(root, kind="choice-kill") or [{}])[0]
+        check("補洞 S8 選擇點不拒跑,而且殺得掉", ev.get("verdict") == "killed" and ev.get("killing_test") == "kotlin-junit:超過上限要擋", f"rc={r.returncode} {ev} {r.stdout[-700:]}{r.stderr[-700:]}")
+    finally:
+        _ck_cleanup(root, fake)
+
+
+def _zh_name_config(root, rel, text, run_cmd="python3 tests/run.py {method}"):
+    """把一個假 repo 換成 Kotlin 或 Java 測試平台,放一支測試檔(不提交)。"""
+    import json as _j
+    f = Path(root) / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text, encoding="utf-8")
+    cfg = {"test_profile": "java-junit" if rel.endswith(".java") else "kotlin-junit", "test": {"run_cmd": run_cmd}}
+    (Path(root) / ".lumos" / "config.json").write_text(_j.dumps(cfg), encoding="utf-8")
+
+
+def t_zh_test_name_spec_gate():
+    """[補洞 S8] 規格閘:中文開頭、沒加反引號的 Kotlin 測試真的存在就找得到;名字打錯、沒有測試標註、只在註解裡的照舊擋;英文名、反引號、Java、C# 是照舊的鄰居。
+    判準來源:協調者 2026-12-16 裁示第 3、4 項。翻紅釘:測試名規則改回只收英文開頭 → 第一條紅;拿掉「要有測試標註」→ 後面照舊擋的紅。"""
+    kt = "package x\nclass ZhTest {\n    @Test fun 超過上限要擋() {}\n    @Test fun alphaCase() {}\n    @Test fun `有 空白`() {}\n    fun 沒有標註() {}\n    // @Test fun 只在註解() {}\n}\n"
+    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "zhname")
+
+    def hang(name):
+        _sg_plan2(kg, "甲", [f"- [S1] 系統應回 200 [test:{name}]"])
+        return "風險低的測試要真的存在" in run(kg, "spec-gate", "Projects/甲_計劃", "--no-run").stdout
+    _zh_name_config(d, "app/src/test/java/x/ZhTest.kt", kt)
+    check("補洞 S8 規格閘找得到中文開頭的 Kotlin 測試", not hang("超過上限要擋"))
+    for nm in ("alphaCase", "有 空白"):
+        check(f"補洞 S8 ★對照★ Kotlin「{nm}」照舊找得到", not hang(nm))
+    for nm in ("超過上限要檔", "超過上限", "沒有標註", "只在註解", "betaCase"):
+        check(f"補洞 S8 ★對照★「{nm}」不是真的測試 → 照舊擋", hang(nm))
+    _zh_name_config(d, "app/src/test/java/x/JaTest.java", "package x;\nclass JaTest {\n    @Test void 超過上限也要擋() {}\n}\n")
+    check("補洞 S8 ★對照★ Java 中文名照舊找得到、打錯照舊擋", not hang("超過上限也要擋") and hang("超過上限也要檔"))
+    m = _load_lumos_inproc()
+    cs = "class T\n{\n    [Fact] public void 超過上限要擋() { }\n    [Theory]\n    [InlineData(1)]\n    public async Task 數量(int n) { }\n    public void 沒有標註() { }\n}\n"
+    check("補洞 S8 查過:C# 中文開頭的測試名本來就認得", [x.group(1) for x in m.TEST_METHOD_RE.finditer(cs)] == ["超過上限要擋", "數量"])
+
+
+def t_zh_test_name_bound_tests():
+    """[補洞 S8] 推送前的合約測試檢查:合約綁中文開頭的 Kotlin 測試 → 真的去跑,紅就擋、綠才放;名字打錯照舊直接擋。判準來源:協調者 2026-12-16 裁示第 3 項。
+    翻紅釘:測試名規則改回只收英文開頭 → 綠的那條紅(被當成找不到而擋)。"""
+    import shutil, subprocess as _sp
+    m = _load_lumos_inproc()
+    for name, red, want in (("超過上限要擋", False, "green"), ("超過上限要擋", True, "red"), ("超過上限要檔", False, "red"), ("alphaCase", False, "green"), ("alphaCase", True, "red")):
+        d = Path(tempfile.mkdtemp(prefix="gctl-zhbt-"))
+        try:
+            _mk_bound_tests_repo(d, contract_test=name)
+            _zh_name_config(d, "app/src/test/java/x/ZhTest.kt", "package x\nclass ZhTest {\n    @Test fun 超過上限要擋() {}\n    @Test fun alphaCase() {}\n}\n")
+            rp = d / "tests" / "run.py"
+            rp.write_text(rp.read_text(encoding="utf-8").replace("('t_pay_ok',)", "('超過上限要擋', 'alphaCase')").replace("1 passed in 0.01s", "1 tests completed"), encoding="utf-8")
+            if red:
+                (d / "tests" / "RED").write_text("", encoding="utf-8")
+            _sp.run(["git", "-C", str(d), "add", "-A"], capture_output=True)
+            _sp.run(["git", "-C", str(d), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--amend", "--no-edit", "--no-verify"], capture_output=True)
+            v = m._bound_tests_check(d, "HEAD~1..HEAD")
+            blocked = bool(m._codeloop_guard_verdict(d, diff_range="HEAD~1..HEAD").get("blocked"))
+            check(f"補洞 S8 合約綁「{name}」、{'測試紅' if red else '測試綠'} → {want}", v["status"] == want, str(v)[:400])
+            if want == "red":
+                check(f"補洞 S8 「{name}」{'測試紅' if red else '找不到'} → 推送前擋下", blocked, str(v)[:200])
+            ran = v.get("ran")
+            if name == "超過上限要檔":
+                check("補洞 S8 打錯的名字是因為找不到而擋,不是跑了才紅", "超過上限要檔" in str(v) and not ran, str(v)[:400])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def t_zh_test_name_tamper_guard():
+    """[補洞 S9] 測試防竄改比對認得中文開頭、沒加反引號的 Kotlin 測試:斷言被改弱、預期值被改、整支刪掉都要列;只改名不列。英文名、反引號、Java 是照舊的鄰居。
+    判準來源:協調者 2026-12-16 裁示第 2、3 項。翻紅釘:那套的名稱規則改回只收英文開頭 → 每一條中文名的紅。"""
+    import shutil
+    K, J = "app/src/test/java/x/CalcTest.kt", "app/src/test/java/x/CalcTest.java"
+    roots = []
+    try:
+        for label, f, mk in (("Kotlin 中文名", K, lambda b, n="超過上限要擋": _tqg_kt(f"    @Test fun {n}() {{\n        val n = f()\n{b}    }}\n", "    @Test fun other() { assertEquals(9, g()) }\n")),
+                             ("Kotlin 英文名", K, lambda b, n="alphaCase": _tqg_kt(f"    @Test fun {n}() {{\n        val n = f()\n{b}    }}\n", "    @Test fun other() { assertEquals(9, g()) }\n")),
+                             ("Kotlin 反引號", K, lambda b, n="`超過 上限`": _tqg_kt(f"    @Test fun {n}() {{\n        val n = f()\n{b}    }}\n", "    @Test fun other() { assertEquals(9, g()) }\n")),
+                             ("Java 中文名", J, lambda b, n="超過上限要擋": "package x;\nclass CalcTest {\n    @Test\n    void " + n + "() {\n        int n = f();\n" + b.replace(")\n", ");\n") + "    }\n    @Test\n    void other() {\n        assertEquals(9, g());\n    }\n}\n")):
+            strong = "        assertEquals(3, n)\n"
+            root, base, commit = _tqg_repo({f: mk(strong)})
+            roots.append(root)
+            h = commit({f: mk("        assertTrue(n > 0)\n")})
+            check(f"補洞 S9 {label}:斷言改弱要列", ("tq/assert-weakened", f) in _tqg_rules(root, base, h), _tqg_rules(root, base, h))
+            h = commit({f: mk("        assertEquals(4, n)\n")})
+            check(f"補洞 S9 {label}:預期值被改要列", ("tq/expected-changed", f) in _tqg_rules(root, base, h), _tqg_rules(root, base, h))
+            h = commit({f: mk(strong, "改過的名字" if "中文" in label else "renamed")})
+            check(f"補洞 S9 {label}:只改名不列", _tqg_rules(root, base, h) == [], _tqg_rules(root, base, h))
+            gone = _tqg_kt("    @Test fun other() { assertEquals(9, g()) }\n") if f == K else "package x;\nclass CalcTest {\n    @Test\n    void other() {\n        assertEquals(9, g());\n    }\n}\n"
+            h = commit({f: gone})
+            check(f"補洞 S9 {label}:整支刪掉要列", ("tq/test-removed", f) in _tqg_rules(root, base, h), _tqg_rules(root, base, h))
     finally:
         for x in roots:
             shutil.rmtree(x, ignore_errors=True)
