@@ -95107,7 +95107,7 @@ def t_lumos_module_level_regex_loads_on_old_python():
     re.compile 不能用 3.11 才有的寫法(佔有式量詞 *+ ++ ?+ {m,n}+、原子群組 (?>…));那種正規式要等第一次用到才編(_lazy_re)。
     這條不靠機器上有沒有舊版直譯器(t_lumos_old_python_reexec_or_explain 在沒有舊版的機器與 CI 上驗不到):直接解析原始碼,
     把模組層(函式本體以外)每一支字面 re.compile 的 pattern 交給正規式剖析器,看裡面有沒有那兩種節點。
-    應抓到的錯:模組層直接 re.compile 一支佔有式量詞的 pattern(2026-10-20 _C_STRIP_RE、_RAW_TITLE_RE 就是)→ ①紅。"""
+    應抓到的錯:模組層直接 re.compile 一支佔有式量詞的 pattern(2026-10-20 _C_STRIP_RE、_RAW_TITLE_RE 就是)→ ①紅;pattern 用 + 拼出來(2026-12-16 _SO_TOK_RE 就是,① 看不到)→ ②紅。"""
     import ast as _ast
     # 剖析器真的認得出新寫法(不然 ① 永遠綠);字元類裡的 *+ 不算
     check("⓪剖析器認得佔有式量詞與原子群組", _re_has_new_syntax(r"a*+") and _re_has_new_syntax(r"(?>a)")
@@ -95116,6 +95116,10 @@ def t_lumos_module_level_regex_loads_on_old_python():
     found = _module_level_re_compiles(_ast.parse(Path(GRAPHCTL).read_text(encoding="utf-8")))
     offenders = [f"第 {ln} 行" for ln, pat in found if _re_has_new_syntax(pat)]
     check("①模組層的 re.compile 沒有 3.11 才有的寫法", len(found) > 50 and not offenders, f"掃到 {len(found)} 支;違規:{offenders}")
+    # ① 只看得到直接寫死的 pattern;用 + 或變數拼出來的要看載入之後的成品
+    made = {n: v.pattern for n, v in vars(_load_lumos_inproc()).items() if isinstance(v, re.Pattern)}
+    joined = sorted(n for n, pat in made.items() if isinstance(pat, str) and _re_has_new_syntax(pat))
+    check("②拼接出來的模組層正規式也沒有 3.11 才有的寫法", len(made) > 50 and not joined, f"看了 {len(made)} 支;違規:{joined}")
 
 
 def _py314_sysbin(tmp, keep_python=False):

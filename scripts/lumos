@@ -18827,15 +18827,15 @@ _SO_CJK = "㐀-䶿一-鿿豈-﫿"
 # 不算符號的字元(計劃〈用詞〉標點);+、#、※、*、%、$ 都不在裡面,加字元進來會讓那個符號再也列不出來
 _SO_PUNCT = frozenset("`'\"\u2018\u2019\u201c\u201d,.;:!?()[]{}-…—,。、;:!?()「」『』〈〉《》【】")
 _SO_WIDE = {**{c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}, 0x3000: 0x20, 0xFF0C: 0x3001}   # 全形英數與標點 → 半形(一對一,位置不變);全形逗號換成頓號,不會被當成千分位
-_SO_TOK_RE = re.compile(
+_SO_TOK_PAT = (
     r"(?P<num>(?:(?<![\w)\]}.-])-)?(?<![^\W%(c)s])(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*[uUlL]{0,2}|0[bB][01][01_]*[uUlL]{0,2}"
     r"|(?:(?<![0-9A-Za-z_.)\]])\.[0-9][0-9_]*|(?:(?<![0-9],)[0-9]{1,3}(?:,[0-9]{3})++(?!,?[0-9])|[0-9][0-9_]*)(?:\.[0-9][0-9_]*)?)(?:[eE][+-]?[0-9]{1,9})?[lLfFdDmMuU]{0,2})(?![^\W%(c)s]))"
     r"|(?P<cjk>[%(c)s]+)|(?P<word>[^\W%(c)s]+)|(?P<sym>(?:(?!(?<![\w)\]}.-])-\.?[0-9]|(?<![0-9A-Za-z_.)\]])\.[0-9])[^\w\s])+)" % {"c": _SO_CJK})    # 符號段遇到「-5」「.5」就停,留給數字
 _SO_PLAIN_NUM_RE = re.compile(r"(?=.{1,20}$)-?[0-9]+(?:\.[0-9]+)?")      # 拿來加減的數:「1e1000000」這種展不開的照原樣列,不拿去算(Decimal 的指數有上限)
 _SO_MAYBE_LIST_RE = re.compile(r"[1-9][0-9]{2}(?:,[1-9][0-9]{2})+")
 _SO_ZH_UNIT = {"十": 10, "百": 100, "千": 1000, "萬": 10 ** 4, "億": 10 ** 8}
-_SO_ZH_NUM_RE = re.compile(r"(?<![零一二兩三四五六七八九十百千萬億〇統唯])([零一二兩三四五六七八九十百千萬億]++)(?=分鐘|小時|[筆個次行題頁秒天位字元支檔列層倍種組張份件折])")
-_SO_ZH_TAIL_RE = re.compile(r"[十百千萬億]{1,4}+(?=分鐘|小時|[筆個次行題頁秒天位字元支檔列層倍種組張份件折])")   # 「1萬筆」的「萬」
+_SO_ZH_NUM_PAT = r"(?<![零一二兩三四五六七八九十百千萬億〇統唯])([零一二兩三四五六七八九十百千萬億]++)(?=分鐘|小時|[筆個次行題頁秒天位字元支檔列層倍種組張份件折])"
+_SO_ZH_TAIL_PAT = r"[十百千萬億]{1,4}+(?=分鐘|小時|[筆個次行題頁秒天位字元支檔列層倍種組張份件折])"   # 「1萬筆」的「萬」
 # 條款句式與口語裡到處都有的字:只共用這些不算講同一件事
 _SO_FILLER_RE = re.compile(r"系統|應該|必須|需要|可以|使用者|功能|如果|[當應若則]|\b(?:system|shall|should|must|when|then|the|and|user)\b", re.I)
 _SO_KIND_ZH = {"sym": "符號", "num": "數字", "cjk": "中文片段", "word": "英數詞"}
@@ -18889,7 +18889,7 @@ def _so_tokens(text, spoken=False):
     import math
     t = text.translate(_SO_WIDE)
     out = []
-    for m in _SO_TOK_RE.finditer(t):
+    for m in _lazy_re(_SO_TOK_PAT).finditer(t):
         k, v, a, b = m.lastgroup, m.group(), m.start(), m.end()
         if k == "sym":
             v = "".join(c for c in v if c not in _SO_PUNCT and unicodedata.category(c)[0] not in "CM")
@@ -18899,11 +18899,11 @@ def _so_tokens(text, spoken=False):
             if spoken and _SO_MAYBE_LIST_RE.fullmatch(v):      # 「100,200,300」也可能是三個數:原話兩種讀法都算說過
                 out += [("num", x.group(), a + x.start(), a + x.end()) for x in re.finditer(r"[0-9]+", v)]
             v = _so_num(v)
-            unit = _SO_ZH_TAIL_RE.match(t, b)
+            unit = _lazy_re(_SO_ZH_TAIL_PAT).match(t, b)
             if unit and v.isdigit() and len(v) <= 20:
                 v = str(int(v) * math.prod(_SO_ZH_UNIT[c] for c in unit.group()))
         elif k == "cjk":
-            for z in _SO_ZH_NUM_RE.finditer(v):
+            for z in _lazy_re(_SO_ZH_NUM_PAT).finditer(v):
                 n = _so_zh_num(z.group(1)) if len(z.group(1)) <= 20 and (spoken or z.group(1) != "一") else None
                 if n is not None:
                     out.append(("num", str(n), a + z.start(1), a + z.end(1)))
@@ -18981,7 +18981,7 @@ def _so_who_is_ai(who):
 
 
 # 空白段與名字都有上限:不設的話,一行夾一大段空白就會越比越慢
-_SO_QHEAD_RE = re.compile(r"^- \[(Q[1-9]\d{0,5})\]\s{1,8}(\S(?:.{0,58}\S)?)\s{1,8}(\d{4}-\d{2}-\d{2})(?:\s{1,8}答\s{1,8}(v-[0-9a-f]{8})\s{1,8}(照這樣|另有說法)\s{0,8}((?:「[^「」]*」)*+))?$")
+_SO_QHEAD_PAT = r"^- \[(Q[1-9]\d{0,5})\]\s{1,8}(\S(?:.{0,58}\S)?)\s{1,8}(\d{4}-\d{2}-\d{2})(?:\s{1,8}答\s{1,8}(v-[0-9a-f]{8})\s{1,8}(照這樣|另有說法)\s{0,8}((?:「[^「」]*」)*+))?$"
 
 
 def _so_quote_rows(sec):
@@ -18989,7 +18989,7 @@ def _so_quote_rows(sec):
     got, bad, cur, gap, lost = [], [], None, False, False
     for no, ln in sec:
         if re.match(r"- \[Q", ln):
-            m = _SO_QHEAD_RE.match(ln.rstrip())
+            m = _lazy_re(_SO_QHEAD_PAT).match(ln.rstrip())
             cur, gap, lost = None, False, m is None
             if m is None:
                 bad.append({"id": ln[3:ln.find("]")] if "]" in ln[:12] else "?", "line": no, "why": "格式看不懂,要寫成 - [Q1] 誰 YYYY-MM-DD"})
@@ -19368,7 +19368,7 @@ def _so_cs_functions(text):
 
 # 空白一律佔有式(*+):兩段相鄰的 \s* 在一大段空行上會變成平方級
 _SO_CS_GEN = r"\s*+(?:<[^()\n]{0,200}>\s*+)?\("
-_SO_CS_CALL_RE = re.compile(r"\b(Assert|StringAssert|CollectionAssert)\s*+\.\s*+(\w++)" + _SO_CS_GEN + r"|\.\s*+(?:Should\s*+\(\s*+\)|And)\s*+\.\s*+(\w++)" + _SO_CS_GEN
+_SO_CS_CALL_PAT = (r"\b(Assert|StringAssert|CollectionAssert)\s*+\.\s*+(\w++)" + _SO_CS_GEN + r"|\.\s*+(?:Should\s*+\(\s*+\)|And)\s*+\.\s*+(\w++)" + _SO_CS_GEN
                             + r"|\.\s*+(Should[A-Z]\w*+|With(?:Inner)?Message|WithParameterName)" + _SO_CS_GEN
                             + r"|\.\s*+(Verify)\s*+\(|\.\s*+Received(?:WithAnyArgs)?\s*+\(([^()\n]{0,40})\)\s*+\.\s*+(\w++)\s*+\(")
 _SO_CS_FIRST = frozenset(("Equal", "NotEqual", "Same", "StrictEqual", "Equivalent", "AreEqual", "AreNotEqual", "AreSame", "AreEquivalent",
@@ -19430,7 +19430,7 @@ def _so_pick(args, first):
 
 _SO_CS_MSG_RE = re.compile(r"\s*(?:[$@]{0,2}\"|\(\s*\)\s*=>|message\s*:|Is\s*\.\s*(?:Not\s*\.\s*)?(?:True|False)\b)")      # 第二格是說明,或只說「要是真的」
 _SO_CS_EQ_RE = re.compile(r"[!=]=(?!=)")
-_SO_CS_CONSTRAINT_RE = re.compile(r"\b(?:Is|Has|Does|Throws|Contains)(?:\s*\.\s*\w++)++")      # NUnit 的約束是語法,不是值:Is.Null、Is.EqualTo
+_SO_CS_CONSTRAINT_PAT = r"\b(?:Is|Has|Does|Throws|Contains)(?:\s*\.\s*\w++)++"      # NUnit 的約束是語法,不是值:Is.Null、Is.EqualTo
 _SO_CS_ARGC = {"BeInRange": 2, "NotBeInRange": 2, "HaveElementAt": 2, "BeOneOf": None,
                "ContainInOrder": None, "NotContainInOrder": None, "ContainInConsecutiveOrder": None, "NotContainInConsecutiveOrder": None}      # FluentAssertions 前面幾格是預期值(None 是全部),後面是理由;其他只有第一格
 
@@ -19438,7 +19438,7 @@ _SO_CS_ARGC = {"BeInRange": 2, "NotBeInRange": 2, "HaveElementAt": 2, "BeOneOf":
 def _so_cs_no_constraint(x):
     """拿掉 NUnit 約束語法的字;字串裡長得像約束的字是值,留著。"""
     out, pos = [], 0
-    for m in _SO_CS_CONSTRAINT_RE.finditer(_strip_c_comments(x, blank_strings=True, keep_length=True, csharp=True)):
+    for m in _lazy_re(_SO_CS_CONSTRAINT_PAT).finditer(_strip_c_comments(x, blank_strings=True, keep_length=True, csharp=True)):
         out += [x[pos:m.start()], " "]
         pos = m.end()
     return "".join(out) + x[pos:]
@@ -19464,7 +19464,7 @@ def _so_cs_statements(fn):
     sb, rb = fn["mbody"], fn["raw"]
     br, out, pos = _rg_bracket_map(sb), [], 0
     while len(out) < _TG_MAX_STMTS:
-        m = _SO_CS_CALL_RE.search(sb, pos)
+        m = _lazy_re(_SO_CS_CALL_PAT).search(sb, pos)
         if m is None:
             break
         a = m.end() - 1
@@ -19490,10 +19490,10 @@ def _so_cs_statements(fn):
 
 
 # 像斷言、但上面兩支都不認得的呼叫(自訂的 checkXxx、require、expect(..).toBe)。前面有點的是物件的方法,不算
-_SO_ODD_RE = re.compile(r"(?<![.\w])(?:(?:check|require|ensure|expect|verify|assert|must)(?:[A-Z]\w*+)?|(?:Check|Require|Ensure|Expect|Verify|Must|Assert)(?:[A-Z]\w*+)?)\s*+(?:<[^()\n]{0,200}>\s*+)?\(")
+_SO_ODD_PAT = r"(?<![.\w])(?:(?:check|require|ensure|expect|verify|assert|must)(?:[A-Z]\w*+)?|(?:Check|Require|Ensure|Expect|Verify|Must|Assert)(?:[A-Z]\w*+)?)\s*+(?:<[^()\n]{0,200}>\s*+)?\("
 
 
-_SO_CHAIN_RE = re.compile(r"(?:\s*+\.\s*+\w++)++\s*+(?:<[^>]{0,200}>\s*+)?[({]")      # 中間可以夾屬性:.To.Equal(
+_SO_CHAIN_PAT = r"(?:\s*+\.\s*+\w++)++\s*+(?:<[^>]{0,200}>\s*+)?[({]"      # 中間可以夾屬性:.To.Equal(
 
 
 def _so_odd(fn, found, cs):
@@ -19503,7 +19503,7 @@ def _so_odd(fn, found, cs):
     br, pos = _rg_bracket_map(sb), 0
     known = sorted((a, b) for _s, a, b, _e, _c in found)
     while True:
-        m = _SO_ODD_RE.search(sb, pos)
+        m = _lazy_re(_SO_ODD_PAT).search(sb, pos)
         if m is None or len(out) >= _TG_MAX_STMTS:
             return out
         i = bisect.bisect_right(known, (m.start(), len(sb) + 1)) - 1
@@ -19514,7 +19514,7 @@ def _so_odd(fn, found, cs):
         if re.search(r"\bfun\s+$|\bnew\s+$", sb[max(0, m.start() - 20):m.start()]) or _SO_NO_VALUE_RE.match(m.group()):
             continue
         k = br.get(m.end() - 1, m.end() - 1) + 1
-        while (mm := _SO_CHAIN_RE.match(sb, k, k + 400)) and mm.end() - 1 in br:
+        while (mm := _lazy_re(_SO_CHAIN_PAT).match(sb, k, k + 400)) and mm.end() - 1 in br:
             k = br[mm.end() - 1] + 1
         if _so_expr_values(rb[m.end():k], cs):
             out.append((m.start(), k))
@@ -20267,7 +20267,7 @@ def _so_answer_refuse(hit, qid, quote, who):
 
 def _so_answer_after(now, after, entry, n):
     """寫回後的計劃不能用的原因或 None:這一筆自己讀不懂、讀不出來,或動到條款定義。"""
-    if _SO_QHEAD_RE.match(entry) is None:
+    if _lazy_re(_SO_QHEAD_PAT).match(entry) is None:
         return "寫出來的這一筆自己會讀不懂(來源太長,或來源、值有特別的字元);改在〈需求原話〉手寫"
     if not any(q["id"] == f"Q{n}" for q in _so_quotes(nfc(after))[1]):
         return "寫進去之後讀不出這一筆(那一節後半在註解或圍欄裡?);計劃沒動,改在〈需求原話〉手寫"
