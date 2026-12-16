@@ -173,6 +173,20 @@ def run(vault, *args, expect_rc=None):
     return r
 
 
+def run_inproc(*args, vault=None, cwd=None, expect_rc=None):
+    """同 run,但在測試程序裡走 lumos 的命令列入口(共用 _cli_inproc),省掉每次約 1.5 秒的啟動。給一支裡要跑幾十次、
+    貼著單支時間上限的測試用;哪些子指令不能走,看 _cli_inproc 的說明。"""
+    import io
+    import os as _os
+    full = [*(["--vault", str(vault)] if vault is not None else []), *map(str, args)]
+    err = io.StringIO()
+    rc, out = _cli_inproc(full, dict(_os.environ), cwd or _os.getcwd(), err=err)
+    r = subprocess.CompletedProcess(full, rc, out, err.getvalue())
+    if expect_rc is not None and r.returncode != expect_rc:
+        raise AssertionError(f"rc={r.returncode} 預期 {expect_rc}\n{r.stdout}\n{r.stderr}")
+    return r
+
+
 def check(name, cond, detail=""):
     global PASS, FAIL
     if cond:
@@ -9270,9 +9284,9 @@ def _mr_files(rr, sub, **reports):
 
 
 def _mr_seat(v, lid, auditor, sev, rpt, snap, rnd="r1"):
-    return run(v, "canary", "record", "none", "--loop", lid, "--round", rnd, "--auditor", auditor,
-               "--severity", sev, "--report", str(rpt), "--snapshot", str(snap),
-               "--spec", str(snap), "--reviewed", _sha256_of(snap))
+    return run_inproc("canary", "record", "none", "--loop", lid, "--round", rnd, "--auditor", auditor,
+                      "--severity", sev, "--report", str(rpt), "--snapshot", str(snap),
+                      "--spec", str(snap), "--reviewed", _sha256_of(snap), vault=v)
 
 
 def _mr_carrier(v, lid, rpt, snap, sev, fset, folded="", accepted="", sources=(), extra=(), refuted="none", cwd=None):
@@ -9286,8 +9300,43 @@ def _mr_carrier(v, lid, rpt, snap, sev, fset, folded="", accepted="", sources=()
         args += ["--finding-source", s]
     args += list(extra)
     if cwd is None:
-        return run(v, *args)
+        return run_inproc(*args, vault=v)
     return subprocess.run([sys.executable, GRAPHCTL, "--vault", str(v), *args], capture_output=True, text=True, cwd=str(cwd))
+
+
+def t_run_inproc_matches_subprocess():
+    """run_inproc(程序內跑)跟 run(另開程序)要一樣:離開碼、標準輸出、錯誤輸出各自相同,跑完環境變數與工作目錄還原。
+    應抓到的錯:錯誤輸出混進標準輸出(很多斷言看的是其中一個)、離開碼沒帶出來、--vault 沒傳到(會讀到別的圖譜)。"""
+    import os as _os
+    import shutil as _sh
+    root, v, rr, snap = _mr_project("gctl-inproc-")
+    try:
+        A = _mr_files(rr, "a", A=("major", "minor"))["A"]
+        env0, cwd0 = dict(_os.environ), _os.getcwd()   # 第一次程序內跑之前就記,不然記到的是已經被動過的
+        check("★前置★ major 席帳寫得進", _mr_seat(v, "code-inproc", "正確性-sonnet", "major", A, snap).returncode == 0)
+        gate = ("loop", "status", "code-inproc", "--disposal", "--spec", str(snap), "--repo", str(root))
+        bad = ("canary", "record", "none", "--loop", "code-inproc", "--round", "r1", "--auditor", "邊界-sonnet", "--severity", "minor")
+        for tag, args, want in (("判不過的處置閘", gate, 1), ("缺報告被擋的記帳", bad, 2), ("參數錯", ("loop", "status", "--no-such"), 2)):
+            a, b = run(v, *args), run_inproc(*args, vault=v)
+            check(f"{tag}:離開碼都是 {want}", a.returncode == b.returncode == want, f"{a.returncode} {b.returncode} {a.stderr[-300:]}")
+            check(f"{tag}:標準輸出與錯誤輸出各自相同", (a.stdout, a.stderr) == (b.stdout, b.stderr),
+                  f"{a.stdout[-200:]}|{b.stdout[-200:]}|{a.stderr[-200:]}|{b.stderr[-200:]}")
+        check("★前置★ 比的案例裡有東西印在錯誤輸出", bool(a.stderr.strip()) and not a.stdout.strip(), a.stdout[-200:])
+        # 工作目錄:不帶 --repo 的 lint-check 從目前目錄找專案;在專案裡找得到、在專案外找不到
+        out_dir = Path(tempfile.mkdtemp(prefix="gctl-inproc-out-"))
+        inside, outside = run_inproc("lint-check", cwd=root), run_inproc("lint-check", cwd=out_dir)
+        check("cwd 有傳到:專案外講找不到 git repo、專案裡不講", "找不到 git repo" in outside.stdout + outside.stderr
+              and "找不到 git repo" not in inside.stdout + inside.stderr, f"{inside.stderr[-200:]}|{outside.stderr[-200:]}")
+        _sh.rmtree(out_dir, ignore_errors=True)
+        check("跑完環境變數與工作目錄還原", dict(_os.environ) == env0 and _os.getcwd() == cwd0, _os.getcwd())
+        try:
+            run_inproc(*gate, vault=v, expect_rc=0)
+            got = "沒丟"
+        except AssertionError as e:
+            got = str(e)
+        check("expect_rc 對不上會丟", "預期 0" in got, got[:200])
+    finally:
+        _sh.rmtree(root, ignore_errors=True)
 
 
 def _mr_ledger_n(root):
@@ -9317,7 +9366,7 @@ def _mr_rel(root, p):
 
 
 def _mr_gate(v, root, lid, snap):
-    return run(v, "loop", "status", lid, "--disposal", "--spec", str(snap), "--repo", str(root))
+    return run_inproc("loop", "status", lid, "--disposal", "--spec", str(snap), "--repo", str(root), vault=v)
 
 
 def _mr_line(out):
@@ -10632,12 +10681,12 @@ def t_disposal_clause_gate():
         h = _sha256_of(spec)
         snap = d / f"{lid}-snap.md"; snap.write_text(body, encoding="utf-8")
         rpt = d / f"{lid}-rpt.md"; rpt.write_text("severity: minor\n甲\n引句：「規則甲：只在 0 命中時回退。」\n", encoding="utf-8")
-        run(v, "canary", "record", "none", "--loop", lid, "--round", "r1", "--auditor", "s1-sonnet",
-            "--severity", "minor", "--findings-set", "F1", "--refuted-set", "none", "--folded-set", "F1",
-            "--report", str(rpt), "--snapshot", str(snap), "--spec", str(spec), "--reviewed", h, expect_rc=0)
+        run_inproc("canary", "record", "none", "--loop", lid, "--round", "r1", "--auditor", "s1-sonnet",
+                   "--severity", "minor", "--findings-set", "F1", "--refuted-set", "none", "--folded-set", "F1",
+                   "--report", str(rpt), "--snapshot", str(snap), "--spec", str(spec), "--reviewed", h, vault=v, expect_rc=0)
         if ts_override:
             _ledger_patch_last(v.parent / ".canary-log.jsonl", lid, ts=ts_override)
-        return run(v, "loop", "status", lid, "--disposal", "--spec", str(spec), "--repo", str(repo or v.parent))
+        return run_inproc("loop", "status", lid, "--disposal", "--spec", str(spec), "--repo", str(repo or v.parent), vault=v)
     base = "# spec\n規則甲：只在 0 命中時回退。\n"
     v = mkvault()
     r = _loop(v, f"cg-a-{_M1U}", "cga.md", base + "- [S1] 甲\n- [S2] 乙 [manual:人看一次]\n")
@@ -32537,6 +32586,27 @@ def t_runner_default_fanout_green():
         _sh.rmtree(box, ignore_errors=True)
 
 
+def t_runner_now_file():
+    """[[Issues/CI全套分片貼著45分鐘上限被取消]] --now-file:每支測試開跑前寫進檔案,整份被外面砍掉時檔案裡留著最後在跑的那一支、
+    已跑完的輸出也已經在日誌裡;正常跑完寫「都跑完了」;寫不進去不影響結果。
+    翻紅釘:改成跑完才寫 → ①紅;拿掉沖日誌 → ②紅;拿掉結尾那次 → ③紅;寫檔失敗往外丟 → ④紅。"""
+    import shutil as _sh
+    box, runner, marks = _fan_box()
+    try:
+        now = box / "now.txt"
+        r = _fan_run(runner, marks, "--shard", "1/1", "--now-file", str(now), mode="crash")   # t_zzfan_c 直接 os._exit,等同被外面砍掉
+        got = now.read_text(encoding="utf-8") if now.exists() else ""
+        check("★前置★ 真的在 t_zzfan_c 中途結束", r.returncode == 9 and "t_zzfan_d" not in _fan_marks(marks), (r.returncode, r.stderr[-300:]))
+        check("①檔案裡是當時在跑的那一支與進度", "t_zzfan_c" in got and "第 3 支(共 4 支)" in got, got)
+        check("②前面跑完的輸出已經在日誌裡", "假的過 t_zzfan_b" in r.stdout, r.stdout[-300:])
+        r = _fan_run(runner, marks, "--shard", "1/1", "--now-file", str(now))
+        check("③正常跑完 → 寫都跑完了", r.returncode == 0 and "都跑完了" in now.read_text(encoding="utf-8"), (r.returncode, now.read_text(encoding="utf-8")))
+        r = _fan_run(runner, marks, "--shard", "1/1", "--now-file", str(runner / "now.txt"))   # 上層是檔案、不是資料夾
+        check("④檔案寫不進去 → 照跑、照綠", r.returncode == 0 and "4 passed, 0 failed" in r.stdout, (r.returncode, r.stderr[-300:]))
+    finally:
+        _sh.rmtree(box, ignore_errors=True)
+
+
 def t_runner_default_fanout_red():
     """[S2] 預設切片時有一片紅 → rc1、印紅的測試名與留著的記錄檔路徑(路徑真的存在)。"""
     import re as _re, shutil as _sh
@@ -33487,9 +33557,14 @@ def t_ci_yml_speed_shape():
     check("印各份日誌時先撈出開始時間那行(尾端 25 行看不到)", 'grep -m1 "份開始" "/tmp/shard-$i.log"' in "\n".join(code), "")
     check("shards 每一份結尾印耗時", 'echo "第 $i 份耗時 $(( $(date +%s) - s )) 秒"' in line, line)
     check("測試紅了也印耗時:子殼層先 set +e(預設 bash -e 會跳過後面)", line.lstrip().startswith("( set +e;"), line)
+    # 被時間上限或新推送取消時,上一步的日誌還在暫存檔裡:要有一步只在取消時跑、印每份最後在跑哪一支([[Issues/CI全套分片貼著45分鐘上限被取消]])
+    now = '"/tmp/shard-now-$i.txt"'
+    check("跑分片時把正在跑的那一支寫進檔案", f"--now-file {now}" in line, line)
+    last = _ci_job_steps(y)["shards"].get("被取消時印出最後在跑哪一支", "")
+    check("有一步只在被取消時跑", "\n        if: cancelled()" in last, last)
     # 真的跑一次:把跑測試那一段換成會紅/會綠的指令,照 Actions 預設的 bash -e 跑,外層要收到同一個離開碼
     # (r2 合約圖譜席:拿掉子殼層結尾的 exit $rc,紅的分片會被吞成綠,只比字串的斷言抓不到)
-    import subprocess as _sp, tempfile as _tf, shutil as _sh
+    import os as _osc, subprocess as _sp, tempfile as _tf, shutil as _sh
     wait_line = [l for l in code if "wait" in l and "jobs -p" in l]
     check("★前置★ 現場成立:找得到收各份離開碼的那一行", len(wait_line) == 1, wait_line)
     d = _tf.mkdtemp(prefix="gctl-ciyml-")
@@ -33501,6 +33576,13 @@ def t_ci_yml_speed_shape():
             log = Path(d, "s1.log").read_text(encoding="utf-8") if Path(d, "s1.log").exists() else ""
             check(f"子殼層裡測試{'紅' if want else '綠'}:外層收到 {want}、日誌有開始時間與耗時",
                   f"outer={want}" in r.stdout and "份開始" in log and "份耗時" in log, (r.stdout, r.stderr[-200:], log))
+        # 取消時那一步也真的跑一次:第 1 份跑到一半、有紅;第 2 份連測試都還沒開始(兩個檔都沒有)→ 兩份都要有話講,不因 bash -e 中途停
+        Path(d, "shard-now-1.txt").write_text("12:00:00 開始跑第 3 支(共 9 支):t_zz_last\n", encoding="utf-8")
+        Path(d, "shard-1.log").write_text("  ✓ 好的\n  ✗ 壞掉的那條\n", encoding="utf-8")
+        body = last.split("run: |", 1)[1].replace("/tmp/", f"{d}/") if "run: |" in last else "exit 9"
+        r = _sp.run(["bash", "-e", "-c", body], capture_output=True, text=True, timeout=30, env={**_osc.environ, "MY_SHARDS": "1 2"})
+        check("取消時那一步:印出最後在跑的那一支與已經紅的斷言", r.returncode == 0 and "t_zz_last" in r.stdout and "壞掉的那條" in r.stdout, (r.returncode, r.stdout, r.stderr[-300:]))
+        check("取消時那一步:還沒開始的那份照樣講明", "第 2 份" in r.stdout and "還沒開始" in r.stdout.split("第 2 份", 1)[-1], r.stdout)
     finally:
         _sh.rmtree(d, ignore_errors=True)
     print("  ✓ t_ci_yml_speed_shape")
@@ -51180,6 +51262,17 @@ def _write_text_atomic(path, text):
         raise
 
 
+def _write_now_file(path, line):
+    """--now-file:先把目前為止的輸出沖進日誌,再把這一行寫進 path;沒給檔就什麼都不做。寫不進去不影響測試,只少這個線索。"""
+    if path is None:
+        return
+    sys.stdout.flush()   # 日誌導到檔案時有緩衝,不沖的話被砍掉時最後幾支的輸出(含紅的)看不到
+    try:
+        _write_text_atomic(path, line + "\n")   # 原子換名:剛好在寫的當下被砍,檔案裡仍是上一支,不會是空的
+    except OSError:
+        pass
+
+
 def _shard_by_duration(names, table, n):
     """照耗時把 names 分成 n 份:權重 = 表裡秒數(沒有的用全表中位數,下限 0.05 秒),由大到小、同權重照名字,
     逐支丟給總權重最小的一份(同總權重取支數少的、再取編號小的)。同輸入同結果,各份聯集等於全部、不重複。
@@ -51202,7 +51295,7 @@ SKIPPED_NAMES = []   # r1 代碼審折入:跳過只記總數的話,「換掉哪�
 # 等於把偵測能力送掉。實測(2026-08-22 本機):t_ci_wait 132.3s、次慢 25.8s,
 # 所以全域 180s 對「一般測試」有 7x 餘裕,只有 t_ci_wait 需要單獨放寬。
 TIMEOUT_OVERRIDE = {"t_ci_wait": 450,          # 132.3s → 餘裕 3.4x
-                    # 本機約 105s;CI 機器慢約一倍,PR #7、#8 都在 CI 超過 180s 被砍(斷言全過),連重跑也紅
+                    # 真的推送掛鉤跑七次:2026-12-17 拆出 t_prepush_docs_run_subset 之後本機約 213s(拆之前 CI 最久 357s)
                     "t_prepush_docs_and_light_run_subset": 360,
                     # 本機約 93s;CI 機器慢約一倍,PR #238 的 CI 第 11、12 份連兩次超過 180s 被砍(斷言全過)
                     "t_m2_cluster_gate": 360,
@@ -52696,6 +52789,9 @@ def main():
                     help="全套在單一程序跑,不切片(預設切成 LUMOS_TEST_SHARDS 片同時跑;設 1 也是單一程序)")
     _p.add_argument("--json-summary", default=None, metavar="檔案",
                     help="把這一片的結果(過/紅/跳過/紅的是哪幾支)寫成 JSON,給彙總的人讀")
+    _p.add_argument("--now-file", default=None, metavar="檔案",
+                    help="每支測試開跑前把它的名字寫進這個檔(蓋掉上一支);整份被外面砍掉時看得到最後在跑哪一支。"
+                         "不帶條件跑全套(會切片)時不寫")
     _p.add_argument("--suite", default=None, choices=("docs", "keys"),
                     help="只跑某個子集:docs=原始碼提到 README/docs/assets 這些文件路徑的測試(純文件推送用);"
                          "keys=原始碼整字提到 --keys 任一名字的測試(小改動推送用)")
@@ -52729,6 +52825,7 @@ def main():
         print(f"對話裡放行,理由:{_chat_snap['LUMOS_ALLOW_FULL_SUITE']}", file=sys.stderr)
     if _fanout_wanted(_args):   # 不帶條件跑全套:預設切片同時跑(Projects/測試總檔預設切片_計劃)
         return _fanout_main(_args)
+    _now_file = Path(_args.now_file).resolve() if _args.now_file else None   # 先轉絕對路徑:測試會換工作目錄
     _run_root = _isolate_environment()
     try:
         tests = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
@@ -52847,7 +52944,8 @@ def main():
         print(f"lumos 測試({len(tests)} 案例)")
         global FAIL, SKIP
         _failed_names = []
-        for t in tests:
+        for _nth, t in enumerate(tests, 1):
+            _write_now_file(_now_file, f"{_time_slow.strftime('%H:%M:%S')} 開始跑第 {_nth} 支(共 {len(tests)} 支):{t.__name__}")
             _round_fail_before = FAIL
             _dur_start = _time_slow.time()
             try:
@@ -52897,6 +52995,7 @@ def main():
                     if _args.seed is not None:
                         print(f"  這輪是打亂順序跑的,要原樣重現請帶 --seed {_args.seed}")
                     break
+        _write_now_file(_now_file, f"{_time_slow.strftime('%H:%M:%S')} 測試都跑完了,在收尾")
         # 把紅的名字留下來給 --ff 用(全綠就清空,免得舊名字一直排前面)
         # ★r1 折入:原子寫入★——沿用專案既有的 .lumos/*.json 寫法(寫暫存檔再 rename),
         #   不是直接覆蓋;分片時各片各寫各的檔名,不會互相蓋掉。
@@ -88616,14 +88715,13 @@ def t_runner_suite_flags():
     r = run_r("--suite", "nope"); check("--suite 不認得的值 argparse 擋 rc2", r.returncode == 2, f"rc={r.returncode}")
 
 
-def t_prepush_docs_and_light_run_subset():
-    """推送前掛鉤真跑:純文件推送只叫執行器跑 --suite docs(分片照切);改到程式但 push-check 判 light 且 pitfalls 說 light_ok 的,
-    文件子集與 --suite keys 各自分片平行跑;keys 每片 rc3(沒對到)不擋、講明 CI 會跑全套;keys 有紅(rc1)擋(r1 合約席:這條路原本沒測試走到);
-    範圍裡夾了測試檔(既非文件也非程式)→ light_ok 假 → 全套(r1 資安席);一般程式改動照跑全套。執行器換成把參數記到檔裡的假貨。"""
+def _ppds_harness(name):
+    """推送前掛鉤子集測試(t_prepush_docs_run_subset、t_prepush_graph_note_runs_docs_graph、t_prepush_docs_and_light_run_subset)共用的場景:
+    執行器換成把參數記到檔裡的假貨。回 (d, kg, push, g, alog);push(base, head, **環境變數) 回 (掛鉤結果, 執行器每次的參數)。"""
     import subprocess as _sp, os as _os
     hook = str(Path(__file__).resolve().parent / "hooks" / "pre-push")
     lumos_real = str(Path(__file__).resolve().parent / "lumos")
-    d, kg, p = _sc_setup("prepush-suite")
+    d, kg, p = _sc_setup(name)
     (d / "skills" / "lumos-project-notes").mkdir(parents=True)
     (d / "scripts").mkdir(exist_ok=True)
     (d / "scripts" / "lumos").symlink_to(lumos_real)
@@ -88646,12 +88744,25 @@ def t_prepush_docs_and_light_run_subset():
         argl.write_text(""); alog.write_text("")
         r = _sp.run(["bash", hook], cwd=str(d), input=f"refs/heads/main {head} refs/heads/main {base}\n", capture_output=True, text=True, env=env)
         return r, argl.read_text().splitlines()
+    return d, kg, push, g, alog
+
+
+def t_prepush_docs_run_subset():
+    """推送前掛鉤真跑:純文件推送只叫執行器跑 --suite docs(分片照切)、不帶 --graph。
+    跟 t_prepush_graph_note_runs_docs_graph 都是從 t_prepush_docs_and_light_run_subset 拆出(原本一支推十次,雲端最久 357 秒、上限 360 秒)。"""
+    d, _kg, push, g, alog = _ppds_harness("prepush-docs")
     base = g("rev-parse", "HEAD")
     (d / "README.md").write_text("# hi\n"); _sg_commit(d, "docs only")
     r, calls = push(base, g("rev-parse", "HEAD"))
     check("純文件:放行、兩片都帶 --suite docs、沒有 keys 那一趟", r.returncode == 0 and len(calls) == 2 and all("--suite docs" in c and "--shard" in c for c in calls), f"rc={r.returncode}\n{calls}\n{r.stderr[-500:]}")
     check("純文件(沒碰圖譜):不帶 --graph", all("--graph" not in c for c in calls), str(calls))
     check("純文件:自主迴圈只跑讀真 CLAUDE.md 那條", alog.read_text().strip() == "-k real_claude_md", alog.read_text())
+    check("純文件:訊息講明只跑文件子集、不再接「全套約 N 分鐘」", "文件子集" in r.stderr and "全套約" not in r.stderr.split("推送前先跑文件子集")[-1][:80], r.stderr[-400:])
+
+
+def t_prepush_graph_note_runs_docs_graph():
+    """推送前掛鉤真跑:只改圖譜筆記 → --suite docs --graph;執行器是舊版、不認得 --graph → 退全套。"""
+    d, kg, push, g, _alog = _ppds_harness("prepush-graph")
     base_g = g("rev-parse", "HEAD")
     gn = kg / "Systems" / "Home.md"; gn.write_text(gn.read_text(encoding="utf-8") + "\n多一句。\n", encoding="utf-8"); _sg_commit(d, "graph note only")
     rg_, calls_g = push(base_g, g("rev-parse", "HEAD"))
@@ -88663,7 +88774,13 @@ def t_prepush_docs_and_light_run_subset():
     rg_, calls_g = push(base_g, g("rev-parse", "HEAD"))
     runner.write_text(_orig)
     check("執行器不認得 --graph:退全套(不帶任何 --suite)、放行、訊息說全部測試", rg_.returncode == 0 and len(calls_g) == 2 and all("--suite" not in c and "--graph" not in c for c in calls_g) and "推送前先跑全部測試" in rg_.stderr, f"rc={rg_.returncode}\n{calls_g}\n{rg_.stderr[-300:]}")
-    check("純文件:訊息講明只跑文件子集、不再接「全套約 N 分鐘」", "文件子集" in r.stderr and "全套約" not in r.stderr.split("推送前先跑文件子集")[-1][:80], r.stderr[-400:])
+
+
+def t_prepush_docs_and_light_run_subset():
+    """推送前掛鉤真跑(純文件與只改圖譜的推送另有兩支):改到程式但 push-check 判 light 且 pitfalls 說 light_ok 的,
+    文件子集與 --suite keys 各自分片平行跑;keys 每片 rc3(沒對到)不擋、講明 CI 會跑全套;keys 有紅(rc1)擋(r1 合約席:這條路原本沒測試走到);
+    範圍裡夾了測試檔(既非文件也非程式)→ light_ok 假 → 全套(r1 資安席);一般程式改動照跑全套。執行器換成把參數記到檔裡的假貨。"""
+    d, kg, push, g, alog = _ppds_harness("prepush-suite")
     # light:風險低計劃(全靠人驗)落點內的小改動 → push-check 印 light、pitfalls light_ok → 文件子集 + keys 各兩片
     (d / "app").mkdir(); mp = d / "app" / "main.py"; mp.write_text("x = 1\n")
     hm = kg / "Systems" / "Home.md"; hm.write_text(hm.read_text(encoding="utf-8").replace("  - tests/test_x.py\n", "  - tests/test_x.py\n  - app/main.py\n"), encoding="utf-8")
@@ -138848,10 +138965,7 @@ def t_lint_detekt_advice_csv_and_ci():
 def _android_adv(td, *extra):
     """跑 lint-check(--json),回 advisories 清單裡 A1/A2/A3 那幾則。"""
     import json as _j
-    import subprocess as sp
-    import sys as _s
-    r = sp.run([_s.executable, GRAPHCTL, "lint-check", "--repo", str(td), "--json", *extra],
-               cwd=str(td), capture_output=True, text=True, timeout=60)
+    r = run_inproc("lint-check", "--repo", td, "--json", *extra, cwd=td)
     try:
         adv = _j.loads(r.stdout).get("advisories", [])
     except ValueError:
@@ -159722,16 +159836,18 @@ def _choice_line(res, ln, rel=_CHOICE_MAIN):
 
 
 def _choice_hit(src, rule, node, occ=0, mv=None):
-    """假命中(形狀同 _choice_scan):node 是 src 裡第 occ 次出現的那段字;mv={名: 子字串} 在節點範圍裡找第一次出現。"""
+    """假命中(形狀同 _choice_scan):node 是 src 裡第 occ 次出現的那段字;mv={名: 子字串} 照寫的順序在節點範圍裡往後找,
+    後一個從前一個的結尾之後找起(真的命中 A 一定在 B 前面;都從節點開頭找的話,`"id=" + id` 的 B 會找到字串裡的 id,A 結尾就落在 B 開頭之後)。"""
     b, nb = src.encode("utf-8"), node.encode("utf-8")
     s = -1
     for _ in range(occ + 1):
         s = b.index(nb, s + 1)
     e = s + len(nb)
-    mvs = {}
+    mvs, at = {}, s
     for k, sub in (mv or {}).items():
-        ks = b.index(sub.encode("utf-8"), s, e)
-        mvs[k] = (ks, ks + len(sub.encode("utf-8")), sub)
+        ks = b.index(sub.encode("utf-8"), at, e)
+        at = ks + len(sub.encode("utf-8"))
+        mvs[k] = (ks, at, sub)
     return {"rule": rule, "s": s, "e": e, "line": b.count(b"\n", 0, s) + 1, "end_line": b.count(b"\n", 0, e) + 1, "mv": mvs}
 
 
@@ -162988,6 +163104,8 @@ def t_choice_points_str_concat_chain():
     n3 = n2 + " + (a + b)"
     hits = [_choice_hit(src, "C-11", n1, mv={"A": '"id="', "B": "id"}), _choice_hit(src, "C-11", n2, mv={"A": n1, "B": '", total="'}),
             _choice_hit(src, "C-11", n3, mv={"A": n2, "B": "(a + b)"}), _choice_hit(src, "C-11", "a + b", mv={"A": "a", "B": "b"})]
+    real_at = src.encode("utf-8").index(b"+ id +") + 2
+    check("★前置★ 假命中照真實位置:`\"id=\" + id` 的 B 是加號右邊的 id,不是字串裡的 id", hits[0]["mv"]["B"][:2] == (real_at, real_at + 2), (hits[0]["mv"], real_at))
     got = m._choice_file_points(_CHOICE_MAIN, src, [5], {"choice": hits, "arid": [], "error": []}, aor)
     inner = src.encode("utf-8").index(b"a + b")
     mut = (got or [{}])[0].get("mutant") or {}
@@ -199576,13 +199694,16 @@ def _cd_run(root, *args, helper=None, env=None, real=False, cwd=None):
         r = sp.run([sys.executable, GRAPHCTL, *full], capture_output=True, text=True, errors="replace",
                    env=_cd_env(helper, env, real), cwd=str(cwd or root), timeout=600)
         return r.returncode, r.stdout + r.stderr
-    return _cd_cli_inproc(full, _cd_env(helper, env, real), cwd or root)
+    return _cli_inproc(full, _cd_env(helper, env, real), cwd or root)
 
 
-def _cd_cli_inproc(argv, env, cwd):
-    """在測試程序裡跑 lumos 的命令列入口 → (離開碼, 輸出)。環境變數、sys.argv、工作目錄先存起來,跑完全部還原;
+def _cli_inproc(argv, env, cwd, err=None):
+    """在測試程序裡跑 lumos 的命令列入口 → (離開碼, 輸出);給了 err 就把錯誤輸出分開收進去。環境變數、sys.argv、工作目錄先存起來,跑完全部還原;
     入口自己改的環境變數(GIT_NO_REPLACE_OBJECTS 等)也跟著還原,不留到下一個案例。
-    contract-diff 這條路徑不裝訊號處理函式,所以不存訊號;跟子程序跑法的差別:沒接的例外直接變成測試 EXCEPTION
+    不存也不還原訊號處理,所以只給不裝訊號處理的子指令用(canary record、loop status、lint-check 查過);contract-diff 是例外:
+    真的叫外部比對工具時會裝 SIGTERM 的處理、收尾設回預設,執行器自己沒有設 SIGTERM,所以沒有東西被洗掉。
+    會走到 signal.signal 的不要走這裡:choice-points、choice-kill、spec-gate、spec-origin、deploy-verify、situation-rule、
+    lint-new --worktree、secret-scan。要加新的子指令先查它呼叫的函式。跟子程序跑法的差別:沒接的例外直接變成測試 EXCEPTION
     (子程序是離開碼 1 加 traceback),標準輸出與錯誤輸出按寫出順序交錯、不是先後串接。"""
     import contextlib
     import io
@@ -199595,7 +199716,7 @@ def _cd_cli_inproc(argv, env, cwd):
     sys.argv = ["lumos", *argv]
     try:
         _os.chdir(str(cwd))
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf if err is None else err):
             try:
                 rc = m._cli()
             except SystemExit as e:
