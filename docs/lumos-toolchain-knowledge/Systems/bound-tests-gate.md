@@ -31,7 +31,7 @@ summary: |-
   KEY:證據行不得被輸出截斷砍掉(同上 r2):輸出超過 256KB 取頭尾各半時,符合證據樣式的行要從中段撈回來(_kill_cap 的 keep_re);★審查席舉的 jest 實例實測不成立(jest 29 摘要仍在最後一行),這是防禦性修法★——沒有它等於押注「所有測試工具都把摘要印在最後」;C# 例外(2026-12-07):C# 的判定不看輸出,keep_re 對 C# 只是把 dotnet 的摘要行留在尾巴裡給人看
   KEY:整套跑(run_cmd 沒有 {method})那條路也驗證據(同上 r2):整套跑但一支都沒執行、退出碼仍為 0 的情況不得報綠;★天花板:整套跑只證得出「有測試跑過」,證不出「你綁的那一支跑過」★;C# 例外(2026-12-07):C# 整套跑也讀結果檔,綁的那支要在結果檔裡命中且通過才綠
   KEY:★這一層不驗「跑的是不是正確那一支」★(同上 r2 訂正):它只數輸出裡有沒有「N passed」,不比對測試名(C# 例外,2026-12-07:C# 讀結果檔、照綁定名比對方法名與類別,見〈C# 讀結果檔〉)。「合約綁的名字對到別支測試」是更早的存在性靜態檢查(resolve_test_refs 判 real/dangling/fake)擋下的,別把既有防線的功勞算到新機制頭上
-  KEY:零覆蓋不再靜默(同上 [E]):四種來源各自出聲(找不到知識庫/沒節點引用/沒綁測試/算不出範圍),訊息帶「受波及合約測試」關鍵字以通過 pre-push 對 check 輸出的 grep 過濾 [test:t_bound_tests_explains_no_pins]
+  KEY:零覆蓋不再靜默(同上 [E]):五種來源各自出聲(找不到知識庫/沒節點引用/有節點引用但沒帶合約/沒綁測試/算不出範圍),訊息帶「受波及合約測試」關鍵字以通過 pre-push 對 check 輸出的 grep 過濾 [test:t_bound_tests_explains_no_pins]
   KEY:(2026-09-09 表態閘起)pre-push 對每個分支 ref 都叫 check,低風險那一路帶 `--bound-tests-advisory`:紅了只印、寫帳、不擋(2026-09-07 人裁「低風險只提醒」搬進 check 內部執行,不再另呼叫 bound-tests --advisory);高風險不帶旗標,上面那條合約照擋;tag 推送仍走獨立的 bound-tests --advisory [test:t_prepush_computes_impact_once]
   KEY:合約測試真跑掛在 check(擋的路徑)不掛 pass——design-loop bound-tests-gate-c r1 架構席抓到的,測試結果隨提交變;判定檔這種一次性事實掛在 pass 另見 [[Projects/留痕驗過審查_計劃]];去重鍵=平台根加解析後完整指令(同 kill);用哪條指令由依模組選測試指令的共用查法決定——平台有模組指令表時照測試所在的模組換指令,同一支測試可能對到幾條,見 [[Systems/test-profile-multiplatform]];超時用 runner 同名 LUMOS_TEST_TIMEOUT,whole-suite 600s(同 kill)
   KEY:[2026-09-17 風險低放行]pre-push 在 code-loop check 之前多一段:對每個 ref 的範圍叫 `lumos spec-gate --push-check <範圍> --repo <根>`(lumos 認得時另帶 `--push-remote <遠端> --pushed-ref <ref>`,選擇點那一圈用它讀被推送版本;2026-10-06 起用 _brange:推分支時是 push-range 算的起點(新分支首推與合過主線是跟主線的分岔點、一般增量是遠端舊值;2026-12-04 起遠端舊值本機找得到的一般推送也問它),遠端舊值找不到與推標籤同 _range,見 [[Projects/新分支首推會擋的閘改用真起點_計劃]]),rc1 就擋(風險低計劃留痕裡的測試沒全綠、留痕過期,或 2026-11-08 起的新計劃〈依據來源〉不合格,或改動選擇點沒有有效處置,見 [[Projects/改動選擇點都要有需求守住_計劃]];擋下時印通用文案,原因看上面逐條);rc≠1 放行(fail-open;回傳碼 128 以上是被中斷,掛鉤停下,見下面 pp_stop_if_signaled 那行)。判定與訊息都在 [[Systems/規格閘]],這裡只管掛接 [test:t_prepush_hook_calls_spec_gate_push_check]
@@ -82,6 +82,7 @@ summary: |-
   WHY:推送前掃秘密(lumos secret-scan)排在逐 ref 迴圈裡 Room 守衛之後、回頭重讀之前,分支與 tag 同一個呼叫;離開碼 1 記一筆擋下、128 以上整支停下、其他非零(3 是工具沒裝)講一句沒檢查後放行;這台機器的 lumos 沒有這支指令時不叫,被推那一版的設定有這道閘的鍵才提醒一句 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 2] [因:接在分支與 tag 分岔之後才能兩條路共用;對映照 Room 守衛那一套,沒裝工具的機器才推得出去] [不選:塞進代碼審檢查當第七道(推 tag 那條路任何非 0 都擋)] [test:t_prepush_secret_scan_rc_mapping] [test:t_prepush_secret_scan_old_lumos] [test:t_prepush_secret_scan_shares_state]
   WHY:推送前比介面契約(lumos contract-diff)排在逐 ref 迴圈裡秘密掃描之後、回頭重讀之前,分支與 tag 同一個呼叫、離開碼對映照秘密掃描那一段;CI 為了真工具的測試在 prep 與 shards 各裝一步釘版本的 oasdiff,線上檢查不跑這道閘 [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 6、9] [因:照抄秘密掃描那一段最少新東西;真工具的測試沒裝會記成跳過,全套的跳過數上限是 0,CI 不裝就紅] [不選:塞進代碼審檢查;CI 也跑這道閘(使用者對目標公司的 CI 沒有權限,計劃要人裁第 13 項)] [test:t_prepush_contract_diff_mapping] [test:t_contract_diff_ci_and_hook_wiring]
   WHY:合約測試閘、專案層程式檢查、冒煙探針呼叫 _kill_run 時傳 nowatch=False,不關 Gradle 檔案監看 [出處:[[Projects/殺傷力驗證Gradle沿用舊編譯_計劃]]] [因:這幾處跑的是沒改壞的程式,監看沿用舊編譯不會讓結果誤判;關了只讓平常的增量建置變慢] [不選:全部一律關——改到跟殺傷力驗證無關的閘的速度與行為] [test:t_kill_nowatch_only_kill_sites]
+  PITFALL:改到的檔明明有筆記寫到、只是那篇沒帶合約,合約測試閘卻講「沒有任何節點引用」;2026-12-15 起拆成兩種:有正文直接寫到或確認過的家、但沒合約的是 no-contract,真的沒有引用才是 no-pins(事故與間接節點不算引用) [出處:[[Issues/波及計算不讀開頭欄位登記的檔而新開的家節點看不到]]] [根因:_bound_tests_for_diff 只看有沒有帶合約的必推項,沒合約跟沒引用落到同一個狀態] [test:t_bound_tests_no_contract_vs_no_pins]
   WHY:推送前掛鉤跑 doctor --ci --capped(工具檔裡找得到這個旗標才帶):結束碼與落帳照 --ci,每段只列前幾條加「另 N 條」;CI 照舊 --ci 全列 [出處:[[Issues/推送輸出被健檢全列洗版]]] [因:--ci 原本等於全列,一次推送 555 行裡前 430 行是健檢,被擋的原因埋在後面] [不選:讓 --ci 不再全列、CI 改帶 --verbose(消費專案的 CI 範本與每日巡檢都靠 --ci 拿完整日誌,要全部跟著改)] [test:t_doctor_ci_capped_for_prepush]
   WHY:同名測試落在多個表內的模組、指令不同時,每條指令都跑,合成一個判定取最差(紅、證不出、沒指令、綠),不設條數或整體時間上限;旁路(輸出尾巴、原因碼等)一支測試一格,填最差那一條的 [出處:[[Projects/多模組依模組選測試指令_計劃]]〈合約測試閘〉與設計審 r4 資源席] [因:每一條都是使用者自己列進表的模組的指令,少跑一條就是有一份沒人守] [不選:只跑其中一條;設條數上限] [代價:同名測試遍佈很多表內模組時跑很久,量隨使用者自己寫的表線性成長;設定開了同時跑時耗時相加會高於實際經過的時間] [test:t_bound_tests_module_cmd]
   WHY:模組指令表有錯、或綁定測試一半在表內模組一半在表外時,那支測試不跑、判證不出而不判紅,說明以固定標記「模組指令表:」開頭,原因旁路帶 module-cmds;表有錯只影響那個平台,一半表內一半表外只影響那一支 [出處:[[Projects/多模組依模組選測試指令_計劃]] 設計審 r2] [因:紅在規格閘代表新行為還沒做、測試如預期失敗,設定寫錯不是這個意思,判紅會讓風險低計劃靠假的紅燈過關;當成沒有設定則整道閘只提醒不擋] [不選:判紅;沿用載入設定丟例外(整道閘當成沒有設定)] [代價:合約測試閘印的固定標題句講「指令跑完回成功,但證不出」,對這種其實沒跑的情形不精確,下一行的原因才是準的] [test:t_bound_tests_module_cmd]
@@ -137,7 +138,7 @@ decisions:
 
 `green` / `red-advisory`(低風險,只提醒) / `red-blocked`(高風險,擋) /
 `skipped-flag`(人給了理由) / `skipped-env`(CI 環境變數) /
-`no-config`(沒 run_cmd) / `no-pins`(沒固定席) / `no-bound`(固定席沒綁測試) /
+`no-config`(沒 run_cmd) / `no-vault`(找不到知識庫) / `no-pins`(沒有節點引用改到的檔) / `no-contract`(有節點引用、但都沒帶合約;2026-12-15 從 no-pins 拆出) / `no-bound`(固定席沒綁測試) /
 `range-unavailable`(範圍算不出,含首推連主線都問不到) /
 `whole-suite-deferred`(測試指令不可過濾、而且這次是低風險 → 不跑)。
 
@@ -152,7 +153,7 @@ decisions:
 `bound-tests-gate-c` r1 四席(通才/正確性邊界/可執行性成本/架構對齊)20 條:19 折 1 放行(hermetic:run_cmd 是專案自宣告指令,與 CI 同信任邊界)。我自己記帳走歪兩次(處置帳一輪只能一筆;每席都要留痕)才過閘,編號 -b/-c 是這樣來的。
 
 ## 回頭看條件
-- 30 天後 `gov --stats` 若 bound-tests 只有 no-config/no-pins、零 green/red → 入口 hook 加「本專案沒設 run_cmd,合約測試閘沒開」提醒;再 30 天仍零 → 列入只退場不痛的機制檢討。
+- 30 天後 `gov --stats` 若 bound-tests 只有 no-config/no-pins/no-contract、零 green/red → 入口 hook 加「本專案沒設 run_cmd,合約測試閘沒開」提醒;再 30 天仍零 → 列入只退場不痛的機制檢討。
 - 三次 check 超過 3 分鐘 → 加只跑 direct 相依的縮圈選項。(2026-10-13 補:只算帶 `secs_kind: wall` 的帳;本 repo 打開同時跑後實測約 1 分鐘)
 - gov --stats 出現 red 且原因是外部資源 → 加單支白名單跳過。
 

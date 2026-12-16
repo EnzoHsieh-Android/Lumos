@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-10
-updated: 2026-11-12
+updated: 2026-12-15
 self_audit: sonnet/2026-08-21
 tags:
   - type/system
@@ -11,7 +11,7 @@ tags:
 summary: |-
   KEY:[2026-09-15 尺切換解卡,plan:[[Issues/尺切換恆等斷言反覆不過]]]★2026-08-26 寫好的 condensed 尺三週來一次都沒上線過——本日修掉兩個缺陷後切過去了★(歷史檔帶切換標記 0→1)。缺陷一:恆等斷言拿★全題平均★對★新尺有效題平均★,是兩組不同題目的平均在比,未標歸零也永遠不等;修法=新增 `_macro_on(rows,key,gate_key)` 只算 gate_key 非 None 的題,斷言改吃 `_rn_eq`/`_ln_eq`/`_fp_eq`/`_bp_eq`/`_gp_eq`,★缺鍵 fail-closed 不得靜默當相等★ [test:t_eval_switch_equal_same_question_set]。缺陷二:未標判定只涵蓋綜合那條排法的前 k,而 bm25/graph 各自截前 k 算分、各驅動一道 gate——那兩條窗的未標會實際影響分數卻永遠碰不到;修法=`_touched_edit` 改成★三條窗聯集(綜合那條沿用上游順序不重排,純加法;第一版重排被 t_eval_touched_universe_bounds 抓到破壞上游序)★ [test:t_eval_touched_edit_covers_all_arms]。★兩把尺的計分算法一行未動,改的只有「拿什麼跟什麼比」與「檢查哪些窗」,不涉 2026-08-26 翻案裁定★。副作用:缺陷二讓原本看不見的未標現形(釘定語料下 0→7 筆,已由 A 席獨立標+Enzo 逐筆裁定補完),補標工作量變大
   KEY:★2026-08-26 評測尺翻案(condensed,plan:[[Projects/評測尺翻案_計劃]])★——「未標=0」翻案:全品質尺加 condensed 版(觸及集窗內已判子列表計分,MRR→MRR@10),題級門檻 ceil(k/2) 低覆蓋記 None 不進 macro、面別覆蓋率分算;雙報期 gate 恆以舊尺拍板、新尺走 history 巢狀欄 condensed_preview(一輪一筆不破);切換點=repin(母體未標=0 時兩尺恆等,恆等斷言過才切、棘輪基線跨 metric_rev 繼承僅限該輪);pin_noise 維持未標=噪音(顯式三態);消融 rc3 零容忍不動
-  KEY:[2026-09-12 推筆記認家落地,plan:[[Projects/推筆記認家_計劃]]]★確認過的家成為第四條入口★——目標檔的家(狀態 doing/done/stale 的 Systems 節點 about_code 列了它)只要那篇的摘要或正文寫出完整路徑、或反引號裡寫出在受版控檔裡唯一的裸檔名,就直接進必推名單(kind=home、分數 0、標 home);沒確認的家什麼都不做;家 ≥LUMOS_IMPACT_ABOUT_MAX(預設 8)的大檔整批不當入口、只加標記。必推排序改成 事故 → 家 → 其餘照分數;多檔聚合時家的標記跨檔取或、home_of 記下是哪幾支檔的家;不帶排序的輸出多一個頂層 homes 鍵(派工鏡頭計劃模式用)。旋鈕 LUMOS_IMPACT_HOME=0 回到舊制(about_hit 只加分那條路)。★翻了 [[Projects/固定席扇出降權_計劃]] 的「about 不是第四條入口」★ [test:t_impact_home_confirmed_is_entry_and_pinned] [test:t_impact_diff_keeps_homes]
+  KEY:[2026-09-12 推筆記認家落地,plan:[[Projects/推筆記認家_計劃]]]★確認過的家成為第四條入口★——目標檔的家(狀態 doing/done/stale 的 Systems 節點 about_code 列了它)只要那篇的摘要或正文寫出完整路徑、或反引號裡寫出在受版控檔裡唯一的裸檔名,就直接進必推名單(kind=home、分數 0、標 home);沒確認的家不進必推名單與 JSON(人讀輸出另列一段,見下面那條 PITFALL);家 ≥LUMOS_IMPACT_ABOUT_MAX(預設 8)的大檔整批不當入口、只加標記。必推排序改成 事故 → 家 → 其餘照分數;多檔聚合時家的標記跨檔取或、home_of 記下是哪幾支檔的家;不帶排序的輸出多一個頂層 homes 鍵(派工鏡頭計劃模式用)。旋鈕 LUMOS_IMPACT_HOME=0 回到舊制(about_hit 只加分那條路)。★翻了 [[Projects/固定席扇出降權_計劃]] 的「about 不是第四條入口」★ [test:t_impact_home_confirmed_is_entry_and_pinned] [test:t_impact_diff_keeps_homes]
   KEY:[2026-09-12 推筆記認家代碼審折入]確認「這篇有沒有寫出這支檔」的三條邊界:①完整路徑的掃描不挑語言(中文資料夾與檔名照樣認,原本寫死英數字元類、對中文專案等於整條失效);②★路徑比對區分大小寫,這是刻意的★——git 記錄的路徑是權威,同名不同大小寫本來就是兩支檔,做大小寫不敏感會讓它們互相認到對方的家;打錯大小寫只會少推不會多推,方向安全;③大檔門檻給 0 或負數是無效值、退回預設 8(不擋的話等於把家這條入口對整個專案靜默關掉,而使用者看不出來)。顯示上「★家★」跟種類詞之間要有空白,而且一篇同時是事故又是家時印成「事故·家」——事故是最高優先的安全訊號,不能被蓋掉 [test:t_impact_about_max_has_floor] [test:t_impact_repo_files_reads_bytes]
   KEY:[2026-09-12 推筆記認家驗收輪]一篇同時是事故又是家時,兩個身份都要印得出來(「事故·家」)——事故是最高優先的安全訊號,被家蓋掉等於把「這裡出過事」藏起來;★推送前與計劃模式兩條派工鏡頭都要一致★(計劃模式吃的是不帶排序那條輸出,原本把家的身份整個丟掉)。這一輪的教訓是★五條修正都改對了、卻沒有一條有測試釘住★(把碼還原成壞版本照樣全綠)——顯示類的斷言不能只用子字串比對 [test:t_impact_home_incident_keeps_both_labels] [test:t_impact_home_confirms_non_ascii_path]
   KEY:[2026-08-24 固定席降噪A層落地,plan:[[Projects/固定席降噪A層_計劃]]]硬合約保送——LUMOS_IMPACT_HARD_PIN=1 時 indirect hop≤1 保送只認 INVARIANT/IRREVERSIBLE;RISK·* 類降入★JSON 獨立頂層鍵 lane 參考道★(產生端 cap LUMOS_IMPACT_LANE_N=3、R 公式分數、不進 results/free/P@8、視同 pins 進未標檢查;沒學過 lane 的讀者結構性不受影響=決策 d2)。預設 0 待 train/held 網格轉正 [test:t_impact_hard_pin_lane]
@@ -27,6 +27,8 @@ summary: |-
   KEY:[2026-09-15 評測尺切換與跨臂對齊]★新尺(condensed)自 2026-09-15 起真的上線了★,歷史帳帶切換標記、切了不回頭。同批改動修掉四處同族缺陷(都是「拿不同批題目的平均互比」):新舊尺之間、編輯面三條排法的視窗、兩條臂之間、恆等斷言用的五個參考值。★原委、重現方式、真實語料量測與還沒補的缺口一律看 [[Issues/尺切換恆等斷言反覆不過]]★;未補的那條在 [[Issues/held閘沒看弱證據旗標]]
   WHY:改檔題的出題母體改成「改檔前掛鉤會觸發的檔」(直接呼叫掛鉤那支單檔判斷,不另抄清單),追加模式多「每支檔最多幾題」(預設 1=每支檔一題,同舊規則;出題母體不管帶不帶都換成新的;擴充時用 3,題庫已有的算進名額,同檔同提交或同改動片段不重出) [出處:[[Projects/改檔題庫擴充_計劃]] 2026-11-12] [因:保留組只有 9 題有效題,逐題差異標準差換算要約 25 題才量得出 5 個百分點;舊理由「同檔候選池幾乎一樣」對常改大檔不成立,不同改動推出的前 8 名兩兩重疊 0–0.2] [不選:不設上限(同檔的題不完全獨立)] [test:t_goldset_edit_cases_hook_eligible]
   WHY:追加改檔題時同一支檔的名額算進題庫已有的題,同檔同提交或同改動片段不重出 [出處:[[Projects/改檔題庫擴充_計劃]] 2026-11-12] [因:上限不算既有題或不比片段,同一題會換個編號再進卷,等於灌水] [test:t_goldset_file_quota_cap]
+  PITFALL:用 lumos new system --code 新開的家只在開頭欄位登記管的檔、正文沒寫路徑,impact --file 一篇都不列,看起來像沒人管這支檔;2026-12-15 起人讀的 impact --file(有沒有 --ranked)另列一段「只在開頭欄位登記、正文沒寫路徑的家」並講怎麼讓它被推,推送名單與 JSON 照舊不收它(推筆記認家 d1 不保送沒確認的家) [出處:[[Issues/波及計算不讀開頭欄位登記的檔而新開的家節點看不到]]] [根因:波及計算只認正文寫出的路徑是 d1 的刻意設計,但人讀輸出沒交代被略過的家] [test:t_impact_file_lists_unconfirmed_home]
+  WHY:確認過的家與沒確認的家共用 _impact_home_pool 判旋鈕、大檔與缺節點:大檔一律照家對照表的家數(濾掉圖譜裡找不到的節點之前)數,兩邊同一種數法 [出處:代碼審 code-CSharp問題單提示批 r1 a1、c1] [因:家對照表有行程內快取,兩邊各數一次會在快取比圖譜舊時一邊當大檔一邊不當] [不選:沒確認的那邊自己再寫一份旋鈕與門檻判斷] [test:t_impact_home_pool_counts_once] [test:t_impact_unconfirmed_home_knob_and_big_file]
 related:
   - "[[Projects/檢索優化_計劃]]"
   - "[[Systems/lumos-cli-read]]"
