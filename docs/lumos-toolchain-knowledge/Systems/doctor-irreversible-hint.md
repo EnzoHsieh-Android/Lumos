@@ -60,7 +60,7 @@ about_code:
 ## 關鍵機制
 - **掃描範圍**:`git diff --staged` 優先,空則 fallback `git diff HEAD~1..HEAD`。傳 `cwd=str(env.vault)`(子目錄)無妨——git diff 無 pathspec 時範圍恆為整個 repo,cwd 僅影響 relative pathspec 解析。
 - **7 條 hardcode pattern**(`IRREVERSIBLE_HINT_PATTERNS` @ `scripts/lumos:1027`):`prod[._\-/]|production` / `smtplib|sendmail|send_mail|.send_message` / `requests.post|httpx.post` / `boto3.(client|resource)` / `stripe.|twilio.|sendgrid.` / `DROP TABLE|DELETE FROM` / `external_api|ext_api`。`.delete()` 已移除(噪音過高);`DROP TABLE/DELETE FROM` 保留(SQL 層不可逆、特指性強)。
-- **過濾**:只看 `+` 行;跳 `.md/.txt/.rst`(config 如 .yaml 保留);跳測試檔(`test_|_test.|.spec.|/tests?/`);跳純注解行(`# // -- /* *`)。`cur_file` 只在 `+++ b/` 更新(`/dev/null` 不更新)。
+- **過濾**:只看 `+` 行;跳 `.md/.txt/.rst`(config 如 .yaml 保留);跳測試檔(判法見 [[Systems/pitfalls-code-loop]] 與 [[Systems/gradle模組認法]]);跳純注解行(`# // -- /* *`)。`cur_file` 只在 `+++ b/` 更新(`/dev/null` 不更新)。
 - **輸出**:命中 `hits[:8]`(截斷),`warn_soft` head =「diff 發現 N 行疑似碰外部不可逆操作」,advice 指引去確認對應 Systems 節點是否已標 `★IRREVERSIBLE★ [rollback:decisions]` / `[guard:decisions]`。
 
 ## 落點
@@ -71,7 +71,7 @@ about_code:
 - **pattern 是 syntactic 非 semantic**:`requests.post` 可能打 localhost mock、`DELETE FROM` 可能在 migration test → false positive 有,但軟提示成本近零。
 - **CI fetch-depth=1 / 初始 commit 無 parent**:`HEAD~1..HEAD` rc≠0 → 靜默回 `[]`(安全失敗,Check H 失效)。fetch-depth=1 比初始 commit 更常見。
 - **多 commit PR 只看最後一個 commit**。
-- **`diff.noprefix=true`/`mnemonicPrefix=true`**:`cur_file` 解析失敗 → SKIP_EXT/TEST_PAT 過濾全失效(雜訊爆增而非安全降級)。v1 假設 git 標準 `+++ b/` 前綴。
+- **`diff.noprefix=true`/`mnemonicPrefix=true`**:`cur_file` 解析失敗 → 跳過副檔名與測試檔的兩道過濾全失效(雜訊爆增而非安全降級)。v1 假設 git 標準 `+++ b/` 前綴。
 - **不知對應哪個 Systems 節點**:提示通用,人仍要自查。
 
 ## 相關

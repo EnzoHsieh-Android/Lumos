@@ -7523,7 +7523,6 @@ def _scan_diff_for_irreversible_hints(cwd):
     cwd=str(env.vault) 即可:git diff 無 pathspec 時範圍為全 repo,cwd 子目錄不縮小範圍。"""
     import subprocess  # lazy import,與 L339/L2298 等先例一致
     _SKIP_EXT = {".md", ".txt", ".rst"}
-    _TEST_PAT = _PITFALL_DIFF_TEST_PAT   # 跟推送前分級共用同一個測試檔判定(r1 邊界席:這裡原本是一份沒跟著改的舊副本)
 
     # ★取差異內容的呼叫一律關掉外部驅動器★(2026-09-18 代碼審 r3 資安終審,單源
     # [[Projects/收工點名問版本控制_計劃]]):被打開的資料夾可以放一份未提交、未追蹤的屬性檔,
@@ -7557,7 +7556,7 @@ def _scan_diff_for_irreversible_hints(cwd):
         ext = Path(cur_file).suffix if cur_file else ""
         if ext in _SKIP_EXT:
             continue
-        if cur_file and _TEST_PAT.search(cur_file):
+        if cur_file and _scan_test_path(cur_file):   # 跟推送前分級的提問類共用同一個測試檔判定(字面樣式加 Gradle 測試原始碼集)
             continue
         code_line = line[1:].strip()
         if code_line.startswith(("#", "//", "--", "/*", "*")):
@@ -49087,7 +49086,7 @@ def _impact_decision_rows(rel_file, repo_root, payload):
     沒圖譜的專案在 cmd_impact 前面就 rc3 了,走不到這裡(決策 d2)。"""
     if not isinstance(payload, dict) or not isinstance(payload.get("delta_new"), str):
         return None
-    if _KT_DT_ERR or _PITFALL_DIFF_TEST_PAT.search(rel_file) or _stack_key_for_file(rel_file, repo_root) != "kt":
+    if _KT_DT_ERR or _scan_test_path(rel_file) or _stack_key_for_file(rel_file, repo_root) != "kt":
         return None
     if _KT_SIT_QID in _stack_platform_excluded([rel_file], repo_root):
         return None
@@ -49099,7 +49098,7 @@ def _stack_platform_excluded(files, repo_root, deleted=frozenset()):
     規則:.kt 檔全部判成伺服端時拿掉 android_only 的題;只要有一支判成 Android 或判不出(讀不到、超上限),就不拿。"""
     # 這次刪掉的檔不算(r2 正確性席:刪檔讓「全部判伺服端」恆假);只有 diff 標為刪除的才略過——工作樹沒有、也沒被刪的
     # (範圍的 head 不是工作樹)照舊讀不到 → 判不出 → 不排除(r3 G8)
-    kts = [f for f in files if Path(f).suffix.lower() == ".kt" and not _PITFALL_DIFF_TEST_PAT.search(f) and f not in deleted]
+    kts = [f for f in files if Path(f).suffix.lower() == ".kt" and not _scan_test_path(f) and f not in deleted]
     if not kts or len(kts) > _KT_FLAVOR_CAP:
         return frozenset()
     if all(_kt_flavor(f, repo_root) == "server" for f in kts):
@@ -49230,7 +49229,7 @@ def _review_role_for(file_rel, repo_root, rules=(), reader=None, content=None):
 def _review_role_changed_files(root, base, head, deadline=None):
     """角色鏡頭的改動檔清單:[(路徑, 讀內容用的版本)]。派工角色段與推送前分級那一行共用這一支。
     一般改名算新路徑；跨到被排除的簿記終點另保留舊程式、讀起點版本。
-    刪除的檔照樣算、讀起點版本。剔除測試檔(_PITFALL_DIFF_TEST_PAT)、消費專案裡原封不動的工具檔
+    刪除的檔照樣算、讀起點版本。剔除測試檔(_scan_test_path:字面樣式加 Gradle 測試原始碼集)、消費專案裡原封不動的工具檔
     (_vendored_skip)、文件與帳檔(_impact_diff_seed_ok)。git 跑不起來回 None。"""
     r = _lens_git(root, "diff", "--no-ext-diff", "--name-status", "-M", "-z", base, head)
     if r is None or r.returncode != 0:
@@ -49257,7 +49256,7 @@ def _review_role_changed_files(root, base, head, deadline=None):
             and not _impact_diff_seed_ok(new, *modes.get(new, (None, None)), unknown_is_code=False)
             and _impact_diff_seed_ok(old, *modes.get(old, (None, None)))]
     return [(path, ref) for path, ref in out
-            if not _PITFALL_DIFF_TEST_PAT.search(path)
+            if not _scan_test_path(path)
             and _impact_diff_seed_ok(path, *modes.get(path, (None, None))) and path not in skip]
 
 
@@ -49691,7 +49690,7 @@ def _kt_sit_path_ok(rel, skip=frozenset()):
     """這支改動檔能不能出情境段(只看路徑):不是測試檔,而且過 _stack_changed_ok(skip=消費專案原封不動的工具檔)。
     推送端兩處與型錄自檢的反查(configs/ast-grep/kotlin-android/check.py)共用這一支,不各自組條件
     (Projects/情境決策點窮舉與壞寫法要叫得出_計劃〈用詞〉路徑篩選;代碼審 r3 架構對齊席:原本兩處內聯)。"""
-    return not _PITFALL_DIFF_TEST_PAT.search(rel) and _stack_changed_ok(rel, skip)
+    return not _scan_test_path(rel) and _stack_changed_ok(rel, skip)
 
 
 def _kt_sit_may_hit(hunks, rows_rx):
@@ -50043,9 +50042,32 @@ _PITFALL_DIFF_TEST_PAT = re.compile(r"((?:^|/)test_|_test\.|\.spec\.|\.test\.|(?
 # 三種形狀:路徑裡有一段資料夾恰好是 e2e(而且那個 e2e 不在 src/、lib/ 底下——那是產品程式,例如端對端加密模組;e2e 底下自己的 lib/、src/ 照算,
 # 代碼審 r2 通1、邊2、正1);檔名帶 .e2e.;.sh 檔名以 e2e 開頭或結尾、用 . - _ 隔開。seeds/、fixtures/ 不收:Rails 的 db/seeds 會在正式環境跑(代碼審 r1)。
 # 天花板:不在 src、lib 底下、名字剛好叫 e2e 的產品資料夾(crypto/e2e/)還是會被當 e2e(代碼審 r2 安1,只有路徑可看)。
-# 認 e2e、測試路徑的有四處,用途不同、不共用(代碼審 r2 架1,編排者裁放行):_PITFALL_DIFF_TEST_PAT 把測試檔整支排除;_testmap_is_test 是測試對照表認測試檔;
-# _nodehome_is_test 是每支檔有家認測試檔;這一支只把 e2e 腳本改歸 infra 題組、claims 不掃產品型樣。棧別鍵問 _is_test_infra_file、claims 跳過問 _skip_product_claims(兩支都從這個樣式出發)。
+# 認 e2e、測試路徑的有四處,各自的路徑樣式與額外條件不共用(代碼審 r2 架1,編排者裁放行):_PITFALL_DIFF_TEST_PAT 把測試檔整支排除;_testmap_is_test 是測試對照表認測試檔;
+# _nodehome_is_test 是每支檔有家認測試檔;這一支只把 e2e 腳本改歸 infra 題組、claims 不掃產品型樣。
+# 2026-12-17 這個裁定縮窄([[Projects/原始碼集分類統一判測試_計劃]]):「認 Gradle 原始碼集名」這一層改成共用 _srcset_name_kind——四處裡風險掃描的提問類(經 _scan_test_path)
+# 與每支檔有家問它,測試地圖與這一支照舊不問;實機驗收預設排除、選擇點本來不在四處裡,也問同一支。棧別鍵問 _is_test_infra_file、claims 跳過問 _skip_product_claims(兩支都從這個樣式出發)。
 _TEST_INFRA_PATH_RE = re.compile(r"^(?!(?:[^/]+/)*?(?:src|lib)/(?:[^/]+/)*?e2e/)(?:[^/]+/)*?e2e/|\.e2e\.|(?:^|/)(?:[^/]*[._-])?e2e(?:[._-][^/]*)?\.sh$", re.I)
+
+
+def _scan_test_path(rel):
+    """風險掃描那一家「提問類」共用的測試檔判定:字面樣式 _PITFALL_DIFF_TEST_PAT 中,或放在 Gradle 預設版面的測試原始碼集裡的
+    Kotlin、Java 檔(_srcset_is_test_code)。棧別題、情境題、決策列、角色、不可逆提示都問這一支。
+    ★逐行掃風險型樣那一段(_pitfall_diff_collect 前段)、送檢範圍(_stack_changed_ok)、架構對齊與舊檔清單(_arch_code_file)不問這一支★,
+    照舊直接用字面樣式:名字規則裡「以 Test 結尾」那一半沒有官方保證,被誤認的正式碼要是連風險型樣都跳過,分級會從 high 掉下來。
+    架構對齊(_arch_alignment_hints)也不問這一支:要不要對照由 _arch_code_file 判(吃整條路徑),找同層鄰居時另用字面樣式比檔名。
+    這是刻意不跟著放寬——_arch_code_file 同時是舊檔清單的判法,那邊的條款明訂清單含 androidTest、testFixtures 的檔;
+    代價是變體與跨平台測試原始碼集的檔照舊會被拿去對照(多問、不少查),所以同一支檔在提問類算測試、在架構對齊算程式檔。
+    要不要把架構對齊拆成自己的一路,留給總路線的後一半。
+    允許直接用字面樣式的函式由 t_srcset_single_source 列名釘住。
+    ★選哪一種判法的準則(新呼叫點照這條選)★:認錯只會少掉提問或提示的,問這一支(整條名字規則)——產品風味剛好叫 abTest 這類時,
+    它的正式碼不出題、不提不可逆、不進角色鏡頭,這是已知代價,風險型樣與分級照掃(t_srcset_callers 的 abTest 各列釘住);
+    認錯會放掉擋人的判定的,不能只憑「以 Test 結尾」:實機驗收預設排除只問 _srcset_sure_test;每支檔有家對那一半另要
+    跨平台正式碼原始碼集當旁證(_nodehome_in_stack_test_dir)。會改變風險分級的(逐行掃風險型樣)只用字面樣式。
+    不在這條準則內、改之前就比名字規則寬的三支(選擇點 _choice_is_test 的行內條件、測試防竄改 _tg_kind、Room 守衛 _rg_is_test_path)
+    這次沒收窄,要不要併進來同樣留給後一半。"""
+    return bool(_PITFALL_DIFF_TEST_PAT.search(rel)) or _srcset_is_test_code(rel)
+
+
 _INFRA_CODE_EXTS = {"sh", "py"} | _NODE_EXTS   # 測試基礎設施路徑裡算程式、給 infra 鍵的副檔名;其他副檔名照原本的棧(kt、java 不變成沒題)
 
 
@@ -57949,9 +57971,13 @@ def _e2e_config_at(root, rev):
 
 
 def _e2e_default_excluded(p):
-    """預設排除:每個模組的 src/test/ 與 src/androidTest/(只改單元測試不用重跑實機)。"""
+    """預設排除:每個模組的 src/test/ 與 src/androidTest/,加上 test、androidTest 開頭接變體名的測試原始碼集(testDemo、testFixtures、
+    androidTestDebug…;_srcset_sure_test)。只改測試不用重跑實機;不限副檔名、不要求語言資料夾——測試原始碼集裡的資源檔也不進 App。
+    以 Test 結尾的名字(commonTest、androidUnitTest、abTest)不排除:沒有官方保證它不是產品風味的正式碼,排除了就是改了正式碼卻不用重驗。
+    前一行的舊比對(任一位置的 src/test、src/androidTest)照留:拿掉會讓原本排除的路徑變成要驗、已有的通過紀錄對不上。"""
     parts = p.split("/")
-    return any(parts[i] == "src" and parts[i + 1] in ("test", "androidTest") for i in range(len(parts) - 2))
+    return (any(parts[i] == "src" and parts[i + 1] in ("test", "androidTest") for i in range(len(parts) - 2))
+            or _srcset_sure_test(p))
 
 
 def _e2e_scope_dirs(e2e):
@@ -57967,7 +57993,7 @@ def _e2e_scope_dirs(e2e):
 
 def _e2e_scope_hit(p, e2e, dirs=None):
     """p(相對專案根)在不在指紋範圍 → (包住它的 app_dirs 項目或 None, 在不在範圍)。app_dirs 底下扣掉 exclude
-    (沒寫 exclude 時扣預設的單元測試目錄),加上驗收素材。★算指紋、--changed 與推送前判定共用這一支★
+    (沒寫 exclude 時扣預設的測試原始碼集目錄,見 _e2e_default_excluded),加上驗收素材。★算指紋、--changed 與推送前判定共用這一支★
     (計劃〈推送前怎麼按功能判〉:三處各寫一套範圍,接手的人要猜哪一套準;設計審 r3 架構對齊席)。"""
     apps, excl, _mats, (mdirs, fset, fmaxd) = dirs or _e2e_scope_dirs(e2e)
     app = next((d for d in apps if _e2e_under(p, d)), None)
@@ -59179,7 +59205,7 @@ E2E_UNCOVERED_SHOW = 10
 
 
 def _e2e_uncovered_modules(files, e2e, build_dirs):
-    """files(已濾掉 app_dirs 包住的、驗收素材、.lumos/、單元測試目錄)裡,屬於某個 Gradle 模組卻沒被 non_app_dirs 免除的
+    """files(已濾掉 app_dirs 包住的、驗收素材、.lumos/、預設排除的測試原始碼集目錄)裡,屬於某個 Gradle 模組卻沒被 non_app_dirs 免除的
     → {模組資料夾: 第一支命中的檔}。non_app_dirs 的一項只管到它底下的下一個建置檔資料夾為止:檔的模組在該項底下更深處就不免除
     (不然把外層資料夾寫進去,裡面會進 App 的巢狀模組跟著被消音;設計審 r2 邊界席)。"""
     non = {_e2e_norm(x) for x in e2e.get("non_app_dirs") or []}
@@ -60485,7 +60511,9 @@ _NODEHOME_STACK_TEST_DIRS = None   # lazy:({頂層資料夾結尾樣式: 貢獻�
 def _nodehome_stack_test_dirs():
     """從測試棧對照表 TEST_PROFILES 推各棧的測試資料夾,不另寫清單(對照表多一個,這裡跟著認;
     t_nodehome_stack_test_dirs_not_required 的漂移守衛釘住):頂層比對模式的棧(Swift、C#)取「頂層資料夾名稱結尾」,
-    限 src/ 底下遞迴找的棧(Kotlin/Gradle)取「src/ 底下的資料夾名」,兩種都連同那一棧的副檔名。其餘遞迴模式的棧不推——
+    限 src/ 底下遞迴找的棧(Kotlin/Gradle)取「src/ 底下的資料夾名」,兩種都連同那一棧的副檔名。
+    2026-12-17 起「src/ 底下的資料夾名」這一格只剩兩個用途:提供副檔名的聯集(_nodehome_in_stack_test_dir 第②條)、給 t_srcset_single_source 比對
+    (表上的名字都要被共用名字規則認成測試);判資料夾名改問 _srcset_name_kind。頂層結尾樣式那一格不變。其餘遞迴模式的棧不推——
     Python 那份把 scripts 當測試資料夾、Playwright 的 tests/e2e 不限位置,錨定太鬆會把真程式檔放掉。"""
     global _NODEHOME_STACK_TEST_DIRS
     if _NODEHOME_STACK_TEST_DIRS is None:
@@ -60509,10 +60537,13 @@ def _nodehome_top_dirs(all_paths):
 
 
 def _nodehome_layout(all_paths):
-    """測試資料夾錨定要看的版面:(頂層資料夾 → 裡面有哪些副檔名, 模組的 src → src/main 底下有哪些副檔名)。
-    副檔名照測試地圖那一支取(小寫),這裡補上點號跟對照表的寫法對齊。"""
+    """測試資料夾錨定要看的版面:(頂層資料夾 → 裡面有哪些副檔名, 模組的 src → 它底下的正式碼原始碼集有哪些副檔名,
+    模組的 src → 其中名字不是 main 的正式碼原始碼集(commonMain、androidMain… 跨平台的形狀)有哪些副檔名)。
+    正式碼原始碼集 = 共用名字規則回「正式碼」的名字(main、commonMain、androidMain…);一條路徑裡每個「src 加正式碼名」的位置都記、
+    不提前停(只認 main 而且認到就停的舊寫法記得到的,這裡一格不少)。副檔名照測試地圖那一支取(小寫),這裡補上點號跟對照表的寫法對齊。
+    第三格給「以 Test 結尾」那一半測試名當旁證用(_nodehome_in_stack_test_dir);前兩格的形狀與內容跟加第三格之前一樣。"""
     tops = _nodehome_top_dirs(all_paths)
-    top_exts, main_exts = {}, {}
+    top_exts, main_exts, kmp_exts = {}, {}, {}
     for p in all_paths:
         e = _testmap_ext(p)
         if not e:
@@ -60521,10 +60552,11 @@ def _nodehome_layout(all_paths):
         if len(parts) > 1 and parts[0] in tops:
             top_exts.setdefault(parts[0], set()).add("." + e)
         for k in range(len(parts) - 2):
-            if parts[k] == "src" and parts[k + 1] == "main":
+            if parts[k] == "src" and _srcset_name_kind(parts[k + 1]) == _SRCSET_MAIN:
                 main_exts.setdefault("/".join(parts[:k + 1]), set()).add("." + e)
-                break
-    return top_exts, main_exts
+                if parts[k + 1] != "main":
+                    kmp_exts.setdefault("/".join(parts[:k + 1]), set()).add("." + e)
+    return top_exts, main_exts, kmp_exts
 
 
 def _nodehome_in_stack_test_dir(path, layout):
@@ -60534,14 +60566,21 @@ def _nodehome_in_stack_test_dir(path, layout):
     ① 頂層資料夾 = <X> 加對照表的結尾樣式(PosTerminalTests/、PosTerminalUITests/、Foo.IntegrationTests/),
        副檔名屬於貢獻那個結尾的棧,而且頂層的 <X> 資料夾裡有同一種副檔名的檔(Xcode 的 App 配 AppTests、
        .NET 的 Foo 配 Foo.Tests);資料夾就叫結尾樣式本身(UITests/、IntegrationTests/)的直接認;
-    ② 緊接在 src 下一層的對照表測試資料夾名(app/src/androidTest/…),副檔名屬於貢獻那個名字的棧(Kotlin),
-       而且同一個模組的 src/main 有同一種副檔名的檔——只看 src/main 有沒有同副檔名的檔,混在 src/main 的建置腳本
-       (.py、.sh)就能讓 androidTest 裡同副檔名的檔免家(代碼審第三輪四席各自造出反例)。
-    別種語言的測試輔助檔(Xcode 測試資料夾裡的橋接標頭 .h、Java 寫的 androidTest 輔助檔——對照表沒有 Java 棧)照舊要家:
-    寧可過嚴,逃生口是 node_home.ignore;要認就把那一棧補進測試棧對照表,這裡自動跟著認。
-    layout=_nodehome_layout 的結果。對不上的照舊要家(過嚴、不漏)。"""
+    ② 緊接在 src 下一層、共用名字規則認成測試的資料夾名(app/src/androidTest/…、src/testDemo/…、src/commonTest/…;
+       _srcset_name_kind 回本機測試或裝置測試),副檔名屬於對照表裡限 src/ 底下的棧(各棧聯集,現在是 .kt、.java),
+       而且同一個模組的 src/ 底下有正式碼原始碼集含同一種副檔名的檔。旁證依名字是哪一半分兩種:test、androidTest 開頭的
+       (建置外掛保證不是產品風味)任何正式碼原始碼集都算(main、commonMain…);只是以 Test 結尾的(commonTest、abTest…)
+       要名字不是 main 的正式碼原始碼集(commonMain、androidMain… 跨平台模組才有)——這支是會擋人的判定,只靠 src/main 當旁證的話,
+       Android 模組裡產品風味叫 abTest 的正式碼會被免家(代碼審第三輪正確性席)。同一個跨平台模組又有這種風味名時照舊會認錯
+       (Systems/gradle模組認法〈認不出與會認錯〉)。只看正式碼有沒有同副檔名的檔,
+       混在 src/main 的建置腳本(.py、.sh)就能讓 androidTest 裡同副檔名的檔免家(代碼審第三輪四席各自造出反例),所以副檔名另要屬於對照表的棧。
+    別種語言的測試輔助檔(Xcode 測試資料夾裡的橋接標頭 .h)照舊要家:寧可過嚴,逃生口是 node_home.ignore;
+    要多認一種副檔名就把那一棧補進測試棧對照表;Gradle 原始碼集名則照共用名字規則(Systems/gradle模組認法),不補對照表。
+    layout=_nodehome_layout 的結果(只給前兩格的舊形狀也吃:第三格當成空的,以 Test 結尾那一半就沒有旁證)。
+    對不上的照舊要家(過嚴、不漏)。"""
     sufs, under_src = _nodehome_stack_test_dirs()
-    top_exts, main_exts = layout
+    top_exts, main_exts = layout[0], layout[1]
+    kmp_exts = layout[2] if len(layout) > 2 else {}
     parts = path.split("/")
     e = _testmap_ext(path)
     if len(parts) < 2 or not e:
@@ -60553,9 +60592,15 @@ def _nodehome_in_stack_test_dir(path, layout):
         base = top[:-len(suf)].rstrip(".")
         if not base or ext in top_exts.get(base, ()):
             return True
-    for i in range(1, len(parts) - 1):
-        if parts[i - 1] == "src" and ext in under_src.get(parts[i], ()) and ext in main_exts.get("/".join(parts[:i]), ()):
-            return True
+    src_exts = frozenset().union(*under_src.values()) if under_src else frozenset()
+    if ext in src_exts:
+        for i in range(1, len(parts) - 1):
+            # 版面的鍵一定以 src 結尾(_nodehome_layout 只在「src 加正式碼名」的位置記),所以查得到就代表前一段是 src
+            src = "/".join(parts[:i])
+            if ext not in main_exts.get(src, ()) or _srcset_name_kind(parts[i]) not in _SRCSET_TEST_KINDS:
+                continue
+            if _SRCSET_SURE_TEST_NAME_RE.fullmatch(parts[i]) or ext in kmp_exts.get(src, ()):
+                return True
     return False
 
 
@@ -81370,7 +81415,7 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
     stack_qs = {}
     _stack_excl = _stack_platform_excluded(list(changed_lines), repo_root, deleted=_deleted_files)   # Kotlin 全是伺服端 → 拿掉 Android 題(B10)
     for f in added:
-        if _PITFALL_DIFF_TEST_PAT.search(f):
+        if _scan_test_path(f):
             continue
         sk = _stack_key_for_file(f, repo_root)   # .ts/.js 看 package.json 分前後端(2026-09-08)
         if sk and sk not in stack_qs:
@@ -81380,14 +81425,14 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
     _sq_cfg = _stack_questions_config(repo_root)
     _by_stack = {}
     for f, lines_ in changed_lines.items():
-        if _PITFALL_DIFF_TEST_PAT.search(f):
+        if _scan_test_path(f):
             continue
         sk = _stack_key_for_file(f, repo_root)
         if sk:
             _by_stack.setdefault(sk, []).extend(lines_)
     _added_by_stack = {}
     for f, lines_ in added_lines.items():
-        if _PITFALL_DIFF_TEST_PAT.search(f):
+        if _scan_test_path(f):
             continue
         sk = _stack_key_for_file(f, repo_root)
         if sk:
@@ -84527,7 +84572,7 @@ def cmd_impact(file, repo=None, depth=None, as_json=False,
                 out_obj["query_gated"] = True
             # 棧別效能追問(pitfalls棧別效能追問_計劃 T2):完整 ranked 模式(非 incidents-only
             # 冷卻快速路)且目標檔命中問題表 → 附該棧檢核問(全表);單源=_STACK_PERF_QUESTIONS,hook 只格式化
-            if not incidents_only and not _PITFALL_DIFF_TEST_PAT.search(rel_file):
+            if not incidents_only and not _scan_test_path(rel_file):
                 _sk = _stack_key_for_file(rel_file, repo_root_for_lookup)   # .ts/.js 看 package.json 分前後端
                 if _sk:
                     _excl = _stack_platform_excluded([rel_file], repo_root_for_lookup)   # Kotlin 伺服端檔不印 Android 題(B10)
@@ -94769,6 +94814,65 @@ def _gradle_test_module(task):
     return _gradle_module_parts(task[:-len(":test")])
 
 
+# Gradle 原始碼集名(src/ 的下一段)的分類([[Projects/原始碼集分類統一判測試_計劃]];守檔筆記 Systems/gradle模組認法)。
+# 只看名字形狀,不讀建置檔:test、androidTest 後面可以接大寫開頭的變體名(Android 建置外掛的前綴常數;外掛禁止建置類型與產品風味用這兩個
+# 前綴開頭),或小寫開頭、只有英數字、以 Test 結尾(Kotlin 跨平台預設原始碼集、Gradle 測試套件的慣用名)。
+# ★以 Test 結尾那一半沒有官方保證★:產品風味叫 abTest 時它的正式碼會被認成測試;所以只有「提問類」的檢查用它,風險型樣掃描不用(見 _scan_test_path),
+# 會放鬆把關的實機驗收預設排除也不用——那裡只認有保證的前綴那一半(_SRCSET_SURE_TEST_NAME_RE;代碼審第一輪正確性席)。
+_SRCSET_SURE_TEST_PAT = r"(?:test|androidTest)(?:[A-Z]\w*)?"
+_SRCSET_SURE_TEST_NAME_RE = re.compile(_SRCSET_SURE_TEST_PAT)
+_SRCSET_TEST_NAME_RE = re.compile(_SRCSET_SURE_TEST_PAT + r"|[a-z][A-Za-z0-9]*Test")
+_SRCSET_DEVICE_NAME_RE = re.compile(r"androidTest(?:[A-Z]\w*)?|androidInstrumentedTest|androidDeviceTest|androidAndroidTest")
+_SRCSET_MAIN_NAME_RE = re.compile(r"main|[a-z][A-Za-z0-9]*Main")
+_SRCSET_MAIN, _SRCSET_UNIT, _SRCSET_DEVICE = "正式碼", "本機測試", "裝置測試"
+_SRCSET_TEST_KINDS = frozenset({_SRCSET_UNIT, _SRCSET_DEVICE})
+_SRCSET_LANG_DIRS = frozenset({"kotlin", "java"})
+
+
+def _srcset_name_kind(name):
+    """原始碼集名 → 裝置測試、本機測試、正式碼或 None(整個名字比,大小寫有別)。先認測試再認正式碼:
+    「裝置或本機」認的名字集合正好是 _SRCSET_TEST_NAME_RE 認的集合(testMain 這種怪名字照舊算測試)。"""
+    if _SRCSET_TEST_NAME_RE.fullmatch(name):
+        return _SRCSET_DEVICE if _SRCSET_DEVICE_NAME_RE.fullmatch(name) else _SRCSET_UNIT
+    return _SRCSET_MAIN if _SRCSET_MAIN_NAME_RE.fullmatch(name) else None
+
+
+def _srcset_hit(rel):
+    """路徑由左到右找第一個「src、原始碼集名、後面至少還有一段」而且名字認得的位置 → (種類, 切好的段, 名字的位置);沒有回 (None, 段, -1)。
+    認到就停:app/src/main/java/a/src/test/X.kt 停在 main;頂層就叫 src 的專案(src/app/src/test/…)第一對的 app 不認得、繼續往右。"""
+    parts = rel.split("/")
+    for i in range(len(parts) - 2):
+        if parts[i] == "src":
+            kind = _srcset_name_kind(parts[i + 1])
+            if kind:
+                return kind, parts, i + 1
+    return None, parts, -1
+
+
+def _srcset_kind(rel):
+    """路徑 → 它所在原始碼集的種類(正式碼、本機測試、裝置測試)或 None。不限副檔名、不要求語言資料夾。"""
+    return _srcset_hit(rel)[0]
+
+
+def _srcset_sure_test(rel):
+    """路徑所在的原始碼集是不是「有官方保證」的測試原始碼集:第一個認得的名字是 test 或 androidTest 開頭(後面可接大寫開頭的變體名)。
+    建置外掛禁止建置類型與產品風味用這兩個前綴,所以不會是正式碼;以 Test 結尾的那一半(commonTest、abTest…)這支不認。
+    給認錯會放掉擋人判定的呼叫點用(實機驗收預設排除);只少掉提問或提示的呼叫點問 _scan_test_path(準則寫在那一支)。
+    不限副檔名、不要求語言資料夾。"""
+    _kind, parts, i = _srcset_hit(rel)
+    return i >= 0 and bool(_SRCSET_SURE_TEST_NAME_RE.fullmatch(parts[i]))
+
+
+def _srcset_is_test_code(rel):
+    """是不是放在 Gradle 預設版面的測試原始碼集裡的 Kotlin、Java 測試碼:種類是本機或裝置測試、檔名以 .kt 或 .java 結尾(大小寫有別,
+    這樣這支說是的,測試防竄改與回頭重讀那兩支寬判法也一定說是)、原始碼集名的下一段正好是 kotlin 或 java、而且檔在那個語言資料夾裡面。
+    要語言資料夾的理由:傳統 Java 版面把 src 當原始碼根(src/loadTest/Runner.java 是套件 loadTest 的正式碼);專案自己改過資料夾位置的認不出,
+    回 False = 照原本的判法。只有一條路徑可看的呼叫點(風險掃描的提問類)用這一支;手上有整棵樹的每支檔有家另用「同模組有正式碼」當旁證。"""
+    kind, parts, i = _srcset_hit(rel)
+    # 檔一定在語言資料夾裡面:_srcset_hit 保證名字後面至少還有一段,那一段若就是檔名,不可能同時叫 kotlin/java 又以 .kt/.java 結尾
+    return kind in _SRCSET_TEST_KINDS and rel.endswith((".kt", ".java")) and parts[i + 1] in _SRCSET_LANG_DIRS
+
+
 def _gradle_module_parts(body):
     """任務名去掉最後一段之後的模組路徑(開頭的 : 可有可無)→ 各段清單;空的或有一段不合 _SR_MODULE_PART(含 . 與 ..)回 None。
     _gradle_test_module 與合併快篩的 _gradle_unit_test_task 共用(代碼審 code-選擇點變異加速 r1 架構對齊 #3:原本複製兩份)。"""
@@ -95196,14 +95300,15 @@ def _choice_tables(path=None):
 
 def _choice_is_test(rel, layout, extra=None):
     """改到的行的測試判法(〈用詞〉改到的行):_nodehome_is_test 帶版面,再把 source set 名稱以 Test 結尾或以 test 開頭的
-    (commonTest、testFixtures、androidTest)、sharedTest、路徑段是 testing 或 test-utils 的模組都當測試。"""
+    (commonTest、testFixtures、androidTest)、sharedTest、共用名字規則認的測試名(androidTestDemo 這種變體裝置測試;_srcset_name_kind)、
+    路徑段是 testing 或 test-utils 的模組都當測試。"""
     if _nodehome_is_test(rel, layout):
         return True
     parts = rel.split("/")
     for i in range(len(parts) - 2):
         if parts[i] == "src":
             ss = parts[i + 1]
-            if ss.endswith("Test") or ss.startswith("test") or ss == "sharedTest":
+            if ss.endswith("Test") or ss.startswith("test") or ss == "sharedTest" or _srcset_name_kind(ss) in _SRCSET_TEST_KINDS:
                 return True
     if any(x in ("testing", "test-utils") for x in parts[:-1]):
         return True
@@ -97761,7 +97866,6 @@ _CHOICE_COV_SRC_MAX = 20000          # 掃主程式套件最多看幾支 .kt、.
 _CHOICE_COV_SRC_ENTRIES = 200000     # 走訪最多看幾個檔(含非原始碼),超過一樣停
 _CHOICE_COV_SRC_HEAD = 32768         # 每支只讀開頭這麼多位元組找 package(長授權檔頭)
 _CHOICE_COV_PKG_RE = re.compile(r"^[ \t\ufeff]*package[ \t\r\n]+([\w.`]+)", re.M)
-_CHOICE_COV_TEST_SRCSET_RE = re.compile(r"(?:test|androidTest)(?:[A-Z]\w*)?|[a-z][A-Za-z0-9]*Test")
 
 
 def _choice_cov_pkg_of(text, kotlin=True):
@@ -97780,10 +97884,10 @@ def _choice_cov_head(raw, more):
 
 
 def _choice_cov_test_srcset(parent, name, root):
-    """src 底下的測試原始碼集資料夾(Gradle 原始碼集名的形狀):test、androidTest 本身或後面接大寫開頭的變體(testDebug、androidTestFree、testFixtures),
+    """src 底下的測試原始碼集資料夾(Gradle 原始碼集名的形狀,共用的 _SRCSET_TEST_NAME_RE):test、androidTest 本身或後面接大寫開頭的變體(testDebug、androidTestFree、testFixtures),
     或小寫開頭、Test 結尾(多平台 jvmTest、commonTest)。只在上一層叫 src 而且不是走訪的根本身時算:主程式裡叫 testapp、test 的套件資料夾不跳,
     傳統 Java 版面以 src 當根時根底下的頂層套件也不跳。"""
-    return parent != root and os.path.basename(parent) == "src" and bool(_CHOICE_COV_TEST_SRCSET_RE.fullmatch(name))
+    return parent != root and os.path.basename(parent) == "src" and bool(_SRCSET_TEST_NAME_RE.fullmatch(name))
 
 
 def _choice_cov_src_pkgs(root):

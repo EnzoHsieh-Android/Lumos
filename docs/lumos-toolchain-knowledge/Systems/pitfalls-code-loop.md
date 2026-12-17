@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-04
-updated: 2026-12-15
+updated: 2026-12-17
 self_audit: gpt-5.6-sol/2026-10-03
 about_code_stamp: batch-2026-08-23/2026-08-23/a57f70871fa9
 tags:
@@ -56,7 +56,7 @@ summary: |-
   KEY:兩層隱患兩錨點——設計決策級(冪等鍵/重試策略)錨 spec 層 pitfalls --check;代碼級(N+1/race/資源洩漏)錨終審 --diff+code-loop。補審計火力頭重腳輕(spec 有整套對抗機器、代碼原只兩道普通眼)
   KEY:三道防污染(不可違反)——真代碼永不含(fix 錨真 diff file:line、canary hunk 不在真 diff)｜低耦合植入(canary 座標在真改動集外=pillar-1 機械前提)｜溯源排除(含間接聯想幻影,未顯式引用亦排;偏多排)
   KEY:PITFALL_CLASSES 四類名 ≡ difficulty.RISK_CLASSES、_PITFALL_BLACKLIST ≡ difficulty._BLACKLIST——漂移守衛落 test_autonomous_loop.py(toolchain-only、非 vendored);詞表/pattern 表自帶 scripts/lumos(difficulty.py 不 vendored)
-  KEY:diff class 用代碼形態類軸(併發/效能/資源)非四業務類;pattern 去重疊(SELECT→效能 N+1、INSERT/UPDATE/DELETE→併發交易);SQL 注入題另走資安類軸、獨立判定不參與去重疊,同一行可跟 N+1 或交易題並列;過濾繼承 Check H 全套(skip .md/.txt/.rst+測試檔+註解行)
+  KEY:diff class 用代碼形態類軸(併發/效能/資源)非四業務類;pattern 去重疊(SELECT→效能 N+1、INSERT/UPDATE/DELETE→併發交易);SQL 注入題另走資安類軸、獨立判定不參與去重疊,同一行可跟 N+1 或交易題並列;過濾繼承 Check H 全套(skip .md/.txt/.rst+測試檔+註解行;不可逆提示跳測試檔時 Gradle 預設版面的測試原始碼集也算,見 [[Systems/gradle模組認法]])
   KEY:★[2026-09-11 d6 取代 d5]高風險代碼審一律必派一席「資安」★(Enzo 裁;所有專案,工具鏈自己也算;只在 tier high,不改風險掃描觸發)——處置閘加「資安席」一步(第六步,第五步是條款綁定):整個迴圈要有資安席帳列、報告 sha 對、看過的檔涵蓋最後一版;編制表新值 required-gated;生效日 2026-09-12(2026-09-11 落地,驗證 [[Verification/2026-09-11_代碼審資安席落地]];代碼審待跑) [test:t_disposal_security_seat_required] [test:t_roster_code_high_has_security_seat];單源 [[Projects/代碼審資安席_計劃]]。舊 d5(2026-08-27 刻意排除,理由單人私有 repo)前提已不成立:repo 公開、一行安裝、09-06 hook 信任邊界事件(工具鏈本 repo 的派工範圍見 Systems/pitfalls-code-loop d8 與 RULE)
   RULE:工具鏈本 repo(根有 skills/lumos-project-notes/SKILL.md)的代碼審,資安席只看提示注入、讀寫與執行越界(含 hook、安裝腳本、CI 執行不可信的檔、安裝腳本下載來源,新寫進程式範本公開文件的密鑰與信箱;卷證的本機路徑不報)、非刻意一步就能繞過三類;刻意多步偽造(git 內部物件或 ref、手填帳本欄位、換編號或改檔名重來、為繞過刻意設環境變數)是系統天花板,資安席標 minor,編排者記進 Issues/工具鏈範圍外手法紀錄、只在散文才拿掉不存在的保護說法,不加機制;消費專案照舊 [依據:人] [since:2026-10-14] [retire:人裁] [until:2027-04-14] [confirmed:2026-10-14]
   RULE:工具鏈本 repo 的代碼審,資安席報的提示注入、外來文字(設定值、紀錄欄位、檔名)原樣印進擋下訊息或偽造輸出行這一類,只要不會讓判定錯誤放行或資料消失,一律判範圍外、附理由放行,不追加機制;派資安席時把這條寫進派工詞的範圍外 [依據:人] [since:2026-10-27] [retire:人裁] [until:2027-04-27] [confirmed:2026-10-27] [出處:2026-10-27 使用者在 code-e2e-gate 第五輪說「自用框架，不用過度修正資安風險」;那個迴圈五輪每輪都在新的輸出點找到這一類,修補又引出回歸、不收斂]
@@ -352,13 +352,20 @@ WHY:`pitfalls` 的人可讀輸出在 `tier:` 那行下面多印「這級仍要�
 
 ## 測試檔判定認得 *.test.* 與 __tests__/(2026-10-15,[[Projects/前端框架從vue分出_計劃]] S43)
 
-推送前分級、棧別題、角色鏡頭與架構對齊共用的測試檔判定(`_PITFALL_DIFF_TEST_PAT`)多認 JS/TS 的兩種主流寫法:檔名帶 `.test.` 與 `__tests__/` 目錄(Jest/Vitest 預設的比對)。原本只認 `.spec.`,React 專案的 `App.test.tsx` 會被當成產品程式拿題目與風險型樣。點號與目錄斜線都要在,`latest`、`contest`、`attest` 這類名字不受影響;這個 repo 與 order-web 裡命中新樣式的檔全是真測試(2026-10-15 用 git ls-files 核對)。測試 t_pitfalls_test_pat_js_conventions。
+推送前分級、棧別題、角色鏡頭與架構對齊共用的測試檔字面樣式(`_PITFALL_DIFF_TEST_PAT`;2026-12-17 起提問類改經 `_scan_test_path` 問,見本節最後一段)多認 JS/TS 的兩種主流寫法:檔名帶 `.test.` 與 `__tests__/` 目錄(Jest/Vitest 預設的比對)。原本只認 `.spec.`,React 專案的 `App.test.tsx` 會被當成產品程式拿題目與風險型樣。點號與目錄斜線都要在,`latest`、`contest`、`attest` 這類名字不受影響;這個 repo 與 order-web 裡命中新樣式的檔全是真測試(2026-10-15 用 git ls-files 核對)。測試 t_pitfalls_test_pat_js_conventions。
 
-代碼審 r1(2026-10-15)折入:角色路的分類迴圈也算進預算——超時就停用讀到的內容,剩下的照既有規則退回只看副檔名並標 `timed_out`(每支檔的讀檔函式把當下那份讀取結果綁進參數,迴圈中途換掉也不會讀錯);時間來源是 `_review_roles` 的 `now=` 參數(預設真實時鐘,照 `_drift_old_sentence_check` 的先例),測試傳虛擬時鐘,預算判定的測試才不會在高負載下時紅時綠;一份建置檔的判定以文字記憶,不每支 `.kt` 重掃;批次讀取帶整批 16MB 上限(`_ROLE_MAX_TOTAL_BYTES`)。不可逆提示那份掃描(`_scan_diff_for_irreversible_hints`)改用同一個測試檔判定,不再留一份舊副本;判定另認檔名本身就是 `test.*`/`spec.*` 的檔。測試 t_review_roles_kt_build_verdict_memo、t_review_roles_classify_loop_respects_budget、t_review_roles_batch_total_bytes_capped、t_test_pat_bare_names_and_irreversible_shared。
+代碼審 r1(2026-10-15)折入:角色路的分類迴圈也算進預算——超時就停用讀到的內容,剩下的照既有規則退回只看副檔名並標 `timed_out`(每支檔的讀檔函式把當下那份讀取結果綁進參數,迴圈中途換掉也不會讀錯);時間來源是 `_review_roles` 的 `now=` 參數(預設真實時鐘,照 `_drift_old_sentence_check` 的先例),測試傳虛擬時鐘,預算判定的測試才不會在高負載下時紅時綠;一份建置檔的判定以文字記憶,不每支 `.kt` 重掃;批次讀取帶整批 16MB 上限(`_ROLE_MAX_TOTAL_BYTES`)。不可逆提示那份掃描(`_scan_diff_for_irreversible_hints`)改用同一個測試檔判定(現在是 `_scan_test_path`),不再留一份舊副本;判定另認檔名本身就是 `test.*`/`spec.*` 的檔。測試 t_review_roles_kt_build_verdict_memo、t_review_roles_classify_loop_respects_budget、t_review_roles_batch_total_bytes_capped、t_test_pat_bare_names_and_irreversible_shared。
 
 代碼審 r2(2026-10-15)折入:角色路的批次讀取對「物件在、但超過單檔或整批上限沒讀」的檔回空字串(在但讀不了,停在那一層判不出),跟工作樹路徑同語意——原本回 None 會被當成沒有這個檔往上找,Android 子模組建置檔超限、根是 Spring 時被判成後端;角色與 Kotlin 判定用的匯入樣式行首空白只收空格與 tab(`^\s*` 搭多行旗標一大段空行會二次方回溯,全檔由 t_no_multiline_caret_whitespace_star 守);測試檔判定裡「檔名本身是 test/spec」只認小寫加 JS/TS 副檔名(`Test.tsx` 元件、`test.py` 正式檔不算),repo 根的 `tests/`、`test/` 也算。測試 t_review_roles_oversize_build_stops_not_climbs、t_review_roles_total_cap_stops_not_climbs、t_role_import_regexes_blank_lines_fast、t_test_pat_lowercase_test_ext_only。
 
 代碼審 r3(2026-10-15)折入:批次讀取「在但沒讀 → 空字串」只給建置檔與 package.json(`_role_marker_file`);被審的原始檔(.java、.kt…)超過單檔或整批上限沒讀時維持 None、判不出——空字串會讓 .java 走到「沒有 android 匯入 → 後端」。問大小的 `_nodehome_cat_sizes` 遇到含換行的路徑整批回 None(跟 `_nodehome_cat_blobs` 一樣,避免輸出行數錯位)。測試檔判定的 `test_` 只認檔名開頭或 / 之後(contest_form.tsx 不算)。測試 t_review_roles_huge_source_stays_unknown、t_review_roles_total_cap_source_stays_unknown、t_nodehome_cat_sizes_newline_path_whole_batch_none、t_test_pat_test_underscore_anchored。
+
+
+2026-12-17([[Projects/原始碼集分類統一判測試_計劃]]):「這支檔算不算測試、要不要出題」改問 `_scan_test_path`——字面樣式照舊,再加 Gradle 預設版面的測試原始碼集(`testDebug`、`androidTestDemo`、`commonTest` 這類資料夾底下的 Kotlin、Java 檔;名字規則與會認錯的情況只寫在 [[Systems/gradle模組認法]])。問它的是提問類:棧別題與情境題出不出、決策列、角色鏡頭算不算、平台排除、不可逆提示,以及推送前分級後段逐檔的三處。刻意不跟的:
+
+- 逐行掃風險型樣的那一段照舊只用字面樣式——測試原始碼集裡的危險寫法照掃、照算進風險分級。名字規則裡「以 Test 結尾」那一半沒有官方保證(產品風味叫 `abTest` 時是正式碼),認錯時少掉的只能是提問,不能是分級。
+- 架構對齊與舊檔清單(`_arch_code_file`、`_arch_alignment_hints`)與 `_stack_changed_ok` 本體照舊用字面樣式(情境段是在它外面多問一次 `_scan_test_path`):變體與跨平台測試資料夾的檔照舊會被拿去對齊(多問),留給總路線第二批的後一半一起裁。
+- 新增告警閘照舊照規則包的檔案樣式認測試(只認 `src/test`),跟風險掃描對這些檔的答案不一致;規則包樣式是另一份真相來源,後一半改樣式時一起收。
 
 ## 前端面、infra 題組與測試基礎設施路徑(2026-10-15,[[Projects/前端知識與風險詞_計劃]])
 

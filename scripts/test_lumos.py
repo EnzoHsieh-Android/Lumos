@@ -22391,35 +22391,40 @@ def t_gradle_module_of():
     print("  ✓ t_gradle_module_of")
 
 
+# 版型語料:公開專案實際出現的路徑長相與它該算哪一種(照官方命名寫)。t_android_layout_corpus 與原始碼集分類的幾支測試共用。
+_ANDROID_LAYOUT_PATHS = [
+    ("app/src/main/kotlin/com/x/A.kt", "正式碼"), ("app/src/demo/kotlin/com/x/D.kt", "正式碼"),
+    ("app/src/debug/kotlin/com/x/Dbg.kt", "正式碼"), ("app/src/demoDebug/kotlin/com/x/DD.kt", "正式碼"),
+    ("shared/src/commonMain/kotlin/com/x/C.kt", "正式碼"), ("shared/src/androidMain/kotlin/com/x/C.kt", "正式碼"),
+    ("feature/search/impl/src/main/kotlin/com/x/S.kt", "正式碼"),            # 巢狀三層
+    ("payments/legacy-pay-impl/src/main/kotlin/com/x/L.kt", "正式碼"),       # 模組名另外指定、不等於資料夾
+    ("android/app/src/main/java/com/x/A.kt", "正式碼"),                      # Gradle 根在子資料夾
+    ("core/money/src/main/kotlin/com/x/M.kt", "正式碼"),                         # 讓 core/money 的測試原始碼集有同模組的正式碼當旁證
+    ("app/src/test/kotlin/com/x/ATest.kt", "本機測試"), ("core/money/src/test/kotlin/com/x/MTest.kt", "本機測試"),
+    ("feature/search/impl/src/test/kotlin/com/x/STest.kt", "本機測試"),
+    ("app/src/testDemo/kotlin/com/x/DTest.kt", "本機測試"), ("app/src/testDebug/kotlin/com/x/DbgTest.kt", "本機測試"),
+    ("app/src/testDemoDebug/kotlin/com/x/T.kt", "本機測試"),
+    ("shared/src/commonTest/kotlin/com/x/CTest.kt", "本機測試"), ("shared/src/jvmTest/kotlin/com/x/JTest.kt", "本機測試"),
+    ("shared/src/androidUnitTest/kotlin/com/x/UTest.kt", "本機測試"), ("shared/src/androidHostTest/kotlin/com/x/HTest.kt", "本機測試"),
+    ("app/src/screenshotTest/kotlin/com/x/Shot.kt", "本機測試"), ("core/money/src/testFixtures/kotlin/com/x/Fx.kt", "本機測試"),
+    ("app/src/sharedTest/kotlin/com/x/Sh.kt", "本機測試"),                     # 社群慣例,不是官方原始碼集名
+    ("app/src/androidTest/kotlin/com/x/UiTest.kt", "裝置測試"), ("app/src/androidTestDemo/kotlin/com/x/UiTest.kt", "裝置測試"),
+    ("app/src/androidTestDebug/kotlin/com/x/UiTest.kt", "裝置測試"),
+    ("shared/src/androidInstrumentedTest/kotlin/com/x/ITest.kt", "裝置測試"),
+    ("shared/src/androidDeviceTest/kotlin/com/x/DTest.kt", "裝置測試"),
+]
+
+
 def t_android_layout_corpus():
     """[Android多模組版型語料與基線 S1] 公開專案實際出現的路徑長相丟給現有每支判斷,「現在答錯的格子」要正好等於已知答錯清單。
     預期答案照官方文件的原始碼集與任務命名寫(來源在計劃〈依據來源〉),不是照現況抄。修掉一格就把它從 known 移走;
     移走之後再答錯、或多答錯一格,這支會紅並點名那一格。格子 = (哪張表, 哪支判斷, 輸入)。"""
     m = _load_lumos_inproc()
     main, unit, device = "正式碼", "本機測試", "裝置測試"
-    paths = [
-        ("app/src/main/kotlin/com/x/A.kt", main), ("app/src/demo/kotlin/com/x/D.kt", main),
-        ("app/src/debug/kotlin/com/x/Dbg.kt", main), ("app/src/demoDebug/kotlin/com/x/DD.kt", main),
-        ("shared/src/commonMain/kotlin/com/x/C.kt", main), ("shared/src/androidMain/kotlin/com/x/C.kt", main),
-        ("feature/search/impl/src/main/kotlin/com/x/S.kt", main),            # 巢狀三層
-        ("payments/legacy-pay-impl/src/main/kotlin/com/x/L.kt", main),       # 模組名另外指定、不等於資料夾
-        ("android/app/src/main/java/com/x/A.kt", main),                      # Gradle 根在子資料夾
-        ("app/src/test/kotlin/com/x/ATest.kt", unit), ("core/money/src/test/kotlin/com/x/MTest.kt", unit),
-        ("feature/search/impl/src/test/kotlin/com/x/STest.kt", unit),
-        ("app/src/testDemo/kotlin/com/x/DTest.kt", unit), ("app/src/testDebug/kotlin/com/x/DbgTest.kt", unit),
-        ("app/src/testDemoDebug/kotlin/com/x/T.kt", unit),
-        ("shared/src/commonTest/kotlin/com/x/CTest.kt", unit), ("shared/src/jvmTest/kotlin/com/x/JTest.kt", unit),
-        ("shared/src/androidUnitTest/kotlin/com/x/UTest.kt", unit), ("shared/src/androidHostTest/kotlin/com/x/HTest.kt", unit),
-        ("app/src/screenshotTest/kotlin/com/x/Shot.kt", unit), ("core/money/src/testFixtures/kotlin/com/x/Fx.kt", unit),
-        ("app/src/sharedTest/kotlin/com/x/Sh.kt", unit),                     # 社群慣例,不是官方原始碼集名
-        ("app/src/androidTest/kotlin/com/x/UiTest.kt", device), ("app/src/androidTestDemo/kotlin/com/x/UiTest.kt", device),
-        ("app/src/androidTestDebug/kotlin/com/x/UiTest.kt", device),
-        ("shared/src/androidInstrumentedTest/kotlin/com/x/ITest.kt", device),
-        ("shared/src/androidDeviceTest/kotlin/com/x/DTest.kt", device),
-    ]
+    paths = _ANDROID_LAYOUT_PATHS
     lay = m._nodehome_layout([r for r, _ in paths])   # 兩支判斷另吃版面資訊:用語料自己的路徑算,不傳空的
     judges = {
-        "風險掃描": lambda r: bool(m._PITFALL_DIFF_TEST_PAT.search(r)),
+        "風險掃描": lambda r: bool(m._scan_test_path(r)),
         "實機驗收預設排除": lambda r: bool(m._e2e_default_excluded(r)),
         "測試地圖": lambda r: bool(m._testmap_is_test(r)),
         "每支檔有家": lambda r: bool(m._nodehome_is_test(r, lay)),
@@ -22438,6 +22443,11 @@ def t_android_layout_corpus():
     for rel, kind in paths:
         for jn, f in judges.items():
             cell("是不是測試", jn, rel, f(rel), kind != main)
+    # 原始碼集種類(三分法):語料標測試的要分對本機或裝置;標正式碼的回正式碼,或名字規則不認得的回 None(風味、建置類型)
+    plain = {"demo", "debug", "demoDebug"}
+    for rel, kind in paths:
+        ss = rel.split("/src/")[1].split("/")[0]
+        cell("原始碼集種類", "共用分類", rel, m._srcset_kind(rel), None if ss in plain else kind)
     # 任務名:是不是在本機跑的測試任務(跨平台的 jvmTest、新外掛的 testAndroidHostTest 也是;connected 開頭的要裝置)
     for task, want in (("test", True), ("testDebugUnitTest", True), ("testDemoDebugUnitTest", True), ("jvmTest", True),
                        ("testAndroidHostTest", True), ("connectedDebugAndroidTest", False)):
@@ -22475,9 +22485,15 @@ def t_android_layout_corpus():
     variant_sets = ["testDemo", "testDebug", "testDemoDebug", "commonTest", "jvmTest", "androidUnitTest", "androidHostTest",
                     "screenshotTest", "testFixtures", "sharedTest", "androidTestDemo", "androidTestDebug",
                     "androidInstrumentedTest", "androidDeviceTest"]
-    known_sets = {"風險掃描": variant_sets + ["androidTest"], "測試地圖": variant_sets + ["androidTest"],
-                  "每支檔有家": variant_sets, "實機驗收預設排除": variant_sets,
-                  "選擇點": ["androidTestDemo", "androidTestDebug"]}
+    # 2026-12-17 原始碼集分類統一判測試:風險掃描那一家、每支檔有家、實機驗收預設排除、選擇點修掉了;測試地圖歸後一半計劃
+    # 實機驗收預設排除只認有官方保證的前綴那一半(代碼審第一輪正確性席:以 Test 結尾的可能是產品風味的正式碼,排除會放鬆把關);
+    # 下面八個名字照舊在驗收範圍(多驗不少驗),等後一半計劃的專案宣告
+    known_sets = {"測試地圖": variant_sets + ["androidTest"],
+                  "實機驗收預設排除": ["commonTest", "jvmTest", "androidUnitTest", "androidHostTest", "screenshotTest", "sharedTest",
+                               "androidInstrumentedTest", "androidDeviceTest"],
+                  # 每支檔有家:以 Test 結尾的名字要同模組有跨平台形狀的正式碼原始碼集當旁證;語料裡這兩個在只有 src/main 的
+                  # Android 模組,照舊要家(多要求、不漏;產品風味叫 abTest 的正式碼才不會被免家)
+                  "每支檔有家": ["screenshotTest", "sharedTest"]}
     known = {("是不是測試", jn, rel) for jn, sets in known_sets.items() for rel, _ in paths
              if rel.split("/src/")[1].split("/")[0] in sets}
     known |= {("任務名", "本機測試任務", t) for t in ("jvmTest", "testAndroidHostTest")}
@@ -22487,8 +22503,369 @@ def t_android_layout_corpus():
     extra, fixed = sorted(wrong - known), sorted(known - wrong)
     check("S1 沒有清單以外的格子答錯(有就是回歸,或新加的列還沒歸類)", not extra, f"{len(extra)} 格:{extra}")
     check("S1 清單裡沒有已經答對的格子(修好了要從 known 移走)", not fixed, f"{len(fixed)} 格:{fixed}")
-    check("S1 語料格子數(加減列時一起改這個數)", total == 27 * 7 + 6 + 6 + 12 + 7 + 2, str(total))
+    check("S1 語料格子數(加減列時一起改這個數)", total == 28 * 7 + 28 + 6 + 6 + 12 + 7 + 2, str(total))
     print("  ✓ t_android_layout_corpus")
+
+
+_SRCSET_S5_PATHS = ["app/src/main/java/a/testing/TestHelper.kt", "app/src/main/java/a/Contest.kt", "app/src/latest/kotlin/a/L.kt",
+                    "app/src/androidTest/kotlin/a/helper.py", "src/loadTest/Runner.java", "app/src/main/java/a/src/test/java/X.kt",
+                    "benchmark/src/main/java/a/StartupBenchmark.kt"]
+_SRCSET_NAME_RE_PATTERN = r"(?:test|androidTest)(?:[A-Z]\w*)?|[a-z][A-Za-z0-9]*Test"
+
+
+def _srcset_judges(m, lay):
+    """四支改過的判斷(風險掃描那一家、每支檔有家、實機驗收預設排除、選擇點),順序固定。"""
+    return [("風險掃描", lambda r: bool(m._scan_test_path(r))), ("每支檔有家", lambda r: bool(m._nodehome_is_test(r, lay))),
+            ("實機驗收預設排除", lambda r: bool(m._e2e_default_excluded(r))), ("選擇點", lambda r: bool(m._choice_is_test(r, lay)))]
+
+
+def t_srcset_kind():
+    """[原始碼集分類統一判測試 S1] 名字規則三支函式。判準:計劃預期值表 S1 各列(照官方命名規則寫,不是照實作抄)。"""
+    m = _load_lumos_inproc()
+    nk, kd, tc = m._srcset_name_kind, m._srcset_kind, m._srcset_is_test_code
+    main, unit, device = "正式碼", "本機測試", "裝置測試"
+    for want, names in ((main, ["main", "commonMain", "androidMain"]),
+                        (device, ["androidTest", "androidTestDemo", "androidTestDemoDebug", "androidInstrumentedTest",
+                                  "androidDeviceTest", "androidAndroidTest", "androidTestDebugMain"]),
+                        (unit, ["test", "testDebug", "testDemoDebug", "testFixtures", "testFixturesDebug", "commonTest", "jvmTest",
+                                "iosSimulatorArm64Test", "androidUnitTest", "androidHostTest", "screenshotTest", "sharedTest",
+                                "integrationTest", "testMain", "androidDeviceTestHelperTest", "androidTestsTest"]),
+                        (None, ["debug", "demo", "demoDebug", "release", "latest", "contest", "Test", "tests", "testing", "testutil",
+                                "androidtest", "androidTestdemo", "screenshotTestDebug", "androidUnitTestDebug", "integration-test", "",
+                                "mains", "mainDebug", "commonMainExtra"])):
+        got = {n: nk(n) for n in names}
+        check(f"S1 名字 → {want}", all(v == want for v in got.values()), str({k: v for k, v in got.items() if v != want}))
+    for rel, want in (("app/src/testDemo/kotlin/a/T.kt", unit), ("app/src/androidTestDemo/res/raw/x.json", device),
+                      ("shared/src/commonMain/kotlin/a/C.kt", main), ("src/commonTest/kotlin/a/T.kt", unit), ("app/src/test/X.kt", unit),
+                      ("app/src/main/java/a/src/test/X.kt", main), ("src/app/src/test/kotlin/X.kt", unit),
+                      ("app/src/demo/kotlin/a/D.kt", None), ("app/src/test", None), ("notes/readme.md", None),
+                      ("app/androidTest/kotlin/a/T.kt", None), ("app/commonMain/kotlin/a/C.kt", None)):
+        check(f"S1 路徑種類 {rel}", kd(rel) == want, str(kd(rel)))
+    for rel in ("app/src/testDemo/kotlin/a/T.kt", "shared/src/commonTest/kotlin/a/T.kt", "app/src/androidTestDemo/java/a/T.java",
+                "core/money/src/testFixtures/kotlin/a/Fx.kt"):
+        check(f"S1 是測試碼 {rel}", tc(rel) is True, str(tc(rel)))
+    for rel in ("app/src/test/X.kt", "app/src/test/kotlin", "app/src/androidTest/kotlin/a/helper.py",
+                "app/src/androidTestDemo/res/raw/x.json", "app/src/main/kotlin/a/ATest.kt", "app/src/main/java/a/src/test/java/X.kt",
+                "src/loadTest/Runner.java", "app/src/test/resources/a/T.kt", "app/src/test/java/a/T.KT",
+                "app/src/screenshotTestDebug/kotlin/a/T.kt", "src/integrationTest/groovy/a/T.java"):
+        check(f"S1 不算測試碼 {rel}", tc(rel) is False, str(tc(rel)))
+    print("  ✓ t_srcset_kind")
+
+
+_SRCSET_REPO_CACHE = {}
+
+
+def _srcset_scan_results(m):
+    """暫存 git 專案:四個提交各新增一支同內容的 Kotlin 檔(一行 GlobalScope.launch、一行 execSQL),各跑一次風險掃描(不跑檢查工具)。
+    回 {資料夾名: (檔, 掃描結果的 JSON)}。兩支測試共用,同一個程序只建一次。"""
+    if _SRCSET_REPO_CACHE:
+        return _SRCSET_REPO_CACHE
+    body = 'package a\nfun f(db: Db) {\n    GlobalScope.launch { }\n    db.execSQL("INSERT INTO t VALUES (1)")\n}\n'
+    # 測試執行器把情境題型錄換成一份永遠不會中的小表,而且型錄在 lumos 載入時就讀定了;這裡要看「正式碼出情境段、
+    # 測試資料夾不出」,得開子程序明指真型錄,不然三個測試資料夾「不出情境段」的斷言是空過的(對照組 commonMain 負責抓這件事)。
+    env = dict(_os_mod.environ, LUMOS_KT_CATALOG=str(Path(GRAPHCTL).resolve().parents[1] / _KTCAT_REL))
+    out = {}
+    with tempfile.TemporaryDirectory(prefix="gctl-srcset-") as td:
+        root = Path(td)
+        _e2e_tgit(root, "init", "-q")
+        (root / "app/src/main/kotlin/a").mkdir(parents=True)
+        (root / "app/src/main/kotlin/a/A.kt").write_text("package a\nclass A\n", encoding="utf-8")
+        _e2e_tgit(root, "add", "-A"); _e2e_tgit(root, "commit", "-q", "-m", "base")
+        for name, d in (("commonTest", "shared/src/commonTest"), ("testDebug", "app/src/testDebug"), ("abTest", "app/src/abTest"),
+                        ("commonMain", "shared/src/commonMain")):
+            rel = f"{d}/kotlin/a/X.kt"
+            (root / rel).parent.mkdir(parents=True)
+            (root / rel).write_text(body, encoding="utf-8")
+            _e2e_tgit(root, "add", "-A"); _e2e_tgit(root, "commit", "-q", "-m", name)
+            r = subprocess.run([sys.executable, GRAPHCTL, "pitfalls", "--diff", "HEAD~1..HEAD", "--json", "--no-lint", "--repo", str(root)],
+                               capture_output=True, text=True, env=env)
+            lines = [ln for ln in r.stdout.splitlines() if ln.startswith("{")]
+            out[name] = (rel, json.loads(lines[0]) if lines else {"tier": r.stderr[-300:], "claims": []})
+        out["兩支檔"] = ("", _srcset_pair_results(m, root))
+    _SRCSET_REPO_CACHE.update(out)   # 全部建完才放進快取:建到一半失敗時不留半份給下一支測試當成完整結果
+    return _SRCSET_REPO_CACHE
+
+
+_SRCSET_PAIR_BODY = 'package a\nfun g(db: Db) {\n    GlobalScope.launch { }\n    db.execSQL("DELETE FROM t")\n}\n'
+_SRCSET_PAIR_DIRS = (("test", "app/src/test"), ("testDebug", "app/src/testDebug"), ("commonTest", "shared/src/commonTest"),
+                     ("abTest", "app/src/abTest"), ("commonMain", "shared/src/commonMain"))
+# abTest 是「產品風味的正式碼被名字規則認成測試」的已知代價:提問類把它當測試(少提問),風險型樣與分級照掃(前面 S3 abTest 那幾列)
+
+
+def _srcset_impact_json(m, root, rel):
+    """在程序內跑一次改檔前的影響查詢(--json、完整排序那條路)→ 印出來的那個 JSON 物件;沒印回空字典。"""
+    import contextlib
+    import io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        m.cmd_impact(str(root / rel), repo=str(root), as_json=True, ranked=True)
+    lines = [ln for ln in buf.getvalue().splitlines() if ln.startswith("{")]
+    return json.loads(lines[-1]) if lines else {}
+
+
+def _srcset_pair_results(m, root):
+    """接在 _srcset_scan_results 的暫存專案後面:五個提交各新增兩支同內容的 Kotlin 檔(一行 GlobalScope.launch、一行 DELETE FROM)——
+    一支固定放正式碼 app/src/main(每個提交自帶的對照:提示與題目真的會出),另一支放 _SRCSET_PAIR_DIRS 的五個資料夾之一。
+    每個提交在程序內各問一次原本只有寫法守衛的幾支函式,回 {資料夾名: {欄位: 值}}。src/test 那一筆是判準(舊字面樣式本來就認)。"""
+    out = {}
+    # 「只數增行」的行數門檻目前只有 React 那一題在用,Kotlin 題表沒有;這裡暫時替協程題加上兩行的門檻,
+    # 才看得出測試檔的增行有沒有被算進去(正式碼那支只有一行命中,加上另一支才滿兩行)。
+    spec = next(sp for sp in m._STACK_QUESTION_SPECS["kt"] if sp["id"] == "kt-coroutines")
+    old_rows, old_err = m._KT_DT_ROWS, m._KT_DT_ERR
+    no_min = object()
+    old_min = spec.get("min_lines", no_min)
+    fake = [{"id": "D-1", "situation": "s1", "standard": "std1", "alt": "alt1", "triggers": ["alphaWord"], "retired": False}]
+    try:
+        spec["min_lines"] = 2
+        for name, d in _SRCSET_PAIR_DIRS:
+            rel, main = f"{d}/kotlin/a/Y.kt", f"app/src/main/kotlin/a/M{name}.kt"
+            for f in (rel, main):
+                (root / f).parent.mkdir(parents=True, exist_ok=True)
+                (root / f).write_text(_SRCSET_PAIR_BODY, encoding="utf-8")
+            _e2e_tgit(root, "add", "-A"); _e2e_tgit(root, "commit", "-q", "-m", f"pair-{name}")
+            scan = m._pitfall_diff_collect("HEAD~1..HEAD", str(root), no_lint=True) or {}
+            kt_meta = {r["id"]: r["applicable"] for r in (scan.get("stack_questions_meta") or {}).get("kt", [])}
+            roles = m._review_role_changed_files(root, "HEAD~1", "HEAD")
+            out[name] = {"file": rel, "main": main, "不可逆提示": m._scan_diff_for_irreversible_hints(str(root)),
+                         "角色檔": None if roles is None else sorted(p for p, _ref in roles), "協程題適用": kt_meta.get("kt-coroutines")}
+        # 下面三樣不看提交,看工作樹:伺服端模組(Spring Boot 建置檔)與知識圖譜放到最後才寫,不進前面任何一個提交的差異
+        (root / "srv/src/main/kotlin/s").mkdir(parents=True)
+        (root / "srv/build.gradle.kts").write_text('plugins { id("org.springframework.boot") }\n', encoding="utf-8")
+        (root / "srv/src/main/kotlin/s/S.kt").write_text("package s\nclass S\n", encoding="utf-8")
+        (root / "docs/x-knowledge/MOC").mkdir(parents=True)
+        (root / "docs/x-knowledge/MOC/index.md").write_text("---\ntype: moc\n---\n# i\n", encoding="utf-8")
+        m._WORKTREE_TEXT_CACHE.clear()
+        m._KT_BUILD_VERDICT_CACHE.clear()
+        m._KT_DT_ROWS, m._KT_DT_ERR = fake, None   # 測試執行器的型錄是一份不會中的小表,決策列要自己給一列會中的
+        for name, o in out.items():
+            o["平台排除"] = sorted(m._stack_platform_excluded(["srv/src/main/kotlin/s/S.kt", o["file"]], str(root)))
+            rows = m._impact_decision_rows(o["file"], str(root), {"delta_new": "val x = alphaWord()\n"})
+            o["決策列"] = None if rows is None else [r["id"] for r in rows]
+            o["影響的鍵"] = sorted(_srcset_impact_json(m, root, o["file"]))
+    finally:
+        if old_min is no_min:
+            spec.pop("min_lines", None)
+        else:
+            spec["min_lines"] = old_min
+        m._KT_DT_ROWS, m._KT_DT_ERR = old_rows, old_err
+    return out
+
+
+def t_srcset_callers():
+    """[原始碼集分類統一判測試 S3] 各道閘改問共用分類後的效果。判準:計劃預期值表 S3 各列。"""
+    m = _load_lumos_inproc()
+    sp_ = m._scan_test_path
+    for rel, want in (("shared/src/commonTest/kotlin/a/CTest.kt", True), ("app/src/testDebug/kotlin/a/T.kt", True),
+                      ("app/src/androidTest/kotlin/a/T.kt", True), ("app/src/test/kotlin/a/T.kt", True),
+                      ("shared/src/commonMain/kotlin/a/C.kt", False), ("app/src/androidTest/X.kt", False)):
+        check(f"S3 風險掃描那一家 {rel}", sp_(rel) is want, str(sp_(rel)))
+    for rel, want in (("app/src/testDebug/kotlin/a/T.kt", False), ("app/src/androidTest/kotlin/a/T.kt", False),
+                      ("app/src/main/kotlin/a/A.kt", True)):
+        check(f"S3 能不能出情境段 {rel}", m._kt_sit_path_ok(rel) is want, str(m._kt_sit_path_ok(rel)))
+    res = _srcset_scan_results(m)
+    for name in ("commonTest", "testDebug", "abTest"):
+        rel, d = res[name]
+        seg_files = {s.get("file") for s in d.get("situation_segments") or []}
+        check(f"S3 {name}:不出情境段", rel not in seg_files, str(seg_files))
+        check(f"S3 {name}:不出棧別題", not d.get("stack_questions"), str(list(d.get("stack_questions") or [])))
+        check(f"S3 {name}:棧別題的適用清單與全表也不出(改動行不算進任何一棧)",
+              not d.get("stack_questions_applicable") and not d.get("stack_questions_meta"),
+              f"適用 {list(d.get('stack_questions_applicable') or [])} 全表 {list(d.get('stack_questions_meta') or [])}")
+        check(f"S3 {name}:風險型樣照掃、分級照舊", rel in {c["file"] for c in d["claims"]} and d["tier"] == "high",
+              str(d["tier"]) + str(d["claims"])[:200])
+    rel, d = res["commonMain"]
+    check("S3 對照組 commonMain:情境段、棧別題、命中都在",
+          rel in {s.get("file") for s in d.get("situation_segments") or []} and bool(d.get("stack_questions"))
+          and rel in {c["file"] for c in d["claims"]},
+          f"情境段 {[s.get('file') for s in d.get('situation_segments') or []]} 棧別題 {list(d.get('stack_questions') or [])} "
+          f"命中 {sorted({c['file'] for c in d['claims']})}")
+    check("S3 對照組 commonMain:棧別題的適用清單與全表都有 kt",
+          "kt" in (d.get("stack_questions_applicable") or {}) and "kt" in (d.get("stack_questions_meta") or {}),
+          f"適用 {list(d.get('stack_questions_applicable') or [])} 全表 {list(d.get('stack_questions_meta') or [])}")
+    # 其餘幾處提問類(原本只有寫法守衛):每筆提交兩支同內容的檔,一支在正式碼 app/src/main、一支在待測資料夾。
+    # 判準是「跟放在 src/test 底下一樣」(那一筆舊字面樣式本來就認);對照組 commonMain 每一格都要相反,不然「不出」是空過的
+    pair = res["兩支檔"][1]
+    for name, _d in _SRCSET_PAIR_DIRS:
+        o, prod = pair[name], name == "commonMain"
+        known = "(已知代價:正式碼被認成測試)" if name == "abTest" else ""
+        tag, no = (f"S3 對照組 {name}", "照") if prod else (f"S3 {name}{known}", "不")
+        hint_files = {h.split(":")[0] for h in o["不可逆提示"]}
+        check(f"{tag}:這支檔的 DELETE FROM {no}出不可逆提示(同一筆提交的正式碼照出)",
+              ("Y.kt" in hint_files) is prod and f"M{name}.kt" in hint_files, str(o["不可逆提示"]))
+        check(f"{tag}:這支檔{no}進角色鏡頭的改動檔清單(同一筆提交的正式碼照進)",
+              ((o["file"] in (o["角色檔"] or [])) is prod) and o["main"] in (o["角色檔"] or []), str(o["角色檔"]))
+        check(f"{tag}:這支檔的增行{no}算進題目的行數門檻(正式碼只有一行命中,門檻兩行)", o["協程題適用"] is prod, str(o["協程題適用"]))
+        check(f"{tag}:判 Kotlin 平台時{no}看這支檔(另一支是伺服端 → {'不排除' if prod else '排除 Android 題'})",
+              o["平台排除"] == [] if prod else "kt-compose" in o["平台排除"], str(o["平台排除"]))
+        check(f"{tag}:改檔前{no}推決策列", o["決策列"] == ["D-1"] if prod else o["決策列"] is None, str(o["決策列"]))
+        check(f"{tag}:改檔前的影響查詢{no}帶棧別題", ("stack_questions" in o["影響的鍵"]) is prod and "results" in o["影響的鍵"],
+              str(o["影響的鍵"]))
+    # 每支檔有家:旁證照留
+    ct, cm = "shared/src/commonTest/kotlin/a/CTest.kt", "shared/src/commonMain/kotlin/a/C.kt"
+    nh, lay = m._nodehome_is_test, m._nodehome_layout
+    check("S3 每支檔有家:同模組有 commonMain 的 .kt → 測試", nh(ct, lay([ct, cm])) is True)
+    check("S3 每支檔有家:同模組沒有正式碼 → 照舊要家", nh(ct, lay([ct])) is False)
+    check("S3 每支檔有家:沒給版面資訊 → 照舊要家", nh(ct, ({}, {})) is False and nh(ct) is False)
+    check("S3 每支檔有家:正式碼只有 .java → 照舊要家", nh(ct, lay([ct, "shared/src/commonMain/kotlin/a/C.java"])) is False)
+    nl = "app/src/androidTestDemo/X.kt"
+    check("S3 每支檔有家:不要求語言資料夾(用旁證)", nh(nl, lay([nl, "app/src/main/kotlin/a/A.kt"])) is True)
+    py = "app/src/androidTest/kotlin/a/helper.py"
+    check("S3 每支檔有家:別種副檔名照舊要家", nh(py, lay([py, "app/src/main/b.py", "app/src/main/kotlin/a/A.kt"])) is False)
+    td_ = "app/src/testDebug/kotlin/a/T.kt"
+    check("S3 每支檔有家:同模組只有裝置測試與風味資料夾的 .kt(沒有正式碼原始碼集)→ 照舊要家",
+          nh(td_, lay([td_, "app/src/androidTest/kotlin/a/I.kt", "app/src/demo/kotlin/a/D.kt"])) is False)
+    ns = "lib/testDebug/kotlin/a/T.kt"
+    check("S3 每支檔有家:不在 src 底下的同名資料夾不算(正式碼那邊也不在 src 底下)→ 照舊要家",
+          nh(ns, lay([ns, "lib/main/kotlin/a/A.kt"])) is False)
+    # 以 Test 結尾那一半沒有官方保證:每支檔有家是會擋人的判定,這一半另要「同模組有跨平台形狀的正式碼原始碼集」當旁證
+    ab, am = "app/src/abTest/kotlin/a/Pay.kt", "app/src/main/kotlin/a/A.kt"
+    check("S3 每支檔有家:產品風味 abTest 的正式碼(同模組只有 src/main)→ 照舊要家", nh(ab, lay([ab, am])) is False)
+    it_ = "svc/src/integrationTest/java/a/IT.java"
+    check("S3 每支檔有家:以 Test 結尾、同模組只有 src/main → 照舊要家(跟改之前一樣)",
+          nh(it_, lay([it_, "svc/src/main/java/a/S.java"])) is False)
+    au = "shared/src/androidUnitTest/kotlin/a/T.kt"
+    check("S3 每支檔有家:跨平台模組(有 commonMain)的 androidUnitTest → 測試", nh(au, lay([au, cm])) is True)
+    check("S3 每支檔有家:跨平台旁證也要同副檔名", nh(au, lay([au, "shared/src/commonMain/kotlin/a/C.java", am])) is False)
+    check("S3 每支檔有家:同模組 src/main 有同副檔名、跨平台正式碼只有別種副檔名 → 以 Test 結尾的照舊要家",
+          nh(au, lay([au, "shared/src/main/kotlin/a/M.kt", "shared/src/commonMain/kotlin/a/C.java"])) is False)
+    tdm = "app/src/testDebug/kotlin/a/T.kt"
+    check("S3 每支檔有家:test 開頭的變體名只要 src/main 旁證(有官方保證的那一半照舊)", nh(tdm, lay([tdm, am])) is True)
+    check("S3 每支檔有家:舊形狀的兩格版面資訊照樣吃(以 Test 結尾那一半沒有旁證 → 要家)",
+          nh(ct, lay([ct, cm])[:2]) is False and nh(tdm, lay([tdm, am])[:2]) is True)
+    cov = m._choice_cov_test_srcset
+    check("S6 選擇點算覆蓋的測試資料夾:上一層要是 src", cov("/r/app/other", "testDebug", "/r") is False)
+    got = {n: cov("/r/app/src", n, "/r") for n in ("testDebug", "androidTestDemo", "commonTest", "testing", "tests", "androidTestdemo")}
+    check("S6 選擇點算覆蓋的測試資料夾:整個名字比", got == {"testDebug": True, "androidTestDemo": True, "commonTest": True,
+                                                  "testing": False, "tests": False, "androidTestdemo": False}, str(got))
+    # 實機驗收預設排除
+    e2e = {"app_dirs": ["app"], "flows": [".maestro/login.yaml"], "apk": "build/app.apk"}
+    trio = ["app/src/testDemo/kotlin/a/T.kt", "app/src/androidTestDemo/res/raw/x.json", "app/src/demo/kotlin/a/D.kt"]
+    got = [m._e2e_scope_hit(p, e2e)[1] for p in trio]
+    check("S3 實機驗收:沒寫 exclude → 測試原始碼集不在範圍、風味正式碼在", got == [False, False, True], str(got))
+    got = [m._e2e_scope_hit(p, {**e2e, "exclude": []})[1] for p in trio]
+    check("S3 實機驗收:寫了空的 exclude → 三支都在範圍", got == [True, True, True], str(got))
+    # 以 Test 結尾那一半沒有官方保證(產品風味可以叫 abTest):排除會讓改了正式碼卻不用重驗,所以實機驗收只認有保證的前綴那一半
+    e2e = {"app_dirs": ["app", "shared"], "flows": [".maestro/login.yaml"], "apk": "build/app.apk"}
+    loose = ["app/src/abTest/kotlin/a/A.kt", "app/src/smokeTest/kotlin/a/A.kt", "shared/src/commonTest/kotlin/a/T.kt",
+             "app/src/androidUnitTest/kotlin/a/T.kt", "app/src/screenshotTest/kotlin/a/T.kt"]
+    got = [m._e2e_scope_hit(p, e2e)[1] for p in loose]
+    check("S3 實機驗收:以 Test 結尾、不是 test 或 androidTest 開頭的原始碼集照舊在範圍(不放鬆把關)", got == [True] * 5, str(got))
+    sure = ["app/src/test/kotlin/a/T.kt", "app/src/testFixtures/kotlin/a/F.kt", "app/src/testFreeDebug/kotlin/a/T.kt",
+            "app/src/androidTest/kotlin/a/T.kt", "app/src/androidTestFreeDebug/assets/x.json"]
+    got = [m._e2e_scope_hit(p, e2e)[1] for p in sure]
+    check("S3 實機驗收:test、androidTest 開頭(接大寫變體名)的原始碼集不在範圍", got == [False] * 5, str(got))
+    got = [m._e2e_default_excluded(p) for p in ("app/src/abTest/kotlin/src/test/X.kt", "app/src/main/java/a/src/testDebug/X.kt",
+                                               "app/src/main/java/a/src/test/X.kt", "app/testDebug/kotlin/a/T.kt")]
+    check("S3 實機驗收:新認的那一半由左到右認到就停;舊的任一位置 src/test 比對照留", got == [True, False, True, False], str(got))
+    # 路徑裡沒有認得的原始碼集時,最後一段(沒有副檔名的檔名)長得像原始碼集名也不算
+    got = [m._e2e_default_excluded(p) for p in ("tools/testRunner", "scripts/androidTest", "testDebug")]
+    check("S3 實機驗收:不在 src 底下、檔名長得像測試原始碼集名的檔照舊在範圍", got == [False] * 3, str(got))
+    # 選擇點
+    check("S3 選擇點:變體裝置測試資料夾(沒有語言資料夾、沒有旁證)算測試",
+          m._choice_is_test("app/src/androidTestDemo/res/raw/x.json", ({}, {})) is True)
+    check("S3 choice.skip_dirs 不收變體裝置測試資料夾", m._choice_skip_dir_ok("app/src/androidTestDemo") is None,
+          str(m._choice_skip_dir_ok("app/src/androidTestDemo")))
+    check("S3 choice.skip_dirs 照舊收除錯版資料夾", m._choice_skip_dir_ok("app/src/debug") == ("app", "src", "debug"),
+          str(m._choice_skip_dir_ok("app/src/debug")))
+    cov = m._choice_cov_test_srcset
+    got = [cov("/r/app/src", "androidTestDemo", "/r"), cov("/r/app/src", "testMain", "/r"), cov("/r/app/src", "demo", "/r"),
+           cov("/r/src", "test", "/r/src")]
+    check("S3 算覆蓋時跳過的資料夾答案不變", got == [True, True, False, False], str(got))
+    print("  ✓ t_srcset_callers")
+
+
+def t_srcset_untouched_same():
+    """[原始碼集分類統一判測試 S4] 刻意不改的幾處答案跟改之前相同。期望值是 2026-12-17 用主線 1e7378ab1 的程式實算的。"""
+    m = _load_lumos_inproc()
+    four = ["app/src/test/kotlin/a/T.kt", "app/src/androidTest/kotlin/a/T.kt", "shared/src/commonTest/kotlin/a/T.kt",
+            "app/src/testDebug/kotlin/a/T.kt"]
+    got = [m._stack_changed_ok(p, set(), frozenset()) for p in four]
+    check("S4 送檢範圍那支:不保留測試副檔名時只跳 src/test", got == [False, True, True, True], str(got))
+    got = [m._stack_changed_ok(p, set(), frozenset({"kt"})) for p in four]
+    check("S4 送檢範圍那支:保留 kt 時四支都送", got == [True] * 4, str(got))
+    got = [m._arch_code_file("feature/cart/src/androidTest/java/x/B.kt"), m._arch_code_file("feature/cart/src/testFixtures/java/x/F.kt")]
+    check("S4 舊檔清單的判法照舊把測試原始碼集算程式檔", got == [True, True], str(got))
+    quad = ["app/src/androidTest/kotlin/a/T.kt", "shared/src/commonTest/kotlin/a/T.kt", "app/src/testDemo/kotlin/a/T.kt",
+            "app/src/test/kotlin/a/T.kt"]
+    got = [m._nodehome_is_test(p) for p in quad]
+    check("S4 不帶版面資訊的每支檔有家(風險分級用)照舊", got == [False, False, False, True], str(got))
+    got = [m._testmap_is_test(p) for p in quad]
+    check("S4 測試地圖照舊", got == [False, False, False, True], str(got))
+    res = _srcset_scan_results(m)
+    for name in ("commonTest", "testDebug", "abTest"):
+        rel, d = res[name]
+        check(f"S4 {name}:風險型樣命中與分級不變", rel in {c["file"] for c in d["claims"]} and d["tier"] == "high", str(d["tier"]))
+    print("  ✓ t_srcset_untouched_same")
+
+
+# 2026-12-17 用主線 1e7378ab1 的程式實算:語料二十八條加 S5 七條(照這個順序編號)裡,四支判斷「改之前就說是測試」的編號。
+# 寫死在這裡,不在測試裡重寫舊判法。
+_SRCSET_OLD_TRUE = {"風險掃描": [10, 11, 12, 33], "每支檔有家": [10, 11, 12, 23, 33], "實機驗收預設排除": [10, 11, 12, 23, 31, 33],
+                    "選擇點": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 26, 27, 28, 31, 32, 33]}
+_SRCSET_S5_WANT = [(False, False, False, True), (False, False, False, False), (False, False, False, False), (False, False, True, True),
+                   (False, False, False, True), (True, True, True, True), (False, False, False, False)]
+
+
+def t_srcset_only_widens():
+    """[原始碼集分類統一判測試 S5] 不是測試原始碼集的七條路徑,四支判斷的答案跟預期值表逐格相同;改之前說是測試的仍說是測試。"""
+    m = _load_lumos_inproc()
+    allp = [r for r, _ in _ANDROID_LAYOUT_PATHS] + _SRCSET_S5_PATHS
+    check("S5 路徑數(語料二十八條加七條)", len(allp) == 35, str(len(allp)))
+    check("S5 七條路徑都不是共用分類認的測試碼", not any(m._srcset_is_test_code(p) for p in _SRCSET_S5_PATHS))
+    lay = m._nodehome_layout(allp + ["app/src/main/java/a/A.kt", "app/src/main/b.py"])
+    judges = _srcset_judges(m, lay)
+    for p, want in zip(_SRCSET_S5_PATHS, _SRCSET_S5_WANT):
+        got = tuple(f(p) for _n, f in judges)
+        check(f"S5 {p}", got == want, str(got))
+    for name, f in judges:
+        lost = [allp[i] for i in _SRCSET_OLD_TRUE[name] if not f(allp[i])]
+        check(f"S5 {name}:改之前說是測試的仍說是", not lost, str(lost))
+    print("  ✓ t_srcset_only_widens")
+
+
+def _srcset_pat_users(tree):
+    """語法樹裡每個名字節點是 _PITFALL_DIFF_TEST_PAT 的讀取位置 → 所在最外層函式名的集合(函式外面記成「函式外面」);定義它的那個賦值不算。"""
+    import ast
+    out = set()
+    for node in tree.body:
+        where = node.name if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else "函式外面"
+        for n in ast.walk(node):
+            if isinstance(n, ast.Name) and n.id == "_PITFALL_DIFF_TEST_PAT" and isinstance(n.ctx, ast.Load):
+                out.add(where)
+    return out
+
+
+def t_srcset_single_source():
+    """[原始碼集分類統一判測試 S6] 字面樣式只准在列名的四支函式裡直接用;兩個舊名字不在;對照表的名字都被名字規則認成測試;
+    名字規則的正規式逐字不變;共用分類說是測試碼的,兩支寬判法也說是。"""
+    import ast
+    m = _load_lumos_inproc()
+    tree = ast.parse(Path(GRAPHCTL).read_text(encoding="utf-8"))
+    users = _srcset_pat_users(tree)
+    allowed = {"_scan_test_path", "_stack_changed_ok", "_arch_code_file", "_arch_alignment_hints"}
+    check("S6 直接用字面樣式的正好是列名的四支", users == allowed, str(sorted(users ^ allowed)))
+    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    check("S6 舊別名與舊常數名不在了", not ({"_TEST_PAT", "_CHOICE_COV_TEST_SRCSET_RE"} & names),
+          str({"_TEST_PAT", "_CHOICE_COV_TEST_SRCSET_RE"} & names))
+    for desc, code, want in (("別的函式裡另起別名", "def other(p):\n    x = _PITFALL_DIFF_TEST_PAT\n    return x\n", {"other"}),
+                             ("別的函式裡換方法名", "def other2(p):\n    return _PITFALL_DIFF_TEST_PAT.match(p)\n", {"other2"}),
+                             ("函式外面另起別名", "_ALIAS = _PITFALL_DIFF_TEST_PAT\n", {"函式外面"})):
+        got = _srcset_pat_users(ast.parse(code))
+        check(f"S6 守衛抓得到:{desc}", got == want, str(got))
+    dirs = {d for prof in m.TEST_PROFILES.values() if prof.get("rglob_under") == "src"
+            for inc, _exc in prof.get("dirs", {}).values() for d in inc if d}
+    check("S6 對照表有限 src 底下的資料夾名可比", bool(dirs), str(dirs))
+    bad = {d: m._srcset_name_kind(d) for d in dirs if m._srcset_name_kind(d) not in ("本機測試", "裝置測試")}
+    check("S6 對照表列的 src 底下資料夾名都被名字規則認成測試", not bad, str(bad))
+    check("S6 名字規則的正規式逐字不變", m._SRCSET_TEST_NAME_RE.pattern == _SRCSET_NAME_RE_PATTERN, m._SRCSET_TEST_NAME_RE.pattern)
+    s1 = ["app/src/testDemo/kotlin/a/T.kt", "shared/src/commonTest/kotlin/a/T.kt", "app/src/androidTestDemo/java/a/T.java",
+          "core/money/src/testFixtures/kotlin/a/Fx.kt", "app/src/test/X.kt", "app/src/androidTestDemo/res/raw/x.json",
+          "app/src/screenshotTestDebug/kotlin/a/T.kt", "app/src/test/java/a/T.KT", "src/loadTest/Runner.java"]
+    hit = [p for p in [r for r, _ in _ANDROID_LAYOUT_PATHS] + s1 if m._srcset_is_test_code(p)]
+    check("S6 有共用分類認的測試碼可比", len(hit) >= 18, str(len(hit)))
+    out = [p for p in hit if not m._rg_is_test_path(p) or m._tg_kind(p) != "test"]
+    check("S6 共用分類說是測試碼的,回頭重讀與測試防竄改也說是", not out, str(out))
+    print("  ✓ t_srcset_single_source")
 
 
 def t_e2e_non_app_dirs_cfg():
@@ -141843,7 +142220,7 @@ def _sit_path_ok_shared():
     check("S6 skip 命中的檔不出情境段", f(main, skip=frozenset({main})) is False)
     src = Path(GRAPHCTL).read_text(encoding="utf-8")
     check("S6 「測試檔樣式 + _stack_changed_ok」那串條件只在 _kt_sit_path_ok 本體出現一次,推送端不再內聯",
-          src.count("not _PITFALL_DIFF_TEST_PAT.search(rel) and _stack_changed_ok(rel, skip)") == 1
+          src.count("not _scan_test_path(rel) and _stack_changed_ok(rel, skip)") == 1
           and "_PITFALL_DIFF_TEST_PAT.search(cur) or not _stack_changed_ok(cur, vend)" not in src
           and src.count("_kt_sit_path_ok(") >= 3)
     ck = (Path(GRAPHCTL).resolve().parents[1] / "configs/ast-grep/kotlin-android/check.py").read_text(encoding="utf-8")
