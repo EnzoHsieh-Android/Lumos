@@ -18163,7 +18163,9 @@ def _shebang_line_is_python(first_line):
 def _is_code_file(rr, path, base=None):
     """「需要有家的程式檔」判定(每支檔有家同一套):副檔名在清單裡=是;沒副檔名要看首行是不是 #!(.gitignore/Makefile 這種不是)。
     磁碟上沒有(這次被刪)就從範圍起點 base 讀;兩邊都讀不到★保守當程式檔★(代碼審 r2 通才席 blocker:刪掉 hook 本身被判成沒程式檔 → light 漏派審)。
-    豁免層也同一套(代碼審 r3 通才席):排除 glob(docs/*、node_modules、bin…)、測試檔、.lumos/config 的 ignore——這些每支檔有家不要求有家,這裡也不算程式檔。"""
+    豁免層也同一套(代碼審 r3 通才席):排除 glob(docs/*、node_modules、bin…)、測試檔、.lumos/config 的 ignore——這些每支檔有家不要求有家,這裡也不算程式檔。
+    一個例外:專案宣告(source_sets)成測試的檔,每支檔有家不要求有家,這裡照舊算程式檔——這支不讀宣告,宣告不改風險分級
+    (Projects/原始碼集專案宣告_計劃〈不做〉)。"""
     import fnmatch as _fn
     if any(_fn.fnmatch(path, g) for g in _NODEHOME_EXCLUDE_GLOBS) or _nodehome_is_test(path):
         return False
@@ -49093,12 +49095,12 @@ def _impact_decision_rows(rel_file, repo_root, payload):
     return _kt_decision_rows(payload["delta_new"])
 
 
-def _stack_platform_excluded(files, repo_root, deleted=frozenset()):
+def _stack_platform_excluded(files, repo_root, deleted=frozenset(), srcset_decl=()):
     """這次改動的非測試檔 → 要從題表拿掉的題號集合(所有出題的地方共用)。
     規則:.kt 檔全部判成伺服端時拿掉 android_only 的題;只要有一支判成 Android 或判不出(讀不到、超上限),就不拿。"""
     # 這次刪掉的檔不算(r2 正確性席:刪檔讓「全部判伺服端」恆假);只有 diff 標為刪除的才略過——工作樹沒有、也沒被刪的
     # (範圍的 head 不是工作樹)照舊讀不到 → 判不出 → 不排除(r3 G8)
-    kts = [f for f in files if Path(f).suffix.lower() == ".kt" and not _scan_test_path(f) and f not in deleted]
+    kts = [f for f in files if Path(f).suffix.lower() == ".kt" and not _scan_test_path(f, srcset_decl) and f not in deleted]
     if not kts or len(kts) > _KT_FLAVOR_CAP:
         return frozenset()
     if all(_kt_flavor(f, repo_root) == "server" for f in kts):
@@ -49226,11 +49228,13 @@ def _review_role_for(file_rel, repo_root, rules=(), reader=None, content=None):
     return "backend" if key in _ROLE_BACK_KEYS else None
 
 
-def _review_role_changed_files(root, base, head, deadline=None):
+def _review_role_changed_files(root, base, head, deadline=None, srcset_decl=()):
     """角色鏡頭的改動檔清單:[(路徑, 讀內容用的版本)]。派工角色段與推送前分級那一行共用這一支。
     一般改名算新路徑；跨到被排除的簿記終點另保留舊程式、讀起點版本。
     刪除的檔照樣算、讀起點版本。剔除測試檔(_scan_test_path:字面樣式加 Gradle 測試原始碼集)、消費專案裡原封不動的工具檔
-    (_vendored_skip)、文件與帳檔(_impact_diff_seed_ok)。git 跑不起來回 None。"""
+    (_vendored_skip)、文件與帳檔(_impact_diff_seed_ok)。git 跑不起來回 None。
+    srcset_decl(選填):專案宣告的測試與正式碼資料夾,轉給 _scan_test_path。★這支自己不讀宣告★:目標架構比對的檔清單
+    (_arch_target_changed_files)也呼叫這支、不傳,所以那份清單不因宣告改變(Projects/原始碼集專案宣告_計劃〈逐個入口〉)。"""
     r = _lens_git(root, "diff", "--no-ext-diff", "--name-status", "-M", "-z", base, head)
     if r is None or r.returncode != 0:
         return None
@@ -49256,7 +49260,7 @@ def _review_role_changed_files(root, base, head, deadline=None):
             and not _impact_diff_seed_ok(new, *modes.get(new, (None, None)), unknown_is_code=False)
             and _impact_diff_seed_ok(old, *modes.get(old, (None, None)))]
     return [(path, ref) for path, ref in out
-            if not _scan_test_path(path)
+            if not _scan_test_path(path, srcset_decl)
             and _impact_diff_seed_ok(path, *modes.get(path, (None, None))) and path not in skip]
 
 
@@ -49283,7 +49287,10 @@ def _review_roles(root, base, head, budget=_ROLE_BUDGET, now=None):
     rules, warnings = _review_roles_config(cfg, unreadable=_state == "unreadable")
     if _note:
         warnings = [*warnings, _note]
-    files = _review_role_changed_files(root, base, head, deadline=t0 + budget)
+    srcset_decl, sd_warns = _srcset_decl_from(root, base, deadline=t0 + budget)
+    for w in sd_warns:
+        _srcset_decl_warn_once(w)
+    files = _review_role_changed_files(root, base, head, deadline=t0 + budget, srcset_decl=srcset_decl)
     if files is None:
         return None
     want, capped = _review_role_wanted(files, rules)
@@ -49686,11 +49693,11 @@ def _kt_sit_rows_rx(rows):
     return out
 
 
-def _kt_sit_path_ok(rel, skip=frozenset()):
+def _kt_sit_path_ok(rel, skip=frozenset(), srcset_decl=()):
     """這支改動檔能不能出情境段(只看路徑):不是測試檔,而且過 _stack_changed_ok(skip=消費專案原封不動的工具檔)。
     推送端兩處與型錄自檢的反查(configs/ast-grep/kotlin-android/check.py)共用這一支,不各自組條件
     (Projects/情境決策點窮舉與壞寫法要叫得出_計劃〈用詞〉路徑篩選;代碼審 r3 架構對齊席:原本兩處內聯)。"""
-    return not _scan_test_path(rel) and _stack_changed_ok(rel, skip)
+    return not _scan_test_path(rel, srcset_decl) and _stack_changed_ok(rel, skip)
 
 
 def _kt_sit_may_hit(hunks, rows_rx):
@@ -49784,7 +49791,7 @@ def _kt_sit_deadline_check(deadline, what):
         raise _KtSitOverBudget(f"{what}超過時間預算")
 
 
-def _kt_sit_cache_key(repo_root, diff_range, at_sha, rows, skip):
+def _kt_sit_cache_key(repo_root, diff_range, at_sha, rows, skip, srcset_decl=()):
     """切段快取的鍵:範圍兩端與被推版本都解成提交(工作樹或解不出來 → None,不快取)+ 型錄列 + 跳過清單 + schema 常數
     (切法改了就升 _KT_SIT_CACHE_SCHEMA;照既有快取只靠版本常數失效,不看檔案時間,代碼審 r2 架構 F7)。"""
     import hashlib
@@ -49799,7 +49806,10 @@ def _kt_sit_cache_key(repo_root, diff_range, at_sha, rows, skip):
             return None
         shas.append(sha)
     cut = [_KT_SIT_GAP, _KT_SIT_SEG_MAX, _KT_SIT_CTX, _KT_SIT_MAT_MAX, _KT_SIT_MAT_PAD, _KT_SIT_DECL_RE, _KT_SIT_HDR_KW_RE]   # 切法參數(r3 通才 F6)
-    blob = _json.dumps([_KT_SIT_CACHE_SCHEMA, cut, shas, rows, sorted(skip)], ensure_ascii=False, sort_keys=True, default=str)
+    parts = [_KT_SIT_CACHE_SCHEMA, cut, shas, rows, sorted(skip)]
+    if srcset_decl:   # 專案宣告會改哪些檔出情境段;沒宣告時鍵跟加這一格之前相同,舊快取照用
+        parts.append([["/".join(x[0]), x[1]] for x in srcset_decl])
+    blob = _json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
@@ -49829,14 +49839,17 @@ def _kt_situation_segments(repo_root, diff_range, at_sha, table=None, skip=froze
     rows_rx = _kt_sit_rows_rx(rows)
     if not rows_rx:
         return []
-    key = _kt_sit_cache_key(repo_root, diff_range, at_sha, rows, skip)
+    srcset_decl, sd_warns = _srcset_decl_at(repo_root, diff_range, deadline=deadline)   # 專案宣告的測試資料夾不出情境段(讀可信版本)
+    for w in sd_warns:
+        _srcset_decl_warn_once(w)
+    key = _kt_sit_cache_key(repo_root, diff_range, at_sha, rows, skip, srcset_decl)
     hit = _kt_sit_cache_get(key)
     if hit is not None:
         return hit
     hunks = _kt_sit_hunks(repo_root, diff_range)
     _kt_sit_deadline_check(deadline, "情境段讀改動")
     todo = [rel for rel in sorted(hunks)
-            if _kt_sit_path_ok(rel, skip) and _kt_sit_may_hit(hunks[rel], rows_rx)]
+            if _kt_sit_path_ok(rel, skip, srcset_decl) and _kt_sit_may_hit(hunks[rel], rows_rx)]
     texts = _kt_sit_read_many(repo_root, at_sha, todo, deadline=deadline)
     segs = []
     for rel in todo:
@@ -50049,7 +50062,7 @@ _PITFALL_DIFF_TEST_PAT = re.compile(r"((?:^|/)test_|_test\.|\.spec\.|\.test\.|(?
 _TEST_INFRA_PATH_RE = re.compile(r"^(?!(?:[^/]+/)*?(?:src|lib)/(?:[^/]+/)*?e2e/)(?:[^/]+/)*?e2e/|\.e2e\.|(?:^|/)(?:[^/]*[._-])?e2e(?:[._-][^/]*)?\.sh$", re.I)
 
 
-def _scan_test_path(rel):
+def _scan_test_path(rel, srcset_decl=()):
     """風險掃描那一家「提問類」共用的測試檔判定:字面樣式 _PITFALL_DIFF_TEST_PAT 中,或放在 Gradle 預設版面的測試原始碼集裡的
     Kotlin、Java 檔(_srcset_is_test_code)。棧別題、情境題、決策列、角色、不可逆提示都問這一支。
     ★逐行掃風險型樣那一段(_pitfall_diff_collect 前段)、送檢範圍(_stack_changed_ok)、架構對齊與舊檔清單(_arch_code_file)不問這一支★,
@@ -50057,14 +50070,23 @@ def _scan_test_path(rel):
     架構對齊(_arch_alignment_hints)也不問這一支:要不要對照由 _arch_code_file 判(吃整條路徑),找同層鄰居時另用字面樣式比檔名。
     這是刻意不跟著放寬——_arch_code_file 同時是舊檔清單的判法,那邊的條款明訂清單含 androidTest、testFixtures 的檔;
     代價是變體與跨平台測試原始碼集的檔照舊會被拿去對照(多問、不少查),所以同一支檔在提問類算測試、在架構對齊算程式檔。
-    要不要把架構對齊拆成自己的一路,留給總路線的後一半。
+    要不要把架構對齊拆成自己的一路:裁成不做(Projects/原始碼集專案宣告_計劃〈不做〉)。
     允許直接用字面樣式的函式由 t_srcset_single_source 列名釘住。
     ★選哪一種判法的準則(新呼叫點照這條選)★:認錯只會少掉提問或提示的,問這一支(整條名字規則)——產品風味剛好叫 abTest 這類時,
     它的正式碼不出題、不提不可逆、不進角色鏡頭,這是已知代價,風險型樣與分級照掃(t_srcset_callers 的 abTest 各列釘住);
     認錯會放掉擋人的判定的,不能只憑「以 Test 結尾」:實機驗收預設排除只問 _srcset_sure_test;每支檔有家對那一半另要
     跨平台正式碼原始碼集當旁證(_nodehome_in_stack_test_dir)。會改變風險分級的(逐行掃風險型樣)只用字面樣式。
     不在這條準則內、改之前就比名字規則寬的三支(選擇點 _choice_is_test 的行內條件、測試防竄改 _tg_kind、Room 守衛 _rg_is_test_path)
-    這次沒收窄,要不要併進來同樣留給後一半。"""
+    這次沒收窄;要不要併進來裁成不做(同一份計劃〈不做〉)。
+    srcset_decl(選填):專案在主線宣告的 source_sets(Projects/原始碼集專案宣告_計劃;入口讀一次傳進來,空的時候走原本那一行)。
+    宣告成 test 的資料夾 → 真(不限副檔名);宣告成 main 的 → 跳過共用分類那一步,字面樣式照舊(main 只更正名字規則認錯的:
+    送檢範圍 _stack_changed_ok 用字面樣式又不讀宣告,連字面樣式也蓋只會半套生效)。"""
+    if srcset_decl:
+        declared = _srcset_declared(rel, srcset_decl)
+        if declared == "test":
+            return True
+        if declared == "main":
+            return bool(_PITFALL_DIFF_TEST_PAT.search(rel))
     return bool(_PITFALL_DIFF_TEST_PAT.search(rel)) or _srcset_is_test_code(rel)
 
 
@@ -60536,12 +60558,14 @@ def _nodehome_top_dirs(all_paths):
     return {p.split("/", 1)[0] for p in all_paths if "/" in p and not p.startswith(".")}
 
 
-def _nodehome_layout(all_paths):
+def _nodehome_layout(all_paths, srcset_decl=()):
     """測試資料夾錨定要看的版面:(頂層資料夾 → 裡面有哪些副檔名, 模組的 src → 它底下的正式碼原始碼集有哪些副檔名,
     模組的 src → 其中名字不是 main 的正式碼原始碼集(commonMain、androidMain… 跨平台的形狀)有哪些副檔名)。
     正式碼原始碼集 = 共用名字規則回「正式碼」的名字(main、commonMain、androidMain…);一條路徑裡每個「src 加正式碼名」的位置都記、
     不提前停(只認 main 而且認到就停的舊寫法記得到的,這裡一格不少)。副檔名照測試地圖那一支取(小寫),這裡補上點號跟對照表的寫法對齊。
-    第三格給「以 Test 結尾」那一半測試名當旁證用(_nodehome_in_stack_test_dir);前兩格的形狀與內容跟加第三格之前一樣。"""
+    第三格給「以 Test 結尾」那一半測試名當旁證用(_nodehome_in_stack_test_dir);前兩格的形狀與內容跟加第三格之前一樣。
+    第四格=專案宣告(srcset_decl 原樣放進來;Projects/原始碼集專案宣告_計劃):版面本來只裝從檔案樹算出來的東西,宣告放這裡是因為
+    _nodehome_is_test 與 _choice_is_test 的每個呼叫點都已經在傳版面;兩支用 _nodehome_layout_decl 取,只給前幾格的舊形狀照舊能用。"""
     tops = _nodehome_top_dirs(all_paths)
     top_exts, main_exts, kmp_exts = {}, {}, {}
     for p in all_paths:
@@ -60556,7 +60580,12 @@ def _nodehome_layout(all_paths):
                 main_exts.setdefault("/".join(parts[:k + 1]), set()).add("." + e)
                 if parts[k + 1] != "main":
                     kmp_exts.setdefault("/".join(parts[:k + 1]), set()).add("." + e)
-    return top_exts, main_exts, kmp_exts
+    return top_exts, main_exts, kmp_exts, tuple(srcset_decl or ())
+
+
+def _nodehome_layout_decl(layout):
+    """版面第四格的專案宣告(舊形狀沒有這一格 → 空的)。"""
+    return layout[3] if len(layout) > 3 else ()
 
 
 def _nodehome_in_stack_test_dir(path, layout):
@@ -60607,11 +60636,16 @@ def _nodehome_in_stack_test_dir(path, layout):
 def _nodehome_is_test(path, layout=({}, {})):
     """測試檔判定:先問測試地圖那一支;再認各棧的測試資料夾(2026-09-12:平板 POS 測試資料夾裡的輔助檔、
     Android 儀器測試的 Kotlin 檔都被要求有家——測試地圖的規格刻意只認 test/tests 資料夾與檔名,不動它);
-    副檔名不在測試地圖清單裡的(shell、Go、Rust、C…),套它同一組目錄與檔名規則。layout 見 _nodehome_in_stack_test_dir。"""
+    副檔名不在測試地圖清單裡的(shell、Go、Rust、C…),套它同一組目錄與檔名規則。layout 見 _nodehome_in_stack_test_dir。
+    版面第四格有專案宣告時(Projects/原始碼集專案宣告_計劃):宣告成 test 的資料夾直接算測試、不用旁證;宣告成 main 的整個跳過
+    各棧測試資料夾那一步,測試地圖與資料夾名、檔名規則照舊(main 只更正名字規則認錯的)。"""
     global _TESTMAP_DIR_RE
+    declared = _srcset_declared(path, _nodehome_layout_decl(layout))
+    if declared == "test":
+        return True
     if _testmap_is_test(path):
         return True
-    if _nodehome_in_stack_test_dir(path, layout):
+    if declared != "main" and _nodehome_in_stack_test_dir(path, layout):
         return True
     if _testmap_ext(path) in _TESTMAP_EXTS:
         return False                      # 測試地圖認得這種副檔名,它說不是就不是
@@ -60894,12 +60928,12 @@ def _nodehome_side(repo_root, where, vault_rel, share=None, changed=None, deadli
     return s
 
 
-def _nodehome_required(repo_root, side, cfg, vendored_skip, include_tests=False):
+def _nodehome_required(repo_root, side, cfg, vendored_skip, include_tests=False, srcset_decl=()):
     """[S1] 需要家的檔集合,另回檔名不是 UTF-8 的程式檔(永遠寫不進圖譜,只提醒改名或排除)。
     include_tests=True僅供寫回路由證據;預設免測試安家及其餘排除保持。"""
     import fnmatch
     req, bad_names = set(), set()
-    layout = _nodehome_layout(side.all_paths)   # 測試資料夾要旁邊的程式目標有同一種檔
+    layout = _nodehome_layout(side.all_paths, srcset_decl)   # 測試資料夾要旁邊的程式目標有同一種檔;srcset_decl=專案宣告(可信版本的,不在 cfg 裡)
     for p in side.files:
         kind = _nodehome_code_kind(p)
         if kind is None:
@@ -61240,9 +61274,9 @@ def _nodehome_commit_groups(repo_root, base, tip):
     return out
 
 
-def _nodehome_route_tests(repo_root, files, all_paths, candidates, where, cfg, skip, reader, shebang=None):
+def _nodehome_route_tests(repo_root, files, all_paths, candidates, where, cfg, skip, reader, shebang=None, srcset_decl=()):
     """只有實際變更且已宣告歸屬的測試能借用為路由證據;沿用同一分類器,首行固定讀版本。"""
-    layout = _nodehome_layout(all_paths)
+    layout = _nodehome_layout(all_paths, srcset_decl)
     tests = {p: files[p] for p in candidates if p in files and _nodehome_is_test(p, layout)}
     if not tests:
         return set()
@@ -61256,7 +61290,7 @@ def _nodehome_route_tests(repo_root, files, all_paths, candidates, where, cfg, s
     return eligible
 
 
-def _nodehome_staged_route_tests(repo_root, B, N, changed_paths, tree, vault_rel):
+def _nodehome_staged_route_tests(repo_root, B, N, changed_paths, tree, vault_rel, srcset_decl=()):
     """額外測試路由只讀捕獲樹及既有起點;不改正式檢查、安家或測試名判定。"""
     changes = _nodehome_changes(repo_root, B.where, tree)
     listing = _nodehome_list(repo_root, tree)
@@ -61264,7 +61298,7 @@ def _nodehome_staged_route_tests(repo_root, B, N, changed_paths, tree, vault_rel
         return set()
     changed_paths = {p for _c, old_path, new_path in changes for p in (old_path, new_path) if p}
     files, all_paths = listing
-    layouts = (_nodehome_layout(B.all_paths), _nodehome_layout(all_paths))
+    layouts = (_nodehome_layout(B.all_paths, srcset_decl), _nodehome_layout(all_paths, srcset_decl))   # 新舊兩側用同一份宣告(可信版本)
     old = {_nodehome_key(value) for note in B.notes.values() for value in note["about"]}
     live = {_nodehome_key(value) for note in N.notes.values() for value in note["about"]}
     possible = {p for p in changed_paths & (old | live) if any(_nodehome_is_test(p, view) for view in layouts)}
@@ -61291,18 +61325,18 @@ def _nodehome_staged_route_tests(repo_root, B, N, changed_paths, tree, vault_rel
         return set()
     cfg = _nodehome_config(repo_root, config, from_snapshot=True)
     skip = frozenset() if _is_toolchain_repo(repo_root) else _vendored_state(repo_root, tree)[0]
-    routes = _nodehome_route_tests(repo_root, files, all_paths, candidates, tree, cfg, skip, reader=read)
+    routes = _nodehome_route_tests(repo_root, files, all_paths, candidates, tree, cfg, skip, reader=read, srcset_decl=srcset_decl)
     old_read = _nodehome_reader(repo_root, B.where, from_git=True)
     old_config = old_read(".lumos/config.json")
     if old_config is not None or ".lumos/config.json" not in B.all_paths:
         old_cfg = _nodehome_config(repo_root, old_config, from_snapshot=True)
         old_skip = frozenset() if B.where is None or _is_toolchain_repo(repo_root) else _vendored_state(repo_root, B.where)[0]
         routes.update(_nodehome_route_tests(repo_root, B.files, B.all_paths, candidates, B.where, old_cfg, old_skip,
-                                           reader=old_read))
+                                           reader=old_read, srcset_decl=srcset_decl))
     return routes
 
 
-def _nodehome_group_route_tests(repo_root, group, notes, route_cache, cfg, skip):
+def _nodehome_group_route_tests(repo_root, group, notes, route_cache, cfg, skip, srcset_decl=()):
     """讀取層收集同提交測試證據;共享最近兩版完整清單,讀不到就撤回額外證據。"""
     candidates = {p for info in notes.values() for p in group["paths"] & info["own"]}
     routes = set()
@@ -61321,11 +61355,12 @@ def _nodehome_group_route_tests(repo_root, group, notes, route_cache, cfg, skip)
             return set()
         files, all_paths = lst
         routes.update(_nodehome_route_tests(
-            repo_root, files, all_paths, candidates, sha, cfg, skip, reader=read, shebang=shebang))
+            repo_root, files, all_paths, candidates, sha, cfg, skip, reader=read, shebang=shebang, srcset_decl=srcset_decl))
     return routes
 
 
-def _nodehome_mark_note_content(repo_root, groups, vault_rel, tag_judge=None, route_cfg=None, route_skip=frozenset()):
+def _nodehome_mark_note_content(repo_root, groups, vault_rel, tag_judge=None, route_cfg=None, route_skip=frozenset(),
+                                route_srcset_decl=()):
     """推送前逐提交看寫回:每個提交裡,哪幾篇 Systems 節點的內容(摘要、決策、正文)是在這個提交改的——只補驗證連結、
     計劃連結這類簿記欄位的不算——以及那篇在這個提交前後管哪些檔。在讀取這一層先算好放進分組的 content_notes
     {這個提交之後的路徑: {type, status, own}},判定那層只在同一個提交裡比「管的檔」跟「改的程式」,不必跨提交追名字
@@ -61356,7 +61391,8 @@ def _nodehome_mark_note_content(repo_root, groups, vault_rel, tag_judge=None, ro
             notes[p] = {"type": n["type"] if n else "system", "statuses": statuses or {"doing"}, "own": own}
         g["content_notes"] = notes
         if route_cfg is not None:
-            g["route_tests"] = _nodehome_group_route_tests(repo_root, g, notes, route_cache, route_cfg, route_skip)
+            g["route_tests"] = _nodehome_group_route_tests(repo_root, g, notes, route_cache, route_cfg, route_skip,
+                                                           srcset_decl=route_srcset_decl)
     return groups
 
 
@@ -61390,13 +61426,14 @@ def _nodehome_clamp_base(repo_root, base, tip, mark=None, hook=_NOTELINES_PRECOM
     return gl if (r is not None and r.returncode == 0 and base != gl) else base
 
 
-def _nodehome_evaluate(repo_root, B, N, changes, cfg, vendored_skip, vault_rel, groups=None, tag_judge=None, staged_route_tests=frozenset()):
+def _nodehome_evaluate(repo_root, B, N, changes, cfg, vendored_skip, vault_rel, groups=None, tag_judge=None, staged_route_tests=frozenset(),
+                       srcset_decl=()):
     """規則一到四的判定。回 dict:blocks=[(類別, 項目)]、reminders=[(類別, 項目)]、pairs=[(檔, 節點)]。
     B=之前、N=之後;changes=_nodehome_changes 的結果。groups=範圍裡每個提交各自改了哪些路徑(推送前用;
     規則三只看「同一個提交裡也改了程式」的節點——純整理節點的提交跟改程式的提交一起推,不會被混在一起誤擋)。
     None=整批當成一個提交(提交前或讀取失敗退路);staged_route_tests只由真正提交前的讀取入口提供。"""
-    reqN, bad_names = _nodehome_required(repo_root, N, cfg, vendored_skip)
-    reqB, _ = _nodehome_required(repo_root, B, cfg, vendored_skip)
+    reqN, bad_names = _nodehome_required(repo_root, N, cfg, vendored_skip, srcset_decl=srcset_decl)
+    reqB, _ = _nodehome_required(repo_root, B, cfg, vendored_skip, srcset_decl=srcset_decl)
     homesN, ownN = _nodehome_homes(repo_root, N)
     homesB, ownB = _nodehome_homes(repo_root, B)
     blocks, reminders, pairs = [], [], []
@@ -61872,7 +61909,9 @@ def _nodehome_worktree_homes(root, vault_rel, side):
 def cmd_home_check(repo=None, staged=False, diff_range=None):
     """lumos home check --staged | --diff A..B [S24]:有新違規 rc1,沒有 rc0;沒有圖譜/合併中/開關 off 說一句跳過、rc0。
     git 跑不起來=fail-open(說一句、rc0):這道閘只擋「確定是新違規」的,不因為環境壞了擋人。
-    ★設定、工具自裝檔、圖譜位置都從被檢查的那個版本讀★(提交前=提交索引、推送前=終點那個提交),不讀工作目錄。"""
+    ★設定、工具自裝檔、圖譜位置都從被檢查的那個版本讀★(提交前=提交索引、推送前=終點那個提交),不讀工作目錄。
+    例外:專案宣告的測試與正式碼資料夾(source_sets)讀主線可信版本(_srcset_decl_from),不在 cfg 裡,用參數 srcset_decl 沿判定鏈傳
+    (Projects/原始碼集專案宣告_計劃:宣告成測試會少掉守檔要求,不讓分支自己改)。"""
     root = Path(repo).resolve() if repo else None
     if root is None:
         r = _lens_git(".", "rev-parse", "--show-toplevel")
@@ -61942,6 +61981,10 @@ def cmd_home_check(repo=None, staged=False, diff_range=None):
     if cfg["mode"] == "off":
         print("每支檔有家:這個專案把這道檢查關掉了(node_home.gate=off),跳過", file=sys.stderr)
         return 0
+    # 專案宣告的測試與正式碼資料夾:讀可信版本(起點與主線的分叉點),不是 cfg 那個被檢查的版本——所以不放進 cfg,另當參數傳
+    srcset_decl, sd_warns = _srcset_decl_from(root, base_where)
+    for w in sd_warns:
+        _srcset_decl_warn_once(w)
     N = _nodehome_side(root, tip_where, vault_rel)
     changed_paths = {p for _c, o, n in changes for p in (o, n) if p}
     B = _nodehome_side(root, base_where, vault_rel, share=N, changed=changed_paths)
@@ -61957,15 +62000,16 @@ def cmd_home_check(repo=None, staged=False, diff_range=None):
             _tj.append(_nodehome_tag_judge(root, None if staged else tip_where))
         return _tj[0]
     groups = None if staged else _nodehome_mark_note_content(root, _nodehome_commit_groups(root, base_where, tip_where), vault_rel,
-                                                                 tag_judge=tag_judge, route_cfg=cfg, route_skip=skip)
+                                                                 tag_judge=tag_judge, route_cfg=cfg, route_skip=skip,
+                                                                 route_srcset_decl=srcset_decl)
     staged_route_tests = set()
     if staged and index_tree:
-        staged_route_tests = _nodehome_staged_route_tests(root, B, N, changed_paths, index_tree, vault_rel)
+        staged_route_tests = _nodehome_staged_route_tests(root, B, N, changed_paths, index_tree, vault_rel, srcset_decl=srcset_decl)
         if staged_route_tests and _nodehome_git(root, "write-tree") != index_before:
             staged_route_tests.clear()                     # 只撤回額外證據;正式裁判與 fail-open 政策維持
             print("提醒:暫存區在檢查期間變動或讀不到,額外測試寫回證據不採信;請重新檢查。", file=sys.stderr)
     res = _nodehome_evaluate(root, B, N, changes, cfg, skip, vault_rel, groups=groups, tag_judge=tag_judge,
-                             staged_route_tests=staged_route_tests)
+                             staged_route_tests=staged_route_tests, srcset_decl=srcset_decl)
     homesN, _own = _nodehome_homes(root, N)
     lines = _nodehome_render(res, homesN, N, cfg, mode_word)
     blocked = bool(res["blocks"])
@@ -81356,6 +81400,10 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
     claims = []
     # 工具鏈本體的 repo 不跳過(那裡 scripts/lumos 就是產品),消費專案才跳——而且只跳內容跟安裝時一模一樣的。見 _vendored_skip
     vend_skip = _vendored_skip(repo_root, diff_range)
+    # 專案宣告的測試與正式碼資料夾:只給下面的提問類用(棧別題、情境題的路徑篩選);逐行掃風險型樣與送檢範圍不讀它,分級不受設定影響
+    srcset_decl, _sd_warns = _srcset_decl_at(repo_root, diff_range)
+    for _w in _sd_warns:
+        _srcset_decl_warn_once(_w)
     changed_lines = {}   # {檔: [增行與刪行的內容…]}——只給棧別觸發用(表態閘 S2)
     _deleted_files = set()   # 這次整檔刪除的檔(Kotlin 平台判定略過它們;r3 G8)
     added_lines = {}     # {檔: [增行內容…]}——只給「可能撞」候選用(2026-09-09 兩席相反時端出張力:候選看的是新引入,刪行不算)
@@ -81413,9 +81461,9 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
 
     # 棧別效能追問(T1):非測試檔的副檔名命中問題表 → 附該棧三問(去重,首見即收)
     stack_qs = {}
-    _stack_excl = _stack_platform_excluded(list(changed_lines), repo_root, deleted=_deleted_files)   # Kotlin 全是伺服端 → 拿掉 Android 題(B10)
+    _stack_excl = _stack_platform_excluded(list(changed_lines), repo_root, deleted=_deleted_files, srcset_decl=srcset_decl)   # Kotlin 全是伺服端 → 拿掉 Android 題(B10)
     for f in added:
-        if _scan_test_path(f):
+        if _scan_test_path(f, srcset_decl):
             continue
         sk = _stack_key_for_file(f, repo_root)   # .ts/.js 看 package.json 分前後端(2026-09-08)
         if sk and sk not in stack_qs:
@@ -81425,14 +81473,14 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
     _sq_cfg = _stack_questions_config(repo_root)
     _by_stack = {}
     for f, lines_ in changed_lines.items():
-        if _scan_test_path(f):
+        if _scan_test_path(f, srcset_decl):
             continue
         sk = _stack_key_for_file(f, repo_root)
         if sk:
             _by_stack.setdefault(sk, []).extend(lines_)
     _added_by_stack = {}
     for f, lines_ in added_lines.items():
-        if _scan_test_path(f):
+        if _scan_test_path(f, srcset_decl):
             continue
         sk = _stack_key_for_file(f, repo_root)
         if sk:
@@ -94819,6 +94867,8 @@ def _gradle_test_module(task):
 # 前綴開頭),或小寫開頭、只有英數字、以 Test 結尾(Kotlin 跨平台預設原始碼集、Gradle 測試套件的慣用名)。
 # ★以 Test 結尾那一半沒有官方保證★:產品風味叫 abTest 時它的正式碼會被認成測試;所以只有「提問類」的檢查用它,風險型樣掃描不用(見 _scan_test_path),
 # 會放鬆把關的實機驗收預設排除也不用——那裡只認有保證的前綴那一半(_SRCSET_SURE_TEST_NAME_RE;代碼審第一輪正確性席)。
+# 專案可以在主線設定的 source_sets 明寫某個資料夾是測試或正式碼,蓋在名字規則上面(_srcset_decl_config、_srcset_declared;
+# Projects/原始碼集專案宣告_計劃):這幾支分類函式照舊不讀設定,宣告由各入口讀好、當參數傳給 _scan_test_path 或放進版面資訊。
 _SRCSET_SURE_TEST_PAT = r"(?:test|androidTest)(?:[A-Z]\w*)?"
 _SRCSET_SURE_TEST_NAME_RE = re.compile(_SRCSET_SURE_TEST_PAT)
 _SRCSET_TEST_NAME_RE = re.compile(_SRCSET_SURE_TEST_PAT + r"|[a-z][A-Za-z0-9]*Test")
@@ -95301,11 +95351,14 @@ def _choice_tables(path=None):
 def _choice_is_test(rel, layout, extra=None):
     """改到的行的測試判法(〈用詞〉改到的行):_nodehome_is_test 帶版面,再把 source set 名稱以 Test 結尾或以 test 開頭的
     (commonTest、testFixtures、androidTest)、sharedTest、共用名字規則認的測試名(androidTestDemo 這種變體裝置測試;_srcset_name_kind)、
-    路徑段是 testing 或 test-utils 的模組都當測試。"""
+    路徑段是 testing 或 test-utils 的模組都當測試。
+    版面第四格有專案宣告時:宣告成 test 的已由 _nodehome_is_test 回真;宣告成 main 的跳過「src 下一段的名字像測試」那一圈,
+    testing、test-utils 路徑段與 extra 照舊(Projects/原始碼集專案宣告_計劃〈宣告怎麼答〉)。"""
     if _nodehome_is_test(rel, layout):
         return True
     parts = rel.split("/")
-    for i in range(len(parts) - 2):
+    declared_main = _srcset_declared(rel, _nodehome_layout_decl(layout)) == "main"
+    for i in range(0 if declared_main else len(parts) - 2):
         if parts[i] == "src":
             ss = parts[i + 1]
             if ss.endswith("Test") or ss.startswith("test") or ss == "sharedTest" or _srcset_name_kind(ss) in _SRCSET_TEST_KINDS:
@@ -95329,19 +95382,30 @@ _TRUSTED_REF_WHY_SKIP = {
 }
 
 
+def _config_dir_segs(d):
+    """設定檔裡「從專案根算起的資料夾」一項 → 段的 tuple(每段轉 NFC)或 None(不合法)。choice.skip_dirs 與 source_sets 共用的通用檢查:
+    先走設定檔共用的 _config_glob_error(不能空白、不能以 ./ 或 / 開頭、不能有反斜線),再擋控制與隱形字元、glob 字元(* ? [ ],
+    比對會把它當萬用字元);結尾一個 / 先去掉;不能有空段、.、..。各鍵自己的形狀限制由呼叫端另外加。"""
+    if _config_glob_error(d) or _path_special_chars(d) or any(ch in d for ch in "*?[]"):
+        return None
+    segs = (d[:-1] if d.endswith("/") else d).split("/")
+    if any(x in ("", ".", "..") for x in segs):
+        return None
+    return tuple(nfc(x) for x in segs)
+
+
 def _choice_skip_dir_ok(d):
     """choice.skip_dirs 一項的 dir → 段的 tuple 或 None(不合法)。樣式合法先走設定檔共用的 _config_glob_error(不能空白、不能以 ./ 或 /
     開頭、不能有反斜線),再補本鍵特有的形狀:結尾一個 / 先去掉;不能有空段、.、..、控制字元、glob 字元(* ? [ ],比對會把它當萬用字元);
     最後兩段是 src 加一個 source set 名,那個名字不是 main、不以 Main 結尾(KMP 的 commonMain、androidMain、jvmMain 等同正式碼)、
     不是 _choice_is_test 認得的測試 source set;src 前面至少一段模組路徑(空字串、.、app、app/src、src/debug 這種會吃掉整個模組或整個專案的寫法都過不了)。"""
-    if _config_glob_error(d) or _path_special_chars(d) or any(ch in d for ch in "*?[]"):
+    segs = _config_dir_segs(d)
+    if segs is None or len(segs) < 3 or segs[-2] != "src":
         return None
-    segs = (d[:-1] if d.endswith("/") else d).split("/")
-    if len(segs) < 3 or any(x in ("", ".", "..") for x in segs) or segs[-2] != "src":
-        return None
+    # 版面寫死是空的:這個鍵合不合法不因專案的 source_sets 宣告改變(Projects/原始碼集專案宣告_計劃〈逐個入口〉)
     if segs[-1] == "main" or segs[-1].endswith("Main") or _choice_is_test("/".join(segs) + "/X.kt", ({}, {})):
         return None
-    return tuple(nfc(x) for x in segs)
+    return segs
 
 
 def _choice_skip_dirs_config(data, unreadable=False):
@@ -95416,6 +95480,145 @@ def _choice_skip_hit(rel, dirs):
     return _glob_first_match(nfc(rel), ["/".join(d) + "/**" for d in dirs]) is not None
 
 
+# 專案宣告某個資料夾是測試或正式碼(Projects/原始碼集專案宣告_計劃):.lumos/config.json 頂層的 source_sets,讀範圍起點與主線分叉點那一版
+# (同 choice.skip_dirs)。宣告蓋在名字規則(Systems/gradle模組認法)上面:test → 整個資料夾算測試;main → 只更正原始碼集名字規則認錯的,
+# 字面樣式、測試地圖認的測試不變。共用分類四支(_srcset_hit 等)不讀宣告;宣告由入口讀一次、當參數(srcset_decl)或版面第四格往下傳。
+_SRCSET_DECL_TAIL = ";這次整個鍵不用,照名字規則判"
+_SRCSET_DECL_SHAPE = '要是清單,每項 {"dir": "<從專案根算起的資料夾>", "kind": "main 或 test", "why": "<理由至少 10 個實字>"}'
+_SRCSET_DECL_MAX = 50
+_SRCSET_DECL_WHY_MIN = 10
+_SRCSET_DECL_WHY_MAX = 500
+_SRCSET_DECL_KINDS = ("main", "test")
+_SRCSET_DECL_GIT_FAIL = "讀不到主線那一版的設定檔,這次不讀 source_sets,照名字規則判"
+_TRUSTED_REF_WHY_SRCSET = {
+    "no-common-ancestor": "起點跟主線沒有共同祖先,這次不讀 source_sets,照名字規則判",
+    "git-failed": "算不出起點跟主線的分叉點(git 失敗或逾時),這次不讀 source_sets,照名字規則判",
+    "no-mainline": "找不到主線(只認 main、master 與它們的 upstream),這次不讀 source_sets,照名字規則判",
+}
+_SRCSET_DECL_WARNED = set()   # 同一次執行講過的警告;寫法同 _MODULE_CMDS_WARNED(一次推送前檢查會經過好幾個讀宣告的入口)
+
+
+def _srcset_decl_item(item, seen):
+    """source_sets 的一項 → (段的 tuple, 種類) 或一句固定的錯誤原因(字串;不回填專案寫的值)。seen=前面各項的段,用來擋重複(這支不改它)。"""
+    if not isinstance(item, dict) or set(item) != {"dir", "kind", "why"}:
+        return f"形狀不對({_SRCSET_DECL_SHAPE})"
+    segs = _config_dir_segs(item["dir"])
+    if segs is None or any(x != x.strip() for x in segs):
+        return ("的 dir 不合法(從專案根算起的資料夾;不能有空段、.、..、反斜線、* ? [ ],"
+                "不能以 / 開頭,每一段的頭尾不能有空白)")
+    kind = item["kind"]
+    if not isinstance(kind, str) or kind not in _SRCSET_DECL_KINDS:   # 先擋非字串:寫成清單、物件的不拿去比
+        return "的 kind 只收 main 或 test"
+    if segs in seen:
+        return "的 dir 跟前面的項重複"
+    if kind == "main" and any(a == "src" and _SRCSET_SURE_TEST_NAME_RE.fullmatch(b) for a, b in zip(segs, segs[1:])):
+        return ":src 底下 test、androidTest 開頭接變體名的原始碼集一定是測試(建置外掛保證),不能宣告成 main"
+    why = item["why"]
+    if (not isinstance(why, str) or len(why) > _SRCSET_DECL_WHY_MAX   # 先看長度再數實字:幾 MB 的理由不拖慢每個入口
+            or _real_chars(why) < _SRCSET_DECL_WHY_MIN):
+        return (f"的 why 要寫理由,至少 {_SRCSET_DECL_WHY_MIN} 個實字(標點、空白不算)、"
+                f"最長 {_SRCSET_DECL_WHY_MAX} 個字元")
+    return segs, kind
+
+
+def _srcset_decl_config(data, unreadable=False):
+    """data=設定檔內容(dict 或 None);unreadable=檔在、原文提到 source_sets 但讀不懂。回 (宣告, warnings)。
+    宣告=tuple,每項 (段的 tuple, "main" 或 "test", 比對用的樣式 <dir>/**),照段數多到少排(比對時第一個有效的命中算數)。
+    回傳形狀同 _choice_skip_dirs_config:任一項壞整個鍵不用;★警告只寫第幾項與固定原因,不回填專案寫的值★(逐項的檢查在 _srcset_decl_item)。
+    鍵不存在、null、空清單等同沒寫;其他不是清單的值都算寫壞(用「是不是 None、是不是清單」判,不用真假值)。"""
+    tail = _SRCSET_DECL_TAIL
+    if unreadable:
+        return (), [".lumos/config.json 讀不懂,source_sets" + tail]
+    v = data.get("source_sets") if isinstance(data, dict) else None
+    if v is None:
+        return (), []
+    if not isinstance(v, list):
+        return (), [f"source_sets {_SRCSET_DECL_SHAPE}" + tail]
+    if len(v) > _SRCSET_DECL_MAX:
+        return (), [f"source_sets 最多 {_SRCSET_DECL_MAX} 項" + tail]
+    out, seen = [], set()
+    for i, item in enumerate(v, 1):
+        got = _srcset_decl_item(item, seen)
+        if isinstance(got, str):
+            return (), [f"source_sets 第 {i} 項{got}" + tail]
+        segs, kind = got
+        seen.add(segs)
+        out.append((segs, kind, "/".join(segs) + "/**"))
+    out.sort(key=lambda x: -len(x[0]))
+    return tuple(out), []
+
+
+def _srcset_declared(rel, srcset_decl):
+    """檔案路徑照專案宣告算哪一種 → "main"、"test" 或 None(沒有宣告管到它)。比對走設定檔共用的 _glob_first_match,樣式是 <dir>/**
+    (同 _choice_skip_hit:名字只是前綴相同不算、路徑剛好等於 dir 不算);多項命中時從段數最多的往下看,第一個有效的項算數
+    (跟目標架構宣告的「第一條命中」不同,是刻意的:常見寫法是整個模組是測試、其中一個資料夾是正式碼,答案不該看兩項誰寫在前面)。
+    ★main 的項對有官方保證的測試原始碼集(_srcset_sure_test)無效★:跳過、繼續看下一項——把 app 整個宣告成 main 不會把 app/src/test 變成正式碼。"""
+    if not srcset_decl:
+        return None
+    rel = nfc(rel)
+    sure = None
+    for _segs, kind, pat in srcset_decl:
+        if _glob_first_match(rel, [pat]) is None:
+            continue
+        if kind == "main":
+            if sure is None:
+                sure = _srcset_sure_test(rel)
+            if sure:
+                continue
+        return kind
+    return None
+
+
+def _srcset_decl_in_worktree(root):
+    """工作目錄的 .lumos/config.json 原文提到 source_sets → True(讀不到當沒提)。只決定「讀不到可信版本」那句提醒要不要回:
+    沒用這個功能的專案不出聲(同 _choice_skip_dirs_in_worktree)。"""
+    try:
+        return b"source_sets" in (Path(root) / ".lumos" / "config.json").read_bytes()
+    except OSError:
+        return False
+
+
+def _srcset_decl_from(root, base, deadline=None):
+    """起點提交 base 要用的專案宣告 → (宣告, warnings)。★一律讀可信版本★(_trusted_decl_ref:起點與主線的分叉點;沒有主線時不讀起點),
+    不先看工作目錄那一份——先看的話,分支把宣告整段刪掉就等於撤掉主線的宣告。所以分支上新寫、改寫、刪掉的宣告合進主線之前都不生效。
+    起點是空的、全零或空樹(新分支首推)、那一版沒有設定檔或沒有這個鍵 → 空的宣告、不出聲;那一版讀不懂 → 原文提到 source_sets 才回警告;
+    讀不到可信版本(找不到主線、沒有共同祖先、git 失敗或逾時,含讀那一版設定檔那一步)→ 工作目錄的設定原文提到 source_sets 才回警告。
+    手上是起點提交、不是範圍字串的入口(角色鏡頭、每支檔有家)直接叫這支;有範圍字串的叫 _srcset_decl_at。"""
+    if not base or _ZERO_SHA_RE.fullmatch(str(base)) or base == _EMPTY_TREE_SHA:
+        return (), []
+    ref, note = _trusted_decl_ref(root, base, no_mainline_reads_base=False, why_text=_TRUSTED_REF_WHY_SRCSET, deadline=deadline)
+    if ref is None:
+        return (), [note] if note and _srcset_decl_in_worktree(root) else []
+    cfg, state = _lumos_config_at_ref(root, ref, strict=True, deadline=deadline)
+    if state == "ok":
+        return _srcset_decl_config(cfg)
+    if state == "missing":
+        return (), []
+    git_fail = [_SRCSET_DECL_GIT_FAIL] if _srcset_decl_in_worktree(root) else []
+    if state == "git-failed":
+        return (), git_fail
+    raw = _lens_git_dl(root, "show", f"{ref}:.lumos/config.json", binary=True, deadline=deadline)
+    if raw is None:
+        return (), git_fail
+    if raw.returncode != 0 or b"source_sets" not in raw.stdout:
+        return (), []
+    return _srcset_decl_config(None, unreadable=True)
+
+
+def _srcset_decl_at(root, rng, deadline=None):
+    """範圍 rng 要用的專案宣告 → (宣告, warnings):取範圍起點交給 _srcset_decl_from(讀法同 _choice_skip_dirs_at)。"""
+    base, _head = _diff_range_ends(root, rng)
+    return _srcset_decl_from(root, base, deadline=deadline)
+
+
+def _srcset_decl_warn_once(msg):
+    """讀宣告的警告印一行「提醒:」到標準錯誤,同一次執行同一句只印一次;標準錯誤被收起來的那一次照印不記(同 _module_cmds_warn_once)。"""
+    if msg not in _SRCSET_DECL_WARNED:
+        if _stderr_is_real():
+            _SRCSET_DECL_WARNED.add(msg)
+        print(f"提醒:{msg}", file=sys.stderr)
+
+
 def _choice_skip_text(skipped):
     """略過的檔 → 統計行那一欄與推送前那一行共用的字樣。"""
     head = "、".join(_kill_esc(x) for x in skipped[:5])
@@ -95453,10 +95656,13 @@ def _choice_changed(repo_root, rng, at_sha, deadline=None, langs=("kotlin",), in
     binary = _choice_binary_changed(repo_root, rng, langs, deadline) - set(hunks)
     vend = _vendored_skip(repo_root, rng)
     lst = _drift_list(repo_root, at_sha)
-    layout = _nodehome_layout(lst[1]) if lst else ({}, {})
+    srcset_decl, sd_warns = _srcset_decl_at(repo_root, rng, deadline=deadline)   # 專案宣告:宣告成測試的不挑、宣告成正式碼的照挑
+    for w in sd_warns:
+        _srcset_decl_warn_once(w)
+    layout = _nodehome_layout(lst[1], srcset_decl) if lst else ({}, {}, {}, srcset_decl)
     todo, generated, bad_enc, no_diff = [], [], [], []
     for rel in sorted(set(hunks) | binary):
-        if not (rel in binary or any(adds for adds, _d in hunks[rel])) or not _kt_sit_path_ok(rel, vend):
+        if not (rel in binary or any(adds for adds, _d in hunks[rel])) or not _kt_sit_path_ok(rel, vend, srcset_decl):
             continue
         if _choice_generated_path(rel):   # 自動產生的檔(路徑與檔名的判法)不挑、不算正式碼
             generated.append(rel)
