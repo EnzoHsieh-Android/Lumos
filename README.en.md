@@ -302,11 +302,58 @@ The full practice is in [Implementation test quality](skills/lumos-project-notes
 
 </details>
 
+## Listing the details nobody specified, and asking a person first
+
+Requirements are usually rough. When AI expands them into clauses (individual acceptance conditions) and tests, it fills in details nobody mentioned, and the tests are then written to match those details. So **green tests only show that the code matches the clauses and tests the AI wrote, not that it matches what the person meant**. For example, the requirement only says "with a marker", the AI uses "+", and the test hard-codes "+"; the person actually wanted "※", and the tests still pass.
+
+**Goal**: let people see which details the AI decided on its own, and ask about them twice, before work starts and after the code is written, asking at most five questions first each time. **It only prompts; it never blocks** a commit or a push.
+
+**How it works** (the AI runs the commands by following the working rules; you only answer the questions)
+
+1. **Mark who said it**: the plan quotes what people said, word for word. `lumos spec-origin <plan>` sorts every clause and expected result into four kinds: a person said it, the AI proposed it and a person agreed, it was already that way, or the AI filled it in. Anything without a source, or whose quoted words do not contain the value, counts as filled in by the AI. It also checks whether values hard-coded in the Kotlin and C# tests added or changed this time have a source.
+2. **List decisions that have no concrete value**: ordering, how failures are handled, or whether something is done at all cannot be looked up as a value, so an AI that was not involved lists them. Before work it reads the clauses; after the code is written it reads the code changes. Lumos only prepares the material and collects the answers; it does not call a model itself.
+3. **Ask at most five questions**: the first five that AI wrote are asked first, and values in expected results or tests that have no source fill any remaining places. For the rest it only says how many are "not confirmed by anyone yet"; you can expand them if you want to see them. Questions asked before work that nobody answered are listed again separately after the code is written, outside these five.
+4. **Write the answers back to the plan**: the person's words are recorded verbatim. When the person only replies with option letters such as "bbaaa", the questions and options are recorded with them, so the reply still makes sense later.
+
+**Results**: so far a person has answered the questions for only one example feature (an online shop's vouchers, restricted by membership level, built in an experiment project). Of the ten questions the tool asked first, five changed what was built:
+
+| When it asked | Changed the approach | Confirmed the approach |
+|---|---|---|
+| Five questions before work | 3 | 2 |
+| Five questions after the code was written | 2 | 3 |
+
+The person did not say which questions were a waste of time. The tool also missed things. It did not surface the question with the biggest impact, "is a voucher the same thing as the existing discount code"; the AI writing the plan asked that itself (questions that AI asked on its own are not counted in the table). The plan was rewritten because of it and the questions were listed again, so the five "before work" questions in the table come from the list made after the rewrite. "Can the same voucher be used more than once" was on the list made before the rewrite, but in 18th place, so it would not have been asked first.
+
+**Limits**
+
+- Only this one feature has been tried, so the result cannot be extended to others. Some questions and options were added or reworded outside the tool. The same model wrote the plan, wrote the code, and listed the decisions, so it may miss the same thing every time. Recording option letters was added after the trial, and no person has gone through the flow again since.
+- It can only list decisions that were already made, not things nobody thought of. If the quote matches but its meaning was misread, it cannot tell. Small numbers such as 0, 1, and 2 are not turned into questions.
+- That feature ended up with a list of 119 questions. The person did not judge them one by one, so how many of them were wrong was not measured.
+
+<details>
+<summary>Earlier comparison numbers, and "let an AI answer", which is not adopted yet</summary>
+
+**Why the first five the AI writes are used as they are**: an earlier comparison used six made-up features containing 22 decisions known to be wrong (judged by AI reviewers, with no person involved). Each approach ran three times, counting how many were caught in total by the first five questions for each feature (at most 30 questions across the six).
+
+| Approach | Caught in each of three runs (out of 22) |
+|---|---|
+| The older version of the tool (the tool checked the "other way to do it" each AI answer gave, then ranked the questions itself) | 9, 9, 11 |
+| Ask an AI to list them and take its first five (current approach) | 10, 12, 9 |
+| A more complex prototype | 14, 12, 13 |
+
+For the first two approaches, about half of the first five questions were false alarms, meaning "it is already right, no change needed". Switching to the direct list **mainly made the process simpler, not more accurate**. The prototype caught more with fewer false alarms, but it failed one of the four thresholds set beforehand, so it was not adopted. The full numbers are in [that verification record](docs/lumos-toolchain-knowledge/Verification/沒講定的決定改成直接列_2026-12-17.md) (Chinese).
+
+**Letting an AI answer (not adopted yet)**: often nobody can answer such detailed questions, so an AI playing a marketing planner was asked to answer 98 of them. 36 answers matched the current behavior and 62 differed; only 5 came with a source, and those sources were not checked one by one. These are an AI's answers, not validation by a person, so they cannot be read as an accuracy rate, and "different" does not mean "wrong". The next step is to try it once more on another feature.
+
+</details>
+
+For where this came from and what was decided, see [the plan](docs/lumos-toolchain-knowledge/Projects/標明細節是誰說的_計劃.md); for the full results of the person's answers, see [the verification record](docs/lumos-toolchain-knowledge/Verification/真人回答沒講定的決定_2026-12-17.md) (both in Chinese).
+
 ## Kotlin and C#: every coding choice you change must be backed by a requirement (choice points)
 
-Many spots in a change can be written another way that still compiles but behaves differently, such as `<` versus `<=`, or `flatMapLatest` versus `flatMapConcat`. These are "choice points": the author made a decision there, and a requirement should stand behind it. Before a push, Lumos swaps each changed choice point for an alternative and runs the tests bound to the plan. If a test fails, a requirement is guarding that choice. If the tests still pass, a person decides whether the spec is missing, the test is too weak, or the swap is genuinely equivalent.
+Many spots in a change can be written another way that still compiles but behaves differently, such as `<` versus `<=`, or `flatMapLatest` versus `flatMapConcat`. These are "choice points": the author made a decision there, and a requirement should stand behind it. Before a push, Lumos swaps each changed choice point for an alternative and runs the tests bound to the plan. If a test fails, a test bound to a plan clause is guarding that choice; that does not mean a person asked for it, because the AI may have added the clause itself. If the tests still pass, a person decides whether the spec is missing, the test is too weak, or the swap is genuinely equivalent.
 
-Static scans and AI review look for mistakes in how the code is written; a decision that is valid in syntax and usage but does not match the real requirement usually gets past them. Which side the AI picked where the requirement was silent is exactly what choice points catch.
+Static scans and AI review look for mistakes in how the code is written; a decision that is valid in syntax and usage but does not match the real requirement usually gets past them. Which side the AI picked where the requirement was silent is exactly what choice points aim to catch. But if the AI also wrote its own choice into the clauses and tests, choice points see a test guarding it and let it through; that case depends on the questions in the previous section.
 
 <p align="center">
   <a href="assets/choice-gap-en.svg">
@@ -318,7 +365,7 @@ This currently supports Kotlin (Android) and C# (.NET, xUnit) projects, and it a
 
 <p align="center">
   <a href="assets/choice-points-en.svg">
-    <img src="assets/choice-points-en.svg" alt="Choice point flow: write spec clauses and tests from requirements first; after implementation, the syntax tree finds forms on changed lines that still compile but behave differently, swaps one per line, and runs the bound tests in an isolated copy; a failing test means a requirement guards it and the push goes ahead, while passing tests block the push for a person to decide whether the spec missed it (add a clause and a failing test) or it is not a requirement (record the reason and allow it)" width="760">
+    <img src="assets/choice-points-en.svg" alt="Choice point flow: write spec clauses and tests from requirements first; after implementation, the syntax tree finds forms on changed lines that still compile but behave differently, swaps one per line, and runs the bound tests in an isolated copy; a failing test means a clause test guards it and the push goes ahead, while passing tests block the push for a person to decide whether the spec missed it (add a clause and a failing test) or it is not a requirement (record the reason and allow it)" width="760">
   </a>
 </p>
 
@@ -329,7 +376,7 @@ This currently supports Kotlin (Android) and C# (.NET, xUnit) projects, and it a
 
 - **Syntax is a product of requirements**: every choice that has an alternative expresses some requirement. The route goal is for every choice point to line up with the spec; at that point code review would no longer have to check line by line whether the syntax is right, and people could focus on the requirements themselves. This is not achieved yet, so human review still reads the code.
 - **Spec tests first, then trace back**: following TDD, tests are written from the requirements first. After implementation, alternative forms are picked from the syntax tree and traced back to those tests. What works today: a survivor lists the clauses that run through it and is sorted into four layers (the spec does not say, the plan text says it but no clause covers it, a clause says it but the test does not check it, suggested equivalent); deciding "not a requirement" versus "the spec did not think of this" is still up to people. The goal is not to generate every possible mutant.
-- **It also checks whether the requirements are complete, and stops code an AI wrote just to finish the task**: forms that match no requirement are caught before the push.
+- **It also checks whether the requirements are complete, and stops code an AI wrote just to finish the task**: forms found to have no clause test guarding them are caught before the push; guesses the AI has already written into clauses and tests are not caught here.
 
 **How it works**
 
