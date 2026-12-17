@@ -1,0 +1,252 @@
+diff --git a/src/App/LaundryService.cs b/src/App/LaundryService.cs
+index 088a240..d7cb4f8 100644
+--- a/src/App/LaundryService.cs
++++ b/src/App/LaundryService.cs
+@@ -1,13 +1,16 @@
+ namespace App;
+ 
+ public class LaundryService
+ {
+     public const decimal PricePerPiece = 50m;
++    public const int FreeDays = 7;
++    public const decimal FeePerDay = 10m;
++    public const int AbandonDays = 90;
+     private readonly IClock _clock;
+     private readonly Dictionary<int, Ticket> _tickets = new();
+     private int _nextId = 1;
+ 
+     public LaundryService(IClock clock) => _clock = clock;
+ 
+     public Ticket Create(string customer, int pieces)
+     {
+@@ -34,21 +37,74 @@ public class LaundryService
+     {
+         var t = Get(id);
+         if (t.Status != TicketStatus.Received)
+             throw new InvalidOperationException("not in received state");
+         t.Status = TicketStatus.Ready;
+         t.ReadyAt = _clock.Now;
+     }
+ 
++    public Bill GetBill(int id)
++    {
++        var t = Get(id);
++        if (t.Status != TicketStatus.Ready)
++            throw new InvalidOperationException("ticket not ready");
++        return new Bill(t.Price, StorageFee(t));
++    }
++
++    private decimal StorageFee(Ticket t)
++    {
++        if (t.FeeWaived) return 0m;
++        var days = (int)(_clock.Now - t.ReadyAt!.Value).TotalDays;
++        var over = days - FreeDays;
++        if (over <= 0) return 0m;
++        return Math.Min(over * FeePerDay, t.Price);
++    }
++
++    public void WaiveFee(int id, bool isManager, string reason)
++    {
++        if (!isManager)
++            throw new UnauthorizedAccessException("manager only");
++        if (string.IsNullOrWhiteSpace(reason))
++            throw new ArgumentException("reason required");
++        var t = Get(id);
++        if (t.Status != TicketStatus.Ready)
++            throw new InvalidOperationException("ticket not ready");
++        t.FeeWaived = true;
++        t.WaiveReason = reason.Trim();
++    }
++
++    public int SweepAbandoned()
++    {
++        var n = 0;
++        foreach (var t in _tickets.Values)
++        {
++            if (t.Status == TicketStatus.Ready &&
++                (_clock.Now - t.ReadyAt!.Value).TotalDays >= AbandonDays)
++            {
++                t.Status = TicketStatus.Abandoned;
++                n++;
++            }
++        }
++        return n;
++    }
++
+     public decimal PickUp(int id)
+     {
+         var t = Get(id);
+         if (t.Status != TicketStatus.Ready)
+             throw new InvalidOperationException("ticket not ready");
++        var bill = new Bill(t.Price, StorageFee(t));
+         t.Status = TicketStatus.PickedUp;
+         t.PickedUpAt = _clock.Now;
+-        return t.Price;
++        t.LaundryCharged = bill.Laundry;
++        t.StorageFeeCharged = bill.StorageFee;
++        return bill.Total;
+     }
+ 
+     public IReadOnlyList<Ticket> ListByCustomer(string customer) =>
+         _tickets.Values.Where(t => t.Customer == customer.Trim()).OrderBy(t => t.Id).ToList();
+ }
++
++public record Bill(decimal Laundry, decimal StorageFee)
++{
++    public decimal Total => Laundry + StorageFee;
++}
+diff --git a/src/App/Ticket.cs b/src/App/Ticket.cs
+index 851cf15..d64df55 100644
+--- a/src/App/Ticket.cs
++++ b/src/App/Ticket.cs
+@@ -1,15 +1,19 @@
+ namespace App;
+ 
+-public enum TicketStatus { Received, Ready, PickedUp }
++public enum TicketStatus { Received, Ready, PickedUp, Abandoned }
+ 
+ public class Ticket
+ {
+     public int Id { get; init; }
+     public string Customer { get; init; } = "";
+     public int Pieces { get; init; }
+     public decimal Price { get; init; }
+     public DateTime ReceivedAt { get; init; }
+     public DateTime? ReadyAt { get; set; }
+     public DateTime? PickedUpAt { get; set; }
++    public bool FeeWaived { get; set; }
++    public string? WaiveReason { get; set; }
++    public decimal? LaundryCharged { get; set; }
++    public decimal? StorageFeeCharged { get; set; }
+     public TicketStatus Status { get; set; } = TicketStatus.Received;
+ }
+diff --git a/tests/App.Tests/LaundryServiceTests.cs b/tests/App.Tests/LaundryServiceTests.cs
+index 6ad83cf..78422bd 100644
+--- a/tests/App.Tests/LaundryServiceTests.cs
++++ b/tests/App.Tests/LaundryServiceTests.cs
+@@ -83,9 +83,125 @@ public class LaundryServiceTests
+     public void ListByCustomer_returns_only_that_customer()
+     {
+         var (s, _) = Make();
+         s.Create("Amy", 1);
+         s.Create("Ben", 1);
+         s.Create("Amy", 2);
+         Assert.Equal(new[] { 1, 3 }, s.ListByCustomer("Amy").Select(t => t.Id));
+     }
++
++    private static (LaundryService, FixedClock, Ticket) Ready(int pieces = 4)
++    {
++        var (s, c) = Make();
++        var t = s.Create("Amy", pieces);
++        s.MarkReady(t.Id);
++        return (s, c, t);
++    }
++
++    [Fact]
++    public void Fee_free_within_grace()
++    {
++        var (s, c, t) = Ready();
++        c.Now = T0.AddDays(7);
++        Assert.Equal(200m, s.PickUp(t.Id));
++    }
++
++    [Fact]
++    public void Fee_counts_whole_days_only()
++    {
++        var (s, c, t) = Ready();
++        c.Now = T0.AddDays(7).AddHours(23);
++        Assert.Equal(0m, s.GetBill(t.Id).StorageFee);
++        c.Now = T0.AddDays(10);
++        Assert.Equal(230m, s.PickUp(t.Id));
++    }
++
++    [Fact]
++    public void Fee_capped_at_laundry_price()
++    {
++        var (s, c, t) = Ready(1);
++        c.Now = T0.AddDays(60);
++        Assert.Equal(100m, s.PickUp(t.Id));
++    }
++
++    [Fact]
++    public void Bill_shows_breakdown()
++    {
++        var (s, c, t) = Ready();
++        c.Now = T0.AddDays(9);
++        var b = s.GetBill(t.Id);
++        Assert.Equal(200m, b.Laundry);
++        Assert.Equal(20m, b.StorageFee);
++        Assert.Equal(220m, b.Total);
++    }
++
++    [Fact]
++    public void Sweep_abandons_at_90_days_and_blocks_pickup()
++    {
++        var (s, c, t) = Ready();
++        c.Now = T0.AddDays(90);
++        Assert.Equal(1, s.SweepAbandoned());
++        Assert.Equal(TicketStatus.Abandoned, t.Status);
++        Assert.Throws<InvalidOperationException>(() => s.PickUp(t.Id));
++        Assert.Throws<InvalidOperationException>(() => s.GetBill(t.Id));
++        Assert.Throws<InvalidOperationException>(() => s.WaiveFee(t.Id, true, "x"));
++    }
++
++    [Fact]
++    public void Sweep_only_touches_old_ready_tickets()
++    {
++        var (s, c) = Make();
++        var young = s.Create("A", 1); s.MarkReady(young.Id);
++        var received = s.Create("B", 1);
++        var picked = s.Create("C", 1); s.MarkReady(picked.Id); s.PickUp(picked.Id);
++        c.Now = T0.AddDays(89);
++        Assert.Equal(0, s.SweepAbandoned());
++        Assert.Equal(TicketStatus.Ready, young.Status);
++        Assert.Equal(TicketStatus.Received, received.Status);
++        Assert.Equal(TicketStatus.PickedUp, picked.Status);
++    }
++
++    [Fact]
++    public void Manager_can_waive_fee()
++    {
++        var (s, c, t) = Ready();
++        c.Now = T0.AddDays(10);
++        s.WaiveFee(t.Id, true, " 客人住院 ");
++        Assert.Equal(0m, s.GetBill(t.Id).StorageFee);
++        Assert.Equal(200m, s.PickUp(t.Id));
++        Assert.Equal("客人住院", t.WaiveReason);
++    }
++
++    [Fact]
++    public void Waive_rejected_for_non_manager_or_blank_reason()
++    {
++        var (s, c, t) = Ready();
++        c.Now = T0.AddDays(10);
++        Assert.Throws<UnauthorizedAccessException>(() => s.WaiveFee(t.Id, false, "x"));
++        Assert.Throws<ArgumentException>(() => s.WaiveFee(t.Id, true, "  "));
++        Assert.Equal(30m, s.GetBill(t.Id).StorageFee);
++    }
++
++    [Fact]
++    public void Waive_and_bill_rejected_when_not_ready()
++    {
++        var (s, _) = Make();
++        var t = s.Create("Amy", 1);
++        Assert.Throws<InvalidOperationException>(() => s.WaiveFee(t.Id, true, "x"));
++        Assert.Throws<InvalidOperationException>(() => s.GetBill(t.Id));
++        s.MarkReady(t.Id);
++        s.PickUp(t.Id);
++        Assert.Throws<InvalidOperationException>(() => s.WaiveFee(t.Id, true, "x"));
++        Assert.Throws<InvalidOperationException>(() => s.GetBill(t.Id));
++    }
++
++    [Fact]
++    public void Charges_frozen_after_pickup()
++    {
++        var (s, c, t) = Ready();
++        c.Now = T0.AddDays(10);
++        s.PickUp(t.Id);
++        c.Now = T0.AddDays(40);
++        Assert.Equal(200m, t.LaundryCharged);
++        Assert.Equal(30m, t.StorageFeeCharged);
++    }
+ }

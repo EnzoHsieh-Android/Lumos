@@ -1,0 +1,200 @@
+diff --git a/build.gradle.kts b/build.gradle.kts
+new file mode 100644
+index 0000000..4acebbb
+--- /dev/null
++++ b/build.gradle.kts
+@@ -0,0 +1,11 @@
++plugins {
++    kotlin("jvm") version "2.2.21"
++}
++
++repositories {
++    mavenCentral()
++}
++
++dependencies {
++    testImplementation("junit:junit:4.13.2")
++}
+diff --git a/settings.gradle.kts b/settings.gradle.kts
+new file mode 100644
+index 0000000..1caa974
+--- /dev/null
++++ b/settings.gradle.kts
+@@ -0,0 +1 @@
++rootProject.name = "shop"
+diff --git a/src/main/kotlin/shop/Catalog.kt b/src/main/kotlin/shop/Catalog.kt
+new file mode 100644
+index 0000000..dca5671
+--- /dev/null
++++ b/src/main/kotlin/shop/Catalog.kt
+@@ -0,0 +1,23 @@
++package shop
++
++class Catalog {
++    private val books = mutableMapOf<String, Book>()
++    private val members = mutableMapOf<String, Member>()
++
++    fun addBook(book: Book) {
++        books[book.id] = book
++    }
++
++    fun register(member: Member) {
++        members[member.id] = member
++    }
++
++    fun hasBook(id: String): Boolean = id in books
++
++    fun hasMember(id: String): Boolean = id in members
++
++    fun search(keyword: String): List<Book> =
++        books.values.filter { it.title.contains(keyword.trim(), ignoreCase = true) }.sortedBy { it.id }
++
++    fun title(id: String): String? = books[id]?.title
++}
+diff --git a/src/main/kotlin/shop/Library.kt b/src/main/kotlin/shop/Library.kt
+new file mode 100644
+index 0000000..9641080
+--- /dev/null
++++ b/src/main/kotlin/shop/Library.kt
+@@ -0,0 +1,43 @@
++package shop
++
++import java.time.Instant
++
++class Library(private val now: () -> Instant) {
++    private val catalog = Catalog()
++    private val loans = mutableMapOf<String, Loan>()
++    private val history = mutableListOf<Pair<Loan, Instant>>()
++
++    fun addBook(book: Book) = catalog.addBook(book)
++
++    fun register(member: Member) = catalog.register(member)
++
++    fun search(keyword: String): List<Book> = catalog.search(keyword)
++
++    fun borrow(memberId: String, bookId: String): Outcome {
++        if (!catalog.hasMember(memberId)) return Outcome.NO_SUCH_MEMBER
++        if (!catalog.hasBook(bookId)) return Outcome.NO_SUCH_BOOK
++        if (bookId in loans) return Outcome.ALREADY_LOANED
++        if (loansOf(memberId).size >= MAX_LOANS) return Outcome.LIMIT_REACHED
++        val t = now()
++        loans[bookId] = Loan(bookId, memberId, t, t.plus(LOAN_PERIOD))
++        return Outcome.OK
++    }
++
++    fun returnBook(bookId: String): Outcome {
++        val loan = loans.remove(bookId) ?: return Outcome.NOT_LOANED
++        history.add(loan to now())
++        return Outcome.OK
++    }
++
++    fun loansOf(memberId: String): List<Loan> =
++        loans.values.filter { it.memberId == memberId }.sortedBy { it.borrowedAt }
++
++    fun titlesOf(memberId: String): List<String> =
++        loansOf(memberId).mapNotNull { catalog.title(it.bookId) }
++
++    fun loanCount(memberId: String): Int = loansOf(memberId).size
++
++    fun isAvailable(bookId: String): Boolean = catalog.hasBook(bookId) && bookId !in loans
++
++    fun returnedCount(memberId: String): Int = history.count { it.first.memberId == memberId }
++}
+diff --git a/src/main/kotlin/shop/Models.kt b/src/main/kotlin/shop/Models.kt
+new file mode 100644
+index 0000000..07ec5ce
+--- /dev/null
++++ b/src/main/kotlin/shop/Models.kt
+@@ -0,0 +1,15 @@
++package shop
++
++import java.time.Duration
++import java.time.Instant
++
++data class Book(val id: String, val title: String)
++
++data class Member(val id: String, val name: String)
++
++data class Loan(val bookId: String, val memberId: String, val borrowedAt: Instant, val dueAt: Instant)
++
++enum class Outcome { OK, NO_SUCH_BOOK, NO_SUCH_MEMBER, ALREADY_LOANED, LIMIT_REACHED, NOT_LOANED }
++
++val LOAN_PERIOD: Duration = Duration.ofDays(14)
++const val MAX_LOANS = 3
+diff --git a/src/test/kotlin/shop/LibraryTest.kt b/src/test/kotlin/shop/LibraryTest.kt
+new file mode 100644
+index 0000000..fae52ad
+--- /dev/null
++++ b/src/test/kotlin/shop/LibraryTest.kt
+@@ -0,0 +1,71 @@
++package shop
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Test
++import java.time.Instant
++
++class LibraryTest {
++    private var t = Instant.parse("2026-03-01T09:00:00Z")
++    private val lib = Library { t }
++
++    init {
++        listOf("b1", "b2", "b3", "b4").forEach { lib.addBook(Book(it, "山海經$it")) }
++        lib.register(Member("m1", "小林"))
++        lib.register(Member("m2", "小周"))
++    }
++
++    @Test
++    fun borrowSetsDueDate() {
++        assertEquals(Outcome.OK, lib.borrow("m1", "b1"))
++        assertEquals(t.plus(LOAN_PERIOD), lib.loansOf("m1").single().dueAt)
++    }
++
++    @Test
++    fun unknownBookOrMember() {
++        assertEquals(Outcome.NO_SUCH_BOOK, lib.borrow("m1", "zz"))
++        assertEquals(Outcome.NO_SUCH_MEMBER, lib.borrow("x", "b1"))
++    }
++
++    @Test
++    fun cannotBorrowTakenBook() {
++        lib.borrow("m1", "b1")
++        assertEquals(Outcome.ALREADY_LOANED, lib.borrow("m2", "b1"))
++        assertFalse(lib.isAvailable("b1"))
++    }
++
++    @Test
++    fun limitIsThree() {
++        listOf("b1", "b2", "b3").forEach { lib.borrow("m1", it) }
++        assertEquals(Outcome.LIMIT_REACHED, lib.borrow("m1", "b4"))
++    }
++
++    @Test
++    fun returnFreesSlot() {
++        listOf("b1", "b2", "b3").forEach { lib.borrow("m1", it) }
++        assertEquals(Outcome.OK, lib.returnBook("b1"))
++        assertEquals(Outcome.OK, lib.borrow("m1", "b4"))
++        assertEquals(1, lib.returnedCount("m1"))
++    }
++
++    @Test
++    fun returnTwiceFails() {
++        lib.borrow("m1", "b1")
++        lib.returnBook("b1")
++        assertEquals(Outcome.NOT_LOANED, lib.returnBook("b1"))
++    }
++
++    @Test
++    fun searchIgnoresCaseAndSpaces() {
++        lib.addBook(Book("b9", "Kotlin 入門"))
++        assertEquals(listOf("b9"), lib.search(" kotlin ").map { it.id })
++    }
++
++    @Test
++    fun titlesFollowBorrowOrder() {
++        lib.borrow("m1", "b2")
++        t = t.plusSeconds(60)
++        lib.borrow("m1", "b1")
++        assertEquals(listOf("山海經b2", "山海經b1"), lib.titlesOf("m1"))
++    }
++}

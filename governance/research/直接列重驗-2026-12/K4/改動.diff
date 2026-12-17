@@ -1,0 +1,190 @@
+diff --git a/src/main/kotlin/shop/Library.kt b/src/main/kotlin/shop/Library.kt
+index 9641080..7b8710e 100644
+--- a/src/main/kotlin/shop/Library.kt
++++ b/src/main/kotlin/shop/Library.kt
+@@ -1,43 +1,63 @@
+ package shop
+ 
++import java.time.Duration
+ import java.time.Instant
+ 
+ class Library(private val now: () -> Instant) {
+     private val catalog = Catalog()
+     private val loans = mutableMapOf<String, Loan>()
++    private val fines = mutableMapOf<String, Long>()
+     private val history = mutableListOf<Pair<Loan, Instant>>()
+ 
+     fun addBook(book: Book) = catalog.addBook(book)
+ 
+     fun register(member: Member) = catalog.register(member)
+ 
+     fun search(keyword: String): List<Book> = catalog.search(keyword)
+ 
+     fun borrow(memberId: String, bookId: String): Outcome {
+         if (!catalog.hasMember(memberId)) return Outcome.NO_SUCH_MEMBER
+         if (!catalog.hasBook(bookId)) return Outcome.NO_SUCH_BOOK
++        if (fineOf(memberId) > 0) return Outcome.HAS_FINES
+         if (bookId in loans) return Outcome.ALREADY_LOANED
+         if (loansOf(memberId).size >= MAX_LOANS) return Outcome.LIMIT_REACHED
+         val t = now()
+         loans[bookId] = Loan(bookId, memberId, t, t.plus(LOAN_PERIOD))
+         return Outcome.OK
+     }
+ 
+     fun returnBook(bookId: String): Outcome {
+         val loan = loans.remove(bookId) ?: return Outcome.NOT_LOANED
+-        history.add(loan to now())
++        val returnedAt = now()
++        history.add(loan to returnedAt)
++        if (returnedAt.isAfter(loan.dueAt)) {
++            val seconds = Duration.between(loan.dueAt, returnedAt).seconds
++            val days = (seconds + 86_399) / 86_400
++            fines[loan.memberId] = fineOf(loan.memberId) + days * FINE_PER_DAY
++        }
+         return Outcome.OK
+     }
+ 
+     fun loansOf(memberId: String): List<Loan> =
+         loans.values.filter { it.memberId == memberId }.sortedBy { it.borrowedAt }
+ 
+     fun titlesOf(memberId: String): List<String> =
+         loansOf(memberId).mapNotNull { catalog.title(it.bookId) }
+ 
+     fun loanCount(memberId: String): Int = loansOf(memberId).size
+ 
+     fun isAvailable(bookId: String): Boolean = catalog.hasBook(bookId) && bookId !in loans
+ 
+     fun returnedCount(memberId: String): Int = history.count { it.first.memberId == memberId }
++
++    fun fineOf(memberId: String): Long = fines[memberId] ?: 0L
++
++    fun payFine(memberId: String, amount: Long): Outcome {
++        if (!catalog.hasMember(memberId)) return Outcome.NO_SUCH_MEMBER
++        if (amount <= 0) return Outcome.INVALID_AMOUNT
++        val owed = fineOf(memberId)
++        if (amount > owed) return Outcome.OVERPAYMENT
++        fines[memberId] = owed - amount
++        return Outcome.OK
++    }
+ }
+diff --git a/src/main/kotlin/shop/Models.kt b/src/main/kotlin/shop/Models.kt
+index 07ec5ce..96bd8d8 100644
+--- a/src/main/kotlin/shop/Models.kt
++++ b/src/main/kotlin/shop/Models.kt
+@@ -4,12 +4,13 @@ import java.time.Duration
+ import java.time.Instant
+ 
+ data class Book(val id: String, val title: String)
+ 
+ data class Member(val id: String, val name: String)
+ 
+ data class Loan(val bookId: String, val memberId: String, val borrowedAt: Instant, val dueAt: Instant)
+ 
+-enum class Outcome { OK, NO_SUCH_BOOK, NO_SUCH_MEMBER, ALREADY_LOANED, LIMIT_REACHED, NOT_LOANED }
++enum class Outcome { OK, NO_SUCH_BOOK, NO_SUCH_MEMBER, ALREADY_LOANED, LIMIT_REACHED, NOT_LOANED, HAS_FINES, INVALID_AMOUNT, OVERPAYMENT }
+ 
+ val LOAN_PERIOD: Duration = Duration.ofDays(14)
+ const val MAX_LOANS = 3
++const val FINE_PER_DAY = 10L
+diff --git a/src/test/kotlin/shop/LibraryTest.kt b/src/test/kotlin/shop/LibraryTest.kt
+index fae52ad..4321b51 100644
+--- a/src/test/kotlin/shop/LibraryTest.kt
++++ b/src/test/kotlin/shop/LibraryTest.kt
+@@ -1,12 +1,13 @@
+ package shop
+ 
+ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertFalse
++import java.time.Duration
+ import org.junit.Test
+ import java.time.Instant
+ 
+ class LibraryTest {
+     private var t = Instant.parse("2026-03-01T09:00:00Z")
+     private val lib = Library { t }
+ 
+     init {
+@@ -63,9 +64,83 @@ class LibraryTest {
+ 
+     @Test
+     fun titlesFollowBorrowOrder() {
+         lib.borrow("m1", "b2")
+         t = t.plusSeconds(60)
+         lib.borrow("m1", "b1")
+         assertEquals(listOf("山海經b2", "山海經b1"), lib.titlesOf("m1"))
+     }
++
++    private fun overdue(member: String, book: String, extra: Duration) {
++        lib.borrow(member, book)
++        t = t.plus(LOAN_PERIOD).plus(extra)
++        lib.returnBook(book)
++    }
++
++    private fun fine10() = overdue("m1", "b1", Duration.ofSeconds(1))
++
++    @Test
++    fun onTimeReturnNoFine() {
++        overdue("m1", "b1", Duration.ZERO)
++        assertEquals(0L, lib.fineOf("m1"))
++    }
++
++    @Test
++    fun lateFineRoundsUpToDays() {
++        fine10()
++        assertEquals(10L, lib.fineOf("m1"))
++        overdue("m2", "b2", Duration.ofDays(2))
++        assertEquals(20L, lib.fineOf("m2"))
++    }
++
++    @Test
++    fun finesAccumulate() {
++        lib.borrow("m1", "b1")
++        lib.borrow("m1", "b2")
++        t = t.plus(LOAN_PERIOD).plus(Duration.ofDays(1))
++        lib.returnBook("b1")
++        t = t.plus(Duration.ofDays(2))
++        lib.returnBook("b2")
++        assertEquals(40L, lib.fineOf("m1"))
++    }
++
++    @Test
++    fun unknownMemberOwesNothing() {
++        assertEquals(0L, lib.fineOf("zz"))
++    }
++
++    @Test
++    fun fineBlocksBorrowing() {
++        fine10()
++        assertEquals(Outcome.HAS_FINES, lib.borrow("m1", "b2"))
++        assertEquals(0, lib.loanCount("m1"))
++        assertEquals(Outcome.OK, lib.borrow("m2", "b2"))
++        assertEquals(0L, lib.fineOf("m2"))
++    }
++
++    @Test
++    fun partialPaymentReducesFine() {
++        overdue("m1", "b1", Duration.ofDays(1).plusSeconds(1))
++        assertEquals(20L, lib.fineOf("m1"))
++        assertEquals(Outcome.OK, lib.payFine("m1", 5))
++        assertEquals(15L, lib.fineOf("m1"))
++        assertEquals(Outcome.HAS_FINES, lib.borrow("m1", "b2"))
++    }
++
++    @Test
++    fun payingOffRestoresBorrowing() {
++        fine10()
++        assertEquals(Outcome.OK, lib.payFine("m1", 10))
++        assertEquals(0L, lib.fineOf("m1"))
++        assertEquals(Outcome.OK, lib.borrow("m1", "b2"))
++    }
++
++    @Test
++    fun invalidPayments() {
++        fine10()
++        assertEquals(Outcome.INVALID_AMOUNT, lib.payFine("m1", 0))
++        assertEquals(Outcome.INVALID_AMOUNT, lib.payFine("m1", -5))
++        assertEquals(Outcome.OVERPAYMENT, lib.payFine("m1", 11))
++        assertEquals(10L, lib.fineOf("m1"))
++        assertEquals(Outcome.NO_SUCH_MEMBER, lib.payFine("zz", 5))
++    }
+ }

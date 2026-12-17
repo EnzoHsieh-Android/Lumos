@@ -1,0 +1,237 @@
+diff --git a/src/main/kotlin/shop/Model.kt b/src/main/kotlin/shop/Model.kt
+index 5600514..9334cf8 100644
+--- a/src/main/kotlin/shop/Model.kt
++++ b/src/main/kotlin/shop/Model.kt
+@@ -1,13 +1,20 @@
+ package shop
+ 
+ import java.time.Instant
+ 
+ data class Ticket(val id: Int, val plate: String, val enteredAt: Instant)
+ 
+-data class Receipt(val plate: String, val minutes: Long, val fee: Int) {
+-    fun describe(): String = "$plate 停 $minutes 分鐘,收費 $fee 元"
++data class Receipt(val plate: String, val minutes: Long, val fee: Int, val discount: Int = 0) {
++    fun describe(): String =
++        if (discount > 0) "$plate 停 $minutes 分鐘,折抵 $discount 元,收費 $fee 元"
++        else "$plate 停 $minutes 分鐘,收費 $fee 元"
+ }
+ 
++data class Voucher(val code: String, val shop: String, val amount: Int, val expiresAt: Instant)
++
++class VoucherNotFoundException(code: String) : RuntimeException("找不到折抵碼 $code")
++class VoucherUnavailableException(code: String, reason: String) : RuntimeException("折抵碼 $code 不可用:$reason")
++
+ class LotFullException : RuntimeException("車位已滿")
+ class AlreadyInsideException(plate: String) : RuntimeException("$plate 已在場內")
+ class NotInsideException(plate: String) : RuntimeException("$plate 不在場內")
+diff --git a/src/main/kotlin/shop/ParkingLot.kt b/src/main/kotlin/shop/ParkingLot.kt
+index 6a24096..488bed1 100644
+--- a/src/main/kotlin/shop/ParkingLot.kt
++++ b/src/main/kotlin/shop/ParkingLot.kt
+@@ -1,18 +1,24 @@
+ package shop
+ 
+ import java.time.Duration
++import java.util.UUID
+ 
+ class ParkingLot(
+     private val capacity: Int,
+     private val clock: Clock,
+     private val hourlyRate: Int = 30,
+     private val freeMinutes: Long = 15,
++    private val voucherValidity: Duration = Duration.ofDays(7),
+ ) {
++    private val vouchers = mutableMapOf<String, Voucher>()
++    private val usedVouchers = mutableSetOf<String>()
++    private val registered = mutableMapOf<String, MutableList<String>>()
++
+     private val inside = mutableMapOf<String, Ticket>()
+     private val history = mutableListOf<Receipt>()
+     private var nextId = 1
+ 
+     fun enter(plate: String): Ticket {
+         val p = plate.trim().uppercase()
+         require(p.isNotEmpty()) { "車牌不可為空" }
+         if (inside.containsKey(p)) throw AlreadyInsideException(p)
+@@ -21,22 +27,49 @@ class ParkingLot(
+         inside[p] = ticket
+         return ticket
+     }
+ 
+     fun exit(plate: String): Receipt {
+         val p = plate.trim().uppercase()
+         val ticket = inside[p] ?: throw NotInsideException(p)
+         val minutes = Duration.between(ticket.enteredAt, clock.now()).toMinutes()
+-        val receipt = Receipt(p, minutes, feeFor(minutes))
++        val gross = feeFor(minutes)
++        var remaining = gross
++        val codes = registered.remove(p).orEmpty()
++        for (code in codes) {
++            if (remaining <= 0) break
++            remaining -= vouchers.getValue(code).amount
++            usedVouchers.add(code)
++        }
++        val fee = maxOf(remaining, 0)
++        val receipt = Receipt(p, minutes, fee, gross - fee)
+         inside.remove(p)
+         history.add(receipt)
+         return receipt
+     }
+ 
++    fun issueVoucher(shop: String, amount: Int): Voucher {
++        require(shop.isNotBlank()) { "店家名稱不可為空" }
++        require(amount > 0) { "折抵面額必須為正數" }
++        val voucher = Voucher(UUID.randomUUID().toString(), shop.trim(), amount, clock.now().plus(voucherValidity))
++        vouchers[voucher.code] = voucher
++        return voucher
++    }
++
++    fun registerVoucher(plate: String, code: String) {
++        val p = plate.trim().uppercase()
++        if (!inside.containsKey(p)) throw NotInsideException(p)
++        val voucher = vouchers[code] ?: throw VoucherNotFoundException(code)
++        if (code in usedVouchers) throw VoucherUnavailableException(code, "已使用")
++        if (!clock.now().isBefore(voucher.expiresAt)) throw VoucherUnavailableException(code, "已過期")
++        if (registered.values.any { code in it }) throw VoucherUnavailableException(code, "已被登記")
++        registered.getOrPut(p) { mutableListOf() }.add(code)
++    }
++
+     fun feeFor(minutes: Long): Int {
+         if (minutes <= freeMinutes) return 0
+         val hours = (minutes + 59) / 60
+         return hours.toInt() * hourlyRate
+     }
+ 
+     fun vacancies(): Int = capacity - inside.size
+ 
+diff --git a/src/test/kotlin/shop/ParkingLotTest.kt b/src/test/kotlin/shop/ParkingLotTest.kt
+index 20af171..e209e35 100644
+--- a/src/test/kotlin/shop/ParkingLotTest.kt
++++ b/src/test/kotlin/shop/ParkingLotTest.kt
+@@ -47,9 +47,125 @@ class ParkingLotTest {
+     }
+ 
+     @Test
+     fun receiptsAreKeptPerPlate() {
+         stay("A1", 30)
+         stay("A1", 90)
+         assertEquals(listOf(30, 60), lot.receiptsOf("a1").map { it.fee })
+     }
++
++    private fun reg(plate: String, code: String) = lot.registerVoucher(plate, code)
++
++    private fun exitAfter(plate: String, minutes: Long): Receipt {
++        clock.current = clock.current.plusSeconds(minutes * 60)
++        return lot.exit(plate)
++    }
++
++    @Test
++    fun voucherIssuedUniqueAndValidated() {
++        val a = lot.issueVoucher("咖啡店", 30)
++        val b = lot.issueVoucher("咖啡店", 30)
++        assertEquals(false, a.code == b.code)
++        assertThrows(IllegalArgumentException::class.java) { lot.issueVoucher("店", 0) }
++        assertThrows(IllegalArgumentException::class.java) { lot.issueVoucher("店", -5) }
++        assertThrows(IllegalArgumentException::class.java) { lot.issueVoucher("", 10) }
++    }
++
++    @Test
++    fun registerRequiresInsideAndKnownCode() {
++        val v = lot.issueVoucher("店", 30)
++        assertThrows(NotInsideException::class.java) { reg("ZZ", v.code) }
++        lot.enter("A1")
++        assertThrows(VoucherNotFoundException::class.java) { reg("A1", "NOPE") }
++        reg("A1", v.code)
++    }
++
++    @Test
++    fun expiredVoucherRejected() {
++        val v = lot.issueVoucher("店", 30)
++        lot.enter("A1")
++        clock.current = clock.current.plusSeconds(7 * 24 * 3600 - 60)
++        reg("A1", v.code)
++        lot.exit("A1")
++        val w = lot.issueVoucher("店", 30)
++        lot.enter("A2")
++        clock.current = clock.current.plusSeconds(7 * 24 * 3600 + 60)
++        assertThrows(VoucherUnavailableException::class.java) { reg("A2", w.code) }
++    }
++
++    @Test
++    fun voucherCannotBeSharedOrRegisteredTwice() {
++        val v = lot.issueVoucher("店", 30)
++        lot.enter("A1")
++        lot.enter("A2")
++        reg("A1", v.code)
++        assertThrows(VoucherUnavailableException::class.java) { reg("A2", v.code) }
++        assertThrows(VoucherUnavailableException::class.java) { reg("A1", v.code) }
++    }
++
++    @Test
++    fun voucherReducesFeeAndIsConsumed() {
++        val v = lot.issueVoucher("店", 30)
++        lot.enter("A1")
++        reg(" a1 ", v.code)
++        val r = exitAfter("A1", 120)
++        assertEquals(30, r.fee)
++        assertEquals(30, r.discount)
++        assertEquals(30, lot.totalRevenue())
++        lot.enter("A2")
++        assertThrows(VoucherUnavailableException::class.java) { reg("A2", v.code) }
++    }
++
++    @Test
++    fun feeNeverBelowZero() {
++        val v = lot.issueVoucher("店", 100)
++        lot.enter("A1")
++        reg("A1", v.code)
++        val r = exitAfter("A1", 120)
++        assertEquals(0, r.fee)
++        assertEquals(60, r.discount)
++    }
++
++    @Test
++    fun multipleVouchersApplyInOrderUntilZero() {
++        val a = lot.issueVoucher("店", 20)
++        val b = lot.issueVoucher("店", 20)
++        lot.enter("A1")
++        reg("A1", a.code)
++        reg("A1", b.code)
++        val r = exitAfter("A1", 120)
++        assertEquals(20, r.fee)
++        assertEquals(40, r.discount)
++
++        val c = lot.issueVoucher("店", 60)
++        val d = lot.issueVoucher("店", 40)
++        lot.enter("A2")
++        reg("A2", c.code)
++        reg("A2", d.code)
++        assertEquals(0, exitAfter("A2", 120).fee)
++        lot.enter("A3")
++        reg("A3", d.code)
++    }
++
++    @Test
++    fun noVoucherKeepsOldBehaviour() {
++        val r = stay("A1", 120)
++        assertEquals(60, r.fee)
++        assertEquals(0, r.discount)
++    }
++
++    @Test
++    fun unusedVoucherIsReleasedOnFreeStay() {
++        val v = lot.issueVoucher("店", 30)
++        lot.enter("A1")
++        reg("A1", v.code)
++        assertEquals(0, exitAfter("A1", 10).fee)
++        lot.enter("A2")
++        reg("A2", v.code)
++        assertEquals(30, exitAfter("A2", 120).fee)
++    }
++
++    @Test
++    fun describeMentionsDiscount() {
++        assertEquals("A1 停 120 分鐘,折抵 30 元,收費 30 元", Receipt("A1", 120, 30, 30).describe())
++    }
+ }

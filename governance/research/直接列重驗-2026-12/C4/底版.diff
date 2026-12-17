@@ -1,0 +1,239 @@
+diff --git a/src/App/App.csproj b/src/App/App.csproj
+new file mode 100644
+index 0000000..f361d24
+--- /dev/null
++++ b/src/App/App.csproj
+@@ -0,0 +1,7 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <TargetFramework>net9.0</TargetFramework>
++    <Nullable>enable</Nullable>
++    <ImplicitUsings>enable</ImplicitUsings>
++  </PropertyGroup>
++</Project>
+diff --git a/src/App/Clock.cs b/src/App/Clock.cs
+new file mode 100644
+index 0000000..a3579fc
+--- /dev/null
++++ b/src/App/Clock.cs
+@@ -0,0 +1,9 @@
++namespace App;
++
++public interface IClock { DateTime Now { get; } }
++
++public sealed class FixedClock : IClock
++{
++    public DateTime Now { get; set; }
++    public FixedClock(DateTime now) => Now = now;
++}
+diff --git a/src/App/Parcel.cs b/src/App/Parcel.cs
+new file mode 100644
+index 0000000..0f62b27
+--- /dev/null
++++ b/src/App/Parcel.cs
+@@ -0,0 +1,19 @@
++namespace App;
++
++public sealed class Parcel
++{
++    public string TrackingNo { get; }
++    public string Unit { get; }
++    public DateTime ReceivedAt { get; }
++    public DateTime? PickedUpAt { get; set; }
++    public string? PickedUpBy { get; set; }
++
++    public Parcel(string trackingNo, string unit, DateTime receivedAt)
++    {
++        TrackingNo = trackingNo;
++        Unit = unit;
++        ReceivedAt = receivedAt;
++    }
++
++    public bool IsWaiting => PickedUpAt is null;
++}
+diff --git a/src/App/ParcelDesk.cs b/src/App/ParcelDesk.cs
+new file mode 100644
+index 0000000..a3e5529
+--- /dev/null
++++ b/src/App/ParcelDesk.cs
+@@ -0,0 +1,55 @@
++namespace App;
++
++public sealed class ParcelDesk
++{
++    private readonly IClock _clock;
++    private readonly Dictionary<string, Parcel> _parcels = new();
++
++    private readonly Dictionary<string, HashSet<string>> _residents = new();
++
++    public ParcelDesk(IClock clock) => _clock = clock;
++
++    public void RegisterResident(string unit, string name)
++    {
++        if (string.IsNullOrWhiteSpace(unit) || string.IsNullOrWhiteSpace(name))
++            throw new ArgumentException("戶號與姓名不可空白");
++        if (!_residents.TryGetValue(unit.Trim(), out var set))
++            _residents[unit.Trim()] = set = new HashSet<string>();
++        set.Add(name.Trim());
++    }
++
++    public int CountWaiting() => _parcels.Values.Count(p => p.IsWaiting);
++
++    public Parcel Receive(string trackingNo, string unit)
++    {
++        if (string.IsNullOrWhiteSpace(trackingNo)) throw new ArgumentException("單號不可空白");
++        if (string.IsNullOrWhiteSpace(unit)) throw new ArgumentException("戶號不可空白");
++        trackingNo = trackingNo.Trim();
++        if (_parcels.ContainsKey(trackingNo)) throw new InvalidOperationException("單號已登記");
++        var parcel = new Parcel(trackingNo, unit.Trim(), _clock.Now);
++        _parcels[trackingNo] = parcel;
++        return parcel;
++    }
++
++    public Parcel? Find(string trackingNo) =>
++        _parcels.TryGetValue(trackingNo.Trim(), out var p) ? p : null;
++
++    public void Pickup(string trackingNo, string residentName)
++    {
++        var parcel = Find(trackingNo) ?? throw new InvalidOperationException("查無此單號");
++        if (!parcel.IsWaiting) throw new InvalidOperationException("包裹已領取");
++        if (string.IsNullOrWhiteSpace(residentName)) throw new ArgumentException("領取人不可空白");
++        var name = residentName.Trim();
++        if (!_residents.TryGetValue(parcel.Unit, out var set) || !set.Contains(name))
++            throw new InvalidOperationException("領取人不是該戶住戶");
++        parcel.PickedUpAt = _clock.Now;
++        parcel.PickedUpBy = name;
++    }
++
++    public IReadOnlyList<Parcel> Waiting(string unit) =>
++        _parcels.Values
++            .Where(p => p.IsWaiting && p.Unit == unit.Trim())
++            .OrderBy(p => p.ReceivedAt)
++            .ThenBy(p => p.TrackingNo, StringComparer.Ordinal)
++            .ToList();
++}
+diff --git a/tests/App.Tests/App.Tests.csproj b/tests/App.Tests/App.Tests.csproj
+new file mode 100644
+index 0000000..414c16c
+--- /dev/null
++++ b/tests/App.Tests/App.Tests.csproj
+@@ -0,0 +1,16 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <TargetFramework>net9.0</TargetFramework>
++    <Nullable>enable</Nullable>
++    <ImplicitUsings>enable</ImplicitUsings>
++    <IsPackable>false</IsPackable>
++  </PropertyGroup>
++  <ItemGroup>
++    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
++    <PackageReference Include="xunit" Version="2.9.2" />
++    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
++  </ItemGroup>
++  <ItemGroup>
++    <ProjectReference Include="../../src/App/App.csproj" />
++  </ItemGroup>
++</Project>
+diff --git a/tests/App.Tests/ParcelDeskTests.cs b/tests/App.Tests/ParcelDeskTests.cs
+new file mode 100644
+index 0000000..0b6f95f
+--- /dev/null
++++ b/tests/App.Tests/ParcelDeskTests.cs
+@@ -0,0 +1,97 @@
++using Xunit;
++namespace App.Tests;
++
++public class ParcelDeskTests
++{
++    private static readonly DateTime T0 = new(2026, 3, 1, 9, 0, 0);
++
++    private static (ParcelDesk desk, FixedClock clock) Make()
++    {
++        var clock = new FixedClock(T0);
++        var desk = new ParcelDesk(clock);
++        desk.RegisterResident("3A-5", "王小明");
++        desk.RegisterResident("9C-2", "李大華");
++        return (desk, clock);
++    }
++
++    [Fact]
++    public void Receive_records_time_and_unit()
++    {
++        var (desk, _) = Make();
++        var p = desk.Receive("TW001", "3A-5");
++        Assert.Equal(T0, p.ReceivedAt);
++        Assert.Equal("3A-5", p.Unit);
++        Assert.True(p.IsWaiting);
++    }
++
++    [Fact]
++    public void Receive_rejects_blank_and_duplicate()
++    {
++        var (desk, _) = Make();
++        Assert.Throws<ArgumentException>(() => desk.Receive("  ", "3A-5"));
++        Assert.Throws<ArgumentException>(() => desk.Receive("TW001", ""));
++        desk.Receive("TW001", "3A-5");
++        Assert.Throws<InvalidOperationException>(() => desk.Receive(" TW001 ", "2B-1"));
++    }
++
++    [Fact]
++    public void Pickup_marks_parcel_taken()
++    {
++        var (desk, clock) = Make();
++        desk.Receive("TW001", "3A-5");
++        clock.Now = T0.AddHours(5);
++        desk.Pickup("TW001", " 王小明 ");
++        var p = desk.Find("TW001")!;
++        Assert.Equal(T0.AddHours(5), p.PickedUpAt);
++        Assert.Equal("王小明", p.PickedUpBy);
++    }
++
++    [Fact]
++    public void Pickup_twice_or_unknown_fails()
++    {
++        var (desk, _) = Make();
++        desk.Receive("TW001", "3A-5");
++        desk.Pickup("TW001", "王小明");
++        Assert.Throws<InvalidOperationException>(() => desk.Pickup("TW001", "王小明"));
++        Assert.Throws<InvalidOperationException>(() => desk.Pickup("NOPE", "王小明"));
++    }
++
++    [Fact]
++    public void Waiting_lists_only_unit_and_untaken_oldest_first()
++    {
++        var (desk, clock) = Make();
++        desk.Receive("TW002", "3A-5");
++        clock.Now = T0.AddHours(1);
++        desk.Receive("TW001", "3A-5");
++        desk.Receive("TW003", "9C-2");
++        desk.Receive("TW004", "3A-5");
++        desk.Pickup("TW004", "王小明");
++        Assert.Equal(new[] { "TW002", "TW001" }, desk.Waiting("3A-5").Select(p => p.TrackingNo));
++    }
++
++    [Fact]
++    public void Find_unknown_returns_null()
++    {
++        var (desk, _) = Make();
++        Assert.Null(desk.Find("NOPE"));
++    }
++
++    [Fact]
++    public void Pickup_by_non_resident_fails()
++    {
++        var (desk, _) = Make();
++        desk.Receive("TW001", "3A-5");
++        Assert.Throws<InvalidOperationException>(() => desk.Pickup("TW001", "李大華"));
++        Assert.True(desk.Find("TW001")!.IsWaiting);
++    }
++
++    [Fact]
++    public void CountWaiting_excludes_taken()
++    {
++        var (desk, _) = Make();
++        desk.Receive("TW001", "3A-5");
++        desk.Receive("TW002", "9C-2");
++        desk.Pickup("TW002", "李大華");
++        Assert.Equal(1, desk.CountWaiting());
++    }
++}

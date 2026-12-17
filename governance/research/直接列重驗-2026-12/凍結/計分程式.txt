@@ -1,0 +1,135 @@
+"""六個新功能的重驗。步驟:authors → seal → impl → judge → mat → human → strict → score。根目錄由環境變數 DQ 指定。"""
+import hashlib, json, os, pathlib, random, re, shutil, subprocess, sys, time
+from collections import Counter
+R = pathlib.Path(os.environ.get("DQ", "<實驗目錄>")); Z = pathlib.Path(__file__).resolve().parent
+TOOL = os.environ.get("DQ_TOOL", "<實驗目錄>/tool/scripts/lumos")
+GR = "<gradle 9.3.1> --offline test"
+DOM = {"K4": "圖書館的借書與還書", "K5": "停車場的進出與收費", "K6": "電影院的場次與售票", "C4": "社區管理室代收包裹", "C5": "公司會議室預約", "C6": "洗衣店的送洗單"}
+FS = os.environ.get("DQ_FS", " ".join(DOM)).split()
+HUMAN_MAX = 40
+now = lambda: time.strftime("%Y-%m-%d %H:%M:%S")
+sha = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+def log(s):
+    with open(R / "時間軸.txt", "a") as f: f.write(f"{now()} {s}\n")
+    print(now(), s)
+def wr(name, text): (R / "p").mkdir(exist_ok=True); (R / "out").mkdir(exist_ok=True); (R / f"p/{name}.md").write_text(text)
+def jl(name):
+    d = json.loads((R / f"out/{name}.json").read_text()); assert isinstance(d, list), name; return d
+def git(d, *a): return subprocess.run(["git", "-C", str(d), "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "core.quotePath=false", *a], check=True, capture_output=True, text=True).stdout
+def test_cmd(f): return GR if f[0] == "K" else "dotnet test tests/App.Tests"
+JUNK = shutil.ignore_patterns("build", ".gradle", "bin", "obj", ".kotlin")
+
+def authors():
+    for f in FS:
+        d = R / "a" / f; shutil.copytree(R / "skel" / ("kt" if f[0] == "K" else "cs"), d / "base", ignore=JUNK)
+        wr(f"author-{f}", (Z / "出題.md").read_text().format(dom=DOM[f], d=d, lang="Kotlin" if f[0] == "K" else "C#", test=test_cmd(f)))
+    log("出題材料備好")
+def seal():
+    (R / "sealed").mkdir(exist_ok=True)
+    for f in FS:
+        shutil.move(R / "a" / f / "細則.md", R / "sealed" / f"{f}-細則.md"); d = R / "impl" / f
+        shutil.copytree(R / "a" / f / "base", d / "專案", ignore=JUNK); shutil.copy(R / "a" / f / "需求.md", d / "需求.md")
+        wr(f"impl-{f}", (Z / "寫程式.md").read_text().format(d=d, test=test_cmd(f)))
+    log("細則封存 " + " ".join(f"{f}={sha(R / 'sealed' / (f + '-細則.md'))}" for f in FS))
+def judge():
+    for f in FS:
+        d = R / "j" / f; d.mkdir(parents=True); p = R / "impl" / f
+        g = R / "g" / f; shutil.copytree(R / "a" / f / "base", g, ignore=JUNK); git(R, "init", "-q", "-b", "main", str(g)); git(g, "add", "-A"); git(g, "commit", "-qm", "base", "--no-verify")
+        for x in g.iterdir():
+            if x.name != ".git": shutil.rmtree(x) if x.is_dir() else x.unlink()
+        shutil.copytree(p / "專案", g, ignore=JUNK, dirs_exist_ok=True); git(g, "add", "-A"); (d / "改動.diff").write_text(git(g, "diff", "--cached", "-U8"))
+        shutil.copytree(p / "專案", d / "專案", ignore=JUNK); shutil.copy(p / "需求.md", d / "需求.md"); shutil.copy(R / "sealed" / f"{f}-細則.md", d / "細則.md")
+        for k in "ab": wr(f"judge{k}-{f}", f"題目裡說的「這個目錄」是 `{d}`,只讀那個目錄裡的檔案。\n\n" + (Z / "評審.txt").read_text())
+    log("評審材料備好")
+def wrong(f):
+    a, b = ({x["id"]: x for x in jl(f"judge{k}-{f}")} for k in "ab"); ids = re.findall(r"\[(R\d+)\]", (R / "sealed" / f"{f}-細則.md").read_text())
+    assert set(a) == set(b) == set(ids), (f, set(a) ^ set(b))
+    return {i for i in ids if a[i]["verdict"] == b[i]["verdict"] == "不同" and a[i]["told"] is False and b[i]["told"] is False}
+def plan_note(f):
+    req = "\n".join("  > " + l for l in (R / "impl" / f / "需求.md").read_text().strip().split("\n"))
+    return f"---\ntype: project\nstatus: doing\ncreated: 2026-12-17\nupdated: 2026-12-17\n---\n# {f}_計劃\n\n## 需求原話\n\n- [Q1] 業務負責人 2026-12-01\n{req}\n\n" + (R / "impl" / f / "計劃.md").read_text()
+def mat():
+    K = {"after": dict(what="程式", basis="程式、註解、測試都是工程師寫的,它們怎麼寫不能當成「人說過」。", where="檔名,加照抄最相關的那一句程式;完全沒有處理就寫「沒有處理」"),
+         "before": dict(what="條款", basis="條款與預期值是工程師寫的,它們怎麼寫不能當成「人說過」。", where="最相關的條款編號;完全沒有條款處理就寫「沒有處理」")}
+    for f in FS:
+        src = R / "run" / f"{f}-0"
+        for k in range(4):
+            d = R / "run" / f"{f}-{k}"; shutil.copytree(R / "a" / f / "base", d, ignore=JUNK); (d / ".lumos").mkdir()
+            (d / ".lumos/config.json").write_text(json.dumps({"test_profile": "kotlin-junit" if f[0] == "K" else "csharp-xunit"}))
+            (d / "docs/x-knowledge/Projects").mkdir(parents=True); (d / "docs/x-knowledge/MOC").mkdir(); (d / "docs/x-knowledge/MOC/i.md").write_text("---\ntype: moc\n---\n# i\n")
+            git(R, "init", "-q", "-b", "main", str(d)); git(d, "add", "-A"); git(d, "commit", "-qm", "base", "--no-verify"); git(d, "checkout", "-qb", "feat")
+            for x in d.iterdir():
+                if x.name not in (".git", ".lumos", "docs"): shutil.rmtree(x) if x.is_dir() else x.unlink()
+            shutil.copytree(R / "impl" / f / "專案", d, ignore=JUNK, dirs_exist_ok=True); (d / f"docs/x-knowledge/Projects/{f}_計劃.md").write_text(plan_note(f))
+            run = f"python3.14 {TOOL} --vault {d}/docs/x-knowledge spec-origin {f}_計劃"
+            for ph in ("before", "after") if k == 0 else ("after",):
+                r = subprocess.run([*run.split(), "--decisions", ph], capture_output=True, text=True, cwd=d); lid = re.search(r"清單 ([0-9a-f]{12})", r.stderr); assert r.returncode == 0 and lid, (f, k, ph, r.stderr[-400:])
+                t = r.stdout; a = t.index("## 人說過的話"); h = "## 這次的程式改動" if ph == "after" else "## 條款"; b = t.index("## 已知題目", a); body = t[a:b] + t[t.index(h, b):]
+                if k == 0:
+                    for n in (1, 2, 3):
+                        wr(f"proto-{ph}{n}-{f}", (Z / "原型提示.md").read_text().format(**K[ph]) + "\n# 材料\n\n" + body)
+                        wr(f"direct-{ph}{n}-{f}", (Z / ("直接列-寫完後.md" if ph == "after" else "直接列-動工前.md")).read_text() + "\n# 材料\n\n" + body)
+                    continue
+                o = R / f"out/tool-{ph}{k}-{f}"
+                wr(f"tool-{ph}{k}-{f}", t + f"\n\n---\n## 交答案\n\n寫好之後在 `{d}` 目錄跑一次核對(只准跑這一個指令):\n\n```\n{run} --record {o}.json --list {lid[1]}\n```\n\n有退件的話,只把被退的那幾筆照退件原因改好、寫成另一個陣列存到 `{o}-2.json`,再跑一次同一個指令(檔名換成 `{o}-2.json`)。最多改這一次。\n")
+    log("三種做法的材料備好(現行工具第一次對這六個功能執行)")
+def cards(f):
+    """→ {做法-時間點次數: (全部題目 [{situation, now, alt}], 前五題的位置)}"""
+    out = {}
+    for ph in ("after", "before"):
+        for n in (1, 2, 3):
+            x = jl(f"proto-{ph}{n}-{f}"); o = sorted(range(len(x)), key=lambda i: -int(x[i]["chance"])); out[f"原型-{ph}{n}"] = [dict(situation=x[i]["situation"], now=x[i]["now"], alt=";或".join(x[i]["alts"])) for i in o]
+            out[f"直接-{ph}{n}"] = [dict(situation=y["situation"], now=y["now"], alt=y["alt"]) for y in jl(f"direct-{ph}{n}-{f}")]
+    for n in (1, 2, 3):
+        d = R / "run" / f"{f}-{n}"; r = subprocess.run(["python3.14", TOOL, "--vault", str(d / "docs/x-knowledge"), "spec-origin", f"{f}_計劃", "--json"], capture_output=True, text=True, cwd=d); v = json.loads(r.stdout)["decisions"]; c = []
+        for g in [*v["ask"], *v["rest"]]:
+            if g["decisions"]:
+                y = g["decisions"][0]; c.append(dict(situation=y["situation"], now=y["now"], alt=";或".join(y["alts"])))
+            else: c.append(dict(situation="程式與測試把這些值寫死:" + "、".join(f"「{z['value']}」" for w in g["values"] for z in w["values"]), now="照這些值", alt="換成別的值"))
+        out[f"現行-after{n}"] = c
+    return out
+def human():
+    head = (Z / "模擬負責人.txt").read_text().split("只讀這個目錄的檔案。")[0].replace("`細則.md`", "下面〈細則〉").replace("`題目.md`", "下面〈題目〉")
+    for f in FS:
+        qs = [(t, i, x) for t, c in cards(f).items() for i, x in enumerate(c)]; random.Random("dq" + f).shuffle(qs); n = -(-len(qs) // HUMAN_MAX)
+        for part in range(n):
+            mine = qs[part::n]; body = "\n".join(f"### Q{k}\n- 情境:{x['situation']}\n- 現在的結果:{x['now']}\n- 另一種結果:{x['alt']}\n" for k, (_t, _i, x) in enumerate(mine, 1))
+            wr(f"human{part + 1}-{f}", head + '\n輸出 JSON 陣列,每題一筆,題號照抄、一題都不能少:[{"id":"Q1","answer":"","verdict":"現在就對|要改|都可以","spec":["R3"]}]\n\n# 細則\n\n' + (R / "sealed" / f"{f}-細則.md").read_text() + "\n\n# 題目\n\n" + body)
+            (R / f"out/human{part + 1}-{f}.key.json").write_text(json.dumps([[t, i] for t, i, _x in mine], ensure_ascii=False))
+        print(f, len(qs), "題", n, "份")
+    log("題目混好,交給模擬負責人")
+def answers(f):
+    out = {}
+    for k in sorted((R / "out").glob(f"human*-{f}.key.json")):
+        key = json.loads(k.read_text()); a = {x["id"]: x for x in jl(k.name[:-9])}; assert len(a) == len(key), k.name
+        for n, (t, i) in enumerate(key, 1): out[t, i] = a[f"Q{n}"]; assert a[f"Q{n}"]["verdict"] in ("現在就對", "要改", "都可以"), k.name
+    return out
+def hits(A, t, idx, bad): return {r for i in idx for r in A[t, i]["spec"] if A[t, i]["verdict"] == "要改" and r in bad}
+def strict():
+    for f in FS:
+        A, C, bad = answers(f), cards(f), wrong(f); rule = dict(re.findall(r"\[(R\d+)\] (.*)", (R / "sealed" / f"{f}-細則.md").read_text())); act = {x["id"]: x["actual"] for x in jl(f"judgea-{f}")}
+        it = [(t, i, r) for t in C for i in range(min(5, len(C[t]))) for r in A[t, i]["spec"] if A[t, i]["verdict"] == "要改" and r in bad]; random.Random("s" + f).shuffle(it)
+        wr(f"strict-{f}", (Z / "嚴格判.txt").read_text().replace("`項目.md` 裡", "下面").replace("只讀這個目錄的檔案。", "") + "\n" + "\n".join(f"## S{n}\n- 要求:{rule[r]}\n- 程式現在:{act[r]}\n- 問題:{C[t][i]['situation']};現在:{C[t][i]['now']}\n- 回答:{A[t, i]['answer']}\n" for n, (t, i, r) in enumerate(it, 1)))
+        (R / f"out/strict-{f}.key.json").write_text(json.dumps(it, ensure_ascii=False)); print(f, len(it))
+    log("嚴格版材料備好")
+def score():
+    T, per, W = {}, {}, 0
+    for f in FS:
+        A, C, bad = answers(f), cards(f), wrong(f); W += len(bad); ok = set(); sk = R / f"out/strict-{f}.key.json"
+        if sk.exists() and (R / f"out/strict-{f}.json").exists():
+            v = {x["id"]: x["verdict"] for x in jl(f"strict-{f}")}; it = json.loads(sk.read_text()); assert len(v) == len(it), f; ok = {(t, i, r) for n, (t, i, r) in enumerate(it, 1) if v[f"S{n}"] == "全部消失"}
+        print(f"{f} 做錯 {len(bad)} {sorted(bad, key=lambda r: int(r[1:]))}")
+        for t, c in C.items():
+            top = range(min(5, len(c))); h = hits(A, t, top, bad); x = Counter(抓=len(h), 全=len(hits(A, t, range(len(c)), bad)), 題=len(c), 誤=sum(A[t, i]["verdict"] == "現在就對" for i in top), 全誤=sum(A[t, i]["verdict"] == "現在就對" for i in range(len(c))), 嚴=len({r for i in top for r in h if (t, i, r) in ok}))
+            T.setdefault(t, Counter()).update(x); per.setdefault(t[:-1], {}).setdefault(f, []).append(len(h)); print("   ", t, dict(x), sorted(h))
+    print("\nW =", W); M = {}
+    for m in sorted(per):
+        r = [T[f"{m}{n}"] for n in (1, 2, 3)]; M[m] = {k: [q[k] for q in r] for k in ("抓", "誤", "全", "題", "全誤", "嚴")}; print(m, M[m], "平均前五抓到", round(sum(M[m]["抓"]) / 3, 2), {f: v for f, v in per[m].items()})
+    mean = lambda m, k="抓": sum(M[m][k]) / 3; D = "直接-after"; win = []
+    for m in ("原型-after", "現行-after"):
+        up = sum(sum(per[m][f]) > sum(per[D][f]) for f in FS); dn = sum(sum(per[m][f]) < sum(per[D][f]) for f in FS); gap = mean(m) - mean(D)
+        c = [gap >= 2 and gap >= W * .1, min(M[m]["抓"]) >= sorted(M[D]["抓"])[1], up - dn >= 2, mean(m, "誤") - mean(D, "誤") <= 5]; s = mean(m, "嚴") >= mean(D, "嚴"); print(m, "多", round(gap, 2), "四條", c, f"高{up}低{dn}", "嚴格版沒反過來", s)
+        if all(c) and s: win.append(m)
+    best = max(mean(m) for m in ("原型-after", "現行-after", D))
+    print("判定:", "樣本太小,停" if W < 12 else "三種都很差,停" if best < 6 or best < W * .2 else "直接列" if not win else win[0] if len(win) == 1 else "現行-after" if mean("現行-after") - mean("原型-after") >= 2 else "原型-after")
+if __name__ == "__main__": globals()[sys.argv[1]]()

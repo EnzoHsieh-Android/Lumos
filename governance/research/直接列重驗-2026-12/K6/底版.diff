@@ -1,0 +1,226 @@
+diff --git a/build.gradle.kts b/build.gradle.kts
+new file mode 100644
+index 0000000..4acebbb
+--- /dev/null
++++ b/build.gradle.kts
+@@ -0,0 +1,11 @@
++plugins {
++    kotlin("jvm") version "2.2.21"
++}
++
++repositories {
++    mavenCentral()
++}
++
++dependencies {
++    testImplementation("junit:junit:4.13.2")
++}
+diff --git a/settings.gradle.kts b/settings.gradle.kts
+new file mode 100644
+index 0000000..1caa974
+--- /dev/null
++++ b/settings.gradle.kts
+@@ -0,0 +1 @@
++rootProject.name = "shop"
+diff --git a/src/main/kotlin/shop/BoxOffice.kt b/src/main/kotlin/shop/BoxOffice.kt
+new file mode 100644
+index 0000000..1252493
+--- /dev/null
++++ b/src/main/kotlin/shop/BoxOffice.kt
+@@ -0,0 +1,35 @@
++package shop
++
++class BoxOffice(private val clock: () -> Long) {
++    private val showings = mutableMapOf<String, Showing>()
++    private val tickets = mutableMapOf<String, Ticket>()
++    private var nextTicketNo = 1
++
++    fun addShowing(s: Showing) {
++        require(s.seatCount > 0) { "座位數必須大於 0" }
++        require(s.priceCents >= 0) { "票價不可為負" }
++        require(showings.putIfAbsent(s.id, s) == null) { "場次已存在" }
++    }
++
++    fun showing(id: String): Showing? = showings[id]
++
++    fun ticket(id: String): Ticket? = tickets[id]
++
++    fun soldSeats(showingId: String): Set<Int> =
++        tickets.values.filter { it.showingId == showingId }.map { it.seat }.toSet()
++
++    fun sell(showingId: String, seat: Int, discountCents: Int = 0): Ticket {
++        val s = showings[showingId] ?: throw IllegalArgumentException("查無場次")
++        val now = clock()
++        check(now < s.startMs) { "已開演,停止售票" }
++        require(seat in 1..s.seatCount) { "座位不存在" }
++        check(seat !in soldSeats(showingId)) { "座位已售出" }
++        val paid = (s.priceCents - discountCents).coerceAtLeast(0)
++        val t = Ticket("T${nextTicketNo++}", showingId, seat, paid, now)
++        tickets[t.id] = t
++        return t
++    }
++
++    fun revenueCents(showingId: String): Int =
++        tickets.values.filter { it.showingId == showingId }.sumOf { it.paidCents }
++}
+diff --git a/src/main/kotlin/shop/Models.kt b/src/main/kotlin/shop/Models.kt
+new file mode 100644
+index 0000000..511620d
+--- /dev/null
++++ b/src/main/kotlin/shop/Models.kt
+@@ -0,0 +1,17 @@
++package shop
++
++data class Showing(
++    val id: String,
++    val movie: String,
++    val startMs: Long,
++    val seatCount: Int,
++    val priceCents: Int,
++)
++
++data class Ticket(
++    val id: String,
++    val showingId: String,
++    val seat: Int,
++    val paidCents: Int,
++    val soldAtMs: Long,
++)
+diff --git a/src/main/kotlin/shop/Schedule.kt b/src/main/kotlin/shop/Schedule.kt
+new file mode 100644
+index 0000000..ced0b7c
+--- /dev/null
++++ b/src/main/kotlin/shop/Schedule.kt
+@@ -0,0 +1,33 @@
++package shop
++
++data class BoardRow(
++    val showingId: String,
++    val movie: String,
++    val startMs: Long,
++    val seatsLeft: Int,
++)
++
++class Schedule(private val office: BoxOffice, private val clock: () -> Long) {
++    private val order = mutableListOf<String>()
++
++    fun publish(s: Showing) {
++        office.addShowing(s)
++        order.add(s.id)
++    }
++
++    fun seatsLeft(showingId: String): Int {
++        val s = office.showing(showingId) ?: throw IllegalArgumentException("查無場次")
++        return s.seatCount - office.soldSeats(showingId).size
++    }
++
++    fun board(movie: String? = null): List<BoardRow> {
++        val now = clock()
++        return order.mapNotNull { office.showing(it) }
++            .filter { it.startMs > now }
++            .filter { movie == null || it.movie == movie }
++            .sortedBy { it.startMs }
++            .map { BoardRow(it.id, it.movie, it.startMs, seatsLeft(it.id)) }
++    }
++
++    fun isSoldOut(showingId: String): Boolean = seatsLeft(showingId) == 0
++}
+diff --git a/src/test/kotlin/shop/BoxOfficeTest.kt b/src/test/kotlin/shop/BoxOfficeTest.kt
+new file mode 100644
+index 0000000..57a0381
+--- /dev/null
++++ b/src/test/kotlin/shop/BoxOfficeTest.kt
+@@ -0,0 +1,57 @@
++package shop
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Assert.fail
++import org.junit.Test
++
++class BoxOfficeTest {
++    private var now = 1_000L
++    private val office = BoxOffice { now }
++
++    private fun setup() = office.addShowing(Showing("S1", "夜行列車", 100_000L, 3, 300))
++
++    @Test
++    fun sellReturnsTicketWithPaidPrice() {
++        setup()
++        val t = office.sell("S1", 2, discountCents = 50)
++        assertEquals(250, t.paidCents)
++        assertEquals(setOf(2), office.soldSeats("S1"))
++    }
++
++    @Test
++    fun sameSeatCannotBeSoldTwice() {
++        setup()
++        office.sell("S1", 1)
++        try { office.sell("S1", 1); fail() } catch (e: IllegalStateException) { assertTrue(true) }
++    }
++
++    @Test
++    fun seatOutOfRangeRejected() {
++        setup()
++        try { office.sell("S1", 4); fail() } catch (e: IllegalArgumentException) { assertTrue(true) }
++    }
++
++    @Test
++    fun noSalesAfterStart() {
++        setup()
++        now = 100_000L
++        try { office.sell("S1", 1); fail() } catch (e: IllegalStateException) { assertTrue(true) }
++    }
++
++    @Test
++    fun discountNeverGoesBelowZero() {
++        setup()
++        assertEquals(0, office.sell("S1", 1, discountCents = 999).paidCents)
++    }
++
++    @Test
++    fun revenueSumsPaidAmounts() {
++        setup()
++        office.sell("S1", 1)
++        office.sell("S1", 2, discountCents = 100)
++        assertEquals(500, office.revenueCents("S1"))
++        assertNull(office.ticket("nope"))
++    }
++}
+diff --git a/src/test/kotlin/shop/ScheduleTest.kt b/src/test/kotlin/shop/ScheduleTest.kt
+new file mode 100644
+index 0000000..faf945e
+--- /dev/null
++++ b/src/test/kotlin/shop/ScheduleTest.kt
+@@ -0,0 +1,30 @@
++package shop
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class ScheduleTest {
++    private var now = 0L
++    private val office = BoxOffice { now }
++    private val schedule = Schedule(office) { now }
++
++    @Test
++    fun boardListsUpcomingInTimeOrder() {
++        schedule.publish(Showing("B", "海邊的信", 5_000L, 2, 200))
++        schedule.publish(Showing("A", "夜行列車", 3_000L, 2, 200))
++        assertEquals(listOf("A", "B"), schedule.board().map { it.showingId })
++        now = 4_000L
++        assertEquals(listOf("B"), schedule.board().map { it.showingId })
++    }
++
++    @Test
++    fun soldOutWhenAllSeatsTaken() {
++        schedule.publish(Showing("A", "夜行列車", 3_000L, 1, 200))
++        assertFalse(schedule.isSoldOut("A"))
++        office.sell("A", 1)
++        assertTrue(schedule.isSoldOut("A"))
++        assertEquals(0, schedule.board().single().seatsLeft)
++    }
++}

@@ -1,0 +1,179 @@
+diff --git a/src/App/Booking.cs b/src/App/Booking.cs
+index 5922a6c..a172c69 100644
+--- a/src/App/Booking.cs
++++ b/src/App/Booking.cs
+@@ -1,8 +1,8 @@
+ namespace App;
+ 
+-public sealed record Booking(int Id, string Room, string Owner, DateTime Start, DateTime End);
++public sealed record Booking(int Id, string Room, string Owner, DateTime Start, DateTime End, int? SeriesId = null);
+ 
+ public sealed class BookingException : Exception
+ {
+     public BookingException(string message) : base(message) { }
+ }
+diff --git a/src/App/BookingService.cs b/src/App/BookingService.cs
+index 8238e06..b43eada 100644
+--- a/src/App/BookingService.cs
++++ b/src/App/BookingService.cs
+@@ -1,16 +1,17 @@
+ namespace App;
+ 
+ public sealed class BookingService
+ {
+     private readonly IClock _clock;
+     private readonly HashSet<string> _rooms;
+     private readonly List<Booking> _bookings = new();
+     private int _nextId = 1;
++    private int _nextSeriesId = 1;
+ 
+     public BookingService(IClock clock, IEnumerable<string> rooms)
+     {
+         _clock = clock;
+         _rooms = new HashSet<string>(rooms);
+     }
+ 
+     public Booking Book(string room, string owner, DateTime start, DateTime end)
+@@ -21,16 +22,44 @@ public sealed class BookingService
+         if (start < _clock.Now) throw new BookingException("不能預約過去的時間");
+         if (_bookings.Any(b => b.Room == room && start < b.End && b.Start < end))
+             throw new BookingException("該時段已被預約");
+         var booking = new Booking(_nextId++, room, owner, start, end);
+         _bookings.Add(booking);
+         return booking;
+     }
+ 
++    public IReadOnlyList<Booking> BookWeekly(string room, string owner, DateTime start, DateTime end, int weeks)
++    {
++        if (weeks < 1) throw new BookingException("週數必須至少為 1");
++        if (!_rooms.Contains(room)) throw new BookingException("查無此會議室");
++        if (string.IsNullOrWhiteSpace(owner)) throw new BookingException("預約人不可空白");
++        if (end <= start) throw new BookingException("結束時間必須晚於開始時間");
++        if (start < _clock.Now) throw new BookingException("不能預約過去的時間");
++        var slots = Enumerable.Range(0, weeks)
++            .Select(i => (Start: start.AddDays(7 * i), End: end.AddDays(7 * i))).ToList();
++        foreach (var s in slots)
++            if (_bookings.Any(b => b.Room == room && s.Start < b.End && b.Start < s.End))
++                throw new BookingException("該時段已被預約");
++        var seriesId = _nextSeriesId++;
++        var created = slots
++            .Select(s => new Booking(_nextId++, room, owner, s.Start, s.End, seriesId)).ToList();
++        _bookings.AddRange(created);
++        return created;
++    }
++
++    public bool CancelSeries(int seriesId, string owner)
++    {
++        var items = _bookings.Where(b => b.SeriesId == seriesId).ToList();
++        if (items.Count == 0) return false;
++        if (items.Any(b => b.Owner != owner)) throw new BookingException("只有預約人可以取消");
++        _bookings.RemoveAll(b => b.SeriesId == seriesId);
++        return true;
++    }
++
+     public bool Cancel(int id, string owner)
+     {
+         var b = _bookings.FirstOrDefault(x => x.Id == id);
+         if (b == null) return false;
+         if (b.Owner != owner) throw new BookingException("只有預約人可以取消");
+         _bookings.Remove(b);
+         return true;
+     }
+diff --git a/tests/App.Tests/BookingServiceTests.cs b/tests/App.Tests/BookingServiceTests.cs
+index 55571b5..d3d8f67 100644
+--- a/tests/App.Tests/BookingServiceTests.cs
++++ b/tests/App.Tests/BookingServiceTests.cs
+@@ -64,9 +64,93 @@ public class BookingServiceTests
+     {
+         var s = Make();
+         var a = s.Book("A101", "amy", At(3, 9), At(3, 10));
+         s.Book("A101", "bob", At(3, 11), At(3, 12));
+         var m = s.Move(a.Id, "amy", At(3, 10), At(3, 11));
+         Assert.Equal(At(3, 10), m.Start);
+         Assert.Throws<BookingException>(() => s.Move(a.Id, "amy", At(3, 11), At(3, 12)));
+     }
++
++    [Fact]
++    public void BookWeekly_CreatesConsecutiveWeeksInOneSeries()
++    {
++        var list = Make().BookWeekly("A101", "amy", At(3, 9), At(3, 10), 3);
++        Assert.Equal(new[] { At(3, 9), At(10, 9), At(17, 9) }, list.Select(b => b.Start));
++        Assert.Equal(new[] { At(3, 10), At(10, 10), At(17, 10) }, list.Select(b => b.End));
++        Assert.All(list, b => Assert.NotNull(b.SeriesId));
++        Assert.Single(list.Select(b => b.SeriesId).Distinct());
++    }
++
++    [Fact]
++    public void BookWeekly_OneWeek_StillASeries()
++    {
++        var list = Make().BookWeekly("A101", "amy", At(3, 9), At(3, 10), 1);
++        Assert.Single(list);
++        Assert.NotNull(list[0].SeriesId);
++    }
++
++    [Fact]
++    public void BookWeekly_ConflictInAnyWeek_RejectsWholeSeries()
++    {
++        var s = Make();
++        s.Book("A101", "bob", At(17, 9), At(17, 10));
++        Assert.Throws<BookingException>(() => s.BookWeekly("A101", "amy", At(3, 9), At(3, 10), 3));
++        Assert.Single(s.ListByRoom("A101"));
++        s.Book("A101", "cat", At(3, 9), At(3, 10));
++    }
++
++    [Fact]
++    public void BookWeekly_InvalidInput_ThrowsAndCreatesNothing()
++    {
++        var s = Make();
++        Assert.Throws<BookingException>(() => s.BookWeekly("A101", "amy", At(3, 9), At(3, 10), 0));
++        Assert.Throws<BookingException>(() => s.BookWeekly("A101", "amy", At(3, 9), At(3, 10), -2));
++        Assert.Throws<BookingException>(() => s.BookWeekly("Z999", "amy", At(3, 9), At(3, 10), 2));
++        Assert.Throws<BookingException>(() => s.BookWeekly("A101", " ", At(3, 9), At(3, 10), 2));
++        Assert.Throws<BookingException>(() => s.BookWeekly("A101", "amy", At(3, 10), At(3, 10), 2));
++        Assert.Throws<BookingException>(() => s.BookWeekly("A101", "amy", At(1, 9), At(1, 10), 2));
++        Assert.Empty(s.ListByRoom("A101"));
++    }
++
++    [Fact]
++    public void CancelSeries_ByOwner_RemovesAllAndFreesSlots()
++    {
++        var s = Make();
++        var list = s.BookWeekly("A101", "amy", At(3, 9), At(3, 10), 3);
++        Assert.True(s.CancelSeries(list[0].SeriesId!.Value, "amy"));
++        Assert.Empty(s.ListByRoom("A101"));
++        s.Book("A101", "bob", At(10, 9), At(10, 10));
++    }
++
++    [Fact]
++    public void CancelSeries_ByOtherThrows_UnknownReturnsFalse()
++    {
++        var s = Make();
++        var list = s.BookWeekly("A101", "amy", At(3, 9), At(3, 10), 3);
++        Assert.Throws<BookingException>(() => s.CancelSeries(list[0].SeriesId!.Value, "bob"));
++        Assert.Equal(3, s.ListByRoom("A101").Count);
++        Assert.False(s.CancelSeries(99, "amy"));
++    }
++
++    [Fact]
++    public void Cancel_OneOccurrence_KeepsRestOfSeries()
++    {
++        var s = Make();
++        var list = s.BookWeekly("A101", "amy", At(3, 9), At(3, 10), 3);
++        Assert.True(s.Cancel(list[1].Id, "amy"));
++        var rest = s.ListByRoom("A101");
++        Assert.Equal(new[] { At(3, 9), At(17, 9) }, rest.Select(b => b.Start));
++        Assert.All(rest, b => Assert.Equal(list[0].SeriesId, b.SeriesId));
++        Assert.True(s.CancelSeries(list[0].SeriesId!.Value, "amy"));
++        Assert.Empty(s.ListByRoom("A101"));
++    }
++
++    [Fact]
++    public void Book_Single_HasNoSeries_AndSeriesIdsDiffer()
++    {
++        var s = Make();
++        Assert.Null(s.Book("A101", "amy", At(3, 9), At(3, 10)).SeriesId);
++        var a = s.BookWeekly("B202", "amy", At(3, 9), At(3, 10), 2);
++        var b = s.BookWeekly("B202", "amy", At(3, 11), At(3, 12), 2);
++        Assert.NotEqual(a[0].SeriesId, b[0].SeriesId);
++    }
+ }
