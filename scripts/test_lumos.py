@@ -33367,6 +33367,7 @@ def t_runner_shard_partitions_completely():
 
     ★分片最危險的失敗是「漏跑而不自知」★:某幾支沒被分到任何一片,全套照樣印綠。
     所以這支驗的是「各片加起來 = 全部,而且沒有人被分到兩次」,不是「分片跑得動」。"""
+    import statistics
     import subprocess as _sp, os as _os, re as _re
     runner = str(Path(__file__).resolve())
 
@@ -33383,15 +33384,26 @@ def t_runner_shard_partitions_completely():
         m = _re.search(r"分到 (\d+) 支", r.stdout)
         return int(m.group(1)) if m else -1
 
-    total = len([k for k in globals() if k.startswith("t_")])
+    names = sorted(k for k in globals() if k.startswith("t_"))
+    total = len(names)
     check("★前置★ 現場成立: 數得出全部有幾支", total > 100, str(total))
+    table, _hash = _load_durations_table()
     for n in (3, 4):
         counts = [shard_count(i, n) for i in range(1, n + 1)]
         check(f"分片: 切成 {n} 片時每片都拿得到數字", all(c >= 0 for c in counts), str(counts))
         check(f"分片: 切成 {n} 片時各片加起來等於全部(不重不漏)",
               sum(counts) == total, f"各片 {counts} 合計 {sum(counts)} vs 全部 {total}")
-        check(f"分片: 切成 {n} 片時每片差距不超過 1 支(切得平均)",
-              max(counts) - min(counts) <= 1, str(counts))
+        # 平不平均看耗時、不看支數:有耗時表時由大到小丟給最輕的一份,最重那份最後放進去的是它最短的一支,放之前它是最輕的——
+        # 所以各份秒數最多差那一支。支數差幾支是測試數剛好的巧合(原本寫死不超過 1,多加幾支測試就紅)。沒有表才是照名字輪流分、支數最多差 1。
+        if table is None:
+            check(f"分片: 切成 {n} 片時每片差距不超過 1 支(沒有耗時表,照名字輪流分)", max(counts) - min(counts) <= 1, str(counts))
+            continue
+        buckets = _shard_by_duration(names, table, n)
+        check(f"分片: 切成 {n} 片時執行器分到的支數就是照耗時分的那一份", counts == [len(b) for b in buckets], f"{counts} vs {[len(b) for b in buckets]}")
+        med = statistics.median(table.values())
+        cost = [[max(float(table.get(x, med)), _DURATION_FLOOR) for x in b] for b in buckets]
+        heavy = max(cost, key=sum)
+        check(f"分片: 切成 {n} 片時各片秒數最多差最重那片裡最短的一支(切得平均)", sum(heavy) - min(map(sum, cost)) <= min(heavy) + 1e-6, str([round(sum(c), 2) for c in cost]))
 
     # 寫錯格式要擋下,不是靜默跑全套
     r = _sp.run([sys.executable, runner, "--shard", "亂寫", "-k", "zzz_絕不存在的名字"],
@@ -173043,8 +173055,8 @@ def t_choice_layer_template_parts():
         _ck_run(root, fake)
 
         def go(mm):
-            mm._CHOICE_LAYER_PART_MAX = 2
-            return mm.cmd_choice_layer(mm.Env(Path(root) / _KSP_V), template=True, diff="main..HEAD")
+            with _sd_swap(mm, _CHOICE_LAYER_PART_MAX=2):      # 整個程序共用同一份模組:不換回,同一片後面的測試會讀到替身
+                return mm.cmd_choice_layer(mm.Env(Path(root) / _KSP_V), template=True, diff="main..HEAD")
         rc, _out, err = _ckm_inproc(root, fake, go)
         lid = _ckl_lid(types_ns(stderr=err))
         wd = Path(root) / ".lumos" / "note-audit" / "choice-layer"
@@ -173059,12 +173071,14 @@ def t_choice_layer_template_parts():
                                                                          for n in (1, 2)), f"{sides} {err[-300:]}")
 
         def bad(mm):
-            mm._choice_layer_read_part = lambda wd_, lid_, n: (None, "那一份的內容跟清單記的不同")
-            return mm.cmd_choice_layer(mm.Env(Path(root) / _KSP_V), template=True, diff="main..HEAD", redo=[_ck_loc(2)])
+            with _sd_swap(mm, _CHOICE_LAYER_PART_MAX=2, _choice_layer_read_part=lambda wd_, lid_, n: (None, "那一份的內容跟清單記的不同")):
+                return mm.cmd_choice_layer(mm.Env(Path(root) / _KSP_V), template=True, diff="main..HEAD", redo=[_ck_loc(2)])
         rc2, out2, err2 = _ckm_inproc(root, fake, bad)
         check("正確性 #5 讀回第 1 份失敗 → rc2、印原因、不印 None", rc2 == 2 and "None" not in out2 and "內容跟清單記的不同" in err2, f"{rc2} {out2[-200:]} {err2[-300:]}")
     finally:
         _ck_cleanup(*roots)
+    mm = _load_lumos_inproc()
+    check("共用模組換過的都換回來了(不留給同一片後面的測試)", mm._CHOICE_LAYER_PART_MAX != 2 and mm._choice_layer_read_part.__name__ == "_choice_layer_read_part")
 
 
 def _ckl_fresh_template(root, fake, part_max):
