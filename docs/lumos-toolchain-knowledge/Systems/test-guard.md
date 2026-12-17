@@ -49,6 +49,7 @@ summary: |-
   WHY:test-guard 對宣告的程式語言裡不認得的檔(作弊比對只認 _TG_SRC_EXTS)印沒看提醒,--json 多 unseen 欄位 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:C# 測試加跳過、刪斷言時原本回 0 條,使用者以為比過了] [test:t_honest_test_guard_names_unseen_cs]
   WHY:C# 測試檔的額外判法(路徑每一段、檔名先去掉副檔名,再用 `.` 切開,任一分段以大寫 T 的 Test、Tests 結尾,或某一分段剛好等於 Testing、TestUtilities、TestUtils、TestHelpers、TestCommon、TestSupport、TestFixtures 之一;例 `src/Shop/Testing/Fake.cs`、`MyApp.Tests.Common/X.cs` 算,`MyApp.Testimonials/X.cs` 不算)做成參數,只由選擇點的兩個呼叫端傳入;共用的測試檔判法本體不改,誠實層替沒看的檔標「測試或正式碼」與共改對照都不套用(2026-12-17 註:C# 這個決定不動;本體 `_choice_is_test` 另由 [[Projects/原始碼集分類統一判測試_計劃]] 為了 Gradle 原始碼集名放寬——src 底下照共用名字規則認成測試的資料夾也算,例 androidTestDemo,規則見 [[Systems/gradle模組認法]]——連帶影響除錯版資料夾檢查與誠實層的種類標籤兩處) [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 2] [因:改共用本體會同時改掉共改對照、除錯版資料夾檢查與誠實層三處既有的範圍] [不選:把名字判法併進共用判法] [代價:誠實層對 OrderServiceTest.cs 這種檔的種類標籤可能標成正式碼] [test:t_cs_choice_scan_scope]
   PITFALL:中文開頭、沒加反引號的 Kotlin 測試被改弱、改預期值或刪掉都不會列 [出處:2026-12-16 設計審第 1 輪邊界席] [根因:切函式的名稱規則 Kotlin 那半首字只收英文,Java 那半早就收中文] [修法:首字改收任何文字] [影響:升級後第一次改到這種測試會開始被列] [test:t_zh_test_name_tamper_guard]
+  WHY:專案宣告(source_sets)成測試的檔,測試防竄改照舊不當測試;沒看提醒替檔案標測試或正式碼的分類也不讀宣告 [出處:[[Projects/原始碼集專案宣告_計劃]]〈不做〉] [因:測試防竄改的寬判法不併進共用分類,拿掉或改動任何一處都會讓原本認得的變不認得] [代價:測試專用模組放在 src/main 的測試碼被改弱,這一道不會列]
 verified_by:
   - "[[Verification/2026-11-02_Android測試防竄改檢查實跑]]"
 ---
@@ -58,3 +59,7 @@ verified_by:
 
 - 測試函式的切法借 Room 守衛的 `_rg_methods`,那套切法的家在 [[Systems/room-guard]]。
 - 規則一覽、抓不到什麼、怎麼放行寫在測試品質標準的〈推送前的防竄改檢查〉節(家在 [[Systems/test-quality-cli]]);逐條判法與取捨在 [[Projects/Android測試防竄改檢查_計劃]] 做法一、二;代碼審 r1 修掉的判讀缺口與取捨在卷證 `governance/review-reports/code-Android測試防竄改檢查/`。
+
+## 專案宣告不影響這一道(2026-12-17,[[Projects/原始碼集專案宣告_計劃]])
+
+專案在主線設定的 `source_sets` 把資料夾宣告成測試,測試防竄改照舊不把它當測試:例如測試專用模組放在 `src/main` 的測試碼被改弱,這一道不會列(改之前也不會)。沒看提醒替檔案標「測試或正式碼」的分類同樣不讀宣告。選擇點判一支檔是不是測試(`_choice_is_test`)有讀:宣告成測試的不挑、宣告成正式碼的跳過「`src` 下一段名字像測試」那一圈。規則寫在 [[Systems/gradle模組認法]]〈專案宣告〉。
