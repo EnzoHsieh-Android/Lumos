@@ -199983,7 +199983,8 @@ def t_evidence_pack_fields_no_snippet():
 
 def t_evidence_pack_range_edges():
     """[S3] base 等於 head 回 2、pack_fail empty_range;範圍格式錯(不是 <base>..<head>、三點、- 開頭)回 2、pack_fail bad_range;
-    base 是別的分支的提交回 4、pack_fail base_not_mainline;
+    base 是分支上的提交、跟主線有分岔點回 0;兩端同一個分支提交回 2;兩端同一個跟主線沒有共同祖先的提交回 4
+    (Projects/證據包起點不必在主線_計劃 S3 改寫);
     範圍只改 README → 照樣寫檔、清單空、來源狀態照列。預期值:預期值表 S3。"""
     root, base = _evp_repo()
     r, d = _evp_pack(root, f"{base}..{base}", _EVP_OUT, "--json")
@@ -200008,12 +200009,21 @@ def t_evidence_pack_range_edges():
     side = _evp_change(root, {"side.txt": "x\n"})
     _nh_git(root, "checkout", "-q", "main")
     head = _evp_change(root, {"README.md": "# 說明\n"})
-    r, d = _evp_pack(root, f"{side}..{head}", _EVP_OUT, "--json")
-    check("S3 base 不在主線 → rc4、pack_fail base_not_mainline、沒寫檔", r.returncode == 4 and d.get("pack_fail") == "base_not_mainline"
-          and not (root / _EVP_OUT).exists(), f"rc={r.returncode} {d} {r.stderr[-200:]}")
-    # 兩端是同一個不在主線的提交:先判不在主線(rc4),不是空範圍(r4 世界 #3:兩個判斷對調測試原本照綠)
+    # 起點是分支上的提交、跟主線有分岔點 → 放行(Projects/證據包起點不必在主線_計劃 S3;寫到另一個檔名,後段還要用 _EVP_OUT)
+    side_out = "governance/review-reports/證據迴圈/r1-side-evidence.json"
+    r, d = _evp_pack(root, f"{side}..{head}", side_out, "--json")
+    check("S3 起點在分支上、跟主線有分岔點 → rc0、寫檔", r.returncode == 0 and not d.get("pack_fail")
+          and (root / side_out).is_file(), f"rc={r.returncode} {d} {r.stderr[-200:]}")
+    # 兩端是同一個不在主線的提交:找得到分岔點,所以是空範圍(rc2)
     r, d = _evp_pack(root, f"{side}..{side}", _EVP_OUT, "--json")
-    check("S3 兩端同一個不在主線的提交 → rc4、pack_fail base_not_mainline(不是 empty_range)", r.returncode == 4
+    check("S3 兩端同一個分支提交 → rc2、pack_fail empty_range、沒寫檔", r.returncode == 2
+          and d.get("pack_fail") == "empty_range" and not (root / _EVP_OUT).exists(), f"rc={r.returncode} {d} {r.stderr[-200:]}")
+    # 兩端是同一個跟主線沒有共同祖先的提交:先判算不出分岔點(rc4),不是空範圍(兩個判斷對調要紅)
+    _nh_git(root, "checkout", "-q", "--orphan", "orph")
+    orph = _evp_change(root, {"orph.txt": "o\n"})
+    _nh_git(root, "checkout", "-q", "main")
+    r, d = _evp_pack(root, f"{orph}..{orph}", _EVP_OUT, "--json")
+    check("S3 兩端同一個跟主線沒有共同祖先的提交 → rc4、pack_fail base_not_mainline(不是 empty_range)", r.returncode == 4
           and d.get("pack_fail") == "base_not_mainline" and not (root / _EVP_OUT).exists(), f"rc={r.returncode} {d} {r.stderr[-200:]}")
     r, d = _evp_pack(root, f"{base}..{head}", _EVP_OUT, "--json")
     doc = _evp_doc(root) if (root / _EVP_OUT).is_file() else {}
@@ -200021,6 +200031,159 @@ def t_evidence_pack_range_edges():
     check("S3 只改 README → rc0、寫檔、證據清單是空的", r.returncode == 0 and doc.get("items") == [], f"rc={r.returncode} {r.stderr[-300:]} {doc}")
     check("S3 來源狀態照列(新增告警閘、pitfalls、pitfalls-stack 各一列)",
           {"lint:*", "pitfalls", "pitfalls-stack"} <= set(rows) and rows.get("lint:*", {}).get("state") == "not_checked", str(rows))
+
+
+def _evp_side_repo(cfg=None):
+    """主線 A;從 A 開分支 side:B(加一支檔)、C(改 src/pay.py)。停在 side。→ (root, A, B, C)。"""
+    root, a = _evp_repo(cfg=cfg)
+    _nh_git(root, "checkout", "-qb", "side")
+    b = _evp_change(root, {"side.txt": "x\n"}, "B")
+    c = _evp_change(root, {_EVP_SRC: "def pay(x):\n    return x + 1\n"}, "C")
+    return root, a, b, c
+
+
+def _evp_tips(stderr):
+    return [ln for ln in str(stderr).split("\n") if ln.startswith("提醒:") and "分岔點" in ln]
+
+
+def t_evidence_pack_branch_base_allowed():
+    """[S1][S2][S4] 範圍起點是功能分支上的提交(跟主線有分岔點)→ 回 0、寫檔、檔頭起點是那個提交,標準錯誤有一行提醒(含分岔點前 12 碼);
+    起點在主線上不印提醒;輸出位置被擋、寫檔被擋時不印提醒;跟主線沒有共同祖先、本機沒有主線 → 回 4、不寫檔、訊息講是哪一種。
+    預期值:Projects/證據包起點不必在主線_計劃 預期值表 S1、S2、S4。"""
+    root, a, b, c = _evp_side_repo()
+    r, d = _evp_pack(root, f"{b}..{c}", _EVP_OUT, "--json")
+    doc = _evp_doc(root) if (root / _EVP_OUT).is_file() else {}
+    check("S1 起點是分支上的提交 → rc0、寫檔、檔頭 base 是 B、head 是 C", r.returncode == 0 and doc.get("base") == b and doc.get("head") == c,
+          f"rc={r.returncode} {d} {r.stderr[-300:]}")
+    tips = _evp_tips(r.stderr)
+    check("S4 起點不在主線而放行 → 標準錯誤恰一行提醒,含分岔點 A 的前 12 碼與「新增告警」", len(tips) == 1 and a[:12] in tips[0]
+          and "新增告警" in tips[0] and a[:13] not in tips[0], r.stderr[-400:])
+    out2 = "governance/review-reports/證據迴圈/r2-evidence.json"
+    r, d = _evp_pack(root, f"{a}..{c}", out2, "--json")
+    check("S4 對照:起點在主線上 → rc0、沒有那行提醒、沒有「不在主線」字樣", r.returncode == 0 and not _evp_tips(r.stderr)
+          and "不在主線" not in r.stderr and "不在本機看到的主線" not in r.stderr, r.stderr[-400:])
+    outside = Path(tempfile.mkdtemp(prefix="gctl-evp-bb-")) / "x.json"
+    r, d = _evp_pack(root, f"{b}..{c}", str(outside), "--json")
+    check("S4 輸出位置被擋 → 不印提醒(沒有證據包產出)", r.returncode != 0 and d.get("pack_fail") == "out_outside_repo"
+          and not _evp_tips(r.stderr), f"rc={r.returncode} {d} {r.stderr[-300:]}")
+    # 範圍過了、走到寫檔才失敗(out2 已有另一個範圍的證據包,內容不同):照樣不印提醒(只看有沒有分岔點就印的寫法要紅)
+    r, d = _evp_pack(root, f"{b}..{c}", out2, "--json")
+    check("S4 寫檔那一步被擋(同名檔內容不同)→ 不印提醒", r.returncode != 0 and d.get("pack_fail") == "out_conflict"
+          and not _evp_tips(r.stderr), f"rc={r.returncode} {d} {r.stderr[-300:]}")
+    _nh_git(root, "checkout", "-q", "--orphan", "orph")
+    x = _evp_change(root, {"o1.txt": "1\n"}, "X")
+    y = _evp_change(root, {"o2.txt": "2\n"}, "Y")
+    out3 = "governance/review-reports/證據迴圈/r3-evidence.json"
+    r, d = _evp_pack(root, f"{x}..{y}", out3, "--json")
+    check("S2 跟主線沒有共同祖先 → rc4、pack_fail base_not_mainline、沒寫檔、訊息含「共同祖先」、不含「淺層」", r.returncode == 4
+          and d.get("pack_fail") == "base_not_mainline" and not (root / out3).exists() and "共同祖先" in r.stderr
+          and "淺層" not in r.stderr and not _evp_tips(r.stderr), f"rc={r.returncode} {d} {r.stderr[-300:]}")
+    _nh_git(root, "checkout", "-q", "side")
+    _nh_git(root, "branch", "-m", "main", "trunk")
+    r, d = _evp_pack(root, f"{b}..{c}", out3, "--json")
+    check("S2 本機沒有 main 也沒有 master → rc4、pack_fail base_not_mainline、沒寫檔、訊息含「找不到」", r.returncode == 4
+          and d.get("pack_fail") == "base_not_mainline" and not (root / out3).exists() and "找不到" in r.stderr
+          and "共同祖先" not in r.stderr, f"rc={r.returncode} {d} {r.stderr[-300:]}")
+
+
+def t_evidence_pack_shallow_says_shallow():
+    """[S9] 淺層複製裡起點跟主線算不出分岔點 → 回 4、訊息講淺層(不講沒有共同祖先);完整 repo 同一個範圍照常放行。
+    預期值:Projects/證據包起點不必在主線_計劃 預期值表 S9。"""
+    root, a, b, c = _evp_side_repo()
+    _nh_git(root, "checkout", "-q", "main")
+    m = _evp_change(root, {"main.txt": "m\n"}, "M")
+    dst = Path(tempfile.mkdtemp(prefix="gctl-evp-shallow-")) / "clone"
+    cl = subprocess.run(["git", "clone", "-q", "--depth", "1", "--no-single-branch", root.resolve().as_uri(), str(dst)],
+                        capture_output=True, text=True)
+    sh = _nh_git(dst, "rev-parse", "--is-shallow-repository").stdout.strip()
+    mb = _nh_git(dst, "merge-base", c, m)
+    check("★前置★ S9 複製是淺層、兩個頂端都在、算分岔點回 1", cl.returncode == 0 and sh == "true" and mb.returncode == 1
+          and _nh_git(dst, "cat-file", "-e", f"{c}^{{commit}}").returncode == 0, f"{cl.stderr[-200:]} sh={sh} mb={mb.returncode}")
+    r, d = _evp_pack(dst, f"{c}..{m}", _EVP_OUT, "--json")
+    check("S9 淺層複製算不出分岔點 → rc4、pack_fail base_not_mainline、沒寫檔", r.returncode == 4 and d.get("pack_fail") == "base_not_mainline"
+          and not (dst / _EVP_OUT).exists(), f"rc={r.returncode} {d} {r.stderr[-300:]}")
+    check("S9 訊息含「淺層」、不含「共同祖先」", "淺層" in r.stderr and "共同祖先" not in r.stderr, r.stderr[-300:])
+    r, d = _evp_pack(root, f"{c}..{m}", _EVP_OUT, "--json")
+    check("S9 對照:完整 repo 同一個範圍 → rc0、寫檔", r.returncode == 0 and (root / _EVP_OUT).is_file(), f"rc={r.returncode} {d} {r.stderr[-300:]}")
+
+
+def t_lens_evidence_pack_branch_base_attaches():
+    """[S5] 範圍起點是功能分支上的提交:真的執行派工鏡頭,圖譜段照舊回 4(起點不在主線),回傳裡帶證據包段;
+    分岔點那版把 evidence_pack.gate 設成 off、分支自己改回 on → 不帶。預期值:Projects/證據包起點不必在主線_計劃 預期值表 S5。"""
+    import json as _j
+    root, a, b, c = _evp_side_repo()
+    r, d = _evp_pack(root, f"{b}..{c}", _EVP_OUT, "--json")
+    val = d.get("line", "").partition("LUMOS-EVIDENCE: ")[2]
+    check("★前置★ S5 分支起點的證據包寫成", r.returncode == 0 and val, f"rc={r.returncode} {r.stderr[-300:]}")
+    r, d = _evp_lens(root, f"{b}..{c}", "--json", f"--evidence={val}")
+    et = d.get("evidence_text") or ""
+    check("S5 鏡頭照舊回 4、lens_fail base_not_mainline", r.returncode == 4 and d.get("lens_fail") == "base_not_mainline", f"rc={r.returncode} {str(d)[:300]}")
+    check("S5 回傳帶證據包段(沒有 evidence_fail、以 [證據包] 開頭、不是「沒附上」那一行)", "evidence_fail" not in d
+          and et.startswith("[證據包]") and "證據包沒附上" not in et, str(d)[:400])
+    root2, a2 = _evp_repo(cfg={"evidence_pack": {"gate": "off"}})
+    _nh_git(root2, "checkout", "-qb", "side")
+    b2 = _evp_change(root2, {".lumos/config.json": _j.dumps({"evidence_pack": {"gate": "on"}})}, "B")
+    c2 = _evp_change(root2, {_EVP_SRC: "def pay(x):\n    return x + 1\n"}, "C")
+    r, d = _evp_pack(root2, f"{b2}..{c2}", _EVP_OUT, "--json")
+    val2 = d.get("line", "").partition("LUMOS-EVIDENCE: ")[2]
+    check("★前置★ S5 對照組的證據包寫成", r.returncode == 0 and val2, f"rc={r.returncode} {r.stderr[-300:]}")
+    r, d = _evp_lens(root2, f"{b2}..{c2}", "--json", f"--evidence={val2}")
+    check("S5 分岔點那版 off、分支改回 on → 不帶證據包段", r.returncode == 4 and not d.get("evidence_text") and "evidence_fail" not in d,
+          f"rc={r.returncode} {str(d)[:300]}")
+
+
+def t_lens_evidence_pack_accepts_narrower():
+    """[S7][S8] 證據包比派工範圍窄(終點相同、派工起點是證據包起點的祖先、證據包起點是終點的祖先)→ 附上,段裡多一行講涵蓋哪一段;
+    終點不同、派工起點不是證據包起點的祖先、證據包起點在另一條分支上、檔頭起點不是提交編號的形狀、起點等於終點 → range_mismatch;
+    兩端相同 → 沒有那一行。預期值:Projects/證據包起點不必在主線_計劃 預期值表 S7、S8。"""
+    import json as _j
+    root, a, b, c = _evp_side_repo()
+    r, d = _evp_pack(root, f"{b}..{c}", _EVP_OUT, "--json")
+    val = d.get("line", "").partition("LUMOS-EVIDENCE: ")[2]
+    check("★前置★ S7 分段證據包 B..C 寫成", r.returncode == 0 and val, f"rc={r.returncode} {r.stderr[-300:]}")
+    pack_bytes = (root / _EVP_OUT).read_bytes() if (root / _EVP_OUT).is_file() else b"{}"   # 後面切分支會帶走工作目錄的檔,切完照原樣寫回
+    r, d = _evp_lens(root, f"{a}..{c}", "--json", f"--evidence={val}")
+    et = d.get("evidence_text") or ""
+    check("S7 派工範圍 A..C 配 B..C 的證據包 → 附上(沒有 evidence_fail、不是「沒附上」)", r.returncode == 0 and "evidence_fail" not in d
+          and et.startswith("[證據包]") and "證據包沒附上" not in et, f"rc={r.returncode} {str(d)[:400]}")
+    narrow = [ln for ln in et.split("\n") if "只涵蓋" in ln]
+    check("S7 段裡恰一行講涵蓋範圍:含 B、C 各前 12 碼與「新增告警」,不含第 13 碼", len(narrow) == 1 and b[:12] in narrow[0]
+          and c[:12] in narrow[0] and "新增告警" in narrow[0] and b[:13] not in et and c[:13] not in et, et[:500])
+
+    def mismatch(label, rng, v):
+        r, d = _evp_lens(root, rng, "--json", f"--evidence={v}")
+        check(f"S7 {label} → evidence_fail range_mismatch、段是「沒附上」那一行、沒有涵蓋範圍那行", d.get("evidence_fail") == "range_mismatch"
+              and "證據包沒附上" in (d.get("evidence_text") or "") and "只涵蓋" not in (d.get("evidence_text") or ""),
+              f"rc={r.returncode} {str(d)[:300]} {r.stderr[-200:]}")
+
+    dd = _evp_change(root, {"side2.txt": "y\n"}, "D")
+    mismatch("終點不同(派工 A..D)", f"{a}..{dd}", val)
+    _nh_git(root, "checkout", "-q", "main")
+    m = _evp_change(root, {"main.txt": "m\n"}, "M")
+    _evp_write_pack(root, pack_bytes)
+    mismatch("派工起點 M 不是證據包起點的祖先(派工 M..C)", f"{m}..{c}", val)
+    _nh_git(root, "checkout", "-qb", "s2", a)
+    z = _evp_change(root, {"z.txt": "z\n"}, "Z")
+    _evp_write_pack(root, pack_bytes)
+    outz = "governance/review-reports/證據迴圈/rz-evidence.json"
+    r, d = _evp_pack(root, f"{z}..{c}", outz, "--json")
+    valz = d.get("line", "").partition("LUMOS-EVIDENCE: ")[2]
+    check("★前置★ S7 另一條分支起點的證據包 Z..C 寫成", r.returncode == 0 and valz, f"rc={r.returncode} {r.stderr[-300:]}")
+    mismatch("證據包起點 Z 在另一條分支上、不是終點的祖先(派工 A..C)", f"{a}..{c}", valz)
+    doc = _evp_doc(root)
+    for label, base_val in (("檔頭 base 是 -x", "-x"), ("檔頭 base 不是字串", 7), ("檔頭 base 是分支名", "side"),
+                            ("檔頭 base 等於終點", c)):
+        bad = dict(doc, base=base_val)
+        v = _evp_write_pack(root, _j.dumps(bad, ensure_ascii=False).encode("utf-8"), "governance/review-reports/證據迴圈/rbad-evidence.json")
+        mismatch(label, f"{a}..{c}", v)
+    outs = "governance/review-reports/證據迴圈/rs-evidence.json"
+    r, d = _evp_pack(root, f"{a}..{c}", outs, "--json")
+    vals = d.get("line", "").partition("LUMOS-EVIDENCE: ")[2]
+    r, d = _evp_lens(root, f"{a}..{c}", "--json", f"--evidence={vals}")
+    es = d.get("evidence_text") or ""
+    check("S8 兩端相同 → 附上、沒有涵蓋範圍那一行", vals and "evidence_fail" not in d and es.startswith("[證據包]")
+          and "只涵蓋" not in es and "證據包沒附上" not in es, f"rc={r.returncode} {str(d)[:300]}")
+    check("S8 兩端相同的段等於直接組字的結果(逐字)", es == _lng_module()._lens_evidence_text(_evp_doc(root, outs)), es[:300])
 
 
 def t_evidence_pack_out_guard():
@@ -200530,7 +200693,7 @@ def t_lens_hook_evidence_on_graph_fail():
 def t_lens_evidence_pack_missing_note():
     """[S14] --evidence 指的檔不在、在 governance/review-reports/ 以外(含路徑帶 `..`、`.git` 段)、是符號連結、超過上限(1048577 位元組;
     剛好 1048576 位元組照讀)、sha256 對不上、不是合法 JSON(含合法 JSON 但不是物件 `[]`)、格式版本不對、檔頭範圍跟派工不同
-    (head 不同、或只有 base 不同)、組字丟例外 → 各附「證據包沒附上」與原因,evidence_fail 是對應代碼;不跑任何掃描、rc 不變;
+    (head 不同、或證據包起點就是終點)、組字丟例外 → 各附「證據包沒附上」與原因,evidence_fail 是對應代碼;不跑任何掃描、rc 不變;
     代碼表與原因句表鍵集合相等。預期值:預期值表 S14。
     省時(代碼審 code-證據包產生與派工注入 r1 f7):圖譜段跟證據包無關,同一組參數只真算一次、之後重播同一份輸出與 rc
     (派工鏡頭組字與附加段那條路照樣每次走);大檔用上限加一位元組,不寫 2 MB。"""
@@ -200551,7 +200714,7 @@ def t_lens_evidence_pack_missing_note():
     # 標記行的 sha256 寫成大寫照樣對得上(程式收 [0-9a-fA-F] 並轉小寫比;代碼審 r3 邊界 F5)
     upv = _evp_write_pack(root, good, "governance/review-reports/s14/up.json")
     up_path, _s, up_sha = upv.rpartition("#")
-    up_code, up_doc = m._lens_evidence_read(root, f"{up_path}#{up_sha.upper()}", rng)
+    up_code, up_doc, _nw = m._lens_evidence_read(root, f"{up_path}#{up_sha.upper()}", rng)
     check("S14 sha256 寫成大寫 → 照讀、不是 sha_mismatch", up_code is None and isinstance(up_doc, dict), str(up_code))
     deepv = _evp_write_pack(root, b"[" * 450000 + b"]" * 450000, "governance/review-reports/s14/deep.json")
     try:
@@ -200617,8 +200780,17 @@ def t_lens_evidence_pack_missing_note():
         cases.append(("版本 v0", _evp_write_pack(root, _j.dumps(v0).encode("utf-8"), "governance/review-reports/s14/v0.json"), "bad_version"))
         r1 = m._evidence_pack_build(base, h1, [{"source": "pitfalls", "state": "checked", "detail": ""}], [])
         cases.append(("r1 證據包配 r2 範圍(head 不同)", _evp_write_pack(root, r1, "governance/review-reports/s14/r1.json"), "range_mismatch"))
-        rb = m._evidence_pack_build(h1, h2, [{"source": "pitfalls", "state": "checked", "detail": ""}], [])
-        cases.append(("只有 base 不同、head 相同", _evp_write_pack(root, rb, "governance/review-reports/s14/rb.json"), "range_mismatch"))
+        # 只有 base 不同、head 相同而且是派工範圍裡的一段:改成照附(證據包起點不必在主線 S7,案例在 t_lens_evidence_pack_accepts_narrower);
+        # 這裡留「起點就是終點」這種不算一段的:照舊記 range_mismatch
+        rb = m._evidence_pack_build(h2, h2, [{"source": "pitfalls", "state": "checked", "detail": ""}], [])
+        cases.append(("head 相同、證據包起點就是終點(不是派工範圍裡的一段)", _evp_write_pack(root, rb, "governance/review-reports/s14/rb.json"),
+                      "range_mismatch"))
+        # 檔頭起點寫成分支名(那條分支指向派工範圍中間的提交):git 解得開、祖先關係也成立,只靠「兩端要是完整提交編號」的形狀檢查擋
+        # (代碼審 code-證據包起點不必在主線 r1 正確性席:拿掉形狀檢查,原本的案例都因 git 失敗照綠)
+        subprocess.run(["git", "-C", str(root), "branch", "evp-s14-mid", h1], check=True, capture_output=True)
+        rn = m._evidence_pack_build("evp-s14-mid", h2, [{"source": "pitfalls", "state": "checked", "detail": ""}], [])
+        cases.append(("檔頭起點是分支名(指向範圍中間的提交)", _evp_write_pack(root, rn, "governance/review-reports/s14/rn.json"),
+                      "range_mismatch"))
         for label, val, code in cases:
             scans.clear()
             rc, d = lens(val)
@@ -201375,9 +201547,9 @@ def t_lens_evidence_marker_guards():
     root, base = _evp_repo()
     head = _evp_change(root, {_EVP_SRC: "def pay(x):\n    return x + 5\n"})
     rng = f"{base}..{head}"
-    code, _d = m._lens_evidence_read(root, "governance/review-reports/證據迴圈/r1-evidence.json", rng)
+    code, _d, _nw = m._lens_evidence_read(root, "governance/review-reports/證據迴圈/r1-evidence.json", rng)
     check("工單 2 標記行沒有 # → sha_mismatch", code == "sha_mismatch", str(code))
-    code, _d = m._lens_evidence_read(root, "governance/review-reports/證據迴圈/不存在.json#abc", rng)
+    code, _d, _nw = m._lens_evidence_read(root, "governance/review-reports/證據迴圈/不存在.json#abc", rng)
     check("工單 2 # 後不是 64 碼(檔也不在)→ sha_mismatch", code == "sha_mismatch", str(code))
     m._evidence_pack_hash = lambda fields: "f" * 64
     items = m._evidence_pack_items([{"source": "lint:A", "rule": f"R{i}", "file": "x.py", "line": 1} for i in range(3)])
@@ -201401,7 +201573,7 @@ def t_evidence_too_long_segment_reason():
     longseg = "a" * 300
     (root / "governance" / "review-reports").mkdir(parents=True, exist_ok=True)   # 代碼審 r1 B2:上層要在,逐段 lstat 才走得到超長那一段
     check("★前置★ 工單 5 超長段的上層資料夾在", (root / "governance" / "review-reports").is_dir(), "")
-    code, _d = m._lens_evidence_read(root, f"governance/review-reports/{longseg}/r1-evidence.json#{'0' * 64}", f"{base}..{head}")
+    code, _d, _nw = m._lens_evidence_read(root, f"governance/review-reports/{longseg}/r1-evidence.json#{'0' * 64}", f"{base}..{head}")
     check("工單 5 --evidence 路徑段超長 → missing", code == "missing", str(code))
     r = subprocess.run([sys.executable, GRAPHCTL, "spec-freeze", f"docs/kg-knowledge/Projects/{longseg}.md"], capture_output=True, text=True,
                        cwd=str(root))
