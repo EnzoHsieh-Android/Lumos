@@ -17632,22 +17632,38 @@ def _spec_gate_judge_items(rr, items, per_prof, loose_for, cache=None):
     return rows, None
 
 
+_SPEC_GATE_RUN_SHOWN = 6   # 「跑:」那一行一條條款最多列幾支測試的名字,其餘只講支數與結果
+
+
 def _spec_gate_run_clauses(rr, plats, items, per_prof, loose_for, cache=None):
     """把條款綁的測試跑一次;回 ({條款 id: (verdict, why, method)}, 逐支列)。一條多支測試時,任一非綠就蓋過綠。
+    印出:一條只綁一支印那支的名字;綁好幾支時每支各印名字與結果,超過 _SPEC_GATE_RUN_SHOWN 支時不是綠的排前面,列不下的只講還有幾支、各是什麼結果。
     逐支列就是 _spec_gate_judge_items 的 rows(條款、平台、方法、判定、原因、細節),規格閘紅燈版要逐支的紅綠(Projects/規格閘紅燈測試快照_計劃)。"""
     rows, rerr = _spec_gate_judge_items(rr, items, per_prof, loose_for, cache)
     if rows is None:
         print(f"[spec-gate] 跑: —(略過:{rerr})")
         return {}, []
-    verdicts = {}
+    verdicts, each = {}, {}
     for node_id, _plat, method, v, why, _detail in rows:
+        each.setdefault(node_id, []).append((method, v, why))
         prev = verdicts.get(node_id)
         if prev is None or (prev[0] == "green" and v != "green"):
             verdicts[node_id] = (v, why, method)
+    marks = {"red": "紅", "green": "綠", "weak": "弱證據"}
     for cid in sorted(verdicts, key=lambda x: int(x[1:])):
         v, why, method = verdicts[cid]
-        mark = {"red": "紅", "green": "綠", "weak": "弱證據"}[v]
-        print(f"[spec-gate] 跑: {cid} {mark}({method}" + (f";{why}" if why and v != "red" else "") + ")")
+        if len(each[cid]) == 1:
+            inner = method + (f";{why}" if why and v != "red" else "")
+        else:
+            # 一條綁好幾支:每支各印名字與結果,不是紅的帶說明(跟只綁一支時一樣;Issues/規格閘一條綁多支測試時只印第一支);太多時講還有幾支、各是什麼結果
+            # 列不完時不是綠的排前面(要人看的是紅與弱證據那幾支的名字);列得完就照綁定的順序
+            order = each[cid] if len(each[cid]) <= _SPEC_GATE_RUN_SHOWN else sorted(each[cid], key=lambda t: t[1] == "green")
+            shown, rest = order[:_SPEC_GATE_RUN_SHOWN], order[_SPEC_GATE_RUN_SHOWN:]
+            inner = "、".join(f"{mt} {marks[mv]}" + (f":{mw}" if mw and mv != "red" else "") for mt, mv, mw in shown)
+            if rest:
+                n = {k: sum(1 for _mt, mv, _mw in rest if mv == k) for k in marks}
+                inner += f";另有 {len(rest)} 支:" + "、".join(f"{marks[k]} {n[k]}" for k in ("red", "weak", "green") if n[k])
+        print(f"[spec-gate] 跑: {cid} {marks[v]}({inner})")
     return verdicts, rows
 
 
@@ -24392,6 +24408,23 @@ def _finding_seat_since_key():
     return k if k is not None else _loop_ts_key(_FINDING_SEAT_SINCE)
 
 
+def _finding_flag_fill_hint(flag, have, all_ids, todo):
+    """逐條旗標(--finding-kind、--finding-severity、--finding-seat)沒對上全集被擋時,印兩行幫人補齊
+    (Issues/記帳標發現分類要嘛全標要嘛被擋:擋的規矩不變,少的是「接下來怎麼帶」):
+    哪幾條還沒標、哪幾條不在清單裡,以及補齊後整串旗標——已標的照原值、沒標的留 todo(尖括號待填)、不在清單裡的不帶。
+    have 是 {id: 值} 或 {id: [值…]}(一條可以標好幾席)。"""
+    miss, extra = sorted(set(all_ids) - set(have)), sorted(set(have) - set(all_ids))
+    said = ([f"還沒標的:{'、'.join(miss)}"] if miss else []) + ([f"不在發現清單裡的:{'、'.join(extra)}"] if extra else [])
+    args = []
+    for i in sorted(all_ids):
+        vals = have.get(i, todo)
+        for val in (vals if isinstance(vals, list) else [vals]):
+            args.append(f"{flag} {_sh_quote(f'{i}={val}')}")
+    # id 與值是外來的字:印出前整行換掉控制與看不見的字元(跟前一行「擋下:」用 repr 印的效果一致)
+    print("  " + _kill_esc(";".join(said), hidden=True, wide=True), file=sys.stderr)
+    print("  補齊後照這樣帶(尖括號的換成真的值):\n    " + _kill_esc(" ".join(args), hidden=True, wide=True), file=sys.stderr)
+
+
 def _finding_seat_parse(items, all_ids):
     """--finding-seat 的形式與涵蓋(給了就要涵蓋 all_ids=發現清單加重現不到清單):回 {id: [席名…]};擋下印原因回 None。"""
     seats = {}
@@ -24407,7 +24440,8 @@ def _finding_seat_parse(items, all_ids):
         if val not in seats.setdefault(k, []):
             seats[k].append(val)
     if set(seats) != all_ids:
-        print(f"擋下:--finding-seat 要每條發現各標至少一席,重現不到的也算(還沒標的:{sorted(all_ids - set(seats))})", file=sys.stderr)
+        print("擋下:--finding-seat 要每條發現各標至少一席,重現不到的也算", file=sys.stderr)   # 還沒標的是哪幾條由下面那兩行講,不講兩遍
+        _finding_flag_fill_hint("--finding-seat", seats, all_ids, "<席名>")
         return None
     return seats
 
@@ -25420,6 +25454,7 @@ def cmd_canary(env, kind, auditor=None, token=None, note=None, loop=None, severi
                 kinds[k] = v
             if set(kinds) != F:
                 print(f"擋下:--finding-kind 要每條發現各標一個(發現有 {sorted(F)},標了 {sorted(kinds)})", file=sys.stderr)
+                _finding_flag_fill_hint("--finding-kind", kinds, F, "<code|spec|process>")
                 return 2
             rec["finding_kinds"] = kinds
         # 發現出自哪一席(Projects/代碼審發現記出處席位_計劃):給了就要涵蓋全集(發現清單加重現不到清單),跟 --finding-kind 同規矩;
@@ -25449,6 +25484,7 @@ def cmd_canary(env, kind, auditor=None, token=None, note=None, loop=None, severi
             if set(sevs) != F:
                 # 跟 --finding-kind 一樣要全集(r4 邊界席:只標子集就能把真正 major 的那條漏掉,逃逸不記還標成逐條精度)
                 print(f"擋下:--finding-severity 要每條發現各標一個(發現有 {sorted(F)},標了 {sorted(sevs)})", file=sys.stderr)
+                _finding_flag_fill_hint("--finding-severity", sevs, F, "<clean|minor|major|blocker>")
                 return 2
             rec["finding_severities"] = sevs
         # 逐條來源(Projects/代碼審minor解綁_計劃):代碼審 major 輪要放行原報 minor 時,每個 id 指回席報告原條(路徑#序號)。

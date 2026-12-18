@@ -54,7 +54,7 @@ description: 設計 spec 或計劃寫完、要進實作之前的審查迴圈—�
    ```
    - light 分級不帶 `--round`(單人不分輪;帶了 `loop status --light` 會拒讀),**也不記處置帳**:各席只記 severity/findings/report 留痕,不帶三個 set(處置帳必須綁輪次,不帶輪次會被擋);light 閘只判末筆 ≤minor,minor 的去向寫進計劃「審計修正紀錄」。出 major 照規則升級成 -std,處置帳在那邊記([[Issues/輕量設計審手冊叫人記處置帳但工具不收]])。
    - carrier 必帶 `--refuted-set`:編排者機械重現不到、沒折也沒放行的發現;none=這輪 0 條;非 none 要帶 --intake,每個 id 要在 intake 重現表**同一列**出現(整字比對+HIT/MISS/重現/採信,a1 不因 a10 命中)、理由 ≥4 字含實字、id 不得同時在 --findings-set。
-   - 每個發現都要有去向(折掉、放行要理由、或列進 --refuted-set 講怎麼試的);blocker 只能折不能放行。順手每條標它在修什麼 `--finding-kind <id>=code|spec|process`(程式缺陷 / 被審文件缺陷 / 流程自己要求的文件;一個 id 一個旗標)——這是「流程自產工作量」唯一的量法。
+   - 每個發現都要有去向(折掉、放行要理由、或列進 --refuted-set 講怎麼試的);blocker 只能折不能放行。順手每條標它在修什麼 `--finding-kind <id>=code|spec|process`(程式缺陷 / 被審文件缺陷 / 流程自己要求的文件;一個 id 一個旗標;給了就要每條都標,少標會被擋並印出補齊後的寫法)——這是「流程自產工作量」唯一的量法。
    - **折了忘記記帳**(帳上沒這輪、但計劃筆記的審計修正紀錄有)→ 人工補記一筆再繼續,不然這輪等於沒發生。
 8. **問閘**:散文設計審新迴圈一律 `lumos loop status <編號> --disposal --spec <計劃.md> --repo <根>`——單輪全處置即收斂;**輪級規則:同輪任一席 severity=blocker,整輪 accepted 必須為空**(blocker 只能折)。panel 問法(`--gate --panel --min-seats 3`,連續兩輪乾淨)只給已定錨 panel 帳的舊迴圈;兩閘互斥,問錯會被擋下並指路。✅ 過 → 出迴圈;⛔ 沒過 → 訊息會講卡在哪一關,回第 1 步。問閘尾的「審查有沒有用」漏斗只是觀測(不進合取):席位報 N(機器數)→ 存活 M / 編排者重現不到 R(人填)→ 折 / 放行,外加「存活多於席位報」的 S=max(0,M+R−N)與這條迴圈累計逃逸;舊帳缺欄印 ?、任一 ? 就不算 S;不印比率、別自己算。spec 裡還有 `[NEEDS CLARIFICATION]` 視同 blocker。settle 結清模式的迴圈不要用 `loop next`(它認不得 settle 會誤報),直接問 `loop status --settle`。
 9. **凍結判定**:gate PASS、卷證 commit 後當場 `lumos loop replay <編號> --freeze --spec <計劃.md> --repo <根>` 把判定凍成標準答案(governance/replay/<編號>/verdict.json;週跑會回放抽查,漏凍的它會補+喊)。

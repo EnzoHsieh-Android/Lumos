@@ -12335,6 +12335,24 @@ def t_finding_kind_ledger_and_stats():
     check("值域外 → rc2", r.returncode == 2 and "code / spec / process" in r.stderr, r.stderr)
     r = run(v, *base, "--finding-kind", "f1=code")
     check("沒標齊 → rc2", r.returncode == 2 and "每條發現各標一個" in r.stderr, r.stderr)
+    # 擋下時把補齊後要帶的旗標整串印出來,已標的照原值、沒標的留待填(Issues/記帳標發現分類要嘛全標要嘛被擋)
+    check("沒標齊 → 講還沒標的是哪幾條,並印補齊後整串旗標(已標的 f1 照原值、f2 f3 留待填)",
+          "還沒標的:f2、f3" in r.stderr
+          and "--finding-kind f1=code --finding-kind 'f2=<code|spec|process>' --finding-kind 'f3=<code|spec|process>'" in r.stderr, r.stderr)
+    r = run(v, *base, "--finding-kind", "f1=code", "--finding-kind", "f2=spec", "--finding-kind", "f3=spec", "--finding-kind", "f9=code")
+    check("多標了不在發現清單裡的 → rc2,講多出來的是哪一條,補齊後那串不含它",
+          r.returncode == 2 and "不在發現清單裡的:f9" in r.stderr and "還沒標的" not in r.stderr
+          and "--finding-kind f1=code --finding-kind f2=spec --finding-kind f3=spec\n" in r.stderr + "\n" and "f9=" not in r.stderr.split("照這樣帶")[-1], r.stderr)
+    # 補齊提示把外來的 id 與值印到終端前要消毒(控制字元換成看得見的寫法),跟同一次擋下的前一行一致
+    import contextlib as _cl, io as _io
+    _m = _load_lumos_inproc()
+    _buf = _io.StringIO()
+    with _cl.redirect_stderr(_buf):
+        _m._finding_flag_fill_hint("--finding-seat", {"a\x1b[31m": ["席\x1b[0m甲"], "zz\u202e": "x"}, {"a\x1b[31m", "b\x07", "c\U000e0041", "d\ue000"}, "<席名>")
+    _out = _buf.getvalue()
+    check("補齊提示不把控制字元原樣印出(ESC、響鈴、雙向覆寫、看不見的標籤字元與私用區字元都換成看得見的寫法,基本平面以外的寫成八碼;兩行都要),內容照樣在",
+          not any(c in _out for c in "\x1b\x07\u202e\U000e0041\ue000") and _out.count("\\U000e0041") == 2 and _out.count("\\ue000") == 2 and "\\u001b" in _out and "\\u0007" in _out and "\\u202e" in _out
+          and "還沒標的" in _out and "不在發現清單裡的" in _out and "--finding-seat" in _out, repr(_out))
     r = run(v, *base, "--finding-kind", "f1=code", "--finding-kind", "f2=process", "--finding-kind", "f3=process")
     check("標齊 → 記錄成功", r.returncode == 0, r.stderr)
     last = _j.loads((v.parent / ".canary-log.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
@@ -12413,6 +12431,8 @@ def t_canary_record_finding_seat():
             n0 = _mr_ledger_n(root)
             r = carrier(lid, "c1,a1", "c1=正確性-sonnet", "a1=正確性-sonnet", refuted="g1=照報告步驟跑不出來")
             blocked("S2 重現不到的 g1 沒席位", r, n0, "g1")
+            check("S2b 擋下時印補齊後整串旗標(已標的照原值、沒標的 g1 留待填)",
+                  "--finding-seat 'a1=正確性-sonnet' --finding-seat 'c1=正確性-sonnet' --finding-seat 'g1=<席名>'" in r.stderr and "還沒標的:g1" in r.stderr and r.stderr.count("還沒標的") == 1, r.stderr[-600:])
             # S3:席名不在同輪帳上
             n0, b0 = _mr_ledger_n(root), _fs_blocked_n(root, "finding-seat-unknown")
             r = carrier(lid, "c1", "c1=資安-sonnet")
@@ -60908,9 +60928,11 @@ def t_escape_auto_code_finding_severity():
     rows = _esc_rows(vault)
     check("⑤ 有逐條嚴重度、沒型別 → 記,但 precision=round", len(rows) == 3 and rows[2].get("precision") == "round", str(rows[-1:])[:200])
     # ⑥ 部分覆蓋:只標不重要的那條、漏掉真正 major 的 code 型 → 要擋(r4 邊界席:子集就放行=可以靜默壓下逃逸,還標成高精度)
-    check("⑥ --finding-severity 只給部分發現 → 擋,要每條各標一個",
-          run(vault, "canary", "record", "none", "--loop", "code-甲", "--round", "r5", "--auditor", "s1", "--reviewed", _sha256_of(plan), "--spec", str(plan), "--tier", "standard",
-              "--severity", "major", "--finding-kind", "f1=code", "--finding-kind", "f2=spec", "--finding-severity", "f2=clean", "--findings", "2", "--findings-set", "f1,f2", "--folded-set", "f1,f2", "--refuted-set", "none", "--report", str(rep), "--snapshot", str(snap)).returncode == 2, "")
+    r6 = run(vault, "canary", "record", "none", "--loop", "code-甲", "--round", "r5", "--auditor", "s1", "--reviewed", _sha256_of(plan), "--spec", str(plan), "--tier", "standard",
+             "--severity", "major", "--finding-kind", "f1=code", "--finding-kind", "f2=spec", "--finding-severity", "f2=clean", "--findings", "2", "--findings-set", "f1,f2", "--folded-set", "f1,f2", "--refuted-set", "none", "--report", str(rep), "--snapshot", str(snap))
+    check("⑥ --finding-severity 只給部分發現 → 擋,要每條各標一個", r6.returncode == 2, "")
+    check("⑥b 擋下時印補齊後整串旗標(沒標的 f1 留待填、已標的 f2 照原值)",
+          "還沒標的:f1" in r6.stderr and "--finding-severity 'f1=<clean|minor|major|blocker>' --finding-severity f2=clean" in r6.stderr, r6.stderr)
     # ④ 參數守衛:鍵不在全集、值不在列舉 → 擋
     check("④ --finding-severity 鍵不在發現集合 → 擋",
           run(vault, "canary", "record", "none", "--loop", "code-甲", "--round", "r3", "--auditor", "s1", "--reviewed", _sha256_of(plan), "--spec", str(plan), "--tier", "standard",
@@ -86370,6 +86392,78 @@ def t_spec_gate_run_summary():
     d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "sg8")
     _sg_plan(kg, "壬", ["- [S1] 系統應回 200 [test:t_red]", "- [S2] 系統應回 201 [test:t_green]"]); r = run(kg, "spec-gate", "Projects/壬_計劃")
     check("① S1 紅、S2 綠、匯總 紅 1/綠 1", r.returncode == 0 and "S1" in r.stdout and "紅 1" in r.stdout and "綠 1" in r.stdout and "匹配到" not in r.stdout, r.stdout[-600:])
+
+
+def t_spec_gate_lists_every_bound_test():
+    """一條條款綁好幾支測試時,規格閘「跑:」那一行每支各印名字與結果([[Issues/規格閘一條綁多支測試時只印第一支]])。
+
+    出身:2026-12-17 一條條款綁兩支測試,輸出只看得到一支的名字,另一支有沒有跑、是紅是綠看不出來。
+    做法:①②③真的跑假專案(一條綁一綠一紅、一條綁一紅一綠、一條只綁一支);④⑤⑥直接餵逐支結果(Kotlin 與 C# 平台各半),
+    看超過上限時講還有幾支、各是什麼結果,以及整條的判定照舊。
+    翻紅釘:改回一條只印一支 → ①②④紅;多支時不印各自的結果 → ①②紅;只綁一支的那行變了樣 → ③紅;
+    超過上限不講還有幾支或數錯 → ④④b紅;列不完時不把紅與弱證據排前面 → ④紅;弱證據的原因沒印 → ⑤⑦紅;綠的說明在多支時被丟掉 → ⑧紅;整條的判定被改 → ⑥紅。"""
+    print("t_spec_gate_lists_every_bound_test")
+    import contextlib, io
+    d, kg = _mk_spec_gate_repo(mkvault().parent.parent / "sg8multi")
+    _sg_plan(kg, "多支", ["- [S1] 系統應回 200 [test:t_green] [test:t_red]", "- [S2] 系統應回 201 [test:t_red2] [test:t_green2]",
+                        "- [S3] 系統應回 202 [test:t_flip]"])
+    r = run(kg, "spec-gate", "Projects/多支_計劃")
+    lines = {ln.split()[2]: ln for ln in r.stdout.splitlines() if ln.startswith("[spec-gate] 跑: S")}
+    check("①一綠一紅的那條:整條判紅,兩支的名字與各自結果都印", lines.get("S1", "").startswith("[spec-gate] 跑: S1 紅(")
+          and "t_green 綠" in lines.get("S1", "") and "t_red 紅" in lines.get("S1", ""), r.stdout[-800:])
+    check("②一紅一綠的那條:同樣兩支都印(不因為第一支就是紅的而省掉綠的那支)", lines.get("S2", "").startswith("[spec-gate] 跑: S2 紅(")
+          and "t_red2 紅" in lines.get("S2", "") and "t_green2 綠" in lines.get("S2", ""), r.stdout[-800:])
+    check("③只綁一支的那條照舊只印那支的名字", lines.get("S3") == "[spec-gate] 跑: S3 紅(t_flip)", str(lines.get("S3")))
+    m = _load_lumos_inproc()
+    rows = [("S1", "kt" if i % 2 else "cs", "Case%d" % i, "green", "", "") for i in range(9)]
+    rows[7] = ("S1", "kt", "Case7", "red", "", "boom")
+    rows[8] = ("S1", "cs", "Case8", "weak", "結果檔:讀不到", "")
+    rows.append(("S2", "cs", "Only", "weak", "弱證據:一支都沒跑到", ""))
+    real = m._spec_gate_judge_items
+    m._spec_gate_judge_items = lambda *a, **kw: (rows, None)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            verdicts, got_rows = m._spec_gate_run_clauses(Path(d), {}, [], lambda pl: "python", lambda pl: [])
+    finally:
+        m._spec_gate_judge_items = real
+    out = {ln.split()[2]: ln for ln in buf.getvalue().splitlines() if ln.startswith("[spec-gate] 跑: S")}
+    s1 = out.get("S1", "")
+    check("④綁九支(七綠、一紅、一弱證據):不是綠的兩支排最前面、帶名字與結果,再列四支綠的,其餘講「另有 3 支:綠 3」",
+          s1.startswith("[spec-gate] 跑: S1 紅(Case7 紅、Case8 弱證據:結果檔:讀不到、Case0 綠、Case1 綠、Case2 綠、Case3 綠;另有 3 支:綠 3)")
+          and "Case4" not in s1, s1)
+    rows7 = [("S1", "kt", "K%d" % i, "red" if i < 7 else "weak", "", "") for i in range(8)]
+    m._spec_gate_judge_items = lambda *a, **kw: (rows7, None)
+    buf7 = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf7):
+            m._spec_gate_run_clauses(Path(d), {}, [], lambda pl: "python", lambda pl: [])
+    finally:
+        m._spec_gate_judge_items = lambda *a, **kw: (rows, None)
+    check("④b 綁八支(七紅、一弱證據):列前六支,其餘講「另有 2 支:紅 1、弱證據 1」",
+          "K5 紅;另有 2 支:紅 1、弱證據 1)" in buf7.getvalue() and "K6" not in buf7.getvalue(), buf7.getvalue())
+    check("⑤只綁一支、判弱證據的那條照舊印原因", out.get("S2") == "[spec-gate] 跑: S2 弱證據(Only;弱證據:一支都沒跑到)", str(out.get("S2")))
+    check("⑥整條的判定照舊:先綠後紅留第一支不是綠的那支", verdicts.get("S1") == ("red", "", "Case7") and s1.startswith("[spec-gate] 跑: S1 紅(")
+          and got_rows == rows, str(verdicts))
+    rows2 = [("S1", "cs", "A", "green", "", ""), ("S1", "kt", "B", "weak", "結果檔:讀不到", "")]
+    m._spec_gate_judge_items = lambda *a, **kw: (rows2, None)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            m._spec_gate_run_clauses(Path(d), {}, [], lambda pl: "python", lambda pl: [])
+    finally:
+        m._spec_gate_judge_items = real
+    check("⑦多支裡判弱證據的那支帶著原因印", "[spec-gate] 跑: S1 弱證據(A 綠、B 弱證據:結果檔:讀不到)" in buf.getvalue(), buf.getvalue())
+    rows3 = [("S1", "cs", "A", "green", "結果檔裡綁的那支執行了 2 筆", ""), ("S1", "kt", "B", "green", "", ""), ("S1", "kt", "C", "red", "紅的說明不印", "")]
+    m._spec_gate_judge_items = lambda *a, **kw: (rows3, None)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            m._spec_gate_run_clauses(Path(d), {}, [], lambda pl: "python", lambda pl: [])
+    finally:
+        m._spec_gate_judge_items = real
+    check("⑧多支裡綠的那支有說明(例:讀不出支數、結果檔數到幾筆)也照印,跟只綁一支時一樣;紅的那支照舊不印說明",
+          "[spec-gate] 跑: S1 紅(A 綠:結果檔裡綁的那支執行了 2 筆、B 綠、C 紅)" in buf.getvalue(), buf.getvalue())
 
 
 def t_spec_gate_writes_run_record():
