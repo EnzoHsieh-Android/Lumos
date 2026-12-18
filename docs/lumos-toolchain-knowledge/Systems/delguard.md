@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-08-11
-updated: 2026-12-10
+updated: 2026-12-18
 about_code_stamp: batch-2026-08-23/2026-08-23/20d0869a4d67
 aliases: []
 self_audit: sonnet/2026-08-21
@@ -31,6 +31,7 @@ summary: |-
   DEP:[[Systems/cochange-guard]](同型 advisory 前例,Gate CC 鄰位)｜scripts/hooks/pre-commit Gate DG｜find_vault/_cochange_repo_root 共用 helper
   TEST:t_delguard(scripts/test_lumos.py,85 條:S1 抽取/信心/掃描/S2/S3/fail-open/deadline/邊界輸入/鑑別力翻紅驗證)+t_precommit_whitelist_drift_guard 擴充;全量 2515/0@95c4224
   WHY:JSON 檔被刪的行只把鍵名當識別字,字串值不抽 [出處:2026-12-10 C# 實驗小修第一批 K] [因:刪掉 .lumos/config.json 裡 init 寫的說明字串(內含 lumos init),被報成被刪符號 lumos 還在筆記裡被提到] [不選:整支 JSON 檔不抽(改名的設定鍵還在筆記裡被提到也值得提醒)] [test:t_csharp_lab_fixes_batch2]
+  WHY:判「別處還有沒有人用」改成先整批問一次有沒有任何一個還活著、有才逐個符號問,每次找到第一處就停 [出處:2026-12-18 [[Issues/提交時查刪掉的東西會超時放行]]] [因:一次帶多個固定字串、把命中行全印回來的搜法,常見符號與罕見符號混在一起時耗時暴增(本 repo 十個符號 50 秒、時限 15 秒;11 與 12 月治理帳記到的 323 筆全是超時放行)] [不選:單一樣式的正規式一次搜(40 個符號 4 到 6 秒,比逐個問的 2.5 秒慢,還要把所有命中行讀回來)] [代價:符號多又大半還活著時,要開的 git 程序數等於符號數(上限 40)] [test:t_delguard_confidence_fits_deadline_on_big_files]
 verified_by:
   - "[[Verification/2026-08-11_delguard落地]]"
   - "[[Verification/2026-08-21_L4交叉審計30節點清帳]]"

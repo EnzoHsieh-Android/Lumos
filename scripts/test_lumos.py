@@ -70251,6 +70251,101 @@ def t_delguard_excludes_prose_dirs():
     check("delguard/行為: 一般程式刪掉的符號照樣抽(不是整個關掉)",
           "zzzRealCodeSymbol" in toks, str(toks)[:200])
 
+def t_delguard_confidence_fits_deadline_on_big_files():
+    """「刪掉的符號別處還有沒有人用」那一步在大檔上要在時限內跑完,而且判的結果不變
+    ([[Issues/提交時查刪掉的東西會超時放行]])。
+
+    出身:2026-12-18 量本 repo 一次真實合併的改動,十個被刪符號光這一步就 50 秒(時限 15 秒),
+    整道檢查超時放行;治理帳上 11、12 月記到的 323 筆全是超時。慢的是「一次帶很多個固定字串去搜」
+    這種搜法在大檔上的耗時(兩支十幾萬行以上的檔佔掉全部時間),跟提交裡有沒有大的卷證檔無關。
+
+    做法:假專案放一支 12 萬行、每行都有常見字的檔,問 30 個符號(一半還活著、一半沒人用)。
+    翻紅釘:改回一次帶多個固定字串搜 → ①紅(本機 git 2.39 量到超過時限);把路徑也算進內容、不排除散文與建置資料夾、
+    不看詞界 → ②③④紅;不管時限 → ⑤紅;每次問都重給完整時限(不扣掉前面用掉的)→ ⑪紅;git 失敗當成沒命中 → ⑥紅;改看工作目錄 → ⑨紅;整批都沒人用時判成 low → ⑩紅。
+    「先整批問一次」拿掉結果不變、只會變慢,由 t_delguard 裡「40 個都不存在的符號 1 秒內」那條守。"""
+    print("t_delguard_confidence_fits_deadline_on_big_files")
+    import shutil as _sh
+    import subprocess as _sp
+    import tempfile as _tf
+    import time as _tm
+    m = _load_lumos_inproc()
+    root = Path(_tf.mkdtemp(prefix="gctl-dgbig-"))
+    try:
+        def git(*a):
+            return _sp.run(["git", "-C", str(root), *a], capture_output=True, text=True, check=True)
+        git("init", "-q")
+        alive = ["module", "tree", "search", "known", "lens", "Tests", "Android", "check", "node", "path",
+                 "name", "value", "result", "lines", "text"]
+        dead = ["zzDeadSym%d" % i for i in range(15)]
+        (root / "src").mkdir()
+        (root / "src" / "big.py").write_text("".join(
+            "    v%d = module.tree(search, known, lens) + Tests.Android(check, node, path, name, value, result, lines, text)  # %d\n" % (i, i)
+            for i in range(120000)), encoding="utf-8")
+        # 只有路徑撞名、內容沒有 → 不算還活著
+        (root / "src" / "zzDeadSym0.py").write_text("x = 1\n", encoding="utf-8")
+        # 只在散文、帳本、建置資料夾與圖譜裡出現 → 不算還活著
+        for rel in ("governance/a.py", "docs/b.py", "kg/Systems/n.md", "node_modules/p/c.js", "build/d.py"):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("zzDeadSym1 zzDeadSym2\n", encoding="utf-8")
+        # 只當成更長識別字的一部分出現 → 不算還活著
+        (root / "src" / "sub.py").write_text("zzDeadSym3Extra = 1\nmy_zzDeadSym4 = 2\n", encoding="utf-8")
+        git("add", "-A")
+        # 已追蹤的檔在加進索引之後才改出來的內容不算(看的是這次要提交的快照)
+        (root / "src" / "sub.py").write_text("zzDeadSym3Extra = 1\nmy_zzDeadSym4 = 2\nzzDeadSym5 = 3\n", encoding="utf-8")
+        toks = [t for pair in zip(alive, dead) for t in pair]
+        t0 = _tm.monotonic()
+        conf = m._delguard_confidence(toks, str(root), "kg", timeout=15.0)
+        secs = _tm.monotonic() - t0
+        check("①12 萬行的檔、30 個符號,在 15 秒時限內判完", secs < 15.0, "花了 %.1f 秒" % secs)
+        check("②還活著的 15 個都判 low", [t for t in alive if conf.get(t) != "low"] == [], str(conf))
+        check("③沒人用的 15 個都判 high(含只有路徑撞名、只在散文與建置資料夾與圖譜出現的)",
+              [t for t in dead if conf.get(t) != "high"] == [], str({t: conf.get(t) for t in dead}))
+        check("④只是更長識別字的一部分不算還活著", conf.get("zzDeadSym3") == "high" and conf.get("zzDeadSym4") == "high", str(conf))
+        try:
+            m._delguard_confidence(toks, str(root), "kg", timeout=0.0001)
+            check("⑤時限用完要丟逾時(呼叫端才會記成超時降級)", False, "沒丟例外")
+        except _sp.TimeoutExpired:
+            check("⑤時限用完要丟逾時(呼叫端才會記成超時降級)", True, "")
+        nogit = Path(_tf.mkdtemp(prefix="gctl-dgbig-nogit-"))
+        try:
+            try:
+                got = m._delguard_confidence(["zzDeadSym1"], str(nogit), "kg", timeout=15.0)
+                check("⑥git 搜尋失敗要丟錯,不能當成沒命中", False, str(got))
+            except RuntimeError:
+                check("⑥git 搜尋失敗要丟錯,不能當成沒命中", True, "")
+        finally:
+            _sh.rmtree(nogit, ignore_errors=True)
+        check("⑦沒有符號回空表", m._delguard_confidence([], str(root), "kg") == {}, "")
+        check("⑧只問一個符號也判得對(活的 low、沒人用的 high)",
+              m._delguard_confidence(["module"], str(root), "kg") == {"module": "low"}
+              and m._delguard_confidence(["zzDeadSym9"], str(root), "kg") == {"zzDeadSym9": "high"}, "")
+        check("⑨只在工作目錄、還沒加進索引的內容不算還活著", conf.get("zzDeadSym5") == "high", str(conf.get("zzDeadSym5")))
+        check("⑩一次問兩個都沒人用的,兩個都判 high",
+              m._delguard_confidence(["zzDeadSym8", "zzDeadSym9"], str(root), "kg") == {"zzDeadSym8": "high", "zzDeadSym9": "high"}, "")
+        # ⑪整批問與逐個問共用同一個時限。用假時鐘(每問一次 git 就前進 0.3 秒)讓結果不看機器快慢:時限 0.5 秒,
+        # 第一次問拿到 0.5、第二次只剩 0.2、第三次之前時限已經用完,要丟逾時——不是每次都重給完整的 0.5 秒
+        real_run, real_mono, given = m.subprocess.run, m.time.monotonic, []
+
+        def counted_run(cmd, *a, **kw):
+            given.append(kw.pop("timeout", None))
+            return real_run(cmd, *a, **kw)
+        m.subprocess.run = counted_run
+        m.time.monotonic = lambda: 1000.0 + 0.3 * len(given)
+        try:
+            try:
+                got = m._delguard_confidence(["module", "tree", "search", "known"], str(root), "kg", timeout=0.5)
+                raised = False
+            except _sp.TimeoutExpired:
+                got, raised = None, True
+        finally:
+            m.subprocess.run, m.time.monotonic = real_run, real_mono
+        check("⑪多次問共用同一個時限:前面的問把時限用完,後面的不能再拿到完整時限",
+              raised and len(given) == 2 and abs((given[0] or 0) - 0.5) < 1e-6 and abs((given[1] or 0) - 0.2) < 1e-6,
+              "丟逾時=%s 各次拿到的時限=%s 結果=%s" % (raised, given, got))
+    finally:
+        _sh.rmtree(root, ignore_errors=True)
+
+
 def t_doctor_scans_do_not_grow_with_note_count():
     """體檢(doctor)裡兩段會掃整個專案的工作,次數不隨筆記數量增加:
     ①「計劃條款寫的測試名找不找得到」整段共用一份測試索引(原本每篇計劃各建一份,每份都把專案的測試檔重掃一遍);
@@ -71430,8 +71525,12 @@ def t_daily_wrapper_health_and_lock():
     print("  ✓ t_daily_wrapper_health_and_lock")
 
 
-def _wrapper_sandbox():
-    """搭一個能真的跑 daily-governance.sh 的假現場(五支子腳本都是 exit 0)。回 (root, governance 目錄)。"""
+def _wrapper_sandbox(hold=None):
+    """搭一個能真的跑 daily-governance.sh 的假現場(五支子腳本都是 exit 0)。回 (root, governance 目錄)。
+
+    hold(秒)有給時,持鎖期間的第一步與最後一步各往 governance/hold-events.log 記一行時刻
+    (第一步記 enter 後睡 hold 秒,最後一步記 leave),給「兩份有沒有同時持鎖」的測試排時間線用;
+    真腳本一個字都不改。"""
     import os as _os
     import tempfile as _tf
     _need_src("governance/daily-governance.sh")
@@ -71449,7 +71548,64 @@ def _wrapper_sandbox():
     lum = root / "scripts" / "lumos"
     lum.write_text("#!/usr/bin/env python3\nimport sys;sys.exit(0)\n", encoding="utf-8")
     _os.chmod(lum, 0o755)
+    if hold is not None:
+        ev = str(g / "hold-events.log")
+        mark = "import sys,time;open(sys.argv[1],'a').write('%s %r\\n' % (sys.argv[2], time.time()))"
+        first = g / "ai-governance-research.sh"      # 真腳本拿到鎖之後跑的第一步
+        first.write_text("#!/bin/bash\npython3 -c \"%s;time.sleep(float(sys.argv[3]))\" '%s' enter %s\nexit 0\n"
+                         % (mark, ev, hold), encoding="utf-8")
+        _os.chmod(first, 0o755)
+        # 最後一步(testmap build)記 leave;doctor 那一步不記
+        lum.write_text("#!/usr/bin/env python3\nimport sys,time\nif 'testmap' in sys.argv:\n"
+                       "    open(%r,'a').write('leave %%r\\n' %% time.time())\nsys.exit(0)\n" % ev, encoding="utf-8")
+        _os.chmod(lum, 0o755)
     return root, g
+
+
+def _lock_race_hogs():
+    """搶鎖測試期間把 CPU 佔滿(核心數兩倍、最多 24 支空轉行程),回行程清單;用完交給 _lock_race_hogs_stop。
+    ★為什麼要佔滿★:八份同時起跑、機器又閒的時候步調太整齊,壞掉的接管(先刪再建)也很少真的撞上
+    ——2026-12-18 本機量同一種改壞法:不佔 40 輪抓到 0 輪、佔 10 支 3 輪、佔 20 支 12 輪。
+    行程被排程打亂之後後到的才會刪到前一份剛建好的鎖。判法看時間重疊,機器再忙也不會誤報。
+    LUMOS_T_LOCK_HOGS 可改支數(0=不佔)。"""
+    import os as _os
+    import subprocess as _sp
+    try:
+        n = int(_os.environ.get("LUMOS_T_LOCK_HOGS", ""))
+    except ValueError:
+        n = min(24, 2 * (_os.cpu_count() or 2))
+    return [_sp.Popen([sys.executable, "-c", "while True: pass"], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+            for _ in range(max(0, n))]
+
+
+def _lock_race_hogs_stop(hogs):
+    for h in hogs:
+        try:
+            h.kill()
+            h.wait(timeout=10)
+        except Exception:
+            pass
+
+
+def _hold_overlaps(events):
+    """持鎖時間線 [(時刻, 'enter'|'leave'), …] → 同時持鎖的次數:照時刻排好之後,前一份還沒 leave 就又有一份 enter 算一次。
+    先後接手(前一份 leave 之後才 enter)不算——那是鎖正常換人。"""
+    held, bad = 0, 0
+    for _t, kind in sorted(events):
+        if kind == "enter":
+            bad += 1 if held else 0
+            held += 1
+        else:
+            held = max(0, held - 1)
+    return bad
+
+
+def _read_hold_events(path):
+    ev = []
+    for ln in (path.read_text(encoding="utf-8").splitlines() if path.exists() else []):
+        kind, _sp, t = ln.partition(" ")
+        ev.append((float(t), kind))
+    return ev
 
 
 def t_daily_wrapper_takeover_is_atomic():
@@ -71462,31 +71618,62 @@ def t_daily_wrapper_takeover_is_atomic():
     ——兩份會同時寫同一批 log、各自寫健康檔互相蓋掉。
 
     改成用 mv 把舊鎖原子搬走:兩個接管者只有一個的 rename 會成功。
+
+    ★判的是「持鎖的時間有沒有重疊」,不是「幾份印了開始」★([[Issues/每日治理接管測試把先後接手算成雙開]]):
+    沙盒裡整支腳本原本只持鎖零點幾秒,晚到的行程在前一份放鎖之後合法拿到鎖也會印開始,
+    舊判法把這種先後接手算成雙開(CI 忙的時候偶發紅)。現在讓拿到鎖的那一份在第一步多待一段時間、
+    第一步與最後一步各記一個時刻,排成時間線看有沒有兩份同時在裡面;跟機器快慢無關。
+    量不到的:兩份的重疊只落在「拿到鎖到第一步之前」或「最後一步之後到放鎖」那幾十毫秒裡的情況。
     """
     import os as _os
     import shutil as _sh
     import subprocess as _sp
     import time as _tm
-    root, g = _wrapper_sandbox()
+    root, g = _wrapper_sandbox(hold=0.3)
+    hogs = _lock_race_hogs()
     try:
         lock = g / ".daily-governance.lock"
-        doubled = 0
+        evlog = g / "hold-events.log"
+        doubled, handover, never, first_bad = 0, 0, 0, None
         # ★輪數要夠★:修完第一版(改用 mv 搬走)之後量到的殘餘漏網率約 1/12,
-        # 8 輪只有一半機率抓得到。20 輪約 5 秒,還在超時上限的三十分之一內。
+        # 8 輪只有一半機率抓得到。
         rounds = 20
         for _ in range(rounds):
             _sh.rmtree(lock, ignore_errors=True)
+            if evlog.exists():
+                evlog.unlink()
             lock.mkdir()
             (lock / "pid").write_text("999999", encoding="utf-8")   # 確定死透
             _os.utime(lock, (0, _tm.time() - 7200))                 # 鎖齡 2 小時
             procs = [_sp.Popen(["bash", str(g / "daily-governance.sh")],
                                stdout=_sp.PIPE, stderr=_sp.DEVNULL, text=True) for _ in range(8)]
             outs = [p.communicate(timeout=120)[0] for p in procs]
-            if sum(1 for o in outs if "wrapper 開始" in o) > 1:
+            ev = _read_hold_events(evlog)
+            started = sum(1 for o in outs if "wrapper 開始" in o)
+            if started != sum(1 for _t, k in ev if k == "enter") or started != sum(1 for _t, k in ev if k == "leave"):
+                never += 1      # 時間線跟「印了開始」的份數對不上:量法自己壞了,不能當成沒雙開
+            if _hold_overlaps(ev):
                 doubled += 1
-        check("★八個行程搶同一把殘鎖,不准有任何一輪雙開★",
-              doubled == 0, "%d/%d 輪雙開" % (doubled, rounds))
+                first_bad = first_bad or sorted(ev)
+            elif started > 1:
+                handover += 1
+            if started == 0:
+                never += 1
+        check("★前置★ 每一輪都有人拿到鎖,而且時間線的進出筆數跟印了開始的份數一致(量法有在量)",
+              never == 0, "%d/%d 輪對不上" % (never, rounds))
+        check("★八個行程搶同一把殘鎖,不准有任何一輪兩份同時持鎖★",
+              doubled == 0, "%d/%d 輪同時持鎖;第一個出事那輪的時間線:%s" % (doubled, rounds, first_bad))
+        if handover:
+            print("  · 這次有 %d/%d 輪是先後接手(前一份放鎖後另一份才拿到,不算雙開)" % (handover, rounds))
+        # 量法自己的對照:同時與先後要分得出來
+        check("量法:兩份區間重疊算一次同時持鎖",
+              _hold_overlaps([(1.0, "enter"), (1.1, "enter"), (1.3, "leave"), (1.4, "leave")]) == 1, "")
+        check("量法:前一份 leave 之後才 enter 是先後接手,不算",
+              _hold_overlaps([(1.0, "enter"), (1.3, "leave"), (1.31, "enter"), (1.6, "leave")]) == 0, "")
+        check("量法:三份同時在裡面算兩次",
+              _hold_overlaps([(1.0, "enter"), (1.1, "enter"), (1.2, "enter"), (1.5, "leave"), (1.6, "leave"), (1.7, "leave")]) == 2, "")
     finally:
+        _lock_race_hogs_stop(hogs)
         _sh.rmtree(root, ignore_errors=True)
     print("  ✓ t_daily_wrapper_takeover_is_atomic")
 
