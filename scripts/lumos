@@ -87982,7 +87982,7 @@ _LENS_EVIDENCE_FAIL_REASONS = {
     "sha_mismatch": "證據包的 sha256 跟標記行寫的不同(檔被換過,或標記行貼錯、少了 #<64 碼 sha256>)",
     "bad_json": "證據包不是合法的 JSON 物件",
     "bad_version": "證據包的格式版本不是 evidence_pack_v1",
-    "range_mismatch": "證據包檔頭的 base、head 跟這次派工的範圍不同(貼錯輪,或沿用了上一輪的標記行)",
+    "range_mismatch": "證據包檔頭的範圍跟這次的範圍對不上(貼錯輪、沿用了上一輪的標記行,或證據包的範圍不在這次範圍裡)",
     "bad_shape": "證據包的 items 或 sources 形狀不對(不是清單、元素不是物件,或 id、rule、source、state、omitted 型別不對)",
     "internal": "讀證據包或組字時出了未預期的錯",
 }
@@ -88033,18 +88033,31 @@ def _lens_evidence_doc(root, value, json_errors=(ValueError, UnicodeDecodeError)
 
 
 def _lens_evidence_read(root, value, diff_range):
-    """--evidence=<路徑>#<sha256> → (失敗代碼 or None, 證據包物件)。路徑相對 repo 根、只收 governance/review-reports/ 底下(同寫檔);
+    """--evidence=<路徑>#<sha256> → (失敗代碼 or None, 證據包物件, 比派工範圍窄時的 (起點, 終點) or None)。
+    路徑相對 repo 根、只收 governance/review-reports/ 底下(同寫檔);
     讀檔照 spec-freeze 的工作樹讀檔防護(_repo_walk_lstat 逐段 lstat、O_NOFOLLOW 開檔、讀上限加一位元組判超長);
-    比對 sha256 → 解析 JSON → 核對格式版本(這四步是共用的 _lens_evidence_doc)→ ★核對檔頭 base、head 跟這次派工範圍兩端相同★
-    (貼錯輪時 sha256 照樣對得上)。"""
+    比對 sha256 → 解析 JSON → 核對格式版本(這四步是共用的 _lens_evidence_doc)→ ★核對檔頭的範圍★(貼錯輪時 sha256 照樣對得上):
+    兩端都等於派工範圍兩端就附(第三格 None)。不然三件都成立才附、第三格回證據包兩端:終點相同、派工起點是證據包起點的祖先、
+    證據包起點是終點的祖先而且不等於終點(另一條分支上的起點、反向範圍擋在這裡)。檔頭兩端先驗是完整提交編號的形狀才交給 git;
+    祖先判斷回 1 或 git 失敗都記 range_mismatch(派工端失敗值是封閉集合,不為 git 失敗新增值)。
+    (Projects/證據包起點不必在主線_計劃 範圍 3)"""
     code, doc, _got = _lens_evidence_doc(root, value)
     if code:
-        return code, None
+        return code, None, None
     parts = _lens_range_ok(diff_range)
     b, h = (_lens_full_sha(root, parts[0]), _lens_full_sha(root, parts[1])) if parts else (None, None)
-    if not (b and h) or doc.get("base") != b or doc.get("head") != h:
-        return "range_mismatch", None
-    return None, doc
+    db, dh = doc.get("base"), doc.get("head")
+    if not (b and h) or not all(isinstance(x, str) and _LENS_SHA_RE.match(x) for x in (db, dh)) or dh != h:
+        return "range_mismatch", None, None
+    if db == b:
+        return None, doc, None
+    if db == dh:
+        return "range_mismatch", None, None
+    for anc, desc in ((b, db), (db, dh)):
+        r = _lens_git(root, "merge-base", "--is-ancestor", anc, desc)
+        if r is None or r.returncode != 0:
+            return "range_mismatch", None, None
+    return None, doc, (db, dh)
 
 
 def _lens_evidence_load(root, path):
@@ -88079,8 +88092,17 @@ def _lens_evidence_item_line(it):
     return f"- {iid} {_lens_evidence_name(it.get('source'), 80)} {_lens_evidence_name(it.get('rule'), 120)} {_lens_evidence_name(it.get('file'))}:{ln}"
 
 
-def _lens_evidence_text(doc):
-    """證據包段:來源狀態列(含各來源「另有 N 筆沒寫進來」)→ 密鑰命中逐條必答小節(還沒放行的,最多 50 筆)→ 已放行的密鑰命中小節
+def _lens_evidence_narrow_lines(narrow):
+    """證據包比派工範圍窄時多出的那一行(工具寫死的字,兩端各取完整編號前 12 碼);不窄回空清單。"""
+    if not narrow:
+        return []
+    return [f"這份證據包只涵蓋 {narrow[0][:12]}..{narrow[1][:12]} 這一段,比派工範圍窄;新增告警那一欄拿 {narrow[0][:12]} 那版當比較基準。"]
+
+
+def _lens_evidence_text(doc, narrow=None):
+    """narrow(選填):證據包比派工範圍窄時的 (起點, 終點) 完整編號(_lens_evidence_read 驗過形狀),開頭說明後面多一行講涵蓋哪一段;
+    不給時輸出跟原本逐字相同。
+    證據包段:來源狀態列(含各來源「另有 N 筆沒寫進來」)→ 密鑰命中逐條必答小節(還沒放行的,最多 50 筆)→ 已放行的密鑰命中小節
     (帶指紋,最多 50 筆;沒有就不印)→ 其他證據(只有這部分受
     _LENS_TEXT_MAX 一半的上限,放不下從尾端刪、印「另有 N 筆沒列」)。指示句是工具寫死的字、在注入框外;外來字串都在框內、過名字出口。"""
     rows = [r for r in doc.get("sources") or [] if isinstance(r, dict)]
@@ -88092,7 +88114,7 @@ def _lens_evidence_text(doc):
         om = r.get("omitted")
         more = f";另有 {om} 筆沒寫進來" if isinstance(om, int) and not isinstance(om, bool) and om > 0 else ""
         st_lines.append(f"- {_lens_evidence_name(r.get('source'), 80)}:{state}{detail}{more}")
-    out = [_LENS_EVIDENCE_HEAD, _frame_injected("\n".join(st_lines))]
+    out = [_LENS_EVIDENCE_HEAD, *_lens_evidence_narrow_lines(narrow), _frame_injected("\n".join(st_lines))]
     sec = [it for it in items if it.get("source") == _EVIDENCE_SECRET_SOURCE and it.get("waived") is not True]
     waived = [it for it in items if it.get("source") == _EVIDENCE_SECRET_SOURCE and it.get("waived") is True]
     other = [it for it in items if it.get("source") != _EVIDENCE_SECRET_SOURCE]
@@ -88134,10 +88156,10 @@ def _dispatch_lens_evidence(diff_range, repo, value):
             print(f"提醒:{w}", file=sys.stderr)
         if cfg["mode"] == "off":
             return "", None
-        code, doc = _lens_evidence_read(root, value, diff_range)
+        code, doc, narrow = _lens_evidence_read(root, value, diff_range)
         if code:
             return _lens_evidence_fail_text(code), code
-        return _lens_evidence_text(doc), None
+        return _lens_evidence_text(doc, narrow), None
     except Exception as e:
         print(f"提醒:證據包段算不出來({e.__class__.__name__}),這次只附說明;圖譜那段照常", file=sys.stderr)
         return _lens_evidence_fail_text("internal"), "internal"
@@ -90110,7 +90132,7 @@ def _evidence_pack_rel(root, outp):
 
 def cmd_evidence_pack(diff_range, out, as_json=False):
     """lumos evidence-pack <base>..<head> --out governance/review-reports/<編號>/rN-evidence.json [--json]。
-    範圍檢查照 dispatch-lens(base 不在主線 rc4、base 等於 head rc2);--out 照 spec-freeze(_spec_freeze_out_path、_spec_freeze_out_ok、
+    範圍檢查見 _evidence_pack_range(起點跟主線找不到分岔點 rc4、base 等於 head rc2;起點在分支上照樣產、寫完多印一行提醒);--out 照 spec-freeze(_spec_freeze_out_path、_spec_freeze_out_ok、
     _write_bytes_atomic);產生過程包在兩段式中斷裡(第一個 SIGTERM/SIGHUP/Ctrl-C 收掉檢查工具與暫存、不寫檔、rc130;第二個強制結束)。
     寫完印 `LUMOS-EVIDENCE: <repo 根起算的相對路徑>#<sha256>`。每種失敗 --json 都印 {"pack_fail": 代碼}(_EVIDENCE_PACK_FAIL_CODES;
     --out 太長是 out_too_long,上限見 _review_reports_out_too_long)。"""
@@ -90133,7 +90155,7 @@ def _evidence_pack_run(diff_range, out, as_json, cwd, fail):
     got = _evidence_pack_range(root, diff_range, fail)
     if isinstance(got, int):
         return got
-    b, h = got
+    b, h, fork = got
     outp = _evidence_pack_out_check(root, cwd, out, fail)
     if isinstance(outp, int):
         return outp
@@ -90142,11 +90164,30 @@ def _evidence_pack_run(diff_range, out, as_json, cwd, fail):
         st.on_force = _evidence_pack_on_force   # 第二個訊號強制結束前先收檢查工具群組(比照 _lint_wt_on_term)
         with _choice_shard_hold_lint_reg():     # 借子程序登記表(既有的佔用寫法;已有登記就不動):檢查工具群組與 lintbase 暫存目錄都登記,中斷與正常結束都收
             rows, items = _evidence_pack_collect(root, rng)
-    return _evidence_pack_write(root, outp, out, _evidence_pack_build(b, h, rows, items), as_json, fail)
+    rc = _evidence_pack_write(root, outp, out, _evidence_pack_build(b, h, rows, items), as_json, fail)
+    if rc == 0 and fork:   # 證據包檔寫成功之後才印(範圍、輸出位置被擋或被中斷都走不到這裡)
+        print(f"提醒:範圍起點 {b[:12]} 不在本機看到的主線上,跟主線的分岔點是 {fork[:12]};新增告警那一欄拿起點那版當比較基準,"
+              f"要看整條分支對主線的結果,用分岔點當起點另出一份", file=sys.stderr)
+    return rc
+
+
+# 證據包範圍檢查擋下時的說明(鍵是 _lens_trusted_ref 的原因碼,另加 shallow;放法照 _TRUSTED_REF_WHY_EVIDENCE 那幾份)。
+# 不用 _TRUSTED_REF_WHY_EVIDENCE:那份講的是「開關退回預設」,這裡是擋下(Projects/證據包起點不必在主線_計劃 範圍 1)。
+_EVIDENCE_PACK_RANGE_WHY = {
+    "no-mainline": "本機找不到主線(main/master),算不出範圍起點跟主線的分岔點",
+    "no-common-ancestor": "範圍起點跟主線沒有共同祖先,算不出分岔點",
+    "shallow": "這是淺層複製,歷史不完整、算不出範圍起點跟主線的分岔點;先把歷史補齊(git fetch --unshallow)再跑",
+    "git-failed": "算不出範圍起點跟主線的分岔點(git 失敗或逾時)",
+}
 
 
 def _evidence_pack_range(root, diff_range, fail):
-    """範圍檢查照 dispatch-lens:→ (base, head) 完整提交編號,或 fail 回的 rc。base 不在主線(含找不到主線)rc4、base 等於 head rc2。"""
+    """範圍檢查 → (base, head, 分岔點或 None) 完整提交編號,或 fail 回的 rc。
+    起點跟主線找得到分岔點就放行(_lens_trusted_ref;這裡不讀宣告,要的是分岔點與原因碼,所以不走包一層的 _trusted_decl_ref):
+    起點在主線上時分岔點就是起點本身,第三格回 None;起點在分支上時第三格是分岔點(寫檔成功後印提醒用)。
+    找不到分岔點 rc4、base_not_mainline(這個值在證據包的意思是「起點跟主線找不到分岔點」,跟派工鏡頭同名的那個不同義);
+    git merge-base 回 1 時先看是不是淺層複製(淺層裡真的有共同祖先也回 1),是就講淺層。base 等於 head rc2(排在分岔點之後)。
+    終點不做主線檢查。(Projects/證據包起點不必在主線_計劃)"""
     parts = _lens_range_ok(diff_range)
     if parts is None:
         return fail("bad_range", "範圍要長成 <base>..<head>(恰好一個 ..、兩端都有、不能是 ... 或 - 開頭)")
@@ -90155,13 +90196,18 @@ def _evidence_pack_range(root, diff_range, fail):
     b, h = _lens_full_sha(root, parts[0]), _lens_full_sha(root, parts[1])
     if not b or not h:
         return fail("git_failed", "範圍兩端解析不到完整提交編號")
-    ml = _mainline_ref(root)
-    anc = _lens_git(root, "merge-base", "--is-ancestor", b, ml[1]) if ml is not None else None
-    if anc is None or anc.returncode != 0:   # 找不到主線也算:base 主線可達這件事判不了(同 dispatch-lens 只信主線可達的 base)
-        return fail("base_not_mainline", f"base 不在主線{' ' + ml[0] if ml else '(找不到 main/master)'}的歷史上", 4)
+    fork, why = _lens_trusted_ref(root, b)
+    if not fork:
+        if why == "no-common-ancestor":
+            import subprocess as _sp
+            try:
+                why = "shallow" if _git_is_shallow(root, timeout=20) else why
+            except _sp.TimeoutExpired:
+                why = "git-failed"
+        return fail("base_not_mainline", _EVIDENCE_PACK_RANGE_WHY.get(why) or _EVIDENCE_PACK_RANGE_WHY["git-failed"], 4)
     if b == h:
         return fail("empty_range", f"範圍 {_kill_esc(diff_range)} 是空的(起點等於終點)")
-    return b, h
+    return b, h, (None if fork == b else fork)
 
 
 def _evidence_pack_out_check(root, cwd, out, fail):
@@ -106724,7 +106770,7 @@ HELP_WHEN = {
     "test-tools": "選擇點寫回要附一支會紅的測試、但畫面、ViewModel、資料庫、對外呼叫那幾層寫不出來時:`lumos test-tools --file <卡住的那支檔>` 照技術棧與情境列可以用的測試工具(解什麼、成本、坑、什麼時候不該用、官方文件),並標專案已經有還是還沒有;`--stack <kotlin|csharp> [--situation <情境>]` 直接看某一類,不帶參數看整個專案。只讀:不安裝、不改專案。choice-kill 結尾有存活、situation-rule 綁的測試沒紅時也會自己印短版。",
     "arch-template": "Android 專案要採用目標架構(MVVM 加 DDD)時:先照技能文件 target-arch-android-template.md 問人六個開關,再敲 `lumos arch-template android --root <根套件> --scope <目錄> --modules … --legacy … --usecase … --ddd … --interfaces … --ui-state …` 看預覽,用 `--print node|targets|legacy|test` 取單段原文存檔。只讀,不寫任何檔。C# 後端(分層加 DDD)用 `lumos arch-template csharp --root <根命名空間> --scope <各層專案目錄> --modules … --legacy … --ddd … --events …`,架構測試那一段是 ArchUnitNET 測試專案的多支檔。",
     "spec-freeze": "設計審派工前凍結計劃:計劃在會談目錄時敲 `lumos spec-freeze <計劃> --out governance/review-reports/<編號>/rN-snapshot.md`;計劃在別的工作樹時,先在那裡敲 `lumos spec-freeze <計劃>`(不帶 --out,只建不掛分支的提交、印那一行),再回會談目錄敲 `lumos spec-freeze <完整提交編號>:<路徑> --out governance/review-reports/<編號>/rN-snapshot.md`。印的那行 `LUMOS-SPEC: <完整提交編號>:<路徑>` 貼進派工詞(只對 Claude 編排有效)。不動分支、ref 與 index;--out 只收執行所在 repo 的 governance/review-reports/ 底下,已存在而且內容不同就拒絕。",
-    "evidence-pack": "代碼審派工前(凍結材料那一步,放背景跑):`lumos evidence-pack <base>..<head> --out governance/review-reports/<編號>/rN-evidence.json`,範圍跟那一輪凍結 patch 相同。把三個來源——新增告警閘、pitfalls、秘密掃描(secret-scan)——的結果收成證據包(只有來源、規則、檔、行與編號,密鑰命中另帶指紋,不附程式片段與工具訊息;專案沒開秘密掃描時會有一列「資安沒掃到:off」,是照實講不是錯),印的那行 `LUMOS-EVIDENCE: <路徑>#<sha256>` 貼進派工詞(只對 Claude 編排有效),派工鏡頭把證據包段放在最前面。--out 已存在而且內容不同就拒絕。",
+    "evidence-pack": "代碼審派工前(凍結材料那一步,放背景跑):`lumos evidence-pack <base>..<head> --out governance/review-reports/<編號>/rN-evidence.json`,範圍跟那一輪凍結 patch 相同(分段審查時兩者都用分段範圍:起點可以是功能分支上的提交,只要跟主線找得到分岔點;寫完會多印一行提醒,派工詞的 LUMOS-IMPACT 寫分岔點起算的範圍)。把三個來源——新增告警閘、pitfalls、秘密掃描(secret-scan)——的結果收成證據包(只有來源、規則、檔、行與編號,密鑰命中另帶指紋,不附程式片段與工具訊息;專案沒開秘密掃描時會有一列「資安沒掃到:off」,是照實講不是錯),印的那行 `LUMOS-EVIDENCE: <路徑>#<sha256>` 貼進派工詞(只對 Claude 編排有效),派工鏡頭把證據包段放在最前面。--out 已存在而且內容不同就拒絕。",
     "dispatch-lens": "代碼審派工詞的固定席鏡頭:Claude 側 hook 自動叫;Codex 編排時派工前一刻敲 `--arm <base>..<head> --seats N`(子代理開場各領一席,10 分 TTL),派完 `--disarm`。手動看內容給 <base>..<head>(從 base 讀,合約行原文附上、隱藏字元轉成看得見的寫法;base 不在主線→rc4 放行)。",
     "verify": "比對驗證器檔案指紋與基準線,不符 rc1。",
     "approve": "刻意改了驗證器,重算指紋寫回基準線並留理由。",
@@ -107786,10 +107832,10 @@ def main():
     p.add_argument("--arch-target", dest="lens_arch_target", action="store_true",
                    help="架構對齊席用:改動檔落在 .lumos/config.json arch_targets 宣告範圍內時,附目標架構節點的 RULE 行(hook 看到 LUMOS-ARCH-TARGET: on 才傳)")
     p.add_argument("--evidence", dest="lens_evidence", default=None, metavar="<路徑>#<sha256>",
-                   help="代碼審用:附 lumos evidence-pack 寫的證據包(路徑相對 repo 根、在 governance/review-reports/ 底下;核對 sha256 與範圍兩端),"
+                   help="代碼審用:附 lumos evidence-pack 寫的證據包(路徑相對 repo 根、在 governance/review-reports/ 底下;核對 sha256 與範圍:終點要相同,起點相同、或證據包的範圍落在派工範圍裡),"
                         "證據包段排在最前面;讀不到附一行說明、派工照常。hook 看到 LUMOS-EVIDENCE: 標記行才傳(寫成 --evidence=<值> 一個參數)")
     p = sub.add_parser("evidence-pack", help="代碼審派工前:把新增告警閘、pitfalls、秘密掃描三個來源的結果收成證據包卷證檔(沒開秘密掃描時有一列「資安沒掃到:off」),印出要貼進派工詞的 LUMOS-EVIDENCE: <路徑>#<sha256>")
-    p.add_argument("pack_range", help="範圍,恰好 <base>..<head>,跟那一輪凍結 patch 相同(代碼審是 merge-base..HEAD 的完整範圍);base 必須在主線歷史上")
+    p.add_argument("pack_range", help="範圍,恰好 <base>..<head>,跟那一輪凍結 patch 相同(代碼審是 merge-base..HEAD 的完整範圍);base 不必在主線上,但要跟主線找得到分岔點")
     p.add_argument("--out", dest="pack_out", required=True,
                    help="證據包寫到哪:只收執行所在 repo 的 governance/review-reports/ 底下(例:governance/review-reports/<編號>/rN-evidence.json);"
                         "已存在而且內容不同就拒絕")
