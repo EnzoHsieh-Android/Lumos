@@ -34785,9 +34785,13 @@ class _ChoiceCsRun:
     (None=還沒暖身成功)、每條基準指令的附帶資訊 info[cmd] = {"why": 基準不綠要多講的原因, "seen": 同名用的 {方法名: 類別集合},
     "res": 基準那一次離開碼 0 時的結果(看綁定的那支有沒有被執行用;整套一起跑時同一條指令守好幾支測試,要各看各的)}。"""
 
-    def __init__(self, row, deadline, scratch, wt):
+    def __init__(self, row, deadline, scratch, wt, reuse=True):
         self.row, self.deadline, self.scratch, self.wt = row, deadline, scratch, wt
         self.warm, self.info = None, {}
+        # 同一份壞版只建置一次(Projects/CSharp改壞檢查同一壞法只建置一次_計劃 範圍 1 到 3):built 是「上一次 dotnet 呼叫建置的是哪一份壞版」的記號
+        # (被改的那支檔解開連結後的路徑, 寫進去的壞版全文),沒有把握就是 None;reuse 是沿用開不開(建物件的那一行讀環境變數後傳進來,恰好是 1 才關);
+        # mut_timeout 是 run_mut 最後那一次 dotnet 實際用的逾時上限(迴圈記逾時那一列的秒數用)
+        self.built, self.reuse, self.mut_timeout = None, bool(reuse), None
 
     def remaining(self):
         return None if self.deadline is None else self.deadline - time.monotonic()
@@ -34802,7 +34806,9 @@ class _ChoiceCsRun:
     def run(self, cmd, cwd, timeout):
         """跑一次:帶語言表那一列的環境變數(值是 None 的那個填這一次專用的新結果資料夾)、截斷時保留錯誤行 → (rc, 輸出, 耗時, 逾時, 結果或 None)。
         結果資料夾每次新建在隔離工作樹之外(工作樹上層那個暫存資料夾;沒有就系統暫存區),讀完就刪;逾時、中斷、例外的路也刪。逾時那次不讀結果。
-        建夾、填環境變數、跑、讀、刪都在共用的 _cs_trx_run(合約測試閘是它的第二個使用者),這裡只給選擇點這邊的參數。"""
+        建夾、填環境變數、跑、讀、刪都在共用的 _cs_trx_run(合約測試閘是它的第二個使用者),這裡只給選擇點這邊的參數。
+        每次呼叫先把「上一次建置的是哪一份壞版」的記號清成空:基準與暖身走這裡、建置的是原版;壞法那一次由 run_mut 在跑完之後照條件重新設。"""
+        self.built = None
         return _cs_trx_run(cmd, cwd, timeout, self.row["keep_re"], self.row, "lumos-trx-", self.scratch)
 
     def baseline(self, cmd, cwd, limit, hk):
@@ -34830,6 +34836,37 @@ class _ChoiceCsRun:
         info["seen"] = _choice_cs_seen(res)
         return rc, tail, el, to
 
+    def _mut_once(self, cmd, cwd, b_elapsed, floor):
+        """壞法的一次 dotnet 呼叫:逾時上限當場算(每跑一次算一次,剩下的總時限會變少)、記在 mut_timeout → run 的五格加「是不是被期限壓小」。"""
+        self.mut_timeout, cut = _choice_cs_mut_timeout(b_elapsed, floor, self.warm, self.remaining())
+        return (*self.run(cmd, cwd, self.mut_timeout), cut)
+
+    def run_mut(self, cmd, cwd, mark, mt_ok, has_method, b_elapsed, floor, hk):
+        """壞法那一次(Projects/CSharp改壞檢查同一壞法只建置一次_計劃 範圍 1 到 3)→ (rc, 輸出, 耗時, 逾時, 結果或 None, 逾時上限是不是被期限壓小,
+        要不要在還原之後停)。mark 是這一次寫進去的(檔的真實路徑, 壞版全文);mt_ok 是這次寫檔之後「修改時間有沒有錯開」的結果;has_method 是 run_cmd 含不含 {method}。
+        沿用:上一次 dotnet 呼叫建置的就是同一份壞版(記號相同)、mt_ok、has_method、指令裡恰好一處 dotnet test、沒被環境變數關掉,五件都成立就在
+        dotnet test 後面插 --no-build 跑(插好的字串只拿去執行,回給呼叫端判定、當鍵的仍是它手上的原指令);少一件就照原指令跑。
+        沿用的那一次:逾時 → 不重跑、記號清空;有結果而且至少一筆被執行 → 記號留著;其他(沒有結果)→ 記號清空、照原指令重跑一次、只回重跑那一次的——
+        重跑之前有人要求停下或剩下的總時限已用完就不重跑、第七格回真(檔這時還是壞版,所以不在這裡丟停止,由迴圈還原之後走 _choice_cs_halt)。
+        照原指令跑的那一次(含重跑):沒逾時、有結果而且至少一筆被執行、輸出沒有編譯錯誤行(兩個測試專案只有一個編不過時另一個照樣寫出結果檔)、mt_ok,
+        四件都成立才把記號設成 mark,不然留空(run 已清)。"""
+        prev = self.built
+        nb = _choice_cs_no_build_cmd(cmd) if self.reuse and prev is not None and prev == mark and mt_ok and has_method else None
+        if nb is not None:
+            rc, tail, el, to, res, cut = self._mut_once(nb, cwd, b_elapsed, floor)
+            if to:
+                return rc, tail, el, to, res, cut, False
+            if res is not None and res["ran"] > 0:
+                self.built = mark
+                return rc, tail, el, to, res, cut, False
+            rem = self.remaining()
+            if (hk.should_stop is not None and hk.should_stop()) or (rem is not None and rem <= 0):
+                return rc, tail, el, to, res, cut, True
+        rc, tail, el, to, res, cut = self._mut_once(cmd, cwd, b_elapsed, floor)
+        if not to and res is not None and res["ran"] > 0 and mt_ok and not self.row["compile_err_re"].search(tail or ""):
+            self.built = mark
+        return rc, tail, el, to, res, cut, False
+
     def base_why(self, cmd, bound):
         """這條基準指令對綁定的這支測試算不算沒有結果 → 原因或空字串。整次沒有結果(info 的 why)優先;否則看基準那一次的結果裡綁定的那支
         有沒有一筆真的執行過(只有離開碼 0、沒逾時那次留了結果;不綠的那次本來就記基準不綠)。暖身只看整次有沒有結果,不看綁定的那支。"""
@@ -34853,6 +34890,11 @@ _CHOICE_CS_BLAME_HANG = ("--blame-hang", "--blame-hang-timeout", "--blame-hang-d
 # 括號、分號、直線、&、反引號、> 緊接著都認得到(第二次找錯 M2:原本只收空白、引號、=、: 時 `(dotnet test --no-build)`、`--no-build|cat` 都放行)。
 # 前界另外不收 ~:篩選值 `Name~--no-build` 不是選項(計劃 S6 明寫不擋)。判錯的方向只會是多擋
 _CHOICE_CS_OPT_L, _CHOICE_CS_OPT_R = r"(?<![A-Za-z0-9_~-])", r"(?![A-Za-z0-9_-])"
+# 「不建置、直接跑上一次建置結果」的旗標:開跑前檢查擋使用者自己寫的、工具自己沿用建置時插的(_choice_cs_no_build_cmd),字面共用這一個
+_CHOICE_CS_NO_BUILD = "--no-build"
+# 指令裡的 `dotnet test`:既有認「叫到 dotnet」的樣式(_DOTNET_CMD_RE)後面一個以上的空白或 tab 再接 test,test 後面要是空白、tab 或字串結尾
+# (`dotnet test.cs`、`dotnet testx`、`dotnet test-foo`、`dotnet test;` 都不算——判錯的方向是少省)
+_CHOICE_CS_TEST_VERB_RE = re.compile(_DOTNET_CMD_RE.pattern + r"[ \t]+test(?=[ \t]|\Z)")
 
 
 def _choice_cs_cmd_problem(run_cmd):
@@ -34868,7 +34910,7 @@ def _choice_cs_cmd_problem(run_cmd):
     def has(opt):
         return re.search(_CHOICE_CS_OPT_L + re.escape(opt) + _CHOICE_CS_OPT_R, run_cmd) is not None
     whys = []
-    if has("--no-build"):
+    if has(_CHOICE_CS_NO_BUILD):
         whys.append("帶了 `--no-build`:壞法編不過時會拿上一次的舊 dll 跑出綠燈;拿掉 `--no-build`、讓 `dotnet test` 自己建置"
                     "(`dotnet build && dotnet test --no-build` 這種先建置的寫法也一樣)")
     if has("--no-restore"):
@@ -34891,6 +34933,17 @@ def _choice_cs_cmd_problem(run_cmd):
     elif hang and not vals:
         whys.append(f"帶了 `{hang[0]}` 而沒有 `--blame-hang-dump-type none`:每個掛住的壞法會寫一個幾 GB 的傾印檔;加上 `--blame-hang-dump-type none`")
     return whys
+
+
+def _choice_cs_no_build_cmd(cmd):
+    """展開後的指令 → 在 `dotnet test` 後面插好 ` --no-build` 的字串;指令裡不是恰好一處 `dotnet test`(零處:包裝腳本;兩處以上)回 None
+    (Projects/CSharp改壞檢查同一壞法只建置一次_計劃 範圍 2)。旗標緊接在 test 這個字後面,不放尾端(尾端可能是 `--` 之後交給測試程式的參數)。
+    不解析 shell:引號或註解裡剛好也有一處時算兩處、不插。只給 _ChoiceCsRun.run_mut 在確定上一次建置的是同一份壞版時用,不經過開跑前檢查。"""
+    hits = list(_CHOICE_CS_TEST_VERB_RE.finditer(cmd)) if isinstance(cmd, str) else []
+    if len(hits) != 1:
+        return None
+    at = hits[0].end()
+    return cmd[:at] + " " + _CHOICE_CS_NO_BUILD + cmd[at:]
 
 
 def _choice_cs_precheck(pdata, plat, rr):
@@ -35092,7 +35145,8 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
             baselines = {}
             # 選擇點的 C# 跑法對這個平台開不開(沒開是 None,下面每一步都走原本的路)
             cr_row = _choice_run_row(choice_run, repo_root, pentry, cr_decl)
-            cr = None if cr_row is None else _ChoiceCsRun(cr_row, deadline, getattr(_iw, "scratch", None), wt)
+            cr = None if cr_row is None else _ChoiceCsRun(cr_row, deadline, getattr(_iw, "scratch", None), wt,
+                                                          reuse=os.environ.get("LUMOS_SKIP_CHOICE_CS_REUSE") != "1")   # 只認 1,其他值與沒設一樣
             mstate = _tree["mstate"]   # 跟著樹走:同一棵樹的各組共用一本,換樹才新開
             # 合併快篩(選用):能合併的平台組由 _kill_merge_iter 先量齊基準、每個壞法先跑一次合併呼叫,判全部存活的壞法不再交給下面這段;
             # 沒過的照原順序交出來,由下面這段逐支流程一字不改地跑
@@ -35182,12 +35236,15 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
                 if mt_ok:
                     mstate["unsure"].discard(target)
                 mt_ok = mt_ok and not mstate["unsure"] and not b_unsure
+                m_halt = False
                 if cr is None:
                     m_timeout, m_cut, m_res = max(b_elapsed * 5, floor), False, None
                     m_rc, m_tail, _me, m_to = _kill_run(cmd, run_dir, m_timeout)
-                else:   # 選擇點的 C# 跑法:逾時跟暖身耗時取大、跟剩下的時限取小;帶環境變數、讀結果檔
-                    m_timeout, m_cut = _choice_cs_mut_timeout(b_elapsed, floor, cr.warm, cr.remaining())
-                    m_rc, m_tail, _me, m_to, m_res = cr.run(cmd, run_dir, m_timeout)
+                else:   # 選擇點的 C# 跑法:逾時跟暖身耗時取大、跟剩下的時限取小(入口自己算);帶環境變數、讀結果檔;
+                    # 上一次建置的就是同一份壞版時沿用那次建置(入口自己插 --no-build),這裡手上的 cmd 一直是原指令
+                    m_rc, m_tail, _me, m_to, m_res, m_cut, m_halt = cr.run_mut(cmd, run_dir, (target, mutated), mt_ok, "{method}" in run_cmd,
+                                                                             b_elapsed, floor, hk)
+                    m_timeout = cr.mut_timeout
                 mstate["r"] = int(time.time())
                 # 還原(_kill_revert:先等新的一秒——測試跑得快時,還原寫回的檔可能跟壞法同一秒、同大小,下一條改別的檔、測試卻 import 這支時會吃到壞法的快取;
                 # 還原解開連結後實際被改的那支檔(照字面認路徑):原本用配方寫的字串,file 是連結時只還原連結本身、
@@ -35199,7 +35256,8 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
                     break   # 樹已髒,本組終止(worktree 在 finally 清)
                 if not rv:
                     mt_ok = False   # 還原沒錯開:這支檔重寫成功之前,這一組後面每一條都記弱證據(_kill_revert 已加進 unsure)
-                if m_to and m_cut:   # 被期限壓小的逾時截斷(檔已還原):照時限到記成沒跑,不記逾時
+                # 被期限壓小的逾時截斷,或沿用建置失敗後不能重跑(有人要求停下、總時限用完):檔已還原,照時限到記成沒跑,不記判定
+                if (m_to and m_cut) or m_halt:
                     _choice_cs_halt(hk)
                 attr_excerpt = ""
                 cr_note, cr_comp = "", False
