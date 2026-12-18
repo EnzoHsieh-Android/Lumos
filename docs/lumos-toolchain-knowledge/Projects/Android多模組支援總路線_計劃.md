@@ -44,7 +44,7 @@ Lumos 替 Android 做的每一道機制(規則檢查、選擇點、合約測試�
 - 2026-12-11 的逐道實測只用了三個平放模組,立了三篇 Issue。2026-12-15 的調研(三路上網、兩路讀程式)顯示缺口不只那三篇:逐項盤點列出十一處安靜漏掉、十二處大聲失敗,而且多數來自同樣幾個共用判斷寫得太窄。
 - 逐篇 Issue 各修各的,會把同一個判斷在好幾處各補一次。先認共同根因、一個根因一支共用判斷,才不會每一道各寫一套。
 
-PRIOR-ART:Android 官方的受影響模組偵測把「不屬於任何模組的檔、建置邏輯」一改就當成全部受影響(https://android.googlesource.com/platform/frameworks/support/+/androidx-main/buildSrc/private/src/main/kotlin/androidx/build/dependencyTracker/AffectedModuleDetector.kt),Dropbox 的版本要專案明列這類路徑(https://github.com/dropbox/AffectedModuleDetector)——第四批借前者的安全預設。Gradle 官方討論與文件:從根目錄廣播測試篩選,沒有那支測試的模組會失敗,解法是帶模組路徑指名任務(https://discuss.gradle.org/t/multi-module-build-fails-with-tests-filter/25835 、https://docs.gradle.org/current/userguide/multi_project_builds_intermediate.html)——第二批照這個方向,不採「關掉找不到就失敗」(測試名打錯會安靜通過)。變異測試工具預設只用同模組的測試,跨模組要明確開(https://mutants.rs/workspaces.html 、https://gradle-pitest-plugin.solidsoft.info/);Lumos 的選擇點用計劃綁定的測試、本來就可能跨模組,所以每支測試要用它自己所在模組的指令跑。Google 的差異式變異測試只變異改動行、用覆蓋挑測試(https://arxiv.org/abs/2102.11378),既有做法不變。
+PRIOR-ART:Android 官方的受影響模組偵測把「不屬於任何模組的檔、建置邏輯」一改就當成全部受影響(https://android.googlesource.com/platform/frameworks/support/+/androidx-main/buildSrc/private/src/main/kotlin/androidx/build/dependencyTracker/AffectedModuleDetector.kt),Dropbox 的版本要專案明列這類路徑(https://github.com/dropbox/AffectedModuleDetector)——第四批前半借後者的形狀(兩張明列清單)加前者的安全方向(沒列的不放行):做成改到就擋下、要人歸到要驗或免除,不是自動重驗(2026-12-18,理由見 [[Projects/影響全部的建置檔改了要講_計劃]] 的 PRIOR-ART)。Gradle 官方討論與文件:從根目錄廣播測試篩選,沒有那支測試的模組會失敗,解法是帶模組路徑指名任務(https://discuss.gradle.org/t/multi-module-build-fails-with-tests-filter/25835 、https://docs.gradle.org/current/userguide/multi_project_builds_intermediate.html)——第二批照這個方向,不採「關掉找不到就失敗」(測試名打錯會安靜通過)。變異測試工具預設只用同模組的測試,跨模組要明確開(https://mutants.rs/workspaces.html 、https://gradle-pitest-plugin.solidsoft.info/);Lumos 的選擇點用計劃綁定的測試、本來就可能跨模組,所以每支測試要用它自己所在模組的指令跑。Google 的差異式變異測試只變異改動行、用覆蓋挑測試(https://arxiv.org/abs/2102.11378),既有做法不變。
 
 RETIRE-IF:六批都完成、而且第零批的版型語料連續 12 週沒有新增「認不得」的列時,這篇改 done;某一批做到一半發現它要修的缺口在消費專案 12 週內零觸發(治理帳與 Issue 都沒有紀錄),那一批可以縮成只留語料裡的對照列、不做機制。
 
@@ -95,7 +95,12 @@ RETIRE-IF:六批都完成、而且第零批的版型語料連續 12 週沒有新
    - **前一半:共用的原始碼集分類與各道閘改接**(已完成,2026-12-17:計劃 [[Projects/原始碼集分類統一判測試_計劃]];規則的主說明在 [[Systems/gradle模組認法]])。做了:一支只看名字形狀的分類(正式碼、本機測試、裝置測試);風險掃描的提問類(棧別題、情境題、決策列、角色、不可逆提示)、每支檔有家、選擇點改問它;實機驗收預設排除只用其中有官方保證的那一半(`test`、`androidTest` 開頭)。沒做的見下一項。
    - **後一半:專案宣告**(已完成,2026-12-17:計劃 [[Projects/原始碼集專案宣告_計劃]];規則的主說明在 [[Systems/gradle模組認法]]〈專案宣告〉)。做了:專案在主線設定的 `source_sets` 明寫某個資料夾是測試或正式碼,蓋在名字規則上面;風險掃描的提問類(健檢的不可逆提示除外)、情境段、角色鏡頭、每支檔有家、選擇點照宣告回答;宣告一律讀主線可信版本。開這一半之前列的其他項目逐項的去向:測試地圖不改;架構對齊與舊檔清單不跟;測試原始碼集裡的風險型樣照掃、照算分級,也不讀宣告;測試防竄改、Room 守衛、選擇點算覆蓋三支寬判法不併;規則包的檔案樣式不改、新增告警閘照舊只把字面樣式當測試;實機驗收預設排除不變、也不讀宣告(用它自己的 `exclude`);測試專用模組、名字以 Test 結尾的正式碼、自訂測試套件名用宣告處理;舊跨平台版面不用處理(只分測試與正式碼時沒有差別);版型語料留下的「測試輔助模組」可以宣告成測試,「建置邏輯」照舊當正式碼。每一項的理由在那份計劃的〈不做〉。開這一半之前寫的清單留作紀錄:測試地圖改不改問共用分類;架構對齊與舊檔清單要不要跟;測試原始碼集裡的風險型樣要不要跳過(前一半刻意照掃、照算分級);測試防竄改、Room 守衛、選擇點算覆蓋三支寬判法要不要併進共用分類;規則包裡只看測試碼的規則的檔案樣式改寬,連同新增告警閘與風險掃描對這些檔答案不一致的收尾;專案宣告——測試專用模組、名字以 Test 結尾的正式碼(例:產品風味 abTest)、自訂測試套件名、舊跨平台版面(`androidTest` 指本機測試),而且宣告要讀主線那一版的設定;實機驗收預設排除要不要連以 Test 結尾的測試原始碼集(`commonTest`、`androidUnitTest` 這類)一起排除——前一半只排除 `test`、`androidTest` 開頭的,因為以 Test 結尾的沒有官方保證不是產品風味,這要靠專案宣告才分得出來;[[Projects/Android多模組版型語料與基線_計劃]] 留給第二批裁的「測試輔助模組、建置邏輯」兩類。
 3. **路徑開頭與相對位置**(根因五;[[Issues/設計審鏡頭與接手視圖只認固定開頭的路徑]])。鏡頭與接手視圖改認專案實際有的頂層資料夾(工具裡改檔前推筆記已有同一種做法),略過了幾支、是哪幾支要印出來;重讀筆記補測試檔改用「同模組、同套件路徑、不同原始碼集」對應;測試骨架找目錄改成從被測檔所在模組找。(已完成,2026-12-17:計劃 [[Projects/路徑開頭與測試對應跟著模組走_計劃]],實驗專案實跑 [[Verification/2026-12-17_路徑開頭與測試骨架跟著模組走_實跑]]。沒做的一件:測試骨架不認 `commonTest` 這類跨平台與變體的測試資料夾,要找哪些名字是測試平台設定決定的,跟第五批的模組種類一起看。)
-4. **影響全部的檔與子資料夾裡的 Gradle 根**(根因六、七)。實機驗收對「不屬於任何模組的 Gradle 檔與建置邏輯」的改動預設要求重驗(借 Android 官方受影響模組偵測的安全預設),留一個明列的免除清單;驗收素材、截圖基準、Android 偵測、版本目錄改成以平台根為準。「Gradle 專案根在子資料夾」這個版型,第一批前半的共用查法已經照它處理:認模組從平台根往下認,模組指令表的鍵從平台根寫起(例 `android/core/money`),這一批不用再為選指令做事。
+4. **影響全部的檔與子資料夾裡的 Gradle 根**(根因六、七)。實機驗收對「不屬於任何模組的 Gradle 檔與建置邏輯」的改動預設要求重驗(借 Android 官方受影響模組偵測的安全預設),留一個明列的免除清單;驗收素材、截圖基準、Android 偵測、版本目錄改成以平台根為準。「Gradle 專案根在子資料夾」這個版型,第一批前半的共用查法已經照它處理:認模組從平台根往下認,模組指令表的鍵從平台根寫起(例 `android/core/money`),這一批不用再為選指令做事。這一批拆成前後兩半,各一份計劃(上面是開這一批時寫的邊界,留作紀錄):
+   - **前半:影響全部的建置檔改了要講**(根因六;已完成,2026-12-18:計劃 [[Projects/影響全部的建置檔改了要講_計劃]],規則的主說明在 [[Systems/android-e2e-acceptance]] 與 [[Systems/gradle模組認法]]〈建置根與建置類檔名〉)。做了:帶 App 的建置根直接放著的建置類檔(根建置檔、設定檔、版本目錄、包裝器設定、相依鎖定檔)改到而沒被 `app_dirs` 包住、也沒在 `non_app_dirs` 逐檔明列就擋並點名;git 根以外的建置根(有設定檔的資料夾、建置根底下的 `buildSrc`)整個當模組資料夾,走既有「沒涵蓋的模組」那一擋。跟開這一批時寫的差別(AI 依授權代裁,寫在那份計劃〈需求原話〉):做成「改到就擋下、要人把它列進要驗或免除」,不是「沒列也自動要求重驗」——指紋與設定比對的規則因此不用動,代價是每支新的全域建置檔第一次被改到要先改設定歸類。沒做的留在 [[Issues/多模組專案設定只列一個模組時別的模組安靜漏掉]]。
+   - **後半:子資料夾裡的 Gradle 根**(根因七):驗收素材、截圖基準、Android 偵測、版本目錄以哪個根為準;要先決定前半從提交樹推出來的建置根跟設定宣告的平台根怎麼對。
+
+REVISIT:2027-01-31 第四批後半(根因七)開了計劃之後,把上面那一項改成連到那份計劃並寫做了什麼
+
 5. **模組種類與任務名**(根因四、根因三的後兩處)。判模組種類改用旁證(有清單檔或資源資料夾是 Android、有共用原始碼集是跨平台),判不出時明講、不預設成任何一種;擋 Android 的 test 任務改成判不出時不擋但印出判不出。跨平台任務名要不要讓合併快篩與覆蓋認得,見〈待使用者裁決〉。
 6. **設定產生、文件與範本。**初始化時掃出有建置檔的資料夾、印出第一批那張表的骨架(只列資料夾,任務名留給人填);規則檢查在多模組下每模組設定與基準檔的寫法、整專案命令的報告怎麼集中,寫進 skill;文件與範本裡的單模組範例補上多模組寫法。最後在實驗專案上把推送前每一道完整跑一次,結果寫成驗證紀錄,四篇 Issue 逐篇對〈什麼條件算修好〉。
 
@@ -110,7 +115,7 @@ RETIRE-IF:六批都完成、而且第零批的版型語料連續 12 週沒有新
 ## 待使用者裁決
 
 1. **跨平台模組(Kotlin Multiplatform)做到哪裡。**建議:第二批的測試判法認得它的原始碼集(一張名單,便宜,而且不認的後果是安靜漏查;2026-12-17 註:實際做成名字形狀、不是名單,理由見 [[Projects/原始碼集分類統一判測試_計劃]] 的 PRIOR-ART);第一批的指令表本來就讓人明寫任務名,所以跑得起來;合併快篩、覆蓋、合批編譯對它的任務名不做,退回逐支跑。實驗專案先不放跨平台模組,等有消費專案真的用到再補。另一個選項是一次做到加速路徑都支援,代價是第零批的實驗專案與第五批都明顯變大。
-2. **根目錄的 Gradle 檔改了要不要預設要求重驗實機。**建議要(第四批):這是業界共同的安全預設,不要的話要寫理由。代價是升版本目錄這類常見改動每次都要重驗,所以要有免除清單。
+2. **根目錄的 Gradle 檔改了要不要預設要求重驗實機。**建議要(第四批):這是業界共同的安全預設,不要的話要寫理由。代價是升版本目錄這類常見改動每次都要重驗,所以要有免除清單。(2026-12-18 註:第四批前半實際做成「改到沒列的就擋下、要人歸到要驗或免除」,不是自動重驗;兩者的差別與理由見 [[Projects/影響全部的建置檔改了要講_計劃]]〈需求原話〉。)
 3. **順序。**建議照上面零到六;如果有消費專案正卡在某一道,那一批可以提前,但第零批要先做。
 4. **實驗專案誰建。**建議由編排者照公開專案的結構自建一個最小的(不含任何業務碼),放在既有實驗專案旁邊。
 
@@ -126,7 +131,7 @@ RETIRE-IF:六批都完成、而且第零批的版型語料連續 12 週沒有新
 | 沒有名字的模組平台資料(用平台名加模組資料夾兩格查)、殺傷力驗證依平台加模組分組(第一批前半;原本寫的有名字的衍生平台不採) | 合成的平台名會撞名、能被配方的平台欄或 `--platform` 手寫出來,放進平台清單會被當成使用者宣告的平台;選擇點流程依平台名記的狀態在同名拆組後會互蓋,這一點留給後半計劃處理 | [[Projects/多模組依模組選測試指令_計劃]]〈設定與載入〉〈一般殺傷力驗證〉;2026-12-15 讀程式:`scripts/lumos` 的合併快篩、準備物件、選擇點執行物件 |
 | 每支測試用它所在模組的指令 | 變異測試工具預設只用同模組測試、跨模組要明確開;Lumos 用計劃綁定的測試,可能跨模組 | https://mutants.rs/workspaces.html ;https://gradle-pitest-plugin.solidsoft.info/ |
 | 原始碼集名單(第二批;前一半實際做成名字形狀) | 官方對本機測試、裝置測試原始碼集的命名;新外掛改名;跨平台舊版型同名不同義;逐條機制的依據在 [[Projects/原始碼集分類統一判測試_計劃]]〈依據來源〉 | https://developer.android.com/studio/test/test-in-android-studio ;https://developer.android.com/build/build-variants ;https://developer.android.com/kotlin/multiplatform/plugin ;https://kotlinlang.org/docs/multiplatform/multiplatform-android-layout.html ;https://developer.android.com/studio/preview/compose-screenshot-testing |
-| 不屬於任何模組的檔預設當全部受影響(第四批) | Android 官方的受影響模組偵測這樣做;Dropbox 版要專案明列 | https://android.googlesource.com/platform/frameworks/support/+/androidx-main/buildSrc/private/src/main/kotlin/androidx/build/dependencyTracker/AffectedModuleDetector.kt ;https://github.com/dropbox/AffectedModuleDetector |
+| 不屬於任何模組的建置檔沒列就擋下要人歸類(第四批前半;開這一批時寫的是「預設當全部受影響」,實際不自動重驗) | Android 官方的受影響模組偵測把對不到專案的改動當全部受影響;Dropbox 版要專案明列兩張清單;採後者的形狀加前者的安全方向,逐條依據在 [[Projects/影響全部的建置檔改了要講_計劃]]〈依據來源〉 | https://android.googlesource.com/platform/frameworks/support/+/androidx-main/buildSrc/private/src/main/kotlin/androidx/build/dependencyTracker/AffectedModuleDetector.kt ;https://github.com/dropbox/AffectedModuleDetector |
 | Gradle 根在子資料夾要支援 | React Native 官方要求把 Android 專案放進 `android` 子資料夾 | https://reactnative.dev/docs/integration-with-existing-apps |
 | 模組種類用旁證、判不出要講(第五批) | 四個公開專案的模組建置檔只有自家外掛名 | https://raw.githubusercontent.com/android/nowinandroid/main/core/data/build.gradle.kts ;https://raw.githubusercontent.com/signalapp/Signal-Android/main/core/util/build.gradle.kts |
 | 規則檢查每模組的設定與型別資訊寫進說明(第六批) | detekt 沒有類別路徑時需要型別的規則不跑;基準檔依來源集命名 | https://detekt.dev/docs/gettingstarted/type-resolution/ ;https://detekt.dev/docs/gettingstarted/gradle/ |
