@@ -2,7 +2,7 @@
 type: system
 status: deferred
 created: 2026-06-26
-updated: 2026-10-12
+updated: 2026-12-18
 self_audit: sonnet/2026-08-21
 about_code_stamp: claude/2026-08-26/8a998bb9e26e
 tags:
@@ -51,6 +51,7 @@ summary: |-
   DEP:scripts/lumos cmd_canary｜cmd_gov(.canary-log.jsonl 第 4 源)｜env.vault.parent 定位寫入｜skills/lumos-project-notes(canary 協議)
   TEST:t_canary｜t_canary_loop_fields(258 passed)
   VERIFY:[[Verification/2026-06-19_canary-audit]]
+  WHY:記帳的逐條旗標(發現分類、逐條嚴重度、出處席位)沒對上全部發現時照舊擋,擋下時多印還沒標的是哪幾條、哪幾條不在清單裡,以及補齊後整串旗標(已標的照原值、沒標的留待填) [出處:[[Issues/記帳標發現分類要嘛全標要嘛被擋]]] [因:只標一部分會讓「文件類不用寫修正紀錄」與逃逸判斷漏掉沒標的那條,所以不放寬;被擋的人缺的是下一步怎麼帶] [不選:沒標的當成程式缺陷(預設值會把沒想過的那條靜默歸類,統計也分不出是人判的還是預設的)] [test:t_finding_kind_ledger_and_stats]
 decisions:
   - content: token 不是「抓到」的機械證明,只當定位記號;唯一算數的是審計員清楚且正確地描述了那個植入瑕疵
     id: d1
