@@ -50800,29 +50800,56 @@ _ANDROID_COMPOSE = re.compile(r"compose[ \t]*=[ \t]*true|org\.jetbrains\.kotlin\
 _ANDROID_LINT_NONCHECK = re.compile(r"lint(?:Kotlin|Fix|Vital)(?:[A-Z]\w*)?")
 
 
-def _android_build_texts(repo_root, max_depth=3, max_files=200, max_bytes=1 << 20):
+def _android_build_texts(repo_root, max_depth=3, max_files=200, max_bytes=1 << 20, nested_roots=False):
     """專案根目錄往下最多 max_depth 層的建置檔(`_KT_BUILD_FILES`、settings.gradle(.kts))與 gradle/libs.versions.toml,
     剝掉註解後的文字(同 `_kt_build_verdict`:註解裡提到的不算宣告)。資料夾照 `_stack_scan_skip` 跳過、另不進隱藏資料夾,
     不跟符號連結進資料夾(避免迴圈與重複)、檔案解析後不在 repo 根底下的略過(`_path_resolves_in_root`,
     repo 內的連結照讀;代碼審 r3 資安席、r4 通才席)、不開一般檔以外的東西
     (具名管道會讓 open 卡住);依(層數、路徑)排序,根目錄的檔先讀,
-    取前 max_files 支、每支讀前 max_bytes。版本目錄 gradle/libs.versions.toml 照 TOML 的 # 註解剝。"""
+    取前 max_files 支、每支讀前 max_bytes。版本目錄 gradle/libs.versions.toml 照 TOML 的 # 註解剝。
+    nested_roots=True(只有 Android 現成檢查提醒帶;[[Projects/子資料夾裡的Gradle根_計劃]]):層數改從最近的建置根(直接放著
+    `_GRADLE_SETTINGS_NAMES` 檔的資料夾;要是一般檔、不是符號連結)起算,另加離掃描根不到 2 * max_depth 層的總上限(建置根裡還有
+    建置根時不會一路歸零走遍整棵樹);版本目錄認每個建置根與掃描根正下方 gradle 資料夾裡的那一份;排序改用(離最近的建置根幾層、路徑)。
+    Gradle 專案放子資料夾(android/、apps/mobile/android/)時才讀得到它的版本目錄與模組建置檔。不帶時行為跟原本相同:
+    lumos init 挑骨架與選指令擋 test 任務問的是「這個資料夾自己的建置」,跟著別的建置根會把隔壁的 Android 專案算進來。"""
     import os as _os
     root = Path(repo_root)
     cands = []
+    near = {}   # 資料夾(相對掃描根的各段)→ 離最近的建置根幾層;只在 nested_roots 時用
     for dirpath, dirnames, filenames in _os.walk(root, followlinks=False):
         rel = Path(dirpath).relative_to(root)
         depth = 0 if str(rel) == "." else len(rel.parts)
-        dirnames[:] = [] if depth >= max_depth else [
+        key = rel.parts if depth else ()
+        up = near.get(key[:-1], 0) if depth else 0   # 上一層離最近的建置根幾層
+        nd = depth
+        if nested_roots:
+            nd = 0 if not depth or _gradle_has_settings(dirpath, filenames) else up + 1
+            near[key] = nd
+        stop = (nd >= max_depth or depth >= 2 * max_depth) if nested_roots else depth >= max_depth
+        dirnames[:] = [] if stop else [
             d for d in dirnames if not _stack_scan_skip(d) and not d.startswith(".")]
         for fn in filenames:
             rp = (rel / fn).as_posix() if depth else fn
-            fp = _os.path.join(dirpath, fn)
-            if (fn in _ANDROID_SCAN_NAMES or rp == "gradle/libs.versions.toml") and _os.path.isfile(fp) \
-                    and _path_resolves_in_root(root, fp):
-                cands.append((depth, rp))
+            catalog = (fn == "libs.versions.toml" and depth and key[-1] == "gradle" and up == 0) if nested_roots \
+                else rp == "gradle/libs.versions.toml"
+            if fn in _ANDROID_SCAN_NAMES or catalog:
+                cands.append((nd, rp))
+    return _android_build_read(root, cands, max_files, max_bytes)
+
+
+def _android_build_read(root, cands, max_files, max_bytes):
+    """`_android_build_texts` 的後半:候選 [(層數, 相對路徑)] 排序後取前 max_files 支合格的(一般檔、解析後在 root 底下),
+    各讀前 max_bytes、剝掉註解。"""
+    import os as _os
+    picked = []   # 先排序、照順序驗到湊滿 max_files 為止(跟「先驗再排序截斷」結果相同;大樹上不用每支候選都解析一次路徑)
+    for _d, rp in sorted(cands):
+        if len(picked) >= max_files:
+            break
+        fp = _os.path.join(root, rp)
+        if _os.path.isfile(fp) and _path_resolves_in_root(root, fp):
+            picked.append(rp)
     out = []
-    for _d, rp in sorted(cands)[:max_files]:
+    for rp in picked:
         try:
             with open(root / rp, "rb") as fh:
                 txt = fh.read(max_bytes).decode("utf-8", errors="replace")
@@ -50928,7 +50955,7 @@ def _lint_android_ci_advisories(config, repo_root):
     kt = config.get("kt")
     if not isinstance(kt, list):
         return []
-    builds = _android_build_texts(repo_root)
+    builds = _android_build_texts(repo_root, nested_roots=True)
     if not any(_KT_BUILD_ANDROID.search(b) for b in builds):
         return []
     cmds = [c for c in kt if isinstance(c, str)]
@@ -59077,10 +59104,40 @@ def _e2e_worktree_e2e(root):
     return cfg["e2e"], cfg.get("stability_scenarios"), None
 
 
+def _e2e_wrong_root(root):
+    """給的專案根底下沒有 .lumos/macrobench.json(不是一般檔)、而它所在的 git 工作樹最上層是另一個資料夾、那裡有 → 回那個資料夾;
+    其餘(不是 git 專案、就是最上層、最上層也沒有、這裡自己有、路徑不存在、git 問不出來)回 None。實機驗收的設定、素材與紀錄都以 git 根
+    為準,站在子資料夾(Gradle 專案放 android/ 的版型)跑會安靜回「沒有要驗的」([[Projects/子資料夾裡的Gradle根_計劃]])。
+    git 掛鉤裡(設了 GIT_DIR)--show-toplevel 可能回目前資料夾,那時兩邊相同、回 None。"""
+    try:
+        here = Path(root).resolve()
+        if (here / ".lumos" / "macrobench.json").is_file():
+            return None
+        out = _nodehome_git(here, "rev-parse", "--show-toplevel")
+        if not out:
+            return None
+        top = Path(os.fsdecode(_git_line(out))).resolve()
+        return top if (top / ".lumos" / "macrobench.json").is_file() else None   # 這裡沒有、那裡有:一定是另一個資料夾
+    except (OSError, ValueError):
+        return None
+
+
+def _e2e_wrong_root_blocked(root):
+    """實機驗收六個子指令開頭各問一次:站錯資料夾就講該到哪裡跑、回 True(呼叫端回 2)。"""
+    top = _e2e_wrong_root(root)
+    if top is None:
+        return False
+    _say_block(f"這裡({_nodehome_show(str(root))})沒有 .lumos/macrobench.json,它所在的 git 根({_nodehome_show(str(top))})有:"
+               f"實機驗收的設定、素材(.maestro)與紀錄都以 git 根為準,到那裡跑,或帶 --repo {_nodehome_show(str(top))}")
+    return True
+
+
 def _e2e_select_cmd(root, features, cases, changed, no_perf, no_memory):
     """lumos android-e2e select:印挑法 JSON(範本腳本按功能跑時叫它)。rc 0=挑到;2=挑不到或設定不合格。"""
     import json
     root = Path(root).resolve()
+    if _e2e_wrong_root_blocked(root):
+        return 2
     e2e, scen, err = _e2e_worktree_e2e(root)
     sel = None
     if err is None:
@@ -59410,7 +59467,10 @@ def _e2e_history_cmd(root, feature=None, case=None, last=20, flaky=False):
     if not isinstance(last, int) or last < 1:
         _say_block(f"--last 要是正整數(拿到 {last!r})")
         return 2
-    p = Path(root).resolve() / E2E_HISTORY_REL
+    root = Path(root).resolve()
+    if _e2e_wrong_root_blocked(root):
+        return 2
+    p = root / E2E_HISTORY_REL
     if not p.is_file():
         print("還沒有檢測紀錄(範本腳本跑過一次就會有)")
         return 0
@@ -60446,6 +60506,8 @@ def _e2e_waive_cmd(root, fp, commit, note, list_mode=False, ack=None, ack_all=Fa
     2=參數不對(理由太短、指紋不是完整 64 碼、算不出指紋)、寫不進去。"""
     import shlex
     root = Path(root).resolve()
+    if _e2e_wrong_root_blocked(root):
+        return 2
     if list_mode:
         return _e2e_waive_list(root)
     if ack is not None or ack_all:
@@ -60598,6 +60660,8 @@ def _e2e_coverage_cmd(root, changed=False, files_mode=False, as_json=False):
     """lumos android-e2e coverage:功能對照表的三種缺口與情境、筆記對不上的兩種,只讀、不擋。rc 0=印得出報告(不論有沒有缺口);2=設定讀不懂、不合格、沒有 features。"""
     import json
     root = Path(root).resolve()
+    if _e2e_wrong_root_blocked(root):
+        return 2
     e2e, files, note, err = _e2e_coverage_input(root, changed)
     if err:
         _say_block(err)
@@ -60606,6 +60670,12 @@ def _e2e_coverage_cmd(root, changed=False, files_mode=False, as_json=False):
     if as_json:
         print(json.dumps(dict(rep, changed=changed, note=note), ensure_ascii=False))
         return 0
+    _e2e_coverage_print(rep, changed, note, files_mode)
+    return 0
+
+
+def _e2e_coverage_print(rep, changed, note, files_mode):
+    """`_e2e_coverage_cmd` 的文字版報告。"""
     if note:
         print(f"說明:{note}")
     print(f"功能對照表涵蓋報告({'這次改到的檔' if changed else '工作目錄已追蹤的檔'}):")
@@ -60629,7 +60699,6 @@ def _e2e_coverage_cmd(root, changed=False, files_mode=False, as_json=False):
         print(f"  筆記綁了、對照表的情境沒列的流程:{_e2e_cov_names(stray)}")
     if rep["unowned"] and not files_mode:
         print("  逐檔列:lumos android-e2e coverage --files;補進對照表的 features.<功能>.paths,或大家共用的列進 shared_paths")
-    return 0
 
 
 def _e2e_cov_names(xs):
@@ -60661,6 +60730,8 @@ def _e2e_check_cmd(root, at_sha=None, branch=None, range_start=None):
     rc 0=不擋(包括不用 E2E 的專案)、1=會擋、2=給的提交不存在。"""
     import json
     root = Path(root).resolve()
+    if _e2e_wrong_root_blocked(root):
+        return 2
     sha = (_nodehome_git(root, "rev-parse", "--verify", "-q", f"{at_sha or 'HEAD'}^{{commit}}") or b"").decode().strip()
     if not _LENS_SHA_RE.match(sha):
         _say_block(f"找不到提交 {at_sha or 'HEAD'}")
@@ -60753,6 +60824,8 @@ def _e2e_judge_cmd(root, run_dir, precheck_only=False, no_record=False, history=
     另把結果記進本機總表(範本腳本帶),擋下沒寫紀錄的那次也記、附原因。"""
     import shlex
     root = Path(root).resolve()
+    if _e2e_wrong_root_blocked(root):
+        return 2
     err = _e2e_precheck(root)
     if precheck_only:
         _say_block(err) if err else print("工作目錄乾淨,可以開跑。")
@@ -95716,6 +95789,14 @@ def _gradle_has_build(dirpath):
     """這個資料夾有沒有直接放著一支 Gradle 建置檔(_GRADLE_BUILD_NAMES)。在檔案系統上「看一層有沒有建置檔」只有這一支:
     認模組(_gradle_build_dirs_fs)與模組指令表檢查鍵(_module_cmds_check)共用。"""
     return any(os.path.isfile(os.path.join(dirpath, fn)) for fn in _GRADLE_BUILD_NAMES)
+
+
+def _gradle_has_settings(dirpath, filenames):
+    """這個資料夾有沒有直接放著一支 Gradle 設定檔(_GRADLE_SETTINGS_NAMES;要是一般檔、不是符號連結)——在檔案系統上認「建置根」
+    只有這一支,條件跟提交樹那一版(只認一般檔的設定檔所在的資料夾)一致。filenames 是這個資料夾底下的檔名(os.walk 給的那份)。
+    Android 現成檢查提醒的掃描(_android_build_texts 的 nested_roots)用([[Projects/子資料夾裡的Gradle根_計劃]])。"""
+    return any(fn in _GRADLE_SETTINGS_NAMES and os.path.isfile(os.path.join(dirpath, fn))
+               and not os.path.islink(os.path.join(dirpath, fn)) for fn in filenames)
 
 
 def _gradle_build_dirs_fs(root, rels, cache=None):

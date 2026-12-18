@@ -26249,6 +26249,85 @@ def t_android_e2e_say_single_exit():
     print("  ✓ t_android_e2e_say_single_exit")
 
 
+def t_e2e_wrong_root():
+    """[[Projects/子資料夾裡的Gradle根_計劃]] S3:實機驗收六個子指令,給的專案根沒有 .lumos/macrobench.json、而它所在的 git 根有時
+    擋下(回 2、點名 git 根);在 git 根、子資料夾自己有設定檔、git 根沒有設定檔、不是 git 專案、路徑不存在時不因這一道擋。"""
+    import os
+    import shutil
+    import subprocess as sp
+    import tempfile
+    m = _load_lumos()
+    env = _e2e_isolated_env(_e2eg_env())
+    subs = {"check": ["check"], "select": ["select", "--changed"], "history": ["history"], "waive": ["waive", "--list"],
+            "coverage": ["coverage"], "judge": ["judge", "--precheck"]}
+
+    def run(cwd, *args):
+        return sp.run([sys.executable, GRAPHCTL, "android-e2e", *args], capture_output=True, text=True, cwd=cwd,
+                      stdin=sp.DEVNULL, env=env)
+
+    def hit(r):
+        return r.returncode == 2 and "git 根" in r.stderr and "--repo" in r.stderr
+
+    with tempfile.TemporaryDirectory() as td:
+        root = _e2eg_proj(os.path.join(td, "空 白 中文"))
+        real = str(root.resolve())
+        sub = root / "android"
+        sub.mkdir()
+        for name, args in subs.items():
+            r = run(sub, *args)
+            check(f"S3 站在子資料夾跑 {name}:回 2、點名 git 根與 --repo", hit(r) and f"git 根({real})" in r.stderr
+                  and r.stderr.rstrip().endswith(f"--repo {real}"), f"{r.returncode} {r.stderr[-300:]}")
+            check(f"S3 站在子資料夾跑 {name}:「這裡」印的是實際路徑(六支一樣,不是照抄預設的 .)",
+                  f"這裡({real}/android)" in r.stderr, r.stderr[-300:])
+            check(f"S3 站在子資料夾跑 {name}:標準輸出沒有 JSON", "{" not in r.stdout, r.stdout[-200:])
+            r = run(root, *args)
+            check(f"S3 在 git 根跑 {name}:不因這一道擋", "到那裡跑" not in r.stderr, f"{r.returncode} {r.stderr[-300:]}")
+        r = run(root, "check", "--repo", str(sub))
+        check("S3 用 --repo 指到子資料夾:一樣擋", hit(r), f"{r.returncode} {r.stderr[-300:]}")
+        r = run(root, "check")
+        check("S3 在 git 根跑 check:照舊印 JSON", r.returncode in (0, 1) and r.stdout.lstrip().startswith("{"), f"{r.returncode} {r.stdout[-200:]}")
+        check("S3 判定函式:git 根回 None、子資料夾回 git 根", m._e2e_wrong_root(root) is None
+              and str(m._e2e_wrong_root(sub)) == real, str(m._e2e_wrong_root(sub)))
+        (sub / ".lumos").mkdir()
+        (sub / ".lumos" / "macrobench.json").mkdir()
+        check("S3 子資料夾的設定檔是資料夾:當成沒有、照擋", str(m._e2e_wrong_root(sub)) == real)
+        shutil.rmtree(sub / ".lumos" / "macrobench.json")
+        (sub / ".lumos" / "macrobench.json").write_text("{}", encoding="utf-8")
+        check("S3 子資料夾自己有設定檔:不擋", m._e2e_wrong_root(sub) is None and not hit(run(sub, "check")))
+        shutil.rmtree(sub / ".lumos")
+        link_root, link_sub = Path(td) / "link-root", Path(td) / "link-sub"
+        os.symlink(root, link_root)
+        os.symlink(sub, link_sub)
+        check("S3 經符號連結站在 git 根:不擋", m._e2e_wrong_root(link_root) is None)
+        r = run(td, "check", "--repo", str(link_sub))
+        check("S3 --repo 給指到子資料夾的符號連結:擋、點名的是實際路徑", hit(r) and real in r.stderr, f"{r.returncode} {r.stderr[-300:]}")
+        check("S3 路徑不存在:不擋", m._e2e_wrong_root(root / "nope" / "x") is None)
+        nl_root = Path(shutil.move(str(_e2eg_proj(os.path.join(td, "nl"))), os.path.join(td, "尾巴是換行\n"))).resolve()
+        (nl_root / "android").mkdir()
+        check("S3 git 根的資料夾名以換行結尾:照樣認得(只去 git 自己加的那一個換行)",
+              str(m._e2e_wrong_root(nl_root / "android")) == str(nl_root.resolve()), repr(m._e2e_wrong_root(nl_root / "android")))
+        cfg = root / ".lumos" / "macrobench.json"
+        body = cfg.read_text(encoding="utf-8")
+        cfg.unlink()
+        check("S3 git 根沒有設定檔:站在子資料夾不擋", m._e2e_wrong_root(sub) is None and not hit(run(sub, "check")))
+        cfg.mkdir()
+        check("S3 git 根的設定檔是資料夾:不擋", m._e2e_wrong_root(sub) is None)
+        cfg.rmdir()
+        cfg.write_text(body, encoding="utf-8")
+    with tempfile.TemporaryDirectory() as td:
+        plain = Path(td) / "plain" / "android"
+        plain.mkdir(parents=True)
+        (Path(td) / "plain" / ".lumos").mkdir()
+        (Path(td) / "plain" / ".lumos" / "macrobench.json").write_text("{}", encoding="utf-8")
+        check("S3 不是 git 專案:不擋", m._e2e_wrong_root(plain) is None and not hit(run(plain, "check")))
+    src = Path(GRAPHCTL).read_text(encoding="utf-8")
+    for fn in ("_e2e_select_cmd", "_e2e_history_cmd", "_e2e_waive_cmd", "_e2e_check_cmd", "_e2e_coverage_cmd", "_e2e_judge_cmd"):
+        body = src.split(f"\ndef {fn}(", 1)[1].split("\ndef ", 1)[0]
+        check(f"S3 {fn} 自己接這一道(不放在分派那支)", "_e2e_wrong_root_blocked(root)" in body)
+    check("S3 分派那支不做判定", "_e2e_wrong_root" not in src.split("\ndef _android_e2e_dispatch(", 1)[1].split("\ndef ", 1)[0])
+    print("  ✓ t_e2e_wrong_root")
+
+
 def t_android_e2e_git_names_and_parent():
     """S55:①被推送提交改到的檔名帶控制字元或看不見的字元→判定擋下、叫人先改名(源頭擋,下游所有輸出不會碰到這種檔名);
     --changed 遇到同樣的檔名→回錯誤;②取上一版走既有的 _push_rev:一般提交→上一版、根提交→空字串、淺層 clone 截斷的歷史→錯誤;
@@ -141862,6 +141941,145 @@ def t_lint_android_ci_corpus():
         tag = "判對" if right else ("判不了" if human is None else "已知判錯(天花板)")
         check(f"r4 語料 {src}:預期{'印' if want_a1 else '不印'} A1({tag};{note})", got is want_a1, str(adv))
     print("  ✓ t_lint_android_ci_corpus")
+
+
+def t_android_build_texts_build_root():
+    """[[Projects/子資料夾裡的Gradle根_計劃]] S1、S2、S7:Android 偵測掃描帶 nested_roots=True 時層數從最近的建置根(直接放著設定檔的
+    資料夾)起算、認每個建置根底下的版本目錄;不帶時跟原本一樣;提醒在 Gradle 專案放子資料夾時跟放 git 根相同;選指令那一處不跟著換。"""
+    import os
+    import tempfile
+    m = _load_lumos()
+    with tempfile.TemporaryDirectory() as _td:   # 認建置根那一支:設定檔要是一般檔(同名的具名管道、資料夾不算)
+        os.mkfifo(os.path.join(_td, "settings.gradle"))
+        os.mkdir(os.path.join(_td, "settings.gradle.kts"))
+        check("S1 設定檔是具名管道或資料夾:不算建置根",
+              not m._gradle_has_settings(_td, ["settings.gradle", "settings.gradle.kts"]))
+        os.unlink(os.path.join(_td, "settings.gradle"))
+        Path(_td, "settings.gradle").write_text("", encoding="utf-8")
+        check("S1 設定檔是一般檔:算建置根;檔名不在名單裡的不算", m._gradle_has_settings(_td, ["settings.gradle"])
+              and not m._gradle_has_settings(_td, ["build.gradle"]))
+
+    def mk(files, links=None):
+        root = Path(tempfile.mkdtemp(prefix="gctl-abt-"))
+        marks = {}
+        for i, rel in enumerate(files):
+            fp = root / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            marks[rel] = f"mkq{i:04d}z"
+            fp.write_text(f'[versions]\n{marks[rel]} = "1"\n' if rel.endswith(".toml") else f"val {marks[rel]} = 1\n", encoding="utf-8")
+        for rel, target in (links or {}).items():
+            fp = root / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(target, fp)
+        return root, marks
+
+    def read(root, marks, **kw):
+        texts = m._android_build_texts(root, **kw)
+        return [rel for t in texts for rel, mk_ in marks.items() if mk_ in t]
+
+    base = ["settings.gradle.kts", "build.gradle.kts", "app/build.gradle.kts", "gradle/libs.versions.toml"]
+    root, marks = mk(base)
+    got = read(root, marks, nested_roots=True)
+    check("S1 git 根:讀到 4 支、順序是根的兩支、App、版本目錄", got == ["build.gradle.kts", "settings.gradle.kts", "app/build.gradle.kts",
+                                                     "gradle/libs.versions.toml"], str(got))
+    check("S1 git 根:開與不開讀到的檔與順序相同", got == read(root, marks), str(read(root, marks)))
+    for pre in ("android/", "apps/mobile/android/"):
+        root, marks = mk([pre + f for f in base])
+        got = read(root, marks, nested_roots=True)
+        check(f"S1 放在 {pre}:讀到 4 支,含版本目錄與 App 的建置檔", sorted(got) == sorted(pre + f for f in base), str(got))
+        check(f"S1 放在 {pre}:順序照離建置根幾層、路徑", got == [pre + "build.gradle.kts", pre + "settings.gradle.kts",
+                                                 pre + "app/build.gradle.kts", pre + "gradle/libs.versions.toml"], str(got))
+    root, marks = mk(["android/settings.gradle.kts", "android/feature/search/impl/build.gradle.kts", "android/a/b/c/d/build.gradle.kts"])
+    got = read(root, marks, nested_roots=True)
+    check("S1 離建置根三層的模組讀得到", "android/feature/search/impl/build.gradle.kts" in got, str(got))
+    check("S1 離建置根四層的模組讀不到", "android/a/b/c/d/build.gradle.kts" not in got, str(got))
+    root, marks = mk(["a/b/c/d/settings.gradle.kts", "a/b/c/d/build.gradle.kts", "a/b/c/build.gradle.kts"])
+    got = read(root, marks, nested_roots=True)
+    check("S1 設定檔在掃描根往下第四層:到不了", got == ["a/b/c/build.gradle.kts"], str(got))
+    rs = ["/".join(f"r{j}" for j in range(1, i + 1)) for i in range(1, 8)]
+    root, marks = mk([f"{r}/{n}" for r in rs for n in ("settings.gradle.kts", "build.gradle.kts")])
+    got = read(root, marks, nested_roots=True)
+    check("S1 每層都有設定檔:讀到 r1 到 r6 的建置檔", all(f"{r}/build.gradle.kts" in got for r in rs[:6]), str(got))
+    check("S1 每層都有設定檔:r7 的讀不到(總深度上限六層)", not any(g.startswith(rs[6] + "/") for g in got), str(got))
+    root, marks = mk(["misc/gradle/libs.versions.toml", "build.gradle.kts"])
+    check("S1 不在建置根正下方的版本目錄不讀", read(root, marks, nested_roots=True) == ["build.gradle.kts"], str(read(root, marks, nested_roots=True)))
+    root, marks = mk(["android/settings.gradle.kts", "android/catalog/libs.versions.toml"])
+    check("S1 建置根正下方、資料夾不叫 gradle 的同名檔不讀", read(root, marks, nested_roots=True) == ["android/settings.gradle.kts"],
+          str(read(root, marks, nested_roots=True)))
+    root, marks = mk(["gradle/libs.versions.toml", "build.gradle.kts"])
+    check("S1 掃描根沒有設定檔:它正下方的版本目錄照舊讀", read(root, marks, nested_roots=True) == ["build.gradle.kts", "gradle/libs.versions.toml"],
+          str(read(root, marks, nested_roots=True)))
+    root, marks = mk(["android/settings.gradle.kts", "android/build/x/build.gradle.kts", "android/.hidden/build.gradle.kts"])
+    check("S1 build 與隱藏資料夾照舊跳過", read(root, marks, nested_roots=True) == ["android/settings.gradle.kts"], str(read(root, marks, nested_roots=True)))
+    root, marks = mk(["build.gradle.kts", "settings.gradle.kts", "sub/build.gradle.kts", "gradle/libs.versions.toml"])
+    got = read(root, marks, nested_roots=True, max_depth=0)
+    check("S1 max_depth=0 只讀自己那一層", got == ["build.gradle.kts", "settings.gradle.kts"], str(got))
+    root, marks = mk(["android/settings.gradle.kts", "android/build.gradle.kts", "android/gradle/libs.versions.toml"]
+                     + [f"android/g/m{i:03d}/build.gradle.kts" for i in range(1, 251)])
+    got = read(root, marks, nested_roots=True, max_files=200)
+    check("S1 截斷到 200 支", len(got) == 200, str(len(got)))
+    check("S1 截斷後留下建置根最上層的檔與版本目錄", got[:3] == ["android/build.gradle.kts", "android/settings.gradle.kts",
+                                                 "android/gradle/libs.versions.toml"], str(got[:4]))
+    root, marks = mk(["settings.gradle.kts", "build.gradle.kts", "build-logic/settings.gradle.kts",
+                      "build-logic/convention/build.gradle.kts", "build-logic/a/b/c/build.gradle.kts"])
+    off, got = read(root, marks), read(root, marks, nested_roots=True)
+    check("S1 併入的建置:不開時讀不到離 git 根四層的那支", "build-logic/a/b/c/build.gradle.kts" not in off and len(off) == 4, str(off))
+    check("S1 併入的建置:開了是不開時的全部再加那一支", sorted(got) == sorted(off + ["build-logic/a/b/c/build.gradle.kts"]), str(got))
+    check("S1 併入的建置:最前面三支都離自己的建置根零層", got[:3] == ["build-logic/settings.gradle.kts", "build.gradle.kts",
+                                                 "settings.gradle.kts"], str(got[:3]))
+    root, marks = mk(["android/settings.gradle.kts", "android/buildSrc/build.gradle.kts", "android/buildSrc/a/b/build.gradle.kts",
+                      "android/buildSrc/a/b/c/build.gradle.kts"])
+    got = read(root, marks, nested_roots=True)
+    check("S1 沒有設定檔的 buildSrc 不另外起算:離 android 三層內的讀到", "android/buildSrc/build.gradle.kts" in got
+          and "android/buildSrc/a/b/build.gradle.kts" in got, str(got))
+    check("S1 沒有設定檔的 buildSrc 不另外起算:第四層的讀不到", "android/buildSrc/a/b/c/build.gradle.kts" not in got, str(got))
+    root, marks = mk(["real-settings.txt", "android/gradle/libs.versions.toml", "android/build.gradle.kts"],
+                     links={"android/settings.gradle.kts": "../real-settings.txt"})
+    got = read(root, marks, nested_roots=True)
+    check("S1 設定檔是符號連結:那個資料夾不算建置根、底下的版本目錄不讀", "android/gradle/libs.versions.toml" not in got
+          and "android/build.gradle.kts" in got, str(got))
+    outside = Path(tempfile.mkdtemp(prefix="gctl-abt-out-")) / "x.kts"
+    outside.write_text("val outsidemark = 1\n", encoding="utf-8")
+    for kw in ({}, {"nested_roots": True}):   # 排在前面的檔不合格(連到專案外)時,後面合格的遞補到湊滿上限
+        root, marks = mk(["settings.gradle.kts", "app/build.gradle.kts"], links={"build.gradle.kts": str(outside)})
+        got = read(root, marks, max_files=2, **kw)
+        check(f"S7 上限 2 支、第一支連到專案外({kw or '不開'}):後面兩支合格的都讀到", got == ["settings.gradle.kts", "app/build.gradle.kts"]
+              and not any("outsidemark" in t for t in m._android_build_texts(root, max_files=2, **kw)), str(got))
+    for pre, n in (("android/", 3), ("apps/mobile/android/", 2)):   # S7:不帶 nested_roots 跟改之前相同
+        root, marks = mk([pre + f for f in base])
+        got = read(root, marks)
+        check(f"S7 不開、放在 {pre}:讀到 {n} 支、沒有版本目錄", len(got) == n and not any(g.endswith(".toml") for g in got), str(got))
+
+    cat = ('[plugins]\nandroid-application = { id = "com.android.application", version = "8.5.0" }\n'
+           'kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version = "2.0.0" }\n')
+    det = "detekt --input {LINT_FILES_CSV} --build-upon-default-config --config a.yml --report sarif:{LINT_SARIF_OUT}"
+    seen = {}
+    for pre in ("", "android/", "apps/mobile/android/"):   # S2
+        root, _git = _lng_repo("gctl-abt-adv-")
+        _lng_declare(root, [det], ext="kt")
+        for rel, body in ((pre + "settings.gradle.kts", 'include(":app")\n'), (pre + "build.gradle.kts", "plugins { }\n"),
+                          (pre + "app/build.gradle.kts", "plugins {\n    alias(libs.plugins.app)\n    alias(libs.plugins.cmp)\n}\n"),
+                          (pre + "gradle/libs.versions.toml", cat.replace("android-application", "app").replace("kotlin-compose", "cmp"))):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(body, encoding="utf-8")
+        _rc, adv = _android_adv(root)
+        seen[pre] = sorted(c for c in ("A1", "A2", "A3") if any(f" {c}:" in a for a in adv))
+        check(f"S2 Gradle 專案放在 {pre or 'git 根'}:印 A1、A2", seen[pre] == ["A1", "A2"], str(adv))
+    check("S2 三種位置印的提醒相同", len({tuple(v) for v in seen.values()}) == 1, str(seen))
+
+    root = Path(tempfile.mkdtemp(prefix="gctl-abt-jvm-"))   # S7 第三列:選指令那一處不跟著別的建置根
+    for rel, body in (("settings.gradle.kts", 'rootProject.name = "svc"\n'), ("build.gradle.kts", "plugins { `java-library` }\n"),
+                      ("apps/mobile/android/settings.gradle.kts", 'include(":app")\n'),
+                      ("apps/mobile/android/app/build.gradle.kts", "plugins { alias(libs.plugins.app) }\n"),
+                      ("apps/mobile/android/gradle/libs.versions.toml", cat.replace("android-application", "app"))):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(body, encoding="utf-8")
+    check("S7 這棵樹帶 nested_roots 掃得到 Android(對照:下一條不是因為樹裡沒有 Android)",
+          any(m._KT_BUILD_ANDROID.search(b) for b in m._android_build_texts(root, nested_roots=True)))
+    check("S7 平台根是純 JVM、另有獨立的 Android 建置根:test 不擋", m._gradle_blocked_tasks(["test"], root) == [],
+          str(m._gradle_blocked_tasks(["test"], root)))
+    check("S7 lumos init 的探測照舊判不是 Android", m._init_android_probe(root)() is False)
+    print("  ✓ t_android_build_texts_build_root")
 
 
 def _detekt_compose_jar():

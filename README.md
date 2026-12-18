@@ -497,7 +497,7 @@ lumos android-e2e check                                            # 推之前�
 <details>
 <summary>看怎麼接、結果怎麼讀、實驗結果與限制</summary>
 
-**怎麼接。** 在專案的 `.lumos/macrobench.json` 加一段 `e2e`：哪些目錄算 App 程式、怎麼建置、APK 在哪、要跑哪幾支流程檔；截圖比對、記憶體與穩定性、效能三塊各自要開才會跑。截圖比對用 [maestro-visual-toolkit](https://github.com/EnzoHsieh-Android/maestro-visual-toolkit) 先裝進專案、錄好基準圖。`lumos update` 會把驗收腳本裝進專案的 `scripts/templates/`。寫法見 [Android 端到端驗收](docs/lumos-toolchain-knowledge/Projects/Android端到端驗收_計劃.md)。
+**怎麼接。** 在專案的 `.lumos/macrobench.json` 加一段 `e2e`：哪些目錄算 App 程式、怎麼建置、APK 在哪、要跑哪幾支流程檔；截圖比對、記憶體與穩定性、效能三塊各自要開才會跑。截圖比對用 [maestro-visual-toolkit](https://github.com/EnzoHsieh-Android/maestro-visual-toolkit) 先裝進專案、錄好基準圖。`lumos update` 會把驗收腳本裝進專案的 `scripts/templates/`。寫法見 [Android 端到端驗收](docs/lumos-toolchain-knowledge/Projects/Android端到端驗收_計劃.md)。Gradle 專案不在 git 根（例如 React Native 的 `android/`）時，設定、流程檔與紀錄照樣放 git 根、指令也在 git 根跑：`app_dirs`、`apk` 這類路徑從 git 根寫起（`android/app`），建置指令自己切資料夾（`cd android && ./gradlew …`），`android/` 底下的設定檔、根建置檔、版本目錄這類建置檔逐檔列進 `app_dirs` 或 `non_app_dirs`；站在子資料夾跑 `lumos android-e2e` 會被擋下並告訴你 git 根在哪。
 
 **功能對照表。** 在 `e2e` 段加 `features`：每個功能寫它管哪些程式路徑（`--changed` 靠這個從改到的檔找出功能）、有哪些使用情境，每個情境列它的流程檔、截圖畫面、效能測試方法、記憶體情境。效能指令裡寫 `{{TEST}}`，會換成挑到的測試方法；記憶體情境寫在最外層的 `stability_scenarios`，一個情境一個開關畫面的驅動。對照表寫了不存在的流程檔或情境，檢查設定時就擋下。大家共用的程式（網路層、共用元件、`Application`）列進 `e2e` 段的 `shared_paths`：推送前改到它們就要整套跑（要在 `app_dirs` 底下；寫在外面的模組要先加進 `app_dirs`）。對照表寫得夠不夠，跑 `lumos android-e2e coverage` 看：列出沒歸屬到任何功能的程式檔（按資料夾彙總，`--files` 逐檔列，`--changed` 只看這次改到的）、情境都只列效能的功能、沒有情境用到的流程檔與截圖畫面，另印落在 `shared_paths` 的共用程式幾支；讀的是工作目錄的設定，補完對照表不用先提交就能再跑一次確認；只報告、不擋。
 
