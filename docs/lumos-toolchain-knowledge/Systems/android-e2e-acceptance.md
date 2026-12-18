@@ -99,6 +99,7 @@ summary: |-
   WHY:全域建置檔裡寫不進兩張清單的檔,用設定的那支路徑檢查逐檔問出來、另外點名並給出口(原因句與「接下來」印同一個常數;上層資料夾那條路帶條件,專案根的檔沒有這條路),擋下訊息不另抄一份路徑規則 [出處:代碼審 code-影響全部的建置檔改了要講 第一、二、三輪正確性席] [因:照規則手抄的一句話連兩輪被指出漏項(萬用字元、開頭空白、層數差一層),規則再改還會再漏] [不選:把手抄的那句規則寫得更全(規則一改又漏)] [test:t_e2e_gate_say_build_files]
   WHY:沒寫 exclude 時的預設排除從 src/test、src/androidTest 兩個資料夾放寬成「src 底下 test、androidTest 開頭接變體名的測試原始碼集」整個資料夾(testDebug、androidTestDemo、testFixtures 這類;不限副檔名、不要求語言資料夾;以 Test 結尾的 commonTest、androidUnitTest 不排除,因為沒有官方保證它不是產品風味的正式碼;規則見 [[Systems/gradle模組認法]]),排除範圍算在指紋裡,所以範圍裡本來就有這類資料夾的專案,工具升級後第一次推送指紋會變一次、要重跑一次實機,訊息是既有的「找不到這一版的通過紀錄」;已完成的 [[Projects/Android端到端驗收_計劃]] 與 [[Projects/多模組設定漏列模組要講_計劃]] 正文寫的「預設排除 src/test 與 src/androidTest」是當時的規格,範圍已由這一行放寬 [出處:[[Projects/原始碼集分類統一判測試_計劃]]] [因:改變體或跨平台測試資料夾裡的測試碼不會改到 App 畫面,卻被要求重跑實機;漏列模組檢查也把這些檔算成改到模組] [不選:要專案自己把每個測試原始碼集列進 exclude(那個鍵一寫預設排除就整個不用,而且只有前綴比對)] [代價:跨平台的 commonTest、androidUnitTest 這類測試資料夾照舊在驗收範圍,改測試也要重跑實機;專案宣告(source_sets)也不涵蓋實機驗收;不想因為改測試重跑實機,用 e2e.exclude] [test:t_srcset_callers]
   SEE:[[Systems/gradle模組認法]]
+  WHY:實機驗收的設定、素材與紀錄一律以 git 根為準,六個子指令站在子資料夾跑而設定在 git 根時擋下並印 git 根,不自動換資料夾 [出處:[[Projects/子資料夾裡的Gradle根_計劃]]] [因:Gradle 專案放 android/ 的版型下,站在子資料夾跑 check 會安靜回沒有要驗的,同一個提交在 git 根是另一個答案] [不選:替 .maestro 加可改位置的設定鍵——Maestro 自己的預設也是 repo 根;放進分派那支——這一帶各指令函式自己驗前提] [代價:code-loop check 帶 --repo 指到子資料夾時不經這一道] [test:t_e2e_wrong_root]
 verified_by:
   - "[[Verification/2026-10-25_端到端驗收實機初跑]]"
   - "[[Verification/2026-10-25_端到端驗收四塊實跑與情境實驗]]"
@@ -108,6 +109,7 @@ verified_by:
   - "[[Verification/2026-11-01_UI流程驗收句對照實作驗證]]"
   - "[[Verification/2026-12-04_Perfetto分析端v58.3離線重驗]]"
   - "[[Verification/2026-12-04_AndroidCLI錄製與現有腳本實機比對]]"
+  - "[[Verification/2026-12-18_子資料夾Gradle根_實機實跑]]"
 ---
 # android-e2e-acceptance
 
@@ -115,7 +117,13 @@ verified_by:
 
 ## 怎麼跑
 
-在專案根目錄:
+在專案根目錄(就是 git 根):
+
+- 實機驗收的設定(`.lumos/macrobench.json`)、素材(`.maestro`)與紀錄(`.lumos/e2e-records`)一律以 git 根為準;推送前那一道讀被推送的提交時也從 git 根算。
+- Gradle 專案不在 git 根(React Native 的 `android/`、單一倉庫的 `apps/mobile/android/`)時:`app_dirs`、`apk`、`results_dirs` 從 git 根寫起(`android/app`);`build`、`macrobench_cmd` 是在 git 根執行的殼層指令,自己切資料夾(`cd android && ./gradlew :app:assembleDebug`);`flows` 與 `.maestro`、`.lumos` 留在 git 根;`android/` 是帶 App 的建置根,它底下影響全部模組的建置檔(設定檔、根建置檔、`gradle.properties`、版本目錄、包裝器設定)要逐檔列進 `app_dirs` 或 `non_app_dirs`,不然下一次改到會被推送前擋下要人歸類。
+- 站在子資料夾跑 `lumos android-e2e` 的六個子指令、而設定在 git 根時,會擋下(回 2)並印 git 根的路徑:到那裡跑,或帶 `--repo <git 根>`。子資料夾自己有設定檔、git 根沒有設定檔、不是 git 專案時不擋(照舊)。
+
+單源 [[Projects/子資料夾裡的Gradle根_計劃]]。
 
 ```
 sh scripts/templates/android-e2e-run.sh --preflight
@@ -132,7 +140,7 @@ sh scripts/templates/android-e2e-run.sh
 
 - 0:寫了紀錄,而且這次通過。
 - 1:寫了紀錄,但沒通過(某塊沒過,或環境沒跑成而沒判完)。
-- 2:開跑前檢查沒過、版本中途換了、工作目錄有改動、設定不合格(這幾種都不寫紀錄);或這次被中斷(judge 照樣寫紀錄:中斷前已有一塊沒過就是「沒過」,否則是「沒判完」,腳本回 2 讓呼叫的人知道沒跑完)。
+- 2:開跑前檢查沒過、版本中途換了、工作目錄有改動、設定不合格、站在子資料夾而設定在 git 根(這幾種都不寫紀錄);或這次被中斷(judge 照樣寫紀錄:中斷前已有一塊沒過就是「沒過」,否則是「沒判完」,腳本回 2 讓呼叫的人知道沒跑完)。
 
 ## 推送前檢查
 
