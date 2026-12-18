@@ -1,0 +1,310 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/提交時查刪掉的東西會超時放行.md b/docs/lumos-toolchain-knowledge/Issues/提交時查刪掉的東西會超時放行.md
+index 8363d2090..294b35eb9 100644
+--- a/docs/lumos-toolchain-knowledge/Issues/提交時查刪掉的東西會超時放行.md
++++ b/docs/lumos-toolchain-knowledge/Issues/提交時查刪掉的東西會超時放行.md
+@@ -1,32 +1,53 @@
+ ---
+ type: issue
+ status: open
+ created: 2026-12-17
+-updated: 2026-12-17
++updated: 2026-12-18
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/issue
+   - status/open
+   - scope/guards-gates
+ summary: |-
+   FLAG:TECHNICAL
+-  PITFALL:提交時「刪掉的東西筆記還在不在講」那道檢查在改動較大時超時,印「超時降級,先放行」 [出處:2026-12-17 用一個舉例功能在 C# 實驗專案從計劃走到代碼審通過] [根因:要在固定秒數內掃完全部筆記,提交帶很多大檔(審查卷證)時掃不完;超時一律放行並記一筆帳] [repro:把幾千行的審查快照跟刪掉符號的程式放進同一個提交,看提交輸出有沒有「超時降級」]
++  PITFALL:(2026-12-18 已量出真正慢的是搜法並修掉,根因以正文為準;推送前補查還沒做)提交時「刪掉的東西筆記還在不在講」那道檢查在改動較大時超時,印「超時降級,先放行」 [出處:2026-12-17 用一個舉例功能在 C# 實驗專案從計劃走到代碼審通過] [根因:要在固定秒數內掃完全部筆記,提交帶很多大檔(審查卷證)時掃不完;超時一律放行並記一筆帳] [repro:把幾千行的審查快照跟刪掉符號的程式放進同一個提交,看提交輸出有沒有「超時降級」]
+ related:
+   - "[[Projects/選項代號回答與沒答的題_計劃]]"
+   - "[[Issues/刪除守衛在消費專案把工具更新刪掉的名稱當成專案的]]"
+ ---
+ # 提交時查刪掉的東西會超時放行
+ 
+ ## 症狀
+ 
+ 提交時「刪掉的東西筆記還在不在講」那道檢查在改動較大時超時,印「超時降級,先放行」。放行之後沒有人會回頭補查,筆記可能還在講已經刪掉的東西。
+ 
++## 2026-12-18 量到什麼、修了什麼
++
++**慢的不是大檔卷證,是搜法。** 拿本 repo 三次真實合併的改動各量一次,每一步的耗時:
++
++| 步驟 | 最慢那次(4 萬多行的改動、十個被刪符號) |
++|---|---|
++| 讀這次的改動 | 0.3 秒 |
++| 抽出被刪的符號 | 0.02 秒 |
++| 判每個符號別處還有沒有人用 | 50 秒(時限 15 秒) |
++| 掃筆記 | 0.3 秒 |
++
++- 卷證資料夾與 docs 本來就不在抽符號與搜尋的範圍,排除它們不會更快;摘要行寫的根因(大檔掃不完)不對。
++- 第三步原本一次帶全部符號去搜、把每一行命中都讀回來。常見符號(module、search)與罕見符號混在一起時,git 每遇到一處命中就為罕見的那幾個把檔案剩下的部分重掃一遍,本 repo 兩支十幾萬行以上的檔佔掉全部時間。同樣十個符號,只留一個去搜是 0.07 秒。
++- 治理帳上這道檢查 11、12 月記到的 323 筆全是超時放行,沒有一筆跑完;10 月是 232 筆超時、406 筆跑完。
++
++**修了什麼**:第三步改成先整批問一次「有沒有任何一個還活著」,有才逐個符號問,每次找到第一處就停。同一次改動那一步從 50 秒變成 0.8 秒;40 個都不存在的符號仍在 1 秒內,40 個常見符號約 2.5 秒。判的結果不變(詞界、只看內容不看檔名、排除的資料夾、看的是這次要提交的快照),守著的測試是 `t_delguard_confidence_fits_deadline_on_big_files`。整批問與逐個問共用同一個時限(前面的問用掉多少、後面就少多少),同一支測試用假時鐘驗每次交給 git 的剩餘時間。
++
++**還沒做的**:推送前把超時放行過的提交再查一遍。先看修掉之後還會不會超時再決定要不要建:這道檢查本來就只提醒不擋,補查要動推送前的掛鉤(十二道閘、三份安裝副本),而現在量到的超時全部來自上面那個搜法。
++
++REVISIT:2027-01-08 數 2026-12-19 之後治理帳裡 gate=delguard、kind=degraded 的筆數與 kind=ok 的筆數;超時仍超過一成就建「推送前補查超時放行過的提交」,不到就把這篇關掉
++
+ ## 現在怎麼繞
+ 
+ 看到那句就手動跑一次 lumos delguard。
+ 
+ ## 什麼條件算修好
+ 
+ 先量是哪一步吃掉時間;卷證這類不含程式的大檔如果也在掃的範圍,先排除再量一次;推送前把超時放行過的提交再查一遍。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/delguard.md b/docs/lumos-toolchain-knowledge/Systems/delguard.md
+index 2be7e3777..2f95eec1e 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/delguard.md
++++ b/docs/lumos-toolchain-knowledge/Systems/delguard.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: done
+ created: 2026-08-11
+-updated: 2026-12-10
++updated: 2026-12-18
+ about_code_stamp: batch-2026-08-23/2026-08-23/20d0869a4d67
+ aliases: []
+ self_audit: sonnet/2026-08-21
+ tags:
+   - type/system
+   - status/done
+   - risk/守衛面
+   - scope/guards-gates
+ related:
+   - "[[code側刪除傳播守衛_計劃]]"
+@@ -24,20 +24,21 @@ summary: |-
+   KEY:快照契約=staged index(git grep --cached;diff 帶 -M 與 -c core.quotePath=off -c diff.noprefix=false -c diff.mnemonicPrefix=false);vault-only repo(graph_root=".")靜默 return 0
+   KEY:先驗值 cap=40(DELGUARD_TOKEN_CAP)/top-10(DELGUARD_TOP_N),超 cap 保留高信心逐條+統計行不清零;replay 校準後以數據取代
+   KEY:天花板=只抓「符號消失」型;死碼盲區(符號在、機制停用=存在性比對放行)/行為反轉/純語意矛盾不響——見 [[code側刪除傳播守衛_計劃]] 天花板節能力邊界表;v2 候選=呼叫點判定
+   KEY:排除域與 pre-commit should_exclude 對齊(7 目錄+lock 三檔名),漂移由 t_precommit_whitelist_drift_guard 釘第三份清單;S3 問句同步在 lumos-project-notes skill 退場段(無 delguard 的 repo 靠自律)
+   KEY:★2026-09-05 成功也記帳★([[Projects/第二輪審視六修_計劃]] d3):之前只記 degraded,治理帳 63/63 全是超時,外部稽核誤判成「從沒守到」;實測一般 commit 0.4 秒跑完、近 30 天 646 commit 只 63 次超時;現在跑完記 kind=ok(tokens/hits/secs)
+   KEY:[2026-09-06]★逾時降級的真因是命中行數,不是 token 數★——帳上 30% 執行是逾時降級(守衛在半盲狀態下擋人)。原以為跟 token 數有關,量出來是:6 token/835 命中=9.7 秒、10 token/1615 命中=14 秒(預算 15 秒)、6 token/0 命中=0.3 秒。真因是 git grep 掃進了審查卷證與治理帳:四個常用詞(doctor/lumos/check/node)全 repo 命中 75587 行、7.17 秒,排除 governance/ 與 docs/ 後 7336 行、0.47 秒(15 倍)。★修法第一版是 blocker,已改★:我為了滿足既有漂移守衛,把兩夾一起抄進 pre-commit 的 should_exclude,結果 governance/ 底下 28 支真程式全部從「改 code 沒動圖譜就擋」的硬閘掉出去(審查席在乾淨 clone 實測重現:帶著改動可以直接提交,還原就擋)。★兩份清單語意根本不同★——delguard 那份是「哪裡不算活著的程式」,pre-commit 那份是「哪些檔改了不必配圖譜」。定案:拆成 `_DELGUARD_EXCLUDE_DIRS`(建置產物,與 pre-commit 對齊)與 `_DELGUARD_PROSE_DIRS`(散文帳本,delguard 專用、明令不得複製到 pre-commit),並在測試裡釘死這條。散文清單★只認 repo 根★,不認任何深度——消費專案的 `src/docs/parser.py`、`packages/governance/rules.py` 很可能是真程式(外家席)。★語意也更準★:那兩夾是「講程式的文字」不是程式本身,符號被審查報告提到不代表它還活著 [test:t_delguard_excludes_prose_dirs]。★用罕見詞量不會重現★——第一次我用 cmd_doctor 之類量到 0.75 秒就差點判「已經不慢了」
+   WHY:[2026-09-30 [[Projects/漂移修法補強_計劃]] 第 5 節,代碼審第三輪撤掉]消費專案提交時照樣從工具自裝檔抽被刪名稱、不跳過任何檔:試過讓它跳過「原封不動的工具檔」,三輪代碼審每輪錯一種位置(只比檔名、讀工作目錄、只看改之後、兩態判斷新增行刪除行不對稱),同一類第三次整類拿掉;工具更新造成的誤報照舊,重做前先看 [[Issues/刪除守衛在消費專案把工具更新刪掉的名稱當成專案的]] [test:t_delguard_scans_vendored_files_in_consumer]
+   DEP:[[Systems/cochange-guard]](同型 advisory 前例,Gate CC 鄰位)｜scripts/hooks/pre-commit Gate DG｜find_vault/_cochange_repo_root 共用 helper
+   TEST:t_delguard(scripts/test_lumos.py,85 條:S1 抽取/信心/掃描/S2/S3/fail-open/deadline/邊界輸入/鑑別力翻紅驗證)+t_precommit_whitelist_drift_guard 擴充;全量 2515/0@95c4224
+   WHY:JSON 檔被刪的行只把鍵名當識別字,字串值不抽 [出處:2026-12-10 C# 實驗小修第一批 K] [因:刪掉 .lumos/config.json 裡 init 寫的說明字串(內含 lumos init),被報成被刪符號 lumos 還在筆記裡被提到] [不選:整支 JSON 檔不抽(改名的設定鍵還在筆記裡被提到也值得提醒)] [test:t_csharp_lab_fixes_batch2]
++  WHY:判「別處還有沒有人用」改成先整批問一次有沒有任何一個還活著、有才逐個符號問,每次找到第一處就停 [出處:2026-12-18 [[Issues/提交時查刪掉的東西會超時放行]]] [因:一次帶多個固定字串、把命中行全印回來的搜法,常見符號與罕見符號混在一起時耗時暴增(本 repo 十個符號 50 秒、時限 15 秒;11 與 12 月治理帳記到的 323 筆全是超時放行)] [不選:單一樣式的正規式一次搜(40 個符號 4 到 6 秒,比逐個問的 2.5 秒慢,還要把所有命中行讀回來)] [代價:符號多又大半還活著時,要開的 git 程序數等於符號數(上限 40)] [test:t_delguard_confidence_fits_deadline_on_big_files]
+ verified_by:
+   - "[[Verification/2026-08-11_delguard落地]]"
+   - "[[Verification/2026-08-21_L4交叉審計30節點清帳]]"
+   - "[[Verification/2026-08-21_工具鏈體檢修復批]]"
+ about_code:
+   - scripts/hooks/pre-commit
+   - scripts/lumos
+ ---
+ # delguard — code 側刪除傳播守衛（S1+S2+S3）
+ 
+diff --git a/scripts/lumos b/scripts/lumos
+index f5109c1c0..113f2b549 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -79308,52 +79308,52 @@ def _delguard_parse_diff(diff_text, graph_root):
+             fadd = added.get(cur) or frozenset()
+             for t in tok_re.findall(_delguard_code_part(cur, ln)):
+                 if t in _DELGUARD_STOP or t in fadd or t in seen:
+                     continue
+                 seen.add(t); tokens.append(t)
+     return {"tokens": tokens, "vault_diffs": vault_diffs}
+ 
+ 
+ def _delguard_confidence(tokens, repo_root, graph_root, timeout=None):
+     """回 {token: "high"|"low"}。high=staged index 全域消失(排除 vault/排除域後零命中)。
+-    單次 git -c core.quotePath=off grep --cached -n -I -w -F -e t1 -e t2 ... --
+-    . ':(exclude)<graph_root>' ':(exclude)node_modules' ...;rc>1 視為失敗丟 RuntimeError(上層 fail-open)。
+-    命中歸屬在 python 端做:對 grep 輸出每行,用 Task 4 同款三件套 regex 判哪些 token 出現
+-    (`-w` 是 git 側粗篩,py 側再精配)。快照契約:讀 staged index(--cached),worktree 未 add 的改動不影響結果。
+-    timeout: 選用秒數上限,轉傳 subprocess.run;逾時拋 subprocess.TimeoutExpired,
+-    落進呼叫端 cmd_delguard_check 既有 except Exception → 降級 rc0(行為契約自動成立)。"""
+-    import re, subprocess
++    ★一個符號問一次★:git -c core.quotePath=off grep --cached -q -I -w -F -e <符號> --
++    . ':(exclude)<graph_root>' ':(exclude)node_modules' ...;-q 找到第一處就停、只回有沒有(rc0=還有人用、rc1=沒有),
++    rc>1 視為失敗丟 RuntimeError(上層 fail-open)。-w 的詞界(英數與底線)跟原本 python 端 \\b 加 re.ASCII 的判法一樣,
++    只比檔案內容、不比路徑(刪掉 Login() 不會因為 app/Login.kt 這個檔名被判成還活著,2026-08-11 code-loop r1 B)。
++    ★為什麼不一次帶全部符號★(2026-12-18,Issues/提交時查刪掉的東西會超時放行):一次帶多個 -e 固定字串、把每一行命中都印回來,
++    耗時跟「符號數 × 命中行數」走——本 repo 兩支十幾萬行以上的檔,十個符號就 50 秒(時限 15 秒),整道檢查兩個月都在超時放行。
++    逐個問在同一份索引上 40 個符號約 2.5 秒,常見的符號第一處就停。
++    ★先整批問一次有沒有任何一個還活著★:整批都沒人用(刪掉一組獨有名字時的常態)一次就答完,不必逐個把整個 repo 掃一遍;
++    帶 -q 第一處命中就停,不會走到上面那種逐行重掃。
++    快照契約:讀 staged index(--cached),worktree 未 add 的改動不影響結果。
++    timeout: 選用秒數上限(全部符號共用),每問一個扣掉已用的;用完拋 subprocess.TimeoutExpired,
++    落進呼叫端 cmd_delguard_check 既有 except → 降級 rc0(行為契約自動成立)。"""
++    import subprocess, time
+     if not tokens:
+         return {}
+-    cmd = ["git", "-c", "core.quotePath=off", "grep", "--cached", "-n", "-I", "-w", "-F"]
+-    for t in tokens:
+-        cmd += ["-e", t]
+-    cmd += ["--", ".", f":(exclude){graph_root}"]
+-    for d in _DELGUARD_ALL_EXCLUDE_DIRS:
+-        cmd += [f":(exclude){d.rstrip('/')}"]
+-    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", cwd=repo_root, timeout=timeout)
+-    if r.returncode > 1:
+-        raise RuntimeError(f"git grep rc={r.returncode}: {r.stderr.strip()[:200]}")
+-    alive = set()
+-    pats = {t: re.compile(r"\b" + re.escape(t) + r"\b", re.ASCII) for t in tokens}
+-    for line in r.stdout.splitlines():
+-        # ★只對內容域配 token★:git grep 輸出是 `path:lineno:content`,連路徑一起配
+-        # 會被檔名撞名誤降級(刪掉 Login() → app/Login.kt 這個路徑本身讓 Login 判 low,
+-        # 2026-08-11 code-loop r1 B)。len<3 的行(如 `Binary file … matches`)直接丟。
+-        parts = line.split(":", 2)
+-        if len(parts) < 3:
+-            continue
+-        content = parts[2]
+-        for t, p in pats.items():
+-            if t not in alive and p.search(content):
+-                alive.add(t)
+-    return {t: ("low" if t in alive else "high") for t in tokens}
++    base = ["git", "-c", "core.quotePath=off", "grep", "--cached", "-q", "-I", "-w", "-F"]
++    spec = ["--", ".", f":(exclude){graph_root}"] + [f":(exclude){d.rstrip('/')}" for d in _DELGUARD_ALL_EXCLUDE_DIRS]
++    t0 = time.monotonic()
++
++    def _any_alive(toks):
++        left = None if timeout is None else timeout - (time.monotonic() - t0)
++        if left is not None and left <= 0:
++            raise subprocess.TimeoutExpired(base, timeout)
++        r = subprocess.run(base + [x for t in toks for x in ("-e", t)] + spec,
++                           capture_output=True, text=True, errors="replace", cwd=repo_root, timeout=left)
++        if r.returncode > 1:
++            raise RuntimeError(f"git grep rc={r.returncode}: {r.stderr.strip()[:200]}")
++        return r.returncode == 0
++
++    if len(tokens) > 1 and not _any_alive(tokens):
++        return {t: "high" for t in tokens}
++    return {t: ("low" if _any_alive([t]) else "high") for t in tokens}
+ 
+ 
+ def _delguard_vault_scan(tokens, conf, graph_root_abs, deadline_check=None):
+     """回 [{"node": "Systems/憑證.md", "folder": "Systems", "line_no": int,
+             "line": str(strip,截 160 字), "tokens": [..], "conf": "high"|"low"}...]
+        排序: (conf!=high, folder!="Systems", node, line_no)——高信心先、Systems 先。
+        deadline_check: 選用 callable(),os.walk 外層迴圈每檔呼叫一次;回 True 立即
+        return 目前累積 hits(部分結果,呼叫端已知逾時語意)。"""
+     import re, os
+     if not tokens:
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index aff5fd93e..f9be2b092 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -70222,20 +70222,115 @@ def t_delguard_excludes_prose_dirs():
+             "--- a/scripts/thing.py\n"
+             "+++ b/scripts/thing.py\n"
+             "@@ -1,3 +1,2 @@\n"
+             "-def zzzRealCodeSymbol():\n")
+     toks = m._delguard_parse_diff(diff, "docs/lumos-toolchain-knowledge")["tokens"]
+     check("delguard/行為: 治理目錄刪掉的符號沒被抽成 token(排除真的在起作用)",
+           "zzzGovernanceOnlySymbol" not in toks, str(toks)[:200])
+     check("delguard/行為: 一般程式刪掉的符號照樣抽(不是整個關掉)",
+           "zzzRealCodeSymbol" in toks, str(toks)[:200])
+ 
++def t_delguard_confidence_fits_deadline_on_big_files():
++    """「刪掉的符號別處還有沒有人用」那一步在大檔上要在時限內跑完,而且判的結果不變
++    ([[Issues/提交時查刪掉的東西會超時放行]])。
++
++    出身:2026-12-18 量本 repo 一次真實合併的改動,十個被刪符號光這一步就 50 秒(時限 15 秒),
++    整道檢查超時放行;治理帳上 11、12 月記到的 323 筆全是超時。慢的是「一次帶很多個固定字串去搜」
++    這種搜法在大檔上的耗時(兩支十幾萬行以上的檔佔掉全部時間),跟提交裡有沒有大的卷證檔無關。
++
++    做法:假專案放一支 12 萬行、每行都有常見字的檔,問 30 個符號(一半還活著、一半沒人用)。
++    翻紅釘:改回一次帶多個固定字串搜 → ①紅(本機 git 2.39 量到超過時限);把路徑也算進內容、不排除散文與建置資料夾、
++    不看詞界 → ②③④紅;不管時限 → ⑤紅;每次問都重給完整時限(不扣掉前面用掉的)→ ⑪紅;git 失敗當成沒命中 → ⑥紅;改看工作目錄 → ⑨紅;整批都沒人用時判成 low → ⑩紅。
++    「先整批問一次」拿掉結果不變、只會變慢,由 t_delguard 裡「40 個都不存在的符號 1 秒內」那條守。"""
++    print("t_delguard_confidence_fits_deadline_on_big_files")
++    import shutil as _sh
++    import subprocess as _sp
++    import tempfile as _tf
++    import time as _tm
++    m = _load_lumos_inproc()
++    root = Path(_tf.mkdtemp(prefix="gctl-dgbig-"))
++    try:
++        def git(*a):
++            return _sp.run(["git", "-C", str(root), *a], capture_output=True, text=True, check=True)
++        git("init", "-q")
++        alive = ["module", "tree", "search", "known", "lens", "Tests", "Android", "check", "node", "path",
++                 "name", "value", "result", "lines", "text"]
++        dead = ["zzDeadSym%d" % i for i in range(15)]
++        (root / "src").mkdir()
++        (root / "src" / "big.py").write_text("".join(
++            "    v%d = module.tree(search, known, lens) + Tests.Android(check, node, path, name, value, result, lines, text)  # %d\n" % (i, i)
++            for i in range(120000)), encoding="utf-8")
++        # 只有路徑撞名、內容沒有 → 不算還活著
++        (root / "src" / "zzDeadSym0.py").write_text("x = 1\n", encoding="utf-8")
++        # 只在散文、帳本、建置資料夾與圖譜裡出現 → 不算還活著
++        for rel in ("governance/a.py", "docs/b.py", "kg/Systems/n.md", "node_modules/p/c.js", "build/d.py"):
++            (root / rel).parent.mkdir(parents=True, exist_ok=True)
++            (root / rel).write_text("zzDeadSym1 zzDeadSym2\n", encoding="utf-8")
++        # 只當成更長識別字的一部分出現 → 不算還活著
++        (root / "src" / "sub.py").write_text("zzDeadSym3Extra = 1\nmy_zzDeadSym4 = 2\n", encoding="utf-8")
++        git("add", "-A")
++        # 已追蹤的檔在加進索引之後才改出來的內容不算(看的是這次要提交的快照)
++        (root / "src" / "sub.py").write_text("zzDeadSym3Extra = 1\nmy_zzDeadSym4 = 2\nzzDeadSym5 = 3\n", encoding="utf-8")
++        toks = [t for pair in zip(alive, dead) for t in pair]
++        t0 = _tm.monotonic()
++        conf = m._delguard_confidence(toks, str(root), "kg", timeout=15.0)
++        secs = _tm.monotonic() - t0
++        check("①12 萬行的檔、30 個符號,在 15 秒時限內判完", secs < 15.0, "花了 %.1f 秒" % secs)
++        check("②還活著的 15 個都判 low", [t for t in alive if conf.get(t) != "low"] == [], str(conf))
++        check("③沒人用的 15 個都判 high(含只有路徑撞名、只在散文與建置資料夾與圖譜出現的)",
++              [t for t in dead if conf.get(t) != "high"] == [], str({t: conf.get(t) for t in dead}))
++        check("④只是更長識別字的一部分不算還活著", conf.get("zzDeadSym3") == "high" and conf.get("zzDeadSym4") == "high", str(conf))
++        try:
++            m._delguard_confidence(toks, str(root), "kg", timeout=0.0001)
++            check("⑤時限用完要丟逾時(呼叫端才會記成超時降級)", False, "沒丟例外")
++        except _sp.TimeoutExpired:
++            check("⑤時限用完要丟逾時(呼叫端才會記成超時降級)", True, "")
++        nogit = Path(_tf.mkdtemp(prefix="gctl-dgbig-nogit-"))
++        try:
++            try:
++                got = m._delguard_confidence(["zzDeadSym1"], str(nogit), "kg", timeout=15.0)
++                check("⑥git 搜尋失敗要丟錯,不能當成沒命中", False, str(got))
++            except RuntimeError:
++                check("⑥git 搜尋失敗要丟錯,不能當成沒命中", True, "")
++        finally:
++            _sh.rmtree(nogit, ignore_errors=True)
++        check("⑦沒有符號回空表", m._delguard_confidence([], str(root), "kg") == {}, "")
++        check("⑧只問一個符號也判得對(活的 low、沒人用的 high)",
++              m._delguard_confidence(["module"], str(root), "kg") == {"module": "low"}
++              and m._delguard_confidence(["zzDeadSym9"], str(root), "kg") == {"zzDeadSym9": "high"}, "")
++        check("⑨只在工作目錄、還沒加進索引的內容不算還活著", conf.get("zzDeadSym5") == "high", str(conf.get("zzDeadSym5")))
++        check("⑩一次問兩個都沒人用的,兩個都判 high",
++              m._delguard_confidence(["zzDeadSym8", "zzDeadSym9"], str(root), "kg") == {"zzDeadSym8": "high", "zzDeadSym9": "high"}, "")
++        # ⑪整批問與逐個問共用同一個時限。用假時鐘(每問一次 git 就前進 0.3 秒)讓結果不看機器快慢:時限 0.5 秒,
++        # 第一次問拿到 0.5、第二次只剩 0.2、第三次之前時限已經用完,要丟逾時——不是每次都重給完整的 0.5 秒
++        real_run, real_mono, given = m.subprocess.run, m.time.monotonic, []
++
++        def counted_run(cmd, *a, **kw):
++            given.append(kw.pop("timeout", None))
++            return real_run(cmd, *a, **kw)
++        m.subprocess.run = counted_run
++        m.time.monotonic = lambda: 1000.0 + 0.3 * len(given)
++        try:
++            try:
++                got = m._delguard_confidence(["module", "tree", "search", "known"], str(root), "kg", timeout=0.5)
++                raised = False
++            except _sp.TimeoutExpired:
++                got, raised = None, True
++        finally:
++            m.subprocess.run, m.time.monotonic = real_run, real_mono
++        check("⑪多次問共用同一個時限:前面的問把時限用完,後面的不能再拿到完整時限",
++              raised and len(given) == 2 and abs((given[0] or 0) - 0.5) < 1e-6 and abs((given[1] or 0) - 0.2) < 1e-6,
++              "丟逾時=%s 各次拿到的時限=%s 結果=%s" % (raised, given, got))
++    finally:
++        _sh.rmtree(root, ignore_errors=True)
++
++
+ def t_doctor_scans_do_not_grow_with_note_count():
+     """體檢(doctor)裡兩段會掃整個專案的工作,次數不隨筆記數量增加:
+     ①「計劃條款寫的測試名找不找得到」整段共用一份測試索引(原本每篇計劃各建一份,每份都把專案的測試檔重掃一遍);
+     ②「帶重算標記的數字」整段只走一次專案資料夾(原本每個標記各走一遍);
+     ⑤條款綁的測試名找不到時,要分辨「寫錯」還是「設定認不到」得看測試檔裡有沒有那個函式定義——整份測試原文只掃一次記成名字集合
+     (原本每個找不到的名字各拿一條正則把整份原文掃一遍);
+     ⑥逃逸紀錄沒寫計劃風險時要回審查帳查那條迴圈的門——審查帳只讀一次(原本每筆逃逸各讀一遍、整本逐行解析)。
+     做法:同一個假專案分別放 2 組與 8 組(計劃、標記、逃逸紀錄),數掃測試檔、走專案根目錄、掃函式定義、讀審查帳的次數,兩次要一樣;
+     輸出照樣點出懸空的計劃、對不上的數字、逃逸按風險分的筆數。
+     翻紅釘:條款那段改回每篇各建索引 → ①紅;數字那段改回每個標記各走一遍 → ②紅;共用索引時把懸空判成找得到、或少算檔案 → ③④紅;
