@@ -27,7 +27,7 @@ description: Android 在實機上驗收與查效能。①改了畫面或功能:�
 
 ## 端到端驗收(改了畫面或功能時先做這段)
 
-專案的 `.lumos/macrobench.json` 有 `e2e` 段才適用;沒有就跳過這段。規則單源在 [[Projects/Android端到端驗收_計劃]]。
+專案的 `.lumos/macrobench.json` 有 `e2e` 段才適用;沒有就跳過這段。設定、流程檔與紀錄一律放 git 根、指令也在 git 根跑:Gradle 專案在子資料夾(例如 `android/`)時,`app_dirs`、`apk` 從 git 根寫起(`android/app`),`build` 自己切資料夾(`cd android && ./gradlew …`),`android/` 底下的設定檔、根建置檔、版本目錄這類建置檔逐檔列進 `app_dirs` 或 `non_app_dirs`;站在子資料夾跑被擋下「這裡沒有 .lumos/macrobench.json,它所在的 git 根有」時,回 git 根跑或帶 `--repo <git 根>`。規則單源在 [[Projects/Android端到端驗收_計劃]]。
 
 **怎麼選跑法**(每次改完都要驗,不要等使用者要求):
 

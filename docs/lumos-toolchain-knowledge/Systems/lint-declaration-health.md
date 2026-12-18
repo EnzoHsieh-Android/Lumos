@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-07-17
-updated: 2026-12-15
+updated: 2026-12-18
 self_audit: sonnet/2026-07-27
 about_code_stamp: batch-2026-08-23/2026-08-23/4921126118e5
 tags:
@@ -37,12 +37,14 @@ summary: |-
   WHY:doctor [F]「沒接 linter」第①步照設定檔宣告的技術棧講該接什麼並指到該棧的慣例技能(多平台每個棧各一句);沒有設定檔、讀不了或認不得才給通用清單 [出處:2026-12-10 C# 實驗小修第一批 H] [因:C# 專案被建議 eslint、detekt、ruff,看不出該接 lint.json 與 lint-project.json] [不選:沒設定檔時照相容預設當 C#(那是相容用的預設,不是專案說的)] [test:t_csharp_lab_fixes_batch2]
   PITFALL:沒宣告檢查工具時 lint-check 一般模式零輸出、結束碼 0,跟「檢查過、健康」分不出來;現在印一行「沒宣告檢查工具……這次沒有檢查任何告警」,結束碼照舊 0、--json 不變 [出處:[[Issues/CSharp實跑查到的三個小毛病]]] [根因:沒宣告那條路只有 --json 會印] [test:t_lintcheck_undeclared_says_so]
   WHY:「沒宣告檢查工具、這次沒檢查」那句只放在具名常數 _LINT_UNDECLARED_SAY,lint-check 與推送放行小結共用 [出處:代碼審 code-CSharp問題單輸出批 r1] [因:兩處各內嵌一句、說法已經分歧] [不選:共用 _LINT_NEW_CLI_NO_CONFIG(那句講退出碼的意思,說法不同)] [test:t_lintcheck_undeclared_say_shared]
+  WHY:Android 現成檢查提醒掃建置檔時層數從最近的建置根(直接放著設定檔的資料夾)起算、認每個建置根底下的版本目錄,另加離專案根六層的總上限;lumos init 挑骨架與選指令擋 test 任務那兩處維持從給的資料夾起算三層 [出處:[[Projects/子資料夾裡的Gradle根_計劃]] 設計審 r1] [因:Gradle 專案放子資料夾(android/、apps/mobile/android/)時原本讀不到版本目錄、放深一點整個專案不被認成 Android、提醒漏印;選指令問的是平台根自己的建置,跟著別的建置根會把隔壁的 Android 專案算進來、誤擋純 JVM 專案的 test] [不選:讓掃描讀宣告的平台根——宣告可能沒寫或是 .] [代價:設定檔在專案根往下第四層以後的 Gradle 專案照舊掃不到] [test:t_android_build_texts_build_root]
 aliases:
   - lint 宣告健康檢查
 about_code:
   - scripts/lumos
 verified_by:
   - "[[Verification/2026-08-26_lint接線收口落地]]"
+  - "[[Verification/2026-12-18_子資料夾Gradle根_實機實跑]]"
 ---
 # lint-declaration-health——lint 宣告健康檢查(收「宣告了跑不動的東西」破口)
 
