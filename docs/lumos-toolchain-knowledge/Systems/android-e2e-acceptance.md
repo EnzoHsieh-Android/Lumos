@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-10-25
-updated: 2026-12-17
+updated: 2026-12-18
 responsibility: 負責 Android 端到端驗收:範本腳本在主機端依序建 APK、裝上、跑 Maestro flow、截圖比對、記憶體與穩定性、效能並寫 steps.json,lumos android-e2e judge 判四塊、算內容指紋、寫 .lumos/e2e-records/ 的查證紀錄,macrobench.json 的 e2e 段格式,以及 code-loop check 的 Android E2E 那一道(推送前判定、按功能放行)、android-e2e waive 放行與 AI 放行待看的通知。不負責記憶體收集本身(Systems/android-stability-collector)、效能判定與 --results-dir 以外的 macrobench 行為(Systems/macrobenchmark-adapter)、截圖比對的實作(使用者的 maestro-visual-toolkit)、pre-push 的擋下原因表(Systems/bound-tests-gate)
 aliases: []
 about_code:
@@ -90,7 +90,13 @@ summary: |-
   WHY:寫驗收句、單向門宣告、另派代理審與 label 寫法的程序寫在 `skills/lumos-android-evidence/SKILL.md` 的「新增功能或使用情境時一起補」,是程序不是機械擋;機械地板只在推送檢查 [出處:[[Projects/UI流程驗收句與檢查對照_計劃]] 做法 2] [因:預期結果照需求寫、不照程式抄這類判斷擋不了,只能寫進代理照做的流程]
   SEE:[[Projects/AndroidCLI效能錄製接入_計劃]]
   WHY:清外來文字那支共用函式 [[Systems/效能假設檔]] 也在用;改它清哪些字元或截斷長度時,效能假設檔的訊息測試要一起跑 [出處:[[Projects/效能假設檔與查詢預算_計劃]]〈落地順序〉] [因:它原本是端到端驗收專屬,後來 macrobench 與效能假設檔都借用,改的人只跑端到端驗收的測試會漏] [test:t_perf_assume_messages_cleaned]
-  WHY:推送前判定時,這次改到的檔屬於某個 Gradle 模組卻沒被 app_dirs 包住、也沒被 non_app_dirs 免除就擋,點名模組;non_app_dirs 不算進設定比對與指紋,它的一項只管到底下的下一個建置檔資料夾為止 [出處:[[Projects/多模組設定漏列模組要講_計劃]];2026-12-11 三模組實驗專案實跑只列 app 時別模組的分支判不用驗] [因:沒涵蓋的模組本來就不在指紋裡,不擋就是安靜漏掉;補逃生門不該讓已驗的紀錄對不上;外層資料夾寫進去不該把裡面會進 App 的模組一起消音] [不選:沿用 exclude(一寫這個鍵預設的測試原始碼集排除就失效);列出專案所有沒涵蓋的模組(沒改到的也吵)] [代價:每次有 e2e 段的推送多跑一次 git diff;效能測試模組、buildSrc 第一次改到會被擋一次] [test:t_e2e_gate_uncovered_module]
+  WHY:推送前判定時,這次改到的檔屬於某個 Gradle 模組卻沒被 app_dirs 包住、也沒被 non_app_dirs 免除就擋,點名模組;non_app_dirs 不算進設定比對與指紋,它的一項只管到底下的下一個模組資料夾為止(git 根以外的建置根也算模組資料夾,那一半見下面講建置根的那一行) [出處:[[Projects/多模組設定漏列模組要講_計劃]];2026-12-11 三模組實驗專案實跑只列 app 時別模組的分支判不用驗] [因:沒涵蓋的模組本來就不在指紋裡,不擋就是安靜漏掉;補逃生門不該讓已驗的紀錄對不上;外層資料夾寫進去不該把裡面會進 App 的模組一起消音] [不選:沿用 exclude(一寫這個鍵預設的測試原始碼集排除就失效);列出專案所有沒涵蓋的模組(沒改到的也吵)] [代價:每次有 e2e 段的推送多跑一次 git diff;效能測試模組這類不進 App 的模組第一次改到會被擋一次(建置根的代價見下面講建置根的那一行)] [test:t_e2e_gate_uncovered_module]
+  WHY:這次改到的全域建置檔(帶 App 的建置根直接放著的 Gradle 檔、設定檔、版本目錄、包裝器設定、相依鎖定檔,不屬於任何模組卻決定整個專案怎麼建)沒被 app_dirs 包住、也沒在 non_app_dirs 逐檔明列就擋並點名[出處:[[Projects/影響全部的建置檔改了要講_計劃]]] [因:這些檔不在任何模組裡,指紋與模組那一擋都碰不到,改了判不用驗;non_app_dirs 的資料夾項會把整個建置根的建置檔一次消音] [不選:沒列也自動算進指紋(指紋範圍是三處共用、只看路徑的判斷,要查提交樹才知道檔屬不屬於模組);不屬於模組的檔全擋(說明檔每次都擋)] [代價:每支新的全域建置檔第一次被改到要先改設定歸類;直接放在 git 根的全域建置檔這次被刪掉或換成符號連結、只刪檔沒改檔的無建置檔 buildSrc 不出聲] [test:t_e2e_gate_build_files]
+  WHY:git 根以外的建置根(有設定檔的資料夾、建置根底下的 buildSrc,有沒有自己的建置檔都算)整個當模組資料夾走模組那一擋;帶不帶 App 只決定直接歸它的建置類檔要不要逐檔歸類 [出處:[[Projects/影響全部的建置檔改了要講_計劃]] 設計審 r1、r2] [因:併入的建置與獨立的後端專案自己就是一次建置,一行資料夾就該能歸類;但列了其中一支檔不該讓整個資料夾不出聲] [不選:只有不帶 App 的建置根才當模組資料夾(列一支檔就讓 buildSrc 整個不出聲)] [代價:只有設定檔的帶 App 建置根底下的說明檔會從不出聲變成照模組擋;已把 android 列進免除的專案改到 android/buildSrc 要另外列;buildSrc(有沒有自己的建置檔都算)與其他 git 根以外的建置根第一次改到會被擋一次] [test:t_e2e_gate_buildsrc]
+  WHY:沒涵蓋的模組與全域建置檔可以同一次擋下:治理帳的擋下代碼記最前面那類、另記全部類別 [出處:[[Projects/影響全部的建置檔改了要講_計劃]]] [因:兩類同時擋下只記一類的話,帳上看不出建置檔那一類,撤除條件會少算] [test:t_e2e_gate_build_files]
+  WHY:沒涵蓋的模組與全域建置檔同一次擋下時,訊息兩段都印,結尾那句與合主線那一行各只印一次 [出處:[[Projects/影響全部的建置檔改了要講_計劃]]] [因:只印一類的話,人補完一類再推會被另一類再擋一次;結尾重複印會讓人以為是兩件要分開做的事] [test:t_e2e_gate_say_build_files]
+  WHY:模組那一段的擋下訊息不把建置邏輯跟說明檔並列成不用驗,改成另起一句「確定不影響 App 才加進 non_app_dirs」 [出處:[[Projects/影響全部的建置檔改了要講_計劃]]] [因:建置邏輯會改變每個模組怎麼建出來,原本的說法會引人把它整個免除] [test:t_e2e_gate_say_build_files]
+  WHY:全域建置檔裡寫不進兩張清單的檔,用設定的那支路徑檢查逐檔問出來、另外點名並給出口(原因句與「接下來」印同一個常數;上層資料夾那條路帶條件,專案根的檔沒有這條路),擋下訊息不另抄一份路徑規則 [出處:代碼審 code-影響全部的建置檔改了要講 第一、二、三輪正確性席] [因:照規則手抄的一句話連兩輪被指出漏項(萬用字元、開頭空白、層數差一層),規則再改還會再漏] [不選:把手抄的那句規則寫得更全(規則一改又漏)] [test:t_e2e_gate_say_build_files]
   WHY:沒寫 exclude 時的預設排除從 src/test、src/androidTest 兩個資料夾放寬成「src 底下 test、androidTest 開頭接變體名的測試原始碼集」整個資料夾(testDebug、androidTestDemo、testFixtures 這類;不限副檔名、不要求語言資料夾;以 Test 結尾的 commonTest、androidUnitTest 不排除,因為沒有官方保證它不是產品風味的正式碼;規則見 [[Systems/gradle模組認法]]),排除範圍算在指紋裡,所以範圍裡本來就有這類資料夾的專案,工具升級後第一次推送指紋會變一次、要重跑一次實機,訊息是既有的「找不到這一版的通過紀錄」;已完成的 [[Projects/Android端到端驗收_計劃]] 與 [[Projects/多模組設定漏列模組要講_計劃]] 正文寫的「預設排除 src/test 與 src/androidTest」是當時的規格,範圍已由這一行放寬 [出處:[[Projects/原始碼集分類統一判測試_計劃]]] [因:改變體或跨平台測試資料夾裡的測試碼不會改到 App 畫面,卻被要求重跑實機;漏列模組檢查也把這些檔算成改到模組] [不選:要專案自己把每個測試原始碼集列進 exclude(那個鍵一寫預設排除就整個不用,而且只有前綴比對)] [代價:跨平台的 commonTest、androidUnitTest 這類測試資料夾照舊在驗收範圍,改測試也要重跑實機;專案宣告(source_sets)也不涵蓋實機驗收;不想因為改測試重跑實機,用 e2e.exclude] [test:t_srcset_callers]
   SEE:[[Systems/gradle模組認法]]
 verified_by:

@@ -49303,6 +49303,7 @@ _NODE_EXTS = {"ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"}
 # 判錯的方向只准是「判不出」(照舊附 Android 題),不准把 Android 判成伺服端:Android 跡象優先、伺服端只認外掛宣告,
 # 不認一般的 io.ktor 字串(Android 與 KMP 模組常用 ktor 客戶端)。.java 不走這套(看匯入就夠,理由見計劃 B10 角色那條)。
 _KT_BUILD_FILES = ("build.gradle.kts", "build.gradle", "pom.xml")
+_GRADLE_SETTINGS_NAMES = ("settings.gradle.kts", "settings.gradle")   # Gradle 設定檔名只寫在這裡:Android 偵測掃檔與認建置根共用
 # 行首空白只收空格與 tab:\s* 會吞換行,搭多行旗標在一大段空行上二次方回溯(r1 資源席:6.5 萬空行 7.5 秒)
 _KT_BUILD_ANDROID = re.compile(r"com\.android\.|libs\.plugins\.android|^[ \t]*android[ \t]*\{", re.M)
 # 伺服端只認外掛宣告(含版本目錄 alias),不認依賴字串:ktor-server(手機端也有本機 ktor 伺服器,r1)、
@@ -50755,7 +50756,7 @@ _ANDROID_ADVICE_TEXT = {
     "A3": "這條命令宣告的 --plugins 外掛檔不在:推送前會被新增告警閘判環境不可用、自動放行;"
           "下載指令(釘 sha256)在 linter 目錄 detekt 標準接法的 compose-rules 那條",
 }
-_ANDROID_SCAN_NAMES = frozenset((*_KT_BUILD_FILES, "settings.gradle", "settings.gradle.kts"))
+_ANDROID_SCAN_NAMES = frozenset((*_KT_BUILD_FILES, *_GRADLE_SETTINGS_NAMES))
 _ANDROID_COMPOSE = re.compile(r"compose[ \t]*=[ \t]*true|org\.jetbrains\.kotlin\.plugin\.compose|kotlin-compose|androidx\.compose")
 # lint 開頭但不是「跑 Android Lint 檢查」的 Gradle 任務(各有出處,見計劃〈依據來源〉):kotlinter 的 ktlint 任務 lintKotlin、
 # lintFix 套用快速修正會改原始碼、lintVital 只看 fatal 級。前綴後面要接結尾或大寫(lintFixtureDebug 是 flavor 叫 Fixture 的 lint,照算)。
@@ -59563,7 +59564,8 @@ E2E_UNCOVERED_SHOW = 10
 def _e2e_uncovered_modules(files, e2e, build_dirs):
     """files(已濾掉 app_dirs 包住的、驗收素材、.lumos/、預設排除的測試原始碼集目錄)裡,屬於某個 Gradle 模組卻沒被 non_app_dirs 免除的
     → {模組資料夾: 第一支命中的檔}。non_app_dirs 的一項只管到它底下的下一個建置檔資料夾為止:檔的模組在該項底下更深處就不免除
-    (不然把外層資料夾寫進去,裡面會進 App 的巢狀模組跟著被消音;設計審 r2 邊界席)。"""
+    (不然把外層資料夾寫進去,裡面會進 App 的巢狀模組跟著被消音;設計審 r2 邊界席)。
+    推送前判定傳進來的 build_dirs 是模組資料夾(_gradle_module_dirs:含 git 根以外的建置根),全域建置檔在呼叫前已經扣掉。"""
     non = {_e2e_norm(x) for x in e2e.get("non_app_dirs") or []}
     out = {}
     for f in files:
@@ -59576,9 +59578,58 @@ def _e2e_uncovered_modules(files, e2e, build_dirs):
     return out
 
 
+def _e2e_root_has_app(r, e2e):
+    """建置根 r 帶不帶 App:git 根(空字串)一律帶;其餘看 app_dirs 有沒有任何一項等於它、在它底下、或包住它。
+    只決定「直接歸它的建置類檔」算不算全域建置檔(要逐檔歸類);帶不帶 App 它都是模組資料夾。"""
+    if not r:
+        return True
+    return any(_e2e_under(a, r) or _e2e_under(r, a) for a in (_e2e_norm(x) for x in e2e.get("app_dirs") or []))
+
+
+def _e2e_uncovered_build_files(files, e2e, mod_dirs, roots, present):
+    """files 裡的全域建置檔 → (沒涵蓋的清單(排序、完整), 被認成全域建置檔的集合(含已免除的,給呼叫端從模組那一擋扣掉))。
+    全域建置檔:檔名是建置類、在被推送提交裡存在(present)、最近的建置根帶 App,而且它直接歸那個建置根(用模組資料夾算出的模組就是它;
+    git 根時是算不出模組)。免除只認 non_app_dirs 逐檔明列(各項先正規化);包住它的資料夾項不算——不然一行資料夾就把整個建置根的建置檔一次免除。"""
+    non = {_e2e_norm(x) for x in e2e.get("non_app_dirs") or []}
+    has_app, out, found = {}, [], set()
+    for f in files:
+        if f not in present or not _gradle_buildish_name(f):
+            continue
+        r = _gradle_root_of(roots, f)
+        if r not in has_app:
+            has_app[r] = _e2e_root_has_app(r, e2e)
+        if not has_app[r] or (_gradle_module_of(mod_dirs, f) or "") != r:
+            continue
+        found.add(f)
+        if f not in non:
+            out.append(f)
+    return sorted(out), found
+
+
+def _e2e_gate_tree(root, sha, rest, timeout):
+    """rest(這次改到、驗收設定沒包住的檔)在被推送提交裡的建置資訊,提交樹只問一次 → (有建置檔的資料夾, 有設定檔的資料夾, 問到的一般檔集合);
+    git 失敗或逾時 → None。問的路徑:每支檔的上層資料夾 × 建置檔名與設定檔名,加上改到的建置類檔與 buildSrc 裡的檔自己
+    (要知道它在被推送提交裡還在不在、是不是一般檔)。"""
+    updirs = dict.fromkeys(d for r in rest for d in _gradle_dir_prefixes(r))
+    names = (*_GRADLE_BUILD_NAMES, *_GRADLE_SETTINGS_NAMES)
+    asks = [*(f"{d}/{n}" for d in updirs for n in names), *(f for f in rest if _gradle_buildish_name(f) or "/buildSrc/" in "/" + f)]
+    present = _gradle_tree_present(root, sha, asks, timeout)
+    if present is None:
+        return None
+    build_dirs, settings_dirs = set(), set()
+    for p in present:
+        d, _, n = p.rpartition("/")   # git 根那一層(d 是空字串)也會進來:認模組與找建置根都不看空字串,留著不影響答案
+        if n in _GRADLE_BUILD_NAMES:
+            build_dirs.add(d)
+        elif n in _GRADLE_SETTINGS_NAMES:
+            settings_dirs.add(d)
+    return build_dirs, settings_dirs, present
+
+
 def _e2e_gate_modules(root, base, sha, e2e, deadline):
-    """這次改到的檔有沒有落在「驗收設定沒涵蓋的模組」裡;有就擋(Projects/多模組設定漏列模組要講_計劃)。
-    只看改到的檔:沒改到的模組不吵。模組怎麼認見 _gradle_module_of(不解析 settings 檔)。"""
+    """這次改到的檔有沒有落在「驗收設定沒涵蓋的模組」裡、或是沒涵蓋的全域建置檔;有就擋(Projects/多模組設定漏列模組要講_計劃、
+    Projects/影響全部的建置檔改了要講_計劃)。只看改到的檔:沒改到的模組不吵。模組怎麼認見 _gradle_module_of;
+    建置根只看設定檔在不在與資料夾是不是叫 buildSrc(_gradle_build_roots),不讀設定檔內容。提交樹只問一次。"""
     dirs = _e2e_scope_dirs(e2e)
     no_excl = "exclude" not in e2e
     rest = []
@@ -59591,19 +59642,68 @@ def _e2e_gate_modules(root, base, sha, e2e, deadline):
         rest.append(f)
     if not rest:
         return
-    build_dirs = _gradle_build_dirs_at(root, sha, rest, _secev_git_left(deadline))
-    if build_dirs is None:
-        _e2e_gate_block("查不出被推送提交裡哪些資料夾有建置檔(git 失敗或逾時)", commit=sha)
-    hit = _e2e_uncovered_modules(rest, e2e, build_dirs)
-    if not hit:
-        return
-    mods = sorted(hit)
-    shown = "、".join(f"{m}(例:{hit[m]})" for m in mods[:E2E_UNCOVERED_SHOW])
-    more = f"(共 {len(mods)} 個)" if len(mods) > E2E_UNCOVERED_SHOW else ""
-    _e2e_gate_block(
-        f"這次改到的檔在這幾個模組裡、驗收設定沒涵蓋:{shown}{more};會進 App 的把資料夾或檔加進 .lumos/macrobench.json 的 e2e.app_dirs(加了要重新驗收),"
-        "不進 App 的(效能測試、建置邏輯、說明檔)加進 e2e.non_app_dirs(不用重新驗收);主線已經把它列進設定的話,先把主線合進來;這一步放行指令放不掉",
-        uncovered_modules=mods, commit=sha, gate_code="uncovered-module")
+    tree = _e2e_gate_tree(root, sha, rest, _secev_git_left(deadline))
+    if tree is None:
+        _e2e_gate_block("查不出被推送提交裡哪些資料夾有建置檔或設定檔(git 失敗或逾時)", commit=sha)
+    build_dirs, settings_dirs, present = tree
+    roots = _gradle_build_roots(settings_dirs, rest, present)
+    mod_dirs = _gradle_module_dirs(build_dirs, roots)
+    bfiles, found = _e2e_uncovered_build_files(rest, e2e, mod_dirs, roots, present)
+    hit = _e2e_uncovered_modules([f for f in rest if f not in found], e2e, mod_dirs)
+    if hit or bfiles:
+        _e2e_gate_uncovered_block(hit, bfiles, sha)
+
+
+def _e2e_unlistable(rel):
+    """這支檔的路徑寫不寫得進 e2e.app_dirs、e2e.non_app_dirs → 寫不進回 True。不手抄規則:直接拿設定用的那支路徑檢查問(_e2e_relpath_err),
+    另加「正規化後不等於自己」(開頭或結尾帶空白:設定讀進來會被 _e2e_norm 去掉,寫了也永遠比不到)。擋下訊息原本照規則手抄一句,
+    連兩輪漏項(代碼審 code-影響全部的建置檔改了要講 r1 F1、r2 F2),改成逐檔問、寫不進的當場點名。"""
+    return _e2e_relpath_err(rel, "路徑") is not None or _e2e_norm(rel) != rel
+
+
+_E2E_UNLISTABLE_FIX = "先改檔名或搬位置再推(要重新驗收、而且它的上層資料夾寫得進設定時,也可以把那個資料夾列進 e2e.app_dirs)"
+# ↑ 寫不進兩張清單的建置檔的出口:原因句與「接下來」印同一句。上層資料夾那條路帶條件:專案根的檔沒有上層資料夾、
+#   上層資料夾自己也可能寫不進(代碼審 code-影響全部的建置檔改了要講 r3 F2)。
+
+
+def _e2e_shown(items, unit, show=str):
+    """原因句裡點名一串東西:最多列 E2E_UNCOVERED_SHOW 個(每個照 show 印),超過在後面註明「(共 N <unit>)」。
+    列出來的與 N 一定來自同一份清單——原本這兩行在擋下那支裡抄了三遍,數字取錯清單測試分不出來(代碼審 r3 F1、A1)。
+    不用 _secinv_names:那支印「等 N 個」而且會把每一項截短;這裡的「(共 N 個)」是既有訊息的字樣(模組那一段有測試守),
+    而且點名的路徑要讓人原樣抄進設定,不能截。"""
+    more = f"(共 {len(items)} {unit})" if len(items) > E2E_UNCOVERED_SHOW else ""
+    return "、".join(show(x) for x in items[:E2E_UNCOVERED_SHOW]) + more
+
+
+def _e2e_gate_uncovered_block(hit, bfiles, sha):
+    """沒涵蓋的模組(hit:{模組資料夾: 例檔})與沒涵蓋的全域建置檔(bfiles:排序清單)→ 一次擋下。兩類可以同時有:原因句各一段、
+    結尾那句只接一次;gate_code 記最前面那類,gate_classes 記全部(單類也帶;治理帳照 accept_classes 的記法一起記)。
+    bfiles 裡寫不進兩張清單的(_e2e_unlistable)另有一段點名、排在整句最前面,結果多帶 unlistable_build_files(沒有就不帶)。"""
+    parts, kw, classes = [], {}, []
+    if hit:
+        mods = sorted(hit)
+        shown = _e2e_shown(mods, "個", lambda m: f"{m}(例:{hit[m]})")
+        parts.append(
+            f"這次改到的檔在這幾個模組裡、驗收設定沒涵蓋:{shown};會進 App 的把資料夾或檔加進 .lumos/macrobench.json 的 e2e.app_dirs(加了要重新驗收),"
+            "不進 App 的(效能測試、說明檔)加進 e2e.non_app_dirs(不用重新驗收);"
+            "建置邏輯(buildSrc、build-logic 這類)會改變每個模組怎麼建出來,確定不影響 App 才加進 non_app_dirs")
+        kw["uncovered_modules"] = mods
+        classes.append("uncovered-module")
+    if bfiles:
+        parts.append(
+            f"這幾支建置檔不屬於任何模組、卻會影響整個專案怎麼建出來,驗收設定沒涵蓋:{_e2e_shown(bfiles, '支')};要重新驗收的把檔加進 .lumos/macrobench.json 的 "
+            "e2e.app_dirs(之後每次改都要整套驗);確定不影響 App 的把這支檔逐一寫進 e2e.non_app_dirs(寫資料夾不算)")
+        kw["uncovered_build_files"] = bfiles
+        bad = [f for f in bfiles if _e2e_unlistable(f)]
+        if bad:
+            # 這一段排在整句最前面、出口又寫在它的名單前面:整句會被輸出上限截掉尾巴(結果裡的原因 4000 字、終端「擋下:」那一行 2000 字),
+            # 排在別段的長名單後面會整段被截掉;截到的要是名單、不是出口(代碼審 r4、r5)
+            parts.insert(0, "這次改到的建置檔裡有幾支的檔名或路徑設定不收(或收了也比不到)、兩張清單都寫不進去,"
+                            f"{_E2E_UNLISTABLE_FIX}:{_e2e_shown(bad, '支')}")
+            kw["unlistable_build_files"] = bad
+        classes.append("uncovered-build-file")
+    _e2e_gate_block(";".join(parts) + ";主線已經把它列進設定的話,先把主線合進來;這一步放行指令放不掉",
+                    commit=sha, gate_code=classes[0], gate_classes=classes, **kw)
 
 
 def _e2e_gate_need(root, base, sha, e2e, base_full, full, deadline):
@@ -95457,28 +95557,77 @@ def _gradle_module_of(build_dirs, rel):
     return None
 
 
-def _gradle_build_dirs_at(root, rev, rels, timeout):
-    """提交 rev 的樹裡,rels 這幾支檔的上層資料夾哪些有 Gradle 建置檔 → 資料夾集合;git 失敗、逾時 → None。
-    候選(上層資料夾 × 建置檔名)是空的不問 git(空清單交給 _ls_tree_items 會列整棵樹);候選不多就只查候選,太多才列整棵樹。
-    只認一般檔、路徑正好是「資料夾/建置檔名」的項目:名字叫 build.gradle.kts 的資料夾、符號連結、子模組不算。"""
-    dirs = dict.fromkeys(d for r in rels for d in _gradle_dir_prefixes(r))
-    if not dirs:
+def _gradle_tree_present(root, rev, paths, timeout):
+    """提交 rev 的樹裡,paths 這幾條路徑哪些是一般檔 → 集合;git 失敗、逾時 → None。
+    路徑是空的直接回空集合、不問 git(空清單交給 _ls_tree_items 會列整棵樹);路徑不多就只查這幾條,太多或太長才列整棵樹。
+    只認一般檔、路徑正好是問的那一條:名字一樣的資料夾、符號連結、子模組不算。git 根那一層的檔也收(不要求有上層資料夾)。"""
+    cands = list(dict.fromkeys(paths))
+    if not cands:
         return set()
-    cands = [f"{d}/{n}" for d in dirs for n in _GRADLE_BUILD_NAMES]
     narrow = len(cands) <= GRADLE_SPEC_MAX and sum(len(os.fsencode(c)) for c in cands) <= GRADLE_SPEC_BYTES_MAX
     listed = _ls_tree_items(root, rev, cands if narrow else None, timeout=timeout)
     if listed is None:
         return None
-    want = set(cands)   # 兩條路都只收路徑正好是候選的:只查候選時 git 會連「名字叫建置檔的資料夾」底下的檔一起列出來,列整棵樹時會有不相干的資料夾
+    want = set(cands)   # 兩條路都只收路徑正好是問的那一條:只查候選時 git 會連「名字叫建置檔的資料夾」底下的檔一起列出來,列整棵樹時會有不相干的檔
     out = set()
     for pb, (mode, _oid) in listed.items():
-        if mode not in ("100644", "100755"):
+        if mode not in _CD_REG_MODES:
             continue
         p = os.fsdecode(pb)
-        d = p.rpartition("/")[0]
-        if d and p in want:
-            out.add(d)
+        if p in want:
+            out.add(p)
     return out
+
+
+def _gradle_build_dirs_at(root, rev, rels, timeout):
+    """提交 rev 的樹裡,rels 這幾支檔的上層資料夾哪些有 Gradle 建置檔 → 資料夾集合;git 失敗、逾時 → None。
+    候選(上層資料夾 × 建置檔名)是空的不問 git;這一條與怎麼問樹、只認一般檔的規則都在 _gradle_tree_present。"""
+    dirs = dict.fromkeys(d for r in rels for d in _gradle_dir_prefixes(r))
+    present = _gradle_tree_present(root, rev, [f"{d}/{n}" for d in dirs for n in _GRADLE_BUILD_NAMES], timeout)
+    if present is None:
+        return None
+    return {p.rpartition("/")[0] for p in present}   # 候選都帶上層資料夾,不會有根那一層
+
+
+def _gradle_buildish_name(rel):
+    """rel 的檔名是不是「建置類」(只看最後一段與上一層資料夾名、區分大小寫、不讀內容):結尾 .gradle 或 .gradle.kts;
+    gradle.properties;gradle-wrapper.properties;結尾 .versions.toml;上一層正好叫 gradle 的 .toml;相依鎖定檔(gradle.lockfile、
+    結尾 -gradle.lockfile(官方只有 buildscript- 那支,照形狀放寬)、上一層正好叫 dependency-locks 的 .lockfile——Gradle 6.4 以前的舊格式放那裡)。
+    只給實機驗收那道認全域建置檔用(Projects/影響全部的建置檔改了要講_計劃);_GRADLE_BUILD_NAMES 與 _GRADLE_SETTINGS_NAMES 的名字都由第一條涵蓋。"""
+    head, _, name = rel.rpartition("/")
+    return (name.endswith((".gradle", ".gradle.kts")) or name in ("gradle.properties", "gradle-wrapper.properties")
+            or name.endswith(".versions.toml") or (name.endswith(".toml") and head.rpartition("/")[2] == "gradle")
+            or name == "gradle.lockfile" or name.endswith("-gradle.lockfile")
+            or (name.endswith(".lockfile") and head.rpartition("/")[2] == "dependency-locks"))
+
+
+def _gradle_build_roots(settings_dirs, files, present):
+    """git 根以外的建置根(Gradle 一次建置的最上層資料夾)→ 集合:有設定檔的資料夾全部,加上 buildSrc——files 裡在被推送提交存在(present)的檔,
+    由外到內看它的上層資料夾(同 _gradle_dir_prefixes 的層數上限),最後一段正好叫 buildSrc、而且它的上一層是 git 根或已經是建置根的那一層。
+    只看檔在不在、資料夾叫什麼,不讀設定檔內容;整個被刪掉的 buildSrc 沒有存在的檔,不算。"""
+    roots = set(settings_dirs)
+    for f in files:
+        if f not in present:
+            continue
+        for d in _gradle_dir_prefixes(f):
+            up, _, last = d.rpartition("/")
+            if last == "buildSrc" and (not up or up in roots):
+                roots.add(d)
+    return roots
+
+
+def _gradle_root_of(roots, rel):
+    """一支檔最近的建置根(roots 是 _gradle_build_roots 回的集合,不含 git 根);沒有回空字串,代表 git 根。"""
+    for d in reversed(_gradle_dir_prefixes(rel)):
+        if d in roots:
+            return d
+    return ""
+
+
+def _gradle_module_dirs(build_dirs, roots):
+    """實機驗收那道算「一支檔歸哪個模組」用的模組資料夾:有建置檔的資料夾,加上 git 根以外的建置根(沒有建置檔的 buildSrc、只有設定檔的資料夾)。
+    ★只給那道用★:工具別處(新增告警閘的摘要、選指令)照舊只認有建置檔的資料夾。"""
+    return set(build_dirs) | set(roots)
 
 
 def _gradle_has_build(dirpath):
@@ -104936,7 +105085,9 @@ def _codeloop_e2e_step(repo_root, marker_sha, marker_branch, raw_range):
         extra = {"fingerprint": rep.get("fp"), "commit": rep.get("commit") or marker_sha, "cases": list(rep.get("cases") or []),
                  "gate_code": rep.get("gate_code"),
                  # 新規則多類同時擋下:gate_code 記最前面那類,這裡記全部類別(撤除條件照全部類別數;Projects/UI流程驗收句與檢查對照_計劃〈做法〉5)
-                 **({"accept_classes": list(rep["accept_classes"])} if rep.get("accept_classes") else {})}
+                 **({"accept_classes": list(rep["accept_classes"])} if rep.get("accept_classes") else {}),
+                 # 沒涵蓋的模組與全域建置檔那一擋同一種記法,另用一個鍵:accept_classes 是「整套跑過後新情境不合格」的類別,混在一欄讀帳的人分不出哪一道擋的
+                 **({"gate_classes": list(rep["gate_classes"])} if rep.get("gate_classes") else {})}
         note = rep["reason"][:200]
         _gate_event_fit(repo_root, "android-e2e", ev[0], note, extra, "cases", hard=ev[1], head_sha=marker_sha,
                         ref=marker_branch)   # 情境多時從尾端截、記 cases_truncated
@@ -105590,9 +105741,13 @@ def _cl_say_e2e_block(verdict):
     if rep.get("removed"):
         print("在意的原因:主線還要求這個專案做 Android 端到端驗收,這一版卻拿掉了驗收設定;合進主線之後這道就不再跑,所以這一次要明著關掉、留帳。",
               file=sys.stderr)
-    elif rep.get("uncovered_modules"):
-        print("在意的原因:這次改到的模組不在驗收設定裡,工具分不出它進不進 App;照舊判成不用驗的話,會進 App 的模組改了也不會要求實機驗收。",
-              file=sys.stderr)
+    elif rep.get("uncovered_modules") or rep.get("uncovered_build_files"):   # 兩類可以同時擋下,各印各的一句
+        if rep.get("uncovered_modules"):
+            print("在意的原因:這次改到的模組不在驗收設定裡,工具分不出它進不進 App;照舊判成不用驗的話,會進 App 的模組改了也不會要求實機驗收。",
+                  file=sys.stderr)
+        if rep.get("uncovered_build_files"):
+            print("在意的原因:這次改到的建置檔不在驗收設定裡,工具分不出它影不影響 App;照舊判成不用驗的話,版本目錄或根建置檔改了也不會要求實機驗收。",
+                  file=sys.stderr)
     elif rep.get("accept_items"):
         print("在意的原因:流程是代理自己寫的,只跑完、不檢查畫面的話 App 壞了照樣綠;新開發的情境要有驗收句、每一句都要有真的跑過的檢查對到,"
               "碰單向門的要人點頭。", file=sys.stderr)
@@ -105617,10 +105772,8 @@ def _cl_say_e2e_next(rep):
         print("    lumos update   # 這份紀錄是比較新的 lumos 寫的:更新 lumos 再推,紀錄本身不要動", file=sys.stderr)
     elif rep.get("bad_record"):
         print(f"    修好或刪掉 {rep['record']}(讀不懂的紀錄,放行與重跑都不會覆蓋它);改完提交再推", file=sys.stderr)
-    elif rep.get("uncovered_modules"):
-        print("    會進 App:把模組資料夾加進 .lumos/macrobench.json 的 e2e.app_dirs,提交後重新驗收", file=sys.stderr)
-        print("    不進 App(效能測試、建置邏輯、說明檔):加進 .lumos/macrobench.json 的 e2e.non_app_dirs,提交後再推(不用重新驗收)", file=sys.stderr)
-        print("    主線已經把它列進設定:git merge <主線>   # 或 rebase 到主線", file=sys.stderr)
+    elif rep.get("uncovered_modules") or rep.get("uncovered_build_files"):
+        _cl_say_e2e_uncovered(rep)
     elif rep.get("merge_main"):
         print("    git merge <主線>   # 或 rebase 到主線;合進來之後才有主線的 e2e 段與驗收設定,驗收與放行才算得出指紋", file=sys.stderr)
     elif rep.get("uncommitted"):
@@ -105631,6 +105784,21 @@ def _cl_say_e2e_next(rep):
         _cl_say_e2e_cases(rep)
     elif rep.get("fp"):
         _cl_say_e2e_full(rep)
+
+
+def _cl_say_e2e_uncovered(rep):
+    """沒涵蓋的模組與全域建置檔擋下的「接下來」:兩類可以同時擋下,各印各的補法;合主線那一行只印一次。
+    有寫不進清單的建置檔(結果帶 unlistable_build_files)才多印一行出口。"""
+    if rep.get("uncovered_modules"):
+        print("    會進 App:把模組資料夾加進 .lumos/macrobench.json 的 e2e.app_dirs,提交後重新驗收", file=sys.stderr)
+        print("    不進 App(效能測試、說明檔):加進 .lumos/macrobench.json 的 e2e.non_app_dirs,提交後再推(不用重新驗收)", file=sys.stderr)
+        print("    建置邏輯(buildSrc、build-logic 這類)會改變每個模組怎麼建出來:確定不影響 App 才加進 non_app_dirs", file=sys.stderr)
+    if rep.get("uncovered_build_files"):
+        print("    建置檔要重新驗收:把檔加進 .lumos/macrobench.json 的 e2e.app_dirs,提交後重新驗收(之後每次改都要整套驗)", file=sys.stderr)
+        print("    建置檔確定不影響 App:把這支檔逐一寫進 e2e.non_app_dirs(寫資料夾不算),提交後再推", file=sys.stderr)
+    if rep.get("unlistable_build_files"):
+        print(f"    原因裡點名「兩張清單都寫不進去」的那幾支:{_E2E_UNLISTABLE_FIX}", file=sys.stderr)
+    print("    主線已經把它列進設定:git merge <主線>   # 或 rebase 到主線", file=sys.stderr)
 
 
 def _cl_say_e2e_accept(rep):
