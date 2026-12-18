@@ -33178,6 +33178,43 @@ def _kill_fail_excerpt(out, wt, home=None):
     return "\n".join(picked)[:_KILL_EXCERPT_MAX]
 
 
+_KILL_GRADLE_TESTS_L1 = ("Problem configuring task ", " from command line.")
+_KILL_GRADLE_TESTS_L2 = "> Unknown command-line option '--tests'."
+
+
+def _kill_gradle_tests_hint(out):
+    """一次執行的輸出裡,Gradle 回報「這個任務不收 --tests」→ 一句改法,沒有回空字串(Projects/模組種類看旁證與任務不收篩選要講_計劃〈事後翻譯〉)。
+    認相鄰的兩行(整行比對):`Problem configuring task <任務> from command line.` 與 `> Unknown command-line option '--tests'.`;
+    先剝 ESC [ 開頭的終端控制序列(_SS_ANSI_RE:顏色、游標移動、清行——主控台開成色彩模式時第二行的 `> ` 會被色碼夾住),
+    照 _kill_fail_excerpt 的切法逐行看(\\n 切、行尾 \\r 去掉);不對整份輸出跑跨行的正則(輸出上限 256KB,病態輸入會是平方級)。
+    任務最後一段正好是 test 的講改成帶變體的單元測試任務;其他任務(check、裝置測試)只講它不是單一的測試任務。
+    事前檢查(_gradle_blocked_tasks)認不出的寫法——建置檔只有自家外掛名又沒有旁證、模組另外指定資料夾、-p 的寫法——靠這一句講。"""
+    head, tail = _KILL_GRADLE_TESTS_L1
+    prev = None
+    for ln in _SS_ANSI_RE.sub("", out or "").split("\n"):
+        ln = ln.rstrip("\r")
+        if ln == _KILL_GRADLE_TESTS_L2 and prev is not None:
+            task = prev[len(head):-len(tail)]
+            name = _kill_esc(task)[:60]
+            if task.rsplit(":", 1)[-1] == "test":
+                return (f"Gradle 回報任務 {name} 不收 --tests:測試指令的任務改成帶變體的單元測試任務(例 test<Variant>UnitTest;"
+                        "有 flavor 時 test<Flavor>DebugUnitTest;./gradlew tasks --all 看實際名稱)")
+            return f"Gradle 回報任務 {name} 不收 --tests:它不是單一的測試任務,測試指令改用收 --tests 的那一個(./gradlew tasks --all 看實際名稱)"
+        prev = ln if ln.startswith(head) and ln.endswith(tail) and len(ln) > len(head) + len(tail) else None
+    return ""
+
+
+def _kill_base_red_hint(detail, excerpt, out):
+    """基準不綠那一列的說明欄與失敗摘錄 → (說明欄, 失敗摘錄):輸出裡有 Gradle「任務不收 --tests」那兩行時,說明欄後面接 `;` 加改法那一句、
+    失敗摘錄把那一句放第一行再整個截 _KILL_EXCERPT_MAX(那一句在最前面不會被截掉);沒有時兩欄原樣回。
+    組基準不綠結果列的兩處(cmd_guard_kill 逐支跑、_kill_merge_emit)共用。兩欄都放:guard kill 印說明欄、人裁先印摘錄再印說明欄、
+    選擇點取「失敗摘錄,沒有才退回說明欄」(_choice_kill_judge),只放一欄會有一條路看不到。"""
+    hint = _kill_gradle_tests_hint(out)
+    if not hint:
+        return detail, excerpt
+    return f"{detail};{hint}", (f"{hint}\n{excerpt}" if excerpt else hint)[:_KILL_EXCERPT_MAX]
+
+
 def _kill_res_excerpts(res, attr_excerpt, out, wt):
     """壞法那一次的結果列補摘錄(原地改):有歸因摘錄就放 attr_excerpt(原本在 cmd_guard_kill 裡的那一段);判定是弱證據
     (_KILL_EXCERPT_VERDICTS)就放失敗摘錄 fail_excerpt(範圍 6;既有 tail 欄不動)。"""
@@ -35092,11 +35129,12 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
                 b_rc, b_tail, b_elapsed, b_to, b_unsure = baselines[cmd]
                 cr_red = [] if cr is None else cr.base_red(cmd, run_cmd, method)   # 選擇點的 C# 跑法:離開碼 0 但沒有結果(含綁定的那支沒被執行)也算基準不綠
                 if b_to or b_rc != 0 or (cr is not None and cr.base_why(cmd, method)):
-                    results.append({**r, "platform": plat, "verdict": "abort",
-                                    "detail": f"baseline 非綠(rc={b_rc}{',但沒有結果' if cr_red and b_rc == 0 and not b_to else ''}){note_ws}"
-                                              + "".join(f";{w}" for w in cr_red), "tail": b_tail[-200:],
-                                    # 選擇點的 C# 跑法:離開碼 0、只因沒有結果記不綠時,綠燈那次的輸出沒有失敗可摘,不接建置輸出的尾巴
-                                    "fail_excerpt": "\n".join([*cr_red, *(() if cr_red and b_rc == 0 and not b_to else (_kill_fail_excerpt(b_tail, wt),))])})
+                    # 選擇點的 C# 跑法:離開碼 0、只因沒有結果記不綠時,綠燈那次的輸出沒有失敗可摘,不接建置輸出的尾巴
+                    # Gradle 回報任務不收 --tests 時兩欄另帶一句改法(_kill_base_red_hint)
+                    b_detail, b_excerpt = _kill_base_red_hint(
+                        f"baseline 非綠(rc={b_rc}{',但沒有結果' if cr_red and b_rc == 0 and not b_to else ''}){note_ws}" + "".join(f";{w}" for w in cr_red),
+                        "\n".join([*cr_red, *(() if cr_red and b_rc == 0 and not b_to else (_kill_fail_excerpt(b_tail, wt),))]), b_tail)
+                    results.append({**r, "platform": plat, "verdict": "abort", "detail": b_detail, "tail": b_tail[-200:], "fail_excerpt": b_excerpt})
                     continue
                 if cr is not None:   # 選擇點的 C# 跑法:基準之後、套壞法之前查一次要不要停(檔還沒改;代碼審 r1 r1)
                     _choice_cs_stop_check(hk)
@@ -36816,6 +36854,10 @@ def _kill_merge_off(mg, plat, why, need=None, quiet=False, note=""):
     print(f"⚠ {_kill_esc(_kill_gkey_label(plat))}:這次不合併({why}),照逐支跑{hint}", file=sys.stderr)
 
 
+_KILL_MERGE_GRADLE_NOTE = ("合併快篩只認這一種寫法:整條指令一個 Gradle 段、裡面恰好一個帶模組路徑的任務 test 或 test<變體>UnitTest、"
+                           "用 --tests 帶一個 {method};其他寫法(例:跨平台的 jvmTest、兩個 Gradle 段)照逐支跑,判定不受影響")
+
+
 def _kill_merge_ready(mg, c, methods):
     """這個平台組這次能不能合併(〈做法〉1;任一不成立 → None,照現在逐支、基準用到才量)→ 合併形狀(_choice_merge_shape 加 rdir、tq) 或 None。
     不成立時交 _kill_merge_off 記原因並印一行(Projects/選擇點變異加速第二段_計劃 做法 3;前一份計劃的「不印字」已被取代)。
@@ -36826,8 +36868,11 @@ def _kill_merge_ready(mg, c, methods):
     shape = _choice_merge_shape(c.run_cmd)
     if shape is None:   # C# 平台從來不合併:講明只認 Gradle,免得以為改 run_cmd 就能合併(C# 實驗小修第二批 21)
         cs = _bound_is_cs((c.pentry or {}).get("profile_name"))   # 「算不算 C#」只在 _bound_is_cs 判(代碼審 r1 架構對齊)
-        return _kill_merge_off(mg, c.gkey, "指令形狀不支援",
-                               note="合併快篩只認 Gradle 單元測試任務,C# 平台一律逐支跑,改 run_cmd 也不會合併" if cs else "")
+        # 不是 C# 而測試指令是 Gradle 指令:講明合併快篩只認哪一種寫法(跨平台的 jvmTest、兩個 Gradle 段這類照逐支跑;
+        # Projects/模組種類看旁證與任務不收篩選要講_計劃〈合併那一行〉);不是 Gradle 的指令照舊只印原句
+        note = ("合併快篩只認 Gradle 單元測試任務,C# 平台一律逐支跑,改 run_cmd 也不會合併" if cs
+                else _KILL_MERGE_GRADLE_NOTE if _gradle_task_list(c.run_cmd) else "")
+        return _kill_merge_off(mg, c.gkey, "指令形狀不支援", note=note)
     pre, why = _kill_merge_pre(c, shape, methods)
     if pre is None:
         return _kill_merge_off(mg, c.gkey, why)
@@ -37178,8 +37223,8 @@ def _kill_merge_emit(c, chunk, restored, tail, nf, lane):
         method = _kill_method_name(r.get("test", ""), c.pdata)
         b_rc, b_tail, _b_el, b_to, _bu = c.baselines[_run_cmd_expand(c.run_cmd, method, name_filter=nf)]
         if b_to or b_rc != 0:
-            c.results.append({**r, "platform": c.plat, "verdict": "abort", "detail": f"baseline 非綠(rc={b_rc})", "tail": b_tail[-200:],
-                              "fail_excerpt": _kill_fail_excerpt(b_tail, c.wt)})
+            b_detail, b_excerpt = _kill_base_red_hint(f"baseline 非綠(rc={b_rc})", _kill_fail_excerpt(b_tail, c.wt), b_tail)
+            c.results.append({**r, "platform": c.plat, "verdict": "abort", "detail": b_detail, "tail": b_tail[-200:], "fail_excerpt": b_excerpt})
             continue
         if method not in in_lane:
             back.append(r)
@@ -95626,21 +95671,65 @@ def _gradle_module_parts(body):
     return parts if parts and all(_SR_MODULE_PART.fullmatch(p) and p not in (".", "..") for p in parts) else None
 
 
-def _gradle_blocked_tasks(tasks, proot, module_dir=None):
+def _gradle_android_evidence(mdir):
+    """模組資料夾裡的 Android 旁證(Projects/模組種類看旁證與任務不收篩選要講_計劃〈旁證〉)→ 看到的第一種(字串),沒有回 None。依序:
+    src/main/AndroidManifest.xml 是檔、src/main/res 是資料夾、src 底下有名字分類成裝置測試的資料夾(_srcset_name_kind;好幾個取名字排序最前)。
+    只看在不在、不讀內容,跟著符號連結看;mdir 是 None、不存在、不是資料夾、讀不了(OSError 整類)都回 None。
+    建置檔只寫自家外掛名(convention plugin)的 Android 模組靠這個認;不靠外掛名字猜(名字帶 android 的外掛可以套在純 JVM 模組上)。"""
+    if mdir is None:
+        return None
+    base = Path(mdir)
+    try:
+        if (base / "src" / "main" / "AndroidManifest.xml").is_file():
+            return "src/main/AndroidManifest.xml"
+        if (base / "src" / "main" / "res").is_dir():
+            return "src/main/res"
+        names = sorted(n for n in os.listdir(base / "src")
+                       if _srcset_name_kind(n) == _SRCSET_DEVICE and (base / "src" / n).is_dir())
+    except OSError:
+        return None
+    return f"src/{names[0]}" if names else None
+
+
+def _gradle_module_android(mdir):
+    """這個模組資料夾判成 Android 的依據(一句,給擋下訊息點名)或 None:那一層的建置檔有 Android 外掛字樣(_android_build_texts 只讀那一層)
+    排前面,沒有再看旁證(_gradle_android_evidence)。都沒有回 None——判不出不擋,寫錯的指令在 Gradle 回報任務不收 --tests 時才講
+    (_kill_gradle_tests_hint)。"""
+    if mdir is None:
+        return None
+    if any(_KT_BUILD_ANDROID.search(b) for b in _android_build_texts(mdir, max_depth=0)):
+        return "建置檔有 Android 外掛字樣"
+    ev = _gradle_android_evidence(mdir)
+    return f"模組資料夾有 {ev}" if ev else None
+
+
+def _gradle_blocked_tasks(tasks, proot, module_dir=None, basis=None):
     """任務清單裡擋下的 test 任務(〈用詞〉):沒有模組前綴、剛好是 test 或 `:test`(根專案的 test;代碼審 code-人裁殺傷力android r2 b1)
     而且 proot(平台根,或那一段 -p 指的專案目錄)是 Android 專案;或 `<模組>:test`(開頭有沒有 : 都算,_gradle_test_module)而那個模組資料夾
-    自己的建置檔是 Android(_android_build_texts 只讀那一層;純 JVM 模組的 test 收 --tests,不擋;變體任務 testDebugUnitTest 不擋)。
-    module_dir(選填;模組指令表的模組資料夾):給了,`<模組>:test` 讀的建置檔就是這個資料夾的,不用 Gradle 路徑各段去拼(模組另外指定資料夾時
-    Gradle 路徑不是資料夾);沒有模組前綴的 test 照舊看 proot。不給時行為不變。"""
+    判得出是 Android(_gradle_module_android:那一層的建置檔字樣,沒有再看資料夾裡的旁證;純 JVM 模組的 test 收 --tests,不擋;
+    變體任務 testDebugUnitTest 不擋;判不出的不擋)。頂層的 test 只看建置檔字樣、不看旁證。
+    module_dir(選填;平台根接上模組指令表的鍵的完整路徑):給了,`<模組>:test` 看的就是這個資料夾,不用 Gradle 路徑各段去拼(模組另外指定資料夾時
+    Gradle 路徑不是資料夾);沒有模組前綴的 test 照舊看 proot。不給時行為不變。
+    basis(選填的字典;同 _gradle_args_tasks 的 values:呼叫端給、這裡往裡填):每個擋下的任務記「判成 Android 的依據」一句,已經記過的不蓋掉
+    (同名任務只留第一次的);回傳不受它影響。"""
     bad = []
+
+    def hit(t, why):
+        bad.append(t)
+        if basis is not None:
+            basis.setdefault(t, why)
+
     top = [t for t in ("test", ":test") if t in tasks]
     if top and any(_KT_BUILD_ANDROID.search(b) for b in _android_build_texts(proot)):
-        bad.extend(top)
+        for t in top:
+            hit(t, "平台根的建置檔有 Android 外掛字樣")
     for t in tasks:
         parts = _gradle_test_module(t)
-        mdir = Path(proot).joinpath(*parts) if parts and module_dir is None else module_dir
-        if parts and any(_KT_BUILD_ANDROID.search(b) for b in _android_build_texts(mdir, max_depth=0)):
-            bad.append(t)
+        if not parts:
+            continue
+        why = _gradle_module_android(Path(proot).joinpath(*parts) if module_dir is None else module_dir)
+        if why:
+            hit(t, why)
     return bad
 
 
@@ -95796,18 +95885,22 @@ def _situation_rule_android_cmd_problem(pdata, src_abs, rr=None, module=None):
     rr(repo 根)給了而且這個平台是專案宣告的 C# 平台:改做選擇點 C# 跑法的開跑前檢查(_choice_cs_precheck;Projects/CSharp選擇點回指_計劃 範圍 3),
     兩個呼叫端(跑壞法的 _choice_kill_precheck、人裁的 _situation_rule_platform_for)照舊叫這一支;不給 rr 時跟改動前相同。
     module(選填;那支測試分到的模組資料夾,Projects/選擇點與人裁依模組換指令_計劃):給了,檢查的是模組平台資料那一條指令,`<模組>:test` 讀的建置檔是
-    「平台根加表的鍵」那個資料夾的,訊息點名模組、設定鍵指到表的那一列、不印「模組候選」(模組已經確定);不給時逐字不變。"""
+    「平台根加表的鍵」那個資料夾的,訊息點名模組、設定鍵指到表的那一列、不印「模組候選」(模組已經確定);不給時逐字不變。
+    擋下的 test 任務那一句後面點名這次判成 Android 的依據(建置檔字樣,或模組資料夾裡看到的哪一種旁證;
+    Projects/模組種類看旁證與任務不收篩選要講_計劃):被旁證誤擋時看得出是哪個資料夾害的。"""
     plat = pdata["default_platform"]
     pentry = pdata["platforms"][plat] if module is None else (_platform_module_entry(pdata, plat, module) or pdata["platforms"][plat])
     if pentry.get("profile_name") not in ("kotlin-junit", "java-junit"):
         return None if rr is None else _choice_cs_precheck(pdata, plat, rr)
     cmd = pentry.get("run_cmd") or ""
     whys = ["還留著 init 骨架的 YOUR_MODULE 佔位"] if "YOUR_MODULE" in cmd else []
-    bad = []
+    bad, basis = [], {}   # basis:整條指令的每個 gradle 段共用一本(任務 → 判成 Android 的依據;同名只留第一次的)
     for pdir, tasks in _gradle_task_list(cmd):   # 每個 gradle 段;-p 的值照 Gradle 相對平台根(執行目錄)解析,絕對路徑照用
-        bad += [t for t in _gradle_blocked_tasks(tasks, _under_root(pentry["root"], pdir) if pdir else pentry["root"],
-                                                 module_dir=None if module is None else Path(pentry["root"], module)) if t not in bad]
-    whys += [f"任務 {_kill_esc(t)[:60]} 是 Android 的 test 任務,不收 --tests、也不會只跑那一支" for t in bad]
+        for t in _gradle_blocked_tasks(tasks, _under_root(pentry["root"], pdir) if pdir else pentry["root"],
+                                       module_dir=None if module is None else Path(pentry["root"], module), basis=basis):
+            if t not in bad:   # 同一個任務寫了兩次(同一段或不同段)只印一句
+                bad.append(t)
+    whys += [f"任務 {_kill_esc(t)[:60]} 是 Android 的 test 任務,不收 --tests、也不會只跑那一支(判成 Android 的依據:{basis[t]})" for t in bad]
     if not whys:
         return None
     if module is not None:
