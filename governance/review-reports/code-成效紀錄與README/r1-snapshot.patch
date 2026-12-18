@@ -1,0 +1,756 @@
+diff --git a/README.en.md b/README.en.md
+index d56fa75ec..d1e787871 100644
+--- a/README.en.md
++++ b/README.en.md
+@@ -295,48 +295,95 @@ The full practice is in [Implementation test quality](skills/lumos-project-notes
+ 
+ - **`scan`**: Once Lumos is installed, `lumos test-quality scan <test file or directory> --json` lists suspicious test patterns, read-only, for a person to look at. For Python it finds four kinds; for other languages (PHP included), an optional local Semgrep finds assertions that compare a value with itself.
+ - **`capture`**: Runs a trusted local test runner only when you ask it to, and saves JUnit output and source snapshots.
+ - **`check`**: Verifies evidence for the normal → broken → restored sequence, optionally with before-and-after refactor evidence.
+ - **Limits**: **Finding no suspicious patterns, passing every test, or detecting an injected fault cannot alone prove the expected answer is correct.** The tool provides no sandbox and does not replace reviewing the requirement source; check the scope with `capabilities` first, then read [operation and capability limits](skills/lumos-project-notes/commands/03-寫回圖譜.md#事後掃描與執行收證已安裝-cli) (Chinese).
+ 
+ </details>
+ 
+ </details>
+ 
++## Listing the details nobody specified, and asking a person first
++
++Requirements are usually rough. When AI expands them into clauses (individual acceptance conditions) and tests, it fills in details nobody mentioned, and the tests are then written to match those details. So **green tests only show that the code matches the clauses and tests the AI wrote, not that it matches what the person meant**. For example, the requirement only says "with a marker", the AI uses "+", and the test hard-codes "+"; the person actually wanted "※", and the tests still pass.
++
++**Goal**: let people see which details the AI decided on its own, and ask about them twice, before work starts and after the code is written, asking at most five questions first each time. **It only prompts; it never blocks** a commit or a push.
++
++**How it works** (the AI runs the commands by following the working rules; you only answer the questions)
++
++1. **Mark who said it**: the plan quotes what people said, word for word. `lumos spec-origin <plan>` sorts every clause and expected result into four kinds: a person said it, the AI proposed it and a person agreed, it was already that way, or the AI filled it in. Anything without a source, or whose quoted words do not contain the value, counts as filled in by the AI. It also checks whether values hard-coded in the Kotlin and C# tests added or changed this time have a source.
++2. **List decisions that have no concrete value**: ordering, how failures are handled, or whether something is done at all cannot be looked up as a value, so an AI that was not involved lists them. Before work it reads the clauses; after the code is written it reads the code changes. Lumos only prepares the material and collects the answers; it does not call a model itself.
++3. **Ask at most five questions**: the first five that AI wrote are asked first, and values in expected results or tests that have no source fill any remaining places. For the rest it only says how many are "not confirmed by anyone yet"; you can expand them if you want to see them. Questions asked before work that nobody answered are listed again separately after the code is written, outside these five.
++4. **Write the answers back to the plan**: the person's words are recorded verbatim. When the person only replies with option letters such as "bbaaa", the questions and options are recorded with them, so the reply still makes sense later.
++
++**Results**: so far a person has answered the questions for only one example feature (an online shop's vouchers, restricted by membership level, built in an experiment project). Of the ten questions the tool asked first, five changed what was built:
++
++| When it asked | Changed the approach | Confirmed the approach |
++|---|---|---|
++| Five questions before work | 3 | 2 |
++| Five questions after the code was written | 2 | 3 |
++
++The person did not say which questions were a waste of time. The tool also missed things. It did not surface the question with the biggest impact, "is a voucher the same thing as the existing discount code"; the AI writing the plan asked that itself (questions that AI asked on its own are not counted in the table). The plan was rewritten because of it and the questions were listed again, so the five "before work" questions in the table come from the list made after the rewrite. "Can the same voucher be used more than once" was on the list made before the rewrite, but in 18th place, so it would not have been asked first.
++
++**Limits**
++
++- Only this one feature has been tried, so the result cannot be extended to others. Some questions and options were added or reworded outside the tool. The same model wrote the plan, wrote the code, and listed the decisions, so it may miss the same thing every time. Recording option letters was added after the trial, and no person has gone through the flow again since.
++- It can only list decisions that were already made, not things nobody thought of. If the quote matches but its meaning was misread, it cannot tell. Small numbers such as 0, 1, and 2 are not turned into questions.
++- That feature ended up with a list of 119 questions. The person did not judge them one by one, so how many of them were wrong was not measured.
++
++<details>
++<summary>Earlier comparison numbers, and "let an AI answer", which is not adopted yet</summary>
++
++**Why the first five the AI writes are used as they are**: an earlier comparison used six made-up features containing 22 decisions known to be wrong (judged by AI reviewers, with no person involved). Each approach ran three times, counting how many were caught in total by the first five questions for each feature (at most 30 questions across the six).
++
++| Approach | Caught in each of three runs (out of 22) |
++|---|---|
++| The older version of the tool (the tool checked the "other way to do it" each AI answer gave, then ranked the questions itself) | 9, 9, 11 |
++| Ask an AI to list them and take its first five (current approach) | 10, 12, 9 |
++| A more complex prototype | 14, 12, 13 |
++
++For the first two approaches, about half of the first five questions were false alarms, meaning "it is already right, no change needed". Switching to the direct list **mainly made the process simpler, not more accurate**. The prototype caught more with fewer false alarms, but it failed one of the four thresholds set beforehand, so it was not adopted. The full numbers are in [that verification record](docs/lumos-toolchain-knowledge/Verification/沒講定的決定改成直接列_2026-12-17.md) (Chinese).
++
++**Letting an AI answer (not adopted yet)**: often nobody can answer such detailed questions, so an AI playing a marketing planner was asked to answer 98 of them. 36 answers matched the current behavior and 62 differed; only 5 came with a source, and those sources were not checked one by one. These are an AI's answers, not validation by a person, so they cannot be read as an accuracy rate, and "different" does not mean "wrong". The next step is to try it once more on another feature.
++
++</details>
++
++For where this came from and what was decided, see [the plan](docs/lumos-toolchain-knowledge/Projects/標明細節是誰說的_計劃.md); for the full results of the person's answers, see [the verification record](docs/lumos-toolchain-knowledge/Verification/真人回答沒講定的決定_2026-12-17.md) (both in Chinese).
++
+ ## Kotlin and C#: every coding choice you change must be backed by a requirement (choice points)
+ 
+-Many spots in a change can be written another way that still compiles but behaves differently, such as `<` versus `<=`, or `flatMapLatest` versus `flatMapConcat`. These are "choice points": the author made a decision there, and a requirement should stand behind it. Before a push, Lumos swaps each changed choice point for an alternative and runs the tests bound to the plan. If a test fails, a requirement is guarding that choice. If the tests still pass, a person decides whether the spec is missing, the test is too weak, or the swap is genuinely equivalent.
++Many spots in a change can be written another way that still compiles but behaves differently, such as `<` versus `<=`, or `flatMapLatest` versus `flatMapConcat`. These are "choice points": the author made a decision there, and a requirement should stand behind it. Before a push, Lumos swaps each changed choice point for an alternative and runs the tests bound to the plan. If a test fails, a test bound to a plan clause is guarding that choice; that does not mean a person asked for it, because the AI may have added the clause itself. If the tests still pass, a person decides whether the spec is missing, the test is too weak, or the swap is genuinely equivalent.
+ 
+-Static scans and AI review look for mistakes in how the code is written; a decision that is valid in syntax and usage but does not match the real requirement usually gets past them. Which side the AI picked where the requirement was silent is exactly what choice points catch.
++Static scans and AI review look for mistakes in how the code is written; a decision that is valid in syntax and usage but does not match the real requirement usually gets past them. Which side the AI picked where the requirement was silent is exactly what choice points aim to catch. But if the AI also wrote its own choice into the clauses and tests, choice points see a test guarding it and let it through; that case depends on the questions in the previous section.
+ 
+ <p align="center">
+   <a href="assets/choice-gap-en.svg">
+     <img src="assets/choice-gap-en.svg" alt="The blind spot choice points cover: the requirement says to count expenses before the cutoff but not whether the cutoff day counts, and the AI wrote it.date < cutoff. A static scan and AI review both pass it; choice points swap < for <=, the tests still pass, so nothing guards the decision and the push is blocked, turned into a business question for a person, then an acceptance clause and a test that fails" width="760">
+   </a>
+ </p>
+ 
+ This currently supports Kotlin (Android) and C# (.NET, xUnit) projects, and it adds test-running time before a push. C# support is a first version added in 2026-12: it only runs when `.lumos/config.json` explicitly declares a C# test platform, and a few features still exist only for Kotlin (see Current status below).
+ 
+ <p align="center">
+   <a href="assets/choice-points-en.svg">
+-    <img src="assets/choice-points-en.svg" alt="Choice point flow: write spec clauses and tests from requirements first; after implementation, the syntax tree finds forms on changed lines that still compile but behave differently, swaps one per line, and runs the bound tests in an isolated copy; a failing test means a requirement guards it and the push goes ahead, while passing tests block the push for a person to decide whether the spec missed it (add a clause and a failing test) or it is not a requirement (record the reason and allow it)" width="760">
++    <img src="assets/choice-points-en.svg" alt="Choice point flow: write spec clauses and tests from requirements first; after implementation, the syntax tree finds forms on changed lines that still compile but behave differently, swaps one per line, and runs the bound tests in an isolated copy; a failing test means a clause test guards it and the push goes ahead, while passing tests block the push for a person to decide whether the spec missed it (add a clause and a failing test) or it is not a requirement (record the reason and allow it)" width="760">
+   </a>
+ </p>
+ 
+ <details>
+ <summary>Design rationale, how it works, current status and limits</summary>
+ 
+ **Why do this**
+ 
+ - **Syntax is a product of requirements**: every choice that has an alternative expresses some requirement. The route goal is for every choice point to line up with the spec; at that point code review would no longer have to check line by line whether the syntax is right, and people could focus on the requirements themselves. This is not achieved yet, so human review still reads the code.
+ - **Spec tests first, then trace back**: following TDD, tests are written from the requirements first. After implementation, alternative forms are picked from the syntax tree and traced back to those tests. What works today: a survivor lists the clauses that run through it and is sorted into four layers (the spec does not say, the plan text says it but no clause covers it, a clause says it but the test does not check it, suggested equivalent); deciding "not a requirement" versus "the spec did not think of this" is still up to people. The goal is not to generate every possible mutant.
+-- **It also checks whether the requirements are complete, and stops code an AI wrote just to finish the task**: forms that match no requirement are caught before the push.
++- **It also checks whether the requirements are complete, and stops code an AI wrote just to finish the task**: forms found to have no clause test guarding them are caught before the push; guesses the AI has already written into clauses and tests are not caught here.
+ 
+ **How it works**
+ 
+ - **Follows Google's diff-based mutation testing paper** ([Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378)): ast-grep reads the Kotlin or C# syntax tree, only changed lines are considered, and each line gets one alternative. Spots that do not affect behavior, such as logging and assertions, are skipped.
+ - **`lumos choice-points`**: read-only; lists the choice points on changed lines, the alternative each will be swapped for, and their current status.
+ - **`lumos choice-kill`**: swaps in the alternatives in an isolated copy, runs the tests, and writes the results to the governance log. When the platform has coverage turned on, it first measures per-test coverage (JaCoCo), so each alternative only runs the clause tests that execute that line; a line no clause test executes is, as a rule, known to be unguarded without running anything (a few such lines are still sampled and run against all tests each time, and lines the coverage cannot map are run too).
+ - **Pointing a survivor back to the requirement**: when the tests still pass, the output lists which clauses' tests run through that line. `lumos choice-layer` then produces review material for a fresh AI that has not seen the work, which sorts the survivor into one of four layers: the spec does not say (ask a person, phrased as a business question "when ..., should it be A or B"), the plan text or side evidence (the home notes' front fields or the commit messages for the changed file) says it but no acceptance clause covers it (ask a person first when the evidence is a commit message), a clause says it but the test does not check it (including clauses marked for manual checking only), or suggested equivalent (still needs a person to approve). `lumos choice-points` then turns the survivors into a to-do list for people: choices the AI made on its own come first, survivors are merged into one question only when they are the same decision, five questions are asked at a time, and the rest stay listed as "not confirmed by anyone yet"; a clause whose test does not check it is handled once per clause. For plans that use scope trace, the survivor also gets a hint line: which scope item it probably belongs to, and which clauses that item has now.
+ - **Pre-push check**: if a changed choice point has not been dealt with (never run, tests still pass, no result, or the record is stale), pre-push blocks. It can be resolved in two ways: add a spec clause bound to a test that fails, or have a person record "equivalent" or "not a requirement" and let it through. The review loop also makes a quick prediction before recording a pass. Lines that no test could verify (no alternative compiles, every clause is checked by hand, and so on) are listed as "to look at"; most of them do not block the push, but they are never skipped silently.
+ - **Added clauses become sub-clauses**: when a person decides a surviving line is a missing requirement, `lumos situation-rule --point <file>:<line>` writes the new clause under the clause whose tests execute that line, as its sub-clause (found from coverage in Kotlin and from the plan's scope links in C#), instead of adding another top-level clause. If exactly one candidate is found it is attached automatically; if there are several, no source of candidates, or the coverage record predates the test changes, it blocks and lists the candidates (ranked by text similarity to the new clause, the top 5 printed in full) and asks a person to choose one with `--parent S<n>`, or to write a top-level clause with `--parent none`. When the reading is "the clause exists, only the test is missing" or "suggested equivalent", no clause is written.
+ - **Tool suggestions when you cannot write a failing test**: a new clause must come with a test that fails. When the project lacks the test tooling to write one, the survivor list printed by `lumos choice-kill` and the message printed when `lumos situation-rule --point` is refused are followed by tools worth considering, chosen by the project's language and what that line does (UI, ViewModel, database, calls to external APIs, time, and so on), along with which of them the project is still missing. You can also ask directly with `lumos test-tools --file <file>`. It is advice only: it blocks nothing, installs nothing, and changes nothing in the project. The content comes from a single table that carries official documentation links and the date they were checked.
+diff --git a/README.md b/README.md
+index 2813047b6..288740177 100644
+--- a/README.md
++++ b/README.md
+@@ -295,48 +295,95 @@ assert total_price(quantity=3, unit_price=5) == 15
+ 
+ - **`scan`**：裝好 Lumos 後，`lumos test-quality scan <測試檔或目錄> --json` 會以唯讀方式列出可疑的測試寫法，供人進一步檢查。Python 能找四類可疑寫法；其他語言（含 PHP）可選用本機的 Semgrep，找出「拿一個值跟自己比較」這類斷言。
+ - **`capture`**：在你明確指定時執行本機可信的測試程式，保存 JUnit 結果與原始碼快照。
+ - **`check`**：核對「正常→弄壞→還原」三段的證據，也可以加上重構前後的證據。
+ - **限制**：**沒找到可疑寫法、測試全部通過，或成功抓到刻意引入的錯誤，都不能單獨證明預期答案正確。** 工具不提供沙盒、不替代需求來源審查；先用 `capabilities` 看範圍，再讀 [操作與能力邊界](skills/lumos-project-notes/commands/03-寫回圖譜.md#事後掃描與執行收證已安裝-cli)。
+ 
+ </details>
+ 
+ </details>
+ 
++## 需求沒講到的細節，先列出來問人
++
++需求通常很粗。AI 把它展開成條款（一條條驗收條件）與測試時，會順手補上沒人講過的細節，測試再照著補的細節寫。所以**綠燈只證明程式符合 AI 寫下的條款與測試，不證明符合人的意思**。例如需求只說「帶標記」，AI 用了「＋」，測試也寫死「＋」，人要的其實是「※」，測試照樣全綠。
++
++**目標**：讓人看得到哪些細節是 AI 自己決定的，並在動工前、寫完程式後各問一次，每次先問最多五題。**只提示，不擋**提交或推送。
++
++**做法**（指令由 AI 照守則執行，你只要回答問題）
++
++1. **標出是誰說的**：計劃裡逐字貼上人說過的話。`lumos spec-origin <計劃>` 把每條條款與預期結果分成四種：人說的、AI 提案而人同意的、原本就這樣的、AI 補的；沒寫出處、或引的原話裡沒有那個值，就算 AI 補的。它也會查這次新增或改到的 Kotlin 與 C# 測試，裡面寫死的值有沒有出處。
++2. **列出沒有具體值的決定**：順序、失敗怎麼處理、某件事做不做，這些沒有值可查，所以請一位沒參與的 AI 來列。動工前看條款，寫完後看程式改動。Lumos 只準備材料、收答案，自己不呼叫模型。
++3. **最多問五題**：先問那位 AI 寫的前五個，不足五題再補預期結果或測試裡找不到出處的值。其餘的只講還有幾題「還沒有人確認」，想看再展開。動工前問過、沒有人回答的題，寫完後會另外再列一次，不占這五題。
++4. **把回答記回計劃**：逐字記下人的原話。人只回「bbaaa」這種選項代號時，連同當時的題目與選項一起記，免得以後沒人看得懂。
++
++**成效**：目前只有一個舉例功能（網路商店的票券分會員等級使用，寫在實驗專案裡）由真人親自回答。工具先問的十題裡，五題改變了做法：
++
++| 什麼時候問 | 改變做法 | 確認原做法 |
++|---|---|---|
++| 動工前五題 | 3 | 2 |
++| 寫完程式後五題 | 2 | 3 |
++
++哪幾題算白問，回答的人沒有表示。工具也有漏：影響最大的「票券是不是現有的折扣碼」，它沒有翻出來，是寫計劃的 AI 自己問的（AI 自己問的題不算進上表）；計劃因此重寫、重新列題，上表動工前那五題來自重寫後的清單。「同一張券能不能重複用」在重寫前的清單裡有列出來，但排第 18，不會先問。
++
++**限制**
++
++- 只試過這一個功能，不能推論到別的功能。有些題目與選項是在工具之外另外補上、改寫的；寫計劃、寫程式與列題都是同一個模型，可能一起漏掉同一件事。選項代號的登記方式是試完才加的，還沒有請真人重走一次。
++- 它只列得出已經做了的決定，列不出整件沒想到的事；引的原話對得上、意思卻讀錯，它也看不出來。0、1、2 這類小數字不會列成題目。
++- 那個功能最後整理出 119 題，回答的人沒有逐題判斷，所以「裡面有幾個做錯」沒有量到。
++
++<details>
++<summary>看更早的對照數字，以及還沒採用的「由 AI 代答」</summary>
++
++**為什麼直接用 AI 寫的前五題**：先前用六個虛構功能比過，裡面有 22 個已知做錯的決定（由 AI 評審判定，沒有真人），每種做法各跑三次，看每個功能先問的五題（六個功能合計最多 30 題）總共抓到幾個。
++
++| 做法 | 三次各抓到幾個（共 22 個） |
++|---|---|
++| 當時的舊版工具（由工具核對 AI 舉的「另一種做法」，再自己排先後） | 9、9、11 |
++| 直接請 AI 列、取前五題（現在的做法） | 10、12、9 |
++| 另一個較複雜的原型 | 14、12、13 |
++
++前兩種先問的題都約一半是誤報，也就是「現在就對、不用改」。改用直接列，**主要是流程變簡單，不是變準**。原型抓得較多、誤報也較少，但事前訂好的四條門檻有一條沒過，所以沒有採用。完整數字見[當時的驗證紀錄](docs/lumos-toolchain-knowledge/Verification/沒講定的決定改成直接列_2026-12-17.md)。
++
++**由 AI 代答（還沒採用）**：需求常常沒有人答得出細節，所以另外試過請 AI 扮演行銷企劃回答 98 題。36 題跟現在的做法相同、62 題不同，只有 5 題附得出來源，來源也沒有逐條核對。這是 AI 代答、不是真人驗證，不能當成準確率；「不同」也不等於做錯。下一步是先在別的功能再試一次。
++
++</details>
++
++做法的由來與裁定見[計劃](docs/lumos-toolchain-knowledge/Projects/標明細節是誰說的_計劃.md)，真人回答的完整結果見[驗證紀錄](docs/lumos-toolchain-knowledge/Verification/真人回答沒講定的決定_2026-12-17.md)。
++
+ ## Kotlin 與 C#：改到的每個寫法選擇，都要有需求守著（選擇點）
+ 
+-改程式時，很多地方換一種寫法照樣編得過、行為卻不同，例如 `<` 換成 `<=`、`flatMapLatest` 換成 `flatMapConcat`。這種地方稱為「選擇點」：寫的人在這裡做了一個決定，背後應該有一條需求。推送前，Lumos 把這次改到的選擇點逐一換成另一種寫法，再跑計劃綁定的測試。測試失敗，代表有需求守著；測試照樣通過，就交給人判斷：是規格沒寫、測試太弱，還是換了其實一樣。
++改程式時，很多地方換一種寫法照樣編得過、行為卻不同，例如 `<` 換成 `<=`、`flatMapLatest` 換成 `flatMapConcat`。這種地方稱為「選擇點」：寫的人在這裡做了一個決定，背後應該有一條需求。推送前，Lumos 把這次改到的選擇點逐一換成另一種寫法，再跑計劃綁定的測試。測試失敗，代表有計劃條款的測試守著這個寫法，但不代表人真的這樣要求過，因為條款也可能是 AI 補的；測試照樣通過，就交給人判斷：是規格沒寫、測試太弱，還是換了其實一樣。
+ 
+-靜態掃描和 AI 審查找的是寫法本身的錯；語法、用法都對，卻跟真實需求不符的決定，它們通常看不出來。需求沒講清楚時 AI 自己選了哪一邊，正是選擇點要抓的。
++靜態掃描和 AI 審查找的是寫法本身的錯；語法、用法都對，卻跟真實需求不符的決定，它們通常看不出來。需求沒講清楚時 AI 自己選了哪一邊，正是選擇點想抓的。不過 AI 如果把自己的選擇也寫進條款與測試，選擇點會當成有測試守著而放過；那種情況要靠上一節的提問。
+ 
+ <p align="center">
+   <a href="assets/choice-gap-zh.svg">
+     <img src="assets/choice-gap-zh.svg" alt="選擇點補的盲點：需求只寫月結算結算日之前的帳目、沒寫當天算不算，AI 寫了 it.date < cutoff。靜態掃描與 AI 審查都放行；選擇點把 < 換成 <=，測試照樣全綠，代表沒有需求守著，推送前擋下，轉成業務問題問人，再補驗收條款與會失敗的測試" width="760">
+   </a>
+ </p>
+ 
+ 目前支援 Kotlin（Android）與 C#（.NET，xUnit）專案，而且推送前要多花跑測試的時間。C# 是 2026-12 加入的第一版：要在 `.lumos/config.json` 明寫 C# 測試平台才會檢查，有幾項功能還只有 Kotlin 有（見下方〈目前進度〉）。
+ 
+ <p align="center">
+   <a href="assets/choice-points-zh.svg">
+-    <img src="assets/choice-points-zh.svg" alt="選擇點流程：先依需求寫規格條款與測試；實作後，用語法樹在改到的行挑出換了照樣編得過、行為卻不同的寫法，一行換一種，在隔離副本跑綁定的測試；測試失敗代表有需求守著、可以推送，測試照樣通過就在推送前擋下，交人判斷是規格沒想到要補條款與會失敗的測試，還是不是需求、寫理由放行" width="760">
++    <img src="assets/choice-points-zh.svg" alt="選擇點流程：先依需求寫規格條款與測試；實作後，用語法樹在改到的行挑出換了照樣編得過、行為卻不同的寫法，一行換一種，在隔離副本跑綁定的測試；測試失敗代表有條款測試守著、可以推送，測試照樣通過就在推送前擋下，交人判斷是規格沒想到要補條款與會失敗的測試，還是不是需求、寫理由放行" width="760">
+   </a>
+ </p>
+ 
+ <details>
+ <summary>看設計理由、運作方式、目前進度與限制</summary>
+ 
+ **為什麼要這樣做**
+ 
+ - **語法是需求的產物**：每個有替代寫法的選擇，都在表達一個需求。路線目標是讓選擇點都對上規格，到那時 code review 就不必再逐行確認語法寫得對不對，人可以專心審需求本身；目前還沒做到這一步，人工審查照樣要看。
+ - **先有規格測試，再往回對照**：照 TDD 的順序，先依需求寫好測試；實作完成後，才從語法樹挑出替代寫法，往回對照這些測試。現在做到的是：存活時指出經過的條款，並把它分成規格沒寫、正文寫了條款沒收、條款寫了測試沒驗到、建議等價四層，最後「不是需求」或「規格沒想到」仍由人決定。目的不是把所有變異都產生出來。
+-- **順帶檢查需求寫得完不完整，也擋下 AI 隨手寫的程式**：對不上任何需求的寫法，會在推送前被攔下來。
++- **順帶檢查需求寫得完不完整，也擋下 AI 隨手寫的程式**：驗到沒有條款測試守著的寫法，會在推送前被攔下來；AI 已經寫進條款與測試的猜測，這裡攔不到。
+ 
+ **怎麼運作**
+ 
+ - **做法照 Google 的差異式變異測試論文**（[Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378)）：用 ast-grep 讀 Kotlin 或 C# 的語法樹，只看這次改到的行，一行只換一種寫法；log、斷言這類不影響行為的地方會略過。
+ - **`lumos choice-points`**：唯讀，列出改到的行有哪些選擇點、會換成什麼寫法，以及目前的狀態。
+ - **`lumos choice-kill`**：在隔離的副本裡實際換寫法、跑測試，結果寫進治理紀錄。平台開了覆蓋時，開跑前先逐支測試量覆蓋（JaCoCo），每個壞寫法只跑經過那一行的條款測試；沒有任何條款測試經過的行，原則上不用跑就知道沒人守（每次另抽幾行照跑全部測試，覆蓋對不上的行也照跑）。
+ - **存活時指回需求**：測試照樣通過時，會列出有哪幾條條款的測試經過這一行。`lumos choice-layer` 再產生判讀材料，交給沒參與這件工作的 AI 只看材料判斷，分成四層：規格沒寫（要問人，寫成「當…時要 A 還是 B」的業務問題）、計劃正文或旁證（改到那支檔的家節點開頭欄位、提交說明）寫了但沒有驗收條款收（依據是提交說明時先問人）、條款寫了但測試沒驗到（含只標人工驗的條款）、建議等價（仍要人確認才放行）。`lumos choice-points` 再把要人處理的整理成清單：AI 自己選的排最前，問的是同一個決定才併成一題，一次先問五題，其餘照列並標「還沒有人確認」；條款寫了但測試沒驗到的，一條條款處置一次。用了範圍回指的計劃，存活行還會多一行提示：它可能屬於範圍第幾項、那一項目前有哪幾條條款。
+ - **推送前檢查**：改到的選擇點還沒處置時（沒跑過、測試照樣通過、跑不出結果，或紀錄已過期），pre-push 會擋下。處置方式有兩種：補規格條款並綁一支會失敗的測試，或由人說明「換了一樣」「不是需求」後放行。審查迴圈在記錄通過前，也會先預判一次。沒被測試驗到的行（找不到編得過的寫法、條款全靠人工驗等）會列成「待看」，多半不擋推送，但不會默默略過。
+ - **補的條款寫成子條款**：人判定存活的那一行是需求漏寫時，`lumos situation-rule --point <檔>:<行>` 把新條款寫在測試經過那一行的條款底下，當它的子條款（Kotlin 照覆蓋找、C# 照計劃的範圍回指找），不另開一條頂層條款。只找到一條就自動掛上；候選不只一條、沒有候選來源，或覆蓋紀錄比測試的改動舊，就擋下並列出候選（照跟新條款文字的相似度排，前 5 條印全文），請人用 `--parent S<n>` 指定，或用 `--parent none` 寫成頂層條款。判讀是「條款寫了、只缺測試」或「建議等價」時不寫條款。
+ - **寫不出會失敗的測試時給工具建議**：補條款一定要附一支會失敗的測試；專案缺測試工具而寫不出來時，`lumos choice-kill` 的存活清單後面與 `lumos situation-rule --point` 被擋下的訊息後面，會依這個專案的語言與那一行的情境（畫面、ViewModel、資料庫、打外部 API、時間等）列出可以考慮的工具、專案還缺哪些，也可以直接問 `lumos test-tools --file <檔>`。只是建議：不擋、不幫你裝、不改專案；內容來自一張帶官方文件連結與查證日期的建議表。
+diff --git a/assets/choice-points-en.svg b/assets/choice-points-en.svg
+index 2dcfb6a5a..29d81b481 100644
+--- a/assets/choice-points-en.svg
++++ b/assets/choice-points-en.svg
+@@ -1,13 +1,13 @@
+ <svg xmlns="http://www.w3.org/2000/svg" width="760" height="626" viewBox="0 0 760 626" role="img" aria-labelledby="title desc">
+ <title id="title">Every changed choice needs a requirement</title>
+-<desc id="desc">Choice point flow: write spec clauses and tests from requirements first; after implementation, the syntax tree finds forms on changed lines that still compile but behave differently, swaps one per line, and runs the bound tests in an isolated copy. A failing test means a requirement guards the choice and the push can go ahead; if tests still pass, the push is blocked for a person to decide: if the spec missed it, add a clause and a failing test; if it is not a requirement or the swap is equivalent, record the reason and allow it. The goal is that once choice points match the spec, code review no longer checks syntax line by line.</desc>
++<desc id="desc">Choice point flow: write spec clauses and tests from requirements first; after implementation, the syntax tree finds forms on changed lines that still compile but behave differently, swaps one per line, and runs the bound tests in an isolated copy. A failing test means a clause test guards the choice and the push can go ahead; if tests still pass, the push is blocked for a person to decide: if the spec missed it, add a clause and a failing test; if it is not a requirement or the swap is equivalent, record the reason and allow it. The goal is that once choice points match the spec, code review no longer checks syntax line by line.</desc>
+ <defs>
+   <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#122139"/><stop offset="1" stop-color="#090f1e"/></linearGradient>
+   <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#1b2e48"/><stop offset="1" stop-color="#111d31"/></linearGradient>
+   <radialGradient id="halo"><stop stop-color="#73b8d7" stop-opacity=".12"/><stop offset="1" stop-color="#73b8d7" stop-opacity="0"/></radialGradient>
+   <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".7" fill="#718da9" opacity=".15"/></pattern>
+ </defs>
+ <rect x=".5" y=".5" width="759" height="625" rx="20" fill="url(#bg)" stroke="#35465e"/>
+ <rect x="1" y="1" width="758" height="624" rx="20" fill="url(#grid)"/>
+ <ellipse cx="400" cy="200" rx="335" ry="185" fill="url(#halo)"/>
+ <g font-family="Inter, 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif">
+@@ -51,21 +51,21 @@
+ <text x="584" y="186" font-size="16" fill="#73b8d7" text-anchor="start" font-weight="600">Swap and test</text>
+ <text x="584" y="212" font-size="13" fill="#b5c4db" text-anchor="start" font-weight="450">One swap per line,</text>
+ <text x="584" y="232" font-size="13" fill="#b5c4db" text-anchor="start" font-weight="450">in an isolated copy,</text>
+ <text x="584" y="252" font-size="13" fill="#b5c4db" text-anchor="start" font-weight="450">run bound tests</text>
+ <path d="M647 270V294H200V310" fill="none" stroke="#526986" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+ <polyline points="194,305 200,314 206,305" fill="none" stroke="#75e5bd" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+ <path d="M560 294V310" fill="none" stroke="#526986" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+ <polyline points="554,305 560,314 566,305" fill="none" stroke="#ffb4aa" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+ <rect x="34" y="318" width="332" height="76" rx="16" fill="#14243a" stroke="#75e5bd" stroke-width="1.2"/>
+ <text x="54" y="350" font-size="18" fill="#75e5bd" text-anchor="start" font-weight="650">A test fails</text>
+-<text x="54" y="376" font-size="13.5" fill="#edf3ff" text-anchor="start" font-weight="450">Guarded by a requirement → push</text>
++<text x="54" y="376" font-size="13.5" fill="#edf3ff" text-anchor="start" font-weight="450">Guarded by a clause test → push</text>
+ <rect x="394" y="318" width="332" height="76" rx="16" fill="#14243a" stroke="#ffb4aa" stroke-width="1.2"/>
+ <text x="414" y="350" font-size="18" fill="#ffb4aa" text-anchor="start" font-weight="650">Tests still pass</text>
+ <text x="414" y="376" font-size="13.5" fill="#edf3ff" text-anchor="start" font-weight="450">Not guarded → blocked before push</text>
+ <path d="M560 394V414H473V428" fill="none" stroke="#526986" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+ <polyline points="467,423 473,432 479,423" fill="none" stroke="#526986" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+ <path d="M560 414H647V428" fill="none" stroke="#526986" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+ <polyline points="641,423 647,432 653,423" fill="none" stroke="#526986" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+ <rect x="394" y="436" width="158" height="96" rx="14" fill="url(#panel)" stroke="#304461"/>
+ <text x="408" y="468" font-size="14" fill="#ffb4aa" text-anchor="start" font-weight="600">Spec missed it</text>
+ <text x="408" y="496" font-size="12.5" fill="#b5c4db" text-anchor="start" font-weight="450">Add a clause and</text>
+diff --git a/assets/choice-points-zh.svg b/assets/choice-points-zh.svg
+index 3de5b0384..c77365922 100644
+--- a/assets/choice-points-zh.svg
++++ b/assets/choice-points-zh.svg
+@@ -1,13 +1,13 @@
+ <svg xmlns="http://www.w3.org/2000/svg" width="760" height="626" viewBox="0 0 760 626" role="img" aria-labelledby="title desc">
+ <title id="title">改到的寫法選擇，要有需求守著</title>
+-<desc id="desc">選擇點流程：先依需求寫規格條款與測試；實作後，用語法樹在改到的行挑出換了照樣編得過、行為卻不同的寫法，一行換一種，在隔離副本跑綁定的測試。測試失敗代表有需求守著，可以推送；測試照樣通過就在推送前擋下交人判斷：規格沒想到就補條款與會失敗的測試，不是需求或換了一樣就寫理由放行。目標是選擇點都對上規格，code review 不必再逐行審語法。</desc>
++<desc id="desc">選擇點流程：先依需求寫規格條款與測試；實作後，用語法樹在改到的行挑出換了照樣編得過、行為卻不同的寫法，一行換一種，在隔離副本跑綁定的測試。測試失敗代表有條款測試守著，可以推送；測試照樣通過就在推送前擋下交人判斷：規格沒想到就補條款與會失敗的測試，不是需求或換了一樣就寫理由放行。目標是選擇點都對上規格，code review 不必再逐行審語法。</desc>
+ <defs>
+   <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#122139"/><stop offset="1" stop-color="#090f1e"/></linearGradient>
+   <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#1b2e48"/><stop offset="1" stop-color="#111d31"/></linearGradient>
+   <radialGradient id="halo"><stop stop-color="#73b8d7" stop-opacity=".12"/><stop offset="1" stop-color="#73b8d7" stop-opacity="0"/></radialGradient>
+   <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".7" fill="#718da9" opacity=".15"/></pattern>
+ </defs>
+ <rect x=".5" y=".5" width="759" height="625" rx="20" fill="url(#bg)" stroke="#35465e"/>
+ <rect x="1" y="1" width="758" height="624" rx="20" fill="url(#grid)"/>
+ <ellipse cx="400" cy="200" rx="335" ry="185" fill="url(#halo)"/>
+ <g font-family="Inter, 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif">
+@@ -51,24 +51,24 @@
+ <text x="584" y="186" font-size="18" fill="#73b8d7" text-anchor="start" font-weight="600">換寫法跑測試</text>
+ <text x="584" y="212" font-size="14" fill="#b5c4db" text-anchor="start" font-weight="450">一行換一種寫法</text>
+ <text x="584" y="232" font-size="14" fill="#b5c4db" text-anchor="start" font-weight="450">在隔離副本裡</text>
+ <text x="584" y="252" font-size="14" fill="#b5c4db" text-anchor="start" font-weight="450">跑綁定的測試</text>
+ <path d="M647 270V294H200V310" fill="none" stroke="#526986" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+ <polyline points="194,305 200,314 206,305" fill="none" stroke="#75e5bd" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+ <path d="M560 294V310" fill="none" stroke="#526986" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+ <polyline points="554,305 560,314 566,305" fill="none" stroke="#ffb4aa" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+ <rect x="34" y="318" width="332" height="76" rx="16" fill="#14243a" stroke="#75e5bd" stroke-width="1.2"/>
+ <text x="54" y="350" font-size="20" fill="#75e5bd" text-anchor="start" font-weight="650">測試失敗</text>
+-<text x="54" y="376" font-size="15" fill="#edf3ff" text-anchor="start" font-weight="450">有需求守著 → 可以推送</text>
++<text x="54" y="376" font-size="15" fill="#edf3ff" text-anchor="start" font-weight="450">有條款測試守著 → 可以推送</text>
+ <rect x="394" y="318" width="332" height="76" rx="16" fill="#14243a" stroke="#ffb4aa" stroke-width="1.2"/>
+ <text x="414" y="350" font-size="20" fill="#ffb4aa" text-anchor="start" font-weight="650">測試照樣通過</text>
+-<text x="414" y="376" font-size="15" fill="#edf3ff" text-anchor="start" font-weight="450">沒有需求守著 → 推送前擋下</text>
++<text x="414" y="376" font-size="15" fill="#edf3ff" text-anchor="start" font-weight="450">沒有條款測試守著 → 推送前擋下</text>
+ <path d="M560 394V414H473V428" fill="none" stroke="#526986" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+ <polyline points="467,423 473,432 479,423" fill="none" stroke="#526986" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+ <path d="M560 414H647V428" fill="none" stroke="#526986" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+ <polyline points="641,423 647,432 653,423" fill="none" stroke="#526986" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+ <rect x="394" y="436" width="158" height="96" rx="14" fill="url(#panel)" stroke="#304461"/>
+ <text x="408" y="468" font-size="15" fill="#ffb4aa" text-anchor="start" font-weight="600">規格沒想到</text>
+ <text x="408" y="496" font-size="13.5" fill="#b5c4db" text-anchor="start" font-weight="450">補條款，再綁一支</text>
+ <text x="408" y="516" font-size="13.5" fill="#b5c4db" text-anchor="start" font-weight="450">會失敗的測試</text>
+ <rect x="568" y="436" width="158" height="96" rx="14" fill="url(#panel)" stroke="#304461"/>
+ <text x="582" y="468" font-size="15" fill="#ffb4aa" text-anchor="start" font-weight="600">不是需求／換了一樣</text>
+diff --git a/docs/.governance-log.jsonl b/docs/.governance-log.jsonl
+index 62ee9cbb5..1421339b4 100644
+--- a/docs/.governance-log.jsonl
++++ b/docs/.governance-log.jsonl
+@@ -130048,10 +130048,11 @@
+ {"ts": "2026-12-18T02:58:10+08:00", "commit": "c7e6223", "gate": "prepush-summary", "kind": "blocked", "hard": true, "nodes": [], "note": "推送前擋下 1 筆(1 道閘)", "detail": "推送前擋下 1 筆(1 道閘)", "attempt_id": "20261217T184634Z-12485", "head_sha": "c7e622364d82e7b392a6cbabfd2a71bd32cfc3b0", "blocks": 1, "gates_n": 1, "gates": ["reread"], "refs": 1}
+ {"ts": "2026-12-18T02:58:22+08:00", "commit": "c7e6223", "gate": "note-reread", "kind": "blocked", "hard": true, "nodes": ["docs/lumos-toolchain-knowledge/Systems/細節出處檢查.md"], "note": "沒對照 1 篇、已對照 0 篇;規則類條目要處理 0 條;範圍終點 c7e622364d82e7b392a6cbabfd2a71bd32cfc3b0;來源 hook", "detail": "沒對照 1 篇、已對照 0 篇;規則類條目要處理 0 條;範圍終點 c7e622364d82e7b392a6cbabfd2a71bd32cfc3b0;來源 hook", "head_sha": "c7e622364d82e7b392a6cbabfd2a71bd32cfc3b0", "layer1": 1, "rejudge": 1, "late": 0, "layer2_notes": 0, "layer2_rows": 0, "rows": [], "layer1_fps": [{"path": "docs/lumos-toolchain-knowledge/Systems/細節出處檢查.md", "fp": "b4fbdc59375ed63d", "ver": "v2"}], "branch": "refs/heads/列決定補三個缺口", "fp_counts": {"v2": 1, "v1": 0, "v1_why": {}}, "covered_by": {"v1": 0, "v2": 0}, "v2_only": []}
+ {"ts": "2026-12-18T02:59:17+08:00", "commit": "c7e6223", "gate": "note-reread", "kind": "recorded", "hard": false, "nodes": ["docs/lumos-toolchain-knowledge/Systems/細節出處檢查.md"], "note": "docs/lumos-toolchain-knowledge/Systems/細節出處檢查.md:點出 2 行;對照指紋 b4fbdc59375ed63d;材料指紋 884084133dbdff8a;provenance_ok=True", "detail": "docs/lumos-toolchain-knowledge/Systems/細節出處檢查.md:點出 2 行;對照指紋 b4fbdc59375ed63d;材料指紋 884084133dbdff8a;provenance_ok=True", "head_sha": "c7e622364d82e7b392a6cbabfd2a71bd32cfc3b0"}
+ {"ts": "2026-12-18T02:59:51+08:00", "commit": "1b54d56", "gate": "code-loop", "kind": "passed", "hard": false, "nodes": ["code-選項代號回答與沒答的題"], "detail": "三輪共七席次,18 條:17 條折入、1 條附理由放行;折入後另請沒參與的代理核對差異。單家族視角。之後只改三句筆記(回頭重讀點出的舊說法),程式沒動", "branch": "列決定補三個缺口", "head_sha": "1b54d566c309b3a4eb4052c5dd41b352bc65df54", "anchor_tier": "standard"}
+ {"ts": "2026-12-18T03:00:16+08:00", "commit": "e5098b6", "gate": "note-audit", "kind": "blocked", "hard": true, "nodes": ["docs/lumos-toolchain-knowledge/Issues/CSharp改壞檢查只能逐支測試跑太慢.md", "docs/lumos-toolchain-knowledge/Issues/付款與並行的程式改動沒被判成高風險.md", "docs/lumos-toolchain-knowledge/Issues/提交時查刪掉的東西會超時放行.md", "docs/lumos-toolchain-knowledge/Issues/規格閘一條綁多支測試時只印第一支.md", "docs/lumos-toolchain-knowledge/Issues/記帳標發現分類要嘛全標要嘛被擋.md", "docs/lumos-toolchain-knowledge/Issues/起點不在主線時證據包產不出來.md", "docs/lumos-toolchain-knowledge/Projects/沒講定的決定改成直接列_計劃.md", "docs/lumos-toolchain-knowledge/Projects/選項代號回答與沒答的題_計劃.md", "docs/lumos-toolchain-knowledge/Systems/細節出處檢查.md", "docs/lumos-toolchain-knowledge/Verification/選項代號回答與沒答的題_2026-12-17.md"], "note": "沒涵蓋 175 行", "detail": "沒涵蓋 175 行", "head_sha": "e5098b631ba2e167ba90d93b12abca911bb58898"}
+ {"ts": "2026-12-18T03:11:33+08:00", "commit": "e5098b631", "gate": "bound-tests", "kind": "green", "hard": false, "nodes": ["Systems/bound-tests-gate.md", "Systems/canary-audit.md", "Systems/design-loop.md", "Systems/guard-kill.md", "Systems/lumos-cli-lifecycle.md", "Systems/lumos-cli-read.md", "Systems/slim-get-一行安裝.md", "Systems/slim-install-安裝器.md", "Systems/slim-uninstall-一行卸載.md", "Systems/授權與歸屬.md", "Systems/測試假綠形態.md", "Systems/節點範圍與索引守衛.md"], "note": "59 綠", "secs": 75.6, "secs_kind": "wall", "calc_secs": 0.72}
+ {"ts": "2026-12-18T03:11:42+08:00", "commit": "e5098b6", "gate": "drift-check", "kind": "warned", "hard": false, "nodes": [], "note": "RULE 撤除條件成立 0 條、判不了 1 項(只列出)", "detail": "RULE 撤除條件成立 0 條、判不了 1 項(只列出)", "attempt_id": "20261217T190021Z-32349", "head_sha": "e5098b631ba2e167ba90d93b12abca911bb58898", "check": "retire", "handle": 0, "listed": 1, "base_sha": "1e7ca6e388c95082f8b2a42f2c817bebc5d90983"}
+ {"ts": "2026-12-18T04:11:19+08:00", "commit": "e5098b631", "gate": "anchor-approve", "kind": "approved", "hard": false, "nodes": ["scripts/test_lumos.py"], "note": "AI 代簽,待主人複核。依據:主人 2026-12-16「進入無人值守，交給你裁決、簽署」,2026-12-17 派工再次引用同一句。改了什麼:兩支既有測試——出材料分份那支換掉共用模組的函式改成用完換回;分片不重不漏那支,有耗時表時平不平均改看秒數、不看支數(原本寫死支數差 1,加幾支測試就紅)。各改壞一次都會紅,另請沒參與的代理用 3000 組隨機輸入核對過"}
+ {"ts": "2026-12-18T04:12:15+08:00", "commit": "f5b259d", "gate": "note-reread", "kind": "recorded", "hard": false, "nodes": ["docs/lumos-toolchain-knowledge/Systems/測試執行器.md"], "note": "docs/lumos-toolchain-knowledge/Systems/測試執行器.md:點出 0 行;對照指紋 9b1231528d3b64bf;材料指紋 7f486bc7b4699f71;provenance_ok=True", "detail": "docs/lumos-toolchain-knowledge/Systems/測試執行器.md:點出 0 行;對照指紋 9b1231528d3b64bf;材料指紋 7f486bc7b4699f71;provenance_ok=True", "head_sha": "f5b259d4aa4ba6b65f34fe069ba10b97e3a6043f"}
+ {"ts": "2026-12-18T04:12:24+08:00", "commit": "13646fa", "gate": "code-loop", "kind": "passed", "hard": false, "nodes": ["code-選項代號回答與沒答的題"], "detail": "三輪共七席次,18 條:17 條折入、1 條附理由放行;單家族視角。之後加了兩處既有測試的修正(雲端全套紅出來的),這一小段沒有另開一輪,由一位沒參與的代理核對、逐處改壞確認會紅", "branch": "列決定補三個缺口", "head_sha": "13646faf99ef41d9108288190d3982e05de73808", "anchor_tier": "standard"}
++{"ts": "2026-12-18T04:19:00+08:00", "commit": "c15cd0521", "gate": "bound-tests", "kind": "green", "hard": false, "nodes": ["Systems/bound-tests-gate.md", "Systems/canary-audit.md", "Systems/design-loop.md", "Systems/guard-kill.md", "Systems/lumos-cli-lifecycle.md", "Systems/lumos-cli-read.md", "Systems/slim-get-一行安裝.md", "Systems/slim-install-安裝器.md", "Systems/slim-uninstall-一行卸載.md", "Systems/授權與歸屬.md", "Systems/測試假綠形態.md", "Systems/節點範圍與索引守衛.md"], "note": "59 綠", "secs": 88.0, "secs_kind": "wall", "calc_secs": 0.82}
+diff --git a/docs/lumos-toolchain-knowledge/Projects/AI補的細節混進規格與測試_調研.md b/docs/lumos-toolchain-knowledge/Projects/AI補的細節混進規格與測試_調研.md
+index 385ee4c32..7146e00a3 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/AI補的細節混進規格與測試_調研.md
++++ b/docs/lumos-toolchain-knowledge/Projects/AI補的細節混進規格與測試_調研.md
+@@ -1,15 +1,15 @@
+ ---
+ type: project
+ status: doing
+ created: 2026-12-15
+-updated: 2026-12-15
++updated: 2026-12-18
+ tags:
+   - type/project
+   - status/doing
+   - scope/guards-gates
+ related:
+   - "[[Projects/選擇點對應需求路線_計劃]]"
+   - "[[Projects/靜態翻出AI隱含決定與證據先行審查_調研]]"
+ ---
+ # AI補的細節混進規格與測試_調研
+ 
+@@ -19,21 +19,21 @@ related:
+ 
+ 主人(這個 repo 的使用者)2026-12-15 要求留這一篇,原話:「這個議題,開一個筆記記錄下來,我覺得這個篇幅也是整套成效好不好的重點」。
+ 
+ 每一段、每一點都標了來源,讀的時候請分開看:
+ 
+ - 【實測】我們自己的實驗量到的。第三節與第八節的限制要一起看。
+ - 【主人】主人的話或同意過的方向。
+ - 【推論】照道理推的,沒有驗過。
+ - 【外部】別人的研究,已讀原文核對。
+ 
+-**這篇記的是問題與方向,不是成果。** 第五節的做法與第八節的建議在寫這篇時只是方向,沒有程式也沒有效果數據,不能引用成「已經有效」。
++**這篇記的是問題與方向,不是成果。** 第五節的做法與第八節的建議在寫這篇時只是方向,沒有程式也沒有效果數據,不能引用成「已經有效」。之後做出來的東西與量到的數字,看 [[Projects/標明細節是誰說的_計劃]] 的〈三段的結果與下一步〉。
+ 
+ 先講清楚幾個詞:
+ 
+ - **條款**:計劃裡一條一條的驗收條件,每條綁一支或幾支測試。
+ - **選擇點**:程式裡「換一種寫法照樣能編譯、行為卻不同」的地方。
+ - **現行流程**:把選擇點逐一換成另一種寫法再跑測試。測試會紅,就當這個行為有依據、不問人;測試沒紅,才去查條款與計劃正文,都沒寫才問人。整套路線見 [[Projects/選擇點對應需求路線_計劃]]。
+ - **細則**:完整、詳細的需求。實驗時封起來不給寫程式的 AI 看,最後拿來對答案。
+ 
+ ## 一、核心問題
+ 
+@@ -98,21 +98,21 @@ related:
+ - 【實測】三位標註的 AI 在 60 題裡有 58 題完全相同。這只代表一致,不代表正確。
+ - 【實測】32 個做錯的決定裡,有 6 個連「只認需求原文」都誤判成需求有寫。
+ - 【實測】典型誤判:某收據功能,需求說帶標記,AI 用「+」,實際要「※」。
+   - 需求只決定了「要有標記」,沒決定用哪個符號,但這個決定被判成需求有寫。
+   - 一個原因是工具問的是別題:它給的另一種寫法是把條件整個反過來,不是換一個符號。需求確實排除了反過來的寫法,於是符號這件事就沒人問。
+   - 【推論】更根本的原因是拿整句話當依據,沒有拆到單一細節。
+ - 【外部】寫程式的 AI 多半難分辨需求完整或不完整。受測的六個模型裡,只有兩個分得比較好,各自最好的提示下正確率是 89% 與 84%;其他四個在 47% 到 69% 之間(亂猜是 50%)。不完整的需求是用模型刪減出來的,不是真實案例。出處:Ambig-SWE,https://arxiv.org/abs/2502.13069v3 (§4.1 表 2)。
+ - 【外部】GPT-4(2023 年的版本)把一句有歧義的話拆成幾種意思,群眾評審只認可 32%;用同樣方式評資料集本身的拆法,認可約 90%。那是一般英文句子,不是軟體需求。出處:https://arxiv.org/abs/2304.14399 (§4.1)。
+ - 【外部】九個模型一起當評審,資訊量只約等於兩個獨立的評審,因為它們常在同一題犯同一種錯。量的是文句推論的分類題,作者也寫明信賴區間不能推到別的資料或別組評審。出處:Nine Judges, Two Effective Votes,https://arxiv.org/abs/2605.29800 (§3.3、§4.1),介紹頁 https://machinelearning.apple.com/research/correlated-llm-evaluation-panels 。
+ 
+-## 五、定下的做法【主人已同意方向;2026-12-15 時只有方向,沒有實作與實測】
++## 五、定下的做法【主人已同意方向;實作與結果見 [[Projects/標明細節是誰說的_計劃]]】
+ 
+ 整體安排:
+ 
+ - **動工前**:條款與測試的預期結果都標明是「人說的/原本就這樣/AI 補的」。AI 補的先問人,一次最多五題。
+ - **寫完程式後**:再列一次實作時才冒出來的決定。選擇點當補充。
+ - **沒確認的測試標「暫定」**:可以跑,不能當依據。
+ - **先只提示、不擋。** AI 可以補細節,不可以補了不說。
+ 
+ 判斷一個細節是誰說的,照這六步:
+ 
+@@ -134,21 +134,21 @@ related:
+ - **必過例子**:「+」對「※」那一題要抓得出來。
+ 
+ ## 七、待解的問題
+ 
+ - 所有 AI 都猜成同一個答案時,反例與分歧都抓不到,只剩人抽查。
+ - 程式根本沒寫的行為,要怎麼列出來。
+ - 題數壓到五題以後,會漏掉多少。
+ - 真人會不會覺得這些題目值得答。
+ - 人看過條款、但沒注意到 AI 補的部分,算不算同意。
+ 
+-REVISIT:2027-01-31 看第五節的做法開成計劃沒有;還沒開就問主人要不要做,開了就把第五節標題的「只有方向」改成指向那份計劃
++REVISIT:2027-01-31 看第五節的做法開成計劃沒有;還沒開就問主人要不要做,開了就把第五節標題的「只有方向」改成指向那份計劃 [closed:2026-12-18 已開成計劃、三段做完並正式採用,標題已改]
+ 
+ ## 八、能不能用程式檢查「需求轉成的測試」有沒有偏離原意(2026-12-15 調研)
+ 
+ **結論:程式可以做第一輪篩檢,但只能問「這個值是誰說的」,不能判「這個意思對不對」。** 例如需求只說要有標記,測試卻寫死一種符號。程式能指出那個符號沒有出處,但推不出正確的符號是哪一個。
+ 
+ 這裡的「程式」是指不用模型、同樣輸入永遠得到同樣結果的檢查。
+ 
+ ### 程式能判到哪裡
+ 
+ 能確定回答的:
+@@ -218,21 +218,21 @@ REVISIT:2027-01-31 看第五節的做法開成計劃沒有;還沒開就問主人
+ 
+ 反面證據:
+ 
+ - [SpecFix(ASE 2025)](https://arxiv.org/abs/2505.07270):有一個案例,同一個模型寫 20 份程式,全部是同一個錯誤解讀,比分歧看不出來。
+ - [Correlated Errors(ICML 2025)](https://arxiv.org/abs/2506.07962):兩個模型都答錯時,約六成選到同一個錯答案。量的是選擇題。
+ - [AI 寫的形式規格忠不忠於需求(2026,預印本)](https://arxiv.org/abs/2610.32053):模型看到錯的程式時,只有約四分之一得到忠於需求的規格。
+ - [Smella(2016)](https://arxiv.org/abs/1611.08847):用程式查需求的模糊用語,平均精確率 59%、召回率 82%。量的是德文需求。
+ 
+ 沒找到的:用純程式檢查任意口語需求與測試語意的研究;中文需求的模糊用語檢查或追溯工具。查不到不等於不存在。
+ 
+-### 第一輪篩檢的建議【推論:2026-12-15 時只是建議,沒有實作】
++### 第一輪篩檢的建議【推論:2026-12-15 當時的建議,不等於後來做的】
+ 
+ 1. 先做測試值查出處,加上「引用的原話裡要有那個值」。只提示、不擋。舊程式用過的符號降級列出,不直接放過。
+ 2. 沒有具體值的決定(順序、失敗處理、要不要做)交給 AI 判。兩個不同家族的模型都同意才列,引句由程式核對。
+ 3. 一個功能最多問五題。人另外抽查被放行的,量放錯多少。
+ 4. 先不做:條款細節查出處整份列出、模糊字眼當獨立檢查、需求轉形式規格、用小型分類模型判「這句能不能推出那句」。後兩項只看文獻,沒有自己量。
+ 5. 跑滿 20 個真實功能再決定留不留。值得答的有四成以上就留;低於兩成,或沒有任何一題改變測試或程式,就砍。這兩個門檻是建議的起點,沒有文獻依據。
+ 
+ 最大的不確定:真人會不會覺得這些題目值得答。
+ 
+ ## 出處與查核
+diff --git a/docs/lumos-toolchain-knowledge/Projects/標明細節是誰說的_計劃.md b/docs/lumos-toolchain-knowledge/Projects/標明細節是誰說的_計劃.md
+index 33e5c1cd1..e30996f1e 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/標明細節是誰說的_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/標明細節是誰說的_計劃.md
+@@ -1,37 +1,58 @@
+ ---
+ type: project
+-status: doing
++status: done
+ created: 2026-12-15
+-updated: 2026-12-15
++updated: 2026-12-18
+ tags:
+   - type/project
+-  - status/doing
++  - status/done
+   - scope/guards-gates
+ lands_in:
+   - Systems/細節出處檢查
+   - Systems/規格閘
+ related:
+   - "[[Projects/選擇點對應需求路線_計劃]]"
+   - "[[Projects/高風險測試證據加嚴_計劃]]"
+   - "[[Projects/條款回指範圍_計劃]]"
+   - "[[Systems/規格閘]]"
+   - "[[Projects/AI補的細節混進規格與測試_調研]]"
++decisions:
++  - content: 主人 2026-12-17 裁定正式採用:動工前、寫完後各問最多五題,只提示不擋;由指定角色的 AI 代答還沒採用
++    id: d1
++    context: 三段做完:一個舉例功能由真人親自回答,工具先問的十題有五題改變做法;另試一次由 AI 扮演行銷企劃代答 98 題,只有 5 題附得出來源
++    why_chosen: 主人原話「照建議」,回的是協調者「正式採用先列出再問人」的建議。只試過一個功能,所以不當關卡;代答沒有真人核對,先在別的功能再試一次
++    decided: 2026-12-17
++    valid: true
+ ---
+ # 標明細節是誰說的_計劃
+ 
+ ## 白話
+ 
+ 人給的需求通常很粗,AI 會順手補細節,寫進條款和測試,再照著寫程式。最後測試全綠,但綠燈守著的可能是 AI 的猜測。這份讓工具在動工前就分得出每個細節是**人說的**、**原本就這樣**,還是 **AI 補的**;AI 補的挑最多五題先問人,其餘照樣列出來。只提示、不擋。
+ 
+ 好比裝潢報價單:客人只說「牆要有顏色」,師傅寫「牆刷米白」。這份不判米白好不好看,只在旁邊註明「這個顏色是師傅自己選的,客人沒講」,動工前問一聲。
+ 
++## 三段的結果與下一步
++
++| 段 | 做了什麼 | 看哪裡 |
++|---|---|---|
++| 一 | 條款、預期值與測試寫死的值標出是誰說的 | 這一篇;補洞在 [[Projects/補細節出處第一段的洞_計劃]] |
++| 二 | 請沒參與的 AI 列出沒有具體值的決定,動工前、寫完後各一次 | [[Projects/沒講定的決定改成直接列_計劃]](取代 [[Projects/列出沒講定的決定_計劃]]) |
++| 三 | 拿一個舉例功能由真人親自回答 | [[Verification/真人回答沒講定的決定_2026-12-17]];實跑發現的缺口補在 [[Projects/選項代號回答與沒答的題_計劃]] |
++
++**主人 2026-12-17 裁定正式採用:動工前、寫完後各問最多五題,只提示不擋。** 主人的原話是「照建議」,回的是協調者那份「正式採用先列出再問人」的建議。
++
++由指定角色的 AI 代答(例如請 AI 扮演行銷企劃回答沒人答得出來的題)**不在這次裁定的採用範圍**:當時只試過一次,98 題只有 5 題附得出來源。
++
++REVISIT:2027-03-15 下一步:在別的功能再試一次由指定角色的 AI 代答,並請真人抽查它的答案,再決定要不要採用
++
+ ## 需求原話
+ 
+ - [Q1] 使用者 2026-12-15
+   > 那我們朝這個目標優化？
+ - [Q2] 使用者 2026-12-15
+   > 照建議做
+ - [Q3] 使用者 2026-12-15
+   > 可以，但是他如何判斷哪些是自行判斷、哪些是基於當前需求來的？
+ - [Q4] 使用者 2026-12-15
+   > AI再TDD階段自己補足細節產生的測試，從一開始就會誤導AI
+@@ -59,21 +80,21 @@ Q1 到 Q4 由派工的會談逐字轉來,Q5 講的是 README 何時介紹這件
+ 10. 沒有具體值的條款,引句要跟條款至少共用連續兩個中文字或一個英數詞才算數,而且標明「沒有值可核對」。
+ 
+ ## 為什麼
+ 
+ 六個小功能的實驗裡,AI 自己決定而且做錯的有 32 個,現行流程只攔下 2 個;其中 14 個是被 AI 自己寫的測試守住,被當成有依據。根本原因是分不出依據是誰說的。問題與數字的完整紀錄見 [[Projects/AI補的細節混進規格與測試_調研]]。
+ 
+ PRIOR-ART: ①GitHub Spec Kit 的 clarify 步驟最多問五題、照「影響乘不確定」排,答案寫回規格檔的 `## Clarifications`;題目由模型挑,答案會被改寫進規格,沒有存原話,也沒有查測試。借「最多五題、寫回同一份檔」。②PAIChecker(ASE 2026)定義「沒講定的字面值」:測試寫死而需求沒出現;借這個判法,它自己用模型判,這裡用程式。③字詞比對判「原文有沒有這個名稱、數字」正確率 92.93%,模型是 93.09%(ACL 2022),所以不需要模型;同一篇說比對分不出多出來的內容是對是錯,所以只提問不擋。④需求追溯工具管「條款連到哪份文件」,沒找到逐值核對的。最小解在 lumos 的計劃筆記與規格閘旁邊,不引入依賴。
+ 
+ RETIRE-IF: 有 20 份計劃寫了〈需求原話〉之後,帶「答」的筆數平均每份不到一筆,或「另有說法」一次都沒有出現,就撤掉列題那一半(原話與舉證表留著)。兩個數字都從計劃檔數得出來。
+ 
+-REVISIT:2027-03-15 數一次各計劃〈需求原話〉裡帶「答」的筆數與「另有說法」的比例,對照上面的撤除條件;順便看後兩段做完沒,做完了 README 要補介紹(Q5)
++REVISIT:2027-03-15 數一次各計劃〈需求原話〉裡帶「答」的筆數與「另有說法」的比例,對照上面的撤除條件
+ 
+ ## 用詞
+ 
+ - **需求原話**:計劃裡 `## 需求原話` 這一節。一筆是一行 `- [Q<n>] <誰> <YYYY-MM-DD>`,緊接著的引用行(去掉縮排後以 `>` 開頭)是逐字原話,可多行。「誰」可以有空白。回答列題的那筆,日期後面多一段 ` 答 <題號> 照這樣「值」「值」` 或 ` 答 <題號> 另有說法「值」`,值是那一題問的具體值。
+ - **出處舉證**:計劃裡 `## 出處舉證` 這一節的表,三欄 `對象 | 誰說的 | 依據`。
+   - 對象寫 `S3`(條款),或 `S3「片段」`(預期值表裡 S3 那幾列中,輸入欄或預期欄含這個片段的那一列;要剛好對到一列)。用內容認列,不用第幾列:中間插一列不會接到別列。
+   - 誰說的寫 `人說的` 或 `原本就這樣`。
+   - 依據寫 `Q1「引句」` 或 `` `路徑`「片段」 ``,可以用 `;` 接好幾筆;引句結束在「」後面接 `;` 加下一筆」或格尾的那個 `」`。格內的 `|` 照 markdown 寫成 `\|`。
+ - **標點**:這些字元不算符號:`` ` ' " , . ; : ! ? ( ) [ ] { } - … — ， 。 、 ； ： ！ ？ （ ） 「 」 『 』 〈 〉 《 》 【 】 ``,以及彎引號。`+`、`#`、`※`、`*`、`%`、`$` 這些都算符號。
+ - **具體值**:文字先轉成相容寫法(全形數字變半形),再切成四種,每一段只歸一種:
+@@ -121,21 +142,21 @@ REVISIT:2027-03-15 數一次各計劃〈需求原話〉裡帶「答」的筆數
+    - 計劃沒有〈需求原話〉也沒有〈出處舉證〉時,`spec-trace` 不多印;`spec-gate` 只對 2026-12-16 起建立的計劃印一行提醒去放原話(日期可用環境變數 `LUMOS_SPEC_ORIGIN_SINCE` 覆寫)。舊計劃的輸出不變。
+    - `spec-origin` 自己:做完回 0(列了幾條都一樣),找不到計劃或參數不對回 2。印計劃與測試裡的文字一律先跳脫控制字元。
+ 6. [noclause:只改技能與說明文件,由指令數、指令索引長度這類文件同步的既有測試守] **流程說明**:設計審技能、指令索引、寫回圖譜與設計審兩份子手冊寫清楚:條款寫完、**凍結送設計審之前**跑這一步並把題問完;把列出的題改成白話問人,值照抄;以及它抓不到什麼。`ARCHITECTURE.md` 與技能參考頁寫死的指令數一起改,指令清單與說明登記照既有指令的寫法補;指令索引離長度上限只剩 1 個字,要先縮別的句子。
+ 
+ ## 不做
+ 
+ - 不請 AI 列沒有具體值的決定、不找反例、不比分歧、不在寫完程式後再列一次、不接選擇點流程(下一段)。
+ - 不做條款整份查出處當篩檢、不查模糊字眼。
+ - 不改任何一道閘的規則,不改條款行的格式與指紋。判門照舊掃整份計劃,所以寫進去的原話有「退款」「寄送」這類字時,那份計劃可能從風險低變成風險高:那是原話真的講到高風險的事,只會更嚴。
+ - 寫回回答不另外記治理帳、也不另接中斷訊號:沒有一道閘讀這筆回答,它就在計劃裡、版控看得到;寫檔走既有的鎖與原子寫入,被中斷時計劃不是舊的就是新的。情境條款寫回要記帳,是因為推送前的閘會讀它。
+-- 這一段不在 README 介紹;Q5 說三段(這一段,加上「請 AI 列出沒有具體值的決定」與「寫完程式後再列一次並接進選擇點」)都做完再補。
++- 這一段不在 README 介紹;Q5 說三段(這一段,加上「請 AI 列出沒有具體值的決定」與「寫完程式後再列一次並接進選擇點」)都做完再補。(三段都做完了,README 已在 2026-12-18 補上,見〈三段的結果與下一步〉)
+ 
+ ## 它抓不到什麼
+ 
+ - **沒有具體值的決定**:順序、失敗時怎麼辦、要不要做。
+ - **需求有提到但解讀錯**:工具只核對字面。引句與值都對,意思仍可能錯。
+ - **沒寫出來的行為**:沒有那一行測試,就沒有東西可查。
+ - **值碰巧在別處出現**:原話別的地方剛好有同一個數字或符號,就會當成人說過。
+ - **0、1、2 這種小數字**:「重試 2 次」只印個數,不列題。
+ - **AI 自己編的測試輸入**:預期值跟輸入裡的數字相同時當成照抄輸入,只集中印一行。
+ - **原話本身是假的**:工具不知道那句話有沒有真的說過,只核對計劃裡寫的。
+diff --git a/docs/lumos-toolchain-knowledge/Projects/沒講定的決定改成直接列_計劃.md b/docs/lumos-toolchain-knowledge/Projects/沒講定的決定改成直接列_計劃.md
+index da3dae36f..854538dfa 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/沒講定的決定改成直接列_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/沒講定的決定改成直接列_計劃.md
+@@ -1,18 +1,18 @@
+ ---
+ type: project
+-status: doing
++status: done
+ created: 2026-12-17
+-updated: 2026-12-17
++updated: 2026-12-18
+ tags:
+   - type/project
+-  - status/doing
++  - status/done
+   - scope/guards-gates
+ lands_in:
+   - Systems/細節出處檢查
+   - Systems/規格閘
+ related:
+   - "[[Projects/列出沒講定的決定_計劃]]"
+   - "[[Projects/標明細節是誰說的_計劃]]"
+   - "[[Projects/選擇點減輕人工負擔_計劃]]"
+   - "[[Projects/AI補的細節混進規格與測試_調研]]"
+   - "[[Verification/沒講定的決定改成直接列_2026-12-17]]"
+@@ -113,22 +113,22 @@ REVISIT:2027-03-15 數收過清單的計劃有幾份、人回答過幾題、幾
+ **沿用上一份、這次不動的規則**(寫在 [[Projects/列出沒講定的決定_計劃]],那裡的其他條款已標不再成立):
+ 
+ - 材料照檔分份、截斷與沒附的檔要講明(那份的 S2 到 S4);回答寫回計劃(S12);推送前與規格閘的提醒(S13);列完之後改過就標「照舊版列的」(S15)。
+ - 清單不進簿記檔,所以寫完後那次排在表態與代碼審之前。
+ - 跟存活併題的條件:引的是刪掉的行、同一句出現兩次以上、列完之後程式又改過的,不併。
+ 
+ ## 不做
+ 
+ - 不改任何一道檢查擋不擋。
+ - 不把原型做進產品,也不用這六個功能回頭調提示。
+-- README 不動,等第三段做完再補。
+-- 第三段(拿真實功能請主人答題)這次不做。
++- README 不動,等第三段做完再補。(2026-12-18 已補)
++- 第三段(拿真實功能請主人答題)這次不做。(之後做完了,結果見 [[Verification/真人回答沒講定的決定_2026-12-17]])
+ 
+ ## 它抓不到什麼
+ 
+ - 那位 AI 沒想到、或覺得理所當然的決定。六個新功能裡做錯的 22 個,寫完後那次全部列出來也只抓到 13 到 15 個、先問的五題抓到 9 到 12 個;動工前那次是 12 到 15 個、8 到 9 個。
+ - 先問的題約一半是「現在就對」。
+ - 引句對得上但意思讀錯;`same_as` 指錯會少問一題,所以去掉的逐條印(最多 200 條)。
+ - 0、1、2 這種小數字。
+ - 同一件事可能問兩次:AI 列了「每頁幾筆」,測試寫死的 50 又自己一題。上一份會併,這次拿掉了。
+ - 材料分好幾份時,少交一份工具看不出來,只會講每一份都要交。
+ 
+diff --git a/docs/lumos-toolchain-knowledge/Projects/補細節出處第一段的洞_計劃.md b/docs/lumos-toolchain-knowledge/Projects/補細節出處第一段的洞_計劃.md
+index 5a8bc1ecf..af8c3e48a 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/補細節出處第一段的洞_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/補細節出處第一段的洞_計劃.md
+@@ -1,18 +1,18 @@
+ ---
+ type: project
+-status: doing
++status: done
+ created: 2026-12-16
+-updated: 2026-12-16
++updated: 2026-12-18
+ tags:
+   - type/project
+-  - status/doing
++  - status/done
+   - scope/guards-gates
+ lands_in:
+   - Systems/細節出處檢查
+   - Systems/規格閘
+   - Systems/test-profile-multiplatform
+   - Systems/test-guard
+ related:
+   - "[[Projects/標明細節是誰說的_計劃]]"
+   - "[[Projects/選擇點減輕人工負擔_計劃]]"
+   - "[[Issues/細節出處檢查第一段末輪小問題下一段先修]]"
+diff --git a/docs/lumos-toolchain-knowledge/Projects/選項代號回答與沒答的題_計劃.md b/docs/lumos-toolchain-knowledge/Projects/選項代號回答與沒答的題_計劃.md
+index 71d40dcdf..9acef0016 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/選項代號回答與沒答的題_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/選項代號回答與沒答的題_計劃.md
+@@ -1,18 +1,18 @@
+ ---
+ type: project
+-status: doing
++status: done
+ created: 2026-12-17
+-updated: 2026-12-17
++updated: 2026-12-18
+ tags:
+   - type/project
+-  - status/doing
++  - status/done
+   - scope/guards-gates
+ lands_in:
+   - Systems/細節出處檢查
+ related:
+   - "[[Projects/沒講定的決定改成直接列_計劃]]"
+   - "[[Projects/標明細節是誰說的_計劃]]"
+ ---
+ # 選項代號回答與沒答的題_計劃
+ 
+ ## 白話
+diff --git a/docs/lumos-toolchain-knowledge/Systems/細節出處檢查.md b/docs/lumos-toolchain-knowledge/Systems/細節出處檢查.md
+index b91eb33a2..07e68d0b6 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/細節出處檢查.md
++++ b/docs/lumos-toolchain-knowledge/Systems/細節出處檢查.md
+@@ -1,15 +1,15 @@
+ ---
+ type: system
+ status: doing
+ created: 2026-12-15
+-updated: 2026-12-17
++updated: 2026-12-18
+ responsibility: spec-origin 指令:讀計劃的〈需求原話〉〈AI 提案〉與〈出處舉證〉三節、判每條條款與預期值是人說的/AI 提案而人同意/原本就這樣/AI 補的、查 Kotlin 與 C# 測試寫死的值有沒有出處、出材料請沒參與的 AI 列沒講定的決定並收件、照它寫的順序再接寫死的值挑最多五題問人並把回答(含選項代號,連題目與選項一起)寫回計劃、提醒動工前問過而沒人回答的題、標暫定測試;不管規格閘與 spec-trace 自己的判定(那兩處只呼叫這裡印字),選擇點的判定與存活自己的排序也不歸這篇([[Systems/規格閘]]),那邊只來問「這條條款有沒有人確認過」與「這次碰到的計劃收過哪些決定」
+ aliases: []
+ about_code:
+   - scripts/lumos
+ tags:
+   - type/system
+   - status/doing
+   - scope/guards-gates
+ summary: |-
+   WHY:沒舉證的條款、預期值與測試寫死的值一律算 AI 補的,要寫出處才翻案 [出處:[[Projects/標明細節是誰說的_計劃]] 〈範圍〉2] [因:六個小功能的實驗裡 AI 自己決定而做錯的有 32 個,14 個被 AI 自己寫的測試守住、被當成有依據;分不出誰說的就攔不到] [不選:請模型判每一句是誰說的(字詞比對正確率跟模型差不到一個百分點)] [test:t_spec_origin_claims_human]
+@@ -48,20 +48,21 @@ summary: |-
+   WHY:併進選擇點那一份時,決定照清單順序排在存活前面,寫死的值排在存活後面 [出處:[[Projects/沒講定的決定改成直接列_計劃]] 〈AI 自己補的決定〉5] [因:量過的是前五筆決定;存活排不進前五題也不會漏,推送閘照舊逐行擋] [代價:決定多的時候,存活要等前面的答完才輪到先問] [test:t_spec_decisions_units_merge]
+   WHY:人回選項代號要連題目與全部選項一起登記,對不起來就整份不收 [出處:[[Projects/選項代號回答與沒答的題_計劃]] 〈範圍〉1] [因:實跑時人回「bbaaa」,單看代號沒有人知道 b 是什麼,53 條裡有 51 條因此仍標 AI 補的] [不選:對得上的先記、其餘略過;照順序猜] [代價:登記的題目跟當時給人看的是不是同一份,工具看不到] [test:t_spec_asked_refuse] [test:t_spec_asked_codes]
+   WHY:選中的那個選項算 AI 提案、人同意,沒選的選項與題目文字都不算 [出處:[[Projects/選項代號回答與沒答的題_計劃]] 〈這份計劃裡 AI 自己補的決定〉2] [因:選項是 AI 寫的字;整題都算的話,沒選的值也會被當成有人同意過] [test:t_spec_asked_claims]
+   WHY:動工前問過、沒人回答、寫完後沒再列出的題另外標還沒有人確認,不占先問的五題 [出處:[[Projects/選項代號回答與沒答的題_計劃]] 〈範圍〉3] [因:原本寫完後只看那一份,實跑時兩題沒人回答就不見了] [代價:材料最後多附一節請那位 AI 認題號,那一節沒有量過會不會影響它列什麼] [test:t_spec_decisions_unconfirmed]
+   WHY:這次的程式改動不看更新工具組帶來的檔,而不是把起點往後移 [出處:[[Projects/選項代號回答與沒答的題_計劃]] 〈這份計劃裡 AI 自己補的決定〉10] [因:移動起點會漏掉更新之前寫的功能;判法沿用代碼審那一支,內容改過的工具檔照樣算] [test:t_spec_decisions_tool_update]
+ verified_by:
+   - "[[Verification/標明細節是誰說的_2026-12-15]]"
+   - "[[Verification/列出沒講定的決定_2026-12-16]]"
+   - "[[Verification/沒講定的決定改成直接列_2026-12-17]]"
+   - "[[Verification/選項代號回答與沒答的題_2026-12-17]]"
++  - "[[Verification/真人回答沒講定的決定_2026-12-17]]"
+ ---
+ # 細節出處檢查
+ 
+ 動工前分清楚哪些細節是人說的、哪些是 AI 提的而人同意過、哪些原本就這樣、哪些是 AI 補的。規則與用詞的單一來源是 [[Projects/標明細節是誰說的_計劃]],「AI 提案、人同意」那一種在 [[Projects/補細節出處第一段的洞_計劃]],請 AI 列沒講定的決定在 [[Projects/沒講定的決定改成直接列_計劃]](被它取代的舊做法在 [[Projects/列出沒講定的決定_計劃]]),選項代號、沒答的題與其餘只講題數在 [[Projects/選項代號回答與沒答的題_計劃]];怎麼用寫在設計審那份子手冊的〈動工前:哪些細節是人說的〉。
+ 
+ ## 邊界
+ 
+ - 管 `scripts/lumos` 裡 `_so_`、`_sd_`(沒講定的決定)與 `_sa_`(選項代號)開頭的函式與 `cmd_spec_origin`。
+ - 決定併進選擇點那一份時,位置比對、合併與先後在這裡(`_sd_points`、`_sd_merge_asks`),印法用 [[Systems/規格閘]] 那一套;推送閘那份清單不走這裡,只列存活。
+ - Kotlin 的切函式、切斷言、找預期值借測試防竄改比對那一套(家在 [[Systems/test-guard]]):改那一套會連帶改到這裡看得到哪些值。C# 的切函式這裡自己補,認測試方法仍用全庫共用那一支。
+diff --git a/docs/lumos-toolchain-knowledge/Verification/真人回答沒講定的決定_2026-12-17.md b/docs/lumos-toolchain-knowledge/Verification/真人回答沒講定的決定_2026-12-17.md
+new file mode 100644
+index 000000000..96d577f7b
+--- /dev/null
++++ b/docs/lumos-toolchain-knowledge/Verification/真人回答沒講定的決定_2026-12-17.md
+@@ -0,0 +1,67 @@
++---
++type: verification
++status: pass
++date: 2026-12-17
++valid_under: 一個舉例功能(網路商店的票券分會員等級使用)、C# 實驗專案;寫計劃、寫程式、列題與審查都是同一個模型;有些題目與選項是在工具之外補上的
++revalidate_when: 在第二個功能請真人答題、改了先問哪五題的算法,或要採用「由指定角色的 AI 代答」
++tags:
++  - type/verification
++  - status/pass
++  - scope/guards-gates
++plan_refs:
++  - "[[Projects/標明細節是誰說的_計劃]]"
++  - "[[Projects/沒講定的決定改成直接列_計劃]]"
++  - "[[Projects/選項代號回答與沒答的題_計劃]]"
++---
++# 真人回答沒講定的決定_2026-12-17
++
++「標明細節是誰說的」第三段的驗證:拿一個功能從頭做到尾,由真人親自回答工具列出來的題。前兩段在 [[Verification/標明細節是誰說的_2026-12-15]]、[[Verification/沒講定的決定改成直接列_2026-12-17]]。
++
++開頭的 pass 指「照流程走完、回答都記下也照著改了」,不是「證明這套有效」。
++
++**一句話**:工具先問的十題裡,五題讓真人改變了做法、五題確認原本的做法;但影響最大的那一題工具沒有翻出來,而且只試過這一個功能。**綠燈只證明程式符合 AI 寫下的條款與測試,不證明符合人的意思。**
++
++## 怎麼量
++
++- 功能是舉例,不是真實上線的功能:需求只有一句話,「票券要分會員等級使用,用完要看得到使用記錄」。程式真的寫在 C# 實驗專案裡,只留在本機,沒有上線。
++- 寫計劃的 AI 先寫條款與測試規劃;另一位沒參與的 AI 列出 AI 自己做的決定;工具照它寫的順序取前五個問真人。動工前問一次,寫完程式後再問一次。
++- 每次都只列一次,沒有重跑、沒有挑題、沒有換順序。真人答完之前,沒問的題目先封存,不給真人、也不給寫計劃的 AI 看。
++- 寫完後的材料分兩份,兩位 AI 各列一份,工具交錯取前五題。
++
++## 工具先問的十題
++
++| 什麼時候問 | 改變了做法 | 確認原本的做法 |
++|---|---|---|
++| 動工前五題 | 3(付款後取消要還券、付款時重查會員等級、付款時過期就拒絕) | 2(限等級的券照發不提醒、等級不符的券照樣顯示可用) |
++| 寫完後五題 | 2(折扣碼與券可以疊加、沒付款前同一張券可下多筆,先付款成功的用掉) | 3(還沒生效的券不能下單、一筆訂單一張券、結束那一刻算過期) |
++| 合計 | 5 | 5 |
++
++哪幾題算白問,真人沒有表示。
++
++**不算工具的成效**:寫計劃的 AI 自己另外提了六題(第一輪五題,加上「券怎麼發」),也由真人回答,不在上表。
++
++## 工具沒做到的
++
++- 影響最大的一題「票券是不是現有的折扣碼」,工具沒有翻出來,是寫計劃的 AI 自己問的。真人回答「不是」,整份計劃重寫,工具第一次列的清單(26 個決定)因此作廢,那五題沒有問過真人。上表動工前那五題來自重寫後重列的清單。
++- 「同一張券能不能重複用」在那份作廢的清單裡有,但排第 18,不會先問。
++- 工具只列得出已經做了的決定,列不出整件沒想到的事。扮演行銷企劃的 AI 另外寫了 14 條清單沒有的規則,例如百分比折抵要不要有上限。
++- 寫完後把兩次清單、後來新增的決定與計劃裡漏列的合併成 119 題。真人表示沒有詳細規格,沒有逐題判斷,所以「這 119 題裡有幾個做錯」**沒有量到**。
++
++## 另外試的:由指定角色的 AI 代答
++
++**這一段是 AI 代答,不是真人驗證,不可以當準確率。**
++
++- 從 119 題挑出 98 題,拿掉「哪個是現在的做法」的標示、打散選項,請一位扮演行銷企劃的 AI 回答。
++- 36 題跟現在的做法相同,62 題不同。「不同」不等於做錯,有些是現在沒做的功能。
++- 98 題只有 5 題附得出來源,其餘是它的專業判斷;來源沒有逐條核對。
++- 程式沒有照它的答案改。
++
++2026-12-17 的裁定沒有納入這個做法,下一步寫在 [[Projects/標明細節是誰說的_計劃]] 的〈三段的結果與下一步〉。
++
++## 限制
++
++- 只試過一個舉例功能、在實驗專案裡,不能推論到別的功能或別的人。
++- 有些題目與選項是在工具之外補上、改寫的:當時工具讀不懂「bbaaa」這種選項代號,由負責協調的 AI 把題目與選項補進材料;給真人看的選項文字也改寫成白話。新的代號登記方式([[Verification/選項代號回答與沒答的題_2026-12-17]])之後才做,**沒有再請真人重走一次**。
++- 寫計劃、寫程式、列題與審查都是同一個模型(照協調者的紀錄),它們可能一起漏掉同一件事。
++- 全部只提示、不擋:不問、不答也照樣能提交與推送。
++- 原始題目、回答與程式在本機保存,沒有放進這個公開 repo,這裡只寫彙總數字。寫這篇時已逐項跟當時的回報、題目清單與代答紀錄核對。
