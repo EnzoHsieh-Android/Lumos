@@ -1,0 +1,95 @@
+diff --git a/docs/lumos-toolchain-knowledge/Issues/提交時查刪掉的東西會超時放行.md b/docs/lumos-toolchain-knowledge/Issues/提交時查刪掉的東西會超時放行.md
+index 6a8a40e2acf00af32ff9bd71339d10cda50d7e4d..294b35eb98d361f87166dc6c87565910f381bcee 100644
+--- a/docs/lumos-toolchain-knowledge/Issues/提交時查刪掉的東西會超時放行.md
++++ b/docs/lumos-toolchain-knowledge/Issues/提交時查刪掉的東西會超時放行.md
+@@ -31,21 +31,21 @@ related:
+ |---|---|
+ | 讀這次的改動 | 0.3 秒 |
+ | 抽出被刪的符號 | 0.02 秒 |
+ | 判每個符號別處還有沒有人用 | 50 秒(時限 15 秒) |
+ | 掃筆記 | 0.3 秒 |
+ 
+ - 卷證資料夾與 docs 本來就不在抽符號與搜尋的範圍,排除它們不會更快;摘要行寫的根因(大檔掃不完)不對。
+ - 第三步原本一次帶全部符號去搜、把每一行命中都讀回來。常見符號(module、search)與罕見符號混在一起時,git 每遇到一處命中就為罕見的那幾個把檔案剩下的部分重掃一遍,本 repo 兩支十幾萬行以上的檔佔掉全部時間。同樣十個符號,只留一個去搜是 0.07 秒。
+ - 治理帳上這道檢查 11、12 月記到的 323 筆全是超時放行,沒有一筆跑完;10 月是 232 筆超時、406 筆跑完。
+ 
+-**修了什麼**:第三步改成先整批問一次「有沒有任何一個還活著」,有才逐個符號問,每次找到第一處就停。同一次改動那一步從 50 秒變成 0.8 秒;40 個都不存在的符號仍在 1 秒內,40 個常見符號約 2.5 秒。判的結果不變(詞界、只看內容不看檔名、排除的資料夾、看的是這次要提交的快照),守著的測試是 `t_delguard_confidence_fits_deadline_on_big_files`。
++**修了什麼**:第三步改成先整批問一次「有沒有任何一個還活著」,有才逐個符號問,每次找到第一處就停。同一次改動那一步從 50 秒變成 0.8 秒;40 個都不存在的符號仍在 1 秒內,40 個常見符號約 2.5 秒。判的結果不變(詞界、只看內容不看檔名、排除的資料夾、看的是這次要提交的快照),守著的測試是 `t_delguard_confidence_fits_deadline_on_big_files`。整批問與逐個問共用同一個時限(前面的問用掉多少、後面就少多少),同一支測試用假時鐘驗每次交給 git 的剩餘時間。
+ 
+ **還沒做的**:推送前把超時放行過的提交再查一遍。先看修掉之後還會不會超時再決定要不要建:這道檢查本來就只提醒不擋,補查要動推送前的掛鉤(十二道閘、三份安裝副本),而現在量到的超時全部來自上面那個搜法。
+ 
+ REVISIT:2027-01-08 數 2026-12-19 之後治理帳裡 gate=delguard、kind=degraded 的筆數與 kind=ok 的筆數;超時仍超過一成就建「推送前補查超時放行過的提交」,不到就把這篇關掉
+ 
+ ## 現在怎麼繞
+ 
+ 看到那句就手動跑一次 lumos delguard。
+ 
+ ## 什麼條件算修好
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index b15951fa512e58ac162b0dd7bea2cc9f1f63eddd..f9be2b092e8a0260ec03667e651991c51769f285 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -70232,21 +70232,21 @@ def t_delguard_excludes_prose_dirs():
+ def t_delguard_confidence_fits_deadline_on_big_files():
+     """「刪掉的符號別處還有沒有人用」那一步在大檔上要在時限內跑完,而且判的結果不變
+     ([[Issues/提交時查刪掉的東西會超時放行]])。
+ 
+     出身:2026-12-18 量本 repo 一次真實合併的改動,十個被刪符號光這一步就 50 秒(時限 15 秒),
+     整道檢查超時放行;治理帳上 11、12 月記到的 323 筆全是超時。慢的是「一次帶很多個固定字串去搜」
+     這種搜法在大檔上的耗時(兩支十幾萬行以上的檔佔掉全部時間),跟提交裡有沒有大的卷證檔無關。
+ 
+     做法:假專案放一支 12 萬行、每行都有常見字的檔,問 30 個符號(一半還活著、一半沒人用)。
+     翻紅釘:改回一次帶多個固定字串搜 → ①紅(本機 git 2.39 量到超過時限);把路徑也算進內容、不排除散文與建置資料夾、
+-    不看詞界 → ②③④紅;不管時限 → ⑤紅;git 失敗當成沒命中 → ⑥紅;改看工作目錄 → ⑨紅;整批都沒人用時判成 low → ⑩紅。
++    不看詞界 → ②③④紅;不管時限 → ⑤紅;每次問都重給完整時限(不扣掉前面用掉的)→ ⑪紅;git 失敗當成沒命中 → ⑥紅;改看工作目錄 → ⑨紅;整批都沒人用時判成 low → ⑩紅。
+     「先整批問一次」拿掉結果不變、只會變慢,由 t_delguard 裡「40 個都不存在的符號 1 秒內」那條守。"""
+     print("t_delguard_confidence_fits_deadline_on_big_files")
+     import shutil as _sh
+     import subprocess as _sp
+     import tempfile as _tf
+     import time as _tm
+     m = _load_lumos_inproc()
+     root = Path(_tf.mkdtemp(prefix="gctl-dgbig-"))
+     try:
+         def git(*a):
+@@ -70293,20 +70293,40 @@ def t_delguard_confidence_fits_deadline_on_big_files():
+                 check("⑥git 搜尋失敗要丟錯,不能當成沒命中", True, "")
+         finally:
+             _sh.rmtree(nogit, ignore_errors=True)
+         check("⑦沒有符號回空表", m._delguard_confidence([], str(root), "kg") == {}, "")
+         check("⑧只問一個符號也判得對(活的 low、沒人用的 high)",
+               m._delguard_confidence(["module"], str(root), "kg") == {"module": "low"}
+               and m._delguard_confidence(["zzDeadSym9"], str(root), "kg") == {"zzDeadSym9": "high"}, "")
+         check("⑨只在工作目錄、還沒加進索引的內容不算還活著", conf.get("zzDeadSym5") == "high", str(conf.get("zzDeadSym5")))
+         check("⑩一次問兩個都沒人用的,兩個都判 high",
+               m._delguard_confidence(["zzDeadSym8", "zzDeadSym9"], str(root), "kg") == {"zzDeadSym8": "high", "zzDeadSym9": "high"}, "")
++        # ⑪整批問與逐個問共用同一個時限。用假時鐘(每問一次 git 就前進 0.3 秒)讓結果不看機器快慢:時限 0.5 秒,
++        # 第一次問拿到 0.5、第二次只剩 0.2、第三次之前時限已經用完,要丟逾時——不是每次都重給完整的 0.5 秒
++        real_run, real_mono, given = m.subprocess.run, m.time.monotonic, []
++
++        def counted_run(cmd, *a, **kw):
++            given.append(kw.pop("timeout", None))
++            return real_run(cmd, *a, **kw)
++        m.subprocess.run = counted_run
++        m.time.monotonic = lambda: 1000.0 + 0.3 * len(given)
++        try:
++            try:
++                got = m._delguard_confidence(["module", "tree", "search", "known"], str(root), "kg", timeout=0.5)
++                raised = False
++            except _sp.TimeoutExpired:
++                got, raised = None, True
++        finally:
++            m.subprocess.run, m.time.monotonic = real_run, real_mono
++        check("⑪多次問共用同一個時限:前面的問把時限用完,後面的不能再拿到完整時限",
++              raised and len(given) == 2 and abs((given[0] or 0) - 0.5) < 1e-6 and abs((given[1] or 0) - 0.2) < 1e-6,
++              "丟逾時=%s 各次拿到的時限=%s 結果=%s" % (raised, given, got))
+     finally:
+         _sh.rmtree(root, ignore_errors=True)
+ 
+ 
+ def t_doctor_scans_do_not_grow_with_note_count():
+     """體檢(doctor)裡兩段會掃整個專案的工作,次數不隨筆記數量增加:
+     ①「計劃條款寫的測試名找不找得到」整段共用一份測試索引(原本每篇計劃各建一份,每份都把專案的測試檔重掃一遍);
+     ②「帶重算標記的數字」整段只走一次專案資料夾(原本每個標記各走一遍);
+     ⑤條款綁的測試名找不到時,要分辨「寫錯」還是「設定認不到」得看測試檔裡有沒有那個函式定義——整份測試原文只掃一次記成名字集合
+     (原本每個找不到的名字各拿一條正則把整份原文掃一遍);

@@ -70229,6 +70229,101 @@ def t_delguard_excludes_prose_dirs():
     check("delguard/行為: 一般程式刪掉的符號照樣抽(不是整個關掉)",
           "zzzRealCodeSymbol" in toks, str(toks)[:200])
 
+def t_delguard_confidence_fits_deadline_on_big_files():
+    """「刪掉的符號別處還有沒有人用」那一步在大檔上要在時限內跑完,而且判的結果不變
+    ([[Issues/提交時查刪掉的東西會超時放行]])。
+
+    出身:2026-12-18 量本 repo 一次真實合併的改動,十個被刪符號光這一步就 50 秒(時限 15 秒),
+    整道檢查超時放行;治理帳上 11、12 月記到的 323 筆全是超時。慢的是「一次帶很多個固定字串去搜」
+    這種搜法在大檔上的耗時(兩支十幾萬行以上的檔佔掉全部時間),跟提交裡有沒有大的卷證檔無關。
+
+    做法:假專案放一支 12 萬行、每行都有常見字的檔,問 30 個符號(一半還活著、一半沒人用)。
+    翻紅釘:改回一次帶多個固定字串搜 → ①紅(本機 git 2.39 量到超過時限);把路徑也算進內容、不排除散文與建置資料夾、
+    不看詞界 → ②③④紅;不管時限 → ⑤紅;每次問都重給完整時限(不扣掉前面用掉的)→ ⑪紅;git 失敗當成沒命中 → ⑥紅;改看工作目錄 → ⑨紅;整批都沒人用時判成 low → ⑩紅。
+    「先整批問一次」拿掉結果不變、只會變慢,由 t_delguard 裡「40 個都不存在的符號 1 秒內」那條守。"""
+    print("t_delguard_confidence_fits_deadline_on_big_files")
+    import shutil as _sh
+    import subprocess as _sp
+    import tempfile as _tf
+    import time as _tm
+    m = _load_lumos_inproc()
+    root = Path(_tf.mkdtemp(prefix="gctl-dgbig-"))
+    try:
+        def git(*a):
+            return _sp.run(["git", "-C", str(root), *a], capture_output=True, text=True, check=True)
+        git("init", "-q")
+        alive = ["module", "tree", "search", "known", "lens", "Tests", "Android", "check", "node", "path",
+                 "name", "value", "result", "lines", "text"]
+        dead = ["zzDeadSym%d" % i for i in range(15)]
+        (root / "src").mkdir()
+        (root / "src" / "big.py").write_text("".join(
+            "    v%d = module.tree(search, known, lens) + Tests.Android(check, node, path, name, value, result, lines, text)  # %d\n" % (i, i)
+            for i in range(120000)), encoding="utf-8")
+        # 只有路徑撞名、內容沒有 → 不算還活著
+        (root / "src" / "zzDeadSym0.py").write_text("x = 1\n", encoding="utf-8")
+        # 只在散文、帳本、建置資料夾與圖譜裡出現 → 不算還活著
+        for rel in ("governance/a.py", "docs/b.py", "kg/Systems/n.md", "node_modules/p/c.js", "build/d.py"):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("zzDeadSym1 zzDeadSym2\n", encoding="utf-8")
+        # 只當成更長識別字的一部分出現 → 不算還活著
+        (root / "src" / "sub.py").write_text("zzDeadSym3Extra = 1\nmy_zzDeadSym4 = 2\n", encoding="utf-8")
+        git("add", "-A")
+        # 已追蹤的檔在加進索引之後才改出來的內容不算(看的是這次要提交的快照)
+        (root / "src" / "sub.py").write_text("zzDeadSym3Extra = 1\nmy_zzDeadSym4 = 2\nzzDeadSym5 = 3\n", encoding="utf-8")
+        toks = [t for pair in zip(alive, dead) for t in pair]
+        t0 = _tm.monotonic()
+        conf = m._delguard_confidence(toks, str(root), "kg", timeout=15.0)
+        secs = _tm.monotonic() - t0
+        check("①12 萬行的檔、30 個符號,在 15 秒時限內判完", secs < 15.0, "花了 %.1f 秒" % secs)
+        check("②還活著的 15 個都判 low", [t for t in alive if conf.get(t) != "low"] == [], str(conf))
+        check("③沒人用的 15 個都判 high(含只有路徑撞名、只在散文與建置資料夾與圖譜出現的)",
+              [t for t in dead if conf.get(t) != "high"] == [], str({t: conf.get(t) for t in dead}))
+        check("④只是更長識別字的一部分不算還活著", conf.get("zzDeadSym3") == "high" and conf.get("zzDeadSym4") == "high", str(conf))
+        try:
+            m._delguard_confidence(toks, str(root), "kg", timeout=0.0001)
+            check("⑤時限用完要丟逾時(呼叫端才會記成超時降級)", False, "沒丟例外")
+        except _sp.TimeoutExpired:
+            check("⑤時限用完要丟逾時(呼叫端才會記成超時降級)", True, "")
+        nogit = Path(_tf.mkdtemp(prefix="gctl-dgbig-nogit-"))
+        try:
+            try:
+                got = m._delguard_confidence(["zzDeadSym1"], str(nogit), "kg", timeout=15.0)
+                check("⑥git 搜尋失敗要丟錯,不能當成沒命中", False, str(got))
+            except RuntimeError:
+                check("⑥git 搜尋失敗要丟錯,不能當成沒命中", True, "")
+        finally:
+            _sh.rmtree(nogit, ignore_errors=True)
+        check("⑦沒有符號回空表", m._delguard_confidence([], str(root), "kg") == {}, "")
+        check("⑧只問一個符號也判得對(活的 low、沒人用的 high)",
+              m._delguard_confidence(["module"], str(root), "kg") == {"module": "low"}
+              and m._delguard_confidence(["zzDeadSym9"], str(root), "kg") == {"zzDeadSym9": "high"}, "")
+        check("⑨只在工作目錄、還沒加進索引的內容不算還活著", conf.get("zzDeadSym5") == "high", str(conf.get("zzDeadSym5")))
+        check("⑩一次問兩個都沒人用的,兩個都判 high",
+              m._delguard_confidence(["zzDeadSym8", "zzDeadSym9"], str(root), "kg") == {"zzDeadSym8": "high", "zzDeadSym9": "high"}, "")
+        # ⑪整批問與逐個問共用同一個時限。用假時鐘(每問一次 git 就前進 0.3 秒)讓結果不看機器快慢:時限 0.5 秒,
+        # 第一次問拿到 0.5、第二次只剩 0.2、第三次之前時限已經用完,要丟逾時——不是每次都重給完整的 0.5 秒
+        real_run, real_mono, given = m.subprocess.run, m.time.monotonic, []
+
+        def counted_run(cmd, *a, **kw):
+            given.append(kw.pop("timeout", None))
+            return real_run(cmd, *a, **kw)
+        m.subprocess.run = counted_run
+        m.time.monotonic = lambda: 1000.0 + 0.3 * len(given)
+        try:
+            try:
+                got = m._delguard_confidence(["module", "tree", "search", "known"], str(root), "kg", timeout=0.5)
+                raised = False
+            except _sp.TimeoutExpired:
+                got, raised = None, True
+        finally:
+            m.subprocess.run, m.time.monotonic = real_run, real_mono
+        check("⑪多次問共用同一個時限:前面的問把時限用完,後面的不能再拿到完整時限",
+              raised and len(given) == 2 and abs((given[0] or 0) - 0.5) < 1e-6 and abs((given[1] or 0) - 0.2) < 1e-6,
+              "丟逾時=%s 各次拿到的時限=%s 結果=%s" % (raised, given, got))
+    finally:
+        _sh.rmtree(root, ignore_errors=True)
+
+
 def t_doctor_scans_do_not_grow_with_note_count():
     """體檢(doctor)裡兩段會掃整個專案的工作,次數不隨筆記數量增加:
     ①「計劃條款寫的測試名找不找得到」整段共用一份測試索引(原本每篇計劃各建一份,每份都把專案的測試檔重掃一遍);
