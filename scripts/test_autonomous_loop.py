@@ -920,7 +920,7 @@ class TestLoopShellTrap(unittest.TestCase):
         self.assertIn("12.5", " ".join(hit[0]))
 
 
-def _auto_lock_probe(hold="2", extra=""):
+def _auto_lock_probe(hold="2", extra="", stamp=False):
     """把真腳本的取鎖段抽出來當獨立探針(整支跑八份太慢)。
 
     ★抽的是真碼,不是照著重寫一份★:三個錨點任何一個對不上就當場炸掉,
@@ -943,13 +943,33 @@ def _auto_lock_probe(hold="2", extra=""):
     body = src[src.index(a0):cut]
     return ('#!/usr/bin/env bash\nset -euo pipefail\nSCRIPT_DIR="$1"\n' + body
             + "finalize(){ release_lock; }   # 真腳本沒選中題目時走的就是這條:只清鎖\n"
-            + extra + "trap finalize EXIT\n" + a2 + '\necho "GOT $$"\nsleep ' + hold + "\n")
+            + extra + "trap finalize EXIT\n" + a2
+            + (('\necho "GOT $$ $(%s)"\nsleep %s\necho "REL $$ $(%s)"\n' % (_PROBE_STAMP, hold, _PROBE_STAMP)) if stamp
+               else ('\necho "GOT $$"\nsleep ' + hold + "\n")))
 
 
-def _write_probe(d, hold="2", extra=""):
+# stamp=True 的探針在拿到鎖與要放鎖時各印一個時刻(GOT <pid> <秒>、REL <pid> <秒>),給「有沒有同時持鎖」排時間線用
+_PROBE_STAMP = "python3 -c 'import time;print(repr(time.time()))'"
+
+
+def _probe_hold_overlaps(outs):
+    """八份探針的輸出 → (拿到鎖的份數, 同時持鎖的次數, 排好的區間)。
+    前一份還沒印 REL、下一份就印了 GOT 才算同時持鎖;前一份放鎖之後才拿到是先後接手,不算
+    ([[Issues/每日治理接管測試把先後接手算成雙開]])。沒印 REL 的當成一直持有。"""
+    iv = []
+    for o in outs:
+        got = [ln.split() for ln in o.splitlines() if ln.startswith("GOT ")]
+        rel = [ln.split() for ln in o.splitlines() if ln.startswith("REL ")]
+        if got:
+            iv.append((float(got[0][2]), float(rel[0][2]) if rel else float("inf")))
+    iv.sort()
+    return len(iv), sum(1 for i in range(len(iv) - 1) if iv[i + 1][0] < max(e for _s, e in iv[:i + 1])), iv
+
+
+def _write_probe(d, hold="2", extra="", stamp=False):
     # ★檔名要含 autonomous-loop★:身分驗證比對的就是腳本自己的檔名
     pr = Path(d) / "autonomous-loop-probe.sh"
-    pr.write_text(_auto_lock_probe(hold, extra), encoding="utf-8")
+    pr.write_text(_auto_lock_probe(hold, extra, stamp), encoding="utf-8")
     os.chmod(pr, 0o755)
     return pr
 
@@ -1178,28 +1198,58 @@ class TestLoopShellTrapR1Folds(unittest.TestCase):
             # 就是這樣來的。真腳本持鎖好幾分鐘,所以現場要模擬那個。
             # ★這是同一天第十次「現場沒搭起來」★,而且差一點讓我去修一個不存在的 bug。
             # 名字也要含 autonomous-loop:身分驗證找的就是這個字。
-            probe = _write_probe(d)
+            # ★判的是「持鎖的時間有沒有重疊」,不是「幾份印了 GOT」★(2026-12-18):
+            # 舊判法數幾份印了 GOT,前一份放鎖後晚到的那份合法拿到鎖也算進去,CI 忙的時候偶發紅
+            # (2026-12-14 那次兩份 GOT 都沒走接管,是直接建鎖拿到的)。現在探針在拿到鎖與要放鎖時各印一個時刻,
+            # 排成時間線看有沒有兩份同時在裡面;持鎖 0.5 秒就夠分辨,跟機器快慢無關。
+            # 期間把 CPU 佔滿:機器閒的時候八份步調太整齊,壞掉的接管也很少真的撞上(同一天本機量:
+            # 接管改回先刪再建,不佔 40 輪抓到 0 輪、佔 20 支 12 輪)。
+            probe = _write_probe(d, hold="0.5", stamp=True)
             lock = d / ".autonomous-loop.lock"
-            doubled = 0
+            doubled = handover = none_got = 0
             _diag = []
             rounds = 20
-            for _ in range(rounds):
-                if lock.exists():
-                    import shutil as _sh
-                    _sh.rmtree(lock, ignore_errors=True)
-                lock.mkdir()
-                (lock / "pid").write_text("999999")              # 確定死透
-                os.utime(lock, (0, time.time() - 7200))          # 鎖齡 2 小時
-                procs = [_sp.Popen(["bash", str(probe), str(d)],
-                                   stdout=_sp.PIPE, stderr=_sp.PIPE, text=True) for _ in range(8)]
-                outs = [pr.communicate(timeout=120) for pr in procs]
-                if sum(1 for o, _e in outs if "GOT" in o) > 1:
-                    doubled += 1
-                    _diag.append([(o.strip(), e.strip()[-200:]) for o, e in outs if o.strip() or e.strip()])
+            try:
+                _hog_n = int(os.environ.get("LUMOS_T_LOCK_HOGS", ""))
+            except ValueError:
+                _hog_n = min(24, 2 * (os.cpu_count() or 2))
+            hogs = [_sp.Popen([sys.executable, "-c", "while True: pass"], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+                    for _ in range(max(0, _hog_n))]
+            try:
+                for _ in range(rounds):
+                    if lock.exists():
+                        import shutil as _sh
+                        _sh.rmtree(lock, ignore_errors=True)
+                    lock.mkdir()
+                    (lock / "pid").write_text("999999")              # 確定死透
+                    os.utime(lock, (0, time.time() - 7200))          # 鎖齡 2 小時
+                    procs = [_sp.Popen(["bash", str(probe), str(d)],
+                                       stdout=_sp.PIPE, stderr=_sp.PIPE, text=True) for _ in range(8)]
+                    outs = [pr.communicate(timeout=120) for pr in procs]
+                    n_got, n_overlap, iv = _probe_hold_overlaps([o for o, _e in outs])
+                    none_got += 1 if n_got == 0 else 0
+                    if n_overlap:
+                        doubled += 1
+                        _diag.append((iv, [(o.strip(), e.strip()[-200:]) for o, e in outs if o.strip() or e.strip()]))
+                    elif n_got > 1:
+                        handover += 1
+            finally:
+                for h in hogs:
+                    h.kill()
+                    h.wait(timeout=10)
+            self.assertEqual(none_got, 0, f"★前置★ {none_got}/{rounds} 輪沒有任何一份拿到鎖:量法沒在量")
             self.assertEqual(doubled, 0,
-                             f"★八個行程搶同一把殘鎖,{doubled}/{rounds} 輪雙開★\n"
+                             f"★八個行程搶同一把殘鎖,{doubled}/{rounds} 輪兩份同時持鎖★\n"
                              + "\n".join(str(x) for x in _diag[:2]))
+            if handover:
+                print(f"  · 這次有 {handover}/{rounds} 輪是先後接手(前一份放鎖後另一份才拿到,不算雙開)")
+            # 量法自己的對照:同時與先後要分得出來
+            self.assertEqual(_probe_hold_overlaps(["GOT 1 1.0\nREL 1 1.5", "GOT 2 1.1\nREL 2 1.6"])[:2], (2, 1))
+            self.assertEqual(_probe_hold_overlaps(["GOT 1 1.0\nREL 1 1.5", "GOT 2 1.6\nREL 2 2.1"])[:2], (2, 0))
+            self.assertEqual(_probe_hold_overlaps(["GOT 1 1.0\nREL 1 3.0", "GOT 2 1.1\nREL 2 1.2", "GOT 3 2.0\nREL 3 2.5"])[:2], (3, 2))
+            self.assertEqual(_probe_hold_overlaps(["GOT 1 1.0", "GOT 2 9.0\nREL 2 9.5", "沒拿到"])[:2], (2, 1))
 
+            probe = _write_probe(d)      # 以下幾段照舊用不印時刻、持鎖 2 秒的探針
             # ★後來者不准搶走已經有人正常持著的鎖★
             shutil_ = __import__("shutil")
             shutil_.rmtree(lock, ignore_errors=True)
