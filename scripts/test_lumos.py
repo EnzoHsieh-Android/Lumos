@@ -71408,8 +71408,12 @@ def t_daily_wrapper_health_and_lock():
     print("  ✓ t_daily_wrapper_health_and_lock")
 
 
-def _wrapper_sandbox():
-    """搭一個能真的跑 daily-governance.sh 的假現場(五支子腳本都是 exit 0)。回 (root, governance 目錄)。"""
+def _wrapper_sandbox(hold=None):
+    """搭一個能真的跑 daily-governance.sh 的假現場(五支子腳本都是 exit 0)。回 (root, governance 目錄)。
+
+    hold(秒)有給時,持鎖期間的第一步與最後一步各往 governance/hold-events.log 記一行時刻
+    (第一步記 enter 後睡 hold 秒,最後一步記 leave),給「兩份有沒有同時持鎖」的測試排時間線用;
+    真腳本一個字都不改。"""
     import os as _os
     import tempfile as _tf
     _need_src("governance/daily-governance.sh")
@@ -71427,7 +71431,64 @@ def _wrapper_sandbox():
     lum = root / "scripts" / "lumos"
     lum.write_text("#!/usr/bin/env python3\nimport sys;sys.exit(0)\n", encoding="utf-8")
     _os.chmod(lum, 0o755)
+    if hold is not None:
+        ev = str(g / "hold-events.log")
+        mark = "import sys,time;open(sys.argv[1],'a').write('%s %r\\n' % (sys.argv[2], time.time()))"
+        first = g / "ai-governance-research.sh"      # 真腳本拿到鎖之後跑的第一步
+        first.write_text("#!/bin/bash\npython3 -c \"%s;time.sleep(float(sys.argv[3]))\" '%s' enter %s\nexit 0\n"
+                         % (mark, ev, hold), encoding="utf-8")
+        _os.chmod(first, 0o755)
+        # 最後一步(testmap build)記 leave;doctor 那一步不記
+        lum.write_text("#!/usr/bin/env python3\nimport sys,time\nif 'testmap' in sys.argv:\n"
+                       "    open(%r,'a').write('leave %%r\\n' %% time.time())\nsys.exit(0)\n" % ev, encoding="utf-8")
+        _os.chmod(lum, 0o755)
     return root, g
+
+
+def _lock_race_hogs():
+    """搶鎖測試期間把 CPU 佔滿(核心數兩倍、最多 24 支空轉行程),回行程清單;用完交給 _lock_race_hogs_stop。
+    ★為什麼要佔滿★:八份同時起跑、機器又閒的時候步調太整齊,壞掉的接管(先刪再建)也很少真的撞上
+    ——2026-12-18 本機量同一種改壞法:不佔 40 輪抓到 0 輪、佔 10 支 3 輪、佔 20 支 12 輪。
+    行程被排程打亂之後後到的才會刪到前一份剛建好的鎖。判法看時間重疊,機器再忙也不會誤報。
+    LUMOS_T_LOCK_HOGS 可改支數(0=不佔)。"""
+    import os as _os
+    import subprocess as _sp
+    try:
+        n = int(_os.environ.get("LUMOS_T_LOCK_HOGS", ""))
+    except ValueError:
+        n = min(24, 2 * (_os.cpu_count() or 2))
+    return [_sp.Popen([sys.executable, "-c", "while True: pass"], stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+            for _ in range(max(0, n))]
+
+
+def _lock_race_hogs_stop(hogs):
+    for h in hogs:
+        try:
+            h.kill()
+            h.wait(timeout=10)
+        except Exception:
+            pass
+
+
+def _hold_overlaps(events):
+    """持鎖時間線 [(時刻, 'enter'|'leave'), …] → 同時持鎖的次數:照時刻排好之後,前一份還沒 leave 就又有一份 enter 算一次。
+    先後接手(前一份 leave 之後才 enter)不算——那是鎖正常換人。"""
+    held, bad = 0, 0
+    for _t, kind in sorted(events):
+        if kind == "enter":
+            bad += 1 if held else 0
+            held += 1
+        else:
+            held = max(0, held - 1)
+    return bad
+
+
+def _read_hold_events(path):
+    ev = []
+    for ln in (path.read_text(encoding="utf-8").splitlines() if path.exists() else []):
+        kind, _sp, t = ln.partition(" ")
+        ev.append((float(t), kind))
+    return ev
 
 
 def t_daily_wrapper_takeover_is_atomic():
@@ -71440,31 +71501,62 @@ def t_daily_wrapper_takeover_is_atomic():
     ——兩份會同時寫同一批 log、各自寫健康檔互相蓋掉。
 
     改成用 mv 把舊鎖原子搬走:兩個接管者只有一個的 rename 會成功。
+
+    ★判的是「持鎖的時間有沒有重疊」,不是「幾份印了開始」★([[Issues/每日治理接管測試把先後接手算成雙開]]):
+    沙盒裡整支腳本原本只持鎖零點幾秒,晚到的行程在前一份放鎖之後合法拿到鎖也會印開始,
+    舊判法把這種先後接手算成雙開(CI 忙的時候偶發紅)。現在讓拿到鎖的那一份在第一步多待一段時間、
+    第一步與最後一步各記一個時刻,排成時間線看有沒有兩份同時在裡面;跟機器快慢無關。
+    量不到的:兩份的重疊只落在「拿到鎖到第一步之前」或「最後一步之後到放鎖」那幾十毫秒裡的情況。
     """
     import os as _os
     import shutil as _sh
     import subprocess as _sp
     import time as _tm
-    root, g = _wrapper_sandbox()
+    root, g = _wrapper_sandbox(hold=0.3)
+    hogs = _lock_race_hogs()
     try:
         lock = g / ".daily-governance.lock"
-        doubled = 0
+        evlog = g / "hold-events.log"
+        doubled, handover, never, first_bad = 0, 0, 0, None
         # ★輪數要夠★:修完第一版(改用 mv 搬走)之後量到的殘餘漏網率約 1/12,
-        # 8 輪只有一半機率抓得到。20 輪約 5 秒,還在超時上限的三十分之一內。
+        # 8 輪只有一半機率抓得到。
         rounds = 20
         for _ in range(rounds):
             _sh.rmtree(lock, ignore_errors=True)
+            if evlog.exists():
+                evlog.unlink()
             lock.mkdir()
             (lock / "pid").write_text("999999", encoding="utf-8")   # 確定死透
             _os.utime(lock, (0, _tm.time() - 7200))                 # 鎖齡 2 小時
             procs = [_sp.Popen(["bash", str(g / "daily-governance.sh")],
                                stdout=_sp.PIPE, stderr=_sp.DEVNULL, text=True) for _ in range(8)]
             outs = [p.communicate(timeout=120)[0] for p in procs]
-            if sum(1 for o in outs if "wrapper 開始" in o) > 1:
+            ev = _read_hold_events(evlog)
+            started = sum(1 for o in outs if "wrapper 開始" in o)
+            if started != sum(1 for _t, k in ev if k == "enter") or started != sum(1 for _t, k in ev if k == "leave"):
+                never += 1      # 時間線跟「印了開始」的份數對不上:量法自己壞了,不能當成沒雙開
+            if _hold_overlaps(ev):
                 doubled += 1
-        check("★八個行程搶同一把殘鎖,不准有任何一輪雙開★",
-              doubled == 0, "%d/%d 輪雙開" % (doubled, rounds))
+                first_bad = first_bad or sorted(ev)
+            elif started > 1:
+                handover += 1
+            if started == 0:
+                never += 1
+        check("★前置★ 每一輪都有人拿到鎖,而且時間線的進出筆數跟印了開始的份數一致(量法有在量)",
+              never == 0, "%d/%d 輪對不上" % (never, rounds))
+        check("★八個行程搶同一把殘鎖,不准有任何一輪兩份同時持鎖★",
+              doubled == 0, "%d/%d 輪同時持鎖;第一個出事那輪的時間線:%s" % (doubled, rounds, first_bad))
+        if handover:
+            print("  · 這次有 %d/%d 輪是先後接手(前一份放鎖後另一份才拿到,不算雙開)" % (handover, rounds))
+        # 量法自己的對照:同時與先後要分得出來
+        check("量法:兩份區間重疊算一次同時持鎖",
+              _hold_overlaps([(1.0, "enter"), (1.1, "enter"), (1.3, "leave"), (1.4, "leave")]) == 1, "")
+        check("量法:前一份 leave 之後才 enter 是先後接手,不算",
+              _hold_overlaps([(1.0, "enter"), (1.3, "leave"), (1.31, "enter"), (1.6, "leave")]) == 0, "")
+        check("量法:三份同時在裡面算兩次",
+              _hold_overlaps([(1.0, "enter"), (1.1, "enter"), (1.2, "enter"), (1.5, "leave"), (1.6, "leave"), (1.7, "leave")]) == 2, "")
     finally:
+        _lock_race_hogs_stop(hogs)
         _sh.rmtree(root, ignore_errors=True)
     print("  ✓ t_daily_wrapper_takeover_is_atomic")
 
