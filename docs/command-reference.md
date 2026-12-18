@@ -39,7 +39,7 @@ lumos map <node>                 # the neighbourhood tree
 lumos links / backlinks / recent / stats
 lumos query --tag <family/value> [--active] [--linked <node>]
 lumos stale --candidate --match <words>   # which verifications are due for a re-check
-lumos handoff <plan node>        # pick up a half-finished plan: git state of each file the plan names, what the last round was touching (read-only; doesn't judge progress)
+lumos handoff <plan node>        # pick up a half-finished plan: git state of each file the plan names, what the last round was touching (read-only; doesn't judge progress); recognised path prefixes are the fixed ones plus the repo root's top-level folders, and paths with an unknown prefix get their own line
 ```
 
 ---
@@ -61,7 +61,7 @@ Contracts and verification:
 
 ```bash
 lumos guard list [--unbound]     # which contracts still have no test bound
-lumos guard scaffold / bind / audit    # scaffold a test → bind it → independent review
+lumos guard scaffold / bind / audit    # scaffold a test → bind it → independent review (Kotlin/Java multi-module: the scaffold goes to the test folder of the module holding the note's files; if it can't tell, it stops and asks for --out)
 lumos guard kill <node>          # break it for real in a sandbox and check the test goes red
 lumos signoff <node> --note ".." # a human sign-off, for the half a tool can't answer
 lumos signoff <plan> --expected --note ".."   # sign a plan's expected-value table: required before push for high-risk plans with new-behavior clauses; plans that don't require a sign-off (low-risk etc.) may sign voluntarily (not required by the push gate; the fingerprint is recorded, and for plans the door judges low-risk spec-gate prints one line saying whether it still matches); answering y records a human sign-off, no terminal records an AI sign-off; changing any cell needs a new sign-off

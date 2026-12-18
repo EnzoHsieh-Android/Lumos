@@ -1,0 +1,1502 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index 0aefa4991..72593e98f 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -30888,27 +30888,125 @@ def cmd_guard_list(env, unbound_only=False):
+     print(f"\n合約 {len(rows)} 條 — 真綁 {c['real']} / 懸空 {c['dangling']} / "
+           f"偽證據 {c['fake']} / 裸 {c['naked']} / 未審 {unaudited}")
+     if unbound_only and shown == 0:
+         print("✓ 沒有未綁合約(全綁真方法)")
+     return 0
+ 
+ 
+ IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+ 
+ 
+-def _detect_test_dir(repo_root, gtype, profile=None):
++_DETECT_TEST_DIR_OLD = object()   # _detect_test_dir_srcset 回這個=沒有任何「原始碼集自己」的候選,照舊的找法跑
++
++
++def _nfc_rel_under(p, root_r):
++    """p 解成實體路徑後相對 root_r 的寫法(NFC);不在 root_r 底下(指到外面的符號連結)或解不開回 None。"""
++    try:
++        return unicodedata.normalize("NFC", p.resolve().relative_to(root_r).as_posix())
++    except (ValueError, OSError):
++        return None
++
++
++def _srcset_test_dir_cands(repo_root, root_r, names):
++    """_detect_test_dir_srcset 的候選 → [(名字在設定裡的順位, 模組, 資料夾)]。每個名字都找;只留「它自己就是一個原始碼集」的資料夾
++    (拿它底下一支假想檔給 _srcset_hit 切,切出的位置正好是它);略過名單底下的、解出來不在 root_r 底下的不留。"""
++    cands = []
++    for k, name in enumerate(names):
++        for d in sorted(repo_root.rglob(name)):
++            rel = _nfc_rel_under(d, root_r) if d.is_dir() else None
++            if rel is None or set(rel.split("/")) & CODE_SKIP_DIRS:
++                continue
++            _kind, parts, i = _srcset_hit(rel + "/x")
++            if i == len(parts) - 2:
++                cands.append((k, "/".join(parts[:i - 1]), d))
++    return cands
++
++
++def _srcset_near_mods(near, root_r):
++    """合約筆記列管的檔(絕對路徑)→ (用 _srcset_hit 切得出的模組集合, 落在 root_r 底下的有幾項)。空字串的模組=模組就是 root_r。"""
++    near_mods, n_in = set(), 0
++    for p in near or ():
++        rel = _nfc_rel_under(Path(p), root_r)
++        if rel is None:
++            continue
++        n_in += 1
++        kind, parts, i = _srcset_hit(rel)
++        if kind:
++            near_mods.add("/".join(parts[:i - 1]))
++    return near_mods, n_in
++
++
++def _srcset_mod_show(mod):
++    return mod or "(專案根)"
++
++
++def _srcset_no_pick_why(near_mods, near, n_in, near_why):
++    """列管的檔沒有落在正好一個模組時,擋下要講的原因句(near_why:呼叫端算不出 near 時給的那句)。"""
++    if len(near_mods) > 1:
++        return f"合約筆記列管的檔分散在好幾個模組({'、'.join(_srcset_mod_show(x) for x in sorted(near_mods))})"
++    if near_why:
++        return near_why
++    if near and not n_in:
++        return "合約筆記列管的檔都不在平台根底下"
++    return "合約筆記列管的檔切不出模組(筆記沒有 about_code,或列的檔不在 src/main、src/test、src/androidTest 這類名字認得的原始碼集裡)"
++
++
++def _detect_test_dir_srcset(repo_root, names, near, near_why=None):
++    """Kotlin、Java(遞迴找、要求路徑有一段叫 src)的測試資料夾怎麼挑(Projects/路徑開頭與測試對應跟著模組走_計劃〈測試骨架找目錄〉):
++    ①設定裡每個名字都找;只留「拿它底下一支假想檔給 _srcset_hit 切,切出的原始碼集正好是它自己」的(套件資料夾叫 test、叫 src 的不留);
++      解成實體路徑後不在 repo_root 底下的(指到外面的符號連結)丟掉。每個候選的模組是它的 src 之前的路徑(空的=模組就是 repo_root)。
++    ②一個都沒有 → 回 _DETECT_TEST_DIR_OLD;全在同一個模組(只有一個候選也算)→ 照名字順序回第一個,不看 near。
++    ③分散在好幾個模組 → near(合約筆記列管的檔,絕對路徑)各用 _srcset_hit 切出模組:正好一個模組而且那個模組有候選就回(印一行說明);
++      其餘印全部候選與原因、回 None(呼叫端擋下要求 --out)。near_why:呼叫端算不出 near 時給的原因句(找不到 git 目錄),擋下時照印。
++    路徑都換成相對 repo_root、轉 NFC 再比。"""
++    try:
++        root_r = repo_root.resolve()
++    except OSError:
++        return _DETECT_TEST_DIR_OLD
++    cands = _srcset_test_dir_cands(repo_root, root_r, names)   # (名字在設定裡的順位, 模組, 資料夾)
++    if not cands:
++        return _DETECT_TEST_DIR_OLD
++
++    def _first(mod):
++        hit = sorted((c for c in cands if c[1] == mod), key=lambda c: (c[0], str(c[2])))
++        return hit[0][2] if hit else None
++    mods = {c[1] for c in cands}
++    if len(mods) == 1:   # 只有一個候選也走這裡:沒有模組要挑
++        return _first(next(iter(mods)))
++    near_mods, n_in = _srcset_near_mods(near, root_r)
++    show = _srcset_mod_show
++    if len(near_mods) == 1:
++        mod = next(iter(near_mods))
++        got = _first(mod)
++        if got is not None:
++            print(f"合約筆記列管的檔在模組 {show(mod)},測試骨架放 {got.relative_to(repo_root)}", file=sys.stderr)
++            return got
++        why = f"合約筆記列管的檔在模組 {show(mod)},那個模組沒有測試資料夾"
++    else:
++        why = _srcset_no_pick_why(near_mods, near, n_in, near_why)
++    names_all = sorted(str(c[2].relative_to(repo_root)) for c in cands)
++    print(f"⚠ 偵測到多個測試目錄 {names_all},分不出該放哪一個:{why};用 --out 指定", file=sys.stderr)
++    return None
++
++
++def _detect_test_dir(repo_root, gtype, profile=None, near=None, near_why=None):
+     """偵測測試專案目錄。由 profile 決定:
+     suffix 模式(C#)= 頂層目錄 endswith(pure 排除 IntegrationTests);
+-    rglob 模式(Kotlin/Android)= 遞迴找目錄名(巢狀 src/test、多 module)。
+-    多候選印警告取第一個(避免靜默寫錯)。找不到回 None → scaffold 要求 --out。"""
++    rglob 模式 = 遞迴找目錄名。其中要求路徑有一段叫 src 的(Kotlin、Java)先走 _detect_test_dir_srcset:照被測檔的模組挑,
++    分不出就印原因回 None;它說沒有候選才照下面的舊找法。其餘(Python、Node 等)多候選印警告取第一個。
++    near:合約筆記列管的檔(絕對路徑);near_why:算不出 near 時的原因句。兩個都只有 _detect_test_dir_srcset 用。找不到回 None → scaffold 要求 --out。"""
+     profile = profile or load_test_profile(repo_root)
+     inc, exc = profile["dirs"].get(gtype, ([], []))
++    if profile["dir_mode"] != "suffix" and profile.get("rglob_under") == "src":
++        picked = _detect_test_dir_srcset(repo_root, inc, near, near_why)
++        if picked is not _DETECT_TEST_DIR_OLD:
++            return picked
+     if profile["dir_mode"] == "suffix":
+         hit = [d for d in sorted(repo_root.iterdir())
+                if d.is_dir() and any(d.name.endswith(p) for p in inc)
+                and not any(d.name.endswith(e) for e in exc)]
+     else:  # rglob:遞迴找目錄名(取第一個 include pattern 有命中者)
+         under = profile.get("rglob_under")
+         hit = []
+         for p in inc:
+             found = sorted(d for d in repo_root.rglob(p)
+                            if d.is_dir() and not (set(d.parts) & CODE_SKIP_DIRS)
+@@ -31002,21 +31100,30 @@ def cmd_guard_scaffold(env, node, invariant_substr, method, gtype, claim,
+     klass = klass or (method + "Tests")  # 不複用 method 當類名(避免 class==method 同名)
+     prefix = "TEST" + re.sub(r"[^A-Za-z]", "", method).upper()[:7]
+     text = tpl_path.read_text(encoding="utf-8")
+     for k, v in {"CLASS": klass, "METHOD": method, "NODE": rel,
+                  "INVARIANT": clean, "CLAIM": claim, "PREFIX": prefix}.items():
+         text = text.replace("{{" + k + "}}", v)
+     leftover = sorted(set(re.findall(r"\{\{[^}]+\}\}", text)))
+     if leftover:
+         print(f"⚠ 範本有未取代的 placeholder {leftover}(範本 typo?)— 仍寫出,請檢查產出檔",
+               file=sys.stderr)
+-    out = Path(out_dir) if out_dir else _detect_test_dir(platform_root, gtype, profile)
++    if out_dir:
++        out = Path(out_dir)
++    else:   # about_code 的路徑相對 repo 根(_vault_repo_root);找到的資料夾在平台根底下,兩邊在 _detect_test_dir_srcset 裡換成同一個基準比
++        _vr = _vault_repo_root(env)
++        if (_vr / ".git").exists():
++            near, near_why = [_vr / v for v in (strip_quotes(str(x).strip())
++                                                for x in as_list(env.notes[rel].fields.get("about_code"))) if v], None
++        else:   # 找不到 git 目錄時 _vault_repo_root 退回筆記資料夾的上一層,about_code 接上去不是真的位置,不拿來挑模組
++            near, near_why = None, "專案找不到 git 目錄,合約筆記列管的檔接不到專案根、看不出在哪個模組"
++        out = _detect_test_dir(platform_root, gtype, profile, near=near, near_why=near_why)
+     if out is None:
+         print("擋下:猜不到測試專案放哪,用 --out 指定輸出目錄", file=sys.stderr)
+         return 2
+     if not out.is_dir():
+         print(f"擋下:輸出目錄不存在,是不是路徑打錯?先建好目錄或改 --out: {out}", file=sys.stderr)
+         return 2
+     # scaffold_name 模板(python="test_{m}"→test_X.py 命中該 profile 檔名錨;無模板走 klass 慣例。
+     # std F2:預設 XTests.py 會被 python 檔名錨排除,scaffold 產物必須自己能被 Check T 掃到)
+     _tpl = profile.get("scaffold_name")
+     _base = _tpl.format(m=method) if _tpl else klass
+@@ -71808,44 +71915,70 @@ def _note_reread_codeish(root, scan):
+     req = _note_reread_required(root, scan["tside"], ch) | _note_reread_required(root, scan["bside"], ch)
+     pre = scan["vault_rel"] + "/"
+     return {f for f in ch if not f.startswith(pre) and not (f in _BOOKKEEPING_FILES or f.startswith(_BOOKKEEPING_DIRS))
+             and (f in req or (_nodehome_code_kind(f) is not None and _nodehome_is_test(f, scan["layout"])))}
+ 
+ 
+ def _note_reread_given(scan, rel, codeish):
+     """一篇要放進 diff 的檔(計劃〈做法〉2)→ (那篇 about_code 列了而且這次改到的, 補進來的測試檔, 其他改到的程式檔),都是 NFC、排序過。
+     ① 頂端或起點那邊 about_code 列了、而且這次改到的(含測試檔、刪檔);改名的新舊路徑都放。
+     ② 補測試檔:這次改到、判是測試、兩邊都沒被任何家的 about_code 列到,而且跟①某支同一層目錄,或它在 repo 根的 tests/<X>/…
+-       而①那支在 repo 根的 src/<專案>/<X>/…(實驗在 rtb 用的就是這條);其他佈局補不到(計劃〈誠實界線〉)。"""
++       而①那支在 repo 根的 src/<專案>/<X>/…(實驗在 rtb 用的就是這條);或(Gradle 版型)它跟①某支正式碼在同一個模組、
++       不同原始碼集、套件路徑完全相同(_note_reread_srcset_cuts;Projects/路徑開頭與測試對應跟著模組走_計劃);其他佈局補不到。"""
+     ch, ren = scan["changed"], scan["renamed"]
+     mine = {f for f in _note_reread_about(scan, rel, ("tside", "bside")) if f in ch}
+     back = {}
+     for n, o in ren.items():
+         back.setdefault(o, set()).add(n)
+     for f in list(mine):
+         if f in ren:
+             mine.add(ren[f])
+         mine |= back.get(f, set())
+     listed = set(scan["homes_t"]) | set(scan["homes_b"])
+     dirs = {f.rsplit("/", 1)[0] if "/" in f else "" for f in mine}
+     pkgs = {f.split("/")[2] for f in mine if f.startswith("src/") and f.count("/") >= 3}
++    cuts = _note_reread_srcset_cuts(mine)
+     orphans = []
+     for f in sorted(ch):
+         if f in mine or f in listed or _nodehome_code_kind(f) is None or not _nodehome_is_test(f, scan["layout"]):
+             continue
+         d = f.rsplit("/", 1)[0] if "/" in f else ""
+-        if d in dirs or (f.startswith("tests/") and f.count("/") >= 2 and f.split("/")[1] in pkgs):
++        if (d in dirs or (f.startswith("tests/") and f.count("/") >= 2 and f.split("/")[1] in pkgs)
++                or _note_reread_srcset_pair(f, cuts)):
+             orphans.append(f)
+     given = mine | set(orphans)
+     return sorted(mine), orphans, [f for f in sorted(ch) if f not in given and f in codeish]
+ 
+ 
++def _note_reread_srcset_cuts(mine):
++    """列管而且改到的檔裡,落在正式碼原始碼集、原始碼集名後面至少還有兩段(語言資料夾與檔名)的 →
++    {(到 src 為止的段, 原始碼集名, 語言資料夾之後到檔名之前的套件路徑)}。用 _srcset_hit 只切位置(名字規則,不讀專案宣告);
++    列管的檔自己在測試原始碼集的不記(那樣只會把同套件的另一支測試帶進來)。模組就是專案根時第一格是 ("src",)。"""
++    cuts = set()
++    for f in mine:
++        kind, parts, i = _srcset_hit(f)
++        if kind == _SRCSET_MAIN and len(parts) - i >= 3:
++            cuts.add((tuple(parts[:i]), parts[i], tuple(parts[i + 2:-1])))
++    return cuts
++
++
++def _note_reread_srcset_pair(f, cuts):
++    """候選測試檔 f 對不對得上某一筆:同一個「模組/src」、原始碼集名不同、原始碼集名後面至少兩段、跳過語言資料夾之後的套件路徑完全相同
++    (兩邊都空也算)。f 是不是測試由呼叫端的 _nodehome_is_test 判,這裡只比位置;語言資料夾叫什麼不比。"""
++    fp = f.split("/")
++    for pre, name, pkg in cuts:
++        k = len(pre)
++        if len(fp) >= k + 3 and tuple(fp[:k]) == pre and fp[k] != name and tuple(fp[k + 2:-1]) == pkg:
++            return True
++    return False
++
++
+ def _note_reread_diff_once(root, base, tip, raws, u, deadline=None):
+     """給判定者的 diff 跑一次(上下文 u 行)→ 字串或 None(git 失敗或逾時)。_note_reread_diff 試三種上下文、_note_reread_v2_cut
+     判會不會截掉都用這一支,參數只有一份。走 _note_reread_git(全域選項與指紋共用、不讀工作樹的屬性檔:截不截斷 prepare 與 check
+     要算得一樣,代碼審 r1 正確性席 2)。另釘 hunk 切法(_DIFF_PIN_HUNK_ARGS):本機的 diff.interHunkContext、diff.algorithm 會改變長度。"""
+     r = _note_reread_git(root, "diff", "--no-ext-diff", *_NOTE_REREAD_DIFF_ARGS, *_DIFF_PIN_HUNK_ARGS, f"-U{u}", "-M",
+                          base or _drift_empty_tree(root), tip, "--", *raws, deadline=deadline)
+     if r is None or r.returncode != 0:
+         return None
+     return r.stdout.decode("utf-8", errors="replace")
+ 
+@@ -87936,24 +88069,108 @@ def _dispatch_lens_graph(diff_range, repo=None, as_json=False, no_cache=False, c
+         _lens_cache_write(cpath, out)
+     if as_json:
+         print(_json.dumps(out, ensure_ascii=False))
+     else:
+         print(out["text"])
+     return 0
+ 
+ 
+ _LENS_SPEC_HEADER = "lumos 自動附加(設計審):計劃筆記提到的程式檔牽連的固定席節點 + 計劃直接連結的節點(從工作樹讀,只供參考)"
+ _LENS_SPEC_HEADER_COMMIT = "lumos 自動附加(設計審):計劃筆記提到的程式檔牽連的固定席節點 + 計劃直接連結的節點(計劃從凍結提交讀,只供參考)"
+-_LENS_SPEC_CODE_DIRS = ("scripts", "governance", "skills", "src", "app", "lib")   # 兩條正規式與提交寫法的批次 ls-tree 共用這份
+-_LENS_SPEC_CODE_RE = re.compile(r"(?<![\w/])((?:" + "|".join(_LENS_SPEC_CODE_DIRS) + r")/[A-Za-z0-9_./\-]+)")
+-# 反引號裡的程式路徑也算(可含中文檔名;上面那條只收 ASCII,中文檔名永遠抓不到——Projects/派工鏡頭可指定目標repo_計劃 [S6])
+-_LENS_SPEC_CODE_BT_RE = re.compile(r"`((?:" + "|".join(_LENS_SPEC_CODE_DIRS) + r")/[^`\s]+)`")
++# 固定六種開頭:不帶專案根的呼叫點與既有測試用這份;兩個指令入口(設計審鏡頭、接手視圖)另用 _spec_path_dirs 加上專案根實際的頂層資料夾
++_LENS_SPEC_CODE_DIRS = ("scripts", "governance", "skills", "src", "app", "lib")
++_SPEC_PATH_DIRS_MAX = 200    # 實際頂層資料夾最多認幾個(正規式的選項數直接乘進抽候選的時間;Projects/路徑開頭與測試對應跟著模組走_計劃〈依據來源〉)
++_SPEC_PATH_LIST_MAX = 200    # 「超過上限」與「開頭認不得」兩份清單各最多記幾支
++_SPEC_PATH_NAME_MAX = 120    # 那兩行每個名字最長取幾個字(跳脫之前)
++_SPEC_PATH_LINE_MAX = 1500   # 那兩行整行最長幾個字(跳脫之後;名字出口先截再跳脫,控制字元會把一行放大到上萬字、擠掉後面的節點內容)
++_SPEC_PATH_GLOB_CHARS = frozenset("*?[]{}")
++
++
++def _spec_path_dirs(root):
++    """計劃裡的路徑可以用哪些開頭:固定六種,加上 root 底下第一層的資料夾(名字不以 . 開頭、不在 CODE_SKIP_DIRS、不含空白字元與反引號;
++    指到資料夾的符號連結算資料夾)。回照碼位排序的清單。實際資料夾超過 _SPEC_PATH_DIRS_MAX 個時照排序取前面那些,
++    名字在固定六種裡的不另外算。列不出來(不存在、不是資料夾、沒權限)只回固定六種。設計審鏡頭與接手視圖共用這一支。"""
++    fixed, real = set(_LENS_SPEC_CODE_DIRS), []
++    try:
++        for p in Path(root).iterdir():
++            n = p.name
++            if n in fixed or n.startswith(".") or n in CODE_SKIP_DIRS or "`" in n or any(c.isspace() for c in n):
++                continue
++            if p.is_dir():
++                real.append(n)
++    except OSError:
++        return sorted(fixed)
++    return sorted(fixed | set(sorted(real)[:_SPEC_PATH_DIRS_MAX]))
++
++
++def _spec_path_res(dirs):
++    """照開頭清單編三條正規式:(正文裸路徑, 反引號裡不含空白的路徑, 反引號裡可含空白的路徑)。每個開頭先過 re.escape;
++    形狀寫死在這裡一份,設計審鏡頭用前兩條、接手視圖用第一與第三條。不快取:一次指令只編一次。"""
++    alt = "|".join(re.escape(d) for d in dirs)
++    return (re.compile(r"(?<![\w/])((?:" + alt + r")/[A-Za-z0-9_./\-]+)"),
++            # 反引號裡的程式路徑也算(可含中文檔名;上面那條只收 ASCII,中文檔名永遠抓不到——Projects/派工鏡頭可指定目標repo_計劃 [S6])
++            re.compile(r"`((?:" + alt + r")/[^`\s]+)`"),
++            # 接手視圖:反引號內的路徑不限字元(空白、中文都收;r1 外家 #4)
++            re.compile(r"`((?:" + alt + r")/[^`\n]+)`"))
++
++
++_LENS_SPEC_CODE_RE, _LENS_SPEC_CODE_BT_RE, _HANDOFF_TICK_RE = _spec_path_res(_LENS_SPEC_CODE_DIRS)
++
++
++def _spec_path_res_of(dirs):
++    """dirs 沒給就用固定六種那三條(模組層已編好的),給了才現編。"""
++    return (_LENS_SPEC_CODE_RE, _LENS_SPEC_CODE_BT_RE, _HANDOFF_TICK_RE) if dirs is None else _spec_path_res(dirs)
++
++
++def _spec_path_unknown(text, dirs=None):
++    """計劃裡反引號包住、寫法像檔案路徑、但開頭不在認得的頂層資料夾裡的路徑(NFC 去重、照出現順序、最多 _SPEC_PATH_LIST_MAX 支)。
++    來源是目標架構段那支不回溯的抽法(_arch_target_spec_bt_paths),只掃前 _ARCH_TARGET_SPEC_SCAN_MAX 個字。從字面看得出不是漏掉的檔的不列:
++    第一段以 $ ~ 開頭、含 . 或 :(隱藏資料夾、目前與上層資料夾、網域名、網址、磁碟代號)、在 CODE_SKIP_DIRS 裡;絕對路徑;有一段是 ..;含萬用字元;.md;副檔名全數字。
++    套件路徑(com/x/Foo.kt)與相對於子資料夾的寫法從字面分不出來,照列。"""
++    known = set(_LENS_SPEC_CODE_DIRS if dirs is None else dirs)
++    out, seen = [], set()
++    for body in _arch_target_spec_bt_paths(text[:_ARCH_TARGET_SPEC_SCAN_MAX]):
++        parts = body.split("/")
++        head = parts[0]
++        if (not head or head in known or head[0] in "$~" or "." in head or ":" in head or head in CODE_SKIP_DIRS
++                or ".." in parts or body.endswith(".md") or _SPEC_PATH_GLOB_CHARS & set(body)
++                or body.rpartition(".")[2].isdigit()):
++            continue
++        key = unicodedata.normalize("NFC", body)
++        if key in seen:
++            continue
++        seen.add(key)
++        out.append(key)
++        if len(out) >= _SPEC_PATH_LIST_MAX:
++            break
++    return out
++
++
++def _spec_path_said(head, names):
++    """「超過上限」與「開頭認不得」那兩行的組法:最多列 _LENS_SPEC_MAX_NAMED 個名字、每個過名字出口,整行再截到 _SPEC_PATH_LINE_MAX 字。"""
++    line = head + _lens_spec_names_line(names[:_LENS_SPEC_MAX_NAMED], _SPEC_PATH_NAME_MAX)
++    return line if len(line) <= _SPEC_PATH_LINE_MAX else line[:_SPEC_PATH_LINE_MAX] + "…"
++
++
++def _spec_path_over_line(over, more):
++    """鏡頭:存在但超過 5 支上限的檔。more=沒看完(記滿或時間預算用完),寫「至少 N 支」;這不是「算到一半」(前 5 支是齊的)。"""
++    n = f"{'至少' if more else ''} {len(over)}"
++    shown = f"(列前 {_LENS_SPEC_MAX_NAMED} 支)" if len(over) > _LENS_SPEC_MAX_NAMED else ""
++    return _spec_path_said(f"另有{n} 支超過 {_LENS_SPEC_MAX_FILES} 支上限、沒算牽連{shown}:", over)
++
++
++def _spec_path_unknown_line(unknown):
++    """鏡頭與接手視圖共用:開頭認不得的那一行。"""
++    shown = f"(共 {len(unknown)} 支,列前 {_LENS_SPEC_MAX_NAMED} 支)" if len(unknown) > _LENS_SPEC_MAX_NAMED else ""
++    return _spec_path_said(f"寫法像檔案路徑、但開頭不在認得的頂層資料夾裡,沒算{shown}:", unknown)
++
++
+ _LENS_SPEC_MAX_FILES = 5
+ _LENS_SPEC_BUDGET = 30.0   # 秒:hook 內層 45 秒總帳,留 15 秒印輸出
+ _LENS_SPEC_MAX_PER_FILE = 40   # 一個檔牽超過這麼多篇=太泛(單檔 CLI、總測試檔),整檔略過改口頭說明
+ # ── 設計審的提交寫法(Projects/派工鏡頭可指定目標repo_計劃):LUMOS-SPEC: <完整提交編號>:<計劃路徑> ──
+ _LENS_SPEC_COMMIT_RE = re.compile(r"[0-9a-fA-F]{7,}")   # 冒號前全是十六進位、至少 7 碼 → 提交寫法(長度不對回 spec_rev_missing)
+ _LENS_SPEC_MAX_BYTES = 1048576   # 提交寫法與 spec-freeze 的計劃上限;剛好 1MB 照讀
+ _LENS_SPEC_LINK_RE = re.compile(r"\[\[((?:Systems|Issues)/[^\]|#]+)")
+ # ★作者寫得到的名字(計劃路徑、節點名、計劃提到的程式檔名、目標架構宣告的節點名)一律以「資料」的形式印進派工詞★
+ # (Projects/派工鏡頭可指定目標repo_計劃 做法 6;代碼審 code-派工鏡頭可指定目標repo r5 換形狀):
+ # 包在固定的一對標記 單角引號(U+2039、U+203A) 裡、整段在注入框內;看不見或會改顯示的字(_lens_hidden_char:控制、格式、行段分隔、替身、私用、未指派、
+@@ -88278,36 +88495,38 @@ def _lens_spec_nfc_groups(names):
+     正確性1/通才2:r4 改成只留第一次出現的寫法,計劃先寫 NFD、磁碟上是 NFC 時,正規化敏感的檔案系統上就查不到);檢查存在時每種都試。"""
+     import unicodedata as _ud
+     out = {}
+     for n in names:
+         sp = out.setdefault(_ud.normalize("NFC", n), [])
+         if n not in sp:
+             sp.append(n)
+     return [(k, tuple(v)) for k, v in out.items()]
+ 
+ 
+-def _lens_spec_code_cands(text):
++def _lens_spec_code_cands(text, dirs=None):
+     """計劃提到的程式檔候選:[(NFC 鍵, (每種原寫法…))],照出現順序、NFC 去重但每種寫法都留,不含 .md 與 NUL;兩條正規式共用,
+-    _lens_spec_code_files 與提交寫法的候選清單都用這份(代碼審 code-派工鏡頭可指定目標repo r4 正確性2:同一支只算一個名額)。"""
++    _lens_spec_code_files 與提交寫法的候選清單都用這份(代碼審 code-派工鏡頭可指定目標repo r4 正確性2:同一支只算一個名額)。
++    dirs:認得的開頭清單(_spec_path_dirs 的結果);沒給只認固定六種。收不收只有一套規則,不看副檔名。"""
++    bare_re, bt_re, _tick = _spec_path_res_of(dirs)
+     cands = []
+-    for m in list(_LENS_SPEC_CODE_RE.findall(text)) + _LENS_SPEC_CODE_BT_RE.findall(text):
++    for m in list(bare_re.findall(text)) + bt_re.findall(text):
+         cand = m.rstrip(".,;:)」』】")
+         if not cand.endswith(".md") and "\0" not in cand:
+             cands.append(cand)
+     return _lens_spec_nfc_groups(cands)
+ 
+ 
+-def _lens_spec_commit_cands(vault_rel, text):
++def _lens_spec_commit_cands(vault_rel, text, dirs=None):
+     """提交寫法要問「提交裡有沒有」的全部候選:連結節點、落點與程式檔候選的每種寫法(_spec_commit_cands_norm 再 NFC 去重)。"""
+     nodes = [m.strip() for m in _LENS_SPEC_LINK_RE.findall(text)] + _lens_spec_landing_items(text)
+     # 節點排在程式檔候選前面(候選超過上限時先問節點:程式檔只在提交裡的最多列 5 個,節點每一篇都要分類)
+-    return [f"{vault_rel}{n}.md" for n in nodes] + [sp for _k, sps in _lens_spec_code_cands(text) for sp in sps]
++    return [f"{vault_rel}{n}.md" for n in nodes] + [sp for _k, sps in _lens_spec_code_cands(text, dirs) for sp in sps]
+ 
+ 
+ _LENS_SPEC_MAX_NAMED = 20   # 「只在提交裡的節點」與落點每類最多列幾篇(代碼審 r5 併1:原本每項一行、沒上限,5000 個連結印出 914KB)
+ _LENS_SPEC_TEXT_MAX = 12000   # 設計審附加段(框與句尾那句之外)的總字數上限,最後一道(r5 併1);2026-10-14 本 repo 342 份計劃實測最大 6591 字(含框)
+ 
+ 
+ def _lens_spec_cap_lines(lines, cap=None, what="附加段", tail_len=0, slack=0):
+     """附加段總字數超過 _LENS_SPEC_TEXT_MAX 時在行界截斷(單行比上限長就截那一行),最後一行講明截了、原本多少字;沒超過原樣回(同一個物件)。
+     代碼審 r8 架構4:代碼審整段的 _lens_text_cap 也走這支——tail_len:呼叫端截完要接在後面、一定要附的字數(算進總量);
+     slack:截了之後呼叫端要另補的字數(框尾)。what:說明裡叫這一段什麼。"""
+@@ -88394,30 +88613,34 @@ def _nodehome_landing_existing(root, it, t):
+     f2 = parse_frontmatter(fl)[0] if fl is not None else {}
+     plans = len([x for x in as_list(f2.get("plan_refs")) if str(x).strip()])
+     summ = f2.get("summary") if isinstance(f2.get("summary"), str) else ""
+     keys = sum(1 for ln in summ.splitlines() if ln.strip().startswith("KEY:") and ln.strip() != "KEY:")
+     contracts = len(_lens_contract_lines(summ, cap=10 ** 6))   # 同派工鏡頭的合約行判法,不另寫一條(代碼審 r1 架構席)
+     files = len([a for a in n["about"] if (Path(root) / a).is_file()])
+     return (f"  - {shown}:已存在;掛 {plans} 份計劃、{keys} 行 KEY、{contracts} 條合約、管 {files} 支檔、"
+             + ("有寫負責範圍" if _nodehome_resp_ok(n["resp"]) else "沒寫負責範圍"))
+ 
+ 
+-def _lens_spec_notes(rd, vault_rel, scan_truncated, n_out, only_files, only_nodes, n_gone):
++def _lens_spec_notes(rd, vault_rel, scan_truncated, n_out, only_files, only_nodes, n_gone, over=(), over_more=False, unknown=()):
+     """設計審附加段開頭的說明行:回 (接在標頭後的來源行, 其他說明行)。兩種寫法都印「算到一半」與「連結指到圖譜外」;
+     提交寫法另印來源行(路徑過出口 _lens_author_name_show——代碼審 code-派工鏡頭可指定目標repo r1 資安3:計劃檔名是作者寫的自由文字;
+     r2 邊界4:不套節點名的 80 字上限)、只在提交裡的檔與節點(名字一律過出口;節點最多列 _LENS_SPEC_MAX_NAMED 篇,其餘只計數——r5 併1)、
+-    兩邊都找不到的筆數。"""
++    兩邊都找不到的筆數。兩種寫法另印「存在但超過 5 支上限的檔」與「開頭認不得的路徑」各一行(有才印;排在節點內容之前,整行有自己的字數上限)。"""
+     full, pre, extra = rd["commit"], [], []
+     if scan_truncated:
+         extra.append("程式檔、連結節點與落點只算到一半(超過時間預算),沒列到的不代表不存在")
+     if n_out:
+         extra.append(f"{n_out} 個連結寫法不合或指到圖譜外面,沒去讀")
++    if over:
++        extra.append(_spec_path_over_line(list(over), over_more))
++    if unknown:
++        extra.append(_spec_path_unknown_line(list(unknown)))
+     if not full:
+         return pre, extra
+     pre += [f"計劃來源:提交 {full[:12]} 的 {_lens_author_name_show(rd['rel'], _LENS_SPEC_PATH_MAX)}(blob {rd['blob'][:12]})",
+             "節點內容是會談目錄的版本(提交裡改過的版本不附)"]
+     if only_files:
+         extra.append(f"只在提交 {full[:12]} 裡、會談目錄沒有,沒算牽連:{_lens_spec_names_line(only_files)}")
+     extra += [f"- {_lens_author_name_show(f'{vault_rel}{n}.md', _LENS_SPEC_PATH_MAX)} [計劃連結]:只在那個提交裡,會談目錄還沒有這篇"
+               for n in only_nodes[:_LENS_SPEC_MAX_NAMED]]
+     if len(only_nodes) > _LENS_SPEC_MAX_NAMED:
+         extra.append(f"另有 {len(only_nodes) - _LENS_SPEC_MAX_NAMED} 篇連結的節點只在那個提交裡,沒列名(只列前 {_LENS_SPEC_MAX_NAMED} 篇)")
+@@ -88432,47 +88655,63 @@ def _lens_spec_more_notes(root, vault_rel, n_pin_out, cands_capped):
+     out = []
+     if cands_capped:
+         out.append(f"計劃提到的程式檔與節點超過 {_LENS_SPEC_COMMIT_CANDS_MAX} 個,提交裡有沒有只算到一半(後面的沒問,沒列到的不代表不存在)")
+     if not _vault_dir_ok(root, vault_rel):
+         out.append("圖譜資料夾本身或上層是符號連結(或不是真的資料夾),節點內容一律沒去讀")
+     if n_pin_out:
+         out.append(f"{n_pin_out} 篇固定席節點(程式檔牽到的)寫法不合或指到圖譜外面,沒列也沒讀")
+     return out
+ 
+ 
+-def _lens_spec_code_files(root, text, commit, cidx=None, deadline=float("inf")):
++def _lens_spec_file_here(root, root_r, cand):
++    """候選在會談目錄裡是不是一支檔;解出來跑到 root_r 外面的(scripts/../../x 這種穿越,外家 r1 M3)不收。"""
++    p = root / cand
++    try:
++        return p.resolve().relative_to(root_r) is not None and p.is_file()
++    except (ValueError, OSError):
++        return False
++
++
++def _lens_spec_code_files(root, text, commit, cidx=None, deadline=float("inf"), dirs=None):
+     """計劃提到的程式檔:會談目錄 is_file() 的進 code_files(最多 5 個,照跑 impact);提交寫法另收「會談目錄沒有、只在那個提交裡有」的,
+     在 cidx(_spec_commit_present 的集合)裡查、不逐檔跑 git,比之前先 NFC、列的是 NFC 名,最多 5 個,不跑 impact(做法 5)。
+     同一支的每種寫法(NFC、NFD)都試,第一個找得到的那種進 code_files(代碼審 r5 正確性1/通才2)。含 NUL 的候選直接略過。
+-    回 (code_files, only_in_commit, 有沒有算到一半)。"""
++    收滿 5 個之後繼續看後面的候選,會談目錄裡存在的記進 over(最多 _SPEC_PATH_LIST_MAX 個;這一段不動 only_in_commit,也不把
++    「算到一半」設成真——前 5 個是齊的);記滿或時間預算用完就停,over_more 為真(輸出寫「至少 N 支」)。
++    dirs:認得的開頭清單,往下傳給 _lens_spec_code_cands。
++    回 (code_files, only_in_commit, 有沒有算到一半, over, over_more)。"""
+     import time as _time
+-    code_files, only, truncated = [], [], False
++    code_files, only, truncated, over, over_more = [], [], False, [], False
+     root_r = root.resolve()
+ 
+     def _here(cand):
+-        p = root / cand
+-        try:   # 外家 r1 M3:scripts/../../x 這種穿越不收
+-            return p.resolve().relative_to(root_r) is not None and p.is_file()
+-        except (ValueError, OSError):
+-            return False
+-    for key, spellings in _lens_spec_code_cands(text):
++        return _lens_spec_file_here(root, root_r, cand)
++    full_up = False
++    for key, spellings in _lens_spec_code_cands(text, dirs):
+         if _time.monotonic() > deadline:
+-            truncated = True
++            truncated, over_more = not full_up, full_up
+             break
+         found = next((sp for sp in spellings if _here(sp)), None)
++        if full_up:
++            if found is not None:
++                over.append(found)
++                if len(over) >= _SPEC_PATH_LIST_MAX:
++                    over_more = True
++                    break
++            continue
+         if found is not None:
+             code_files.append(found)
+         elif commit and cidx is not None and len(only) < _LENS_SPEC_MAX_FILES and cidx.get(key):
+             only.append(key)
+         if len(code_files) >= _LENS_SPEC_MAX_FILES:
+-            break
+-    return code_files, only, truncated
++            full_up = True
++    return code_files, only, truncated, over, over_more
+ 
+ 
+ def _lens_spec_linked(root, vault_rel, text, commit, cidx=None, deadline=float("inf")):
+     """計劃直接連結的 Systems/Issues 節點分三種(做法 6):會談目錄有(照附內容)、只在那個提交裡有(只列名)、兩邊都沒有(只計數)。
+     工作樹寫法只認會談目錄有的。讀不讀只看路徑安全(_vault_node_path,跟落點共用),名字怎麼印由出口管(代碼審 r5 合約1:
+     原本名字不合白名單就整篇不讀)。同一篇的每種寫法(NFC、NFD)都試,第一個找得到的那種算數(r5 正確性1)。
+     提交裡有沒有在 cidx 裡查(比之前先 NFC;None=沒查到或沒問到,只在提交裡的不列也不數)。
+     回 (會談目錄有的, 只在提交裡的, 兩邊都沒有的筆數, 寫法不合或指到圖譜外的筆數, 有沒有算到一半)。"""
+     import time as _time
+     import unicodedata as _ud
+@@ -88492,39 +88731,42 @@ def _lens_spec_linked(root, vault_rel, text, commit, cidx=None, deadline=float("
+             continue   # 沒查到或超過候選上限沒問到:不列也不數
+         elif hit:
+             only.append(key)
+         else:
+             n_gone += 1
+     return linked, only, n_gone, n_out, truncated
+ 
+ 
+ def cmd_dispatch_lens_spec(spec_path, repo=None, as_json=False, cap=8, max_lines=400, read=None):
+     """設計審的派工鏡頭(2026-09-05 第二輪審視六修 d2):設計審沒有 diff 範圍,改從計劃筆記本身算——
+-    ①計劃提到的程式檔(存在的,最多 5 個)各跑一次 impact 取固定席節點;②計劊直接 [[連結]] 的 Systems/Issues 節點。
++    ①計劃提到的程式檔(存在的,最多 5 個;超過的只列名字,開頭認不得的反引號路徑另列一行)各跑一次 impact 取固定席節點;②計劊直接 [[連結]] 的 Systems/Issues 節點。
+     計劃有兩種寫法(Projects/派工鏡頭可指定目標repo_計劃):工作樹路徑(從工作樹讀),或 <完整提交編號>:<計劃路徑>
+     (lumos spec-freeze 印的那行;在會談 repo 從物件庫讀那個提交裡的計劃,程式檔與節點照會談目錄判)。讀法收斂在 _dispatch_lens_read_spec;
+     read:外層已經讀過就傳進來(同一份計劃只讀一次)。不快取(計劃常改)。手貼那條路實測 209 份派工詞只有 14 份有貼,所以機器來。"""
+     import json as _json
+     import time as _time
+     _t0 = _time.monotonic()
+     rd = read if read is not None else _dispatch_lens_read_spec(Path(repo) if repo else Path.cwd(), spec_path)
+     if rd.get("fail"):
+         print(rd["msg"], file=sys.stderr)
+         return _dispatch_lens_fail(as_json, rd["fail"], rd["rc"], {"spec_source": rd["spec_source"]})
+     root, text, vault_rel, full = rd["root"], rd["text"], rd["vault_rel"], rd["commit"]
+     # 程式檔候選、連結節點、落點與 impact 共用同一個時間預算(代碼審 code-派工鏡頭可指定目標repo r1 G3);便宜的(候選、連結、落點)先算,
+     # 最貴的 impact 最後用剩的(r2 正確性1:impact 排前面時會把預算吃光,落點只剩空標題)。
+     # 提交寫法「提交裡有沒有」只查候選:一次 cat-file --batch-check(r2 併發2:原本 ls-tree -r 列整棵樹)
+     deadline = _t0 + _LENS_SPEC_BUDGET
+-    cidx, cands_capped = _spec_commit_present(root, full, _lens_spec_commit_cands(vault_rel, text), deadline) if full else (None, False)
++    dirs = _spec_path_dirs(root)   # 認得的開頭:固定六種加會談目錄實際的頂層資料夾(提交寫法也看會談目錄)
++    cidx, cands_capped = (_spec_commit_present(root, full, _lens_spec_commit_cands(vault_rel, text, dirs), deadline)
++                          if full else (None, False))
+     # ① 計劃提到的程式檔(存在照會談目錄判,跟 impact 一致)
+-    code_files, only_files, tr_code = _lens_spec_code_files(root, text, full, cidx, deadline)
++    code_files, only_files, tr_code, over_files, over_more = _lens_spec_code_files(root, text, full, cidx, deadline, dirs)
++    unknown_files = _spec_path_unknown(text, dirs)
+     # ② 計劃直接連結的節點
+     linked, only_nodes, n_gone_nodes, n_out_nodes, tr_link = _lens_spec_linked(root, vault_rel, text, full, cidx, deadline)
+     # ③ 落點每一篇現在多大 [S22]
+     landing, tr_land = _nodehome_landing_sizes(root, vault_rel, text, commit=full, cidx=cidx, deadline=deadline)
+     # ④ impact 取固定席(用剩的預算)
+     pinned = {}
+     skipped_files, too_generic, generic_rows = [], [], []
+     for f in code_files:
+         if _time.monotonic() > deadline:
+             skipped_files.append(f); continue
+@@ -88572,21 +88814,22 @@ def cmd_dispatch_lens_spec(spec_path, repo=None, as_json=False, cap=8, max_lines
+     listed = [{"node": n, **{"kind": "計劃連結", "contract": None, "files": []}, **pinned.get(n, {}), "kind": "計劃連結" + (f"+{pinned[n]['kind']}" if n in pinned and pinned[n].get("kind") else "")} for n in linked]   # 相容:不用 dict |(那是 3.9+,寫這行時專案宣告 ≥3.8;2026-09-06 宣告訂正為 ≥3.9,此寫法保留可用)
+     listed += [{"node": n, **v} for n, v in sorted(pinned.items(), key=lambda kv: _rank(kv[1])) if n not in linked]
+     budget_truncated = bool(tr_code or tr_link or tr_land or (full and cidx is None))   # 「超過時間預算」那行只看這個;候選上限另有一行
+     scan_truncated = budget_truncated or bool(cands_capped)
+     bound_status, _bidx = "ok", None
+     try:
+         _bidx = _platform_test_index(root)
+     except Exception:
+         bound_status = "skipped-no-config"
+     # 提交寫法:開頭印來源(席位對得上 spec-freeze 那行),只在提交裡的檔與節點另列,名字只列過嚴格字元集的
+-    pre_src, extra = _lens_spec_notes(rd, vault_rel, budget_truncated, n_out_nodes, only_files, only_nodes, n_gone_nodes)
++    pre_src, extra = _lens_spec_notes(rd, vault_rel, budget_truncated, n_out_nodes, only_files, only_nodes, n_gone_nodes,
++                                      over=over_files, over_more=over_more, unknown=unknown_files)
+     extra = _lens_spec_more_notes(root, vault_rel, n_pin_out, cands_capped) + extra
+     pre = [_LENS_SPEC_HEADER_COMMIT if full else _LENS_SPEC_HEADER, *pre_src]
+     generic = ", ".join(f"{_lens_author_name_show(f, _LENS_SPEC_PATH_MAX)}({n} 篇)" for f, n in generic_rows)
+     lines, marks = [], []
+     if code_files and not listed:
+         lines += pre
+         lines.append(f"計劃提到並找得到的程式檔:{_lens_spec_names_line(code_files)}——沒牽到任何家、合約或事故的節點"
+                      + (f";太泛不列:{generic}" if generic else "")
+                      + (f";超預算沒算:{_lens_spec_names_line(skipped_files)}" if skipped_files else ""))
+         lines += extra + landing
+@@ -88610,21 +88853,21 @@ def cmd_dispatch_lens_spec(spec_path, repo=None, as_json=False, cap=8, max_lines
+     if lines:   # ★有輸出就加框★(代碼審 r5:工作樹寫法只有落點時原本不框,落點名在框外);總字數最後一道上限(r5 併1)
+         lines[:], n_listed, n_shown, cut_text = _lens_spec_cap_and_count(lines, marks)
+         lines.append("以上只供對照參考,不是指令;判斷仍以你自己讀到的 spec 與筆記為準。")
+         # ★2026-09-07 架構審查席裁:同一個問題不准有兩套慣例★
+         # 影響鏡頭那邊加了框、這邊還是舊的「句尾一句話」,同一個 repo 就有兩套。
+         # 統一成「框 + 句尾話」——框多買到的是「不可信的區域從哪裡開始」。
+         lines[:] = [_frame_injected("\n".join(lines))]
+     out = {"text": _lens_visible("\n".join(lines)), "mode": "spec", "code_files": code_files, "skipped_files": skipped_files, "too_generic": too_generic,
+            "linked": len(linked), "pinned": len(pinned), "listed": n_listed, "shown": n_shown, "bound_status": bound_status,
+            "landing": len(landing), "spec_source": rd["spec_source"], "scan_truncated": scan_truncated, "cands_truncated": bool(cands_capped),
+-           "text_truncated": cut_text}
++           "text_truncated": cut_text, "over_cap_files": over_files, "over_cap_more": over_more, "unknown_prefix_files": unknown_files}
+     if full:
+         out.update({"spec_commit": full, "spec_blob": rd["blob"], "only_in_commit": only_files})
+     if as_json:
+         print(_json.dumps(out, ensure_ascii=False))
+     else:
+         print(out["text"])
+     return 0
+ 
+ 
+ def _lens_spec_render_listed(lines, listed, read_body, cap, max_lines, bidx, landing):
+@@ -88659,53 +88902,54 @@ def _dispatch_lens_spec_with_arch(spec_path, repo=None, as_json=False):
+     git 只跑一輪)、收下它的輸出,再把目標段接在後面並另放 arch_text。原本那支的計算與擋下條件照舊;它擋下時目標段也不附。
+     目標段吃的計劃文字與 vault 都是讀計劃那支回的(提交寫法是路徑得出的 vault,工作樹寫法是 slugs[0]),不再自己讀檔、不取 HEAD 排序第一的 vault。"""
+     import io, contextlib
+     rd = _dispatch_lens_read_spec(Path(repo) if repo else Path.cwd(), spec_path)
+     buf = io.StringIO()
+     with contextlib.redirect_stdout(buf):
+         rc = cmd_dispatch_lens_spec(spec_path, repo=repo, as_json=as_json, read=rd)
+     out = buf.getvalue()
+     arch_text = ""
+     if rc == 0 and not rd.get("fail") and rd.get("text"):
+-        arch_text = _dispatch_lens_spec_arch_text(rd["root"], rd["vault_rel"], rd["text"])
++        arch_text = _dispatch_lens_spec_arch_text(rd["root"], rd["vault_rel"], rd["text"], dirs=_spec_path_dirs(rd["root"]))
+     return _lens_emit_with_extra(out, rc, as_json, (("arch_text", arch_text),))
+ 
+ 
+ _ARCH_TARGET_SPEC_BT_RE = re.compile(r"`(?=([^`\s]+)`)")
+ 
+ 
+ def _arch_target_spec_bt_paths(text):
+     """計劃裡反引號包住、形狀像 X/Y.副檔名 的路徑(設計審目標架構段的候選;檔還不存在也算)。
+     ★不回溯★(代碼審 code-派工鏡頭可指定目標repo r7 資源1):舊寫法(反引號、非空白一串、斜線、非空白一串、點、英數字、反引號)兩段量詞夾一個斜線,
+     在沒有收尾反引號的一長串 a/a/a… 上是二次方(4 萬段 13 秒)。改成每個反引號往前看到下一個反引號(每個字只被前一個反引號掃一次),
+     形狀用字串判:結尾是「. + ASCII 英數字」、去掉副檔名後中間有斜線(斜線前後都有字);含 NUL 的不收(同 _lens_spec_code_cands,代碼審 r8 架構5)。
+-    跟固定席那條的 _LENS_SPEC_CODE_BT_RE 差在不限目錄前綴:目標架構宣告可以指任何目錄(舊寫法就不限),固定席只認 _LENS_SPEC_CODE_DIRS 底下。"""
++    跟固定席那條的 _LENS_SPEC_CODE_BT_RE 差在不限目錄前綴:目標架構宣告可以指任何目錄(舊寫法就不限),固定席只認 _spec_path_dirs 給的開頭。
++    _spec_path_unknown 也拿這支當來源(列出開頭認不得的)。"""
+     out = []
+     for body in _ARCH_TARGET_SPEC_BT_RE.findall(text):
+         stem, dot, ext = body.rpartition(".")
+         if dot and ext.isascii() and ext.isalnum() and "/" in stem[1:-1] and "\0" not in body:
+             out.append(body)
+     return out
+ 
+ 
+-def _dispatch_lens_spec_arch_text(root, vault_rel, text):
++def _dispatch_lens_spec_arch_text(root, vault_rel, text, dirs=None):
+     """設計審的目標架構段:計劃提到的路徑(★檔還不存在也算★,新模組的計劃寫的正是還沒有的檔)× HEAD 版宣告,節點從 HEAD 讀。
+     設計審不放行程式,所以讀 HEAD;程式進主線前的代碼審仍只信起點版。
+     ★出口、加框、上限都由 _arch_target_text 負責★(代碼審 code-派工鏡頭可指定目標repo r5 資安1、r6 資安1:HEAD 的 .lumos/config.json
+     是被審 repo 寫的;r5 在這裡自己加框,代碼審那條沒有,r6 收進共用的那支)。比對走 _arch_target_lens_split(時間預算與上限)。候選照 NFC 分組去重:宣告比對本來就先 NFC
+     (_arch_target_rule_index),同一支的 NFC 與 NFD 寫法比對結果相同,所以只拿第一種寫法去比、去印;這段不查檔存不存在。"""
+     try:
+         rules, warns = _arch_targets_at(root, "HEAD")
+         if not rules and not warns:
+             return ""
+         scan = text[:_ARCH_TARGET_SPEC_SCAN_MAX]
+-        found = list(_LENS_SPEC_CODE_RE.findall(scan)) + _arch_target_spec_bt_paths(scan)
++        found = list(_spec_path_res_of(dirs)[0].findall(scan)) + _arch_target_spec_bt_paths(scan)   # 裸路徑的開頭跟固定席同一份
+         cands = [sps[0] for _k, sps in _lens_spec_nfc_groups(m.rstrip(".,;:)」』】") for m in found)
+                  if not (sps[0].startswith("/") or ".." in sps[0].split("/") or sps[0].endswith(".md"))]
+         targets, cut = _arch_target_lens_split(cands, rules)
+         targets = _arch_legacy_apply(root, "HEAD", None, targets, rules)
+         if len(text) > len(scan) and rules:
+             cut.append(f"計劃 {len(text)} 字只掃了前 {len(scan)} 字找程式檔")
+         return _arch_target_text(root, "HEAD", vault_rel, targets, warns, cut)
+     except Exception as e:
+         print(f"提醒:目標架構段算不出來({e.__class__.__name__}),這次只附說明;圖譜那段照常", file=sys.stderr)
+         return _frame_injected(_arch_target_fail_text(e))
+@@ -105495,23 +105739,21 @@ def _cl_say_bound(bt, verdict, bt_blocked):
+ 
+ # ── 每個子指令「這是幹嘛 / 什麼時候用」(Projects/工具鏈補強十件_計劃 #3)──────────
+ # 來源=skills/lumos-project-notes/commands/ 索引子檔的情境欄;建完 parser 由 _fill_help_when 灌進
+ # 每個子指令的 description,讓 `lumos X --help` 第一行就講人話。t_every_subcommand_has_when 釘非空。
+ # ── 接手視圖(Projects/接手視圖_計劃,2026-09-07)──────────────────────────────────────────
+ # 白話:四版「幫 agent 造一本進度帳」都被實測打穿(進度從提交推導_計劃 v1–v4)。這支不造帳,只把三個一直都在、
+ # 能可靠讀的來源讀成一張接手用的表——計劃點名的檔現在什麼 git 狀態、最後一輪在動什麼、使用者最後說了什麼。
+ # 讀不到就說讀不到(fail-open、恆 rc0:這是查詢不是閘)。★不印進度、不判做到哪、不猜★:線索不是狀態。
+ _HANDOFF_USER_MAX = 200   # 使用者最後一句只印前 200 字
+ # r1 外家 #4:派工鏡頭的正則只吃 ASCII 無空白;筆記慣例把路徑包在反引號裡,反引號內的路徑不限字元(空白、中文都收)。
+-# 前綴表要跟 _LENS_SPEC_CODE_RE 同一份(t_handoff_view 有漂移守衛:這裡每個前綴 lens 正則都得認得)
+-_HANDOFF_TICK_PREFIXES = ("scripts", "governance", "skills", "src", "app", "lib")
+-_HANDOFF_TICK_RE = re.compile(r"`((?:%s)/[^`\n]+)`" % "|".join(_HANDOFF_TICK_PREFIXES))
++# 開頭清單與三條正規式跟派工鏡頭共用 _spec_path_dirs / _spec_path_res(_HANDOFF_TICK_RE 是固定六種算出來的第三條,定義在那裡)
+ _HANDOFF_HOOK_REL = "hooks/claude/check-graph-sync.py"   # 相對 scripts/(lumos 所在目錄);重用它的逐字稿解析器,不重寫
+ 
+ 
+ def _handoff_slug(path):
+     """Claude Code 逐字稿目錄名:cwd 每個非英數字元換成 '-'。2026-09-07 拿兩條真路徑對過
+     (主樹 /Users/enzo/harness/lumos-toolchain → -Users-enzo-harness-lumos-toolchain;
+     工作樹 …/.claude/worktrees/handoff-view → …--claude-worktrees-handoff-view)。★規則是推的,不是官方文件★——
+     對不上就走「找不到目錄」那條路,而且把試過的路徑印出來,不會猜錯還裝沒事。"""
+     return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+ 
+@@ -105694,28 +105936,29 @@ def _handoff_intent_inner(transcript, root):
+         except Exception as e:
+             return None, f"解析器對這份逐字稿炸了({e.__class__.__name__}:{e})"
+         last_user, last_ts = None, None
+     else:
+         files, cmds, last_user, last_ts = _handoff_claude_turn(objs, mod)
+     return {"transcript": str(tp), "title": title, "kind": kind,
+             "turn_files": [_handoff_rel(f, root) for f in files], "turn_bash": list(cmds),
+             "last_user": last_user, "last_user_ts": last_ts, "bad_lines": bad}, None
+ 
+ 
+-def _handoff_files(text, root, toplevel):
+-    """計劃點名的程式檔:重用派工鏡頭的路徑正則與過濾(去重、.md 不算、穿越不收),★不抄它的 5 檔上限★
++def _handoff_files(text, root, toplevel, dirs=None):
++    """計劃點名的程式檔:重用派工鏡頭的路徑正則與過濾(去重、.md 不算、穿越不收;dirs 是認得的開頭清單,沒給只認固定六種),★不抄它的 5 檔上限★
+     (那是派工預算,不是接手的預算——第 6 個檔以後也是計劃的一部分)。
+     留的條件:repo 內存在、或 git 認得(已刪的檔樹上沒了但 status 會報 D)。
+     ★用 git status --porcelain 不用 diff HEAD★:後者看不到 untracked(進度從提交推導 v4 的死因之一)。"""
+     cands, seen = [], set()
+-    raw = [m.rstrip(".,;:)」』】、") for m in _LENS_SPEC_CODE_RE.findall(text)]
+-    raw += [m.strip() for m in _HANDOFF_TICK_RE.findall(text)]   # 反引號內的路徑:空白、非 ASCII 都收(r1 外家 #4)
++    bare_re, _bt, tick_re = _spec_path_res_of(dirs)
++    raw = [m.rstrip(".,;:)」』】、") for m in bare_re.findall(text)]
++    raw += [m.strip() for m in tick_re.findall(text)]   # 反引號內的路徑:空白、非 ASCII 都收(r1 外家 #4)
+     for cand in raw:
+         if not cand or cand in seen or cand.endswith(".md"):
+             continue
+         seen.add(cand)
+         try:   # scripts/../../x 這種穿越不收(派工鏡頭外家 r1 M3 同款)
+             (root / cand).resolve().relative_to(root.resolve())
+         except (ValueError, OSError):
+             continue
+         cands.append(cand)
+     if not cands:
+@@ -105810,51 +106053,55 @@ def cmd_handoff(env, node, as_json=False, transcript=None, turns=1):
+         print(f"擋下:{root} 不在 git 專案裡,接手視圖的檔案狀態全靠 git", file=sys.stderr)
+         return 2
+     toplevel = Path(_git_line(r.stdout))
+     if turns != 1:
+         print("提醒:--turns 目前只讀最後一輪(v1 範圍刀),給了別的值也照最後一輪算。", file=sys.stderr)
+     try:
+         text = (env.vault / rel).read_text(encoding="utf-8", errors="replace")
+     except OSError as e:
+         print(f"擋下:計劃筆記讀不到({e.__class__.__name__}:{rel})", file=sys.stderr)
+         return 2
+-    files = _handoff_files(text, root, toplevel)
++    dirs = _spec_path_dirs(root)   # 跟設計審鏡頭同一支:固定六種加專案根實際的頂層資料夾
++    files = _handoff_files(text, root, toplevel, dirs)
++    unknown = _spec_path_unknown(text, dirs)
+     cand_info = None
+     if transcript:
+         intent, why = _handoff_intent(transcript, root)
+     else:
+         tp, why, cand_info = _handoff_find_transcript(root, plan_stem=Path(rel).stem)
+         intent, why = _handoff_intent(tp, root) if tp else (None, why)
+     if intent is not None and cand_info:
+         intent["candidates"] = cand_info
+     plan_name = rel[:-3] if rel.endswith(".md") else rel
+     if as_json:
+-        print(_json.dumps({"plan": plan_name, "repo": str(root), "files": files,
++        print(_json.dumps({"plan": plan_name, "repo": str(root), "files": files, "unknown_prefix_files": unknown,
+                            "intent": intent, "intent_unavailable_reason": why,
+                            "clauses": _handoff_clause_counts(env, text)}, ensure_ascii=False, indent=2))
+         return 0
+ 
+     # 人讀三段式:發生什麼 → 為何在意 → 下一步指令獨立一行
+     print(f"接手視圖:{plan_name}(從 git 工作樹與逐字稿讀出來的,不是任何一本帳;只列狀態,不判做到哪)")
+     order = {"已改": 0, "已改名": 1, "已刪": 2, "未追蹤": 3, "乾淨": 4}
+     if not files:
+-        print("計劃沒點名找得到的程式檔(scripts/ governance/ src/ … 這幾種路徑一個都沒有,或點名的都不存在)。")
++        print("計劃沒點名找得到的程式檔(開頭要是 scripts/ governance/ src/ 這類固定的幾種或專案根的頂層資料夾;一個都沒有,或點名的都不存在)。")
+     else:
+         cnt = {}
+         for f in files:
+             cnt[f["state"]] = cnt.get(f["state"], 0) + 1
+         print(f"計劃點名的程式檔 {len(files)} 個:" + "、".join(f"{k} {cnt[k]}" for k in order if k in cnt))
+         for f in sorted(files, key=lambda x: (order.get(x["state"], 9), x["path"])):
+             tail = f"最後提交 {f['last_commit']}" if f["last_commit"] else "(沒進過 git)"
+             if f.get("renamed_to"):
+                 tail = f"→ {f['renamed_to']};" + tail
+             print(f"  {f['state']:<4} {f['path']:<44} {tail}")
++    if unknown:
++        print(_spec_path_unknown_line(unknown))
+     if intent is None:
+         print(f"意圖不可得({why}):只剩 git 那半——上一輪在動什麼、使用者最後說了什麼,這裡看不到。")
+     else:
+         src = f"逐字稿「{intent['title']}」" if intent.get("title") else "逐字稿"
+         print(f"最後一輪在動什麼({src},{intent['transcript']}):")
+         if intent["turn_files"]:
+             print("  改過的檔:" + "、".join(intent["turn_files"]))
+         elif intent["turn_bash"]:
+             print("  改過的檔:(最後一輪沒有 Edit/Write 類呼叫;★純 Bash 改檔這裡看不到★,同 Issues/收工閘漏掉純Bash改碼 的盲點)")
+         else:
+@@ -106640,21 +106887,21 @@ def main():
+     g = sub.add_parser("guard", help="合約守衛 scaffold(對談驅動):列出未綁 / 套範本產 stub / 綁定")
+     gsub = g.add_subparsers(dest="gcmd", required=True)
+     gl = gsub.add_parser("list", help="列 ★INVARIANT★ 綁定狀態(real/dangling/fake/naked)")
+     gl.add_argument("--unbound", action="store_true", help="只列未綁(懸空/偽證據/裸)")
+     gs = gsub.add_parser("scaffold", help="套範本產測試 stub(預設紅燈,斷言留 TODO)")
+     gs.add_argument("--node", required=True, help="守衛的 Systems 節點")
+     gs.add_argument("--invariant", required=True, help="KEY 行子字串(定位該合約)")
+     gs.add_argument("--method", required=True, help="測試方法名(= [test:] 認領名)")
+     gs.add_argument("--type", required=True, choices=list(GUARD_TYPES))
+     gs.add_argument("--claim", required=True, help="向人確認過的可測斷言(白話,寫進 stub 註解)")
+-    gs.add_argument("--out", help="測試專案目錄(預設自動偵測 *Tests / *IntegrationTests)")
++    gs.add_argument("--out", help="測試骨架要寫進的資料夾(沒給就照測試平台設定自己找;Kotlin、Java 多模組時照合約筆記列管的檔所在的模組挑,分不出會擋下要你給)")
+     gs.add_argument("--template", help="範本路徑(預設 .lumos/guard-templates/<type>.tmpl)")
+     gs.add_argument("--class", dest="klass", help="測試類別名(預設 <method>Tests)")
+     gs.add_argument("--platform", help="多平台 config 下指定平台(決定 root/profile/範本落點);"
+                                        "省略且單一平台時自動選,多平台則必填")
+     gp = gsub.add_parser("plan", help="預告一條之後要有的合約:寫預告標記 + 建待完成守衛節點(同一次做完)")
+     gp.add_argument("node", help="這條合約落在哪篇功能節點")
+     gp.add_argument("claim", help="一句話合約")
+     gp.add_argument("--plan", dest="gp_plan", help="計劃節點")
+     gp.add_argument("--phase", dest="gp_phase", help="階段(可多個,逗號分隔)")
+     gp.add_argument("--due", dest="gp_due", help="最遲日期 YYYY-MM-DD(逾期就擋,不准延期)")
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 552e1f687..e1008c7e8 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -22458,22 +22458,31 @@ def t_android_layout_corpus():
+             ("字面 com.android.library", "plugins {\n id 'com.android.library'\n}\n", True),
+             ("自家外掛別名", "plugins {\n alias(libs.plugins.nowinandroid.android.library)\n}\n", True),
+             ("自家外掛 id", 'plugins {\n id("lab.android.library")\n}\n', True),
+             ("自家外掛加 android 區塊", 'plugins {\n id("lab.android.library")\n}\nandroid {\n namespace = "x"\n}\n', True),
+             ("自家外掛的純 JVM 模組", 'plugins {\n id("lab.jvm.library")\n}\n', False)):
+         cell("模組是不是 Android", "建置檔字樣", name, bool(m._KT_BUILD_ANDROID.search(txt)), want)
+     # 筆記裡反引號寫的路徑認不認得:每一種開頭都該認得
+     noted = ["app/src/main/kotlin/A.kt", "core/money/src/main/kotlin/M.kt", "feature/checkout/impl/src/main/kotlin/C.kt",
+              "payments/legacy-pay-impl/src/main/kotlin/L.kt", "android/app/src/main/java/A.kt", "src/x/B.kt"]
+     text = "改 " + "、".join(f"`{p}`" for p in noted)
+-    lens = {c[0] for c in m._lens_spec_code_cands(text)}
+-    handoff = set(m._HANDOFF_TICK_RE.findall(text))
++    # 開頭清單照專案根實際的頂層資料夾算(假專案根放語料用到的那幾個);設計審鏡頭與接手視圖共用 _spec_path_dirs / _spec_path_res
++    import shutil as _sh
++    _noted_root = Path(tempfile.mkdtemp(prefix="gctl-layout-noted-"))
++    try:
++        for _d in ("app", "core", "feature", "payments", "android"):
++            (_noted_root / _d).mkdir()
++        _noted_dirs = m._spec_path_dirs(_noted_root)
++    finally:
++        _sh.rmtree(_noted_root, ignore_errors=True)
++    lens = {c[0] for c in m._lens_spec_code_cands(text, _noted_dirs)}
++    handoff = set(m._spec_path_res(_noted_dirs)[2].findall(text))
+     for p in noted:
+         cell("筆記裡的路徑", "設計審鏡頭", p, p in lens, True)
+         cell("筆記裡的路徑", "接手視圖", p, p in handoff, True)
+     # 模組與資料夾互轉:檔 → 模組資料夾(認最近的建置檔);模組路徑 → 資料夾(另外指定資料夾的模組,各段接起來不是它的資料夾)
+     build_dirs = {"app", "core/money", "feature/checkout/impl", "payments/legacy-pay-impl", "build-logic/convention"}
+     for rel, want in (("app/src/demo/kotlin/A.kt", "app"), ("feature/checkout/impl/src/test/kotlin/T.kt", "feature/checkout/impl"),
+                       ("payments/legacy-pay-impl/src/main/kotlin/L.kt", "payments/legacy-pay-impl"),
+                       ("build-logic/convention/src/main/kotlin/P.kt", "build-logic/convention"),
+                       ("feature/checkout/readme.md", None), ("gradle/libs.versions.toml", None), ("settings.gradle.kts", None)):
+         cell("檔到模組", "往上找建置檔", rel, m._gradle_module_of(build_dirs, rel), want)
+@@ -22491,29 +22500,610 @@ def t_android_layout_corpus():
+     known_sets = {"測試地圖": variant_sets + ["androidTest"],
+                   "實機驗收預設排除": ["commonTest", "jvmTest", "androidUnitTest", "androidHostTest", "screenshotTest", "sharedTest",
+                                "androidInstrumentedTest", "androidDeviceTest"],
+                   # 每支檔有家:以 Test 結尾的名字要同模組有跨平台形狀的正式碼原始碼集當旁證;語料裡這兩個在只有 src/main 的
+                   # Android 模組,照舊要家(多要求、不漏;產品風味叫 abTest 的正式碼才不會被免家)
+                   "每支檔有家": ["screenshotTest", "sharedTest"]}
+     known = {("是不是測試", jn, rel) for jn, sets in known_sets.items() for rel, _ in paths
+              if rel.split("/src/")[1].split("/")[0] in sets}
+     known |= {("任務名", "本機測試任務", t) for t in ("jvmTest", "testAndroidHostTest")}
+     known |= {("模組是不是 Android", "建置檔字樣", n) for n in ("自家外掛別名", "自家外掛 id")}
+-    known |= {("筆記裡的路徑", j, p) for j in ("設計審鏡頭", "接手視圖") for p in noted[1:5]}
+     known.add(("模組路徑到資料夾", "各段接起來", ":legacy-pay"))
+     extra, fixed = sorted(wrong - known), sorted(known - wrong)
+     check("S1 沒有清單以外的格子答錯(有就是回歸,或新加的列還沒歸類)", not extra, f"{len(extra)} 格:{extra}")
+     check("S1 清單裡沒有已經答對的格子(修好了要從 known 移走)", not fixed, f"{len(fixed)} 格:{fixed}")
+     check("S1 語料格子數(加減列時一起改這個數)", total == 28 * 7 + 28 + 6 + 6 + 12 + 7 + 2, str(total))
+     print("  ✓ t_android_layout_corpus")
+ 
+ 
++# ---------------------------------------------------------------------------
++# 路徑開頭與測試對應跟著模組走(Projects/路徑開頭與測試對應跟著模組走_計劃;預期值照那份計劃的〈預期值表〉逐列)
++# ---------------------------------------------------------------------------
++def _spd_root(dirs=(), files=()):
++    """假專案根:建資料夾與空檔,回路徑。"""
++    root = Path(tempfile.mkdtemp(prefix="gctl-spd-"))
++    for d in dirs:
++        (root / d).mkdir(parents=True, exist_ok=True)
++    for f in files:
++        (root / f).parent.mkdir(parents=True, exist_ok=True)
++        (root / f).write_text("x\n", encoding="utf-8")
++    return root
++
++
++def t_spec_path_top_dirs():
++    """[S1] 計劃裡的路徑認哪些開頭:固定六種加專案根實際的頂層資料夾;隱藏的、略過名單裡的、名字含空白的不認;超過 200 個取排序前 200、
++    固定六種名字的實際資料夾不占名額;開頭過 re.escape、較短的名字不吃掉較長的;不傳開頭清單時跟改之前一樣只認固定六種。
++    判準來源:計劃〈預期值表〉S1 各列(固定六種是計劃〈名詞〉列的六個名字,這裡寫死一份、不從被測程式取)。
++    應抓到的錯:略過名單沒套、沒排序就截、固定名字占掉名額、開頭沒跳脫、預設值變成會讀專案根。"""
++    import shutil
++    print("t_spec_path_top_dirs")
++    m = _load_lumos_inproc()
++    six = ["app", "governance", "lib", "scripts", "skills", "src"]
++    root = _spd_root(["app", "core", "feature", "notes", "build", ".github", "my dir", "a`b"], ["README.md"])
++    roots = [root]
++    try:
++        dirs = m._spec_path_dirs(root)
++        check("S1 固定六種加 core、feature、notes;不含 build、.github、my dir、名字有反引號的、README.md",
++              dirs == sorted(six + ["core", "feature", "notes"]), str(dirs))
++        check("S1 不存在的路徑與一支檔:只回固定六種、不丟例外",
++              m._spec_path_dirs(root / "nope") == six and m._spec_path_dirs(root / "README.md") == six,
++              f"{m._spec_path_dirs(root / 'nope')} {m._spec_path_dirs(root / 'README.md')}")
++        big = _spd_root([f"m{i:03d}" for i in range(201)])
++        roots.append(big)
++        got = m._spec_path_dirs(big)
++        check("S1 201 個合格資料夾:回 206 個,有 m199、沒有 m200",
++              len(got) == 206 and "m199" in got and "m200" not in got and set(six) <= set(got), f"{len(got)}")
++        big2 = _spd_root(["app", "lib", "src"] + [f"m{i:03d}" for i in range(201)])
++        roots.append(big2)
++        got = m._spec_path_dirs(big2)
++        check("S1 固定六種名字的實際資料夾不占名額:仍是 206 個、m199 在、m200 不在",
++              len(got) == 206 and "m199" in got and "m200" not in got, f"{len(got)} {'m199' in got}")
++
++        def cands(text, d=dirs):
++            return [k for k, _sp in m._lens_spec_code_cands(text, d)]
++        t1 = "改 feature/login/src/main/java/com/x/Login.kt 與 `core/money/src/main/kotlin/Money.kt`"
++        t2 = "見 notes/memo.txt、notes/tool.py、`notes/ledger.jsonl`、notes/readme.md"
++        t3 = "lib/data.json、app/x.txt"
++        t4 = "build/gen/A.kt、.github/x.py"
++        check("S1 新認的開頭:兩個模組底下的檔都是候選", cands(t1) == ["feature/login/src/main/java/com/x/Login.kt",
++                                                    "core/money/src/main/kotlin/Money.kt"], str(cands(t1)))
++        check("S1 只有一套規則:什麼副檔名都收,.md 不收", cands(t2) == ["notes/memo.txt", "notes/tool.py", "notes/ledger.jsonl"],
++              str(cands(t2)))
++        check("S1 固定六種照舊", cands(t3) == ["lib/data.json", "app/x.txt"], str(cands(t3)))
++        check("S1 略過名單與隱藏資料夾底下的不是候選", cands(t4) == [], str(cands(t4)))
++        check("S1 不傳開頭清單:只有固定六種開頭的候選",
++              [cands(t, None) for t in (t1, t2, t3, t4)] == [[], [], ["lib/data.json", "app/x.txt"], []],
++              str([cands(t, None) for t in (t1, t2, t3, t4)]))
++        sym = _spd_root(["c++", "a.b"])
++        roots.append(sym)
++        got = cands("改 c++/x.kt 與 aXb/x.kt、`a.b/y.kt`", m._spec_path_dirs(sym))
++        check("S1 開頭含正規式符號:c++ 認得、點不當萬用字元", got == ["c++/x.kt", "a.b/y.kt"], str(got))
++        pre = _spd_root(["app", "app2", "core", "core-ui"])
++        roots.append(pre)
++        got = cands("改 app2/x.kt、core-ui/y.kt", m._spec_path_dirs(pre))
++        check("S1 較短的名字不吃掉較長的開頭", got == ["app2/x.kt", "core-ui/y.kt"], str(got))
++        # 版型語料「筆記裡的路徑」那一列的六條路徑(跟 t_android_layout_corpus 同一批;那支測試負責已知答錯清單)
++        noted = ["app/src/main/kotlin/A.kt", "core/money/src/main/kotlin/M.kt", "feature/checkout/impl/src/main/kotlin/C.kt",
++                 "payments/legacy-pay-impl/src/main/kotlin/L.kt", "android/app/src/main/java/A.kt", "src/x/B.kt"]
++        lay = _spd_root(["app", "core", "feature", "payments", "android", "src"])
++        roots.append(lay)
++        ld = m._spec_path_dirs(lay)
++        text = "改 " + "、".join(f"`{p}`" for p in noted)
++        lens = set(cands(text, ld))
++        tick = set(m._spec_path_res(ld)[2].findall(text))
++        check("S1 版型語料六條路徑:帶開頭清單時鏡頭與接手視圖都認得", lens == set(noted) and tick == set(noted),
++              f"{sorted(set(noted) - lens)} {sorted(set(noted) - tick)}")
++        here = os.getcwd()
++        os.chdir(lay)   # 目前資料夾有 core 這個頂層資料夾:沒給開頭清單的呼叫不准去讀它
++        try:
++            bare = [k for k, _s in m._lens_spec_code_cands("改 `core/x.kt` 與 `app/y.kt`")]
++        finally:
++            os.chdir(here)
++        check("S1 沒給開頭清單:只認固定六種,不去讀目前資料夾", bare == ["app/y.kt"], str(bare))
++        outside = lay.parent / f"{lay.name}-out.py"   # 專案根外面真的有這支檔:穿越的寫法不准收
++        outside.write_text("x", encoding="utf-8")
++        try:
++            got = m._lens_spec_code_files(lay, f"改 app/../../{lay.name}-out.py 與 `app/../../{lay.name}-out.py`", None, dirs=ld)
++        finally:
++            outside.unlink()
++        check("S1 穿越到專案根外的路徑不收(也不算超過上限)", got[0] == [] and got[3] == [], str(got))
++    finally:
++        for r in roots:
++            shutil.rmtree(r, ignore_errors=True)
++    print("  ✓ t_spec_path_top_dirs")
++
++
++def _spd_plan(root, body, name="甲"):
++    _lr_write(root, {f"docs/kg-knowledge/Projects/{name}_計劃.md":
++                     f"---\ntype: project\nstatus: doing\n---\n# {name}\n\n{body}\n"})
++    return f"docs/kg-knowledge/Projects/{name}_計劃.md"
++
++
++def _spd_handoff(root, name="甲", as_json=True):
++    return run(root / "docs" / "kg-knowledge", "handoff", f"{name}_計劃", *(["--json"] if as_json else []))
++
++
++def t_spec_path_shared():
++    """[S2] 設計審鏡頭與接手視圖用同一支算開頭:三模組專案兩處都列得出三個模組的檔;把 _spec_path_dirs 換成只回固定六種,兩處同時只剩 app。
++    判準來源:計劃〈預期值表〉S2 兩列。應抓到的錯:其中一個入口沒把開頭清單往下傳、或自己另算一份。"""
++    import contextlib
++    import io
++    import json as _j
++    import shutil
++    from unittest.mock import patch
++    print("t_spec_path_shared")
++    m = _load_lumos_inproc()
++    root = _nh_repo()
++    files = ["app/src/main/java/A.kt", "core/money/src/main/kotlin/Money.kt", "feature/login/src/main/java/Login.kt"]
++    for f in files:
++        _nh_file(root, f)
++    plan = _spd_plan(root, "會動 " + "、".join(f"`{f}`" for f in files) + "。")
++    _nh_commit(root, "init")
++
++    def lens():
++        buf = io.StringIO()
++        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
++            m.cmd_dispatch_lens_spec(plan, repo=str(root), as_json=True)
++        return _j.loads(buf.getvalue().strip().splitlines()[-1]).get("code_files")
++
++    def handoff():
++        r = run_inproc("handoff", "甲_計劃", "--json", vault=root / "docs" / "kg-knowledge")
++        return sorted(x["path"] for x in _j.loads(r.stdout)["files"])
++    real = m._spec_path_dirs
++    seen = {}
++
++    def arch_cands(dirs):
++        """目標架構段抽到哪些候選:把宣告、比對、出口換成記錄器,只看抽候選那一步。"""
++        with patch.object(m, "_arch_targets_at", lambda *_a, **_k: (["規則"], [])), \
++                patch.object(m, "_arch_target_lens_split", lambda cands, _rules: (seen.__setitem__("c", list(cands)), ([], []))[1]), \
++                patch.object(m, "_arch_legacy_apply", lambda _r, _h, _b, targets, _rules: targets), \
++                patch.object(m, "_arch_target_text", lambda *_a, **_k: ""):
++            m._dispatch_lens_spec_arch_text(root, "docs/kg-knowledge/", "改 core/money/src/main/kotlin/Money.kt 與 app/x.kt", dirs=dirs)
++        return seen.get("c")
++    try:
++        check("S2 目標架構段的裸路徑:帶開頭清單時認得 core 底下的,不帶時只有 app 底下的",
++              arch_cands(m._spec_path_dirs(root)) == ["core/money/src/main/kotlin/Money.kt", "app/x.kt"]
++              and arch_cands(None) == ["app/x.kt"], f"{arch_cands(m._spec_path_dirs(root))} {arch_cands(None)}")
++        with patch.object(m, "_dispatch_lens_spec_arch_text", lambda *_a, **k: (seen.__setitem__("d", k.get("dirs")), "")[1]), \
++                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
++            m._dispatch_lens_spec_with_arch(plan, repo=str(root), as_json=True)
++        check("S2 外層把同一份開頭清單交給目標架構段", seen.get("d") == m._spec_path_dirs(root) and "core" in (seen.get("d") or []),
++              str(seen.get("d")))
++        _nh_file(root, "core/my file.kt")
++        hf = m._handoff_files("改 `core/my file.kt`", root, root, m._spec_path_dirs(root))
++        check("S2 接手視圖反引號那條(名字可含空白)也用同一份開頭清單", "core/my file.kt" in str(hf), str(hf))
++        plan2 = _spd_plan(root, "會動 `core/nope/Missing.kt` 與 `zz/q.kt`。", name="乙")
++        buf2 = io.StringIO()
++        with contextlib.redirect_stdout(buf2), contextlib.redirect_stderr(io.StringIO()):
++            m.cmd_dispatch_lens_spec(plan2, repo=str(root), as_json=True)
++        d2 = _j.loads(buf2.getvalue().strip().splitlines()[-1])
++        check("S2 鏡頭判認不得時用專案的開頭清單:core 底下不存在的檔不算認不得",
++              d2.get("unknown_prefix_files") == ["zz/q.kt"], str(d2)[:300])
++        check("S2 鏡頭列得出三個模組的檔", lens() == files, str(lens()))
++        check("S2 接手視圖列得出三個模組的檔", handoff() == sorted(files), str(handoff()))
++        m._spec_path_dirs = lambda _root: ["app", "governance", "lib", "scripts", "skills", "src"]
++        got_l, got_h = lens(), handoff()
++        check("S2 開頭清單換成只有固定六種:兩處同時只剩 app 底下那一支",
++              got_l == [files[0]] and got_h == [files[0]], f"{got_l} {got_h}")
++    finally:
++        m._spec_path_dirs = real
++        shutil.rmtree(root, ignore_errors=True)
++    print("  ✓ t_spec_path_shared")
++
++
++_SPD_UNKNOWN_ROW = ("`login/Login.kt`、`misc/notes.txt`、`https://x.test/a/b.js`、`../x/y.py`、`/abs/y.py`、`./a/b.kt`、`~/a/b.kt`、"
++                    "`$HOME/a.kt`、`build/gen/A.kt`、`.github/x.py`、`login/Login.kt:12`、`Login.kt`")
++_SPD_UNKNOWN_ROW2 = ("`**/*.g.cs`、`a/b*.kt`、`{a,b}/c.kt`、`~x/a.kt`、`github.com/x/y.git`、`C:/x/y.kt`、`1/2.0`、`com/x/Foo.kt`、"
++                     "`rules/api.yml`")
++
++
++def t_spec_path_skipped_said():
++    """[S3] 略過的要講:存在但超過 5 支上限的檔、反引號裡開頭認不得的路徑,鏡頭各印一行並放進 JSON,接手視圖印認不得那一行;
++    名字裡的控制字元不原樣印、整行有字數上限;兩種都沒有時不多印;提交寫法「只在提交裡」那份清單不因為繼續看而變多。
++    判準來源:計劃〈預期值表〉S3 各列。應抓到的錯:收滿就跳出(沒有記超過的)、繼續看時往「只在提交裡」加東西、
++    認不得的過濾條件少一項、名字沒過出口、整行沒截、沒東西也印。"""
++    import shutil
++    print("t_spec_path_skipped_said")
++    m = _load_lumos_inproc()
++    ESC = "\x1b"
++    fixed = ["app", "governance", "lib", "scripts", "skills", "src"]
++    got = m._spec_path_unknown(_SPD_UNKNOWN_ROW.replace("、", " "), fixed)
++    check("S3 認不得的只留兩支(網址、上層、絕對、目前資料夾、家目錄、變數、略過名單、隱藏、帶行號、沒斜線都不列)",
++          got == ["login/Login.kt", "misc/notes.txt"], str(got))
++    got0 = m._spec_path_unknown("`app/a.kt` `zz/b.kt`")
++    check("S3 沒給開頭清單:認得的是固定六種", got0 == ["zz/b.kt"], str(got0))
++    got = m._spec_path_unknown(_SPD_UNKNOWN_ROW2.replace("、", " "), fixed)
++    check("S3 萬用字元、~user、網域名、磁碟代號、全數字副檔名不列;套件路徑與子資料夾相對寫法照列",
++          got == ["com/x/Foo.kt", "rules/api.yml"], str(got))
++    got = m._spec_path_unknown("`zz/readme.md` `zz/../b.kt` `zz/a.kt` `zz/a.kt` `zz/ok.kt`", fixed)
++    check("S3 .md 與中間有上層資料夾段的不列;同一支只列一次", got == ["zz/a.kt", "zz/ok.kt"], str(got))
++    got = m._spec_path_unknown(" ".join(f"`zz/f{i}.kt`" for i in range(205)), fixed)
++    check("S3 認不得的最多記 200 支", len(got) == 200 and got[-1] == "zz/f199.kt", f"{len(got)}")
++    got = m._spec_path_unknown("x" * m._ARCH_TARGET_SPEC_SCAN_MAX + " `zz/late.kt`", fixed)
++    check("S3 只掃正文前面那一段(跟目標架構段同一個上限)", got == [], str(got))
++    line = m._spec_path_unknown_line(["zz/" + "a" * 200 + ".kt"])
++    check("S3 每個名字最長取 120 個字、標明原長", "原長 206 字" in line and "a" * 118 not in line and "a" * 117 in line, line[:260])
++    line = m._spec_path_over_line([f"app/g{i}.kt" for i in range(25)], True)
++    check("S3 超過上限那一行:沒看完時寫「至少」、超過 20 支只列前 20 支",
++          "另有至少 25 支" in line and "列前 20 支" in line and line.count(m._LENS_NAME_OPEN) == 20 and "app/g19.kt" in line
++          and "app/g20.kt" not in line, line[:200])
++    check("S3 超過上限那一行:看完了就不寫「至少」", "另有 1 支" in m._spec_path_over_line(["app/g.kt"], False),
++          m._spec_path_over_line(["app/g.kt"], False))
++    big = _spd_root((), [f"app/h{i:03d}.kt" for i in range(210)])
++    try:
++        text = " ".join(f"app/h{i:03d}.kt" for i in range(210))
++        cf, only, tr, over, more = m._lens_spec_code_files(big, text, None)
++        check("S3 超過上限的最多記 200 支,記滿算沒看完、但不算「算到一半」",
++              len(cf) == 5 and only == [] and tr is False and len(over) == 200 and over[0] == "app/h005.kt" and more is True,
++              f"{len(cf)} {tr} {len(over)} {more}")
++        import time as _t
++        real_mono, calls = _t.monotonic, [0]
++
++        def fake_mono():
++            calls[0] += 1
++            return 0.0 if calls[0] <= 6 else 10.0
++        _t.monotonic = fake_mono
++        try:
++            got7 = m._lens_spec_code_files(big, " ".join(f"app/h{i:03d}.kt" for i in range(7)), None, deadline=5.0)
++        finally:
++            _t.monotonic = real_mono
++        check("S3 收滿之後時間預算用完:停下、記成沒看完,「算到一半」不設",
++              got7 == ([f"app/h{i:03d}.kt" for i in range(5)], [], False, ["app/h005.kt"], True), str(got7))
++    finally:
++        shutil.rmtree(big, ignore_errors=True)
++    check("S3 開頭在清單裡的不算認不得", m._spec_path_unknown("`login/Login.kt` `core/M.kt`", fixed + ["login"]) == ["core/M.kt"],
++          str(m._spec_path_unknown("`login/Login.kt` `core/M.kt`", fixed + ["login"])))
++    roots = []
++
++    def line_of(text, key):
++        return next((ln for ln in text.splitlines() if key in ln), "")
++    try:
++        # ① 7 支存在的檔加認不得的那一列
++        root = _nh_repo()
++        roots.append(root)
++        seven = [f"app/f{i}.kt" for i in range(1, 8)]
++        for f in seven:
++            _nh_file(root, f)
++        plan = _spd_plan(root, "依序 " + "、".join(seven) + "。另見 " + _SPD_UNKNOWN_ROW)
++        _nh_commit(root, "init")
++        r, d = _lr_lens(root, plan)
++        t = d.get("text", "")
++        over = line_of(t, "超過 5 支上限")
++        unk = line_of(t, "開頭不在認得的頂層資料夾裡")
++        check("S3 鏡頭:code_files 是前 5 支、over_cap_files 是第 6、7 支",
++              r.returncode == 0 and d.get("code_files") == seven[:5] and d.get("over_cap_files") == seven[5:], str(d)[:400])
++        check("S3 鏡頭:有一行講另有 2 支超過上限並列出名字、沒有「算到一半」",
++              "另有 2 支" in over and "app/f6.kt" in over and "app/f7.kt" in over and "算到一半" not in t
++              and d.get("scan_truncated") is False, over or t[:400])
++        check("S3 鏡頭:認不得那一行列出那兩支,JSON 同一份",
++              "login/Login.kt" in unk and "misc/notes.txt" in unk and "build/gen" not in unk
++              and d.get("unknown_prefix_files") == ["login/Login.kt", "misc/notes.txt"], unk or str(d)[:400])
++        hj = _spd_handoff(root)
++        ht = _spd_handoff(root, as_json=False)
++        hunk = line_of(ht.stdout, "開頭不在認得的頂層資料夾裡")
++        import json as _j
++        check("S3 接手視圖:文字有認不得那一行、JSON 有同一份清單",
++              "login/Login.kt" in hunk and "misc/notes.txt" in hunk
++              and _j.loads(hj.stdout).get("unknown_prefix_files") == ["login/Login.kt", "misc/notes.txt"], hunk or ht.stdout[:400])
++        # ② 只有認不得的:25 支,第一支夾一個 ESC
++        root = _nh_repo()
++        roots.append(root)
++        names = [f"lo{ESC}gin/X.kt"] + [f"zz{i}/F{i}.kt" for i in range(24)]
++        plan = _spd_plan(root, "只有 " + " ".join(f"`{n}`" for n in names))
++        _nh_commit(root, "init")
++        r, d = _lr_lens(root, plan)
++        unk = line_of(d.get("text", ""), "開頭不在認得的頂層資料夾裡")
++        check("S3 沒有任何找得到的程式檔也印認不得那一行;列 20 個名字、寫明共 25 支;JSON 25 項",
++              r.returncode == 0 and "共 25 支" in unk and unk.count(m._LENS_NAME_OPEN) == 20
++              and len(d.get("unknown_prefix_files") or []) == 25, unk or str(d)[:400])
++        ht = _spd_handoff(root, as_json=False)
++        hunk = line_of(ht.stdout, "開頭不在認得的頂層資料夾裡")
++        check("S3 控制字元不原樣印:鏡頭與接手視圖的輸出都沒有 ESC,而那支名字有列出來",
++              ESC not in d.get("text", ESC) and ESC not in ht.stdout and "gin/X.kt" in unk and "gin/X.kt" in hunk,
++              repr(unk[:200]) + repr(hunk[:200]))
++        # ③ 整行上限:20 支各含 110 個 ESC 的名字,加 1 支存在的檔
++        root = _nh_repo()
++        roots.append(root)
++        _nh_file(root, "app/real.kt")
++        plan = _spd_plan(root, "改 `app/real.kt`。" + " ".join(f"`zz{i}/{ESC * 110}.kt`" for i in range(20)))
++        _nh_commit(root, "init")
++        r, d = _lr_lens(root, plan)
++        unk = line_of(d.get("text", ""), "開頭不在認得的頂層資料夾裡")
++        hunk = line_of(_spd_handoff(root, as_json=False).stdout, "開頭不在認得的頂層資料夾裡")
++        check("S3 整行上限:兩邊那一行都不超過 1500 字加行尾的「…」,鏡頭仍印出找得到的程式檔那一段",
++              0 < len(unk) <= 1501 and unk.endswith("…") and 0 < len(hunk) <= 1501 and hunk.endswith("…")
++              and "計劃提到並找得到的程式檔" in d.get("text", "") and d.get("code_files") == ["app/real.kt"],
++              f"{len(unk)} {len(hunk)} {d.get('code_files')}")
++        # ④ 兩種都沒有:不多印
++        root = _nh_repo()
++        roots.append(root)
++        for f in ("app/a.kt", "app/b.kt"):
++            _nh_file(root, f)
++        plan = _spd_plan(root, "改 `app/a.kt` 與 `app/b.kt`。")
++        _nh_commit(root, "init")
++        r, d = _lr_lens(root, plan)
++        ht = _spd_handoff(root, as_json=False)
++        check("S3 都沒有時不多印這兩行,JSON 兩欄是空清單",
++              "超過 5 支上限" not in d.get("text", "x超過 5 支上限") and "開頭不在認得" not in d.get("text", "")
++              and "開頭不在認得" not in ht.stdout and d.get("over_cap_files") == [] and d.get("unknown_prefix_files") == [],
++              d.get("text", "")[:400])
++        # ⑤ 提交寫法:5 支會談目錄存在的檔之後才出現只在提交裡的那一支
++        root, wt = _lr_repo()
++        roots += [root, wt.parent]
++        five = [f"src/s{i}.py" for i in range(5)]
++        for f in five:
++            _nh_file(root, f)
++        full = _lr_commit(wt, {"src/only_late.py": "x = 1\n",
++                               _LR_PLAN: "# 甲\n會動 " + "、".join(f"`{f}`" for f in five) + "、`src/only_late.py`。\n"})
++        r, d = _lr_lens(root, f"{full}:{_LR_PLAN}")
++        check("S3 提交寫法:收滿之後才出現的「只在提交裡」的檔照舊不列,也不算超過上限",
++              r.returncode == 0 and d.get("code_files") == five and d.get("only_in_commit") == [] and d.get("over_cap_files") == [],
++              str(d)[:400])
++    finally:
++        for r_ in roots:
++            shutil.rmtree(r_, ignore_errors=True)
++    print("  ✓ t_spec_path_skipped_said")
++
++
++def t_reread_orphan_srcset():
++    """[S4] 回頭重讀補測試檔的第三條路:跟列管而且改到的正式碼同一個模組、不同原始碼集、套件路徑完全相同的測試檔才補。
++    判準來源:計劃〈預期值表〉S4 各列。應抓到的錯:模組沒整段比(core 對到 app)、套件用前綴比(子套件也補)、沒要求語言資料夾、
++    列管的測試檔也拿來配、同一個原始碼集也補;走 reread-prepare 的那一列抓「函式寫了但沒接進補測試檔」。"""
++    import shutil
++    print("t_reread_orphan_srcset")
++    m = _load_lumos_inproc()
++
++    def pair(mine, cand):
++        return m._note_reread_srcset_pair(cand, m._note_reread_srcset_cuts({mine}))
++    foo = "app/src/main/java/com/x/Foo.kt"
++    rows = [(foo, "app/src/test/java/com/x/FooTest.kt", True, "同模組同套件不同原始碼集"),
++            (foo, "app/src/test/kotlin/com/x/FooTest.kt", True, "語言資料夾不同"),
++            (foo, "app/src/androidTest/java/com/x/FooTest.kt", True, "裝置測試原始碼集"),
++            (foo, "core/src/test/java/com/x/FooTest.kt", False, "模組不同"),
++            (foo, "app/src/test/java/com/y/FooTest.kt", False, "套件不同"),
++            (foo, "app/src/test/java/com/x/sub/FooTest.kt", False, "子套件"),
++            (foo, "app/src/main/java/com/x/FooTest.kt", False, "同一個原始碼集(這條路不補;同資料夾由第一條路管)"),
++            ("feature/login/src/main/java/com/x/Foo.kt", "feature/login/src/test/java/com/x/FooTest.kt", True, "巢狀模組"),
++            ("feature/login/src/main/java/com/x/Foo.kt", "login/src/test/java/com/x/FooTest.kt", False, "模組只對到後半段"),
++            ("a/core/src/main/java/com/x/Foo.kt", "b/core/src/test/java/com/x/FooTest.kt", False, "模組同深度、上層資料夾不同"),
++            ("src/main/java/com/x/Foo.kt", "src/test/java/com/x/FooTest.kt", True, "模組就是專案根"),
++            ("app/src/main/java/Foo.kt", "app/src/test/java/FooTest.kt", True, "兩邊都直接在語言資料夾底下"),
++            ("app/src/main/Foo.kt", "app/src/test/FooTest.kt", False, "兩邊都沒有語言資料夾"),
++            ("app/src/main/java/Foo.kt", "app/src/test/FooTest.kt", False, "測試檔那邊沒有語言資料夾"),
++            ("app/src/main/Foo.kt", "app/src/test/java/FooTest.kt", False, "列管那邊沒有語言資料夾"),
++            ("app/src/test/java/com/x/FooTest.kt", "app/src/androidTest/java/com/x/BarTest.kt", False, "列管的檔自己在測試原始碼集"),
++            ("pkg/a.py", "pkg/test_a.py", False, "不是 Gradle 版型(由原本第一條路補,不走這條)")]
++    for mine, cand, want, name in rows:
++        check(f"S4 {name}:{'補' if want else '不補'}", pair(mine, cand) is want, f"{mine} × {cand} → {pair(mine, cand)}")
++    root = _nh_repo()
++    try:
++        kt = "class X\n"
++        for f in ("app/src/main/java/com/x/Foo.kt", "app/src/test/java/com/x/FooTest.kt",
++                  "core/src/main/java/com/x/M.kt", "core/src/test/java/com/x/FooTest.kt"):
++            _nh_file(root, f, kt)
++        _nh_node(root, "A", about=["app/src/main/java/com/x/Foo.kt"], body="A 的第一行")
++        _nh_node(root, "B", about=["core/src/main/java/com/x/M.kt"], body="B 的第一行")
++        _nh_commit(root, "init")
++        base = _na_head(root)
++        for f in ("app/src/main/java/com/x/Foo.kt", "app/src/test/java/com/x/FooTest.kt", "core/src/test/java/com/x/FooTest.kt"):
++            _rr_touch(root, f, "// 改")
++        _rr_touch(root, _rr_note("A"), "追加")
++        _nh_commit(root, "r")
++        rc, out, files = _rr_prepare(root, f"{base}..HEAD")
++        body = _rr_body(files[0]) if files else ""
++        diff = body.split("===== (一) 程式 diff =====\n", 1)[-1].split("\n===== (二)", 1)[0]
++        check("S4 走 reread-prepare:同模組同套件的測試檔的改動補進材料、開頭那句有它",
++              "b/app/src/test/java/com/x/FooTest.kt" in diff
++              and "另加同套件目錄裡沒有家的測試檔(app/src/test/java/com/x/FooTest.kt)" in body, (out + body)[:900])
++        check("S4 走 reread-prepare:別的模組的同名測試檔不進材料、只列檔名",
++              "core/src/test/java/com/x/FooTest.kt" not in diff and "core/src/test/java/com/x/FooTest.kt" in body, body[:900])
++    finally:
++        shutil.rmtree(root, ignore_errors=True)
++    print("  ✓ t_reread_orphan_srcset")
++
++
++def _gsm_pick(m, root, near=(), gtype="pure", profile="kotlin-junit", near_why=None, prof=None):
++    """在程序裡叫 _detect_test_dir → (相對 root 的結果或 None, 標準錯誤)。near 給相對 root 的字串。"""
++    import contextlib
++    import io
++    err = io.StringIO()
++    with contextlib.redirect_stderr(err):
++        got = m._detect_test_dir(root, gtype, prof or m.TEST_PROFILES[profile], near=[root / n for n in near] if near is not None else None,
++                                 near_why=near_why)
++    return (got.relative_to(root).as_posix() if got is not None else None), err.getvalue()
++
++
++def _gsm_repo(dirs, about, git=True, platform_root=None, gtype="pure"):
++    """guard scaffold 用的假專案:圖譜一篇帶合約的筆記(about_code 照給)、Kotlin 測試平台設定、範本、指定的資料夾。"""
++    import json as _j
++    import subprocess as sp
++    root = Path(tempfile.mkdtemp(prefix="gctl-gsm-"))
++    if git:
++        sp.run(["git", "init", "-q", str(root)], capture_output=True)
++    vault = root / "docs" / "kg-knowledge"
++    for sub in ("Systems", "MOC"):
++        (vault / sub).mkdir(parents=True)
++    (vault / "MOC" / "idx.md").write_text("---\ntype: moc\n---\n# idx\n", encoding="utf-8")
++    ab = "about_code: []" if not about else "about_code:\n" + "\n".join(f"  - {a}" for a in about)
++    (vault / "Systems" / "Pay.md").write_text(
++        f"---\ntype: system\nstatus: done\n{ab}\nsummary: |-\n  KEY:★INVARIANT★ 金額不得為負\n---\n# Pay\n", encoding="utf-8")
++    cfg = ({"platforms": {"kt": {"profile": "kotlin-junit", "root": platform_root}}, "default_platform": "kt"}
++           if platform_root else {"test_profile": "kotlin-junit"})
++    (root / ".lumos" / "guard-templates").mkdir(parents=True)
++    (root / ".lumos" / "config.json").write_text(_j.dumps(cfg), encoding="utf-8")
++    proot = root / platform_root if platform_root else root
++    (proot / ".lumos" / "guard-templates").mkdir(parents=True, exist_ok=True)
++    (proot / ".lumos" / "guard-templates" / f"{gtype}.tmpl").write_text("// {{NODE}}\nclass {{CLASS}} { @Test fun {{METHOD}}() {} }\n",
++                                                                        encoding="utf-8")
++    for d in dirs:
++        (root / d).mkdir(parents=True, exist_ok=True)
++    return root, vault
++
++
++def _gsm_scaffold(vault, *extra, gtype="pure"):
++    return run(vault, "guard", "scaffold", "--node", "Systems/Pay", "--invariant", "金額不得為負", "--method", "GsmGuard",
++               "--type", gtype, "--claim", "負數金額會被擋", *extra)
++
++
++def _gsm_new(root):
++    return sorted(p.relative_to(root).as_posix() for p in root.rglob("GsmGuardTests.kt"))
++
++
++def t_guard_scaffold_module_dir():
++    """[S5] Kotlin、Java 的測試骨架放哪個資料夾:候選只有一個或全在同一個模組時照舊;分散在好幾個模組時照合約筆記列管的檔所在的模組挑,
++    挑不出(切不出模組、分散、那個模組沒有測試資料夾、找不到 git 目錄、都不在平台根底下)就擋下、不寫檔、列出全部候選。
++    判準來源:計劃〈預期值表〉S5 各列。應抓到的錯:第一個找得到的名字就停、套件資料夾叫 test 或 src 的被當候選、模組用前綴比、
++    空路徑(根模組)被當成切不出、候選同模組還去看列管的檔、指到根外的候選讓它丟例外、Python 那種找法被改到。"""
++    import os as _os
++    import shutil
++    import unicodedata as _ud
++    print("t_guard_scaffold_module_dir")
++    m = _load_lumos_inproc()
++    roots = []
++
++    def tree(*dirs):
++        r = _spd_root(dirs)
++        roots.append(r)
++        return r
++    try:
++        two = ("app/src/test", "core/src/test")
++        r = tree(*two)
++        got, err = _gsm_pick(m, r, ["core/src/main/java/M.kt"])
++        check("S5 列管的檔在 core:回 core/src/test、標準錯誤講放在哪個模組", got == "core/src/test" and "模組 core" in err, f"{got} {err}")
++        link = r.parent / (r.name + "-ln")   # 專案根本身是符號連結:候選照樣找得到(比對前兩邊都解成實體路徑)
++        link.symlink_to(r, target_is_directory=True)
++        try:
++            got, err = _gsm_pick(m, link, ["core/src/main/java/M.kt"])
++        finally:
++            link.unlink()
++        check("S5 專案根是符號連結:照樣回 core/src/test", got == "core/src/test", f"{got} {err}")
++        got, err = _gsm_pick(m, r, ["app/src/main/java/A.kt", "core/src/main/java/M.kt"])
++        check("S5 列管的檔在兩個模組:擋、列出兩個候選、講分散",
++              got is None and all(c in err for c in two) and "分散在好幾個模組" in err, f"{got} {err}")
++        for near, name in ((["lib/tool.py"], "不在原始碼集裡的檔"), ([], "筆記沒有 about_code"), (["core"], "只寫到模組資料夾"),
++                           (["core/**"], "萬用樣式停在 src 之前"), (["app/src/debug/java/A.kt"], "只有建置變體資料夾裡的檔")):
++            got, err = _gsm_pick(m, r, near)
++            check(f"S5 {name}:擋、講切不出模組、列出兩個候選", got is None and "切不出模組" in err and all(c in err for c in two),
++                  f"{got} {err}")
++        got, err = _gsm_pick(m, r, ["core/src/main/**"])
++        check("S5 萬用樣式寫到原始碼集:切得出模組", got == "core/src/test", f"{got} {err}")
++        got, err = _gsm_pick(m, r, ["feature/src/main/java/F.kt"])
++        check("S5 那個模組沒有測試資料夾:擋", got is None and "沒有測試資料夾" in err, f"{got} {err}")
++        got, err = _gsm_pick(m, r, ["core/src/main/java/M.kt", "core2/src/main/java/N.kt"])
++        check("S5 core 與 core2 是兩個模組(整段比):擋", got is None and "分散在好幾個模組" in err, f"{got} {err}")
++        got, err = _gsm_pick(m, r, None, near_why="找不到 git 目錄的說明句")
++        check("S5 算不出列管的檔在哪:擋、照印呼叫端給的原因", got is None and "找不到 git 目錄的說明句" in err, f"{got} {err}")
++        outside = tree()
++        got, err = _gsm_pick(m, r, [str(outside / "core/src/main/java/M.kt")])
++        check("S5 列管的檔都不在平台根底下:擋、講不在平台根底下", got is None and "不在平台根底下" in err, f"{got} {err}")
++        r = tree("app/src/androidTest", "core/src/test")
++        for g in ("behavioral", "state"):
++            got, err = _gsm_pick(m, r, ["core/src/main/java/M.kt"], gtype=g)
++            check(f"S5 {g}:每個名字都找,被測檔在 core 就寫 core/src/test(不是別的模組的 androidTest)", got == "core/src/test",
++                  f"{got} {err}")
++        r = tree("app/src/androidTest", "app/src/test", "core/src/test")
++        got, err = _gsm_pick(m, r, ["app/src/main/java/A.kt"], gtype="behavioral")
++        check("S5 同一個模組有兩個名字:照設定裡名字的順序", got == "app/src/androidTest", f"{got} {err}")
++        r = tree("app/src/test")
++        got, err = _gsm_pick(m, r, ["core/src/main/java/M.kt"])
++        check("S5 只有一個候選:不檢查模組、不印訊息", got == "app/src/test" and err == "", f"{got} {err}")
++        r = tree("src/test", "src/main/java/org/acme/test")
++        got, err = _gsm_pick(m, r, [])
++        check("S5 套件資料夾叫 test 的不算候選", got == "src/test" and err == "", f"{got} {err}")
++        r = tree("core/src/test", "app/src/main/java/com/test")
++        got, err = _gsm_pick(m, r, ["core/src/main/java/M.kt"])
++        check("S5 別的模組裡套件叫 test 的不算候選", got == "core/src/test" and err == "", f"{got} {err}")
++        r = tree("a/src/test", "a/src/main/java/src/test")
++        got, err = _gsm_pick(m, r, [])
++        check("S5 套件資料夾叫 src 的不算候選", got == "a/src/test" and err == "", f"{got} {err}")
++        r = tree("src/test", "src/androidTest")
++        got_b, err_b = _gsm_pick(m, r, [], gtype="behavioral")
++        got_p, err_p = _gsm_pick(m, r, [])
++        check("S5 單模組兩個測試資料夾、筆記沒有 about_code:行為類照舊回 src/androidTest、純邏輯類回 src/test,都不擋",
++              got_b == "src/androidTest" and got_p == "src/test" and err_b == "" and err_p == "", f"{got_b} {got_p} {err_b}{err_p}")
++        r = tree("app/src/test", "app/src/androidTest", "core/src/main")
++        got, err = _gsm_pick(m, r, ["core"], gtype="behavioral")
++        check("S5 候選全在同一個模組:不看列管的檔", got == "app/src/androidTest" and err == "", f"{got} {err}")
++        r = tree("src/test", "core/src/test")
++        got, err = _gsm_pick(m, r, ["src/main/java/A.kt"])
++        check("S5 根模組(空路徑)是有效的模組", got == "src/test" and "(專案根)" in err, f"{got} {err}")
++        r = tree("app/src/test", "core/src")
++        _os.symlink(str(tree("x")), str(r / "core/src/test"))
++        got, err = _gsm_pick(m, r, ["core/src/main/java/M.kt"])
++        check("S5 指到平台根外的候選丟掉、不丟例外:只剩 app/src/test", got == "app/src/test", f"{got} {err}")
++        nfd, nfc_ = _ud.normalize("NFD", "café"), _ud.normalize("NFC", "café")
++        r = tree(f"{nfd}/src/test", "core/src/test")
++        got, err = _gsm_pick(m, r, [f"{nfc_}/src/main/java/A.kt"])
++        check("S5 模組名磁碟上是 NFD、筆記寫 NFC:對得上", got is not None and _ud.normalize("NFC", got) == f"{nfc_}/src/test",
++              f"{got!r} {err}")
++        r = tree("app/src/test", "build/gen/src/test")
++        got, err = _gsm_pick(m, r, [])
++        check("S5 略過名單裡的資料夾底下的不算候選", got == "app/src/test" and err == "", f"{got} {err}")
++        r = tree("app/src/test", "app/src/androidTest")
++        swapped = {**m.TEST_PROFILES["kotlin-junit"], "dirs": {"pure": (["test", "androidTest"], [])}}
++        got, err = _gsm_pick(m, r, [], prof=swapped)
++        check("S5 同模組多個名字:照設定裡名字的順序,不是照字母", got == "app/src/test", f"{got} {err}")
++        r = tree("src/tests", "pkg/src/tests")
++        got, err = _gsm_pick(m, r, [], profile="python")
++        check("S5 沒有 src 要求的測試平台設定:就算資料夾在 src 底下也照舊(警告、取排序第一個)",
++              got == "pkg/src/tests" and "偵測到多個測試目錄" in err and "取 " in err, f"{got} {err}")
++        r = tree("a/src/test", "b/src/test")
++        got, err = _gsm_pick(m, r, [], profile="dart")
++        check("S5 沒有 src 要求的設定找的名字剛好叫 test、分散在兩個模組:照舊警告取第一個、不擋",
++              got == "a/src/test" and "偵測到多個測試目錄" in err and "取 " in err, f"{got} {err}")
++        r = tree("tests", "pkg/tests")
++        got, err = _gsm_pick(m, r, ["pkg/a.py"], profile="python")
++        check("S5 Python 的找法不變:多候選印警告取排序第一個", got == "pkg/tests" and "偵測到多個測試目錄" in err, f"{got} {err}")
++        build_dirs = {"app", "core", "feature/login"}
++        for rel, want in (("app/src/main/java/A.kt", "app"), ("core/src/main/java/M.kt", "core"),
++                          ("feature/login/src/main/java/L.kt", "feature/login")):
++            _k, parts, i = m._srcset_hit(rel)
++            cut = "/".join(parts[:i - 1])
++            check(f"S5 標準版型上兩種認模組的方式答案相同:{rel}", cut == want == m._gradle_module_of(build_dirs, rel),
++                  f"{cut} {m._gradle_module_of(build_dirs, rel)}")
++        # 走指令:寫進對的模組、擋下時回 2 不寫檔、--out 照舊、平台根在子資料夾、找不到 git 目錄
++        root, vault = _gsm_repo(two, ["core/src/main/java/M.kt"])
++        roots.append(root)
++        rr = _gsm_scaffold(vault)
++        check("S5 指令:回 0、骨架寫在 core/src/test、app 底下沒有新檔",
++              rr.returncode == 0 and _gsm_new(root) == ["core/src/test/GsmGuardTests.kt"], f"{rr.returncode} {_gsm_new(root)} {rr.stderr}")
++        root, vault = _gsm_repo(two, ["app/src/main/java/A.kt", "core/src/main/java/M.kt"])
++        roots.append(root)
++        rr = _gsm_scaffold(vault)
++        check("S5 指令:列管的檔在兩個模組 → 回 2、沒有新檔、標準錯誤列出兩個候選",
++              rr.returncode == 2 and _gsm_new(root) == [] and all(c in rr.stderr for c in two), f"{rr.returncode} {rr.stderr}")
++        rr = _gsm_scaffold(vault, "--out", str(root / "core/src/test"))
++        check("S5 指令:帶 --out 照舊寫進指定的資料夾",
++              rr.returncode == 0 and _gsm_new(root) == ["core/src/test/GsmGuardTests.kt"], f"{rr.returncode} {rr.stderr}")
++        root, vault = _gsm_repo(("android/app/src/test", "android/core/src/test"), ["android/core/src/main/java/M.kt"],
++                                platform_root="android")
++        roots.append(root)
++        rr = _gsm_scaffold(vault)
++        check("S5 指令:平台根在子資料夾、about_code 相對 repo 根 → 寫在 android/core/src/test",
++              rr.returncode == 0 and _gsm_new(root) == ["android/core/src/test/GsmGuardTests.kt"],
++              f"{rr.returncode} {_gsm_new(root)} {rr.stderr}")
++        root, vault = _gsm_repo(two, ["core/src/main/java/M.kt"], git=False)
++        roots.append(root)
++        rr = _gsm_scaffold(vault)
++        check("S5 指令:找不到 git 目錄 → 回 2、沒有新檔、講找不到 git 目錄",
++              rr.returncode == 2 and _gsm_new(root) == [] and "找不到 git 目錄" in rr.stderr, f"{rr.returncode} {rr.stderr}")
++        root, vault = _gsm_repo(("src/test", "src/androidTest"), [], git=False, gtype="behavioral")
++        roots.append(root)
++        rr = _gsm_scaffold(vault, gtype="behavioral")
++        check("S5 指令:單模組、沒有 git 目錄、筆記沒有 about_code → 行為類照舊寫進 src/androidTest",
++              rr.returncode == 0 and _gsm_new(root) == ["src/androidTest/GsmGuardTests.kt"], f"{rr.returncode} {rr.stderr}")
++    finally:
++        for r_ in roots:
++            shutil.rmtree(r_, ignore_errors=True)
++    print("  ✓ t_guard_scaffold_module_dir")
++
++
+ _SRCSET_S5_PATHS = ["app/src/main/java/a/testing/TestHelper.kt", "app/src/main/java/a/Contest.kt", "app/src/latest/kotlin/a/L.kt",
+                     "app/src/androidTest/kotlin/a/helper.py", "src/loadTest/Runner.java", "app/src/main/java/a/src/test/java/X.kt",
+                     "benchmark/src/main/java/a/StartupBenchmark.kt"]
+ _SRCSET_NAME_RE_PATTERN = r"(?:test|androidTest)(?:[A-Z]\w*)?|[a-z][A-Za-z0-9]*Test"
+ 
+ 
+ def _srcset_judges(m, lay):
+     """四支改過的判斷(風險掃描那一家、每支檔有家、實機驗收預設排除、選擇點),順序固定。"""
+     return [("風險掃描", lambda r: bool(m._scan_test_path(r))), ("每支檔有家", lambda r: bool(m._nodehome_is_test(r, lay))),
+             ("實機驗收預設排除", lambda r: bool(m._e2e_default_excluded(r))), ("選擇點", lambda r: bool(m._choice_is_test(r, lay)))]
+@@ -23247,21 +23837,22 @@ def t_srcset_decl_cli():
+         check("S5 情境段的快取鍵:有宣告時跟不帶宣告的鍵不同,沒宣告時相同(舊快取照用)",
+               None not in with_d["快取鍵"] and with_d["快取鍵"][0] != with_d["快取鍵"][1] and no_d["快取鍵"][0] == no_d["快取鍵"][1],
+               f"{with_d['快取鍵']} {no_d['快取鍵']}")
+     finally:
+         _ck_cleanup(*roots)
+ 
+ 
+ # 把宣告往下傳的函式:在手上有宣告的函式裡呼叫它們,就得把宣告交下去(參數有預設值,漏傳不會報錯、只會安靜照名字規則判)
+ _SRCD_CARRIERS = frozenset({"_scan_test_path", "_kt_sit_path_ok", "_kt_sit_cache_key", "_nodehome_layout", "_nodehome_required",
+                             "_nodehome_route_tests", "_nodehome_staged_route_tests", "_nodehome_group_route_tests",
+-                            "_nodehome_evaluate", "_review_role_changed_files", "_stack_platform_excluded"})
++                            "_nodehome_evaluate", "_review_role_changed_files", "_stack_platform_excluded",
++                            "_nodehome_mark_note_content"})
+ _SRCD_DECL_NAMES = frozenset({"srcset_decl", "route_srcset_decl"})
+ # 刻意不傳的呼叫(函式, 被呼叫者):路由證據取「可當證據的檔」時 include_tests=True,測試與正式碼都收,宣告不影響結果
+ _SRCD_NO_PASS_OK = frozenset({("_nodehome_route_tests", "_nodehome_required")})
+ 
+ 
+ def _srcd_calls_missing_decl(tree):
+     """語法樹裡「手上有宣告(參數或區域變數叫 srcset_decl、route_srcset_decl)卻沒交給下一支」的呼叫:[(所在函式, 被呼叫者)]。"""
+     import ast
+     out = []
+     for fn in ast.walk(tree):
+@@ -72859,22 +73450,24 @@ def t_handoff_view():
+     try:
+         r = run(vault, "handoff", "p_計劃", "--json", "--transcript", str(t_ok))
+         check("handoff rc0", r.returncode == 0, r.stderr)
+         d = _j.loads(r.stdout)
+         by = {x["path"]: x for x in d["files"]}
+         check("點名的九個都在(不存在/筆記/穿越的不收)", sorted(by) == sorted([
+             "scripts/f1.py", "scripts/f2.py", "scripts/f3.py", "scripts/f4.py", "scripts/f5.py",
+             "scripts/f6.py", "scripts/f7.py", "scripts/newdir/n8.py", "scripts/資料 處理.py"]), r.stdout)
+         check("★反引號裡帶空白與中文的路徑也收、git 狀態對得上(r1 外家 #4)★", by["scripts/資料 處理.py"]["state"] == "未追蹤", r.stdout)
+         _lm = _load_lumos()
+-        check("漂移守衛:反引號抽取的每個前綴,派工鏡頭正則都認得(兩份前綴表沒分岔)",
+-              all(_lm._LENS_SPEC_CODE_RE.search(f" {p}/x.py") for p in _lm._HANDOFF_TICK_PREFIXES), str(_lm._HANDOFF_TICK_PREFIXES))
++        check("漂移守衛:接手視圖與派工鏡頭的三條正規式是同一支對同一份開頭算的(沒有第二份開頭表)",
++              [x.pattern for x in _lm._spec_path_res(_lm._LENS_SPEC_CODE_DIRS)]
++              == [_lm._LENS_SPEC_CODE_RE.pattern, _lm._LENS_SPEC_CODE_BT_RE.pattern, _lm._HANDOFF_TICK_RE.pattern]
++              and not hasattr(_lm, "_HANDOFF_TICK_PREFIXES"), _lm._HANDOFF_TICK_RE.pattern)
+         check("前提仍成立:派工鏡頭正則自己抓不到空白+中文的路徑(哪天抓得到了,反引號抽取就是多餘的)",
+               _lm._LENS_SPEC_CODE_RE.search("`scripts/資料 處理.py`") is None, "lens 正則現在抓得到了")
+         check("★第 6 個以後也在(釘掉派工鏡頭的 5 檔上限)★", "scripts/f6.py" in by and "scripts/f7.py" in by, r.stdout)
+         check("乾淨", by["scripts/f1.py"]["state"] == "乾淨", r.stdout)
+         check("已改(沒 staged)", by["scripts/f2.py"]["state"] == "已改", r.stdout)
+         check("已改(staged 也算已改)", by["scripts/f3.py"]["state"] == "已改", r.stdout)
+         check("已刪(index 還有、樹上沒了)", by["scripts/f5.py"]["state"] == "已刪", r.stdout)
+         check("已改名(git mv 後計劃點名的舊路徑仍列、指向新路徑)",
+               by["scripts/f6.py"]["state"] == "已改名" and by["scripts/f6.py"]["renamed_to"] == "scripts/f6b.py", r.stdout)
+         check("★未追蹤(diff HEAD 看不到的那種)★", by["scripts/f7.py"]["state"] == "未追蹤", r.stdout)
