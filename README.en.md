@@ -195,7 +195,7 @@ Every finding needs an outcome: a fix, a reason for leaving it, or evidence that
   </a>
 </p>
 
-- **Assess risk first**: Before a push, fixed rules scan newly added code for patterns prone to problems.
+- **Assess risk first**: Before a push, fixed rules scan newly added code for patterns prone to problems. A project can also list sensitive paths (for example its payment or login folders) in `.lumos/risk-paths.json`; changing a listed file, or the list itself, counts as high risk. The list takes effect once it is merged to mainline; see the [command reference](docs/command-reference.md) for the syntax.
 - **Choose how many AI reviewers to assign**: Ordinary changes get 1 to 2; high-risk changes get at least 7 per round: 5 look for problems, 1 checks architectural consistency, and 1 checks security. A finalized design spec adds 1 reviewer to check against it.
 - **Machine findings come first in the assignment**: `lumos evidence-pack` gathers the results of the new-linter-warning check and the risk-rule scan into an evidence pack, which is placed at the very top of each reviewer's assignment, so reviewers see what the machine already found before they look for problems; it records only the rule, file and line, never code excerpts. A project can turn it off with `evidence_pack.gate: off` in `.lumos/config.json`.
 - **High-risk changes need a review outcome to push**: Record a pass or a skip with a written reason before pushing; otherwise, the Git hook blocks the push. From 2026-12-13, a pass also has to come from a review opened at the high-risk tier; a pass recorded after a lighter-tier review does not count.

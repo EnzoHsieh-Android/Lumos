@@ -1,0 +1,1320 @@
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index 76f6963a9..2332e7384 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -145,21 +145,21 @@ flowchart TB
+ 
+ **工作進行中,系統在四個時點主動把東西推到你眼前**(前三個只提醒;收工那個會擋一次,同一個會談第二次才放行):
+ 
+ - 一進場:提醒程式碼為主、筆記補脈絡
+ - 改檔之前:「你要改的這個檔會波及哪幾篇」
+ - 派審查員之前:把牽連到的規則和事故自動附上去
+ - 收工時:改了程式卻沒動筆記,擋一次要你補或說明
+ 
+ **真正硬擋的關卡有兩個**:提交時、推送時。
+ 
+-**推送時的風險分級有四個來源**(下圖第 ④ 道的「高風險改動」怎麼判):新增的程式行命中風險寫法、改到帶殘留決策的合約或它守的檔、專案宣告的 linter 報了推送閘接不住的新告警,以及專案在 `.lumos/risk-paths.json` 人工宣告的敏感路徑——改到清單裡的檔、或改到清單檔本身,都升最高級。清單讀跟主線分岔點那一版,合進主線後才生效;寫法與代價見[指令參考](docs/指令參考.md)。
++**推送時的風險分級有四個來源**(下圖第 ④ 道的「高風險改動」怎麼判):新增的程式行命中風險寫法、改到帶殘留決策的合約或它守的檔、專案宣告的 linter 報了推送閘接不住的新告警,以及專案在 `.lumos/risk-paths.json` 人工宣告的敏感路徑——改到清單裡的檔、或改到清單檔本身,都升最高級。清單讀跟主線分岔點那一版(推送範圍起點那一版、空樹起點時的主線頂端也併進來,只會多升),合進主線後才生效;寫法與代價見[指令參考](docs/指令參考.md)。
+ 
+ **全套測試怎麼分給各台**:測試執行器的 `--shard i/n` 照 `governance/test-durations.json`(各支實測秒數)把測試分成總耗時接近的幾份,沒有這張表就照名字輪流分;`lumos test-durations refresh` 把本機跑出的秒數合進那張表(詳見 [[Projects/推送與CI提速_計劃]])。
+ 
+ **推上去之後**,`lumos ci-wait` 把雲端測試的結論拉回同一輪工作裡修(要專案在 `.lumos/config.json` 宣告 `ci` 區塊才啟用)。
+ 
+ > ⚠ **最後那段是「看得到」,不是「擋得住」**:`ci-wait` 只把雲端結論拉回來讓你當輪修,**它擋不了推送、也擋不了合併**;查不到結果時一律放行,不誤擋。
+ > 要做到「紅燈進不了主幹」,得去 GitHub 開分支保護——那是平台設定,這個工具不碰。
+ 
+ ```mermaid
+ flowchart TB
+diff --git a/docs/command-reference.md b/docs/command-reference.md
+index e661a8b78..ed476e9d2 100644
+--- a/docs/command-reference.md
++++ b/docs/command-reference.md
+@@ -147,21 +147,21 @@ lumos anchor verify|approve      # tamper fingerprints for test and check files
+ lumos ci-wait / ci-status        # wait for CI after a push / check the last result
+ ```
+ 
+ Use `lumos ci-wait` rather than `gh run list` — the result has to land in the governance ledger.
+ 
+ Besides code patterns, a project can list its own sensitive paths: put `{"paths": ["src/Payments/**", "**/payment/**", "src/Auth/"]}` in `.lumos/risk-paths.json`, and `lumos pitfalls --diff` reports high whenever a listed file changes, naming the files in the reason.
+ 
+ - **Pattern syntax**: only three forms are accepted — a path with a fixed first segment plus `*` or `?` (a star crosses slashes), one leading `**/` (any depth), and a trailing `/**` or trailing slash (the whole folder). Each pattern needs at least two segments, and the first segment after a leading `**/` must be a fixed name. A `**` in the middle, square brackets, braces, a leading exclamation mark, backslashes, a `.` or `..` segment, doubled slashes, and leading or trailing whitespace are rejected. At most 200 patterns, at most 256 KiB, and `paths` is the only key allowed.
+ - **What is compared**: files added, modified or deleted in the range, and both the old and new path of a rename; test files and docs are compared too. Case sensitivity follows the operating system (case-sensitive on macOS and Linux, case-insensitive on Windows). A submodule update only shows up as the submodule path itself, so list that path as its own pattern to guard it.
+ - **Changing the list is itself high**: a push that adds, modifies, deletes or renames this file is high, including the push that first creates it.
+-- **Takes effect after merging to mainline**: the list is read from the fork point between the branch and mainline, so patterns the branch itself adds or removes do not count this time. With no local main or master, the start of the range is read; on the very first push of a repo, the pushed version is read.
++- **Takes effect after merging to mainline**: the list is read from the fork point between the branch and mainline, so patterns the branch itself adds or removes do not count this time. With no local main or master, the start of the range is read; on the very first push of a repo, the pushed version is read. Two more versions are merged in, which can only raise the level: the start of the range when it is not the fork point (so a stale local main still sees the list), and, when the range starts from the empty tree, every mainline tip found locally (main and master, local and remote-tracking, at most 8).
+ - **When it cannot be read, review more**: a list that exists in that version but cannot be parsed, a fork point that cannot be computed while the project has a list, or a failure to list the changed files all count as a hit (except for pushes that only touch ledgers and review records). No list file in that version means nothing is declared.
+ - **Cost**: a list that is too broad makes every push high; once a push is high, a failing test bound to a hard contract blocks instead of only warning, and the review needs the full top-tier lineup. A mistyped pattern (for example a misspelled folder) produces no message, so check the paths yourself after writing them.
+ - **When dispatching reviewers**: reviewers do not see the tier reason, so when the list is what raised the tier, the orchestrating AI must copy the reason sentence into each reviewer's assignment.
+ - `lumos pitfalls --diff <range> --json` gains a `risk_paths` field: the state of reading the list, which version was read, the files that matched (at most 50 listed, plus a total), and whether the list itself changed.
+ 
+ Security guardrails (read-only; passing evidence does not mean the product is secure; how to register a guardrail is in the [security guardrail handbook](../skills/lumos-project-notes/commands/10-資安護欄.md), Chinese):
+ 
+ ```bash
+ lumos security list [--all] [--questions]   # which security guardrails the project registered, how far evidence checks got, which entry points have none (runs no tests)
+ lumos security evidence                     # check each tool result: does it qualify, does it match the current version (the push-time evidence check uses the same logic)
+diff --git a/docs/lumos-toolchain-knowledge/Projects/人工指定高風險路徑_計劃.md b/docs/lumos-toolchain-knowledge/Projects/人工指定高風險路徑_計劃.md
+index 9b01a152c..6e685feaf 100644
+--- a/docs/lumos-toolchain-knowledge/Projects/人工指定高風險路徑_計劃.md
++++ b/docs/lumos-toolchain-knowledge/Projects/人工指定高風險路徑_計劃.md
+@@ -63,35 +63,41 @@ REVISIT:2027-03-18 宣告路徑上線後,在有宣告的專案用 git 歷史離
+ - 讀某一版的 JSON 檔:`_lumos_config_at_ref` 分四態(讀到、那版沒有、檔在但讀不懂、git 失敗),`rel` 參數可換檔名。它只讀版本,不讀工作目錄。
+ - 路徑樣式:`_config_glob_error` 擋非字串、空白、./ 或 / 開頭、反斜線;`_path_special_chars` 擋五類字元(控制、格式、行分隔、段分隔、代理),韓文填充字這類看不見但歸在一般字母的不擋;「沒有斜線、第一段有萬用字元算太寬」是直接寫在 `_arch_targets_config` 裡的一行判斷,不是共用函式。比對用 `_glob_first_match`(標準函式庫的 fnmatch:星號會跨斜線;開頭的 `**/` 去掉再試一次;中間的 `/**/` 至少要有一層資料夾才中);`_arch_target_rule_index` 在它外面多一層只收程式檔的過濾。
+ - 改到哪些檔:殘留分級用 `git diff --name-only -z --no-renames`,刪除與改名的新舊路徑都列得到。分級函式收到的檔清單是從差異的增行與刪行收的,純改名、只改權限、非程式副檔名、測試與簿記檔都不在裡面,不能拿來比清單。
+ - 簽名(這份最後沒用,留作為什麼不用的依據):`governance/anchor-baseline.json` 記每支裁判檔的雜湊。`lumos anchor approve --note` 對 `_anchor_files_for` 給的清單重算雜湊寫回,並記一筆治理帳;清單在工具鏈自己是全部測試檔與掛鉤,在消費專案是會裝進去的那幾支掛鉤。`lumos anchor verify` 只逐條比基準線裡登記過的檔(另查掛鉤資料夾有沒有多檔少檔),沒有基準線檔時直接回 0;它比的是工作目錄的檔。
+ - 外來文字印出前的既有做法:`_kill_esc` 把控制字元與雙向覆寫字元換成反斜線加 u 加四位十六進位的寫法;預設只處理上面那五類,名字出口另帶 `hidden=True, wide=True` 連看不見的填充字與寬字元一起處理。
+ - 分級的輸出誰看得到:推送前掛鉤呼叫 `lumos pitfalls --diff` 三處都把標準錯誤丟掉;high 時掛鉤印一句寫死的「程式碼裡有高風險寫法」再轉印人讀輸出。推送判定 `lumos code-loop check` 的小結自己印幾行以「提醒:」開頭的字(例:改到而沒被看過的檔),那是推送時看得到的出口。
+ - 獨立一支宣告檔的前例:舊檔清單 `.lumos/arch-legacy.json` 由 `_arch_legacy_at` 讀,嚴格 UTF-8、四態、形狀不對算讀不懂。
+ 
+ ## 做法
+ 
+-1. **宣告檔**。專案在 `.lumos/risk-paths.json` 寫 `{"paths": ["<樣式>", …]}`。狀態字沿用舊檔清單 `.lumos/arch-legacy.json` 那一支(`_arch_legacy_at`)的四種(讀到、那版沒有、讀不懂、git 讀不出),嚴格 UTF-8、容許開頭 BOM;讀版本那條路走它底下的 `_lumos_config_at_ref`(嚴格模式、換檔名),前面多兩步預檢(看種類、看大小),預檢寫成獨立的一支小函式(回種類、物件編號與大小),不內嵌在讀宣告的函式裡,日後別的宣告檔要補同樣的檢查有地方接;預檢任何一步 git 失敗或逾時就直接回 git 讀不出、不往下讀(往下讀會被底下那支當成那版沒有);讀工作目錄那條路是新寫的一段,形狀檢查共用。
++1. **宣告檔**。專案在 `.lumos/risk-paths.json` 寫 `{"paths": ["<樣式>", …]}`。狀態字沿用舊檔清單 `.lumos/arch-legacy.json` 那一支(`_arch_legacy_at`)的四種(讀到、那版沒有、讀不懂、git 讀不出),嚴格 UTF-8、容許開頭 BOM;讀版本那條路走它底下的 `_lumos_config_at_ref`(嚴格模式、換檔名),前面多兩步預檢(看種類、看大小),預檢寫成獨立的一支小函式(回種類、物件編號與大小),不內嵌在讀宣告的函式裡,日後別的宣告檔要補同樣的檢查有地方接;預檢任何一步 git 失敗或逾時就直接回 git 讀不出、不往下讀(往下讀會被底下那支當成那版沒有);讀工作目錄那條路開檔與讀內容走既有的 `_regular_own_fd`(不跟符號連結、不卡在管線、開檔後判一般檔案;只讀不寫所以不查擁有者)與 `_read_fd_capped`(有界讀),形狀檢查共用;超深巢狀的 JSON 兩條路都算讀不懂。
+    - 樣式先正規化再檢查:轉 NFC;結尾是斜線的資料夾寫法(`src/Payments/`)補成 `src/Payments/**`。
+    - 每條樣式要過:`_config_glob_error`、`_path_special_chars`、以及「要有斜線、第一段不含萬用字元」。最後一項從 `_arch_targets_config` 抽成共用函式,兩邊叫同一支;敏感路徑這邊多容許開頭一個 `**/`(檢查的是去掉它之後的部分),所以 `**/Payments/**` 合法、`**/*.cs` 不合法。
+    - 只收比法講得清楚的寫法,其餘在這一步就算不過:雙星號只准是完整的一段,而且只准在開頭(`**/`)與結尾(`/**`):中間的(`src/**/Payments/**`)、黏著別的字的(`src/Pay**/x`、`src/Payments/***`)都不收;連續斜線、`..` 這一段、單獨一個點的一段(`src/./Payments/**`、結尾的 `/.`;git 的路徑不會有這種段,寫了永遠比不到)、開頭或結尾帶空白的也不收;方括號、大括號、開頭的驚嘆號不收(資料夾名真的帶方括號時比法會把它當字元集;大括號與驚嘆號在別的工具有特殊意思、這裡只會照字面比,所以直接不收)。不過的訊息要講怎麼改寫(中間要任意深度就用開頭 `**/`,或分成兩條)。這樣比對就完全是既有那一支的行為,不用替敏感路徑另寫一套。
+-   - 清單最多 200 條、可以是空的;檔案最多 256 KiB(讀版本時先用 `git ls-tree` 拿那個路徑的種類與物件編號,模式不是一般檔案就直接算讀不懂、不再往下;是一般檔案才用 `git cat-file -s` 看大小——子模組的物件不在上層庫,對它查大小 git 會失敗,先查大小會被誤判成 git 讀不出;讀工作目錄時先看檔案大小;超過就不讀內容)。
++   - 清單最多 200 條、可以是空的;檔案最多 256 KiB(讀版本時先用 `git ls-tree` 拿那個路徑的種類與物件編號,模式不是一般檔案就直接算讀不懂、不再往下;是一般檔案才用 `git cat-file -s` 看大小——子模組的物件不在上層庫,對它查大小 git 會失敗,先查大小會被誤判成 git 讀不出;讀工作目錄時最多讀到上限加一個位元組,讀滿就算超過)。
+    - 「宣告檔存在」的判法全篇同一個:那個路徑有東西就算存在;它得是一般檔案才讀內容。是符號連結、資料夾、子模組或其他種類,一律算讀不懂——工作目錄用不跟著連結走的檔案狀態判,版本裡用 `git ls-tree` 印的模式判(只有 100644 與 100755 是一般檔案;`cat-file -s` 對符號連結與資料夾照樣回大小,分不出來)。
+    - 整份算讀不懂的情形:頂層不是物件、沒有 `paths` 鍵、有 `paths` 以外的鍵、`paths` 不是清單、任一條不過、超過條數或大小上限、不是 UTF-8、不是 JSON。
+ 2. **讀哪一版**。起點與終點用 `_diff_range_ends` 取(沒有 `..` 的單一版本範圍也取得到起點)。可信版本用既有的 `_trusted_decl_ref`(不另外直呼 `_lens_trusted_ref`),它現在只回版本與說明文字,這裡的分支與輸出要原因碼,所以替它加一個預設關閉的選填參數、開了就多回原因碼(不拿說明文字反查);本機沒有主線而它讀起點的那條路現在不回任何原因,開了新參數時那一格要回 no-mainline。理由句由敏感路徑這邊照原因碼自己寫,所以不另外新增一份說明文字常數(說明文字那個參數傳空表)。直接照它回的原因碼分下去:
+-   - 有分岔點:讀那一版。
++   - 有分岔點:讀那一版(主要那一版);範圍起點是另一個提交時另外補讀起點那一版,見本點最後一條。
+    - 本機沒有主線(no-mainline):讀起點,跟既有宣告的預設一樣;命中時理由句多講「本機沒有主線,讀的是範圍起點那一版的清單」。持續整合環境推功能分支時預設就是這種(取出來只有遠端追蹤分支、沒有本機 main),讀到的會是這條分支上一次推送的頂端,跟本機推送前讀分岔點那一版不同;所以本 repo 的 CI 在代碼審後盾那一步之前先補本機 main(沿用同一支工作流程檔裡已有的那一句:本機沒有 main 才建一條追蹤遠端 main 的),兩邊讀同一版。認主線的函式是多處共用的,這份不改它去認遠端追蹤分支。
+-   - 起點是空樹(no-base,整個 repo 第一次推):沒有更早的版本,讀範圍終點那一版。
++   - 起點是空樹(no-base,整個 repo 第一次推):沒有更早的版本,讀範圍終點那一版(主要那一版);本機找得到主線時另外補讀主線頂端,見本點最後一條。
+    - 沒有共同祖先、git 讀不出:見第 5 點。
+    - 起點那個提交本機沒有的範圍走不到這裡:分級一開始算差異時 git 就失敗、整個指令回 2(既有行為,第三輪正確性席實跑確認),所以不另外處理。
+    - 範圍終點是工作目錄(還沒提交)而需要讀終點時,讀工作目錄那支檔。讀宣告只有一支函式,版本給空值就讀工作目錄(參數形狀借殘留索引的 `_residual_index_read_at`;狀態字不借它的,用第 1 點那四種),兩條路同一套形狀檢查、同樣剝 BOM。
+    - 被審分支新增或拿掉清單裡的路徑,要等合進主線才生效;同一次推送「拿掉清單又改程式」照舊清單判。
++   - **補讀與聯集**(代碼審後補)。上面選出的是主要那一版。清單只讀一版時,那一版可能是舊的(本機 main 落後又沒設上游,分岔點算到還沒有清單的提交)或是被審分支自己的(空樹起點只讀終點),所以另外補讀、樣式取聯集(去重、主要那一版在前),只會多升、不會少升:
++     - 有分岔點、而範圍起點是另一個提交:再讀範圍起點那一版(推送範圍的起點是照遠端追蹤分支算的,比落後的本機主線新)。
++     - 起點是空樹:再讀本機找得到的每一個主線頂端。候選是 main 與 master 的上游、本機 main 與 master、每個遠端的 HEAD、main、master(遠端那幾個用一次 `git for-each-ref` 列);解成提交編號後去重,跟範圍終點同一個提交的不再讀;不同的提交最多 8 個。認主線的既有兩支都不能直接用(一支只回第一個找得到的,一支要呼叫端給這次推的是哪個遠端),所以寫成一支小函式,上游那兩個候選重用推送那一支。
++     - 本機沒有主線(no-mainline):主要那一版就是起點,沒有要補的。
++     - 合併規則:任一版讀到就算讀到(`state` 是 ok,都沒有才是 missing);任一版讀不懂就整體照讀不懂處理(第 5 點,簿記豁免照舊),理由句講讀不懂的是哪一版,讀得懂的那幾版照樣併、照樣逐條比;補讀時 git 讀不出、主線候選列不出來或超過 8 個,走第 5 點「改看範圍終點那一版」那條路。改動檔數乘樣式數的上限照聯集後的條數算。
++     - 輸出的 `ref` 照舊放主要那一版,不新增對外的 JSON 鍵;補讀的版本多帶了樣式時,理由句多講一句「另併了範圍起點那一版的清單」或「另併了主線頂端的清單」。「改清單本身」的判法不變。
+ 3. **改到哪些檔**。殘留分級已經有一段用 `git diff --name-only -z --no-renames` 列改動檔名的程式,抽成共用函式,殘留分級與這裡叫同一支:新增、修改、刪除都算,改名的新舊兩個路徑都算。抽的時候多帶 `--ignore-submodules=none`:專案把某個子模組設成忽略(`.gitmodules` 或本機設定的 ignore 是 all)時,不帶這個旗標連兩個版本之間的比對也列不出那個子模組(第四輪邊界席實跑),宣告了子模組路徑的專案會無聲漏掉;殘留分級那邊因此也會多列到被忽略的子模組,只會多升、不會少升。路徑轉 NFC 後用 `_glob_first_match` 逐條比,比法完全沿用(星號會跨斜線、開頭 `**/` 去掉再試;大小寫在 macOS 與 Linux 照原樣,在 Windows 不分,這是標準函式庫那支的行為,跟目標架構宣告一致)。不排除任何路徑,測試、簿記、文件都照清單比。清單是空的就不跑這一步。改動檔數乘樣式數超過 200 萬時不逐支比,當成改到(理由句說改動檔太多);新分支第一次推、範圍從空樹算時最容易碰到。
+ 4. **升級與理由**。有檔命中就升 high,理由句「改到專案宣告的敏感路徑(前三支檔名,超過寫共幾支;讀的是哪一版的清單)」。程式照殘留分級那兩支的形狀寫:一支算結果(回一個物件:狀態、原因碼、讀的版本、命中),一支把結果轉成理由句;差異模式收集結果的那一支算一次結果物件,當成選填參數傳給 `_pitfall_tier`,兩個回傳點都把同一個物件放進 `risk_paths` 欄,不另外再算一遍;`_pitfall_tier` 的回傳照舊是(分級, 理由)兩格,不帶這個參數時行為跟現在逐字相同。有敏感路徑理由時:殘留也命中就把它接在殘留理由後面(分號),後面那句「另命中風險型樣或新告警」照舊;殘留沒命中就是 high、理由是敏感路徑那一句,同時命中風險型樣時後面接「;另命中風險型樣或新告警」。沒有敏感路徑理由時,既有的幾種理由句一個字都不變。
+    - **改清單本身**:這次範圍改到宣告檔那個路徑(新增、修改、刪除、改名的任一邊,用第 3 點那份改動檔名判)就升 high,理由句「改了敏感路徑清單」;這一條不看清單內容、也不看讀的是哪一版。第一次建立清單的那個分支因此也是 high。例外只有一種:範圍起點是空樹時不算這一條——那時每一支檔都是新增,宣告檔一定在改動裡,算了就永遠是 high、空清單也升;空樹起點改照終點那一版的清單逐條比(第 2 點),清單是空的就不升。命中與改清單同時成立時,理由句是「改了敏感路徑清單」後面用分號接命中那一句。同一次範圍終點那版的宣告檔讀不懂時,理由句多講是哪一條不過(寫壞的清單在合進主線前就看得到)。
+    - 算結果的那一支丟出任何沒預料到的例外時:工作目錄有宣告檔就升 high,理由句說敏感路徑判定出錯、當成改到;沒有宣告檔就照沒宣告走,在標準錯誤留一行。推送前掛鉤、推送判定、CI 對分級指令失敗一律放行,所以不能讓例外穿出去變成整個分級失敗。檔名與樣式印出前過 `_kill_esc(hidden=True, wide=True)`(既有名字出口用的那一組,連看不見的填充字與寬字元一起處理)。
+ 5. **讀不出時**。下面說的「當成改到」都只在這次範圍至少改了一支「既有的簿記檔與卷證資料夾(`_BOOKKEEPING_FILES` 與 `_BOOKKEEPING_DIRS`)」以外的檔時才升級——只提交帳本的那次推送不會因為清單讀不出被卡成 high。判這件事用第 3 點那份改動檔名;檔名列不出來時當成有改到別的檔。
+    - 要讀的那一版沒有宣告檔:當成沒宣告,不升、不出聲;專案別的設定檔壞掉不影響。
+    - 要讀的那一版有檔但讀不懂:升 high,理由句說敏感路徑宣告檔讀不懂、當成改到,並講是哪一版。
+    - 讀可信版本的宣告檔時 git 失敗(逾時這一類,狀態是 git 讀不出):照下一條處理。
+    - 沒有共同祖先、算分岔點時 git 讀不出:改看範圍終點那一版(終點是工作目錄就看工作目錄)的宣告檔:讀到而且清單不是空的、或讀不懂,就升 high,理由句講是哪一種(本機是淺層複製時,算分岔點的指令回的結果跟沒有共同祖先一樣,理由句改講是淺層複製、分岔點算不出;是不是淺層用既有的 `_git_is_shallow` 判,照既有呼叫端給逾時上限、逾時當成不是淺層);沒有宣告檔、或清單是空的,不升;看終點那一版時 git 又失敗,就看工作目錄那支檔,判法跟看終點那一版相同:讀到而且清單不是空的、或讀不懂就升,沒有檔或清單是空的不升。這裡比「起點是空樹」嚴(那邊照終點的清單逐條比):空樹是真的沒有更早的版本,這幾種是有但找不到,所以只要專案有清單就當成改到。
+    - 清單讀到了、不是空的,但列檔名的 git 指令失敗:升 high,理由句說列不出改了哪些檔、當成改到。
+@@ -133,20 +139,28 @@ REVISIT:2027-03-18 宣告路徑上線後,在有宣告的專案用 git 歷史離
+ - [S31] 當宣告檔是空物件、paths 是 null、不是 UTF-8、超過大小上限,或那個路徑在要讀的版本裡、在工作目錄裡是符號連結、子模組或資料夾,應算讀不懂;開頭帶 BOM 的合法宣告應讀得到;超過大小上限的那一版不應把內容讀進來 [test:t_risk_paths_file_shapes]
+ - [S36] 當算敏感路徑結果的函式丟出例外、工作目錄有宣告檔,分級指令應照常結束、分級是 high、理由說判定出錯;沒有宣告檔時分級應跟沒有這個功能時相同 [test:t_risk_paths_internal_error_goes_high]
+ - [S37] 當改動檔數乘樣式數超過上限,分級應是 high、理由說改動檔太多,不應逐支比 [test:t_risk_paths_hit_check_budget]
+ - [S38] 當命中的檔超過 50 支,JSON 的 hits 應只列 50 支並另有總數;檔名含行分隔字元時 JSON 裡應是跳脫後的寫法 [test:t_risk_paths_json_lists_capped]
+ - [S40] 當這次範圍修改、刪除宣告檔,或把它改名搬走,分級應是 high,理由應說改了敏感路徑清單;只改清單、沒有其他改動時也一樣 [test:t_risk_paths_list_change_goes_high]
+ - [S41] 當被審分支把宣告檔改成讀不懂的內容,分級應是 high,理由應說改了清單並講哪一條不過 [test:t_risk_paths_list_change_goes_high]
+ - [S43] 當主線版宣告子模組的路徑本身、專案把那個子模組設成忽略、分支把子模組往前推一格,分級應是 high [test:t_risk_paths_submodule_ignored_still_listed]
+ - [S44] 當 CI 的代碼審後盾那一步執行,它應在叫分級判定之前先確保本機有 main [test:t_risk_paths_ci_gate_has_local_main]
+ - [S45] 當樣式含單獨一個點的一段、開頭是驚嘆號、或含大括號,宣告應算讀不懂 [test:t_risk_paths_file_shapes]
+ - [S42] 當沒有敏感路徑理由、殘留與風險型樣同時命中,理由句應跟改之前逐字相同(含「另命中風險型樣或新告警」);敏感路徑與風險型樣同時命中時,理由應是敏感路徑那一句後面接「另命中風險型樣或新告警」 [test:t_risk_paths_reason_joins_residual]
++- [S46] 當走到讀工作目錄那條路、工作目錄的宣告檔是超深巢狀的 JSON(還在大小上限內),狀態應是讀不懂、分級應是 high,原因碼不應是判定出錯 [test:t_risk_paths_worktree_file_read] [scope:1]
++- [S47] 當工作目錄的宣告檔是指向不存在目標的符號連結,讀工作目錄那條路應算讀不懂、不算沒有宣告檔;判定出錯時也應當成有宣告檔而升 high [test:t_risk_paths_worktree_file_read] [test:t_risk_paths_internal_error_goes_high] [scope:1]
++- [S48] 當本機主線落後又沒設上游、分岔點那版沒有宣告檔而範圍起點那版的宣告列了付款資料夾、這次改動修改其中一支檔,分級應是 high,命中清單應列出那支檔,理由應講另併了範圍起點那一版的清單 [test:t_risk_paths_union_range_start] [scope:2]
++- [S49] 當分岔點那版與範圍起點那版的宣告不同,改到任一版列的檔都應命中;範圍起點那版沒有宣告檔或是空清單時應照分岔點那版判;改動檔數乘樣式數的上限應照兩版聯集去重後的條數算 [test:t_risk_paths_union_range_start] [scope:2]
++- [S50] 當範圍起點那版的宣告檔讀不懂而分岔點那版正常,分級應是 high,理由應講讀不懂的是範圍起點那一版;這次只改帳本與卷證時不應因此升級;補讀起點那一版時 git 讀不出應改看範圍終點那一版 [test:t_risk_paths_union_range_start] [scope:2]
++- [S51] 當範圍起點是空樹、被推的分支跟主線沒有共同祖先而且沒有宣告檔、本機找得到的主線頂端(含只存在於遠端追蹤分支的)那版宣告列了付款資料夾,分級應是 high,理由應講另併了主線頂端的清單 [test:t_risk_paths_union_mainline_tips] [scope:2]
++- [S52] 當範圍起點是空樹、本機完全沒有主線,分級應跟只讀範圍終點那一版時相同:終點版沒有宣告檔或是空清單時不升,有清單並命中時是 high [test:t_risk_paths_union_mainline_tips] [scope:2]
++- [S53] 當範圍起點是空樹、本機的主線頂端超過 8 個不同的提交,或列主線候選時 git 失敗,應改看範圍終點那一版:有不是空的清單就升 high,理由應講主線候選太多或 git 讀不出 [test:t_risk_paths_union_mainline_tips] [scope:2]
+ 
+ ## 預期值表
+ 
+ | 條款 | 輸入 | 預期 | 來源 |
+ |---|---|---|---|
+ | S1 | 主線版宣告 `src/Payments/**`;分支把 `src/Payments/PaymentService.cs` 的一行 `return total;` 改成 `return total + fee;` | tier high;理由含「敏感路徑」與 `src/Payments/PaymentService.cs` | 使用者 2026-12-11 裁定「宣告路徑+長相只對帳」「升最高級」 |
+ | S2 | 主線版宣告 `app/src/main/java/shop/payment/**`;分支改 `app/src/main/java/shop/payment/PaymentRepository.kt` 一行算式 | tier high | 使用者 2026-12-11 裁定「宣告路徑+長相只對帳」;派工規矩「Kotlin 與 C# 共用的行為兩邊都要驗」 |
+ | S3 | 同 S1 的宣告;分支只改 `src/Catalog/CatalogService.cs` 一行算式 | tier standard;理由不含「敏感路徑」 | [[Issues/付款與並行的程式改動沒被判成高風險]] 的修好條件(一般改動不被多判) |
+ | S4 | 主線版宣告 `src/Payments/**`;分支把宣告改成空清單,同時改 `src/Payments/PaymentService.cs` | tier high | 使用者 2026-12-11 裁定「讀主線分叉點那一版」 |
+ | S5 | 主線版沒有宣告檔;分支新增宣告 `src/Payments/**` 並改 `src/Payments/PaymentService.cs` | tier high;理由含「改了敏感路徑清單」、不含 `PaymentService.cs`;risk_paths 的 hits 是空的、list_changed 是 true | 使用者 2026-12-11 裁定「讀主線分叉點那一版」(分支自己加的清單不當場生效)與 2026-12-18 改裁「甲、照建議」(本篇〈白話〉第二處:改清單本身升最高級,取代「改清單要人簽」) |
+@@ -168,42 +182,50 @@ REVISIT:2027-03-18 宣告路徑上線後,在有宣告的專案用 git 歷史離
+ | S31 | 主線版宣告檔九組:`{}`;`{"paths": null}`;含一個不是 UTF-8 的位元組;300 KiB 的合法 JSON;開頭帶 BOM 的 `{"paths": ["src/Payments/**"]}`;主線版那個路徑是符號連結、連結的目標字串剛好是一份合法宣告;另一組在孤兒歷史上、工作目錄的宣告檔是指向別處的符號連結;主線版那個路徑是子模組;主線版那個路徑是資料夾(底下有一支檔)。第五組改 `src/Payments/A.cs`,其餘各改任一支程式檔 | 第一到四組 tier high、理由含「讀不懂」;第五組 tier high、理由含「敏感路徑」;兩組符號連結、子模組、資料夾都是 tier high、理由含「讀不懂」(不是「git 讀不出」那一句);300 KiB 那組讀宣告內容的 git 呼叫次數是 0 | 本篇〈做法〉1、2;設計審 r1 邊界席與正確性席(形狀與讀法沒講到的格子) |
+ | S36 | 主線版宣告 `src/Payments/**`;測試把算結果的函式換成會丟例外的;另一組同樣換掉但專案沒有宣告檔 | 第一組 `lumos pitfalls --diff --json` 離開碼 0、tier high、理由含「判定出錯」、risk_paths 的 why 是 error;第二組 tier 與主線版工具相同 | 設計審 r2 整合席(分級指令失敗時掛鉤、推送判定、CI 都放行,宣告了清單的專案反而沒審) |
+ | S37 | 主線版宣告 2 條樣式;測試把上限調成 3;分支改 2 支都不在清單裡的檔 | tier high;理由含「改動檔太多」;risk_paths 的 why 是 too-many | 設計審 r2 邊界席(5 萬支檔乘 200 條實測 11.5 秒,推送前不能沒有上限) |
+ | S38 | 主線版宣告 `src/Payments/**`;一組分支在 `src/Payments/` 底下新增 60 支檔;另一組新增一支檔名含行分隔字元(碼位 2028)的檔 | 第一組 JSON 的 hits 長度 50、hits_total 是 60;第二組整份 JSON 輸出不含那個字元本身、含反斜線加 u2028 | 設計審 r2 正確性席與邊界席(清單沒上限;掛鉤逐行讀 JSON) |
+ | S40 | 主線版宣告 `src/Payments/**`;三組:分支只把宣告改成 `src/Pay/**`;分支只刪掉宣告檔;分支把宣告檔改名成 `.lumos/risk-paths.old.json` | 三組都是 tier high;理由含「改了敏感路徑清單」;risk_paths 的 list_changed 是 true | 使用者 2026-12-18 改裁「甲、照建議」(改到清單檔本身就升最高級,取代 2026-12-11「改清單要人簽」);GitHub 文件建議把清單檔自己列成受保護的路徑(https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners) |
+ | S41 | 主線版宣告 `src/Payments/**`;分支把宣告檔改成 `{"paths": ["*/pay/**"]}` | tier high;理由含「改了敏感路徑清單」與「第一段」 | 設計審 r1 邊界席(寫壞的清單要在進主線前看得到);本篇〈做法〉4 |
+ | S42 | 兩組:沒有宣告檔、主線版殘留索引守 `a.py`,分支改 `a.py` 並在一支 Python 檔加一行會命中既有風險型樣的 `open(path)`;另一組主線版宣告 `src/Payments/**`,分支改 `src/Payments/PaymentService.cs` 並在另一支 Python 檔加同一行 | 第一組 tier_reason 跟主線版工具的輸出逐字相同;第二組 tier_reason 以敏感路徑那一句開頭、以「;另命中風險型樣或新告警」結尾 | 設計審 r3 正確性席與架構對齊席(統一串接會改掉既有理由句);本篇〈回退〉的訊號 |
+ | S43 | 主線版宣告 `libs/pay`(子模組那個路徑本身);`.gitmodules` 裡那個子模組的 ignore 是 all;分支把子模組指到下一個提交 | tier high;risk_paths 的 hits 含 `libs/pay` | 設計審 r4 邊界席(實跑:不帶 `--ignore-submodules=none` 時列不出);git 文件(https://git-scm.com/docs/git-diff) |
+ | S44 | 本 repo 的 CI 工作流程檔原文,代碼審後盾那一步 | 那一步的指令裡,「本機沒有 main 才建一條追蹤遠端 main」那一句出現在叫 `code-loop check` 之前 | 設計審 r4 整合席(持續整合環境推功能分支時沒有本機 main,讀到的清單版本跟本機不同) |
+ | S45 | 主線版宣告三組:`src/./Payments/**`;`!src/Payments/**`;`src/{Payments,Billing}/**`。各改任一支程式檔 | 三組都是 tier high、理由含「讀不懂」 | 設計審 r4 邊界席(這幾種寫法過得了檢查卻永遠比不到);GitHub 的 CODEOWNERS 文件明列不收驚嘆號反向 |
++| S46 | 孤兒歷史(算不出分岔點)、範圍終點是工作目錄;工作目錄的宣告檔內容是 12 萬個左方括號 | tier high;risk_paths 的 state 是 unreadable、why 是 no-common-ancestor(不是 error) | 代碼審第 1 輪架構對齊席 a1 |
++| S47 | 兩組:孤兒歷史、範圍終點是工作目錄、工作目錄的宣告檔是指向不存在目標的符號連結;沒有宣告檔的專案把算結果的函式換成丟例外、工作目錄的宣告檔是同一種符號連結 | 第一組 tier high、state 是 unreadable;第二組 tier high、why 是 error | 代碼審第 1 輪測試品質席 t2 |
++| S48 | main 上先有一個沒有清單的提交、再一個宣告 `src/Payments/**` 的提交;從後者開分支改 `src/Payments/PaymentService.cs`;本機 main 指回前者、沒有上游;範圍是後者到分支頂端 | tier high;hits 是那支檔;state 是 ok;ref 是前一個提交;理由含「另併了範圍起點那一版的清單」 | 代碼審第 1 輪資安席 s1 |
++| S49 | 主線版宣告 `src/Payments/**`;兩組:分支先把宣告改成 `src/Catalog/**`(這次範圍的起點),再改 `src/Catalog/CatalogService.cs`、再改 `src/Payments/PaymentService.cs`;分支先把宣告改成空清單(這次範圍的起點),再改付款那支 | 第一組改型錄那支命中、改付款那支也命中,上限調成 1 時 1 支檔乘 2 條算超過;第二組 tier high、hits 是付款那支、理由不含「另併」 | 代碼審第 1 輪資安席 s1(同一類的其他路徑) |
++| S50 | 主線版宣告 `src/Payments/**`;分支先把宣告檔改成 `{壞`(這次範圍的起點);兩組:再改 `src/Catalog/CatalogService.cs`;只新增 `governance/review-reports/x/r1.md` | 第一組 tier high、理由含「讀不懂」與「範圍起點」;第二組 tier light、state 是 unreadable | 代碼審第 1 輪資安席 s1(同一類的其他路徑) |
++| S51 | main 宣告 `src/Payments/**`;孤兒分支拿掉宣告檔、留著 `src/Payments/PaymentService.cs`;本機刪掉 main、只留 `refs/remotes/origin/main`;範圍從空樹到孤兒分支頂端 | tier high;hits 含付款那支;why 是 no-base;ref 是孤兒分支頂端;理由含「另併了主線頂端的清單」 | 代碼審第 1 輪資安席 s2 |
++| S52 | 範圍起點是空樹、主線改名成 trunk(本機沒有 main、master,也沒有遠端追蹤分支);兩組:終點版宣告 `src/Payments/**` 並有付款那支檔;終點版宣告是空清單 | 第一組 tier high、理由以「範圍從空樹算,讀的是範圍終點那一版的清單)」結尾;第二組 tier standard | 代碼審第 1 輪資安席 s2(同一類的其他路徑) |
++| S53 | 孤兒分支宣告 `src/Payments/**`;本機有 9 個遠端各一條 main、指到 9 個不同的提交;範圍從空樹算、改動都在清單外;對照組只有 8 個 | 9 個那組 tier high、理由含「主線候選太多」;8 個那組不因敏感路徑升級 | 代碼審第 1 輪資安席 s2(補讀的版本數要有上限) |
+ 
+ ## 不做
+ 
+ - 不把程式長相(付款字樣、並行寫法)當升級條件;量測與 2026-12-11 的裁定都指向只提醒。
+ - 這份不做提醒:清單外的檔出現付款或並行寫法時請人補清單的提醒、清單裡比不到任何檔的樣式的提醒、這些提醒印在推送判定小結的出口,拆到下一份計劃(材料在本篇〈量測〉與卷證裡兩輪的席報告)。裁定的「長相只對帳」那一半因此還沒做,問題單不關、記著剩這一半。
+ - 不改既有風險型樣、殘留、新告警三種升級來源各自怎麼判,也不改 high 之後的編制與下游閘。
+ - 不替工具鏈自己或任何專案寫清單;清單內容是專案的人決定的。
+ - 不做計劃風險往下傳到分級(2026-12-11 裁定放第二階段)。
+ - 不支援根目錄單一檔的樣式(樣式要有斜線,跟目標架構宣告同一套規則)。
+ - 不改共用比法(`_glob_first_match`),也不替敏感路徑另寫比法;中間的雙星號與方括號這兩種比法講不清楚的寫法直接不收。
+ - 不另外處理大小寫(跟著共用比法與作業系統),也不看進子模組裡面的路徑:子模組更新只列得到子模組那個路徑本身,寫成資料夾的樣式(`libs/pay/**`)比不到它,要守子模組就把那個路徑本身寫成一條。
+ - 不接裁判檔簽名:不把宣告檔放進簽名基準線、不改錨點驗證與核可(理由見〈白話〉第二處,使用者 2026-12-18 改裁)。改清單的管法是「改到宣告檔本身就升最高級」。
+ - 不防刻意偽造:照工具鏈的威脅模型,防的是照流程走卻漏審,不是蓄意繞過簽名。
+ - 派工鏡頭不另附敏感路徑段。tier 理由只有編排者看得到(分級指令的輸出),審查席看不到;靠清單升 high 時由編排者把理由句寫進派工詞,說明文件(〈做法〉11 手冊那一處)寫明這件事。
+ 
+ ## 實務隱患
+ 
+ - 改到敏感路徑會升 high,合約測試從只提醒變成硬擋、表態與資安席都跟著來;清單寫太寬,整個專案每次推送都是 high。說明文字要講這個代價。
+ - 宣告合進主線前不生效:專案第一次加清單的那個分支自己不受它管。
+-- 分支開出去之後主線才加清單:那個分支推送時讀的是分岔點那一版(沒有清單),照 standard 審;合進主線後,主線的檢查讀到新清單會判 high、找不到最高級的審查留痕而紅。這個紅是對的(改到敏感區而沒過最高級審查),補救是把主線合進分支重判後補審,或帶理由的 `lumos code-loop skip --note`。合併前把主線合進分支(專案的合併流程本來就要求)可以提早看到。
++- 分支開出去之後主線才加清單:那個分支推送時讀的是分岔點那一版(沒有清單;第一次推時範圍起點就是分岔點,補讀起點那一版不改變這一條),照 standard 審;合進主線後,主線的檢查讀到新清單會判 high、找不到最高級的審查留痕而紅。這個紅是對的(改到敏感區而沒過最高級審查),補救是把主線合進分支重判後補審,或帶理由的 `lumos code-loop skip --note`。合併前把主線合進分支(專案的合併流程本來就要求)可以提早看到。
+ - 主線不叫 main 或 master 的專案,以及持續整合環境裡沒補本機 main 的功能分支推送:本機找不到主線,讀的是範圍起點(理由句會講);分兩次推送(先拿掉清單、再改程式)第二次讀到的是拿掉後的版本。拿掉清單的那次推送本身是 high、要留最高級審查的痕;這份不做更強的擋法。認主線名稱的那支函式是多處共用的,這份不改它。
+-- 新分支第一次推、遠端還沒有主線時範圍從空樹算,讀的是終點那一版;這時被審分支自己的清單就是依據。
++- 新分支第一次推、遠端還沒有主線時範圍從空樹算,讀的是終點那一版;這時被審分支自己的清單就是依據。本機找得到主線頂端時(跟主線沒有共同祖先的分支)另併主線頂端那版的清單,分支自己拿掉清單也照主線那版升。
+ - 併發:分級只讀,這份沒有新增寫入。
+ - 規格閘的小改動判定跟分級是兩套:計劃風險低、全靠人驗時規格閘會印 light,同一次推送改到敏感路徑時分級是 high,兩句話會同時出現。以分級為準(記通過時定錨 light 的迴圈記不了 high 的通過,既有行為);這份不改規格閘。
+ - 判定丟例外時只看工作目錄有沒有宣告檔:分支刪掉宣告檔、又剛好碰到判定出錯,會照沒宣告走。刪宣告檔那次本來該因「改了清單」升 high,出錯時這一條也跟著沒了;照工具鏈的威脅模型(不防刻意偽造)不另外處理。
+ - 效能:每次分級多一次看大小、一次讀檔與一次列檔名的 git 呼叫。一次推送裡分級會在不同程序各算一遍(掛鉤讀 JSON 一次、high 時印人讀輸出一次、推送判定內部一到兩次),所以這些成本要乘上三到四;比對那一層有量的上限。
+ - 金流:這份不碰任何收錢、退款的程式;計劃裡的 payment 字樣是量測語料。
+ - 守衛面:這份改的是推送前的風險分級這個守衛,所以走完整設計審與最高級代碼審;裁判檔簽名不動。
+ - 已排除:對外送出:只讀本機 git 與檔案,不呼叫任何外部服務
+ - 已排除:不可逆:只算分級,不寫專案檔也不寫治理帳
+ - 寫錯的樣式(例如拼錯資料夾名)這份看不出來:它永遠比不到檔,不會升級也不出聲;寫清單的人要自己對一次路徑。
+ REVISIT:2027-01-31 開「清單外提醒與比不到樣式提醒」那一份計劃(材料在本篇〈量測〉與卷證 r1、r2 的席報告),或寫明不做的理由
+@@ -228,21 +250,22 @@ REVISIT:2027-01-31 開「清單外提醒與比不到樣式提醒」那一份計
+ - 下游影響:合約測試變硬擋、high-only 表態閘、掛鉤提醒文字(r1 b6、i2;r2 i11)。見〈實務隱患〉。
+ 
+ ## 依據來源
+ 
+ | 機制 | 依據 | 出處 |
+ |---|---|---|
+ | 用路徑清單指定敏感區、改到就加嚴審查 | GitHub CODEOWNERS 用路徑樣式指定誰必須審;語法錯的那一行會被略過,所以寫錯路徑要另外看得見 | https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners |
+ | 宣告讀目標分支那一版,改動自己帶的版本不生效 | GitHub 文件:合併請求用的 CODEOWNERS 是基底分支上的那一份 | https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners |
+ | 宣告讀主線分叉點那一版、讀不出分四態 | 本 repo 既有的 `_lens_trusted_ref` 與 `_lumos_config_at_ref` | `scripts/lumos` |
+ | 開頭雙星號加斜線代表任何位置、結尾斜線是資料夾 | git 忽略檔文件對雙星號的定義 | https://git-scm.com/docs/gitignore |
+-| 獨立宣告檔的讀法 | 狀態字與讀版本沿用本 repo 既有的 `_arch_legacy_at`(底下是 `_lumos_config_at_ref`);「版本給空值讀工作目錄」的參數形狀借 `_residual_index_read_at`;種類與大小預檢、工作目錄那一段是新寫的 | `scripts/lumos` |
++| 獨立宣告檔的讀法 | 狀態字與讀版本沿用本 repo 既有的 `_arch_legacy_at`(底下是 `_lumos_config_at_ref`);「版本給空值讀工作目錄」的參數形狀借 `_residual_index_read_at`;種類與大小預檢是新寫的;工作目錄那一段開檔與讀內容走既有的 `_regular_own_fd` 與 `_read_fd_capped` | `scripts/lumos` |
++| 清單除了分岔點那一版,再併範圍起點那一版與主線頂端(聯集) | GitHub 的 CODEOWNERS 用的是合併請求目標分支那一版的檔(目標分支的頂端,不是分岔點);推送前掛鉤拿過期的本機 main 比會出錯,改用遠端追蹤分支是常見修法 | https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners ;https://gitlab.com/gitlab-org/gitlab-vscode-extension/-/merge_requests/1246 |
+ | 只收一部分樣式寫法、其餘算讀不懂 | GitHub 的 CODEOWNERS 文件明列不收的忽略檔語法(方括號字元範圍、驚嘆號反向、反斜線跳脫) | https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners |
+ | 改清單本身升最高級(清單保護自己) | GitHub 文件:要完整保護就替 CODEOWNERS 檔自己指定擁有者;Google 的 Secure Source Manager 文件:驗證時不看這次推送自己帶的清單改動(讀基底那一份) | https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners ;https://docs.cloud.google.com/secure-source-manager/docs/codeowners |
+ | 判定出錯時往多審的方向 | 本 repo 推送前掛鉤、推送判定、CI 對分級指令失敗都放行(讀程式);殘留分級「讀不出當成碰到」的既有做法 | `scripts/hooks/pre-push`;`scripts/lumos` |
+ | 不能用提交訊息標記、改到的檔要自己算、理由串接 | 這份計劃移出前兩輪設計審的席報告與收貨判讀 | `governance/review-reports/簡報審查抓到的機制缺口/r2-intake.md` |
+ | 列改動檔名時帶 `--ignore-submodules=none` | git 文件:這個選項蓋過設定檔與 `.gitmodules` 裡的 ignore;第四輪邊界席與編排者各實跑一次 | https://git-scm.com/docs/git-diff |
+ | CI 先補本機 main 再判分級 | 取出程式的動作抓完整歷史時只留遠端追蹤分支、不建本機分支;社群做法是取出後自己建一條本機 main,本 repo 的 CI 在合併請求事件已經這樣做 | https://redirect.github.com/actions/checkout/discussions/423 、https://so.nwalsh.com/2023/02/16-merge-base |
+ 
+ PRIOR-ART: GitHub CODEOWNERS 用路徑指定敏感區要誰審,而且合併請求讀的是基底分支上的那一份(https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners),寫錯的行會被靜默略過;本 repo 讀宣告與簽名的零件都已經有,最小解是把它們接到分級函式,不新增推送閘。
+ RETIRE-IF: 有宣告這個檔的專案,一年內清單裡的路徑一次都沒被改到(用 git log --name-only 離線算)→ 檢討清單是否過時或拿掉這個機制;或推送閘改成不再依分級決定審查編制。
+ 
+@@ -258,11 +281,23 @@ RETIRE-IF: 有宣告這個檔的專案,一年內清單裡的路徑一次都沒
+ - r3(2026-12-18,四席,到上限):14 條/blocking 2/簽名那一段連續第二輪出重大(沒有簽名基準線的專案一寫清單就被拖進掛鉤資料夾名單檢查、核可解不開),另一條重大是「起點提交本機沒有」那個分支實際走不到。查世界後換形狀:不接裁判檔簽名,改成改到宣告檔本身就升最高級;走不到的分支與條款拿掉。折 13 條、放行 1 條。席報告與收貨判讀在 `governance/review-reports/人工指定高風險路徑/`(`r3-intake.md`)。
+   - 換形狀拿掉的:原〈做法〉9 整段(錨點清單多一支、驗證多兩查、核可驗內容)與條款 S13、S14、S18、S34、S35;S26 與 no-commit 原因碼。新增條款 S40、S41、S42。
+   - 行為斷言的具體例:分支只把清單從 `src/Payments/**` 改成 `src/Pay/**` → high、理由「改了敏感路徑清單」;分支新增清單並改新清單命中的檔 → high,但理由不列那支檔。
+ - r4(2026-12-18,四席,加開一輪;使用者 2026-12-18 改裁不接簽名後的新形狀第一次送審):14 條/blocking 2/新形狀(改清單本身升最高級、不接簽名)四席都沒有重大,兩條重大在環境邊界:專案把子模組設成忽略時列不出它、CI 沒有本機主線時讀到的清單版本跟本機不同。全部折入。席報告與收貨判讀在 `governance/review-reports/人工指定高風險路徑/`(`r4-intake.md`)。
+   - 新增條款 S43、S44、S45;S19、S30、S31 的預期值改寫。新增的機制與為什麼不能不加:列檔名多帶一個旗標(不加的話宣告了子模組路徑的專案無聲漏掉);CI 補本機 main(不加的話本機放行的推送在 CI 變紅,或分兩次推送在 CI 那一層漏掉);空樹起點不算「改清單本身」(不加的話首推永遠是 high、空清單也升,跟第 5 點矛盾)。
+   - 行為斷言的具體例:子模組 `libs/pay` 設成忽略、分支把它往前推一格 → high;範圍起點是空樹、終點版宣告是空清單 → standard。
+ - 實作時補的決定(計劃原文沒寫到的,2026-12-19):
+   - 改動檔太多(超過比對量上限)那一種「當成改到」,跟讀不懂一樣,只改帳本與審查卷證的推送不升;命中清單與改清單本身不套這個豁免。
+   - 判定本身出錯時,輸出的 `state` 填 unreadable、`why` 填 error;`why` 只有一格,讀可信版 git 失敗填 git-failed、改動檔太多填 too-many,會蓋掉「沒有主線」這類原因碼。
+   - 理由句超過三支時寫「等 N 支」(N 是總數)。
+-  - 已知缺口:可信版本沒有清單檔、而列改動檔名的 git 指令又失敗的那一次,「有沒有改到清單本身」判不出,不升。有清單時列不出檔名照舊升。推送前掛鉤對分級指令失敗本來就放行,這一格不比既有行為差;回頭條件併進下一份計劃(寫錯路徑提醒那一份)一起看。
++  - 已知缺口(一):可信版本沒有清單檔、而列改動檔名的 git 指令又失敗的那一次,「有沒有改到清單本身」判不出,不升。有清單時列不出檔名照舊升。推送前掛鉤對分級指令失敗本來就放行,這一格不比既有行為差;回頭條件併進下一份計劃(寫錯路徑提醒那一份)一起看。
++- 代碼審第 1 輪折入(2026-12-19,四席):六條全部折入。席報告在 `governance/review-reports/code-人工指定高風險路徑/`。
++  - 資安席 s1(重大):本機 main 落後又沒設上游時,分岔點算到還沒有清單的提交、整份清單讀不到 → 另外補讀範圍起點那一版,樣式取聯集(〈做法〉2 最後一條)。
++  - 資安席 s2:跟主線沒有共同祖先的分支拿掉清單、範圍從空樹算時只讀分支自己那一版 → 另外補讀本機找得到的每一個主線頂端(含只存在於遠端追蹤分支的),最多 8 個。
++  - 架構對齊席 a1:讀工作目錄的宣告檔另寫了一套讀法 → 改用既有的 `_regular_own_fd` 與 `_read_fd_capped`;超深巢狀的 JSON 算讀不懂,不再落到「判定出錯」。
++  - 測試品質席 t1:比對量上限的測試用 2 支乘 2 條,相乘改成相加照綠 → 改用不對稱的組合(3 支乘 1 條、2 支乘 2 條),等於上限與超過 1 兩個方向都測。
++  - 測試品質席 t2:符號連結的案例都指向存在的檔,「那個路徑有東西」改成跟著連結看照綠 → 補指向不存在目標的符號連結兩條(讀工作目錄那條路、判定出錯那條路)。
++  - 測試品質席 t3:「只改帳本不升」的反向案例只有一支帳本資料夾以外的檔,豁免放寬到整個 `docs/` 照綠 → 補 `docs/` 與 `governance/` 底下不是帳本、不在卷證資料夾的檔。
++  - 不加它的最小解為什麼不夠:只補讀範圍起點那一版修不了空樹起點那條——空樹沒有起點那一版可讀,只剩被審分支自己的終點,所以要另外列主線頂端。既有認主線的兩支都不能直接用:一支只回第一個找得到的(本機 main 落後時拿不到別的),一支要呼叫端給這次推的是哪個遠端(分級指令不知道);所以新寫一支列主線頂端的小函式,上游那兩個候選重用推送那一支。
++  - 新增條款 S46 到 S53。行為斷言的具體例:本機 main 指在還沒有清單的舊提交、範圍起點那版宣告 `src/Payments/**`、改 `src/Payments/PaymentService.cs` → high、理由含「另併了範圍起點那一版的清單」;孤兒分支拿掉宣告檔、只有 `refs/remotes/origin/main` 那版有清單 → high、理由含「另併了主線頂端的清單」。
++  - 連帶改的一處行為:範圍起點是空樹、終點是工作目錄、本機有主線時,工作目錄把清單改成空的也照主線頂端那版升(原本的測試釘的是不升;那一組搬到本機沒有主線的專案)。
++  - 讀工作目錄的宣告檔開不了(例如權限不足)時,原因句從「不是 UTF-8 的 JSON 物件」變成「不是一般檔案」那一句;狀態同樣是讀不懂。
++  - 已知缺口(二):主線頂端超過 8 個不同的提交、或補讀時 git 讀不出的那一次,改看範圍終點那一版;終點那版沒有清單時不升,所以跟主線沒有共同祖先的分支拿掉清單、又剛好碰上這兩種情形時看不到。本機沒有主線(no-mainline)時主要那一版就是起點、不補讀主線頂端,分兩次推送的已知限制(〈實務隱患〉)不變。回頭條件同已知缺口(一),併進下一份計劃一起看。
+diff --git a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+index 98dd8c25f..89c8c2e1b 100644
+--- a/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
++++ b/docs/lumos-toolchain-knowledge/Systems/pitfalls-code-loop.md
+@@ -132,21 +132,21 @@ summary: |-
+   WHY:通過代碼審前的選擇點預判,開頭從「不是 Kotlin 專案直接放行」改成「專案沒宣告選擇點語言表裡任何語言的平台才直接放行」,其餘跟推送前同一份判定 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 3] [因:否則只有 C# 的專案會先記通過、推送時才被選擇點擋下;留痕綁版本,補完處置又得重審一次] [test:t_cs_choice_requirement]
+   WHY:推送判定小結的選擇點那一格維持只印支數,不加「對 C# 還沒生效」「只看哪些語言」的原因字樣;原因只印在列出選擇點的提醒行 [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 7] [因:小結的格式放不下原因,不為一種語言改格式;支數本身已經跟著選擇點實際看的語言算(C# 宣告了且已生效才算看過)] [test:t_cs_choice_honest_layer]
+   WHY:代碼審凍結材料的 diff 一律排除卷證資料夾(`git -c core.quotePath=false diff <merge-base>..HEAD -U10 -- ':/' ':(top,exclude)governance/review-reports/'`),資安席一步的擋下訊息、記帳大檔提醒與手冊三處同一組排除(程式裡只有 _EVIDENCE_EXCLUDE_PATHSPEC 與 _EVIDENCE_FREEZE_DIFF_CMD 一個來源,手冊引用不了常數,由測試斷言手冊凍結那行含常數組出來的指令);審查用工作副本一律用那行排除卷證的 git diff,review-package 不排除卷證、不能當等價;凍結前先用 --raw 列卷證資料夾的改動確認只有卷證 [出處:[[Projects/卷證壓縮存放與凍結排除卷證_計劃]]] [因:每輪快照把前幾輪的卷證(含前幾輪快照)層層包進去,幾輪之後單檔超過推送上限] [不選:只排除快照檔名(報告與收貨紀錄一樣會被包進去)] [test:t_code_loop_freeze_cmd_excludes_evidence_dir]
+   WHY:_lint_spawn 多兩個選用參數(錯誤輸出寫到哪支檔、環境變數加哪幾個與拿掉哪幾個),不給時行為不變;不加工作目錄參數 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 1、設計審 r2 架構對齊席與正確性席] [因:秘密掃描要讀工具的錯誤輸出(筆數與錯誤行)、要設 GIT_DIR 並拿掉工具的兩個設定變數;另寫一支開程序的函式會少掉程序群組登記、中止時收尾與寫檔上限;第二個參數本來就是子程序的工作目錄;環境從原本交給子程序的那份增減,主程式入口設的兩個 git 保護變數才會跟著進去] [不選:另寫一支開程序的函式;加工作目錄參數] [test:t_lint_spawn_stderr_and_env_optional]
+   WHY:[2026-12-11 [[Projects/高風險改動要高風險審查留痕_計劃]]]分級 high 時通過紀錄要帶迴圈編號、而且迴圈定錨剛好是 high 才算數(skip 照舊算);定錨分級在記通過那一刻抄進紀錄與治理帳事件,推送閘只比紀錄欄位、不讀審查帳;同版、追尾豁免、合併那一側三處用同一支判定;記通過時改動判 high 而沒有審查帳或迴圈定錨不是 high 就拒絕 [出處:Issues/高風險改動用輕量審查通過也能推送;設計審四輪] [因:推送閘原本只看有沒有紀錄,輕量迴圈的通過紀錄也能讓高風險改動推上去,該派的多席與資安席沒被要求] [不選:推送閘自己讀審查帳(消費專案的審查帳不進版控,本機與 CI 會判得不一樣)] [test:t_codeloop_check_high_blocks_light_anchored_pass] [test:t_codeloop_pass_refuses_low_anchor_for_high_diff]
+   PITFALL:推送判定被別的閘擋下時「這個分支改到、沒被看過的檔」那行整段不印,放行小結遇新增告警閘 no-config 也整行不印;現在 _CodeloopKg.fin 放行與擋下都算沒看的檔、擋下訊息後接著印,no-config 印一行「提醒:」開頭的說明 [出處:[[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過]]] [根因:收尾掛勾只在放行時叫,_cl_say_lint_ok 把 no-config 跟 off 當同一類] [test:t_code_loop_block_still_says_unseen]
+   WHY:改動行的風險型樣加一題 SQL 注入(類軸 資安):這一行有 SQL 形狀、又用加號拼接、插值或格式化把變數帶進字串就問參數化;這一題獨立判、不受每行只取第一條的限制,跟同一行的 N+1 或交易題並列 [出處:[[Issues/風險分級把SQL字串拼接問成N加1]]] [因:注入跟 N+1、交易是不同的題,排在前面會吃掉原本的效能與交易題,排在後面又被它們吃掉;每行多題只放寬這一題,原本六條的取第一條行為不變] [不選:把注入排進原表最前面(會丟掉 N+1 題);整張表改成每行多題(動到既有題的計數與輸出)] [test:t_pitfalls_diff_sql_injection]
+   WHY:SQL 注入題不把 EF Core 收 FormattableString 的 API(FromSql、FromSqlInterpolated、ExecuteSql 與 ExecuteSqlInterpolated 系列)的插值字串算成動態組字串,換成空字串字面後其餘照判(後面再接拼接照問);FromSqlRaw 與 SqlQuery 照問(EF6 的 Database.SqlQuery 收一般字串,分不出版本);Python 的 % 運算先挖空字串字面才判,字串裡的 % 是 LIKE 萬用字元,% 後接字典也算 [出處:代碼審 code-CSharp問題單資安批 r1;EF Core 官方 SQL Queries〈Passing parameters〉] [因:題目一命中整批升 high,官方推薦的安全寫法與常數 LIKE 被問會逼人改走 Raw] [不選:只在題目文字註明會自動參數化(判定照中,升級照發生)] [test:t_pitfalls_diff_sql_injection]
+   WHY:風險分級多一個人工來源:專案宣告的敏感路徑,改到清單裡的檔就升 high;程式長相(付款字樣、並行寫法)不拿來升級 [出處:[[Projects/人工指定高風險路徑_計劃]];使用者 2026-12-11 裁「主訊號用宣告路徑、長相只對帳」] [因:拿四個公開電商庫 828 個提交量過,用付款字樣升級六次有五次誤判、每十個提交多一個要過最高級審;最危險的「先讀、判斷、再寫」沒用鎖的並行沒有任何長相可比,只有知道那支檔是敏感區才抓得到] [不選:用程式長相升級;用提交訊息標記(合併主線、壓提交會讓標記失效)] [代價:清單寫太寬整個專案每次推送都是 high;寫錯的樣式比不到檔也不出聲] [test:t_risk_paths_declared_hit_goes_high]
+   WHY:改到敏感路徑清單檔本身就升 high(含第一次建立),不接裁判檔簽名 [出處:使用者 2026-12-18 改裁,原話「甲、照建議」,取代 2026-12-11「改清單要人簽」;[[Projects/人工指定高風險路徑_計劃]]] [因:接簽名的設計連三輪設計審在同一段出問題:記是誰簽的沒人讀、第一次建立時基準線沒提交也推得出去、沒有簽名基準線的專案一寫清單就被拖進掛鉤資料夾的名單檢查而且核可解不開;同類工具的做法是把清單檔自己列成受保護的路徑] [不選:照字面留簽名(要先解決簽名基準線在消費專案的那幾個問題)] [代價:不是逐次簽名,只保證改清單那次留下一筆最高級審過或帶理由略過的紀錄] [test:t_risk_paths_list_change_goes_high]
+-  WHY:敏感路徑清單讀跟主線分岔點那一版,被審分支自己改的清單合進主線才生效;有清單而讀不懂、或算不出該讀哪一版時當成改到 [出處:使用者 2026-12-11 裁「讀主線分叉點那一版」;[[Projects/人工指定高風險路徑_計劃]]] [因:讀被審分支自己的版本,分兩次推送就能先拿掉清單再改程式;推送前掛鉤、推送判定、CI 對分級指令失敗一律放行,讀不出若當成沒宣告,宣告了清單的專案反而沒審] [不選:讀不出時當成沒宣告] [代價:分支開出去之後主線才加清單時,分支照沒清單審,合進主線後主線的檢查才判 high、找不到最高級留痕而紅,要補審或帶理由略過] [test:t_risk_paths_unreadable_goes_high]
++  WHY:敏感路徑清單以跟主線分岔點那一版為主,再併範圍起點那一版與空樹起點時本機找得到的主線頂端(樣式取聯集、只會多升),被審分支自己改的清單合進主線才生效;有清單而讀不懂、或算不出該讀哪一版時當成改到 [出處:使用者 2026-12-11 裁「讀主線分叉點那一版」;[[Projects/人工指定高風險路徑_計劃]]] [因:讀被審分支自己的版本,分兩次推送就能先拿掉清單再改程式;只讀分岔點一版時,本機主線落後或範圍從空樹算就讀不到主線上的清單;推送前掛鉤、推送判定、CI 對分級指令失敗一律放行,讀不出若當成沒宣告,宣告了清單的專案反而沒審] [不選:讀不出時當成沒宣告] [代價:分支開出去之後主線才加清單時,分支照沒清單審,合進主線後主線的檢查才判 high、找不到最高級留痕而紅,要補審或帶理由略過] [test:t_risk_paths_unreadable_goes_high]
+ decisions:
+   - content: 共用層(手動 pipeline + 自主 loop 都吃);checklist=通用3問+類專屬追問;載體=lumos 新指令;--check 機械擋;code-loop 風險分級觸發;醒著訊號=reviewer bug-canary+mutation 冒煙
+     id: d1
+     context: 效能/併發主戰場在業務專案、治理面在 loop,擇一都缺半;純 prompt 違反 mechanical-not-motivational;全分支跑 code-loop 日常太貴
+     why_chosen: 每軸都選機械可驗+分級控總量;bug canary 驗審查層醒著、mutation 驗測試層守著,兩者正交
+     decided: 2026-07-04
+     valid: true
+   - content: 代碼 canary 用三道防污染(真代碼永不含+低耦合植入+溯源排除),不採純 mutation
+     id: d2
+     context: 使用者質疑代碼 canary 污染風險比 spec 嚴重(假 hunk 改變語意、reviewer 推導衍生幻影 findings)
+@@ -417,20 +417,21 @@ WHY:`code-loop pass` 在新增告警與表態兩道之後、留痕驗證之前,
+ - **環境變數的值寫壞不靜默**:有設但讀不動(不是真的日期、也不是帶時區的時間)時照常數判,並往 stderr 印一行提醒(`_codeloop_tier_env_warn`,推送檢查與記通過各叫一次)。環境變數只在 `_codeloop_tier_env_key` 一處讀,取值與提醒都問它:原本兩邊各判一次,日曆上沒有的日期(例 2099-02-30)長得像純日期、補上時間後才讀不動,取值退回常數而提醒不響。退回常數是照同類先例;多印這一行是因為這個變數是應急停用開關,寫壞了會以為關掉、其實沒關。
+ - **紀錄時間讀不動時拿當下比**:空的、沒這個欄位、不是字串、沒帶時區,都拿判定當下的時間當紀錄時間(決策 d10 寫明這是唯一的例外與適用條件)。同類的兩條生效日先例是「讀不動一律照新規則」;這裡不同,因為這份有「開關一設、所有生效的地方一起停」的回退要求,照先例寫的話壞時間的紀錄會是開關關不掉的一類。工具自己寫的紀錄一定帶時間,會走到這裡的是手寫或損壞的紀錄。
+ - **測試怎麼不看日曆**:測試總檔開頭把環境變數預設到遠期,既有測試停在生效前;新測試用過去的日期讓規則生效,要比常數的用寫死在 2090 年的紀錄時間。2026-12-11 把常數暫設成過去日期跑過 31 支會碰到 high 分級與代碼審的既有測試,沒有一支因此變紅。
+ 
+ ## 專案宣告的敏感路徑也會升 high(2026-12-19,[[Projects/人工指定高風險路徑_計劃]])
+ 
+ 白話:分級原本只認幾種寫法,改到付款、訂單狀態這類程式時照樣說沒命中([[Issues/付款與並行的程式改動沒被判成高風險]])。現在專案可以在 `.lumos/risk-paths.json` 自己列敏感路徑,改到清單裡的檔、或改到清單檔本身,這次改動就升 high。宣告檔怎麼寫寫在 lumos-project-notes 的代碼審與推送那一份與指令參考,這裡只記程式看不出來的理由。
+ 
+ - **為什麼用路徑、不用程式長相**:拿四個公開電商庫 828 個提交量過,用付款字樣當升級條件,六次有五次是誤判(帳單地址欄位、畫面文字、改名搬家),而且每十個提交就多一個要過最高級審。並行寫法誤判少但量太小;最危險的那種(先讀、判斷、再寫,完全沒用鎖)沒有任何長相可比,只有知道那支檔是敏感區才抓得到。長相只拿來提醒人補清單,那一半還沒做(見下面的回頭條件)。
+ - **為什麼讀主線分岔點那一版**:讀被審分支自己的版本,分兩次推送就能先拿掉清單再改程式。代價是清單合進主線前不生效,第一次加清單的分支自己不受它管。
++- **為什麼不只讀一版、還要併別的版本**:只讀分岔點那一版時,本機 main 落後又沒設上游,分岔點會算到還沒有清單的舊提交,整份清單讀不到;範圍從空樹算時只讀被推分支自己那一版,跟主線沒有共同祖先的分支拿掉清單就躲得掉。所以範圍起點是另一個提交時再併起點那一版,空樹起點時再併本機找得到的每一個主線頂端(含只存在於遠端追蹤分支的,最多 8 個),樣式取聯集,只會多升。同類工具(GitHub 的 CODEOWNERS)讀的是目標分支頂端那一份;這裡在推送前拿不到「目標分支」這個概念,用本機看得到的主線頂端頂上。代價:被審分支在更早一次推送加進清單的樣式,這次範圍起點那一版讀得到,也會算(只會多升)。
+ - **為什麼改清單本身升 high、不接簽名**:使用者 2026-12-11 原本裁「改清單要人簽」,設計時把它接到裁判檔簽名那一道,連三輪設計審都在那一段出問題(記是誰簽的沒人讀;第一次建立時基準線沒提交也推得出去;沒有簽名基準線的專案一寫清單就被拖進掛鉤資料夾的名單檢查,而且核可解不開)。查了同類工具的做法(把清單檔自己列成受保護的路徑)後,使用者 2026-12-18 改裁,原話「甲、照建議」:改到清單檔本身就升最高級,取代「改清單要人簽」。這不是逐次簽名,是改清單那次一定留下一筆最高級審過或帶理由略過的紀錄。整個 repo 第一次推(範圍從空樹算)不算這一條:那時每支檔都是新增,算了首推永遠是 high。
+ - **讀不出時往多審的方向**:推送前掛鉤、推送判定與 CI 對分級指令失敗一律放行,所以判定出錯不能穿出去,也不能當成沒宣告——那樣宣告了清單的專案反而沒審。只提交帳本與卷證的推送另外豁免,不然一份壞清單會把記帳也卡成 high。「沒有共同祖先」比「範圍從空樹算」嚴:空樹是真的沒有更早的版本,照終點那版的清單逐條比;前者是有但找不到,專案有清單就當成改到。
+ - **審查席看不到分級理由**:理由句只印在分級指令的輸出,派工鏡頭不另附敏感路徑段(計劃〈不做〉)。靠清單升 high 時,編排者要把理由句寫進派工詞;這件事寫在代碼審手冊講分級來源的那一段。
+ - **掛鉤的固定句改成不講原因**:推送前掛鉤在 high 時原本印一句寫死的「程式碼裡有高風險寫法」,靠清單升級時這句講錯原因,改成請人看 tier 那行的理由。掛鉤跟主程式是分開複製到消費專案的,專案更新了主程式而還沒更新掛鉤的那段時間,仍會印舊的那一句(講錯原因,不影響擋不擋)。
+ - **本機與 CI 要讀同一版清單**:CI 推功能分支時取出來只有遠端追蹤分支、沒有本機主線,不補的話讀的是範圍起點,跟本機推送前讀的分岔點不同。所以本 repo 的 CI 在代碼審後盾那一步之前先補本機主線;消費專案的 CI 沒補時,理由句會講「本機沒有主線,讀的是範圍起點那一版的清單」。
+ - **已知會遇到的紅**:分支開出去之後主線才加清單,分支推送時照沒清單審;合進主線後,主線的檢查讀到新清單判 high、找不到最高級留痕而紅。這個紅是對的,補救是把主線合進分支重判後補審,或帶理由略過。
+ - **跟規格閘的小改動判定是兩套**:計劃風險低、全靠人驗時規格閘會印 light,同一次推送改到敏感路徑時分級是 high,兩句話會同時出現,以分級為準。
+ 
+ REVISIT:2027-01-31 開「清單外的檔出現付款或並行寫法時提醒補清單、清單裡比不到任何檔的樣式也提醒」那一份計劃,或在 [[Projects/人工指定高風險路徑_計劃]] 寫明不做的理由
+ REVISIT:2027-03-18 在有宣告的專案用 git 歷史離線重跑分級,數靠敏感路徑升級的提交,補量「該列沒列」的漏判
+diff --git a/docs/指令參考.md b/docs/指令參考.md
+index 0ebf0ce55..32c72e9f8 100644
+--- a/docs/指令參考.md
++++ b/docs/指令參考.md
+@@ -147,21 +147,21 @@ lumos anchor verify|approve      # 測試/檢查檔的防篡改指紋
+ lumos ci-wait / ci-status        # push 後等 CI 結果 / 查上次結果
+ ```
+ 
+ CI 狀態用 `lumos ci-wait`，不要用 `gh run list`——結果要進治理帳。
+ 
+ 風險級除了看程式寫法，專案也可以自己列敏感路徑：在 `.lumos/risk-paths.json` 寫 `{"paths": ["src/Payments/**", "**/payment/**", "src/Auth/"]}`，改到清單裡的檔，`lumos pitfalls --diff` 就判 high，理由那一句會列出檔名。
+ 
+ - **樣式怎麼寫**：只收三種——寫死開頭的路徑加星號或問號（星號會跨斜線）、開頭一個 `**/`（任意深度）、結尾 `/**` 或結尾斜線（整個資料夾）。每條至少兩段，去掉開頭 `**/` 之後第一段要是寫死的名字。中間的 `**`、方括號、大括號、開頭的驚嘆號、反斜線、`.` 或 `..` 的一段、連續斜線、頭尾空白都不收。最多 200 條、檔案最多 256 KiB，只准 `paths` 一個鍵。
+ - **比到什麼**：這次範圍新增、修改、刪除的檔，改名的新舊兩個路徑；測試檔、文件檔也照清單比。大小寫跟著作業系統（macOS、Linux 分大小寫，Windows 不分）。子模組更新只比得到子模組那個路徑本身，要守它就把那個路徑寫成一條。
+ - **改清單本身也是 high**：新增、修改、刪除、改名這支檔的那次推送都升 high，第一次建立清單也算。
+-- **合進主線後才生效**：讀的是分支與主線分岔點那一版，分支自己新增或拿掉的樣式這次不算。本機沒有 main 或 master 時讀範圍起點；整個 repo 第一次推時讀被推的那一版。
++- **合進主線後才生效**：讀的是分支與主線分岔點那一版，分支自己新增或拿掉的樣式這次不算。本機沒有 main 或 master 時讀範圍起點；整個 repo 第一次推時讀被推的那一版。另外會併兩種版本的清單、只會多升：範圍起點不是分岔點時併起點那一版（本機 main 落後也讀得到）；範圍從空樹算時併本機找得到的主線頂端（本機與遠端追蹤分支的 main、master，最多 8 個）。
+ - **讀不出時往多審的方向**：那一版有清單但讀不懂、算不出分岔點而專案有清單、列不出改了哪些檔，都當成改到（只改帳本與審查紀錄的推送除外）。那一版沒有清單檔就當沒宣告。
+ - **代價**：清單寫太寬，整個專案每次推送都是 high；升 high 之後，碰到的硬合約測試從只提醒變成紅了就擋，審查也要用最高級的編制。寫錯的樣式（例如拼錯資料夾名）不會有任何訊息，寫完自己對一次路徑。
+ - **派審查時**：審查員看不到分級理由，靠清單升 high 時，編排的 AI 要把理由那一句寫進派工詞。
+ - `lumos pitfalls --diff <範圍> --json` 多一欄 `risk_paths`：讀清單的狀態、讀的是哪一版、命中的檔（最多列 50 筆，另有總數）、這次有沒有改到清單本身。
+ 
+ 資安護欄那組（只讀不寫；證據合格不等於產品安全，登記寫法見[資安護欄手冊](../skills/lumos-project-notes/commands/10-資安護欄.md)）：
+ 
+ ```bash
+ lumos security list [--all] [--questions]   # 盤點專案登記了哪些資安護欄、證據核對到哪、哪些入口還沒有護欄(不跑測試)
+ lumos security evidence                     # 逐條核對工具結果合不合格、對不對得上目前版本(推送時的證據檢查用同一套判定)
+diff --git a/governance/anchor-baseline.json b/governance/anchor-baseline.json
+index 0c48eb7b7..c9323520d 100644
+--- a/governance/anchor-baseline.json
++++ b/governance/anchor-baseline.json
+@@ -1,23 +1,23 @@
+ {
+   "version": 1,
+   "anchors": {
+-    "scripts/test_lumos.py": "d8fea69d763218bcbd68d982fbfa1e9333ff2df7b603f9eb936c42be97241bca",
++    "scripts/test_lumos.py": "7312b79f6c0ab7242faf3be708a201cbaefbaa636250f3f448249e2a95141bcd",
+     "scripts/test_autonomous_loop.py": "93c1a99831894e8cdad6944d2302f2fef1e885655e5f61ea1a62f698cac13085",
+     "scripts/hooks/pre-commit": "fe862788786f29c8272c59599cc626f9c1be40ebec40abe8af8222432cfc9208",
+     "scripts/hooks/pre-push": "14deb5179bc6d53be5e63f85525da4f5d70e8ef340b27b4a4c959b6033ed3132",
+     "scripts/hooks/post-commit": "c0ec92bcab278cadce95626ddd5f1769f85a17afa7ac3842190a5a535e702f72",
+     "scripts/hooks/claude/dispatch-lens-hook.py": "69b390c2505dc3fb6bba95eb10544370a873ee0fb819e37212b7a604923590ce",
+     "scripts/hooks/claude/lumos-entry-hook.py": "1d706f888f4123e4877d47f65af4a90c14124aff31923e96a7726d16912fa89c",
+     "scripts/hooks/claude/impact-hook.py": "0b99f5ba558fc1429ad9e199edbc9191ceaf52e4a0003f23689739754f0bc20d",
+     "scripts/hooks/claude/check-graph-sync.py": "52ffdddec59d7fb72e9465d447b01fabe21c621b8148c26420e28a7445fb5b0c",
+     "scripts/hooks/claude/ci-status-hook.py": "df425dd105ba43e77ce07c22db3025432fd5c1dbb11cfbba4a4895f856e0ee83",
+     "scripts/hooks/claude/memory-sweep.py": "9a110293588dd05a4be535aea9ab654048663aa048a099f5ccd89e3323957d0e",
+     "scripts/hooks/claude/bypass-ask-hook.py": "656529581b2c220c97da69a5ef2de623a320452dc5393ca280df8400c35694a9",
+     "scripts/hooks/claude/_hookevent.py": "1c67b421309088c46d7b99f3f9e75c3ef4ad7207cb05894826e80dfb84e579bc",
+     "scripts/hooks/claude/stop-lint-hook.py": "947aa26417e3108e261960637c48957d2aa98cf4f859b1d309c3278faad4a9d3",
+     "scripts/hooks/claude/_hookshared.py": "057d332803d0098ff552e7bd56566e226d9ed1de44e0945c2ac53bcee3a12a5c",
+     "scripts/hooks/claude/deploy-verify-hook.py": "cfd3e09fa38fba6bd69f4789795f7c64d4cabdbe51c4e0acd8fbcc05f9d188f0"
+   },
+-  "approved_at": "2026-12-19T02:34:58+08:00",
+-  "note": "AI 代簽、待主人複核。主人原話:「通告所有工作區，進入無人值守模式，可簽署、裁決、超過三輪的審查開始上網收最佳解」。合進新主線解基準線衝突:取主線版再重簽;測試總檔是主線的改動加這個分支新增的 24 支 t_risk_paths 開頭的測試與輔助,推送前掛鉤是主線版加換掉的那一句固定句,沒有刪改既有測試的斷言。"
++  "approved_at": "2026-12-19T05:26:39+08:00",
++  "note": "AI 代簽(待主人複核):敏感路徑宣告,代碼審第 1 輪折入——測試總檔新增三支測試、改五支(清單多版聯集、工作目錄有界讀、三處測試缺口)。依主人 2026-12-18 原話「無人值守模式」(定義同 12/12:「通告所有工作區，進入無人值守模式，可簽署、裁決、超過三輪的審查開始上網收最佳解」)"
+ }
+diff --git a/scripts/lumos b/scripts/lumos
+index 052077177..169ca79cc 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -81461,35 +81461,37 @@ def _pitfall_tier_review_lines(tier):
+     return [f"  這級仍要代碼審:{seats}",
+             f"  開審:lumos loop next code-<編號> --tier {tier} --orchestrator claude"]
+ 
+ 
+ # ── 專案宣告的敏感路徑(Projects/人工指定高風險路徑_計劃):改到清單裡的檔、或改到清單本身,分級升 high ──
+ _RISK_PATHS_REL = ".lumos/risk-paths.json"
+ _RISK_PATHS_MAX_PATTERNS = 200          # 清單最多幾條
+ _RISK_PATHS_MAX_BYTES = 256 * 1024      # 宣告檔最多幾位元組;超過就不讀內容
+ _RISK_PATHS_MATCH_MAX = 2_000_000       # 改動檔數乘樣式數超過就不逐支比、當成改到(5 萬支檔乘 200 條實測 11.5 秒,推送前不能沒有上限)
+ _RISK_PATHS_HITS_MAX = 50               # JSON 的 hits 最多列幾筆(掛鉤把整份 JSON 收進殼層變數;總數另放 hits_total)
++_RISK_PATHS_MAINLINE_MAX = 8            # 空樹起點補讀主線頂端時最多幾個不同的提交(每個要三次 git 呼叫);超過就不逐版讀、照讀不出那一類處理
+ _RISK_PATHS_BAD_KIND = "那個路徑不是一般檔案(符號連結、資料夾、子模組都不收)"
+ _RISK_PATHS_BAD_SIZE = f"檔案超過 {_RISK_PATHS_MAX_BYTES // 1024} KiB"
+ _RISK_PATHS_BAD_JSON = "不是 UTF-8 的 JSON 物件"
+ # 「當成改到」那幾種的理由句({src}=讀的是哪一版、{bad}=讀不懂的原因或例外名);算不出可信版本的那幾種另由 _risk_paths_fallback_reason 組
+ _RISK_PATHS_UP_TEXT = {
+     "unreadable": "敏感路徑宣告檔讀不懂({bad};{src}),當成改到",
+     "names-unknown": "列不出這次改了哪些檔(git diff --name-only 失敗)、敏感路徑清單不是空的({src}),當成改到",
+     "too-many": "改動檔太多、不逐支比敏感路徑清單,當成改到",
+     "error": "敏感路徑判定出錯({bad})、工作目錄有宣告檔,當成改到",
+ }
+ _RISK_PATHS_FALLBACK_TEXT = {
+     "no-common-ancestor": "算不出敏感路徑清單該讀哪一版(起點跟主線沒有共同祖先)",
+     "shallow": "算不出敏感路徑清單該讀哪一版(本機是淺層複製、分岔點算不出)",
+     "git-failed": "算不出敏感路徑清單該讀哪一版(算分岔點時 git 失敗或逾時)",
+     "decl-git-failed": "可信版本的敏感路徑宣告檔 git 讀不出",
++    "too-many-mainlines": f"主線候選太多(超過 {_RISK_PATHS_MAINLINE_MAX} 個)、不逐版補讀敏感路徑清單",
+ }
+ 
+ 
+ def _git_path_precheck(root, ref, rel):
+     """某個版本裡 rel 這個路徑的種類、物件編號與大小 → (種類, 物件編號, 大小);git 失敗或逾時回 None(呼叫端當成 git 讀不出、不往下讀——
+     往下讀會被 _lumos_config_at_ref 當成那版沒有)。種類:"missing"(那一版沒有這個路徑)/ "file"(一般檔案:模式 100644 或 100755)/
+     "other"(符號連結、資料夾、子模組等;cat-file -s 對符號連結與資料夾照樣回大小,分不出來,所以看 ls-tree 印的模式)。
+     列樹走既有的 _ls_tree_items(不另寫 ls-tree 解析):它遞迴列,那個路徑是資料夾時列到的是底下的檔、沒有路徑正好相等的一筆,算 other。
+     只有一般檔案才查大小:子模組的物件不在上層庫,對它查大小 git 會失敗、會被誤判成 git 讀不出。其餘種類物件編號與大小可能是 None。
+     獨立一支,日後別的宣告檔要補種類與大小的檢查接這裡。"""
+@@ -81557,36 +81559,39 @@ def _risk_paths_ref_json(root, ref):
+         return None, "missing", ""
+     if kind != "file":
+         return None, "unreadable", _RISK_PATHS_BAD_KIND
+     if size > _RISK_PATHS_MAX_BYTES:
+         return None, "unreadable", _RISK_PATHS_BAD_SIZE
+     data, state = _lumos_config_at_ref(root, ref, strict=True, rel=_RISK_PATHS_REL)
+     return data, state, (_RISK_PATHS_BAD_JSON if state == "unreadable" else "")
+ 
+ 
+ def _risk_paths_worktree_json(root):
+-    """讀工作目錄的宣告檔 → (內容或 None, 狀態, 讀不懂的原因)。那個路徑有東西就算存在;用不跟著連結走的檔案狀態判種類,
+-    得是一般檔案才讀內容;先看大小、超過就不讀。解碼同讀版本那條路(嚴格 UTF-8、剝開頭 BOM)。"""
++    """讀工作目錄的宣告檔 → (內容或 None, 狀態, 讀不懂的原因)。那個路徑有東西就算存在(懸空的符號連結也算);開檔與讀內容走既有的
++    _regular_own_fd(不跟符號連結、不卡在管線、開檔後判一般檔案;只讀不寫所以不查擁有者)與 _read_fd_capped(最多讀到大小上限加一),
++    開不了或不是一般檔案算讀不懂。解碼同讀版本那條路(嚴格 UTF-8、剝開頭 BOM;超深巢狀丟的 RecursionError 也算讀不懂,同 _json_at_ref)。"""
+     import json as _j
+-    import stat as _stat
+     p = Path(root) / _RISK_PATHS_REL
+     if not os.path.lexists(p):
+         return None, "missing", ""
++    fd = _regular_own_fd(p, os.O_RDONLY, require_owner=False)
++    if fd is None:
++        return None, "unreadable", _RISK_PATHS_BAD_KIND
+     try:
+-        st = os.lstat(p)
+-        if not _stat.S_ISREG(st.st_mode):
+-            return None, "unreadable", _RISK_PATHS_BAD_KIND
+-        if st.st_size > _RISK_PATHS_MAX_BYTES:
++        raw = _read_fd_capped(fd, _RISK_PATHS_MAX_BYTES)
++        if len(raw) > _RISK_PATHS_MAX_BYTES:
+             return None, "unreadable", _RISK_PATHS_BAD_SIZE
+-        return _j.loads(p.read_bytes().decode("utf-8").lstrip("\ufeff")), "ok", ""
+-    except (OSError, ValueError):
++        return _j.loads(raw.decode("utf-8").lstrip("\ufeff")), "ok", ""
++    except (OSError, ValueError, RecursionError):
+         return None, "unreadable", _RISK_PATHS_BAD_JSON
++    finally:
++        os.close(fd)
+ 
+ 
+ def _risk_paths_at(root, ref):
+     """讀宣告只有這一支:某個版本(ref 給空值就讀工作目錄;參數形狀同 _residual_index_read_at)的 .lumos/risk-paths.json
+     → (樣式清單(NFC), 狀態, 讀不懂的原因)。狀態同 _arch_legacy_at 那四種:ok / missing / unreadable / git-failed;不是 ok 時清單是空的。"""
+     data, state, bad = _risk_paths_ref_json(root, ref) if ref else _risk_paths_worktree_json(root)
+     if state != "ok":
+         return [], state, bad
+     paths, err = _risk_paths_shape(data)
+     return ([], "unreadable", err) if paths is None else (paths, "ok", "")
+@@ -81638,49 +81643,123 @@ def _risk_paths_match(res, paths, names):
+     elif len(names) * len(paths) > _RISK_PATHS_MATCH_MAX:
+         res["why"] = "too-many"
+         if _risk_paths_touches_other(names):
+             res["_up"] = "too-many"
+     else:
+         hits = [f for f in names if _glob_first_match(nfc(f), paths) is not None]
+         res.update(hits=[_risk_paths_show(f) for f in hits[:_RISK_PATHS_HITS_MAX]], hits_total=len(hits))
+     return res
+ 
+ 
++def _risk_paths_mainline_tips(repo_root):
++    """本機找得到的每一個主線頂端 → (完整提交編號清單(去重、保序), None);查詢時 git 失敗或逾時回 ([], "decl-git-failed"),
++    不同的提交超過 _RISK_PATHS_MAINLINE_MAX 個回 ([], "too-many-mainlines")(第二格是 _RISK_PATHS_FALLBACK_TEXT 的鍵)。
++    候選:main 與 master 的上游(_push_mainlines 不給遠端名時列的那兩個)、本機 main、master(_push_rev 解),
++    以及每個遠端的 HEAD、main、master(一次 for-each-ref,樣式裡的星號不跨斜線,遠端底下更深一層的分支不算)。
++    為什麼不直接用既有那兩支:_mainline_ref 只回第一個找得到的(本機 main 落後時拿不到別的);_push_mainlines 的遠端候選
++    要呼叫端給這次推的是哪個遠端,分級指令不知道,所以只重用它不帶遠端名的那一半,遠端的部分改成不分遠端全列。"""
++    ups, err = _push_mainlines(repo_root, None, None)
++    if err:
++        return [], "decl-git-failed"
++    shas = [sha for _name, sha in ups]
++    for cand in ("main", "master"):
++        sha, failed = _push_rev(repo_root, cand)
++        if failed:
++            return [], "decl-git-failed"
++        if sha:
++            shas.append(sha)
++    r = _lens_git(repo_root, "for-each-ref", "--format=%(objectname)", "refs/remotes/*/HEAD", "refs/remotes/*/main", "refs/remotes/*/master")
++    if r is None or r.returncode != 0:
++        return [], "decl-git-failed"
++    shas = list(dict.fromkeys([*shas, *r.stdout.split()]))
++    return ([], "too-many-mainlines") if len(shas) > _RISK_PATHS_MAINLINE_MAX else (shas, None)
++
++
++def _risk_paths_extra_refs(repo_root, base, head, why, primary):
++    """主要那一版之外還要補讀哪幾版 → ([(版本, 理由句裡的叫法)], None);算不出來回 ([], _RISK_PATHS_FALLBACK_TEXT 的鍵)。
++    清單只讀一版時,那一版可能是舊的(本機主線落後,分岔點算到還沒有清單的提交)或是被審分支自己的(空樹起點只讀終點),所以:
++    - 有分岔點、範圍起點是另一個提交:再讀範圍起點那一版(推送範圍的起點是照遠端追蹤分支算的,比落後的本機主線新)。
++    - 起點是空樹:再讀本機找得到的每一個主線頂端(_risk_paths_mainline_tips),跟範圍終點同一個提交的不用再讀。
++    - 本機沒有主線:主要那一版就是起點,沒有要補的。"""
++    if why == "no-base":
++        tips, err = _risk_paths_mainline_tips(repo_root)
++        if err:
++            return [], err
++        end = _lens_full_sha(repo_root, head) if head else None
++        return [(sha, "主線頂端") for sha in tips if sha != end], None
++    if why:
++        return [], None
++    start = _lens_full_sha(repo_root, base)
++    if start is None:
++        return [], "decl-git-failed"
++    return ([(start, "範圍起點")] if start != primary else []), None
++
++
++def _risk_paths_merge_extra(repo_root, res, paths, extra):
++    """把補讀的那幾版併進主要那一版的結果 → 聯集後的樣式清單(去重、保序,主要那一版在前);任一版 git 讀不出回 None(呼叫端走退路)。
++    只會多升:任一版讀到就算讀到(state=ok);任一版讀不懂就整體照讀不懂處理(state=unreadable,_bad 與 _bad_src 記第一個讀不懂的是哪一版、
++    主要那一版讀不懂時照舊講主要那一版),讀得懂的那幾版照樣併、照樣逐條比。補讀的版本多帶了樣式時,它的叫法記進 _also 給理由句用。"""
++    merged = list(paths)
++    for ref, label in extra:
++        more, state, bad = _risk_paths_at(repo_root, ref)
++        if state == "git-failed":
++            return None
++        if state == "unreadable":
++            if res["state"] != "unreadable":
++                res.update(state="unreadable", _bad=bad, _bad_src=f"讀不懂的是{label} {_risk_paths_show(ref)[:12]} 那一版")
++        elif res["state"] == "missing":
++            res["state"] = state
++        new = [p for p in more if p not in merged]
++        if new:
++            merged += new
++            if label not in res.setdefault("_also", []):
++                res["_also"].append(label)
++    return merged
++
++
+ def _risk_paths_result(repo_root, diff_range):
+     """專案宣告的敏感路徑對這段範圍的判定 → 結果物件(只讀 git 與檔案,不載圖譜)。形狀照殘留分級那兩支:這支算結果,
+     _risk_paths_reasons 把結果轉成理由句。對外的鍵(pitfalls --json 的 risk_paths 欄):
+     - state:讀宣告的狀態 missing / ok / unreadable / git-failed。
+     - why:可信版本的原因碼(_lens_trusted_ref 的 no-base、no-mainline、no-common-ancestor、git-failed,有分岔點是空字串);
+       另有 shallow(淺層複製算不出分岔點)、too-many(改動檔數乘樣式數超過上限、沒逐支比)、error(判定出錯,見 _risk_paths_safe)。
+     - ref:讀的是哪一版(工作目錄寫 worktree,沒讀寫空字串);hits / hits_total:命中的檔(跳脫過、最多列 _RISK_PATHS_HITS_MAX 筆)與總數。
+     - list_changed:這次範圍有沒有改到宣告檔本身(新增、修改、刪除、改名的任一邊)。這一條不看清單內容、也不看讀哪一版;
+       起點是空樹時不算(那時每支檔都是新增,算了首推永遠是 high、空清單也升)。
+-    底線開頭的鍵只給理由句用、不外流:_up(當成改到的那一種)、_bad(讀不懂的原因)、_head_bad(改了清單時,終點那版哪裡不過)。
+-    讀哪一版:有分岔點讀分岔點;本機沒有主線讀起點(_trusted_decl_ref 既有的預設);起點是空樹讀終點;
+-    沒有共同祖先、git 讀不出走 _risk_paths_fallback。被審分支自己改的清單要合進主線才生效。"""
++    底線開頭的鍵只給理由句用、不外流:_up(當成改到的那一種)、_bad(讀不懂的原因)、_head_bad(改了清單時,終點那版哪裡不過)、
++    _bad_src(讀不懂的是補讀的哪一版)、_also(哪幾種補讀的版本多帶了樣式)。
++    讀哪一版:主要那一版——有分岔點讀分岔點;本機沒有主線讀起點(_trusted_decl_ref 既有的預設);起點是空樹讀終點;
++    沒有共同祖先、git 讀不出走 _risk_paths_fallback。另外補讀(_risk_paths_extra_refs:範圍起點那一版,或空樹起點時的主線頂端),
++    樣式取聯集(_risk_paths_merge_extra),所以只會多升;ref 欄照舊放主要那一版。被審分支自己改的清單要合進主線才生效。"""
+     base, head = _diff_range_ends(repo_root, diff_range)
+     names = _diff_changed_names(repo_root, diff_range)
+     ref, _note, why = _trusted_decl_ref(repo_root, base, why_text={}, with_why=True)
+     if why == "no-common-ancestor" and _risk_paths_is_shallow(repo_root):
+         why = "shallow"
+     res = _risk_paths_new(why=why or "")
+     if why != "no-base" and names is not None and _RISK_PATHS_REL in names:
+         res.update(list_changed=True, _head_bad=_risk_paths_at(repo_root, head)[2])
+     if why in ("no-common-ancestor", "shallow", "git-failed"):
+         return _risk_paths_fallback(repo_root, res, head, names, why)
+     read = head if why == "no-base" else ref
+     paths, state, bad = _risk_paths_at(repo_root, read)
+     if state == "git-failed":
+         res["why"] = "git-failed"
+         return _risk_paths_fallback(repo_root, res, head, names, "decl-git-failed")
+     res.update(state=state, ref=_risk_paths_show(read or "worktree"), _bad=bad)
+-    if state == "unreadable" and _risk_paths_touches_other(names):
++    extra, err = _risk_paths_extra_refs(repo_root, base, head, why, read)
++    paths = None if err else _risk_paths_merge_extra(repo_root, res, paths, extra)
++    if paths is None:
++        if err != "too-many-mainlines":
++            res["why"] = "git-failed"
++        return _risk_paths_fallback(repo_root, res, head, names, err or "decl-git-failed")
++    if res["state"] == "unreadable" and _risk_paths_touches_other(names):
+         res["_up"] = "unreadable"
+     return _risk_paths_match(res, paths, names)
+ 
+ 
+ def _risk_paths_safe(repo_root, diff_range):
+     """_risk_paths_result 外面那一層:丟出任何沒預料到的例外時不讓它穿出去(推送前掛鉤、推送判定、CI 對分級指令失敗一律放行,
+     穿出去等於宣告了清單的專案反而沒審)。工作目錄有宣告檔 → 當成改到(why=error);沒有 → 照沒宣告走,標準錯誤留一行。寬接是刻意的。"""
+     try:
+         return _risk_paths_result(repo_root, diff_range)
+     except Exception as e:
+@@ -81689,26 +81768,27 @@ def _risk_paths_safe(repo_root, diff_range):
+         print(f"提醒:敏感路徑判定出錯({e.__class__.__name__}),專案沒有宣告檔,照沒宣告走", file=sys.stderr)
+         return _risk_paths_new()
+ 
+ 
+ def _risk_paths_public(res):
+     """結果物件裡對外的那幾個鍵(pitfalls --json 的 risk_paths 欄);底線開頭的只給理由句用。"""
+     return {k: v for k, v in res.items() if not k.startswith("_")}
+ 
+ 
+ def _risk_paths_src_text(res):
+-    """理由句裡「讀的是哪一版的清單」那半句,照可信版本的原因碼寫。"""
++    """理由句裡「讀的是哪一版的清單」那半句,照可信版本的原因碼寫;補讀的版本多帶了樣式時多講一句另併了哪一種。"""
++    also = "".join(f",另併了{x}{'那一版' if x == '範圍起點' else ''}的清單" for x in res.get("_also") or ())
+     if res.get("why") == "no-mainline":
+         return "本機沒有主線,讀的是範圍起點那一版的清單"
+     if res.get("why") == "no-base":
+-        return "範圍從空樹算,讀的是範圍終點那一版的清單"
+-    return f"清單讀的是跟主線分岔點 {res.get('ref', '')[:12]} 那一版"
++        return "範圍從空樹算,讀的是範圍終點那一版的清單" + also
++    return f"清單讀的是跟主線分岔點 {res.get('ref', '')[:12]} 那一版" + also
+ 
+ 
+ def _risk_paths_fallback_reason(res):
+     """算不出或讀不出可信版本、改看終點那一版而當成改到時的理由句。"""
+     where = "工作目錄" if res.get("ref") == "worktree" else "範圍終點那一版"
+     tail = f"的宣告檔讀不懂({res.get('_bad')})" if res.get("state") == "unreadable" else "有清單"
+     return f"{_RISK_PATHS_FALLBACK_TEXT[res['_up']]},{where}{tail},當成改到"
+ 
+ 
+ def _risk_paths_reasons(res):
+@@ -81717,21 +81797,22 @@ def _risk_paths_reasons(res):
+     if res.get("list_changed"):
+         bad = res.get("_head_bad")
+         why.append("改了敏感路徑清單" + (f"(範圍終點那一版的清單讀不懂:{bad})" if bad else ""))
+     if res.get("hits_total"):
+         hs, n = res["hits"], res["hits_total"]
+         why.append("改到專案宣告的敏感路徑(" + "、".join(hs[:3]) + (f" 等 {n} 支" if n > 3 else "") + f";{_risk_paths_src_text(res)})")
+     up = res.get("_up")
+     if up in _RISK_PATHS_FALLBACK_TEXT:
+         why.append(_risk_paths_fallback_reason(res))
+     elif up:
+-        why.append(_RISK_PATHS_UP_TEXT[up].format(src=_risk_paths_src_text(res), bad=res.get("_bad") or ""))
++        src = res.get("_bad_src") if up == "unreadable" and res.get("_bad_src") else _risk_paths_src_text(res)
++        why.append(_RISK_PATHS_UP_TEXT[up].format(src=src, bad=res.get("_bad") or ""))
+     return why
+ 
+ 
+ def _pitfall_tier(claims, files, repo_root, diff_range, risk=None):
+     """改動風險分級(單一算法;★vault-free★,pitfalls 在 pre-push 熱路徑上不載圖譜——代碼審 r1 架構席):
+     殘留索引與問答帳(_residual_tier_hits:新增殘留、合約改字、改到殘留守的檔、拿掉或縮小殘留、索引或檔名清單讀不出、刪改 residual-ask 帳列、新增判 untestable 的問答、改到存著殘留決策的筆記)→ high,最先判;命中風險型樣或新告警 → high;改動裡沒有任何「需要有家的程式檔」(_is_code_file,每支檔有家同一套定義)→ light;其餘 standard。
+     「計劃風險低且小改動閘過 → light」那一層要讀圖譜,由 spec-gate --push-check(本來就有圖譜、本來就在 pre-push 跑)印;這裡只用審查帳字串便宜提示一句。回 (tier, 一句為什麼)。
+     risk(選填):敏感路徑宣告的結果物件(_risk_paths_safe 算的);有理由就升 high、接在殘留理由後面。不帶時行為跟沒有敏感路徑這條逐字相同。"""
+     why = [*_residual_tier_reasons(_residual_tier_hits(repo_root, diff_range)), *(_risk_paths_reasons(risk) if risk else [])]
+     if why:
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index fffd51a0d..c84759477 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -17080,28 +17080,33 @@ def t_risk_paths_unreadable_goes_high():
+     check("S8 邊界:剛好 200 條讀得到、清單外的改動不升", ok200.get("tier") == "standard" and (ok200.get("risk_paths") or {}).get("state") == "ok",
+           str(ok200.get("tier_reason")))
+     bad_json = _rkp_one("{壞").get("tier_reason") or ""
+     check("S8: 理由講是哪一版、講不是 JSON", bad_json.count("分岔點") == 1 and "JSON" in bad_json, bad_json)
+ 
+     def books(extra_doc):
+         d, g, w, c, base = _rkp_repo("{壞", extra={"docs/.governance-log.jsonl": '{"a": 1}\n'})
+         w("governance/review-reports/x/r1.md", "# r1\n")
+         w("docs/.governance-log.jsonl", '{"a": 1}\n{"a": 2}\n')
+         if extra_doc:
+-            w("guide/intro.md", "# intro\n")
++            w(extra_doc, "# intro\n")
+         c("books")
+-        return _rkp_run(d, f"{base}..HEAD") if extra_doc else _rkp_quick(d, f"{base}..HEAD", [])
+-    b1 = books(False)
++        return _rkp_run(d, f"{base}..HEAD") if extra_doc == "guide/intro.md" else _rkp_quick(d, f"{base}..HEAD", [])
++    b1 = books(None)
+     check("S27: 只改卷證資料夾與自動帳本 → 不因敏感路徑升級", b1.get("tier") == "light" and "敏感路徑" not in b1.get("tier_reason", ""), str(b1.get("tier_reason")))
+     check("S27: 那一版的狀態照實是 unreadable", (b1.get("risk_paths") or {}).get("state") == "unreadable", str(b1.get("risk_paths")))
+-    b2 = books(True)
++    b2 = books("guide/intro.md")
+     check("S27: 多改一支文件檔 → high、理由含「讀不懂」", b2.get("tier") == "high" and "讀不懂" in b2.get("tier_reason", ""), str(b2.get("tier_reason")))
++    # 帳本住的那兩個資料夾底下、但不是帳本也不在卷證資料夾裡的檔:照樣算改到別的檔
++    for other in ("docs/guide.md", "docs/.other-log.jsonl", "governance/notes.md", "governance/review-reports.md", ".lumos/e2e.json"):
++        b3 = books(other)
++        check(f"S27: 多改一支 {other}(不是帳本、不在卷證資料夾)→ high、理由含「讀不懂」",
++              b3.get("tier") == "high" and "讀不懂" in b3.get("tier_reason", ""), str(b3.get("tier_reason")))
+     print("  ✓ t_risk_paths_unreadable_goes_high")
+ 
+ 
+ def _rkp_orphan(decl):
+     """孤兒歷史(跟 main 沒有共同祖先)上兩個提交:第一個帶 decl(None=沒有宣告檔),第二個改型錄那支。回 (d, g, w, c, o1, o2)。"""
+     d, g, w, c, base = _rkp_repo(None)
+     g("checkout", "-q", "--orphan", "lone")
+     if decl is not None:
+         w(_RKP_REL, decl)
+     o1 = c("orphan root")
+@@ -17303,22 +17308,27 @@ def t_risk_paths_empty_tree_reads_head():
+     翻紅釘:空樹起點也算「改清單本身」→ 第二組翻紅;空樹起點當成沒宣告 → 第一組翻紅。"""
+     d, g, w, c, head = _rkp_repo(_rkp_decl("src/Payments/**"), branch=False)
+     data = _rkp_run(d, f"{_RKP_EMPTY_TREE}..{head}")
+     rp = data.get("risk_paths") or {}
+     check("S19①: 空樹起點、終點版有清單並有清單內的檔 → high", data.get("tier") == "high" and "敏感路徑" in data.get("tier_reason", ""), str(data.get("tier_reason")))
+     check("S19①: hits 含那支檔、list_changed 是 false、why 是 no-base、讀的是終點那一版",
+           _RKP_CS in (rp.get("hits") or []) and rp.get("list_changed") is False and rp.get("why") == "no-base" and rp.get("ref") == head, str(rp))
+     check("S19①: 理由不說改了清單、講讀的是終點那一版", "改了敏感路徑清單" not in data.get("tier_reason", "") and "空樹" in data.get("tier_reason", ""), str(data.get("tier_reason")))
+     # 範圍寫成單一個空樹(終點是工作目錄):讀工作目錄那支檔
+     w(_RKP_REL, _rkp_decl())
++    datam = _rkp_quick(d, _RKP_EMPTY_TREE, [_RKP_CS])
++    check("S19: 空樹起點、終點是工作目錄、本機有主線 → 工作目錄改成空清單也照主線頂端那版的清單升",
++          datam.get("tier") == "high" and (datam.get("risk_paths") or {}).get("ref") == "worktree" and "主線頂端" in datam.get("tier_reason", ""),
++          str(datam.get("tier_reason")))
++    g("branch", "-m", "main", "trunk")
+     dataw = _rkp_quick(d, _RKP_EMPTY_TREE, [_RKP_CS])
+-    check("S19: 空樹起點、終點是工作目錄 → 讀工作目錄那支檔(改成空清單就不升)", dataw.get("tier") == "standard"
++    check("S19: 空樹起點、終點是工作目錄、本機沒有主線 → 讀工作目錄那支檔(改成空清單就不升)", dataw.get("tier") == "standard"
+           and (dataw.get("risk_paths") or {}).get("ref") == "worktree" and (dataw.get("risk_paths") or {}).get("state") == "ok", str(dataw.get("risk_paths")))
+     d2, g2, w2, c2, head2 = _rkp_repo(_rkp_decl(), branch=False)
+     data2 = _rkp_run(d2, f"{_RKP_EMPTY_TREE}..{head2}")
+     check("S19②: 終點版是空清單 → 不升", data2.get("tier") == "standard" and (data2.get("risk_paths") or {}).get("list_changed") is False, str(data2.get("tier_reason")))
+     print("  ✓ t_risk_paths_empty_tree_reads_head")
+ 
+ 
+ def t_risk_paths_names_unknown_goes_high():
+     """[S20] 清單讀到了而且不是空的、列改動檔名的 git 指令失敗 → high、理由說列不出;清單是空的就不升。
+     翻紅釘:列不出時當成沒改到 → 翻紅。"""
+@@ -17631,20 +17641,93 @@ def t_risk_paths_file_shapes():
+     for pat in ("src/./Payments/**", "!src/Payments/**", "src/{Payments,Billing}/**", "src/Payments/."):
+         data = _rkp_one(_rkp_decl(pat))
+         check(f"S45({pat}): 讀不懂 → high", data.get("tier") == "high" and "讀不懂" in data.get("tier_reason", "")
+               and (data.get("risk_paths") or {}).get("state") == "unreadable", str(data.get("tier_reason")))
+     for pat in ("src/a}/b", "src/a/!b"):
+         paths, err = m._risk_paths_shape({"paths": [pat]})
+         check(f"S45 單元({pat}): 右大括號不收、不在開頭的驚嘆號照收", (paths is None) == ("}" in pat), str((paths, err)))
+     print("  ✓ t_risk_paths_file_shapes")
+ 
+ 
++def t_risk_paths_worktree_file_read():
++    """[S46][S47] 讀工作目錄的宣告檔走既有的有界安全讀:超深巢狀算讀不懂(不落到判定出錯)、管線不卡住、最多讀到大小上限、
++    讀完關檔、檔不是自己的也讀得到;懸空的符號連結(目標不存在)算讀不懂、不算沒有。
++    翻紅釘:例外清單拿掉遞迴過深 → 超深巢狀那組丟例外;「那個路徑有東西」改成跟著連結看 → 懸空連結那組變成 missing。"""
++    import os as _os
++    from unittest.mock import patch
++    m = _load_lumos_inproc()
++    d, _g, w, _c, _o1, o2 = _rkp_orphan(None)
++    (d / ".lumos").mkdir(exist_ok=True)
++    _rkp_edit(w, _RKP_OLD)
++    # 超深巢狀(12 萬層、還在大小上限內):解析丟的是遞迴過深,要算讀不懂、不落到「判定出錯」
++    (d / _RKP_REL).write_bytes(b"[" * 120000)
++    check("S46 前置:那份內容沒超過大小上限", 120000 <= m._RISK_PATHS_MAX_BYTES, str(m._RISK_PATHS_MAX_BYTES))
++    got = m._risk_paths_at(d, None)
++    check("S46: 工作目錄的宣告檔超深巢狀 → 直接讀那一支就回讀不懂(不丟例外)", got == ([], "unreadable", m._RISK_PATHS_BAD_JSON), str(got))
++    deep = _rkp_quick(d, o2)
++    check("S46: 走到讀工作目錄那條路 → high、state 是 unreadable、why 不是 error",
++          deep.get("tier") == "high" and (deep.get("risk_paths") or {}).get("state") == "unreadable"
++          and (deep.get("risk_paths") or {}).get("why") == "no-common-ancestor" and "判定出錯" not in deep.get("tier_reason", ""), str(deep.get("risk_paths")))
++    # 讀內容走既有的有界安全讀:管線不會卡住、算不是一般檔案;讀的位元組數不超過上限加一
++    (d / _RKP_REL).unlink()
++    _os.mkfifo(d / _RKP_REL)
++    check("S46: 工作目錄那個路徑是管線 → 讀不懂(不是一般檔案)、不卡住", m._risk_paths_at(d, None) == ([], "unreadable", m._RISK_PATHS_BAD_KIND),
++          str(m._risk_paths_at(d, None)))
++    (d / _RKP_REL).unlink()
++    (d / _RKP_REL).write_bytes(_rkp_decl("src/Payments/**").encode())
++    real_capped, limits = m._read_fd_capped, []
++
++    def capped(fd, limit):
++        limits.append(limit)
++        return real_capped(fd, limit)
++    with patch.object(m, "_read_fd_capped", capped):
++        got = m._risk_paths_at(d, None)
++    check("S46: 讀工作目錄走既有的有界讀、上限是宣告檔的大小上限", got[1] == "ok" and limits == [m._RISK_PATHS_MAX_BYTES], str((got, limits)))
++    real_fd, fds = m._regular_own_fd, []
++
++    def own_fd(*a, **k):
++        fds.append(real_fd(*a, **k))
++        return fds[-1]
++
++    def read_fails(fd, limit):
++        raise OSError("boom")
++    with patch.object(m, "_regular_own_fd", own_fd), patch.object(m, "_read_fd_capped", read_fails):
++        got = m._risk_paths_at(d, None)
++    check("S46: 讀內容時作業系統回錯 → 讀不懂(不丟例外)", got[1] == "unreadable" and len(fds) == 1 and fds[0] is not None, str((got, fds)))
++
++    def closed(fd):
++        try:
++            _os.fstat(fd)
++        except OSError:
++            return True
++        return False
++    check("S46: 讀失敗後檔案代號有關掉", closed(fds[0]), str(fds))
++    with patch.object(m, "_regular_own_fd", own_fd):
++        got = m._risk_paths_at(d, None)
++    check("S46: 讀成功後檔案代號也有關掉", got[1] == "ok" and len(fds) == 2 and closed(fds[1]), str((got, fds)))
++    if hasattr(_os, "getuid"):
++        mine = _os.getuid()
++        with patch.object(m.os, "getuid", lambda: mine + 1):
++            got = m._risk_paths_at(d, None)
++        check("S46: 宣告檔不是自己的(別的帳號取出的專案)也讀得到", got == (["src/Payments/**"], "ok", ""), str(got))
++    # 懸空的符號連結(指向不存在的目標):那個路徑有東西,算讀不懂、不算沒有
++    (d / _RKP_REL).unlink()
++    _os.symlink(d / "no-such-target.json", d / _RKP_REL)
++    check("S47 前置:符號連結的目標不存在", _os.path.islink(d / _RKP_REL) and not _os.path.exists(d / _RKP_REL), "")
++    got = m._risk_paths_at(d, None)
++    check("S47: 工作目錄的宣告檔是懸空符號連結 → 讀不懂(不是一般檔案)、不是 missing", got == ([], "unreadable", m._RISK_PATHS_BAD_KIND), str(got))
++    dang = _rkp_quick(d, o2)
++    check("S47: 走到讀工作目錄那條路 → high、理由含「讀不懂」", dang.get("tier") == "high" and "讀不懂" in dang.get("tier_reason", "")
++          and (dang.get("risk_paths") or {}).get("state") == "unreadable", str(dang.get("risk_paths")))
++    print("  ✓ t_risk_paths_worktree_file_read")
++
++
+ def t_risk_paths_internal_error_goes_high():
+     """[S36] 算敏感路徑結果的函式丟例外:工作目錄有宣告檔 → 分級指令照常結束、high、理由說判定出錯;沒有宣告檔 → 跟沒有這個功能時相同。
+     翻紅釘:例外穿出去 → 指令離開碼不是 0;有宣告檔時照沒宣告走 → 第一組翻紅。"""
+     import json as _j
+     from unittest.mock import patch
+     m = _load_lumos_inproc()
+ 
+     def boom(*a, **k):
+         raise RuntimeError("x")
+     d, g, w, c, base = _rkp_repo(_rkp_decl("src/Payments/**"))
+@@ -17659,49 +17742,75 @@ def t_risk_paths_internal_error_goes_high():
+     check("S36①: high、理由含「判定出錯」", data.get("tier") == "high" and "判定出錯" in data.get("tier_reason", ""), str(data.get("tier_reason")))
+     check("S36①: why 是 error", rp.get("why") == "error" and rp.get("hits") == [], str(rp))
+     d2, g2, w2, c2, base2 = _rkp_repo(None)
+     _rkp_edit(w2, _RKP_CAT)
+     c2("change")
+     with patch.object(m, "_risk_paths_result", boom):
+         data2 = _rkp_run(d2, f"{base2}..HEAD")
+     check("S36②: 沒有宣告檔 → 分級跟沒有這個功能時相同", data2.get("tier") == "standard" and data2.get("tier_reason") == "有程式檔改動、沒命中風險型樣",
+           str(data2.get("tier_reason")))
+     check("S36②: 標準錯誤留一行", "RuntimeError" in data2.get("_err", "") and (data2.get("risk_paths") or {}).get("why") == "", data2.get("_err", "")[-300:])
++    # 工作目錄的宣告檔是懸空符號連結(指向不存在的目標):那個路徑有東西,判定出錯時照樣當成改到
++    import os as _os
++    (d2 / ".lumos").mkdir(exist_ok=True)
++    _os.symlink(d2 / "no-such-target.json", d2 / _RKP_REL)
++    check("S47 前置:符號連結的目標不存在", _os.path.islink(d2 / _RKP_REL) and not _os.path.exists(d2 / _RKP_REL), "")
++    with patch.object(m, "_risk_paths_result", boom):
++        data3 = _rkp_quick(d2, f"{base2}..HEAD")
++    check("S47: 判定出錯、工作目錄的宣告檔是懸空符號連結 → high、why 是 error", data3.get("tier") == "high" and "判定出錯" in data3.get("tier_reason", "")
++          and (data3.get("risk_paths") or {}).get("why") == "error", str(data3.get("risk_paths")))
+     print("  ✓ t_risk_paths_internal_error_goes_high")
+ 
+ 
+ def t_risk_paths_hit_check_budget():
+-    """[S37] 改動檔數乘樣式數超過上限 → high、理由說改動檔太多、不逐支比;剛好等於上限照常比。
+-    翻紅釘:拿掉上限 → 第一組回 standard;比較寫成大於等於 → 邊界那組翻紅。"""
++    """[S37] 改動檔數乘樣式數超過上限 → high、理由說改動檔太多、不逐支比;剛好等於上限照常比。檔數與條數用不對稱的組合
++    (3 支乘 1 條、2 支乘 2 條),相乘與相加的結果不同。
++    翻紅釘:拿掉上限 → 超過那兩組回 standard;比較寫成大於等於 → 邊界那兩組翻紅;相乘寫成相加 → 3 支乘 1 條剛好等於上限那組翻紅。"""
+     from unittest.mock import patch
+     m = _load_lumos_inproc()
+     check("S37 前置:上限是 200 萬", m._RISK_PATHS_MATCH_MAX == 2_000_000, str(m._RISK_PATHS_MATCH_MAX))
+-    d, g, w, c, base = _rkp_repo(_rkp_decl("src/Payments/**", "src/Billing/**"))
+-    _rkp_edit(w, _RKP_CAT)
+-    w("src/Misc/Other.cs", "class Other {}\n")
+-    c("two outside")
+     real = m._glob_first_match
+     calls = []
+ 
+     def counting(path, pats):
+         calls.append(path)
+         return real(path, pats)
+-    with patch.object(m, "_RISK_PATHS_MATCH_MAX", 3), patch.object(m, "_glob_first_match", counting):
+-        data = _rkp_run(d, f"{base}..HEAD")
+-    rp = data.get("risk_paths") or {}
++
++    def budget(d, rng, limit):
++        calls.clear()
++        with patch.object(m, "_RISK_PATHS_MATCH_MAX", limit), patch.object(m, "_glob_first_match", counting):
++            data = _rkp_run(d, rng)
++        return data, data.get("risk_paths") or {}, len(calls)
++    # 3 支檔乘 1 條樣式:乘積 3、相加 4
++    d1, _g1, w1, c1, base1 = _rkp_repo(_rkp_decl("src/Payments/**"))
++    _rkp_edit(w1, _RKP_CAT)
++    w1("src/Misc/Other.cs", "class Other {}\n")
++    w1("src/Misc/Third.cs", "class Third {}\n")
++    c1("three outside")
++    data, rp, n = budget(d1, f"{base1}..HEAD", 3)
++    check("S37 邊界:3 支檔乘 1 條剛好等於上限 3 → 照常逐支比、清單外不升(相乘不是相加)",
++          data.get("tier") == "standard" and n == 3 and rp.get("why") == "", str((data.get("tier_reason"), n, rp)))
++    data, rp, n = budget(d1, f"{base1}..HEAD", 2)
++    check("S37: 3 支檔乘 1 條超過上限 2 → high、理由含「改動檔太多」、不逐支比",
++          data.get("tier") == "high" and "改動檔太多" in data.get("tier_reason", "") and rp.get("why") == "too-many" and n == 0, str((data.get("tier_reason"), n, rp)))
++    # 2 支檔乘 2 條樣式
++    d, g, w, c, base = _rkp_repo(_rkp_decl("src/Payments/**", "src/Billing/**"))
++    _rkp_edit(w, _RKP_CAT)
++    w("src/Misc/Other.cs", "class Other {}\n")
++    c("two outside")
++    data, rp, n = budget(d, f"{base}..HEAD", 3)
+     check("S37: 2 支檔乘 2 條超過上限 3 → high、理由含「改動檔太多」與「敏感路徑」",
+           data.get("tier") == "high" and "改動檔太多" in data.get("tier_reason", "") and "敏感路徑" in data.get("tier_reason", ""), str(data.get("tier_reason")))
+-    check("S37: why 是 too-many、不逐支比", rp.get("why") == "too-many" and calls == [] and rp.get("hits") == [], str((rp, calls)))
+-    with patch.object(m, "_RISK_PATHS_MATCH_MAX", 4), patch.object(m, "_glob_first_match", counting):
+-        data2 = _rkp_run(d, f"{base}..HEAD")
+-    check("S37 邊界:剛好等於上限 → 照常逐支比、清單外不升", data2.get("tier") == "standard" and len(calls) == 2 and (data2.get("risk_paths") or {}).get("why") == "",
+-          str((data2.get("tier_reason"), calls)))
++    check("S37: why 是 too-many、不逐支比", rp.get("why") == "too-many" and n == 0 and rp.get("hits") == [], str((rp, n)))
++    data2, rp2, n2 = budget(d, f"{base}..HEAD", 4)
++    check("S37 邊界:2 支檔乘 2 條剛好等於上限 4 → 照常逐支比、清單外不升", data2.get("tier") == "standard" and n2 == 2 and rp2.get("why") == "",
++          str((data2.get("tier_reason"), n2)))
+     # 超過上限、但這次只改簿記檔:不升(「當成改到」那一類共用的條件)
+     d3, g3, w3, c3, base3 = _rkp_repo(_rkp_decl("src/Payments/**", "src/Billing/**"))
+     w3("governance/review-reports/x/r1.md", "# r1\n")
+     w3("governance/review-reports/x/r2.md", "# r2\n")
+     c3("books")
+     with patch.object(m, "_RISK_PATHS_MATCH_MAX", 3):
+         data3 = _rkp_run(d3, f"{base3}..HEAD")
+     check("S37: 超過上限但只改卷證 → 不因敏感路徑升級", data3.get("tier") != "high", str(data3.get("tier_reason")))
+     print("  ✓ t_risk_paths_hit_check_budget")
+ 
+@@ -17799,20 +17908,394 @@ def t_risk_paths_ci_gate_has_local_main():
+     line = "git show-ref -q --verify refs/heads/main || git branch --track main origin/main || true"
+     start = txt.index("- name: code-loop gate")
+     step = txt[start:txt.index("\n      - name:", start + 1)]
+     check("S44 前置:那一步真的叫 code-loop check", "lumos code-loop check --diff" in step, step[-400:])
+     check("S44: 那一步有「本機沒有 main 才建一條追蹤遠端 main」那一句", line in step, step[:600])
+     check("S44: 那一句在叫 code-loop check 之前", line in step and step.index(line) < step.index("lumos code-loop check --diff"), "")
+     check("S44: 用的是同檔已有的寫法(別的步驟也有同一句)", txt.count(line) >= 2, str(txt.count(line)))
+     print("  ✓ t_risk_paths_ci_gate_has_local_main")
+ 
+ 
++def _rkp_stale_main():
++    """本機 main 落後又沒有上游:main 上先有一個沒有清單的提交(old),再一個加了清單的提交(base);從 base 開 feat,
++    然後把本機 main 指回 old。回 (d, g, w, c, old, base)。"""
++    d, g, w, c, old = _rkp_repo(None, branch=False)
++    w(_RKP_REL, _rkp_decl("src/Payments/**"))
++    base = c("mainline adds list")
++    g("checkout", "-qb", "feat")
++    g("update-ref", "refs/heads/main", old)
++    return d, g, w, c, old, base
++
++
++def t_risk_paths_union_range_start():
++    """[S48][S49][S50] 清單除了主要那一版(分岔點),範圍起點是另一個提交時再補讀起點那一版,樣式取聯集:
++    本機 main 落後、分岔點那版沒有清單而起點那版有 → 照起點那版升;起點那版沒有清單而分岔點那版有 → 照分岔點那版升;
++    兩版各一條 → 改到任一條都命中;起點那版讀不懂 → 照讀不懂升(只改帳本不升);補讀時 git 讀不出 → 改看終點那一版。
++    翻紅釘:不補讀起點 → S48 回 standard;聯集改成只取起點那一版 → S49 第一組翻紅;上限照主要那一版的條數算 → S49 上限那組翻紅。"""
++    from unittest.mock import patch
++    m = _load_lumos_inproc()
++    d, g, w, c, old, base = _rkp_stale_main()
++    _rkp_edit(w, _RKP_CS)
++    c("pay")
++    check("S48 前置:本機 main 沒有上游、落後在沒有清單的那個提交、分岔點算出來就是它",
++          g("rev-parse", "--verify", "-q", "main@{upstream}").returncode != 0 and g("merge-base", base, "main").stdout.strip() == old
++          and m._risk_paths_at(d, old)[1] == "missing", g("merge-base", base, "main").stdout)
++    r, data = _rkp_cli(d, f"{base}..HEAD")
++    rp = data.get("risk_paths") or {}
++    check("S48: 分岔點那版沒有清單、範圍起點那版有 → high、命中那支檔", data.get("tier") == "high" and rp.get("hits") == [_RKP_CS] and rp.get("hits_total") == 1,
++          str(data.get("tier_reason")) + r.stderr[-300:])
++    check("S48: state 是 ok、ref 照舊是分岔點那一版、why 是空的、沒有多出對外的鍵",
++          rp.get("state") == "ok" and rp.get("ref") == old and rp.get("why") == "" and rp.get("list_changed") is False
++          and sorted(rp) == ["hits", "hits_total", "list_changed", "ref", "state", "why"], str(rp))
++    check("S48: 理由講分岔點那一版、也講另併了範圍起點那一版",
++          data.get("tier_reason") == f"改到專案宣告的敏感路徑({_RKP_CS};清單讀的是跟主線分岔點 {old[:12]} 那一版,另併了範圍起點那一版的清單)", str(data.get("tier_reason")))
++    # 清單外的改動:兩版都讀了也不升
++    d0, g0, w0, c0, _old0, base0 = _rkp_stale_main()
++    _rkp_edit(w0, _RKP_CAT)
++    c0("catalog")
++    out0 = _rkp_quick(d0, f"{base0}..HEAD")
++    check("S48: 清單外的改動照舊 standard、state 是 ok", out0.get("tier") == "standard" and (out0.get("risk_paths") or {}).get("state") == "ok"
++          and (out0.get("risk_paths") or {}).get("hits") == [], str(out0.get("risk_paths")))
++    # 沒有要補讀的情形只讀主要那一版一次:起點就是分岔點;本機沒有主線(主要那一版就是起點,範圍寫成縮短的提交編號也一樣)
++    real_at, reads = m._risk_paths_at, []
++
++    def counting_at(root, ref):
++        reads.append(ref)
++        return real_at(root, ref)
++    n1, ng1, nw1, nc1, nbase1 = _rkp_repo(_rkp_decl("src/Payments/**"))
++    _rkp_edit(nw1, _RKP_CS)
++    nc1("pay")
++    with patch.object(m, "_risk_paths_at", counting_at):
++        plain = _rkp_quick(n1, f"{nbase1}..HEAD", [_RKP_CS])
++    check("S48: 範圍起點就是分岔點 → 宣告只讀一次、理由不講另併", reads == [nbase1] and plain.get("tier") == "high" and "另併" not in plain.get("tier_reason", ""),
++          str((reads, plain.get("tier_reason"))))
++    ng1("branch", "-m", "main", "trunk")
++    reads.clear()
++    with patch.object(m, "_risk_paths_at", counting_at):
++        nomain = _rkp_quick(n1, f"{nbase1[:10]}..HEAD", [_RKP_CS])
++    check("S48: 本機沒有主線 → 只讀起點那一版一次", reads == [nbase1[:10]] and (nomain.get("risk_paths") or {}).get("why") == "no-mainline"
++          and nomain.get("tier_reason", "").endswith(";本機沒有主線,讀的是範圍起點那一版的清單)"), str((reads, nomain.get("tier_reason"))))
++    # 補讀的那一版查不到完整提交編號 / 讀宣告檔時 git 失敗 → 改看終點那一版(有清單就當成改到)
++    real = m._lens_git
++
++    def no_base_sha(root, *a, **k):
++        return None if a and a[0] == "rev-parse" and any(str(x).startswith(base0) for x in a) else real(root, *a, **k)
++    with patch.object(m, "_lens_git", no_base_sha):
++        out1 = _rkp_quick(d0, f"{base0}..HEAD")
++    check("S50: 範圍起點解不成提交編號(git 失敗)→ 改看終點那一版、有清單就 high、why 是 git-failed",
++          out1.get("tier") == "high" and "讀不出" in out1.get("tier_reason", "") and (out1.get("risk_paths") or {}).get("why") == "git-failed"
++          and (out1.get("risk_paths") or {}).get("hits") == [], str(out1.get("tier_reason")) + str(out1.get("risk_paths")))
++    seen = []
++
++    def tree_fails_on_base(root, *a, **k):
++        if "ls-tree" in a and _RKP_REL in a:
++            seen.append(a)
++            if base0 in a and len([x for x in seen if base0 in x]) == 1:
++                return None
++        return real(root, *a, **k)
++    with patch.object(m, "_lens_git", tree_fails_on_base):
++        out2 = _rkp_quick(d0, f"{base0}..HEAD")
++    head0 = g0("rev-parse", "HEAD").stdout.strip()
++    check("S50: 補讀起點那一版時 git 失敗 → 改看終點那一版、有清單就 high(不逐條比)、why 是 git-failed",
++          out2.get("tier") == "high" and "讀不出" in out2.get("tier_reason", "") and (out2.get("risk_paths") or {}).get("why") == "git-failed"
++          and (out2.get("risk_paths") or {}).get("ref") == "HEAD" and (out2.get("risk_paths") or {}).get("hits") == [] and head0,
++          str(out2.get("tier_reason")) + str(out2.get("risk_paths")))
++    # 同族一:分支在更早的範圍拿掉清單,這次的範圍起點那版是空清單、分岔點那版有 → 主要那一版沒被補讀的取代
++    d2, g2, w2, c2, base2 = _rkp_repo(_rkp_decl("src/Payments/**"))
++    w2(_RKP_REL, _rkp_decl())
++    mid2 = c2("earlier push drops list")
++    _rkp_edit(w2, _RKP_CS)
++    c2("pay")
++    out = _rkp_quick(d2, f"{mid2}..HEAD", [_RKP_CS])
++    check("S49: 起點那版是空清單、分岔點那版有 → 仍 high、命中、讀的是分岔點那一版",
++          out.get("tier") == "high" and (out.get("risk_paths") or {}).get("hits") == [_RKP_CS] and (out.get("risk_paths") or {}).get("ref") == base2,
++          str(out.get("risk_paths")))
++    check("S49: 補讀的那一版沒有多帶樣式時,理由不講另併", "另併" not in out.get("tier_reason", "") and "分岔點" in out.get("tier_reason", ""), str(out.get("tier_reason")))
++    g2("rm", "-q", _RKP_REL)
++    mid2b = c2("earlier push deletes list file")
++    w2(_RKP_CS, _RKP_FILES[_RKP_CS].replace("return total", "return total - fee"))
++    c2("pay again")
++    out = _rkp_quick(d2, f"{mid2b}..HEAD", [_RKP_CS])
++    check("S49: 起點那版沒有宣告檔、分岔點那版有 → 仍 high、state 是 ok", out.get("tier") == "high" and (out.get("risk_paths") or {}).get("hits") == [_RKP_CS]
++          and (out.get("risk_paths") or {}).get("state") == "ok", str(out.get("risk_paths")))
++    # 同族三:分岔點那版一條、起點那版另一條 → 改到任一條都命中;兩版相同的那一條不重複算
++    d3, _g3, w3, c3, _base3 = _rkp_repo(_rkp_decl("src/Payments/**"))
++    w3(_RKP_REL, _rkp_decl("src/Catalog/**"))
++    mid3 = c3("earlier push swaps list")
++    _rkp_edit(w3, _RKP_CAT)
++    h1 = c3("catalog")
++    _rkp_edit(w3, _RKP_CS)
++    h2 = c3("pay")
++    out_a = _rkp_quick(d3, f"{mid3}..{h1}")
++    check("S49: 只有起點那版列的檔 → high、命中、理由講另併了範圍起點那一版",
++          out_a.get("tier") == "high" and (out_a.get("risk_paths") or {}).get("hits") == [_RKP_CAT] and "另併了範圍起點那一版的清單" in out_a.get("tier_reason", ""),
++          str(out_a.get("tier_reason")))
++    out_b = _rkp_quick(d3, f"{h1}..{h2}", [_RKP_CS])
++    check("S49: 只有分岔點那版列的檔 → high、命中", out_b.get("tier") == "high" and (out_b.get("risk_paths") or {}).get("hits") == [_RKP_CS], str(out_b.get("risk_paths")))
++    out_c = _rkp_quick(d3, f"{mid3}..{h2}", [_RKP_CAT, _RKP_CS])
++    check("S49: 兩條各改到一支 → 兩支都列", (out_c.get("risk_paths") or {}).get("hits") == [_RKP_CAT, _RKP_CS], str(out_c.get("risk_paths")))
++    seen_pats = []
++    real_match = m._glob_first_match
++
++    def spy(path, pats):
++        seen_pats.append(list(pats))
++        return real_match(path, pats)
++    with patch.object(m, "_glob_first_match", spy):
++        _rkp_quick(d3, f"{mid3}..{h1}")
++    check("S49: 聯集保序(主要那一版在前)", seen_pats and seen_pats[0] == ["src/Payments/**", "src/Catalog/**"], str(seen_pats[:1]))
++    # 上限照聯集後的條數算:1 支檔乘(1 加 1)條
++    with patch.object(m, "_RISK_PATHS_MATCH_MAX", 1):
++        over = _rkp_quick(d3, f"{mid3}..{h1}")
++    with patch.object(m, "_RISK_PATHS_MATCH_MAX", 2):
++        fits = _rkp_quick(d3, f"{mid3}..{h1}")
++    check("S49: 上限照聯集後的條數算(1 支乘 2 條超過 1 → 當成改到;等於 2 → 照常比)",
++          over.get("tier") == "high" and (over.get("risk_paths") or {}).get("why") == "too-many" and (fits.get("risk_paths") or {}).get("why") == ""
++          and (fits.get("risk_paths") or {}).get("hits") == [_RKP_CAT], str((over.get("risk_paths"), fits.get("risk_paths"))))
++    w3(_RKP_REL, _rkp_decl("src/Payments/**", "src/Catalog/**"))
++    mid3b = c3("list repeats the mainline pattern")
++    w3(_RKP_CAT, _RKP_FILES[_RKP_CAT].replace("return total", "return total - fee"))
++    c3("catalog again")
++    with patch.object(m, "_RISK_PATHS_MATCH_MAX", 2):
++        dedup = _rkp_quick(d3, f"{mid3b}..HEAD")
++    check("S49: 兩版都有的那一條不重複算(1 支乘 2 條、上限 2 → 照常比並命中)",
++          (dedup.get("risk_paths") or {}).get("why") == "" and (dedup.get("risk_paths") or {}).get("hits") == [_RKP_CAT], str(dedup.get("risk_paths")))
++    # 同族二:起點那版讀不懂、分岔點那版正常 → 照讀不懂升,理由講是範圍起點那一版;只改帳本不升
++    d4, _g4, w4, c4, base4 = _rkp_repo(_rkp_decl("src/Payments/**"))
++    w4(_RKP_REL, "{壞")
++    mid4 = c4("earlier push breaks list")
++    _rkp_edit(w4, _RKP_CAT)
++    h4 = c4("catalog")
++    bad = _rkp_quick(d4, f"{mid4}..{h4}")
++    check("S50: 起點那版讀不懂 → high、理由含「讀不懂」、state 是 unreadable、ref 照舊是分岔點那一版",
++          bad.get("tier") == "high" and "讀不懂" in bad.get("tier_reason", "") and (bad.get("risk_paths") or {}).get("state") == "unreadable"
++          and (bad.get("risk_paths") or {}).get("ref") == base4, str(bad.get("tier_reason")) + str(bad.get("risk_paths")))
++    check("S50: 理由講讀不懂的是範圍起點那一版(帶那個提交的開頭)、不講分岔點那一版讀不懂",
++          f"範圍起點 {mid4[:12]} 那一版" in bad.get("tier_reason", "") and "JSON" in bad.get("tier_reason", "") and "分岔點" not in bad.get("tier_reason", ""),
++          str(bad.get("tier_reason")))
++    _rkp_edit(w4, _RKP_CS)
++    h4b = c4("pay")
++    both = _rkp_quick(d4, f"{mid4}..{h4b}", [_RKP_CS])
++    check("S50: 起點那版讀不懂時,分岔點那版的清單照樣逐條比(命中的檔照列)",
++          both.get("tier") == "high" and (both.get("risk_paths") or {}).get("hits") == [_RKP_CS] and "讀不懂" in both.get("tier_reason", ""), str(both.get("tier_reason")))
++    w4("governance/review-reports/x/r1.md", "# r1\n")
++    h4c = c4("books only")
++    books = _rkp_quick(d4, f"{h4b}..{h4c}", [])
++    check("S50 前置:這一段的起點那版也讀不懂", m._risk_paths_at(d4, h4b)[1] == "unreadable", "")
++    check("S50: 起點那版讀不懂、但這次只改卷證 → 不因敏感路徑升級、state 照實是 unreadable",
++          books.get("tier") == "light" and "敏感路徑" not in books.get("tier_reason", "") and (books.get("risk_paths") or {}).get("state") == "unreadable",
++          str(books.get("tier_reason")) + str(books.get("risk_paths")))
++    # 分岔點那版讀不懂、起點那版正常:理由照舊講分岔點那一版
++    d5, _g5, w5, c5, base5 = _rkp_repo("{壞")
++    w5(_RKP_REL, _rkp_decl("src/Payments/**"))
++    mid5 = c5("earlier push fixes list")
++    _rkp_edit(w5, _RKP_CAT)
++    c5("catalog")
++    prim = _rkp_quick(d5, f"{mid5}..HEAD")
++    check("S50: 分岔點那版讀不懂、起點那版正常 → high、理由講分岔點那一版讀不懂", prim.get("tier") == "high" and "讀不懂" in prim.get("tier_reason", "")
++          and f"分岔點 {base5[:12]}" in prim.get("tier_reason", "") and "範圍起點 " not in prim.get("tier_reason", "").replace("範圍起點那一版的清單", ""),
++          str(prim.get("tier_reason")))
++    check("S50: 分岔點那版讀不懂時,起點那版讀到了也照舊算 unreadable", (prim.get("risk_paths") or {}).get("state") == "unreadable", str(prim.get("risk_paths")))
++    w5(_RKP_REL, "[")
++    mid5b = c5("earlier push breaks list again")
++    w5(_RKP_CAT, _RKP_FILES[_RKP_CAT].replace("return total", "return total - fee"))
++    c5("catalog again")
++    twice = _rkp_quick(d5, f"{mid5b}..HEAD")
++    check("S50: 兩版都讀不懂 → 理由講的是主要那一版(分岔點)", twice.get("tier") == "high" and f"分岔點 {base5[:12]}" in twice.get("tier_reason", "")
++          and "讀不懂的是" not in twice.get("tier_reason", ""), str(twice.get("tier_reason")))
++    # 起點那版讀不懂、分岔點那版有清單、又列不出改動檔名:理由是「列不出」那一句,裡面講的是清單讀哪一版、不混進「讀不懂的是」
++    with patch.object(m, "_diff_changed_names", lambda root, r_: None):
++        unk = _rkp_quick(d4, f"{mid4}..{h4}")
++    check("S50: 起點那版讀不懂又列不出檔名 → high、理由是列不出那一句、講分岔點那一版",
++          unk.get("tier") == "high" and "列不出" in unk.get("tier_reason", "") and f"分岔點 {base4[:12]}" in unk.get("tier_reason", "")
++          and "讀不懂的是" not in unk.get("tier_reason", ""), str(unk.get("tier_reason")))
++    print("  ✓ t_risk_paths_union_range_start")
++
++
++def _rkp_orphan_no_list(decl=None):
++    """main 上有清單(src/Payments/**)與付款那支檔;切到孤兒分支 lone,把宣告檔換成 decl(None=拿掉)後提交全部的檔。
++    回 (d, g, w, c, main 的提交, 孤兒分支的提交)。"""
++    d, g, w, c, main_sha = _rkp_repo(_rkp_decl("src/Payments/**"), branch=False)
++    g("checkout", "-q", "--orphan", "lone")
++    if decl is None:
++        g("rm", "-qf", "--cached", _RKP_REL)
++        (d / _RKP_REL).unlink()
++    else:
++        w(_RKP_REL, decl)
++    return d, g, w, c, main_sha, c("orphan drops list")
++
++
++def t_risk_paths_union_mainline_tips():
++    """[S51][S52][S53] 範圍從空樹算時,除了終點那一版,再補讀本機找得到的每一個主線頂端(本機 main、master、它們的上游、
++    每個遠端的 HEAD、main、master),樣式取聯集:孤兒分支拿掉清單也照主線頂端那版升;本機完全沒有主線時跟原本一樣只讀終點;
++    主線候選超過上限或列不出來 → 改看終點那一版、有清單就當成改到。
++    翻紅釘:空樹起點不補讀 → S51 回 standard;只認本機 main → 遠端追蹤分支那幾組翻紅;拿掉候選上限 → S53 翻紅。"""
++    from unittest.mock import patch
++    m = _load_lumos_inproc()
++    def rng(tip):
++        return f"{_RKP_EMPTY_TREE}..{tip}"
++    d, g, _w, _c, main_sha, tip = _rkp_orphan_no_list()
++    check("S51 前置:孤兒分支跟主線沒有共同祖先、它那一版沒有宣告檔", g("merge-base", tip, "main").returncode == 1 and m._risk_paths_at(d, tip)[1] == "missing", "")
++    # 遠端有主線、本機沒有 main:主線只存在於遠端追蹤分支
++    g("update-ref", "refs/remotes/origin/main", main_sha)
++    g("branch", "-D", "main")
++    check("S51 前置:本機沒有 main 與 master、既有的認主線函式認不到", m._mainline_ref(d) is None, str(m._mainline_ref(d)))
++    r, data = _rkp_cli(d, rng(tip))
++    rp = data.get("risk_paths") or {}
++    check("S51: 遠端有主線、孤兒分支拿掉清單、範圍從空樹算 → high、命中付款那支檔",
++          data.get("tier") == "high" and _RKP_CS in (rp.get("hits") or []) and _RKP_CAT not in (rp.get("hits") or []), str(data.get("tier_reason")) + r.stderr[-300:])
++    check("S51: 理由講到主線頂端;state 是 ok、why 是 no-base、ref 照舊是終點那一版、不算改清單、沒有多出對外的鍵",
++          "另併了主線頂端的清單" in data.get("tier_reason", "") and "空樹" in data.get("tier_reason", "") and rp.get("state") == "ok" and rp.get("why") == "no-base"
++          and rp.get("ref") == tip and rp.get("list_changed") is False and sorted(rp) == ["hits", "hits_total", "list_changed", "ref", "state", "why"], str(rp))
++    # 主線候選逐種:各自單獨存在時都讀得到
++    g("update-ref", "-d", "refs/remotes/origin/main")
++    check("S52 前置:一個主線候選都沒有 → 空的", m._risk_paths_mainline_tips(d) == ([], None), str(m._risk_paths_mainline_tips(d)))
++    none = _rkp_quick(d, rng(tip), [_RKP_CS])
++    check("S52: 空樹起點、本機完全沒有主線、終點那版沒有宣告檔 → 跟原本一樣不升、state 是 missing",
++          none.get("tier") == "standard" and (none.get("risk_paths") or {}).get("state") == "missing" and (none.get("risk_paths") or {}).get("ref") == tip,
++          str(none.get("risk_paths")))
++    for ref in ("refs/remotes/origin/main", "refs/remotes/origin/master", "refs/remotes/fork/main", "refs/heads/main", "refs/heads/master"):
++        g("update-ref", ref, main_sha)
++        check(f"S51 單元:主線候選 {ref} 讀得到", m._risk_paths_mainline_tips(d) == ([main_sha], None), str(m._risk_paths_mainline_tips(d)))
++        one = _rkp_quick(d, rng(tip), [_RKP_CS])
++        check(f"S51: 主線只在 {ref} → high、命中", one.get("tier") == "high" and _RKP_CS in ((one.get("risk_paths") or {}).get("hits") or []), str(one.get("risk_paths")))
++        g("update-ref", "-d", ref)
++    g("update-ref", "refs/remotes/origin/trunk", main_sha)
++    check("S51 單元:遠端追蹤分支不叫 main、master 的不算主線", m._risk_paths_mainline_tips(d) == ([], None), str(m._risk_paths_mainline_tips(d)))
++    g("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
++    check("S51 單元:遠端的 HEAD 指到的那條算主線", m._risk_paths_mainline_tips(d) == ([main_sha], None), str(m._risk_paths_mainline_tips(d)))
++    g("symbolic-ref", "-d", "refs/remotes/origin/HEAD")
++    g("update-ref", "-d", "refs/remotes/origin/trunk")
++    g("update-ref", "refs/remotes/origin/feature/main", main_sha)
++    g("update-ref", "refs/remotes/origin/feature/HEAD", main_sha)
++    check("S51 單元:遠端底下更深一層、剛好叫 main 或 HEAD 的分支不算主線", m._risk_paths_mainline_tips(d) == ([], None), str(m._risk_paths_mainline_tips(d)))
++    g("update-ref", "-d", "refs/remotes/origin/feature/main")
++    g("update-ref", "-d", "refs/remotes/origin/feature/HEAD")
++    # 本機 main 落後(指到孤兒分支自己)、上游是遠端一條別的名字的分支:main 的上游算主線
++    g("update-ref", "refs/heads/main", tip)
++    g("update-ref", "refs/remotes/up/dev", main_sha)
++    for key, val in (("remote.up.url", "nowhere"), ("remote.up.fetch", "+refs/heads/*:refs/remotes/up/*"),
++                     ("branch.main.remote", "up"), ("branch.main.merge", "refs/heads/dev")):
++        g("config", key, val)
++    check("S51 前置:main 的上游解得到、指到有清單的那個提交", g("rev-parse", "main@{upstream}").stdout.strip() == main_sha, g("rev-parse", "main@{upstream}").stderr)
++    check("S51 單元:main 的上游與本機 main 都列(上游在前)", m._risk_paths_mainline_tips(d) == ([main_sha, tip], None), str(m._risk_paths_mainline_tips(d)))
++    ups = _rkp_quick(d, rng(tip), [_RKP_CS])
++    check("S51: 本機 main 落後、它的上游那版有清單 → high、命中", ups.get("tier") == "high" and _RKP_CS in ((ups.get("risk_paths") or {}).get("hits") or []),
++          str(ups.get("risk_paths")))
++    g("branch", "-m", "main", "master")
++    g("config", "branch.master.remote", "up")
++    g("config", "branch.master.merge", "refs/heads/dev")
++    check("S51 單元:master 的上游也算", m._risk_paths_mainline_tips(d) == ([main_sha, tip], None), str(m._risk_paths_mainline_tips(d)))
++    # 跟範圍終點同一個提交的主線頂端不用再讀:宣告只讀一次
++    e, eg, _ew, _ec, ehead = _rkp_repo(_rkp_decl("src/Payments/**"), branch=False)
++    real_at, reads = m._risk_paths_at, []
++
++    def counting_at(root, ref):
++        reads.append(ref)
++        return real_at(root, ref)
++    with patch.object(m, "_risk_paths_at", counting_at):
++        same = _rkp_quick(e, rng(ehead), [_RKP_CS])
++    check("S52: 主線頂端就是範圍終點 → 只讀終點那一版一次、理由不講另併",
++          reads == [ehead] and same.get("tier") == "high" and "另併" not in same.get("tier_reason", ""), str((reads, same.get("tier_reason"))))
++    # 本機完全沒有主線(整個 repo 第一次推):只讀終點;有清單且命中 → high、空清單 → standard
++    eg("branch", "-m", "main", "trunk")
++    first = _rkp_quick(e, rng(ehead), [_RKP_CS])
++    check("S52: 空樹起點、本機完全沒有主線、終點版有清單並命中 → high、理由逐字是原本那一句的寫法",
++          first.get("tier") == "high" and first.get("tier_reason", "").endswith(";範圍從空樹算,讀的是範圍終點那一版的清單)")
++          and (first.get("risk_paths") or {}).get("why") == "no-base", str(first.get("tier_reason")))
++    e2, eg2, _ew2, _ec2, ehead2 = _rkp_repo(_rkp_decl(), branch=False)
++    eg2("branch", "-m", "main", "trunk")
++    empty = _rkp_quick(e2, rng(ehead2), [_RKP_CS])
++    check("S52: 空樹起點、本機完全沒有主線、終點版是空清單 → standard", empty.get("tier") == "standard" and (empty.get("risk_paths") or {}).get("state") == "ok",
++          str(empty.get("tier_reason")))
++    # 主線頂端那版讀不懂 → 照讀不懂升,理由講是主線頂端那一版
++    b, bg, bw, bc, bmain = _rkp_repo("{壞", branch=False)
++    bg("checkout", "-q", "--orphan", "lone")
++    bw(_RKP_REL, _rkp_decl())
++    btip = bc("orphan with empty list")
++    bad = _rkp_quick(b, rng(btip))
++    check("S51: 主線頂端那版的宣告檔讀不懂 → high、理由講讀不懂的是主線頂端那一版、state 是 unreadable",
++          bad.get("tier") == "high" and "讀不懂" in bad.get("tier_reason", "") and f"主線頂端 {bmain[:12]} 那一版" in bad.get("tier_reason", "")
++          and (bad.get("risk_paths") or {}).get("state") == "unreadable" and (bad.get("risk_paths") or {}).get("ref") == btip, str(bad.get("tier_reason")))
++    # 兩個主線頂端各帶一條不同的樣式:兩條都算,理由只講一次另併
++    t, tg, tw, tc, t1 = _rkp_repo(_rkp_decl("src/Payments/**"), branch=False)
++    tw(_RKP_REL, _rkp_decl("src/Catalog/**"))
++    t2 = tc("mainline swaps list")
++    tg("update-ref", "refs/remotes/older/main", t1)
++    tg("checkout", "-q", "--orphan", "lone")
++    tg("rm", "-qf", "--cached", _RKP_REL)
++    (t / _RKP_REL).unlink()
++    ttip = tc("orphan drops list")
++    two = _rkp_quick(t, rng(ttip))
++    hits = (two.get("risk_paths") or {}).get("hits") or []
++    check("S51 前置:兩個不同的主線頂端", m._risk_paths_mainline_tips(t) == ([t2, t1], None), str(m._risk_paths_mainline_tips(t)))
++    check("S51: 兩個主線頂端的清單都併進來(付款與型錄都命中)、理由只講一次另併了主線頂端",
++          two.get("tier") == "high" and _RKP_CS in hits and _RKP_CAT in hits and two.get("tier_reason", "").count("另併了主線頂端的清單") == 1, str(two.get("tier_reason")))
++    # 主線候選的上限:剛好到上限照常逐版讀;多一個就不逐版讀,終點那版有清單就當成改到
++    cap = m._RISK_PATHS_MAINLINE_MAX
++    check("S53 前置:主線候選上限是 8", cap == 8, str(cap))
++    k, kg, kw, kc, _kmain = _rkp_repo(None, branch=False)
++    shas = []
++    for i in range(cap + 1):
++        kw(f"notes/n{i}.md", f"# {i}\n")
++        shas.append(kc(f"mainline {i}"))
++    kg("checkout", "-q", "--orphan", "lone")
++    kw(_RKP_REL, _rkp_decl("src/Payments/**"))
++    kw("src/Misc/Other.cs", "class Other {}\n")
++    ktip = kc("orphan with list")
++    kg("branch", "-D", "main")
++    for i, sha in enumerate(shas[:cap]):
++        kg("update-ref", f"refs/remotes/r{i}/main", sha)
++    check("S53 前置:剛好 8 個不同的主線頂端", m._risk_paths_mainline_tips(k) == (shas[:cap], None), str(m._risk_paths_mainline_tips(k)))
++    kg("update-ref", "refs/remotes/dup/master", shas[0])
++    check("S53: 指到同一個提交的候選只算一個", m._risk_paths_mainline_tips(k) == (shas[:cap], None), str(m._risk_paths_mainline_tips(k)))
++    names = [f"notes/n{i}.md" for i in range(3)]
++    with patch.object(m, "_diff_changed_names", lambda root, r_: names):
++        at_cap = _rkp_quick(k, rng(ktip), [])
++    check("S53: 剛好 8 個 → 照常逐條比(清單外的改動不因敏感路徑升)", "敏感路徑" not in at_cap.get("tier_reason", "") and (at_cap.get("risk_paths") or {}).get("state") == "ok"
++          and (at_cap.get("risk_paths") or {}).get("hits") == [], str(at_cap.get("tier_reason")))
++    kg("update-ref", f"refs/remotes/r{cap}/main", shas[cap])
++    check("S53 單元:第 9 個 → 回「太多」", m._risk_paths_mainline_tips(k) == ([], "too-many-mainlines"), str(m._risk_paths_mainline_tips(k)))
++    with patch.object(m, "_diff_changed_names", lambda root, r_: names):
++        over = _rkp_quick(k, rng(ktip), [])
++    check("S53: 超過上限、終點那版有清單 → high、理由講主線候選太多、不列命中",
++          over.get("tier") == "high" and "主線候選太多" in over.get("tier_reason", "") and "當成改到" in over.get("tier_reason", "")
++          and (over.get("risk_paths") or {}).get("hits") == [] and (over.get("risk_paths") or {}).get("why") == "no-base", str(over.get("tier_reason")))
++    with patch.object(m, "_diff_changed_names", lambda root, r_: ["governance/review-reports/x/r1.md"]):
++        over_books = _rkp_quick(k, rng(ktip), [])
++    check("S53: 超過上限但只改卷證 → 不因敏感路徑升級", "敏感路徑" not in over_books.get("tier_reason", ""), str(over_books.get("tier_reason")))
++    # 列主線候選時 git 失敗、補讀主線頂端那一版時 git 失敗 → 改看終點那一版
++    real = m._lens_git
++    nonzero = subprocess.CompletedProcess([], 128, "", "boom")
++    for label, fails, ret in (("列遠端追蹤分支", lambda a: a[0] == "for-each-ref", None), ("列遠端追蹤分支(回非零)", lambda a: a[0] == "for-each-ref", nonzero),
++                              ("解本機 main", lambda a: a[0] == "rev-parse" and "main^{commit}" in a, None),
++                              ("解本機 master", lambda a: a[0] == "rev-parse" and "master^{commit}" in a, None),
++                              ("解 main 的上游", lambda a: a[0] == "rev-parse" and "main@{upstream}^{commit}" in a, None)):
++        def failing(root, *a, _f=fails, _r=ret, **kk):
++            return _r if a and _f(a) else real(root, *a, **kk)
++        with patch.object(m, "_lens_git", failing):
++            tips = m._risk_paths_mainline_tips(d)
++            gf = _rkp_quick(k, rng(ktip), [])
++        check(f"S53: {label}時 git 失敗 → 回 git 讀不出、改看終點那一版(有清單就 high)",
++              tips == ([], "decl-git-failed") and gf.get("tier") == "high" and "讀不出" in gf.get("tier_reason", "")
++              and (gf.get("risk_paths") or {}).get("why") == "git-failed", str((tips, gf.get("tier_reason"), gf.get("risk_paths"))))
++    kg("update-ref", "-d", f"refs/remotes/r{cap}/main")
++
++    def tree_fails_on_tip(root, *a, **kk):
++        return None if "ls-tree" in a and _RKP_REL in a and shas[3] in a else real(root, *a, **kk)
++    with patch.object(m, "_lens_git", tree_fails_on_tip):
++        gf2 = _rkp_quick(k, rng(ktip), [])
++    check("S53: 補讀其中一個主線頂端時 git 失敗 → 改看終點那一版(有清單就 high)、why 是 git-failed",
++          gf2.get("tier") == "high" and "讀不出" in gf2.get("tier_reason", "") and (gf2.get("risk_paths") or {}).get("why") == "git-failed",
++          str((gf2.get("tier_reason"), gf2.get("risk_paths"))))
++    print("  ✓ t_risk_paths_union_mainline_tips")
++
++
+ def t_pitfalls_diff_node_flavor_by_package_json():
+     """[iOS/Node 補棧 2026-09-08]同樣是 .ts 檔,後端專案(package.json 沒前端框架)附 node 效能追問
+     + node-idioms;前端專案(依賴有 vue)維持舊行為:不附 node 追問、慣例 skill 仍是 vue-idioms;
+     沒有 package.json 也維持舊行為。.swift 檔附 swift 追問 + swift-idioms。
+     翻紅釘:把 _stack_key_for_file 的 package.json 分流拔掉 → ①或②翻紅。"""
+     import json as _json, subprocess as sp
+ 
+     def mkrepo(pkg_deps, ext="ts"):
+         root = Path(tempfile.mkdtemp(prefix="gctl-nodeflv-"))
+         def git(*a): sp.run(["git", *a], cwd=root, capture_output=True)
+diff --git a/skills/lumos-code-loop/SKILL.md b/skills/lumos-code-loop/SKILL.md
+index 560ce5e98..d32440605 100644
+--- a/skills/lumos-code-loop/SKILL.md
++++ b/skills/lumos-code-loop/SKILL.md
+@@ -2,21 +2,21 @@
+ name: lumos-code-loop
+ description: '分支要推之前的代碼審查迴圈——先 lumos pitfalls --diff 算風險分級,出 tier: high 就派乾淨的審查員找洞、辯方殺假陽性、證據閘過了才 lumos code-loop pass --loop <編號> --note 留痕,沒留痕 pre-push 和 CI 都會擋。觸發:分支終審、準備 push、pitfalls 出 tier high、有人要 code review、指名 code loop。指令速查在 lumos-project-notes 的 commands/06-代碼審與推送.md。'
+ ---
+ # 代碼審查迴圈——一頁手冊
+ 
+ 白話:分支要推之前,先算這批改動風險多高;高風險的就讓幾個不知道脈絡的審查員看 diff 找 bug、辯方殺假陽性、真問題修掉、記帳、問閘,過了留痕才推得上去。**你派人和判讀,lumos 出記帳與判閘的指令。**
+ 
+ 指令速查:`lumos-project-notes` 的 `commands/06-代碼審與推送.md`。派工 prompt 與席位紀律見 `reference.md`;每條規則的由來與事故見 `reference.md`〈入口頁舊版全文(去時效前)〉。
+ 
+ ## 什麼時候用
+-- `lumos pitfalls --diff <merge-base>..HEAD` → `tier: high` 才走完整迴圈;`standard` 派一位審查員加一席架構對齊(`--tier standard`,上限 3 輪;**每筆記帳都帶 `--round`**,第一筆就帶,不帶會被 `canary record` 擋——[[Projects/記帳與迴圈工具小修_計劃]];`pitfalls` 的 tier 行下面會印這級要派誰);`light` 只派一席架構對齊(Enzo 裁:每個分級都派架構對齊,小改動也不准脫離既有架構亂加;light 不再可跳)。light 有兩個機械來源:改動裡沒有程式檔(只有文件/圖/資料);或這次範圍碰到的計劃是風險低、全靠人驗、推送前小改動閘過(`pitfalls --diff` 不載圖譜,只會提示;`lumos spec-gate --push-check <範圍>` 才印「改動風險分級:light」)。high 除了風險型樣、殘留與新告警,還有一個人工來源:專案在 `.lumos/risk-paths.json` 宣告的敏感路徑,改到清單裡的檔、或改到清單檔本身(含第一次建立)就升 high;清單讀跟主線分岔點那一版,合進主線後才生效;讀不懂時當成改到(寫法與代價見 lumos-project-notes 的 `commands/06-代碼審與推送.md` 敏感路徑那一列)。**靠清單升 high 時,審查席看不到分級理由**(tier 理由只印在分級指令的輸出,派工鏡頭不附):編排者要把 tier 那行括號裡的理由句(哪幾支檔在敏感路徑、或改了清單)原樣寫進每一席的派工詞。同一份輸出的 `stack_questions_applicable`(這次改動觸發到的棧別效能檢核題)**跟 tier 無關**:有題就要在推送前表態,少一題 `code-loop check` 就擋([[Projects/棧別提問表態閘_計劃]])。
++- `lumos pitfalls --diff <merge-base>..HEAD` → `tier: high` 才走完整迴圈;`standard` 派一位審查員加一席架構對齊(`--tier standard`,上限 3 輪;**每筆記帳都帶 `--round`**,第一筆就帶,不帶會被 `canary record` 擋——[[Projects/記帳與迴圈工具小修_計劃]];`pitfalls` 的 tier 行下面會印這級要派誰);`light` 只派一席架構對齊(Enzo 裁:每個分級都派架構對齊,小改動也不准脫離既有架構亂加;light 不再可跳)。light 有兩個機械來源:改動裡沒有程式檔(只有文件/圖/資料);或這次範圍碰到的計劃是風險低、全靠人驗、推送前小改動閘過(`pitfalls --diff` 不載圖譜,只會提示;`lumos spec-gate --push-check <範圍>` 才印「改動風險分級:light」)。high 除了風險型樣、殘留與新告警,還有一個人工來源:專案在 `.lumos/risk-paths.json` 宣告的敏感路徑,改到清單裡的檔、或改到清單檔本身(含第一次建立)就升 high;清單讀跟主線分岔點那一版(範圍起點那一版、空樹起點時的主線頂端也併進來,只會多升),合進主線後才生效;讀不懂時當成改到(寫法與代價見 lumos-project-notes 的 `commands/06-代碼審與推送.md` 敏感路徑那一列)。**靠清單升 high 時,審查席看不到分級理由**(tier 理由只印在分級指令的輸出,派工鏡頭不附):編排者要把 tier 那行括號裡的理由句(哪幾支檔在敏感路徑、或改了清單)原樣寫進每一席的派工詞。同一份輸出的 `stack_questions_applicable`(這次改動觸發到的棧別效能檢核題)**跟 tier 無關**:有題就要在推送前表態,少一題 `code-loop check` 就擋([[Projects/棧別提問表態閘_計劃]])。
+ - pre-push 和 CI 對每個分支 ref 都叫 `code-loop check`:有資安登記時安全證據不合格(排最前、不看 tier)、合約測試紅、有適用題表態不完整、**這次改動帶進新的告警**、high 沒有 `lumos code-loop pass --loop <編號> --note` 或 `skip --note` 留痕(通過紀錄要來自定錨 high 的迴圈:定錨 light 或 standard 的、沒帶迴圈編號的都不算,`skip` 照舊算;[[Projects/高風險改動要高風險審查留痕_計劃]])、有 e2e 段時 Android 端到端驗收沒過或沒紀錄,六個獨立判定各自擋、各自出訊息(缺表態≠缺審查)。推 tag 時只跑安全證據那一道(`code-loop check --security-only`)。pre-push 帶 `--keep-going`(lumos 認得時):每一道都判完再擋,一次看到全部原因,跟其他便宜的閘一起列在推送前的彙總裡。新增告警那道跟表態一樣不看 tier,誤報走 `lumos lint-waive <指紋> --note`(留痕、會被統計);整道關掉是 `LUMOS_SKIP_LINT_NEW`,細節見 [[Projects/新增告警閘_計劃]]。留痕與表態都綁當下版本,之後再改 code(簿記檔除外)就失效,要重跑(表態用 `--carry` 只答新題)。**把本機提交壓成一個、或 rebase 之後也一樣失效——內容沒變也算**(原本記的提交不再是祖先);前後順序見下面〈收尾順序〉;順序反了就重跑一次(擋下訊息會給指令,過期時點名是哪幾支檔害的)。
+ - loop 編號 = `code-<主題>`。先 `lumos loop next <編號> --tier high --orchestrator claude|codex --spec <凍結 patch>` 拿「第幾輪、幾人、記帳範本」;首輪會印「主題既有節點」——近名或已翻案的先讀再開。
+ - 可先 `lumos testmap affected --diff …` 拿建議測試清單(要先 `testmap build` 過)。
+ - **寫完程式後再列一次沒講定的決定**(計劃有〈需求原話〉才做;只提示不擋):表態之前跑 `lumos spec-origin <計劃> --decisions after`,材料交給沒參與的全新代理,答案用 `--record` 收;清單檔要跟功能一起提交,審完才列會讓通過紀錄失效。折入改了程式不用重列。動工前問過而沒有人回答的題,沒再列出時會另外標「還沒有人確認」,寫進回報。有選擇點的專案先列再看 `lumos choice-points`,兩邊會併成同一份最多五題。步驟在 `lumos-project-notes` 的 `commands/05-設計審查迴圈.md`〈沒講定的決定〉。
+ - **改動選擇點**(支援 Kotlin 與 C#;Kotlin 專案照舊,C# 要在 `.lumos/config.json` 明寫 `csharp-xunit` 測試平台才做,差異見這一段最後;宣告了其他程式語言時,選擇點看不懂的檔由 `choice-points` 與推送判定的放行小結印沒看提醒,只提醒不擋,[[Projects/CSharp誠實層_沒檢查要講_計劃]];[[Projects/改動選擇點都要有需求守住_計劃]];照 Google 論文〈Practical Mutation Testing at Scale〉https://arxiv.org/pdf/2102.11378 的差異式變異測試):推送前規格閘(`spec-gate --push-check`)另起一圈,改到的 `.kt`、`.cs` 正式碼每行用 ast-grep 語法樹挑一個壞法(論文 4.1),**沒有有效處置的行會擋**——缺紀錄、過期、不唯一、跑不出結果、回報上限抽中的存活(上限是有增行的檔數 × 7,論文 2.3)。所以**在 `code-loop pass` 之前**做:①`lumos choice-points` 看哪些行有壞法 ②`lumos choice-kill` 批次跑碰到的進行中計劃綁的測試、逐筆記治理帳(放背景跑;Gradle 單元測試任務預設先用一次合併呼叫確認「全部存活」,有失敗或不乾淨照逐支跑,`--no-merge` 或 `LUMOS_SKIP_CHOICE_MERGE=1` 關掉;合併判的存活在 choice-points 印「存活(合併快篩判)」,懷疑時逐行 `lumos choice-kill --no-merge --only <檔>:<行>` 重判,已放行的行要先撤放行,[[Projects/選擇點變異加速_計劃]])③存活先判讀分層(四步,[[Projects/選擇點存活回指條款_計劃]]):`lumos choice-layer --template` 出材料 → 派**全新代理**只看材料判(派工詞只放材料與作答格式,不放結論;拿不準歸第 1 層)→ `lumos choice-layer <結果.json> --list <編號>` 記下(逐筆收,只退不合的那幾筆)→ 看 `lumos choice-points` 的〈要人處理的〉照層處置([[Projects/選擇點減輕人工負擔_計劃]]):第 1 層規格沒寫、是 AI 自己選的,要問人(一次先問前 5 題,其餘標「還沒有人確認」,不是已處理)、第 2 層照判讀引的那一句(計劃正文或旁證)補條款與邊界測試(依據裡有提交說明的可信度低,先問人)、第 3 層在那條條款補測試(一條條款處置一次;條款只標人工驗的:補自動測試,寫不出來人確認後整條放行 `lumos lint-waive choice-clause:Projects/<計劃名>#S<n> --note "不適用:<理由>"`,底下每個存活各記一筆)、第 4 層建議等價要人確認後放行([[Projects/選擇點判讀誤報修補_計劃]]);判錯 `--withdraw` 撤回、`--redo` 重判;處置完一批後重跑 --template 複核待複核的。④之後存活要人處置:需求缺口(判讀第 1 層規格沒寫、第 2 層正文寫了條款沒收)→ 在對話裡講給使用者、同意後 `lumos situation-rule --point <檔>:<行> --plan … --clause … --test … [--parent S<n>|none] --consent "<原話>"`(**會改計劃**,所以排在代碼審通過之前;新條款寫成經過那一行的條款底下的子條款,父條款唯一時由工具自動帶——Kotlin 照覆蓋回指、C# 照計劃範圍——多條、沒有候選來源、或覆蓋回指是補測試之前量的都會擋下並列出候選(照跟條款文字的相似度排),請人帶 `--parent S<n>`,要寫成頂層條款明講 `--parent none`;判讀是第 3、4 層或還沒判讀時不寫條款,人另外裁定是需求缺口才帶 `--gap`,細節見 `lumos situation-rule --help` 的〈需求缺口〉);測試太弱 → 補測試後重跑 choice-kill;換了一樣、不是需求、壞法不適用 → `lumos lint-waive choice:<檔>:<行> --note "<等價|不是需求|不適用>:<理由>"`。⑤**lint-waive 與 choice-kill 都在 `code-loop pass` 之前做,治理帳與放行檔也在通過之前提交**(推送閘只讀被推送版本的帳);通過後只提交治理帳(放行檔不在帳本檔清單,通過後提交它會讓留痕失效)。要裝 ast-grep(`brew install ast-grep`);沒裝時推送那一道只提醒、記 unverified,不擋。範圍沒碰到任何進行中計劃會擋「無規格」(補 lands_in 或連結);碰到的計劃沒有可守的測試(條款全是人工驗)只提醒,`choice-kill` 照樣逐行列出那些選擇點、離開碼 1。沒被測試驗到的行(不唯一、沒有可用壞法、條款全是人工驗、壞法編不過)在 `choice-points`、`choice-kill` 與推送閘都列成〈待看〉,要人看過,不是已處理。生效日前(`_CHOICE_SINCE`)整圈不跑。**C# 的差異**([[Projects/CSharp選擇點回指_計劃]]):不做合批編譯(壞法編不過不換候選,記跑不出結果、要人處置)、不做合併快篩與逐測試覆蓋;同樣要裝 ast-grep;生效日另有自己的環境變數 `LUMOS_CHOICE_SINCE_CSHARP`;`run_cmd` 有開跑前檢查、綁定的測試名建議寫 `類別.方法`。寫法與出口見 csharp-idioms 的〈選擇點〉節。
+ 
+ ## 收尾順序
+ 代碼審快收尾的那一段照這個順序走。順序錯了不會被擋,但做完才發現要重來;放行、回頭重讀產項目檔與擋下、表態過期、`code-loop pass` 因過期擋下時工具都會印這份並講你在第幾步(單源是程式常數 `_FINISH_ORDER`,守衛測試比對本節與 06 子檔同順序):
+ 1. 改碼、選擇點處置與放行——`lint-waive` 的放行(選擇點、情境段、新增告警)寫進放行檔,放行檔不是簿記檔,要在表態之前提交;情境段放行多半到第 4 步盲判時才遇到,放行並提交之後要重表態(樣板加 `--carry`),已記的留痕也要重記
+ 2. 回頭重讀、筆記內容審與改筆記——改筆記會讓表態與留痕過期,所以排在表態之前
+diff --git a/skills/lumos-project-notes/commands/06-代碼審與推送.md b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+index 94377ca49..3f980c681 100644
+--- a/skills/lumos-project-notes/commands/06-代碼審與推送.md
++++ b/skills/lumos-project-notes/commands/06-代碼審與推送.md
+@@ -46,21 +46,21 @@
+ | 「看現在有幾條預告沒做完、有沒有逾期」 | `lumos guard required` | 列待完成/逾期/快到期;有逾期回非零 | 逾期了才被推送前的閘擋,而且不准延期 |
+ | 「這條合約→守衛測試→驗證紀錄的證據鏈」 | `lumos guard trace <節點>` | 反向可查爆炸半徑 | — |
+ | 「綁的測試真的守得住嗎?」 | 先 `lumos guard kill-add <節點> "<片段>" --file … --old … --new …` 宣告壞法,再 `lumos guard kill <節點> "<片段>"`;只想驗剛加的那條:kill-add 加 `--try` 當場只跑它,或 `lumos guard kill <節點> --id <短身分>` | 相關有效壞法後須由目標行為斷言翻紅；仍綠只證未偵測此錯誤，等價／未跑／無效錯誤不能直接推論測試無效；判讀詳本頁末尾指向的§3.1第0步;`--try` 的結果是弱證據(筆記還沒提交),合約背書不採信,提交後照它印的那行再跑一次 | — |
+ | 「配方的原文在程式裡找不到或不只一處(kill-add 提醒、`lumos doctor` 的 P2 段說失配)」 | 照提醒貼的 `lumos guard kill-rm <節點> --id <短身分>` 移掉舊的,照它印的範本填現在的原文再 `kill-add --try`(當場只跑新的那條),提交後跑 `lumos guard kill <節點> --id <短身分>` | 移除前印出那條完整內容與範本(--old、--new 都要照現在的程式重填,原樣貼待填字樣會被擋);短身分至少 8 字元,對到不同的多條會擋下;不帶 --id 跑一次列出這篇每條的短身分,guard kill 每條結果行的 id= 也是 | 失配的配方 guard kill 跑到只會判 drifted,那條合約的殺傷力驗證等於斷線 |
+ | 「`lumos doctor` 的 P2 段說有配方最近一次真跑判 survived」 | 照那行的 `lumos guard kill <節點> --id <短身分>` 重跑;確定那條壞法本來就殺不掉(不是測試漏洞)才照第二個指令 kill-rm | 只看每條配方最近一次的結果,原文對不上的那段列過的不重複列;行尾寫「證據弱」或「之後改過」的先重跑;之後補強過測試的也先重跑(這種情況工具判不出來) | 原文對得上卻殺不掉,P2 原本看不出來,只有跑整篇 guard kill 才發現 |
+ | 「配方驗的測試不在合約的測試清單上(kill-add 提醒、`lumos doctor` 的 P2 段)」 | 照提醒的修法:要讓推送閘也守它就貼那行 `lumos guard bind`;清單外那支不該用就 kill-rm 後改用清單上那支重新 kill-add;講平台不同的,kill-rm 後帶 `--platform` 重新 kill-add | 綁上後這條合約有多支測試,之後 kill-add 不帶 `--test` 會要你指明;名稱過不了名稱規則(含方括號、半形逗號、減號開頭、控制字元)的 bind 綁不了,句子名可以綁;清單外那支是不是刻意更細的測試由人判 | 合約清單是推送前會真跑的測試,配方驗的是另一支時,殺傷力證明的不是推送閘守的那支 |
+ | 「表態說併發/N+1 沒問題,想要有背書」 | 寫次數或併發測試 → 合約 ★INVARIANT★ → `lumos guard bind` → `lumos guard kill-add <節點> "<片段>" … --covers <題目id>` → 提交 → `lumos guard kill <節點>` → 重表態 | 寫表態時工具在本機算背書存進記錄;推送前沒有背書只提醒一行 | 「已處理」只有檔案行號,等於說看過了沒問題 |
+ | 「派審查員時,固定席節點自動附進派工詞了嗎?」 | 派工詞原樣留一行 `LUMOS-IMPACT: <base>..<head 完整提交編號>`(不寫 HEAD:它在會談的專案目錄解讀),hook 派子代理那一刻自動附;手動看內容 `lumos dispatch-lens <base>..HEAD --repo <根>`(base 必須在主線歷史上;hook 拿會談的專案目錄算,範圍在那裡算不出來會附一行 `LUMOS-LENS:` 說明、不附節點;內容從 base 讀;自由文字只有帶 `[來源:外部]` 的外部事實行,在框內;例外是「這次新增的殘留」段從頂端讀推送者寫的殘留決策與問答列,防護是注入框、字數上限、消毒,當可反駁的資料看) | 固定席前 8 篇貼內容、其餘列名;★0 篇→附 code 層既有相依備援段(受影響測試/共改/呼叫者,只用主線樹)★;超時→附一行說明;base 不在主線或範圍算不出來→附一行 `LUMOS-LENS:` 說明、不附節點 | 鏡頭不是閘,不擋 |
+ | 「這次改到前端還是後端?正確性席要不要多看哪幾題?」 | 正確性席派工詞在 `LUMOS-IMPACT:` 之外再留一行 `LUMOS-ROLE-CARDS: on`,hook 依改到前端或後端在框外附角色鏡頭卡;手動看 `lumos dispatch-lens <base>..HEAD --role-cards`;推送前 `lumos pitfalls --diff` 的人讀輸出有一行角色統計 | 圖譜那段超時或沒圖譜時卡照附;判不出就不附;專案可在 `.lumos/config.json` 的 `review_roles` 宣告路徑角色(讀改動起點版本) | 只給正確性席,架構對齊與資安席不放;Codex 編排目前不附 |
+ | 「新模組要照 DDD 這類目標架構寫,不想被架構對齊席判成跟舊鄰居不一樣?」 | `.lumos/config.json` 加 `arch_targets`:有序清單,每條恰好 `{"path": "app/Domain/**", "node": "Systems/<目標架構節點>"}`,第一條命中算數,要切出舊碼就在前面放一條 `"node": "none"`;目標節點用 `lumos new system <名> --responsibility "…"` 開(不帶 --code),規則寫成摘要的 `RULE:` 行(DDD 可直接抄 [target-arch-ddd-template.md](target-arch-ddd-template.md) 的九條範本,前端分層抄 [target-arch-frontend-template.md](target-arch-frontend-template.md) 的五條,Android 的 MVVM 加 DDD 不用抄:照 [target-arch-android-template.md](target-arch-android-template.md) 問人六個開關後跑 `lumos arch-template android`,產出節點、宣告、舊檔清單與 Konsist 架構測試;C# 後端的分層加 DDD 也不用抄:照 [target-arch-csharp-template.md](target-arch-csharp-template.md) 問人三題後跑 `lumos arch-template csharp`,產出節點、宣告、舊檔清單與 ArchUnitNET 架構測試專案;DDD 與前端兩份照抄);架構對齊席範本已有 `LUMOS-ARCH-TARGET: on`,hook 附規則原文;舊檔要照鄰居、新檔才套目標時,把範圍內現有的檔列進 `.lumos/arch-legacy.json`(Android 與 C# 兩個產生器的 `--legacy new-only` 都會產;這個檔各棧共用,後採用的那一棧把路徑併進去、不整份覆蓋)(`{"files": [路徑…]}`,整條路徑比對、兩邊先轉 NFC,不當萬用字元),舊檔重構完刪掉它那一行就畢業 | 只讀改動起點版的宣告與舊檔清單(分支自己改宣告下次推送才生效;唯一例外是宣告不動時從舊檔清單刪掉的檔,當場照目標審);第一段是萬用字元的樣式(`**`、`**/*.php`、`*.cs`)整份不用;`lumos doctor` 列每條宣告命中幾支檔 | 推送前 `pitfalls --diff` 只標哪些檔用目標基準、不貼規則;設計審讀 HEAD 版宣告,計劃提到還不存在的檔也算 |
+-| 「付款、登入這類敏感資料夾,改到就要照最高級審,不想靠工具認寫法?」 | 新增 `.lumos/risk-paths.json`,內容只准一個鍵:`{"paths": ["src/Payments/**", "**/payment/**", "src/Auth/"]}`(最多 200 條、檔案最多 256 KiB,空清單合法)。樣式收三種寫法:寫死開頭的路徑加星號或問號(星號會跨斜線,`src/Pay*` 連 `src/Payments/a/b.cs` 也中)、開頭一個 `**/`(任意深度)、結尾 `/**` 或結尾斜線(整個資料夾,`src/Auth/` 等於 `src/Auth/**`);每條至少兩段,去掉開頭 `**/` 之後第一段要是寫死的名字。不收:中間的 `**`、黏著別的字的 `**`、方括號、大括號、開頭的驚嘆號、反斜線、`./` 或 `/` 開頭、連續斜線、`.` 或 `..` 的一段、頭尾空白、根目錄單一檔。跟上一列目標架構宣告差在:目標架構的樣式不准用開頭 `**/`、沒有結尾斜線的寫法、只比程式檔、第一條命中算數;敏感路徑每條都比、測試檔文件檔帳本檔照比、刪除與改名的新舊路徑都算,而且多擋上面那幾種寫法。兩邊共用同一支比法,大小寫跟著作業系統(macOS、Linux 分大小寫,Windows 不分)。子模組更新只列得到子模組那個路徑本身,要守它就把那個路徑寫成一條(`libs/pay`),寫成 `libs/pay/**` 比不到 | 改到清單裡的檔 → `tier: high`,理由寫「改到專案宣告的敏感路徑」與檔名;**改到清單檔本身(新增、修改、刪除、改名)那次推送也是 high**,理由寫「改了敏感路徑清單」,第一次建立清單的分支也算。清單讀的是跟主線分岔點那一版,**合進主線後才生效**:分支自己新增或拿掉的樣式這次不算(本機沒有 main 或 master 時讀範圍起點;整個 repo 第一次推、範圍從空樹算時讀終點那一版)。要讀的那一版有清單但讀不懂(壞 JSON、多一個鍵、有一條樣式不收、超過上限、不是一般檔案)、算不出分岔點而專案有清單、列不出改了哪些檔,都當成改到升 high(只改帳本與卷證的推送除外);那一版沒有清單檔就當沒宣告、不出聲。`lumos pitfalls --diff <範圍> --json` 的 `risk_paths` 欄有讀的版本與命中的檔。**代價**:清單寫太寬,整個專案每次推送都是 high;升 high 之後合約測試從只提醒變成硬擋,資安席與完整多席編制都跟著來。**派工時**:審查席看不到分級理由,靠清單升 high 時編排者要把 tier 那行的理由句寫進派工詞 | 付款、訂單狀態、先到先得的更新沒有固定寫法可認,照 standard 只派一位審查員;寫錯的樣式(拼錯資料夾名)永遠比不到檔、也不會有訊息,寫完自己對一次路徑 |
++| 「付款、登入這類敏感資料夾,改到就要照最高級審,不想靠工具認寫法?」 | 新增 `.lumos/risk-paths.json`,內容只准一個鍵:`{"paths": ["src/Payments/**", "**/payment/**", "src/Auth/"]}`(最多 200 條、檔案最多 256 KiB,空清單合法)。樣式收三種寫法:寫死開頭的路徑加星號或問號(星號會跨斜線,`src/Pay*` 連 `src/Payments/a/b.cs` 也中)、開頭一個 `**/`(任意深度)、結尾 `/**` 或結尾斜線(整個資料夾,`src/Auth/` 等於 `src/Auth/**`);每條至少兩段,去掉開頭 `**/` 之後第一段要是寫死的名字。不收:中間的 `**`、黏著別的字的 `**`、方括號、大括號、開頭的驚嘆號、反斜線、`./` 或 `/` 開頭、連續斜線、`.` 或 `..` 的一段、頭尾空白、根目錄單一檔。跟上一列目標架構宣告差在:目標架構的樣式不准用開頭 `**/`、沒有結尾斜線的寫法、只比程式檔、第一條命中算數;敏感路徑每條都比、測試檔文件檔帳本檔照比、刪除與改名的新舊路徑都算,而且多擋上面那幾種寫法。兩邊共用同一支比法,大小寫跟著作業系統(macOS、Linux 分大小寫,Windows 不分)。子模組更新只列得到子模組那個路徑本身,要守它就把那個路徑寫成一條(`libs/pay`),寫成 `libs/pay/**` 比不到 | 改到清單裡的檔 → `tier: high`,理由寫「改到專案宣告的敏感路徑」與檔名;**改到清單檔本身(新增、修改、刪除、改名)那次推送也是 high**,理由寫「改了敏感路徑清單」,第一次建立清單的分支也算。清單讀的是跟主線分岔點那一版,**合進主線後才生效**:分支自己新增或拿掉的樣式這次不算(本機沒有 main 或 master 時讀範圍起點;整個 repo 第一次推、範圍從空樹算時讀終點那一版)。另外會併兩種版本的清單、只會多升:範圍起點不是分岔點時併起點那一版(本機 main 落後也讀得到);範圍從空樹算時併本機找得到的主線頂端(本機與遠端追蹤分支的 main、master,最多 8 個)。要讀的那一版有清單但讀不懂(壞 JSON、多一個鍵、有一條樣式不收、超過上限、不是一般檔案)、算不出分岔點而專案有清單、列不出改了哪些檔,都當成改到升 high(只改帳本與卷證的推送除外);那一版沒有清單檔就當沒宣告、不出聲。`lumos pitfalls --diff <範圍> --json` 的 `risk_paths` 欄有讀的版本與命中的檔。**代價**:清單寫太寬,整個專案每次推送都是 high;升 high 之後合約測試從只提醒變成硬擋,資安席與完整多席編制都跟著來。**派工時**:審查席看不到分級理由,靠清單升 high 時編排者要把 tier 那行的理由句寫進派工詞 | 付款、訂單狀態、先到先得的更新沒有固定寫法可認,照 standard 只派一位審查員;寫錯的樣式(拼錯資料夾名)永遠比不到檔、也不會有訊息,寫完自己對一次路徑 |
+ | 「工具把測試專用模組當正式碼(或把名字以 Test 結尾的產品風味當測試),想更正?」 | `.lumos/config.json` 頂層加 `source_sets`:清單(最多 50 項),每項正好 `{"dir": "<從專案根算起的資料夾>", "kind": "main 或 test", "why": "<理由至少 10 個實字、最長 500 字元>"}`;宣告成 test 的資料夾不出棧別題與情境題、不要求守檔筆記、選擇點不挑 | 寫壞整個鍵這次不用、印一行提醒;指到不存在的資料夾不會有訊息;讀不到主線那一版時當成沒寫(雲端檢查要抓完整歷史) | ★讀主線那一版,合進主線後才生效★(分支自己加的不算);大小寫有別、段的頭尾有空白算寫壞(略過資料夾設定沒有這條);同一個資料夾寫兩次、`dir` 有萬用字元或以 `/` 開頭、`main` 指到 `src` 底下 `test` 或 `androidTest` 開頭的資料夾也都算寫壞;多項命中取最具體的一項(跟目標架構的第一條命中不同);`main` 只更正名字規則(路徑有 `src/test` 字樣的、測試地圖認的測試不變),寫在上層資料夾會把底下以 Test 結尾的原始碼集都變成正式碼;風險型樣照掃、分級不變;實機驗收不讀這個鍵(用它自己的 `exclude`) |
+ | 「我是在 Codex 裡編排代碼審,鏡頭怎麼附?」 | 派工前一刻 `lumos dispatch-lens --arm <base>..HEAD --seats N`;子代理開場 hook 自動領一席附上;派完 `lumos dispatch-lens --disarm`;看剩幾席 `--status`(Codex 的派工訊息 hook 改不了,所以不用標記行) | 子代理開場自帶「lumos 自動附加」段;`--status` 印剩幾席 | Codex 編排時整輪沒有圖譜鏡頭,審查席判不了爆炸半徑 |
+ | 「推了,等 CI 結果」 | `lumos ci-wait`;只看上次結果 `lumos ci-status` | 只有結論 green 才算過;red 要處理;timeout/no-run/unavailable/undetermined 都不算綠,rc0 不等於 CI 成功 | 紅了沒人知道 |
+ | 「推送被擋,這次到底有幾個原因?」 | 不用手動叫:推送前掛鉤把全套測試之前那幾道閘(裁判簽名、簽名檔沒提交、圖譜健檢、每支檔有家、筆記形狀、雙向門放行、代碼審判定、存量漂移、Room 守衛、回頭重讀)全部跑完,有擋下就在最後叫 `lumos push-summary` 印彙總 | 最後一段「這次推送共有 N 筆擋下(M 道閘)」逐筆一行,各道的處理方式在上面各自那一段;全套測試這次沒跑;記一筆 `prepush-summary` 治理帳;舊版 lumos 沒有這個指令時掛鉤自己印簡版 | 修好一個原因、重推等幾分鐘才看到下一個 |
+ | 「CI 各份測試又不平均了?」 | `lumos test-durations refresh`(先跑過一次測試,執行器會把各支秒數留在 `.lumos/`) | 把實測秒數合進 `governance/test-durations.json`,分片照耗時分;沒跑到的保留舊值 | 照名字輪流分時,最慢的機器要等到 12–14 分 |
+ | 「推分支時(新分支首推、一般增量、合過主線),推送前的閘拿哪一段當這次的改動?」 | 推送前掛鉤自動叫;手動查 `lumos push-range --diff <遠端舊值>..<頂端> --push-remote <遠端> --pushed-ref <遠端 ref>` | 印一行範圍:新分支首推與合過主線是跟主線的分岔點..頂端,一般增量是遠端舊值..頂端;頂端已在主線印頂端..頂端;判不了印空樹..頂端(多擋) | 新分支首推把整個 repo 當新改動誤擋 |
+ | 「已放行的東西在下游炸了,要記漏網帳」 | `lumos loop escape <迴圈編號> --stage <實作\|code-loop\|CI\|prod\|使用者回報> --severity <minor\|major\|blocker> --desc <一句> --sha <提交>`(沒有佐證就改給 `--missing-defect-ref "<為什麼沒有>"`);看全帳 `lumos loop escape --list`;記錯撤回 `lumos loop escape --withdraw <token> --reason "<理由>" --withdrawn-by <誰>`;各類別漏網率 `lumos loop escape-stats` | 逃逸入帳(append-only 不進閘;歸因人工判斷,編號必須實存於審查帳) | 審查系統的漏網率無帳可查,不知道哪一類缺陷一直溜過去 |
+ | 「這輪代碼審修完了,派下一輪前驗一下修法」 | 修完先提交,寫 `governance/review-reports/<編號>/rN-fix.json`(骨架 `lumos loop fix-check <編號> --round rN --record-template`),再在背景跑 `lumos loop fix-check <編號> --round rN`;跳過用 `LUMOS_SKIP_FIX_CHECK=1`(會記帳) | 0 過/1 沒過(列哪一項)/2 輸入錯;約 5 分鐘 | 修補自己弄出的新 bug 留到下一輪審查員才看到;只提醒不擋,只驗修正後是綠的 |
+ | 「記載體帳:每條發現是哪一席報的」 | 載體加 `--finding-seat <id>=<席名>`,每條一個(含 `--refuted-set` 那幾條),同一條多席報就給多次;席名照那一席記帳時的 `--auditor` 抄、不帶輪次(寫 `正確性-sonnet`),載體最後記;生效日(`_FINDING_SEAT_SINCE`,目前 2026-11-22)起新開的代碼審迴圈必填 | 數字看 `lumos gov --stats` 的「逐席沒用率」段(近 56 天,只供人裁,不進閘;[[Projects/代碼審發現記出處席位_計劃]]) | 沒帶、缺 id、或席名不在同輪帳上:rc2 不寫帳,訊息列出同輪現有席名 |
+ | 「這輪代碼審過了沒?」 | 單席與多席(2026-08-25 甲裁後)一律 `lumos loop status <編號> --disposal --spec <patch> --repo <根>`(多席=彙總記帳,處置清單只掛一席;code 迴圈輪內有 major 席時原報 major 一律折,原報 minor 要放行得帶 `--finding-source` 逐條指回原報,沒帶就 accepted 必空;序號用 `lumos report-normalize --items <報告…>` 列);`--gate --panel` 僅 2026-08-25 前定錨的舊迴圈回放(新迴圈問了會被拒並指路) | ✅/⛔+卡在哪一關 | 沒問閘就推,pre-push 與 CI 會擋(tier high 無留痕=紅燈) |
