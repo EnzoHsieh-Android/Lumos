@@ -2,7 +2,7 @@
 type: system
 status: done
 created: 2026-06-26
-updated: 2026-12-15
+updated: 2026-12-19
 self_audit: sonnet/2026-08-21
 about_code_stamp: batch-2026-08-23/2026-08-23/de8e7c27fa36
 responsibility: 負責 lumos 的安裝、更新、初始化與拆除(install、uninstall、update、bootstrap、init、deinit、teardown)以及把工具檔複製進消費專案,連同安裝入口腳本;不負責掛鉤本身的檢查邏輯、也不負責找 3.14 的做法(那是 Systems/python直譯器選擇)
@@ -58,6 +58,7 @@ summary: |-
   WHY:doctor [D] 的紀律範本長度提醒只在工具鏈本體印 [出處:2026-12-10 C# 實驗小修第一批 I] [因:消費專案的範本是 init 裝進來的副本,瘦身提醒與它指的計劃在那邊修不了] [test:t_doctor_discipline_size_reminder]
   WHY:init 骨架宣告了選擇點涵蓋的語言(Kotlin、C#)就印一行預告:第一個功能先開計劃寫 lands_in,不然推送前擋「無規格」;C# 另指到接入清單 [出處:2026-12-10 C# 全流程實驗發現 X] [因:照規則擋是對的,但探針第一個功能就撞上、init 與 CLAUDE.md 一句都沒講] [不選:只對 C# 預告(Kotlin 走同一道擋)] [test:t_csharp_lab_fixes_batch3]
   PITFALL:init 建新圖譜時先印建好骨架、又印「vault 已存在,跳過」;現在 _vendor_toolchain 已跑到建骨架那步時,cmd_init 第 4 步不再叫 _scaffold_project,來源不可用(vendor 沒跑到)時照舊補建 [出處:[[Issues/CSharp實跑查到的三個小毛病]]] [根因:建骨架的函式在 vendor 與 init 第 4 步各叫一次] [test:t_init_scaffold_reported_once]
+  WHY:初始化替 Android 多模組專案把模組資料夾列在設定骨架一個不生效的鍵裡、指令留佔位字,不直接寫成生效的模組指令表;Gradle 專案放在子資料夾而且往下正好一個時把平台根指過去(骨架改用多平台寫法),兩個以上不挑 [出處:[[Projects/初始化列出模組與多模組設定寫法_計劃]]] [因:工具不知道每個模組的 Gradle 路徑與任務名(模組可以在設定檔改位置、任務名隨風味不同),寫成生效的等於每個模組都拿一條跑不起來的指令;單平台寫法沒有地方寫平台根;挑錯平台根的後果是測試指令在錯的資料夾跑] [不選:工具推模組路徑與任務名(被否決過,會猜錯);找到多個時挑第一個] [代價:單語言專案也可能拿到多平台寫法,會碰到 [[Issues/多平台寫法下兩處仍讀最上層測試設定]];骨架要人逐列搬] [test:t_init_android_module_skeleton]
 decisions:
   - content: 機器層 vs 專案層二分:install/uninstall/bootstrap 動機器共用項(~/.local/bin 全域 lumos、~/.claude skills+hooks);init/update/deinit 只動本 repo
     id: d1
@@ -118,6 +119,7 @@ verified_by:
   - "[[Verification/2026-10-05_事件帳Python段實作]]"
   - "[[Verification/測試品質分支推送前修復驗證]]"
   - "[[Verification/測試品質第四輪修補驗證]]"
+  - "[[Verification/2026-12-19_初始化列出模組與多模組設定實驗專案實跑]]"
 about_code:
   - get.sh
   - scripts/lumos
@@ -197,3 +199,13 @@ PITFALL: test-quality sidecar 內容變更卻漏更 bundle 指紋時，consumer 
 ## init 看到 eslint 設定會提醒(2026-10-15,[[Projects/前端框架從vue分出_計劃]] W7)
 
 init 收尾 `.lumos/lint.json` 不存在、repo 根有 eslint 設定時,印一行 `⚠ 看到 eslint 設定 <檔名>…`,下一行獨立印 `lumos doctor`(範本在健檢 [F] 段);不寫 lint.json。細節在 [[Systems/lint-declaration-health]]。
+
+## init 對 Android 多模組與放在子資料夾的 Gradle 專案(2026-12-19,[[Projects/初始化列出模組與多模組設定寫法_計劃]])
+
+- **平台根**:repo 根自己是 Gradle 專案時跟以前一樣。不是的話,往下正好一個頂層建置根(路徑過得了設定檔的相對路徑規則)就把 Kotlin、Java 測試平台的 `root` 指過去。單平台寫法沒有地方寫 `root`,所以這種專案的骨架改用多平台寫法、只有一個平台段。找到兩個以上不替人挑:說明欄列出候選、終端多印一行。挑錯的後果是測試指令在錯的資料夾跑,而且不一定有聲音,所以寧可留給人。
+- **模組骨架**:判成 Android、而且過濾後的模組資料夾有兩個以上時,骨架多一個不生效的鍵把資料夾列出來,指令留佔位字。不替人填 Gradle 路徑與任務名:「工具推模組與任務名」被否決過(每個模組、每種風味的任務各一條,會猜錯),實驗專案就有資料夾與 Gradle 路徑不同的模組。
+- **只列過得了模組指令表載入檢查的資料夾**:表裡一個鍵不合,整張表都不生效;把不合的資料夾也列出來,等於遞給人一張照搬就壞的表。沒列的個數會在說明欄講。
+- **純 JVM 的多模組專案不列**:頂層的 `./gradlew test --tests` 本來就會跑所有模組,不需要表。
+- repo 根就是 Gradle 專案、只有一個模組的骨架跟改之前逐字相同(`t_init_android_run_cmd`、`t_init_writes_config_skeleton` 守)。
+- 已知限制:骨架改用多平台寫法之後,工具裡還有兩處直接讀最上層測試設定、不走平台資料的程式,會把這種專案當成 C#,見 [[Issues/多平台寫法下兩處仍讀最上層測試設定]]。
+- 模組資料夾怎麼列、跟既有認法差在哪,見 [[Systems/gradle模組認法]]。

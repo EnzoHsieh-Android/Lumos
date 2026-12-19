@@ -64,6 +64,7 @@ description: Android 在實機上驗收與查效能。①改了畫面或功能:�
 4. 拉回結果 JSON 與每輪 `.perfetto-trace` 到 artifacts 目錄,算 sha256 與大小。
 5. `lumos macrobench --json` 比對基準,輸出存成 artifact,並把比對用的設定與指令寫進 report.md(L0 的重跑方式)。
    - 基準是專案自己存的 `.lumos/macrobench-baseline.json`:在專案根直接跑。
+   - 多模組專案有好幾個效能測試模組時,`results_dirs` 每個模組的結果資料夾各列一項(從 git 根寫起),例 `{"results_dirs": ["benchmark/<結果資料夾>", "feature/checkout/benchmark/<結果資料夾>"]}`(各模組拉回結果 JSON 的那一層);同一個情境名只能出現在一個模組的結果裡,重複的那個情境分不出該用哪一份、更新基準時會被略過。
    - 基準是另一次執行(例如同一天先跑的正常版):不要覆蓋專案的基準檔。另建一個暫存目錄,放 `.lumos/macrobench.json`(`results_dirs` 寫基準那次的絕對路徑),並把專案的 `.lumos/macrobench-thresholds.json` 複製進暫存目錄的 `.lumos/`(門檻是從 `--repo` 指的目錄讀的,沒複製就一條門檻都不判),`lumos macrobench --repo <暫存目錄> --update-baseline`,再把 `results_dirs` 改成候選那次的路徑跑 `--json`;收據 `scenario.baseline_run_id` 旁寫明基準是這樣產生的。
 6. 找 L1 要對照的基準 Trace:專案基準檔(`.lumos/macrobench-baseline.json`)只有統計值,但每個情境的 `source` 記了它來自哪個結果檔與 sha256;去 artifacts 找雜湊對得上的那次執行,用同一次留下的 Trace。基準是舊版工具存的(沒有 `source`)或那次的 artifacts 已經不在,就用同裝置、同情境、最近一次正常版執行代替,收據寫明它不是基準的來源;都沒有就先用目前正常版的程式重跑一次。
 7. 檢查有效輪與輪數:專案的 Macrobenchmark 預設 iterations 寫 20(2026-10-24 實機評測:5 輪時拿另一個時段的基準比會誤報,20 輪歸零);`--json` 的 `low_iterations` 不是空的,收據 gaps 記哪幾個情境只跑了幾輪。基準與現況都至少 20 輪時,啟動類只看中位數差幅;少於 20 輪照舊要超出基準最大值。各輪的變異係數在基準檔每個情境的 `cv`,抄進收據。再讀結果檔每輪 `frameCount.runs`(滑動)或每輪啟動時間;某幾輪畫格數明顯少一截,先懷疑量測腳本沒真的操作到(例:清單已停在底部),在收據 `valid_iterations` 記下來,L1 時用 Trace 確認。
@@ -89,7 +90,7 @@ description: Android 在實機上驗收與查效能。①改了畫面或功能:�
 - **Compose 分支**(取代 L2 的 CPU 取樣;CPU 取樣看得到 Compose 執行期的函式,但看不出是哪個 composable 被叫了太多次):
   1. 門檻檔有重組次數那條(TraceSectionMetric 的 `Compose:recomposeCount` 等)就先看它有沒有超。
   2. 有開 composition tracing(專案加了 `androidx.compose.runtime:runtime-tracing` 與 `androidx.tracing:tracing-perfetto`,基準測試帶 `androidx.benchmark.fullTracing.enable=true`)時,歸因查詢的 `top_compose_fn` 就是「套件.函式 (檔.kt:行號)」;沒開就請專案加上、重跑同一個情境(收據記重跑參數)。
-  3. 指到函式後看 Compose 編譯報告(專案設了 `composeCompiler { reportsDestination; metricsDestination }`;`lumos compose-metrics --audit` 先確認讀得到,`metrics_dir` 要指到 `*-module.json` 所在的那層,常在建置類型的子目錄裡)。**Kotlin 2.0.20 起預設開 strong skipping**:參數不穩定的函式也標成 skippable,`compose-metrics` 的「不能跳過」清單會是空的,不代表沒事;要打開 `*-composables.txt` 找那個函式,看參數有沒有標 `unstable`——有的話,每次傳進來的是不是新物件(只有同一個物件才跳得過)。官方提醒重組次數本身不是判準,要配幀時間一起看。
+  3. 指到函式後看 Compose 編譯報告(專案設了 `composeCompiler { reportsDestination; metricsDestination }`;`lumos compose-metrics --audit` 先確認讀得到,`metrics_dir` 要指到 `*-module.json` 所在的那層,常在建置類型的子目錄裡;多模組專案 `.lumos/compose-metrics.json` 的 `modules` 每個用 Compose 的模組一筆,例 `{"modules": [{"name": "app", "metrics_dir": "app/build/compose_metrics", "reports_dir": "app/build/compose_reports"}, {"name": "checkout", "metrics_dir": "feature/checkout/impl/build/compose_metrics", "reports_dir": "feature/checkout/impl/build/compose_reports"}]}`,路徑從 git 根寫起、照各模組 `composeCompiler` 設的位置填,沒列到的模組不會被看)。**Kotlin 2.0.20 起預設開 strong skipping**:參數不穩定的函式也標成 skippable,`compose-metrics` 的「不能跳過」清單會是空的,不代表沒事;要打開 `*-composables.txt` 找那個函式,看參數有沒有標 `unstable`——有的話,每次傳進來的是不是新物件(只有同一個物件才跳得過)。官方提醒重組次數本身不是判準,要配幀時間一起看。
   4. XML 清單每列是 ComposeView 的畫面,先查有沒有把策略改成 `DisposeOnDetachedFromWindow`:Trace 上每次綁定列底下都跟著一整段初次組合,捲回來就整棵重建;預設策略在 RecyclerView 裡不會這樣。
 - **往下條件**(寫進收據 `layers[1].why_escalated`,引用 Q 編號):
   - 主嫌是 App 自己行程的主執行緒或 RenderThread,那段時間多數是 Running,而且那個 slice 底下沒有能解釋時間的子 slice → **L2**。
