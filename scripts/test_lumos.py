@@ -101217,7 +101217,9 @@ _DR_CI_GATE_STEP_FP = {
     "自主迴圈測試": "70b4cb1b0437f13e",
     "Graph doctor (strict)": "2dedc7be727156cd",
     # 2026-10-20 紅燈訊息補「安全證據不合格」(Projects/安全主張驗收閘_計劃〈四〉要跟著改的地方),指令本身沒改
-    "code-loop gate (push 後盾;體檢 #5)": "38ccb9f3fa803a6c",   # 2026-11-02 錯誤提示改成 pass --loop <編號>(Projects/留痕驗過審查_計劃)
+    # 2026-11-02 錯誤提示改成 pass --loop <編號>(Projects/留痕驗過審查_計劃);2026-12-19 叫 code-loop check 前先補本機 main,
+    # 敏感路徑清單才讀得到跟本機推送前同一版(Projects/人工指定高風險路徑_計劃〈做法〉2,S44 守那一句)
+    "code-loop gate (push 後盾;體檢 #5)": "c7710f9051ea6084",
     "note-shape gate (筆記形狀擋;--no-verify 後盾)": "6e82ad401c1f6fa6",
     "drift check (存量漂移檢查;--no-verify 後盾)": "f6f6bc3db304d1e7",
     "note reread reminder (回頭重讀守檔筆記;只提醒、不擋)": "e72639490ed32108",
