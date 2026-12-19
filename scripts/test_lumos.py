@@ -150223,6 +150223,14 @@ def t_doctor_android_setup():
     check("S5 C# 單平台 → 不適用", _as_lines({"test_profile": "csharp-xunit", "test": {"run_cmd": "dotnet test"}}, {}) is None)
     check("S5 設定檔是 {} → 不適用", _as_lines({}, root1) is None)
     check("S5 只放別的設定 → 不適用", _as_lines({"symbol_profile": "x"}, root1) is None)
+    blank = {"_說明": "x", "test_profile": "", "symbol_profile": "", "test": {"run_cmd": ""}}   # init 偵測不到技術棧時產的空白骨架
+    check("S5 init 的空白骨架(test_profile 是空字串) → 不適用、不叫寫錯", _as_lines(blank, root1) is None, _as_lines(blank, root1))
+    r = _as_lines({"test_profile": "  "}, root1)
+    check("S5 test_profile 只有空白 → 宣告不成立(跟載入一致:載入把空白當不認得的名字警告)", r is not None and len(r) == 1 and "宣告不成立" in r[0], r)
+    check("S5 platforms 是空物件 → 不適用", _as_lines({"platforms": {}}, root1) is None, _as_lines({"platforms": {}}, root1))
+    check("S5 test_profile 是 null → 不適用", _as_lines({"test_profile": None}, root1) is None, _as_lines({"test_profile": None}, root1))
+    r = _as_lines({"test_profile": "kotln-junit"}, root1)
+    check("S5 test_profile 打錯字 → 還是宣告不成立那一行(空字串放寬不波及)", r is not None and len(r) == 1 and "宣告不成立" in r[0], r)
     check("S5 兩個 C# 平台缺預設平台 → 不適用(不去載入)",
           _as_lines({"platforms": {"a": {"profile": "csharp-xunit"}, "b": {"profile": "csharp-xunit"}}}, {}) is None)
     check("S5 壞 JSON → 設定讀不了", _as_lines(None, root1, raw_cfg="{bad") == ["設定讀不了(JSONDecodeError),這段沒查"], _as_lines(None, root1, raw_cfg="{bad"))
@@ -150262,6 +150270,19 @@ def t_doctor_android_setup():
     r = _as_lines(single(FULL), nog)
     check("S5 b 單平台:根沒有 gradlew、底下有 Gradle 專案", len(r) == 1 and "以 ./gradlew 開頭" in r[0] and "沒有 gradlew" in r[0]
           and "往下找到的 Gradle 專案:android" in r[0] and "改用多平台寫法" in r[0], r)
+    import json as _jj, contextlib as _cl, io as _io
+    d = _ms_tree({**nog, ".lumos/config.json": _jj.dumps(single(FULL))})
+    ln = d.parent / (d.name + "-ln")
+    try:
+        _os_mod.symlink(d, ln)
+        with _cl.redirect_stderr(_io.StringIO()):
+            r = m._doctor_android_setup_lines(ln)
+    finally:
+        if ln.is_symlink():
+            ln.unlink()
+        _ms_rm(d)
+    check("S5 b 單平台、從符號連結路徑進 repo:平台根照樣印成相對的 .、不印成絕對路徑",
+          r is not None and len(r) == 1 and "平台根 . 底下沒有 gradlew" in r[0] and str(ln) not in r[0], r)
     r = _as_lines(multi(root=".", run_cmd=FULL), nog)
     check("S5 b 多平台:點名 root 的設定鍵", len(r) == 1 and "把 platforms.kotlin.root 指過去" in r[0], r)
     r = _as_lines(multi(root="android", run_cmd=FULL), {**nog, "android/gradlew": ""})

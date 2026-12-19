@@ -5283,8 +5283,8 @@ def _doctor_android_gradlew_line(repo_root, plat, pentry, multi):
     proot = Path(pentry["root"])
     if not proot.is_dir() or os.path.lexists(proot / "gradlew"):
         return None
-    try:   # 載入結果裡的平台根是解析過的絕對路徑:相對路徑對解析過的 repo 根算;指到 repo 外就照絕對路徑講、候選不接前綴
-        rel = proot.relative_to(Path(repo_root).resolve()).as_posix()
+    try:   # 兩邊都先解析再算相對路徑(單平台的平台根沒解析過,repo 路徑經過符號連結時會對不上,代碼審 r1 正確性席 F3);指到 repo 外就照絕對路徑講、候選不接前綴
+        rel = proot.resolve().relative_to(Path(repo_root).resolve()).as_posix()
     except ValueError:
         rel = None
     shown = str(proot) if rel is None else rel
@@ -7157,7 +7157,9 @@ def _platform_decl_cfg(repo_root):
 
 
 def _platform_decl_unset(repo_root):
-    """設定檔在、最外層是物件、但沒宣告測試平台(platforms 沒寫或是空物件,test_profile 也沒寫或是 null)→ True:工具照 C# 預設走,不是寫錯。
+    """設定檔在、最外層是物件、但沒宣告測試平台(platforms 沒寫或是空物件,test_profile 也沒寫、是 null 或空字串)→ True:工具照 C# 預設走,不是寫錯。
+    test_profile 的口徑跟 load_test_profile 一致(它把 null 與空字串當沒設、走預設;只有空白的字串它當不認得的名字警告,這裡也不算沒設)——
+    init 偵測不到技術棧時產的空白骨架就是空字串,健檢不能把它講成寫錯(代碼審 r1 正確性席 F1)。
     ★條件是 _platform_decl_cfg 回 None 的其中一種,兩支要一起改★:那一支回 None 時不分「沒宣告」與「宣告寫錯」(platforms 不是物件、
     profile 名字不認得…),健檢的 Android 測試設定段要分開講,所以多這一支。讀不了照樣丟例外,由呼叫端接;沒有設定檔回 False。"""
     p = Path(repo_root) / ".lumos" / "config.json"
@@ -7167,7 +7169,7 @@ def _platform_decl_unset(repo_root):
     if not isinstance(cfg, dict):
         return False
     plats = cfg.get("platforms")
-    return (plats is None or (isinstance(plats, dict) and not plats)) and cfg.get("test_profile") is None
+    return (plats is None or (isinstance(plats, dict) and not plats)) and not cfg.get("test_profile")
 
 
 def _platform_declares(repo_root, profile_name):
@@ -45055,34 +45057,41 @@ def _init_android_probe(root):
     return probe
 
 
-def _init_gradle_scan(root):
-    """init 骨架用的 Gradle 掃描:Kotlin、Java 平台的根在骨架裡有這兩種平台、第一次用到才往下掃 Gradle 樹
-    (別的技術棧不多走這一趟);掃過的結果與 Android 探針都只做一次。回傳幾個共用同一份快取的小函式,
-    "scanned" 回答「掃過了沒」——骨架裡沒有 Kotlin、Java 平台就不列模組也不講建置根。"""
-    layouts, groot, probes = {}, [], {}
+class _InitGradleScan:
+    """init 骨架用的 Gradle 掃描:骨架裡有 Kotlin、Java 平台、第一次用到才往下掃 Gradle 樹(別的技術棧不多走這一趟);
+    掃過的版面與 Android 探針都只做一次。幾個方法共用同一份快取,所以用小類別裝(同 _KillTrees 的寫法;代碼審 r1 架構對齊席 A1:
+    原本回傳裝小函式的字典,專案裡沒有先例)。scanned 回答「找過 Gradle 專案的根沒有」——沒找過代表骨架裡沒有 Kotlin、Java 平台,
+    不列模組也不講建置根。"""
 
-    def plat_dir(rel):
-        return Path(root) if rel == "." else Path(root).joinpath(*rel.split("/"))
+    def __init__(self, root):
+        self.root = root
+        self.layouts, self.probes, self._groot = {}, {}, None
 
-    def layout_of(rel):
-        if rel not in layouts:
-            layouts[rel] = _gradle_layout_fs(plat_dir(rel))
-        return layouts[rel]
+    def plat_dir(self, rel):
+        return Path(self.root) if rel == "." else Path(self.root).joinpath(*rel.split("/"))
 
-    def gradle_root():
-        if not groot:
-            groot.append(_init_gradle_root(root, layout_of(".")))
-        return groot[0]
+    def layout_of(self, rel):
+        if rel not in self.layouts:
+            self.layouts[rel] = _gradle_layout_fs(self.plat_dir(rel))
+        return self.layouts[rel]
 
-    def android():   # Android 判斷看平台根(平台根是 "." 時跟原本逐字相同)
-        rel = gradle_root()
-        if rel not in probes:
-            probes[rel] = _init_android_probe(plat_dir(rel))
-        return probes[rel]()
-    def root_for(tp):   # 多平台骨架裡這個平台的 root:Kotlin、Java 平台用 Gradle 專案的根,其他平台是 "."
-        return gradle_root() if tp in _INIT_GRADLE_PROFILES else "."
-    return {"plat_dir": plat_dir, "layout_of": layout_of, "gradle_root": gradle_root,
-            "android": android, "root_for": root_for, "scanned": lambda: bool(groot)}
+    def gradle_root(self):
+        if self._groot is None:
+            self._groot = _init_gradle_root(self.root, self.layout_of("."))
+        return self._groot
+
+    def android(self):   # Android 判斷看平台根(平台根是 "." 時跟原本逐字相同)
+        rel = self.gradle_root()
+        if rel not in self.probes:
+            self.probes[rel] = _init_android_probe(self.plat_dir(rel))
+        return self.probes[rel]()
+
+    def root_for(self, tp):   # 多平台骨架裡這個平台的 root:Kotlin、Java 平台用 Gradle 專案的根,其他平台是 "."
+        return self.gradle_root() if tp in _INIT_GRADLE_PROFILES else "."
+
+    @property
+    def scanned(self):
+        return self._groot is not None
 
 
 def _init_gradle_subdir_body(body, tp, gradle_root):
@@ -45097,23 +45106,22 @@ def _init_gradle_subdir_body(body, tp, gradle_root):
             **{k: v for k, v in body.items() if k not in ("_推測", "test_profile", "test")}}
 
 
-def _init_skeleton_done_lines(cfg_path, mod_n, mod_note, roots_note, scan):
-    """init 寫完骨架之後終端印的幾行:寫了哪份骨架一行(一定有),列了模組骨架表多一行、
-    找到不只一個 Gradle 專案沒替人挑平台根再多一行。"""
-    lines = [f"  ✓ 設定骨架 {cfg_path}(★技術棧是推測的,請開檔確認★——猜錯會讓測試掃描與符號檢查靜默失效)"]
+def _init_skeleton_done(cfg_path, mod_n, mod_note, roots_note, scan):
+    """init 寫完骨架之後在終端印:寫了哪份骨架一行(一定有),列了模組骨架表多一行、
+    找到不只一個 Gradle 專案沒替人挑平台根再多一行(同 _init_cs_warn 在函式裡直接印)。"""
+    print(f"  ✓ 設定骨架 {cfg_path}(★技術棧是推測的,請開檔確認★——猜錯會讓測試掃描與符號檢查靜默失效)")
     if mod_note:
-        lines.append(f"  ⚠ 多模組:找到 {mod_n} 個模組資料夾,模組指令表的骨架在 {cfg_path} 的 {_ANDROID_MODULES_KEY},照 _請先確認 的說明搬")
+        print(f"  ⚠ 多模組:找到 {mod_n} 個模組資料夾,模組指令表的骨架在 {cfg_path} 的 {_ANDROID_MODULES_KEY},照 _請先確認 的說明搬")
     if roots_note:
-        lines.append(f"  ⚠ 找到 {len(scan['layout_of']('.')['tops'])} 個 Gradle 專案,沒有替你挑平台根:看 {cfg_path} 的 _請先確認")
-    return lines
+        print(f"  ⚠ 找到 {len(scan.layout_of('.')['tops'])} 個 Gradle 專案,沒有替你挑平台根:看 {cfg_path} 的 _請先確認")
 
 
 def _init_module_skeleton(root, body, scan):
     """Android 多模組:每個帶佔位字指令的 Kotlin、Java 平台,模組資料夾有兩個以上就列一份不生效的骨架表(就地寫進 body);
     說明整份只一次。回傳 (列了幾個模組, 模組說明, 建置根說明);骨架裡沒有 Kotlin、Java 平台(沒掃過)三者都是空的。"""
-    if not scan["scanned"]():
+    if not scan.scanned:
         return 0, "", ""
-    rel = scan["gradle_root"]()
+    rel = scan.gradle_root()
     multi = "platforms" in body
     segs = ([(f"platforms.{k}.module_cmds", v) for k, v in body["platforms"].items() if isinstance(v, dict)] if multi
             else [("test.module_cmds", body)])
@@ -45123,14 +45131,14 @@ def _init_module_skeleton(root, body, scan):
         prof = holder.get("profile") if multi else holder.get("test_profile")
         if prof not in _INIT_GRADLE_PROFILES or cmd != _ANDROID_SKELETON_RUN_CMD:
             continue
-        kept, dropped, truncated = _init_module_rows(scan["plat_dir"](rel), scan["layout_of"](rel))
+        kept, dropped, truncated = _init_module_rows(scan.plat_dir(rel), scan.layout_of(rel))
         if len(kept) < 2:
             continue
         holder[_ANDROID_MODULES_KEY] = {n: _ANDROID_SKELETON_RUN_CMD for n in kept}
         mod_n = len(kept)
         mod_wheres.append(where)
         mod_note = _init_modules_note(len(kept), dropped, truncated, mod_wheres)
-    return mod_n, mod_note, _init_gradle_roots_note(root, scan["layout_of"]("."), rel)
+    return mod_n, mod_note, _init_gradle_roots_note(root, scan.layout_of("."), rel)
 
 
 def _init_config_skeleton(root):
@@ -45151,8 +45159,8 @@ def _init_config_skeleton(root):
     note = ("這份是 lumos init 產出的骨架,裡面的技術棧是用副檔名推測的——請開檔確認。"
             "猜錯的話兩件事會靜默失效:掃不到你的測試(合約綁不上)、符號檢查對你的程式碼視而不見。"
             "確認完可以把這個 _請先確認 欄位刪掉。")
-    scan = _init_gradle_scan(root)
-    gradle_root, android = scan["gradle_root"], scan["android"]
+    scan = _InitGradleScan(root)
+    gradle_root, android = scan.gradle_root, scan.android
     cs_ambig = _init_cs_probe(root)
     blank = {"_說明": "偵測不到已知的技術棧。填 test_profile(可選:%s)與 symbol_profile(可選:%s),並把 run_cmd 改成你專案跑單一測試的指令(必須帶 {method} 佔位符,而且對不存在的測試名要回非零或在輸出裡數得出跑了幾支)" % ("/".join(sorted(TEST_PROFILES)), "/".join(sorted(SYMBOL_PROFILES))),
              "test_profile": "", "symbol_profile": "", "test": {"run_cmd": ""}}
@@ -45187,7 +45195,7 @@ def _init_config_skeleton(root):
             tp, sp, human = _init_test_profile(g["test"], root), g["symbol"], g["human"]
             if not tp:
                 continue
-            plats.setdefault(tp.split("-")[0], {"profile": tp, "root": scan["root_for"](tp),
+            plats.setdefault(tp.split("-")[0], {"profile": tp, "root": scan.root_for(tp),
                                                 "run_cmd": _init_run_cmd(tp, android, cs_ambig),
                                                 "_推測": f"看到 {n} 個 {ext} 檔({human})"
                                                          + (";看到 vite/vitest 設定,所以給 vitest 的指令" if tp == "node-vitest" else "")})
@@ -45206,7 +45214,7 @@ def _init_config_skeleton(root):
     note += cs_note
     body = {"_請先確認": note, **body}
     _write_lf(cfg_path, _j.dumps(body, ensure_ascii=False, indent=2) + "\n")
-    print("\n".join(_init_skeleton_done_lines(cfg_path, mod_n, mod_note, roots_note, scan)))
+    _init_skeleton_done(cfg_path, mod_n, mod_note, roots_note, scan)
     _init_cs_warn(cs_note, cfg_path)
     _init_choice_preview(body)
 
@@ -96250,15 +96258,6 @@ def _gradle_has_settings(dirpath, filenames):
                and not os.path.islink(os.path.join(dirpath, fn)) for fn in filenames)
 
 
-def _gradle_nearest_root(roots, rel):
-    """_gradle_layout_fs 用:rel 往上最近的建置根(roots 裡的空字串代表走訪起點自己);沒有回 None。"""
-    best = None
-    for r in roots:
-        if (r == "" or rel.startswith(r + "/")) and (best is None or len(r) > len(best)):
-            best = r
-    return best
-
-
 def _gradle_layout_fs(root, max_depth=6, max_modules=200):
     """在工作目錄從 root 往下列出 Gradle 的版面 → {"roots", "tops", "modules", "truncated"}(Projects/初始化列出模組與多模組設定寫法_計劃〈列模組〉)。
     roots:所有建置根(有設定檔的資料夾,_gradle_has_settings),相對 root、用 / 分隔,root 自己是空字串(同 _gradle_root_of 的寫法);
@@ -96286,10 +96285,11 @@ def _gradle_layout_fs(root, max_depth=6, max_modules=200):
             mods.append(rel)
     roots.sort()
     out["roots"] = roots
-    out["tops"] = [r for r in roots if r == "" or _gradle_nearest_root(roots, r.rsplit("/", 1)[0] + "/x" if "/" in r else "x") is None]
+    inner = set(roots) - {""}   # 往上找最近的建置根用既有的 _gradle_root_of(代碼審 r1 架構對齊席 A3):它的集合不含起點自己,沒找到回空字串
+    out["tops"] = [r for r in roots if r == "" or ("" not in roots and _gradle_root_of(inner, r) == "")]
     groups = {}
     for m in mods:
-        r = _gradle_nearest_root(roots, m) or ""
+        r = _gradle_root_of(inner, m)
         groups.setdefault(r, []).append(m[len(r) + 1:] if r else m)
     for r in sorted(groups):
         names = sorted(groups[r])
