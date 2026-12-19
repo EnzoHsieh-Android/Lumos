@@ -26684,7 +26684,90 @@ def t_e2e_wrong_root():
         body = src.split(f"\ndef {fn}(", 1)[1].split("\ndef ", 1)[0]
         check(f"S3 {fn} 自己接這一道(不放在分派那支)", "_e2e_wrong_root_blocked(root)" in body)
     check("S3 分派那支不做判定", "_e2e_wrong_root" not in src.split("\ndef _android_e2e_dispatch(", 1)[1].split("\ndef ", 1)[0])
+    with tempfile.TemporaryDirectory() as td:
+        root = _e2eg_proj(os.path.join(td, "p"))
+        (root / "android").mkdir()
+        r = run(root / "android", "check")
+        check("S3 實機驗收的擋下訊息照舊講實機驗收與 .maestro(訊息參數化後沒被改到)", hit(r) and "實機驗收" in r.stderr
+              and ".maestro" in r.stderr, r.stderr[-300:])
     print("  ✓ t_e2e_wrong_root")
+
+
+def t_macrobench_wrong_root():
+    """[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] S4:lumos macrobench 每一種模式,給的資料夾沒有 .lumos/macrobench.json、
+    它所在的 git 根有時回 2、點名 git 根,訊息講效能設定不講實機驗收;子資料夾只有門檻檔也擋;子資料夾自己有設定檔、在 git 根跑不擋。
+    判準來源:計劃預期值表 S4。翻紅釘:macrobench 沒接這一道(改之前)→ 子資料夾說「沒有設定檔」回 0,①②③紅。"""
+    import os
+    import subprocess as sp
+    import tempfile
+    env = _e2e_isolated_env(_e2eg_env())
+
+    def mb(cwd, *args):
+        return sp.run([sys.executable, GRAPHCTL, "macrobench", *args], capture_output=True, text=True, cwd=cwd,
+                      stdin=sp.DEVNULL, env=env)
+
+    def hit(r, real):
+        return r.returncode == 2 and f"git 根({real})" in r.stderr and "--repo" in r.stderr
+
+    with tempfile.TemporaryDirectory() as td:
+        root = _e2eg_proj(os.path.join(td, "空 白"))
+        real = str(root.resolve())
+        sub = root / "android"
+        sub.mkdir()
+        r = mb(root, "--check-config", "--repo", "android")
+        check("①--check-config --repo 子資料夾:回 2、點名 git 根", hit(r, real), f"{r.returncode} {r.stderr[-300:]}")
+        check("①訊息講效能設定、不講實機驗收的 .maestro", "效能設定" in r.stderr and ".maestro" not in r.stderr
+              and "實機驗收" not in r.stderr, r.stderr[-300:])
+        r = mb(sub)
+        check("②不帶 --check-config、站在子資料夾:一樣擋", hit(r, real), f"{r.returncode} {r.stderr[-300:]}")
+        r = mb(sub, "--update-baseline")
+        check("②--update-baseline 站在子資料夾:一樣擋、沒寫出基準檔", hit(r, real)
+              and not (sub / ".lumos" / "macrobench-baseline.json").exists(), f"{r.returncode} {r.stderr[-300:]}")
+        (sub / ".lumos").mkdir()
+        (sub / ".lumos" / "macrobench-thresholds.json").write_text("{}", encoding="utf-8")
+        r = mb(sub, "--check-config")
+        check("③子資料夾只有門檻檔、git 根有設定檔:擋", hit(r, real), f"{r.returncode} {r.stderr[-300:]}")
+        (sub / ".lumos" / "macrobench-thresholds.json").unlink()
+        (sub / ".lumos" / "macrobench.json").write_text("{}", encoding="utf-8")
+        r = mb(sub, "--check-config")
+        check("④子資料夾自己有設定檔:不因這一道擋", "到那裡跑" not in r.stderr, f"{r.returncode} {r.stderr[-300:]}")
+        r = mb(root, "--check-config")
+        check("⑤在 git 根跑:不因這一道擋", "到那裡跑" not in r.stderr, f"{r.returncode} {r.stderr[-300:]}")
+    print("  ✓ t_macrobench_wrong_root")
+
+
+def t_code_loop_repo_not_toplevel():
+    """[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] S3:code-loop 任何子指令的 --repo 指到 git 工作樹的子資料夾 → 回 2、印最上層、
+    不寫任何檔;指到最上層、不是 git 專案的資料夾不因這一道擋。判準來源:計劃預期值表 S3。
+    翻紅釘:入口沒接這一道(改之前)→ check 照子資料夾判、pass 把留痕寫進子資料夾,①②紅。"""
+    import os
+    import subprocess as sp
+    import tempfile
+    env = _e2eg_env()
+
+    def cl(cwd, *args):
+        return sp.run([sys.executable, GRAPHCTL, "code-loop", *args], capture_output=True, text=True, cwd=cwd,
+                      stdin=sp.DEVNULL, env=env)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = _e2eg_proj(os.path.join(td, "空 白"))
+        real = str(root.resolve())
+        sub = root / "android"
+        sub.mkdir()
+        for args in (("check",), ("pass", "--note", "x"), ("skip", "--note", "x"), ("recall-miss", "q1", "--note", "x")):
+            r = cl(root, *args, "--repo", "android")
+            check(f"①{args[0]} --repo 子資料夾:回 2、印最上層與 --repo", r.returncode == 2 and "最上層" in r.stderr
+                  and f"--repo {real}" in r.stderr, f"{r.returncode} {r.stderr[-300:]}")
+        check("②擋下時子資料夾底下沒寫出任何檔", sorted(os.listdir(sub)) == [], str(os.listdir(sub)))
+        r = cl(sub, "check", "--repo", ".")
+        check("③站在子資料夾帶 --repo .:一樣擋", r.returncode == 2 and "最上層" in r.stderr, r.stderr[-300:])
+        r = cl(root, "check", "--repo", real)
+        check("④--repo 指到最上層:不因這一道擋", "最上層" not in r.stderr, f"{r.returncode} {r.stderr[-300:]}")
+        plain = Path(td) / "plain"
+        plain.mkdir()
+        r = cl(td, "check", "--repo", str(plain))
+        check("⑤不是 git 專案:不因這一道擋", "最上層" not in r.stderr, f"{r.returncode} {r.stderr[-300:]}")
+    print("  ✓ t_code_loop_repo_not_toplevel")
 
 
 def t_android_e2e_git_names_and_parent():
@@ -62543,6 +62626,104 @@ def t_dispatch_lens_fallback_newfile_only():
     data = _json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
     text = data.get("text", "")
     check("fallback: 只新增檔→attached-empty、新增檔行、三格皆空行", data.get("fallback_status") == "attached-empty" and "新增檔 1 個" in text and "三格皆空" in text, f"{data.get('fallback_status')}\n{text[:600]}")
+
+
+def t_lens_fallback_multiplatform():
+    """[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] S2:派工鏡頭備援段的受影響測試格走平台資料——每支測試檔歸給最近的平台根、
+    用那個平台的寫法抽名字、只抽一次;只讀起點版本的設定(分支改設定、起點設定不是物件都不讀工作樹)。判準來源:計劃預期值表 S2。
+    翻紅釘:照讀最上層 test_profile(改之前)→ 當成 C# 抽不到,①②紅;每個平台都套到每支檔(沒有歸屬)→ ③的「1 次」變「2 次」紅。"""
+    import json as _j
+    import shutil
+    import subprocess as _sp
+    fill_kt = "".join(f"    @Test fun filler{i}() {{ assertTrue(true) }}\n" for i in range(5))
+    fill_py = "".join(f"def test_filler{i}():\n    assert True\n\n" for i in range(5))
+
+    def mk(base_cfg, head_cfg):
+        d = Path(tempfile.mkdtemp(prefix="lensmp-"))
+        g = lambda *a: _sp.run(["git", "-C", str(d), *a], capture_output=True, text=True)
+        g("init", "-q", "-b", "main"); g("config", "user.email", "t@t.t"); g("config", "user.name", "t")
+        files = {
+            "android/app/src/main/kotlin/Caps.kt": "fun caps(x: Int) = x\n",
+            "android/app/src/test/kotlin/CapsTest.kt": "import org.junit.Test\nclass CapsTest {\n"
+                                                      "    @Test fun clampCaps() {\n        // covers Caps.kt\n    }\n" + fill_kt + "}\n",
+            "tools/clamp.py": "def clamp(x):\n    return x\n",
+            "tools/tests/test_clamp.py": "def test_clamp():\n    # covers clamp.py\n    assert True\n\n" + fill_py,
+            "core/src/test/kotlin/CoreTest.kt": "import org.junit.Test\nclass CoreTest {\n"
+                                                "    @Test fun coreCaps() {\n        // covers Caps.kt\n    }\n" + fill_kt + "}\n",
+            "legacy/old.py": "x = 1\n",
+            "web/tests/caps.test.ts": "it(\"capsWorks\", () => {\n  // covers Caps.kt\n});\n"
+                                      + "".join(f"it(\"filler{i}\", () => {{}});\n" for i in range(5)),
+        }
+        for rel, body in files.items():
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            (d / rel).write_text(body, encoding="utf-8")
+        (d / ".lumos").mkdir()
+        (d / ".lumos" / "config.json").write_text(base_cfg if isinstance(base_cfg, str) else _j.dumps(base_cfg), encoding="utf-8")
+        v = d / "docs" / "t-knowledge"; (v / "Systems").mkdir(parents=True)
+        (v / "Systems" / "unrelated.md").write_text("---\ntype: system\nstatus: done\nsummary: |-\n  KEY:無關\n---\n\n跟 `src/other.py` 有關。\n", encoding="utf-8")
+        g("add", "-A"); g("commit", "-qm", "main")
+        g("checkout", "-qb", "feat")
+        (d / "android/app/src/main/kotlin/Caps.kt").write_text("fun caps(x: Int) = x + 1\n", encoding="utf-8")
+        (d / "tools/clamp.py").write_text("def clamp(x):\n    return x + 1\n", encoding="utf-8")
+        (d / ".lumos" / "config.json").write_text(_j.dumps(head_cfg), encoding="utf-8")
+        shutil.rmtree(d / "legacy")   # 分支刪掉一個平台資料夾:起點設定的那個平台根在工作樹不存在
+        g("add", "-A"); g("commit", "-qm", "feat")
+        return d, v
+
+    def lens(d, v):
+        r = run(v, "dispatch-lens", "main..HEAD", "--repo", str(d), "--json", "--no-cache")
+        data = _j.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+        return data.get("text", ""), r
+
+    two = {"default_platform": "kotlin", "platforms": {"kotlin": {"profile": "kotlin-junit", "root": "android"},
+                                                       "python": {"profile": "python", "root": "tools"},
+                                                       "old": {"profile": "python", "root": "legacy"},
+                                                       "out": {"profile": "kotlin-junit", "root": "../elsewhere"}}}
+    d, v = mk(two, {"test_profile": "csharp-xunit"})
+    try:
+        text, r = lens(d, v)
+        check("①兩個平台:Kotlin 測試檔抽到 clampCaps", "clampCaps  (android/app/src/test/kotlin/CapsTest.kt,1 次)" in text, f"{r.stderr[-300:]}\n{text[:900]}")
+        check("②兩個平台:Python 測試檔抽到 test_clamp(分支改成 C# 不生效)", "test_clamp  (tools/tests/test_clamp.py,1 次)" in text, text[:900])
+        check("②不在任何平台根底下的 Kotlin 測試檔(core/)不抽;根在 repo 外的平台不參與", "coreCaps" not in text, text[:900])
+        check("②分支刪了平台資料夾:派工輸出沒有平台根警告混進標準錯誤", "root 不存在" not in r.stderr, r.stderr[-300:])
+        m = _load_lumos_inproc()
+        before = set(m._PLATFORM_ROOT_WARNED)
+        m._lens_plat_index(d, two)
+        check("⑤載入起點設定後「平台根不存在只講一次」記號還原(之後真正讀設定的地方照講)", m._PLATFORM_ROOT_WARNED == before,
+              str(m._PLATFORM_ROOT_WARNED - before))
+        bad = {"platforms": {"old": {"profile": "python", "root": "legacy"}, "zz": {"profile": "no-such-profile", "root": "."}}}
+        try:
+            m._lens_plat_index(d, bad)
+            raised = False
+        except ValueError:
+            raised = True
+        check("⑥起點設定寫錯(未知 profile)丟例外時記號照樣還原(代碼審 r1 正確性席)", raised and m._PLATFORM_ROOT_WARNED == before,
+              f"{raised} {m._PLATFORM_ROOT_WARNED - before}")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    overlap = {"default_platform": "py", "platforms": {"py": {"profile": "python", "root": "."},
+                                                       "k1": {"profile": "kotlin-junit", "root": "."},
+                                                       "k2": {"profile": "kotlin-junit", "root": "android"},
+                                                       "pw": {"profile": "playwright", "root": "."},
+                                                       "web": {"profile": "node-jest", "root": "web"}}}
+    d, v = mk(overlap, overlap)
+    try:
+        text, r = lens(d, v)
+        check("③平台根重疊:.kt 檔只歸前綴最長的那個平台、只抽一次", "clampCaps  (android/app/src/test/kotlin/CapsTest.kt,1 次)" in text,
+              f"{r.stderr[-300:]}\n{text[:900]}")
+        check("③同一層放兩種語言的平台(py 與 k1 都在最上層、py 先列):.kt 檔歸副檔名對得上的 k1",
+              "coreCaps  (core/src/test/kotlin/CoreTest.kt,1 次)" in text and "test_clamp  (tools/tests/test_clamp.py,1 次)" in text, text[:900])
+        check("③副檔名相同、寫法不同的兩個平台(playwright 在最上層、node-jest 在 web):web 底下的 .ts 用 node-jest 的寫法抽到 it(…)",
+              "capsWorks  (web/tests/caps.test.ts,1 次)" in text, text[:900])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    d, v = mk("[1]", {"test_profile": "python"})
+    try:
+        text, r = lens(d, v)
+        check("④起點設定不是物件:不照工作樹的 python 抽", "test_clamp  (" not in text, text[:900])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("  ✓ t_lens_fallback_multiplatform")
 
 
 def t_lens_loaders_cfg_param_and_budget():
@@ -150776,12 +150957,17 @@ _SRA_GRADLE_TAIL = ("\nFAILURE: Build failed with an exception.\n\n* What went w
 _SRA_WWW = ("* What went wrong:\nExecution failed for task ':app:compileDebugKotlin'.\n"
             "> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction\n"
             "   > Compilation error. See log for more details")
-# S8 端到端的假平台:被改檔用到 flatMapConcat 就照真 Gradle 編譯失敗的樣子印(e: 行在 FAILURE 與 Try 區塊之前;路徑一行用 realpath、一行用字面)
+# S8 端到端的假平台:被改檔用到 flatMapConcat 就照真 Gradle 編譯失敗的樣子印(e: 行在 FAILURE 與 Try 區塊之前;路徑一行用 realpath、一行用字面)。
+# 字面=暫存資料夾的字面寫法(tempfile.gettempdir,不解連結)接上相對它的路徑:工具給 Gradle 的工作目錄就是這種寫法;
+# 不能用「去掉 /private 前綴」推,暫存放 /private/tmp 底下時會推出工具從沒拿到過的 /tmp/… 寫法([[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]])
 _SRA_GRADLE_RUNNER = ("import os, sys\n"
                       "src = open('app/Screen.kt', encoding='utf-8').read()\n"
                       "if 'flatMapConcat' in src:\n"
                       "    cwd = os.getcwd()\n"
-                      "    lit = cwd[len('/private'):] if cwd.startswith('/private/') else cwd\n"
+                      "    import tempfile\n"
+                      "    lit_root = tempfile.gettempdir()\n"
+                      "    real_root = os.path.realpath(lit_root)\n"
+                      "    lit = lit_root + cwd[len(real_root):] if cwd.startswith(real_root + os.sep) else cwd\n"
                       "    print('> Task :app:kspDebugKotlin')\n"
                       "    for p, n in ((cwd, 12), (lit, 20), (cwd, 31)):\n"
                       "        print('e: file://' + p + '/app/src/main/java/com/ex/SearchViewModel.kt:' + str(n) + ':5 Unresolved reference: flatMapConcat')\n"
@@ -150853,7 +151039,10 @@ def t_kill_log_fail_excerpt():
         check("S8 ①端到端:tail 欄照舊(killed_unattributed 是空字串)", k0.get("tail") == "", repr(k0.get("tail")))
         check("S8 ①端到端:人裁 rc2、拒絕訊息印出摘錄的 e: 行與 What went wrong", r.returncode == 2
               and "e: file://<worktree>/app/src/main/java/com/ex/SearchViewModel.kt:20:5 Unresolved reference: flatMapConcat" in r.stderr
-              and "* What went wrong:" in r.stderr and "/private/" not in r.stderr, r.stderr[-1200:])
+              and "* What went wrong:" in r.stderr, r.stderr[-1200:])
+        elines = [ln.strip() for ln in r.stderr.splitlines() if ln.strip().startswith("e: ")]
+        check("S8 ①端到端:拒絕訊息裡的摘錄行全遮成 <worktree>、沒有 /private/(只看摘錄行:標準錯誤另印測試自造的型錄路徑)",
+              len(elines) >= 3 and all("file://<worktree>/" in ln and "/private/" not in ln for ln in elines), "\n".join(elines)[-1200:])
     finally:
         _ksp_sh.rmtree(root, ignore_errors=True)
         _ksp_sh.rmtree(cat.parent, ignore_errors=True)
@@ -189711,6 +189900,45 @@ def t_fix_check_test_only_hint():
     check("③改到的檔沒有測試檔 → 不算;有 tests/test_x.py → 算", m._fix_changed_tests(str(root), ["prod.py", "README.md"], {}) is False
           and m._fix_changed_tests(str(root), ["tests/test_x.py"], {}) is True, "")
     print("  ✓ t_fix_check_test_only_hint")
+
+
+def t_fix_changed_tests_multiplatform():
+    """[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] S1:修正關卡判「改到的檔裡有沒有測試檔」走平台資料——多平台寫法、最上層沒有
+    test_profile 時每個平台用自己的根與設定;非預設平台的測試檔也算;平台根在樹外的那個平台略過、不清空其他平台;單平台寫法照舊。
+    判準來源:計劃預期值表 S1。翻紅釘:照讀最上層 test_profile(改之前)→ 當成 C#,①②③紅;整段一個 try(樹外平台清空)→ ③紅。"""
+    import json as _j
+    import tempfile as _tf
+    m = _load_lumos_inproc()
+    kt = "android/app/src/test/kotlin/FooTest.kt"
+    with _tf.TemporaryDirectory() as td:
+        def mk(name, cfg):
+            tree = Path(td) / name / "tree"
+            (tree / ".lumos").mkdir(parents=True)
+            (tree / ".lumos" / "config.json").write_text(_j.dumps(cfg), encoding="utf-8")
+            (tree / kt).parent.mkdir(parents=True)
+            (tree / kt).write_text("import org.junit.Test\nclass FooTest {\n    @Test fun clampCaps() {}\n}\n", encoding="utf-8")
+            (tree / "android/app/src/main/kotlin").mkdir(parents=True)
+            (tree / "android/app/src/main/kotlin/Caps.kt").write_text("fun caps() = 1\n", encoding="utf-8")
+            (tree / "tools/tests").mkdir(parents=True)
+            (tree / "tools/tests/test_y.py").write_text("def test_y():\n    assert True\n", encoding="utf-8")
+            (tree / "tests").mkdir()
+            (tree / "tests/test_x.py").write_text("def test_x():\n    assert True\n", encoding="utf-8")
+            (tree / "prod.py").write_text("x = 1\n", encoding="utf-8")
+            return str(tree)
+        one = mk("one", {"platforms": {"kotlin": {"profile": "kotlin-junit", "root": "android"}}})
+        check("①多平台只有 kotlin:改到 Kotlin 測試檔 → 算", m._fix_changed_tests(one, [kt], {}) is True, "")
+        two = mk("two", {"default_platform": "kotlin", "platforms": {"kotlin": {"profile": "kotlin-junit", "root": "android"},
+                                                                     "python": {"profile": "python", "root": "tools"}}})
+        check("②兩個平台:只改到非預設平台的測試檔 → 算", m._fix_changed_tests(two, ["tools/tests/test_y.py"], {}) is True, "")
+        out = mk("out", {"default_platform": "kotlin", "platforms": {"kotlin": {"profile": "kotlin-junit", "root": "android"},
+                                                                     "out": {"profile": "python", "root": "../elsewhere"}}})
+        (Path(out).parent / "elsewhere" / "tests").mkdir(parents=True)
+        (Path(out).parent / "elsewhere" / "tests" / "test_z.py").write_text("def test_z():\n    pass\n", encoding="utf-8")
+        check("③一個平台根在樹外:其他平台照算", m._fix_changed_tests(out, [kt], {}) is True, "")
+        single = mk("single", {"test_profile": "python"})
+        check("④單平台寫法照舊:tests/test_x.py 算、prod.py 不算", m._fix_changed_tests(single, ["tests/test_x.py"], {}) is True
+              and m._fix_changed_tests(single, ["prod.py"], {}) is False, "")
+    print("  ✓ t_fix_changed_tests_multiplatform")
 
 
 def t_reread_record_default_report():
