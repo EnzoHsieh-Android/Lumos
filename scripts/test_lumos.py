@@ -149950,6 +149950,424 @@ def t_init_android_run_cmd():
     check("S5 ⑥Android 外掛只在註解裡 → 不算 Android、照舊", (d.get("test") or {}).get("run_cmd") == _SRA_JVM_CMD, str(d)[:600])
 
 
+_MS_AND = 'plugins {\n    id("com.android.application")\n}\n'
+_MS_JVM = 'plugins {\n    kotlin("jvm")\n}\n'
+
+
+def _ms_tree(files):
+    """暫存資料夾照 files 建樹 → 根(Path)。值是字串=檔案內容;None=建資料夾;("link", 目標)=符號連結。呼叫端用完自己刪(_ms_rm)。"""
+    d = Path(tempfile.mkdtemp(prefix="gctl-ms-"))
+    for rel, v in files.items():
+        p = d / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if v is None:
+            p.mkdir(exist_ok=True)
+        elif isinstance(v, tuple):
+            _os_mod.symlink(v[1], p)
+        else:
+            p.write_text(v, encoding="utf-8")
+    return d
+
+
+def _ms_rm(d):
+    import shutil
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def _ms_layout(files, sub=None, **kw):
+    d = _ms_tree(files)
+    try:
+        return _load_lumos_inproc()._gradle_layout_fs(d if sub is None else d / sub, **kw)
+    finally:
+        _ms_rm(d)
+
+
+def t_gradle_layout_fs():
+    """[初始化列出模組 S1] _gradle_layout_fs:在工作目錄往下列建置根(有設定檔)、頂層建置根、各建置根的模組資料夾(有建置檔)與被截的建置根。
+    逐列對預期值表 S1。應抓到的錯:巢狀的獨立建置被算成頂層或它的模組混進外層;buildSrc 被當模組;根自己被列成模組;走進略過名單、
+    點開頭資料夾或符號連結;層數差一;個數上限差一、截斷沒記;設定檔是符號連結也算建置根;root 不存在時丟例外。"""
+    print("t_gradle_layout_fs")
+    base = {"settings.gradle.kts": "", "build.gradle.kts": "", "app/build.gradle.kts": "", "core/money/build.gradle.kts": "",
+            "feature/checkout/impl/build.gradle.kts": ""}
+    three = ["app", "core/money", "feature/checkout/impl"]
+    r = _ms_layout(base)
+    check("S1 根是建置根、三個模組(中間層沒有建置檔的不列)",
+          r == {"roots": [""], "tops": [""], "modules": {"": three}, "truncated": []}, r)
+    r = _ms_layout({**base, "build-logic/settings.gradle.kts": "", "build-logic/convention/build.gradle.kts": ""})
+    check("S1 巢狀的獨立建置:是建置根、不是頂層,它的模組記在它自己底下",
+          r["roots"] == ["", "build-logic"] and r["tops"] == [""] and r["modules"] == {"": three, "build-logic": ["convention"]}, r)
+    r = _ms_layout({**base, "buildSrc/build.gradle.kts": "", "buildSrc/sub/build.gradle.kts": ""})
+    check("S1 buildSrc 與它底下都不出現", r == {"roots": [""], "tops": [""], "modules": {"": three}, "truncated": []}, r)
+    r = _ms_layout({"android/settings.gradle": "", "android/app/build.gradle": "", "android/lib/build.gradle": "",
+                    "android/build-logic/settings.gradle": "", "android/build-logic/convention/build.gradle": "", "web/package.json": "{}"})
+    check("S1 Gradle 專案在子資料夾:roots 兩個、tops 只有外層、模組各歸各的",
+          r == {"roots": ["android", "android/build-logic"], "tops": ["android"],
+                "modules": {"android": ["app", "lib"], "android/build-logic": ["convention"]}, "truncated": []}, r)
+    r = _ms_layout({"a/build.gradle": "", "b/build.gradle": ""})
+    check("S1 整棵樹沒有設定檔:模組記在空字串鍵", r == {"roots": [], "tops": [], "modules": {"": ["a", "b"]}, "truncated": []}, r)
+    r = _ms_layout({"build.gradle": "", "sub/settings.gradle": "", "sub/m/build.gradle": "", "x/build.gradle": ""})
+    check("S1 根只有建置檔:根自己不列成模組", r["roots"] == ["sub"] and r["tops"] == ["sub"] and r["modules"] == {"": ["x"], "sub": ["m"]}, r)
+    r = _ms_layout({"settings.gradle": "", "app/build.gradle": "", "app/build/x/build.gradle": "", "node_modules/m/build.gradle": "",
+                    ".hidden/build.gradle": ""})
+    check("S1 不進略過名單與點開頭的資料夾", r["modules"] == {"": ["app"]}, r)
+    r = _ms_layout({"settings.gradle": "", "real/build.gradle": "", "link": ("link", "real")})
+    check("S1 不跟符號連結進資料夾", r["modules"] == {"": ["real"]}, r)
+    r = _ms_layout({"settings.gradle": "", "other.txt": "", "sub/settings.gradle": ("link", "../other.txt"), "sub/build.gradle": ""})
+    check("S1 設定檔是符號連結:不算建置根,有建置檔照樣是模組", r["roots"] == [""] and r["modules"] == {"": ["sub"]}, r)
+    deep = "d1/d2/d3/d4/d5/d6"
+    r = _ms_layout({"settings.gradle": "", deep + "/build.gradle": "", deep + "/d7/build.gradle": ""})
+    check("S1 第 6 層看、第 7 層不走", r["modules"] == {"": [deep]}, r)
+    many = {"settings.gradle": "", **{f"m{i:03d}/build.gradle": "" for i in range(200)}}
+    r = _ms_layout(many)
+    check("S1 正好 200 個:全列、沒有截斷", len(r["modules"][""]) == 200 and r["truncated"] == [], (len(r["modules"][""]), r["truncated"]))
+    r = _ms_layout({**many, "m200/build.gradle": ""})
+    check("S1 201 個:列前 200 個、記截斷", r["modules"][""] == [f"m{i:03d}" for i in range(200)] and r["truncated"] == [""],
+          (len(r["modules"][""]), r["truncated"]))
+    r = _ms_layout({"settings.gradle": "", **{f"r{i}/build.gradle": "" for i in range(3)}, "inc/settings.gradle": "",
+                    **{f"inc/s{i}/build.gradle": "" for i in range(5)}}, max_modules=4)
+    check("S1 上限各建置根各自算", len(r["modules"][""]) == 3 and r["modules"]["inc"] == ["s0", "s1", "s2", "s3"] and r["truncated"] == ["inc"], r)
+    empty = {"roots": [], "tops": [], "modules": {}, "truncated": []}
+    check("S1 root 不存在 → 空結果", _ms_layout({}, sub="nope") == empty)
+    check("S1 root 是一般檔 → 空結果", _ms_layout({"f.txt": "x"}, sub="f.txt") == empty)
+    r = _ms_layout({"settings.gradle": "", "m/build.gradle": None})
+    check("S1 建置檔的名字是資料夾 → 不算模組", r["modules"] == {}, r)
+
+
+def _ms_init(files, count_layout=False):
+    """暫存樹跑 _init_config_skeleton → (讀回的設定或 None, 終端輸出, 設定檔原文, _gradle_layout_fs 被叫幾次)。"""
+    import json as _j, contextlib, io
+    d = _ms_tree(files)
+    m = _load_lumos_inproc()
+    calls, orig = [0], m._gradle_layout_fs
+
+    def counting(*a, **k):
+        calls[0] += 1
+        return orig(*a, **k)
+    try:
+        if count_layout:
+            m._gradle_layout_fs = counting
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            m._init_config_skeleton(d)
+        p = d / ".lumos" / "config.json"
+        raw = p.read_text(encoding="utf-8") if p.exists() else None
+        return (_j.loads(raw) if raw is not None else None), buf.getvalue(), raw, calls[0]
+    finally:
+        m._gradle_layout_fs = orig
+        _ms_rm(d)
+
+
+def _ms_kt(pre="app/src/main/java/a/", n=4, ext=".kt"):
+    return {f"{pre}C{i}{ext}": "x\n" for i in range(n)}
+
+
+def t_init_android_module_skeleton():
+    """[初始化列出模組 S2 S3 S4] lumos init 的設定骨架:Android 多模組列出模組資料夾(不生效的 _module_cmds_骨架 鍵、說明一句、終端一行);
+    Gradle 專案在子資料夾時平台根指過去(單平台改用多平台寫法);找到不只一個時不挑、講出來;骨架載入不受新鍵影響。逐列對預期值表。
+    應抓到的錯:單模組或純 JVM 的骨架變了;巢狀獨立建置的模組混進來;壞名字讓寫檔失敗或被列進去;兩個平台時說明重複;
+    平台根沒傳到 Android 判斷與模組清單;候選過濾前後的個數用反;骨架鍵被載入當成真的表。"""
+    print("t_init_android_module_skeleton")
+    m = _load_lumos_inproc()
+    CMD = m._ANDROID_SKELETON_RUN_CMD
+    mods = {"settings.gradle.kts": "", "build.gradle.kts": _MS_AND, "app/build.gradle.kts": _MS_AND, "core/money/build.gradle.kts": _MS_JVM,
+            "feature/checkout/impl/build.gradle.kts": _MS_JVM}
+    three = ["app", "core/money", "feature/checkout/impl"]
+    d, out, _, _ = _ms_init({**_ms_kt(), **mods})
+    note = d.get("_請先確認", "")
+    check("S2 Android 三模組:單平台、run_cmd 帶佔位字、最上層多骨架鍵(照名字排序、值都是帶佔位字那一條)",
+          d.get("test_profile") == "kotlin-junit" and "platforms" not in d and d["test"]["run_cmd"] == CMD
+          and list(d.get("_module_cmds_骨架", {}).items()) == [(k, CMD) for k in three], str(d)[:700])
+    check("S2 說明含個數、run_cmd 的用途與表的位置", "這個專案有 3 個模組資料夾" in note and "run_cmd 是沒列進表的模組用的指令" in note
+          and "test.module_cmds" in note and m._ANDROID_SKELETON_NOTE in note, note)
+    check("S2 終端多一行", out.count("多模組:找到 3 個模組資料夾") == 1, out)
+    one = {"settings.gradle.kts": "", "build.gradle.kts": _MS_AND, "app/build.gradle.kts": _MS_AND}
+    d1, out1, _, _ = _ms_init({**_ms_kt(), **one})
+    check("S2 只有一個模組:沒有骨架鍵、沒有那一行、鍵與說明結尾跟原本相同",
+          list(d1) == ["_請先確認", "_推測", "test_profile", "symbol_profile", "test"] and d1["test"] == {"run_cmd": CMD}
+          and d1["_請先確認"].endswith(m._ANDROID_SKELETON_NOTE) and "多模組" not in out1, (str(d1)[:500], out1))
+    dj, outj, _, _ = _ms_init({**_ms_kt("a/src/main/kotlin/"), "settings.gradle.kts": "", "a/build.gradle.kts": _MS_JVM, "b/build.gradle.kts": _MS_JVM})
+    check("S2 純 JVM 多模組:不列", dj["test"]["run_cmd"] == "./gradlew test --tests '*{method}'" and "_module_cmds_骨架" not in dj
+          and "模組資料夾" not in dj["_請先確認"] and "多模組" not in outj, str(dj)[:500])
+    d, _, _, _ = _ms_init({**_ms_kt(), **mods, "build-logic/settings.gradle.kts": "", "build-logic/convention/build.gradle.kts": _MS_JVM})
+    check("S2 巢狀獨立建置的模組不進骨架", list(d.get("_module_cmds_骨架", {})) == three, str(d.get("_module_cmds_骨架")))
+    and2 = {"settings.gradle.kts": "", "build.gradle.kts": _MS_AND, "app/build.gradle.kts": _MS_AND, "lib/build.gradle.kts": _MS_AND}
+    d, out, _, _ = _ms_init({**_ms_kt(), **{f"web/src/V{i}.ts": "x\n" for i in range(4)}, **and2})
+    kp = (d.get("platforms") or {}).get("kotlin") or {}
+    check("S2 多平台寫法:骨架鍵放平台段裡、最上層沒有、說明寫平台段的位置",
+          list(kp.get("_module_cmds_骨架", {})) == ["app", "lib"] and "_module_cmds_骨架" not in d
+          and "platforms.kotlin.module_cmds" in d["_請先確認"], str(d)[:800])
+    d, out, _, _ = _ms_init({**_ms_kt(n=6), **_ms_kt("app/src/main/java/b/", n=4, ext=".java"), **and2})
+    ps = d.get("platforms") or {}
+    check("S2 Kotlin 加 Java:兩個平台段各一份相同的骨架、說明與終端各只一次",
+          set(ps) == {"kotlin", "java"} and ps["kotlin"].get("_module_cmds_骨架") == ps["java"].get("_module_cmds_骨架") == {"app": CMD, "lib": CMD}
+          and d["_請先確認"].count("這個專案有 2 個模組資料夾") == 1 and "platforms.kotlin.module_cmds" in d["_請先確認"]
+          and "platforms.java.module_cmds" in d["_請先確認"] and out.count("多模組:") == 1, (str(d)[:900], out))
+    big = {"settings.gradle.kts": "", "build.gradle.kts": _MS_AND, **{f"m{i:03d}/build.gradle.kts": _MS_JVM for i in range(201)}}
+    d, _, _, _ = _ms_init({**_ms_kt("m000/src/main/java/a/"), **big})
+    check("S2 201 個模組:列 200 個、說明改講只看了前 200 個", len(d.get("_module_cmds_骨架", {})) == 200
+          and "超過 200 個,只看了照名字排序的前 200 個" in d["_請先確認"] and "這個專案有" not in d["_請先確認"], d["_請先確認"])
+    d, out, _, _ = _ms_init({**_ms_kt(), **mods, "we*ird/build.gradle.kts": _MS_JVM, "a:b/build.gradle.kts": _MS_JVM})
+    check("S2 壞名字的資料夾不列、說明講另有幾個、寫檔不失敗", list(d.get("_module_cmds_骨架", {})) == three
+          and "這個專案有 3 個模組資料夾" in d["_請先確認"] and "另有 2 個資料夾的名字含模組指令表不收的字元,沒列" in d["_請先確認"], d["_請先確認"])
+    keep = '{"test_profile": "kotlin-junit"}\n'
+    d, out, raw, _ = _ms_init({**_ms_kt(), **mods, ".lumos/config.json": keep})
+    check("S2 已有設定檔:內容不變、不印多模組那一行", raw == keep and "多模組" not in out, (raw, out))
+    d, out, _, n = _ms_init({**{f"src/m{i}.py": "x\n" for i in range(4)}, "a/build.gradle": "", "b/build.gradle": "", "settings.gradle": ""},
+                            count_layout=True)
+    check("S2 Python 專案:不走訪 Gradle 樹、骨架沒有新東西", n == 0 and d.get("test_profile") == "python"
+          and "_module_cmds_骨架" not in d and "Gradle" not in d["_請先確認"], (n, str(d)[:400]))
+
+    # S3 平台根
+    sub = {"android/settings.gradle.kts": "", "android/app/build.gradle.kts": _MS_AND, "android/lib/build.gradle.kts": _MS_JVM}
+    d, out, _, _ = _ms_init({**_ms_kt("android/app/src/main/java/a/"), **sub})
+    kp = (d.get("platforms") or {}).get("kotlin") or {}
+    check("S3 Gradle 專案在 android/:改用多平台寫法、root 指過去、Android 判斷與模組清單都看平台根",
+          d.get("default_platform") == "kotlin" and list(d["platforms"]) == ["kotlin"] and kp.get("profile") == "kotlin-junit"
+          and kp.get("root") == "android" and kp.get("run_cmd") == CMD and "Gradle 專案在 android" in kp.get("_推測", "")
+          and list(kp.get("_module_cmds_骨架", {})) == ["app", "lib"] and d.get("symbol_profile") and "test" not in d, str(d)[:900])
+    d2, _, _, _ = _ms_init({**_ms_kt("android/app/src/main/java/a/"), **sub, "android/build-logic/settings.gradle.kts": "",
+                            "android/build-logic/convention/build.gradle.kts": _MS_JVM})
+    check("S3 平台根底下還有巢狀獨立建置:結果相同、不說找到兩個", d2["platforms"] == d["platforms"] and "往下找到" not in d2["_請先確認"], str(d2)[:900])
+    deep = {"apps/mobile/android/settings.gradle": "", "apps/mobile/android/app/build.gradle": "apply plugin: 'com.android.application'\n"}
+    kt_ts = {**_ms_kt("apps/mobile/android/app/src/main/java/a/"), **{f"web/src/V{i}.ts": "x\n" for i in range(4)}}
+    d, _, _, _ = _ms_init({**kt_ts, **deep})
+    ps = d.get("platforms") or {}
+    check("S3 多平台、Gradle 專案在第三層:kotlin 的 root 指過去、指令帶佔位字;別的平台 root 照舊",
+          ps.get("kotlin", {}).get("root") == "apps/mobile/android" and ps["kotlin"].get("run_cmd") == CMD
+          and "_module_cmds_骨架" not in ps["kotlin"] and all(v.get("root") == "." for k, v in ps.items() if k != "kotlin") and len(ps) == 2, str(d)[:900])
+    d, _, _, _ = _ms_init({**kt_ts, **deep, "apps/mobile/android/f/g/h/i/x/build.gradle": "", "apps/mobile/android/lib/build.gradle": ""})
+    check("S3 層數從平台根起算", list(d["platforms"]["kotlin"].get("_module_cmds_骨架", {})) == ["app", "f/g/h/i/x", "lib"],
+          str(d["platforms"]["kotlin"])[:500])
+    d, _, _, _ = _ms_init({**_ms_kt("android/app/src/main/java/a/", n=6), **_ms_kt("android/app/src/main/java/b/", n=4, ext=".java"), **sub})
+    ps = d.get("platforms") or {}
+    check("S3 Kotlin 加 Java:兩個平台用同一個平台根", ps.get("kotlin", {}).get("root") == "android" and ps.get("java", {}).get("root") == "android", str(d)[:700])
+    two = {"a/settings.gradle": "", "a/app/build.gradle": _MS_AND, "b/settings.gradle": "", "b/app/build.gradle": _MS_AND}
+    d, out, _, _ = _ms_init({**_ms_kt("a/app/src/main/java/a/"), **two})
+    check("S3 兩個 Gradle 專案:不挑(單平台、平台根是專案根)、說明列候選、終端多一行",
+          "platforms" not in d and "往下找到 2 個 Gradle 專案(a、b)" in d["_請先確認"]
+          and out.count("找到 2 個 Gradle 專案,沒有替你挑平台根") == 1, (str(d)[:600], out))
+    nine = {f"r{i}/settings.gradle": "" for i in range(1, 10)}
+    d, _, _, _ = _ms_init({**_ms_kt("r1/src/main/java/a/"), **nine})
+    n9 = d["_請先確認"]
+    check("S3 九個:列前八個加總數", all(f"r{i}" in n9 for i in range(1, 9)) and " 等 9 個" in n9 and "r9" not in n9, n9)
+    d, out, _, _ = _ms_init({**_ms_kt("android/src/main/java/a/"), "android/settings.gradle": "", "we*ird/settings.gradle": ""})
+    check("S3 一個好名字加一個壞名字:用好的那個、不說找到兩個",
+          (d.get("platforms") or {}).get("kotlin", {}).get("root") == "android" and "往下找到" not in d["_請先確認"], str(d)[:600])
+    d, out, _, _ = _ms_init({**_ms_kt("src/main/java/a/"), "we*ird/settings.gradle": ""})
+    check("S3 唯一的候選名字不能用:不挑、照樣講找到一個", "platforms" not in d and "往下找到 1 個 Gradle 專案" in d["_請先確認"], str(d)[:600])
+    d, out, _, _ = _ms_init(_ms_kt("src/main/java/a/"))
+    check("S3 整個專案沒有 Gradle 檔:跟原本相同", list(d) == ["_請先確認", "_推測", "test_profile", "symbol_profile", "test"]
+          and d["test"] == {"run_cmd": "./gradlew test --tests '*{method}'"} and "Gradle 專案" not in d["_請先確認"] and "⚠ 找到" not in out, str(d)[:500])
+    d, _, _, _ = _ms_init({**_ms_kt("src/main/java/a/"), "build.gradle": _MS_JVM, "sub/settings.gradle": ""})
+    check("S3 根自己有建置檔:不看底下", "platforms" not in d and "往下找到" not in d["_請先確認"], str(d)[:500])
+    d, _, _, _ = _ms_init({**_ms_kt(), "settings.gradle.kts": "", "app/build.gradle.kts": _MS_AND})
+    check("S3 根有設定檔、一個模組:單平台", "platforms" not in d and d["test"] == {"run_cmd": CMD}, str(d)[:500])
+
+    # S4 載入
+    import json as _j, contextlib, io
+    for label, files, key in (("單平台", {**_ms_kt(), **mods}, None), ("多平台 root 在 android", {**_ms_kt("android/app/src/main/java/a/"), **sub}, "kotlin")):
+        root = _ms_tree(files)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                m._init_config_skeleton(root)
+            p = root / ".lumos" / "config.json"
+            cfg = _j.loads(p.read_text(encoding="utf-8"))
+            with contextlib.redirect_stderr(io.StringIO()):
+                a = m.load_platforms(root)
+            holder = cfg if key is None else cfg["platforms"][key]
+            had = holder.pop("_module_cmds_骨架", None)
+            p.write_text(_j.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                b = m.load_platforms(root)
+            plat = a["default_platform"]
+            check(f"S4 {label}:骨架鍵在不在,載入結果相同、沒有表也沒有表錯", had is not None and a == b and "derived" not in a
+                  and "module_cmds" not in a["platforms"][plat] and "module_cmds_error" not in a["platforms"][plat], str(a)[:500])
+            if key:
+                check("S4 多平台:平台根是專案根接上 android", a["multiplatform"] is True
+                      and Path(a["platforms"][plat]["root"]) == (root / "android").resolve(), str(a["platforms"][plat]["root"]))
+        finally:
+            _ms_rm(root)
+
+
+def _as_lines(cfg, files, raw_cfg=None, links=()):
+    """暫存樹加設定檔 → _doctor_android_setup_lines 的回傳。cfg 是物件(寫成 JSON)或 None(不寫);raw_cfg 給了就原樣寫。"""
+    import json as _j, contextlib, io
+    d = _ms_tree(files)
+    try:
+        if raw_cfg is not None or cfg is not None:
+            (d / ".lumos").mkdir(exist_ok=True)
+            (d / ".lumos" / "config.json").write_text(raw_cfg if raw_cfg is not None else _j.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()):
+            return _load_lumos_inproc()._doctor_android_setup_lines(d)
+    finally:
+        _ms_rm(d)
+
+
+def t_doctor_android_setup():
+    """[初始化列出模組 S5 S6] 健檢「Android 測試設定」段:表有錯、佔位字沒換、平台根沒有 gradlew、多個有單元測試的模組沒列進表;
+    不適用與設定讀不了分開講;只提醒、不算進問題數;段裡出例外看得到。逐列對預期值表。
+    應抓到的錯:壞設定被講成不適用;沒宣告測試平台的設定被講成寫錯;會換位置的指令被誤報;候選路徑少了平台根;只搬一列表就報平安;
+    沒有 run_cmd 還叫人列表;testFixtures 被當成測試;行的順序、截長、清控制字元。"""
+    print("t_doctor_android_setup")
+    m = _load_lumos_inproc()
+    FULL = "./gradlew :app:testDebugUnitTest --tests '*{method}'"
+    PH = m._ANDROID_SKELETON_RUN_CMD
+    single = lambda cmd, **t: {"test_profile": "kotlin-junit", "test": {"run_cmd": cmd, **t}}
+    multi = lambda **spec: {"default_platform": "kotlin", "platforms": {"kotlin": {"profile": "kotlin-junit", **spec}}}
+    root1 = {"settings.gradle": "", "build.gradle": _MS_AND, "gradlew": "", "app/build.gradle": _MS_AND}
+
+    d = _ms_tree({})
+    check("S5 repo_root 是 None → 不適用", m._doctor_android_setup_lines(None) is None)
+    _ms_rm(d)
+    check("S5 沒有設定檔 → 不適用", _as_lines(None, root1) is None)
+    check("S5 C# 單平台 → 不適用", _as_lines({"test_profile": "csharp-xunit", "test": {"run_cmd": "dotnet test"}}, {}) is None)
+    check("S5 設定檔是 {} → 不適用", _as_lines({}, root1) is None)
+    check("S5 只放別的設定 → 不適用", _as_lines({"symbol_profile": "x"}, root1) is None)
+    check("S5 兩個 C# 平台缺預設平台 → 不適用(不去載入)",
+          _as_lines({"platforms": {"a": {"profile": "csharp-xunit"}, "b": {"profile": "csharp-xunit"}}}, {}) is None)
+    check("S5 壞 JSON → 設定讀不了", _as_lines(None, root1, raw_cfg="{bad") == ["設定讀不了(JSONDecodeError),這段沒查"], _as_lines(None, root1, raw_cfg="{bad"))
+    r = _as_lines({"test_profile": ["kotlin-junit"]}, root1)
+    check("S5 test_profile 寫成清單 → 設定讀不了(TypeError)", r == ["設定讀不了(TypeError),這段沒查"], r)
+    for label, raw in (("profile 名字不認得", '{"test_profile": "kotlin"}'), ("最外層是清單", "[]"), ("platforms 寫成清單", '{"platforms": ["x"]}'),
+                       ("test_profile 寫成數字", '{"test_profile": 123}')):
+        r = _as_lines(None, root1, raw_cfg=raw)
+        check(f"S5 {label} → 宣告不成立", isinstance(r, list) and len(r) == 1 and "測試平台宣告不成立" in r[0], r)
+    r = _as_lines(multi(root=5, run_cmd=FULL), root1)
+    check("S5 root 寫成數字 → 設定讀不了(TypeError)", r == ["設定讀不了(TypeError),這段沒查"], r)
+    r = _as_lines({"platforms": {"kotlin": {"profile": "kotlin-junit", "run_cmd": FULL}, "web": {"profile": "playwright", "run_cmd": "x"}}}, root1)
+    check("S5 Kotlin 加另一個平台缺預設平台 → 設定讀不了(ValueError)", r == ["設定讀不了(ValueError),這段沒查"], r)
+
+    r = _as_lines(single(PH), root1)
+    check("S5 a:run_cmd 還留著佔位字", len(r) == 1 and "run_cmd 還留著 YOUR_MODULE 佔位" in r[0] and "通常是 app 那個模組的" in r[0]
+          and "test.run_cmd" in r[0], r)
+    four = {"settings.gradle": "", "build.gradle": _MS_AND, "gradlew": "", **{f"{k}/build.gradle": _MS_JVM for k in ("app", "core/money", "feature/checkout/impl", "lib")}}
+    table = {"app": FULL, "core/money": PH, "feature/checkout/impl": PH, "lib": PH}
+    r = _as_lines(single(FULL, module_cmds=table), four)
+    check("S5 a:表有三列還留著佔位字", len(r) == 1 and "module_cmds 有 3 列還留著 YOUR_MODULE 佔位" in r[0]
+          and all(k in r[0] for k in ("core/money", "feature/checkout/impl", "lib")), r)
+    r = _as_lines(single(PH, module_cmds=table), four)
+    check("S5 a:兩種各一行、run_cmd 那一行在前", len(r) == 2 and "run_cmd 還留著" in r[0] and "module_cmds 有 3 列" in r[1], r)
+    three_t = {"settings.gradle": "", "build.gradle": _MS_AND, **{f"{k}/build.gradle": _MS_AND for k in ("app", "core/money", "feature/checkout/impl")},
+               "app/src/test": None, "core/money/src/test": None, "feature/checkout/impl/src/testDebug": None}
+    for label, spec in (("沒寫", {}), ("寫成 123", {"run_cmd": 123}), ("寫成清單", {"run_cmd": ["YOUR_MODULE"]})):
+        r = _as_lines(multi(**spec), three_t)
+        check(f"S5 run_cmd {label} → 空清單(a 前半、b、c 都不判)", r == [], r)
+    c_proj = {**three_t, "gradlew": ""}
+    r = _as_lines(single(FULL, module_cmds={":core:money": FULL}), c_proj)
+    why = m._module_cmds_error_why
+    check("S5 表有錯:用共用的那一句、含載入時的錯、不判 c", len(r) == 1 and "module_cmds 有錯" in r[0] and "含冒號" in r[0]
+          and r[0].startswith("模組指令表:") and "沒列進 module_cmds" not in r[0], r)
+
+    nog = {"android/settings.gradle": "", "app/build.gradle": _MS_AND}
+    r = _as_lines(single(FULL), nog)
+    check("S5 b 單平台:根沒有 gradlew、底下有 Gradle 專案", len(r) == 1 and "以 ./gradlew 開頭" in r[0] and "沒有 gradlew" in r[0]
+          and "往下找到的 Gradle 專案:android" in r[0] and "改用多平台寫法" in r[0], r)
+    r = _as_lines(multi(root=".", run_cmd=FULL), nog)
+    check("S5 b 多平台:點名 root 的設定鍵", len(r) == 1 and "把 platforms.kotlin.root 指過去" in r[0], r)
+    r = _as_lines(multi(root="android", run_cmd=FULL), {**nog, "android/gradlew": ""})
+    check("S5 b 不成立:平台根有 gradlew", r == [], r)
+    r = _as_lines(single(FULL), {"settings.gradle": "", "real": "", "gradlew": ("link", "real")})
+    r2 = _as_lines(single(FULL), {"settings.gradle": "", "gradlew": ("link", "gone")})
+    check("S5 b:gradlew 是符號連結(指到存在或不存在的檔)都算有", r == [] and r2 == [], (r, r2))
+    for cmd in ("cd android && ./gradlew :app:testDebugUnitTest --tests '*{method}'", "./android/gradlew -p android :app:testDebugUnitTest --tests '*{method}'",
+                "gradlew -p android test --tests '*{method}'", "mvn -q test -Dtest={method}"):
+        r = _as_lines(single(cmd), nog)
+        check(f"S5 b:會換位置或不是 ./gradlew 的指令不判({cmd[:24]})", r == [], r)
+    r = _as_lines(multi(root="nowhere", run_cmd=FULL), nog)
+    check("S5 b:平台根資料夾不存在不判", r == [], r)
+    for root_s in ("apps", "./apps/"):
+        r = _as_lines(multi(root=root_s, run_cmd=FULL), {"apps/android/settings.gradle": "", "apps/x.txt": ""})
+        check(f"S5 b:候選寫成從 repo 根算起的路徑(root 寫 {root_s})", len(r) == 1 and "往下找到的 Gradle 專案:apps/android" in r[0], r)
+    for cmd in ("./gradlew", "./gradlew\t:app:testDebugUnitTest"):
+        r = _as_lines(single(cmd), nog)
+        check(f"S5 b:正好是 ./gradlew 或接 tab 也判({cmd!r})", len(r) == 1 and "沒有 gradlew" in r[0], r)
+    r = _as_lines(multi(root=".", run_cmd=FULL), {"settings.gradle": "", "app/build.gradle": _MS_JVM})
+    check("S5 b:平台根自己是 Gradle 專案只少 gradlew → 不說往下找到", len(r) == 1 and "沒有 gradlew" in r[0]
+          and "platforms.kotlin.root 要指到有 gradlew 的資料夾" in r[0] and "往下找到的 Gradle 專案" not in r[0], r)
+
+    r = _as_lines(single(FULL), c_proj)
+    check("S5 c:三個有單元測試資料夾的模組都沒列", len(r) == 1 and "有 3 個有單元測試資料夾的模組沒列進 module_cmds" in r[0]
+          and all(k in r[0] for k in ("app", "core/money", "feature/checkout/impl")), r)
+    only_app = {"settings.gradle": "", "build.gradle": _MS_AND, "gradlew": "",
+                **{f"{k}/build.gradle": _MS_AND for k in ("app", "core/money", "feature/checkout/impl")}, "app/src/test": None,
+                **{f"core/money/src/{n}": None for n in ("main", "androidTest", "testFixtures", "testFixturesDebug", "integrationTest")},
+                "feature/checkout/impl/src/main": None}
+    r = _as_lines(single(FULL), only_app)
+    check("S5 c:只有一個模組有單元測試資料夾(testFixtures、integrationTest、androidTest 不算)→ 不印", r == [], r)
+    r = _as_lines(single(FULL, module_cmds={"core/money": FULL}), c_proj)
+    check("S5 c:只搬一列時其餘兩個照樣點名", len(r) == 1 and "有 2 個有單元測試資料夾的模組沒列進 module_cmds" in r[0]
+          and "app" in r[0] and "feature/checkout/impl" in r[0], r)
+    r = _as_lines(single(FULL, module_cmds={"core/money": FULL, "feature/checkout/impl": FULL}), c_proj)
+    check("S5 c:只剩一個沒列 → 不印", r == [], r)
+    jvm3 = {k: (_MS_JVM if isinstance(v, str) and v == _MS_AND else v) for k, v in c_proj.items()}
+    r = _as_lines(single("./gradlew test --tests '*{method}'"), jvm3)
+    check("S5 c:純 JVM → 不印", r == [], r)
+    both = {"default_platform": "kotlin", "platforms": {"kotlin": {"profile": "kotlin-junit", "run_cmd": PH}, "java": {"profile": "java-junit", "run_cmd": PH}}}
+    r = _as_lines(both, c_proj)
+    check("S5 行的順序:先種類再平台名", len(r) == 4 and "平台 java 的 run_cmd" in r[0] and "平台 kotlin 的 run_cmd" in r[1]
+          and "平台 java 有 3 個" in r[2] and "平台 kotlin 有 3 個" in r[3], r)
+    r = _as_lines(single(FULL), three_t)
+    check("S5 b 成立時同一個平台不再判 c", len(r) == 1 and "沒有 gradlew" in r[0] and "沒列進 module_cmds" not in r[0], r)
+    r = _as_lines({"default_platform": "kotlin", "platforms": {"kotlin": {"profile": "kotlin-junit", "run_cmd": PH},
+                                                               "java": {"profile": "java-junit", "run_cmd": FULL, "module_cmds": {":x": FULL}}}}, c_proj)
+    check("S5 行的順序:表有錯排在佔位字前面", len(r) == 3 and r[0].startswith("模組指令表:") and "平台 java" in r[0]
+          and "平台 kotlin 的 run_cmd 還留著" in r[1] and "平台 kotlin 有 3 個" in r[2], r)
+    two_roots = {"x/settings.gradle": "", "x/build.gradle": _MS_AND, "x/gradlew": "", "x/app/build.gradle": _MS_AND, "x/app/src/test": None,
+                 "x/lib/build.gradle": _MS_AND, "x/lib/src/test": None, "y/settings.gradle": "", "y/app/build.gradle": _MS_AND}
+    r = _as_lines({"default_platform": "a1", "platforms": {"a1": {"profile": "kotlin-junit", "root": "x", "run_cmd": FULL},
+                                                           "b1": {"profile": "java-junit", "root": "y", "run_cmd": FULL}}}, two_roots)
+    check("S5 行的順序:沒有 gradlew 排在沒列進表前面(平台名的順序相反)", len(r) == 2 and "平台 b1 的 run_cmd 以 ./gradlew 開頭" in r[0]
+          and "平台 a1 有 2 個" in r[1], r)
+    r = _as_lines({"default_platform": "k\x1b[31m", "platforms": {"k\x1b[31m": {"profile": "kotlin-junit", "run_cmd": PH}}}, root1)
+    check("S5 平台名的控制字元不會印出來", len(r) == 1 and "\x1b" not in r[0], r)
+    longk = "/".join(c * 100 for c in "mnop")   # 單一資料夾名有長度上限,用四層湊出 400 多字的鍵
+    r = _as_lines(single(FULL, module_cmds={longk: PH}), {"settings.gradle": "", "build.gradle": _MS_AND, "gradlew": "", longk + "/build.gradle": _MS_JVM})
+    check("S5 每一行截長(結尾是省略號、長度是上限加一)", len(r) == 1 and "module_cmds 有 1 列" in r[0] and r[0].endswith("…")
+          and len(r[0]) == m._DOCTOR_LINE_MAX + 1, (len(r), [len(x) for x in r], str(r)[:300]))
+
+    # S6 整支健檢
+    import io, contextlib, json as _j
+
+    def doctor(kg):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = m.run_doctor(m.Env(kg), False, False)
+        out = buf.getvalue()
+        sec = out[out.find("[S23]"):] if "[S23]" in out else ""
+        return rc, out, (sec[:sec.find("\n[", 1)] if "\n[" in sec[1:] else sec)
+
+    repo, kg = _mk_spec_gate_repo(mkvault().parent.parent / "as23")
+    for rel, v in c_proj.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if v is None:
+            p.mkdir(exist_ok=True)
+        else:
+            p.write_text(v, encoding="utf-8")
+    cfgp = repo / ".lumos" / "config.json"
+    cfgp.write_text(_j.dumps(single(FULL)), encoding="utf-8")
+    rc1, out1, sec1 = doctor(kg)
+    check("S6 健檢有 S23 段與 c 那一行", "Android 測試設定" in sec1 and "有 3 個有單元測試資料夾的模組沒列進 module_cmds" in sec1, out1[-1500:])
+    cfgp.write_text(_j.dumps(single(FULL, module_cmds={"core/money": FULL, "feature/checkout/impl": FULL})), encoding="utf-8")
+    rc2, out2, sec2 = doctor(kg)
+    check("S6 設定寫好之後這一段印綠勾、判定與離開碼跟有提醒時相同", "沒有看到常見的漏寫" in sec2 and rc1 == rc2, (rc1, rc2, sec2))
+    check("S6 S23 排在 S22 之後、S8 之前", 0 <= out1.find("[S22]") < out1.find("[S23]") < out1.find("[S8]"), out1[-600:])
+    orig = m._doctor_android_setup_lines
+
+    def boom(_root):
+        raise RuntimeError("boom")
+    try:
+        m._doctor_android_setup_lines = boom
+        rc3, out3, sec3 = doctor(kg)
+    finally:
+        m._doctor_android_setup_lines = orig
+    check("S6 段裡出例外:印例外類別與沒查完、不印綠勾、健檢照常跑完", "RuntimeError" in sec3 and "這段跑到一半出錯" in sec3
+          and "沒有看到常見的漏寫" not in sec3 and rc3 == rc1 and "[S8]" in out3, (rc3, sec3))
+    cfgp.write_text(_j.dumps({"test_profile": "csharp-xunit"}), encoding="utf-8")
+    _, _, sec4 = doctor(kg)
+    check("S6 沒有 Kotlin、Java 平台:印不適用", "不適用(沒有宣告 Kotlin、Java 的測試平台)" in sec4, sec4)
+
+
 _SRA_GRADLEW = "#!/bin/sh\necho 'BUILD SUCCESSFUL in 1s'\nexit 0\n"
 _SRA_BUILD_ANDLIB = 'plugins {\n    id("com.android.library")\n}\n'
 _SRA_BUILD_ANDAPP = 'plugins {\n    id("com.android.application")\n}\n'

@@ -212,3 +212,7 @@ REVISIT:[when-test:scripts/test_lumos.py::t_choice_kill_module_cmd][by:2027-01-3
 - 不認 `commonTest` 這類跨平台與變體的測試資料夾當候選(骨架寫到哪照舊看測試棧對照表的名字)。
 
 守著它的測試是 `t_guard_scaffold_module_dir`。
+
+## 設定骨架裡的模組清單不生效(2026-12-19,[[Projects/初始化列出模組與多模組設定寫法_計劃]])
+
+`lumos init` 替 Android 多模組專案產的設定骨架可能帶一個 `_module_cmds_骨架` 鍵(每個模組資料夾一列、指令留佔位字)。載入端只讀認得的鍵,這個鍵跟骨架裡的 `_推測`、`_請先確認` 一樣不會被讀:帶著它載入的結果跟拿掉它之後相同,沒有模組指令表、也沒有錯誤(測試 `t_init_android_module_skeleton` 釘住)。要生效得由人把列搬到 `module_cmds`、填好每個模組的指令。刻意不直接寫成生效的表:工具不知道每個模組的 Gradle 路徑與任務名,寫成生效的等於每個模組都拿一條跑不起來的指令。骨架怎麼產的見 [[Systems/lumos-cli-lifecycle]]。

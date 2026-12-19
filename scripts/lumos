@@ -3866,6 +3866,22 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
                   "回報這個例外;要看是哪篇計劃,逐篇跑 lumos spec-gate <計劃> --no-run")
     print()
 
+    # Android 測試設定常見的漏寫(Projects/初始化列出模組與多模組設定寫法_計劃 範圍 4):不計入問題數、不寫帳,位置與例外的接法同 S22
+    section("S23", "Android 測試設定(提醒,不擋)")
+    try:
+        _as23 = _doctor_android_setup_lines(_vault_repo_root(env))
+        if _as23 is None:
+            print("  不適用(沒有宣告 Kotlin、Java 的測試平台)")
+        elif not _as23:
+            ok("Android 測試設定沒有看到常見的漏寫")
+        else:
+            warn_soft(_as23, f"Android 測試設定有 {len(_as23)} 處可能漏寫(不計入問題數):",
+                      "照每一行講的改 .lumos/config.json;多模組的寫法見 lumos-project-notes 的 reference〈多模組專案依模組選測試指令〉")
+    except Exception as _e23:   # 這段壞了要看得到:不印綠勾,照軟提醒印例外(同 S22)
+        warn_soft([_esc_clean(f"{_e23.__class__.__name__}: {_e23}", _DOCTOR_LINE_MAX)],
+                  "Android 測試設定這段跑到一半出錯,這次沒查完(不計入問題數):", "回報這個例外")
+    print()
+
     # ── 每支檔有家的舊帳(2026-09-11,Projects/每支檔有家_計劃 [S28]):排在合約條數那段之後、[H] 之前——
     # 軟段截斷那支測試切的是 [S] 到 [E1],插進那個窗口會被數進去而翻紅(鄰居三段同一條位置紀律)。
     _nhl = _nodehome_ledger(_vault_repo_root(env), env.vault)
@@ -5252,6 +5268,103 @@ def _doctor_metric_lines(env, root, now=None):
 
 _FACT_RECHECK_DEFAULT_DAYS = {"生產": 30, "資料庫": 90, "外部": 90, "部署": 90, "人工": 180}
 _FACT_RECHECK_UNIT_DAYS = {"天": 1, "週": 7, "月": 30}
+
+
+def _doctor_android_gradlew_line(repo_root, plat, pentry, multi):
+    """健檢 Android 測試設定段的 b:run_cmd 正好是 ./gradlew 或以它接一個空白字元開頭、平台根資料夾在而底下沒有 gradlew → 一行,否則 None。
+    只認這一種開頭:先 cd、帶路徑、-p 的寫法自己會換位置、都能跑。★不用拆指令的那一套(_detekt_walk_segments)★:它會認出
+    `cd android && ./gradlew` 後半段的 ./gradlew,而那一段的執行位置已經不是平台根,拿來判會誤報。"""
+    cmd = pentry.get("run_cmd")
+    if not isinstance(cmd, str):
+        return None
+    head = cmd.strip()
+    if not (head == "./gradlew" or (head.startswith("./gradlew") and head[len("./gradlew")].isspace())):
+        return None
+    proot = Path(pentry["root"])
+    if not proot.is_dir() or os.path.lexists(proot / "gradlew"):
+        return None
+    try:   # 載入結果裡的平台根是解析過的絕對路徑:相對路徑對解析過的 repo 根算;指到 repo 外就照絕對路徑講、候選不接前綴
+        rel = proot.relative_to(Path(repo_root).resolve()).as_posix()
+    except ValueError:
+        rel = None
+    shown = str(proot) if rel is None else rel
+    line = f"平台 {plat} 的 run_cmd 以 ./gradlew 開頭,但平台根 {shown} 底下沒有 gradlew,指令在這裡執行會找不到它"
+    found = [t for t in _gradle_layout_fs(proot)["tops"] if t]   # 去掉平台根自己:它自己有設定檔、只少 gradlew 時不算往下找到的
+    if found:
+        pre = "" if rel in (None, ".") else rel + "/"
+        line += ";往下找到的 Gradle 專案:" + "、".join(pre + t for t in found[:3])
+    if not multi:
+        return line + ";單平台寫法的平台根固定是專案根,改用多平台寫法(platforms)才能指定 root"
+    key = f"platforms.{plat}.root"
+    return line + (f";把 {key} 指過去" if found else f";{key} 要指到有 gradlew 的資料夾")
+
+
+def _doctor_android_unlisted_line(plat, pentry):
+    """健檢 Android 測試設定段的 c:平台根是 Android、有單元測試資料夾又沒列進模組指令表的模組有兩個以上 → 一行,否則 None。
+    只剩一個沒列時不印:那一個可以就是 run_cmd 服務的模組。呼叫端先確認過 run_cmd 是非空字串、表沒有錯、b 沒成立。"""
+    proot = Path(pentry["root"])
+    if not any(_KT_BUILD_ANDROID.search(b) for b in _android_build_texts(proot)):   # 先判這個,是 Android 才往下掃
+        return None
+    table = pentry.get("module_cmds") or {}
+    miss = [n for n in _gradle_layout_fs(proot)["modules"].get("", [])
+            if n not in table and _gradle_module_unit_test_dir(proot.joinpath(*n.split("/"))) is not None]
+    if len(miss) < 2:
+        return None
+    return (f"平台 {plat} 有 {len(miss)} 個有單元測試資料夾的模組沒列進 module_cmds({'、'.join(miss[:3])}{'…' if len(miss) > 3 else ''}):"
+            "它們的測試都用同一條 run_cmd 跑,指令裡寫的不是它的模組時跑不到;每個模組各寫一列"
+            "(寫法見 lumos-project-notes 的 reference〈多模組專案依模組選測試指令〉)")
+
+
+def _doctor_android_setup_lines(repo_root):
+    """健檢「Android 測試設定」段(S23)要印的行;None=這段不適用(Projects/初始化列出模組與多模組設定寫法_計劃 範圍 4)。
+    先判適不適用,「有沒有宣告」不看 load_platforms 的回傳(壞 JSON、profile 打錯時它退回 C# 預設,看起來像沒宣告),問 _platform_decl_cfg:
+    沒有 repo 根、沒有設定檔、設定檔沒宣告測試平台(_platform_decl_unset)、宣告成立而沒有 Kotlin、Java 平台 → None;
+    讀宣告丟例外 → 一行「設定讀不了」(這時分不出技術棧,不分棧都講,不替沒讀到的設定報平安);宣告不成立 → 一行。
+    之後對每個 Kotlin、Java 平台看四種漏寫,行的順序先種類(表有錯、佔位字沒換、平台根沒有 gradlew、多個有單元測試的模組沒列進表)再平台名:
+    預設只印三行,先看到的是最確定的。平台名、鍵、路徑、錯誤訊息都是外來文字,每一行清控制字元並截長。"""
+    if not repo_root:
+        return None
+    rr = Path(repo_root)
+    if not (rr / ".lumos" / "config.json").is_file():
+        return None
+    try:
+        if _platform_decl_cfg(rr) is None:
+            if _platform_decl_unset(rr):
+                return None
+            return ["設定檔的測試平台宣告不成立(最外層不是物件,或 profile 名字不認得),這段沒查"]
+    except (ValueError, OSError, TypeError, RecursionError) as e:
+        return [f"設定讀不了({e.__class__.__name__}),這段沒查"]
+    if not any(_platform_declares(rr, p) for p in _INIT_GRADLE_PROFILES):
+        return None
+    try:
+        pdata = load_platforms(rr)
+    except (ValueError, TypeError) as e:
+        return [f"設定讀不了({e.__class__.__name__}),這段沒查"]
+    multi = bool(pdata.get("multiplatform"))
+    ph = _ANDROID_SKELETON_PLACEHOLDER
+    bad, a_rows, b_rows, c_rows = [], [], [], []
+    for plat in sorted(pdata["platforms"], key=str):
+        pentry = pdata["platforms"][plat]
+        if pentry.get("profile_name") not in _INIT_GRADLE_PROFILES:
+            continue
+        table_bad = bool(pentry.get("module_cmds_error"))
+        if table_bad:   # 措辭只有一個出處(殺傷力驗證、人裁、選擇點共用);第一格要整份載入結果,不是單一平台那一格
+            bad.append(_module_cmds_error_why(pdata, plat, {}))
+        cmd = pentry.get("run_cmd")
+        if isinstance(cmd, str) and ph in cmd:
+            key = f"platforms.{plat}.run_cmd" if multi else "test.run_cmd"
+            a_rows.append(f"平台 {plat} 的 run_cmd 還留著 {ph} 佔位:換成沒列進 module_cmds 的模組用的指令(通常是 app 那個模組的;設定鍵 {key})")
+        left = sorted(k for k, v in (pentry.get("module_cmds") or {}).items() if isinstance(v, str) and ph in v)
+        if left:
+            a_rows.append(f"平台 {plat} 的 module_cmds 有 {len(left)} 列還留著 {ph} 佔位({'、'.join(left[:3])}{'…' if len(left) > 3 else ''})")
+        b_line = _doctor_android_gradlew_line(rr, plat, pentry, multi)
+        if b_line:
+            b_rows.append(b_line)
+        elif not table_bad and isinstance(cmd, str) and cmd.strip():
+            c_line = _doctor_android_unlisted_line(plat, pentry)
+            if c_line:
+                c_rows.append(c_line)
+    return [_esc_clean(ln, _DOCTOR_LINE_MAX) for ln in bad + a_rows + b_rows + c_rows]
 
 
 def _doctor_plan_sources_lines(env):
@@ -7022,6 +7135,20 @@ def _platform_decl_cfg(repo_root):
     else:
         ok = cfg.get("test_profile") in TEST_PROFILES
     return cfg if ok else None
+
+
+def _platform_decl_unset(repo_root):
+    """設定檔在、最外層是物件、但沒宣告測試平台(platforms 沒寫或是空物件,test_profile 也沒寫或是 null)→ True:工具照 C# 預設走,不是寫錯。
+    ★條件是 _platform_decl_cfg 回 None 的其中一種,兩支要一起改★:那一支回 None 時不分「沒宣告」與「宣告寫錯」(platforms 不是物件、
+    profile 名字不認得…),健檢的 Android 測試設定段要分開講,所以多這一支。讀不了照樣丟例外,由呼叫端接;沒有設定檔回 False。"""
+    p = Path(repo_root) / ".lumos" / "config.json"
+    if not p.is_file():
+        return False
+    cfg = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(cfg, dict):
+        return False
+    plats = cfg.get("platforms")
+    return (plats is None or (isinstance(plats, dict) and not plats)) and cfg.get("test_profile") is None
 
 
 def _platform_declares(repo_root, profile_name):
@@ -44696,8 +44823,9 @@ def _init_test_profile(tp, root):
 
 # Android 專案的單支單元測試要對變體任務加 --tests(頂層 test 不收 --tests),任務是每模組、每 flavor 各一條,工具不猜:
 # 骨架給格式、模組用 YOUR_MODULE 佔位(不用角括號:在 shell 是轉向),說明裡講 flavor 與 tasks --all(Projects/人裁殺傷力在真實Android專案跑得起來_計劃 範圍 3)
-_ANDROID_SKELETON_RUN_CMD = "./gradlew :YOUR_MODULE:testDebugUnitTest --tests '*{method}'"
-_ANDROID_SKELETON_NOTE = ("偵測到 Android 專案:run_cmd 的 YOUR_MODULE 換成測試所在模組(例 app、feature:search);"
+_ANDROID_SKELETON_PLACEHOLDER = "YOUR_MODULE"   # 骨架指令、事前檢查、健檢共用這一個字(C# 那邊是 _CS_SKELETON_PLACEHOLDER)
+_ANDROID_SKELETON_RUN_CMD = "./gradlew :" + _ANDROID_SKELETON_PLACEHOLDER + ":testDebugUnitTest --tests '*{method}'"
+_ANDROID_SKELETON_NOTE = ("偵測到 Android 專案:run_cmd 的 " + _ANDROID_SKELETON_PLACEHOLDER + " 換成測試所在模組(例 app、feature:search);"
                           "有 product flavor 時任務名是 test<Flavor>DebugUnitTest,用 ./gradlew tasks --all 看實際名稱。")
 
 
@@ -44752,6 +44880,63 @@ def _init_cs_warn(cs_note, cfg_path):
     """init 印的那一行提醒:C# 的測試指令留了佔位、要人指定跑哪一支;沒留佔位(cs_note 是空的)不印。"""
     if cs_note:
         print(f"  ⚠ C# 的測試指令要你指定跑哪一支:{cs_note}(改 {cfg_path} 的 run_cmd)")
+
+
+# Android 多模組與 Gradle 專案在子資料夾(Projects/初始化列出模組與多模組設定寫法_計劃):工具列出看到的、不替人挑也不替人填 Gradle 路徑
+_INIT_GRADLE_PROFILES = ("kotlin-junit", "java-junit")
+_ANDROID_MODULES_KEY = "_module_cmds_骨架"   # 底線開頭:load_platforms 不讀,不生效;人照說明把要的列搬進 module_cmds
+_ANDROID_MODULES_NOTE = ("{head}:run_cmd 是沒列進表的模組用的指令,先把它的 " + _ANDROID_SKELETON_PLACEHOLDER + " 換成最主要那個模組的 Gradle 路徑(通常是 app);"
+                         "其他有測試的模組各搬一列到 {where}," + _ANDROID_SKELETON_PLACEHOLDER + " 換成那個模組的 Gradle 路徑"
+                         "(多半是資料夾各段用冒號接起來,core/money 是 core:money;設定檔改過模組位置的照實際的填),"
+                         "純 Kotlin、Java 的模組任務改成 test;搬完把 " + _ANDROID_MODULES_KEY + " 整個刪掉。{tail}")
+_ANDROID_ROOTS_NOTE = ("往下找到 {n} 個 Gradle 專案({cands}):沒有替你挑平台根(不只一個,或資料夾名字含設定檔路徑不收的字元)。"
+                       "要用哪一個,改用多平台寫法(platforms)、把那個平台的 root 指過去。")
+
+
+def _init_gradle_root(root, layout):
+    """骨架的 Kotlin、Java 平台根(相對 repo 根的路徑):repo 根自己有設定檔或建置檔 → "."(不看底下);否則往下找到的頂層建置根
+    (layout 是 _gradle_layout_fs(repo 根) 的結果)裡,路徑過得了設定檔的相對路徑規則(_e2e_relpath_err)而且能編成 UTF-8 的正好一個 → 那一個;
+    其餘(零個、不只一個、唯一的那個名字不能用)→ "."。不挑的時候要講的那一句由 _init_gradle_roots_note 給。"""
+    if "" in layout["roots"] or _gradle_has_build(str(root)):
+        return "."
+    ok = [t for t in layout["tops"] if _init_root_writable(t)]
+    return ok[0] if len(ok) == 1 else "."
+
+
+def _init_root_writable(rel):
+    """這個相對路徑能不能寫進設定檔的 root:過得了相對路徑規則、能編成 UTF-8(資料夾名含壞位元組時寫設定檔會失敗)。"""
+    try:
+        rel.encode("utf-8")
+    except UnicodeError:
+        return False
+    return _e2e_relpath_err(rel, "root") is None
+
+
+def _init_gradle_roots_note(root, layout, picked):
+    """沒有替人挑平台根、而往下其實找到了 Gradle 專案 → _請先確認 要多的那一句(候選照過濾之前的頂層建置根列:人要看到全部;
+    列法同 _init_cs_note:最多 8 個、名字經 _kill_esc 截 80 字);挑到了、repo 根自己就是、或一個都沒找到 → 空字串。"""
+    tops = layout["tops"]
+    if picked != "." or not tops or "" in layout["roots"] or _gradle_has_build(str(root)):
+        return ""
+    more = f" 等 {len(tops)} 個" if len(tops) > 8 else ""
+    return _ANDROID_ROOTS_NOTE.format(n=len(tops), cands="、".join(_kill_esc(t)[:80] for t in tops[:8]) + more)
+
+
+def _init_module_rows(plat_root, layout):
+    """骨架要列的模組資料夾(相對平台根)→ (清單, 被濾掉幾個, 有沒有被截斷)。清單取平台根自己那一份(layout 是 _gradle_layout_fs(平台根)
+    的結果,巢狀獨立建置的模組不算);每個先問模組指令表載入時檢查鍵的同一支(_module_cmds_key_issue),過不了的不列——
+    列了人搬進表也會被載入擋下,名字含壞位元組的還會讓設定檔寫不出來。"""
+    names = layout["modules"].get("", [])
+    kept = [n for n in names if _module_cmds_key_issue({n: _ANDROID_SKELETON_RUN_CMD}, n, plat_root)[0] is not None]
+    return kept, len(names) - len(kept), "" in layout["truncated"]
+
+
+def _init_modules_note(n, dropped, truncated, wheres, cap=200):
+    """骨架列了模組時 _請先確認 多的那一句(整份只接一次)。n 是列出來的個數;wheres 是表要寫在哪幾個設定鍵。"""
+    head = (f"這個專案的模組資料夾超過 {cap} 個,只看了照名字排序的前 {cap} 個,列在 {_ANDROID_MODULES_KEY}" if truncated
+            else f"這個專案有 {n} 個模組資料夾,列在 {_ANDROID_MODULES_KEY}")
+    tail = f"(另有 {dropped} 個資料夾的名字含模組指令表不收的字元,沒列)" if dropped else ""
+    return _ANDROID_MODULES_NOTE.format(head=head, where="、".join(wheres), tail=tail)
 
 
 # 平台有自己的接入清單時,init 預告那一行多指一句(C# 實驗 G/J:CLAUDE.md 紀律區塊沒有 C# 指路,接入步驟散在技能文件各節)。
@@ -44811,7 +44996,27 @@ def _init_config_skeleton(root):
     note = ("這份是 lumos init 產出的骨架,裡面的技術棧是用副檔名推測的——請開檔確認。"
             "猜錯的話兩件事會靜默失效:掃不到你的測試(合約綁不上)、符號檢查對你的程式碼視而不見。"
             "確認完可以把這個 _請先確認 欄位刪掉。")
-    android = _init_android_probe(root)
+    # Kotlin、Java 平台的根:骨架裡有這兩種平台、第一次用到才往下掃 Gradle 樹(別的技術棧不多走這一趟);掃過的結果與 Android 探針都只做一次
+    layouts, groot, probes = {}, [], {}
+
+    def plat_dir(rel):
+        return Path(root) if rel == "." else Path(root).joinpath(*rel.split("/"))
+
+    def layout_of(rel):
+        if rel not in layouts:
+            layouts[rel] = _gradle_layout_fs(plat_dir(rel))
+        return layouts[rel]
+
+    def gradle_root():
+        if not groot:
+            groot.append(_init_gradle_root(root, layout_of(".")))
+        return groot[0]
+
+    def android():   # Android 判斷看平台根(平台根是 "." 時跟原本逐字相同)
+        rel = gradle_root()
+        if rel not in probes:
+            probes[rel] = _init_android_probe(plat_dir(rel))
+        return probes[rel]()
     cs_ambig = _init_cs_probe(root)
     blank = {"_說明": "偵測不到已知的技術棧。填 test_profile(可選:%s)與 symbol_profile(可選:%s),並把 run_cmd 改成你專案跑單一測試的指令(必須帶 {method} 佔位符,而且對不存在的測試名要回非零或在輸出裡數得出跑了幾支)" % ("/".join(sorted(TEST_PROFILES)), "/".join(sorted(SYMBOL_PROFILES))),
              "test_profile": "", "symbol_profile": "", "test": {"run_cmd": ""}}
@@ -44834,6 +45039,12 @@ def _init_config_skeleton(root):
                                     f"——那不代表這是 {sp} 專案。符號檢查會用 {sp} 的清單去找筆記提到的符號,"
                                     "對不上就整批查不到也不會報。請自己確認,可選:"
                                     f"{'/'.join(sorted(SYMBOL_PROFILES))}")
+        if tp in _INIT_GRADLE_PROFILES and gradle_root() != ".":
+            # 單平台寫法沒有地方寫平台根:Gradle 專案在子資料夾時改用多平台寫法、只有這一段,root 指過去
+            body = {"default_platform": tp.split("-")[0],
+                    "platforms": {tp.split("-")[0]: {"profile": tp, "root": gradle_root(), "run_cmd": body["test"]["run_cmd"],
+                                                     "_推測": body["_推測"] + f";Gradle 專案在 {_kill_esc(gradle_root())[:80]},所以用多平台寫法把 root 指過去"}},
+                    **{k: v for k, v in body.items() if k not in ("_推測", "test_profile", "test")}}
     else:
         plats = {}
         # ★每一種偵測得到的語言都要列出來,不能只取前幾名★(2026-09-12 多語言驗證 repo 實撞):
@@ -44845,7 +45056,8 @@ def _init_config_skeleton(root):
             tp, sp, human = _init_test_profile(g["test"], root), g["symbol"], g["human"]
             if not tp:
                 continue
-            plats.setdefault(tp.split("-")[0], {"profile": tp, "root": ".", "run_cmd": _init_run_cmd(tp, android, cs_ambig),
+            plats.setdefault(tp.split("-")[0], {"profile": tp, "root": gradle_root() if tp in _INIT_GRADLE_PROFILES else ".",
+                                                "run_cmd": _init_run_cmd(tp, android, cs_ambig),
                                                 "_推測": f"看到 {n} 個 {ext} 檔({human})"
                                                          + (";看到 vite/vitest 設定,所以給 vitest 的指令" if tp == "node-vitest" else "")})
         if not plats:
@@ -44857,11 +45069,35 @@ def _init_config_skeleton(root):
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     if _ANDROID_SKELETON_RUN_CMD in _j.dumps(body, ensure_ascii=False):   # 有平台給了 Android 格式:說明多一句
         note += _ANDROID_SKELETON_NOTE
+    # Android 多模組:每個帶佔位字指令的 Kotlin、Java 平台,模組資料夾有兩個以上就列一份不生效的骨架表;說明與終端那一行整份只一次
+    mod_n, mod_wheres, mod_note, roots_note = 0, [], "", ""
+    if groot:   # 骨架裡有 Kotlin、Java 平台才掃過
+        rel = gradle_root()
+        segs = ([(f"platforms.{k}.module_cmds", v) for k, v in body["platforms"].items() if isinstance(v, dict)] if "platforms" in body
+                else [("test.module_cmds", body)])
+        for where, holder in segs:
+            cmd = holder.get("run_cmd") if "platforms" in body else (holder.get("test") or {}).get("run_cmd")
+            prof = holder.get("profile") if "platforms" in body else holder.get("test_profile")
+            if prof not in _INIT_GRADLE_PROFILES or cmd != _ANDROID_SKELETON_RUN_CMD:
+                continue
+            kept, dropped, truncated = _init_module_rows(plat_dir(rel), layout_of(rel))
+            if len(kept) < 2:
+                continue
+            holder[_ANDROID_MODULES_KEY] = {n: _ANDROID_SKELETON_RUN_CMD for n in kept}
+            mod_n = len(kept)
+            mod_wheres.append(where)
+            mod_note = _init_modules_note(len(kept), dropped, truncated, mod_wheres)
+        roots_note = _init_gradle_roots_note(root, layout_of("."), rel)
+    note += mod_note + roots_note
     cs_note = _init_cs_note(body, cs_ambig)   # 有平台留了 C# 方案檔佔位:說明多一句、列候選(沒有就是空字串)
     note += cs_note
     body = {"_請先確認": note, **body}
     _write_lf(cfg_path, _j.dumps(body, ensure_ascii=False, indent=2) + "\n")
     print(f"  ✓ 設定骨架 {cfg_path}(★技術棧是推測的,請開檔確認★——猜錯會讓測試掃描與符號檢查靜默失效)")
+    if mod_note:
+        print(f"  ⚠ 多模組:找到 {mod_n} 個模組資料夾,模組指令表的骨架在 {cfg_path} 的 {_ANDROID_MODULES_KEY},照 _請先確認 的說明搬")
+    if roots_note:
+        print(f"  ⚠ 找到 {len(layout_of('.')['tops'])} 個 Gradle 專案,沒有替你挑平台根:看 {cfg_path} 的 _請先確認")
     _init_cs_warn(cs_note, cfg_path)
     _init_choice_preview(body)
 
@@ -95691,6 +95927,23 @@ def _gradle_android_evidence(mdir):
     return f"src/{names[0]}" if names else None
 
 
+def _gradle_module_unit_test_dir(mdir):
+    """模組資料夾的 src 底下有沒有「Android 單元測試任務會跑」的原始碼集資料夾 → 找到的第一個名字(照字串排序)或 None。
+    在既有的原始碼集分類上再收窄、不另寫名單:_srcset_name_kind 回本機測試、_SRCSET_SURE_TEST_NAME_RE 整個符合(test 或 test 接大寫開頭:
+    test、testDebug、testFreeDebug),而且不是 testFixtures 開頭(那是共用測試輔助碼的原始碼集)。單用「本機測試」不夠:它連
+    integrationTest、commonTest、testFixtures 都算。健檢的 Android 測試設定段用;mdir 是 None、src 不存在或讀不了回 None。"""
+    if mdir is None:
+        return None
+    src = os.path.join(str(mdir), "src")
+    try:
+        names = sorted(n for n in os.listdir(src)
+                       if _srcset_name_kind(n) == _SRCSET_UNIT and _SRCSET_SURE_TEST_NAME_RE.fullmatch(n)
+                       and not n.startswith("testFixtures") and os.path.isdir(os.path.join(src, n)))
+    except OSError:
+        return None
+    return names[0] if names else None
+
+
 def _gradle_module_android(mdir):
     """這個模組資料夾判成 Android 的依據(一句,給擋下訊息點名)或 None:那一層的建置檔有 Android 外掛字樣(_android_build_texts 只讀那一層)
     排前面,沒有再看旁證(_gradle_android_evidence)。都沒有回 None——判不出不擋,寫錯的指令在 Gradle 回報任務不收 --tests 時才講
@@ -95842,6 +96095,53 @@ def _gradle_has_settings(dirpath, filenames):
                and not os.path.islink(os.path.join(dirpath, fn)) for fn in filenames)
 
 
+def _gradle_layout_fs(root, max_depth=6, max_modules=200):
+    """在工作目錄從 root 往下列出 Gradle 的版面 → {"roots", "tops", "modules", "truncated"}(Projects/初始化列出模組與多模組設定寫法_計劃〈列模組〉)。
+    roots:所有建置根(有設定檔的資料夾,_gradle_has_settings),相對 root、用 / 分隔,root 自己是空字串(同 _gradle_root_of 的寫法);
+    tops:往上沒有別的建置根的那幾個;modules:{建置根: [屬於它的模組資料夾,相對那個建置根]},模組資料夾=有建置檔(_gradle_has_build)、
+    自己不是建置根、不是 root 自己,歸往上最近的建置根,往上沒有就記在空字串鍵,沒有模組的建置根不出現,每份清單最多 max_modules 個;
+    truncated:被截的建置根。四樣都照字串排序。
+    ★只給 init 的骨架與健檢的 Android 測試設定段用★:這是「往下列」,跟給一支檔往上找的那幾支(_gradle_build_roots 把 buildSrc 當建置根、
+    _gradle_module_dirs 把建置根也算進模組)用途不同;跟 _android_build_texts 那支讀建置檔內容的走訪也各管各的,只共用判建置根與建置檔的兩支。
+    不進 _stack_scan_skip 的資料夾與點開頭的資料夾、不跟符號連結、層數到 max_depth 不再往下(root 是第 0 層);名字正好是 buildSrc 的
+    資料夾整個不列(Gradle 的特殊獨立建置,通常沒有設定檔,不排除會被當成一個模組);只看檔在不在、不讀內容;root 不存在或不是資料夾回空結果。"""
+    out = {"roots": [], "tops": [], "modules": {}, "truncated": []}
+    base = str(root)
+    if not os.path.isdir(base):
+        return out
+    roots, mods = [], []
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        rel = os.path.relpath(dirpath, base)
+        rel = "" if rel == "." else rel.replace(os.sep, "/")
+        depth = rel.count("/") + 1 if rel else 0
+        dirnames[:] = [] if depth >= max_depth else [d for d in dirnames if not d.startswith(".") and not _stack_scan_skip(d)
+                                                     and d != "buildSrc"]
+        if _gradle_has_settings(dirpath, filenames):
+            roots.append(rel)
+        elif rel and _gradle_has_build(dirpath):
+            mods.append(rel)
+    roots.sort()
+
+    def owner(rel):   # 往上最近的建置根;沒有回 None
+        best = None
+        for r in roots:
+            if (r == "" or rel.startswith(r + "/")) and (best is None or len(r) > len(best)):
+                best = r
+        return best
+    out["roots"] = roots
+    out["tops"] = [r for r in roots if r == "" or owner(r.rsplit("/", 1)[0] + "/x" if "/" in r else "x") is None]
+    groups = {}
+    for m in mods:
+        r = owner(m) or ""
+        groups.setdefault(r, []).append(m[len(r) + 1:] if r else m)
+    for r in sorted(groups):
+        names = sorted(groups[r])
+        if len(names) > max_modules:
+            out["truncated"].append(r)
+        out["modules"][r] = names[:max_modules]
+    return out
+
+
 def _gradle_build_dirs_fs(root, rels, cache=None):
     """在檔案系統上,rels(相對 root、用 / 分隔的檔路徑)這幾支檔的上層資料夾哪些直接放著建置檔 → 資料夾集合(不含根;層數上限同 _gradle_dir_prefixes)。
     從 _gradle_module_candidate 抽出(它不帶 cache,行為不變),給依模組選測試指令的共用查法用(Projects/多模組依模組選測試指令_計劃 範圍 2);
@@ -95893,7 +96193,7 @@ def _situation_rule_android_cmd_problem(pdata, src_abs, rr=None, module=None):
     if pentry.get("profile_name") not in ("kotlin-junit", "java-junit"):
         return None if rr is None else _choice_cs_precheck(pdata, plat, rr)
     cmd = pentry.get("run_cmd") or ""
-    whys = ["還留著 init 骨架的 YOUR_MODULE 佔位"] if "YOUR_MODULE" in cmd else []
+    whys = [f"還留著 init 骨架的 {_ANDROID_SKELETON_PLACEHOLDER} 佔位"] if _ANDROID_SKELETON_PLACEHOLDER in cmd else []
     bad, basis = [], {}   # basis:整條指令的每個 gradle 段共用一本(任務 → 判成 Android 的依據;同名只留第一次的)
     for pdir, tasks in _gradle_task_list(cmd):   # 每個 gradle 段;-p 的值照 Gradle 相對平台根(執行目錄)解析,絕對路徑照用
         for t in _gradle_blocked_tasks(tasks, _under_root(pentry["root"], pdir) if pdir else pentry["root"],
