@@ -1,11 +1,11 @@
 ---
 type: project
-status: doing
+status: done
 created: 2026-12-18
 updated: 2026-12-18
 tags:
   - type/project
-  - status/doing
+  - status/done
   - scope/guards-gates
 lands_in:
   - Systems/lint-declaration-health
@@ -113,6 +113,7 @@ related:
 ### 同步清單(範圍 4)
 
 - [[Systems/lint-declaration-health]]:提醒用的掃描改成跟著建置根、層數與版本目錄的新規則;另外兩個呼叫端維持原樣與理由。
+  - 註記(2026-12-19):兩個維持原樣的呼叫端裡,`lumos init` 那一半後來由 [[Projects/初始化列出模組與多模組設定寫法_計劃]] 處理(Gradle 專案在子資料夾時平台根指過去、Android 判斷改看平台根);選指令擋 `test` 任務那一處照舊不動。
 - [[Systems/gradle模組認法]]:「兩者怎麼對,留給總路線第四批後半那份計劃決定」那一句改成這份的決定;同一篇講「Android 偵測讀版本目錄的寫死路徑」的那條 WHY 改成現況(提醒那一處已跟著建置根;另兩處照舊)。
 - [[Systems/android-e2e-acceptance]]:以 git 根為準、子資料夾版型的寫法、站錯資料夾那一擋。
 - [[Projects/Android現成檢查接上CI與推送前_計劃]]:掃建置檔那一段的「最多三層」「`gradle/libs.versions.toml`」說法。

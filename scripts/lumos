@@ -3866,6 +3866,22 @@ def run_doctor(env: Env, strict: bool, color: bool, suggest=False, ci=False, ver
                   "回報這個例外;要看是哪篇計劃,逐篇跑 lumos spec-gate <計劃> --no-run")
     print()
 
+    # Android 測試設定常見的漏寫(Projects/初始化列出模組與多模組設定寫法_計劃 範圍 4):不計入問題數、不寫帳,位置與例外的接法同 S22
+    section("S23", "Android 測試設定(提醒,不擋)")
+    try:
+        _as23 = _doctor_android_setup_lines(_vault_repo_root(env))
+        if _as23 is None:
+            print("  不適用(沒有宣告 Kotlin、Java 的測試平台)")
+        elif not _as23:
+            ok("Android 測試設定沒有看到常見的漏寫")
+        else:
+            warn_soft(_as23, f"Android 測試設定有 {len(_as23)} 處可能漏寫(不計入問題數):",
+                      "照每一行講的改 .lumos/config.json;多模組的寫法見 lumos-project-notes 的 reference〈多模組專案依模組選測試指令〉")
+    except Exception as _e23:   # 這段壞了要看得到:不印綠勾,照軟提醒印例外(同 S22)
+        warn_soft([_esc_clean(f"{_e23.__class__.__name__}: {_e23}", _DOCTOR_LINE_MAX)],
+                  "Android 測試設定這段跑到一半出錯,這次沒查完(不計入問題數):", "回報這個例外")
+    print()
+
     # ── 每支檔有家的舊帳(2026-09-11,Projects/每支檔有家_計劃 [S28]):排在合約條數那段之後、[H] 之前——
     # 軟段截斷那支測試切的是 [S] 到 [E1],插進那個窗口會被數進去而翻紅(鄰居三段同一條位置紀律)。
     _nhl = _nodehome_ledger(_vault_repo_root(env), env.vault)
@@ -5252,6 +5268,122 @@ def _doctor_metric_lines(env, root, now=None):
 
 _FACT_RECHECK_DEFAULT_DAYS = {"生產": 30, "資料庫": 90, "外部": 90, "部署": 90, "人工": 180}
 _FACT_RECHECK_UNIT_DAYS = {"天": 1, "週": 7, "月": 30}
+
+
+def _doctor_android_gradlew_line(repo_root, plat, pentry, multi):
+    """健檢 Android 測試設定段的 b:run_cmd 正好是 ./gradlew 或以它接一個空白字元開頭、平台根資料夾在而底下沒有 gradlew → 一行,否則 None。
+    只認這一種開頭:先 cd、帶路徑、-p 的寫法自己會換位置、都能跑。★不用拆指令的那一套(_detekt_walk_segments)★:它會認出
+    `cd android && ./gradlew` 後半段的 ./gradlew,而那一段的執行位置已經不是平台根,拿來判會誤報。"""
+    cmd = pentry.get("run_cmd")
+    if not isinstance(cmd, str):
+        return None
+    head = cmd.strip()
+    if not (head == "./gradlew" or (head.startswith("./gradlew") and head[len("./gradlew")].isspace())):
+        return None
+    proot = Path(pentry["root"])
+    if not proot.is_dir() or os.path.lexists(proot / "gradlew"):
+        return None
+    try:   # 兩邊都先解析再算相對路徑(單平台的平台根沒解析過,repo 路徑經過符號連結時會對不上,代碼審 r1 正確性席 F3);指到 repo 外就照絕對路徑講、候選不接前綴
+        rel = proot.resolve().relative_to(Path(repo_root).resolve()).as_posix()
+    except ValueError:
+        rel = None
+    shown = str(proot) if rel is None else rel
+    line = f"平台 {plat} 的 run_cmd 以 ./gradlew 開頭,但平台根 {shown} 底下沒有 gradlew,指令在這裡執行會找不到它"
+    found = [t for t in _gradle_layout_fs(proot)["tops"] if t]   # 去掉平台根自己:它自己有設定檔、只少 gradlew 時不算往下找到的
+    if found:
+        pre = "" if rel in (None, ".") else rel + "/"
+        line += ";往下找到的 Gradle 專案:" + "、".join(pre + t for t in found[:3])
+    if not multi:
+        return line + ";單平台寫法的平台根固定是專案根,改用多平台寫法(platforms)才能指定 root"
+    key = f"platforms.{plat}.root"
+    return line + (f";把 {key} 指過去" if found else f";{key} 要指到有 gradlew 的資料夾")
+
+
+def _doctor_android_unlisted_line(plat, pentry):
+    """健檢 Android 測試設定段的 c:平台根是 Android、有單元測試資料夾又沒列進模組指令表的模組有兩個以上 → 一行,否則 None。
+    只剩一個沒列時不印:那一個可以就是 run_cmd 服務的模組。呼叫端先確認過 run_cmd 是非空字串、表沒有錯、b 沒成立。"""
+    proot = Path(pentry["root"])
+    if not any(_KT_BUILD_ANDROID.search(b) for b in _android_build_texts(proot)):   # 先判這個,是 Android 才往下掃
+        return None
+    table = pentry.get("module_cmds") or {}
+    miss = [n for n in _gradle_layout_fs(proot)["modules"].get("", [])
+            if n not in table and _gradle_module_unit_test_dir(proot.joinpath(*n.split("/"))) is not None]
+    if len(miss) < 2:
+        return None
+    return (f"平台 {plat} 有 {len(miss)} 個有單元測試資料夾的模組沒列進 module_cmds({'、'.join(miss[:3])}{'…' if len(miss) > 3 else ''}):"
+            "它們的測試都用同一條 run_cmd 跑,指令裡寫的不是它的模組時跑不到;每個模組各寫一列"
+            "(寫法見 lumos-project-notes 的 reference〈多模組專案依模組選測試指令〉)")
+
+
+def _doctor_android_setup_load(repo_root):
+    """健檢 Android 測試設定段先判適不適用、讀設定:回 (載入結果, None) 往下查;讀不到或不適用回 (None, 要回給呼叫端的值)。
+    「有沒有宣告」不看 load_platforms 的回傳(壞 JSON、profile 打錯時它退回 C# 預設,看起來像沒宣告),問 _platform_decl_cfg:
+    沒有 repo 根、沒有設定檔、設定檔沒宣告測試平台(_platform_decl_unset)、宣告成立而沒有 Kotlin、Java 平台 → None(段不適用);
+    讀宣告丟例外 → 一行「設定讀不了」(這時分不出技術棧,不分棧都講,不替沒讀到的設定報平安);宣告不成立 → 一行。"""
+    if not repo_root:
+        return None, None
+    rr = Path(repo_root)
+    if not (rr / ".lumos" / "config.json").is_file():
+        return None, None
+    try:
+        if _platform_decl_cfg(rr) is None:
+            if _platform_decl_unset(rr):
+                return None, None
+            return None, ["設定檔的測試平台宣告不成立(最外層不是物件,或 profile 名字不認得),這段沒查"]
+    except (ValueError, OSError, TypeError, RecursionError) as e:
+        return None, [f"設定讀不了({e.__class__.__name__}),這段沒查"]
+    if not any(_platform_declares(rr, p) for p in _INIT_GRADLE_PROFILES):
+        return None, None
+    try:
+        return load_platforms(rr), None
+    except (ValueError, TypeError) as e:
+        return None, [f"設定讀不了({e.__class__.__name__}),這段沒查"]
+
+
+def _doctor_android_placeholder_lines(plat, pentry, multi):
+    """健檢 Android 測試設定段的 a:run_cmd 或模組指令表還留著 init 骨架的佔位字 → 各一行(都沒有就空清單)。"""
+    ph = _ANDROID_SKELETON_PLACEHOLDER
+    out = []
+    cmd = pentry.get("run_cmd")
+    if isinstance(cmd, str) and ph in cmd:
+        key = f"platforms.{plat}.run_cmd" if multi else "test.run_cmd"
+        out.append(f"平台 {plat} 的 run_cmd 還留著 {ph} 佔位:換成沒列進 module_cmds 的模組用的指令(通常是 app 那個模組的;設定鍵 {key})")
+    left = sorted(k for k, v in (pentry.get("module_cmds") or {}).items() if isinstance(v, str) and ph in v)
+    if left:
+        out.append(f"平台 {plat} 的 module_cmds 有 {len(left)} 列還留著 {ph} 佔位({'、'.join(left[:3])}{'…' if len(left) > 3 else ''})")
+    return out
+
+
+def _doctor_android_setup_lines(repo_root):
+    """健檢「Android 測試設定」段(S23)要印的行;None=這段不適用(Projects/初始化列出模組與多模組設定寫法_計劃 範圍 4)。
+    先判適不適用,「有沒有宣告」不看 load_platforms 的回傳(壞 JSON、profile 打錯時它退回 C# 預設,看起來像沒宣告),問 _platform_decl_cfg:
+    沒有 repo 根、沒有設定檔、設定檔沒宣告測試平台(_platform_decl_unset)、宣告成立而沒有 Kotlin、Java 平台 → None;
+    讀宣告丟例外 → 一行「設定讀不了」(這時分不出技術棧,不分棧都講,不替沒讀到的設定報平安);宣告不成立 → 一行。
+    之後對每個 Kotlin、Java 平台看四種漏寫,行的順序先種類(表有錯、佔位字沒換、平台根沒有 gradlew、多個有單元測試的模組沒列進表)再平台名:
+    預設只印三行,先看到的是最確定的。平台名、鍵、路徑、錯誤訊息都是外來文字,每一行清控制字元並截長。"""
+    pdata, early = _doctor_android_setup_load(repo_root)
+    if pdata is None:
+        return early
+    rr = Path(repo_root)
+    multi = bool(pdata.get("multiplatform"))
+    bad, a_rows, b_rows, c_rows = [], [], [], []
+    for plat in sorted(pdata["platforms"], key=str):
+        pentry = pdata["platforms"][plat]
+        if pentry.get("profile_name") not in _INIT_GRADLE_PROFILES:
+            continue
+        table_bad = bool(pentry.get("module_cmds_error"))
+        if table_bad:   # 措辭只有一個出處(殺傷力驗證、人裁、選擇點共用);第一格要整份載入結果,不是單一平台那一格
+            bad.append(_module_cmds_error_why(pdata, plat, {}))
+        cmd = pentry.get("run_cmd")
+        a_rows.extend(_doctor_android_placeholder_lines(plat, pentry, multi))
+        b_line = _doctor_android_gradlew_line(rr, plat, pentry, multi)
+        if b_line:
+            b_rows.append(b_line)
+        elif not table_bad and isinstance(cmd, str) and cmd.strip():
+            c_line = _doctor_android_unlisted_line(plat, pentry)
+            if c_line:
+                c_rows.append(c_line)
+    return [_esc_clean(ln, _DOCTOR_LINE_MAX) for ln in bad + a_rows + b_rows + c_rows]
 
 
 def _doctor_plan_sources_lines(env):
@@ -7022,6 +7154,22 @@ def _platform_decl_cfg(repo_root):
     else:
         ok = cfg.get("test_profile") in TEST_PROFILES
     return cfg if ok else None
+
+
+def _platform_decl_unset(repo_root):
+    """設定檔在、最外層是物件、但沒宣告測試平台(platforms 沒寫或是空物件,test_profile 也沒寫、是 null 或空字串)→ True:工具照 C# 預設走,不是寫錯。
+    test_profile 的口徑跟 load_test_profile 一致(它把 null 與空字串當沒設、走預設;只有空白的字串它當不認得的名字警告,這裡也不算沒設)——
+    init 偵測不到技術棧時產的空白骨架就是空字串,健檢不能把它講成寫錯(代碼審 r1 正確性席 F1)。
+    ★條件是 _platform_decl_cfg 回 None 的其中一種,兩支要一起改★:那一支回 None 時不分「沒宣告」與「宣告寫錯」(platforms 不是物件、
+    profile 名字不認得…),健檢的 Android 測試設定段要分開講,所以多這一支。讀不了照樣丟例外,由呼叫端接;沒有設定檔回 False。"""
+    p = Path(repo_root) / ".lumos" / "config.json"
+    if not p.is_file():
+        return False
+    cfg = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(cfg, dict):
+        return False
+    plats = cfg.get("platforms")
+    return (plats is None or (isinstance(plats, dict) and not plats)) and not cfg.get("test_profile")
 
 
 def _platform_declares(repo_root, profile_name):
@@ -28986,14 +29134,24 @@ def _fix_check_template(env, rr, loop_id, round_id):
 
 def _fix_changed_tests(tree, changed, cache):
     """base..修正後改到的檔裡有沒有專案測試檔(用 _walk_test_files 那套判法:測試設定的副檔名、檔名錨、內容標記;不做測試名對檔)。
-    只在「標了已修但沒有改動」時才算,同一次核對算一次(cache)。判不了(設定讀不懂)當沒有,不接提示。"""
+    只在「標了已修但沒有改動」時才算,同一次核對算一次(cache)。走平台資料(load_platforms):每個平台用自己的根與測試設定各走一次、
+    取聯集(多平台寫法最上層沒有 test_profile 時原本會當成 C#,[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]]);逐平台各自判,
+    平台根在被核對的樹外的那個平台略過、不清空其他平台(呼叫端把它標成「釘不住版本」)。測試檔路徑相對被核對的樹。
+    壞設定到不了這裡(呼叫端先 load_platforms、讀不懂就回 2);外層的「算不出就當沒有」只為意外例外。"""
     if "tests" not in cache:
+        found = set()
         try:
-            root = Path(tree)
-            prof = load_test_profile(root)
-            cache["tests"] = {Path(p).resolve().relative_to(root.resolve()).as_posix() for p, _t in _walk_test_files(root, prof, with_path=True)}
+            root = Path(tree).resolve()
+            for pe in load_platforms(root)["platforms"].values():
+                try:
+                    proot = Path(os.path.realpath(str(pe.get("root") or root)))
+                    proot.relative_to(root)
+                    found |= {Path(p).resolve().relative_to(root).as_posix() for p, _t in _walk_test_files(proot, pe["profile"], with_path=True)}
+                except ValueError:   # 平台根(或它底下的檔經連結)在樹外:這個平台略過
+                    continue
         except Exception:
-            cache["tests"] = set()
+            found = set()
+        cache["tests"] = found
     return bool(cache["tests"] & set(changed))
 
 
@@ -33178,6 +33336,43 @@ def _kill_fail_excerpt(out, wt, home=None):
     return "\n".join(picked)[:_KILL_EXCERPT_MAX]
 
 
+_KILL_GRADLE_TESTS_L1 = ("Problem configuring task ", " from command line.")
+_KILL_GRADLE_TESTS_L2 = "> Unknown command-line option '--tests'."
+
+
+def _kill_gradle_tests_hint(out):
+    """一次執行的輸出裡,Gradle 回報「這個任務不收 --tests」→ 一句改法,沒有回空字串(Projects/模組種類看旁證與任務不收篩選要講_計劃〈事後翻譯〉)。
+    認相鄰的兩行(整行比對):`Problem configuring task <任務> from command line.` 與 `> Unknown command-line option '--tests'.`;
+    先剝 ESC [ 開頭的終端控制序列(_SS_ANSI_RE:顏色、游標移動、清行——主控台開成色彩模式時第二行的 `> ` 會被色碼夾住),
+    照 _kill_fail_excerpt 的切法逐行看(\\n 切、行尾 \\r 去掉);不對整份輸出跑跨行的正則(輸出上限 256KB,病態輸入會是平方級)。
+    任務最後一段正好是 test 的講改成帶變體的單元測試任務;其他任務(check、裝置測試)只講它不是單一的測試任務。
+    事前檢查(_gradle_blocked_tasks)認不出的寫法——建置檔只有自家外掛名又沒有旁證、模組另外指定資料夾、-p 的寫法——靠這一句講。"""
+    head, tail = _KILL_GRADLE_TESTS_L1
+    prev = None
+    for ln in _SS_ANSI_RE.sub("", out or "").split("\n"):
+        ln = ln.rstrip("\r")
+        if ln == _KILL_GRADLE_TESTS_L2 and prev is not None:
+            task = prev[len(head):-len(tail)]
+            name = _kill_esc(task)[:60]
+            if task.rsplit(":", 1)[-1] == "test":
+                return (f"Gradle 回報任務 {name} 不收 --tests:測試指令的任務改成帶變體的單元測試任務(例 test<Variant>UnitTest;"
+                        "有 flavor 時 test<Flavor>DebugUnitTest;./gradlew tasks --all 看實際名稱)")
+            return f"Gradle 回報任務 {name} 不收 --tests:它不是單一的測試任務,測試指令改用收 --tests 的那一個(./gradlew tasks --all 看實際名稱)"
+        prev = ln if ln.startswith(head) and ln.endswith(tail) and len(ln) > len(head) + len(tail) else None
+    return ""
+
+
+def _kill_base_red_hint(detail, excerpt, out):
+    """基準不綠那一列的說明欄與失敗摘錄 → (說明欄, 失敗摘錄):輸出裡有 Gradle「任務不收 --tests」那兩行時,說明欄後面接 `;` 加改法那一句、
+    失敗摘錄把那一句放第一行再整個截 _KILL_EXCERPT_MAX(那一句在最前面不會被截掉);沒有時兩欄原樣回。
+    組基準不綠結果列的兩處(cmd_guard_kill 逐支跑、_kill_merge_emit)共用。兩欄都放:guard kill 印說明欄、人裁先印摘錄再印說明欄、
+    選擇點取「失敗摘錄,沒有才退回說明欄」(_choice_kill_judge),只放一欄會有一條路看不到。"""
+    hint = _kill_gradle_tests_hint(out)
+    if not hint:
+        return detail, excerpt
+    return f"{detail};{hint}", (f"{hint}\n{excerpt}" if excerpt else hint)[:_KILL_EXCERPT_MAX]
+
+
 def _kill_res_excerpts(res, attr_excerpt, out, wt):
     """壞法那一次的結果列補摘錄(原地改):有歸因摘錄就放 attr_excerpt(原本在 cmd_guard_kill 裡的那一段);判定是弱證據
     (_KILL_EXCERPT_VERDICTS)就放失敗摘錄 fail_excerpt(範圍 6;既有 tail 欄不動)。"""
@@ -34748,9 +34943,13 @@ class _ChoiceCsRun:
     (None=還沒暖身成功)、每條基準指令的附帶資訊 info[cmd] = {"why": 基準不綠要多講的原因, "seen": 同名用的 {方法名: 類別集合},
     "res": 基準那一次離開碼 0 時的結果(看綁定的那支有沒有被執行用;整套一起跑時同一條指令守好幾支測試,要各看各的)}。"""
 
-    def __init__(self, row, deadline, scratch, wt):
+    def __init__(self, row, deadline, scratch, wt, reuse=True):
         self.row, self.deadline, self.scratch, self.wt = row, deadline, scratch, wt
         self.warm, self.info = None, {}
+        # 同一份壞版只建置一次(Projects/CSharp改壞檢查同一壞法只建置一次_計劃 範圍 1 到 3):built 是「上一次 dotnet 呼叫建置的是哪一份壞版」的記號
+        # (被改的那支檔解開連結後的路徑, 寫進去的壞版全文),沒有把握就是 None;reuse 是沿用開不開(建物件的那一行讀環境變數後傳進來,恰好是 1 才關);
+        # mut_timeout 是 run_mut 最後那一次 dotnet 實際用的逾時上限(迴圈記逾時那一列的秒數用)
+        self.built, self.reuse, self.mut_timeout = None, bool(reuse), None
 
     def remaining(self):
         return None if self.deadline is None else self.deadline - time.monotonic()
@@ -34765,7 +34964,9 @@ class _ChoiceCsRun:
     def run(self, cmd, cwd, timeout):
         """跑一次:帶語言表那一列的環境變數(值是 None 的那個填這一次專用的新結果資料夾)、截斷時保留錯誤行 → (rc, 輸出, 耗時, 逾時, 結果或 None)。
         結果資料夾每次新建在隔離工作樹之外(工作樹上層那個暫存資料夾;沒有就系統暫存區),讀完就刪;逾時、中斷、例外的路也刪。逾時那次不讀結果。
-        建夾、填環境變數、跑、讀、刪都在共用的 _cs_trx_run(合約測試閘是它的第二個使用者),這裡只給選擇點這邊的參數。"""
+        建夾、填環境變數、跑、讀、刪都在共用的 _cs_trx_run(合約測試閘是它的第二個使用者),這裡只給選擇點這邊的參數。
+        每次呼叫先把「上一次建置的是哪一份壞版」的記號清成空:基準與暖身走這裡、建置的是原版;壞法那一次由 run_mut 在跑完之後照條件重新設。"""
+        self.built = None
         return _cs_trx_run(cmd, cwd, timeout, self.row["keep_re"], self.row, "lumos-trx-", self.scratch)
 
     def baseline(self, cmd, cwd, limit, hk):
@@ -34793,6 +34994,37 @@ class _ChoiceCsRun:
         info["seen"] = _choice_cs_seen(res)
         return rc, tail, el, to
 
+    def _mut_once(self, cmd, cwd, b_elapsed, floor):
+        """壞法的一次 dotnet 呼叫:逾時上限當場算(每跑一次算一次,剩下的總時限會變少)、記在 mut_timeout → run 的五格加「是不是被期限壓小」。"""
+        self.mut_timeout, cut = _choice_cs_mut_timeout(b_elapsed, floor, self.warm, self.remaining())
+        return (*self.run(cmd, cwd, self.mut_timeout), cut)
+
+    def run_mut(self, cmd, cwd, mark, mt_ok, has_method, b_elapsed, floor, hk):
+        """壞法那一次(Projects/CSharp改壞檢查同一壞法只建置一次_計劃 範圍 1 到 3)→ (rc, 輸出, 耗時, 逾時, 結果或 None, 逾時上限是不是被期限壓小,
+        要不要在還原之後停)。mark 是這一次寫進去的(檔的真實路徑, 壞版全文);mt_ok 是這次寫檔之後「修改時間有沒有錯開」的結果;has_method 是 run_cmd 含不含 {method}。
+        沿用:上一次 dotnet 呼叫建置的就是同一份壞版(記號相同)、mt_ok、has_method、指令裡恰好一處 dotnet test、沒被環境變數關掉,五件都成立就在
+        dotnet test 後面插 --no-build 跑(插好的字串只拿去執行,回給呼叫端判定、當鍵的仍是它手上的原指令);少一件就照原指令跑。
+        沿用的那一次:逾時 → 不重跑、記號清空;有結果而且至少一筆被執行 → 記號留著;其他(沒有結果)→ 記號清空、照原指令重跑一次、只回重跑那一次的——
+        重跑之前有人要求停下或剩下的總時限已用完就不重跑、第七格回真(檔這時還是壞版,所以不在這裡丟停止,由迴圈還原之後走 _choice_cs_halt)。
+        照原指令跑的那一次(含重跑):沒逾時、有結果而且至少一筆被執行、輸出沒有編譯錯誤行(兩個測試專案只有一個編不過時另一個照樣寫出結果檔)、mt_ok,
+        四件都成立才把記號設成 mark,不然留空(run 已清)。"""
+        prev = self.built
+        nb = _choice_cs_no_build_cmd(cmd) if self.reuse and prev is not None and prev == mark and mt_ok and has_method else None
+        if nb is not None:
+            rc, tail, el, to, res, cut = self._mut_once(nb, cwd, b_elapsed, floor)
+            if to:
+                return rc, tail, el, to, res, cut, False
+            if res is not None and res["ran"] > 0:
+                self.built = mark
+                return rc, tail, el, to, res, cut, False
+            rem = self.remaining()
+            if (hk.should_stop is not None and hk.should_stop()) or (rem is not None and rem <= 0):
+                return rc, tail, el, to, res, cut, True
+        rc, tail, el, to, res, cut = self._mut_once(cmd, cwd, b_elapsed, floor)
+        if not to and res is not None and res["ran"] > 0 and mt_ok and not self.row["compile_err_re"].search(tail or ""):
+            self.built = mark
+        return rc, tail, el, to, res, cut, False
+
     def base_why(self, cmd, bound):
         """這條基準指令對綁定的這支測試算不算沒有結果 → 原因或空字串。整次沒有結果(info 的 why)優先;否則看基準那一次的結果裡綁定的那支
         有沒有一筆真的執行過(只有離開碼 0、沒逾時那次留了結果;不綠的那次本來就記基準不綠)。暖身只看整次有沒有結果,不看綁定的那支。"""
@@ -34816,6 +35048,11 @@ _CHOICE_CS_BLAME_HANG = ("--blame-hang", "--blame-hang-timeout", "--blame-hang-d
 # 括號、分號、直線、&、反引號、> 緊接著都認得到(第二次找錯 M2:原本只收空白、引號、=、: 時 `(dotnet test --no-build)`、`--no-build|cat` 都放行)。
 # 前界另外不收 ~:篩選值 `Name~--no-build` 不是選項(計劃 S6 明寫不擋)。判錯的方向只會是多擋
 _CHOICE_CS_OPT_L, _CHOICE_CS_OPT_R = r"(?<![A-Za-z0-9_~-])", r"(?![A-Za-z0-9_-])"
+# 「不建置、直接跑上一次建置結果」的旗標:開跑前檢查擋使用者自己寫的、工具自己沿用建置時插的(_choice_cs_no_build_cmd),字面共用這一個
+_CHOICE_CS_NO_BUILD = "--no-build"
+# 指令裡的 `dotnet test`:既有認「叫到 dotnet」的樣式(_DOTNET_CMD_RE)後面一個以上的空白或 tab 再接 test,test 後面要是空白、tab 或字串結尾
+# (`dotnet test.cs`、`dotnet testx`、`dotnet test-foo`、`dotnet test;` 都不算——判錯的方向是少省)
+_CHOICE_CS_TEST_VERB_RE = re.compile(_DOTNET_CMD_RE.pattern + r"[ \t]+test(?=[ \t]|\Z)")
 
 
 def _choice_cs_cmd_problem(run_cmd):
@@ -34831,7 +35068,7 @@ def _choice_cs_cmd_problem(run_cmd):
     def has(opt):
         return re.search(_CHOICE_CS_OPT_L + re.escape(opt) + _CHOICE_CS_OPT_R, run_cmd) is not None
     whys = []
-    if has("--no-build"):
+    if has(_CHOICE_CS_NO_BUILD):
         whys.append("帶了 `--no-build`:壞法編不過時會拿上一次的舊 dll 跑出綠燈;拿掉 `--no-build`、讓 `dotnet test` 自己建置"
                     "(`dotnet build && dotnet test --no-build` 這種先建置的寫法也一樣)")
     if has("--no-restore"):
@@ -34854,6 +35091,17 @@ def _choice_cs_cmd_problem(run_cmd):
     elif hang and not vals:
         whys.append(f"帶了 `{hang[0]}` 而沒有 `--blame-hang-dump-type none`:每個掛住的壞法會寫一個幾 GB 的傾印檔;加上 `--blame-hang-dump-type none`")
     return whys
+
+
+def _choice_cs_no_build_cmd(cmd):
+    """展開後的指令 → 在 `dotnet test` 後面插好 ` --no-build` 的字串;指令裡不是恰好一處 `dotnet test`(零處:包裝腳本;兩處以上)回 None
+    (Projects/CSharp改壞檢查同一壞法只建置一次_計劃 範圍 2)。旗標緊接在 test 這個字後面,不放尾端(尾端可能是 `--` 之後交給測試程式的參數)。
+    不解析 shell:引號或註解裡剛好也有一處時算兩處、不插。只給 _ChoiceCsRun.run_mut 在確定上一次建置的是同一份壞版時用,不經過開跑前檢查。"""
+    hits = list(_CHOICE_CS_TEST_VERB_RE.finditer(cmd)) if isinstance(cmd, str) else []
+    if len(hits) != 1:
+        return None
+    at = hits[0].end()
+    return cmd[:at] + " " + _CHOICE_CS_NO_BUILD + cmd[at:]
 
 
 def _choice_cs_precheck(pdata, plat, rr):
@@ -35055,7 +35303,8 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
             baselines = {}
             # 選擇點的 C# 跑法對這個平台開不開(沒開是 None,下面每一步都走原本的路)
             cr_row = _choice_run_row(choice_run, repo_root, pentry, cr_decl)
-            cr = None if cr_row is None else _ChoiceCsRun(cr_row, deadline, getattr(_iw, "scratch", None), wt)
+            cr = None if cr_row is None else _ChoiceCsRun(cr_row, deadline, getattr(_iw, "scratch", None), wt,
+                                                          reuse=os.environ.get("LUMOS_SKIP_CHOICE_CS_REUSE") != "1")   # 只認 1,其他值與沒設一樣
             mstate = _tree["mstate"]   # 跟著樹走:同一棵樹的各組共用一本,換樹才新開
             # 合併快篩(選用):能合併的平台組由 _kill_merge_iter 先量齊基準、每個壞法先跑一次合併呼叫,判全部存活的壞法不再交給下面這段;
             # 沒過的照原順序交出來,由下面這段逐支流程一字不改地跑
@@ -35092,11 +35341,12 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
                 b_rc, b_tail, b_elapsed, b_to, b_unsure = baselines[cmd]
                 cr_red = [] if cr is None else cr.base_red(cmd, run_cmd, method)   # 選擇點的 C# 跑法:離開碼 0 但沒有結果(含綁定的那支沒被執行)也算基準不綠
                 if b_to or b_rc != 0 or (cr is not None and cr.base_why(cmd, method)):
-                    results.append({**r, "platform": plat, "verdict": "abort",
-                                    "detail": f"baseline 非綠(rc={b_rc}{',但沒有結果' if cr_red and b_rc == 0 and not b_to else ''}){note_ws}"
-                                              + "".join(f";{w}" for w in cr_red), "tail": b_tail[-200:],
-                                    # 選擇點的 C# 跑法:離開碼 0、只因沒有結果記不綠時,綠燈那次的輸出沒有失敗可摘,不接建置輸出的尾巴
-                                    "fail_excerpt": "\n".join([*cr_red, *(() if cr_red and b_rc == 0 and not b_to else (_kill_fail_excerpt(b_tail, wt),))])})
+                    # 選擇點的 C# 跑法:離開碼 0、只因沒有結果記不綠時,綠燈那次的輸出沒有失敗可摘,不接建置輸出的尾巴
+                    # Gradle 回報任務不收 --tests 時兩欄另帶一句改法(_kill_base_red_hint)
+                    b_detail, b_excerpt = _kill_base_red_hint(
+                        f"baseline 非綠(rc={b_rc}{',但沒有結果' if cr_red and b_rc == 0 and not b_to else ''}){note_ws}" + "".join(f";{w}" for w in cr_red),
+                        "\n".join([*cr_red, *(() if cr_red and b_rc == 0 and not b_to else (_kill_fail_excerpt(b_tail, wt),))]), b_tail)
+                    results.append({**r, "platform": plat, "verdict": "abort", "detail": b_detail, "tail": b_tail[-200:], "fail_excerpt": b_excerpt})
                     continue
                 if cr is not None:   # 選擇點的 C# 跑法:基準之後、套壞法之前查一次要不要停(檔還沒改;代碼審 r1 r1)
                     _choice_cs_stop_check(hk)
@@ -35144,12 +35394,15 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
                 if mt_ok:
                     mstate["unsure"].discard(target)
                 mt_ok = mt_ok and not mstate["unsure"] and not b_unsure
+                m_halt = False
                 if cr is None:
                     m_timeout, m_cut, m_res = max(b_elapsed * 5, floor), False, None
                     m_rc, m_tail, _me, m_to = _kill_run(cmd, run_dir, m_timeout)
-                else:   # 選擇點的 C# 跑法:逾時跟暖身耗時取大、跟剩下的時限取小;帶環境變數、讀結果檔
-                    m_timeout, m_cut = _choice_cs_mut_timeout(b_elapsed, floor, cr.warm, cr.remaining())
-                    m_rc, m_tail, _me, m_to, m_res = cr.run(cmd, run_dir, m_timeout)
+                else:   # 選擇點的 C# 跑法:逾時跟暖身耗時取大、跟剩下的時限取小(入口自己算);帶環境變數、讀結果檔;
+                    # 上一次建置的就是同一份壞版時沿用那次建置(入口自己插 --no-build),這裡手上的 cmd 一直是原指令
+                    m_rc, m_tail, _me, m_to, m_res, m_cut, m_halt = cr.run_mut(cmd, run_dir, (target, mutated), mt_ok, "{method}" in run_cmd,
+                                                                             b_elapsed, floor, hk)
+                    m_timeout = cr.mut_timeout
                 mstate["r"] = int(time.time())
                 # 還原(_kill_revert:先等新的一秒——測試跑得快時,還原寫回的檔可能跟壞法同一秒、同大小,下一條改別的檔、測試卻 import 這支時會吃到壞法的快取;
                 # 還原解開連結後實際被改的那支檔(照字面認路徑):原本用配方寫的字串,file 是連結時只還原連結本身、
@@ -35161,7 +35414,8 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
                     break   # 樹已髒,本組終止(worktree 在 finally 清)
                 if not rv:
                     mt_ok = False   # 還原沒錯開:這支檔重寫成功之前,這一組後面每一條都記弱證據(_kill_revert 已加進 unsure)
-                if m_to and m_cut:   # 被期限壓小的逾時截斷(檔已還原):照時限到記成沒跑,不記逾時
+                # 被期限壓小的逾時截斷,或沿用建置失敗後不能重跑(有人要求停下、總時限用完):檔已還原,照時限到記成沒跑,不記判定
+                if (m_to and m_cut) or m_halt:
                     _choice_cs_halt(hk)
                 attr_excerpt = ""
                 cr_note, cr_comp = "", False
@@ -36816,6 +37070,10 @@ def _kill_merge_off(mg, plat, why, need=None, quiet=False, note=""):
     print(f"⚠ {_kill_esc(_kill_gkey_label(plat))}:這次不合併({why}),照逐支跑{hint}", file=sys.stderr)
 
 
+_KILL_MERGE_GRADLE_NOTE = ("合併快篩只認這一種寫法:整條指令一個 Gradle 段、裡面恰好一個帶模組路徑的任務 test 或 test<變體>UnitTest、"
+                           "用 --tests 帶一個 {method};其他寫法(例:跨平台的 jvmTest、兩個 Gradle 段)照逐支跑,判定不受影響")
+
+
 def _kill_merge_ready(mg, c, methods):
     """這個平台組這次能不能合併(〈做法〉1;任一不成立 → None,照現在逐支、基準用到才量)→ 合併形狀(_choice_merge_shape 加 rdir、tq) 或 None。
     不成立時交 _kill_merge_off 記原因並印一行(Projects/選擇點變異加速第二段_計劃 做法 3;前一份計劃的「不印字」已被取代)。
@@ -36826,8 +37084,11 @@ def _kill_merge_ready(mg, c, methods):
     shape = _choice_merge_shape(c.run_cmd)
     if shape is None:   # C# 平台從來不合併:講明只認 Gradle,免得以為改 run_cmd 就能合併(C# 實驗小修第二批 21)
         cs = _bound_is_cs((c.pentry or {}).get("profile_name"))   # 「算不算 C#」只在 _bound_is_cs 判(代碼審 r1 架構對齊)
-        return _kill_merge_off(mg, c.gkey, "指令形狀不支援",
-                               note="合併快篩只認 Gradle 單元測試任務,C# 平台一律逐支跑,改 run_cmd 也不會合併" if cs else "")
+        # 不是 C# 而測試指令是 Gradle 指令:講明合併快篩只認哪一種寫法(跨平台的 jvmTest、兩個 Gradle 段這類照逐支跑;
+        # Projects/模組種類看旁證與任務不收篩選要講_計劃〈合併那一行〉);不是 Gradle 的指令照舊只印原句
+        note = ("合併快篩只認 Gradle 單元測試任務,C# 平台一律逐支跑,改 run_cmd 也不會合併" if cs
+                else _KILL_MERGE_GRADLE_NOTE if _gradle_task_list(c.run_cmd) else "")
+        return _kill_merge_off(mg, c.gkey, "指令形狀不支援", note=note)
     pre, why = _kill_merge_pre(c, shape, methods)
     if pre is None:
         return _kill_merge_off(mg, c.gkey, why)
@@ -37178,8 +37439,8 @@ def _kill_merge_emit(c, chunk, restored, tail, nf, lane):
         method = _kill_method_name(r.get("test", ""), c.pdata)
         b_rc, b_tail, _b_el, b_to, _bu = c.baselines[_run_cmd_expand(c.run_cmd, method, name_filter=nf)]
         if b_to or b_rc != 0:
-            c.results.append({**r, "platform": c.plat, "verdict": "abort", "detail": f"baseline 非綠(rc={b_rc})", "tail": b_tail[-200:],
-                              "fail_excerpt": _kill_fail_excerpt(b_tail, c.wt)})
+            b_detail, b_excerpt = _kill_base_red_hint(f"baseline 非綠(rc={b_rc})", _kill_fail_excerpt(b_tail, c.wt), b_tail)
+            c.results.append({**r, "platform": c.plat, "verdict": "abort", "detail": b_detail, "tail": b_tail[-200:], "fail_excerpt": b_excerpt})
             continue
         if method not in in_lane:
             back.append(r)
@@ -44651,8 +44912,9 @@ def _init_test_profile(tp, root):
 
 # Android 專案的單支單元測試要對變體任務加 --tests(頂層 test 不收 --tests),任務是每模組、每 flavor 各一條,工具不猜:
 # 骨架給格式、模組用 YOUR_MODULE 佔位(不用角括號:在 shell 是轉向),說明裡講 flavor 與 tasks --all(Projects/人裁殺傷力在真實Android專案跑得起來_計劃 範圍 3)
-_ANDROID_SKELETON_RUN_CMD = "./gradlew :YOUR_MODULE:testDebugUnitTest --tests '*{method}'"
-_ANDROID_SKELETON_NOTE = ("偵測到 Android 專案:run_cmd 的 YOUR_MODULE 換成測試所在模組(例 app、feature:search);"
+_ANDROID_SKELETON_PLACEHOLDER = "YOUR_MODULE"   # 骨架指令、事前檢查、健檢共用這一個字(C# 那邊是 _CS_SKELETON_PLACEHOLDER)
+_ANDROID_SKELETON_RUN_CMD = "./gradlew :" + _ANDROID_SKELETON_PLACEHOLDER + ":testDebugUnitTest --tests '*{method}'"
+_ANDROID_SKELETON_NOTE = ("偵測到 Android 專案:run_cmd 的 " + _ANDROID_SKELETON_PLACEHOLDER + " 換成測試所在模組(例 app、feature:search);"
                           "有 product flavor 時任務名是 test<Flavor>DebugUnitTest,用 ./gradlew tasks --all 看實際名稱。")
 
 
@@ -44709,6 +44971,63 @@ def _init_cs_warn(cs_note, cfg_path):
         print(f"  ⚠ C# 的測試指令要你指定跑哪一支:{cs_note}(改 {cfg_path} 的 run_cmd)")
 
 
+# Android 多模組與 Gradle 專案在子資料夾(Projects/初始化列出模組與多模組設定寫法_計劃):工具列出看到的、不替人挑也不替人填 Gradle 路徑
+_INIT_GRADLE_PROFILES = ("kotlin-junit", "java-junit")
+_ANDROID_MODULES_KEY = "_module_cmds_骨架"   # 底線開頭:load_platforms 不讀,不生效;人照說明把要的列搬進 module_cmds
+_ANDROID_MODULES_NOTE = ("{head}:run_cmd 是沒列進表的模組用的指令,先把它的 " + _ANDROID_SKELETON_PLACEHOLDER + " 換成最主要那個模組的 Gradle 路徑(通常是 app);"
+                         "其他有測試的模組各搬一列到 {where}," + _ANDROID_SKELETON_PLACEHOLDER + " 換成那個模組的 Gradle 路徑"
+                         "(多半是資料夾各段用冒號接起來,core/money 是 core:money;設定檔改過模組位置的照實際的填),"
+                         "純 Kotlin、Java 的模組任務改成 test;搬完把 " + _ANDROID_MODULES_KEY + " 整個刪掉。{tail}")
+_ANDROID_ROOTS_NOTE = ("往下找到 {n} 個 Gradle 專案({cands}):沒有替你挑平台根(不只一個,或資料夾名字含設定檔路徑不收的字元)。"
+                       "要用哪一個,改用多平台寫法(platforms)、把那個平台的 root 指過去。")
+
+
+def _init_gradle_root(root, layout):
+    """骨架的 Kotlin、Java 平台根(相對 repo 根的路徑):repo 根自己有設定檔或建置檔 → "."(不看底下);否則往下找到的頂層建置根
+    (layout 是 _gradle_layout_fs(repo 根) 的結果)裡,路徑過得了設定檔的相對路徑規則(_e2e_relpath_err)而且能編成 UTF-8 的正好一個 → 那一個;
+    其餘(零個、不只一個、唯一的那個名字不能用)→ "."。不挑的時候要講的那一句由 _init_gradle_roots_note 給。"""
+    if "" in layout["roots"] or _gradle_has_build(str(root)):
+        return "."
+    ok = [t for t in layout["tops"] if _init_root_writable(t)]
+    return ok[0] if len(ok) == 1 else "."
+
+
+def _init_root_writable(rel):
+    """這個相對路徑能不能寫進設定檔的 root:過得了相對路徑規則、能編成 UTF-8(資料夾名含壞位元組時寫設定檔會失敗)。"""
+    try:
+        rel.encode("utf-8")
+    except UnicodeError:
+        return False
+    return _e2e_relpath_err(rel, "root") is None
+
+
+def _init_gradle_roots_note(root, layout, picked):
+    """沒有替人挑平台根、而往下其實找到了 Gradle 專案 → _請先確認 要多的那一句(候選照過濾之前的頂層建置根列:人要看到全部;
+    列法同 _init_cs_note:最多 8 個、名字經 _kill_esc 截 80 字);挑到了、repo 根自己就是、或一個都沒找到 → 空字串。"""
+    tops = layout["tops"]
+    if picked != "." or not tops or "" in layout["roots"] or _gradle_has_build(str(root)):
+        return ""
+    more = f" 等 {len(tops)} 個" if len(tops) > 8 else ""
+    return _ANDROID_ROOTS_NOTE.format(n=len(tops), cands="、".join(_kill_esc(t)[:80] for t in tops[:8]) + more)
+
+
+def _init_module_rows(plat_root, layout):
+    """骨架要列的模組資料夾(相對平台根)→ (清單, 被濾掉幾個, 有沒有被截斷)。清單取平台根自己那一份(layout 是 _gradle_layout_fs(平台根)
+    的結果,巢狀獨立建置的模組不算);每個先問模組指令表載入時檢查鍵的同一支(_module_cmds_key_issue),過不了的不列——
+    列了人搬進表也會被載入擋下,名字含壞位元組的還會讓設定檔寫不出來。"""
+    names = layout["modules"].get("", [])
+    kept = [n for n in names if _module_cmds_key_issue({n: _ANDROID_SKELETON_RUN_CMD}, n, plat_root)[0] is not None]
+    return kept, len(names) - len(kept), "" in layout["truncated"]
+
+
+def _init_modules_note(n, dropped, truncated, wheres, cap=200):
+    """骨架列了模組時 _請先確認 多的那一句(整份只接一次)。n 是列出來的個數;wheres 是表要寫在哪幾個設定鍵。"""
+    head = (f"這個專案的模組資料夾超過 {cap} 個,只看了照名字排序的前 {cap} 個,列在 {_ANDROID_MODULES_KEY}" if truncated
+            else f"這個專案有 {n} 個模組資料夾,列在 {_ANDROID_MODULES_KEY}")
+    tail = f"(另有 {dropped} 個資料夾的名字含模組指令表不收的字元,沒列)" if dropped else ""
+    return _ANDROID_MODULES_NOTE.format(head=head, where="、".join(wheres), tail=tail)
+
+
 # 平台有自己的接入清單時,init 預告那一行多指一句(C# 實驗 G/J:CLAUDE.md 紀律區塊沒有 C# 指路,接入步驟散在技能文件各節)。
 # 不併進 _CHOICE_LANGS:那張是選擇點的執行設定,這裡只是給人看的指路字串(代碼審 r1 架構對齊)
 _INIT_ONBOARD_HINT = {"csharp-xunit": ";接入步驟看 csharp-idioms 技能的〈接入清單〉一節"}
@@ -44748,6 +45067,90 @@ def _init_android_probe(root):
     return probe
 
 
+class _InitGradleScan:
+    """init 骨架用的 Gradle 掃描:骨架裡有 Kotlin、Java 平台、第一次用到才往下掃 Gradle 樹(別的技術棧不多走這一趟);
+    掃過的版面與 Android 探針都只做一次。幾個方法共用同一份快取,所以用小類別裝(同 _KillTrees 的寫法;代碼審 r1 架構對齊席 A1:
+    原本回傳裝小函式的字典,專案裡沒有先例)。scanned 回答「找過 Gradle 專案的根沒有」——沒找過代表骨架裡沒有 Kotlin、Java 平台,
+    不列模組也不講建置根。"""
+
+    def __init__(self, root):
+        self.root = root
+        self.layouts, self.probes, self._groot = {}, {}, None
+
+    def plat_dir(self, rel):
+        return Path(self.root) if rel == "." else Path(self.root).joinpath(*rel.split("/"))
+
+    def layout_of(self, rel):
+        if rel not in self.layouts:
+            self.layouts[rel] = _gradle_layout_fs(self.plat_dir(rel))
+        return self.layouts[rel]
+
+    def gradle_root(self):
+        if self._groot is None:
+            self._groot = _init_gradle_root(self.root, self.layout_of("."))
+        return self._groot
+
+    def android(self):   # Android 判斷看平台根(平台根是 "." 時跟原本逐字相同)
+        rel = self.gradle_root()
+        if rel not in self.probes:
+            self.probes[rel] = _init_android_probe(self.plat_dir(rel))
+        return self.probes[rel]()
+
+    def root_for(self, tp):   # 多平台骨架裡這個平台的 root:Kotlin、Java 平台用 Gradle 專案的根,其他平台是 "."
+        return self.gradle_root() if tp in _INIT_GRADLE_PROFILES else "."
+
+    @property
+    def scanned(self):
+        return self._groot is not None
+
+
+def _init_gradle_subdir_body(body, tp, gradle_root):
+    """單平台骨架遇到 Gradle 專案在子資料夾:單平台寫法沒有地方寫平台根,改用多平台寫法、只有這一段,root 指過去。
+    不是 Kotlin、Java 平台,或 Gradle 專案就在 git 根,原樣回傳(不往下掃)。"""
+    if tp not in _INIT_GRADLE_PROFILES or gradle_root() == ".":
+        return body
+    plat = tp.split("-")[0]
+    return {"default_platform": plat,
+            "platforms": {plat: {"profile": tp, "root": gradle_root(), "run_cmd": body["test"]["run_cmd"],
+                                 "_推測": body["_推測"] + f";Gradle 專案在 {_kill_esc(gradle_root())[:80]},所以用多平台寫法把 root 指過去"}},
+            **{k: v for k, v in body.items() if k not in ("_推測", "test_profile", "test")}}
+
+
+def _init_skeleton_done(cfg_path, mod_n, mod_note, roots_note, scan):
+    """init 寫完骨架之後在終端印:寫了哪份骨架一行(一定有),列了模組骨架表多一行、
+    找到不只一個 Gradle 專案沒替人挑平台根再多一行(同 _init_cs_warn 在函式裡直接印)。"""
+    print(f"  ✓ 設定骨架 {cfg_path}(★技術棧是推測的,請開檔確認★——猜錯會讓測試掃描與符號檢查靜默失效)")
+    if mod_note:
+        print(f"  ⚠ 多模組:找到 {mod_n} 個模組資料夾,模組指令表的骨架在 {cfg_path} 的 {_ANDROID_MODULES_KEY},照 _請先確認 的說明搬")
+    if roots_note:
+        print(f"  ⚠ 找到 {len(scan.layout_of('.')['tops'])} 個 Gradle 專案,沒有替你挑平台根:看 {cfg_path} 的 _請先確認")
+
+
+def _init_module_skeleton(root, body, scan):
+    """Android 多模組:每個帶佔位字指令的 Kotlin、Java 平台,模組資料夾有兩個以上就列一份不生效的骨架表(就地寫進 body);
+    說明整份只一次。回傳 (列了幾個模組, 模組說明, 建置根說明);骨架裡沒有 Kotlin、Java 平台(沒掃過)三者都是空的。"""
+    if not scan.scanned:
+        return 0, "", ""
+    rel = scan.gradle_root()
+    multi = "platforms" in body
+    segs = ([(f"platforms.{k}.module_cmds", v) for k, v in body["platforms"].items() if isinstance(v, dict)] if multi
+            else [("test.module_cmds", body)])
+    mod_n, mod_wheres, mod_note = 0, [], ""
+    for where, holder in segs:
+        cmd = holder.get("run_cmd") if multi else (holder.get("test") or {}).get("run_cmd")
+        prof = holder.get("profile") if multi else holder.get("test_profile")
+        if prof not in _INIT_GRADLE_PROFILES or cmd != _ANDROID_SKELETON_RUN_CMD:
+            continue
+        kept, dropped, truncated = _init_module_rows(scan.plat_dir(rel), scan.layout_of(rel))
+        if len(kept) < 2:
+            continue
+        holder[_ANDROID_MODULES_KEY] = {n: _ANDROID_SKELETON_RUN_CMD for n in kept}
+        mod_n = len(kept)
+        mod_wheres.append(where)
+        mod_note = _init_modules_note(len(kept), dropped, truncated, mod_wheres)
+    return mod_n, mod_note, _init_gradle_roots_note(root, scan.layout_of("."), rel)
+
+
 def _init_config_skeleton(root):
     """init 產出 .lumos/config.json 骨架(消費專案接入靜默失效 [A]/S1)。
 
@@ -44766,7 +45169,8 @@ def _init_config_skeleton(root):
     note = ("這份是 lumos init 產出的骨架,裡面的技術棧是用副檔名推測的——請開檔確認。"
             "猜錯的話兩件事會靜默失效:掃不到你的測試(合約綁不上)、符號檢查對你的程式碼視而不見。"
             "確認完可以把這個 _請先確認 欄位刪掉。")
-    android = _init_android_probe(root)
+    scan = _InitGradleScan(root)
+    gradle_root, android = scan.gradle_root, scan.android
     cs_ambig = _init_cs_probe(root)
     blank = {"_說明": "偵測不到已知的技術棧。填 test_profile(可選:%s)與 symbol_profile(可選:%s),並把 run_cmd 改成你專案跑單一測試的指令(必須帶 {method} 佔位符,而且對不存在的測試名要回非零或在輸出裡數得出跑了幾支)" % ("/".join(sorted(TEST_PROFILES)), "/".join(sorted(SYMBOL_PROFILES))),
              "test_profile": "", "symbol_profile": "", "test": {"run_cmd": ""}}
@@ -44789,6 +45193,7 @@ def _init_config_skeleton(root):
                                     f"——那不代表這是 {sp} 專案。符號檢查會用 {sp} 的清單去找筆記提到的符號,"
                                     "對不上就整批查不到也不會報。請自己確認,可選:"
                                     f"{'/'.join(sorted(SYMBOL_PROFILES))}")
+        body = _init_gradle_subdir_body(body, tp, gradle_root)
     else:
         plats = {}
         # ★每一種偵測得到的語言都要列出來,不能只取前幾名★(2026-09-12 多語言驗證 repo 實撞):
@@ -44800,7 +45205,8 @@ def _init_config_skeleton(root):
             tp, sp, human = _init_test_profile(g["test"], root), g["symbol"], g["human"]
             if not tp:
                 continue
-            plats.setdefault(tp.split("-")[0], {"profile": tp, "root": ".", "run_cmd": _init_run_cmd(tp, android, cs_ambig),
+            plats.setdefault(tp.split("-")[0], {"profile": tp, "root": scan.root_for(tp),
+                                                "run_cmd": _init_run_cmd(tp, android, cs_ambig),
                                                 "_推測": f"看到 {n} 個 {ext} 檔({human})"
                                                          + (";看到 vite/vitest 設定,所以給 vitest 的指令" if tp == "node-vitest" else "")})
         if not plats:
@@ -44812,11 +45218,13 @@ def _init_config_skeleton(root):
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     if _ANDROID_SKELETON_RUN_CMD in _j.dumps(body, ensure_ascii=False):   # 有平台給了 Android 格式:說明多一句
         note += _ANDROID_SKELETON_NOTE
+    mod_n, mod_note, roots_note = _init_module_skeleton(root, body, scan)
+    note += mod_note + roots_note
     cs_note = _init_cs_note(body, cs_ambig)   # 有平台留了 C# 方案檔佔位:說明多一句、列候選(沒有就是空字串)
     note += cs_note
     body = {"_請先確認": note, **body}
     _write_lf(cfg_path, _j.dumps(body, ensure_ascii=False, indent=2) + "\n")
-    print(f"  ✓ 設定骨架 {cfg_path}(★技術棧是推測的,請開檔確認★——猜錯會讓測試掃描與符號檢查靜默失效)")
+    _init_skeleton_done(cfg_path, mod_n, mod_note, roots_note, scan)
     _init_cs_warn(cs_note, cfg_path)
     _init_choice_preview(body)
 
@@ -57471,18 +57879,30 @@ def _macrobench_e2e_args_err(cfg, thresholds, results_dir, update_baseline):
     return _e2e_thresholds_err(cfg, thresholds)
 
 
-def _macrobench_mode(repo, as_json, update_baseline, stability_path=None, check_config=False, results_dir=None):
-    """lumos macrobench:讀專案自己跑出的 Macrobenchmark 結果檔,跟 .lumos/macrobench-baseline.json 比,只報變慢;
-    有 .lumos/macrobench-thresholds.json 時另判人裁的驗收門檻。
-    只提醒:有退步或沒達門檻也回 0;設定檔或門檻檔壞了回 2。不跑 Gradle、不接裝置。"""
-    import json
+def _macrobench_inputs(repo, update_baseline, stability_path, results_dir):
+    """lumos macrobench 開跑前的輸入:先判站錯資料夾(這裡沒有 macrobench.json、git 根有;跟實機驗收同一支判法,在讀任何東西之前),
+    再讀設定、門檻檔、穩定性檔與端到端參數。回 (cfg, thresholds, stab);任一不行就印擋下、回 None(呼叫端回 2)。"""
+    if _e2e_wrong_root_blocked(repo, what="效能設定與門檻檔"):
+        return None
     cfg, err = _macrobench_config(repo)
     thresholds, terr = _macrobench_thresholds(repo)
     stab, serr = _macrobench_stab_load(stability_path) if stability_path else (None, None)
     eerr = _macrobench_e2e_args_err(cfg, thresholds, results_dir, update_baseline) if not (err or terr) else None
     if err or terr or serr or eerr:
         _say_block(err or terr or serr or eerr)
+        return None
+    return cfg, thresholds, stab
+
+
+def _macrobench_mode(repo, as_json, update_baseline, stability_path=None, check_config=False, results_dir=None):
+    """lumos macrobench:讀專案自己跑出的 Macrobenchmark 結果檔,跟 .lumos/macrobench-baseline.json 比,只報變慢;
+    有 .lumos/macrobench-thresholds.json 時另判人裁的驗收門檻。
+    只提醒:有退步或沒達門檻也回 0;站錯資料夾、設定檔或門檻檔壞了回 2(_macrobench_inputs)。不跑 Gradle、不接裝置。"""
+    import json
+    got = _macrobench_inputs(repo, update_baseline, stability_path, results_dir)
+    if got is None:
         return 2
+    cfg, thresholds, stab = got
     if results_dir is not None:   # 端到端驗收:這次只讀這個目錄(不讀 results_dirs,免得吃到上次的舊結果);基準與門檻照舊用專案的
         cfg = dict(cfg or MACROBENCH_DEFAULTS, results_dirs=[str(Path(results_dir).resolve())])
     if check_config:
@@ -59124,13 +59544,15 @@ def _e2e_wrong_root(root):
         return None
 
 
-def _e2e_wrong_root_blocked(root):
-    """實機驗收六個子指令開頭各問一次:站錯資料夾就講該到哪裡跑、回 True(呼叫端回 2)。"""
+def _e2e_wrong_root_blocked(root, what="實機驗收的設定、素材(.maestro)與紀錄"):
+    """實機驗收六個子指令與 lumos macrobench(每一種模式)開頭各問一次:站錯資料夾就講該到哪裡跑、回 True(呼叫端回 2)。
+    what:「什麼以 git 根為準」那一段,各呼叫端講自己的東西(macrobench 傳效能設定與門檻檔;
+    [[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] 範圍 2)。"""
     top = _e2e_wrong_root(root)
     if top is None:
         return False
     _say_block(f"這裡({_nodehome_show(str(root))})沒有 .lumos/macrobench.json,它所在的 git 根({_nodehome_show(str(top))})有:"
-               f"實機驗收的設定、素材(.maestro)與紀錄都以 git 根為準,到那裡跑,或帶 --repo {_nodehome_show(str(top))}")
+               f"{what}都以 git 根為準,到那裡跑,或帶 --repo {_nodehome_show(str(top))}")
     return True
 
 
@@ -87557,6 +87979,39 @@ def _lens_hunks_base_ranges(repo_root, base_sha, head_sha, path, timeout=10):
     return ranges, pure_add, deleted
 
 
+def _lens_plat_index(root, cfg_json):
+    """鏡頭備援用的平台表:[(平台根相對 repo 根的前綴, 測試設定)…],前綴長的在前。只讀呼叫端給的起點版設定(_json_at_ref 只回物件、
+    不是物件回 None,呼叫端再換成空物件,所以 load_platforms 不會退回讀工作樹);載入時收起標準錯誤、還原「平台根不存在只講一次」記號(比照 _unseen_decl、_kill_cfg_load:
+    分支刪了平台資料夾不誤印、派工掛鉤的輸出不混進警告)。前綴用 _choice_plat_prefix(兩邊解連結、不要求資料夾存在、根在 repo 外回 None
+    =那個平台不參與)。設定寫錯(未知 profile、兩個平台沒寫預設)時 load_platforms 丟例外,交呼叫端印「略(算不出)」。"""
+    import contextlib
+    import io
+    warned = set(_PLATFORM_ROOT_WARNED)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            pd = load_platforms(Path(root), cfg=cfg_json)
+    finally:
+        _PLATFORM_ROOT_WARNED.clear()
+        _PLATFORM_ROOT_WARNED.update(warned)
+    out = []
+    for pe in pd["platforms"].values():
+        pre = _choice_plat_prefix(root, pe)
+        if pre is not None:
+            out.append((pre, pe["profile"]))
+    return sorted(out, key=lambda x: -len(x[0]))
+
+
+def _lens_test_method_re(plats, path):
+    """一支 base 樹測試檔(相對 repo 根)→ 它所屬平台的測試方法寫法;沒有平台的根包含它、副檔名又屬於那個平台 → None(不抽)。
+    plats 是 _lens_plat_index 的結果(前綴長的在前):根包含它、副檔名也屬於它的平台裡取前綴最長的(最近的包含根;同一層放兩種語言的
+    平台時各認各的副檔名;[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] 範圍 1)。每支檔只歸一個平台、只抽一次。"""
+    ext = "." + _testmap_ext(path)
+    for pre, prof in plats:
+        if path.startswith(pre) and ext in {str(e).lower() for e in (prof.get("exts") or ())}:
+            return prof["method_re"]
+    return None
+
+
 def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_modes, deadline, cache_note=""):
     """固定席 0 篇時的既有相依三格。全部只用 base 樹;每格算完即定稿;超時保留已算好的格。
     回 (lines, status, meta)。"""
@@ -87575,15 +88030,14 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
     # base 版設定(不讀工作樹)
     cfg_json = _json_at_ref(root, base_sha, ".lumos/config.json") or {}
     coch_json = _json_at_ref(root, base_sha, ".lumos/cochange.json")
-    # ---- 格 1:受影響測試(方法級;新算法=_testmap_is_test 檔集 + profile method_re 擷取)----
+    # ---- 格 1:受影響測試(方法級;新算法=_testmap_is_test 檔集 + 那支檔所屬平台的 method_re 擷取)----
     try:
-        prof = load_test_profile(root, cfg=cfg_json)
-        method_re = prof["method_re"]
-        test_files = [p for p in base_tree if _testmap_is_test(p)]
+        plats = _lens_plat_index(root, cfg_json)
+        test_files = [(p, re_) for p in base_tree if _testmap_is_test(p) for re_ in [_lens_test_method_re(plats, p)] if re_ is not None]
         method_total = 0; hits = {}   # (file, method) -> count
         per_file_hits = {f: 0 for f in in_base}
         tokens = {f: ([f] + ([Path(f).name] if Path(f).suffix else [])) for f in in_base}
-        for tf in test_files:
+        for tf, method_re in test_files:
             if left() < 2: raise TimeoutError
             sh = gt("show", f"{base_sha}:{tf}", quote=True)
             if sh is None or sh.returncode != 0: continue
@@ -96185,21 +96639,82 @@ def _gradle_module_parts(body):
     return parts if parts and all(_SR_MODULE_PART.fullmatch(p) and p not in (".", "..") for p in parts) else None
 
 
-def _gradle_blocked_tasks(tasks, proot, module_dir=None):
+def _gradle_android_evidence(mdir):
+    """模組資料夾裡的 Android 旁證(Projects/模組種類看旁證與任務不收篩選要講_計劃〈旁證〉)→ 看到的第一種(字串),沒有回 None。依序:
+    src/main/AndroidManifest.xml 是檔、src/main/res 是資料夾、src 底下有名字分類成裝置測試的資料夾(_srcset_name_kind;好幾個取名字排序最前)。
+    只看在不在、不讀內容,跟著符號連結看;mdir 是 None、不存在、不是資料夾、讀不了(OSError 整類)都回 None。
+    建置檔只寫自家外掛名(convention plugin)的 Android 模組靠這個認;不靠外掛名字猜(名字帶 android 的外掛可以套在純 JVM 模組上)。"""
+    if mdir is None:
+        return None
+    base = Path(mdir)
+    try:
+        if (base / "src" / "main" / "AndroidManifest.xml").is_file():
+            return "src/main/AndroidManifest.xml"
+        if (base / "src" / "main" / "res").is_dir():
+            return "src/main/res"
+        names = sorted(n for n in os.listdir(base / "src")
+                       if _srcset_name_kind(n) == _SRCSET_DEVICE and (base / "src" / n).is_dir())
+    except OSError:
+        return None
+    return f"src/{names[0]}" if names else None
+
+
+def _gradle_module_unit_test_dir(mdir):
+    """模組資料夾的 src 底下有沒有「Android 單元測試任務會跑」的原始碼集資料夾 → 找到的第一個名字(照字串排序)或 None。
+    在既有的原始碼集分類上再收窄、不另寫名單:_srcset_name_kind 回本機測試、_SRCSET_SURE_TEST_NAME_RE 整個符合(test 或 test 接大寫開頭:
+    test、testDebug、testFreeDebug),而且不是 testFixtures 開頭(那是共用測試輔助碼的原始碼集)。單用「本機測試」不夠:它連
+    integrationTest、commonTest、testFixtures 都算。健檢的 Android 測試設定段用;mdir 是 None、src 不存在或讀不了回 None。"""
+    if mdir is None:
+        return None
+    src = os.path.join(str(mdir), "src")
+    try:
+        names = sorted(n for n in os.listdir(src)
+                       if _srcset_name_kind(n) == _SRCSET_UNIT and _SRCSET_SURE_TEST_NAME_RE.fullmatch(n)
+                       and not n.startswith("testFixtures") and os.path.isdir(os.path.join(src, n)))
+    except OSError:
+        return None
+    return names[0] if names else None
+
+
+def _gradle_module_android(mdir):
+    """這個模組資料夾判成 Android 的依據(一句,給擋下訊息點名)或 None:那一層的建置檔有 Android 外掛字樣(_android_build_texts 只讀那一層)
+    排前面,沒有再看旁證(_gradle_android_evidence)。都沒有回 None——判不出不擋,寫錯的指令在 Gradle 回報任務不收 --tests 時才講
+    (_kill_gradle_tests_hint)。"""
+    if mdir is None:
+        return None
+    if any(_KT_BUILD_ANDROID.search(b) for b in _android_build_texts(mdir, max_depth=0)):
+        return "建置檔有 Android 外掛字樣"
+    ev = _gradle_android_evidence(mdir)
+    return f"模組資料夾有 {ev}" if ev else None
+
+
+def _gradle_blocked_tasks(tasks, proot, module_dir=None, basis=None):
     """任務清單裡擋下的 test 任務(〈用詞〉):沒有模組前綴、剛好是 test 或 `:test`(根專案的 test;代碼審 code-人裁殺傷力android r2 b1)
     而且 proot(平台根,或那一段 -p 指的專案目錄)是 Android 專案;或 `<模組>:test`(開頭有沒有 : 都算,_gradle_test_module)而那個模組資料夾
-    自己的建置檔是 Android(_android_build_texts 只讀那一層;純 JVM 模組的 test 收 --tests,不擋;變體任務 testDebugUnitTest 不擋)。
-    module_dir(選填;模組指令表的模組資料夾):給了,`<模組>:test` 讀的建置檔就是這個資料夾的,不用 Gradle 路徑各段去拼(模組另外指定資料夾時
-    Gradle 路徑不是資料夾);沒有模組前綴的 test 照舊看 proot。不給時行為不變。"""
+    判得出是 Android(_gradle_module_android:那一層的建置檔字樣,沒有再看資料夾裡的旁證;純 JVM 模組的 test 收 --tests,不擋;
+    變體任務 testDebugUnitTest 不擋;判不出的不擋)。頂層的 test 只看建置檔字樣、不看旁證。
+    module_dir(選填;平台根接上模組指令表的鍵的完整路徑):給了,`<模組>:test` 看的就是這個資料夾,不用 Gradle 路徑各段去拼(模組另外指定資料夾時
+    Gradle 路徑不是資料夾);沒有模組前綴的 test 照舊看 proot。不給時行為不變。
+    basis(選填的字典;同 _gradle_args_tasks 的 values:呼叫端給、這裡往裡填):每個擋下的任務記「判成 Android 的依據」一句,已經記過的不蓋掉
+    (同名任務只留第一次的);回傳不受它影響。"""
     bad = []
+
+    def hit(t, why):
+        bad.append(t)
+        if basis is not None:
+            basis.setdefault(t, why)
+
     top = [t for t in ("test", ":test") if t in tasks]
     if top and any(_KT_BUILD_ANDROID.search(b) for b in _android_build_texts(proot)):
-        bad.extend(top)
+        for t in top:
+            hit(t, "平台根的建置檔有 Android 外掛字樣")
     for t in tasks:
         parts = _gradle_test_module(t)
-        mdir = Path(proot).joinpath(*parts) if parts and module_dir is None else module_dir
-        if parts and any(_KT_BUILD_ANDROID.search(b) for b in _android_build_texts(mdir, max_depth=0)):
-            bad.append(t)
+        if not parts:
+            continue
+        why = _gradle_module_android(Path(proot).joinpath(*parts) if module_dir is None else module_dir)
+        if why:
+            hit(t, why)
     return bad
 
 
@@ -96312,6 +96827,47 @@ def _gradle_has_settings(dirpath, filenames):
                and not os.path.islink(os.path.join(dirpath, fn)) for fn in filenames)
 
 
+def _gradle_layout_fs(root, max_depth=6, max_modules=200):
+    """在工作目錄從 root 往下列出 Gradle 的版面 → {"roots", "tops", "modules", "truncated"}(Projects/初始化列出模組與多模組設定寫法_計劃〈列模組〉)。
+    roots:所有建置根(有設定檔的資料夾,_gradle_has_settings),相對 root、用 / 分隔,root 自己是空字串(同 _gradle_root_of 的寫法);
+    tops:往上沒有別的建置根的那幾個;modules:{建置根: [屬於它的模組資料夾,相對那個建置根]},模組資料夾=有建置檔(_gradle_has_build)、
+    自己不是建置根、不是 root 自己,歸往上最近的建置根,往上沒有就記在空字串鍵,沒有模組的建置根不出現,每份清單最多 max_modules 個;
+    truncated:被截的建置根。四樣都照字串排序。
+    ★只給 init 的骨架與健檢的 Android 測試設定段用★:這是「往下列」,跟給一支檔往上找的那幾支(_gradle_build_roots 把 buildSrc 當建置根、
+    _gradle_module_dirs 把建置根也算進模組)用途不同;跟 _android_build_texts 那支讀建置檔內容的走訪也各管各的,只共用判建置根與建置檔的兩支。
+    不進 _stack_scan_skip 的資料夾與點開頭的資料夾、不跟符號連結、層數到 max_depth 不再往下(root 是第 0 層);名字正好是 buildSrc 的
+    資料夾整個不列(Gradle 的特殊獨立建置,通常沒有設定檔,不排除會被當成一個模組);只看檔在不在、不讀內容;root 不存在或不是資料夾回空結果。"""
+    out = {"roots": [], "tops": [], "modules": {}, "truncated": []}
+    base = str(root)
+    if not os.path.isdir(base):
+        return out
+    roots, mods = [], []
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        rel = os.path.relpath(dirpath, base)
+        rel = "" if rel == "." else rel.replace(os.sep, "/")
+        depth = rel.count("/") + 1 if rel else 0
+        dirnames[:] = [] if depth >= max_depth else [d for d in dirnames if not d.startswith(".") and not _stack_scan_skip(d)
+                                                     and d != "buildSrc"]
+        if _gradle_has_settings(dirpath, filenames):
+            roots.append(rel)
+        elif rel and _gradle_has_build(dirpath):
+            mods.append(rel)
+    roots.sort()
+    out["roots"] = roots
+    inner = set(roots) - {""}   # 往上找最近的建置根用既有的 _gradle_root_of(代碼審 r1 架構對齊席 A3):它的集合不含起點自己,沒找到回空字串
+    out["tops"] = [r for r in roots if r == "" or ("" not in roots and _gradle_root_of(inner, r) == "")]
+    groups = {}
+    for m in mods:
+        r = _gradle_root_of(inner, m)
+        groups.setdefault(r, []).append(m[len(r) + 1:] if r else m)
+    for r in sorted(groups):
+        names = sorted(groups[r])
+        if len(names) > max_modules:
+            out["truncated"].append(r)
+        out["modules"][r] = names[:max_modules]
+    return out
+
+
 def _gradle_build_dirs_fs(root, rels, cache=None):
     """在檔案系統上,rels(相對 root、用 / 分隔的檔路徑)這幾支檔的上層資料夾哪些直接放著建置檔 → 資料夾集合(不含根;層數上限同 _gradle_dir_prefixes)。
     從 _gradle_module_candidate 抽出(它不帶 cache,行為不變),給依模組選測試指令的共用查法用(Projects/多模組依模組選測試指令_計劃 範圍 2);
@@ -96355,18 +96911,22 @@ def _situation_rule_android_cmd_problem(pdata, src_abs, rr=None, module=None):
     rr(repo 根)給了而且這個平台是專案宣告的 C# 平台:改做選擇點 C# 跑法的開跑前檢查(_choice_cs_precheck;Projects/CSharp選擇點回指_計劃 範圍 3),
     兩個呼叫端(跑壞法的 _choice_kill_precheck、人裁的 _situation_rule_platform_for)照舊叫這一支;不給 rr 時跟改動前相同。
     module(選填;那支測試分到的模組資料夾,Projects/選擇點與人裁依模組換指令_計劃):給了,檢查的是模組平台資料那一條指令,`<模組>:test` 讀的建置檔是
-    「平台根加表的鍵」那個資料夾的,訊息點名模組、設定鍵指到表的那一列、不印「模組候選」(模組已經確定);不給時逐字不變。"""
+    「平台根加表的鍵」那個資料夾的,訊息點名模組、設定鍵指到表的那一列、不印「模組候選」(模組已經確定);不給時逐字不變。
+    擋下的 test 任務那一句後面點名這次判成 Android 的依據(建置檔字樣,或模組資料夾裡看到的哪一種旁證;
+    Projects/模組種類看旁證與任務不收篩選要講_計劃):被旁證誤擋時看得出是哪個資料夾害的。"""
     plat = pdata["default_platform"]
     pentry = pdata["platforms"][plat] if module is None else (_platform_module_entry(pdata, plat, module) or pdata["platforms"][plat])
     if pentry.get("profile_name") not in ("kotlin-junit", "java-junit"):
         return None if rr is None else _choice_cs_precheck(pdata, plat, rr)
     cmd = pentry.get("run_cmd") or ""
-    whys = ["還留著 init 骨架的 YOUR_MODULE 佔位"] if "YOUR_MODULE" in cmd else []
-    bad = []
+    whys = [f"還留著 init 骨架的 {_ANDROID_SKELETON_PLACEHOLDER} 佔位"] if _ANDROID_SKELETON_PLACEHOLDER in cmd else []
+    bad, basis = [], {}   # basis:整條指令的每個 gradle 段共用一本(任務 → 判成 Android 的依據;同名只留第一次的)
     for pdir, tasks in _gradle_task_list(cmd):   # 每個 gradle 段;-p 的值照 Gradle 相對平台根(執行目錄)解析,絕對路徑照用
-        bad += [t for t in _gradle_blocked_tasks(tasks, _under_root(pentry["root"], pdir) if pdir else pentry["root"],
-                                                 module_dir=None if module is None else Path(pentry["root"], module)) if t not in bad]
-    whys += [f"任務 {_kill_esc(t)[:60]} 是 Android 的 test 任務,不收 --tests、也不會只跑那一支" for t in bad]
+        for t in _gradle_blocked_tasks(tasks, _under_root(pentry["root"], pdir) if pdir else pentry["root"],
+                                       module_dir=None if module is None else Path(pentry["root"], module), basis=basis):
+            if t not in bad:   # 同一個任務寫了兩次(同一段或不同段)只印一句
+                bad.append(t)
+    whys += [f"任務 {_kill_esc(t)[:60]} 是 Android 的 test 任務,不收 --tests、也不會只跑那一支(判成 Android 的依據:{basis[t]})" for t in bad]
     if not whys:
         return None
     if module is not None:
@@ -106263,6 +106823,13 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
         repo_root = Path(repo)
         if not repo_root.is_dir():
             print(f"擋下:--repo 指的不是目錄: {repo}", file=sys.stderr)
+            return 2
+        # 子資料夾不是 repo 根:範圍、各道判定都會算錯,pass/skip 還會把留痕寫進子資料夾。擋在所有子指令共用的入口
+        # (_git_toplevel:根回原路徑、子資料夾回 git 根、問不出來回 None=放行;[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] 範圍 2)
+        top = _git_toplevel(repo_root)
+        if top is not None and top != repo_root:
+            _say_block(f"--repo 指的({_nodehome_show(str(repo))})是 git 工作樹裡的子資料夾,不是最上層;最上層在 {_nodehome_show(str(top))}:"
+                       f"到那裡跑,或帶 --repo {_nodehome_show(str(top))}")
             return 2
     else:
         repo_root = None

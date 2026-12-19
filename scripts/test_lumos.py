@@ -24981,14 +24981,26 @@ def t_android_layout_corpus():
                        ("testAndroidHostTest", True), ("connectedDebugAndroidTest", False)):
         cell("任務名", "本機測試任務", task, m._gradle_unit_test_task(":m:" + task) is not None, want)
     # 模組是不是 Android:自家外掛名(convention plugin)的模組實際是 Android,建置檔卻沒有 android 字樣以外的線索
-    for name, txt, want in (
-            ("直寫外掛加 android 區塊", 'plugins {\n alias(libs.plugins.android.application)\n}\nandroid {\n namespace = "x"\n}\n', True),
-            ("字面 com.android.library", "plugins {\n id 'com.android.library'\n}\n", True),
-            ("自家外掛別名", "plugins {\n alias(libs.plugins.nowinandroid.android.library)\n}\n", True),
-            ("自家外掛 id", 'plugins {\n id("lab.android.library")\n}\n', True),
-            ("自家外掛加 android 區塊", 'plugins {\n id("lab.android.library")\n}\nandroid {\n namespace = "x"\n}\n', True),
-            ("自家外掛的純 JVM 模組", 'plugins {\n id("lab.jvm.library")\n}\n', False)):
-        cell("模組是不是 Android", "建置檔字樣", name, bool(m._KT_BUILD_ANDROID.search(txt)), want)
+    # 2026-12-19 起問的是 _gradle_module_android(建置檔字樣,沒有再看模組資料夾的旁證;Projects/模組種類看旁證與任務不收篩選要講_計劃):
+    # 每一列在暫存區建一個模組資料夾(建置檔加這一列的旁證)
+    import shutil as _sh_mk
+    _mk_root = Path(tempfile.mkdtemp(prefix="gctl-layout-modkind-"))
+    try:
+        for i, (name, txt, extra, want) in enumerate((
+                ("直寫外掛加 android 區塊", 'plugins {\n alias(libs.plugins.android.application)\n}\nandroid {\n namespace = "x"\n}\n', (), True),
+                ("字面 com.android.library", "plugins {\n id 'com.android.library'\n}\n", (), True),
+                ("自家外掛別名", "plugins {\n alias(libs.plugins.nowinandroid.android.library)\n}\n", (), True),
+                ("自家外掛 id", _MK_CUSTOM, (), True),
+                ("自家外掛加 android 區塊", _MK_CUSTOM + 'android {\n namespace = "x"\n}\n', (), True),
+                ("自家外掛的純 JVM 模組", _MK_JVM, (), False),
+                ("自家外掛 id 加清單檔", _MK_CUSTOM, (_MK_MAN,), True),
+                ("自家外掛 id 加資源資料夾", _MK_CUSTOM, (_MK_RES + "/",), True),
+                ("自家外掛 id 加 src/androidTest", _MK_CUSTOM, ("src/androidTest/",), True),
+                ("自家外掛的純 JVM 模組加 src/main/resources", _MK_JVM, ("src/main/resources/",), False))):
+            _md = _mk_tree(_mk_root / f"m{i}", ("build.gradle.kts", txt), *extra)
+            cell("模組是不是 Android", "建置檔字樣加旁證", name, m._gradle_module_android(_md) is not None, want)
+    finally:
+        _sh_mk.rmtree(_mk_root, ignore_errors=True)
     # 筆記裡反引號寫的路徑認不認得:每一種開頭都該認得
     noted = ["app/src/main/kotlin/A.kt", "core/money/src/main/kotlin/M.kt", "feature/checkout/impl/src/main/kotlin/C.kt",
              "payments/legacy-pay-impl/src/main/kotlin/L.kt", "android/app/src/main/java/A.kt", "src/x/B.kt"]
@@ -25033,14 +25045,361 @@ def t_android_layout_corpus():
                   "每支檔有家": ["screenshotTest", "sharedTest"]}
     known = {("是不是測試", jn, rel) for jn, sets in known_sets.items() for rel, _ in paths
              if rel.split("/src/")[1].split("/")[0] in sets}
+    # 下面五格留著不修(Projects/模組種類看旁證與任務不收篩選要講_計劃〈語料與筆記〉):
+    # 任務名兩格:跨平台與新外掛的任務名照使用者裁不進合併快篩,退回逐支跑(合併那一行會講它只認哪種寫法)
     known |= {("任務名", "本機測試任務", t) for t in ("jvmTest", "testAndroidHostTest")}
-    known |= {("模組是不是 Android", "建置檔字樣", n) for n in ("自家外掛別名", "自家外掛 id")}
+    # 自家外掛兩格:建置檔只有自家外掛名、模組資料夾又沒有旁證時事前認不出(不靠外掛名字猜);寫錯的指令在 Gradle 回報任務不收 --tests 時由事後翻譯講
+    known |= {("模組是不是 Android", "建置檔字樣加旁證", n) for n in ("自家外掛別名", "自家外掛 id")}
+    # 模組另外指定資料夾:要寫進模組指令表才對得到資料夾;沒寫的同樣由事後翻譯講
     known.add(("模組路徑到資料夾", "各段接起來", ":legacy-pay"))
     extra, fixed = sorted(wrong - known), sorted(known - wrong)
     check("S1 沒有清單以外的格子答錯(有就是回歸,或新加的列還沒歸類)", not extra, f"{len(extra)} 格:{extra}")
     check("S1 清單裡沒有已經答對的格子(修好了要從 known 移走)", not fixed, f"{len(fixed)} 格:{fixed}")
-    check("S1 語料格子數(加減列時一起改這個數)", total == 28 * 7 + 28 + 6 + 6 + 12 + 7 + 2, str(total))
+    check("S1 語料格子數(加減列時一起改這個數)", total == 28 * 7 + 28 + 6 + 10 + 12 + 7 + 2, str(total))
     print("  ✓ t_android_layout_corpus")
+
+
+# ---------------------------------------------------------------------------
+# 模組種類看旁證與任務不收篩選要講(Projects/模組種類看旁證與任務不收篩選要講_計劃;預期值照那份計劃的〈預期值表〉逐列)
+# ---------------------------------------------------------------------------
+_MK_CUSTOM = 'plugins {\n id("lab.android.library")\n}\n'
+_MK_JVM = 'plugins {\n id("lab.jvm.library")\n}\n'
+_MK_APP = 'plugins {\n id("com.android.application")\n}\nandroid {\n namespace = "x"\n}\n'
+_MK_MAN, _MK_RES = "src/main/AndroidManifest.xml", "src/main/res"
+_MK_L1 = "Problem configuring task {t} from command line."
+_MK_L2 = "> Unknown command-line option '--tests'."
+_MK_HINT_TEST = ("Gradle 回報任務 {t} 不收 --tests:測試指令的任務改成帶變體的單元測試任務(例 test<Variant>UnitTest;"
+                 "有 flavor 時 test<Flavor>DebugUnitTest;./gradlew tasks --all 看實際名稱)")
+_MK_HINT_OTHER = "Gradle 回報任務 {t} 不收 --tests:它不是單一的測試任務,測試指令改用收 --tests 的那一個(./gradlew tasks --all 看實際名稱)"
+_MK_WHY_HEAD = "任務 {t} 是 Android 的 test 任務,不收 --tests、也不會只跑那一支"
+_MK_MERGE_NOTE = ("合併快篩只認這一種寫法:整條指令一個 Gradle 段、裡面恰好一個帶模組路徑的任務 test 或 test<變體>UnitTest、用 --tests 帶一個 {method};"
+                  "其他寫法(例:跨平台的 jvmTest、兩個 Gradle 段)照逐支跑,判定不受影響")
+
+
+def _mk_tree(base, *items):
+    """在 base 底下建東西:以 / 結尾的字串是資料夾、其他字串是空檔、(路徑, 文字) 是有內容的檔。回 base。"""
+    for it in items:
+        rel, txt = (it, "") if isinstance(it, str) else it
+        p = base / rel
+        if rel.endswith("/"):
+            p.mkdir(parents=True, exist_ok=True)
+        else:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(txt, encoding="utf-8")
+    return base
+
+
+def t_gradle_android_evidence():
+    """[模組種類看旁證 S1 S2 S3] ①_gradle_android_evidence:模組資料夾有 src/main/AndroidManifest.xml(檔)、src/main/res(資料夾)、
+    src 底下名字是裝置測試原始碼集的資料夾 → 回那一種(照這個順序取第一種;裝置測試有好幾個取名字排序最前);型態不對、名字相近、
+    放錯位置、資料夾不存在、None、給的是檔 → None;模組資料夾是符號連結照看。②_gradle_blocked_tasks:`<模組>:test` 的模組只有自家外掛名
+    但有旁證 → 擋;沒有旁證、純 JVM(有 src/main/resources)、資料夾對不到 → 不擋;給 module_dir 看那個資料夾;頂層 test 不看旁證;
+    模組名不是英數的照舊不擋;選填的 basis 字典記每個擋下任務的依據(建置檔字樣排在旁證前面;同名任務只留第一次的),不給 basis 回的清單相同。
+    ③_situation_rule_android_cmd_problem 的原因句在原本的字後面接「(判成 Android 的依據:…)」,只擋佔位字時沒有這一段。
+    判準來源:計劃預期值表 S1、S2、S3(旁證三種照 Android 官方專案結構與測試設定頁)。
+    應抓到的錯:旁證順序錯、不查檔或資料夾型態、直接比字首而把 androidUnitTest 算進來、頂層 test 也看旁證、依據記錯任務或記成固定字、
+    建置檔字樣與旁證都有時記成旁證、basis 影響回傳、每段各建一本字典(前一段的依據變 None)、同一個任務的原因句印兩遍。"""
+    import os
+    import shutil
+    m = _load_lumos_inproc()
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-modkind-"))
+    n = [0]
+
+    def mod(*items):
+        n[0] += 1
+        d = tmp / f"m{n[0]}"
+        d.mkdir()
+        return _mk_tree(d, *items)
+
+    try:
+        ev = m._gradle_android_evidence
+        for label, items, want in (
+                ("有清單檔", [_MK_MAN], _MK_MAN),
+                ("有資源資料夾、沒有清單檔", [_MK_RES + "/"], _MK_RES),
+                ("只有 src/androidTest", ["src/androidTest/"], "src/androidTest"),
+                ("androidTestDemo 與 androidInstrumentedTest → 名字排序在前的", ["src/androidTestDemo/", "src/androidInstrumentedTest/"],
+                 "src/androidInstrumentedTest"),
+                ("三種都有 → 清單檔", ["src/androidTest/", _MK_RES + "/", _MK_MAN], _MK_MAN),
+                ("資源資料夾與裝置測試都有 → 資源資料夾", ["src/androidTest/", _MK_RES + "/"], _MK_RES),
+                ("清單檔那個名字是資料夾", [_MK_MAN + "/"], None),
+                ("src/main/res 是一般檔", [_MK_RES], None),
+                ("src/androidTest 是一般檔", ["src/androidTest"], None),
+                ("名字相近但不是(resources、test、小寫 androidtest、androidUnitTest、main/kotlin)",
+                 ["src/main/resources/", "src/test/", "src/androidtest/", "src/androidUnitTest/", "src/main/kotlin/"], None),
+                ("清單檔放在 src/debug", ["src/debug/AndroidManifest.xml"], None),
+                ("清單檔放在模組資料夾最上層", ["AndroidManifest.xml"], None),
+                ("res 放在模組資料夾最上層", ["res/"], None),
+                ("空的模組資料夾", [], None)):
+            d = mod(*items)
+            got = ev(d)
+            check(f"S1 {label} → {want}", got == want and ev(str(d)) == want, f"{got!r}")
+        f = tmp / "afile"
+        f.write_text("x", encoding="utf-8")
+        check("S1 資料夾不存在、給 None、給的路徑是一般檔 → None", ev(tmp / "nope") is None and ev(None) is None and ev(f) is None,
+              f"{ev(tmp / 'nope')!r} {ev(None)!r} {ev(f)!r}")
+        d = mod("src")
+        check("S1 模組資料夾存在而 src 是一般檔 → None、不丟例外", ev(d) is None, f"{ev(d)!r}")
+        dead = tmp / "deadlink"
+        os.symlink(tmp / "gone-target", dead)
+        check("S1 模組資料夾是斷掉的符號連結 → None、不丟例外", ev(dead) is None, f"{ev(dead)!r}")
+        if hasattr(os, "geteuid") and os.geteuid() != 0:   # root 身分跑時權限不生效,這一列跳過
+            d = mod("src/androidTest/")
+            os.chmod(d / "src", 0)
+            try:
+                got = ev(d)
+            finally:
+                os.chmod(d / "src", 0o755)
+            check("S1 src 拿掉讀取權限 → None、不丟例外", got is None, f"{got!r}")
+        real = mod(_MK_RES + "/")
+        link = tmp / "link"
+        os.symlink(real, link)
+        check("S1 模組資料夾是指到真資料夾的符號連結 → 照看", ev(link) == _MK_RES, f"{ev(link)!r}")
+        # ── S2 ──
+        root = _mk_tree(tmp / "proj", ("settings.gradle.kts", ""),
+                        ("feat/build.gradle.kts", _MK_CUSTOM), "feat/" + _MK_MAN,
+                        ("featres/build.gradle.kts", _MK_CUSTOM), "featres/" + _MK_RES + "/",
+                        ("bare/build.gradle.kts", _MK_CUSTOM),
+                        ("core/build.gradle.kts", _MK_JVM), "core/src/main/resources/", "core/src/test/",
+                        ("app/build.gradle.kts", _MK_APP), "app/" + _MK_RES + "/",
+                        "m/" + _MK_RES + "/",
+                        ("payments/legacy-impl/build.gradle.kts", _MK_CUSTOM), "payments/legacy-impl/" + _MK_RES + "/")
+        root2 = _mk_tree(tmp / "proj2", ("settings.gradle.kts", ""), ("feat/build.gradle.kts", _MK_CUSTOM), "feat/" + _MK_MAN)
+        ev_man, ev_res, by_txt = "模組資料夾有 " + _MK_MAN, "模組資料夾有 " + _MK_RES, "建置檔有 Android 外掛字樣"
+        legacy = root / "payments" / "legacy-impl"
+        for label, tasks, proot, mdir, want in (
+                ("自家外掛名加清單檔", [":feat:test"], root, None, {":feat:test": ev_man}),
+                ("沒有開頭冒號的 feat:test", ["feat:test"], root, None, {"feat:test": ev_man}),
+                ("自家外掛名加資源資料夾", [":featres:test"], root, None, {":featres:test": ev_res}),
+                ("自家外掛名、沒有任何旁證", [":bare:test"], root, None, {}),
+                ("純 JVM、有 src/main/resources 與 src/test", [":core:test"], root, None, {}),
+                ("直寫 Android 外掛(另有資源資料夾)→ 依據是建置檔字樣", [":app:test"], root, None, {":app:test": by_txt}),
+                ("沒有建置檔、只有 src/main/res", [":m:test"], root, None, {":m:test": ev_res}),
+                ("模組另外指定資料夾、沒給 module_dir", [":legacy:test"], root, None, {}),
+                ("同上、給 module_dir", [":legacy:test"], root, legacy, {":legacy:test": ev_res}),
+                ("變體任務", [":feat:testDebugUnitTest"], root, None, {}),
+                ("頂層 test、平台根沒有 Android 字樣、模組有清單檔", ["test", ":test"], root2, None, {}),
+                ("頂層 test、平台根有 Android 字樣", ["test"], root, None, {"test": "平台根的建置檔有 Android 外掛字樣"}),
+                ("頂層 :test、平台根有 Android 字樣", [":test"], root, None, {":test": "平台根的建置檔有 Android 外掛字樣"}),
+                ("模組名是中文或有空白、給 module_dir 指到有清單檔的資料夾", [":模組:test", ":my mod:test"], root, root / "feat", {}),
+                ("兩個任務各記各的依據", [":feat:test", ":core:test", ":app:test"], root, None, {":feat:test": ev_man, ":app:test": by_txt})):
+            basis = {}
+            got = m._gradle_blocked_tasks(tasks, proot, module_dir=mdir, basis=basis)
+            plain = m._gradle_blocked_tasks(tasks, proot, module_dir=mdir)
+            check(f"S2 {label} → 擋 {sorted(want)}", sorted(got) == sorted(want), f"{got}")
+            check(f"S2 {label} → basis 記的依據", basis == want, f"{basis}")
+            check(f"S2 {label} → 不給 basis 回的清單相同", plain == got, f"{plain} {got}")
+        kept = {":feat:test": "先記的"}
+        m._gradle_blocked_tasks([":feat:test", ":app:test"], root, basis=kept)
+        check("S2 basis 裡已經記過的任務不蓋掉、沒記過的照記", kept == {":feat:test": "先記的", ":app:test": by_txt}, f"{kept}")
+        ma = m._gradle_module_android
+        check("S2 _gradle_module_android:建置檔字樣、旁證、都沒有、None", (ma(root / "app"), ma(root / "feat"), ma(root / "bare"), ma(None),
+                                                               ma(root / "nope")) == (by_txt, ev_man, None, None, None),
+              f"{ma(root / 'app')!r} {ma(root / 'feat')!r} {ma(root / 'bare')!r} {ma(None)!r} {ma(root / 'nope')!r}")
+
+        # ── S3 ──
+        def prob(cmd, proot=root):
+            pdata = {"default_platform": "kotlin", "multiplatform": False,
+                     "platforms": {"kotlin": {"profile_name": "kotlin-junit", "run_cmd": cmd, "root": str(proot)}}}
+            return m._situation_rule_android_cmd_problem(pdata, str(proot / "feat" / "src" / "main" / "kotlin" / "A.kt"))
+
+        def reason(t, basis):
+            return _MK_WHY_HEAD.format(t=t) + f"(判成 Android 的依據:{basis})"
+
+        for label, cmd, wants in (
+                ("自家外掛名加清單檔", "./gradlew :feat:test --tests '*{method}'", [reason(":feat:test", ev_man)]),
+                ("自家外掛名加資源資料夾", "./gradlew :featres:test --tests '*{method}'", [reason(":featres:test", ev_res)]),
+                ("直寫 Android 外掛", "./gradlew :app:test --tests '*{method}'", [reason(":app:test", by_txt)]),
+                ("頂層 test", "./gradlew test --tests '*{method}'", [reason("test", "平台根的建置檔有 Android 外掛字樣")]),
+                ("兩個任務各接各的依據", "./gradlew :feat:test :app:test --tests '*{method}'",
+                 [reason(":feat:test", ev_man) + ";" + reason(":app:test", by_txt)])):
+            got = prob(cmd) or ""
+            first = got.split("\n")[0]
+            check(f"S3 {label} → 原因句在原本的字後面點名依據", all(w in first for w in wants), first)
+            check(f"S3 {label} → 依據只出現在第一行、次數等於擋下的任務數",
+                  got.count("判成 Android 的依據") == first.count("判成 Android 的依據") == wants[0].count("判成 Android 的依據"), got)
+        got = (prob("./gradlew :feat:test --tests x && ./gradlew :app:test --tests '*{method}'") or "").split("\n")[0]
+        check("S3 兩個 Gradle 段 → 兩個任務各一句、各接各的依據(前一段的也查得到)",
+              (reason(":feat:test", ev_man) + ";" + reason(":app:test", by_txt)) in got and "None" not in got, got)
+        for label, cmd in (("同一段寫兩次", "./gradlew :app:test :app:test --tests '*{method}'"),
+                           ("兩段各寫一次", "./gradlew :app:test --tests x && ./gradlew :app:test --tests '*{method}'")):
+            got = (prob(cmd) or "").split("\n")[0]
+            check(f"S3 同一個任務{label} → 原因句只出現一次", got.count(_MK_WHY_HEAD.format(t=":app:test")) == 1
+                  and got.count("判成 Android 的依據") == 1, got)
+        got = prob("./gradlew test --tests '*{method}'") or ""
+        check("S3 頂層 test 的依據不提模組資料夾", "模組資料夾有" not in got, got)
+        got = prob("./gradlew :YOUR_MODULE:testDebugUnitTest --tests '*{method}'") or ""
+        check("S3 只因為佔位字而擋 → 有原因、沒有「判成 Android 的依據」", "YOUR_MODULE" in got and "判成 Android 的依據" not in got, got)
+        got = prob("./gradlew :YOUR_MODULE:testDebugUnitTest :feat:test --tests '*{method}'") or ""
+        check("S3 佔位字加擋下的任務 → 依據只接在任務那一句", got.split("\n")[0].count("判成 Android 的依據") == 1
+              and ("YOUR_MODULE 佔位;" + reason(":feat:test", ev_man)) in got, got)
+        check("S3 沒有旁證的模組、純 JVM 模組 → 不擋(回 None)", prob("./gradlew :bare:test --tests '*{method}'") is None
+              and prob("./gradlew :core:test --tests '*{method}'") is None, "")
+        check("S2 `-p feat test`(算頂層的 test、不看旁證)→ 事前檢查不擋", prob("./gradlew -p feat test --tests '*{method}'", root2) is None,
+              str(prob("./gradlew -p feat test --tests '*{method}'", root2)))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("  ✓ t_gradle_android_evidence")
+
+
+def t_kill_gradle_tests_hint():
+    """[模組種類看旁證 S4 S5] ①_kill_gradle_tests_hint:輸出裡有相鄰兩行「Problem configuring task <任務> from command line.」
+    「> Unknown command-line option '--tests'.」(整行比對;先剝 ESC [ 開頭的終端控制序列——顏色、游標移動、清行,行尾的 \\r 去掉)→ 回一句翻譯:任務最後一段正好是 test 的講改成
+    帶變體的單元測試任務,其他任務講它不是單一的測試任務;任務名過 _kill_esc 再截 60 字;找不到回空字串;256KB 的病態輸入 2 秒內。
+    ②基準不綠的結果列兩處(逐支跑、合併快篩通過之後交列)都把這一句接進說明欄、放在失敗摘錄第一行;沒有那兩行時兩欄跟原本相同;
+    選擇點對全部基準不綠的壞法取到的原因以這一句開頭。
+    判準來源:計劃預期值表 S4、S5(那兩行是 2026-12-19 在多模組實驗專案實跑 Gradle 得到的原文;色碼那一列是審查席用 --console=rich 實跑的長相)。
+    應抓到的錯:只看後一行、跨空行也算、沒剝色碼、用包含而不是整行比對、任務不是 test 也建議 test<Variant>UnitTest、只放說明欄
+    (選擇點先讀失敗摘錄看不到)、只接了兩處的其中一處、沒有那兩行時也改了欄位。"""
+    import json
+    import os
+    import shutil
+    import subprocess as sp
+    import time
+    import types
+    m = _load_lumos_inproc()
+    h = m._kill_gradle_tests_hint
+    t1 = ":feature:checkout:impl:test"
+
+    def two(t, l2=_MK_L2):
+        return _MK_L1.format(t=t) + "\n" + l2
+
+    pre, post = "FAILURE: Build failed with an exception.\n\n* What went wrong:\n", "\n\n* Try:\n> Run with --help.\n\nBUILD FAILED in 1s\n"
+    as_test, as_other = (lambda t: _MK_HINT_TEST.format(t=t)), (lambda t: _MK_HINT_OTHER.format(t=t))
+    long_t, ctl_t = ":" + "a" * 200 + ":test", ":a\x07b:test"
+    many_ctl_t = ":" + "\x07" * 100 + ":test"   # 代碼審 r1 c1:控制字元多到跳脫後超過 60 字,釘住「先跳脫、再截」的順序
+    many_ctl_want = ":" + "\\u0007" * 9 + "\\u000"   # 跳脫後的前 60 字(1 + 6×9 + 5),手算、不叫被測函式
+    for label, out, want in (
+            ("相鄰兩行", pre + two(t1) + post, as_test(t1)),
+            ("兩行的行尾都是 \\r\\n", (pre + two(t1) + post).replace("\n", "\r\n"), as_test(t1)),
+            ("只有後一行、前一行是別的字", pre + "別的字\n" + _MK_L2 + post, ""),
+            ("只有前一行", pre + _MK_L1.format(t=t1) + "\n> 別的\n", ""),
+            ("兩行之間隔了一個空行", _MK_L1.format(t=t1) + "\n\n" + _MK_L2, ""),
+            ("兩行順序反過來", _MK_L2 + "\n" + _MK_L1.format(t=t1), ""),
+            ("別的選項 --info2", two(t1, "> Unknown command-line option '--info2'."), ""),
+            ("一般的測試失敗", "java.lang.AssertionError: x\n> Task :app:testDebugUnitTest FAILED\nBUILD FAILED in 2s\n", ""),
+            ("空字串", "", ""), ("None", None, ""),
+            ("任務名是空的", two(""), ""),
+            ("兩組取第一組", two(":a:test") + "\nxx\n" + two(":b:test"), as_test(":a:test")),
+            ("第一組不成立、第二組成立", _MK_L1.format(t=":a:test") + "\nxx\n" + two(":b:test"), as_test(":b:test")),
+            ("後一行被終端色碼夾住", _MK_L1.format(t=t1) + "\n\x1b[33m> \x1b[39mUnknown command-line option '--tests'.\n", as_test(t1)),
+            ("前一行被終端色碼夾住", "\x1b[31m" + _MK_L1.format(t=t1) + "\x1b[0m\n" + _MK_L2, as_test(t1)),
+            ("前一行前面有清行序列、後一行後面有 ESC[0K", "\x1b[2K" + _MK_L1.format(t=t1) + "\n" + _MK_L2 + "\x1b[0K\n", as_test(t1)),
+            ("游標移動序列夾在後一行前面", _MK_L1.format(t=t1) + "\n\x1b[1B" + _MK_L2, as_test(t1)),
+            ("前一行前面多了字", "> " + two(t1), ""),
+            ("前一行後面多了字", _MK_L1.format(t=t1) + " x\n" + _MK_L2, ""),
+            ("後一行後面多了字", two(t1) + " x", ""),
+            ("後一行前面多了字", two(t1, " " + _MK_L2), ""),
+            ("任務 :app:check", two(":app:check"), as_other(":app:check")),
+            ("任務 :app:connectedDebugAndroidTest", two(":app:connectedDebugAndroidTest"), as_other(":app:connectedDebugAndroidTest")),
+            ("任務 :app:mytest(最後一段不是正好 test)", two(":app:mytest"), as_other(":app:mytest")),
+            ("任務 :test:check(test 不在最後一段)", two(":test:check"), as_other(":test:check")),
+            ("任務 test(沒有模組前綴)", two("test"), as_test("test")),
+            ("任務 :test", two(":test"), as_test(":test")),
+            ("任務名長 200 字 → 截 60 字", two(long_t), as_test(long_t[:60])),
+            ("任務名有控制字元 → 跳脫後才放", two(ctl_t), as_test(m._kill_esc(ctl_t)[:60])),
+            ("任務名 100 個控制字元 → 先跳脫再截 60 字", two(many_ctl_t), as_test(many_ctl_want))):
+        got = h(out)
+        check(f"S4 {label}", got == want, f"{got!r}")
+    check("S4 兩種句子連同 60 字任務名都不到 200 字、控制字元不原樣出現", len(h(two(long_t))) < 200 and len(as_other("x" * 60)) < 200
+          and "\x07" not in h(two(ctl_t)) and len(many_ctl_want) == 60 and len(h(two(many_ctl_t))) < 200,
+          f"{len(h(two(long_t)))} {h(two(ctl_t))!r} {len(h(two(many_ctl_t)))}")
+    size = 256 * 1024
+    for label, out in (("每一行都是前一行的開頭、沒有結尾", ("Problem configuring task " * 8 + "\n") * (size // 201)),
+                       ("只有一行", "Problem configuring task " * (size // 25))):
+        t0 = time.monotonic()
+        got = h(out)
+        el = time.monotonic() - t0
+        check(f"S4 256KB 病態輸入({label})→ 空字串、2 秒內", got == "" and el < 2.0, f"{got[:80]!r} {el:.2f}s")
+    # ── S5:兩欄怎麼接(兩處共用的那一支)──
+    hint = as_test(t1)
+    orig_ex = "* What went wrong:\n" + two(t1)
+    d0 = "baseline 非綠(rc=1)"
+    got = m._kill_base_red_hint(d0, orig_ex, pre + two(t1) + post)
+    check("S5 有那兩行 → 說明欄接「;翻譯句」、失敗摘錄第一行是翻譯句、後面是原本的摘錄", got == (d0 + ";" + hint, hint + "\n" + orig_ex), str(got))
+    got = m._kill_base_red_hint(d0, orig_ex, "java.lang.AssertionError: x\nBUILD FAILED\n")
+    check("S5 沒有那兩行 → 兩欄跟原本逐字相同", got == (d0, orig_ex), str(got))
+    big = "x" * m._KILL_EXCERPT_MAX
+    got = m._kill_base_red_hint(d0, big, two(t1))
+    check("S5 翻譯句加原本的摘錄超過上限 → 截在上限、翻譯句完整留在最前面",
+          len(got[1]) == m._KILL_EXCERPT_MAX and got[1].startswith(hint + "\nxxx"), f"{len(got[1])} {got[1][:120]!r}")
+    # ── S5:合併快篩通過之後交列的那一段 ──
+    cmd_t = "./gradlew :a:testDebugUnitTest --tests '*{method}'"
+    for label, out, has in (("那兩行", pre + two(t1) + post, True), ("一般的失敗", "java.lang.AssertionError: x\nBUILD FAILED in 2s\n", False)):
+        c = types.SimpleNamespace(pdata={}, run_cmd=cmd_t, results=[], plat="kotlin", wt="/nonexistent-lumos-wt",
+                                  baselines={m._run_cmd_expand(cmd_t, "alphaCase", name_filter="ident"): (1, out, 0.1, False, False)})
+        back = m._kill_merge_emit(c, [{"test": "alphaCase"}], True, "", "ident", ["alphaCase"])
+        row = c.results[0] if c.results else {}
+        base_ex = m._kill_fail_excerpt(out, "/nonexistent-lumos-wt")
+        want_d, want_ex = (d0 + ";" + hint, (hint + "\n" + base_ex)[:m._KILL_EXCERPT_MAX]) if has else (d0, base_ex)
+        check(f"S5 合併之後交列、基準輸出是{label} → 判定 abort、說明欄與失敗摘錄照表", not back and row.get("verdict") == "abort"
+              and row.get("detail") == want_d and row.get("fail_excerpt") == want_ex, str(row)[:600])
+    # ── S5:逐支跑(整段實跑 lumos guard kill)與選擇點讀到的原因 ──
+    root, v = _mk_kill_env()
+    try:
+        def lum(*a):
+            return sp.run([sys.executable, GRAPHCTL, "--vault", str(v), *a], capture_output=True, text=True, cwd=root,
+                          env=dict(os.environ, LUMOS_KILL_TIMEOUT_FLOOR="3"))
+
+        r = lum("guard", "kill-add", "Systems/Limit", "上限恆為5", "--file", "prod.py", "--old", "LIMIT = 5", "--new", "LIMIT = 99", "--note", "上限被放寬")
+        check("S5 前置:配方寫得進去", r.returncode == 0, r.stderr[-300:])
+        for label, text, has in (("那兩行", "* What went wrong:\n" + two(t1) + "\n", True), ("一般的失敗", "AssertionError: boom\n", False)):
+            (root / "fake_gradle.py").write_text(f"import sys\nsys.stdout.write({text!r})\nsys.exit(1)\n", encoding="utf-8")
+            (root / ".lumos" / "config.json").write_text('{"test": {"run_cmd": "python3 fake_gradle.py {method}"}}', encoding="utf-8")
+            sp.run(["git", "-C", str(root), "add", "-A"], capture_output=True)   # 殺傷力驗證在隔離複本裡跑,只看得到提交過的檔
+            sp.run(["git", "-C", str(root), "commit", "-qm", "fake gradle"], capture_output=True)
+            r = lum("guard", "kill", "Systems/Limit", "--json")
+            try:
+                row = json.loads(r.stdout.strip().splitlines()[-1])["results"][0]
+            except (ValueError, IndexError, KeyError):
+                row = {}
+            base_ex = m._kill_fail_excerpt(text, "/nonexistent-lumos-wt")
+            want_d, want_ex = (d0 + ";" + hint, hint + "\n" + base_ex) if has else (d0, base_ex)
+            check(f"S5 逐支跑、測試指令印{label}、離開碼 1 → 判定 abort、說明欄照表", row.get("verdict") == "abort" and row.get("detail") == want_d,
+                  f"rc={r.returncode} {str(row)[:500]} {r.stderr[-300:]}")
+            check(f"S5 逐支跑、{label} → 失敗摘錄照表", (row.get("fail_excerpt") or "").strip() == want_ex.strip(), repr(row.get("fail_excerpt")))
+            if has:
+                got = m._choice_kill_judge(["k"], {"k": row})
+                check("S5 選擇點對全部基準不綠的壞法 → 跑不出結果、原因是基準不綠、摘錄以翻譯句開頭",
+                      got[0] == "no_result" and got[2] == m._CHOICE_BASE_RED and got[3].startswith(hint), str(got)[:400])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    print("  ✓ t_kill_gradle_tests_hint")
+
+
+def t_kill_merge_gradle_note():
+    """[模組種類看旁證 S6] 合併快篩因為指令形狀不合併時印的那一行:測試指令是 Gradle 指令(找得到 Gradle 段)、不是 C# 平台 → 在原句後面接一句
+    講它只認哪種寫法;不是 Gradle 的指令照舊只印原句;C# 平台照舊是它自己那一句;記進 mg.plats 的原因字串都不變。
+    判準來源:計劃預期值表 S6。應抓到的錯:不是 Gradle 的指令也接、C# 平台也接、補充句寫進原因字串、只對單一任務的指令接。"""
+    import contextlib
+    import io
+    import shutil
+    m = _load_lumos_inproc()
+    tmp = Path(tempfile.mkdtemp(prefix="gctl-ckm3-"))
+    head = "⚠ app:這次不合併(指令形狀不支援),照逐支跑"
+    cs_pentry = {"root": str(tmp), "profile": {"name_filter": "ident", "scaffold_ext": ".cs"}, "profile_name": "csharp-xunit"}
+    try:
+        for label, kw, want in (
+                ("跨平台任務名 jvmTest", {"run_cmd": "./gradlew :shared:jvmTest --tests '*{method}'"}, head + ";" + _MK_MERGE_NOTE + "\n"),
+                ("兩個任務", {"run_cmd": "./gradlew :app:testDebugUnitTest :lib:testDebugUnitTest --tests '*{method}'"}, head + ";" + _MK_MERGE_NOTE + "\n"),
+                ("頂層 test(沒有模組路徑)", {"run_cmd": "./gradlew test --tests '*{method}'"}, head + ";" + _MK_MERGE_NOTE + "\n"),
+                ("兩個 Gradle 段、任務名都合格", {"run_cmd": "./gradlew --stop && ./gradlew :a:testDebugUnitTest --tests '*{method}'"},
+                 head + ";" + _MK_MERGE_NOTE + "\n"),
+                ("不是 Gradle 的指令", {"run_cmd": "{python} tests/run.py {method}"}, head + "\n"),
+                ("C# 平台", {"run_cmd": "dotnet test --filter FullyQualifiedName~{method}", "pentry": cs_pentry}, None)):
+            mg = m._KillMerge(_ckm_time.monotonic() + 10 ** 6)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                got = m._kill_merge_ready(mg, _ckm_ready_ctx(tmp, **kw), ["aCase", "bCase"])
+            line = err.getvalue()
+            check(f"S6 {label} → 不合併、記下的原因字串不變", got is None and mg.plats == {("app", None): (False, "指令形狀不支援")}, f"{got} {mg.plats}")
+            if want is None:
+                check(f"S6 {label} → 是 C# 那一句、沒有新的補充句", line.startswith(head + ";") and "只認 Gradle" in line and "改 run_cmd 也不會合併" in line
+                      and "帶模組路徑的任務" not in line and line.count("\n") == 1, repr(line))
+            else:
+                check(f"S6 {label} → 印出的那一行照表", line == want, repr(line))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("  ✓ t_kill_merge_gradle_note")
 
 
 # ---------------------------------------------------------------------------
@@ -28833,7 +29192,90 @@ def t_e2e_wrong_root():
         body = src.split(f"\ndef {fn}(", 1)[1].split("\ndef ", 1)[0]
         check(f"S3 {fn} 自己接這一道(不放在分派那支)", "_e2e_wrong_root_blocked(root)" in body)
     check("S3 分派那支不做判定", "_e2e_wrong_root" not in src.split("\ndef _android_e2e_dispatch(", 1)[1].split("\ndef ", 1)[0])
+    with tempfile.TemporaryDirectory() as td:
+        root = _e2eg_proj(os.path.join(td, "p"))
+        (root / "android").mkdir()
+        r = run(root / "android", "check")
+        check("S3 實機驗收的擋下訊息照舊講實機驗收與 .maestro(訊息參數化後沒被改到)", hit(r) and "實機驗收" in r.stderr
+              and ".maestro" in r.stderr, r.stderr[-300:])
     print("  ✓ t_e2e_wrong_root")
+
+
+def t_macrobench_wrong_root():
+    """[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] S4:lumos macrobench 每一種模式,給的資料夾沒有 .lumos/macrobench.json、
+    它所在的 git 根有時回 2、點名 git 根,訊息講效能設定不講實機驗收;子資料夾只有門檻檔也擋;子資料夾自己有設定檔、在 git 根跑不擋。
+    判準來源:計劃預期值表 S4。翻紅釘:macrobench 沒接這一道(改之前)→ 子資料夾說「沒有設定檔」回 0,①②③紅。"""
+    import os
+    import subprocess as sp
+    import tempfile
+    env = _e2e_isolated_env(_e2eg_env())
+
+    def mb(cwd, *args):
+        return sp.run([sys.executable, GRAPHCTL, "macrobench", *args], capture_output=True, text=True, cwd=cwd,
+                      stdin=sp.DEVNULL, env=env)
+
+    def hit(r, real):
+        return r.returncode == 2 and f"git 根({real})" in r.stderr and "--repo" in r.stderr
+
+    with tempfile.TemporaryDirectory() as td:
+        root = _e2eg_proj(os.path.join(td, "空 白"))
+        real = str(root.resolve())
+        sub = root / "android"
+        sub.mkdir()
+        r = mb(root, "--check-config", "--repo", "android")
+        check("①--check-config --repo 子資料夾:回 2、點名 git 根", hit(r, real), f"{r.returncode} {r.stderr[-300:]}")
+        check("①訊息講效能設定、不講實機驗收的 .maestro", "效能設定" in r.stderr and ".maestro" not in r.stderr
+              and "實機驗收" not in r.stderr, r.stderr[-300:])
+        r = mb(sub)
+        check("②不帶 --check-config、站在子資料夾:一樣擋", hit(r, real), f"{r.returncode} {r.stderr[-300:]}")
+        r = mb(sub, "--update-baseline")
+        check("②--update-baseline 站在子資料夾:一樣擋、沒寫出基準檔", hit(r, real)
+              and not (sub / ".lumos" / "macrobench-baseline.json").exists(), f"{r.returncode} {r.stderr[-300:]}")
+        (sub / ".lumos").mkdir()
+        (sub / ".lumos" / "macrobench-thresholds.json").write_text("{}", encoding="utf-8")
+        r = mb(sub, "--check-config")
+        check("③子資料夾只有門檻檔、git 根有設定檔:擋", hit(r, real), f"{r.returncode} {r.stderr[-300:]}")
+        (sub / ".lumos" / "macrobench-thresholds.json").unlink()
+        (sub / ".lumos" / "macrobench.json").write_text("{}", encoding="utf-8")
+        r = mb(sub, "--check-config")
+        check("④子資料夾自己有設定檔:不因這一道擋", "到那裡跑" not in r.stderr, f"{r.returncode} {r.stderr[-300:]}")
+        r = mb(root, "--check-config")
+        check("⑤在 git 根跑:不因這一道擋", "到那裡跑" not in r.stderr, f"{r.returncode} {r.stderr[-300:]}")
+    print("  ✓ t_macrobench_wrong_root")
+
+
+def t_code_loop_repo_not_toplevel():
+    """[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] S3:code-loop 任何子指令的 --repo 指到 git 工作樹的子資料夾 → 回 2、印最上層、
+    不寫任何檔;指到最上層、不是 git 專案的資料夾不因這一道擋。判準來源:計劃預期值表 S3。
+    翻紅釘:入口沒接這一道(改之前)→ check 照子資料夾判、pass 把留痕寫進子資料夾,①②紅。"""
+    import os
+    import subprocess as sp
+    import tempfile
+    env = _e2eg_env()
+
+    def cl(cwd, *args):
+        return sp.run([sys.executable, GRAPHCTL, "code-loop", *args], capture_output=True, text=True, cwd=cwd,
+                      stdin=sp.DEVNULL, env=env)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = _e2eg_proj(os.path.join(td, "空 白"))
+        real = str(root.resolve())
+        sub = root / "android"
+        sub.mkdir()
+        for args in (("check",), ("pass", "--note", "x"), ("skip", "--note", "x"), ("recall-miss", "q1", "--note", "x")):
+            r = cl(root, *args, "--repo", "android")
+            check(f"①{args[0]} --repo 子資料夾:回 2、印最上層與 --repo", r.returncode == 2 and "最上層" in r.stderr
+                  and f"--repo {real}" in r.stderr, f"{r.returncode} {r.stderr[-300:]}")
+        check("②擋下時子資料夾底下沒寫出任何檔", sorted(os.listdir(sub)) == [], str(os.listdir(sub)))
+        r = cl(sub, "check", "--repo", ".")
+        check("③站在子資料夾帶 --repo .:一樣擋", r.returncode == 2 and "最上層" in r.stderr, r.stderr[-300:])
+        r = cl(root, "check", "--repo", real)
+        check("④--repo 指到最上層:不因這一道擋", "最上層" not in r.stderr, f"{r.returncode} {r.stderr[-300:]}")
+        plain = Path(td) / "plain"
+        plain.mkdir()
+        r = cl(td, "check", "--repo", str(plain))
+        check("⑤不是 git 專案:不因這一道擋", "最上層" not in r.stderr, f"{r.returncode} {r.stderr[-300:]}")
+    print("  ✓ t_code_loop_repo_not_toplevel")
 
 
 def t_android_e2e_git_names_and_parent():
@@ -64692,6 +65134,104 @@ def t_dispatch_lens_fallback_newfile_only():
     data = _json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
     text = data.get("text", "")
     check("fallback: 只新增檔→attached-empty、新增檔行、三格皆空行", data.get("fallback_status") == "attached-empty" and "新增檔 1 個" in text and "三格皆空" in text, f"{data.get('fallback_status')}\n{text[:600]}")
+
+
+def t_lens_fallback_multiplatform():
+    """[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] S2:派工鏡頭備援段的受影響測試格走平台資料——每支測試檔歸給最近的平台根、
+    用那個平台的寫法抽名字、只抽一次;只讀起點版本的設定(分支改設定、起點設定不是物件都不讀工作樹)。判準來源:計劃預期值表 S2。
+    翻紅釘:照讀最上層 test_profile(改之前)→ 當成 C# 抽不到,①②紅;每個平台都套到每支檔(沒有歸屬)→ ③的「1 次」變「2 次」紅。"""
+    import json as _j
+    import shutil
+    import subprocess as _sp
+    fill_kt = "".join(f"    @Test fun filler{i}() {{ assertTrue(true) }}\n" for i in range(5))
+    fill_py = "".join(f"def test_filler{i}():\n    assert True\n\n" for i in range(5))
+
+    def mk(base_cfg, head_cfg):
+        d = Path(tempfile.mkdtemp(prefix="lensmp-"))
+        g = lambda *a: _sp.run(["git", "-C", str(d), *a], capture_output=True, text=True)
+        g("init", "-q", "-b", "main"); g("config", "user.email", "t@t.t"); g("config", "user.name", "t")
+        files = {
+            "android/app/src/main/kotlin/Caps.kt": "fun caps(x: Int) = x\n",
+            "android/app/src/test/kotlin/CapsTest.kt": "import org.junit.Test\nclass CapsTest {\n"
+                                                      "    @Test fun clampCaps() {\n        // covers Caps.kt\n    }\n" + fill_kt + "}\n",
+            "tools/clamp.py": "def clamp(x):\n    return x\n",
+            "tools/tests/test_clamp.py": "def test_clamp():\n    # covers clamp.py\n    assert True\n\n" + fill_py,
+            "core/src/test/kotlin/CoreTest.kt": "import org.junit.Test\nclass CoreTest {\n"
+                                                "    @Test fun coreCaps() {\n        // covers Caps.kt\n    }\n" + fill_kt + "}\n",
+            "legacy/old.py": "x = 1\n",
+            "web/tests/caps.test.ts": "it(\"capsWorks\", () => {\n  // covers Caps.kt\n});\n"
+                                      + "".join(f"it(\"filler{i}\", () => {{}});\n" for i in range(5)),
+        }
+        for rel, body in files.items():
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            (d / rel).write_text(body, encoding="utf-8")
+        (d / ".lumos").mkdir()
+        (d / ".lumos" / "config.json").write_text(base_cfg if isinstance(base_cfg, str) else _j.dumps(base_cfg), encoding="utf-8")
+        v = d / "docs" / "t-knowledge"; (v / "Systems").mkdir(parents=True)
+        (v / "Systems" / "unrelated.md").write_text("---\ntype: system\nstatus: done\nsummary: |-\n  KEY:無關\n---\n\n跟 `src/other.py` 有關。\n", encoding="utf-8")
+        g("add", "-A"); g("commit", "-qm", "main")
+        g("checkout", "-qb", "feat")
+        (d / "android/app/src/main/kotlin/Caps.kt").write_text("fun caps(x: Int) = x + 1\n", encoding="utf-8")
+        (d / "tools/clamp.py").write_text("def clamp(x):\n    return x + 1\n", encoding="utf-8")
+        (d / ".lumos" / "config.json").write_text(_j.dumps(head_cfg), encoding="utf-8")
+        shutil.rmtree(d / "legacy")   # 分支刪掉一個平台資料夾:起點設定的那個平台根在工作樹不存在
+        g("add", "-A"); g("commit", "-qm", "feat")
+        return d, v
+
+    def lens(d, v):
+        r = run(v, "dispatch-lens", "main..HEAD", "--repo", str(d), "--json", "--no-cache")
+        data = _j.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+        return data.get("text", ""), r
+
+    two = {"default_platform": "kotlin", "platforms": {"kotlin": {"profile": "kotlin-junit", "root": "android"},
+                                                       "python": {"profile": "python", "root": "tools"},
+                                                       "old": {"profile": "python", "root": "legacy"},
+                                                       "out": {"profile": "kotlin-junit", "root": "../elsewhere"}}}
+    d, v = mk(two, {"test_profile": "csharp-xunit"})
+    try:
+        text, r = lens(d, v)
+        check("①兩個平台:Kotlin 測試檔抽到 clampCaps", "clampCaps  (android/app/src/test/kotlin/CapsTest.kt,1 次)" in text, f"{r.stderr[-300:]}\n{text[:900]}")
+        check("②兩個平台:Python 測試檔抽到 test_clamp(分支改成 C# 不生效)", "test_clamp  (tools/tests/test_clamp.py,1 次)" in text, text[:900])
+        check("②不在任何平台根底下的 Kotlin 測試檔(core/)不抽;根在 repo 外的平台不參與", "coreCaps" not in text, text[:900])
+        check("②分支刪了平台資料夾:派工輸出沒有平台根警告混進標準錯誤", "root 不存在" not in r.stderr, r.stderr[-300:])
+        m = _load_lumos_inproc()
+        before = set(m._PLATFORM_ROOT_WARNED)
+        m._lens_plat_index(d, two)
+        check("⑤載入起點設定後「平台根不存在只講一次」記號還原(之後真正讀設定的地方照講)", m._PLATFORM_ROOT_WARNED == before,
+              str(m._PLATFORM_ROOT_WARNED - before))
+        bad = {"platforms": {"old": {"profile": "python", "root": "legacy"}, "zz": {"profile": "no-such-profile", "root": "."}}}
+        try:
+            m._lens_plat_index(d, bad)
+            raised = False
+        except ValueError:
+            raised = True
+        check("⑥起點設定寫錯(未知 profile)丟例外時記號照樣還原(代碼審 r1 正確性席)", raised and m._PLATFORM_ROOT_WARNED == before,
+              f"{raised} {m._PLATFORM_ROOT_WARNED - before}")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    overlap = {"default_platform": "py", "platforms": {"py": {"profile": "python", "root": "."},
+                                                       "k1": {"profile": "kotlin-junit", "root": "."},
+                                                       "k2": {"profile": "kotlin-junit", "root": "android"},
+                                                       "pw": {"profile": "playwright", "root": "."},
+                                                       "web": {"profile": "node-jest", "root": "web"}}}
+    d, v = mk(overlap, overlap)
+    try:
+        text, r = lens(d, v)
+        check("③平台根重疊:.kt 檔只歸前綴最長的那個平台、只抽一次", "clampCaps  (android/app/src/test/kotlin/CapsTest.kt,1 次)" in text,
+              f"{r.stderr[-300:]}\n{text[:900]}")
+        check("③同一層放兩種語言的平台(py 與 k1 都在最上層、py 先列):.kt 檔歸副檔名對得上的 k1",
+              "coreCaps  (core/src/test/kotlin/CoreTest.kt,1 次)" in text and "test_clamp  (tools/tests/test_clamp.py,1 次)" in text, text[:900])
+        check("③副檔名相同、寫法不同的兩個平台(playwright 在最上層、node-jest 在 web):web 底下的 .ts 用 node-jest 的寫法抽到 it(…)",
+              "capsWorks  (web/tests/caps.test.ts,1 次)" in text, text[:900])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    d, v = mk("[1]", {"test_profile": "python"})
+    try:
+        text, r = lens(d, v)
+        check("④起點設定不是物件:不照工作樹的 python 抽", "test_clamp  (" not in text, text[:900])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("  ✓ t_lens_fallback_multiplatform")
 
 
 def t_lens_loaders_cfg_param_and_budget():
@@ -152099,6 +152639,445 @@ def t_init_android_run_cmd():
     check("S5 ⑥Android 外掛只在註解裡 → 不算 Android、照舊", (d.get("test") or {}).get("run_cmd") == _SRA_JVM_CMD, str(d)[:600])
 
 
+_MS_AND = 'plugins {\n    id("com.android.application")\n}\n'
+_MS_JVM = 'plugins {\n    kotlin("jvm")\n}\n'
+
+
+def _ms_tree(files):
+    """暫存資料夾照 files 建樹 → 根(Path)。值是字串=檔案內容;None=建資料夾;("link", 目標)=符號連結。呼叫端用完自己刪(_ms_rm)。"""
+    d = Path(tempfile.mkdtemp(prefix="gctl-ms-"))
+    for rel, v in files.items():
+        p = d / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if v is None:
+            p.mkdir(exist_ok=True)
+        elif isinstance(v, tuple):
+            _os_mod.symlink(v[1], p)
+        else:
+            p.write_text(v, encoding="utf-8")
+    return d
+
+
+def _ms_rm(d):
+    import shutil
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def _ms_layout(files, sub=None, **kw):
+    d = _ms_tree(files)
+    try:
+        return _load_lumos_inproc()._gradle_layout_fs(d if sub is None else d / sub, **kw)
+    finally:
+        _ms_rm(d)
+
+
+def t_gradle_layout_fs():
+    """[初始化列出模組 S1] _gradle_layout_fs:在工作目錄往下列建置根(有設定檔)、頂層建置根、各建置根的模組資料夾(有建置檔)與被截的建置根。
+    逐列對預期值表 S1。應抓到的錯:巢狀的獨立建置被算成頂層或它的模組混進外層;buildSrc 被當模組;根自己被列成模組;走進略過名單、
+    點開頭資料夾或符號連結;層數差一;個數上限差一、截斷沒記;設定檔是符號連結也算建置根;root 不存在時丟例外。"""
+    print("t_gradle_layout_fs")
+    base = {"settings.gradle.kts": "", "build.gradle.kts": "", "app/build.gradle.kts": "", "core/money/build.gradle.kts": "",
+            "feature/checkout/impl/build.gradle.kts": ""}
+    three = ["app", "core/money", "feature/checkout/impl"]
+    r = _ms_layout(base)
+    check("S1 根是建置根、三個模組(中間層沒有建置檔的不列)",
+          r == {"roots": [""], "tops": [""], "modules": {"": three}, "truncated": []}, r)
+    r = _ms_layout({**base, "build-logic/settings.gradle.kts": "", "build-logic/convention/build.gradle.kts": ""})
+    check("S1 巢狀的獨立建置:是建置根、不是頂層,它的模組記在它自己底下",
+          r["roots"] == ["", "build-logic"] and r["tops"] == [""] and r["modules"] == {"": three, "build-logic": ["convention"]}, r)
+    r = _ms_layout({**base, "buildSrc/build.gradle.kts": "", "buildSrc/sub/build.gradle.kts": ""})
+    check("S1 buildSrc 與它底下都不出現", r == {"roots": [""], "tops": [""], "modules": {"": three}, "truncated": []}, r)
+    r = _ms_layout({"android/settings.gradle": "", "android/app/build.gradle": "", "android/lib/build.gradle": "",
+                    "android/build-logic/settings.gradle": "", "android/build-logic/convention/build.gradle": "", "web/package.json": "{}"})
+    check("S1 Gradle 專案在子資料夾:roots 兩個、tops 只有外層、模組各歸各的",
+          r == {"roots": ["android", "android/build-logic"], "tops": ["android"],
+                "modules": {"android": ["app", "lib"], "android/build-logic": ["convention"]}, "truncated": []}, r)
+    r = _ms_layout({"a/build.gradle": "", "b/build.gradle": ""})
+    check("S1 整棵樹沒有設定檔:模組記在空字串鍵", r == {"roots": [], "tops": [], "modules": {"": ["a", "b"]}, "truncated": []}, r)
+    r = _ms_layout({"build.gradle": "", "sub/settings.gradle": "", "sub/m/build.gradle": "", "x/build.gradle": ""})
+    check("S1 根只有建置檔:根自己不列成模組", r["roots"] == ["sub"] and r["tops"] == ["sub"] and r["modules"] == {"": ["x"], "sub": ["m"]}, r)
+    r = _ms_layout({"settings.gradle": "", "app/build.gradle": "", "app/build/x/build.gradle": "", "node_modules/m/build.gradle": "",
+                    ".hidden/build.gradle": ""})
+    check("S1 不進略過名單與點開頭的資料夾", r["modules"] == {"": ["app"]}, r)
+    r = _ms_layout({"settings.gradle": "", "real/build.gradle": "", "link": ("link", "real")})
+    check("S1 不跟符號連結進資料夾", r["modules"] == {"": ["real"]}, r)
+    r = _ms_layout({"settings.gradle": "", "other.txt": "", "sub/settings.gradle": ("link", "../other.txt"), "sub/build.gradle": ""})
+    check("S1 設定檔是符號連結:不算建置根,有建置檔照樣是模組", r["roots"] == [""] and r["modules"] == {"": ["sub"]}, r)
+    deep = "d1/d2/d3/d4/d5/d6"
+    r = _ms_layout({"settings.gradle": "", deep + "/build.gradle": "", deep + "/d7/build.gradle": ""})
+    check("S1 第 6 層看、第 7 層不走", r["modules"] == {"": [deep]}, r)
+    many = {"settings.gradle": "", **{f"m{i:03d}/build.gradle": "" for i in range(200)}}
+    r = _ms_layout(many)
+    check("S1 正好 200 個:全列、沒有截斷", len(r["modules"][""]) == 200 and r["truncated"] == [], (len(r["modules"][""]), r["truncated"]))
+    r = _ms_layout({**many, "m200/build.gradle": ""})
+    check("S1 201 個:列前 200 個、記截斷", r["modules"][""] == [f"m{i:03d}" for i in range(200)] and r["truncated"] == [""],
+          (len(r["modules"][""]), r["truncated"]))
+    r = _ms_layout({"settings.gradle": "", **{f"r{i}/build.gradle": "" for i in range(3)}, "inc/settings.gradle": "",
+                    **{f"inc/s{i}/build.gradle": "" for i in range(5)}}, max_modules=4)
+    check("S1 上限各建置根各自算", len(r["modules"][""]) == 3 and r["modules"]["inc"] == ["s0", "s1", "s2", "s3"] and r["truncated"] == ["inc"], r)
+    empty = {"roots": [], "tops": [], "modules": {}, "truncated": []}
+    check("S1 root 不存在 → 空結果", _ms_layout({}, sub="nope") == empty)
+    check("S1 root 是一般檔 → 空結果", _ms_layout({"f.txt": "x"}, sub="f.txt") == empty)
+    r = _ms_layout({"settings.gradle": "", "m/build.gradle": None})
+    check("S1 建置檔的名字是資料夾 → 不算模組", r["modules"] == {}, r)
+
+
+def _ms_init(files, count_layout=False):
+    """暫存樹跑 _init_config_skeleton → (讀回的設定或 None, 終端輸出, 設定檔原文, _gradle_layout_fs 被叫幾次)。"""
+    import json as _j, contextlib, io
+    d = _ms_tree(files)
+    m = _load_lumos_inproc()
+    calls, orig = [0], m._gradle_layout_fs
+
+    def counting(*a, **k):
+        calls[0] += 1
+        return orig(*a, **k)
+    try:
+        if count_layout:
+            m._gradle_layout_fs = counting
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            m._init_config_skeleton(d)
+        p = d / ".lumos" / "config.json"
+        raw = p.read_text(encoding="utf-8") if p.exists() else None
+        return (_j.loads(raw) if raw is not None else None), buf.getvalue(), raw, calls[0]
+    finally:
+        m._gradle_layout_fs = orig
+        _ms_rm(d)
+
+
+def _ms_kt(pre="app/src/main/java/a/", n=4, ext=".kt"):
+    return {f"{pre}C{i}{ext}": "x\n" for i in range(n)}
+
+
+def t_init_android_module_skeleton():
+    """[初始化列出模組 S2 S3 S4] lumos init 的設定骨架:Android 多模組列出模組資料夾(不生效的 _module_cmds_骨架 鍵、說明一句、終端一行);
+    Gradle 專案在子資料夾時平台根指過去(單平台改用多平台寫法);找到不只一個時不挑、講出來;骨架載入不受新鍵影響。逐列對預期值表。
+    應抓到的錯:單模組或純 JVM 的骨架變了;巢狀獨立建置的模組混進來;壞名字讓寫檔失敗或被列進去;兩個平台時說明重複;
+    平台根沒傳到 Android 判斷與模組清單;候選過濾前後的個數用反;骨架鍵被載入當成真的表。"""
+    print("t_init_android_module_skeleton")
+    m = _load_lumos_inproc()
+    CMD = m._ANDROID_SKELETON_RUN_CMD
+    mods = {"settings.gradle.kts": "", "build.gradle.kts": _MS_AND, "app/build.gradle.kts": _MS_AND, "core/money/build.gradle.kts": _MS_JVM,
+            "feature/checkout/impl/build.gradle.kts": _MS_JVM}
+    three = ["app", "core/money", "feature/checkout/impl"]
+    d, out, _, _ = _ms_init({**_ms_kt(), **mods})
+    note = d.get("_請先確認", "")
+    check("S2 Android 三模組:單平台、run_cmd 帶佔位字、最上層多骨架鍵(照名字排序、值都是帶佔位字那一條)",
+          d.get("test_profile") == "kotlin-junit" and "platforms" not in d and d["test"]["run_cmd"] == CMD
+          and list(d.get("_module_cmds_骨架", {}).items()) == [(k, CMD) for k in three], str(d)[:700])
+    check("S2 說明含個數、run_cmd 的用途與表的位置", "這個專案有 3 個模組資料夾" in note and "run_cmd 是沒列進表的模組用的指令" in note
+          and "test.module_cmds" in note and m._ANDROID_SKELETON_NOTE in note, note)
+    check("S2 終端多一行", out.count("多模組:找到 3 個模組資料夾") == 1, out)
+    one = {"settings.gradle.kts": "", "build.gradle.kts": _MS_AND, "app/build.gradle.kts": _MS_AND}
+    d1, out1, _, _ = _ms_init({**_ms_kt(), **one})
+    check("S2 只有一個模組:沒有骨架鍵、沒有那一行、鍵與說明結尾跟原本相同",
+          list(d1) == ["_請先確認", "_推測", "test_profile", "symbol_profile", "test"] and d1["test"] == {"run_cmd": CMD}
+          and d1["_請先確認"].endswith(m._ANDROID_SKELETON_NOTE) and "多模組" not in out1, (str(d1)[:500], out1))
+    dj, outj, _, _ = _ms_init({**_ms_kt("a/src/main/kotlin/"), "settings.gradle.kts": "", "a/build.gradle.kts": _MS_JVM, "b/build.gradle.kts": _MS_JVM})
+    check("S2 純 JVM 多模組:不列", dj["test"]["run_cmd"] == "./gradlew test --tests '*{method}'" and "_module_cmds_骨架" not in dj
+          and "模組資料夾" not in dj["_請先確認"] and "多模組" not in outj, str(dj)[:500])
+    d, _, _, _ = _ms_init({**_ms_kt(), **mods, "build-logic/settings.gradle.kts": "", "build-logic/convention/build.gradle.kts": _MS_JVM})
+    check("S2 巢狀獨立建置的模組不進骨架", list(d.get("_module_cmds_骨架", {})) == three, str(d.get("_module_cmds_骨架")))
+    and2 = {"settings.gradle.kts": "", "build.gradle.kts": _MS_AND, "app/build.gradle.kts": _MS_AND, "lib/build.gradle.kts": _MS_AND}
+    d, out, _, _ = _ms_init({**_ms_kt(), **{f"web/src/V{i}.ts": "x\n" for i in range(4)}, **and2})
+    kp = (d.get("platforms") or {}).get("kotlin") or {}
+    check("S2 多平台寫法:骨架鍵放平台段裡、最上層沒有、說明寫平台段的位置",
+          list(kp.get("_module_cmds_骨架", {})) == ["app", "lib"] and "_module_cmds_骨架" not in d
+          and "platforms.kotlin.module_cmds" in d["_請先確認"], str(d)[:800])
+    d, out, _, _ = _ms_init({**_ms_kt(n=6), **_ms_kt("app/src/main/java/b/", n=4, ext=".java"), **and2})
+    ps = d.get("platforms") or {}
+    check("S2 Kotlin 加 Java:兩個平台段各一份相同的骨架、說明與終端各只一次",
+          set(ps) == {"kotlin", "java"} and ps["kotlin"].get("_module_cmds_骨架") == ps["java"].get("_module_cmds_骨架") == {"app": CMD, "lib": CMD}
+          and d["_請先確認"].count("這個專案有 2 個模組資料夾") == 1 and "platforms.kotlin.module_cmds" in d["_請先確認"]
+          and "platforms.java.module_cmds" in d["_請先確認"] and out.count("多模組:") == 1, (str(d)[:900], out))
+    big = {"settings.gradle.kts": "", "build.gradle.kts": _MS_AND, **{f"m{i:03d}/build.gradle.kts": _MS_JVM for i in range(201)}}
+    d, _, _, _ = _ms_init({**_ms_kt("m000/src/main/java/a/"), **big})
+    check("S2 201 個模組:列 200 個、說明改講只看了前 200 個", len(d.get("_module_cmds_骨架", {})) == 200
+          and "超過 200 個,只看了照名字排序的前 200 個" in d["_請先確認"] and "這個專案有" not in d["_請先確認"], d["_請先確認"])
+    d, out, _, _ = _ms_init({**_ms_kt(), **mods, "we*ird/build.gradle.kts": _MS_JVM, "a:b/build.gradle.kts": _MS_JVM})
+    check("S2 壞名字的資料夾不列、說明講另有幾個、寫檔不失敗", list(d.get("_module_cmds_骨架", {})) == three
+          and "這個專案有 3 個模組資料夾" in d["_請先確認"] and "另有 2 個資料夾的名字含模組指令表不收的字元,沒列" in d["_請先確認"], d["_請先確認"])
+    keep = '{"test_profile": "kotlin-junit"}\n'
+    d, out, raw, _ = _ms_init({**_ms_kt(), **mods, ".lumos/config.json": keep})
+    check("S2 已有設定檔:內容不變、不印多模組那一行", raw == keep and "多模組" not in out, (raw, out))
+    d, out, _, n = _ms_init({**{f"src/m{i}.py": "x\n" for i in range(4)}, "a/build.gradle": "", "b/build.gradle": "", "settings.gradle": ""},
+                            count_layout=True)
+    check("S2 Python 專案:不走訪 Gradle 樹、骨架沒有新東西", n == 0 and d.get("test_profile") == "python"
+          and "_module_cmds_骨架" not in d and "Gradle" not in d["_請先確認"], (n, str(d)[:400]))
+
+    # S3 平台根
+    sub = {"android/settings.gradle.kts": "", "android/app/build.gradle.kts": _MS_AND, "android/lib/build.gradle.kts": _MS_JVM}
+    d, out, _, _ = _ms_init({**_ms_kt("android/app/src/main/java/a/"), **sub})
+    kp = (d.get("platforms") or {}).get("kotlin") or {}
+    check("S3 Gradle 專案在 android/:改用多平台寫法、root 指過去、Android 判斷與模組清單都看平台根",
+          d.get("default_platform") == "kotlin" and list(d["platforms"]) == ["kotlin"] and kp.get("profile") == "kotlin-junit"
+          and kp.get("root") == "android" and kp.get("run_cmd") == CMD and "Gradle 專案在 android" in kp.get("_推測", "")
+          and list(kp.get("_module_cmds_骨架", {})) == ["app", "lib"] and d.get("symbol_profile") and "test" not in d, str(d)[:900])
+    d2, _, _, _ = _ms_init({**_ms_kt("android/app/src/main/java/a/"), **sub, "android/build-logic/settings.gradle.kts": "",
+                            "android/build-logic/convention/build.gradle.kts": _MS_JVM})
+    check("S3 平台根底下還有巢狀獨立建置:結果相同、不說找到兩個", d2["platforms"] == d["platforms"] and "往下找到" not in d2["_請先確認"], str(d2)[:900])
+    deep = {"apps/mobile/android/settings.gradle": "", "apps/mobile/android/app/build.gradle": "apply plugin: 'com.android.application'\n"}
+    kt_ts = {**_ms_kt("apps/mobile/android/app/src/main/java/a/"), **{f"web/src/V{i}.ts": "x\n" for i in range(4)}}
+    d, _, _, _ = _ms_init({**kt_ts, **deep})
+    ps = d.get("platforms") or {}
+    check("S3 多平台、Gradle 專案在第三層:kotlin 的 root 指過去、指令帶佔位字;別的平台 root 照舊",
+          ps.get("kotlin", {}).get("root") == "apps/mobile/android" and ps["kotlin"].get("run_cmd") == CMD
+          and "_module_cmds_骨架" not in ps["kotlin"] and all(v.get("root") == "." for k, v in ps.items() if k != "kotlin") and len(ps) == 2, str(d)[:900])
+    d, _, _, _ = _ms_init({**kt_ts, **deep, "apps/mobile/android/f/g/h/i/x/build.gradle": "", "apps/mobile/android/lib/build.gradle": ""})
+    check("S3 層數從平台根起算", list(d["platforms"]["kotlin"].get("_module_cmds_骨架", {})) == ["app", "f/g/h/i/x", "lib"],
+          str(d["platforms"]["kotlin"])[:500])
+    d, _, _, _ = _ms_init({**_ms_kt("android/app/src/main/java/a/", n=6), **_ms_kt("android/app/src/main/java/b/", n=4, ext=".java"), **sub})
+    ps = d.get("platforms") or {}
+    check("S3 Kotlin 加 Java:兩個平台用同一個平台根", ps.get("kotlin", {}).get("root") == "android" and ps.get("java", {}).get("root") == "android", str(d)[:700])
+    two = {"a/settings.gradle": "", "a/app/build.gradle": _MS_AND, "b/settings.gradle": "", "b/app/build.gradle": _MS_AND}
+    d, out, _, _ = _ms_init({**_ms_kt("a/app/src/main/java/a/"), **two})
+    check("S3 兩個 Gradle 專案:不挑(單平台、平台根是專案根)、說明列候選、終端多一行",
+          "platforms" not in d and "往下找到 2 個 Gradle 專案(a、b)" in d["_請先確認"]
+          and out.count("找到 2 個 Gradle 專案,沒有替你挑平台根") == 1, (str(d)[:600], out))
+    nine = {f"r{i}/settings.gradle": "" for i in range(1, 10)}
+    d, _, _, _ = _ms_init({**_ms_kt("r1/src/main/java/a/"), **nine})
+    n9 = d["_請先確認"]
+    check("S3 九個:列前八個加總數", all(f"r{i}" in n9 for i in range(1, 9)) and " 等 9 個" in n9 and "r9" not in n9, n9)
+    d, out, _, _ = _ms_init({**_ms_kt("android/src/main/java/a/"), "android/settings.gradle": "", "we*ird/settings.gradle": ""})
+    check("S3 一個好名字加一個壞名字:用好的那個、不說找到兩個",
+          (d.get("platforms") or {}).get("kotlin", {}).get("root") == "android" and "往下找到" not in d["_請先確認"], str(d)[:600])
+    d, out, _, _ = _ms_init({**_ms_kt("src/main/java/a/"), "we*ird/settings.gradle": ""})
+    check("S3 唯一的候選名字不能用:不挑、照樣講找到一個", "platforms" not in d and "往下找到 1 個 Gradle 專案" in d["_請先確認"], str(d)[:600])
+    d, out, _, _ = _ms_init(_ms_kt("src/main/java/a/"))
+    check("S3 整個專案沒有 Gradle 檔:跟原本相同", list(d) == ["_請先確認", "_推測", "test_profile", "symbol_profile", "test"]
+          and d["test"] == {"run_cmd": "./gradlew test --tests '*{method}'"} and "Gradle 專案" not in d["_請先確認"] and "⚠ 找到" not in out, str(d)[:500])
+    d, _, _, _ = _ms_init({**_ms_kt("src/main/java/a/"), "build.gradle": _MS_JVM, "sub/settings.gradle": ""})
+    check("S3 根自己有建置檔:不看底下", "platforms" not in d and "往下找到" not in d["_請先確認"], str(d)[:500])
+    d, _, _, _ = _ms_init({**_ms_kt(), "settings.gradle.kts": "", "app/build.gradle.kts": _MS_AND})
+    check("S3 根有設定檔、一個模組:單平台", "platforms" not in d and d["test"] == {"run_cmd": CMD}, str(d)[:500])
+
+    # S4 載入
+    import json as _j, contextlib, io
+    for label, files, key in (("單平台", {**_ms_kt(), **mods}, None), ("多平台 root 在 android", {**_ms_kt("android/app/src/main/java/a/"), **sub}, "kotlin")):
+        root = _ms_tree(files)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                m._init_config_skeleton(root)
+            p = root / ".lumos" / "config.json"
+            cfg = _j.loads(p.read_text(encoding="utf-8"))
+            with contextlib.redirect_stderr(io.StringIO()):
+                a = m.load_platforms(root)
+            holder = cfg if key is None else cfg["platforms"][key]
+            had = holder.pop("_module_cmds_骨架", None)
+            p.write_text(_j.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                b = m.load_platforms(root)
+            plat = a["default_platform"]
+            check(f"S4 {label}:骨架鍵在不在,載入結果相同、沒有表也沒有表錯", had is not None and a == b and "derived" not in a
+                  and "module_cmds" not in a["platforms"][plat] and "module_cmds_error" not in a["platforms"][plat], str(a)[:500])
+            if key:
+                check("S4 多平台:平台根是專案根接上 android", a["multiplatform"] is True
+                      and Path(a["platforms"][plat]["root"]) == (root / "android").resolve(), str(a["platforms"][plat]["root"]))
+        finally:
+            _ms_rm(root)
+
+
+def _as_lines(cfg, files, raw_cfg=None, links=()):
+    """暫存樹加設定檔 → _doctor_android_setup_lines 的回傳。cfg 是物件(寫成 JSON)或 None(不寫);raw_cfg 給了就原樣寫。"""
+    import json as _j, contextlib, io
+    d = _ms_tree(files)
+    try:
+        if raw_cfg is not None or cfg is not None:
+            (d / ".lumos").mkdir(exist_ok=True)
+            (d / ".lumos" / "config.json").write_text(raw_cfg if raw_cfg is not None else _j.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()):
+            return _load_lumos_inproc()._doctor_android_setup_lines(d)
+    finally:
+        _ms_rm(d)
+
+
+def t_doctor_android_setup():
+    """[初始化列出模組 S5 S6] 健檢「Android 測試設定」段:表有錯、佔位字沒換、平台根沒有 gradlew、多個有單元測試的模組沒列進表;
+    不適用與設定讀不了分開講;只提醒、不算進問題數;段裡出例外看得到。逐列對預期值表。
+    應抓到的錯:壞設定被講成不適用;沒宣告測試平台的設定被講成寫錯;會換位置的指令被誤報;候選路徑少了平台根;只搬一列表就報平安;
+    沒有 run_cmd 還叫人列表;testFixtures 被當成測試;行的順序、截長、清控制字元。"""
+    print("t_doctor_android_setup")
+    m = _load_lumos_inproc()
+    FULL = "./gradlew :app:testDebugUnitTest --tests '*{method}'"
+    PH = m._ANDROID_SKELETON_RUN_CMD
+    single = lambda cmd, **t: {"test_profile": "kotlin-junit", "test": {"run_cmd": cmd, **t}}
+    multi = lambda **spec: {"default_platform": "kotlin", "platforms": {"kotlin": {"profile": "kotlin-junit", **spec}}}
+    root1 = {"settings.gradle": "", "build.gradle": _MS_AND, "gradlew": "", "app/build.gradle": _MS_AND}
+
+    d = _ms_tree({})
+    check("S5 repo_root 是 None → 不適用", m._doctor_android_setup_lines(None) is None)
+    _ms_rm(d)
+    check("S5 沒有設定檔 → 不適用", _as_lines(None, root1) is None)
+    check("S5 C# 單平台 → 不適用", _as_lines({"test_profile": "csharp-xunit", "test": {"run_cmd": "dotnet test"}}, {}) is None)
+    check("S5 設定檔是 {} → 不適用", _as_lines({}, root1) is None)
+    check("S5 只放別的設定 → 不適用", _as_lines({"symbol_profile": "x"}, root1) is None)
+    blank = {"_說明": "x", "test_profile": "", "symbol_profile": "", "test": {"run_cmd": ""}}   # init 偵測不到技術棧時產的空白骨架
+    check("S5 init 的空白骨架(test_profile 是空字串) → 不適用、不叫寫錯", _as_lines(blank, root1) is None, _as_lines(blank, root1))
+    r = _as_lines({"test_profile": "  "}, root1)
+    check("S5 test_profile 只有空白 → 宣告不成立(跟載入一致:載入把空白當不認得的名字警告)", r is not None and len(r) == 1 and "宣告不成立" in r[0], r)
+    check("S5 platforms 是空物件 → 不適用", _as_lines({"platforms": {}}, root1) is None, _as_lines({"platforms": {}}, root1))
+    check("S5 test_profile 是 null → 不適用", _as_lines({"test_profile": None}, root1) is None, _as_lines({"test_profile": None}, root1))
+    r = _as_lines({"test_profile": "kotln-junit"}, root1)
+    check("S5 test_profile 打錯字 → 還是宣告不成立那一行(空字串放寬不波及)", r is not None and len(r) == 1 and "宣告不成立" in r[0], r)
+    check("S5 兩個 C# 平台缺預設平台 → 不適用(不去載入)",
+          _as_lines({"platforms": {"a": {"profile": "csharp-xunit"}, "b": {"profile": "csharp-xunit"}}}, {}) is None)
+    check("S5 壞 JSON → 設定讀不了", _as_lines(None, root1, raw_cfg="{bad") == ["設定讀不了(JSONDecodeError),這段沒查"], _as_lines(None, root1, raw_cfg="{bad"))
+    r = _as_lines({"test_profile": ["kotlin-junit"]}, root1)
+    check("S5 test_profile 寫成清單 → 設定讀不了(TypeError)", r == ["設定讀不了(TypeError),這段沒查"], r)
+    for label, raw in (("profile 名字不認得", '{"test_profile": "kotlin"}'), ("最外層是清單", "[]"), ("platforms 寫成清單", '{"platforms": ["x"]}'),
+                       ("test_profile 寫成數字", '{"test_profile": 123}')):
+        r = _as_lines(None, root1, raw_cfg=raw)
+        check(f"S5 {label} → 宣告不成立", isinstance(r, list) and len(r) == 1 and "測試平台宣告不成立" in r[0], r)
+    r = _as_lines(multi(root=5, run_cmd=FULL), root1)
+    check("S5 root 寫成數字 → 設定讀不了(TypeError)", r == ["設定讀不了(TypeError),這段沒查"], r)
+    r = _as_lines({"platforms": {"kotlin": {"profile": "kotlin-junit", "run_cmd": FULL}, "web": {"profile": "playwright", "run_cmd": "x"}}}, root1)
+    check("S5 Kotlin 加另一個平台缺預設平台 → 設定讀不了(ValueError)", r == ["設定讀不了(ValueError),這段沒查"], r)
+
+    r = _as_lines(single(PH), root1)
+    check("S5 a:run_cmd 還留著佔位字", len(r) == 1 and "run_cmd 還留著 YOUR_MODULE 佔位" in r[0] and "通常是 app 那個模組的" in r[0]
+          and "test.run_cmd" in r[0], r)
+    four = {"settings.gradle": "", "build.gradle": _MS_AND, "gradlew": "", **{f"{k}/build.gradle": _MS_JVM for k in ("app", "core/money", "feature/checkout/impl", "lib")}}
+    table = {"app": FULL, "core/money": PH, "feature/checkout/impl": PH, "lib": PH}
+    r = _as_lines(single(FULL, module_cmds=table), four)
+    check("S5 a:表有三列還留著佔位字", len(r) == 1 and "module_cmds 有 3 列還留著 YOUR_MODULE 佔位" in r[0]
+          and all(k in r[0] for k in ("core/money", "feature/checkout/impl", "lib")), r)
+    r = _as_lines(single(PH, module_cmds=table), four)
+    check("S5 a:兩種各一行、run_cmd 那一行在前", len(r) == 2 and "run_cmd 還留著" in r[0] and "module_cmds 有 3 列" in r[1], r)
+    three_t = {"settings.gradle": "", "build.gradle": _MS_AND, **{f"{k}/build.gradle": _MS_AND for k in ("app", "core/money", "feature/checkout/impl")},
+               "app/src/test": None, "core/money/src/test": None, "feature/checkout/impl/src/testDebug": None}
+    for label, spec in (("沒寫", {}), ("寫成 123", {"run_cmd": 123}), ("寫成清單", {"run_cmd": ["YOUR_MODULE"]})):
+        r = _as_lines(multi(**spec), three_t)
+        check(f"S5 run_cmd {label} → 空清單(a 前半、b、c 都不判)", r == [], r)
+    c_proj = {**three_t, "gradlew": ""}
+    r = _as_lines(single(FULL, module_cmds={":core:money": FULL}), c_proj)
+    why = m._module_cmds_error_why
+    check("S5 表有錯:用共用的那一句、含載入時的錯、不判 c", len(r) == 1 and "module_cmds 有錯" in r[0] and "含冒號" in r[0]
+          and r[0].startswith("模組指令表:") and "沒列進 module_cmds" not in r[0], r)
+
+    nog = {"android/settings.gradle": "", "app/build.gradle": _MS_AND}
+    r = _as_lines(single(FULL), nog)
+    check("S5 b 單平台:根沒有 gradlew、底下有 Gradle 專案", len(r) == 1 and "以 ./gradlew 開頭" in r[0] and "沒有 gradlew" in r[0]
+          and "往下找到的 Gradle 專案:android" in r[0] and "改用多平台寫法" in r[0], r)
+    import json as _jj, contextlib as _cl, io as _io
+    d = _ms_tree({**nog, ".lumos/config.json": _jj.dumps(single(FULL))})
+    ln = d.parent / (d.name + "-ln")
+    try:
+        _os_mod.symlink(d, ln)
+        with _cl.redirect_stderr(_io.StringIO()):
+            r = m._doctor_android_setup_lines(ln)
+    finally:
+        if ln.is_symlink():
+            ln.unlink()
+        _ms_rm(d)
+    check("S5 b 單平台、從符號連結路徑進 repo:平台根照樣印成相對的 .、不印成絕對路徑",
+          r is not None and len(r) == 1 and "平台根 . 底下沒有 gradlew" in r[0] and str(ln) not in r[0], r)
+    r = _as_lines(multi(root=".", run_cmd=FULL), nog)
+    check("S5 b 多平台:點名 root 的設定鍵", len(r) == 1 and "把 platforms.kotlin.root 指過去" in r[0], r)
+    r = _as_lines(multi(root="android", run_cmd=FULL), {**nog, "android/gradlew": ""})
+    check("S5 b 不成立:平台根有 gradlew", r == [], r)
+    r = _as_lines(single(FULL), {"settings.gradle": "", "real": "", "gradlew": ("link", "real")})
+    r2 = _as_lines(single(FULL), {"settings.gradle": "", "gradlew": ("link", "gone")})
+    check("S5 b:gradlew 是符號連結(指到存在或不存在的檔)都算有", r == [] and r2 == [], (r, r2))
+    for cmd in ("cd android && ./gradlew :app:testDebugUnitTest --tests '*{method}'", "./android/gradlew -p android :app:testDebugUnitTest --tests '*{method}'",
+                "gradlew -p android test --tests '*{method}'", "mvn -q test -Dtest={method}"):
+        r = _as_lines(single(cmd), nog)
+        check(f"S5 b:會換位置或不是 ./gradlew 的指令不判({cmd[:24]})", r == [], r)
+    r = _as_lines(multi(root="nowhere", run_cmd=FULL), nog)
+    check("S5 b:平台根資料夾不存在不判", r == [], r)
+    for root_s in ("apps", "./apps/"):
+        r = _as_lines(multi(root=root_s, run_cmd=FULL), {"apps/android/settings.gradle": "", "apps/x.txt": ""})
+        check(f"S5 b:候選寫成從 repo 根算起的路徑(root 寫 {root_s})", len(r) == 1 and "往下找到的 Gradle 專案:apps/android" in r[0], r)
+    for cmd in ("./gradlew", "./gradlew\t:app:testDebugUnitTest"):
+        r = _as_lines(single(cmd), nog)
+        check(f"S5 b:正好是 ./gradlew 或接 tab 也判({cmd!r})", len(r) == 1 and "沒有 gradlew" in r[0], r)
+    r = _as_lines(multi(root=".", run_cmd=FULL), {"settings.gradle": "", "app/build.gradle": _MS_JVM})
+    check("S5 b:平台根自己是 Gradle 專案只少 gradlew → 不說往下找到", len(r) == 1 and "沒有 gradlew" in r[0]
+          and "platforms.kotlin.root 要指到有 gradlew 的資料夾" in r[0] and "往下找到的 Gradle 專案" not in r[0], r)
+
+    r = _as_lines(single(FULL), c_proj)
+    check("S5 c:三個有單元測試資料夾的模組都沒列", len(r) == 1 and "有 3 個有單元測試資料夾的模組沒列進 module_cmds" in r[0]
+          and all(k in r[0] for k in ("app", "core/money", "feature/checkout/impl")), r)
+    only_app = {"settings.gradle": "", "build.gradle": _MS_AND, "gradlew": "",
+                **{f"{k}/build.gradle": _MS_AND for k in ("app", "core/money", "feature/checkout/impl")}, "app/src/test": None,
+                **{f"core/money/src/{n}": None for n in ("main", "androidTest", "testFixtures", "testFixturesDebug", "integrationTest")},
+                "feature/checkout/impl/src/main": None}
+    r = _as_lines(single(FULL), only_app)
+    check("S5 c:只有一個模組有單元測試資料夾(testFixtures、integrationTest、androidTest 不算)→ 不印", r == [], r)
+    r = _as_lines(single(FULL, module_cmds={"core/money": FULL}), c_proj)
+    check("S5 c:只搬一列時其餘兩個照樣點名", len(r) == 1 and "有 2 個有單元測試資料夾的模組沒列進 module_cmds" in r[0]
+          and "app" in r[0] and "feature/checkout/impl" in r[0], r)
+    r = _as_lines(single(FULL, module_cmds={"core/money": FULL, "feature/checkout/impl": FULL}), c_proj)
+    check("S5 c:只剩一個沒列 → 不印", r == [], r)
+    jvm3 = {k: (_MS_JVM if isinstance(v, str) and v == _MS_AND else v) for k, v in c_proj.items()}
+    r = _as_lines(single("./gradlew test --tests '*{method}'"), jvm3)
+    check("S5 c:純 JVM → 不印", r == [], r)
+    both = {"default_platform": "kotlin", "platforms": {"kotlin": {"profile": "kotlin-junit", "run_cmd": PH}, "java": {"profile": "java-junit", "run_cmd": PH}}}
+    r = _as_lines(both, c_proj)
+    check("S5 行的順序:先種類再平台名", len(r) == 4 and "平台 java 的 run_cmd" in r[0] and "平台 kotlin 的 run_cmd" in r[1]
+          and "平台 java 有 3 個" in r[2] and "平台 kotlin 有 3 個" in r[3], r)
+    r = _as_lines(single(FULL), three_t)
+    check("S5 b 成立時同一個平台不再判 c", len(r) == 1 and "沒有 gradlew" in r[0] and "沒列進 module_cmds" not in r[0], r)
+    r = _as_lines({"default_platform": "kotlin", "platforms": {"kotlin": {"profile": "kotlin-junit", "run_cmd": PH},
+                                                               "java": {"profile": "java-junit", "run_cmd": FULL, "module_cmds": {":x": FULL}}}}, c_proj)
+    check("S5 行的順序:表有錯排在佔位字前面", len(r) == 3 and r[0].startswith("模組指令表:") and "平台 java" in r[0]
+          and "平台 kotlin 的 run_cmd 還留著" in r[1] and "平台 kotlin 有 3 個" in r[2], r)
+    two_roots = {"x/settings.gradle": "", "x/build.gradle": _MS_AND, "x/gradlew": "", "x/app/build.gradle": _MS_AND, "x/app/src/test": None,
+                 "x/lib/build.gradle": _MS_AND, "x/lib/src/test": None, "y/settings.gradle": "", "y/app/build.gradle": _MS_AND}
+    r = _as_lines({"default_platform": "a1", "platforms": {"a1": {"profile": "kotlin-junit", "root": "x", "run_cmd": FULL},
+                                                           "b1": {"profile": "java-junit", "root": "y", "run_cmd": FULL}}}, two_roots)
+    check("S5 行的順序:沒有 gradlew 排在沒列進表前面(平台名的順序相反)", len(r) == 2 and "平台 b1 的 run_cmd 以 ./gradlew 開頭" in r[0]
+          and "平台 a1 有 2 個" in r[1], r)
+    r = _as_lines({"default_platform": "k\x1b[31m", "platforms": {"k\x1b[31m": {"profile": "kotlin-junit", "run_cmd": PH}}}, root1)
+    check("S5 平台名的控制字元不會印出來", len(r) == 1 and "\x1b" not in r[0], r)
+    longk = "/".join(c * 100 for c in "mnop")   # 單一資料夾名有長度上限,用四層湊出 400 多字的鍵
+    r = _as_lines(single(FULL, module_cmds={longk: PH}), {"settings.gradle": "", "build.gradle": _MS_AND, "gradlew": "", longk + "/build.gradle": _MS_JVM})
+    check("S5 每一行截長(結尾是省略號、長度是上限加一)", len(r) == 1 and "module_cmds 有 1 列" in r[0] and r[0].endswith("…")
+          and len(r[0]) == m._DOCTOR_LINE_MAX + 1, (len(r), [len(x) for x in r], str(r)[:300]))
+
+    # S6 整支健檢
+    import io, contextlib, json as _j
+
+    def doctor(kg):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = m.run_doctor(m.Env(kg), False, False)
+        out = buf.getvalue()
+        sec = out[out.find("[S23]"):] if "[S23]" in out else ""
+        return rc, out, (sec[:sec.find("\n[", 1)] if "\n[" in sec[1:] else sec)
+
+    repo, kg = _mk_spec_gate_repo(mkvault().parent.parent / "as23")
+    for rel, v in c_proj.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if v is None:
+            p.mkdir(exist_ok=True)
+        else:
+            p.write_text(v, encoding="utf-8")
+    cfgp = repo / ".lumos" / "config.json"
+    cfgp.write_text(_j.dumps(single(FULL)), encoding="utf-8")
+    rc1, out1, sec1 = doctor(kg)
+    check("S6 健檢有 S23 段與 c 那一行", "Android 測試設定" in sec1 and "有 3 個有單元測試資料夾的模組沒列進 module_cmds" in sec1, out1[-1500:])
+    cfgp.write_text(_j.dumps(single(FULL, module_cmds={"core/money": FULL, "feature/checkout/impl": FULL})), encoding="utf-8")
+    rc2, out2, sec2 = doctor(kg)
+    check("S6 設定寫好之後這一段印綠勾、判定與離開碼跟有提醒時相同", "沒有看到常見的漏寫" in sec2 and rc1 == rc2, (rc1, rc2, sec2))
+    check("S6 S23 排在 S22 之後、S8 之前", 0 <= out1.find("[S22]") < out1.find("[S23]") < out1.find("[S8]"), out1[-600:])
+    orig = m._doctor_android_setup_lines
+
+    def boom(_root):
+        raise RuntimeError("boom")
+    try:
+        m._doctor_android_setup_lines = boom
+        rc3, out3, sec3 = doctor(kg)
+    finally:
+        m._doctor_android_setup_lines = orig
+    check("S6 段裡出例外:印例外類別與沒查完、不印綠勾、健檢照常跑完", "RuntimeError" in sec3 and "這段跑到一半出錯" in sec3
+          and "沒有看到常見的漏寫" not in sec3 and rc3 == rc1 and "[S8]" in out3, (rc3, sec3))
+    cfgp.write_text(_j.dumps({"test_profile": "csharp-xunit"}), encoding="utf-8")
+    _, _, sec4 = doctor(kg)
+    check("S6 沒有 Kotlin、Java 平台:印不適用", "不適用(沒有宣告 Kotlin、Java 的測試平台)" in sec4, sec4)
+
+
 _SRA_GRADLEW = "#!/bin/sh\necho 'BUILD SUCCESSFUL in 1s'\nexit 0\n"
 _SRA_BUILD_ANDLIB = 'plugins {\n    id("com.android.library")\n}\n'
 _SRA_BUILD_ANDAPP = 'plugins {\n    id("com.android.application")\n}\n'
@@ -152486,12 +153465,17 @@ _SRA_GRADLE_TAIL = ("\nFAILURE: Build failed with an exception.\n\n* What went w
 _SRA_WWW = ("* What went wrong:\nExecution failed for task ':app:compileDebugKotlin'.\n"
             "> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction\n"
             "   > Compilation error. See log for more details")
-# S8 端到端的假平台:被改檔用到 flatMapConcat 就照真 Gradle 編譯失敗的樣子印(e: 行在 FAILURE 與 Try 區塊之前;路徑一行用 realpath、一行用字面)
+# S8 端到端的假平台:被改檔用到 flatMapConcat 就照真 Gradle 編譯失敗的樣子印(e: 行在 FAILURE 與 Try 區塊之前;路徑一行用 realpath、一行用字面)。
+# 字面=暫存資料夾的字面寫法(tempfile.gettempdir,不解連結)接上相對它的路徑:工具給 Gradle 的工作目錄就是這種寫法;
+# 不能用「去掉 /private 前綴」推,暫存放 /private/tmp 底下時會推出工具從沒拿到過的 /tmp/… 寫法([[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]])
 _SRA_GRADLE_RUNNER = ("import os, sys\n"
                       "src = open('app/Screen.kt', encoding='utf-8').read()\n"
                       "if 'flatMapConcat' in src:\n"
                       "    cwd = os.getcwd()\n"
-                      "    lit = cwd[len('/private'):] if cwd.startswith('/private/') else cwd\n"
+                      "    import tempfile\n"
+                      "    lit_root = tempfile.gettempdir()\n"
+                      "    real_root = os.path.realpath(lit_root)\n"
+                      "    lit = lit_root + cwd[len(real_root):] if cwd.startswith(real_root + os.sep) else cwd\n"
                       "    print('> Task :app:kspDebugKotlin')\n"
                       "    for p, n in ((cwd, 12), (lit, 20), (cwd, 31)):\n"
                       "        print('e: file://' + p + '/app/src/main/java/com/ex/SearchViewModel.kt:' + str(n) + ':5 Unresolved reference: flatMapConcat')\n"
@@ -152563,7 +153547,10 @@ def t_kill_log_fail_excerpt():
         check("S8 ①端到端:tail 欄照舊(killed_unattributed 是空字串)", k0.get("tail") == "", repr(k0.get("tail")))
         check("S8 ①端到端:人裁 rc2、拒絕訊息印出摘錄的 e: 行與 What went wrong", r.returncode == 2
               and "e: file://<worktree>/app/src/main/java/com/ex/SearchViewModel.kt:20:5 Unresolved reference: flatMapConcat" in r.stderr
-              and "* What went wrong:" in r.stderr and "/private/" not in r.stderr, r.stderr[-1200:])
+              and "* What went wrong:" in r.stderr, r.stderr[-1200:])
+        elines = [ln.strip() for ln in r.stderr.splitlines() if ln.strip().startswith("e: ")]
+        check("S8 ①端到端:拒絕訊息裡的摘錄行全遮成 <worktree>、沒有 /private/(只看摘錄行:標準錯誤另印測試自造的型錄路徑)",
+              len(elines) >= 3 and all("file://<worktree>/" in ln and "/private/" not in ln for ln in elines), "\n".join(elines)[-1200:])
     finally:
         _ksp_sh.rmtree(root, ignore_errors=True)
         _ksp_sh.rmtree(cat.parent, ignore_errors=True)
@@ -188308,17 +189295,40 @@ while not os.path.exists(os.path.join(top, "tests", "beh.json")):
     top = os.path.dirname(top)
 src = open(os.path.join(top, "src/App/Vm.cs"), encoding="utf-8").read()
 beh = json.load(open(os.environ.get("CSR_BEH") or os.path.join(top, "tests", "beh.json"), encoding="utf-8")).get(m, {})
-muts = [int(x) for x in re.findall(r"a(\d+) >= b\1", src)]
 state, n = os.environ.get("CSR_STATE"), 0
+# 假 dotnet 交進來的 CSR_NB(不是經假 dotnet 叫的時候沒有):False=照常建置,把當下的原始檔存成「上一次建置的版本」;
+# True=帶了 --no-build,只看存下來的那一份、不讀當下的原始檔(沒存過就當空的)。要環境變數 CSR_BUILD_STATE=1 才記建置狀態:
+# 沒設時帶不帶 --no-build 都照舊讀當下的原始檔(既有測試拿使用者自己寫 --no-build 的指令跑一般的殺傷力驗證,釘著那個行為)
+nb = globals().get("CSR_NB") if os.environ.get("CSR_BUILD_STATE") == "1" else None
+if state and nb is not None:
+    built = os.path.join(state, "built-src")
+    if nb:
+        src = open(built, encoding="utf-8").read() if os.path.exists(built) else ""
+    else:
+        open(built, "w", encoding="utf-8").write(src)
+muts = [int(x) for x in re.findall(r"a(\d+) >= b\1", src)]
+
+
+def nth(tag):
+    cf = os.path.join(state, tag + "-" + re.sub(r"\W", "_", m))
+    k = int(open(cf).read()) if os.path.exists(cf) else 0
+    open(cf, "w").write(str(k + 1))
+    return k
+
+
 if state and not muts:
     cf = os.path.join(state, "b-" + re.sub(r"\W", "_", m))
     n = int(open(cf).read()) if os.path.exists(cf) else 0
     open(cf, "w").write(str(n + 1))
 if muts:
     ent = (beh.get("mut") or {}).get(str(muts[0]), {})
+    if isinstance(ent, list):   # 清單:這支測試配這個壞法的第幾次(超過就用最後一筆)
+        ent = ent[min(nth("m%d" % muts[0]), len(ent) - 1)] if state else ent[0]
 else:
     b = beh.get("base") or {}
     ent = b[min(n, len(b) - 1)] if isinstance(b, list) else b
+if nb and isinstance(beh.get("nb"), list) and state:   # 帶 --no-build 的第幾次另外蓋上去的設定(超過就用最後一筆)
+    ent = {**ent, **beh["nb"][min(nth("nb"), len(beh["nb"]) - 1)]}
 rdir = os.environ.get("VSTestResultsDirectory")
 log = os.environ.get("CK_RUNLOG")
 if log:
@@ -188353,9 +189363,14 @@ sys.exit(ent.get("rc", 0))
 # 假的 dotnet(放在 PATH 前面的假工具資料夾):記下每次的參數,從 `FullyQualifiedName~<名>` 取測試名交給假的測試指令
 _CSR_DOTNET = ("#!{py}\nimport os, runpy, sys\nlog = os.environ.get('CSR_DOTNET_LOG')\nif log:\n"
                "    with open(log, 'a', encoding='utf-8') as fh:\n        fh.write(' '.join(sys.argv[1:]) + '\\n')\n"
-               "name = next((a.split('~', 1)[1] for a in sys.argv if a.startswith('FullyQualifiedName~')), '')\n"
+               "args = sys.argv[1:]\n"
+               "name = next((a.split('~', 1)[1] for a in args if a.startswith('FullyQualifiedName~')), '')\n"
+               # `--filter <純名字>`(沒有 FullyQualifiedName~)也認;帶 --no-build 與否交給假的測試指令(CSR_NB),由它決定看哪一份原始檔
+               "if not name and '--filter' in args[:-1] and args[args.index('--filter') + 1].isidentifier():\n"
+               "    name = args[args.index('--filter') + 1]\n"
                "top = os.getcwd()\nwhile not os.path.exists(os.path.join(top, 'tests', 'run.py')):\n    top = os.path.dirname(top)\n"
-               "sys.argv = [os.path.join(top, 'tests', 'run.py'), name]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
+               "sys.argv = [os.path.join(top, 'tests', 'run.py'), name]\n"
+               "runpy.run_path(sys.argv[0], init_globals=dict(CSR_NB='--no-build' in args), run_name='__main__')\n")
 _CSR_DOTNET_CMD = "dotnet test --filter FullyQualifiedName~{method}"
 
 
@@ -189188,6 +190203,460 @@ def t_cs_choice_run_cmd_guards():
         for b in boxes:
             b.close()
         _ck_cleanup(*roots)
+
+
+# ── C# 改壞檢查同一壞法只建置一次(Projects/CSharp改壞檢查同一壞法只建置一次_計劃 範圍 1–5)──
+# 判準來源:計劃〈預期值表〉S1–S6、S8–S11 各列(輸入照抄、預期照抄)。假 dotnet 是既有那一套(_CSR_DOTNET 加 _CSR_RUNNER):不帶 --no-build 時把當下的
+# 原始檔存成「上一次建置的版本」,帶的時候只看存下來的那一份;每次呼叫的參數記在 CSR_DOTNET_LOG、看到的壞法編號記在 CK_RUNLOG。
+_CSRB_A, _CSRB_B = "alphaCase", "bravoCase"
+_CSRB_M2 = "a2 >= b2"   # 第二處壞法寫進檔裡的字樣(_csr_recipes 的 new)
+
+
+def _csrb_repo(run_cmd=_CSR_DOTNET_CMD, base=None):
+    """兩處壞法(M1、M2)的 C# 臨時 repo,run_cmd 預設是 dotnet test 形狀、PATH 前面有假 dotnet → (root, 假工具資料夾)。"""
+    return _csr_repo(2, config=_csr_cfg(run_cmd), dotnet=True, base=base)
+
+
+def _csrb_recipes(extra=()):
+    """M1、M2 各綁 alphaCase、bravoCase(順序 M1/a、M1/b、M2/a、M2/b);extra 裡每個組名另加一條:複製 M2/a 那條配方、只改 group 與 invariant
+    (同檔、同原文、同壞版,另一處的編號)。"""
+    rs = _csr_recipes((1, 2), (_CSRB_A, _CSRB_B))
+    return rs + [{**rs[2], "group": g, "invariant": f"{g}|{_CSRB_A}"} for g in extra]
+
+
+def _csrb_gk(root, fake, box, recipes, env=None, **kw):
+    """_csr_gk,環境先拿掉外面可能設的 LUMOS_SKIP_CHOICE_CS_REUSE、打開假 dotnet 的建置狀態(CSR_BUILD_STATE=1;env 可再蓋)。"""
+    return _csr_gk(root, fake, box, recipes, env={"LUMOS_SKIP_CHOICE_CS_REUSE": None, "CSR_BUILD_STATE": "1", **(env or {})}, **kw)
+
+
+def _csrb_seq(box):
+    """每次 dotnet 呼叫一筆 → [(測試名, 假測試指令看到的壞法編號(原版是 0), 帶不帶 --no-build)…]。"""
+    dn, log = box.dotnet(), box.log()
+    if len(dn) != len(log):
+        return [("紀錄筆數對不上", len(dn), len(log))]
+    return [(e["m"], (e["mut"] or [0])[0], "--no-build" in a.split()) for a, e in zip(dn, log)]
+
+
+def _csrb_mt_stub(m, nth):
+    """修改時間檢查的替身:檔內容是 M2 壞版的第 nth 次(從 1 起)寫檔回報沒錯開,其餘照真的。"""
+    real, seen = m._kill_after_write, [0]
+
+    def f(path, state):
+        try:
+            txt = Path(path).read_text(encoding="utf-8")
+        except OSError:
+            txt = ""
+        if _CSRB_M2 in txt:
+            seen[0] += 1
+            if seen[0] == nth:
+                return False
+        return real(path, state)
+    return f
+
+
+# 基準與第一處壞法那五次(暖身、a 的基準、M1/a、b 的基準、M1/b),每一組都一樣、都不帶 --no-build
+_CSRB_HEAD = [(_CSRB_A, 0, False), (_CSRB_A, 0, False), (_CSRB_A, 1, False), (_CSRB_B, 0, False), (_CSRB_B, 1, False)]
+
+
+def t_cs_choice_reuse_build():
+    """[CSharp改壞檢查同一壞法只建置一次 S1、S2] 同一個平台組兩處壞法各配兩支測試:只有第二處壞法的第二支測試那一次 dotnet 呼叫帶 --no-build
+    (第一處的兩次之前各有基準呼叫、把記號清掉;第二處的第一次是另一份壞版),總呼叫次數跟關掉沿用時相同;假 dotnet 帶 --no-build 時照上一次建置的那一份判:
+    第二處壞法只有第二支抓得到時,第二支判殺掉。判準來源:計劃預期值表 S1、S2。翻紅釘:不插旗標 → 帶旗標那條紅;基準不清記號 → 第一處第二支那條紅。"""
+    roots, boxes = [], []
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        want = _CSRB_HEAD + [(_CSRB_A, 2, False), (_CSRB_B, 2, True)]
+        boxes.append(_CsrBox())
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], _csrb_recipes())
+        seq = _csrb_seq(boxes[-1])
+        check("S1 兩處壞法各配兩支測試、四個組合都存活 → dotnet 呼叫依序是暖身、a 基準、M1/a、b 基準、M1/b、M2/a、M2/b,只有 M2/b 那一次帶 --no-build",
+              seq == want, f"rc={rc} {seq}\n{err[-400:]}")
+        check("S1 同上:四列都判存活", [(r["group"], r["test"], r["verdict"]) for r in rows]
+              == [("g1", _CSRB_A, "survived"), ("g1", _CSRB_B, "survived"), ("g2", _CSRB_A, "survived"), ("g2", _CSRB_B, "survived")], str(rows)[:500])
+        check("S1 帶旗標那一次的參數:--no-build 緊接在 test 後面、其餘照原指令", boxes[-1].dotnet()[-1:] == [f"test --no-build --filter FullyQualifiedName~{_CSRB_B}"],
+              str(boxes[-1].dotnet()))
+        boxes.append(_CsrBox())
+        _csrb_gk(root, fake, boxes[-1], _csrb_recipes(), env={"LUMOS_SKIP_CHOICE_CS_REUSE": "1"})
+        off = _csrb_seq(boxes[-1])
+        check("S1 關掉沿用(LUMOS_SKIP_CHOICE_CS_REUSE=1)跑同一組:總呼叫次數相同(7 次)、沒有任何一次帶 --no-build",
+              len(off) == len(seq) == 7 and off == [(t, k, False) for t, k, _nb in want], str(off))
+        boxes.append(_CsrBox({_CSRB_B: {"mut": {"2": {"rc": 1, "trx": [[["Shop.T", _CSRB_B, "Failed"]]]}}}}))
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], _csrb_recipes())
+        seq = _csrb_seq(boxes[-1])
+        check("S2 第二處壞法只有第二支測試抓得到(假 dotnet 照上一次建置的那一份判)→ M2/a 存活、M2/b 殺掉(不是存活)",
+              [(r["group"], r["test"], r["verdict"]) for r in rows][2:] == [("g2", _CSRB_A, "survived"), ("g2", _CSRB_B, "killed")], f"rc={rc} {str(rows)[:500]}\n{err[-300:]}")
+        check("S2 同上:M2/b 那一次帶 --no-build(看到的是 M2/a 那次建置的壞版)", seq == want, str(seq))
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_not_after_bad_run():
+    """[CSharp改壞檢查同一壞法只建置一次 S3] 上一次壞法那一次逾時、輸出有編譯錯誤行 → 下一次同一份壞版不帶 --no-build;之後記號重新成立時又帶。
+    配方四處 M1、M2、M2b、M2c(M2b、M2c 是 M2 的同一份壞版、另一處的編號),M2/a 那一次分別設成這兩種;對照組(都不設)M2/b、M2b/a、M2c/a 都帶。
+    另三種(沒有結果檔、結果裡一筆都沒執行、寫檔後修改時間沒錯開)與直接叫 run_mut 的幾條在 t_cs_choice_reuse_build_not_after_no_result
+    (拆成兩支:實跑的組數多,合在一支離單支逾時上限太近)。判準來源:計劃預期值表 S3。翻紅釘:設記號的條件少看一件 → 對應那一組紅。"""
+    roots, boxes = [], []
+    rec = _csrb_recipes(("g2b", "g2c"))
+    floor = {"LUMOS_KILL_TIMEOUT_FLOOR": "2"}
+    a2, a2nb = (_CSRB_A, 2, False), (_CSRB_A, 2, True)
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        boxes.append(_CsrBox())
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec, env=floor)
+        seq = _csrb_seq(boxes[-1])
+        check("S3 對照(都不設):M2/b、M2b/a、M2c/a 三次都帶 --no-build(這個造法本來會沿用)",
+              seq == _CSRB_HEAD + [a2, (_CSRB_B, 2, True), a2nb, a2nb], f"rc={rc} {seq}\n{err[-400:]}")
+        cs_err = "src/A.cs(3,5): error CS1002: ; expected"
+        stops = (("逾時(M2/a 第一次睡 4 秒、逾時下限 2 秒)", {_CSRB_A: {"mut": {"2": [{"sleep": 4}, {}]}}}, "timed_out_weak"),
+                 ("有結果檔、有一筆通過,但輸出多一行編譯錯誤行", {_CSRB_A: {"mut": {"2": [{"rc": 1, "out": cs_err}, {}]}}}, "killed_unattributed"))
+        for label, beh, verdict in stops:
+            boxes.append(_CsrBox(beh))
+            rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec, env=floor)
+            seq = _csrb_seq(boxes[-1])
+            g2 = [(r["test"], r["verdict"]) for r in rows if r["group"] == "g2"]
+            check(f"S3 M2/a 那一次{label} → M2/b 不跑(同一處壞法已停);M2b/a 不帶 --no-build;M2c/a 帶(記號由 M2b/a 重新設起來)",
+                  seq == _CSRB_HEAD + [a2, a2, a2nb] and g2 == [(_CSRB_A, verdict), (_CSRB_B, "skipped")], f"rc={rc} {seq} {g2}\n{err[-400:]}")
+            if "編譯" in label:
+                check("S3 同上:M2/a 那一列判成壞法編不過", any(r.get("compile_error") or r.get("_compile_err") for r in rows if r["group"] == "g2"), str(rows)[:600])
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_not_after_no_result():
+    """[CSharp改壞檢查同一壞法只建置一次 S3] 上一次壞法那一次沒有結果檔、結果裡一筆都沒執行、寫檔後修改時間沒錯開 → 下一次同一份壞版不帶 --no-build;
+    之後記號重新成立時又帶(配方同 t_cs_choice_reuse_build_not_after_bad_run,對照組在那一支)。另直接叫 run_mut:逾時那一次不設記號;
+    記號要連檔路徑一起比;建物件時明說不沿用就不帶。判準來源:計劃預期值表 S3。翻紅釘:設記號的條件少看一件 → 對應那一組紅。"""
+    import types
+    m = _load_lumos_inproc()
+    roots, boxes = [], []
+    rec = _csrb_recipes(("g2b", "g2c"))
+    floor = {"LUMOS_KILL_TIMEOUT_FLOOR": "2"}
+    a2, a2nb, b2 = (_CSRB_A, 2, False), (_CSRB_A, 2, True), (_CSRB_B, 2, False)
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        goes = (("不寫結果檔", {_CSRB_A: {"mut": {"2": [{"notrx": True}, {}]}}}, None),
+                ("結果檔裡零筆", {_CSRB_A: {"mut": {"2": [{"trx": [[]]}, {}]}}}, None),
+                ("寫檔後修改時間沒錯開(替身只在第一次寫出 M2 壞版時回報沒錯開)", {}, 1))
+        for label, beh, nth in goes:
+            boxes.append(_CsrBox(beh))
+            rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec, env=floor, patch={"_kill_after_write": _csrb_mt_stub(m, nth)} if nth else None)
+            seq = _csrb_seq(boxes[-1])
+            check(f"S3 M2/a 那一次{label} → M2/b 照跑、不帶 --no-build;M2b/a 帶", seq[:8] == _CSRB_HEAD + [a2, b2, a2nb] and len(seq) == 9, f"rc={rc} {seq}\n{err[-400:]}")
+            if nth:
+                check("S3 同上:M2/a 那一列帶弱證據(修改時間沒錯開)", [bool(r.get("weak")) for r in rows if r["group"] == "g2"] == [True, False], str(rows)[:600])
+        # 直接叫 run_mut:逾時那一次就算回了有結果的東西也不設記號(經執行核心那一組逾時時本來就不讀結果,單看那一組分不出「沒逾時」這一件有沒有在看)
+        good = {"files": 1, "rows": [("Shop.T", _CSRB_A, "Passed")], "ran": 1, "skipped": 0, "limits": {}}
+        keep, calls = m._cs_trx_run, []
+        try:
+            outs = [(None, "", 2.0, True, good), (0, "ok", 0.1, False, good), (0, "ok", 0.1, False, good)]
+            m._cs_trx_run = lambda c, cwd, timeout, *a, **kw: (calls.append(c), outs[len(calls) - 1])[1]
+            cr = m._ChoiceCsRun(m._CHOICE_LANGS["csharp"], None, None, None)
+            hk, mark = types.SimpleNamespace(should_stop=None), ("/w/src/App/Vm.cs", "壞版全文")
+            for _i in range(3):
+                cr.run_mut("dotnet test --filter X", ".", mark, True, True, 1.0, 2.0, hk)
+        finally:
+            m._cs_trx_run = keep
+        check("S3 直接叫 run_mut 三次(同一份壞版):第一次逾時(就算帶著有結果的東西回來)→ 第二次不帶 --no-build;第二次正常 → 第三次帶",
+              calls == ["dotnet test --filter X", "dotnet test --filter X", "dotnet test --no-build --filter X"], str(calls))
+        # 記號的兩半都要比:壞版全文逐字相同、但改的是另一支檔 → 不沿用(上一次建置的是別支檔的壞版);回到同一支檔同一份壞版才沿用。
+        # 另:建物件時明說不沿用(reuse=False)→ 同一份壞版連跑兩次都不帶 --no-build(開關由建物件的那一行讀環境變數後傳進來)
+        keep, calls, offs = m._cs_trx_run, [], []
+        try:
+            m._cs_trx_run = lambda c, cwd, timeout, *a, **kw: (calls.append(c), (0, "ok", 0.1, False, good))[1]
+            cr = m._ChoiceCsRun(m._CHOICE_LANGS["csharp"], None, None, None)
+            for path in ("/w/src/App/Vm.cs", "/w/src/Other/Vm.cs", "/w/src/Other/Vm.cs"):
+                cr.run_mut("dotnet test --filter X", ".", (path, "壞版全文"), True, True, 1.0, 2.0, hk)
+            m._cs_trx_run = lambda c, cwd, timeout, *a, **kw: (offs.append(c), (0, "ok", 0.1, False, good))[1]
+            cr = m._ChoiceCsRun(m._CHOICE_LANGS["csharp"], None, None, None, reuse=False)
+            for _i in range(2):
+                cr.run_mut("dotnet test --filter X", ".", mark, True, True, 1.0, 2.0, hk)
+        finally:
+            m._cs_trx_run = keep
+        check("S3 直接叫 run_mut 三次(壞版全文相同、第二次換了另一支檔):第二次不帶 --no-build(路徑不同不算同一份);第三次(同一支檔)帶",
+              calls == ["dotnet test --filter X", "dotnet test --filter X", "dotnet test --no-build --filter X"], str(calls))
+        check("S3 建物件時 reuse=False、同一份壞版連跑兩次 → 兩次都不帶 --no-build", offs == ["dotnet test --filter X"] * 2, str(offs))
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_falls_back():
+    """[CSharp改壞檢查同一壞法只建置一次 S4] 沿用的那一次沒有結果 → 用原指令再跑一次、判定照那一次,交給判定函式的指令不含 --no-build,重跑那一次重新設記號;
+    沿用的那一次逾時 → 不重跑、記逾時的弱證據、記號清掉;沿用失敗而有人要求停下 → 不重跑、那一處壞法沒有判定列、檔已還原(還原在沿用那一次之後)。
+    另直接叫 run_mut:沿用失敗時剩下的總時限已用完 → 不重跑、第七格是真;沒有期限、沒有停止條件 → 照原指令重跑。判準來源:計劃預期值表 S4、範圍 3。
+    翻紅釘:沒結果不重跑 → 第一組紅;逾時後不清記號 → 第二組紅;重跑前不看停止條件 → 第三組紅;重跑前不看時限 → 直接叫的那條紅。"""
+    import types
+    m = _load_lumos_inproc()
+    roots, boxes = [], []
+    rec = _csrb_recipes(("g2b",))
+    floor = {"LUMOS_KILL_TIMEOUT_FLOOR": "2"}
+    a2, a2nb, b2, b2nb = (_CSRB_A, 2, False), (_CSRB_A, 2, True), (_CSRB_B, 2, False), (_CSRB_B, 2, True)
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        # 第一組:帶 --no-build 的第一次不寫結果檔
+        boxes.append(_CsrBox({_CSRB_B: {"nb": [{"notrx": True}, {}]}}))
+        real_judge, judged = m._choice_cs_judge, []
+
+        def judge(row, bound, rc, tail, res, seen, wt=None, cmd=None):
+            judged.append((bound, cmd))
+            return real_judge(row, bound, rc, tail, res, seen, wt, cmd)
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec, env=floor, patch={"_choice_cs_judge": judge})
+        seq = _csrb_seq(boxes[-1])
+        check("S4 第一組(沿用那一次不寫結果檔):M2/b 多一次不帶旗標的呼叫;M2b/a 帶 --no-build(重跑那一次重新設了記號)",
+              seq == _CSRB_HEAD + [a2, b2nb, b2, a2nb], f"rc={rc} {seq}\n{err[-400:]}")
+        check("S4 第一組:M2/b 的判定是原指令那一次的(存活),只有一列", [(r["group"], r["test"], r["verdict"]) for r in rows]
+              == [("g1", _CSRB_A, "survived"), ("g1", _CSRB_B, "survived"), ("g2", _CSRB_A, "survived"), ("g2", _CSRB_B, "survived"), ("g2b", _CSRB_A, "survived")],
+              str(rows)[:600])
+        check("S4 第一組:判定函式共被叫 5 次(沿用失敗那一次不交給它),每次收到的指令都不含 --no-build、是那支測試的原指令",
+              [b for b, _c in judged] == [_CSRB_A, _CSRB_B, _CSRB_A, _CSRB_B, _CSRB_A]
+              and all(c == f"dotnet test --filter FullyQualifiedName~{b}" for b, c in judged), str(judged))
+        # 第二組:帶 --no-build 的第一次睡 4 秒(逾時下限 2 秒)
+        boxes.append(_CsrBox({_CSRB_B: {"nb": [{"sleep": 4}, {}]}}))
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec, env=floor)
+        seq = _csrb_seq(boxes[-1])
+        check("S4 第二組(沿用那一次逾時):沒有多的呼叫;同一份壞版的下一次(M2b/a)不帶 --no-build(記號清了)", seq == _CSRB_HEAD + [a2, b2nb, a2], f"rc={rc} {seq}\n{err[-400:]}")
+        m2b = next((r for r in rows if r["group"] == "g2" and r["test"] == _CSRB_B), {})
+        check("S4 第二組:M2/b 記逾時的弱證據(timed_out_weak、說明講逾時)", m2b.get("verdict") == "timed_out_weak" and "逾時" in (m2b.get("detail") or ""), str(m2b)[:400])
+        # 第三組:第一組加上停止條件(沿用那一次之後回真);還原的替身記下每次被叫時 dotnet 呼叫紀錄的行數與還原之後的檔內容
+        boxes.append(_CsrBox({_CSRB_B: {"nb": [{"notrx": True}, {}]}}))
+        b3 = boxes[-1]
+        real_rv, reverts = m._kill_revert, []
+
+        def revert(wt, wt_real, target, mstate, *a, **kw):
+            n = len(b3.dotnet())
+            got = real_rv(wt, wt_real, target, mstate, *a, **kw)
+            reverts.append((n, Path(target).read_text(encoding="utf-8")))
+            return got
+        rc, rows, _o, err = _csrb_gk(root, fake, b3, rec, env=floor, patch={"_kill_revert": revert},
+                                     should_stop=lambda: any("--no-build" in ln.split() for ln in b3.dotnet()))
+        seq = _csrb_seq(b3)
+        check("S4 第三組(沿用失敗、有人要求停下):沒有多的呼叫(最後一次就是帶 --no-build 的那一次)", seq == _CSRB_HEAD + [a2, b2nb], f"rc={rc} {seq}\n{err[-400:]}")
+        check("S4 第三組:結果裡沒有 M2/b 與之後的列", [(r["group"], r["test"]) for r in rows] == [("g1", _CSRB_A), ("g1", _CSRB_B), ("g2", _CSRB_A)], str(rows)[:500])
+        check("S4 第三組:還原共 4 次,最後一次是在沿用那一次之後才被叫(當時 dotnet 紀錄已有 7 行),還原之後檔內容等於原版",
+              [n for n, _t in reverts] == [3, 5, 6, 7] and reverts[-1][1] == _cs_cmp(2)[0], str([(n, _CSRB_M2 in t) for n, t in reverts]))
+        # 直接叫 run_mut:期限與「沒有期限、沒有停止條件」
+        good = {"files": 1, "rows": [("Shop.T", _CSRB_A, "Passed")], "ran": 1, "skipped": 0, "limits": {}}
+        cmd, nbcmd = "dotnet test --filter X", "dotnet test --no-build --filter X"
+        mark = ("/w/src/App/Vm.cs", "壞版全文")
+        keep = m._cs_trx_run
+        try:
+            for label, deadline, late in (("沿用失敗時剩下的總時限已用完", 1000.0, True), ("沒有期限、沒有停止條件", None, False)):
+                calls = []
+                cr = m._ChoiceCsRun(m._CHOICE_LANGS["csharp"], None if deadline is None else _time_slow.monotonic() + deadline, None, None)
+
+                def fake_run(c, cwd, timeout, *a, _cr=cr, _calls=calls, _late=late, **kw):
+                    _calls.append(c)
+                    if "--no-build" not in c:
+                        return (0, "ok", 0.1, False, good)
+                    if _late:
+                        _cr.deadline = _time_slow.monotonic() - 1.0
+                    return (0, "ok", 0.1, False, None)
+                m._cs_trx_run = fake_run
+                hk = types.SimpleNamespace(should_stop=None)
+                r1 = cr.run_mut(cmd, ".", mark, True, True, 1.0, 2.0, hk)
+                r2 = cr.run_mut(cmd, ".", mark, True, True, 1.0, 2.0, hk)
+                if late:
+                    check(f"S4 直接叫 run_mut、{label} → 不重跑(共 2 次:原指令、帶旗標)、第七格是真(第一次的第七格是假)",
+                          calls == [cmd, nbcmd] and len(r2) == 7 and r2[6] is True and r1[6] is False, f"{calls} {r1[5:]} {r2[5:]}")
+                else:
+                    check(f"S4 直接叫 run_mut、{label} → 照原指令重跑(共 3 次:原指令、帶旗標、原指令)、第七格是假、回的結果是重跑那一次的",
+                          calls == [cmd, nbcmd, cmd] and len(r2) == 7 and r2[6] is False and r2[4] == good, f"{calls} {r2[4:]}")
+        finally:
+            m._cs_trx_run = keep
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_off_cases():
+    """[CSharp改壞檢查同一壞法只建置一次 S5] run_cmd 沒有 {method}(整套一起跑)、是包裝腳本(指令裡沒有 dotnet test)、有兩處 dotnet test
+    → 任何一次呼叫都不帶 --no-build。環境變數那三組在 t_cs_choice_reuse_build_off_env(拆成兩支:實跑的組數多,合在一支離單支逾時上限太近)。
+    判準來源:計劃預期值表 S5。翻紅釘:不看 {method} → 整套那組紅;兩處也插 → 兩處那組紅。"""
+    roots, boxes = [], []
+    rec = _csrb_recipes()
+    all_rows = [["Shop.T", _CSRB_A, "Passed"], ["Shop.T", _CSRB_B, "Passed"]]
+    whole = {"": {"base": {"trx": [all_rows]}, "mut": {"1": {"trx": [all_rows]}, "2": {"trx": [all_rows]}}}}
+    try:
+        cases = (("整套一起跑(沒有 {method})", "dotnet test", None, whole, 6),
+                 ("包裝腳本 ./t.sh {method}", "./t.sh {method}", {"t.sh": "#!/bin/sh\nexec dotnet test --filter \"FullyQualifiedName~$1\"\n"}, None, 7),
+                 ("兩處 dotnet test", "dotnet test A --filter {method} && dotnet test B --filter {method}", None, None, 14))
+        for label, run_cmd, base, beh, n in cases:
+            root, fake = _csrb_repo(run_cmd, base=base)
+            roots += [root, fake]
+            if base:   # 包裝腳本要能執行:把執行位元提交進去(隔離工作樹是從提交簽出的)
+                for args in (["update-index", "--chmod=+x", "t.sh"], ["commit", "-qm", "包裝腳本可執行"]):
+                    subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=True)
+            boxes.append(_CsrBox(beh))
+            rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec)
+            dn = boxes[-1].dotnet()
+            check(f"S5 run_cmd 是{label}:四列都跑了壞法(存活)、dotnet 共被叫 {n} 次,沒有任何一次帶 --no-build",
+                  [r["verdict"] for r in rows] == ["survived"] * 4 and len(dn) == n and not any("--no-build" in a for a in dn), f"rc={rc} {dn} {str(rows)[:300]}\n{err[-400:]}")
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_off_env():
+    """[CSharp改壞檢查同一壞法只建置一次 S5] LUMOS_SKIP_CHOICE_CS_REUSE=1 → 任何一次呼叫都不帶 --no-build(走 choice-kill 整條指令);
+    環境變數是 0 或 true 與沒設一樣照常沿用。run_cmd 形狀那三組在 t_cs_choice_reuse_build_off_cases。判準來源:計劃預期值表 S5。
+    翻紅釘:環境變數有設就關 → 0 與 true 兩組紅;不讀環境變數 → =1 那組紅。"""
+    roots, boxes = [], []
+    rec = _csrb_recipes()
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        for label, env, on in (("沒設(對照)", {}, True), ("LUMOS_SKIP_CHOICE_CS_REUSE=0", {"LUMOS_SKIP_CHOICE_CS_REUSE": "0"}, True),
+                               ("LUMOS_SKIP_CHOICE_CS_REUSE=true", {"LUMOS_SKIP_CHOICE_CS_REUSE": "true"}, True)):
+            boxes.append(_CsrBox())
+            rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec, env=env)
+            seq = _csrb_seq(boxes[-1])
+            check(f"S5 正常指令、{label} → 照常沿用(M2/b 那一次帶 --no-build)", seq == _CSRB_HEAD + [(_CSRB_A, 2, False), (_CSRB_B, 2, True)] and on, f"rc={rc} {seq}\n{err[-300:]}")
+        # =1 那一組走 choice-kill 整條指令;同一個造法不設時有帶(對照),證明這條路本來會沿用
+        got = {}
+        for label, env in (("對照", {"LUMOS_SKIP_CHOICE_CS_REUSE": None}), ("關掉", {"LUMOS_SKIP_CHOICE_CS_REUSE": "1"})):
+            root, fake = _csrb_repo()
+            roots += [root, fake]
+            boxes.append(_CsrBox())
+            rc, out, err = _csr_ck(root, fake, boxes[-1], env={"CSR_BUILD_STATE": "1", **env})
+            got[label] = (boxes[-1].dotnet(), [e["verdict"] for e in _ck_gov(root, kind="choice-kill")], rc, out[-300:], err[-300:])
+        check("S5 走 choice-kill 整條指令、LUMOS_SKIP_CHOICE_CS_REUSE=1 → 兩個壞法都判了(存活),dotnet 呼叫裡沒有任何一次帶 --no-build",
+              got["關掉"][1] == ["survived", "survived"] and len(got["關掉"][0]) >= 6 and not any("--no-build" in a for a in got["關掉"][0]), str(got["關掉"]))
+        check("S5 同一條路不設環境變數(對照)→ 有帶 --no-build 的呼叫,總呼叫次數跟關掉時相同",
+              any("--no-build" in a.split() for a in got["對照"][0]) and len(got["對照"][0]) == len(got["關掉"][0]), str(got["對照"]))
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_same_verdicts():
+    """[CSharp改壞檢查同一壞法只建置一次 S6] 同一組輸入(第二處壞法只有第二支測試抓得到)走 choice-kill 整條指令,開著沿用跑一次、關掉跑一次:
+    每一列的(壞法、測試、判定)相同、帳上每個壞法的判定與殺掉它的測試相同;開著那次帶 --no-build 的呼叫至少 1 次、關掉那次 0 次。
+    判準來源:計劃預期值表 S6。翻紅釘:不插旗標 → 開著那次至少一次那條紅;沿用時判定跟著變 → 每列相同那條紅。"""
+    m = _load_lumos_inproc()
+    roots, boxes = [], []
+    beh = {_CSRB_B: {"mut": {"2": {"rc": 1, "trx": [[["Shop.T", _CSRB_B, "Failed"]]]}}}}
+    got = {}
+    try:
+        for label, env in (("開著", {"LUMOS_SKIP_CHOICE_CS_REUSE": None}), ("關掉", {"LUMOS_SKIP_CHOICE_CS_REUSE": "1"})):
+            root, fake = _csrb_repo()
+            roots += [root, fake]
+            boxes.append(_CsrBox(beh))
+            rows, real = [], m.cmd_guard_kill
+
+            def gk(env_, node, _rows=rows, _real=real, **kw):
+                inner = kw.get("on_row")
+                if inner is not None:
+                    kw["on_row"] = lambda r: (_rows.append((r.get("group"), r.get("test"), r.get("verdict"), bool(r.get("weak")))), inner(r))[1]
+                return _real(env_, node, **kw)
+            rc, out, err = _csr_ck(root, fake, boxes[-1], env={"CSR_BUILD_STATE": "1", **env}, patch={"cmd_guard_kill": gk})
+            evs = [(e.get("fp"), e.get("verdict"), e.get("killing_test") or "") for e in _ck_gov(root, kind="choice-kill")]
+            got[label] = {"rows": rows, "evs": evs, "nb": sum(1 for a in boxes[-1].dotnet() if "--no-build" in a.split()), "n": len(boxes[-1].dotnet()),
+                          "tail": f"rc={rc}\n{out[-300:]}\n{err[-300:]}"}
+        on, off = got["開著"], got["關掉"]
+        check("S6 前置:兩次都逐列交出了判定(四列:M1/a、M1/b 存活,M2/a 存活、M2/b 殺掉),帳上兩個壞法一個存活、一個被 bravoCase 殺掉",
+              [(t, v) for _g, t, v, _w in off["rows"]] == [(_CSRB_A, "survived"), (_CSRB_B, "survived"), (_CSRB_A, "survived"), (_CSRB_B, "killed")]
+              and len({g for g, _t, _v, _w in off["rows"]}) == 2
+              and sorted((v, k) for _fp, v, k in off["evs"]) == [("killed", f"csharp-xunit:{_CSRB_B}"), ("survived", "")], f"{off['rows']} {off['evs']} {off['tail']}")
+        check("S6 開著與關掉沿用:每一列的(壞法、測試、判定、弱證據)相同", on["rows"] == off["rows"] and len(on["rows"]) == 4, f"{on['rows']}\n{off['rows']}\n{on['tail']}")
+        check("S6 開著與關掉沿用:帳上每個壞法的(指紋、判定、殺掉它的測試)相同", on["evs"] == off["evs"] and len(on["evs"]) == 2, f"{on['evs']}\n{off['evs']}")
+        check("S6 開著那次帶 --no-build 的 dotnet 呼叫 1 次以上、關掉那次 0 次;兩次的總呼叫次數相同", on["nb"] >= 1 and off["nb"] == 0 and on["n"] == off["n"],
+              f"開著 {on['nb']}/{on['n']} 關掉 {off['nb']}/{off['n']}")
+    finally:
+        m.cmd_guard_kill = _CSR_REAL.get("gk", m.cmd_guard_kill)
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_only_choice_run():
+    """[CSharp改壞檢查同一壞法只建置一次 S8] 沒開選擇點的 C# 跑法(一般的殺傷力驗證跑同一個 C# 假專案、同一組配方):每一次 dotnet 呼叫都不帶 --no-build,
+    呼叫次數照舊(每支測試一次基準、每條配方一次壞法,共 6 次)。判準來源:計劃預期值表 S8。翻紅釘:沿用掛到一般的殺傷力驗證 → 這條紅。"""
+    roots, boxes = [], []
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        boxes.append(_CsrBox())
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], _csrb_recipes(), choice_run=False, hooks=False)
+        seq = _csrb_seq(boxes[-1])
+        check("S8 一般的殺傷力驗證跑兩處壞法各配兩支測試 → dotnet 依序是 a 基準、M1/a、b 基準、M1/b、M2/a、M2/b,沒有任何一次帶 --no-build",
+              seq == [(_CSRB_A, 0, False), (_CSRB_A, 1, False), (_CSRB_B, 0, False), (_CSRB_B, 1, False), (_CSRB_A, 2, False), (_CSRB_B, 2, False)],
+              f"rc={rc} {seq}\n{err[-400:]}")
+        check("S8 同上:四列都判存活(照改動前)", [r["verdict"] for r in rows] == ["survived"] * 4, str(rows)[:400])
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_mtime():
+    """[CSharp改壞檢查同一壞法只建置一次 S9] 只有 M2/b 那一次寫檔後的修改時間檢查回報沒錯開(M2/a 那一次有錯開)→ M2/b 不帶 --no-build,那一列帶弱證據。
+    判準來源:計劃預期值表 S9。翻紅釘:沿用不看這一次的修改時間結果 → 不帶旗標那條紅。"""
+    m = _load_lumos_inproc()
+    roots, boxes = [], []
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        boxes.append(_CsrBox())
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], _csrb_recipes(), patch={"_kill_after_write": _csrb_mt_stub(m, 2)})
+        seq = _csrb_seq(boxes[-1])
+        check("S9 M2/b 那一次寫檔後修改時間沒錯開 → 那一次不帶 --no-build(其餘呼叫照舊)", seq == _CSRB_HEAD + [(_CSRB_A, 2, False), (_CSRB_B, 2, False)], f"rc={rc} {seq}\n{err[-400:]}")
+        g2 = [(r["test"], bool(r.get("weak")), list(r.get("weak_why") or [])) for r in rows if r["group"] == "g2"]
+        check("S9 同上:M2/b 那一列帶弱證據(原因是修改時間沒錯開),M2/a 那一列不帶",
+              len(g2) == 2 and g2[0][:2] == (_CSRB_A, False) and g2[1][:2] == (_CSRB_B, True) and any("修改時間沒錯開" in w for w in g2[1][2]), str(g2))
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_cmd_shapes():
+    """[CSharp改壞檢查同一壞法只建置一次 S10] _choice_cs_no_build_cmd:`dotnet  test`(兩個空白)、`dotnet<tab>test`、帶路徑的、dotnet.exe、
+    `-- 參數` 在後面的、結尾就是 `dotnet test` → 旗標緊接插在 test 後面;`mydotnet test`、`dotnet testx`、`dotnet test-foo`、`dotnet test.cs` → None;
+    兩處 dotnet test → None;旗標字面跟開跑前檢查擋的是同一個常數。判準來源:計劃預期值表 S10(十條)、範圍 2 第四點。
+    翻紅釘:後界放寬 → test.cs 那條紅;前面不用認 dotnet 的樣式 → mydotnet 那條紅;兩處也插 → 兩處那條紅。"""
+    m = _load_lumos_inproc()
+    f = m._choice_cs_no_build_cmd
+    cases = (("dotnet  test --filter X", "dotnet  test --no-build --filter X"),
+             ("dotnet\ttest --filter X", "dotnet\ttest --no-build --filter X"),
+             ("/usr/bin/dotnet test --filter X", "/usr/bin/dotnet test --no-build --filter X"),
+             ("dotnet.exe test --filter X", "dotnet.exe test --no-build --filter X"),
+             ("dotnet test --filter X -- a b", "dotnet test --no-build --filter X -- a b"),
+             ("dotnet test", "dotnet test --no-build"),
+             ("mydotnet test --filter X", None),
+             ("dotnet testx", None),
+             ("dotnet test-foo", None),
+             ("dotnet test.cs", None))
+    for cmd, want in cases:
+        got = f(cmd)
+        check(f"S10 `{cmd.replace(chr(9), '<tab>')}` → {'`' + want.replace(chr(9), '<tab>') + '`' if want else '不插(None)'}", got == want, repr(got))
+    two = "dotnet test A --filter X && dotnet test B --filter X"
+    check("S5 兩處 dotnet test → 不插(None);`dotnet test;`(test 後面緊接分號)、沒有 dotnet 的包裝腳本也不插",
+          f(two) is None and f("dotnet test; echo x") is None and f("./t.sh X") is None, f"{f(two)!r} {f('dotnet test; echo x')!r} {f('./t.sh X')!r}")
+    got = f("dotnet test --filter X")
+    check("S10 插進去的旗標就是開跑前檢查擋的那一個:插好的指令交給開跑前檢查會被擋、訊息講 `--no-build`;原指令不擋",
+          got is not None and any("`--no-build`" in w for w in m._choice_cs_cmd_problem(got)) and m._choice_cs_cmd_problem("dotnet test --filter X") == [], repr(got))
+
+
+def t_cs_choice_reuse_build_shard_env():
+    """[CSharp改壞檢查同一壞法只建置一次 S11] 主程序設了 LUMOS_SKIP_CHOICE_CS_REUSE=1:分片子程序拿到的環境(_choice_shard_scrub_env)保留這個變數,
+    LUMOS_CHOICE_SHARD 開頭的照舊去掉。判準來源:計劃預期值表 S11。翻紅釘:去掉的前綴放寬到 LUMOS_ 或 LUMOS_SKIP → 這條紅。"""
+    m = _load_lumos_inproc()
+    base = {"LUMOS_SKIP_CHOICE_CS_REUSE": "1", "LUMOS_CHOICE_SHARD_OUT": "/o", "PATH": "/bin"}
+    got = m._choice_shard_scrub_env(base)
+    check("S11 環境含 LUMOS_SKIP_CHOICE_CS_REUSE=1 與一個 LUMOS_CHOICE_SHARD 開頭的變數 → 回傳的有前者(值是 1)、沒有後者",
+          got == {"LUMOS_SKIP_CHOICE_CS_REUSE": "1", "PATH": "/bin"} and len(base) == 3, repr(got))
 
 
 def t_cs_choice_guard_same_lang_run():
@@ -190939,6 +192408,45 @@ def t_fix_check_test_only_hint():
     check("③改到的檔沒有測試檔 → 不算;有 tests/test_x.py → 算", m._fix_changed_tests(str(root), ["prod.py", "README.md"], {}) is False
           and m._fix_changed_tests(str(root), ["tests/test_x.py"], {}) is True, "")
     print("  ✓ t_fix_check_test_only_hint")
+
+
+def t_fix_changed_tests_multiplatform():
+    """[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] S1:修正關卡判「改到的檔裡有沒有測試檔」走平台資料——多平台寫法、最上層沒有
+    test_profile 時每個平台用自己的根與設定;非預設平台的測試檔也算;平台根在樹外的那個平台略過、不清空其他平台;單平台寫法照舊。
+    判準來源:計劃預期值表 S1。翻紅釘:照讀最上層 test_profile(改之前)→ 當成 C#,①②③紅;整段一個 try(樹外平台清空)→ ③紅。"""
+    import json as _j
+    import tempfile as _tf
+    m = _load_lumos_inproc()
+    kt = "android/app/src/test/kotlin/FooTest.kt"
+    with _tf.TemporaryDirectory() as td:
+        def mk(name, cfg):
+            tree = Path(td) / name / "tree"
+            (tree / ".lumos").mkdir(parents=True)
+            (tree / ".lumos" / "config.json").write_text(_j.dumps(cfg), encoding="utf-8")
+            (tree / kt).parent.mkdir(parents=True)
+            (tree / kt).write_text("import org.junit.Test\nclass FooTest {\n    @Test fun clampCaps() {}\n}\n", encoding="utf-8")
+            (tree / "android/app/src/main/kotlin").mkdir(parents=True)
+            (tree / "android/app/src/main/kotlin/Caps.kt").write_text("fun caps() = 1\n", encoding="utf-8")
+            (tree / "tools/tests").mkdir(parents=True)
+            (tree / "tools/tests/test_y.py").write_text("def test_y():\n    assert True\n", encoding="utf-8")
+            (tree / "tests").mkdir()
+            (tree / "tests/test_x.py").write_text("def test_x():\n    assert True\n", encoding="utf-8")
+            (tree / "prod.py").write_text("x = 1\n", encoding="utf-8")
+            return str(tree)
+        one = mk("one", {"platforms": {"kotlin": {"profile": "kotlin-junit", "root": "android"}}})
+        check("①多平台只有 kotlin:改到 Kotlin 測試檔 → 算", m._fix_changed_tests(one, [kt], {}) is True, "")
+        two = mk("two", {"default_platform": "kotlin", "platforms": {"kotlin": {"profile": "kotlin-junit", "root": "android"},
+                                                                     "python": {"profile": "python", "root": "tools"}}})
+        check("②兩個平台:只改到非預設平台的測試檔 → 算", m._fix_changed_tests(two, ["tools/tests/test_y.py"], {}) is True, "")
+        out = mk("out", {"default_platform": "kotlin", "platforms": {"kotlin": {"profile": "kotlin-junit", "root": "android"},
+                                                                     "out": {"profile": "python", "root": "../elsewhere"}}})
+        (Path(out).parent / "elsewhere" / "tests").mkdir(parents=True)
+        (Path(out).parent / "elsewhere" / "tests" / "test_z.py").write_text("def test_z():\n    pass\n", encoding="utf-8")
+        check("③一個平台根在樹外:其他平台照算", m._fix_changed_tests(out, [kt], {}) is True, "")
+        single = mk("single", {"test_profile": "python"})
+        check("④單平台寫法照舊:tests/test_x.py 算、prod.py 不算", m._fix_changed_tests(single, ["tests/test_x.py"], {}) is True
+              and m._fix_changed_tests(single, ["prod.py"], {}) is False, "")
+    print("  ✓ t_fix_changed_tests_multiplatform")
 
 
 def t_reread_record_default_report():
