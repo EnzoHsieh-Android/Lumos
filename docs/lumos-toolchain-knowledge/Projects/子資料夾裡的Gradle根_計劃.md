@@ -1,11 +1,11 @@
 ---
 type: project
-status: doing
+status: done
 created: 2026-12-18
 updated: 2026-12-18
 tags:
   - type/project
-  - status/doing
+  - status/done
   - scope/guards-gates
 lands_in:
   - Systems/lint-declaration-health
