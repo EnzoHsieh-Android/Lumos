@@ -43,6 +43,7 @@ verified_by:
   - "[[Verification/2026-11-01_Kotlin慣例對齊官方與detekt實測]]"
   - "[[Verification/2026-11-08_detekt的CI型別檢查範本實跑]]"
   - "[[Verification/2026-11-09_Android現成檢查範本在兩個公開專案實跑]]"
+  - "[[Verification/2026-12-19_初始化列出模組與多模組設定實驗專案實跑]]"
 ---
 # linter 精選目錄——各語言該掌握的 linter（2026-07 社群現況）
 
