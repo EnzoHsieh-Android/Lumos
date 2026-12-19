@@ -245,7 +245,7 @@ Android Lint 官方只支援在 Gradle 專案用 `./gradlew lint` 跑整個模�
 - **不帶變體的 `detekt` 任務看不到風味與變體的資料夾,也沒有型別資訊**。實測:`app/src/demo` 底下的告警,`:app:detekt` 一條都沒報,帶變體的任務才看得到。要涵蓋就逐模組列帶變體的任務再接合併任務,例 `./gradlew :core:money:detektMain :feature:checkout:impl:detektDebug :app:detektDemoDebug reportMerge --continue`(Android 模組 `detekt<變體>`、純 Kotlin 模組 `detektMain`;任務名用 `./gradlew tasks --all` 看)。
 - **基準檔兩種放法**(官方 https://detekt.dev/docs/introduction/baseline 、https://detekt.dev/docs/gettingstarted/gradle ):
   - 每個模組一份(預設):`./gradlew detektBaseline` 在每個有告警的模組資料夾產 `detekt-baseline.xml`;帶變體的任務(`detektBaseline<變體>`、純 Kotlin 模組 `detektBaselineMain`)產 `detekt-baseline-<變體>.xml`(實測檔名:`app/detekt-baseline-demoDebug.xml`、`core/money/detekt-baseline-main.xml`)。放在這個預設位置時 `detekt` 任務會自己讀,不用另設 `baseline`(上面〈detekt 標準接法〉寫的 `config/detekt/baseline-debug.xml` 是另外設了 `baseline` 才有的檔名)。好處是模組各管各的、搬模組時跟著走;壞處是檔多,不帶變體與帶變體的任務各認各的檔。
-  - 根層共用一份:每個模組的 `detekt { baseline = file("$rootDir/config/detekt/baseline.xml") }`,另寫一個根層任務重產(官方基準檔那一頁的範例任務)。好處是一個檔好審;壞處是多人同時改容易衝突,而且根層任務掃整棵原始碼、沒有型別資訊。**這一種沒實跑。**
+  - 根層共用一份:每個模組的 `detekt { baseline = file("$rootDir/config/detekt/baseline.xml") }`,另寫一個根層任務重產(官方基準檔那一頁的範例任務)。帶變體的任務會在設的檔名後面自動加變體名(上面 Android 那節第 2 步的實測),所以 Android 模組實際讀寫的是 `config/detekt/baseline-<變體>.xml`、每個變體各一支,不是同一支 `baseline.xml`;重產任務也要照變體產。好處是一個檔好審;壞處是多人同時改容易衝突,而且根層任務掃整棵原始碼、沒有型別資訊。**這一種沒實跑。**
   - 兩種都一樣:重產基準檔等於把當下的告警全部放行,重產的提交要單獨審。
 - **接進推送前的新增告警閘**(整專案命令,另寫在 `.lumos/lint-project.json`):
   ```json
