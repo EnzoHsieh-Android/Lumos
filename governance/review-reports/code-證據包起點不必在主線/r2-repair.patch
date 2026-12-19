@@ -1,0 +1,84 @@
+diff --git "a/docs/lumos-toolchain-knowledge/Systems/\350\255\211\346\223\232\345\214\205.md" "b/docs/lumos-toolchain-knowledge/Systems/\350\255\211\346\223\232\345\214\205.md"
+index 31bb650c5..5bee3a8e7 100644
+--- "a/docs/lumos-toolchain-knowledge/Systems/\350\255\211\346\223\232\345\214\205.md"
++++ "b/docs/lumos-toolchain-knowledge/Systems/\350\255\211\346\223\232\345\214\205.md"
+@@ -27,20 +27,21 @@ summary: |-
+   WHY:開檢查工具時子程序在 exec 之前解除父程序擋住的訊號(preexec_fn),工具開出來遮罩是乾淨的 [出處:[[Issues/證據包截斷多刪與測試缺口]] 第 6 項] [因:訊號遮罩跨 fork 與 exec 繼承,只在父程序解除時工具一直擋著 SIGTERM、SIGINT、SIGHUP;subprocess 沒有重設遮罩的參數] [不選:父程序開完再解除(原做法)] [代價:preexec_fn 在有執行緒時不保證安全,跟原本設寫檔上限同一個風險] [test:t_lint_spawn_child_mask_clean]
+   PITFALL:整專案命令階段混送 SIGTERM 與 Ctrl-C 偶爾留下幾乎空的 lumos-lintproj-* [出處:[[Issues/證據包截斷多刪與測試缺口]] 第 4 項] [根因:新增告警閘內外兩層處理器各自計數,第二個訊號強制結束被拆成兩邊] [修法:已知殘骸,整專案命令下一次開工作樹時清掉超過一天的] [test:t_lint_project_stale_lintproj_swept]
+   WHY:密鑰來源讀 secret-scan --json 的 unseen(UTF-16、含 NUL、太大沒讀的檔、沒掃的合併提交、已放行的命中),任一非零或讀不出記部分沒檢查並列筆數,只有合併提交的 nothing 也一樣 [出處:代碼審 code-秘密掃描JSON與證據包修補 r1 S1、C1、G2、S2] [因:人讀模式會講看不到,JSON 原本只剩狀態,證據包把看不到的記成有檢查、乾淨;SARIF 也把執行時碰到的狀況另放、不靠執行成功推斷全看過] [不選:只看狀態字;把看不到的檔名放進證據包] [test:t_evidence_pack_secret_unseen_partial]
+   WHY:--out 太長在收集與建提交之前就擋,回 out_too_long、原因講太長:用固定可攜上限照位元組算(每段 255、整條含結尾 NUL 1024),最後一段與整條先加上原子寫入暫存檔名的最長尾巴,不問本機 pathconf;寫入時仍碰到 ENAMETOOLONG 也回 out_too_long;逐段 lstat 把超長段當不存在只留給讀端 [出處:代碼審 code-秘密掃描JSON與證據包修補 r1 I1、G1;r2 B1、B2、G1、A3] [因:卷證會提交進版本庫、在 Linux CI 取出,APFS 照字元放行的名字(255 個中文字)在 ext4(255 位元組)取不出來,PATH_MAX 又是 Mac 1024、Linux 4096;沒留暫存尾巴時最後一段 231–255 位元組要等收集完才在寫入時失敗;借 out_outside_repo 會讓人以為放錯位置;寫端也當不存在時,中段超長漏成內部錯誤、末段超長要等整輪收集跑完才說寫不進去,spec-freeze 說成內容不同] [不選:寫端也靠 lstat 碰到 ENAMETOOLONG 判(中段不存在時走不到超長段);問本機 pathconf(兩個平台結論不同)] [test:t_evidence_pack_out_too_long] [test:t_review_reports_out_too_long_portable] [test:t_review_reports_write_enametoolong]
+   WHY:秘密掃描在證據包裡借登記表時把 lumos-secret-scan-* 暫存資料夾登記進登記表建立時就有的 borrowed_dirs 格,第一段收尾 _lint_wt_reap 與第二段強制結束都走同一支 _lint_wt_reap_borrowed 刪,兩段都先收工具群組再刪(r3 G2) [出處:代碼審 code-秘密掃描JSON與證據包修補 r1 R1;r2 A1、B3] [因:裡面有改動附近的明文片段,又沒有一天後回收的清掃,原本強制結束時留給系統暫存清理] [不選:照舊列為已知殘骸;借用者各自 setdefault 一格、只有強制結束那支看(r1 的做法,第一段收尾漏刪、讀者看不到這格)] [test:t_evidence_pack_secret_scan_interrupt] [test:t_lint_wt_reap_borrowed_dirs] [test:t_evidence_pack_secret_scan_force]
+   WHY:已放行的密鑰命中在證據包裡逐筆列出(規則、檔、行、指紋,標 waived),派工詞放在另一小節「已放行的密鑰命中」、不進逐條必答 [出處:代碼審 code-秘密掃描JSON與證據包修補 r2 S1] [因:原本只有筆數,審查席看不到放行的是哪一筆、放行錯了也沒人看得到] [不選:放行的也逐條必答(放行過的人已經判過一次,每輪重答是噪音);只給筆數] [test:t_evidence_pack_secret_waived_listed]
+   WHY:截斷時同一個密鑰來源裡已放行的先刪、沒放行的真命中最後才刪:排序鍵在來源之後加一層優先(放行的排後面),筆數上限與位元組二分兩道截斷都從尾端刪,共用同一個順序 [出處:代碼審 code-秘密掃描JSON與證據包修補 r3 G1、I1、R1] [因:放行條目進同一來源後,2100 筆放行會把 3 筆真命中擠出 2000 筆上限、逐條必答整段消失,違反密鑰命中最後才刪;GitHub code scanning 的 SARIF 超過上限時也是依嚴重度保留] [不選:放行與沒放行分開計上限(兩道截斷要各改一份,容易只修到一道)] [test:t_evidence_pack_cut_waived_first]
+   PITFALL:第二個中斷訊號強制結束時,證據包回呼先刪借用者暫存、之後才收 _KILL_RUN_LIVE 的建置程序,程序還活著時資料夾被刪 [出處:代碼審 code-CSharp問題單輸出批 r2] [根因:強制結束先叫回呼再收程序群組,跟 _lint_wt_reap 先收工具再刪暫存的順序相反] [修法:強制結束先收 _KILL_RUN_LIVE、再叫回呼] [test:t_evidence_pack_force_kills_before_reap]
+   WHY:證據包的範圍起點只要求跟主線找得到分岔點,不要求在主線上 [出處:[[Projects/證據包起點不必在主線_計劃]]] [因:原本沿用派工鏡頭「只信主線走得到的起點」,那條防的是從不可信的版本讀筆記;證據包不讀筆記只跑確定性工具,照用會讓分段審查永遠沒有證據包] [不選:筆記以外也照擋] [test:t_evidence_pack_branch_base_allowed]
+   WHY:pack_fail 的 base_not_mainline 在證據包的意思是「起點跟主線找不到分岔點」,跟派工鏡頭同名的值不同義 [出處:[[Projects/證據包起點不必在主線_計劃]]] [因:失敗值是封閉集合,讀它的程式與文件都照名字比,新增一個值要動所有讀者] [test:t_evidence_pack_range_edges]
++  PITFALL:守「檔頭兩端要是完整提交編號」這道形狀檢查的案例,選 git 本來就會拒絕的字串(例:開頭是減號)時,拿掉檢查測試照綠 [出處:代碼審 code-證據包起點不必在主線 第一輪正確性席] [根因:git 自己拒絕那個字串,結果跟有檢查時一樣是範圍不符] [修法:案例改用 git 解得開的名稱(分支名指向範圍中間的提交)] [test:t_lens_evidence_pack_missing_note]
+ ---
+ # 證據包
+ 
+ ## 白話
+ 
+ 派代碼審查員之前,先把確定性工具的結果收成一份「證據包」檔放進卷證,派工詞貼一行 `LUMOS-EVIDENCE: <路徑>#<sha256>`,派工掛鉤把證據包段放在派工附加內容最前面(派工鏡頭自己算不出範圍時,掛鉤那行沒附固定席的說明會排在證據包段前面)。好比看診前先把檢驗報告放在病歷最上面。設計與驗收條款在 [[Projects/證據包產生與派工注入_計劃]]。
+ 
+ ## 不是什麼
+ 
+ - 跟安全證據閘([[Systems/安全證據閘]],`lumos-evidence-v1` 圍欄)不同:那個是資安護欄要的人工證據紀錄;這個只是代碼審派工前收的工具結果,不判任何閘。
+diff --git a/scripts/lumos b/scripts/lumos
+index 80738731b..e35f6d67a 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -107792,21 +107792,21 @@ def main():
+     p.add_argument("--deadline", dest="lens_deadline", type=float, default=None, metavar="秒",
+                    help="最多等幾秒:快取沒有就派一個脫離的行程去算,這邊等到時間就回 rc5 並讓那支算完(下一次同範圍直接命中)。hook 用")
+     p.add_argument("--role-cards", dest="lens_role_cards", action="store_true",
+                    help="代碼審正確性席用:依改到前端或後端附角色鏡頭卡(hook 看到派工詞有 LUMOS-ROLE-CARDS: on 才傳)")
+     p.add_argument("--arch-target", dest="lens_arch_target", action="store_true",
+                    help="架構對齊席用:改動檔落在 .lumos/config.json arch_targets 宣告範圍內時,附目標架構節點的 RULE 行(hook 看到 LUMOS-ARCH-TARGET: on 才傳)")
+     p.add_argument("--evidence", dest="lens_evidence", default=None, metavar="<路徑>#<sha256>",
+                    help="代碼審用:附 lumos evidence-pack 寫的證據包(路徑相對 repo 根、在 governance/review-reports/ 底下;核對 sha256 與範圍:終點要相同,起點相同、或證據包的範圍落在派工範圍裡),"
+                         "證據包段排在最前面;讀不到附一行說明、派工照常。hook 看到 LUMOS-EVIDENCE: 標記行才傳(寫成 --evidence=<值> 一個參數)")
+     p = sub.add_parser("evidence-pack", help="代碼審派工前:把新增告警閘、pitfalls、秘密掃描三個來源的結果收成證據包卷證檔(沒開秘密掃描時有一列「資安沒掃到:off」),印出要貼進派工詞的 LUMOS-EVIDENCE: <路徑>#<sha256>")
+-    p.add_argument("pack_range", help="範圍,恰好 <base>..<head>,跟那一輪凍結 patch 相同(代碼審是 merge-base..HEAD 的完整範圍);base 必須在主線歷史上")
++    p.add_argument("pack_range", help="範圍,恰好 <base>..<head>,跟那一輪凍結 patch 相同(代碼審是 merge-base..HEAD 的完整範圍);base 不必在主線上,但要跟主線找得到分岔點")
+     p.add_argument("--out", dest="pack_out", required=True,
+                    help="證據包寫到哪:只收執行所在 repo 的 governance/review-reports/ 底下(例:governance/review-reports/<編號>/rN-evidence.json);"
+                         "已存在而且內容不同就拒絕")
+     p.add_argument("--json", dest="pack_json", action="store_true", help="JSON:{line,out,sha256,items};失敗印 {pack_fail}")
+     p = sub.add_parser("spec-freeze", help="設計審派工前:把計劃凍成不掛分支的提交並寫出凍結快照,印出要貼進派工詞的 LUMOS-SPEC: <完整提交編號>:<路徑>")
+     p.add_argument("freeze_plan", help="計劃筆記路徑(在計劃所在的工作樹跑;相對目前目錄,或以 repo 根開頭的絕對路徑;要在 docs/<名>-knowledge/ 底下、不含空白),"
+                    "或 <完整提交編號>:<路徑>(在會談目錄跑,從共用物件庫讀那個提交裡的計劃、不建新提交)")
+     p.add_argument("--out", dest="freeze_out", default=None,
+                    help="凍結快照寫到哪:只收執行所在 repo 的 governance/review-reports/ 底下(例:governance/review-reports/<編號>/rN-snapshot.md);"
+                         "已存在而且內容不同就拒絕,要凍新的一輪換新的檔名。計劃在別的工作樹時,在那裡不帶 --out(只建提交、印那一行),回會談目錄用提交寫法帶 --out")
+diff --git a/scripts/test_lumos.py b/scripts/test_lumos.py
+index 2d0c4e507..4f8e4def3 100644
+--- a/scripts/test_lumos.py
++++ b/scripts/test_lumos.py
+@@ -199984,20 +199984,26 @@ def t_lens_evidence_pack_missing_note():
+         v0 = _j.loads(good.decode("utf-8"))
+         v0["format"] = "v0"
+         cases.append(("版本 v0", _evp_write_pack(root, _j.dumps(v0).encode("utf-8"), "governance/review-reports/s14/v0.json"), "bad_version"))
+         r1 = m._evidence_pack_build(base, h1, [{"source": "pitfalls", "state": "checked", "detail": ""}], [])
+         cases.append(("r1 證據包配 r2 範圍(head 不同)", _evp_write_pack(root, r1, "governance/review-reports/s14/r1.json"), "range_mismatch"))
+         # 只有 base 不同、head 相同而且是派工範圍裡的一段:改成照附(證據包起點不必在主線 S7,案例在 t_lens_evidence_pack_accepts_narrower);
+         # 這裡留「起點就是終點」這種不算一段的:照舊記 range_mismatch
+         rb = m._evidence_pack_build(h2, h2, [{"source": "pitfalls", "state": "checked", "detail": ""}], [])
+         cases.append(("head 相同、證據包起點就是終點(不是派工範圍裡的一段)", _evp_write_pack(root, rb, "governance/review-reports/s14/rb.json"),
+                       "range_mismatch"))
++        # 檔頭起點寫成分支名(那條分支指向派工範圍中間的提交):git 解得開、祖先關係也成立,只靠「兩端要是完整提交編號」的形狀檢查擋
++        # (代碼審 code-證據包起點不必在主線 r1 正確性席:拿掉形狀檢查,原本的案例都因 git 失敗照綠)
++        subprocess.run(["git", "-C", str(root), "branch", "evp-s14-mid", h1], check=True, capture_output=True)
++        rn = m._evidence_pack_build("evp-s14-mid", h2, [{"source": "pitfalls", "state": "checked", "detail": ""}], [])
++        cases.append(("檔頭起點是分支名(指向範圍中間的提交)", _evp_write_pack(root, rn, "governance/review-reports/s14/rn.json"),
++                      "range_mismatch"))
+         for label, val, code in cases:
+             scans.clear()
+             rc, d = lens(val)
+             et = d.get("evidence_text") or ""
+             check(f"S14 {label} → evidence_fail {code}、附「證據包沒附上」與原因句", d.get("evidence_fail") == code and "證據包沒附上" in et
+                   and m._LENS_EVIDENCE_FAIL_REASONS.get(code, "\0") in et, f"{d.get('evidence_fail')} {et[:200]}")
+             check(f"S14 {label} → 沒跑掃描、rc 不變、圖譜段照附", not scans and rc == rc0 and (d0.get("text") or "\0") in (d.get("text") or ""),
+                   f"scans={scans} rc={rc}/{rc0}")
+         # 剛好 1048576 位元組(產生端允許寫出的最大檔):讀得到、照常附證據包段
+         full = good + b" " * (1048576 - len(good))

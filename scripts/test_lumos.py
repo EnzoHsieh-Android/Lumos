@@ -186577,17 +186577,40 @@ while not os.path.exists(os.path.join(top, "tests", "beh.json")):
     top = os.path.dirname(top)
 src = open(os.path.join(top, "src/App/Vm.cs"), encoding="utf-8").read()
 beh = json.load(open(os.environ.get("CSR_BEH") or os.path.join(top, "tests", "beh.json"), encoding="utf-8")).get(m, {})
-muts = [int(x) for x in re.findall(r"a(\d+) >= b\1", src)]
 state, n = os.environ.get("CSR_STATE"), 0
+# 假 dotnet 交進來的 CSR_NB(不是經假 dotnet 叫的時候沒有):False=照常建置,把當下的原始檔存成「上一次建置的版本」;
+# True=帶了 --no-build,只看存下來的那一份、不讀當下的原始檔(沒存過就當空的)。要環境變數 CSR_BUILD_STATE=1 才記建置狀態:
+# 沒設時帶不帶 --no-build 都照舊讀當下的原始檔(既有測試拿使用者自己寫 --no-build 的指令跑一般的殺傷力驗證,釘著那個行為)
+nb = globals().get("CSR_NB") if os.environ.get("CSR_BUILD_STATE") == "1" else None
+if state and nb is not None:
+    built = os.path.join(state, "built-src")
+    if nb:
+        src = open(built, encoding="utf-8").read() if os.path.exists(built) else ""
+    else:
+        open(built, "w", encoding="utf-8").write(src)
+muts = [int(x) for x in re.findall(r"a(\d+) >= b\1", src)]
+
+
+def nth(tag):
+    cf = os.path.join(state, tag + "-" + re.sub(r"\W", "_", m))
+    k = int(open(cf).read()) if os.path.exists(cf) else 0
+    open(cf, "w").write(str(k + 1))
+    return k
+
+
 if state and not muts:
     cf = os.path.join(state, "b-" + re.sub(r"\W", "_", m))
     n = int(open(cf).read()) if os.path.exists(cf) else 0
     open(cf, "w").write(str(n + 1))
 if muts:
     ent = (beh.get("mut") or {}).get(str(muts[0]), {})
+    if isinstance(ent, list):   # 清單:這支測試配這個壞法的第幾次(超過就用最後一筆)
+        ent = ent[min(nth("m%d" % muts[0]), len(ent) - 1)] if state else ent[0]
 else:
     b = beh.get("base") or {}
     ent = b[min(n, len(b) - 1)] if isinstance(b, list) else b
+if nb and isinstance(beh.get("nb"), list) and state:   # 帶 --no-build 的第幾次另外蓋上去的設定(超過就用最後一筆)
+    ent = {**ent, **beh["nb"][min(nth("nb"), len(beh["nb"]) - 1)]}
 rdir = os.environ.get("VSTestResultsDirectory")
 log = os.environ.get("CK_RUNLOG")
 if log:
@@ -186622,9 +186645,14 @@ sys.exit(ent.get("rc", 0))
 # 假的 dotnet(放在 PATH 前面的假工具資料夾):記下每次的參數,從 `FullyQualifiedName~<名>` 取測試名交給假的測試指令
 _CSR_DOTNET = ("#!{py}\nimport os, runpy, sys\nlog = os.environ.get('CSR_DOTNET_LOG')\nif log:\n"
                "    with open(log, 'a', encoding='utf-8') as fh:\n        fh.write(' '.join(sys.argv[1:]) + '\\n')\n"
-               "name = next((a.split('~', 1)[1] for a in sys.argv if a.startswith('FullyQualifiedName~')), '')\n"
+               "args = sys.argv[1:]\n"
+               "name = next((a.split('~', 1)[1] for a in args if a.startswith('FullyQualifiedName~')), '')\n"
+               # `--filter <純名字>`(沒有 FullyQualifiedName~)也認;帶 --no-build 與否交給假的測試指令(CSR_NB),由它決定看哪一份原始檔
+               "if not name and '--filter' in args[:-1] and args[args.index('--filter') + 1].isidentifier():\n"
+               "    name = args[args.index('--filter') + 1]\n"
                "top = os.getcwd()\nwhile not os.path.exists(os.path.join(top, 'tests', 'run.py')):\n    top = os.path.dirname(top)\n"
-               "sys.argv = [os.path.join(top, 'tests', 'run.py'), name]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
+               "sys.argv = [os.path.join(top, 'tests', 'run.py'), name]\n"
+               "runpy.run_path(sys.argv[0], init_globals=dict(CSR_NB='--no-build' in args), run_name='__main__')\n")
 _CSR_DOTNET_CMD = "dotnet test --filter FullyQualifiedName~{method}"
 
 
@@ -187457,6 +187485,460 @@ def t_cs_choice_run_cmd_guards():
         for b in boxes:
             b.close()
         _ck_cleanup(*roots)
+
+
+# ── C# 改壞檢查同一壞法只建置一次(Projects/CSharp改壞檢查同一壞法只建置一次_計劃 範圍 1–5)──
+# 判準來源:計劃〈預期值表〉S1–S6、S8–S11 各列(輸入照抄、預期照抄)。假 dotnet 是既有那一套(_CSR_DOTNET 加 _CSR_RUNNER):不帶 --no-build 時把當下的
+# 原始檔存成「上一次建置的版本」,帶的時候只看存下來的那一份;每次呼叫的參數記在 CSR_DOTNET_LOG、看到的壞法編號記在 CK_RUNLOG。
+_CSRB_A, _CSRB_B = "alphaCase", "bravoCase"
+_CSRB_M2 = "a2 >= b2"   # 第二處壞法寫進檔裡的字樣(_csr_recipes 的 new)
+
+
+def _csrb_repo(run_cmd=_CSR_DOTNET_CMD, base=None):
+    """兩處壞法(M1、M2)的 C# 臨時 repo,run_cmd 預設是 dotnet test 形狀、PATH 前面有假 dotnet → (root, 假工具資料夾)。"""
+    return _csr_repo(2, config=_csr_cfg(run_cmd), dotnet=True, base=base)
+
+
+def _csrb_recipes(extra=()):
+    """M1、M2 各綁 alphaCase、bravoCase(順序 M1/a、M1/b、M2/a、M2/b);extra 裡每個組名另加一條:複製 M2/a 那條配方、只改 group 與 invariant
+    (同檔、同原文、同壞版,另一處的編號)。"""
+    rs = _csr_recipes((1, 2), (_CSRB_A, _CSRB_B))
+    return rs + [{**rs[2], "group": g, "invariant": f"{g}|{_CSRB_A}"} for g in extra]
+
+
+def _csrb_gk(root, fake, box, recipes, env=None, **kw):
+    """_csr_gk,環境先拿掉外面可能設的 LUMOS_SKIP_CHOICE_CS_REUSE、打開假 dotnet 的建置狀態(CSR_BUILD_STATE=1;env 可再蓋)。"""
+    return _csr_gk(root, fake, box, recipes, env={"LUMOS_SKIP_CHOICE_CS_REUSE": None, "CSR_BUILD_STATE": "1", **(env or {})}, **kw)
+
+
+def _csrb_seq(box):
+    """每次 dotnet 呼叫一筆 → [(測試名, 假測試指令看到的壞法編號(原版是 0), 帶不帶 --no-build)…]。"""
+    dn, log = box.dotnet(), box.log()
+    if len(dn) != len(log):
+        return [("紀錄筆數對不上", len(dn), len(log))]
+    return [(e["m"], (e["mut"] or [0])[0], "--no-build" in a.split()) for a, e in zip(dn, log)]
+
+
+def _csrb_mt_stub(m, nth):
+    """修改時間檢查的替身:檔內容是 M2 壞版的第 nth 次(從 1 起)寫檔回報沒錯開,其餘照真的。"""
+    real, seen = m._kill_after_write, [0]
+
+    def f(path, state):
+        try:
+            txt = Path(path).read_text(encoding="utf-8")
+        except OSError:
+            txt = ""
+        if _CSRB_M2 in txt:
+            seen[0] += 1
+            if seen[0] == nth:
+                return False
+        return real(path, state)
+    return f
+
+
+# 基準與第一處壞法那五次(暖身、a 的基準、M1/a、b 的基準、M1/b),每一組都一樣、都不帶 --no-build
+_CSRB_HEAD = [(_CSRB_A, 0, False), (_CSRB_A, 0, False), (_CSRB_A, 1, False), (_CSRB_B, 0, False), (_CSRB_B, 1, False)]
+
+
+def t_cs_choice_reuse_build():
+    """[CSharp改壞檢查同一壞法只建置一次 S1、S2] 同一個平台組兩處壞法各配兩支測試:只有第二處壞法的第二支測試那一次 dotnet 呼叫帶 --no-build
+    (第一處的兩次之前各有基準呼叫、把記號清掉;第二處的第一次是另一份壞版),總呼叫次數跟關掉沿用時相同;假 dotnet 帶 --no-build 時照上一次建置的那一份判:
+    第二處壞法只有第二支抓得到時,第二支判殺掉。判準來源:計劃預期值表 S1、S2。翻紅釘:不插旗標 → 帶旗標那條紅;基準不清記號 → 第一處第二支那條紅。"""
+    roots, boxes = [], []
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        want = _CSRB_HEAD + [(_CSRB_A, 2, False), (_CSRB_B, 2, True)]
+        boxes.append(_CsrBox())
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], _csrb_recipes())
+        seq = _csrb_seq(boxes[-1])
+        check("S1 兩處壞法各配兩支測試、四個組合都存活 → dotnet 呼叫依序是暖身、a 基準、M1/a、b 基準、M1/b、M2/a、M2/b,只有 M2/b 那一次帶 --no-build",
+              seq == want, f"rc={rc} {seq}\n{err[-400:]}")
+        check("S1 同上:四列都判存活", [(r["group"], r["test"], r["verdict"]) for r in rows]
+              == [("g1", _CSRB_A, "survived"), ("g1", _CSRB_B, "survived"), ("g2", _CSRB_A, "survived"), ("g2", _CSRB_B, "survived")], str(rows)[:500])
+        check("S1 帶旗標那一次的參數:--no-build 緊接在 test 後面、其餘照原指令", boxes[-1].dotnet()[-1:] == [f"test --no-build --filter FullyQualifiedName~{_CSRB_B}"],
+              str(boxes[-1].dotnet()))
+        boxes.append(_CsrBox())
+        _csrb_gk(root, fake, boxes[-1], _csrb_recipes(), env={"LUMOS_SKIP_CHOICE_CS_REUSE": "1"})
+        off = _csrb_seq(boxes[-1])
+        check("S1 關掉沿用(LUMOS_SKIP_CHOICE_CS_REUSE=1)跑同一組:總呼叫次數相同(7 次)、沒有任何一次帶 --no-build",
+              len(off) == len(seq) == 7 and off == [(t, k, False) for t, k, _nb in want], str(off))
+        boxes.append(_CsrBox({_CSRB_B: {"mut": {"2": {"rc": 1, "trx": [[["Shop.T", _CSRB_B, "Failed"]]]}}}}))
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], _csrb_recipes())
+        seq = _csrb_seq(boxes[-1])
+        check("S2 第二處壞法只有第二支測試抓得到(假 dotnet 照上一次建置的那一份判)→ M2/a 存活、M2/b 殺掉(不是存活)",
+              [(r["group"], r["test"], r["verdict"]) for r in rows][2:] == [("g2", _CSRB_A, "survived"), ("g2", _CSRB_B, "killed")], f"rc={rc} {str(rows)[:500]}\n{err[-300:]}")
+        check("S2 同上:M2/b 那一次帶 --no-build(看到的是 M2/a 那次建置的壞版)", seq == want, str(seq))
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_not_after_bad_run():
+    """[CSharp改壞檢查同一壞法只建置一次 S3] 上一次壞法那一次逾時、輸出有編譯錯誤行 → 下一次同一份壞版不帶 --no-build;之後記號重新成立時又帶。
+    配方四處 M1、M2、M2b、M2c(M2b、M2c 是 M2 的同一份壞版、另一處的編號),M2/a 那一次分別設成這兩種;對照組(都不設)M2/b、M2b/a、M2c/a 都帶。
+    另三種(沒有結果檔、結果裡一筆都沒執行、寫檔後修改時間沒錯開)與直接叫 run_mut 的幾條在 t_cs_choice_reuse_build_not_after_no_result
+    (拆成兩支:實跑的組數多,合在一支離單支逾時上限太近)。判準來源:計劃預期值表 S3。翻紅釘:設記號的條件少看一件 → 對應那一組紅。"""
+    roots, boxes = [], []
+    rec = _csrb_recipes(("g2b", "g2c"))
+    floor = {"LUMOS_KILL_TIMEOUT_FLOOR": "2"}
+    a2, a2nb = (_CSRB_A, 2, False), (_CSRB_A, 2, True)
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        boxes.append(_CsrBox())
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec, env=floor)
+        seq = _csrb_seq(boxes[-1])
+        check("S3 對照(都不設):M2/b、M2b/a、M2c/a 三次都帶 --no-build(這個造法本來會沿用)",
+              seq == _CSRB_HEAD + [a2, (_CSRB_B, 2, True), a2nb, a2nb], f"rc={rc} {seq}\n{err[-400:]}")
+        cs_err = "src/A.cs(3,5): error CS1002: ; expected"
+        stops = (("逾時(M2/a 第一次睡 4 秒、逾時下限 2 秒)", {_CSRB_A: {"mut": {"2": [{"sleep": 4}, {}]}}}, "timed_out_weak"),
+                 ("有結果檔、有一筆通過,但輸出多一行編譯錯誤行", {_CSRB_A: {"mut": {"2": [{"rc": 1, "out": cs_err}, {}]}}}, "killed_unattributed"))
+        for label, beh, verdict in stops:
+            boxes.append(_CsrBox(beh))
+            rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec, env=floor)
+            seq = _csrb_seq(boxes[-1])
+            g2 = [(r["test"], r["verdict"]) for r in rows if r["group"] == "g2"]
+            check(f"S3 M2/a 那一次{label} → M2/b 不跑(同一處壞法已停);M2b/a 不帶 --no-build;M2c/a 帶(記號由 M2b/a 重新設起來)",
+                  seq == _CSRB_HEAD + [a2, a2, a2nb] and g2 == [(_CSRB_A, verdict), (_CSRB_B, "skipped")], f"rc={rc} {seq} {g2}\n{err[-400:]}")
+            if "編譯" in label:
+                check("S3 同上:M2/a 那一列判成壞法編不過", any(r.get("compile_error") or r.get("_compile_err") for r in rows if r["group"] == "g2"), str(rows)[:600])
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_not_after_no_result():
+    """[CSharp改壞檢查同一壞法只建置一次 S3] 上一次壞法那一次沒有結果檔、結果裡一筆都沒執行、寫檔後修改時間沒錯開 → 下一次同一份壞版不帶 --no-build;
+    之後記號重新成立時又帶(配方同 t_cs_choice_reuse_build_not_after_bad_run,對照組在那一支)。另直接叫 run_mut:逾時那一次不設記號;
+    記號要連檔路徑一起比;建物件時明說不沿用就不帶。判準來源:計劃預期值表 S3。翻紅釘:設記號的條件少看一件 → 對應那一組紅。"""
+    import types
+    m = _load_lumos_inproc()
+    roots, boxes = [], []
+    rec = _csrb_recipes(("g2b", "g2c"))
+    floor = {"LUMOS_KILL_TIMEOUT_FLOOR": "2"}
+    a2, a2nb, b2 = (_CSRB_A, 2, False), (_CSRB_A, 2, True), (_CSRB_B, 2, False)
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        goes = (("不寫結果檔", {_CSRB_A: {"mut": {"2": [{"notrx": True}, {}]}}}, None),
+                ("結果檔裡零筆", {_CSRB_A: {"mut": {"2": [{"trx": [[]]}, {}]}}}, None),
+                ("寫檔後修改時間沒錯開(替身只在第一次寫出 M2 壞版時回報沒錯開)", {}, 1))
+        for label, beh, nth in goes:
+            boxes.append(_CsrBox(beh))
+            rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec, env=floor, patch={"_kill_after_write": _csrb_mt_stub(m, nth)} if nth else None)
+            seq = _csrb_seq(boxes[-1])
+            check(f"S3 M2/a 那一次{label} → M2/b 照跑、不帶 --no-build;M2b/a 帶", seq[:8] == _CSRB_HEAD + [a2, b2, a2nb] and len(seq) == 9, f"rc={rc} {seq}\n{err[-400:]}")
+            if nth:
+                check("S3 同上:M2/a 那一列帶弱證據(修改時間沒錯開)", [bool(r.get("weak")) for r in rows if r["group"] == "g2"] == [True, False], str(rows)[:600])
+        # 直接叫 run_mut:逾時那一次就算回了有結果的東西也不設記號(經執行核心那一組逾時時本來就不讀結果,單看那一組分不出「沒逾時」這一件有沒有在看)
+        good = {"files": 1, "rows": [("Shop.T", _CSRB_A, "Passed")], "ran": 1, "skipped": 0, "limits": {}}
+        keep, calls = m._cs_trx_run, []
+        try:
+            outs = [(None, "", 2.0, True, good), (0, "ok", 0.1, False, good), (0, "ok", 0.1, False, good)]
+            m._cs_trx_run = lambda c, cwd, timeout, *a, **kw: (calls.append(c), outs[len(calls) - 1])[1]
+            cr = m._ChoiceCsRun(m._CHOICE_LANGS["csharp"], None, None, None)
+            hk, mark = types.SimpleNamespace(should_stop=None), ("/w/src/App/Vm.cs", "壞版全文")
+            for _i in range(3):
+                cr.run_mut("dotnet test --filter X", ".", mark, True, True, 1.0, 2.0, hk)
+        finally:
+            m._cs_trx_run = keep
+        check("S3 直接叫 run_mut 三次(同一份壞版):第一次逾時(就算帶著有結果的東西回來)→ 第二次不帶 --no-build;第二次正常 → 第三次帶",
+              calls == ["dotnet test --filter X", "dotnet test --filter X", "dotnet test --no-build --filter X"], str(calls))
+        # 記號的兩半都要比:壞版全文逐字相同、但改的是另一支檔 → 不沿用(上一次建置的是別支檔的壞版);回到同一支檔同一份壞版才沿用。
+        # 另:建物件時明說不沿用(reuse=False)→ 同一份壞版連跑兩次都不帶 --no-build(開關由建物件的那一行讀環境變數後傳進來)
+        keep, calls, offs = m._cs_trx_run, [], []
+        try:
+            m._cs_trx_run = lambda c, cwd, timeout, *a, **kw: (calls.append(c), (0, "ok", 0.1, False, good))[1]
+            cr = m._ChoiceCsRun(m._CHOICE_LANGS["csharp"], None, None, None)
+            for path in ("/w/src/App/Vm.cs", "/w/src/Other/Vm.cs", "/w/src/Other/Vm.cs"):
+                cr.run_mut("dotnet test --filter X", ".", (path, "壞版全文"), True, True, 1.0, 2.0, hk)
+            m._cs_trx_run = lambda c, cwd, timeout, *a, **kw: (offs.append(c), (0, "ok", 0.1, False, good))[1]
+            cr = m._ChoiceCsRun(m._CHOICE_LANGS["csharp"], None, None, None, reuse=False)
+            for _i in range(2):
+                cr.run_mut("dotnet test --filter X", ".", mark, True, True, 1.0, 2.0, hk)
+        finally:
+            m._cs_trx_run = keep
+        check("S3 直接叫 run_mut 三次(壞版全文相同、第二次換了另一支檔):第二次不帶 --no-build(路徑不同不算同一份);第三次(同一支檔)帶",
+              calls == ["dotnet test --filter X", "dotnet test --filter X", "dotnet test --no-build --filter X"], str(calls))
+        check("S3 建物件時 reuse=False、同一份壞版連跑兩次 → 兩次都不帶 --no-build", offs == ["dotnet test --filter X"] * 2, str(offs))
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_falls_back():
+    """[CSharp改壞檢查同一壞法只建置一次 S4] 沿用的那一次沒有結果 → 用原指令再跑一次、判定照那一次,交給判定函式的指令不含 --no-build,重跑那一次重新設記號;
+    沿用的那一次逾時 → 不重跑、記逾時的弱證據、記號清掉;沿用失敗而有人要求停下 → 不重跑、那一處壞法沒有判定列、檔已還原(還原在沿用那一次之後)。
+    另直接叫 run_mut:沿用失敗時剩下的總時限已用完 → 不重跑、第七格是真;沒有期限、沒有停止條件 → 照原指令重跑。判準來源:計劃預期值表 S4、範圍 3。
+    翻紅釘:沒結果不重跑 → 第一組紅;逾時後不清記號 → 第二組紅;重跑前不看停止條件 → 第三組紅;重跑前不看時限 → 直接叫的那條紅。"""
+    import types
+    m = _load_lumos_inproc()
+    roots, boxes = [], []
+    rec = _csrb_recipes(("g2b",))
+    floor = {"LUMOS_KILL_TIMEOUT_FLOOR": "2"}
+    a2, a2nb, b2, b2nb = (_CSRB_A, 2, False), (_CSRB_A, 2, True), (_CSRB_B, 2, False), (_CSRB_B, 2, True)
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        # 第一組:帶 --no-build 的第一次不寫結果檔
+        boxes.append(_CsrBox({_CSRB_B: {"nb": [{"notrx": True}, {}]}}))
+        real_judge, judged = m._choice_cs_judge, []
+
+        def judge(row, bound, rc, tail, res, seen, wt=None, cmd=None):
+            judged.append((bound, cmd))
+            return real_judge(row, bound, rc, tail, res, seen, wt, cmd)
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec, env=floor, patch={"_choice_cs_judge": judge})
+        seq = _csrb_seq(boxes[-1])
+        check("S4 第一組(沿用那一次不寫結果檔):M2/b 多一次不帶旗標的呼叫;M2b/a 帶 --no-build(重跑那一次重新設了記號)",
+              seq == _CSRB_HEAD + [a2, b2nb, b2, a2nb], f"rc={rc} {seq}\n{err[-400:]}")
+        check("S4 第一組:M2/b 的判定是原指令那一次的(存活),只有一列", [(r["group"], r["test"], r["verdict"]) for r in rows]
+              == [("g1", _CSRB_A, "survived"), ("g1", _CSRB_B, "survived"), ("g2", _CSRB_A, "survived"), ("g2", _CSRB_B, "survived"), ("g2b", _CSRB_A, "survived")],
+              str(rows)[:600])
+        check("S4 第一組:判定函式共被叫 5 次(沿用失敗那一次不交給它),每次收到的指令都不含 --no-build、是那支測試的原指令",
+              [b for b, _c in judged] == [_CSRB_A, _CSRB_B, _CSRB_A, _CSRB_B, _CSRB_A]
+              and all(c == f"dotnet test --filter FullyQualifiedName~{b}" for b, c in judged), str(judged))
+        # 第二組:帶 --no-build 的第一次睡 4 秒(逾時下限 2 秒)
+        boxes.append(_CsrBox({_CSRB_B: {"nb": [{"sleep": 4}, {}]}}))
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec, env=floor)
+        seq = _csrb_seq(boxes[-1])
+        check("S4 第二組(沿用那一次逾時):沒有多的呼叫;同一份壞版的下一次(M2b/a)不帶 --no-build(記號清了)", seq == _CSRB_HEAD + [a2, b2nb, a2], f"rc={rc} {seq}\n{err[-400:]}")
+        m2b = next((r for r in rows if r["group"] == "g2" and r["test"] == _CSRB_B), {})
+        check("S4 第二組:M2/b 記逾時的弱證據(timed_out_weak、說明講逾時)", m2b.get("verdict") == "timed_out_weak" and "逾時" in (m2b.get("detail") or ""), str(m2b)[:400])
+        # 第三組:第一組加上停止條件(沿用那一次之後回真);還原的替身記下每次被叫時 dotnet 呼叫紀錄的行數與還原之後的檔內容
+        boxes.append(_CsrBox({_CSRB_B: {"nb": [{"notrx": True}, {}]}}))
+        b3 = boxes[-1]
+        real_rv, reverts = m._kill_revert, []
+
+        def revert(wt, wt_real, target, mstate, *a, **kw):
+            n = len(b3.dotnet())
+            got = real_rv(wt, wt_real, target, mstate, *a, **kw)
+            reverts.append((n, Path(target).read_text(encoding="utf-8")))
+            return got
+        rc, rows, _o, err = _csrb_gk(root, fake, b3, rec, env=floor, patch={"_kill_revert": revert},
+                                     should_stop=lambda: any("--no-build" in ln.split() for ln in b3.dotnet()))
+        seq = _csrb_seq(b3)
+        check("S4 第三組(沿用失敗、有人要求停下):沒有多的呼叫(最後一次就是帶 --no-build 的那一次)", seq == _CSRB_HEAD + [a2, b2nb], f"rc={rc} {seq}\n{err[-400:]}")
+        check("S4 第三組:結果裡沒有 M2/b 與之後的列", [(r["group"], r["test"]) for r in rows] == [("g1", _CSRB_A), ("g1", _CSRB_B), ("g2", _CSRB_A)], str(rows)[:500])
+        check("S4 第三組:還原共 4 次,最後一次是在沿用那一次之後才被叫(當時 dotnet 紀錄已有 7 行),還原之後檔內容等於原版",
+              [n for n, _t in reverts] == [3, 5, 6, 7] and reverts[-1][1] == _cs_cmp(2)[0], str([(n, _CSRB_M2 in t) for n, t in reverts]))
+        # 直接叫 run_mut:期限與「沒有期限、沒有停止條件」
+        good = {"files": 1, "rows": [("Shop.T", _CSRB_A, "Passed")], "ran": 1, "skipped": 0, "limits": {}}
+        cmd, nbcmd = "dotnet test --filter X", "dotnet test --no-build --filter X"
+        mark = ("/w/src/App/Vm.cs", "壞版全文")
+        keep = m._cs_trx_run
+        try:
+            for label, deadline, late in (("沿用失敗時剩下的總時限已用完", 1000.0, True), ("沒有期限、沒有停止條件", None, False)):
+                calls = []
+                cr = m._ChoiceCsRun(m._CHOICE_LANGS["csharp"], None if deadline is None else _time_slow.monotonic() + deadline, None, None)
+
+                def fake_run(c, cwd, timeout, *a, _cr=cr, _calls=calls, _late=late, **kw):
+                    _calls.append(c)
+                    if "--no-build" not in c:
+                        return (0, "ok", 0.1, False, good)
+                    if _late:
+                        _cr.deadline = _time_slow.monotonic() - 1.0
+                    return (0, "ok", 0.1, False, None)
+                m._cs_trx_run = fake_run
+                hk = types.SimpleNamespace(should_stop=None)
+                r1 = cr.run_mut(cmd, ".", mark, True, True, 1.0, 2.0, hk)
+                r2 = cr.run_mut(cmd, ".", mark, True, True, 1.0, 2.0, hk)
+                if late:
+                    check(f"S4 直接叫 run_mut、{label} → 不重跑(共 2 次:原指令、帶旗標)、第七格是真(第一次的第七格是假)",
+                          calls == [cmd, nbcmd] and len(r2) == 7 and r2[6] is True and r1[6] is False, f"{calls} {r1[5:]} {r2[5:]}")
+                else:
+                    check(f"S4 直接叫 run_mut、{label} → 照原指令重跑(共 3 次:原指令、帶旗標、原指令)、第七格是假、回的結果是重跑那一次的",
+                          calls == [cmd, nbcmd, cmd] and len(r2) == 7 and r2[6] is False and r2[4] == good, f"{calls} {r2[4:]}")
+        finally:
+            m._cs_trx_run = keep
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_off_cases():
+    """[CSharp改壞檢查同一壞法只建置一次 S5] run_cmd 沒有 {method}(整套一起跑)、是包裝腳本(指令裡沒有 dotnet test)、有兩處 dotnet test
+    → 任何一次呼叫都不帶 --no-build。環境變數那三組在 t_cs_choice_reuse_build_off_env(拆成兩支:實跑的組數多,合在一支離單支逾時上限太近)。
+    判準來源:計劃預期值表 S5。翻紅釘:不看 {method} → 整套那組紅;兩處也插 → 兩處那組紅。"""
+    roots, boxes = [], []
+    rec = _csrb_recipes()
+    all_rows = [["Shop.T", _CSRB_A, "Passed"], ["Shop.T", _CSRB_B, "Passed"]]
+    whole = {"": {"base": {"trx": [all_rows]}, "mut": {"1": {"trx": [all_rows]}, "2": {"trx": [all_rows]}}}}
+    try:
+        cases = (("整套一起跑(沒有 {method})", "dotnet test", None, whole, 6),
+                 ("包裝腳本 ./t.sh {method}", "./t.sh {method}", {"t.sh": "#!/bin/sh\nexec dotnet test --filter \"FullyQualifiedName~$1\"\n"}, None, 7),
+                 ("兩處 dotnet test", "dotnet test A --filter {method} && dotnet test B --filter {method}", None, None, 14))
+        for label, run_cmd, base, beh, n in cases:
+            root, fake = _csrb_repo(run_cmd, base=base)
+            roots += [root, fake]
+            if base:   # 包裝腳本要能執行:把執行位元提交進去(隔離工作樹是從提交簽出的)
+                for args in (["update-index", "--chmod=+x", "t.sh"], ["commit", "-qm", "包裝腳本可執行"]):
+                    subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=True)
+            boxes.append(_CsrBox(beh))
+            rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec)
+            dn = boxes[-1].dotnet()
+            check(f"S5 run_cmd 是{label}:四列都跑了壞法(存活)、dotnet 共被叫 {n} 次,沒有任何一次帶 --no-build",
+                  [r["verdict"] for r in rows] == ["survived"] * 4 and len(dn) == n and not any("--no-build" in a for a in dn), f"rc={rc} {dn} {str(rows)[:300]}\n{err[-400:]}")
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_off_env():
+    """[CSharp改壞檢查同一壞法只建置一次 S5] LUMOS_SKIP_CHOICE_CS_REUSE=1 → 任何一次呼叫都不帶 --no-build(走 choice-kill 整條指令);
+    環境變數是 0 或 true 與沒設一樣照常沿用。run_cmd 形狀那三組在 t_cs_choice_reuse_build_off_cases。判準來源:計劃預期值表 S5。
+    翻紅釘:環境變數有設就關 → 0 與 true 兩組紅;不讀環境變數 → =1 那組紅。"""
+    roots, boxes = [], []
+    rec = _csrb_recipes()
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        for label, env, on in (("沒設(對照)", {}, True), ("LUMOS_SKIP_CHOICE_CS_REUSE=0", {"LUMOS_SKIP_CHOICE_CS_REUSE": "0"}, True),
+                               ("LUMOS_SKIP_CHOICE_CS_REUSE=true", {"LUMOS_SKIP_CHOICE_CS_REUSE": "true"}, True)):
+            boxes.append(_CsrBox())
+            rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], rec, env=env)
+            seq = _csrb_seq(boxes[-1])
+            check(f"S5 正常指令、{label} → 照常沿用(M2/b 那一次帶 --no-build)", seq == _CSRB_HEAD + [(_CSRB_A, 2, False), (_CSRB_B, 2, True)] and on, f"rc={rc} {seq}\n{err[-300:]}")
+        # =1 那一組走 choice-kill 整條指令;同一個造法不設時有帶(對照),證明這條路本來會沿用
+        got = {}
+        for label, env in (("對照", {"LUMOS_SKIP_CHOICE_CS_REUSE": None}), ("關掉", {"LUMOS_SKIP_CHOICE_CS_REUSE": "1"})):
+            root, fake = _csrb_repo()
+            roots += [root, fake]
+            boxes.append(_CsrBox())
+            rc, out, err = _csr_ck(root, fake, boxes[-1], env={"CSR_BUILD_STATE": "1", **env})
+            got[label] = (boxes[-1].dotnet(), [e["verdict"] for e in _ck_gov(root, kind="choice-kill")], rc, out[-300:], err[-300:])
+        check("S5 走 choice-kill 整條指令、LUMOS_SKIP_CHOICE_CS_REUSE=1 → 兩個壞法都判了(存活),dotnet 呼叫裡沒有任何一次帶 --no-build",
+              got["關掉"][1] == ["survived", "survived"] and len(got["關掉"][0]) >= 6 and not any("--no-build" in a for a in got["關掉"][0]), str(got["關掉"]))
+        check("S5 同一條路不設環境變數(對照)→ 有帶 --no-build 的呼叫,總呼叫次數跟關掉時相同",
+              any("--no-build" in a.split() for a in got["對照"][0]) and len(got["對照"][0]) == len(got["關掉"][0]), str(got["對照"]))
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_same_verdicts():
+    """[CSharp改壞檢查同一壞法只建置一次 S6] 同一組輸入(第二處壞法只有第二支測試抓得到)走 choice-kill 整條指令,開著沿用跑一次、關掉跑一次:
+    每一列的(壞法、測試、判定)相同、帳上每個壞法的判定與殺掉它的測試相同;開著那次帶 --no-build 的呼叫至少 1 次、關掉那次 0 次。
+    判準來源:計劃預期值表 S6。翻紅釘:不插旗標 → 開著那次至少一次那條紅;沿用時判定跟著變 → 每列相同那條紅。"""
+    m = _load_lumos_inproc()
+    roots, boxes = [], []
+    beh = {_CSRB_B: {"mut": {"2": {"rc": 1, "trx": [[["Shop.T", _CSRB_B, "Failed"]]]}}}}
+    got = {}
+    try:
+        for label, env in (("開著", {"LUMOS_SKIP_CHOICE_CS_REUSE": None}), ("關掉", {"LUMOS_SKIP_CHOICE_CS_REUSE": "1"})):
+            root, fake = _csrb_repo()
+            roots += [root, fake]
+            boxes.append(_CsrBox(beh))
+            rows, real = [], m.cmd_guard_kill
+
+            def gk(env_, node, _rows=rows, _real=real, **kw):
+                inner = kw.get("on_row")
+                if inner is not None:
+                    kw["on_row"] = lambda r: (_rows.append((r.get("group"), r.get("test"), r.get("verdict"), bool(r.get("weak")))), inner(r))[1]
+                return _real(env_, node, **kw)
+            rc, out, err = _csr_ck(root, fake, boxes[-1], env={"CSR_BUILD_STATE": "1", **env}, patch={"cmd_guard_kill": gk})
+            evs = [(e.get("fp"), e.get("verdict"), e.get("killing_test") or "") for e in _ck_gov(root, kind="choice-kill")]
+            got[label] = {"rows": rows, "evs": evs, "nb": sum(1 for a in boxes[-1].dotnet() if "--no-build" in a.split()), "n": len(boxes[-1].dotnet()),
+                          "tail": f"rc={rc}\n{out[-300:]}\n{err[-300:]}"}
+        on, off = got["開著"], got["關掉"]
+        check("S6 前置:兩次都逐列交出了判定(四列:M1/a、M1/b 存活,M2/a 存活、M2/b 殺掉),帳上兩個壞法一個存活、一個被 bravoCase 殺掉",
+              [(t, v) for _g, t, v, _w in off["rows"]] == [(_CSRB_A, "survived"), (_CSRB_B, "survived"), (_CSRB_A, "survived"), (_CSRB_B, "killed")]
+              and len({g for g, _t, _v, _w in off["rows"]}) == 2
+              and sorted((v, k) for _fp, v, k in off["evs"]) == [("killed", f"csharp-xunit:{_CSRB_B}"), ("survived", "")], f"{off['rows']} {off['evs']} {off['tail']}")
+        check("S6 開著與關掉沿用:每一列的(壞法、測試、判定、弱證據)相同", on["rows"] == off["rows"] and len(on["rows"]) == 4, f"{on['rows']}\n{off['rows']}\n{on['tail']}")
+        check("S6 開著與關掉沿用:帳上每個壞法的(指紋、判定、殺掉它的測試)相同", on["evs"] == off["evs"] and len(on["evs"]) == 2, f"{on['evs']}\n{off['evs']}")
+        check("S6 開著那次帶 --no-build 的 dotnet 呼叫 1 次以上、關掉那次 0 次;兩次的總呼叫次數相同", on["nb"] >= 1 and off["nb"] == 0 and on["n"] == off["n"],
+              f"開著 {on['nb']}/{on['n']} 關掉 {off['nb']}/{off['n']}")
+    finally:
+        m.cmd_guard_kill = _CSR_REAL.get("gk", m.cmd_guard_kill)
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_only_choice_run():
+    """[CSharp改壞檢查同一壞法只建置一次 S8] 沒開選擇點的 C# 跑法(一般的殺傷力驗證跑同一個 C# 假專案、同一組配方):每一次 dotnet 呼叫都不帶 --no-build,
+    呼叫次數照舊(每支測試一次基準、每條配方一次壞法,共 6 次)。判準來源:計劃預期值表 S8。翻紅釘:沿用掛到一般的殺傷力驗證 → 這條紅。"""
+    roots, boxes = [], []
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        boxes.append(_CsrBox())
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], _csrb_recipes(), choice_run=False, hooks=False)
+        seq = _csrb_seq(boxes[-1])
+        check("S8 一般的殺傷力驗證跑兩處壞法各配兩支測試 → dotnet 依序是 a 基準、M1/a、b 基準、M1/b、M2/a、M2/b,沒有任何一次帶 --no-build",
+              seq == [(_CSRB_A, 0, False), (_CSRB_A, 1, False), (_CSRB_B, 0, False), (_CSRB_B, 1, False), (_CSRB_A, 2, False), (_CSRB_B, 2, False)],
+              f"rc={rc} {seq}\n{err[-400:]}")
+        check("S8 同上:四列都判存活(照改動前)", [r["verdict"] for r in rows] == ["survived"] * 4, str(rows)[:400])
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_mtime():
+    """[CSharp改壞檢查同一壞法只建置一次 S9] 只有 M2/b 那一次寫檔後的修改時間檢查回報沒錯開(M2/a 那一次有錯開)→ M2/b 不帶 --no-build,那一列帶弱證據。
+    判準來源:計劃預期值表 S9。翻紅釘:沿用不看這一次的修改時間結果 → 不帶旗標那條紅。"""
+    m = _load_lumos_inproc()
+    roots, boxes = [], []
+    try:
+        root, fake = _csrb_repo()
+        roots += [root, fake]
+        boxes.append(_CsrBox())
+        rc, rows, _o, err = _csrb_gk(root, fake, boxes[-1], _csrb_recipes(), patch={"_kill_after_write": _csrb_mt_stub(m, 2)})
+        seq = _csrb_seq(boxes[-1])
+        check("S9 M2/b 那一次寫檔後修改時間沒錯開 → 那一次不帶 --no-build(其餘呼叫照舊)", seq == _CSRB_HEAD + [(_CSRB_A, 2, False), (_CSRB_B, 2, False)], f"rc={rc} {seq}\n{err[-400:]}")
+        g2 = [(r["test"], bool(r.get("weak")), list(r.get("weak_why") or [])) for r in rows if r["group"] == "g2"]
+        check("S9 同上:M2/b 那一列帶弱證據(原因是修改時間沒錯開),M2/a 那一列不帶",
+              len(g2) == 2 and g2[0][:2] == (_CSRB_A, False) and g2[1][:2] == (_CSRB_B, True) and any("修改時間沒錯開" in w for w in g2[1][2]), str(g2))
+    finally:
+        for b in boxes:
+            b.close()
+        _ck_cleanup(*roots)
+
+
+def t_cs_choice_reuse_build_cmd_shapes():
+    """[CSharp改壞檢查同一壞法只建置一次 S10] _choice_cs_no_build_cmd:`dotnet  test`(兩個空白)、`dotnet<tab>test`、帶路徑的、dotnet.exe、
+    `-- 參數` 在後面的、結尾就是 `dotnet test` → 旗標緊接插在 test 後面;`mydotnet test`、`dotnet testx`、`dotnet test-foo`、`dotnet test.cs` → None;
+    兩處 dotnet test → None;旗標字面跟開跑前檢查擋的是同一個常數。判準來源:計劃預期值表 S10(十條)、範圍 2 第四點。
+    翻紅釘:後界放寬 → test.cs 那條紅;前面不用認 dotnet 的樣式 → mydotnet 那條紅;兩處也插 → 兩處那條紅。"""
+    m = _load_lumos_inproc()
+    f = m._choice_cs_no_build_cmd
+    cases = (("dotnet  test --filter X", "dotnet  test --no-build --filter X"),
+             ("dotnet\ttest --filter X", "dotnet\ttest --no-build --filter X"),
+             ("/usr/bin/dotnet test --filter X", "/usr/bin/dotnet test --no-build --filter X"),
+             ("dotnet.exe test --filter X", "dotnet.exe test --no-build --filter X"),
+             ("dotnet test --filter X -- a b", "dotnet test --no-build --filter X -- a b"),
+             ("dotnet test", "dotnet test --no-build"),
+             ("mydotnet test --filter X", None),
+             ("dotnet testx", None),
+             ("dotnet test-foo", None),
+             ("dotnet test.cs", None))
+    for cmd, want in cases:
+        got = f(cmd)
+        check(f"S10 `{cmd.replace(chr(9), '<tab>')}` → {'`' + want.replace(chr(9), '<tab>') + '`' if want else '不插(None)'}", got == want, repr(got))
+    two = "dotnet test A --filter X && dotnet test B --filter X"
+    check("S5 兩處 dotnet test → 不插(None);`dotnet test;`(test 後面緊接分號)、沒有 dotnet 的包裝腳本也不插",
+          f(two) is None and f("dotnet test; echo x") is None and f("./t.sh X") is None, f"{f(two)!r} {f('dotnet test; echo x')!r} {f('./t.sh X')!r}")
+    got = f("dotnet test --filter X")
+    check("S10 插進去的旗標就是開跑前檢查擋的那一個:插好的指令交給開跑前檢查會被擋、訊息講 `--no-build`;原指令不擋",
+          got is not None and any("`--no-build`" in w for w in m._choice_cs_cmd_problem(got)) and m._choice_cs_cmd_problem("dotnet test --filter X") == [], repr(got))
+
+
+def t_cs_choice_reuse_build_shard_env():
+    """[CSharp改壞檢查同一壞法只建置一次 S11] 主程序設了 LUMOS_SKIP_CHOICE_CS_REUSE=1:分片子程序拿到的環境(_choice_shard_scrub_env)保留這個變數,
+    LUMOS_CHOICE_SHARD 開頭的照舊去掉。判準來源:計劃預期值表 S11。翻紅釘:去掉的前綴放寬到 LUMOS_ 或 LUMOS_SKIP → 這條紅。"""
+    m = _load_lumos_inproc()
+    base = {"LUMOS_SKIP_CHOICE_CS_REUSE": "1", "LUMOS_CHOICE_SHARD_OUT": "/o", "PATH": "/bin"}
+    got = m._choice_shard_scrub_env(base)
+    check("S11 環境含 LUMOS_SKIP_CHOICE_CS_REUSE=1 與一個 LUMOS_CHOICE_SHARD 開頭的變數 → 回傳的有前者(值是 1)、沒有後者",
+          got == {"LUMOS_SKIP_CHOICE_CS_REUSE": "1", "PATH": "/bin"} and len(base) == 3, repr(got))
 
 
 def t_cs_choice_guard_same_lang_run():
@@ -200278,7 +200760,8 @@ def t_evidence_pack_fields_no_snippet():
 
 def t_evidence_pack_range_edges():
     """[S3] base 等於 head 回 2、pack_fail empty_range;範圍格式錯(不是 <base>..<head>、三點、- 開頭)回 2、pack_fail bad_range;
-    base 是別的分支的提交回 4、pack_fail base_not_mainline;
+    base 是分支上的提交、跟主線有分岔點回 0;兩端同一個分支提交回 2;兩端同一個跟主線沒有共同祖先的提交回 4
+    (Projects/證據包起點不必在主線_計劃 S3 改寫);
     範圍只改 README → 照樣寫檔、清單空、來源狀態照列。預期值:預期值表 S3。"""
     root, base = _evp_repo()
     r, d = _evp_pack(root, f"{base}..{base}", _EVP_OUT, "--json")
@@ -200303,12 +200786,21 @@ def t_evidence_pack_range_edges():
     side = _evp_change(root, {"side.txt": "x\n"})
     _nh_git(root, "checkout", "-q", "main")
     head = _evp_change(root, {"README.md": "# 說明\n"})
-    r, d = _evp_pack(root, f"{side}..{head}", _EVP_OUT, "--json")
-    check("S3 base 不在主線 → rc4、pack_fail base_not_mainline、沒寫檔", r.returncode == 4 and d.get("pack_fail") == "base_not_mainline"
-          and not (root / _EVP_OUT).exists(), f"rc={r.returncode} {d} {r.stderr[-200:]}")
-    # 兩端是同一個不在主線的提交:先判不在主線(rc4),不是空範圍(r4 世界 #3:兩個判斷對調測試原本照綠)
+    # 起點是分支上的提交、跟主線有分岔點 → 放行(Projects/證據包起點不必在主線_計劃 S3;寫到另一個檔名,後段還要用 _EVP_OUT)
+    side_out = "governance/review-reports/證據迴圈/r1-side-evidence.json"
+    r, d = _evp_pack(root, f"{side}..{head}", side_out, "--json")
+    check("S3 起點在分支上、跟主線有分岔點 → rc0、寫檔", r.returncode == 0 and not d.get("pack_fail")
+          and (root / side_out).is_file(), f"rc={r.returncode} {d} {r.stderr[-200:]}")
+    # 兩端是同一個不在主線的提交:找得到分岔點,所以是空範圍(rc2)
     r, d = _evp_pack(root, f"{side}..{side}", _EVP_OUT, "--json")
-    check("S3 兩端同一個不在主線的提交 → rc4、pack_fail base_not_mainline(不是 empty_range)", r.returncode == 4
+    check("S3 兩端同一個分支提交 → rc2、pack_fail empty_range、沒寫檔", r.returncode == 2
+          and d.get("pack_fail") == "empty_range" and not (root / _EVP_OUT).exists(), f"rc={r.returncode} {d} {r.stderr[-200:]}")
+    # 兩端是同一個跟主線沒有共同祖先的提交:先判算不出分岔點(rc4),不是空範圍(兩個判斷對調要紅)
+    _nh_git(root, "checkout", "-q", "--orphan", "orph")
+    orph = _evp_change(root, {"orph.txt": "o\n"})
+    _nh_git(root, "checkout", "-q", "main")
+    r, d = _evp_pack(root, f"{orph}..{orph}", _EVP_OUT, "--json")
+    check("S3 兩端同一個跟主線沒有共同祖先的提交 → rc4、pack_fail base_not_mainline(不是 empty_range)", r.returncode == 4
           and d.get("pack_fail") == "base_not_mainline" and not (root / _EVP_OUT).exists(), f"rc={r.returncode} {d} {r.stderr[-200:]}")
     r, d = _evp_pack(root, f"{base}..{head}", _EVP_OUT, "--json")
     doc = _evp_doc(root) if (root / _EVP_OUT).is_file() else {}
@@ -200316,6 +200808,159 @@ def t_evidence_pack_range_edges():
     check("S3 只改 README → rc0、寫檔、證據清單是空的", r.returncode == 0 and doc.get("items") == [], f"rc={r.returncode} {r.stderr[-300:]} {doc}")
     check("S3 來源狀態照列(新增告警閘、pitfalls、pitfalls-stack 各一列)",
           {"lint:*", "pitfalls", "pitfalls-stack"} <= set(rows) and rows.get("lint:*", {}).get("state") == "not_checked", str(rows))
+
+
+def _evp_side_repo(cfg=None):
+    """主線 A;從 A 開分支 side:B(加一支檔)、C(改 src/pay.py)。停在 side。→ (root, A, B, C)。"""
+    root, a = _evp_repo(cfg=cfg)
+    _nh_git(root, "checkout", "-qb", "side")
+    b = _evp_change(root, {"side.txt": "x\n"}, "B")
+    c = _evp_change(root, {_EVP_SRC: "def pay(x):\n    return x + 1\n"}, "C")
+    return root, a, b, c
+
+
+def _evp_tips(stderr):
+    return [ln for ln in str(stderr).split("\n") if ln.startswith("提醒:") and "分岔點" in ln]
+
+
+def t_evidence_pack_branch_base_allowed():
+    """[S1][S2][S4] 範圍起點是功能分支上的提交(跟主線有分岔點)→ 回 0、寫檔、檔頭起點是那個提交,標準錯誤有一行提醒(含分岔點前 12 碼);
+    起點在主線上不印提醒;輸出位置被擋、寫檔被擋時不印提醒;跟主線沒有共同祖先、本機沒有主線 → 回 4、不寫檔、訊息講是哪一種。
+    預期值:Projects/證據包起點不必在主線_計劃 預期值表 S1、S2、S4。"""
+    root, a, b, c = _evp_side_repo()
+    r, d = _evp_pack(root, f"{b}..{c}", _EVP_OUT, "--json")
+    doc = _evp_doc(root) if (root / _EVP_OUT).is_file() else {}
+    check("S1 起點是分支上的提交 → rc0、寫檔、檔頭 base 是 B、head 是 C", r.returncode == 0 and doc.get("base") == b and doc.get("head") == c,
+          f"rc={r.returncode} {d} {r.stderr[-300:]}")
+    tips = _evp_tips(r.stderr)
+    check("S4 起點不在主線而放行 → 標準錯誤恰一行提醒,含分岔點 A 的前 12 碼與「新增告警」", len(tips) == 1 and a[:12] in tips[0]
+          and "新增告警" in tips[0] and a[:13] not in tips[0], r.stderr[-400:])
+    out2 = "governance/review-reports/證據迴圈/r2-evidence.json"
+    r, d = _evp_pack(root, f"{a}..{c}", out2, "--json")
+    check("S4 對照:起點在主線上 → rc0、沒有那行提醒、沒有「不在主線」字樣", r.returncode == 0 and not _evp_tips(r.stderr)
+          and "不在主線" not in r.stderr and "不在本機看到的主線" not in r.stderr, r.stderr[-400:])
+    outside = Path(tempfile.mkdtemp(prefix="gctl-evp-bb-")) / "x.json"
+    r, d = _evp_pack(root, f"{b}..{c}", str(outside), "--json")
+    check("S4 輸出位置被擋 → 不印提醒(沒有證據包產出)", r.returncode != 0 and d.get("pack_fail") == "out_outside_repo"
+          and not _evp_tips(r.stderr), f"rc={r.returncode} {d} {r.stderr[-300:]}")
+    # 範圍過了、走到寫檔才失敗(out2 已有另一個範圍的證據包,內容不同):照樣不印提醒(只看有沒有分岔點就印的寫法要紅)
+    r, d = _evp_pack(root, f"{b}..{c}", out2, "--json")
+    check("S4 寫檔那一步被擋(同名檔內容不同)→ 不印提醒", r.returncode != 0 and d.get("pack_fail") == "out_conflict"
+          and not _evp_tips(r.stderr), f"rc={r.returncode} {d} {r.stderr[-300:]}")
+    _nh_git(root, "checkout", "-q", "--orphan", "orph")
+    x = _evp_change(root, {"o1.txt": "1\n"}, "X")
+    y = _evp_change(root, {"o2.txt": "2\n"}, "Y")
+    out3 = "governance/review-reports/證據迴圈/r3-evidence.json"
+    r, d = _evp_pack(root, f"{x}..{y}", out3, "--json")
+    check("S2 跟主線沒有共同祖先 → rc4、pack_fail base_not_mainline、沒寫檔、訊息含「共同祖先」、不含「淺層」", r.returncode == 4
+          and d.get("pack_fail") == "base_not_mainline" and not (root / out3).exists() and "共同祖先" in r.stderr
+          and "淺層" not in r.stderr and not _evp_tips(r.stderr), f"rc={r.returncode} {d} {r.stderr[-300:]}")
+    _nh_git(root, "checkout", "-q", "side")
+    _nh_git(root, "branch", "-m", "main", "trunk")
+    r, d = _evp_pack(root, f"{b}..{c}", out3, "--json")
+    check("S2 本機沒有 main 也沒有 master → rc4、pack_fail base_not_mainline、沒寫檔、訊息含「找不到」", r.returncode == 4
+          and d.get("pack_fail") == "base_not_mainline" and not (root / out3).exists() and "找不到" in r.stderr
+          and "共同祖先" not in r.stderr, f"rc={r.returncode} {d} {r.stderr[-300:]}")
+
+
+def t_evidence_pack_shallow_says_shallow():
+    """[S9] 淺層複製裡起點跟主線算不出分岔點 → 回 4、訊息講淺層(不講沒有共同祖先);完整 repo 同一個範圍照常放行。
+    預期值:Projects/證據包起點不必在主線_計劃 預期值表 S9。"""
+    root, a, b, c = _evp_side_repo()
+    _nh_git(root, "checkout", "-q", "main")
+    m = _evp_change(root, {"main.txt": "m\n"}, "M")
+    dst = Path(tempfile.mkdtemp(prefix="gctl-evp-shallow-")) / "clone"
+    cl = subprocess.run(["git", "clone", "-q", "--depth", "1", "--no-single-branch", root.resolve().as_uri(), str(dst)],
+                        capture_output=True, text=True)
+    sh = _nh_git(dst, "rev-parse", "--is-shallow-repository").stdout.strip()
+    mb = _nh_git(dst, "merge-base", c, m)
+    check("★前置★ S9 複製是淺層、兩個頂端都在、算分岔點回 1", cl.returncode == 0 and sh == "true" and mb.returncode == 1
+          and _nh_git(dst, "cat-file", "-e", f"{c}^{{commit}}").returncode == 0, f"{cl.stderr[-200:]} sh={sh} mb={mb.returncode}")
+    r, d = _evp_pack(dst, f"{c}..{m}", _EVP_OUT, "--json")
+    check("S9 淺層複製算不出分岔點 → rc4、pack_fail base_not_mainline、沒寫檔", r.returncode == 4 and d.get("pack_fail") == "base_not_mainline"
+          and not (dst / _EVP_OUT).exists(), f"rc={r.returncode} {d} {r.stderr[-300:]}")
+    check("S9 訊息含「淺層」、不含「共同祖先」", "淺層" in r.stderr and "共同祖先" not in r.stderr, r.stderr[-300:])
+    r, d = _evp_pack(root, f"{c}..{m}", _EVP_OUT, "--json")
+    check("S9 對照:完整 repo 同一個範圍 → rc0、寫檔", r.returncode == 0 and (root / _EVP_OUT).is_file(), f"rc={r.returncode} {d} {r.stderr[-300:]}")
+
+
+def t_lens_evidence_pack_branch_base_attaches():
+    """[S5] 範圍起點是功能分支上的提交:真的執行派工鏡頭,圖譜段照舊回 4(起點不在主線),回傳裡帶證據包段;
+    分岔點那版把 evidence_pack.gate 設成 off、分支自己改回 on → 不帶。預期值:Projects/證據包起點不必在主線_計劃 預期值表 S5。"""
+    import json as _j
+    root, a, b, c = _evp_side_repo()
+    r, d = _evp_pack(root, f"{b}..{c}", _EVP_OUT, "--json")
+    val = d.get("line", "").partition("LUMOS-EVIDENCE: ")[2]
+    check("★前置★ S5 分支起點的證據包寫成", r.returncode == 0 and val, f"rc={r.returncode} {r.stderr[-300:]}")
+    r, d = _evp_lens(root, f"{b}..{c}", "--json", f"--evidence={val}")
+    et = d.get("evidence_text") or ""
+    check("S5 鏡頭照舊回 4、lens_fail base_not_mainline", r.returncode == 4 and d.get("lens_fail") == "base_not_mainline", f"rc={r.returncode} {str(d)[:300]}")
+    check("S5 回傳帶證據包段(沒有 evidence_fail、以 [證據包] 開頭、不是「沒附上」那一行)", "evidence_fail" not in d
+          and et.startswith("[證據包]") and "證據包沒附上" not in et, str(d)[:400])
+    root2, a2 = _evp_repo(cfg={"evidence_pack": {"gate": "off"}})
+    _nh_git(root2, "checkout", "-qb", "side")
+    b2 = _evp_change(root2, {".lumos/config.json": _j.dumps({"evidence_pack": {"gate": "on"}})}, "B")
+    c2 = _evp_change(root2, {_EVP_SRC: "def pay(x):\n    return x + 1\n"}, "C")
+    r, d = _evp_pack(root2, f"{b2}..{c2}", _EVP_OUT, "--json")
+    val2 = d.get("line", "").partition("LUMOS-EVIDENCE: ")[2]
+    check("★前置★ S5 對照組的證據包寫成", r.returncode == 0 and val2, f"rc={r.returncode} {r.stderr[-300:]}")
+    r, d = _evp_lens(root2, f"{b2}..{c2}", "--json", f"--evidence={val2}")
+    check("S5 分岔點那版 off、分支改回 on → 不帶證據包段", r.returncode == 4 and not d.get("evidence_text") and "evidence_fail" not in d,
+          f"rc={r.returncode} {str(d)[:300]}")
+
+
+def t_lens_evidence_pack_accepts_narrower():
+    """[S7][S8] 證據包比派工範圍窄(終點相同、派工起點是證據包起點的祖先、證據包起點是終點的祖先)→ 附上,段裡多一行講涵蓋哪一段;
+    終點不同、派工起點不是證據包起點的祖先、證據包起點在另一條分支上、檔頭起點不是提交編號的形狀、起點等於終點 → range_mismatch;
+    兩端相同 → 沒有那一行。預期值:Projects/證據包起點不必在主線_計劃 預期值表 S7、S8。"""
+    import json as _j
+    root, a, b, c = _evp_side_repo()
+    r, d = _evp_pack(root, f"{b}..{c}", _EVP_OUT, "--json")
+    val = d.get("line", "").partition("LUMOS-EVIDENCE: ")[2]
+    check("★前置★ S7 分段證據包 B..C 寫成", r.returncode == 0 and val, f"rc={r.returncode} {r.stderr[-300:]}")
+    pack_bytes = (root / _EVP_OUT).read_bytes() if (root / _EVP_OUT).is_file() else b"{}"   # 後面切分支會帶走工作目錄的檔,切完照原樣寫回
+    r, d = _evp_lens(root, f"{a}..{c}", "--json", f"--evidence={val}")
+    et = d.get("evidence_text") or ""
+    check("S7 派工範圍 A..C 配 B..C 的證據包 → 附上(沒有 evidence_fail、不是「沒附上」)", r.returncode == 0 and "evidence_fail" not in d
+          and et.startswith("[證據包]") and "證據包沒附上" not in et, f"rc={r.returncode} {str(d)[:400]}")
+    narrow = [ln for ln in et.split("\n") if "只涵蓋" in ln]
+    check("S7 段裡恰一行講涵蓋範圍:含 B、C 各前 12 碼與「新增告警」,不含第 13 碼", len(narrow) == 1 and b[:12] in narrow[0]
+          and c[:12] in narrow[0] and "新增告警" in narrow[0] and b[:13] not in et and c[:13] not in et, et[:500])
+
+    def mismatch(label, rng, v):
+        r, d = _evp_lens(root, rng, "--json", f"--evidence={v}")
+        check(f"S7 {label} → evidence_fail range_mismatch、段是「沒附上」那一行、沒有涵蓋範圍那行", d.get("evidence_fail") == "range_mismatch"
+              and "證據包沒附上" in (d.get("evidence_text") or "") and "只涵蓋" not in (d.get("evidence_text") or ""),
+              f"rc={r.returncode} {str(d)[:300]} {r.stderr[-200:]}")
+
+    dd = _evp_change(root, {"side2.txt": "y\n"}, "D")
+    mismatch("終點不同(派工 A..D)", f"{a}..{dd}", val)
+    _nh_git(root, "checkout", "-q", "main")
+    m = _evp_change(root, {"main.txt": "m\n"}, "M")
+    _evp_write_pack(root, pack_bytes)
+    mismatch("派工起點 M 不是證據包起點的祖先(派工 M..C)", f"{m}..{c}", val)
+    _nh_git(root, "checkout", "-qb", "s2", a)
+    z = _evp_change(root, {"z.txt": "z\n"}, "Z")
+    _evp_write_pack(root, pack_bytes)
+    outz = "governance/review-reports/證據迴圈/rz-evidence.json"
+    r, d = _evp_pack(root, f"{z}..{c}", outz, "--json")
+    valz = d.get("line", "").partition("LUMOS-EVIDENCE: ")[2]
+    check("★前置★ S7 另一條分支起點的證據包 Z..C 寫成", r.returncode == 0 and valz, f"rc={r.returncode} {r.stderr[-300:]}")
+    mismatch("證據包起點 Z 在另一條分支上、不是終點的祖先(派工 A..C)", f"{a}..{c}", valz)
+    doc = _evp_doc(root)
+    for label, base_val in (("檔頭 base 是 -x", "-x"), ("檔頭 base 不是字串", 7), ("檔頭 base 是分支名", "side"),
+                            ("檔頭 base 等於終點", c)):
+        bad = dict(doc, base=base_val)
+        v = _evp_write_pack(root, _j.dumps(bad, ensure_ascii=False).encode("utf-8"), "governance/review-reports/證據迴圈/rbad-evidence.json")
+        mismatch(label, f"{a}..{c}", v)
+    outs = "governance/review-reports/證據迴圈/rs-evidence.json"
+    r, d = _evp_pack(root, f"{a}..{c}", outs, "--json")
+    vals = d.get("line", "").partition("LUMOS-EVIDENCE: ")[2]
+    r, d = _evp_lens(root, f"{a}..{c}", "--json", f"--evidence={vals}")
+    es = d.get("evidence_text") or ""
+    check("S8 兩端相同 → 附上、沒有涵蓋範圍那一行", vals and "evidence_fail" not in d and es.startswith("[證據包]")
+          and "只涵蓋" not in es and "證據包沒附上" not in es, f"rc={r.returncode} {str(d)[:300]}")
+    check("S8 兩端相同的段等於直接組字的結果(逐字)", es == _lng_module()._lens_evidence_text(_evp_doc(root, outs)), es[:300])
 
 
 def t_evidence_pack_out_guard():
@@ -200825,7 +201470,7 @@ def t_lens_hook_evidence_on_graph_fail():
 def t_lens_evidence_pack_missing_note():
     """[S14] --evidence 指的檔不在、在 governance/review-reports/ 以外(含路徑帶 `..`、`.git` 段)、是符號連結、超過上限(1048577 位元組;
     剛好 1048576 位元組照讀)、sha256 對不上、不是合法 JSON(含合法 JSON 但不是物件 `[]`)、格式版本不對、檔頭範圍跟派工不同
-    (head 不同、或只有 base 不同)、組字丟例外 → 各附「證據包沒附上」與原因,evidence_fail 是對應代碼;不跑任何掃描、rc 不變;
+    (head 不同、或證據包起點就是終點)、組字丟例外 → 各附「證據包沒附上」與原因,evidence_fail 是對應代碼;不跑任何掃描、rc 不變;
     代碼表與原因句表鍵集合相等。預期值:預期值表 S14。
     省時(代碼審 code-證據包產生與派工注入 r1 f7):圖譜段跟證據包無關,同一組參數只真算一次、之後重播同一份輸出與 rc
     (派工鏡頭組字與附加段那條路照樣每次走);大檔用上限加一位元組,不寫 2 MB。"""
@@ -200846,7 +201491,7 @@ def t_lens_evidence_pack_missing_note():
     # 標記行的 sha256 寫成大寫照樣對得上(程式收 [0-9a-fA-F] 並轉小寫比;代碼審 r3 邊界 F5)
     upv = _evp_write_pack(root, good, "governance/review-reports/s14/up.json")
     up_path, _s, up_sha = upv.rpartition("#")
-    up_code, up_doc = m._lens_evidence_read(root, f"{up_path}#{up_sha.upper()}", rng)
+    up_code, up_doc, _nw = m._lens_evidence_read(root, f"{up_path}#{up_sha.upper()}", rng)
     check("S14 sha256 寫成大寫 → 照讀、不是 sha_mismatch", up_code is None and isinstance(up_doc, dict), str(up_code))
     deepv = _evp_write_pack(root, b"[" * 450000 + b"]" * 450000, "governance/review-reports/s14/deep.json")
     try:
@@ -200912,8 +201557,17 @@ def t_lens_evidence_pack_missing_note():
         cases.append(("版本 v0", _evp_write_pack(root, _j.dumps(v0).encode("utf-8"), "governance/review-reports/s14/v0.json"), "bad_version"))
         r1 = m._evidence_pack_build(base, h1, [{"source": "pitfalls", "state": "checked", "detail": ""}], [])
         cases.append(("r1 證據包配 r2 範圍(head 不同)", _evp_write_pack(root, r1, "governance/review-reports/s14/r1.json"), "range_mismatch"))
-        rb = m._evidence_pack_build(h1, h2, [{"source": "pitfalls", "state": "checked", "detail": ""}], [])
-        cases.append(("只有 base 不同、head 相同", _evp_write_pack(root, rb, "governance/review-reports/s14/rb.json"), "range_mismatch"))
+        # 只有 base 不同、head 相同而且是派工範圍裡的一段:改成照附(證據包起點不必在主線 S7,案例在 t_lens_evidence_pack_accepts_narrower);
+        # 這裡留「起點就是終點」這種不算一段的:照舊記 range_mismatch
+        rb = m._evidence_pack_build(h2, h2, [{"source": "pitfalls", "state": "checked", "detail": ""}], [])
+        cases.append(("head 相同、證據包起點就是終點(不是派工範圍裡的一段)", _evp_write_pack(root, rb, "governance/review-reports/s14/rb.json"),
+                      "range_mismatch"))
+        # 檔頭起點寫成分支名(那條分支指向派工範圍中間的提交):git 解得開、祖先關係也成立,只靠「兩端要是完整提交編號」的形狀檢查擋
+        # (代碼審 code-證據包起點不必在主線 r1 正確性席:拿掉形狀檢查,原本的案例都因 git 失敗照綠)
+        subprocess.run(["git", "-C", str(root), "branch", "evp-s14-mid", h1], check=True, capture_output=True)
+        rn = m._evidence_pack_build("evp-s14-mid", h2, [{"source": "pitfalls", "state": "checked", "detail": ""}], [])
+        cases.append(("檔頭起點是分支名(指向範圍中間的提交)", _evp_write_pack(root, rn, "governance/review-reports/s14/rn.json"),
+                      "range_mismatch"))
         for label, val, code in cases:
             scans.clear()
             rc, d = lens(val)
@@ -201670,9 +202324,9 @@ def t_lens_evidence_marker_guards():
     root, base = _evp_repo()
     head = _evp_change(root, {_EVP_SRC: "def pay(x):\n    return x + 5\n"})
     rng = f"{base}..{head}"
-    code, _d = m._lens_evidence_read(root, "governance/review-reports/證據迴圈/r1-evidence.json", rng)
+    code, _d, _nw = m._lens_evidence_read(root, "governance/review-reports/證據迴圈/r1-evidence.json", rng)
     check("工單 2 標記行沒有 # → sha_mismatch", code == "sha_mismatch", str(code))
-    code, _d = m._lens_evidence_read(root, "governance/review-reports/證據迴圈/不存在.json#abc", rng)
+    code, _d, _nw = m._lens_evidence_read(root, "governance/review-reports/證據迴圈/不存在.json#abc", rng)
     check("工單 2 # 後不是 64 碼(檔也不在)→ sha_mismatch", code == "sha_mismatch", str(code))
     m._evidence_pack_hash = lambda fields: "f" * 64
     items = m._evidence_pack_items([{"source": "lint:A", "rule": f"R{i}", "file": "x.py", "line": 1} for i in range(3)])
@@ -201696,7 +202350,7 @@ def t_evidence_too_long_segment_reason():
     longseg = "a" * 300
     (root / "governance" / "review-reports").mkdir(parents=True, exist_ok=True)   # 代碼審 r1 B2:上層要在,逐段 lstat 才走得到超長那一段
     check("★前置★ 工單 5 超長段的上層資料夾在", (root / "governance" / "review-reports").is_dir(), "")
-    code, _d = m._lens_evidence_read(root, f"governance/review-reports/{longseg}/r1-evidence.json#{'0' * 64}", f"{base}..{head}")
+    code, _d, _nw = m._lens_evidence_read(root, f"governance/review-reports/{longseg}/r1-evidence.json#{'0' * 64}", f"{base}..{head}")
     check("工單 5 --evidence 路徑段超長 → missing", code == "missing", str(code))
     r = subprocess.run([sys.executable, GRAPHCTL, "spec-freeze", f"docs/kg-knowledge/Projects/{longseg}.md"], capture_output=True, text=True,
                        cwd=str(root))
