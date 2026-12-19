@@ -203,6 +203,61 @@ Android Lint 官方只支援在 Gradle 專案用 `./gradlew lint` 跑整個模�
 3. CI 加一步 `./gradlew lint<變體>`(或 `./gradlew check`,AGP 讓 `check` 帶 `lint<預設變體>`;2026-11-09 AGP 8.7.3 與 9.3.2 實測都掛上):有基準線以外的新告警就讓 CI 失敗。
 - 沒接的專案,`lumos lint-check` 與健檢會印 A1(CI 設定檔裡都找不到 Android Lint 的跡象:lint 任務名,或跟 `gradlew`、`gradle` 寫在同一邏輯行(反斜線續行接起來算一行)的 `check`、`build`,或 Azure `tasks:`、gradle action 的 `arguments:`、Bitrise 的 `gradle_task:` 這三個欄位值裡的 `check`、`build`(CircleCI 的 `command:` 是通用欄位、不算,gradle orb 的 `command: build` 會多印);建置檔的 `lint { }` 區塊與 `lint-baseline.xml` 是第 1、2 步的痕跡,不算 CI 有跑;只看字面,找到一個就不印,找不到不代表一定沒跑)、A2(用 Compose 但 Slack compose-lints 與 compose-rules 兩套都沒接);宣告的 detekt 命令帶的外掛檔不在時印 A3(見上面 detekt 標準接法)。只看字面(A1 看 CI 設定檔、A2 看建置檔、A3 看宣告),不驗 CI 真的跑。
 
+### detekt 與 Android Lint 在多模組專案(2026-12-19 立,[[Projects/初始化列出模組與多模組設定寫法_計劃]])
+
+上面兩節的範本是單一模組的寫法。多模組專案差在三件事:外掛怎麼套到每個模組、每個模組各一份的報告怎麼併成一份、基準檔放哪。detekt 的部分 2026-12-19 在四模組實驗專案的複本實跑過(detekt 1.23.8、Gradle 8.13、AGP 8.13.2、Kotlin 2.2.21,[[Verification/2026-12-19_初始化列出模組與多模組設定實驗專案實跑]]);沒實跑的地方各自標了「沒實跑」。detekt 官方頁現在寫的是 2.x 的套件名(`dev.detekt.gradle…`),1.23.x 要用下面這一組。
+
+- **推送前那一條不用改**:`.lumos/lint.json` 的 `detekt --input {LINT_FILES_CSV} …` 吃的是這次改到的檔,不分模組。
+- **套外掛、開 SARIF、併報告**(寫在根的 `build.gradle.kts`;用的是 detekt 官方的報告合併任務,要 Gradle 7.4 以上,https://detekt.dev/docs/introduction/reporting ):
+  ```kotlin
+  import io.gitlab.arturbosch.detekt.Detekt
+  import io.gitlab.arturbosch.detekt.report.ReportMergeTask
+
+  plugins {
+      // …原本的外掛…
+      id("io.gitlab.arturbosch.detekt") version "1.23.8" apply false
+  }
+
+  val reportMerge by tasks.registering(ReportMergeTask::class) {
+      output.set(rootProject.layout.buildDirectory.file("reports/detekt/merge.sarif"))
+  }
+
+  subprojects {
+      val applyDetekt = {
+          apply(plugin = "io.gitlab.arturbosch.detekt")
+          extensions.configure<io.gitlab.arturbosch.detekt.extensions.DetektExtension> {
+              buildUponDefaultConfig = true
+              basePath = rootProject.projectDir.absolutePath   // SARIF 裡的路徑才會是相對專案根
+              // config.setFrom(files("<共用設定 android.yml 的路徑>"))
+          }
+          tasks.withType<Detekt>().configureEach {
+              reports { sarif.required.set(true) }
+              finalizedBy(reportMerge)
+          }
+          reportMerge { input.from(tasks.withType<Detekt>().map { it.sarifReportFile }) }
+      }
+      pluginManager.withPlugin("org.jetbrains.kotlin.jvm") { applyDetekt() }
+      pluginManager.withPlugin("org.jetbrains.kotlin.android") { applyDetekt() }
+  }
+  ```
+  - 用 `pluginManager.withPlugin` 包起來,是因為 `subprojects` 也包含沒有程式的中間層(`:core`、`:feature` 這種只是路徑的專案)。
+  - 跑 `./gradlew detekt reportMerge --continue`:有告警時結束碼是 1(`--continue` 讓其他模組與合併任務照跑);併出來是單一份 `build/reports/detekt/merge.sarif`,每筆的路徑相對專案根。實測第一次 47 秒(含下載外掛),之後約 5 秒。
+- **不帶變體的 `detekt` 任務看不到風味與變體的資料夾,也沒有型別資訊**。實測:`app/src/demo` 底下的告警,`:app:detekt` 一條都沒報,帶變體的任務才看得到。要涵蓋就逐模組列帶變體的任務再接合併任務,例 `./gradlew :core:money:detektMain :feature:checkout:impl:detektDebug :app:detektDemoDebug reportMerge --continue`(Android 模組 `detekt<變體>`、純 Kotlin 模組 `detektMain`;任務名用 `./gradlew tasks --all` 看)。
+- **基準檔兩種放法**(官方 https://detekt.dev/docs/introduction/baseline 、https://detekt.dev/docs/gettingstarted/gradle ):
+  - 每個模組一份(預設):`./gradlew detektBaseline` 在每個有告警的模組資料夾產 `detekt-baseline.xml`;帶變體的任務(`detektBaseline<變體>`、純 Kotlin 模組 `detektBaselineMain`)產 `detekt-baseline-<變體>.xml`(實測檔名:`app/detekt-baseline-demoDebug.xml`、`core/money/detekt-baseline-main.xml`)。放在這個預設位置時 `detekt` 任務會自己讀,不用另設 `baseline`(上面〈detekt 標準接法〉寫的 `config/detekt/baseline-debug.xml` 是另外設了 `baseline` 才有的檔名)。好處是模組各管各的、搬模組時跟著走;壞處是檔多,不帶變體與帶變體的任務各認各的檔。
+  - 根層共用一份:每個模組的 `detekt { baseline = file("$rootDir/config/detekt/baseline.xml") }`,另寫一個根層任務重產(官方基準檔那一頁的範例任務)。好處是一個檔好審;壞處是多人同時改容易衝突,而且根層任務掃整棵原始碼、沒有型別資訊。**這一種沒實跑。**
+  - 兩種都一樣:重產基準檔等於把當下的告警全部放行,重產的提交要單獨審。
+- **接進推送前的新增告警閘**(整專案命令,另寫在 `.lumos/lint-project.json`):
+  ```json
+  {"kt": ["./gradlew detekt reportMerge --continue; cp build/reports/detekt/merge.sarif {LINT_SARIF_DIR}/detekt.sarif"]}
+  ```
+  閘把改動前、現在兩版各整棵取出來各跑一次再比差集。實測:兩個模組各放一處壞寫法,`lumos lint-new --diff <起點>..HEAD` 把三條新增告警都報出來,別的模組原本就有的不報,兩版合計約 15 秒。要注意:
+  - 用 `;` 接 `cp`,不要用 `&&`:有告警時 Gradle 回 1,用 `&&` 報告就不會被複製出來。
+  - 取出來的那兩棵樹裡沒有被版控忽略的 `local.properties`。不帶變體的 `detekt` 用不到 Android SDK,照樣跑得起來;帶變體的 Android 任務要 SDK:環境變數 `ANDROID_HOME` 有設就跑得起來,沒設時整次建置在排任務的階段就失敗(連純 Kotlin 模組也不跑),閘判成「沒檢查到」(結束碼 3,不算乾淨)。兩種都實測過;本機與 CI 都要設 `ANDROID_HOME`。
+  - Kotlin 沒有 C# 那種「這支檔有沒有被報告涵蓋」的清單:命令沒看到的檔(不帶變體任務看不到的風味資料夾、沒套外掛的模組)改了不會有任何提示。
+  - 提交了基準檔的專案,兩版各讀自己那一版的基準檔;在同一條分支重產基準檔,會讓這次新增的告警在閘裡也看不到(從「基準檔在預設位置時合併報告是 0 筆」推的,**沒有端到端實跑**)。
+- **Android Lint**(官方 https://developer.android.com/studio/write/lint ):App 模組的 `android { }` 裡寫 `lint { checkDependencies = true; sarifReport = true }`,跑 `./gradlew :app:lint<變體>`。實測(`:app:lintDemoDebug`,31 秒):報告只有 App 那一份(`app/build/reports/lint-results-<變體>.sarif`),函式庫模組的告警也在裡面、路徑相對專案根;函式庫模組自己的建置資料夾沒有報告。基準檔與 `warningsAsErrors` 照上一節寫在 App 模組。把這份報告接進整專案命令**沒實跑**;要接的話把那份 SARIF 複製進 `{LINT_SARIF_DIR}`,同樣需要 `ANDROID_HOME`。
+
 ### Kotlin 寫法規則包標準接法(2026-11-05 立,[[Projects/Android協程與API寫法機械檢查標準_計劃]])
 
 規則包本體、每條規則對應型錄哪一列、自我檢查怎麼跑,家在 [[Systems/kotlin規則包]];這裡只放宣告範本。
