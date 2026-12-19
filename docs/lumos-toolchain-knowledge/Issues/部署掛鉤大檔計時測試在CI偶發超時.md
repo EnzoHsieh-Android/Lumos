@@ -2,7 +2,7 @@
 type: issue
 status: open
 created: 2026-12-18
-updated: 2026-12-18
+updated: 2026-12-19
 aliases: []
 about_code:
   - scripts/test_lumos.py
@@ -21,6 +21,8 @@ summary: |-
 合併請求的 CI 某一片判紅,紅的只有這支測試的第一條斷言:「600 段都指到同一支 4MB 的檔:幾秒內跑完、目標記到 dev」,印出 took=15.3(門檻是 8 秒)、n=1(紀錄筆數是對的,只有時間超過)。同一次執行重跑那一片就過,程式沒有改。
 
 那一次的執行:https://github.com/EnzoHsieh-Android/Lumos/actions/runs/50297067498 (第一次嘗試;失敗的工作是 https://github.com/EnzoHsieh-Android/Lumos/actions/runs/50297067498/job/155142419180 )。那個合併請求的改動跟部署掛鉤無關。
+
+第二次:2026-12-19 主線合併提交 e537f121 的 CI(執行 https://github.com/EnzoHsieh-Android/Lumos/actions/runs/50466072742 第一次嘗試),同一條斷言 took 約 10 秒;只重跑失敗那一片就過。那次合併的改動同樣跟部署掛鉤無關。兩次之間隔一天。
 
 ## 根因
 

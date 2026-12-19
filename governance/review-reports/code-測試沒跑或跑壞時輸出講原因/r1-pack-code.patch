@@ -1,0 +1,1041 @@
+diff --git a/scripts/hooks/pre-push b/scripts/hooks/pre-push
+index 46e4bdd5d..99e993b3e 100755
+--- a/scripts/hooks/pre-push
++++ b/scripts/hooks/pre-push
+@@ -26,21 +26,21 @@ _lumos_r="${PATH:-}:"; _lumos_p=""
+ while [ -n "$_lumos_r" ]; do
+   _lumos_d="${_lumos_r%%:*}"; _lumos_r="${_lumos_r#*:}"
+   case "$_lumos_d" in /*) _lumos_p="${_lumos_p:+$_lumos_p:}$_lumos_d" ;; esac
+ done
+ PATH="${_lumos_p:-/usr/bin:/bin}"; export PATH
+ unset _lumos_r _lumos_p _lumos_d
+ # ── path-clean end ──
+ 
+ # 推送判定放行(rc 0)時,它的輸出只轉印符合這個樣式的行。抽成具名變數、排在任何條件分支之前(set -u:每條路徑都要有值),
+ # t_honest_prepush_filter_passes_unchecked 從這裡讀樣式,驗沒看提醒行與新增告警閘沒檢查到的行穿得過(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 5)
+-_cl_ok_forward_re='提醒|受波及合約測試|表態閘|安全證據'
++_cl_ok_forward_re='提醒|受波及合約測試|表態閘|安全證據|新增告警閘'
+ 
+ REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+ cd "$REPO_ROOT" || exit 0
+ 
+ # ── stdin 必須最先讀(prepush範圍修法 #1)──
+ # githooks(5):每行 "<local_ref> <local_sha> <remote_ref> <remote_sha>"。
+ # 先整批讀進陣列——後段的 anchor verify/測試/doctor 都是 subprocess,會繼承並吃掉 fd0,
+ # 若不先讀,推送範圍就丟了。無 stdin 行(如手動測試)=空陣列,代碼風險段自然跳過。
+ _PP_LINES=()
+ while IFS= read -r _line; do
+diff --git a/scripts/lumos b/scripts/lumos
+index 687fa97fd..40ac6814f 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -23358,20 +23358,21 @@ _GOV_FIELD_TYPES = {
+     **dict.fromkeys(("merged", "single", "base_secs"), (int,)),
+     "merge_tripped": (bool,),
+     # 選擇點變異加速第二段(Projects/選擇點變異加速第二段_計劃 做法 1、3、4):每個壞法那筆的快篩結果與逐支次數、run 那筆的沒跑乾淨原因與不合併原因
+     **dict.fromkeys(("merge_kind", "merge_unclean", "merge_off"), (dict,)),
+     # 選擇點變異加速第三段(做法 2、4):每個壞法那筆的快篩沒跑乾淨原因、run 那筆的跳開與恢復次數
+     **dict.fromkeys(("merge_why", "merge_trips", "merge_reopen", "merge_init_off", "merge_isolated"), (dict,)),
+     "single_runs": (int,),
+     # 選擇點依模組換指令(Projects/選擇點與人裁依模組換指令_計劃〈治理帳〉):每個壞法那筆的 killing_module、modules、module_merge_kind,
+     # run 那筆的 module_groups、cross_left;都是有才寫
+     "killing_module": (str,),
++    "base_red_why": (str,),   # 部分基準不綠時依組的原因(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 4)
+     **dict.fromkeys(("modules", "module_merge_kind", "module_groups"), (list,)),
+     "cross_left": (int,),
+     # 選擇點存活回指條款(Projects/選擇點存活回指條款_計劃 範圍 4):reach 事件與 run、reach-run 那筆的覆蓋欄位;讀者拿來比對與加總,型別錯就跳過那一行
+     **dict.fromkeys(("reach", "reach_why", "cov_sha", "cov"), (str,)),
+     "reach_clauses": (list,),
+     "reach_clauses_truncated": (bool,),
+     **dict.fromkeys(("reach_n", "cov_secs", "cov_skipped", "cov_selected", "cov_full", "cov_judged", "cov_cached"), (int,)),
+     # 第二段(範圍 4):invalid 事件(at_sha、blob、cleared)、cov-audit 事件(killed、wrong)、run 那筆的合批編譯欄位
+     **dict.fromkeys(("at_sha", "blob", "compile"), (str,)),
+     **dict.fromkeys(("cleared", "killed", "wrong"), (bool,)),
+@@ -33360,26 +33361,82 @@ def _kill_gradle_tests_hint(out):
+             return f"Gradle 回報任務 {name} 不收 --tests:它不是單一的測試任務,測試指令改用收 --tests 的那一個(./gradlew tasks --all 看實際名稱)"
+         prev = ln if ln.startswith(head) and ln.endswith(tail) and len(ln) > len(head) + len(tail) else None
+     return ""
+ 
+ 
+ def _kill_base_red_hint(detail, excerpt, out):
+     """基準不綠那一列的說明欄與失敗摘錄 → (說明欄, 失敗摘錄):輸出裡有 Gradle「任務不收 --tests」那兩行時,說明欄後面接 `;` 加改法那一句、
+     失敗摘錄把那一句放第一行再整個截 _KILL_EXCERPT_MAX(那一句在最前面不會被截掉);沒有時兩欄原樣回。
+     組基準不綠結果列的兩處(cmd_guard_kill 逐支跑、_kill_merge_emit)共用。兩欄都放:guard kill 印說明欄、人裁先印摘錄再印說明欄、
+     選擇點取「失敗摘錄,沒有才退回說明欄」(_choice_kill_judge),只放一欄會有一條路看不到。"""
+-    hint = _kill_gradle_tests_hint(out)
++    hint = _kill_fail_why(out, None)[0]   # 只取開頭段(篩選對不到那一行、任務不收 --tests 的改法);Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 1
+     if not hint:
+         return detail, excerpt
+     return f"{detail};{hint}", (f"{hint}\n{excerpt}" if excerpt else hint)[:_KILL_EXCERPT_MAX]
+ 
+ 
++_KILL_WHY_HEAD_MAX = 300   # 開頭段上限
++_KILL_WHY_MAX = 600        # 開頭段加內文段整串上限
++_KILL_WHY_TAIL = 120       # 內文段後面一律補上的輸出結尾字數
++_KILL_WHY_SEP = " ⏎ "      # 行與行之間的接法(同 _run_no_result_why)
++_KILL_NO_TESTS_FOUND = "No tests found for given includes"
++
++
++def _kill_no_tests_line(out):
++    """輸出裡 Gradle 說「篩選對不到任何測試」的那一行 → 去掉行首 `>` 與空白後的整行(以 _KILL_NO_TESTS_FOUND 開頭才算),沒有回空字串。
++    先剝終端控制序列(_SS_ANSI_RE),逐行看、取第一個。Gradle 的 failOnNoMatchingTests 預設為真:有這一行代表那個測試任務一支都沒跑。"""
++    for ln in _SS_ANSI_RE.sub("", out or "").split("\n"):
++        s = ln.rstrip("\r").strip()
++        if s.startswith(">"):
++            s = s[1:].strip()
++        if s.startswith(_KILL_NO_TESTS_FOUND):
++            return s
++    return ""
++
++
++def _kill_why_lines(text):
++    """一段文字 → 去頭尾空白、去掉空行、逐行過 _kill_esc 的行清單。"""
++    return [_kill_esc(ln.strip()) for ln in str(text or "").split("\n") if ln.strip()]
++
++
++def _kill_fail_why(out, wt, home=None):
++    """一次執行的完整輸出 → (開頭段, 內文段),兩段都是單獨一行(行與行用 _KILL_WHY_SEP 接;推送掛鉤放行時逐行轉印,多行會丟掉第二行以後)。
++    Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 1:跑測試的閘失敗時一律講原因的統一規則,合約測試閘、規格閘、修正關卡、殺傷力基準不綠共用。
++    先剝終端控制序列(_SS_ANSI_RE),再遮路徑(_kill_mask_paths;wt 給 None 就只遮家目錄)。
++    開頭段:Gradle 篩選對不到那一行(_kill_no_tests_line)排第一、任務不收 --tests 的改法(_kill_gradle_tests_hint)其次,有才有,上限 _KILL_WHY_HEAD_MAX
++    ——排最前面是因為修正關卡截 100 字、相依回歸截 80 字。
++    內文段:_kill_fail_excerpt 挑出的關鍵行,後面一律補輸出最後 _KILL_WHY_TAIL 字(已經包含在挑出的行裡就不補;挑行規則認不得的平台也還看得到結尾);
++    輸出是空的寫「(沒有輸出)」。兩段加起來超過 _KILL_WHY_MAX 時從挑出的關鍵行後面截、留著結尾。"""
++    plain = _kill_mask_paths(_SS_ANSI_RE.sub("", out or ""), wt, home)
++    head = _KILL_WHY_SEP.join(_kill_esc(p) for p in (_kill_no_tests_line(plain), _kill_gradle_tests_hint(plain)) if p)[:_KILL_WHY_HEAD_MAX]
++    if not plain.strip():
++        return head, "(沒有輸出)"
++    picked = _KILL_WHY_SEP.join(_kill_why_lines(_kill_fail_excerpt(plain, None, home)))
++    end = _KILL_WHY_SEP.join(_kill_why_lines(plain.rstrip()[-_KILL_WHY_TAIL:]))
++    if end and end in picked:
++        end = ""
++    room = _KILL_WHY_MAX - len(head) - (len(_KILL_WHY_SEP) if head else 0)
++    if end:
++        keep = room - len(end) - len(_KILL_WHY_SEP) - 1
++        picked = picked if len(picked) <= keep else picked[:max(keep, 0)] + "…"
++        body = _KILL_WHY_SEP.join(p for p in (picked, end) if p)
++    else:
++        body = picked
++    return head, body[-room:] if len(body) > room else body
++
++
++def _kill_fail_why_line(out, wt, home=None):
++    """_kill_fail_why 的兩段接成一行(開頭段在前)。"""
++    head, body = _kill_fail_why(out, wt, home)
++    return _KILL_WHY_SEP.join(p for p in (head, body) if p)
++
++
+ def _kill_res_excerpts(res, attr_excerpt, out, wt):
+     """壞法那一次的結果列補摘錄(原地改):有歸因摘錄就放 attr_excerpt(原本在 cmd_guard_kill 裡的那一段);判定是弱證據
+     (_KILL_EXCERPT_VERDICTS)就放失敗摘錄 fail_excerpt(範圍 6;既有 tail 欄不動)。"""
+     if attr_excerpt:
+         res["attr_excerpt"] = attr_excerpt
+     if res["verdict"] in _KILL_EXCERPT_VERDICTS:
+         res["fail_excerpt"] = _kill_fail_excerpt(out, wt)
+ 
+ 
+ def _kill_excerpt_show(ex):
+@@ -35508,24 +35565,33 @@ def cmd_guard_kill(env, node, invariant_substr=None, platform_override=None,
+     verdicts = [r["verdict"] for r in results if r["verdict"] != "skipped"]   # 略過的列不算進 rc(只有傳了 stop_group_on 才會有)
+     if as_json:
+         print(json.dumps({"results": [{k: v for k, v in r.items() if k not in ("_logged", "_rid", "_mtime_unsure", "_weak_why", "_compile_err", "_ran_solo", "_cs_why")}
+                                       for r in results]}, ensure_ascii=False))
+     else:
+         # 七態(舊 timed_out 鍵已於 2026-07-29 移除:那是六態時代的殘留死鍵,
+         # 且掛 ✓ 會讓人誤以為逾時算接住——現在逾時是 timed_out_weak ⚠)
+         icon = {"killed": "✓", "killed_unattributed": "⚠",
+                 "timed_out_weak": "⚠", "survived": "✗",
+                 "drifted": "⚠", "abort": "⚠", "error": "⚠", "skipped": "·"}
++        _shown_ex = set()   # 同一次指令裡印過的摘錄:一字不差的只講「摘錄同上」(同一個壞基準每條配方各一列)
+         for r in results:
+             # id= 放在人寫的欄位前面(test 名、說明可能夾換行偽造一個 id,偽造的只會出現在真的後面)
+             print(f"{icon.get(r['verdict'],'?')} {r['verdict']:<9} id={str(r.get('_rid', ''))[:12]} "
+                   f"{str(r.get('invariant', ''))[:30]} [{r.get('test','')}] {r.get('detail','')}")
++            # 基準不綠:原因原本只進帳本,終端看不到(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 3);只在人讀的這個分支印,--json 時標準輸出維持一行
++            if r["verdict"] == "abort" and r.get("fail_excerpt"):
++                if r["fail_excerpt"] in _shown_ex:
++                    print("    摘錄同上")
++                else:
++                    _shown_ex.add(r["fail_excerpt"])
++                    for _ln in _kill_excerpt_show(r["fail_excerpt"]):
++                        print(f"    {_ln}")
+     # choice-kill 判的是整個壞法有沒有被任一支測試殺掉,配方層這兩句橫幅在那邊是誤導,不印;回傳碼照舊(Projects/實驗回饋小修第一批_計劃 範圍 3)
+     banner = src_tag != _CHOICE_KILL_GATE
+     if "survived" in verdicts:
+         if banner:
+             print("✗ 有配方 SURVIVED——綁定測試接不住宣告的壞法(稻草人證據),補強測試", file=sys.stderr)
+         return 1
+     if any(v in ("drifted", "abort", "error") for v in verdicts):
+         return 2
+     # 弱證據 fail-open 修補(2026-07-29 終審 Codex):全部弱證據=沒有任何一條配方被歸因到綁定測試
+     # → rc1(同 survived 級「證據不足」),不得以 rc0 讓 hook/CI 誤判通過。混有強殺則 rc0。
+@@ -91395,21 +91461,39 @@ def _codeloop_pass_gate(repo_root, loop, head_sha, branch, ts=None):
+ # 改到相依功能時,impact 固定席上的合約綁了什麼測試,在 code-loop check(pre-push 每次都呼叫)就真跑一遍;
+ # 紅/懸空/方法名不合法 → BLOCKED。掛在「擋」的路徑(check)不掛「記錄」的路徑(pass)——r1 架構席抓的。
+ # 假綠三防:①測試名要在該平台真測試集合(同 Check T);②去重鍵=解析後完整指令(同 kill);③方法名重驗同 kill。
+ # fail-open 四情境(無 run_cmd / diff 算不出 / 無固定席 / 固定席沒綁)都寫 gate=bound-tests 帳,零觸發看得見。
+ _BOUND_TESTS_WHOLE_SUITE_TIMEOUT = 600.0   # 同 kill baseline 的下限
+ 
+ 
+ _BOUND_LOG_NODES_CAP = 20   # 帶 C# 明細的事件整行裝不下時 nodes 最多留幾個(同 _gate_event_fit 其他呼叫端的 nodes_cap)
+ 
+ 
+-def _bound_tests_log(repo_root, kind, nodes, note, secs=None, calc_secs=None, extra=None):
++def _bound_log_fit(rec):
++    """合約測試閘帳上一筆的單行政策(_bound_tests_log 用):帶 cs_items 或 modules 清單、整行超過 4096 位元組時,節點多於 _BOUND_LOG_NODES_CAP 個先截節點
++    (盡量留住明細,到期重看要抽樣的是明細),記 <清單>_truncated,再從各清單尾端丟到裝得下(_gate_event_fit_drop)。依模組分組的 modules 照 cs_items 同一套截
++    (Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 5);兩種清單都沒有的事件不截。"""
++    lists = [k for k in ("cs_items", "modules") if rec.get(k)]
++    if not lists:
++        return
++
++    def _size():
++        return len((json.dumps({"ts": "0" * 25, "commit": "0" * 40, **rec}, ensure_ascii=False) + "\n").encode("utf-8"))
++    if _size() > 4096 and len(rec["nodes"]) > _BOUND_LOG_NODES_CAP:
++        rec["nodes"] = rec["nodes"][:_BOUND_LOG_NODES_CAP]
++        for k in lists:
++            rec[k + "_truncated"] = True
++    for k in lists:
++        _gate_event_fit_drop(rec, k, _size)
++
++
++def _bound_tests_log(repo_root, kind, nodes, note, secs=None, calc_secs=None, extra=None, hard=None):
+     """治理帳 gate=bound-tests(獨立 gate,kind 裸結果詞;fail-open,寫不進不影響判定)。
+ 
+     ★secs / calc_secs 要當獨立欄位寫進帳★(2026-09-07 設計 [S6]):
+     以前只塞在自由文字的 note 裡(「46 綠 41.8s」),回頭條件量不到——
+     而這一案掛的兩條回頭條件都要問「近 30 天最大耗時多少」。
+     ★第一版我只把它們放進回傳的 dict,帳上還是自由文字★——那等於沒做,
+     因為回傳值不落盤,週跑回頭看的是帳。
+     secs=跑測試那段;calc_secs=算波及那段。兩段成本的成因不同,不能加在一起。
+     secs_kind:有 secs 就寫 "wall"——2026-10-13 起 secs 是跑測試那段的牆上時間;沒帶這欄的舊帳 secs 是逐項相加
+     (同一支被幾篇綁就加幾次),統計只取帶 secs_kind 的列([[Projects/合約測試閘並行執行_計劃]])。
+@@ -91422,38 +91506,33 @@ def _bound_tests_log(repo_root, kind, nodes, note, secs=None, calc_secs=None, ex
+     不直接呼叫 _gate_event_fit:它用 _gate_event_build 組事件來量(多 head_sha 等欄),跟這裡實際寫的那一行不同;而且它是先丟清單、最後才截節點,
+     這裡要反過來。沒有 cs_items 的事件(其他語言)照舊不截。
+     """
+     try:
+         vault = _vault_in(repo_root)
+         if vault is not None:
+             # ★hard 要跟著 kind 改名一起改★(代碼審 r1 外家否決席判 major,查證屬實):
+             # kind 從 red 拆成 red-advisory / red-blocked 之後,這裡還在比對舊的 "red"
+             # ——於是★高風險真的擋下去的那一筆會被記成 hard:false★,
+             # 舊的呈現端依 hard 分「硬擋/軟」,會把真硬擋報成軟事件。
++            # hard 沒給時照舊看 kind;unfilterable 那一筆由呼叫端給「會不會擋」(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 6:硬擋欄跟結束碼對得上)
+             _rec = {"gate": "bound-tests", "kind": kind,
+-                    "hard": kind == "red-blocked",
++                    "hard": (kind == "red-blocked") if hard is None else bool(hard),
+                     "nodes": list(nodes), "note": note}
+             if secs is not None:
+                 _rec["secs"] = secs
+                 # 2026-10-13 起 secs 是牆上時間;之前的帳是逐項相加(同一支被幾篇綁就加幾次),帶這欄的才是牆上時間
+                 _rec["secs_kind"] = "wall"
+             if calc_secs is not None:
+                 _rec["calc_secs"] = calc_secs
+             if extra:
+                 _rec.update({k: (list(v) if isinstance(v, list) else v) for k, v in extra.items()})   # 清單複製一份:截斷不動呼叫端的那份
+-                if _rec.get("cs_items"):
+-                    def _size():
+-                        return len((json.dumps({"ts": "0" * 25, "commit": "0" * 40, **_rec}, ensure_ascii=False) + "\n").encode("utf-8"))
+-                    if _size() > 4096 and len(_rec["nodes"]) > _BOUND_LOG_NODES_CAP:   # 先截節點,盡量留住明細(到期重看要抽樣的是明細)
+-                        _rec["nodes"] = _rec["nodes"][:_BOUND_LOG_NODES_CAP]
+-                        _rec["cs_items_truncated"] = True
+-                    _gate_event_fit_drop(_rec, "cs_items", _size)
++                _bound_log_fit(_rec)
+             _append_governance_log(vault, [_rec])
+     except Exception:
+         pass
+ 
+ 
+ def _classify_test_refs(text, node, split, default, methods_for, hay_for, profile_of=None):
+     """一段含 `[test:…]` 的文字 → [(node, 平台, 方法, real|fake|dangling|bad-name)]。推送前合約測試閘與修正關卡第 3 項共用
+     (Projects/代碼審修正關卡第0步_計劃):`resolve_test_refs` 丟 ValueError → 一筆 bad-name;拆出平台之後的方法名過不了
+     `_KILL_METHOD_OK_RE` → bad-name;在 methods_for(平台) 裡(含 Class.Method 寫法)→ real;只在原始碼文字裡 → fake;都沒有 → dangling。"""
+     try:
+@@ -91773,33 +91852,61 @@ _RUN_NO_RESULT_TAG = "跑不出結果:"   # 測試指令自己沒跑起來的說
+ def _run_no_result(profile, tail, res=None):
+     """結束碼非 0、沒逾時的那一次有沒有「測試結果」→ True=確定沒有(測試指令自己沒跑起來:指令錯、建置或編譯失敗、篩選對不到;不是測試失敗),
+     False=有結果,或這個測試格式判不出來(照舊當紅,不猜)。2026-12-08 eShopOnWeb 實跑:根目錄兩支方案檔,`dotnet test` 0.1 秒死在 MSB1011,
+     規格閘當成「新行為還沒做的紅」放行並留痕(Issues/測試指令跑不起來被規格閘當成紅)。
+     C#:看結果檔,判法借選擇點那批的 _choice_cs_no_result(一份可解析的結果檔都沒有、合計 0 筆、或全部被跳過);res 是 None(沒讀:讀取配套不在、
+     語言表沒有那一列)或讀檔碰到上限時判不出來。Python:輸出裡數不出支數(_ran_count:pytest 摘要行、unittest 的 Ran N tests、自家執行器的案例數都沒有;
+     pytest 的結束碼 1 才是有測試失敗,2、3、4、5 是中斷、內部錯、用法錯、沒收集到,https://docs.pytest.org/en/stable/reference/exit-codes.html)。
+     ★Python 例外:數不出支數、但直譯器印的最後一段 traceback 的例外是 AssertionError(_py_uncaught_exc)→ 有結果、是真的紅★——自訂的純斷言腳本
+     (不印摘要行)斷言失敗就長這樣(2026-12-08 代碼審 r1 c1);ImportError、ModuleNotFoundError、SyntaxError、FileNotFoundError、開不了檔照舊算沒有結果
+     (匯入失敗不算紅)。只認類別名剛好是 AssertionError:自訂例外(含它的子類,印出來是自己的名字)、自己印失敗訊息再 exit 1 的執行器仍算沒有結果。
++    Gradle 系(kotlin-junit、java-junit):Gradle 自己說一支都沒跑(任務不收 --tests、或篩選對不到),而且沒有任何逐支測試結果行時才算沒有結果(_gradle_ran_nothing;
++    Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 2);其他樣子(真的有一支紅、編譯失敗)照舊判不出、當紅。
+     其他測試格式還沒有實測過的「有測試失敗」輸出樣式,不判。"""
+     if _bound_is_cs(profile):
+         return res is not None and not res.get("limits") and _choice_cs_no_result(res) != ""
+     if (profile or "") == "python" or (_RAN_EVIDENCE.get(profile or "") or {}).get("count_re"):
+         return _ran_count(profile, tail)[0] is None and _py_uncaught_exc(tail) != "AssertionError"
++    if (profile or "") in _INIT_GRADLE_PROFILES:
++        return _gradle_ran_nothing(tail)
++    return False
++
++
++def _gradle_ran_nothing(out):
++    """Gradle 自己說一支都沒跑(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 2):輸出裡有「任務不收 --tests」那相鄰兩行(_kill_gradle_tests_hint)
++    或整行的「No tests found for given includes」(_kill_no_tests_line),而且去色碼後沒有任何一行逐支測試結果(_gradle_has_result_line)。
++    有逐支結果行(例:帶 --continue 時 A 模組真的紅、B 模組篩選對不到)就不算——真的紅不准被翻成沒跑起來。"""
++    plain = _SS_ANSI_RE.sub("", out or "")
++    return bool(_kill_gradle_tests_hint(plain) or _kill_no_tests_line(plain)) and not _gradle_has_result_line(plain)
++
++
++_GRADLE_RESULT_ENDS = (" FAILED", " PASSED", " SKIPPED")
++
++
++def _gradle_has_result_line(plain):
++    """去色碼後的輸出裡有沒有 Gradle 的逐支測試結果行(`類別 > 方法 FAILED|PASSED|SKIPPED`:含「 > 」、以那三個字之一結尾)。
++    任務那一行(`> Task :x:test FAILED`)開頭是「> 」、前面沒有空白,不算。逐行看,不跑跨行正則。"""
++    for ln in plain.split("\n"):
++        s = ln.rstrip("\r").rstrip()
++        if " > " in s and s.endswith(_GRADLE_RESULT_ENDS):
++            return True
+     return False
+ 
+ 
+ def _run_no_result_why(cmd, rc, tail):
+     """跑不出結果的說明:固定標記開頭,帶指令、結束碼、輸出最後 3 行(去色碼;外來文字經 _kill_esc、各截 200 字)。
+     指令還留著 init 骨架的方案檔佔位(_CS_SKELETON_PLACEHOLDER)時多講一句。"""
+     lines = [ln.strip() for ln in _ANSI_RE.sub("", str(tail or "")).splitlines() if ln.strip()][-3:]
+     shown = " ⏎ ".join(_kill_esc(ln)[:200] for ln in lines) or "(沒有輸出)"
++    head = _kill_fail_why(tail, None)[0]   # Gradle 篩選對不到那一行、任務不收 --tests 的改法(常在最後 3 行之外;範圍 2)
++    if head:
++        shown = f"{head} ⏎ … ⏎ {shown}"
+     ph = (f";指令還留著 init 骨架的佔位 {_CS_SKELETON_PLACEHOLDER},先換成要跑的方案檔或測試專案檔" if _CS_SKELETON_PLACEHOLDER in str(cmd) else "")
+     return (f"{_RUN_NO_RESULT_TAG}測試指令結束碼 {rc}、沒有任何測試結果——是指令自己沒跑起來(指令錯、建置或編譯失敗、篩選對不到),不是測試失敗,不算紅"
+             f"{ph};指令:{_kill_esc(cmd)[:200]};輸出最後幾行:{shown}")
+ 
+ 
+ def _run_no_result_note(noresult, key, profile, cmd, rc, tail, res):
+     """_run_bound_tests 的 noresult 旁路:呼叫端給了字典、而且那一次確定沒有測試結果(_run_no_result)才記一筆 key → 說明。"""
+     if noresult is not None and _run_no_result(profile, tail, res):
+         noresult[key] = _run_no_result_why(cmd, rc, tail)
+ 
+@@ -92054,20 +92161,23 @@ class _BtTails(dict):
+ 
+ class _BtReasons(dict):
+     """_run_bound_tests 的 reasons 旁路字典,另帶呼叫端自己那份共用查法的快取 mc_cache(合約測試閘外層用:它不傳 tails,快取掛在這一本上)。
+     掛在旁路字典上而不是多開一個參數,理由同 _BtTails:_run_bound_tests 的簽名不能動(見那支的說明)。一般 dict 沒有這個屬性就是不給。
+     ★要帶快取進 _run_bound_tests 的新呼叫端怎麼選★:本來就要傳 tails(要輸出尾巴或 noresult 旁路)的用 _BtTails(快取);不傳 tails 的用 _BtReasons(快取)
+     ——不要為了帶快取而開始傳 tails(那會讓那支開始填輸出尾巴、C# 改讀結果檔,行為變了)。兩本都帶時用 tails 那一份(_bt_mc_cache)。"""
+ 
+     def __init__(self, mc_cache=None):
+         super().__init__()
+         self.mc_cache = mc_cache
++        # (節點, 平台, 方法) → [(模組資料夾, 實際指令, 判定)…]:只收表內模組的項,同名多模組各一項(_run_bound_tests 填;合約測試閘組 module_runs 用,
++        # Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 5)。不像其他旁路只填最差那一條
++        self.module_runs = {}
+ 
+ 
+ def _bt_mc_cache(tails, reasons):
+     """_run_bound_tests 這一次用哪份共用查法的快取:呼叫端掛在 tails(_BtTails)或 reasons(_BtReasons)上的那一份,都沒給就自己建一份。
+     讓同一次執行(合約測試閘外層的延後判斷、跑、過濾探針;規格閘的開跑前檢查、條款、相依回歸;修正關卡判「紀錄裡的測試」那一項的前置檢查與跑)共用一份,
+     「測試名 → 測試檔」的索引一個平台只建一次(代碼審 r1 通才席:原本 _run_bound_tests 一律自己另建,一次閘把測試樹掃兩遍)。"""
+     return getattr(tails, "mc_cache", None) or getattr(reasons, "mc_cache", None) or _ModuleCmdCache()
+ 
+ 
+ def _bt_cs_ran_count(res, method, profile):
+@@ -92214,20 +92324,21 @@ def _module_cmd_targets(pdata, plat, method, cache):
+ def _test_cmds(pdata, plat, method, cache):
+     """這支測試實際會用的指令清單 → (指令清單, 錯誤);_module_cmd_targets 的第二格。過濾探針、規格閘開跑前、修正關卡、低風險推送的延後判斷四處共用。
+     回了錯誤時那四處一律當成「照跑」(不延後、不略過、不先記失敗),交給 _run_bound_tests 判證不出並講原因。"""
+     items, err = _module_cmd_items(pdata, plat, method, cache)
+     return [x[1] for x in items], err
+ 
+ 
+ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
+     """逐 (platform, method) 真跑;去重鍵=解析後完整指令。回 results[(node, plat, method, verdict, detail, secs)]。
+     tails 給一個 dict 就順便填 (node, plat, method) → 輸出尾巴(規格閘拿去讀「篩到幾支」;不給不填,回傳形狀不變)。
++    reasons 是 _BtReasons 時另填它的 module_runs(表內模組每一項的模組、指令、判定;同名多模組各一項)。
+     reasons 給一個 dict 就順便填原因碼 (node, plat, method) → 碼,現在收兩種:C# 綁定證不出與判紅的碼(證不出的是判定表那六個;
+     紅的是 failed、timeout、exit-code),與模組指令表讓這支測試證不出的 module-cmds(_MODULE_CMDS_REASON;表有錯、同名測試一半表內一半表外共用);
+     同 tails 走旁路、不改結果元組。★讀這本的人要先把 module-cmds 分出去才能當成 C# 的碼用★(_bound_tests_check 就是這樣)。
+     共用查法的快取(_ModuleCmdCache)也走旁路:呼叫端建旁路字典時把自己那一份當參數給(_BtTails(快取) 或 _BtReasons(快取),選哪一本見 _BtReasons),這裡就用它、不另建
+     (_bt_mc_cache;代碼審 r1 通才席建議多開一個 cache 參數,沒照做——理由就是下面那句「簽名一動,既有的告警會被當成新的」,所以照 noresult 的先例掛在旁路上)。
+     用哪條指令跑由共用查法 _module_cmd_targets 決定(平台有 module_cmds 時依測試所在的模組換指令;沒有表時就是平台的 run_cmd,不讀任何檔)。
+     查法回了錯誤 → 這支不跑、判 unproven,說明以 _MODULE_CMDS_TAG 開頭(★不判紅★:紅在規格閘代表「新行為還沒做、測試如預期失敗」,設定寫錯不是這個意思)。
+     一支測試對到多條指令(同名測試在多個表內的模組)→ 每條都跑、合成一個判定取最差(_BT_VERDICT_RANK),說明列出每一項的模組、測試檔與結果
+     (_bt_multi_detail;項數有上限);
+     耗時是各條相加(設定開了同時跑時會高於實際經過的時間,不另算);旁路都是一支測試一格,多條時填最差那一條的。結果元組的形狀與平台欄(原平台名)不變。
+@@ -92236,20 +92347,21 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
+     tails 是 _BtTails(帶 noresult 字典)時順便填「結束碼非 0、沒逾時、而且確定沒有任何測試結果」的那幾支 (node, plat, method) → 說明
+     (_run_no_result、_run_no_result_why;測試指令自己沒跑起來,不是測試失敗):判定照舊是 red、原因碼照舊,要不要改判由呼叫端決定(規格閘改判弱證據);
+     只有帶了 noresult 時,C# 結束碼非 0 的那一次才讀結果檔——合約測試閘不帶,照舊不讀(紅與證不出在那裡都是擋,不必分)。
+     C# 平台(語言表有那一列的)每次跑經 _cs_trx_run 建專用結果夾、跑完讀一次結果檔,再交 _bound_cs_judge 判
+     (Projects/CSharp綁定測試讀結果檔_計劃 範圍 1);其餘語言照舊看輸出裡的跑過證據。
+ 
+     verdict ∈ green / red / unproven。unproven=「指令回成功,但它自己的輸出裡看不到有跑過任何測試」
+     ——那不是紅(測試沒失敗),但也絕對不是綠。"""
+     import os as _os
+     noresult = getattr(tails, "noresult", None)
++    mruns = getattr(reasons, "module_runs", None)   # 只有 _BtReasons 帶;表內模組每一項的 (模組, 指令, 判定),見 _BtReasons
+     try:
+         pdata = load_platforms(repo_root)
+     except ValueError as e:
+         return None, f"config platforms 壞: {e}"
+     plats = pdata["platforms"]
+     per_test = float(_os.environ.get("LUMOS_TEST_TIMEOUT", "180") or 0) or None   # 同 runner 變數;0=不限
+     # 先照原順序排出要真跑的「去重鍵」,再跑(設定打開時同時跑幾支),最後照原項目順序組結果
+     # ——同時跑只改排程,判紅綠、逾時、跑過證據與去重全部照舊([[Projects/合約測試閘並行執行_計劃]])。
+     # plan 每筆的第四格是「這支測試的每一項」清單,每項 (模組資料夾或 None, 在不在表裡, 測試檔路徑, 怎麼判);
+     # 怎麼判是兩格(不用跑,判定與說明已定)或三格(去重鍵, 是不是整套跑, 用哪份平台資料)。
+@@ -92351,21 +92463,21 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
+         timeout = jobs[key][0]
+         rc, tail, secs, to, res = seen[key]
+         side["tail"] = tail
+         _prof = pentry.get("profile_name")
+         _row, _cs = _cs_lang_row(_prof), _bound_is_cs(_prof)
+         _code = ""   # C# 綁定證不出或判紅的原因碼(給 reasons 旁路字典;其他語言不填)
+         if to:
+             out = ("red", f"超時(>{int(timeout)}s)")
+             _code = "timeout"
+         elif rc != 0:
+-            out = ("red", f"rc={rc} {tail[-120:].strip()}")
++            out = ("red", f"rc={rc} {_kill_fail_why_line(tail, key[0])}")   # 單獨一行:Gradle 原因句在前、關鍵行、結尾(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 1)
+             _code = "exit-code"
+             _nr = {} if noresult is not None else None
+             _run_no_result_note(_nr, k3, _prof, key[1], rc, tail, res)
+             if _nr and k3 in _nr:
+                 side["noresult"] = _nr[k3]
+         elif _cs:
+             # C# 只有判定表一個入口(不退回看主控台的 Passed:):結果檔在 _one 裡讀過一次,共用同一次跑的綁定用同一份解析結果
+             verdict, _code, msg = _bound_cs_judge(reader_ok, _row, res, method, _prof, not whole)
+             if verdict == "green":
+                 msg = "whole-suite" if whole else ""
+@@ -92384,20 +92496,25 @@ def _run_bound_tests(repo_root, items, tails=None, reasons=None):
+         if _cs and getattr(tails, "cs_ran", None) is not None:
+             _k = _bt_cs_ran_count(res, method, _prof)
+             if _k is not None:
+                 side["cs_ran"] = _k
+         return out[0], out[1], secs, side
+ 
+     results = []
+     for node, plat, method, parts in plan:
+         k3 = (node, plat, method)
+         judged = [(mod, in_table, tfiles, *_judge(k3, how)) for mod, in_table, tfiles, how in parts]
++        if mruns is not None:
++            # 表內模組每一項各記一筆(不取最差);沒跑成的(沒指令、撞名)指令記空字串
++            _mr = [(p_[0], p_[3][0][1] if len(p_[3]) == 3 else "", j[3]) for p_, j in zip(parts, judged) if p_[1]]
++            if _mr:
++                mruns[k3] = _mr
+         # 取最差的那一項(同樣差取排序在前的);只有一項時就是它自己
+         mod, in_table, _tf, verdict, detail, secs, side = max(judged, key=lambda j: _BT_VERDICT_RANK.get(j[3], 0))
+         if len(judged) > 1:
+             detail = _bt_multi_detail(judged)   # 同名測試在多個表內的模組:逐項列出(項數有上限)
+             secs = sum(j[5] for j in judged)
+         elif in_table:
+             detail = (f"{detail};" if detail else "") + f"模組 {_module_cmds_show(mod)}"
+         results.append((node, plat, method, verdict, detail, secs))
+         if tails is not None and "tail" in side:
+             tails[k3] = side["tail"]
+@@ -92713,28 +92830,31 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
+         except Exception:
+             _mp = True
+         # ★原因另存一欄★(代碼審 r3 通才 F1):人讀輸出原本從 reason 用「——」切出這段,
+         # 但紅燈時 reason 前段是失敗測試輸出的尾巴,那裡也可能有「——」,就切錯段
+         _nr_reason = _no_run_cmd_reason(repo_root, _mp, {p for _n, p, _m in _nocmd})
+         _nc_note = f";另有 {len(_nocmd)} 支沒跑——" + _nr_reason
+     # 牆上時間,不是逐項相加:同一支被幾篇綁只跑一次,同時跑時各支時間又會重疊([[Projects/合約測試閘並行執行_計劃]] S4)
+     secs = _wall
+     ran = sum(1 for r in results if r[3] == "green")
+     _cs_extra, _hints = _bound_cs_event_extra(repo_root, results, _cs_why), _bound_cs_hints(repo_root, items)
++    _mr_out = _bound_module_runs(results, _cs_why.module_runs)   # 有模組指令表才有內容(範圍 5)
++    _mods = _mr_out.get("modules")
++    _ex = {**(_cs_extra or {}), **({"modules": _mods} if _mods else {})} or None
+     if red:
+         # ★advisory 與擋要分帳★(設計 [S6]):兩者的後果完全不同,混成一個 kind
+         # 就回答不了「只提醒到底夠不夠」——而那正是人裁時掛的回頭條件要問的事。
+         kind = "red-advisory" if advisory else "red-blocked"
+         _bound_tests_log(repo_root, kind, sorted({r[0] for r in red}),
+-                         f"{len(red)} 紅/{len(results)}", secs=secs, calc_secs=_calc, extra=_cs_extra)
++                         f"{len(red)} 紅/{len(results)}", secs=secs, calc_secs=_calc, extra=_ex)
+         return {"status": "red", "ran": ran, "red": red, "secs": secs, "calc_secs": _calc,
+-                "advisory": advisory, "not_run": _not_run, "not_run_reason": _nr_reason, "hints": _hints,
++                "advisory": advisory, "not_run": _not_run, "not_run_reason": _nr_reason, "hints": _hints, **_mr_out,
+                 "reason": "受波及合約的測試沒過:" + ";".join(f"{n} [{m}] {d}" for n, p, m, d in red[:6]) + _nc_note}
+     # ★報綠之前先確認那個綠是真的★(消費專案接入靜默失效 [F]/[S7])。
+     # 兩層證據,先強後弱:
+     #   ① 逐支看「跑過的證據」——_run_bound_tests 已經對有實測輸出樣式的 profile 驗過,
+     #      驗不過的那幾支在上面被標成 unproven。這一層抓得到「合約 [test:] 名字打錯一個字」。
+     #   ② 沒有輸出樣式可比對的 profile,退回過濾能力冒煙測試(拿不存在的測試名跑一次)。
+     #      這層只答得出「這個指令認不認得出完全不存在的名字」,精準度證不了。
+     # C# 那幾條用判定表給的說明(標記、修法在前、原因在後)再接(節點 [方法]):修正關卡把 reason 截成 200 字,修法在前才看得到
+     # 模組指令表那幾條(_mc_why)同樣原樣用那句說明:它們根本沒跑,不套「跑完回成功但看不到有跑過」那句
+     _bad = [f"{d}({n} [{m}])" if ((n, p, m) in _cs_why or (n, p, m) in _mc_why)
+@@ -92758,38 +92878,102 @@ def _bound_tests_check(repo_root, diff_range, skip=False, skip_note="", payload=
+                     _pk = (str(_pe.get("root") or repo_root), _rc_cmd)
+                     _pairs[_pk] = _pairs.get(_pk, False) or _tbl
+         for _root, _cmd in sorted(_pairs):
+             _ok, _why = _bound_tests_filter_probe(_root, _cmd)
+             if not _ok:
+                 # 指令來自模組指令表時附上那條指令原文:這裡拿不到是哪個模組,使用者從指令看得出是表的哪一列(來自平台時原因照舊)
+                 _bad.append(_why + (f"(探不過的指令:{_out_clean(str(_cmd), 300)})" if _pairs[(_root, _cmd)] else ""))
+                 _non_cs = True
+     except Exception as _e:   # 冒煙測試自己壞掉不能反過來擋人:記帳、照原判定走
+         _gate_failopen(repo_root, "bound-tests", f"過濾能力冒煙測試例外:{str(_e)[:100]}")
++    # 模組指令表造成的證不出依平台、種類數支數(範圍 6):整個平台的表讀不了或寫錯(platform)與只影響個別測試(tests)說法不同
++    _mc_count, _mc_lead = _bound_mc_unproven(repo_root, [(n, p, m) for n, p, m, _d in unproven if (n, p, m) in _mc_why])
++    if _mc_lead:
++        _bad.insert(0, _mc_lead)
+     if _bad:
+         _bound_tests_log(repo_root, "unfilterable", sorted({r[0] for r in results}),
+-                         "證不出測試真的跑過,綠不可信", secs=secs, calc_secs=_calc, extra=_cs_extra)
++                         "證不出測試真的跑過,綠不可信", secs=secs, calc_secs=_calc, extra=_ex, hard=not advisory)
+         # cs_reason_codes、non_cs_unproven 只有這個狀態帶:兩個印訊息的呼叫端靠它們決定要不要印通用那句「設定檔在 test.run_cmd」
+         return {"status": "unfilterable", "ran": 0, "red": [], "secs": secs, "calc_secs": _calc,
+                 "advisory": advisory, "not_run": _not_run, "not_run_reason": _nr_reason, "hints": _hints,
+                 "cs_reason_codes": sorted({_cs_why[(n, p, m)] for n, p, m, _d in unproven if (n, p, m) in _cs_why}),
+-                "non_cs_unproven": _non_cs,
+-                "reason": "無法確認測試真的跑過:" + _bad[0] + _nc_note}
++                "non_cs_unproven": _non_cs, **_mr_out,
++                **({"module_cmds_unproven": _mc_count} if _mc_count else {}),
++                "reason": "無法確認測試真的跑過:" + (_bad[0] + ";" + _bad[1] if _mc_lead and len(_bad) > 1 else _bad[0]) + _nc_note}
+     # ★耗時存成獨立欄位★(設計 [S6]):以前塞在自由文字的備註裡(「46 綠 41.8s」),
+     # 回頭條件量不到;而且那個秒數只算跑測試那段,不含前面算波及的時間。分開存。
+     _bound_tests_log(repo_root, "green", sorted({r[0] for r in results}),
+-                     f"{ran} 綠", secs=secs, calc_secs=_calc)
++                     f"{ran} 綠", secs=secs, calc_secs=_calc, extra=_ex)
+     return {"status": "green", "ran": ran, "red": [], "secs": secs, "calc_secs": _calc,
+-            "advisory": advisory, "not_run": _not_run, "not_run_reason": _nr_reason, "hints": _hints,
++            "advisory": advisory, "not_run": _not_run, "not_run_reason": _nr_reason, "hints": _hints, **_mr_out,
+             "reason": f"受波及合約測試 {ran} 支全綠(跑 {secs}s、算 {_calc}s)" + _nc_note}
+ 
+ 
++_BOUND_MODULE_RUNS_MAX = 50    # 回傳 module_runs 最多幾項,超過記 module_runs_more
++_BOUND_MODULE_RUNS_CMD = 200   # module_runs 每項的指令截幾個字
++
++
++def _bound_module_runs(results, mruns):
++    """合約測試閘每支表內測試用哪個模組、哪條指令 → 回傳字典要併進的欄(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 5;沒有模組指令表時回 {},輸出照舊):
++    module_runs 照結果順序,每項 {node, platform, method, module, cmd, verdict}(同名多模組各一項;cmd 過 _out_clean 截 200 字),最多 50 項、超過記 module_runs_more;
++    modules 依模組分組 [{module, n}](module 用 _kill_gkey_label 的寫法,跟選擇點同一種;n 是那組的測試支數,同一支被幾篇綁只算一次;照 _kill_gkey_sort 排)。
++    modules 同時寫進治理帳(帳上依 _bound_tests_log 的單行政策截),也給兩處文字輸出印那一行(_bound_modules_line)。"""
++    rows, groups = [], {}
++    for n, p, m, *_rest in results:
++        for mod, cmd, verdict in mruns.get((n, p, m)) or []:
++            rows.append({"node": n, "platform": p, "method": m, "module": mod,
++                         "cmd": _out_clean(str(cmd), _BOUND_MODULE_RUNS_CMD), "verdict": verdict})
++            groups.setdefault((p, mod), set()).add(m)
++    if not rows:
++        return {}
++    out = {"module_runs": rows[:_BOUND_MODULE_RUNS_MAX],
++           "modules": [{"module": _kill_gkey_label(g), "n": len(groups[g])} for g in sorted(groups, key=_kill_gkey_sort)]}
++    if len(rows) > _BOUND_MODULE_RUNS_MAX:
++        out["module_runs_more"] = len(rows) - _BOUND_MODULE_RUNS_MAX
++    return out
++
++
++def _bound_modules_line(bt):
++    """有模組指令表時給人看的一行「受波及合約測試依模組:<組名> N 支、…」;沒有回空字串。手動的 cmd_bound_tests 與推送前的 _cl_say_bound 共用,
++    都印在說明那一行之後(範圍 5)。開頭帶「受波及合約測試」:推送前掛鉤放行時靠這個詞轉印。"""
++    mods = bt.get("modules") or []
++    if not mods:
++        return ""
++    return "受波及合約測試依模組:" + "、".join(f"{g.get('module')} {g.get('n')} 支" for g in mods)
++
++
++def _bound_mc_unproven(repo_root, keys):
++    """模組指令表讓這幾支 (節點, 平台, 方法) 證不出 → ({平台: {platform|tests: 支數}}, 開頭那一句)(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 6)。
++    平台資料有 module_cmds_error(整張表讀不了或寫錯)的算 platform:「模組指令表有錯,<平台> 的綁定測試一支都沒跑(N 支)」;
++    其餘(同名測試一半表內一半表外、資料夾列不出來、平台根取不到絕對路徑)算 tests:「模組指令表對不上 N 支綁定測試,這幾支沒跑」。
++    同一支測試被幾篇綁只算一次(依平台加方法)。沒有回 ({}, "")。"""
++    if not keys:
++        return {}, ""
++    try:
++        plats = load_platforms(repo_root)["platforms"]
++    except Exception:
++        plats = {}
++    count, seen = {}, set()
++    for _n, p, m in keys:
++        if (p, m) in seen:
++            continue
++        seen.add((p, m))
++        kind = "platform" if (plats.get(p) or {}).get("module_cmds_error") else "tests"
++        count.setdefault(p, {})
++        count[p][kind] = count[p].get(kind, 0) + 1
++    parts = [f"模組指令表有錯,{_module_cmds_show(p)} 的綁定測試一支都沒跑({c['platform']} 支)" for p, c in sorted(count.items()) if c.get("platform")]
++    n_tests = sum(c.get("tests", 0) for c in count.values())
++    if n_tests:
++        parts.append(f"模組指令表對不上 {n_tests} 支綁定測試,這幾支沒跑")
++    return count, ";".join(parts)
++
++
+ def _bound_cs_event_extra(repo_root, results, cs_why):
+     """這一批裡 C# 綁定證不出或判紅的那幾條 → 寫進帳的頂層欄位(沒有就回 None,帳上不多寫任何 C# 欄位):
+     lang 固定 "csharp";cs_items 每條一個 {"method", "root", "reason"}(照結果順序);cs_reasons 只數證不出的,按平台根分的計數
+     {"<平台根>": {"<原因碼>": 次數}}(計數單位是綁定條數,共用同一次跑的各計一次;判紅的原因碼不進它,全是紅時不寫這一欄)。
+     靜態判紅(懸空、偽證據、名字不合法)沒跑過、不在 cs_why 裡,不進這幾欄;其他語言的也不進。平台根寫法見 _bound_cs_root_label。"""
+     if not cs_why:
+         return None
+     try:
+         plats = load_platforms(repo_root)["platforms"]
+     except (ValueError, OSError, KeyError, TypeError):   # 設定在跑完之後才壞:平台根取不到,照 _bound_cs_root_label 的退路寫
+@@ -92851,20 +93035,29 @@ def _bound_tests_split_by_filterable(repo_root, items, cache=None):
+     keep, defer = [], []
+     for it in items:
+         _n, plat, _m, st = it
+         if st != "real":
+             keep.append(it)
+             continue
+         cmds, err = _test_cmds(pdata, plat, _m, cache)
+         (keep if (err or all("{method}" in (c or "") or not c for c in cmds)) else defer).append(it)
+     return keep, defer
+ 
++# 推送前代碼審檢查那一段(_cl_say_bound)沒真的跑時講的一句話;同 _BOUND_ZERO_REASONS 的形狀(狀態鍵 → 一句話),
++# 印的時候後面接閘回傳的 reason(跳過時是使用者的留痕說明或「只跑兩道」那一句,不一律講成使用者跳過;Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 7)
++_BOUND_QUIET_REASONS = {
++    "skipped": "這次跳過,沒跑",
++    "range-unavailable": "這次算不出改動波及的範圍,沒跑",
++    "whole-suite-deferred": "測試指令不能只跑一支,這次整批延後",
++}
++
++
+ _BOUND_ZERO_REASONS = {
+     # ★零覆蓋分開講★(原本三種;2026-12-15 拆出 no-contract,現在是這張表的每一鍵,手冊與 bound-tests-gate 帳類別由 t_bound_tests_zero_kinds_listed_in_docs 對)
+     # (消費專案接入靜默失效 r1 接手席 f4:原本 vault 找不到也回 no-pins,
+     # 跑錯目錄的人會以為圖譜正常只是沒覆蓋到)。值是給人看的一句話,不是代號。
+     "no-vault": "這個目錄裡找不到知識庫(是不是跑錯資料夾,或這個專案還沒 lumos init?)",
+     "no-pins": ("這次改到的檔沒有任何節點引用(圖譜對這批改動沒有覆蓋;波及計算認的是筆記正文或摘要寫出的路徑,"
+                 "只在開頭欄位 about_code 登記、正文沒寫路徑的家不算——lumos impact --file <檔> 會點名這種家)"),
+     "no-contract": "有節點引用這些檔,但那些節點沒有帶合約(★INVARIANT★),所以沒有綁定的測試要跑(要守住的規則寫成合約再綁測試,綁法看 lumos guard scaffold)",
+     "no-bound": "有節點引用這些檔,但那些節點的合約沒有綁測試(綁法看 lumos guard scaffold)",
+     "diff-unavailable": "算不出這個範圍改了哪些檔(範圍寫錯,還是這個 repo 沒有那些 commit?)",
+@@ -92907,56 +93100,65 @@ def cmd_bound_tests(diff_range, repo=None, as_json=False, advisory=False, from_j
+         return 0 if (v["status"] not in ("red", "unfilterable") or advisory) else 1
+     st = v["status"]
+     # 設定寫法的提醒(hints)一律印標準輸出、每個分支都印:推送前掛鉤放行時靠「提醒:」開頭的行轉印,不靠通道(帶 --json 時只在 JSON 的 hints 欄)
+     for _h in v.get("hints") or []:
+         print(_h)
+     if st == "red":
+         # ★訊息要講「這要修測試,不是補審查留痕」★(設計 [S2] 的整個理由)
+         print("", file=sys.stderr)
+         head = "提醒(不擋)" if advisory else "擋下"
+         print(f"{head}:這次改動碰到的硬合約,它們綁的測試沒過。", file=sys.stderr)
++        if _bound_modules_line(v):
++            print(f"  {_bound_modules_line(v)}", file=sys.stderr)
+         for n, plat, m, d in v["red"][:6]:
+             print(f"    {n}  [{m}]  {d}", file=sys.stderr)
+         print("", file=sys.stderr)
+         if v.get("not_run"):
+             # 代碼審 r2 通才 F2:紅燈時也要講另一個平台沒跑(原本只有 JSON 帶 not_run,人讀輸出漏講)
+             print(f"  另外 {len(v['not_run'])} 支沒跑——{v.get('not_run_reason', '')}", file=sys.stderr)
+         print("  ★這是測試紅了,不是「還沒審查」★——補一筆代碼審留痕修不好它。", file=sys.stderr)
+         print("  要嘛把測試修綠,要嘛那條合約已經不成立了、去改合約:", file=sys.stderr)
+         print(f"      lumos contracts <節點>", file=sys.stderr)
+         if advisory:
+             print("  這次是低風險推送,只提醒不擋——但帳上記著,而且高風險推送會擋。", file=sys.stderr)
+         print("", file=sys.stderr)
+         return 0 if advisory else 1
+     # ★綠走 stdout、紅走 stderr,比照兄弟函式★(代碼審 r1 架構對齊席):
+     # code-loop check 對同一份 bound-tests 狀態的分法就是
+     # `file=sys.stderr if _st == "red" else sys.stdout`。第一版全部塞 stderr,
+     # 在終端機上看起來一樣,但那是一條說不出理由的偏離。
+     if st in ("green",):
+         print(f"合約測試 {v['ran']} 支全綠(跑 {v['secs']}s、算 {v.get('calc_secs', 0)}s)")
++        if _bound_modules_line(v):
++            print(_bound_modules_line(v))
+         if v.get("not_run"):
+             print(f"提醒:受波及合約測試另有 {len(v['not_run'])} 支沒跑——{v.get('not_run_reason', '')}")
+     elif st == "no-config":
+         # 原本這個狀態一個字都不印(只有 code-loop check 那條路印一句寫死的話,多平台時還講錯)
+         print(f"提醒:{v['reason']}")   # 原因字串本身就講了「沒有跑」,前面再加一次就講兩遍(代碼審 r3 編排者自找)
+     elif st == "whole-suite-deferred":
+         print(f"提醒:{v['reason']}")
+     elif st in _BOUND_ZERO_REASONS:
+         # ★零覆蓋不再靜默★(消費專案接入靜默失效 [E]/[S4]):原本這三種狀態直接 return 0 不印一行,
+         # 使用者分不出「閘跑過而且沒東西要跑」跟「閘根本沒作用」。訊息刻意帶「受波及合約測試」
+         # 這個既有關鍵字——pre-push 對 code-loop check 的非阻擋輸出會先 grep 過濾一次(r1 邊界席 f2)。
+         print(f"提醒:受波及合約測試這次沒有可跑的——{_BOUND_ZERO_REASONS[st]}")
+     elif st == "unfilterable":
+         print("", file=sys.stderr)
+         head = "提醒(不擋)" if advisory else "擋下"
+-        print(f"{head}:受波及合約的測試指令跑完回成功,但★證不出它真的跑過任何一支測試★。", file=sys.stderr)
++        if v.get("module_cmds_unproven"):   # 表有錯的測試根本沒跑,不套「跑完回成功」那句(範圍 6)
++            print(f"{head}:受波及合約的測試有幾支因為模組指令表的問題沒跑,★證不出它們跑過★。", file=sys.stderr)
++        else:
++            print(f"{head}:受波及合約的測試指令跑完回成功,但★證不出它真的跑過任何一支測試★。", file=sys.stderr)
+         print(f"    {v['reason']}", file=sys.stderr)
++        if _bound_modules_line(v):
++            print(f"    {_bound_modules_line(v)}", file=sys.stderr)
+         print("", file=sys.stderr)
+         print("  為什麼要擋:這種情況下閘會報「全綠」,而實際上一支都沒跑——", file=sys.stderr)
+         print("  你會以為合約被測試守著,其實沒有。那比測試紅掉更危險,因為它不出聲。", file=sys.stderr)
+         if _bound_unfilterable_generic(v):
+             print("  設定檔在 .lumos/config.json 的 test.run_cmd(多平台在 platforms.<平台>.run_cmd)。", file=sys.stderr)
+         if not advisory:
+             print("  真的修不動、這次要先過:", file=sys.stderr)
+             print("      lumos bound-tests --diff <範圍> --skip --note \"<為什麼跳過>\"", file=sys.stderr)
+             print("      (推送關卡那條路用 lumos code-loop check --skip-bound-tests --note \"…\";兩條都會留痕)", file=sys.stderr)
+         return 0 if advisory else 1
+@@ -95668,21 +95870,21 @@ def _situation_rule_kill(env, prel, cid0, test, kfile, old, new, floor, also=Non
+             cmd_guard_kill(env, prel, recipes_override=[recipe], result_out=out, choice_run=True)
+     except KeyboardInterrupt:
+         print("\n擋下:殺傷力驗證被中斷(Ctrl-C 或終止訊號)——測試的程序群組與隔離工作樹已收掉,計劃與治理帳都沒寫", file=sys.stderr)
+         return None, 2
+     rows = out.get("rows") or []
+     r0 = rows[0] if len(rows) == 1 else None
+     if r0 is None or r0.get("verdict") != "killed" or r0.get("weak"):
+         verdict = r0.get("verdict") if r0 else "沒有結果"
+         why = ";".join(r0.get("weak_why") or []) if r0 else ""
+         shown = _kill_excerpt_show((r0 or {}).get("fail_excerpt"))
+-        if shown and shown != [""]:
++        if shown and shown != [""] and verdict != "abort":   # abort 的摘錄 guard kill 自己印過了,不重印(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 3)
+             print("殺傷力那一次的失敗摘錄(帳本也存了;路徑已遮):\n" + "\n".join(f"  {ln}" for ln in shown), file=sys.stderr)
+         label = {"error": "跑不出結果", "abort": "基準不綠"}.get(verdict, verdict)
+         _situation_rule_say(f"殺傷力判定是 {label}" + (f"(弱證據:{why})" if r0 and r0.get("weak") else "")
+                             + (f"——{_kill_esc(r0.get('cs_why') or r0.get('detail') or '')[:300]}" if r0 and (r0.get("cs_why") or r0.get("detail")) else "")
+                             + "。人裁只認沒有弱證據的 killed(改壞這段、綁的測試必須在斷言上紅),計劃與治理帳都沒寫;" + _situation_rule_kill_advice(r0))
+         if env is not None and r0 and r0.get("verdict") in _TEST_TOOLS_STUCK and not r0.get("weak"):   # 寫不出會紅的測試:印工具建議(只印不擋)
+             _situation_rule_tools_hint(env, kfile)
+         return None, 2
+     return r0, None
+ 
+@@ -98845,20 +99047,69 @@ def _choice_kill_judge(order, rows):
+                     ex = str(r.get("fail_excerpt") or "")
+                     return "no_result", None, r["cs_why"], ex[len(r["cs_why"]):].lstrip("\n") if ex.startswith(r["cs_why"]) else ex, aborted, None
+                 if label == _CHOICE_TIMEOUT_WHY:
+                     return "no_result", None, why, r.get("fail_excerpt") or "", aborted, r
+                 return "no_result", None, why, r.get("fail_excerpt") or r.get("detail") or "", aborted, None
+     if any(t not in rows or rows[t]["verdict"] != "survived" for t in live):
+         return "no_result", None, "缺結果", "", aborted, None
+     return "survived", None, "", "", aborted, None
+ 
+ 
++_CHOICE_BASE_RED_SEG_MIN = 60   # 基準不綠原因依組分段時每組至少分到的字數(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 4)
++_CHOICE_BASE_RED_MORE = "另有 {} 組基準不綠,逐組看 lumos choice-points"
++
++
++def _choice_base_red_seg(row):
++    """一支基準不綠的測試列 → 一段原因:_kill_fail_why 的開頭段(篩選對不到、任務不收 --tests);沒有就取內文段第一個不是標題的行
++    (「* What went wrong:」「FAILURE:」開頭的不算,它們沒有資訊);都沒有回「(沒有輸出)」。"""
++    head, body = _kill_fail_why(str(row.get("fail_excerpt") or row.get("detail") or ""), None)
++    if head:
++        return head
++    for ln in body.split(_KILL_WHY_SEP):
++        s = ln.strip()
++        if s and s != "* What went wrong:" and not s.startswith("FAILURE:"):
++            return s
++    return "(沒有輸出)"
++
++
++def _choice_base_red_why(aborted, rows, gk, avail):
++    """基準不綠的原因依組各一段 → 一串(不超過 avail 字)。aborted:基準不綠的測試鍵;rows:{測試鍵: 列};gk:測試鍵 → 組鍵。
++    每組取第一支不綠測試的那一段(_choice_base_red_seg),寫成「組名:原因」(組名 _kill_gkey_label),依組名排序、用「;」接;
++    每段上限是 avail 平均分給每組、至少 _CHOICE_BASE_RED_SEG_MIN;放不下的組不硬塞,最後接 _CHOICE_BASE_RED_MORE 講還有幾組。"""
++    groups = {}
++    for t in aborted:
++        g = gk(t)
++        if g not in groups:
++            groups[g] = _choice_base_red_seg(rows.get(t) or {})
++    keys = sorted(groups, key=_kill_gkey_sort)
++    n = len(keys)
++    if not n:
++        return ""
++    per = max(_CHOICE_BASE_RED_SEG_MIN, avail // n)
++    out, used = [], 0
++    for i, g in enumerate(keys):
++        seg = f"{_kill_gkey_label(g)}:{groups[g]}"
++        if len(seg) > per:
++            seg = seg[:per - 1] + "…"
++        rest = n - i - 1
++        more_room = (len(_CHOICE_BASE_RED_MORE.format(rest)) + 1) if rest else 0
++        sep = 1 if out else 0
++        if used + sep + len(seg) + more_room > avail:
++            if out:
++                out.append(_CHOICE_BASE_RED_MORE.format(n - i))
++                break
++            seg = seg[:max(avail - more_room - 1, 1)] + "…"
++        out.append(seg)
++        used += sep + len(seg)
++    return ";".join(out)[:avail]
++
++
+ def _choice_kill_reason(why, excerpt, trow):
+     """跑不出結果那筆的 reason(帳上與印出的同一句)。逾時(trow 是判成逾時的那一列):「_CHOICE_TIMEOUT_WHY:上限 N 秒:輸出摘錄:<摘錄>」——
+     冒號前段固定(統計鍵不因秒數拆開)、列沒帶 timeout_s 時不寫秒數、摘錄空的寫「(沒有輸出)」;其他原因照舊「原因:摘錄」(摘錄空就只有原因)。
+     摘錄開頭已經是「原因:」時不再重複(C# 編不過的說明本身以「壞法編不過:」開頭;第二次找錯 m4)。
+     (Projects/選擇點變異回報修補_計劃〈做法〉2)"""
+     if trow is not None:
+         secs = trow.get("timeout_s")
+         head = why + (f":上限 {secs} 秒" if type(secs) is int and secs > 0 else "")
+         return f"{head}:輸出摘錄:{' '.join((excerpt or '').split()) or '(沒有輸出)'}"
+     if not excerpt:
+@@ -100007,35 +100258,45 @@ class _ChoiceKillRun:
+         # 既有的 merge_kind、merge_why 只放無模組組(鍵寫組鍵的第一格);模組組放 module_merge_kind(清單,依組鍵排)
+         gks = sorted(plats, key=_kill_gkey_sort)
+         merge_kind = {q[0]: kinds.get((q, loc)) or "none" for q in gks if q[1] is None}
+         whys = self.merge.whys if self.merge is not None else {}
+         merge_why = {q[0]: whys[(q, loc)] for q in gks if q[1] is None and (q, loc) in whys}
+         mod_kind = [{"platform": q[0], "module": q[1], "kind": kinds.get((q, loc)) or "none", **({"why": whys[(q, loc)]} if (q, loc) in whys else {})}
+                     for q in gks if q[1] is not None]
+         key = (x["file"], x["fp"])
+         self.attempts[key] = self.attempts.get(key, 0) + 1
+         k = p["tests"].get(kt) if kt else None
++        # 基準不綠的原因依組各講一段(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 4):全部不綠而且不只一組時取代「只取第一支」;
++        # 部分不綠時另算一串,終端多印一行、帳上多一欄 base_red_why。只有一組而全部不綠時照舊(原因就是那一組的摘錄)。
++        base_red_all = verdict == "no_result" and why == _CHOICE_BASE_RED
++        if base_red_all and len({self._gk(t) for t in aborted}) > 1:
++            excerpt = _choice_base_red_why(aborted, p["rows"], self._gk, _CHOICE_REASON_MAX - len(_CHOICE_BASE_RED) - 1)
++        base_red_why = _choice_base_red_why(aborted, p["rows"], self._gk, _CHOICE_REASON_MAX) if aborted and not base_red_all else ""
+         reason = _choice_kill_reason(why, excerpt, trow) if verdict == "no_result" else ""
+         extra = _choice_event_extra(x["mutant"]["identity"], verdict, _choice_test_key(k["plat"], k["name"]) if k else "", k["clauses"] if k else [],
+                                     [q[:-3] for q in self.guard["live"]], _choice_tsha(self.tests_sha, x["file"]), reason, "run", self.attempts[key],
+                                     self.run_id,
+                                     aborted=[n for _p, n in aborted], judged=judged, merge_kind=merge_kind, single_runs=p.get("single_runs", 0),
+                                     merge_why=merge_why, killing_module=self._gk(kt)[1] if k else None,
+                                     modules=_choice_line_modules(self.guard, list(p["tests"])), module_merge_kind=mod_kind)
++        if base_red_why:
++            extra["base_red_why"] = base_red_why
+         self.wrote_fail += 0 if _choice_record(self.rr, self.head, extra) else 1
+         # 真跑過的存活講跑了幾支(p["order"] 扣掉基準不綠拿掉的;開覆蓋時 order 已縮成經過那一行的子集),跟依覆蓋判的「沒有條款綁的測試經過這一行」
+         # 分得開(PIT 的 SURVIVED 與 NO_COVERAGE;Projects/選擇點變異回報修補_計劃〈做法〉3);帳上 verdict 不變
+         shown = {"killed": f"殺掉 by {k['name']}({'、'.join(k['clauses'])})" if k else "殺掉",
+                  "survived": f"存活:跑了 {len(p['order']) - len(aborted)} 支守的測試都沒抓到這個壞法",
+                  "no_result": f"跑不出結果:{_kill_esc(reason)[:_CHOICE_REASON_MAX]}"}[verdict]   # 跟帳上同長度(C# 的原因前段是固定的可能原因清單,截 160 會切掉「全部是被跳過的」)
+         ab = f"(基準不綠沒跑:{'、'.join(n for _p, n in aborted)})" if aborted else ""
+         print(f"  {_kill_esc(loc)}  {x['mutant']['row']}  {shown}{ab}", file=self.out)
++        if base_red_why:
++            print(f"    基準不綠的原因:{_kill_esc(base_red_why)}", file=self.out)
+         t_entry = None if trow is None or trow.get("module") is None else _choice_gkey_entry(self.guard, (trow.get("platform"), trow["module"]))
+         if trow is not None and _choice_timeout_gradle(self.guard["pdata"]["platforms"], trow.get("platform"), entry=t_entry):
+             print(_CHOICE_GRADLE_TIMEOUT_HINT, file=self.out)
+         wl = _choice_why_line(x["mutant"].get("why")) if verdict == "survived" else ""
+         if wl:
+             print(wl, file=self.out)
+         for ln in _choice_hint_lines(x["mutant"], self.hints) if verdict == "survived" else ():   # 觀測在這之後才跑,這裡不傳觀測結果
+             print(ln, file=self.out)
+         if loc in self.audits:
+             self.audit_done(loc, p, verdict, k)
+@@ -103365,52 +103626,59 @@ def _choice_push_has_lang(rr):
+ 
+ 
+ def _choice_push_switch(rr):
+     """推送那一圈最前面的總開關 → 要不要往下跑(不做任何 git 呼叫)。專案宣告了平台的語言裡沒有任何一個的生效日不晚於今天就整圈不跑。
+     Kotlin 照現況只看生效日(已生效就往下,有沒有平台交給要求判定;設定檔讀不了、平台設定讀不出來時也是這條路——要求判定會丟設定錯誤、
+     由 _choice_push_scan 接成「判不了要不要求」的提醒並記帳);其他語言要明寫了平台才算。「被環境變數關掉」那行:Kotlin 的照舊;
+     專案宣告了 C# 平台而 C# 的生效日被環境變數推到今天之後時多印一行同句型的 C# 版。"""
+     P = "[spec-gate 推送前]"
+     today, since = _choice_today(), _choice_since()
+     on = since <= today
++    said = False   # 印過「被環境變數關掉」沒;整圈不跑又沒印過時最後補一行(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 7)
+     if not on and os.environ.get("LUMOS_CHOICE_SINCE", "").strip() == since and _choice_push_has_kotlin(rr):
+         print(f"{P} 選擇點那一道被環境變數關掉(LUMOS_CHOICE_SINCE={since})")
++        said = True
+     for lang, row in _CHOICE_LANGS.items():
+         if row["declared_by"] != "config" or not _platform_declares(rr, row["profile"]):
+             continue
+         if _choice_lang_live(lang):
+             on = True
+             continue
+         s = _choice_lang_since(lang)
+         name = next((n for n in (row["since_env"], "LUMOS_CHOICE_SINCE") if _choice_env_day(n) == s), None)
+         if name:
+             print(f"{P} 選擇點那一道對 {row['label']} 被環境變數關掉({name}={s})")
++            said = True
++    if not on and not said:
++        print(f"{P} 選擇點:還沒到生效日({since}),這一圈不跑")
+     return on
+ 
+ 
+ def _choice_push_scan(rr, at_sha, rng, site="push"):
+     """判定順序與掃描(〈範圍〉4 判定順序):不需要 ast-grep 的條件先判(_choice_requirement),再讀表、掃描(判要不要求、讀檔、掃描共用
+     _KT_SIT_BUDGET 時限);挑壞法另給 _CHOICE_PICK_BUDGET,從掃描結束起算(代碼審 code-改動選擇點 r2 H3)。
+     → ("skip", None) 不要求;("bad", [原因]) 型錄表壞(擋);("unverified", None) 已提醒並記帳;("ok", (掃描結果, 快取))——
+     快取給後面碰到的計劃(_choice_guard)用:要求時判要不要求已用同一個快取算過碰到的計劃,那邊一定命中、不再吃時限(代碼審 code-改動選擇點 r3 g1)。"""
+     P = "[spec-gate 推送前]"
+     cache, deadline = {}, time.monotonic() + _KT_SIT_BUDGET
+     try:
+         req, whys, n_files = _choice_requirement_langs(rr, rng, at_sha, deadline=deadline, cache=cache)
+     except (_KtSitUnverifiable, ValueError, OSError, subprocess.TimeoutExpired) as e:
+         return "unverified", _choice_push_unverified(rr, at_sha, f"判不了要不要求:{e}", site=site)
+     for lang, row in _CHOICE_LANGS.items():
+         # 宣告了平台、已生效、改到正式碼、碰到的進行中計劃卻都早於生效日:不要求,但誠實層把它算成看過,要講一行(Kotlin 照現況不印)
+         if not row["legacy"] and whys.get(lang) == _CHOICE_WHY_OLD_PLANS and _choice_lang_live(lang):
+             print(f"提醒:這次改到 {n_files[lang]} 支 {'、'.join(_choice_lang_exts(lang))} 正式碼,碰到的進行中計劃都早於 {row['label']} 選擇點的生效日"
+                   f"({_choice_lang_since(lang)}),這次沒檢查它們")
+     if not req:
++        # 不要求原本一個字都不印(範圍 7):逐語言講原因,開頭沿用既有的「選擇點:」
++        print(f"{P} 選擇點:這次不用處置(" + ";".join(f"{row['label']}:{whys[lang]}" for lang, row in _CHOICE_LANGS.items() if whys.get(lang)) + ")")
+         return "skip", None
+     # 跳過集合讀 B 版的帳(〈用詞〉跳過集合;同 choice-points 一個定義):讀帳結果放進快取,_choice_push_read 直接用,不讀第二次;讀不了照沒有跳過集合挑,
+     # 讀帳的錯誤之後照原本那條路擋或提醒
+     cache["ck_ledger"] = _choice_push_ledger(rr, at_sha, site=site)
+     evs0 = cache["ck_ledger"][0]
+     skip = _choice_skip_read(rr, at_sha, evs0 or [], deadline=deadline)[0] if evs0 else {}
+     try:
+         res = _choice_compute(rr, rng, at_sha, None, deadline=deadline, scan_timeout=max(1.0, deadline - time.monotonic()), cache=cache,
+                               pick_timeout=_CHOICE_PICK_BUDGET, skip=skip, langs=req)
+     except _ChoiceNoTool as e:
+@@ -103459,20 +103727,21 @@ def _choice_push_judge_round(rr, git_range, push, site, box):
+     if rng is None:
+         print(f"{P} 選擇點:{how},這一圈放行")
+         return []
+     state, got = _choice_push_scan(rr, at_sha, rng, site=site)
+     if state != "ok":
+         return got or []
+     res, cache = got
+     box.update(at_sha=at_sha, lines=res["lines"], cache=cache, site=site)
+     _choice_push_part_unverified(rr, at_sha, res["unverified"], site=site)
+     if not _choice_needs_disposition(res["lines"]):
++        print(f"{P} 選擇點:改到的行沒有挑得出壞法的(例如只改了 log、import),這次不用處置")   # 範圍 7
+         return []
+     need_xs = [x for x in res["lines"] if x["status"] in ("mutant", "not_unique")]
+     n_need = len(need_xs)
+     langs = res.get("langs") or ("kotlin",)
+     guard, why = _choice_guard(rr, rng, at_sha, cache=cache, langs=langs)   # 碰到的計劃吃判要不要求時的快取(_choice_push_scan)
+     box.update(guard=guard, gwhy=why)
+     if why:
+         return _choice_push_unverified(rr, at_sha, f"碰到的計劃算不出來:{why}", site=site)
+     box["live"] = bool(guard["live"])
+     if not guard["live"]:
+@@ -103610,20 +103879,23 @@ def _choice_push_verdict(rr, at_sha, rng, how, res, guard, idx, waived, site="pu
+     for r in _CHOICE_PUSH_REASONS:
+         xs = by[r]
+         if not xs:
+             continue
+         reasons.append((r, len(xs)))
+         body = "\n".join([f"{r} {len(xs)} 行({how}):", *_choice_push_body(r, xs, aux, box.get("ctx"), okc),
+                           f"        → {_choice_push_fix(r, xs, aux)}"])
+         bad.append(_choice_bad(body, len(xs)))
+     if bad:
+         _choice_push_event(rr, at_sha, "blocked", reasons, "選擇點推送前擋下:" + "、".join(f"{r} {n} 行" for r, n in reasons), site=site)
++    else:   # 都處置過原本不出聲(範圍 7)
++        _n = sum(1 for x in res["lines"] if x["status"] in ("mutant", "not_unique"))
++        print(f"{P} 選擇點:要處置的 {_n} 行都有處置(測試殺掉、逐行放行或人裁寫回),這一道放行")
+     return bad
+ 
+ 
+ def _choice_waive_target(repo_root, loc, note, diff=None):
+     """lint-waive choice:<定位>(〈範圍〉3 放行)→ (放行檔的鍵, 規則, 檔, 標籤, 行指紋, 列號, 外層宣告) 或 rc(已印原因)。列號與外層宣告記進放行事件,
+     gov --stats 依 (列號, 外層宣告) 列乾節點候選(論文 3.1)。理由要寫成 <等價|不是需求|不適用>:<至少 10 實字>;
+     讀 HEAD 版、照 choice-points 同一套範圍算出那一行的 (檔, 行指紋);不是改到的行、沒有壞法也不是不唯一、乾節點、行號不合 → rc 2。"""
+     said = _choice_waive_note(note)
+     if said is None:
+         return _situation_rule_say(f"選擇點放行的理由寫成 --note \"<{'|'.join(_CHOICE_WAIVE_LABELS)}>:<理由>\",理由至少 {_CHOICE_WAIVE_MIN} 個實字"
+@@ -106715,25 +106987,41 @@ def _cl_say_ok_extras(dv):
+         _cl_say_lint_ok(_lv)
+     _cl_say_unseen()
+ 
+ 
+ def _cl_say_lint_ok_suppressed(_lv):
+     """放行小結裡「這次新增幾條已抑制告警」那一行(「提醒:」開頭,過得了推送前掛鉤的轉印樣式)。"""
+     if _lv.get("suppressed_new"):
+         print(f"  提醒:這次新增 {len(_lv['suppressed_new'])} 條被程式內註記關掉的告警(不擋;看是哪幾條:lumos lint-new --diff <範圍>)")
+ 
+ 
+-def _cl_say_lint_ok(_lv):
+-    """放行小結的新增告警閘那一行(warn 時改成「提醒:」開頭的只報不擋小結;沒宣告檢查工具時一行「提醒:」開頭的說明)。"""
+-    if _lv.get("status") == "no-config":
++def _cl_say_lint_quiet(_lv):
++    """新增告警閘沒宣告檢查工具(no-config)、關掉(off)或沒檔可查(no-files)時那一句 → 印了回 True(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 7:這兩種原本一個字都不印)。
++    關掉是「提醒:」開頭帶原因,沒有檔可查是結論句;兩句都以「新增告警閘」穿得過推送前掛鉤的放行轉印。"""
++    st = _lv.get("status")
++    if st == "no-config":
+         # 原本整行不印,跟「檢查過、乾淨」分不出來(Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過);「提醒:」開頭才穿得過推送前掛鉤的放行轉印
+         print(f"  提醒:新增告警閘:{_LINT_UNDECLARED_SAY}")
++        return True
++    if st == "off":
++        why = str(_lv.get("reason") or _lv.get("note") or "").strip()
++        print("  提醒:新增告警閘:這次關掉沒檢查" + (f"({_out_clean(why, 200)})" if why else ""))
++        return True
++    if st == "no-files":
++        print("  新增告警閘:這次改動沒有它要查的檔")
++        return True
++    return False
++
++
++def _cl_say_lint_ok(_lv):
++    """放行小結的新增告警閘那一行(warn 時改成「提醒:」開頭的只報不擋小結;沒宣告檢查工具時一行「提醒:」開頭的說明)。"""
++    if _cl_say_lint_quiet(_lv):
+         return
+     if _lv.get("status") not in ("off", "no-config", "no-files"):
+         _bits = [f"跑了 {len(_lv.get('ran') or [])} 條檢查命令"] if _lv.get("tools_ran") else []
+         _g = _lv.get("guard") or {}
+         if _g and not _g.get("error") and not _g.get("no_baseline"):
+             _bits.append(f"作弊比對看過 Kotlin/Java 的改動(從 {str(_g.get('start') or '?')[:12]} 起算)")
+         if _lv.get("waived"):
+             _bits.append(f"{_lv['waived']} 條先前放行過")
+         if _lv.get("report_only"):
+             _bits.append(f"{len(_lv['report_only'])} 條命令沒有檔案清單佔位、只報不擋(要整個專案一起編的工具改寫進 .lumos/lint-project.json)")
+@@ -106839,49 +107127,78 @@ def _cl_say_tensions(dv):
+                 if _p not in _seen:
+                     _seen.add(_p)
+                     _first.append(str(_x))
+             _side = "沿用既有" if _t.get("chosen") == "existing" else "改用建議"
+             print(f"  {_t['id']} 選了{_side}:既有寫法在 {', '.join(_first[:3])}(共 {_t.get('files', 0)} 檔)", file=sys.stderr)
+             print(f"    隱患:{_t.get('hazard', '')}", file=sys.stderr)
+             print(f"    建議:{_t.get('suggestion', '')}", file=sys.stderr)
+         print("  在意的原因:兩邊都留下來才看得見矛盾;誰讓誰由人定,這裡不擋。", file=sys.stderr)
+ 
+ 
++def _cl_say_bound_extra(bt, fh):
++    """綠或紅那一句之後的兩行(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 5、7):有模組指令表時依模組分組那一行;部分延後時另有幾支沒跑
++    (同手動 cmd_bound_tests 那一行)。印到 fh(紅走標準錯誤、綠走標準輸出,跟前一句同一條)。"""
++    _cl_say_bound_mods(bt, fh)
++    if bt.get("not_run"):
++        print(f"  提醒:受波及合約測試另有 {len(bt['not_run'])} 支沒跑——{bt.get('not_run_reason', '')}", file=fh)
++
++
++def _cl_say_bound_mods(bt, fh):
++    """有模組指令表時依模組分組那一行(_bound_modules_line;沒有表不印)。"""
++    if _bound_modules_line(bt):
++        print(f"  {_bound_modules_line(bt)}", file=fh)
++
++
++def _cl_say_bound_quiet(bt):
++    """合約測試閘沒真的跑的那幾種狀態一句話(範圍 7;原本一個字都不印,推送彙總看不出這道有沒有作用):跳過、範圍算不出、整批延後接閘回傳的原因
++    (_BOUND_QUIET_REASONS),零覆蓋那幾種沿用 _BOUND_ZERO_REASONS;「受波及合約測試」開頭穿得過推送前掛鉤的放行轉印。其他狀態不印。"""
++    st = bt.get("status")
++    if st in _BOUND_QUIET_REASONS:
++        why = str(bt.get("reason") or "").strip()
++        print(f"  受波及合約測試:{_BOUND_QUIET_REASONS[st]}" + (f"({why})" if why else ""))
++    elif st in _BOUND_ZERO_REASONS:
++        print(f"  受波及合約測試:這次沒有可跑的——{_BOUND_ZERO_REASONS[st]}")
++
++
+ def _cl_say_bound(bt, verdict, bt_blocked):
+     """受波及合約測試狀態那幾句。"""
+     _st = bt.get("status")
+     for _h in bt.get("hints") or []:   # 設定寫法的提醒:各狀態都印標準輸出(推送前掛鉤放行時靠「提醒」這個詞轉印)
+         print(f"  {_h}")
+     if _st == "unfilterable":
+         # ★這一段是 2026-09-09 代碼審 r2 的 blocker★:判定那邊已經把「證不出跑過」
+         # 併進擋的條件,但真正把訊息印給人看的是這裡,而這裡只認 green/red
+         # ——低風險推送因此在假綠上★一個字都不印★就放行,高風險擋下時也看不到逃生指令。
+         # 決定擋不擋跟決定講什麼,是兩個地方;改了前者一定要回頭看後者。
+         print(f"  受波及合約測試:{bt.get('reason')}", file=sys.stderr)
++        _cl_say_bound_mods(bt, sys.stderr)   # 依模組分組那一行,在說明那一行之後(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 5)
+         if not bt_blocked:
+             print("  (低風險推送只提醒不擋——比照紅測試的 2026-09-07 人裁;證不出跑過的還是去修測試指令)", file=sys.stderr)
+         else:
+             print("  這代表閘會報「全綠」而其實一支都沒跑——你會以為合約被守著,其實沒有。", file=sys.stderr)
+             if _bound_unfilterable_generic(bt):
+                 print("  設定檔在 .lumos/config.json 的 test.run_cmd(多平台在 platforms.<平台>.run_cmd)。", file=sys.stderr)
+             print("  真的修不動、這次要先過(會留痕):\n    lumos code-loop check --diff <範圍> --skip-bound-tests --note \"<為什麼>\"", file=sys.stderr)
+     elif _st in ("green", "red"):
+         print(f"  受波及合約測試:{bt.get('reason')}", file=sys.stderr if _st == "red" else sys.stdout)
++        _cl_say_bound_extra(bt, sys.stderr if _st == "red" else sys.stdout)
+         if _st == "red" and not bt_blocked:
+             print("  (低風險推送的合約測試只提醒不擋——2026-09-07 人裁;紅的還是去修)", file=sys.stderr)
+         elif _st == "red" and verdict.get("reason_kind") == "dispositions":
+             print("  (合約測試也紅了——低風險只提醒不擋;這次擋的是表態,先補表態,紅的測試還是去修)", file=sys.stderr)
+         elif _st == "red":
+             print("  真的跑不了(外部 DB 不在、環境缺)→ 留痕跳過:\n    lumos code-loop check --diff <範圍> --skip-bound-tests --note \"<為什麼>\"", file=sys.stderr)
+     elif _st == "no-config":
+         # 說明由合約測試閘給(多平台時點名平台、講最上層 test.run_cmd 不生效);原本這裡寫死一句,多平台時會講錯
+         print(f"  提醒:{bt.get('reason')}")
++    else:
++        _cl_say_bound_quiet(bt)
+ 
+ 
+ # ── 每個子指令「這是幹嘛 / 什麼時候用」(Projects/工具鏈補強十件_計劃 #3)──────────
+ # 來源=skills/lumos-project-notes/commands/ 索引子檔的情境欄;建完 parser 由 _fill_help_when 灌進
+ # 每個子指令的 description,讓 `lumos X --help` 第一行就講人話。t_every_subcommand_has_when 釘非空。
+ # ── 接手視圖(Projects/接手視圖_計劃,2026-09-07)──────────────────────────────────────────
+ # 白話:四版「幫 agent 造一本進度帳」都被實測打穿(進度從提交推導_計劃 v1–v4)。這支不造帳,只把三個一直都在、
+ # 能可靠讀的來源讀成一張接手用的表——計劃點名的檔現在什麼 git 狀態、最後一輪在動什麼、使用者最後說了什麼。
+ # 讀不到就說讀不到(fail-open、恆 rc0:這是查詢不是閘)。★不印進度、不判做到哪、不猜★:線索不是狀態。
+ _HANDOFF_USER_MAX = 200   # 使用者最後一句只印前 200 字

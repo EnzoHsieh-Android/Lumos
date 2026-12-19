@@ -1,6 +1,6 @@
 ---
 type: issue
-status: open
+status: done
 created: 2026-12-19
 updated: 2026-12-19
 aliases: []
@@ -8,13 +8,13 @@ about_code:
   - scripts/lumos
 tags:
   - type/issue
-  - status/open
+  - status/done
   - scope/guards-gates
 related:
   - "[[Projects/模組種類看旁證與任務不收篩選要講_計劃]]"
 summary: |-
   FLAG:TECHNICAL
-  PITFALL:Android 模組的測試指令寫成「模組:test 帶 --tests」而事前認不出它是 Android 時,合約測試閘與規格閘只把那一次當成紅,不講 Gradle 那句話的意思與該改成哪一種任務 [出處:[[Projects/模組種類看旁證與任務不收篩選要講_計劃]]〈不做〉,設計審第二輪邊界席] [根因:翻譯只接在殺傷力驗證「基準不綠」的兩處;合約測試閘與規格閘判紅走另一支判「這一次有沒有測試結果」的函式,它對 Kotlin 測試平台一律答判不出、照舊當紅] [repro:測試指令寫 ./gradlew :feat:test --tests '*{method}',feat 模組的建置檔只有自家外掛名、資料夾裡沒有清單檔、資源資料夾與裝置測試原始碼集;跑 lumos bound-tests,輸出只有 Gradle 原句、沒有改法]
+  PITFALL:Android 模組的測試指令寫成「模組:test 帶 --tests」而事前認不出它是 Android 時,合約測試閘與規格閘只把那一次當成紅,不講 Gradle 那句話的意思與該改成哪一種任務 [出處:[[Projects/模組種類看旁證與任務不收篩選要講_計劃]]〈不做〉,設計審第二輪邊界席] [根因:翻譯只接在殺傷力驗證「基準不綠」的兩處;合約測試閘與規格閘判紅走另一支判「這一次有沒有測試結果」的函式,它對 Kotlin 測試平台一律答判不出、照舊當紅] [repro:測試指令寫 ./gradlew :feat:test --tests '*{method}',feat 模組的建置檔只有自家外掛名、資料夾裡沒有清單檔、資源資料夾與裝置測試原始碼集;跑 lumos bound-tests,輸出只有 Gradle 原句、沒有改法] [修法:2026-12-19 照 Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 1、2 修好,判紅說明與規格閘都先講改法那一句]
 ---
 # 合約測試閘與規格閘不翻譯Gradle任務不收篩選
 
@@ -45,3 +45,12 @@ Problem configuring task :<模組>:test from command line.
 ## 什麼條件算修好
 
 合約測試閘與規格閘的輸出碰到那兩行時,也印同一句翻譯(共用殺傷力驗證那支函式,不另寫一套);規格閘那條路另要決定這種「指令沒跑起來」算不算弱證據。
+
+## 怎麼修好的(2026-12-19)
+
+照 [[Projects/測試沒跑或跑壞時輸出講原因_計劃]] 範圍 1、2 修:
+
+- 合約測試閘判紅時,說明欄從「輸出最後 120 字」改成先放共用的失敗原因(Gradle 說篩選對不到那一行、任務不收 `--tests` 時的改法那一句),再接挑出的關鍵行與結尾;翻譯共用殺傷力驗證那支函式,沒有另寫一套。
+- 規格閘(條款、相依回歸、推送前)與修正關卡:Gradle 系平台的輸出裡有「任務不收 `--tests`」或「No tests found for given includes」、而且沒有任何逐支測試結果行時,判成「測試指令自己沒跑起來」,改判弱證據、不再當紅;說明同樣先放改法那一句。有逐支結果行(例如真的有一支紅)時照舊判紅。
+- 測試:`t_bound_tests_red_why_excerpt`、`t_run_no_result_gradle`。
+
