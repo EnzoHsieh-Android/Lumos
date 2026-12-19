@@ -36,7 +36,7 @@ RETIRE-IF: 雙向追溯計劃改用位元碼層變異引擎(PIT 自訂外掛)取
 - **檔頭區**:照 Kotlin 文法 kotlinFile 規則(shebang、檔案註記、package、import 清單):剝掉檔首 BOM 後,檔案開頭到第一個既不是空行、註解(行註解與可巢狀的區塊註解,註解內的行一律跳過、不算 import)、`@file:` 註記(括號跨行時跟到閉合)、`package`(後接任何空白)、`import` 的行之前。註解與字串(含三引號字串、字串樣板)照全庫唯一的 Kotlin 剝法 `_strip_c_comments(kotlin=True)` 剝,字串裡的 `import` 不算、字串裡的括號不數;行尾落在註解、字串或 `@file:` 括號裡的行不當插入點。(代碼審 r1 G3 改;r2 R2 改用既有剝法)
 - **Android 專案**:預設平台的根(`load_platforms` 給的 `root`,不是 repo 根)往下的建置檔裡,`_android_build_texts` 剝完註解後有 `_KT_BUILD_ANDROID` 認得的 Android 外掛宣告——跟既有 Android 現成檢查提醒(`_lint_android_ci_advisories`)同一套判法。
 - **任務清單**:沿用 detekt 那組既有的 Gradle 命令解析(`_detekt_walk_segments` 取段,含剝環境變數與 `env`/`time` 包裝、`sh -c` 展開):每一個第一個檔名是 `gradlew` 或 `gradle` 的段都算(`&&`、`;`、`||` 串起來的每一段,任務合併),取那個詞之後、不以 `-` 開頭的詞;帶值選項表用 `_GRADLE_VALUE_OPTS` 加 `--tests`,選項的值不算任務;`#` 開頭的詞起到行尾是 shell 註解,不算任務;那一段的 `-p`/`--project-dir` 的值是它的專案目錄(相對平台根)。(代碼審 r1 G1 改;r2 R1 改每一段、註解、`-p`)
-- **擋下的 test 任務**:任務清單裡,(a) 沒有模組前綴、剛好是 `test` 或 `:test`(根專案的 test),而且是 Android 專案;或 (b) `:<模組>:test` 或相對根專案的 `<模組>:test`(Gradle 兩者同義),而那個模組是 Android 模組(模組資料夾的 `build.gradle(.kts)` 剝完註解後 `_KT_BUILD_ANDROID` 認得)。那一段有 `-p` 時,(a) 的「Android 專案」與 (b) 的模組資料夾都從那個專案目錄算。純 JVM 模組的 `:core:domain:test` 不擋;`testDebugUnitTest` 這類變體任務不擋。(r2 R1 加 `:test` 與 `-p`)
+- **擋下的 test 任務**:任務清單裡,(a) 沒有模組前綴、剛好是 `test` 或 `:test`(根專案的 test),而且是 Android 專案;或 (b) `:<模組>:test` 或相對根專案的 `<模組>:test`(Gradle 兩者同義),而那個模組是 Android 模組(模組資料夾的 `build.gradle(.kts)` 剝完註解後 `_KT_BUILD_ANDROID` 認得;2026-12-19 起建置檔沒有字樣而模組資料夾有旁證(清單檔、資源資料夾、裝置測試原始碼集)也算,見 [[Projects/模組種類看旁證與任務不收篩選要講_計劃]])。那一段有 `-p` 時,(a) 的「Android 專案」與 (b) 的模組資料夾都從那個專案目錄算。純 JVM 模組的 `:core:domain:test` 不擋;`testDebugUnitTest` 這類變體任務不擋。(r2 R1 加 `:test` 與 `-p`)
 - **觸發字**:沿用 [[Projects/情境題答案要引規格出處與回寫循環_計劃]] 的定義(Kotlin 型錄〈情境決策表〉每列的觸發字)。
 
 ## 範圍

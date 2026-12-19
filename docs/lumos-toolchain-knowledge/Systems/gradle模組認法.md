@@ -2,8 +2,8 @@
 type: system
 status: doing
 created: 2026-12-14
-updated: 2026-12-18
-responsibility: 負責從檔案位置認出一支檔屬於哪個 Gradle 模組(往上找最近一層有建置檔的資料夾,檔案系統與提交樹兩種來源共用一支判斷)、從提交樹認建置根(設定檔在不在、資料夾是不是叫 buildSrc)與建置類檔名,以及 src/ 下一層的原始碼集名分類(這個資料夾是正式碼、本機測試還是裝置測試,只看名字形狀;專案在主線設定的 source_sets 宣告蓋在名字規則上面,宣告的檢查、讀哪一版與比對也歸這裡);不負責模組該跑哪個測試任務、不讀 settings 檔的內容(只看它在不在),也不負責拿模組、建置根或原始碼集種類去擋什麼(實機驗收的擋在 Systems/android-e2e-acceptance,規則檢查的提醒與風險掃描在 Systems/pitfalls-code-loop,要不要有家在 Systems/每支檔有家)
+updated: 2026-12-19
+responsibility: 負責從檔案位置認出一支檔屬於哪個 Gradle 模組(往上找最近一層有建置檔的資料夾,檔案系統與提交樹兩種來源共用一支判斷)、從提交樹認建置根(設定檔在不在、資料夾是不是叫 buildSrc)與建置類檔名,src/ 下一層的原始碼集名分類(這個資料夾是正式碼、本機測試還是裝置測試,只看名字形狀;專案在主線設定的 source_sets 宣告蓋在名字規則上面,宣告的檢查、讀哪一版與比對也歸這裡),以及模組資料夾有沒有 Android 旁證(清單檔、資源資料夾、裝置測試原始碼集);不負責模組該跑哪個測試任務、不讀 settings 檔的內容(只看它在不在),也不負責拿模組、建置根、原始碼集種類或旁證去擋什麼(實機驗收的擋在 Systems/android-e2e-acceptance,規則檢查的提醒與風險掃描在 Systems/pitfalls-code-loop,要不要有家在 Systems/每支檔有家,擋 Android 的 test 任務在 Systems/棧別提問表態閘)
 aliases: []
 about_code:
   - scripts/lumos
@@ -26,14 +26,16 @@ summary: |-
   WHY:宣告成 main 只更正名字規則那一步,字面樣式與測試地圖認的測試不變;多項命中取段數最多的一項,main 的項碰到 test、androidTest 開頭的測試原始碼集跳過 [出處:[[Projects/原始碼集專案宣告_計劃]] 設計審第二輪正確性席] [因:送檢範圍用字面樣式又不讀宣告,連字面樣式也蓋只會半套生效;常見寫法是整個模組是測試、其中一個資料夾是正式碼,答案不該看兩項誰寫在前面] [不選:第一條命中算數(目標架構宣告的做法)] [代價:正式碼的套件資料夾剛好叫 test 時宣告成 main 也蓋不到] [test:t_srcset_decl_apply]
   WHY:建置根(Gradle 一次建置的最上層資料夾)只看檔在不在與資料夾叫什麼來認:git 根、直接放著設定檔的資料夾、名字正好叫 buildSrc 而且上一層是建置根的資料夾;不讀設定檔內容,一律用被推送提交判 [出處:[[Projects/影響全部的建置檔改了要講_計劃]]] [因:Gradle 官方把設定檔所在處當成一次建置的根、建置根底下的 buildSrc 自動併入;併入的建置有沒有真的被用到要解析設定檔才知道,寫法太多] [不選:解析設定檔的 includeBuild;跑 Gradle 問] [代價:沒有建置檔的 buildSrc 只靠這次改到又還在的檔認,只刪檔不改檔時認不出;這裡的建置根是從提交樹推出來的,跟設定宣告的平台根是兩回事] [test:t_e2e_gate_buildsrc]
   WHY:建置類檔名(結尾 .gradle 或 .gradle.kts、gradle.properties、gradle-wrapper.properties、結尾 .versions.toml、上一層正好叫 gradle 的 .toml、相依鎖定檔)只給實機驗收那道認全域建置檔用,跟別處共用的只有建置檔名與設定檔名兩個常數 [出處:[[Projects/影響全部的建置檔改了要講_計劃]]] [因:Android 偵測找版本目錄(建置根正下方 gradle 資料夾裡的那一個檔名)、測試守衛判建置腳本各有各的用途,硬併成一張表會互相牽動] [代價:寫死的清單,用別的檔名放版本目錄、鎖建置用 JVM 版本的檔、相依驗證檔認不到] [test:t_gradle_buildish_name]
+  WHY:模組是不是 Android 除了看那一層建置檔的外掛字樣,多看模組資料夾的旁證(清單檔、資源資料夾、裝置測試原始碼集),不靠外掛名字猜;兩樣都沒有就是判不出、不擋 [出處:[[Projects/模組種類看旁證與任務不收篩選要講_計劃]]] [因:外掛包成自家名字的模組建置檔沒有 Android 字樣,原本判不出,模組的 test 任務帶 --tests 要到 Gradle 才失敗] [不選:靠外掛名字猜(自家名字沒有規則);解析自家外掛的原始碼(寫法太多);為了認種類跑 Gradle;判不出時預設擋(純 JVM 模組的 test 是對的)] [代價:沒有這三種旁證的 Android 模組仍判不出,由殺傷力驗證在基準不綠時翻譯 Gradle 那一句補;純 JVM 模組放了這三種東西會被誤擋,沒有放行開關] [test:t_gradle_android_evidence]
 verified_by:
   - "[[Verification/Android多模組實驗專案實跑基線]]"
   - "[[Verification/原始碼集分類實驗專案新舊版對照]]"
   - "[[Verification/原始碼集專案宣告實驗專案新舊版對照]]"
+  - "[[Verification/2026-12-19_模組種類旁證與任務不收篩選實驗專案實跑]]"
 ---
 # gradle模組認法
 
-管 `scripts/lumos` 裡這幾支函式:`_gradle_module_of`(歸屬判斷)、`_gradle_build_dirs_at`(從提交樹查哪些資料夾有建置檔)、`_gradle_tree_present`(給一批路徑、回提交樹裡哪些是一般檔)、`_gradle_buildish_name`(檔名是不是建置類)、`_gradle_build_roots` 與 `_gradle_root_of`(認建置根、找一支檔最近的建置根)、`_gradle_module_dirs`(實機驗收那道用的模組資料夾)、`_gradle_build_dirs_fs`(在檔案系統上查同一件事)、`_gradle_has_build`(看一個資料夾裡有沒有直接放著建置檔)、`_gradle_module_candidate`(在檔案系統上查,給情境規則的錯誤提示用,回 `:a:b` 寫法);以及原始碼集名分類的幾支:`_srcset_name_kind`(一個資料夾名是哪一種)、`_srcset_hit`(幾支共用的路徑走法)、`_srcset_kind`(一條路徑落在哪一種原始碼集)、`_srcset_sure_test`(是不是有官方保證的測試原始碼集)、`_srcset_is_test_code`(是不是預設版面裡的 Kotlin、Java 測試碼)與它們共用的名字樣式 `_SRCSET_TEST_NAME_RE`;以及專案宣告的幾支:`_srcset_decl_config` 與 `_srcset_decl_item`(檢查設定裡的宣告:整個鍵與單一項)、`_srcset_decl_from` 與 `_srcset_decl_at`(讀主線可信版本的宣告)、`_srcset_declared`(一條路徑照宣告算哪一種)、`_srcset_decl_in_worktree`、`_srcset_decl_warn_once`(警告只印一次)。
+管 `scripts/lumos` 裡這幾支函式:`_gradle_module_of`(歸屬判斷)、`_gradle_build_dirs_at`(從提交樹查哪些資料夾有建置檔)、`_gradle_tree_present`(給一批路徑、回提交樹裡哪些是一般檔)、`_gradle_buildish_name`(檔名是不是建置類)、`_gradle_build_roots` 與 `_gradle_root_of`(認建置根、找一支檔最近的建置根)、`_gradle_module_dirs`(實機驗收那道用的模組資料夾)、`_gradle_build_dirs_fs`(在檔案系統上查同一件事)、`_gradle_has_build`(看一個資料夾裡有沒有直接放著建置檔)、`_gradle_module_candidate`(在檔案系統上查,給情境規則的錯誤提示用,回 `:a:b` 寫法);以及原始碼集名分類的幾支:`_srcset_name_kind`(一個資料夾名是哪一種)、`_srcset_hit`(幾支共用的路徑走法)、`_srcset_kind`(一條路徑落在哪一種原始碼集)、`_srcset_sure_test`(是不是有官方保證的測試原始碼集)、`_srcset_is_test_code`(是不是預設版面裡的 Kotlin、Java 測試碼)與它們共用的名字樣式 `_SRCSET_TEST_NAME_RE`;以及專案宣告的幾支:`_srcset_decl_config` 與 `_srcset_decl_item`(檢查設定裡的宣告:整個鍵與單一項)、`_srcset_decl_from` 與 `_srcset_decl_at`(讀主線可信版本的宣告)、`_srcset_declared`(一條路徑照宣告算哪一種)、`_srcset_decl_in_worktree`、`_srcset_decl_warn_once`(警告只印一次);以及模組旁證的兩支:`_gradle_android_evidence`(模組資料夾有沒有 Android 旁證、是哪一種)、`_gradle_module_android`(憑建置檔字樣或旁證判成 Android 的依據句)。
 
 `_gradle_build_dirs_fs` 是從 `_gradle_module_candidate` 裡抽出來的(後者改叫它,行為不變),所以檔案系統與提交樹兩邊現在各有一支「哪些資料夾有建置檔」、共用同一支歸屬判斷。它有一個選填的快取參數:給了就把每個資料夾的查詢結果記在裡面,同一次呼叫裡查很多支測試檔時不重複問檔案系統。快取的鍵帶平台根的絕對路徑——兩個平台的根可能不同,只用相對資料夾當鍵會互相拿錯答案。
 

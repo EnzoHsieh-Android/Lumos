@@ -105,7 +105,8 @@ summary: |-
   PITFALL:綁定名對到兩個以上類別的同名測試時,一個被跳過、另一個通過,選擇點的 C# 跑法判成存活 [出處:2026-12-06 另一個會談的最小 .NET 專案重現] [根因:看綁定那支有沒有被執行時,只要對到的任一筆跑過就算,同名的另一個類別替被跳過的那支頂了] [修法:對到兩個以上類別時要全部執行過才算;有一筆被跳過記跑不出結果並建議改綁 類別.方法] [test:t_cs_choice_fix3_same_name_skipped]
   WHY:人裁(situation-rule)殺傷力沒過時,判定字樣經對照表不露內部字(error 寫跑不出結果、abort 寫基準不綠),下一步建議依判定分開講,原因句取逐列結果的 cs_why(殺傷力的 result_out 為此多帶 cs_why 與 compile_error) [出處:[[Projects/CSharp選擇點回指_計劃]] 實作階段補充 (j)] [因:原本一律講補強測試或帶 {method},跟被跳過、同名、編不過、等價對不上,照做會補錯地方] [test:t_cs_choice_fix4_wording]
   PITFALL:外部語法樹工具對一支檔的輸出隨行數平方成長(長鏈式運算式、沒收尾的原始字串),兩萬行可吃到約 8GB [出處:2026-12-06 獨立找錯順帶挖到,主線就有] [根因:它把整支檔的全部命中先組在記憶體才寫出,每個命中帶一份節點原文] [修法:等它時監看子程序記憶體,超過約 1GB 收掉、那支檔照沒檢查到回報] [test:t_choice_scan_mem_cap]
-  WHY:C# 平台在合併快篩因「指令形狀不支援」被略過時(只有這一種原因、只有 C# 平台),印出那行補一句「合併快篩只認 Gradle 單元測試任務,C# 一律逐支跑,改 run_cmd 也不會合併」;原因字串照固定清單記帳,補充只接在印出那行 [出處:C# 實驗 findings 第 21 項,2026-12-11] [因:實驗的 AI 看到「指令形狀不支援」以為改 run_cmd 就能合併,白試好幾輪] [test:t_csharp_lab_fixes2_merge_msg]
+  WHY:C# 平台在合併快篩因「指令形狀不支援」被略過時(只有這一種原因),印出那行補一句:C# 平台是「合併快篩只認 Gradle 單元測試任務,C# 一律逐支跑,改 run_cmd 也不會合併」,指令裡有 Gradle 任務的是講合併只認哪一種寫法、其他寫法照逐支跑而且判定不受影響的那一句([[Projects/模組種類看旁證與任務不收篩選要講_計劃]]〈合併那一行〉),兩者都不是就不補;原因字串照固定清單記帳,補充只接在印出那行 [出處:C# 實驗 findings 第 21 項,2026-12-11] [因:實驗的 AI 看到「指令形狀不支援」以為改 run_cmd 就能合併,白試好幾輪] [test:t_csharp_lab_fixes2_merge_msg] [test:t_kill_merge_gradle_note]
+  WHY:基準不綠而輸出裡有 Gradle 回報「任務不收 --tests」那相鄰兩行時,說明欄與失敗摘錄都帶一句翻譯(哪個任務、該改成哪一種),逐支跑與合併之後交列兩處共用一支小函式 [出處:[[Projects/模組種類看旁證與任務不收篩選要講_計劃]]〈事後翻譯〉] [因:事前認不出是 Android 的模組把測試指令寫成 模組:test 帶 --tests,Gradle 的原句不講該改成什麼;選擇點那條路只看得到失敗摘錄,只放說明欄它看不到] [不選:事前印「判不出」(純 JVM 模組每次都多一行對不上事實的提醒);對整份輸出跑跨行正則(輸出上限內的病態輸入會是二次方);對不是 test 的任務也建議變體單元測試任務(對裝置測試是錯的)] [代價:合約測試閘與規格閘那兩條路不翻譯,見 [[Issues/合約測試閘與規格閘不翻譯Gradle任務不收篩選]]] [test:t_kill_gradle_tests_hint]
   WHY:殺傷力驗證的每一次測試程序(逐支、選擇點、合併快篩、合批編譯、覆蓋分析、感染觀測)都在 JAVA_OPTS 與 GRADLE_OPTS 後面接 -Dorg.gradle.vfs.watch=false 關 Gradle 檔案監看,不分平台;測試指令自己寫了蓋得過它的東西(整詞 --watch-fs、值不是 false 的監看屬性、同時寫到兩個環境變數)時整組配方記 error、不判存活 [出處:[[Projects/殺傷力驗證Gradle沿用舊編譯_計劃]]] [因:監看開著時純 Kotlin 模組的壞法被判存活,關掉就判殺掉(根因未查,使用者裁先修);這個屬性只有 Gradle 讀,其他工具不受影響,所以跟 C# 跑法那條否決的依平台名套用不同,不必判平台] [不選:讀 Gradle 輸出判編譯已是最新——輸出格式隨版本變、設計審第一輪拿掉;在測試指令裡插 --no-watch-fs——要拆包裝腳本與多段指令] [test:t_kill_run_disables_gradle_watch] [test:t_kill_nowatch_only_kill_sites] [test:t_kill_nowatch_problem_is_error]
   WHY:命令字面叫到 dotnet 時,_kill_run、_lint_run_and_parse 與 dotnet-sarif 自己開的建置都給子程序自己的 TMPDIR/TMP/TEMP、跑完整個刪,並設 MSBUILDDISABLENODEREUSE=1 與 UseSharedCompilation=false(使用者已設照他的) [出處:[[Issues/CSharp實跑查到的三個小毛病]];2026-12-15 .NET 9 實跑] [因:dotnet 在 Linux/macOS 取 TMPDIR 當暫存目錄,dotnet test 每跑一次在系統暫存區留 GUID 空目錄與 MSBuildTemp、NuGetScratch 沒人收;換了暫存目錄卻不關常駐程序,每次多掛一個帶著被刪目錄的編譯伺服器] [不選:所有命令一律換 TMPDIR(Gradle、Xcode 的常駐程序可能靠它找彼此)、事後掃系統暫存區刪空目錄(分不出是誰的)] [test:t_dotnet_child_tmpdir_cleaned]
   PITFALL:叫 dotnet 的子程序專屬暫存目錄只在正常結束時刪過測試,逾時、開不了程序、被中斷與工作樹模式收到 SIGTERM 的路沒人守 [出處:代碼審 code-CSharp問題單輸出批 r1] [根因:原測試只走正常路徑;工作樹模式的 SIGTERM 處理器 os._exit 不跑 finally,暫存目錄要登記在登記表 borrowed_dirs 格才刪得到] [test:t_dotnet_child_tmpdir_cleaned_on_abort]
@@ -156,6 +157,7 @@ verified_by:
   - "[[Verification/2026-12-11_選擇點存活回指實驗專案驗收]]"
   - "[[Verification/多模組依模組選測試指令實驗專案實跑]]"
   - "[[Verification/選擇點與人裁依模組換指令實驗專案實跑]]"
+  - "[[Verification/2026-12-19_模組種類旁證與任務不收篩選實驗專案實跑]]"
 about_code:
   - scripts/lumos
 ---
