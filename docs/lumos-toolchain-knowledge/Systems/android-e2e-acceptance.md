@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-10-25
-updated: 2026-12-18
+updated: 2026-12-19
 responsibility: 負責 Android 端到端驗收:範本腳本在主機端依序建 APK、裝上、跑 Maestro flow、截圖比對、記憶體與穩定性、效能並寫 steps.json,lumos android-e2e judge 判四塊、算內容指紋、寫 .lumos/e2e-records/ 的查證紀錄,macrobench.json 的 e2e 段格式,以及 code-loop check 的 Android E2E 那一道(推送前判定、按功能放行)、android-e2e waive 放行與 AI 放行待看的通知。不負責記憶體收集本身(Systems/android-stability-collector)、效能判定與 --results-dir 以外的 macrobench 行為(Systems/macrobenchmark-adapter)、截圖比對的實作(使用者的 maestro-visual-toolkit)、pre-push 的擋下原因表(Systems/bound-tests-gate)
 aliases: []
 about_code:
@@ -99,7 +99,7 @@ summary: |-
   WHY:全域建置檔裡寫不進兩張清單的檔,用設定的那支路徑檢查逐檔問出來、另外點名並給出口(原因句與「接下來」印同一個常數;上層資料夾那條路帶條件,專案根的檔沒有這條路),擋下訊息不另抄一份路徑規則 [出處:代碼審 code-影響全部的建置檔改了要講 第一、二、三輪正確性席] [因:照規則手抄的一句話連兩輪被指出漏項(萬用字元、開頭空白、層數差一層),規則再改還會再漏] [不選:把手抄的那句規則寫得更全(規則一改又漏)] [test:t_e2e_gate_say_build_files]
   WHY:沒寫 exclude 時的預設排除從 src/test、src/androidTest 兩個資料夾放寬成「src 底下 test、androidTest 開頭接變體名的測試原始碼集」整個資料夾(testDebug、androidTestDemo、testFixtures 這類;不限副檔名、不要求語言資料夾;以 Test 結尾的 commonTest、androidUnitTest 不排除,因為沒有官方保證它不是產品風味的正式碼;規則見 [[Systems/gradle模組認法]]),排除範圍算在指紋裡,所以範圍裡本來就有這類資料夾的專案,工具升級後第一次推送指紋會變一次、要重跑一次實機,訊息是既有的「找不到這一版的通過紀錄」;已完成的 [[Projects/Android端到端驗收_計劃]] 與 [[Projects/多模組設定漏列模組要講_計劃]] 正文寫的「預設排除 src/test 與 src/androidTest」是當時的規格,範圍已由這一行放寬 [出處:[[Projects/原始碼集分類統一判測試_計劃]]] [因:改變體或跨平台測試資料夾裡的測試碼不會改到 App 畫面,卻被要求重跑實機;漏列模組檢查也把這些檔算成改到模組] [不選:要專案自己把每個測試原始碼集列進 exclude(那個鍵一寫預設排除就整個不用,而且只有前綴比對)] [代價:跨平台的 commonTest、androidUnitTest 這類測試資料夾照舊在驗收範圍,改測試也要重跑實機;專案宣告(source_sets)也不涵蓋實機驗收;不想因為改測試重跑實機,用 e2e.exclude] [test:t_srcset_callers]
   SEE:[[Systems/gradle模組認法]]
-  WHY:實機驗收的設定、素材與紀錄一律以 git 根為準,六個子指令站在子資料夾跑而設定在 git 根時擋下並印 git 根,不自動換資料夾 [出處:[[Projects/子資料夾裡的Gradle根_計劃]]] [因:Gradle 專案放 android/ 的版型下,站在子資料夾跑 check 會安靜回沒有要驗的,同一個提交在 git 根是另一個答案] [不選:替 .maestro 加可改位置的設定鍵——Maestro 自己的預設也是 repo 根;放進分派那支——這一帶各指令函式自己驗前提] [代價:code-loop check 帶 --repo 指到子資料夾時不經這一道] [test:t_e2e_wrong_root]
+  WHY:實機驗收的設定、素材與紀錄一律以 git 根為準,六個子指令站在子資料夾跑而設定在 git 根時擋下並印 git 根,不自動換資料夾;同一支判法 lumos macrobench 也借用(訊息換成講效能設定與門檻檔) [出處:[[Projects/子資料夾裡的Gradle根_計劃]]] [因:Gradle 專案放 android/ 的版型下,站在子資料夾跑 check 會安靜回沒有要驗的,同一個提交在 git 根是另一個答案] [不選:替 .maestro 加可改位置的設定鍵——Maestro 自己的預設也是 repo 根;放進分派那支——這一帶各指令函式自己驗前提] [代價:code-loop 的 --repo 指到子資料夾不經這一道,改由 code-loop 自己的入口擋下並點名 git 根] [test:t_e2e_wrong_root]
 verified_by:
   - "[[Verification/2026-10-25_端到端驗收實機初跑]]"
   - "[[Verification/2026-10-25_端到端驗收四塊實跑與情境實驗]]"
@@ -121,7 +121,7 @@ verified_by:
 
 - 實機驗收的設定(`.lumos/macrobench.json`)、素材(`.maestro`)與紀錄(`.lumos/e2e-records`)一律以 git 根為準;推送前那一道讀被推送的提交時也從 git 根算。
 - Gradle 專案不在 git 根(React Native 的 `android/`、單一倉庫的 `apps/mobile/android/`)時:`app_dirs`、`apk`、`results_dirs` 從 git 根寫起(`android/app`);`build`、`macrobench_cmd` 是在 git 根執行的殼層指令,自己切資料夾(`cd android && ./gradlew :app:assembleDebug`);`flows` 與 `.maestro`、`.lumos` 留在 git 根;`android/` 是帶 App 的建置根,它底下影響全部模組的建置檔(設定檔、根建置檔、`gradle.properties`、版本目錄、包裝器設定)要逐檔列進 `app_dirs` 或 `non_app_dirs`,不然下一次改到會被推送前擋下要人歸類。
-- 站在子資料夾跑 `lumos android-e2e` 的六個子指令、而設定在 git 根時,會擋下(回 2)並印 git 根的路徑:到那裡跑,或帶 `--repo <git 根>`。子資料夾自己有設定檔、git 根沒有設定檔、不是 git 專案時不擋(照舊)。
+- 站在子資料夾跑 `lumos android-e2e` 的六個子指令、而設定在 git 根時,會擋下(回 2)並印 git 根的路徑:到那裡跑,或帶 `--repo <git 根>`。子資料夾自己有設定檔、git 根沒有設定檔、不是 git 專案時不擋(照舊)。`lumos macrobench` 也借同一支判法(見 [[Systems/macrobenchmark-adapter]]),擋下那句裡「什麼以 git 根為準」由呼叫端各自傳。
 
 單源 [[Projects/子資料夾裡的Gradle根_計劃]]。
 

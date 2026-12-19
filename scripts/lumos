@@ -29134,14 +29134,24 @@ def _fix_check_template(env, rr, loop_id, round_id):
 
 def _fix_changed_tests(tree, changed, cache):
     """base..修正後改到的檔裡有沒有專案測試檔(用 _walk_test_files 那套判法:測試設定的副檔名、檔名錨、內容標記;不做測試名對檔)。
-    只在「標了已修但沒有改動」時才算,同一次核對算一次(cache)。判不了(設定讀不懂)當沒有,不接提示。"""
+    只在「標了已修但沒有改動」時才算,同一次核對算一次(cache)。走平台資料(load_platforms):每個平台用自己的根與測試設定各走一次、
+    取聯集(多平台寫法最上層沒有 test_profile 時原本會當成 C#,[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]]);逐平台各自判,
+    平台根在被核對的樹外的那個平台略過、不清空其他平台(呼叫端把它標成「釘不住版本」)。測試檔路徑相對被核對的樹。
+    壞設定到不了這裡(呼叫端先 load_platforms、讀不懂就回 2);外層的「算不出就當沒有」只為意外例外。"""
     if "tests" not in cache:
+        found = set()
         try:
-            root = Path(tree)
-            prof = load_test_profile(root)
-            cache["tests"] = {Path(p).resolve().relative_to(root.resolve()).as_posix() for p, _t in _walk_test_files(root, prof, with_path=True)}
+            root = Path(tree).resolve()
+            for pe in load_platforms(root)["platforms"].values():
+                try:
+                    proot = Path(os.path.realpath(str(pe.get("root") or root)))
+                    proot.relative_to(root)
+                    found |= {Path(p).resolve().relative_to(root).as_posix() for p, _t in _walk_test_files(proot, pe["profile"], with_path=True)}
+                except ValueError:   # 平台根(或它底下的檔經連結)在樹外:這個平台略過
+                    continue
         except Exception:
-            cache["tests"] = set()
+            found = set()
+        cache["tests"] = found
     return bool(cache["tests"] & set(changed))
 
 
@@ -57869,18 +57879,30 @@ def _macrobench_e2e_args_err(cfg, thresholds, results_dir, update_baseline):
     return _e2e_thresholds_err(cfg, thresholds)
 
 
-def _macrobench_mode(repo, as_json, update_baseline, stability_path=None, check_config=False, results_dir=None):
-    """lumos macrobench:讀專案自己跑出的 Macrobenchmark 結果檔,跟 .lumos/macrobench-baseline.json 比,只報變慢;
-    有 .lumos/macrobench-thresholds.json 時另判人裁的驗收門檻。
-    只提醒:有退步或沒達門檻也回 0;設定檔或門檻檔壞了回 2。不跑 Gradle、不接裝置。"""
-    import json
+def _macrobench_inputs(repo, update_baseline, stability_path, results_dir):
+    """lumos macrobench 開跑前的輸入:先判站錯資料夾(這裡沒有 macrobench.json、git 根有;跟實機驗收同一支判法,在讀任何東西之前),
+    再讀設定、門檻檔、穩定性檔與端到端參數。回 (cfg, thresholds, stab);任一不行就印擋下、回 None(呼叫端回 2)。"""
+    if _e2e_wrong_root_blocked(repo, what="效能設定與門檻檔"):
+        return None
     cfg, err = _macrobench_config(repo)
     thresholds, terr = _macrobench_thresholds(repo)
     stab, serr = _macrobench_stab_load(stability_path) if stability_path else (None, None)
     eerr = _macrobench_e2e_args_err(cfg, thresholds, results_dir, update_baseline) if not (err or terr) else None
     if err or terr or serr or eerr:
         _say_block(err or terr or serr or eerr)
+        return None
+    return cfg, thresholds, stab
+
+
+def _macrobench_mode(repo, as_json, update_baseline, stability_path=None, check_config=False, results_dir=None):
+    """lumos macrobench:讀專案自己跑出的 Macrobenchmark 結果檔,跟 .lumos/macrobench-baseline.json 比,只報變慢;
+    有 .lumos/macrobench-thresholds.json 時另判人裁的驗收門檻。
+    只提醒:有退步或沒達門檻也回 0;站錯資料夾、設定檔或門檻檔壞了回 2(_macrobench_inputs)。不跑 Gradle、不接裝置。"""
+    import json
+    got = _macrobench_inputs(repo, update_baseline, stability_path, results_dir)
+    if got is None:
         return 2
+    cfg, thresholds, stab = got
     if results_dir is not None:   # 端到端驗收:這次只讀這個目錄(不讀 results_dirs,免得吃到上次的舊結果);基準與門檻照舊用專案的
         cfg = dict(cfg or MACROBENCH_DEFAULTS, results_dirs=[str(Path(results_dir).resolve())])
     if check_config:
@@ -59520,13 +59542,15 @@ def _e2e_wrong_root(root):
         return None
 
 
-def _e2e_wrong_root_blocked(root):
-    """實機驗收六個子指令開頭各問一次:站錯資料夾就講該到哪裡跑、回 True(呼叫端回 2)。"""
+def _e2e_wrong_root_blocked(root, what="實機驗收的設定、素材(.maestro)與紀錄"):
+    """實機驗收六個子指令與 lumos macrobench(每一種模式)開頭各問一次:站錯資料夾就講該到哪裡跑、回 True(呼叫端回 2)。
+    what:「什麼以 git 根為準」那一段,各呼叫端講自己的東西(macrobench 傳效能設定與門檻檔;
+    [[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] 範圍 2)。"""
     top = _e2e_wrong_root(root)
     if top is None:
         return False
     _say_block(f"這裡({_nodehome_show(str(root))})沒有 .lumos/macrobench.json,它所在的 git 根({_nodehome_show(str(top))})有:"
-               f"實機驗收的設定、素材(.maestro)與紀錄都以 git 根為準,到那裡跑,或帶 --repo {_nodehome_show(str(top))}")
+               f"{what}都以 git 根為準,到那裡跑,或帶 --repo {_nodehome_show(str(top))}")
     return True
 
 
@@ -87442,6 +87466,39 @@ def _lens_hunks_base_ranges(repo_root, base_sha, head_sha, path, timeout=10):
     return ranges, pure_add, deleted
 
 
+def _lens_plat_index(root, cfg_json):
+    """鏡頭備援用的平台表:[(平台根相對 repo 根的前綴, 測試設定)…],前綴長的在前。只讀呼叫端給的起點版設定(_json_at_ref 只回物件、
+    不是物件回 None,呼叫端再換成空物件,所以 load_platforms 不會退回讀工作樹);載入時收起標準錯誤、還原「平台根不存在只講一次」記號(比照 _unseen_decl、_kill_cfg_load:
+    分支刪了平台資料夾不誤印、派工掛鉤的輸出不混進警告)。前綴用 _choice_plat_prefix(兩邊解連結、不要求資料夾存在、根在 repo 外回 None
+    =那個平台不參與)。設定寫錯(未知 profile、兩個平台沒寫預設)時 load_platforms 丟例外,交呼叫端印「略(算不出)」。"""
+    import contextlib
+    import io
+    warned = set(_PLATFORM_ROOT_WARNED)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            pd = load_platforms(Path(root), cfg=cfg_json)
+    finally:
+        _PLATFORM_ROOT_WARNED.clear()
+        _PLATFORM_ROOT_WARNED.update(warned)
+    out = []
+    for pe in pd["platforms"].values():
+        pre = _choice_plat_prefix(root, pe)
+        if pre is not None:
+            out.append((pre, pe["profile"]))
+    return sorted(out, key=lambda x: -len(x[0]))
+
+
+def _lens_test_method_re(plats, path):
+    """一支 base 樹測試檔(相對 repo 根)→ 它所屬平台的測試方法寫法;沒有平台的根包含它、副檔名又屬於那個平台 → None(不抽)。
+    plats 是 _lens_plat_index 的結果(前綴長的在前):根包含它、副檔名也屬於它的平台裡取前綴最長的(最近的包含根;同一層放兩種語言的
+    平台時各認各的副檔名;[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] 範圍 1)。每支檔只歸一個平台、只抽一次。"""
+    ext = "." + _testmap_ext(path)
+    for pre, prof in plats:
+        if path.startswith(pre) and ext in {str(e).lower() for e in (prof.get("exts") or ())}:
+            return prof["method_re"]
+    return None
+
+
 def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_modes, deadline, cache_note=""):
     """固定席 0 篇時的既有相依三格。全部只用 base 樹;每格算完即定稿;超時保留已算好的格。
     回 (lines, status, meta)。"""
@@ -87460,15 +87517,14 @@ def _lens_fallback(root, base_sha, head_sha, changed_files, base_tree, base_mode
     # base 版設定(不讀工作樹)
     cfg_json = _json_at_ref(root, base_sha, ".lumos/config.json") or {}
     coch_json = _json_at_ref(root, base_sha, ".lumos/cochange.json")
-    # ---- 格 1:受影響測試(方法級;新算法=_testmap_is_test 檔集 + profile method_re 擷取)----
+    # ---- 格 1:受影響測試(方法級;新算法=_testmap_is_test 檔集 + 那支檔所屬平台的 method_re 擷取)----
     try:
-        prof = load_test_profile(root, cfg=cfg_json)
-        method_re = prof["method_re"]
-        test_files = [p for p in base_tree if _testmap_is_test(p)]
+        plats = _lens_plat_index(root, cfg_json)
+        test_files = [(p, re_) for p in base_tree if _testmap_is_test(p) for re_ in [_lens_test_method_re(plats, p)] if re_ is not None]
         method_total = 0; hits = {}   # (file, method) -> count
         per_file_hits = {f: 0 for f in in_base}
         tokens = {f: ([f] + ([Path(f).name] if Path(f).suffix else [])) for f in in_base}
-        for tf in test_files:
+        for tf, method_re in test_files:
             if left() < 2: raise TimeoutError
             sh = gt("show", f"{base_sha}:{tf}", quote=True)
             if sh is None or sh.returncode != 0: continue
@@ -106254,6 +106310,13 @@ def cmd_code_loop(subcmd, note=None, repo=None, as_json=False, diff_range=None, 
         repo_root = Path(repo)
         if not repo_root.is_dir():
             print(f"擋下:--repo 指的不是目錄: {repo}", file=sys.stderr)
+            return 2
+        # 子資料夾不是 repo 根:範圍、各道判定都會算錯,pass/skip 還會把留痕寫進子資料夾。擋在所有子指令共用的入口
+        # (_git_toplevel:根回原路徑、子資料夾回 git 根、問不出來回 None=放行;[[Projects/多平台寫法讀設定與站錯資料夾小修_計劃]] 範圍 2)
+        top = _git_toplevel(repo_root)
+        if top is not None and top != repo_root:
+            _say_block(f"--repo 指的({_nodehome_show(str(repo))})是 git 工作樹裡的子資料夾,不是最上層;最上層在 {_nodehome_show(str(top))}:"
+                       f"到那裡跑,或帶 --repo {_nodehome_show(str(top))}")
             return 2
     else:
         repo_root = None
