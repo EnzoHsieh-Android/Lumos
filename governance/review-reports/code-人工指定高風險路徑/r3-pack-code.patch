@@ -1,0 +1,710 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 5a0bd5600..dd7c2f034 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -414,20 +414,23 @@ jobs:
+         # 的對抗審查閘與表態閘(2026-09-09)沒人補查,繞過零留痕。本步在 push 事件重算 pitfalls tier/適用題並比對留痕:
+         # rc1=高風險 diff 無 pass/skip 留痕 → CI 紅(可見的痕跡;ci-wait/ci-log 會收到)。
+         if: github.event_name == 'push'
+         env:
+           LUMOS_SKIP_BOUND_TESTS: "1"   # 受波及合約測試在本機 pre-push 真跑;CI 的全套在 shards 工作同時跑當後盾,這裡不重跑
+           BEFORE: ${{ github.event.before }}
+           SHA: ${{ github.sha }}
+           BRANCH: ${{ github.ref_name }}
+         run: |
+           # 前一版原樣交給 lumos(40 個 0 或本機找不到時它自己判起點,跟 note-shape 那步同一支判法;找不到主線時代碼審這道照舊用空樹、不截上線點)
++          # 先補本機 main:推功能分支時取出來只有 origin/main,沒有本機 main 的話敏感路徑清單讀的是範圍起點、跟本機推送前讀的分岔點那一版不同
++          # (Projects/人工指定高風險路徑_計劃〈做法〉2)
++          git show-ref -q --verify refs/heads/main || git branch --track main origin/main || true
+           [ -n "$BEFORE" ] || BEFORE=0000000000000000000000000000000000000000
+           echo "range: $BEFORE..$SHA branch=$BRANCH"
+           python scripts/lumos code-loop check --diff "$BEFORE..$SHA" --at-sha "$SHA" --branch "$BRANCH" --repo . || {
+             rc=$?
+             if [ "$rc" -eq 1 ]; then
+               echo "::error::code-loop check 擋下(原因在上面:合約測試紅 / 效能檢核題沒表態 / 高風險代碼無審查留痕 / 安全證據不合格)——本機 pre-push 被繞過(--no-verify)或留痕失效;照上面 check 印的指令補留痕(dispositions / pass --loop <編號> --note / skip --note)後重推"
+               exit 1
+             fi
+             exit "$rc"
+           }
+diff --git a/scripts/hooks/pre-push b/scripts/hooks/pre-push
+index 46e4bdd5d..204ef9c5d 100755
+--- a/scripts/hooks/pre-push
++++ b/scripts/hooks/pre-push
+@@ -597,21 +597,21 @@ for _ppl in ${_PP_LINES+"${_PP_LINES[@]}"}; do
+   pf_json="$("$PY" "$GRAPHCTL" pitfalls --diff "$_brange" --no-lint --json --repo "$REPO_ROOT" ${_pf_extra+"${_pf_extra[@]}"} 2>/dev/null || true)"
+   _tier_high=0
+   printf '%s' "$pf_json" | grep -q '"tier": *"high"' && _tier_high=1
+   _SUITE_SEEN=1
+   _suite_this="full"
+   printf '%s' "$pf_json" | grep -q '"suite": *"docs"' && _suite_this="docs"
+   printf '%s' "$pf_json" | grep -q '"suite_graph": *true' && _SUITE_GRAPH=1
+   if [[ "$_tier_high" -eq 1 ]]; then
+     {
+       echo ""
+-      echo "提醒:這次推送的程式碼裡有高風險寫法(像是沒包交易的寫入、沒關的檔案控制代碼、沒限流的外部呼叫),tier=high。"
++      echo "提醒:這次推送的風險分級是最高級(tier=high);為什麼升級,看下面 tier 那行括號裡的理由。"
+       echo "命中的地方列在下面:"
+       "$PY" "$GRAPHCTL" pitfalls --diff "$_brange" --no-lint --repo "$REPO_ROOT" 2>/dev/null | sed 's/^/    /'
+       echo ""
+     } >&2
+   fi
+   # 留痕座標綁 remote_ref 目的地:refs/heads/* → 分支:★無條件★叫 check(表態閘 2026-09-09,Projects/棧別提問表態閘_計劃 S7):
+   # 安全證據 / Android 端到端驗收 / 合約測試紅 / 有適用題表態不完整 / 新增告警 / tier=high 無留痕,各道判定各自出各自的訊息、由 check 印
+   # ——這裡不再自己寫死「跑一輪代碼審」文案、也不再把它的輸出丟 /dev/null(r3 正確性席 C3)。非 heads → advisory。
+   # 雙向門放行(Projects/雙向門放行_計劃 S11–S14/S21):這次範圍碰到、仍 doing、有雙向門留痕的計劃,留痕裡的測試全綠才准推;
+   # 留痕過期(條款或它連到的節點變了)也擋。風險低計劃不派設計審,這裡是它唯一的閘;lumos 算不出範圍/索引就 fail-open 放行(rc≠1;128 以上是被中斷,停下)。
+diff --git a/scripts/lumos b/scripts/lumos
+index fa9358924..9d8b1e16b 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -58448,25 +58448,27 @@ def _e2e_owners(f, feats, index=None):
+     """改到的檔 f 屬於哪些功能(paths 包住它,或某個情境的 flows 列了它)→ 功能名清單(照對照表的順序);
+     --changed、推送前判定與涵蓋報告共用。index 給了就用 _e2e_owner_index 先建好的那份。
+     paths 包住 f = f 本身或它的某一層上層目錄就是那條路徑(同 _e2e_under 的整段比對)。"""
+     by_path, by_flow, order, maxd = index or _e2e_owner_index(feats)
+     hit = set(by_flow.get(_e2e_norm(f), ()))
+     for pre in _e2e_prefixes(f, maxd):
+         hit |= by_path.get(pre, set())
+     return [fn for fn in order if fn in hit]
+ 
+ 
+-def _ls_tree_items(root, rev, spec=None, timeout=120):
++def _ls_tree_items(root, rev, spec=None, timeout=120, recursive=True):
+     """`git ls-tree -r -z --full-tree <rev>`(給 spec 就帶 --literal-pathspecs 與 pathspec 只列範圍內)→ {路徑位元組: (模式, 物件編號)},
+     一般檔、符號連結、子模組都收;git 失敗、逾時或有一行解析不了 → None。_e2e_fingerprint 與覆蓋快取指紋(_choice_cov_key)共用這一份解析
+-    (代碼審 code-選擇點覆蓋快取看內容 r1 架構對齊 a1:不另寫 ls-tree 解析;_nodehome_list 不給模式、只給一般檔的編號,所以不用它)。"""
+-    args = ["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", rev, "--", *spec] if spec else ["ls-tree", "-r", "-z", "--full-tree", rev]
++    (代碼審 code-選擇點覆蓋快取看內容 r1 架構對齊 a1:不另寫 ls-tree 解析;_nodehome_list 不給模式、只給一般檔的編號,所以不用它)。
++    recursive=False(_git_path_precheck 用):不帶 -r,pathspec 指到資料夾時只列那個資料夾自己一筆(模式 040000),不把底下整棵子樹列進記憶體。"""
++    flags = ["ls-tree", *(["-r"] if recursive else []), "-z", "--full-tree", rev]
++    args = ["--literal-pathspecs", *flags, "--", *spec] if spec else flags
+     raw = _nodehome_git(root, *args, timeout=timeout)
+     if raw is None:
+         return None
+     items = {}
+     for ent in raw.split(b"\0"):
+         if not ent:
+             continue
+         meta, _, pb = ent.partition(b"\t")
+         try:
+             mode, _typ, oid = meta.decode().split()
+@@ -79818,40 +79820,46 @@ _ARCH_TARGET_STARVED = "(目標架構)⚠ {n} 個目標節點的規則沒附(字
+ # 宣告的 path/node 帶這種字元算壞宣告;命中檔照樣算進目標組(不偷偷踢出去),輸出一律經 _kill_esc 變成看得見的 \uXXXX。
+ _ARCH_TARGET_GIT_FAIL = "讀不到這一版的 .lumos/config.json(git 失敗),目標規則這次不附,宣告範圍內的檔照鄰居審"
+ 
+ 
+ def _config_glob_error(pat):
+     """設定檔裡路徑樣式的共用檢查(review_roles、arch_targets 同一支):不合法回 True。
+     不能空白、不能以 ./ 或 / 開頭、不能有反斜線——git 給的路徑永遠是相對、正斜線,這些樣式永遠命中不了任何檔。"""
+     return not isinstance(pat, str) or not pat.strip() or pat.startswith(("./", "/")) or "\\" in pat
+ 
+ 
++def _glob_too_wide(pat):
++    """路徑樣式太寬 → True:沒有斜線,或第一段有萬用字元(**、**/*.php、*.cs 這類等於整個 repo 或整個語言)。
++    目標架構宣告與敏感路徑宣告共用(Projects/人工指定高風險路徑_計劃〈做法〉1:原本是 _arch_targets_config 裡的一行判斷)。"""
++    return "/" not in pat or any(ch in pat.split("/", 1)[0] for ch in "*?[")
++
++
+ def _arch_targets_config(data, unreadable=False):
+     """data=設定檔內容(dict 或 None=沒有這個檔);unreadable=檔在、原文提到 arch_targets,但讀不懂(壞 JSON、非 UTF-8)。
+     回 (rules, warnings),rules=[(樣式, 節點或 "none")],都轉 NFC。
+     ★警告只寫第幾條與固定原因,不回填專案寫的值★(同 review_roles:目標段會進派工詞,回填等於讓被審專案往指令區塞字)。"""
+     tail = ";這次整份不用,全部照鄰居審"
+     if unreadable:
+         return [], [".lumos/config.json 讀不懂,arch_targets" + tail]
+     v = data.get("arch_targets") if isinstance(data, dict) else None
+     if v is None:
+         return [], []
+     if not isinstance(v, list):
+         return [], [f"arch_targets {_ARCH_TARGET_SHAPE}" + tail]
+     rules = []
+     for i, item in enumerate(v, 1):
+         if not isinstance(item, dict) or set(item) != {"path", "node"}:
+             return [], [f"arch_targets 第 {i} 條形狀不對({_ARCH_TARGET_SHAPE})" + tail]
+         pat, node = item["path"], item["node"]
+         if _config_glob_error(pat):
+             return [], [f"arch_targets 第 {i} 條的 path 不合法(不能空白、不能以 ./ 或 / 開頭、不能有反斜線)" + tail]
+-        if _path_special_chars(pat) or "/" not in pat or any(ch in pat.split("/", 1)[0] for ch in "*?["):
++        if _path_special_chars(pat) or _glob_too_wide(pat):
+             # **、**/*.php、*.cs 這類:比對時開頭 **/ 會被去掉再試,等於整個 repo 或整個語言——變相的全域開關
+             return [], [f"arch_targets 第 {i} 條的 path 太寬或有控制字元(第一段要是寫死的資料夾名、而且至少兩段)" + tail]
+         if not isinstance(node, str) or _path_special_chars(node) or not (
+                 node == "none" or (node.startswith("Systems/") and len(node) > len("Systems/")
+                                    and not node.endswith(".md") and "\\" not in node)):
+             return [], [f"arch_targets 第 {i} 條的 node 不合法(要是 none 或 Systems/<名>,不帶 .md、不能有控制字元)" + tail]
+         rules.append((nfc(pat), nfc(node)))
+     return rules, []
+ 
+ 
+@@ -79898,29 +79906,33 @@ def _lens_trusted_ref(root, base, deadline=None):
+     if ml is None:
+         return None, "no-mainline"
+     r = _lens_git_dl(root, "merge-base", base, ml[1], deadline=deadline)
+     if r is None:
+         return None, "git-failed"
+     if r.returncode == 0 and r.stdout.strip():
+         return r.stdout.strip(), None
+     return None, ("no-common-ancestor" if r.returncode == 1 else "git-failed")
+ 
+ 
+-def _trusted_decl_ref(root, base, no_mainline_reads_base=True, why_text=None, deadline=None):
++def _trusted_decl_ref(root, base, no_mainline_reads_base=True, why_text=None, deadline=None, with_why=False):
+     """呼叫端用的那一層:回 (要讀的版本或 None, 要附的說明或 None)。
+     沒有主線時:分級、推送檢查、角色鏡頭照舊讀起點(no_mainline_reads_base=True;分級只標檔、不貼規則),
+     派工鏡頭不讀(False:照讀起點會附上被審分支寫的規則,r3 COR3-1)。沒有共同祖先、git 失敗附 why_text 那份說明(預設目標架構那份)。
+-    不讀起點時,why_text 有 no-mainline 那句就附上(choice.skip_dirs 用,代碼審 r2:主線不叫 main/master 時要看得到原因);預設那份沒有,照舊不出聲。"""
++    不讀起點時,why_text 有 no-mainline 那句就附上(choice.skip_dirs 用,代碼審 r2:主線不叫 main/master 時要看得到原因);預設那份沒有,照舊不出聲。
++    with_why=True(敏感路徑宣告用):多回第三格原因碼(_lens_trusted_ref 的那幾個,有分岔點時是 None)——讀起點的那條路也回 no-mainline,
++    呼叫端照原因碼自己分支、自己寫理由句,不拿說明文字反查。預設不帶,既有呼叫端拿到的還是兩格。"""
+     ref, why = _lens_trusted_ref(root, base, deadline=deadline)
+     if why == "no-mainline":
+-        return (base, None) if no_mainline_reads_base else (None, (why_text or _TRUSTED_REF_WHY).get(why))
+-    return ref, (why_text or _TRUSTED_REF_WHY).get(why)
++        out = (base, None) if no_mainline_reads_base else (None, (why_text or _TRUSTED_REF_WHY).get(why))
++    else:
++        out = ref, (why_text or _TRUSTED_REF_WHY).get(why)
++    return (*out, why) if with_why else out
+ 
+ 
+ def _arch_targets_at(root, ref):
+     """讀某個版本的 arch_targets。讀法同 review_roles(_json_at_ref 讀那一版、cat-file 分辨「檔在但讀不懂」),另要嚴格 UTF-8。
+     ★讀不懂時只有原文提到 arch_targets 才警告★(代碼審 r1 COR-8):沒宣告的專案設定壞掉,架構對齊段不該多東西。
+     ★git 本身失敗(逾時、指令不在)回一句警告★(r1 COR-7):不當成沒宣告,不然範圍內的新寫法會被悄悄改回比鄰居。回 (rules, warnings)。"""
+     cfg, state = _lumos_config_at_ref(root, ref, strict=True)
+     if state == "ok":
+         return _arch_targets_config(cfg)
+     if state == "git-failed":
+@@ -81445,25 +81457,396 @@ def _pitfall_tier_review_lines(tier):
+     """pitfalls 人可讀輸出在 tier 那行下面印的「這級仍要代碼審:派誰」——席位清單從應派名冊 _TIER_ROSTER[("code", tier)] 讀,
+     標示照 loop next 的 _REQUIREMENT_LABEL(沒有的就印原值),不在這裡另寫一份。名冊沒有這個分級就不印。"""
+     ros = _TIER_ROSTER.get(("code", tier)) if tier else None
+     if not ros:
+         return []
+     seats = "、".join(f"{s['slot']}({_REQUIREMENT_LABEL.get(s['requirement'], s['requirement'])})" for s in ros["seats"])
+     return [f"  這級仍要代碼審:{seats}",
+             f"  開審:lumos loop next code-<編號> --tier {tier} --orchestrator claude"]
+ 
+ 
+-def _pitfall_tier(claims, files, repo_root, diff_range):
++# ── 專案宣告的敏感路徑(Projects/人工指定高風險路徑_計劃):改到清單裡的檔、或改到清單本身,分級升 high ──
++_RISK_PATHS_REL = ".lumos/risk-paths.json"
++_RISK_PATHS_MAX_PATTERNS = 200          # 清單最多幾條
++_RISK_PATHS_MAX_BYTES = 256 * 1024      # 宣告檔最多幾位元組;超過就不讀內容
++_RISK_PATHS_MATCH_MAX = 2_000_000       # 改動檔數乘樣式數超過就不逐支比、當成改到(5 萬支檔乘 200 條實測 11.5 秒,推送前不能沒有上限)
++_RISK_PATHS_HITS_MAX = 50               # JSON 的 hits 最多列幾筆(掛鉤把整份 JSON 收進殼層變數;總數另放 hits_total)
++_RISK_PATHS_MAINLINE_MAX = 8            # 補讀主線頂端時最多幾個不同的提交(每個要三次 git 呼叫);超過就不逐版讀、照讀不出那一類處理
++_RISK_PATHS_NO_FORK = ("no-common-ancestor", "shallow", "git-failed")   # 算不出跟主線分岔點的那三種原因碼(也是 _RISK_PATHS_FALLBACK_TEXT 的鍵)
++_RISK_PATHS_BAD_KIND = "那個路徑不是一般檔案(符號連結、資料夾、子模組都不收)"
++_RISK_PATHS_BAD_PARENT = "所在的資料夾是符號連結或解析後不在專案裡(不順著連結讀)"
++_RISK_PATHS_BAD_SIZE = f"檔案超過 {_RISK_PATHS_MAX_BYTES // 1024} KiB"
++_RISK_PATHS_BAD_JSON = "不是 UTF-8 的 JSON 物件"
++# 「當成改到」那幾種的理由句({src}=讀的是哪一版、{bad}=讀不懂的原因或例外名);算不出可信版本的那幾種另由 _risk_paths_fallback_reason 組
++_RISK_PATHS_UP_TEXT = {
++    "unreadable": "敏感路徑宣告檔讀不懂({bad};{src}),當成改到",
++    "names-unknown": "列不出這次改了哪些檔(git diff --name-only 失敗)、敏感路徑清單不是空的({src}),當成改到",
++    "too-many": "改動檔太多、不逐支比敏感路徑清單,當成改到",
++    "error": "敏感路徑判定出錯({bad})、工作目錄有宣告檔,當成改到",
++}
++_RISK_PATHS_FALLBACK_TEXT = {
++    "no-common-ancestor": "算不出敏感路徑清單該讀哪一版(起點跟主線沒有共同祖先)",
++    "shallow": "算不出敏感路徑清單該讀哪一版(本機是淺層複製、分岔點算不出)",
++    "git-failed": "算不出敏感路徑清單該讀哪一版(算分岔點時 git 失敗或逾時)",
++    "decl-git-failed": "可信版本的敏感路徑宣告檔 git 讀不出",
++    "too-many-mainlines": f"主線候選太多(超過 {_RISK_PATHS_MAINLINE_MAX} 個)、不逐版補讀敏感路徑清單",
++}
++
++
++def _git_path_precheck(root, ref, rel):
++    """某個版本裡 rel 這個路徑的種類、物件編號與大小 → (種類, 物件編號, 大小);git 失敗或逾時回 None(呼叫端當成 git 讀不出、不往下讀——
++    往下讀會被 _lumos_config_at_ref 當成那版沒有)。種類:"missing"(那一版沒有這個路徑)/ "file"(一般檔案:模式 100644 或 100755)/
++    "other"(符號連結、資料夾、子模組等;cat-file -s 對符號連結與資料夾照樣回大小,分不出來,所以看 ls-tree 印的模式)。
++    列樹走既有的 _ls_tree_items(不另寫 ls-tree 解析)、不遞迴:只要那個路徑自己那一筆,它是塞滿檔案的資料夾時也只列到一筆
++    (遞迴列會把整棵子樹收進記憶體,10 萬支檔約 50 MB)。
++    只有一般檔案才查大小:子模組的物件不在上層庫,對它查大小 git 會失敗、會被誤判成 git 讀不出。其餘種類物件編號與大小可能是 None。
++    獨立一支,日後別的宣告檔要補種類與大小的檢查接這裡。"""
++    items = _ls_tree_items(root, ref, [rel], timeout=20, recursive=False)
++    if items is None:
++        return None
++    if not items:
++        return "missing", None, None
++    mode, oid = items.get(os.fsencode(rel), ("", None))
++    if mode not in ("100644", "100755"):
++        return "other", oid, None
++    sz = _lens_git(root, "cat-file", "-s", oid)
++    if sz is None or sz.returncode != 0:
++        return None
++    return "file", oid, int(sz.stdout)
++
++
++def _risk_path_norm(pat):
++    """樣式正規化:轉 NFC;結尾是斜線的資料夾寫法(src/Payments/)補成 src/Payments/**。"""
++    p = nfc(pat)
++    return p + "**" if p.endswith("/") else p
++
++
++def _risk_path_glob_error(pat):
++    """敏感路徑的一條樣式不合規則 → 回原因(固定句,不回填專案寫的值);合規回 None。只收比法講得清楚的寫法,
++    過了這一關,比對就完全是 _glob_first_match 既有的行為(不替敏感路徑另寫比法)。"""
++    if _config_glob_error(pat) or pat != pat.strip():
++        return "不合法(不能空白、開頭結尾不能帶空白、不能以 ./ 或 / 開頭、不能有反斜線)"
++    p = _risk_path_norm(pat)
++    if _path_special_chars(p) or any(ch in p for ch in "[]{}") or p.startswith("!"):
++        return "有不收的字元(控制字元、方括號、大括號、開頭的驚嘆號;這幾種在這裡只會照字面或字元集比,不是你要的意思)"
++    segs = p.split("/")
++    if any(s in ("", ".", "..") for s in segs):
++        return "有連續斜線、單獨一個點或兩個點的一段(git 的路徑不會有這種段,寫了永遠比不到)"
++    if any("**" in s and (s != "**" or i not in (0, len(segs) - 1)) for i, s in enumerate(segs)):
++        return "的雙星號只能是完整的一段、而且只能在開頭(**/)或結尾(/**);中間要任意深度就改用開頭的 **/,或分成兩條"
++    if _glob_too_wide(p[3:] if p.startswith("**/") else p):
++        return "太寬(第一段要是寫死的資料夾名、而且至少兩段;開頭可以多一個 **/)"
++    return None
++
++
++def _risk_paths_shape(data):
++    """宣告檔內容的形狀檢查(讀版本與讀工作目錄共用)→ (正規化後的樣式清單, None) 或 (None, 讀不懂的原因)。
++    只收 {"paths": [樣式…]}:頂層不是物件、沒有 paths、有別的鍵、paths 不是清單、超過條數上限、任一條不過,整份算讀不懂。"""
++    if not isinstance(data, dict) or set(data) != {"paths"} or not isinstance(data["paths"], list):
++        return None, '形狀不對(要是 {"paths": [樣式…]},不能有別的鍵)'
++    if len(data["paths"]) > _RISK_PATHS_MAX_PATTERNS:
++        return None, f"超過 {_RISK_PATHS_MAX_PATTERNS} 條"
++    out = []
++    for i, pat in enumerate(data["paths"], 1):
++        err = _risk_path_glob_error(pat)
++        if err:
++            return None, f"第 {i} 條{err}"
++        out.append(_risk_path_norm(pat))
++    return out, None
++
++
++def _risk_paths_ref_json(root, ref):
++    """讀某個版本的宣告檔 → (內容或 None, 狀態, 讀不懂的原因)。先預檢種類與大小,過了才走 _lumos_config_at_ref(嚴格 UTF-8、容許開頭 BOM)。"""
++    pre = _git_path_precheck(root, ref, _RISK_PATHS_REL)
++    if pre is None:
++        return None, "git-failed", ""
++    kind, _oid, size = pre
++    if kind == "missing":
++        return None, "missing", ""
++    if kind != "file":
++        return None, "unreadable", _RISK_PATHS_BAD_KIND
++    if size > _RISK_PATHS_MAX_BYTES:
++        return None, "unreadable", _RISK_PATHS_BAD_SIZE
++    data, state = _lumos_config_at_ref(root, ref, strict=True, rel=_RISK_PATHS_REL)
++    return data, state, (_RISK_PATHS_BAD_JSON if state == "unreadable" else "")
++
++
++def _risk_paths_worktree_json(root):
++    """讀工作目錄的宣告檔 → (內容或 None, 狀態, 讀不懂的原因)。那個路徑有東西就算存在(懸空的符號連結也算);開檔與讀內容走既有的
++    _regular_own_fd(不跟符號連結、不卡在管線、開檔後判一般檔案;只讀不寫所以不查擁有者)與 _read_fd_capped(最多讀到大小上限加一),
++    開不了或不是一般檔案算讀不懂。解碼同讀版本那條路(嚴格 UTF-8、剝開頭 BOM;超深巢狀丟的 RecursionError 也算讀不懂,同 _json_at_ref)。
++    開檔前先過共用的 _repo_path_unsafe(_regular_own_fd 只擋最後一層的符號連結):.lumos 那一層是符號連結時不順著它讀到別處的清單,
++    算讀不懂;宣告檔本身是符號連結照舊講不是一般檔案。那支檢查逐層看時丟的 OSError 不在這裡接,由 _risk_paths_safe 收。"""
++    import json as _j
++    p = Path(root) / _RISK_PATHS_REL
++    if not os.path.lexists(p):
++        return None, "missing", ""
++    unsafe = _repo_path_unsafe(root, _RISK_PATHS_REL)
++    if unsafe:
++        return None, "unreadable", (_RISK_PATHS_BAD_KIND if unsafe[1] == p else _RISK_PATHS_BAD_PARENT)
++    fd = _regular_own_fd(p, os.O_RDONLY, require_owner=False)
++    if fd is None:
++        return None, "unreadable", _RISK_PATHS_BAD_KIND
++    try:
++        raw = _read_fd_capped(fd, _RISK_PATHS_MAX_BYTES)
++        if len(raw) > _RISK_PATHS_MAX_BYTES:
++            return None, "unreadable", _RISK_PATHS_BAD_SIZE
++        return _j.loads(raw.decode("utf-8").lstrip("\ufeff")), "ok", ""
++    except (OSError, ValueError, RecursionError):
++        return None, "unreadable", _RISK_PATHS_BAD_JSON
++    finally:
++        os.close(fd)
++
++
++def _risk_paths_at(root, ref):
++    """讀宣告只有這一支:某個版本(ref 給空值就讀工作目錄;參數形狀同 _residual_index_read_at)的 .lumos/risk-paths.json
++    → (樣式清單(NFC), 狀態, 讀不懂的原因)。狀態同 _arch_legacy_at 那四種:ok / missing / unreadable / git-failed;不是 ok 時清單是空的。"""
++    data, state, bad = _risk_paths_ref_json(root, ref) if ref else _risk_paths_worktree_json(root)
++    if state != "ok":
++        return [], state, bad
++    paths, err = _risk_paths_shape(data)
++    return ([], "unreadable", err) if paths is None else (paths, "ok", "")
++
++
++def _risk_paths_new(**kw):
++    """敏感路徑結果物件的空白底(鍵的意思見 _risk_paths_result)。"""
++    return {"state": "missing", "why": "", "ref": "", "hits": [], "hits_total": 0, "list_changed": False, **kw}
++
++
++def _risk_paths_show(s):
++    """檔名、版本這類外來文字放進理由句與 JSON 之前的跳脫(名字出口那一組:連看不見的填充字與寬字元一起處理)。"""
++    return _kill_esc(s, hidden=True, wide=True)
++
++
++def _risk_paths_touches_other(names):
++    """這次範圍有沒有改到簿記檔與卷證資料夾以外的檔;檔名列不出來(None)當成有。只提交帳本的推送不因清單讀不出被卡成 high。"""
++    return names is None or any(not (f in _BOOKKEEPING_FILES or f.startswith(_BOOKKEEPING_DIRS)) for f in names)
++
++
++def _risk_paths_is_shallow(repo_root):
++    """本機是不是淺層複製(既有的 _git_is_shallow,照既有呼叫端給逾時上限);逾時當成不是。"""
++    try:
++        return _git_is_shallow(repo_root, timeout=20)
++    except subprocess.TimeoutExpired:
++        return False
++
++
++def _risk_paths_assume(res, paths, state, names, kind):
++    """「終點那一版有清單就當成改到」這條保守判斷(只有這一份;_risk_paths_fallback 與 _risk_paths_result 算不出分岔點那條路共用):
++    那一版讀到而且清單不是空的、或讀不懂,而且這次不是只改簿記檔 → 記成當成改到(kind 是 _RISK_PATHS_FALLBACK_TEXT 的鍵)。"""
++    if (paths or state == "unreadable") and _risk_paths_touches_other(names):
++        res["_up"] = kind
++
++
++def _risk_paths_fallback(repo_root, res, head, names, kind):
++    """宣告檔 git 讀不出、或主線頂端列不出來時(kind 是 _RISK_PATHS_FALLBACK_TEXT 的鍵):改看範圍終點那一版(head 給空值就是工作目錄)的宣告檔,
++    終點那一版 git 又失敗就看工作目錄那支。讀到而且清單不是空的、或讀不懂 → 當成改到;沒有宣告檔或清單是空的 → 不升。
++    比「起點是空樹」嚴:空樹是真的沒有更早的版本,這幾種是有但找不到,所以只要專案有清單就當成改到、不逐條比。"""
++    got, ref = _risk_paths_at(repo_root, head), head or "worktree"
++    if got[1] == "git-failed":
++        got, ref = _risk_paths_at(repo_root, None), "worktree"
++    paths, state, bad = got
++    res.update(state=state, ref=_risk_paths_show(ref), _bad=bad)
++    _risk_paths_assume(res, paths, state, names, kind)
++    return res
++
++
++def _risk_paths_match(res, paths, names):
++    """清單讀到之後:拿改動檔名(NFC)逐條比 _glob_first_match,不排除任何路徑(測試、簿記、文件都照清單比)。結果寫進 res。"""
++    if not paths:
++        return res
++    if names is None:
++        res["_up"] = "names-unknown"
++    elif len(names) * len(paths) > _RISK_PATHS_MATCH_MAX:
++        res["why"] = "too-many"
++        if _risk_paths_touches_other(names):
++            res["_up"] = "too-many"
++    else:
++        hits = [f for f in names if _glob_first_match(nfc(f), paths) is not None]
++        res.update(hits=[_risk_paths_show(f) for f in hits[:_RISK_PATHS_HITS_MAX]], hits_total=len(hits))
++    return res
++
++
++def _risk_paths_mainline_tips(repo_root):
++    """本機找得到的每一個主線頂端 → (完整提交編號清單(去重、保序), None);查詢時 git 失敗或逾時回 ([], "decl-git-failed"),
++    不同的提交超過 _RISK_PATHS_MAINLINE_MAX 個回 ([], "too-many-mainlines")(第二格是 _RISK_PATHS_FALLBACK_TEXT 的鍵)。
++    候選:main 與 master 的上游(_push_mainlines 不給遠端名時列的那兩個)、本機 main、master(_push_rev 解),
++    以及每個遠端的 HEAD、main、master(一次 for-each-ref,樣式裡的星號不跨斜線,遠端底下更深一層的分支不算)。
++    為什麼不直接用既有那兩支:_mainline_ref 只回第一個找得到的(本機 main 落後時拿不到別的);_push_mainlines 的遠端候選
++    要呼叫端給這次推的是哪個遠端,分級指令不知道,所以只重用它不帶遠端名的那一半,遠端的部分改成不分遠端全列。"""
++    ups, err = _push_mainlines(repo_root, None, None)
++    if err:
++        return [], "decl-git-failed"
++    shas = [sha for _name, sha in ups]
++    for cand in ("main", "master"):
++        sha, failed = _push_rev(repo_root, cand)
++        if failed:
++            return [], "decl-git-failed"
++        if sha:
++            shas.append(sha)
++    r = _lens_git(repo_root, "for-each-ref", "--format=%(objectname)", "refs/remotes/*/HEAD", "refs/remotes/*/main", "refs/remotes/*/master")
++    if r is None or r.returncode != 0:
++        return [], "decl-git-failed"
++    shas = list(dict.fromkeys([*shas, *r.stdout.split()]))
++    return ([], "too-many-mainlines") if len(shas) > _RISK_PATHS_MAINLINE_MAX else (shas, None)
++
++
++def _risk_paths_extra_refs(repo_root, base, why, primary):
++    """主要那一版之外還要補讀哪幾版 → ([(完整提交編號, 理由句裡的叫法)], None);算不出來回 ([], _RISK_PATHS_FALLBACK_TEXT 的鍵)。
++    清單只讀一版時,那一版可能是舊的(本機主線落後,分岔點算到還沒有清單的提交)或是被審分支自己的(範圍終點、沒有主線時的範圍起點),
++    所以不管主要那一版是怎麼選的(why 是哪一種原因碼),一律:
++    - 有分岔點、範圍起點是另一個提交:再讀範圍起點那一版(推送範圍的起點是照遠端追蹤分支算的,比落後的本機主線新)。
++    - 本機找得到的每一個主線頂端(_risk_paths_mainline_tips)都再讀——合併目標分支那一版的清單才算數,不看被審分支自己的那一版。
++    跟主要那一版、或跟前面已經列進來的是同一個提交的不重複讀(照完整提交編號比;主要那一版解不成提交編號時不去重,只會多讀)。"""
++    tips, err = _risk_paths_mainline_tips(repo_root)
++    if err:
++        return [], err
++    main = primary if primary and _LENS_SHA_RE.match(primary) else (_lens_full_sha(repo_root, primary) if primary else None)
++    out = []
++    if not why:
++        start = _lens_full_sha(repo_root, base)
++        if start is None:
++            return [], "decl-git-failed"
++        if start != main:
++            out.append((start, "範圍起點"))
++    seen = {main, *(sha for sha, _label in out)}
++    return out + [(sha, "主線頂端") for sha in tips if sha not in seen], None
++
++
++def _risk_paths_merge_extra(repo_root, res, paths, extra):
++    """把補讀的那幾版併進主要那一版的結果 → 聯集後的樣式清單(去重、保序,主要那一版在前);任一版 git 讀不出回 None(呼叫端走退路)。
++    只會多升:任一版讀到就算讀到(state=ok);任一版讀不懂就整體照讀不懂處理(state=unreadable,_bad 與 _bad_src 記第一個讀不懂的是哪一版、
++    主要那一版讀不懂時照舊講主要那一版),讀得懂的那幾版照樣併、照樣逐條比。補讀的版本多帶了樣式時,它的叫法記進 _also 給理由句用。"""
++    merged = list(paths)
++    for ref, label in extra:
++        more, state, bad = _risk_paths_at(repo_root, ref)
++        if state == "git-failed":
++            return None
++        if state == "unreadable":
++            if res["state"] != "unreadable":
++                res.update(state="unreadable", _bad=bad, _bad_src=f"讀不懂的是{label} {_risk_paths_show(ref)[:12]} 那一版")
++        elif res["state"] == "missing":
++            res["state"] = state
++        new = [p for p in more if p not in merged]
++        if new:
++            merged += new
++            if label not in res.setdefault("_also", []):
++                res["_also"].append(label)
++    return merged
++
++
++def _risk_paths_result(repo_root, diff_range, names=None):
++    """專案宣告的敏感路徑對這段範圍的判定 → 結果物件(只讀 git 與檔案,不載圖譜)。形狀照殘留分級那兩支:這支算結果,
++    _risk_paths_reasons 把結果轉成理由句。names(選填):這段範圍改到的檔名清單,呼叫端已經列過就傳進來、不重列;不給(None)時自己列。
++    對外的鍵(pitfalls --json 的 risk_paths 欄):
++    - state:讀宣告的狀態 missing / ok / unreadable / git-failed。
++    - why:可信版本的原因碼(_lens_trusted_ref 的 no-base、no-mainline、no-common-ancestor、git-failed,有分岔點是空字串);
++      另有 shallow(淺層複製算不出分岔點)、too-many(改動檔數乘樣式數超過上限、沒逐支比)、error(判定出錯,見 _risk_paths_safe)。
++    - ref:讀的是哪一版(工作目錄寫 worktree,沒讀寫空字串);hits / hits_total:命中的檔(跳脫過、最多列 _RISK_PATHS_HITS_MAX 筆)與總數。
++    - list_changed:這次範圍有沒有改到宣告檔本身(新增、修改、刪除、改名的任一邊)。這一條不看清單內容、也不看讀哪一版;
++      起點是空樹時不算(那時每支檔都是新增,算了首推永遠是 high、空清單也升)。
++    底線開頭的鍵只給理由句用、不外流:_up(當成改到的那一種)、_bad(讀不懂的原因)、_head_bad(改了清單時,終點那版哪裡不過)、
++    _bad_src(讀不懂的是補讀的哪一版)、_also(哪幾種補讀的版本多帶了樣式)。
++    讀哪一版:主要那一版——有分岔點讀分岔點;本機沒有主線讀起點(_trusted_decl_ref 既有的預設);起點是空樹、或算不出分岔點
++    (_RISK_PATHS_NO_FORK:沒有共同祖先、淺層複製、算分岔點時 git 失敗)讀終點。不管是哪一種,另外一律補讀本機找得到的每一個主線頂端
++    (有分岔點時再加範圍起點那一版;_risk_paths_extra_refs),樣式取聯集(_risk_paths_merge_extra)後逐支比,所以只會多升;ref 欄照舊放
++    主要那一版。算不出分岔點時終點那一版是被審分支自己的、不可信:它有不是空的清單(或讀不懂)就照舊當成改到(_risk_paths_assume),
++    主線頂端的清單命中的檔另外照列。宣告檔 git 讀不出、主線頂端列不出來或超過上限走 _risk_paths_fallback。
++    被審分支自己改的清單要合進主線才生效。"""
++    base, head = _diff_range_ends(repo_root, diff_range)
++    if names is None:
++        names = _diff_changed_names(repo_root, diff_range)
++    ref, _note, why = _trusted_decl_ref(repo_root, base, why_text={}, with_why=True)
++    if why == "no-common-ancestor" and _risk_paths_is_shallow(repo_root):
++        why = "shallow"
++    res = _risk_paths_new(why=why or "")
++    if why != "no-base" and names is not None and _RISK_PATHS_REL in names:
++        res.update(list_changed=True, _head_bad=_risk_paths_at(repo_root, head)[2])
++    lost = why if why in _RISK_PATHS_NO_FORK else None
++    read = head if lost or why == "no-base" else ref
++    paths, state, bad = _risk_paths_at(repo_root, read)
++    extra, err = ([], "decl-git-failed") if state == "git-failed" else _risk_paths_extra_refs(repo_root, base, why, read)
++    res.update(state=state, ref=_risk_paths_show(read or "worktree"), _bad=bad)
++    if lost:
++        _risk_paths_assume(res, paths, state, names, lost)
++    paths = None if err else _risk_paths_merge_extra(repo_root, res, paths, extra)
++    if paths is None:
++        if not lost and err != "too-many-mainlines":
++            res["why"] = "git-failed"
++        return _risk_paths_fallback(repo_root, res, head, names, lost or err or "decl-git-failed")
++    if res["state"] == "unreadable" and (not lost or res.get("_bad_src")) and _risk_paths_touches_other(names):
++        res["_up"] = "unreadable"
++    return _risk_paths_match(res, paths, names)
++
++
++def _risk_paths_safe(repo_root, diff_range, names=None):
++    """_risk_paths_result 外面那一層:丟出任何沒預料到的例外時不讓它穿出去(推送前掛鉤、推送判定、CI 對分級指令失敗一律放行,
++    穿出去等於宣告了清單的專案反而沒審)。工作目錄有宣告檔 → 當成改到(why=error);沒有 → 照沒宣告走,標準錯誤留一行。寬接是刻意的。
++    names(選填)原樣傳給 _risk_paths_result。"""
++    try:
++        return _risk_paths_result(repo_root, diff_range, names=names)
++    except Exception as e:
++        if os.path.lexists(Path(repo_root) / _RISK_PATHS_REL):
++            return _risk_paths_new(state="unreadable", why="error", _up="error", _bad=e.__class__.__name__)
++        print(f"提醒:敏感路徑判定出錯({e.__class__.__name__}),專案沒有宣告檔,照沒宣告走", file=sys.stderr)
++        return _risk_paths_new()
++
++
++def _risk_paths_public(res):
++    """結果物件裡對外的那幾個鍵(pitfalls --json 的 risk_paths 欄);底線開頭的只給理由句用。"""
++    return {k: v for k, v in res.items() if not k.startswith("_")}
++
++
++def _risk_paths_src_text(res):
++    """理由句裡「讀的是哪一版的清單」那半句,照可信版本的原因碼寫;補讀的版本多帶了樣式時多講一句另併了哪一種。"""
++    also = "".join(f",另併了{x}{'那一版' if x == '範圍起點' else ''}的清單" for x in res.get("_also") or ())
++    if res.get("why") == "no-mainline":
++        return "本機沒有主線,讀的是範圍起點那一版的清單" + also
++    if res.get("why") == "no-base":
++        return "範圍從空樹算,讀的是範圍終點那一版的清單" + also
++    if res.get("why") in _RISK_PATHS_NO_FORK:
++        return "算不出跟主線的分岔點,讀的是範圍終點那一版的清單" + also
++    return f"清單讀的是跟主線分岔點 {res.get('ref', '')[:12]} 那一版" + also
++
++
++def _risk_paths_fallback_reason(res):
++    """算不出分岔點、或宣告檔與主線頂端讀不出,因為終點那一版有清單(或讀不懂)而當成改到時的理由句。"""
++    where = "工作目錄" if res.get("ref") == "worktree" else "範圍終點那一版"
++    tail = f"的宣告檔讀不懂({res.get('_bad')})" if res.get("state") == "unreadable" else "有清單"
++    return f"{_RISK_PATHS_FALLBACK_TEXT[res['_up']]},{where}{tail},當成改到"
++
++
++def _risk_paths_reasons(res):
++    """_risk_paths_result 的結果 → 印在 tier 那行的理由句清單(空 = 不因敏感路徑升級)。改清單本身排最前面,命中那一句接在後面。"""
++    why = []
++    if res.get("list_changed"):
++        bad = res.get("_head_bad")
++        why.append("改了敏感路徑清單" + (f"(範圍終點那一版的清單讀不懂:{bad})" if bad else ""))
++    if res.get("hits_total"):
++        hs, n = res["hits"], res["hits_total"]
++        why.append("改到專案宣告的敏感路徑(" + "、".join(hs[:3]) + (f" 等 {n} 支" if n > 3 else "") + f";{_risk_paths_src_text(res)})")
++    up = res.get("_up")
++    if up in _RISK_PATHS_FALLBACK_TEXT:
++        why.append(_risk_paths_fallback_reason(res))
++    elif up:
++        src = res.get("_bad_src") if up == "unreadable" and res.get("_bad_src") else _risk_paths_src_text(res)
++        why.append(_RISK_PATHS_UP_TEXT[up].format(src=src, bad=res.get("_bad") or ""))
++    return why
++
++
++def _pitfall_tier(claims, files, repo_root, diff_range, risk=None, names=None):
+     """改動風險分級(單一算法;★vault-free★,pitfalls 在 pre-push 熱路徑上不載圖譜——代碼審 r1 架構席):
+     殘留索引與問答帳(_residual_tier_hits:新增殘留、合約改字、改到殘留守的檔、拿掉或縮小殘留、索引或檔名清單讀不出、刪改 residual-ask 帳列、新增判 untestable 的問答、改到存著殘留決策的筆記)→ high,最先判;命中風險型樣或新告警 → high;改動裡沒有任何「需要有家的程式檔」(_is_code_file,每支檔有家同一套定義)→ light;其餘 standard。
+-    「計劃風險低且小改動閘過 → light」那一層要讀圖譜,由 spec-gate --push-check(本來就有圖譜、本來就在 pre-push 跑)印;這裡只用審查帳字串便宜提示一句。回 (tier, 一句為什麼)。"""
+-    why = _residual_tier_reasons(_residual_tier_hits(repo_root, diff_range))
++    「計劃風險低且小改動閘過 → light」那一層要讀圖譜,由 spec-gate --push-check(本來就有圖譜、本來就在 pre-push 跑)印;這裡只用審查帳字串便宜提示一句。回 (tier, 一句為什麼)。
++    risk(選填):敏感路徑宣告的結果物件(_risk_paths_safe 算的);有理由就升 high、接在殘留理由後面。不帶時行為跟沒有敏感路徑這條逐字相同。
++    names(選填):這段範圍改到的檔名清單,原樣傳給 _residual_tier_hits(呼叫端已經列過就不重列)。"""
++    why = [*_residual_tier_reasons(_residual_tier_hits(repo_root, diff_range, names=names)), *(_risk_paths_reasons(risk) if risk else [])]
+     if why:
+         return "high", ";".join(why) + (";另命中風險型樣或新告警" if claims else "")
+     if claims:
+         return "high", "命中風險型樣或新告警"
+     base = _range_base(repo_root, diff_range)
+     code = [f for f in files if not (f in _BOOKKEEPING_FILES or f.startswith(_BOOKKEEPING_DIRS)) and _is_code_file(repo_root, f, base)]
+     if not code:
+         return "light", "改動裡沒有程式檔(只有文件/資料/圖譜)"
+     return "standard", "有程式檔改動、沒命中風險型樣" + (";審查帳有全靠人驗的風險低留痕,跑 lumos spec-gate --push-check <範圍> 看是不是 light" if _ledger_has_manual_only(repo_root) else "")
+ 
+@@ -81690,21 +82073,35 @@ def _residual_ask_row_untestable(row):
+ 
+ def _residual_ask_rows_delta(repo_root, base, head, deadline=None):
+     """兩版治理帳的 residual-ask 列 → (起點有、頂端沒有的筆數, 頂端新增的列 Counter, 讀不出的那一邊 "起點"/"頂端" 或 None);
+     任一版讀不出 → (None, None, 那一邊)(呼叫端當成有,寧可多升 high;理由句講「讀不出」,不講「刪掉」——代碼審 r5 G2 通才席)。
+     計數相減(collections.Counter):重複的整列各算一筆(r4 G5)。比兩版的列,不看 diff 文字(代碼審 r3 G2:原本讀 git diff 的刪除行,
+     .gitattributes 標 -diff 或塞一個 NUL 就沒有刪除行可數;帳尾沒換行時續寫、重新排序、改 CRLF 又被算成刪除)。
+     新增的列另交給呼叫端數判 untestable 的(r4 G1:殘留的來源是問答,同一筆決策追加反例不動索引的鍵)。只讀 git,不載圖譜。head=None 讀工作目錄。"""
+     return _gov_rows_delta(repo_root, base, head, b"residual-ask", _residual_ask_keep, deadline=deadline)
+ 
+ 
+-def _residual_tier_hits(repo_root, diff_range):
++def _diff_changed_names(repo_root, diff_range):
++    """這段範圍改到的檔名 → 清單;git 失敗或逾時回 None。殘留分級與敏感路徑宣告共用(Projects/人工指定高風險路徑_計劃〈做法〉3);
++    差異分級(_pitfall_diff_collect)列一次、把結果傳給兩邊。
++    --no-renames:新增、修改、刪除都列,改名的新舊兩個路徑都列。--ignore-submodules=none:專案把子模組設成忽略
++    (.gitmodules 或本機設定的 ignore 是 all)時,不帶這個旗標連兩個版本之間的比對也列不出那個子模組。"""
++    try:
++        r = subprocess.run(["git", "-C", str(repo_root), "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--name-only", "-z",
++                            "--no-renames", "--ignore-submodules=none", diff_range, "--"],
++                           capture_output=True, text=True, errors="replace", timeout=60)
++    except (OSError, subprocess.TimeoutExpired):
++        return None
++    return [f for f in r.stdout.split("\0") if f.strip()] if r.returncode == 0 else None
++
++
++def _residual_tier_hits(repo_root, diff_range, names=None):
+     """殘留索引與問答帳讓這段範圍升 high 的理由 → dict(沒有的鍵不放;空 dict = 不升)。殘留的身分是(節點、合約指紋、殘留指標)(r3 G3)。鍵:
+     - files:改到的檔落在索引(起點與頂端兩個版本取聯集;頂端是工作目錄就讀工作目錄那份)列的 about_code 或綁定測試所在的檔——都整檔算(r2 G1)。
+       讀起點:同一個提交把標記拿掉、改程式也躲不掉;讀頂端:這次推送才加的殘留也算。檔案清單用 --no-renames:改名的舊路徑在索引裡就算改到。
+     - added:頂端索引有、起點沒有的殘留——★新增殘留本身要過高風險代碼審★,派工鏡頭把殘留決策與問答附給審查席、列一題必答(r4 G2)。
+       同一個反例只准問一次是方便:字面身分擋不住換編號、改節點名、改字換指紋重問(r1 到 r3 同類三次),這是外層看門(r3 G1)。
+     - reworded:同一篇、同一筆殘留,起點那條合約的指紋頂端沒了、頂端多一條新指紋的——合約句子改了(舊的拿掉、新的加入),
+       從 added 與 removed 裡挑出來另講(r4 G5 通才席:原本理由寫成「拿掉殘留」,誤導審查席);照樣升 high。
+     - removed:起點索引有、頂端索引沒有的殘留——拿掉殘留本身要過代碼審,分兩次推送也躲不掉(r1 G4)。
+     - shrunk:同一筆殘留起點守的檔(about_code、測試檔)頂端少了——等於拿掉那一部分殘留;不然先縮守備範圍、下一次推送再改程式就躲得掉(r2 G4)。
+     - head_bad:頂端索引讀不出或形狀不對,而起點有殘留、或這次推送動過索引(或列不出改了哪些檔)——看不出這次碰了或加了什麼,當成有(r1 G4、r3 G1)。
+@@ -81713,34 +82110,31 @@ def _residual_tier_hits(repo_root, diff_range):
+     - asks_dropped:起點版本治理帳的 residual-ask 列頂端少了幾筆——刪掉判過 testable 那列就能重問(r2 G3);
+       比兩版的列、計數相減、不看 diff 文字;治理帳在檔名清單裡、或檔名清單失敗時都比(r3 G2、r4 G5)。
+     - asks_unknown:"起點" 或 "頂端"——那一版的治理帳讀不出(git 讀不出,或工作目錄那份是捷徑、不是一般檔),看不出刪了或加了什麼,當成有;
+       理由句跟 asks_dropped 分開講(r5 G2 通才席:原本記成 asks_dropped=-1,起點根本沒有問答時理由也寫「刪掉」)。
+     - notes:改到起點索引記的、存著殘留決策的那篇筆記(整篇算,改哪一段都升)——反例清單寫在決策內容裡,直接改決策文字追加反例,
+       索引的鍵、問答、守的檔都看不到(r5 G1 資安席);notes_unknown:起點索引不知道那筆的決策在哪篇(舊格式、解不出、記的路徑不在起點的樹裡)
+       而這次改到圖譜的檔,notes_unknown_why 是各自的原因(r6 G2:理由句照實講,解不出的不叫人跑 --reindex);
+       notes_moved:同一筆殘留頂端索引記的筆記跟起點不同(先改索引、下次推送再改決策就躲得掉)。
+     - asks_untestable_added:頂端治理帳新增了幾筆判 untestable 的 residual-ask 列(讀不出判定的也算)——殘留的來源是問答,
+       同一筆決策追加反例不動索引的鍵,看問答比看可手改的索引貼近要擋的動作(r4 G1 正確性席、資安席)。
++    names(選填):這段範圍改到的檔名清單(_diff_changed_names 的結果),呼叫端已經列過就傳進來、不重列;不給(None)時自己列。
+     git replace 由主程式入口統一關掉(r5 G5)。"""
+     if not diff_range:
+         return {}
+     base, head = _diff_range_ends(repo_root, diff_range)
+     bst, bents = _residual_index_read_at(repo_root, base) if base else ("missing", [])
+     hst, hents = _residual_index_read_at(repo_root, head) if head else _residual_index_read_at(repo_root, None)
+     bfiles, bguard = _residual_index_view(bents)
+     hfiles, hguard = _residual_index_view(hents)
+-    try:
+-        r = subprocess.run(["git", "-C", str(repo_root), "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--name-only", "-z",
+-                            "--no-renames", diff_range, "--"], capture_output=True, text=True, errors="replace", timeout=60)
+-        names = [f for f in r.stdout.split("\0") if f.strip()] if r.returncode == 0 else None
+-    except (OSError, subprocess.TimeoutExpired):
+-        names = None
++    if names is None:
++        names = _diff_changed_names(repo_root, diff_range)
+ 
+     def touched(rel):
+         return names is None or any(_posix_norm(f) == rel for f in names)
+ 
+     out = {}
+     if bst == "unreadable":
+         out["base_bad"] = True   # 內容壞掉(bad)的起點索引照舊不升:那一版推送時 doctor 就報過索引讀不出(S6)
+     if hst in ("bad", "unreadable") and (bguard or touched(_RESIDUAL_INDEX_REL)):
+         out["head_bad"] = True
+     elif hst not in ("bad", "unreadable"):
+@@ -82073,27 +82467,29 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
+     if _at_rules and not _at_head:
+         _at_rules, _at_warn = [], [*_at_warn, "範圍終點是工作目錄(還沒提交),這次不分目標基準、全部照鄰居;提交後再跑"]
+     _at_files = _arch_target_changed_files(repo_root, _at_base, _at_head) if _at_rules else []
+     _at_targets = _arch_legacy_apply(repo_root, _at_ref, _at_head, _arch_target_split(_at_files, _at_rules), _at_rules)
+     arch = _arch_alignment_hints(added, repo_root, targets=_at_targets, warnings=_at_warn, skip=vend_skip)
+     if arch:
+         _tension_candidates_into(arch, added_lines, repo_root,   # 可能撞:改動檔新增了對照檔都沒有的做法(只端候選,不判)
+                                  applicable_ids={r["id"] for rows in stack_meta.values() for r in rows if r["applicable"]})
+ 
+     # ── Task 4: lint 整合 ─────────────────────────────────────────────────
++    _names = _diff_changed_names(repo_root, diff_range)   # 改動檔名只列一次,殘留分級與敏感路徑共用(列不出來是 None,兩邊各自再試一次)
++    _rp = _risk_paths_safe(repo_root, diff_range, names=_names)   # 專案宣告的敏感路徑:算一次,兩個回傳點共用同一份
+     config = None if no_lint else _lint_load_config(repo_root)
+     if config is None:
+         # fallback: no_lint 或無 config → 維持 regex-only 輸出(不加 lint_ran/lint_skipped)
+-        _t, _why = _pitfall_tier(claims, list(added) + list(changed_lines), repo_root, diff_range)
++        _t, _why = _pitfall_tier(claims, list(added) + list(changed_lines), repo_root, diff_range, risk=_rp, names=_names)
+         _sr = _test_suite_for_range(repo_root, diff_range)
+         _ak = _affected_test_keys(repo_root, diff_range, _sr["code"])
+-        return {"claims": claims, "tier": _t, "tier_reason": _why, "suite": _sr["suite"], "suite_reason": _sr["reason"],
++        return {"claims": claims, "tier": _t, "tier_reason": _why, "risk_paths": _risk_paths_public(_rp), "suite": _sr["suite"], "suite_reason": _sr["reason"],
+                 "affected_keys": _ak, "autoloop_full": _autoloop_full_for(repo_root, _ak), "light_ok": _sr["light_ok"], "suite_graph": _sr["graph"], "suite_computed": _sr["computed"],
+                 "stack_questions": stack_qs, "stack_questions_applicable": stack_app,
+                 "stack_questions_meta": stack_meta, "arch_alignment": arch, **({"situation_segments": sit_segs} if sit_segs else {})}
+ 
+     # 有 config: 補 source 到 regex claims
+     for c in claims:
+         c["source"] = "pitfalls-builtin"
+ 
+     # 回的是「命令 → 這次改到的哪幾支檔」;宣告的指令要收到真檔名才檢查得到東西
+     cmds = _lint_stacks_for_diff(added, config, repo_root)
+@@ -82145,24 +82541,24 @@ def _pitfall_diff_collect(diff_range, repo_root, no_lint=False):
+     # ★推送閘接得住的宣告,命中一律不算進分級,對齊與否都一樣★(2026-12-06,Issues/pitfalls與code-loop-check分級不一致):
+     # code-loop check 算分級時刻意不跑檢查工具(d7:分級照舊快算,新帶進的告警由新增告警閘另外判),原本這裡對齊時
+     # 卻把這種命中算進去,同一段改動手跑判 high、推送閘判 standard。現在兩條路同一個算法;命中照樣列出,
+     # 沒算進去的條數放 lint_not_in_tier。沒帶檔清單佔位的宣告推送閘不跑,照舊算進分級(上面 r1 外家席那段)。
+     _tier_claims = [c for c in lint_claims if not c.get("_push_gate_covers")] + claims
+     _lint_not_in_tier = sum(1 for c in lint_claims if c.get("_push_gate_covers"))
+     for c in lint_claims:          # 內部標記不外流到輸出
+         c.pop("_push_gate_covers", None)
+ 
+     all_claims = lint_claims + claims
+-    _t, _why = _pitfall_tier(_tier_claims, list(added) + list(changed_lines), repo_root, diff_range)
++    _t, _why = _pitfall_tier(_tier_claims, list(added) + list(changed_lines), repo_root, diff_range, risk=_rp, names=_names)
+     _sr = _test_suite_for_range(repo_root, diff_range)
+     _ak = _affected_test_keys(repo_root, diff_range, _sr["code"])
+-    out = {"claims": all_claims, "tier": _t, "tier_reason": _why, "suite": _sr["suite"], "suite_reason": _sr["reason"],
++    out = {"claims": all_claims, "tier": _t, "tier_reason": _why, "risk_paths": _risk_paths_public(_rp), "suite": _sr["suite"], "suite_reason": _sr["reason"],
+            "affected_keys": _ak, "autoloop_full": _autoloop_full_for(repo_root, _ak), "light_ok": _sr["light_ok"], "suite_graph": _sr["graph"], "suite_computed": _sr["computed"],
+            "lint_ran": lint_ran, "lint_skipped": lint_skipped, "lint_not_in_tier": _lint_not_in_tier,
+            "stack_questions": stack_qs, "stack_questions_applicable": stack_app,
+            "stack_questions_meta": stack_meta, "arch_alignment": arch, **({"situation_segments": sit_segs} if sit_segs else {})}
+     if filtered_marker is not None:
+         out["filtered"] = filtered_marker
+     return out
+ 
+ 
+ def _pitfalls_pushed_mainline(repo_root, diff_range, pushed_ref):
