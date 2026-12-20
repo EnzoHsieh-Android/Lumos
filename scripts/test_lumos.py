@@ -25366,6 +25366,77 @@ def t_kill_gradle_tests_hint():
     print("  ✓ t_kill_gradle_tests_hint")
 
 
+def t_guard_kill_abort_prints_excerpt():
+    """[測試沒跑或跑壞時輸出講原因 S3] lumos guard kill 不帶 --json 時,判定 abort(基準不綠)的那一列後面接著印它的失敗摘錄(_kill_excerpt_show,縮排四格);
+    同一次指令裡摘錄跟前面某一列一字不差時只印「摘錄同上」;不是 abort 的列不印;帶 --json 時標準輸出只有一行 JSON。
+    判準來源:計劃預期值表 S3(選擇點那篇問題單第 2 件:原因只在帳本、終端看不到)。
+    應抓到的錯:abort 不印摘錄、每一列都重印同一段、殺掉的列也印、--json 時多印一段讓標準輸出不是一行 JSON。"""
+    import json
+    import os
+    import shutil
+    import subprocess as sp
+    root, v = _mk_kill_env()
+    try:
+        def lum(*a):
+            return sp.run([sys.executable, GRAPHCTL, "--vault", str(v), *a], capture_output=True, text=True, cwd=root,
+                          env=dict(os.environ, LUMOS_KILL_TIMEOUT_FLOOR="3"))
+
+        for old, new, note in (("LIMIT = 5", "LIMIT = 99", "上限被放寬"), ("n <= LIMIT", "n < LIMIT", "上限那一格被排除")):
+            r = lum("guard", "kill-add", "Systems/Limit", "上限恆為5", "--file", "prod.py", "--old", old, "--new", new, "--note", note)
+            check(f"前置:配方 {new} 寫得進去", r.returncode == 0, r.stderr[-300:])
+        r = lum("guard", "kill", "Systems/Limit")
+        check("基準是綠的、壞法被殺掉 → 沒有 abort,也不印摘錄", "abort" not in r.stdout and "AssertionError" not in r.stdout and "摘錄同上" not in r.stdout,
+              f"rc={r.returncode} {r.stdout[-600:]}")
+        # 假 Gradle 的錯誤句帶上測試名:兩支不同的測試各自一段不同的摘錄(代碼審 r1 測試與筆記席:原本只有一段摘錄,
+        # 「前面印過任何一段就一律講摘錄同上」照綠)
+        bad = ("FAILURE: Build failed with an exception.\n\n* What went wrong:\nTask 'tst_%s' not found in project ':app'.\n\n"
+               "BUILD FAILED in 1s\n")
+        (root / "fake_gradle.py").write_text(f"import sys\nsys.stdout.write({bad!r} % sys.argv[1])\nsys.exit(1)\n", encoding="utf-8")
+        (root / ".lumos" / "config.json").write_text('{"test": {"run_cmd": "python3 fake_gradle.py {method}"}}', encoding="utf-8")
+        with open(root / "test_guard.py", "a", encoding="utf-8") as f:
+            f.write("def TestLimitPositive():\n    assert not prod.check(-1) or True\n")
+        _note = (v / "Systems" / "Limit.md").read_text(encoding="utf-8")   # 只插一行合約:前面寫進去的兩條配方也存在這篇,整篇重寫會蓋掉
+        _key = "  KEY:★INVARIANT★ 上限恆為5,超過必拒 [test:TestLimitFive] [kill:recipes]\n"   # 寫進配方後那一行會多接 [kill:recipes]
+        check("前置:筆記裡找得到原本那一行合約", _note.count(_key) == 1, repr(_note[:400]))
+        (v / "Systems" / "Limit.md").write_text(_note.replace(_key, _key + "  KEY:★INVARIANT★ 下限另守一支,負數照判 [test:TestLimitPositive]\n"),
+                                                encoding="utf-8")
+        sp.run(["git", "-C", str(root), "add", "-A"], capture_output=True)   # 殺傷力驗證在隔離複本裡跑,只看得到提交過的檔
+        sp.run(["git", "-C", str(root), "commit", "-qm", "fake gradle"], capture_output=True)
+        r = lum("guard", "kill-add", "Systems/Limit", "下限另守一支", "--file", "prod.py", "--old", "n <= LIMIT", "--new", "n <= LIMIT + 1",
+                "--note", "上限多放一格")
+        check("前置:第三條配方(另一支測試)寫得進去", r.returncode == 0, r.stderr[-300:])
+        r = lum("guard", "kill", "Systems/Limit")
+        lines = r.stdout.splitlines()
+        idx = [i for i, ln in enumerate(lines) if " abort " in ln]
+        check("前置:三條配方都判 abort", len(idx) == 3, r.stdout[-800:] + r.stderr[-300:])
+        if len(idx) == 3:
+            def after(k):   # 第 k 列 abort 底下、下一列之前印的那幾行
+                return lines[idx[k] + 1:(idx[k + 1] if k + 1 < len(idx) else len(lines))]
+            five = [k for k in range(3) if "[TestLimitFive]" in lines[idx[k]]]
+            pos = [k for k in range(3) if "[TestLimitPositive]" in lines[idx[k]]]
+            check("前置:兩列守 TestLimitFive、一列守 TestLimitPositive", len(five) == 2 and len(pos) == 1, r.stdout[-800:])
+            if len(five) == 2 and len(pos) == 1:
+                check("TestLimitFive 第一列 abort 後面印出含那一句的摘錄(縮排)",
+                      any("Task 'tst_TestLimitFive' not found" in ln and ln.startswith("    ") for ln in after(five[0])), "\n".join(after(five[0])))
+                check("TestLimitFive 第二列 abort 後面只印「摘錄同上」", any("摘錄同上" in ln for ln in after(five[1])), "\n".join(after(five[1])))
+                check("摘錄不同的那一列(TestLimitPositive)印自己的摘錄,不講摘錄同上",
+                      any("Task 'tst_TestLimitPositive' not found" in ln and ln.startswith("    ") for ln in after(pos[0]))
+                      and not any("摘錄同上" in ln for ln in after(pos[0])), "\n".join(after(pos[0])))
+            check("同一段摘錄在終端只出現一次", r.stdout.count("Task 'tst_TestLimitFive' not found") == 1
+                  and r.stdout.count("Task 'tst_TestLimitPositive' not found") == 1 and r.stdout.count("摘錄同上") == 1, r.stdout[-800:])
+        r = lum("guard", "kill", "Systems/Limit", "--json")
+        out_lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+        ok = len(out_lines) == 1
+        try:
+            ok = ok and all(x.get("verdict") == "abort" for x in json.loads(out_lines[0])["results"])
+        except (ValueError, IndexError, KeyError):
+            ok = False
+        check("--json:標準輸出只有一行 JSON、不多印摘錄", ok, r.stdout[-600:])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    print("  ✓ t_guard_kill_abort_prints_excerpt")
+
+
 def t_kill_merge_gradle_note():
     """[模組種類看旁證 S6] 合併快篩因為指令形狀不合併時印的那一行:測試指令是 Gradle 指令(找得到 Gradle 段)、不是 C# 平台 → 在原句後面接一句
     講它只認哪種寫法;不是 Gradle 的指令照舊只印原句;C# 平台照舊是它自己那一句;記進 mg.plats 的原因字串都不變。
@@ -184839,7 +184910,9 @@ def t_cs_choice_requirement():
         check("S4 設定檔內容是 {(不是合法 JSON)、LUMOS_CHOICE_SINCE=2026-01-01,改一支 .kt → 推送那一圈跟改動前相同:照樣走到要求判定(總開關不整圈回空)、"
               "stderr 印設定檔讀不了的兩行、不擋不記帳",
               bad == [] and reached == [1] and ".lumos/config.json 讀不了" in err and ".lumos/config.json 解析失敗,用 csharp-xunit 預設" in err
-              and out == "" and _ck_gov(broken, kind="unverified") == [], f"{reached}\n{out[-300:]}\n{err[-400:]}")
+              # 標準輸出只有「這次不用處置」那一行(Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 7:不要求原本一個字都不印,現在講一句結論)
+              and out.strip().startswith("[spec-gate 推送前] 選擇點:這次不用處置(") and len(out.strip().splitlines()) == 1
+              and _ck_gov(broken, kind="unverified") == [], f"{reached}\n{out[-300:]}\n{err[-400:]}")
         broken = broken_cfg('{"platforms": {"app": {"profile": "kotlin-junt", "run_cmd": "{python} tests/run.py {method}"}}}')
         (bad, out, err, _f) = _cs_push(broken, fake, env=old_env, today="2026-12-10")
         check("S4 {\"platforms\": {\"app\": {\"profile\": \"kotlin-junt\", \"run_cmd\": …}}}(profile 名打錯)、Kotlin 已生效,改一支 .kt → "
@@ -197692,6 +197765,429 @@ def t_run_no_result_py_assertion_is_red():
     check("別的測試格式不看 Python 的 traceback(C# 照舊看結果檔)",
           nr("csharp-xunit", _RRF_PY_TB + "AssertionError\n", {"files": 0, "rows": [], "ran": 0, "skipped": 0, "limits": {}}) is True, "")
     print("  ✓ t_run_no_result_py_assertion_is_red")
+
+
+# 測試沒跑或跑壞時輸出講原因 S1、S2 共用的 Gradle 輸出樣本(結構照 2026-12-16、12-19 多模組實驗專案實跑的原文;任務名、測試名換成假的)
+_OWR_TRY = ("\n* Try:\n> Run with --stacktrace option to get the stack trace.\n> Run with --info or --debug option to get more log output.\n"
+            "> Run with --scan to get full insights.\n> Get more help at https://help.gradle.org.\n\n"
+            "Deprecated Gradle features were used in this build, making it incompatible with Gradle 9.0.\n\nBUILD FAILED in 3s\n"
+            "12 actionable tasks: 3 executed, 9 up-to-date\n")
+_OWR_NTF_LINE = "No tests found for given includes: [*clampCaps](--tests filter)"
+_OWR_NTF = ("> Task :feature:checkout:testDebugUnitTest FAILED\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\n"
+            "Execution failed for task ':feature:checkout:testDebugUnitTest'.\n> " + _OWR_NTF_LINE + "\n" + _OWR_TRY)
+_OWR_UNKNOWN = ("FAILURE: Build failed with an exception.\n\n* What went wrong:\nProblem configuring task :feature:checkout:test from command line.\n"
+                "> Unknown command-line option '--tests'.\n" + _OWR_TRY)
+_OWR_ASSERT = ("> Task :core:money:testDebugUnitTest\n\nCartTest > clampCaps FAILED\n    java.lang.AssertionError at CartTest.kt:12\n\n"
+               "1 test completed, 1 failed\n\n> Task :core:money:testDebugUnitTest FAILED\n\nFAILURE: Build failed with an exception.\n\n"
+               "* What went wrong:\nExecution failed for task ':core:money:testDebugUnitTest'.\n> There were failing tests.\n" + _OWR_TRY)
+
+
+def _owr_repo(outs, profile="kotlin-junit"):
+    """小專案:測試指令是 python3 emit.py {method},照測試名印 outs[名] 的內容、回結束碼 1 → (專案根, 清掉用的上層資料夾)。"""
+    import json as _j
+    top = _mc_tmp("owr")
+    proj = top / "proj"
+    (proj / ".lumos").mkdir(parents=True)
+    (proj / "outs").mkdir()
+    for name, text in outs.items():
+        (proj / "outs" / name).write_bytes(text.encode("utf-8"))
+    (proj / "emit.py").write_text("import sys\nsys.stdout.write(open('outs/' + sys.argv[1], encoding='utf-8').read())\nsys.exit(1)\n", encoding="utf-8")
+    (proj / ".lumos" / "config.json").write_text(_j.dumps({"platforms": {"android": {
+        "profile": profile, "root": ".", "run_cmd": "python3 emit.py {method}"}}}), encoding="utf-8")
+    return proj, top
+
+
+def t_bound_tests_red_why_excerpt():
+    """[測試沒跑或跑壞時輸出講原因 S1] 合約測試閘判紅時的說明欄(_run_bound_tests 結果第 5 格):單獨一行、以「rc=<結束碼> 」開頭,
+    接 _kill_fail_why 的開頭段(Gradle 篩選對不到那一行、任務不收 --tests 的改法,有才有)與內文段(挑出的關鍵行,後面補輸出最後 120 字);
+    先去色碼;空輸出寫「(沒有輸出)」;整串(rc= 之後)不超過 600 字。_kill_base_red_hint 只接開頭段。
+    判準來源:計劃預期值表 S1 各列(模組指令表問題單第 12 點、不翻譯那篇問題單〈什麼條件算修好〉、設計審 r1 邊界席實跑的 Go 輸出、色碼、空輸出)。
+    應抓到的錯:照舊只取尾端 120 字(篩選對不到那句在 120 字外看不到)、摘錄多行沒壓成一行(推送掛鉤逐行轉印會丟)、沒去色碼(那一行被色碼夾住認不到)、
+    挑行規則挑到雜訊就不補結尾(Go 的失敗看不到)、前面雜訊行多時把篩選對不到那句擠出上限、空輸出只剩「rc=1 」、沒有上限。"""
+    m = _load_lumos_inproc()
+    ansi = _OWR_NTF.replace("* What went wrong:", "\x1b[1m* What went wrong:\x1b[22m").replace("> " + _OWR_NTF_LINE, "\x1b[31m> " + _OWR_NTF_LINE + "\x1b[39m")
+    outs = {"ntf": _OWR_NTF, "unk": _OWR_UNKNOWN, "asrt": _OWR_ASSERT, "noise": "e: warning: x\n" * 200 + _OWR_NTF, "ansi": ansi,
+            "go": "error: retry connecting\n--- FAIL: TestA (0.00s)\nFAIL pkg\n", "empty": "", "huge": ("e: " + "z" * 300 + "\n") * 400 + "the end\n"}
+    check("★前置★篩選對不到那一行在輸出最後 120 字之外", _OWR_NTF_LINE not in _OWR_NTF[-120:] and len(_OWR_NTF.split(_OWR_NTF_LINE)[1]) > 300, "")
+    proj, top = _owr_repo(outs)
+    try:
+        res, err = _mc_quiet(m._run_bound_tests, proj, [("N", "android", k, "real") for k in outs])[0]
+        got = {r[2]: (r[3], r[4]) for r in res or []}
+        check("每一支都判紅", err is None and all(v == "red" for v, _d in got.values()) and len(got) == len(outs), f"{err} {res}")
+        d = {k: dd for k, (_v, dd) in got.items()}
+        for k, dd in d.items():
+            check(f"{k}:說明欄以「rc=1 」開頭、沒有換行、沒有 ESC、rc= 之後不超過 600 字",
+                  dd.startswith("rc=1 ") and "\n" not in dd and "\r" not in dd and "\x1b" not in dd and len(dd) - len("rc=1 ") <= 600, repr(dd[:200]) + f" len={len(dd)}")
+        check("篩選對不到那句在尾端 120 字外 → 說明欄看得到", _OWR_NTF_LINE in d["ntf"], d["ntf"])
+        check("篩選對不到那一行排在說明欄最前面(修正關卡截 100 字、相依回歸截 80 字也看得到)", d["ntf"][len("rc=1 "):].startswith("No tests found for given includes"), d["ntf"])
+        check("任務不收 --tests → 含改法", "改成帶變體的單元測試任務" in d["unk"], d["unk"])
+        check("一般斷言失敗 → 含那一行測試名、不含改法", "CartTest > clampCaps FAILED" in d["asrt"] and "改成帶變體" not in d["asrt"]
+              and "No tests found" not in d["asrt"], d["asrt"])
+        check("前面 200 行 e: 雜訊 → 篩選對不到那句照樣看得到", _OWR_NTF_LINE in d["noise"], d["noise"])
+        check("被色碼夾住 → 認得到那一行、不帶 ESC", _OWR_NTF_LINE in d["ansi"], repr(d["ansi"]))
+        check("挑行規則挑到雜訊(Go)→ 後面補了結尾,看得到 FAIL pkg", "FAIL pkg" in d["go"] and "--- FAIL: TestA" in d["go"], d["go"])
+        check("空輸出 → rc=1 (沒有輸出)", d["empty"] == "rc=1 (沒有輸出)", repr(d["empty"]))
+        check("很大的輸出 → 上限內、結尾還在", "the end" in d["huge"], d["huge"][-80:])
+    finally:
+        _mc_cleanup(top)
+    det, ex = m._kill_base_red_hint("基準不綠", "摘錄", _OWR_NTF)
+    check("殺傷力基準不綠:說明欄只接開頭段(篩選對不到那一行),不接整段內文", det.startswith("基準不綠;") and _OWR_NTF_LINE in det and "BUILD FAILED" not in det, det)
+    check("殺傷力基準不綠:沒有 Gradle 那兩種句子時兩欄原樣回", m._kill_base_red_hint("基準不綠", "摘錄", _OWR_ASSERT) == ("基準不綠", "摘錄"), "")
+    print("  ✓ t_bound_tests_red_why_excerpt")
+
+
+def t_bound_tests_module_table_error_says_truth():
+    """[測試沒跑或跑壞時輸出講原因 S6] 合約測試閘證不出跑過、原因有模組指令表時:整個平台的表讀不了或寫錯(module_cmds_error)講
+    「模組指令表有錯,<平台> 的綁定測試一支都沒跑(N 支)」;只影響個別測試(同名一半表內一半表外等)講「模組指令表對不上 N 支綁定測試,這幾支沒跑」;
+    原因欄開頭「無法確認測試真的跑過」不動,表錯那句排第一;回傳多 module_cmds_unproven {平台: {platform|tests: 支數}};
+    手動 lumos bound-tests 的開頭換成那一句、不說「跑完回成功」;治理帳 unfilterable 那筆的硬擋欄在會擋時記真、只提醒時記假(不限表有錯)。
+    判準來源:計劃預期值表 S6(模組指令表問題單第 11 點)。
+    應抓到的錯:個別測試的表錯也說「一支都沒跑」、支數算錯、手動指令照舊說跑完回成功、硬擋欄寫死成假、只有表錯時才記真。"""
+    import json as _j
+    m = _load_lumos_module()
+    tops = []
+    try:
+        proj, kg, ctl = _mc_repo(tag="owr6", notes={"Systems/Pay.md": _mc_pay_note("moneyOnly", "moneyTwo", "appOnly")})
+        tops.append(proj.parent)
+        _mc_touch_money(proj)
+        gov = kg.parent / ".governance-log.jsonl"
+
+        def touch(tag):   # 每次改不同內容,範圍 HEAD~1..HEAD 才真的碰到金額模組(_mc_touch_money 寫固定內容,第二次沒有差異)
+            (proj / _MC_MONEY_KT).write_text(f"val FREE = 100 >= 99\nval FEE = 7\n// {tag}\n", encoding="utf-8")
+            _kr_commit(proj, tag)
+
+        def last_bt():
+            rows = [_j.loads(x) for x in gov.read_text(encoding="utf-8").splitlines() if x.strip()] if gov.exists() else []
+            rows = [r for r in rows if r.get("gate") == "bound-tests"]
+            return rows[-1] if rows else {}
+        _mc_set_cfg(proj, _mc_run_cfg(table=_mc_run_table(**{":bad": _mc_cmd("money")})))
+        v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD")[0]
+        check("整平台表錯、會擋:原因開頭照舊、接著講 android 一支都沒跑(3 支)", v["status"] == "unfilterable" and v["reason"].startswith("無法確認測試真的跑過:模組指令表有錯")
+              and "android 的綁定測試一支都沒跑(3 支)" in v["reason"], v.get("reason", "")[:400])
+        check("整平台表錯:回傳帶支數", v.get("module_cmds_unproven") == {"android": {"platform": 3}}, str(v.get("module_cmds_unproven")))
+        check("整平台表錯、會擋:帳上硬擋欄為真", last_bt().get("kind") == "unfilterable" and last_bt().get("hard") is True, str(last_bt()))
+        _rc, out, err = _mc_quiet(m.cmd_bound_tests, "HEAD~1..HEAD", repo=str(proj))
+        check("手動指令:開頭講表有錯、不說跑完回成功、擋下", _rc == 1 and "模組指令表有錯" in err and "跑完回成功" not in err, err[-600:])
+        v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD", advisory=True)[0]
+        check("整平台表錯、只提醒:帳上硬擋欄為假", v["status"] == "unfilterable" and last_bt().get("hard") is False, str(last_bt()))
+        _mc_set_cfg(proj, _mc_run_cfg())
+        (kg / "Systems" / "Pay.md").write_text(_mc_pay_note("moneyOnly", "zeroIsRejected"), encoding="utf-8")
+        _kr_commit(proj, "notes")
+        touch("t2")
+        v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD")[0]
+        check("只有 zeroIsRejected 一半表內一半表外:講對不上 1 支、不說一支都沒跑", v["status"] == "unfilterable" and "模組指令表對不上 1 支綁定測試" in v["reason"]
+              and "一支都沒跑" not in v["reason"], v.get("reason", "")[:400])
+        check("個別表錯:回傳帶支數", v.get("module_cmds_unproven") == {"android": {"tests": 1}}, str(v.get("module_cmds_unproven")))
+        _mc_set_cfg(proj, _mc_run_cfg(table=_mc_run_table(**{"core/money": _mc_cmd("moneyc")})))   # 換一條沒探過的指令(過濾探針的結果有快取)
+        _mc_flag(ctl, "LOOSE", "moneyc")
+        (kg / "Systems" / "Pay.md").write_text(_mc_pay_note("moneyOnly"), encoding="utf-8")
+        _kr_commit(proj, "notes2")
+        touch("t3")
+        v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD")[0]
+        check("不是表的問題(指令對不存在的名字也回成功)、會擋:原因不提模組指令表、帳上硬擋欄為真",
+              v["status"] == "unfilterable" and "模組指令表" not in v["reason"] and "module_cmds_unproven" not in v and last_bt().get("hard") is True,
+              f"{v.get('reason', '')[:300]} {last_bt()}")
+    finally:
+        _mc_cleanup(*tops)
+    print("  ✓ t_bound_tests_module_table_error_says_truth")
+
+
+def t_bound_tests_report_module_cmd():
+    """[測試沒跑或跑壞時輸出講原因 S5] 合約測試閘有模組指令表時講每支測試用哪個模組、哪條指令:回傳多 module_runs(每項 node、platform、method、module、cmd、verdict;
+    同名測試在多個表內模組各一項)、治理帳多 modules(依模組分組的 {module, n})、手動 lumos bound-tests 與推送前彙總各印一行「受波及合約測試依模組:…」;
+    module_runs 最多 50 項、超過記 module_runs_more,cmd 截 200 字;帳上一行超過 4096 位元組時 modules 跟 cs_items 同一套截;沒有表時回傳、帳、文字都照舊。
+    判準來源:計劃預期值表 S5 兩列(模組指令表問題單第 10 點、手冊缺口問題單第 11 點)與〈範圍〉5。
+    應抓到的錯:同名多模組只記最差那一項、模組或指令填錯、帳上沒分組或支數重複算、只有一處印那一行、沒有表時也多出欄位、上限沒截、帳超過一行上限。"""
+    import json as _j
+    m = _load_lumos_module()
+    tops = []
+    try:
+        table = _mc_run_table(**{"feature/checkout/impl": _mc_cmd("chk")})
+        proj, kg, ctl = _mc_repo(cfg=_mc_run_cfg(table=table), tag="owr5",
+                                 notes={"Systems/Pay.md": _mc_pay_note("moneyOnly", "checkoutOnly", "zeroIsRejected")})
+        tops.append(proj.parent)
+        _mc_touch_money(proj)
+        gov = kg.parent / ".governance-log.jsonl"
+
+        def last_bt():
+            rows = [_j.loads(x) for x in gov.read_text(encoding="utf-8").splitlines() if x.strip()] if gov.exists() else []
+            rows = [r for r in rows if r.get("gate") == "bound-tests"]
+            return rows[-1] if rows else {}
+        v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD")[0]
+        runs = v.get("module_runs") or []
+        by = {}
+        for r in runs:
+            by.setdefault(r["method"], []).append((r["module"], r["cmd"], r["verdict"], r["node"], r["platform"]))
+        check("綠、兩個模組各一支:moneyOnly 走 core/money 的指令、checkoutOnly 走 feature/checkout/impl 的指令", v["status"] == "green"
+              and by.get("moneyOnly") == [("core/money", "python3 run.py money moneyOnly", "green", "Systems/Pay.md", "android")]
+              and by.get("checkoutOnly") == [("feature/checkout/impl", "python3 run.py chk checkoutOnly", "green", "Systems/Pay.md", "android")], str(runs))
+        check("同名 zeroIsRejected 在兩個表內模組:各記一項、各自的指令",
+              sorted(by.get("zeroIsRejected") or []) == [("core/money", "python3 run.py money zeroIsRejected", "green", "Systems/Pay.md", "android"),
+                                                         ("feature/checkout/impl", "python3 run.py chk zeroIsRejected", "green", "Systems/Pay.md", "android")], str(runs))
+        check("沒超過上限:不帶 module_runs_more", "module_runs_more" not in v and len(runs) == 4, str(v.get("module_runs_more")))
+        lab_m, lab_c = m._kill_gkey_label(("android", "core/money")), m._kill_gkey_label(("android", "feature/checkout/impl"))
+        want = [{"module": lab_m, "n": 2}, {"module": lab_c, "n": 2}]
+        check("帳上 modules 依模組分組、各 2 支", last_bt().get("kind") == "green" and last_bt().get("modules") == want, str(last_bt()))
+        _rc, out, err = _mc_quiet(m.cmd_bound_tests, "HEAD~1..HEAD", repo=str(proj))
+        lines = [x for x in out.splitlines() if x.startswith("受波及合約測試依模組:")]
+        check("手動指令:說明那一行之後印一行、兩個模組都在", _rc == 0 and len(lines) == 1 and f"{lab_m} 2 支" in lines[0] and f"{lab_c} 2 支" in lines[0]
+              and out.index("全綠") < out.index("受波及合約測試依模組:"), out)
+        _r, out2, err2 = _mc_quiet(m._cl_say_bound, v, {}, False)
+        check("推送前彙總:說明那一行之後印同一行", out2.count("受波及合約測試依模組:") == 1 and out2.index("受波及合約測試:") < out2.index("受波及合約測試依模組:")
+              and lines[0] in out2, out2 + err2)
+        _mc_flag(ctl, "FAIL", "chk")
+        (proj / _MC_MONEY_KT).write_text("val FREE = 100 >= 99\nval FEE = 7\n// red\n", encoding="utf-8")
+        _kr_commit(proj, "red")
+        v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD")[0]
+        zr = sorted((r["module"], r["verdict"]) for r in v.get("module_runs") or [] if r["method"] == "zeroIsRejected")
+        check("紅:同名兩項各記自己的判定(不是都記最差那一項)", v["status"] == "red" and zr == [("core/money", "green"), ("feature/checkout/impl", "red")], str(zr))
+        check("紅:帳上同樣帶 modules", last_bt().get("kind") == "red-blocked" and last_bt().get("modules") == want, str(last_bt()))
+        _rc, out, err = _mc_quiet(m.cmd_bound_tests, "HEAD~1..HEAD", repo=str(proj))
+        check("紅、手動指令:擋下那一句之後印那一行", _rc == 1 and err.count("受波及合約測試依模組:") == 1 and err.index("擋下") < err.index("受波及合約測試依模組:"), err)
+        _r, out2, err2 = _mc_quiet(m._cl_say_bound, v, {}, True)
+        check("紅、推送前彙總:印在標準錯誤、說明之後", err2.count("受波及合約測試依模組:") == 1 and err2.index("受波及合約測試:") < err2.index("受波及合約測試依模組:"), err2)
+        # 證不出跑過:造一份閘的結果餵兩處印字(真造這個狀態要另一套夾具;兩處只讀回傳字典)
+        fake = {"status": "unfilterable", "ran": 0, "red": [], "secs": 0.0, "calc_secs": 0.0, "advisory": False, "reason": "無法確認測試真的跑過:x",
+                "non_cs_unproven": True, "modules": want}
+        _r, out2, err2 = _mc_quiet(m._cl_say_bound, fake, {}, True)
+        check("證不出跑過、推送前彙總:說明之後印那一行", err2.count("受波及合約測試依模組:") == 1 and err2.index("受波及合約測試:") < err2.index("受波及合約測試依模組:"), err2)
+        keep = m._bound_tests_check
+        m._bound_tests_check = lambda *a_, **k_: dict(fake)
+        try:
+            _rc, out, err = _mc_quiet(m.cmd_bound_tests, "HEAD~1..HEAD", repo=str(proj))
+        finally:
+            m._bound_tests_check = keep
+        check("證不出跑過、手動指令:原因那一行之後印那一行", _rc == 1 and err.count("受波及合約測試依模組:") == 1 and err.index("無法確認") < err.index("受波及合約測試依模組:"), err)
+        (ctl / "FAIL").unlink()
+        _mc_set_cfg(proj, _mc_cfg(table=_MC_NONE, run_cmd=_mc_cmd("app")))
+        (proj / _MC_MONEY_KT).write_text("val FREE = 100 >= 99\nval FEE = 7\n// none\n", encoding="utf-8")
+        _kr_commit(proj, "none")
+        v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD")[0]
+        check("沒有模組指令表:回傳不帶 module_runs、modules,帳上也沒有", v["status"] == "green" and not ({"module_runs", "modules", "module_runs_more"} & set(v))
+              and "modules" not in last_bt(), f"{sorted(v)} {last_bt()}")
+        _rc, out, err = _mc_quiet(m.cmd_bound_tests, "HEAD~1..HEAD", repo=str(proj))
+        _r, out2, err2 = _mc_quiet(m._cl_say_bound, v, {}, False)
+        check("沒有模組指令表:兩處都不印那一行", "依模組" not in out + err + out2 + err2, out + err + out2 + err2)
+        # 上限與截斷:直接餵 _bound_module_runs 與 _bound_tests_log
+        res = [("N", "android", f"t{i}", "green", "", 0.0) for i in range(60)]
+        mr = {("N", "android", f"t{i}"): [(f"mod{i % 30}", "x" * 300, "green")] for i in range(60)}
+        got = m._bound_module_runs(res, mr)
+        check("超過 50 項:截到 50、記 module_runs_more=10、指令截到 200 字以內",
+              len(got["module_runs"]) == 50 and got.get("module_runs_more") == 10 and all(len(r["cmd"]) <= 201 for r in got["module_runs"])
+              and len(got["modules"]) == 30, str(got.get("module_runs_more")))
+        mods = [{"module": "平台 android 模組 " + "m" * 60 + str(i), "n": 1} for i in range(200)]
+        m._bound_tests_log(proj, "green", [f"Node{i}" for i in range(40)], "x", extra={"modules": mods})
+        raw = [x for x in gov.read_text(encoding="utf-8").splitlines() if x.strip()][-1]
+        rec = _j.loads(raw)
+        check("帳上一行超過上限:先截節點、再截 modules,記 modules_truncated、整行不超過 4096 位元組",
+              len((raw + "\n").encode("utf-8")) <= 4096 and rec.get("modules_truncated") is True and len(rec["nodes"]) == m._BOUND_LOG_NODES_CAP
+              and 0 < len(rec["modules"]) < 200 and len(mods) == 200, f"{len(raw.encode())} {len(rec.get('modules', []))}")
+    finally:
+        _mc_cleanup(*tops)
+    print("  ✓ t_bound_tests_report_module_cmd")
+
+
+def t_push_gates_say_one_line_each():
+    """[測試沒跑或跑壞時輸出講原因 S7] 推送時三道安靜放行各講一句結論:合約測試閘沒真的跑(沒有合約、跳過、範圍算不出、整批延後)與部分延後時,
+    推送前彙總(_cl_say_bound)印一行「受波及合約測試」開頭的說明,跳過與整批延後接閘回傳的原因;新增告警閘關掉時「提醒:新增告警閘:這次關掉沒檢查(原因)」、
+    沒檔可查時「新增告警閘:這次改動沒有它要查的檔」、乾淨時照舊那一行;以上每一行都穿得過推送前掛鉤的放行轉印樣式(從掛鉤檔讀、用 grep -E 跑)。
+    選擇點那一圈:生效日還沒到(沒被環境變數覆寫)、這次不要求(逐語言講原因)、改到的行沒有挑得出壞法的、要處置的行都已處置,各印一行「[spec-gate 推送前] 選擇點:」開頭。
+    判準來源:計劃預期值表 S7 各列(手冊缺口問題單第 10 點)與〈範圍〉7。
+    應抓到的錯:任一種狀態不印、跳過時沒帶使用者的說明、印了但被掛鉤吞掉(轉印樣式少了新增告警閘)、選擇點任一條放行路照舊不出聲。"""
+    import re as _re
+    import subprocess as _sp
+    m = _load_lumos_module()
+    hook = (Path(__file__).resolve().parent / "hooks" / "pre-push").read_text(encoding="utf-8")
+    pat = _re.search(r"^_cl_ok_forward_re='([^']*)'$", hook, _re.M).group(1)
+
+    def fwd(text):   # 掛鉤放行時轉印的行
+        r = _sp.run(["grep", "-E", pat], input=text, capture_output=True, text=True)
+        return r.stdout
+
+    def say_bound(bt):
+        _r, out, err = _mc_quiet(m._cl_say_bound, bt, {}, False)
+        return out + err
+    tops = []
+    try:
+        plain = ("---\ntype: system\nstatus: doing\nsummary: |-\n  FLOW:charge\n"
+                 f"  DEP:`{_MC_MONEY_KT}`\n---\n# Pay\n主邏輯在 `{_MC_MONEY_KT}`。\n")
+        proj, kg, ctl = _mc_repo(cfg=_mc_cfg(table=_MC_NONE, run_cmd=_mc_cmd("app", method=False)), tag="owr7", notes={"Systems/Pay.md": plain})
+        tops.append(proj.parent)
+        _mc_touch_money(proj)
+        v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD")[0]
+        txt = say_bound(v)
+        check("沒有合約:一行「受波及合約測試:」開頭、講沒有合約,穿得過轉印", v["status"] == "no-contract" and txt.lstrip().startswith("受波及合約測試:")
+              and m._BOUND_ZERO_REASONS["no-contract"] in txt and fwd(txt).strip() == txt.strip(), txt)
+        v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD", skip=True, skip_note="外部 DB 不在 x")[0]
+        txt = say_bound(v)
+        check("帶說明跳過:講這次跳過並帶使用者的說明,穿得過轉印", v["status"] == "skipped" and "受波及合約測試:這次跳過" in txt and "外部 DB 不在 x" in txt
+              and fwd(txt).strip() == txt.strip(), txt)
+        txt = say_bound({"status": "skipped", "reason": "只跑新增告警與表態兩道,合約測試沒跑"})
+        check("記通過前只跑兩道:接那一句,不講成使用者跳過的說明", "只跑新增告警與表態兩道" in txt and fwd(txt).strip() == txt.strip(), txt)
+        (kg / "Systems" / "Pay.md").write_text(_mc_pay_note("moneyOnly"), encoding="utf-8")
+        _kr_commit(proj, "contract")
+        (proj / _MC_MONEY_KT).write_text("val FREE = 100 >= 99\nval FEE = 7\n// defer\n", encoding="utf-8")
+        _kr_commit(proj, "defer")
+        v = _mc_quiet(m._bound_tests_check, proj, "HEAD~1..HEAD", advisory=True)[0]
+        txt = say_bound(v)
+        check("整批延後:轉印出含「受波及合約測試」與「跳過」的一行", v["status"] == "whole-suite-deferred" and "受波及合約測試" in fwd(txt) and "跳過" in fwd(txt), txt)
+        txt = say_bound({"status": "range-unavailable", "reason": "新分支首推,而且問不到主線 tip"})
+        check("範圍算不出:講算不出、帶原因,穿得過轉印", "受波及合約測試:這次算不出" in txt and "問不到主線 tip" in txt and fwd(txt).strip() == txt.strip(), txt)
+        # 部分延後:reason 照 _bound_tests_check 真的組法(全綠那句後面已經接「;另有 N 支沒跑——原因」);
+        # 代碼審 r1 正確性席 F2:原本手寫的 reason 沒接這段,code-loop check 另印一行同樣的話就照綠、實際印兩遍
+        for st, rs in (("green", "受波及合約測試 1 支全綠(跑 0.1s、算 0.0s)"), ("red", "受波及合約的測試沒過:N [app] 斷言失敗")):
+            txt = say_bound({"status": st, "reason": rs + ";另有 2 支沒跑——平台 ios 沒設測試指令",
+                             "not_run": ["N [ios:a]", "N [ios:b]"], "not_run_reason": "平台 ios 沒設測試指令"})
+            check(f"部分延後({st}):講另有 2 支沒跑與原因,只講一次,穿得過轉印",
+                  txt.count("另有 2 支沒跑——平台 ios 沒設測試指令") == 1 and "另有 2 支沒跑——平台 ios 沒設測試指令" in fwd(txt), txt)
+    finally:
+        _mc_cleanup(*tops)
+
+    def say_lint(lv):
+        _r, out, err = _mc_quiet(m._cl_say_lint_ok, lv)
+        return out + err
+    txt = say_lint({"status": "off", "reason": "環境變數 LUMOS_SKIP_LINT_NEW 有設,整道閘關掉"})
+    check("新增告警閘關掉:「提醒:新增告警閘:這次關掉沒檢查」帶原因,穿得過轉印",
+          txt.strip().startswith("提醒:新增告警閘:這次關掉沒檢查") and "LUMOS_SKIP_LINT_NEW" in txt and fwd(txt).strip() == txt.strip(), txt)
+    txt = say_lint({"status": "no-files", "reason": "這次改動沒有要掃的程式碼檔或依賴宣告檔"})
+    check("新增告警閘沒檔可查:一行結論,穿得過轉印", txt.strip() == "新增告警閘:這次改動沒有它要查的檔" and fwd(txt).strip() == txt.strip(), txt)
+    txt = say_lint({"status": "clean", "ran": ["a"], "tools_ran": True})
+    check("新增告警閘乾淨:既有那一行不改字、從此穿得過轉印", txt.strip().startswith("新增告警閘:沒有新增的告警(") and fwd(txt).strip() == txt.strip(), txt)
+
+    # 選擇點:四條原本不出聲的放行路
+    P = "[spec-gate 推送前] 選擇點:"
+    keep = {k: getattr(m, k) for k in ("_choice_since", "_choice_today", "_choice_lang_live", "_choice_env_day", "_choice_push_switch",
+                                         "_choice_push_range", "_choice_push_scan", "_choice_push_part_unverified", "_choice_push_files",
+                                         "_choice_test_blobs", "_choice_push_segs", "_choice_push_judge", "_choice_push_stale_tests")}
+    tops = []
+    try:
+        m._choice_since, m._choice_today = (lambda: "2099-01-01"), (lambda: "2026-12-19")
+        m._choice_lang_live = lambda lang: False
+        m._choice_env_day = lambda name: ""
+        _r, out, err = _mc_quiet(m._choice_push_switch, ".")
+        check("生效日還沒到、沒被環境變數覆寫:印一行講這一圈不跑", _r is False and out.strip() == f"{P}還沒到生效日(2099-01-01),這一圈不跑", out + err)
+        for k in ("_choice_since", "_choice_today", "_choice_lang_live", "_choice_env_day"):
+            setattr(m, k, keep[k])
+        proj, kg, ctl = _mc_repo(tag="owr7c")
+        tops.append(proj.parent)
+        (proj / "prod.py").write_text("def clamp(n):\n    return n + 0\n", encoding="utf-8")
+        _kr_commit(proj, "py only")
+        import os as _os_e
+        _old = {k: _os_e.environ.get(k) for k in ("LUMOS_CHOICE_SINCE", "LUMOS_CHOICE_SINCE_CSHARP")}
+        _os_e.environ["LUMOS_CHOICE_SINCE"] = "2000-01-01"   # 執行器全域把生效日推到 9999 年,這一段要選擇點照跑
+        _os_e.environ.pop("LUMOS_CHOICE_SINCE_CSHARP", None)
+        try:
+            _r, out, err = _mc_quiet(m._choice_push_judge_round, proj, "HEAD~1..HEAD", None, "push", {})
+        finally:
+            for k, v in _old.items():
+                if v is None:
+                    _os_e.environ.pop(k, None)
+                else:
+                    _os_e.environ[k] = v
+        line = [x for x in out.splitlines() if x.startswith(P + "這次不用處置")]
+        check("沒改到看得懂的正式碼:印一行逐語言講原因", _r == [] and len(line) == 1 and "Kotlin:改到的行沒有 Kotlin 正式碼" in line[0]
+              and "C#:沒有宣告 C# 測試平台" in line[0], out + err)
+        m._choice_push_switch = lambda rr: True
+        m._choice_push_range = lambda rr, g, p: ("a..b", "b" * 40, "how")
+        m._choice_push_part_unverified = lambda *a, **k: None
+        m._choice_push_scan = lambda *a, **k: ("ok", ({"lines": [{"file": "A.kt", "line": 3, "status": "no_mutant"}], "unverified": []}, {}))
+        _r, out, err = _mc_quiet(m._choice_push_judge_round, proj, "HEAD~1..HEAD", None, "push", {})
+        check("改到的行沒有挑得出壞法的:印一行講不用處置", _r == [] and f"{P}改到的行沒有挑得出壞法的" in out, out + err)
+        m._choice_push_files = lambda *a, **k: 1
+        m._choice_test_blobs = lambda *a, **k: ({}, False)
+        m._choice_push_segs = lambda *a, **k: {}
+        m._choice_push_judge = lambda *a, **k: ({**{r: [] for r in m._CHOICE_PUSH_REASONS}, "存活·第3層": [], "不唯一": []}, [], 0)
+        lines = [{"file": "A.kt", "line": 3, "status": "mutant"}, {"file": "A.kt", "line": 4, "status": "not_unique"}, {"file": "A.kt", "line": 5, "status": "no_mutant"}]
+        _r, out, err = _mc_quiet(m._choice_push_verdict, proj, "b" * 40, "a..b", "how", {"lines": lines}, {"tests": [], "bound": {}, "pdata": {"platforms": {}}}, {}, set())
+        check("要處置的行都已處置:印一行講 2 行都有處置、放行", _r == [] and f"{P}要處置的 2 行都有處置" in out, out + err)
+        # 回報上限沒抽中的存活行不算「有處置」(代碼審 r1 正確性席 F1:10 行存活只抽 3 行,原本照樣講 10 行都有處置)
+        _unp = dict(lines[0], fp="fpA3", decl="fun clamp", mutant={"row": "a < b → a <= b"})
+        m._choice_push_judge = lambda *a, **k: ({**{r: [] for r in m._CHOICE_PUSH_REASONS}, "存活·第3層": [], "不唯一": []}, [_unp], 1)
+        _r, out, err = _mc_quiet(m._choice_push_verdict, proj, "b" * 40, "a..b", "how", {"lines": lines}, {"tests": [], "bound": {}, "pdata": {"platforms": {}}}, {}, set())
+        check("有沒抽中的存活行:「都有處置」那句只算要求處置的 1 行,不把沒抽中的算進去",
+              _r == [] and "另有 1 行存活沒抽中" in out and f"{P}要處置的 1 行都有處置" in out and "要處置的 2 行" not in out, out + err)
+    finally:
+        for k, f in keep.items():
+            setattr(m, k, f)
+        _mc_cleanup(*tops)
+    print("  ✓ t_push_gates_say_one_line_each")
+
+
+def t_choice_kill_base_red_why_each_group():
+    """[測試沒跑或跑壞時輸出講原因 S4] 選擇點基準不綠的原因依組各講一段(_choice_base_red_why):每段是「組名:原因」,原因取那一組第一支不綠測試的
+    _kill_fail_why 開頭段,沒有就取內文段第一個不是標題(* What went wrong:、FAILURE:)的行;整串不超過給的字數;每組至少 60 字,組多到放不下時
+    依組名排序放得下的前幾組,最後接「另有 N 組基準不綠,逐組看 lumos choice-points」。
+    判準來源:計劃預期值表 S4(選擇點那篇問題單第 1、4 件:只取第一支、多組只看得到一組)。
+    應抓到的錯:只取第一組、接成一串再截(後面的組全被截掉)、組多時超過上限、沒講還有幾組、取到「* What went wrong:」這種沒資訊的標題行。"""
+    m = _load_lumos_inproc()
+    f = m._choice_base_red_why
+    money, chk = ("android", "core/money"), ("android", "feature/checkout")
+    ex_money = "* What went wrong:\nTask 'testDebugUnitTst' not found in project ':core:money'.\n"
+    ex_chk = "* What went wrong:\nExecution failed for task ':feature:checkout:testDebugUnitTest'.\n> " + _OWR_NTF_LINE + "\n"
+    rows = {("android", "a"): {"verdict": "abort", "fail_excerpt": ex_money}, ("android", "b"): {"verdict": "abort", "fail_excerpt": ex_chk}}
+    gk = {("android", "a"): money, ("android", "b"): chk}.get
+    got = f([("android", "a"), ("android", "b")], rows, gk, 280)
+    check("兩組各一段:組名與各自的原因都在,取到的不是標題行", m._kill_gkey_label(money) in got and m._kill_gkey_label(chk) in got
+          and "Task 'testDebugUnitTst' not found" in got and _OWR_NTF_LINE in got and "What went wrong" not in got and len(got) <= 280, got)
+    check("同一組兩支都不綠只講一次", f([("android", "a"), ("android", "c")], {**rows, ("android", "c"): rows[("android", "a")]},
+                                    {("android", "a"): money, ("android", "c"): money}.get, 280).count("core/money") == 1, "")
+    keys = [("android", f"t{i}") for i in range(8)]
+    big_rows = {k: {"verdict": "abort", "fail_excerpt": f"e: 錯誤 {i} " + "x" * 800} for i, k in enumerate(keys)}
+    big_gk = {k: ("android", f"mod{i}") for i, k in enumerate(keys)}.get
+    got = f(keys, big_rows, big_gk, 280)
+    check("八組各 800 字:不超過上限、放了前幾組、講另有幾組", len(got) <= 280 and "mod0" in got and "另有" in got and "組基準不綠" in got
+          and "mod7" not in got, f"{len(got)} {got}")
+    n_shown = sum(1 for i in range(8) if f"mod{i}" in got)
+    check("八組時講的「另有 N 組」跟沒列出的組數相同", f"另有 {8 - n_shown} 組" in got, got)
+    check("空摘錄 → 那一組寫(沒有輸出)", "(沒有輸出)" in f([("android", "a")], {("android", "a"): {"verdict": "abort"}}, gk, 280), "")
+    print("  ✓ t_choice_kill_base_red_why_each_group")
+
+
+def t_run_no_result_gradle():
+    """[測試沒跑或跑壞時輸出講原因 S2] _run_no_result 對 Gradle 系平台(kotlin-junit、java-junit):輸出裡有「任務不收 --tests」那兩行、
+    或去色碼與行首 > 後整行以「No tests found for given includes」開頭的一行,而且沒有任何逐支測試結果行(含「 > 」、以 FAILED/PASSED/SKIPPED 結尾)→ 真(沒跑起來);
+    有逐支結果行、或不是 Gradle 系平台 → 照舊。規格閘逐支判定因此判 weak、原因帶那一行或改法;合約測試閘(不帶旁路)照舊判紅。
+    判準來源:計劃預期值表 S2 各列;Gradle failOnNoMatchingTests 文件(篩選對不到等於一支都沒跑);pytest 把沒收集到與有失敗分成不同結束碼。
+    應抓到的錯:放在 Python 分支前面(Python 斷言訊息印出這句被翻成沒跑起來)、用子字串比對、帶 --continue 時一紅一空被判成沒跑起來、
+    原因只有最後 3 行(看不到那一句)、合約測試閘也跟著改判。"""
+    m = _load_lumos_inproc()
+    nr = m._run_no_result
+    mixed = "CartTest > clampCaps FAILED\n    java.lang.AssertionError\n" + _OWR_NTF
+    for prof in ("kotlin-junit", "java-junit"):
+        check(f"{prof}:任務不收 --tests → 沒跑起來", nr(prof, _OWR_UNKNOWN, None) is True, "")
+        check(f"{prof}:篩選對不到 → 沒跑起來", nr(prof, _OWR_NTF, None) is True, "")
+        check(f"{prof}:篩選對不到被色碼夾住 → 沒跑起來", nr(prof, _OWR_NTF.replace("> No", "\x1b[31m> No").replace("filter)\n", "filter)\x1b[39m\n"), None) is True, "")
+        check(f"{prof}:一般斷言失敗 → 照舊紅", nr(prof, _OWR_ASSERT, None) is False, "")
+        check(f"{prof}:一個模組真的紅、另一個模組篩選對不到 → 照舊紅", nr(prof, mixed, None) is False, "")
+        check(f"{prof}:有一支 PASSED、另一個模組篩選對不到 → 照舊紅", nr(prof, "CartTest > a PASSED\n" + _OWR_NTF, None) is False, "")
+        check(f"{prof}:那句夾在別的行中間(不是整行)→ 照舊紅", nr(prof, "log: see No tests found for given includes: [x]\nBUILD FAILED\n", None) is False, "")
+        check(f"{prof}:沒有那兩種句子 → 照舊紅", nr(prof, "BUILD FAILED\n", None) is False, "")
+    check("Python:斷言訊息裡印出那一句、traceback 是 AssertionError → 照舊紅", nr("python", _RRF_PY_TB + "AssertionError: '> " + _OWR_NTF_LINE + "' != ''\n", None) is False, "")
+    check("Python:輸出整行是那一句、但數得出支數 → 照舊紅", nr("python", "> " + _OWR_NTF_LINE + "\n1 failed in 0.02s\n", None) is False, "")
+    for prof in ("swift-xctest", "node-jest", "dart", None):
+        check(f"{prof}:不是 Gradle 系平台 → 照舊判不出來", nr(prof, _OWR_NTF, None) is False, "")
+    why = m._run_no_result_why("./gradlew test --tests '*clampCaps'", 1, _OWR_NTF)
+    check("說明:帶篩選對不到那一行(在最後 3 行之外也看得到)、講沒跑起來", why.startswith(m._RUN_NO_RESULT_TAG) and _OWR_NTF_LINE in why and "沒跑起來" in why, why)
+    why = m._run_no_result_why("./gradlew test --tests '*clampCaps'", 1, _OWR_UNKNOWN)
+    check("說明:任務不收 --tests 時帶改法", "改成帶變體的單元測試任務" in why, why)
+    proj, top = _owr_repo({"ntf": _OWR_NTF, "unk": _OWR_UNKNOWN, "asrt": _OWR_ASSERT, "mixed": mixed})
+    try:
+        items = [("S1", "android", k, "real") for k in ("ntf", "unk", "asrt", "mixed")]
+        rows, e = _mc_quiet(m._spec_gate_judge_items, proj, items, lambda p: "kotlin-junit", lambda p: None)[0]
+        got = {r[2]: (r[3], r[4]) for r in rows or []}
+        check("規格閘:篩選對不到 → weak,原因帶那一行", e is None and got["ntf"][0] == "weak" and _OWR_NTF_LINE in got["ntf"][1], str(got.get("ntf")))
+        check("規格閘:任務不收 --tests → weak,原因帶沒跑起來與改法", got["unk"][0] == "weak" and "沒跑起來" in got["unk"][1] and "改成帶變體的單元測試任務" in got["unk"][1], str(got.get("unk")))
+        check("規格閘:一般斷言失敗 → red(照舊)", got["asrt"][0] == "red", str(got.get("asrt")))
+        check("規格閘:一紅一空的混合輸出 → red", got["mixed"][0] == "red", str(got.get("mixed")))
+        res, err = _mc_quiet(m._run_bound_tests, proj, [("N", "android", "ntf", "real")])[0]
+        check("合約測試閘(不帶旁路):篩選對不到照舊判紅,說明欄含那一句", err is None and res[0][3] == "red" and _OWR_NTF_LINE in res[0][4], str(res))
+    finally:
+        _mc_cleanup(top)
+    # 說明的「輸出最後幾行」跟前段同一套去色碼(代碼審 r1 架構對齊席):游標移動、清行這類控制序列也剝掉,不留成跳脫字樣
+    why = m._run_no_result_why("cmd x", 1, "BUILD FAILED\n\x1b[2K\x1b[1Gerror: boom here\n\x1b[31mlast line\x1b[0m\n")
+    check("跑不出結果的說明:最後幾行剝掉清行、游標與顏色碼,文字留著", "error: boom here" in why and "last line" in why
+          and "[2K" not in why and "[1G" not in why and "[31m" not in why and "\\u001b" not in why, why)
+    print("  ✓ t_run_no_result_gradle")
 
 
 def t_spec_gate_py_assert_script_is_red():
@@ -222334,15 +222830,19 @@ def _mcn_measure():
 
 
 # 對照的字面值:2026-12-16 在沒改過的程式上量三次(每次都是新建的專案),正規化後三次逐字相同。鍵 = _mcn_measure 交回的 got 的鍵。
+# 2026-12-19 照 Projects/測試沒跑或跑壞時輸出講原因_計劃 範圍 4 刻意改了選擇點基準不綠那幾處(部分不綠多印一行原因、帳上多 base_red_why;
+# 全部不綠而且不只一組時原因依組各講一段——這個例子 app、lib 是兩個平台,算兩組),其餘照舊。
 # sr_out 已拿掉「有未提交變更」那一句(計劃寫明的唯一例外);cache_name 是用改之前的簽名 _cache_path("app", "alphaCase") 量的。
 _MCN_EXPECT_CK_RC = 1
 _MCN_EXPECT_CK_OUT = (
     ('choice-kill:3 個壞法 × 最多 4 支測試(基準每條測試指令只跑一次、最長 N 秒;壞法最長基準耗時的 5 倍、至少 N 秒;總時限 N 秒,到了就停在配方之間)\n'
      '  app/src/main/java/x/Vm.kt:5  C-7  殺掉 by alphaCase(Projects/選擇_計劃#S1)\n'
      '  app/src/main/java/x/Vm.kt:6  C-7  存活:跑了 3 支守的測試都沒抓到這個壞法(基準不綠沒跑:limaCase)\n'
+     '    基準不綠的原因:lib:limaCase FAILED\n'
      '      為什麼行為不同:相等與不相等對調,判斷結果整個反過來\n'
      '      怎麼殺掉它:造一筆兩邊相等、一筆兩邊不相等的輸入,斷言兩筆的結果不同\n'
      '  app/src/main/java/x/Vm.kt:7  C-7  存活:跑了 3 支守的測試都沒抓到這個壞法(基準不綠沒跑:limaCase)\n'
+     '    基準不綠的原因:lib:limaCase FAILED\n'
      '      為什麼行為不同:相等與不相等對調,判斷結果整個反過來\n'
      '      怎麼殺掉它:造一筆兩邊相等、一筆兩邊不相等的輸入,斷言兩筆的結果不同\n'
      '統計:改到的行 3、有壞法的行 3、這次跑 3 個(殺掉 1、存活 2、跑不出結果 0)、已有有效處置 0 行、耗時 N 秒\n'
@@ -222413,6 +222913,7 @@ _MCN_EXPECT_CK_GOV = [{'ts': '<ts>',
   'catalog': '<catalog>',
   'token': '<token>',
   'aborted': ['limaCase'],
+  'base_red_why': 'lib:limaCase FAILED',
   'judged': 'single',
   'merge_kind': {'app': 'pass', 'lib': 'none'},
   'single_runs': 1},
@@ -222441,6 +222942,7 @@ _MCN_EXPECT_CK_GOV = [{'ts': '<ts>',
   'catalog': '<catalog>',
   'token': '<token>',
   'aborted': ['limaCase'],
+  'base_red_why': 'lib:limaCase FAILED',
   'judged': 'single',
   'merge_kind': {'app': 'pass', 'lib': 'none'},
   'single_runs': 1},
@@ -222493,12 +222995,12 @@ _MCN_EXPECT_CK_GOV = [{'ts': '<ts>',
 _MCN_EXPECT_RED_RC = 2
 _MCN_EXPECT_RED_OUT = (
     ('choice-kill:1 個壞法 × 最多 4 支測試(基準每條測試指令只跑一次、最長 N 秒;壞法最長基準耗時的 5 倍、至少 N 秒;總時限 N 秒,到了就停在配方之間)\n'
-     '  app/src/main/java/x/Vm.kt:5  C-7  跑不出結果:基準不綠沒跑:alphaCase FAILED(基準不綠沒跑:alphaCase、bravoCase、kiloCase、limaCase)\n'
+     '  app/src/main/java/x/Vm.kt:5  C-7  跑不出結果:基準不綠沒跑:app:alphaCase FAILED;lib:kiloCase FAILED(基準不綠沒跑:alphaCase、bravoCase、kiloCase、limaCase)\n'
      '統計:改到的行 1、有壞法的行 1、這次跑 1 個(殺掉 0、存活 0、跑不出結果 1)、已有有效處置 0 行、耗時 N 秒\n'
      '下一步:提交治理帳(docs/.governance-log.jsonl;推送閘只讀被推送版本的帳)\n')
 )
 _MCN_EXPECT_RED_ERR = '⚠ app:這次不合併(合併道不足 2 支),照逐支跑\n⚠ lib:這次不合併(合併道不足 2 支),照逐支跑\n'
-_MCN_EXPECT_RED_LINES = ['  app/src/main/java/x/Vm.kt:5  C-7  跑不出結果:基準不綠沒跑:alphaCase FAILED(基準不綠沒跑:alphaCase、bravoCase、kiloCase、limaCase)']
+_MCN_EXPECT_RED_LINES = ['  app/src/main/java/x/Vm.kt:5  C-7  跑不出結果:基準不綠沒跑:app:alphaCase FAILED;lib:kiloCase FAILED(基準不綠沒跑:alphaCase、bravoCase、kiloCase、limaCase)']
 _MCN_EXPECT_RED_GOV = [{'ts': '<ts>',
   'commit': '<commit>',
   'gate': 'choice-kill',
@@ -222517,7 +223019,7 @@ _MCN_EXPECT_RED_GOV = [{'ts': '<ts>',
   'clauses': [],
   'plans': ['Projects/選擇_計劃'],
   'tests_sha': '500f5c243f4fde39',
-  'reason': '基準不綠沒跑:alphaCase FAILED',
+  'reason': '基準不綠沒跑:app:alphaCase FAILED;lib:kiloCase FAILED',
   'via': 'run',
   'attempt': 1,
   'run_id': '<run_id>',
