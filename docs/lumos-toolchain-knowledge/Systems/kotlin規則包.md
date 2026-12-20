@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-11-05
-updated: 2026-12-08
+updated: 2026-12-20
 responsibility: 負責 Kotlin/Android 寫法的 ast-grep 規則包(規則、樣本、自我檢查)與型錄 checks-catalog.md 的格式;自我檢查程式 check.py 的選擇點讀表與樣本自檢現在 Kotlin 與 C# 兩個語言共用(C# 由語言參數傳入,C# 的規則與型錄歸 [[Systems/csharp規則包]]);不負責新增告警閘本身的判定(那在 pitfalls-code-loop)、不負責 detekt 共用設定
 aliases: []
 about_code:
@@ -128,6 +128,7 @@ verified_by:
   - "[[Verification/2026-11-17_選擇點第二批上線前實測]]"
   - "[[Verification/2026-11-22_選擇點第三批上線前實測]]"
   - "[[Verification/2026-12-01_選擇點第五批上線前實測]]"
+  - "[[Verification/2026-12-20_測試訊號三條補強Kotlin實跑]]"
 ---
 # kotlin規則包
 

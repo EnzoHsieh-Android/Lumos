@@ -2,7 +2,7 @@
 
 型錄 [`checks-catalog.md`](checks-catalog.md)〈資安涵蓋〉節「誰抓」欄寫「範本 T<n>」的列,是「長相看不出錯、要把應用程式跑起來才知道」的檢查。這份檔放那些測試範本:一組一節,標題 `## T<n> <名稱>`,型錄用「範本 T<n>」指過來(放法比照 Kotlin 的 `skills/kotlin-idioms/test-templates.md`;[[Projects/CSharp資安靜態檢查_計劃]] 範圍 3)。目前 T1、T2 是這一類;之後再有 C# 的行為測試範本就接著往下編號。
 
-T3 是另一類:它不是資安檢查、型錄不會指過來,是技能檔〈照假設檔寫查詢預算〉指過來的例子與指令細節(技能檔本體有行數上限,長例子放這裡)。T4 也不是資安範本:它是 C# 檢核題 `cs-ledger`、`cs-recon` 的題目原文指過來的帳本與對帳性質測試。
+T3 是另一類:它不是資安檢查、型錄不會指過來,是技能檔〈照假設檔寫查詢預算〉指過來的例子與指令細節(技能檔本體有行數上限,長例子放這裡)。T4 也不是資安範本:它是 C# 檢核題 `cs-ledger`、`cs-recon` 的題目原文指過來的帳本與對帳性質測試。T5 也不是:它是並行請求的回應歸類寫法,專案筆記參考文件〈併發測試怎麼寫才咬得住〉與技能檔指過來。
 
 範本要專案自己貼進測試專案、接進自己的測試流程才有用;工具不檢查它在不在、有沒有人跑。
 
@@ -532,6 +532,20 @@ C# 改動寫到帳本(入帳、沖正、算餘額)或對帳(兩邊資料比對)�
 | `R01_每筆差異只落在一類` | 對帳結果跟 `ExpectedKind` 算出的每個鍵的類別完全相同;兩邊一致或差額在容差內的不報 | 漏報、多報、報錯類、我有他無與他有我無對調、忽略容差 |
 | `R02_同一份輸入重跑結果不變` | 同一個對帳器對同一份輸入跑兩次,結果相同 | 重跑會變 |
 
+### 兩條覆蓋統計
+
+性質全綠可能只是產生器從沒產出某種情況(例:從沒產過沖正,L05 就一次都沒真的驗)。CsCheck 的分類版 `Sample` 只印分佈表、不會因為某一類太少而紅,所以這兩條自己數、自己斷言:跑完每一種情況在這一次測試裡至少撞到 `MinHits`(20)次,不到的列成「情況 實際次數」(次數少的排前面:xUnit 只印清單前五筆),用 `Assert.Equal(空清單, 不足清單)` 斷言,紅了直接印出哪一類幾次。
+
+| 名稱 | 數哪幾種情況(一筆可同時屬於多種) | 2000 次裡撞到幾次(2026-12-20 實跑三次,範本預設容差 0) |
+|---|---|---|
+| `C01_操作序列撞到每種情況` | 有重送交易(同一個交易 Id 送兩次以上)、有沖正、有重送沖正(同一個沖正編號兩次以上) | 約 1520–1560、1520–1550、730–760 |
+| `C02_對帳輸入撞到每種差異` | 我有他無、他有我無、只差金額、只差狀態、金額與狀態都不同、兩邊完全一樣 | 每種約 970–1060;他有我無約 1350–1400;兩邊完全一樣約 1620–1640 |
+
+- 次數用自己的 `CoverIter`(2000),不用上面那個打真資料庫時會調小的 `Iter`:覆蓋統計只跑產生器、不碰轉接層;`Iter` 調到 50 時最稀的「有重送沖正」期望只剩約 18 次,正確的產生器也會紅。
+- 門檻是絕對次數,不跟總次數按比例調;撞不到就把產生器調偏,不降門檻。
+- 不數「差額剛好等於容差」:範本預設容差是 0,這時它跟「兩邊完全一樣」分不開。專案把 `Tolerance` 設成非 0 時,可以在 C02 多數這一種。
+- 專案改了產生器(加新的操作種類或差異種類)時,這兩條的情況清單一起加。
+
 ### 使用前提
 
 - 目標框架 net8.0 以上(CsCheck 4.9.1 的套件只帶 net8.0 的組件);.NET 9 用 CsCheck 4.9.1,5.x 只支援 .NET 10 以上(在 net9.0 會出 NU1202);C# 10 以上(範本用檔案範圍的命名空間)。
@@ -544,8 +558,8 @@ C# 改動寫到帳本(入帳、沖正、算餘額)或對帳(兩邊資料比對)�
   - `Balance` 對沒入過帳的帳戶回 0。
   - 引用專案自己的領域型別時用完整名稱:第三段在測試命名空間宣告了 `Entry`、`Item`、`Tx`、`Leg`、`DiffKind`,同名的專案型別會被遮住。
   - 介面是同步的;專案的帳本是非同步時,轉接實作在裡面等結果(`.GetAwaiter().GetResult()`),只限測試用。
-- 每條性質都設 `threads: 1` 依序跑:CsCheck 預設把迭代分到多條執行緒同時跑,轉接層只要碰到任何共用狀態就會偶發誤紅,縮小出來的反例也不可信。
-- 每條 2000 次、轉接層打到記憶體裡的實作時一條約一秒內;打到真資料庫會慢很多,這時把 `Iter` 調小並寫進表態的 reason。
+- 每條性質與覆蓋統計都設 `threads: 1` 依序跑:CsCheck 預設把迭代分到多條執行緒同時跑,轉接層只要碰到任何共用狀態就會偶發誤紅,縮小出來的反例也不可信。
+- 每條 2000 次、轉接層打到記憶體裡的實作時一條約一秒內;打到真資料庫會慢很多,這時把 `Iter` 調小並寫進表態的 reason;兩條覆蓋統計用自己的 `CoverIter`,不跟著調。
 - 產生器的假設:帳本每腿金額小數兩位、不為 0;每筆交易各腿帳戶不同;帳戶是 A–D 四個字串;沖正只對已入帳的交易,同一筆可能收到同一個沖正編號重送;對帳兩邊的金額改動後可能是 0 或負數;容差的方向是「差額大於容差才報」。專案的容差方向不同時,`ExpectedKind` 與產生器「差額剛好等於容差」那一種要一起改。
 
 ### 程式碼
@@ -807,10 +821,160 @@ public class ReconcileProperties
         Assert.Equal(first, second);
     }, iter: Iter, threads: 1);
 }
+
+// ---- 覆蓋統計:產生器真的產出每一種情況 ----
+public class CoverageProperties
+{
+    const long CoverIter = 2000;   // 自己的次數:只跑產生器、不碰轉接層,不跟著 Iter 調小
+    const int MinHits = 20;        // 每種情況在一次測試裡至少撞到幾次(絕對次數)
+
+    static void AssertCovered(Dictionary<string, int> hits) =>
+        Assert.Equal(Array.Empty<string>(),
+            hits.Where(h => h.Value < MinHits).OrderBy(h => h.Value).Select(h => $"{h.Key} {h.Value}").ToArray());   // 最缺的排前面
+
+    [Fact]
+    public void C01_操作序列撞到每種情況()
+    {
+        var hits = new Dictionary<string, int> { ["有重送交易"] = 0, ["有沖正"] = 0, ["有重送沖正"] = 0 };
+        ReconGens.Ops.Sample(ops =>
+        {
+            var posts = ops.OfType<ReconGens.PostOp>().Select(p => p.Tx.Id).ToList();
+            var revs = ops.OfType<ReconGens.ReverseOp>().Select(r => r.ReversalId).ToList();
+            if (posts.Count != posts.Distinct().Count()) hits["有重送交易"]++;
+            if (revs.Count > 0) hits["有沖正"]++;
+            if (revs.Count != revs.Distinct().Count()) hits["有重送沖正"]++;
+        }, iter: CoverIter, threads: 1);
+        AssertCovered(hits);
+    }
+
+    [Fact]
+    public void C02_對帳輸入撞到每種差異()
+    {
+        var hits = new Dictionary<string, int>
+            { ["我有他無"] = 0, ["他有我無"] = 0, ["只差金額"] = 0, ["只差狀態"] = 0, ["金額與狀態都不同"] = 0, ["兩邊完全一樣"] = 0 };
+        ReconGens.Sides.Sample(s =>
+        {
+            var ours = s.Ours.ToDictionary(i => i.Key);
+            var theirs = s.Theirs.ToDictionary(i => i.Key);
+            var seen = new HashSet<string>();
+            foreach (var o in s.Ours)
+            {
+                if (!theirs.TryGetValue(o.Key, out var t)) { seen.Add("我有他無"); continue; }
+                var amount = Math.Abs(o.Amount - t.Amount) > UnderTest.Tolerance;
+                var status = o.Status != t.Status;
+                seen.Add(amount && status ? "金額與狀態都不同" : amount ? "只差金額" : status ? "只差狀態" : "兩邊完全一樣");
+            }
+            if (s.Theirs.Any(t => !ours.ContainsKey(t.Key))) seen.Add("他有我無");
+            foreach (var k in seen) hits[k]++;
+        }, iter: CoverIter, threads: 1);
+        AssertCovered(hits);
+    }
+}
 ```
 
 ### 怎麼證明它有用
 
 貼好、全綠之後,自己改壞兩次確認接好了:把自己帳本的去重拿掉跑一次,`L04` 要紅;沖正改成直接改原分錄跑一次,`L03` 要紅。兩個都紅才算接好(比照 T2〈再收一種:破壞測試證據〉的精神,但這份不接資安證據閘、不留報告檔)。
 
+覆蓋統計也改壞一次:把產生器裡產沖正那一句的條件改成永遠不成立(例如在 `if (rev[k] && posted.Contains(tx.Id))` 的條件後面接 `&& tx.Id == "never"`;直接寫 `false &&` 會被編譯器報無法執行的程式碼),`C01` 要紅、訊息印出「有沖正 0」「有重送沖正 0」,其他九條照過——這時 `L05` 照樣綠,就是覆蓋統計要抓的「綠了但沒驗到」。
+
 斷言只用 `Assert.Equal` 這類一定印出兩邊值的寫法,不用 `Assert.True`、`Assert.False`、`Assert.All`(紅了只印 false,看不出差在哪;跟 T2 同一套)。
+
+## T5 並行請求的回應歸類
+
+同一個資源被很多請求同時搶(搶購、扣餘額、領券)時,只斷言最終狀態(庫存剩 0、餘額守恆)的並行測試會漏一種錯:200 筆裡 92% 回伺服器錯誤,庫存照樣守恆,測試照樣綠。這一節的寫法是**每一筆回應都要歸類**——成功,或預期中的拒絕(例:庫存不足回 409 且錯誤碼對);兩者都不是的(伺服器錯誤、逾時、非預期例外、錯誤碼不對)一律算「歸不了類」,斷言歸不了類的筆數是 0,再斷言成功數、拒絕數與最終狀態。這一節不是資安檢查,型錄的〈資安涵蓋〉不會指過來;編號是 C# 範本自己的,跟 Kotlin 範本的 T5 不是同一題(Kotlin 的同一件事在它的 T4〈測試:並行請求每筆回應都要歸類〉)。
+
+**抓什麼、不抓什麼**:只驗從呼叫端看得到的回應與最終狀態。資料庫鎖的種類、交易隔離等級、跨程序或跨機器的競態不在這裡。
+
+### 使用前提
+
+- 目標框架 net8.0 以上、C# 10 以上、xUnit v2;不用額外套件。
+- 不依賴專案設定:測試那段自己寫齊 using、開頭寫 `#nullable enable`。
+- 起跑閘只用一個共用的 `TaskCompletionSource`,每個請求 `await` 它,`SetResult()` 之後才一起往下走。它只保證放行之前沒有請求進到受測的程式,**不保證全部到齊才放行**(`Task.Run` 只是把請求排進執行緒池,2026-12-20 在 net9.0 實測三次,放行那一刻 20 個請求只有 0 到 1 個走到閘前);請求真的撞在一起靠的是下面的暫停點。要確保全部到齊,每個請求先把到達數加一、最後一個到的才 `SetResult()`。**不用 `Barrier`**:`SignalAndWait` 是同步等待,會佔住執行緒池的執行緒;請求數超過執行緒池最小執行緒數時,池子每秒只多開一兩條,慢機器上會等到逾時,逾時又被歸成「歸不了類」,正確的程式也紅。
+- 每筆回應都 `WaitAsync(逾時)`,例外與逾時也歸類,不讓測試停在某一筆。
+- 拿掉鎖要真的會紅:受測系統打到記憶體裡的假實作時,在「讀」與「寫」之間留一個測試專用的暫停點(例:`await Task.Delay(1)`),不然檢查與扣除之間的空隙太小,拿掉鎖也常常撞不到。打到真資料庫時通常不用。
+- 範本預設 20 個請求搶 3 件,逾時 10 秒;改數字時三個常數一起看。
+- 成功數與售完數都斷言成確切的數時,兩個加起來等於請求數,本身就隱含「歸不了類是 0」;歸不了類那一句照寫,它的用處是紅了直接印出是哪幾筆、回了什麼。拒絕的筆數算不準(例:庫存由別處決定)、只能斷言成功數不超過庫存時,歸不了類那一句就是唯一抓得到「回 500」的斷言。
+
+### 程式碼
+
+① `UnderTest.cs`——**專案改這裡**:
+
+```csharp
+#nullable enable
+using System.Threading.Tasks;
+
+namespace Concurrency.Tests;
+
+// 把自己的端點或服務包成這個介面
+public interface IBuyUnderTest
+{
+    Task<(int Status, string? Error)> BuyAsync();   // 回 HTTP 狀態碼與錯誤碼;丟例外也照樣交給測試歸類
+    int Remaining();
+}
+
+public static class UnderTest
+{
+    // 每呼叫一次就回一個全新、庫存是 stock 的系統
+    public static IBuyUnderTest NewSystem(int stock) => throw new System.NotImplementedException("接上自己的服務");
+}
+```
+
+② `ConcurrencyTests.cs`——原樣貼;要改的只在 `UnderTest.cs`、`Classify` 的拒絕條件與三個常數:
+
+```csharp
+// T5 並行請求的回應歸類(xUnit)。原樣貼;要改的只在 UnderTest.cs、Classify 的拒絕條件與三個常數。
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Xunit;
+
+namespace Concurrency.Tests;
+
+public class ConcurrencyTests
+{
+    const int Requests = 20;                 // 同時送幾個
+    const int Stock = 3;                     // 只夠幾個人成功
+    static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
+
+    // 每一筆回應歸成一類;不是「成功」也不是「預期的拒絕」的,一律以「歸不了類:」開頭
+    static string Classify((int Status, string? Error) r) =>
+        r.Status == 200 ? "成功"
+        : r.Status == 409 && r.Error == "OUT_OF_STOCK" ? "售完"
+        : $"歸不了類:{r.Status} {r.Error}";
+
+    [Fact]
+    public async Task P01_同時搶購每筆回應都歸得了類()
+    {
+        var sut = UnderTest.NewSystem(Stock);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = Enumerable.Range(0, Requests)
+            .Select(_ => Task.Run(async () => { await gate.Task; return await sut.BuyAsync(); }))
+            .ToArray();
+        gate.SetResult();                    // 放行:之後才進受測的程式(不保證全部到齊,交錯靠暫停點)
+
+        var kinds = new List<string>();
+        foreach (var call in calls)
+        {
+            try { kinds.Add(Classify(await call.WaitAsync(Wait))); }
+            catch (Exception e) { kinds.Add($"歸不了類:{e.GetType().Name}"); }   // 例外、逾時也要歸類,不讓測試在這裡停下
+        }
+
+        Assert.Equal(Array.Empty<string>(), kinds.Where(k => k.StartsWith("歸不了類")).ToArray());
+        Assert.Equal(Stock, kinds.Count(k => k == "成功"));
+        Assert.Equal(Requests - Stock, kinds.Count(k => k == "售完"));
+        Assert.Equal(0, sut.Remaining());
+    }
+}
+```
+
+### 怎麼證明它有用
+
+貼好、全綠之後,自己改壞兩次確認接好了:
+
+- 把受測服務的鎖拿掉跑一次,`P01_同時搶購每筆回應都歸得了類` 要紅(成功筆數超過庫存;拿掉鎖還是綠,先看讀與寫之間有沒有暫停點)。
+- 把「庫存不足」改成回 500 跑一次,`P01` 要紅、訊息列出那幾筆「歸不了類:500」。這一種改壞,只斷言最終庫存的寫法照樣綠——就是這一節要補的洞。
+
+工具鏈用夾具實跑過(2026-12-20,.NET 9、xUnit 2.9.3):正確版綠;拿掉鎖時 `P01` 與只看最終狀態的對照測試都紅;拒絕改回 500 時只有 `P01` 紅。斷言只用 `Assert.Equal`,不用 `Assert.True`、`Assert.False`、`Assert.All`(跟 T2、T4 同一套)。
