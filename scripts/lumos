@@ -69624,6 +69624,8 @@ _TG_WHY = {
                    "拿掉 private;單一運算式本體改成大括號本體,或寫成 runBlocking<Unit>、runTest"),
     "tq/catch-no-fail": ("例外被 catch 或 runCatching 接住,不丟例外或斷言失敗時測試照樣綠",
                          "改用 assertThrows/assertFailsWith(Kotest 用 shouldThrow);catch 接得住 AssertionError 時,裡面不管寫什麼檢查,try 裡的斷言失敗與 fail() 都會先被它接住"),
+    "tq/conditional-assert": ("斷言全部寫在條件或回呼裡(if、?.let、onSuccess/onFailure、collect 這類區塊),條件不成立或回呼沒被叫到時一個斷言都不跑,測試照樣綠",
+                              "區塊外先無條件斷言前提成立(例如 assertNotNull、斷言 result.isSuccess、斷言收到的筆數),或改成 if/else 兩邊都斷言(else 寫 fail(…));真的是刻意的就用 lint-waive 附理由放行"),
     "tq/timeout-raised": ("測試逾時被調大", "確認不是用放寬逾時掩蓋變慢或卡住"),
     "tq/snapshot-changed": ("截圖基準圖或比對門檻有變", "看新舊比較圖,確認畫面變化是需求要的"),
     "tq/test-env-sniff": ("正式程式碼在偵測自己是不是跑在測試裡", "確認不是在測試時走另一條路讓測試過"),
@@ -69753,7 +69755,9 @@ def _tg_analyze(root, base, head, deadline=None):
                 cands.append(_tg_cand("tq/too-large", path, 0, f"{path}:{new_sha or 'deleted'}:line",
                                       extra=f"有一行超過 {_TG_MAX_LINE_CHARS} 字,那幾行沒比對,其餘照比"))
                 b, h = _tg_blank_long_lines(b), _tg_blank_long_lines(h)
-            cands += _tg_test_file(test_files, base_hits, head_hits, old, new, new_sha, b, h)
+                cands += _tg_test_file(test_files, base_hits, head_hits, old, new, new_sha, b, h, long_line=True)
+            else:
+                cands += _tg_test_file(test_files, base_hits, head_hits, old, new, new_sha, b, h)
         else:
             cands += _tg_main_cands(path, b, h)
     cands += _tg_test_rules(test_files, base_hits, head_hits, deadline)
@@ -69793,14 +69797,18 @@ def _tg_sort_changes(ch):
     return cands, rows, images
 
 
-def _tg_test_file(test_files, base_hits, head_hits, old, new, new_sha, b, h):
+def _tg_test_file(test_files, base_hits, head_hits, old, new, new_sha, b, h, long_line=False):
     """一支測試檔:切出兩端的測試函式、累計跳過與門檻字樣的次數(收進 test_files 與兩張次數表,規則在 _tg_test_rules 一起判)
-    → 這支檔直接成的候選(配不平時的 tq/unparsable)。整支刪掉或改名成非測試檔時,候選記在原本那支測試檔。"""
+    → 這支檔直接成的候選(配不平時的 tq/unparsable)。整支刪掉或改名成非測試檔時,候選記在原本那支測試檔。
+    long_line:這支檔有超長行被抹成空行;推送版的每支函式標 long_line,條件斷言那條不判(抹掉的那行可能就是無條件斷言)。"""
     path = new if (new and _tg_kind(new) == "test") else old
     fb, okb = _tg_functions(b, (old or "").endswith(".java")) if (old and _tg_kind(old) == "test") else ({}, True)
     fh, okh = _tg_functions(h, (new or "").endswith(".java")) if (new and _tg_kind(new) == "test") else ({}, True)
     if not (okb and okh):
         return [_tg_cand("tq/unparsable", path, 0, f"{path}:{new_sha or 'deleted'}")]
+    if long_line:
+        for f in fh.values():
+            f["long_line"] = True
     kt = bool(_TG_MSG_LAST_RE.search(h + "\n" + b))   # 斷言訊息在最後(kotlin.test、JUnit 5)
     test_files.append((path, b, h, fb, fh, kt))
     same = new if (old and new and _tg_kind(new) == "test") else None   # 改名或搬家:兩邊用新路徑,類別層級的註記不因換路徑算新增
@@ -69889,7 +69897,8 @@ def _tg_hit_cands(test_files, base_hits, head_hits):
 
 
 # ── 單一測試判讀(Projects/test-guard補敷衍寫法規則_計劃):只看一支測試函式、不看改動前版本的規則 ──
-_TG_SINGLE_VERSION_RULES = ("tq/no-assertion", "tq/catch-no-fail", "tq/dangling-assert", "tq/self-compare", "tq/mock-echo", "tq/not-run")
+_TG_SINGLE_VERSION_RULES = ("tq/no-assertion", "tq/catch-no-fail", "tq/dangling-assert", "tq/self-compare", "tq/mock-echo", "tq/not-run",
+                            "tq/conditional-assert")
 _TG_SC_EQ = ("assertEquals", "assertSame", "assertArrayEquals", "assertContentEquals")
 _TG_SC_CHAIN = ("isEqualTo", "isSameAs", "isSameInstanceAs")
 _TG_NR_ANN = re.compile(r"@(?:org\.junit\.(?:jupiter\.(?:api|params)\.)?)?(?:Test|ParameterizedTest|RepeatedTest)\b(?![\w.])")
@@ -70149,15 +70158,181 @@ def _tg_not_run(f, spans):
     return out
 
 
+# 斷言全在條件或回呼裡(tq/conditional-assert,[[Projects/測試訊號三條補強_計劃]]〈用詞〉):條件區塊、斷言起點、明確失敗、不判的情形
+_TG_COND_IF = re.compile(r"\bif\s*\(")
+_TG_COND_CB = re.compile(r"\?\.\s*(?:let|also|run|apply)\s*\{|\.\s*(onSuccess|onFailure|collect|collectLatest|collectIndexed)\s*\{"
+                         r"|\.\s*ifPresent\s*[({]")
+_TG_COND_PAIR = re.compile(r"\s*\.\s*(onSuccess|onFailure)\s*\{")
+_TG_COND_ELSE_END = re.compile(r"\belse\s*$")
+_TG_COND_STOP = re.compile(r"[\n;(\[{]|\belse\b")
+_TG_COND_FAIL = re.compile(r"(?<![\w.])(?:(?:org\.junit\.Assert|Assertions|Assert)\.)?(?:fail|error|TODO)\s*\(|(?<![\w.])throw\b")
+_TG_COND_INFIX = re.compile(r"(?<=[\s.])should[A-Z]\w*(?=[\s({])")
+
+
+def _tg_cond_branch(sb, br, j, memo):
+    """分支開頭(條件右括號或 else 之後的位置) → (起, 迄);起是跳過空白(可跨行)的第一個字。大括號分支到配對的 }(含);
+    單句分支到換行、; 或獨立的 else 之前,括號整組跳過,最多 _TG_MAX_STMT_CHARS 字。memo 記「從某位置往後掃到的終點」,
+    同一行連串的 if 共用,整支本體只掃一遍(一行 2000 個 if 不會變成 2000×2000)。配不到的大括號回 None。"""
+    m = _TG_NONSPACE.search(sb, j)
+    if not m:
+        return None
+    s = m.start()
+    if sb[s] == "{":
+        e = br.get(s)
+        return (s, e + 1) if e is not None else None
+    k, n, seen, end = s, len(sb), [], None
+    while k < n:
+        if k in memo:
+            end = memo[k]
+            break
+        seen.append(k)
+        mm = _TG_COND_STOP.search(sb, k)
+        if not mm:
+            end = n
+            break
+        if mm.group(0) in "([{":
+            e = br.get(mm.start())
+            if e is None:
+                end = n
+                break
+            k = e + 1
+            continue
+        end = mm.start()
+        break
+    end = n if end is None else end
+    for v in seen:
+        memo[v] = end
+    return (s, min(end, s + _TG_MAX_STMT_CHARS))
+
+
+def _tg_cond_points(f, spans, sb):
+    """斷言切段 → 斷言起點(排好序的位置清單)。中綴斷言逐個 should 各算一個起點;前一字是 `.` 的(別的物件的方法)不算。"""
+    pts, seen = set(), set()
+    for _t, a, b in spans:
+        if _tg_is_infix(f, a):
+            if (a, b) not in seen:      # 同一行幾個中綴斷言切出幾筆相同的起迄:看一次,逐個 should 各算起點
+                seen.add((a, b))
+                pts.update(m.start() for m in _TG_COND_INFIX.finditer(sb, a, b))
+        elif not (a > 0 and sb[a - 1] == "."):     # promise.fail(e)、obj.verifySig(s):別的物件的方法,不是斷言
+            pts.add(a)
+    return sorted(pts)
+
+
+def _tg_cond_else_after(sb, pos):
+    """pos 之後(跳過空白)是不是一個獨立的 else 字 → else 之後的位置;不是回 None。"""
+    nx = _TG_NONSPACE.search(sb, pos)
+    if not nx or not sb.startswith("else", nx.start()):
+        return None
+    j = nx.start() + 4
+    if j < len(sb) and (sb[j].isalnum() or sb[j] == "_"):
+        return None
+    return j
+
+
+def _tg_cond_if_chain(sb, br, m, memo, chained):
+    """從一個 if 起走完整條 if / else if / else 鏈 → (各分支的起迄清單, 最後有沒有 else)。鏈裡的 else if 記進 chained。"""
+    branches, cur = [], m
+    while True:
+        close = br.get(cur.end() - 1)
+        bb = None if close is None else _tg_cond_branch(sb, br, close + 1, memo)
+        if bb is None:
+            return branches, False
+        branches.append(bb)
+        j = _tg_cond_else_after(sb, bb[1])
+        if j is None:
+            return branches, False
+        nn = _TG_NONSPACE.search(sb, j)
+        mi = _TG_COND_IF.match(sb, nn.start()) if nn else None
+        if not mi:
+            eb = _tg_cond_branch(sb, br, j, memo)
+            if eb:
+                branches.append(eb)
+            return branches, bool(eb)
+        chained.add(mi.start())
+        cur = mi
+
+
+def _tg_cond_if_regions(sb, br, has):
+    """本體裡所有 if 鏈 → 算條件區塊的分支起迄。鏈最後有 else 而且每個分支都有斷言的,整條不算(兩邊都斷言了)。"""
+    regions, chained, memo = [], set(), {}
+    for m in _TG_COND_IF.finditer(sb):
+        if m.start() in chained or _TG_COND_ELSE_END.search(sb, max(0, m.start() - 16), m.start()):
+            continue
+        branches, final_else = _tg_cond_if_chain(sb, br, m, memo, chained)
+        if branches and not (final_else and all(has(a, b) for a, b in branches)):
+            regions.extend(branches)
+    return regions
+
+
+def _tg_cond_cb_regions(sb, br, has):
+    """本體裡所有回呼區塊 → 算條件區塊的起迄。onSuccess 的右大括號之後緊接 .onFailure {(或反過來)、兩邊都有斷言的那一對
+    不算;照右大括號之後的字找搭檔,不看清單裡相鄰(區塊裡夾了別的回呼也認得,代碼審 r1 正確性 c2)。"""
+    cbs = {}
+    for m in _TG_COND_CB.finditer(sb):
+        e = br.get(m.end() - 1)
+        if e is not None:
+            cbs[m.end() - 1] = (m.group(1), e + 1)
+    paired = set()
+    for o1, (n1, e1) in cbs.items():
+        if n1 not in ("onSuccess", "onFailure"):
+            continue
+        mm = _TG_COND_PAIR.match(sb, e1)
+        o2 = mm.end() - 1 if mm else None
+        if o2 in cbs and cbs[o2][0] == mm.group(1) != n1 and has(o1, e1) and has(o2, cbs[o2][1]):
+            paired.update((o1, o2))
+    return [(o, e) for o, (_n, e) in cbs.items() if o not in paired]
+
+
+def _tg_cond_all_inside(regions, pts):
+    """區塊起迄(合併重疊的)與斷言起點 → 每個起點都落在某個區塊裡。"""
+    import bisect
+    merged = []
+    for a, b in sorted(regions):
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    starts = [a for a, _b in merged]
+    for p in pts:
+        i = bisect.bisect_right(starts, p) - 1
+        if i < 0 or p >= merged[i][1]:
+            return False
+    return True
+
+
+def _tg_conditional(f, spans):
+    """一支測試的斷言是不是全部落在條件區塊裡(而且至少一筆) → bool。不判(回 False)的情形:沒有斷言起點、斷言切到
+    _TG_MAX_STMTS 上限、本體有明確失敗、註記帶 expected=、檔裡有超長行被抹掉(f["long_line"])。"""
+    import bisect
+    sb = f["mbody"]
+    if not spans or len(spans) >= _TG_MAX_STMTS or f.get("long_line") or _TG_EXPECTED_ANN.search(f.get("annot", "")):
+        return False
+    if not (_TG_COND_IF.search(sb) or _TG_COND_CB.search(sb)) or _TG_COND_FAIL.search(sb):
+        return False
+    pts = _tg_cond_points(f, spans, sb)
+    if not pts:
+        return False
+    br = _rg_bracket_map(sb)
+
+    def has(lo, hi):
+        i = bisect.bisect_left(pts, lo)
+        return i < len(pts) and pts[i] < hi
+    regions = _tg_cond_if_regions(sb, br, has) + _tg_cond_cb_regions(sb, br, has)
+    return bool(regions) and _tg_cond_all_inside(regions, pts)
+
+
 def _tg_fn_findings(path, k, f, kt, spans=None):
-    """一支新寫或本體改過的測試 → 單一版本規則的候選(沒斷言、catch 沒 fail、斷言開頭沒接判斷、比自己、mock 回聲、不合 JUnit 規格)。
-    四條新規則的身分是 函式鍵 + \x00 + 那一句的原文,同一句第 n 次出現給 nth=n;not-run 的 private 那半身分固定是 private。"""
+    """一支新寫或本體改過的測試 → 單一版本規則的候選(沒斷言、catch 沒 fail、斷言開頭沒接判斷、比自己、mock 回聲、不合 JUnit 規格、斷言全在條件或回呼裡)。
+    條件斷言那條的身分固定是 函式鍵 + \x00conditional,行號是測試開頭那行(_tg_conditional)。
+    四條新規則的身分是 函式鍵 + \x00 + 那一句的原文,同一句第 n 次出現給 nth=n;not-run 的 private 那半身分固定是 private;
+    條件斷言(tq/conditional-assert)整支測試一條、沒有「那一句」可用,身分固定是 函式鍵 + \x00conditional、行號是測試開頭。"""
     out = []
     if not _tg_has_assertion(f):
         out.append(_tg_cand("tq/no-assertion", path, f["start"], k))
     if _tg_catch_no_fail(f):
         out.append(_tg_cand("tq/catch-no-fail", path, f["start"], k))
     spans = _tg_statement_spans(f) if spans is None else spans
+    spans0 = spans                  # 條件斷言看 mbody 上的原始起迄(下面那份換成保留字串的原文)
     # 四條新規則拆呼叫、取值看的是剝掉註解、保留字串的原文(位置同 mbody):找鏈用剝過註解的 mbody,拆呼叫也要同一份,
     # 不然 assertThat(r) // 註 換行 .isEqualTo(1) 的鏈會被當成註解尾巴(代碼審 r3 正確性席 C1)。_tg_statements 的輸出照舊不動
     kf = dict(f, raw=_tg_strip(f["raw"], keep_strings=True))
@@ -70172,6 +70347,8 @@ def _tg_fn_findings(path, k, f, kt, spans=None):
                 nls = [i for i, ch in enumerate(f["mbody"]) if ch == "\n"]
             line = f["start"] if pos is None else _tg_line_of(f, nls, pos)
             out.append(_tg_cand(rule, path, line, f"{k}\x00{text}", seen[text], extra=text[:200]))
+    if _tg_conditional(f, spans0):
+        out.append(_tg_cand("tq/conditional-assert", path, f["start"], f"{k}\x00conditional"))
     return out
 
 
@@ -70568,11 +70745,11 @@ def _tg_rb_unmatched(last, path, key, reason):
 
 
 # 抓不到的,跟測試品質標準〈推送前的防竄改檢查〉的「抓不到」那條是同一份(去掉反引號後逐句對得上,t_tq_guard_cli_contract 釘住)
-_TG_LIMITS = ("只認 Kotlin 與 Java 的 @Test 這類註記標的測試(Kotest 字串式、Spek、JUnit 3 不認);測試平台宣告的其他語言(例如 .cs)的檔會在提醒裡講沒比過",
+_TG_LIMITS = ("只認 Kotlin 與 Java 的 @Test 這類註記標的測試(Kotest 字串式、Spek、JUnit 3 不認);測試平台宣告的其他語言(例如 .cs)的檔會在提醒裡講沒比過;C# 測試的斷言全在條件或回呼裡這條(tq/conditional-assert)要等 C# 測試防竄改做好才接",
               "實作裡寫死測試輸入、查表、只做測試碰得到的路徑、多做沒人要的別名——這些靠 AI 看不到的組合或往返測試與審查",
               "預期值先放進變數再斷言(val expected = 88)、參數化測試刪資料列、本體有改的改名(只列成刪除)、"
               "逾時換單位(5.seconds 改 5.minutes)或整行新增的逾時、CI 的 timeout-minutes",
-              "catch 裡只印出例外而 try 沒有斷言、在測試本體裡提早 return 或包一個永假的 if、Truth 的 assume() 以外的自訂跳過輔助、"
+              "catch 裡只印出例外而 try 沒有斷言、在測試本體裡提早 return、斷言包在永假的 if 裡而區塊外另有別的斷言、Truth 的 assume() 以外的自訂跳過輔助、"
               "同一個 try 有好幾個 catch 時只看第一個、Java 的 try-with-resources",
               "建置檔與 CI 讓測試不跑或失敗不算(ignoreFailures、enabled = false、-x test、|| true、continue-on-error)這一版不比(之後另做);"
               "把測試檔搬進 Gradle 不編譯的目錄;catch 裡出現 throw 字(含條件式、死分支、lambda 裡)或呼叫名字叫 fail 的方法(含 promise.fail(e))"
@@ -70591,6 +70768,7 @@ _TG_LIMITS = ("只認 Kotlin 與 Java 的 @Test 這類註記標的測試(Kotest 
               "assertThat(x).as(…) 這種鏈只有設定描述、沒接判斷的不判;tq/not-run 的回傳值那一半只認鏈第一個方法以 is、has、contains、"
               "starts、ends、matches、satisfies、extracting 開頭的(.as(…)、usingRecursiveComparison()、doesNotContain 開頭的鏈,"
               "與 assertThatThrownBy、assertThatCode、then(…) 起頭的不判);tq/mock-echo 只收 returns 後到 andThen 之前的第一個值",
+              "tq/conditional-assert 只看 if 鏈(沒有最後的 else,或有分支沒有斷言)與 ?.let、?.also、?.run、?.apply、onSuccess、onFailure、collect、collectLatest、collectIndexed、Java 的 ifPresent(小括號或尾隨大括號都認)這些區塊,區塊外只要有一筆無條件斷言就不列;when 分支、迴圈、try、沒有 ?. 的 let、else 裡再包一層的 if、ifPresentOrElse 不判;本體有 fail、error、TODO、throw 任何一筆,或斷言切到 2000 筆上限、檔有超長行、註記帶 expected = 的不判;自寫的斷言輔助函式不算斷言;中綴斷言只認前面是空白或點、後面是空白或括號的 should 字樣",
               "測試函式宣告的泛型兩層以上巢狀或超過 400 字時那支不比;Kotlin 字串樣板裡再包字串時,內層字串的空白差異不算",
               "規格閘紅燈版只保護某次跑紅時已經寫好的斷言(骨架之後才補、補完後沒再跑紅的不保護),判綠過的、逾時紅的不存(治理帳被 git 忽略的專案,壓過或 rebase 過的分支上舊的判綠紀錄不算;部分複製的專案治理帳進版控時不做判綠觀測),"
               "實作後第一次跑規格閘就手動把實作搬走造紅、之前沒判綠過的,紅燈版是實作後的內容",
@@ -108275,7 +108453,7 @@ HELP_WHEN = {
     "note-audit reread-prepare": "推送前回頭重讀守檔筆記:這次改到的程式檔的家、而且這次也改過的筆記,每篇出一份項目檔給判定者問「哪幾行被這次改動弄得不成立了」。",
     "note-audit reread-record": "判定者交回報告後:把點出的行記成對照紀錄(governance/reread-verdicts/,提交才算)。",
     "note-audit reread-check": "推送前掛鉤與 CI 呼叫:還沒對照過這一版程式的守檔筆記、判定點出又沒處理的規則類條目;帶 --gate(掛鉤)時照 note_reread.gate 擋,不帶(CI、手動)只印、回 0。",
-    "test-guard": "AI 改了測試之後,想知道有沒有加跳過標記、刪測試、把斷言改弱、改預期值、寫出沒斷言或敷衍的測試(斷言沒接判斷、比自己、斷言 mock 回聲、測試方法不合 JUnit 規格)、換掉截圖基準圖(推送前新增告警閘也會跑;抓不到的印在輸出最後)。",
+    "test-guard": "AI 改了測試之後,想知道有沒有加跳過標記、刪測試、把斷言改弱、改預期值、寫出沒斷言或敷衍的測試(斷言沒接判斷、比自己、斷言 mock 回聲、測試方法不合 JUnit 規格、斷言全在條件或回呼裡)、換掉截圖基準圖(推送前新增告警閘也會跑;抓不到的印在輸出最後)。",
     "room-guard": "Android 專案的 Room:資料庫升版時升級路徑、結構檔、升級測試有沒有跟上,主線上已有的結構檔有沒有被改或刪,這次改到的 DAO 方法有沒有沒被 mock 的測試呼叫到(推送前擋)。",
     "secret-scan": "推送前掃秘密:專案開了 secret_scan.gate 時,用 gitleaks 掃這次第一次上這個遠端的提交(金鑰、權杖、連線字串);命中或工具在卻證明不了掃完就擋,"
                    "工具沒裝只講一句不擋。手動跑給 --diff 起點..終點 就掃那一段;誤報用 lumos lint-waive 逐筆放行。",
@@ -109731,7 +109909,7 @@ def main():
                      help="掛鉤用:只活在這一次推送的狀態檔(同一次推送的幾個 ref 之間傳用掉的秒數;時間上限是整次推送合計)")
     cdp.add_argument("--repo", dest="cd_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
 
-    tgp = sub.add_parser("test-guard", help="測試防竄改比對:一段範圍裡加了跳過標記、刪了測試、斷言變弱、預期值被改、新測試沒斷言或敷衍(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格)、截圖基準圖有變(有候選 rc1、沒有 rc0、範圍錯 rc2);推送前由新增告警閘呼叫;抓不到的會印在輸出最後、--json 的 limitations;spec=Projects/Android測試防竄改檢查_計劃")
+    tgp = sub.add_parser("test-guard", help="測試防竄改比對:一段範圍裡加了跳過標記、刪了測試、斷言變弱、預期值被改、新測試沒斷言或敷衍(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格、斷言全在條件或回呼裡)、截圖基準圖有變(有候選 rc1、沒有 rc0、範圍錯 rc2);推送前由新增告警閘呼叫;抓不到的會印在輸出最後、--json 的 limitations;spec=Projects/Android測試防竄改檢查_計劃")
     tgp.add_argument("--diff", dest="tg_diff", required=True, metavar="A..B", help="範圍:起點..終點(跟主線的分岔點找得到就從那裡起算)")
     tgp.add_argument("--repo", dest="tg_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
     tgp.add_argument("--json", dest="tg_json", action="store_true", help="輸出 JSON(每條候選有規則代號、檔案、行號、原因、該確認什麼、指紋)")

@@ -688,6 +688,7 @@
 | TEST-40 | 斷言拿一個值跟自己比 | `assertEquals(x, x)`、`assertThat(x).isEqualTo(x)`、`assertTrue(true)` | 預期值寫成獨立的常值或另一條路算出的值;驗 `equals` 自反性的測試函式名帶 equal | 永遠綠 | 無(Sonar S5863 只在 Java 等語言;detekt、Android Lint 沒有(2026-12-02)) | B | 形狀:相等類斷言兩邊原文相同、不含呼叫,或 `assertTrue` 條件只剩字面 `true` | 告警帶寫法 | 告警帶寫法=推送前 test-guard(`tq/self-compare`) | test-guard tq/self-compare:單元測試 t_tq_guard_self_compare 中壞例、好例不報 | 〔查證 2026-12-02:https://rules.sonarsource.com/java/RSPEC-5863 https://errorprone.info/bugpattern/SelfAssertion〕 |
 | TEST-41 | 斷言 mock 自己回的值 | `every { repo.load(1) } returns user` 之後 `assertEquals(user, repo.load(1))` | 斷言被測程式的輸出;要驗有呼叫就用 `verify` | 驗的是 mock 框架,被測程式刪掉也綠 | 無(沒找到通行的靜態規則(2026-12-02)) | B | 形狀:MockK `every { 呼叫 } returns 值` 之後,斷言兩邊一邊是同一個呼叫、另一邊是同一個值 | 告警帶寫法 | 告警帶寫法=推送前 test-guard(`tq/mock-echo`) | test-guard tq/mock-echo:單元測試 t_tq_guard_mock_echo 中壞例、好例不報 | 〔查證 2026-12-02:https://test-smell-catalog.readthedocs.io/en/latest/Code%20related/Mock%20and%20stub%20related/Is%20Mockito%20Working%20Fine.html https://texarkanine.github.io/slobac/taxonomy/tautology-theatre/〕 |
 | TEST-42 | 測試方法不合 JUnit 規格 | `@Test private fun t()`;AssertJ 檔裡 `@Test fun t() = runBlocking { assertThat(x).isEqualTo(1) }`(回傳斷言物件) | 不寫 `private`;單一運算式本體改成大括號本體,或寫成 `runBlocking<Unit>`、`runTest` | JUnit 5 靜默略過、JUnit 4 載入時報錯,測試沒跑到 | detekt-junit-rules TestFunctionsShouldReturnUnit(第三方,要型別資訊) | B | 形狀:`@Test` 函式頭有 `private`,或 AssertJ 檔裡 `= runBlocking {` 本體第一層最後一句是 AssertJ 鏈 | 告警帶寫法 | 告警帶寫法=推送前 test-guard(`tq/not-run`) | test-guard tq/not-run:單元測試 t_tq_guard_not_run 中壞例、好例不報 | 〔查證 2026-12-02:https://docs.junit.org/5.14.1/writing-tests/test-classes-and-methods.html https://rules.sonarsource.com/java/RSPEC-5810〕 |
+| TEST-43 | 斷言只寫在條件或回呼裡 | `if (r != null) { assertEquals(1, r.v) }`;`r?.let { assertEquals(1, it) }`;`result.onFailure { assertTrue(it is IOException) }`;`flow.collect { assertEquals(1, it) }`(區塊外沒有任何斷言) | 區塊外先無條件斷言前提(`assertNotNull(r)`、斷言 `result.isSuccess`、斷言收到的筆數);或 if/else 兩邊都斷言、else 寫 `fail(…)` | 條件不成立或回呼沒被叫到時一個斷言都不跑,測試照樣綠 | 無現成規則(測試壞味道 Conditional Test Logic 的窄版;tsDetect 一類工具看到 if 就報、誤報多) | B | 形狀:新寫或本體有變的 `@Test` 函式,斷言起點全部落在沒有最後 else 的 if 鏈、`?.let`/`?.also`/`?.run`/`?.apply`、`onSuccess`/`onFailure`、`collect` 系或 Java `ifPresent` 的區塊裡,區塊外沒有無條件斷言與明確失敗 | 告警帶寫法 | 告警帶寫法=推送前 test-guard(`tq/conditional-assert`) | test-guard tq/conditional-assert:單元測試 t_tq_guard_conditional_assert 中壞例、好例不報 | 〔查證 2026-12-20:https://github.com/easy-software-ufal/catalog-test-smells https://testsmells.github.io〕 |
 
 ## PERF 主執行緒、資源與語言層
 
@@ -1638,18 +1639,18 @@
 
 手寫(沒有程式產生):改主表或規則包時用程式重數各主題表格列數後手動更新(規則包數字數 `configs/ast-grep/kotlin-android/rules*/*.yml`);總列數、各主題、各級、級的組合、情境、出處不全與人裁、規則包各等級、不接閘、被會擋的規則守到的列數、逐列查證、待查證這幾個數由型錄自檢(同一支 check.py 的 stats_problems)核對;情境決策表那行還沒核對。
 
-- 總列數:539(其中沿用既有編號 35 列;規則包實作時補的新列 0 列;2026-11-08 資安補齊新增 41 列:API-37~47、ARCH-68~88、DATA-79~87;同日資安補齊第二批新增 18 列:API-48~51、ARCH-89~91、DATA-88~98;同日第三批新增 3 列:UI-112、DATA-99、DATA-100;2026-12-02 新增 4 列:TEST-39~42)
-- 各主題:API 51、FLOW 32、STATE 28、CO 44、UI 112、ARCH 91、DATA 100、TEST 42、PERF 39
-- 各級(列的級含該字母就算一次,可複選所以加總大於總列數):A 242、B 232、C 68、D 59
-- 各級(以第一個字母計,加總等於總列數):A 242、B 202、C 52、D 43
-- 級的組合:A 207、A+B 28、A+B+C 2、A+C 3、A+C+D 1、A+D 1、B 183、B+C 9、B+C+D 1、B+D 9、C 48、C+D 4、D 43
-- 情境:形狀類 432、語意類 107(其中標(人裁)的 4)
+- 總列數:540(其中沿用既有編號 35 列;規則包實作時補的新列 0 列;2026-11-08 資安補齊新增 41 列:API-37~47、ARCH-68~88、DATA-79~87;同日資安補齊第二批新增 18 列:API-48~51、ARCH-89~91、DATA-88~98;同日第三批新增 3 列:UI-112、DATA-99、DATA-100;2026-12-02 新增 4 列:TEST-39~42;2026-12-20 新增 1 列:TEST-43)
+- 各主題:API 51、FLOW 32、STATE 28、CO 44、UI 112、ARCH 91、DATA 100、TEST 43、PERF 39
+- 各級(列的級含該字母就算一次,可複選所以加總大於總列數):A 242、B 233、C 68、D 59
+- 各級(以第一個字母計,加總等於總列數):A 242、B 203、C 52、D 43
+- 級的組合:A 207、A+B 28、A+B+C 2、A+C 3、A+C+D 1、A+D 1、B 184、B+C 9、B+C+D 1、B+D 9、C 48、C+D 4、D 43
+- 情境:形狀類 433、語意類 107(其中標(人裁)的 4)
 - 待查證:0 列(規則代號待查 0 列、來源待核對 0 列;2026-11-08 刪掉主表已解決的 84 列,2026-11-09 逐列實跑或讀原始碼後再刪 45 列、同日出處重查後刪掉最後 5 列,見 [[Verification/2026-11-09_Android型錄待查證列逐列核對]] 與 [[Verification/2026-11-09_Android型錄出處不全列重查]])
 - 接電證據:254 筆(擋得到 177、擋不到 77;2026-11-08 真跑,2026-11-09 在 nowinandroid 補 6 筆)
 - 規則包條數:227(error 49、warning 118、語意覆核級 info 12、hint 48,其中 27 條在不接閘的 `rules-unwired/`;用程式讀 `configs/ast-grep/kotlin-android/rules*/*.yml` 數)
 - 被會擋的規則守到的列數(通電批次欄含「告警帶寫法=批一」,而且現成規則欄或實測狀態欄提到至少一條 `rules/` 底下的規則 id):131
 - 出處不全的列:15(其中 9 列另標停用,2026-11-09 兩輪查不到權威原文;另 8 列改寫成只寫原文支持的主張、拿掉出處不全);人裁的列:4
-- 逐列查證(來源欄有〔查證 日期:網址〕):538 列;沒有的 1 列都是查不到權威原文、已標出處不全(2026-11-07 逐列查證,卷證見 [[Projects/Android寫法型錄逐列查證_計劃]];2026-11-08 使用者裁 API-14、TEST-31 標出處不全、DATA-12 照官方改寫並改成人裁列;同日再查,ARCH-3 等 6 列找到直接講到規則判定寫法的官方原文、拿掉出處不全;API-14、API-36、UI-103、TEST-31 查不到或跟官方相反,維持出處不全,五條規則移出規則包(其中 API-36 於 2026-11-09 依 CERT ERR51-J 拿掉出處不全,規則仍不在規則包),見 [[Projects/Android不接閘資安規則重量_計劃]])
+- 逐列查證(來源欄有〔查證 日期:網址〕):539 列;沒有的 1 列都是查不到權威原文、已標出處不全(2026-11-07 逐列查證,卷證見 [[Projects/Android寫法型錄逐列查證_計劃]];2026-11-08 使用者裁 API-14、TEST-31 標出處不全、DATA-12 照官方改寫並改成人裁列;同日再查,ARCH-3 等 6 列找到直接講到規則判定寫法的官方原文、拿掉出處不全;API-14、API-36、UI-103、TEST-31 查不到或跟官方相反,維持出處不全,五條規則移出規則包(其中 API-36 於 2026-11-09 依 CERT ERR51-J 拿掉出處不全,規則仍不在規則包),見 [[Projects/Android不接閘資安規則重量_計劃]])
 - 情境決策表列數:60(證據樣式:主寫 `(無)` 的 19 列、例外寫 `(無)` 的 37 列、兩段都 `(無)` 的 15 列;2026-11-09 補 D-58 到 D-60、D-38 停用;2026-11-08 用 check.py 的 dt_table 重數,先前寫的 8、31、5 已過期)
 - API 決策點:公開名稱 434(每列每個歸屬項各算一筆:D-n 62、撞名 4、決策不問主表列 18、決策不問代碼審 95、無決策 266;母體 kotlinx-coroutines-core 1.10.2,2026-11-12 用 check.py 的 _api_names 抽,含 jvm-only.txt 手列的 19 個)
 - 選擇點表:71 列;乾節點規則:14 列(2026-11-14 第一版 31 列,2026-11-17 第二批加 6 列,2026-11-22 第三批加 18 列,2026-12-01 第五批加 16 列;用 check.py 的 choice_tables 重數)

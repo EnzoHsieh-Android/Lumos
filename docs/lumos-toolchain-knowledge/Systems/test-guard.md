@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-11-02
-updated: 2026-12-17
+updated: 2026-12-20
 responsibility: 負責 lumos test-guard 測試防竄改比對:改動清單與三類檔(測試檔、正式程式檔、截圖基準圖)的分類、讀兩端內容、測試函式切法與斷言判讀、各條 tq/ 規則與指紋、比對起點(跟主線的分岔點)、新測試拿規格閘紅燈版當改動前版本的那一段(tq/redbase-*,讀兩版治理帳的行差),以及它接進新增告警閘的那一層(作弊候選併進新增告警、比對出錯擋下、放寬照起點判、關閘留帳、lint-waive 的 AI 放行標記);不負責建置檔與 CI 的比對(移到計劃第二批)、紅燈版的寫入與格式(規格閘)、新增告警閘既有的檢查工具那一半與 SARIF 解析(pitfalls-lint-adapter)、Room 守衛的方法切法本身(room-guard)、測試品質標準的內容(test-quality-cli)
 aliases: []
 about_code:
@@ -50,6 +50,8 @@ summary: |-
   WHY:C# 測試檔的額外判法(路徑每一段、檔名先去掉副檔名,再用 `.` 切開,任一分段以大寫 T 的 Test、Tests 結尾,或某一分段剛好等於 Testing、TestUtilities、TestUtils、TestHelpers、TestCommon、TestSupport、TestFixtures 之一;例 `src/Shop/Testing/Fake.cs`、`MyApp.Tests.Common/X.cs` 算,`MyApp.Testimonials/X.cs` 不算)做成參數,只由選擇點的兩個呼叫端傳入;共用的測試檔判法本體不改,誠實層替沒看的檔標「測試或正式碼」與共改對照都不套用(2026-12-17 註:C# 這個決定不動;本體 `_choice_is_test` 另由 [[Projects/原始碼集分類統一判測試_計劃]] 為了 Gradle 原始碼集名放寬——src 底下照共用名字規則認成測試的資料夾也算,例 androidTestDemo,規則見 [[Systems/gradle模組認法]]——連帶影響除錯版資料夾檢查與誠實層的種類標籤兩處) [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 2] [因:改共用本體會同時改掉共改對照、除錯版資料夾檢查與誠實層三處既有的範圍] [不選:把名字判法併進共用判法] [代價:誠實層對 OrderServiceTest.cs 這種檔的種類標籤可能標成正式碼] [test:t_cs_choice_scan_scope]
   PITFALL:中文開頭、沒加反引號的 Kotlin 測試被改弱、改預期值或刪掉都不會列 [出處:2026-12-16 設計審第 1 輪邊界席] [根因:切函式的名稱規則 Kotlin 那半首字只收英文,Java 那半早就收中文] [修法:首字改收任何文字] [影響:升級後第一次改到這種測試會開始被列] [test:t_zh_test_name_tamper_guard]
   WHY:專案宣告(source_sets)成測試的檔,測試防竄改照舊不當測試;沒看提醒替檔案標測試或正式碼的分類也不讀宣告 [出處:[[Projects/原始碼集專案宣告_計劃]]〈不做〉] [因:測試防竄改的寬判法不併進共用分類,拿掉或改動任何一處都會讓原本認得的變不認得] [代價:測試專用模組放在 src/main 的測試碼被改弱,這一道不會列]
+  WHY:單一測試判讀補 tq/conditional-assert:斷言全部落在 if 區塊或回呼(?.let、onSuccess/onFailure、collect 這類)裡、區塊外沒有一句無條件斷言才列;if 鏈最後有 else 且每個分支都有斷言、onSuccess 與 onFailure 緊接成對且兩邊都有斷言、有明確失敗(fail 這類)、@Test(expected=…)、那支檔有超長行時都不判 [出處:[[Projects/測試訊號三條補強_計劃]] 範圍 1;參考模型對拍實驗報告建議 R5] [因:條件不成立或回呼沒被叫到時一個斷言都不跑,測試照樣綠] [不選:只要有一句斷言在條件裡就列(正常的分支斷言大量誤報)] [代價:else 內巢狀 if 跟 else if 判法不一致,方向是少報(寫在標準的抓不到清單)] [test:t_tq_guard_conditional_assert]
+  REVISIT:[when-status:Projects/CSharp測試比對_計劃=done][by:2027-06-30] C# 測試防竄改做好時,把 tq/conditional-assert 接到 C# 測試(這次只判 Kotlin/Java,C# 測試整支還不進比對)
 verified_by:
   - "[[Verification/2026-11-02_Android測試防竄改檢查實跑]]"
 ---

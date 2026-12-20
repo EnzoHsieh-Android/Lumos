@@ -1,6 +1,6 @@
 # Kotlin 行為測試範本
 
-型錄 [`checks-catalog.md`](checks-catalog.md) 裡級含 C 的列,是「長相看不出錯、要跑起來才知道」的寫法。這份檔替其中在電腦 JVM 上就跑得動的列放測試範本:每組一節,附「好寫法綠、壞寫法紅」的對照,T0–T5 每一格都在純 JVM Gradle 專案實跑過(結果見驗證紀錄 `Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑`(圖譜));T4 的 Ktor 小節與 T6–T13 每一格在照〈Android 實驗專案骨架〉組的 Android app 模組實跑過(Ktor 小節是本機單元測試,沒在純 JVM 專案跑過;T6–T13 是要 Android 模組的組:模擬器、Robolectric、架構測試,模擬器用 `kds_bench`(API 34))(結果見驗證紀錄 `Verification/2026-11-06_Android儀器測試範本與架構測試實跑`(圖譜))。單源=[[Projects/Android行為測試範本與架構測試_計劃]]、[[Projects/Android儀器測試範本與架構測試_計劃]]。
+型錄 [`checks-catalog.md`](checks-catalog.md) 裡級含 C 的列,是「長相看不出錯、要跑起來才知道」的寫法。這份檔替其中在電腦 JVM 上就跑得動的列放測試範本:每組一節,附「好寫法綠、壞寫法紅」的對照,T0–T5 每一格都在純 JVM Gradle 專案實跑過(結果見驗證紀錄 `Verification/2026-11-06_Android行為測試範本紅綠矩陣實跑`(圖譜));T4 的 Ktor 小節與 T6–T13 每一格在照〈Android 實驗專案骨架〉組的 Android app 模組實跑過(Ktor 小節是本機單元測試,沒在純 JVM 專案跑過;T6–T13 是要 Android 模組的組:模擬器、Robolectric、架構測試,模擬器用 `kds_bench`(API 34))(結果見驗證紀錄 `Verification/2026-11-06_Android儀器測試範本與架構測試實跑`(圖譜))。T4〈測試:並行請求每筆回應都要歸類〉的三格與只斷言最終庫存的對照寫法,2026-12-20 在純 JVM Gradle 專案實跑過(結果見驗證紀錄 `Verification/2026-12-20_測試訊號三條補強Kotlin實跑`(圖譜))。單源=[[Projects/Android行為測試範本與架構測試_計劃]]、[[Projects/Android儀器測試範本與架構測試_計劃]]。
 
 ## 怎麼用
 
@@ -2761,6 +2761,56 @@ class FileDownloaderTest {
 }
 ```
 
+### 測試:並行請求每筆回應都要歸類
+
+跟〈測試:OkHttp 4〉〈測試:OkHttp 5〉並存,不是互斥版本:有「很多請求同時打同一個資源」的情境(搶購、搶名額、同時刷新)就加這支。這組在型錄沒有對應的列(回應歸類是測試寫法的規範,寫在測試品質標準與 `reference.md`),所以下面三節被測程式的標題不帶列編號。只看最終狀態(例:庫存剩 0)抓不到「該拒絕的請求改成丟例外或回 500」——最終狀態一樣、使用者看到的卻是錯誤頁;要把每一筆回應都歸進一個預期的類別,歸不了類的數量斷言為 0。
+
+上面 `concurrent_401s_refresh_once` 已經是單一類別的歸類寫法:例外與逾時記成 -1,再斷言 5 筆全是 200,任何一筆不是 200 都會紅。回應不只一種是對的時候(例:有人買到、有人被拒),照下面的寫法分成成功、預期拒絕、歸不了類三個數:
+
+- 每一筆都等(`get(10, TimeUnit.SECONDS)`),例外與逾時也歸進「歸不了類」,不要用 `runCatching { … }` 丟掉。
+- 歸不了類的那一類存原因字串、斷言它是空清單:紅了直接印出是哪幾筆、什麼原因。
+- 成功數、拒絕數、最終狀態各自斷言;拒絕數跟成功數加起來等於請求數,所以兩個數都對就隱含歸不了類是 0,但歸不了類那一句要留著,紅了才看得到原因。
+- 不要只留最後那句庫存斷言:只斷言 `stock.remaining()` 的寫法在〈壞寫法:庫存售完丟例外〉照樣綠(17 筆拒絕都變成例外,庫存照樣是 0;實跑見檔頭的驗證紀錄),拿掉鎖時才紅。
+- 被測程式讀與寫之間要有空隙(〈好寫法:庫存售完回 409〉裡的 `Thread.sleep(1)`,照 `reference.md`〈併發測試怎麼寫才咬得住〉的「留暫停點強制交錯」),拿掉鎖時才穩定撞得到。
+
+```kotlin
+// 起手:kotlin-idioms test-templates T4
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.test.assertEquals
+import org.junit.Test
+
+class ConcurrentBuyTest {
+    // 20 個人同時搶 3 件:每一筆回應都要歸類,歸不了類的要是 0
+    @Test
+    fun concurrent_buys_every_reply_classified() {
+        val stock = Stock(3)
+        val start = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(20)
+        val calls = List(20) { pool.submit<Reply> { start.await(); stock.buy() } }
+        start.countDown()
+        val kinds = calls.map { f ->
+            runCatching { f.get(10, TimeUnit.SECONDS) }.fold(
+                onSuccess = { r ->
+                    when {
+                        r.code == 200 -> "成功"
+                        r.code == 409 && r.error == "OUT_OF_STOCK" -> "售完"
+                        else -> "歸不了類:${r.code} ${r.error}"
+                    }
+                },
+                onFailure = { e -> "歸不了類:${e.cause ?: e}" },
+            )
+        }
+        pool.shutdown()
+        assertEquals(emptyList(), kinds.filter { it.startsWith("歸不了類") }, "歸不了類的回應")
+        assertEquals(3, kinds.count { it == "成功" }, "成功筆數")
+        assertEquals(17, kinds.count { it == "售完" }, "售完筆數")
+        assertEquals(0, stock.remaining(), "剩下的庫存")
+    }
+}
+```
+
 ### 假依賴
 
 ```kotlin
@@ -3001,6 +3051,64 @@ class FileDownloader(private val client: HttpClient) {
 }
 ```
 
+### 好寫法:庫存售完回 409
+
+```kotlin
+data class Reply(val code: Int, val error: String? = null)
+
+class Stock(private var left: Int) {
+    private val lock = Any()
+
+    fun remaining(): Int = synchronized(lock) { left }
+
+    fun buy(): Reply = synchronized(lock) {
+        if (left <= 0) return Reply(409, "OUT_OF_STOCK")   // 賣完是預期的拒絕,回 409 帶原因
+        val n = left
+        Thread.sleep(1)   // 測試專用的暫停點:讀與寫之間留空隙,拿掉鎖時才撞得到
+        left = n - 1
+        Reply(200)
+    }
+}
+```
+
+### 壞寫法:庫存沒加鎖
+
+```kotlin
+data class Reply(val code: Int, val error: String? = null)
+
+class Stock(private var left: Int) {
+    fun remaining(): Int = left
+
+    fun buy(): Reply {   // 壞:讀與寫之間沒加鎖,同時進來的請求讀到同一個庫存
+        if (left <= 0) return Reply(409, "OUT_OF_STOCK")
+        val n = left
+        Thread.sleep(1)
+        left = n - 1
+        return Reply(200)
+    }
+}
+```
+
+### 壞寫法:庫存售完丟例外
+
+```kotlin
+data class Reply(val code: Int, val error: String? = null)
+
+class Stock(private var left: Int) {
+    private val lock = Any()
+
+    fun remaining(): Int = synchronized(lock) { left }
+
+    fun buy(): Reply = synchronized(lock) {
+        if (left <= 0) throw IllegalStateException("db timeout")   // 壞:該回 409 的拒絕變成例外(使用者看到 500)
+        val n = left
+        Thread.sleep(1)
+        left = n - 1
+        Reply(200)
+    }
+}
+```
+
 ### 紅綠矩陣
 
 | 測試小節 | 被測程式小節 | 結果 |
@@ -3017,8 +3125,11 @@ class FileDownloader(private val client: HttpClient) {
 | 測試:OkHttp 5 | 壞寫法:API-26 204 宣告成有 body | delete_204_is_success 斷言紅「204 要算成功」;其他綠 |
 | 測試:Ktor | 好寫法:API-30 區塊內讀完 | 全綠:download_reads_whole_body |
 | 測試:Ktor | 壞寫法:API-30 response 帶出區塊 | download_reads_whole_body 斷言紅「讀到的 body 不完整」 |
+| 測試:並行請求每筆回應都要歸類 | 好寫法:庫存售完回 409 | 全綠:concurrent_buys_every_reply_classified |
+| 測試:並行請求每筆回應都要歸類 | 壞寫法:庫存沒加鎖 | concurrent_buys_every_reply_classified 斷言紅「成功筆數 expected:<3> but was:<20>」 |
+| 測試:並行請求每筆回應都要歸類 | 壞寫法:庫存售完丟例外 | concurrent_buys_every_reply_classified 斷言紅「歸不了類的回應」(印出 17 筆 db timeout) |
 
-讀法:〈壞寫法:API-21 不刷新直接放棄〉只靠上限那支抓不到(它本來就該回 401),要靠並行那支的「都成功」。
+讀法:〈壞寫法:API-21 不刷新直接放棄〉只靠上限那支抓不到(它本來就該回 401),要靠並行那支的「都成功」。〈壞寫法:庫存售完丟例外〉只斷言最終庫存抓不到(實跑見驗證紀錄),要靠逐筆歸類。
 
 ## T5 序列化契約
 

@@ -128582,7 +128582,10 @@ _T4_EXPECT = {"": set(), "noop": {"L00"}, "dropleg": {"L00", "L01"}, "resend": {
               "halfrev": {"L05"}, "round": {"L02"}, "double": {"R01"}, "dropTheirs": {"R01"}, "rerun": {"R02"},
               "swapkind": {"R01"}, "swapside": {"R01"}, "notol": {"R01"}}
 _T4_PROPS = ("L00_送出的每筆交易都照原樣進帳", "L01_每筆交易借貸加總為零", "L02_餘額等於分錄加總", "L03_已寫的分錄不被改",
-             "L04_同一筆重送幾次都等同送一次", "L05_沖正後淨額為零", "R01_每筆差異只落在一類", "R02_同一份輸入重跑結果不變")
+             "L04_同一筆重送幾次都等同送一次", "L05_沖正後淨額為零", "R01_每筆差異只落在一類", "R02_同一份輸入重跑結果不變",
+             "C01_操作序列撞到每種情況", "C02_對帳輸入撞到每種差異")       # C01、C02:測試訊號三條補強 範圍 6 的覆蓋統計
+# 測試訊號三條補強 S9:把產生器改成不產沖正(條件後接一個永遠不成立的比對;寫成 false && … 會被編譯器報無法執行的程式碼、夾具警告當錯誤)
+_T4_NO_REVERSE = ("if (rev[k] && posted.Contains(tx.Id))", 'if (rev[k] && posted.Contains(tx.Id) && tx.Id == "never")')
 
 
 def _t4_section(tpl):
@@ -128622,8 +128625,14 @@ def _t4_shape_problems(sec):
     if first.strip() != "#nullable enable":
         out.append("第三段開頭不是 #nullable enable")
     ns, nt = props.count(".Sample("), props.count("threads: 1)")
-    if ns != 8 or nt != 8:
-        out.append(f"八個 Sample 呼叫都要帶 threads: 1,實際 Sample {ns}、threads: 1 共 {nt}")
+    if ns != 10 or nt != 10:
+        out.append(f"十個 Sample 呼叫都要帶 threads: 1,實際 Sample {ns}、threads: 1 共 {nt}")
+    # 測試訊號三條補強 S8:覆蓋統計的門檻與次數是自己的常數,兩條都用 CoverIter(不跟著會被調小的 Iter)
+    for k in ("const int MinHits = 20;", "const long CoverIter = 2000;"):
+        if k not in props:
+            out.append(f"第三段缺覆蓋統計常數 {k}")
+    if props.count("iter: CoverIter, threads: 1)") != 2:
+        out.append(f"兩條覆蓋統計要用 iter: CoverIter,實際 {props.count('iter: CoverIter, threads: 1)')} 處")
     if 'Include="CsCheck" Version="4.9.1"' not in xml[0]:
         out.append("CsCheck 版本不是 4.9.1")
     for k in ("ReversalId", "Tolerance", "// public sealed class MyLedgerAdapter"):
@@ -128633,8 +128642,9 @@ def _t4_shape_problems(sec):
 
 
 def t_csharp_t4_recon_shape():
-    """[CSharp對帳不變量範本 S3]範本檔 T4 一節:三個圍欄、八條性質名在說明與程式碼都出現、L04 說明寫明 L01 抓不到重送、對帳十題、
-    不用 Assert.True/False/All、五個 using 與 #nullable enable、八處 threads: 1、CsCheck 4.9.1、第二段有 ReversalId、Tolerance 與轉接範例註解。
+    """[CSharp對帳不變量範本 S3]範本檔 T4 一節:三個圍欄、十條性質名(八條性質加兩條覆蓋統計)在說明與程式碼都出現、L04 說明寫明 L01 抓不到重送、對帳十題、
+    不用 Assert.True/False/All、五個 using 與 #nullable enable、十處 threads: 1、CsCheck 4.9.1、第二段有 ReversalId、Tolerance 與轉接範例註解;
+    覆蓋統計的 MinHits、CoverIter 常數在、兩條都用 iter: CoverIter(測試訊號三條補強 S8)。
     翻紅釘:每一項各改壞一次都要點名(★改壞★ 那幾行)。"""
     print("t_csharp_t4_recon_shape")
     tpl = (_cspack_repo() / _T4_REL).read_text(encoding="utf-8")
@@ -128658,7 +128668,10 @@ def t_csharp_t4_recon_shape():
         "第二段拿掉轉接範例註解": (sec.replace("// public sealed class MyLedgerAdapter", "// public sealed class X"), "MyLedgerAdapter"),
         "用 Assert.False": (sec.replace("Assert.Equal(0m, g.Sum(e => e.Amount));", "Assert.False(g.Sum(e => e.Amount) != 0m);", 1), "Assert.False"),
         "用 Assert.All": (sec.replace("Assert.Equal(0m, g.Sum(e => e.Amount));", "Assert.All(g, e => Assert.Equal(0m, e.Amount));", 1), "Assert.All"),
-        "多一個 Sample 呼叫": (sec.replace("#nullable enable\n", "#nullable enable\n// x.Sample(\n", 1), "Sample 9"),
+        "多一個 Sample 呼叫": (sec.replace("#nullable enable\n", "#nullable enable\n// x.Sample(\n", 1), "Sample 11"),
+        "拿掉 MinHits": (sec.replace("const int MinHits = 20;", "const int MinX = 20;"), "MinHits"),
+        "拿掉 C01": (sec.replace("C01_操作序列撞到每種情況", "C01X"), "性質 C01_"),
+        "C01 改用 Iter": (sec.replace("iter: CoverIter, threads: 1)", "iter: Iter, threads: 1)", 1), "CoverIter"),
     }
     for name, (s2, want) in bad.items():
         check(f"★改壞★ {name} → 點名", s2 != sec, "改壞沒套上")
@@ -128694,8 +128707,8 @@ def t_cs_restore_build_hint():
 
 
 def t_csharp_t4_recon_dotnet():
-    """[CSharp對帳不變量範本 S4]把 T4 第一、第三圍欄原樣接上夾具(ImplicitUsings 與 Nullable 關閉、警告當錯誤)建置並跑:正確版八條全過,
-    十二種埋錯各自紅的性質恰好是預期值表那一列;還原、編譯失敗或跑不起來算紅。只在設了 LUMOS_RECON_DOTNET=1 才實跑(要 PATH 上是 .NET 9、
+    """[CSharp對帳不變量範本 S4]把 T4 第一、第三圍欄原樣接上夾具(ImplicitUsings 與 Nullable 關閉、警告當錯誤)建置並跑:正確版十條全過,
+    十二種埋錯各自紅的性質恰好是預期值表那一列;把產生器改成不產沖正時紅的恰好是 C01(測試訊號三條補強 S9);還原、編譯失敗或跑不起來算紅。只在設了 LUMOS_RECON_DOTNET=1 才實跑(要 PATH 上是 .NET 9、
     第一次要能連 NuGet;實跑約一到兩分鐘,另設 LUMOS_TEST_TIMEOUT=0)。沒設時只跑抽取那一半並印一行略過說明。
     翻紅釘:把 T4 的 L04 整條拿掉 → resend 那列少紅 L04;R01 改回只數條數 → swapkind、swapside 兩列不紅。"""
     import os
@@ -128730,7 +128743,190 @@ def t_csharp_t4_recon_dotnet():
             if passed is None and not red:
                 check(f"S4 {name} 跑不起來(過數是空的、沒抓到紅的名稱)", False, out[-600:])
                 continue
-            check(f"S4 {name} 紅的性質恰好是 {sorted(want) or '無'}", red == want and (passed == 8 - len(want)), f"紅 {sorted(red)} 過 {passed}")
+            check(f"S4 {name} 紅的性質恰好是 {sorted(want) or '無'}", red == want and (passed == 10 - len(want)), f"紅 {sorted(red)} 過 {passed}")
+        # 測試訊號三條補強 S9:產生器不產沖正 → 覆蓋統計 C01 紅、其他九條照過
+        old, new = _T4_NO_REVERSE
+        check("S9 前置:產生器那一句換得上", cs[1].count(old) == 1, cs[1].count(old))
+        (P / "ReconProperties.cs").write_text(cs[1].replace(old, new) + "\n", encoding="utf-8")
+        st, out = _cs_restore_build(d, proj, {"DOTNET_CLI_UI_LANGUAGE": "en"})
+        check(f"S9 不產沖正版建置成功(實際:{st})", st == "成功", out[-800:])
+        if st == "成功":
+            rc, passed, red, out = _arch_tpl_cs_dotnet_test(d, extra=("--no-build",), proj=proj, env_extra={"DOTNET_CLI_UI_LANGUAGE": "en"})
+            check("S9 產生器不產沖正:紅的恰好是 C01", red == {"C01"} and passed == 9, f"紅 {sorted(red)} 過 {passed} {out[-400:]}")
+
+
+# 測試訊號三條補強 範圍 6:C# 範本 T5 並行請求的回應歸類——夾具(受測的假實作、接線、只看最終狀態的對照測試)
+_T5_FIX_UNDERTEST = """#nullable enable
+namespace Concurrency.Tests;
+
+public static class UnderTest
+{
+    public static IBuyUnderTest NewSystem(int stock) => new FakeShop(stock);
+}
+"""
+_T5_FIX_SHOP = """#nullable enable
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Concurrency.Tests;
+
+// 受測的正確實作(工具鏈夾具用):環境變數 T5_BUG=nolock 拿掉鎖,=reject500 賣完改回 500
+public sealed class FakeShop : IBuyUnderTest
+{
+    readonly SemaphoreSlim _lock = new(1, 1);
+    readonly string _bug = Environment.GetEnvironmentVariable("T5_BUG") ?? "";
+    int _left;
+    public FakeShop(int stock) => _left = stock;
+    public int Remaining() => Volatile.Read(ref _left);
+    public async Task<(int Status, string? Error)> BuyAsync()
+    {
+        if (_bug != "nolock") await _lock.WaitAsync();
+        try
+        {
+            var n = _left;
+            if (n <= 0) return _bug == "reject500" ? (500, null) : (409, "OUT_OF_STOCK");
+            await Task.Delay(1);            // 測試專用的暫停點:讀與寫之間留空隙,拿掉鎖時才穩定撞得到
+            _left = n - 1;
+            return (200, null);
+        }
+        finally { if (_bug != "nolock") _lock.Release(); }
+    }
+}
+"""
+_T5_FIX_FINAL_ONLY = """#nullable enable
+using System.Linq;
+using System.Threading.Tasks;
+using Xunit;
+
+namespace Concurrency.Tests;
+
+// 對照組:只斷言最終狀態的寫法(不進範本,只在夾具證明它在「拒絕改回 500」時照樣綠)
+public class FinalStateOnly
+{
+    [Fact]
+    public async Task X01_只看最終庫存()
+    {
+        var sut = UnderTest.NewSystem(3);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = Enumerable.Range(0, 20).Select(_ => Task.Run(async () => { await gate.Task; return await sut.BuyAsync(); })).ToArray();
+        gate.SetResult();
+        foreach (var c in calls) { try { await c; } catch { } }
+        Assert.Equal(0, sut.Remaining());
+    }
+}
+"""
+# 預期值表 S10:正確版、拿掉鎖、拒絕改回 500 各自紅的測試
+_T5_EXPECT = {"": set(), "nolock": {"P01", "X01"}, "reject500": {"P01"}}
+_T5_UNEXPLAINED = 'Assert.Equal(Array.Empty<string>(), kinds.Where(k => k.StartsWith("歸不了類")).ToArray());'
+
+
+def _t5_section(tpl):
+    """範本檔 → T5 那一節的內文;沒有回 None。"""
+    return _cssec_md_section(tpl, "## T5 並行請求的回應歸類")
+
+
+def _t5_shape_problems(sec):
+    """T5 一節的形狀問題清單(測試訊號三條補強 S11);空清單=合格。"""
+    if sec is None:
+        return ["沒有 ## T5 並行請求的回應歸類 這一節"]
+    m = _ktpack()
+    cs = _kt_fence_blocks(m, sec, "csharp")
+    opens = sum(1 for ln in sec.splitlines() if ln.startswith("```") and ln.strip() != "```")
+    if len(cs) != 2 or opens != 2:
+        return [f"圍欄要恰好兩個 csharp(接線、測試),實際 csharp {len(cs)}、共 {opens}"]
+    ut, tests = cs
+    out = []
+    prose = re.sub(r"```.*?```", "", sec, flags=re.S)
+    if "P01_同時搶購每筆回應都歸得了類" not in prose or "P01_同時搶購每筆回應都歸得了類" not in tests:
+        out.append("測試 P01_同時搶購每筆回應都歸得了類 沒有同時出現在說明與程式碼")
+    if _T5_UNEXPLAINED not in tests:
+        out.append("少了歸不了類斷言為 0 那一句")
+    if "new TaskCompletionSource(" not in tests or "await gate.Task" not in tests:
+        out.append("沒有 TaskCompletionSource 起跑閘(每個請求 await 同一個)")
+    if "Barrier" in tests:
+        out.append("用了 Barrier(同步等待會卡住執行緒池,只用 await 一個 TaskCompletionSource)")
+    if ".WaitAsync(" not in tests:
+        out.append("每筆回應沒有 WaitAsync 逾時")
+    for bad in ("Assert.True", "Assert.False", "Assert.All"):
+        if bad in ut or bad in tests:
+            out.append(f"程式碼用了 {bad}")
+    first = next((ln for ln in tests.splitlines() if ln.strip() and not ln.lstrip().startswith("//")), "")
+    if first.strip() != "#nullable enable":
+        out.append("測試那段開頭不是 #nullable enable")
+    if "interface IBuyUnderTest" not in ut or "NewSystem(int stock)" not in ut:
+        out.append("接線那段缺 IBuyUnderTest 或 NewSystem(int stock)")
+    return out
+
+
+def t_csharp_t5_concurrency_shape():
+    """[測試訊號三條補強 S11] 範本檔 T5 一節:兩個 csharp 圍欄、P01 在說明與程式碼都出現、歸不了類斷言為 0、TaskCompletionSource 起跑閘、
+    不用 Barrier、每筆 WaitAsync、不用 Assert.True/False/All、#nullable enable、接線段有 IBuyUnderTest 與 NewSystem。
+    翻紅釘:每一項各改壞一次都要點名(★改壞★ 那幾行)。"""
+    print("t_csharp_t5_concurrency_shape")
+    tpl = (_cspack_repo() / _T4_REL).read_text(encoding="utf-8")
+    sec = _t5_section(tpl)
+    got = _t5_shape_problems(sec)
+    check("S11 真範本檔的 T5 沒有形狀問題", got == [], str(got)[:600])
+    if sec is None:
+        return
+    bad = {
+        "拿掉歸不了類斷言": (sec.replace(_T5_UNEXPLAINED, ""), "歸不了類"),
+        "成功數改用 Assert.True": (sec.replace('Assert.Equal(Stock, kinds.Count(k => k == "成功"));', 'Assert.True(kinds.Count(k => k == "成功") == Stock);'),
+                                 "Assert.True"),
+        "起跑閘改成 Barrier": (sec.replace("var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);",
+                                         "var gate = new System.Threading.Barrier(Requests + 1);"), "Barrier"),
+        "拿掉 TaskCompletionSource": (sec.replace("await gate.Task;", "await Task.Yield();"), "TaskCompletionSource"),
+        "拿掉逾時": (sec.replace(".WaitAsync(Wait)", ""), "WaitAsync"),
+        "多一個圍欄": (sec + "\n```csharp\nvar x = 1;\n```\n", "圍欄要恰好兩個"),
+    }
+    for name, (s2, want) in bad.items():
+        check(f"★改壞★ {name} → 點名", s2 != sec, "改壞沒套上")
+        g = _t5_shape_problems(s2)
+        check(f"★改壞★ {name} → 點名", any(want in p for p in g), str(g)[:300])
+
+
+def t_csharp_t5_concurrency_dotnet():
+    """[測試訊號三條補強 S10] 把 T5 的測試圍欄原樣接上夾具(假實作帶鎖與暫停點、ImplicitUsings 與 Nullable 關閉、警告當錯誤)建置並跑:
+    正確版 P01 與對照組 X01 都過;拿掉鎖兩支都紅;拒絕改回 500 時只有 P01 紅(只看最終狀態的 X01 照樣綠)。只在設了
+    LUMOS_CONCURRENCY_DOTNET=1 才實跑(要 PATH 上是 .NET 9、第一次要能連 NuGet);沒設時只跑抽取那一半並印一行略過說明。
+    翻紅釘:把 P01 的歸不了類與售完數兩句斷言都拿掉 → reject500 那列 P01 不紅(只拿掉其中一句照紅:成功數加售完數等於請求數,
+    就隱含歸不了類是 0;2026-12-20 實測)。"""
+    import os
+    print("t_csharp_t5_concurrency_dotnet")
+    tpl = (_cspack_repo() / _T4_REL).read_text(encoding="utf-8")
+    sec = _t5_section(tpl) or ""
+    cs = _kt_fence_blocks(_ktpack(), sec, "csharp")
+    check("S10 前置:抽得到接線與測試兩個圍欄", len(cs) == 2 and "class ConcurrencyTests" in cs[1] and "interface IBuyUnderTest" in cs[0],
+          f"csharp {len(cs)}")
+    if len(cs) != 2:
+        return
+    if os.environ.get("LUMOS_CONCURRENCY_DOTNET") != "1":
+        print("  (略過 dotnet 實跑:沒設 LUMOS_CONCURRENCY_DOTNET=1;要實跑請讓 PATH 上是 .NET 9)")
+        return
+    ifaces = cs[0].split("public static class UnderTest", 1)[0]
+    with tempfile.TemporaryDirectory() as d:
+        P = Path(d) / "Concurrency.Tests"
+        P.mkdir()
+        (P / "Concurrency.Tests.csproj").write_text(_T4_FIX_CSPROJ.replace("{pkg}", ""), encoding="utf-8")
+        (P / "ConcurrencyTests.cs").write_text(cs[1] + "\n", encoding="utf-8")
+        (P / "Contract.cs").write_text(ifaces + "\n", encoding="utf-8")
+        (P / "UnderTest.cs").write_text(_T5_FIX_UNDERTEST, encoding="utf-8")
+        (P / "FakeShop.cs").write_text(_T5_FIX_SHOP, encoding="utf-8")
+        (P / "FinalStateOnly.cs").write_text(_T5_FIX_FINAL_ONLY, encoding="utf-8")
+        proj = "Concurrency.Tests/Concurrency.Tests.csproj"
+        st, out = _cs_restore_build(d, proj, {"DOTNET_CLI_UI_LANGUAGE": "en"})
+        check(f"S10 還原與建置成功(實際:{st})", st == "成功", out[-800:])
+        if st != "成功":
+            return
+        for bug, want in _T5_EXPECT.items():
+            rc, passed, red, out = _arch_tpl_cs_dotnet_test(d, extra=("--no-build",), proj=proj,
+                                                            env_extra={"DOTNET_CLI_UI_LANGUAGE": "en", "T5_BUG": bug})
+            name = bug or "正確版"
+            if passed is None and not red:
+                check(f"S10 {name} 跑不起來(過數是空的、沒抓到紅的名稱)", False, out[-600:])
+                continue
+            check(f"S10 {name} 紅的測試恰好是 {sorted(want) or '無'}", red == want and passed == 2 - len(want), f"紅 {sorted(red)} 過 {passed}")
 
 
 def t_arch_template_csharp_fixture_scenarios():
@@ -139466,7 +139662,7 @@ def t_tq_guard_test_env_sniff():
         check(f"S10 r1 正式程式新增 {word} 要列", ("tq/test-env-sniff", M) in _tqg_rules(root, base, h), _tqg_rules(root, base, h))
 
 
-_TQ_NEW = ("tq/dangling-assert", "tq/self-compare", "tq/mock-echo", "tq/not-run")
+_TQ_NEW = ("tq/dangling-assert", "tq/self-compare", "tq/mock-echo", "tq/not-run", "tq/conditional-assert")
 
 
 def _tqn_src(bodies, imports=""):
@@ -139694,6 +139890,210 @@ def _tqn_perf(label, src):
     return run() if err is None else []
 
 
+def t_tq_guard_conditional_assert():
+    """[測試訊號三條補強 S1/S2] 斷言全部落在條件區塊(沒有最後 else 的 if 鏈、?.let/?.also、onSuccess/onFailure、collect 系、
+    Java ifPresent)裡、區塊外一筆無條件斷言都沒有 → 列 tq/conditional-assert;區塊外有無條件斷言、if/else 每條路都有斷言、
+    成對 onSuccess/onFailure、本體有明確失敗(fail/error/TODO/throw)、when/迴圈/try/沒有 ?. 的 let、沒有斷言、帶 expected=、
+    斷言切到上限、檔有超長行 → 不列。預期值照計劃〈預期值表〉S1、S2 各列。
+    翻紅釘:中綴起點只取一行第一個 should(單行 if/else 兩邊都中綴被誤報)、點號前綴的 fail 算明確失敗、shouldSkip 算中綴起點、
+    明確失敗只認 fail(else throw 被誤報)、if 只認 `if (`(`if(` 漏報)、成對不認、單句分支不遇 else 停、截斷照判、expected= 照判、
+    超長行抹掉照判 → 紅。"""
+    yes = {
+        "y1": _tqn_fn("y1", "val r = sut.find(1)", "if (r != null) {", '    assertEquals("a", r.name)', "}"),
+        "y2": _tqn_fn("y2", "if (ok) assertEquals(1, n)"),
+        "y3": _tqn_fn("y3", "if (ok)", "    assertEquals(1, n)"),
+        "y4": _tqn_fn("y4", "if (a) { assertEquals(1, n) } else if (b) { assertEquals(2, n) }"),
+        "y5": _tqn_fn("y5", "r?.let { assertEquals(1, it) }"),
+        "y6": _tqn_fn("y6", "r?.also { assertEquals(1, it) }"),
+        "y7": _tqn_fn("y7", "result.onSuccess { assertEquals(1, it) }"),
+        "y8": _tqn_fn("y8", "result.onFailure { assertTrue(it is IOException) }"),
+        "y9": _tqn_fn("y9", "flow.collect { assertEquals(1, it) }"),
+        "y10": _tqn_fn("y10", "flow.collectLatest { assertEquals(1, it) }"),
+        "y11": _tqn_fn("y11", "if (ok) r shouldBe 1"),
+        "y12": _tqn_fn("y12", "if (a) { assertEquals(1, n) } else { println(\"skip\") }"),
+        "y13": _tqn_fn("y13", "if (shouldSkip) assertEquals(1, n)"),
+        "y14": _tqn_fn("y14", "if (a) { assertEquals(1, n) }", "promise.fail(e)"),
+        "y15": _tqn_fn("y15", "if(a) assertEquals(1, n)"),
+        "y16": _tqn_fn("y16", "if (a)", "{", "    assertEquals(1, n)", "}"),
+        "y17": _tqn_fn("y17", "if (a &&", "    b) {", "    assertEquals(1, n)", "}"),
+        "y18": _tqn_fn("y18", "if (a) { r.shouldBe(1) }"),
+        # 代碼審 r1 正確性 c1:外層區塊包著內層、內層之後還有斷言(區塊要先合併再查,不合併時選到內層會漏報)
+        "y19": _tqn_fn("y19", "if (a) { if (b) { assertEquals(1, n) }", "    assertEquals(2, n) }"),
+        "y20": _tqn_fn("y20", "r?.let { q?.let { assertEquals(1, it) }; assertEquals(2, it) }"),
+        # c3:兩個不同 Result 各自一句(不緊接)、同名連兩個,都不算成對
+        "y21": _tqn_fn("y21", "r1.onSuccess { assertEquals(1, it) }", "r2.onFailure { assertTrue(it is IOException) }"),
+        "y22": _tqn_fn("y22", "r.onSuccess { assertEquals(1, it) }.onSuccess { assertEquals(2, it) }"),
+        # c4:Kotlin 對 Java Optional 寫尾隨 lambda
+        "y23": _tqn_fn("y23", "opt.ifPresent { assertEquals(1, it) }"),
+        # 成對但 onFailure 那邊沒有斷言:不算成對,onSuccess 裡的斷言照樣在條件裡
+        "y24": _tqn_fn("y24", "result.onSuccess { assertEquals(1, it) }.onFailure { println(it) }"),
+    }
+    no = {
+        "n1": _tqn_fn("n1", "assertNotNull(r)", "r?.let { assertEquals(1, it.v) }"),
+        "n2": _tqn_fn("n2", 'r?.let { assertEquals(1, it) } ?: fail("null")'),
+        "n3": _tqn_fn("n3", 'if (a) { assertEquals(1, n) } else { fail("x") }'),
+        "n4": _tqn_fn("n4", "if (a) assertEquals(1, n) else assertEquals(2, n)"),
+        "n5": _tqn_fn("n5", "if (a) { assertEquals(1, n) } else if (b) { assertEquals(2, n) } else { assertEquals(3, n) }"),
+        "n6": _tqn_fn("n6", "result.onSuccess { assertEquals(1, it) }.onFailure { assertTrue(it is IOException) }"),
+        "n7": _tqn_fn("n7", "result", "    .onSuccess { assertEquals(1, it) }", "    .onFailure { assertTrue(it is IOException) }"),
+        # 代碼審 r1 正確性 c2:onSuccess 區塊裡夾了別的回呼,緊接的 onFailure 照樣算成對
+        "n7b": _tqn_fn("n7b", "result.onSuccess { logger?.also { println(it) }; assertEquals(1, it) }.onFailure { assertTrue(it is IOException) }"),
+        "n8": _tqn_fn("n8", 'if (n != 3) fail("n=$n")'),
+        "n9": _tqn_fn("n9", "result.onFailure { fail(it.message) }"),
+        "n10": _tqn_fn("n10", "list.forEach { assertEquals(1, it) }"),
+        "n11": _tqn_fn("n11", 'when (r) { is Ok -> assertEquals(1, r.v) else -> fail("x") }'),
+        "n12": _tqn_fn("n12", "r.let { assertEquals(1, it) }"),
+        "n13": _tqn_fn("n13", 'val s = "if (x) { }"', "assertEquals(1, n)"),
+        "n14": _tqn_fn("n14", "sut.run()"),
+        "n15": _tqn_fn("n15", "if (a) { sut.x() }", "assertEquals(1, n)"),
+        "n16": _tqn_fn("n16", "if (a) {", "    assertEquals(1, n)", "}", "else {", "    assertEquals(2, n)", "}"),
+        "n17": _tqn_fn("n17", "try { assertEquals(1, n) } finally { c.close() }"),
+        "n18": _tqn_fn("n18", "if (a) r shouldBe 1 else r shouldBe 2"),
+        "n19": _tqn_fn("n19", "result.onSuccess { it shouldBe 1 }.onFailure { it shouldBe 2 }"),
+        "n20": _tqn_fn("n20", "r?.let { it shouldBe 1 }; q shouldBe 2"),
+        "n21": _tqn_fn("n21", 'if (r != null) { assertEquals(1, r.v) } else { throw IllegalStateException("null") }'),
+        "n22": _tqn_fn("n22", 'r?.let { assertEquals(1, it) } ?: error("null")'),
+        "n23": _tqn_fn("n23", "r?.let { assertEquals(1, it) } ?: throw IllegalStateException()"),
+        "n24": _tqn_fn("n24", "if (a) { assertEquals(1, n) } else { TODO() }"),
+        "n25": _tqn_fn("n25", "if (a) { assertEquals(1, n) }", 'Assert.fail("x")'),
+        "n26": _tqn_fn("n26", "if (a) { assertEquals(1, n) } else { if (b) { assertEquals(2, n) } }"),
+        "n27": _tqn_fn("n27", "if (a) { assertEquals(1, n) }", head="@Test(expected = IllegalStateException::class)"),
+        "n28": _tqn_fn("n28", *(["if (a) assertEquals(1, n)"] * 2100), "assertEquals(2, n)"),
+        "n29": _tqn_fn("n29", "runTest { assertEquals(1, n) }"),
+    }
+    got = _tqn_hits(_tqn_src({**yes, **no}))
+    check("★前置★ 樣本的測試都切得出來", set(got) == set(yes) | set(no), sorted(got))
+    for n in yes:
+        check(f"S1 {n} 斷言全在條件或回呼裡要列", "tq/conditional-assert" in got.get(n, []), (n, yes[n], got.get(n)))
+    for n in no:
+        check(f"S2 {n} 不列 tq/conditional-assert", "tq/conditional-assert" not in got.get(n, []), (n, no[n][:300], got.get(n)))
+    jsrc = ("package x;\nimport org.junit.Test;\npublic class CalcTest {\n"
+            "    @Test\n    public void j1() {\n        if (x != null) {\n            assertEquals(1, x.v);\n        }\n    }\n"
+            "    @Test\n    public void j2() {\n        opt.ifPresent(v -> assertEquals(1, v));\n    }\n"
+            "    @Test\n    public void j3() {\n        assertNotNull(x);\n        if (x.ok()) { assertEquals(1, x.v); }\n    }\n"
+            "    @Test\n    public void j4() {\n        if (a) assertEquals(1, n); else assertEquals(2, n);\n    }\n}\n")
+    jg = _tqn_hits(jsrc, java=True)
+    for n, want in (("j1", True), ("j2", True), ("j3", False), ("j4", False)):
+        check(f"S1/S2 Java {n} {'要列' if want else '不列'}", ("tq/conditional-assert" in jg.get(n, [])) == want, (n, jg.get(n)))
+    long_ok = "assertEquals(1, n) // " + "x" * 20_100
+    root, base, commit = _tqg_repo({_TQG_T: _tqg_kt(_tqn_fn("pre", "assertEquals(1, f())"))})
+    h = commit({_TQG_T: _tqg_kt(_tqn_fn("pre", "assertEquals(1, f())"),
+                                _tqn_fn("wide", "if (a) { assertEquals(2, n) }", long_ok))})
+    rules = [c["rule"] for c in _tqg_cands(root, base, h)]
+    check("★前置★ 超長行那支檔列 tq/too-large", "tq/too-large" in rules, rules)
+    check("S2 檔有超長行(抹掉的那行是無條件斷言)時不列 tq/conditional-assert", "tq/conditional-assert" not in rules, rules)
+
+
+
+_TSIG_DOCS = {
+    "standard": Path("skills/lumos-project-notes/commands/test-quality-standard.md"),
+    "reference": Path("skills/lumos-project-notes/reference.md"),
+    "dispatch": Path("skills/lumos-design-loop/templates.md"),
+    "kt_tpl": Path("skills/kotlin-idioms/test-templates.md"),
+    "notes03": Path("skills/lumos-project-notes/commands") / "03-寫回圖譜.md",
+    "notes06": Path("skills/lumos-project-notes/commands") / "06-代碼審與推送.md",
+    "cs_skill": Path("skills/csharp-idioms/SKILL.md"),
+    "cs_tpl": Path("skills/csharp-idioms/test-templates.md"),
+    "tg_node": Path("docs/lumos-toolchain-knowledge/Systems/test-guard.md"),
+}
+
+
+def _tsig_between(text, start, stop):
+    """text 裡從 start 那一行起、到下一個 stop 開頭的行為止的一段;找不到 start 回空字串。"""
+    i = text.find(start)
+    if i < 0:
+        return ""
+    j = text.find(stop, i + len(start))
+    return text[i:j if j >= 0 else len(text)]
+
+
+def _tsig_docs_problems(d, m=None):
+    """{鍵: 全文} → 文件沒接上的地方(計劃 測試訊號三條補強 S12)。每一項只看它該在的那一段,
+    不拿全檔搜字(搜全檔會被別段剛好出現的字騙過);Kotlin 範本的組與小節照 _kt_template_sections 切(圍欄裡的標題不算,
+    代碼審 r1 架構對齊 a1)。指到 Kotlin 歸類小節的引用要用實際的小節名(代碼審 r1 文件 d1)。"""
+    m = m or _ktpack()
+    import re as _re
+    probs = []
+    prop = _tsig_between(d["standard"], "- **屬性測試**", "\n- **")
+    if "至少撞到 20 次" not in prop:
+        probs.append("標準〈屬性測試〉沒寫門檻 20 次")
+    if "withCoverageCounts" not in prop:
+        probs.append("標準〈屬性測試〉沒寫 withCoverageCounts")
+    if not _re.search(r"checkAll\(\d+,", prop):
+        probs.append("標準〈屬性測試〉的 checkAll 沒寫明次數")
+    conc = _tsig_between(d["reference"], "- **併發測試怎麼寫才咬得住**", "\n- **")
+    if "歸不了類 = 0" not in conc:
+        probs.append("參考文件〈併發測試怎麼寫才咬得住〉沒寫歸不了類為 0")
+    item = next((ln for ln in d["dispatch"].splitlines() if ln.strip().startswith("· 測試：")), "")
+    if "歸不了類的筆數是 0" not in item:
+        probs.append("代碼審派工詞「測試」那一項少了並行歸類那一問")
+    if "撞到幾次" not in item:
+        probs.append("代碼審派工詞「測試」那一項少了覆蓋統計那一問")
+    if "測試:並行請求每筆回應都要歸類" not in _kt_template_sections(m, d["kt_tpl"]).get("T4", {}):
+        probs.append("Kotlin 範本 T4 沒有〈測試:並行請求每筆回應都要歸類〉小節")
+    for key in ("cs_tpl", "reference"):
+        if "T4〈測試:並行請求每筆回應都要歸類〉" not in d[key]:
+            probs.append(f"{key} 指到 Kotlin 歸類小節的引用沒用實際的小節名")
+    if not _re.search(r"test-guard 會擋五種敷衍寫法[^。]*`tq/conditional-assert`", d["notes03"]):
+        probs.append("03-寫回圖譜.md 那句不是五種、或沒列 tq/conditional-assert")
+    if "斷言全在條件或回呼裡的新測試(`tq/conditional-assert`)" not in d["notes06"]:
+        probs.append("06-代碼審與推送.md 的候選清單沒有條件斷言")
+    if "〈T5 並行請求的回應歸類〉" not in d["cs_skill"]:
+        probs.append("C# SKILL.md 沒指到 T5")
+    if not any("tq/conditional-assert" in ln and "C# 測試防竄改" in ln for ln in d["tg_node"].splitlines()):
+        probs.append("Systems/test-guard 沒寫 C# 版要等 C# 測試防竄改")
+    return probs
+
+
+def t_test_signal_docs_wired():
+    """[S12] 三條補強的文件都接上:標準〈屬性測試〉的門檻、withCoverageCounts、checkAll 次數;參考文件的歸不了類為 0;
+    代碼審派工詞兩問;Kotlin 範本 T4 的歸類小節;03 的五種;06 的候選;C# SKILL.md 指 T5;Systems/test-guard 的 C# 句。
+    真檔零問題,每一項各改壞一次要各自點名(證明不是空轉)。"""
+    repo = Path(GRAPHCTL).resolve().parents[1]
+    real = {k: (repo / rel).read_text(encoding="utf-8") for k, rel in _TSIG_DOCS.items()}
+    m = _ktpack()
+    got = _tsig_docs_problems(real, m)
+    check("S12 真檔:三條補強的文件都接上", got == [], str(got))
+    muts = (
+        ("standard", "至少撞到 20 次", "至少撞到幾次", "門檻 20"),
+        ("standard", "withCoverageCounts", "withCoverage", "withCoverageCounts"),
+        ("standard", "checkAll(2000,", "checkAll(", "checkAll"),
+        ("reference", "歸不了類 = 0", "歸不了類很少", "歸不了類為 0"),
+        ("dispatch", "歸不了類的筆數是 0", "歸不了類的筆數很少", "並行歸類"),
+        ("dispatch", "撞到幾次", "有沒有撞到", "覆蓋統計"),
+        ("kt_tpl", "### 測試:並行請求每筆回應都要歸類", "### 測試:並行請求", "Kotlin 範本 T4"),
+        ("cs_tpl", "T4〈測試:並行請求每筆回應都要歸類〉", "T4〈好寫法:並行請求每筆回應都要歸類〉", "cs_tpl 指到"),
+        ("reference", "T4〈測試:並行請求每筆回應都要歸類〉", "T4〈好寫法:並行請求每筆回應都要歸類〉", "reference 指到"),
+        ("notes03", "會擋五種敷衍寫法", "會擋四種敷衍寫法", "03-寫回圖譜"),
+        ("notes06", "斷言全在條件或回呼裡的新測試(`tq/conditional-assert`)", "", "06-代碼審"),
+        ("cs_skill", "〈T5 並行請求的回應歸類〉", "〈T5〉", "T5"),
+        ("tg_node", "C# 測試防竄改", "C# 防竄改", "Systems/test-guard"),
+    )
+    for key, old, new, want in muts:
+        bad = dict(real)
+        bad[key] = real[key].replace(old, new)
+        check(f"★對照★ {key} 把「{old}」改掉:改壞真的改到", bad[key] != real[key], old)
+        g = _tsig_docs_problems(bad, m)
+        check(f"★改壞★ {key} 把「{old}」改掉要點名「{want}」", len(g) == 1 and want in g[0], str(g))
+    # 只看該在的那一段:門檻那句搬到標準別的段落時要報(全檔搜字會漏)
+    std = real["standard"]
+    moved = std.replace("至少撞到 20 次", "至少撞到幾次", 1) + "\n\n## 附錄\n每種情況至少撞到 20 次\n"
+    g = _tsig_docs_problems(dict(real, standard=moved), m)
+    check("★改壞★ 門檻那句只出現在別的段落也要報", any("門檻 20" in x for x in g), str(g))
+    # 歸類小節寫在 T5 不算 T4 的
+    kt = real["kt_tpl"].replace("### 測試:並行請求每筆回應都要歸類", "### 測試:並行改名", 1)
+    kt = kt.replace("\n## T5 序列化契約\n", "\n## T5 序列化契約\n\n### 測試:並行請求每筆回應都要歸類\n", 1)
+    check("★對照★ 歸類小節搬到 T5:改壞真的改到", "### 測試:並行請求每筆回應都要歸類" in kt and kt != real["kt_tpl"], "")
+    g = _tsig_docs_problems(dict(real, kt_tpl=kt), m)
+    check("★改壞★ 歸類小節搬到 T4 之外要報", any("Kotlin 範本 T4" in x for x in g), str(g))
+    # 圍欄裡的 ### 標題不算小節(手切字串會把它算進去)
+    lines = real["kt_tpl"].replace("### 測試:並行請求每筆回應都要歸類", "### 測試:並行改名", 1).split("\n")
+    k4 = next(i for i, ln in enumerate(lines) if ln.startswith("## T4 "))
+    fenced = "\n".join(lines[:k4 + 1] + ["", "```md", "### 測試:並行請求每筆回應都要歸類", "```"] + lines[k4 + 1:])
+    g = _tsig_docs_problems(dict(real, kt_tpl=fenced), m)
+    check("★改壞★ 歸類小節只出現在 T4 的程式碼圍欄裡也要報", any("Kotlin 範本 T4" in x for x in g), str(g))
+
+
 def t_tq_guard_new_rules_only_changed():
     """[S5] 推送只改別的檔、或同一支檔只新增別的測試,早就存在的敷衍測試(斷言開頭沒接判斷、比自己)不列。
     翻紅釘:單一測試判讀對本體沒變的測試也跑 → 紅。"""
@@ -139721,6 +140121,16 @@ def t_tq_guard_rb_chain_skips_single_version():
     cs = _tqg_cands(root, mb, h)
     check("S6 骨架補成完整斷言:不列 tq/redbase-weakened、不列 tq/dangling-assert",
           not any(c["rule"] in ("tq/redbase-weakened", "tq/dangling-assert") for c in cs), cs)
+    # [測試訊號三條補強 S4] 紅燈版就是斷言全在 if 裡、推送版沒改那一段:紅燈版鏈不算成被改弱,分岔點比對照列;常數要含這條 id
+    m = _tqg_module()
+    check("測試訊號三條補強 S4 _TG_SINGLE_VERSION_RULES 含 tq/conditional-assert", "tq/conditional-assert" in m._TG_SINGLE_VERSION_RULES,
+          m._TG_SINGLE_VERSION_RULES)
+    cond = "        val r = checkout(1000)\n        if (r != null) { assertEquals(15, r.total) }"
+    root, mb, commit = _rb_repo()
+    h = _rb_push(commit, _rb_fn(cond), [_rb_snap("SPEC-cd000001", _tqg_kt(_RB_OTHER, _rb_fn(cond)))])
+    rules = [c["rule"] for c in _tqg_cands(root, mb, h)]
+    check("測試訊號三條補強 S4 紅燈版與推送版都是斷言全在 if 裡:不列 tq/redbase-weakened、照列 tq/conditional-assert",
+          "tq/redbase-weakened" not in rules and rules.count("tq/conditional-assert") == 1, rules)
 
 
 def t_tq_guard_new_rules_why_and_waive():
@@ -139746,6 +140156,22 @@ def t_tq_guard_new_rules_why_and_waive():
     lv3 = _tqg_verdict(root, f"{mb}..{h}")
     check("S8 同一支函式兩句沒接判斷:放行一句、另一句照擋", r.returncode == 0 and [c["key"] for c in lv3["new"]] == [dg[1]["key"]]
           and lv3["blocked"], lv3["new"])
+    # [測試訊號三條補強 S3] 斷言全在 if 裡的新測試:擋下、帶 _TG_WHY 的修法、放行後不再列;推送只改別的檔時舊的那支不列
+    root, commit = _tqg_gate_repo()
+    mb = _e2e_tgit(root, "rev-parse", "main").strip()
+    cond = _tqn_fn("maybe", "val r = sut.find(1)", "if (r != null) { assertEquals(1, r.v) }")
+    h = commit({_TQG_T: _tqg_kt("    @Test\n    fun a() { assertEquals(1, f()) }\n", cond)})
+    lv = _tqg_verdict(root, f"{mb}..{h}")
+    cd = [c for c in lv["new"] if c["rule"] == "tq/conditional-assert"]
+    check("測試訊號三條補強 S3 斷言全在 if 裡的新測試算進新增告警並擋下", lv["blocked"] and len(cd) == 1, lv["new"])
+    check("測試訊號三條補強 S3 候選的該確認什麼是 _TG_WHY 的修法", cd and cd[0].get("verify") == m._TG_WHY["tq/conditional-assert"][1], cd)
+    r = _tqg_waive(root, cd[0]["key"], "條件不成立就是需求說的不用驗,先放行", "tq/conditional-assert", _TQG_T)
+    lv2 = _tqg_verdict(root, f"{mb}..{h}")
+    check("測試訊號三條補強 S3 放行後不再列", r.returncode == 0 and not [c for c in lv2["new"] if c["rule"] == "tq/conditional-assert"],
+          lv2["new"])
+    h2 = commit({"README.md": "doc\n"})
+    rules = [c["rule"] for c in _tqg_cands(root, h, h2)]
+    check("測試訊號三條補強 S3 推送只改別的檔:早就存在的斷言全在 if 裡的測試不列", "tq/conditional-assert" not in rules, rules)
 
 
 def t_tq_guard_stub_table_linear():
@@ -139776,6 +140202,16 @@ def t_tq_guard_new_rules_large_input():
     check("S11 2001 筆 stub:前 2000 筆照判、仍列 mock-echo", any(c["rule"] == "tq/mock-echo" for c in got), len(got))
     deep = _tqn_src({"e": _tqn_fn("e", *(["run {"] * 400), "assertThat(x)", *(["}"] * 400))})
     _tqn_perf("S11 400 層巢狀", deep)
+    # [測試訊號三條補強 S5] 條件斷言:一行 2000 個 if(、999 行 if/else if/?.let 鏈、400 層巢狀 if;2 萬個 if 塊斷言切到上限不判
+    for label, body, want in (
+            ("一行 2000 個 if(", ["if(a) " * 2000 + "assertEquals(1, n)"], True),
+            ("10 行各 2000 個 if((單句分支不記終點時是平方級)", ["if(a) " * 2000 + "assertEquals(1, n)"] * 10, True),
+            ("999 行條件鏈", ["if (a) { assertEquals(1, n) } else if (b) { r?.let { it shouldBe 2 } }"] * 999, True),
+            ("400 層巢狀 if", [*(["if (a) {"] * 400), "assertEquals(1, n)", *(["}"] * 400)], True),
+            ("2 萬個 if 塊", ["if (a) { assertEquals(1, n) }"] * 20000, False)):
+        got = _tqn_perf(f"測試訊號三條補強 S5 {label}", _tqn_src({"h": _tqn_fn("h", *body)}))
+        check(f"測試訊號三條補強 S5 {label}:{'列' if want else '不列(切到上限)'} tq/conditional-assert",
+              any(c["rule"] == "tq/conditional-assert" for c in got) == want, [c["rule"] for c in got][:5])
     cond = _tqn_src({"g": _tqn_fn("g", "assertFalse((", *(["    a ||"] * 30000), "    b) && false)")})
     got = _tqn_perf("S11 長條件 30000 個 ||(代碼審 r2 C1)", cond)
     check("S11 長條件照判 && false 恆假", any(c["rule"] == "tq/self-compare" for c in got), [c["rule"] for c in got])
@@ -145456,7 +145892,7 @@ def t_tq_catalog_rows_wired():
     text = m.CATALOG.read_text(encoding="utf-8")
     rows = m.main_rows(text)
     want = {"TEST-27": "tq/no-assertion", "TEST-39": "tq/dangling-assert", "TEST-40": "tq/self-compare",
-            "TEST-41": "tq/mock-echo", "TEST-42": "tq/not-run"}
+            "TEST-41": "tq/mock-echo", "TEST-42": "tq/not-run", "TEST-43": "tq/conditional-assert"}  # TEST-43:測試訊號三條補強 S7
     for rid, rule in want.items():
         check(f"S10 {rid} 通電批次指到 {rule}", rid in rows and f"推送前 test-guard(`{rule}`)" in rows[rid][9], rows.get(rid, [""] * 10)[9])
     check("S10 真型錄:tq_wiring_problems 0 問題", m.tq_wiring_problems(text, rows, lumos=lm) == [], m.tq_wiring_problems(text, rows, lumos=lm))
@@ -145771,18 +146207,18 @@ def _kt_line_sub(prefix, old, new):
 # [[Projects/Android資安靜態檢查補齊第二批_計劃]] S4 的判準:〈統計〉每個手寫的數(照真型錄現行寫法寫死在這裡,不從型錄或被測函式算),
 # 各改成另一個數,型錄自檢都要抓到。(行首, 那行裡的「名稱 數」);名稱前的分隔(: 或 、)一起寫死,免得 B 對到 A+B
 _KT_STATS_LINES = (
-    ("- 總列數:", ("總列數:539",)),
-    ("- 各主題:", ("API 51", "FLOW 32", "STATE 28", "CO 44", "UI 112", "ARCH 91", "DATA 100", "TEST 42", "PERF 39")),
-    ("- 各級(列的級含該字母", ("A 242", "B 232", "C 68", "D 59")),
-    ("- 各級(以第一個字母計", ("A 242", "B 202", "C 52", "D 43")),
-    ("- 級的組合:", (":A 207", "、A+B 28", "、A+B+C 2", "、A+C 3", "、A+C+D 1", "、A+D 1", "、B 183", "、B+C 9", "、B+C+D 1",
+    ("- 總列數:", ("總列數:540",)),
+    ("- 各主題:", ("API 51", "FLOW 32", "STATE 28", "CO 44", "UI 112", "ARCH 91", "DATA 100", "TEST 43", "PERF 39")),
+    ("- 各級(列的級含該字母", ("A 242", "B 233", "C 68", "D 59")),
+    ("- 各級(以第一個字母計", ("A 242", "B 203", "C 52", "D 43")),
+    ("- 級的組合:", (":A 207", "、A+B 28", "、A+B+C 2", "、A+C 3", "、A+C+D 1", "、A+D 1", "、B 184", "、B+C 9", "、B+C+D 1",
                     "、B+D 9", "、C 48", "、C+D 4", "、D 43")),
-    ("- 情境:", ("形狀類 432", "語意類 107")),
+    ("- 情境:", ("形狀類 433", "語意類 107")),
     ("- 待查證:", ("待查證:0 列", "規則代號待查 0 列", "來源待核對 0 列")),
     ("- 規則包條數:", ("規則包條數:227", "error 49", "warning 118", "info 12", "hint 48", "其中 27 條")),
     ("- 被會擋的規則守到的列數", (":131",)),
     ("- 出處不全的列:", ("列:15", "人裁的列:4")),
-    ("- 逐列查證", ("\u3015):538 列",)),
+    ("- 逐列查證", ("\u3015):539 列",)),
     # [情境決策點窮舉與壞寫法要叫得出 S8] 新兩節的數
     ("- API 決策點:", ("公開名稱 434", "D-n 62", "撞名 4", "決策不問主表列 18", "決策不問代碼審 95", "無決策 266")),
     ("- 叫不出的壞寫法:", ("壞寫法:111 個", "規則 5", "範本 0", "代碼審 104", "不是寫法 2")),

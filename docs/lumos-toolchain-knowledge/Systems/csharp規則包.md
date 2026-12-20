@@ -2,8 +2,8 @@
 type: system
 status: doing
 created: 2026-12-05
-updated: 2026-12-14
-responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條、第一批資安 11 條、指標規則 1 條,資安與指標那 12 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉,以及排在〈告警型錄〉之前的〈介面契約差異閘〉那一節的採用說明;那道閘本身的家是 contract-diff)、技能文件的〈資安分析器配方〉〈套件弱點稽核〉〈相依套件弱點掃描當資安證據〉〈秘密掃描〉〈污點分析(CodeQL)當資安證據〉(這四段掃描的完整做法在參考檔 `skills/csharp-idioms/security-scans.md`,技能檔本體只留設定配方、硬規則與指路)〈資安自寫規則〉〈指標當驗收證據〉〈效能證據怎麼留〉〈照假設檔寫查詢預算〉〈個資與外洩〉與測試範本(T1 端點授權、T2 資源擁有者,含 T2 的〈再收一種:破壞測試證據〉;T3 照假設檔寫查詢預算,是技能檔那一節的例子與指令細節、不是資安範本;T4 帳本與對帳的性質測試,是 cs-ledger、cs-recon 兩題指過來的範本,也不是資安範本) `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(表本身只給審查參考、不接閘;D-3、D-11、D-14 另由 C# 流程證據四題在推送前問);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)、不負責讀效能假設檔與對查詢次數上限的指令本身(在 效能假設檔)
+updated: 2026-12-20
+responsibility: 負責 C# 選擇點的 ast-grep 規則包(規則、樣本)與 C# 告警規則包(`configs/ast-grep/csharp/`:接閘、覆核、停放三級的規則、設定與樣本;地基 4 條、第一批資安 11 條、指標規則 1 條,資安與指標那 12 條全在停放級)、C# 型錄 checks-catalog.md 的內容與列號(含〈告警型錄〉的 SGC- 代號、〈資安涵蓋〉與它的〈沒檢查的〉,以及排在〈告警型錄〉之前的〈介面契約差異閘〉那一節的採用說明;那道閘本身的家是 contract-diff)、技能文件的〈資安分析器配方〉〈套件弱點稽核〉〈相依套件弱點掃描當資安證據〉〈秘密掃描〉〈污點分析(CodeQL)當資安證據〉(這四段掃描的完整做法在參考檔 `skills/csharp-idioms/security-scans.md`,技能檔本體只留設定配方、硬規則與指路)〈資安自寫規則〉〈指標當驗收證據〉〈效能證據怎麼留〉〈照假設檔寫查詢預算〉〈個資與外洩〉與測試範本(T1 端點授權、T2 資源擁有者,含 T2 的〈再收一種:破壞測試證據〉;T3 照假設檔寫查詢預算,是技能檔那一節的例子與指令細節、不是資安範本;T4 帳本與對帳的性質測試,是 cs-ledger、cs-recon 兩題指過來的範本,也不是資安範本;T5 並行請求的回應歸類) `skills/csharp-idioms/test-templates.md`,以及選擇點語言表 C# 那一列的說明;C# 業務情境題在 `skills/csharp-idioms/checks-catalog.md` 的〈情境決策表〉(表本身只給審查參考、不接閘;D-3、D-11、D-14 另由 C# 流程證據四題在推送前問);不負責型錄與告警包的自檢程式本身(在 kotlin規則包,共用自檢的 --choice-pack、--alert-pack 兩種參數模式)、不負責選擇點掃描與跑壞法的判定(在 guard-kill 與規格閘)、不負責回合結束鉤子與新增告警閘(在 回合結束寫法檢查 與 lint-new-gate)、不負責資安證據閘怎麼判分析器報告(在 安全證據閘)、不負責讀效能假設檔與對查詢次數上限的指令本身(在 效能假設檔)
 aliases: []
 about_code:
   - skills/csharp-idioms/checks-catalog.md
@@ -150,6 +150,7 @@ summary: |-
   WHY:介面契約差異閘的採用說明放在型錄的〈介面契約差異閘〉一節(排在〈告警型錄〉之前,因為既有守衛要求〈資安涵蓋〉是最後一節;不是表、自檢不讀),技能主檔只在〈參考檔〉那一句補半句指過去,〈個資與外洩〉那張「外洩的路、誰顧」表不加列 [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 8 與〈連帶要改的既有守衛與文件〉第 8 項] [因:介面相容不是外洩,放進外洩那張表會讓人以為這道閘顧個資;技能主檔本體只留規則與指路] [不選:在技能主檔另開一節] [test:t_contract_diff_docs_mention]
   WHY:範本 T4 比調研建議多一條 L00「送出的每筆都照原樣進帳」防空轉,並用夾具實跑正確版與十二種埋錯版逐列核對紅綠 [出處:[[Projects/CSharp對帳不變量範本_計劃]] 預期值表 S4] [因:動筆前實跑發現帳本什麼都不記時借貸平衡、餘額、只增不改、重送、沖正五條全綠,只有 L00 會紅;同一個坑在架構範本叫規則空轉] [不選:只靠範本說明提醒專案自己改壞,工具鏈不實跑] [test:t_csharp_t4_recon_dotnet]
   WHY:T4 的實跑測試重用架構範本的 dotnet 輔助,只加專案檔路徑與額外環境變數兩個參數(預設值就是舊行為);另加一支還原再建置的小輔助,把失敗分成還原失敗與編譯失敗,都算紅 [出處:[[Projects/CSharp對帳不變量範本_計劃]] 範圍 3] [因:設計審架構席指出另寫一套子程序封裝會成第二種做法;中文介面下失敗行不是英文,所以這支呼叫時傳 DOTNET_CLI_UI_LANGUAGE=en] [不選:把語言變數加進輔助的預設環境,會改到架構那支] [test:t_csharp_t4_recon_dotnet]
+  WHY:C# 範本 T4 加兩條覆蓋統計(C01 操作序列、C02 對帳輸入,每類至少 20 次,自己的次數常數 CoverIter=2000、不跟打真資料庫時調小的 Iter)與 T5 並行請求回應歸類(共用 TaskCompletionSource 起跑、不用 Barrier) [出處:[[Projects/測試訊號三條補強_計劃]] 範圍 6] [因:CsCheck 4.9.1 的分類版只印不擋,要自己計數斷言;Barrier 是同步等待,請求多時會佔滿執行緒池(設計審邊界席的推論,沒實測;範本只用 TaskCompletionSource 實跑過)] [不選:用 CsCheck 分類版(不會紅);覆蓋統計跟 Iter 一起縮(縮了最稀那類撞不到門檻)] [test:t_csharp_t4_recon_shape] [test:t_csharp_t5_concurrency_shape]
 verified_by:
   - "[[Verification/2026-12-06_CSharp型錄與業務選擇點_開工前硬門]]"
   - "[[Verification/2026-12-06_CSharp選擇點實機驗收]]"
@@ -159,6 +160,7 @@ verified_by:
   - "[[Verification/2026-12-08_CSharp個資補強實跑]]"
   - "[[Verification/2026-12-08_CSharp選擇點第三批_開工前硬門]]"
   - "[[Verification/2026-12-09_CSharp分析器配方實跑]]"
+  - "[[Verification/2026-12-20_測試訊號三條補強CSharp實跑]]"
 ---
 # csharp規則包
 
