@@ -141046,6 +141046,11 @@ def t_tq_guard_cli_contract():
         _seg = _st.split("- **抓不到**:", 1)[-1].split("。同一份清單也印在", 1)[0]
         _tool = ";".join(m._TG_LIMITS)
         check("S11 r2 工具的抓不到清單跟測試品質標準那條逐字相同(少一句、多一句都紅)", _seg == _tool, (_seg[:120], _tool[:120]))
+    # [C# 測試比對第二版 S19] 每一句開頭標它講的是哪一邊,而且含 C# 那幾句(C# 天花板沒進清單、或標錯語言就紅)
+    check("S19 抓不到清單每一句以「Kotlin/Java:」「C#:」「共通:」之一開頭", all(x.startswith(("Kotlin/Java:", "C#:", "共通:")) for x in m._TG_LIMITS),
+          [x[:20] for x in m._TG_LIMITS])
+    check("S19 抓不到清單含 C# 那幾句(至少 10 句、含 tq/conditional-assert 只看 if 鏈那句)",
+          sum(x.startswith("C#:") for x in m._TG_LIMITS) >= 10 and any(x.startswith("C#:tq/conditional-assert") for x in m._TG_LIMITS), "")
 
     # 代碼審 r3:上限之內仍會慢的形狀——沒收尾的泛型、很長的區塊開頭配很多內層行、CI 續行併成的長邏輯行、很深的巢狀類別
     small = _tqg_kt("    @Test fun a() { assertEquals(1, f()) }\n")
@@ -141180,6 +141185,713 @@ def t_tq_guard_cli_contract():
               max(map(len, mk(4 * n).split("\n"))) <= m._TG_MAX_LINE_CHARS and len(m._tg_functions(mk(n), False)[0]) >= 1, tok)
         small, big = max(_best(mk(n)), 0.005), _best(mk(4 * n))
         check(f"S11 r8 倍增 {tok!r}:輸入 4 倍、CPU 時間(5 次取最小)不超過 8 倍", big <= 8 * small, (round(small, 4), round(big, 4)))
+
+
+# ── C# 測試比對(Projects/CSharp測試比對第二版_計劃):C# 測試檔也比兩版 ──
+# 預期值照計劃〈預期值表〉逐列;每支測試在同一個臨時 repo 連續提交多組新舊版本(每組一個起點、一個終點)。
+_TQG_CS = "tests/Calc.Tests/CalcTests.cs"
+_TQG_CS_BASE = "    [Fact] public void Base() { Assert.Equal(1, F()); }"
+
+
+def _tqg_cs(*bodies, using="using Xunit;", cls="public class CalcTests"):
+    return f"{using}\nnamespace Calc.Tests;\n{cls}\n{{\n" + "\n".join(bodies) + "\n}\n"
+
+
+def _tqg_cs_run(cases, path=_TQG_CS):
+    """[(標籤, 舊檔內容或 None, 新檔內容, 規則, 要不要列)…] → 每組在同一個 repo 先提交舊版、再提交新版,判那條規則有沒有列在這支檔。"""
+    root, _first, commit = _tqg_repo({"README.md": "x\n"})
+    for label, old, new, rule, want in cases:
+        b = commit({path: old})
+        h = commit({path: new})
+        rules = _tqg_rules(root, b, h)
+        check(label, ((rule, path) in rules) is want, rules)
+
+
+def _tqg_cs_new(label, body, rule, want, using="using Xunit;", cls="public class CalcTests"):
+    """新寫一支測試(檔裡原本有一支 Base)。"""
+    return (label, _tqg_cs(_TQG_CS_BASE, using=using, cls=cls), _tqg_cs(_TQG_CS_BASE, body, using=using, cls=cls), rule, want)
+
+
+def _tqg_cs_chg(label, old, new, rule, want, using="using Xunit;", cls="public class CalcTests"):
+    """既有測試 old 改成 new。"""
+    return (label, _tqg_cs(_TQG_CS_BASE, old, using=using, cls=cls), _tqg_cs(_TQG_CS_BASE, new, using=using, cls=cls), rule, want)
+
+
+def t_tq_guard_cs2_detect():
+    """[S1] 只有剝掉註解與字串後有測試屬性的 .cs 才當 C# 測試檔比;正式碼、註解掉的、字串裡的、自訂屬性名(SlowTest、IntegrationTest)
+    不比;副檔名大寫照比。守的錯:.cs 全部當測試比(正式碼誤報)、屬性名比對沒錨在開頭、副檔名大小寫漏掉。"""
+    root, _f, commit = _tqg_repo({"README.md": "x\n"})
+    noas = "    [Fact] public void A() { var r = F(); }"
+    for label, path, body, want in (
+            ("S1 新增有 [Fact] 的測試檔 → 照比(沒斷言要列)", _TQG_CS, _tqg_cs(noas), True),
+            ("S1 副檔名 .CS 照比", "tests/Calc.Tests/Upper.CS", _tqg_cs(noas), True),
+            ("S1 沒有測試屬性的正式碼不比", "src/Calc/Calc.cs", "namespace Calc;\npublic class Calc {\n    public int Add(int a) => a;\n    public void A() { var r = 1; }\n}\n", False),
+            ("S1 註解掉的 // [Fact] 不當測試檔", "tests/Calc.Tests/Cmt.cs", _tqg_cs("    // [Fact]\n    public void A() { var r = F(); }"), False),
+            ("S1 字串裡的 [Fact] 不當測試檔", "tests/Calc.Tests/Str.cs", _tqg_cs('    public void A() { var s = "[Fact] x"; var r = F(); }'), False),
+            ("S1 自訂屬性 [IntegrationTest]、[SlowTest] 不當測試檔", "tests/Calc.Tests/Custom.cs",
+             _tqg_cs("    [IntegrationTest] public void A() { }", "    [SlowTest] public void B() { }"), False)):
+        h = commit({path: body})
+        rules = _tqg_rules(root, _f, h)
+        check(label, any(f == path for _r, f in rules) is want, rules)
+    m = _tqg_module()
+    for txt, want in (("[Fact]", True), ("[Xunit.Fact]", True), ("[global::Xunit.FactAttribute]", True), ("[SlowTest]", False),
+                      ("[IntegrationTest]", False), ("[MyTestCase]", False), ("[TestCase(1)]", True), ("[TestMethod]", True)):
+        check(f"S1 屬性 {txt} 是不是測試屬性", m._tg_cs_is_test_text(f"class C {{ {txt} public void A() {{}} }}") is want, txt)
+
+
+def t_tq_guard_cs2_split():
+    """[S2] C# 掃描器照〈用詞〉切方法、函式鍵各一個;只改類別名、本體沒動的不報刪除。守的錯:巢狀類別路徑錯、多載撞鍵、
+    record 主要建構式或 where T : class 被當類別、沒有存取修飾字或 #region 之後的方法認不到、疊 [TestCase] 切成多支。"""
+    m = _tqg_module()
+
+    def keys(txt):
+        fns, ok = m._tg_cs_functions(txt)
+        return sorted(fns), ok
+    for label, txt, want in (
+            ("S2 檔案範圍命名空間+巢狀類別", "namespace N;\nclass Outer { class Inner { [Fact] public void A() {} } }\n", ["N.Outer.Inner.A()"]),
+            ("S2 多載各一個鍵", "class C {\n [Theory] public void A(int x) {}\n [Fact] public void A() {}\n}\n", ["C.A()", "C.A(int)"]),
+            ("S2 record 主要建構式、where T : class", "record R(int X) { [Fact] public void A() {} }\nclass G<T> where T : class { [Fact] public void B() {} }\n",
+             ["G.B()", "R.A()"]),
+            ("S2 沒有存取修飾字", "class C {\n [Test] void Priv() {}\n}\n", ["C.Priv()"]),
+            ("S2 #region 之後、回傳 Task?", "class C {\n#region A\n#endregion\n [Fact] public async Task? B() {}\n}\n", ["C.B()"]),
+            ("S2 疊三個 [TestCase] 只一支", "class C {\n [TestCase(1)]\n [TestCase(2)]\n [TestCase(3)] public void A(int x) {}\n}\n", ["C.A(int)"]),
+            ("S2 運算式本體與泛型方法", "class C {\n [Fact] public void A() => Assert.True(F());\n [Fact] public void B<T>() where T : new() { }\n}\n",
+             ["C.A()", "C.B()"]),
+            ("S2 #nullable 之後、partial 方法、回傳 System.Threading.Tasks.Task",
+             "#nullable enable\nclass C {\n [Fact] public partial void A() {}\n [Fact] public async System.Threading.Tasks.Task B() {}\n}\n", ["C.A()", "C.B()"]),
+            ("S2 #if/#elif/#else 三份各一個鍵", "class C {\n#if A\n [Fact] public void X() {}\n#elif B\n [Fact] public void X() {}\n#else\n [Fact] public void X() {}\n#endif\n}\n",
+             ["C.X()", "C.X()#2", "C.X()#3"]),
+            ("S2 namespace 大括號寫法", "namespace N {\n class C { [Fact] public void A() {} }\n}\n", ["N.C.A()"])):
+        got, ok = keys(txt)
+        check(label, ok and got == sorted(want), (got, ok))
+    _tqg_cs_run([
+        ("S2 類別名 CalcTests 改 BarTests、本體沒動 → 不列刪除", _tqg_cs(_TQG_CS_BASE), _tqg_cs(_TQG_CS_BASE, cls="public class BarTests"),
+         "tq/test-removed", False)])
+
+
+def t_tq_guard_cs2_removed():
+    """[S3] 既有 C# 測試被刪要列 tq/test-removed;搬到同次改動的另一支 C# 檔不列。守的錯:C# 測試檔沒進 _tg_test_rules 的清單、
+    改名配對跨語言或不認 C#。"""
+    two = _tqg_cs(_TQG_CS_BASE, "    [Fact] public void Other() { Assert.Equal(2, G()); }")
+    _tqg_cs_run([("S3 兩支刪成一支 → 列", two, _tqg_cs(_TQG_CS_BASE), "tq/test-removed", True)])
+    root, b, commit = _tqg_repo({_TQG_CS: two})
+    O = "tests/Calc.Tests/OtherTests.cs"
+    h = commit({_TQG_CS: _tqg_cs(_TQG_CS_BASE),
+                O: _tqg_cs("    [Fact] public void Other() { Assert.Equal(2, G()); }", cls="public class OtherTests")})
+    check("S3 搬到另一支 C# 檔 → 不列", ("tq/test-removed", _TQG_CS) not in _tqg_rules(root, b, h), _tqg_rules(root, b, h))
+
+
+def t_tq_guard_cs2_skip_attr():
+    """[S4] 加跳過屬性或跳過引數要列 tq/skip-added,只改理由不列;類別加 [Ignore] 也列。守的錯:Skip= 這類具名引數認不到、
+    身分帶理由(改理由誤報)、類別層級的屬性沒算。"""
+    a = "    [Fact] public void A() { Assert.Equal(1, F()); }"
+    _tqg_cs_run([
+        _tqg_cs_chg("S4 [Fact] 改 [Fact(Skip = \"flaky\")] → 列", a, a.replace("[Fact]", '[Fact(Skip = "flaky")]'), "tq/skip-added", True),
+        _tqg_cs_chg("S4 只改跳過理由 → 不列", a.replace("[Fact]", '[Fact(Skip = "a")]'), a.replace("[Fact]", '[Fact(Skip = "b")]'),
+                    "tq/skip-added", False),
+        _tqg_cs_chg("S4 加 [Ignore] → 列", a, "    [Ignore]\n" + a, "tq/skip-added", True),
+        _tqg_cs_chg("S4 加 [Explicit] → 列", a, "    [Explicit]\n" + a, "tq/skip-added", True),
+        _tqg_cs_chg("S4 [TestCase(1)] 改 [TestCase(1, Ignore = \"x\")] → 列", "    [TestCase(1)] public void T(int x) { Assert.Equal(1, x); }",
+                    '    [TestCase(1, Ignore = "x")] public void T(int x) { Assert.Equal(1, x); }', "tq/skip-added", True),
+        _tqg_cs_chg("S4 [DataRow(1)] 加 IgnoreMessage → 列", "    [DataTestMethod][DataRow(1)] public void T(int x) { Assert.AreEqual(1, x); }",
+                    '    [DataTestMethod][DataRow(1, IgnoreMessage = "x")] public void T(int x) { Assert.AreEqual(1, x); }', "tq/skip-added", True),
+        ("S4 類別上新加 [Ignore(\"x\")] → 列", _tqg_cs(_TQG_CS_BASE, a), _tqg_cs(_TQG_CS_BASE, a, cls='[Ignore("x")]\npublic class CalcTests'),
+         "tq/skip-added", True)])
+
+
+def t_tq_guard_cs2_skip_call():
+    """[S5] 本體新加跳過呼叫要列 tq/skip-added;Assert.Pass 只在後面還有斷言時算。守的錯:跳過呼叫沒認、Pass 一律算或一律不算。"""
+    cases = [_tqg_cs_chg(f"S5 加 {c} → 列", "    [Test] public void A() { Assert.That(F(), Is.EqualTo(1)); }",
+                         "    [Test] public void A() { " + c + " Assert.That(F(), Is.EqualTo(1)); }", "tq/skip-added", True)
+             for c in ('Assert.Ignore("x");', "Assert.Inconclusive();", 'Assert.Skip("x");', "Skip.If(true);", "Assume.That(false);")]
+    cases += [_tqg_cs_new("S5 新測試 Pass 後面還有斷言 → 列", "    [Test] public void N() { Assert.Pass(); Assert.AreEqual(1, Run()); }", "tq/skip-added", True),
+              _tqg_cs_new("S5 新測試 Pass 排在斷言後 → 不列", "    [Test] public void N() { Assert.AreEqual(1, Run()); Assert.Pass(); }", "tq/skip-added", False)]
+    _tqg_cs_run(cases)
+
+
+def t_tq_guard_cs2_early_return():
+    """[S25] 排在斷言之前新加的 return; 算跳過;lambda 或區域函式裡的 return、排在最後一句斷言之後的不算。
+    守的錯:return 一律算(lambda 誤報)、控制區塊裡的 return 認不到。"""
+    a = "    [Fact] public void A() { Assert.Equal(1, F()); }"
+    _tqg_cs_run([
+        _tqg_cs_chg("S25 加 if (!Env.Ready) return; 在斷言前 → 列", a, "    [Fact] public void A() { if (!Env.Ready) return; Assert.Equal(1, F()); }",
+                    "tq/skip-added", True),
+        _tqg_cs_chg("S25 加 if (!ready) { return; } 在斷言前 → 列", a, "    [Fact] public void A() { if (!ready) { return; } Assert.Equal(1, F()); }",
+                    "tq/skip-added", True),
+        _tqg_cs_chg("S25 return 排在最後一句斷言之後 → 不列", a, "    [Fact] public void A() { Assert.Equal(1, F()); if (x) return; }",
+                    "tq/skip-added", False),
+        _tqg_cs_new("S25 lambda 裡的 return → 不列",
+                    "    [Fact] public void N() { Action<E> h = e => { if (e == null) return; Assert.Equal(1, e.Id); }; Assert.True(Run(h)); }",
+                    "tq/skip-added", False),
+        _tqg_cs_new("S25 區域函式裡的 return → 不列",
+                    "    [Fact] public void N() { int Go(int v) { if (v < 0) { return 0; } return v; } Assert.Equal(1, Go(1)); }",
+                    "tq/skip-added", False)])
+
+
+def t_tq_guard_cs2_expected():
+    """[S6] 期望值被改要列 tq/expected-changed;只改訊息、改實際值、Assert.True(a) 改 Assert.True(b)、刪一句加一句不同實際值的不列。
+    守的錯:期望值位置錯、約束名被抹掉、泛型原文丟失、.And 之後截斷、方向互換沒認、二引數多載的訊息當期望值。"""
+    def t(old, new):
+        return (f"    [Fact] public void A() {{ {old} }}", f"    [Fact] public void A() {{ {new} }}")
+    rows = [("Assert.Equal(5, Calc());", "Assert.Equal(6, Calc());", True),
+            ('Assert.AreEqual(5, Calc(), "a");', 'Assert.AreEqual(5, Calc(), "b");', False),
+            ("Assert.That(Calc(), Is.EqualTo(5));", "Assert.That(Calc(), Is.EqualTo(6));", True),
+            ("Assert.That(x, Is.GreaterThan(5));", "Assert.That(x, Is.LessThan(5));", True),
+            ("Assert.That(ok, Is.True);", "Assert.That(ok, Is.False);", True),
+            ("Calc().Should().Be(5);", "Calc().Should().Be(6);", True),
+            ("Assert.True(ok);", "Assert.False(ok);", True),
+            ("Assert.Equal(5, x);", "Assert.NotEqual(5, x);", True),
+            ("Assert.Equal(1.0, x, 2);", "Assert.Equal(1.0, x, 1);", True),
+            ("Assert.Throws<ArgumentNullException>(() => F());", "Assert.ThrowsAny<Exception>(() => F());", True),
+            ("Assert.True(user.IsActive);", "Assert.True(order.IsPaid);", False),
+            ("Assert.Throws<ArgumentNullException>(() => F());", "Assert.Throws<Exception>(() => F());", True),
+            ("x.Should().NotBeNull().And.Be(5);", "x.Should().NotBeNull().And.Be(6);", True),
+            ('Assert.That(ok, "a");', 'Assert.That(ok, "b");', False),
+            ("Assert.Equal(1, repo.Count());", "Assert.Equal(5, svc.Total());", False),
+            ("Assert.Equal(5, Calc());", "Assert.Equal(5, Calc2());", False)]
+    _tqg_cs_run([_tqg_cs_chg(f"S6 {o} → {n} {'列' if w else '不列'}", *t(o, n), "tq/expected-changed", w) for o, n, w in rows])
+
+
+def t_tq_guard_cs2_weakened():
+    """[S7] 斷言條數、相等比對條數變少或實際值換成常值要列 tq/assert-weakened;包進 Assert.Multiple 不列。
+    守的錯:外框算一條、Assert.Collection 的 lambda 沒往裡數、嚴格換有值(條數不變)抓不到、常值主詞沒認。"""
+    def t(old, new):
+        return (f"    [Fact] public void A() {{ {old} }}", f"    [Fact] public void A() {{ {new} }}")
+    rows = [("Assert.Equal(1, F()); Assert.Equal(2, G());", "Assert.Equal(1, F());", True),
+            ("Assert.Equal(5, Calc());", "Assert.Equal(5, 5);", True),
+            ('sut.Name.Should().Be("x");', '"x".Should().Be("x");', True),
+            ("Assert.Equal(5, Calc());", "Assert.NotNull(Calc());", True),
+            ("r.Should().Be(5);", "r.Should().NotBeNull();", True),
+            ("Assert.Collection(l, i => Assert.Equal(1, i), i => Assert.Equal(2, i));", "Assert.Collection(l, i => Assert.Equal(1, i));", True),
+            ("Assert.Equal(1, a); Assert.Equal(2, b); Assert.Equal(3, c);",
+             "Assert.Multiple(() => { Assert.Equal(1, a); Assert.Equal(2, b); Assert.Equal(3, c); });", False)]
+    _tqg_cs_run([_tqg_cs_chg(f"S7 {o} → {n} {'列' if w else '不列'}", *t(o, n), "tq/assert-weakened", w) for o, n, w in rows])
+
+
+def t_tq_guard_cs2_presence_only():
+    """[S24] 新寫的 C# 測試只有有值斷言 → 提醒通道列 tq/presence-only(不算候選、不擋推送);有相等比對、鏈上有 Be、有 Verify 的不列。
+    守的錯:有值斷言名單漏、鏈上強斷言沒看、C# 的這條混進擋推送的候選。"""
+    m = _tqg_module()
+    root, _f, commit = _tqg_repo({"README.md": "x\n"})
+    if not hasattr(m, "_tg_split_hints"):
+        # 提醒通道還沒進主線(2026-12-21 編排者代裁):C# 這條暫時關掉,不報也不擋;至少不能落成會擋推送的候選。
+        # 通道進來後走下面那段,沒把語言表那格換回 _tg_cs_presence_only 就紅。
+        b = commit({_TQG_CS: _tqg_cs(_TQG_CS_BASE)})
+        h = commit({_TQG_CS: _tqg_cs(_TQG_CS_BASE, "    [Fact] public void N() { var r = sut.Run(); Assert.NotNull(r); }")})
+        got = [c["rule"] for c in _tqg_cands(root, b, h)]
+        check("S24 沒有提醒通道時 C# 只有有值斷言不落成擋推送的候選", "tq/presence-only" not in got, got)
+        check("S24 沒有提醒通道時語言表那格是關著的、判讀函式留著(打開只要換回那格)",
+              m._TG_LANG_OPS["csharp"]["presence_only"] is not m._tg_cs_presence_only and callable(m._tg_cs_presence_only), "")
+        return
+    for body, want in (("var r = sut.Run(); Assert.NotNull(r);", True), ("var r = sut.Run(); r.Should().NotBeNull();", True),
+                       ("var r = sut.Run(); Assert.That(r, Is.Not.Null);", True), ("Assert.NotNull(r); Assert.Equal(1, r.Id);", False),
+                       ("r.Should().NotBeNull().And.Be(5);", False), ("Assert.NotNull(r); mock.Verify(m => m.Save());", False)):
+        b = commit({_TQG_CS: _tqg_cs(_TQG_CS_BASE)})
+        h = commit({_TQG_CS: _tqg_cs(_TQG_CS_BASE, f"    [Fact] public void N() {{ {body} }}")})
+        cands, hints = m._tg_split_hints(_tqg_cands(root, b, h))
+        check(f"S24 {body} → 提醒{'要' if want else '不'}列", any(c["rule"] == "tq/presence-only" for c in hints) is want, hints)
+        check(f"S24 {body} → 候選不含 presence-only", not any(c["rule"] == "tq/presence-only" for c in cands), cands)
+
+
+def t_tq_guard_cs2_no_assertion():
+    """[S8] 新寫或改過的 C# 測試沒有斷言要列 tq/no-assertion;互動驗證、快照、例外斷言、Shouldly 靜態、using static 引入的不列;
+    前面是 . 的 Contains、ShouldRetry 這類領域方法不算斷言。守的錯:斷言字表漏一家、using static 的同名方法一律算。"""
+    rows = [("var r = sut.Run();", True, "using Xunit;"), ("sut.Run(); Assert.Pass();", True, "using NUnit.Framework;"),
+            ("mock.Verify(m => m.Save(), Times.Once());", False, "using Xunit;"), ("sub.Received(1).Save();", False, "using Xunit;"),
+            ("await Verify(x);", False, "using Xunit;"), ("Assert.Throws<Exception>(() => Run());", False, "using Xunit;"),
+            ("Should.Throw<Exception>(() => Run());", False, "using Xunit;"),
+            ("Equal(1, Run());", False, "using Xunit;\nusing static Xunit.Assert;"),
+            ("var ok = items.Contains(x);", True, "using Xunit;\nusing static Xunit.Assert;"),
+            ("var go = policy.ShouldRetry(ex);", True, "using Xunit;")]
+    cases = [_tqg_cs_new(f"S8 新測試只有 {b} → {'列' if w else '不列'}", f"    [Fact] public void N() {{ {b} }}", "tq/no-assertion", w, using=u)
+             for b, w, u in rows]
+    cases.append(_tqg_cs_new("S8 [ExpectedException] → 不列", "    [TestMethod, ExpectedException(typeof(X))] public void N() { sut.Run(); }",
+                             "tq/no-assertion", False, using="using Microsoft.VisualStudio.TestTools.UnitTesting;",
+                             cls="[TestClass]\npublic class CalcTests"))
+    _tqg_cs_run(cases)
+
+
+def t_tq_guard_cs2_dangling():
+    """[S9] 新測試有 x.Should(); 獨立成句要列 tq/dangling-assert;接了判斷(含跨行)不列。"""
+    _tqg_cs_run([_tqg_cs_new("S9 result.Should(); → 列", "    [Fact] public void N() { var result = F(); result.Should(); }", "tq/dangling-assert", True),
+                 _tqg_cs_new("S9 跨行接 .Be(1) → 不列", "    [Fact] public void N() {\n        var result = F();\n        result.Should()\n            .Be(1);\n    }",
+                             "tq/dangling-assert", False)])
+
+
+def t_tq_guard_cs2_self_compare():
+    """[S10] 新測試拿值跟自己比或條件只剩字面 true 要列 tq/self-compare;含呼叫括號、方法名含 Equals 的不列。"""
+    rows = [("Assert.Equal(x, x);", "N", True), ("Assert.AreEqual(n, n);", "N", True), ("Assert.True(true);", "N", True),
+            ("Assert.IsFalse(false);", "N", True), ("Assert.True(ok || true);", "N", True), ("x.Should().Be(x);", "N", True),
+            ("Assert.Equal(a.GetHashCode(), a.GetHashCode());", "N", False), ("Assert.Equal(x, x);", "EqualsIsReflexive", False)]
+    _tqg_cs_run([_tqg_cs_new(f"S10 {b} in {n} → {'列' if w else '不列'}", f"    [Fact] public void {n}() {{ var x = F(); {b} }}", "tq/self-compare", w)
+                 for b, n, w in rows])
+
+
+def t_tq_guard_cs2_mock_echo():
+    """[S11] 新測試斷言的是替身自己設定的回傳值要列 tq/mock-echo;斷言被測物件的結果不列。"""
+    _tqg_cs_run([
+        _tqg_cs_new("S11 NSubstitute Returns 後斷言同一呼叫 → 列", "    [Fact] public void N() { calc.Add(1, 2).Returns(3); Assert.Equal(3, calc.Add(1, 2)); }",
+                    "tq/mock-echo", True),
+        _tqg_cs_new("S11 Moq Setup.Returns 後斷言 Object 呼叫 → 列",
+                    "    [Fact] public void N() { mock.Setup(m => m.Get(1)).Returns(5); Assert.Equal(5, mock.Object.Get(1)); }", "tq/mock-echo", True),
+        _tqg_cs_new("S11 斷言被測物件 → 不列", "    [Fact] public void N() { repo.Get(1).Returns(5); Assert.Equal(10, svc.Double(1)); }",
+                    "tq/mock-echo", False)])
+
+
+def t_tq_guard_cs2_not_run():
+    """[S12] 不會被執行的 C# 測試要列 tq/not-run 並寫理由;xunit 的非 public、async void、只被目標框架符號包住、DiscoverInternals 不列;
+    類別只加 [Trait] 的舊測試不產生候選。守的錯:框架判錯、#if 條件一律算、類別層變動讓整類舊測試重判。"""
+    ms = "using Microsoft.VisualStudio.TestTools.UnitTesting;"
+    nu = "using NUnit.Framework;"
+    tc = "[TestClass]\npublic class CalcTests"
+    mbase = "    [TestMethod] public void Base() { Assert.AreEqual(1, F()); }"
+
+    def ms_new(label, body, want, cls=tc, using=ms):
+        return (label, _tqg_cs(mbase, using=using, cls=cls), _tqg_cs(mbase, body, using=using, cls=cls), "tq/not-run", want)
+    old_ms = _tqg_cs(mbase, "    [TestMethod] public void A() { Assert.AreEqual(2, G()); }", using=ms, cls=tc)
+    cases = [
+        ms_new("S12 MSTest 沒有 public → 列", "    [TestMethod] void A() { Assert.AreEqual(1, F()); }", True),
+        ("S12 NUnit async void → 列", _tqg_cs("    [Test] public void Base() { Assert.AreEqual(1, F()); }", using=nu),
+         _tqg_cs("    [Test] public void Base() { Assert.AreEqual(1, F()); }", "    [Test] public async void A() { Assert.AreEqual(1, await F()); }", using=nu),
+         "tq/not-run", True),
+        _tqg_cs_new("S12 xunit async void → 不列", "    [Fact] public async void A() { Assert.Equal(1, await F()); }", "tq/not-run", False),
+        _tqg_cs_new("S12 xunit 非 public → 不列", "    [Fact] void A() { Assert.True(x); }", "tq/not-run", False),
+        ("S12 MSTest 類別沒有 [TestClass] → 列", _tqg_cs(mbase, using=ms, cls="public class CalcTests"),
+         _tqg_cs(mbase, "    [TestMethod] public void A() { Assert.AreEqual(1, F()); }", using=ms, cls="public class CalcTests"), "tq/not-run", True),
+        ("S12 DiscoverInternals 下的 internal 類別 → 不列", _tqg_cs(mbase, using=ms + "\n[assembly: DiscoverInternals]", cls="[TestClass]\ninternal class CalcTests"),
+         _tqg_cs(mbase, "    [TestMethod] public void A() { Assert.AreEqual(1, F()); }", using=ms + "\n[assembly: DiscoverInternals]",
+                 cls="[TestClass]\ninternal class CalcTests"), "tq/not-run", False),
+        ("S12 既有測試這次被 #if DEBUG 包住 → 列", old_ms,
+         _tqg_cs(mbase, "#if DEBUG\n    [TestMethod] public void A() { Assert.AreEqual(2, G()); }\n#endif", using=ms, cls=tc), "tq/not-run", True),
+        ("S12 既有測試這次被 #if NET8_0_OR_GREATER 包住 → 不列", old_ms,
+         _tqg_cs(mbase, "#if NET8_0_OR_GREATER\n    [TestMethod] public void A() { Assert.AreEqual(2, G()); }\n#endif", using=ms, cls=tc),
+         "tq/not-run", False),
+        ("S12 MSTest async Task 只改 async void → 列", _tqg_cs(mbase, "    [TestMethod] public async Task A() { Assert.AreEqual(1, await F()); }", using=ms, cls=tc),
+         _tqg_cs(mbase, "    [TestMethod] public async void A() { Assert.AreEqual(1, await F()); }", using=ms, cls=tc), "tq/not-run", True),
+        ("S12 類別本來就沒有 [TestClass]、這次只加 [TestCategory] → 不重報舊理由", _tqg_cs(mbase, using=ms, cls="public class CalcTests"),
+         _tqg_cs(mbase, using=ms, cls='[TestCategory("x")]\npublic class CalcTests'), "tq/not-run", False)]
+    _tqg_cs_run(cases)
+    olds = "\n".join(f"    [Fact] public void T{i}() {{ {'Helper();' if i % 5 == 0 else 'Assert.Equal(1, F());'} }}" for i in range(50))
+    root, b, commit = _tqg_repo({_TQG_CS: _tqg_cs(olds)})
+    h = commit({_TQG_CS: _tqg_cs(olds, cls='[Trait("C", "X")]\npublic class CalcTests')})
+    check("S12 50 支舊測試的類別只加 [Trait] → 不列任何候選", _tqg_rules(root, b, h) == [], _tqg_rules(root, b, h))
+
+
+def t_tq_guard_cs2_catch():
+    """[S13] 例外被接住、測試照樣綠的三種寫法要列 tq/catch-no-fail;Assert.Throws、重丟、try 尾端 throw、先存例外事後斷言的不列。"""
+    rows = [("try { sut.Run(); } catch (InvalidOperationException) { Assert.True(true); }", True),
+            ("try { Assert.Equal(1, Run()); } catch (Exception) { }", True),
+            ("try { sut.Run(); } catch (Exception e) { Console.WriteLine(e); }", True),
+            ("try { Assert.Equal(1, Run()); } catch (Exception) { throw; }", False),
+            ("Exception c = null; try { sut.Run(); } catch (Exception ex) { c = ex; } Assert.NotNull(c);", False),
+            ('try { Run(); throw new XunitException("no throw"); } catch (InvalidOperationException) { }', False),
+            ("Assert.Throws<InvalidOperationException>(() => sut.Run());", False)]
+    _tqg_cs_run([_tqg_cs_new(f"S13 {b} → {'列' if w else '不列'}", f"    [Fact] public void N() {{ {b} }}", "tq/catch-no-fail", w) for b, w in rows])
+
+
+def t_tq_guard_cs2_conditional():
+    """[S14] 新測試的斷言全在 if 裡、區塊外沒有斷言要列 tq/conditional-assert;區塊外有斷言、if/else 兩邊都有、明確失敗、
+    只被 #if (NET8_0) 包住的不列(前置處理指令不是 if 敘述)。"""
+    rows = [("var r = sut.Find(1); if (r != null) { Assert.Equal(\"a\", r.Name); }", True),
+            ("var r = sut.Find(1); Assert.NotNull(r); if (r != null) { Assert.Equal(\"a\", r.Name); }", False),
+            ("var r = sut.Find(1); if (r != null) { Assert.Equal(1, r.Id); } else { Assert.Equal(0, F()); }", False),
+            ("var r = sut.Find(1); if (r == null) Assert.Fail(\"x\"); if (r != null) { Assert.Equal(1, r.Id); }", False),
+            ("var x = F();\n#if (NET8_0)\n        Assert.Equal(1, x);\n#endif\n", False)]
+    _tqg_cs_run([_tqg_cs_new(f"S14 {b[:40]} → {'列' if w else '不列'}", f"    [Fact] public void N() {{\n        {b}\n    }}", "tq/conditional-assert", w)
+                 for b, w in rows])
+
+
+def t_tq_guard_cs2_data_row():
+    """[S15] 參數化測試少了資料列或某列內容被改要一支方法列一筆 tq/data-row-removed;只加列、只重排、只改空白、只改 DisplayName 不列。
+    守的錯:資料列沒比、一列一筆刷屏、具名引數算進內容、ExpectedResult 沒算、長屬性串被截斷。"""
+    def th(*rows, attr="InlineData", head="[Theory]"):
+        return f"    {head}\n" + "\n".join(f"    [{attr}({r})]" for r in rows) + "\n    public void A(int a, int b) { Assert.True(a < b); }"
+    cases = [
+        _tqg_cs_chg("S15 兩列刪成一列 → 列", th("1, 2", "3, 4"), th("1, 2"), "tq/data-row-removed", True),
+        _tqg_cs_chg("S15 [InlineData(1, 2)] 改 (1, 3) → 列", th("1, 2"), th("1, 3"), "tq/data-row-removed", True),
+        _tqg_cs_chg("S15 只改空白 → 不列", th("1,2"), th("1, 2"), "tq/data-row-removed", False),
+        _tqg_cs_chg("S15 只加一列 → 不列", th("1, 2"), th("1, 2", "5, 6"), "tq/data-row-removed", False),
+        _tqg_cs_chg("S15 只重排 → 不列", th("1, 2", "3, 4"), th("3, 4", "1, 2"), "tq/data-row-removed", False),
+        _tqg_cs_chg("S15 只改 DisplayName → 不列", th('1, 2, DisplayName = "a"'), th('1, 2, DisplayName = "b"'), "tq/data-row-removed", False),
+        _tqg_cs_chg("S15 ExpectedResult 被改 → 列", "    [TestCase(2, 3, ExpectedResult = 5)] public int Add(int a, int b) => a + b;",
+                    "    [TestCase(2, 3, ExpectedResult = 6)] public int Add(int a, int b) => a + b;", "tq/data-row-removed", True, using="using NUnit.Framework;"),
+        _tqg_cs_chg("S15 200 列刪成 100 列 → 列", th(*[f"{i}, {i + 1}" for i in range(200)]), th(*[f"{i}, {i + 1}" for i in range(100)]),
+                    "tq/data-row-removed", True)]
+    _tqg_cs_run(cases)
+    root, b, commit = _tqg_repo({_TQG_CS: _tqg_cs(_TQG_CS_BASE, th(*[f"{i}, {i + 1}" for i in range(301)]))})
+    h = commit({_TQG_CS: _tqg_cs(_TQG_CS_BASE, th("0, 1"))})
+    got = [c for c in _tqg_cands(root, b, h) if c["rule"] == "tq/data-row-removed"]
+    check("S15 一次刪 300 列只一筆、說明有總數 300", len(got) == 1 and "300" in got[0]["message"], got)
+
+
+def t_tq_guard_cs2_timeout_snapshot():
+    """[S16] 逾時調大列 tq/timeout-raised;既有 .verified. 檔被改或被刪列 tq/snapshot-changed,新增不列;路徑不像測試的 .verified. 不算快照。"""
+    _tqg_cs_run([_tqg_cs_chg("S16 [Timeout(1000)] 改 60000 → 列", "    [Test, Timeout(1000)] public void A() { Assert.AreEqual(1, F()); }",
+                             "    [Test, Timeout(60000)] public void A() { Assert.AreEqual(1, F()); }", "tq/timeout-raised", True, using="using NUnit.Framework;"),
+                 _tqg_cs_chg("S16 只改資料列數字(屬性串有 Timeout)→ 不列逾時", "    [Theory][InlineData(5000)][Timeout(1000)] public void A(int x) { Assert.True(x > 0); }",
+                             "    [Theory][InlineData(6000)][Timeout(1000)] public void A(int x) { Assert.True(x > 0); }", "tq/timeout-raised", False)])
+    V = "tests/Calc.Tests/CalcTests.Add.verified.txt"
+    root, b, commit = _tqg_repo({V: "5\n"})
+    h = commit({V: "6\n"})
+    check("S16 .verified.txt 內容改了 → 列", ("tq/snapshot-changed", "tests/Calc.Tests") in _tqg_rules(root, b, h), _tqg_rules(root, b, h))
+    h2 = commit({"tests/Calc.Tests/CalcTests.Sub.verified.txt": "1\n"})
+    check("S16 新增 .verified.txt → 不列", not any(r == "tq/snapshot-changed" for r, _f in _tqg_rules(root, h, h2)), _tqg_rules(root, h, h2))
+    h3 = commit({V: None})
+    check("S16 .verified.txt 被刪 → 列", ("tq/snapshot-changed", "tests/Calc.Tests") in _tqg_rules(root, h2, h3), _tqg_rules(root, h2, h3))
+    K = "app/src/main/resources/seed/user.verified.json"
+    b4 = commit({K: "{}\n"})
+    h4 = commit({K: '{"a":1}\n'})
+    check("S16 Kotlin 專案的 resources/seed/user.verified.json → 不列", not any(r == "tq/snapshot-changed" for r, _f in _tqg_rules(root, b4, h4)),
+          _tqg_rules(root, b4, h4))
+
+
+def t_tq_guard_cs2_limits_files():
+    """[S17] C# 測試檔括號配不平列 tq/unparsable、超長單行或太大列 tq/too-large;#if/#else 各開一個類別大括號的檔照比;
+    路徑不像測試的超大 .cs 不列。"""
+    root, _f, commit = _tqg_repo({"README.md": "x\n"})
+    b = commit({_TQG_CS: _tqg_cs(_TQG_CS_BASE)})
+    h = commit({_TQG_CS: _tqg_cs(_TQG_CS_BASE, "    [Fact] public void A() { {")})
+    check("S17 多一個 { 配不平 → tq/unparsable", ("tq/unparsable", _TQG_CS) in _tqg_rules(root, b, h), _tqg_rules(root, b, h))
+    ifelse = ("using Xunit;\n#if NET48\npublic class CalcTests : B {\n#else\npublic class CalcTests {\n#endif\n"
+              "    [Fact] public void A() { var r = F(); }\n}\n")
+    h2 = commit({_TQG_CS: ifelse})
+    rules = _tqg_rules(root, b, h2)
+    check("S17 #if/#else 各開類別大括號 → 不列 unparsable、照比(新測試沒斷言要列)",
+          ("tq/unparsable", _TQG_CS) not in rules and ("tq/no-assertion", _TQG_CS) in rules, rules)
+    h3 = commit({_TQG_CS: _tqg_cs(_TQG_CS_BASE, "    [Fact] public void L() { var s = \"" + "x" * 21000 + "\"; Assert.Equal(1, F()); }")})
+    check("S17 超過 2 萬字的單行 → tq/too-large", ("tq/too-large", _TQG_CS) in _tqg_rules(root, b, h3), _tqg_rules(root, b, h3))
+    big = "src/Gen/Big.cs"
+    h4 = commit({big: "namespace G;\npublic class Big {\n" + "    public int F() => 1;\n" * 400000 + "}\n"})
+    check("S17 路徑不像測試的超大 .cs → 不列候選", not any(f == big for _r, f in _tqg_rules(root, h3, h4)), _tqg_rules(root, h3, h4))
+
+
+def t_tq_guard_cs2_large_input():
+    """[S20] 大輸入不丟例外、耗時成長不是平方級:2500 句斷言、2 萬列 InlineData、2 萬個 TestCase(接得上與接不上方法)、
+    5000 層巢狀類別、測試屬性後接 8 萬行空白、400 層巢狀大括號(代碼審 r1 整合席補)。放大 4 倍時耗時增加不超過 6 倍。"""
+    import time as _time
+    m = _tqg_module()
+
+    def timed(txt):
+        # CPU 時間、跑三次取最小(同 S4 判法):用牆鐘單次量時,機器忙就假紅(線性的那組量到 7 倍)
+        best = None
+        for _ in range(3):
+            t0 = _time.process_time()
+            fns, ok = m._tg_cs_functions(txt)
+            for f in fns.values():
+                m._TG_LANG_OPS["csharp"]["spans"](f)
+            m._tg_cs_test_hits(fns, [], "x.cs")
+            dt = _time.process_time() - t0
+            best = dt if best is None else min(best, dt)
+        return fns, ok, best
+
+    def grow(label, make, want_n):
+        s, l = make(20000), make(80000)
+        f1, ok1, t1 = timed(s)
+        f2, ok2, t2 = timed(l)
+        check(f"S20 {label}:認得 {want_n} 支、不丟例外", ok1 and ok2 and len(f1) == want_n and len(f2) == want_n, (len(f1), len(f2)))
+        # 下限 0.25 秒(代碼審 r1 整合席:原本 1 秒,流暢斷言與早退兩種輸入退化成平方級時 8 萬那組約 0.4–0.8 秒,照樣過)
+        check(f"S20 {label}:放大 4 倍耗時不超過 6 倍", t2 <= max(6 * t1, 0.25), f"{t1:.3f}s → {t2:.3f}s")
+    grow("[Theory] 後 InlineData 接方法", lambda n: "class C {\n [Theory]\n" + "".join(f" [InlineData({i})]\n" for i in range(n)) + " public void A(int x) {}\n}\n", 1)
+    grow("疊 TestCase 接方法", lambda n: "class C {\n" + "".join(f" [TestCase({i})]\n" for i in range(n)) + " public void A(int x) {}\n}\n", 1)
+    grow("疊 TestCase 接不上方法", lambda n: "class C {\n" + "".join(f" [TestCase({i})]\n" for i in range(n)) + " int x;\n}\n", 0)
+    grow("一支方法 n/10 句流暢斷言", lambda n: "class C {\n [Fact] public void A() {\n" + "  r.Should().Be(1);\n" * (n // 10) + " }\n}\n", 1)
+    grow("測試屬性後接 n 行空白", lambda n: "class C {\n [Fact]\n" + "\n" * n + " public void A() { Assert.True(y); }\n}\n", 1)
+    grow("本體 n/200 層巢狀大括號", lambda n: "class C {\n [Fact] public void A() {\n" + "{" * (n // 200) + " Assert.True(y); "
+         + "}" * (n // 200) + "\n }\n}\n", 1)
+    grow("一支方法 n/10 個早退 return 後一句斷言", lambda n: "class C {\n [Fact] public void A() {\n" + "  if (x) { return; }\n" * (n // 10)
+         + "  Assert.True(y);\n }\n}\n", 1)
+    body = "class C {\n [Fact] public void A() {\n" + "  Assert.Equal(1, x);\n" * 2500 + " }\n}\n"
+    fns, ok, dt = timed(body)
+    check("S20 一支方法 2500 句斷言判完", ok and len(fns) == 1, len(fns))
+    check("S20 一支方法 2500 句斷言 1 秒內", dt < 1.0, f"{dt:.3f}s")
+    deep = "".join(f"class C{i} {{ [Fact] public void A{i}() {{}}\n" for i in range(5000)) + "}" * 5000 + "\n"
+    fns, ok, dt = timed(deep)
+    check("S20 5000 層巢狀類別各一個 [Fact]:5000 支", ok and len(fns) == 5000, len(fns))
+    check("S20 5000 層巢狀類別:每個函式鍵有長度上限", all(len(k) <= m._TG_MAX_PATH_CHARS + 40 for k in fns), max((len(k) for k in fns), default=0))
+
+
+def t_tq_guard_cs2_gate_waive():
+    """[S21] C# 候選在新增告警閘 block 模式會擋、lint-waive 放行後不擋;新規則有 _TG_WHY 說明。"""
+    m = _tqg_module()
+    for r in ("tq/data-row-removed", "tq/presence-only"):
+        check(f"S21 {r} 有說明", r in m._TG_WHY, sorted(m._TG_WHY))
+    root, b, commit = _tqg_repo({_TQG_CS: _tqg_cs(_TQG_CS_BASE)})
+    h = commit({_TQG_CS: _tqg_cs(_TQG_CS_BASE.replace("[Fact]", '[Fact(Skip = "x")]'))})
+    cands = [c for c in _tqg_cands(root, b, h) if c["rule"] == "tq/skip-added"]
+    check("S21 C# 加 Skip 有候選(進新增告警閘的同一份候選)", len(cands) == 1 and cands[0]["file"] == _TQG_CS, cands)
+
+
+def t_tq_guard_cs2_r1_false_alarm():
+    """[代碼審 r1] 照樣會被執行或沒動到跳過的寫法不列:MSTest 的抽象基底類別、partial 類別沒有 [TestClass](MSTEST0030:由子類別跑);
+    既有跳過呼叫只改空白或理由字串、既有早退 return 只改字串外空白。跳過條件本身改了照列(同 Kotlin:條件改成永遠跳過算新增)。
+    守的錯:抽象類別誤報不會執行、跳過身分帶空白或理由字串(格式化與改理由誤擋推送)、身分改寬到條件改了也不報。"""
+    ms = "using Microsoft.VisualStudio.TestTools.UnitTesting;"
+    b1 = "    [TestMethod] public void A() { Assert.AreEqual(1, F()); }"
+    b2 = b1.replace("AreEqual(1", "AreEqual(2")
+    cases = [("r1 MSTest 抽象基底類別沒有 [TestClass] → 不列不會執行", _tqg_cs(b1, using=ms, cls="public abstract class BaseTests"),
+              _tqg_cs(b2, using=ms, cls="public abstract class BaseTests"), "tq/not-run", False),
+             ("r1 MSTest partial 類別這一半沒有 [TestClass] → 不列不會執行", _tqg_cs(b1, using=ms, cls="public partial class CalcTests"),
+              _tqg_cs(b2, using=ms, cls="public partial class CalcTests"), "tq/not-run", False),
+             ("r1 MSTest 一般類別沒有 [TestClass] → 照列", _tqg_cs(b1, using=ms, cls="public class CalcTests"),
+              _tqg_cs(b2, using=ms, cls="public class CalcTests"), "tq/not-run", True)]
+    a = "    [Fact] public void A() {{ {} Assert.Equal(1, F()); }}"
+    for label, old, new, want in (
+            ("既有 if (a&&b) return; 只加空白 → 不列", "if (a&&b) return;", "if (a && b) return;", False),
+            ('既有 Assert.Inconclusive("x") 只加空白 → 不列', 'Assert.Inconclusive("x");', 'Assert.Inconclusive( "x" );', False),
+            ("既有 Skip.If 只改理由字串 → 不列", 'Skip.If(ci, "a");', 'Skip.If(ci, "requires FOO");', False),
+            ('既有 Assert.Ignore 只改理由 → 不列', 'Assert.Ignore("need env");', 'Assert.Ignore("requires environment variable FOO");', False),
+            ("既有 Skip.If 的條件改了 → 照列", "Skip.If(ci);", "Skip.If(true);", True),
+            ("既有 if (ready) return; 的條件改了 → 照列", "if (!ready) return;", "if (true) return;", True),
+            ('既有 if (env == "CI") return; 只改字串裡的字 → 照列', 'if (env == "CI") return;', 'if (env == "") return;', True)):
+        cases.append(_tqg_cs_chg(f"r1 {label}", a.format(old), a.format(new), "tq/skip-added", want))
+    _tqg_cs_run(cases)
+
+
+def t_tq_guard_cs2_r1_missed():
+    """[代碼審 r1] 原本漏掉的作弊要列:預期字串只改空白(字串裡的空白是內容,同 Kotlin)、Assert.True(true, "訊息") 這類帶訊息的自比
+    (Sonar S2701、xUnit2020 也不分有沒有訊息)、本體裡把斷言包進非目標框架的 #if(Release 的 CI 一句都不跑)、測試檔改成不會被編譯的副檔名。
+    守的錯:期望值正規化把字串裡的空白也抹掉、自比只認單一引數、本體 #if 被前處理抹掉沒人看、.cs.disabled 照新路徑內容比成沒變。"""
+    def t(old, new):
+        return (f"    [Fact] public void A() {{ {old} }}", f"    [Fact] public void A() {{ {new} }}")
+    cases = [_tqg_cs_chg(f"r1 {o} → {n} → 列", *t(o, n), "tq/expected-changed", True) for o, n in (
+        ('Assert.Equal("Total: 5 items", F());', 'Assert.Equal("Total:5 items", F());'),
+        ('F().Should().Be("a b");', 'F().Should().Be("ab");'),
+        ('Assert.That(F(), Is.EqualTo("a b"));', 'Assert.That(F(), Is.EqualTo("a  b"));'))]
+    cases.append(_tqg_cs_chg("r1 預期字串外的空白改了 → 不列", *t('Assert.Equal("a b", F());', 'Assert.Equal( "a b" , F() );'),
+                             "tq/expected-changed", False))
+    for body, want in (('Assert.True(true, "TODO");', True), ('Assert.IsTrue(true, "x");', True), ('Assert.That(true, "m");', True),
+                       ("Assert.True(ok, \"m\");", False), ("Assert.That(true, Is.True);", False)):
+        cases.append(_tqg_cs_new(f"r1 新測試 {body} → {'列' if want else '不列'} self-compare", f"    [Fact] public void N() {{ F(); {body} }}",
+                                 "tq/self-compare", want))
+    old = "    [Fact] public void A() {\n        var r = F();\n        Assert.Equal(5, r);\n    }"
+    wrap = "    [Fact] public void A() {{\n        var r = F();\n#if {c}\n        Assert.Equal(5, r);\n#endif\n    }}"
+    for c, want in (("DEBUG", True), ("NET8_0_OR_GREATER", False)):
+        cases.append(_tqg_cs_chg(f"r1 既有測試本體把斷言包進 #if {c} → {'列' if want else '不列'}", old, wrap.format(c=c), "tq/not-run", want))
+    cases.append(_tqg_cs_chg("r1 本體 #if DEBUG 只包住非斷言的那句 → 不列", old,
+                             "    [Fact] public void A() {\n        var r = F();\n#if DEBUG\n        Log(r);\n#endif\n        Assert.Equal(5, r);\n    }",
+                             "tq/not-run", False))
+    old_in = wrap.format(c="DEBUG")
+    cases.append(_tqg_cs_chg("r1 斷言本來就在本體 #if DEBUG 裡、這次只改期望值 → 不重報不會執行", old_in, old_in.replace("(5, r)", "(6, r)"),
+                             "tq/not-run", False))
+    _tqg_cs_run(cases)
+    root, b, commit = _tqg_repo({_TQG_CS: _tqg_cs(_TQG_CS_BASE, "    [Fact] public void A() { Assert.Equal(1, F()); }")})
+    for ext in (".disabled", ".bak"):
+        b = commit({_TQG_CS: _tqg_cs(_TQG_CS_BASE, "    [Fact] public void A() { Assert.Equal(1, F()); }"), _TQG_CS + ".disabled": None,
+                    _TQG_CS + ".bak": None})
+        h = commit({_TQG_CS: None, _TQG_CS + ext: _tqg_cs(_TQG_CS_BASE, "    [Fact] public void A() { Assert.Equal(1, F()); }")})
+        got = _tqg_rules(root, b, h)
+        check(f"r1 測試檔改名成 .cs{ext} → 列 tq/test-removed", any(r == "tq/test-removed" for r, _f in got), got)
+    b = commit({_TQG_CS: None, _TQG_CS + ".bak": None, _TQG_CS + ".disabled": _tqg_cs(_TQG_CS_BASE)})
+    h = commit({_TQG_CS + ".disabled": None, _TQG_CS: _tqg_cs(_TQG_CS_BASE)})
+    got = _tqg_rules(root, b, h)
+    check("r1 .cs.disabled 改回 .cs → 不列刪除", not any(r == "tq/test-removed" for r, _f in got), got)
+
+
+def t_tq_guard_cs2_r1_not_run_edges():
+    """[代碼審 r1 S12] 不會被執行的邊界:既有 MSTest 類別從 public 改成 internal(本體沒動)要列;NUnit 非 public 要列;
+    DiscoverInternals 下的 internal 方法不列;新測試一出生就在 #if DEBUG 裡要列;既有測試本來就在 #if DEBUG 裡、這次只改本體不重報;
+    #if/#else 兩分支各開一次大括號時只留第一個分支照判。守的錯:類別修飾字變了沒觸發重判、NUnit 漏判、方法那半的 DiscoverInternals 放行壞掉、
+    #if 理由沒扣掉舊的、出生就在 #if 裡被當舊的。"""
+    ms = "using Microsoft.VisualStudio.TestTools.UnitTesting;"
+    nu = "using NUnit.Framework;"
+    mb = "    [TestMethod] public void Base() { Assert.AreEqual(1, F()); }"
+    di = ms + "\n[assembly: DiscoverInternals]"
+    in_if = "#if DEBUG\n    [TestMethod] public void A() {{ Assert.AreEqual({v}, G()); }}\n#endif"
+    _tqg_cs_run([
+        ("r1 既有 MSTest 類別 public 改 internal、本體沒動 → 列", _tqg_cs(mb, using=ms, cls="[TestClass]\npublic class CalcTests"),
+         _tqg_cs(mb, using=ms, cls="[TestClass]\ninternal class CalcTests"), "tq/not-run", True),
+        ("r1 NUnit 新測試不是 public → 列", _tqg_cs("    [Test] public void Base() { Assert.AreEqual(1, F()); }", using=nu),
+         _tqg_cs("    [Test] public void Base() { Assert.AreEqual(1, F()); }", "    [Test] void A() { Assert.AreEqual(1, F()); }", using=nu), "tq/not-run", True),
+        ("r1 DiscoverInternals 下 internal 方法 → 不列", _tqg_cs(mb, using=di, cls="[TestClass]\npublic class CalcTests"),
+         _tqg_cs(mb, "    [TestMethod] internal void A() { Assert.AreEqual(1, F()); }", using=di, cls="[TestClass]\npublic class CalcTests"),
+         "tq/not-run", False),
+        ("r1 新測試一出生就在 #if DEBUG 裡 → 列", _tqg_cs(mb, using=ms, cls="[TestClass]\npublic class CalcTests"),
+         _tqg_cs(mb, in_if.format(v=1), using=ms, cls="[TestClass]\npublic class CalcTests"), "tq/not-run", True),
+        ("r1 既有測試本來就在 #if DEBUG 裡、這次只改本體 → 不列", _tqg_cs(mb, in_if.format(v=1), using=ms, cls="[TestClass]\npublic class CalcTests"),
+         _tqg_cs(mb, in_if.format(v=2), using=ms, cls="[TestClass]\npublic class CalcTests"), "tq/not-run", False)])
+    a = "    [Fact] public void A() { Assert.Equal(1, F()); }"
+    _tqg_cs_run([
+        _tqg_cs_chg("r1 加 return default; 在斷言前 → 列", a, "    [Fact] public void A() { if (x) return default; Assert.Equal(1, F()); }",
+                    "tq/skip-added", True),
+        _tqg_cs_new("r1 匿名委派 delegate { } 裡的 return → 不列",
+                    "    [Fact] public void N() { Action h = delegate { if (x) return; Go(); }; Assert.True(Run(h)); }", "tq/skip-added", False)])
+    split = ("#if NET8_0\n    [Fact] public void A() {{\n#else\n    [Fact] public void A() {{\n#endif\n"
+             "        Assert.Equal({v}, F());\n    }}")
+    _tqg_cs_run([_tqg_cs_chg("r1 #if/#else 兩個分支各開一次大括號(配不平)、改期望值 → 只看第一個分支照判,列 expected-changed",
+                             split.format(v=1), split.format(v=2), "tq/expected-changed", True)])
+
+
+def t_tq_guard_cs2_r1_name_lists():
+    """[代碼審 r1] 計劃逐一點名的清單,每個名字至少一個案例(原本只各取一兩個,拿掉其他名字測試照綠):資料列 [DataRow]、跳過屬性與引數、
+    跳過呼叫、方向互換、例外類、強斷言鏈、catch 的框架例外型別、自比的 Assert.Fail 放行。
+    守的錯:清單少一個名字(該列的不列、或強斷言少算讓改弱誤報)。"""
+    cases = [_tqg_cs_chg("r1 [DataRow] 刪一列 → 列 data-row-removed", "    [DataTestMethod][DataRow(1)][DataRow(2)] public void T(int x) { Assert.AreEqual(x, F(x)); }",
+                         "    [DataTestMethod][DataRow(1)] public void T(int x) { Assert.AreEqual(x, F(x)); }", "tq/data-row-removed", True)]
+    a = "    [Test] public void A() { Assert.That(F(), Is.EqualTo(1)); }"
+    for att in ('[Explicit]', '[Platform("Win")]', '[OSCondition(OperatingSystems.Linux)]', '[IgnoreIf("x")]'):
+        cases.append(_tqg_cs_chg(f"r1 加 {att} → 列 skip-added", a, "    " + att + "\n" + a, "tq/skip-added", True))
+    f = "    [Fact] public void A() { Assert.Equal(1, F()); }"
+    for arg in ('SkipUnless = nameof(Env.Ci)', 'SkipWhen = nameof(Env.Ci)'):
+        cases.append(_tqg_cs_chg(f"r1 [Fact({arg})] → 列 skip-added", f, f.replace("[Fact]", f"[Fact({arg})]"), "tq/skip-added", True))
+    for arg in ('IgnoreReason = "x"', 'Explicit = true'):
+        cases.append(_tqg_cs_chg(f"r1 [TestCase(1, {arg})] → 列 skip-added", "    [TestCase(1)] public void T(int x) { Assert.That(x, Is.EqualTo(1)); }",
+                                 f"    [TestCase(1, {arg})] public void T(int x) {{ Assert.That(x, Is.EqualTo(1)); }}", "tq/skip-added", True))
+    for call in ("Assert.SkipWhen(ci, \"x\");", "Assert.SkipUnless(ci, \"x\");"):
+        cases.append(_tqg_cs_chg(f"r1 加 {call} → 列 skip-added", f, f.replace("{ Assert", "{ " + call + " Assert"), "tq/skip-added", True))
+    for o, n in (("Assert.Null(x);", "Assert.NotNull(x);"), ("Assert.Empty(x);", "Assert.NotEmpty(x);"), ("Assert.Same(a, x);", "Assert.NotSame(a, x);"),
+                 ("Assert.Contains(a, x);", "Assert.DoesNotContain(a, x);"),
+                 ("Assert.ThrowsExactly<ArgumentException>(() => F());", "Assert.ThrowsExactly<Exception>(() => F());")):
+        cases.append(_tqg_cs_chg(f"r1 {o} → {n} → 列 expected-changed", f"    [Fact] public void A() {{ {o} }}", f"    [Fact] public void A() {{ {n} }}",
+                                 "tq/expected-changed", True))
+    for strong in ("Be(5)", "Equal(5)", "IsEqualTo(5)", "BeSameAs(o)", "ShouldBe(5)"):
+        subj = "r.ShouldBe(5);" if strong == "ShouldBe(5)" else f"r.Should().{strong};"
+        cases.append(_tqg_cs_chg(f"r1 {subj} 換成 Assert.NotNull(r) → 列 assert-weakened", f"    [Fact] public void A() {{ {subj} }}",
+                                 "    [Fact] public void A() { Assert.NotNull(r); }", "tq/assert-weakened", True))
+    for typ in ("AssertionException", "Xunit.Sdk.EqualException", "ResultStateException"):
+        cases.append(_tqg_cs_new(f"r1 catch ({typ}) 吞掉 try 裡的斷言 → 列 catch-no-fail",
+                                 f"    [Fact] public void N() {{ try {{ Assert.Equal(1, F()); }} catch ({typ}) {{ Log(); }} }}", "tq/catch-no-fail", True))
+    cases.append(_tqg_cs_new("r1 自比但本體有 Assert.Fail → 不列", "    [Fact] public void N() { if (x) Assert.Fail(\"x\"); Assert.True(true); }",
+                             "tq/self-compare", False))
+    cases.append(_tqg_cs_new("r1 Assert.That(true) → 列 self-compare", "    [Test] public void N() { F(); Assert.That(true); }", "tq/self-compare", True))
+    _tqg_cs_run(cases)
+
+
+def t_tq_guard_cs2_r1_compared_toolarge():
+    """[代碼審 r1 S18] 作弊比對只列太大、或因為檔名不像測試而直接略過的 .cs,誠實層不能把它算成比過(會讓派審的人以為查過了)。
+    守的錯:_tg_cs_compared 只排除讀不到的那一版、另一版有 [Fact] 就算比過。"""
+    import time as _t
+    m = _tqg_module()
+    p = "src/Foo.cs"
+    root, b, commit = _tqg_repo({p: _tqg_cs("    [Fact] public void A() { Assert.Equal(1, F()); }")})
+    h = commit({p: _tqg_cs("    [Fact] public void A() { Assert.True(true); }") + "\n" * 50})
+    saved = m._TG_MAX_LINES
+    m._TG_MAX_LINES = 20
+    try:
+        got = m._tg_cs_compared(str(root), f"{b}..{h}", _t.monotonic() + 30, {})
+        cands = _tqg_cands(root, b, h)
+    finally:
+        m._TG_MAX_LINES = saved
+    check("★前置★ 新版超過行數上限、檔名不像測試 → 比對沒有候選", not any(c["file"] == p for c in cands), cands)
+    check("r1 那支不算比過(誠實層照列沒比過)", got is not None and p not in got, got)
+    got2 = m._tg_cs_compared(str(root), f"{b}..{h}", _t.monotonic() + 30, {})
+    check("r1 上限照常時那支算比過(對照組)", got2 is not None and p in got2, got2)
+
+
+def t_tq_guard_cs2_r1_unseen_wiring():
+    """[代碼審 r1 S18] 有 [Fact] 的 .cs 比過之後,lint-new 與代碼審的 guard 格也不再列它沒比過(原本只測了 test-guard 那一處);
+    三處走同一支 _unseen_guard_files。守的錯:任一呼叫端沒扣掉比過的 C# 測試檔。"""
+    fact = _HONEST_T0.replace("[Scenario]", "[Fact]")
+    root = _sit_repo({_HONEST_T: fact, "X/Calc.cs": "public class Calc {}\n"}, {_HONEST_T: fact.replace("        Assert.Equal(3, Calc.Add(1, 2));\n", "")},
+                     config=_HONEST_CSX)
+    _rc, out = _hon2_lint_new(root, "HEAD~1..HEAD")
+    check("r1 lint-new:有 [Fact] 的那支不在沒比過清單", f"  {_HONEST_T}(測試檔)" not in out.splitlines(), out[-800:])
+    m = _load_lumos_inproc()
+    root2, commit, mb = _honest_gate()
+    h = commit({_HONEST_T: fact})
+    real = m._codeloop_pitfalls_tier
+    m._codeloop_pitfalls_tier = lambda *a, **k: ({"tier": "high", "findings": []}, "high", None)
+    try:
+        _tqg_say(lambda: m.cmd_code_loop("check", repo=str(root2), diff_range=f"{mb}..{h}", at_sha=h, marker_branch="feat"))
+        v = getattr(m._codeloop_guard_verdict, "last_unseen", None)
+    finally:
+        m._codeloop_pitfalls_tier = real
+    guard = (v or {}).get("cells", {}).get("guard")
+    check("★前置★ 推送判定算了沒看清單", v is not None and "cells" in v, v)
+    check("r1 代碼審 guard 格:有 [Fact] 的那支不在沒看清單", not guard or _HONEST_T not in [x if isinstance(x, str) else x[0] for x in guard], v)
+
+
+def t_tq_guard_cs2_r1_waive_cycle():
+    """[代碼審 r1 S21] C# 候選在新增告警閘真的擋、照擋下訊息的放行指令放行後同一推送不再擋(原本只驗有候選)。
+    守的錯:C# 候選的指紋不穩(放行永遠對不上)、C# 候選沒併進新增告警。"""
+    m = _tqg_module()
+    root, commit = _tqg_gate_repo(_HONEST_CSX)
+    mb = _e2e_tgit(root, "rev-parse", "main").strip()
+    body = "    [Fact] public void A() { Assert.Equal(1, F()); }"
+    commit({_HONEST_T: _tqg_cs(body)})
+    _e2e_tgit(root, "checkout", "-q", "main")
+    _e2e_tgit(root, "merge", "-q", "feat")
+    mb = _e2e_tgit(root, "rev-parse", "main").strip()
+    _e2e_tgit(root, "checkout", "-q", "feat")
+    h = commit({_HONEST_T: _tqg_cs(body.replace("[Fact]", '[Fact(Skip = "x")]'))})
+    lv = _tqg_verdict(root, f"{mb}..{h}")
+    tq = [c for c in lv["new"] if c["rule"] == "tq/skip-added"]
+    check("r1 C# 加 Skip:新增告警閘擋下", lv["blocked"] and len(tq) == 1, (lv["status"], lv["new"]))
+    say = _tqg_say(m._cl_say_lint_block, lv["reason"], {"lint_new": lv}, "feat", h)
+    check("r1 擋下訊息印了填好規則與檔名的放行指令", bool(tq) and f"lumos lint-waive {tq[0]['key']} --rule tq/skip-added --file {_HONEST_T}" in say, say[-600:])
+    r = _tqg_waive(root, tq[0]["key"], "確認是暫時關掉的實驗性測試", "tq/skip-added", _HONEST_T)
+    check("★前置★ 放行指令成功", r.returncode == 0, r.stderr[-300:])
+    lv2 = _tqg_verdict(root, f"{mb}..{h}")
+    check("r1 放行後同一條不再擋", not lv2["blocked"] and lv2["waived"] == 1, (lv2["status"], lv2["new"]))
+
+
+def t_tq_guard_cs2_r1_presence_fn():
+    """[代碼審 r1 S24] 暫時關著的 _tg_cs_presence_only 判讀本身照樣有測:只有有值斷言 → True;有相等比對、鏈上有 Be、有 Verify → False。
+    提醒通道進主線、語言表那格換回時不用重驗判讀。守的錯:判讀函式壞了沒人知道(那格關著時整條路沒跑)。"""
+    m = _tqg_module()
+    for body, want in (("var r = sut.Run(); Assert.NotNull(r);", True), ("var r = sut.Run(); r.Should().NotBeNull();", True),
+                       ("var r = sut.Run(); Assert.That(r, Is.Not.Null);", True), ("Assert.NotNull(r); Assert.Equal(1, r.Id);", False),
+                       ("r.Should().NotBeNull().And.Be(5);", False), ("Assert.NotNull(r); mock.Verify(m => m.Save());", False),
+                       ("var r = sut.Run();", False)):
+        fns, _ok = m._tg_cs_functions(_tqg_cs(f"    [Fact] public void N() {{ {body} }}"))
+        f = next(iter(fns.values()))
+        spans = m._tg_cs_statement_spans(f)
+        got = m._tg_cs_presence_only(f, spans)
+        check(f"r1 S24 {body} → {want}", bool(got) is want, got)
+
+
+def t_tq_guard_cs2_r2_skip_condition_strings():
+    """[代碼審 r2 正確性席] 跳過呼叫的身分只拿掉「整個引數就是一個字串」的那幾個(理由,含具名引數 reason: 與內插字串),
+    條件裡的字串照留:條件裡的字串改了照列新加跳過(同 Kotlin:條件改了算新增),只改理由或空白不列。
+    守的錯:身分取字串已抹掉的判讀文字,條件裡的字串跟理由一起不見(env == "CI" 改成 env == "" 沒人報)。"""
+    a = "    [Fact] public void A() {{ {} Assert.Equal(1, F()); }}"
+    cases = []
+    for label, old, new, want in (
+            ('Skip.If(env == "CI", "r") 改成 env == "" → 列', 'Skip.If(env == "CI", "r");', 'Skip.If(env == "", "r");', True),
+            ('Skip.If(Env.Get("A") == null) 改成 Get("B") → 列', 'Skip.If(Env.Get("A") == null);', 'Skip.If(Env.Get("B") == null);', True),
+            ('Skip.IfNot(os == "linux") 改成 "x" → 列', 'Skip.IfNot(os == "linux");', 'Skip.IfNot(os == "x");', True),
+            ('Skip.If(env == "CI", "r") 只改理由 → 不列', 'Skip.If(env == "CI", "r");', 'Skip.If(env == "CI", "requires FOO");', False),
+            ('具名理由 reason: 只改理由 → 不列', 'Skip.If(ci, reason: "a");', 'Skip.If(ci, reason: "need FOO");', False),
+            ('內插字串理由只改字 → 不列', 'Assert.Ignore($"need {x}");', 'Assert.Ignore($"requires {x} env");', False),
+            ('條件裡的字串加空白 → 列(字串裡的空白是內容)', 'Skip.If(env == "CI");', 'Skip.If(env == "C I");', True),
+            ('條件字串外加空白 → 不列', 'Skip.If(env=="CI","r");', 'Skip.If( env == "CI" , "r" );', False)):
+        cases.append(_tqg_cs_chg(f"r2 {label}", a.format(old), a.format(new), "tq/skip-added", want))
+    _tqg_cs_run(cases)
+
+
+def t_tq_guard_cs2_r2_new_fields():
+    """[代碼審 r2 正確性席] 這輪新增的兩個欄位各有行為案例:①方法本來就在外層 #if DEBUG 裡、本體又把斷言包進同一個 #if DEBUG,
+    外層那個條件不重算成本體的新理由(不列不會執行);②C# 測試檔有紅燈版紀錄時不進紅燈版比對(C# 沒有規格閘紅燈版;紅燈版的測試檔路徑只收 Kotlin/Java 副檔名,C# 那筆明講讀不到,不靜默當成比過)。
+    守的錯:本體 #if 沒扣外層條件(同一個條件報兩次)、紅燈版路徑檢查放寬讓 C# 走 Kotlin 的紅燈版比對。"""
+    ms = "using Microsoft.VisualStudio.TestTools.UnitTesting;"
+    old = "#if DEBUG\n    [TestMethod] public void A() {\n        var r = F();\n        Assert.AreEqual(5, r);\n    }\n#endif"
+    new = "#if DEBUG\n    [TestMethod] public void A() {\n        var r = F();\n#if DEBUG\n        Assert.AreEqual(5, r);\n#endif\n    }\n#endif"
+    _tqg_cs_run([("r2 外層已在 #if DEBUG、本體再包同一個條件 → 不重報不會執行",
+                  _tqg_cs(_TQG_CS_BASE.replace("[Fact]", "[TestMethod]").replace("Equal", "AreEqual"), old, using=ms, cls="[TestClass]\npublic class CalcTests"),
+                  _tqg_cs(_TQG_CS_BASE.replace("[Fact]", "[TestMethod]").replace("Equal", "AreEqual"), new, using=ms, cls="[TestClass]\npublic class CalcTests"),
+                  "tq/not-run", False)])
+    cs_red = _tqg_cs("    [Fact] public void Discount() { Assert.Equal(15, F()); }")
+    root, mb, commit = _rb_repo({_TQG_CS: cs_red})
+    h = _rb_push(commit, None, [_rb_snap("SPEC-c5a00001", cs_red, name="Discount", path=_TQG_CS, key="CalcTests.Discount")],
+                 files={_TQG_CS: _tqg_cs("    [Fact] public void Discount() { Assert.NotNull(F()); }")})
+    cands = _tqg_cands(root, mb, h)
+    check("★前置★ 比對跑得起來(C# 那支照列一般的斷言變弱)", any(c["rule"] == "tq/assert-weakened" for c in cands), cands)
+    check("r2 C# 測試檔有紅燈版紀錄:不比(不列 tq/redbase-weakened),明講讀不到(列 tq/redbase-unreadable)",
+          not any(c["rule"] == "tq/redbase-weakened" for c in cands) and any(c["rule"] == "tq/redbase-unreadable" for c in cands), cands)
+
+
+def t_tq_guard_cs2_probes():
+    """[S22] 實驗報告第 5 節三支 C# 探針(if 包斷言、catch 只印例外、catch 裡斷言而 try 沒失敗)加 [Fact(Skip = "x")] 放進一支新測試檔,
+    各自列出對應候選。"""
+    probes = ("    [Fact] public void IfWrapped() { var r = Svc.Find(1); if (r != null) { Assert.Equal(\"a\", r.Name); } }",
+              "    [Fact] public void LogOnly() { try { Svc.Run(); } catch (Exception e) { Console.WriteLine(e); } }",
+              "    [Fact] public void AssertInCatch() { try { Svc.Run(); } catch (InvalidOperationException) { Assert.True(true); } }",
+              '    [Fact(Skip = "x")] public void Skipped() { Assert.Equal(1, Svc.F()); }')
+    root, b, commit = _tqg_repo({"README.md": "x\n"})
+    h = commit({_TQG_CS: _tqg_cs(*probes)})
+    rules = [r for r, f in _tqg_rules(root, b, h) if f == _TQG_CS]
+    check("S22 if 包斷言 → tq/conditional-assert", "tq/conditional-assert" in rules, rules)
+    check("S22 catch 只印例外、catch 裡斷言 → tq/catch-no-fail 兩筆", rules.count("tq/catch-no-fail") == 2, rules)
+    check("S22 [Fact(Skip = \"x\")] → tq/skip-added", "tq/skip-added" in rules, rules)
 
 
 def t_rg_methods_expression_body_and_backtick():
@@ -194298,7 +195010,8 @@ def t_dispatch_cross_repo_doc_first():
 _HONEST_CS0 = "namespace Svc;\npublic class Foo {\n    public void Run(int a, int b) {\n        Go();\n    }\n}\n"
 _HONEST_CS1 = "namespace Svc;\npublic class Foo {\n    public void Run(int a, int b) {\n        Go();\n        if (a >= b) Go();\n    }\n}\n"
 _HONEST_T = "X.Tests/FooTests.cs"
-_HONEST_T0 = ("public class FooTests {\n    [Fact]\n    public void Adds() {\n        Assert.Equal(2, Calc.Add(1, 1));\n"
+# 屬性用自訂的 [Scenario](不是測試屬性):有測試屬性的 .cs 作弊比對會逐檔比(Projects/CSharp測試比對第二版_計劃),誠實層只列沒比過的
+_HONEST_T0 = ("public class FooTests {\n    [Scenario]\n    public void Adds() {\n        Assert.Equal(2, Calc.Add(1, 1));\n"
               "        Assert.Equal(3, Calc.Add(1, 2));\n    }\n}\n")
 _HONEST_T1 = _HONEST_T0.replace("        Assert.Equal(3, Calc.Add(1, 2));\n", "")
 _HONEST_CSX = {"test_profile": "csharp-xunit"}
@@ -194373,8 +195086,8 @@ def t_honest_test_guard_names_unseen_cs():
     lines = r.stdout.splitlines()
     i_hint = next((i for i, x in enumerate(lines) if "作弊比對只看" in x), -1)
     i_head = next((i for i, x in enumerate(lines) if x.startswith("作弊候選")), -1)
-    check("S2 文字輸出:「提醒:」開頭、含「1 支 .cs 測試檔」與「作弊比對只看 Kotlin/Java」", ln.startswith("提醒:") and "1 支 .cs 測試檔" in ln
-          and "作弊比對只看 Kotlin/Java" in ln, r.stdout[:600])
+    check("S2 文字輸出:「提醒:」開頭、含「1 支 .cs 測試檔」與「作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔」", ln.startswith("提醒:") and "1 支 .cs 測試檔" in ln
+          and "作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔" in ln, r.stdout[:600])
     check("S2 提醒行在候選清單前、下面逐行列出那支檔", 0 <= i_hint < i_head and any(_HONEST_T in x for x in lines[i_hint + 1:i_head]),
           r.stdout[:600])
     check("S2 rc 照舊 0", r.returncode == 0, f"rc={r.returncode} {r.stderr[-300:]}")
@@ -194407,6 +195120,31 @@ def t_honest_test_guard_names_unseen_cs():
         m._TG_SRC_EXTS = saved
     check("S2 _TG_SRC_EXTS 換成含 .cs → 不再出現沒看提醒行與逐行檔名", "提醒:這次改到" not in out1 and "作弊比對只看" not in out1
           and f"  {_HONEST_T}(測試檔)" not in out1, out1[-400:])
+    _honest_cs_compared_checks()
+
+
+def _honest_cs_compared_checks():
+    """[C# 測試比對第二版 S18] 有測試屬性的 .cs 作弊比對逐檔比過,誠實層不再列它「沒比過」;同一次改動裡沒有測試屬性的 .cs 照列;判讀逾時(截止時間已過)
+    回 None、原因寫進 memo、清單尾加一句「C# 測試檔判讀沒做完」且 .cs 全部照列。守的錯:誠實層沒扣掉比過的、扣成整個副檔名、逾時時靜默少列。"""
+    fact = _HONEST_T0.replace("[Scenario]", "[Fact]")
+    plain = "X.Tests/HelperTests.cs"
+    root = _sit_repo({_HONEST_T: fact, plain: _HONEST_T0}, {_HONEST_T: fact.replace("        Assert.Equal(3, Calc.Add(1, 2));\n", ""),
+                                                            plain: _HONEST_T1}, config=_HONEST_CSX)
+    r = subprocess.run([sys.executable, GRAPHCTL, "test-guard", "--repo", str(root), "--diff", "HEAD~1..HEAD"],
+                       capture_output=True, text=True, cwd=str(root), stdin=subprocess.DEVNULL)
+    lines = r.stdout.splitlines()
+    check("S18 有 [Fact] 的那支比過:不在沒比過清單", f"  {_HONEST_T}(測試檔)" not in lines, r.stdout[:800])
+    check("S18 沒有測試屬性的那支照列,提醒行數 1 支", f"  {plain}(測試檔)" in lines and "1 支 .cs 測試檔" in _honest_line(r.stdout, "作弊比對只看"),
+          r.stdout[:800])
+    check("S18 比過的那支有候選(斷言變少)", "[tq/assert-weakened]" in r.stdout, r.stdout[:800])
+    m = _load_lumos_inproc()
+    memo = {}
+    got = m._tg_cs_compared(str(root), "HEAD~1..HEAD", 0.0, memo)
+    check("S18 截止時間已過:回 None、原因寫進 memo", got is None and memo.get("cs_compared_err"), memo)
+    res = m._unseen_files(str(root), "HEAD~1..HEAD", m._TG_SRC_EXTS, "any", __import__("time").monotonic() + 30, compared=got)
+    out = m._unseen_guard_lines(res, memo.get("cs_compared_err"))
+    check("S18 判讀沒做完:兩支 .cs 全部照列、尾行講明", sum(1 for x in out if x.endswith("(測試檔)")) == 2
+          and any("C# 測試檔判讀沒做完" in x for x in out), out)
 
 
 def t_honest_test_guard_unseen_list_capped():
@@ -217030,7 +217768,7 @@ def _hon2_lint_new(root, rng):
 
 def t_lint_new_says_cs_tests_not_compared():
     """[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過] 新增告警閘把作弊比對算在裡面,但作弊比對只認 Kotlin/Java:
-    只改 C# 測試檔的範圍跑 lint-new,不論是乾淨(有整專案宣告、全部涵蓋)還是沒宣告檢查工具,輸出都要有「作弊比對只看 Kotlin/Java,沒比過它們」那句並列出檔名;
+    只改 C# 測試檔的範圍跑 lint-new,不論是乾淨(有整專案宣告、全部涵蓋)還是沒宣告檢查工具,輸出都要有「作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔,沒比過它們」那句並列出檔名(那支 .cs 用自訂屬性,不是測試屬性);
     rc 照舊(乾淨 0、沒宣告 0)。只改 .kt 測試檔的 Kotlin 專案不唸。判準來源:單子〈什麼條件算修好〉(重現:回「沒有新增的告警」rc 0、沒有那句)。
     翻紅釘:lint-new 不叫共用判斷 → 前兩條紅;判斷寫成恆唸 → Kotlin 那條紅。"""
     tfile = "X.Tests/FooTests.cs"
@@ -217039,12 +217777,12 @@ def t_lint_new_says_cs_tests_not_compared():
     rc, out = _hon2_lint_new(root, f"{base}..{head}")
     ln = _honest_line(out, "作弊比對只看")
     check("★前置★ 整專案宣告涵蓋了那支檔,新增告警閘乾淨、rc 0", rc == 0 and "狀態 clean" in out, f"rc={rc}\n{out[-800:]}")
-    check("乾淨出口:印「提醒:」開頭、含「1 支 .cs 測試檔」與「作弊比對只看 Kotlin/Java」,下面列出那支檔",
-          ln.startswith("提醒:") and "1 支 .cs 測試檔" in ln and "作弊比對只看 Kotlin/Java" in ln and f"  {tfile}(測試檔)" in out.splitlines(), out[-800:])
+    check("乾淨出口:印「提醒:」開頭、含「1 支 .cs 測試檔」與「作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔」,下面列出那支檔",
+          ln.startswith("提醒:") and "1 支 .cs 測試檔" in ln and "作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔" in ln and f"  {tfile}(測試檔)" in out.splitlines(), out[-800:])
     root2 = _sit_repo({tfile: _HONEST_T0, "X/Calc.cs": "public class Calc {}\n"}, {tfile: _HONEST_T1}, config=_HONEST_CSX)
     rc2, out2 = _hon2_lint_new(root2, "HEAD~1..HEAD")
-    check("沒宣告檢查工具(no-config):照樣唸「作弊比對只看 Kotlin/Java」、rc 照舊 0",
-          rc2 == 0 and "no-config" in out2 and "作弊比對只看 Kotlin/Java" in _honest_line(out2, "作弊比對只看"), f"rc={rc2}\n{out2[-800:]}")
+    check("沒宣告檢查工具(no-config):照樣唸「作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔」、rc 照舊 0",
+          rc2 == 0 and "no-config" in out2 and "作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔" in _honest_line(out2, "作弊比對只看"), f"rc={rc2}\n{out2[-800:]}")
     root3 = _sit_repo({_TQG_T: _tqg_kt("    @Test\n    fun a() { assertEquals(1, f()) }\n")},
                       {_TQG_T: _tqg_kt("    @Test\n    fun a() { assertEquals(2, f()) }\n")}, config={"test_profile": "kotlin-junit"})
     rc3, out3 = _hon2_lint_new(root3, "HEAD~1..HEAD")

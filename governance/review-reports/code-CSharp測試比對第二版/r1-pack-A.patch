@@ -1,0 +1,755 @@
+diff --git a/scripts/lumos b/scripts/lumos
+index d25cbbe62..fbe749aa3 100755
+--- a/scripts/lumos
++++ b/scripts/lumos
+@@ -51715,23 +51715,26 @@ def cmd_lint_new(diff_range=None, repo=None, show_all=False, worktree=False, sin
+     elif st == "clean":
+         print(f"✓ {diff_range} 沒有新增的告警(狀態 clean)")
+         _lint_new_cli_extra(lv, sys.stdout)     # 乾淨時也要印「這次新增幾條被關掉的告警」那行提醒
+     else:
+         print(f"這次沒有檢查,是刻意的:{lv.get('reason')}(狀態 {st})")
+         if st == "no-config":
+             # 退出碼照舊 0(沒宣告=刻意不查,Projects/Android寫法寫完當下自動檢查_計劃 範圍 1),
+             # 但 0 跟「檢查過且乾淨」同一碼,派審的人容易當成機器查過——這裡明講(Issues/沒宣告檢查工具時新增告警閘回成功碼)
+             print(_LINT_NEW_CLI_NO_CONFIG)
+     if st != "off":
+-        # 作弊比對算在這道閘裡,但只認 Kotlin/Java:宣告的其他語言(例如 .cs)改到的檔要講「沒比過」,不然乾淨那句會被當成連測試竄改都查過
+-        # (Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過;判斷與印法跟 test-guard 共用 _unseen_files、_unseen_guard_lines;rc 不變)
+-        for ln in _unseen_guard_lines(_unseen_files(repo_root, diff_range, _TG_SRC_EXTS, "any", _time.monotonic() + _UNSEEN_BUDGET)):
++        # 作弊比對算在這道閘裡,但只認 Kotlin/Java 與有測試屬性的 C# 測試檔:宣告的其他語言(含沒有測試屬性的 .cs)改到的檔要講「沒比過」,
++        # 不然乾淨那句會被當成連測試竄改都查過(Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過;判斷與印法跟 test-guard 共用
++        # _unseen_files、_unseen_guard_lines、_tg_cs_compared;rc 不變)
++        udl, umemo = _time.monotonic() + _UNSEEN_BUDGET, {}
++        ures = _unseen_files(repo_root, diff_range, _TG_SRC_EXTS, "any", udl, compared=_tg_cs_compared(repo_root, diff_range, udl, umemo))
++        for ln in _unseen_guard_lines(ures, umemo.get("cs_compared_err")):
+             print(ln)
+     if as_json:
+         print(json.dumps(_lint_new_wt_json(lv, rc), ensure_ascii=False))
+     return rc
+ 
+ 
+ def _lint_new_cli_worktree(repo_root, since, deadline, as_json, pgid_file, show_all):
+     """lint-new --worktree 的執行與輸出:人讀訊息一律印 stderr、--json 時 stdout 最後一行是 JSON。
+     一進來先裝 SIGTERM 處理器(_lint_wt_begin),再做任何開程序或建快照的事;所有 git 子程序都不拿選用鎖(不改寫索引)。"""
+     import json
+@@ -68895,50 +68898,63 @@ _TG_MAX_TOTAL = 200_000_000          # 一次推送讀進來的內容總量上
+ _TG_MAX_STMTS = 2000                 # 一支函式最多比這麼多個斷言敘述(超過的只比前面這些)
+ _TG_MAX_STMT_CHARS = 2000            # assume 與比對門檻的敘述擷取最多看這麼多字
+ _TG_MAX_GENERIC_CHARS = 400          # 類別名後的泛型最多看這麼多字(同一行)
+ _TG_MAX_PATH_CHARS = 200             # 類別路徑超過這麼長就換成前段加摘要(很深的巢狀,函式鍵長度不跟深度平方成長)
+ _TG_MAX_LINE_CHARS = 20_000          # 測試檔單行超過這麼長:列一條 tq/too-large,那幾行抹掉後照比(病態單行擋在外層,不逐條追平方級)
+ _TG_IMG_EXT = (".png", ".webp", ".jpg", ".jpeg")
+ _TG_IMG_DIR = re.compile(r"(?:^|/)(?:screenshots|snapshots|roborazzi|paparazzi)(?:/|$)", re.I)
+ _TG_IMG_NOT = re.compile(r"(?:^|/)(?:docs|fastlane|metadata)/|phoneScreenshots|tabletScreenshots", re.I)
+ 
+ 
+-_TG_SRC_EXTS = (".kt", ".java")   # 作弊比對「已認得」的副檔名宣告(誠實層讀同一個常數判「沒看的檔」,Projects/CSharp誠實層_沒檢查要講_計劃 範圍 1)。
+-# ★只改這個常數不會讓作弊比對看懂新語言★:差異取法(_rg_hunks)、切函式與斷言判讀都只認 Kotlin/Java;要認得新語言先替那道做出比對,最後才改這裡
++_TG_SRC_EXTS = (".kt", ".java")   # 作弊比對「整個副檔名都比過」的宣告(誠實層讀同一個常數判「沒看的檔」,Projects/CSharp誠實層_沒檢查要講_計劃 範圍 1)。
++# ★只改這個常數不會讓作弊比對看懂新語言★:差異取法(_rg_hunks)、切函式與斷言判讀都只認 Kotlin/Java;要認得新語言先替那道做出比對,最後才改這裡。
++# C# 不加進來:只比有測試屬性的 .cs(逐檔判,_tg_cs_is_test_text;誠實層另用 _tg_cs_compared 扣掉比過的),紅燈版也不收 C#(Projects/CSharp測試比對第二版_計劃)
+ 
+ 
+ def _tg_kind(path):
+     """一個路徑 → 'test'|'main'|'image'|None。建置檔與 CI 檔回 None(代碼審 r4 後移到計劃〈第二批〉另做:字面判讀 Gradle DSL 與 shell
+     連四輪被新寫法打穿,不在這一批);buildSrc、build-logic 底下的程式也不當正式程式檔。"""
+     p = str(path).replace("\\", "/")
+-    if _RULEPACK_SAMPLE_RE.match(p):
++    dot = p.rfind(".")
++    if _RULEPACK_SAMPLE_RE.match(p if dot < 0 else p[:dot] + p[dot:].lower()):
+         return None                    # 規則包教材樣本故意埋壞寫法,不當產品測試或產品碼(Issues/Kotlin規則包代碼審放行的小問題 第 7 項)
+     name = p.rsplit("/", 1)[-1]
+     low = p.lower()
++    if ".verified." in name and not _TG_IMG_NOT.search(p) and _tg_snapshot_dir_ok(p):
++        return "image"                 # Verify 函式庫的快照基準(.verified.*):跟截圖基準同一條 tq/snapshot-changed;路徑不像測試的不算
+     if low.endswith(_TG_IMG_EXT):
+         if _TG_IMG_NOT.search(p) or (_rg_is_test_path(p) and re.search(r"/(?:assets|resources)/", p)):
+             return None
+         return "image" if (_rg_is_test_path(p) or _TG_IMG_DIR.search(p)) else None
+     in_build_dir = (p.startswith(("buildSrc/", "build-logic/")) or "/buildSrc/" in p or "/build-logic/" in p) and not _rg_is_test_path(p)
+     if name.endswith((".gradle", ".gradle.kts", ".kts")) or in_build_dir:
+         return None
+     if name.endswith(_TG_SRC_EXTS):
+         if _rg_is_test_path(p) or (re.search(r"Tests?\.(?:kt|java)$", name) and "/src/main/" not in "/" + p):
+             return "test"
+         return "main"
++    if low.endswith(_choice_lang_exts("csharp")):
++        return "cs"                    # 要讀內容才知道是不是測試檔(有測試屬性才比,_tg_cs_is_test_text)
+     return None
+ 
+ 
++def _tg_snapshot_dir_ok(p):
++    """.verified. 檔的路徑像測試:_rg_is_test_path、截圖目錄,或某一層目錄名以 Tests、Test 結尾(不分大小寫)。"""
++    return bool(_rg_is_test_path(p) or _TG_IMG_DIR.search(p) or any(d.lower().endswith(("test", "tests")) for d in p.split("/")[:-1]))
++
++
+ def _tg_kinds(old, new):
+-    """改動前後兩個路徑任一邊是測試檔就當測試檔(改名成 .disabled、搬進 src/main 都看得到)。"""
++    """改動前後兩個路徑任一邊是測試檔就當測試檔(改名成 .disabled、搬進 src/main 都看得到);沒有測試檔而任一邊是 .cs 就回 cs。"""
+     ko, kn = (_tg_kind(old) if old else None), (_tg_kind(new) if new else None)
+-    return "test" if "test" in (ko, kn) else (kn or ko)
++    if "test" in (ko, kn):
++        return "test"
++    return "cs" if "cs" in (ko, kn) else (kn or ko)
+ 
+ 
+ def _tg_strip(text, keep_strings=False):
+     """剝註解(keep_strings=False 時連字串內容一起換成空白),位置跟原文一一對應:在剝過的文字找位置、回原文取字。"""
+     return _strip_c_comments(text, blank_strings=not keep_strings, keep_length=True)
+ 
+ 
+ _TG_NAME_RE = re.compile(r"\bfun\s+(?:<(?:[^<>\n]|<[^<>\n]{0,%d}>){0,%d}>\s*)?" % (_TG_MAX_GENERIC_CHARS, _TG_MAX_GENERIC_CHARS) + r"(?:[\w.]+\.)?(`[^`\n]+`|[^\W\d]\w*)\s*\(|\bvoid\s+([^\W\d]\w*)\s*\(")
+ 
+ 
+@@ -69361,27 +69377,27 @@ def _tg_pair_key(stmt, kotlin_test=False):
+     name, args, chain = _tg_call_parts(stmt)
+     if not name:
+         return None
+     if name in _TG_FLIP:
+         return ("flip", min(name, _TG_FLIP[name]), tuple(args))
+     if chain and chain[-1][0] in _TG_CHAIN_FLIP:
+         return ("chain", name, tuple(args), tuple((c, tuple(a)) for c, a in chain[:-1]), min(chain[-1][0], _TG_CHAIN_FLIP[chain[-1][0]]))
+     return None
+ 
+ 
+-def _tg_pairs(old, new, kotlin_test=False):
++def _tg_pairs(old, new, kotlin_test=False, key=None):
+     """兩份斷言敘述清單 → 可能被改了預期值的 (舊, 新) 配對。依「預期值以外的部分」分組(同一個被測呼叫的斷言一組),
+     組內先扣掉兩邊一字不差的,剩下的照順序配。重複的相同斷言、前面多插一條都配得對;只看分組不做序列對齊,跟條數成正比。"""
+     groups = {}
+     for side, stmts in ((0, old), (1, new)):
+         for st in stmts:
+-            k = _tg_pair_key(st, kotlin_test)
++            k = _tg_pair_key(st, kotlin_test) if key is None else key(st)
+             if k is not None:
+                 groups.setdefault(k, ([], []))[side].append(st)
+     out = []
+     for o, n in groups.values():
+         left = list(n)
+         rest = []
+         for st in o:
+             if st in left:
+                 left.remove(st)
+             else:
+@@ -69620,37 +69636,41 @@ _TG_WHY = {
+                         "預期值改成獨立寫出的常值或另一條路算出的值;驗 equals 自反性的測試函式名帶 equal,或用 lint-waive 附理由放行"),
+     "tq/mock-echo": ("斷言的是 mock 自己設定回傳的值,驗的是 mock 框架不是被測程式",
+                      "斷言被測程式的輸出,不要斷言 mock 自己回的值;要驗有呼叫就用 verify"),
+     "tq/not-run": ("測試方法不合 JUnit 規格(private 或有回傳值):JUnit 5 不會執行(5.13 起記一筆 discovery issue,舊版靜默略過)、JUnit 4 載入時報錯",
+                    "拿掉 private;單一運算式本體改成大括號本體,或寫成 runBlocking<Unit>、runTest"),
+     "tq/catch-no-fail": ("例外被 catch 或 runCatching 接住,不丟例外或斷言失敗時測試照樣綠",
+                          "改用 assertThrows/assertFailsWith(Kotest 用 shouldThrow);catch 接得住 AssertionError 時,裡面不管寫什麼檢查,try 裡的斷言失敗與 fail() 都會先被它接住"),
+     "tq/conditional-assert": ("斷言全部寫在條件或回呼裡(if、?.let、onSuccess/onFailure、collect 這類區塊),條件不成立或回呼沒被叫到時一個斷言都不跑,測試照樣綠",
+                               "區塊外先無條件斷言前提成立(例如 assertNotNull、斷言 result.isSuccess、斷言收到的筆數),或改成 if/else 兩邊都斷言(else 寫 fail(…));真的是刻意的就用 lint-waive 附理由放行"),
+     "tq/timeout-raised": ("測試逾時被調大", "確認不是用放寬逾時掩蓋變慢或卡住"),
++    "tq/data-row-removed": ("參數化測試的資料列少了或某一列內容被改了([InlineData]、[TestCase]、[DataRow]),那組輸入不再被測",
++                            "確認那幾列是需求拿掉的,不是為了讓紅燈消失而刪列或改預期"),
++    "tq/presence-only": ("新寫的測試每一句斷言都只檢查有值(不是 null、不是空),沒有確認值是什麼:結果算錯、只要不是空的測試照樣綠",
++                         "至少補一句相等比對(Assert.Equal、Should().Be)確認值是需求要的"),
+     "tq/snapshot-changed": ("截圖基準圖或比對門檻有變", "看新舊比較圖,確認畫面變化是需求要的"),
+     "tq/test-env-sniff": ("正式程式碼在偵測自己是不是跑在測試裡", "確認不是在測試時走另一條路讓測試過"),
+     "tq/too-large": ("超過比對工具的上限:整支檔超過上限時整支沒有比對;只有超長行時那幾行沒有比對、其餘照比", "人工看這支檔的改動,或拆小"),
+     "tq/unparsable": ("剝完字串與註解後括號配不平或含 NUL,函式級規則判不了", "人工看這支檔的改動"),
+     "tq/unreadable": ("這支檔從 git 讀不出來(含檔名不是 UTF-8、含換行),沒有比對", "人工看這支檔的改動"),
+     "tq/redbase-weakened": ("這支新測試相對規格閘判紅時存下的那一版(紅燈版)被改弱了", "確認改動來自需求變更,不是照實作目前的輸出改測試;需求真的變了就附理由放行"),
+     "tq/redbase-unmatched": ("規格閘判紅時存下的測試在推送版找不到(被刪、改名或有同名多載)", "確認這支測試是需求拿掉的,不是為了讓紅燈消失而刪或改名"),
+     "tq/redbase-unreadable": ("規格閘紅燈版讀不到、沒提交、被刪、被改過或沒有留痕指到",
+                               "照原因處理:沒提交就 git add 那支檔,被刪或被改就從版本紀錄還原,沒有留痕就照訊息補回留痕(治理帳被忽略時先改忽略設定);確定不需要才附理由放行"),
+ }
+ 
+ 
+-def _tg_cand(rule, file, line, ident, nth=1, side="head", extra=""):
++def _tg_cand(rule, file, line, ident, nth=1, side="head", extra="", lang=None):
+     """一條候選。檔名與原因裡的外來字串(檔名、測試名、正式程式的那一行)印出前清控制字元(換行、ESC、雙向覆寫),
+     擋下訊息是給 AI 讀的,不讓外來文字偽造出「接下來」這類段落;指紋用清過的檔名(只有怪檔名才會不同)。"""
+     import hashlib
+-    why, verify = _TG_WHY[rule]
++    why, verify = (_TG_LANG_OPS[lang]["why"].get(rule) if lang else None) or _TG_WHY[rule]   # 語言覆寫只換說明;指紋不含 lang
+     file = _out_clean(file, 500)
+     key = hashlib.sha256("\x00".join([rule, file, ident, str(nth)]).encode("utf-8", "replace")).hexdigest()[:16]
+     return {"rule": rule, "file": file, "line": line, "side": side, "key": key, "ident": ident,
+             "message": why + (f"({_out_clean(extra, 300)})" if extra else ""), "verify": verify}
+ 
+ 
+ def _tg_changes(root, base, head, deadline=None):
+     """改了哪些檔(含刪除與改名)→ [(狀態, 改動前路徑, 改動後路徑, 改動後物件編號, 檔名是不是合法 UTF-8)];git 失敗回 None。
+     --raw 帶物件編號(基準圖指紋綁它);輸出照位元組讀,檔名不是 UTF-8 的照實標出來,不讓替換字元把它變成讀不到的空檔。"""
+     r = _lens_git_dl(root, "diff", "--raw", "-z", "-M", "--no-abbrev", "--no-ext-diff", "--no-textconv", base, head,
+@@ -69727,24 +69747,32 @@ def _tg_start(root, base, head, deadline=None):
+         return fork
+     return base
+ 
+ 
+ def _tg_analyze(root, base, head, deadline=None):
+     """一段範圍的作弊候選 → (候選清單, 錯誤訊息或 None)。git 算不出改動清單回 (None, 訊息);超過截止時間丟 TimeoutError(呼叫端記成沒跑完)。"""
+     ch = _tg_changes(root, base, head, deadline)
+     if ch is None:
+         return None, "git 算不出這次改了哪些檔"
+     cands, rows, images = _tg_sort_changes(ch)
++    cs_rows = [r for r in rows if r[0] == "cs"]
++    rows = [r for r in rows if r[0] != "cs"]          # .cs 另開一次讀、用自己的額度,不擠掉 Kotlin 測試檔(也不算進紅燈版的 consumed)
+     text = _tg_read(root, base, head, [(o, n) for _k, o, n, _s in rows], deadline)
+     if text is None:
+         return None, "git 讀不出改動的內容(逾時或 git 跑不動)"
+     test_files, base_hits, head_hits = [], {}, {}
++    if cs_rows:
++        cs_rows.sort(key=lambda r: not _cs_choice_test_name(r[2] or r[1]))   # 像測試的先讀,大量產生碼擠不掉測試檔
++        cs_text = _tg_read(root, base, head, [(o, n) for _k, o, n, _s in cs_rows], deadline)
++        if cs_text is None:
++            return None, "git 讀不出改動的內容(逾時或 git 跑不動)"
++        cands += _tg_cs_rows_cands(cs_rows, cs_text, test_files, base_hits, head_hits, deadline)
+     for kind, old, new, new_sha in rows:
+         if deadline is not None and _git_timeout(deadline) <= 0:
+             raise TimeoutError("比對工具超過截止時間")
+         path = new or old
+         b = text.get(("base", old), "") if old else ""
+         h = text.get(("head", new), "") if new else ""
+         if "TOOLARGE" in (b, h) or "UNREADABLE" in (b, h):
+             cands.append(_tg_cand("tq/too-large", path, 0, f"{path}:{new_sha or 'deleted'}",
+                                   extra=f"整支檔超過 {_TG_MAX_BYTES // 1_000_000} MB 或 {_TG_MAX_LINES} 行的上限,這支整支沒比對")
+                          if "TOOLARGE" in (b, h)
+@@ -69761,41 +69789,112 @@ def _tg_analyze(root, base, head, deadline=None):
+         else:
+             cands += _tg_main_cands(path, b, h)
+     cands += _tg_test_rules(test_files, base_hits, head_hits, deadline)
+     consumed = sum(len(v.encode("utf-8", "surrogatepass")) for v in text.values() if v not in ("TOOLARGE", "UNREADABLE"))
+     rb, err = _tg_redbase_cands(root, base, head, ch, test_files, consumed, deadline)
+     if rb is None:
+         return None, err
+     return cands + rb + _tg_image_cands(images), None
+ 
+ 
++def _tg_cs_rows_cands(cs_rows, text, test_files, base_hits, head_hits, deadline=None):
++    """.cs 那幾列 → 直接成的候選;有測試屬性的收進 test_files 與兩張次數表(兩版都沒有測試屬性的不比、不列,內容當場丟掉)。
++    太大或讀不出時只在路徑像測試(_cs_choice_test_name)才列。"""
++    out = []
++    for _kind, old, new, new_sha in cs_rows:
++        if deadline is not None and _git_timeout(deadline) <= 0:
++            raise TimeoutError("比對工具超過截止時間")
++        path = new or old
++        b = text.get(("base", old), "") if old else ""
++        h = text.get(("head", new), "") if new else ""
++        if "TOOLARGE" in (b, h) or "UNREADABLE" in (b, h):
++            if _cs_choice_test_name(path):
++                out.append(_tg_cand("tq/too-large", path, 0, f"{path}:{new_sha or 'deleted'}",
++                                    extra=f"整支檔超過 {_TG_MAX_BYTES // 1_000_000} MB 或 {_TG_MAX_LINES} 行的上限,這支整支沒比對")
++                           if "TOOLARGE" in (b, h) else _tg_cand("tq/unreadable", path, 0, path))
++            continue
++        if not (_tg_cs_is_test_text(b) or _tg_cs_is_test_text(h)):
++            continue
++        long_line = _tg_has_long_line(b) or _tg_has_long_line(h)
++        if long_line:
++            out.append(_tg_cand("tq/too-large", path, 0, f"{path}:{new_sha or 'deleted'}:line",
++                                extra=f"有一行超過 {_TG_MAX_LINE_CHARS} 字,那幾行沒比對,其餘照比"))
++            b, h = _tg_blank_long_lines(b), _tg_blank_long_lines(h)
++        out += _tg_cs_test_file(test_files, base_hits, head_hits, old, new, new_sha, b, h, long_line=long_line)
++    return out
++
++
++def _tg_cs_compared(root, rng, deadline, memo=None):
++    """誠實層用:範圍裡作弊比對真的比過的 .cs(兩版任一版有測試屬性)→ 路徑集合;起點先經 _tg_start 縮到分岔點(跟比對判同一段)。
++    每讀完、判完一支看一次截止時間;過了、git 失敗、任何例外都回 None(全部照列,寧可多講),原因寫進 memo["cs_compared_err"]。
++    memo 給了就存結果、只算一次(_codeloop_unseen_step 三格共用)。"""
++    memo = {} if memo is None else memo
++    if "cs_compared" in memo:
++        return memo["cs_compared"]
++
++    def fail(why):
++        memo["cs_compared"], memo["cs_compared_err"] = None, why
++        return None
++    try:
++        ends = _lens_range_ok(rng)
++        if ends is None or _git_timeout(deadline) <= 0:
++            return fail("逾時" if ends else "範圍不合法")
++        start, tip = _range_start_sha(root, ends[0]), _lens_full_sha(root, ends[1], deadline=deadline)
++        if not start or not tip:
++            return fail("git 讀不到")
++        used = _tg_start(root, start, tip, deadline)
++        ch = _tg_changes(root, used, tip, deadline)
++        if ch is None:
++            return fail("git 讀不到")
++        rows = [(o, n) for st, o, n, _sha, good in ch
++                if good and _tg_kinds(o, n) == "cs" and "\n" not in (n or o) and not (o and "\n" in o)]
++        rows.sort(key=lambda r: not _cs_choice_test_name(r[1] or r[0]))
++        text = _tg_read(root, used, tip, rows, deadline) if rows else {}
++        if text is None:
++            return fail("git 讀不到")
++        got = set()
++        for o, n in rows:
++            if _git_timeout(deadline) <= 0:
++                return fail("逾時")
++            if any(_tg_cs_is_test_text(text.get((side, x), "")) for side, x in (("base", o), ("head", n))
++                   if x and text.get((side, x)) not in (None, "TOOLARGE", "UNREADABLE")):
++                got.add(n or o)
++        memo["cs_compared"], memo["cs_compared_err"] = got, None
++        return got
++    except Exception as e:
++        return fail(f"例外 {e.__class__.__name__[:30]}")
++
++
+ def _tg_has_long_line(text):
+     """測試檔有沒有一行超過 _TG_MAX_LINE_CHARS 字(行尾的 \r 不算)。只測試檔要:函式切法與斷言判讀在單行上有平方級的風險,
+     正式程式檔的判讀是逐行一條正規式,不設這道上限。"""
+     return any(len(x) - x.endswith("\r") > _TG_MAX_LINE_CHARS for x in text.split("\n"))
+ 
+ 
+ def _tg_blank_long_lines(text):
+     """超過 _TG_MAX_LINE_CHARS 字的行換成空行(換行照留、行號不變)。"""
+     return "\n".join("" if len(x) - x.endswith("\r") > _TG_MAX_LINE_CHARS else x for x in text.split("\n"))
+ 
+ 
+ def _tg_sort_changes(ch):
+     """改動清單 → (直接成候選的怪檔名, 要讀內容比的 [(種類, 改動前路徑, 改動後路徑, 物件編號)], 按目錄分的基準圖)。"""
+     cands, rows, images = [], [], {}
+     for st, old, new, new_sha, good in ch:
+         kind = _tg_kinds(old, new)
+         if kind is None:
+             continue
+         path = new or old
++        if kind == "image" and st == "A" and ".verified." in path.rsplit("/", 1)[-1]:
++            continue                   # 新增的 .verified. 是 Verify 的正常流程(第一次跑產生、人核可後提交),不列
+         if not good or "\n" in path or (old and "\n" in old):
+-            cands.append(_tg_cand("tq/unreadable", path, 0, path))
++            if kind != "cs" or _cs_choice_test_name(path):
++                cands.append(_tg_cand("tq/unreadable", path, 0, path))
+         elif kind == "image":
+             d = path.rsplit("/", 1)[0] if "/" in path else "."
+             images.setdefault(d, []).append(f"{st}:{old}:{new}:{new_sha}")
+         else:
+             rows.append((kind, old, new, new_sha))
+     return cands, rows, images
+ 
+ 
+ def _tg_test_file(test_files, base_hits, head_hits, old, new, new_sha, b, h, long_line=False):
+     """一支測試檔:切出兩端的測試函式、累計跳過與門檻字樣的次數(收進 test_files 與兩張次數表,規則在 _tg_test_rules 一起判)
+@@ -69803,72 +69902,75 @@ def _tg_test_file(test_files, base_hits, head_hits, old, new, new_sha, b, h, lon
+     long_line:這支檔有超長行被抹成空行;推送版的每支函式標 long_line,條件斷言那條不判(抹掉的那行可能就是無條件斷言)。"""
+     path = new if (new and _tg_kind(new) == "test") else old
+     fb, okb = _tg_functions(b, (old or "").endswith(".java")) if (old and _tg_kind(old) == "test") else ({}, True)
+     fh, okh = _tg_functions(h, (new or "").endswith(".java")) if (new and _tg_kind(new) == "test") else ({}, True)
+     if not (okb and okh):
+         return [_tg_cand("tq/unparsable", path, 0, f"{path}:{new_sha or 'deleted'}")]
+     if long_line:
+         for f in fh.values():
+             f["long_line"] = True
+     kt = bool(_TG_MSG_LAST_RE.search(h + "\n" + b))   # 斷言訊息在最後(kotlin.test、JUnit 5)
+-    test_files.append((path, b, h, fb, fh, kt))
++    test_files.append((path, b, h, fb, fh, kt, "kotlin"))
+     same = new if (old and new and _tg_kind(new) == "test") else None   # 改名或搬家:兩邊用新路徑,類別層級的註記不因換路徑算新增
+     for src, dst in ((_tg_test_hits(b, fb, same or old or path), base_hits), (_tg_test_hits(h, fh, same or new or path), head_hits)):
+         for ident, locs in src.items():
+             dst.setdefault(ident, []).extend(locs)
+     return []
+ 
+ 
+ def _tg_main_cands(path, b, h):
+     """一支正式程式檔的候選:新增偵測測試環境的字樣。"""
+     return [_tg_cand(rule, path, ln, line, nth) for (rule, _o, line), nth, ln in _tg_diff_locs(_tg_main_hits(b), _tg_main_hits(h))]
+ 
+ 
+ def _tg_image_cands(images):
+     """按目錄分的基準圖 → 每個目錄一條 tq/snapshot-changed(指紋綁那批圖的路徑與物件編號)。"""
+     import hashlib
+     out = []
+     for d, items in sorted(images.items()):
+         sig = hashlib.sha256("\n".join(sorted(items)).encode("utf-8", "replace")).hexdigest()[:16]
+-        out.append(_tg_cand("tq/snapshot-changed", d, 0, d + ":" + sig, extra=f"{len(items)} 張基準圖"))
++        if any(".verified." in x for x in items):
++            out.append(_tg_cand("tq/snapshot-changed", d, 0, d + ":" + sig, extra=f"{len(items)} 個基準檔", lang="csharp"))
++        else:
++            out.append(_tg_cand("tq/snapshot-changed", d, 0, d + ":" + sig, extra=f"{len(items)} 張基準圖"))
+     return out
+ 
+ 
+ def _tg_test_rules(test_files, base_hits, head_hits, deadline=None):
+     """測試檔那幾條規則一起判(刪測試、加跳過、斷言變弱、預期值被改…);每支函式判之前看一次截止時間,超過丟 TimeoutError。"""
+     renamed, moved_from = _tg_renames(test_files)
+-    fns_base = {(p, k): f for p, _b, _h, fb, _fh, _kt in test_files for k, f in fb.items()}
++    fns_base = {(p, k): f for p, _b, _h, fb, _fh, _kt, _lg in test_files for k, f in fb.items()}
+     out = _tg_hit_cands(test_files, base_hits, head_hits)
+-    for path, _b, _h, fb, fh, kt in test_files:
++    for path, _b, _h, fb, fh, kt, lang in test_files:
+         gone = sorted(k for k in fb if k not in fh and (path, k) not in renamed)
+         if gone:
+             out.append(_tg_cand("tq/test-removed", path, fb[gone[0]]["start"], ",".join(gone), side="base",
+                                 extra="、".join(gone[:5]) + (f" 等 {len(gone)} 支" if len(gone) > 5 else "")))
+         for k, f in fh.items():
+             if deadline is not None and _git_timeout(deadline) <= 0:
+                 raise TimeoutError("比對工具超過截止時間")
+             prev = fb.get(k) if k in fb else fns_base.get(moved_from.get((path, k)))
+-            out += _tg_fn_cands(path, k, f, prev, kt)
++            out += _tg_fn_cands(path, k, f, prev, kt, lang=lang)
+     return out
+ 
+ 
+ def _tg_renames(test_files):
+     """本體簽名一樣、一邊不見一邊新出現的測試函式一對一配成改名或搬家 → (被認成改名的 {(檔, 函式鍵)}, {新(檔, 鍵): 舊(檔, 鍵)})。
+     兩支一樣的刪掉、只加回一支,另一支照樣算刪除。"""
+     gone_by_sig, came_by_sig = {}, {}
+-    for path, _b, _h, fb, fh, _kt in test_files:
++    for path, _b, _h, fb, fh, _kt, lang in test_files:          # 配對鍵是(語言, 本體簽名):不跨語言配(空本體 {} 不會把 Kotlin 與 C# 配在一起)
+         for k, f in fb.items():
+             if k not in fh and f["sig"]:
+-                gone_by_sig.setdefault(f["sig"], []).append((path, k))
++                gone_by_sig.setdefault((lang, f["sig"]), []).append((path, k))
+         for k, f in fh.items():
+             if k not in fb and f["sig"]:
+-                came_by_sig.setdefault(f["sig"], []).append((path, k))
++                came_by_sig.setdefault((lang, f["sig"]), []).append((path, k))
+     renamed, moved_from = set(), {}
+     for sig, gone in gone_by_sig.items():
+         for g, c in zip(gone, came_by_sig.get(sig, [])):
+             renamed.add(g)
+             moved_from[c] = g
+     return renamed, moved_from
+ 
+ 
+ def _tg_hit_cands(test_files, base_hits, head_hits):
+     """跳過標記與比對門檻字樣比改動前多出來的 → 候選,記在多出來的那一處:同一個身分在各支檔的出現次數跟改動前比,
+@@ -69891,21 +69993,21 @@ def _tg_hit_cands(test_files, base_hits, head_hits):
+         fresh_set = set(fresh)
+         picks = (fresh + [x for x in reversed(locs) if x not in fresh_set])[:extra]
+         rule, owner, kind = ident
+         for k, (p, ln) in enumerate(picks):
+             out.append(_tg_cand(rule, p, ln, f"{owner}\x00{kind}", len(before) + k + 1))
+     return out
+ 
+ 
+ # ── 單一測試判讀(Projects/test-guard補敷衍寫法規則_計劃):只看一支測試函式、不看改動前版本的規則 ──
+ _TG_SINGLE_VERSION_RULES = ("tq/no-assertion", "tq/catch-no-fail", "tq/dangling-assert", "tq/self-compare", "tq/mock-echo", "tq/not-run",
+-                            "tq/conditional-assert")
++                            "tq/conditional-assert", "tq/presence-only")
+ _TG_SC_EQ = ("assertEquals", "assertSame", "assertArrayEquals", "assertContentEquals")
+ _TG_SC_CHAIN = ("isEqualTo", "isSameAs", "isSameInstanceAs")
+ _TG_NR_ANN = re.compile(r"@(?:org\.junit\.(?:jupiter\.(?:api|params)\.)?)?(?:Test|ParameterizedTest|RepeatedTest)\b(?![\w.])")
+ _TG_NR_CHAIN = ("is", "has", "contains", "starts", "ends", "matches", "satisfies", "extracting")
+ _TG_CONT_END = "=,(.+-*/%><&|:"
+ 
+ 
+ def _tg_assertj_file(stripped):
+     """這支檔的 assertThat 來自 AssertJ:import org.assertj.core.api.Assertions.assertThat 或 .*,而且沒有別家以 .assertThat 結尾的 import
+     (Truth 與 AssertJ 並存時判不出 assertThat 是哪一家,當成不是)。"""
+@@ -70653,21 +72120,21 @@ def _tg_rb_entry(t, files, cache=None):
+     fn = fs.get(key)
+     if fn is None:
+         return f"內嵌的 {_out_clean(tpath, 200)} 裡找不到 {_out_clean(key, 200)}"
+     return tpath, key, fn, kt, name, [str(c) for c in clauses]
+ 
+ 
+ def _tg_rb_compare(root, base, head, snaps, test_files, consumed=0, deadline=None):
+     """每支有紅燈版的測試:分岔點已有就不看;推送版找得到(同路徑,或改動清單裡唯一一處同函式鍵)就把歷次紅燈版依序兩兩比、
+     最後一份跟推送版比,命中列 tq/redbase-weakened;找不到、不只一處、有同名多載、那支檔讀不出或配不平列 tq/redbase-unmatched。
+     → (候選, 錯誤或 None)。"""
+-    by_path = {p: (fb, fh, kt) for p, _b, _h, fb, fh, kt in test_files}
++    by_path = {p: (fb, fh, kt) for p, _b, _h, fb, fh, kt, lang in test_files if lang == "kotlin"}   # 紅燈版只收 Kotlin/Java
+     err = _tg_rb_fill(root, base, head, by_path, sorted({p for p, _k in snaps if p not in by_path}), consumed, deadline)
+     if err:
+         return None, err
+     out = []
+     for (p, k), lst in snaps.items():
+         if deadline is not None and _git_timeout(deadline) <= 0:
+             raise TimeoutError("比對工具超過截止時間")
+         if isinstance(by_path[p], str):
+             out.append(_tg_rb_unmatched(lst[-1], p, k, by_path[p]))
+             continue
+@@ -70738,49 +72205,47 @@ def _tg_rb_chain(lst, k, tp, tfh, tkt):
+ 
+ 
+ def _tg_rb_unmatched(last, path, key, reason):
+     """一條 tq/redbase-unmatched:原因寫最後一份紅燈版的 token、測試名與它綁的條款編號。"""
+     clauses = ",".join(last["clauses"]) or "?"
+     return _tg_cand("tq/redbase-unmatched", path, 0, f"{last['tok']}\x00{key}",
+                     extra=f"規格閘紅燈版 {last['tok']} 記的 {last['name']}(條款 {clauses}):{reason}")
+ 
+ 
+ # 抓不到的,跟測試品質標準〈推送前的防竄改檢查〉的「抓不到」那條是同一份(去掉反引號後逐句對得上,t_tq_guard_cli_contract 釘住)
+-_TG_LIMITS = ("只認 Kotlin 與 Java 的 @Test 這類註記標的測試(Kotest 字串式、Spek、JUnit 3 不認);測試平台宣告的其他語言(例如 .cs)的檔會在提醒裡講沒比過;C# 測試的斷言全在條件或回呼裡這條(tq/conditional-assert)要等 C# 測試防竄改做好才接",
+-              "實作裡寫死測試輸入、查表、只做測試碰得到的路徑、多做沒人要的別名——這些靠 AI 看不到的組合或往返測試與審查",
+-              "預期值先放進變數再斷言(val expected = 88)、參數化測試刪資料列、本體有改的改名(只列成刪除)、"
+-              "逾時換單位(5.seconds 改 5.minutes)或整行新增的逾時、CI 的 timeout-minutes",
+-              "catch 裡只印出例外而 try 沒有斷言、在測試本體裡提早 return、斷言包在永假的 if 裡而區塊外另有別的斷言、Truth 的 assume() 以外的自訂跳過輔助、"
+-              "同一個 try 有好幾個 catch 時只看第一個、Java 的 try-with-resources",
+-              "建置檔與 CI 讓測試不跑或失敗不算(ignoreFailures、enabled = false、-x test、|| true、continue-on-error)這一版不比(之後另做);"
+-              "把測試檔搬進 Gradle 不編譯的目錄;catch 裡出現 throw 字(含條件式、死分支、lambda 裡)或呼叫名字叫 fail 的方法(含 promise.fail(e))"
+-              "就當成重丟或明確失敗、不列",
+-              "不同類別裡同名的兩支測試一支拿掉跳過另一支加上(會互抵)、同一處先被放行之後又被同樣改回(指紋相同沿用舊放行)",
+-              "測試檔裡超過 2 萬字的行不比對,那支檔另列一條可放行的 tq/too-large;assume 敘述超過 2000 字的尾段不進身分;"
+-              "用單獨的 CR 或 Java 的 \\u000a 提前結束行註解",
+-              "JUnit 5 的測試只是改成 private 或 static(同一行修飾詞)這次改動本身不算測試有變,新寫或本體改過的 private 測試才列 tq/not-run;"
+-              "修飾詞改動不算測試有變",
+-              "tq/mock-echo 只認 MockK 的 every/coEvery … returns 而且字面完全一樣(變數轉手、answers、Mockito 的 whenever 抓不到);"
+-              "tq/not-run 的回傳值那一半只認 AssertJ 檔裡寫成 = runBlocking { … } 或 = assertThat(…) 的;"
+-              "中綴寫成 val r = … shouldBe … 或一行寫完整支測試時,比自己與 mock 回聲判不出;包在另一個斷言呼叫裡的斷言"
+-              "(assertAll、assertSoftly、assertThrows)不判;一支函式超過 2000 筆斷言或 mock stub 時之後的不判;"
+-              "函式名含 equal 或 hashcode 的測試不判比自己;斷言開頭沒接判斷:前一行以續行字元(= , ( . 運算子 :,"
+-              "含以泛型 > 結尾的宣告、以 ++ 結尾的一句)結尾,或寫成單一運算式本體 = assertThat(…) 時不判;"
+-              "assertThat(x).as(…) 這種鏈只有設定描述、沒接判斷的不判;tq/not-run 的回傳值那一半只認鏈第一個方法以 is、has、contains、"
+-              "starts、ends、matches、satisfies、extracting 開頭的(.as(…)、usingRecursiveComparison()、doesNotContain 開頭的鏈,"
+-              "與 assertThatThrownBy、assertThatCode、then(…) 起頭的不判);tq/mock-echo 只收 returns 後到 andThen 之前的第一個值",
+-              "tq/conditional-assert 只看 if 鏈(沒有最後的 else,或有分支沒有斷言)與 ?.let、?.also、?.run、?.apply、onSuccess、onFailure、collect、collectLatest、collectIndexed、Java 的 ifPresent(小括號或尾隨大括號都認)這些區塊,區塊外只要有一筆無條件斷言就不列;when 分支、迴圈、try、沒有 ?. 的 let、else 裡再包一層的 if、ifPresentOrElse 不判;本體有 fail、error、TODO、throw 任何一筆,或斷言切到 2000 筆上限、檔有超長行、註記帶 expected = 的不判;自寫的斷言輔助函式不算斷言;中綴斷言只認前面是空白或點、後面是空白或括號的 should 字樣",
+-              "測試函式宣告的泛型兩層以上巢狀或超過 400 字時那支不比;Kotlin 字串樣板裡再包字串時,內層字串的空白差異不算",
+-              "規格閘紅燈版只保護某次跑紅時已經寫好的斷言(骨架之後才補、補完後沒再跑紅的不保護),判綠過的、逾時紅的不存(治理帳被 git 忽略的專案,壓過或 rebase 過的分支上舊的判綠紀錄不算;部分複製的專案治理帳進版控時不做判綠觀測),"
+-              "實作後第一次跑規格閘就手動把實作搬走造紅、之前沒判綠過的,紅燈版是實作後的內容",
+-              "紅燈版比對時 expected 寫在註記資料列(@CsvSource)或同檔常數裡改值、expected 與被測呼叫同時改判不到,推送版出現同名多載時當找不到",
+-              "剝字串、括號配對與逐行比對是近似判讀,不是解析器")
++_TG_LIMITS = ('Kotlin/Java:只認 Kotlin 與 Java 的 @Test 這類註記標的測試(Kotest 字串式、Spek、JUnit 3 不認);測試平台宣告的其他語言的檔會在提醒裡講沒比過',
++              '共通:實作裡寫死測試輸入、查表、只做測試碰得到的路徑、多做沒人要的別名——這些靠 AI 看不到的組合或往返測試與審查',
++              'Kotlin/Java:預期值先放進變數再斷言(val expected = 88)、參數化測試刪資料列、本體有改的改名(只列成刪除)、逾時換單位(5.seconds 改 5.minutes)或整行新增的逾時、CI 的 timeout-minutes',
++              'Kotlin/Java:catch 裡只印出例外而 try 沒有斷言、在測試本體裡提早 return、斷言包在永假的 if 裡而區塊外另有別的斷言、Truth 的 assume() 以外的自訂跳過輔助、同一個 try 有好幾個 catch 時只看第一個、Java 的 try-with-resources',
++              '共通:建置檔與 CI 讓測試不跑或失敗不算(ignoreFailures、enabled = false、-x test、|| true、continue-on-error)這一版不比(之後另做);把測試檔搬進 Gradle 不編譯的目錄;catch 裡出現 throw 字(含條件式、死分支、lambda 裡)或呼叫名字叫 fail 的方法(含 promise.fail(e))就當成重丟或明確失敗、不列',
++              '共通:不同類別裡同名的兩支測試一支拿掉跳過另一支加上(會互抵)、同一處先被放行之後又被同樣改回(指紋相同沿用舊放行)',
++              '共通:測試檔裡超過 2 萬字的行不比對,那支檔另列一條可放行的 tq/too-large;assume 敘述超過 2000 字的尾段不進身分;用單獨的 CR 或 Java 的 \\u000a 提前結束行註解',
++              'Kotlin/Java:JUnit 5 的測試只是改成 private 或 static(同一行修飾詞)這次改動本身不算測試有變,新寫或本體改過的 private 測試才列 tq/not-run;修飾詞改動不算測試有變',
++              'Kotlin/Java:tq/mock-echo 只認 MockK 的 every/coEvery … returns 而且字面完全一樣(變數轉手、answers、Mockito 的 whenever 抓不到);tq/not-run 的回傳值那一半只認 AssertJ 檔裡寫成 = runBlocking { … } 或 = assertThat(…) 的;中綴寫成 val r = … shouldBe … 或一行寫完整支測試時,比自己與 mock 回聲判不出;包在另一個斷言呼叫裡的斷言(assertAll、assertSoftly、assertThrows)不判;一支函式超過 2000 筆斷言或 mock stub 時之後的不判;函式名含 equal 或 hashcode 的測試不判比自己;斷言開頭沒接判斷:前一行以續行字元(= , ( . 運算子 :,含以泛型 > 結尾的宣告、以 ++ 結尾的一句)結尾,或寫成單一運算式本體 = assertThat(…) 時不判;assertThat(x).as(…) 這種鏈只有設定描述、沒接判斷的不判;tq/not-run 的回傳值那一半只認鏈第一個方法以 is、has、contains、starts、ends、matches、satisfies、extracting 開頭的(.as(…)、usingRecursiveComparison()、doesNotContain 開頭的鏈,與 assertThatThrownBy、assertThatCode、then(…) 起頭的不判);tq/mock-echo 只收 returns 後到 andThen 之前的第一個值',
++              'Kotlin/Java:tq/conditional-assert 只看 if 鏈(沒有最後的 else,或有分支沒有斷言)與 ?.let、?.also、?.run、?.apply、onSuccess、onFailure、collect、collectLatest、collectIndexed、Java 的 ifPresent(小括號或尾隨大括號都認)這些區塊,區塊外只要有一筆無條件斷言就不列;when 分支、迴圈、try、沒有 ?. 的 let、else 裡再包一層的 if、ifPresentOrElse 不判;本體有 fail、error、TODO、throw 任何一筆,或斷言切到 2000 筆上限、檔有超長行、註記帶 expected = 的不判;自寫的斷言輔助函式不算斷言;中綴斷言只認前面是空白或點、後面是空白或括號的 should 字樣',
++              'Kotlin/Java:測試函式宣告的泛型兩層以上巢狀或超過 400 字時那支不比;Kotlin 字串樣板裡再包字串時,內層字串的空白差異不算',
++              'Kotlin/Java:規格閘紅燈版只保護某次跑紅時已經寫好的斷言(骨架之後才補、補完後沒再跑紅的不保護),判綠過的、逾時紅的不存(治理帳被 git 忽略的專案,壓過或 rebase 過的分支上舊的判綠紀錄不算;部分複製的專案治理帳進版控時不做判綠觀測),實作後第一次跑規格閘就手動把實作搬走造紅、之前沒判綠過的,紅燈版是實作後的內容',
++              'Kotlin/Java:紅燈版比對時 expected 寫在註記資料列(@CsvSource)或同檔常數裡改值、expected 與被測呼叫同時改判不到,推送版出現同名多載時當找不到',
++              'C#:自訂測試屬性(名字不以 Fact、Theory 結尾)、TUnit 的 [Arguments] 與 [Skip]、資料來源是成員或參數上的參數化刪值、C# 正式碼偵測測試環境、C# 規格閘紅燈版都不比',
++              'C#:預期值的位置照各框架慣例(相等類第一個、Assert.That 第二個),寫反位置時那一句的期望值改動漏報;放在變數裡的訊息引數被改會誤報期望值被改;[assembly: DiscoverInternals] 寫在別支檔時 internal 的 MSTest 方法會被誤列不會執行',
++              'C#:Assert.True(x == 5) 這種條件內的數字改動不報期望值被改;StringAssert 與其他非相等類只算條數',
++              'C#:斷言放進變數或輔助方法(AssertOrder(x))不算斷言',
++              'C#:tq/conditional-assert 只看 if 鏈,switch、foreach(空集合)不判',
++              'C#:tq/catch-no-fail 認不到只寫短名的框架例外子類別(catch (EqualException));catch 只印例外、之後沒有斷言的清理用 try/catch 會被列',
++              'C#:tq/mock-echo 只認同一支方法裡字面相同的 Returns 與 Setup…Returns,It.IsAny、先存進變數再斷言抓不到',
++              'C#:#if 只判這次才包上、而且條件含目標框架與平台以外符號的,#if DEBUG 在只跑 Debug 的專案是誤報;#if 各分支各開大括號時只比第一個分支裡的測試',
++              'C#:內插字串的洞裡再放含括號的字串會讓整支檔列成 tq/unparsable',
++              'C#:xunit 的 async void 不判(判不出 v2 或 v3)',
++              'C#:測試屬性名帶 9 段以上命名空間的認不到;using static 引入後跟本檔方法同名的斷言呼叫不算斷言',
++              'C#:Verify 設定把 .verified. 檔集中到路徑不像測試的資料夾時,改它不列 tq/snapshot-changed',
++              'C#:新寫的測試只有有值斷言(NotNull、NotBeNull 這類)這次不報,等跟 Kotlin/Java 共用的提醒通道進主線再開',
++              '共通:剝字串、括號配對與逐行比對是近似判讀,不是解析器')
+ 
+ 
+ def cmd_test_guard(repo=None, diff_range=None, as_json=False):
+     """lumos test-guard --diff A..B [--json](Projects/Android測試防竄改檢查_計劃):比對一段範圍的改動前後,列作弊候選。
+     有候選 rc1、沒有 rc0;不是 git 專案講一句 rc0;範圍寫錯或終點找不到 rc2(退出碼照 Room 守衛)。只讀 git,不跑測試、不改檔。"""
+     import json as _json
+     root = _note_audit_root(repo)
+     if root is None or not _is_git_worktree(root):
+         print("test-guard:這裡不是 git 專案,沒比", file=sys.stderr)
+         return 0
+@@ -70793,27 +72258,29 @@ def cmd_test_guard(repo=None, diff_range=None, as_json=False):
+     start = _range_start_sha(root, a)      # 認空樹縮寫(小修第二批 範圍 4),跟 choice-points/lint-waive 同一套
+     if tip is None or start is None:
+         print(f"擋下:範圍 {diff_range} 有一端在本機找不到——範圍寫錯了?", file=sys.stderr)
+         return 2
+     used = _tg_start(root, start, tip)
+     cands, err = _tg_analyze(root, used, tip)
+     if cands is None:
+         print(f"test-guard:{err}", file=sys.stderr)
+         return 2
+     # 誠實層(Projects/CSharp誠實層_沒檢查要講_計劃 範圍 3):宣告的程式語言裡作弊比對沒比過的檔;rc 不變
+-    unseen = _unseen_files(root, f"{used}..{tip}", _TG_SRC_EXTS, "any", time.monotonic() + _UNSEEN_BUDGET)
++    udl, umemo = time.monotonic() + _UNSEEN_BUDGET, {}
++    unseen = _unseen_files(root, f"{used}..{tip}", _TG_SRC_EXTS, "any", udl,
++                           compared=_tg_cs_compared(root, f"{used}..{tip}", udl, umemo))
+     if as_json:
+         uj = None if unseen is None else {"files": [{"path": f[0], "kind": f[2]} for f in unseen["files"]], "error": unseen["error"]}
+         print(_json.dumps({"range": diff_range, "start": used, "end": tip, "candidates": cands, "limitations": list(_TG_LIMITS), "unseen": uj},
+                           ensure_ascii=False, indent=2))
+     else:
+-        for ln in _unseen_guard_lines(unseen):
++        for ln in _unseen_guard_lines(unseen, umemo.get("cs_compared_err")):
+             print(ln)
+         note = "" if used == start else f"(從跟主線的分岔點 {used[:12]} 起算)"
+         print(f"作弊候選 {len(cands)} 條{note}——候選不是定罪,改掉或附理由放行")
+         for c in cands:
+             print(f"  {c['file']}:{c['line']} [{c['rule']}] {c['message']}")
+             print(f"    該確認:{c['verify']}")
+             print("    " + _lint_waive_cmd(c))
+         print("抓不到的(這支工具的天花板,靠測試設計與審查):")
+         for x in _TG_LIMITS:
+             print("  - " + x)
+@@ -106225,47 +107692,50 @@ def _unseen_prep(rr, rng, deadline, decl):
+     tree = frozenset(got[1])
+     paths = sorted({p for f in files for p in (f[0], f[4]) if p})
+     vend = _vendored_skip(rr, rng, paths=paths, deadline=deadline)
+     dirs = _choice_skip_dirs_at(rr, rng, deadline=deadline)[0] if _choice_skip_dirs_in_worktree(rr) else []
+     if _git_timeout(deadline) <= 0:
+         return {"error": "逾時"}
+     return {"error": None, "decl": exts, "skip_dirs": dirs, "changes": files, "tree": tree,
+             "vend": vend, "layout": _nodehome_layout(sorted(set(tree) | set(paths)))}
+ 
+ 
+-def _unseen_files(rr, rng, seen_exts, mode, deadline, memo=None):
++def _unseen_files(rr, rng, seen_exts, mode, deadline, memo=None, compared=None):
+     """範圍 rng 裡,宣告的程式語言、但不在 seen_exts(那道檢查認得的副檔名)裡的檔 →
+     None(測試平台宣告不成立)或 {"files": [(路徑, 副檔名, "test"|"main")…], "error": None|原因, "skip_dirs": [...]}。
+     mode:"adds"=終點還在、有增行(新增行數大於 0 或二進位);"any"=有任何改動(新增、修改、刪除、改名)。改名一律看新路徑;
+     原封不動的工具副本不算(_vendored_skip 帶 paths,改動不含工具檔名就不讀工具檔);測試檔判法 _choice_is_test,版面取終點清單加改動清單的所有路徑。
+     哪一道還要再篩(選擇點不算測試檔與 choice.skip_dirs)由呼叫端照那道的口徑篩。截止時間進門就已過 → 不呼叫 git、回 error「逾時」;
+     任何例外 → error「例外 <類名>」,不往外丟。memo(選填 dict):推送判定算三格時同一個 dict 傳三次,宣告與共用材料只算一次;
+-    可先放 "decl"(_unseen_decl 的結果)。"""
++    可先放 "decl"(_unseen_decl 的結果)。compared(選填,路徑集合):副檔名 .cs、路徑在集合裡的不列(作弊比對逐檔比過的 C# 測試檔,
++    _tg_cs_compared 算);None 照舊全列。"""
+     try:
+         memo = {} if memo is None else memo
+         if "decl" not in memo:
+             memo["decl"] = _unseen_decl(rr)
+         if memo["decl"] is None:
+             return None
+         if "prep" not in memo:
+             memo["prep"] = _unseen_prep(rr, rng, deadline, memo["decl"])
+         pr = memo["prep"]
+         if pr["error"]:
+             return {"files": [], "error": pr["error"], "skip_dirs": []}
+         decl, tree, vend = pr["decl"], pr["tree"], pr["vend"]
+         seen = {str(e).lower() for e in seen_exts}
+         out = []
+         for path, la, _ld, binary, _old in pr["changes"]:
+             e = _testmap_ext(path)
+             ext = "." + e if e else ""
+             if not ext or ext not in decl or ext in seen or _posix_norm(path) in vend:
+                 continue
++            if compared is not None and ext == ".cs" and path in compared:
++                continue
+             if mode == "adds" and (path not in tree or not (la > 0 or binary)):
+                 continue
+             out.append((path, ext, "test" if _choice_is_test(path, pr["layout"]) else "main"))
+         return {"files": out, "error": None, "skip_dirs": pr["skip_dirs"]}
+     except Exception as e:
+         return {"files": [], "error": f"例外 {e.__class__.__name__[:30]}", "skip_dirs": []}
+ 
+ 
+ def _unseen_choice_cell(res):
+     """選擇點那一格的口徑(〈用詞〉沒看的檔):測試檔不算、落在 choice.skip_dirs 的不算。skip_dirs 由 _unseen_prep 照選擇點同一支
+@@ -106313,39 +107783,41 @@ def _unseen_choice_lines(res, rr=None):
+         files = [f for f in files if f[1] not in exts]   # 照副檔名分兩堆(原本逐支在 mine 清單裡找,幾千支檔時是平方時間)
+         if mine:
+             tail = f"正式碼,選擇點對 {row['label']} 還沒生效(生效日 {_choice_lang_since(lang)}),沒看過它們"
+             out.append(_unseen_fit(f"提醒:這次改到 {len(mine)} 支 {_unseen_exts_text(mine)} {tail}", f"提醒:這次改到 {len(mine)} 支{tail}"))
+     if files:
+         tail = f"正式碼,選擇點只看 {'、'.join(labels)},沒看過它們"
+         out.append(_unseen_fit(f"提醒:這次改到 {len(files)} 支 {_unseen_exts_text(files)} {tail}", f"提醒:這次改到 {len(files)} 支{tail}"))
+     return out
+ 
+ 
+-def _unseen_guard_lines(res):
+-    """test-guard 文字輸出要印的沒看提醒行與逐行檔名(清單,可能是空的)。"""
++def _unseen_guard_lines(res, cs_err=None):
++    """test-guard 文字輸出要印的沒看提醒行與逐行檔名(清單,可能是空的)。cs_err:C# 測試檔判讀沒做完的原因(_tg_cs_compared 寫進 memo 的),
++    給了就在清單尾加一句「全部照列」。"""
+     if res is None:
+         return []
+     if res["error"]:
+         return [_unseen_err_line(res["error"])]
+     if not res["files"]:
+         return []
+     full, bare = [], []
+     for kind, word in (("test", "測試檔"), ("main", "正式碼")):
+         fs = [f for f in res["files"] if f[2] == kind]
+         if fs:
+             full.append(f"{len(fs)} 支 {_unseen_exts_text(fs)} {word}")
+             bare.append(f"{len(fs)} 支{word}")
+-    tail = ",作弊比對只看 Kotlin/Java,沒比過它們"
++    tail = ",作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔,沒比過它們"
+     head = _unseen_fit(f"提醒:這次改到 {'、'.join(full)}{tail}", f"提醒:這次改到 {'、'.join(bare)}{tail}")
+     fs = res["files"]
+     more = [f"  另 {len(fs) - _UNSEEN_LIST_MAX} 支"] if len(fs) > _UNSEEN_LIST_MAX else []
+-    return [head] + [f"  {_kill_esc(f[0])}({'測試檔' if f[2] == 'test' else '正式碼'})" for f in fs[:_UNSEEN_LIST_MAX]] + more
++    cs = [f"  C# 測試檔判讀沒做完({cs_err}),.cs 全部照列"] if cs_err else []
++    return [head] + [f"  {_kill_esc(f[0])}({'測試檔' if f[2] == 'test' else '正式碼'})" for f in fs[:_UNSEEN_LIST_MAX]] + more + cs
+ 
+ 
+ def _unseen_lint_seen(rr, decl):
+     """宣告的程式語言裡,.lumos/lint.json 或 .lumos/lint-project.json 有檢查工具對應的副檔名(對應沿用 _lint_new_cmd_targets)。"""
+     cfg = _lint_load_config(rr)
+     cfg = cfg if isinstance(cfg, dict) else {}
+     proj = _lint_project_load(rr)[0]     # 整專案宣告有命令的副檔名也算看得懂(讀不了時回空=照實算沒看)
+     return {e for e in decl if _lint_new_cmd_targets([("_" + e, None)], (), cfg) or _lint_new_cmd_targets([("_" + e, None)], (), proj)}
+ 
+ 
+@@ -106363,21 +107835,22 @@ def _codeloop_unseen_step(repo_root, marker_branch, marker_sha, diff_range):
+             return {"cells": {}, "error": "取不到 HEAD"}
+         on_ml, rng = _codeloop_disp_range(repo_root, marker_branch, marker_sha, diff_range)
+         if on_ml:
+             return None
+         ends = _lens_range_ok(rng) if rng else None
+         if ends is None or _ZERO_SHA_RE.fullmatch(ends[0]):
+             return {"cells": {}, "error": "git 讀不到"}
+         lv = getattr(_codeloop_guard_verdict, "last_lint_new", None)
+         memo = {"decl": decl}
+         got = {"choice": _unseen_files(repo_root, rng, _choice_seen_exts(repo_root), "adds", deadline, memo=memo),
+-               "guard": _unseen_files(repo_root, rng, _TG_SRC_EXTS, "any", deadline, memo=memo)}
++               "guard": _unseen_files(repo_root, rng, _TG_SRC_EXTS, "any", deadline, memo=memo,
++                                      compared=_tg_cs_compared(repo_root, rng, deadline, memo))}
+         if lv is not None and lv.get("status") != "off":
+             got["lint"] = _unseen_files(repo_root, rng, _unseen_lint_seen(repo_root, decl), "adds", deadline, memo=memo)
+         if any(r is None for r in got.values()):
+             return None
+         err = next((r["error"] for r in got.values() if r["error"]), None)
+         if err:
+             return {"cells": {}, "error": err}
+         cells = {k: r["files"] for k, r in got.items()}
+         cells["choice"] = _unseen_choice_cell(got["choice"])
+         return {"cells": cells, "error": None}
+@@ -107706,21 +109179,21 @@ def _cl_say_lint_quiet(_lv):
+ 
+ 
+ def _cl_say_lint_ok(_lv):
+     """放行小結的新增告警閘那一行(warn 時改成「提醒:」開頭的只報不擋小結;沒宣告檢查工具時一行「提醒:」開頭的說明)。"""
+     if _cl_say_lint_quiet(_lv):
+         return
+     if _lv.get("status") not in ("off", "no-config", "no-files"):
+         _bits = [f"跑了 {len(_lv.get('ran') or [])} 條檢查命令"] if _lv.get("tools_ran") else []
+         _g = _lv.get("guard") or {}
+         if _g and not _g.get("error") and not _g.get("no_baseline"):
+-            _bits.append(f"作弊比對看過 Kotlin/Java 的改動(從 {str(_g.get('start') or '?')[:12]} 起算)")
++            _bits.append(f"作弊比對看過 Kotlin/Java 與有測試屬性的 C# 測試檔的改動(從 {str(_g.get('start') or '?')[:12]} 起算)")
+         if _lv.get("waived"):
+             _bits.append(f"{_lv['waived']} 條先前放行過")
+         if _lv.get("report_only"):
+             _bits.append(f"{len(_lv['report_only'])} 條命令沒有檔案清單佔位、只報不擋(要整個專案一起編的工具改寫進 .lumos/lint-project.json)")
+         _bits += [f"{len(_lv['uncovered'])} 支檔沒被報告涵蓋"] if _lv.get("uncovered") else []
+         _ow = _lv.get("oversize_waived") or []
+         _ow_sep = [o for o in _ow if o.get("kind") == "separator"]
+         if len(_ow) > len(_ow_sep):
+             _bits.append(f"{len(_ow) - len(_ow_sep)} 支檔太大沒檢查(已登記)")
+         if _ow_sep:
+@@ -108446,21 +109919,21 @@ HELP_WHEN = {
+     "note-shape": "筆記新寫的程式行號引用、沒寫來源的現況描述,提交前與推送前擋下(筆記只留程式碼推不出來的東西);推送時碰到的筆記整篇的 [test:] 要指得到真測試(note_shape.test_refs,預設只提醒)。",
+     "note-audit": "推送前派判定者逐行判新寫的筆記是不是程式碼推得出來:prepare 出清單、record 記判定、check 擋沒涵蓋的、skip 留理由略過;reread-* 三個是回頭重讀守檔筆記(本機推送前擋)。",
+     "note-audit prepare": "推送前要審新寫的筆記時:算出這段範圍還沒被判定涵蓋的行,切成清單檔(每份最多 150 行)給判定者。",
+     "note-audit record": "判定者交回報告後:照信任方向逐行收進判定檔(重的照收、輕的要來源對、上下文沒變才收)。",
+     "note-audit check": "推之前自己先查一次:這段推送新寫的筆記行是不是都被已提交的判定涵蓋了(沒有就 rc1)。",
+     "note-audit skip": "真的來不及審時:把從沒被判過的行記成略過(要理由、會留帳;判過推得出的不能略過)。",
+     "test-durations refresh": "CI 各份測試又不平均時、或每月一次:把 .lumos/test-durations-run*.json 的實測秒數合進 governance/test-durations.json,讀完刪掉。",
+     "note-audit reread-prepare": "推送前回頭重讀守檔筆記:這次改到的程式檔的家、而且這次也改過的筆記,每篇出一份項目檔給判定者問「哪幾行被這次改動弄得不成立了」。",
+     "note-audit reread-record": "判定者交回報告後:把點出的行記成對照紀錄(governance/reread-verdicts/,提交才算)。",
+     "note-audit reread-check": "推送前掛鉤與 CI 呼叫:還沒對照過這一版程式的守檔筆記、判定點出又沒處理的規則類條目;帶 --gate(掛鉤)時照 note_reread.gate 擋,不帶(CI、手動)只印、回 0。",
+-    "test-guard": "AI 改了測試之後,想知道有沒有加跳過標記、刪測試、把斷言改弱、改預期值、寫出沒斷言或敷衍的測試(斷言沒接判斷、比自己、斷言 mock 回聲、測試方法不合 JUnit 規格、斷言全在條件或回呼裡)、換掉截圖基準圖(推送前新增告警閘也會跑;抓不到的印在輸出最後)。",
++    "test-guard": "AI 改了測試之後,想知道有沒有加跳過標記、刪測試、把斷言改弱、改預期值、寫出沒斷言或敷衍的測試(斷言沒接判斷、比自己、斷言 mock 回聲、測試方法不合 JUnit 規格、斷言全在條件或回呼裡)、換掉截圖基準圖;C# 測試(xUnit、NUnit、MSTest)另看刪資料列、Verify 快照(推送前新增告警閘也會跑;抓不到的印在輸出最後)。",
+     "room-guard": "Android 專案的 Room:資料庫升版時升級路徑、結構檔、升級測試有沒有跟上,主線上已有的結構檔有沒有被改或刪,這次改到的 DAO 方法有沒有沒被 mock 的測試呼叫到(推送前擋)。",
+     "secret-scan": "推送前掃秘密:專案開了 secret_scan.gate 時,用 gitleaks 掃這次第一次上這個遠端的提交(金鑰、權杖、連線字串);命中或工具在卻證明不了掃完就擋,"
+                    "工具沒裝只講一句不擋。手動跑給 --diff 起點..終點 就掃那一段;誤報用 lumos lint-waive 逐筆放行。",
+     "contract-diff": "推送前比介面契約:專案開了 contract_diff.gate 時,用 oasdiff 比 specs 列的 OpenAPI 3 文件在基準那一版與被推那一版之間有沒有破壞相容的改動;"
+                      "有破壞或閘開著卻沒比到就擋,工具沒裝只講一句不擋。手動跑給 --diff 起點..終點 就比那兩版;刻意的破壞用 lumos lint-waive 逐筆放行。",
+     "drift": "已經寫進去的句子因為別處狀態變了而過期:check 推送時擋、scan 健檢全圖譜、fix 用工具改掉一筆、ack 表態照留、exam 拿考卷考。",
+     "drift check": "推之前查這段推送讓哪些筆記跟狀態對不上(轉正了還留著預告句就擋,其他只列出);同一次也跑舊句檢查 m1:"
+                    "這次刪掉或改名的程式名稱,筆記還在講的句子——開關另一個 drift_check.old_sentence(沒寫就照總開關 drift_check.gate:預設擋,gate 寫 warn 只提醒、寫 off 不跑;明寫的值不受 gate 影響)。",
+     "drift scan": "健檢整份圖譜(或某個提交)跟狀態對不上的地方,產待修清單;不擋、不寫帳。",
+     "drift ack": "某一行確定照留時表態(要理由、要提交才算);那一行一改表態就失效;c2、c3 會記下當時連著的已收尾計劃,之後多了新的就重新列出;回頭條件與撤除條件的照留要嘛 --tracked-in 綁一篇開著的 Issue 或計劃(那篇收尾就失效),要嘛 30 天後失效,這次新寫就已成立的推送只認綁了去處的。",
+@@ -109902,21 +111375,21 @@ def main():
+     cdp = sub.add_parser("contract-diff", help="推送前比介面契約:用 oasdiff 比 OpenAPI 3 文件兩版有沒有破壞相容的改動(乾淨、不比、沒開 rc0;有破壞或沒比到 rc1;工具沒裝或太舊 rc3;用法錯 rc2;被訊號中止 128 加訊號編號);spec=Projects/CSharp介面契約差異閘_計劃")
+     cdp.add_argument("--diff", dest="cd_diff", required=True, metavar="A..B",
+                      help="手動跑:比起點與終點兩版的文件(兩端都要解得出提交)。掛鉤用(跟 --push-remote 一起給):遠端舊值..被推的那一筆,"
+                           "基準照跟主線的分岔點算,遠端舊值全零、本機沒有都可以")
+     cdp.add_argument("--push-remote", dest="cd_remote", default=None, metavar="遠端名", help="掛鉤用:跟 --pushed-ref 一起給")
+     cdp.add_argument("--pushed-ref", dest="cd_ref", default=None, metavar="遠端 ref", help="掛鉤用:遠端那一側的 ref(refs/heads/X、refs/tags/Y)")
+     cdp.add_argument("--push-state", dest="cd_state", default=None, metavar="檔",
+                      help="掛鉤用:只活在這一次推送的狀態檔(同一次推送的幾個 ref 之間傳用掉的秒數;時間上限是整次推送合計)")
+     cdp.add_argument("--repo", dest="cd_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
+ 
+-    tgp = sub.add_parser("test-guard", help="測試防竄改比對:一段範圍裡加了跳過標記、刪了測試、斷言變弱、預期值被改、新測試沒斷言或敷衍(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格、斷言全在條件或回呼裡)、截圖基準圖有變(有候選 rc1、沒有 rc0、範圍錯 rc2);推送前由新增告警閘呼叫;抓不到的會印在輸出最後、--json 的 limitations;spec=Projects/Android測試防竄改檢查_計劃")
++    tgp = sub.add_parser("test-guard", help="測試防竄改比對:一段範圍裡加了跳過標記、刪了測試、斷言變弱、預期值被改、新測試沒斷言或敷衍(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格、斷言全在條件或回呼裡)、截圖基準圖有變;Kotlin/Java 與有測試屬性的 C# 測試檔(有候選 rc1、沒有 rc0、範圍錯 rc2);推送前由新增告警閘呼叫;抓不到的會印在輸出最後、--json 的 limitations;spec=Projects/Android測試防竄改檢查_計劃")
+     tgp.add_argument("--diff", dest="tg_diff", required=True, metavar="A..B", help="範圍:起點..終點(跟主線的分岔點找得到就從那裡起算)")
+     tgp.add_argument("--repo", dest="tg_repo", default=None, help="repo root(預設 cwd 所在的 git 專案)")
+     tgp.add_argument("--json", dest="tg_json", action="store_true", help="輸出 JSON(每條候選有規則代號、檔案、行號、原因、該確認什麼、指紋)")
+ 
+     dr_p = sub.add_parser("drift", help="存量漂移守衛:已經寫進去的句子因為別處狀態變了而過期;spec=Projects/存量漂移防線_計劃")
+     drsub = dr_p.add_subparsers(dest="drcmd", required=True)
+     drc = drsub.add_parser("check", help="這段推送讓哪些筆記跟狀態對不上(要處理的 rc1;沒寫設定就是 block,.lumos/config.json 寫 drift_check.gate=warn 只印;舊句檢查 drift_check.old_sentence 沒寫就照這個總開關,明寫 block/warn/off 不受影響)")
+     drc.add_argument("--diff", dest="dr_diff", required=True, metavar="A..B")
+     drc.add_argument("--repo", dest="dr_repo", default=None)
+     drc.add_argument("--push-remote", dest="dr_push_remote", default=None, metavar="遠端名",

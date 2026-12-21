@@ -1,11 +1,11 @@
 ---
 type: project
-status: todo
+status: superseded
 created: 2026-12-07
 updated: 2026-12-07
 tags:
   - type/project
-  - status/todo
+  - status/superseded
   - scope/guards-gates
 related:
   - "[[Projects/CSharp測試比對_計劃]]"
@@ -14,6 +14,8 @@ lands_in:
   - Systems/csharp規則包
 ---
 # CSharp測試約束式判讀_計劃
+
+> **★已被取代(2026-12-21)★**:這份要做的 NUnit 約束判讀(約束改了算期望值被改)已由 [[Projects/CSharp測試比對第二版_計劃]] 範圍 3 做掉,本篇只留作歷史。
 
 (排隊中,不在這次實作。從 [[Projects/CSharp測試比對_計劃]] 第三輪設計審移出(2026-12-07):那份的 NUnit 約束式改成不判期望值、列進抓不到清單 `_TG_LIMITS`,這份等它落地後再開工。`lands_in` 是預定落點,開工時照實核對。)
 
@@ -48,7 +50,7 @@ PRIOR-ART: 排隊中,開工時補(第三輪設計審查過的世界解見 `r3-in
 
 RETIRE-IF: [[Projects/CSharp測試比對_計劃]] 被撤回或改 `superseded`(這份依賴它的比對骨架),或那份落地後 12 週的到期重看裡,接上的 C# 專案 NUnit 約束式的期望值改動一筆都沒有(沒有需求)。
 
-REVISIT:[when-status:Projects/CSharp測試比對_計劃=done|superseded][by:2027-06-30] 比對那份落地(或撤回)後決定這份開不開工;開工時補齊依據來源、驗收條款、預期值表與回退
+REVISIT:[when-status:Projects/CSharp測試比對_計劃=done|superseded][by:2027-06-30] 比對那份落地(或撤回)後決定這份開不開工;開工時補齊依據來源、驗收條款、預期值表與回退 [closed:2026-12-21 約束判讀已在第二版做掉]
 
 ## 依據來源
 
