@@ -140921,12 +140921,23 @@ def t_tq_guard_presence_only_hint():
     check("S11 只有一條有值提醒:新增告警閘不擋、新增告警裡沒有它", not lv["blocked"] and not [c for c in lv["new"] if c["rule"] == "tq/presence-only"],
           (lv["blocked"], lv["new"]))
     check("S11 判定多一筆 guard_hints", [c.get("rule") for c in lv.get("guard_hints") or []] == ["tq/presence-only"], lv.get("guard_hints"))
-    hint = lv["guard_hints"][0]
-    check("S11 留一筆 guard-hint 帳,帶是哪一支(檔:行;撤除條件要抽樣,只記支數抽不出來)",
-          [e[1] for e in lv["events"] if e[0] == "guard-hint"] == [f"1 支:{_TQG_T}:{hint['line']}"], lv["events"])
-    many = [{"file": f"a/T{i}.cs", "line": i} for i in range(1, 23)]
-    check("S11 超過 20 支只列前 20 支、支數照實", m._lint_new_hint_note(many) == "22 支:" + "、".join(f"a/T{i}.cs:{i}" for i in range(1, 21)) + "…(另 2 支)",
-          m._lint_new_hint_note(many))
+    check("S11 留一筆 guard-hint 帳", [e[1] for e in lv["events"] if e[0] == "guard-hint"] == ["1 支"], lv["events"])
+    # 讀真的寫進檔案的帳,不看切字之前的事件:說明那一格寫帳時只留 120 字,位置塞在裡面會被切掉(代碼審 r5 修正驗證席 F1)
+    far = "app/src/test/java/com/example/orders/pricing/service/internal/OrderPricingServiceWithVeryLongNameTest.kt"
+    h9 = commit({far: _tqg_kt(*[_tqn_fn(f"only{i}", "val r = sut.run()", "assertNotNull(r)") for i in range(22)])})
+    (root / "docs").mkdir(exist_ok=True)
+    log = root / "docs" / ".governance-log.jsonl"
+    old = log.read_text(encoding="utf-8") if log.exists() else None
+    log.write_text(old or "", encoding="utf-8")
+    _blk, lv9 = _tqg_step(root, f"{mb}..{h9}")
+    want = [f"{c['file']}:{c['line']}" for c in lv9.get("guard_hints") or []]
+    rows = [e for e in map(_j.loads, log.read_text(encoding="utf-8").splitlines()) if e.get("kind") == "guard-hint"]
+    check("S11 帳上講幾支、位置欄是完整的前 20 支檔:行(撤除條件要照它抽樣)",
+          len(want) >= 22 and len(rows) == 1 and rows[0]["note"] == f"{len(want)} 支" and rows[0].get("at") == want[:20]
+          and sum(x.startswith(far + ":") for x in want) == 22, (len(want), rows))
+    if old is None:
+        log.unlink()
+    _e2e_tgit(root, "reset", "-q", "--hard", h)
     out, err = io.StringIO(), io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
         m._cl_say_lint_ok_suppressed(lv)
