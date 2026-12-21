@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-07-04
-updated: 2026-12-15
+updated: 2026-12-21
 self_audit: sonnet/2026-07-24
 responsibility: 負責新增告警閘的檢查工具那一半:讀 .lumos/lint.json、lint-project.json 與 lint-deps.json 的宣告、檔案命令在改動前後兩份快照各跑一次、整專案命令在兩版各整棵取出的工作樹各跑一次、SARIF 解析合併、指紋與差集、放行檔與 lint-waive、自寫規則的出口閘(rule-check、rule-gap)與四支 SARIF 轉接(含 dotnet-sarif);不負責作弊比對的規則與它接進閘的那一層(test-guard)、閘在代碼審檢查裡的順序與擋下訊息的組法(pitfalls-code-loop)
 tags:
@@ -50,7 +50,7 @@ summary: |-
   PITFALL:新增告警閘乾淨通過那筆 passed 若用閘名常數寫,治理帳分流守衛找不到寫入點、CI 紅 [出處:2026-12-10 PR #295 CI 第 9–10 片] [根因:t_gov_split_pairs_drift 照字面「閘名, 種類」找 _GOV_LOCAL_PAIRS 每一組的寫入點,本機 -k 子集沒涵蓋這支守衛] [修法:那一行寫成字面 lint-new 並註明原因] [test:t_gov_split_pairs_drift]
   WHY:放行檔的分類多一類——指紋 secret: 開頭的是秘密掃描的放行,_lint_waivers_split 多回第四份,健檢條數、AI 放的還沒人看過、推送前小結都跟新增告警分開數;lint-waive --ack --all 跳過這一類、結束時印還有幾筆要逐筆標 [出處:[[Projects/秘密掃描與套件弱點接進推送前_計劃]] 範圍 3、設計審 r3 整合席與架構席] [因:秘密放行防的事不可逆,不可以跟著一句話整批標成看過;混在新增告警那一類的話,小結提示的 --ack --all 又跳過它,照提示做了那一行也不會消失] [不選:另開一支函式再切一次(同一個前綴分類會有兩層)] [test:t_secret_scan_waiver_bucket] [test:t_lint_waive_ack_all_skips_secret]
   WHY:放行檔的分類再多一類——指紋 contract: 開頭的是介面契約差異閘的放行,_lint_waivers_split 回第五份、加在最後(前四份順序不動,叫 [3] 取秘密掃描那份的地方照舊對);健檢條數、AI 放的還沒人看過、--list 都跟新增告警分開數;lint-waive --ack --all 跳過它(跟 secret: 一樣要逐筆標),放行前問的那一句與成功那行講介面契約,放行事件多一類 scope contract-diff [出處:[[Projects/CSharp介面契約差異閘_計劃]] 範圍 5 與要人裁第 9 項] [因:混在新增告警那一類會被整批標成看過、被問成「這條新增告警」;放行次數要能數,撤除條件才判得了] [不選:另開放行檔;--ack --all 一起標] [test:t_contract_diff_waiver_bucket] [test:t_lint_waive_ack_all_skips_secret]
-  PITFALL:只改 C# 測試檔(標略過、斷言改成自己比自己)的範圍 lint-new 回乾淨,不講作弊比對沒比過 C#;現在 --diff 模式狀態不是 off 就照 test-guard 同一支判斷印「作弊比對只看 Kotlin/Java,沒比過它們」並列檔名,結束碼不變 [出處:[[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過]]] [根因:cmd_lint_new 沒叫 _unseen_files 與 _unseen_guard_lines] [test:t_lint_new_says_cs_tests_not_compared]
+  PITFALL:只改 C# 測試檔(標略過、斷言改成自己比自己)的範圍 lint-new 回乾淨,不講作弊比對沒比過 C#;現在 --diff 模式狀態不是 off 就照 test-guard 同一支判斷印「作弊比對只看 Kotlin/Java 與有測試屬性的 C# 測試檔,沒比過它們」並列檔名(有測試屬性的 .cs 由 _tg_cs_compared 扣掉),結束碼不變 [出處:[[Issues/CSharp測試被動手腳新增告警閘回乾淨也不講沒比過]]] [根因:cmd_lint_new 沒叫 _unseen_files 與 _unseen_guard_lines] [test:t_lint_new_says_cs_tests_not_compared]
   PITFALL:改動前後兩版帶同一條建置錯誤(例如還原不了套件)時互相抵掉,lint-new 只說「沒有報告涵蓋它」、歸成刻意不查;現在沒被涵蓋那一邊有 error 級建置錯誤時,原因接上前三條錯誤與命令輸出最後一行(消毒過),unchecked_kind 改 failed [出處:[[Issues/新增告警閘兩版都建置失敗時只說沒檢查到]]] [根因:比差集前沒讀建置錯誤,_lint_project_uncovered 只有兩句寫死的話] [test:t_lint_new_both_sides_build_failed_says_so]
 verified_by:
   - "[[Verification/2026-07-04_pitfalls-lint-adapter]]"

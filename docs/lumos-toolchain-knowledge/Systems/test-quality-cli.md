@@ -2,7 +2,7 @@
 type: system
 status: doing
 created: 2026-10-08
-updated: 2026-12-20
+updated: 2026-12-21
 responsibility: 測試品質CLI的明示本機命令收證與JUnit一致性核對,另含 lumos-project-notes 的測試品質接入標準文件(各棧撰寫補充);不裁決業務答案或驗證報告真實性
 self_audit: GPT-6-Codex-clean-agent/2026-10-08
 aliases: []
@@ -21,6 +21,7 @@ summary: |-
   SEE:[[Projects/規格閘紅燈測試快照_計劃]] [[Systems/test-guard]]
   WHY:`junit()` 在解析那一處把 LookupError(檔頭宣告不認得的編碼,`encoding="foo"`、`"rot13"`)轉成 `JUnitRejected("report_unparseable")`,不讓各呼叫端各自補接 [出處:代碼審 code-CSharp選擇點回指b r3 a1(governance/review-reports/code-CSharp選擇點回指b/r3-intake.md)] [因:LookupError 不是 ValueError,安全證據閘、Kotlin 合併快篩、e2e 報告、capture 的例外組都接不到,一份壞檔就讓指令丟例外;在讀法本身轉一次,所有呼叫端一起受惠] [不選:各呼叫端的 except 各補 LookupError(同族要改五處,下一個新呼叫端又會漏)] [代價:配套檔指紋 `_TEST_QUALITY_BUNDLE_DIGESTS` 要跟著更新] [test:t_cs_choice_fix6_junit_unknown_encoding]
   WHY:測試品質標準〈屬性測試〉要求隨機產生輸入的測試附每種情況撞到幾次、每種至少 20 次(絕對次數)、總次數明寫(範本 2000 次);並行測試每筆回應都要歸類、斷言歸不了類為 0;同兩件事寫進專案筆記參考文件〈併發測試怎麼寫才咬得住〉與代碼審派工詞「測試」那一項的兩問 [出處:[[Projects/測試訊號三條補強_計劃]] 範圍 3–5;參考模型對拍實驗報告建議 R1、R4] [因:實驗裡第一版 2000 輪關鍵情況 0 次與 1 次照樣全綠;200 筆並行請求 92% 回伺服器錯誤而餘額守恆,只看最終狀態的測試照樣綠;20 次在 2000 次裡是 1%,範本實際每種期望 700 次以上,不會偶發紅] [不選:門檻跟總次數按比例調(總次數一縮門檻跟著縮,等於沒門檻);不寫總次數(Kotest checkAll 預設 1000 次,別的設定改小時跟著縮)] [test:t_test_signal_docs_wired]
+  WHY:測試品質標準〈推送前的防竄改檢查〉的抓不到清單逐句標語言(Kotlin/Java:、C#:、共通:),跟 test-guard 的 _TG_LIMITS 逐字一致 [出處:[[Projects/CSharp測試比對第二版_計劃]]] [因:C# 接進比對後同一句可能只對一種語言成立,不標會讓讀者以為兩邊都抓不到或都抓得到] [test:t_tq_guard_cli_contract]
 verified_by:
   - "[[Verification/測試品質工具接線_Node與Laravel原生消費驗證]]"
   - "[[Verification/測試品質工具接線_CSharpAndroidiOS原生消費驗證]]"

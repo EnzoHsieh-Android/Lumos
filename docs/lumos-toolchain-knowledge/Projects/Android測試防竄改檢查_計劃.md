@@ -219,7 +219,8 @@ RETIRE-IF: 人工抽查放行檔(`lumos lint-waive --list`,每筆記著規則代
 - 上一份計劃留下的回頭條件(Gradle 把包裝例外記成內層型別、裝置那路打錯類名誰擋、App 啟動的網路流量、收據重收、其他棧重跑)。
 
 REVISIT:2026-12-15 第二批計劃開了沒有;沒開就把上面六項逐項開成計劃或 Issue
-REVISIT:2026-12-15 比對工具只認 Kotlin 與 Java;Python(pytest 的 skip、unittest 的 skip)與 Swift、C# 的同類規則還沒有,第二批評估要不要加
+REVISIT:2026-12-15 比對工具只認 Kotlin 與 Java;Python(pytest 的 skip、unittest 的 skip)與 Swift、C# 的同類規則還沒有,第二批評估要不要加 [closed:2026-12-21 C# 那半由 CSharp測試比對第二版做掉;Python 與 Swift 另開]
+REVISIT:2027-03-31 Python(pytest、unittest 的 skip)與 Swift 的同類規則要不要加;評估後開計劃,或在這篇寫不做的理由
 REVISIT:2026-12-15 Semgrep 的 Truth 與 Hamcrest 自比規則只在考場實跑過;CI 或預設環境裝了 Semgrep 時補一支真跑的測試
 REVISIT:2026-12-15 catch 吞斷言改照 Error Prone 只看結構後,考場歷史沒有 catch 的改動、誤報量沒量到;找一個寫很多預期例外測試的 Kotlin 專案跑真實歷史,數這條規則的誤報
 REVISIT:2026-12-15 考場量測裡「只靠自訂斷言輔助」與「新模組範本設定」兩類誤報的比例;多就在第二批加宣告口

@@ -2,8 +2,8 @@
 type: system
 status: doing
 created: 2026-11-02
-updated: 2026-12-20
-responsibility: 負責 lumos test-guard 測試防竄改比對:改動清單與三類檔(測試檔、正式程式檔、截圖基準圖)的分類、讀兩端內容、測試函式切法與斷言判讀、各條 tq/ 規則與指紋、比對起點(跟主線的分岔點)、新測試拿規格閘紅燈版當改動前版本的那一段(tq/redbase-*,讀兩版治理帳的行差),以及它接進新增告警閘的那一層(作弊候選併進新增告警、比對出錯擋下、放寬照起點判、關閘留帳、lint-waive 的 AI 放行標記);不負責建置檔與 CI 的比對(移到計劃第二批)、紅燈版的寫入與格式(規格閘)、新增告警閘既有的檢查工具那一半與 SARIF 解析(pitfalls-lint-adapter)、Room 守衛的方法切法本身(room-guard)、測試品質標準的內容(test-quality-cli)
+updated: 2026-12-22
+responsibility: 負責 lumos test-guard 測試防竄改比對:改動清單與檔案分類(測試檔、正式程式檔、截圖與 Verify 快照基準檔,以及要讀內容才判得出的 C# 檔)、讀兩端內容、測試函式切法與斷言判讀(Kotlin/Java 與 C# 各一套,經語言表共用規則引擎)、各條 tq/ 規則與指紋、比對起點(跟主線的分岔點)、新測試拿規格閘紅燈版當改動前版本的那一段(tq/redbase-*,讀兩版治理帳的行差),以及它接進新增告警閘的那一層(作弊候選併進新增告警、比對出錯擋下、放寬照起點判、關閘留帳、lint-waive 的 AI 放行標記);不負責建置檔與 CI 的比對(移到計劃第二批)、紅燈版的寫入與格式(規格閘)、新增告警閘既有的檢查工具那一半與 SARIF 解析(pitfalls-lint-adapter)、Room 守衛的方法切法本身(room-guard)、測試品質標準的內容(test-quality-cli)
 aliases: []
 about_code:
   - scripts/lumos
@@ -46,20 +46,26 @@ summary: |-
   WHY:Robolectric 的 @Config(sdk = …) 不算跳過候選,只把同一行 @Config( 之後整字 minSdk/maxSdk 接等號的算(兩步線性比對;逐行比,跨多行的 @Config( 換行 minSdk = 21) 漏報、同一行 @Config( 之後別處的 val minSdk = 3 多報);test-guard --diff 的起點認空樹縮寫(共用 _range_start_sha) [出處:[[Projects/實驗回饋小修第二批_計劃]] 範圍 3、4;Robolectric 原始碼 DefaultSdkPicker.configuredSdks、RobolectricTestRunner.getAndroidSandbox 的 verifySdk(2026-12-01 讀)] [因:sdk 指定不支援的版本是讓測試失敗、不是跳過,實驗裡誤報至少 7 次;只寫 minSdk 或 maxSdk 一邊、範圍算出來是空的才一個版本都不排,逐行判不出空不空、保守當候選] [不選:一條貪婪正則(單行很長時平方時間,8000 個重複 @Config( 要 1.8 秒)] [test:t_tq_config_sdk_not_skip] [test:t_choice_range_accepts_empty_tree]
   WHY:單一測試判讀補四條敷衍寫法規則(斷言沒接判斷、比自己、mock 回聲、不合 JUnit 規格),接在既有的函式切法、斷言切法與呼叫拆解上 [出處:[[Projects/test-guard補敷衍寫法規則_計劃]]] [因:現成 Kotlin 工具沒有對應規則;同一件事不開第二套判讀] [不選:另開 ast-grep 規則包]
   PITFALL:斷言與鏈之間夾註解(assertThat(r) // 註 換行 .isEqualTo(1))被誤報成斷言沒接判斷 [出處:代碼審 code-test-guard補敷衍寫法規則 r3] [根因:找鏈看剝過註解的 mbody、拆呼叫看帶註解的原文,兩邊不是同一份文字] [修法:單一測試判讀的四條規則一律看 _tg_strip(raw, keep_strings=True)] [test:t_tq_guard_dangling_assert]
-  WHY:test-guard 對宣告的程式語言裡不認得的檔(作弊比對只認 _TG_SRC_EXTS)印沒看提醒,--json 多 unseen 欄位 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:C# 測試加跳過、刪斷言時原本回 0 條,使用者以為比過了] [test:t_honest_test_guard_names_unseen_cs]
+  WHY:test-guard 對宣告的程式語言裡不認得的檔(整副檔名認得的看 _TG_SRC_EXTS,C# 逐檔判、有測試屬性的才算比過)印沒看提醒,--json 多 unseen 欄位 [出處:[[Projects/CSharp誠實層_沒檢查要講_計劃]]] [因:C# 測試加跳過、刪斷言時原本回 0 條,使用者以為比過了] [test:t_honest_test_guard_names_unseen_cs]
   WHY:C# 測試檔的額外判法(路徑每一段、檔名先去掉副檔名,再用 `.` 切開,任一分段以大寫 T 的 Test、Tests 結尾,或某一分段剛好等於 Testing、TestUtilities、TestUtils、TestHelpers、TestCommon、TestSupport、TestFixtures 之一;例 `src/Shop/Testing/Fake.cs`、`MyApp.Tests.Common/X.cs` 算,`MyApp.Testimonials/X.cs` 不算)做成參數,只由選擇點的兩個呼叫端傳入;共用的測試檔判法本體不改,誠實層替沒看的檔標「測試或正式碼」與共改對照都不套用(2026-12-17 註:C# 這個決定不動;本體 `_choice_is_test` 另由 [[Projects/原始碼集分類統一判測試_計劃]] 為了 Gradle 原始碼集名放寬——src 底下照共用名字規則認成測試的資料夾也算,例 androidTestDemo,規則見 [[Systems/gradle模組認法]]——連帶影響除錯版資料夾檢查與誠實層的種類標籤兩處) [出處:[[Projects/CSharp選擇點回指_計劃]] 範圍 2] [因:改共用本體會同時改掉共改對照、除錯版資料夾檢查與誠實層三處既有的範圍] [不選:把名字判法併進共用判法] [代價:誠實層對 OrderServiceTest.cs 這種檔的種類標籤可能標成正式碼] [test:t_cs_choice_scan_scope]
   PITFALL:中文開頭、沒加反引號的 Kotlin 測試被改弱、改預期值或刪掉都不會列 [出處:2026-12-16 設計審第 1 輪邊界席] [根因:切函式的名稱規則 Kotlin 那半首字只收英文,Java 那半早就收中文] [修法:首字改收任何文字] [影響:升級後第一次改到這種測試會開始被列] [test:t_zh_test_name_tamper_guard]
   WHY:專案宣告(source_sets)成測試的檔,測試防竄改照舊不當測試;沒看提醒替檔案標測試或正式碼的分類也不讀宣告 [出處:[[Projects/原始碼集專案宣告_計劃]]〈不做〉] [因:測試防竄改的寬判法不併進共用分類,拿掉或改動任何一處都會讓原本認得的變不認得] [代價:測試專用模組放在 src/main 的測試碼被改弱,這一道不會列]
   WHY:單一測試判讀補 tq/conditional-assert:斷言全部落在 if 區塊或回呼(?.let、onSuccess/onFailure、collect 這類)裡、區塊外沒有一句無條件斷言才列;if 鏈最後有 else 且每個分支都有斷言、onSuccess 與 onFailure 緊接成對且兩邊都有斷言、有明確失敗(fail 這類)、@Test(expected=…)、那支檔有超長行時都不判 [出處:[[Projects/測試訊號三條補強_計劃]] 範圍 1;參考模型對拍實驗報告建議 R5] [因:條件不成立或回呼沒被叫到時一個斷言都不跑,測試照樣綠] [不選:只要有一句斷言在條件裡就列(正常的分支斷言大量誤報)] [代價:else 內巢狀 if 跟 else if 判法不一致,方向是少報(寫在標準的抓不到清單)] [test:t_tq_guard_conditional_assert]
-  REVISIT:[when-status:Projects/CSharp測試比對_計劃=done][by:2027-06-30] C# 測試防竄改做好時,把 tq/conditional-assert 接到 C# 測試(這次只判 Kotlin/Java,C# 測試整支還不進比對)
+  REVISIT:[when-status:Projects/CSharp測試比對_計劃=done][by:2027-06-30] C# 測試防竄改做好時,把 tq/conditional-assert 接到 C# 測試(第二版已接:C# 測試整支進比對,_tg_cs_conditional) [closed:2026-12-21 C# 測試比對第二版做完已接上]
+  WHY:C# 測試沿用文字判讀、比對自己讀 C#(自寫線性掃描器 _tg_cs_functions,語言表 _TG_LANG_OPS 一語言一列,規則引擎不複製) [出處:[[Projects/CSharp測試比對第二版_計劃]]] [因:第一版 ast-grep 加分級四輪 158 條不收斂;細節出處檢查的 C# 讀法丟引數] [不選:ast-grep 語法樹、借 _so_cs_functions] [test:t_tq_guard_cs2_split]
+  WHY:.cs 不加進 _TG_SRC_EXTS、紅燈版不收 C#:只比有測試屬性的檔(_tg_cs_is_test_text 逐檔判),.cs 另開一次讀取額度 [出處:[[Projects/CSharp測試比對第二版_計劃]]] [因:常數是整副檔名比過的宣告,另一個讀者是紅燈版] [test:t_tq_guard_cs2_detect]
+  PITFALL:re.finditer(樣式字串, 文字, 起點) 把起點當旗標(4 是 LOCALE)丟例外 [出處:2026-12-21 C# 比對實作] [根因:模組層 re 函式第三個位置參數是 flags,只有編譯過的樣式才收起點] [修法:要帶起點一律先 re.compile] [test:t_tq_guard_cs2_mock_echo]
+  PITFALL:C# 的不會執行與跳過判讀把格式化當作弊(MSTest 抽象或 partial 基底類別沒有 [TestClass] 被列不會執行、既有跳過呼叫只改空白或理由字串被列新加跳過)[出處:2026-12-21 代碼審 code-CSharp測試比對第二版 r1 邊界席] [根因:類別判讀沒看 abstract 與 partial;跳過身分取原文含字串與空白] [修法:abstract、partial 不報(MSTEST0030);身分的呼叫名取抹掉字串的判讀文字,引數與 if 條件取保留字串的版本、去掉字串外空白,整個引數就是理由字串時換成空字串——所以改條件裡的字串算新增跳過] [觸發:改 C# 類別判讀或跳過身分的取法] [不適用:Kotlin/Java 那一半的判讀] [test:t_tq_guard_cs2_r1_false_alarm]
+  PITFALL:C# 測試檔改名成不會編譯的副檔名(.cs.disabled、.cs.bak)或超過大小上限時,作弊比對與誠實層都當成比過 [出處:2026-12-21 代碼審 code-CSharp測試比對第二版 r1 正確性與整合席] [根因:用內容有沒有測試屬性判,沒看那一版的路徑會不會被編譯、內容是不是太大的佔位字] [修法:路徑不是 .cs 結尾那一版當空內容;任一版太大或讀不出不算比過] [test:t_tq_guard_cs2_r1_missed] [test:t_tq_guard_cs2_r1_compared_toolarge]
 verified_by:
   - "[[Verification/2026-11-02_Android測試防竄改檢查實跑]]"
+  - "[[Verification/2026-12-21_CSharp測試比對第二版實跑]]"
 ---
 # test-guard
 
 比對一段範圍改動前後兩版,列出讓測試變得不會紅的改動(作弊候選)。程式在 `scripts/lumos`(比對本體的函式以 `_tg_` 開頭,入口 `cmd_test_guard`;接進新增告警閘的那一層在 `_lint_new_verdict` 一帶,檢查工具那一半的家是 [[Systems/pitfalls-lint-adapter]])。
 
-- 測試函式的切法借 Room 守衛的 `_rg_methods`,那套切法的家在 [[Systems/room-guard]]。
+- Kotlin/Java 測試函式的切法借 Room 守衛的 `_rg_methods`,那套切法的家在 [[Systems/room-guard]];C# 用這裡自己的 `_tg_cs_parse`(見上面 C# 那段)。
 - 規則一覽、抓不到什麼、怎麼放行寫在測試品質標準的〈推送前的防竄改檢查〉節(家在 [[Systems/test-quality-cli]]);逐條判法與取捨在 [[Projects/Android測試防竄改檢查_計劃]] 做法一、二;代碼審 r1 修掉的判讀缺口與取捨在卷證 `governance/review-reports/code-Android測試防竄改檢查/`。
 
 ## 專案宣告不影響這一道(2026-12-17,[[Projects/原始碼集專案宣告_計劃]])
