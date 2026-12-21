@@ -22423,9 +22423,13 @@ def _gov_choice_counts(rows):
          # 感染觀測(Projects/選擇點存活分得開的輸入_計劃 範圍 2、RETIRE-IF):四種結果與三類原因各幾筆、每行最新一筆觀測結果、觀測之後被殺掉的行
          "infect": Counter(), "infect_why": Counter(), "infect_last": {}, "infect_killed": set(),
          # 選擇點變異平行(Projects/選擇點變異平行_計劃 範圍 8):帳上有沒有 batch 列、合格平行批與合格單份的每壞法淨秒數(依列序)
-         "has_batch": False, "net_batch": [], "net_single": []}
+         "has_batch": False, "net_batch": [], "net_single": [],
+         # AI 決定翻出與攔下(Projects/統計AI決定翻出與攔下_計劃 範圍 2):放行與殺掉各存一格(讀入序號, …),兩格都在時序號大的是最新處置;
+         # 之後又存活只清殺掉那格,放行照留——壞法最終狀態照最近一次結果(代碼審 r3 正確性 1、2;殺掉蓋掉放行會連放行一起丟,r4 正確性 1)
+         "disp_waive": {}, "disp_kill": {}, "disp_seq": 0}
     rows = _gov_choice_merge_batches(rows)
     for r in rows:
+        c["disp_seq"] += 1
         if r.get("gate") == "lint-new" and r.get("ck_waive"):
             w = r["ck_waive"]
             c["waive"][str(w.get("label") or "?")] += 1
@@ -22438,6 +22442,7 @@ def _gov_choice_counts(rows):
             wk, ts = (w.get("file"), w.get("fp")), str(r.get("ts") or "")
             if wk not in c["row_waive"] or not _loop_ts_newer(c["row_waive"][wk][0], ts):
                 c["row_waive"][wk] = (ts, w.get("row"), str(w.get("label") or "?"))
+                c["disp_waive"][wk] = (c["disp_seq"], str(w.get("label") or "?"), w.get("origin") or "human")   # 跟 row_waive 同一筆;舊帳沒有 origin 讀成 human(同 sit_waive)
         elif r.get("gate") == _CHOICE_KILL_GATE:
             _gov_choice_count_one(c, r, r.get("ck") or {}, r.get("kind"))
     return c
@@ -22626,6 +22631,7 @@ def _gov_choice_count_verdict(c, r, ck):
         c["cov_rerun"].add(key)
     if v == "survived":
         c["ever"].add(key)
+        c["disp_kill"].pop(key, None)     # 殺掉之後又存活:那筆殺掉不再是處置(放行在另一格,照留)
     elif v == "killed":
         _gov_choice_count_killed(c, r, ck, key)
     elif v == "no_result":
@@ -22645,6 +22651,7 @@ def _gov_choice_count_killed(c, r, ck, key):
         c["infect_killed"].add(key)
     if key in c["ever"]:
         c["after"]["寫回規格" if r.get("via") == _SITUATION_RULE_SOURCE else "補測試後殺掉"] += 1
+    c["disp_kill"][key] = (c["disp_seq"], r.get("via"))
     if ck.get("killing_test"):
         c["test_files"].setdefault(ck["killing_test"], set()).add(ck.get("file"))
 
@@ -22693,6 +22700,118 @@ def _render_gov_choice(rows):
             print(f"      {_kill_esc(row)[:20]}:壞法 {d['mut']}、殺掉 {d['killed']}、存活 {d['survived']}、跑不出結果 {d['no_result']};放行 {_kill_esc(w)}")
         if norow:
             print(f"      沒有列號的放行 {norow}")
+
+
+_GAD_HEAD = "  AI 自己做的決定被翻出、被攔下(Projects/統計AI決定翻出與攔下_計劃;主人 2026-12-15 定的主尺"
+
+
+def _gov_ai_lists(env):
+    """AI 決定清單那一半(Projects/統計AI決定翻出與攔下_計劃 範圍 1)→ dict 或 None(專案根目錄沒有清單資料夾)。
+    一份計劃的題 = 動工前與寫完後兩份清單裡「題號或它指認的舊題號」的聯集;回答照計劃〈需求原話〉,同一題以後面那筆為準(_sd_answers)。
+    清單讀不懂(含計劃欄位不是字串)的只算份數;找得到清單、找不到或讀不了計劃的,題數照列、分類算不出來。
+    資料夾路徑不安全(例如符號連結)回 {"unsafe": True}:沒讀,不是沒有。"""
+    rr = _vault_repo_root(env)
+    d = Path(rr) / _SD_DIR
+    if _repo_path_unsafe(rr, _SD_DIR, dirs=True):
+        return {"unsafe": True}
+    if not d.is_dir():
+        return None
+    stems = {}
+    for p in sorted(d.iterdir()):
+        m = re.fullmatch(r"(.+)\.(" + "|".join(_SD_KIND_ZH) + r")\.json", p.name)      # 檔名格式同 _sd_load
+        if m and p.is_file():
+            stems.setdefault(m.group(1), []).append(m.group(2))
+    out = {"plans": 0, "items": 0, "wrong": 0, "ok": 0, "open": 0, "bad": 0, "lost": 0, "lost_items": 0}
+    for st in sorted(stems):
+        got = [_sd_load(rr, f"{st}.md", k) for k in stems[st]]
+        docs = [doc for doc, _w in got if doc and isinstance(doc.get("plan"), str)]      # 讀檔檢查不驗計劃欄位;不是字串的跟讀不懂同一類
+        out["bad"] += len(got) - len(docs) - sum(1 for doc, why in got if not doc and not why)
+        if not docs:
+            continue
+        ids = {i for doc in docs for i in _sd_by_item(doc)}
+        rel = docs[0]["plan"]
+        try:
+            text = (env.vault / rel).read_text(encoding="utf-8-sig") if rel in env.notes else None
+        except (OSError, UnicodeDecodeError):
+            text = None
+        if text is None:
+            out["lost"] += 1
+            out["lost_items"] += len(ids)
+            continue
+        said = {i: q["answer"]["as_is"] for i, q in _sd_answers(_so_quotes(text)[1]).items()}
+        out["plans"] += 1
+        out["items"] += len(ids)
+        out["wrong"] += sum(1 for i in ids if said.get(i) is False)
+        out["ok"] += sum(1 for i in ids if said.get(i) is True)
+        out["open"] += sum(1 for i in ids if i not in said)
+    return out
+
+
+def _gov_ai_layer1(rows):
+    """選擇點存活那一半(範圍 2)→ dict:每行最新一筆判讀是第 1 層(規格沒寫)的行,依那一行最新一筆處置(_gov_choice_counts 的放行格與殺掉格,序號大的算)分一類:
+    人裁寫回殺掉、人放行不是需求、人放行其他標籤、AI 放行、其他方式殺掉、沒有處置紀錄;另數最新判定是存活、沒有判讀或最新判讀是撤回的行。"""
+    from collections import Counter
+    c = _gov_choice_counts(rows)
+    keys = [k for k, n in c["layer_last"].items() if n == 1]
+    kinds = Counter()
+    for k in keys:
+        w, kl = c["disp_waive"].get(k), c["disp_kill"].get(k)
+        if w is None and kl is None:
+            kinds["none"] += 1
+        elif w is None or (kl is not None and kl[0] > w[0]):
+            kinds["ruled" if kl[1] == _SITUATION_RULE_SOURCE else "aikill"] += 1
+        else:
+            kinds["aiwaive" if w[2] == "ai" else "notreq" if w[1] == "不是需求" else "notdec"] += 1
+    unjudged = sum(1 for k, v in c["last_v"].items() if v == "survived" and not c["layer_last"].get(k))
+    return {"n": len(keys), "kinds": kinds, "unjudged": unjudged}
+
+
+def _render_gov_ai_decisions(env, rows, node):
+    """gov --stats 的 AI 決定翻出與攔下段(Projects/統計AI決定翻出與攔下_計劃)。只印不擋;帳上沒有的數一律印算不出來加原因,不印 0。
+    rows 是 cmd_gov 的去重列(照 --since 窗口);清單那一半讀檔、不分窗口。帶節點縮限時只印一行。"""
+    print()
+    if node:
+        print(_GAD_HEAD + "):已縮限到單篇,這段不算(要看全庫拿掉節點)")
+        return
+    print(_GAD_HEAD + ";只印絕對數,漏掉的總數拿不到所以不印比率):")
+    # 唯讀報表的附帶段:一半算到一半出意外只講那一半,另一半照算、不讓整個 gov 失敗(同 _sd_points 的附帶資訊寫法;代碼審 r1 正確性 1、r2 正確性 2)
+    try:
+        _render_gov_ai_lists_line(env)
+    except Exception as e:
+        print(f"    AI 決定清單:算不出來({_so_show(f'{e.__class__.__name__}: {e}', 160)});唯讀統計,不影響推送與任何判定")
+    try:
+        _render_gov_ai_choice_lines(rows)
+    except Exception as e:
+        print(f"    選擇點存活:算不出來({_so_show(f'{e.__class__.__name__}: {e}', 160)});唯讀統計,不影響推送與任何判定")
+    print("    沒被翻出的 AI 決定:算不出來(要拿完整需求逐條對照才知道漏了幾個,只有封存答案的實驗做得到;所以這段不印攔下率)")
+
+
+def _render_gov_ai_lists_line(env):
+    """清單那一行(範圍 1)。"""
+    lists = _gov_ai_lists(env)
+    if lists and lists.get("unsafe"):
+        print(f"    AI 決定清單:算不出來(專案根目錄的 {_SD_DIR} 路徑不安全,例如是符號連結,沒有讀)")
+    elif lists is None or not (lists["plans"] or lists["bad"] or lists["lost"]):
+        print(f"    AI 決定清單:還沒有計劃收過清單(專案根目錄的 {_SD_DIR} 沒有清單檔)")
+    else:
+        tail = (f";讀不懂的清單 {lists['bad']} 份(題數算不出來)" if lists["bad"] else "") + (
+            f";找不到計劃的清單 {lists['lost']} 份({lists['lost_items']} 題,錯了要改、默許、還沒回答都算不出來)" if lists["lost"] else "")
+        print(f"    AI 決定清單(不分 --since):{lists['plans']} 份計劃收過清單、翻出 {lists['items']} 題;錯了、要改(人答另有說法){lists['wrong']}、"
+              f"默許(人明確答照這樣;只代表人點頭,看不出 AI 判得對不對){lists['ok']}、還沒回答 {lists['open']}(問了沒答與排在五題之外、還沒問到的分不開:先問的五題每次照還沒答的重挑,問過哪幾題帳上沒記){tail}")
+
+
+def _render_gov_ai_choice_lines(rows):
+    """選擇點那一到三行(範圍 2)。"""
+    ly = _gov_ai_layer1(rows)
+    more = f";另有存活 {ly['unjudged']} 行還沒判讀,翻出了沒有算不出來" if ly["unjudged"] else ""
+    if not ly["n"]:
+        print(f"    選擇點存活(照 --since 窗口):窗口內帳上沒有判成第 1 層的存活{more}")
+    else:
+        k = ly["kinds"]
+        print(f"    選擇點存活(照 --since 窗口;每行最新一筆判讀是第 1 層「規格沒寫」):翻出 {ly['n']} 行;默許:人裁寫回規格 {k['ruled']}、人放行「不是需求」{k['notreq']};"
+              f"人判不算決定(等價、不適用){k['notdec']};不算人裁:AI 放行 {k['aiwaive']}、AI 補測試殺掉 {k['aikill']};沒有處置紀錄 {k['none']}{more}")
+        print("      錯了、要改:算不出來(人說要改時改的是程式,那一行的存活就不再出現,帳上沒有紀錄;跟清單併成同一題的,算在清單那一行)")
+        print(f"      還沒裁:算不出來(沒有處置紀錄的 {k['none']} 行裡,還沒問的和人說要改、程式已改掉的分不開)")
 
 
 def _render_gov_choice_ruled(rows):
@@ -23520,7 +23639,7 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
                             # 第五段計劃:缺 merge_isolated 讀成空字典
                             "merge_isolated": d.get("merge_isolated") or {}} if d.get("kind") == "run" else {}))}
             if d.get("gate") == "choice-kill" else {}),
-         **({"ck_waive": {k: d.get(k) for k in ("label", "row", "decl", "file", "fp", "clause")}}
+         **({"ck_waive": {k: d.get(k) for k in ("label", "row", "decl", "file", "fp", "clause", "origin")}}
             if (d.get("kind"), d.get("scope")) == ("waived", "choice-kill") else {}),
          "loop": d.get("loop") if d.get("gate") == "fix-check" else None,
          "round": d.get("round") if d.get("gate") == "fix-check" else None,
@@ -23716,6 +23835,7 @@ def cmd_gov(env, node=None, since_days=90, full=False, stats=False, nags=0):
                           canary_log=docs / ".canary-log.jsonl")
         # 每席 token 段不放進 _render_gov_stats:它窗口內無資料會提前結束(計劃範圍 2);節點縮限在函式裡判(cmd_gov 複雜度不再加)
         _render_gov_seat_tokens(canary_all, _vault_repo_root(env), node=node)
+        _render_gov_ai_decisions(env, ded, node)
     return 0
 
 

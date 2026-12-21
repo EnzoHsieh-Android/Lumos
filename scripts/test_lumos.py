@@ -225608,6 +225608,282 @@ def t_spec_decisions_dedup():
         shutil.rmtree(d, ignore_errors=True)
 
 
+# ── 統計 AI 決定翻出與攔下(Projects/統計AI決定翻出與攔下_計劃)──
+# 判準來源:計劃〈驗收條款〉S1 到 S6 與〈這份計劃裡 AI 自己補的決定〉;預期數字是照輸入人算的,不呼叫被測函式產生。
+
+_GAD_HEAD = "AI 自己做的決定被翻出、被攔下"
+
+
+def _gad_seg(out):
+    i = out.find(_GAD_HEAD)
+    return out[i:] if i >= 0 else ""
+
+
+def t_gov_ai_decisions_list_counts():
+    """[統計AI決定 S1] 動工前清單 3 題(答一題另有說法、一題照這樣)、寫完後清單 2 題(一題指認照這樣那題、一題新的)→ 1 份計劃、翻出 4 題、錯了要改 1、默許 1、還沒回答 2。
+    翻紅釘:兩份不合併去重 → 5 題而紅;另有說法與照這樣對調 → 紅;只讀寫完後那份 → 2 題而紅;同一題改口不以後面為準 → 第二段紅。"""
+    import shutil
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SD_CL, table="| S1 | 甲 | 印「※」 | 甲乙丙丁 |"), base={_SD_KT: _SD_KT_OLD}, new={_SD_KT: _SD_KT_NEW})
+    try:
+        _t, lid, _r = _sd_mat(v, "before")
+        _sd_rec(d, v, lid, [_sd_row(f"早{i}") for i in range(3)])
+        yes, no, _wait = [x["id"] for x in _sd_doc(d, "before")["rows"]]
+        run(v, "spec-origin", "P_計劃", "--answer", yes, "--quote=照這樣就好", "--as-is", expect_rc=0)
+        run(v, "spec-origin", "P_計劃", "--answer", no, "--quote=不要,要印說明", expect_rc=0)
+        _t, lid, _r = _sd_mat(v, "after")
+        w = {"file": _SD_KT, "quote": "return name.uppercase()"}
+        _sd_rec(d, v, lid, [_sd_row("晚0", same=yes, **w), _sd_row("新0", **w)])
+        seg = _gad_seg(run(v, "gov", "--since", "9999", "--stats", expect_rc=0).stdout)
+        check("S1 清單:1 份計劃、翻出 4 題、錯了要改 1、默許 1、還沒回答 2",
+              "AI 決定清單(不分 --since):1 份計劃收過清單、翻出 4 題;錯了、要改(人答另有說法)1、默許(人明確答照這樣;只代表人點頭,看不出 AI 判得對不對)1、還沒回答 2" in seg, seg[:1500])
+        check("S1 還沒回答照實講問了沒答與沒問到的分不開(代碼審 r4 世界鏡頭 3)",
+              "還沒回答 2(問了沒答與排在五題之外、還沒問到的分不開:先問的五題每次照還沒答的重挑,問過哪幾題帳上沒記)" in seg, seg[:1500])
+        run(v, "spec-origin", "P_計劃", "--answer", no, "--quote=想過了,照這樣", "--as-is", expect_rc=0)
+        seg = _gad_seg(run(v, "gov", "--since", "9999", "--stats", expect_rc=0).stdout)
+        check("S1 同一題改口照這樣 → 以後面那筆為準:錯了要改 0、默許 2",
+              "翻出 4 題;錯了、要改(人答另有說法)0、默許(人明確答照這樣;只代表人點頭,看不出 AI 判得對不對)2、還沒回答 2" in seg, seg[:1500])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_gov_ai_decisions_lists_broken():
+    """[統計AI決定 S2] 一份清單讀不懂、一份清單的計劃找不到 → 各講幾份,找不到計劃那份的題數照列、分類印算不出來;好的那份照算。
+    翻紅釘:讀不懂的略過不講 → 紅;找不到計劃的題算進還沒回答 → 「還沒回答 3」紅。"""
+    import json as _j
+    import shutil
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SD_CL, table="| S1 | 甲 | 印「※」 | 甲乙丙丁 |"))
+    try:
+        _t, lid, _r = _sd_mat(v, "before")
+        _sd_rec(d, v, lid, [_sd_row(f"早{i}") for i in range(3)])
+        sd = d / "governance" / "spec-decisions"
+        doc = _sd_doc(d, "before")
+        doc["plan"] = "Projects/Ghost_計劃.md"
+        (sd / "Ghost_計劃.before.json").write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        (sd / "Bad_計劃.after.json").write_text("{不是 json", encoding="utf-8")
+        seg = _gad_seg(run(v, "gov", "--since", "9999", "--stats", expect_rc=0).stdout)
+        check("S2 好的那份照算:1 份計劃、翻出 3 題、還沒回答 3", "1 份計劃收過清單、翻出 3 題;錯了、要改(人答另有說法)0、默許(人明確答照這樣;只代表人點頭,看不出 AI 判得對不對)0、還沒回答 3" in seg, seg[:1500])
+        check("S2 讀不懂的清單講份數、題數算不出來", "讀不懂的清單 1 份(題數算不出來)" in seg, seg[:1500])
+        check("S2 找不到計劃的清單講份數與題數、分類算不出來", "找不到計劃的清單 1 份(3 題,錯了要改、默許、還沒回答都算不出來)" in seg, seg[:1500])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_gov_ai_decisions_lists_bad_shape():
+    """[統計AI決定 S2;代碼審 r1 正確性 1、架構對齊 1] 清單形狀過得了讀檔檢查、但計劃欄位缺了或不是字串,或計劃檔不是 UTF-8 → 算進讀不懂或找不到,
+    gov --stats 回傳碼照舊 0、這段照印。資料夾是符號連結(不安全沒讀)→ 印算不出來與原因,不印成「沒有清單」。
+    翻紅釘:直接取 plan 欄 → KeyError/TypeError、rc 1;不安全照「沒有清單」印 → 最後一條紅。"""
+    import json as _j
+    import os as _o
+    import shutil
+    d, v = _so_repo(_so_plan_text(quotes=_SO_Q, clauses=_SD_CL, table="| S1 | 甲 | 印「※」 | 甲乙丙丁 |"))
+    try:
+        _t, lid, _r = _sd_mat(v, "before")
+        _sd_rec(d, v, lid, [_sd_row(f"早{i}") for i in range(3)])
+        sd = d / "governance" / "spec-decisions"
+        good = _sd_doc(d, "before")
+        for name, plan in (("NoPlan_計劃", None), ("ListPlan_計劃", ["x"])):
+            doc = dict(good)
+            doc.pop("plan")
+            if plan is not None:
+                doc["plan"] = plan
+            (sd / f"{name}.before.json").write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        (v / "Projects" / "Latin_計劃.md").write_bytes(b"---\ntype: project\n---\n# \xff\xfe bad\n")
+        doc = dict(good, plan="Projects/Latin_計劃.md")
+        (sd / "Latin_計劃.before.json").write_text(_j.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        r = run(v, "gov", "--since", "9999", "--stats", expect_rc=0)
+        seg = _gad_seg(r.stdout)
+        check("r1 計劃欄位缺了或不是字串 → 算讀不懂,不當掉", "讀不懂的清單 2 份(題數算不出來)" in seg and "Traceback" not in r.stderr, seg[:1500] + r.stderr[-600:])
+        check("r1 計劃檔不是 UTF-8 → 算找不到計劃,好的那份照算", "找不到計劃的清單 1 份(3 題" in seg and "1 份計劃收過清單、翻出 3 題" in seg, seg[:1500])
+        shutil.rmtree(sd)
+        real = d / "elsewhere"
+        real.mkdir()
+        _o.symlink(real, sd)
+        seg = _gad_seg(run(v, "gov", "--since", "9999", "--stats", expect_rc=0).stdout)
+        check("r1 清單資料夾是符號連結 → 算不出來並講原因,不印成沒有清單", "AI 決定清單:算不出來(" in seg and "還沒有計劃收過清單" not in seg, seg[:1500])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def t_gov_ai_decisions_old_waive_origin():
+    """[統計AI決定 S3;代碼審 r1 正確性 3] 舊帳的放行事件沒有 origin 欄 → 算人放行(同情境段放行的讀法)。翻紅釘:預設讀成 ai → 「人放行不是需求 1」紅。"""
+    import json as _j
+    import shutil
+    rows = [{"ts": "2026-12-20T10:00:00", "commit": "c", "gate": "choice-kill", "kind": "choice-kill", "hard": False, "nodes": [], "note": "x", "token": "t1",
+             "file": "F.kt", "fp": "z", "row": "C-7", "verdict": "survived", "attempt": 1, "via": "run", "killing_test": "", "reason": "", "tests_sha": "t", "new_sha": "n"},
+            {"ts": "2026-12-20T10:00:00", "commit": "c", "gate": "choice-kill", "kind": "layer", "hard": False, "nodes": [], "note": "x", "token": "t2",
+             "file": "F.kt", "fp": "z", "layer": 1, "new_sha": "n", "judgment": "", "judgment_sha": "", "deps_sha": ""},
+            {"ts": "2026-12-20T11:00:00", "commit": "c", "gate": "lint-new", "kind": "waived", "hard": False, "nodes": [], "note": "放行理由寫滿十個字以上",
+             "scope": "choice-kill", "label": "不是需求", "file": "F.kt", "fp": "z", "row": "C-7", "decl": "fun f() {"}]
+    root, vault = _stats_fixture("gctl-gad-ow-", [_j.dumps(x, ensure_ascii=False) + "\n" for x in rows])
+    try:
+        seg = _gad_seg(run(vault, "gov", "--since", "9999", "--stats", expect_rc=0).stdout)
+        check("r1 舊帳放行沒有 origin → 算人放行不是需求", "翻出 1 行;默許:人裁寫回規格 0、人放行「不是需求」1;" in seg and "AI 放行 0" in seg, seg[:1500])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_gov_ai_decisions_section_guard():
+    """[統計AI決定 範圍 3;代碼審 r1 正確性 1、r2 正確性 2] 清單那一半或選擇點那一半算到一半出意外 → 只有那一半印「算不出來(錯誤種類: 訊息)」,
+    另一半照算、不往外丟、標頭與沒被翻出那行照印;算不出來帶「唯讀統計,不影響推送與任何判定」尾註(r3 架構對齊 2)。翻紅釘:拿掉防護 → 例外往外丟而紅;整段只包一層 → 另一半消失而紅。"""
+    import contextlib
+    import io
+    m = _load_lumos_inproc()
+    orig = (m._gov_ai_lists, m._gov_ai_layer1)
+
+    def boom(*_a):
+        raise ValueError("清單壞掉")
+
+    def show(lists, layer1):
+        m._gov_ai_lists, m._gov_ai_layer1 = lists, layer1
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                m._render_gov_ai_decisions(None, [], None)
+            return buf.getvalue(), None
+        except Exception as e:
+            return buf.getvalue(), e
+        finally:
+            m._gov_ai_lists, m._gov_ai_layer1 = orig
+    out, err = show(boom, orig[1])
+    check("r2 清單那一半出意外 → 只有它印算不出來,選擇點那一半照算", err is None and "AI 決定清單:算不出來(ValueError: 清單壞掉);唯讀統計,不影響推送與任何判定" in out
+          and "窗口內帳上沒有判成第 1 層的存活" in out and "沒被翻出的 AI 決定:算不出來(" in out, f"{err!r}\n{out}")
+    out, err = show(lambda env: None, boom)
+    check("r2 選擇點那一半出意外 → 只有它印算不出來,清單那一半照算", err is None and "選擇點存活:算不出來(ValueError: 清單壞掉);唯讀統計,不影響推送與任何判定" in out
+          and "還沒有計劃收過清單" in out and "沒被翻出的 AI 決定:算不出來(" in out, f"{err!r}\n{out}")
+
+
+def t_gov_ai_decisions_resurvived():
+    """[統計AI決定 S3;代碼審 r2 正確性 1] 同一行先被人裁寫回或補測試殺掉、之後又存活(最新判定是存活)→ 算沒有處置紀錄,不算默許或 AI 補測試殺掉。
+    翻紅釘:只看「曾經被殺」→ 「人裁寫回規格 1」或「AI 補測試殺掉 1」而紅。"""
+    import json as _j
+    import shutil
+
+    def ev(kind, fp, **kw):
+        return {"ts": "2026-12-20T10:00:00", "commit": "c", "gate": "choice-kill", "kind": kind, "hard": False, "nodes": [], "note": "x",
+                "token": _os_mod.urandom(8).hex(), "file": "F.kt", "fp": fp, "new_sha": "n", **kw}
+
+    def ck(fp, verdict, via="run", attempt=1):
+        return ev("choice-kill", fp, row="C-7", verdict=verdict, attempt=attempt, via=via, killing_test="kotlin-junit:t", reason="", tests_sha="t")
+    rows = []
+    for fp, via in (("r", "situation-rule"), ("k", "run")):
+        rows += [ck(fp, "survived"), ev("layer", fp, layer=1, judgment="", judgment_sha="", deps_sha=""), ck(fp, "killed", via=via, attempt=2), ck(fp, "survived", attempt=3)]
+    root, vault = _stats_fixture("gctl-gad-rs-", [_j.dumps(x, ensure_ascii=False) + "\n" for x in rows])
+    try:
+        seg = _gad_seg(run(vault, "gov", "--since", "9999", "--stats", expect_rc=0).stdout)
+        check("r2 殺掉後又存活 → 兩行都算沒有處置紀錄", "翻出 2 行;默許:人裁寫回規格 0、人放行「不是需求」0;" in seg and "AI 補測試殺掉 0;沒有處置紀錄 2" in seg, seg[:1500])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_gov_ai_decisions_latest_disposition():
+    """[統計AI決定 S3;代碼審 r3 正確性 1、2] 每行只看最新一筆處置(壞法最終狀態照最近一次結果,同 Stryker 的壞法狀態):
+    人裁殺→又存活→AI 補測試殺 → AI 補測試殺掉;AI 殺→又存活→人裁殺 → 人裁寫回;人放行→AI 放行 → AI 放行;人放行等價→之後被測試殺掉 → AI 補測試殺掉;
+    人放行不是需求→測試殺→又存活 → 人放行不是需求;AI 放行→人裁殺→又存活 → AI 放行(殺掉那筆作廢、放行照留;代碼審 r4 正確性 1、世界鏡頭 1);AI 殺→之後人放行不是需求 → 人放行不是需求。
+    翻紅釘:用只加不減的集合記「誰殺過」→ 第一行算成人裁寫回而紅;放行留第一筆 → 第三行算成人放行而紅;殺掉蓋掉放行 → u、s 兩行算成沒有處置紀錄而紅;有殺掉就一律算殺掉 → t 行算成 AI 補測試殺掉而紅。"""
+    import json as _j
+    import shutil
+    n = [0]
+
+    def ev(fp, kind, **kw):
+        n[0] += 1
+        base = {"ts": f"2026-12-20T10:{n[0]:02d}:00", "commit": f"c{n[0]}", "hard": False, "nodes": [], "note": "放行理由寫滿十個字以上", "token": f"t{n[0]}"}
+        if kind == "waived":
+            return {**base, "gate": "lint-new", "kind": "waived", "scope": "choice-kill", "file": "F.kt", "fp": fp, "row": "C-7", "decl": "fun f() {", **kw}
+        return {**base, "gate": "choice-kill", "kind": kind, "file": "F.kt", "fp": fp, "new_sha": "n", **kw}
+
+    def ck(fp, verdict, via="run"):
+        return ev(fp, "choice-kill", row="C-7", verdict=verdict, attempt=1, via=via, killing_test="kotlin-junit:t", reason="", tests_sha="t")
+
+    def start(fp):
+        return [ck(fp, "survived"), ev(fp, "layer", layer=1, judgment="", judgment_sha="", deps_sha="")]
+    rows = [*start("x"), ck("x", "killed", via="situation-rule"), ck("x", "survived"), ck("x", "killed")]
+    rows += [*start("y"), ck("y", "killed"), ck("y", "survived"), ck("y", "killed", via="situation-rule")]
+    rows += [*start("w"), ev("w", "waived", label="不是需求", origin="human"), ev("w", "waived", label="不是需求", origin="ai")]
+    rows += [*start("v"), ev("v", "waived", label="等價", origin="human"), ck("v", "killed")]
+    rows += [*start("u"), ev("u", "waived", label="不是需求", origin="human"), ck("u", "killed"), ck("u", "survived")]
+    rows += [*start("s"), ev("s", "waived", label="不是需求", origin="ai"), ck("s", "killed", via="situation-rule"), ck("s", "survived")]
+    rows += [*start("t"), ck("t", "killed"), ev("t", "waived", label="不是需求", origin="human")]
+    root, vault = _stats_fixture("gctl-gad-ld-", [_j.dumps(x, ensure_ascii=False) + "\n" for x in rows])
+    try:
+        seg = _gad_seg(run(vault, "gov", "--since", "9999", "--stats", expect_rc=0).stdout)
+        check("r3 每行只看最新一筆處置",
+              "翻出 7 行;默許:人裁寫回規格 1、人放行「不是需求」2;人判不算決定(等價、不適用)0;不算人裁:AI 放行 2、AI 補測試殺掉 2;沒有處置紀錄 0" in seg, seg[:1500])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _gad_choice_out():
+    """帳上第 1 層的存活 6 行各一種處置(人裁寫回、人放行不是需求、人放行等價、AI 放行不是需求、AI 補測試殺掉、沒處置),
+    外加第 3 層 1 行(不算)、第 1 層後撤回 1 行與沒判讀 1 行(算還沒判讀)→ 這段的輸出。"""
+    import json as _j
+    import shutil
+
+    def ev(kind, **kw):
+        return {"ts": "2026-12-20T10:00:00", "commit": "c", "gate": "choice-kill", "kind": kind, "hard": False, "nodes": [], "note": "x",
+                "token": _os_mod.urandom(8).hex(), **kw}
+
+    def ck(fp, verdict, via="run", attempt=1):
+        return ev("choice-kill", file="F.kt", fp=fp, row="C-7", verdict=verdict, attempt=attempt, via=via, killing_test="kotlin-junit:t", reason="", tests_sha="t", new_sha="n")
+
+    def layer(fp, n):
+        return ev("layer", file="F.kt", fp=fp, layer=n, new_sha="n", judgment="", judgment_sha="", deps_sha="")
+
+    def waive(fp, label, origin):
+        return {"ts": "2026-12-20T11:00:00", "commit": "c", "gate": "lint-new", "kind": "waived", "hard": False, "nodes": [], "note": "放行理由寫滿十個字以上",
+                "origin": origin, "scope": "choice-kill", "label": label, "file": "F.kt", "fp": fp, "row": "C-7", "decl": "fun f() {"}
+    rows = [ck(k, "survived") for k in "abcdefghi"]
+    rows += [layer(k, 1) for k in "abcdefh"] + [layer("g", 3), layer("h", 0)]
+    rows += [ck("a", "killed", via="situation-rule", attempt=2), {"ts": "2026-12-20T12:00:00", "commit": "c", "gate": "situation-rule", "kind": "situation-rule",
+             "hard": False, "nodes": [], "note": "x", "origin": "human", "point": "F.kt:1", "clause_id": "S9", "parent_via": "none-flag", "gap": "spec-missing", "gap_via": "layer"}]
+    rows += [waive("b", "不是需求", "human"), waive("c", "等價", "human"), waive("d", "不是需求", "ai"), ck("e", "killed", attempt=2)]
+    root, vault = _stats_fixture("gctl-gad-ck-", [_j.dumps(x, ensure_ascii=False) + "\n" for x in rows])
+    try:
+        return _gad_seg(run(vault, "gov", "--since", "9999", "--stats", expect_rc=0).stdout)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_gov_ai_decisions_layer_split():
+    """[統計AI決定 S3] 第 1 層翻出 6 行與各處置各 1;沒判讀與撤回的 2 行另講。翻紅釘:不分 origin → AI 放行算進默許而紅;第 3 層也算 → 翻出 7 而紅;
+    撤回不看最新一筆 → 翻出 7 而紅。"""
+    seg = _gad_choice_out()
+    check("S3 第 1 層翻出 6 行與各處置",
+          "翻出 6 行;默許:人裁寫回規格 1、人放行「不是需求」1;人判不算決定(等價、不適用)1;不算人裁:AI 放行 1、AI 補測試殺掉 1;沒有處置紀錄 1" in seg, seg[:1500])
+    check("S3 沒判讀與撤回的存活另講(翻出了沒有算不出來)", "另有存活 2 行還沒判讀" in seg, seg[:1500])
+
+
+def t_gov_ai_decisions_choice_unknown():
+    """[統計AI決定 S4] 選擇點的錯了要改與還沒裁印算不出來與原因,不印 0。翻紅釘:印成 0 → 兩條都紅。"""
+    seg = _gad_choice_out()
+    check("S4 錯了要改印算不出來與原因", "錯了、要改:算不出來(" in seg and "帳上沒有紀錄" in seg, seg[:1500])
+    check("S4 還沒裁印算不出來、帶混在一起的行數", "還沒裁:算不出來(沒有處置紀錄的 1 行裡" in seg, seg[:1500])
+
+
+def t_gov_ai_decisions_empty():
+    """[統計AI決定 S5] 帳是空的、沒有清單 → 這段照印:還沒有計劃收過清單、沒有第 1 層存活、沒被翻出的算不出來;不加 --stats 一個字都不印。
+    翻紅釘:沒資料就整段不印 → 第一條紅。"""
+    import shutil
+    root, vault = _stats_fixture("gctl-gad-em-", [])
+    try:
+        seg = _gad_seg(run(vault, "gov", "--since", "9999", "--stats", expect_rc=0).stdout)
+        check("S5 空帳照印三行", "還沒有計劃收過清單" in seg and "窗口內帳上沒有判成第 1 層的存活" in seg
+              and "沒被翻出的 AI 決定:算不出來(" in seg, seg[:1500])
+        check("S5 不加 --stats 不印", _GAD_HEAD not in run(vault, "gov", "--since", "9999", expect_rc=0).stdout)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def t_gov_ai_decisions_node():
+    """[統計AI決定 S6] 帶節點縮限只印一行說明這段不算。翻紅釘:縮限照算 → 紅。"""
+    import shutil
+    root, vault = _stats_fixture("gctl-gad-nd-", [])
+    try:
+        seg = _gad_seg(run(vault, "gov", "i", "--since", "9999", "--stats", expect_rc=0).stdout)
+        check("S6 帶節點縮限只印一行", "已縮限到單篇,這段不算" in seg and "AI 決定清單" not in seg, seg[:800])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def t_spec_decisions_merged():
     """[直接列 S6、S11] 先問那位 AI 寫的前五個,測試寫死的值接在後面;風險字不再往前排。沒收過清單的計劃輸出不變。
     判準來源:計劃預期值表 S6 兩列、S11。翻紅釘:照風險字重排 → 退款那條紅;值排在決定前面 → 順序那條紅。"""
