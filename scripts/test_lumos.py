@@ -160636,7 +160636,8 @@ def t_csharp_idioms_secret_scan_howto():
         mm = pat.search(line) if pat else None
         check(f"S11 自訂規則抓得到連線字串密碼:{label}", mm is not None and mm.group(1) == secret, line)
     # README 那句例子跟著改實情(來源 repo 才有這兩支)
-    for name in ("README.md", "README.en.md"):
+    # 2026-12-21 中文 README 改寫成精簡版,證據種類那段搬出 README;中文由上面 security-scans.md 的 sec 把關,只留英文版
+    for name in ("README.en.md",):
         rp = _cspack_repo() / name
         if rp.exists():
             ev = next((ln for ln in rp.read_text(encoding="utf-8").splitlines() if "SARIF" in ln and "OSV-Scanner" in ln and "ZAP" in ln), "")
